@@ -1266,14 +1266,24 @@ namespace Private
 
 // ---------------------------------------------------------------------------
 
+/** The override RegisterContentBrowserExtension installed, or null. Compared, never dereferenced. Game thread only. */
+static const IAssetSearchOverride* GRegisteredSearchOverride = nullptr;
+
 void RegisterContentBrowserExtension()
 {
 	FContentBrowserModule& ContentBrowserModule =
 		FModuleManager::LoadModuleChecked<FContentBrowserModule>("ContentBrowser");
 
 	PRAGMA_DISABLE_EXPERIMENTAL_WARNINGS
-	const bool bRegistered = ContentBrowserModule.RegisterAssetSearchOverride(MakeUnique<Private::FSemanticSearchCBOverride>());
+	if (GRegisteredSearchOverride && ContentBrowserModule.GetActiveAssetSearchOverride() == GRegisteredSearchOverride)
+	{
+		return;
+	}
+	TUniquePtr<Private::FSemanticSearchCBOverride> Override = MakeUnique<Private::FSemanticSearchCBOverride>();
+	const IAssetSearchOverride* RawOverride = Override.Get();
+	const bool bRegistered = ContentBrowserModule.RegisterAssetSearchOverride(MoveTemp(Override));
 	PRAGMA_ENABLE_EXPERIMENTAL_WARNINGS
+	GRegisteredSearchOverride = bRegistered ? RawOverride : nullptr;
 
 	ensureMsgf(bRegistered, TEXT("SemanticSearch: failed to register asset search override — another override is already active."));
 }
@@ -1282,10 +1292,15 @@ void UnregisterContentBrowserExtension()
 {
 	if (FContentBrowserModule* ContentBrowserModule = FModuleManager::GetModulePtr<FContentBrowserModule>("ContentBrowser"))
 	{
+		// The slot is shared, so an override some other system installed stays in place.
 		PRAGMA_DISABLE_EXPERIMENTAL_WARNINGS
-		ContentBrowserModule->UnregisterAssetSearchOverride();
+		if (GRegisteredSearchOverride && ContentBrowserModule->GetActiveAssetSearchOverride() == GRegisteredSearchOverride)
+		{
+			ContentBrowserModule->UnregisterAssetSearchOverride();
+		}
 		PRAGMA_ENABLE_EXPERIMENTAL_WARNINGS
 	}
+	GRegisteredSearchOverride = nullptr;
 }
 
 } // namespace UE::SemanticSearch::ContentBrowser
