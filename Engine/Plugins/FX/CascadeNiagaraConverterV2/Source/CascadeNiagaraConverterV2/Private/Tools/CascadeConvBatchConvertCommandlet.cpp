@@ -211,6 +211,11 @@ namespace CascadeConvBatchConvertCommandletPrivate
 					const float* Value = Payload.DynamicParameterValue;
 					AddValues(Emitter, TEXT("DynamicMaterialParameter"), { Value[0], Value[1], Value[2], Value[3] });
 				}
+				if (Instance->CameraPayloadOffset > 0)
+				{
+					const FCameraOffsetParticlePayload& Payload = *reinterpret_cast<const FCameraOffsetParticlePayload*>(reinterpret_cast<const uint8*>(&Particle) + Instance->CameraPayloadOffset);
+					AddValues(Emitter, TEXT("CameraOffset"), { Payload.Offset });
+				}
 			}
 		}
 		return Result;
@@ -248,7 +253,7 @@ namespace CascadeConvBatchConvertCommandletPrivate
 
 	FSystemSamples SampleNiagara(const UNiagaraSimCache* SimCache, int32 CacheFrame, const TMap<FString, FDrawnScale>& DrawnScales)
 	{
-		static const FName AttributeNames[] = { FName("Velocity"), FName("Color"), FName("SpriteSize"), FName("Scale"), FName("RibbonWidth"), FName("ScaledRibbonWidth"), FName("SpriteRotation"), FName("NormalizedAge"), FName("Age"), FName("Lifetime"), FName("DynamicMaterialParameter") };
+		static const FName AttributeNames[] = { FName("Velocity"), FName("Color"), FName("SpriteSize"), FName("Scale"), FName("RibbonWidth"), FName("ScaledRibbonWidth"), FName("SpriteRotation"), FName("NormalizedAge"), FName("Age"), FName("Lifetime"), FName("DynamicMaterialParameter"), FName("CameraOffset") };
 
 		FSystemSamples Result;
 		const TArray<FName> EmitterNames = SimCache->GetEmitterNames();
