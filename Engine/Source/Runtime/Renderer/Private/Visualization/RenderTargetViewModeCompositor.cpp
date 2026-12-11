@@ -123,15 +123,6 @@ namespace UE::Renderer::ViewModes
 		return Request;
 	}
 
-	namespace
-	{
-		// Limited responses hold the outputs of another request, e.g. a client's crop of the endpoint.
-		bool IsServed(const Requests::FPendingResponse& Response)
-		{
-			return !Requests::IsError(Response.ResultCode) && Response.ResultCode != Requests::EResultCode::Limited;
-		}
-	}
-
 	const Requests::FPendingResponse* GetResponse(const FSceneRenderer& Renderer, const TSharedPtr<const Requests::FRequest>& Request)
 	{
 		if (!Request)
@@ -140,7 +131,7 @@ namespace UE::Renderer::ViewModes
 		}
 
 		const Requests::FPendingResponse* Response = Renderer.RenderBroker->GetPendingResponse(*Request);
-		return Response && IsServed(*Response) ? Response : nullptr;
+		return Response && !Requests::IsError(Response->ResultCode) ? Response : nullptr;
 	}
 
 	FString GetResponseFailure(const FSceneRenderer& Renderer, const TSharedPtr<const Requests::FRequest>& Request)
@@ -157,7 +148,7 @@ namespace UE::Renderer::ViewModes
 			// Requests still pending once the render is done weren't offered.
 			Reason = TEXT("This render doesn't offer the endpoint.");
 		}
-		else if (IsServed(*Response))
+		else if (!Requests::IsError(Response->ResultCode))
 		{
 			return FString();
 		}

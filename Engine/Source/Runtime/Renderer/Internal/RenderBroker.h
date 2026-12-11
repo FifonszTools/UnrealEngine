@@ -103,25 +103,10 @@ namespace UE::Renderer::Requests
 		static RENDERER_API FBroker& Get(const FSceneView& View);
 
 		/**
-		 * Advertises an endpoint for a view this frame and retrieves the requests for it. 
+		 * Advertises an endpoint for a view this frame and retrieves the requests for it.
 		 * Each endpoint must be offered no more than once per view.
 		 */
-		TConstArrayView<const FRequest*> Offer(const FSceneView& View, const FEndpointOffer& EndpointOffer)
-		{
-			check(IsInRenderingThread());
-			return OfferEndpoint(View, EndpointOffer, /*bOnlyFirst*/ false);
-		}
-
-		/**
-		 * Like Offer, but returns the first eligible unbudgeted request, or the first eligible budgeted request if there are no unbudgeted ones.
-		 * Returns nullptr if no requests are eligible. Other eligible requests can receive the served request's outputs with result code Limited.
-		 */
-		const FRequest* OfferOne(const FSceneView& View, const FEndpointOffer& EndpointOffer)
-		{
-			check(IsInRenderingThread());
-			const TConstArrayView<const FRequest*> Requests = OfferEndpoint(View, EndpointOffer, /*bOnlyFirst*/ true);
-			return Requests.IsEmpty() ? nullptr : Requests[0];
-		}
+		RENDERER_API TConstArrayView<const FRequest*> Offer(const FSceneView& View, const FEndpointOffer& EndpointOffer);
 
 		/**
 		 * Answers a request returned by Offer. Each received request must be answered once (per frame).
@@ -213,9 +198,6 @@ namespace UE::Renderer::Requests
 			Offered,
 			Answered,
 
-			/** A request OfferOne didn't return, answered with the served request's response. */
-			Limited,
-
 			/** A request whose response pool was empty. */
 			Skipped,
 		};
@@ -255,14 +237,10 @@ namespace UE::Renderer::Requests
 			 */
 			FRHIGPUMask AnswerGPUMask = FRHIGPUMask::GPU0();
 
-			/** For a limited slot, the slot that was served. */
-			int32 ServedSlot = INDEX_NONE;
 			ESlotState State = ESlotState::Pending;
 			FPendingResponse Response;
 		};
 
-		/** With bOnlyFirst, the requests after the first get its response with Limited and are not returned. */
-		RENDERER_API TConstArrayView<const FRequest*> OfferEndpoint(const FSceneView& View, const FEndpointOffer& EndpointOffer, bool bOnlyFirst);
 		FSlot* FindSlot(const FRequest& Request);
 		/** Adds a slot for the request, unless it has one. */
 		void AddSlot(const TSharedRef<const FRequest>& Request);
@@ -273,7 +251,7 @@ namespace UE::Renderer::Requests
 		void FailSlot(FSlot& Slot, EResultCode ResultCode, FText Reason);
 		bool ReserveOutput(FSlot& Slot, uint64 Bytes);
 		bool ReserveTexture(FSlot& Slot, const FRDGTextureDesc& Desc, FRDGTextureRef Texture = nullptr);
-		/** An empty response for a slot, with the frame number and the parameters of the request that was served. */
+		/** An empty response for a slot, with the frame number and the request's parameters. */
 		FPendingResponse MakePendingResponse(const FSlot& Slot) const;
 
 		/**

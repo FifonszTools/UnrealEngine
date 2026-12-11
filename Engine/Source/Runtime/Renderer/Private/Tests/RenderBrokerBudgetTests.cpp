@@ -14,15 +14,15 @@
 #include "SceneView.h"
 #include "ShowFlags.h"
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRenderBrokerOfferOneBudgetTest, "System.Renderer.RenderResourceBudget.OfferOnePreservesUnbudgetedRequests",
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRenderBrokerOfferBudgetTest, "System.Renderer.RenderResourceBudget.OfferPreservesUnbudgetedRequests",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter | EAutomationTestFlags::NonNullRHI)
 
-bool FRenderBrokerOfferOneBudgetTest::RunTest(const FString& Parameters)
+bool FRenderBrokerOfferBudgetTest::RunTest(const FString& Parameters)
 {
 	using namespace UE::Renderer::Requests;
-	ENQUEUE_RENDER_COMMAND(TestOfferOneBudget)([this](FRHICommandListImmediate& RHICmdList)
+	ENQUEUE_RENDER_COMMAND(TestOfferBudget)([this](FRHICommandListImmediate& RHICmdList)
 	{
-		const FName Endpoint(TEXT("OfferOneBudgetTest"));
+		const FName Endpoint(TEXT("OfferBudgetTest"));
 		const FName Output(TEXT("Color"));
 		TSharedRef<FRequest> Budgeted = MakeShared<FRequest>();
 		Budgeted->Endpoint = Endpoint;
@@ -44,10 +44,10 @@ bool FRenderBrokerOfferOneBudgetTest::RunTest(const FString& Parameters)
 		Family.RenderRequests.Add(Unbudgeted);
 
 		FBroker Broker(Family);
-		FRDGBuilder GraphBuilder(RHICmdList, RDG_EVENT_NAME("OfferOneBudgetTest"));
-		const FRequest* Served = Broker.OfferOne(*View, { .EndpointName = Endpoint, .PrimaryOutput = Output, .Access = ERenderEndpointAccess::Public });
-		TestTrue(TEXT("The unbudgeted request drives the producer even when queued second"), Served == &Unbudgeted.Get());
-		if (Served)
+		FRDGBuilder GraphBuilder(RHICmdList, RDG_EVENT_NAME("OfferBudgetTest"));
+		const TConstArrayView<const FRequest*> Offered = Broker.Offer(*View, { .EndpointName = Endpoint, .PrimaryOutput = Output, .Access = ERenderEndpointAccess::Public });
+		TestEqual(TEXT("Both requests are offered"), Offered.Num(), 2);
+		for (const FRequest* Served : Offered)
 		{
 			const FRDGTextureDesc Desc = FRDGTextureDesc::Create2D(Rect.Size(), PF_R32_UINT,
 				FClearValueBinding::None, TexCreate_ShaderResource | TexCreate_UAV);
@@ -140,9 +140,10 @@ bool FRenderBrokerBudgetAccountingTest::RunTest(const FString& Parameters)
 
 		FBroker Broker(Family);
 		FRDGBuilder GraphBuilder(RHICmdList, RDG_EVENT_NAME("BudgetMappedOnceTest"));
-		const FRequest* Served = Broker.OfferOne(*View, { .EndpointName = Endpoint, .PrimaryOutput = Output, .Access = ERenderEndpointAccess::Public });
-		if (TestTrue(TEXT("Budgeted request offered"), Served == &Req.Get()))
+		const TConstArrayView<const FRequest*> Offered = Broker.Offer(*View, { .EndpointName = Endpoint, .PrimaryOutput = Output, .Access = ERenderEndpointAccess::Public });
+		if (TestTrue(TEXT("Budgeted request offered"), Offered.Num() == 1 && Offered[0] == &Req.Get()))
 		{
+			const FRequest* Served = Offered[0];
 			const FRDGTextureDesc Desc = FRDGTextureDesc::Create2D(Rect.Size(), PF_R32_UINT,
 				FClearValueBinding::None, TexCreate_ShaderResource | TexCreate_UAV);
 			FOutputTextureMapping Mapping;
@@ -191,9 +192,10 @@ bool FRenderBrokerBudgetAccountingTest::RunTest(const FString& Parameters)
 
 			FBroker Broker(Family);
 			FRDGBuilder GraphBuilder(RHICmdList, RDG_EVENT_NAME("BudgetDeferredBufferTest"));
-			const FRequest* Served = Broker.OfferOne(*View, { .EndpointName = Endpoint, .PrimaryOutput = Output, .Access = ERenderEndpointAccess::Public });
-			if (TestTrue(TEXT("Deferred buffer request offered"), Served == &Req.Get()))
+			const TConstArrayView<const FRequest*> Offered = Broker.Offer(*View, { .EndpointName = Endpoint, .PrimaryOutput = Output, .Access = ERenderEndpointAccess::Public });
+			if (TestTrue(TEXT("Deferred buffer request offered"), Offered.Num() == 1 && Offered[0] == &Req.Get()))
 			{
+				const FRequest* Served = Offered[0];
 				FRDGBufferRef DeferredBuf = GraphBuilder.CreateBuffer(
 					FRDGBufferDesc::CreateStructuredDesc(4, 1),
 					TEXT("DeferredTestBuf"),
@@ -236,8 +238,7 @@ bool FRenderBrokerBudgetAccountingTest::RunTest(const FString& Parameters)
 
 			FBroker Broker(Family);
 			FRDGBuilder GraphBuilder(RHICmdList, RDG_EVENT_NAME("BudgetPartialFailureTest"));
-			const FRequest* Served = Broker.OfferOne(*View, { .EndpointName = Endpoint, .PrimaryOutput = Output, .Access = ERenderEndpointAccess::Public });
-			if (Served)
+			for (const FRequest* Served : Broker.Offer(*View, { .EndpointName = Endpoint, .PrimaryOutput = Output, .Access = ERenderEndpointAccess::Public }))
 			{
 				const FRDGTextureDesc Desc = FRDGTextureDesc::Create2D(Rect.Size(), PF_R32_UINT,
 					FClearValueBinding::None, TexCreate_ShaderResource | TexCreate_UAV);
@@ -334,8 +335,8 @@ bool FRenderBrokerBudgetAccountingTest::RunTest(const FString& Parameters)
 
 		FBroker Broker(Family);
 		FRDGBuilder GraphBuilder(RHICmdList, RDG_EVENT_NAME("BudgetPoolValidationTest"));
-		const FRequest* Served = Broker.OfferOne(*View, { .EndpointName = PoolEndpoint, .PrimaryOutput = Output, .Access = ERenderEndpointAccess::Public });
-		TestNull(TEXT("Budgeted request with empty pool is not offered"), Served);
+		const TConstArrayView<const FRequest*> Offered = Broker.Offer(*View, { .EndpointName = PoolEndpoint, .PrimaryOutput = Output, .Access = ERenderEndpointAccess::Public });
+		TestTrue(TEXT("Budgeted request with empty pool is not offered"), Offered.IsEmpty());
 		const FPendingResponse* Pending = Broker.GetPendingResponse(*ZeroPoolReq);
 		if (TestNotNull(TEXT("Empty-pool budgeted request has pending error response"), Pending))
 		{

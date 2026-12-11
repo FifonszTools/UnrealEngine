@@ -215,12 +215,10 @@ namespace UE::Renderer::Requests
 
 	FPendingResponse FBroker::MakePendingResponse(const FSlot& Slot) const
 	{
-		const FSlot& Served = Slot.ServedSlot != INDEX_NONE ? Slots[Slot.ServedSlot] : Slot;
-
 		FPendingResponse Response;
 		Response.FrameNumber = ViewFamily.FrameCounter;
 		Response.PrimaryOutput = Slot.PrimaryOutput;
-		Response.RequestParameters = Served.Request->Parameters;
+		Response.RequestParameters = Slot.Request->Parameters;
 		return Response;
 	}
 
@@ -270,8 +268,10 @@ namespace UE::Renderer::Requests
 		return ReserveOutput(Slot, Bytes);
 	}
 
-	TConstArrayView<const FRequest*> FBroker::OfferEndpoint(const FSceneView& View, const FEndpointOffer& EndpointOffer, bool bOnlyFirst)
+	TConstArrayView<const FRequest*> FBroker::Offer(const FSceneView& View, const FEndpointOffer& EndpointOffer)
 	{
+		check(IsInRenderingThread());
+
 		if (!ensureMsgf(!bFinished, TEXT("Render endpoint %s is offered after the render's requests were finished."), *EndpointOffer.EndpointName.ToString()))
 		{
 			return {};
@@ -307,8 +307,6 @@ namespace UE::Renderer::Requests
 		}
 
 		const int32 FirstOffered = OfferedRequests.Num();
-		int32 ServedSlotIndex = INDEX_NONE;
-		TArray<int32, TInlineAllocator<1>> EligibleSlots;
 		for (const int32 SlotIndex : *EndpointSlots)
 		{
 			FSlot& Slot = Slots[SlotIndex];
@@ -354,36 +352,8 @@ namespace UE::Renderer::Requests
 			}
 
 			Slot.PrimaryOutput = EndpointOffer.PrimaryOutput;
-
-			if (bOnlyFirst)
-			{
-				EligibleSlots.Add(SlotIndex);
-				// A budget rejection during mapping would prevent the producer from answering any of the waiting requests.
-				if (ServedSlotIndex == INDEX_NONE || (!Slot.Request->OutputBudget && Slots[ServedSlotIndex].Request->OutputBudget))
-				{
-					ServedSlotIndex = SlotIndex;
-				}
-				continue;
-			}
-
 			OfferedRequests.Add(&Slot.Request.Get());
 			Slot.State = ESlotState::Offered;
-		}
-
-		if (ServedSlotIndex != INDEX_NONE)
-		{
-			FSlot& ServedSlot = Slots[ServedSlotIndex];
-			OfferedRequests.Add(&ServedSlot.Request.Get());
-			ServedSlot.State = ESlotState::Offered;
-			for (const int32 SlotIndex : EligibleSlots)
-			{
-				if (SlotIndex != ServedSlotIndex)
-				{
-					FSlot& Slot = Slots[SlotIndex];
-					Slot.State = ESlotState::Limited;
-					Slot.ServedSlot = ServedSlotIndex;
-				}
-			}
 		}
 
 		return TConstArrayView<const FRequest*>(OfferedRequests.GetData() + FirstOffered, OfferedRequests.Num() - FirstOffered);
@@ -930,24 +900,6 @@ namespace UE::Renderer::Requests
 		}
 
 		AnswerSlot(GraphBuilder, *Slot, Response);
-
-		// The requests OfferOne didn't return get the served request's outputs, drawn into their own textures. Outputs the producer
-		// mapped with MapOutputTexture keep the served request's transform: whether they're still useful is up to the client.
-		const int32 ServedSlotIndex = UE_PTRDIFF_TO_INT32(Slot - Slots.GetData());
-		for (FSlot& OtherSlot : Slots)
-		{
-			if (OtherSlot.State != ESlotState::Limited || OtherSlot.ServedSlot != ServedSlotIndex)
-			{
-				continue;
-			}
-
-			OtherSlot.AppliedTransforms = Slots[ServedSlotIndex].AppliedTransforms;
-			AnswerSlot(GraphBuilder, OtherSlot, Response);
-			if (!IsError(OtherSlot.Response.ResultCode))
-			{
-				OtherSlot.Response.ResultCode = EResultCode::Limited;
-			}
-		}
 	}
 
 	bool FBroker::ResolveViewport(FRDGBuilder& GraphBuilder, FSlot& Slot, FName Output, const FOutputTransform& Transform, const TRefCountPtr<IPooledRenderTarget>& PoolTexture,
@@ -1587,7 +1539,7 @@ namespace UE::Renderer::Requests
 
 		for (FSlot& Slot : Slots)
 		{
-			// Limited slots share the served slot's resources, which that slot transfers. Exported responses are transferred by Finish.
+			// Exported responses are transferred by Finish.
 			if (Slot.Request->ViewIndex != ViewIndex || Slot.State != ESlotState::Answered || IsError(Slot.Response.ResultCode)
 				|| Private::HasResponsePool(*Slot.Request))
 			{
@@ -1639,18 +1591,9 @@ namespace UE::Renderer::Requests
 			}
 		}
 
-		// After the loop above, so the served slot has its final answer.
 		TArray<TPair<TSharedRef<const FRequest>, FResponse>> Exported;
 		for (FSlot& Slot : Slots)
 		{
-			// Still waiting means the served request got no outputs to share, only an error: share that, keeping the slot's own pool textures.
-			if (Slot.State == ESlotState::Limited)
-			{
-				const FPendingResponse& ServedResponse = Slots[Slot.ServedSlot].Response;
-				FailSlot(Slot, ServedResponse.ResultCode, ServedResponse.Reason);
-				Slot.Response.Data = ServedResponse.Data;
-			}
-
 			// Requests without a response pool are only answered in the graph, so their resources stay transient.
 			if (Slot.State == ESlotState::Skipped || !Private::HasResponsePool(*Slot.Request))
 			{

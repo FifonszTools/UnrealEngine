@@ -76,17 +76,10 @@ enum class ERenderRequestResult : uint16
 	Ok = 0,
 
 	/**
-	 * The producer served one request for this endpoint and view, and it wasn't this one. The response holds the outputs of the
-	 * request that was served, see FResponse::RequestParameters; whether they're still useful is up to the client.
-	 */
-	Limited = 100,
-
-	/**
 	 * Answered, but the producer didn't produce every output the client asked for with an output transform or a texture.
-	 * The client's textures for those outputs come back with an empty Transform.Viewport: they hold no output. A Limited
-	 * response reports Limited instead.
+	 * The client's textures for those outputs come back with an empty Transform.Viewport: they hold no output.
 	 */
-	Partial,
+	Partial = 100,
 
 	/** Malformed: parameter type doesn't match the offer, target doesn't fit, view index out of range, ... */
 	BadRequest = 200,
@@ -277,10 +270,7 @@ namespace UE::Renderer::Requests
 		/** Additional CPU-side data. */
 		FInstancedStruct Data;
 
-		/**
-		 * The parameters of the request the response was produced for: the request's own, or for Limited, those of the
-		 * request that was served.
-		 */
+		/** The parameters of the request the response was produced for. */
 		FInstancedStruct RequestParameters;
 	};
 

@@ -570,7 +570,7 @@ public:
 		FRDGTextureRef VisualizationOutput = nullptr;
 		FVirtualShadowMapVisualizeLightSearch VisualizeLight;
 		TArray<FVisualizationRequest, TInlineAllocator<8>> Requests;
-		const UE::Renderer::Requests::FRequest* StatsRequest = nullptr;
+		TConstArrayView<const UE::Renderer::Requests::FRequest*> StatsRequests;
 		// Packed visualization data from the projection pass (used by the draw-false-color postpass)
 		FRDGTextureRef PackedDataA = nullptr;
 		FRDGTextureRef PackedDataB = nullptr;

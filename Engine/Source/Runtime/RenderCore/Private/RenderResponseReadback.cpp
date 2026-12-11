@@ -233,7 +233,7 @@ namespace UE::Renderer::Requests::Readback
 					continue;
 				}
 
-				// Only complete responses are read back: Limited and Partial ones may hold outputs the render didn't write.
+				// Only complete responses are read back: Partial ones may hold outputs the render didn't write.
 				if (Response->ResultCode != EResultCode::Ok)
 				{
 					Fail(Pending, Response->ResultCode, CopyTemp(Response->Reason));

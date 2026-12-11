@@ -5207,25 +5207,37 @@ void FSceneRenderer::OnRenderFinish(FRDGBuilder& GraphBuilder, FRDGTextureRef Vi
 	for (const FViewInfo& View : Views)
 	{
 		static const FText FinalColorDescription = NSLOCTEXT("Renderer", "FinalColorDescription", "The view's final image as written to the view family output, after post processing and upscaling");
-		
-		if (const UE::Renderer::Requests::FRequest* Request = RenderBroker->OfferOne(View, { .EndpointName = TEXT("FinalColor"), .PrimaryOutput = TEXT("Color"), .Description = FinalColorDescription, .Access = ERenderEndpointAccess::Public }))
+		static const FText FinalColorNoOutput = NSLOCTEXT("Renderer", "FinalColorNoOutput", "This render has no view family output.");
+		static const FText FinalColorNotResolved = NSLOCTEXT("Renderer", "FinalColorNotResolved", "This render doesn't resolve the scene into its view family output.");
+
+		const TConstArrayView<const UE::Renderer::Requests::FRequest*> Requests = RenderBroker->Offer(View, { .EndpointName = TEXT("FinalColor"), .PrimaryOutput = TEXT("Color"), .Description = FinalColorDescription, .Access = ERenderEndpointAccess::Public });
+		if (!Requests.IsEmpty())
 		{
 			if (!ViewFamilyTexture)
 			{
-				RenderBroker->Fail(*Request, UE::Renderer::Requests::EResultCode::Unavailable, NSLOCTEXT("Renderer", "FinalColorNoOutput", "This render has no view family output."));
+				for (const UE::Renderer::Requests::FRequest* Request : Requests)
+				{
+					RenderBroker->Fail(*Request, UE::Renderer::Requests::EResultCode::Unavailable, FinalColorNoOutput);
+				}
 			}
 			else if (!ViewFamily.bResolveScene)
 			{
-				RenderBroker->Fail(*Request, UE::Renderer::Requests::EResultCode::Unavailable, NSLOCTEXT("Renderer", "FinalColorNotResolved", "This render doesn't resolve the scene into its view family output."));
+				for (const UE::Renderer::Requests::FRequest* Request : Requests)
+				{
+					RenderBroker->Fail(*Request, UE::Renderer::Requests::EResultCode::Unavailable, FinalColorNotResolved);
+				}
 			}
 			else
 			{
 				// See FScreenPassRenderTarget::CreateViewFamilyOutput
 				const FIntRect ViewRect = View.PrimaryScreenPercentageMethod == EPrimaryScreenPercentageMethod::RawOutput ? View.ViewRect : View.UnscaledViewRect;
-				
-				UE::Renderer::Requests::FResponseBuilder Response;
-				Response.Textures.Add({ TEXT("Color"), FScreenPassTexture(ViewFamilyTexture, ViewRect) });
-				RenderBroker->Respond(GraphBuilder, *Request, MoveTemp(Response));
+
+				for (const UE::Renderer::Requests::FRequest* Request : Requests)
+				{
+					UE::Renderer::Requests::FResponseBuilder Response;
+					Response.Textures.Add({ TEXT("Color"), FScreenPassTexture(ViewFamilyTexture, ViewRect) });
+					RenderBroker->Respond(GraphBuilder, *Request, MoveTemp(Response));
+				}
 			}
 		}
 	}

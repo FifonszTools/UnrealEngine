@@ -611,7 +611,7 @@ namespace UE::RenderResourceCapture::Private
 				return;
 			}
 
-			// Never silently expose Partial or another request's Limited data as a successful capture.
+			// Never silently expose a Partial or failed response as a successful capture.
 			if (BrokerResponse->ResultCode != EResultCode::Ok)
 			{
 				FString Reason = BrokerResponse->Reason.ToString();

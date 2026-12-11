@@ -671,6 +671,41 @@ void FRenderResourceCaptureSubsystemSpec::Define()
 			TestEqual(TEXT("Data size"), Output.Data.Num(), Texture.RowStrideBytes * Texture.Size.Y);
 		});
 
+		It(TEXT("serves multiple concurrent FinalColor captures from a single render"), [this]()
+		{
+			TStrongObjectPtr<UTextureRenderTarget2D> Target = CreateTarget();
+			TStrongObjectPtr<USceneCaptureComponent2D> SceneCapture = CreateSceneCapture(*World, *Target);
+
+			const float Scales[] = { 0.25f, 0.25f, 0.25f, 0.5f };
+			TArray<TStrongObjectPtr<URenderResourceCaptureAsyncResult>> Results;
+			Results.Reserve(UE_ARRAY_COUNT(Scales));
+			for (float Scale : Scales)
+			{
+				FRenderResourceCaptureRequest Request;
+				AddOutput(Request).Texture.Scale = Scale;
+				Results.Emplace(CaptureTarget(Target.Get(), Request));
+			}
+
+			SceneCapture->CaptureScene();
+			for (const TStrongObjectPtr<URenderResourceCaptureAsyncResult>& Result : Results)
+			{
+				TestTrue(TEXT("Concurrent capture completes"), WaitForResult(*Subsystem, *Result));
+			}
+			SceneCapture->UnregisterComponent();
+
+			const int64 ExpectedFrame = Results[0]->Value.FrameNumber;
+			for (int32 Index = 0; Index < Results.Num(); ++Index)
+			{
+				if (const FRenderResourceCaptureOutput* Output = TestCaptureOutput(*Results[Index]))
+				{
+					const int32 ExpectedExtent = FMath::RoundToInt32(TargetSize * Scales[Index]);
+					TestEqual(TEXT("Same rendered frame"), Results[Index]->Value.FrameNumber, ExpectedFrame);
+					TestEqual(TEXT("Requested scale"), Output->Texture.Scale, Scales[Index]);
+					TestEqual(TEXT("Requested size"), Output->Texture.Size, FIntPoint(ExpectedExtent, ExpectedExtent));
+				}
+			}
+		});
+
 		It(TEXT("fails when the render does not resolve the scene into its output"), [this]()
 		{
 			TStrongObjectPtr<UTextureRenderTarget2D> Target = CreateTarget();

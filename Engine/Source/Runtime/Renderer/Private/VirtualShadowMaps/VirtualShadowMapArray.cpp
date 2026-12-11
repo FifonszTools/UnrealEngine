@@ -3970,39 +3970,45 @@ void FVirtualShadowMapArray::OfferVisualizations(TConstArrayView<FViewInfo> View
 
 		for (const FVisualizationEndpoint& Endpoint : GetVisualizationEndpoints())
 		{
-			const FRequest* Request = Broker.OfferOne(View, Endpoint.Offer);
-			if (!Request)
+			const TConstArrayView<const FRequest*> Requests = Broker.Offer(View, Endpoint.Offer);
+			if (Requests.IsEmpty())
 			{
 				continue;
 			}
 
 			if (Endpoint.ModeID == VIRTUAL_SHADOW_MAP_VISUALIZE_NANITE_OVERDRAW && !FNaniteVisualizationData::AreRasterVisualizeShadersAvailable())
 			{
-				Broker.Fail(*Request, EResultCode::Unavailable, NaniteUnavailableReason);
+				for (const FRequest* Request : Requests)
+				{
+					Broker.Fail(*Request, EResultCode::Unavailable, NaniteUnavailableReason);
+				}
 				continue;
 			}
 
-			Debug.Requests.Add({ .Request = Request, .Endpoint = &Endpoint });
+			for (const FRequest* Request : Requests)
+			{
+				Debug.Requests.Add({ .Request = Request, .Endpoint = &Endpoint });
+			}
 		}
 
 		// The overview visualizations are drawn from the projection's packed data. Each of the others needs the projection
-		// to itself: the first one requested is served, and the other requests conflict.
+		// to itself: the first one requested is served, and requests for other endpoints conflict.
 		if (const FVisualizationRequest* Exclusive = Debug.Requests.FindByPredicate([](const FVisualizationRequest& Request) { return !Request.Endpoint->bNonExclusive; }))
 		{
-			const FVisualizationRequest Served = *Exclusive;
-			for (const FVisualizationRequest& Request : Debug.Requests)
+			const FVisualizationEndpoint* ServedEndpoint = Exclusive->Endpoint;
+			Debug.Requests.RemoveAll([&Broker, ServedEndpoint](const FVisualizationRequest& Request)
 			{
-				if (Request.Request != Served.Request)
+				if (Request.Endpoint != ServedEndpoint)
 				{
 					Broker.Fail(*Request.Request, EResultCode::Conflict, ConflictReason);
+					return true;
 				}
-			}
+				return false;
+			});
 
-			Debug.Requests.Reset();
-			Debug.Requests.Add(Served);
-			Debug.ProjectionModeID = Served.Endpoint->ModeID;
+			Debug.ProjectionModeID = ServedEndpoint->ModeID;
 		}
-		else if (Debug.Requests.Num() == 1 && Debug.Requests[0].Endpoint->ModeID == VIRTUAL_SHADOW_MAP_VISUALIZE_NANITE_OVERDRAW)
+		else if (!Debug.Requests.IsEmpty() && !Debug.Requests.ContainsByPredicate([](const FVisualizationRequest& Request) { return Request.Endpoint->ModeID != VIRTUAL_SHADOW_MAP_VISUALIZE_NANITE_OVERDRAW; }))
 		{
 			// Alone, Nanite overdraw is projected in its own mode, which doesn't cull backfacing pixels: like the overview, it writes packed data.
 			Debug.ProjectionModeID = VIRTUAL_SHADOW_MAP_VISUALIZE_NANITE_OVERDRAW;
@@ -4015,8 +4021,8 @@ void FVirtualShadowMapArray::OfferVisualizations(TConstArrayView<FViewInfo> View
 		bEnableVisualization |= Debug.ProjectionModeID != INDEX_NONE;
 		bEnableNaniteVisualization |= Debug.Requests.ContainsByPredicate([](const FVisualizationRequest& Request) { return Request.Endpoint->ModeID == VIRTUAL_SHADOW_MAP_VISUALIZE_NANITE_OVERDRAW; });
 
-		Debug.StatsRequest = Broker.OfferOne(View, { .EndpointName = UE::Renderer::VirtualShadowMap::Endpoints::Stats, .PrimaryOutput = TEXT("Stats"), .Description = StatsDescription });
-		bStatsRequested |= Debug.StatsRequest != nullptr;
+		Debug.StatsRequests = Broker.Offer(View, { .EndpointName = UE::Renderer::VirtualShadowMap::Endpoints::Stats, .PrimaryOutput = TEXT("Stats"), .Description = StatsDescription });
+		bStatsRequested |= !Debug.StatsRequests.IsEmpty();
 	}
 #endif // VSM_ENABLE_VISUALIZATION
 }
@@ -4089,22 +4095,29 @@ void FVirtualShadowMapArray::RespondToEndpointRequests(FRDGBuilder& GraphBuilder
 			Broker.Respond(GraphBuilder, *Request.Request, MoveTemp(Response));
 		}
 
-		if (Debug.StatsRequest)
+		if (!Debug.StatsRequests.IsEmpty())
 		{
 			if (!StatsBufferRDG)
 			{
-				Broker.Fail(*Debug.StatsRequest, EResultCode::Unavailable, NoStatsReason);
+				for (const FRequest* Request : Debug.StatsRequests)
+				{
+					Broker.Fail(*Request, EResultCode::Unavailable, NoStatsReason);
+				}
 				continue;
 			}
 
 			FVirtualShadowMapStatsResponseData StatsData;
 			StatsData.NPFDiagnosticMessages = NPFDiagnosticMessages;
+			const FInstancedStruct SerializedStatsData = FInstancedStruct::Make(StatsData);
 
-			FResponseBuilder Response;
-			// Copied: passes keep writing the stats buffer through a UAV without barriers.
-			Response.Buffers.Add({ .Name = TEXT("Stats"), .Buffer = StatsBufferRDG, .Flags = EResourceExportFlags::Copy });
-			Response.Data = FInstancedStruct::Make(StatsData);
-			Broker.Respond(GraphBuilder, *Debug.StatsRequest, MoveTemp(Response));
+			for (const FRequest* Request : Debug.StatsRequests)
+			{
+				FResponseBuilder Response;
+				// Copied: passes keep writing the stats buffer through a UAV without barriers.
+				Response.Buffers.Add({ .Name = TEXT("Stats"), .Buffer = StatsBufferRDG, .Flags = EResourceExportFlags::Copy });
+				Response.Data = SerializedStatsData;
+				Broker.Respond(GraphBuilder, *Request, MoveTemp(Response));
+			}
 		}
 	}
 #endif // VSM_ENABLE_VISUALIZATION
