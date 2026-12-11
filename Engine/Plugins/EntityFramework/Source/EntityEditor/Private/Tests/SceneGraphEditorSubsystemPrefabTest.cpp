@@ -4,6 +4,7 @@
 #include "AssetRegistry/AssetData.h"
 #include "Assets/AssetTypes.h"
 #include "Containers/UnrealString.h"
+#include "Engine/BlueprintGeneratedClass.h"
 #include "Entity.h"  // verse::entity::StaticClass(), for the CDO cases
 #include "EntityPrefab.h"
 #include "EntityTypeRegistry.h"
@@ -2160,6 +2161,39 @@ void FSceneGraphEditorSubsystemPrefabSpec::Define()
 			UE::SceneGraphScripting::AppendCoverageGaps(NestedLimited.CoverageGaps, Counters.CoverageGaps);
 			UE::SceneGraphScripting::LintPrefabDescription(Created.Prefab, NestedLimited);
 			TestTrue(TEXT("A walk that skipped nested contents discloses partial findings"), HasPartialFinding(NestedLimited));
+		});
+	});
+
+	Describe(TEXT("Prefab package guard"), [this]()
+	{
+		It(TEXT("Reports a generated class without a blueprint as another prefab's object, unless the class is cooked"), [this]()
+		{
+			UPackage* Package = CreatePackage(*FString::Printf(TEXT("/Temp/%s"), *UniqueAssetName()));
+			if (Package == nullptr)
+			{
+				AddError(TEXT("Could not create the scratch package"));
+				return;
+			}
+			// Not transient: the guard leaves transient objects out.
+			UBlueprintGeneratedClass* GeneratedClass = NewObject<UBlueprintGeneratedClass>(Package, TEXT("PackageGuardSpecClass_C"));
+			if (GeneratedClass == nullptr)
+			{
+				AddError(TEXT("Could not create the scratch class"));
+				return;
+			}
+			ON_SCOPE_EXIT
+			{
+				GeneratedClass->MarkAsGarbage();
+				Package->SetDirtyFlag(false);
+			};
+			const FName OwnerName(TEXT("PackageGuardSpecOwner"));
+
+			const TArray<FString> WithoutBlueprint = UEntityPrefab::FindOtherPrefabObjectsInPackage(Package->GetFName(), OwnerName);
+			TestTrue(TEXT("A class whose blueprint is gone is reported"), WithoutBlueprint.Num() == 1 && WithoutBlueprint[0] == GeneratedClass->GetName());
+
+			GeneratedClass->bCooked = true;
+			const TArray<FString> Cooked = UEntityPrefab::FindOtherPrefabObjectsInPackage(Package->GetFName(), OwnerName);
+			TestTrue(TEXT("A cooked class, which never has a blueprint, is not reported"), Cooked.IsEmpty());
 		});
 	});
 }

@@ -283,7 +283,12 @@ namespace EntityPrefabInternal
 		{
 			// A class whose blueprint is gone counts even if that blueprint was not a prefab: a prefab package is not meant to carry other blueprint classes
 			const UBlueprint* GeneratedBy = Cast<UBlueprint>(GeneratedClass->ClassGeneratedBy);
-			return GeneratedBy == nullptr || (GeneratedBy->IsA<UEntityPrefab>() && !IsOwner(GeneratedBy));
+			if (GeneratedBy == nullptr)
+			{
+				// A cooked class never has a blueprint, so a missing one does not mean it was deleted.
+				return !GeneratedClass->bCooked;
+			}
+			return GeneratedBy->IsA<UEntityPrefab>() && !IsOwner(GeneratedBy);
 		}
 		return false;
 	}
