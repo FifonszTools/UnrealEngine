@@ -3,6 +3,7 @@
 
 #include "SInsightsStatusBar.h"
 
+#include "Containers/Ticker.h"
 #include "CoreGlobals.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/Commands/Commands.h"
@@ -103,6 +104,19 @@ public:
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
+static TWeakPtr<SInsightsStatusBarWidget> GTraceEventHandler;
+
+static bool TryClaimTraceEvents(const TSharedRef<SInsightsStatusBarWidget>& InWidget)
+{
+	TSharedPtr<SInsightsStatusBarWidget> Handler = GTraceEventHandler.Pin();
+	if (!Handler.IsValid())
+	{
+		GTraceEventHandler = InWidget;
+		return true;
+	}
+	return Handler == InWidget;
+}
+
 TSharedRef<SWidget> CreateInsightsStatusBarWidget()
 {
 	return SNew(SInsightsStatusBarWidget);
@@ -130,19 +144,6 @@ void SInsightsStatusBarWidget::Tick(const FGeometry& AllottedGeometry, const dou
 	SCompoundWidget::Tick(AllottedGeometry, InCurrentTime, InDeltaTime);
 
 	bShouldUpdateChannels = true;
-
-	if (bShouldTryOpenLiveSession)
-	{
-		constexpr double Delay = 1.0;
-		OpenLiveSessionScheduledTime = InCurrentTime + Delay;
-		bShouldTryOpenLiveSession = false;
-	}
-
-	if (OpenLiveSessionScheduledTime > 0.0 && OpenLiveSessionScheduledTime <= InCurrentTime)
-	{
-		OpenLiveSessionScheduledTime = 0.0;
-		FUnrealInsightsLauncher::Get()->TryOpenTraceFromDestination(FTraceAuxiliary::GetTraceDestinationString());
-	}
 }
 
 void SInsightsStatusBarWidget::Construct(const FArguments& InArgs)
@@ -898,14 +899,26 @@ void SInsightsStatusBarWidget::ToggleBooleanSettingValue(const TCHAR* InSettingN
 
 void SInsightsStatusBarWidget::OnTraceStarted(FTraceAuxiliary::EConnectionType InTraceType, const FString& InTraceDestination)
 {
+	if (!TryClaimTraceEvents(SharedThis(this)))
+	{
+		return;
+	}
 	if (InTraceType == FTraceAuxiliary::EConnectionType::Network && GetBooleanSettingValue(OpenLiveSessionOnTraceStartSettingName))
 	{
-		bShouldTryOpenLiveSession = true;
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([](float)
+		{
+			FUnrealInsightsLauncher::Get()->TryOpenTraceFromDestination(FTraceAuxiliary::GetTraceDestinationString());
+			return false;
+		}), /*InDelay = */1.0f);
 	}
 }
 
 void SInsightsStatusBarWidget::OnTraceStopped(FTraceAuxiliary::EConnectionType InTraceType, const FString& InTraceDestination)
 {
+	if (!TryClaimTraceEvents(SharedThis(this)))
+	{
+		return;
+	}
 	if (GetBooleanSettingValue(OpenInsightsAfterTraceSettingName))
 	{
 		OpenLiveSession(InTraceDestination);
@@ -925,6 +938,10 @@ void SInsightsStatusBarWidget::OnTraceStopped(FTraceAuxiliary::EConnectionType I
 
 void SInsightsStatusBarWidget::OnSnapshotSaved(FTraceAuxiliary::EConnectionType InTraceType, const FString& InTraceDestination)
 {
+	if (!TryClaimTraceEvents(SharedThis(this)))
+	{
+		return;
+	}
 	if (GetBooleanSettingValue(OpenInsightsAfterTraceSettingName))
 	{
 		if (InTraceType == FTraceAuxiliary::EConnectionType::Network)
