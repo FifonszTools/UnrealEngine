@@ -157,6 +157,7 @@ public class WasmPlatform : Platform
 		("PageArgs", "ue-args", x => x),
 		("FirefoxArgs", "ue-args-firefox", x => x),
 		("MaxDevicePixelRatio", "ue-max-dpr", x => x),
+		("MaxCanvasDevicePixelRatio", "ue-max-canvas-dpr", x => x),
 		("StartMode", "ue-start", x => x.ToLowerInvariant()),
 		("KeyHint", "ue-hint", x => x),
 		("EndLinkUrl", "ue-end-link", x => x),
@@ -225,6 +226,12 @@ public class WasmPlatform : Platform
 			{
 				Page = SetMeta(Page, Meta, Convert(Unquote(Value)));
 			}
+		}
+
+		// Mobile LDR has no screen percentage, so a canvas denser than the scene would render the whole scene at its resolution
+		if (Config.GetBool("/Script/Engine.RendererSettings", "r.MobileHDR", out bool bMobileHDR) && !bMobileHDR)
+		{
+			Page = SetMeta(Page, "ue-max-canvas-dpr", "0");
 		}
 
 		bool bRelease = Params.ClientConfigsToBuild.Contains(UnrealTargetConfiguration.Shipping) || Params.ClientConfigsToBuild.Contains(UnrealTargetConfiguration.Test);

@@ -61,7 +61,6 @@ function fakeHost(search: string) {
       deviceMemoryGb: 16,
       cpus: 8,
       devicePixelRatio: 1,
-      touchScreen: false,
       canvasCss: { width: 1280, height: 720 },
       timeOrigin: 1000.5,
     },

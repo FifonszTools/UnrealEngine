@@ -4,6 +4,7 @@
 #include "WasmApplication.h"
 #include "WasmCursor.h"
 #include "WasmInputInterface.h"
+#include "HAL/IConsoleManager.h"
 #include "HAL/OutputDevices.h"
 
 #ifdef WASM_USE_SDL2
@@ -30,6 +31,41 @@ FWasmApplication* FWasmApplication::CreateWasmApplication()
 
 // The page owns the canvas size; the engine follows the canvas's render target size, not its CSS size.
 static volatile bool canvas_size_changed = false;
+
+// Browser main thread: the scene's share of the canvas resolution the page chose (Module.sceneScale), or 0 when the scene
+// renders at the canvas's full resolution.
+EM_JS(double, WasmApplication_GetSceneScale, (), {
+	var Scale = Module["sceneScale"];
+	return Scale > 0 && Scale < 1 ? Scale : 0;
+});
+
+// A canvas denser than the scene's resolution keeps the UI and text at the canvas's resolution, while the scene renders at
+// its own share and is upscaled.
+static void ApplySceneScale()
+{
+	double SceneScale = 0.0;
+	emscripten_proxy_sync(emscripten_proxy_get_system_queue(), emscripten_main_runtime_thread_id(),
+		[](void* OutScale) { *static_cast<double*>(OutScale) = WasmApplication_GetSceneScale(); }, &SceneScale);
+	if (SceneScale <= 0.0)
+	{
+		return;
+	}
+
+	// Mobile LDR has no screen percentage, so the scene renders at the canvas resolution (UAT stages such projects at 1x)
+	const IConsoleVariable* MobileHDR = IConsoleManager::Get().FindConsoleVariable(TEXT("r.MobileHDR"));
+	if (MobileHDR && MobileHDR->GetInt() == 0)
+	{
+		UE_LOGF(LogWasmApplication, Display, "Mobile LDR has no screen percentage: the scene renders at the canvas resolution");
+		return;
+	}
+
+	if (IConsoleVariable* SecondaryScreenPercentage = IConsoleManager::Get().FindConsoleVariable(TEXT("r.SecondaryScreenPercentage.GameViewport")))
+	{
+		// At project-setting priority, so a device profile, the command line or the console still wins
+		SecondaryScreenPercentage->Set(static_cast<float>(SceneScale * 100.0), ECVF_SetByProjectSetting);
+		UE_LOGF(LogWasmApplication, Display, "The scene renders at %.0f%% of the canvas resolution", SecondaryScreenPercentage->GetFloat());
+	}
+}
 
 extern "C"
 {
@@ -154,6 +190,13 @@ void FWasmApplication::PollGameDeviceState( const float TimeDelta )
 {
 	InputInterface->Tick(TimeDelta);
 	InputInterface->SendControllerEvents();
+
+	// The first poll comes after the engine's console variables exist
+	if (!bSceneScaleApplied)
+	{
+		bSceneScaleApplied = true;
+		ApplySceneScale();
+	}
 
 /*
 

@@ -48,4 +48,7 @@ private:
 
 	int32 WindowWidth;
 	int32 WindowHeight;
+
+	/** Game thread: the page's scene scale has been handed to the renderer (it is set once, on the first poll). */
+	bool bSceneScaleApplied = false;
 };

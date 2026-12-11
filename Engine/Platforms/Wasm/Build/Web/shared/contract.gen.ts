@@ -126,6 +126,10 @@ export const PAGE_SETTINGS = {
     "setting": "MaxDevicePixelRatio",
     "default": "1"
   },
+  "ue-max-canvas-dpr": {
+    "setting": "MaxCanvasDevicePixelRatio",
+    "default": "0"
+  },
   "ue-start": {
     "setting": "StartMode",
     "default": "auto"

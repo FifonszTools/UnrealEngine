@@ -114,16 +114,14 @@ export function extraArgs(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((a): a is string => typeof a === "string") : [];
 }
 
-// How many device pixels the canvas gets per CSS pixel. The 3D scene is capped at ue-max-dpr; a touch screen gets a denser
-// canvas so the UI and text stay sharp, and the engine renders the scene at its own share of it (Module.sceneScale).
-/** A touch screen's canvas density (the 3D scene keeps ue-max-dpr). */
-export const TOUCH_DPR = 2;
-
+// How many device pixels the canvas gets per CSS pixel. The 3D scene is capped at ue-max-dpr; the canvas follows the
+// screen's density up to ue-max-canvas-dpr so the UI and text stay sharp on a scaled screen, and the engine renders the
+// scene at its own share of it (Module.sceneScale).
 export interface CanvasInputs {
   readonly devicePixelRatio: number;
   readonly maxDpr: number;
-  /** Touch points and a coarse pointer: a phone or tablet, not a touch laptop. */
-  readonly touchScreen: boolean;
+  /** ue-max-canvas-dpr: the canvas density cap; at or below the scene's density the canvas keeps the scene's. */
+  readonly maxCanvasDpr: number;
   readonly cssWidth: number;
   readonly cssHeight: number;
 }
@@ -137,11 +135,17 @@ export interface CanvasSize {
   readonly sceneScale: number | null;
 }
 
+/** WebGPU's guaranteed maxTextureDimension2D: a denser canvas stays within it, or the engine's viewport check fails. */
+const MAX_CANVAS_PIXELS = 8192;
+
 export function canvasSize(i: CanvasInputs): CanvasSize {
-  const device = i.devicePixelRatio || 1;
+  // A ratio within float noise of a whole number (as an emulated screen reports) snaps to it; zoom ratios keep theirs
+  const raw = i.devicePixelRatio || 1;
+  const device = Math.abs(raw - Math.round(raw)) < 0.01 ? Math.round(raw) : raw;
   const scene = Math.min(device, i.maxDpr || 1);
-  const dense = i.touchScreen && TOUCH_DPR > scene && i.cssWidth > 0 && i.cssHeight > 0;
-  const dpr = dense ? Math.min(device, TOUCH_DPR) : scene;
+  const dense = i.maxCanvasDpr > scene && i.cssWidth > 0 && i.cssHeight > 0;
+  const fits = MAX_CANVAS_PIXELS / Math.max(i.cssWidth, i.cssHeight);
+  const dpr = dense ? Math.max(scene, Math.min(device, i.maxCanvasDpr, fits)) : scene;
   return {
     width: Math.round(i.cssWidth * dpr),
     height: Math.round(i.cssHeight * dpr),

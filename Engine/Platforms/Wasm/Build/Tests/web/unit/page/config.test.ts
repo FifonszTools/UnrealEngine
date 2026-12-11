@@ -26,6 +26,7 @@ const refusals: [string, string, string][] = [
   ["listed values", "ue-crash-consent", "sometimes"],
   ["page-only choices", "ue-start", "later"],
   ["numbers", "ue-max-dpr", "lots"],
+  ["negative numbers", "ue-max-canvas-dpr", "-1"],
 ];
 for (const [name, setting, value] of refusals) {
   test(`a value outside its ${name} is refused and logged`, () => {

@@ -433,8 +433,9 @@ EM_BOOL FWasmInputInterface::MouseCallbackBrowserThread(int eventType, const Ems
 		Event.Button = e->button;
 		Event.X = float(double(e->targetX) * Scale);
 		Event.Y = float(double(e->targetY) * Scale);
-		Event.DX = float(double(e->movementX) * Scale);
-		Event.DY = float(double(e->movementY) * Scale);
+		// Movement stays in CSS pixels, so mouse-look speed doesn't change with the canvas's density
+		Event.DX = float(e->movementX);
+		Event.DY = float(e->movementY);
 		Event.bPointerLocked = bPointerLocked;
 		if (eventType == EMSCRIPTEN_EVENT_MOUSEMOVE && bResetRawMouseBaseline)
 		{

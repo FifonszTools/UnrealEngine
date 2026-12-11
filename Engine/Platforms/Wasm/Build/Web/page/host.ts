@@ -43,7 +43,6 @@ export interface PageFacts {
   readonly deviceMemoryGb: number | null;
   readonly cpus: number;
   readonly devicePixelRatio: number;
-  readonly touchScreen: boolean;
   readonly canvasCss: { readonly width: number; readonly height: number };
   /** performance.timeOrigin. */
   readonly timeOrigin: number;

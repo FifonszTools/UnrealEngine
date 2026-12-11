@@ -254,7 +254,7 @@ async function commandLine(
   const canvas = canvasSize({
     devicePixelRatio: h.facts.devicePixelRatio,
     maxDpr: numberOf(s, "ue-max-dpr"),
-    touchScreen: h.facts.touchScreen,
+    maxCanvasDpr: numberOf(s, "ue-max-canvas-dpr"),
     cssWidth: h.facts.canvasCss.width,
     cssHeight: h.facts.canvasCss.height,
   });

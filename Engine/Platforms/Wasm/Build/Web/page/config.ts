@@ -12,9 +12,10 @@ const MORE_CHOICES: Partial<Record<SettingName, readonly string[]>> = {
   "ue-persist": ["load", "ready", "never"],
 };
 
-/** Settings that must read as a whole number of at least 0. */
+/** Settings that must read as a number of at least 0. */
 const NUMBERS: readonly SettingName[] = [
   "ue-max-dpr",
+  "ue-max-canvas-dpr",
   "ue-min-cpus",
   "ue-min-memory-gb",
   "ue-pool-ios",

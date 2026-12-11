@@ -200,7 +200,6 @@ const host: Host = {
     deviceMemoryGb: (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? null,
     cpus: navigator.hardwareConcurrency || 0,
     devicePixelRatio: window.devicePixelRatio,
-    touchScreen: navigator.maxTouchPoints > 0 && window.matchMedia("(pointer: coarse)").matches,
     canvasCss: { width: canvas.clientWidth, height: canvas.clientHeight },
     timeOrigin: performance.timeOrigin,
   },
