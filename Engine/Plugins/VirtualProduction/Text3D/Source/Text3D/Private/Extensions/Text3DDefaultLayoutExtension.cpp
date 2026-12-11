@@ -27,7 +27,7 @@
 #include "Text3DComponent.h"
 
 #if WITH_FREETYPE
-#include "Fonts/SlateTextShaper.h"
+#include "Fonts/TextShaper.h"
 #endif
 
 FName UText3DDefaultLayoutExtension::GetUseMaxWidthPropertyName()

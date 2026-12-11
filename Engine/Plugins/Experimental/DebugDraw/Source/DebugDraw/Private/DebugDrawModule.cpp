@@ -15,6 +15,7 @@
 #include "Engine/FontFace.h"
 #include "Engine/World.h"
 #include "Fonts/FontCache.h"
+#include "Fonts/SlateFontAliases.h"
 #include "Fonts/SlateFontInfo.h"
 #include "Framework/Application/SlateApplication.h"
 #include "HAL/IConsoleManager.h"

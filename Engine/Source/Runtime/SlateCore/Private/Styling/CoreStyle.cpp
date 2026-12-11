@@ -11,7 +11,7 @@
 #include "Styling/SlateStyleRegistry.h"
 #include "Styling/SlateStyle.h"
 #include "Styling/SlateTypes.h"
-#include "Fonts/LegacySlateFontInfoCache.h"
+#include "Fonts/LegacyFontInfoCache.h"
 #include "Misc/CommandLine.h"
 
 #define RootToContentDir Style->RootToContentDir
@@ -109,14 +109,14 @@ public:
 
 TSharedRef<const FCompositeFont> FCoreStyle::GetDefaultFont()
 {
-	// FCoreStyle::GetDefaultFont is an alias so that the default font from FLegacySlateFontInfoCache can be acccessed outside of SlateCore (FLegacySlateFontInfoCache is private)
-	return FLegacySlateFontInfoCache::Get().GetDefaultFont();
+	// FCoreStyle::GetDefaultFont is an alias so that the default font from FLegacyFontInfoCache can be accessed outside of FontCore and SlateCore (FLegacyFontInfoCache is internal to FontCore)
+	return FLegacyFontInfoCache::Get().GetDefaultFont();
 }
 
 TSharedRef<const FCompositeFont> FCoreStyle::GetIconFont()
 {
 #if WITH_EDITOR
-	return FLegacySlateFontInfoCache::Get().GetCompositeFont(TEXT("Editor/Slate/Fonts/FontAwesome.ttf"), EFontHinting::Default).ToSharedRef();
+	return FLegacyFontInfoCache::Get().GetCompositeFont(TEXT("Editor/Slate/Fonts/FontAwesome.ttf"), EFontHinting::Default).ToSharedRef();
 #else
 	return GetDefaultFont();
 #endif

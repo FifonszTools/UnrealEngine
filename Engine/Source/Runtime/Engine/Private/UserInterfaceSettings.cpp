@@ -3,6 +3,7 @@
 
 #include "Engine/UserInterfaceSettings.h"
 
+#include "Fonts/SlateFontAliases.h"
 #include "Logging/MessageLog.h"
 #include "Fonts/FontCache.h"
 #include "HAL/IConsoleManager.h"

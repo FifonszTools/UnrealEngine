@@ -12,10 +12,15 @@ public class SlateCore : ModuleRules
 				"Core",
 				"CoreUObject",
 				"DeveloperSettings",
+				"FontCore",
 				"InputCore",
 				"Json",
 				"TraceLog",
 			});
+
+		// UBT links only direct dependencies; this also links FontCore into every module that depends on SlateCore,
+		// so code that uses font types through SlateCore headers links without listing FontCore itself.
+		PublicLinkDependencyModuleNames.Add("FontCore");
 
 		PrivateDependencyModuleNames.AddRange([
 			"ImageCore",
@@ -31,28 +36,7 @@ public class SlateCore : ModuleRules
 
 		if (Target.Type != TargetType.Server)
 		{
-			if (Target.bCompileFreeType)
-			{
-				AddEngineThirdPartyPrivateStaticDependencies(Target, "FreeType2");
-				PublicDefinitions.Add("WITH_FREETYPE=1");
-			}
-			else
-			{
-				PublicDefinitions.Add("WITH_FREETYPE=0");
-			}
-
-			if (Target.bCompileICU)
-			{
-				AddEngineThirdPartyPrivateStaticDependencies(Target, "ICU");
-			}
-
-			AddEngineThirdPartyPrivateStaticDependencies(Target, "HarfBuzz");
 			AddEngineThirdPartyPrivateStaticDependencies(Target, "Nanosvg");
-		}
-		else
-		{
-			PublicDefinitions.Add("WITH_FREETYPE=0");
-			PublicDefinitions.Add("WITH_HARFBUZZ=0");
 		}
 
 		if (Target.Platform == UnrealTargetPlatform.Win64)

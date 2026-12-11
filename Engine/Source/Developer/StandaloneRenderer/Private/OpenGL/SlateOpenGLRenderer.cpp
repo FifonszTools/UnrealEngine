@@ -4,6 +4,7 @@
 #include "OpenGL/SlateOpenGLRenderer.h"
 #include "Fonts/FontTypes.h"
 #include "Fonts/FontCache.h"
+#include "Fonts/SlateFontAliases.h"
 #include "Types/SlateVector2.h"
 #include "Widgets/SWindow.h"
 #include "OpenGL/SlateOpenGLTextures.h"

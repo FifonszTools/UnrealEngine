@@ -1,7 +1,6 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-using System.IO;
 using UnrealBuildTool;
 
 public class Text3D : ModuleRules
@@ -21,6 +20,7 @@ public class Text3D : ModuleRules
 		PrivateDependencyModuleNames.AddRange(new string[] 
 		{
 			"DeveloperSettings",
+			"FontCore",
 			"GeometryAlgorithms",
 			"GeometryCore",
 			"GeometryFramework",
@@ -52,13 +52,6 @@ public class Text3D : ModuleRules
 		PrivateIncludePathModuleNames.AddRange(new string[]
 		{
 			"Settings",
-		});
-
-		// Needed to reference underlying FreeType info
-		// @todo: Move font vector handling to new module ("FontCore") - don't expose FT directly?
-		string EnginePath = Path.GetFullPath(Target.RelativeEnginePath);
-		PrivateIncludePaths.AddRange(new string[]  {
-			Path.Combine(EnginePath, "Source/Runtime/SlateCore/Private")
 		});
 	}
 }

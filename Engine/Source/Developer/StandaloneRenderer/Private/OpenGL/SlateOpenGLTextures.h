@@ -7,6 +7,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Fonts/SlateFontAliases.h"
 #include "Textures/SlateShaderResource.h"
 #include "Fonts/FontTypes.h"
 #include "Textures/SlateUpdatableTexture.h"

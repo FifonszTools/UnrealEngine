@@ -8,6 +8,7 @@
 #include "Engine/Font.h"
 #include "Engine/Texture2D.h"
 #include "Fonts/FontCache.h"
+#include "Fonts/SlateFontAliases.h"
 #include "Framework/Application/SlateApplication.h"
 #include "EngineFontServices.h"
 #include "Engine/FontFace.h"
@@ -474,7 +475,7 @@ const FCompositeFont* UFont::GetCompositeFont() const
 				return &GetInternalCompositeFont();
 
 			case ERuntimeFontSource::CoreStyleDefault:
-				// Note: Returning this as a raw pointer is safe (for use on the stack), as FLegacySlateFontInfoCache keeps the FCompositeFont alive as long as Slate is initialized
+				// Note: Returning this as a raw pointer is safe (for use on the stack), as FLegacyFontInfoCache keeps the FCompositeFont alive as long as Slate is initialized
 				return &FCoreStyle::GetDefaultFont().Get();
 
 			default:

@@ -3,6 +3,7 @@
 
 #include "EngineFontServices.h"
 #include "Fonts/FontCache.h"
+#include "Fonts/SlateFontAliases.h"
 #include "Framework/Application/SlateApplication.h"
 
 FEngineFontServices* FEngineFontServices::Instance = nullptr;

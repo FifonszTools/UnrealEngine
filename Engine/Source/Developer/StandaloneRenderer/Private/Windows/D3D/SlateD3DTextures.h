@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "Fonts/SlateFontAliases.h"
 #include "Textures/SlateShaderResource.h"
 #include "Textures/SlateUpdatableTexture.h"
 #include "Textures/TextureAtlas.h"

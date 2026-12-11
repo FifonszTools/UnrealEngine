@@ -4,6 +4,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Fonts/SlateFontAliases.h"
 #include "Textures/TextureAtlas.h"
 
 class FRHICommandListImmediate;

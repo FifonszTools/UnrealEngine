@@ -6,7 +6,7 @@
 #include "Containers/Array.h"
 #include "Containers/UnrealString.h"
 #include "Fonts/FontCache.h"
-#include "Fonts/SlateTextShaper.h"
+#include "Fonts/TextShaper.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/Text/RichTextLayoutMarshaller.h"
 #include "Framework/Text/ShapedTextCache.h"

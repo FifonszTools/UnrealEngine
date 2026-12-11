@@ -3,6 +3,7 @@
 
 #include "Widgets/SWidgetReflector.h"
 
+#include "Fonts/SlateFontAliases.h"
 #include "ISlateReflectorModule.h"
 #include "SlateReflectorModule.h"
 #include "Rendering/DrawElements.h"

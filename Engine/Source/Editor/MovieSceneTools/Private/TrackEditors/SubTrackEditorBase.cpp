@@ -3,6 +3,7 @@
 
 #include "TrackEditors/SubTrackEditorBase.h"
 #include "Fonts/FontCache.h"
+#include "Fonts/SlateFontAliases.h"
 #include "FrameNumberDisplayFormat.h"
 #include "FrameNumberNumericInterface.h"
 #include "MovieScene.h"

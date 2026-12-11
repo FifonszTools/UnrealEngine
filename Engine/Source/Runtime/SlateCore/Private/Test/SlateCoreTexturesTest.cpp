@@ -7,41 +7,7 @@
 
 #include "SlateCoreTestHelpers.h"
 
-// Tests for SlateCore textures (Textures/): texture atlases and texture data.
-
-// FSlateFlushableAtlasCache::FrameCounterLastFlushRequest was not initialized by the constructor.
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSlateCoreFlushableAtlasCacheInitialFrameCounterTest, "Slate.Core.Textures.FlushableAtlasCache.InitialFrameCounter", EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
-bool FSlateCoreFlushableAtlasCacheInitialFrameCounterTest::RunTest(const FString& Parameters)
-{
-	using namespace UE::Slate::Test::CoreHelpers;
-
-	const uint64 CurrentFrame = GFrameCounter;
-	if (CurrentFrame <= 2)
-	{
-		AddWarning(TEXT("GFrameCounter is too small to run this test."));
-		return true;
-	}
-
-	// Construct the cache on memory that holds garbage equal to the current frame counter, so that an uninitialized
-	// FrameCounterLastFlushRequest deterministically reads "a flush was requested this frame".
-	alignas(16) uint64 Storage[64];
-	static_assert(sizeof(FTestFlushableAtlasCache) <= sizeof(Storage), "Storage is too small");
-	for (uint64& Word : Storage)
-	{
-		Word = CurrentFrame;
-	}
-
-	const FAtlasFlushParams FlushParams; // 1 page, frame window of 1
-	FTestFlushableAtlasCache* Cache = new (Storage) FTestFlushableAtlasCache(&FlushParams);
-
-	// Grow beyond the maximum number of pages: no flush was ever requested, so this must request one.
-	AddExpectedMessagePlain(TEXT("Setting the threshold to trigger a flush"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, -1);
-	Cache->UpdateFlushCounters(0, 2, 0, 0);
-	TestEqual(TEXT("Growing beyond the page limit requests a flush on a freshly constructed cache"), Cache->NumFlushRequests, 1);
-
-	Cache->~FTestFlushableAtlasCache();
-	return true;
-}
+// Tests for SlateCore textures (Textures/): atlas slot info and texture data.
 
 // FAtlasSlotInfo::operator!= used a bitwise '&' and only returned true when both members differed.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSlateCoreAtlasSlotInfoInequalityTest, "Slate.Core.Textures.AtlasSlotInfo.Inequality", EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)

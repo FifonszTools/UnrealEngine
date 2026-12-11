@@ -4,6 +4,7 @@
 #include "Rendering/SlateRenderer.h"
 #include "Textures/SlateAtlasProvider.h"
 #include "Fonts/FontCache.h"
+#include "Fonts/FontCoreGlobals.h"
 #include "Fonts/FontMeasure.h"
 #include "Widgets/SWindow.h"
 #include "RenderFrame.h"
@@ -24,7 +25,7 @@ FSlateFontServices::FSlateFontServices(TSharedRef<class FFontCache> InGameThread
 	, GameThreadFontMeasure(FSlateFontMeasure::Create(GameThreadFontCache))
 	, RenderThreadFontMeasure((GameThreadFontCache == RenderThreadFontCache) ? GameThreadFontMeasure : FSlateFontMeasure::Create(RenderThreadFontCache))
 {
-	UE_LOGF(LogSlate, Log, "SlateFontServices - WITH_FREETYPE: %d, WITH_HARFBUZZ: %d", WITH_FREETYPE, WITH_HARFBUZZ);
+	UE_LOGF(LogSlate, Log, "SlateFontServices - WITH_FREETYPE: %d, WITH_HARFBUZZ: %d", WITH_FREETYPE, UE::FontCore::IsHarfBuzzEnabled() ? 1 : 0);
 	
 	GameThreadFontCache->OnReleaseResources().AddRaw(this, &FSlateFontServices::HandleFontCacheReleaseResources);
 

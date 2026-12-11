@@ -3,6 +3,7 @@
 
 #include "Slate3DRenderer.h"
 #include "Fonts/FontCache.h"
+#include "Fonts/SlateFontAliases.h"
 #include "Materials/MaterialRenderProxy.h"
 #include "Widgets/SWindow.h"
 #include "SceneUtils.h"

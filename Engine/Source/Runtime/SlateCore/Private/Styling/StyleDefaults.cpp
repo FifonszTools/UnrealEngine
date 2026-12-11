@@ -2,7 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "Styling/StyleDefaults.h"
-#include "Fonts/LegacySlateFontInfoCache.h"
+#include "Fonts/LegacyFontInfoCache.h"
 
 const FSlateBrush* FStyleDefaults::GetNoBrush()
 {
@@ -12,7 +12,7 @@ const FSlateBrush* FStyleDefaults::GetNoBrush()
 
 const FSlateFontInfo FStyleDefaults::GetFontInfo(uint16 Size)
 {
-	return FSlateFontInfo(FLegacySlateFontInfoCache::Get().GetDefaultFont(), Size, TEXT("Regular"));
+	return FSlateFontInfo(FLegacyFontInfoCache::Get().GetDefaultFont(), Size, TEXT("Regular"));
 }
 
 float FStyleDefaults::DefaultFloat = 0.0f;

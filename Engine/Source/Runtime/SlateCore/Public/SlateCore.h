@@ -87,6 +87,7 @@ MONOLITHIC_HEADER_BOILERPLATE()
 #include "Fonts/ShapedTextFwd.h"
 #include "Fonts/FontCache.h"
 #include "Fonts/FontMeasure.h"
+#include "Fonts/SlateFontAliases.h"
 
 // Brushes
 #include "Brushes/SlateBorderBrush.h"

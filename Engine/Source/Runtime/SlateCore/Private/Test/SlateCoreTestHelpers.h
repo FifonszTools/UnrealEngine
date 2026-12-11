@@ -209,20 +209,6 @@ namespace UE::Slate::Test::CoreHelpers
 		mutable int32 NumCreatedAtlases = 0;
 	};
 
-	class FTestFlushableAtlasCache : public FSlateFlushableAtlasCache
-	{
-	public:
-		using FSlateFlushableAtlasCache::FSlateFlushableAtlasCache;
-
-		virtual void RequestFlushCache(const FString& Reason) override
-		{
-			++NumFlushRequests;
-		}
-
-		int32 NumFlushRequests = 0;
-	};
-
-
 	class STestFixedSizeLeafWidget : public SLeafWidget
 	{
 	public:

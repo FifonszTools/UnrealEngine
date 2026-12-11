@@ -3,6 +3,7 @@
 
 #include "Framework/Text/ShapedTextCache.h"
 #include "Fonts/FontCache.h"
+#include "Fonts/SlateFontAliases.h"
 #include "Internationalization/IBreakIterator.h"
 #include "Internationalization/BreakIterator.h"
 #include "Trace/SlateMemoryTags.h"

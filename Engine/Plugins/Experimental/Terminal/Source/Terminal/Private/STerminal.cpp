@@ -3,6 +3,7 @@
 
 #include "STerminal.h"
 
+#include "Fonts/SlateFontAliases.h"
 #include "ITerminalSession.h"
 #include "TerminalKeyTranslator.h"
 #include "TerminalSettings.h"

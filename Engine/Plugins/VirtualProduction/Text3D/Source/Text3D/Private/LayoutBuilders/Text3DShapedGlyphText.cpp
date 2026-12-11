@@ -5,7 +5,7 @@
 #include "Misc/EnumerateRange.h"
 
 #if WITH_FREETYPE
-#include "Fonts/SlateTextShaper.h"
+#include "Fonts/TextShaper.h"
 #endif
 
 namespace UE::Text3D::Layout

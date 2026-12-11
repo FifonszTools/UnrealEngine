@@ -5,6 +5,7 @@
 
 #include "CoreMinimal.h"
 #include "Fonts/FontTypes.h"
+#include "Fonts/SlateFontAliases.h"
 #include "Textures/SlateShaderResource.h"
 #include "TextureResource.h"
 

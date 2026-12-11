@@ -4,6 +4,7 @@
 #pragma once
 
 #include "AutoRTFM/Defines.h"
+#include "Fonts/SlateFontAliases.h"
 #include "Styling/SlateBrush.h"
 #include "Textures/TextureAtlas.h"
 #include "Types/SlateVector2.h"

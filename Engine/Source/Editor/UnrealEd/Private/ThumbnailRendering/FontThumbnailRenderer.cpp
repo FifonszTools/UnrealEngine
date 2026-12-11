@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "ThumbnailRendering/FontThumbnailRenderer.h"
+#include "Fonts/SlateFontAliases.h"
 #include "Fonts/SlateFontInfo.h"
 #include "Fonts/FontCache.h"
 #include "Framework/Application/SlateApplication.h"

@@ -11,6 +11,7 @@
 #include "EngineFontServices.h"
 #include "Fonts/CompositeFont.h"
 #include "Fonts/FontCache.h"
+#include "Fonts/SlateFontAliases.h"
 #include "HAL/FileManager.h"
 #include "Misc/Paths.h"
 #include "Tests/TestHarnessAdapter.h"

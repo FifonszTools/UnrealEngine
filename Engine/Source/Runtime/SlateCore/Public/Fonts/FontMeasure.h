@@ -5,6 +5,7 @@
 #include "AutoRTFM/Defines.h"
 #include "CoreMinimal.h"
 #include "Fonts/FontTypes.h"
+#include "Fonts/SlateFontAliases.h"
 #include "Types/SlateVector2.h"
 
 #define UE_API SLATECORE_API
