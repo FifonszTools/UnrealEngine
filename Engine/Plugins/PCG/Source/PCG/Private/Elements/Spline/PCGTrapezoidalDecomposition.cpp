@@ -329,7 +329,8 @@ FPCGDataTypeIdentifier UPCGTrapezoidalDecompositionSettings::GetCurrentPinTypesI
 	{
 		if (InPin->Properties.Label == PCGPinConstants::DefaultOutputLabel)
 		{
-			return GetTypeUnionIDOfIncidentEdges(PCGPinConstants::DefaultInputLabel);
+			const FPCGDataTypeIdentifier InputTypeUnion = GetTypeUnionIDOfIncidentEdges(PCGPinConstants::DefaultInputLabel);
+			return InputTypeUnion.IsValid() ? InputTypeUnion : InPin->Properties.AllowedTypes;
 		}
 		else if (InPin->Properties.Label == PCGTrapezoidalDecompositionConstants::DecomposedPointsLabel)
 		{
