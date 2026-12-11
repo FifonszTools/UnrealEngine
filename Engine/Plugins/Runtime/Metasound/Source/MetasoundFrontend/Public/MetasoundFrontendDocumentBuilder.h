@@ -842,6 +842,8 @@ PRAGMA_ENABLE_EXPERIMENTAL_WARNINGS
 	// Sets the given graph variable's default.
 	UE_API bool SetGraphVariableDefault(FName VariableName, FMetasoundFrontendLiteral InDefaultLiteral, const FGuid* InPageID = nullptr);
 
+	UE_API bool SetGraphVariableDataType(FName VariableName, FName DataType, const FGuid* InPageID = nullptr);
+
 #if WITH_EDITORONLY_DATA
 	// Sets the given graph variable's description.
 	UE_API bool SetGraphVariableDescription(FName VariableName, FText Description, const FGuid* InPageID = nullptr);
