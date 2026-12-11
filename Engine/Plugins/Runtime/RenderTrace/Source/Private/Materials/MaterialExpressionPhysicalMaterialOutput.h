@@ -13,6 +13,7 @@
 
 class UPhysicalMaterial;
 
+#if WITH_EDITOR
 /** Structure linking a material expression input with a physical material. For use by UMaterialExpressionPhysicalMaterialOutput. */
 USTRUCT()
 struct FPhysicalMaterialTraceInput
@@ -33,7 +34,6 @@ struct FPhysicalMaterialTraceInput
 /** 
  * Custom output node to write out physical material weights.
  */
-#if WITH_EDITOR
 UCLASS(MinimalAPI, collapsecategories, hidecategories=Object)
 class UMaterialExpressionPhysicalMaterialOutput : public UMaterialExpressionCustomOutput
 {
@@ -43,7 +43,6 @@ class UMaterialExpressionPhysicalMaterialOutput : public UMaterialExpressionCust
 	UPROPERTY(EditAnywhere, Category = PhysicalMaterial)
 	TArray<FPhysicalMaterialTraceInput> Inputs;
 
-#if WITH_EDITOR
 	UE_API const UPhysicalMaterial* GetInputMaterialFromMap(int32 Index) const;
 	UE_API void FillMaterialNames();
 
@@ -62,7 +61,6 @@ class UMaterialExpressionPhysicalMaterialOutput : public UMaterialExpressionCust
 	UE_API virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	UE_API virtual void Build(FMaterialEmitter& Emitter) override;
 	//~ End UMaterialExpression Interface
-#endif
 
 	//~ Begin UMaterialExpressionCustomOutput Interface
 	UE_API virtual int32 GetNumOutputs() const override;

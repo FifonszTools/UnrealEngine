@@ -18,6 +18,7 @@ class UTexture;
 struct FPropertyChangedEvent;
 struct FMaterialParameterInfo;
 
+#if WITH_EDITOR
 UENUM()
 enum ELandscapeLayerBlendType : int
 {
@@ -73,7 +74,6 @@ struct FLayerBlendInput
 	}
 };
 
-#if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
 class UMaterialExpressionLandscapeLayerBlend : public UMaterialExpression
 {

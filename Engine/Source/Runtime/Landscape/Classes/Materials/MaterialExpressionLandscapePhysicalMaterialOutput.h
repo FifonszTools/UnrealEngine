@@ -10,6 +10,7 @@
 
 #define UE_API LANDSCAPE_API
 
+#if WITH_EDITOR
 /** Structure linking a material expression input with a physical material. For use by UMaterialExpressionLandscapePhysicalMaterialOutput. */
 USTRUCT()
 struct FPhysicalMaterialInput
@@ -27,7 +28,6 @@ struct FPhysicalMaterialInput
 	{}
 };
 
-#if WITH_EDITOR
 /** 
  * Custom output node to write out physical material weights.
  * This can be used to generate the dominant physical material for each point on a landscape.

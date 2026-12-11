@@ -3,7 +3,9 @@
 
 #include "Materials/MaterialExpressionPhysicalMaterialOutput.h"
 
+#if WITH_EDITOR
 #include "EdGraph/EdGraphNode.h"
+#include "Editor/IEditorMaterialGraphProvider.h"
 #include "MaterialCompiler.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialEngineData.h"
@@ -12,9 +14,6 @@
 #include "Materials/MaterialInterfaceEngineData.h"
 #include "Materials/Translation/MaterialEmitter.h"
 #include "PhysicalMaterials/PhysicalMaterial.h"
-
-#if WITH_EDITOR
-#include "Editor/IEditorMaterialGraphProvider.h"
 #endif // WITH_EDITOR
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialExpressionPhysicalMaterialOutput)
@@ -36,15 +35,11 @@ UMaterialExpressionPhysicalMaterialOutput::UMaterialExpressionPhysicalMaterialOu
 	};
 	static FConstructorStatics ConstructorStatics;
 
-#if WITH_EDITORONLY_DATA
 	MenuCategories.Add(ConstructorStatics.NAME_RenderTrace);
 
 	// No outputs
 	Outputs.Reset();
-#endif
 }
-
-#if WITH_EDITOR
 
 const UPhysicalMaterial* UMaterialExpressionPhysicalMaterialOutput::GetInputMaterialFromMap(int32 Index) const
 {
@@ -185,8 +180,6 @@ void UMaterialExpressionPhysicalMaterialOutput::PostEditChangeProperty(FProperty
 		}
 	}
 }
-
-#endif // WITH_EDITOR
 
 int32 UMaterialExpressionPhysicalMaterialOutput::GetNumOutputs() const 
 { 

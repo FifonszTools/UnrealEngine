@@ -17,6 +17,7 @@
 class ULandscapeGrassType;
 struct FPropertyChangedEvent;
 
+#if WITH_EDITOR
 USTRUCT()
 struct FGrassInput
 {
@@ -41,7 +42,6 @@ struct FGrassInput
 	{}
 };
 
-#if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
 class UMaterialExpressionLandscapeGrassOutput : public UMaterialExpressionCustomOutput
 {
