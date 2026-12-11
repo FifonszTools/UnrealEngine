@@ -21,7 +21,7 @@ struct FOrbitPitchRange
 	UPROPERTY(BlueprintReadWrite, Category = "SemanticSearch")
 	float Max = 90.f;
 
-	/** Degrees between elevation rings. Default 22.5 gives 4 rings. */
+	/** Degrees between elevation rings. Default 22.5 gives 5 rings, Max included (0 to 90, with 90 clamped to 89). */
 	UPROPERTY(BlueprintReadWrite, Category = "SemanticSearch")
 	float Step = 22.5f;
 };
@@ -45,7 +45,7 @@ struct FOrbitYawRange
 	float Step = 45.f;
 };
 
-/** Camera orbit grid. Default 32 candidates: 4 elevation rings × 8 directions. */
+/** Camera orbit grid. Default 40 candidates: 5 elevation rings x 8 directions. */
 USTRUCT(BlueprintType)
 struct FOrbitAngleGrid
 {
@@ -80,7 +80,7 @@ struct FOrbitSettings
 	UPROPERTY(BlueprintReadWrite, Category = "SemanticSearch")
 	float Padding = 0.05f;
 
-	/** Camera orbit grid. 32 candidates by default (4 rings × 8 directions). */
+	/** Camera orbit grid. 40 candidates by default (5 rings x 8 directions). */
 	UPROPERTY(BlueprintReadWrite, Category = "SemanticSearch")
 	FOrbitAngleGrid AngleGrid;
 };

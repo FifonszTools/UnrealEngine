@@ -58,18 +58,29 @@ public:
 	FScopedCustomDepthCVar()
 	{
 		if (IConsoleVariable* CV = IConsoleManager::Get().FindConsoleVariable(TEXT("r.CustomDepth")))
-		{ PreviousValue = CV->GetInt(); CV->Set(3, ECVF_SetByConsole); }
+		{ 
+			PreviousValue = CV->GetInt();
+		 	PreviousFlags = CV->GetFlags();
+		 	CV->Set(3, ECVF_SetByConsole);
+		 }
 	}
 	~FScopedCustomDepthCVar()
 	{
 		if (PreviousValue.IsSet())
+		{
 			if (IConsoleVariable* CV = IConsoleManager::Get().FindConsoleVariable(TEXT("r.CustomDepth")))
+			{
 				CV->Set(PreviousValue.GetValue(), ECVF_SetByConsole);
+				// Otherwise the CVar keeps console priority, and later Project Settings or ini changes are ignored.
+				CV->SetFlags(PreviousFlags);
+			}
+		}
 	}
 	FScopedCustomDepthCVar(const FScopedCustomDepthCVar&) = delete;
 	FScopedCustomDepthCVar& operator=(const FScopedCustomDepthCVar&) = delete;
 private:
 	TOptional<int32> PreviousValue;
+	EConsoleVariableFlags PreviousFlags = ECVF_Default;
 };
 
 class FScopedPrimitiveCustomDepth
@@ -594,6 +605,7 @@ bool FOrbitCaptureState::SetupMaskCapture(UWorld* InWorld)
 {
 	FActorSpawnParameters SpawnParams;
 	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	SpawnParams.ObjectFlags |= RF_Transient;
 	ASceneCapture2D* MaskActorPtr =
 		InWorld->SpawnActor<ASceneCapture2D>(ASceneCapture2D::StaticClass(),
 		FTransform::Identity, SpawnParams);
@@ -660,6 +672,7 @@ bool FOrbitCaptureState::SetupDepthCapture(UWorld* InWorld)
 {
 	FActorSpawnParameters SpawnParams;
 	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	SpawnParams.ObjectFlags |= RF_Transient;
 	ASceneCapture2D* DepthActorPtr =
 		InWorld->SpawnActor<ASceneCapture2D>(ASceneCapture2D::StaticClass(),
 		FTransform::Identity, SpawnParams);
@@ -707,6 +720,7 @@ bool FOrbitCaptureState::SetupNormalCapture(UWorld* InWorld)
 {
 	FActorSpawnParameters SpawnParams;
 	SpawnParams.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	SpawnParams.ObjectFlags |= RF_Transient;
 	ASceneCapture2D* NormalActorPtr =
 		InWorld->SpawnActor<ASceneCapture2D>(ASceneCapture2D::StaticClass(),
 		FTransform::Identity, SpawnParams);

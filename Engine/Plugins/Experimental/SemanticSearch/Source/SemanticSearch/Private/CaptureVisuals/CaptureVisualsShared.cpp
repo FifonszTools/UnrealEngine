@@ -319,6 +319,8 @@ FCaptureActorSetup SpawnCaptureActor(
 
 	FActorSpawnParameters SpawnP;
 	SpawnP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	// Transient, so spawning and destroying it in an editor world dirties neither the level nor an external actor package.
+	SpawnP.ObjectFlags |= RF_Transient;
 	ASceneCapture2D* Actor = World->SpawnActor<ASceneCapture2D>(
 		ASceneCapture2D::StaticClass(), FTransform::Identity, SpawnP);
 	if (!Actor) return {};
