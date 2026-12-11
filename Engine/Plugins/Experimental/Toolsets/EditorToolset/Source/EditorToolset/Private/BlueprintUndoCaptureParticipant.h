@@ -14,6 +14,10 @@ namespace UE::EditorToolset
 	 * variables, its graphs. The generated class, and the instances built from it, are derived
 	 * from that data when the Blueprint compiles, so without a compile they keep showing the work
 	 * that was rolled back.
+	 *
+	 * A rollback restores a graph object by object, so a change the call made to an object it did
+	 * not record stays next to the restored ones: a destroyed node still listed in its graph, or a
+	 * link only one of its pins holds. Those crash the compiler, so they are dropped first.
 	 */
 	class FBlueprintUndoCaptureParticipant final
 		: public UE::ToolsetRegistry::IUndoCaptureParticipant

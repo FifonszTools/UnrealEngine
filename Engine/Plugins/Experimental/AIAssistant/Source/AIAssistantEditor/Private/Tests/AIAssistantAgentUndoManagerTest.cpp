@@ -1099,6 +1099,288 @@ namespace UE::AIAssistant
 					TEXT("RetryGetsThePackage"), CreatePackage(*PackageName), CreatedPackage);
 			});
 
+			It(TEXT("destroys a new asset without RF_Transactional along with the objects inside "
+				"it when aborted"), [this]
+			{
+				// Some asset utilities create an asset with only RF_Public and RF_Standalone,
+				// while its constructor creates transactional objects inside it. Destroying only
+				// those leaves an asset that crashes the next code that reads them.
+				const FString PackageName = FString::Printf(
+					TEXT("/Temp/AgentUndoManagerSpecUntransactedAsset_%s"),
+					*FGuid::NewGuid().ToString());
+				ON_SCOPE_EXIT
+				{
+					if (IAssetRegistry* AssetRegistry = IAssetRegistry::Get())
+					{
+						AssetRegistry->RemoveEmptyPackage(FName(*PackageName));
+					}
+				};
+				if (!TestTrue(TEXT("Opened"),
+					Manager->BeginToolCall(
+						TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
+				{
+					return;
+				}
+				UAIAssistantAgentUndoTestObject* Created = nullptr;
+				UAIAssistantAgentUndoTestObject* CreatedInner = nullptr;
+				EditInSpan(TEXT("conv-1-call"), [&PackageName, &Created, &CreatedInner]
+				{
+					UPackage* CreatedPackage = CreatePackage(*PackageName);
+					Created = NewObject<UAIAssistantAgentUndoTestObject>(
+						CreatedPackage, CreatedAssetName, RF_Public | RF_Standalone);
+					CreatedInner = NewObject<UAIAssistantAgentUndoTestObject>(
+						Created, TEXT("CreatedInner"), RF_Transactional);
+				});
+				if (!TestTrue(TEXT("CreatedIsAsset"), Created && Created->IsAsset())
+					|| !Created || !CreatedInner)
+				{
+					return;
+				}
+				const FString CreatedPath = Created->GetPathName();
+
+				const FAgentToolCallRollback Rollback = Manager->AbortToolCall(TEXT("conv-1-call"));
+
+				TestTrue(TEXT("ReportsTheAssetDestroyed"), Rollback.Reports.ContainsByPredicate(
+					[&CreatedPath](const FAgentRecordRestoreReport& Report)
+					{
+						return Report.ObjectPath == CreatedPath
+							&& Report.Outcome == EAgentRecordRestoreOutcome::DestroyedCreated;
+					}));
+				TestFalse(TEXT("CreatedDestroyed"), IsValid(Created));
+				TestFalse(TEXT("InnerDestroyed"), IsValid(CreatedInner));
+			});
+
+			It(TEXT("destroys a new asset without RF_Transactional along with the objects inside "
+				"it when a retry in the package an earlier abort left alive is aborted too"), [this]
+			{
+				// The first abort leaves the package alive, so the retry's asset tool finds
+				// it by name rather than creating it, and the retry's tracker never sees the
+				// package created.
+				const FString PackageName = FString::Printf(
+					TEXT("/Temp/AgentUndoManagerSpecRetriedAsset_%s"),
+					*FGuid::NewGuid().ToString());
+				ON_SCOPE_EXIT
+				{
+					if (IAssetRegistry* AssetRegistry = IAssetRegistry::Get())
+					{
+						AssetRegistry->RemoveEmptyPackage(FName(*PackageName));
+					}
+				};
+				const auto CreateAssetInSpan =
+					[this, &PackageName](const FString& CallId, UPackage*& OutPackage,
+						UAIAssistantAgentUndoTestObject*& OutAsset,
+						UAIAssistantAgentUndoTestObject*& OutInner)
+					{
+						EditInSpan(CallId, [&PackageName, &OutPackage, &OutAsset, &OutInner]
+						{
+							OutPackage = CreatePackage(*PackageName);
+							OutAsset = NewObject<UAIAssistantAgentUndoTestObject>(
+								OutPackage, CreatedAssetName, RF_Public | RF_Standalone);
+							OutInner = NewObject<UAIAssistantAgentUndoTestObject>(
+								OutAsset, TEXT("CreatedInner"), RF_Transactional);
+						});
+					};
+				if (!TestTrue(TEXT("OpenedFirst"),
+					Manager->BeginToolCall(
+						TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
+				{
+					return;
+				}
+				UPackage* FirstPackage = nullptr;
+				UAIAssistantAgentUndoTestObject* FirstCreated = nullptr;
+				UAIAssistantAgentUndoTestObject* FirstInner = nullptr;
+				CreateAssetInSpan(TEXT("conv-1-call"), FirstPackage, FirstCreated, FirstInner);
+				Manager->AbortToolCall(TEXT("conv-1-call"));
+				if (!TestFalse(TEXT("FirstCreatedDestroyed"), IsValid(FirstCreated))
+					|| !TestTrue(TEXT("OpenedRetry"),
+						Manager->BeginToolCall(
+							TEXT("conv-1-retry"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
+				{
+					return;
+				}
+
+				UPackage* RetryPackage = nullptr;
+				UAIAssistantAgentUndoTestObject* Created = nullptr;
+				UAIAssistantAgentUndoTestObject* CreatedInner = nullptr;
+				CreateAssetInSpan(TEXT("conv-1-retry"), RetryPackage, Created, CreatedInner);
+				if (!TestEqual(TEXT("RetryFoundTheLeftPackage"), RetryPackage, FirstPackage)
+					|| !TestTrue(TEXT("CreatedIsAsset"), Created && Created->IsAsset())
+					|| !Created || !CreatedInner)
+				{
+					return;
+				}
+				const FString CreatedPath = Created->GetPathName();
+
+				const FAgentToolCallRollback Rollback =
+					Manager->AbortToolCall(TEXT("conv-1-retry"));
+
+				TestTrue(TEXT("ReportsTheAssetDestroyed"), Rollback.Reports.ContainsByPredicate(
+					[&CreatedPath](const FAgentRecordRestoreReport& Report)
+					{
+						return Report.ObjectPath == CreatedPath
+							&& Report.Outcome == EAgentRecordRestoreOutcome::DestroyedCreated;
+					}));
+				TestFalse(TEXT("CreatedDestroyed"), IsValid(Created));
+				TestFalse(TEXT("InnerDestroyed"), IsValid(CreatedInner));
+			});
+
+			It(TEXT("keeps an object it created and the editor then flagged transient, with the "
+				"objects inside it, when aborted"), [this]
+			{
+				// An editor cache can build a scratch object during the call and flag it
+				// transient afterwards. The cache still holds it, so destroying what was built
+				// inside it would leave the cache holding a broken object.
+				if (!TestTrue(TEXT("Opened"),
+					Manager->BeginToolCall(
+						TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
+				{
+					return;
+				}
+				UAIAssistantAgentUndoTestObject* Created = nullptr;
+				UAIAssistantAgentUndoTestObject* CreatedInner = nullptr;
+				EditInSpan(TEXT("conv-1-call"), [&Created, &CreatedInner]
+				{
+					Created = NewObject<UAIAssistantAgentUndoTestObject>(
+						GetTransientPackage(), NAME_None, RF_Transactional);
+					CreatedInner = NewObject<UAIAssistantAgentUndoTestObject>(
+						Created, NAME_None, RF_Transactional);
+					Created->SetFlags(RF_Transient);
+				});
+				if (!TestNotNull(TEXT("Created"), Created) || !Created || !CreatedInner)
+				{
+					return;
+				}
+
+				const FAgentToolCallRollback Rollback = Manager->AbortToolCall(TEXT("conv-1-call"));
+
+				TestTrue(TEXT("CreatedKept"), IsValid(Created));
+				TestTrue(TEXT("InnerKept"), IsValid(CreatedInner));
+				TestFalse(TEXT("NothingDestroyed"), Rollback.Reports.ContainsByPredicate(
+					[](const FAgentRecordRestoreReport& Report)
+					{
+						return Report.Outcome == EAgentRecordRestoreOutcome::DestroyedCreated;
+					}));
+			});
+
+			It(TEXT("keeps an asset it created and saved whole, and reports it as not rolled "
+				"back, when aborted"), [this]
+			{
+				// Saving writes the asset to disk and flags every object it wrote as loaded.
+				// Putting the objects inside it back to states captured after their creation
+				// would leave the saved asset half rolled back.
+				const FScopedAssetPackage AssetPackage;
+				if (!TestTrue(TEXT("Opened"),
+					Manager->BeginToolCall(
+						TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
+				{
+					return;
+				}
+				UAIAssistantAgentUndoTestObject* Created = nullptr;
+				UAIAssistantAgentUndoTestObject* CreatedInner = nullptr;
+				EditInSpan(TEXT("conv-1-call"), [&AssetPackage, &Created, &CreatedInner]
+				{
+					Created = NewCreatedAsset(*AssetPackage);
+					// Made transactional after construction, as graph nodes and components
+					// often are, so its first capture is a real state and not its creation.
+					CreatedInner = NewObject<UAIAssistantAgentUndoTestObject>(
+						Created, TEXT("CreatedInner"));
+					CreatedInner->SetFlags(RF_Transactional);
+					CreatedInner->Modify();
+					CreatedInner->IntValue = 7;
+
+					// What a save leaves on the package and on every object it writes.
+					AssetPackage->SetFlags(RF_WasLoaded | RF_LoadCompleted);
+					AssetPackage->ClearPackageFlags(PKG_NewlyCreated);
+					Created->SetFlags(RF_WasLoaded | RF_LoadCompleted);
+					CreatedInner->SetFlags(RF_WasLoaded | RF_LoadCompleted);
+				});
+				if (!TestNotNull(TEXT("Created"), Created) || !Created || !CreatedInner)
+				{
+					return;
+				}
+				ON_SCOPE_EXIT
+				{
+					Created->ClearFlags(RF_Public | RF_Standalone);
+					Created->MarkAsGarbage();
+				};
+				const FString CreatedPath = Created->GetPathName();
+				const FString CreatedInnerPath = CreatedInner->GetPathName();
+
+				const FAgentToolCallRollback Rollback = Manager->AbortToolCall(TEXT("conv-1-call"));
+
+				TestTrue(TEXT("CreatedKept"), IsValid(Created));
+				TestTrue(TEXT("InnerKept"), IsValid(CreatedInner));
+				TestEqual(TEXT("InnerKeepsItsSavedState"), CreatedInner->IntValue, 7);
+				TestTrue(TEXT("ReportsTheAssetNotRolledBack"), Rollback.Reports.ContainsByPredicate(
+					[&CreatedPath](const FAgentRecordRestoreReport& Report)
+					{
+						return Report.ObjectPath == CreatedPath
+							&& Report.bAddressableByAgent
+							&& Report.Outcome == EAgentRecordRestoreOutcome::SkippedKeptCreated;
+					}));
+				// The asset names everything inside it.
+				const FAgentRecordRestoreReport* InnerReport = Rollback.Reports.FindByPredicate(
+					[&CreatedInnerPath](const FAgentRecordRestoreReport& Report)
+					{
+						return Report.ObjectPath == CreatedInnerPath;
+					});
+				if (TestNotNull(TEXT("InnerReported"), InnerReport) && InnerReport)
+				{
+					TestEqual(TEXT("InnerSkippedAsKept"), InnerReport->Outcome,
+						EAgentRecordRestoreOutcome::SkippedKeptCreated);
+					TestFalse(TEXT("InnerNotAddressable"), InnerReport->bAddressableByAgent);
+				}
+			});
+
+			It(TEXT("keeps an asset it saved after another call's abort took its creations, when "
+				"aborted"), [this]
+			{
+				// Aborting another call takes this call's creations so far, so the asset is
+				// already recorded as created by the time this call saves it.
+				const FScopedAssetPackage AssetPackage;
+				if (!TestTrue(TEXT("Opened"),
+					Manager->BeginToolCall(
+						TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue())
+					|| !TestTrue(TEXT("OpenedOther"),
+						Manager->BeginToolCall(
+							TEXT("conv-2-call"), TEXT("conv-2"), TEXT("test-tool")).HasValue()))
+				{
+					return;
+				}
+				UAIAssistantAgentUndoTestObject* Created = nullptr;
+				EditInSpan(TEXT("conv-1-call"), [&AssetPackage, &Created]
+				{
+					Created = NewCreatedAsset(*AssetPackage);
+				});
+				if (!TestNotNull(TEXT("Created"), Created) || !Created)
+				{
+					return;
+				}
+				ON_SCOPE_EXIT
+				{
+					Created->ClearFlags(RF_Public | RF_Standalone);
+					Created->MarkAsGarbage();
+				};
+				Manager->AbortToolCall(TEXT("conv-2-call"));
+				EditInSpan(TEXT("conv-1-call"), [&AssetPackage, &Created]
+				{
+					// What a save leaves on the package and on the asset it writes.
+					AssetPackage->SetFlags(RF_WasLoaded | RF_LoadCompleted);
+					Created->SetFlags(RF_WasLoaded | RF_LoadCompleted);
+				});
+				const FString CreatedPath = Created->GetPathName();
+
+				const FAgentToolCallRollback Rollback = Manager->AbortToolCall(TEXT("conv-1-call"));
+
+				TestTrue(TEXT("CreatedKept"), IsValid(Created));
+				TestTrue(TEXT("ReportsTheAssetNotRolledBack"), Rollback.Reports.ContainsByPredicate(
+					[&CreatedPath](const FAgentRecordRestoreReport& Report)
+					{
+						return Report.ObjectPath == CreatedPath
+							&& Report.Outcome == EAgentRecordRestoreOutcome::SkippedKeptCreated;
+					}));
+			});
+
 			It(TEXT("frees the name of a subobject created in the window when aborted"), [this]
 			{
 				// A widget added to an existing widget tree is one of these: a retry
@@ -1958,6 +2240,58 @@ namespace UE::AIAssistant
 				Manager->UndoAllEntries(TEXT("conv-1"));
 
 				TestCreatedAssetReleased(*AssetPackage, *Created);
+			});
+
+			It(TEXT("keeps an object another entry created inside an asset an entry created and "
+				"saved"), [this]
+			{
+				// Undone together, the entry that kept the asset has to spare what the other
+				// entry built inside it, or the saved asset loses part of itself.
+				const FScopedAssetPackage AssetPackage;
+				const FString AssetCallId = TEXT("conv-1-asset-call");
+				const FString InnerCallId = TEXT("conv-1-inner-call");
+				if (!TestTrue(TEXT("OpenedAssetCall"),
+					Manager->BeginToolCall(
+						AssetCallId, TEXT("conv-1"), TEXT("test-tool")).HasValue())
+					|| !TestTrue(TEXT("OpenedInnerCall"),
+						Manager->BeginToolCall(
+							InnerCallId, TEXT("conv-1"), TEXT("test-tool")).HasValue()))
+				{
+					return;
+				}
+				UAIAssistantAgentUndoTestObject* Created = nullptr;
+				UAIAssistantAgentUndoTestObject* CreatedInner = nullptr;
+				EditInSpan(AssetCallId, [&Created, &AssetPackage]
+				{
+					Created = NewCreatedAsset(*AssetPackage);
+				});
+				if (!TestNotNull(TEXT("Created"), Created) || !Created)
+				{
+					return;
+				}
+				EditInSpan(InnerCallId, [&Created, &CreatedInner]
+				{
+					CreatedInner = NewObject<UAIAssistantAgentUndoTestObject>(
+						Created, TEXT("CreatedInner"), RF_Transactional);
+				});
+				Manager->FinalizeToolCall(InnerCallId);
+				EditInSpan(AssetCallId, [&AssetPackage, &Created]
+				{
+					// What a save leaves on the package and on the asset it writes.
+					AssetPackage->SetFlags(RF_WasLoaded | RF_LoadCompleted);
+					Created->SetFlags(RF_WasLoaded | RF_LoadCompleted);
+				});
+				Manager->FinalizeToolCall(AssetCallId);
+				ON_SCOPE_EXIT
+				{
+					Created->ClearFlags(RF_Public | RF_Standalone);
+					Created->MarkAsGarbage();
+				};
+
+				Manager->UndoAllEntries(TEXT("conv-1"));
+
+				TestTrue(TEXT("CreatedKept"), IsValid(Created));
+				TestTrue(TEXT("InnerKept"), IsValid(CreatedInner));
 			});
 
 			It(TEXT("skips a record a later conversation's entry still holds"), [this]

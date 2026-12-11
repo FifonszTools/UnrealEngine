@@ -43,15 +43,8 @@ namespace UE::AIAssistant
 		// state they keep out of captures is rebuilt from what was restored.
 		static void NotifyRolledBack(TConstArrayView<FAgentUndoRecordStore*> Stores)
 		{
-			TArray<UObject*> RestoredAssets;
-			for (const FAgentUndoRecordStore* Store : Stores)
-			{
-				for (UObject* Asset : Store->GetTouchedAssets())
-				{
-					RestoredAssets.AddUnique(Asset);
-				}
-			}
-			UE::ToolsetRegistry::NotifyUndoCaptureRolledBack(RestoredAssets);
+			UE::ToolsetRegistry::NotifyUndoCaptureRolledBack(
+				FAgentUndoRecordStore::GetTouchedAssets(Stores));
 		}
 
 		// Report records dropped without restore, each named by where its object

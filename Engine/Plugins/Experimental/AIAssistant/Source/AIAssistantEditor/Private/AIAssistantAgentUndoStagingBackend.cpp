@@ -95,6 +95,9 @@ namespace UE::AIAssistant
 				return TEXT("the editor reset undo during the call, which kept the change");
 			case EAgentRecordRestoreOutcome::SkippedCaptureDiscarded:
 				return TEXT("the editor discarded the call's undo records");
+			case EAgentRecordRestoreOutcome::SkippedKeptCreated:
+				return TEXT("the call created it and then saved it, or the editor took it over, "
+					"so it was kept as the call left it");
 			case EAgentRecordRestoreOutcome::SkippedInvalid:
 			case EAgentRecordRestoreOutcome::Restored:
 			case EAgentRecordRestoreOutcome::DestroyedCreated:
@@ -147,6 +150,7 @@ namespace UE::AIAssistant
 				case EAgentRecordRestoreOutcome::SkippedDeletedWorldObject:
 				case EAgentRecordRestoreOutcome::SkippedKeptByEditorReset:
 				case EAgentRecordRestoreOutcome::SkippedCaptureDiscarded:
+				case EAgentRecordRestoreOutcome::SkippedKeptCreated:
 					// Still counted in the total, as the destroyed ones are.
 					if (!Report.bAddressableByAgent)
 					{

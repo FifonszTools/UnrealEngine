@@ -4,8 +4,10 @@
 #pragma once
 
 #include "Containers/Map.h"
+#include "Containers/Set.h"
 #include "Editor/Transactor.h"
 #include "Templates/SharedPointer.h"
+#include "UObject/ObjectKey.h"
 #include "UObject/UObjectArray.h"
 #include "UObject/WeakObjectPtr.h"
 
@@ -75,9 +77,9 @@ private:
 };
 
 /**
- * Tracks transactional objects created while this tracker's buffer is the
- * editor's, so a rollback can destroy them (a created object has no pre-state
- * to restore).
+ * Tracks transactional objects, and assets in packages, created while this
+ * tracker's buffer is the editor's, so a rollback can destroy them (a created
+ * object has no pre-state to restore).
  *
  * Several trackers listen at once and every one sees every creation, so the
  * installed buffer is what decides whose creation it is: a tracker whose buffer
@@ -122,9 +124,13 @@ public:
 
 	/**
 	 * Mark surviving tracked objects as created in the given store and clear
-	 * the tracked set. Objects that died during the window, transient objects,
-	 * loaded objects, and defaults/archetypes are skipped. Objects not yet
-	 * transactional stay tracked for a later flush.
+	 * the tracked set. An asset made in a package that holds nothing from
+	 * before the window counts whether or not it is transactional; any other
+	 * object not yet transactional stays tracked for a later flush. Objects
+	 * that died during the window and defaults/archetypes are skipped. An
+	 * object that was saved or flagged transient after its creation is marked
+	 * kept instead, so the rollback leaves it whole; that includes an object
+	 * an earlier flush marked created.
 	 *
 	 * @param Store Store that receives the created-object records.
 	 */
@@ -152,6 +158,25 @@ private:
 	/** Stop listening for object creation. */
 	void Unregister();
 
+	/**
+	 * Check whether an object is an asset directly inside a package that holds
+	 * nothing from before this window: one the window created, or one holding
+	 * only objects the window created, as a package a rollback emptied does.
+	 *
+	 * @param Object Object created during the window.
+	 * @return true if the object is a public object whose outer is such a package.
+	 */
+	bool IsAssetInNewPackage(const UObject& Object) const;
+
+	/**
+	 * Check whether this tracker saw an object created and still tracks it, or
+	 * an earlier flush marked it created.
+	 *
+	 * @param Object Object to look up.
+	 * @return true if the object was created during the window.
+	 */
+	bool WasCreatedInWindow(const UObject& Object) const;
+
 	/** Buffer whose installs this tracker claims creations for. */
 	const UTransactor* OwningBuffer = nullptr;
 
@@ -162,6 +187,18 @@ private:
 	 * taken here.
 	 */
 	TMap<FWeakObjectPtr, uint64> CreatedObjects;
+
+	/**
+	 * Packages created during the window. Kept across flushes, since an asset
+	 * can be created in its package after a flush that took the package.
+	 */
+	TSet<FObjectKey> CreatedPackages;
+
+	/**
+	 * Objects earlier flushes marked created. A save or an editor cache can
+	 * still take one over later in the window, so each flush checks them again.
+	 */
+	TArray<FWeakObjectPtr> FlushedCreatedObjects;
 
 	/** Whether the create listener is currently registered. */
 	bool bRegistered = false;

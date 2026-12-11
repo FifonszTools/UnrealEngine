@@ -52,6 +52,14 @@ enum class EAgentRecordRestoreOutcome : uint8
 	 * dropped unrestored.
 	 */
 	SkippedCaptureDiscarded,
+	/**
+	 * The object, or the object it belongs to, was created during the capture
+	 * window and then taken over by the editor before the window closed:
+	 * saved to disk, or flagged transient by an editor cache. It was left as
+	 * the window left it, since destroying or restoring only part of it would
+	 * leave it broken; nothing was applied.
+	 */
+	SkippedKeptCreated,
 };
 
 /** Restore report for one record. */
@@ -198,6 +206,30 @@ public:
 	void MarkCreated(UObject* Object, uint64 CreationSequence);
 
 	/**
+	 * Mark an object created during the capture window that the editor took
+	 * over before the window closed, by saving it or flagging it transient.
+	 * The restore leaves it whole: every record for it or for an object that
+	 * belongs to it is reported as SkippedKeptCreated rather than restored or
+	 * destroyed, and the assets of those records are not reported as touched.
+	 * An object belongs to the objects it is inside, and a class to the
+	 * Blueprint that generated it. An asset gets a record of its own, so the
+	 * rollback names it as not rolled back.
+	 *
+	 * @param Object Newly created object. Null and derived editor state are
+	 *        ignored.
+	 */
+	void MarkKeptCreated(UObject* Object);
+
+	/**
+	 * Check whether the store holds a created record for an object.
+	 *
+	 * @param Object Object to look up.
+	 * @return true if MarkCreated recorded the object and the store has not
+	 *         dropped the record since.
+	 */
+	bool IsMarkedCreated(const UObject& Object) const;
+
+	/**
 	 * Mark a recorded object as changed in a way its serialized state does not
 	 * show, such as an FChange handed to the transaction, so
 	 * DropUnchangedRecords keeps its record.
@@ -237,6 +269,14 @@ public:
 	 * without being reported as anything other than a restore. That is the
 	 * intended trade - refusing such edits belongs at the point they are made,
 	 * not at rollback - but nothing refuses them yet.
+	 *
+	 * Pre-states are applied as the editor applies an undo: every pre-state is
+	 * read back before any object gets PostEditUndo, since a graph node's
+	 * PostEditUndo drops each link still waiting for a pin a later record puts
+	 * back. While they are read back, those objects count as transacting:
+	 * graph pins ask, to tell a link whose other end is being restored too from
+	 * one they must keep. Pin links are then resolved and sanitized as they
+	 * are after an editor undo.
 	 *
 	 * @return One report per record, in restore order.
 	 */
@@ -317,13 +357,17 @@ public:
 	TSet<FString> GetTouchedPackageNames() const;
 
 	/**
-	 * Assets the recorded objects belong to, for telling undo capture
-	 * participants what a rollback restored. Each recorded object maps to the
-	 * top-level object of its package, kept only when that object is an asset.
+	 * Assets the records of several stores belong to, for telling undo capture
+	 * participants what a rollback of those stores restored. Each recorded
+	 * object maps to the top-level object of its package, kept only when that
+	 * object is an asset. A record for an object any of the stores kept, or for
+	 * one that belongs to it, is left out, since the rollback restored nothing
+	 * of it.
 	 *
+	 * @param Stores Stores the rollback restored together. Null entries are ignored.
 	 * @return Unique assets, in the order first recorded.
 	 */
-	TArray<UObject*> GetTouchedAssets() const;
+	static TArray<UObject*> GetTouchedAssets(TConstArrayView<FAgentUndoRecordStore*> Stores);
 
 	/**
 	 * Move the records of objects in the given packages into a new store,
@@ -439,8 +483,28 @@ private:
 	/** Re-key the first-touch map after records were remapped or removed. */
 	void RebuildRecordIndex();
 
-	/** Restore one record; never applies state to an object that fails validation. */
-	FAgentRecordRestoreReport RestoreRecord(FAgentObjectRecord& Record);
+	/** A record whose pre-state RestoreRecord left to apply, and the object it resolved to. */
+	struct FRecordToReadBack
+	{
+		FAgentObjectRecord* Record = nullptr;
+		UObject* Object = nullptr;
+	};
+
+	/**
+	 * Restore one record; never applies state to an object that fails validation.
+	 * A record whose pre-state is to be applied has its object revived, and is
+	 * left to the caller to apply.
+	 *
+	 * @param Record Record to restore.
+	 * @param KeptCreated The kept objects of every store in the restore, since a
+	 *        record in one store can be inside an object another store's call kept.
+	 * @param OutRecordsToReadBack Receives the record when its pre-state is to be
+	 *        applied.
+	 * @return What the restore did with the record.
+	 */
+	FAgentRecordRestoreReport RestoreRecord(
+		FAgentObjectRecord& Record, const TSet<FObjectKey>& KeptCreated,
+		TArray<FRecordToReadBack>& OutRecordsToReadBack);
 
 	/** Find an existing record for the object, or null. */
 	FAgentObjectRecord* FindRecord(const UObject* Object);
@@ -451,6 +515,49 @@ private:
 	 */
 	bool IsAddressableByAgent(const UObject& Object) const;
 
+	/** What restoring a record does to its object, decided before anything is applied. */
+	enum class ERestoreDisposition : uint8
+	{
+		/** The object no longer resolves. */
+		Unresolved,
+		/** The object's class is excluded from restore. */
+		Excluded,
+		/** The object is, or belongs to, a created object the editor took over. */
+		KeptCreated,
+		/** A later capture still holds the object. */
+		Superseded,
+		/** The object was created during the window, so it is destroyed. */
+		DestroyCreated,
+		/** The object's class was replaced by a reinstance. */
+		ReinstancedClass,
+		/** The object was garbage when captured and is alive now. */
+		AliveSinceGarbageCapture,
+		/** The object was garbage when captured and still is, so it matches its capture. */
+		StillGarbage,
+		/** The object is a deleted actor or component, which the restore cannot revive. */
+		DeletedWorldObject,
+		/** The record's pre-state is read back into the object. */
+		ApplyPreState,
+	};
+
+	/**
+	 * Decide what restoring a record does to its object.
+	 *
+	 * @param Record Record to restore.
+	 * @param KeptCreated Kept objects of every store in the restore.
+	 * @return What RestoreRecord does with the record.
+	 */
+	static ERestoreDisposition GetRestoreDisposition(
+		const FAgentObjectRecord& Record, const TSet<FObjectKey>& KeptCreated);
+
+	/**
+	 * Gather the kept created objects of several stores.
+	 *
+	 * @param Stores Stores to gather from. Null entries are ignored.
+	 * @return Every store's kept created objects.
+	 */
+	static TSet<FObjectKey> CollectKeptCreated(TConstArrayView<FAgentUndoRecordStore*> Stores);
+
 	/** Records in capture order. */
 	TArray<TUniquePtr<FAgentObjectRecord>> Records;
 
@@ -459,6 +566,9 @@ private:
 
 	/** Classes (with subclasses) never restored; GC-referenced by this store. */
 	TArray<TObjectPtr<const UClass>> ExcludedClasses;
+
+	/** Objects created in the window that the editor took over; see MarkKeptCreated. */
+	TSet<FObjectKey> KeptCreatedObjects;
 };
 
 } // namespace UE::AIAssistant

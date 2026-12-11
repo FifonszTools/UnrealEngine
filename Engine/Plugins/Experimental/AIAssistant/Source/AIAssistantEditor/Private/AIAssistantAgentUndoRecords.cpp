@@ -4,9 +4,12 @@
 #include "AIAssistantAgentUndoRecords.h"
 
 #include "Algo/Compare.h"
+#include "Algo/StableSort.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Components/ActorComponent.h"
+#include "EdGraph/EdGraphPin.h"
 #include "Editor.h"
+#include "Editor/IEditorTransactionProvider.h"
 #include "Engine/Level.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
@@ -276,6 +279,104 @@ namespace UE::AIAssistant
 			return false;
 		}
 
+		// The object a recorded object goes with when it is created and kept or
+		// destroyed: the object it is inside, or for a class a Blueprint
+		// generated, that Blueprint, which sits beside the class in its package
+		// rather than around it. Null past the top-level object.
+		static const UObject* GetOwningObject(const UObject& Object)
+		{
+			if (const UClass* Class = Cast<UClass>(&Object))
+			{
+				if (const UObject* GeneratedBy = Class->ClassGeneratedBy)
+				{
+					return GeneratedBy;
+				}
+			}
+			const UObject* Outer = Object.GetOuter();
+			return Outer && !Outer->IsA<UPackage>() ? Outer : nullptr;
+		}
+
+		// True when the object is one of the kept objects or belongs to one.
+		static bool IsWithinAnyOf(const TSet<FObjectKey>& KeptCreated, const UObject& Object)
+		{
+			if (KeptCreated.IsEmpty())
+			{
+				return false;
+			}
+			for (const UObject* Owner = &Object; Owner; Owner = GetOwningObject(*Owner))
+			{
+				if (KeptCreated.Contains(FObjectKey(Owner)))
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
+		// True when an object the object belongs to is, or belongs to, one of the
+		// kept objects.
+		static bool IsOwnedByAnyOf(const TSet<FObjectKey>& KeptCreated, const UObject& Object)
+		{
+			const UObject* Owner = GetOwningObject(Object);
+			return Owner && IsWithinAnyOf(KeptCreated, *Owner);
+		}
+
+		// Answers which objects a restore is reading pre-states back into, for the
+		// length of the restore, as the editor's transaction buffer does for the
+		// objects of an undo it is applying. Graph pins ask while they are read
+		// back, to tell a link whose other end is being restored too, which they
+		// resolve once that end is read, from one they must keep as it is. With
+		// no transaction being applied the buffer has no answer to give.
+		class FAgentRestoreTransactionScope final : public IEditorTransactionProvider
+		{
+		public:
+			explicit FAgentRestoreTransactionScope(TSet<const UObject*> InRestoringObjects)
+				: PreviousProvider(GetEditorTransactionProvider())
+				, RestoringObjects(MoveTemp(InRestoringObjects))
+			{
+				SetEditorTransactionProvider(this);
+			}
+
+			virtual ~FAgentRestoreTransactionScope() override
+			{
+				SetEditorTransactionProvider(PreviousProvider);
+			}
+
+			FAgentRestoreTransactionScope(const FAgentRestoreTransactionScope&) = delete;
+			FAgentRestoreTransactionScope& operator=(const FAgentRestoreTransactionScope&) = delete;
+
+			//~ Begin IEditorTransactionProvider Interface.
+			virtual int32 BeginTransaction(const FText& Description) override
+			{
+				return PreviousProvider
+					? PreviousProvider->BeginTransaction(Description)
+					: INDEX_NONE;
+			}
+
+			virtual int32 EndTransaction() override
+			{
+				return PreviousProvider ? PreviousProvider->EndTransaction() : INDEX_NONE;
+			}
+
+			virtual void ResetTransaction(const FText& Reason) override
+			{
+				if (PreviousProvider)
+				{
+					PreviousProvider->ResetTransaction(Reason);
+				}
+			}
+
+			virtual bool IsObjectTransacting(const UObject* Object) const override
+			{
+				return RestoringObjects.Contains(Object);
+			}
+			//~ End IEditorTransactionProvider Interface.
+
+		private:
+			IEditorTransactionProvider* PreviousProvider = nullptr;
+			TSet<const UObject*> RestoringObjects;
+		};
+
 		// Rewrites references at replaced instances, mirroring the collector
 		// UTransBuffer::OnObjectsReinstanced runs over its own records.
 		class FAgentReinstanceRemapCollector final : public FReferenceCollector
@@ -413,6 +514,30 @@ namespace UE::AIAssistant
 		}
 
 		AddRecord(*Object, CreationSequence).bCreatedInWindow = true;
+	}
+
+	void FAgentUndoRecordStore::MarkKeptCreated(UObject* Object)
+	{
+		check(IsInGameThread());
+		if (!Object || UE::ToolsetRegistry::IsDerivedEditorState(*Object))
+		{
+			return;
+		}
+		KeptCreatedObjects.Add(FObjectKey(Object));
+		// The agent names an asset, so the rollback has to name it too. Records
+		// for objects inside it are skipped, so the asset's own record is what
+		// names it.
+		if (Object->IsAsset() && !FindRecord(Object))
+		{
+			AddRecord(*Object, AllocateAgentCaptureSequence());
+		}
+	}
+
+	bool FAgentUndoRecordStore::IsMarkedCreated(const UObject& Object) const
+	{
+		check(IsInGameThread());
+		const int32* Index = RecordIndexByObject.Find(FObjectKey(&Object));
+		return Index && Records[*Index]->bCreatedInWindow;
 	}
 
 	void FAgentUndoRecordStore::MarkChangedOutsideState(const UObject* Object)
@@ -567,16 +692,146 @@ namespace UE::AIAssistant
 				return Left.Record->CaptureSequence > Right.Record->CaptureSequence;
 			});
 
-		TArray<FAgentRecordRestoreReport> Reports;
-		Reports.Reserve(PendingRestores.Num());
+		const TSet<FObjectKey> KeptCreated = CollectKeptCreated(Stores);
+		TSet<const UObject*> RestoringObjects;
 		for (const FPendingRestore& PendingRestore : PendingRestores)
 		{
-			Reports.Add(PendingRestore.Store->RestoreRecord(*PendingRestore.Record));
+			if (GetRestoreDisposition(*PendingRestore.Record, KeptCreated)
+				== ERestoreDisposition::ApplyPreState)
+			{
+				RestoringObjects.Add(PendingRestore.Record->ObjectRef.Get());
+			}
 		}
+
+		TArray<FAgentRecordRestoreReport> Reports;
+		Reports.Reserve(PendingRestores.Num());
+		{
+			const AgentUndoRecords::FAgentRestoreTransactionScope TransactionScope(
+				MoveTemp(RestoringObjects));
+			TArray<FRecordToReadBack> RecordsToReadBack;
+			for (const FPendingRestore& PendingRestore : PendingRestores)
+			{
+				Reports.Add(PendingRestore.Store->RestoreRecord(
+					*PendingRestore.Record, KeptCreated, RecordsToReadBack));
+			}
+
+			// Every pre-state is read back before the first PostEditUndo, as
+			// FTransaction::Apply does: a graph node's PostEditUndo resolves the
+			// pin links waiting to be resolved and drops the rest, so a link to a
+			// pin a later record puts back would be lost. Several stores can hold
+			// records of one object, which is notified once, as an undo does.
+			TArray<UObject*> ObjectsToNotify;
+			TSet<const UObject*> NotifiedObjects;
+			for (const FRecordToReadBack& RecordToReadBack : RecordsToReadBack)
+			{
+				bool bAlreadyNotified = false;
+				NotifiedObjects.Add(RecordToReadBack.Object, &bAlreadyNotified);
+				if (!bAlreadyNotified)
+				{
+					ObjectsToNotify.Add(RecordToReadBack.Object);
+				}
+			}
+			for (UObject* Object : ObjectsToNotify)
+			{
+				Object->PreEditUndo();
+			}
+			for (const FRecordToReadBack& RecordToReadBack : RecordsToReadBack)
+			{
+				FAgentObjectRecord& Record = *RecordToReadBack.Record;
+				AgentUndoRecords::FAgentTaggedReader Reader(Record.PreState);
+				AgentUndoRecords::SerializeRecordObject(
+					Reader, *RecordToReadBack.Object, Record.ObjectRef);
+			}
+			// An actor's components get PostEditUndo before the actor, as in
+			// FTransaction::Apply.
+			Algo::StableSortBy(ObjectsToNotify, [](const UObject* Object)
+			{
+				return !Object->IsA<UActorComponent>();
+			});
+			for (UObject* Object : ObjectsToNotify)
+			{
+				Object->PostEditUndo();
+			}
+		}
+		// What the editor does once it has applied an undo. A link whose other end
+		// was never read back, because that object's record was skipped, is
+		// resolved against the object as it is, and links a pin read back on one
+		// side only are dropped.
+		UEdGraphPin::ResolveAllPinReferences();
+		UEdGraphPin::SanitizePinsPostUndoRedo();
 		return Reports;
 	}
 
-	FAgentRecordRestoreReport FAgentUndoRecordStore::RestoreRecord(FAgentObjectRecord& Record)
+	FAgentUndoRecordStore::ERestoreDisposition FAgentUndoRecordStore::GetRestoreDisposition(
+		const FAgentObjectRecord& Record, const TSet<FObjectKey>& KeptCreated)
+	{
+		const UObject* Object = Record.ObjectRef.Get();
+		if (!Object)
+		{
+			return ERestoreDisposition::Unresolved;
+		}
+		// Exclusion wins over every other disposition - including creation in
+		// the window. Destroying a live world-structure object (e.g. a level a
+		// tool created) without its proper teardown is exactly the unsafety
+		// the exclusion exists to prevent.
+		if (Record.bExcluded)
+		{
+			return ERestoreDisposition::Excluded;
+		}
+		// The editor took over an object the call created, so it goes on using
+		// the object whole. Destroying or restoring only some of what belongs to
+		// it would leave it broken, as destroying a saved mesh's description
+		// objects or rewinding a saved Blueprint's nodes does.
+		if (AgentUndoRecords::IsWithinAnyOf(KeptCreated, *Object))
+		{
+			return ERestoreDisposition::KeptCreated;
+		}
+		// A capture made after this one still holds the object, so its pre-state
+		// is the state this one would overwrite: putting this record back would
+		// resurrect a value that capture still has to undo.
+		if (Record.bSupersededElsewhere)
+		{
+			return ERestoreDisposition::Superseded;
+		}
+		// The state a created object is returned to is not existing, so it goes
+		// whatever has happened to it since.
+		if (Record.bCreatedInWindow)
+		{
+			return ERestoreDisposition::DestroyCreated;
+		}
+		// A class left behind by reinstancing (REINST_/SKEL_) must never be
+		// deserialized into; the replacement instance has its own record via the
+		// reinstance remap.
+		if (Object->GetClass()->HasAnyClassFlags(CLASS_NewerVersionExists))
+		{
+			return ERestoreDisposition::ReinstancedClass;
+		}
+		// A record captured while its object was garbage is never deserialized.
+		// A still-garbage object already matches the snapshot, and one alive at
+		// restore must be left alone: garbage-at-capture does not mean the
+		// object should be garbage after rollback (Blueprint reinstancing
+		// transiently marks replacement objects garbage while they are
+		// captured), so the snapshot cannot be applied or acted on safely.
+		if (Record.Info.bIsPendingKill)
+		{
+			return IsValid(Object)
+				? ERestoreDisposition::AliveSinceGarbageCapture
+				: ERestoreDisposition::StillGarbage;
+		}
+		// Reviving a plain object deleted during the window is just clearing the
+		// garbage flag. An actor or component would also need re-adding to its
+		// level and re-running registration/construction, which this store
+		// cannot do (the level is on the excluded world-structure classes).
+		if (!IsValid(Object) && (Object->IsA<AActor>() || Object->IsA<UActorComponent>()))
+		{
+			return ERestoreDisposition::DeletedWorldObject;
+		}
+		return ERestoreDisposition::ApplyPreState;
+	}
+
+	FAgentRecordRestoreReport FAgentUndoRecordStore::RestoreRecord(
+		FAgentObjectRecord& Record, const TSet<FObjectKey>& KeptCreated,
+		TArray<FRecordToReadBack>& OutRecordsToReadBack)
 	{
 		FAgentRecordRestoreReport Report;
 		Report.ObjectPath = Record.ObjectPathAtCapture;
@@ -590,43 +845,50 @@ namespace UE::AIAssistant
 			Report.Outcome = EAgentRecordRestoreOutcome::SkippedInvalid;
 			return Report;
 		}
-		// The object may have been renamed or moved since its capture; the agent
-		// knows it by where the call left it.
+		// The object may have been renamed or moved since its capture; the
+		// agent knows it by where the call left it.
 		Report.ObjectPath = Object->GetPathName();
 		Report.bAddressableByAgent = IsAddressableByAgent(*Object);
 
-		// Exclusion wins over every other disposition - including creation in
-		// the window. Destroying a live world-structure object (e.g. a level a
-		// tool created) without its proper teardown is exactly the unsafety
-		// the exclusion exists to prevent.
-		if (Record.bExcluded)
+		switch (GetRestoreDisposition(Record, KeptCreated))
 		{
+		case ERestoreDisposition::Unresolved:
+			// Only reported for an object that does not resolve, handled above.
+			checkNoEntry();
+			return Report;
+
+		case ERestoreDisposition::Excluded:
 			UE_LOGF(LogAIAssistant, Warning,
 				"Agent undo: '%ls' has an excluded class (%ls); its changes were not rolled back",
 				*Record.ObjectPathAtCapture, *Object->GetClass()->GetName());
 			Report.Outcome = EAgentRecordRestoreOutcome::SkippedExcluded;
 			return Report;
-		}
 
-		// A capture made after this one still holds the object, so its pre-state
-		// is the state this one would overwrite: putting this record back would
-		// resurrect a value that capture still has to undo.
-		if (Record.bSupersededElsewhere)
-		{
+		case ERestoreDisposition::KeptCreated:
+			UE_LOGF(LogAIAssistant, Log,
+				"Agent undo: '%ls' belongs to an object the tool call created and the editor "
+				"kept; leaving it as the call left it",
+				*Report.ObjectPath);
+			// Named by the outermost kept object, which stands for everything
+			// inside it, as a saved asset does for the graphs and nodes the save
+			// flagged too.
+			Report.bAddressableByAgent = Report.bAddressableByAgent
+				&& KeptCreated.Contains(FObjectKey(Object))
+				&& !AgentUndoRecords::IsOwnedByAnyOf(KeptCreated, *Object);
+			Report.Outcome = EAgentRecordRestoreOutcome::SkippedKeptCreated;
+			return Report;
+
+		case ERestoreDisposition::Superseded:
 			UE_LOGF(LogAIAssistant, Log,
 				"Agent undo: '%ls' is still held by a later capture; skipping restore",
 				*Record.ObjectPathAtCapture);
 			Report.Outcome = EAgentRecordRestoreOutcome::SkippedSuperseded;
 			return Report;
-		}
 
-		if (Record.bCreatedInWindow)
-		{
-			// The state a created object is returned to is not existing, so it
-			// goes whatever has happened to it since. Logged because the
-			// teardown does not go through the transaction buffer: anything
-			// built on the object goes with it, and the editor's own undo
-			// cannot bring it back.
+		case ERestoreDisposition::DestroyCreated:
+			// Logged because the teardown does not go through the transaction
+			// buffer: anything built on the object goes with it, and the editor's
+			// own undo cannot bring it back.
 			UE_LOGF(LogAIAssistant, Log,
 				"Agent undo: destroying '%ls', created during the tool call",
 				*Record.ObjectPathAtCapture);
@@ -636,68 +898,47 @@ namespace UE::AIAssistant
 			Report.bNameReleased = AgentUndoRecords::DestroyObjectForRollback(*Object);
 			Report.Outcome = EAgentRecordRestoreOutcome::DestroyedCreated;
 			return Report;
-		}
 
-		// A class left behind by reinstancing (REINST_/SKEL_) must never be
-		// deserialized into; the replacement instance has its own record via the
-		// reinstance remap.
-		if (Object->GetClass()->HasAnyClassFlags(CLASS_NewerVersionExists))
-		{
+		case ERestoreDisposition::ReinstancedClass:
 			UE_LOGF(LogAIAssistant, Warning,
 				"Agent undo: '%ls' has a superseded class (%ls); skipping restore",
 				*Record.ObjectPathAtCapture, *Object->GetClass()->GetName());
 			Report.Outcome = EAgentRecordRestoreOutcome::SkippedInvalid;
 			return Report;
-		}
 
-		// A record captured while its object was garbage is never deserialized.
-		// A still-garbage object already matches the snapshot, and one alive at
-		// restore must be left alone: garbage-at-capture does not mean the
-		// object should be garbage after rollback (Blueprint reinstancing
-		// transiently marks replacement objects garbage while they are
-		// captured), so the snapshot cannot be applied or acted on safely.
-		if (Record.Info.bIsPendingKill)
-		{
-			if (IsValid(Object))
-			{
-				UE_LOGF(LogAIAssistant, Log,
-					"Agent undo: '%ls' was garbage when captured but is alive now; "
-					"skipping restore",
-					*Record.ObjectPathAtCapture);
-				Report.Outcome = EAgentRecordRestoreOutcome::SkippedInvalid;
-				return Report;
-			}
+		case ERestoreDisposition::AliveSinceGarbageCapture:
+			UE_LOGF(LogAIAssistant, Log,
+				"Agent undo: '%ls' was garbage when captured but is alive now; "
+				"skipping restore",
+				*Record.ObjectPathAtCapture);
+			Report.Outcome = EAgentRecordRestoreOutcome::SkippedInvalid;
+			return Report;
+
+		case ERestoreDisposition::StillGarbage:
 			Report.Outcome = EAgentRecordRestoreOutcome::Restored;
 			return Report;
+
+		case ERestoreDisposition::DeletedWorldObject:
+			// Reported rather than leaving a live object that is absent from the world.
+			UE_LOGF(LogAIAssistant, Warning,
+				"Agent undo: '%ls' is a deleted %ls; reviving world objects is not "
+				"supported, leaving it removed",
+				*Record.ObjectPathAtCapture, *Object->GetClass()->GetName());
+			Report.Outcome = EAgentRecordRestoreOutcome::SkippedDeletedWorldObject;
+			return Report;
+
+		case ERestoreDisposition::ApplyPreState:
+			break;
 		}
 
 		// An object deleted during the window is still alive here (this store
 		// holds a hard reference); bring it back before applying state.
 		if (!IsValid(Object))
 		{
-			// Reviving a plain object is just clearing the garbage flag. An actor
-			// or component would also need re-adding to its level and re-running
-			// registration/construction, which this store cannot do (the level is
-			// on the excluded world-structure classes). Report the gap rather than
-			// leave a live object that is absent from the world.
-			if (Object->IsA<AActor>() || Object->IsA<UActorComponent>())
-			{
-				UE_LOGF(LogAIAssistant, Warning,
-					"Agent undo: '%ls' is a deleted %ls; reviving world objects is not "
-					"supported, leaving it removed",
-					*Record.ObjectPathAtCapture, *Object->GetClass()->GetName());
-				Report.Outcome = EAgentRecordRestoreOutcome::SkippedDeletedWorldObject;
-				return Report;
-			}
 			Object->ClearGarbage();
 		}
 
-		Object->PreEditUndo();
-		{
-			AgentUndoRecords::FAgentTaggedReader Reader(Record.PreState);
-			AgentUndoRecords::SerializeRecordObject(Reader, *Object, Record.ObjectRef);
-		}
-		Object->PostEditUndo();
+		OutRecordsToReadBack.Add({&Record, Object});
 
 		Report.Outcome = EAgentRecordRestoreOutcome::Restored;
 		return Report;
@@ -767,6 +1008,7 @@ namespace UE::AIAssistant
 		check(IsInGameThread());
 		Records.Reset();
 		RecordIndexByObject.Reset();
+		KeptCreatedObjects.Reset();
 	}
 
 	TArray<FAgentUnrestoredRecord> FAgentUndoRecordStore::CollectUnrestoredRecords() const
@@ -813,17 +1055,32 @@ namespace UE::AIAssistant
 		return PackageNames;
 	}
 
-	TArray<UObject*> FAgentUndoRecordStore::GetTouchedAssets() const
+	TArray<UObject*> FAgentUndoRecordStore::GetTouchedAssets(
+		TConstArrayView<FAgentUndoRecordStore*> Stores)
 	{
 		check(IsInGameThread());
+		// A record in one store can be inside an object another store's call kept.
+		const TSet<FObjectKey> KeptCreated = CollectKeptCreated(Stores);
 		TArray<UObject*> Assets;
-		for (const TUniquePtr<FAgentObjectRecord>& Record : Records)
+		for (const FAgentUndoRecordStore* Store : Stores)
 		{
-			const UObject* Object = Record->ObjectRef.Get();
-			UObject* TopLevelObject = Object ? Object->GetOutermostObject() : nullptr;
-			if (TopLevelObject && TopLevelObject->IsAsset())
+			if (!Store)
 			{
-				Assets.AddUnique(TopLevelObject);
+				continue;
+			}
+			for (const TUniquePtr<FAgentObjectRecord>& Record : Store->Records)
+			{
+				const UObject* Object = Record->ObjectRef.Get();
+				// A kept object is left as the call left it, so nothing of it was restored.
+				if (!Object || AgentUndoRecords::IsWithinAnyOf(KeptCreated, *Object))
+				{
+					continue;
+				}
+				UObject* TopLevelObject = Object->GetOutermostObject();
+				if (TopLevelObject && TopLevelObject->IsAsset())
+				{
+					Assets.AddUnique(TopLevelObject);
+				}
 			}
 		}
 		return Assets;
@@ -901,6 +1158,15 @@ namespace UE::AIAssistant
 			if (bRecordObjectRemapped)
 			{
 				++NumRemappedRecords;
+			}
+		}
+
+		// A replacement stands in for the kept object it replaced.
+		for (const TPair<UObject*, UObject*>& OldToNew : OldToNewInstances)
+		{
+			if (OldToNew.Value && KeptCreatedObjects.Remove(FObjectKey(OldToNew.Key)) > 0)
+			{
+				KeptCreatedObjects.Add(FObjectKey(OldToNew.Value));
 			}
 		}
 
@@ -991,6 +1257,20 @@ namespace UE::AIAssistant
 			}
 		}
 		return true;
+	}
+
+	TSet<FObjectKey> FAgentUndoRecordStore::CollectKeptCreated(
+		TConstArrayView<FAgentUndoRecordStore*> Stores)
+	{
+		TSet<FObjectKey> KeptCreated;
+		for (const FAgentUndoRecordStore* Store : Stores)
+		{
+			if (Store)
+			{
+				KeptCreated.Append(Store->KeptCreatedObjects);
+			}
+		}
+		return KeptCreated;
 	}
 
 } // namespace UE::AIAssistant

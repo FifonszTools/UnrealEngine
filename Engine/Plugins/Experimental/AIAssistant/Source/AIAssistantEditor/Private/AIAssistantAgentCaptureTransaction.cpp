@@ -7,6 +7,8 @@
 #include "Editor/EditorEngine.h"
 #include "UObject/Object.h"
 #include "UObject/ObjectMacros.h"
+#include "UObject/Package.h"
+#include "UObject/UObjectHash.h"
 
 #include "AIAssistantAgentUndoRecords.h"
 
@@ -50,10 +52,15 @@ void FAgentCaptureTransaction::StoreUndo(UObject* Object, TUniquePtr<FChange> Un
 
 // Objects carrying any of these flags are never agent world edits. Checked at
 // creation time to keep the tracked set small (Blueprint compiles and imports
-// create large numbers of transient and loaded objects) and re-checked at
-// flush time in case flags changed during the window.
+// create large numbers of transient and loaded objects).
 static constexpr EObjectFlags AgentIgnoredObjectFlags =
 	RF_Transient | RF_WasLoaded | RF_ClassDefaultObject | RF_ArchetypeObject;
+
+// An object created without these flags that has one by the flush was taken
+// over by the editor during the window: a save flags what it writes as loaded,
+// and an editor cache flags its scratch objects transient. The editor goes on
+// using what it took over, so the rollback keeps it whole.
+static constexpr EObjectFlags AgentTakenOverObjectFlags = RF_Transient | RF_WasLoaded;
 
 FAgentCreatedObjectTracker::FAgentCreatedObjectTracker(const UTransactor* InOwningBuffer)
 	: OwningBuffer(InOwningBuffer)
@@ -119,12 +126,46 @@ void FAgentCreatedObjectTracker::HandleObjectsReinstanced(
 		{
 			CreatedObjects.Add(NewObject, OldCreationSequence);
 		}
+
+		// The store's record moves to the replacement, so the recheck does too.
+		const int32 FlushedIndex = FlushedCreatedObjects.IndexOfByKey(OldObject);
+		if (FlushedIndex != INDEX_NONE)
+		{
+			FlushedCreatedObjects[FlushedIndex] = NewObject;
+		}
 	}
 }
 
 void FAgentCreatedObjectTracker::FlushTo(FAgentUndoRecordStore& Store)
 {
 	check(IsInGameThread());
+	// A flush can come before the window ends, when another call's rollback
+	// needs to know what this call holds, and the call can still save an object
+	// that flush marked created.
+	FlushedCreatedObjects.RemoveAll([&Store](const FWeakObjectPtr& FlushedObject)
+	{
+		UObject* Object = FlushedObject.Get();
+		if (Object && Object->HasAnyFlags(AgentTakenOverObjectFlags))
+		{
+			// A record the store has dropped since, as it does when the editor
+			// resets undo, is no longer the store's to keep.
+			if (Store.IsMarkedCreated(*Object))
+			{
+				Store.MarkKeptCreated(Object);
+			}
+			return true;
+		}
+		return Object == nullptr;
+	});
+	// Taken first, so an asset can be matched to its package whichever of the
+	// two the map yields first.
+	for (const TPair<FWeakObjectPtr, uint64>& CreatedObject : CreatedObjects)
+	{
+		if (const UPackage* Package = Cast<UPackage>(CreatedObject.Key.Get()))
+		{
+			CreatedPackages.Add(FObjectKey(Package));
+		}
+	}
 	TMap<FWeakObjectPtr, uint64> NotYetTransactional;
 	for (const TPair<FWeakObjectPtr, uint64>& CreatedObject : CreatedObjects)
 	{
@@ -134,18 +175,27 @@ void FAgentCreatedObjectTracker::FlushTo(FAgentUndoRecordStore& Store)
 			// Died during the window; there is nothing to roll back.
 			continue;
 		}
-		if (!Object->HasAnyFlags(RF_Transactional))
+		if (Object->HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject))
+		{
+			continue;
+		}
+		// An asset utility can create an asset without RF_Transactional while
+		// the asset's constructor creates transactional objects inside it.
+		// Destroying only those would leave the asset without them.
+		if (!Object->HasAnyFlags(RF_Transactional) && !IsAssetInNewPackage(*Object))
 		{
 			// Objects are often made transactional after construction, so a
 			// flush before the call closes must not forget this one.
 			NotYetTransactional.Add(CreatedObject.Key, CreatedObject.Value);
 			continue;
 		}
-		if (Object->HasAnyFlags(AgentIgnoredObjectFlags))
+		if (Object->HasAnyFlags(AgentTakenOverObjectFlags))
 		{
+			Store.MarkKeptCreated(Object);
 			continue;
 		}
 		Store.MarkCreated(Object, CreatedObject.Value);
+		FlushedCreatedObjects.Add(CreatedObject.Key);
 	}
 	CreatedObjects = MoveTemp(NotYetTransactional);
 }
@@ -176,6 +226,43 @@ void FAgentCreatedObjectTracker::ForgetObjectsHolding(const FAgentHeldCaptures& 
 			}
 		}
 	}
+}
+
+bool FAgentCreatedObjectTracker::IsAssetInNewPackage(const UObject& Object) const
+{
+	const UPackage* Package = Cast<UPackage>(Object.GetOuter());
+	if (!Package || Package == GetTransientPackage() || !Object.HasAnyFlags(RF_Public))
+	{
+		return false;
+	}
+	if (CreatedPackages.Contains(FObjectKey(Package)))
+	{
+		return true;
+	}
+	// A rollback leaves alive a package it emptied, so an asset tool creating
+	// the asset again finds the package rather than creating it.
+	bool bHoldsOlderObject = false;
+	ForEachObjectWithPackage(Package,
+		[this, &Object, &bHoldsOlderObject](UObject* PackageObject)
+		{
+			if (PackageObject == &Object
+				|| PackageObject->IsIn(&Object)
+				|| PackageObject->HasAnyFlags(RF_Transient)
+				|| WasCreatedInWindow(*PackageObject))
+			{
+				return true;
+			}
+			bHoldsOlderObject = true;
+			return false;
+		},
+		EGetObjectsFlags::IncludeNestedObjects, RF_NoFlags, EInternalObjectFlags::Garbage);
+	return !bHoldsOlderObject;
+}
+
+bool FAgentCreatedObjectTracker::WasCreatedInWindow(const UObject& Object) const
+{
+	const FWeakObjectPtr WeakObject(&Object);
+	return CreatedObjects.Contains(WeakObject) || FlushedCreatedObjects.Contains(WeakObject);
 }
 
 void FAgentCreatedObjectTracker::Unregister()

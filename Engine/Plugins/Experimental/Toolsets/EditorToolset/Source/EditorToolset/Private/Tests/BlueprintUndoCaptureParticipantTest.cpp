@@ -5,12 +5,18 @@
 
 #include "AssetToolsModule.h"
 #include "Components/StaticMeshComponent.h"
+#include "EdGraph/EdGraph.h"
+#include "EdGraph/EdGraphPin.h"
+#include "EdGraphSchema_K2.h"
 #include "Engine/Blueprint.h"
 #include "Engine/SCS_Node.h"
 #include "Engine/SimpleConstructionScript.h"
 #include "Factories/BlueprintFactory.h"
 #include "GameFramework/Actor.h"
 #include "IAssetTools.h"
+#include "K2Node_CallFunction.h"
+#include "Kismet/KismetSystemLibrary.h"
+#include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "Materials/Material.h"
 #include "Misc/AutomationTest.h"
@@ -54,6 +60,17 @@ BEGIN_DEFINE_SPEC(FBlueprintUndoCaptureParticipantSpec,
 				});
 		}
 		return Created;
+	}
+
+	// Add a Print String call to a graph, as a graph edit tool does.
+	static UK2Node_CallFunction* AddPrintStringNode(UEdGraph& Graph)
+	{
+		FGraphNodeCreator<UK2Node_CallFunction> NodeCreator(Graph);
+		UK2Node_CallFunction* Node = NodeCreator.CreateNode(/*bSelectNewNode=*/false);
+		Node->SetFromFunction(UKismetSystemLibrary::StaticClass()->FindFunctionByName(
+			GET_FUNCTION_NAME_CHECKED(UKismetSystemLibrary, PrintString)));
+		NodeCreator.Finalize();
+		return Node;
 	}
 
 END_DEFINE_SPEC(FBlueprintUndoCaptureParticipantSpec)
@@ -174,6 +191,189 @@ void FBlueprintUndoCaptureParticipantSpec::Define()
 
 			TestEqual(TEXT("Compiles"), NumCompiles, 1);
 			TestNotNull(TEXT("Deleted object"), DeletedRef.Get(true));
+		});
+
+		It(TEXT("drops a pin link that only one of its two pins holds before recompiling"), [this]()
+		{
+			UEdGraph* EventGraph = Blueprint.IsValid()
+				? FBlueprintEditorUtils::FindEventGraph(Blueprint.Get())
+				: nullptr;
+			if (!TestNotNull(TEXT("EventGraph"), EventGraph) || !EventGraph)
+			{
+				return;
+			}
+			UEdGraphPin* FirstThen = AddPrintStringNode(*EventGraph)->GetThenPin();
+			UEdGraphPin* SecondExecute = AddPrintStringNode(*EventGraph)->GetExecPin();
+			if (!TestTrue(TEXT("ExecPinsFound"), FirstThen && SecondExecute)
+				|| !FirstThen || !SecondExecute)
+			{
+				return;
+			}
+			FirstThen->MakeLinkTo(SecondExecute);
+			// What a restore leaves when it puts back one node's links and not the other's.
+			SecondExecute->LinkedTo.Remove(FirstThen);
+			AddExpectedMessagePlain(TEXT("the rollback left broken"), ELogVerbosity::Warning);
+
+			Participant.PostRollback({Blueprint.Get()});
+
+			TestFalse(TEXT("OneSidedLinkDropped"), FirstThen->LinkedTo.Contains(SecondExecute));
+			TestEqual(TEXT("Compiles"), NumCompiles, 1);
+		});
+
+		It(TEXT("clears the snap state of both pins when it drops a one-sided link held by the "
+			"snapped parent"), [this]()
+		{
+			UEdGraph* EventGraph = Blueprint.IsValid()
+				? FBlueprintEditorUtils::FindEventGraph(Blueprint.Get())
+				: nullptr;
+			if (!TestNotNull(TEXT("EventGraph"), EventGraph) || !EventGraph)
+			{
+				return;
+			}
+			UEdGraphPin* ParentThen = AddPrintStringNode(*EventGraph)->GetThenPin();
+			UEdGraphPin* ChildExecute = AddPrintStringNode(*EventGraph)->GetExecPin();
+			if (!TestTrue(TEXT("ExecPinsFound"), ParentThen && ChildExecute)
+				|| !ParentThen || !ChildExecute)
+			{
+				return;
+			}
+			ParentThen->MakeLinkTo(ChildExecute);
+			ParentThen->SetSnappedChild(ChildExecute);
+			// What a restore leaves when it puts back the child's links and not the parent's.
+			ChildExecute->LinkedTo.Remove(ParentThen);
+			AddExpectedMessagePlain(TEXT("the rollback left broken"), ELogVerbosity::Warning);
+
+			Participant.PostRollback({Blueprint.Get()});
+
+			TestFalse(TEXT("OneSidedLinkDropped"), ParentThen->LinkedTo.Contains(ChildExecute));
+			TestFalse(TEXT("ParentSnapped"), ParentThen->IsSnapped());
+			TestFalse(TEXT("ChildSnapped"), ChildExecute->IsSnapped());
+			TestFalse(TEXT("LinkAddedToChild"), ChildExecute->LinkedTo.Contains(ParentThen));
+		});
+
+		It(TEXT("clears the snap state of both pins when it drops a one-sided link held by the "
+			"snapped child"), [this]()
+		{
+			UEdGraph* EventGraph = Blueprint.IsValid()
+				? FBlueprintEditorUtils::FindEventGraph(Blueprint.Get())
+				: nullptr;
+			if (!TestNotNull(TEXT("EventGraph"), EventGraph) || !EventGraph)
+			{
+				return;
+			}
+			UEdGraphPin* ParentThen = AddPrintStringNode(*EventGraph)->GetThenPin();
+			UEdGraphPin* ChildExecute = AddPrintStringNode(*EventGraph)->GetExecPin();
+			if (!TestTrue(TEXT("ExecPinsFound"), ParentThen && ChildExecute)
+				|| !ParentThen || !ChildExecute)
+			{
+				return;
+			}
+			ParentThen->MakeLinkTo(ChildExecute);
+			ParentThen->SetSnappedChild(ChildExecute);
+			// What a restore leaves when it puts back the parent's links and not the child's.
+			ParentThen->LinkedTo.Remove(ChildExecute);
+			AddExpectedMessagePlain(TEXT("the rollback left broken"), ELogVerbosity::Warning);
+
+			Participant.PostRollback({Blueprint.Get()});
+
+			TestFalse(TEXT("OneSidedLinkDropped"), ChildExecute->LinkedTo.Contains(ParentThen));
+			TestFalse(TEXT("ParentSnapped"), ParentThen->IsSnapped());
+			TestFalse(TEXT("ChildSnapped"), ChildExecute->IsSnapped());
+			TestFalse(TEXT("LinkAddedToParent"), ParentThen->LinkedTo.Contains(ChildExecute));
+		});
+
+		It(TEXT("drops a one-sided link from an orphaned pin, which removes the pin, before "
+			"recompiling"), [this]()
+		{
+			UEdGraph* EventGraph = Blueprint.IsValid()
+				? FBlueprintEditorUtils::FindEventGraph(Blueprint.Get())
+				: nullptr;
+			if (!TestNotNull(TEXT("EventGraph"), EventGraph) || !EventGraph)
+			{
+				return;
+			}
+			UK2Node_CallFunction* First = AddPrintStringNode(*EventGraph);
+			UEdGraphPin* SecondExecute = AddPrintStringNode(*EventGraph)->GetExecPin();
+			if (!TestNotNull(TEXT("SecondExecute"), SecondExecute) || !SecondExecute)
+			{
+				return;
+			}
+			// A pin the node no longer defines, kept because it still held a link when the
+			// node was rebuilt. Once that link is gone the node removes the pin.
+			UEdGraphPin* OrphanedThen =
+				First->CreatePin(EGPD_Output, UEdGraphSchema_K2::PC_Exec, TEXT("OrphanedThen"));
+			OrphanedThen->bOrphanedPin = true;
+			// What a restore leaves when it puts back one node's links and not the other's.
+			OrphanedThen->LinkedTo.Add(SecondExecute);
+			AddExpectedMessagePlain(TEXT("the rollback left broken"), ELogVerbosity::Warning);
+
+			Participant.PostRollback({Blueprint.Get()});
+
+			TestFalse(TEXT("OrphanedPinRemoved"), First->Pins.Contains(OrphanedThen));
+			TestEqual(TEXT("Compiles"), NumCompiles, 1);
+		});
+
+		It(TEXT("drops a pin link to a node the rollback destroyed before recompiling"), [this]()
+		{
+			UEdGraph* EventGraph = Blueprint.IsValid()
+				? FBlueprintEditorUtils::FindEventGraph(Blueprint.Get())
+				: nullptr;
+			if (!TestNotNull(TEXT("EventGraph"), EventGraph) || !EventGraph)
+			{
+				return;
+			}
+			UEdGraphPin* FirstThen = AddPrintStringNode(*EventGraph)->GetThenPin();
+			UK2Node_CallFunction* Destroyed = AddPrintStringNode(*EventGraph);
+			UEdGraphPin* DestroyedExecute = Destroyed->GetExecPin();
+			if (!TestTrue(TEXT("ExecPinsFound"), FirstThen && DestroyedExecute)
+				|| !FirstThen || !DestroyedExecute)
+			{
+				return;
+			}
+			FirstThen->MakeLinkTo(DestroyedExecute);
+			// What a rollback leaves when it destroys a node the call created and restores
+			// its graph, but not a node that was linked to it.
+			EventGraph->Nodes.Remove(Destroyed);
+			Destroyed->MarkAsGarbage();
+			AddExpectedMessagePlain(TEXT("the rollback left broken"), ELogVerbosity::Warning);
+
+			Participant.PostRollback({Blueprint.Get()});
+
+			TestTrue(TEXT("LinkToDestroyedNodeDropped"), FirstThen->LinkedTo.IsEmpty());
+			TestEqual(TEXT("Compiles"), NumCompiles, 1);
+		});
+
+		It(TEXT("drops a node the rollback destroyed from a graph that still lists it before "
+			"recompiling"), [this]()
+		{
+			UEdGraph* EventGraph = Blueprint.IsValid()
+				? FBlueprintEditorUtils::FindEventGraph(Blueprint.Get())
+				: nullptr;
+			if (!TestNotNull(TEXT("EventGraph"), EventGraph) || !EventGraph)
+			{
+				return;
+			}
+			UEdGraphPin* FirstThen = AddPrintStringNode(*EventGraph)->GetThenPin();
+			UK2Node_CallFunction* Destroyed = AddPrintStringNode(*EventGraph);
+			UEdGraphPin* DestroyedExecute = Destroyed->GetExecPin();
+			if (!TestTrue(TEXT("ExecPinsFound"), FirstThen && DestroyedExecute)
+				|| !FirstThen || !DestroyedExecute)
+			{
+				return;
+			}
+			FirstThen->MakeLinkTo(DestroyedExecute);
+			// What a rollback leaves when it destroys a node the call created in a graph whose
+			// node list the call changed without recording it.
+			Destroyed->Rename(nullptr, GetTransientPackage(),
+				REN_DontCreateRedirectors | REN_NonTransactional | REN_DoNotDirty);
+			Destroyed->MarkAsGarbage();
+			AddExpectedMessagePlain(TEXT("the rollback left broken"), ELogVerbosity::Warning);
+
+			Participant.PostRollback({Blueprint.Get()});
+
+			TestFalse(TEXT("DestroyedNodeDropped"), EventGraph->Nodes.Contains(Destroyed));
+			TestTrue(TEXT("LinkToDestroyedNodeDropped"), FirstThen->LinkedTo.IsEmpty());
+			TestEqual(TEXT("Compiles"), NumCompiles, 1);
 		});
 
 		It(TEXT("leaves a restored class that no Blueprint generated alone"), [this]()
