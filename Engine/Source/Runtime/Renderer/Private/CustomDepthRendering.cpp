@@ -48,7 +48,6 @@
 #include "ScenePrivate.h"
 #include "SceneRendering.h"
 #include "SceneTexturesConfig.h"
-#include "SceneTypes.h"
 #include "SceneUniformBuffer.h"
 #include "SceneUtils.h"
 #include "SceneView.h"

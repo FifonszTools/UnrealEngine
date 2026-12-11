@@ -15,7 +15,6 @@ LightGridInjection.cpp
 #include "WorldSizeDefines.h"
 #include "PrimitiveSceneProxy.h"
 #include "Shader.h"
-#include "SceneUtils.h"
 #include "PostProcess/SceneRenderTargets.h"
 #include "LightSceneInfo.h"
 #include "ShadowRendering.h"

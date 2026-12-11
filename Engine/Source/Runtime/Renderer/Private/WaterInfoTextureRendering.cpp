@@ -5,7 +5,7 @@
 #include "UnrealClient.h"
 #include "RenderGraph.h"
 #include "DeferredShadingRenderer.h"
-#include "SceneUtils.h"
+#include "RenderSceneUtils.h"
 #include "ScenePrivate.h"
 #include "StaticMeshes/StaticMeshSceneExtension.h"
 #include "ScenePrimitiveDataRenderer.h"

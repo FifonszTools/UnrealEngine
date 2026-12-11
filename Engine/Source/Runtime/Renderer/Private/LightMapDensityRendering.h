@@ -19,7 +19,6 @@
 #include "MeshMaterialShader.h"
 #include "MeshMaterialShaderElementData.h"
 #include "SceneRendering.h"
-#include "Engine/LightMapTexture2D.h"
 
 template<typename LightMapPolicyType>
 class TLightMapDensityElementData : public FMeshMaterialShaderElementData

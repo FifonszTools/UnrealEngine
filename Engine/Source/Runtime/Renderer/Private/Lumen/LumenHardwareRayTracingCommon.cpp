@@ -3,7 +3,6 @@
 
 #include "LumenHardwareRayTracingCommon.h"
 #include "BasePassRendering.h"
-#include "SceneUtils.h"
 #include "PipelineStateCache.h"
 #include "ShaderParameterStruct.h"
 #include "ComponentRecreateRenderStateContext.h"

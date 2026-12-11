@@ -19,7 +19,6 @@
 #include "Shader.h"
 #include "TextureResource.h"
 #include "StaticBoundShaderState.h"
-#include "SceneUtils.h"
 #include "ScenePrivateBase.h"
 #include "PostProcess/SceneRenderTargets.h"
 #include "GlobalShader.h"

@@ -7,7 +7,6 @@
 
 #include "VolumetricFog.h"
 #include "ScenePrivate.h"
-#include "SceneUtils.h"
 #include "LightFunctionRendering.h"
 #include "LightRendering.h"
 #include "PostProcess/SceneFilterRendering.h"

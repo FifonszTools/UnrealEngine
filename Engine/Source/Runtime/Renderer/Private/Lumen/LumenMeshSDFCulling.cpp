@@ -9,7 +9,6 @@
 #include "ScenePrivate.h"
 #include "LumenSceneExtension.h"
 #include "DistanceField/DistanceFieldSceneExtension.h"
-#include "SceneUtils.h"
 #include "PipelineStateCache.h"
 #include "ShaderParameterStruct.h"
 #include "PixelShaderUtils.h"

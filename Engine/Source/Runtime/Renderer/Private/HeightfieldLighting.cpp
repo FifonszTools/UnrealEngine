@@ -3,7 +3,6 @@
 
 #include "HeightfieldLighting.h"
 #include "StaticBoundShaderState.h"
-#include "SceneUtils.h"
 #include "Materials/Material.h"
 #include "GlobalShader.h"
 #include "MaterialShaderType.h"

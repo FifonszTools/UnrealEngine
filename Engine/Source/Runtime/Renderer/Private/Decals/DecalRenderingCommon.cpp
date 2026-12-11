@@ -10,7 +10,7 @@
 #include "RenderUtils.h"
 #include "RHIGlobals.h"
 #include "RHIStaticStates.h"
-#include "SceneUtils.h"
+#include "RenderSceneUtils.h"
 #include "ShaderCore.h"
 #include "StaticMeshBatch.h"
 

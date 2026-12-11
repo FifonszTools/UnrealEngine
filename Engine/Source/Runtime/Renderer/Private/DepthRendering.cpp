@@ -11,7 +11,7 @@
 #include "Engine/Engine.h"
 #include "RendererInterface.h"
 #include "StaticBoundShaderState.h"
-#include "SceneUtils.h"
+#include "RenderSceneUtils.h"
 #include "Materials/Material.h"
 #include "PostProcess/SceneRenderTargets.h"
 #include "GlobalShader.h"

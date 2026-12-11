@@ -6,7 +6,6 @@
 #include "ShaderParameterUtils.h"
 #include "RHIStaticStates.h"
 #include "PostProcess/SceneRenderTargets.h"
-#include "SceneUtils.h"
 #include "ScreenRendering.h"
 #include "PipelineStateCache.h"
 #include "PostProcess/SceneFilterRendering.h"

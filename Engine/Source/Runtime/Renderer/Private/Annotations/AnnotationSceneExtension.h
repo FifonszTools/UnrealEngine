@@ -7,7 +7,6 @@
 #include "SceneData.h"
 #include "SceneData/SceneDataId.h"
 #include "SceneExtensions.h"
-#include "SceneTypes.h"
 #include "StateStream/Annotation/AnnotationComponents.h"
 #include "StateStream/Annotation/AnnotationEntity.h"
 #include "StateStream/RenderStateStreamConsumer.h"

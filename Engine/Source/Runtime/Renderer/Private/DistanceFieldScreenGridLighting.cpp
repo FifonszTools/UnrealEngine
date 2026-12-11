@@ -16,7 +16,6 @@
 #include "StaticBoundShaderState.h"
 #include "ScenePrivate.h"
 #include "DistanceField/DistanceFieldSceneExtension.h"
-#include "SceneUtils.h"
 #include "PostProcess/SceneRenderTargets.h"
 #include "GlobalShader.h"
 #include "SceneRenderTargetParameters.h"

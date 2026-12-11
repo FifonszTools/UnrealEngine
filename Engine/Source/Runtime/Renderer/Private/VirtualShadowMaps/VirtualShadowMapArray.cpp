@@ -101,7 +101,6 @@
 #include "VirtualShadowMaps/VirtualShadowMapShaders.h"
 #include "VirtualShadowMapVisualizationData.h"
 #include "NaniteVisualizationData.h"
-#include "VisualizationData/VisualizationDataShared.h"
 #include "SceneViewState.h"
 
 #define LOCTEXT_NAMESPACE "VirtualShadowMap"

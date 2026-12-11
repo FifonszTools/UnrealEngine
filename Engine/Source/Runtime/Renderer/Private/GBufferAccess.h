@@ -5,7 +5,7 @@
 
 #include "MobilePipelineState.h"
 #include "RenderGraphResources.h"
-#include "SceneTexturesConfig.h"
+#include "SceneTextureUniformParameters.h"
 #include "Substrate/Substrate.h"
 
 class FViewInfo;

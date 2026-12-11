@@ -5,7 +5,7 @@
 #include "SkinnedGeometryVertexFactory.h"
 #include "ScenePrivate.h"
 #include "StaticMeshes/StaticMeshSceneExtension.h"
-#include "SceneUtils.h"
+#include "RenderSceneUtils.h"
 #include "NaniteSceneProxy.h"
 #include "NaniteVertexFactory.h"
 #include "../Nanite/NaniteShading.h"

@@ -15,7 +15,6 @@
 #include "GlobalShader.h"
 #include "PostProcess/SceneRenderTargets.h"
 #include "RenderGraphBuilder.h"
-#include "SceneUtils.h"
 #include "RayTracingVisualizationData.h"
 #include "RaytracingDebugDefinitions.h"
 #include "RayTracingDebugTypes.h"

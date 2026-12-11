@@ -10,7 +10,7 @@
 #include "DataDrivenShaderPlatformInfo.h"
 #include "Engine/Texture.h"
 #include "StaticBoundShaderState.h"
-#include "SceneUtils.h"
+#include "RenderSceneUtils.h"
 #include "SceneRenderTargetParameters.h"
 #include "SceneRendering.h"
 #include "PostProcess/SceneFilterRendering.h"

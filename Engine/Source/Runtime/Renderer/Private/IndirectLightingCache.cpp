@@ -11,7 +11,6 @@
 #include "Async/TaskGraphInterfaces.h"
 #include "RHI.h"
 #include "RenderResource.h"
-#include "SceneTypes.h"
 #include "RendererInterface.h"
 #include "Math/GenericOctree.h"
 #include "PrimitiveSceneInfo.h"

@@ -20,7 +20,6 @@
 #include "Skinning/SkinningSceneExtension.h"
 #include "SkinningSceneExtensionProxy.h"
 
-#include "AnimationRuntime.h"
 
 TAutoConsoleVariable<bool> CVarSkinnedMeshDebugDraw(
 	TEXT("r.InstancedSkinnedMeshes.DebugDraw"), false,

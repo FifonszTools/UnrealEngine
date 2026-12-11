@@ -14,7 +14,6 @@
 #include "RendererInterface.h"
 #include "Shader.h"
 #include "StaticBoundShaderState.h"
-#include "SceneUtils.h"
 #include "RHIStaticStates.h"
 #include "Containers/DynamicRHIResourceArray.h"
 #include "GlobalShader.h"

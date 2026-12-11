@@ -3,7 +3,6 @@
 
 #include "PostProcess/PostProcessMitchellNetravali.h"
 #include "DataDrivenShaderPlatformInfo.h"
-#include "SceneUtils.h"
 #include "SceneRendering.h"
 #include "SceneTextureParameters.h"
 #include "PostProcessing.h"

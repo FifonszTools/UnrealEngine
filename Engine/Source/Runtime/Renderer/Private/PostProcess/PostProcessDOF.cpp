@@ -8,7 +8,6 @@
 #include "PostProcess/PostProcessDOF.h"
 #include "DataDrivenShaderPlatformInfo.h"
 #include "StaticBoundShaderState.h"
-#include "SceneUtils.h"
 #include "PostProcess/SceneRenderTargets.h"
 #include "PostProcess/SceneFilterRendering.h"
 #include "SceneRenderTargetParameters.h"

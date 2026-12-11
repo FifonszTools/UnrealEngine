@@ -11,8 +11,6 @@
 #include "SceneView.h"
 #include "SceneRendering.h"
 #include "ShadowRendering.h"
-#include "Components/LightComponent.h"
-#include "Engine/MapBuildDataRegistry.h"
 
 BEGIN_SHADER_PARAMETER_STRUCT(FVolumeShadowingShaderParameters, )
 	SHADER_PARAMETER(FMatrix44f, TranslatedWorldToShadowMatrix)

@@ -5,7 +5,6 @@
 
 #include "SceneExtensions.h"
 #include "ScenePrimitiveDataRenderer.h"
-#include "SpanAllocator.h"
 #include "RendererPrivateUtils.h"
 
 struct FRenderCurveResourceData;

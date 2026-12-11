@@ -6,7 +6,6 @@
 #include "ComponentRecreateRenderStateContext.h"
 #include "Components/RuntimeVirtualTextureComponent.h"
 #include "DataDrivenShaderPlatformInfo.h"
-#include "EngineModule.h"
 #include "GlobalShader.h"
 #include "GPUScene.h"
 #include "MaterialShader.h"

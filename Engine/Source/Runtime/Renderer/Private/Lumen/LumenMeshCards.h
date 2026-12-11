@@ -3,7 +3,6 @@
 
 #pragma once
 
-#include "TextureLayout3d.h"
 #include "RenderResource.h"
 #include "MeshCardRepresentation.h"
 #include "LumenSparseSpanArray.h"

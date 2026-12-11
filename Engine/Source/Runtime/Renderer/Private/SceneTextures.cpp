@@ -4,7 +4,7 @@
 #include "SceneTextures.h"
 #include "ShowFlags/PostProcessShowFlags.h"
 #include "Shader.h"
-#include "SceneUtils.h"
+#include "RenderSceneUtils.h"
 #include "SceneRenderTargetParameters.h"
 #include "SceneTextureParameters.h"
 #include "VelocityRendering.h"

@@ -6,7 +6,6 @@
 #include "Algo/Sort.h"
 #include "Async/ParallelFor.h"
 #include "RHI.h"
-#include "SceneUtils.h"
 #include "ScenePrivate.h"
 #include "ScenePrimitiveDataRenderer.h"
 #include "Rendering/NaniteStreamingManager.h"

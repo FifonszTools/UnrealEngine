@@ -11,7 +11,7 @@
 #include "NaniteSceneProxy.h"
 #include "NaniteVertexFactory.h"
 #include "RHI.h"
-#include "SceneUtils.h"
+#include "RenderSceneUtils.h"
 #include "LODHierarchySceneExtension.h"
 #include "ScenePrivate.h"
 #include "NaniteMaterialsSceneExtension.h"

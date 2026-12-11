@@ -4,7 +4,6 @@
 #pragma once
 
 #include "RenderGraphFwd.h"
-#include "SceneTexturesConfig.h"
 #include "ScreenPass.h"
 #include "ShaderParameterMacros.h"
 

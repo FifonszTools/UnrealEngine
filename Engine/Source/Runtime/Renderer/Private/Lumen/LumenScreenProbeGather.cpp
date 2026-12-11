@@ -5,7 +5,6 @@
 #include "ShowFlags/VisualizeShowFlags.h"
 #include "BasePassRendering.h"
 #include "Lumen/LumenRadianceCache.h"
-#include "SceneUtils.h"
 #include "PipelineStateCache.h"
 #include "ShaderParameterStruct.h"
 #include "PixelShaderUtils.h"

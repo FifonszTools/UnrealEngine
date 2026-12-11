@@ -4,7 +4,6 @@
 #include "LumenReflections.h"
 #include "ShowFlags/ViewModeShowFlags.h"
 #include "ShowFlags/LightingShowFlags.h"
-#include "SceneUtils.h"
 #include "PipelineStateCache.h"
 #include "ShaderParameterStruct.h"
 #include "PixelShaderUtils.h"

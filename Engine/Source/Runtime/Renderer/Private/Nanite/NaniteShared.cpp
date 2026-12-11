@@ -5,7 +5,6 @@
 #include "ShowFlags/PrimitiveShowFlags.h"
 #include "RHI.h"
 #include "RenderUtils.h"
-#include "SceneUtils.h"
 #include "ScenePrivate.h"
 #include "SceneViewState.h"
 #include "Rendering/NaniteStreamingManager.h"

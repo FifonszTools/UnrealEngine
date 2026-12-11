@@ -13,7 +13,7 @@
 #include "Misc/AutomationTest.h"
 #include "RenderUtils.h"
 #include "SceneProxies/DecalSceneProxy.h"
-#include "SceneUtils.h"
+#include "RenderSceneUtils.h"
 #include "Shader.h"
 #include "VertexFactory.h"
 

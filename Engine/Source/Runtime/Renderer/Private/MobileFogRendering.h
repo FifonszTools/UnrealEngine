@@ -6,7 +6,6 @@
 #include "FogRendering.h"
 #include "RenderGraphFwd.h"
 #include "SceneRenderTargetParameters.h"
-#include "SceneTexturesConfig.h"
 #include "ShaderParameterMacros.h"
 
 class FViewInfo;

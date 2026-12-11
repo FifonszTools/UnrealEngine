@@ -6,7 +6,6 @@
 #include "Voxel.h"
 #include "CoreMinimal.h"
 #include "RHI.h"
-#include "SceneUtils.h"
 #include "SpriteIndexBuffer.h"
 #include "ClearQuad.h"
 #include "DataDrivenShaderPlatformInfo.h"

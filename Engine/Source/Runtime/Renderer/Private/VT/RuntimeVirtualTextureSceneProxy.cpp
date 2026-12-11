@@ -6,7 +6,7 @@
 #include "Components/RuntimeVirtualTextureComponent.h"
 #include "RendererOnScreenNotification.h"
 #include "SceneInterface.h"
-#include "SceneUtils.h"
+#include "RenderSceneUtils.h"
 #include "VirtualTextureSystem.h"
 #include "VT/RuntimeVirtualTextureEnum.h"
 #include "VT/RuntimeVirtualTexture.h"

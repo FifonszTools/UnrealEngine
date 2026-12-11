@@ -58,7 +58,6 @@
 #include "BasePassRendering.h"
 #include "MobileBasePassRendering.h"
 #include "PrimitiveSceneDesc.h"
-#include "InstancedStaticMeshSceneProxyDesc.h"
 #include "LightSceneDesc.h"
 #include "LegacySceneProxyFactory.h"
 #include "ScenePrivate.h"

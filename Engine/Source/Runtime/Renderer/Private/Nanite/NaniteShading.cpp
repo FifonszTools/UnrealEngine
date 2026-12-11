@@ -79,7 +79,7 @@
 #include "SceneTextures.h"
 #include "SceneTexturesConfig.h"
 #include "SceneUniformBuffer.h"
-#include "SceneUtils.h"
+#include "RenderSceneUtils.h"
 #include "SceneView.h"
 #include "Shader.h"
 #include "ShaderParameterMacros.h"

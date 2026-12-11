@@ -8,7 +8,6 @@
 #include "LumenTranslucencyVolumeLighting.h"
 #include "ScenePrivate.h"
 #include "LumenSceneExtension.h"
-#include "SceneUtils.h"
 #include "PipelineStateCache.h"
 #include "ShaderParameterStruct.h"
 #include "VolumeLighting.h"

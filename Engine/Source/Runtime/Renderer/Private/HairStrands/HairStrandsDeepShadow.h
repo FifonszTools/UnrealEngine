@@ -11,7 +11,6 @@
 #include "RendererInterface.h"
 #include "HairStrandsInterface.h"
 #include "RenderGraphResources.h"
-#include "SceneTypes.h"
 #include "SceneRendering.h"
 
 void RenderHairStrandsDeepShadows(

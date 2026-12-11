@@ -18,7 +18,6 @@
 #include "RenderUtils.h"
 #include "SceneView.h"
 #include "ScenePrivate.h"
-#include "SceneUtils.h"
 #include "SystemTextures.h"
 #include "ShadowRendering.h"
 #include "TranslucentRendering.h"

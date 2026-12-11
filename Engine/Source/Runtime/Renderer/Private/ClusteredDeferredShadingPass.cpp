@@ -13,7 +13,6 @@
 #include "ShaderParameters.h"
 #include "RendererInterface.h"
 #include "Shader.h"
-#include "SceneUtils.h"
 #include "RHIStaticStates.h"
 #include "PostProcess/SceneRenderTargets.h"
 #include "LightSceneInfo.h"

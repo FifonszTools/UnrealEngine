@@ -28,7 +28,6 @@
 #include "ScenePrivate.h"
 #include "ClearQuad.h"
 #include "Materials/MaterialExpressionSceneTexture.h"
-#include "Materials/MaterialExpressionUserSceneTexture.h"
 #include "PipelineStateCache.h"
 #include "PostProcess/PostProcessing.h"
 #include "PostProcess/PostProcessMobile.h"

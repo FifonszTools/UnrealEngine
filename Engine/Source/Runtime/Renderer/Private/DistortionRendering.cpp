@@ -48,7 +48,7 @@
 #include "SceneRenderTargetParameters.h"
 #include "SceneTextures.h"
 #include "SceneTexturesConfig.h"
-#include "SceneUtils.h"
+#include "RenderSceneUtils.h"
 #include "SceneView.h"
 #include "ScreenPass.h"
 #include "ScreenRendering.h"

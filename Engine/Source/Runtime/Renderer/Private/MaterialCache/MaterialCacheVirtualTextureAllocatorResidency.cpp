@@ -2,7 +2,6 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "MaterialCache/MaterialCacheVirtualTextureAllocator.h"
-#include "EngineModule.h"
 #include "ScenePrivate.h"
 #include "MaterialCache/IMaterialCacheVirtualTextureAllocation.h"
 #include "VT/AllocatedVirtualTexture.h"

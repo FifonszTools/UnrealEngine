@@ -6,7 +6,7 @@
 #include "PostProcess/LensDistortion.h"
 #include "PostProcess/PostProcessCompositePrimitivesCommon.h"
 #include "PostProcess/PostProcessEndpoints.h"
-#include "SceneUtils.h"
+#include "RenderSceneUtils.h"
 
 class FInstanceCullingManager;
 class FSceneRendererBase;

@@ -58,7 +58,7 @@
 #include "SceneRendering.h"
 #include "SceneTextureReductions.h"
 #include "SceneTexturesConfig.h"
-#include "SceneUtils.h"
+#include "RenderSceneUtils.h"
 #include "SceneView.h"
 #include "ScreenRendering.h"
 #include "Shader.h"

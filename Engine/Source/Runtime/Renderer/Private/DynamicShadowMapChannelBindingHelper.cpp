@@ -4,7 +4,6 @@
 #include "DynamicShadowMapChannelBindingHelper.h"
 #include "LightSceneInfo.h"
 #include "LightSceneProxy.h"
-#include "PrimitiveDrawingUtils.h"
 #include "ScenePrivate.h"
 
 void FDynamicShadowMapChannelBindingHelper::DisableChannel(int32 ChannelIndex)

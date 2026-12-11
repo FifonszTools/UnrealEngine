@@ -3,7 +3,7 @@
 
 #pragma once
 #include "PostProcess/PostProcessCompositePrimitivesCommon.h"
-#include "SceneUtils.h"
+#include "RenderSceneUtils.h"
 
 class FSceneRendererBase;
 

@@ -3,7 +3,6 @@
 
 #include "Nanite.h"
 #include "RHI.h"
-#include "SceneUtils.h"
 #include "PixelShaderUtils.h"
 #include "ShaderPrintParameters.h"
 #include "ShadowRendering.h"
