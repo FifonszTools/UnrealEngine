@@ -163,7 +163,7 @@ namespace UE::ToolsetRegistry
 
 		// Checked before constructing one: FTopLevelAssetPath ensures on a short name, and empties itself for the path of
 		// an object inside an asset.
-		if (!Path.StartsWith(TEXT("/")) || !FPackageName::IsValidObjectPath(Path))
+		if (!Path.StartsWith(TEXT("/")) || !FPackageName::IsValidTextForObjectPath(Path))
 		{
 			return RejectInvalidPath(Path, Property);
 		}

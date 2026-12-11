@@ -18,7 +18,7 @@ namespace UE::ToolsetRegistry
 	 *
 	 * On input a bare path string is taken as well, which is also how the key of a map arrives. A path that is not a
 	 * full asset or package path is rejected: a short name, the path of an object inside an asset, or one with a name
-	 * too long to parse.
+	 * too long to parse. Its root does not have to be mounted.
 	 */
 	class FToolsetAssetPathConverter : public FToolsetJsonConverter
 	{

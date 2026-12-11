@@ -369,12 +369,17 @@ void FToolsetAssetPathConverterSpec::Define()
 		}
 	});
 
-	It("Refuses the virtual path of an asset", [this]()
+	It("Takes a well formed path under a root that is not mounted", [this]()
 	{
-		// The virtual path of /Engine/BasicShapes/Cube.Cube when the editor shows every folder under /All
+		// A tool can name a package the editor has not mounted
+		const FString UnmountedAssetPath = TEXT("/AssetPathConverterTestUnmounted/Folder/Asset.Asset");
+		const FString UnmountedPackagePath = TEXT("/AssetPathConverterTestUnmounted/Folder/Asset");
+		FProperty* Property = FindTestProperty(TEXT("TestAssetPath"));
 		FAssetPathConverterTest TestOut;
-		TestFalse("Refused", JsonDataToProperty(MakePathObject(TEXT("/All/Engine/BasicShapes/Cube.Cube")),
-			FindTestProperty(TEXT("TestAssetPath")), &TestOut.TestAssetPath));
+		TestTrue("Asset path", JsonDataToProperty(MakePathObject(UnmountedAssetPath), Property, &TestOut.TestAssetPath));
+		TestEqual("Asset path kept", TestOut.TestAssetPath.ToString(), UnmountedAssetPath);
+		TestTrue("Package path", JsonDataToProperty(MakePathObject(UnmountedPackagePath), Property, &TestOut.TestAssetPath));
+		TestEqual("Package path kept", TestOut.TestAssetPath, FTopLevelAssetPath(FName(UnmountedPackagePath), NAME_None));
 	});
 
 	It("Refuses a short name, an object inside an asset, a malformed path and an over-long name, without ensuring", [this]()
