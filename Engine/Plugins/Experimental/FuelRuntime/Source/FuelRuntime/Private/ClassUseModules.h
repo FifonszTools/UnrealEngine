@@ -25,9 +25,9 @@ namespace UE::Fuel::ClassUseModules
 	bool StartModuleForClass(const UClass* ClassToUse, const TCHAR* Use);
 
 	/**
-	 * From now on, constructing an object starts the module of its class, and StartModuleForClass starts modules. Before
-	 * this, during boot, neither happens. Undone at shutdown. Game thread only, and unsupported with multithreaded async
-	 * loading.
+	 * From now on, constructing an object on the game thread starts the module of its class, and StartModuleForClass
+	 * starts modules. Before this, during boot, neither happens. Undone at shutdown. Game thread only, and unsupported with a
+	 * separate async loading thread.
 	 */
 	void StartModulesOnClassUse();
 }

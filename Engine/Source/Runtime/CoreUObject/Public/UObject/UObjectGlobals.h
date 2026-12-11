@@ -3491,6 +3491,14 @@ struct FCoreUObjectDelegates
 	using FOnObjectConstructed = TMulticastDelegate<void(UObject*), FTransactionallySafeTSDelegateUserPolicy>;
 	static COREUOBJECT_API FOnObjectConstructed OnObjectConstructed;
 
+	/**
+	 * Called after OnObjectConstructed, only for objects constructed on the game thread. No lock is held while listeners
+	 * run, unlike OnObjectConstructed, so they may load packages and flush async loading while loader threads construct
+	 * objects. Listeners run again for objects they construct themselves. Add and remove listeners on the game thread.
+	 */
+	using FOnObjectConstructedOnGameThread = TMulticastDelegate<void(UObject*), FTransactionallySafeDelegateUserPolicy>;
+	static COREUOBJECT_API FOnObjectConstructedOnGameThread OnObjectConstructedOnGameThread;
+
 #endif // WITH_EDITOR
 
 #if WITH_EDITOR || UE_ENABLE_ASSET_READ_LOGGER

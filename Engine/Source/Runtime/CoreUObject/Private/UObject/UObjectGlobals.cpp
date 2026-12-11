@@ -219,6 +219,7 @@ FCoreUObjectDelegates::FOnVerseDeadReferences FCoreUObjectDelegates::OnVerseDead
 FCoreUObjectDelegates::FOnObjectPostCDOCompiled FCoreUObjectDelegates::OnObjectPostCDOCompiled;
 FCoreUObjectDelegates::FOnAssetLoaded FCoreUObjectDelegates::OnAssetLoaded;
 FCoreUObjectDelegates::FOnObjectConstructed FCoreUObjectDelegates::OnObjectConstructed;
+FCoreUObjectDelegates::FOnObjectConstructedOnGameThread FCoreUObjectDelegates::OnObjectConstructedOnGameThread;
 FCoreUObjectDelegates::FOnObjectPreSave FCoreUObjectDelegates::OnObjectPreSave;
 #endif // WITH_EDITOR
 
@@ -5093,6 +5094,10 @@ UObject* StaticConstructObject_Internal(const FStaticConstructObjectParameters& 
 
 #if WITH_EDITOR
 	FCoreUObjectDelegates::OnObjectConstructed.Broadcast(Result);
+	if (IsInGameThread())
+	{
+		FCoreUObjectDelegates::OnObjectConstructedOnGameThread.Broadcast(Result);
+	}
 #endif
 	return Result;
 }

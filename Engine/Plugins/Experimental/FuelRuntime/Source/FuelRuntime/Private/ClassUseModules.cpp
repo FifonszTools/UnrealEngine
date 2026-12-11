@@ -7,7 +7,6 @@
 #include "Containers/Set.h"
 #include "CoreGlobals.h"
 #include "Fuel.h"
-#include "HAL/IConsoleManager.h"
 #include "Misc/CoreDelegates.h"
 #include "Misc/PackageName.h"
 #include "Misc/StringBuilder.h"
@@ -76,17 +75,9 @@ namespace UE::Fuel::ClassUseModules
 	void StartModulesOnClassUse()
 	{
 		check(IsInGameThread());
-		// A module starts inside the object construction broadcast, which holds its lock until the module has started. A
-		// module whose startup waits on loads would wait on parallel loading workers, and a worker constructing an object
-		// blocks on that lock.
-		IConsoleVariable* AllowMultithreadedLoading = IConsoleManager::Get().FindConsoleVariable(TEXT("s.AllowMultithreadedLoading"));
-		checkf(AllowMultithreadedLoading, TEXT("Starting modules on first use of their classes needs s.AllowMultithreadedLoading to turn parallel loading off"));
-		if (AllowMultithreadedLoading->GetBool())
-		{
-			UE_LOGF(LogFuel, Display, "Turning off parallel package loading: modules start on first use of their classes");
-			AllowMultithreadedLoading->Set(false, ECVF_SetByCode);
-		}
-		checkf(!AllowMultithreadedLoading->GetBool(), TEXT("Starting modules on first use of their classes is unsupported with parallel package loading: it can deadlock the loader"));
+		// OnDemandModules starts the module of a script import a load resolves, but only hears about imports resolved on the
+		// game thread. A separate async loading thread would resolve them where the module start never runs.
+		checkf(!IsAsyncLoadingMultithreaded(), TEXT("Starting modules on use is unsupported with a separate async loading thread: imports it resolves would not start their modules"));
 		GEnabled = true;
 
 		const FDelegateHandle LibraryLoadStartingHandle = FCoreDelegates::GetOnModuleLibraryLoadStarting().AddLambda([](FName)
@@ -102,11 +93,13 @@ namespace UE::Fuel::ClassUseModules
 		{
 			GModulesLoading.Add(Module);
 		});
-		const FDelegateHandle ConstructedHandle = FCoreUObjectDelegates::OnObjectConstructed.AddLambda([](UObject* Object)
+		// Not OnObjectConstructed: a module's start can flush async loading, and loader threads constructing objects would
+		// wait for that broadcast's lock while the flush waits for them.
+		const FDelegateHandle ConstructedHandle = FCoreUObjectDelegates::OnObjectConstructedOnGameThread.AddLambda([](UObject* Object)
 		{
 			// A load starts the modules of what it constructs before it constructs it (OnDemandModules::StartModulesForPackageLoads).
 			// Subsystems are created by their module's start, or on demand without it when their class opts in.
-			if (IsInGameThread() && !Object->HasAnyFlags(RF_NeedLoad) && !Object->IsA<USubsystem>())
+			if (!Object->HasAnyFlags(RF_NeedLoad) && !Object->IsA<USubsystem>())
 			{
 				StartModuleForClass(Object->GetClass(), TEXT("a new"));
 			}
@@ -126,7 +119,7 @@ namespace UE::Fuel::ClassUseModules
 		AddShutdownCleanup(TEXT("class use module start"), [LibraryLoadStartingHandle, LibraryObjectsProcessedHandle, ObjectsProcessedHandle, ConstructedHandle, ModulesChangedHandle]()
 		{
 			FModuleManager::Get().OnModulesChanged().Remove(ModulesChangedHandle);
-			FCoreUObjectDelegates::OnObjectConstructed.Remove(ConstructedHandle);
+			FCoreUObjectDelegates::OnObjectConstructedOnGameThread.Remove(ConstructedHandle);
 			FModuleManager::Get().OnProcessLoadedObjectsCallback().Remove(ObjectsProcessedHandle);
 			FCoreDelegates::GetOnModuleLibraryObjectsProcessed().Remove(LibraryObjectsProcessedHandle);
 			FCoreDelegates::GetOnModuleLibraryLoadStarting().Remove(LibraryLoadStartingHandle);
