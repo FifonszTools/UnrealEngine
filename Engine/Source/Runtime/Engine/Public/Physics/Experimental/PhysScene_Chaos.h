@@ -127,6 +127,13 @@ public:
 #endif
 );
 
+	/** A scene whose solver uses the given collision filter functions (see FChaosScene). */
+	ENGINE_API explicit FPhysScene_Chaos(const Chaos::Filter::FCollisionFilterFunctions& InFilterFunctions, AActor* InSolverActor = nullptr
+#if CHAOS_SOLVER_DEBUG_NAME
+	, const FName& DebugName = NAME_None
+#endif
+	);
+
 	ENGINE_API virtual ~FPhysScene_Chaos();
 
 	/** Returns the actor that owns this solver. */

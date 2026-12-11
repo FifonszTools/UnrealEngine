@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "Chaos/CollisionFilterPolicy.h"
 #include "Chaos/DebugDrawQueue.h"
 #include "Chaos/GeometryQueries.h"
 #include "Chaos/Interface/SQTypes.h"
@@ -40,6 +41,15 @@ void FillHitHelper(TLocationHit& Hit, const Chaos::FReal Distance, const FVector
 	}
 }
 
+template <typename TPayload>
+concept CSQPayloadHasPrePreFilterWithFilterFunctions = requires(const TPayload& Payload, const Chaos::Filter::FQueryFilterData& QueryFilterData, const Chaos::Filter::FCollisionFilterFunctions& FilterFunctions)
+{
+	{ Payload.PrePreFilter(QueryFilterData, FilterFunctions) } -> UE::CDecaysTo<bool>;
+};
+
+// Without this, a change to the Chaos payload's PrePreFilter would silently send it down the visitors' fallback
+static_assert(CSQPayloadHasPrePreFilterWithFilterFunctions<Chaos::FAccelerationStructureHandle>, "FAccelerationStructureHandle must have PrePreFilter(const Chaos::Filter::FQueryFilterData&, const Chaos::Filter::FCollisionFilterFunctions&)");
+
 template <typename QueryGeometryType, typename TPayload, typename THitType, bool bGTData = true>
 struct TSQVisitor : public Chaos::ISpatialVisitor<TPayload, Chaos::FReal>
 {
@@ -59,6 +69,7 @@ struct TSQVisitor : public Chaos::ISpatialVisitor<TPayload, Chaos::FReal>
 		, QueryFilterData(InCommonParams.FilterData)
 		, QueryCallback(InCommonParams.GetQueryCallback())
 		, QueryCenter(StartTM.GetLocation())
+		, FilterFunctions(InCommonParams.GetFilterFunctions())
 	{
 		QueryGeomWorldBounds = FAABB3(QueryCenter, QueryCenter);
 		bAnyHit = QueryFlags & FChaosQueryFlag::eANY_HIT;
@@ -88,6 +99,7 @@ struct TSQVisitor : public Chaos::ISpatialVisitor<TPayload, Chaos::FReal>
 		, StartTM(InStartTM)
 		, QueryGeomWorldBounds(InQueryGeomWorldBounds)
 		, QueryCenter(InQueryGeomWorldBounds.Center())
+		, FilterFunctions(InCommonParams.GetFilterFunctions())
 	{
 		bAnyHit = QueryFlags & FChaosQueryFlag::eANY_HIT;
 		//todo: check THitType is sweep
@@ -122,6 +134,7 @@ struct TSQVisitor : public Chaos::ISpatialVisitor<TPayload, Chaos::FReal>
 		, StartTM(InWorldTM)
 		, QueryGeomWorldBounds(InQueryGeomWorldBounds)
 		, QueryCenter(InQueryGeomWorldBounds.Center())
+		, FilterFunctions(InCommonParams.GetFilterFunctions())
 	{
 		bAnyHit = QueryFlags & FChaosQueryFlag::eANY_HIT;
 		//todo: check THitType is overlap
@@ -162,7 +175,15 @@ struct TSQVisitor : public Chaos::ISpatialVisitor<TPayload, Chaos::FReal>
 
 	virtual bool PrePreFilter(const TPayload& Payload) const override
 	{
-		return Payload.PrePreFilter(QueryFilterData);
+		// A payload type that has no overload taking the collision filter functions decides without them
+		if constexpr (CSQPayloadHasPrePreFilterWithFilterFunctions<TPayload>)
+		{
+			return Payload.PrePreFilter(QueryFilterData, FilterFunctions);
+		}
+		else
+		{
+			return Payload.PrePreFilter(QueryFilterData);
+		}
 	}
 
 	/** Return a pointer to the payload on which we are querying the acceleration structure */
@@ -528,6 +549,7 @@ private:
 	const FTransform StartTM;
 	FAABB3 QueryGeomWorldBounds = FAABB3::ZeroAABB();
 	FVec3 QueryCenter = FVec3::ZeroVector;
+	const Chaos::Filter::FCollisionFilterFunctions FilterFunctions;
 };
 
 
@@ -543,6 +565,7 @@ struct TBPVisitor : public Chaos::ISpatialVisitor<TPayload, Chaos::FReal>
 		, QueryFlags(InCommonParams.Flags)
 		, QueryFilterData(InCommonParams.FilterData)
 		, QueryCallback(InCommonParams.GetQueryCallback())
+		, FilterFunctions(InCommonParams.GetFilterFunctions())
 	{
 		bAnyHit = QueryFlags & FPhysicsQueryFlag::eANY_HIT;
 	}
@@ -577,7 +600,15 @@ struct TBPVisitor : public Chaos::ISpatialVisitor<TPayload, Chaos::FReal>
 
 	virtual bool PrePreFilter(const TPayload& Payload) const override
 	{
-		return Payload.PrePreFilter(QueryFilterData);
+		// A payload type that has no overload taking the collision filter functions decides without them
+		if constexpr (CSQPayloadHasPrePreFilterWithFilterFunctions<TPayload>)
+		{
+			return Payload.PrePreFilter(QueryFilterData, FilterFunctions);
+		}
+		else
+		{
+			return Payload.PrePreFilter(QueryFilterData);
+		}
 	}
 
 	/** Return a pointer to the payload on which we are querying the acceleration structure */
@@ -664,6 +695,7 @@ private:
 	const FChaosQueryFlags QueryFlags;
 	const Chaos::Filter::FQueryFilterData QueryFilterData;
 	ICollisionQueryFilterCallback& QueryCallback;
+	const Chaos::Filter::FCollisionFilterFunctions FilterFunctions;
 };
 
 

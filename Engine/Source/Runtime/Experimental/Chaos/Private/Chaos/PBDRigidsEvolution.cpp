@@ -232,11 +232,12 @@ namespace Chaos
 		}
 	};
 
-	FPBDRigidsEvolutionBase::FPBDRigidsEvolutionBase(FPBDRigidsSOAs& InParticles, THandleArray<FChaosPhysicsMaterial>& InSolverPhysicsMaterials, bool InIsSingleThreaded)
+	FPBDRigidsEvolutionBase::FPBDRigidsEvolutionBase(FPBDRigidsSOAs& InParticles, THandleArray<FChaosPhysicsMaterial>& InSolverPhysicsMaterials, bool InIsSingleThreaded, const Filter::FCollisionFilterFunctions& InFilterFunctions)
 	    : IslandManager(InParticles)
 		, IslandGroupManager(IslandManager)
 		, Particles(InParticles)
 		, SolverPhysicsMaterials(InSolverPhysicsMaterials)
+		, FilterFunctions(InFilterFunctions)
 		, InternalAcceleration(nullptr)
 		, AsyncInternalAcceleration(nullptr)
 		, AsyncExternalAcceleration(nullptr)
@@ -248,6 +249,15 @@ namespace Chaos
 		, bAccelerationStructureTaskSignalKill(nullptr)
 		, SpatialCollectionFactory(new FDefaultCollectionFactory())
 	{
+		// Not a check: a null function would otherwise be called on a worker thread, in Shipping too
+		if (!Filter::AreFilterFunctionsComplete(FilterFunctions))
+		{
+			UE_LOGF(LogChaos, Fatal, "The collision filter functions of an evolution have a null function");
+		}
+
+		// Interim: the narrow phase and the sim raycast do not call the table until slice 2 of the collision filtering re-cut
+		checkf(FilterFunctions == Filter::GetDefaultFilterFunctions(), TEXT("Only the default collision filter functions are supported"));
+
 		Particles.GetParticleHandles().AddArray(&PhysicsMaterials);
 		Particles.GetParticleHandles().AddArray(&PerParticlePhysicsMaterials);
 		Particles.GetParticleHandles().AddArray(&Collided);
@@ -597,12 +607,22 @@ namespace Chaos
 		}
 		else
 		{
+			const bool bUpdateStructure = bUpdateDynamicTrees || !FDefaultCollectionFactory::IsDynamicTree(SpatialData.SpatialIdx);
+			if (!bUpdateStructure && !bUpdateCache)
+			{
+				// Nothing would store a handle, so none is built
+				return;
+			}
+
 			FGeometryParticleHandle* UpdateParticle = SpatialData.AccelerationHandle.GetGeometryParticleHandle_PhysicsThread();
 
-			if (bUpdateDynamicTrees || !FDefaultCollectionFactory::IsDynamicTree(SpatialData.SpatialIdx))
+			// The queued handle has no filter union, so build the one to store
+			const FAccelerationStructureHandle UpdatedHandle(UpdateParticle, FilterFunctions);
+
+			if (bUpdateStructure)
 			{
 				//CSV_SCOPED_TIMING_STAT(ChaosPhysicsTimers, AABBTreeUpdate)
-				const bool bExisted = AccelerationStructure.UpdateElementIn(UpdateParticle, UpdateParticle->WorldSpaceInflatedBounds(), UpdateParticle->HasBounds(), SpatialData.SpatialIdx);
+				const bool bExisted = AccelerationStructure.UpdateElementIn(UpdatedHandle, UpdateParticle->WorldSpaceInflatedBounds(), UpdateParticle->HasBounds(), SpatialData.SpatialIdx);
 				if (SpatialData.Operation == EPendingSpatialDataOperation::Add)
 				{
 					//ensure(bExisted == false); // TODO use this for ADD/UPDATE Audit
@@ -639,7 +659,7 @@ namespace Chaos
 				//update cache entry
 				Cache.HasBounds(CacheInnerIdx) = UpdateParticle->HasBounds();
 				Cache.Bounds(CacheInnerIdx) = UpdateParticle->WorldSpaceInflatedBounds();
-				Cache.Payload(CacheInnerIdx) = SpatialData.AccelerationHandle;
+				Cache.Payload(CacheInnerIdx) = UpdatedHandle;
 			}
 		}
 	}
@@ -651,11 +671,13 @@ namespace Chaos
 		QUICK_SCOPE_CYCLE_COUNTER(STAT_PruneInternalPendingData);
 
 
-		auto HasToBeUpdated = [&AccelerationStructure](const FPendingSpatialData& PendingData) -> bool
+		const Filter::FCollisionFilterFunctions* const PendingFilterFunctions = &FilterFunctions;
+
+		auto HasToBeUpdated = [&AccelerationStructure, PendingFilterFunctions](const FPendingSpatialData& PendingData) -> bool
 		{
 			FGeometryParticleHandle* UpdateParticle = PendingData.AccelerationHandle.GetGeometryParticleHandle_PhysicsThread();
 			return (PendingData.Operation == EPendingSpatialDataOperation::Delete ||
-				(UpdateParticle->HasBounds() && AccelerationStructure.NeedUpdateElementIn(UpdateParticle, UpdateParticle->WorldSpaceInflatedBounds(), PendingData.SpatialIdx)));
+				(UpdateParticle->HasBounds() && AccelerationStructure.NeedUpdateElementIn(FAccelerationStructureHandle(UpdateParticle, *PendingFilterFunctions), UpdateParticle->WorldSpaceInflatedBounds(), PendingData.SpatialIdx)));
 
 		};
 
@@ -733,7 +755,7 @@ namespace Chaos
 		}
 	}
 
-	//TODO: make static and _External suffix
+	//TODO: _External suffix
 	void FPBDRigidsEvolutionBase::FlushExternalAccelerationQueue(FAccelerationStructure& Acceleration, FPendingSpatialDataQueue& ExternalQueue)
 	{
 		//update structure with any pending operations. Note that we must keep those operations around in case next structure still hasn't consumed them (async mode)
@@ -760,7 +782,8 @@ namespace Chaos
 						TRigidTransform<FReal,3> WorldTM(UpdateParticle->X(),UpdateParticle->R());
 						WorldBounds = UpdateParticle->GetGeometry()->BoundingBox().TransformedAABB(WorldTM);
 					}
-					const bool bExisted = Acceleration.UpdateElementIn(UpdateParticle,WorldBounds,bHasBounds,SpatialData.SpatialIdx);
+					// The queued handle has no filter union, so build the one to store
+					const bool bExisted = Acceleration.UpdateElementIn(FAccelerationStructureHandle(UpdateParticle, FilterFunctions),WorldBounds,bHasBounds,SpatialData.SpatialIdx);
 					if (SpatialData.Operation == EPendingSpatialDataOperation::Add)
 					{
 						//ensure(bExisted == false); // TODO use this for ADD/UPDATE Audit

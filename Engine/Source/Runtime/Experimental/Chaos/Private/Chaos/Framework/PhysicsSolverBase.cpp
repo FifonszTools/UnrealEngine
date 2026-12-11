@@ -610,7 +610,8 @@ namespace Chaos
 	void FPhysicsSolverBase::UpdateParticleInAccelerationStructure_External(FGeometryParticle* Particle, EPendingSpatialDataOperation InOperation)
 	{
 		//mark it as pending for async structure being built
-		FAccelerationStructureHandle AccelerationHandle(Particle);
+		// A queue entry only identifies the particle: the handle that is stored is rebuilt when the queue is flushed
+		const FAccelerationStructureHandle AccelerationHandle = FAccelerationStructureHandle::MakeWithoutFilterUnion(Particle);
 		FPendingSpatialData& SpatialData = PendingSpatialOperations_External->FindOrAdd(Particle->UniqueIdx());
 		const int32 ExternalTimestamp = MarshallingManager.GetExternalTimestamp_External();
 

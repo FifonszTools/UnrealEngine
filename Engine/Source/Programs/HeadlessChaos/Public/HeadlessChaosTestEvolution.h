@@ -20,9 +20,9 @@ namespace ChaosTest
 	{
 	public:
 
-		FEvolutionTest()
+		explicit FEvolutionTest(const Chaos::Filter::FCollisionFilterFunctions& InFilterFunctions = Chaos::Filter::GetDefaultFilterFunctions())
 			: SOAs(UniqueIndices)
-			, Evolution(SOAs, PhysicalMaterials)
+			, Evolution(SOAs, PhysicalMaterials, nullptr, nullptr, nullptr, nullptr, false, InFilterFunctions)
 		{
 			PhysicalMaterial = MakeUnique<FChaosPhysicsMaterial>();
 			PhysicalMaterial->Friction = 0;

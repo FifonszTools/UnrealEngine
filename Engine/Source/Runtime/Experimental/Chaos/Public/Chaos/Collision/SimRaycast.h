@@ -4,6 +4,7 @@
 
 #include "Chaos/ParticleHandleFwd.h"
 #include "Chaos/Collision/SimSweep.h"
+#include "Chaos/CollisionFilterPolicy.h"
 
 namespace Chaos::Filter
 {
@@ -54,7 +55,10 @@ namespace Chaos::Private
 	class FSimQueryDataShapeFilter
 	{
 	public:
-		CHAOS_API FSimQueryDataShapeFilter(const Filter::FQueryFilterData& InFilterData, bool bInDetectSimple, bool bInDetectComplex);
+		/**
+		* @param InFilterFunctions the collision filter functions of the solver that owns the shapes
+		*/
+		CHAOS_API FSimQueryDataShapeFilter(const Filter::FQueryFilterData& InFilterData, bool bInDetectSimple, bool bInDetectComplex, const Filter::FCollisionFilterFunctions& InFilterFunctions = Filter::GetDefaultFilterFunctions());
 
 		bool operator()(const FPerShapeData* InShape, const FImplicitObject* InImplicit) const
 		{
@@ -77,6 +81,7 @@ namespace Chaos::Private
 
 		Filter::FQueryFilterData FilterData;
 		FFlags Flags;
+		Filter::FCollisionFilterFunctions FilterFunctions;
 	};
 
 	/**
@@ -101,6 +106,7 @@ namespace Chaos::Private
 	* @param bDetectSimple Whether to detect simple collision shapes.
 	* @param bDetectComplex Whether to detect complex collision shapes.
 	* @param OutHits The results of the raycasts. Must contain one and only one entry per input ray.
+	* @param FilterFunctions The collision filter functions of the solver that owns SpatialAcceleration.
 	* @return true is any of the rays hit something, false otherwise.
 	*/
 	extern CHAOS_API bool SimRaycastBatchFirstHits(
@@ -108,6 +114,7 @@ namespace Chaos::Private
 		const TArrayView<const Private::FSimRaycastRay>& InRays,
 		const Filter::FQueryFilterData& QueryFilterData,
 		const bool bDetectSimple, const bool bDetectComplex,
-		const TArrayView<Private::FSimRaycastHit>& OutHits);
+		const TArrayView<Private::FSimRaycastHit>& OutHits,
+		const Filter::FCollisionFilterFunctions& FilterFunctions = Filter::GetDefaultFilterFunctions());
 
 }

@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "Chaos/ChaosScene.h"
+#include "Chaos/CollisionFilterPolicy.h"
 #include "Chaos/PBDRigidsEvolutionGBF.h"
 #include "Chaos/SpatialAccelerationCollection.h"
 #include "Chaos/PendingSpatialData.h"
@@ -65,6 +66,16 @@ FChaosScene::FChaosScene(
 	, Chaos::FReal InAsyncDt
 	, const FName& DebugName
 )
+	: FChaosScene(Chaos::Filter::GetDefaultFilterFunctions(), OwnerPtr, InAsyncDt, DebugName)
+{
+}
+
+FChaosScene::FChaosScene(
+	const Chaos::Filter::FCollisionFilterFunctions& InFilterFunctions
+	, UObject* OwnerPtr
+	, Chaos::FReal InAsyncDt
+	, const FName& DebugName
+)
 	: SolverAccelerationStructure(nullptr)
 	, ChaosModule(nullptr)
 	, SceneSolver(nullptr)
@@ -79,7 +90,7 @@ FChaosScene::FChaosScene(
 
 	Chaos::EThreadingMode ThreadingMode = bForceSingleThread ? Chaos::EThreadingMode::SingleThread : Chaos::EThreadingMode::TaskGraph;
 
-	SceneSolver = ChaosModule->CreateSolver(OwnerPtr, InAsyncDt, ThreadingMode, DebugName);
+	SceneSolver = ChaosModule->CreateSolver(OwnerPtr, InAsyncDt, ThreadingMode, DebugName, InFilterFunctions);
 	check(SceneSolver);
 
 #if WITH_CHAOS_VISUAL_DEBUGGER
@@ -203,7 +214,8 @@ void FChaosScene::RemoveActorFromAccelerationStructureImp(Chaos::FGeometryPartic
 	if (GetSpacialAcceleration() && Particle->UniqueIdx().IsValid())
 	{
 		FPhysicsSceneGuardScopedWrite ScopedWrite(SceneSolver->GetExternalDataLock_External());
-		Chaos::FAccelerationStructureHandle AccelerationHandle(Particle);
+		// A removal only identifies the particle: the handle needs no filter union
+		const Chaos::FAccelerationStructureHandle AccelerationHandle = Chaos::FAccelerationStructureHandle::MakeWithoutFilterUnion(Particle);
 		GetSpacialAcceleration()->RemoveElementFrom(AccelerationHandle, Particle->SpatialIdx());
 	}
 }
@@ -253,7 +265,7 @@ void FChaosScene::UpdateActorInAccelerationStructure(const FPhysicsActorHandle& 
 			}
 
 
-			Chaos::FAccelerationStructureHandle AccelerationHandle(Actor->GetParticle_LowLevel());
+			Chaos::FAccelerationStructureHandle AccelerationHandle(Actor->GetParticle_LowLevel(), SceneSolver->GetFilterFunctions());
 			SpatialAcceleration->UpdateElementIn(AccelerationHandle,WorldBounds,bHasBounds, Body_External.SpatialIdx());
 		}
 
@@ -273,6 +285,7 @@ void FChaosScene::UpdateActorsInAccelerationStructure(const TArrayView<FPhysicsA
 
 		if(SpatialAcceleration)
 		{
+			const Chaos::Filter::FCollisionFilterFunctions& FilterFunctions = SceneSolver->GetFilterFunctions();
 			int32 NumActors = Actors.Num();
 			for(int32 ActorIndex = 0; ActorIndex < NumActors; ++ActorIndex)
 			{
@@ -288,7 +301,7 @@ void FChaosScene::UpdateActorsInAccelerationStructure(const TArrayView<FPhysicsA
 						WorldBounds = Body_External.GetGeometry()->BoundingBox().TransformedAABB(FRigidTransform3(Body_External.X(), Body_External.R()));
 					}
 
-					Chaos::FAccelerationStructureHandle AccelerationHandle(Actor->GetParticle_LowLevel());
+					Chaos::FAccelerationStructureHandle AccelerationHandle(Actor->GetParticle_LowLevel(), FilterFunctions);
 					SpatialAcceleration->UpdateElementIn(AccelerationHandle,WorldBounds,bHasBounds, Body_External.SpatialIdx());
 				}
 			}
@@ -312,6 +325,7 @@ void FChaosScene::AddActorsToScene_AssumesLocked(TArray<FPhysicsActorHandle>& In
 	Chaos::FPhysicsSolver* Solver = GetSolver();
 	UE_CHAOS_ASYNC_INITBODY_WRITESCOPELOCK(Solver->GetExternalDataLock_External());
 	Chaos::ISpatialAcceleration<Chaos::FAccelerationStructureHandle,Chaos::FReal,3>* SpatialAcceleration = GetSpacialAcceleration();
+	const Chaos::Filter::FCollisionFilterFunctions& FilterFunctions = Solver->GetFilterFunctions();
 	for(FPhysicsActorHandle& Handle : InHandles)
 	{
 		FChaosEngineInterface::AddActorToSolver(Handle,Solver);
@@ -330,7 +344,7 @@ void FChaosScene::AddActorsToScene_AssumesLocked(TArray<FPhysicsActorHandle>& In
 			}
 
 			// Insert the particle
-			Chaos::FAccelerationStructureHandle AccelerationHandle(Handle->GetParticle_LowLevel());
+			Chaos::FAccelerationStructureHandle AccelerationHandle(Handle->GetParticle_LowLevel(), FilterFunctions);
 			SpatialAcceleration->UpdateElementIn(AccelerationHandle,WorldBounds,bHasBounds, Body_External.SpatialIdx());
 		}
 	}

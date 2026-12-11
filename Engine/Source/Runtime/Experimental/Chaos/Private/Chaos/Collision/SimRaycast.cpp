@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 #include "Chaos/Collision/SimRaycast.h"
 #include "Chaos/CollisionFilterData.h"
+#include "Chaos/CollisionFilterPolicy.h"
 #include "Chaos/ParticleHandle.h"
 
 namespace Chaos::Private
@@ -87,8 +88,9 @@ namespace Chaos::Private
 		return true;
 	}
 
-	FSimQueryDataShapeFilter::FSimQueryDataShapeFilter(const Filter::FQueryFilterData& InFilterData, bool bInDetectSimple, bool bInDetectComplex)
+	FSimQueryDataShapeFilter::FSimQueryDataShapeFilter(const Filter::FQueryFilterData& InFilterData, bool bInDetectSimple, bool bInDetectComplex, const Filter::FCollisionFilterFunctions& InFilterFunctions)
 		: FilterData(InFilterData)
+		, FilterFunctions(InFilterFunctions)
 	{
 		Flags.bDetectSimple = bInDetectSimple;
 		Flags.bDetectComplex = bInDetectComplex;
@@ -118,7 +120,8 @@ namespace Chaos::Private
 		const TArrayView<const Private::FSimRaycastRay>& InRays,
 		const Filter::FQueryFilterData& QueryFilterData,
 		const bool bDetectSimple, const bool bDetectComplex,
-		const TArrayView<Private::FSimRaycastHit>& OutHits)
+		const TArrayView<Private::FSimRaycastHit>& OutHits,
+		const Filter::FCollisionFilterFunctions& FilterFunctions)
 	{
 		if (!ensureMsgf(InRays.Num() == OutHits.Num(), TEXT("Mismatched input and output arrays")))
 		{
@@ -129,7 +132,7 @@ namespace Chaos::Private
 
 		// Use default query filtering (but against shape SimFilter, not their QueryFilter)
 		FSimQueryDataParticleFilter ParticleFilter = FSimQueryDataParticleFilter(QueryFilterData);
-		FSimQueryDataShapeFilter ShapeFilter = FSimQueryDataShapeFilter(QueryFilterData, bDetectSimple, bDetectComplex);
+		FSimQueryDataShapeFilter ShapeFilter = FSimQueryDataShapeFilter(QueryFilterData, bDetectSimple, bDetectComplex, FilterFunctions);
 
 		// Raycast against the overlapping particle shape
 		const auto& RaycastParticleShape = 

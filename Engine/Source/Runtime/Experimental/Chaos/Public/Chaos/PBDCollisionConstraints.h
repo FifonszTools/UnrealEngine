@@ -9,6 +9,7 @@
 #include "Chaos/Collision/PBDCollisionConstraint.h"
 #include "Chaos/Collision/PBDCollisionConstraintHandle.h"
 #include "Chaos/Collision/PBDCollisionSolverSettings.h"
+#include "Chaos/CollisionFilterPolicy.h"
 #include "Chaos/PBDConstraintContainer.h"
 #include "Framework/BufferedData.h"
 
@@ -66,9 +67,13 @@ public:
 		const TArrayCollectionArray<TUniquePtr<FChaosPhysicsMaterial>>& PerParticlePhysicsMaterials,
 		const THandleArray<FChaosPhysicsMaterial>* const SimMaterials,
 		const int32 NumCollisionsPerBlock = 1000,
-		const FReal RestitutionThreshold = FReal(2000));
+		const FReal RestitutionThreshold = FReal(2000),
+		const Filter::FCollisionFilterFunctions& InFilterFunctions = Filter::GetDefaultFilterFunctions());
 
 	CHAOS_API virtual ~FPBDCollisionConstraints();
+
+	/** The collision filter functions used for every pair this container detects. Never changed after construction. */
+	const Filter::FCollisionFilterFunctions& GetFilterFunctions() const { return FilterFunctions; }
 
 	const FString& GetName() const { return DetectorSettings.GetName(); }
 	void SetName(const FSharedDebugName& InName) { DetectorSettings.EvolutionName = InName; }
@@ -392,6 +397,8 @@ private:
 
 	// Settings for collision detection
 	FCollisionDetectorSettings DetectorSettings;
+
+	const Filter::FCollisionFilterFunctions FilterFunctions;
 };
 
 //

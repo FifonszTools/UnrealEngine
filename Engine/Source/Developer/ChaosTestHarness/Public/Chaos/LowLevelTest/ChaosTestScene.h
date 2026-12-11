@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Chaos/CollisionFilterPolicy.h"
 #include "Chaos/ImplicitFwd.h"
 #include "Chaos/SimCallbackObject.h"
 
@@ -24,7 +25,8 @@ namespace Chaos::LowLevelTest
 	class UE_INTERNAL FChaosTestScene
 	{
 	public:
-		UE_INTERNAL CHAOSTESTHARNESS_API FChaosTestScene();
+		// InFilterFunctions: those of the scene's solver. The scene's bodies always get block-all channel-mask filter data.
+		UE_INTERNAL CHAOSTESTHARNESS_API explicit FChaosTestScene(const Chaos::Filter::FCollisionFilterFunctions& InFilterFunctions = Chaos::Filter::GetDefaultFilterFunctions());
 		UE_INTERNAL CHAOSTESTHARNESS_API ~FChaosTestScene();
 
 		UE_INTERNAL CHAOSTESTHARNESS_API Chaos::FPBDRigidsSolver* GetSolver();
@@ -58,9 +60,9 @@ namespace Chaos::LowLevelTest
 		UE_INTERNAL CHAOSTESTHARNESS_API void SetCollisionCallback(const TFunction<void(const Chaos::FCollisionEventData&)>& InCollisionCallback);
 
 	private:
-		void CreateScene();
+		void CreateScene(const Chaos::Filter::FCollisionFilterFunctions& InFilterFunctions);
 		void DestroyScene();
-		void CreateSolver();
+		void CreateSolver(const Chaos::Filter::FCollisionFilterFunctions& InFilterFunctions);
 		void DestroySolver();
 
 		Chaos::FSingleParticlePhysicsProxy* CreateDynamicSphere(const TCHAR* InName, const FTransform3d& InTransform, const double& InRadius);

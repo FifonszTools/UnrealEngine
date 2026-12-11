@@ -7,6 +7,7 @@
 
 
 
+#include "Chaos/CollisionFilterPolicy.h"
 #include "Chaos/PBDJointConstraintData.h"
 #include "Chaos/PBDRigidsEvolutionGBF.h"
 #include "PhysicsEngine/PhysicsAsset.h"
@@ -551,7 +552,21 @@ FPhysScene_Chaos::FPhysScene_Chaos(AActor* InSolverActor
 	, const FName& DebugName
 #endif
 )
-	: Super(InSolverActor ? InSolverActor->GetWorld() : nullptr
+	: FPhysScene_Chaos(Chaos::Filter::GetDefaultFilterFunctions(), InSolverActor
+#if CHAOS_SOLVER_DEBUG_NAME
+		, DebugName
+#endif
+	)
+{
+}
+
+FPhysScene_Chaos::FPhysScene_Chaos(const Chaos::Filter::FCollisionFilterFunctions& InFilterFunctions, AActor* InSolverActor
+#if CHAOS_SOLVER_DEBUG_NAME
+	, const FName& DebugName
+#endif
+)
+	: Super(InFilterFunctions
+		, InSolverActor ? InSolverActor->GetWorld() : nullptr
 		, UPhysicsSettings::Get()->bTickPhysicsAsync ? UPhysicsSettings::Get()->AsyncFixedTimeStepSize : -1
 #if CHAOS_SOLVER_DEBUG_NAME
 		, DebugName
@@ -2426,7 +2441,7 @@ DECLARE_CYCLE_STAT_WITH_FLAGS(TEXT("FPhysScene_Chaos::OnSyncBodies-FJointConstra
 DECLARE_CYCLE_STAT(TEXT("FPhysScene_Chaos::OnSyncBodies-FGeometryCollectionPhysicsProxy"), STAT_SyncBodiesGeometryCollectionPhysicsProxy, STATGROUP_Chaos);
 DECLARE_CYCLE_STAT(TEXT("FPhysScene_Chaos::OnSyncBodies-FClusterUnionPhysicsProxy"), STAT_SyncBodiesClusterUnionPhysicsProxy, STATGROUP_Chaos);
 
-static void UpdateAccelerationStructureFromGeometryCollectionProxy(FGeometryCollectionPhysicsProxy& Proxy, Chaos::ISpatialAcceleration<Chaos::FAccelerationStructureHandle, Chaos::FReal, 3>& SpatialAcceleration)
+static void UpdateAccelerationStructureFromGeometryCollectionProxy(FGeometryCollectionPhysicsProxy& Proxy, Chaos::ISpatialAcceleration<Chaos::FAccelerationStructureHandle, Chaos::FReal, 3>& SpatialAcceleration, const Chaos::Filter::FCollisionFilterFunctions& FilterFunctions)
 {
 	SCOPE_CYCLE_COUNTER(STAT_SyncBodiesGeometryCollectionPhysicsProxy);
 
@@ -2474,14 +2489,14 @@ static void UpdateAccelerationStructureFromGeometryCollectionProxy(FGeometryColl
 				// sure that the proxy of the GC does not have a parent proxy (only happens with a cluster union currently).
 				if (!GTParticle->Disabled() && AreAllShapesQueryEnabled(*GTParticle))
 				{
-					const Chaos::FAccelerationStructureHandle AccelerationHandleForUpdate(GTParticle.Get());
+					const Chaos::FAccelerationStructureHandle AccelerationHandleForUpdate(GTParticle.Get(), FilterFunctions);
 					const Chaos::FAABB3 WorldBounds = GetParticleWorldBounds(*GTParticle);
 					SpatialAcceleration.UpdateElementIn(AccelerationHandleForUpdate, WorldBounds, true /* bHasBounds */, SpatialIndex);
 				}
 				else
 				{
-					// Perf optimization : We only use this FAccelerationStructureHandle for remove from the structure so precomputing the prefiltering data is not necessary 
-					const Chaos::FAccelerationStructureHandle AccelerationHandleForRemove(GTParticle.Get(), false /*bUsePrefiltering*/);
+					// Perf optimization : We only use this FAccelerationStructureHandle for remove from the structure so building its filter union is not necessary
+					const Chaos::FAccelerationStructureHandle AccelerationHandleForRemove = Chaos::FAccelerationStructureHandle::MakeWithoutFilterUnion(GTParticle.Get());
 					SpatialAcceleration.RemoveElementFrom(AccelerationHandleForRemove, SpatialIndex);
 				}
 			}
@@ -2495,8 +2510,8 @@ static void UpdateAccelerationStructureFromGeometryCollectionProxy(FGeometryColl
 		{
 			if (GTParticle)
 			{
-				// Perf optimization : We only use this FAccelerationStructureHandle for remove from the structure so precomputing the prefiltering data is not necessary 
-				const Chaos::FAccelerationStructureHandle AccelerationHandleForRemove(GTParticle.Get(), false /*bUsePrefiltering*/);
+				// Perf optimization : We only use this FAccelerationStructureHandle for remove from the structure so building its filter union is not necessary
+				const Chaos::FAccelerationStructureHandle AccelerationHandleForRemove = Chaos::FAccelerationStructureHandle::MakeWithoutFilterUnion(GTParticle.Get());
 				SpatialAcceleration.RemoveElementFrom(AccelerationHandleForRemove, GTParticle->SpatialIdx());
 			}
 		}
@@ -2620,14 +2635,16 @@ void FPhysScene_Chaos::OnSyncBodies(Chaos::FPhysicsSolverBase* Solver)
 		{
 			if (Proxy && Outer->GetSpacialAcceleration())
 			{
+				// The structure is the scene's, so use the scene's solver's table, whichever solver is being synced
+				const Chaos::Filter::FCollisionFilterFunctions& FilterFunctions = Outer->GetSolver()->GetFilterFunctions();
 				if (bLockSceneOnlyToUpdateAcc)
 				{
 					FScopedSceneLock_Chaos SceneLock(PhysScene, EPhysicsInterfaceScopedLockType::Write);
-					UpdateAccelerationStructureFromGeometryCollectionProxy(*Proxy, *Outer->GetSpacialAcceleration());
+					UpdateAccelerationStructureFromGeometryCollectionProxy(*Proxy, *Outer->GetSpacialAcceleration(), FilterFunctions);
 				}
 				else
 				{
-					UpdateAccelerationStructureFromGeometryCollectionProxy(*Proxy, *Outer->GetSpacialAcceleration());
+					UpdateAccelerationStructureFromGeometryCollectionProxy(*Proxy, *Outer->GetSpacialAcceleration(), FilterFunctions);
 				}
 			}
 		}
@@ -2695,6 +2712,10 @@ void FPhysScene_Chaos::OnSyncBodies(Chaos::FPhysicsSolverBase* Solver)
 						bShouldBeInSQ = (Union->GetNumRootObjects() > 0);
 					}
 				}
+
+				// The handle is built with the cluster union's solver's table but queried with the scene's, so they must match
+				ensureMsgf(!bShouldBeInSQ || static_cast<const Chaos::FPBDRigidsSolver*>(Solver)->GetFilterFunctions() == Outer->GetSolver()->GetFilterFunctions(),
+					TEXT("Cluster union's solver and the scene's solver have different collision filter functions"));
 
 				if (bLockSceneOnlyToUpdateAcc)
 				{

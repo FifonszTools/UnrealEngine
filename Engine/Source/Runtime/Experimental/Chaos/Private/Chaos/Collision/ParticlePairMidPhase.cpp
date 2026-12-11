@@ -1024,7 +1024,7 @@ namespace Chaos
 		// Initially we allow for convex optimization where available
 		Flags.bIsConvexOptimizationActive = true;
 
-		BuildDetectorsImpl();
+		BuildDetectorsImpl(Context);
 
 		InitThresholds();
 	}
@@ -1226,7 +1226,7 @@ namespace Chaos
 		ShapePairDetectors.Reset();
 	}
 
-	void FShapePairParticlePairMidPhase::BuildDetectorsImpl()
+	void FShapePairParticlePairMidPhase::BuildDetectorsImpl(const FCollisionContext& Context)
 	{
 		if (IsValid() && (Particle0 != Particle1))
 		{
@@ -1238,13 +1238,13 @@ namespace Chaos
 				for (int32 ShapeIndex1 = 0; ShapeIndex1 < Shapes1.Num(); ++ShapeIndex1)
 				{
 					const FPerShapeData* Shape1 = Shapes1[ShapeIndex1].Get();
-					TryAddShapePair(Shape0, ShapeIndex0, Shape1, ShapeIndex1);
+					TryAddShapePair(Shape0, ShapeIndex0, Shape1, ShapeIndex1, Context);
 				}
 			}
 		}
 	}
 
-	void FShapePairParticlePairMidPhase::TryAddShapePair(const FPerShapeData* Shape0, const int32 ShapeIndex0, const FPerShapeData* Shape1, const int32 ShapeIndex1)
+	void FShapePairParticlePairMidPhase::TryAddShapePair(const FPerShapeData* Shape0, const int32 ShapeIndex0, const FPerShapeData* Shape1, const int32 ShapeIndex1, const FCollisionContext& Context)
 	{
 		const FImplicitObject* Implicit0 = Shape0->GetLeafGeometry();
 		const EImplicitObjectType ImplicitType0 = Private::GetImplicitCollisionType(Particle0, Implicit0);
@@ -1252,7 +1252,7 @@ namespace Chaos
 		const FImplicitObject* Implicit1 = Shape1->GetLeafGeometry();
 		const EImplicitObjectType ImplicitType1 = Private::GetImplicitCollisionType(Particle1, Implicit1);
 
-		const bool bDoPassFilter = ShapePairNarrowPhaseFilter(ImplicitType0, Shape0, ImplicitType1, Shape1);
+		const bool bDoPassFilter = ShapePairNarrowPhaseFilter(Context.GetFilterFunctions(), ImplicitType0, Shape0, ImplicitType1, Shape1);
 		if (bDoPassFilter)
 		{
 			bool bSwap = false;
@@ -1388,7 +1388,7 @@ namespace Chaos
 		}
 	}
 
-	void FGenericParticlePairMidPhase::BuildDetectorsImpl()
+	void FGenericParticlePairMidPhase::BuildDetectorsImpl(const FCollisionContext& Context)
 	{
 		check(Particle0->GetGeometry() != nullptr);
 		check(Particle1->GetGeometry() != nullptr);
@@ -1716,7 +1716,7 @@ namespace Chaos
 		// Check the sim filter to see if these shapes collide
 		const EImplicitObjectType ImplicitTypeA = Private::GetImplicitCollisionType(ParticleA, ImplicitA);
 		const EImplicitObjectType ImplicitTypeB = Private::GetImplicitCollisionType(ParticleB, ImplicitB);
-		const bool bDoPassFilter = ShapePairNarrowPhaseFilter(ImplicitTypeA, ShapeInstanceA, ImplicitTypeB, ShapeInstanceB);
+		const bool bDoPassFilter = ShapePairNarrowPhaseFilter(Context.GetFilterFunctions(), ImplicitTypeA, ShapeInstanceA, ImplicitTypeB, ShapeInstanceB);
 		if (!bDoPassFilter)
 		{
 			return;
@@ -2258,7 +2258,7 @@ namespace Chaos
 		Constraint.Reset();
 	}
 
-	void FSphereApproximationParticlePairMidPhase::BuildDetectorsImpl()
+	void FSphereApproximationParticlePairMidPhase::BuildDetectorsImpl(const FCollisionContext& Context)
 	{
 		if (!IsValid())
 		{
@@ -2278,6 +2278,7 @@ namespace Chaos
 		}
 
 		// See if we should collide (do any shape pairs collide)
+		const Filter::FCollisionFilterFunctions& FilterFunctions = Context.GetFilterFunctions();
 		bool bDoCollide = false;
 		for (int32 ShapeIndex0 = 0; ShapeIndex0 < Shapes0.Num(); ++ShapeIndex0)
 		{
@@ -2299,7 +2300,7 @@ namespace Chaos
 					SphereShape1 = ShapeInstance1;
 				}
 
-				const bool bDoPassFilter = ShapePairNarrowPhaseFilter(ImplicitType0, ShapeInstance0, ImplicitType1, ShapeInstance1);
+				const bool bDoPassFilter = ShapePairNarrowPhaseFilter(FilterFunctions, ImplicitType0, ShapeInstance0, ImplicitType1, ShapeInstance1);
 				if (bDoPassFilter)
 				{
 					bDoCollide = true;

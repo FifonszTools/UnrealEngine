@@ -333,7 +333,8 @@ namespace Chaos
 		const TArrayCollectionArray<TUniquePtr<FChaosPhysicsMaterial>>& InPerParticlePhysicsMaterials,
 		const THandleArray<FChaosPhysicsMaterial>* const InSimMaterials,
 		const int32 NumCollisionsPerBlock,
-		const FReal InRestitutionThreshold)
+		const FReal InRestitutionThreshold,
+		const Filter::FCollisionFilterFunctions& InFilterFunctions)
 		: FPBDConstraintContainer(FConstraintContainerHandle::StaticType())
 		, Particles(InParticles)
 		, ConstraintAllocator(NumCollisionsPerBlock)
@@ -353,7 +354,14 @@ namespace Chaos
 		, GravityDirection(FVec3(0,0,-1))
 		, GravitySize(980)
 		, SolverSettings()
+		, FilterFunctions(InFilterFunctions)
 	{
+		// Not a check: a null function would otherwise be called on a worker thread, in Shipping too
+		if (!Filter::AreFilterFunctionsComplete(FilterFunctions))
+		{
+			UE_LOGF(LogChaos, Fatal, "The collision filter functions of a collision constraint container have a null function");
+		}
+
 		// Unfortunately, but the collision it creates need to know what container they belong to,
 		// but otherwise the allocator doesn't really need to know about the container...
 		ConstraintAllocator.SetCollisionContainer(this);

@@ -13,6 +13,7 @@
 #include "HeadlessChaosTestUtility.h"
 #include "ChaosSolversModule.h"
 #include "Chaos/ErrorReporter.h"
+#include "Chaos/PBDRigidsEvolutionGBF.h"
 
 #include "../Resource/SphereGeometry.h"
 

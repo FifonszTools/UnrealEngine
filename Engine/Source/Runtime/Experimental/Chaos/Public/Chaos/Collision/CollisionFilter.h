@@ -8,6 +8,7 @@
 #include "Chaos/Collision/CollisionConstraintFlags.h"
 #include "Chaos/Collision/CollisionFilterBits.h"
 #include "Chaos/CollisionFilterData.h"
+#include "Chaos/CollisionFilterPolicy.h"
 #include "Chaos/GeometryParticles.h"
 #include "Chaos/ImplicitObjectType.h"
 #include "Chaos/ParticleHandle.h"
@@ -144,8 +145,9 @@ namespace Chaos
 
 	/**
 	* Sim Collision filter (i.e., not Query collision filter)
+	* FilterFunctions are the collision filter functions of the solver that owns the two shapes.
 	*/
-	inline bool DoCollide(EImplicitObjectType Implicit0Type, const FPerShapeData* Shape0, EImplicitObjectType Implicit1Type, const FPerShapeData* Shape1)
+	FORCEINLINE bool DoCollide(const Filter::FCollisionFilterFunctions& FilterFunctions, EImplicitObjectType Implicit0Type, const FPerShapeData* Shape0, EImplicitObjectType Implicit1Type, const FPerShapeData* Shape1)
 	{
 
 		if (!DoCollide(Implicit0Type, Shape0)) { return false; }
@@ -166,6 +168,26 @@ namespace Chaos
 	}
 
 	/**
+	* Sim Collision filter (i.e., not Query collision filter)
+	*/
+	inline bool DoCollide(EImplicitObjectType Implicit0Type, const FPerShapeData* Shape0, EImplicitObjectType Implicit1Type, const FPerShapeData* Shape1)
+	{
+		return DoCollide(Filter::GetDefaultFilterFunctions(), Implicit0Type, Shape0, Implicit1Type, Shape1);
+	}
+
+	/**
+	 * Check whether a pair of shapes needs to be considered by the narrowphase.
+	 * FilterFunctions are the collision filter functions of the solver that owns the two shapes.
+	 * NOTE: Implicit0Type and Implicit1Type must be the inner type of the implicit,
+	 * with any decorators removed (scaled, instanced, transformed).
+	 * @return true if the shape pair should be considered by the narrowphase
+	 */
+	FORCEINLINE bool ShapePairNarrowPhaseFilter(const Filter::FCollisionFilterFunctions& FilterFunctions, EImplicitObjectType Implicit0Type, const FPerShapeData* Shape0, EImplicitObjectType Implicit1Type, const FPerShapeData* Shape1)
+	{
+		return DoCollide(FilterFunctions, Implicit0Type, Shape0, Implicit1Type, Shape1);
+	}
+
+	/**
 	 * Check whether the two particles need to be considered in the broadphase
 	 * NOTE: Implicit0Type and Implicit1Type must be the inner type of the implicit, 
 	 * with any decorators removed (scaled, instanced, transformed).
@@ -173,6 +195,6 @@ namespace Chaos
 	 */
 	inline bool ShapePairNarrowPhaseFilter(EImplicitObjectType Implicit0Type, const FPerShapeData* Shape0, EImplicitObjectType Implicit1Type, const FPerShapeData* Shape1)
 	{
-		return DoCollide(Implicit0Type, Shape0, Implicit1Type, Shape1);
+		return DoCollide(Filter::GetDefaultFilterFunctions(), Implicit0Type, Shape0, Implicit1Type, Shape1);
 	}
 }

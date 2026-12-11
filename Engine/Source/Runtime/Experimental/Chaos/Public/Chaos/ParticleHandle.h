@@ -10,6 +10,7 @@
 #include "Chaos/ParticleIterator.h"
 #include "Chaos/Properties.h"
 #include "Chaos/Collision/CollisionFilterBits.h"
+#include "Chaos/CollisionFilterPolicy.h"
 #include "ChaosCheck.h"
 #include "Chaos/ChaosDebugDrawDeclares.h"
 #include "Chaos/AsyncInitBodyHelper.h"
@@ -223,13 +224,35 @@ class FAccelerationStructureHandle
 public:
 	static constexpr bool bHasPayloadOnInternalThread = true;
 
-	FAccelerationStructureHandle(FGeometryParticleHandle* InHandle);
+	// A handle with no particle and no filter union. It is never rejected by pre-filtering.
+	FAccelerationStructureHandle();
 
-	// @param bUsePrefiltering make sur the prefiltering data is computed. setting it to false may be useful when building a payload for a remove operation
-	FAccelerationStructureHandle(FGeometryParticle* InGeometryParticle = nullptr, bool bUsePrefiltering = true);
+	// A handle with a filter union built from the particle's shapes.
+	// @param FilterFunctions those of the solver that owns the particle. The handle must be filtered with the same ones.
+	explicit FAccelerationStructureHandle(FGeometryParticleHandle* InHandle, const Chaos::Filter::FCollisionFilterFunctions& FilterFunctions);
+
+	// As above, from the game thread particle, which may be null
+	explicit FAccelerationStructureHandle(FGeometryParticle* InGeometryParticle, const Chaos::Filter::FCollisionFilterFunctions& FilterFunctions);
 
 	template <bool bPersistent>
-	FAccelerationStructureHandle(TGeometryParticleHandleImp<FReal, 3, bPersistent>& InHandle);
+	explicit FAccelerationStructureHandle(TGeometryParticleHandleImp<FReal, 3, bPersistent>& InHandle, const Chaos::Filter::FCollisionFilterFunctions& FilterFunctions);
+
+	// A handle that only identifies the particle, for removals and queue entries. It has no filter union, so it is never
+	// rejected by pre-filtering and must not be the OtherHandle of PrePreFilter.
+	template <bool bPersistent>
+	static FAccelerationStructureHandle MakeWithoutFilterUnion(TGeometryParticleHandleImp<FReal, 3, bPersistent>& InHandle);
+
+	// As above, from the game thread particle, which may be null
+	static FAccelerationStructureHandle MakeWithoutFilterUnion(FGeometryParticle* InGeometryParticle);
+
+	// The constructors that take no FilterFunctions use the default ones
+	explicit FAccelerationStructureHandle(FGeometryParticleHandle* InHandle);
+
+	// @param bUsePrefiltering whether the filter union is built
+	explicit FAccelerationStructureHandle(FGeometryParticle* InGeometryParticle, bool bUsePrefiltering = true);
+
+	template <bool bPersistent>
+	explicit FAccelerationStructureHandle(TGeometryParticleHandleImp<FReal, 3, bPersistent>& InHandle);
 
 	//Should only be used by GT and scene query threads where an appropriate lock has been acquired
 	FGeometryParticle* GetExternalGeometryParticle_ExternalThread() const { return ExternalGeometryParticle; }
@@ -254,37 +277,21 @@ public:
 		return CachedUniqueIdx;
 	}
 
+	// Takes channel-mask data, so only valid for a handle built with the default collision filter functions
 	UE_DEPRECATED(5.8, "This has been deprecated in favor of PrePreFilter")
-	bool PrePreQueryFilter(const void* QueryData) const
-	{
-		if(bCanPrePreFilter)
-		{
-			if (const FCollisionFilterData* QueryFilterData = static_cast<const FCollisionFilterData*>(QueryData))
-			{
-				PRAGMA_DISABLE_INTERNAL_WARNINGS
-				const Chaos::Filter::FQueryFilterData QuerierFilter = Chaos::Filter::FQueryFilterBuilder::BuildFromLegacyQueryFilter(*QueryFilterData);
-				PRAGMA_ENABLE_INTERNAL_WARNINGS
-				return UnionFilter.BroadFilter(QuerierFilter) == Chaos::Filter::EBroadFilterResult::Reject;
-			}
-		}
-		
-		return false;
-	}
+	CHAOS_API bool PrePreQueryFilter(const void* QueryData) const;
 
+	// Takes channel-mask data, so only valid for a handle built with the default collision filter functions
 	UE_DEPRECATED(5.8, "This has been deprecated in favor of PrePreFilter")
-	bool PrePreSimFilter(const void* SimData) const
+	CHAOS_API bool PrePreSimFilter(const void* SimData) const;
+
+	// Whether a query can skip this particle: QueryBroad rejects its filter union.
+	// @param FilterFunctions those the handle was built with
+	bool PrePreFilter(const Chaos::Filter::FQueryFilterData& QueryFilterData, const Chaos::Filter::FCollisionFilterFunctions& FilterFunctions) const
 	{
 		if (bCanPrePreFilter)
 		{
-			if (const FCollisionFilterData* SimFilterData = static_cast<const FCollisionFilterData*>(SimData))
-			{
-				PRAGMA_DISABLE_INTERNAL_WARNINGS
-				const Chaos::Filter::FShapeFilterData ShapeFilter = Chaos::Filter::FShapeFilterBuilder::BuildFromLegacySimFilter(*SimFilterData);
-				PRAGMA_ENABLE_INTERNAL_WARNINGS
-				Chaos::Filter::FShapeUnionFilterData SimUnionFilter;
-				SimUnionFilter.Combine(ShapeFilter);
-				return UnionFilter.BroadFilter(SimUnionFilter) == Chaos::Filter::EBroadFilterResult::Reject;
-			}
+			return FilterFunctions.QueryBroad(FilterFunctions.UserData, FilterUnion, QueryFilterData) == Chaos::Filter::EBroadFilterResult::Reject;
 		}
 
 		return false;
@@ -292,19 +299,19 @@ public:
 
 	bool PrePreFilter(const Chaos::Filter::FQueryFilterData& QueryFilterData) const
 	{
-		if (bCanPrePreFilter)
-		{
-			return UnionFilter.BroadFilter(QueryFilterData) == Chaos::Filter::EBroadFilterResult::Reject;
-		}
-
-		return false;
+		return PrePreFilter(QueryFilterData, Chaos::Filter::GetDefaultFilterFunctions());
 	}
 
-	bool PrePreFilter(const Chaos::Filter::FShapeUnionFilterData& QuerierFilterData) const
+	// Takes channel-mask data, so only valid for a handle built with the default collision filter functions
+	CHAOS_API bool PrePreFilter(const Chaos::Filter::FShapeUnionFilterData& QuerierFilterData) const;
+
+	// Whether this particle can be skipped as a collision candidate of OtherHandle's: SimBroad rejects their filter unions.
+	// @param FilterFunctions those both handles were built with
+	bool PrePreFilter(const FAccelerationStructureHandle& OtherHandle, const Chaos::Filter::FCollisionFilterFunctions& FilterFunctions) const
 	{
 		if (bCanPrePreFilter)
 		{
-			return UnionFilter.BroadFilter(QuerierFilterData) == Chaos::Filter::EBroadFilterResult::Reject;
+			return FilterFunctions.SimBroad(FilterFunctions.UserData, FilterUnion, OtherHandle.FilterUnion) == Chaos::Filter::EBroadFilterResult::Reject;
 		}
 
 		return false;
@@ -312,12 +319,12 @@ public:
 
 	bool PrePreFilter(const FAccelerationStructureHandle& OtherHandle) const
 	{
-		return PrePreFilter(OtherHandle.UnionFilter);
+		return PrePreFilter(OtherHandle, Chaos::Filter::GetDefaultFilterFunctions());
 	}
 
 	void UpdateFrom(const FAccelerationStructureHandle& InOther)
 	{
-		UnionFilter = InOther.UnionFilter;
+		FilterUnion = InOther.FilterUnion;
 	}
 
 public:
@@ -333,23 +340,36 @@ public:
 	template <typename TParticle>
 	static void ComputeFilterDataFromShapes(const TParticle& Particle, Chaos::Filter::FShapeUnionFilterData& OutFilter);
 
+	// Computes the filter union of a particle from its shapes.
+	// @param FilterFunctions those of the solver that owns the particle
+	template <typename TParticle>
+	static void ComputeFilterUnionFromShapes(const TParticle& Particle, const Chaos::Filter::FCollisionFilterFunctions& FilterFunctions, Chaos::Filter::FParticleFilterUnion& OutUnion);
+
 private:
 	FGeometryParticle* ExternalGeometryParticle;
 	FGeometryParticleHandle* GeometryParticleHandle;
 
 	FUniqueIdx CachedUniqueIdx;
-	Chaos::Filter::FShapeUnionFilterData UnionFilter;
 
+	// Whether pre-filtering can reject this handle. Sits in what would be padding after the unique index.
 	bool bCanPrePreFilter;
 
+	// Built from the particle's shapes by the collision filter functions. Zero until then.
+	Chaos::Filter::FParticleFilterUnion FilterUnion;
+
 	template <typename TParticle>
-	void UpdatePrePreFilter(const TParticle& Particle);
+	void UpdatePrePreFilter(const TParticle& Particle, const Chaos::Filter::FCollisionFilterFunctions& FilterFunctions);
 
 public:
 #if CHAOS_DEBUG_DRAW
 	CHAOS_API void DebugDraw(const bool bExternal, const bool bHit) const;
 #endif
 };
+
+// The acceleration structures store and copy one handle per particle, so it must stay small
+static_assert(sizeof(FAccelerationStructureHandle) == 56, "FAccelerationStructureHandle must not grow");
+static_assert(alignof(FAccelerationStructureHandle) == 8, "FAccelerationStructureHandle must be 8-byte aligned");
+static_assert(std::is_trivially_copyable_v<FAccelerationStructureHandle>, "FAccelerationStructureHandle is copied as raw memory");
 
 template <typename T, int d>
 using TAccelerationStructureHandle UE_DEPRECATED(4.27, "Deprecated. this class is to be deleted, use FAccelerationStructureHandle instead") = FAccelerationStructureHandle;
@@ -3954,7 +3974,15 @@ TGeometryParticle<T, d>* TGeometryParticle<T, d>::SerializationFactory(FChaosArc
 template <>
 CHAOS_API void Chaos::TGeometryParticle<FReal, 3>::MarkDirty(const EChaosPropertyFlags DirtyBits, bool bInvalidate);
 
-FORCEINLINE_DEBUGGABLE FAccelerationStructureHandle::FAccelerationStructureHandle(FGeometryParticleHandle* InHandle)
+FORCEINLINE_DEBUGGABLE FAccelerationStructureHandle::FAccelerationStructureHandle()
+	: ExternalGeometryParticle(nullptr)
+	, GeometryParticleHandle(nullptr)
+	, CachedUniqueIdx()
+	, bCanPrePreFilter(false)
+{
+}
+
+FORCEINLINE_DEBUGGABLE FAccelerationStructureHandle::FAccelerationStructureHandle(FGeometryParticleHandle* InHandle, const Chaos::Filter::FCollisionFilterFunctions& FilterFunctions)
 	: ExternalGeometryParticle(InHandle->GTGeometryParticle())
 	, GeometryParticleHandle(InHandle)
 	, CachedUniqueIdx(InHandle->UniqueIdx())
@@ -3963,11 +3991,11 @@ FORCEINLINE_DEBUGGABLE FAccelerationStructureHandle::FAccelerationStructureHandl
 	ensure(CachedUniqueIdx.IsValid());
 	if (InHandle)
 	{
-		UpdatePrePreFilter(*InHandle);
+		UpdatePrePreFilter(*InHandle, FilterFunctions);
 	}
 }
 
-FORCEINLINE_DEBUGGABLE FAccelerationStructureHandle::FAccelerationStructureHandle(FGeometryParticle* InGeometryParticle, bool bUsePrefiltering)
+FORCEINLINE_DEBUGGABLE FAccelerationStructureHandle::FAccelerationStructureHandle(FGeometryParticle* InGeometryParticle, const Chaos::Filter::FCollisionFilterFunctions& FilterFunctions)
 	: ExternalGeometryParticle(InGeometryParticle)
 	, GeometryParticleHandle(InGeometryParticle ? InGeometryParticle->Handle() : nullptr)
 	, CachedUniqueIdx(InGeometryParticle ? InGeometryParticle->UniqueIdx() : FUniqueIdx())
@@ -3977,22 +4005,60 @@ FORCEINLINE_DEBUGGABLE FAccelerationStructureHandle::FAccelerationStructureHandl
 	{
 		ensure(CachedUniqueIdx.IsValid());
 		ensure(Chaos::CVars::bEnableAsyncInitBody || IsInGameThread());
-		if (bUsePrefiltering)
-		{
-			UpdatePrePreFilter(*InGeometryParticle);
-		}
+		UpdatePrePreFilter(*InGeometryParticle, FilterFunctions);
 	}
 }
 
 template <bool bPersistent>
-FORCEINLINE_DEBUGGABLE FAccelerationStructureHandle::FAccelerationStructureHandle(TGeometryParticleHandleImp<FReal, 3, bPersistent>& InHandle)
+FORCEINLINE_DEBUGGABLE FAccelerationStructureHandle::FAccelerationStructureHandle(TGeometryParticleHandleImp<FReal, 3, bPersistent>& InHandle, const Chaos::Filter::FCollisionFilterFunctions& FilterFunctions)
 	: ExternalGeometryParticle(InHandle.GTGeometryParticle())
 	, GeometryParticleHandle(InHandle.Handle())
 	, CachedUniqueIdx(InHandle.UniqueIdx())
 	, bCanPrePreFilter(false)
 {
 	ensure(CachedUniqueIdx.IsValid());
-	UpdatePrePreFilter(InHandle);
+	UpdatePrePreFilter(InHandle, FilterFunctions);
+}
+
+template <bool bPersistent>
+/* static */ FORCEINLINE_DEBUGGABLE FAccelerationStructureHandle FAccelerationStructureHandle::MakeWithoutFilterUnion(TGeometryParticleHandleImp<FReal, 3, bPersistent>& InHandle)
+{
+	FAccelerationStructureHandle Handle;
+	Handle.ExternalGeometryParticle = InHandle.GTGeometryParticle();
+	Handle.GeometryParticleHandle = InHandle.Handle();
+	Handle.CachedUniqueIdx = InHandle.UniqueIdx();
+	ensure(Handle.CachedUniqueIdx.IsValid());
+	return Handle;
+}
+
+/* static */ FORCEINLINE_DEBUGGABLE FAccelerationStructureHandle FAccelerationStructureHandle::MakeWithoutFilterUnion(FGeometryParticle* InGeometryParticle)
+{
+	FAccelerationStructureHandle Handle;
+	if (InGeometryParticle)
+	{
+		Handle.ExternalGeometryParticle = InGeometryParticle;
+		Handle.GeometryParticleHandle = InGeometryParticle->Handle();
+		Handle.CachedUniqueIdx = InGeometryParticle->UniqueIdx();
+		ensure(Handle.CachedUniqueIdx.IsValid());
+		ensure(Chaos::CVars::bEnableAsyncInitBody || IsInGameThread());
+	}
+	return Handle;
+}
+
+FORCEINLINE_DEBUGGABLE FAccelerationStructureHandle::FAccelerationStructureHandle(FGeometryParticleHandle* InHandle)
+	: FAccelerationStructureHandle(InHandle, Chaos::Filter::GetDefaultFilterFunctions())
+{
+}
+
+FORCEINLINE_DEBUGGABLE FAccelerationStructureHandle::FAccelerationStructureHandle(FGeometryParticle* InGeometryParticle, bool bUsePrefiltering)
+	: FAccelerationStructureHandle(bUsePrefiltering ? FAccelerationStructureHandle(InGeometryParticle, Chaos::Filter::GetDefaultFilterFunctions()) : MakeWithoutFilterUnion(InGeometryParticle))
+{
+}
+
+template <bool bPersistent>
+FORCEINLINE_DEBUGGABLE FAccelerationStructureHandle::FAccelerationStructureHandle(TGeometryParticleHandleImp<FReal, 3, bPersistent>& InHandle)
+	: FAccelerationStructureHandle(InHandle, Chaos::Filter::GetDefaultFilterFunctions())
+{
 }
 
 template <typename TParticle>
@@ -4029,9 +4095,22 @@ template <typename TParticle>
 }
 
 template <typename TParticle>
-FORCEINLINE_DEBUGGABLE void FAccelerationStructureHandle::UpdatePrePreFilter(const TParticle& Particle)
+/* static */ void FAccelerationStructureHandle::ComputeFilterUnionFromShapes(const TParticle& Particle, const Chaos::Filter::FCollisionFilterFunctions& FilterFunctions, Chaos::Filter::FParticleFilterUnion& OutUnion)
 {
-	ComputeFilterDataFromShapes(Particle, UnionFilter);
+	const FShapesArray& Shapes = Particle.ShapesArray();
+	OutUnion = Chaos::Filter::FParticleFilterUnion();
+	for (const auto& Shape : Shapes)
+	{
+		const bool bSimEnabled = Shape->GetSimEnabled() || Shape->GetIsProbe();
+		const bool bQueryEnabled = Shape->GetQueryEnabled();
+		FilterFunctions.AccumulateUnion(FilterFunctions.UserData, OutUnion, Shape->GetShapeFilterData(), bQueryEnabled, bSimEnabled);
+	}
+}
+
+template <typename TParticle>
+FORCEINLINE_DEBUGGABLE void FAccelerationStructureHandle::UpdatePrePreFilter(const TParticle& Particle, const Chaos::Filter::FCollisionFilterFunctions& FilterFunctions)
+{
+	ComputeFilterUnionFromShapes(Particle, FilterFunctions, FilterUnion);
 	bCanPrePreFilter = true;
 }
 

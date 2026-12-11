@@ -21,6 +21,16 @@ namespace Chaos
 		const FCollisionDetectorSettings& Settings,
 		IResimCacheBase* ResimCache)
 	{
+		ProduceOverlaps(Dt, Allocator, Settings, ResimCache, Filter::GetDefaultFilterFunctions());
+	}
+
+	void FSpatialAccelerationBroadPhase::ProduceOverlaps(
+		FReal Dt,
+		Private::FCollisionConstraintAllocator* Allocator,
+		const FCollisionDetectorSettings& Settings,
+		IResimCacheBase* ResimCache,
+		const Filter::FCollisionFilterFunctions& InFilterFunctions)
+	{
 		SCOPE_CYCLE_COUNTER(STAT_Collisions_BroadPhase);
 		CSV_SCOPED_TIMING_STAT(PhysicsVerbose, DetectCollisions_BroadPhase);
 
@@ -29,6 +39,8 @@ namespace Chaos
 			// Must call SetSpatialAcceleration
 			return;
 		}
+
+		FilterFunctions = &InFilterFunctions;
 
 		bNeedsResim = ResimCache && ResimCache->IsResimming();
 

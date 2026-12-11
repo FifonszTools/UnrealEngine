@@ -4,6 +4,7 @@
 
 #include "Chaos/BoundingVolumeUtilities.h"
 #include "Chaos/Collision/ParticlePairMidPhase.h"
+#include "Chaos/CollisionFilterPolicy.h"
 #include "Chaos/ParticleHandle.h"
 #include "Chaos/PBDCollisionConstraints.h"
 #include "Chaos/PBDRigidsSOAs.h"
@@ -31,18 +32,19 @@ namespace Chaos
 		}
 
 		/**
-		 *
+		 * @param InFilterFunctions the collision filter functions of the collision constraint container that owns Allocator
 		 */
 		void ProduceOverlaps(
 			FReal Dt,
 			Private::FCollisionConstraintAllocator* Allocator,
-			const FCollisionDetectorSettings& Settings)
+			const FCollisionDetectorSettings& Settings,
+			const Filter::FCollisionFilterFunctions& InFilterFunctions)
 		{
 			SCOPE_CYCLE_COUNTER(STAT_Collisions_ParticlePairBroadPhase);
 
 			Allocator->SetMaxContexts(1);
 
-			FCollisionContext Context;
+			FCollisionContext Context(InFilterFunctions);
 			Context.SetSettings(Settings);
 			Context.Allocator = Allocator->GetContextAllocator(0);
 
@@ -77,6 +79,14 @@ namespace Chaos
 					}
 				}
 			}
+		}
+
+		void ProduceOverlaps(
+			FReal Dt,
+			Private::FCollisionConstraintAllocator* Allocator,
+			const FCollisionDetectorSettings& Settings)
+		{
+			ProduceOverlaps(Dt, Allocator, Settings, Filter::GetDefaultFilterFunctions());
 		}
 
 	private:

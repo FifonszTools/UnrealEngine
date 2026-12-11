@@ -4,6 +4,7 @@
 
 #include "Chaos/Character/CharacterGroundConstraintContainer.h"
 #include "Chaos/ChaosDebugName.h"
+#include "Chaos/CollisionFilterPolicy.h"
 #include "Chaos/PBDCollisionConstraints.h"
 #include "Chaos/PBDRigidClustering.h"
 #include "Chaos/PBDRigidParticles.h"
@@ -304,8 +305,12 @@ public:
 	typedef TFunction<void(TParticleView<FPBDRigidParticles>&)> FCaptureRewindRule;
 	typedef TFunction<void(TParticleView<FPBDRigidParticles>&)> FCaptureRewindKinematicTargetRule;
 
-	CHAOS_API FPBDRigidsEvolutionBase(FPBDRigidsSOAs& InParticles, THandleArray<FChaosPhysicsMaterial>& InSolverPhysicsMaterials, bool InIsSingleThreaded = false);
+	/** @param InFilterFunctions the collision filter functions of the solver that owns the evolution */
+	CHAOS_API FPBDRigidsEvolutionBase(FPBDRigidsSOAs& InParticles, THandleArray<FChaosPhysicsMaterial>& InSolverPhysicsMaterials, bool InIsSingleThreaded = false, const Filter::FCollisionFilterFunctions& InFilterFunctions = Filter::GetDefaultFilterFunctions());
 	CHAOS_API virtual ~FPBDRigidsEvolutionBase();
+
+	/** The collision filter functions of this evolution. Never changed after construction. */
+	const Filter::FCollisionFilterFunctions& GetFilterFunctions() const { return FilterFunctions; }
 
 	TArray<FGeometryParticleHandle*> CreateStaticParticles(int32 NumParticles, const FUniqueIdx* ExistingIndices = nullptr, const FGeometryParticleParameters& Params = FGeometryParticleParameters())
 	{
@@ -603,7 +608,7 @@ public:
 			const FUniqueIdx UniqueIdx = Particle.UniqueIdx();
 			FPendingSpatialData& PendingData = InternalAccelerationQueue.Add(0, UniqueIdx);
 			PendingData.Operation = Op;
-			PendingData.AccelerationHandle = FAccelerationStructureHandle(Particle);
+			PendingData.AccelerationHandle = FAccelerationStructureHandle::MakeWithoutFilterUnion(Particle);
 			PendingData.SpatialIdx = Particle.SpatialIdx();
 
 
@@ -632,7 +637,7 @@ public:
 
 			FPendingSpatialData& AsyncSpatialData = AsyncAccelerationQueue.FindOrAdd(UniqueIdx);
 			AsyncSpatialData.Operation = Op;
-			AsyncSpatialData.AccelerationHandle = FAccelerationStructureHandle(Particle);
+			AsyncSpatialData.AccelerationHandle = FAccelerationStructureHandle::MakeWithoutFilterUnion(Particle);
 			AsyncSpatialData.SpatialIdx = Particle.SpatialIdx();
 
 			// ensure(AsyncSpatialData.Operation != EPendingSpatialDataOperation::Delete); // TODO: This may be hit: Potentially due to UniqueIdx reuse?
@@ -938,7 +943,7 @@ public:
 
 		SpatialData.Operation = EPendingSpatialDataOperation::Delete;
 		SpatialData.SpatialIdx = ParticleHandle.SpatialIdx();
-		SpatialData.AccelerationHandle = FAccelerationStructureHandle(ParticleHandle);
+		SpatialData.AccelerationHandle = FAccelerationStructureHandle::MakeWithoutFilterUnion(ParticleHandle);
 
 		//Internal acceleration has all moves pending, so cancel them all now
 		InternalAccelerationQueue.Remove(UniqueIdx);
@@ -1014,6 +1019,9 @@ protected:
 
 	FPBDRigidsSOAs& Particles;
 	THandleArray<FChaosPhysicsMaterial>& SolverPhysicsMaterials;
+
+	const Filter::FCollisionFilterFunctions FilterFunctions;
+
 	FAccelerationStructure* InternalAcceleration;
 	FAccelerationStructure* AsyncInternalAcceleration;
 	FAccelerationStructure* AsyncExternalAcceleration;

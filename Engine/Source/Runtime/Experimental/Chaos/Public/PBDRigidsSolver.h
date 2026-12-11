@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 #pragma once
 
+#include "Chaos/CollisionFilterPolicy.h"
 #include "Chaos/Defines.h"
 #include "Chaos/Framework/MultiBufferResource.h"
 #include "Chaos/Framework/PhysicsProxy.h"
@@ -95,7 +96,8 @@ namespace Chaos
 	class FPBDRigidsSolver : public FPhysicsSolverBase
 	{
 
-		CHAOS_API FPBDRigidsSolver(const EMultiBufferMode BufferingModeIn, UObject* InOwner, FReal AsyncDt);
+		/** @param InFilterFunctions the solver's collision filter functions. Their user data must outlive the solver. */
+		CHAOS_API FPBDRigidsSolver(const EMultiBufferMode BufferingModeIn, UObject* InOwner, FReal AsyncDt, const Filter::FCollisionFilterFunctions& InFilterFunctions = Filter::GetDefaultFilterFunctions());
 		CHAOS_API virtual ~FPBDRigidsSolver();
 
 	public:
@@ -257,6 +259,9 @@ namespace Chaos
 		FPBDRigidsEvolution* GetEvolution() { return MEvolution.Get(); }
 		FPBDRigidsEvolution* GetEvolution() const { return MEvolution.Get(); }
 
+		/** The collision filter functions of this solver. Never changed after construction, so safe to read on any thread. */
+		const Filter::FCollisionFilterFunctions& GetFilterFunctions() const { return FilterFunctions; }
+
 		FParticlesType& GetParticles() { return Particles; }
 		const FParticlesType& GetParticles() const { return Particles; }
 		
@@ -404,6 +409,8 @@ namespace Chaos
 		bool bIsFloorAnalytic;
 		FReal FloorHeight;
 		bool bIsDeterministic;
+
+		const Filter::FCollisionFilterFunctions FilterFunctions;
 
 		// Task dispatcher manage the task graph logic
 		TUniquePtr<Private::FTaskDispatcherSolver> TaskDispatcher;

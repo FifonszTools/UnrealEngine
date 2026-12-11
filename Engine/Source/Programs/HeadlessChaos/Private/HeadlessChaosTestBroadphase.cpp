@@ -1218,7 +1218,7 @@ namespace ChaosTest
 		// Update DirtyNum elements, so they are pulled out of leaves.
 		for (int32 i = 0; i < DirtyNum; ++i)
 		{
-			FAccelerationStructureHandle Payload(ParticleHandles[i]->GTGeometryParticle());
+			FAccelerationStructureHandle Payload(ParticleHandles[i]->GTGeometryParticle(), Chaos::Filter::GetDefaultFilterFunctions());
 			FAABB3 Bounds = ParticleHandles[i]->WorldSpaceInflatedBounds();
 			Spatial.UpdateElement(Payload, Bounds, true);
 		}

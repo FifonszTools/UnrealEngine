@@ -14,6 +14,7 @@
 #include "Framework/Threading.h"
 #include "PhysicsCoreTypes.h"
 #include "Chaos/Framework/MultiBufferResource.h"
+#include "Chaos/CollisionFilterPolicy.h"
 #include "Chaos/Declares.h"
 #include "Chaos/PhysicalMaterials.h"
 #include "Chaos/Defines.h"
@@ -188,8 +189,9 @@ public:
 	 * @param InOwner Ptr to some owning UObject. The module doesn't use this but allows calling code to organize solver ownership
 	 * @param ThreadingMode The desired threading mode the solver will use
 	 * @param bStandalone Whether the solver is standalone (not sent to physics thread - updating left to caller)
+	 * @param InFilterFunctions The collision filter functions of the solver. Their user data must outlive the solver
 	 */
-	CHAOS_API Chaos::FPBDRigidsSolver* CreateSolver(UObject* InOwner, Chaos::FReal InAsyncDt, Chaos::EThreadingMode ThreadingMode = Chaos::EThreadingMode::SingleThread, const FName& DebugName = NAME_None);
+	CHAOS_API Chaos::FPBDRigidsSolver* CreateSolver(UObject* InOwner, Chaos::FReal InAsyncDt, Chaos::EThreadingMode ThreadingMode = Chaos::EThreadingMode::SingleThread, const FName& DebugName = NAME_None, const Chaos::Filter::FCollisionFilterFunctions& InFilterFunctions = Chaos::Filter::GetDefaultFilterFunctions());
 
 	CHAOS_API void MigrateSolver(Chaos::FPhysicsSolverBase* InSolver, const UObject* InNewOwner);
 

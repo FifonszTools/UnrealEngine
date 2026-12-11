@@ -71,6 +71,7 @@ namespace Chaos
 		static constexpr FRealSingle DefaultCollisionDepenetrationVelocity = -1.0f;
 		static constexpr int32 DefaultRestitutionThreshold = 1000;
 
+		/** @param InFilterFunctions the collision filter functions of the solver that owns the evolution */
 		CHAOS_API FPBDRigidsEvolutionGBF(
 			FPBDRigidsSOAs& InParticles, 
 			THandleArray<FChaosPhysicsMaterial>& SolverPhysicsMaterials, 
@@ -78,7 +79,8 @@ namespace Chaos
 			const TArray<ISimCallbackObject*>* InCCDModifiers = nullptr,
 			const TArray<ISimCallbackObject*>* InStrainModifiers = nullptr,
 			const TArray<ISimCallbackObject*>* InCollisionModifiers = nullptr,
-			bool InIsSingleThreaded = false);
+			bool InIsSingleThreaded = false,
+			const Filter::FCollisionFilterFunctions& InFilterFunctions = Filter::GetDefaultFilterFunctions());
 		CHAOS_API ~FPBDRigidsEvolutionGBF();
 
 		virtual void SetName(const FString& InName) override

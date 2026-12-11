@@ -15,11 +15,11 @@
 namespace Chaos::LowLevelTest
 {
 
-	FChaosTestScene::FChaosTestScene()
+	FChaosTestScene::FChaosTestScene(const Chaos::Filter::FCollisionFilterFunctions& InFilterFunctions)
 		: NumTicks(0)
 	{
-		CreateScene();
-		CreateSolver();
+		CreateScene(InFilterFunctions);
+		CreateSolver(InFilterFunctions);
 	}
 
 	FChaosTestScene::~FChaosTestScene()
@@ -139,10 +139,10 @@ namespace Chaos::LowLevelTest
 		CollisionCallback = InCollisionCallback;
 	}
 
-	void FChaosTestScene::CreateScene()
+	void FChaosTestScene::CreateScene(const Chaos::Filter::FCollisionFilterFunctions& InFilterFunctions)
 	{
 		float AsyncDt = -1.0f;
-		Scene = new FChaosScene(nullptr, AsyncDt);
+		Scene = new FChaosScene(InFilterFunctions, nullptr, AsyncDt, NAME_None);
 	}
 
 	void FChaosTestScene::DestroyScene()
@@ -151,12 +151,12 @@ namespace Chaos::LowLevelTest
 		Scene = nullptr;
 	}
 
-	void FChaosTestScene::CreateSolver()
+	void FChaosTestScene::CreateSolver(const Chaos::Filter::FCollisionFilterFunctions& InFilterFunctions)
 	{
 		using namespace Chaos;
 
 		const float AsyncDt = -1.0f;	// No async
-		Solver = FChaosSolversModule::GetModule()->CreateSolver(nullptr, AsyncDt, Chaos::EThreadingMode::SingleThread, TEXT("Collision Test Scene"));
+		Solver = FChaosSolversModule::GetModule()->CreateSolver(nullptr, AsyncDt, Chaos::EThreadingMode::SingleThread, TEXT("Collision Test Scene"), InFilterFunctions);
 		Solver->PhysSceneHack = Scene;
 
 		Chaos::FEventManager* EventManager = Solver->GetEventManager();

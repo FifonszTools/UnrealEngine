@@ -405,6 +405,56 @@ namespace Chaos
 		return Idx;
 	}
 
+	// The legacy and channel-mask overloads take channel-mask data, so they ask the default table
+	bool FAccelerationStructureHandle::PrePreQueryFilter(const void* QueryData) const
+	{
+		if (bCanPrePreFilter)
+		{
+			if (const FCollisionFilterData* QueryFilterData = static_cast<const FCollisionFilterData*>(QueryData))
+			{
+				PRAGMA_DISABLE_INTERNAL_WARNINGS
+				const Filter::FQueryFilterData QuerierFilter = Filter::FQueryFilterBuilder::BuildFromLegacyQueryFilter(*QueryFilterData);
+				PRAGMA_ENABLE_INTERNAL_WARNINGS
+				const Filter::FCollisionFilterFunctions& FilterFunctions = Filter::GetDefaultFilterFunctions();
+				return FilterFunctions.QueryBroad(FilterFunctions.UserData, FilterUnion, QuerierFilter) == Filter::EBroadFilterResult::Reject;
+			}
+		}
+
+		return false;
+	}
+
+	bool FAccelerationStructureHandle::PrePreSimFilter(const void* SimData) const
+	{
+		if (bCanPrePreFilter)
+		{
+			if (const FCollisionFilterData* SimFilterData = static_cast<const FCollisionFilterData*>(SimData))
+			{
+				PRAGMA_DISABLE_INTERNAL_WARNINGS
+				const Filter::FShapeFilterData ShapeFilter = Filter::FShapeFilterBuilder::BuildFromLegacySimFilter(*SimFilterData);
+				PRAGMA_ENABLE_INTERNAL_WARNINGS
+				const Filter::FCollisionFilterFunctions& FilterFunctions = Filter::GetDefaultFilterFunctions();
+				Filter::FParticleFilterUnion SimUnion;
+				FilterFunctions.AccumulateUnion(FilterFunctions.UserData, SimUnion, ShapeFilter, true, true);
+				return FilterFunctions.SimBroad(FilterFunctions.UserData, FilterUnion, SimUnion) == Filter::EBroadFilterResult::Reject;
+			}
+		}
+
+		return false;
+	}
+
+	bool FAccelerationStructureHandle::PrePreFilter(const Filter::FShapeUnionFilterData& QuerierFilterData) const
+	{
+		if (bCanPrePreFilter)
+		{
+			const Filter::FCollisionFilterFunctions& FilterFunctions = Filter::GetDefaultFilterFunctions();
+			Filter::FParticleFilterUnion QuerierUnion;
+			QuerierUnion.WritePolicyData(QuerierFilterData);
+			return FilterFunctions.SimBroad(FilterFunctions.UserData, FilterUnion, QuerierUnion) == Filter::EBroadFilterResult::Reject;
+		}
+
+		return false;
+	}
+
 }
 
 #if CHAOS_DEBUG_DRAW

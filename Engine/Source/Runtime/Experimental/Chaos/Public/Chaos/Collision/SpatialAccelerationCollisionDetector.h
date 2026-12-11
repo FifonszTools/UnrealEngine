@@ -35,7 +35,7 @@ namespace Chaos
 			GetCollisionContainer().BeginDetectCollisions();
 
 			// Run the broadphase and generate a midphase object for every overlapping particle pair
-			BroadPhase.ProduceOverlaps(Dt, &GetCollisionContainer().GetConstraintAllocator(), GetCollisionContainer().GetDetectorSettings(), ResimCache);
+			BroadPhase.ProduceOverlaps(Dt, &GetCollisionContainer().GetConstraintAllocator(), GetCollisionContainer().GetDetectorSettings(), ResimCache, GetCollisionContainer().GetFilterFunctions());
 		}
 
 		void RunNarrowPhase(const FReal Dt, FEvolutionResimCache* ResimCache)
@@ -63,7 +63,7 @@ namespace Chaos
 				// Ensure we have at least one allocator
 				GetCollisionContainer().GetConstraintAllocator().SetMaxContexts(1);
 
-				FCollisionContext Context;
+				FCollisionContext Context(GetCollisionContainer().GetFilterFunctions());
 				Context.SetSettings(GetCollisionContainer().GetDetectorSettings());
 				Context.SetAllocator(GetCollisionContainer().GetConstraintAllocator().GetContextAllocator(0));
 

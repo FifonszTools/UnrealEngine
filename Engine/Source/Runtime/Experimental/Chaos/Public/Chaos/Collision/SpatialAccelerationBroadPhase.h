@@ -6,6 +6,7 @@
 #include "Chaos/Collision/CollisionContext.h"
 #include "Chaos/Collision/CollisionFilter.h"
 #include "Chaos/Collision/StatsData.h"
+#include "Chaos/CollisionFilterPolicy.h"
 #include "Chaos/ISpatialAccelerationCollection.h"
 #include "Chaos/ParticleHandleFwd.h"
 #include "Chaos/ParticleHandle.h"
@@ -244,7 +245,7 @@ namespace Chaos
 			FSimOverlapVisitor(FGeometryParticleHandle* ParticleHandle, Private::FBroadPhaseContext& InContext)
 				: Context(InContext)
 				, ParticleUniqueIdx(ParticleHandle ? ParticleHandle->UniqueIdx() : FUniqueIdx(0))
-				, AccelerationHandle(ParticleHandle)
+				, AccelerationHandle(ParticleHandle, InContext.CollisionContext.GetFilterFunctions())
 			{
 			}
 
@@ -303,7 +304,7 @@ namespace Chaos
 				{
 					return true;
 				}
-				return Payload.PrePreFilter(AccelerationHandle);
+				return Payload.PrePreFilter(AccelerationHandle, Context.CollisionContext.GetFilterFunctions());
 			}
 
 		private:
@@ -342,7 +343,15 @@ namespace Chaos
 
 		/**
 		 * Generate all overlapping pairs and spawn a midphase object to handle collisions for each of them
+		 * @param InFilterFunctions the collision filter functions of the collision constraint container that owns Allocator
 		 */
+		void ProduceOverlaps(
+			FReal Dt,
+			Private::FCollisionConstraintAllocator* Allocator,
+			const FCollisionDetectorSettings& Settings,
+			IResimCacheBase* ResimCache,
+			const Filter::FCollisionFilterFunctions& InFilterFunctions);
+
 		void ProduceOverlaps(
 			FReal Dt,
 			Private::FCollisionConstraintAllocator* Allocator,
@@ -570,6 +579,7 @@ namespace Chaos
 				Private::FCollisionContextAllocator* ContextAllocator = Allocator->GetContextAllocator(Index);
 				BroadphaseContexts[Index].CollisionContext.SetSettings(Settings);
 				BroadphaseContexts[Index].CollisionContext.SetAllocator(ContextAllocator);
+				BroadphaseContexts[Index].CollisionContext.SetFilterFunctions(*FilterFunctions);
 			}
 
 			using TSOA = typename ViewType::TSOA;
@@ -839,6 +849,11 @@ namespace Chaos
 		void CheckOverlapResults();
 
 		const FPBDRigidsSOAs& Particles;
+
+		// Those of the ProduceOverlaps call in progress. Kept here because that call reaches ComputeParticlesOverlaps
+		// through the acceleration structure collection (PBDComputeConstraintsLowLevel), which does not pass them on.
+		const Filter::FCollisionFilterFunctions* FilterFunctions = &Filter::GetDefaultFilterFunctions();
+
 		const FAccelerationStructure* SpatialAcceleration;
 		TArray<Private::FBroadPhaseContext> BroadphaseContexts;
 		FIgnoreCollisionManager IgnoreCollisionManager;

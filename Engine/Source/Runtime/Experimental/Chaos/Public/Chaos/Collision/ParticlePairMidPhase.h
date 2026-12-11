@@ -402,7 +402,7 @@ namespace Chaos
 		 * @brief Build the list of potentially colliding shape pairs.
 		 * This is all the shape pairs in the partilces' shapes arrays that pass the collision filter.
 		*/
-		virtual void BuildDetectorsImpl() = 0;
+		virtual void BuildDetectorsImpl(const FCollisionContext& Context) = 0;
 
 		virtual int32 GenerateCollisionsImpl(
 			const FRealSingle Dt,
@@ -478,7 +478,7 @@ namespace Chaos
 		CHAOS_API FShapePairParticlePairMidPhase();
 
 		CHAOS_API virtual void ResetImpl() override final;
-		CHAOS_API virtual void BuildDetectorsImpl() override final;
+		CHAOS_API virtual void BuildDetectorsImpl(const FCollisionContext& Context) override final;
 
 	protected:
 		CHAOS_API virtual int32 GenerateCollisionsImpl(
@@ -496,7 +496,8 @@ namespace Chaos
 			const FPerShapeData* Shape0, 
 			const int32 ShapeIndex0, 
 			const FPerShapeData* Shape1, 
-			const int32 ShapeIndex1);
+			const int32 ShapeIndex1,
+			const FCollisionContext& Context);
 
 		TArray<FSingleShapePairCollisionDetector, TInlineAllocator<1>> ShapePairDetectors;	// 88 bytes
 	};
@@ -523,7 +524,7 @@ namespace Chaos
 		CHAOS_API ~FGenericParticlePairMidPhase();
 
 		CHAOS_API virtual void ResetImpl() override final;
-		CHAOS_API virtual void BuildDetectorsImpl() override final;
+		CHAOS_API virtual void BuildDetectorsImpl(const FCollisionContext& Context) override final;
 
 	protected:
 		CHAOS_API virtual int32 GenerateCollisionsImpl(
@@ -611,7 +612,7 @@ namespace Chaos
 		CHAOS_API FSphereApproximationParticlePairMidPhase();
 
 		CHAOS_API virtual void ResetImpl() override final;
-		CHAOS_API virtual void BuildDetectorsImpl() override final;
+		CHAOS_API virtual void BuildDetectorsImpl(const FCollisionContext& Context) override final;
 
 	protected:
 		CHAOS_API virtual int32 GenerateCollisionsImpl(

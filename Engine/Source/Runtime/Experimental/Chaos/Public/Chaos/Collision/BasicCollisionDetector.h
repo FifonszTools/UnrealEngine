@@ -37,7 +37,7 @@ namespace Chaos
 			CollisionContainer.BeginDetectCollisions();
 
 			// Collision detection pipeline: BroadPhase -> MidPhase ->NarrowPhase -> Container
-			BroadPhase.ProduceOverlaps(Dt, &GetCollisionContainer().GetConstraintAllocator(), GetCollisionContainer().GetDetectorSettings());
+			BroadPhase.ProduceOverlaps(Dt, &GetCollisionContainer().GetConstraintAllocator(), GetCollisionContainer().GetDetectorSettings(), GetCollisionContainer().GetFilterFunctions());
 
 			CollisionContainer.EndDetectCollisions();
 		}

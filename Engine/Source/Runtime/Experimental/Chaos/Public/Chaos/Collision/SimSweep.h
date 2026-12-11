@@ -386,13 +386,22 @@ namespace Chaos
 		class FSimSweepShapeFilterNarrowPhase
 		{
 		public:
+			/** @param InFilterFunctions the collision filter functions of the solver that owns the shapes */
+			explicit FSimSweepShapeFilterNarrowPhase(const Filter::FCollisionFilterFunctions& InFilterFunctions = Filter::GetDefaultFilterFunctions())
+				: FilterFunctions(InFilterFunctions)
+			{
+			}
+
 			bool operator()(const FPerShapeData* SweptShape, const FImplicitObject* SweptImplicit, const FPerShapeData* OtherShape, const FImplicitObject* OtherImplicit)
 			{
 				const EImplicitObjectType SweptImplicitType = SweptImplicit ? GetInnerType(SweptImplicit->GetType()) : ImplicitObjectType::Unknown;
 				const EImplicitObjectType OtherImplicitType = OtherImplicit ? GetInnerType(OtherImplicit->GetType()) : ImplicitObjectType::Unknown;
 
-				return ShapePairNarrowPhaseFilter(SweptImplicitType, SweptShape, OtherImplicitType, OtherShape);
+				return ShapePairNarrowPhaseFilter(FilterFunctions, SweptImplicitType, SweptShape, OtherImplicitType, OtherShape);
 			}
+
+		private:
+			Filter::FCollisionFilterFunctions FilterFunctions;
 		};
 
 		/**
@@ -484,6 +493,7 @@ namespace Chaos
 		* @param Dir The direction of the sweep (must be normalized)
 		* @param Length The sweep length
 		* @param OutHit Output set to the first hit if there was one, otherwise invalidated.
+		* @param FilterFunctions The collision filter functions of the solver that owns SpatialAcceleration
 		* 
 		* @return true if there was a hit, otherwise false
 		* 
@@ -501,7 +511,8 @@ namespace Chaos
 			const FVec3& Dir,
 			const FReal Length,
 			FSimSweepParticleHit& OutHit,
-			const FReal InHitDistanceEqualTolerance = UE_KINDA_SMALL_NUMBER);
+			const FReal InHitDistanceEqualTolerance = UE_KINDA_SMALL_NUMBER,
+			const Filter::FCollisionFilterFunctions& FilterFunctions = Filter::GetDefaultFilterFunctions());
 
 		/**
 		* Collect all the shapes that overlap a bounding box.

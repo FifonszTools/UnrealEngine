@@ -1219,7 +1219,7 @@ void FPBDRigidsEvolutionGBF::Integrate(FReal Dt)
 					const FUniqueIdx UniqueIdx = PBDParticle->UniqueIdx();
 					FPendingSpatialData& PendingData = InternalAccelerationQueue.Add(BatchIndex + 1, UniqueIdx);
 					PendingData.Operation = EPendingSpatialDataOperation::Update;
-					PendingData.AccelerationHandle = FAccelerationStructureHandle(*PBDParticle);
+					PendingData.AccelerationHandle = FAccelerationStructureHandle::MakeWithoutFilterUnion(*PBDParticle);
 					PendingData.SpatialIdx = PBDParticle->SpatialIdx();
 				}
 			}
@@ -1462,7 +1462,7 @@ void FPBDRigidsEvolutionGBF::DispatchKinematicTargetsTasks(int32 DispatchBatchIn
 				const FUniqueIdx UniqueIdx = Particle.UniqueIdx();
 				FPendingSpatialData& PendingData = InternalAccelerationQueue.Add(InternalAccelerationQueue.KinematicBatchStartIndex + BatchIndex, UniqueIdx);
 				PendingData.Operation = EPendingSpatialDataOperation::Update;
-				PendingData.AccelerationHandle = FAccelerationStructureHandle(Particle);
+				PendingData.AccelerationHandle = FAccelerationStructureHandle::MakeWithoutFilterUnion(Particle);
 				PendingData.SpatialIdx = Particle.SpatialIdx();
 			}
 		}
@@ -1546,10 +1546,11 @@ FPBDRigidsEvolutionGBF::FPBDRigidsEvolutionGBF(
 	const TArray<ISimCallbackObject*>* InCCDModifiers,
 	const TArray<ISimCallbackObject*>* InStrainModifiers,
 	const TArray<ISimCallbackObject*>* InCollisionModifiers,
-	bool InIsSingleThreaded)
-	: Base(InParticles, SolverPhysicsMaterials, InIsSingleThreaded)
+	bool InIsSingleThreaded,
+	const Filter::FCollisionFilterFunctions& InFilterFunctions)
+	: Base(InParticles, SolverPhysicsMaterials, InIsSingleThreaded, InFilterFunctions)
 	, Clustering(*this, Particles.GetClusteredParticles(), InStrainModifiers)
-	, CollisionConstraints(InParticles, Collided, PhysicsMaterials, PerParticlePhysicsMaterials, &SolverPhysicsMaterials, CalculateNumCollisionsPerBlock(), DefaultRestitutionThreshold)
+	, CollisionConstraints(InParticles, Collided, PhysicsMaterials, PerParticlePhysicsMaterials, &SolverPhysicsMaterials, CalculateNumCollisionsPerBlock(), DefaultRestitutionThreshold, InFilterFunctions)
 	, BroadPhase(InParticles)
 	, CollisionDetector(BroadPhase, CollisionConstraints)
 	, PreIntegrateCallback(nullptr)
@@ -1986,7 +1987,7 @@ void FPBDRigidsEvolutionGBF::SetParticleTransformSwept(FGeometryParticleHandle* 
 	if (SweepLength > UE_SMALL_NUMBER)
 	{
 		Private::FSimSweepParticleHit Hit;
-		if (Private::SimSweepParticleFirstHit(GetSpatialAcceleration(), &GetBroadPhase().GetIgnoreCollisionManager(), InParticle, SweepStart, InRot, SweepDir, SweepLength, Hit))
+		if (Private::SimSweepParticleFirstHit(GetSpatialAcceleration(), &GetBroadPhase().GetIgnoreCollisionManager(), InParticle, SweepStart, InRot, SweepDir, SweepLength, Hit, UE_KINDA_SMALL_NUMBER, FilterFunctions))
 		{
 			TOI = Hit.HitTOI;
 		}

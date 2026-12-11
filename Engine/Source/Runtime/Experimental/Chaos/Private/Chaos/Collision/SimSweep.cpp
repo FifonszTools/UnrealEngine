@@ -16,10 +16,11 @@ namespace Chaos
 			const FVec3& Dir,
 			const FReal Length,
 			FSimSweepParticleHit& OutHit,
-			const FReal InHitDistanceEqualTolerance)
+			const FReal InHitDistanceEqualTolerance,
+			const Filter::FCollisionFilterFunctions& FilterFunctions)
 		{
 			FSimSweepParticleFilterBroadPhase ParticleFilter(InIgnoreCollisionManager);
-			FSimSweepShapeFilterNarrowPhase ShapeFilter;
+			FSimSweepShapeFilterNarrowPhase ShapeFilter(FilterFunctions);
 			FSimSweepCollectorFirstHit HitCollector(InHitDistanceEqualTolerance, OutHit);
 
 			SimSweepParticle(SpatialAcceleration, SweptParticle, StartPos, Rot, Dir, Length, ParticleFilter, ShapeFilter, HitCollector);

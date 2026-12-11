@@ -64,6 +64,11 @@ namespace Chaos
 	class TArrayCollectionArray;
 
 	class FPBDRigidDirtyParticlesBufferAccessor;
+
+	namespace Filter
+	{
+		struct FCollisionFilterFunctions;
+	}
 }
 
 struct FChaosSceneCallbackInput : public Chaos::FSimCallbackInput
@@ -90,6 +95,14 @@ class FChaosScene
 public:
 	PHYSICSCORE_API FChaosScene(
 		UObject* OwnerPtr
+		, Chaos::FReal InAsyncDt
+		, const FName& DebugName = NAME_None
+	);
+
+	/** A scene whose solver uses the given collision filter functions. Their user data must outlive the solver. */
+	PHYSICSCORE_API FChaosScene(
+		const Chaos::Filter::FCollisionFilterFunctions& InFilterFunctions
+		, UObject* OwnerPtr
 		, Chaos::FReal InAsyncDt
 		, const FName& DebugName = NAME_None
 	);

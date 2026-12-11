@@ -36,8 +36,8 @@ namespace Chaos
 		QueryBuilder.SetBlockChannelMask(BlockMask);
 		const Chaos::Filter::FQueryFilterData QueryFilter = QueryBuilder.Build();
 
-		FAccelerationStructureHandle ParticleHandle(Proxy->GetParticle_LowLevel());
-		return ParticleHandle.PrePreFilter(QueryFilter);
+		FAccelerationStructureHandle ParticleHandle(Proxy->GetParticle_LowLevel(), Chaos::Filter::GetDefaultFilterFunctions());
+		return ParticleHandle.PrePreFilter(QueryFilter, Chaos::Filter::GetDefaultFilterFunctions());
 	}
 
 	bool PrePreSimFilter(FSingleParticlePhysicsProxy* Proxy, uint8 CollisionChannelIndex, const uint32 BlockMask)
@@ -49,7 +49,7 @@ namespace Chaos
 		Chaos::Filter::FShapeUnionFilterData ParticleFilter;
 		ParticleFilter.Combine(Builder.Build());
 
-		FAccelerationStructureHandle ParticleHandle(Proxy->GetParticle_LowLevel());
+		FAccelerationStructureHandle ParticleHandle(Proxy->GetParticle_LowLevel(), Chaos::Filter::GetDefaultFilterFunctions());
 		return ParticleHandle.PrePreFilter(ParticleFilter);
 	}
 

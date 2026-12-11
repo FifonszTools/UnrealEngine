@@ -59,7 +59,7 @@ namespace ChaosTest {
 		{
 			if (bUseQueryFilter)
 			{
-				return Payload.PrePreFilter(FilterData);
+				return Payload.PrePreFilter(FilterData, Chaos::Filter::GetDefaultFilterFunctions());
 			}
 			return false;
 		}
@@ -139,7 +139,7 @@ namespace ChaosTest {
 		FChaosSQAccelerator SQAccelerator(*Scene.GetSpacialAcceleration());
 		FSQHitBuffer<ChaosInterface::FOverlapHit> HitBuffer;
 		FOverlapAllCollisionQueryFilterCallback QueryCallback;
-		ChaosInterface::FSceneQueryCommonParams CommonParams(QueryCallback);
+		ChaosInterface::FSceneQueryCommonParams CommonParams(QueryCallback, Scene.GetSolver()->GetFilterFunctions());
 		SQAccelerator.Overlap(Chaos::FSphere(FVec3(0), Radius), InTM, HitBuffer, CommonParams);
 		return HitBuffer;
 	}
@@ -1957,7 +1957,7 @@ namespace ChaosTest {
 		FChaosSQAccelerator SQ{ *Scene.GetSpacialAcceleration() };
 		FSQHitBuffer<ChaosInterface::FOverlapHit> HitBuffer;
 		FOverlapAllCollisionQueryFilterCallback QueryCallback;
-		ChaosInterface::FSceneQueryCommonParams CommonParams(QueryCallback);
+		ChaosInterface::FSceneQueryCommonParams CommonParams(QueryCallback, Scene.GetSolver()->GetFilterFunctions());
 
 		// Here we query from a position under the box, but using a shape that has an offset. This tests
 		// a failure case that was previously present where the query system assumed that the QueryTM
@@ -2008,7 +2008,7 @@ namespace ChaosTest {
 		FChaosSQAccelerator SQ{ *Scene.GetSpacialAcceleration() };
 		FSQHitBuffer<ChaosInterface::FSweepHit> HitBuffer;
 		FBlockAllCollisionQueryFilterCallback QueryCallback;
-		ChaosInterface::FSceneQueryCommonParams CommonParams(QueryCallback);
+		ChaosInterface::FSceneQueryCommonParams CommonParams(QueryCallback, Scene.GetSolver()->GetFilterFunctions());
 
 		// Another box of same size that is offset from origin by 200.
 		FVec3 Offset(200.f,0,0);
@@ -2055,7 +2055,7 @@ namespace ChaosTest {
 		FChaosSQAccelerator SQ{ *Scene.GetSpacialAcceleration() };
 		FSQHitBuffer<ChaosInterface::FSweepHit> HitBuffer;
 		FBlockAllCollisionQueryFilterCallback QueryCallback;
-		ChaosInterface::FSceneQueryCommonParams CommonParams(QueryCallback);
+		ChaosInterface::FSceneQueryCommonParams CommonParams(QueryCallback, Scene.GetSolver()->GetFilterFunctions());
 
 		const FReal SphereRadius = 25;
 		const Chaos::FSphere QuerySphere(FVec3::ZeroVector, SphereRadius);
@@ -2121,7 +2121,7 @@ namespace ChaosTest {
 		FChaosSQAccelerator SQ{ *Scene.GetSpacialAcceleration() };
 		FSQHitBuffer<ChaosInterface::FSweepHit> HitBuffer;
 		FBlockAllCollisionQueryFilterCallback QueryCallback;
-		ChaosInterface::FSceneQueryCommonParams CommonParams(QueryCallback);
+		ChaosInterface::FSceneQueryCommonParams CommonParams(QueryCallback, Scene.GetSolver()->GetFilterFunctions());
 
 		const FReal SphereRadius = 25;
 		const Chaos::FSphere QuerySphere(FVec3::ZeroVector, SphereRadius);

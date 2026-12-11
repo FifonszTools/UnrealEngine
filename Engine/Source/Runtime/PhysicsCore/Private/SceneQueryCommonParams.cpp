@@ -5,21 +5,38 @@
 
 namespace ChaosInterface
 {
-	FSceneQueryCommonParams::FSceneQueryCommonParams(ICollisionQueryFilterCallback& InQueryCallback)
+	FSceneQueryCommonParams::FSceneQueryCommonParams(ICollisionQueryFilterCallback& InQueryCallback, const FCollisionFilterFunctions& InFilterFunctions)
 		: QueryCallback(&InQueryCallback)
+		, FilterFunctions(&InFilterFunctions)
 	{
 	}
 
-	FSceneQueryCommonParams::FSceneQueryCommonParams(ICollisionQueryFilterCallback& InQueryCallback, const FQueryFilterData& InFilterData, FChaosQueryFlags InFlags, const FQueryDebugParams& InDebugParams)
+	FSceneQueryCommonParams::FSceneQueryCommonParams(ICollisionQueryFilterCallback& InQueryCallback, const FCollisionFilterFunctions& InFilterFunctions, const FQueryFilterData& InFilterData, FChaosQueryFlags InFlags, const FQueryDebugParams& InDebugParams)
 		: FilterData(InFilterData)
 		, Flags(InFlags)
 		, DebugParams(InDebugParams)
 		, QueryCallback(&InQueryCallback)
+		, FilterFunctions(&InFilterFunctions)
+	{
+	}
+
+	FSceneQueryCommonParams::FSceneQueryCommonParams(ICollisionQueryFilterCallback& InQueryCallback, const FCollisionFilterFunctions& InFilterFunctions, const FQueryFilterData& InFilterData, EQueryFlags InFlags, const FQueryDebugParams& InDebugParams)
+		: FSceneQueryCommonParams(InQueryCallback, InFilterFunctions, InFilterData, U2CQueryFlags(InFlags), InDebugParams)
+	{
+	}
+
+	FSceneQueryCommonParams::FSceneQueryCommonParams(ICollisionQueryFilterCallback& InQueryCallback)
+		: FSceneQueryCommonParams(InQueryCallback, Chaos::Filter::GetDefaultFilterFunctions())
+	{
+	}
+
+	FSceneQueryCommonParams::FSceneQueryCommonParams(ICollisionQueryFilterCallback& InQueryCallback, const FQueryFilterData& InFilterData, FChaosQueryFlags InFlags, const FQueryDebugParams& InDebugParams)
+		: FSceneQueryCommonParams(InQueryCallback, Chaos::Filter::GetDefaultFilterFunctions(), InFilterData, InFlags, InDebugParams)
 	{
 	}
 
 	FSceneQueryCommonParams::FSceneQueryCommonParams(ICollisionQueryFilterCallback& InQueryCallback, const FQueryFilterData& InFilterData, EQueryFlags InFlags, const FQueryDebugParams& InDebugParams)
-		: FSceneQueryCommonParams(InQueryCallback, InFilterData, U2CQueryFlags(InFlags), InDebugParams)
+		: FSceneQueryCommonParams(InQueryCallback, Chaos::Filter::GetDefaultFilterFunctions(), InFilterData, U2CQueryFlags(InFlags), InDebugParams)
 	{
 	}
 
@@ -27,6 +44,7 @@ namespace ChaosInterface
 	FSceneQueryCommonParams::FSceneQueryCommonParams(ICollisionQueryFilterCallback& InQueryCallback, const FChaosQueryFilterData& InFilterData, const FQueryDebugParams& InDebugParams)
 		: DebugParams(InDebugParams)
 		, QueryCallback(&InQueryCallback)
+		, FilterFunctions(&Chaos::Filter::GetDefaultFilterFunctions())
 	{
 		FCollisionFilterData CollisionFilterData;
 		CollisionFilterData.Word0 = InFilterData.data.word0;
@@ -42,5 +60,10 @@ namespace ChaosInterface
 	ICollisionQueryFilterCallback& FSceneQueryCommonParams::GetQueryCallback() const
 	{
 		return *QueryCallback;
+	}
+
+	const FSceneQueryCommonParams::FCollisionFilterFunctions& FSceneQueryCommonParams::GetFilterFunctions() const
+	{
+		return *FilterFunctions;
 	}
 } // namespace ChaosInterface

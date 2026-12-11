@@ -812,7 +812,15 @@ namespace Chaos
 	template<EThreadContext Id>
 	FAccelerationStructureHandle FReadPhysicsObjectInterface<Id>::CreateAccelerationStructureHandle(const FConstPhysicsObjectHandle InObject)
 	{
-		return FAccelerationStructureHandle{InObject->GetParticle<Id>()};
+		TThreadParticle<Id>* Particle = InObject->GetParticle<Id>();
+
+		if (const FPBDRigidsSolver* Solver = FPhysicsObjectInterface::GetSolver(InObject))
+		{
+			return FAccelerationStructureHandle(Particle, Solver->GetFilterFunctions());
+		}
+
+		// Not in a solver: use the default collision filter functions
+		return FAccelerationStructureHandle{Particle};
 	}
 
 	template<EThreadContext Id>

@@ -3,6 +3,7 @@
 #pragma once
 
 #include "Chaos/ChaosDebugName.h"
+#include "Chaos/CollisionFilterPolicy.h"
 #include "Chaos/Core.h"
 
 namespace Chaos
@@ -84,12 +85,20 @@ namespace Chaos
 	{
 	public:
 		FCollisionContext()
-			: Settings(nullptr)
-			, Allocator(nullptr)
-			, MidPhase(nullptr)
+			: FCollisionContext(Filter::GetDefaultFilterFunctions())
 		{
 		}
 
+		/** @param InFilterFunctions the collision filter functions used to filter the shape pairs detected with this context */
+		explicit FCollisionContext(const Filter::FCollisionFilterFunctions& InFilterFunctions)
+			: Settings(nullptr)
+			, Allocator(nullptr)
+			, MidPhase(nullptr)
+			, FilterFunctions(InFilterFunctions)
+		{
+		}
+
+		/** Clears what is set for one pass of collision detection. The collision filter functions are kept. */
 		void Reset()
 		{
 			Settings = nullptr;
@@ -103,6 +112,11 @@ namespace Chaos
 		Private::FCollisionContextAllocator* GetAllocator() const { return Allocator; }
 		void SetAllocator(Private::FCollisionContextAllocator* InAllocator) { Allocator = InAllocator; }
 
+		/** The collision filter functions used to filter the shape pairs detected with this context. */
+		const Filter::FCollisionFilterFunctions& GetFilterFunctions() const { return FilterFunctions; }
+
+		void SetFilterFunctions(const Filter::FCollisionFilterFunctions& InFilterFunctions) { FilterFunctions = InFilterFunctions; }
+
 		const FCollisionDetectorSettings* Settings;
 
 		Private::FCollisionContextAllocator* Allocator;
@@ -111,5 +125,9 @@ namespace Chaos
 		// into the Particle's ShapesArray. Currently this is only Clusters.
 		// @todo(chaos): remove thsi from here and make it a parameter on ConstructCollisions and all inner functions.
 		FParticlePairMidPhase* MidPhase;
+
+	private:
+		// A copy, so the context doesn't depend on its owner's lifetime
+		Filter::FCollisionFilterFunctions FilterFunctions;
 	};
 }
