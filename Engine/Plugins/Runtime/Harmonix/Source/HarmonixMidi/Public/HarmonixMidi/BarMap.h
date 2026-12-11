@@ -36,12 +36,6 @@ public:
 		, Beat(InBeat)
 	{}
 
-
-	bool IsValid() const
-	{
-		return Beat > 1.0f || FMath::IsNearlyEqual(Beat, 1.0f);
-	}
-
 	void Reset()
 	{
 		Bar = 1;

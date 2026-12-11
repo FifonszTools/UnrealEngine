@@ -199,14 +199,9 @@ namespace Harmonix::Dsp::Modulators
 
 	float FMorphingLFO::GetClockSyncedPhase(const float CyclesPerQuarter, const FMusicTimingInfo& MusicTimingInfo)
 	{
-		if (MusicTimingInfo.Timestamp.IsValid())
-		{
-			const float CyclesPerBeat = CyclesPerQuarter * MusicTimingInfo.TimeSignature.GetQuarterNotesPerBeat();
-			const float CyclesPerBar = CyclesPerBeat * MusicTimingInfo.TimeSignature.Numerator;
-			const float TotalPhase = (MusicTimingInfo.Timestamp.Bar - 1) * CyclesPerBar + (MusicTimingInfo.Timestamp.Beat - 1) * CyclesPerBeat;
-			return FMath::Fmod(TotalPhase, 1.0f);
-		}
-
-		return 0;
+		const float CyclesPerBeat = CyclesPerQuarter * MusicTimingInfo.TimeSignature.GetQuarterNotesPerBeat();
+		const float CyclesPerBar = CyclesPerBeat * MusicTimingInfo.TimeSignature.Numerator;
+		const float TotalPhase = (MusicTimingInfo.Timestamp.Bar - 1) * CyclesPerBar + (MusicTimingInfo.Timestamp.Beat - 1) * CyclesPerBeat;
+		return FMath::Fmod(TotalPhase, 1.0f);
 	}
 }
