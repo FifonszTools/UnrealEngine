@@ -1213,7 +1213,12 @@ namespace verse {
 
 	FTransform mesh_component::GetTransform() const
 	{
-		return TransformComponent.IsValid() ? (IsInGameThread() ? TransformComponent->GetGlobalFTransform() : TransformComponent->GetGlobalFTransformDirect()) : FTransform();
+		// Resolved once: the texture streamer asks from a worker while the game thread can be clearing the pointer.
+		if (const transform_component* Transform = TransformComponent.Get())
+		{
+			return IsInGameThread() ? Transform->GetGlobalFTransform() : Transform->GetGlobalFTransformDirect();
+		}
+		return FTransform();
 	}
 
 	void mesh_component::OnVisualPropertyChanged() 
