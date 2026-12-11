@@ -147,6 +147,12 @@ public:
 
 	inline uint32 GetExtent() const { return Extent; }
 
+	/** Returns true if the container holds exactly ElementCount elements of the given extent. */
+	inline bool HasNumElements(const int32 ElementCount, const uint32 ExpectedExtent) const
+	{
+		return Extent == ExpectedExtent && int64(Container.Num()) == int64(ElementCount) * Extent;
+	}
+
 protected:
 	/** The actual container, represented by a regular array */
 	TArray<AttributeType> Container;
@@ -523,6 +529,9 @@ public:
 	virtual void InsertChannel(const int32 Index) = 0;
 	virtual void RemoveChannel(const int32 Index) = 0;
 
+	/** Returns true if every channel holds NumElements elements. */
+	virtual bool HasValidStorage() const = 0;
+
 	/** Determine whether this attribute array set is of the given type */
 	template <typename T>
 	inline bool HasType() const
@@ -687,6 +696,17 @@ public:
 		ArrayForChannels.RemoveAt(Index);
 	}
 
+	virtual bool HasValidStorage() const override
+	{
+		for (const TMeshAttributeArrayBase<AttributeType>& ArrayForChannel : ArrayForChannels)
+		{
+			if (!ArrayForChannel.HasNumElements(NumElements, Extent))
+			{
+				return false;
+			}
+		}
+		return NumElements >= 0;
+	}
 
 	/** Return the TMeshAttributeArrayBase corresponding to the given attribute channel */
 	inline const TMeshAttributeArrayBase<AttributeType>& GetArrayForChannel( const int32 Index ) const { return ArrayForChannels[ Index ]; }
@@ -838,6 +858,18 @@ public:
 	virtual void RemoveChannel(const int32 Index) override
 	{
 		ArrayForChannels.RemoveAt(Index);
+	}
+
+	virtual bool HasValidStorage() const override
+	{
+		for (const TAttributeArrayContainer<AttributeType>& ArrayForChannel : ArrayForChannels)
+		{
+			if (!ArrayForChannel.HasValidStorage(NumElements))
+			{
+				return false;
+			}
+		}
+		return NumElements >= 0;
 	}
 
 	/** Return the TMeshAttributeArrayBase corresponding to the given attribute channel */
@@ -1792,6 +1824,25 @@ public:
 	int32 GetNumElements() const
 	{
 		return NumElements;
+	}
+
+	/** Returns true if every attribute array holds NumElements elements. */
+	bool HasValidStorage() const
+	{
+		for (const TPair<FName, FAttributesSetEntry>& MapEntry : Map)
+		{
+			if (!MapEntry.Value)
+			{
+				return false;
+			}
+
+			// Remap() does not update the element count of an attribute with no channels.
+			if (MapEntry.Value->GetNumChannels() > 0 && (MapEntry.Value->GetNumElements() != NumElements || !MapEntry.Value->HasValidStorage()))
+			{
+				return false;
+			}
+		}
+		return NumElements >= 0;
 	}
 
 	/** Applies the given remapping to the attributes set */

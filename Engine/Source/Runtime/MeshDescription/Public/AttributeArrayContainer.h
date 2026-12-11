@@ -299,6 +299,42 @@ public:
 
 	AttributeType GetDefault() const { return DefaultValue; }
 
+	/** Returns true if the container holds ElementCount elements and each one lies within its chunk's data. */
+	bool HasValidStorage(const int32 ElementCount) const
+	{
+		if (ElementCount < 0 || NumElements != ElementCount || Chunks.Num() != GetNumRequiredChunks(ElementCount))
+		{
+			return false;
+		}
+
+		for (int32 ChunkIndex = 0; ChunkIndex < Chunks.Num(); ++ChunkIndex)
+		{
+			const FChunk& Chunk = Chunks[ChunkIndex];
+			const int32 ExpectedNumElements = (ChunkIndex == Chunks.Num() - 1) ? GetElementsInLastChunk(ElementCount) : ChunkSize;
+			if (Chunk.NumElements != ExpectedNumElements)
+			{
+				return false;
+			}
+
+			// Elements are stored in order, each with room for MaxCount items.
+			int64 PreviousEndIndex = 0;
+			for (int32 ElementIndex = 0; ElementIndex < Chunk.NumElements; ++ElementIndex)
+			{
+				const int32 StartIndex = Chunk.StartIndex[ElementIndex];
+				const int32 Count = Chunk.Count[ElementIndex];
+				const int32 MaxCount = Chunk.MaxCount[ElementIndex];
+				const int64 EndIndex = int64(StartIndex) + MaxCount;
+				if (StartIndex < PreviousEndIndex || Count < 0 || Count > MaxCount || EndIndex > Chunk.Data.Num())
+				{
+					return false;
+				}
+				PreviousEndIndex = EndIndex;
+			}
+		}
+
+		return true;
+	}
+
 private:
 
 	static int32 GetNumRequiredChunks(const int32 ElementCount)

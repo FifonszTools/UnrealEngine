@@ -139,6 +139,14 @@ public:
 	inline FAttributesSetBase& GetAttributes() { return Attributes; }
 	inline const FAttributesSetBase& GetAttributes() const { return Attributes; }
 
+	/** Returns true if the hole count and every attribute array agree with the number of element slots. */
+	bool HasValidStorage() const
+	{
+		return NumHoles == BitArray.Num() - BitArray.CountSetBits()
+			&& Attributes.GetNumElements() == BitArray.Num()
+			&& Attributes.HasValidStorage();
+	}
+
 	/** Compacts elements and returns a remapping table */
 	MESHDESCRIPTION_API void Compact(TSparseArray<int32>& OutIndexRemap);
 

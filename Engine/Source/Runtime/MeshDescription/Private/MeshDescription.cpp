@@ -692,6 +692,842 @@ bool FMeshDescription::NeedsCompact() const
 	);
 }
 
+static bool IsEdgeBetweenVertices(const FMeshElementContainer& Edges, const TConstArrayView<FVertexID> EdgeVertexIDs, const FEdgeID EdgeID, const FVertexID VertexID0, const FVertexID VertexID1)
+{
+	if (!Edges.IsValid(EdgeID))
+	{
+		return false;
+	}
+
+	const FVertexID EdgeVertexID0 = EdgeVertexIDs[EdgeID.GetValue() * 2];
+	const FVertexID EdgeVertexID1 = EdgeVertexIDs[EdgeID.GetValue() * 2 + 1];
+	return (EdgeVertexID0 == VertexID0 && EdgeVertexID1 == VertexID1) || (EdgeVertexID0 == VertexID1 && EdgeVertexID1 == VertexID0);
+}
+
+
+/**
+ * Finds the edges that connect the same two vertices as an edge with a lower ID. Edges with a missing vertex are
+ * left out. Runs in time linear in the number of vertices and edges.
+ */
+static TBitArray<> FindDuplicateEdges(const FMeshElementContainer& Vertices, const FMeshElementContainer& Edges, const TConstArrayView<FVertexID> EdgeVertexIDs)
+{
+	const int32 NumVertexSlots = Vertices.GetArraySize();
+	TBitArray<> DuplicateEdges(false, Edges.GetArraySize());
+
+	const auto HasVertices = [&Vertices, EdgeVertexIDs](const int32 EdgeIndex)
+	{
+		return Vertices.IsValid(EdgeVertexIDs[EdgeIndex * 2]) && Vertices.IsValid(EdgeVertexIDs[EdgeIndex * 2 + 1]);
+	};
+	const auto GetLowerVertex = [EdgeVertexIDs](const int32 EdgeIndex)
+	{
+		return FMath::Min(EdgeVertexIDs[EdgeIndex * 2].GetValue(), EdgeVertexIDs[EdgeIndex * 2 + 1].GetValue());
+	};
+	const auto GetHigherVertex = [EdgeVertexIDs](const int32 EdgeIndex)
+	{
+		return FMath::Max(EdgeVertexIDs[EdgeIndex * 2].GetValue(), EdgeVertexIDs[EdgeIndex * 2 + 1].GetValue());
+	};
+
+	// Group the edges by their lower vertex with a counting sort, which keeps each group in ID order.
+	TArray<int32> GroupEnds;
+	GroupEnds.SetNumZeroed(NumVertexSlots);
+	for (const int32 EdgeIndex : Edges.GetElementIDs())
+	{
+		if (HasVertices(EdgeIndex))
+		{
+			++GroupEnds[GetLowerVertex(EdgeIndex)];
+		}
+	}
+
+	int32 NumGroupedEdges = 0;
+	for (int32& GroupEnd : GroupEnds)
+	{
+		const int32 NumEdgesInGroup = GroupEnd;
+		GroupEnd = NumGroupedEdges;
+		NumGroupedEdges += NumEdgesInGroup;
+	}
+
+	TArray<int32> GroupedEdges;
+	GroupedEdges.SetNumUninitialized(NumGroupedEdges);
+	for (const int32 EdgeIndex : Edges.GetElementIDs())
+	{
+		if (HasVertices(EdgeIndex))
+		{
+			GroupedEdges[GroupEnds[GetLowerVertex(EdgeIndex)]++] = EdgeIndex;
+		}
+	}
+
+	// Within a group, a higher vertex seen twice marks a duplicate. Groups never share a lower vertex.
+	TArray<int32> LastLowerVertexPerVertex;
+	LastLowerVertexPerVertex.Init(INDEX_NONE, NumVertexSlots);
+	for (const int32 EdgeIndex : GroupedEdges)
+	{
+		const int32 LowerVertex = GetLowerVertex(EdgeIndex);
+		int32& LastLowerVertex = LastLowerVertexPerVertex[GetHigherVertex(EdgeIndex)];
+		if (LastLowerVertex == LowerVertex)
+		{
+			DuplicateEdges[EdgeIndex] = true;
+		}
+		LastLowerVertex = LowerVertex;
+	}
+
+	return DuplicateEdges;
+}
+
+
+template <typename PredicateType>
+static int32 RemoveElementsIf(FMeshElementContainer& Container, PredicateType&& Predicate)
+{
+	TArray<int32> ElementsToRemove;
+	for (const int32 ElementIndex : Container.GetElementIDs())
+	{
+		if (Predicate(ElementIndex))
+		{
+			ElementsToRemove.Add(ElementIndex);
+		}
+	}
+
+	for (const int32 ElementIndex : ElementsToRemove)
+	{
+		Container.Remove(ElementIndex);
+	}
+
+	return ElementsToRemove.Num();
+}
+
+
+/**
+ * Finds the polygons whose triangles do not form a single patch: connected through shared edges, with no edge
+ * shared by more than two of them and no holes. Runs in time linear in the size of the mesh.
+ * NumTrianglesPerPolygon must hold the number of triangles referencing each polygon. Shared edges are matched by
+ * ID, so edges must be unique, and every triangle of a polygon that is not skipped must reference its own
+ * vertices and edges.
+ */
+static TBitArray<> FindDisconnectedPolygons(
+	const FMeshElementContainer& Triangles,
+	const TConstArrayView<FPolygonID> TrianglePolygonIDs,
+	const TConstArrayView<FVertexID> TriangleVertexIDs,
+	const TConstArrayView<FEdgeID> TriangleEdgeIDs,
+	const int32 NumVertexSlots,
+	const int32 NumEdgeSlots,
+	const TConstArrayView<int32> NumTrianglesPerPolygon,
+	const TBitArray<>& PolygonsToSkip)
+{
+	const int32 NumPolygonSlots = NumTrianglesPerPolygon.Num();
+	TBitArray<> DisconnectedPolygons(false, NumPolygonSlots);
+
+	// A polygon with one triangle is always a single patch.
+	const auto IsPolygonChecked = [&NumTrianglesPerPolygon, &PolygonsToSkip](const int32 PolygonIndex)
+	{
+		return NumTrianglesPerPolygon[PolygonIndex] > 1 && !PolygonsToSkip[PolygonIndex];
+	};
+
+	// Group the triangles of the checked polygons by polygon with a counting sort.
+	TArray<int32> GroupEnds;
+	GroupEnds.SetNumUninitialized(NumPolygonSlots);
+	int32 NumGroupedTriangles = 0;
+	for (int32 PolygonIndex = 0; PolygonIndex < NumPolygonSlots; ++PolygonIndex)
+	{
+		GroupEnds[PolygonIndex] = NumGroupedTriangles;
+		if (IsPolygonChecked(PolygonIndex))
+		{
+			NumGroupedTriangles += NumTrianglesPerPolygon[PolygonIndex];
+		}
+	}
+	if (NumGroupedTriangles == 0)
+	{
+		return DisconnectedPolygons;
+	}
+
+	// Each entry of GroupEnds starts at the beginning of its group and ends up one past its last triangle.
+	TArray<int32> GroupedTriangles;
+	GroupedTriangles.SetNumUninitialized(NumGroupedTriangles);
+	for (const int32 TriangleIndex : Triangles.GetElementIDs())
+	{
+		const int32 PolygonIndex = TrianglePolygonIDs[TriangleIndex].GetValue();
+		if (PolygonIndex >= 0 && PolygonIndex < NumPolygonSlots)
+		{
+			if (IsPolygonChecked(PolygonIndex))
+			{
+				GroupedTriangles[GroupEnds[PolygonIndex]++] = TriangleIndex;
+			}
+		}
+	}
+
+	// Vertices and edges are marked with the polygon that last used them, so nothing is cleared between polygons.
+	TArray<int32> LastPolygonPerVertex;
+	LastPolygonPerVertex.Init(INDEX_NONE, NumVertexSlots);
+	TArray<int32> LastPolygonPerEdge;
+	LastPolygonPerEdge.Init(INDEX_NONE, NumEdgeSlots);
+
+	// The polygon triangle that first used each edge, or INDEX_NONE once two of them have.
+	TArray<int32> FirstPatchTrianglePerEdge;
+	FirstPatchTrianglePerEdge.SetNumUninitialized(NumEdgeSlots);
+
+	// Union-find over the triangles of one polygon, joining the smaller patch to the larger.
+	TArray<int32> PatchParents;
+	TArray<int32> PatchSizes;
+	const auto FindPatch = [&PatchParents](int32 PatchTriangle)
+	{
+		while (PatchParents[PatchTriangle] != PatchTriangle)
+		{
+			PatchParents[PatchTriangle] = PatchParents[PatchParents[PatchTriangle]];
+			PatchTriangle = PatchParents[PatchTriangle];
+		}
+		return PatchTriangle;
+	};
+
+	int32 GroupStart = 0;
+	for (int32 PolygonIndex = 0; PolygonIndex < NumPolygonSlots; ++PolygonIndex)
+	{
+		if (!IsPolygonChecked(PolygonIndex))
+		{
+			continue;
+		}
+
+		const int32 NumPolygonTriangles = GroupEnds[PolygonIndex] - GroupStart;
+		PatchParents.SetNumUninitialized(NumPolygonTriangles, EAllowShrinking::No);
+		PatchSizes.SetNumUninitialized(NumPolygonTriangles, EAllowShrinking::No);
+		for (int32 PatchTriangle = 0; PatchTriangle < NumPolygonTriangles; ++PatchTriangle)
+		{
+			PatchParents[PatchTriangle] = PatchTriangle;
+			PatchSizes[PatchTriangle] = 1;
+		}
+
+		bool bHasOverusedEdge = false;
+		int32 NumPatches = NumPolygonTriangles;
+		int32 NumPatchVertices = 0;
+		int32 NumPatchEdges = 0;
+		for (int32 PatchTriangle = 0; PatchTriangle < NumPolygonTriangles; ++PatchTriangle)
+		{
+			const int32 FirstCornerIndex = GroupedTriangles[GroupStart + PatchTriangle] * 3;
+			for (int32 CornerIndex = FirstCornerIndex; CornerIndex < FirstCornerIndex + 3; ++CornerIndex)
+			{
+				int32& LastVertexPolygon = LastPolygonPerVertex[TriangleVertexIDs[CornerIndex].GetValue()];
+				if (LastVertexPolygon != PolygonIndex)
+				{
+					LastVertexPolygon = PolygonIndex;
+					++NumPatchVertices;
+				}
+
+				const int32 EdgeIndex = TriangleEdgeIDs[CornerIndex].GetValue();
+				int32& FirstPatchTriangle = FirstPatchTrianglePerEdge[EdgeIndex];
+				if (LastPolygonPerEdge[EdgeIndex] != PolygonIndex)
+				{
+					LastPolygonPerEdge[EdgeIndex] = PolygonIndex;
+					FirstPatchTriangle = PatchTriangle;
+					++NumPatchEdges;
+				}
+				else if (FirstPatchTriangle != INDEX_NONE)
+				{
+					int32 LargerPatch = FindPatch(FirstPatchTriangle);
+					int32 SmallerPatch = FindPatch(PatchTriangle);
+					if (LargerPatch != SmallerPatch)
+					{
+						if (PatchSizes[LargerPatch] < PatchSizes[SmallerPatch])
+						{
+							Swap(LargerPatch, SmallerPatch);
+						}
+						PatchParents[SmallerPatch] = LargerPatch;
+						PatchSizes[LargerPatch] += PatchSizes[SmallerPatch];
+						--NumPatches;
+					}
+					FirstPatchTriangle = INDEX_NONE;
+				}
+				else
+				{
+					bHasOverusedEdge = true;
+				}
+			}
+		}
+
+		// A patch without holes has one more vertex and triangle than it has edges. Interior vertices keep that balance.
+		const bool bHasHoles = NumPatchVertices + NumPolygonTriangles != NumPatchEdges + 1;
+		if (bHasOverusedEdge || NumPatches != 1 || bHasHoles)
+		{
+			DisconnectedPolygons[PolygonIndex] = true;
+		}
+
+		GroupStart += NumTrianglesPerPolygon[PolygonIndex];
+	}
+
+	return DisconnectedPolygons;
+}
+
+
+template <typename AttributeType, typename AttributesRefType>
+static bool IsRequiredAttributeUsable(const AttributesRefType& CachedAttributesRef, const FMeshElementContainer& Container, const FName AttributeName, const uint32 Extent)
+{
+	// The lookup comes first: a cached reference to an attribute that is gone or has another type must not be read.
+	return Container.GetAttributes().GetAttributesRef<AttributeType>(AttributeName).IsValid()
+		&& CachedAttributesRef.IsValid()
+		&& CachedAttributesRef.GetExtent() == Extent
+		&& CachedAttributesRef.GetNumChannels() >= 1
+		&& CachedAttributesRef.GetNumElements() == Container.GetArraySize();
+}
+
+
+bool FMeshDescription::HasValidStorage() const
+{
+	for (const TPair<FName, FMeshElementTypeWrapper>& ElementsItem : Elements)
+	{
+		const FMeshElementChannels* const Channels = ElementsItem.Value.Get();
+		if (Channels == nullptr)
+		{
+			return false;
+		}
+
+		for (int32 ChannelIndex = 0; ChannelIndex < Channels->GetNumChannels(); ++ChannelIndex)
+		{
+			if (!Channels->Get(ChannelIndex).HasValidStorage())
+			{
+				return false;
+			}
+		}
+	}
+
+	// UVs are the only element type allowed to have no channels.
+	for (const FMeshElementChannels* const Channels : { VertexElements, VertexInstanceElements, EdgeElements, TriangleElements, PolygonElements, PolygonGroupElements })
+	{
+		if (Channels->GetNumChannels() < 1)
+		{
+			return false;
+		}
+	}
+
+	const bool bHasUsableAttributes = IsRequiredAttributeUsable<FVector3f>(VertexPositions, VertexElements->Get(), MeshAttribute::Vertex::Position, 1)
+		&& IsRequiredAttributeUsable<FVertexID>(VertexInstanceVertices, VertexInstanceElements->Get(), MeshAttribute::VertexInstance::VertexIndex, 1)
+		&& IsRequiredAttributeUsable<TArrayView<FVertexID>>(EdgeVertices, EdgeElements->Get(), MeshAttribute::Edge::VertexIndex, 2)
+		&& IsRequiredAttributeUsable<TArrayView<FVertexInstanceID>>(TriangleVertexInstances, TriangleElements->Get(), MeshAttribute::Triangle::VertexInstanceIndex, 3)
+		&& IsRequiredAttributeUsable<TArrayView<FVertexID>>(TriangleVertices, TriangleElements->Get(), MeshAttribute::Triangle::VertexIndex, 3)
+		&& IsRequiredAttributeUsable<TArrayView<FEdgeID>>(TriangleEdges, TriangleElements->Get(), MeshAttribute::Triangle::EdgeIndex, 3)
+		&& IsRequiredAttributeUsable<FPolygonID>(TrianglePolygons, TriangleElements->Get(), MeshAttribute::Triangle::PolygonIndex, 1)
+		&& IsRequiredAttributeUsable<FPolygonGroupID>(TrianglePolygonGroups, TriangleElements->Get(), MeshAttribute::Triangle::PolygonGroupIndex, 1)
+		&& IsRequiredAttributeUsable<FPolygonGroupID>(PolygonPolygonGroups, PolygonElements->Get(), MeshAttribute::Polygon::PolygonGroupIndex, 1)
+		&& TriangleElements->Get().GetAttributes().GetAttributesRef<TArrayView<FUVID>>(MeshAttribute::Triangle::UVIndex).IsValid()
+		&& TriangleUVs.IsValid()
+		&& TriangleUVs.GetExtent() == 3;
+	if (!bHasUsableAttributes)
+	{
+		return false;
+	}
+
+	// A UV channel holding UVs needs coordinates, and a triangle UV channel to reference them.
+	for (int32 UVChannel = 0; UVChannel < UVElements->GetNumChannels(); ++UVChannel)
+	{
+		const FMeshElementContainer& UVs = UVElements->Get(UVChannel);
+		if (UVs.GetArraySize() > 0)
+		{
+			const auto UVCoordinates =UVs.GetAttributes().GetAttributesRef<FVector2f>(MeshAttribute::UV::UVCoordinate);
+			if (UVChannel >= TriangleUVs.GetNumChannels() || !UVCoordinates.IsValid() || UVCoordinates.GetNumChannels() < 1)
+			{
+				return false;
+			}
+		}
+	}
+
+	return true;
+}
+
+
+bool FMeshDescription::IsValidMesh(FMeshDescriptionValidationResult* OutResult) const
+{
+	FMeshDescriptionValidationResult LocalResult;
+	FMeshDescriptionValidationResult& Result = OutResult ? *OutResult : LocalResult;
+	Result = FMeshDescriptionValidationResult();
+
+	// Nothing else can be read safely when the storage is inconsistent.
+	if (!HasValidStorage())
+	{
+		Result.bHasStorageErrors = true;
+		return false;
+	}
+
+	// Returns true if the check should stop.
+	const bool bStopAtFirstIssue = (OutResult == nullptr);
+	const auto AddIssue = [bStopAtFirstIssue](int32& Count)
+	{
+		++Count;
+		return bStopAtFirstIssue;
+	};
+
+	const FMeshElementContainer& Vertices = VertexElements->Get();
+	const FMeshElementContainer& VertexInstances = VertexInstanceElements->Get();
+	const FMeshElementContainer& Edges = EdgeElements->Get();
+	const FMeshElementContainer& Triangles = TriangleElements->Get();
+	const FMeshElementContainer& Polygons = PolygonElements->Get();
+	const FMeshElementContainer& PolygonGroups = PolygonGroupElements->Get();
+
+	// Unused slots are checked as well, since the indexers read every slot when they are rebuilt.
+	const TArrayView<const FVertexID> VertexInstanceVertexIDs = VertexInstanceVertices.GetRawArray();
+	for (int32 VertexInstanceIndex = 0; VertexInstanceIndex < VertexInstances.GetArraySize(); ++VertexInstanceIndex)
+	{
+		const FVertexID VertexID = VertexInstanceVertexIDs[VertexInstanceIndex];
+		if (VertexInstances.IsValid(VertexInstanceIndex))
+		{
+			if (!Vertices.IsValid(VertexID) && AddIssue(Result.NumVertexInstancesWithMissingVertex))
+			{
+				return false;
+			}
+		}
+		else if (VertexID != INDEX_NONE && AddIssue(Result.NumUnusedSlotsWithReferences))
+		{
+			return false;
+		}
+	}
+
+	const TArrayView<const FVertexID> EdgeVertexIDs = EdgeVertices.GetRawArray();
+	for (int32 EdgeIndex = 0; EdgeIndex < Edges.GetArraySize(); ++EdgeIndex)
+	{
+		const FVertexID VertexID0 = EdgeVertexIDs[EdgeIndex * 2];
+		const FVertexID VertexID1 = EdgeVertexIDs[EdgeIndex * 2 + 1];
+		if (!Edges.IsValid(EdgeIndex))
+		{
+			if ((VertexID0 != INDEX_NONE || VertexID1 != INDEX_NONE) && AddIssue(Result.NumUnusedSlotsWithReferences))
+			{
+				return false;
+			}
+		}
+		else if ((!Vertices.IsValid(VertexID0) || !Vertices.IsValid(VertexID1)) && AddIssue(Result.NumEdgesWithMissingVertex))
+		{
+			return false;
+		}
+	}
+
+	Result.NumDuplicateEdges = FindDuplicateEdges(Vertices, Edges, EdgeVertexIDs).CountSetBits();
+	if (Result.NumDuplicateEdges > 0 && bStopAtFirstIssue)
+	{
+		return false;
+	}
+
+	const TArrayView<const FPolygonGroupID> PolygonPolygonGroupIDs = PolygonPolygonGroups.GetRawArray();
+	const TArrayView<const FVertexInstanceID> TriangleVertexInstanceIDs = TriangleVertexInstances.GetRawArray();
+	const TArrayView<const FPolygonID> TrianglePolygonIDs = TrianglePolygons.GetRawArray();
+	TArray<int32> NumTrianglesPerPolygon;
+	NumTrianglesPerPolygon.SetNumZeroed(Polygons.GetArraySize());
+	TBitArray<> PolygonsWithReportedTriangles(false, Polygons.GetArraySize());
+	const TArrayView<const FVertexID> TriangleVertexIDs = TriangleVertices.GetRawArray();
+	const TArrayView<const FEdgeID> TriangleEdgeIDs = TriangleEdges.GetRawArray();
+	{
+		const TArrayView<const FPolygonGroupID> TrianglePolygonGroupIDs = TrianglePolygonGroups.GetRawArray();
+
+		TArray<TArrayView<const FUVID>, TInlineAllocator<8>> TriangleUVIDsPerChannel;
+		for (int32 UVChannel = 0; UVChannel < TriangleUVs.GetNumChannels(); ++UVChannel)
+		{
+			TriangleUVIDsPerChannel.Add(TriangleUVs.GetRawArray(UVChannel));
+		}
+
+		for (int32 TriangleIndex = 0; TriangleIndex < Triangles.GetArraySize(); ++TriangleIndex)
+		{
+			const int32 FirstCornerIndex = TriangleIndex * 3;
+			const FPolygonID PolygonID = TrianglePolygonIDs[TriangleIndex];
+			const FPolygonGroupID PolygonGroupID = TrianglePolygonGroupIDs[TriangleIndex];
+
+			if (!Triangles.IsValid(TriangleIndex))
+			{
+				bool bHasReference = PolygonID != INDEX_NONE || PolygonGroupID != INDEX_NONE;
+				for (int32 CornerIndex = FirstCornerIndex; CornerIndex < FirstCornerIndex + 3; ++CornerIndex)
+				{
+					bHasReference |= TriangleVertexInstanceIDs[CornerIndex] != INDEX_NONE
+						|| TriangleVertexIDs[CornerIndex] != INDEX_NONE
+						|| TriangleEdgeIDs[CornerIndex] != INDEX_NONE;
+					for (const TArrayView<const FUVID>& TriangleUVIDs : TriangleUVIDsPerChannel)
+					{
+						bHasReference |= TriangleUVIDs[CornerIndex] != INDEX_NONE;
+					}
+				}
+
+				if (bHasReference && AddIssue(Result.NumUnusedSlotsWithReferences))
+				{
+					return false;
+				}
+				continue;
+			}
+
+			bool bHasMissingReference = !Polygons.IsValid(PolygonID) || !PolygonGroups.IsValid(PolygonGroupID);
+			for (int32 CornerIndex = FirstCornerIndex; CornerIndex < FirstCornerIndex + 3; ++CornerIndex)
+			{
+				const FVertexInstanceID VertexInstanceID = TriangleVertexInstanceIDs[CornerIndex];
+				bHasMissingReference |= !VertexInstances.IsValid(VertexInstanceID) || !Vertices.IsValid(VertexInstanceVertexIDs[VertexInstanceID.GetValue()]);
+			}
+
+			if (Polygons.IsValid(PolygonID))
+			{
+				++NumTrianglesPerPolygon[PolygonID.GetValue()];
+				if (bHasMissingReference)
+				{
+					PolygonsWithReportedTriangles[PolygonID.GetValue()] = true;
+				}
+			}
+
+			bool bHasMissingUV = false;
+			for (int32 UVChannel = 0; UVChannel < TriangleUVIDsPerChannel.Num(); ++UVChannel)
+			{
+				for (int32 CornerIndex = FirstCornerIndex; CornerIndex < FirstCornerIndex + 3; ++CornerIndex)
+				{
+					const FUVID UVID = TriangleUVIDsPerChannel[UVChannel][CornerIndex];
+					bHasMissingUV |= UVID != INDEX_NONE && !(UVChannel < UVElements->GetNumChannels() && UVElements->Get(UVChannel).IsValid(UVID));
+				}
+			}
+			if (bHasMissingUV && AddIssue(Result.NumTrianglesWithMissingUV))
+			{
+				return false;
+			}
+
+			// The remaining checks follow the references.
+			if (bHasMissingReference)
+			{
+				if (AddIssue(Result.NumTrianglesWithMissingReference))
+				{
+					return false;
+				}
+				continue;
+			}
+
+			bool bHasWrongVerticesOrEdges = false;
+			for (int32 CornerIndex = 0; CornerIndex < 3; ++CornerIndex)
+			{
+				const FVertexID VertexID = VertexInstanceVertexIDs[TriangleVertexInstanceIDs[FirstCornerIndex + CornerIndex].GetValue()];
+				const FVertexID NextVertexID = VertexInstanceVertexIDs[TriangleVertexInstanceIDs[FirstCornerIndex + (CornerIndex + 1) % 3].GetValue()];
+				bHasWrongVerticesOrEdges |= TriangleVertexIDs[FirstCornerIndex + CornerIndex] != VertexID
+					|| !IsEdgeBetweenVertices(Edges, EdgeVertexIDs, TriangleEdgeIDs[FirstCornerIndex + CornerIndex], VertexID, NextVertexID);
+			}
+			if (bHasWrongVerticesOrEdges)
+			{
+				PolygonsWithReportedTriangles[PolygonID.GetValue()] = true;
+				if (AddIssue(Result.NumTrianglesWithWrongVerticesOrEdges))
+				{
+					return false;
+				}
+			}
+
+			// A polygon with a missing polygon group is reported once, on the polygon.
+			const FPolygonGroupID PolygonPolygonGroupID = PolygonPolygonGroupIDs[PolygonID.GetValue()];
+			if (PolygonGroups.IsValid(PolygonPolygonGroupID) && PolygonPolygonGroupID != PolygonGroupID && AddIssue(Result.NumTrianglesWithWrongPolygonGroup))
+			{
+				return false;
+			}
+		}
+	}
+
+	for (int32 PolygonIndex = 0; PolygonIndex < Polygons.GetArraySize(); ++PolygonIndex)
+	{
+		const FPolygonGroupID PolygonGroupID = PolygonPolygonGroupIDs[PolygonIndex];
+		if (!Polygons.IsValid(PolygonIndex))
+		{
+			if (PolygonGroupID != INDEX_NONE && AddIssue(Result.NumUnusedSlotsWithReferences))
+			{
+				return false;
+			}
+			continue;
+		}
+
+		if (!PolygonGroups.IsValid(PolygonGroupID) && AddIssue(Result.NumPolygonsWithMissingPolygonGroup))
+		{
+			return false;
+		}
+		if (NumTrianglesPerPolygon[PolygonIndex] == 0 && AddIssue(Result.NumPolygonsWithoutTriangles))
+		{
+			return false;
+		}
+	}
+
+	// Shared edges are matched by ID, so this waits until the edges are unique. Polygons with a triangle reported
+	// above are left out.
+	if (Result.NumDuplicateEdges == 0)
+	{
+		const TBitArray<> DisconnectedPolygons = FindDisconnectedPolygons(Triangles, TrianglePolygonIDs, TriangleVertexIDs, TriangleEdgeIDs,
+			Vertices.GetArraySize(), Edges.GetArraySize(), NumTrianglesPerPolygon, PolygonsWithReportedTriangles);
+		Result.NumPolygonsWithDisconnectedTriangles = DisconnectedPolygons.CountSetBits();
+	}
+
+	return Result.IsValid();
+}
+
+
+bool FMeshDescription::TryToRepairInvalidMesh(FMeshDescriptionRepairResult* OutResult)
+{
+	if (OutResult)
+	{
+		*OutResult = FMeshDescriptionRepairResult();
+	}
+
+	if (IsValidMesh())
+	{
+		return true;
+	}
+
+	if (!HasValidStorage())
+	{
+		return false;
+	}
+
+	FMeshDescriptionRepairResult Result;
+
+	// Elements are removed straight from their containers; the indexers cannot be relied on until the references are valid.
+	const FMeshElementContainer& Vertices = VertexElements->Get();
+	FMeshElementContainer& VertexInstances = VertexInstanceElements->Get();
+	FMeshElementContainer& Edges = EdgeElements->Get();
+	FMeshElementContainer& Triangles = TriangleElements->Get();
+	FMeshElementContainer& Polygons = PolygonElements->Get();
+	const FMeshElementContainer& PolygonGroups = PolygonGroupElements->Get();
+
+	const TArrayView<FVertexID> VertexInstanceVertexIDs = VertexInstanceVertices.GetRawArray();
+	const TArrayView<FVertexID> EdgeVertexIDs = EdgeVertices.GetRawArray();
+	const TArrayView<FVertexInstanceID> TriangleVertexInstanceIDs = TriangleVertexInstances.GetRawArray();
+	const TArrayView<FVertexID> TriangleVertexIDs = TriangleVertices.GetRawArray();
+	const TArrayView<FEdgeID> TriangleEdgeIDs = TriangleEdges.GetRawArray();
+	const TArrayView<FPolygonID> TrianglePolygonIDs = TrianglePolygons.GetRawArray();
+	const TArrayView<FPolygonGroupID> TrianglePolygonGroupIDs = TrianglePolygonGroups.GetRawArray();
+	const TArrayView<FPolygonGroupID> PolygonPolygonGroupIDs = PolygonPolygonGroups.GetRawArray();
+
+	TArray<TArrayView<FUVID>, TInlineAllocator<8>> TriangleUVIDsPerChannel;
+	for (int32 UVChannel = 0; UVChannel < TriangleUVs.GetNumChannels(); ++UVChannel)
+	{
+		TriangleUVIDsPerChannel.Add(TriangleUVs.GetRawArray(UVChannel));
+	}
+
+	// Clear references left in unused slots. Returns true if the slot held any.
+	const auto ClearReferences = [](const auto SlotReferences)
+	{
+		bool bHadReference = false;
+		for (auto& Reference : SlotReferences)
+		{
+			bHadReference |= Reference != INDEX_NONE;
+			Reference = INDEX_NONE;
+		}
+		return bHadReference;
+	};
+
+	for (int32 VertexInstanceIndex = 0; VertexInstanceIndex < VertexInstances.GetArraySize(); ++VertexInstanceIndex)
+	{
+		if (!VertexInstances.IsValid(VertexInstanceIndex) && ClearReferences(VertexInstanceVertexIDs.Slice(VertexInstanceIndex, 1)))
+		{
+			++Result.NumUnusedSlotsCleared;
+		}
+	}
+	for (int32 EdgeIndex = 0; EdgeIndex < Edges.GetArraySize(); ++EdgeIndex)
+	{
+		if (!Edges.IsValid(EdgeIndex) && ClearReferences(EdgeVertexIDs.Slice(EdgeIndex * 2, 2)))
+		{
+			++Result.NumUnusedSlotsCleared;
+		}
+	}
+	for (int32 TriangleIndex = 0; TriangleIndex < Triangles.GetArraySize(); ++TriangleIndex)
+	{
+		if (!Triangles.IsValid(TriangleIndex))
+		{
+			bool bHadReference = ClearReferences(TriangleVertexInstanceIDs.Slice(TriangleIndex * 3, 3));
+			bHadReference |= ClearReferences(TriangleVertexIDs.Slice(TriangleIndex * 3, 3));
+			bHadReference |= ClearReferences(TriangleEdgeIDs.Slice(TriangleIndex * 3, 3));
+			bHadReference |= ClearReferences(TrianglePolygonIDs.Slice(TriangleIndex, 1));
+			bHadReference |= ClearReferences(TrianglePolygonGroupIDs.Slice(TriangleIndex, 1));
+			for (const TArrayView<FUVID>& TriangleUVIDs : TriangleUVIDsPerChannel)
+			{
+				bHadReference |= ClearReferences(TriangleUVIDs.Slice(TriangleIndex * 3, 3));
+			}
+			if (bHadReference)
+			{
+				++Result.NumUnusedSlotsCleared;
+			}
+		}
+	}
+	for (int32 PolygonIndex = 0; PolygonIndex < Polygons.GetArraySize(); ++PolygonIndex)
+	{
+		if (!Polygons.IsValid(PolygonIndex) && ClearReferences(PolygonPolygonGroupIDs.Slice(PolygonIndex, 1)))
+		{
+			++Result.NumUnusedSlotsCleared;
+		}
+	}
+
+	Result.NumVertexInstancesRemoved = RemoveElementsIf(VertexInstances,
+		[&Vertices, VertexInstanceVertexIDs](const int32 VertexInstanceIndex)
+		{
+			return !Vertices.IsValid(VertexInstanceVertexIDs[VertexInstanceIndex]);
+		});
+
+	// Of several edges between the same vertices, the first is kept.
+	{
+		const TBitArray<> DuplicateEdges = FindDuplicateEdges(Vertices, Edges, EdgeVertexIDs);
+		Result.NumEdgesRemoved = RemoveElementsIf(Edges,
+			[&Vertices, &DuplicateEdges, EdgeVertexIDs](const int32 EdgeIndex)
+			{
+				return !Vertices.IsValid(EdgeVertexIDs[EdgeIndex * 2]) || !Vertices.IsValid(EdgeVertexIDs[EdgeIndex * 2 + 1]) || DuplicateEdges[EdgeIndex];
+			});
+	}
+
+	// A triangle with no polygon or a missing corner cannot be recovered.
+	const auto IsTriangleDangling = [&VertexInstances, &Polygons, TriangleVertexInstanceIDs, TrianglePolygonIDs](const int32 TriangleIndex)
+	{
+		return !VertexInstances.IsValid(TriangleVertexInstanceIDs[TriangleIndex * 3])
+			|| !VertexInstances.IsValid(TriangleVertexInstanceIDs[TriangleIndex * 3 + 1])
+			|| !VertexInstances.IsValid(TriangleVertexInstanceIDs[TriangleIndex * 3 + 2])
+			|| !Polygons.IsValid(TrianglePolygonIDs[TriangleIndex]);
+	};
+
+	// A polygon keeps its polygon group if that exists; otherwise it takes the one its triangles agree on.
+	// It is removed if that leaves it without a polygon group.
+	TBitArray<> PolygonsToRemove(false, Polygons.GetArraySize());
+	TBitArray<> PolygonsWithOwnPolygonGroup(false, Polygons.GetArraySize());
+	TArray<FPolygonGroupID> PolygonGroupPerPolygon;
+	PolygonGroupPerPolygon.Init(FPolygonGroupID(INDEX_NONE), Polygons.GetArraySize());
+	for (const int32 PolygonIndex : Polygons.GetElementIDs())
+	{
+		if (PolygonGroups.IsValid(PolygonPolygonGroupIDs[PolygonIndex]))
+		{
+			PolygonsWithOwnPolygonGroup[PolygonIndex] = true;
+			PolygonGroupPerPolygon[PolygonIndex] = PolygonPolygonGroupIDs[PolygonIndex];
+		}
+	}
+	for (const int32 TriangleIndex : Triangles.GetElementIDs())
+	{
+		const FPolygonID PolygonID = TrianglePolygonIDs[TriangleIndex];
+		if (!Polygons.IsValid(PolygonID))
+		{
+			continue;
+		}
+
+		// Removing only some of a polygon's triangles would leave it with an open contour, so the whole polygon goes.
+		if (IsTriangleDangling(TriangleIndex))
+		{
+			PolygonsToRemove[PolygonID] = true;
+		}
+
+		const FPolygonGroupID PolygonGroupID = TrianglePolygonGroupIDs[TriangleIndex];
+		if (!PolygonsWithOwnPolygonGroup[PolygonID] && PolygonGroups.IsValid(PolygonGroupID))
+		{
+			FPolygonGroupID& AgreedPolygonGroupID = PolygonGroupPerPolygon[PolygonID.GetValue()];
+			if (AgreedPolygonGroupID == INDEX_NONE)
+			{
+				AgreedPolygonGroupID = PolygonGroupID;
+			}
+			else if (AgreedPolygonGroupID != PolygonGroupID)
+			{
+				PolygonsToRemove[PolygonID] = true;
+			}
+		}
+	}
+	for (const int32 PolygonIndex : Polygons.GetElementIDs())
+	{
+		if (PolygonGroupPerPolygon[PolygonIndex] == INDEX_NONE)
+		{
+			PolygonsToRemove[PolygonIndex] = true;
+		}
+	}
+
+	Result.NumTrianglesRemoved = RemoveElementsIf(Triangles,
+		[&PolygonsToRemove, &IsTriangleDangling, TrianglePolygonIDs](const int32 TriangleIndex)
+		{
+			return IsTriangleDangling(TriangleIndex) || PolygonsToRemove[TrianglePolygonIDs[TriangleIndex]];
+		});
+
+	for (const int32 TriangleIndex : Triangles.GetElementIDs())
+	{
+		const FPolygonID PolygonID = TrianglePolygonIDs[TriangleIndex];
+		const FPolygonGroupID AgreedPolygonGroupID = PolygonGroupPerPolygon[PolygonID.GetValue()];
+		if (TrianglePolygonGroupIDs[TriangleIndex] != AgreedPolygonGroupID)
+		{
+			TrianglePolygonGroupIDs[TriangleIndex] = AgreedPolygonGroupID;
+			++Result.NumPolygonGroupsReassigned;
+		}
+
+		bool bHadMissingUV = false;
+		for (int32 UVChannel = 0; UVChannel < TriangleUVIDsPerChannel.Num(); ++UVChannel)
+		{
+			for (FUVID& UVID : TriangleUVIDsPerChannel[UVChannel].Slice(TriangleIndex * 3, 3))
+			{
+				if (UVID != INDEX_NONE && !(UVChannel < UVElements->GetNumChannels() && UVElements->Get(UVChannel).IsValid(UVID)))
+				{
+					UVID = INDEX_NONE;
+					bHadMissingUV = true;
+				}
+			}
+		}
+		if (bHadMissingUV)
+		{
+			++Result.NumTriangleUVsCleared;
+		}
+	}
+
+	// Triangle vertices and edges are derived from the vertex instances. Edge lookups rebuild their indexer on demand.
+	ResetIndexers();
+	for (const FTriangleID TriangleID : Triangles.GetElementIDs())
+	{
+		bool bRewired = false;
+
+		TArrayView<FVertexID> TriVertexIDs = TriangleVertices[TriangleID];
+		for (int32 CornerIndex = 0; CornerIndex < 3; ++CornerIndex)
+		{
+			const FVertexID VertexID = VertexInstanceVertices[TriangleVertexInstances[TriangleID][CornerIndex]];
+			bRewired |= TriVertexIDs[CornerIndex] != VertexID;
+			TriVertexIDs[CornerIndex] = VertexID;
+		}
+
+		TArrayView<FEdgeID> TriEdgeIDs = TriangleEdges[TriangleID];
+		for (int32 CornerIndex = 0; CornerIndex < 3; ++CornerIndex)
+		{
+			const FVertexID VertexID = TriVertexIDs[CornerIndex];
+			const FVertexID NextVertexID = TriVertexIDs[(CornerIndex + 1) % 3];
+			if (!IsEdgeBetweenVertices(Edges, EdgeVertices.GetRawArray(), TriEdgeIDs[CornerIndex], VertexID, NextVertexID))
+			{
+				FEdgeID EdgeID = GetVertexPairEdge(VertexID, NextVertexID);
+				if (EdgeID == INDEX_NONE)
+				{
+					EdgeID = CreateEdge(VertexID, NextVertexID);
+					++Result.NumEdgesAdded;
+				}
+				TriEdgeIDs[CornerIndex] = EdgeID;
+				bRewired = true;
+			}
+		}
+
+		if (bRewired)
+		{
+			++Result.NumTrianglesRewired;
+		}
+	}
+
+	// With the edges fixed, a polygon whose remaining triangles are not a single patch goes as well.
+	TArray<int32> NumTrianglesPerPolygon;
+	NumTrianglesPerPolygon.SetNumZeroed(Polygons.GetArraySize());
+	for (const int32 TriangleIndex : Triangles.GetElementIDs())
+	{
+		++NumTrianglesPerPolygon[TrianglePolygonIDs[TriangleIndex].GetValue()];
+	}
+
+	const TBitArray<> PolygonsToSkip(false, Polygons.GetArraySize());
+	const TBitArray<> DisconnectedPolygons = FindDisconnectedPolygons(Triangles, TrianglePolygonIDs, TriangleVertices.GetRawArray(), TriangleEdges.GetRawArray(),
+		Vertices.GetArraySize(), Edges.GetArraySize(), NumTrianglesPerPolygon, PolygonsToSkip);
+	Result.NumTrianglesRemoved += RemoveElementsIf(Triangles,
+		[&DisconnectedPolygons, TrianglePolygonIDs](const int32 TriangleIndex)
+		{
+			return DisconnectedPolygons[TrianglePolygonIDs[TriangleIndex]];
+		});
+
+	Result.NumPolygonsRemoved = RemoveElementsIf(Polygons,
+		[&DisconnectedPolygons, &NumTrianglesPerPolygon](const int32 PolygonIndex)
+		{
+			return DisconnectedPolygons[PolygonIndex] || NumTrianglesPerPolygon[PolygonIndex] == 0;
+		});
+	for (const int32 PolygonIndex : Polygons.GetElementIDs())
+	{
+		if (PolygonPolygonGroupIDs[PolygonIndex] != PolygonGroupPerPolygon[PolygonIndex])
+		{
+			PolygonPolygonGroupIDs[PolygonIndex] = PolygonGroupPerPolygon[PolygonIndex];
+			++Result.NumPolygonGroupsReassigned;
+		}
+	}
+
+	RebuildIndexers();
+
+	if (OutResult)
+	{
+		*OutResult = Result;
+	}
+
+	return IsValidMesh();
+}
+
+
 void FMeshDescription::Compact(FElementIDRemappings& OutRemappings)
 {
 	VertexElements->Get().Compact(OutRemappings.NewVertexIndexLookup);

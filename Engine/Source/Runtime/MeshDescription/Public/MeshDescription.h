@@ -49,6 +49,92 @@ class FArchive;
 class UObject;
 struct FElementIDRemappings;
 
+/** What FMeshDescription::IsValidMesh found wrong. Counts are only complete when the mesh storage is valid. */
+struct FMeshDescriptionValidationResult
+{
+	/** Element containers and attribute arrays disagree on the number of elements, or a required attribute is missing or mistyped. */
+	bool bHasStorageErrors = false;
+
+	/** Unused element slots still holding a reference to another element. */
+	int32 NumUnusedSlotsWithReferences = 0;
+
+	/** Vertex instances referencing a missing vertex. */
+	int32 NumVertexInstancesWithMissingVertex = 0;
+
+	/** Edges referencing a missing vertex. */
+	int32 NumEdgesWithMissingVertex = 0;
+
+	/** Edges connecting the same two vertices as an earlier edge. */
+	int32 NumDuplicateEdges = 0;
+
+	/** Triangles referencing a missing vertex instance, polygon or polygon group. */
+	int32 NumTrianglesWithMissingReference = 0;
+
+	/** Triangles whose cached vertices or edges do not match their vertex instances. */
+	int32 NumTrianglesWithWrongVerticesOrEdges = 0;
+
+	/** Triangles referencing a missing UV. */
+	int32 NumTrianglesWithMissingUV = 0;
+
+	/** Triangles in a different polygon group than their polygon. */
+	int32 NumTrianglesWithWrongPolygonGroup = 0;
+
+	/** Polygons referencing a missing polygon group. */
+	int32 NumPolygonsWithMissingPolygonGroup = 0;
+
+	/** Polygons with no triangles. */
+	int32 NumPolygonsWithoutTriangles = 0;
+
+	/** Polygons whose triangles are not a single patch joined along shared edges. Not counted while there are duplicate edges. */
+	int32 NumPolygonsWithDisconnectedTriangles = 0;
+
+	bool IsValid() const
+	{
+		return !bHasStorageErrors
+			&& NumUnusedSlotsWithReferences == 0
+			&& NumVertexInstancesWithMissingVertex == 0
+			&& NumEdgesWithMissingVertex == 0
+			&& NumDuplicateEdges == 0
+			&& NumTrianglesWithMissingReference == 0
+			&& NumTrianglesWithWrongVerticesOrEdges == 0
+			&& NumTrianglesWithMissingUV == 0
+			&& NumTrianglesWithWrongPolygonGroup == 0
+			&& NumPolygonsWithMissingPolygonGroup == 0
+			&& NumPolygonsWithoutTriangles == 0
+			&& NumPolygonsWithDisconnectedTriangles == 0;
+	}
+};
+
+/** What FMeshDescription::TryToRepairInvalidMesh changed. */
+struct FMeshDescriptionRepairResult
+{
+	int32 NumVertexInstancesRemoved = 0;
+	int32 NumEdgesRemoved = 0;
+	int32 NumTrianglesRemoved = 0;
+	int32 NumPolygonsRemoved = 0;
+
+	/** Edges created for triangles that had none between two of their vertices. */
+	int32 NumEdgesAdded = 0;
+
+	/** Triangles that had their vertices or edges recomputed. */
+	int32 NumTrianglesRewired = 0;
+
+	/** Triangles that had a reference to a missing UV cleared. */
+	int32 NumTriangleUVsCleared = 0;
+
+	/** Triangles and polygons moved to the polygon group the rest of their polygon uses. */
+	int32 NumPolygonGroupsReassigned = 0;
+
+	/** Unused element slots that had a leftover reference cleared. */
+	int32 NumUnusedSlotsCleared = 0;
+
+	bool HasChanges() const
+	{
+		return NumVertexInstancesRemoved > 0 || NumEdgesRemoved > 0 || NumTrianglesRemoved > 0 || NumPolygonsRemoved > 0 || NumEdgesAdded > 0
+			|| NumTrianglesRewired > 0 || NumTriangleUVsCleared > 0 || NumPolygonGroupsReassigned > 0 || NumUnusedSlotsCleared > 0;
+	}
+};
+
 enum
 {
 	//Remove the _MD when FRawMesh will be remove
@@ -1471,6 +1557,27 @@ public:
 	/** Determines if calling Compact() would perform actual compaction or not. */
 	MESHDESCRIPTION_API bool NeedsCompact() const;
 
+	/**
+	 * Checks that the mesh is internally consistent, which the rest of this class assumes and does not check:
+	 * - element containers and attribute arrays agree on the number of elements, and the required attributes exist
+	 * - every reference points at an existing element (vertex instances and edges at vertices, triangles at vertex
+	 *   instances, UVs, a polygon and a polygon group, polygons at a polygon group), and unused slots hold none
+	 * - each triangle's cached vertices and edges match its vertex instances, and its polygon group matches its polygon
+	 * - no two edges connect the same vertices, and the triangles of every polygon form one connected patch
+	 * Geometry and other attribute values (degenerate triangles, non-finite positions, ...) are not checked.
+	 * @param OutResult if given, receives a count of every problem found; otherwise the check stops at the first one.
+	 */
+	MESHDESCRIPTION_API bool IsValidMesh(FMeshDescriptionValidationResult* OutResult = nullptr) const;
+
+	/**
+	 * Best-effort repair of a mesh that fails IsValidMesh(), meant to run when a user asks for it. Elements whose
+	 * references cannot be recovered are removed, and a polygon goes with any of its triangles, so geometry can be
+	 * lost; check OutResult. A triangle that lost its polygon reference is removed on its own. Storage errors are not repaired. A valid mesh is left untouched.
+	 * Element IDs are kept, so the mesh may need compacting afterwards.
+	 * @return true if the mesh is valid on return.
+	 */
+	MESHDESCRIPTION_API bool TryToRepairInvalidMesh(FMeshDescriptionRepairResult* OutResult = nullptr);
+
 	/** Compacts the data held in the mesh description, and returns an object describing how the IDs have been remapped. */
 	MESHDESCRIPTION_API void Compact( FElementIDRemappings& OutRemappings );
 
@@ -1539,6 +1646,9 @@ private:
 	
 	/** Given a set of index remappings, fixes up references to element IDs */
 	void FixUpElementIDs(const FElementIDRemappings& Remappings);
+
+	/** Returns true if the element containers, attribute arrays and required attributes are safe to read. */
+	bool HasValidStorage() const;
 
 	template <class T, class TAllocator>
 	static void AddUnique(TArray<T, TAllocator>& Container, const T& Item)
