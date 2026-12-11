@@ -15,27 +15,26 @@
 
 #include "UObject/UObjectGlobals.h"
 
-#include "MaterialExpressionIO.h"
-
 #include "Materials/Material.h"
-#if WITH_EDITOR
-#include "Materials/MaterialBuildData.h"
-#endif
-#include "Materials/MaterialEditorOnlyData.h"
 #include "Materials/MaterialFunction.h"
-#include "Materials/MaterialExpressionMaterialFunctionCall.h"
-#include "Materials/MaterialExpressionFunctionInput.h"
-#include "Materials/MaterialExpressionFunctionOutput.h"
-
-#include "Materials/MaterialExpressionMultiply.h"
-#include "Materials/MaterialExpressionScalarParameter.h"
-#include "Materials/MaterialExpressionVectorParameter.h"
-#include "Materials/MaterialExpressionConstant3Vector.h"
-#include "Materials/MaterialExpressionTextureObjectParameter.h"
 
 #include "UObject/Package.h"
 #include "UObject/SavePackage.h"
 #include <Misc/PackageName.h>
+
+#if WITH_EDITOR
+#include "MaterialExpressionIO.h"
+#include "Materials/MaterialBuildData.h"
+#include "Materials/MaterialEditorOnlyData.h"
+#include "Materials/MaterialExpressionConstant3Vector.h"
+#include "Materials/MaterialExpressionFunctionInput.h"
+#include "Materials/MaterialExpressionFunctionOutput.h"
+#include "Materials/MaterialExpressionMaterialFunctionCall.h"
+#include "Materials/MaterialExpressionMultiply.h"
+#include "Materials/MaterialExpressionScalarParameter.h"
+#include "Materials/MaterialExpressionTextureObjectParameter.h"
+#include "Materials/MaterialExpressionVectorParameter.h"
+#endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(TG_Expression_MaterialFunction)
 

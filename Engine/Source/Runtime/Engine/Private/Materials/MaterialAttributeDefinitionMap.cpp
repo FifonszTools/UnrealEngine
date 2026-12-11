@@ -3,13 +3,16 @@
 
 #include "Materials/MaterialAttributeDefinitionMap.h"
 
-#include "MaterialCompiler.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialFunctionInterface.h"
 #include "Misc/DelayedAutoRegister.h"
 #include "Misc/ScopeRWLock.h"
 #include "RenderUtils.h"
+
+#if WITH_EDITORONLY_DATA
+#include "MaterialCompiler.h"
+#endif
 
 #if WITH_EDITOR
 #include "Materials/MaterialExpressionBentNormalCustomOutput.h"
@@ -28,6 +31,7 @@
 
 #define LOCTEXT_NAMESPACE "MaterialShared"
 
+#if WITH_EDITORONLY_DATA
 int32 FMaterialAttributeDefinitionMap::CompileDefaultValue(const FMaterialAttributeDefinition& Attribute, FMaterialCompiler* Compiler)
 {
 	const EMaterialProperty Property = Attribute.Property;
@@ -102,6 +106,7 @@ int32 FMaterialAttributeDefinitionMap::CompileDefaultValue(const FMaterialAttrib
 
 	return Ret;
 }
+#endif // WITH_EDITORONLY_DATA
 
 //////////////////////////////////////////////////////////////////////////
 
@@ -137,6 +142,7 @@ void FMaterialAttributeDefinitionMap::RegisterEngineParts()
 
 static FDelayedAutoRegisterHelper GRegisterMaterialAttributeEngineParts(EDelayedRegisterRunPhase::StartOfEnginePreInit, &FMaterialAttributeDefinitionMap::RegisterEngineParts);
 
+#if WITH_EDITORONLY_DATA
 /** Compiles the default expression for a material attribute */
 int32 FMaterialAttributeDefinitionMap::CompileDefaultExpression(FMaterialCompiler* Compiler, EMaterialProperty Property)
 {
@@ -154,6 +160,7 @@ int32 FMaterialAttributeDefinitionMap::CompileDefaultExpression(FMaterialCompile
 	FMaterialAttributeDefinition* Attribute = GMaterialPropertyAttributesMap.Find(AttributeID);
 	return CompileDefaultValue(*Attribute, Compiler);
 }
+#endif // WITH_EDITORONLY_DATA
 
 /** Returns the display name of a material attribute, accounting for overrides based on properties of a given material */
 FText FMaterialAttributeDefinitionMap::GetDisplayNameForMaterial(EMaterialProperty Property, const UMaterialInterface* Material)

@@ -3,11 +3,14 @@
 
 #include "Materials/MaterialEditorOnlyData.h"
 
+#if WITH_EDITOR
 #include "Materials/MaterialAttributeDefinitions.h"
 #include "RenderUtils.h"
+#endif // WITH_EDITOR
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialEditorOnlyData)
 
+#if WITH_EDITOR
 namespace UE::MaterialEditorOnlyData::Private
 {
 	// Default version - This means that:
@@ -19,13 +22,11 @@ namespace UE::MaterialEditorOnlyData::Private
 	// Invalid version - This means that the material has never run FMaterialBuildEngineFixups::ConvertToSubstrate()
 	int32 GetSubstrateInvalidVersion() { return -1; }
 
-#if WITH_EDITOR
 	bool ShouldAllowSubstrateReset(const UMaterialEditorOnlyData* EditorOnly)
 	{
 		// We do reset the conversion to as "has been run" when Substrate is authored using the root node instead of FrontMaterial.
 		return !Substrate::IsHiddenMaterialAssetConversionEnabled() || (EditorOnly && EditorOnly->FrontMaterial.IsConnected());
 	}
-#endif
 }
 
 UMaterialEditorOnlyData::UMaterialEditorOnlyData()
@@ -54,9 +55,7 @@ UMaterialEditorOnlyData::UMaterialEditorOnlyData()
 
 void UMaterialEditorOnlyData::ResetSubstrateConversionVersion()
 {
-#if WITH_EDITOR
 	if (UE::MaterialEditorOnlyData::Private::ShouldAllowSubstrateReset(this))
-#endif
 	{
 		SubstrateConversionVersion = UE::MaterialEditorOnlyData::Private::GetSubstrateNoConversionVersion();
 	}
@@ -66,3 +65,4 @@ bool UMaterialEditorOnlyData::IsSubstrateAutoConverted() const
 {
 	return SubstrateConversionVersion > UE::MaterialEditorOnlyData::Private::GetSubstrateNoConversionVersion();
 }
+#endif // WITH_EDITOR

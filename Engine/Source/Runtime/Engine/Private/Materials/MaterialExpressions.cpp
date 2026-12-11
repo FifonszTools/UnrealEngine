@@ -12012,9 +12012,9 @@ void UMaterialExpressionSwitch::Serialize(FStructuredArchive::FRecord Record)
 ///////////////////////////////////////////////////////////////////////////////
 // UMaterialFunctionEditorOnlyData
 ///////////////////////////////////////////////////////////////////////////////
+#if WITH_EDITOR
 void UMaterialFunctionEditorOnlyData::PreSave(FObjectPreSaveContext ObjectSaveContext)
 {
-#if WITH_EDITORONLY_DATA
 	// If the collection of expressions got some null expressions remove them now, but warn the user about it.
 	if (ExpressionCollection.Expressions.Remove(nullptr))
 	{
@@ -12022,10 +12022,10 @@ void UMaterialFunctionEditorOnlyData::PreSave(FObjectPreSaveContext ObjectSaveCo
 			"Please close and reopen this Material Function and verify it is still valid.",
 			*GetFullName());
 	}
-#endif
 
 	UMaterialFunctionInterfaceEditorOnlyData::PreSave(ObjectSaveContext);
 }
+#endif // WITH_EDITOR
 
 ///////////////////////////////////////////////////////////////////////////////
 // UMaterialFunction bodies that need Engine types, called through the material build host.

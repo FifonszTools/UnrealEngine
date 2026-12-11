@@ -115,7 +115,6 @@
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialBuildData.h"
-#include "Materials/MaterialExpression.h"
 #include "Materials/MaterialInterface.h"
 #include "Materials/MaterialOverrideNanite.h"
 #include "Math/NumericLimits.h"
@@ -156,6 +155,10 @@
 
 #include <atomic>
 #include <limits>
+
+#if WITH_EDITOR
+#include "Materials/MaterialExpression.h"
+#endif
 
 #if WITH_AUTOMATION_WORKER && WITH_EDITOR
 

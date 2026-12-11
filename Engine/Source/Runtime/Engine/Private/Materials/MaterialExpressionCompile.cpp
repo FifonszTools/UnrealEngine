@@ -5,6 +5,10 @@
 	MaterialExpressionCompile.cpp: FMaterialCompiler helpers.
 =============================================================================*/
 
+#include "Misc/CoreMiscDefines.h"
+
+// Only material compilation calls these: the translators, built with editor-only data, and the expressions' Compile functions, built in the editor.
+#if WITH_EDITORONLY_DATA
 #include "MaterialCompiler.h"
 
 int32 FMaterialCompiler::Errorf(const TCHAR* Format, ...)
@@ -23,3 +27,4 @@ int32 FMaterialCompiler::VectorParameter(FName ParameterName, const FLinearColor
 {
 	return NumericParameter(EMaterialParameterType::Vector, ParameterName, DefaultValue);
 }
+#endif // WITH_EDITORONLY_DATA

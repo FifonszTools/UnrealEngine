@@ -2,10 +2,13 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "SubstrateMaterial.h"
-#include "MaterialCompiler.h"
 #include "Materials/MaterialInterface.h"
 #include "SubstrateDefinitions.h"
 #include "RenderUtils.h"
+
+#if WITH_EDITOR
+#include "MaterialCompiler.h"
+#endif
 
 FString GetSubstrateBSDFName(uint8 BSDFType)
 {
@@ -32,6 +35,7 @@ FString GetSubstrateBSDFName(uint8 BSDFType)
 	return "";
 }
 
+#if WITH_EDITOR
 FSubstrateRegisteredSharedLocalBasis SubstrateCompilationInfoCreateNullSharedLocalBasis()
 {
 	return FSubstrateRegisteredSharedLocalBasis();
@@ -45,3 +49,4 @@ FSubstrateRegisteredSharedLocalBasis SubstrateCompilationInfoCreateSharedLocalBa
 	}
 	return Compiler->SubstrateCompilationInfoRegisterSharedLocalBasis(NormalCodeChunk, TangentCodeChunk);
 }
+#endif // WITH_EDITOR

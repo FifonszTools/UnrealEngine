@@ -4,9 +4,6 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "MaterialExpressionIO.h"
-#include "Materials/MaterialExpression.h"
-#include "Materials/MaterialExpressionCollection.h"
 #include "Materials/MaterialInterfaceEditorOnlyData.h"
 #include "Shader/ShaderTypes.h"
 #include "StaticParameterSet.h"
@@ -14,11 +11,19 @@
 #include "UObject/Object.h"
 #include "UObject/ObjectMacros.h"
 
+#if WITH_EDITOR
+#include "MaterialExpressionIO.h"
+#include "Materials/MaterialExpression.h"
+#include "Materials/MaterialExpressionCollection.h"
+#endif // WITH_EDITOR
+
 #include "MaterialEditorOnlyData.generated.h"
 
 #define UE_API ENGINE_API
 
 class UAssetUserData;
+// The generated code of the input structs below names UMaterialExpression in every target, also where its header isn't included.
+class UMaterialExpression;
 
 // Material input structs.
 //@warning: manually mirrored in MaterialExpressionIO.h
@@ -137,6 +142,7 @@ struct FVector2MaterialInput : public FMaterialInput
 };
 #endif
 
+#if WITH_EDITOR
 struct FMaterialInputDescription
 {
 	FExpressionInput* Input = nullptr;
@@ -145,6 +151,7 @@ struct FMaterialInputDescription
 	bool bUseConstant = false;
 	bool bHidden = false;
 };
+#endif // WITH_EDITOR
 
 USTRUCT()
 struct FParameterGroupData
@@ -191,6 +198,8 @@ struct FParameterGroupData
 	}
 };
 
+// The material graph. Optional, so cooked games never load it, and it exists only in editor targets.
+#if WITH_EDITOR
 UCLASS(MinimalAPI, Optional)
 class UMaterialEditorOnlyData : public UMaterialInterfaceEditorOnlyData
 {
@@ -311,5 +320,6 @@ public:
 	/** Return true if the Substrate's auto-conversion applied to this material */
 	UE_API bool IsSubstrateAutoConverted() const;
 };
+#endif // WITH_EDITOR
 
 #undef UE_API

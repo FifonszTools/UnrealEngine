@@ -23,7 +23,6 @@
 #include "Materials/MaterialExpressionThinTranslucentMaterialOutput.h"
 #include "Materials/MaterialExpressionAbsorptionMediumMaterialOutput.h"
 #include "Materials/MaterialExpressionVolumetricAdvancedMaterialOutput.h"
-#include "MaterialCompiler.h"
 #include "RenderUtils.h"
 #include "EngineGlobals.h"
 #include "Engine/Engine.h"
@@ -40,6 +39,7 @@
 #include "Runtime/Engine/Internal/MaterialCache/MaterialCacheAttribute.h"
 
 #if WITH_EDITORONLY_DATA
+#include "MaterialCompiler.h"
 #include "Materials/MaterialExpressionSceneTexture.h"
 #include "Materials/MaterialExpressionUserSceneTexture.h"
 #include "Materials/MaterialExpressionNoise.h"

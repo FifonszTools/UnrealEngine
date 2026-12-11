@@ -5,10 +5,14 @@
 
 #include "Builders/GLTFContainerBuilder.h"
 #include "Converters/GLTFSharedArray.h"
+
+#if WITH_EDITOR
 #include "MaterialExpressionIO.h"
+#endif
 
 struct FMaterialAnalysisResult;
 struct FMaterialPropertyEx;
+class UMaterialExpression;
 class UMaterialExpressionTextureSample;
 class UMaterialInstanceConstant;
 class UMaterialInterface;

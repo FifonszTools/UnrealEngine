@@ -22,14 +22,17 @@
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialBuildData.h"
-#include "Materials/MaterialEditorOnlyData.h"
-#include "Materials/MaterialExpression.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/OutputDevice.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "UObject/ObjectKey.h"
 #include "UObject/Package.h"
 #include "UObject/WeakObjectPtrTemplates.h"
+
+#if WITH_EDITOR
+#include "Materials/MaterialEditorOnlyData.h"
+#include "Materials/MaterialExpression.h"
+#endif
 
 /**
  * Console commands for exercising the pure-Mass decal path, which no content authors yet.

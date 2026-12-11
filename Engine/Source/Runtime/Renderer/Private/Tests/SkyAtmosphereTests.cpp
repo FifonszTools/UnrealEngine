@@ -27,8 +27,6 @@
 #include "LightSceneProxy.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialBuildData.h"
-#include "Materials/MaterialEditorOnlyData.h"
-#include "Materials/MaterialExpression.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopedCVar.h"
 #include "Misc/ScopeExit.h"
@@ -47,6 +45,8 @@
 #include "UObject/WeakObjectPtrTemplates.h"
 
 #if WITH_EDITOR
+#include "Materials/MaterialEditorOnlyData.h"
+#include "Materials/MaterialExpression.h"
 #include "Rendering/StaticLightingSystemInterface.h"
 #endif
 

@@ -3,9 +3,12 @@
 
 #pragma once
 
+#include "Materials/MaterialFunctionInterface.h"
+
+#if WITH_EDITOR
 #include "Materials/MaterialExpression.h"
 #include "Materials/MaterialExpressionCollection.h"
-#include "Materials/MaterialFunctionInterface.h"
+#endif // WITH_EDITOR
 
 #include "MaterialFunctionEditorOnlyData.generated.h"
 
@@ -13,6 +16,8 @@
 
 class FObjectPreSaveContext;
 
+// Optional, so cooked games never load it, and it exists only in editor targets.
+#if WITH_EDITOR
 /** Editor-only data of a UMaterialFunction: the expressions and comments of its graph. */
 UCLASS(MinimalAPI, Optional)
 class UMaterialFunctionEditorOnlyData : public UMaterialFunctionInterfaceEditorOnlyData
@@ -27,5 +32,6 @@ public:
 	UE_API virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
 	//~ End UObject Interface.
 };
+#endif // WITH_EDITOR
 
 #undef UE_API

@@ -5,15 +5,20 @@
 
 #include "CoreMinimal.h"
 #include "Containers/Map.h"
-#include "MaterialCompiler.h"
 #include "SubstrateDefinitions.h"
+
+#if WITH_EDITOR
+#include "MaterialCompiler.h"
+#endif
 
 class FMaterialCompiler;
 
 FString GetSubstrateBSDFName(uint8 BSDFType);
 
+#if WITH_EDITOR
 FSubstrateRegisteredSharedLocalBasis SubstrateCompilationInfoCreateNullSharedLocalBasis();
 FSubstrateRegisteredSharedLocalBasis SubstrateCompilationInfoCreateSharedLocalBasis(FMaterialCompiler* Compiler, int32 NormalCodeChunk, int32 TangentCodeChunk = INDEX_NONE);
+#endif
 
 struct FSubstrateMaterialComplexity
 {

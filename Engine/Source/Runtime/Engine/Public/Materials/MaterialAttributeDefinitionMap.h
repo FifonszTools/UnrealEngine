@@ -5,6 +5,8 @@
 
 #include "Materials/MaterialAttributeDefinitions.h"
 
+#define UE_API ENGINE_API
+
 class UMaterialExpression;
 class UMaterialExpressionCustomOutput;
 class UMaterialInterface;
@@ -22,28 +24,30 @@ public:
 	/** Sets the blend function and custom output expression classes of the definitions, which are Engine types. Called at engine pre-init. */
 	static void RegisterEngineParts();
 
+#if WITH_EDITORONLY_DATA
 	/** Compiles the default value of a material attribute */
-	static ENGINE_API int32 CompileDefaultValue(const FMaterialAttributeDefinition& Attribute, FMaterialCompiler* Compiler);
+	static UE_API int32 CompileDefaultValue(const FMaterialAttributeDefinition& Attribute, FMaterialCompiler* Compiler);
 
 	/** Compiles the default expression for a material attribute */
-	static ENGINE_API int32 CompileDefaultExpression(FMaterialCompiler* Compiler, EMaterialProperty Property);
+	static UE_API int32 CompileDefaultExpression(FMaterialCompiler* Compiler, EMaterialProperty Property);
 
 	/** Compiles the default expression for a material attribute */
-	static ENGINE_API int32 CompileDefaultExpression(FMaterialCompiler* Compiler, const FGuid& AttributeID);
+	static UE_API int32 CompileDefaultExpression(FMaterialCompiler* Compiler, const FGuid& AttributeID);
+#endif // WITH_EDITORONLY_DATA
 
 	/** Returns the display name of a material attribute, accounting for overrides based on properties of a given material */
-	static ENGINE_API FText GetDisplayNameForMaterial(EMaterialProperty Property, const UMaterialInterface* Material);
+	static UE_API FText GetDisplayNameForMaterial(EMaterialProperty Property, const UMaterialInterface* Material);
 
 	/** Returns the display name of a material attribute, accounting for overrides based on properties of a given material */
-	static ENGINE_API FText GetDisplayNameForMaterial(const FGuid& AttributeID, const UMaterialInterface* Material);
+	static UE_API FText GetDisplayNameForMaterial(const FGuid& AttributeID, const UMaterialInterface* Material);
 
 #if WITH_EDITOR
 	/** Returns a bitmask of all attributes/properties that are set via Set/MakeMaterialAttribute expressions, taking material function calls into account */
-	static ENGINE_API uint64 GetConnectedMaterialAttributesBitmask(TConstArrayView<TObjectPtr<UMaterialExpression>> Expressions);
+	static UE_API uint64 GetConnectedMaterialAttributesBitmask(TConstArrayView<TObjectPtr<UMaterialExpression>> Expressions);
 	/** Returns a bitmask of all attributes/properties that are set via Set/MakeMaterialAttribute expressions, taking material function calls into account */
-	static ENGINE_API uint64 GetConnectedMaterialAttributesBitmask(TConstArrayView<UMaterialExpression*> Expressions);
+	static UE_API uint64 GetConnectedMaterialAttributesBitmask(TConstArrayView<UMaterialExpression*> Expressions);
 	/** Returns a bitmask of all supported custom output attributes in the given array of custom output expressions */
-	static ENGINE_API uint64 GetCustomOutputNodesBitmask(TConstArrayView<UMaterialExpressionCustomOutput*> Expressions);
+	static UE_API uint64 GetCustomOutputNodesBitmask(TConstArrayView<UMaterialExpressionCustomOutput*> Expressions);
 #endif
 
 private:
@@ -58,3 +62,5 @@ private:
 	static uint64 GetConnectedMaterialAttributesBitmask_Internal(const ExpressionsArrayType& Expressions);
 #endif
 };
+
+#undef UE_API
