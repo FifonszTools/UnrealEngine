@@ -5,8 +5,8 @@
 
 #if WITH_AUTOMATION_WORKER
 
+#include "Fonts/ShapedGlyphFaceData.h"
 #include "SlateCoreTestHelpers.h"
-#include "Fonts/SlateTextShaper.h"
 
 // Tests for SlateCore rendering (Rendering/): SVG rasterizer, vector graphics cache and element batcher edge cases that used to crash or misbehave.
 

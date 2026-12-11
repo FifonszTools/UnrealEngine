@@ -8,6 +8,7 @@
 #include "Concepts/FloatingPoint.h"
 #include "Concepts/Integral.h"
 #include "Fonts/FontCache.h"
+#include "Fonts/FontPixelSize.h"
 #include "Misc/Optional.h"
 
 #ifndef WITH_FREETYPE
@@ -80,12 +81,6 @@ FT_Fixed DetermineEmScale(const uint16 InEmSize, const FT_F26Dot6 InPpem);
 * Determine the Ppem from the given render size in pixels (see ComputeFontPixelSize) and then from it determine the EmScale, in one call.
 */
 FT_Fixed DeterminePpemAndEmScale(const uint16 InEmSize, const uint32 InRenderSize);
-
-
-/**
- * Compute the actual size that will be used by Freetype to render or do any process on glyphs.
- */
-uint32 ComputeFontPixelSize(float InFontSize, float InFontScale);
 
 /**
  * Apply the given point size and scale to the face.

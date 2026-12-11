@@ -2034,6 +2034,17 @@ void FFontCache::ConditionalDumpFontCacheStats() const
 			}
 		}
 
+		// Distance field glyphs share the grayscale and MSDF pages with the bitmap glyphs.
+		for (const TPair<FSdfGlyphEntryKey, TSharedRef<FSdfGlyphFontAtlasData>>& Kvp : SdfGlyphToAtlasData)
+		{
+			const FSdfGlyphFontAtlasData& FontAtlasData = Kvp.Value.Get();
+			if (FontAtlasData.Valid && IsAtlasPage.IsValidIndex(FontAtlasData.TextureIndex) && IsAtlasPage[FontAtlasData.TextureIndex])
+			{
+				PixelsUsedInAtlasCount += (FontAtlasData.USize * FontAtlasData.VSize);
+			}
+			GlyphCount++;
+		}
+
 		//Display statistics
 		const float AtlasUsagePercent = FontAtlasPixelTotalCount > 0 ? static_cast<float>(PixelsUsedInAtlasCount) * 100.0f / static_cast<float>(FontAtlasPixelTotalCount) : 0.0f;
 		UE_LOGF(LogFontCore, Log, "%d glyphs in cache, using %d pixels on %d total. Using %f%% of font atlas pages.", GlyphCount, PixelsUsedInAtlasCount, FontAtlasPixelTotalCount, AtlasUsagePercent);
@@ -2304,7 +2315,7 @@ bool FFontCache::FlushCache()
 		}
 
 #if !WITH_EDITOR
-		UE_LOGF(LogFontCore, Log, "Slate font cache was flushed");
+		UE_LOGF(LogFontCore, Log, "Font cache was flushed");
 #endif
 
 		return true;

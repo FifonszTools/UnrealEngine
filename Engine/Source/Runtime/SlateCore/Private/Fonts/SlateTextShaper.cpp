@@ -3,10 +3,10 @@
 
 #include "Fonts/SlateTextShaper.h"
 #include "Fonts/FontCacheCompositeFont.h"
-#include "Fonts/IFontCoreHost.h"
-#include "Fonts/SlateFontRenderer.h"
 #include "Fonts/FontCoreGlobals.h"
 #include "Fonts/FontProviderInterface.h"
+#include "Fonts/IFontCoreHost.h"
+#include "Fonts/SlateFontRenderer.h"
 #include "Internationalization/BreakIterator.h"
 #include "Internationalization/TextChar.h"
 
@@ -21,6 +21,24 @@ DECLARE_CYCLE_STAT(TEXT("Split By FontFace"), STAT_SplitByFontFace, STATGROUP_Fo
 DECLARE_CYCLE_STAT(TEXT("Split By Script"), STAT_SplitByScript, STATGROUP_Font);
 DECLARE_CYCLE_STAT(TEXT("Text Sequences Processing"), STAT_TextSequencesProcessing, STATGROUP_Font);
 DECLARE_CYCLE_STAT(TEXT("HarfBuzz Shape"), STAT_HarfBuzzNativeShape, STATGROUP_Font);
+
+FShapedGlyphFaceData::FShapedGlyphFaceData(TWeakPtr<FFreeTypeFace> InFontFace, const uint32 InGlyphFlags, const float InFontSize, const float InFontScale, const float InFontSkew, const EFontRasterizationMode InRasterizationMode, const int16 InSdfPpem)
+	: FontFace(MoveTemp(InFontFace))
+	, GlyphFlags(InGlyphFlags)
+	, FontSize(InFontSize)
+	, FontScale(InFontScale)
+	, BitmapRenderScale(1.0f)
+	, FontSkew(InFontSkew)
+	, RasterizationMode(InRasterizationMode)
+	, SdfPpem(InSdfPpem)
+{
+#if WITH_FREETYPE
+	if (TSharedPtr<FFreeTypeFace> FontFacePin = FontFace.Pin())
+	{
+		BitmapRenderScale = FontFacePin->GetBitmapRenderScale();
+	}
+#endif	// WITH_FREETYPE
+}
 
 namespace
 {

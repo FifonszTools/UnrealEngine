@@ -3,7 +3,8 @@
 
 #pragma once
 
-#include "CoreMinimal.h"
+#include "CoreTypes.h"
+#include "Logging/LogMacros.h"
 #include "ProfilingDebugging/CsvProfilerConfig.h"
 #include "Stats/Stats.h"
 

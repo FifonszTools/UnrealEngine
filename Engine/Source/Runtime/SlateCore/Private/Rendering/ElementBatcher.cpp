@@ -3,9 +3,9 @@
 
 #include "Rendering/ElementBatcher.h"
 #include "Fonts/SlateFontInfo.h"
-#include "Fonts/SlateTextShaper.h"
 #include "Fonts/FontCache.h"
-#include "Fonts/FontCacheFreeType.h"
+#include "Fonts/FontPixelSize.h"
+#include "Fonts/ShapedGlyphFaceData.h"
 #include "Rendering/RenderingCommon.h"
 #include "Rendering/DrawElements.h"
 #include "Rendering/RenderingPolicy.h"

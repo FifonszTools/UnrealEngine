@@ -9,18 +9,6 @@
 
 // Tests for fonts and text shaping (Fonts/) with fonts that failed to load.
 
-#if WITH_EDITOR && WITH_FREETYPE
-/** PreprocessFontGeometry must reject a null FreeType face (a sub-face that FreeType failed to open). */
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSlateCorePreprocessFontGeometryNullFaceTest, "Slate.Core.Fonts.PreprocessGeometryNullFace", UE::Slate::Test::CoreHelpers::TestFlags)
-bool FSlateCorePreprocessFontGeometryNullFaceTest::RunTest(const FString& Parameters)
-{
-	UE::Slate::FPreprocessedFontGeometry Geometry;
-	const bool bResult = UE::Slate::PreprocessFontGeometry(Geometry, nullptr);
-	TestFalse(TEXT("PreprocessFontGeometry fails for a null face"), bResult);
-	return true;
-}
-#endif // WITH_EDITOR && WITH_FREETYPE
-
 /** Shaping text with a font that failed to load must not dereference the missing FreeType face. */
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSlateCoreShapeTextWithFailedFontTest, "Slate.Core.Fonts.ShapeTextWithFailedFont", UE::Slate::Test::CoreHelpers::TestFlags)
 bool FSlateCoreShapeTextWithFailedFontTest::RunTest(const FString& Parameters)

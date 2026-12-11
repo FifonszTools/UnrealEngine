@@ -4,9 +4,9 @@
 #include "Fonts/FontCacheHarfBuzz.h"
 #include "Fonts/FontCache.h"
 #include "Fonts/FontCacheFreeType.h"
-#include "Fonts/SlateFontRenderer.h"
 #include "Fonts/FontMemoryTags.h"
 #include "Fonts/FontUtils.h"
+#include "Fonts/SlateFontRenderer.h"
 
 #if WITH_FREETYPE && WITH_HARFBUZZ
 DECLARE_CYCLE_STAT(TEXT("Create font"), STAT_HarfBuzzFontCache_ApplyFont, STATGROUP_Font);

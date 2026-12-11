@@ -13,7 +13,6 @@
 #include "FastUpdate/SlateInvalidationWidgetList.h"
 #include "Fonts/CompositeFont.h"
 #include "Fonts/FontCache.h"
-#include "Fonts/FontGeometryPreprocessing.h"
 #include "Fonts/SlateFontInfo.h"
 #include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
