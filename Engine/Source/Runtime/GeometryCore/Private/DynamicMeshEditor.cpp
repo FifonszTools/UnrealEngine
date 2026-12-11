@@ -2527,8 +2527,6 @@ void FDynamicMeshEditor::AppendTriangles(const FDynamicMesh3* SourceMesh, const 
 	{
 		if (SourceMesh->HasAttributes() && Mesh->HasAttributes())
 		{
-			const int32 MaxNumTriangles = FMath::Max(Mesh->TriangleCount() + NumTriangles, Mesh->MaxTriangleID());
-			
 			const FDynamicMeshAttributeSet* SrcAttributes = SourceMesh->Attributes();
 			FDynamicMeshAttributeSet* Attributes = Mesh->Attributes();
 		
@@ -2539,20 +2537,17 @@ void FDynamicMeshEditor::AppendTriangles(const FDynamicMesh3* SourceMesh, const 
 			for (int UVLayerIndex = 0; UVLayerIndex < NumUVLayers; UVLayerIndex++)
 			{
 				IndexMaps.GetUVMap(UVLayerIndex).Reserve(NumTriangles);
-				Attributes->GetUVLayer(UVLayerIndex)->InitializeTriangles(MaxNumTriangles);
 			}
 
 			const int NumNormalLayers = FMath::Min(SrcAttributes->NumNormalLayers(), Attributes->NumNormalLayers());
 			for (int NormalLayerIndex = 0; NormalLayerIndex < NumNormalLayers; NormalLayerIndex++)
 			{
 				IndexMaps.GetNormalMap(NormalLayerIndex).Reserve(NumTriangles);
-				Attributes->GetNormalLayer(NormalLayerIndex)->InitializeTriangles(MaxNumTriangles);
 			}
 
 			if (Attributes->HasPrimaryColors())
 			{
 				IndexMaps.GetColorMap().Reserve(NumTriangles);
-				Attributes->PrimaryColors()->InitializeTriangles(MaxNumTriangles);
 			}
 		}
 	}
@@ -2611,13 +2606,16 @@ void FDynamicMeshEditor::AppendTriangles(const FDynamicMesh3* SourceMesh, const 
 		}
 
 		int NewTriangleID = Mesh->AppendTriangle(NewTri, NewGroupID);
-		if (bComputeTriangleMap)
-		{
-			IndexMaps.SetTriangle(SourceTriangleID, NewTriangleID);
-		}
 		ResultOut.NewTriangles.Add(NewTriangleID);
 
-		AppendTriangleAttributes(SourceMesh, SourceTriangleID, Mesh, NewTriangleID, IndexMaps, ResultOut);
+		if (NewTriangleID >= 0)
+		{
+			if (bComputeTriangleMap)
+			{
+				IndexMaps.SetTriangle(SourceTriangleID, NewTriangleID);
+			}
+			AppendTriangleAttributes(SourceMesh, SourceTriangleID, Mesh, NewTriangleID, IndexMaps, ResultOut);
+		}
 
 		//Mesh->CheckValidity(true);
 	}
