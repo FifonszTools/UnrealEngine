@@ -12,7 +12,7 @@
 #define UE_API ENTITYSKELETALANIMATION_API
 
 // @import_as target for verse::skeletal_animation_retarget_method.
-UCLASS(Abstract)
+UCLASS(Abstract, MinimalAPI)
 class USkeletalAnimationRetargetMethodBase : public UObject
 {
 	GENERATED_BODY()
