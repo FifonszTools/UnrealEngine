@@ -1972,8 +1972,16 @@ static void GetMeshDescriptionLODWithCopiedVertexColors(
 	UELocal::CopyVertexColorsToLOD(SourceMesh, ColorOverlay, SourceMeshSpatial, LODMesh, DefaultColor);
 
 	FDynamicMeshToMeshDescription Converter2;
+	Converter2.ConversionOptions.SetToVertexColorsOnly();
 	Converter2.ConversionOptions.bTransformVtxColorsSRGBToLinear = true;
-	Converter2.UpdateVertexColors(&LODMesh, UpdatedMeshDescriptionOut);
+	if (Converter2.HaveMatchingElementCounts(&LODMesh, &UpdatedMeshDescriptionOut))
+	{
+		Converter2.UpdateVertexColors(&LODMesh, UpdatedMeshDescriptionOut);
+	}
+	else
+	{
+		UE_LOGF(LogGeometry, Warning, "UMeshVertexPaintTool: Could not copy vertex colors to LOD %d. Its triangles do not match the converted mesh.", static_cast<int32>(CopyToLOD));
+	}
 }
 
 

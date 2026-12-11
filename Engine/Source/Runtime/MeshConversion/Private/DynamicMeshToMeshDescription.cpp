@@ -51,8 +51,8 @@ namespace DynamicMeshToMeshDescriptionConversionHelper
 
 			int32 MeshInTriIdx = TriangleID.GetValue();
 			
-			if (Overlay->IsSetTriangle(MeshInTriIdx) && 
-				ensureMsgf(MeshInArg->IsTriangle(MeshInTriIdx), TEXT("Failed to set attributes from overlay; invalid TriIdx %d not found in mesh with %d Tri IDs and %d Tri Count"), MeshInTriIdx, MeshInArg->MaxTriangleID(), MeshInArg->TriangleCount()))
+			if (ensureMsgf(MeshInArg->IsTriangle(MeshInTriIdx), TEXT("Failed to set attributes from overlay; invalid TriIdx %d not found in mesh with %d Tri IDs and %d Tri Count"), MeshInTriIdx, MeshInArg->MaxTriangleID(), MeshInArg->TriangleCount()) &&
+				Overlay->IsSetTriangle(MeshInTriIdx))
 			{
 				FIndex3i OverlayEls = Overlay->GetTriangle(MeshInTriIdx);
 				if (!ensureMsgf(Overlay->IsElement(OverlayEls.A) && Overlay->IsElement(OverlayEls.B) && Overlay->IsElement(OverlayEls.C), TEXT("Failed to set attributes from overlay; invalid overlay triangle w/ indices (%d, %d, %d) on overlay with %d element IDs"), OverlayEls.A, OverlayEls.B, OverlayEls.C, Overlay->MaxElementID()))
@@ -503,8 +503,11 @@ void FDynamicMeshToMeshDescription::SetMaterialIDMapFromInverseMap(TArrayView<co
 
 bool FDynamicMeshToMeshDescription::HaveMatchingElementCounts(const FDynamicMesh3* DynamicMesh, const FMeshDescription* MeshDescription, bool bVerticesOnly, bool bAttributesOnly)
 {
-	bool bVerticesMatch = DynamicMesh->IsCompactV() && DynamicMesh->VertexCount() == MeshDescription->Vertices().Num();
-	bool bTrianglesMatch = DynamicMesh->IsCompactT() && DynamicMesh->TriangleCount() == MeshDescription->Triangles().Num();
+	// The in-place update uses mesh description IDs as dynamic mesh IDs. They only match when both sides are compact.
+	const bool bDescVerticesCompact = MeshDescription->Vertices().GetArraySize() == MeshDescription->Vertices().Num();
+	const bool bDescTrianglesCompact = MeshDescription->Triangles().GetArraySize() == MeshDescription->Triangles().Num();
+	bool bVerticesMatch = bDescVerticesCompact && DynamicMesh->IsCompactV() && DynamicMesh->VertexCount() == MeshDescription->Vertices().Num();
+	bool bTrianglesMatch = bDescTrianglesCompact && DynamicMesh->IsCompactT() && DynamicMesh->TriangleCount() == MeshDescription->Triangles().Num();
 	if (bVerticesOnly || (bAttributesOnly && !DynamicMesh->HasAttributes()))
 	{
 		return bVerticesMatch;
@@ -519,7 +522,7 @@ bool FDynamicMeshToMeshDescription::HaveMatchingElementCounts(const FDynamicMesh
 
 bool FDynamicMeshToMeshDescription::HaveMatchingElementCounts(const FDynamicMesh3* DynamicMesh, const FMeshDescription* MeshDescription)
 {
-	bool bUpdateAttributes = ConversionOptions.bUpdateNormals || ConversionOptions.bUpdateUVs;
+	bool bUpdateAttributes = ConversionOptions.bUpdateNormals || ConversionOptions.bUpdateUVs || ConversionOptions.bUpdateTangents || ConversionOptions.bUpdateVtxColors;
 	return HaveMatchingElementCounts(DynamicMesh, MeshDescription, !bUpdateAttributes, !ConversionOptions.bUpdatePositions);
 }
 
