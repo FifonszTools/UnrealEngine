@@ -9,6 +9,7 @@
 #include "WorldPartition/WorldPartitionBuilderHelpers.h"
 #include "WorldPartitionHLODsBuilder.generated.h"
 
+class FHLODActorDesc;
 class UExternalDataLayerAsset;
 
 enum class EHLODBuildStep : uint8
@@ -83,6 +84,15 @@ protected:
 	void CopyParentBranchHLODFile(UPackage* HLODActorPackage);
 
 private:
+	// Returns true when the build is limited to the HLOD actors chosen with -BuildHLODActors or -BuildHLODLayers.
+	bool HasHLODSelection() const;
+
+	// Returns true when this HLOD actor was chosen with -BuildHLODActors or -BuildHLODLayers.
+	bool IsHLODActorSelected(const FHLODActorDesc& HLODActorDesc, const FGuid& HLODActorGuid) const;
+
+	// Checks that every HLOD actor named with -BuildHLODActors exists in the world, and logs the ones that don't.
+	bool ValidateSelectedHLODActors() const;
+
 	UWorld* World;
 	class UWorldPartition* WorldPartition;
 	class FSourceControlHelper* SourceControlHelper;
@@ -101,6 +111,13 @@ private:
 	int32 ResumeBuildIndex;
 	FName HLODLayerToBuild;
 	FName HLODActorToBuild;
+
+	// HLOD actors chosen with -BuildHLODActors. An actor is named by its label or its package, or given by its guid.
+	TArray<FName> SelectedHLODActorNames;
+	TArray<FGuid> SelectedHLODActorGuids;
+
+	// HLOD layers chosen with -BuildHLODLayers.
+	TArray<FName> SelectedHLODLayers;
 
 	FString DistributedBuildWorkingDir;
 	FString DistributedBuildManifest;

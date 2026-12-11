@@ -192,10 +192,46 @@ UWorldPartitionHLODsBuilder::UWorldPartitionHLODsBuilder(const FObjectInitialize
 		GetParamValue("BuildHLODLayer=", HLODLayerToBuild);
 		GetParamValue("BuildSingleHLOD=", HLODActorToBuild);
 
-		if (!HLODActorToBuild.IsNone() || !HLODLayerToBuild.IsNone())
+		// -BuildHLODActors=A+B takes HLOD actor labels, packages or guids. -BuildHLODLayers=A+B takes HLOD layer names.
+		// Unlike -BuildSingleHLOD and -BuildHLODLayer, they also build the children and the parents of the chosen HLOD actors.
+		FString SelectedHLODActors;
+		if (GetParamValue("BuildHLODActors=", SelectedHLODActors))
+		{
+			TArray<FString> SelectedHLODActorEntries;
+			SelectedHLODActors.ParseIntoArray(SelectedHLODActorEntries, TEXT("+"));
+
+			for (const FString& SelectedHLODActorEntry : SelectedHLODActorEntries)
+			{
+				FGuid SelectedHLODActorGuid;
+				if (FGuid::Parse(SelectedHLODActorEntry, SelectedHLODActorGuid))
+				{
+					SelectedHLODActorGuids.Add(SelectedHLODActorGuid);
+				}
+				else
+				{
+					SelectedHLODActorNames.Add(FName(*SelectedHLODActorEntry));
+				}
+			}
+		}
+
+		FString SelectedHLODLayerNames;
+		if (GetParamValue("BuildHLODLayers=", SelectedHLODLayerNames))
+		{
+			TArray<FString> SelectedHLODLayerEntries;
+			SelectedHLODLayerNames.ParseIntoArray(SelectedHLODLayerEntries, TEXT("+"));
+
+			for (const FString& SelectedHLODLayerEntry : SelectedHLODLayerEntries)
+			{
+				SelectedHLODLayers.Add(FName(*SelectedHLODLayerEntry));
+			}
+		}
+
+		if (!HLODActorToBuild.IsNone() || !HLODLayerToBuild.IsNone() || HasHLODSelection())
 		{
 			BuildOptions |= EHLODBuildStep::HLOD_Build;
-			bForceBuild = bForceBuild || !HLODActorToBuild.IsNone();
+
+			// Naming HLOD actors forces their build. Choosing layers doesn't, unless -RebuildHLODs is there too.
+			bForceBuild = bForceBuild || !HLODActorToBuild.IsNone() || !SelectedHLODActorNames.IsEmpty() || !SelectedHLODActorGuids.IsEmpty();
 		}
 
 		// Default behavior without any option is to setup + build
@@ -1114,6 +1150,11 @@ bool UWorldPartitionHLODsBuilder::GetHLODActorsToBuild(TArray<FGuid>& HLODActors
 	}
 	else
 	{
+		if (!ValidateSelectedHLODActors())
+		{
+			return false;
+		}
+
 		// When getting HLOD Workloads during Build step, we don't want to consider Standalone HLOD Actors in Standalone HLOD Levels,
 		// as they'll be considered when the builder runs directly on those levels
 		TArray<FHLODWorkload> HLODWorkloads = GetHLODWorkloads(1, /*bShouldConsiderExternalHLODActors=*/false);
@@ -1121,6 +1162,108 @@ bool UWorldPartitionHLODsBuilder::GetHLODActorsToBuild(TArray<FGuid>& HLODActors
 	}
 
 	return bRet;
+}
+
+bool UWorldPartitionHLODsBuilder::HasHLODSelection() const
+{
+	return !SelectedHLODActorNames.IsEmpty() || !SelectedHLODActorGuids.IsEmpty() || !SelectedHLODLayers.IsEmpty();
+}
+
+bool UWorldPartitionHLODsBuilder::IsHLODActorSelected(const FHLODActorDesc& HLODActorDesc, const FGuid& HLODActorGuid) const
+{
+	return SelectedHLODLayers.Contains(HLODActorDesc.GetSourceHLODLayer().GetAssetName())
+		|| SelectedHLODActorNames.Contains(HLODActorDesc.GetActorLabel())
+		|| SelectedHLODActorNames.Contains(HLODActorDesc.GetActorPackage())
+		|| SelectedHLODActorGuids.Contains(HLODActorGuid);
+}
+
+bool UWorldPartitionHLODsBuilder::ValidateSelectedHLODActors() const
+{
+	if (SelectedHLODActorNames.IsEmpty() && SelectedHLODActorGuids.IsEmpty())
+	{
+		return true;
+	}
+
+	// A world using standalone HLODs keeps its HLOD actors in several HLOD worlds, and each one is built on its own.
+	// None of them can tell a wrong name from a name that belongs to another HLOD world.
+	if (bBuildingStandaloneHLOD || WorldPartition->IsStandaloneHLODWorld())
+	{
+		return true;
+	}
+
+	TSet<FName> MissingHLODActorNames(SelectedHLODActorNames);
+	TSet<FGuid> MissingHLODActorGuids(SelectedHLODActorGuids);
+
+	for (FActorDescContainerInstanceCollection::TIterator<AWorldPartitionHLOD> HLODIterator(WorldPartition); HLODIterator; ++HLODIterator)
+	{
+		MissingHLODActorNames.Remove(HLODIterator->GetActorLabel());
+		MissingHLODActorNames.Remove(HLODIterator->GetActorPackage());
+		MissingHLODActorGuids.Remove(HLODIterator->GetGuid());
+	}
+
+	const FString WorldPackageName = World->GetPackage()->GetName();
+
+	for (const FName& MissingHLODActorName : MissingHLODActorNames)
+	{
+		UE_LOGF(LogWorldPartitionHLODsBuilder, Error, "No HLOD actor with the label or package \"%ls\" (from -BuildHLODActors) in %ls, exiting...", *MissingHLODActorName.ToString(), *WorldPackageName);
+	}
+
+	for (const FGuid& MissingHLODActorGuid : MissingHLODActorGuids)
+	{
+		UE_LOGF(LogWorldPartitionHLODsBuilder, Error, "No HLOD actor with the guid \"%ls\" (from -BuildHLODActors) in %ls, exiting...", *MissingHLODActorGuid.ToString(), *WorldPackageName);
+	}
+
+	return MissingHLODActorNames.IsEmpty() && MissingHLODActorGuids.IsEmpty();
+}
+
+// Narrows the HLOD hierarchy down to the selected HLOD actors, their children and their parents.
+// A parent that was not selected itself only keeps the children that are built. Its other children are left as they are.
+static void KeepSelectedHLODsAndTheirRelatives(TMap<FGuid, TArray<FGuid>>& HLODParenting, const TSet<FGuid>& SelectedHLODs)
+{
+	TSet<FGuid> HLODsToKeep;
+
+	// Start with the selected HLOD actors and everything below them
+	TArray<FGuid> HLODsToVisit = SelectedHLODs.Array();
+	while (!HLODsToVisit.IsEmpty())
+	{
+		const FGuid HLODGuid = HLODsToVisit.Pop(EAllowShrinking::No);
+
+		// A child without an entry is an HLOD actor that is gone from the world, or that was filtered out. Leave it out.
+		const TArray<FGuid>* ChildHLODs = HLODParenting.Find(HLODGuid);
+		if (ChildHLODs && !HLODsToKeep.Contains(HLODGuid))
+		{
+			HLODsToKeep.Add(HLODGuid);
+			HLODsToVisit.Append(*ChildHLODs);
+		}
+	}
+
+	// Then add everything above them. A parent is added once one of its children is kept, so go on until nothing changes.
+	bool bAddedParentHLOD = true;
+	while (bAddedParentHLOD)
+	{
+		bAddedParentHLOD = false;
+
+		for (const TPair<FGuid, TArray<FGuid>>& Pair : HLODParenting)
+		{
+			if (!HLODsToKeep.Contains(Pair.Key) && Pair.Value.ContainsByPredicate([&HLODsToKeep](const FGuid& ChildHLODGuid) { return HLODsToKeep.Contains(ChildHLODGuid); }))
+			{
+				HLODsToKeep.Add(Pair.Key);
+				bAddedParentHLOD = true;
+			}
+		}
+	}
+
+	for (TMap<FGuid, TArray<FGuid>>::TIterator It = HLODParenting.CreateIterator(); It; ++It)
+	{
+		if (HLODsToKeep.Contains(It.Key()))
+		{
+			It.Value().RemoveAll([&HLODsToKeep](const FGuid& ChildHLODGuid) { return !HLODsToKeep.Contains(ChildHLODGuid); });
+		}
+		else
+		{
+			It.RemoveCurrent();
+		}
+	}
 }
 
 TArray<UWorldPartitionHLODsBuilder::FHLODWorkload> UWorldPartitionHLODsBuilder::GetHLODWorkloads(int32 NumWorkloads, bool bShouldConsiderExternalHLODActors) const
@@ -1146,7 +1289,10 @@ TArray<UWorldPartitionHLODsBuilder::FHLODWorkload> UWorldPartitionHLODsBuilder::
 		CacheUnsavedHLODActors(WorldPartition->GetWorld(), UnsavedHLODActors);
 	}
 
-	TFunction<void(const FHLODActorDesc&, const FGuid&, uint32)> ProcessHLODActor = [this, &HLODParenting, &HLODActorToWorldPartitionIndex, bShouldConsiderExternalHLODActors](const FHLODActorDesc& HLODActorDesc, const FGuid& ActorGuid, uint32 WorldPartitionIndex)
+	// HLOD actors chosen with -BuildHLODActors or -BuildHLODLayers
+	TSet<FGuid> SelectedHLODs;
+
+	TFunction<void(const FHLODActorDesc&, const FGuid&, uint32)> ProcessHLODActor = [this, &HLODParenting, &HLODActorToWorldPartitionIndex, &SelectedHLODs, bShouldConsiderExternalHLODActors](const FHLODActorDesc& HLODActorDesc, const FGuid& ActorGuid, uint32 WorldPartitionIndex)
 	{
 		// Filter by HLOD actor
 		if (!HLODActorToBuild.IsNone() && HLODActorDesc.GetActorLabel() != HLODActorToBuild)
@@ -1187,6 +1333,11 @@ TArray<UWorldPartitionHLODsBuilder::FHLODWorkload> UWorldPartitionHLODsBuilder::
 		else
 		{
 			HLODParenting.Add(ActorGuid);
+		}
+
+		if (IsHLODActorSelected(HLODActorDesc, ActorGuid))
+		{
+			SelectedHLODs.Add(ActorGuid);
 		}
 	};
 
@@ -1250,6 +1401,12 @@ TArray<UWorldPartitionHLODsBuilder::FHLODWorkload> UWorldPartitionHLODsBuilder::
 	else
 	{
 		ProcessWorldPartition(WorldPartition, 0);
+	}
+
+	if (HasHLODSelection())
+	{
+		KeepSelectedHLODsAndTheirRelatives(HLODParenting, SelectedHLODs);
+		UE_LOGF(LogWorldPartitionHLODsBuilder, Display, "#### %d HLOD actors selected, %d to build with their children and parents ####", SelectedHLODs.Num(), HLODParenting.Num());
 	}
 
 	// All child HLODs must be built before their parent HLOD
@@ -1353,6 +1510,18 @@ bool UWorldPartitionHLODsBuilder::ValidateWorkload(const FHLODWorkload& Workload
 	TSet<FGuid> ProcessedHLOD;
 	ProcessedHLOD.Reserve(NumHLODs);
 
+	// With -BuildHLODActors or -BuildHLODLayers, a parent can be rebuilt while some of its children are left as they are.
+	// Only its children that are part of the workload have to be built before it.
+	TSet<FGuid> SelectionWorkloadHLODs;
+	if (HasHLODSelection())
+	{
+		SelectionWorkloadHLODs.Reserve(NumHLODs);
+		for (const TArray<FGuid>& HLODActorArray : Workload.PerWorldHLODWorkloads)
+		{
+			SelectionWorkloadHLODs.Append(HLODActorArray);
+		}
+	}
+
 	// For each HLOD entry in the workload, validate that its children are found before itself
 	for (int32 WorldIndex = 0; WorldIndex < Workload.PerWorldHLODWorkloads.Num(); WorldIndex++)
 	{
@@ -1417,6 +1586,11 @@ bool UWorldPartitionHLODsBuilder::ValidateWorkload(const FHLODWorkload& Workload
 							continue;
 						}
 
+						if (HasHLODSelection() && !SelectionWorkloadHLODs.Contains(ChildHLODActorGuid))
+						{
+							continue;
+						}
+
 						UE_LOGF(LogWorldPartitionHLODsBuilder, Error, "Child HLOD actor (\"%ls\") missing or out of order in HLOD workload, exiting...", *ChildHLODActorGuid.ToString());
 						return false;
 					}
@@ -1432,6 +1606,11 @@ bool UWorldPartitionHLODsBuilder::ValidateWorkload(const FHLODWorkload& Workload
 							if (bTolerateDangling && !CurrentWorldPartition->GetActorDescInstance(ExternalChildHLODActorGuid))
 							{
 								UE_LOGF(LogWorldPartitionHLODsBuilder, Warning, "HLOD actor (\"%ls\") references external child (\"%ls\") that no longer exists in the world partition; rebuilding without it.", *HLODActorGuid.ToString(), *ExternalChildHLODActorGuid.ToString());
+								continue;
+							}
+
+							if (HasHLODSelection() && !SelectionWorkloadHLODs.Contains(ExternalChildHLODActorGuid))
+							{
 								continue;
 							}
 
