@@ -126,7 +126,9 @@ void FGpuTlsfSpanAllocatorAdapter::EnsureInitialized(int32 MinElements)
 
 	// Prefer the per-instance initial size when set; otherwise fall back to the shared CVar default.
 	const int32 ConfiguredMax = InitialMaxElements > 0 ? InitialMaxElements : FMath::Max(1, CVarGpuTlsfInitialMaxElements.GetValueOnAnyThread());
-	const uint64 InitialElements = (uint64)FMath::Max(ConfiguredMax, MinElements);
+	// One element is one block, and FGpuTlsfAllocator asserts on a pool below its minimum. A small configured size with a
+	// small first allocation would otherwise ask for one.
+	const uint64 InitialElements = (uint64)FMath::Max3(ConfiguredMax, MinElements, (int32)FGpuTlsfAllocator::MinPoolSizeInBlocks);
 
 	FGpuTlsfConfig Config;
 	Config.Size = InitialElements * BytesPerElement;
@@ -157,7 +159,13 @@ bool FGpuTlsfSpanAllocatorAdapter::GrowToFit(uint64 NeededBytes)
 
 int32 FGpuTlsfSpanAllocatorAdapter::Allocate(int32 Num)
 {
-	check(Num > 0);
+	check(Num >= 0);
+	if (Num == 0)
+	{
+		// FSpanAllocator hands out an offset for an empty span without reserving anything, and callers rely on it.
+		return HighWaterElements;
+	}
+
 	EnsureInitialized(Num);
 
 	const uint64 Bytes = (uint64)Num * BytesPerElement;
@@ -208,6 +216,12 @@ int32 FGpuTlsfSpanAllocatorAdapter::Allocate(int32 Num)
 
 void FGpuTlsfSpanAllocatorAdapter::Free(int32 BaseOffset, int32 Num)
 {
+	if (Num == 0)
+	{
+		// An empty span owns nothing, and its offset can be the start of a live span that must stay.
+		return;
+	}
+
 	FGpuTlsfAllocation Handle;
 	if (OffsetToHandle.RemoveAndCopyValue(BaseOffset, Handle))
 	{
@@ -266,7 +280,16 @@ int32 FGpuTlsfSpanAllocatorAdapter::GetSparselyAllocatedSize() const
 
 int32 FGpuTlsfSpanAllocatorAdapter::GetNumFreeSpans() const
 {
-	return bInitialized ? (int32)Tlsf.GetStats().FreeBlocks + PendingFrees.Num() : 0;
+	if (!bInitialized)
+	{
+		return 0;
+	}
+
+	// The free block above the highest live allocation is unused pool. FSpanAllocator trims that range away instead of
+	// counting it, and callers read a count above zero as holes between live spans.
+	const FGpuTlsfStats TlsfStats = Tlsf.GetStats();
+	const int32 NumTrailingFreeBlocks = Tlsf.GetUsedEndOffset() < TlsfStats.TotalBytes ? 1 : 0;
+	return (int32)TlsfStats.FreeBlocks - NumTrailingFreeBlocks + PendingFrees.Num();
 }
 
 #if DO_CHECK

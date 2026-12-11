@@ -65,6 +65,33 @@ bool FGpuTlsfSpanAllocatorAdapterDeferredFreeTest::RunTest(const FString& Parame
 	FullAllocator.Free(Whole, 1024);
 	const int32 Reused = FullAllocator.Allocate(1024);
 	TestEqual(TEXT("A full pool reuses pending spans before it grows"), Reused, Whole);
+
+	// The cases below are FSpanAllocator behavior that callers of the adapter depend on.
+	FGpuTlsfSpanAllocatorAdapter HoleAllocator(bGrowOnly, 1024);
+	TestEqual(TEXT("An unused allocator has no free spans"), HoleAllocator.GetNumFreeSpans(), 0);
+	const int32 Low = HoleAllocator.Allocate(16);
+	const int32 Middle = HoleAllocator.Allocate(16);
+	const int32 High = HoleAllocator.Allocate(16);
+	HoleAllocator.Consolidate();
+	TestEqual(TEXT("The unused pool above the live spans is not a free span"), HoleAllocator.GetNumFreeSpans(), 0);
+	HoleAllocator.Free(Middle, 16);
+	HoleAllocator.Consolidate();
+	TestEqual(TEXT("A hole between live spans is a free span"), HoleAllocator.GetNumFreeSpans(), 1);
+	HoleAllocator.Free(High, 16);
+	HoleAllocator.Consolidate();
+	TestEqual(TEXT("A hole that reaches the unused pool is not a free span"), HoleAllocator.GetNumFreeSpans(), 0);
+
+	const int32 Empty = HoleAllocator.Allocate(0);
+	TestTrue(TEXT("An empty span gets an offset"), Empty >= 0);
+	HoleAllocator.Free(Low, 0);
+	HoleAllocator.Consolidate();
+	TestEqual(TEXT("Freeing an empty span leaves the live span at the same offset alone"), HoleAllocator.GetSparselyAllocatedSize(), 16);
+	TestEqual(TEXT("Allocating an empty span reserves nothing"), HoleAllocator.GetMaxSize(), Low + 16);
+
+	FGpuTlsfSpanAllocatorAdapter TinyAllocator(bGrowOnly, 1);
+	const int32 First = TinyAllocator.Allocate(1);
+	const int32 Second = TinyAllocator.Allocate(1);
+	TestTrue(TEXT("A pool configured below the allocator's minimum still allocates"), First >= 0 && Second >= 0 && First != Second);
 	return true;
 }
 

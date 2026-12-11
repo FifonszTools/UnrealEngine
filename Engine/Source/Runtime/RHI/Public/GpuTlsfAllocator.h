@@ -109,6 +109,9 @@ public:
 	FGpuTlsfAllocator(const FGpuTlsfAllocator&) = delete;
 	FGpuTlsfAllocator& operator=(const FGpuTlsfAllocator&) = delete;
 
+	/** The smallest pool Initialize accepts, in blocks of the configured granularity. */
+	static constexpr uint32 MinPoolSizeInBlocks = 32;
+
 	/** Initialize the allocator over a GPU memory range. Must be called once. */
 	RHI_API void Initialize(const FGpuTlsfConfig& Config);
 
@@ -210,6 +213,7 @@ private:
 	// 32 second-level bins per first-level bin. Matches the canonical paper.
 	static constexpr uint32 SL_INDEX_COUNT_LOG2 = 5;
 	static constexpr uint32 SL_INDEX_COUNT      = 1u << SL_INDEX_COUNT_LOG2;
+	static_assert(MinPoolSizeInBlocks == SL_INDEX_COUNT, "The pool has to hold at least the small-block bucket.");
 
 	// Largest supported size class is (1 << FL_INDEX_MAX). The pool is capped at
 	// UINT32_MAX (4 GiB), so a raw size's top set bit is <= 31 — but MappingSearch

@@ -23,7 +23,7 @@
 // Set to 0 uses legacy FSpanAllocator
 // Set to 1 uses TLSF-backed adapter (same interface, grows on demand).
 #ifndef GPUSCENE_USE_TLSF_ALLOCATOR
-#define GPUSCENE_USE_TLSF_ALLOCATOR 0
+#define GPUSCENE_USE_TLSF_ALLOCATOR 1
 #endif
 
 #if GPUSCENE_USE_TLSF_ALLOCATOR

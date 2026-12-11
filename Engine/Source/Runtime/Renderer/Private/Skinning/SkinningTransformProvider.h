@@ -20,7 +20,7 @@
 // Set to 0 uses FSpanAllocator
 // Set to 1 uses TLSF adapter (same element-offset interface, grows on demand). Shared by the skinning scene extension and the anim-sequence / anim-bank transform providers.
 #ifndef SKINNING_USE_TLSF_ALLOCATOR
-#define SKINNING_USE_TLSF_ALLOCATOR 0
+#define SKINNING_USE_TLSF_ALLOCATOR 1
 #endif
 
 #if SKINNING_USE_TLSF_ALLOCATOR

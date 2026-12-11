@@ -19,7 +19,7 @@
 // Set to 0 uses legacy FSpanAllocator
 // Set to 1 uses TLSF adapter (same element-offset interface, grows on demand).
 #ifndef NANITE_MATERIALS_USE_TLSF_ALLOCATOR
-#define NANITE_MATERIALS_USE_TLSF_ALLOCATOR 0
+#define NANITE_MATERIALS_USE_TLSF_ALLOCATOR 1
 #endif
 
 #if NANITE_MATERIALS_USE_TLSF_ALLOCATOR

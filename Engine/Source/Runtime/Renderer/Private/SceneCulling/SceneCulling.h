@@ -19,9 +19,9 @@
 #include "ScenePrimitiveDataRenderer.h"
 
 // Selects the suballocator backing the scene-culling cell-chunk-id buffer.
-// 0 = FSpanAllocator; 1 = TLSF adapter (same element-offset interface, grows on demand). Default off.
+// 0 = FSpanAllocator; 1 = TLSF adapter (same element-offset interface, grows on demand).
 #ifndef SCENE_CULLING_USE_TLSF_ALLOCATOR
-#define SCENE_CULLING_USE_TLSF_ALLOCATOR 0
+#define SCENE_CULLING_USE_TLSF_ALLOCATOR 1
 #endif
 
 #if SCENE_CULLING_USE_TLSF_ALLOCATOR

@@ -576,7 +576,9 @@ FGpuTlsfAllocation FGpuTlsfAllocator::Allocate(uint64 Size, uint32 Alignment, co
 
 	if (BlockIdx == INDEX_NONE)
 	{
-		UE_LOGF(LogGpuTlsf, Warning,
+		// Not a warning: a caller that grows the pool on demand gets here on every growth, and the invalid handle already
+		// tells a caller with a fixed pool that it is full.
+		UE_LOGF(LogGpuTlsf, Verbose,
 			"FGpuTlsfAllocator '%ls': out of memory (requested %llu bytes, alignment %u).",
 			DebugName, (unsigned long long)Size, Alignment);
 		return FGpuTlsfAllocation{};

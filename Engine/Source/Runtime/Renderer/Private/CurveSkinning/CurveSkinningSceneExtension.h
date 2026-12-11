@@ -14,9 +14,9 @@
 #include "CurveSkinning/CurveSkinningDataProvider.h"
 
 // Selects the suballocator backing the curve-skinning rest/deformed GPU buffers.
-// 0 = FSpanAllocator; 1 = TLSF adapter (same element-offset interface, grows on demand). Default off.
+// 0 = FSpanAllocator; 1 = TLSF adapter (same element-offset interface, grows on demand).
 #ifndef CURVE_SKINNING_USE_TLSF_ALLOCATOR
-#define CURVE_SKINNING_USE_TLSF_ALLOCATOR 0
+#define CURVE_SKINNING_USE_TLSF_ALLOCATOR 1
 #endif
 
 #if CURVE_SKINNING_USE_TLSF_ALLOCATOR
