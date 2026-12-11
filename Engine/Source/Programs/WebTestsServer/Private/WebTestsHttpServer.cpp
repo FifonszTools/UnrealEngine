@@ -507,8 +507,15 @@ static bool HandleSslTestsRedirect(const FHttpServerRequest& Request, const FHtt
 // ---------------------------------------------------------------------------
 // Public entry point
 // ---------------------------------------------------------------------------
-static void BindRoutes(const TSharedRef<IHttpRouter>& Router)
+void StartHttpServer(uint32 Port)
 {
+	TSharedPtr<IHttpRouter> Router = FHttpServerModule::Get().GetHttpRouter(Port, /*bFailOnBindFailure=*/true);
+	if (!Router.IsValid())
+	{
+		UE_LOGF(LogHttpServer, Error, "Failed to bind HTTP router on port %d", Port);
+		return;
+	}
+
 	using EVerb = EHttpServerRequestVerbs;
 	const EVerb AllMethods = EVerb::VERB_GET | EVerb::VERB_POST | EVerb::VERB_PUT | EVerb::VERB_PATCH
 	                       | EVerb::VERB_DELETE | EVerb::VERB_OPTIONS | EVerb::VERB_HEAD | EVerb::VERB_TRACE | EVerb::VERB_CONNECT;
@@ -567,34 +574,7 @@ static void BindRoutes(const TSharedRef<IHttpRouter>& Router)
 	Router->BindRoute(FHttpPath(TEXT("/webtests/ssltests/redirect")),
 		EVerb::VERB_GET,
 		FHttpRequestHandler::CreateStatic(&HandleSslTestsRedirect));
-}
 
-void StartHttpServer(uint32 Port)
-{
-	TSharedPtr<IHttpRouter> Router = FHttpServerModule::Get().GetHttpRouter(Port, /*bFailOnBindFailure=*/true);
-	if (!Router.IsValid())
-	{
-		UE_LOGF(LogHttpServer, Error, "Failed to bind HTTP router on port %d", Port);
-		return;
-	}
-
-	BindRoutes(Router.ToSharedRef());
 	FHttpServerModule::Get().StartAllListeners();
 	UE_LOGF(LogHttpServer, Display, "HTTP server listening on http://0.0.0.0:%d/", Port);
-}
-
-bool StartHttpsServer(uint32 Port, const TSharedPtr<ISslServerContext>& TlsContext)
-{
-	// Before the listener exists, so the port never accepts a plaintext connection.
-	FHttpServerModule::Get().SetListenerTlsContext(Port, TlsContext);
-	TSharedPtr<IHttpRouter> Router = FHttpServerModule::Get().StartListener(Port);
-	if (!Router.IsValid())
-	{
-		UE_LOGF(LogHttpServer, Error, "Failed to bind HTTPS router on port %d", Port);
-		return false;
-	}
-
-	BindRoutes(Router.ToSharedRef());
-	UE_LOGF(LogHttpServer, Display, "HTTPS server listening on https://0.0.0.0:%d/", Port);
-	return true;
 }

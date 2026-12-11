@@ -12,7 +12,6 @@ public class HTTPServer : ModuleRules
                 "Core",
 				"HTTP",
 				"Sockets",
-				"SSL",
             }
         );
     }

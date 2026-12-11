@@ -13,8 +13,6 @@
 #include "Serialization/JsonWriter.h"
 #include "Sockets.h"
 #include "SocketSubsystem.h"
-#include "SslServer.h"
-#include "SslServerChannel.h"
 #include <atomic>
 
 DEFINE_LOG_CATEGORY_STATIC(LogWebTestsTlsProxy, Log, All);
@@ -81,9 +79,14 @@ namespace UE::WebTestsServer::Private
 
 	constexpr int32 ScenarioCount = static_cast<int32>(ETlsScenario::Count);
 
-	/** Offset from the base port, and key in /webtests/ssltests/info, of the port whose TLS the HTTP server terminates. */
-	constexpr int32 DirectHttpsPortOffset = ScenarioCount;
-	static const TCHAR* const DirectHttpsPortName = TEXT("direct_https");
+	struct FSslCtxDeleter
+	{
+		void operator()(SSL_CTX* Context) const
+		{
+			SSL_CTX_free(Context);
+		}
+	};
+	using FSslCtxPtr = TUniquePtr<SSL_CTX, FSslCtxDeleter>;
 
 	/** Byte FIFO that consumes from the front without moving the remaining bytes on every call. */
 	class FByteQueue
@@ -142,7 +145,7 @@ namespace UE::WebTestsServer::Private
 		FString Name;
 		uint32 Port = 0;
 		bool bClientMustReject = false;
-		TSharedPtr<ISslServerContext> Context;
+		FSslCtxPtr Context;
 		FUniqueSocket Socket;
 	};
 
@@ -195,9 +198,9 @@ namespace UE::WebTestsServer::Private
 	/**
 	 * One client connection on a TLS port.
 	 *
-	 * The TLS session is an ISslServerChannel: ciphertext received from the client socket goes into the channel,
-	 * and whatever outbound ciphertext the channel holds is sent to the client socket. Once the handshake completes,
-	 * the decrypted request headers decide the backend, and from then on plaintext is pumped in both directions.
+	 * The TLS engine works on memory BIOs: ciphertext received from the client socket is written into NetworkIn,
+	 * and whatever OpenSSL produces in NetworkOut is sent to the client socket. Once the handshake completes, the
+	 * decrypted request headers decide the backend, and from then on plaintext is pumped in both directions.
 	 * The backend connection is only opened after a successful handshake.
 	 */
 	class FTlsProxySession
@@ -211,6 +214,12 @@ namespace UE::WebTestsServer::Private
 			, HttpBackendPort(InHttpBackendPort)
 			, WsBackendPort(InWsBackendPort)
 		{
+		}
+
+		~FTlsProxySession()
+		{
+			// Also frees NetworkIn and NetworkOut, which SSL_set_bio handed over to Ssl.
+			SSL_free(Ssl);
 		}
 
 		FTlsProxySession(const FTlsProxySession&) = delete;
@@ -230,15 +239,25 @@ namespace UE::WebTestsServer::Private
 			Client->SetNonBlocking(true);
 			Client->SetNoDelay(true);
 
-			// The proxy runs TLS sessions itself, which outside the engine's own servers only a test server has reason to do.
-			PRAGMA_DISABLE_INTERNAL_WARNINGS
-			Channel = Listener.Context->CreateChannel();
-			PRAGMA_ENABLE_INTERNAL_WARNINGS
-			if (!Channel.IsValid())
+			Ssl = SSL_new(Listener.Context.Get());
+			BIO* NewNetworkIn = BIO_new(BIO_s_mem());
+			BIO* NewNetworkOut = BIO_new(BIO_s_mem());
+			if (Ssl == nullptr || NewNetworkIn == nullptr || NewNetworkOut == nullptr)
 			{
-				UE_LOGF(LogWebTestsTlsProxy, Error, "%ls: failed to create the TLS session", *Describe());
+				BIO_free(NewNetworkIn);
+				BIO_free(NewNetworkOut);
+				UE_LOGF(LogWebTestsTlsProxy, Error, "%ls: failed to create the TLS session: %ls", *Describe(), *ConsumeOpenSslErrors());
 				return false;
 			}
+
+			// An empty BIO means "no data yet" (retry), not end of stream. The end of the client stream is tracked
+			// separately through bClientReceiveClosed.
+			BIO_set_mem_eof_return(NewNetworkIn, -1);
+			BIO_set_mem_eof_return(NewNetworkOut, -1);
+			SSL_set_bio(Ssl, NewNetworkIn, NewNetworkOut);
+			NetworkIn = NewNetworkIn;
+			NetworkOut = NewNetworkOut;
+			SSL_set_accept_state(Ssl);
 			return true;
 		}
 
@@ -286,6 +305,7 @@ namespace UE::WebTestsServer::Private
 
 			if (State != EState::Done)
 			{
+				DrainNetworkOut();
 				SendToClient(Now, bOutDidWork);
 			}
 
@@ -301,7 +321,7 @@ namespace UE::WebTestsServer::Private
 	private:
 		enum class EState : uint8
 		{
-			/** Waiting for the TLS handshake to complete. */
+			/** Waiting for SSL_accept to complete. */
 			Handshake,
 			/** Handshake done, buffering decrypted bytes until the request headers are complete. */
 			SniffRequest,
@@ -347,10 +367,12 @@ namespace UE::WebTestsServer::Private
 			EnterState(EState::Close, Now);
 		}
 
-		/** Queues close_notify for the client and closes. */
+		/** Queues close_notify for the client and closes. Only valid once the handshake has completed. */
 		void ShutdownTlsAndClose(double Now)
 		{
-			Channel->Shutdown();
+			ERR_clear_error();
+			SSL_shutdown(Ssl);
+			ERR_clear_error();
 			BeginClose(Now);
 		}
 
@@ -385,7 +407,7 @@ namespace UE::WebTestsServer::Private
 			}
 
 			// Applies back pressure: no more ciphertext is accepted while the backend is not draining plaintext.
-			if (PlaintextToBackend.Num() >= MaxBufferedBytes || Channel->GetBufferedInboundSize() >= MaxBufferedBytes)
+			if (PlaintextToBackend.Num() >= MaxBufferedBytes || static_cast<int64>(BIO_ctrl_pending(NetworkIn)) >= MaxBufferedBytes)
 			{
 				return;
 			}
@@ -395,7 +417,7 @@ namespace UE::WebTestsServer::Private
 				int32 BytesRead = 0;
 				if (!Client->Recv(Buffer, IoChunkSize, BytesRead))
 				{
-					// End of stream or connection error. The channel has whatever was received before it.
+					// End of stream or connection error. OpenSSL sees whatever was received before it.
 					bClientReceiveClosed = true;
 					return;
 				}
@@ -404,7 +426,12 @@ namespace UE::WebTestsServer::Private
 					return;
 				}
 
-				Channel->ReceiveCiphertext(MakeConstArrayView(Buffer, BytesRead));
+				if (BIO_write(NetworkIn, Buffer, BytesRead) != BytesRead)
+				{
+					UE_LOGF(LogWebTestsTlsProxy, Error, "%ls: failed to buffer received data: %ls", *Describe(), *ConsumeOpenSslErrors());
+					Abort();
+					return;
+				}
 				bOutDidWork = true;
 				LastActivityTime = Now;
 			}
@@ -412,26 +439,28 @@ namespace UE::WebTestsServer::Private
 
 		void ContinueHandshake(double Now)
 		{
-			const ESslChannelResult Result = Channel->Handshake();
-			if (Result == ESslChannelResult::Ok)
+			ERR_clear_error();
+			const int Result = SSL_accept(Ssl);
+			if (Result == 1)
 			{
 				if (Listener.bClientMustReject)
 				{
 					// Still forwarded, so the client test sees a successful request and reports the missing validation.
 					// Some clients verify the certificate only after the handshake and close the connection then, which is
 					// why this is not a warning.
-					UE_LOGF(LogWebTestsTlsProxy, Display, "%ls: handshake completed although a validating client must reject this port; forwarding whatever the client sends (%ls)",
-						*Describe(), *Channel->GetProtocolName());
+					UE_LOGF(LogWebTestsTlsProxy, Display, "%ls: handshake completed although a validating client must reject this port; forwarding whatever the client sends (%hs)",
+						*Describe(), SSL_get_version(Ssl));
 				}
 				else
 				{
-					UE_LOGF(LogWebTestsTlsProxy, Verbose, "%ls: handshake completed (%ls, %ls)", *Describe(), *Channel->GetProtocolName(), *Channel->GetCipherName());
+					UE_LOGF(LogWebTestsTlsProxy, Verbose, "%ls: handshake completed (%hs, %hs)", *Describe(), SSL_get_version(Ssl), SSL_get_cipher_name(Ssl));
 				}
 				EnterState(EState::SniffRequest, Now);
 				return;
 			}
 
-			if (Result == ESslChannelResult::WouldBlock)
+			const int Error = SSL_get_error(Ssl, Result);
+			if (Error == SSL_ERROR_WANT_READ || Error == SSL_ERROR_WANT_WRITE)
 			{
 				if (bClientReceiveClosed)
 				{
@@ -442,8 +471,8 @@ namespace UE::WebTestsServer::Private
 			}
 
 			// Expected for every port a validating client must reject, so not reported as a server error.
-			UE_LOGF(LogWebTestsTlsProxy, Display, "%ls: TLS handshake failed: %ls", *Describe(), *Channel->GetErrorString());
-			// Whatever alert the channel queued is still sent before closing.
+			UE_LOGF(LogWebTestsTlsProxy, Display, "%ls: TLS handshake failed (SSL error %d): %ls", *Describe(), Error, *ConsumeOpenSslErrors());
+			// Whatever alert OpenSSL queued is still sent before closing.
 			BeginClose(Now);
 		}
 
@@ -452,14 +481,16 @@ namespace UE::WebTestsServer::Private
 			uint8 Buffer[IoChunkSize];
 			while (!bClientStreamEnded && PlaintextToBackend.Num() < MaxBufferedBytes && State != EState::Close && State != EState::Done)
 			{
-				int32 BytesRead = 0;
-				const ESslChannelResult Result = Channel->ReadPlaintext(MakeArrayView(Buffer, IoChunkSize), BytesRead);
-				if (Result == ESslChannelResult::Ok)
+				ERR_clear_error();
+				const int Result = SSL_read(Ssl, Buffer, IoChunkSize);
+				if (Result > 0)
 				{
-					DeliverPlaintext(Buffer, BytesRead, Now);
+					DeliverPlaintext(Buffer, Result, Now);
 					continue;
 				}
-				if (Result == ESslChannelResult::WouldBlock)
+
+				const int Error = SSL_get_error(Ssl, Result);
+				if (Error == SSL_ERROR_WANT_READ)
 				{
 					// Every complete record has been read. If the socket has also ended, nothing more can arrive.
 					if (bClientReceiveClosed)
@@ -468,14 +499,18 @@ namespace UE::WebTestsServer::Private
 					}
 					break;
 				}
-				if (Result == ESslChannelResult::Closed)
+				if (Error == SSL_ERROR_WANT_WRITE)
+				{
+					break;
+				}
+				if (Error == SSL_ERROR_ZERO_RETURN)
 				{
 					// close_notify from the client.
 					bClientStreamEnded = true;
 					break;
 				}
 
-				UE_LOGF(LogWebTestsTlsProxy, Display, "%ls: TLS read failed: %ls", *Describe(), *Channel->GetErrorString());
+				UE_LOGF(LogWebTestsTlsProxy, Display, "%ls: TLS read failed (SSL error %d): %ls", *Describe(), Error, *ConsumeOpenSslErrors());
 				Abort();
 				return;
 			}
@@ -604,7 +639,7 @@ namespace UE::WebTestsServer::Private
 			{
 				// Applies back pressure: the backend is not read while the client is not draining ciphertext.
 				if (PlaintextToClient.Num() >= MaxBufferedBytes
-					|| Channel->GetOutboundCiphertext().Num() >= MaxBufferedBytes)
+					|| ClientOut.Num() + static_cast<int64>(BIO_ctrl_pending(NetworkOut)) >= MaxBufferedBytes)
 				{
 					return;
 				}
@@ -630,37 +665,47 @@ namespace UE::WebTestsServer::Private
 		{
 			while (!PlaintextToClient.IsEmpty())
 			{
-				int32 BytesWritten = 0;
-				const ESslChannelResult Result = Channel->WritePlaintext(MakeConstArrayView(PlaintextToClient.GetData(), FMath::Min(PlaintextToClient.Num(), IoChunkSize)), BytesWritten);
-				if (Result == ESslChannelResult::Ok && BytesWritten > 0)
+				ERR_clear_error();
+				const int Result = SSL_write(Ssl, PlaintextToClient.GetData(), FMath::Min(PlaintextToClient.Num(), IoChunkSize));
+				if (Result > 0)
 				{
-					PlaintextToClient.Consume(BytesWritten);
+					PlaintextToClient.Consume(Result);
 					continue;
 				}
-				if (Result == ESslChannelResult::Ok || Result == ESslChannelResult::WouldBlock)
+
+				const int Error = SSL_get_error(Ssl, Result);
+				if (Error == SSL_ERROR_WANT_READ || Error == SSL_ERROR_WANT_WRITE)
 				{
 					// Retried with the same bytes on the next tick.
 					return;
 				}
 
-				UE_LOGF(LogWebTestsTlsProxy, Display, "%ls: TLS write failed: %ls", *Describe(), *Channel->GetErrorString());
+				UE_LOGF(LogWebTestsTlsProxy, Display, "%ls: TLS write failed (SSL error %d): %ls", *Describe(), Error, *ConsumeOpenSslErrors());
 				Abort();
 				return;
 			}
 		}
 
-		void SendToClient(double Now, bool& bOutDidWork)
+		void DrainNetworkOut()
 		{
-			while (true)
+			uint8 Buffer[IoChunkSize];
+			while (BIO_ctrl_pending(NetworkOut) > 0)
 			{
-				const TConstArrayView<uint8> Ciphertext = Channel->GetOutboundCiphertext();
-				if (Ciphertext.IsEmpty())
+				const int BytesRead = BIO_read(NetworkOut, Buffer, IoChunkSize);
+				if (BytesRead <= 0)
 				{
 					break;
 				}
+				ClientOut.Append(Buffer, BytesRead);
+			}
+		}
 
+		void SendToClient(double Now, bool& bOutDidWork)
+		{
+			while (!ClientOut.IsEmpty())
+			{
 				int32 BytesSent = 0;
-				if (!Client->Send(Ciphertext.GetData(), FMath::Min(Ciphertext.Num(), 4 * IoChunkSize), BytesSent))
+				if (!Client->Send(ClientOut.GetData(), FMath::Min(ClientOut.Num(), 4 * IoChunkSize), BytesSent))
 				{
 					if (IsLastSocketErrorWouldBlock())
 					{
@@ -675,7 +720,7 @@ namespace UE::WebTestsServer::Private
 					break;
 				}
 
-				Channel->ConsumeOutboundCiphertext(BytesSent);
+				ClientOut.Consume(BytesSent);
 				bOutDidWork = true;
 				LastActivityTime = Now;
 			}
@@ -684,7 +729,7 @@ namespace UE::WebTestsServer::Private
 		void ContinueClose(double Now)
 		{
 			const bool bTimedOut = Now - StateStartTime > CloseTimeoutSeconds;
-			if (!Channel->GetOutboundCiphertext().IsEmpty())
+			if (!ClientOut.IsEmpty())
 			{
 				if (bTimedOut)
 				{
@@ -740,9 +785,14 @@ namespace UE::WebTestsServer::Private
 		const uint32 WsBackendPort;
 		FString PeerDescription;
 
-		/** The TLS session with the client. Its outbound ciphertext is what waits to be sent to the client socket. */
-		TUniquePtr<ISslServerChannel> Channel;
+		SSL* Ssl = nullptr;
+		/** Ciphertext from the client, read by OpenSSL. Owned by Ssl. */
+		BIO* NetworkIn = nullptr;
+		/** Ciphertext produced by OpenSSL for the client. Owned by Ssl. */
+		BIO* NetworkOut = nullptr;
 
+		/** Ciphertext waiting to be sent to the client socket. */
+		FByteQueue ClientOut;
 		/** Decrypted client bytes waiting to be sent to the backend. */
 		FByteQueue PlaintextToBackend;
 		/** Backend bytes waiting to be encrypted for the client. */
@@ -754,7 +804,7 @@ namespace UE::WebTestsServer::Private
 		double StateStartTime = 0.0;
 		double LastActivityTime = 0.0;
 
-		/** The client socket reported end of stream or an error; everything it sent is in the channel. */
+		/** The client socket reported end of stream or an error; everything it sent is in NetworkIn. */
 		bool bClientReceiveClosed = false;
 		/** No more plaintext can come from the client (close_notify, or end of stream after the last record). */
 		bool bClientStreamEnded = false;
@@ -857,34 +907,74 @@ namespace UE::WebTestsServer::Private
 		std::atomic<bool> bStopRequested { false };
 	};
 
-	static TSharedPtr<ISslServerContext> CreateServerContext(const TCHAR* Name, const FWebTestsTlsCredential& Leaf, const FWebTestsTlsCredential* ChainCa, ESslServerProtocol MinimumProtocol, ESslServerProtocol MaximumProtocol, const TCHAR* AlpnProtocol = nullptr)
+	/** Whether a port also offers the cipher suites TLS 1.0 and 1.1 need, which OpenSSL 3 refuses by default */
+	enum class ELegacyCiphers : uint8
 	{
-		TArray<uint8> CertificateChainPem;
-		TArray<uint8> PrivateKeyPem;
-		if (!WebTestsTlsCredentialToPem(Leaf, ChainCa, CertificateChainPem, PrivateKeyPem))
+		Refuse,
+		Allow,
+	};
+
+	static FSslCtxPtr CreateServerContext(const TCHAR* Name, const FWebTestsTlsCredential& Leaf, const FWebTestsTlsCredential* ChainCa, int MinVersion, int MaxVersion, ELegacyCiphers LegacyCiphers)
+	{
+		ERR_clear_error();
+		FSslCtxPtr Context(SSL_CTX_new(TLS_server_method()));
+		if (!Context.IsValid())
 		{
-			UE_LOGF(LogWebTestsTlsProxy, Error, "%ls: failed to write the certificate chain: %ls", Name, *ConsumeOpenSslErrors());
+			UE_LOGF(LogWebTestsTlsProxy, Error, "%ls: failed to create the TLS context: %ls", Name, *ConsumeOpenSslErrors());
+			return nullptr;
+		}
+		SSL_CTX* const Ctx = Context.Get();
+
+		// Every connection performs a full handshake. A resumed session skips certificate verification and
+		// pinning on the client, which would let validation tests pass on the strength of an earlier connection.
+		SSL_CTX_set_options(Ctx, SSL_OP_NO_TICKET | SSL_OP_NO_RENEGOTIATION | SSL_OP_CIPHER_SERVER_PREFERENCE);
+		SSL_CTX_set_session_cache_mode(Ctx, SSL_SESS_CACHE_OFF);
+		SSL_CTX_set_num_tickets(Ctx, 0);
+
+		// NO_AUTO_CHAIN: only the chain set below is sent, never one OpenSSL builds by itself.
+		// The write modes let SSL_write be retried after the plaintext queue has moved in memory.
+		SSL_CTX_set_mode(Ctx, SSL_MODE_NO_AUTO_CHAIN | SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
+		SSL_CTX_set_verify(Ctx, SSL_VERIFY_NONE, nullptr);
+
+		if (LegacyCiphers == ELegacyCiphers::Allow)
+		{
+			// OpenSSL 3 refuses TLS 1.0 and 1.1 at security level 1 and above.
+			SSL_CTX_set_security_level(Ctx, 0);
+			if (SSL_CTX_set_cipher_list(Ctx, "DEFAULT:@SECLEVEL=0") != 1)
+			{
+				UE_LOGF(LogWebTestsTlsProxy, Display, "%ls: legacy cipher suites are not available: %ls", Name, *ConsumeOpenSslErrors());
+				return nullptr;
+			}
+		}
+
+		if (SSL_CTX_set_min_proto_version(Ctx, MinVersion) != 1 || SSL_CTX_set_max_proto_version(Ctx, MaxVersion) != 1)
+		{
+			UE_LOGF(LogWebTestsTlsProxy, Display, "%ls: the protocol versions are not available: %ls", Name, *ConsumeOpenSslErrors());
 			return nullptr;
 		}
 
-		FSslServerContextOptions Options;
-		Options.MinimumProtocol = MinimumProtocol;
-		Options.MaximumProtocol = MaximumProtocol;
-		// Every connection performs a full handshake. A resumed session skips certificate verification and
-		// pinning on the client, which would let validation tests pass on the strength of an earlier connection.
-		Options.bAllowSessionResumption = false;
-		if (AlpnProtocol != nullptr)
+		if (SSL_CTX_use_certificate(Ctx, Leaf.Certificate.Get()) != 1
+			|| SSL_CTX_use_PrivateKey(Ctx, Leaf.PrivateKey.Get()) != 1
+			|| SSL_CTX_check_private_key(Ctx) != 1
+			|| (ChainCa != nullptr && SSL_CTX_add1_chain_cert(Ctx, ChainCa->Certificate.Get()) != 1))
 		{
-			Options.AlpnProtocols.Add(AlpnProtocol);
+			UE_LOGF(LogWebTestsTlsProxy, Error, "%ls: failed to load the certificate chain: %ls", Name, *ConsumeOpenSslErrors());
+			return nullptr;
 		}
 
-		FString Error;
-		TSharedPtr<ISslServerContext> Context = ISslServerContext::Create(Options, CertificateChainPem, PrivateKeyPem, Error);
-		if (!Context.IsValid())
+		// A library built without some protocol versions accepts the version range above but has no cipher
+		// suite left to negotiate with.
+		SSL* Probe = SSL_new(Ctx);
+		STACK_OF(SSL_CIPHER)* SupportedCiphers = Probe ? SSL_get1_supported_ciphers(Probe) : nullptr;
+		const bool bHasCiphers = SupportedCiphers != nullptr && sk_SSL_CIPHER_num(SupportedCiphers) > 0;
+		sk_SSL_CIPHER_free(SupportedCiphers);
+		SSL_free(Probe);
+		if (!bHasCiphers)
 		{
-			// Not an error: a library built without some protocol versions cannot serve every scenario.
-			UE_LOGF(LogWebTestsTlsProxy, Display, "%ls: %ls", Name, *Error);
+			UE_LOGF(LogWebTestsTlsProxy, Display, "%ls: no cipher suite is available for the configured protocol versions: %ls", Name, *ConsumeOpenSslErrors());
+			return nullptr;
 		}
+
 		return Context;
 	}
 
@@ -916,7 +1006,7 @@ namespace UE::WebTestsServer::Private
 		return Socket;
 	}
 
-	static FString BuildInfoJson(const FWebTestsTlsPki& Pki, const uint32 (&Ports)[ScenarioCount], uint32 DirectHttpsPort)
+	static FString BuildInfoJson(const FWebTestsTlsPki& Pki, const uint32 (&Ports)[ScenarioCount])
 	{
 		FString Json;
 		TSharedRef<TJsonWriter<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>> Writer = TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Json);
@@ -936,7 +1026,6 @@ namespace UE::WebTestsServer::Private
 		{
 			Writer->WriteValue(ScenarioDescriptions[ScenarioIndex].Name, static_cast<int32>(Ports[ScenarioIndex]));
 		}
-		Writer->WriteValue(DirectHttpsPortName, static_cast<int32>(DirectHttpsPort));
 		Writer->WriteObjectEnd();
 
 		Writer->WriteArrayStart(TEXT("san"));
@@ -954,10 +1043,7 @@ namespace UE::WebTestsServer::Private
 	static TUniquePtr<FTlsProxyThread> GTlsProxy;
 	static FRunnableThread* GTlsProxyThread = nullptr;
 	static FString GSslTestInfoJson;
-	static FString GSslTestInfoJsonWithoutDirectHttpsPort;
 	static FString GSslTestRootPem;
-	static TSharedPtr<ISslServerContext> GDirectHttpsContext;
-	static uint32 GDirectHttpsPort = 0;
 }
 
 bool StartTlsProxies(const FWebTestsTlsSettings& Settings, uint32 HttpBackendPort, uint32 WsBackendPort)
@@ -970,9 +1056,9 @@ bool StartTlsProxies(const FWebTestsTlsSettings& Settings, uint32 HttpBackendPor
 		return true;
 	}
 
-	if (Settings.BasePort == 0 || Settings.BasePort > 65535 - DirectHttpsPortOffset)
+	if (Settings.BasePort == 0 || Settings.BasePort > 65535 - (ScenarioCount - 1))
 	{
-		UE_LOGF(LogWebTestsTlsProxy, Error, "-ssl_base_port=%u leaves no room for the %d TLS ports", Settings.BasePort, DirectHttpsPortOffset + 1);
+		UE_LOGF(LogWebTestsTlsProxy, Error, "-ssl_base_port=%u leaves no room for the %d TLS ports", Settings.BasePort, ScenarioCount);
 		return false;
 	}
 
@@ -998,23 +1084,24 @@ bool StartTlsProxies(const FWebTestsTlsSettings& Settings, uint32 HttpBackendPor
 	{
 		const FWebTestsTlsCredential* Leaf;
 		const FWebTestsTlsCredential* ChainCa;
-		ESslServerProtocol MinimumProtocol;
-		ESslServerProtocol MaximumProtocol;
+		int MinVersion;
+		int MaxVersion;
+		ELegacyCiphers LegacyCiphers;
 	};
 
 	// The mismatch scenarios differ from "valid" in one property only.
 	const FScenarioConfig Configs[] =
 	{
-		/* Valid */               { &Pki.ValidLeaf,               &Pki.Intermediate,          ESslServerProtocol::TLSv1_2, ESslServerProtocol::TLSv1_3 },
-		/* WrongHost */           { &Pki.WrongHostLeaf,           &Pki.Intermediate,          ESslServerProtocol::TLSv1_2, ESslServerProtocol::TLSv1_3 },
-		/* Expired */             { &Pki.ExpiredLeaf,             &Pki.Intermediate,          ESslServerProtocol::TLSv1_2, ESslServerProtocol::TLSv1_3 },
-		/* NotYetValid */         { &Pki.NotYetValidLeaf,         &Pki.Intermediate,          ESslServerProtocol::TLSv1_2, ESslServerProtocol::TLSv1_3 },
-		/* SelfSigned */          { &Pki.SelfSignedLeaf,          nullptr,                    ESslServerProtocol::TLSv1_2, ESslServerProtocol::TLSv1_3 },
-		/* UntrustedCa */         { &Pki.UntrustedLeaf,           &Pki.UntrustedIntermediate, ESslServerProtocol::TLSv1_2, ESslServerProtocol::TLSv1_3 },
-		/* MissingIntermediate */ { &Pki.MissingIntermediateLeaf, nullptr,                    ESslServerProtocol::TLSv1_2, ESslServerProtocol::TLSv1_3 },
-		/* Tls12Only */           { &Pki.ValidLeaf,               &Pki.Intermediate,          ESslServerProtocol::TLSv1_2, ESslServerProtocol::TLSv1_2 },
-		/* Tls13Only */           { &Pki.ValidLeaf,               &Pki.Intermediate,          ESslServerProtocol::TLSv1_3, ESslServerProtocol::TLSv1_3 },
-		/* LegacyTls */           { &Pki.ValidLeaf,               &Pki.Intermediate,          ESslServerProtocol::TLSv1,   ESslServerProtocol::TLSv1_1 },
+		/* Valid */               { &Pki.ValidLeaf,               &Pki.Intermediate,          TLS1_2_VERSION, TLS1_3_VERSION, ELegacyCiphers::Refuse },
+		/* WrongHost */           { &Pki.WrongHostLeaf,           &Pki.Intermediate,          TLS1_2_VERSION, TLS1_3_VERSION, ELegacyCiphers::Refuse },
+		/* Expired */             { &Pki.ExpiredLeaf,             &Pki.Intermediate,          TLS1_2_VERSION, TLS1_3_VERSION, ELegacyCiphers::Refuse },
+		/* NotYetValid */         { &Pki.NotYetValidLeaf,         &Pki.Intermediate,          TLS1_2_VERSION, TLS1_3_VERSION, ELegacyCiphers::Refuse },
+		/* SelfSigned */          { &Pki.SelfSignedLeaf,          nullptr,                    TLS1_2_VERSION, TLS1_3_VERSION, ELegacyCiphers::Refuse },
+		/* UntrustedCa */         { &Pki.UntrustedLeaf,           &Pki.UntrustedIntermediate, TLS1_2_VERSION, TLS1_3_VERSION, ELegacyCiphers::Refuse },
+		/* MissingIntermediate */ { &Pki.MissingIntermediateLeaf, nullptr,                    TLS1_2_VERSION, TLS1_3_VERSION, ELegacyCiphers::Refuse },
+		/* Tls12Only */           { &Pki.ValidLeaf,               &Pki.Intermediate,          TLS1_2_VERSION, TLS1_2_VERSION, ELegacyCiphers::Refuse },
+		/* Tls13Only */           { &Pki.ValidLeaf,               &Pki.Intermediate,          TLS1_3_VERSION, TLS1_3_VERSION, ELegacyCiphers::Refuse },
+		/* LegacyTls */           { &Pki.ValidLeaf,               &Pki.Intermediate,          TLS1_VERSION,   TLS1_1_VERSION, ELegacyCiphers::Allow },
 	};
 	static_assert(UE_ARRAY_COUNT(Configs) == ScenarioCount, "Every scenario needs a configuration");
 
@@ -1026,7 +1113,7 @@ bool StartTlsProxies(const FWebTestsTlsSettings& Settings, uint32 HttpBackendPor
 		const FScenarioConfig& Config = Configs[ScenarioIndex];
 		const uint32 Port = Settings.BasePort + ScenarioIndex;
 
-		TSharedPtr<ISslServerContext> Context = CreateServerContext(Description.Name, *Config.Leaf, Config.ChainCa, Config.MinimumProtocol, Config.MaximumProtocol);
+		FSslCtxPtr Context = CreateServerContext(Description.Name, *Config.Leaf, Config.ChainCa, Config.MinVersion, Config.MaxVersion, Config.LegacyCiphers);
 		if (!Context.IsValid())
 		{
 			UE_LOGF(LogWebTestsTlsProxy, Display, "TLS scenario %ls is unavailable and reported with port 0", Description.Name);
@@ -1057,12 +1144,7 @@ bool StartTlsProxies(const FWebTestsTlsSettings& Settings, uint32 HttpBackendPor
 		return false;
 	}
 
-	// The server speaks HTTP/1.x only, so this port refuses clients that insist on another protocol.
-	GDirectHttpsContext = CreateServerContext(DirectHttpsPortName, Pki.ValidLeaf, &Pki.Intermediate, ESslServerProtocol::TLSv1_2, ESslServerProtocol::TLSv1_3, TEXT("http/1.1"));
-	GDirectHttpsPort = GDirectHttpsContext.IsValid() ? Settings.BasePort + DirectHttpsPortOffset : 0;
-
-	GSslTestInfoJson = BuildInfoJson(Pki, Ports, GDirectHttpsPort);
-	GSslTestInfoJsonWithoutDirectHttpsPort = BuildInfoJson(Pki, Ports, 0);
+	GSslTestInfoJson = BuildInfoJson(Pki, Ports);
 	GSslTestRootPem = Pki.RootPem;
 
 	// The contexts hold their own references to the certificates and keys, so Pki can go out of scope.
@@ -1073,10 +1155,7 @@ bool StartTlsProxies(const FWebTestsTlsSettings& Settings, uint32 HttpBackendPor
 		UE_LOGF(LogWebTestsTlsProxy, Error, "Failed to start the TLS proxy thread");
 		GTlsProxy.Reset();
 		GSslTestInfoJson.Empty();
-		GSslTestInfoJsonWithoutDirectHttpsPort.Empty();
 		GSslTestRootPem.Empty();
-		GDirectHttpsContext.Reset();
-		GDirectHttpsPort = 0;
 		return false;
 	}
 
@@ -1098,27 +1177,7 @@ void StopTlsProxies()
 	}
 	GTlsProxy.Reset();
 	GSslTestInfoJson.Empty();
-	GSslTestInfoJsonWithoutDirectHttpsPort.Empty();
 	GSslTestRootPem.Empty();
-	GDirectHttpsContext.Reset();
-	GDirectHttpsPort = 0;
-}
-
-void WithdrawDirectHttpsPort()
-{
-	using namespace UE::WebTestsServer::Private;
-
-	GSslTestInfoJson = GSslTestInfoJsonWithoutDirectHttpsPort;
-	GDirectHttpsContext.Reset();
-	GDirectHttpsPort = 0;
-}
-
-TSharedPtr<ISslServerContext> GetDirectHttpsContext(uint32& OutPort)
-{
-	using namespace UE::WebTestsServer::Private;
-
-	OutPort = GDirectHttpsPort;
-	return GDirectHttpsContext;
 }
 
 bool GetSslTestInfo(FString& OutInfoJson, FString& OutRootPem)

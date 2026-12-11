@@ -355,10 +355,6 @@ static bool ParseInfoJson(const FString& Json, FSslTestEnv& Env, FString& OutErr
 		Env.Ports[Index] = (Port > 0 && Port <= 65535) ? static_cast<uint32>(Port) : 0;
 	}
 
-	int32 DirectHttpsPort = 0;
-	(*Ports)->TryGetNumberField(TEXT("direct_https"), DirectHttpsPort);
-	Env.DirectHttpsPort = (DirectHttpsPort > 0 && DirectHttpsPort <= 65535) ? static_cast<uint32>(DirectHttpsPort) : 0;
-
 	if (Env.GetPort(EScenario::Valid) == 0)
 	{
 		OutError = TEXT("info has no port for the valid scenario");

@@ -20,12 +20,6 @@ struct FHttpServerListenerConfig
 	int32 MaxConnectionsAcceptPerFrame = 1;
 	/** If true, call FSocket::SetReuseAddr when binding to allow the use of an already bound address/port */
 	bool bReuseAddressAndPort = false;
-	/** PEM file with the server certificate followed by its intermediate certificates. Set together with TlsPrivateKeyFile to serve the port over TLS. */
-	FString TlsCertificateChainFile;
-	/** PEM file with the private key of the server certificate, without a passphrase */
-	FString TlsPrivateKeyFile;
-	/** Whether the configuration names either TLS file, also with an empty value, which must not turn into a plaintext port */
-	bool bTlsConfigured = false;
 };
 
 struct FHttpServerConnectionConfig

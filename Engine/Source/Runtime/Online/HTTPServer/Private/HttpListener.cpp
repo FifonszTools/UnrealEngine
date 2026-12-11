@@ -3,65 +3,16 @@
 
 #include "HttpListener.h"
 #include "HttpConnection.h"
-#include "HttpConnectionStream.h"
 #include "HttpRequestHandler.h"
 #include "HttpRouter.h"
 #include "HttpServerConfig.h"
 
-#include "HAL/IConsoleManager.h"
 #include "Sockets.h"
 #include "Stats/Stats.h"
 #include "IPAddress.h"
-#include "SslServer.h"
-#include "SslServerChannel.h"
 #include "Templates/UnrealTemplate.h"
 
 DEFINE_LOG_CATEGORY(LogHttpListener)
-
-static TAutoConsoleVariable<FString> CVarHttpServerTlsMinimumVersion(
-	TEXT("HTTPServer.Tls.MinimumVersion"),
-	TEXT("1.2"),
-	TEXT("Oldest TLS version accepted by listeners configured with TlsCertificateChainFile: 1.2 or 1.3. Read when a listener starts.")
-);
-
-static TAutoConsoleVariable<bool> CVarHttpServerTlsSessionResumptionEnabled(
-	TEXT("HTTPServer.Tls.SessionResumptionEnabled"),
-	true,
-	TEXT("Whether clients of listeners configured with TlsCertificateChainFile may resume a TLS session instead of performing a full handshake. Read when a listener starts.")
-);
-
-static TAutoConsoleVariable<float> CVarHttpServerTlsCloseTimeoutSeconds(
-	TEXT("HTTPServer.Tls.CloseTimeoutSeconds"),
-	5.0f,
-	TEXT("How long a closed TLS connection keeps its socket for the client to take the end of the response and the TLS closure alert.")
-);
-
-namespace HttpListenerUtils
-{
-	/** Applies the HTTPServer.Tls.* console variables. Returns false if one of them holds a value this server does not support. */
-	static bool ReadTlsOptions(FSslServerContextOptions& OutOptions, FString& OutError)
-	{
-		const FString MinimumVersion = CVarHttpServerTlsMinimumVersion.GetValueOnGameThread();
-		if (MinimumVersion == TEXT("1.2"))
-		{
-			OutOptions.MinimumProtocol = ESslServerProtocol::TLSv1_2;
-		}
-		else if (MinimumVersion == TEXT("1.3"))
-		{
-			OutOptions.MinimumProtocol = ESslServerProtocol::TLSv1_3;
-		}
-		else
-		{
-			// RFC 8996 deprecates the older versions, and guessing a version for a mistyped value could weaken the port.
-			OutError = FString::Printf(TEXT("HTTPServer.Tls.MinimumVersion is '%s', expected 1.2 or 1.3"), *MinimumVersion);
-			return false;
-		}
-		OutOptions.bAllowSessionResumption = CVarHttpServerTlsSessionResumptionEnabled.GetValueOnGameThread();
-		// This server only speaks HTTP/1.x, and RFC 9325 section 3.8 asks servers to enforce the protocol they negotiate.
-		OutOptions.AlpnProtocols.Add(TEXT("http/1.1"));
-		return true;
-	}
-}
 
 FHttpListener::FHttpListener(uint32 InListenPort)
 { 
@@ -131,25 +82,6 @@ bool FHttpListener::StartListening()
 	}
 	BindAddress->SetPort(ListenPort);
 
-	// Loaded before the port opens, so a port configured for TLS never serves plaintext because its certificate failed to load.
-	ConfiguredTlsContext.Reset();
-	if (Config.bTlsConfigured)
-	{
-		FSslServerContextOptions TlsOptions;
-		FString TlsError;
-		if (HttpListenerUtils::ReadTlsOptions(TlsOptions, TlsError))
-		{
-			ConfiguredTlsContext = ISslServerContext::CreateFromFiles(TlsOptions, Config.TlsCertificateChainFile, Config.TlsPrivateKeyFile, TlsError);
-		}
-		if (!ConfiguredTlsContext.IsValid())
-		{
-			UE_LOGF(LogHttpListener, Error,
-				"HttpListener unable to serve port %u over TLS: %ls",
-				ListenPort, *TlsError);
-			return false;
-		}
-	}
-
 	FUniqueSocket NewSocket = SocketSubsystem->CreateUniqueSocket(NAME_Stream, TEXT("HttpListenerSocket"),
 		BindAddress->GetProtocolType());
 	if (!NewSocket)
@@ -193,14 +125,9 @@ bool FHttpListener::StartListening()
 	bIsListening = true;
 	ListenSocket = MoveTemp(NewSocket);
 	UE_LOGF(LogHttpListener, Log, 
-		"Created new HttpListener on %ls%ls", 
-		*BindAddress->ToString(true), (TlsContext.IsValid() || ConfiguredTlsContext.IsValid()) ? TEXT(" (TLS)") : TEXT(""));
+		"Created new HttpListener on %ls", 
+		*BindAddress->ToString(true));
 	return true;
-}
-
-void FHttpListener::SetTlsContext(const TSharedPtr<ISslServerContext>& InTlsContext)
-{
-	TlsContext = InTlsContext;
 }
 
 void FHttpListener::StopListening(bool bDeferActiveConnectionClose)
@@ -223,8 +150,6 @@ void FHttpListener::StopListening(bool bDeferActiveConnectionClose)
 	{
 		Connections.Empty();
 	}
-	// Nothing ticks these while stopped, so they close without sending the rest.
-	DropClosingStreams();
 }
 
 void FHttpListener::Tick(float DeltaTime)
@@ -246,15 +171,6 @@ void FHttpListener::Tick(float DeltaTime)
 	if (TickDepth == 1)
 	{
 		RemoveDestroyedConnections();
-		if (bIsListening)
-		{
-			TickClosingStreams(DeltaTime);
-		}
-		else
-		{
-			// A handler stopped the listener during this tick, after which the sweep above can still hand over streams.
-			DropClosingStreams();
-		}
 	}
 }
 
@@ -313,26 +229,9 @@ void FHttpListener::AcceptConnections()
 			}
 
 			IncomingConnection->SetNonBlocking(true);
-			const TSharedPtr<ISslServerContext>& AcceptTlsContext = TlsContext.IsValid() ? TlsContext : ConfiguredTlsContext;
-			if (!AcceptTlsContext.IsValid())
-			{
-				TSharedPtr<FHttpConnection> Connection = 
-					MakeShared<FHttpConnection>(IncomingConnection, Router, ListenPort, NumConnectionsAccepted++);
-				Connections.Add(Connection);
-				continue;
-			}
-
-			FUniqueSocket IncomingSocket(IncomingConnection, FSocketDeleter(ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM)));
-			TUniquePtr<ISslServerChannel> Channel = AcceptTlsContext->CreateChannel();
-			if (!Channel.IsValid())
-			{
-				// Dropping the connection is the only option, because the port must not serve it in plaintext.
-				UE_LOGF(LogHttpListener, Error,
-					"Unable to create a TLS session for a connection accepted on port %u", ListenPort);
-				continue;
-			}
-			TUniquePtr<IHttpConnectionStream> Stream = MakeUnique<FHttpSecureConnectionStream>(MoveTemp(IncomingSocket), MoveTemp(Channel));
-			Connections.Add(MakeShared<FHttpConnection>(MoveTemp(Stream), Router, ListenPort, NumConnectionsAccepted++));
+			TSharedPtr<FHttpConnection> Connection = 
+				MakeShared<FHttpConnection>(IncomingConnection, Router, ListenPort, NumConnectionsAccepted++);
+			Connections.Add(Connection);
 		}
 	}
 }
@@ -379,54 +278,9 @@ void FHttpListener::RemoveDestroyedConnections()
 	// Enforced rather than assumed, because reaping from a nested tick frees a connection whose own Tick is on the stack below the handler that pumped.
 	check(TickDepth == 1);
 
-	for (const TSharedPtr<FHttpConnection>& Connection : Connections)
-	{
-		if (EHttpConnectionState::Destroyed == Connection->GetState())
-		{
-			if (TUniquePtr<IHttpConnectionStream> Stream = Connection->ReleaseStreamForLingeringClose())
-			{
-				ClosingStreams.Add({ MoveTemp(Stream) });
-			}
-		}
-	}
-
 	// Not shrinking, because the pool oscillates and a realloc on every sweep would cost more than the slack.
 	Connections.RemoveAllSwap([](const TSharedPtr<FHttpConnection>& Connection)
 	{
 		return EHttpConnectionState::Destroyed == Connection->GetState();
 	}, EAllowShrinking::No);
-}
-
-void FHttpListener::TickClosingStreams(float DeltaTime)
-{
-	const float CloseTimeoutSeconds = CVarHttpServerTlsCloseTimeoutSeconds.GetValueOnGameThread();
-	for (int32 StreamIndex = ClosingStreams.Num() - 1; StreamIndex >= 0; --StreamIndex)
-	{
-		FClosingStream& ClosingStream = ClosingStreams[StreamIndex];
-		ClosingStream.ElapsedSeconds += DeltaTime;
-		const bool bSendFailed = !ClosingStream.Stream->Flush();
-		const int32 PendingSendSize = ClosingStream.Stream->GetPendingSendSize();
-		if (bSendFailed || PendingSendSize == 0 || ClosingStream.ElapsedSeconds > CloseTimeoutSeconds)
-		{
-			if (bSendFailed || PendingSendSize > 0)
-			{
-				// The client may report a truncated response, which nothing else on the server records.
-				UE_LOGF(LogHttpListener, Log,
-					"Closed connection on port %u did not take the end of its response, Reason: %ls, PendingBytes: %d",
-					ListenPort, bSendFailed ? TEXT("SendFailed") : TEXT("TimedOut"), PendingSendSize);
-			}
-			ClosingStreams.RemoveAtSwap(StreamIndex, EAllowShrinking::No);
-		}
-	}
-}
-
-void FHttpListener::DropClosingStreams()
-{
-	if (ClosingStreams.Num() > 0)
-	{
-		UE_LOGF(LogHttpListener, Log,
-			"HttpListener on port %u stopped before %d closed connections took the end of their response",
-			ListenPort, ClosingStreams.Num());
-		ClosingStreams.Empty();
-	}
 }

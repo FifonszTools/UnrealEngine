@@ -2,7 +2,6 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 #pragma once
 
-#include "HttpConnectionStream.h"
 #include "HttpConnectionTypes.h"
 #include "HttpRouter.h"
 #include "HttpServerConfig.h"
@@ -11,7 +10,6 @@
 struct FHttpConnection;
 struct FHttpPath;
 class FSocket;
-class ISslServerContext;
 
 DECLARE_LOG_CATEGORY_EXTERN(LogHttpListener, Log, All);
 
@@ -79,15 +77,6 @@ public:
 		return Router;
 	}
 
-	/**
-	 * Serves connections accepted from now on over TLS with the caller-supplied context, which takes
-	 * precedence over the certificate files of the listener configuration. Those files are still loaded when the
-	 * listener starts, because the port falls back to them when the context is cleared.
-	 *
-	 * @param InTlsContext The certificate and protocol settings, or nullptr to return to the listener configuration
-	 */
-	void SetTlsContext(const TSharedPtr<ISslServerContext>& InTlsContext);
-
 private:
 
 	/**
@@ -106,23 +95,6 @@ private:
 	 * Removes connections that have been destroyed
 	 */
 	void RemoveDestroyedConnections();
-
-	/**
-	 * Keeps sending what destroyed connections left in their streams, and closes the streams that are done
-	 *
-	 * @param DeltaTime The elapsed time since the last tick
-	 */
-	void TickClosingStreams(float DeltaTime);
-
-	/** Closes the streams in ClosingStreams without sending what they still hold */
-	void DropClosingStreams();
-
-	/** The stream of a destroyed connection that still holds the end of its response */
-	struct FClosingStream
-	{
-		TUniquePtr<IHttpConnectionStream> Stream;
-		float ElapsedSeconds = 0.0f;
-	};
 
 private:
 	
@@ -143,15 +115,6 @@ private:
 
 	/** The accepted connections */
 	FHttpConnectionPool Connections;
-
-	/** Streams of destroyed connections, kept until the client has taken the end of the response or HTTPServer.Tls.CloseTimeoutSeconds passed */
-	TArray<FClosingStream> ClosingStreams;
-
-	/** TLS settings supplied through SetTlsContext */
-	TSharedPtr<ISslServerContext> TlsContext;
-
-	/** TLS settings created by StartListening from the certificate files of the listener configuration */
-	TSharedPtr<ISslServerContext> ConfiguredTlsContext;
 
 	/** The total number of connections accepted by this listener */
 	uint32 NumConnectionsAccepted = 0;

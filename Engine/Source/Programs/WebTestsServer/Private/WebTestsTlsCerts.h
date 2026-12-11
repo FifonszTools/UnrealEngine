@@ -107,14 +107,5 @@ struct FWebTestsTlsPki
  */
 bool CreateWebTestsTlsPki(const FString& CaDirectory, const TArray<FString>& ExtraSubjectAltNames, FWebTestsTlsPki& OutPki);
 
-/**
- * Writes a credential as the PEM data ISslServerContext::Create takes.
- *
- * @param Leaf The certificate a port serves, and its private key.
- * @param ChainCa The certificate sent after the leaf, or nullptr to send the leaf alone.
- * @return false if the PEM data could not be written.
- */
-bool WebTestsTlsCredentialToPem(const FWebTestsTlsCredential& Leaf, const FWebTestsTlsCredential* ChainCa, TArray<uint8>& OutCertificateChainPem, TArray<uint8>& OutPrivateKeyPem);
-
 /** Returns the OpenSSL error queue of the calling thread as one string, and clears it. */
 FString ConsumeOpenSslErrors();

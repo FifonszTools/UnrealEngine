@@ -18,15 +18,13 @@ public class WebTestsServer : ModuleRules
 				"HTTPServer",
 				"WebSocketServer",
 				"Sockets",
-				"SSL",
 				"Json",
 			});
 
-		// The TLS test ports run on the engine-internal TLS sessions of the SSL module.
-		PrivateIncludePaths.Add("Runtime/Online/SSL/Internal");
-
-		// The certificate generation of the TLS test ports (WebTestsTlsCerts.cpp) calls OpenSSL directly. The TLS
-		// sessions themselves (WebTestsTlsProxy.cpp) come from the SSL module.
+		// The TLS test proxy (WebTestsTlsProxy.cpp) and its certificate generation (WebTestsTlsCerts.cpp)
+		// call OpenSSL directly. The SSL include path is only for SslIncludes.h, which includes the OpenSSL
+		// headers in the right order; nothing links against the SSL module itself.
 		AddEngineThirdPartyPrivateStaticDependencies(Target, "OpenSSL");
+		PrivateIncludePathModuleNames.Add("SSL");
 	}
 }

@@ -15,7 +15,6 @@
 
 class FHttpListener;
 class IHttpRouter;
-class ISslServerContext;
 class FHttpServerModuleImpl;
 
 DECLARE_LOG_CATEGORY_EXTERN(LogHttpServerModule, Log, All);
@@ -64,23 +63,6 @@ public:
 
 	/** Returns true if this port's registered listener is listening and owns Router. Does not start or create a listener. Game thread only. */
 	HTTPSERVER_API bool IsListening(uint32 Port, const TSharedPtr<IHttpRouter>& Router) const;
-
-	/**
-	 * Serves a port over TLS (https) with a TLS context built in code, for every caller that shares the port.
-	 * For a certificate in PEM files, setting TlsCertificateChainFile and TlsPrivateKeyFile in the port's
-	 * ListenerOverrides entry of [HTTPServer.Listeners] needs no code. Such a listener does not start if the files
-	 * cannot be loaded. The HTTPServer.Tls.MinimumVersion and HTTPServer.Tls.SessionResumptionEnabled console
-	 * variables apply to it and not to a context set here, which has its own options. The files of such an entry are
-	 * loaded even while a context set here takes precedence over them, so they still have to be loadable.
-	 *
-	 * Applies to connections accepted after the call, so set it before the listener starts to never serve the port in
-	 * plaintext. The setting stays with the port when its listener is stopped, restarted or replaced. A context whose
-	 * ALPN protocols are "http/1.1" is recommended, because this server speaks nothing else. Game thread only.
-	 *
-	 * @param Port        The listener's bound port
-	 * @param TlsContext  The certificate and protocol settings. nullptr returns the port to its ini configuration.
-	 */
-	HTTPSERVER_API void SetListenerTlsContext(uint32 Port, const TSharedPtr<ISslServerContext>& TlsContext);
 
 	/**
 	 * FTSTicker callback

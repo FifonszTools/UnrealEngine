@@ -3,7 +3,6 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "HttpConnectionContext.h"
-#include "HttpConnectionStream.h"
 
 struct FHttpServerRequest;
 struct FHttpConnection;
@@ -19,14 +18,7 @@ public:
 	/**
 	 * Constructor
 	 *
-	 * @param InStream The underlying connection, which must outlive this context
-	 */
-	explicit FHttpConnectionRequestReadContext(IHttpConnectionStream& InStream);
-
-	/**
-	 * Constructor for reading straight from a plain socket
-	 *
-	 * @param InSocket The underlying connection, which the caller keeps ownership of
+	 * @param Socket The underlying connection
 	 */
 	FHttpConnectionRequestReadContext(FSocket* InSocket);
 
@@ -47,19 +39,10 @@ public:
 	}
 
 	/**
-	 * Resets the internal state, keeping the bytes of a pipelined request.
+	 * Resets the internal state.
 	 * Should be called for every read.
 	 */
 	void ResetContext();
-
-	/**
-	 * Determines whether the start of the next request was received together with the last one, so that it can be
-	 * read without the connection having anything to deliver.
-	 */
-	bool HasPipelinedBytes() const
-	{
-		return PipelinedBytes.Num() > 0;
-	}
 
 	/**
 	 * Get the time in seconds spent waiting for the socket to be readable.
@@ -146,10 +129,8 @@ private:
 
 private:
 
-	/** Set only by the socket constructor, which has to supply the stream itself */
-	TUniquePtr<IHttpConnectionStream> OwnedStream;
 	/** The underlying connection */
-	IHttpConnectionStream& Stream;
+	FSocket* Socket;
 	/** Internal request state. */
 	TSharedPtr<FHttpServerRequest> Request;
 	/** Whether the header has been fully parsed */
@@ -158,12 +139,8 @@ private:
 	bool bParseBodyComplete = false;
 	/** State variable which stores incoming header bytes */
 	TArray<uint8> HeaderBytes;
-	/** Bytes received after the end of the request being read, which start the next one */
-	TArray<uint8> PipelinedBytes;
 	/** State variable which tracks bytes read for an incoming request */
 	int32 IncomingRequestBodyBytesToRead = 0;
-	/** Bytes of the terminator of an empty chunked body still expected, for a request that announced a chunked body */
-	int32 ChunkedTerminatorBytesToRead = 0;
 	/** The time spent waiting for the socket to be readable. */
 	float SecondsWaitingForReadableSocket = 0.f;
 };

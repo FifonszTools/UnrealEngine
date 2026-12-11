@@ -3,7 +3,6 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "HttpConnectionContext.h"
-#include "HttpConnectionStream.h"
 #include "HttpServerHttpVersion.h"
 #include "HttpServerResponse.h"
 
@@ -20,14 +19,7 @@ public:
 	/**
 	 * Constructor
 	 *
-	 * @param InStream The underlying connection, which must outlive this context
-	 */
-	explicit FHttpConnectionResponseWriteContext(IHttpConnectionStream& InStream);
-
-	/**
-	 * Constructor for writing straight to a plain socket
-	 *
-	 * @param InSocket The underlying connection, which the caller keeps ownership of
+	 * @param InSocket The underlying connection
 	 */
 	FHttpConnectionResponseWriteContext(FSocket* InSocket);
 
@@ -38,12 +30,6 @@ public:
 	 * @return The state of the write context
      */
 	EHttpConnectionContextState WriteStream(float DeltaTime);
-
-	/** Restarts the write timeout, for progress the connection makes on bytes this context already handed to its stream */
-	void ResetElapsedIdleTime()
-	{
-		ElapsedIdleTime = 0.0f;
-	}
 
 	/**
 	 * Resets the internal state.  
@@ -221,10 +207,8 @@ private:
 
 private:
 
-	/** Set only by the socket constructor, which has to supply the stream itself */
-	TUniquePtr<IHttpConnectionStream> OwnedStream;
 	/** The underlying connection */
-	IHttpConnectionStream& Stream;
+	FSocket* Socket;
 	/** The response to write */
 	TUniquePtr<FHttpServerResponse> Response;
 	/** State  */

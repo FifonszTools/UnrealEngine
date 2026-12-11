@@ -78,8 +78,6 @@ const FHttpServerListenerConfig FHttpServerConfig::GetListenerConfig(uint32 Port
 	// Apply per-port ini overrides
 	for(FString ListenerConfigStr : CacheListenerConfigs)
 	{
-		// File paths can contain the parentheses removed below.
-		const FString UnstrippedListenerConfigStr = ListenerConfigStr;
 		ListenerConfigStr.TrimStartAndEndInline();
 		ListenerConfigStr.ReplaceInline(TEXT("("), TEXT(""));
 		ListenerConfigStr.ReplaceInline(TEXT(")"), TEXT(""));
@@ -102,9 +100,6 @@ const FHttpServerListenerConfig FHttpServerConfig::GetListenerConfig(uint32 Port
 			FParse::Value(*ListenerConfigStr, TEXT("ConnectionsBacklogSize="), Config.ConnectionsBacklogSize);
 			FParse::Value(*ListenerConfigStr, TEXT("MaxConnectionsAcceptPerFrame="), Config.MaxConnectionsAcceptPerFrame);
 			FParse::Bool(*ListenerConfigStr, TEXT("ReuseAddressAndPort="), Config.bReuseAddressAndPort);
-			FParse::Value(*UnstrippedListenerConfigStr, TEXT("TlsCertificateChainFile="), Config.TlsCertificateChainFile);
-			FParse::Value(*UnstrippedListenerConfigStr, TEXT("TlsPrivateKeyFile="), Config.TlsPrivateKeyFile);
-			Config.bTlsConfigured = UnstrippedListenerConfigStr.Contains(TEXT("TlsCertificateChainFile=")) || UnstrippedListenerConfigStr.Contains(TEXT("TlsPrivateKeyFile="));
 			break;
 		}
 	}

@@ -553,21 +553,6 @@ FString ConsumeOpenSslErrors()
 	return Errors.IsEmpty() ? FString(TEXT("no OpenSSL error reported")) : Errors;
 }
 
-bool WebTestsTlsCredentialToPem(const FWebTestsTlsCredential& Leaf, const FWebTestsTlsCredential* ChainCa, TArray<uint8>& OutCertificateChainPem, TArray<uint8>& OutPrivateKeyPem)
-{
-	using namespace UE::WebTestsServer::Private;
-
-	TArray<uint8> ChainCaPem;
-	if (!CertificateToPem(Leaf.Certificate.Get(), OutCertificateChainPem)
-		|| !PrivateKeyToPem(Leaf.PrivateKey.Get(), OutPrivateKeyPem)
-		|| (ChainCa != nullptr && !CertificateToPem(ChainCa->Certificate.Get(), ChainCaPem)))
-	{
-		return false;
-	}
-	OutCertificateChainPem.Append(ChainCaPem);
-	return true;
-}
-
 bool CreateWebTestsTlsPki(const FString& CaDirectory, const TArray<FString>& ExtraSubjectAltNames, FWebTestsTlsPki& OutPki)
 {
 	using namespace UE::WebTestsServer::Private;

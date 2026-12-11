@@ -96,9 +96,6 @@ struct FSslTestEnv
 	}
 
 	uint32 Ports[static_cast<int32>(EScenario::Count)] = {};
-
-	/** The port where the server's HTTP server terminates TLS itself with the valid chain, or 0 when the server does not serve it */
-	uint32 DirectHttpsPort = 0;
 };
 
 /**
