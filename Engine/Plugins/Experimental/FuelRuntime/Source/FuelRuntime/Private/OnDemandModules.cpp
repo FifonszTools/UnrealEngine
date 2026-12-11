@@ -3,9 +3,11 @@
 
 #include "OnDemandModules.h"
 
+#include "Algo/AnyOf.h"
 #include "Algo/StableSort.h"
 #include "AssetRegistry/AssetData.h"
 #include "AssetRegistry/IAssetRegistry.h"
+#include "Containers/Map.h"
 #include "Containers/Set.h"
 #include "Engine/AssetManager.h"
 #include "FuelPythonSupport.h"
@@ -22,15 +24,23 @@
 #include "PluginDescriptor.h"
 #include "PluginReferenceDescriptor.h"
 #include "Fuel.h"
+#include "UObject/Class.h"
 #include "UObject/CoreRedirects.h"
 #include "UObject/Package.h"
+#include "UObject/TopLevelAssetPath.h"
 #include "UObject/UObjectGlobals.h"
+
+#include <atomic>
 
 namespace UE::Fuel::OnDemandModules
 {
 	// Modules that failed to load. Never asked for again: a failed load frees the module's DLL, and loading it a second
 	// time re-registers its classes, which is fatal.
 	static TSet<FName> GFailedModules;
+
+	// Modules started by anyone, on any thread. Only a module starting registers new classes, so a package whose
+	// dependencies the asset registry held back for an unregistered class is worth reading again only once this has moved.
+	static std::atomic<int32> GNumModulesStarted = 0;
 
 	// Set by the boot's OnPostEngineInit broadcast; a module started after it has missed its handlers.
 	static bool GBootPostEngineInitDone = false;
@@ -238,24 +248,32 @@ namespace UE::Fuel::OnDemandModules
 		}
 	}
 
-	// Start the runtime and uncooked-only modules of a plugin, in loading phase order, as boot would have: an uncooked-only
-	// module's classes come with its runtime module's (UAFUncookedOnly started alone crashed at shutdown), and a runtime
-	// module's subsystems expect its startup to have run.
-	static void LoadPluginModules(const IPlugin& Plugin)
+	// Plugin's runtime and uncooked-only modules that boot would start in this configuration, in the order boot starts
+	// them within the plugin: a phase at a time, and within a phase as the plugin lists them. Plugins don't list their
+	// modules in phase order (Niagara lists its PreDefault modules ahead of its PostConfigInit ones). A None loading phase
+	// opts out of automatic loading; StartModule still loads such a module when it is the one asked for.
+	static TArray<const FModuleDescriptor*> GetBootModules(const IPlugin& Plugin)
 	{
 		TArray<const FModuleDescriptor*> Modules;
 		for (const FModuleDescriptor& Candidate : Plugin.GetDescriptor().Modules)
 		{
 			const bool bStartedWithPlugin = Candidate.Type == EHostType::Runtime || Candidate.Type == EHostType::RuntimeNoCommandlet
 				|| Candidate.Type == EHostType::RuntimeAndProgram || Candidate.Type == EHostType::UncookedOnly;
-			// A None loading phase opts out of automatic loading; StartModule still loads such a module when it is the one asked for
 			if (bStartedWithPlugin && Candidate.LoadingPhase != ELoadingPhase::None && Candidate.IsLoadedInCurrentConfiguration())
 			{
 				Modules.Add(&Candidate);
 			}
 		}
-		Algo::StableSortBy(Modules, [](const FModuleDescriptor* Descriptor) { return Descriptor->LoadingPhase; });
-		for (const FModuleDescriptor* Module : Modules)
+		Algo::StableSortBy(Modules, &FModuleDescriptor::LoadingPhase);
+		return Modules;
+	}
+
+	// Start the runtime and uncooked-only modules of a plugin, in loading phase order, as boot would have: an uncooked-only
+	// module's classes come with its runtime module's (UAFUncookedOnly started alone crashed at shutdown), and a runtime
+	// module's subsystems expect its startup to have run.
+	static void LoadPluginModules(const IPlugin& Plugin)
+	{
+		for (const FModuleDescriptor* Module : GetBootModules(Plugin))
 		{
 			LoadModuleOnce(Module->Name);
 		}
@@ -314,6 +332,7 @@ namespace UE::Fuel::OnDemandModules
 			}
 		};
 
+		TArray<FName> LaterOwnerModules;
 		if (TSharedPtr<IPlugin> OwnerPlugin = IPluginManager::Get().GetModuleOwnerPlugin(Module))
 		{
 			const FModuleDescriptor* Descriptor = OwnerPlugin->GetDescriptor().Modules.FindByPredicate([Module](const FModuleDescriptor& Candidate) { return Candidate.Name == Module; });
@@ -323,10 +342,38 @@ namespace UE::Fuel::OnDemandModules
 			}
 			TSet<FString> Visited = { OwnerPlugin->GetName() };
 			LoadPluginDependencyModules(*OwnerPlugin, Visited);
-			LoadPluginModules(*OwnerPlugin);
+
+			// The plugin's own runtime and uncooked-only modules start around Module in the order boot starts them within
+			// the plugin, since a module commonly assumes the ones before it have started (NiagaraEditor registers
+			// Niagara types that only exist once Niagara has started), and an uncooked-only module's classes come with
+			// its runtime module's (UAFUncookedOnly started alone crashed at shutdown). Those after it start whether or
+			// not it does. Descriptors share one array, so pointer order is listing order.
+			for (const FModuleDescriptor* OwnerModule : GetBootModules(*OwnerPlugin))
+			{
+				if (OwnerModule == Descriptor)
+				{
+					continue;
+				}
+				const bool bStartsBefore = !Descriptor
+					|| OwnerModule->LoadingPhase < Descriptor->LoadingPhase
+					|| (OwnerModule->LoadingPhase == Descriptor->LoadingPhase && OwnerModule < Descriptor);
+				if (bStartsBefore)
+				{
+					LoadModuleOnce(OwnerModule->Name);
+				}
+				else
+				{
+					LaterOwnerModules.Add(OwnerModule->Name);
+				}
+			}
 		}
 
-		if (LoadModuleOnce(Module))
+		const bool bLoaded = LoadModuleOnce(Module);
+		for (const FName OwnerModule : LaterOwnerModules)
+		{
+			LoadModuleOnce(OwnerModule);
+		}
+		if (bLoaded)
 		{
 			UE_LOGF(LogFuel, Display, "Loaded module '%ls' for %.*ls", *Module.ToString(), Reason.Len(), Reason.GetData());
 			return true;
@@ -336,21 +383,65 @@ namespace UE::Fuel::OnDemandModules
 	}
 
 	// Packages whose imports have been looked at. A package's imports only change when it is saved again, and saving
-	// in this host only adds imports of modules that are already running.
+	// in this host only adds imports of modules that are already running. Like the rest of the import walk's state,
+	// game thread only, with no lock: StartModulesForPackage leaves it alone off the game thread, as modules can only
+	// start there, and the shutdown cleanup empties it there.
 	static TSet<FName> GCheckedPackages;
+
+	// The registry holds back the dependencies of an asset whose class isn't registered, so a package of a class from a
+	// module that hasn't started reads as having none. Such a package isn't left checked after its first read: its header
+	// is read again once a module has started, by this walk or the next one that reaches it, and after that only while a
+	// read names a module to start for a missing class (see StartModulesForPackage). The value is GNumModulesStarted when
+	// the package was read: until a module starts, reading it again would find the same, though the registry may have
+	// released the dependencies on a tick of its own.
+	static TMap<FName, int32> GPackagesToReread;
+
+	// Starting a module can load packages of its own. Their imports are that module's business: its build dependencies
+	// are already loaded, and walking from there would start modules inside another module's startup. The import hook
+	// covers them.
+	static bool GInWalk = false;
+
+	// Whether the registry may be holding back Package's dependencies: none of its assets are recorded yet, or one's
+	// class isn't registered. Adds the packages of such classes, the one import the walk can still learn of. A renamed
+	// class is looked for under its new name, as the registry does, or the package would be read again for nothing.
+	static bool MayHaveWithheldDependencies(const IAssetRegistry& AssetRegistry, FName Package, TArray<FName>& OutClassPackages)
+	{
+		TArray<FAssetData> Assets;
+		AssetRegistry.GetAssetsByPackageName(Package, Assets, /*bIncludeOnlyOnDiskAssets*/ true, /*bSkipARFilteredAssets*/ false);
+		bool bMayHaveWithheld = Assets.IsEmpty();
+		for (const FAssetData& Asset : Assets)
+		{
+			if (Asset.AssetClassPath.IsNull())
+			{
+				continue;
+			}
+			FTopLevelAssetPath ClassPath = Asset.AssetClassPath;
+			const FCoreRedirectObjectName RedirectedClass = FCoreRedirects::GetRedirectedName(ECoreRedirectFlags::Type_Class, FCoreRedirectObjectName(ClassPath));
+			if (RedirectedClass.IsValid())
+			{
+				ClassPath = FTopLevelAssetPath(RedirectedClass.ToString());
+			}
+			if (!FindObject<UClass>(ClassPath))
+			{
+				OutClassPackages.Add(ClassPath.GetPackageName());
+				bMayHaveWithheld = true;
+			}
+		}
+		return bMayHaveWithheld;
+	}
 
 	static void StartModulesForPackage(FStringView PackageNameView)
 	{
-		// Async loads can be requested from any thread, and modules only start on the game thread
+		// Async loads can be requested from any thread. A load requested off the game thread isn't walked: by the time
+		// the game thread could start its modules, the load is already under way. The import hook starts them for the
+		// imports that resolve on the game thread.
 		if (!IsInGameThread())
 		{
+			UE_LOGF(LogFuel, Verbose, "Not checking the imports of %.*ls: its load was requested off the game thread", PackageNameView.Len(), PackageNameView.GetData());
 			return;
 		}
 
-		// Starting a module can load packages of its own. Their imports are that module's business: its build
-		// dependencies are already loaded, and walking from here would start modules inside another module's startup.
-		static bool bInWalk = false;
-		if (bInWalk)
+		if (GInWalk)
 		{
 			return;
 		}
@@ -358,6 +449,12 @@ namespace UE::Fuel::OnDemandModules
 		// Scripts released by an earlier walk and not run yet: this load may be one of them loading content that
 		// needs another, already walked, so it is checked and walks nothing
 		UE::Fuel::PythonSupport::RunStartupScriptsForImports();
+
+		// StartModule can also be entered from Python or the import hook, outside a walk
+		if (GStartModuleDepth > 0)
+		{
+			return;
+		}
 
 		const FName RootPackage(PackageNameView);
 		if (GCheckedPackages.Contains(RootPackage) || FPackageName::IsScriptPackage(PackageNameView) || FPackageName::IsMemoryPackage(PackageNameView))
@@ -376,76 +473,146 @@ namespace UE::Fuel::OnDemandModules
 		{
 			UE::Fuel::PythonSupport::RunStartupScriptsForImports();
 		};
-		TGuardValue<bool> WalkGuard(bInWalk, true);
+		TGuardValue<bool> WalkGuard(GInWalk, true);
 
 		const double StartTime = FPlatformTime::Seconds();
 		int32 NumPackages = 0;
 		int32 NumHeaderReads = 0;
+		int32 NumRereads = 0;
 		TArray<FName> Pending = { RootPackage };
 		TArray<FName> ScriptPackages;
 		TArray<FName> Dependencies;
-		while (!Pending.IsEmpty())
+		TArray<FName> PackagesWithWithheldDependencies;
+		TArray<FName> PackagesSkippedUntilModulesStart;
+		TStringBuilder<256> Reason;
+		Reason << TEXT("asset ") << PackageNameView;
+		for (;;)
 		{
-			const FName Package = Pending.Pop(EAllowShrinking::No);
-			bool bAlreadyChecked = false;
-			GCheckedPackages.Add(Package, &bAlreadyChecked);
-			if (bAlreadyChecked)
+			const int32 NumModulesStartedBeforePass = GNumModulesStarted;
+			while (!Pending.IsEmpty())
 			{
-				continue;
-			}
+				const FName Package = Pending.Pop(EAllowShrinking::No);
 
-			++NumPackages;
-			FNameBuilder PackageName(Package);
-			if (FPackageName::IsScriptPackage(PackageName.ToView()))
-			{
-				ScriptPackages.Add(Package);
-				continue;
-			}
-			// Python types a held-back plugin start-up script defines: run the script before the package that imports them loads
-			if (UE::Fuel::PythonSupport::ReleaseStartupScriptForPackage(PackageName.ToView()))
-			{
-				continue;
-			}
+				// Its dependencies were held back, and no module has started since to register the class they were held
+				// back for. It is read again once one has, in a later pass of this walk if this pass starts one; if the
+				// registry has released them on a tick of its own, it is walked as usual
+				const int32* NumModulesStartedWhenRead = GPackagesToReread.Find(Package);
+				if (NumModulesStartedWhenRead && *NumModulesStartedWhenRead == GNumModulesStarted)
+				{
+					Dependencies.Reset();
+					AssetRegistry->GetDependencies(Package, Dependencies, UE::AssetRegistry::EDependencyCategory::Package, UE::AssetRegistry::EDependencyQuery::Hard);
+					if (Dependencies.IsEmpty())
+					{
+						PackagesSkippedUntilModulesStart.Add(Package);
+						continue;
+					}
+					GPackagesToReread.Remove(Package);
+					NumModulesStartedWhenRead = nullptr;
+				}
 
-			// A package already in memory resolved its imports when it loaded
-			if (FPackageName::IsMemoryPackage(PackageName.ToView()) || FindObjectFast<UPackage>(nullptr, Package))
-			{
-				continue;
-			}
-
-			// Only a gathered package has its imports recorded; one the registry has only seen as another package's
-			// dependency, or not at all, has its header read now
-			if (!AssetRegistry->GetAssetPackageDataCopy(Package).IsSet())
-			{
-				FString Filename;
-				if (!FPackageName::DoesPackageExist(PackageName.ToString(), &Filename))
+				bool bAlreadyChecked = false;
+				GCheckedPackages.Add(Package, &bAlreadyChecked);
+				if (bAlreadyChecked)
 				{
 					continue;
 				}
-				AssetRegistry->ScanFilesSynchronous({ Filename });
-				++NumHeaderReads;
+
+				const bool bReread = NumModulesStartedWhenRead != nullptr;
+				if (bReread)
+				{
+					GPackagesToReread.Remove(Package);
+					++NumRereads;
+				}
+				else
+				{
+					++NumPackages;
+				}
+				FNameBuilder PackageName(Package);
+				if (FPackageName::IsScriptPackage(PackageName.ToView()))
+				{
+					ScriptPackages.Add(Package);
+					continue;
+				}
+				// Python types a held-back plugin start-up script defines: run the script before the package that imports them loads
+				if (UE::Fuel::PythonSupport::ReleaseStartupScriptForPackage(PackageName.ToView()))
+				{
+					continue;
+				}
+
+				// A package already in memory resolved its imports when it loaded
+				if (FPackageName::IsMemoryPackage(PackageName.ToView()) || FindObjectFast<UPackage>(nullptr, Package))
+				{
+					continue;
+				}
+
+				// Only a gathered package has its imports recorded; one the registry has only seen as another package's
+				// dependency, or not at all, has its header read now. The re-read is forced: the gatherer skips a file it
+				// has already read, and the registry only retries held back dependencies on a later tick
+				if (bReread || !AssetRegistry->GetAssetPackageDataCopy(Package).IsSet())
+				{
+					FString Filename;
+					if (!FPackageName::DoesPackageExist(PackageName.ToString(), &Filename))
+					{
+						continue;
+					}
+					AssetRegistry->ScanFilesSynchronous({ Filename }, /*bForceRescan*/ bReread);
+					++NumHeaderReads;
+				}
+
+				Dependencies.Reset();
+				AssetRegistry->GetDependencies(Package, Dependencies, UE::AssetRegistry::EDependencyCategory::Package, UE::AssetRegistry::EDependencyQuery::Hard);
+				// After a re-read, read again only for a /Script package of a missing class that no walk has checked: checking
+				// it starts the module that may register the class, and each is checked once. Otherwise the class may never
+				// register (its module isn't built, or the class is gone), and the import hook still starts the modules the
+				// package imports as it loads. MayHaveWithheldDependencies runs on a re-read too, for those packages
+				if (Dependencies.IsEmpty() && MayHaveWithheldDependencies(*AssetRegistry, Package, Dependencies))
+				{
+					const bool bNamesModuleToStart = Algo::AnyOf(Dependencies, [](FName ClassPackage)
+					{
+						return !GCheckedPackages.Contains(ClassPackage) && FPackageName::IsScriptPackage(FNameBuilder(ClassPackage).ToView());
+					});
+					if (!bReread || bNamesModuleToStart)
+					{
+						PackagesWithWithheldDependencies.Add(Package);
+					}
+				}
+				Pending.Append(Dependencies);
 			}
 
-			Dependencies.Reset();
-			AssetRegistry->GetDependencies(Package, Dependencies, UE::AssetRegistry::EDependencyCategory::Package, UE::AssetRegistry::EDependencyQuery::Hard);
-			Pending.Append(Dependencies);
-		}
-
-		UE_LOGF(LogFuel, Verbose, "Checked the imports of %d packages for %.*ls (%d headers read) in %.2fms",
-			NumPackages, PackageNameView.Len(), PackageNameView.GetData(), NumHeaderReads, (FPlatformTime::Seconds() - StartTime) * 1000.0);
-
-		// Monolithic builds register every linked module's classes and /Script package at startup, so a present
-		// /Script package doesn't mean its module has started; the module's own state is what counts
-		TStringBuilder<256> Reason;
-		Reason << TEXT("asset ") << PackageNameView;
-		for (const FName ScriptPackage : ScriptPackages)
-		{
-			const FName Module = FPackageName::GetShortFName(ScriptPackage);
-			if (!FModuleManager::Get().IsModuleLoaded(Module) && FModuleManager::Get().ModuleExists(*Module.ToString()))
+			// A present /Script package doesn't mean its module has started: a monolithic build registers the classes of
+			// every module a loaded one links against (or of every linked module, with -NoDelayedTypes), and a modular
+			// build those of a library loaded only as another module's import. The module's own state is what counts
+			for (const FName ScriptPackage : ScriptPackages)
 			{
-				StartModule(Module, Reason.ToView());
+				const FName Module = FPackageName::GetShortFName(ScriptPackage);
+				if (!FModuleManager::Get().IsModuleLoaded(Module) && FModuleManager::Get().ModuleExists(*Module.ToString()))
+				{
+					StartModule(Module, Reason.ToView());
+				}
+			}
+			ScriptPackages.Reset();
+
+			for (const FName Package : PackagesWithWithheldDependencies)
+			{
+				GCheckedPackages.Remove(Package);
+				GPackagesToReread.Add(Package, NumModulesStartedBeforePass);
+			}
+			if (GNumModulesStarted == NumModulesStartedBeforePass)
+			{
+				break;
+			}
+			Pending = MoveTemp(PackagesWithWithheldDependencies);
+			Pending.Append(PackagesSkippedUntilModulesStart);
+			PackagesWithWithheldDependencies.Reset();
+			PackagesSkippedUntilModulesStart.Reset();
+			if (Pending.IsEmpty())
+			{
+				break;
 			}
 		}
+
+		UE_CLOGF(NumPackages + NumRereads > 0, LogFuel, Verbose, "Checked the imports of %d packages for %.*ls (%d headers read, %d packages read again) in %.2fms",
+			NumPackages, PackageNameView.Len(), PackageNameView.GetData(), NumHeaderReads, NumRereads, (FPlatformTime::Seconds() - StartTime) * 1000.0);
 	}
 
 	void StartModulesForPackageLoads()
@@ -458,8 +625,8 @@ namespace UE::Fuel::OnDemandModules
 		{
 			StartModulesForPackage(PackageName);
 		});
-		// The walk misses packages queued off the game thread or loaded by a module's startup. The loader still resolves
-		// their imports on the game thread, and the import names the module.
+		// The walk misses packages queued off the game thread or loaded by a module's startup. Those of their imports the
+		// loader resolves on the game thread name the module.
 		const FDelegateHandle ImportHandle = FCoreUObjectDelegates::OnImportScriptPackage.AddLambda([](FName ScriptPackage)
 		{
 			const FName Module = FPackageName::GetShortFName(ScriptPackage);
@@ -513,6 +680,11 @@ namespace UE::Fuel::OnDemandModules
 		});
 		const FDelegateHandle ModulesChangedHandle = FModuleManager::Get().OnModulesChanged().AddLambda([](FName Module, EModuleChangeReason Reason)
 		{
+			if (Reason == EModuleChangeReason::ModuleLoaded)
+			{
+				++GNumModulesStarted;
+			}
+
 			if (Reason == EModuleChangeReason::ModuleUnloaded)
 			{
 				DropQueuedPostEngineInitBindings(Module);
@@ -544,6 +716,7 @@ namespace UE::Fuel::OnDemandModules
 			FCoreUObjectDelegates::OnImportScriptPackage.Remove(ImportHandle);
 			FCoreDelegates::GetOnPostEngineInit().Remove(PostEngineInitHandle);
 			GCheckedPackages.Empty();
+			GPackagesToReread.Empty();
 			GPluginsWithUnmergedConfigs.Empty();
 			GPendingPostEngineInit.Empty();
 			GDeferredPostEngineInit.Empty();

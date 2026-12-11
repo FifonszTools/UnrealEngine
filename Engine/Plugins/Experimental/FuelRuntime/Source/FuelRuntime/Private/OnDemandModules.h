@@ -14,10 +14,11 @@
 namespace UE::Fuel::OnDemandModules
 {
 	/**
-	 * Starts Module, after the runtime and uncooked-only modules of the plugins its own plugin depends on and of its own
-	 * plugin, each plugin's in loading phase order. The OnPostEngineInit handlers the started modules add run once they
-	 * are all up. Skips a module its plugin says this host shouldn't load (server- or program-only, other platforms)
-	 * and doesn't retry one that failed. Reason says who needed it, for the log. Game thread only.
+	 * Starts Module, after the runtime and uncooked-only modules of the plugins its own plugin depends on, each plugin's
+	 * in loading phase order, along with its own plugin's runtime and uncooked-only modules, each before or after Module
+	 * as boot orders them within the plugin. The OnPostEngineInit handlers the started modules add run once they are all
+	 * up. Skips a module its plugin says this host shouldn't load (server- or program-only, other platforms) and doesn't
+	 * retry one that failed. Reason says who needed it, for the log. Game thread only.
 	 *
 	 * @return Whether Module is started.
 	 */
