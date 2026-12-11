@@ -234,6 +234,14 @@ namespace UE::UAF::Private
 		return Binding.FunctionCall.Call(Instance, *ScriptComponent, MakeArrayView(&ReturnValue, 1));
 	}
 
+	// Calls a native binding's function and writes its return value, or the member its path names, into ReturnValue's memory.
+	// A member path the editor didn't resolve, one step for each segment, isn't followed, so the call doesn't read the whole result instead.
+	static bool TryResolveNativeBinding(const FUAFPropertyBinding& Binding, FUAFAssetInstance& Instance, const FFunctionArg& ReturnValue)
+	{
+		return !Binding.NativeCall.IsNone() && Binding.NativeMemberPath.Num() == Binding.SubPropertyPath.NumSegments()
+			&& Binding.NativeCall.Call(Instance, Binding.NativeMemberPath, ReturnValue);
+	}
+
 	// Resolves the binding of a simple bindable, one whose GetValue returns its ConstantValue property's type, into OutMem.
 	// OutMem holds a value of ValueType, and ValueProperty describes it.
 	// Returns false when there is no binding or it can't be resolved, so the caller uses the constant instead.
@@ -260,6 +268,8 @@ namespace UE::UAF::Private
 		case EUAFBindingSourceType::Function:
 			return !Binding->FunctionCall.IsNone()
 				&& TryResolveFunctionBinding(*Binding, Instance, FFunctionArg::TypedReturnValue(ValueProperty, OutMem));
+		case EUAFBindingSourceType::Native:
+			return TryResolveNativeBinding(*Binding, Instance, FFunctionArg::TypedReturnValue(ValueProperty, OutMem));
 		default:
 			checkNoEntry();	// Unsupported binding type
 		}
@@ -290,25 +300,58 @@ namespace UE::UAF::Private
 		return Bindable.GetConstantValue();
 	}
 
+	// The simple bindables, each with its ConstantValue property.
+	static TConstArrayView<TPair<const UScriptStruct*, const FProperty*>> GetSimpleValueProperties()
+	{
+		static const TArray<TPair<const UScriptStruct*, const FProperty*>> ValueProperties =
+		{
+			{ FBindableBool::StaticStruct(), GetConstantValueProperty<FBindableBool>() },
+			{ FBindableFloat::StaticStruct(), GetConstantValueProperty<FBindableFloat>() },
+			{ FBindableDouble::StaticStruct(), GetConstantValueProperty<FBindableDouble>() },
+			{ FBindableInt32::StaticStruct(), GetConstantValueProperty<FBindableInt32>() },
+			{ FBindableInt64::StaticStruct(), GetConstantValueProperty<FBindableInt64>() },
+			{ FBindableByte::StaticStruct(), GetConstantValueProperty<FBindableByte>() },
+			{ FBindableName::StaticStruct(), GetConstantValueProperty<FBindableName>() },
+			{ FBindableVector::StaticStruct(), GetConstantValueProperty<FBindableVector>() },
+			{ FBindableQuat::StaticStruct(), GetConstantValueProperty<FBindableQuat>() },
+			{ FBindableTransform::StaticStruct(), GetConstantValueProperty<FBindableTransform>() },
+		};
+		return ValueProperties;
+	}
+
 	const FProperty* FindSimpleValueProperty(const UScriptStruct* InBindableStruct)
 	{
 		static const TMap<const UScriptStruct*, const FProperty*> ValueProperties = []()
 		{
 			TMap<const UScriptStruct*, const FProperty*> Map;
-			Map.Add(FBindableBool::StaticStruct(), GetConstantValueProperty<FBindableBool>());
-			Map.Add(FBindableFloat::StaticStruct(), GetConstantValueProperty<FBindableFloat>());
-			Map.Add(FBindableDouble::StaticStruct(), GetConstantValueProperty<FBindableDouble>());
-			Map.Add(FBindableInt32::StaticStruct(), GetConstantValueProperty<FBindableInt32>());
-			Map.Add(FBindableInt64::StaticStruct(), GetConstantValueProperty<FBindableInt64>());
-			Map.Add(FBindableByte::StaticStruct(), GetConstantValueProperty<FBindableByte>());
-			Map.Add(FBindableName::StaticStruct(), GetConstantValueProperty<FBindableName>());
-			Map.Add(FBindableVector::StaticStruct(), GetConstantValueProperty<FBindableVector>());
-			Map.Add(FBindableQuat::StaticStruct(), GetConstantValueProperty<FBindableQuat>());
-			Map.Add(FBindableTransform::StaticStruct(), GetConstantValueProperty<FBindableTransform>());
+			for (const TPair<const UScriptStruct*, const FProperty*>& ValueProperty : GetSimpleValueProperties())
+			{
+				Map.Add(ValueProperty.Key, ValueProperty.Value);
+			}
 			return Map;
 		}();
 
 		return ValueProperties.FindRef(InBindableStruct);
+	}
+
+	const FProperty* FindSimpleValuePropertyForType(const FAnimNextParamType& InType)
+	{
+		using FTypedProperty = TPair<FAnimNextParamType, const FProperty*>;
+		static const TArray<FTypedProperty> ValueProperties = []()
+		{
+			TArray<FTypedProperty> Properties;
+			for (const TPair<const UScriptStruct*, const FProperty*>& ValueProperty : GetSimpleValueProperties())
+			{
+				Properties.Emplace(FAnimNextParamType::FromProperty(ValueProperty.Value), ValueProperty.Value);
+			}
+			return Properties;
+		}();
+
+		const FTypedProperty* ValueProperty = ValueProperties.FindByPredicate([&InType](const FTypedProperty& InTypedProperty)
+		{
+			return InTypedProperty.Key == InType;
+		});
+		return ValueProperty != nullptr ? ValueProperty->Value : nullptr;
 	}
 
 	void ResolveSimpleValueToMem(const FBindableValueBase& InBindable, TNotNull<const FProperty*> InValueProperty, void* OutMemory, FUAFAssetInstance* InInstance)
@@ -468,6 +511,18 @@ int32 FBindableEnum::GetValue(FUAFAssetInstance* Instance) const
 			}
 			return Out;
 		}
+	case EUAFBindingSourceType::Native:
+		{
+			// The output names the enum, so a value of another enum isn't read as this one.
+			int32 Out = 0;
+			UE::UAF::FFunctionArg Output = UE::UAF::FFunctionArg::TypedReturnValue(CachedProp, &Out);
+			Output.Enum = GetEnumClass();
+			if (!UE::UAF::Private::TryResolveNativeBinding(ResolvedBinding, *Instance, Output))
+			{
+				return ConstantValue;
+			}
+			return Out;
+		}
 	default:
 		checkNoEntry();
 	}
@@ -501,6 +556,8 @@ bool FBindableStruct::TryGetBoundValueToMem(
 	case EUAFBindingSourceType::Function:
 		return !OptBinding->FunctionCall.IsNone()
 			&& UE::UAF::Private::TryResolveFunctionBinding(*OptBinding, *Instance, UE::UAF::FFunctionArg::StructReturnValue(ExpectedStruct, OutMem));
+	case EUAFBindingSourceType::Native:
+		return UE::UAF::Private::TryResolveNativeBinding(*OptBinding, *Instance, UE::UAF::FFunctionArg::StructReturnValue(ExpectedStruct, OutMem));
 	default:
 		checkNoEntry();
 	}
@@ -591,6 +648,17 @@ UObject* FBindableObject::GetValue(FUAFAssetInstance* Instance) const
 			}
 			TObjectPtr<UObject> Out = nullptr;
 			if (!UE::UAF::Private::TryResolveFunctionBinding(*OptBinding, *Instance, UE::UAF::FFunctionArg::TypedReturnValue(CachedProp, &Out)))
+			{
+				return ConstantValue;
+			}
+			return Out;
+		}
+	case EUAFBindingSourceType::Native:
+		{
+			// The function's result isn't typed by ObjectClass, so an object of another class falls back to the constant.
+			TObjectPtr<UObject> Out = nullptr;
+			if (!UE::UAF::Private::TryResolveNativeBinding(*OptBinding, *Instance, UE::UAF::FFunctionArg::TypedReturnValue(CachedProp, &Out))
+				|| (Out != nullptr && ObjectClass != nullptr && !Out->IsA(ObjectClass)))
 			{
 				return ConstantValue;
 			}
@@ -813,6 +881,10 @@ void FBindableContainer::GetValueToMem(FUAFAssetInstance* Instance, void* OutMem
 		case EUAFBindingSourceType::Function:
 			bResolved = !OptBinding->FunctionCall.IsNone()
 				&& UE::UAF::Private::TryResolveFunctionBinding(*OptBinding, *Instance, UE::UAF::FFunctionArg::TypedReturnValue(ValueProperty, OutMem));
+			break;
+		case EUAFBindingSourceType::Native:
+			bResolved = UE::UAF::Private::TryResolveNativeBinding(*OptBinding, *Instance, UE::UAF::FFunctionArg::TypedReturnValue(ValueProperty,
+				OutMem));
 			break;
 		default:
 			checkNoEntry();

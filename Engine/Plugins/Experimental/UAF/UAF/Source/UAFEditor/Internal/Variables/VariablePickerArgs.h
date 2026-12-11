@@ -8,10 +8,15 @@
 #include "Containers/ArrayView.h"
 #include "Delegates/Delegate.h"
 #include "Param/ParamType.h"
+#include "Misc/NotNull.h"
+#include "Templates/Function.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 #include "Variables/UAFVariableScope.h"
 
+class FProperty;
 class UScriptStruct;
+class UStruct;
+struct FSlateBrush;
 class UUAFRigVMAsset;
 struct FAnimNextVariableReference;
 struct FAnimNextSoftVariableReference;
@@ -51,6 +56,38 @@ using FOnSubPropertyVariablePicked = TDelegate<void(
 	const FAnimNextSoftVariableReference& /*TopLevelVar*/,
 	const TArray<FName>&                  /*SubPropertyPath*/,
 	const FAnimNextParamType&             /*LeafType*/)>;
+
+// A group of fields a picker lists that aren't an asset's variables, such as the properties of a class.
+struct FVariablePickerExternalGroup
+{
+	// Identifies the group to OnExternalFieldPicked.
+	FName Id;
+
+	FText DisplayName;
+
+	FText TooltipText;
+
+	// The icon shown before the group's name, or null for the class icon of Struct.
+	const FSlateBrush* Icon = nullptr;
+
+	// The struct, or class, whose fields the group lists. The caller keeps it alive while the picker shows it.
+	const UStruct* Struct = nullptr;
+
+	// Optional. The struct the group lists in place of Struct while the search box has text.
+	// The search only reaches fields two levels below a group until a field is expanded, so a group whose fields nest deeper lists
+	// the same fields here within that depth. The full tree comes back when the search clears.
+	const UStruct* SearchStruct = nullptr;
+
+	// Optional. Whether the group offers a field of Struct, or of SearchStruct, itself.
+	// Members of struct fields skip it, and every editor-only or deprecated field is left out.
+	TFunction<bool(TNotNull<const FProperty*>)> FilterField;
+};
+
+// Fired when the user picks a field of an external group. FieldPath is the field's name, then the names of the members down to the picked one.
+using FOnExternalFieldPicked = TDelegate<void(
+	FName                     /*GroupId*/,
+	const TArray<FName>&      /*FieldPath*/,
+	const FAnimNextParamType& /*LeafType*/)>;
 
 struct FVariablePickerArgs
 {
@@ -96,10 +133,10 @@ struct FVariablePickerArgs
 	// True if InStruct contains a pickable leaf at any depth.
 	bool HasPickableStructMember(const UScriptStruct* InStruct) const;
 
-	// True if bAllowStructExpansion is set, or CompatibleTypes is set and sub-property picks are handled.
+	// True if bAllowStructExpansion is set, or CompatibleTypes is set and sub-property or external field picks are handled.
 	bool AllowsStructExpansion() const
 	{
-		return bAllowStructExpansion || (CompatibleTypes.Num() > 0 && OnSubPropertyVariablePicked.IsBound());
+		return bAllowStructExpansion || (CompatibleTypes.Num() > 0 && (OnSubPropertyVariablePicked.IsBound() || OnExternalFieldPicked.IsBound()));
 	}
 
 	// Delegate called to determined context sensitivity
@@ -125,6 +162,15 @@ struct FVariablePickerArgs
 	// appear in the list as expandable nodes.
 	bool bAllowStructExpansion = false;
 	
+	// Groups listed after the asset variables, filtered and expanded the same way.
+	TArray<FVariablePickerExternalGroup> ExternalGroups;
+
+	// Fired when the user picks a field of one of ExternalGroups.
+	FOnExternalFieldPicked OnExternalFieldPicked;
+
+	// Whether to list asset variables. A picker for an object's properties only lists its ExternalGroups.
+	bool bShowVariables = true;
+
 	// ExcludeScope accepts any comma-separated combination of Input, Internal, Local and Output.
 	// Input-reference types ignore this metadata; their inclusion filter requires Input.
 	void SetExcludedScopesFromMetadata(const FString& InExcludeScopeString, bool bInputVariableReference = false);

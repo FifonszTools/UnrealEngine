@@ -5,6 +5,8 @@
 
 #include "CoreMinimal.h"
 #include "BindableValue/UAFFunctionCall.h"
+#include "BindableValue/UAFNativeFunction.h"
+#include "BindableValue/UAFObjectFieldReference.h"
 #include "PropertyBindingPath.h"
 #include "Variables/AnimNextVariableReference.h"
 
@@ -24,6 +26,9 @@ enum class EUAFBindingSourceType : uint8
 
 	/** A RigVM function whose return value is used. */
 	Function,
+
+	/** A registered native function whose return value, or a member of it, is used. */
+	Native,
 };
 
 /**
@@ -43,8 +48,8 @@ struct FUAFPropertyBinding
 	FAnimNextVariableReference SourceVariable;
 
 	/**
-	 * Dot-separated path into the struct variable to the leaf property.
-	 * Used only when SourceType is SubProperty.
+	 * Dot-separated path to the leaf property.
+	 * Used when SourceType is SubProperty, into the struct variable, or Native, into the function's return value when it isn't empty.
 	 */
 	UPROPERTY(EditAnywhere, Category = "Binding")
 	FPropertyBindingPath SubPropertyPath;
@@ -55,6 +60,21 @@ struct FUAFPropertyBinding
 	 */
 	UPROPERTY(EditAnywhere, Category = "Binding")
 	FUAFFunctionCall FunctionCall;
+
+	/**
+	 * The native function whose return value is used, and the values for its inputs.
+	 * Used only when SourceType is Native.
+	 */
+	UPROPERTY(EditAnywhere, Category = "Binding")
+	FUAFNativeCall NativeCall;
+
+	/**
+	 * The properties SubPropertyPath names in the native function's return value, one for each segment, resolved from the type the call
+	 * returns. Used only when SourceType is Native. The editor writes it whenever it writes SubPropertyPath.
+	 * TODO: Consolidate with FUAFPropertyBinding::SubPropertyPath (and SubProperty bindings) later, so there is one resolved path.
+	 */
+	UPROPERTY(EditAnywhere, Category = "Binding")
+	TArray<FUAFObjectFieldReference> NativeMemberPath;
 
 	/** How to source the bound value. */
 	UPROPERTY(EditAnywhere, Category = "Binding")
@@ -83,13 +103,16 @@ struct FUAFPropertyBinding
 				return SourceVariable == Other.SourceVariable && SubPropertyPath == Other.SubPropertyPath;
 			case EUAFBindingSourceType::Function:
 				return FunctionCall == Other.FunctionCall;
+			case EUAFBindingSourceType::Native:
+				return NativeCall == Other.NativeCall && SubPropertyPath == Other.SubPropertyPath;
 			}
 		}
 	
 		return false;
 	}
 
-	// Human-readable label for the source: the function's debug name, or the variable name with any sub-property path appended.
+	// Human-readable label for the source: the function's debug name,
+	// or the native function's id or variable name with any sub-property path appended.
 	FString GetSourceLabel() const
 	{
 		if (SourceType == EUAFBindingSourceType::Function)
@@ -97,7 +120,8 @@ struct FUAFPropertyBinding
 			return FunctionCall.GetDebugName();
 		}
 
-		FString Label = SourceVariable.GetName().ToString();
+		FString Label = SourceType == EUAFBindingSourceType::Native ? UE::UAF::GetNativeCallLabel(NativeCall.GetFunctionId())
+			: SourceVariable.GetName().ToString();
 		if (SubPropertyPath.NumSegments() > 0)
 		{
 			Label += TEXT(".") + SubPropertyPath.ToString();
@@ -119,6 +143,11 @@ struct FUAFPropertyBinding
 		case EUAFBindingSourceType::SubProperty:
 			{
 				return SourceVariable.GetObject().Get();
+			}
+		case EUAFBindingSourceType::Native:
+			{
+				// A native function is code, not an asset.
+				return nullptr;
 			}
 		}
 		

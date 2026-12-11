@@ -11,6 +11,7 @@
 #include "BindableValue/UAFBindableTypes.h"
 #include "BindableValue/UAFBindableOutputTypes.h"
 #include "BindableValue/UAFFunctionCall.h"
+#include "BindableValue/UAFNativeFunction.h"
 #include "EngineLogs.h"
 #include "Logging/TokenizedMessage.h"
 #include "PropertyBindingDataView.h"
@@ -23,6 +24,7 @@
 #include "RigVMCore/RigVMStruct.h"
 #include "RigVMModel/RigVMClient.h"
 #include "StructUtils/InstancedStruct.h"
+#include "NativeBindingUtils.h"
 #include "UncookedOnlyUtils.h"
 #include "UAF/AbstractSkeleton/AbstractSkeletonLabelBinding.h"
 #include "UAF/AbstractSkeleton/AbstractSkeletonLabelCollection.h"
@@ -687,9 +689,9 @@ bool IsFunctionBindable(const FRigVMGraphFunctionHeader& InHeader)
 	return OutputCount == 1 && AreInputsBindable(InHeader);
 }
 
-// How many function calls evaluate at once when InCall runs, counting InCall itself as InDepth.
+// How many function and native function calls evaluate at once when a call with InArguments runs, counting that call as InDepth.
 // Counting stops past FUAFFunctionCall::MaxCallDepth, since only going past it matters.
-int32 GetFunctionNestingDepth(const FUAFFunctionCall& InCall, int32 InDepth = 1)
+int32 GetCallNestingDepth(TConstArrayView<FUAFFunctionArgument> InArguments, int32 InDepth = 1)
 {
 	if (InDepth > FUAFFunctionCall::MaxCallDepth)
 	{
@@ -697,13 +699,17 @@ int32 GetFunctionNestingDepth(const FUAFFunctionCall& InCall, int32 InDepth = 1)
 	}
 
 	int32 MaxDepth = InDepth;
-	for (const FUAFFunctionArgument& Argument : InCall.GetArguments())
+	for (const FUAFFunctionArgument& Argument : InArguments)
 	{
 		const FBindableValueBase* Bindable = Argument.GetValue().GetPtr();
 		const FUAFPropertyBinding* Binding = Bindable != nullptr ? Bindable->GetBinding() : nullptr;
 		if (Binding != nullptr && Binding->SourceType == EUAFBindingSourceType::Function)
 		{
-			MaxDepth = FMath::Max(MaxDepth, GetFunctionNestingDepth(Binding->FunctionCall, InDepth + 1));
+			MaxDepth = FMath::Max(MaxDepth, GetCallNestingDepth(Binding->FunctionCall.GetArguments(), InDepth + 1));
+		}
+		else if (Binding != nullptr && Binding->SourceType == EUAFBindingSourceType::Native)
+		{
+			MaxDepth = FMath::Max(MaxDepth, GetCallNestingDepth(Binding->NativeCall.GetArguments(), InDepth + 1));
 		}
 	}
 	return MaxDepth;
@@ -723,7 +729,7 @@ EBindingValidationResult ValidateFunctionCallArguments(const FRigVMGraphFunction
 	}
 
 	// Past the limit the runtime fails every enclosing call, so no level can produce a value.
-	if (GetFunctionNestingDepth(InCall) > FUAFFunctionCall::MaxCallDepth)
+	if (GetCallNestingDepth(InCall.GetArguments()) > FUAFFunctionCall::MaxCallDepth)
 	{
 		return EBindingValidationResult::FunctionNestingTooDeep;
 	}
@@ -905,6 +911,12 @@ FAnimNextParamType BindingPropertyUtils::Validation::GetBindingValueType(const F
 	case EUAFBindingSourceType::Function:
 	    {
 		    return GetFunctionReturnType(FUtils::ResolveFunctionHeader(InBinding.FunctionCall.GetFunction()));
+	    }
+	case EUAFBindingSourceType::Native:
+	    {
+		    FAnimNextParamType ReturnType;
+		    NativeBindingUtils::ValidateCall(InBinding.NativeCall, &ReturnType);
+		    return NativeBindingUtils::GetMemberType(ReturnType, InBinding.SubPropertyPath);
 	    }
 	}
 
@@ -1201,6 +1213,42 @@ EBindingValidationResult BindingPropertyUtils::Validation::ValidatePropertyBindi
 	    {
 		    return ValidateFunctionBinding(InBinding.FunctionCall, InTargetType, InUsingAsset, OutResolvedFunctionName, OutSourceType);
 	    }
+	case EUAFBindingSourceType::Native:
+	    {
+		    if (OutResolvedFunctionName != nullptr)
+		    {
+			    *OutResolvedFunctionName = InBinding.NativeCall.GetFunctionId();
+		    }
+
+		    // Past the limit the runtime fails every enclosing call, as for function bindings.
+		    // Checked before typing the call, since typing recurses into nested calls with no limit of its own.
+		    if (GetCallNestingDepth(InBinding.NativeCall.GetArguments()) > FUAFFunctionCall::MaxCallDepth)
+		    {
+			    return EBindingValidationResult::FunctionNestingTooDeep;
+		    }
+
+		    FAnimNextParamType ReturnType;
+		    const EBindingValidationResult CallResult = NativeBindingUtils::ValidateCall(InBinding.NativeCall, &ReturnType);
+		    if (CallResult != EBindingValidationResult::Valid)
+		    {
+			    return CallResult;
+		    }
+
+		    // The runtime reads the members NativeMemberPath resolved, so they must be the ones SubPropertyPath names.
+		    const FAnimNextParamType LeafType = NativeBindingUtils::GetMemberType(ReturnType, InBinding.SubPropertyPath);
+		    if (!LeafType.IsValid() || !NativeBindingUtils::IsMemberPathResolved(InBinding))
+		    {
+			    return EBindingValidationResult::SubPropertyNotFound;
+		    }
+
+		    if (OutSourceType != nullptr)
+		    {
+			    *OutSourceType = LeafType;
+		    }
+
+		    return NativeBindingUtils::CanBindToType(LeafType,
+		    	InTargetType) ? EBindingValidationResult::Valid : EBindingValidationResult::FunctionIncompatible;
+	    }
 	}
 
 	return EBindingValidationResult::Valid;
@@ -1258,6 +1306,15 @@ FText BindingPropertyUtils::Validation::ResultToText(EBindingValidationResult In
 		{
 			return LOCTEXT("StatusCircularSharedVariableDependency", "Variable provider already depends on this asset through its Shared Variables, so an entry for it would be circular; move the variable or break the cycle.");
 		}
+	case EBindingValidationResult::NativeFunctionNotFound:
+		{
+			return LOCTEXT("StatusNativeFunctionNotFound", "Bound native function is not registered");
+		}
+	case EBindingValidationResult::NativeReturnTypeUnresolved:
+		{
+			return LOCTEXT("StatusNativeReturnTypeUnresolved",
+				"The arguments of the bound native function don't decide its type yet. Pick a value for each of them.");
+		}
 	}
 
 	return FText::GetEmpty();
@@ -1287,6 +1344,8 @@ EMessageSeverity::Type BindingPropertyUtils::Validation::GetSeverity(EBindingVal
 	case EBindingValidationResult::VariableNotWritable:
 	case EBindingValidationResult::MissingSharedVariableDependency:
 	case EBindingValidationResult::CircularSharedVariableDependency:
+	case EBindingValidationResult::NativeFunctionNotFound:
+	case EBindingValidationResult::NativeReturnTypeUnresolved:
 		{
 			return EMessageSeverity::Warning;
 		}

@@ -68,7 +68,7 @@ struct FUAFFunctionCall
 {
 	GENERATED_BODY()
 
-	// The most function calls that can evaluate at once on one thread, counting nested and re-entrant calls.
+	// The most function calls and native function calls that can evaluate at once on one thread, counting nested and re-entrant calls.
 	static constexpr int32 MaxCallDepth = 8;
 
 	FUAFFunctionCall() = default;

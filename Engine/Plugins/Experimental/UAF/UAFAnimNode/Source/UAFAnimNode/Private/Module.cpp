@@ -5,6 +5,7 @@
 #include "Animation/AnimSequence.h"
 #include "Animation/AnimComposite.h"
 #include "Asset/UAFAnimGraphAssetData.h"
+#include "BindableValue/UAFNativeFunction.h"
 #include "Modules/ModuleInterface.h"
 #include "Modules/ModuleManager.h"
 #include "RigVMCore/RigVMRegistry.h"
@@ -15,6 +16,7 @@
 #include "UAF/AnimNodeCore/UAFAnimNodeDescChildEntries.h"
 #include "UAF/AnimNodeCore/UAFAnimNodeFactory.h"
 #include "UAF/AnimNodeCore/UAFAnimTree.h"
+#include "UAF/AnimNodeCore/UAFAnimNodeUpdate.h"
 #include "UAF/AnimNodes/UAFAnimNodeDescAsset.h"
 #include "UAF/AnimNodes/UAFAnimNodeDescAssetNode.h"
 #include "UAF/AnimNodes/UAFAnimTreeNode.h"
@@ -30,6 +32,50 @@
 
 namespace UE::UAF::AnimNode
 {
+
+static const FName TimelineNativeFunctionId(TEXT("Timeline"));
+static const FName IsBlendingOutNativeFunctionId(TEXT("IsBlendingOut"));
+static const FName PlayRateNativeFunctionId(TEXT("PlayRate"));
+static const FName ScaledDeltaTimeNativeFunctionId(TEXT("ScaledDeltaTime"));
+static const FName TargetPhaseNativeFunctionId(TEXT("TargetPhase"));
+static const FName TotalWeightNativeFunctionId(TEXT("TotalWeight"));
+
+#if WITH_EDITOR
+static FText GetAnimNodeNativeFunctionCategory()
+{
+	return NSLOCTEXT("UAFAnimNode", "AnimNodeNativeFunctionCategory", "UAF|Anim Node");
+}
+#endif
+
+// Registers a function that gives what InRead reads from the anim node update running on this thread, the way the matching
+// Get ... (Only Valid During Node Update) rig unit does. Outside an update, or when InRead finds nothing, the bindable uses its constant,
+// as the rig unit's Valid output is false.
+template<typename T>
+static void RegisterUpdateContextFunction(FName InId, bool (*InRead)(const FUAFAnimGraphUpdateContext&, T&), const FText& InDisplayName,
+	const FText& InTooltip)
+{
+	FNativeFunction Function;
+	Function.Id = InId;
+	Function.Invoke = [InRead](FNativeFunctionContext& InContext)
+	{
+		const FUAFAnimGraphUpdateContext* UpdateContext = FUAFAnimGraphUpdateContext::GetCurrentFromTLS();
+		T Value{};
+		if (UpdateContext == nullptr || !InRead(*UpdateContext, Value))
+		{
+			return false;
+		}
+
+		InContext.EmplaceResult<T>() = Value;
+		return true;
+	};
+#if WITH_EDITOR
+	Function.ReturnType = FAnimNextParamType::GetType<T>();
+	Function.DisplayName = InDisplayName;
+	Function.Category = GetAnimNodeNativeFunctionCategory();
+	Function.Tooltip = InTooltip;
+#endif
+	FNativeFunctionRegistry::Register(MoveTemp(Function));
+}
 
 class FModule : public IModuleInterface
 {
@@ -60,6 +106,79 @@ public:
 		};
 
 		FRigVMRegistry::Get().RegisterStructTypes(AllowedStructTypes);
+
+		// Lets a bindable read the timeline state of the node being updated, or a member of it, the way the Get Timeline State rig unit does.
+		// The value only exists during an update, so outside one the bindable uses its constant.
+		{
+			FNativeFunction Timeline;
+			Timeline.Id = TimelineNativeFunctionId;
+			Timeline.Invoke = [](FNativeFunctionContext& InContext)
+			{
+				const FUAFAnimGraphUpdateContext* UpdateContext = FUAFAnimGraphUpdateContext::GetCurrentFromTLS();
+				const FUAFAnimNode* UpdatingNode = UpdateContext != nullptr ? UpdateContext->GetCurrentActiveNode() : nullptr;
+				const IUAFAnimNodeTimeline* NodeTimeline = UpdatingNode != nullptr ? UpdatingNode->FindInterface<IUAFAnimNodeTimeline>() : nullptr;
+				if (NodeTimeline == nullptr)
+				{
+					return false;
+				}
+
+				NodeTimeline->GetTimelineState(InContext.EmplaceResult<FUAFAnimNodeTimelineState>());
+				return true;
+			};
+#if WITH_EDITOR
+			Timeline.ReturnType = FAnimNextParamType::GetType<FUAFAnimNodeTimelineState>();
+			Timeline.DisplayName = NSLOCTEXT("UAFAnimNode", "TimelineNativeFunctionName", "Timeline");
+			Timeline.Category = GetAnimNodeNativeFunctionCategory();
+			Timeline.Tooltip = NSLOCTEXT("UAFAnimNode", "TimelineNativeFunctionTooltip",
+				"The timeline state of the node being updated. Only has a value during an anim node update; the constant is used otherwise.");
+#endif
+			FNativeFunctionRegistry::Register(MoveTemp(Timeline));
+		}
+
+		RegisterUpdateContextFunction<bool>(IsBlendingOutNativeFunctionId,
+			[](const FUAFAnimGraphUpdateContext& InContext, bool& bOutValue)
+			{
+				bOutValue = InContext.IsBlendingOut();
+				return true;
+			},
+			NSLOCTEXT("UAFAnimNode", "IsBlendingOutNativeFunctionName", "Is Blending Out"),
+			NSLOCTEXT("UAFAnimNode", "IsBlendingOutNativeFunctionTooltip",
+				"Whether the node being updated blends out. Only has a value during an anim node update; the constant is used otherwise."));
+		RegisterUpdateContextFunction<float>(PlayRateNativeFunctionId,
+			[](const FUAFAnimGraphUpdateContext& InContext, float& OutValue)
+			{
+				OutValue = InContext.GetPlayRate();
+				return true;
+			},
+			NSLOCTEXT("UAFAnimNode", "PlayRateNativeFunctionName", "Play Rate"),
+			NSLOCTEXT("UAFAnimNode", "PlayRateNativeFunctionTooltip",
+				"The product of every play rate applied above the node being updated. Only has a value during an anim node update; the constant is used otherwise."));
+		RegisterUpdateContextFunction<float>(ScaledDeltaTimeNativeFunctionId,
+			[](const FUAFAnimGraphUpdateContext& InContext, float& OutValue)
+			{
+				OutValue = InContext.GetDeltaTime();
+				return true;
+			},
+			NSLOCTEXT("UAFAnimNode", "ScaledDeltaTimeNativeFunctionName", "Scaled Delta Time"),
+			NSLOCTEXT("UAFAnimNode", "ScaledDeltaTimeNativeFunctionTooltip",
+				"The delta time of the node being updated, scaled by every play rate above it. Only has a value during an anim node update; the constant is used otherwise."));
+		RegisterUpdateContextFunction<float>(TargetPhaseNativeFunctionId,
+			[](const FUAFAnimGraphUpdateContext& InContext, float& OutValue)
+			{
+				return InContext.GetTargetPhase(OutValue);
+			},
+			NSLOCTEXT("UAFAnimNode", "TargetPhaseNativeFunctionName", "Target Phase"),
+			NSLOCTEXT("UAFAnimNode", "TargetPhaseNativeFunctionTooltip",
+				"The phase, in cycles, a syncing parent sets for the node being updated to match. Only has a value during an anim node update and while a parent drives sync; the constant is used otherwise."));
+		RegisterUpdateContextFunction<float>(TotalWeightNativeFunctionId,
+			[](const FUAFAnimGraphUpdateContext& InContext, float& OutValue)
+			{
+				OutValue = InContext.GetTotalWeight();
+				return true;
+			},
+			NSLOCTEXT("UAFAnimNode", "TotalWeightNativeFunctionName", "Total Weight"),
+			NSLOCTEXT("UAFAnimNode", "TotalWeightNativeFunctionTooltip",
+				"The weight the node being updated reaches the graph output with. Only has a value during an anim node update; the constant is used otherwise."));
 
 		SequencePath = FUAFAnimNodeFactory::RegisterAsset(UAnimSequence::StaticClass(),
 			[](UObject* Object, FUAFAnimGraphUpdateContext& Context)
@@ -144,6 +263,12 @@ public:
 		FUAFAnimNodeFactory::UnregisterAsset(SequencePath);
 		FUAFAnimNodeFactory::UnregisterAsset(CompositePath);
 		FUAFGraphFactoryAssetAnimNodeFactory::UnregisterStruct(SequenceStructPath);
+		FNativeFunctionRegistry::Unregister(TimelineNativeFunctionId);
+		FNativeFunctionRegistry::Unregister(IsBlendingOutNativeFunctionId);
+		FNativeFunctionRegistry::Unregister(PlayRateNativeFunctionId);
+		FNativeFunctionRegistry::Unregister(ScaledDeltaTimeNativeFunctionId);
+		FNativeFunctionRegistry::Unregister(TargetPhaseNativeFunctionId);
+		FNativeFunctionRegistry::Unregister(TotalWeightNativeFunctionId);
 	}
 
 private:

@@ -34,7 +34,10 @@
 
 #include "BindableValue/UAFBindableTypes.h"
 #include "BindableValue/UAFFunctionCall.h"
+#include "BindableValue/UAFNativeFunction.h"
 #include "BindableValue/UAFPropertyBinding.h"
+#include "BindableValue/UAFNativeBindingCustomization.h"
+#include "NativeBindingUtils.h"
 #include "BindableValue/SBindableValueDropTarget.h"
 #include "PropertyBindingPath.h"
 #include "BindingPropertyUtils.h"
@@ -125,6 +128,39 @@ int32 GetFunctionArgumentDepth(const TSharedRef<IPropertyHandle>& InHandle)
 	return Depth;
 }
 
+// The input of the native function that InArgumentHandle's argument supplies, or null when it isn't an argument of a native call,
+// names none of its function's inputs, or the function isn't registered.
+const UE::UAF::FNativeFunctionInput* FindNativeArgumentInput(const TSharedRef<IPropertyHandle>& InArgumentHandle)
+{
+	// The argument's call is two levels up, past its Arguments array.
+	const TSharedPtr<IPropertyHandle> ArgumentsHandle = InArgumentHandle->GetParentHandle();
+	const TSharedPtr<IPropertyHandle> CallHandle = ArgumentsHandle.IsValid() ? ArgumentsHandle->GetParentHandle() : nullptr;
+	const FStructProperty* CallProperty = CallHandle.IsValid() ? CastField<FStructProperty>(CallHandle->GetProperty()) : nullptr;
+	const FStructProperty* ArgumentProperty = CastField<FStructProperty>(InArgumentHandle->GetProperty());
+	if (CallProperty == nullptr || CallProperty->Struct != FUAFNativeCall::StaticStruct() || ArgumentProperty == nullptr
+		|| ArgumentProperty->Struct != FUAFFunctionArgument::StaticStruct())
+	{
+		return nullptr;
+	}
+
+	// The details panel only lists the arguments of calls that are the same in every selected object, so the first one will do.
+	const FUAFNativeCall* Call = nullptr;
+	CallHandle->EnumerateConstRawData([&Call](const void* InRawData, const int32, const int32)
+	{
+		Call = static_cast<const FUAFNativeCall*>(InRawData);
+		return false;
+	});
+	const FUAFFunctionArgument* Argument = nullptr;
+	InArgumentHandle->EnumerateConstRawData([&Argument](const void* InRawData, const int32, const int32)
+	{
+		Argument = static_cast<const FUAFFunctionArgument*>(InRawData);
+		return false;
+	});
+
+	const UE::UAF::FNativeFunction* Function = Call != nullptr ? UE::UAF::FNativeFunctionRegistry::Find(Call->GetFunctionId()) : nullptr;
+	return Function != nullptr && Argument != nullptr ? Function->FindInput(Argument->GetName()) : nullptr;
+}
+
 // The default value of the function input that InArgumentHandle's argument supplies.
 // Empty when the argument names none of the function's inputs, or the function can't be found.
 TInstancedStruct<FBindableValueBase> FindDefaultArgumentValue(const TSharedRef<IPropertyHandle>& InArgumentHandle)
@@ -133,6 +169,12 @@ TInstancedStruct<FBindableValueBase> FindDefaultArgumentValue(const TSharedRef<I
 	const TSharedPtr<IPropertyHandle> ArgumentsHandle = InArgumentHandle->GetParentHandle();
 	const TSharedPtr<IPropertyHandle> CallHandle = ArgumentsHandle.IsValid() ? ArgumentsHandle->GetParentHandle() : nullptr;
 	const FStructProperty* CallProperty = CallHandle.IsValid() ? CastField<FStructProperty>(CallHandle->GetProperty()) : nullptr;
+	if (CallProperty != nullptr && CallProperty->Struct == FUAFNativeCall::StaticStruct())
+	{
+		const UE::UAF::FNativeFunctionInput* Input = FindNativeArgumentInput(InArgumentHandle);
+		return Input != nullptr ? FBindableValueBase::MakeBindableForType(Input->Type, Input->DefaultValue) : TInstancedStruct<FBindableValueBase>();
+	}
+
 	if (CallProperty == nullptr || CallProperty->Struct != FUAFFunctionCall::StaticStruct())
 	{
 		return TInstancedStruct<FBindableValueBase>();
@@ -424,6 +466,16 @@ FBindableValueCustomization::~FBindableValueCustomization()
 	}
 }
 
+void FBindableValueCustomization::PostUndo(bool bSuccess)
+{
+	RecomputeBindingDisplay();
+}
+
+void FBindableValueCustomization::PostRedo(bool bSuccess)
+{
+	RecomputeBindingDisplay();
+}
+
 FText FBindableValueCustomization::BuildBindingTooltip(const FUAFPropertyBinding& InBinding) const
 {
 	TStringBuilder<256> Builder;
@@ -435,6 +487,19 @@ FText FBindableValueCustomization::BuildBindingTooltip(const FUAFPropertyBinding
 		{
 			Builder.Append(TEXT("\nAsset: "));
 			Builder.Append(Asset->GetPathName());
+		}
+	}
+	else if (InBinding.SourceType == EUAFBindingSourceType::Native && !InBinding.NativeCall.IsNone())
+	{
+		Builder.Append(TEXT("Native: "));
+		Builder.Append(GetBindingDisplayName().ToString());
+		if (const UE::UAF::FNativeFunction* Function = UE::UAF::FNativeFunctionRegistry::Find(InBinding.NativeCall.GetFunctionId()))
+		{
+			if (!Function->Tooltip.IsEmpty())
+			{
+				Builder.Append(LINE_TERMINATOR);
+				Builder.Append(Function->Tooltip.ToString());
+			}
 		}
 	}
 	else if (!InBinding.SourceVariable.IsNone())
@@ -553,6 +618,18 @@ FText FBindableValueCustomization::GetBindingDisplayName() const
 		return FText::FromString(Name);
 	}
 
+	if (Binding->SourceType == EUAFBindingSourceType::Native && !Binding->NativeCall.IsNone())
+	{
+		// The section tells apart functions of one name, such as Min in Native and in RigVM.
+		FString DisplayName = UE::UAF::GetNativeCallLabel(Binding->NativeCall.GetFunctionId());
+		if (Binding->SubPropertyPath.NumSegments() > 0)
+		{
+			DisplayName += TEXT(".") + Binding->SubPropertyPath.ToString();
+		}
+
+		return FText::FromString(DisplayName);
+	}
+
 	if (!Binding->SourceVariable.IsNone())
 	{
 		FString DisplayName = Binding->SourceVariable.GetName().ToString();
@@ -580,7 +657,9 @@ FSlateColor FBindableValueCustomization::GetBindingTypeColor() const
 bool FBindableValueCustomization::IsBindingFunction() const
 {
 	const FUAFPropertyBinding* Binding = GetFirstBinding();
-	return Binding != nullptr && Binding->SourceType == EUAFBindingSourceType::Function && !Binding->FunctionCall.IsNone();
+	return Binding != nullptr
+		&& ((Binding->SourceType == EUAFBindingSourceType::Function && !Binding->FunctionCall.IsNone())
+			|| (Binding->SourceType == EUAFBindingSourceType::Native && !Binding->NativeCall.IsNone()));
 }
 
 bool FBindableValueCustomization::IsBindingExternal() const
@@ -690,7 +769,8 @@ void FBindableValueCustomization::RecomputeBindingDisplay()
 {
 	using namespace UE::UAF::UncookedOnly;
 
-	if (!PropertyHandle.IsValid())
+	// An undo can remove what the handle points at.
+	if (!PropertyHandle.IsValid() || !PropertyHandle->IsValidHandle())
 	{
 		return;
 	}
@@ -736,6 +816,11 @@ void FBindableValueCustomization::RecomputeBindingDisplay()
 	CachedFunctionDisplayName = FunctionDisplayName;
 	CachedBindingSourceType = BindingSourceType;
 	CachedSubPropertyDisplayPath = MoveTemp(SubPropertyDisplayPath);
+
+	if (NativeBindingCustomization.IsValid())
+	{
+		NativeBindingCustomization->Refresh();
+	}
 }
 
 void FBindableValueCustomization::HandleAssetRegistryUpdated(const FAssetData& InAssetData)
@@ -1289,6 +1374,11 @@ void FBindableValueCustomization::CustomizeHeader(TSharedRef<IPropertyHandle> In
 
 	bHasRequiredBindingMetadataTag = PropertyHandle->HasMetaData(TEXT("RequireBinding"));
 
+	// A native call's argument holds its bindable in its Value.
+	const TSharedPtr<IPropertyHandle> ArgumentHandle = PropertyHandle->GetParentHandle();
+	const UE::UAF::FNativeFunctionInput* NativeInput = ArgumentHandle.IsValid() ? FindNativeArgumentInput(ArgumentHandle.ToSharedRef()) : nullptr;
+	bIsConstantOnlyArgument = NativeInput != nullptr && NativeInput->bConstantOnly;
+
 	// Element-type restriction for TArray<FBindableStruct>/TArray<FBindableObject>. Array elements are
 	// default-constructed (null StructClass/ObjectClass), so the type must come from a property meta tag.
 	// HasMetaData/GetMetaData on an element handle transparently reads from the parent array property. The struct
@@ -1512,6 +1602,8 @@ void FBindableValueCustomization::CustomizeHeader(TSharedRef<IPropertyHandle> In
 			[
 				SNew(SBox)
 				.MinDesiredWidth(BindingPickerMinWidth)
+				// An argument that decides a native function's return type must be a constant, so the editor can type the call.
+				.Visibility(bIsConstantOnlyArgument ? EVisibility::Collapsed : EVisibility::Visible)
 				.HAlign(bHasRequiredBindingMetadataTag || HasBinding() ? HAlign_Fill : HAlign_Right)
 				[
 					SNew(SComboButton)
@@ -1706,11 +1798,18 @@ void FBindableValueCustomization::CustomizeHeader(TSharedRef<IPropertyHandle> In
 							}))
 						];
 
+						// Native tab
+						Switcher->AddSlot()
+						[
+							MakeNativeBindingPicker(PickerArgs)
+						];
+
 						// Tabs in the binding-source picker; the value doubles as the switcher slot index.
 						enum class EBindingSourceTab : int32
 						{
 							Variables = 0,
 							Functions = 1,
+							Native = 2,
 						};
 
 						// Fixed size box containing switcher for Variables/Function tabs
@@ -1731,6 +1830,7 @@ void FBindableValueCustomization::CustomizeHeader(TSharedRef<IPropertyHandle> In
 								})
 								+SSegmentedControl<EBindingSourceTab>::Slot(EBindingSourceTab::Variables).Text(LOCTEXT("VariablesTab", "Variables"))
 								+SSegmentedControl<EBindingSourceTab>::Slot(EBindingSourceTab::Functions).Text(LOCTEXT("FunctionsTab", "Functions"))
+								+SSegmentedControl<EBindingSourceTab>::Slot(EBindingSourceTab::Native).Text(LOCTEXT("NativeTab", "Native"))
 							]
 							+ SVerticalBox::Slot()
 							.FillHeight(1.0f)
@@ -1746,11 +1846,17 @@ void FBindableValueCustomization::CustomizeHeader(TSharedRef<IPropertyHandle> In
 						{
 							MenuBuilder.BeginSection("BindingActions", LOCTEXT("BindingActionsSection", "Binding"));
 							{
-								MenuBuilder.AddMenuEntry(
-									LOCTEXT("GoToBinding", "Go to"),
-									LOCTEXT("GoToBindingTooltip", "Open the bound function graph, or the bound variable's owning asset, in this editor"),
-									FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Search"),
-									FUIAction(FExecuteAction::CreateSP(this, &FBindableValueCustomization::HandleGoToBinding)));
+								// Only a binding with a source asset has somewhere to go. A native function is code and has none.
+								const FUAFPropertyBinding* CurrentBinding = GetFirstBinding();
+								if (CurrentBinding != nullptr && CurrentBinding->GetSourceObject() != nullptr)
+								{
+									MenuBuilder.AddMenuEntry(
+										LOCTEXT("GoToBinding", "Go to"),
+										LOCTEXT("GoToBindingTooltip",
+											"Open the bound function graph, or the bound variable's owning asset, in this editor"),
+										FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Search"),
+										FUIAction(FExecuteAction::CreateSP(this, &FBindableValueCustomization::HandleGoToBinding)));
+								}
 								MenuBuilder.AddMenuEntry(
 									LOCTEXT("RemoveBinding", "Remove Binding"),
 									LOCTEXT("RemoveBindingTooltip", "Remove the binding from this property"),
@@ -1791,6 +1897,13 @@ void FBindableValueCustomization::CustomizeHeader(TSharedRef<IPropertyHandle> In
 void FBindableValueCustomization::BuildFunctionArgumentRows(IDetailChildrenBuilder& ChildBuilder)
 {
 	const FUAFPropertyBinding* Binding = GetFirstBinding();
+	if (!bMultipleValues && BindingHandle.IsValid() && Binding != nullptr && Binding->SourceType == EUAFBindingSourceType::Native
+		&& !Binding->NativeCall.GetArguments().IsEmpty())
+	{
+		BuildNativeArgumentRows(*Binding, ChildBuilder);
+		return;
+	}
+
 	if (bMultipleValues || !BindingHandle.IsValid() || Binding == nullptr || Binding->SourceType != EUAFBindingSourceType::Function || Binding->FunctionCall.GetArguments().IsEmpty())
 	{
 		return;
@@ -1809,6 +1922,287 @@ void FBindableValueCustomization::BuildFunctionArgumentRows(IDetailChildrenBuild
 	FUAFFunctionCallCustomization::AddArgumentRows(FunctionCallHandle.ToSharedRef(), Binding->FunctionCall, !bArgumentsOutOfDate, ChildBuilder);
 }
 
+void FBindableValueCustomization::BuildNativeArgumentRows(const FUAFPropertyBinding& InBinding, IDetailChildrenBuilder& ChildBuilder)
+{
+	// The binding is held in an FInstancedStruct.
+	const TSharedPtr<IPropertyHandle> NativeCallHandle = FindMemberHandle(AddHeldStructChildren(BindingHandle.ToSharedRef()),
+		GET_MEMBER_NAME_CHECKED(FUAFPropertyBinding, NativeCall));
+	static const FName ArgumentsName(TEXT("Arguments"));
+	const TSharedPtr<IPropertyHandle> ArgumentsHandle = NativeCallHandle.IsValid() ? NativeCallHandle->GetChildHandle(ArgumentsName) : nullptr;
+	if (!ArgumentsHandle.IsValid())
+	{
+		return;
+	}
+
+	// Editing an argument can change the type the call returns, so the binding is validated again.
+	NativeCallHandle->SetOnChildPropertyValueChanged(FSimpleDelegate::CreateSP(this, &FBindableValueCustomization::RecomputeBindingDisplay));
+
+	const TWeakPtr<FBindableValueCustomization> WeakThis = StaticCastSharedRef<FBindableValueCustomization>(AsShared());
+	const UE::UAF::FNativeFunction* Function = UE::UAF::FNativeFunctionRegistry::Find(InBinding.NativeCall.GetFunctionId());
+	FNativeBindingCustomizationContext Context;
+	Context.Function = Function;
+	Context.TargetType = GetBindableParamType();
+	Context.ArgumentsHandle = ArgumentsHandle;
+	Context.bArgumentsEditable = CachedValidationResult != UncookedOnly::EBindingValidationResult::FunctionArgumentsInvalid;
+	TArray<UObject*> EditedObjects;
+	PropertyHandle->GetOuterObjects(EditedObjects);
+	Context.EditedObjects.Append(EditedObjects);
+	Context.GetBinding = [WeakThis]() -> const FUAFPropertyBinding*
+	{
+		const TSharedPtr<FBindableValueCustomization> This = WeakThis.Pin();
+		return This.IsValid() ? This->GetFirstBinding() : nullptr;
+	};
+	Context.EditBinding = [WeakThis](const FText& InTransactionName, TFunctionRef<bool(FUAFPropertyBinding&)> InEdit)
+	{
+		if (const TSharedPtr<FBindableValueCustomization> This = WeakThis.Pin())
+		{
+			This->EditBinding(InTransactionName, InEdit);
+		}
+	};
+
+	// A function can show its call its own way, such as a picker of the properties of the asset it reads.
+	NativeBindingCustomization = Function != nullptr ? FNativeBindingCustomizationRegistry::MakeCustomization(*Function, Context) : nullptr;
+	if (NativeBindingCustomization.IsValid())
+	{
+		NativeBindingCustomization->CustomizeArguments(Context, ChildBuilder);
+		return;
+	}
+
+	for (const FUAFFunctionArgument& Argument : InBinding.NativeCall.GetArguments())
+	{
+		Context.AddArgumentRow(Argument.GetName(), ChildBuilder);
+	}
+}
+
+void FBindableValueCustomization::EditBinding(const FText& InTransactionName, TFunctionRef<bool(FUAFPropertyBinding&)> InEdit)
+{
+	const FScopedTransaction Transaction(InTransactionName);
+	ApplyBindableViaFormattedString<FBindableValueBase>([&InEdit](FBindableValueBase* Bindable) -> bool
+	{
+		const FUAFPropertyBinding* ExistingBinding = Bindable->GetBinding();
+		if (ExistingBinding == nullptr)
+		{
+			return false;
+		}
+
+		FUAFPropertyBinding Binding = *ExistingBinding;
+		if (!InEdit(Binding))
+		{
+			return false;
+		}
+
+		Bindable->SetBinding(MoveTemp(Binding));
+		return true;
+	});
+
+	RecomputeBindingDisplay();
+	RefreshDetailsView();
+}
+
+TSharedRef<SWidget> FBindableValueCustomization::MakeNativeBindingPicker(const FVariablePickerArgs& InVariablePickerArgs)
+{
+	// The functions are listed like variables, each a field of the type it returns. Each section, the first part of a function's category,
+	// such as Native or RigVM, is a group, and each further part, such as Math and then Vector, is a struct field to expand.
+	struct FCategoryNode
+	{
+		TArray<FPropertyBagPropertyDesc> Functions;
+		TMap<FString, TSharedPtr<FCategoryNode>> Categories;
+	};
+	struct FNativePickerEntries
+	{
+		// The bag structs are kept standalone, and a layout the picker doesn't show again would never be collected.
+		// Clearing the flag leaves them to the garbage collector once no bag refers to them.
+		~FNativePickerEntries()
+		{
+			for (const TUniquePtr<FInstancedPropertyBag>& Bag : Bags)
+			{
+				if (const UPropertyBag* BagStruct = Bag->GetPropertyBagStruct())
+				{
+					const_cast<UPropertyBag*>(BagStruct)->ClearFlags(RF_Standalone);
+				}
+			}
+		}
+
+		TArray<TUniquePtr<FInstancedPropertyBag>> Bags;
+		TMap<FName, const UE::UAF::FNativeFunction*> Functions;
+
+		// The fields that are categories rather than functions, so a picked path can skip them.
+		TSet<FName> Categories;
+	};
+	const TSharedRef<FNativePickerEntries> Entries = MakeShared<FNativePickerEntries>();
+
+	const FAnimNextParamType TargetType = InVariablePickerArgs.CompatibleTypes.IsEmpty() ? FAnimNextParamType()
+		: InVariablePickerArgs.CompatibleTypes[0];
+
+	// A function whose type its arguments decide gives the bindable's type, once its arguments are set.
+	const FAnimNextParamType DependentType = GetBindableParamType();
+
+	TArray<const UE::UAF::FNativeFunction*> Functions;
+	UncookedOnly::NativeBindingUtils::GetFunctionsForType(TargetType, Functions);
+
+	TMap<FString, TSharedPtr<FCategoryNode>> Sections;
+	for (const UE::UAF::FNativeFunction* Function : Functions)
+	{
+		const FAnimNextParamType Type = Function->ResolveDependentReturnType ? DependentType : Function->ReturnType;
+		if (!Type.IsValid())
+		{
+			continue;
+		}
+
+		TArray<FString> CategoryPath;
+		Function->Category.ToString().ParseIntoArray(CategoryPath, TEXT("|"));
+		if (CategoryPath.IsEmpty())
+		{
+			CategoryPath.Add(LOCTEXT("NativeDefaultCategory", "Native").ToString());
+		}
+
+		TSharedPtr<FCategoryNode>& Section = Sections.FindOrAdd(CategoryPath[0]);
+		if (!Section.IsValid())
+		{
+			Section = MakeShared<FCategoryNode>();
+		}
+		FCategoryNode* Node = Section.Get();
+		for (int32 Index = 1; Index < CategoryPath.Num(); ++Index)
+		{
+			TSharedPtr<FCategoryNode>& Category = Node->Categories.FindOrAdd(CategoryPath[Index]);
+			if (!Category.IsValid())
+			{
+				Category = MakeShared<FCategoryNode>();
+			}
+			Node = Category.Get();
+		}
+
+		// The field is named by the function's id, which is unique, and shows the function's name.
+		FPropertyBagPropertyDesc& Desc = Node->Functions.Emplace_GetRef(Function->Id, Type.GetContainerType(), Type.GetValueType(),
+			Type.GetValueTypeObject());
+#if WITH_EDITORONLY_DATA
+		const FString DisplayName = UncookedOnly::NativeBindingUtils::GetDisplayName(*Function).ToString();
+		Desc.MetaData.Add(FPropertyBagPropertyDescMetaData(TEXT("DisplayName"), DisplayName));
+		Desc.MetaData.Add(FPropertyBagPropertyDescMetaData(TEXT("ToolTip"), Function->Tooltip.ToString()));
+#endif
+		Entries->Functions.Add(Function->Id, Function);
+	}
+
+	// The struct a node's fields are in: a struct field for each of its categories, then a field for each of its functions.
+	TFunction<const UScriptStruct*(FCategoryNode&)> MakeNodeStruct;
+	const auto MakeBagStruct = [&Entries](const TArray<FPropertyBagPropertyDesc>& InDescs) -> const UScriptStruct*
+	{
+		TUniquePtr<FInstancedPropertyBag>& Bag = Entries->Bags.Emplace_GetRef(MakeUnique<FInstancedPropertyBag>());
+		Bag->AddProperties(InDescs);
+		return Bag->GetPropertyBagStruct();
+	};
+	const auto AddCategoryDesc = [&Entries](TArray<FPropertyBagPropertyDesc>& OutDescs, const UScriptStruct* InCategoryStruct,
+		const FString& InDisplayName)
+	{
+		const FName FieldName(*FString::Printf(TEXT("Category_%d"), Entries->Categories.Num()));
+		Entries->Categories.Add(FieldName);
+		FPropertyBagPropertyDesc& Desc = OutDescs.Emplace_GetRef(FieldName, EPropertyBagContainerType::None, EPropertyBagPropertyType::Struct,
+			InCategoryStruct);
+#if WITH_EDITORONLY_DATA
+		Desc.MetaData.Add(FPropertyBagPropertyDescMetaData(TEXT("DisplayName"), InDisplayName));
+#endif
+	};
+
+	MakeNodeStruct = [&MakeNodeStruct, &MakeBagStruct, &AddCategoryDesc](FCategoryNode& InNode) -> const UScriptStruct*
+	{
+		InNode.Categories.KeySort(TLess<FString>());
+		TArray<FPropertyBagPropertyDesc> Descs;
+		for (const TPair<FString, TSharedPtr<FCategoryNode>>& Category : InNode.Categories)
+		{
+			AddCategoryDesc(Descs, MakeNodeStruct(*Category.Value), Category.Key);
+		}
+		Descs.Append(InNode.Functions);
+		return MakeBagStruct(Descs);
+	};
+
+	// The picker only searches two levels of fields below a section, and a function is as deep as its category.
+	// So while searching, each category that has functions is one field named by its path, such as Math | Basic.
+	TFunction<void(const FCategoryNode&, const FString&, TArray<FPropertyBagPropertyDesc>&)> AddSearchCategories;
+	AddSearchCategories = [&AddSearchCategories, &MakeBagStruct, &AddCategoryDesc](const FCategoryNode& InNode, const FString& InPath,
+		TArray<FPropertyBagPropertyDesc>& OutDescs)
+	{
+		for (const TPair<FString, TSharedPtr<FCategoryNode>>& Category : InNode.Categories)
+		{
+			const FString Path = InPath.IsEmpty() ? Category.Key : FString::Printf(TEXT("%s | %s"), *InPath, *Category.Key);
+			if (!Category.Value->Functions.IsEmpty())
+			{
+				AddCategoryDesc(OutDescs, MakeBagStruct(Category.Value->Functions), Path);
+			}
+			AddSearchCategories(*Category.Value, Path, OutDescs);
+		}
+	};
+
+	FVariablePickerArgs PickerArgs;
+	PickerArgs.bShowVariables = false;
+	PickerArgs.CompatibleTypes = InVariablePickerArgs.CompatibleTypes;
+	PickerArgs.OnFilterVariableType = InVariablePickerArgs.OnFilterVariableType;
+	PickerArgs.bAllowStructExpansion = true;
+	PickerArgs.bFocusSearchWidget = false;
+
+	// The sections UAF registers come first, in this order, then any other.
+	static const TArray<FString> SectionOrder = { TEXT("Native"), TEXT("RigVM"), TEXT("UAF"), UE::UAF::GetThreadUnsafeNativeFunctionCategory().ToString() };
+	Sections.KeySort([](const FString& InA, const FString& InB)
+	{
+		const int32 IndexA = SectionOrder.Contains(InA) ? SectionOrder.IndexOfByKey(InA) : SectionOrder.Num();
+		const int32 IndexB = SectionOrder.Contains(InB) ? SectionOrder.IndexOfByKey(InB) : SectionOrder.Num();
+		return IndexA != IndexB ? IndexA < IndexB : InA < InB;
+	});
+	for (const TPair<FString, TSharedPtr<FCategoryNode>>& Section : Sections)
+	{
+		FVariablePickerExternalGroup& PickerGroup = PickerArgs.ExternalGroups.AddDefaulted_GetRef();
+		PickerGroup.Id = FName(Section.Key);
+		PickerGroup.DisplayName = FText::FromString(Section.Key);
+		PickerGroup.Icon = FAppStyle::GetBrush(TEXT("GraphEditor.Function_16x"));
+		PickerGroup.Struct = MakeNodeStruct(*Section.Value);
+
+		TArray<FPropertyBagPropertyDesc> SearchDescs;
+		AddSearchCategories(*Section.Value, FString(), SearchDescs);
+		SearchDescs.Append(Section.Value->Functions);
+		PickerGroup.SearchStruct = MakeBagStruct(SearchDescs);
+	}
+
+	PickerArgs.OnExternalFieldPicked = FOnExternalFieldPicked::CreateSPLambda(this, [this, Entries](FName, const TArray<FName>& InFieldPath,
+		const FAnimNextParamType& InLeafType)
+	{
+		int32 FunctionIndex = 0;
+		while (FunctionIndex < InFieldPath.Num() && Entries->Categories.Contains(InFieldPath[FunctionIndex]))
+		{
+			++FunctionIndex;
+		}
+		const UE::UAF::FNativeFunction* const* Function = FunctionIndex < InFieldPath.Num()
+			? Entries->Functions.Find(InFieldPath[FunctionIndex]) : nullptr;
+		if (Function == nullptr)
+		{
+			return;
+		}
+
+		FUAFPropertyBinding NewBinding;
+		NewBinding.SourceType = EUAFBindingSourceType::Native;
+		NewBinding.NativeCall = FUAFNativeCall((*Function)->Id, UncookedOnly::NativeBindingUtils::MakeDefaultArguments(**Function));
+		if (!UncookedOnly::NativeBindingUtils::SetMemberPath(NewBinding, TConstArrayView<FName>(InFieldPath).RightChop(FunctionIndex + 1)))
+		{
+			return;
+		}
+
+		// A function whose arguments decide its type is picked as a whole, so its type isn't the enum it will give.
+		UEnum* EnumClass = (*Function)->ResolveDependentReturnType ? nullptr : const_cast<UEnum*>(Cast<UEnum>(InLeafType.GetValueTypeObject()));
+		ApplyBinding(NewBinding, EnumClass);
+		FSlateApplication::Get().DismissAllMenus();
+	});
+
+	if (PickerArgs.ExternalGroups.IsEmpty())
+	{
+		return SNew(SBox)
+			.Padding(8.f)
+			[
+				SNew(STextBlock)
+				.Text(LOCTEXT("NoNativeFunctions", "No native function gives this type."))
+			];
+	}
+
+	return SNew(SVariablePicker).Args(MoveTemp(PickerArgs));
+}
+
 void FBindableValueCustomization::HandleUpdateArguments()
 {
 	const FScopedTransaction Transaction(LOCTEXT("UpdateArgumentsTransaction", "Update Binding Arguments"));
@@ -1821,7 +2215,10 @@ void FBindableValueCustomization::HandleUpdateArguments()
 		}
 
 		FUAFPropertyBinding Binding = *ExistingBinding;
-		if (!UncookedOnly::BindingPropertyUtils::RegenerateFunctionArguments(Binding.FunctionCall))
+		const bool bChanged = Binding.SourceType == EUAFBindingSourceType::Native
+			? UncookedOnly::NativeBindingUtils::RegenerateArguments(Binding.NativeCall)
+			: UncookedOnly::BindingPropertyUtils::RegenerateFunctionArguments(Binding.FunctionCall);
+		if (!bChanged)
 		{
 			return false;
 		}

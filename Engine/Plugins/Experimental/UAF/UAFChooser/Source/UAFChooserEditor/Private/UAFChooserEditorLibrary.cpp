@@ -644,7 +644,7 @@ bool UUAFChooserEditorLibrary::GetColumnInputVariableBinding(UChooserTable* Choo
 	}
 	else if (const FUAFPropertyBinding* Binding = static_cast<const FBindableValueBase*>(BindableMemory)->GetBinding())
 	{
-		if (Binding->SourceType != EUAFBindingSourceType::Function)
+		if (Binding->SourceType == EUAFBindingSourceType::Variable || Binding->SourceType == EUAFBindingSourceType::SubProperty)
 		{
 			OutVariableName = Binding->SourceVariable.GetName();
 			OutSubPropertyPath = GetPathNames(Binding->SubPropertyPath);

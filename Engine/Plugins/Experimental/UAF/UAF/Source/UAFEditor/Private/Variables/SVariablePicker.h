@@ -32,6 +32,11 @@ public:
 private:
 	void RefreshEntries();
 
+	void HandleSearchChanged(const FText& InText);
+
+	// The struct InGroup lists: its SearchStruct while searching, if it has one, otherwise its Struct.
+	const UStruct* GetGroupStruct(const FVariablePickerExternalGroup& InGroup) const;
+
 	bool GetFieldInfo(UE::PropertyViewer::SPropertyViewer::FHandle InHandle, const FFieldVariant& InField, FAnimNextSoftVariableReference& OutVariableReference, FAnimNextParamType& OutType) const;
 
 	void HandleFieldPicked(UE::PropertyViewer::SPropertyViewer::FHandle InHandle, TArrayView<const FFieldVariant> InFields, ESelectInfo::Type InSelectionType);
@@ -81,6 +86,9 @@ private:
 	TArray<FVariablePickerContainer> CachedContainers;
 
 	TMap<UE::PropertyViewer::SPropertyViewer::FHandle, int32> ContainerMap;
+
+	// The index in Args.ExternalGroups of each external group the viewer shows.
+	TMap<UE::PropertyViewer::SPropertyViewer::FHandle, int32> ExternalGroupMap;
 };
 
 }

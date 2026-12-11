@@ -408,10 +408,10 @@ public:
 	 * What a bindable value is bound to. False when it is not bound, which Python sees as None.
 	 *
 	 * @param InBindable			A bindable value, such as node_data.get_editor_property('alpha').
-	 * @param OutSourceName			The variable or function bound to.
-	 * @param OutSubPropertyPath	The member of a struct variable bound to, or empty.
-	 * @param bOutIsFunction		Whether OutSourceName is a function rather than a variable.
-	 * @param OutSourceOwner		The asset declaring the variable or function. Null when a struct declares it.
+	 * @param OutSourceName			The variable or function bound to, or the id of the native function bound to.
+	 * @param OutSubPropertyPath	The member of a struct variable or of a native function's return value bound to, or empty.
+	 * @param bOutIsFunction		Whether OutSourceName is a function or native function rather than a variable.
+	 * @param OutSourceOwner		The asset declaring the variable or function. Null when a struct declares it, or for a native function.
 	 */
 	UFUNCTION(meta=(PythonCallable), Category = "UAF|Bindings")
 	static UAFUNCOOKEDONLY_API bool GetBindingSource(const TInstancedStruct<FBindableValueBase>& InBindable, FName& OutSourceName, FString& OutSubPropertyPath, bool& bOutIsFunction, UUAFRigVMAsset*& OutSourceOwner);

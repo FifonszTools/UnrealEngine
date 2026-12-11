@@ -34,6 +34,8 @@
 #include "RigVMCore/RigVMGraphFunctionDefinition.h"
 #include "HierarchyTable.h"
 #include "BindableValue/UAFBindableTypes.h"
+#include "BindableValue/UAFNativeFunctionLibrary.h"
+#include "BindableValue/UAFNativeMathLibrary.h"
 #include "CrashReporter/CrashReporterHandler.h"
 #include "Factory/SystemFactory.h"
 #include "Features/IModularFeatures.h"
@@ -51,11 +53,15 @@
 #include "UAF/Attributes/EngineAttributes.h"
 #include "UAF/BlendMask/UAFBlendMask.h"
 #include "UAF/BlendProfile/UAFBlendProfile.h"
+#include "Engine/Engine.h"
+#include "Misc/CoreDelegates.h"
 
 #define LOCTEXT_NAMESPACE "AnimNextModule"
 
 namespace UE::UAF
 {
+	static FDelegateHandle RigVMNativeFunctionsHandle;
+
 #if UAF_TRACE_ENABLED
 	FRewindDebuggerUAFRuntime GRewindDebuggerUAFRuntime;
 #endif
@@ -69,6 +75,22 @@ namespace UE::UAF
 #endif // WITH_ADDITIONAL_CRASH_CONTEXTS
 
 		RegisterAttributeSchemaPrune();
+		Private::RegisterNativeFunctionLibrary();
+		Private::RegisterNativeMathLibrary();
+
+		// After the engine initializes, once the plugins that load with it have registered their RigVM units. Commandlets broadcast it
+		// too, unlike EndOfEngineInit, and a game broadcasts it before anything evaluates.
+		if (GEngine != nullptr && GEngine->IsInitialized())
+		{
+			Private::RegisterRigVMNativeFunctions();
+		}
+		else
+		{
+			RigVMNativeFunctionsHandle = FCoreDelegates::GetOnPostEngineInit().AddStatic(&Private::RegisterRigVMNativeFunctions);
+		}
+#if WITH_EDITORONLY_DATA
+		Private::RegisterFieldPathInvalidation();
+#endif
 
 		FRigVMRegistry& RigVMRegistry = FRigVMRegistry::Get();
 		static TPair<UClass*, FRigVMRegistry::ERegisterObjectOperation> const AllowedObjectTypes[] =
@@ -199,6 +221,13 @@ namespace UE::UAF
 	void FAnimNextModuleImpl::ShutdownModule()
 	{
 		UnregisterAttributeSchemaPrune();
+		Private::UnregisterNativeFunctionLibrary();
+		Private::UnregisterNativeMathLibrary();
+		FCoreDelegates::GetOnPostEngineInit().Remove(RigVMNativeFunctionsHandle);
+		Private::UnregisterRigVMNativeFunctions();
+#if WITH_EDITORONLY_DATA
+		Private::UnregisterFieldPathInvalidation();
+#endif
 
 		DestroyVariableWarnings();
 

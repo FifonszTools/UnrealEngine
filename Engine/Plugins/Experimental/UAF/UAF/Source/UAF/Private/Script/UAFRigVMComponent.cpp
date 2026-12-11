@@ -494,7 +494,8 @@ bool FUAFRigVMComponent::CallFunctionOnAsset(const FAnimNextRigVMFunctionData& F
 	return true;
 }
 
-bool FUAFRigVMComponent::CopyArgumentCoerced(const FProperty* SrcProp, const void* SrcMem, int32 SrcSize, const FProperty* DstProp, void* DstMem, int32 DstSize)
+bool FUAFRigVMComponent::CopyArgumentCoerced(const FProperty* SrcProp, const void* SrcMem, int32 SrcSize, const FProperty* DstProp, void* DstMem, int32 DstSize,
+	bool bInWarn)
 {
 	// Both sides reflected: convert as variable and sub-property bindings do, plus the object downcast below.
 	if (SrcProp != nullptr && DstProp != nullptr)
@@ -518,9 +519,12 @@ bool FUAFRigVMComponent::CopyArgumentCoerced(const FProperty* SrcProp, const voi
 			}
 		}
 
-		UE_LOGF(LogAnimation, Warning, "FUAFRigVMComponent::CopyArgumentCoerced: '%ls' (%ls) can't convert to '%ls' (%ls).",
-			*SrcProp->GetName(), *SrcProp->GetClass()->GetName(),
-			*DstProp->GetName(), *DstProp->GetClass()->GetName());
+		if (bInWarn)
+		{
+			UE_LOGF(LogAnimation, Warning, "FUAFRigVMComponent::CopyArgumentCoerced: '%ls' (%ls) can't convert to '%ls' (%ls).",
+				*SrcProp->GetName(), *SrcProp->GetClass()->GetName(),
+				*DstProp->GetName(), *DstProp->GetClass()->GetName());
+		}
 		return false;
 	}
 
@@ -533,9 +537,12 @@ bool FUAFRigVMComponent::CopyArgumentCoerced(const FProperty* SrcProp, const voi
 		return true;
 	}
 
-	UE_LOGF(LogAnimation, Warning, "FUAFRigVMComponent::CopyArgumentCoerced: can't raw-copy src %ls (%d bytes) into dst %ls (%d bytes), since a raw copy needs matching sizes and a typed side that is plain old data.",
-		SrcProp ? *SrcProp->GetClass()->GetName() : TEXT("(raw)"), SrcSize,
-		DstProp ? *DstProp->GetClass()->GetName() : TEXT("(raw)"), DstSize);
+	if (bInWarn)
+	{
+		UE_LOGF(LogAnimation, Warning, "FUAFRigVMComponent::CopyArgumentCoerced: can't raw-copy src %ls (%d bytes) into dst %ls (%d bytes), since a raw copy needs matching sizes and a typed side that is plain old data.",
+			SrcProp ? *SrcProp->GetClass()->GetName() : TEXT("(raw)"), SrcSize,
+			DstProp ? *DstProp->GetClass()->GetName() : TEXT("(raw)"), DstSize);
+	}
 	return false;
 }
 
@@ -563,7 +570,7 @@ bool FUAFRigVMComponent::CopyInputArgument(const UE::UAF::FFunctionArg& InputArg
 	return CopyArgumentCoerced(InputArg.Property, InputArg.Memory, InputArg.Size, ArgProperty, ArgMemory, ArgProperty ? ArgProperty->GetElementSize() : 0);
 }
 
-bool FUAFRigVMComponent::CopyOutputArgument(const UE::UAF::FFunctionArg& OutputArg, const FProperty* ArgProperty, const void* ArgMemory)
+bool FUAFRigVMComponent::CopyOutputArgument(const UE::UAF::FFunctionArg& OutputArg, const FProperty* ArgProperty, const void* ArgMemory, bool bInWarn)
 {
 	if (OutputArg.Struct != nullptr)
 	{
@@ -575,7 +582,8 @@ bool FUAFRigVMComponent::CopyOutputArgument(const UE::UAF::FFunctionArg& OutputA
 		OutputArg.Struct->CopyScriptStruct(OutputArg.Memory, ArgMemory);
 		return true;
 	}
-	return CopyArgumentCoerced(ArgProperty, ArgMemory, ArgProperty ? ArgProperty->GetElementSize() : 0, OutputArg.Property, OutputArg.Memory, OutputArg.Size);
+	return CopyArgumentCoerced(ArgProperty, ArgMemory, ArgProperty ? ArgProperty->GetElementSize() : 0, OutputArg.Property, OutputArg.Memory, OutputArg.Size,
+		bInWarn);
 }
 
 bool FUAFRigVMComponent::FindCallTargets(const UObject* InOwnerAsset, UUAFRigVMAsset*& OutTargetAsset, FRigVMExtendedExecuteContext*& OutTargetContext)

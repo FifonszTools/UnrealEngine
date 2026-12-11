@@ -6,9 +6,11 @@
 #include "IPropertyTypeCustomization.h"
 #include "Variables/VariablePickerArgs.h"
 #include "Delegates/IDelegateInstance.h"
+#include "EditorUndoClient.h"
 #include "Misc/NotNull.h"
 #include "Param/ParamType.h"
 #include "BindingPropertyUtils.h"
+#include "BindableValue/UAFNativeBindingCustomization.h"
 #include "PropertyHandle.h"
 #include "BindableValue/UAFBindableTypes.h"
 #include "Styling/SlateColor.h"
@@ -72,12 +74,16 @@ private:
  * Property type customization for FBindableValueBase subclasses
  * (FBindableBool, FBindableFloat, FBindableDouble, etc.).
  */
-class FBindableValueCustomization : public IPropertyTypeCustomization
+class FBindableValueCustomization : public IPropertyTypeCustomization, public FSelfRegisteringEditorUndoClient
 {
 public:
 	FBindableValueCustomization() = default;
 	explicit FBindableValueCustomization(TWeakPtr<UE::Workspace::IWorkspaceEditor> InWorkspaceEditor);
 	virtual ~FBindableValueCustomization() override;
+
+	// An undo or redo can change the binding without rebuilding the rows, which would leave the display state cached from it stale.
+	virtual void PostUndo(bool bSuccess) override;
+	virtual void PostRedo(bool bSuccess) override;
 
 	virtual void CustomizeHeader(TSharedRef<IPropertyHandle> InPropertyHandle, FDetailWidgetRow& HeaderRow, IPropertyTypeCustomizationUtils& CustomizationUtils) override;
 
@@ -225,9 +231,16 @@ private:
 	// Resolves underlying currently customized UAF parameter type 
 	FAnimNextParamType GetBindableParamType() const;
 
-	// Cached (perf costly) binding display state, recomputed on AR / RigVM updates
+	// Cached (perf costly) binding display state, recomputed on binding edits, undo and redo, and AR / RigVM updates
 	UncookedOnly::EBindingValidationResult CachedValidationResult = UncookedOnly::EBindingValidationResult::Valid;
 	FName CachedFunctionDisplayName;
+
+	// Whether this bindable is a native call's argument that must be a constant, so it offers no binding.
+	bool bIsConstantOnlyArgument = false;
+
+	// The customization the bound native function shows its call with, kept while its rows are shown.
+	// RecomputeBindingDisplay refreshes it, so its rows don't type the call on every frame.
+	TSharedPtr<UE::UAF::Editor::INativeBindingCustomization> NativeBindingCustomization;
 	FAnimNextParamType CachedBindingSourceType;
 	FString CachedSubPropertyDisplayPath;
 
@@ -275,6 +288,16 @@ private:
 	TWeakObjectPtr<UClass> MetaTagObjectClass;
 
 	void BuildFunctionArgumentRows(IDetailChildrenBuilder& ChildBuilder);
+
+	// Adds the rows of InBinding's native call: its function's customization, otherwise a row for each argument.
+	void BuildNativeArgumentRows(const FUAFPropertyBinding& InBinding, IDetailChildrenBuilder& ChildBuilder);
+
+	// Edits the binding of every selected bindable in one transaction. InEdit returns whether it changed the binding.
+	void EditBinding(const FText& InTransactionName, TFunctionRef<bool(FUAFPropertyBinding&)> InEdit);
+
+	// The Native tab of the binding picker: the native functions, and members of what they return,
+	// that a bindable picked with InVariablePickerArgs can bind to.
+	TSharedRef<SWidget> MakeNativeBindingPicker(const UE::UAF::Editor::FVariablePickerArgs& InVariablePickerArgs);
 
 	void HandleUpdateArguments();
 

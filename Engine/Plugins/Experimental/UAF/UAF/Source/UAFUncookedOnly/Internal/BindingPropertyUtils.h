@@ -55,6 +55,8 @@ namespace UE::UAF::UncookedOnly
 		VariableNotWritable,
 		MissingSharedVariableDependency,
 		CircularSharedVariableDependency,
+		NativeFunctionNotFound,
+		NativeReturnTypeUnresolved,
 	};
 
 	// Context for a visited binding property
