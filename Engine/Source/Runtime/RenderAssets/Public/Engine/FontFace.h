@@ -10,13 +10,13 @@
 #include "Fonts/FontRasterizationMode.h"
 #include "FontFace.generated.h"
 
-#define UE_API ENGINE_API
+#define UE_API RENDERASSETS_API
 
 class ITargetPlatform;
 struct FPropertyChangedEvent;
 
 /** Remapping of rasterization modes */
-USTRUCT(BlueprintType)
+USTRUCT(BlueprintType, ScriptPackage=Engine)
 struct FFontFacePlatformRasterizationOverrides
 {
 	GENERATED_BODY()
@@ -38,7 +38,7 @@ struct FFontFacePlatformRasterizationOverrides
  * A font face asset contains the raw payload data for a source TTF/OTF file as used by FreeType.
  * During cook this asset type generates a ".ufont" file containing the raw payload data (unless loaded "Inline").
  */
-UCLASS(hidecategories=Object, autoexpandcategories=FontFace, MinimalAPI, BlueprintType)
+UCLASS(hidecategories=Object, autoexpandcategories=FontFace, MinimalAPI, BlueprintType, ScriptPackage=Engine)
 class UFontFace : public UObject, public IFontFaceInterface
 {
 	GENERATED_BODY()

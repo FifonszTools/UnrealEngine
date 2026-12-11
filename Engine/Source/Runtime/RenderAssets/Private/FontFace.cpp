@@ -3,18 +3,16 @@
 
 #include "Engine/FontFace.h"
 #include "Engine/Font.h"
-#include "Engine/UserInterfaceSettings.h"
-#include "EditorFramework/AssetImportData.h"
-#include "Misc/Paths.h"
-#include "Framework/Application/SlateApplication.h"
+#include "FontHost.h"
 #include "Fonts/FontCache.h"
-#include "Rendering/SlateRenderer.h"
-#include "UObject/AssetRegistryTagsContext.h"
-#include "UObject/Package.h"
-#include "Misc/PackageName.h"
-#include "UObject/EditorObjectVersion.h"
-#include "UObject/UE5MainStreamObjectVersion.h"
 #include "Misc/FileHelper.h"
+#include "Misc/PackageName.h"
+#include "Misc/Paths.h"
+#include "Serialization/MemoryWriter.h"
+#include "UObject/AssetRegistryTagsContext.h"
+#include "UObject/EditorObjectVersion.h"
+#include "UObject/Package.h"
+#include "UObject/UE5MainStreamObjectVersion.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(FontFace)
 
@@ -146,9 +144,12 @@ void UFontFace::GetResourceSizeEx(FResourceSizeEx& CumulativeResourceSize)
 		CumulativeResourceSize.AddDedicatedSystemMemoryBytes(FontFaceData->GetData().GetAllocatedSize());
 	}
 	// only get size if lazy loading.  Resident font memory wont exist for EFontLoadingPolicy::Stream
-	else if(LoadingPolicy == EFontLoadingPolicy::LazyLoad && FSlateApplication::IsInitialized())
+	else if(LoadingPolicy == EFontLoadingPolicy::LazyLoad)
 	{
-		CumulativeResourceSize.AddDedicatedSystemMemoryBytes(FSlateApplication::Get().GetRenderer()->GetFontCache()->GetFontDataAssetResidentMemory(this));
+		if (TSharedPtr<FFontCache> FontCache = UE::RenderAssets::GetFontHost().GetRendererFontCache())
+		{
+			CumulativeResourceSize.AddDedicatedSystemMemoryBytes(FontCache->GetFontDataAssetResidentMemory(this));
+		}
 	}
 
 }
@@ -222,10 +223,7 @@ void UFontFace::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEve
 	CacheSubFaces();
 #endif // WITH_EDITORONLY_DATA
 
-	if (FSlateApplication::IsInitialized())
-	{
-		FSlateApplication::Get().GetRenderer()->FlushFontCache(TEXT("UFontFace::PostEditChangeProperty"));
-	}
+	UE::RenderAssets::GetFontHost().FlushRendererFontCache(TEXT("UFontFace::PostEditChangeProperty"));
 }
 
 void UFontFace::PostEditUndo()
@@ -236,19 +234,19 @@ void UFontFace::PostEditUndo()
 	CacheSubFaces();
 #endif // WITH_EDITORONLY_DATA
 
-	if (FSlateApplication::IsInitialized())
-	{
-		FSlateApplication::Get().GetRenderer()->FlushFontCache(TEXT("UFontFace::PostEditUndo"));
-	}
+	UE::RenderAssets::GetFontHost().FlushRendererFontCache(TEXT("UFontFace::PostEditUndo"));
 }
 
 void UFontFace::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
 {
 	Super::GetAssetRegistryTags(Context);
 
-	FAssetImportInfo ImportInfo;
-	ImportInfo.Insert(FAssetImportInfo::FSourceFile(SourceFilename));
-	Context.AddTag(FAssetRegistryTag(SourceFileTagName(), ImportInfo.ToJson(), FAssetRegistryTag::TT_Hidden));
+	// A process without Engine has no import info format to write, so the face gets no source file tag there
+	const FString SourceFileTagValue = UE::RenderAssets::GetFontHost().MakeSourceFileTagValue(SourceFilename);
+	if (!SourceFileTagValue.IsEmpty())
+	{
+		Context.AddTag(FAssetRegistryTag(SourceFileTagName(), SourceFileTagValue, FAssetRegistryTag::TT_Hidden));
+	}
 }
 
 void UFontFace::CookAdditionalFilesOverride(const TCHAR* PackageFilename, const ITargetPlatform* TargetPlatform,
@@ -282,13 +280,13 @@ void UFontFace::CookAdditionalFilesOverride(const TCHAR* PackageFilename, const 
 #if WITH_EDITORONLY_DATA
 void UFontFace::CacheSubFaces()
 {
-	if (FSlateApplication::IsInitialized())
+	if (TSharedPtr<FFontCache> FontCache = UE::RenderAssets::GetFontHost().GetRendererFontCache())
 	{
-		SubFaces = FSlateApplication::Get().GetRenderer()->GetFontCache()->GetAvailableFontSubFaces(FontFaceData);
+		SubFaces = FontCache->GetAvailableFontSubFaces(FontFaceData);
 #if WITH_EDITOR && WITH_FREETYPE
-		if (bEnableDistanceFieldRendering && GetDefault<UUserInterfaceSettings>()->bEnableDistanceFieldFontRasterization && IsSlateSdfTextFeatureEnabled())
+		if (bEnableDistanceFieldRendering && UE::RenderAssets::GetFontHost().IsDistanceFieldFontRasterizationEnabled() && IsSdfTextFeatureEnabled())
 		{
-			FSlateApplication::Get().GetRenderer()->GetFontCache()->EnsurePreprocessedFontGeometry(FontFaceData);
+			FontCache->EnsurePreprocessedFontGeometry(FontFaceData);
 		}
 #endif
 	}
@@ -393,7 +391,7 @@ FString UFontFace::GetCookedFilename() const
 void UFontFace::UpdateDeviceRasterizationSettings()
 {
 	DeviceRasterizationSettings = FFontRasterizationSettings();
-	if (bEnableDistanceFieldRendering && GetDefault<UUserInterfaceSettings>()->bEnableDistanceFieldFontRasterization)
+	if (bEnableDistanceFieldRendering && UE::RenderAssets::GetFontHost().IsDistanceFieldFontRasterizationEnabled())
 	{
 		DeviceRasterizationSettings.Mode = GetDeviceFontFaceDistanceFieldRasterizationMode();
 		if (PlatformRasterizationModeOverrides.IsSet())

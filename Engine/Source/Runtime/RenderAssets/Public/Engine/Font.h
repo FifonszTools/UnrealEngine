@@ -13,10 +13,10 @@
 #include "Fonts/FontProviderInterface.h"
 #include "Font.generated.h"
 
-#define UE_API ENGINE_API
+#define UE_API RENDERASSETS_API
 
 /** Enumerates supported font caching types. */
-UENUM()
+UENUM(ScriptPackage=Engine)
 enum class EFontCacheType : uint8
 {
 	/** The font is using offline caching (this is how UFont traditionally worked). */
@@ -26,18 +26,18 @@ enum class EFontCacheType : uint8
 	Runtime,
 };
 
-UENUM()
+UENUM(ScriptPackage=Engine)
 enum class ERuntimeFontSource : uint8
 {
 	/** The runtime composite font data is embedded into this Font asset */
 	Asset,
 
-	/** The runtime composite font is taken from FCoreStyle::GetDefaultFont() */
+	/** The runtime composite font is the default font, as FCoreStyle::GetDefaultFont() returns it */
 	CoreStyleDefault,
 };
 
 /** This struct is serialized using native serialization so any changes to it require a package version bump. */
-USTRUCT()
+USTRUCT(ScriptPackage=Engine)
 struct FFontCharacter
 {
 	GENERATED_USTRUCT_BODY()
@@ -110,7 +110,7 @@ struct TStructOpsTypeTraits<FFontCharacter> : public TStructOpsTypeTraitsBase2<F
  *   * Runtime cached - The font contains a series of TTF files that combine to form a composite font. The glyphs are cached on demand when required at runtime.
  *   * Offline cached - The font contains a series of textures containing pre-baked cached glyphs and their associated texture coordinates.
  */
-UCLASS(hidecategories=Object, autoexpandcategories=Font, MinimalAPI, BlueprintType)
+UCLASS(hidecategories=Object, autoexpandcategories=Font, MinimalAPI, BlueprintType, ScriptPackage=Engine)
 class UFont : public UObject, public IFontProviderInterface
 {
 	GENERATED_UCLASS_BODY()

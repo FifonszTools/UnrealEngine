@@ -17,7 +17,7 @@
 #include "Fonts/FontMeasure.h"
 #include "Framework/Application/SlateApplication.h"
 #include "EngineFontServices.h"
-#include "FontCacheKerning.h"
+#include "Engine/FontCacheKerning.h"
 #include "StatsHUDTextReserve.h"
 #include "GlobalRenderResources.h"
 #include "Math/RotationMatrix.h"
@@ -1883,7 +1883,7 @@ void FCanvasSimpleTextItem::DrawStringInternal_RuntimeCache(FCanvas* InCanvas, F
 				DrawnSize.X = LineX;
 			}
 
-			UE::Font::Private::SetPreviousEntryForKerning(PreviousEntry, Entry);
+			UE::Font::SetPreviousEntryForKerning(PreviousEntry, Entry);
 			bHasPreviousEntry = true;
 			PreviousChar = CurrentChar;
 		}

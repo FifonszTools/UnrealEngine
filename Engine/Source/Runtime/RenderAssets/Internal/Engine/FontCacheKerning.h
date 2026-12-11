@@ -5,7 +5,7 @@
 
 #include "Fonts/FontCache.h"
 
-namespace UE::Font::Private
+namespace UE::Font
 {
 	/**
 	 * Copies what FCharacterList::GetKerning reads from the first entry of a character pair.

@@ -6,26 +6,16 @@
 =============================================================================*/
 
 #include "Engine/Font.h"
-#include "Engine/Texture2D.h"
-#include "Fonts/FontCache.h"
-#include "Fonts/SlateFontAliases.h"
-#include "Framework/Application/SlateApplication.h"
-#include "EngineFontServices.h"
+#include "Engine/FontCacheKerning.h"
 #include "Engine/FontFace.h"
+#include "Engine/Texture2D.h"
+#include "FontHost.h"
+#include "Fonts/FontCache.h"
+#include "Fonts/LegacyFontInfoCache.h"
 #include "HAL/FileManager.h"
 #include "Templates/Casts.h"
-#include "UserInterface/FontCacheKerning.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(Font)
-
-namespace UE::Font::Private
-{
-	/** Engine font services are never created on a dedicated server, so runtime fonts have no cache to measure with there */
-	TSharedPtr<FSlateFontCache> GetRuntimeFontCache()
-	{
-		return FEngineFontServices::IsInitialized() ? FEngineFontServices::Get().GetFontCache() : nullptr;
-	}
-}
 
 UFont::UFont(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
@@ -36,12 +26,10 @@ UFont::UFont(const FObjectInitializer& ObjectInitializer)
 
 void UFont::BeginDestroy()
 {
-	if (FontCacheType == EFontCacheType::Runtime && FSlateApplication::IsInitialized())
+	if (FontCacheType == EFontCacheType::Runtime)
 	{
-		FSlateRenderer* SlateRenderer = FSlateApplication::Get().GetRenderer();
-		if (SlateRenderer)
+		if (TSharedPtr<FFontCache> FontCache = UE::RenderAssets::GetFontHost().GetRendererFontCache())
 		{
-			TSharedRef<FSlateFontCache> FontCache = SlateRenderer->GetFontCache();
 			FontCache->FlushCompositeFont(GetInternalCompositeFont());
 			FontCache->FlushObject(this);
 		}
@@ -224,7 +212,7 @@ void UFont::GetCharSize(TCHAR InCh, float& Width, float& Height) const
 
 	case EFontCacheType::Runtime:
 		{
-			TSharedPtr<FSlateFontCache> FontCache = UE::Font::Private::GetRuntimeFontCache();
+			TSharedPtr<FFontCache> FontCache = UE::RenderAssets::GetFontHost().GetRuntimeFontCache();
 
 			if (FontCache.IsValid())
 			{
@@ -257,7 +245,7 @@ int8 UFont::GetCharKerning(TCHAR First, TCHAR Second) const
 
 	case EFontCacheType::Runtime:
 		{
-			TSharedPtr<FSlateFontCache> FontCache = UE::Font::Private::GetRuntimeFontCache();
+			TSharedPtr<FFontCache> FontCache = UE::RenderAssets::GetFontHost().GetRuntimeFontCache();
 
 			if (FontCache.IsValid())
 			{
@@ -281,7 +269,7 @@ int16 UFont::GetCharHorizontalOffset(TCHAR InCh) const
 {
 	if(FontCacheType == EFontCacheType::Runtime)
 	{
-		TSharedPtr<FSlateFontCache> FontCache = UE::Font::Private::GetRuntimeFontCache();
+		TSharedPtr<FFontCache> FontCache = UE::RenderAssets::GetFontHost().GetRuntimeFontCache();
 
 		if (FontCache.IsValid())
 		{
@@ -332,7 +320,7 @@ float UFont::GetMaxCharHeight() const
 
 	case EFontCacheType::Runtime:
 		{
-			TSharedPtr<FSlateFontCache> FontCache = UE::Font::Private::GetRuntimeFontCache();
+			TSharedPtr<FFontCache> FontCache = UE::RenderAssets::GetFontHost().GetRuntimeFontCache();
 			
 			if (FontCache.IsValid())
 			{
@@ -363,7 +351,7 @@ static void GetRuntimeStringHeightAndWidth(const UFont& Font, const TCHAR* Text,
 	Height = 0;
 	Width = 0;
 
-	TSharedPtr<FSlateFontCache> FontCache = UE::Font::Private::GetRuntimeFontCache();
+	TSharedPtr<FFontCache> FontCache = UE::RenderAssets::GetFontHost().GetRuntimeFontCache();
 	if (!FontCache.IsValid() || !*Text)
 	{
 		return;
@@ -384,7 +372,7 @@ static void GetRuntimeStringHeightAndWidth(const UFont& Font, const TCHAR* Text,
 
 		TotalWidth += CharWidth + CharKerning;
 
-		UE::Font::Private::SetPreviousEntryForKerning(PreviousEntry, Entry);
+		UE::Font::SetPreviousEntryForKerning(PreviousEntry, Entry);
 		bHasPreviousEntry = true;
 	}
 
@@ -475,8 +463,8 @@ const FCompositeFont* UFont::GetCompositeFont() const
 				return &GetInternalCompositeFont();
 
 			case ERuntimeFontSource::CoreStyleDefault:
-				// Note: Returning this as a raw pointer is safe (for use on the stack), as FLegacyFontInfoCache keeps the FCompositeFont alive as long as Slate is initialized
-				return &FCoreStyle::GetDefaultFont().Get();
+				// Note: Returning this as a raw pointer is safe (for use on the stack), as the FLegacyFontInfoCache singleton keeps the default FCompositeFont alive
+				return &FLegacyFontInfoCache::Get().GetDefaultFont().Get();
 
 			default:
 				break;

@@ -9,7 +9,7 @@
 
 
 /** Font character set type for importing TrueType fonts. */
-UENUM()
+UENUM(ScriptPackage=Engine)
 enum EFontImportCharacterSet : int
 {
 	FontICS_Default,
@@ -20,7 +20,7 @@ enum EFontImportCharacterSet : int
 
 
 /** Font import options */
-USTRUCT()
+USTRUCT(ScriptPackage=Engine)
 struct FFontImportOptionsData
 {
 	GENERATED_USTRUCT_BODY()

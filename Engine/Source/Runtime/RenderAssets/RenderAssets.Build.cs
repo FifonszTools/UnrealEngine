@@ -22,6 +22,7 @@ public class RenderAssets : ModuleRules
 		PublicDependencyModuleNames.AddRange([
 			"Core",
 			"CoreUObject",
+			"FontCore",
 			"RHI",
 			"RenderCore",
 			"ImageCore",
