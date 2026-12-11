@@ -171,6 +171,7 @@ namespace UE::MaterialTranslationDump::Private
 		int32 NumSucceeded = 0;
 		int32 NumFailed = 0;
 		int32 NumNotLoaded = 0;
+		int32 NumMissingImport = 0;
 	};
 
 	/** What the translations of one run read and write. */
@@ -180,8 +181,8 @@ namespace UE::MaterialTranslationDump::Private
 		FArchive& IndexArchive;
 		FDumpCounts Counts;
 
-		/** The packages GatherPackageImports has been through. */
-		TSet<FName> GatheredPackages;
+		/** The packages GatherPackageImports found to have every hard import, at any depth. */
+		TSet<FName> CompletePackages;
 	};
 
 	static bool ParseQualityLevel(const FString& Name, EMaterialQualityLevel::Type& OutQualityLevel)
@@ -258,7 +259,8 @@ namespace UE::MaterialTranslationDump::Private
 		TEXT("-Resume  Continues an index left by a run that did not finish. The material that run stopped on is recorded as HostCrash and skipped.\n")
 		TEXT("-WriteList=<File>  Writes the object paths of the materials found to the file instead of translating them, the instances of a base material together.\n")
 		TEXT("-WriteMountedPlugins=<File>  Also writes the names of the mounted plugins, for -fuel -MountedPluginList=<File> to boot with the same ones.\n")
-		TEXT("A material with landscape layers is also translated with all of its layers present, with all present and a masked blend mode if it is opaque, and with each layer alone.");
+		TEXT("A material with landscape layers is also translated with all of its layers present, with all present and a masked blend mode if it is opaque, and with each layer alone.\n")
+		TEXT("A material that imports, at any depth, a package that is not found is not translated and is recorded as MissingImport.");
 
 	static bool ParseOptions(const TCHAR* Params, FDumpOptions& OutOptions)
 	{
@@ -724,22 +726,33 @@ namespace UE::MaterialTranslationDump::Private
 	}
 
 	/**
-	 * Scans into the asset registry a package and, recursively, its hard imports that the registry has no data for.
+	 * Scans into the asset registry a package and, recursively, its hard imports that the registry has no data for,
+	 * and gives the imports that are not found, which includes the ones under a path that nothing is mounted at.
 	 * A translation error lists a package's missing imports from the registry, which is empty in a commandlet that
 	 * does not search assets at start.
+	 *
+	 * InOutCompletePackages is added to only when the root and all of its imports are found, so that a package that
+	 * is not found is given again for every root that reaches it.
 	 */
-	static void GatherPackageImports(FName RootPackage, TSet<FName>& InOutGatheredPackages)
+	static void GatherPackageImports(FName RootPackage, TSet<FName>& InOutCompletePackages, TArray<FName>& OutMissingPackages)
 	{
+		OutMissingPackages.Reset();
+
 		IAssetRegistry& AssetRegistry = IAssetRegistry::GetChecked();
+		TSet<FName> VisitedPackages;
 		TArray<FName> Pending = { RootPackage };
 		TArray<FName> Dependencies;
 		while (!Pending.IsEmpty())
 		{
 			const FName Package = Pending.Pop(EAllowShrinking::No);
-			bool bAlreadyGathered = false;
-			InOutGatheredPackages.Add(Package, &bAlreadyGathered);
+			if (InOutCompletePackages.Contains(Package))
+			{
+				continue;
+			}
+			bool bAlreadyVisited = false;
+			VisitedPackages.Add(Package, &bAlreadyVisited);
 			const FString PackageName = Package.ToString();
-			if (bAlreadyGathered || FPackageName::IsScriptPackage(PackageName) || FPackageName::IsMemoryPackage(PackageName))
+			if (bAlreadyVisited || FPackageName::IsScriptPackage(PackageName) || FPackageName::IsMemoryPackage(PackageName))
 			{
 				continue;
 			}
@@ -749,6 +762,16 @@ namespace UE::MaterialTranslationDump::Private
 				FString Filename;
 				if (!FPackageName::DoesPackageExist(PackageName, &Filename))
 				{
+					if (Package == RootPackage)
+					{
+						// The material does not load, which its caller records. Its package is not complete either.
+						return;
+					}
+					// Compiling Verse makes a Verse package, which has no file.
+					if (!FPackageName::IsVersePackage(PackageName))
+					{
+						OutMissingPackages.Add(Package);
+					}
 					continue;
 				}
 				AssetRegistry.ScanFilesSynchronous({ Filename });
@@ -757,6 +780,11 @@ namespace UE::MaterialTranslationDump::Private
 			Dependencies.Reset();
 			AssetRegistry.GetDependencies(Package, Dependencies, UE::AssetRegistry::EDependencyCategory::Package, UE::AssetRegistry::EDependencyQuery::Hard);
 			Pending.Append(Dependencies);
+		}
+
+		if (OutMissingPackages.IsEmpty())
+		{
+			InOutCompletePackages.Append(VisitedPackages);
 		}
 	}
 
@@ -781,11 +809,25 @@ namespace UE::MaterialTranslationDump::Private
 		}
 	}
 
-	/** Loads one material and translates it and its landscape variants, or records that it did not load. */
+	/**
+	 * Loads one material and translates it and its landscape variants, or records that it did not load or that a
+	 * package it imports is not found.
+	 */
 	static void DumpObjectPath(FDumpContext& Context, const FString& ObjectPath)
 	{
 		MountPluginContentOf(ObjectPath);
-		GatherPackageImports(FName(*FPackageName::ObjectPathToPackageName(ObjectPath)), Context.GatheredPackages);
+
+		TArray<FName> MissingPackages;
+		GatherPackageImports(FName(*FPackageName::ObjectPathToPackageName(ObjectPath)), Context.CompletePackages, MissingPackages);
+		if (!MissingPackages.IsEmpty())
+		{
+			// The material would load without the import and translate as something other than what was authored.
+			++Context.Counts.NumMissingImport;
+			WriteUntranslatedIndexRow(Context.IndexArchive, ObjectPath, TEXT("MissingImport"));
+			UE_LOGF(LogMaterialTranslationDump, Warning, "'%ls' is not translated: %d of the packages it imports are not found, among them '%ls'.",
+				*ObjectPath, MissingPackages.Num(), *MissingPackages[0].ToString());
+			return;
+		}
 
 		UMaterialInterface* Material = LoadObject<UMaterialInterface>(nullptr, *ObjectPath);
 		UMaterial* BaseMaterial = Material ? Material->GetMaterial() : nullptr;
@@ -1015,8 +1057,8 @@ namespace UE::MaterialTranslationDump::Private
 
 		IndexArchive->Close();
 		IFileManager::Get().Delete(*CurrentMaterialPath);
-		UE_LOGF(LogMaterialTranslationDump, Display, "Complete. %d materials, %d translations succeeded, %d failed, %d materials not loaded. Output in '%ls'.",
-			NumProcessed, Context.Counts.NumSucceeded, Context.Counts.NumFailed, Context.Counts.NumNotLoaded, *Options.OutputDirectory);
+		UE_LOGF(LogMaterialTranslationDump, Display, "Complete. %d materials, %d translations succeeded, %d failed, %d materials not loaded, %d materials with missing imports. Output in '%ls'.",
+			NumProcessed, Context.Counts.NumSucceeded, Context.Counts.NumFailed, Context.Counts.NumNotLoaded, Context.Counts.NumMissingImport, *Options.OutputDirectory);
 
 		// The material statistics hold the number of translations and the time they took, which nothing else writes to
 		// the log of a commandlet. The dump script sums them over its workers.
