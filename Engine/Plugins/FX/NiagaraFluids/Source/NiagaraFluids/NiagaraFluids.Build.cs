@@ -7,9 +7,23 @@ namespace UnrealBuildTool.Rules
 	{
 		public NiagaraFluids(ReadOnlyTargetRules Target) : base(Target)
 		{
-			PublicDependencyModuleNames.Add("Core");
-			PrivateDependencyModuleNames.Add("RenderCore");
-			PrivateDependencyModuleNames.Add("Projects");
+			PublicDependencyModuleNames.AddRange(
+				new string[] {
+					"Core",
+					"CoreUObject",
+					"Engine",
+					"Niagara",
+				}
+			);
+			PrivateDependencyModuleNames.AddRange(
+				new string[] {
+					"NiagaraCore",
+					"NiagaraShader",
+					"Projects",
+					"RenderCore",
+					"RHI",
+				}
+			);
 
 			AutoRTFM.DefaultMode = AutoRTFMMode.Disabled;
 		}

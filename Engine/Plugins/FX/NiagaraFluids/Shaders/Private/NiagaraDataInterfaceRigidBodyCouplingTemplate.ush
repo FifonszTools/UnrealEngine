@@ -1,0 +1,771 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+
+// Must match UNiagaraDataInterfaceRigidBodyCoupling::MaxBodies and the NDIRigidBodyCouplingLocal layouts.
+#ifndef NIAGARA_RIGID_BODY_COUPLING_DEFINES
+#define NIAGARA_RIGID_BODY_COUPLING_DEFINES
+#define NIAGARA_RIGID_BODY_COUPLING_MAX_BODIES 16
+
+// Records: what is kept of each body across ticks. RECORD_SIZE slots per body, each a float4 in a float buffer
+// (LoadRecord / StoreRecord) so that one loader serves them all; xyz holds what the name says and w is unused unless
+// said. RBC_ stands for this data interface.
+#define NIAGARA_RIGID_BODY_COUPLING_RECORD_SIZE 34
+#define RBC_RECORD_CENTER_MASS 0					// center of mass; w: mass
+#define RBC_RECORD_ROTATION 1						// the box's rotation, a quaternion
+#define RBC_RECORD_BOX_CENTER 2						// w: the record holds a body (> 0)
+#define RBC_RECORD_BOX_EXTENT 3
+#define RBC_RECORD_START_VELOCITY 4					// the velocity the body enters the step with
+#define RBC_RECORD_START_ANGULAR_VELOCITY 5
+#define RBC_RECORD_EXTERNAL_ACCELERATION 6
+#define RBC_RECORD_INERTIA 7						// about the inertia axes
+#define RBC_RECORD_ADDED_MASS 8						// estimate, per box axis
+#define RBC_RECORD_ADDED_INERTIA 9					// estimate, per box axis
+#define RBC_RECORD_BODY_VELOCITY 10					// the velocity the solve ends the body with: the trial the fluid saw plus
+													// what the trial's bounds cut (WriteTrialVelocity); w: passes written
+#define RBC_RECORD_BODY_ANGULAR_VELOCITY 11
+#define RBC_RECORD_INERTIA_ROTATION 12				// rotation of the inertia axes, a quaternion
+#define RBC_RECORD_SURFACE_VELOCITY 13				// of the water surface at the body (SetSurfaceMotion)
+#define RBC_RECORD_SURFACE_ANGULAR_VELOCITY 14
+#define RBC_RECORD_LAST_FORCE 15					// the force of the last pass
+#define RBC_RECORD_LAST_DELTA_VELOCITY 16			// the velocity change of the last step; w: faces that pushed in its last pass
+#define RBC_RECORD_LAST_DELTA_ANGULAR_VELOCITY 17
+#define RBC_RECORD_LAST_TORQUE 18					// the torque of the last pass
+#define RBC_RECORD_RESIDUAL 19						// of the last pass, box axes
+#define RBC_RECORD_ANGULAR_RESIDUAL 20				// of the last pass, inertia axes
+#define RBC_RECORD_STEP 21							// relaxation step per box axis
+#define RBC_RECORD_ANGULAR_STEP 22					// relaxation step per inertia axis
+#define RBC_RECORD_FACE_COUNT 23					// x: the last pass's face count, -1 when its sums left their range
+#define RBC_RECORD_VELOCITY_HISTORY 24				// RBC_HISTORY_LENGTH slots: the body velocity of the last steps, the latest
+													// first; w: the slot is written (> 0)
+#define RBC_RECORD_ANGULAR_VELOCITY_HISTORY 29		// RBC_HISTORY_LENGTH slots: the same for the angular velocity
+#define RBC_HISTORY_LENGTH 5
+
+// Phases: the solve's scratch, per pass and body, ints, cleared every tick. The passes of a solve share NUM_PHASES
+// blocks in rotation: pass k sums its faces' forces into block k % NUM_PHASES and stores its trial there, reads the
+// trial, residual and steps of pass k-1 from the block before, and clears the block after for pass k+1. Three blocks,
+// so that the one a pass clears is not one its other threads still read. PHASE_STRIDE ints per body and block; a
+// vector takes three.
+#define NIAGARA_RIGID_BODY_COUPLING_NUM_PHASES 3
+#define NIAGARA_RIGID_BODY_COUPLING_PHASE_STRIDE 33
+#define RBC_PHASE_FORCE 0							// sum of the pass's faces (AccumulateBodyForce), in counts of the force precision
+#define RBC_PHASE_TORQUE 3							// the same for the torque
+#define RBC_PHASE_TRIAL_VELOCITY 6
+#define RBC_PHASE_TRIAL_ANGULAR_VELOCITY 9
+#define RBC_PHASE_FACE_COUNT 12
+#define RBC_PHASE_FLAGS 13							// RBC_FLAG_ bits
+#define RBC_PHASE_RESIDUAL 14						// box axes
+#define RBC_PHASE_ANGULAR_RESIDUAL 17				// inertia axes
+#define RBC_PHASE_STEP 20							// relaxation step per box axis
+#define RBC_PHASE_ANGULAR_STEP 23					// relaxation step per inertia axis
+#define RBC_PHASE_COARSE_FORCE 26					// the force summed a second time at 1 / COARSE_SCALE of the precision
+#define RBC_PHASE_COARSE_TORQUE 29					// the same for the torque (see IsPhaseSumInRange)
+#define RBC_PHASE_CLAMPED_FACES 32					// faces whose force or torque was past the int32 range by itself
+#define RBC_FLAG_WRITTEN 1							// the pass stored its trial
+#define RBC_FLAG_NO_SECANT 2						// the next pass must not take a secant through this pass's linear update
+#define RBC_FLAG_NO_ANGULAR_SECANT 4				// nor through its angular update
+
+#define NIAGARA_RIGID_BODY_COUPLING_STEP_PRECISION 10000.0
+// The force and torque sums are kept a second time this much coarser, to tell when a fine sum has left the int32
+// range (see IsPhaseSumInRange). FINE_LIMIT is the largest fine sum trusted, in counts.
+#define NIAGARA_RIGID_BODY_COUPLING_COARSE_SCALE 4096.0
+#define NIAGARA_RIGID_BODY_COUPLING_FINE_LIMIT 2000000000.0
+// The largest count one value is stored with
+#define NIAGARA_RIGID_BODY_COUPLING_COUNT_LIMIT 2147483000.0
+// The box the force and torque precisions are sized for (a 122 x 46 x 12 cm board): its volume, cm^3, and its largest half
+// extent, cm
+#define NIAGARA_RIGID_BODY_COUPLING_REFERENCE_VOLUME 67344.0
+#define NIAGARA_RIGID_BODY_COUPLING_REFERENCE_REACH 61.0
+// Every bound on a spin is the bound on the velocity times this: 2 rad/s per 100 cm/s, as the physics thread's clamps are
+#define NIAGARA_RIGID_BODY_COUPLING_ANGULAR_PER_LINEAR 0.02
+// The per-step velocity bounds (Max Start Step of GetTrialVelocity, MAX_UNCUT_VELOCITY) are given for a step of 1/30 s
+// and multiplied by StepScale, so they bound the same acceleration at any frame rate.
+// How far, cm/s, the body may end a step beyond the trial the fluid's boundary moved with (see WriteTrialVelocity).
+// Large enough for the water to stop a hull that falls into it and to keep a gameplay kick whole; a pressure spike
+// moves the body by this much beyond the trial and no more.
+#define NIAGARA_RIGID_BODY_COUPLING_MAX_UNCUT_VELOCITY 300.0
+// How far each step's first pass takes the relaxation step it inherited back toward the estimate (see GetTrialVelocity)
+#define NIAGARA_RIGID_BODY_COUPLING_SEED_PULL 0.25
+#define NIAGARA_RIGID_BODY_COUPLING_RECORD_OFFSET(Body, Slot) (((Body) * NIAGARA_RIGID_BODY_COUPLING_RECORD_SIZE + (Slot)) * 4)
+#define NIAGARA_RIGID_BODY_COUPLING_PHASE_OFFSET(Phase, Body) (((Phase) * NIAGARA_RIGID_BODY_COUPLING_MAX_BODIES + (Body)) * NIAGARA_RIGID_BODY_COUPLING_PHASE_STRIDE)
+
+float3 NiagaraRigidBodyCoupling_Rotate(float4 Quat, float3 Vector)
+{
+	return Vector + 2.0 * cross(Quat.xyz, cross(Quat.xyz, Vector) + Quat.w * Vector);
+}
+
+float3 NiagaraRigidBodyCoupling_Unrotate(float4 Quat, float3 Vector)
+{
+	return Vector + 2.0 * cross(-Quat.xyz, cross(-Quat.xyz, Vector) + Quat.w * Vector);
+}
+
+int NiagaraRigidBodyCoupling_ToFixed(float Value, float Precision)
+{
+	return int(clamp(round(Value * Precision), -NIAGARA_RIGID_BODY_COUPLING_COUNT_LIMIT, NIAGARA_RIGID_BODY_COUPLING_COUNT_LIMIT));
+}
+
+// The diagonal of a tensor that is diagonal in the frame of FromQuat, seen along the axes of the frame of ToQuat. Rotating
+// the principal values as if they were a vector is only right for axis permutations.
+float3 NiagaraRigidBodyCoupling_RotateDiagonal(float4 FromQuat, float4 ToQuat, float3 Diagonal)
+{
+	const float3 AxisX = NiagaraRigidBodyCoupling_Unrotate(FromQuat, NiagaraRigidBodyCoupling_Rotate(ToQuat, float3(1, 0, 0)));
+	const float3 AxisY = NiagaraRigidBodyCoupling_Unrotate(FromQuat, NiagaraRigidBodyCoupling_Rotate(ToQuat, float3(0, 1, 0)));
+	const float3 AxisZ = NiagaraRigidBodyCoupling_Unrotate(FromQuat, NiagaraRigidBodyCoupling_Rotate(ToQuat, float3(0, 0, 1)));
+	return float3(dot(Diagonal, AxisX * AxisX), dot(Diagonal, AxisY * AxisY), dot(Diagonal, AxisZ * AxisZ));
+}
+
+int NiagaraRigidBodyCoupling_Phase(int Iteration)
+{
+	return ((Iteration % NIAGARA_RIGID_BODY_COUPLING_NUM_PHASES) + NIAGARA_RIGID_BODY_COUPLING_NUM_PHASES) % NIAGARA_RIGID_BODY_COUPLING_NUM_PHASES;
+}
+
+// The secant step of Kuettler and Wall per axis: a residual that shrank in its own sense after the previous step
+// measures the gain, step * previous / (previous - current); a residual that grew the same way means the target moved
+// (the pressure is still building up), not that the body overshot, so the step is kept. Averaged with the previous
+// step and clamped to [0.02, 1].
+float3 NiagaraRigidBodyCoupling_SecantStep(float3 PreviousStep, float3 PreviousResidual, float3 Residual, float MinStep)
+{
+	const float3 Delta = PreviousResidual - Residual;
+	const bool3 bUse = and(abs(PreviousStep * PreviousResidual) > MinStep, Delta * PreviousResidual > 0);
+	// a vanishing change keeps its sign, so the secant goes to the side the residual moved to
+	const float3 SafeDelta = select(abs(Delta) > 1e-6, Delta, select(Delta < 0, float3(-1e-6, -1e-6, -1e-6), float3(1e-6, 1e-6, 1e-6)));
+	const float3 Secant = PreviousStep * PreviousResidual / SafeDelta;
+	return select(bUse, clamp(0.5 * (PreviousStep + Secant), 0.02, 1.0), PreviousStep);
+}
+
+// The velocity the body's momentum equation starts from this step. The body follows each step's solved velocity a
+// readback later, so starting from its captured velocity would integrate every fluid-driven acceleration once per lag
+// instead of once per step. The start is the velocity the last step ended the body with (LastTrial) plus what the
+// body gained from outside since (Gain: pushes, impacts, thrust the solve was not told), bounded by MaxStep so a
+// one-frame jump in the body reaches the fluid over a few steps. The captured velocity is the start when no result is
+// in flight (which a body held by a contact also reports), without history, and when no face pushed on the body last
+// step: out of the water the body is its own trajectory. A landing body's first result therefore takes the free fall
+// of the steps in flight out of it; kept, because adding that fall only sends the body deeper.
+float3 NiagaraRigidBodyCoupling_StartVelocity(float3 Captured, float4 LastTrial, float3 Gain, int LagFrames, float MaxStep, bool bFluidPushed)
+{
+	if (LagFrames < 1 || LastTrial.w <= 0 || !bFluidPushed)
+	{
+		return Captured;
+	}
+	const float GainSize = length(Gain);
+	return LastTrial.xyz + (MaxStep > 0 && GainSize > MaxStep ? Gain * (MaxStep / GainSize) : Gain);
+}
+
+// Vector, shortened to MaxLength where it is longer
+float3 NiagaraRigidBodyCoupling_ClampLength(float3 Vector, float MaxLength)
+{
+	const float Length = length(Vector);
+	return Length > MaxLength ? Vector * (MaxLength / Length) : Vector;
+}
+#endif
+
+float			{ParameterName}_ForcePrecision;
+float			{ParameterName}_TorquePrecision;
+float			{ParameterName}_VelocityPrecision;
+float			{ParameterName}_AngularVelocityPrecision;
+float			{ParameterName}_StepScale;
+RWBuffer<float>	{ParameterName}_Records;
+RWBuffer<int>	{ParameterName}_Phases;
+
+float4 LoadRecord_{ParameterName}(int Body, int Slot);
+
+// The sums are int32 and the precisions are sized for a small body. The fluid's force goes with the water the body's
+// box can displace, so a bigger box gets coarser counts in proportion to its volume (its torque to the volume times
+// the reach): a boat's sums then hold as many of its weights as a board's instead of wrapping.
+float GetForcePrecision_{ParameterName}(int Body)
+{
+	const float3 Extent = LoadRecord_{ParameterName}(Body, RBC_RECORD_BOX_EXTENT).xyz;
+	const float Volume = 8.0 * Extent.x * Extent.y * Extent.z;
+	return {ParameterName}_ForcePrecision * min(1.0, NIAGARA_RIGID_BODY_COUPLING_REFERENCE_VOLUME / max(Volume, 1.0));
+}
+
+float GetTorquePrecision_{ParameterName}(int Body)
+{
+	const float3 Extent = LoadRecord_{ParameterName}(Body, RBC_RECORD_BOX_EXTENT).xyz;
+	const float Volume = 8.0 * Extent.x * Extent.y * Extent.z;
+	const float Reach = max(Extent.x, max(Extent.y, Extent.z));
+	return {ParameterName}_TorquePrecision * min(1.0, NIAGARA_RIGID_BODY_COUPLING_REFERENCE_VOLUME / max(Volume, 1.0)) * min(1.0, NIAGARA_RIGID_BODY_COUPLING_REFERENCE_REACH / max(Reach, 1.0));
+}
+
+float4 LoadRecord_{ParameterName}(int Body, int Slot)
+{
+	const int Offset = NIAGARA_RIGID_BODY_COUPLING_RECORD_OFFSET(Body, Slot);
+	return float4({ParameterName}_Records[Offset], {ParameterName}_Records[Offset + 1], {ParameterName}_Records[Offset + 2], {ParameterName}_Records[Offset + 3]);
+}
+
+void StoreRecord_{ParameterName}(int Body, int Slot, float4 Value)
+{
+	const int Offset = NIAGARA_RIGID_BODY_COUPLING_RECORD_OFFSET(Body, Slot);
+	{ParameterName}_Records[Offset] = Value.x;
+	{ParameterName}_Records[Offset + 1] = Value.y;
+	{ParameterName}_Records[Offset + 2] = Value.z;
+	{ParameterName}_Records[Offset + 3] = Value.w;
+}
+
+void ClearHistory_{ParameterName}(int Body)
+{
+	for (int Age = 0; Age < RBC_HISTORY_LENGTH; ++Age)
+	{
+		StoreRecord_{ParameterName}(Body, RBC_RECORD_VELOCITY_HISTORY + Age, float4(0, 0, 0, 0));
+		StoreRecord_{ParameterName}(Body, RBC_RECORD_ANGULAR_VELOCITY_HISTORY + Age, float4(0, 0, 0, 0));
+	}
+}
+
+bool IsBodyIndex_{ParameterName}(int Body)
+{
+	return Body >= 0 && Body < NIAGARA_RIGID_BODY_COUPLING_MAX_BODIES;
+}
+
+bool IsValidBody_{ParameterName}(int Body)
+{
+	return IsBodyIndex_{ParameterName}(Body) && LoadRecord_{ParameterName}(Body, RBC_RECORD_BOX_CENTER).w > 0;
+}
+
+float3 LoadPhaseVector_{ParameterName}(int Offset, float Precision)
+{
+	return float3({ParameterName}_Phases[Offset], {ParameterName}_Phases[Offset + 1], {ParameterName}_Phases[Offset + 2]) / Precision;
+}
+
+// Whether a pass's force and torque sums are what its faces added. InterlockedAdd wraps, so a sum past the int32 range
+// comes back with any size and either sign. Every face also adds at 1 / COARSE_SCALE of the precision, and those sums
+// tell whether the fine ones stayed in range. At the default precisions the range is hundreds of times the weight of
+// the water the body's box can displace, so a sum past it is a pressure spike, not a force: such a pass counts as one
+// in which no face pushed, and the readout reports its face count as -1. One face past the int32 range by itself is
+// clamped (ToFixed) and counted, and its pass is out of range as well.
+bool IsPhaseSumInRange_{ParameterName}(int Offset)
+{
+	const float3 CoarseForce = LoadPhaseVector_{ParameterName}(Offset + RBC_PHASE_COARSE_FORCE, 1.0) * NIAGARA_RIGID_BODY_COUPLING_COARSE_SCALE;
+	const float3 CoarseTorque = LoadPhaseVector_{ParameterName}(Offset + RBC_PHASE_COARSE_TORQUE, 1.0) * NIAGARA_RIGID_BODY_COUPLING_COARSE_SCALE;
+	// each face's coarse count can be half a count off, so the trusted range shrinks with the faces that added
+	const float Limit = min(NIAGARA_RIGID_BODY_COUPLING_FINE_LIMIT, NIAGARA_RIGID_BODY_COUPLING_COUNT_LIMIT - 0.5 * NIAGARA_RIGID_BODY_COUPLING_COARSE_SCALE * {ParameterName}_Phases[Offset + RBC_PHASE_FACE_COUNT]);
+	return all(abs(CoarseForce) <= Limit) && all(abs(CoarseTorque) <= Limit) && {ParameterName}_Phases[Offset + RBC_PHASE_CLAMPED_FACES] == 0;
+}
+
+void StorePhaseVector_{ParameterName}(int Offset, float3 Value, float Precision)
+{
+	{ParameterName}_Phases[Offset] = NiagaraRigidBodyCoupling_ToFixed(Value.x, Precision);
+	{ParameterName}_Phases[Offset + 1] = NiagaraRigidBodyCoupling_ToFixed(Value.y, Precision);
+	{ParameterName}_Phases[Offset + 2] = NiagaraRigidBodyCoupling_ToFixed(Value.z, Precision);
+}
+
+void GetMaxBodies_{ParameterName}(out int OutMaxBodies)
+{
+	OutMaxBodies = NIAGARA_RIGID_BODY_COUPLING_MAX_BODIES;
+}
+
+// For a stage iterating over this data interface: one thread per body record
+void ExecutionIndexToBodyIndex_{ParameterName}(out int OutBody)
+{
+	OutBody = int(GLinearThreadId);
+}
+
+// Writes a body's record for this step. Rotation is the box's; the inertia is about the mass axes that InertiaRotation
+// orients; the added mass and added inertia estimates are per box axis; the external acceleration is what the body
+// would accelerate with out of the fluid (gravity, thrust). The body's solved velocity starts as the velocity given, so
+// a body the solve never touches reads back unchanged. The previous step's result is kept for the next solve's warm
+// start; a record that was empty starts cold. The record is matched to its body by mass and box alone: call ClearBody
+// when a slot changes hands, or an identical body inherits the last one's history.
+void SetBody_{ParameterName}_UEImpureCall(int Body, float3 CenterOfMass, float4 Rotation, float3 BoxCenter, float3 BoxExtent, float3 Velocity, float3 AngularVelocity, float3 ExternalAcceleration, float Mass, float3 Inertia, float4 InertiaRotation, float3 AddedMass, float3 AddedInertia, out bool OutSuccess)
+{
+	OutSuccess = IsBodyIndex_{ParameterName}(Body) && Mass > 0;
+	if (OutSuccess)
+	{
+		// a slot handed to a body of another mass or box starts cold
+		const float4 LastCenterMass = LoadRecord_{ParameterName}(Body, RBC_RECORD_CENTER_MASS);
+		const float3 LastBoxExtent = LoadRecord_{ParameterName}(Body, RBC_RECORD_BOX_EXTENT).xyz;
+		const bool bSameBody = LoadRecord_{ParameterName}(Body, RBC_RECORD_BOX_CENTER).w > 0 && abs(LastCenterMass.w - Mass) <= 0.001 * Mass && all(abs(LastBoxExtent - BoxExtent) <= 0.001 * BoxExtent + 0.001);
+		if (bSameBody)
+		{
+			// the velocity change the last solve ended with, before the start velocities are replaced
+			StoreRecord_{ParameterName}(Body, RBC_RECORD_LAST_DELTA_VELOCITY, float4(LoadRecord_{ParameterName}(Body, RBC_RECORD_BODY_VELOCITY).xyz - LoadRecord_{ParameterName}(Body, RBC_RECORD_START_VELOCITY).xyz, LoadRecord_{ParameterName}(Body, RBC_RECORD_FACE_COUNT).x));
+			StoreRecord_{ParameterName}(Body, RBC_RECORD_LAST_DELTA_ANGULAR_VELOCITY, float4(LoadRecord_{ParameterName}(Body, RBC_RECORD_BODY_ANGULAR_VELOCITY).xyz - LoadRecord_{ParameterName}(Body, RBC_RECORD_START_ANGULAR_VELOCITY).xyz, 0));
+			// the velocities each step ended the body with, which the next solve starts from (GetTrialVelocity)
+			for (int Age = RBC_HISTORY_LENGTH - 1; Age > 0; --Age)
+			{
+				StoreRecord_{ParameterName}(Body, RBC_RECORD_VELOCITY_HISTORY + Age, LoadRecord_{ParameterName}(Body, RBC_RECORD_VELOCITY_HISTORY + Age - 1));
+				StoreRecord_{ParameterName}(Body, RBC_RECORD_ANGULAR_VELOCITY_HISTORY + Age, LoadRecord_{ParameterName}(Body, RBC_RECORD_ANGULAR_VELOCITY_HISTORY + Age - 1));
+			}
+			StoreRecord_{ParameterName}(Body, RBC_RECORD_VELOCITY_HISTORY, float4(LoadRecord_{ParameterName}(Body, RBC_RECORD_BODY_VELOCITY).xyz, 1));
+			StoreRecord_{ParameterName}(Body, RBC_RECORD_ANGULAR_VELOCITY_HISTORY, float4(LoadRecord_{ParameterName}(Body, RBC_RECORD_BODY_ANGULAR_VELOCITY).xyz, 1));
+		}
+		else
+		{
+			StoreRecord_{ParameterName}(Body, RBC_RECORD_SURFACE_VELOCITY, float4(0, 0, 0, 0));
+			StoreRecord_{ParameterName}(Body, RBC_RECORD_SURFACE_ANGULAR_VELOCITY, float4(0, 0, 0, 0));
+			StoreRecord_{ParameterName}(Body, RBC_RECORD_LAST_FORCE, float4(0, 0, 0, 0));
+			StoreRecord_{ParameterName}(Body, RBC_RECORD_LAST_DELTA_VELOCITY, float4(0, 0, 0, 0));
+			StoreRecord_{ParameterName}(Body, RBC_RECORD_LAST_DELTA_ANGULAR_VELOCITY, float4(0, 0, 0, 0));
+			StoreRecord_{ParameterName}(Body, RBC_RECORD_LAST_TORQUE, float4(0, 0, 0, 0));
+			StoreRecord_{ParameterName}(Body, RBC_RECORD_STEP, float4(0, 0, 0, 0));
+			StoreRecord_{ParameterName}(Body, RBC_RECORD_ANGULAR_STEP, float4(0, 0, 0, 0));
+			ClearHistory_{ParameterName}(Body);
+		}
+		StoreRecord_{ParameterName}(Body, RBC_RECORD_CENTER_MASS, float4(CenterOfMass, Mass));
+		StoreRecord_{ParameterName}(Body, RBC_RECORD_ROTATION, Rotation);
+		StoreRecord_{ParameterName}(Body, RBC_RECORD_BOX_CENTER, float4(BoxCenter, 1));
+		StoreRecord_{ParameterName}(Body, RBC_RECORD_BOX_EXTENT, float4(BoxExtent, 0));
+		StoreRecord_{ParameterName}(Body, RBC_RECORD_START_VELOCITY, float4(Velocity, 0));
+		StoreRecord_{ParameterName}(Body, RBC_RECORD_START_ANGULAR_VELOCITY, float4(AngularVelocity, 0));
+		StoreRecord_{ParameterName}(Body, RBC_RECORD_EXTERNAL_ACCELERATION, float4(ExternalAcceleration, 0));
+		StoreRecord_{ParameterName}(Body, RBC_RECORD_INERTIA, float4(max(Inertia, 1e-6), 0));
+		StoreRecord_{ParameterName}(Body, RBC_RECORD_ADDED_MASS, float4(max(AddedMass, 0), 0));
+		StoreRecord_{ParameterName}(Body, RBC_RECORD_ADDED_INERTIA, float4(max(AddedInertia, 0), 0));
+		StoreRecord_{ParameterName}(Body, RBC_RECORD_BODY_VELOCITY, float4(Velocity, 0));
+		StoreRecord_{ParameterName}(Body, RBC_RECORD_BODY_ANGULAR_VELOCITY, float4(AngularVelocity, 0));
+		StoreRecord_{ParameterName}(Body, RBC_RECORD_INERTIA_ROTATION, InertiaRotation);
+		StoreRecord_{ParameterName}(Body, RBC_RECORD_RESIDUAL, float4(0, 0, 0, 0));
+		StoreRecord_{ParameterName}(Body, RBC_RECORD_ANGULAR_RESIDUAL, float4(0, 0, 0, 0));
+		StoreRecord_{ParameterName}(Body, RBC_RECORD_FACE_COUNT, float4(0, 0, 0, 0));
+	}
+}
+
+// How the water surface at the body moves, world axes: the damping of GetTrialVelocity and the advance of GetTrialAdvance
+// are taken against it. Zero, as a record starts, is a surface at rest.
+void SetSurfaceMotion_{ParameterName}_UEImpureCall(int Body, float3 Velocity, float3 AngularVelocity, out bool OutSuccess)
+{
+	OutSuccess = IsBodyIndex_{ParameterName}(Body);
+	if (OutSuccess)
+	{
+		StoreRecord_{ParameterName}(Body, RBC_RECORD_SURFACE_VELOCITY, float4(Velocity, 0));
+		StoreRecord_{ParameterName}(Body, RBC_RECORD_SURFACE_ANGULAR_VELOCITY, float4(AngularVelocity, 0));
+	}
+}
+
+void ClearBody_{ParameterName}_UEImpureCall(int Body, out bool OutSuccess)
+{
+	OutSuccess = IsBodyIndex_{ParameterName}(Body);
+	if (OutSuccess)
+	{
+		StoreRecord_{ParameterName}(Body, RBC_RECORD_CENTER_MASS, float4(0, 0, 0, 0));
+		StoreRecord_{ParameterName}(Body, RBC_RECORD_BOX_CENTER, float4(0, 0, 0, 0));
+		StoreRecord_{ParameterName}(Body, RBC_RECORD_BODY_VELOCITY, float4(0, 0, 0, 0));
+		StoreRecord_{ParameterName}(Body, RBC_RECORD_SURFACE_VELOCITY, float4(0, 0, 0, 0));
+		StoreRecord_{ParameterName}(Body, RBC_RECORD_SURFACE_ANGULAR_VELOCITY, float4(0, 0, 0, 0));
+		StoreRecord_{ParameterName}(Body, RBC_RECORD_BODY_ANGULAR_VELOCITY, float4(0, 0, 0, 0));
+		ClearHistory_{ParameterName}(Body);
+	}
+}
+
+void GetBody_{ParameterName}(int Body, out bool OutValid, out float3 OutCenterOfMass, out float4 OutRotation, out float3 OutVelocity, out float3 OutAngularVelocity, out float OutMass)
+{
+	OutValid = IsValidBody_{ParameterName}(Body);
+	const float4 CenterMass = OutValid ? LoadRecord_{ParameterName}(Body, RBC_RECORD_CENTER_MASS) : float4(0, 0, 0, 0);
+	OutCenterOfMass = CenterMass.xyz;
+	OutMass = CenterMass.w;
+	OutRotation = OutValid ? LoadRecord_{ParameterName}(Body, RBC_RECORD_ROTATION) : float4(0, 0, 0, 1);
+	OutVelocity = OutValid ? LoadRecord_{ParameterName}(Body, RBC_RECORD_START_VELOCITY).xyz : float3(0, 0, 0);
+	OutAngularVelocity = OutValid ? LoadRecord_{ParameterName}(Body, RBC_RECORD_START_ANGULAR_VELOCITY).xyz : float3(0, 0, 0);
+}
+
+void GetBodyBox_{ParameterName}(int Body, out bool OutValid, out float3 OutCenter, out float4 OutRotation, out float3 OutExtent)
+{
+	OutValid = IsValidBody_{ParameterName}(Body);
+	OutCenter = OutValid ? LoadRecord_{ParameterName}(Body, RBC_RECORD_BOX_CENTER).xyz : float3(0, 0, 0);
+	OutRotation = OutValid ? LoadRecord_{ParameterName}(Body, RBC_RECORD_ROTATION) : float4(0, 0, 0, 1);
+	OutExtent = OutValid ? LoadRecord_{ParameterName}(Body, RBC_RECORD_BOX_EXTENT).xyz : float3(0, 0, 0);
+}
+
+void IsPointInBody_{ParameterName}(int Body, float3 Position, out bool OutInside)
+{
+	OutInside = false;
+	if (IsValidBody_{ParameterName}(Body))
+	{
+		const float3 Local = NiagaraRigidBodyCoupling_Unrotate(LoadRecord_{ParameterName}(Body, RBC_RECORD_ROTATION), Position - LoadRecord_{ParameterName}(Body, RBC_RECORD_BOX_CENTER).xyz);
+		OutInside = all(abs(Local) <= LoadRecord_{ParameterName}(Body, RBC_RECORD_BOX_EXTENT).xyz);
+	}
+}
+
+// The distance the body moves while a result is in flight: it follows each step's solved velocity a readback later, so
+// over the next LagFrames steps it moves with the last LagFrames trials. Strictly the oldest of those had already
+// moved the body when its pose was captured. The longer count is kept as margin: the stiffness this distance is
+// multiplied by falls short where a cut cell under the hull fills or empties, and floating bodies capsized at rest
+// with one trial fewer. Taken against the water surface (SetSurfaceMotion), which moves as well on a wave. Invalid
+// without that much history. Every trial counts for this step's DeltaTime: the steps the body takes with them are
+// still to come, and this step's length is the estimate of theirs.
+void GetTrialAdvance_{ParameterName}(int Body, int LagFrames, float DeltaTime, out bool OutValid, out float3 OutAdvance, out float3 OutAngularAdvance)
+{
+	OutValid = IsValidBody_{ParameterName}(Body) && LagFrames >= 1 && LagFrames <= RBC_HISTORY_LENGTH;
+	OutAdvance = float3(0, 0, 0);
+	OutAngularAdvance = float3(0, 0, 0);
+	if (!OutValid)
+	{
+		return;
+	}
+	for (int Age = 0; Age < RBC_HISTORY_LENGTH; ++Age)
+	{
+		if (Age < LagFrames)
+		{
+			const float4 Trial = LoadRecord_{ParameterName}(Body, RBC_RECORD_VELOCITY_HISTORY + Age);
+			OutValid = OutValid && Trial.w > 0;
+			OutAdvance += Trial.xyz * DeltaTime;
+			OutAngularAdvance += LoadRecord_{ParameterName}(Body, RBC_RECORD_ANGULAR_VELOCITY_HISTORY + Age).xyz * DeltaTime;
+		}
+	}
+	const float SurfaceTime = LagFrames * DeltaTime;
+	OutAdvance -= LoadRecord_{ParameterName}(Body, RBC_RECORD_SURFACE_VELOCITY).xyz * SurfaceTime;
+	OutAngularAdvance -= LoadRecord_{ParameterName}(Body, RBC_RECORD_SURFACE_ANGULAR_VELOCITY).xyz * SurfaceTime;
+}
+
+// Pass 0 steps from the previous step: its last force, its velocity change and its relaxation steps, else the estimate
+// RelaxationScale * M / (M + Ma_est), with Ma_est taken as M while none has arrived
+void GetWarmStart_{ParameterName}(int Body, float RelaxationScale, float3 Velocity, float3 AngularVelocity, float Mass, float3 Inertia, float3 AddedMass, float3 AddedInertia, out float3 OutForce, out float3 OutTorque, out float3 OutPreviousVelocity, out float3 OutPreviousAngularVelocity, out float3 OutStep, out float3 OutAngularStep)
+{
+	OutForce = LoadRecord_{ParameterName}(Body, RBC_RECORD_LAST_FORCE).xyz;
+	OutTorque = LoadRecord_{ParameterName}(Body, RBC_RECORD_LAST_TORQUE).xyz;
+	OutPreviousVelocity = Velocity + LoadRecord_{ParameterName}(Body, RBC_RECORD_LAST_DELTA_VELOCITY).xyz;
+	OutPreviousAngularVelocity = AngularVelocity + LoadRecord_{ParameterName}(Body, RBC_RECORD_LAST_DELTA_ANGULAR_VELOCITY).xyz;
+	const float3 CarriedStep = LoadRecord_{ParameterName}(Body, RBC_RECORD_STEP).xyz;
+	const float3 CarriedAngularStep = LoadRecord_{ParameterName}(Body, RBC_RECORD_ANGULAR_STEP).xyz;
+	const float3 SeedMass = any(AddedMass > 0) ? AddedMass : float3(Mass, Mass, Mass);
+	const float3 SeedInertia = any(AddedInertia > 0) ? AddedInertia : Inertia;
+	const float3 SeedStep = saturate(RelaxationScale * Mass / (Mass + SeedMass));
+	const float3 SeedAngularStep = saturate(RelaxationScale * Inertia / (Inertia + SeedInertia));
+	// The secant only moves a step while its axis is moving, so a step an event left at the floor or near 1 would
+	// wait there for the next event. Each solve pulls what it inherited part of the way back to the estimate.
+	OutStep = CarriedStep.x > 0 ? lerp(CarriedStep, SeedStep, NIAGARA_RIGID_BODY_COUPLING_SEED_PULL) : SeedStep;
+	OutAngularStep = CarriedAngularStep.x > 0 ? lerp(CarriedAngularStep, SeedAngularStep, NIAGARA_RIGID_BODY_COUPLING_SEED_PULL) : SeedAngularStep;
+}
+
+// A later pass steps from the force its faces summed and from the trial and the relaxation steps the pass before stored
+void GetPassStart_{ParameterName}(int Body, int Iteration, bool bSumInRange, out float3 OutForce, out float3 OutTorque, out float3 OutPreviousVelocity, out float3 OutPreviousAngularVelocity, out float3 OutStep, out float3 OutAngularStep, out int OutPreviousFlags)
+{
+	const int ForceOffset = NIAGARA_RIGID_BODY_COUPLING_PHASE_OFFSET(NiagaraRigidBodyCoupling_Phase(Iteration), Body);
+	OutForce = bSumInRange ? LoadPhaseVector_{ParameterName}(ForceOffset + RBC_PHASE_FORCE, GetForcePrecision_{ParameterName}(Body)) : float3(0, 0, 0);
+	OutTorque = bSumInRange ? LoadPhaseVector_{ParameterName}(ForceOffset + RBC_PHASE_TORQUE, GetTorquePrecision_{ParameterName}(Body)) : float3(0, 0, 0);
+	const int PreviousOffset = NIAGARA_RIGID_BODY_COUPLING_PHASE_OFFSET(NiagaraRigidBodyCoupling_Phase(Iteration - 1), Body);
+	OutPreviousFlags = {ParameterName}_Phases[PreviousOffset + RBC_PHASE_FLAGS];
+	OutPreviousVelocity = LoadPhaseVector_{ParameterName}(PreviousOffset + RBC_PHASE_TRIAL_VELOCITY, {ParameterName}_VelocityPrecision);
+	OutPreviousAngularVelocity = LoadPhaseVector_{ParameterName}(PreviousOffset + RBC_PHASE_TRIAL_ANGULAR_VELOCITY, {ParameterName}_AngularVelocityPrecision);
+	OutStep = LoadPhaseVector_{ParameterName}(PreviousOffset + RBC_PHASE_STEP, NIAGARA_RIGID_BODY_COUPLING_STEP_PRECISION);
+	OutAngularStep = LoadPhaseVector_{ParameterName}(PreviousOffset + RBC_PHASE_ANGULAR_STEP, NIAGARA_RIGID_BODY_COUPLING_STEP_PRECISION);
+}
+
+// Heave and tilt damping as fractions of critical for the measured stiffness and the mass the fluid moves, implicit
+// in the update: -c (u* - u_surface) with c = 2 zeta sqrt(K (M + Ma)) / M per world axis. The trial trajectory itself
+// is damped (a damping on the body would be overwritten by the velocity target) and any ratio is stable. Against the
+// surface's motion (SetSurfaceMotion), not rest: damped against rest a body is held back from the rise and the pitch
+// a wave asks of it and goes through the face instead of over it.
+// The divisors are 1 + c dt per world axis: heave on z, tilt on x and y.
+void GetDampingDivisors_{ParameterName}(float DeltaTime, float Mass, float4 Rotation, float3 Inertia, float4 InertiaRotation, float3 AddedMass, float3 BoxAddedInertia, float HeaveStiffness, float3 TiltStiffness, float HeaveDampingRatio, float TiltDampingRatio, out float3 OutDampingDivisor, out float3 OutAngularDampingDivisor)
+{
+	const float3 WorldInertia = float3(
+		dot(Inertia, NiagaraRigidBodyCoupling_Unrotate(InertiaRotation, float3(1, 0, 0)) * NiagaraRigidBodyCoupling_Unrotate(InertiaRotation, float3(1, 0, 0))),
+		dot(Inertia, NiagaraRigidBodyCoupling_Unrotate(InertiaRotation, float3(0, 1, 0)) * NiagaraRigidBodyCoupling_Unrotate(InertiaRotation, float3(0, 1, 0))),
+		dot(Inertia, NiagaraRigidBodyCoupling_Unrotate(InertiaRotation, float3(0, 0, 1)) * NiagaraRigidBodyCoupling_Unrotate(InertiaRotation, float3(0, 0, 1))));
+	const float4 WorldAxes = float4(0, 0, 0, 1);
+	const float3 WorldAddedInertia = NiagaraRigidBodyCoupling_RotateDiagonal(Rotation, WorldAxes, BoxAddedInertia);
+	const float WorldAddedMassZ = NiagaraRigidBodyCoupling_RotateDiagonal(Rotation, WorldAxes, AddedMass).z;
+	const float HeaveRate = HeaveDampingRatio > 0 && HeaveStiffness > 0 ? 2.0 * HeaveDampingRatio * sqrt(HeaveStiffness * (Mass + WorldAddedMassZ)) / Mass : 0.0;
+	const float2 TiltRate = TiltDampingRatio > 0 ? 2.0 * TiltDampingRatio * sqrt(max(TiltStiffness.xy, 0.0) * (WorldInertia.xy + WorldAddedInertia.xy)) / max(WorldInertia.xy, 1e-6) : float2(0, 0);
+	OutDampingDivisor = 1.0 + DeltaTime * float3(0, 0, HeaveRate);
+	OutAngularDampingDivisor = 1.0 + DeltaTime * float3(TiltRate, 0);
+}
+
+// The relaxation steps of a pass after pass 0.
+// The pressure is solved from zero every step, so the residuals of passes 0 and 1 differ by that restart, not by
+// the body's gain: the secant starts with pass 2. It also skips a pass whose update did not reach the boundary
+// as asked (a bound cut it, or the pass had no force), where the residual's change does not measure the fluid.
+// A pass without faces (a dry body) takes the full step.
+void UpdateRelaxationSteps_{ParameterName}(int Body, int Iteration, int PreviousFlags, int FaceCount, float3 Residual, float3 AngularResidual, inout float3 Step, inout float3 AngularStep)
+{
+	if (Iteration > 1)
+	{
+		const int PreviousOffset = NIAGARA_RIGID_BODY_COUPLING_PHASE_OFFSET(NiagaraRigidBodyCoupling_Phase(Iteration - 1), Body);
+		const float3 PreviousResidual = LoadPhaseVector_{ParameterName}(PreviousOffset + RBC_PHASE_RESIDUAL, {ParameterName}_VelocityPrecision);
+		const float3 PreviousAngularResidual = LoadPhaseVector_{ParameterName}(PreviousOffset + RBC_PHASE_ANGULAR_RESIDUAL, {ParameterName}_AngularVelocityPrecision);
+		if ((PreviousFlags & RBC_FLAG_NO_SECANT) == 0)
+		{
+			Step = NiagaraRigidBodyCoupling_SecantStep(Step, PreviousResidual, Residual, 0.5);
+		}
+		if ((PreviousFlags & RBC_FLAG_NO_ANGULAR_SECANT) == 0)
+		{
+			AngularStep = NiagaraRigidBodyCoupling_SecantStep(AngularStep, PreviousAngularResidual, AngularResidual, 0.01);
+		}
+	}
+	if (FaceCount == 0)
+	{
+		Step = float3(1, 1, 1);
+		AngularStep = float3(1, 1, 1);
+	}
+}
+
+// Pass k of the solve: the body's velocity from the force summed in pass k (the pressure the previous pass ended with)
+// and the trial of pass k-1, stepped toward the unrelaxed update by a per-axis fraction. The plain alternating update
+// is a recursion with factor Ma / M and diverges for a body lighter than the fluid it moves, so the step starts at
+// RelaxationScale * M / (M + Ma_est) (Ma_est taken as M while no estimate has arrived) and from pass 2 follows the
+// secant of the residuals. Pass 0 is the warm start from the previous step's velocity change and force, so a resting
+// body stays put and gravity is exact; this step's force first acts in pass 1, so a solve needs at least two passes.
+// A pass without faces (a dry body) takes the full step; one whose sums left their range keeps the previous pass's
+// trial. Residuals and steps come out for WriteTrialVelocity to store.
+void GetTrialVelocity_{ParameterName}(int Body, int Iteration, float DeltaTime, float RelaxationScale, float3 ExternalForce, float3 ExternalTorque, float3 VelocityGain, float3 AngularVelocityGain, int LagFrames, float MaxStartStepAtReferenceRate, float HeaveStiffness, float3 TiltStiffness, float HeaveDampingRatio, float TiltDampingRatio, out float3 OutVelocity, out float3 OutAngularVelocity, out float3 OutResidual, out float3 OutAngularResidual, out float3 OutStep, out float3 OutAngularStep)
+{
+	const float MaxStartStep = MaxStartStepAtReferenceRate * {ParameterName}_StepScale;
+	OutVelocity = float3(0, 0, 0);
+	OutAngularVelocity = float3(0, 0, 0);
+	OutResidual = float3(0, 0, 0);
+	OutAngularResidual = float3(0, 0, 0);
+	OutStep = float3(0, 0, 0);
+	OutAngularStep = float3(0, 0, 0);
+	if (!IsValidBody_{ParameterName}(Body))
+	{
+		return;
+	}
+
+	// the body as the step captured it
+	const float4 CenterMass = LoadRecord_{ParameterName}(Body, RBC_RECORD_CENTER_MASS);
+	const float4 Rotation = LoadRecord_{ParameterName}(Body, RBC_RECORD_ROTATION);
+	const float3 Velocity = LoadRecord_{ParameterName}(Body, RBC_RECORD_START_VELOCITY).xyz;
+	const float3 AngularVelocity = LoadRecord_{ParameterName}(Body, RBC_RECORD_START_ANGULAR_VELOCITY).xyz;
+	const float4 LastTrial = LoadRecord_{ParameterName}(Body, RBC_RECORD_VELOCITY_HISTORY);
+	const float4 LastAngularTrial = LoadRecord_{ParameterName}(Body, RBC_RECORD_ANGULAR_VELOCITY_HISTORY);
+	const float MaxAngularStartStep = MaxStartStep * NIAGARA_RIGID_BODY_COUPLING_ANGULAR_PER_LINEAR;
+	const bool bFluidPushed = LoadRecord_{ParameterName}(Body, RBC_RECORD_LAST_DELTA_VELOCITY).w > 0;
+	const float3 StartVelocity = NiagaraRigidBodyCoupling_StartVelocity(Velocity, LastTrial, VelocityGain, LagFrames, MaxStartStep, bFluidPushed);
+	const float3 StartAngularVelocity = NiagaraRigidBodyCoupling_StartVelocity(AngularVelocity, LastAngularTrial, AngularVelocityGain, LagFrames, MaxAngularStartStep, bFluidPushed);
+	const float3 ExternalAcceleration = LoadRecord_{ParameterName}(Body, RBC_RECORD_EXTERNAL_ACCELERATION).xyz;
+	const float3 Inertia = LoadRecord_{ParameterName}(Body, RBC_RECORD_INERTIA).xyz;
+	const float3 AddedMass = LoadRecord_{ParameterName}(Body, RBC_RECORD_ADDED_MASS).xyz;
+	const float4 InertiaRotation = LoadRecord_{ParameterName}(Body, RBC_RECORD_INERTIA_ROTATION);
+	// the added inertia estimate is per box axis; the angular step runs on the inertia axes, so carry it over
+	const float3 BoxAddedInertia = LoadRecord_{ParameterName}(Body, RBC_RECORD_ADDED_INERTIA).xyz;
+	const float3 AddedInertia = NiagaraRigidBodyCoupling_RotateDiagonal(Rotation, InertiaRotation, BoxAddedInertia);
+
+	// what the pass steps from
+	const int ForceOffset = NIAGARA_RIGID_BODY_COUPLING_PHASE_OFFSET(NiagaraRigidBodyCoupling_Phase(Iteration), Body);
+	const bool bSumInRange = IsPhaseSumInRange_{ParameterName}(ForceOffset);
+	const int FaceCount = bSumInRange ? {ParameterName}_Phases[ForceOffset + RBC_PHASE_FACE_COUNT] : 0;
+	float3 Force;
+	float3 Torque;
+	float3 PreviousVelocity;
+	float3 PreviousAngularVelocity;
+	float3 Step;
+	float3 AngularStep;
+	int PreviousFlags = 0;
+	if (Iteration == 0)
+	{
+		GetWarmStart_{ParameterName}(Body, RelaxationScale, Velocity, AngularVelocity, CenterMass.w, Inertia, AddedMass, AddedInertia, Force, Torque, PreviousVelocity, PreviousAngularVelocity, Step, AngularStep);
+	}
+	else
+	{
+		GetPassStart_{ParameterName}(Body, Iteration, bSumInRange, Force, Torque, PreviousVelocity, PreviousAngularVelocity, Step, AngularStep, PreviousFlags);
+	}
+
+	// the unrelaxed update and the residual it leaves, per axis in the box frame (linear) and the inertia frame (angular);
+	// the external force and torque are the same in every pass, so they shift the fixed point and not the step
+	float3 DampingDivisor;
+	float3 AngularDampingDivisor;
+	GetDampingDivisors_{ParameterName}(DeltaTime, CenterMass.w, Rotation, Inertia, InertiaRotation, AddedMass, BoxAddedInertia, HeaveStiffness, TiltStiffness, HeaveDampingRatio, TiltDampingRatio, DampingDivisor, AngularDampingDivisor);
+	const float3 SurfaceVelocity = LoadRecord_{ParameterName}(Body, RBC_RECORD_SURFACE_VELOCITY).xyz;
+	const float3 SurfaceAngularVelocity = float3(LoadRecord_{ParameterName}(Body, RBC_RECORD_SURFACE_ANGULAR_VELOCITY).xy, 0);
+	const float3 TargetVelocity = (StartVelocity + DeltaTime * (ExternalAcceleration + (Force + ExternalForce) / CenterMass.w) + (DampingDivisor - 1.0) * SurfaceVelocity) / DampingDivisor;
+	const float3 TargetAngularVelocity = (StartAngularVelocity + DeltaTime * NiagaraRigidBodyCoupling_Rotate(InertiaRotation, NiagaraRigidBodyCoupling_Unrotate(InertiaRotation, Torque + ExternalTorque) / Inertia) + (AngularDampingDivisor - 1.0) * SurfaceAngularVelocity) / AngularDampingDivisor;
+	OutResidual = NiagaraRigidBodyCoupling_Unrotate(Rotation, TargetVelocity - PreviousVelocity);
+	OutAngularResidual = NiagaraRigidBodyCoupling_Unrotate(InertiaRotation, TargetAngularVelocity - PreviousAngularVelocity);
+
+	// the relaxation steps
+	if (Iteration > 0)
+	{
+		// A pass whose sums left their range has no force: stepping on a force of zero would send the boundary to the
+		// body's free trajectory in the middle of the loop and back in the next pass. It keeps the previous pass's trial.
+		if (!bSumInRange)
+		{
+			OutResidual = float3(0, 0, 0);
+			OutAngularResidual = float3(0, 0, 0);
+		}
+		UpdateRelaxationSteps_{ParameterName}(Body, Iteration, PreviousFlags, FaceCount, OutResidual, OutAngularResidual, Step, AngularStep);
+	}
+	OutStep = Step;
+	OutAngularStep = AngularStep;
+
+	// no pass moves the body by more than two gravity steps; the frame total is the physics thread's business
+	const float MaxPassStep = 2.0 * max(length(ExternalAcceleration), 980.0) * DeltaTime;
+	const float3 LinearStep = clamp(Step * OutResidual, -MaxPassStep, MaxPassStep);
+	const float3 AngularStepVector = AngularStep * OutAngularResidual;
+	OutVelocity = PreviousVelocity + NiagaraRigidBodyCoupling_Rotate(Rotation, LinearStep);
+	OutAngularVelocity = PreviousAngularVelocity + NiagaraRigidBodyCoupling_Rotate(InertiaRotation, AngularStepVector);
+
+	// the same bound on the pass's answer: the boundary the next sweeps see stays within a step of last step's trial
+	if (MaxStartStep > 0 && LagFrames >= 1 && LastTrial.w > 0 && bFluidPushed)
+	{
+		OutVelocity = LastTrial.xyz + NiagaraRigidBodyCoupling_ClampLength(OutVelocity - LastTrial.xyz, MaxStartStep);
+		OutAngularVelocity = LastAngularTrial.xyz + NiagaraRigidBodyCoupling_ClampLength(OutAngularVelocity - LastAngularTrial.xyz, MaxAngularStartStep);
+	}
+	else if (MaxStartStep > 0)
+	{
+		// With no trial to stay near (the first steps, a body held by a contact, a body that was dry, a restart), the
+		// velocity and the spin stay within the same bound of the ones the step started from
+		OutVelocity = StartVelocity + NiagaraRigidBodyCoupling_ClampLength(OutVelocity - StartVelocity, MaxStartStep);
+		OutAngularVelocity = StartAngularVelocity + NiagaraRigidBodyCoupling_ClampLength(OutAngularVelocity - StartAngularVelocity, MaxAngularStartStep);
+	}
+}
+
+// The pressure force of one face on the body in pass k, with its torque about the center of mass
+void AccumulateBodyForce_{ParameterName}_UEImpureCall(int Body, int Iteration, float3 Force, float3 Torque, out bool OutSuccess)
+{
+	OutSuccess = IsBodyIndex_{ParameterName}(Body);
+	if (OutSuccess)
+	{
+		const int Offset = NIAGARA_RIGID_BODY_COUPLING_PHASE_OFFSET(NiagaraRigidBodyCoupling_Phase(Iteration), Body);
+		const float ForcePrecision = GetForcePrecision_{ParameterName}(Body);
+		const float TorquePrecision = GetTorquePrecision_{ParameterName}(Body);
+		InterlockedAdd({ParameterName}_Phases[Offset + RBC_PHASE_FORCE], NiagaraRigidBodyCoupling_ToFixed(Force.x, ForcePrecision));
+		InterlockedAdd({ParameterName}_Phases[Offset + RBC_PHASE_FORCE + 1], NiagaraRigidBodyCoupling_ToFixed(Force.y, ForcePrecision));
+		InterlockedAdd({ParameterName}_Phases[Offset + RBC_PHASE_FORCE + 2], NiagaraRigidBodyCoupling_ToFixed(Force.z, ForcePrecision));
+		InterlockedAdd({ParameterName}_Phases[Offset + RBC_PHASE_TORQUE], NiagaraRigidBodyCoupling_ToFixed(Torque.x, TorquePrecision));
+		InterlockedAdd({ParameterName}_Phases[Offset + RBC_PHASE_TORQUE + 1], NiagaraRigidBodyCoupling_ToFixed(Torque.y, TorquePrecision));
+		InterlockedAdd({ParameterName}_Phases[Offset + RBC_PHASE_TORQUE + 2], NiagaraRigidBodyCoupling_ToFixed(Torque.z, TorquePrecision));
+		// a face past the int32 range by itself is clamped above: counted, so its pass is not taken for a sum
+		if (!all(abs(Force) * ForcePrecision <= NIAGARA_RIGID_BODY_COUPLING_COUNT_LIMIT) || !all(abs(Torque) * TorquePrecision <= NIAGARA_RIGID_BODY_COUPLING_COUNT_LIMIT))
+		{
+			InterlockedAdd({ParameterName}_Phases[Offset + RBC_PHASE_CLAMPED_FACES], 1);
+		}
+		// the coarse copies IsPhaseSumInRange reads
+		const float CoarseForcePrecision = ForcePrecision / NIAGARA_RIGID_BODY_COUPLING_COARSE_SCALE;
+		const float CoarseTorquePrecision = TorquePrecision / NIAGARA_RIGID_BODY_COUPLING_COARSE_SCALE;
+		InterlockedAdd({ParameterName}_Phases[Offset + RBC_PHASE_COARSE_FORCE], NiagaraRigidBodyCoupling_ToFixed(Force.x, CoarseForcePrecision));
+		InterlockedAdd({ParameterName}_Phases[Offset + RBC_PHASE_COARSE_FORCE + 1], NiagaraRigidBodyCoupling_ToFixed(Force.y, CoarseForcePrecision));
+		InterlockedAdd({ParameterName}_Phases[Offset + RBC_PHASE_COARSE_FORCE + 2], NiagaraRigidBodyCoupling_ToFixed(Force.z, CoarseForcePrecision));
+		InterlockedAdd({ParameterName}_Phases[Offset + RBC_PHASE_COARSE_TORQUE], NiagaraRigidBodyCoupling_ToFixed(Torque.x, CoarseTorquePrecision));
+		InterlockedAdd({ParameterName}_Phases[Offset + RBC_PHASE_COARSE_TORQUE + 1], NiagaraRigidBodyCoupling_ToFixed(Torque.y, CoarseTorquePrecision));
+		InterlockedAdd({ParameterName}_Phases[Offset + RBC_PHASE_COARSE_TORQUE + 2], NiagaraRigidBodyCoupling_ToFixed(Torque.z, CoarseTorquePrecision));
+		InterlockedAdd({ParameterName}_Phases[Offset + RBC_PHASE_FACE_COUNT], 1);
+	}
+}
+
+// From one thread per pass: stores the trial velocity pass k ran with, its residuals and relaxation steps, where pass
+// k+1 reads them, clears the phase pass k+1 accumulates into, and keeps the pass's force and the steps in the record for
+// the readout and the next step's warm start. Skipping it leaves pass k+3 adding onto pass k's sums.
+//
+// Velocity and AngularVelocity are the trial as the stage gives it to the fluid's boundary, after the bounds on what
+// that boundary may do in a pass and in a step; Step times Residual is the update the pass asked for. Where a bound
+// cut the update, the fluid pushed on a boundary that was held back, and the update asked for is still the solve's
+// estimate of where that push takes the body. So the body's velocity for the step (what the readout hands to the
+// physics thread and the next step starts from) is the trial plus what the bounds cut, itself bounded by
+// MAX_UNCUT_VELOCITY: a body held back in the fluid is not held back in the physics, and a pressure spike moves it by
+// that much beyond the trial and no more.
+void WriteTrialVelocity_{ParameterName}_UEImpureCall(int Body, int Iteration, float3 Velocity, float3 AngularVelocity, float3 Residual, float3 AngularResidual, float3 Step, float3 AngularStep, out bool OutSuccess)
+{
+	OutSuccess = IsBodyIndex_{ParameterName}(Body);
+	if (OutSuccess)
+	{
+		const int Offset = NIAGARA_RIGID_BODY_COUPLING_PHASE_OFFSET(NiagaraRigidBodyCoupling_Phase(Iteration), Body);
+		const bool bSumInRange = IsPhaseSumInRange_{ParameterName}(Offset);
+
+		// The trial the pass stepped from, as GetTrialVelocity has it, and the relaxation steps to carry on with. A pass
+		// with no force to step on (no faces, or sums out of range) says nothing about the fluid, so the steps the pass
+		// before it left are the ones carried, and no secant is taken through it.
+		float3 PreviousVelocity;
+		float3 PreviousAngularVelocity;
+		float3 CarriedStep = Step;
+		float3 CarriedAngularStep = AngularStep;
+		bool bNoForce = false;
+		if (Iteration == 0)
+		{
+			PreviousVelocity = LoadRecord_{ParameterName}(Body, RBC_RECORD_START_VELOCITY).xyz + LoadRecord_{ParameterName}(Body, RBC_RECORD_LAST_DELTA_VELOCITY).xyz;
+			PreviousAngularVelocity = LoadRecord_{ParameterName}(Body, RBC_RECORD_START_ANGULAR_VELOCITY).xyz + LoadRecord_{ParameterName}(Body, RBC_RECORD_LAST_DELTA_ANGULAR_VELOCITY).xyz;
+		}
+		else
+		{
+			const int PreviousOffset = NIAGARA_RIGID_BODY_COUPLING_PHASE_OFFSET(NiagaraRigidBodyCoupling_Phase(Iteration - 1), Body);
+			PreviousVelocity = LoadPhaseVector_{ParameterName}(PreviousOffset + RBC_PHASE_TRIAL_VELOCITY, {ParameterName}_VelocityPrecision);
+			PreviousAngularVelocity = LoadPhaseVector_{ParameterName}(PreviousOffset + RBC_PHASE_TRIAL_ANGULAR_VELOCITY, {ParameterName}_AngularVelocityPrecision);
+			bNoForce = !bSumInRange || {ParameterName}_Phases[Offset + RBC_PHASE_FACE_COUNT] == 0;
+			if (bNoForce)
+			{
+				CarriedStep = LoadPhaseVector_{ParameterName}(PreviousOffset + RBC_PHASE_STEP, NIAGARA_RIGID_BODY_COUPLING_STEP_PRECISION);
+				CarriedAngularStep = LoadPhaseVector_{ParameterName}(PreviousOffset + RBC_PHASE_ANGULAR_STEP, NIAGARA_RIGID_BODY_COUPLING_STEP_PRECISION);
+			}
+		}
+
+		// What the pass asked for against what reached the boundary, linear in the box frame and angular in the inertia
+		// frame like the residuals
+		const float4 Rotation = LoadRecord_{ParameterName}(Body, RBC_RECORD_ROTATION);
+		const float4 InertiaRotation = LoadRecord_{ParameterName}(Body, RBC_RECORD_INERTIA_ROTATION);
+		const float3 Asked = Step * Residual;
+		const float3 AngularAsked = AngularStep * AngularResidual;
+		const float3 Moved = NiagaraRigidBodyCoupling_Unrotate(Rotation, Velocity - PreviousVelocity);
+		const float3 AngularMoved = NiagaraRigidBodyCoupling_Unrotate(InertiaRotation, AngularVelocity - PreviousAngularVelocity);
+		const bool bLinearCut = any(abs(Moved - Asked) > 0.1 * abs(Asked) + 0.05);
+		const bool bAngularCut = any(abs(AngularMoved - AngularAsked) > 0.1 * abs(AngularAsked) + 0.001);
+
+		const float MaxUncut = NIAGARA_RIGID_BODY_COUPLING_MAX_UNCUT_VELOCITY * {ParameterName}_StepScale;
+		const float MaxAngularUncut = MaxUncut * NIAGARA_RIGID_BODY_COUPLING_ANGULAR_PER_LINEAR;
+		const float3 Uncut = NiagaraRigidBodyCoupling_Rotate(Rotation, Asked - Moved);
+		const float3 AngularUncut = NiagaraRigidBodyCoupling_Rotate(InertiaRotation, AngularAsked - AngularMoved);
+		const float3 BodyVelocity = Velocity + NiagaraRigidBodyCoupling_ClampLength(Uncut, MaxUncut);
+		const float3 BodyAngularVelocity = AngularVelocity + NiagaraRigidBodyCoupling_ClampLength(AngularUncut, MaxAngularUncut);
+
+		StorePhaseVector_{ParameterName}(Offset + RBC_PHASE_TRIAL_VELOCITY, Velocity, {ParameterName}_VelocityPrecision);
+		StorePhaseVector_{ParameterName}(Offset + RBC_PHASE_TRIAL_ANGULAR_VELOCITY, AngularVelocity, {ParameterName}_AngularVelocityPrecision);
+		{ParameterName}_Phases[Offset + RBC_PHASE_FLAGS] = RBC_FLAG_WRITTEN | ((bLinearCut || bNoForce) ? RBC_FLAG_NO_SECANT : 0) | ((bAngularCut || bNoForce) ? RBC_FLAG_NO_ANGULAR_SECANT : 0);
+		StorePhaseVector_{ParameterName}(Offset + RBC_PHASE_RESIDUAL, Residual, {ParameterName}_VelocityPrecision);
+		StorePhaseVector_{ParameterName}(Offset + RBC_PHASE_ANGULAR_RESIDUAL, AngularResidual, {ParameterName}_AngularVelocityPrecision);
+		StorePhaseVector_{ParameterName}(Offset + RBC_PHASE_STEP, CarriedStep, NIAGARA_RIGID_BODY_COUPLING_STEP_PRECISION);
+		StorePhaseVector_{ParameterName}(Offset + RBC_PHASE_ANGULAR_STEP, CarriedAngularStep, NIAGARA_RIGID_BODY_COUPLING_STEP_PRECISION);
+
+		const int NextOffset = NIAGARA_RIGID_BODY_COUPLING_PHASE_OFFSET(NiagaraRigidBodyCoupling_Phase(Iteration + 1), Body);
+		for (int Index = 0; Index < NIAGARA_RIGID_BODY_COUPLING_PHASE_STRIDE; ++Index)
+		{
+			{ParameterName}_Phases[NextOffset + Index] = 0;
+		}
+
+		StoreRecord_{ParameterName}(Body, RBC_RECORD_BODY_VELOCITY, float4(BodyVelocity, Iteration + 1));
+		StoreRecord_{ParameterName}(Body, RBC_RECORD_BODY_ANGULAR_VELOCITY, float4(BodyAngularVelocity, 0));
+		if (Iteration > 0)
+		{
+			// Pass 0 runs on the previous step's force and relaxation steps, and its other threads are still reading
+			// them from the record (GetTrialVelocity): only a later pass, which holds this step's, replaces them
+			StoreRecord_{ParameterName}(Body, RBC_RECORD_LAST_FORCE, float4(bSumInRange ? LoadPhaseVector_{ParameterName}(Offset + RBC_PHASE_FORCE, GetForcePrecision_{ParameterName}(Body)) : float3(0, 0, 0), 0));
+			StoreRecord_{ParameterName}(Body, RBC_RECORD_LAST_TORQUE, float4(bSumInRange ? LoadPhaseVector_{ParameterName}(Offset + RBC_PHASE_TORQUE, GetTorquePrecision_{ParameterName}(Body)) : float3(0, 0, 0), 0));
+			StoreRecord_{ParameterName}(Body, RBC_RECORD_STEP, float4(CarriedStep, 0));
+			StoreRecord_{ParameterName}(Body, RBC_RECORD_ANGULAR_STEP, float4(CarriedAngularStep, 0));
+		}
+		StoreRecord_{ParameterName}(Body, RBC_RECORD_RESIDUAL, float4(Residual, 0));
+		StoreRecord_{ParameterName}(Body, RBC_RECORD_ANGULAR_RESIDUAL, float4(AngularResidual, 0));
+		StoreRecord_{ParameterName}(Body, RBC_RECORD_FACE_COUNT, float4(bSumInRange ? {ParameterName}_Phases[Offset + RBC_PHASE_FACE_COUNT] : -1, 0, 0, 0));
+	}
+}
+
+void GetAccumulatedForce_{ParameterName}(int Body, int Iteration, out float3 OutForce, out float3 OutTorque, out int OutFaceCount)
+{
+	OutForce = float3(0, 0, 0);
+	OutTorque = float3(0, 0, 0);
+	OutFaceCount = 0;
+	if (IsBodyIndex_{ParameterName}(Body))
+	{
+		const int Offset = NIAGARA_RIGID_BODY_COUPLING_PHASE_OFFSET(NiagaraRigidBodyCoupling_Phase(Iteration), Body);
+		if (IsPhaseSumInRange_{ParameterName}(Offset))
+		{
+			OutForce = LoadPhaseVector_{ParameterName}(Offset + RBC_PHASE_FORCE, GetForcePrecision_{ParameterName}(Body));
+			OutTorque = LoadPhaseVector_{ParameterName}(Offset + RBC_PHASE_TORQUE, GetTorquePrecision_{ParameterName}(Body));
+			OutFaceCount = {ParameterName}_Phases[Offset + RBC_PHASE_FACE_COUNT];
+		}
+		else
+		{
+			OutFaceCount = -1;
+		}
+	}
+}
+
+// The velocity the last pass ended the body with (the trial plus what the trial's bounds cut, see WriteTrialVelocity),
+// or the start-of-step velocity when no pass ran; Iterations counts the passes
+void GetFinalVelocity_{ParameterName}(int Body, out bool OutValid, out float3 OutVelocity, out float3 OutAngularVelocity, out int OutIterations)
+{
+	OutValid = IsValidBody_{ParameterName}(Body);
+	const float4 Trial = OutValid ? LoadRecord_{ParameterName}(Body, RBC_RECORD_BODY_VELOCITY) : float4(0, 0, 0, 0);
+	OutVelocity = Trial.xyz;
+	OutIterations = int(Trial.w);
+	OutAngularVelocity = OutValid ? LoadRecord_{ParameterName}(Body, RBC_RECORD_BODY_ANGULAR_VELOCITY).xyz : float3(0, 0, 0);
+}
+
+// How the last pass ended: the residual of its update (box and inertia axes), the relaxation steps it carried on with
+// (M / step - M is the added mass the solve saw) and the faces that pushed (-1 when the pass's sums left their range,
+// see IsPhaseSumInRange)
+void GetConvergence_{ParameterName}(int Body, out float3 OutResidual, out float3 OutAngularResidual, out float3 OutStep, out float3 OutAngularStep, out int OutFaceCount)
+{
+	const bool bValid = IsValidBody_{ParameterName}(Body);
+	OutResidual = bValid ? LoadRecord_{ParameterName}(Body, RBC_RECORD_RESIDUAL).xyz : float3(0, 0, 0);
+	OutAngularResidual = bValid ? LoadRecord_{ParameterName}(Body, RBC_RECORD_ANGULAR_RESIDUAL).xyz : float3(0, 0, 0);
+	OutStep = bValid ? LoadRecord_{ParameterName}(Body, RBC_RECORD_STEP).xyz : float3(0, 0, 0);
+	OutAngularStep = bValid ? LoadRecord_{ParameterName}(Body, RBC_RECORD_ANGULAR_STEP).xyz : float3(0, 0, 0);
+	OutFaceCount = bValid ? int(LoadRecord_{ParameterName}(Body, RBC_RECORD_FACE_COUNT).x) : 0;
+}
+
