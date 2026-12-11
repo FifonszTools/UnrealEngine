@@ -33,7 +33,6 @@
 #include "UnifiedBuffer.h"
 #include "RenderGraphFwd.h"
 #include "RenderGraphResources.h"
-#include "GrowOnlySpanAllocator.h"
 #include "TextureLayout3d.h"
 #include "SceneRenderingAllocator.h"
 #include "SceneUpdateCommandQueue.h"

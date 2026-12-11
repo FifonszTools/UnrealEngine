@@ -9,7 +9,6 @@
 #include "PrimitiveUniformShaderParameters.h"
 #include "PrimitiveSceneInfo.h"
 #include "SpanAllocator.h"
-#include "GrowOnlySpanAllocator.h"
 #include "InstanceCulling/InstanceCullingLoadBalancer.h"
 #include "MeshBatch.h"
 #include "LightSceneData.h"

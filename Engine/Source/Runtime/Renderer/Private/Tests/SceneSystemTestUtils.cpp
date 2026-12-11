@@ -28,7 +28,6 @@
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
 #include "RenderGraphBuilder.h"
-#include "Rendering/RenderCommandPipes.h"
 #include "RenderingThread.h"
 #include "ScenePrivate.h"
 #include "SceneView.h"

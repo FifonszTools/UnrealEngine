@@ -14,7 +14,6 @@
 #include "PrimitiveSceneInfo.h"
 #include "RayTracing/RayTracingDecals.h"
 #include "RenderGraphBuilder.h"
-#include "Rendering/RenderCommandPipes.h"
 #include "RenderingThread.h"
 #include "SceneData.h"
 #include "ScenePrivate.h"

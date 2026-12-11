@@ -10,7 +10,6 @@
 #include "RenderingThread.h"
 #include "ScenePrivate.h"
 #include "RenderGraphBuilder.h"
-#include "Rendering/RenderCommandPipes.h"
 #include "SceneData.h"
 #include "StateStream/StateStreamGameInterface.h"
 #include "SceneProxies/DecalSceneProxy.h"

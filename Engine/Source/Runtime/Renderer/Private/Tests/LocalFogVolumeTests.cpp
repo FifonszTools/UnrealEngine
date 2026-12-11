@@ -12,7 +12,6 @@
 #include "Misc/App.h"
 #include "Misc/AutomationTest.h"
 #include "RenderGraphBuilder.h"
-#include "Rendering/RenderCommandPipes.h"
 #include "RenderingThread.h"
 #include "RHI.h"
 #include "ScenePrivate.h"

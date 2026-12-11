@@ -11,7 +11,6 @@
 #include "Misc/AutomationTest.h"
 #include "RenderGraphBuilder.h"
 #include "RenderGraphUtils.h"
-#include "Rendering/RenderCommandPipes.h"
 #include "RenderingThread.h"
 #include "RHIGPUReadback.h"
 #include "ScenePrivate.h"

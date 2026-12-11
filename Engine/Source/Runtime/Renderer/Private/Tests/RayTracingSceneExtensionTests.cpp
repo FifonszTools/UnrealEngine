@@ -8,7 +8,6 @@
 #include "RHI.h"
 #include "RayTracing/RayTracing.h"
 #include "RayTracing/RayTracingSceneExtension.h"
-#include "Rendering/RenderCommandPipes.h"
 #include "RenderingThread.h"
 #include "ScenePrivate.h"
 #include "SceneRendering.h"

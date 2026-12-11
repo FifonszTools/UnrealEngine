@@ -11,7 +11,6 @@
 #include "PrimitiveSceneInfo.h"
 #include "RenderGraphBuilder.h"
 #include "RenderingThread.h"
-#include "Rendering/RenderCommandPipes.h"
 #include "RenderUtils.h"
 #include "ScenePrivate.h"
 #include "StateStream/StateStreamGameInterface.h"

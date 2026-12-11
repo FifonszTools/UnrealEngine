@@ -22,7 +22,6 @@
 #include "PrimitiveOctreeExtension.h"
 #include "PrimitiveSceneInfo.h"
 #include "RenderGraphBuilder.h"
-#include "Rendering/RenderCommandPipes.h"
 #include "RenderingThread.h"
 #include "ScenePrivate.h"
 #include "Shadows/ShadowSceneExtension.h"
