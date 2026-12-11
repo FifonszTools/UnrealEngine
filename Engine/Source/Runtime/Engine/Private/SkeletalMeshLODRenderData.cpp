@@ -387,11 +387,15 @@ void FSkeletalMeshLODRenderData::InitMorphResources()
 
 bool FSkeletalMeshLODRenderData::HasMorphTargetData(int32 MorphIndex) const
 {
+	if (MorphIndex < 0)
+	{
+		return false;
+	}
 	if (MorphTargetMetadata.IsValidIndex(MorphIndex) && MorphTargetMetadata[MorphIndex].NumDeltas > 0)
 	{
 		return true;
 	}
-	if (MorphIndex >= 0 && static_cast<uint32>(MorphIndex) < MorphTargetVertexInfoBuffers.GetNumMorphs())
+	if (static_cast<uint32>(MorphIndex) < MorphTargetVertexInfoBuffers.GetNumMorphs())
 	{
 		return MorphTargetVertexInfoBuffers.GetNumBatches(static_cast<uint32>(MorphIndex)) > 0;
 	}

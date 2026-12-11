@@ -1018,9 +1018,8 @@ void UInterchangeGenericMaterialPipeline::ExecutePipeline(UInterchangeBaseNodeCo
 			}
 		}
 	}
+	else if (MaterialImport == EInterchangeMaterialImportOption::ImportAsMaterialInstances)
 #endif // WITH_EDITOR
-
-	if (MaterialImport == EInterchangeMaterialImportOption::ImportAsMaterialInstances)
 	{
 		for (const UInterchangeShaderGraphNode* ShaderGraphNode : ShaderGraphNodes)
 		{
