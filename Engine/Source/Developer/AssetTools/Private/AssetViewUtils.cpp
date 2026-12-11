@@ -27,6 +27,7 @@
 #include "ISourceControlModule.h"
 #include "Templates/GuardValueAccessors.h"
 #include "SourceControlHelpers.h"
+#include "SourceControlHost.h"
 #include "FileHelpers.h"
 #include "AssetRegistry/ARFilter.h"
 #include "AssetRegistry/AssetRegistryModule.h"
@@ -1825,6 +1826,42 @@ void GetOutOfDatePackageDependencies(const TArray<FString>& InPackagesThatWillBe
 	}
 }
 
+/** Given a set of packages that will be synced by a SCC operation, report the worlds to reload for their external packages; call before the sync, while those are still loaded */
+void GetWorldPackageDependencies(const TArray<FString>& InPackagesThatWillBeSynced, const TArray<UPackage*>& InLoadedPackages, TArray<UPackage*>& OutWorldPackagesToReload)
+{
+	if (UWorld* EditorWorld = GEditor->GetEditorWorldContext().World())
+	{
+		UPackage* EditorWorldPackage = EditorWorld->GetPackage();
+		check(EditorWorldPackage != nullptr);
+
+		const bool bSyncsExternalFolderPackage = InPackagesThatWillBeSynced.ContainsByPredicate(
+			[](const FString& PackageName)
+			{
+				return PackageName.Contains(FPackagePath::GetExternalActorsFolderName()) ||
+					   PackageName.Contains(FPackagePath::GetExternalObjectsFolderName());
+			}
+		);
+		if (bSyncsExternalFolderPackage)
+		{
+			OutWorldPackagesToReload.Emplace(EditorWorldPackage);
+			return;
+		}
+
+		const bool bSyncsLoadedExternalPackage = InLoadedPackages.ContainsByPredicate(
+			[EditorWorldPackage](const UPackage* Package)
+			{
+				const UObject* Asset = Package->FindAssetInPackage();
+				return Asset && Asset->IsPackageExternal() && ISourceControlHost::Get().GetWorldPackage(Asset) == EditorWorldPackage;
+			}
+		);
+		if (bSyncsLoadedExternalPackage)
+		{
+			OutWorldPackagesToReload.Emplace(EditorWorldPackage);
+			return;
+		}
+	}
+}
+
 void ShowSyncDependenciesDialog(const TArray<FString>& InDependencies, TArray<FString>& OutExtraPackagesToSync)
 {
 	if (InDependencies.Num() > 0)
@@ -1937,6 +1974,11 @@ bool AssetViewUtils::SyncPackagesFromSourceControl(const TArray<FString>& Packag
 		// Form a list of loaded packages to reload...
 		TArray<UPackage*> LoadedPackages;
 		FullyLoadAndResetLoaderForPackages(PackageNamesToSync, LoadedPackages);
+
+		// Check if a world should be reloaded as well because one of its external packages gets synced...
+		TArray<UPackage*> WorldPackagesToReload;
+		GetWorldPackageDependencies(PackageNamesToSync, LoadedPackages, WorldPackagesToReload);
+		LoadedPackages.Append(WorldPackagesToReload);
 
 		// Sync everything...
 		TSharedRef<FSync> Operation = ISourceControlOperation::Create<FSync>();
@@ -2102,6 +2144,11 @@ static bool SyncPathsFromSourceControl(const FString& Revision, const TArray<FSt
 		TArray<UPackage*> LoadedPackages;
 		FullyLoadAndResetLoaderForPackages(PackageNamesToSync, LoadedPackages);
 
+		// Check if a world should be reloaded as well because one of its external packages gets synced...
+		TArray<UPackage*> WorldPackagesToReload;
+		GetWorldPackageDependencies(PackageNamesToSync, LoadedPackages, WorldPackagesToReload);
+		LoadedPackages.Append(WorldPackagesToReload);
+
 		// Group everything...
 		TArray<FString> PathsToSync;
 		PathsToSync.Reserve(PathsOnDisk.Num() + ExtraPackagesToSync.Num());
@@ -2127,24 +2174,6 @@ static bool SyncPathsFromSourceControl(const FString& Revision, const TArray<FSt
 			}
 			return false; // keep package
 		});
-
-		// Check if the world should be reloaded as well because one of its external packages got synced...
-		if (UWorld* EditorWorld = GEditor->GetEditorWorldContext().World())
-		{
-			UPackage* EditorWorldPackage = EditorWorld->GetPackage();
-			if (!LoadedPackages.Contains(EditorWorldPackage))
-			{
-				for (const FString& PackageName : PackageNamesToSync)
-				{
-					if (PackageName.Contains(FPackagePath::GetExternalActorsFolderName()) ||
-						PackageName.Contains(FPackagePath::GetExternalObjectsFolderName()))
-					{
-						LoadedPackages.Add(EditorWorldPackage);
-						break;
-					}
-				}
-			}
-		}
 
 		// Hot-reload the new packages...
 		if (LoadedPackages.Num() > 0)
