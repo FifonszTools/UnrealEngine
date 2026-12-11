@@ -1488,6 +1488,19 @@ void SNewClassDialog::UpdateInputValidity()
 			}
 		}
 
+		// The new Blueprint is a content asset in its own package, so it is subject to the same path filters as creating an asset in the Content Browser
+		if (bLastInputValidityCheckSuccessful)
+		{
+			FText PathNotAllowedReason;
+			if (!IAssetTools::Get().IsObjectPathAllowed(NewClassPath / NewClassName, &PathNotAllowedReason))
+			{
+				bLastInputValidityCheckSuccessful = false;
+				LastInputValidityErrorText = PathNotAllowedReason.IsEmpty()
+					? FText::Format(LOCTEXT("AssetPathNotAllowed", "An asset called {0} can't be created in {1}."), FText::AsCultureInvariant(NewClassName), FText::AsCultureInvariant(IAssetTools::Get().GetUserFacingLongPackagePath(NewClassPath)))
+					: MoveTemp(PathNotAllowedReason);
+			}
+		}
+
 		if (bLastInputValidityCheckSuccessful && OnValidatePath.IsBound())
 		{
 			bLastInputValidityCheckSuccessful = OnValidatePath.Execute(NewClassPath, LastInputValidityErrorText);
