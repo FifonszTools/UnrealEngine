@@ -71,10 +71,10 @@ bool FSlateCoreFontCoreHostTest::RunTest(const FString& Parameters)
 	// The host is shared by every font cache and read from worker threads, so the test does not replace it.
 	{
 		TSharedRef<FSlateFontCache> FontCache = MakeShared<FSlateFontCache>(MakeShared<FTestFontAtlasFactory>(), ESlateTextureAtlasThreadId::Game);
-		const uint32 GenerationBeforeFlush = UE::Slate::GetFontCacheGeneration();
+		const uint32 GenerationBeforeFlush = UE::FontCore::GetFontCacheGeneration();
 		FontCache->RequestFlushCache(TEXT("Slate.Core.Fonts.FontCoreHost test"));
 		TestTrue(TEXT("The game thread font cache flushes"), FontCache->ConditionalFlushCache());
-		TestNotEqual(TEXT("A flush moves the font cache generation"), UE::Slate::GetFontCacheGeneration(), GenerationBeforeFlush);
+		TestNotEqual(TEXT("A flush moves the font cache generation"), UE::FontCore::GetFontCacheGeneration(), GenerationBeforeFlush);
 		TestEqual(TEXT("An empty font cache has no atlas pages"), FontCache->GetNumAtlasPages(), 0);
 	}
 

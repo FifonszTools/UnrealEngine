@@ -11,7 +11,7 @@
 
 namespace UE
 {
-namespace Slate
+namespace FontCore
 {
 
 /**

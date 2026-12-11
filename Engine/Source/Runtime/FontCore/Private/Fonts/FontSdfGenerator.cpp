@@ -233,8 +233,8 @@ bool FFreeTypeShapeBuilder::Build(TSharedPtr<FFreeTypeFace> InFace,
 		return false;
 	}
 
-	UE::Slate::FPreprocessedGlyphGeometryView PreprocessedGlyphGeometry;
-	if (const UE::Slate::FPreprocessedFontGeometry* PreprocessedFontGeometry = InFace->GetPreprocessedFontGeometry())
+	UE::FontCore::FPreprocessedGlyphGeometryView PreprocessedGlyphGeometry;
+	if (const UE::FontCore::FPreprocessedFontGeometry* PreprocessedFontGeometry = InFace->GetPreprocessedFontGeometry())
 	{
 		PreprocessedGlyphGeometry = PreprocessedFontGeometry->ViewGlyph(InGlyphIndex);
 	}

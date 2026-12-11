@@ -9,6 +9,9 @@ public class FontCore : ModuleRules
 {
 	public FontCore(ReadOnlyTargetRules Target) : base(Target)
 	{
+		// Tests/ belongs to the tests module only: it declares a test font face UCLASS that must not register in FontCore
+		bForceIncludeTestsFolder = false;
+
 		PublicDependencyModuleNames.AddRange([
 			"Core",
 			"CoreUObject",

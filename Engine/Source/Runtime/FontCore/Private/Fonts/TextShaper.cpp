@@ -334,7 +334,7 @@ FShapedGlyphSequenceRef FTextShaper::FinalizeTextShaping(TArray<FShapedGlyphEntr
 
 			FreeTypeUtils::ApplySizeAndScale(FaceGlyphData.FaceAndMemory->GetFace(), InFontInfo.Size, InFontScale);
 
-			const bool IsAscentDescentOverridenEnabled = UE::Slate::FontUtils::IsAscentDescentOverrideEnabled(InFontInfo.FontObject);
+			const bool IsAscentDescentOverridenEnabled = UE::FontCore::FontUtils::IsAscentDescentOverrideEnabled(InFontInfo.FontObject);
 			TextBaseline = FreeTypeUtils::Convert26Dot6ToRoundedPixel<int16>(FaceGlyphData.FaceAndMemory->GetDescender(IsAscentDescentOverridenEnabled));
 			MaxHeight = FreeTypeUtils::Convert26Dot6ToRoundedPixel<uint16>(FaceGlyphData.FaceAndMemory->GetScaledHeight(IsAscentDescentOverridenEnabled));
 		}

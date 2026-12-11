@@ -21,7 +21,7 @@
 
 namespace UE
 {
-namespace Slate
+namespace FontCore
 {
 
 using namespace SlateMsdfgen;
@@ -498,5 +498,5 @@ FArchive &operator<<(FArchive &Ar, FPreprocessedFontGeometry &FontGeometry)
 		<< FontGeometry.CoordinateData;
 }
 
-} // namespace Slate
+} // namespace FontCore
 } // namespace UE

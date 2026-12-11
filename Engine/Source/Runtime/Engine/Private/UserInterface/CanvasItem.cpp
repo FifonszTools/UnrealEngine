@@ -976,7 +976,7 @@ namespace UE::CanvasItem::Private
 		FName LegacyFontName;
 		EFontFallback FontFallback = EFontFallback::FF_Max;
 		float FontScale = 0.0f;
-		/** UE::Slate::GetFontCacheGeneration() when the table was made. The pointers below are valid only while it is unchanged. */
+		/** UE::FontCore::GetFontCacheGeneration() when the table was made. The pointers below are valid only while it is unchanged. */
 		uint32 FontCacheGeneration = 0;
 		FSlateFontCache* FontCache = nullptr;
 		FCharacterList* CharacterList = nullptr;
@@ -1013,7 +1013,7 @@ namespace UE::CanvasItem::Private
 		const FSlateFontInfo LegacyFontInfo = InFont->GetLegacySlateFontInfo();
 		// GetCharacterList can flush the font cache, so read the generation after it.
 		FCharacterList& CurrentCharacterList = CurrentFontCache->GetCharacterList(LegacyFontInfo, InFontScale);
-		const uint32 CurrentGeneration = UE::Slate::GetFontCacheGeneration();
+		const uint32 CurrentGeneration = UE::FontCore::GetFontCacheGeneration();
 
 		// The table is only used at Scale == (1,1).
 		const FVector2D Scale(1.0, 1.0);
@@ -1097,7 +1097,7 @@ namespace UE::CanvasItem::Private
 		TConstArrayView<TextEffectType> TextEffects, ESimpleElementBlendMode BlendMode, const FDepthFieldGlowInfo& GlowInfo, float HorizSpacingAdjust,
 		FBatchedElements*& OutBatchedElements, FVector2D& OutDrawnSize)
 	{
-		if (ValidatedFrameSerial != GStatsHUDTextReserve.FrameSerial || FontCacheGeneration != UE::Slate::GetFontCacheGeneration())
+		if (ValidatedFrameSerial != GStatsHUDTextReserve.FrameSerial || FontCacheGeneration != UE::FontCore::GetFontCacheGeneration())
 		{
 			Validate(InFont, InFontScale);
 		}
@@ -1228,7 +1228,7 @@ namespace UE::CanvasItem::Private
 	{
 		// UFont measures at scale 1.
 		const float MeasureFontScale = 1.0f;
-		if (ValidatedFrameSerial != GStatsHUDTextReserve.FrameSerial || FontCacheGeneration != UE::Slate::GetFontCacheGeneration())
+		if (ValidatedFrameSerial != GStatsHUDTextReserve.FrameSerial || FontCacheGeneration != UE::FontCore::GetFontCacheGeneration())
 		{
 			Validate(InFont, MeasureFontScale);
 		}

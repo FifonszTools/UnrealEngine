@@ -7,7 +7,7 @@
 
 namespace UE
 {
-	namespace Slate
+	namespace FontCore
 	{
 		bool FontUtils::IsAscentDescentOverrideEnabled(const TObjectPtr<UObject const> FontObject)
 		{

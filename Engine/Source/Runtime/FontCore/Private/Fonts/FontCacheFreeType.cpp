@@ -419,7 +419,7 @@ SIZE_T FFreeTypeFace::GetAllocatedMemorySize() const
 	return 0;
 }
 
-const UE::Slate::FPreprocessedFontGeometry* FFreeTypeFace::GetPreprocessedFontGeometry() const
+const UE::FontCore::FPreprocessedFontGeometry* FFreeTypeFace::GetPreprocessedFontGeometry() const
 {
 #if WITH_FREETYPE
 	if (Memory.IsValid())

@@ -32,11 +32,11 @@
 #include <atomic>
 #include <limits>
 
-namespace UE::Slate
+namespace UE::FontCore
 {
 	namespace Private
 	{
-		/** See UE::Slate::GetFontCacheGeneration. Shared by all font caches. */
+		/** See UE::FontCore::GetFontCacheGeneration. Shared by all font caches. */
 		static std::atomic<uint32> GFontCacheGeneration{ 1 };
 
 		static void IncrementFontCacheGeneration()
@@ -989,7 +989,7 @@ FFontCache::FFontCache( TSharedRef<IFontAtlasFactory> InFontAtlasFactory, ETextu
 
 FFontCache::~FFontCache()
 {
-	UE::Slate::Private::IncrementFontCacheGeneration();
+	UE::FontCore::Private::IncrementFontCacheGeneration();
 
 	FInternationalization::Get().OnCultureChanged().RemoveAll(this);
 
@@ -1297,7 +1297,7 @@ bool FFontCache::AddNewEntry( const FCharacterRenderData InRenderData, uint8& Ou
 	return NewSlot != nullptr;
 }
 
-namespace UE::Slate::FontCache::Private
+namespace UE::FontCore::FontCache::Private
 {
 	/**
 	 * Whether the atlas data may be cached on the shaped glyph itself.
@@ -1364,7 +1364,7 @@ FShapedGlyphSequenceRef FFontCache::ShapeBidirectionalText( const FString& InTex
 
 FShapedGlyphSequenceRef FFontCache::ShapeBidirectionalText( const TCHAR* InText, const int32 InTextStart, const int32 InTextLen, const FSlateFontInfo &InFontInfo, const float InFontScale, const TextBiDi::ETextDirection InBaseDirection, const ETextShapingMethod InTextShapingMethod , TArray<TWeakPtr<FFreeTypeFace>>* OutLoadingFontFaces) const
 {
-	return UE::Slate::FontCache::Private::ShapeInTheOpen(OutLoadingFontFaces, [&](TArray<TWeakPtr<FFreeTypeFace>>* LoadingFontFaces)
+	return UE::FontCore::FontCache::Private::ShapeInTheOpen(OutLoadingFontFaces, [&](TArray<TWeakPtr<FFreeTypeFace>>* LoadingFontFaces)
 	{
 		return TextShaper->ShapeBidirectionalText(InText, InTextStart, InTextLen, InFontInfo, InFontScale, InBaseDirection, InTextShapingMethod, LoadingFontFaces);
 	});
@@ -1377,7 +1377,7 @@ FShapedGlyphSequenceRef FFontCache::ShapeUnidirectionalText( const FString& InTe
 
 FShapedGlyphSequenceRef FFontCache::ShapeUnidirectionalText( const TCHAR* InText, const int32 InTextStart, const int32 InTextLen, const FSlateFontInfo &InFontInfo, const float InFontScale, const TextBiDi::ETextDirection InTextDirection, const ETextShapingMethod InTextShapingMethod , TArray<TWeakPtr<FFreeTypeFace>>* OutLoadingFontFaces) const
 {
-	return UE::Slate::FontCache::Private::ShapeInTheOpen(OutLoadingFontFaces, [&](TArray<TWeakPtr<FFreeTypeFace>>* LoadingFontFaces)
+	return UE::FontCore::FontCache::Private::ShapeInTheOpen(OutLoadingFontFaces, [&](TArray<TWeakPtr<FFreeTypeFace>>* LoadingFontFaces)
 	{
 		return TextShaper->ShapeUnidirectionalText(InText, InTextStart, InTextLen, InFontInfo, InFontScale, InTextDirection, InTextShapingMethod, LoadingFontFaces);
 	});
@@ -1442,7 +1442,7 @@ FShapedGlyphFontAtlasData FFontCache::GetShapedGlyphFontAtlasData( const FShaped
 #if !UE_BUILD_SHIPPING
 		++BitmapGlyphRetrievalStats.MapHits;
 #endif
-		if (UE::Slate::FontCache::Private::CanCacheOnGlyph())
+		if (UE::FontCore::FontCache::Private::CanCacheOnGlyph())
 		{
 			InShapedGlyph.CachedAtlasData[CachedTypeIndex][CachedAtlasDataThreadIndex] = *FoundAtlasData;
 		}
@@ -1463,7 +1463,7 @@ FShapedGlyphFontAtlasData FFontCache::GetShapedGlyphFontAtlasData( const FShaped
 
 		if (NewAtlasData->Valid)
 		{
-			if (UE::Slate::FontCache::Private::CanCacheOnGlyph())
+			if (UE::FontCore::FontCache::Private::CanCacheOnGlyph())
 			{
 				InShapedGlyph.CachedAtlasData[CachedTypeIndex][CachedAtlasDataThreadIndex] = NewAtlasData;
 			}
@@ -1589,7 +1589,7 @@ FSdfGlyphFontAtlasData FFontCache::GetSdfGlyphFontAtlasData(const FShapedGlyphEn
 
 	auto FinalizeEntry = [&](const TSharedRef<FSdfGlyphFontAtlasData>& InFontData) -> FSdfGlyphFontAtlasData
 	{
-		const bool bCacheOnGlyph = UE::Slate::FontCache::Private::CanCacheOnGlyph();
+		const bool bCacheOnGlyph = UE::FontCore::FontCache::Private::CanCacheOnGlyph();
 		if (bCacheOnGlyph)
 		{
 			InShapedGlyph.CachedSdfFontAtlasData[CachedAtlasDataThreadIndex] = InFontData;
@@ -1791,7 +1791,7 @@ const FFontData& FFontCache::GetDefaultFontData( const FSlateFontInfo& InFontInf
 	return CompositeFontCache->GetDefaultFontData(InFontInfo);
 }
 
-namespace UE::Slate::FontCache::Private
+namespace UE::FontCore::FontCache::Private
 {
 	/** The font data for a codepoint and its scaling factor, as the open composite font cache hands them to the closed */
 	struct FFontDataAndScale
@@ -1807,7 +1807,7 @@ namespace UE::Slate::FontCache::Private
 
 const FFontData& FFontCache::GetFontDataForCodepoint( const FSlateFontInfo& InFontInfo, const UTF32CHAR InCodepoint, float& OutScalingFactor ) const
 {
-	using UE::Slate::FontCache::Private::FFontDataAndScale;
+	using UE::FontCore::FontCache::Private::FFontDataAndScale;
 	const FFontDataAndScale Result = AutoRTFM::Open([this, &InFontInfo, InCodepoint]()
 	{
 		float ScalingFactor = 1.0f;
@@ -1833,7 +1833,7 @@ int16 FFontCache::GetBaseline( const FSlateFontInfo& InFontInfo, float FontScale
 	return FontRenderer->GetBaseline(InFontInfo, FontScale);
 }
 
-namespace UE::Slate::FontCache::Private
+namespace UE::FontCore::FontCache::Private
 {
 	/** A line position and thickness, as the open font renderer hands them to the closed */
 	struct FLineMetrics
@@ -1849,7 +1849,7 @@ namespace UE::Slate::FontCache::Private
 
 void FFontCache::GetUnderlineMetrics( const FSlateFontInfo& InFontInfo, const float FontScale, int16& OutUnderlinePos, int16& OutUnderlineThickness ) const
 {
-	using UE::Slate::FontCache::Private::FLineMetrics;
+	using UE::FontCore::FontCache::Private::FLineMetrics;
 	const FLineMetrics Metrics = AutoRTFM::Open([this, &InFontInfo, FontScale]()
 	{
 		FLineMetrics OpenMetrics;
@@ -1862,7 +1862,7 @@ void FFontCache::GetUnderlineMetrics( const FSlateFontInfo& InFontInfo, const fl
 
 void FFontCache::GetStrikeMetrics( const FSlateFontInfo& InFontInfo, const float FontScale, int16& OutStrikeLinePos, int16& OutStrikeLineThickness ) const
 {
-	using UE::Slate::FontCache::Private::FLineMetrics;
+	using UE::FontCore::FontCache::Private::FLineMetrics;
 	const FLineMetrics Metrics = AutoRTFM::Open([this, &InFontInfo, FontScale]()
 	{
 		FLineMetrics OpenMetrics;
@@ -2279,7 +2279,7 @@ void FFontCache::UpdateAtlasDiagnostics()
 
 void FFontCache::ReleaseResources()
 {
-	UE::Slate::Private::IncrementFontCacheGeneration();
+	UE::FontCore::Private::IncrementFontCacheGeneration();
 
 	for (const TSharedRef<IFontTexture>& FontTexture : AllFontTextures)
 	{
@@ -2326,7 +2326,7 @@ bool FFontCache::FlushCache()
 
 void FFontCache::FlushData()
 {
-	UE::Slate::Private::IncrementFontCacheGeneration();
+	UE::FontCore::Private::IncrementFontCacheGeneration();
 
 	// Ensure everything that holds on to cached glyph data is invalidated (in Slate: all invalidation panels are cleared of cached widgets).
 	// In a transaction this runs in the open, and the invalidation roots hold state that the transaction writes in the closed,
@@ -2369,12 +2369,12 @@ SIZE_T FFontCache::GetFontDataAssetResidentMemory(const UObject* FontDataAsset) 
 }
 
 #if WITH_EDITOR && WITH_FREETYPE
-namespace UE::Slate::FontCache::Private
+namespace UE::FontCore::FontCache::Private
 {
 	/** The preprocessed geometries of a font face, as the open FreeType code hands them to the closed */
 	struct FPreprocessedFontGeometries
 	{
-		TArray<UE::Slate::FPreprocessedFontGeometry> Geometries;
+		TArray<UE::FontCore::FPreprocessedFontGeometry> Geometries;
 
 #if UE_AUTORTFM
 		/** Copied into the closed, so that an abort frees the copy that the closed code stores */
@@ -2389,7 +2389,7 @@ bool FFontCache::EnsurePreprocessedFontGeometry(FFontFaceDataRef FontFaceData)
 	{
 		return false;
 	}
-	using UE::Slate::FontCache::Private::FPreprocessedFontGeometries;
+	using UE::FontCore::FontCache::Private::FPreprocessedFontGeometries;
 	FPreprocessedFontGeometries Result = AutoRTFM::Open([this, &FontFaceData]()
 	{
 		const TArray<FString> SubFaces = FFreeTypeFace::GetAvailableSubFaces(FTLibrary.Get(), FontFaceData);
@@ -2397,7 +2397,7 @@ bool FFontCache::EnsurePreprocessedFontGeometry(FFontFaceDataRef FontFaceData)
 		// so take the face count from FreeType itself: a broken sub-face then keeps an empty entry instead of shifting the later ones.
 		int32 NumFaces = SubFaces.Num();
 		FPreprocessedFontGeometries OpenResult;
-		TArray<UE::Slate::FPreprocessedFontGeometry>& PreprocessedFontGeometries = OpenResult.Geometries;
+		TArray<UE::FontCore::FPreprocessedFontGeometry>& PreprocessedFontGeometries = OpenResult.Geometries;
 		PreprocessedFontGeometries.SetNum(NumFaces);
 		for (int32 SubFaceIndex = 0; SubFaceIndex < NumFaces; ++SubFaceIndex)
 		{
@@ -2407,7 +2407,7 @@ bool FFontCache::EnsurePreprocessedFontGeometry(FFontFaceDataRef FontFaceData)
 				NumFaces = int32(FreeTypeFace.GetFace()->num_faces);
 				PreprocessedFontGeometries.SetNum(NumFaces);
 			}
-			UE::Slate::PreprocessFontGeometry(PreprocessedFontGeometries[SubFaceIndex], FreeTypeFace.GetFace());
+			UE::FontCore::PreprocessFontGeometry(PreprocessedFontGeometries[SubFaceIndex], FreeTypeFace.GetFace());
 		}
 		return OpenResult;
 	});

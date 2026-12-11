@@ -531,7 +531,7 @@ hb_font_t* FHarfBuzzFontCache::CreateFont(const FFreeTypeFace& InFace, const uin
 	hb_font_extents_t& HarfBuzzFontExtents = UserData->HarfBuzzFontExtents;
 
 	// Cache the font extents
-	const bool bIsAscentDescentOverrideEnabled = UE::Slate::FontUtils::IsAscentDescentOverrideEnabled(InFontInfo.FontObject);
+	const bool bIsAscentDescentOverrideEnabled = UE::FontCore::FontUtils::IsAscentDescentOverrideEnabled(InFontInfo.FontObject);
 	HarfBuzzFontExtents.ascender = InFace.GetAscender(bIsAscentDescentOverrideEnabled);
 	HarfBuzzFontExtents.descender = InFace.GetDescender(bIsAscentDescentOverrideEnabled);
 	HarfBuzzFontExtents.line_gap = InFace.GetScaledHeight(bIsAscentDescentOverrideEnabled) - (HarfBuzzFontExtents.ascender - HarfBuzzFontExtents.descender);

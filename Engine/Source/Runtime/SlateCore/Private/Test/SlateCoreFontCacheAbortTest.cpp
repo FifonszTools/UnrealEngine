@@ -292,7 +292,7 @@ bool FSlateCorePreprocessedGeometryInTransactionTest::RunTest(const FString& Par
 	FSlateFontCache& FontCache = *Renderer->GetFontCache();
 	const FFontFaceDataRef FontFaceData = FFontFaceData::MakeFontFaceData(CopyTemp(FontFile));
 	TestTrue(TEXT("The geometries are built outside a transaction"), FontCache.EnsurePreprocessedFontGeometry(FontFaceData));
-	const UE::Slate::FPreprocessedFontGeometry* const GeometriesBefore = FontFaceData->GetPreprocessedFontGeometries().GetData();
+	const UE::FontCore::FPreprocessedFontGeometry* const GeometriesBefore = FontFaceData->GetPreprocessedFontGeometries().GetData();
 	const int32 NumBefore = FontFaceData->GetPreprocessedFontGeometries().Num();
 	const SIZE_T SizeBefore = FontFaceData->GetAllocatedSize();
 	TestTrue(TEXT("The font has geometries"), NumBefore > 0);

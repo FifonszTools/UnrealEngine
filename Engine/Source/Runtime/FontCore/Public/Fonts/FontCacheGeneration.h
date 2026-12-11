@@ -7,7 +7,7 @@
 
 #define UE_API FONTCORE_API
 
-namespace UE::Slate
+namespace UE::FontCore
 {
 	/**
 	 * A number that changes when any FFontCache drops cached character data or atlas textures. Never 0. Can be read from any thread.

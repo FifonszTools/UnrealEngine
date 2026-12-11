@@ -212,7 +212,7 @@ uint16 FFontRenderer::GetMaxHeight(const FSlateFontInfo& InFontInfo, const float
 
 		// Adjust the height by the size of the outline that was applied.  
 		const float HeightAdjustment = InFontInfo.OutlineSettings.OutlineSize * InScale;
-		return static_cast<uint16>(FreeTypeUtils::Convert26Dot6ToRoundedPixel<int32>(FaceGlyphData.FaceAndMemory->GetScaledHeight(UE::Slate::FontUtils::IsAscentDescentOverrideEnabled(InFontInfo.FontObject))) + HeightAdjustment); 
+		return static_cast<uint16>(FreeTypeUtils::Convert26Dot6ToRoundedPixel<int32>(FaceGlyphData.FaceAndMemory->GetScaledHeight(UE::FontCore::FontUtils::IsAscentDescentOverrideEnabled(InFontInfo.FontObject))) + HeightAdjustment); 
 	}
 
 	return 0;
@@ -233,7 +233,7 @@ int16 FFontRenderer::GetBaseline(const FSlateFontInfo& InFontInfo, const float I
 	{
 		FreeTypeUtils::ApplySizeAndScale(FaceGlyphData.FaceAndMemory->GetFace(), InFontInfo.Size, InScale);
 
-		return FreeTypeUtils::Convert26Dot6ToRoundedPixel<int16>(FaceGlyphData.FaceAndMemory->GetDescender(UE::Slate::FontUtils::IsAscentDescentOverrideEnabled(InFontInfo.FontObject)));
+		return FreeTypeUtils::Convert26Dot6ToRoundedPixel<int16>(FaceGlyphData.FaceAndMemory->GetDescender(UE::FontCore::FontUtils::IsAscentDescentOverrideEnabled(InFontInfo.FontObject)));
 	}
 
 	return 0;

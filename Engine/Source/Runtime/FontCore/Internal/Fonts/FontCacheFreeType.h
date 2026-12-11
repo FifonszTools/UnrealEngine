@@ -333,7 +333,7 @@ public:
 	 * Returns the preprocessed font geometry object associated with the font data if available.
 	 * It can only be available if this was initialized with a FontFaceData object.
 	 */
-	const UE::Slate::FPreprocessedFontGeometry* GetPreprocessedFontGeometry() const;
+	const UE::FontCore::FPreprocessedFontGeometry* GetPreprocessedFontGeometry() const;
 
 	void OverrideAscent(bool InOverride, int32 Value = 0)
 	{
@@ -418,8 +418,8 @@ private:
 /**
  * Provides low-level glyph caching to avoid repeated calls to FT_Load_Glyph (see FCachedGlyphData).
  * Most of the data cached here is required for HarfBuzz, however a couple of things (such as the baseline and max character height) 
- * are used directly by the Slate font cache. Feel free to add more cached data if required, but please keep it in native FreeType 
- * format where possible - the goal here is to avoid calls to FT_Load_Glyph, *not* to perform data transformation to what Slate needs.
+ * are used directly by the font cache. Feel free to add more cached data if required, but please keep it in native FreeType
+ * format where possible - the goal here is to avoid calls to FT_Load_Glyph, *not* to perform data transformation to what the font cache needs.
  * Runs in the open, like every font cache (see the AutoRTFM note on FFontCache).
  */
 class AUTORTFM_OPEN FFreeTypeGlyphCache

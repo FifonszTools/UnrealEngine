@@ -8,11 +8,11 @@
 #include "Fonts/FontGeometryPreprocessing.h"
 
 /** PreprocessFontGeometry must reject a null FreeType face (a sub-face that FreeType failed to open). */
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPreprocessFontGeometryNullFaceTest, "Slate.Core.Fonts.PreprocessGeometryNullFace", EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPreprocessFontGeometryNullFaceTest, "FontCore.Fonts.PreprocessGeometryNullFace", EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
 bool FPreprocessFontGeometryNullFaceTest::RunTest(const FString& Parameters)
 {
-	UE::Slate::FPreprocessedFontGeometry Geometry;
-	const bool bResult = UE::Slate::PreprocessFontGeometry(Geometry, nullptr);
+	UE::FontCore::FPreprocessedFontGeometry Geometry;
+	const bool bResult = UE::FontCore::PreprocessFontGeometry(Geometry, nullptr);
 	TestFalse(TEXT("PreprocessFontGeometry fails for a null face"), bResult);
 	return true;
 }

@@ -18,7 +18,7 @@ class IFileHandle;
 
 namespace UE
 {
-namespace Slate
+namespace FontCore
 {
 class FPreprocessedFontGeometry;
 }
@@ -90,7 +90,7 @@ public:
 	UE_API void SetData(TArray<uint8>&& InData);
 	
 	/** Set the preprocessed font geometry data per sub-face for the given font data */
-	void SetPreprocessedFontGeometries(TArray<UE::Slate::FPreprocessedFontGeometry>&& InPreprocessedFontGeometries);
+	void SetPreprocessedFontGeometries(TArray<UE::FontCore::FPreprocessedFontGeometry>&& InPreprocessedFontGeometries);
 
 	/** @return The data set on this instance */
 	const TArray<uint8>& GetData() const
@@ -99,7 +99,7 @@ public:
 	}
 
 	/** @return The preprocessed font geometry per sub-face of the font represented by Data */
-	TArrayView<const UE::Slate::FPreprocessedFontGeometry> GetPreprocessedFontGeometries() const
+	TArrayView<const UE::FontCore::FPreprocessedFontGeometry> GetPreprocessedFontGeometries() const
 	{
 		return PreprocessedFontGeometries;
 	}
@@ -140,7 +140,7 @@ private:
 	TArray<uint8> Data;
 
 	/** Preprocessed font geometry data per font sub-face */
-	TArray<UE::Slate::FPreprocessedFontGeometry> PreprocessedFontGeometries;
+	TArray<UE::FontCore::FPreprocessedFontGeometry> PreprocessedFontGeometries;
 };
 
 /** Font face rasterization settings */

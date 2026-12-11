@@ -42,7 +42,7 @@ void FFontFaceData::SetData(TArray<uint8>&& InData)
 	TrackMemoryUsage();
 }
 
-void FFontFaceData::SetPreprocessedFontGeometries(TArray<UE::Slate::FPreprocessedFontGeometry>&& InPreprocessedFontGeometries)
+void FFontFaceData::SetPreprocessedFontGeometries(TArray<UE::FontCore::FPreprocessedFontGeometry>&& InPreprocessedFontGeometries)
 {
 	UntrackMemoryUsage();
 	PreprocessedFontGeometries = MoveTemp(InPreprocessedFontGeometries);
@@ -52,7 +52,7 @@ void FFontFaceData::SetPreprocessedFontGeometries(TArray<UE::Slate::FPreprocesse
 SIZE_T FFontFaceData::GetAllocatedSize() const
 {
 	SIZE_T TotalSize = Data.GetAllocatedSize()+PreprocessedFontGeometries.GetAllocatedSize();
-	for (const UE::Slate::FPreprocessedFontGeometry &SubFaceGeometry : PreprocessedFontGeometries)
+	for (const UE::FontCore::FPreprocessedFontGeometry &SubFaceGeometry : PreprocessedFontGeometries)
 	{
 		TotalSize += SubFaceGeometry.GetAllocatedSize();
 	}

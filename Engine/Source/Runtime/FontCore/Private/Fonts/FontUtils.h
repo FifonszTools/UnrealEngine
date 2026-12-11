@@ -7,7 +7,7 @@
 
 namespace UE
 {
-	namespace Slate
+	namespace FontCore
 	{
 		class FontUtils
 		{

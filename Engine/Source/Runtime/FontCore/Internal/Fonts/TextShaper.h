@@ -16,8 +16,8 @@ class FFontRenderer;
 class IBreakIterator;
 
 /**
- * Bridging point between HarfBuzz and the Slate font system.
- * This class, via the instances you pass to its constructor, knows how to correctly shape a Slate font.
+ * Bridging point between HarfBuzz and the font system.
+ * This class, via the instances you pass to its constructor, knows how to correctly shape a font.
  * Runs in the open: shaping calls into HarfBuzz, FreeType and ICU and fills the shared font caches (see the AutoRTFM note on FFontCache).
  */
 class AUTORTFM_OPEN FTextShaper

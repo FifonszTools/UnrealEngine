@@ -17,7 +17,7 @@ typedef msdfgen::Shape FShape;
 
 namespace UE
 {
-namespace Slate
+namespace FontCore
 {
 
 class FPreprocessedFontGeometry;
@@ -265,5 +265,5 @@ private:
 
 };
 
-} // namespace Slate
+} // namespace FontCore
 } // namespace UE

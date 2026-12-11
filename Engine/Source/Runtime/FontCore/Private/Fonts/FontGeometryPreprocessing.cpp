@@ -17,7 +17,7 @@
 
 namespace UE
 {
-namespace Slate
+namespace FontCore
 {
 
 using namespace SlateMsdfgen;
@@ -215,7 +215,7 @@ bool PreprocessFontGeometry(FPreprocessedFontGeometry& OutPreprocessedFontGeomet
 	return true;
 }
 
-} // namespace Slate
+} // namespace FontCore
 } // namespace UE
 
 #endif
