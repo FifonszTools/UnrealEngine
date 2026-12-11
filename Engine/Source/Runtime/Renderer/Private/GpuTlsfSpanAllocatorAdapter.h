@@ -55,6 +55,36 @@ public:
 #endif
 
 private:
+	/**
+	 * Open-addressing table from the element offset of a live span to its TLSF handle. Every span is added once and
+	 * removed once, so the table is built for those two operations to touch a single cache line each.
+	 */
+	class FOffsetToHandleTable
+	{
+	public:
+		/** Offset must not be in the table already. */
+		void Add(int32 Offset, FGpuTlsfAllocation Handle);
+		bool RemoveAndCopyValue(int32 Offset, FGpuTlsfAllocation& OutHandle);
+		void Reset();
+		SIZE_T GetAllocatedSize() const { return Slots.GetAllocatedSize(); }
+
+	private:
+		struct FSlot
+		{
+			// INDEX_NONE marks an empty slot; element offsets are never negative.
+			int32 Offset = INDEX_NONE;
+			FGpuTlsfAllocation Handle;
+		};
+
+		uint32 GetHomeIndex(int32 Offset) const;
+		void Rehash(int32 NewNumSlots);
+
+		// Always a power of two, and at most half full.
+		TArray<FSlot> Slots;
+		int32 NumUsed = 0;
+		uint32 HashShift = 0;
+	};
+
 	// 1 element == one MinBlockSize block. MinAlignmentLog2 must be >= 2 (FGpuTlsfAllocator constraint).
 	static constexpr uint32 AdapterMinAlignmentLog2 = 2;
 	static constexpr uint64 BytesPerElement = 1ull << AdapterMinAlignmentLog2;
@@ -67,7 +97,7 @@ private:
 	void ReleasePendingFrees();
 
 	FGpuTlsfAllocator Tlsf;
-	TMap<int32, FGpuTlsfAllocation> OffsetToHandle;
+	FOffsetToHandleTable OffsetToHandle;
 
 	// As in FSpanAllocator, freed spans are reused only after Consolidate, or when an allocation would otherwise raise the high-water.
 	TArray<FGpuTlsfAllocation> PendingFrees;

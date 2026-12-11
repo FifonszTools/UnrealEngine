@@ -804,4 +804,58 @@ bool FGpuTlsfAllocator_Near4GiB::RunTest(const FString&)
 	return true;
 }
 
+
+// =============================================================================
+// Test: GetUsedEndOffset follows the highest live allocation
+// =============================================================================
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGpuTlsfAllocator_UsedEnd, "GpuTlsfAllocator.UsedEnd",
+	EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+
+bool FGpuTlsfAllocator_UsedEnd::RunTest(const FString&)
+{
+	FGpuTlsfAllocator Alloc;
+	FGpuTlsfConfig Config;
+	Config.Size = 1ull << 20;
+	Config.MinAlignmentLog2 = 6;
+	Alloc.Initialize(Config);
+
+	TestEqual(TEXT("Nothing is used in a new pool"), Alloc.GetUsedEndOffset(), (uint64)0);
+
+	// A fresh pool hands out ascending offsets, so C is the highest allocation.
+	FGpuTlsfAllocation A = Alloc.Allocate(1024);
+	FGpuTlsfAllocation B = Alloc.Allocate(4096);
+	FGpuTlsfAllocation C = Alloc.Allocate(256);
+	const uint64 EndOfB = Alloc.GetOffset(B) + Alloc.GetSize(B);
+	const uint64 EndOfC = Alloc.GetOffset(C) + Alloc.GetSize(C);
+	TestEqual(TEXT("The used end is the end of the highest allocation"), Alloc.GetUsedEndOffset(), EndOfC);
+
+	Alloc.Free(A);
+	TestEqual(TEXT("A hole below the highest allocation leaves the used end alone"), Alloc.GetUsedEndOffset(), EndOfC);
+
+	Alloc.Free(C);
+	TestEqual(TEXT("Freeing the highest allocation drops the used end to the next one down"), Alloc.GetUsedEndOffset(), EndOfB);
+
+	Alloc.Grow(2ull << 20);
+	TestEqual(TEXT("Growing the pool leaves the used end alone"), Alloc.GetUsedEndOffset(), EndOfB);
+
+	// With the pool full the last block is live, and growing appends a new last block.
+	const FGpuTlsfStats Stats = Alloc.GetStats();
+	FGpuTlsfAllocation Front = Alloc.Allocate(1024);
+	FGpuTlsfAllocation Tail = Alloc.Allocate(Stats.FreeBytes - 1024);
+	TestTrue(TEXT("The pool can be filled"), Front.IsValid() && Tail.IsValid());
+	TestEqual(TEXT("A full pool is used up to its end"), Alloc.GetUsedEndOffset(), Stats.TotalBytes);
+	Alloc.Grow(4ull << 20);
+	TestEqual(TEXT("Growing a full pool leaves the used end alone"), Alloc.GetUsedEndOffset(), Stats.TotalBytes);
+	GPU_TLSF_CHECK_INTEGRITY(Alloc, "UsedEnd grow");
+
+	Alloc.Free(Tail);
+	TestEqual(TEXT("Freeing the tail merges it with the grown space"), Alloc.GetUsedEndOffset(), EndOfB);
+	Alloc.Free(Front);
+	Alloc.Free(B);
+	TestEqual(TEXT("Nothing is used after everything is freed"), Alloc.GetUsedEndOffset(), (uint64)0);
+	GPU_TLSF_CHECK_INTEGRITY(Alloc, "UsedEnd cleanup");
+	Alloc.Shutdown();
+	return true;
+}
+
 #endif	// WITH_DEV_AUTOMATION_TESTS

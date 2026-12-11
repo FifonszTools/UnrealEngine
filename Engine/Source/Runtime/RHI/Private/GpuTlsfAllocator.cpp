@@ -5,6 +5,7 @@
 
 #include "HAL/UnrealMemory.h"
 #include "HAL/PlatformMath.h"
+#include "HAL/PlatformMisc.h"
 #include "Logging/LogMacros.h"
 #include "Misc/AssertionMacros.h"
 
@@ -85,6 +86,7 @@ void FGpuTlsfAllocator::Initialize(const FGpuTlsfConfig& Config)
 	RecomputeCrc(Root);
 
 	FirstBlockIdx = RootIdx;
+	LastBlockIdx = RootIdx;
 	InsertFreeBlock(RootIdx);
 
 	UE_LOGF(LogGpuTlsf, Log,
@@ -114,11 +116,7 @@ void FGpuTlsfAllocator::Grow(uint64 NewTotalSize)
 	const uint64 Delta = AlignedNewSize - Stats.TotalBytes;
 
 	// The new space is appended after the highest-offset (last) physical block.
-	int32 LastIdx = FirstBlockIdx;
-	while (LastIdx != INDEX_NONE && Block(LastIdx).NextPhysIdx != INDEX_NONE)
-	{
-		LastIdx = Block(LastIdx).NextPhysIdx;
-	}
+	const int32 LastIdx = LastBlockIdx;
 	checkf(LastIdx != INDEX_NONE, TEXT("FGpuTlsfAllocator '%s': Grow found no physical blocks."), DebugName);
 
 	if ((Block(LastIdx).Flags & BLOCK_FLAG_FREE) != 0 && (Block(LastIdx).Flags & BLOCK_FLAG_PENDING_MOVE) == 0)
@@ -148,6 +146,7 @@ void FGpuTlsfAllocator::Grow(uint64 NewTotalSize)
 
 		Block(LastIdx).NextPhysIdx = NewIdx;
 		RecomputeCrc(Block(LastIdx));
+		LastBlockIdx = NewIdx;
 
 		InsertFreeBlock(NewIdx);
 	}
@@ -172,6 +171,7 @@ void FGpuTlsfAllocator::Shutdown()
 
 	FlBitmap = 0;
 	FirstBlockIdx = INDEX_NONE;
+	LastBlockIdx = INDEX_NONE;
 	HeaderPoolFirstFreeIdx = INDEX_NONE;
 	HeaderPoolCommitted = 0;
 	TotalSize = 0;
@@ -431,6 +431,10 @@ int32 FGpuTlsfAllocator::SplitBlock(int32 BlockIdx, uint64 SizeForFirst)
 		OldNext.PrevPhysIdx = RemainderIdx;
 		RecomputeCrc(OldNext);
 	}
+	else
+	{
+		LastBlockIdx = RemainderIdx;
+	}
 
 	B.Size = SizeForFirst;
 	B.NextPhysIdx = RemainderIdx;
@@ -442,7 +446,8 @@ int32 FGpuTlsfAllocator::SplitBlock(int32 BlockIdx, uint64 SizeForFirst)
 int32 FGpuTlsfAllocator::CoalesceWithPrev(int32 BlockIdx)
 {
 	FBlockHeader& B = Block(BlockIdx);
-	if (B.PrevPhysIdx == INDEX_NONE)
+	// The hint spares reading the header of an allocated lower neighbor, which is rarely in the cache.
+	if (B.PrevPhysIdx == INDEX_NONE || (B.Flags & BLOCK_FLAG_PREV_FREE) == 0)
 		return BlockIdx;
 
 	const int32 PrevIdx = B.PrevPhysIdx;
@@ -459,6 +464,10 @@ int32 FGpuTlsfAllocator::CoalesceWithPrev(int32 BlockIdx)
 		FBlockHeader& Next = Block(B.NextPhysIdx);
 		Next.PrevPhysIdx = PrevIdx;
 		RecomputeCrc(Next);
+	}
+	else
+	{
+		LastBlockIdx = PrevIdx;
 	}
 	RecomputeCrc(Prev);
 
@@ -486,6 +495,10 @@ int32 FGpuTlsfAllocator::CoalesceWithNext(int32 BlockIdx)
 		FBlockHeader& AfterNext = Block(Next.NextPhysIdx);
 		AfterNext.PrevPhysIdx = BlockIdx;
 		RecomputeCrc(AfterNext);
+	}
+	else
+	{
+		LastBlockIdx = BlockIdx;
 	}
 	RecomputeCrc(B);
 
@@ -569,6 +582,15 @@ FGpuTlsfAllocation FGpuTlsfAllocator::Allocate(uint64 Size, uint32 Alignment, co
 		return FGpuTlsfAllocation{};
 	}
 
+	if (!bNeedsExtraAlignment)
+	{
+		const FGpuTlsfAllocation InPlace = AllocateFromFreeBlockInPlace(BlockIdx, AlignedSize, DebugTag);
+		if (InPlace.IsValid())
+		{
+			return InPlace;
+		}
+	}
+
 	RemoveFreeBlock(BlockIdx);
 	FBlockHeader& B = Block(BlockIdx);
 
@@ -597,6 +619,65 @@ FGpuTlsfAllocation FGpuTlsfAllocator::Allocate(uint64 Size, uint32 Alignment, co
 	return FinishAllocation_Helper(BlockIdx, AlignedSize, DebugTag);
 }
 
+
+FGpuTlsfAllocation FGpuTlsfAllocator::AllocateFromFreeBlockInPlace(int32 FreeIdx, uint64 AlignedSize, const TCHAR* DebugTag)
+{
+	FBlockHeader& FreeBlock = Block(FreeIdx);
+	if (FreeBlock.Size < AlignedSize + MinBlockSize)
+	{
+		return FGpuTlsfAllocation{};
+	}
+
+	uint32 Fl, Sl, RemainderFl, RemainderSl;
+	MappingInsert(FreeBlock.Size, Fl, Sl);
+	MappingInsert(FreeBlock.Size - AlignedSize, RemainderFl, RemainderSl);
+	if (Fl != RemainderFl || Sl != RemainderSl)
+	{
+		return FGpuTlsfAllocation{};
+	}
+
+	// The free block keeps its slot, its free-list links and its upper neighbor, and only moves its start up. The
+	// general path would unlink it, split it and link the remainder back, touching four more headers on the way.
+	const int32 NewIdx = AllocBlockSlot();
+	FBlockHeader& New = Block(NewIdx);
+	New.Offset      = FreeBlock.Offset;
+	New.Size        = AlignedSize;
+	New.PrevPhysIdx = FreeBlock.PrevPhysIdx;
+	New.NextPhysIdx = FreeIdx;
+	// No PREV_FREE: the lower neighbor of a free block is never free.
+	New.Flags       = 0;
+#if ENABLE_GPU_TLSF_VALIDATION
+	New.Magic       = BLOCK_MAGIC;
+	New.AllocSerial = 1;
+	New.DebugTag    = DebugTag;
+#endif
+	RecomputeCrc(New);
+
+	if (FreeBlock.PrevPhysIdx != INDEX_NONE)
+	{
+		FBlockHeader& Prev = Block(FreeBlock.PrevPhysIdx);
+		Prev.NextPhysIdx = NewIdx;
+		RecomputeCrc(Prev);
+	}
+	else
+	{
+		FirstBlockIdx = NewIdx;
+	}
+
+	FreeBlock.Offset     += AlignedSize;
+	FreeBlock.Size       -= AlignedSize;
+	FreeBlock.PrevPhysIdx = NewIdx;
+	RecomputeCrc(FreeBlock);
+
+	Stats.UsedBytes += AlignedSize;
+	Stats.FreeBytes -= AlignedSize;
+	++Stats.LiveAllocations;
+	UpdatePeakStats();
+
+	FGpuTlsfAllocation Result;
+	Result.BlockIndex = NewIdx;
+	return Result;
+}
 
 FGpuTlsfAllocation FGpuTlsfAllocator::FinishAllocation_Helper(int32 BlockIdx, uint64 AlignedSize, const TCHAR* DebugTag)
 {
@@ -683,6 +764,50 @@ void FGpuTlsfAllocator::Free(FGpuTlsfAllocation& Allocation)
 }
 
 
+void FGpuTlsfAllocator::PrefetchBlock(int32 Idx) const
+{
+	if (Idx >= 0 && Idx < HeaderPoolCommitted)
+	{
+		// A header can straddle two cache lines.
+		const FBlockHeader* Header = &Block(Idx);
+		FPlatformMisc::Prefetch(Header);
+		FPlatformMisc::Prefetch(Header, sizeof(FBlockHeader) - 1);
+	}
+}
+
+void FGpuTlsfAllocator::Free(TArrayView<FGpuTlsfAllocation> Allocations)
+{
+	// A free reads the header of the block and of the neighbors it may merge with. Fetch the header a few frees ahead,
+	// and the neighbors once that header has had time to arrive.
+	constexpr int32 HeaderPrefetchDistance = 8;
+	constexpr int32 NeighborPrefetchDistance = 4;
+
+	const int32 Num = Allocations.Num();
+	for (int32 Index = 0; Index < Num; ++Index)
+	{
+		if (Index + HeaderPrefetchDistance < Num)
+		{
+			PrefetchBlock(Allocations[Index + HeaderPrefetchDistance].BlockIndex);
+		}
+		if (Index + NeighborPrefetchDistance < Num)
+		{
+			const int32 AheadIdx = Allocations[Index + NeighborPrefetchDistance].BlockIndex;
+			if (AheadIdx >= 0 && AheadIdx < HeaderPoolCommitted)
+			{
+				const FBlockHeader& Ahead = Block(AheadIdx);
+				PrefetchBlock(Ahead.NextPhysIdx);
+				if ((Ahead.Flags & BLOCK_FLAG_PREV_FREE) != 0)
+				{
+					PrefetchBlock(Ahead.PrevPhysIdx);
+				}
+			}
+		}
+
+		Free(Allocations[Index]);
+	}
+}
+
+
 // =============================================================================
 // Resize
 // =============================================================================
@@ -747,6 +872,10 @@ bool FGpuTlsfAllocator::Resize(FGpuTlsfAllocation& Allocation, uint64 NewSize, T
 					AfterNext.PrevPhysIdx = BlockIdx;
 					AfterNext.Flags &= ~BLOCK_FLAG_PREV_FREE;
 					RecomputeCrc(AfterNext);
+				}
+				else
+				{
+					LastBlockIdx = BlockIdx;
 				}
 				FreeBlockSlot(NextIdx);
 			}
@@ -996,6 +1125,7 @@ void FGpuTlsfAllocator::RebuildChainAfterCompaction()
 
 	// 4) Relink the physical chain in the new order.
 	FirstBlockIdx = NewOrder.Num() > 0 ? NewOrder[0] : INDEX_NONE;
+	LastBlockIdx = NewOrder.Num() > 0 ? NewOrder.Last() : INDEX_NONE;
 	for (int32 i = 0; i < NewOrder.Num(); ++i)
 	{
 		FBlockHeader& B = Block(NewOrder[i]);
@@ -1059,6 +1189,19 @@ uint64 FGpuTlsfAllocator::GetSize(FGpuTlsfAllocation Allocation) const
 {
 	ValidateBlockIndex(Allocation.BlockIndex, /*bMustBeAllocated=*/true);
 	return Block(Allocation.BlockIndex).Size;
+}
+
+uint64 FGpuTlsfAllocator::GetUsedEndOffset() const
+{
+	if (LastBlockIdx == INDEX_NONE)
+	{
+		return BaseAddress;
+	}
+
+	// A free block always coalesces with its free neighbors, so a free last block starts where the highest live
+	// allocation ends.
+	const FBlockHeader& Last = Block(LastBlockIdx);
+	return (Last.Flags & BLOCK_FLAG_FREE) != 0 ? Last.Offset : Last.Offset + Last.Size;
 }
 
 FGpuTlsfStats FGpuTlsfAllocator::GetStats() const
@@ -1209,6 +1352,14 @@ bool FGpuTlsfAllocator::CheckIntegrity() const
 		ExpectedOffset = B.Offset + B.Size;
 		Prev = Cur;
 		Cur = B.NextPhysIdx;
+	}
+
+	if (Prev != LastBlockIdx)
+	{
+		UE_LOGF(LogGpuTlsf, Error,
+			"Integrity: the physical chain ends at index %d, but the last block is recorded as %d.",
+			Prev, LastBlockIdx);
+		bOk = false;
 	}
 
 	if (SumSize != Stats.TotalBytes)

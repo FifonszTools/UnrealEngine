@@ -11,6 +11,96 @@ static TAutoConsoleVariable<int32> CVarGpuTlsfInitialMaxElements(
 	TEXT("Initial element capacity for the TLSF-backed GPUScene allocators. Grows on demand; lower it to force/test growth."),
 	ECVF_RenderThreadSafe);
 
+uint32 FGpuTlsfSpanAllocatorAdapter::FOffsetToHandleTable::GetHomeIndex(int32 Offset) const
+{
+	// Fibonacci hashing: spans of similar size sit at regularly spaced offsets, which the multiply spreads over the table.
+	return (uint32(Offset) * 0x9E3779B1u) >> HashShift;
+}
+
+void FGpuTlsfSpanAllocatorAdapter::FOffsetToHandleTable::Rehash(int32 NewNumSlots)
+{
+	TArray<FSlot> OldSlots = MoveTemp(Slots);
+	Slots.SetNum(NewNumSlots);
+	HashShift = 32 - FMath::FloorLog2(uint32(NewNumSlots));
+
+	const uint32 Mask = uint32(NewNumSlots) - 1;
+	for (const FSlot& OldSlot : OldSlots)
+	{
+		if (OldSlot.Offset != INDEX_NONE)
+		{
+			uint32 Index = GetHomeIndex(OldSlot.Offset);
+			while (Slots[Index].Offset != INDEX_NONE)
+			{
+				Index = (Index + 1) & Mask;
+			}
+			Slots[Index] = OldSlot;
+		}
+	}
+}
+
+void FGpuTlsfSpanAllocatorAdapter::FOffsetToHandleTable::Add(int32 Offset, FGpuTlsfAllocation Handle)
+{
+	constexpr int32 MinNumSlots = 1024;
+	if ((NumUsed + 1) * 2 > Slots.Num())
+	{
+		Rehash(FMath::Max(MinNumSlots, Slots.Num() * 2));
+	}
+
+	const uint32 Mask = uint32(Slots.Num()) - 1;
+	uint32 Index = GetHomeIndex(Offset);
+	while (Slots[Index].Offset != INDEX_NONE)
+	{
+		checkSlow(Slots[Index].Offset != Offset);
+		Index = (Index + 1) & Mask;
+	}
+	Slots[Index].Offset = Offset;
+	Slots[Index].Handle = Handle;
+	++NumUsed;
+}
+
+bool FGpuTlsfSpanAllocatorAdapter::FOffsetToHandleTable::RemoveAndCopyValue(int32 Offset, FGpuTlsfAllocation& OutHandle)
+{
+	if (NumUsed == 0)
+	{
+		return false;
+	}
+
+	const uint32 Mask = uint32(Slots.Num()) - 1;
+	uint32 Hole = GetHomeIndex(Offset);
+	while (Slots[Hole].Offset != Offset)
+	{
+		if (Slots[Hole].Offset == INDEX_NONE)
+		{
+			return false;
+		}
+		Hole = (Hole + 1) & Mask;
+	}
+	OutHandle = Slots[Hole].Handle;
+	--NumUsed;
+
+	// Backward-shift deletion: move later entries of the probe run into the hole, so lookups never need tombstones.
+	for (uint32 Index = (Hole + 1) & Mask; Slots[Index].Offset != INDEX_NONE; Index = (Index + 1) & Mask)
+	{
+		// An entry can move only if its home slot is not inside (Hole, Index], or a lookup would no longer reach it.
+		const uint32 Home = GetHomeIndex(Slots[Index].Offset);
+		const bool bHomeIsBetween = Hole <= Index ? (Hole < Home && Home <= Index) : (Hole < Home || Home <= Index);
+		if (!bHomeIsBetween)
+		{
+			Slots[Hole] = Slots[Index];
+			Hole = Index;
+		}
+	}
+	Slots[Hole] = FSlot();
+	return true;
+}
+
+void FGpuTlsfSpanAllocatorAdapter::FOffsetToHandleTable::Reset()
+{
+	Slots.Empty();
+	NumUsed = 0;
+	HashShift = 0;
+}
+
 FGpuTlsfSpanAllocatorAdapter::FGpuTlsfSpanAllocatorAdapter(bool bInGrowOnly, int32 InInitialMaxElements)
 	: InitialMaxElements(FMath::Max(0, InInitialMaxElements))
 	, bGrowOnly(bInGrowOnly)
@@ -74,16 +164,19 @@ int32 FGpuTlsfSpanAllocatorAdapter::Allocate(int32 Num)
 	FGpuTlsfAllocation Handle = Tlsf.Allocate(Bytes);
 
 	// Pending frees are reused before the high-water grows, so it follows live spans rather than churn (Consolidate still trims it).
-	const bool bRaisesHighWater = !Handle.IsValid() || (Tlsf.GetOffset(Handle) + Bytes) / BytesPerElement > (uint64)HighWaterElements;
-	if (bRaisesHighWater && !PendingFrees.IsEmpty())
+	if (!PendingFrees.IsEmpty())
 	{
-		if (Handle.IsValid())
+		const bool bRaisesHighWater = !Handle.IsValid() || (Tlsf.GetOffset(Handle) + Bytes) / BytesPerElement > (uint64)HighWaterElements;
+		if (bRaisesHighWater)
 		{
-			Tlsf.Free(Handle);
-		}
+			if (Handle.IsValid())
+			{
+				Tlsf.Free(Handle);
+			}
 
-		ReleasePendingFrees();
-		Handle = Tlsf.Allocate(Bytes);
+			ReleasePendingFrees();
+			Handle = Tlsf.Allocate(Bytes);
+		}
 	}
 
 	// Grow on demand. GrowToFit is in the loop condition (not inside a check) so the
@@ -113,13 +206,17 @@ int32 FGpuTlsfSpanAllocatorAdapter::Allocate(int32 Num)
 	return ElementOffset;
 }
 
-void FGpuTlsfSpanAllocatorAdapter::Free(int32 BaseOffset, int32 /*Num*/)
+void FGpuTlsfSpanAllocatorAdapter::Free(int32 BaseOffset, int32 Num)
 {
 	FGpuTlsfAllocation Handle;
 	if (OffsetToHandle.RemoveAndCopyValue(BaseOffset, Handle))
 	{
+		// A block is always exactly the size that was asked for, so the span's size does not need the block header,
+		// which is unlikely to be in the cache at this point.
+		const uint64 Bytes = (uint64)Num * BytesPerElement;
+		checkSlow(Tlsf.GetSize(Handle) == Bytes);
 		PendingFrees.Add(Handle);
-		PendingFreeBytes += Tlsf.GetSize(Handle);
+		PendingFreeBytes += Bytes;
 	}
 }
 
@@ -144,7 +241,7 @@ void FGpuTlsfSpanAllocatorAdapter::Empty()
 
 void FGpuTlsfSpanAllocatorAdapter::Consolidate()
 {
-	// Mirror FSpanAllocator's tail-trim: recompute the high-water from the live allocations.
+	// Mirror FSpanAllocator's tail-trim: the high-water drops to the end of the highest live allocation.
 	if (!bInitialized)
 	{
 		HighWaterElements = 0;
@@ -152,25 +249,12 @@ void FGpuTlsfSpanAllocatorAdapter::Consolidate()
 	}
 
 	ReleasePendingFrees();
-
-	int32 NewHighWater = 0;
-	Tlsf.Walk([&NewHighWater](uint64 Offset, uint64 Size, bool bUsed, const TCHAR*)
-	{
-		if (bUsed)
-		{
-			NewHighWater = FMath::Max(NewHighWater, (int32)((Offset + Size) / BytesPerElement));
-		}
-	});
-	HighWaterElements = NewHighWater;
+	HighWaterElements = (int32)(Tlsf.GetUsedEndOffset() / BytesPerElement);
 }
 
 void FGpuTlsfSpanAllocatorAdapter::ReleasePendingFrees()
 {
-	for (FGpuTlsfAllocation Handle : PendingFrees)
-	{
-		Tlsf.Free(Handle);
-	}
-
+	Tlsf.Free(PendingFrees);
 	PendingFrees.Reset();
 	PendingFreeBytes = 0;
 }

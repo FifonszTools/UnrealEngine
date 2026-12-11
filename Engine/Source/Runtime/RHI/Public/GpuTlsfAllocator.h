@@ -131,6 +131,12 @@ public:
 	RHI_API void Free(FGpuTlsfAllocation& Allocation);
 
 	/**
+	 * Release several allocations. Gives the same result as calling Free on each one in order, but fetches the block
+	 * headers ahead of their use, which is most of the cost of a large batch. Every handle is invalidated on return.
+	 */
+	RHI_API void Free(TArrayView<FGpuTlsfAllocation> Allocations);
+
+	/**
 	 * Resize an existing allocation.
 	 *
 	 *  - Shrink:                 always in-place, OutCopyOps left empty.
@@ -172,6 +178,12 @@ public:
 	/** O(1) accessors against the cached header. */
 	RHI_API uint64 GetOffset(FGpuTlsfAllocation Allocation) const;
 	RHI_API uint64 GetSize(FGpuTlsfAllocation Allocation) const;
+
+	/**
+	 * End of the highest live allocation, in the same space as GetOffset: everything at or above it is free.
+	 * Equal to the base address when nothing is allocated. O(1). The source of a pending move counts as live.
+	 */
+	RHI_API uint64 GetUsedEndOffset() const;
 
 	/** Snapshot statistics. LargestFreeBlock is recomputed by walking the bitmaps (O(1)). */
 	RHI_API FGpuTlsfStats GetStats() const;
@@ -294,6 +306,7 @@ private:
 	uint64 BaseAddress = 0;
 	uint64 TotalSize   = 0;
 	int32  FirstBlockIdx = INDEX_NONE;	// Lowest-offset physical block.
+	int32  LastBlockIdx  = INDEX_NONE;	// Highest-offset physical block.
 
 	// Resize-relocate sources held alive while their copy is in flight (the
 	// destination is a distinct freshly-allocated block). CommitPendingMoves
@@ -324,6 +337,12 @@ private:
 
 	void  InsertFreeBlock(int32 BlockIdx);
 	void  RemoveFreeBlock(int32 BlockIdx);
+
+	// Carves an allocation off the low end of a free block that stays in its free list, which is possible when the
+	// remainder maps to the same bucket. Returns an invalid handle when it does not, leaving the block untouched.
+	FGpuTlsfAllocation AllocateFromFreeBlockInPlace(int32 FreeIdx, uint64 AlignedSize, const TCHAR* DebugTag);
+
+	void PrefetchBlock(int32 Idx) const;
 
 	int32 SplitBlock(int32 BlockIdx, uint64 SizeForFirst);
 	int32 CoalesceWithPrev(int32 BlockIdx);
