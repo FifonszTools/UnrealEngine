@@ -5,5 +5,5 @@
 
 #include "GenericPlatform/GenericPlatformBackgroundHttp.h"
 
-//Currently no implementation on HTML5
+// The generic implementation: background downloads run through the regular HTTP module
 typedef FGenericPlatformBackgroundHttp FPlatformBackgroundHttp;
