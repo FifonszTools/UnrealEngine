@@ -27,7 +27,7 @@ has_dynamics<epic_internal><native> := interface<epic_internal>(has_mesh_part_su
 
     @doc("Makes all of this mesh part's physics bodies dynamic (`true`) or kinematic (`false`).\n{
          }  * `SetDynamic(true)` makes the mesh part physical, if it is not physical yet.")
-    SetDynamic<epic_internal><final><native_callable>(In:logic):void = 
+    SetDynamic<epic_internal><final><native_callable>(In:logic)<transacts>:void = 
         if:
             Part := mesh_part[Self]
         then:
@@ -39,7 +39,7 @@ has_dynamics<epic_internal><native> := interface<epic_internal>(has_mesh_part_su
          }  * Has no effect on kinematic bodies. They are still part of the calculation.\n{
          }  * Rejects the call if any component of `LinearImpulse` is `NaN`, `Inf` or `-Inf`, or if the mesh part has more than one body and their total mass is too small for the physics engine to combine their mass properties, or if the values calculated for the physics bodies are not finite. A rejected call applies no impulse, and logs a warning.\n{
          }  * Has no effect if the mesh part has no physics body or is not yet physical.")
-    ApplyLinearImpulse<epic_internal><final><native_callable>(LinearImpulse:vector3):void = 
+    ApplyLinearImpulse<epic_internal><final><native_callable>(LinearImpulse:vector3)<transacts>:void = 
         if: 
             Part := mesh_part[Self]
         then:
@@ -52,7 +52,7 @@ has_dynamics<epic_internal><native> := interface<epic_internal>(has_mesh_part_su
          }  * Has no effect on kinematic bodies. They are still part of the calculation.\n{
          }  * Rejects the call if any component of `AngularImpulse` is `NaN`, `Inf` or `-Inf`, or if the mesh part has more than one body and their total mass is too small for the physics engine to combine their mass properties or their combined inertia tensor is too close to singular to invert accurately, or if the values calculated for the physics bodies are not finite. A rejected call applies no impulse, and logs a warning.\n{
          }  * Has no effect if the mesh part has no physics body or is not yet physical.")
-    ApplyAngularImpulse<epic_internal><final><native_callable>(AngularImpulse:vector3):void = 
+    ApplyAngularImpulse<epic_internal><final><native_callable>(AngularImpulse:vector3)<transacts>:void = 
         if: 
             Part := mesh_part[Self]
         then:
@@ -61,7 +61,7 @@ has_dynamics<epic_internal><native> := interface<epic_internal>(has_mesh_part_su
     @doc("Returns the linear velocity of this mesh part, in global space, in meters per second.\n{
          }  * If the mesh part has more than one physics body, returns the velocity of their combined center of mass. This is the mean of the body velocities, weighted by body mass.\n{
          }  * Returns `NaN` in all components if the mesh part has no physics body or is not yet physical, if it has more than one body and their total mass is too small for the physics engine to combine their mass properties, or if the result is not finite.")
-    GetLinearVelocity<epic_internal><final><native_callable>():vector3 = 
+    GetLinearVelocity<epic_internal><final><native_callable>()<reads>:vector3 = 
         if: 
             Part := mesh_part[Self]
         then:
@@ -73,19 +73,19 @@ has_dynamics<epic_internal><native> := interface<epic_internal>(has_mesh_part_su
          }  * If all bodies are dynamic, `GetLinearVelocity` returns the new velocity immediately, without waiting for a simulation step. If some bodies are kinematic, they keep their own velocity, so `GetLinearVelocity` returns a value that includes their velocity.\n{
          }  * Wakes the bodies if they are asleep.\n{
          }  * Has no effect on kinematic bodies. They are still part of the calculation.\n{
-         }  * Rejects the call if any component of `LinearVelocity` is `NaN`, `Inf` or `-Inf`, or if the mesh part has more than one body and their total mass is too small for the physics engine to combine their mass properties, or if the values calculated for the physics bodies are not finite. A rejected call does not change the velocity, and logs a warning.\n{
+         }  * Rejects the call if any component of `NewLinearVelocity` is `NaN`, `Inf` or `-Inf`, or if the mesh part has more than one body and their total mass is too small for the physics engine to combine their mass properties, or if the values calculated for the physics bodies are not finite. A rejected call does not change the velocity, and logs a warning.\n{
          }  * Has no effect if the mesh part has no physics body or is not yet physical.")
-    SetLinearVelocity<epic_internal><final><native_callable>(LinearVelocity:vector3):void = 
+    SetLinearVelocity<epic_internal><final><native_callable>(NewLinearVelocity:vector3)<transacts>:void = 
         if: 
             Part := mesh_part[Self]
         then:
-            Part.HasDynamicsImpl.SetLinearVelocityImpl(LinearVelocity)
+            Part.HasDynamicsImpl.SetLinearVelocityImpl(NewLinearVelocity)
 
     @doc("Returns the angular velocity of this mesh part, in global space, in radians per second.\n{
          }  * The direction of the result is the rotation axis, and its length is the angular speed.\n{
          }  * If the mesh part has more than one physics body, treats the bodies as one aggregate body. The result is their total angular momentum about their combined center of mass, multiplied by the inverse of their combined inertia tensor about that point. If the bodies move together rigidly, this is the angular velocity that they share.\n{
          }  * Returns `NaN` in all components if the mesh part has no physics body or is not yet physical, if it has more than one body and their total mass is too small for the physics engine to combine their mass properties or their combined inertia tensor is too close to singular to invert accurately, or if the result is not finite.")
-    GetAngularVelocity<epic_internal><final><native_callable>():vector3 = 
+    GetAngularVelocity<epic_internal><final><native_callable>()<reads>:vector3 = 
         if: 
             Part := mesh_part[Self]
         then:
@@ -93,18 +93,18 @@ has_dynamics<epic_internal><native> := interface<epic_internal>(has_mesh_part_su
         return vector3{Left:=NaN,Up:=NaN,Forward:=NaN}
 
     @doc("Sets the angular velocity of this mesh part, in global space, in radians per second.\n{
-         }  * The direction of `AngularVelocity` is the rotation axis, and its length is the angular speed.\n{
-         }  * If the mesh part has more than one physics body, adds a rotation of the aggregate body about the combined center of mass of the bodies, so that the angular velocity of the aggregate body becomes `AngularVelocity`. The velocity of the combined center of mass does not change.\n{
+         }  * The direction of `NewAngularVelocity` is the rotation axis, and its length is the angular speed.\n{
+         }  * If the mesh part has more than one physics body, adds a rotation of the aggregate body about the combined center of mass of the bodies, so that the angular velocity of the aggregate body becomes `NewAngularVelocity`. The velocity of the combined center of mass does not change.\n{
          }  * If all bodies are dynamic, `GetAngularVelocity` returns the new angular velocity immediately, without waiting for a simulation step. If some bodies are kinematic, they keep their own velocities, so `GetAngularVelocity` returns a value that includes their motion.\n{
          }  * Wakes the bodies if they are asleep.\n{
          }  * Has no effect on kinematic bodies. They are still part of the calculation.\n{
-         }  * Rejects the call if any component of `AngularVelocity` is `NaN`, `Inf` or `-Inf`, or if the mesh part has more than one body and their total mass is too small for the physics engine to combine their mass properties or their combined inertia tensor is too close to singular to invert accurately, or if the values calculated for the physics bodies are not finite. A rejected call does not change the angular velocity, and logs a warning.\n{
+         }  * Rejects the call if any component of `NewAngularVelocity` is `NaN`, `Inf` or `-Inf`, or if the mesh part has more than one body and their total mass is too small for the physics engine to combine their mass properties or their combined inertia tensor is too close to singular to invert accurately, or if the values calculated for the physics bodies are not finite. A rejected call does not change the angular velocity, and logs a warning.\n{
          }  * Has no effect if the mesh part has no physics body or is not yet physical.")
-    SetAngularVelocity<epic_internal><final><native_callable>(AngularVelocity:vector3):void = 
+    SetAngularVelocity<epic_internal><final><native_callable>(NewAngularVelocity:vector3)<transacts>:void = 
         if: 
             Part := mesh_part[Self]
         then:
-            Part.HasDynamicsImpl.SetAngularVelocityImpl(AngularVelocity)
+            Part.HasDynamicsImpl.SetAngularVelocityImpl(NewAngularVelocity)
 
     @doc("Applies a force at the combined center of mass of this mesh part's physics bodies, in global space, in newtons.\n{
          }  * If the mesh part has more than one physics body, divides the force between the bodies in proportion to their mass. Every body gets the same acceleration, so the bodies do not start to rotate.\n{
@@ -112,7 +112,7 @@ has_dynamics<epic_internal><native> := interface<epic_internal>(has_mesh_part_su
          }  * Has no effect on kinematic bodies. They are still part of the calculation.\n{
          }  * Rejects the call if any component of `Force` is `NaN`, `Inf` or `-Inf`, or if the mesh part has more than one body and their total mass is too small for the physics engine to combine their mass properties, or if the values calculated for the physics bodies are not finite. A rejected call applies no force, and logs a warning.\n{
          }  * Has no effect if the mesh part has no physics body or is not yet physical.")
-    ApplyForce<epic_internal><final><native_callable>(Force:vector3):void = 
+    ApplyForce<epic_internal><final><native_callable>(Force:vector3)<transacts>:void = 
         if: 
             Part := mesh_part[Self]
         then:
@@ -126,7 +126,7 @@ has_dynamics<epic_internal><native> := interface<epic_internal>(has_mesh_part_su
          }  * Has no effect on kinematic bodies. They are still part of the calculation.\n{
          }  * Rejects the call if any component of `Torque` is `NaN`, `Inf` or `-Inf`, or if the mesh part has more than one body and their total mass is too small for the physics engine to combine their mass properties or their combined inertia tensor is too close to singular to invert accurately, or if the values calculated for the physics bodies are not finite. A rejected call applies no torque, and logs a warning.\n{
          }  * Has no effect if the mesh part has no physics body or is not yet physical.")
-    ApplyTorque<epic_internal><final><native_callable>(Torque:vector3):void = 
+    ApplyTorque<epic_internal><final><native_callable>(Torque:vector3)<transacts>:void = 
         if: 
             Part := mesh_part[Self]
         then:
@@ -139,7 +139,7 @@ has_dynamics<epic_internal><native> := interface<epic_internal>(has_mesh_part_su
          }  * Has no effect on kinematic bodies. They are still part of the calculation.\n{
          }  * Rejects the call if any component of `LinearImpulse` or `Position` is `NaN`, `Inf` or `-Inf`, or if the mesh part has more than one body and their total mass is too small for the physics engine to combine their mass properties or their combined inertia tensor is too close to singular to invert accurately, or if the values calculated for the physics bodies are not finite. A rejected call applies no impulse, and logs a warning.\n{
          }  * Has no effect if the mesh part has no physics body or is not yet physical.")
-    ApplyLinearImpulseAtPosition<epic_internal><final><native_callable>(LinearImpulse:vector3, Position:vector3):void =
+    ApplyLinearImpulseAtPosition<epic_internal><final><native_callable>(LinearImpulse:vector3, Position:vector3)<transacts>:void =
         if:
             Part := mesh_part[Self]
         then:
@@ -152,7 +152,7 @@ has_dynamics<epic_internal><native> := interface<epic_internal>(has_mesh_part_su
          }  * Has no effect on kinematic bodies. They are still part of the calculation.\n{
          }  * Rejects the call if any component of `Force` or `Position` is `NaN`, `Inf` or `-Inf`, or if the mesh part has more than one body and their total mass is too small for the physics engine to combine their mass properties or their combined inertia tensor is too close to singular to invert accurately, or if the values calculated for the physics bodies are not finite. A rejected call applies no force, and logs a warning.\n{
          }  * Has no effect if the mesh part has no physics body or is not yet physical.")
-    ApplyForceAtPosition<epic_internal><final><native_callable>(Force:vector3, Position:vector3):void =
+    ApplyForceAtPosition<epic_internal><final><native_callable>(Force:vector3, Position:vector3)<transacts>:void =
         if:
             Part := mesh_part[Self]
         then:
@@ -162,7 +162,7 @@ has_dynamics<epic_internal><native> := interface<epic_internal>(has_mesh_part_su
          }  * The result is the linear velocity of the mesh part, plus the velocity that its rotation gives to that point. `Position` does not have to be on a physics body.\n{
          }  * If the mesh part has more than one physics body, uses the linear and angular velocity of the aggregate body.\n{
          }  * Returns `NaN` in all components if any component of `Position` is not finite, if the mesh part has no physics body or is not yet physical, if it has more than one body and their total mass is too small for the physics engine to combine their mass properties or their combined inertia tensor is too close to singular to invert accurately, or if the result is not finite.")
-    GetVelocityAtPosition<epic_internal><final><native_callable>(Position:vector3):vector3 =
+    GetVelocityAtPosition<epic_internal><final><native_callable>(Position:vector3)<reads>:vector3 =
         if:
             Part := mesh_part[Self]
         then:
@@ -172,7 +172,7 @@ has_dynamics<epic_internal><native> := interface<epic_internal>(has_mesh_part_su
     @doc("Returns the total mass of this mesh part's physics bodies, in kilograms.\n{
          }  * Returns `NaN` if the mesh part has no physics body or is not yet physical, or if the total mass is not finite.\n{
          }  * A future version may return the mass even if the mesh part has not been made physical.")
-    GetMass<epic_internal><final><native_callable>():float = 
+    GetMass<epic_internal><final><native_callable>()<reads>:float = 
         if: 
             Part := mesh_part[Self]
         then:
@@ -183,7 +183,7 @@ has_dynamics<epic_internal><native> := interface<epic_internal>(has_mesh_part_su
          }  * The limit applies to each physics body separately. If the mesh part has more than one body, returns the smallest of their limits.\n{
          }  * Returns `Inf` if there is no limit. By default there is no limit.\n{
          }  * Returns `NaN` if the mesh part has no physics body.")
-    GetMaxLinearVelocity<epic_internal><final><native_callable>():float =
+    GetMaxLinearVelocity<epic_internal><final><native_callable>()<reads>:float =
         if:
             Part := mesh_part[Self]
         then:
@@ -195,19 +195,19 @@ has_dynamics<epic_internal><native> := interface<epic_internal>(has_mesh_part_su
          }  * On each simulation step, the physics simulation reduces the linear speed of a body that is faster than the limit.\n{
          }  * `0.0` stops all linear motion. `Inf` removes the limit.\n{
          }  * Also sets the limit on kinematic bodies. It has an effect when they become dynamic.\n{
-         }  * Rejects the call if `MaxLinearVelocity` is `NaN` or negative. A rejected call does not change the limit, and logs a warning.\n{
+         }  * Rejects the call if `NewMaxLinearVelocity` is `NaN` or negative. A rejected call does not change the limit, and logs a warning.\n{
          }  * If the mesh part is not yet physical, the limit is kept and applies when it becomes physical. Has no effect if the mesh part has no physics body.")
-    SetMaxLinearVelocity<epic_internal><final><native_callable>(MaxLinearVelocity:float):void =
+    SetMaxLinearVelocity<epic_internal><final><native_callable>(NewMaxLinearVelocity:float)<transacts>:void =
         if:
             Part := mesh_part[Self]
         then:
-            Part.HasDynamicsImpl.SetMaxLinearVelocityImpl(MaxLinearVelocity)
+            Part.HasDynamicsImpl.SetMaxLinearVelocityImpl(NewMaxLinearVelocity)
 
     @doc("Returns the maximum angular velocity of this mesh part's physics bodies, in radians per second. The limit is on the magnitude of the angular velocity.\n{
          }  * The limit applies to each physics body separately. If the mesh part has more than one body, returns the smallest of their limits.\n{
          }  * Returns `Inf` if there is no limit. By default, the limit is the value in the physics settings of the project.\n{
          }  * Returns `NaN` if the mesh part has no physics body.")
-    GetMaxAngularVelocity<epic_internal><final><native_callable>():float =
+    GetMaxAngularVelocity<epic_internal><final><native_callable>()<reads>:float =
         if:
             Part := mesh_part[Self]
         then:
@@ -219,24 +219,98 @@ has_dynamics<epic_internal><native> := interface<epic_internal>(has_mesh_part_su
          }  * On each simulation step, the physics simulation reduces the angular speed of a body that is faster than the limit.\n{
          }  * `0.0` stops all rotation of each body. `Inf` removes the limit.\n{
          }  * Also sets the limit on kinematic bodies. It has an effect when they become dynamic.\n{
-         }  * Rejects the call if `MaxAngularVelocity` is `NaN` or negative. A rejected call does not change the limit, and logs a warning.\n{
+         }  * Rejects the call if `NewMaxAngularVelocity` is `NaN` or negative. A rejected call does not change the limit, and logs a warning.\n{
          }  * If the mesh part is not yet physical, the limit is kept and applies when it becomes physical. Has no effect if the mesh part has no physics body.")
-    SetMaxAngularVelocity<epic_internal><final><native_callable>(MaxAngularVelocity:float):void =
+    SetMaxAngularVelocity<epic_internal><final><native_callable>(NewMaxAngularVelocity:float)<transacts>:void =
         if:
             Part := mesh_part[Self]
         then:
-            Part.HasDynamicsImpl.SetMaxAngularVelocityImpl(MaxAngularVelocity)
+            Part.HasDynamicsImpl.SetMaxAngularVelocityImpl(NewMaxAngularVelocity)
 
     @doc("Returns the position of the center of mass of this mesh part, in world space, in centimeters.\n{
          }  * If the mesh part has more than one physics body, returns their combined center of mass. Kinematic bodies are included, with the mass that they would have if they were dynamic.\n{
          }  * Returns `NaN` in all components if the mesh part has no physics body or is not yet physical, if it has more than one body and their total mass is too small for the physics engine to combine their mass properties, or if the result is not finite.\n{
          }  * A future version may return the center of mass even if the mesh part has not been made physical.")
-    GetCenterOfMassPosition<epic_internal><final><native_callable>():vector3 =
+    GetCenterOfMassPosition<epic_internal><final><native_callable>()<reads>:vector3 =
         if:
             Part := mesh_part[Self]
         then:
             return Part.HasDynamicsImpl.GetCenterOfMassPositionImpl()
         return vector3{Left:=NaN,Up:=NaN,Forward:=NaN}
+
+    # The accessors are not overloads of the functions they call: overloading a <native_callable> name crashes VNI generation.
+
+    @doc("Whether all of this mesh part's physics bodies are dynamic.")
+    @available{MinUploadedAtFNVersion := 4500}
+    var<private> Dynamic<epic_internal><getter(GetDynamicField)><setter(SetDynamicField)>:logic = external{}
+    @available{MinUploadedAtFNVersion := 4500}
+    GetDynamicField<private>(:accessor)<transacts>:logic = GetDynamic()
+    @available{MinUploadedAtFNVersion := 4500}
+    SetDynamicField<private>(:accessor, In:logic)<transacts>:void = SetDynamic(In)
+
+    @doc("The linear velocity of this mesh part, in global space, in meters per second.")
+    @available{MinUploadedAtFNVersion := 4500}
+    var<private> LinearVelocity<epic_internal><getter(GetLinearVelocityField)><setter(SetLinearVelocityField)>:vector3 = external{}
+    @available{MinUploadedAtFNVersion := 4500}
+    GetLinearVelocityField<private>(:accessor)<transacts>:vector3 = GetLinearVelocity()
+    @available{MinUploadedAtFNVersion := 4500}
+    SetLinearVelocityField<private>(:accessor, In:vector3)<transacts>:void = SetLinearVelocity(In)
+    @available{MinUploadedAtFNVersion := 4500}
+    GetLinearVelocityField<private>(Accessor:accessor, MemberName:[]char)<transacts>:float =
+        case(MemberName):
+            "Forward" => GetLinearVelocity().Forward
+            "Left" => GetLinearVelocity().Left
+            "Up" => GetLinearVelocity().Up
+            _ => Err("Unknown member name")
+    @available{MinUploadedAtFNVersion := 4500}
+    SetLinearVelocityField<private>(Accessor:accessor, MemberName:[]char, In:float)<transacts>:void =
+        var Vector:vector3 = GetLinearVelocity()
+        case(MemberName):
+            "Forward" => set Vector.Forward = In
+            "Left" => set Vector.Left = In
+            "Up" => set Vector.Up = In
+            _ => Err("Unknown member name")
+        SetLinearVelocity(Vector)
+
+    @doc("The angular velocity of this mesh part, in global space, in radians per second. The direction is the rotation axis, and the length is the angular speed.")
+    @available{MinUploadedAtFNVersion := 4500}
+    var<private> AngularVelocity<epic_internal><getter(GetAngularVelocityField)><setter(SetAngularVelocityField)>:vector3 = external{}
+    @available{MinUploadedAtFNVersion := 4500}
+    GetAngularVelocityField<private>(:accessor)<transacts>:vector3 = GetAngularVelocity()
+    @available{MinUploadedAtFNVersion := 4500}
+    SetAngularVelocityField<private>(:accessor, In:vector3)<transacts>:void = SetAngularVelocity(In)
+    @available{MinUploadedAtFNVersion := 4500}
+    GetAngularVelocityField<private>(Accessor:accessor, MemberName:[]char)<transacts>:float =
+        case(MemberName):
+            "Forward" => GetAngularVelocity().Forward
+            "Left" => GetAngularVelocity().Left
+            "Up" => GetAngularVelocity().Up
+            _ => Err("Unknown member name")
+    @available{MinUploadedAtFNVersion := 4500}
+    SetAngularVelocityField<private>(Accessor:accessor, MemberName:[]char, In:float)<transacts>:void =
+        var Vector:vector3 = GetAngularVelocity()
+        case(MemberName):
+            "Forward" => set Vector.Forward = In
+            "Left" => set Vector.Left = In
+            "Up" => set Vector.Up = In
+            _ => Err("Unknown member name")
+        SetAngularVelocity(Vector)
+
+    @doc("The maximum linear velocity of this mesh part's physics bodies, in meters per second.")
+    @available{MinUploadedAtFNVersion := 4500}
+    var<private> MaxLinearVelocity<epic_internal><getter(GetMaxLinearVelocityField)><setter(SetMaxLinearVelocityField)>:float = external{}
+    @available{MinUploadedAtFNVersion := 4500}
+    GetMaxLinearVelocityField<private>(:accessor)<transacts>:float = GetMaxLinearVelocity()
+    @available{MinUploadedAtFNVersion := 4500}
+    SetMaxLinearVelocityField<private>(:accessor, In:float)<transacts>:void = SetMaxLinearVelocity(In)
+
+    @doc("The maximum angular velocity of this mesh part's physics bodies, in radians per second.")
+    @available{MinUploadedAtFNVersion := 4500}
+    var<private> MaxAngularVelocity<epic_internal><getter(GetMaxAngularVelocityField)><setter(SetMaxAngularVelocityField)>:float = external{}
+    @available{MinUploadedAtFNVersion := 4500}
+    GetMaxAngularVelocityField<private>(:accessor)<transacts>:float = GetMaxAngularVelocity()
+    @available{MinUploadedAtFNVersion := 4500}
+    SetMaxAngularVelocityField<private>(:accessor, In:float)<transacts>:void = SetMaxAngularVelocity(In)
 
 # Temp workaround for no support for <native> interface members:
 @available{MinUploadedAtFNVersion := 4100}
@@ -247,24 +321,24 @@ has_dynamics_impl<epic_internal><native> := class<final><epic_internal>():
     Owner<native><epic_internal>:mesh_part
 
     GetDynamicImpl<epic_internal><native>()<reads>:logic
-    SetDynamicImpl<epic_internal><native>(In:logic):void
-    ApplyLinearImpulseImpl<epic_internal><native>(LinearImpulse:vector3):void
-    ApplyAngularImpulseImpl<epic_internal><native>(AngularImpulse:vector3):void
-    GetLinearVelocityImpl<epic_internal><native>():vector3
-    SetLinearVelocityImpl<epic_internal><native>(LinearVelocity:vector3):void
-    GetAngularVelocityImpl<epic_internal><native>():vector3
-    SetAngularVelocityImpl<epic_internal><native>(AngularVelocity:vector3):void
-    ApplyForceImpl<epic_internal><native>(Force:vector3):void
-    ApplyTorqueImpl<epic_internal><native>(Torque:vector3):void
-    ApplyLinearImpulseAtPositionImpl<epic_internal><native>(LinearImpulse:vector3, Position:vector3):void
-    ApplyForceAtPositionImpl<epic_internal><native>(Force:vector3, Position:vector3):void
-    GetVelocityAtPositionImpl<epic_internal><native>(Position:vector3):vector3
-    GetMassImpl<epic_internal><native>():float
-    GetMaxLinearVelocityImpl<epic_internal><native>():float
-    SetMaxLinearVelocityImpl<epic_internal><native>(MaxLinearVelocity:float):void
-    GetMaxAngularVelocityImpl<epic_internal><native>():float
-    SetMaxAngularVelocityImpl<epic_internal><native>(MaxAngularVelocity:float):void
-    GetCenterOfMassPositionImpl<epic_internal><native>():vector3
+    SetDynamicImpl<epic_internal><native>(In:logic)<transacts>:void
+    ApplyLinearImpulseImpl<epic_internal><native>(LinearImpulse:vector3)<transacts>:void
+    ApplyAngularImpulseImpl<epic_internal><native>(AngularImpulse:vector3)<transacts>:void
+    GetLinearVelocityImpl<epic_internal><native>()<reads>:vector3
+    SetLinearVelocityImpl<epic_internal><native>(LinearVelocity:vector3)<transacts>:void
+    GetAngularVelocityImpl<epic_internal><native>()<reads>:vector3
+    SetAngularVelocityImpl<epic_internal><native>(AngularVelocity:vector3)<transacts>:void
+    ApplyForceImpl<epic_internal><native>(Force:vector3)<transacts>:void
+    ApplyTorqueImpl<epic_internal><native>(Torque:vector3)<transacts>:void
+    ApplyLinearImpulseAtPositionImpl<epic_internal><native>(LinearImpulse:vector3, Position:vector3)<transacts>:void
+    ApplyForceAtPositionImpl<epic_internal><native>(Force:vector3, Position:vector3)<transacts>:void
+    GetVelocityAtPositionImpl<epic_internal><native>(Position:vector3)<reads>:vector3
+    GetMassImpl<epic_internal><native>()<reads>:float
+    GetMaxLinearVelocityImpl<epic_internal><native>()<reads>:float
+    SetMaxLinearVelocityImpl<epic_internal><native>(MaxLinearVelocity:float)<transacts>:void
+    GetMaxAngularVelocityImpl<epic_internal><native>()<reads>:float
+    SetMaxAngularVelocityImpl<epic_internal><native>(MaxAngularVelocity:float)<transacts>:void
+    GetCenterOfMassPositionImpl<epic_internal><native>()<reads>:vector3
 
     @replicated("RepNotify")
     var IsDynamicInternal<private><native>:logic = false

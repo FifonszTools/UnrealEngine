@@ -30,7 +30,7 @@ has_collision<epic_internal><native> := interface<epic_internal>(has_mesh_part_s
         return false
 
     @doc("Set the physics collidability for all associated physics objects")
-    SetCollidable<final><epic_internal><native_callable>(In:logic):void = 
+    SetCollidable<final><epic_internal><native_callable>(In:logic)<transacts>:void = 
         if:
             Part := mesh_part[Self]
         then:
@@ -43,11 +43,21 @@ has_collision<epic_internal><native> := interface<epic_internal>(has_mesh_part_s
             return Part.HasCollisionImpl.GetCollisionMaterialImpl()
         return HasCollisionInvalids.InvalidCollisionMaterial
 
-    SetCollisionMaterial<final><epic_internal><native_callable>(In:collision_material):void = 
+    SetCollisionMaterial<final><epic_internal><native_callable>(In:collision_material)<transacts>:void = 
         if:
             Part := mesh_part[Self]
         then:
             Part.HasCollisionImpl.SetCollisionMaterialImpl(In)
+
+    # The accessors are not overloads of the functions they call: overloading a <native_callable> name crashes VNI generation.
+
+    @doc("True if any associated physics objects are physically collidable.")
+    @available{MinUploadedAtFNVersion := 4500}
+    var<private> Collidable<epic_internal><getter(GetCollidableField)><setter(SetCollidableField)>:logic = external{}
+    @available{MinUploadedAtFNVersion := 4500}
+    GetCollidableField<private>(:accessor)<transacts>:logic = GetCollidable()
+    @available{MinUploadedAtFNVersion := 4500}
+    SetCollidableField<private>(:accessor, In:logic)<transacts>:void = SetCollidable(In)
 
     # Naming convention was incorrect. None of this was ever <public> in prod, but could've been used internally. 
     # Hence, keep <epic_internal> forever, @deprecated, and remap to the correctly-named <public> versions
@@ -131,9 +141,9 @@ has_collision_impl<epic_internal><native> := class<final><epic_internal>():
     Owner<native><epic_internal>:mesh_part
 
     GetCollidableImpl<epic_internal><native>()<reads>:logic
-    SetCollidableImpl<epic_internal><native>(In:logic):void
+    SetCollidableImpl<epic_internal><native>(In:logic)<transacts>:void
     GetCollisionMaterialImpl<epic_internal><native>()<reads>:collision_material
-    SetCollisionMaterialImpl<epic_internal><native>(In:collision_material):void
+    SetCollisionMaterialImpl<epic_internal><native>(In:collision_material)<transacts>:void
     @experimental
     @available{MinUploadedAtFNVersion := 4300}
     CollisionEnteredEventImpl<epic_internal><native><final>:listenable(generator(collision_hit)) = subscribable_event_intrnl(generator(collision_hit)){}
