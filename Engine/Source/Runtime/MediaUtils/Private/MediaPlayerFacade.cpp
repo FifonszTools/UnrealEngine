@@ -2259,9 +2259,9 @@ void FMediaPlayerFacade::ProcessEvent(EMediaEvent Event, bool bIsBroadcastAllowe
 			{
 				bDidRecentPlayerHaveError = HasError();
 
-				// Destroying it notifies the lifecycle manager, which needs the game thread. Off it (a local media clock
-				// ticked from another thread), the game thread's next Close does it.
-				if (IsInGameThread() || IsInSlateThread())
+				// Destroying it notifies the lifecycle manager, which needs the game thread. Off it (a movie's loading thread
+				// during a detached hold), the game thread's next tick or Close does it.
+				if (IsInGameThread())
 				{
 					DestroyPlayer();
 				}
@@ -2473,6 +2473,11 @@ float FMediaPlayerFacade::GetUnpausedRate() const
 void FMediaPlayerFacade::TickInput(FTimespan DeltaTime, FTimespan Timecode)
 {
 	SCOPE_CYCLE_COUNTER(STAT_MediaUtils_FacadeTickInput);
+
+	if (bDestroyPlayerOnGameThread && IsInGameThread())
+	{
+		DestroyPlayer();
+	}
 
 	if (Player.IsValid())
 	{

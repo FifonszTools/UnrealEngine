@@ -1208,7 +1208,7 @@ private:
 	TSharedPtr<IMediaClock, ESPMode::ThreadSafe> MediaClockOverride;
 
 	/**
-	 * Set when the player closed on a thread ticking a local clock: the next Close, on the game thread, destroys it.
+	 * Set when the player closed off the game thread: the game thread's next tick or Close destroys it.
 	 * Atomic: written on that thread, read and reset on the game thread.
 	 */
 	std::atomic<bool> bDestroyPlayerOnGameThread = false;
