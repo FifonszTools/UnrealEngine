@@ -853,6 +853,8 @@
 		Engine/Binaries/ThirdParty/OpenAL/...
 		Engine/Binaries/ThirdParty/Vulkan/...
 		Engine/Binaries/ThirdParty/ICU/icu4c-53_1/Unix/x86_64-unknown-linux-gnu/*.so
+		<!-- Linker script UBT passes when linking Linux targets with DWARF64 debug info -->
+		Engine/Build/Linux/DWARF32First.ld
 	</Property>
 
 	<Property Name="CopyLinuxFilterWin64" Value="$(CopyLinuxFilter)">
