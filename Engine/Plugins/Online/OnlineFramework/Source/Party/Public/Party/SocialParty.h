@@ -383,8 +383,13 @@ protected:
 	UPROPERTY()
 	TSubclassOf<ASpectatorBeaconClient> SpectatorBeaconClientClass;
 
-	/** Apply local party configuration to the OSS party, optionally resetting the access key to the party in the process */
-	UE_API void UpdatePartyConfig(bool bResetAccessKey = false);
+	DECLARE_DELEGATE_OneParam(FOnUpdatePartyConfigComplete, EUpdateConfigCompletionResult /*Result*/);
+
+	/**
+	 * Apply local party configuration to the OSS party, optionally resetting the access key to the party in the process.
+	 * OnComplete always runs once. While other updates are outstanding, the local configuration and its change event wait for the last one.
+	 */
+	UE_API void UpdatePartyConfig(bool bResetAccessKey = false, FOnUpdatePartyConfigComplete&& OnComplete = FOnUpdatePartyConfigComplete());
 
 private:
 	UE_API UPartyMember* GetOrCreatePartyMember(const FUniqueNetId& MemberId);
@@ -407,7 +412,11 @@ protected:  // Handlers
 	UE_API virtual void HandlePartyStateChanged(const FUniqueNetId& LocalUserId, const FOnlinePartyId& PartyId, EPartyState PartyState, EPartyState PreviousPartyState);
 private:
 	UE_API void HandlePartyConfigChanged(const FUniqueNetId& LocalUserId, const FOnlinePartyId& PartyId, const FPartyConfiguration& PartyConfig);
-	UE_API void HandleUpdatePartyConfigComplete(const FUniqueNetId& LocalUserId, const FOnlinePartyId& PartyId, EUpdateConfigCompletionResult Result);
+	UE_API void HandleUpdatePartyConfigComplete(
+		const FUniqueNetId& LocalUserId,
+		const FOnlinePartyId& PartyId,
+		EUpdateConfigCompletionResult Result,
+		const FOnUpdatePartyConfigComplete& OnComplete);
 	UE_API void HandlePartyDataReceived(const FUniqueNetId& LocalUserId, const FOnlinePartyId& PartyId, const FName& Namespace, const FOnlinePartyData& PartyData);
 	UE_API void HandleJoinabilityQueryReceived(const FUniqueNetId& LocalUserId, const FOnlinePartyId& PartyId, const IOnlinePartyPendingJoinRequestInfo& JoinRequestInfo);
 	UE_API void HandlePartyJoinRequestReceived(const FUniqueNetId& LocalUserId, const FOnlinePartyId& PartyId, const IOnlinePartyPendingJoinRequestInfo& JoinRequestInfo);
@@ -455,6 +464,11 @@ private:
 	double PrimaryUserInviteCooldown = 0.f;
 
 	FPartyConfiguration CurrentConfig;
+
+	/** UpdatePartyConfig requests whose completion has not run yet. */
+	int32 NumOutstandingConfigUpdates = 0;
+	/** A failed update kept local joinability or privacy the OSS party lacks; RefreshPublicJoinability re-sends it. */
+	bool bHasUnsentLocalConfig = false;
 
 	//@todo DanH Party: Rename/reorg this to more clearly call out that this is specific to lobby beacon stuff #suggested
 	struct FPendingMemberApproval

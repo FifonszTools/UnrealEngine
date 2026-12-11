@@ -16,6 +16,7 @@
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerState.h"
 #include "Misc/ConfigCacheIni.h"
+#include "Misc/ScopeExit.h"
 #include "OnlineSubsystemUtils.h"
 #include "PartyBeaconClient.h"
 #include "Templates/Greater.h"
@@ -165,6 +166,17 @@ static FAutoConsoleVariableRef CVar_RemoveLocalMemberCompletesAfterPartyFinalize
 	TEXT("Whether RemoveLocalMember still reports its result to the caller when the party is finalized before the leave completes\n")
 	TEXT("true = report the result (default).\n")
 	TEXT("false = legacy behavior, the result is dropped if the party is gone. Read when the leave starts."),
+	ECVF_Default);
+
+// Temporary cvar to be able to rollback new behavior
+static bool bRestoreConfigOnUpdateFailure = true;
+static FAutoConsoleVariableRef CVar_RestoreConfigOnUpdateFailure(
+	TEXT("Party.RestoreConfigOnUpdateFailure"),
+	bRestoreConfigOnUpdateFailure,
+	TEXT("Whether a failed party config update puts the OSS party's configuration back into the local configuration\n")
+	TEXT("true = restore it, keeping the leader's local joinability and privacy, and broadcast the configuration change once no other update is\n")
+	TEXT("outstanding; a success copies the OSS configuration only then too (default).\n")
+	TEXT("false = legacy behavior, the local configuration keeps the refused values and every success copies the OSS configuration."),
 	ECVF_Default);
 
 bool USocialParty::IsJoiningDuringLoadEnabled()
@@ -647,7 +659,8 @@ void USocialParty::RefreshPublicJoinability()
 			}
 		}
 
-		if (DenialReason != CurrentConfig.NotAcceptingMembersReason)
+		// A failed update can leave CurrentConfig ahead of the OSS party.
+		if (DenialReason != CurrentConfig.NotAcceptingMembersReason || bHasUnsentLocalConfig)
 		{
 			CurrentConfig.bIsAcceptingMembers = !DenialReason.HasAnyReason();
 			CurrentConfig.NotAcceptingMembersReason = DenialReason;
@@ -970,13 +983,30 @@ void USocialParty::HandlePartyConfigChanged(const FUniqueNetId& LocalUserId, con
 {
 	if (PartyId == GetPartyId())
 	{
+		// Would overwrite newer local changes; the last outstanding update copies the OSS config.
+		if (bRestoreConfigOnUpdateFailure && NumOutstandingConfigUpdates > 0 && IsLocalPlayerPartyLeader())
+		{
+			UE_LOGF(LogParty, Verbose, "[%s] Ignoring the OSS config change for %ls - Outstanding:%d", __FUNCTION__,
+				*PartyId.ToDebugString(), NumOutstandingConfigUpdates);
+			return;
+		}
 		CurrentConfig = *OssParty->GetConfiguration();
 		OnPartyConfigurationChanged().Broadcast(CurrentConfig);
 	}
 }
 
-void USocialParty::HandleUpdatePartyConfigComplete(const FUniqueNetId& LocalUserId, const FOnlinePartyId& PartyId, EUpdateConfigCompletionResult Result)
+void USocialParty::HandleUpdatePartyConfigComplete(
+	const FUniqueNetId& LocalUserId,
+	const FOnlinePartyId& PartyId,
+	EUpdateConfigCompletionResult Result,
+	const FOnUpdatePartyConfigComplete& OnComplete)
 {
+	ON_SCOPE_EXIT
+	{
+		OnComplete.ExecuteIfBound(Result);
+	};
+	NumOutstandingConfigUpdates = FMath::Max(NumOutstandingConfigUpdates - 1, 0);
+
 	if (!OssParty.IsValid())
 	{
 		UE_LOGF(LogParty, Error, "[%s] Invalid OssParty value. Party %ls", __FUNCTION__, *PartyId.ToDebugString());
@@ -985,25 +1015,66 @@ void USocialParty::HandleUpdatePartyConfigComplete(const FUniqueNetId& LocalUser
 
 	if (Result == EUpdateConfigCompletionResult::Succeeded)
 	{
-		CurrentConfig = *OssParty->GetConfiguration();
-		UE_LOGF(LogParty, Verbose, "[%s] Success updating Party Config for %ls - OssParty Configuration:%ls",
+		// An outstanding update holds newer local changes; the last one applies and broadcasts.
+		const bool bApplied = !bRestoreConfigOnUpdateFailure || NumOutstandingConfigUpdates == 0;
+		if (bApplied)
+		{
+			CurrentConfig = *OssParty->GetConfiguration();
+		}
+		UE_LOGF(LogParty, Verbose, "[%s] Success updating Party Config for %ls - OssParty Configuration:%ls Outstanding:%d",
 			__FUNCTION__,
 			*PartyId.ToDebugString(),
-			*::ToDebugString(CurrentConfig)
+			*::ToDebugString(*OssParty->GetConfiguration()),
+			NumOutstandingConfigUpdates
 		);
 
-		OnPartyConfigurationChanged().Broadcast(CurrentConfig);
+		if (bApplied)
+		{
+			OnPartyConfigurationChanged().Broadcast(CurrentConfig);
+		}
 	}
 	else
-	{	
+	{
 		const FPartyConfiguration& OssConfig = *OssParty->GetConfiguration();
-		UE_LOGF(LogParty, Error, "[%s] Failed to update Party Config for %ls - Current Configuration:%ls Oss Configuration:%ls Result:%ls",
+		const FPartyConfiguration LocalConfig = CurrentConfig;
+
+		// Restoring while another update is outstanding would drop its newer local changes.
+		const bool bRestore = bRestoreConfigOnUpdateFailure && NumOutstandingConfigUpdates == 0;
+		if (bRestore)
+		{
+			// The leader keeps its derived joinability and privacy; RefreshPublicJoinability re-sends them.
+			CurrentConfig = OssConfig;
+			bHasUnsentLocalConfig = false;
+			if (IsLocalPlayerPartyLeader())
+			{
+				CurrentConfig.bIsAcceptingMembers = LocalConfig.bIsAcceptingMembers;
+				CurrentConfig.NotAcceptingMembersReason = LocalConfig.NotAcceptingMembersReason;
+				CurrentConfig.PresencePermissions = LocalConfig.PresencePermissions;
+				CurrentConfig.InvitePermissions = LocalConfig.InvitePermissions;
+				bHasUnsentLocalConfig = CurrentConfig.bIsAcceptingMembers != OssConfig.bIsAcceptingMembers
+					|| CurrentConfig.NotAcceptingMembersReason != OssConfig.NotAcceptingMembersReason
+					|| CurrentConfig.PresencePermissions != OssConfig.PresencePermissions
+					|| CurrentConfig.InvitePermissions != OssConfig.InvitePermissions;
+			}
+		}
+
+		UE_LOGF(LogParty, Error,
+			"[%s] Failed to update Party Config for %ls - Local Configuration:%ls Oss Configuration:%ls Result:%ls"
+			" Outstanding:%d Restored:%d UnsentLocalConfig:%d",
 			__FUNCTION__,
 			*PartyId.ToDebugString(),
-			*::ToDebugString(CurrentConfig),
+			*::ToDebugString(LocalConfig),
 			*::ToDebugString(OssConfig),
-			ToString(Result)
+			ToString(Result),
+			NumOutstandingConfigUpdates,
+			bRestore,
+			bHasUnsentLocalConfig
 		);
+
+		if (bRestore && CurrentConfig != LocalConfig)
+		{
+			OnPartyConfigurationChanged().Broadcast(CurrentConfig);
+		}
 	}
 }
 
@@ -1416,14 +1487,29 @@ void USocialParty::HandlePreClientTravel(const FString& PendingURL, ETravelType 
 	CleanupReservationBeacon();
 }
 
-void USocialParty::UpdatePartyConfig(bool bResetAccessKey)
+void USocialParty::UpdatePartyConfig(bool bResetAccessKey, FOnUpdatePartyConfigComplete&& OnComplete)
 {
 	check(IsLocalPlayerPartyLeader());
 
 	UE_LOGF(LogParty, Log, "Party [%ls] attempting to update party config", *ToDebugString());
 
 	IOnlinePartyPtr PartyInterface = Online::GetPartyInterfaceChecked(GetWorld());
-	PartyInterface->UpdateParty(*OwningLocalUserId, GetPartyId(), CurrentConfig, bResetAccessKey, FOnUpdatePartyComplete::CreateUObject(this, &USocialParty::HandleUpdatePartyConfigComplete));
+	++NumOutstandingConfigUpdates;
+	bHasUnsentLocalConfig = false;
+	// Not a weak lambda: OnComplete runs even if the party is gone.
+	PartyInterface->UpdateParty(*OwningLocalUserId, GetPartyId(), CurrentConfig, bResetAccessKey, FOnUpdatePartyComplete::CreateLambda(
+		[WeakThis = TWeakObjectPtr<USocialParty>(this), OnComplete = MoveTemp(OnComplete)](
+			const FUniqueNetId& LocalUserId, const FOnlinePartyId& PartyId, EUpdateConfigCompletionResult Result)
+		{
+			if (USocialParty* StrongThis = WeakThis.Get())
+			{
+				StrongThis->HandleUpdatePartyConfigComplete(LocalUserId, PartyId, Result, OnComplete);
+			}
+			else
+			{
+				OnComplete.ExecuteIfBound(Result);
+			}
+		}));
 }
 
 UPartyMember* USocialParty::GetMemberInternal(const FUniqueNetIdRepl& MemberId) const
