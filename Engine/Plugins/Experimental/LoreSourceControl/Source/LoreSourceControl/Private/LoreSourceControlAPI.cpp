@@ -2608,32 +2608,204 @@ bool RunLockStatus(
 	return true;
 }
 
-bool RunLockStatus(
+// Queries the status of the given files, or of the whole workspace without files.
+bool RunFileStatus(
 	const FString& InRepositoryRoot,
-	const FString& InBranch,
+	const TArray<FString>& InParameters,
+	const TArray<FString>& InFiles,
 	TArray<FString>& OutMessages,
 	TArray<FString>& OutWarnings,
 	TArray<FString>& OutErrors,
-	TArray<FLoreSourceControlState>& InOutStates)
+	TMap<FString, FLoreSourceControlState>& OutStates)
+{
+	using namespace Helpers;
+
+	const bool bScan = InParameters.Contains(TEXT("--scan"));
+
+	const FDateTime DateTimeNow = FDateTime::Now();
+
+	TSet<FString> Files;
+	TSet<FString> Directories;
+	TSet<FString> DirectoriesDeleted;
+
+	{
+		FScopedCall Call(ANSI_TO_TCHAR(__FUNCTION__), InFiles.Num());
+
+		const auto HandlerRepositoryStatusFile = [&InRepositoryRoot, &DateTimeNow, &OutStates, &Files, &Directories, &DirectoriesDeleted](FLoreRepositoryStatusFileEventDataView Event)
+		{
+			const FString AbsolutePath = ToPath(InRepositoryRoot, Event.GetPath());
+
+			// TODO: Check behavior when dealing with directories.
+
+			const bool bIsFile = (Event.GetType() == LORE_NODE_TYPE_FILE);
+			if (bIsFile)
+			{
+				// Note:
+				// It's possible to receive multiple events for the same file, because LoreLib determines
+				// changes between different states (vs staged, vs merged, vs filesystem).
+
+				if (Event.IsMerged())
+				{
+					FLoreSourceControlState State = ToState(AbsolutePath, Event, DateTimeNow);
+					State.bMerged = true;
+
+					OutStates.Emplace(AbsolutePath, MoveTemp(State));
+				}
+				else if (Event.IsStaged())
+				{
+					OutStates.Emplace(AbsolutePath, ToState(AbsolutePath, Event, DateTimeNow));
+				}
+				else
+				{
+					if (!OutStates.Contains(AbsolutePath))
+					{
+						OutStates.Emplace(AbsolutePath, ToState(AbsolutePath, Event, DateTimeNow));
+					}
+				}
+
+				Files.Emplace(AbsolutePath);
+			}
+
+			const bool bIsDirectory = (Event.GetType() == LORE_NODE_TYPE_DIRECTORY);
+			const bool bIsDelete = (Event.GetAction() == LORE_FILE_ACTION_DELETE);
+			if (bIsDirectory)
+			{
+				Directories.Emplace(AbsolutePath);
+			}
+			if (bIsDirectory && bIsDelete)
+			{
+				DirectoriesDeleted.Emplace(AbsolutePath);
+			}
+		};
+
+		const auto HandlerFilterExclude = [&InRepositoryRoot, &DateTimeNow, &OutStates](FLoreFilterExcludeEventDataView Event)
+		{
+			const FString AbsolutePath = ToPath(InRepositoryRoot, Event.GetPath());
+
+			// TODO: Check behavior when dealing with directories.
+
+			const bool bIsFile = !FPathViews::GetExtension(AbsolutePath).IsEmpty();
+			if (bIsFile)
+			{
+				OutStates.Emplace(AbsolutePath, ToIgnoredState(AbsolutePath, DateTimeNow));
+			}
+		};
+
+		FRepositoryStatusRevisionCache RevisionCache;
+
+		const auto Handler = [&HandlerRepositoryStatusFile, &HandlerFilterExclude, &RevisionCache](FLoreEventView Event, uint64 UserContext)
+		{
+			if (FLoreRepositoryStatusFileEventDataView RepositoryEvent = Event.AsRepositoryStatusFile())
+			{
+				HandlerRepositoryStatusFile(RepositoryEvent);
+			}
+			else if (FLoreFilterExcludeEventDataView FilterEvent = Event.AsFilterExclude())
+			{
+				HandlerFilterExclude(FilterEvent);
+			}
+			else if (FLoreRepositoryStatusRevisionEventDataView RevisionEvent = Event.AsRepositoryStatusRevision())
+			{
+				RevisionCache.Capture(RevisionEvent);
+			}
+		};
+
+		TArray<FString> RepositoryFiles;
+		Helpers::ToRepositoryFilenames(InRepositoryRoot, InFiles, RepositoryFiles);
+
+		// The Editor can request status on files outside the repository.
+		// See if all files got filtered out, and if so, avoid doing a 'whole repository query' by passing in 0 paths.
+		if (InFiles.Num() == 0 || RepositoryFiles.Num() > 0)
+		{
+			FLoreGlobalArgs Globals = MakeGlobalArgs(InRepositoryRoot, Call.CorrelationId());
+
+			FLoreRepositoryStatusArgs Args{};
+			Args
+				.SetStaged(true)
+				.SetScan(bScan)
+				.SetSyncPoint(LoreSourceControlCached::GetBranchCategory(InRepositoryRoot) == ID_BranchCategory_Personal)
+				.SetPaths(RepositoryFiles);
+
+			FLoreEventCallbackConfig Callback(Handler, 0, GetDefaultFoldChannels());
+
+			FLoreResult Result = LoreCore::LoreRepositoryStatus(Globals, Args, Callback);
+
+			RevisionCache.Apply(InRepositoryRoot);
+
+			OutMessages.Append(MoveTemp(Result.Messages));
+			OutWarnings.Append(MoveTemp(Result.Warnings));
+			OutErrors.Append(MoveTemp(Result.Errors));
+
+			if (!Result.IsSuccess())
+			{
+				return false;
+			}
+
+			// Update file cache.
+			{
+				UpdateUnsavedChangesCache(InRepositoryRoot, RepositoryFiles, Files);
+			}
+			// Update directory cache if there's anything to add.
+			if (Directories.Num() > 0)
+			{
+				UpdateDirectoryChangesCache(InRepositoryRoot, Directories, Directories);
+			}
+		}
+	}
+
+	// Unless it scans, Lore reports a deleted directory as one entry; report the files it held as well.
+	if (!bScan && DirectoriesDeleted.Num() > 0)
+	{
+		const FString CurrentRevisionId = LoreSourceControlCached::GetCurrentRevisionId(InRepositoryRoot);
+
+		TSet<FString> DeletedFiles;
+		if (!LoreSourceControlAPI::RunRevisionTreeWalk(InRepositoryRoot, CurrentRevisionId, DirectoriesDeleted.Array(), TArray<FString>{ TEXT("--local") }, OutMessages, OutWarnings, OutErrors, DeletedFiles))
+		{
+			return false;
+		}
+
+		// A scan of the files themselves reports each one with its staged and dirty flags, and is quick, as their directory is gone.
+		if (DeletedFiles.Num() > 0)
+		{
+			TMap<FString, FLoreSourceControlState> DeletedStates;
+			if (!RunFileStatus(InRepositoryRoot, TArray<FString>{ TEXT("--scan") }, DeletedFiles.Array(), OutMessages, OutWarnings, OutErrors, DeletedStates))
+			{
+				return false;
+			}
+
+			OutStates.Append(MoveTemp(DeletedStates));
+		}
+	}
+
+	return true;
+}
+
+// Queries which of the given files are locked.
+bool RunLockStatus(
+	const FString& InRepositoryRoot,
+	const FString& InBranch,
+	const TArray<FString>& InFiles,
+	TArray<FString>& OutMessages,
+	TArray<FString>& OutWarnings,
+	TArray<FString>& OutErrors,
+	TArray<FLoreSourceControlLock>& OutLocks)
 {
 	using namespace Helpers;
 
 	TArray<FString> RepositoryFiles;
-	Helpers::ToRepositoryFilenames(InRepositoryRoot, InOutStates, RepositoryFiles);
+	Helpers::ToRepositoryFilenames(InRepositoryRoot, InFiles, RepositoryFiles);
 
 	if (RepositoryFiles.Num() > 0)
 	{
-		FScopedCall Call(ANSI_TO_TCHAR(__FUNCTION__), InOutStates.Num());
+		FScopedCall Call(ANSI_TO_TCHAR(__FUNCTION__), InFiles.Num());
 
-		TMap<FString, FString> Locks;
-		const auto Handler = [&InRepositoryRoot, &Locks](FLoreEventView Event, uint64 UserContext)
+		const auto Handler = [&InRepositoryRoot, &InBranch, &OutLocks](FLoreEventView Event, uint64 UserContext)
 			{
 				if (FLoreLockFileStatusEventDataView StatusEvent = Event.AsLockFileStatus())
 				{
 					FString AbsolutePath = ToPath(InRepositoryRoot, StatusEvent.GetPath());
 					FString Owner = StatusEvent.GetOwner().ToString();
 
-					Locks.Add(MoveTemp(AbsolutePath), MoveTemp(Owner));
+					OutLocks.Add(FLoreSourceControlLock{ MoveTemp(AbsolutePath), InBranch, MoveTemp(Owner) });
 				}
 			};
 
@@ -2656,43 +2828,28 @@ bool RunLockStatus(
 		{
 			return false;
 		}
-
-		const FString UserId = LoreSourceControlCached::GetUserId();
-		for (FLoreSourceControlState& State : InOutStates)
-		{
-			State.bHasLockStatus = true;
-
-			if (const FString* Owner = Locks.Find(State.GetFilename()))
-			{
-				const bool bLockByCurrentUser = Owner->Equals(UserId);
-
-				State.bLocked = bLockByCurrentUser;
-				State.bLockedByOther = !bLockByCurrentUser;
-				State.OtherUserLockedId = !bLockByCurrentUser ? *Owner : FString();
-			}
-		}
 	}
-
-	Helpers::ResolveUserIds(InRepositoryRoot, InOutStates);
 
 	return true;
 }
 
+// Queries which of the given files are not at the head revision.
 bool RunHeadStatus(
 	const FString& InRepositoryRoot,
+	const TArray<FString>& InFiles,
 	TArray<FString>& OutMessages,
 	TArray<FString>& OutWarnings,
 	TArray<FString>& OutErrors,
-	TArray<FLoreSourceControlState>& InOutStates)
+	TSet<FString>& OutFiles)
 {
 	using namespace Helpers;
 
 	TArray<FString> RepositoryFiles;
-	Helpers::ToRepositoryFilenames(InRepositoryRoot, InOutStates, RepositoryFiles);
+	Helpers::ToRepositoryFilenames(InRepositoryRoot, InFiles, RepositoryFiles);
 
 	if (RepositoryFiles.Num() > 0)
 	{
-		FScopedCall Call(ANSI_TO_TCHAR(__FUNCTION__), InOutStates.Num());
+		FScopedCall Call(ANSI_TO_TCHAR(__FUNCTION__), InFiles.Num());
 
 		const FString& SourceRevisionId = LoreSourceControlCached::GetLocalRevisionId(InRepositoryRoot);
 		const FString& TargetRevisionId = LoreSourceControlCached::GetLatestRevisionId(InRepositoryRoot);
@@ -2700,10 +2857,9 @@ bool RunHeadStatus(
 		const bool bTargetRevisionEmpty = LoreSourceControlHelpers::IsEmptyOrZeros(TargetRevisionId);
 		if (SourceRevisionId != TargetRevisionId && !bSourceRevisionEmpty && !bTargetRevisionEmpty)
 		{
-			TSet<FString> Files;
 			FIncidentalCaches Caches;
 
-			const auto Handler = [&InRepositoryRoot, &Files, &Caches](FLoreEventView Event, uint64 UserContext)
+			const auto Handler = [&InRepositoryRoot, &OutFiles, &Caches](FLoreEventView Event, uint64 UserContext)
 			{
 				Caches.Capture(Event);
 
@@ -2712,7 +2868,7 @@ bool RunHeadStatus(
 					const bool bIsFile = DiffEvent.IsOldFile() || DiffEvent.IsNewFile();
 					if (bIsFile)
 					{
-						Files.Emplace(ToPath(InRepositoryRoot, DiffEvent.GetPath()));
+						OutFiles.Emplace(ToPath(InRepositoryRoot, DiffEvent.GetPath()));
 					}
 				}
 			};
@@ -2738,12 +2894,6 @@ bool RunHeadStatus(
 			if (!Result.IsSuccess())
 			{
 				return false;
-			}
-
-			for (FLoreSourceControlState& State : InOutStates)
-			{
-				const bool bAtHead = !Files.Contains(State.GetFilename());
-				State.bAtHead = bAtHead;
 			}
 		}
 	}
@@ -3389,113 +3539,234 @@ bool RunBranchStatus(
 	const FString& BranchCategory = LoreSourceControlCached::GetBranchCategory(InRepositoryRoot);
 	const TSet<FString> FilteredFiles = bConstrained ? TSet<FString>(RepositoryFiles) : TSet<FString>();
 
+	const bool bDoBranchStatus = BranchId != FString() && BranchParentId != FString() && BranchCategory == ID_BranchCategory_Personal;
+	const bool bDoFileStatus = true;
+	const bool bDoLockStatus = InFiles.Num() > 0 && !bSkipLockStatus && bConstrained;
+	const bool bDoHeadStatus = InFiles.Num() > 0 && !bSkipHeadStatus && bConstrained;
+
+	TMap<FString, FLoreSourceControlState> SourceChanges;
+	TArray<FLoreSourceControlState>        LocalChanges;
+	TArray<FLoreSourceControlLock>         LockStates;
+	TSet<FString>                          HeadStates;
+
+	TArray<FString> BranchMessages, BranchWarnings, BranchErrors;
+	TArray<FString> FileMessages, FileWarnings, FileErrors;
+	TArray<FString> LockMessages, LockWarnings, LockErrors;
+	TArray<FString> HeadMessages, HeadWarnings, HeadErrors;
+
+	TArray<UE::Tasks::TTask<bool>> Tasks;
+
 	// Calculate changes made on personal branch, compared to the parent branch.
 	// This is done to find the icon (added / modified / deleted) that the file should have in the editor.
-	TMap<FString, FLoreSourceControlState> SourceChanges;
-	if (BranchId != FString() && BranchParentId != FString() && BranchCategory == ID_BranchCategory_Personal)
+	UE::Tasks::TTask<bool> BranchTask;
+	if (bDoBranchStatus)
 	{
-		FScopedCall Call(ANSI_TO_TCHAR(__FUNCTION__));
-
-		TSet<FString> Files;
-
-		FIncidentalCaches Caches;
-
-		const auto Handler = [&InRepositoryRoot, &DateTimeNow, &FilteredFiles, &SourceChanges, &Files, &Caches](FLoreEventView Event, uint64 UserContext)
-		{
-			Caches.Capture(Event);
-
-			if (FLoreBranchDiffChangeEventDataView ChangeEvent = Event.AsBranchDiffChange())
+		const FString Function = ANSI_TO_TCHAR(__FUNCTION__);
+		BranchTask = UE::Tasks::Launch(
+			UE_SOURCE_LOCATION,
+			[Function, &InRepositoryRoot, &InFiles, &DateTimeNow, &CommonPath, &BranchId, &BranchParentId, &FilteredFiles, &SourceChanges, &BranchMessages, &BranchWarnings, &BranchErrors]()
 			{
-				const FLoreBranchDiffNodeView Change = ChangeEvent.GetChange();
-				const FString AbsolutePath = ToPath(InRepositoryRoot, Change.GetPath());
+				FScopedCall Call(*Function);
 
-				const bool bIsFile = !FPathViews::GetExtension(AbsolutePath).IsEmpty();
-				if (bIsFile)
+				TSet<FString> Files;
+
+				FIncidentalCaches Caches;
+
+				const auto Handler = [&InRepositoryRoot, &DateTimeNow, &FilteredFiles, &SourceChanges, &Files, &Caches](FLoreEventView Event, uint64 UserContext)
 				{
-					Files.Emplace(AbsolutePath);
+					Caches.Capture(Event);
 
-					if (FilteredFiles.Num() == 0 || FilteredFiles.Contains(AbsolutePath))
+					if (FLoreBranchDiffChangeEventDataView ChangeEvent = Event.AsBranchDiffChange())
 					{
-						FLoreSourceControlState State = ToUnknownState(AbsolutePath, DateTimeNow);
-						State.State = ToLoreState(Change.GetAction());
+						const FLoreBranchDiffNodeView Change = ChangeEvent.GetChange();
+						const FString AbsolutePath = ToPath(InRepositoryRoot, Change.GetPath());
 
-						SourceChanges.Emplace(AbsolutePath, MoveTemp(State));
+						const bool bIsFile = !FPathViews::GetExtension(AbsolutePath).IsEmpty();
+						if (bIsFile)
+						{
+							Files.Emplace(AbsolutePath);
+
+							if (FilteredFiles.Num() == 0 || FilteredFiles.Contains(AbsolutePath))
+							{
+								FLoreSourceControlState State = ToUnknownState(AbsolutePath, DateTimeNow);
+								State.State = ToLoreState(Change.GetAction());
+
+								SourceChanges.Emplace(AbsolutePath, MoveTemp(State));
+							}
+						}
 					}
-				}
-			}
-			else if (FLoreBranchDiffConflictEventDataView ConflictEvent = Event.AsBranchDiffConflict())
-			{
-				const FString AbsolutePath = ToPath(InRepositoryRoot, ConflictEvent.GetTargetChange().GetPath());
+					else if (FLoreBranchDiffConflictEventDataView ConflictEvent = Event.AsBranchDiffConflict())
+					{
+						const FString AbsolutePath = ToPath(InRepositoryRoot, ConflictEvent.GetTargetChange().GetPath());
 
-				const bool bIsFile = !FPathViews::GetExtension(AbsolutePath).IsEmpty();
-				if (bIsFile)
+						const bool bIsFile = !FPathViews::GetExtension(AbsolutePath).IsEmpty();
+						if (bIsFile)
+						{
+							Files.Emplace(AbsolutePath);
+
+							if (FilteredFiles.Num() == 0 || FilteredFiles.Contains(AbsolutePath))
+							{
+								FLoreSourceControlState State = ToUnknownState(AbsolutePath, DateTimeNow);
+								State.State = ToLoreState(ConflictEvent.GetSourceChange().GetAction());
+
+								SourceChanges.Emplace(AbsolutePath, MoveTemp(State));
+							}
+						}
+					}
+				};
+
+				FLoreGlobalArgs Globals = MakeGlobalArgs(InRepositoryRoot, Call.CorrelationId());
+
+				FLoreBranchDiffArgs Args{};
+				Args
+					.SetSource(BranchId)
+					.SetTarget(BranchParentId)
+					.SetPath(CommonPath);
+
+				FLoreEventCallbackConfig Callback(Handler, 0, GetDefaultFoldChannels());
+
+				FLoreResult Result = LoreCore::LoreBranchDiff(Globals, Args, Callback);
+
+				Caches.Apply(InRepositoryRoot);
+
+				BranchMessages.Append(MoveTemp(Result.Messages));
+				BranchWarnings.Append(MoveTemp(Result.Warnings));
+				BranchErrors.Append(MoveTemp(Result.Errors));
+
+				if (!Result.IsSuccess())
 				{
-					Files.Emplace(AbsolutePath);
-
-					if (FilteredFiles.Num() == 0 || FilteredFiles.Contains(AbsolutePath))
-					{
-						FLoreSourceControlState State = ToUnknownState(AbsolutePath, DateTimeNow);
-						State.State = ToLoreState(ConflictEvent.GetSourceChange().GetAction());
-
-						SourceChanges.Emplace(AbsolutePath, MoveTemp(State));
-					}
+					return false;
 				}
-			}
-		};
 
-		FLoreGlobalArgs Globals = MakeGlobalArgs(InRepositoryRoot, Call.CorrelationId());
+				UpdateBranchChangesCache(InRepositoryRoot, InFiles, Files);
 
-		FLoreBranchDiffArgs Args{};
-		Args
-			.SetSource(BranchId)
-			.SetTarget(BranchParentId)
-			.SetPath(CommonPath);
-
-		FLoreEventCallbackConfig Callback(Handler, 0, GetDefaultFoldChannels());
-
-		FLoreResult Result = LoreCore::LoreBranchDiff(Globals, Args, Callback);
-
-		Caches.Apply(InRepositoryRoot);
-
-		OutMessages.Append(MoveTemp(Result.Messages));
-		OutWarnings.Append(MoveTemp(Result.Warnings));
-		OutErrors.Append(MoveTemp(Result.Errors));
-
-		if (!Result.IsSuccess())
-		{
-			return false;
-		}
-
-		UpdateBranchChangesCache(InRepositoryRoot, InFiles, Files);
+				return true;
+			},
+			LowLevelTasks::ETaskPriority::Normal
+		);
+		Tasks.Add(BranchTask);
 	}
 
-	TArray<FLoreSourceControlState> LocalChanges;
+	// Calculate repository status on the files.
+	// This is done to find the files:
+	// - that are currently in conflict.
+	// - that are currently uncommitted.
+	// Without constrained, the files that changed compared to the parent branch are only known after the branch diff.
+	UE::Tasks::TTask<bool> FileTask;
+	if (bDoFileStatus)
 	{
-		// Calculate repository status on the files.
-		// This is done to find the files:
-		// - that are currently in conflict.
-		// - that are currently uncommitted.
-		TArray<FString> Parameters;
-		Parameters.Append(InParameters);
-		Parameters.Add(TEXT("--skip-lock-status"));
-		Parameters.Add(TEXT("--skip-head-status"));
-
-		TArray<FString> SourceFiles;
-		SourceChanges.GetKeys(SourceFiles);
-
-		// Include the files that have changed compared to the parent branch in the local query.
-		// This is necessary to avoid losing local state (such as the conflict flag).
-		TSet<FString> CombinedFiles;
-		CombinedFiles.Append(InFiles);
-		CombinedFiles.Append(SourceFiles);
-
-		if (!RunRepositoryStatus(InRepositoryRoot, Parameters, CombinedFiles.Array(), OutMessages, OutWarnings, OutErrors, LocalChanges))
+		TArray<UE::Tasks::TTask<bool>> FilePrerequisites;
+		if (bDoBranchStatus && !bConstrained)
 		{
-			return false;
+			FilePrerequisites.Add(BranchTask);
 		}
 
-		Helpers::ToFilenames(LocalChanges, OutUnsaved);
+		FileTask = UE::Tasks::Launch(
+			UE_SOURCE_LOCATION,
+			[&InRepositoryRoot, &InParameters, &InFiles, bConstrained, &SourceChanges, &FileMessages, &FileWarnings, &FileErrors, &LocalChanges]()
+			{
+				TArray<FString> Parameters;
+				Parameters.Append(InParameters);
+				Parameters.Add(TEXT("--skip-lock-status"));
+				Parameters.Add(TEXT("--skip-head-status"));
+
+				// Include the files that have changed compared to the parent branch in the local query.
+				// This is necessary to avoid losing local state (such as the conflict flag).
+				// With constrained, those are a subset of the requested files.
+				TSet<FString> CombinedFiles;
+				CombinedFiles.Append(InFiles);
+				if (!bConstrained)
+				{
+					TArray<FString> SourceFiles;
+					SourceChanges.GetKeys(SourceFiles);
+					CombinedFiles.Append(SourceFiles);
+				}
+
+				return RunRepositoryStatus(InRepositoryRoot, Parameters, CombinedFiles.Array(), FileMessages, FileWarnings, FileErrors, LocalChanges);
+			},
+			FilePrerequisites,
+			LowLevelTasks::ETaskPriority::Normal
+		);
+		Tasks.Add(FileTask);
 	}
+
+	UE::Tasks::TTask<bool> LockTask;
+	if (bDoLockStatus)
+	{
+		const FString LocalBranchId = LoreSourceControlCached::GetLocalBranchId(InRepositoryRoot);
+		LockTask = UE::Tasks::Launch(
+			UE_SOURCE_LOCATION,
+			[&InRepositoryRoot, LocalBranchId, &InFiles, &LockMessages, &LockWarnings, &LockErrors, &LockStates]()
+			{
+				return LoreSourceControlHelpers::RunLockStatus(InRepositoryRoot, LocalBranchId, InFiles, LockMessages, LockWarnings, LockErrors, LockStates);
+			},
+			LowLevelTasks::ETaskPriority::Normal
+		);
+		Tasks.Add(LockTask);
+	}
+
+	UE::Tasks::TTask<bool> HeadTask;
+	if (bDoHeadStatus)
+	{
+		HeadTask = UE::Tasks::Launch(
+			UE_SOURCE_LOCATION,
+			[&InRepositoryRoot, &InFiles, &HeadMessages, &HeadWarnings, &HeadErrors, &HeadStates]()
+			{
+				return LoreSourceControlHelpers::RunHeadStatus(InRepositoryRoot, InFiles, HeadMessages, HeadWarnings, HeadErrors, HeadStates);
+			},
+			LowLevelTasks::ETaskPriority::Normal
+		);
+		Tasks.Add(HeadTask);
+	}
+
+	UE::Tasks::Wait(Tasks);
+
+	bool bHasBranchStatus = true;
+	if (bDoBranchStatus)
+	{
+		bHasBranchStatus = BranchTask.GetResult();
+
+		OutMessages.Append(MoveTemp(BranchMessages));
+		OutWarnings.Append(MoveTemp(BranchWarnings));
+		OutErrors.Append(MoveTemp(BranchErrors));
+	}
+
+	bool bHasFileStatus = true;
+	if (bDoFileStatus)
+	{
+		bHasFileStatus = FileTask.GetResult();
+
+		OutMessages.Append(MoveTemp(FileMessages));
+		OutWarnings.Append(MoveTemp(FileWarnings));
+		OutErrors.Append(MoveTemp(FileErrors));
+	}
+
+	bool bHasLockStatus = false;
+	if (bDoLockStatus)
+	{
+		bHasLockStatus = LockTask.GetResult();
+
+		OutMessages.Append(MoveTemp(LockMessages));
+		OutWarnings.Append(MoveTemp(LockWarnings));
+		OutErrors.Append(MoveTemp(LockErrors));
+	}
+
+	bool bHasHeadStatus = false;
+	if (bDoHeadStatus)
+	{
+		bHasHeadStatus = HeadTask.GetResult();
+
+		OutMessages.Append(MoveTemp(HeadMessages));
+		OutWarnings.Append(MoveTemp(HeadWarnings));
+		OutErrors.Append(MoveTemp(HeadErrors));
+	}
+
+	if (!bHasBranchStatus || !bHasFileStatus)
+	{
+		return false;
+	}
+
+	Helpers::ToFilenames(LocalChanges, OutUnsaved);
 
 	// Merge 'LocalChanges' into 'SourceChanges'.
 	// LocalChanges contains information on:
@@ -3541,73 +3812,6 @@ bool RunBranchStatus(
 		else
 		{
 			SourceChanges.Emplace(State.GetFilename(), State);
-		}
-	}
-
-	// Calculate changes made on parent branch, compared to the current branch.
-	// This is done to find the files that should be marked 'not at head'.
-	bool bHasHeadStatus = false;
-	if (!bSkipHeadStatus && InFiles.Num() == 0)
-	{
-		TSet<FString> ParentChanges;
-		if (LoreSourceControlHelpers::RunHeadQuery(InRepositoryRoot, OutMessages, OutWarnings, OutErrors, ParentChanges))
-		{
-			bHasHeadStatus = true;
-
-			for (const FString& Path : ParentChanges)
-			{
-				if (FLoreSourceControlState* BranchState = SourceChanges.Find(Path))
-				{
-					BranchState->bAtHead = false;
-				}
-				else
-				{
-					FLoreSourceControlState State = ToUnchangedState(Path, DateTimeNow);
-					State.bAtHead = false;
-
-					SourceChanges.Emplace(Path, MoveTemp(State));
-				}
-			}
-		}
-	}
-
-	// Determine locks held by other users - could be on unmodified files.
-	bool bHasLockStatus = false;
-	if (!bSkipLockStatus && InFiles.Num() == 0)
-	{
-		const FString& UserId = LoreSourceControlCached::GetUserId();
-		const FString& LocalBranchId = LoreSourceControlCached::GetLocalBranchId(InRepositoryRoot);
-
-		TArray<FLoreSourceControlLock> Locks;
-		if (LoreSourceControlHelpers::RunLockQuery(InRepositoryRoot, LocalBranchId, FString(), OutMessages, OutWarnings, OutErrors, Locks))
-		{
-			bHasLockStatus = true;
-
-			for (const FLoreSourceControlLock& Lock : Locks)
-			{
-				const FString& AbsolutePath = Lock.AbsolutePath;
-				const FString& Owner = Lock.Owner;
-
-				const bool bLockByCurrentUser = Owner.Equals(UserId);
-
-				if (FLoreSourceControlState* State = SourceChanges.Find(AbsolutePath))
-				{
-					State->bLocked = bLockByCurrentUser;
-					State->bLockedByOther = !bLockByCurrentUser;
-					State->OtherUserLockedId = !bLockByCurrentUser ? *Owner : FString();
-				}
-				else
-				{
-					FLoreSourceControlState NewState = ToUnchangedState(AbsolutePath, DateTimeNow);
-					NewState.bLocked = bLockByCurrentUser;
-					NewState.bLockedByOther = !bLockByCurrentUser;
-					NewState.OtherUserLockedId = !bLockByCurrentUser ? *Owner : FString();
-
-					SourceChanges.Emplace(AbsolutePath, MoveTemp(NewState));
-				}
-			}
-
-			Helpers::ResolveUserIds(InRepositoryRoot, SourceChanges);
 		}
 	}
 
@@ -3668,19 +3872,39 @@ bool RunBranchStatus(
 		}
 	}
 
-	if (!bSkipLockStatus && InFiles.Num() > 0)
+	if (!bConstrained)
 	{
-		const FString& LocalBranchId = LoreSourceControlCached::GetLocalBranchId(InRepositoryRoot);
-		bHasLockStatus = LoreSourceControlHelpers::RunLockStatus(InRepositoryRoot, LocalBranchId, OutMessages, OutWarnings, OutErrors, OutStates);
+		// Without constrained, the reported files are only known after the file status.
+		TArray<FString> Files;
+		Helpers::ToFilenames(OutStates, Files);
+
+		if (!bSkipLockStatus)
+		{
+			const FString LocalBranchId = LoreSourceControlCached::GetLocalBranchId(InRepositoryRoot);
+			bHasLockStatus = LoreSourceControlHelpers::RunLockStatus(InRepositoryRoot, LocalBranchId, Files, OutMessages, OutWarnings, OutErrors, LockStates);
+		}
+
+		if (!bSkipHeadStatus)
+		{
+			bHasHeadStatus = LoreSourceControlHelpers::RunHeadStatus(InRepositoryRoot, Files, OutMessages, OutWarnings, OutErrors, HeadStates);
+		}
 	}
 
-	if (!bSkipHeadStatus && InFiles.Num() > 0)
+	if (bHasLockStatus)
 	{
-		bHasHeadStatus = LoreSourceControlHelpers::RunHeadStatus(InRepositoryRoot, OutMessages, OutWarnings, OutErrors, OutStates);
+		LoreSourceControlHelpers::CacheLockState(InRepositoryRoot, LockStates, OutStates);
+	}
+	if (bHasHeadStatus)
+	{
+		for (FLoreSourceControlState& State : OutStates)
+		{
+			State.bAtHead = !HeadStates.Contains(State.GetFilename());
+		}
 	}
 
 	for (FLoreSourceControlState& State : OutStates)
 	{
+		// Differentiate between states with and without lock / head status.
 		State.bHasLockStatus = bHasLockStatus;
 		State.bHasHeadStatus = bHasHeadStatus;
 	}
@@ -6576,249 +6800,113 @@ bool RunRepositoryStatus(
 
 	const bool bSkipLockStatus = InParameters.Contains(TEXT("--skip-lock-status"));
 	const bool bSkipHeadStatus = InParameters.Contains(TEXT("--skip-head-status"));
-	const bool bScan = InParameters.Contains(TEXT("--scan"));
+	const bool bConstrained = InParameters.Contains(TEXT("--constrained"));
+
+	const bool bDoFileStatus = InFiles.Num() > 0;
+	const bool bDoLockStatus = InFiles.Num() > 0 && !bSkipLockStatus && bConstrained;
+	const bool bDoHeadStatus = InFiles.Num() > 0 && !bSkipHeadStatus && bConstrained;
 
 	const FDateTime DateTimeNow = FDateTime::Now();
 
-	TMap<FString, FLoreSourceControlState> States;
+	TMap<FString, FLoreSourceControlState> FileStates;
+	TArray<FLoreSourceControlLock>         LockStates;
+	TSet<FString>                          HeadStates;
 
-	TSet<FString> Unstaged;
-	TSet<FString> Files;
-	TSet<FString> Directories;
-	TSet<FString> DirectoriesDeleted;
+	TArray<FString> FileMessages, FileWarnings, FileErrors;
+	TArray<FString> LockMessages, LockWarnings, LockErrors;
+	TArray<FString> HeadMessages, HeadWarnings, HeadErrors;
 
+	TArray<UE::Tasks::TTask<bool>> Tasks;
+
+	UE::Tasks::TTask<bool> FileTask;
+	if (bDoFileStatus)
 	{
-		FScopedCall Call(ANSI_TO_TCHAR(__FUNCTION__), InFiles.Num());
-
-		const auto HandlerRepositoryStatusFile = [&InRepositoryRoot, &DateTimeNow, &States, &Unstaged, &Files, &Directories, &DirectoriesDeleted](FLoreRepositoryStatusFileEventDataView Event)
-		{
-			const FString AbsolutePath = ToPath(InRepositoryRoot, Event.GetPath());
-
-			// TODO: Check behavior when dealing with directories.
-
-			const bool bIsFile = (Event.GetType() == LORE_NODE_TYPE_FILE);
-			if (bIsFile)
+		FileTask = UE::Tasks::Launch(
+			UE_SOURCE_LOCATION,
+			[&InRepositoryRoot, &InParameters, &InFiles, &FileMessages, &FileWarnings, &FileErrors, &FileStates]()
 			{
-				// Note:
-				// It's possible to receive multiple events for the same file, because LoreLib determines
-				// changes between different states (vs staged, vs merged, vs filesystem).
-
-				if (Event.IsMerged())
-				{
-					FLoreSourceControlState State = ToState(AbsolutePath, Event, DateTimeNow);
-					State.bMerged = true;
-
-					States.Emplace(AbsolutePath, MoveTemp(State));
-				}
-				else if (Event.IsStaged())
-				{
-					States.Emplace(AbsolutePath, ToState(AbsolutePath, Event, DateTimeNow));
-				}
-				else
-				{
-					Unstaged.Emplace(AbsolutePath);
-
-					if (!States.Contains(AbsolutePath))
-					{
-						States.Emplace(AbsolutePath, ToState(AbsolutePath, Event, DateTimeNow));
-					}
-				}
-
-				Files.Emplace(AbsolutePath);
-			}
-
-			const bool bIsDirectory = (Event.GetType() == LORE_NODE_TYPE_DIRECTORY);
-			const bool bIsDelete = (Event.GetAction() == LORE_FILE_ACTION_DELETE);
-			if (bIsDirectory)
-			{
-				Directories.Emplace(AbsolutePath);
-			}
-			if (bIsDirectory && bIsDelete)
-			{
-				DirectoriesDeleted.Emplace(AbsolutePath);
-			}
-		};
-
-		const auto HandlerFilterExclude = [&InRepositoryRoot, &DateTimeNow, &States](FLoreFilterExcludeEventDataView Event)
-		{
-			const FString AbsolutePath = ToPath(InRepositoryRoot, Event.GetPath());
-
-			// TODO: Check behavior when dealing with directories.
-
-			const bool bIsFile = !FPathViews::GetExtension(AbsolutePath).IsEmpty();
-			if (bIsFile)
-			{
-				States.Emplace(AbsolutePath, ToIgnoredState(AbsolutePath, DateTimeNow));
-			}
-		};
-
-		FRepositoryStatusRevisionCache RevisionCache;
-
-		const auto Handler = [&HandlerRepositoryStatusFile, &HandlerFilterExclude, &RevisionCache](FLoreEventView Event, uint64 UserContext)
-		{
-			if (FLoreRepositoryStatusFileEventDataView RepositoryEvent = Event.AsRepositoryStatusFile())
-			{
-				HandlerRepositoryStatusFile(RepositoryEvent);
-			}
-			else if (FLoreFilterExcludeEventDataView FilterEvent = Event.AsFilterExclude())
-			{
-				HandlerFilterExclude(FilterEvent);
-			}
-			else if (FLoreRepositoryStatusRevisionEventDataView RevisionEvent = Event.AsRepositoryStatusRevision())
-			{
-				RevisionCache.Capture(RevisionEvent);
-			}
-		};
-
-		TArray<FString> RepositoryFiles;
-		Helpers::ToRepositoryFilenames(InRepositoryRoot, InFiles, RepositoryFiles);
-
-		// The Editor can request status on files outside the repository.
-		// See if all files got filtered out, and if so, avoid doing a 'whole repository query' by passing in 0 paths.
-		if (InFiles.Num() == 0 || RepositoryFiles.Num() > 0)
-		{
-			FLoreGlobalArgs Globals = MakeGlobalArgs(InRepositoryRoot, Call.CorrelationId());
-
-			FLoreRepositoryStatusArgs Args{};
-			Args
-				.SetStaged(true)
-				.SetScan(bScan)
-				.SetSyncPoint(LoreSourceControlCached::GetBranchCategory(InRepositoryRoot) == ID_BranchCategory_Personal)
-				.SetPaths(RepositoryFiles);
-
-			FLoreEventCallbackConfig Callback(Handler, 0, GetDefaultFoldChannels());
-
-			FLoreResult Result = LoreCore::LoreRepositoryStatus(Globals, Args, Callback);
-
-			RevisionCache.Apply(InRepositoryRoot);
-
-			OutMessages.Append(MoveTemp(Result.Messages));
-			OutWarnings.Append(MoveTemp(Result.Warnings));
-			OutErrors.Append(MoveTemp(Result.Errors));
-
-			if (!Result.IsSuccess())
-			{
-				return false;
-			}
-
-			// Update file cache.
-			{
-				UpdateUnsavedChangesCache(InRepositoryRoot, RepositoryFiles, Files);
-			}
-			// Update directory cache if there's anything to add.
-			if (Directories.Num() > 0)
-			{
-				UpdateDirectoryChangesCache(InRepositoryRoot, Directories, Directories);
-			}
-		}
+				return LoreSourceControlHelpers::RunFileStatus(InRepositoryRoot, InParameters, InFiles, FileMessages, FileWarnings, FileErrors, FileStates);
+			},
+			LowLevelTasks::ETaskPriority::Normal
+		);
+		Tasks.Add(FileTask);
 	}
 
-	// Unless it scans, Lore reports a deleted directory as one entry; report the files it held as well.
-	if (!bScan && DirectoriesDeleted.Num() > 0)
+	UE::Tasks::TTask<bool> LockTask;
+	if (bDoLockStatus)
 	{
-		const FString CurrentRevisionId = LoreSourceControlCached::GetCurrentRevisionId(InRepositoryRoot);
-
-		TSet<FString> DeletedFiles;
-		if (!RunRevisionTreeWalk(InRepositoryRoot, CurrentRevisionId, DirectoriesDeleted.Array(), TArray<FString>{ TEXT("--local") }, OutMessages, OutWarnings, OutErrors, DeletedFiles))
-		{
-			return false;
-		}
-
-		// A scan of the files themselves reports each one with its staged and dirty flags, and is quick, as their directory is gone.
-		if (DeletedFiles.Num() > 0)
-		{
-			TArray<FString> Parameters;
-			Parameters.Add(TEXT("--scan"));
-			Parameters.Add(TEXT("--skip-lock-status"));
-			Parameters.Add(TEXT("--skip-head-status"));
-
-			TArray<FLoreSourceControlState> DeletedStates;
-			if (!RunRepositoryStatus(InRepositoryRoot, Parameters, DeletedFiles.Array(), OutMessages, OutWarnings, OutErrors, DeletedStates))
+		const FString LocalBranchId = LoreSourceControlCached::GetLocalBranchId(InRepositoryRoot);
+		LockTask = UE::Tasks::Launch(
+			UE_SOURCE_LOCATION,
+			[&InRepositoryRoot, LocalBranchId, &InFiles, &LockMessages, &LockWarnings, &LockErrors, &LockStates]()
 			{
-				return false;
-			}
+				return LoreSourceControlHelpers::RunLockStatus(InRepositoryRoot, LocalBranchId, InFiles, LockMessages, LockWarnings, LockErrors, LockStates);
+			},
+			LowLevelTasks::ETaskPriority::Normal
+		);
+		Tasks.Add(LockTask);
+	}
 
-			for (FLoreSourceControlState& State : DeletedStates)
+	UE::Tasks::TTask<bool> HeadTask;
+	if (bDoHeadStatus)
+	{
+		HeadTask = UE::Tasks::Launch(
+			UE_SOURCE_LOCATION,
+			[&InRepositoryRoot, &InFiles, &HeadMessages, &HeadWarnings, &HeadErrors, &HeadStates]()
 			{
-				States.Emplace(State.GetFilename(), MoveTemp(State));
-			}
-		}
+				return LoreSourceControlHelpers::RunHeadStatus(InRepositoryRoot, InFiles, HeadMessages, HeadWarnings, HeadErrors, HeadStates);
+			},
+			LowLevelTasks::ETaskPriority::Normal
+		);
+		Tasks.Add(HeadTask);
+	}
+
+	UE::Tasks::Wait(Tasks);
+
+	bool bHasFileStatus = false;
+	if (bDoFileStatus)
+	{
+		bHasFileStatus = FileTask.GetResult();
+
+		OutMessages.Append(MoveTemp(FileMessages));
+		OutWarnings.Append(MoveTemp(FileWarnings));
+		OutErrors.Append(MoveTemp(FileErrors));
 	}
 
 	bool bHasLockStatus = false;
-	if (!bSkipLockStatus && InFiles.Num() == 0)
+	if (bDoLockStatus)
 	{
-		const FString& UserId = LoreSourceControlCached::GetUserId();
-		const FString& BranchId = LoreSourceControlCached::GetLocalBranchId(InRepositoryRoot);
+		bHasLockStatus = LockTask.GetResult();
 
-		TArray<FLoreSourceControlLock> Locks;
-		if (LoreSourceControlHelpers::RunLockQuery(InRepositoryRoot, BranchId, FString(), OutMessages, OutWarnings, OutErrors, Locks))
-		{
-			bHasLockStatus = true;
-
-			for (const FLoreSourceControlLock& Lock : Locks)
-			{
-				const FString& AbsolutePath = Lock.AbsolutePath;
-				const FString& Owner = Lock.Owner;
-
-				const bool bLockByCurrentUser = Owner.Equals(UserId);
-
-				if (FLoreSourceControlState* State = States.Find(AbsolutePath))
-				{
-					State->bLocked = bLockByCurrentUser;
-					State->bLockedByOther = !bLockByCurrentUser;
-					State->OtherUserLockedId = !bLockByCurrentUser ? *Owner : FString();
-				}
-				else
-				{
-					FLoreSourceControlState NewState = ToUnchangedState(AbsolutePath, DateTimeNow);
-					NewState.bLocked = bLockByCurrentUser;
-					NewState.bLockedByOther = !bLockByCurrentUser;
-					NewState.OtherUserLockedId = !bLockByCurrentUser ? *Owner : FString();
-
-					States.Emplace(AbsolutePath, MoveTemp(NewState));
-				}
-			}
-
-			Helpers::ResolveUserIds(InRepositoryRoot, States);
-		}
+		OutMessages.Append(MoveTemp(LockMessages));
+		OutWarnings.Append(MoveTemp(LockWarnings));
+		OutErrors.Append(MoveTemp(LockErrors));
 	}
 
 	bool bHasHeadStatus = false;
-	if (!bSkipHeadStatus && InFiles.Num() == 0)
+	if (bDoHeadStatus)
 	{
-		TSet<FString> QueryFiles;
-		if (LoreSourceControlHelpers::RunHeadQuery(InRepositoryRoot, OutMessages, OutWarnings, OutErrors, QueryFiles))
-		{
-			bHasHeadStatus = true;
+		bHasHeadStatus = HeadTask.GetResult();
 
-			for (const FString& AbsolutePath : QueryFiles)
-			{
-				if (FLoreSourceControlState* State = States.Find(AbsolutePath))
-				{
-					State->bAtHead = false;
-				}
-				else
-				{
-					FLoreSourceControlState NewState = ToUnchangedState(AbsolutePath, DateTimeNow);
-					NewState.bAtHead = false;
+		OutMessages.Append(MoveTemp(HeadMessages));
+		OutWarnings.Append(MoveTemp(HeadWarnings));
+		OutErrors.Append(MoveTemp(HeadErrors));
+	}
 
-					States.Emplace(AbsolutePath, MoveTemp(NewState));
-				}
-			}
-		}
+	if (bDoFileStatus && !bHasFileStatus)
+	{
+		return false;
 	}
 
 	OutStates.Empty();
-	OutStates.Reserve(FMath::Max(States.Num(), InFiles.Num()));
+	OutStates.Reserve(FMath::Max(FileStates.Num(), InFiles.Num()));
 
-	const bool bConstrained = InParameters.Contains(TEXT("--constrained"));
 	if (bConstrained)
 	{
 		// Report back everything LoreLib provided which was also requested.
 		for (const FString& AbsolutePath : InFiles)
 		{
-			if (FLoreSourceControlState* State = States.Find(AbsolutePath))
+			if (FLoreSourceControlState* State = FileStates.Find(AbsolutePath))
 			{
 				OutStates.Emplace(*State);
 			}
@@ -6827,13 +6915,13 @@ bool RunRepositoryStatus(
 	else
 	{
 		// Report back everything LoreLib provided.
-		States.GenerateValueArray(OutStates);
+		FileStates.GenerateValueArray(OutStates);
 	}
 
 	// Report back default information for everything requested but for which LoreLib didn't provide details for.
 	for (const FString& File : InFiles)
 	{
-		if (!States.Contains(File))
+		if (!FileStates.Contains(File))
 		{
 			const FFileStatData StatData = IFileManager::Get().GetStatData(*File);
 
@@ -6866,24 +6954,46 @@ bool RunRepositoryStatus(
 		}
 	}
 
-	if (!bSkipLockStatus && InFiles.Num() > 0)
+	if (!bConstrained)
 	{
-		const FString& LocalBranchId = LoreSourceControlCached::GetLocalBranchId(InRepositoryRoot);
-		bHasLockStatus = LoreSourceControlHelpers::RunLockStatus(InRepositoryRoot, LocalBranchId, OutMessages, OutWarnings, OutErrors, OutStates);
+		// Without constrained, the reported files are only known after the file status.
+		TArray<FString> Files;
+		Helpers::ToFilenames(OutStates, Files);
+
+		if (!bSkipLockStatus)
+		{
+			const FString LocalBranchId = LoreSourceControlCached::GetLocalBranchId(InRepositoryRoot);
+			bHasLockStatus = LoreSourceControlHelpers::RunLockStatus(InRepositoryRoot, LocalBranchId, Files, OutMessages, OutWarnings, OutErrors, LockStates);
+		}
+
+		if (!bSkipHeadStatus)
+		{
+			bHasHeadStatus = LoreSourceControlHelpers::RunHeadStatus(InRepositoryRoot, Files, OutMessages, OutWarnings, OutErrors, HeadStates);
+		}
 	}
 
-	if (!bSkipHeadStatus && InFiles.Num() > 0)
+	if (bHasLockStatus)
 	{
-		bHasHeadStatus = LoreSourceControlHelpers::RunHeadStatus(InRepositoryRoot, OutMessages, OutWarnings, OutErrors, OutStates);
+		LoreSourceControlHelpers::CacheLockState(InRepositoryRoot, LockStates, OutStates);
+	}
+	if (bHasHeadStatus)
+	{
+		for (FLoreSourceControlState& State : OutStates)
+		{
+			State.bAtHead = !HeadStates.Contains(State.GetFilename());
+		}
 	}
 
 	for (FLoreSourceControlState& State : OutStates)
 	{
-		const FString& Filename = State.GetFilename();
+		// Differentiate between states with and without lock / head status.
+		State.bHasLockStatus = bHasLockStatus;
+		State.bHasHeadStatus = bHasHeadStatus;
 
 		// Differentiate between Merge / AutoMerge by seeing if the conflict files still exist on disk.
 		if (State.ConflictState == ELoreConflictState::Resolved && State.ResolveState == ELoreResolveState::Merge)
 		{
+			const FString& Filename = State.GetFilename();
 			const FString BaseFileLore = Filename + TEXT("~base");
 			const FString MineFileLore = Filename + TEXT("~mine");
 			const FString TheirsFileLore = Filename + TEXT("~theirs");
@@ -6894,10 +7004,6 @@ bool RunRepositoryStatus(
 				State.ResolveState = ELoreResolveState::AutoMerge;
 			}
 		}
-
-		// Differentiate between states with and without lock / head status.
-		State.bHasLockStatus = bHasLockStatus;
-		State.bHasHeadStatus = bHasHeadStatus;
 	}
 
 	return true;
