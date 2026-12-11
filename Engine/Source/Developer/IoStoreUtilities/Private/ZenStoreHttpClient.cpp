@@ -341,6 +341,7 @@ bool FZenStoreHttpClient::TryCreateOplogShard(FStringView InProjectId, FStringVi
 	// group.get answers existence and selection without touching the cached oplog info (TempDirPath).
 	bool bShardExists = false;
 	bool bShardIsSelectedBase = false;
+	bool bShardAbandoned = false;
 	int32 ResponseCode = OplogGroupRpc(InProjectId, InBaseOplogId, UTF8TEXTVIEW("group.get"), FStringView(), FUtf8StringView(),
 		EGroupRpcRetry::AnyTransportError, Response, ErrorCode, ErrorDetail);
 	if (ResponseCode >= 200 && ResponseCode < 300 && !Response)
@@ -360,6 +361,7 @@ bool FZenStoreHttpClient::TryCreateOplogShard(FStringView InProjectId, FStringVi
 			if (Member["oplog"].AsString().Equals(ShardId, ESearchCase::CaseSensitive))
 			{
 				bShardExists = true;
+				bShardAbandoned = Member["abandoned"].AsBool(false);
 			}
 		}
 		// The base is the group name itself while no member has been selected.
@@ -390,7 +392,14 @@ bool FZenStoreHttpClient::TryCreateOplogShard(FStringView InProjectId, FStringVi
 
 	if (bShardExists)
 	{
-		if (bCloneFromBase && bShardIsSelectedBase)
+		if (bShardAbandoned)
+		{
+			// An abandoned member is frozen and retired as soon as it stops being the group base, so writing into it fails
+			// partway through a cook: it is dropped and established again below like any other previous shard of the id.
+			UE_LOGF(LogZenStore, Warning, "Zen oplog shard '%ls/%ls' was abandoned by an earlier cook and is dropped before this cook establishes it; a shard id must not be reused after its shard is abandoned",
+				*FString(InProjectId), *FString(InShardOplogId));
+		}
+		else if (bCloneFromBase && bShardIsSelectedBase)
 		{
 			// A clone of the base onto itself would be identical, so the shard is kept.
 			UE_LOGF(LogZenStore, Display, "Zen oplog shard '%ls/%ls' is the selected base of group '%ls' and is reused as is",

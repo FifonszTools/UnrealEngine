@@ -62,7 +62,8 @@ public:
 	 * Establish shard InShardOplogId in the oplog group InBaseOplogId. With bAllowCreate a previous shard of the same
 	 * id is dropped and the shard is created as a clone of the group base (bCloneFromBase) or empty. When cloning, a
 	 * missing base is first created empty with InBaseOplogLifetimeMarkerPath as its gc marker. A shard that is itself the selected base
-	 * is reused when cloning, reported through bOutIsGroupBase. Without bAllowCreate (cook worker) the shard must
+	 * is reused when cloning, reported through bOutIsGroupBase, unless zenserver reports it abandoned, in which case it is
+	 * dropped like any other previous shard. Without bAllowCreate (cook worker) the shard must
 	 * already exist. A create whose reply was lost is a failure. Shards carry no gc marker file. Establishing a shard is
 	 * the only time this client deletes one (the previous shard of the same id, selected base included, which makes the
 	 * group fall back to its legacy oplog until this cook selects again); afterwards the caller of the cook abandons it.
