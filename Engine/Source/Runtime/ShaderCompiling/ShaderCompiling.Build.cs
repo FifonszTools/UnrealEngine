@@ -27,6 +27,7 @@ public class ShaderCompiling : ModuleRules
 			"DerivedDataCache",
 			"DistributedBuildInterface",
 			"MaterialShaderQualitySettings",
+			"Shaders",
 			"TargetPlatform",
 		]);
 

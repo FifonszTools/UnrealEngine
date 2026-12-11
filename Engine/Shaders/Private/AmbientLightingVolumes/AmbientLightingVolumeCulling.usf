@@ -31,17 +31,17 @@ void AmbientLightingVolumeWorldCullingCS(uint3 DispatchThreadId : SV_DispatchThr
 	const float3 VoxelMax = lerp(ALVTranslatedWorldCullingAABBMin, ALVTranslatedWorldCullingAABBMax, MaxVoxelLerp);
 
 	uint ALVCount = 0;
-#if PROJECT_AMBIENTLIGHTINGVOLUME_SINGLE_VOLUME_PER_VOXEL
-	uint KeptInstanceIndexPlusOne = 0;
+#if ALV_WORLD_CULLING_COMPACT_LAYOUT_VOLUMES_PER_VOXEL
+	const uint MaxVolumesPerVoxel = ALV_WORLD_CULLING_COMPACT_LAYOUT_VOLUMES_PER_VOXEL;
+	uint InstanceIndices = 0;
+#else
+	const uint MaxVolumesPerVoxel = ALVWorldCullingMaxVoxelInstanceCount;
 #endif
+
 	// Instances are sorted highest priority first, so stopping at the limit skips the lower priority volumes.
 	for (uint ALVIndex = 0; ALVIndex < ALVInstcount; ++ALVIndex)
 	{
-#if PROJECT_AMBIENTLIGHTINGVOLUME_SINGLE_VOLUME_PER_VOXEL
-		if (ALVCount == 1)
-#else
-		if (ALVCount == ALVWorldCullingMaxVoxelInstanceCount)
-#endif
+		if (ALVCount == MaxVolumesPerVoxel)
 		{
 			break;
 		}
@@ -50,20 +50,25 @@ void AmbientLightingVolumeWorldCullingCS(uint3 DispatchThreadId : SV_DispatchThr
 		const float3 ALVMax = AmbientLightingVolumeCullingDataBuffer[ALVIndex * ALV_CULLING_FLOAT4_PER_INSTANCE + 1].xyz;
 		if (all(ALVMin <= VoxelMax) && all(ALVMax >= VoxelMin))
 		{
-#if PROJECT_AMBIENTLIGHTINGVOLUME_SINGLE_VOLUME_PER_VOXEL
-			KeptInstanceIndexPlusOne = 1 + ALVIndex;
+			// Instance indices are stored past the null instance, so that 0 marks an empty slot.
+			const uint StoredIndex = ALV_NULL_INSTANCE_COUNT + ALVIndex;
+
+#if ALV_WORLD_CULLING_COMPACT_LAYOUT_VOLUMES_PER_VOXEL == 1
+			// ALVCount is always 0 here, which makes this equivalent to the two volume branch, but the compiler can't fold the shift on its own.
+			InstanceIndices = StoredIndex;
+#elif ALV_WORLD_CULLING_COMPACT_LAYOUT_VOLUMES_PER_VOXEL == 2
+			InstanceIndices |= StoredIndex << (ALVCount * ALV_COMPACT_LAYOUT_INSTANCE_INDEX_BITS);
 #else
-			AmbientLightingVolumeWorldCullingDataTextureUAV[GetALVWorldCullingDataTexel(VoxelCoord, 1 + ALVCount)] = ALVIndex;
+			AmbientLightingVolumeWorldCullingDataTextureUAV[GetALVWorldCullingDataTexel(VoxelCoord, 1 + ALVCount)] = StoredIndex;
 #endif
 			ALVCount++;
 		}
 	}
 
-#if PROJECT_AMBIENTLIGHTINGVOLUME_SINGLE_VOLUME_PER_VOXEL
-	// At most one volume is kept per voxel in this mode, so slot 0 stores that volume's index plus one and zero means
-	// the voxel is empty. The lighting pass then reads the volume to apply with a single fetch instead of a count
-	// followed by an index.
-	AmbientLightingVolumeWorldCullingDataTextureUAV[GetALVWorldCullingDataTexel(VoxelCoord, 0)] = KeptInstanceIndexPlusOne;
+	// The compact layout stores the kept volumes' indices in slot 0 instead of the count, using ALV_COMPACT_LAYOUT_INSTANCE_INDEX_BITS bits per index, so that the
+	// lighting passes read them with a single fetch. The list layout stores the count in slot 0, and the indices follow in the list slots.
+#if ALV_WORLD_CULLING_COMPACT_LAYOUT_VOLUMES_PER_VOXEL
+	AmbientLightingVolumeWorldCullingDataTextureUAV[GetALVWorldCullingDataTexel(VoxelCoord, 0)] = InstanceIndices;
 #else
 	AmbientLightingVolumeWorldCullingDataTextureUAV[GetALVWorldCullingDataTexel(VoxelCoord, 0)] = ALVCount;
 #endif

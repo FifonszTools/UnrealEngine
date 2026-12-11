@@ -74,9 +74,13 @@ struct FAmbientLightingVolumeWorldCullingResponseData
 	UPROPERTY()
 	uint32 MaxVoxelInstanceCount = 0;
 
-	/** r.AmbientLightingVolume.SingleVolumePerVoxel: the voxels hold their only volume. */
+	/** r.AmbientLightingVolume.FixedVolumesPerVoxel: MaxVoxelInstanceCount is hardcoded at cook time. */
 	UPROPERTY()
-	bool bSingleVolumePerVoxel = false;
+	bool bFixedVolumesPerVoxel = false;
+
+	/** Mobile deferred lighting reads ALVs from the texture baked by RenderMobileAmbientLightingVolumeBakedTints() instead of sampling world culling directly. */
+	UPROPERTY()
+	bool bBakedTints = false;
 };
 
 namespace UE::Renderer::AmbientLightingVolume

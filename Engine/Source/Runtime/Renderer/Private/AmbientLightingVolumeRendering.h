@@ -34,7 +34,7 @@ BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FAmbientLightingVolumeUniformParameters, )
 	SHADER_PARAMETER_RDG_TEXTURE_SRV(Texture3D<uint>, AmbientLightingVolumeWorldCullingDataTexture)
 
 	// See FAmbientLightingVolumeGPUInstanceData for the layout.
-	SHADER_PARAMETER_RDG_UNIFORM_BLOCK(uint4, AmbientLightingVolumeInstances, 384) // ALV_INSTANCE_DATA_UINT4_COUNT
+	SHADER_PARAMETER_RDG_UNIFORM_BLOCK(uint4, AmbientLightingVolumeInstances, 390) // ALV_INSTANCE_DATA_UINT4_COUNT
 END_GLOBAL_SHADER_PARAMETER_STRUCT()
 
 /*=============================================================================
@@ -116,7 +116,7 @@ struct FAmbientLightingVolumeViewData
 bool ProjectSupportsAmbientLightingVolumes(FStaticShaderPlatform Platform);
 bool PlatformSupportsAmbientLightingVolumesOnLumen(FStaticShaderPlatform Platform);
 bool PlatformSupportsDiffuseFromCapture(FStaticShaderPlatform Platform);
-bool PlatformUsesAmbientLightingVolumeSingleVolumePerVoxel(FStaticShaderPlatform Platform);
+uint32 GetAmbientLightingVolumeFixedVolumesPerVoxel(FStaticShaderPlatform Platform);
 bool ShouldRenderAmbientLightingVolume(const FScene* Scene, const FSceneViewFamily& SceneViewFamily);
 
 // r.AmbientLightingVolume.MaxInstanceCount, clamped to what the GPU instance data can hold.
@@ -124,6 +124,12 @@ uint32 GetAmbientLightingVolumeMaxInstanceCount();
 
 // The capacity of a world culling voxel.
 uint32 GetAmbientLightingVolumeWorldCullingMaxVoxelInstanceCount(FStaticShaderPlatform Platform);
+
+// Whether the world culling voxels use the compact layout, which stores the instance indices directly instead of a count followed by a list.
+bool AmbientLightingVolumeUsesCompactLayout(FStaticShaderPlatform Platform);
+
+// Whether mobile deferred lighting reads ALVs from the texture baked by RenderMobileAmbientLightingVolumeBakedTints() instead of sampling world culling directly.
+bool AmbientLightingVolumeUsesMobileBakedTints(FStaticShaderPlatform Platform, bool bMobileMultiView);
 
 // Fills UniformParameters with no instance and dummy culling resources, for passes embedding the struct in their own uniform buffer when the view has no ambient lighting volume data.
 void SetDummyAmbientLightingVolumeUniformParameters(FRDGBuilder& GraphBuilder, FAmbientLightingVolumeUniformParameters& UniformParameters);

@@ -56,7 +56,9 @@ static TAutoConsoleVariable<int32> CVarAmbientLightingVolumeWorldCullingVertical
 
 static TAutoConsoleVariable<int32> CVarAmbientLightingVolumeWorldCullingMaxVoxelInstanceCount(
 	TEXT("r.AmbientLightingVolume.WorldCullingMaxVoxelInstanceCount"), 8,
-	TEXT("Maximum number of ambient lighting volumes to store per world culling voxel after culling. The remaining ones are dropped based on distance and priority. Hard capped to ALV_MAX_INSTANCE_COUNT (64)."),
+	TEXT("Maximum number of ambient lighting volumes to store per world culling voxel after culling. The remaining ones are dropped based on distance and priority. Hard capped to ALV_MAX_INSTANCE_COUNT (64).\n")
+	TEXT("With 1 or 2, world culling and shaders select the compact layout at runtime, the same layouts r.AmbientLightingVolume.FixedVolumesPerVoxel compiles in, and the mobile deferred baked tints pass is skipped.\n")
+	TEXT("Larger values build a per voxel list. Ignored when r.AmbientLightingVolume.FixedVolumesPerVoxel is set."),
 	ECVF_RenderThreadSafe);
 
 static TAutoConsoleVariable<int32> CVarAmbientLightingVolumeEnableForLumen(
@@ -64,11 +66,13 @@ static TAutoConsoleVariable<int32> CVarAmbientLightingVolumeEnableForLumen(
 	TEXT("When enabled, Ambient Lighting Volumes also modulate the global illumination contribution evaluated by Lumen (HW and SW ray tracing). Default disabled."),
 	ECVF_ReadOnly | ECVF_RenderThreadSafe);
 
-static TAutoConsoleVariable<int32> CVarAmbientLightingVolumeSingleVolumePerVoxel(
-	TEXT("r.AmbientLightingVolume.SingleVolumePerVoxel"), 0,
-	TEXT("Reduces ALV cost on low end platforms. The world culling pass keeps a single volume per voxel, which shaders read with one fetch instead of looping over a list.\n")
-	TEXT("Overlapping volumes don't blend, since each voxel only applies its highest priority volume, so partial overlaps can show voxel sized seams.\n")
-	TEXT("Overrides r.AmbientLightingVolume.WorldCullingMaxVoxelInstanceCount to 1, and disables the mobile deferred baked tints pass.\n")
+static TAutoConsoleVariable<int32> CVarAmbientLightingVolumeFixedVolumesPerVoxel(
+	TEXT("r.AmbientLightingVolume.FixedVolumesPerVoxel"), 0,
+	TEXT("Reduces ALV cost on low end platforms. The world culling pass keeps a fixed number of volumes per voxel, which shaders read with one fetch instead of looping over a list.\n")
+	TEXT(" 0: off, r.AmbientLightingVolume.WorldCullingMaxVoxelInstanceCount selects the compact or list layout at runtime (default)\n")
+	TEXT(" 1: keep the highest priority volume. Overlapping volumes don't blend, so partial overlaps can show voxel sized seams.\n")
+	TEXT(" 2: keep the two highest priority volumes. Seams only show where three or more volumes overlap.\n")
+	TEXT("Both 1 and 2 override r.AmbientLightingVolume.WorldCullingMaxVoxelInstanceCount, compile out the other layouts and disable the mobile deferred baked tints pass.\n")
 	TEXT("Set it per platform in Engine.ini. Shaders are recompiled when it changes."),
 	ECVF_ReadOnly | ECVF_RenderThreadSafe);
 
@@ -99,15 +103,25 @@ static uint32 GetAmbientLightingVolumeWorldCullingVerticalSubdivision()
 
 uint32 GetAmbientLightingVolumeWorldCullingMaxVoxelInstanceCount(FStaticShaderPlatform Platform)
 {
-	if (PlatformUsesAmbientLightingVolumeSingleVolumePerVoxel(Platform))
+	if (const uint32 FixedVolumesPerVoxel = GetAmbientLightingVolumeFixedVolumesPerVoxel(Platform))
 	{
-		return 1;
+		return FixedVolumesPerVoxel;
 	}
 
 	// This is the per voxel list length, not the submitted instance count (which is bounded by ALV_MAX_INSTANCE_COUNT).
 	// We do not allow more than 255 instances since culled indices might be stored as u8 values.
 	static_assert(ALV_MAX_INSTANCE_COUNT <= 255, "Culled instance indices might be stored as u8 values.");
 	return FMath::Clamp((uint32)CVarAmbientLightingVolumeWorldCullingMaxVoxelInstanceCount.GetValueOnRenderThread(), 1u, (uint32)ALV_MAX_INSTANCE_COUNT);
+}
+
+bool AmbientLightingVolumeUsesCompactLayout(FStaticShaderPlatform Platform)
+{
+	return GetAmbientLightingVolumeWorldCullingMaxVoxelInstanceCount(Platform) <= ALV_COMPACT_LAYOUT_MAX_VOLUMES_PER_VOXEL;
+}
+
+bool AmbientLightingVolumeUsesMobileBakedTints(FStaticShaderPlatform Platform, bool bMobileMultiView)
+{
+	return IsMobilePlatform(Platform) && IsMobileDeferredShadingEnabled(Platform) && !bMobileMultiView && !AmbientLightingVolumeUsesCompactLayout(Platform);
 }
 
 
@@ -131,12 +145,12 @@ bool PlatformSupportsDiffuseFromCapture(FStaticShaderPlatform Platform)
 	return ProjectSupportsAmbientLightingVolumes(Platform) && DiffuseFromCaptureIniValue.Get(Platform);
 }
 
-// Must match how PROJECT_AMBIENTLIGHTINGVOLUME_SINGLE_VOLUME_PER_VOXEL is set in ShaderCompiler.cpp
-// and how the "ALVSNGV" shader map key is appended in Shader.cpp.
-bool PlatformUsesAmbientLightingVolumeSingleVolumePerVoxel(FStaticShaderPlatform Platform)
+// Must match how PROJECT_AMBIENTLIGHTINGVOLUME_FIXED_VOLUMES_PER_VOXEL is set in GlobalBeginCompileShader.cpp
+// and how the "ALVFVPV" shader map key is appended in Shader.cpp.
+uint32 GetAmbientLightingVolumeFixedVolumesPerVoxel(FStaticShaderPlatform Platform)
 {
-	static FShaderPlatformCachedIniValue<int32> SingleVolumePerVoxelIniValue(TEXT("r.AmbientLightingVolume.SingleVolumePerVoxel"));
-	return ProjectSupportsAmbientLightingVolumes(Platform) && SingleVolumePerVoxelIniValue.Get(Platform) > 0;
+	static FShaderPlatformCachedIniValue<int32> FixedVolumesPerVoxelIniValue(TEXT("r.AmbientLightingVolume.FixedVolumesPerVoxel"));
+	return ProjectSupportsAmbientLightingVolumes(Platform) ? (uint32)FMath::Clamp(FixedVolumesPerVoxelIniValue.Get(Platform), 0, ALV_COMPACT_LAYOUT_MAX_VOLUMES_PER_VOXEL) : 0;
 }
 
 bool ShouldRenderAmbientLightingVolume(const FScene* Scene, const FSceneViewFamily& SceneViewFamily)
@@ -161,31 +175,32 @@ DECLARE_GPU_STAT(AmbientLightingVolumes);
 
 IMPLEMENT_GLOBAL_SHADER_PARAMETER_STRUCT(FAmbientLightingVolumeUniformParameters, "ALV");
 
-static_assert(ALV_INSTANCE_DATA_UINT4_COUNT == 384, "Must match the AmbientLightingVolumeInstances uniform block size.");
+static_assert(ALV_INSTANCE_DATA_UINT4_COUNT == 390, "Must match the AmbientLightingVolumeInstances uniform block size.");
 
 // Always sized for the full uniform block, which a real UBO binding must cover. Instances past InstanceCount are left uninitialized.
+// InstanceData starts with the null instance, followed by InstanceCount instances.
 static FRDGBufferSRVRef CreateAmbientLightingVolumeInstanceUniformBlock(FRDGBuilder& GraphBuilder, const FAmbientLightingVolumeGPUInstanceData* InstanceData, uint32 InstanceCount)
 {
 	check(InstanceCount > 0 && InstanceCount <= ALV_MAX_INSTANCE_COUNT);
 	FRDGBufferDesc Desc = FRDGBufferDesc::CreateStructuredDesc(sizeof(FUintVector4), ALV_INSTANCE_DATA_UINT4_COUNT);
 	Desc.Usage |= EBufferUsageFlags::UniformBuffer;
 	FRDGBufferRef Buffer = GraphBuilder.CreateBuffer(Desc, TEXT("AmbientLightingVolume.GPUInstanceData"));
-	GraphBuilder.QueueBufferUpload(Buffer, InstanceData, sizeof(FAmbientLightingVolumeGPUInstanceData) * InstanceCount, ERDGInitialDataFlags::NoCopy);
+	GraphBuilder.QueueBufferUpload(Buffer, InstanceData, sizeof(FAmbientLightingVolumeGPUInstanceData) * (ALV_NULL_INSTANCE_COUNT + InstanceCount), ERDGInitialDataFlags::NoCopy);
 	return GraphBuilder.CreateSRV(Buffer);
 }
 
 static void SetDummyAmbientLightingVolumeUniformParameters(FRDGBuilder& GraphBuilder, FAmbientLightingVolumeUniformParameters& UniformParameters, FRDGTextureSRVRef WorldCullingDataTextureSRV)
 {
 	UniformParameters.AmbientLightingVolumeInstanceCount = 0;
-	// With r.AmbientLightingVolume.SingleVolumePerVoxel, SampleAmbientLightingVolumesFromWorld() reads the first instance without testing
-	// whether the voxel holds one. A zeroed instance has a falloff scale of zero, which makes its coverage zero at every position.
+	// The dummy block is zeroed, so it also provides the null instance that empty world culling slots point to.
 	UniformParameters.AmbientLightingVolumeInstances = GUniformBlockDummyBuffer->GetSRV(GraphBuilder);
 
 	UniformParameters.AmbientLightingVolumeWorldCullingDataTextureResolution = FUintVector3(1, 1, 1);
 	UniformParameters.AmbientLightingVolumeWorldCullingDataTextureResolutionInv = FVector3f(1.0f, 1.0f, 1.0f);
 	UniformParameters.AmbientLightingVolumeTranslatedWorldCullingAABBMin = FVector3f::Zero();
 	UniformParameters.AmbientLightingVolumeTranslatedWorldCullingAABBMax = FVector3f::One();
-	UniformParameters.AmbientLightingVolumeWorldCullingMaxVoxelInstanceCount = 0;
+	// Above ALV_COMPACT_LAYOUT_MAX_VOLUMES_PER_VOXEL so that shaders select the list layout, which skips positions outside the dummy AABB.
+	UniformParameters.AmbientLightingVolumeWorldCullingMaxVoxelInstanceCount = ALV_MAX_INSTANCE_COUNT;
 	UniformParameters.AmbientLightingVolumeWorldCullingDataTexture = WorldCullingDataTextureSRV;
 }
 
@@ -640,12 +655,24 @@ class FAmbientLightingVolumeWorldCullingCS : public FGlobalShader
 public:
 	const static uint32 GroupSize = 4;	// 4x4x4 threads, one per voxel of the 3D culling grid.
 
+	// Writes the compact layout with 1 or 2 volumes per voxel. 0 writes the per voxel list layout.
+	class FCompactLayoutVolumesPerVoxel : SHADER_PERMUTATION_RANGE_INT("ALV_WORLD_CULLING_COMPACT_LAYOUT_VOLUMES_PER_VOXEL", 0, ALV_COMPACT_LAYOUT_MAX_VOLUMES_PER_VOXEL + 1);
+	using FPermutationDomain = TShaderPermutationDomain<FCompactLayoutVolumesPerVoxel>;
+
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
 		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FAmbientLightingVolumeUniformParameters, ALV)
 		SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<float4>, AmbientLightingVolumeCullingDataBuffer)
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture3D<uint>, AmbientLightingVolumeWorldCullingDataTextureUAV)
 	END_SHADER_PARAMETER_STRUCT()
+
+	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
+	{
+		// r.AmbientLightingVolume.FixedVolumesPerVoxel=1 and 2 each use a single layout. Otherwise, the layout is selected at runtime.
+		const FPermutationDomain PermutationVector(Parameters.PermutationId);
+		const uint32 FixedVolumesPerVoxel = GetAmbientLightingVolumeFixedVolumesPerVoxel(Parameters.Platform);
+		return FixedVolumesPerVoxel == 0 || PermutationVector.Get<FCompactLayoutVolumesPerVoxel>() == int32(FixedVolumesPerVoxel);
+	}
 
 	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
 	{
@@ -673,7 +700,10 @@ static void AmbientLightingVolumeViewWorldCullingPass(FViewInfo& View, FRDGBuild
 	const FIntVector NumGroups = FIntVector::DivideAndRoundUp(FIntVector(WorldCullingResolution.X, WorldCullingResolution.Y, WorldCullingResolution.Z), FAmbientLightingVolumeWorldCullingCS::GroupSize);
 
 	ERDGPassFlags PassFlag = GetAmbientLightingVolumeWorldCullingUseAsync() ? ERDGPassFlags::AsyncCompute : ERDGPassFlags::Compute;
-	TShaderMapRef<FAmbientLightingVolumeWorldCullingCS> ComputeShader(View.ShaderMap);
+	FAmbientLightingVolumeWorldCullingCS::FPermutationDomain PermutationVector;
+	const uint32 MaxVoxelInstanceCount = GetAmbientLightingVolumeWorldCullingMaxVoxelInstanceCount(View.GetShaderPlatform());
+	PermutationVector.Set<FAmbientLightingVolumeWorldCullingCS::FCompactLayoutVolumesPerVoxel>(AmbientLightingVolumeUsesCompactLayout(View.GetShaderPlatform()) ? int32(MaxVoxelInstanceCount) : 0);
+	TShaderMapRef<FAmbientLightingVolumeWorldCullingCS> ComputeShader(View.ShaderMap, PermutationVector);
 	FComputeShaderUtils::AddPass(GraphBuilder, RDG_EVENT_NAME("AmbientLightingVolume.WorldCulling"), PassFlag, ComputeShader, PassParameters, NumGroups);
 }
 
@@ -846,13 +876,14 @@ static void CreateViewAmbientLightingVolumeBufferSRV(const FScene* Scene, FViewI
 	FBox3d TranslatedWorldAABB(EForceInit::ForceInit);
 
 	// 2. Build the final GPU data in sorted order: packed instances go to the instance uniform block, AABBs to the culling buffer.
-	FAmbientLightingVolumeGPUInstanceData* InstanceData = (FAmbientLightingVolumeGPUInstanceData*)GraphBuilder.Alloc(sizeof(FAmbientLightingVolumeGPUInstanceData) * FinalCount, 16);
+	FAmbientLightingVolumeGPUInstanceData* InstanceData = (FAmbientLightingVolumeGPUInstanceData*)GraphBuilder.Alloc(sizeof(FAmbientLightingVolumeGPUInstanceData) * (ALV_NULL_INSTANCE_COUNT + FinalCount), 16);
+	FMemory::Memzero(InstanceData[0]);
 	FVector4f* TranslatedWorldCullingData = (FVector4f*)GraphBuilder.Alloc(sizeof(FVector4f) * FinalCount * ALV_CULLING_FLOAT4_PER_INSTANCE, 16);
 	for (uint32 i = 0; i < FinalCount; ++i)
 	{
 		const FAmbientLightingVolumeSortKey SortedKey = SortKeys[i];
 		const int32 CompactedIndex = int32(SortedKey.AmbientLightVolume.Index);
-		InstanceData[i] = UnsortedInstanceData[CompactedIndex];
+		InstanceData[ALV_NULL_INSTANCE_COUNT + i] = UnsortedInstanceData[CompactedIndex];
 
 		// Only extend the world voxel culling AABB if that volume needs to be accounted for.
 		const FBox3d WorldAABB = UnsortedWorldAABB[CompactedIndex];
@@ -888,20 +919,23 @@ static void CreateViewAmbientLightingVolumeBufferSRV(const FScene* Scene, FViewI
 		TranslatedWorldCullingData, FinalCount * ALV_CULLING_FLOAT4_PER_INSTANCE * sizeof(FVector4f), ERDGInitialDataFlags::NoCopy);
 	View.AmbientLightingVolumeViewData.GPUInstanceCullingDataBufferSRV = GraphBuilder.CreateSRV(View.AmbientLightingVolumeViewData.GPUInstanceCullingDataBuffer, PF_A32B32G32R32F);
 
-	EPixelFormat CullingDataFormat = PF_R8_UINT;
+	const uint32 AmbientLightingVolumeWorldCullingMaxVoxelInstanceCount = GetAmbientLightingVolumeWorldCullingMaxVoxelInstanceCount(View.GetShaderPlatform());
+
+	// With two volumes per voxel, the compact layout stores both instance indices in a single 16 bit texel, using ALV_COMPACT_LAYOUT_INSTANCE_INDEX_BITS bits per index.
+	static_assert(ALV_MAX_INSTANCE_COUNT < (1 << ALV_COMPACT_LAYOUT_INSTANCE_INDEX_BITS) && ALV_COMPACT_LAYOUT_MAX_VOLUMES_PER_VOXEL * ALV_COMPACT_LAYOUT_INSTANCE_INDEX_BITS <= 16, "Compact layout instance indices must fit in R16.");
+	EPixelFormat CullingDataFormat = AmbientLightingVolumeWorldCullingMaxVoxelInstanceCount == 2 ? PF_R16_UINT : PF_R8_UINT;
 	if (!UE::PixelFormat::HasCapabilities(CullingDataFormat, EPixelFormatCapabilities::UAV))
 	{
-		// Some mobile platforms do not support UAV onto R8. A 32bit format is required.
-		CullingDataFormat = PF_R8G8B8A8_UINT;
+		// Some mobile platforms do not support UAV onto R8 or R16. A 32bit single channel format is required to keep both compact layout instance indices.
+		CullingDataFormat = PF_R32_UINT;
 		check(UE::PixelFormat::HasCapabilities(CullingDataFormat, EPixelFormatCapabilities::UAV));
 	}
 
 	// Create the 3D texture that will contain the world culled result: a block of depth slices with the per voxel instance count, followed by one block of depth slices per culled instance index.
-	const uint32 AmbientLightingVolumeWorldCullingMaxVoxelInstanceCount = GetAmbientLightingVolumeWorldCullingMaxVoxelInstanceCount(View.GetShaderPlatform());
 	uint32 AmbientLightingVolumeWorldCullingSliceCount = AmbientLightingVolumeWorldCullingMaxVoxelInstanceCount + 1; // +1 because the first block of depth slices is the culled instance count
-	if (PlatformUsesAmbientLightingVolumeSingleVolumePerVoxel(View.GetShaderPlatform()))
+	if (AmbientLightingVolumeUsesCompactLayout(View.GetShaderPlatform()))
 	{
-		// The first block of depth slices stores the voxel's instance index plus one instead of the count, so no other block is needed.
+		// The compact layout stores the voxel's instance indices in the first block of depth slices instead of the count, so no other block is needed.
 		AmbientLightingVolumeWorldCullingSliceCount = 1;
 	}
 
@@ -1004,7 +1038,7 @@ public:
 		return IsMobilePlatform(Parameters.Platform)
 			&& IsMobileDeferredShadingEnabled(Parameters.Platform)
 			&& ProjectSupportsAmbientLightingVolumes(Parameters.Platform)
-			&& !PlatformUsesAmbientLightingVolumeSingleVolumePerVoxel(Parameters.Platform);	// The lighting passes read the voxel's volume directly, so nothing is baked.
+			&& GetAmbientLightingVolumeFixedVolumesPerVoxel(Parameters.Platform) == 0;	// The lighting passes sample the compact layout directly, so nothing is baked.
 	}
 
 	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
@@ -1030,13 +1064,12 @@ void RenderMobileAmbientLightingVolumeBakedTints(
 	}
 
 	// Only add the pass when at least one view has visible volumes (InitAmbientLightingVolumesForViews already accounts for the project and runtime toggles).
-	bool bAnyViewHasVolumes = false;
+	bool bAnyViewBakesVolumes = false;
 	for (const FViewInfo& View : Views)
 	{
-		bAnyViewHasVolumes |= View.AmbientLightingVolumeViewData.GPUInstanceCount > 0;
+		bAnyViewBakesVolumes |= View.AmbientLightingVolumeViewData.GPUInstanceCount > 0 && AmbientLightingVolumeUsesMobileBakedTints(View.GetShaderPlatform(), bIsMobileMultiView);
 	}
-	// With r.AmbientLightingVolume.SingleVolumePerVoxel, the lighting passes sample the volumes directly, so nothing is baked.
-	if (!bAnyViewHasVolumes || PlatformUsesAmbientLightingVolumeSingleVolumePerVoxel(Views[0].GetShaderPlatform()))
+	if (!bAnyViewBakesVolumes)
 	{
 		return;
 	}

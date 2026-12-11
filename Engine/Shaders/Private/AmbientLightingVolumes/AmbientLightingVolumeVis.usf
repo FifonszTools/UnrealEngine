@@ -77,7 +77,7 @@ void AmbientLightingVolumeWorldCullingClassifyPS(
 				{
 					if (IntersectingCount >= uint(DebugALVCount))
 					{
-						bDroppedVolumeCoversPixel = bDroppedVolumeCoversPixel || GetAmbientLightingVolumeCoverage(GetAmbientLightingVolumeGPUInstanceData(ALVIndex), TranslatedWorldPosition) > 0.0f;
+						bDroppedVolumeCoversPixel = bDroppedVolumeCoversPixel || GetAmbientLightingVolumeCoverage(GetAmbientLightingVolumeGPUInstanceData(ALV_NULL_INSTANCE_COUNT + ALVIndex), TranslatedWorldPosition) > 0.0f;
 					}
 					IntersectingCount++;
 				}
@@ -125,7 +125,6 @@ int2 ClassificationSize;
 float2 OutputToClassificationScale;
 float2 OutputToClassificationBias;
 uint MaxVoxelInstanceCount;
-uint bSingleVolumePerVoxel;
 uint bMissingLightingAlternateColor;
 
 void AmbientLightingVolumeWorldCullingVisualizePS(
@@ -147,18 +146,10 @@ void AmbientLightingVolumeWorldCullingVisualizePS(
 		if (VolumeCount > 0)
 		{
 			Coverage = 0.5;
-			if (bSingleVolumePerVoxel)
-			{
-				// The voxel holds its only volume, which is shown in cyan.
-				DebugColor = HUE_2_LinearRGB(ALV_VIS_SINGLE_VOLUME_HUE);
-			}
-			else
-			{
-				// Display complexity with a hue ramp from cyan for a single volume to orange for a full voxel.
-				// A capacity of one volume keeps cyan, like the single volume per voxel mode.
-				const float FillRatio = MaxVoxelInstanceCount > 1 ? saturate(float(VolumeCount - 1) / float(MaxVoxelInstanceCount - 1)) : 0.0f;
-				DebugColor = HUE_2_LinearRGB(lerp(ALV_VIS_SINGLE_VOLUME_HUE, ALV_VIS_FULL_VOXEL_HUE, FillRatio));
-			}
+			// Display complexity with a hue ramp from cyan for a single volume to orange for a full voxel.
+			// A capacity of one volume keeps cyan.
+			const float FillRatio = MaxVoxelInstanceCount > 1 ? saturate(float(VolumeCount - 1) / float(MaxVoxelInstanceCount - 1)) : 0.0f;
+			DebugColor = HUE_2_LinearRGB(lerp(ALV_VIS_SINGLE_VOLUME_HUE, ALV_VIS_FULL_VOXEL_HUE, FillRatio));
 		}
 		else
 		{

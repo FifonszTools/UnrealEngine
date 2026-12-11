@@ -885,9 +885,9 @@ static void RenderDirectionalLight(
 	const bool bDynamicSkyLight = Scene.GetExtension<FReflectionEnvironmentSceneExtension>().HasDynamicSkyLight();
 	const bool bEnableSkyLight = bDynamicSkyLight && View.Family->EngineShowFlags.As<FLightingShowFlags>().SkyLighting;
 	const bool bDynamicShadows = DirectionalLight.Proxy->CastsDynamicShadow() && View.Family->EngineShowFlags.As<FLightingShowFlags>().DynamicShadows;
-	// A single volume per voxel is never baked, but the lighting passes still sample it directly unless mobile multi-view is enabled.
+	// The compact layout is never baked, but the lighting passes still sample it directly unless mobile multi-view is enabled.
 	const bool bEnableALVs = AmbientLightingVolumeBakedTints.AmbientLightingVolumeBakedTintsEnabled > 0
-		|| (PlatformUsesAmbientLightingVolumeSingleVolumePerVoxel(View.GetShaderPlatform()) && !View.Aspects.IsMobileMultiViewEnabled() && View.AmbientLightingVolumeViewData.GPUInstanceCount > 0);
+		|| (AmbientLightingVolumeUsesCompactLayout(View.GetShaderPlatform()) && !View.Aspects.IsMobileMultiViewEnabled() && View.AmbientLightingVolumeViewData.GPUInstanceCount > 0);
 
 	// Add to emissive in SceneColor
 	if (bInlineReflectionAndSky && !bDynamicSkyLight)

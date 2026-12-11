@@ -32,6 +32,7 @@
 #include "ShaderPlatformCachedIniValue.h"
 #include "ShaderPlatformCaps.h"
 #include "ShaderPlatformConfig.h"
+#include "AmbientLightingVolumeDefinitions.h"
 #include "ColorManagement/ColorSpace.h"
 
 #if WITH_EDITORONLY_DATA
@@ -2479,12 +2480,14 @@ void ShaderMapAppendKey(EShaderPlatform Platform, FShaderKeyGenerator& KeyGen)
 			KeyGen.Append(TEXT("ALVLMN"));
 		}
 
-		static FShaderPlatformCachedIniValue<int32> SingleVolumePerVoxelIniValue(TEXT("r.AmbientLightingVolume.SingleVolumePerVoxel"));
-		const bool bAmbientLightingVolumeSingleVolumePerVoxel = SingleVolumePerVoxelIniValue.Get(Platform) > 0;
-		if (bAmbientLightingVolumeSingleVolumePerVoxel)
+		static FShaderPlatformCachedIniValue<int32> FixedVolumesPerVoxelIniValue(TEXT("r.AmbientLightingVolume.FixedVolumesPerVoxel"));
+		const int32 AmbientLightingVolumeFixedVolumesPerVoxel = FMath::Clamp(FixedVolumesPerVoxelIniValue.Get(Platform), 0, ALV_COMPACT_LAYOUT_MAX_VOLUMES_PER_VOXEL);
+		if (AmbientLightingVolumeFixedVolumesPerVoxel > 0)
 		{
 			KeyGen.AppendSeparator();
-			KeyGen.Append(TEXT("ALVSNGV"));
+			KeyGen.Append(TEXT("ALVFVPV"));
+			KeyGen.AppendSeparator();
+			KeyGen.Append(AmbientLightingVolumeFixedVolumesPerVoxel);
 		}
 	}
 

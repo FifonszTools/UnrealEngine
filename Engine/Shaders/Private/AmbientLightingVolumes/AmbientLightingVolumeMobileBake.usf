@@ -23,7 +23,7 @@ void AmbientLightingVolumeMobileBakeTintsPS(
 	if (DeviceZ > 0.0f) // Skip the far plane (sky) where the reconstructed position is not finite where lighting is skipped anyway.
 	{
 		const float3 TranslatedWorldPosition = SvPositionToTranslatedWorld(float4(PixelSVPos, DeviceZ, 1.0f));
-		ALVSample = SampleAmbientLightingVolumesFromWorld(TranslatedWorldPosition);
+		ALVSample = SampleAmbientLightingVolumesFromVoxelList(TranslatedWorldPosition);
 	}
 
 	OutPackedTints = PackALVSample(ALVSample);

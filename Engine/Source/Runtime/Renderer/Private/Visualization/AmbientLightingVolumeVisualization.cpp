@@ -72,7 +72,6 @@ class FAmbientLightingVolumeWorldCullingVisualizePS : public FGlobalShader
 		SHADER_PARAMETER(FVector2f, OutputToClassificationScale)
 		SHADER_PARAMETER(FVector2f, OutputToClassificationBias)
 		SHADER_PARAMETER(uint32, MaxVoxelInstanceCount)
-		SHADER_PARAMETER(uint32, bSingleVolumePerVoxel)
 		SHADER_PARAMETER(uint32, bMissingLightingAlternateColor)
 		RENDER_TARGET_BINDING_SLOTS()
 	END_SHADER_PARAMETER_STRUCT()
@@ -271,7 +270,8 @@ namespace UE::Renderer::AmbientLightingVolume
 			FAmbientLightingVolumeWorldCullingResponseData Data;
 			Data.InstanceCount = View.AmbientLightingVolumeViewData.GPUInstanceCount;
 			Data.MaxVoxelInstanceCount = GetAmbientLightingVolumeWorldCullingMaxVoxelInstanceCount(View.GetShaderPlatform());
-			Data.bSingleVolumePerVoxel = PlatformUsesAmbientLightingVolumeSingleVolumePerVoxel(View.GetShaderPlatform());
+			Data.bFixedVolumesPerVoxel = GetAmbientLightingVolumeFixedVolumesPerVoxel(View.GetShaderPlatform()) > 0;
+			Data.bBakedTints = Data.InstanceCount > 0 && AmbientLightingVolumeUsesMobileBakedTints(View.GetShaderPlatform(), View.Aspects.IsMobileMultiViewEnabled());
 
 			// Without submitted volumes there's nothing to classify, but the data still tells why.
 			FScreenPassTexture Classification;
@@ -423,7 +423,6 @@ namespace UE::Renderer::AmbientLightingVolume::ViewModes
 			PassParameters->OutputToClassificationScale = CropUVRect.GetSize() * FVector2f(Classification.ViewRect.Size()) / FVector2f(OverlaySize);
 			PassParameters->OutputToClassificationBias = CropUVRect.Min * FVector2f(Classification.ViewRect.Size());
 			PassParameters->MaxVoxelInstanceCount = Data.MaxVoxelInstanceCount;
-			PassParameters->bSingleVolumePerVoxel = Data.bSingleVolumePerVoxel;
 			PassParameters->bMissingLightingAlternateColor = FMath::Frac(View.Family->Time.GetRealTimeSeconds()) >= 0.5;
 			PassParameters->RenderTargets[0] = FRenderTargetBinding(Overlay, ERenderTargetLoadAction::ENoAction);
 
@@ -444,8 +443,9 @@ namespace UE::Renderer::AmbientLightingVolume::ViewModes
 				Canvas.DrawShadowedString(50.0, 70.0, TEXT("Visible Instance Count"), GEngine->GetLargeFont(), FLinearColor::White);
 				Canvas.DrawShadowedString(220.0, 70.0, *Text, GEngine->GetLargeFont(), FLinearColor::White);
 
-				const FString ModeText = Data.bSingleVolumePerVoxel ? FString(TEXT("Hardcoded single volume per voxel")) : FString::Printf(TEXT("Up to %u volume(s) per voxel"), Data.MaxVoxelInstanceCount);
-				Canvas.DrawShadowedString(50.0, 90.0, *ModeText, GEngine->GetLargeFont(), Data.bSingleVolumePerVoxel ? FLinearColor::Yellow : FLinearColor::White);
+				const FString ModeText = FString::Printf(TEXT("Up to %u volume(s) per voxel%s%s"), Data.MaxVoxelInstanceCount,
+					Data.bFixedVolumesPerVoxel ? TEXT(" (hardcoded)") : TEXT(""), Data.bBakedTints ? TEXT(" (baked texture)") : TEXT(""));
+				Canvas.DrawShadowedString(50.0, 90.0, *ModeText, GEngine->GetLargeFont(), Data.bFixedVolumesPerVoxel ? FLinearColor::Yellow : FLinearColor::White);
 
 				const FLinearColor Orange(1.0f, 0.5f, 0.0f);
 				const FLinearColor Cyan(0.0f, 1.0f, 1.0f);
@@ -453,7 +453,7 @@ namespace UE::Renderer::AmbientLightingVolume::ViewModes
 				float KeyY = 115.0;
 				Canvas.DrawShadowedString(50.0, KeyY, TEXT("Blinking red: a volume dropped from the voxel covers the pixel, so its lighting is missing"), KeyFont, FLinearColor::Red);
 				KeyY += 15.0;
-				if (Data.bSingleVolumePerVoxel || Data.MaxVoxelInstanceCount == 1)
+				if (Data.MaxVoxelInstanceCount == 1)
 				{
 					Canvas.DrawShadowedString(50.0, KeyY, TEXT("Orange: the voxel dropped volumes that don't cover the pixel, no visual impact"), KeyFont, Orange);
 					Canvas.DrawShadowedString(50.0, KeyY + 15.0, TEXT("Cyan: the voxel contains exactly one volume"), KeyFont, Cyan);

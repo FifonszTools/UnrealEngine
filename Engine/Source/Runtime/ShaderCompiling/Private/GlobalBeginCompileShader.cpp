@@ -3,6 +3,7 @@
 
 #include "GlobalBeginCompileShader.h"
 
+#include "AmbientLightingVolumeDefinitions.h"
 #include "DataDrivenShaderPlatformInfo.h"
 #include "GlobalShader.h"
 #include "HAL/FileManager.h"
@@ -1356,9 +1357,10 @@ void GlobalBeginCompileShader(
 		SET_SHADER_DEFINE(Input.Environment, PROJECT_SUPPORTS_AMBIENTLIGHTINGVOLUME_ON_LUMEN, (bSupportAmbientLightingVolumes && bAmbientLightingVolumeExperimentalEnableForLumen ? 1 : 0));
 	}
 	{
-		static FShaderPlatformCachedIniValue<int32> SingleVolumePerVoxelIniValue(TEXT("r.AmbientLightingVolume.SingleVolumePerVoxel"));
-		const bool bAmbientLightingVolumeSingleVolumePerVoxel = SingleVolumePerVoxelIniValue.Get((EShaderPlatform)Target.Platform) > 0;
-		SET_SHADER_DEFINE(Input.Environment, PROJECT_AMBIENTLIGHTINGVOLUME_SINGLE_VOLUME_PER_VOXEL, (bSupportAmbientLightingVolumes && bAmbientLightingVolumeSingleVolumePerVoxel ? 1 : 0));
+		static FShaderPlatformCachedIniValue<int32> FixedVolumesPerVoxelIniValue(TEXT("r.AmbientLightingVolume.FixedVolumesPerVoxel"));
+		// The define holds r.AmbientLightingVolume.FixedVolumesPerVoxel, or 0 when the layout is selected at runtime.
+		const int32 AmbientLightingVolumeFixedVolumesPerVoxel = FMath::Clamp(FixedVolumesPerVoxelIniValue.Get((EShaderPlatform)Target.Platform), 0, ALV_COMPACT_LAYOUT_MAX_VOLUMES_PER_VOXEL);
+		SET_SHADER_DEFINE(Input.Environment, PROJECT_AMBIENTLIGHTINGVOLUME_FIXED_VOLUMES_PER_VOXEL, (bSupportAmbientLightingVolumes ? AmbientLightingVolumeFixedVolumesPerVoxel : 0));
 	}
 
 	bool bSupportLocalFogVolumes = false;
