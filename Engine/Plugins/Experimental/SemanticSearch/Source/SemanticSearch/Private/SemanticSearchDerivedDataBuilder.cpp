@@ -157,7 +157,7 @@ void FSemanticSearchBuildCacheTask::GetEmbeddingData(TUniqueFunction<void(FEmbed
 		});
 }
 
-void FSemanticSearchBuildCacheTask::GetCaptionData(TUniqueFunction<void(FCaptionDerivedData&& CaptionData, FString&& ErrorMessage, EAssetIndexFailureReason Reason)>&& InOnDataAvailable)
+void FSemanticSearchBuildCacheTask::GetCaptionData(TUniqueFunction<void(FCaptionDerivedData&& CaptionData, FString&& ErrorMessage, EAssetIndexFailureReason Reason)>&& InOnDataAvailable, bool bBuildOnMiss)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE_STR("SemanticSearch::GetCaptionData");
 	{
@@ -179,7 +179,7 @@ void FSemanticSearchBuildCacheTask::GetCaptionData(TUniqueFunction<void(FCaption
 	Request.Policy = GetCachePolicy();
 
 	FRequestBarrier Barrier(*this);
-	GetCache().GetChunks({ Request }, *this, [this, SelfKeepAlive = AsShared()](FCacheGetChunkResponse&& Response) mutable
+	GetCache().GetChunks({ Request }, *this, [this, bBuildOnMiss, SelfKeepAlive = AsShared()](FCacheGetChunkResponse&& Response) mutable
 		{
 			if (Response.Status == EStatus::Ok && Response.RawData.GetSize() > 0)
 			{
@@ -194,7 +194,14 @@ void FSemanticSearchBuildCacheTask::GetCaptionData(TUniqueFunction<void(FCaption
 			else if (Response.Status != EStatus::Canceled)
 			{
 				TRACE_CPUPROFILER_EVENT_SCOPE_STR("SemanticSearch::GetCaptionData::DDCMiss");
-				BuildDerivedData();
+				if (bBuildOnMiss)
+				{
+					BuildDerivedData();
+				}
+				else
+				{
+					BroadcastQueuedCaptionRequest(FCaptionDerivedData(), FString(TEXT("Not cached")), EAssetIndexFailureReason::None);
+				}
 			}
 			else
 			{

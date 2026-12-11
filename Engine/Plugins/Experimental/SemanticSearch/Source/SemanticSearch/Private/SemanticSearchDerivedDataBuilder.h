@@ -90,7 +90,7 @@ public:
 		const FAssetIndexingContext& InContext);
 
 	void GetEmbeddingData(TUniqueFunction<void (FEmbeddingDerivedData&& EmbeddingData, FString&& ErrorMessage, EAssetIndexFailureReason Reason)>&& InOnDataAvailable, bool bBuildOnMiss = true);
-	void GetCaptionData(TUniqueFunction<void (FCaptionDerivedData&& CaptionData, FString&& ErrorMessage, EAssetIndexFailureReason Reason)>&& InOnDataAvailable);
+	void GetCaptionData(TUniqueFunction<void (FCaptionDerivedData&& CaptionData, FString&& ErrorMessage, EAssetIndexFailureReason Reason)>&& InOnDataAvailable, bool bBuildOnMiss = true);
 
 	/** Retrieve quantized embedding data from DDC. On miss, builds by fetching the float embedding and quantizing. */
 	void GetQuantizedEmbeddingData(const FIoHash& CodebookHash,

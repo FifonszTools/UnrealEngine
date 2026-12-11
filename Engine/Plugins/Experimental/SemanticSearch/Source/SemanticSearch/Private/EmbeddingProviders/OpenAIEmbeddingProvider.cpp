@@ -369,7 +369,7 @@ void FOpenAIEmbeddingProvider::GenerateEmbeddingAsync(
 	Http->SetContentAsString(PayloadStr);
 
 	DispatchHttpJsonRequest<FEmbeddingResponse>(Http, HttpClient.GetEmbedQueue(), RequestOwner, MoveTemp(InOnComplete),
-		[](const TSharedRef<FJsonObject>& Json, FEmbeddingResponse& Response)
+		[Dimension = Config.EmbeddingDimension](const TSharedRef<FJsonObject>& Json, FEmbeddingResponse& Response)
 		{
 			const TArray<TSharedPtr<FJsonValue>>* DataArray = nullptr;
 			if (!Json->TryGetArrayField(TEXT("data"), DataArray) || DataArray->Num() == 0)
@@ -388,6 +388,12 @@ void FOpenAIEmbeddingProvider::GenerateEmbeddingAsync(
 			if (!Item->TryGetArrayField(TEXT("embedding"), EmbArray))
 			{
 				Response.ErrorMessage = TEXT("Missing 'embedding' in data[0]");
+				return;
+			}
+			// Some OpenAI-compatible servers ignore the requested 'dimensions'.
+			if (EmbArray->Num() != Dimension)
+			{
+				Response.ErrorMessage = FString::Printf(TEXT("Embedding has %d values, expected %d"), EmbArray->Num(), Dimension);
 				return;
 			}
 

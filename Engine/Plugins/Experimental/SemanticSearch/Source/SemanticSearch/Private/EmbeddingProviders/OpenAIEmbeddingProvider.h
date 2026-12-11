@@ -27,7 +27,11 @@ struct FOpenAIConfig
 	FString EmbeddingModel;
 	int32 EmbeddingDimension = 512;
 
-	/** Hash of the embedding model + dimension. Affects DDC cache key. */
+	/**
+	 * Hash of the embedding model + dimension. Affects DDC cache key.
+	 * Deliberately excludes the base URLs and captioning settings, so switching between servers that host the same
+	 * model keeps the cached captions and embeddings instead of re-indexing.
+	 */
 	uint32 GetHash() const;
 };
 

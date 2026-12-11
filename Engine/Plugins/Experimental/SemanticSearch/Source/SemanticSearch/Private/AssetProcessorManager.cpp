@@ -486,7 +486,7 @@ namespace UE::SemanticSearch
 						Result.Caption = MoveTemp(CaptionData.Caption);
 						Result.Keywords = MoveTemp(CaptionData.Keywords);
 						Tracker->OnCaptionComplete(MoveTemp(Result), MoveTemp(ErrorMessage), Reason);
-					});
+					}, bBuildOnMiss);
 
 				Task->GetQuantizedEmbeddingData(CodebookHash,
 					[Tracker](Private::FQuantizedEmbeddingDerivedData&& QuantizedData, FString&& ErrorMessage, EAssetIndexFailureReason Reason) mutable

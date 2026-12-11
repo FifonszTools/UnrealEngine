@@ -67,7 +67,10 @@ bool LoadPackageThumbnail(const FAssetData& AssetData, FAssetMedia& OutMedia, FS
 {
 	FString PackagePath;
 	if (!FPackageName::DoesPackageExist(AssetData.PackageName.ToString(), &PackagePath))
+	{
+		OutError = FString::Printf(TEXT("Package %s does not exist"), *AssetData.PackageName.ToString());
 		return false;
+	}
  
 	FName ObjectFullName = *AssetData.GetFullName();
 	TSet<FName> ObjectsFullName;
@@ -76,11 +79,17 @@ bool LoadPackageThumbnail(const FAssetData& AssetData, FAssetMedia& OutMedia, FS
 	FThumbnailMap ThumbnailMap;
 	// Don't use the cache to avoid pollution. Consider revisiting this?
 	if (!ThumbnailTools::LoadThumbnailsFromPackageDirectly(PackagePath, ObjectsFullName, ThumbnailMap, PackagePath))
+	{
+		OutError = FString::Printf(TEXT("Couldn't read thumbnails from package %s"), *PackagePath);
 		return false;
+	}
  
 	FObjectThumbnail* Thumbnail = ThumbnailMap.Find(ObjectFullName);
 	if (!Thumbnail)
+	{
+		OutError = FString::Printf(TEXT("Package %s has no saved thumbnail for %s"), *AssetData.PackageName.ToString(), *AssetData.AssetName.ToString());
 		return false;
+	}
 	return PrepareThumbnail(*Thumbnail, OutMedia, OutError);
 }
 
