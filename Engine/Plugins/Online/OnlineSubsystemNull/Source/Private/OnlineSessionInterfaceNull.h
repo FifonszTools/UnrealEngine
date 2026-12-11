@@ -26,6 +26,9 @@ private:
 	/** Handles advertising sessions over LAN and client searches */
 	FLANSession LANSessionManager;
 
+	/** Last applied capacity per hosted session name (X = NumPublicConnections, Y = NumPrivateConnections, each at least 0), set by CreateSession and UpdateSession */
+	TMap<FName, FIntPoint> HostedSessionCapacity;
+
 	/** Hidden on purpose */
 	FOnlineSessionNull() :
 		NullSubsystem(NULL),

@@ -202,6 +202,16 @@ bool FOnlineSessionNull::CreateSession(int32 HostingPlayerNum, FName SessionName
 		Session->NumOpenPrivateConnections = NewSessionSettings.NumPrivateConnections;
 		Session->NumOpenPublicConnections = NewSessionSettings.NumPublicConnections;	// always start with full public connections, local player will register later
 
+		// Drop remembered capacities of sessions that no longer exist, then remember this session's capacity for UpdateSession.
+		for (auto It = HostedSessionCapacity.CreateIterator(); It; ++It)
+		{
+			if (GetNamedSession(It.Key()) == nullptr)
+			{
+				It.RemoveCurrent();
+			}
+		}
+		HostedSessionCapacity.Add(SessionName, FIntPoint(FMath::Max(0, NewSessionSettings.NumPublicConnections), FMath::Max(0, NewSessionSettings.NumPrivateConnections)));
+
 		Session->HostingPlayerNum = HostingPlayerNum;
 
 		check(NullSubsystem);
@@ -392,8 +402,38 @@ bool FOnlineSessionNull::UpdateSession(FName SessionName, FOnlineSessionSettings
 	FNamedOnlineSession* Session = GetNamedSession(SessionName);
 	if (Session)
 	{
-		// @TODO ONLINE update LAN settings
+		// Total occupancy is the number of registered players. The private share is the previous private capacity minus the
+		// open private count. The previous capacity comes from HostedSessionCapacity because UpdatedSessionSettings may be
+		// the session's own settings edited in place; the stored settings are the fallback when no entry exists.
+		const int32 NumRegistered = Session->RegisteredPlayers.Num();
+		const FIntPoint* PreviousCapacity = HostedSessionCapacity.Find(SessionName);
+		const int32 PreviousPrivate = PreviousCapacity ? PreviousCapacity->Y : FMath::Max(0, Session->SessionSettings.NumPrivateConnections);
+		int32 OccupiedPrivate = FMath::Clamp(PreviousPrivate - FMath::Max(0, Session->NumOpenPrivateConnections), 0, NumRegistered);
+		int32 OccupiedPublic = NumRegistered - OccupiedPrivate;
+
 		Session->SessionSettings = UpdatedSessionSettings;
+
+		// A joined session keeps the open counts it read from the host's search result and starts no LAN beacon
+		// (JoinSession turns advertising off for clients); only the host recomputes the counts and refreshes the beacon.
+		if (Session->bHosting)
+		{
+			// Occupied private slots over the new private capacity move to public, then occupied public slots over the new
+			// public capacity move to private; open counts are the new capacity minus the occupied slots, clamped at 0.
+			// Registered players that hold no slot count as occupied, so they take slots the new capacity adds.
+			// A negative capacity counts as 0 here; the stored settings keep the values as passed.
+			const int32 NumPublic = FMath::Max(0, UpdatedSessionSettings.NumPublicConnections);
+			const int32 NumPrivate = FMath::Max(0, UpdatedSessionSettings.NumPrivateConnections);
+			OccupiedPublic += FMath::Max(0, OccupiedPrivate - NumPrivate);
+			OccupiedPrivate = FMath::Min(OccupiedPrivate, NumPrivate);
+			OccupiedPrivate += FMath::Max(0, OccupiedPublic - NumPublic);
+			Session->NumOpenPublicConnections = FMath::Max(0, NumPublic - OccupiedPublic);
+			Session->NumOpenPrivateConnections = FMath::Max(0, NumPrivate - OccupiedPrivate);
+			HostedSessionCapacity.Add(SessionName, FIntPoint(NumPublic, NumPrivate));
+
+			// Start, stop or keep the LAN beacon to match the new advertise settings, as StartSession does.
+			// On failure the new settings stay applied and the call reports false.
+			bWasSuccessful = (UpdateLANStatus() == ONLINE_SUCCESS);
+		}
 	}
 	else
 	{
@@ -951,6 +991,7 @@ bool FOnlineSessionNull::UnregisterPlayers(FName SessionName, const TArray< FUni
 	FNamedOnlineSession* Session = GetNamedSession(SessionName);
 	if (Session)
 	{
+		bool bRemovedAny = false;
 		for (int32 PlayerIdx=0; PlayerIdx < Players.Num(); PlayerIdx++)
 		{
 			const FUniqueNetIdRef& PlayerId = Players[PlayerIdx];
@@ -959,6 +1000,7 @@ bool FOnlineSessionNull::UnregisterPlayers(FName SessionName, const TArray< FUni
 			int32 RegistrantIndex = Session->RegisteredPlayers.IndexOfByPredicate(PlayerMatch);
 			if (RegistrantIndex != INDEX_NONE)
 			{
+				bRemovedAny = true;
 				Session->RegisteredPlayers.RemoveAtSwap(RegistrantIndex);
 				UnregisterVoice(*PlayerId);
 
@@ -976,6 +1018,13 @@ bool FOnlineSessionNull::UnregisterPlayers(FName SessionName, const TArray< FUni
 			{
 				UE_LOG_ONLINE_SESSION(Warning, TEXT("Player %s is not part of session (%s)"), *PlayerId->ToDebugString(), *SessionName.ToString());
 			}
+		}
+
+		// A freed public slot can make an in-progress LAN session advertisable again, so refresh the LAN beacon.
+		// The result does not change the return value or the delegate bool.
+		if (Session->bHosting && bRemovedAny && UpdateLANStatus() != ONLINE_SUCCESS)
+		{
+			UE_LOG_ONLINE_SESSION(Warning, TEXT("Failed to refresh LAN advertising after unregistering players from session (%s)"), *SessionName.ToString());
 		}
 	}
 	else
