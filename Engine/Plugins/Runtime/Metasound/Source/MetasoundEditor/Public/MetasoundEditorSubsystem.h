@@ -392,6 +392,18 @@ public:
 	static UE_API void SetGraphVariableDescription(UObject* MetaSound, FName PageName, FName VariableName, const FText& Description);
 
 	/**
+	 * Changes VariableName on PageName's graph to DataTypeName, as the Members panel's type picker does. Stops the
+	 * editor preview. The variable's Get and Set nodes keep their refs and canvas places, but lose every edge, because
+	 * an edge needs matching types. The default resets to the new type's default. Raises if the page has no variable
+	 * VariableName, or DataTypeName isn't a graph member type.
+	 *
+	 * @param DataTypeName A name GetGraphMemberDataTypes lists, or "<Name>:Array" for one whose bHasArrayType is set.
+	 * @return The variable after the change, and the edges it lost. Reconnect them through conversion nodes if needed.
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Asset")
+	static UE_API FMetaSoundDataTypeChange SetGraphVariableDataType(UObject* MetaSound, FName PageName, FName VariableName, FName DataTypeName);
+
+	/**
 	 * Pages the MetaSound has a graph for, in project page order. A graph whose page was removed from the
 	 * project settings is left out. Independent of the pages input defaults are stored on.
 	 */
@@ -512,24 +524,27 @@ public:
 
 	/**
 	 * Changes graph input InputName to DataTypeName, as the Members panel's type picker does. Stops the editor preview
-	 * and drops the input's page defaults and edges. A constructor input becomes a reference input if DataTypeName can't
-	 * be a constructor. Raises if the input doesn't exist, belongs to an interface, or DataTypeName isn't a graph member
-	 * type.
+	 * and drops the input's page defaults. The input loses its edges on every page, because an edge needs matching
+	 * types. A constructor input becomes a reference input if DataTypeName can't be a constructor. Raises if the input
+	 * doesn't exist, belongs to an interface, or DataTypeName isn't a graph member type.
 	 *
 	 * @param DataTypeName A name GetGraphMemberDataTypes lists, or "<Name>:Array" for one whose bHasArrayType is set.
+	 * @return The input after the change, and the edges it lost. Reconnect them through conversion nodes if needed.
 	 */
 	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Asset")
-	static UE_API void SetGraphInputDataType(UObject* MetaSound, FName InputName, FName DataTypeName);
+	static UE_API FMetaSoundDataTypeChange SetGraphInputDataType(UObject* MetaSound, FName InputName, FName DataTypeName);
 
 	/**
 	 * Changes graph output OutputName to DataTypeName, as the Members panel's type picker does. Stops the editor
-	 * preview and drops the output's edge. Raises if the output doesn't exist, belongs to an interface, or DataTypeName
-	 * isn't a graph member type.
+	 * preview. The output loses its edges on every page, because an edge needs matching types. A constructor output
+	 * becomes a reference output if DataTypeName can't be a constructor. Raises if the output doesn't exist, belongs
+	 * to an interface, or DataTypeName isn't a graph member type.
 	 *
 	 * @param DataTypeName A name GetGraphMemberDataTypes lists, or "<Name>:Array" for one whose bHasArrayType is set.
+	 * @return The output after the change, and the edges it lost. Reconnect them through conversion nodes if needed.
 	 */
 	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Asset")
-	static UE_API void SetGraphOutputDataType(UObject* MetaSound, FName OutputName, FName DataTypeName);
+	static UE_API FMetaSoundDataTypeChange SetGraphOutputDataType(UObject* MetaSound, FName OutputName, FName DataTypeName);
 
 	/**
 	 * Shows DisplayName in place of InputName, on the canvas and on this MetaSound's node in other graphs, as the

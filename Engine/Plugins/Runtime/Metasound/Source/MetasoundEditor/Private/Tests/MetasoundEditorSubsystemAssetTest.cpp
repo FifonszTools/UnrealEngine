@@ -448,6 +448,22 @@ BEGIN_DEFINE_SPEC(
 		ExpectNoRaise([this, &FromNode, FromPin, &ToNode, ToPin]() { UMetaSoundEditorSubsystem::ConnectNodes(MetaSound.Get(), DefaultPage, FromNode, FromPin, ToNode, ToPin); });
 	}
 
+	bool HasEdge(const FString& FromNode, const FString& ToNode)
+	{
+		return GetEdges().ContainsByPredicate([&FromNode, &ToNode](const FMetaSoundGraphEdge& Edge) { return Edge.FromNode == FromNode && Edge.ToNode == ToNode; });
+	}
+
+	void TestDroppedEdge(const FMetaSoundPageEdges& PageEdges, FName ExpectedPage, const FString& FromNode, const FString& ToNode)
+	{
+		TestEqual(TEXT("Dropped edge page"), PageEdges.PageName, ExpectedPage);
+		if (TestEqual(TEXT("Dropped edges on the page"), PageEdges.Edges.Num(), 1))
+		{
+			TestEqual(TEXT("Dropped edge from"), PageEdges.Edges[0].FromNode, FromNode);
+			TestEqual(TEXT("Dropped edge to"), PageEdges.Edges[0].ToNode, ToNode);
+			TestTrue(TEXT("Dropped edge resolves"), PageEdges.Edges[0].Problem.IsEmpty());
+		}
+	}
+
 	TArray<FMetaSoundGraphEdge> GetEdges()
 	{
 		TArray<FMetaSoundGraphEdge> Edges;
@@ -2137,10 +2153,84 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 			TestEqual(TEXT("Defaults kept"), UMetaSoundEditorSubsystem::GetGraphInputPageDefaults(MetaSound.Get(), InputName).Num(), 2);
 		});
 
+		It(TEXT("SetGraphInputDataType returns the input and the edges it dropped on every page"), [this]()
+		{
+			const FMetaSoundNodeInstance InputNode = AddGraphInputNode(InputName);
+			const FMetaSoundNodeInstance Sine = AddNode();
+			Connect(InputNode.Ref, NAME_None, Sine.Ref, "Frequency");
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::AddGraphPage(MetaSound.Get(), LowPage); });
+
+			FMetaSoundDataTypeChange Change;
+			ExpectNoRaise([this, &Change]() { Change = UMetaSoundEditorSubsystem::SetGraphInputDataType(MetaSound.Get(), InputName, "Int32"); });
+			TestEqual(TEXT("Member name"), Change.Member.Name, InputName);
+			TestEqual(TEXT("Member type"), Change.Member.DataType, FName("Int32"));
+			if (TestEqual(TEXT("Pages with dropped edges"), Change.DroppedEdges.Num(), 2))
+			{
+				TestDroppedEdge(Change.DroppedEdges[0], DefaultPage, InputNode.Ref, Sine.Ref);
+				TestDroppedEdge(Change.DroppedEdges[1], LowPage, InputNode.Ref, Sine.Ref);
+				TestEqual(TEXT("Dropped edge pin"), Change.DroppedEdges[0].Edges[0].ToPin, FName("Frequency"));
+			}
+			TestFalse(TEXT("Edge gone"), HasEdge(InputNode.Ref, Sine.Ref));
+		});
+
+		It(TEXT("SetGraphOutputDataType returns the output and the edge it dropped"), [this]()
+		{
+			const FMetaSoundNodeInstance InputNode = AddGraphInputNode(InputName);
+			Connect(InputNode.Ref, NAME_None, TEXT("Level"), NAME_None);
+
+			FMetaSoundDataTypeChange Change;
+			ExpectNoRaise([this, &Change]() { Change = UMetaSoundEditorSubsystem::SetGraphOutputDataType(MetaSound.Get(), "Level", "Int32"); });
+			TestEqual(TEXT("Member type"), Change.Member.DataType, FName("Int32"));
+			if (TestEqual(TEXT("Pages with dropped edges"), Change.DroppedEdges.Num(), 1))
+			{
+				TestDroppedEdge(Change.DroppedEdges[0], DefaultPage, InputNode.Ref, TEXT("Level"));
+			}
+			TestFalse(TEXT("Edge gone"), HasEdge(InputNode.Ref, TEXT("Level")));
+		});
+
+		It(TEXT("SetGraphInputDataType returns a member that is no longer a constructor when the type can't be one"), [this]()
+		{
+			FMetaSoundDataTypeChange Change;
+			ExpectNoRaise([this, &Change]() { Change = UMetaSoundEditorSubsystem::SetGraphInputDataType(MetaSound.Get(), "Seed", "Trigger"); });
+			TestFalse(TEXT("Constructor flag cleared"), Change.Member.bIsConstructor);
+			TestTrue(TEXT("No edges dropped"), Change.DroppedEdges.IsEmpty());
+		});
+
+		It(TEXT("SetGraphOutputDataType returns a member that is no longer a constructor when the type can't be one"), [this]()
+		{
+			constexpr bool bIsConstructorOutput = true;
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::CreateGraphOutput(MetaSound.Get(), "Steps", "Int32", bIsConstructorOutput); });
+			FMetaSoundDataTypeChange Change;
+			ExpectNoRaise([this, &Change]() { Change = UMetaSoundEditorSubsystem::SetGraphOutputDataType(MetaSound.Get(), "Steps", "Trigger"); });
+			TestEqual(TEXT("Member type"), Change.Member.DataType, FName("Trigger"));
+			TestFalse(TEXT("Constructor flag cleared"), Change.Member.bIsConstructor);
+			const FMetasoundFrontendClassOutput* Steps = AssetBuilder().GetConstBuilder().FindGraphOutput("Steps");
+			if (TestNotNull(TEXT("Steps"), Steps))
+			{
+				TestEqual(TEXT("Access"), Steps->AccessType, EMetasoundFrontendVertexAccessType::Reference);
+			}
+			TestTrue(TEXT("No edges dropped"), Change.DroppedEdges.IsEmpty());
+		});
+
+		It(TEXT("SetGraphInputDataType to the current type returns the member and drops nothing"), [this]()
+		{
+			const FMetaSoundNodeInstance InputNode = AddGraphInputNode(InputName);
+			const FMetaSoundNodeInstance Sine = AddNode();
+			Connect(InputNode.Ref, NAME_None, Sine.Ref, "Frequency");
+
+			FMetaSoundDataTypeChange Change;
+			ExpectNoRaise([this, &Change]() { Change = UMetaSoundEditorSubsystem::SetGraphInputDataType(MetaSound.Get(), InputName, "Float"); });
+			TestEqual(TEXT("Member type"), Change.Member.DataType, FName("Float"));
+			TestTrue(TEXT("No edges dropped"), Change.DroppedEdges.IsEmpty());
+			TestTrue(TEXT("Edge kept"), HasEdge(InputNode.Ref, Sine.Ref));
+		});
+
 		It(TEXT("raise on an unknown member"), [this]()
 		{
 			ExpectRaise(TEXT("has no graph input 'Missing'"), [this]() { UMetaSoundEditorSubsystem::SetGraphInputDataType(MetaSound.Get(), "Missing", "Int32"); });
 			ExpectRaise(TEXT("has no graph output 'Missing'"), [this]() { UMetaSoundEditorSubsystem::SetGraphOutputDataType(MetaSound.Get(), "Missing", "Int32"); });
+			ExpectRaise(TEXT("has no variable 'Missing'. Variables: Count"),
+				[this]() { UMetaSoundEditorSubsystem::SetGraphVariableDataType(MetaSound.Get(), DefaultPage, "Missing", "Float"); });
 		});
 
 		It(TEXT("raise on an interface member"), [this]()
@@ -2169,6 +2259,9 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 			}
 			ExpectRaise(TEXT("SetGraphOutputDataType: 'NoSuchType' is not a data type"),
 				[this]() { UMetaSoundEditorSubsystem::SetGraphOutputDataType(MetaSound.Get(), "Level", "NoSuchType"); });
+			ExpectRaise(FString::Printf(TEXT("SetGraphVariableDataType: '%s' is not a data type a graph member can use"), *VariableType.ToString()),
+				[this, VariableType]() { UMetaSoundEditorSubsystem::SetGraphVariableDataType(MetaSound.Get(), DefaultPage, "Count", VariableType); });
+			TestEqual(TEXT("Variable type"), FindVariable("Count")->TypeName, FName("Int32"));
 			TestEqual(TEXT("Input type"), ReadInputDataType(InputName), FName("Float"));
 			TestEqual(TEXT("Output type"), ReadOutputDataType("Level"), FName("Float"));
 		});
@@ -2201,6 +2294,8 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 			CreateSavedPreset();
 			ExpectRaise(TEXT("is a preset; its graph is rebuilt from its parent, so it can't be edited"),
 				[this]() { UMetaSoundEditorSubsystem::SetGraphInputDataType(Preset.Get(), InputName, "Int32"); });
+			ExpectRaise(TEXT("is a preset; its graph is rebuilt from its parent, so it can't be edited"),
+				[this]() { UMetaSoundEditorSubsystem::SetGraphVariableDataType(Preset.Get(), DefaultPage, "Count", "Float"); });
 		});
 
 		It(TEXT("raise on a MetaSound locked as externally referenceable"), [this]()
@@ -2229,6 +2324,7 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 				*AssetAccessSpecifierAsText(EAssetAccessSpecifier::Public).ToString());
 			ExpectRaise(Expected, [this]() { UMetaSoundEditorSubsystem::SetGraphInputDataType(MetaSound.Get(), InputName, "Int32"); });
 			ExpectRaise(Expected, [this]() { UMetaSoundEditorSubsystem::SetGraphOutputDataType(MetaSound.Get(), "Level", "Int32"); });
+			ExpectRaise(Expected, [this]() { UMetaSoundEditorSubsystem::SetGraphVariableDataType(MetaSound.Get(), DefaultPage, "Count", "Float"); });
 			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::GetGraphInputs(MetaSound.Get()); });
 			TestEqual(TEXT("Input type"), ReadInputDataType(InputName), FName("Float"));
 			TestEqual(TEXT("Output type"), ReadOutputDataType("Level"), FName("Float"));
@@ -2237,6 +2333,140 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 
 	Describe(TEXT("Graph variables"), [this]()
 	{
+		It(TEXT("SetGraphVariableDataType changes the type, keeps the nodes and returns the edges it dropped"), [this]()
+		{
+			FMetaSoundNodeInstance GetDelayed;
+			FMetaSoundNodeInstance Set;
+			ExpectNoRaise([this, &GetDelayed]() { GetDelayed = UMetaSoundEditorSubsystem::AddVariableGetDelayedNode(MetaSound.Get(), DefaultPage, "Count"); });
+			ExpectNoRaise([this, &Set]() { Set = UMetaSoundEditorSubsystem::AddVariableSetNode(MetaSound.Get(), DefaultPage, "Count"); });
+			const FMetaSoundNodeInstancePins GetPins = GetNodePins(GetDelayed.Ref);
+			const FMetaSoundNodeInstancePins SetPins = GetNodePins(Set.Ref);
+			if (!TestEqual(TEXT("Get Delayed outputs"), GetPins.Outputs.Num(), 1) || !TestTrue(TEXT("Set has inputs"), SetPins.Inputs.Num() > 0))
+			{
+				return;
+			}
+			Connect(GetDelayed.Ref, GetPins.Outputs[0].Name, Set.Ref, SetPins.Inputs.Last().Name);
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::SetGraphVariableDefault(MetaSound.Get(), DefaultPage, "Count", TEXT("5")); });
+			FMetaSoundNodeInstance Get;
+			ExpectNoRaise([this, &Get]() { Get = UMetaSoundEditorSubsystem::AddVariableGetNode(MetaSound.Get(), DefaultPage, "Count"); });
+			PlaceUnplacedNodes();
+			const FVector2D SetLocationBefore(320.0, 140.0);
+			SetLocation(Set.NodeID, SetLocationBefore);
+			const FGuid VariableID = FindVariable("Count")->ID;
+
+			FMetaSoundDataTypeChange Change;
+			ExpectNoRaise([this, &Change]() { Change = UMetaSoundEditorSubsystem::SetGraphVariableDataType(MetaSound.Get(), DefaultPage, "Count", "Float"); });
+			TestEqual(TEXT("Member name"), Change.Member.Name, FName("Count"));
+			TestEqual(TEXT("Member type"), Change.Member.DataType, FName("Float"));
+			const FMetasoundFrontendVariable* Variable = FindVariable("Count");
+			if (TestNotNull(TEXT("Variable"), Variable))
+			{
+				TestEqual(TEXT("Document type"), Variable->TypeName, FName("Float"));
+				TestEqual(TEXT("Variable ID kept"), Variable->ID, VariableID);
+			}
+			const TArray<FMetaSoundNodeInstance> Nodes = GetNodes();
+			for (const FMetaSoundNodeInstance* Before : { &GetDelayed, &Set, &Get })
+			{
+				const FMetaSoundNodeInstance* After = FindListed(Nodes, Before->NodeID);
+				if (TestNotNull(TEXT("Variable node kept"), After))
+				{
+					TestEqual(TEXT("Node ref kept"), After->Ref, Before->Ref);
+				}
+			}
+			if (const FMetaSoundNodeInstance* SetAfter = FindListed(Nodes, Set.NodeID))
+			{
+				TestEqual(TEXT("Moved node location kept"), SetAfter->Location, SetLocationBefore);
+			}
+			const FMetaSoundNodeInstancePins SetPinsAfter = GetNodePins(Set.Ref);
+			if (TestTrue(TEXT("Set has inputs after"), SetPinsAfter.Inputs.Num() > 0))
+			{
+				TestEqual(TEXT("Set value pin type"), SetPinsAfter.Inputs.Last().DataType, FName("Float"));
+				TestEqual(TEXT("Set value reset"), FloatOf(SetPinsAfter.Inputs.Last().Value), 0.0f);
+			}
+			const FMetaSoundNodeInstancePins GetPinsAfter = GetNodePins(Get.Ref);
+			if (TestEqual(TEXT("Get outputs after"), GetPinsAfter.Outputs.Num(), 1))
+			{
+				TestEqual(TEXT("Get value pin type"), GetPinsAfter.Outputs[0].DataType, FName("Float"));
+			}
+			TestTrue(TEXT("Get Delayed to Set link kept"), HasEdge(GetDelayed.Ref, Set.Ref));
+			TestTrue(TEXT("Set to Get link kept"), HasEdge(Set.Ref, Get.Ref));
+			if (TestEqual(TEXT("Pages with dropped edges"), Change.DroppedEdges.Num(), 1))
+			{
+				TestDroppedEdge(Change.DroppedEdges[0], DefaultPage, GetDelayed.Ref, Set.Ref);
+			}
+			const FName FromPin = GetPins.Outputs[0].Name;
+			const FName ToPin = SetPins.Inputs.Last().Name;
+			TestFalse(TEXT("Edge gone"), GetEdges().ContainsByPredicate([&GetDelayed, &Set, FromPin, ToPin](const FMetaSoundGraphEdge& Edge)
+			{
+				return Edge.FromNode == GetDelayed.Ref && Edge.FromPin == FromPin && Edge.ToNode == Set.Ref && Edge.ToPin == ToPin;
+			}));
+			FString Default;
+			ExpectNoRaise([this, &Default]() { Default = UMetaSoundEditorSubsystem::GetGraphVariableDefault(MetaSound.Get(), DefaultPage, "Count"); });
+			TestEqual(TEXT("Default reset"), FloatOf(Default), 0.0f);
+		});
+
+		It(TEXT("SetGraphVariableDataType changes only the given page's variable"), [this]()
+		{
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::AddGraphPage(MetaSound.Get(), LowPage); });
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::SetGraphVariableDataType(MetaSound.Get(), LowPage, "Count", "Float"); });
+			const FGuid LowPageID = GetDefault<UMetaSoundSettings>()->FindPageSettings(LowPage)->UniqueId;
+			const FMetasoundFrontendVariable* LowVariable = AssetBuilder().GetConstBuilder().FindGraphVariable("Count", &LowPageID);
+			if (TestNotNull(TEXT("Low page variable"), LowVariable))
+			{
+				TestEqual(TEXT("Low page type"), LowVariable->TypeName, FName("Float"));
+			}
+			TestEqual(TEXT("Default page type"), FindVariable("Count")->TypeName, FName("Int32"));
+		});
+
+		It(TEXT("SetGraphVariableDataType undoes in one step"), [this]()
+		{
+			FMetaSoundNodeInstance Get;
+			ExpectNoRaise([this, &Get]() { Get = UMetaSoundEditorSubsystem::AddVariableGetNode(MetaSound.Get(), DefaultPage, "Count"); });
+			const FGuid VariableID = FindVariable("Count")->ID;
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::SetGraphVariableDataType(MetaSound.Get(), DefaultPage, "Count", "Float"); });
+			if (TestNotNull(TEXT("Editor"), GEditor))
+			{
+				GEditor->UndoTransaction();
+			}
+			const FMetasoundFrontendVariable* Variable = FindVariable("Count");
+			if (TestNotNull(TEXT("Variable after undo"), Variable))
+			{
+				TestEqual(TEXT("Type after undo"), Variable->TypeName, FName("Int32"));
+				TestEqual(TEXT("ID after undo"), Variable->ID, VariableID);
+			}
+			TestNotNull(TEXT("Get node after undo"), FindListed(GetNodes(), Get.NodeID));
+		});
+
+		It(TEXT("SetGraphVariableDataType updates the editor member and its registered default"), [this]()
+		{
+			UMetasoundEditorGraph* Graph = SyncEditorGraph();
+			const FGuid VariableID = FindVariable("Count")->ID;
+			UMetasoundEditorGraphVariable* EditorVariable = Graph ? Graph->FindVariable(VariableID) : nullptr;
+			if (!TestNotNull(TEXT("Editor variable"), EditorVariable))
+			{
+				return;
+			}
+
+			for (const FName DataType : { FName("Float"), FName("Time") })
+			{
+				ExpectNoRaise([this, DataType]() { UMetaSoundEditorSubsystem::SetGraphVariableDataType(MetaSound.Get(), DefaultPage, "Count", DataType); });
+				SyncEditorGraph();
+				TestEqual(FString::Printf(TEXT("Editor type after %s"), *DataType.ToString()), EditorVariable->GetDataType(), DataType);
+				const UMetasoundEditorGraphMemberDefaultLiteral* Literal = EditorVariable->GetLiteral();
+				if (TestNotNull(TEXT("Editor literal"), Literal))
+				{
+					TestEqual(TEXT("Literal member ID"), Literal->MemberID, VariableID);
+					TestTrue(TEXT("Literal registered"), AssetBuilder().GetConstBuilder().FindMemberMetadata(VariableID) == Literal);
+				}
+			}
+		});
+
+		It(TEXT("SetGraphVariableDataType raises on a page with no graph"), [this]()
+		{
+			ExpectRaise(FString::Printf(TEXT("has no graph for page '%s'"), *LowPage.ToString()),
+				[this]() { UMetaSoundEditorSubsystem::SetGraphVariableDataType(MetaSound.Get(), LowPage, "Count", "Float"); });
+		});
+
 		It(TEXT("SetGraphVariableName renames and keeps the variable's nodes and edges"), [this]()
 		{
 			FMetaSoundNodeInstance GetDelayed;

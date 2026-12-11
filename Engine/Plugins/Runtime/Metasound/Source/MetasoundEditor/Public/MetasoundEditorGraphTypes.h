@@ -253,6 +253,34 @@ struct FMetaSoundGraphEdge
 	FString Problem;
 };
 
+/** Edges on one page of a MetaSound graph. */
+USTRUCT(MinimalAPI, meta = (PythonType))
+struct FMetaSoundPageEdges
+{
+	GENERATED_BODY()
+
+	UPROPERTY(meta = (PythonReadOnly))
+	FName PageName;
+
+	UPROPERTY(meta = (PythonReadOnly))
+	TArray<FMetaSoundGraphEdge> Edges;
+};
+
+/** The result of a graph member's data type change: the member, and the edges the change dropped. */
+USTRUCT(MinimalAPI, meta = (PythonType))
+struct FMetaSoundDataTypeChange
+{
+	GENERATED_BODY()
+
+	/** The member after the change. bIsConstructor is False when the new type can't be a constructor. */
+	UPROPERTY(meta = (PythonReadOnly))
+	FMetaSoundGraphMember Member;
+
+	/** One entry per page that lost edges. Node refs and pin names are as they were before the change. */
+	UPROPERTY(meta = (PythonReadOnly))
+	TArray<FMetaSoundPageEdges> DroppedEdges;
+};
+
 /** A comment box on one page of a MetaSound graph. */
 USTRUCT(MinimalAPI, meta = (PythonType))
 struct FMetaSoundGraphComment
