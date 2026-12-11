@@ -1,9 +1,12 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
+#include "AssetViewTypes.h"
 #include "ContentBrowserCommands.h"
 #include "ContentBrowserMenuContexts.h"
 #include "ContentBrowserMenuUtils.h"
+#include "HAL/IConsoleManager.h"
+#include "Misc/AssetAccessRestrictions.h"
 #include "Misc/DelayedAutoRegister.h"
 #include "SAssetView.h"
 #include "SContentBrowser.h"
@@ -11,6 +14,7 @@
 #include "ToolMenu.h"
 #include "ToolMenus.h"
 #include "UObject/NameTypes.h"
+#include "UObject/Package.h"
 #include "Widgets/Text/SRichTextBlock.h"
 
 #define LOCTEXT_NAMESPACE "ContentBrowser"
@@ -19,6 +23,12 @@ namespace UE::Editor::ContentBrowser
 {
 	namespace Private
 	{
+		bool IsEpicInternalAssetFeatureEnabled()
+		{
+			static IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("AssetTools.EnableEpicInternalAssetFeature"));
+			return ensure(CVar) ? CVar->GetBool() : false;
+		}
+
 		TSharedRef<SWidget> GetExtendedToolTipMouseWheel()
 		{
 			constexpr float ExtendedToolTipPadding = 8.f;
@@ -318,12 +328,47 @@ FDelayedAutoRegisterHelper SAssetView::AssetViewOptionsMenuRegistration(
 						);
 					}
 
+					// Show Access Badges Section
+					{
+						FToolMenuSection& ShowSection = InMenu->FindOrAddSection(
+							"ShowAccessBadges",
+							LOCTEXT("ShowAccessBadgesHeading", "Show Access Badges"),
+							FToolMenuInsert("Content", EToolMenuInsertType::After));
+
+						if (AssetView->bShowAssetAccessSpecifier)
+						{
+							auto AddAssetAccessSpecifierIconEntry = [AssetView, &ShowSection](FName InEntryName, EAssetAccessSpecifier InAssetAccessSpecifier, FName InIconStyleName)
+								{
+									const FText AssetAccessSpecifierText = AssetAccessSpecifierAsText(InAssetAccessSpecifier);
+									ShowSection.AddMenuEntry(
+										InEntryName,
+										AssetAccessSpecifierText,
+										FText::Format(LOCTEXT("ShowAssetAccessSpecifierIconOptionToolTip", "Show the {0} access badge on asset thumbnails?"), AssetAccessSpecifierText),
+										FSlateIcon(FAppStyle::GetAppStyleSetName(), InIconStyleName),
+										FUIAction(
+											FExecuteAction::CreateSP(AssetView, &SAssetView::ToggleShowAssetAccessSpecifierIcon, InAssetAccessSpecifier),
+											FCanExecuteAction(),
+											FIsActionChecked::CreateSP(AssetView, &SAssetView::IsShowingAssetAccessSpecifierIcon, InAssetAccessSpecifier)
+										),
+										EUserInterfaceActionType::ToggleButton
+									);
+								};
+
+							AddAssetAccessSpecifierIconEntry("ShowPublicAssetAccessSpecifierIcon", EAssetAccessSpecifier::Public, FAssetViewItem::GetPublicAssetAccessSpecifierIconStyleName(TEXT(".Small")));
+							if (UE::Editor::ContentBrowser::Private::IsEpicInternalAssetFeatureEnabled())
+							{
+								AddAssetAccessSpecifierIconEntry("ShowEpicInternalAssetAccessSpecifierIcon", EAssetAccessSpecifier::EpicInternal, FAssetViewItem::GetEpicInternalAssetAccessSpecifierIconStyleName(TEXT(".Small")));
+							}
+							AddAssetAccessSpecifierIconEntry("ShowPrivateAssetAccessSpecifierIcon", EAssetAccessSpecifier::Private, FAssetViewItem::GetPrivateAssetAccessSpecifierIconStyleName(TEXT(".Small")));
+						}
+					}
+
 					// Search Section
 					{
 						FToolMenuSection& SearchSection = InMenu->FindOrAddSection(
 							"Search",
 							LOCTEXT("SearchHeading", "Search"),
-							FToolMenuInsert("Content", EToolMenuInsertType::After));
+							FToolMenuInsert("ShowAccessBadges", EToolMenuInsertType::After));
 
 						SearchSection.AddMenuEntry(
 							"IncludeClassName",

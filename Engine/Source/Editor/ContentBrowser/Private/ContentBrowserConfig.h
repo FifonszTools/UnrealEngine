@@ -11,6 +11,8 @@
 
 #include "ContentBrowserConfig.generated.h"
 
+enum class EAssetAccessSpecifier : uint8;
+
 USTRUCT()
 struct FPathViewConfig
 {
@@ -69,6 +71,15 @@ struct FContentBrowserInstanceConfig
 	bool bShowCppFolders = false;
 
 	UPROPERTY()
+	bool bShowPublicAssetAccessSpecifierIcon = true;
+
+	UPROPERTY()
+	bool bShowEpicInternalAssetAccessSpecifierIcon = true;
+
+	UPROPERTY()
+	bool bShowPrivateAssetAccessSpecifierIcon = true;
+
+	UPROPERTY()
 	bool bSearchClasses = false;
 
 	UPROPERTY()
@@ -76,6 +87,12 @@ struct FContentBrowserInstanceConfig
 
 	UPROPERTY()
 	bool bSearchCollections = false;
+
+	/** @return true if asset view items should show the icon for the given access specifier */
+	bool IsShowingAssetAccessSpecifierIcon(EAssetAccessSpecifier InAssetAccessSpecifier) const;
+
+	/** Sets whether asset view items should show the icon for the given access specifier */
+	void SetShowAssetAccessSpecifierIcon(EAssetAccessSpecifier InAssetAccessSpecifier, bool bInShowIcon);
 };
 
 USTRUCT()

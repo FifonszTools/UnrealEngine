@@ -652,7 +652,7 @@ bool FAssetContextMenu::AddPublicStateMenuOptions(UToolMenu* Menu)
 			{
 				Section.AddMenuEntry(
 					"PublicAsset",
-					LOCTEXT("PublicAssetToggle", "Public"),
+					AssetAccessSpecifierAsText(EAssetAccessSpecifier::Public),
 					bHasDisallowSetPublicReason ? DisallowSetPublicReason : LOCTEXT("PublicAssetToggleTooltip", "Sets the asset to be referencable by other plugins"),
 					FSlateIcon(FAppStyle::GetAppStyleSetName(), FAssetViewItem::GetPublicAssetAccessSpecifierIconStyleName(TEXT(".Small"))),
 					FUIAction(
@@ -667,7 +667,7 @@ bool FAssetContextMenu::AddPublicStateMenuOptions(UToolMenu* Menu)
 				{
 					Section.AddMenuEntry(
 						"EpicInternalAsset",
-						LOCTEXT("SetInternalAsset", "Epic Internal"),
+						AssetAccessSpecifierAsText(EAssetAccessSpecifier::EpicInternal),
 						bHasDisallowSetPublicReason ? DisallowSetPublicReason : LOCTEXT("SetInternalAssetTooltip", "Sets the asset to be referencable by Epic internal plugins and mount points"),
 						FSlateIcon(FAppStyle::GetAppStyleSetName(), FAssetViewItem::GetEpicInternalAssetAccessSpecifierIconStyleName(TEXT(".Small"))),
 						FUIAction(
@@ -682,7 +682,7 @@ bool FAssetContextMenu::AddPublicStateMenuOptions(UToolMenu* Menu)
 				const bool bHasDisallowSetPrivateReason = !DisallowSetPrivateReason.IsEmpty();
 				Section.AddMenuEntry(
 					"PrivateAsset",
-					LOCTEXT("SetPrivateAsset", "Private"),
+					AssetAccessSpecifierAsText(EAssetAccessSpecifier::Private),
 					bHasDisallowSetPrivateReason ? DisallowSetPrivateReason : LOCTEXT("SetAssetPrivateTooltip", "Sets the asset so it can't be referenced by other plugins"),
 					FSlateIcon(FAppStyle::GetAppStyleSetName(), FAssetViewItem::GetPrivateAssetAccessSpecifierIconStyleName(TEXT(".Small"))),
 					FUIAction(

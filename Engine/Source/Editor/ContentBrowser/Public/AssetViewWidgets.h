@@ -62,11 +62,13 @@ struct FKeyEvent;
 struct FPointerEvent;
 struct FSlateBrush;
 template <typename ItemType> class SListView;
+enum class EAssetAccessSpecifier : uint8;
 
 DECLARE_DELEGATE_ThreeParams( FOnRenameBegin, const TSharedPtr<FAssetViewItem>& /*AssetItem*/, const FString& /*OriginalName*/, const FSlateRect& /*MessageAnchor*/)
 DECLARE_DELEGATE_FourParams( FOnRenameCommit, const TSharedPtr<FAssetViewItem>& /*AssetItem*/, const FString& /*NewName*/, const FSlateRect& /*MessageAnchor*/, ETextCommit::Type /*CommitType*/ )
 DECLARE_DELEGATE_RetVal_FourParams( bool, FOnVerifyRenameCommit, const TSharedPtr<FAssetViewItem>& /*AssetItem*/, const FText& /*NewName*/, const FSlateRect& /*MessageAnchor*/, FText& /*OutErrorMessage*/)
 DECLARE_DELEGATE_OneParam( FOnItemDestroyed, const TSharedPtr<FAssetViewItem>& /*AssetItem*/);
+DECLARE_DELEGATE_RetVal_OneParam( bool, FOnIsAssetAccessSpecifierIconVisible, EAssetAccessSpecifier /*AssetAccessSpecifier*/);
 
 class SAssetListItem;
 class SAssetTileItem;
@@ -170,6 +172,9 @@ public:
 
 		/** If true, display the item's EAssetAccessSpecifier */
 		SLATE_ARGUMENT(bool, ShowAssetAccessSpecifier)
+
+		/** Delegate to call (if bound) to check if the icon for the item's EAssetAccessSpecifier should be visible */
+		SLATE_EVENT(FOnIsAssetAccessSpecifierIconVisible, OnIsAssetAccessSpecifierIconVisible)
 
 		/** The string in the title to highlight (used when searching by string) */
 		SLATE_ATTRIBUTE(FText, HighlightText)
@@ -320,6 +325,9 @@ protected:
 	/** Gets the AssetAccessSpecifier as FText. */
 	FText GetAssetAccessSpecifierText() const;
 
+	/** Gets the visibility of the AssetAccessSpecifierIcon for the given EAssetAccessSpecifier */
+	EVisibility GetAssetAccessSpecifierIconVisibility(EAssetAccessSpecifier InAssetAccessSpecifier) const;
+
 protected:
 	/** Data for a cached display tag for this item (used in the tooltip, and also as the display string in column views) */
 	struct FTagDisplayItem
@@ -422,6 +430,9 @@ protected:
 	/** Search override of the owning asset view */
 	TWeakPtr<UE::Editor::ContentBrowser::Extension::ICBSearchOverrideInstance> SearchOverride;
 
+	/** Delegate to check if the icon for the item's EAssetAccessSpecifier should be visible */
+	FOnIsAssetAccessSpecifierIconVisible OnIsAssetAccessSpecifierIconVisible;
+
 	/** Widget holding the EAssetAccessSpecifier as an icon */
 	TSharedPtr<SBox> AssetAccessSpecifierIconBox;
 
@@ -507,6 +518,9 @@ public:
 
 		/** If true, display the item's EAssetAccessSpecifier */
 		SLATE_ARGUMENT( bool, ShowAssetAccessSpecifier)
+
+		/** Delegate to call (if bound) to check if the icon for the item's EAssetAccessSpecifier should be visible */
+		SLATE_EVENT(FOnIsAssetAccessSpecifierIconVisible, OnIsAssetAccessSpecifierIconVisible)
 
 		/** Whether the item is selected in the view */
 		SLATE_ARGUMENT(FIsSelected, IsSelected)
@@ -808,6 +822,9 @@ public:
 
 		/** If true, display the item's EAssetAccessSpecifier */
 		SLATE_ARGUMENT(bool, ShowAssetAccessSpecifier)
+
+		/** Delegate to call (if bound) to check if the icon for the item's EAssetAccessSpecifier should be visible */
+		SLATE_EVENT(FOnIsAssetAccessSpecifierIconVisible, OnIsAssetAccessSpecifierIconVisible)
 
 		/** Whether the item is selected in the view */
 		SLATE_ARGUMENT(FIsSelected, IsSelected)

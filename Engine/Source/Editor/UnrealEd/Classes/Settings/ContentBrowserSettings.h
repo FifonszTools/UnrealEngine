@@ -8,6 +8,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Misc/AssetAccessRestrictions.h"
 #include "UObject/ObjectMacros.h"
 #include "UObject/Object.h"
 #include "ContentBrowserSettings.generated.h"
@@ -209,6 +210,47 @@ public:
 		return AlwaysExpandTooltips;
 	}
 
+	/** Sets whether asset items should display the icon for the given access specifier */
+	void SetDisplayAssetAccessSpecifierIcon(EAssetAccessSpecifier InAssetAccessSpecifier, bool bDisplay)
+	{
+		switch (InAssetAccessSpecifier)
+		{
+			case EAssetAccessSpecifier::Public:
+				DisplayPublicAssetAccessSpecifierIcon = bDisplay;
+				break;
+			case EAssetAccessSpecifier::EpicInternal:
+				DisplayEpicInternalAssetAccessSpecifierIcon = bDisplay;
+				break;
+			case EAssetAccessSpecifier::Private:
+				DisplayPrivateAssetAccessSpecifierIcon = bDisplay;
+				break;
+			default:
+			{
+				ensureMsgf(false, TEXT("Unrecognized EAssetAccessSpecifier value '%d'"), EnumToUnderlyingType(InAssetAccessSpecifier));
+				break;
+			}
+		}
+	}
+
+	/** Gets whether asset items should display the icon for the given access specifier */
+	bool GetDisplayAssetAccessSpecifierIcon(EAssetAccessSpecifier InAssetAccessSpecifier) const
+	{
+		switch (InAssetAccessSpecifier)
+		{
+			case EAssetAccessSpecifier::Public:
+				return DisplayPublicAssetAccessSpecifierIcon;
+			case EAssetAccessSpecifier::EpicInternal:
+				return DisplayEpicInternalAssetAccessSpecifierIcon;
+			case EAssetAccessSpecifier::Private:
+				return DisplayPrivateAssetAccessSpecifierIcon;
+			default:
+			{
+				ensureMsgf(false, TEXT("Unrecognized EAssetAccessSpecifier value '%d'"), EnumToUnderlyingType(InAssetAccessSpecifier));
+				return false;
+			}
+		}
+	}
+
 	/**
 	 * Returns an event delegate that is executed when a setting has changed.
 	 *
@@ -245,6 +287,15 @@ private:
 
 	UPROPERTY(config)
 	bool DisplayCppFolders;
+
+	UPROPERTY(config)
+	bool DisplayPublicAssetAccessSpecifierIcon = true;
+
+	UPROPERTY(config)
+	bool DisplayPrivateAssetAccessSpecifierIcon = true;
+
+	UPROPERTY(config)
+	bool DisplayEpicInternalAssetAccessSpecifierIcon = true;
 
 	UPROPERTY(config)
 	bool IncludeClassNames;

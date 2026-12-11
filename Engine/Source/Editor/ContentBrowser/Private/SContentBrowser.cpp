@@ -5100,6 +5100,9 @@ FContentBrowserInstanceConfig* SContentBrowser::CreateEditorConfigIfRequired()
 	InstanceConfig->bShowFolders = Settings->DisplayFolders;
 	InstanceConfig->bShowEmptyFolders = Settings->DisplayEmptyFolders;
 	InstanceConfig->bShowCppFolders = Settings->GetDisplayCppFolders();
+	InstanceConfig->bShowPublicAssetAccessSpecifierIcon = Settings->GetDisplayAssetAccessSpecifierIcon(EAssetAccessSpecifier::Public);
+	InstanceConfig->bShowPrivateAssetAccessSpecifierIcon = Settings->GetDisplayAssetAccessSpecifierIcon(EAssetAccessSpecifier::Private);
+	InstanceConfig->bShowEpicInternalAssetAccessSpecifierIcon = Settings->GetDisplayAssetAccessSpecifierIcon(EAssetAccessSpecifier::EpicInternal);
 	InstanceConfig->bFavoritesExpanded = Settings->GetDisplayFavorites();
 	InstanceConfig->bSearchAssetPaths = Settings->GetIncludeAssetPaths();
 	InstanceConfig->bSearchClasses = Settings->GetIncludeClassNames();

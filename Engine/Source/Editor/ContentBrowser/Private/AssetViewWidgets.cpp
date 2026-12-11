@@ -53,6 +53,7 @@
 #include "Layout/Children.h"
 #include "Layout/Margin.h"
 #include "Math/UnrealMathSSE.h"
+#include "Misc/AssetAccessRestrictions.h"
 #include "Misc/DateTime.h"
 #include "Misc/EngineBuildSettings.h"
 #include "Misc/EnumClassFlags.h"
@@ -423,6 +424,7 @@ void SAssetViewItem::Construct( const FArguments& InArgs )
 	OnAssetToolTipClosing = InArgs._OnAssetToolTipClosing;
 	IsSelected = InArgs._IsSelected;
 	bShowAssetAccessSpecifier = InArgs._ShowAssetAccessSpecifier;
+	OnIsAssetAccessSpecifierIconVisible = InArgs._OnIsAssetAccessSpecifierIconVisible;
 	SearchOverride = InArgs._SearchOverride;
 
 	AssetAccessSpecifierIconBox = SNew(SBox);
@@ -1660,6 +1662,12 @@ void SAssetViewItem::UpdateAssetAccessSpecifierIcon()
 					]
 				]
 			];
+
+			EAssetAccessSpecifier AssetAccessSpecifier = EAssetAccessSpecifier::Count;
+			if (ensure(AssetItem->GetItemAssetAccessSpecifier(AssetAccessSpecifier)))
+			{
+				IconWidget->SetVisibility(TAttribute<EVisibility>::CreateSP(this, &SAssetViewItem::GetAssetAccessSpecifierIconVisibility, AssetAccessSpecifier));
+			}
 		}
 	}
 
@@ -1673,6 +1681,16 @@ FText SAssetViewItem::GetAssetAccessSpecifierText() const
 {
 	return AssetItem.IsValid() ? AssetItem->GetItemAssetAccessSpecifierText()
 		: FText::GetEmpty();
+}
+
+EVisibility SAssetViewItem::GetAssetAccessSpecifierIconVisibility(EAssetAccessSpecifier InAssetAccessSpecifier) const
+{
+	if (OnIsAssetAccessSpecifierIconVisible.IsBound() && !OnIsAssetAccessSpecifierIconVisible.Execute(InAssetAccessSpecifier))
+	{
+		return EVisibility::Collapsed;
+	}
+
+	return EVisibility::SelfHitTestInvisible;
 }
 
 ///////////////////////////////
@@ -1696,6 +1714,7 @@ void SAssetListItem::Construct( const FArguments& InArgs )
 		.ShouldAllowToolTip(InArgs._ShouldAllowToolTip)
 		.ThumbnailEditMode(InArgs._ThumbnailEditMode)
 		.ShowAssetAccessSpecifier(InArgs._ShowAssetAccessSpecifier)
+		.OnIsAssetAccessSpecifierIconVisible(InArgs._OnIsAssetAccessSpecifierIconVisible)
 		.HighlightText(InArgs._HighlightText)
 		.OnIsAssetValidForCustomToolTip(InArgs._OnIsAssetValidForCustomToolTip)
 		.OnGetCustomAssetToolTip(InArgs._OnGetCustomAssetToolTip)
@@ -2161,6 +2180,7 @@ void SAssetTileItem::Construct( const FArguments& InArgs )
 		.OnAssetToolTipClosing( InArgs._OnAssetToolTipClosing )
 		.IsSelected(InArgs._IsSelected)
 		.ShowAssetAccessSpecifier(InArgs._ShowAssetAccessSpecifier)
+		.OnIsAssetAccessSpecifierIconVisible(InArgs._OnIsAssetAccessSpecifierIconVisible)
 		.SearchOverride(InArgs._SearchOverride)
 		);
 

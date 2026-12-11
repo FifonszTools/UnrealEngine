@@ -91,6 +91,7 @@ struct FKeyEvent;
 struct FPointerEvent;
 struct FPropertyChangedEvent;
 struct FToolMenuContext;
+enum class EAssetAccessSpecifier : uint8;
 
 /** Fires whenever the asset view is asked to start to create a temporary item */
 DECLARE_DELEGATE_OneParam(FOnAssetViewNewItemRequested, const FContentBrowserItem& /*NewItem*/);
@@ -601,6 +602,12 @@ public:
 	UE_INTERNAL UE_API bool IsCurrentViewType(EAssetViewType::Type ViewType) const;
 
 private:
+	/** Toggle whether asset items show the icon for the given access specifier */
+	UE_API void ToggleShowAssetAccessSpecifierIcon(EAssetAccessSpecifier InAssetAccessSpecifier);
+
+	/** @return true when asset items show the icon for the given access specifier */
+	UE_API bool IsShowingAssetAccessSpecifierIcon(EAssetAccessSpecifier InAssetAccessSpecifier) const;
+
 	/** Sets the pending selection to the current selection (used when changing views or refreshing the view). */
 	UE_API void SyncToSelection( const bool bFocusOnSync = true );
 

@@ -4498,7 +4498,7 @@ void SAssetView::ToggleShowEmptyFolders()
 		UContentBrowserConfig::Get()->SaveEditorConfig();
 	}
 	
-	GetMutableDefault<UContentBrowserSettings>()->DisplayEmptyFolders = !GetDefault<UContentBrowserSettings>()->DisplayEmptyFolders;
+	GetMutableDefault<UContentBrowserSettings>()->DisplayEmptyFolders = bNewState;
 	GetMutableDefault<UContentBrowserSettings>()->PostEditChange();
 }
 
@@ -4755,6 +4755,38 @@ bool SAssetView::IsShowingCppContent() const
 	}
 	
 	return GetDefault<UContentBrowserSettings>()->GetDisplayCppFolders();
+}
+
+void SAssetView::ToggleShowAssetAccessSpecifierIcon(EAssetAccessSpecifier InAssetAccessSpecifier)
+{
+	ensure(bShowAssetAccessSpecifier);
+
+	bool bNewState = !GetDefault<UContentBrowserSettings>()->GetDisplayAssetAccessSpecifierIcon(InAssetAccessSpecifier);
+
+	if (FContentBrowserInstanceConfig* Config = GetContentBrowserConfig())
+	{
+		bNewState = !Config->IsShowingAssetAccessSpecifierIcon(InAssetAccessSpecifier);
+		Config->SetShowAssetAccessSpecifierIcon(InAssetAccessSpecifier, bNewState);
+		UContentBrowserConfig::Get()->SaveEditorConfig();
+	}
+
+	GetMutableDefault<UContentBrowserSettings>()->SetDisplayAssetAccessSpecifierIcon(InAssetAccessSpecifier, bNewState);
+	GetMutableDefault<UContentBrowserSettings>()->PostEditChange();
+}
+
+bool SAssetView::IsShowingAssetAccessSpecifierIcon(EAssetAccessSpecifier InAssetAccessSpecifier) const
+{
+	if (!bShowAssetAccessSpecifier)
+	{
+		return false;
+	}
+
+	if (const FContentBrowserInstanceConfig* Config = GetContentBrowserConfig())
+	{
+		return Config->IsShowingAssetAccessSpecifierIcon(InAssetAccessSpecifier);
+	}
+
+	return GetDefault<UContentBrowserSettings>()->GetDisplayAssetAccessSpecifierIcon(InAssetAccessSpecifier);
 }
 
 void SAssetView::ToggleIncludeClassNames()
@@ -5184,6 +5216,7 @@ TSharedRef<ITableRow> SAssetView::MakeListViewWidget(TSharedPtr<FAssetViewItem> 
 					.OnAssetToolTipClosing(OnAssetToolTipClosing)
 					.SearchOverride(AssetSearchOverride)
 					.ShowAssetAccessSpecifier(bShowAssetAccessSpecifier)
+					.OnIsAssetAccessSpecifierIconVisible(this, &SAssetView::IsShowingAssetAccessSpecifierIcon)
 			);
 	}
 }
@@ -5271,6 +5304,7 @@ TSharedRef<ITableRow> SAssetView::MakeTileViewWidget(TSharedPtr<FAssetViewItem> 
 			.SearchOverride(AssetSearchOverride)
 			.ShowType(bShowTypeInTileView)
 			.ShowAssetAccessSpecifier(bShowAssetAccessSpecifier)
+			.OnIsAssetAccessSpecifierIconVisible(this, &SAssetView::IsShowingAssetAccessSpecifierIcon)
 			.AddMetaData<FTagMetaData>(AssetItem->GetItem().GetItemName());
 		
 		TableRowWidget->SetContent(Item);
