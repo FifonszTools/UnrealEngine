@@ -29,6 +29,8 @@ public:
 	TArray<UMaterialInstance*> AddedInstances;
 	TArray<FMaterialUpdateContext*> AddedTo;
 	int32 NumUsageChanges = 0;
+	TArray<UMaterialInterface*> Published;
+	int32 NumRedraws = 0;
 
 	FMaterialUpdateContext* GetFakeContext()
 	{
@@ -72,6 +74,8 @@ public:
 	{
 		return Output == EMaterialOutputExpression::ThinTranslucent;
 	}
+	virtual void PublishToRenderState(TArrayView<UMaterialInterface*> Owners) override { Published.Append(Owners); }
+	virtual void RedrawViewports() override { ++NumRedraws; }
 
 private:
 	uint64 FakeContextStorage = 0;
@@ -81,6 +85,7 @@ TEST_CASE("MaterialBuild::EngineHost::RoutesUpdatesAndServices", "[MaterialBuild
 {
 	UMaterial* Material = NewObject<UMaterial>(GetTransientPackage());
 	UMaterialInstanceConstant* Instance = NewObject<UMaterialInstanceConstant>(GetTransientPackage());
+	TArray<UMaterialInterface*> Owners({ Material, Instance });
 
 	// Without a host: no update context, no editor, nothing that can tell module packages apart.
 	IMaterialBuildEngineHost& NoHost = GetEngineHost();
@@ -132,6 +137,10 @@ TEST_CASE("MaterialBuild::EngineHost::RoutesUpdatesAndServices", "[MaterialBuild
 	CHECK_FALSE(GetEngineHost().HasMaterialOutputExpression(*Material, EMaterialOutputExpression::AbsorptionMedium));
 	GetEngineHost().OnMaterialUsageFlagsChanged(*Material, 0);
 	CHECK(Recording.NumUsageChanges == 1);
+	GetEngineHost().PublishToRenderState(Owners);
+	CHECK(Recording.Published == Owners);
+	GetEngineHost().RedrawViewports();
+	CHECK(Recording.NumRedraws == 1);
 
 	// Uninstalling puts back the host that does nothing; an update already started still ends where it began.
 	{

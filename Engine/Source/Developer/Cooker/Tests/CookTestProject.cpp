@@ -20,24 +20,24 @@
 namespace UE::Cook::Tests
 {
 
-static const TCHAR* const MountPoint = TEXT("/CookerTests/");
+static const TCHAR* const TestMountPoint = TEXT("/CookerTests/");
 
 FCookTestProject::FCookTestProject()
 	: RootDir(FPaths::CreateTempFilename(*FPaths::EngineIntermediateDir(), TEXT("CookerTests"), TEXT("")))
 	, ContentDir(RootDir / TEXT("Content/"))
 {
-	FPackageName::RegisterMountPoint(MountPoint, ContentDir);
+	FPackageName::RegisterMountPoint(TestMountPoint, ContentDir);
 }
 
 FCookTestProject::~FCookTestProject()
 {
-	FPackageName::UnRegisterMountPoint(MountPoint, ContentDir);
+	FPackageName::UnRegisterMountPoint(TestMountPoint, ContentDir);
 	IFileManager::Get().DeleteDirectory(*RootDir, false, true);
 }
 
 static UCookTestAsset* FindOrCreateAsset(const TCHAR* Name)
 {
-	UPackage* Package = CreatePackage(*(FString(MountPoint) + Name));
+	UPackage* Package = CreatePackage(*(FString(TestMountPoint) + Name));
 	UCookTestAsset* Asset = FindObject<UCookTestAsset>(Package, Name);
 	return Asset ? Asset : NewObject<UCookTestAsset>(Package, Name, RF_Public | RF_Standalone);
 }
@@ -73,7 +73,7 @@ TArray<FName> FCookTestProject::Cook(std::initializer_list<const TCHAR*> Names)
 	Options.TargetPlatforms.Add(GetTargetPlatformManagerRef().FindTargetPlatform(TEXT("Windows")));
 	for (const TCHAR* Name : Names)
 	{
-		Options.CookMaps.Add(FString(MountPoint) + Name);
+		Options.CookMaps.Add(FString(TestMountPoint) + Name);
 	}
 	Options.CookOptions = ECookByTheBookOptions::NoGameAlwaysCookPackages | ECookByTheBookOptions::NoAlwaysCookMaps
 		| ECookByTheBookOptions::NoStartupPackages;

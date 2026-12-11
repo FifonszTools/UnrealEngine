@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Containers/Array.h"
+#include "Containers/ArrayView.h"
 #include "Misc/Optional.h"
 #include "RHIShaderPlatform.h"
 
@@ -14,6 +15,7 @@
 class FMaterialUpdateContext;
 class UMaterial;
 class UMaterialInstance;
+class UMaterialInterface;
 class UPackage;
 struct FMaterialParameterInfo;
 
@@ -74,6 +76,15 @@ public:
 
 	/** Whether the graph of Material, or a material function or layer it uses, has an output expression of kind Output. */
 	virtual bool HasMaterialOutputExpression(const UMaterial& Material, EMaterialOutputExpression Output) const = 0;
+
+	/**
+	 * Called once the shader maps of Owners finished caching asynchronously: recaches the uniform expressions of Owners and of
+	 * the materials rendering with them, and updates the primitives that captured their state while the shader maps were missing.
+	 */
+	virtual void PublishToRenderState(TArrayView<UMaterialInterface*> Owners) = 0;
+
+	/** Redraws the editor viewports, e.g. once materials they show have their shader maps. */
+	virtual void RedrawViewports() = 0;
 };
 
 namespace UE::MaterialBuild

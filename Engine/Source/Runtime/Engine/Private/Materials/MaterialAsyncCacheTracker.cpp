@@ -9,7 +9,9 @@
 #include "HAL/PlatformTime.h"
 #include "MaterialCachedData.h"
 #include "MaterialShared.h"
+#include "Materials/IMaterialBuildEngineHost.h"
 #include "Materials/Material.h"
+#include "Materials/MaterialExpression.h"
 #include "Materials/MaterialFunctionInterface.h"
 #include "Materials/MaterialInstance.h"
 #include "Materials/MaterialInterface.h"
@@ -23,23 +25,26 @@
 
 DEFINE_LOG_CATEGORY_STATIC(LogMaterialAsyncCache, Log, All);
 
-// Constant-initialized, so hooks installed during another file's static initialization are kept.
-static const FMaterialAsyncCacheTracker::FEngineHooks* GEngineHooks = nullptr;
-
-void CancelPendingMaterialCachesForEditImpl(const UObject& Object)
+// The material or material function whose graph Object is part of when Object is an expression: its function, else the material
+// it names, else the material it is in. Null for anything else. An edit of an expression is an edit of that graph.
+static const UObject* FindGraphOwner(const UObject& Object)
 {
-	FMaterialAsyncCacheTracker::Get().CancelForEdit(Object);
+	const UMaterialExpression* Expression = Cast<UMaterialExpression>(&Object);
+	if (!Expression)
+	{
+		return nullptr;
+	}
+	if (const UMaterialFunctionInterface* Function = Expression->GetTypedOuter<UMaterialFunctionInterface>())
+	{
+		return Function;
+	}
+	return Expression->Material ? Expression->Material.Get() : Expression->GetTypedOuter<UMaterial>();
 }
 
 FMaterialAsyncCacheTracker& FMaterialAsyncCacheTracker::Get()
 {
 	static FMaterialAsyncCacheTracker Tracker;
 	return Tracker;
-}
-
-void FMaterialAsyncCacheTracker::SetEngineHooks(const FEngineHooks* Hooks)
-{
-	GEngineHooks = Hooks;
 }
 
 FMaterialAsyncCacheTracker::FAllowPendingScope::FAllowPendingScope()
@@ -712,10 +717,10 @@ void FMaterialAsyncCacheTracker::Publish()
 
 	// The owners' uniform expressions, and the state of primitives created while their resources were pending, were captured
 	// without the shader maps.
-	const bool bPublishToRenderState = !UpdatedMaterials.IsEmpty() && FApp::CanEverRender() && GEngineHooks;
+	const bool bPublishToRenderState = !UpdatedMaterials.IsEmpty() && FApp::CanEverRender();
 	if (bPublishToRenderState)
 	{
-		GEngineHooks->PublishToRenderState(UpdatedMaterials);
+		UE::MaterialBuild::GetEngineHost().PublishToRenderState(UpdatedMaterials);
 	}
 
 	// Only now that their primitives are updated, so GetNumPending does not report zero before. Before the redraw, whose
@@ -724,7 +729,7 @@ void FMaterialAsyncCacheTracker::Publish()
 
 	if (bPublishToRenderState)
 	{
-		GEngineHooks->RedrawViewports();
+		UE::MaterialBuild::GetEngineHost().RedrawViewports();
 	}
 }
 
@@ -803,7 +808,7 @@ void FMaterialAsyncCacheTracker::CancelForEdit(const UObject& Object)
 			CancelForEdit(*Outer);
 		}
 	}
-	else if (const UObject* GraphOwner = GEngineHooks ? GEngineHooks->FindGraphOwner(Object) : nullptr)
+	else if (const UObject* GraphOwner = FindGraphOwner(Object))
 	{
 		CancelForEdit(*GraphOwner);
 	}

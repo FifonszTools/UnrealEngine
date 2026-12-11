@@ -6,7 +6,6 @@
 #if WITH_EDITOR
 
 #include "Containers/Array.h"
-#include "Containers/ArrayView.h"
 #include "Containers/Map.h"
 #include "Containers/Queue.h"
 #include "Containers/Set.h"
@@ -51,23 +50,6 @@ class FMaterialAsyncCacheTracker
 {
 public:
 	static FMaterialAsyncCacheTracker& Get();
-
-	/**
-	 * What the tracker needs from the module that owns the worlds and the material expressions. Without them, publishing
-	 * updates only the tracker's own state, and an edit of a material expression cancels nothing.
-	 */
-	struct FEngineHooks
-	{
-		/** Recaches the uniform expressions of Owners and of the materials rendering with them, and updates the primitives using them. */
-		void (*PublishToRenderState)(TArrayView<UMaterialInterface*> Owners) = nullptr;
-		/** Redraws the editor viewports. */
-		void (*RedrawViewports)() = nullptr;
-		/** The material or material function whose graph Object is part of, e.g. for an expression; null for anything else. */
-		const UObject* (*FindGraphOwner)(const UObject& Object) = nullptr;
-	};
-
-	/** Installs Hooks, which must stay alive while installed and set every member; null removes them. */
-	static void SetEngineHooks(const FEngineHooks* Hooks);
 
 	/** While alive, lets FMaterial::BeginCacheShaders leave the caches it begins pending. Has no effect off the game thread. */
 	class FAllowPendingScope

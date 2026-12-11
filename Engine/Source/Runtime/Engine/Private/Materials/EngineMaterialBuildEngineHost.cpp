@@ -14,8 +14,12 @@
 #include "Materials/MaterialExpressionAbsorptionMediumMaterialOutput.h"
 #include "Materials/MaterialExpressionSingleLayerWaterMaterialOutput.h"
 #include "Materials/MaterialExpressionThinTranslucentMaterialOutput.h"
+#include "Materials/MaterialInstance.h"
+#include "Materials/MaterialRenderProxy.h"
 #include "Materials/MaterialUpdateContext.h"
+#include "ObjectCacheContext.h"
 #include "RendererInterface.h"
+#include "ShaderCompiler.h"
 
 namespace UE::Materials::Private
 {
@@ -129,6 +133,33 @@ public:
 		}
 		checkNoEntry();
 		return false;
+	}
+
+	virtual void PublishToRenderState(TArrayView<UMaterialInterface*> Owners) override
+	{
+		FObjectCacheContextScope ObjectCacheScope;
+
+		// The uniform expressions of the owners and of every instance rendering with their resources were cached while the
+		// resources had no shader map. Recache each one directly: UMaterial::RecacheUniformExpressions walks all instances.
+		for (UMaterialInterface* Affected : ObjectCacheScope.GetContext().GetMaterialsAffectedByMaterials(Owners))
+		{
+			if (const UMaterialInstance* Instance = Cast<UMaterialInstance>(Affected))
+			{
+				Instance->RecacheUniformExpressions(true);
+			}
+			else if (FMaterialRenderProxy* RenderProxy = Affected->GetRenderProxy())
+			{
+				RenderProxy->CacheUniformExpressions_GameThread(true);
+			}
+		}
+
+		// Primitives created while the resources were pending captured state without their shader maps.
+		GShaderCompilingManager->PropagateMaterialInterfaceChangesToPrimitives(Owners, 0);
+	}
+
+	virtual void RedrawViewports() override
+	{
+		FEditorSupportDelegates::RedrawAllViewports.Broadcast();
 	}
 };
 
