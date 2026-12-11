@@ -160,10 +160,14 @@ void UNiagaraUISpriteRendererProperties::ExecuteRender(const FNiagaraUIRenderCon
 	// Default values
 	const FNiagaraPosition DefaultPosition	= FNiagaraPosition(0.0f, 0.0f, 0.0f);	//ParameterStore.GetParameterValueOrDefault(RendererProperties->PositionBinding.GetParamMapBindableVariable(), DefaultPos);
 	const FLinearColor DefaultColor			= FLinearColor::White;					//SYS_PARAM_PARTICLES_COLOR.GetValue<FNiagaraPosition>();
-	const FVector2f DefaultSpriteSize		= FVector2f(10.0f);						//SYS_PARAM_PARTICLES_SPRITE_SIZE.GetValue<FVector2f>();
+	const FVector2f DefaultSpriteSize		= FVector2f(50.0f);					//SYS_PARAM_PARTICLES_SPRITE_SIZE.GetValue<FVector2f>();
 	const float DefaultSpriteRotation		= 0.0f;									//SYS_PARAM_PARTICLES_SPRITE_ROTATION.GetValue<float>();
 	const float DefaultSubImageIndex		= 0;									//SubImageIndexDataSetAccessor.GetReader(ParticleData);
 	const FVector4f DefaultDynamicParam		= FVector4f::Zero();					//SYS_PARAM_PARTICLES_DYNAMIC_MATERIAL_PARAM.GetValue<FVector4f>();
+
+	// Matches the core sprite renderer: size is the full extent, rotation is degrees and turns clockwise on screen.
+	const float SizeToHalfExtent	= 0.5f;
+	const float RotationToRadians	= -UE_PI / 180.0f;
 
 	// Sub UV data
 	const float SubUVInvCols = 1.f / FMath::Max(SubImageSize.X, 1.f);
@@ -194,8 +198,8 @@ void UNiagaraUISpriteRendererProperties::ExecuteRender(const FNiagaraUIRenderCon
 		const uint32			iParticle			= ParticleOrderTable.Num() > 0 ? ParticleOrderTable[iInstance] : iInstance;
 		const FNiagaraPosition	SpritePosition		= PositionReader.GetSafe(iParticle, DefaultPosition);
 		const FLinearColor		SpriteColor			= ColorReader.GetSafe(iParticle, DefaultColor);
-		const FVector2f			SpriteSize			= RenderContext.SizeToScreen(SpriteSizeReader.GetSafe(iParticle, DefaultSpriteSize));
-		const float				SpriteRotation		= SpriteRotationReader.GetSafe(iParticle, DefaultSpriteRotation);
+		const FVector2f			SpriteSize			= RenderContext.SizeToScreen(SpriteSizeReader.GetSafe(iParticle, DefaultSpriteSize) * SizeToHalfExtent);
+		const float				SpriteRotation		= SpriteRotationReader.GetSafe(iParticle, DefaultSpriteRotation) * RotationToRadians;
 		const FVector4f			SpriteDynamicParam	= DynamicParamReader.GetSafe(iParticle, DefaultDynamicParam);
 
 		const FVector2f SpriteCorners[] =

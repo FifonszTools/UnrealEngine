@@ -20,6 +20,16 @@ enum class ENiagaraUIScreenPlane : uint8
 	YZ,
 };
 
+/** How World to Screen Scale follows the widget's size. */
+UENUM(BlueprintType)
+enum class ENiagaraUIScaleMode : uint8
+{
+	/** World to Screen Scale is used as is. */
+	Fixed,
+	/** World to Screen Scale is multiplied by how much the widget is larger or smaller than its Desired Widget Size, so the effect keeps its place in the widget. */
+	ScaleToFit,
+};
+
 struct FNiagaraUIRendererRenderData
 {
 	TWeakObjectPtr<const UNiagaraUIRendererProperties>	WeakProperties;

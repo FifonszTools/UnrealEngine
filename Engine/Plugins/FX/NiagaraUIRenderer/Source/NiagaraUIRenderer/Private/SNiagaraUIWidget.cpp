@@ -44,7 +44,7 @@ void SNiagaraUIWidget::Tick(const FGeometry& AllottedGeometry, const double InCu
 		WidgetRenderData.AbsoluteSize		= FVector2f(AllottedGeometry.GetAbsoluteSize());
 		WidgetRenderData.AbsolutePosition	= FVector2f(AllottedGeometry.GetAbsolutePosition());
 		WidgetRenderData.DPIScale			= AllottedGeometry.Scale;
-		WidgetRenderData.ScreenScale		= WorldToScreenScale;
+		WidgetRenderData.ScreenScale		= GetScreenScale(WidgetRenderData.LocalSize);
 		WidgetRenderData.ScreenPlane		= WorldToScreenPlane;
 		WidgetRenderData.ScreenOrigin		= FNiagaraUIRenderContext::ComputeScreenOrigin(WidgetRenderData.LocalSize, HorizontalAlignment, VerticalAlignment);
 
@@ -67,7 +67,7 @@ int32 SNiagaraUIWidget::OnPaint(const FPaintArgs& Args, const FGeometry& Allotte
 	RenderContext.SetDrawEffect(bParentEnabled ? ESlateDrawEffect::None : ESlateDrawEffect::DisabledEffect);
 	RenderContext.SetScreenParameters(WorldToScreenPlane);
 	RenderContext.SetScreenOriginAlignment(HorizontalAlignment, VerticalAlignment);
-	RenderContext.SetScreenScale(WorldToScreenScale);
+	RenderContext.SetScreenScale(GetScreenScale(FVector2f(AllottedGeometry.GetLocalSize())));
 
 	for (const TUniquePtr<FNiagaraUIRendererRenderData>& RendererRenderData : RenderData->RendererRenderDatas)
 	{
@@ -105,6 +105,21 @@ void SNiagaraUIWidget::SetDesiredSize(FVector2D InSize)
 void SNiagaraUIWidget::SetWorldToScreenScale(float InScale)
 {
 	WorldToScreenScale = InScale;
+}
+
+void SNiagaraUIWidget::SetScaleMode(ENiagaraUIScaleMode InScaleMode)
+{
+	ScaleMode = InScaleMode;
+}
+
+float SNiagaraUIWidget::GetScreenScale(const FVector2f& LocalSize) const
+{
+	if (ScaleMode != ENiagaraUIScaleMode::ScaleToFit || DesiredWidgetSize.X <= 0.0 || DesiredWidgetSize.Y <= 0.0)
+	{
+		return WorldToScreenScale;
+	}
+	const float FitScale = FMath::Min(LocalSize.X / float(DesiredWidgetSize.X), LocalSize.Y / float(DesiredWidgetSize.Y));
+	return WorldToScreenScale * FitScale;
 }
 
 void SNiagaraUIWidget::SetWorldToScreenPlane(ENiagaraUIScreenPlane InScreenPlane)

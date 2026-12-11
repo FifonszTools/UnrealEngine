@@ -37,17 +37,24 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Niagara")
 	void SetDesiredWidgetSize(FVector2D InSize);
 
+	UFUNCTION(BlueprintCallable, Category = "Niagara")
+	void SetScaleMode(ENiagaraUIScaleMode InScaleMode);
+
 private:
 	void RecreateOrInitialize();
 
 protected:
-	// Layout for widget, does not impact simulation coordinate translation
+	// Layout for widget; only affects the mapping when Scale Mode is Scale To Fit
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UI Rendering")
 	FVector2D DesiredWidgetSize = FVector2D(100.0, 100.0);
 
 	// Scale to translate Niagara units to UI units
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UI Rendering")
 	float WorldToScreenScale = 1.0f;
+
+	// Whether World to Screen Scale follows the widget's size
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, BlueprintSetter = SetScaleMode, Category = "UI Rendering", meta = (SegmentedDisplay))
+	ENiagaraUIScaleMode ScaleMode = ENiagaraUIScaleMode::Fixed;
 
 	// Axis to translate Niagara to UI
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "UI Rendering")

@@ -82,6 +82,15 @@ void UNiagaraUIWidget::SetDesiredWidgetSize(FVector2D InSize)
 	}
 }
 
+void UNiagaraUIWidget::SetScaleMode(ENiagaraUIScaleMode InScaleMode)
+{
+	ScaleMode = InScaleMode;
+	if (NiagaraWidget.IsValid())
+	{
+		NiagaraWidget->SetScaleMode(InScaleMode);
+	}
+}
+
 void UNiagaraUIWidget::RecreateOrInitialize()
 {
 	UWorld* World = GetWorld();
@@ -111,6 +120,7 @@ void UNiagaraUIWidget::RecreateOrInitialize()
 		NiagaraWidget->SetNiagaraComponent(NiagaraComponent);
 		NiagaraWidget->SetDesiredSize(DesiredWidgetSize);
 		NiagaraWidget->SetWorldToScreenScale(WorldToScreenScale);
+		NiagaraWidget->SetScaleMode(ScaleMode);
 		NiagaraWidget->SetWorldToScreenPlane(WorldToScreenPlane);
 		NiagaraWidget->SetHorizontalAlignment(HorizontalAlignment);
 		NiagaraWidget->SetVerticalAlignment(VerticalAlignment);

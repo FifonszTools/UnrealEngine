@@ -32,16 +32,20 @@ public:
 	void SetNiagaraComponent(UNiagaraUIComponent* InComponent);
 	void SetDesiredSize(FVector2D InSize);
 	void SetWorldToScreenScale(float InScale);
+	void SetScaleMode(ENiagaraUIScaleMode InScaleMode);
 	void SetWorldToScreenPlane(ENiagaraUIScreenPlane InScreenPlane);
 	void SetHorizontalAlignment(EHorizontalAlignment InHorizontalAlignment);
 	void SetVerticalAlignment(EVerticalAlignment InVerticalAlignment);
 
 private:
+	float GetScreenScale(const FVector2f& LocalSize) const;
+
 	TWeakObjectPtr<UNiagaraUIComponent> WeakNiagaraComponent;
 
 	FVector2D DesiredWidgetSize = FVector2D(100.0, 100.0);
 
 	float					WorldToScreenScale = 1.0f;
+	ENiagaraUIScaleMode		ScaleMode = ENiagaraUIScaleMode::Fixed;
 	ENiagaraUIScreenPlane	WorldToScreenPlane = ENiagaraUIScreenPlane::XY;
 	EHorizontalAlignment	HorizontalAlignment = HAlign_Center;
 	EVerticalAlignment		VerticalAlignment = VAlign_Center;
