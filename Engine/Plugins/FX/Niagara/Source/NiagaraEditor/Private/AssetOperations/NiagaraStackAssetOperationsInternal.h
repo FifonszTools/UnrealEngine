@@ -53,6 +53,21 @@ namespace UE::Niagara::AssetOperations::Private
 	 * placing it announces.
 	 */
 	bool SetLocalInputValue(UNiagaraNodeFunctionCall& FunctionCall, const FNiagaraVariableBase& Input, FConstStructView Value, bool bShouldTransact, UNiagaraSystem* HandleSystem);
+	bool SetDataInterfaceInputValue(UNiagaraNodeFunctionCall& FunctionCall, const FNiagaraVariableBase& Input, const UNiagaraDataInterface& Source, bool bShouldTransact, UNiagaraSystem* HandleSystem);
+	bool SetExpressionInputValue(UNiagaraNodeFunctionCall& FunctionCall, const FNiagaraVariableBase& Input, const FString& Expression, bool bShouldTransact, UNiagaraSystem* HandleSystem);
+
+	/**
+	 * Places the call without the checks CanSetDynamicInputValue makes, for a caller that offered Script itself. SuggestedName names the call, made
+	 * unique among the graph's calls; empty derives it from the script's. Null, with nothing changed, for a static switch.
+	 */
+	UNiagaraNodeFunctionCall* SetDynamicInputValue(UNiagaraNodeFunctionCall& FunctionCall, const FNiagaraVariableBase& Input, UNiagaraScript& Script, const FGuid& Version, const FString& SuggestedName, bool bShouldTransact, UNiagaraSystem* HandleSystem);
+
+	/**
+	 * Links Input to Parameter whether or not GetLinkableParameters lists it, for a caller that is about to make the parameter. The link is resolved
+	 * among System's parameters, and System is the one OnInputValueChanged is broadcast with. False, with nothing changed, for a static switch.
+	 */
+	bool SetLinkedInputValue(UNiagaraNodeFunctionCall& FunctionCall, const FNiagaraVariableBase& Input, const FNiagaraVariableBase& Parameter, bool bShouldTransact, UNiagaraSystem& System);
+
 	bool ResetInput(UNiagaraNodeFunctionCall& FunctionCall, const FNiagaraVariableBase& Input, bool bShouldTransact, UNiagaraSystem* HandleSystem);
 	bool CanResetInput(UNiagaraNodeFunctionCall& FunctionCall, const FNiagaraVariableBase& Input, bool bIncludeBranchesCulledBySwitch);
 	/** Without bIncludeBranchesCulledBySwitch an input the call's static switches cull has no default, so it cannot be reset: what the stack shows. */

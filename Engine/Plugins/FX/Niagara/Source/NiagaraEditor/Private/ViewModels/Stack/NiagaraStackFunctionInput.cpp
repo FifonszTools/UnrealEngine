@@ -1718,13 +1718,6 @@ void UNiagaraStackFunctionInput::SetLinkedParameterValue(const FNiagaraVariableB
 
 	TGuardValue<bool> UpdateGuard(bUpdatingLocalValueDirectly, true);
 	FScopedTransaction ScopedTransaction(MakeTransactionText(LOCTEXT("UpdateLinkedInputValue", "Update linked input value")), bShouldTransact);
-	RemoveOverridePin();
-
-	if (IsRapidIterationCandidate())
-	{
-		RemoveRapidIterationParametersForAffectedScripts();
-	}
-
 	if (InParameter != DefaultInputValues.LinkedParameter)
 	{
 		FNiagaraParameterHandle ParameterHandle = FNiagaraParameterHandle(InParameter.GetName());
@@ -1797,20 +1790,24 @@ void UNiagaraStackFunctionInput::SetLinkedParameterValue(const FNiagaraVariableB
 				}
 			}
 		}
-
-		// Only set the linked value if it's actually different from the default.
-		UEdGraphPin& OverridePin = GetOrCreateOverridePin();
-		TSet<FNiagaraVariableBase> KnownParameters;
-		FNiagaraStackGraphUtilities::GetParametersForContext(OverridePin.GetOwningNode()->GetGraph(), GetSystemViewModel()->GetSystem(), KnownParameters);
-		FNiagaraStackGraphUtilities::SetLinkedParameterValueForFunctionInput(OverridePin, InParameter, KnownParameters);
-		FGuid LinkedOutputId = FNiagaraStackGraphUtilities::GetScriptVariableIdForLinkedModuleParameter(InParameter, *OwningFunctionCallNode->GetNiagaraGraph());
-		if (LinkedOutputId.IsValid())
-		{
-			OwningFunctionCallNode->UpdateInputNameBinding(LinkedOutputId, InParameter.GetName());
-		}
 	}
 
-	FNiagaraStackGraphUtilities::RelayoutGraph(*OwningFunctionCallNode->GetGraph());
+	// The stack's default follows a chain of default links to the first available one, which the native op cannot resolve, so picking it resets.
+	// The menu also links parameters it is about to make, which are not linkable yet.
+	const bool bPicksDefault = DefaultInputValues.Mode == EValueMode::Linked && InParameter == DefaultInputValues.LinkedParameter;
+	bool bLinked = false;
+	if (bPicksDefault)
+	{
+		bLinked = UE::Niagara::AssetOperations::Private::ResetInput(*OwningFunctionCallNode, InputHandle.GetVariable(), false, &GetSystemViewModel()->GetSystem());
+	}
+	else
+	{
+		bLinked = UE::Niagara::AssetOperations::Private::SetLinkedInputValue(*OwningFunctionCallNode, InputHandle.GetVariable(), InParameter, false, GetSystemViewModel()->GetSystem());
+	}
+
+	ensureMsgf(bLinked, TEXT("Could not link input %s to %s."), *InputParameterHandle.GetParameterHandleString().ToString(), *InParameter.GetName().ToString());
+	OverrideNodeCache.Reset();
+	OverridePinCache.Reset();
 	RefreshValues();
 }
 
@@ -1826,95 +1823,6 @@ void UNiagaraStackFunctionInput::SetLinkedParameterValueViaConversionScript(cons
 			break;
 		}
 	}
-}
-
-bool UsageRunsBefore(ENiagaraScriptUsage UsageA, ENiagaraScriptUsage UsageB, bool bCheckInterpSpawn, FVersionedNiagaraEmitter InEmitter, FGuid UsageAID, FGuid UsageBID)
-{
-	static TArray<ENiagaraScriptUsage> UsagesOrderedByExecution
-	{
-		ENiagaraScriptUsage::SystemSpawnScript,
-		ENiagaraScriptUsage::SystemUpdateScript,
-		ENiagaraScriptUsage::EmitterSpawnScript,
-		ENiagaraScriptUsage::EmitterUpdateScript,
-		ENiagaraScriptUsage::ParticleSpawnScript,
-		ENiagaraScriptUsage::ParticleEventScript,	// When not using interpolated spawn
-		ENiagaraScriptUsage::ParticleUpdateScript,
-		ENiagaraScriptUsage::ParticleEventScript,	// When using interpolated spawn and is spawn
-		ENiagaraScriptUsage::ParticleSimulationStageScript
-	};
-
-	int32 IndexA;
-	int32 IndexB;
-	if (bCheckInterpSpawn)
-	{
-		UsagesOrderedByExecution.FindLast(UsageA, IndexA);
-		UsagesOrderedByExecution.FindLast(UsageB, IndexB);
-	}
-	else
-	{
-		UsagesOrderedByExecution.Find(UsageA, IndexA);
-		UsagesOrderedByExecution.Find(UsageB, IndexB);
-	}
-
-	if (IndexA == IndexB && UsageA == ENiagaraScriptUsage::ParticleSimulationStageScript && InEmitter.Emitter)
-	{
-		FVersionedNiagaraEmitterData* EmitterData = InEmitter.GetEmitterData();
-		const TArray<UNiagaraSimulationStageBase*> SimStages = EmitterData->GetSimulationStages();
-		UNiagaraSimulationStageBase* StageA = EmitterData->GetSimulationStageById(UsageAID);
-		UNiagaraSimulationStageBase* StageB = EmitterData->GetSimulationStageById(UsageBID);
-
-		int32 SimIndexA = SimStages.IndexOfByKey(StageA);
-		int32 SimIndexB = SimStages.IndexOfByKey(StageB);
-
-		if (SimIndexA < SimIndexB)
-			return true;
-		else if (SimIndexA == INDEX_NONE && SimIndexB != INDEX_NONE)
-			return true;
-		else
-			return false;
-	}
-	return IndexA < IndexB;
-}
-
-bool IsSpawnUsage(ENiagaraScriptUsage Usage)
-{
-	return
-		Usage == ENiagaraScriptUsage::SystemSpawnScript ||
-		Usage == ENiagaraScriptUsage::EmitterSpawnScript ||
-		Usage == ENiagaraScriptUsage::ParticleSpawnScript;
-}
-
-FName GetNamespaceForUsage(ENiagaraScriptUsage Usage)
-{
-	switch (Usage)
-	{
-	case ENiagaraScriptUsage::ParticleSpawnScript:
-	case ENiagaraScriptUsage::ParticleUpdateScript:
-	case ENiagaraScriptUsage::ParticleEventScript:
-	case ENiagaraScriptUsage::ParticleSimulationStageScript:
-		return FNiagaraConstants::ParticleAttributeNamespace;
-	case ENiagaraScriptUsage::EmitterSpawnScript:
-	case ENiagaraScriptUsage::EmitterUpdateScript:
-		return FNiagaraConstants::EmitterNamespace;
-	case ENiagaraScriptUsage::SystemSpawnScript:
-	case ENiagaraScriptUsage::SystemUpdateScript:
-		return FNiagaraConstants::SystemNamespace;
-	default:
-		return NAME_None;
-	}
-}
-
-bool IsSourceNamespaceAllowedInTargetNamespace(FName SourceNamespace, FName TargetNamespace)
-{
-	if (TargetNamespace == FNiagaraConstants::SystemNamespace && (SourceNamespace == FNiagaraConstants::EmitterNamespace || SourceNamespace == FNiagaraConstants::ParticleAttributeNamespace))
-	{
-		return false;
-	}
-	if (TargetNamespace == FNiagaraConstants::EmitterNamespace && SourceNamespace == FNiagaraConstants::ParticleAttributeNamespace)
-	{
-		return false;
-	}
-	return true;
 }
 
 UNiagaraScript* UNiagaraStackFunctionInput::FindConversionScript(const FNiagaraTypeDefinition& FromType, TMap<FNiagaraTypeDefinition, UNiagaraScript*>& ConversionScriptCache, bool bIncludeConversionScripts) const
@@ -1935,191 +1843,23 @@ UNiagaraScript* UNiagaraStackFunctionInput::FindConversionScript(const FNiagaraT
 void UNiagaraStackFunctionInput::GetAvailableParameters(TSet<FNiagaraAvailableParameterInfo>& OutAvailableParameters, FGetAvailableParameterArgs Arguments) const
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE_ON_CHANNEL(UNiagaraStackFunctionInput::GetAvailableParameters, NiagaraChannel);
-	
+
 	TMap<FNiagaraTypeDefinition, UNiagaraScript*> ConversionScriptCache;
-	
-	// Engine Handles.
-	for (const FNiagaraVariable& SystemVariable : FNiagaraConstants::GetEngineConstants())
+	FNiagaraStackGraphUtilities::VisitLinkableParametersForStackFunctionInput(GetSystemViewModel()->GetSystem(), *OwningModuleNode, [this, &OutAvailableParameters, &ConversionScriptCache, &Arguments](const FNiagaraVariableBase& Parameter)
 	{
-		if (FNiagaraEditorUtilities::AreTypesAssignable(SystemVariable.GetType(), InputType))
+		if (FNiagaraEditorUtilities::AreTypesAssignable(Parameter.GetType(), InputType))
 		{
-			OutAvailableParameters.Add(SystemVariable);
-		}
-		else if (UNiagaraScript* ConversionScript = FindConversionScript(SystemVariable.GetType(), ConversionScriptCache, Arguments.bIncludeConversionScripts))
-		{
-			OutAvailableParameters.Add({SystemVariable, ConversionScript});
-		}
-	}
-
-	// user parameters
-	TArray<FNiagaraVariable> ExposedVars;
-	GetSystemViewModel()->GetSystem().GetExposedParameters().GetParameters(ExposedVars);
-	for (const FNiagaraVariable& ExposedVar : ExposedVars)
-	{
-		if (FNiagaraEditorUtilities::AreTypesAssignable(ExposedVar.GetType(), InputType))
-		{
-			OutAvailableParameters.Add(ExposedVar);
-		}
-		else if (UNiagaraScript* ConversionScript = FindConversionScript(ExposedVar.GetType(), ConversionScriptCache, Arguments.bIncludeConversionScripts))
-		{
-			OutAvailableParameters.Add({ExposedVar, ConversionScript});
-		}
-	}
-
-	// gather variables from the parameter map history
-	FVersionedNiagaraEmitter Emitter;
-	TArray<UNiagaraNodeOutput*> AllOutputNodes;
-	if (GetEmitterViewModel().IsValid())
-	{
-		GetEmitterViewModel()->GetSharedScriptViewModel()->GetGraphViewModel()->GetGraph()->GetNodesOfClass<UNiagaraNodeOutput>(AllOutputNodes);
-		Emitter = GetEmitterViewModel()->GetEmitter();
-	}
-	if (GetSystemViewModel()->GetEditMode() == ENiagaraSystemViewModelEditMode::SystemAsset)
-	{
-		GetSystemViewModel()->GetSystemScriptViewModel()->GetGraphViewModel()->GetGraph()->GetNodesOfClass<UNiagaraNodeOutput>(AllOutputNodes);
-	}
-	UNiagaraNodeOutput* CurrentOutputNode = FNiagaraStackGraphUtilities::GetEmitterOutputNodeForStackNode(*OwningModuleNode);
-	ENiagaraScriptUsage CurrentUsage = CurrentOutputNode ? CurrentOutputNode->GetUsage() : ENiagaraScriptUsage::Module;
-	FName CurrentNamespace = GetNamespaceForUsage(CurrentUsage);
-	TArray<FName> StackContextRoots = FNiagaraStackGraphUtilities::StackContextResolution(Emitter, CurrentOutputNode);
-	for (UNiagaraNodeOutput* OutputNode : AllOutputNodes)
-	{
-		if (OutputNode == nullptr)
-		{
-			continue;
+			OutAvailableParameters.Add(Parameter);
+			return true;
 		}
 
-		// Check if this is in a spawn event handler and the emitter is not using interpolated spawn so we
-		// we can hide particle update parameters
-		bool bSpawnScript = false;
-		if (CurrentOutputNode != nullptr && CurrentOutputNode->GetUsage() == ENiagaraScriptUsage::ParticleEventScript)
+		if (UNiagaraScript* ConversionScript = FindConversionScript(Parameter.GetType(), ConversionScriptCache, Arguments.bIncludeConversionScripts))
 		{
-			for (const FNiagaraEventScriptProperties &EventHandlerProps : GetEmitterViewModel()->GetEmitter().GetEmitterData()->GetEventHandlers())
-			{
-				if (EventHandlerProps.Script->GetUsageId() == CurrentOutputNode->ScriptTypeId)
-				{
-					bSpawnScript = EventHandlerProps.ExecutionMode == EScriptExecutionMode::SpawnedParticles;
-					break;
-				}
-			}
+			OutAvailableParameters.Add({Parameter, ConversionScript});
 		}
-		bool bInterpolatedSpawn = GetEmitterViewModel().IsValid() && GetEmitterViewModel()->GetEmitter().GetEmitterData()->UsesInterpolatedSpawning();
-		bool bCheckInterpSpawn = bInterpolatedSpawn || !bSpawnScript;
-		if (OutputNode == CurrentOutputNode || (CurrentOutputNode != nullptr && UsageRunsBefore(OutputNode->GetUsage(), CurrentOutputNode->GetUsage(), bCheckInterpSpawn, Emitter, OutputNode->GetUsageId(), CurrentOutputNode->GetUsageId())) || (CurrentOutputNode != nullptr && IsSpawnUsage(CurrentOutputNode->GetUsage())))
-		{
-			FName OutputNamespace = GetNamespaceForUsage(OutputNode->GetUsage());
-			TArray<TPair<FNiagaraVariableBase, FNiagaraParameterHandle>> AvailableParametersForThisOutput;
 
-			TArray<FNiagaraStackGraphUtilities::FStackNodeGroup> StackGroups;
-			FNiagaraStackGraphUtilities::GetStackNodeGroups(*OutputNode, StackGroups);
-
-			int32 CurrentModuleIndex = OutputNode == CurrentOutputNode
-				? StackGroups.IndexOfByPredicate([this](const FNiagaraStackGraphUtilities::FStackNodeGroup Group) { return Group.EndNode == OwningModuleNode; })
-				: INDEX_NONE;
-
-			int32 MaxGroupIndex = CurrentModuleIndex != INDEX_NONE ? CurrentModuleIndex : StackGroups.Num() - 1;
-			for (int32 i = 1; i < MaxGroupIndex; i++)
-			{
-				UNiagaraNodeFunctionCall* ModuleToCheck = Cast<UNiagaraNodeFunctionCall>(StackGroups[i].EndNode);
-				TArray<FNiagaraParameterMapHistory> Histories;
-				FNiagaraStackGraphUtilities::BuildParameterMapHistoryWithStackContextResolution(Emitter, OutputNode, ModuleToCheck, Histories, false);
-
-				if (Histories.Num() == 1)
-				{
-					for (int32 j = 0; j < Histories[0].Variables.Num(); j++)
-					{
-						FNiagaraVariable& HistoryVariable = Histories[0].Variables[j];
-						FNiagaraParameterHandle AvailableHandle = FNiagaraParameterHandle(HistoryVariable.GetName());
-
-						if (IsSourceNamespaceAllowedInTargetNamespace(AvailableHandle.GetNamespace(), CurrentNamespace) == false)
-						{
-							continue;
-						}
-
-						// check if the variable was written to
-						bool bWritten = false;
-						for (const FNiagaraParameterMapHistory::FModuleScopedPin& WritePin : Histories[0].PerVariableWriteHistory[j])
-						{
-							if (Cast<UNiagaraNodeParameterMapSet>(WritePin.Pin->GetOwningNode()) != nullptr)
-							{
-								bWritten = true;
-								break;
-							}
-						}
-
-						if (bWritten == false)
-						{
-							continue;
-						}
-
-						// as transient variables & output variables are only valid within their current stage, we may want to skip the current parameter handle
-						if(OutputNode != CurrentOutputNode && (AvailableHandle.IsOutputHandle() || AvailableHandle.IsTransientHandle()))
-						{
-							continue;
-						}
-
-						if (FNiagaraEditorUtilities::AreTypesAssignable(HistoryVariable.GetType(), InputType))
-						{
-							OutAvailableParameters.Add(HistoryVariable);
-							if (AvailableHandle.GetNamespace() == OutputNamespace)
-							{
-								AvailableParametersForThisOutput.Add(TPair<FNiagaraVariableBase, FNiagaraParameterHandle>(HistoryVariable, AvailableHandle));
-							}
-
-							// Check to see if any variables can be converted to StackContext. This may be more portable for people to setup.
-							for (int32 StackRootIdx = 0; StackRootIdx < StackContextRoots.Num(); StackRootIdx++)
-							{
-								if (HistoryVariable.IsInNameSpace(StackContextRoots[StackRootIdx]))
-								{
-									// We do a replace here so that we can leave modifiers and other parts intact that might also be aliased.
-									FString NewName = HistoryVariable.GetName().ToString().Replace(*StackContextRoots[StackRootIdx].ToString(), *FNiagaraConstants::StackContextNamespace.ToString());
-
-									FNiagaraVariableBase AvailableAliasedParameter = FNiagaraVariableBase(HistoryVariable.GetType(), *NewName);
-									OutAvailableParameters.Add(AvailableAliasedParameter);
-								}
-							}
-						}
-						else if (UNiagaraScript* ConversionScript = FindConversionScript(HistoryVariable.GetType(), ConversionScriptCache, Arguments.bIncludeConversionScripts))
-						{
-							OutAvailableParameters.Add({HistoryVariable, ConversionScript});
-						}
-					}
-				}
-			}
-
-			if (OutputNode != CurrentOutputNode && IsSpawnUsage(OutputNode->GetUsage()) && OutputNamespace != NAME_None)
-			{
-				for (const TPair<FNiagaraVariableBase, FNiagaraParameterHandle>& AvailableParameterForThisOutput : AvailableParametersForThisOutput)
-				{
-					const FNiagaraVariableBase& AvailableParameter = AvailableParameterForThisOutput.Key;
-					const FNiagaraParameterHandle& AvailableHandle = AvailableParameterForThisOutput.Value;
-					if (AvailableParameter.GetType().IsStatic() == false && AvailableParameter.GetType().IsUObject() == false)
-					{
-						FNiagaraParameterHandle InitialParameterHandle = FNiagaraParameterHandle::CreateInitialParameterHandle(AvailableHandle);
-						OutAvailableParameters.Add(FNiagaraVariableBase(AvailableParameter.GetType(), InitialParameterHandle.GetParameterHandleString()));
-					}
-				}
-			}
-		}
-	}
-
-	//Parameter Collections
-	TArray<UNiagaraParameterCollection*> AvailableParameterCollections;
-	FNiagaraEditorUtilities::GetAvailableParameterCollections(AvailableParameterCollections);
-	for (UNiagaraParameterCollection* Collection : AvailableParameterCollections)
-	{
-		for (const FNiagaraVariable& CollectionParam : Collection->GetParameters())
-		{
-			if (FNiagaraEditorUtilities::AreTypesAssignable(CollectionParam.GetType(), InputType))
-			{
-				OutAvailableParameters.Add(CollectionParam);
-			}
-			else if (UNiagaraScript* ConversionScript = FindConversionScript(CollectionParam.GetType(), ConversionScriptCache, Arguments.bIncludeConversionScripts))
-			{
-				OutAvailableParameters.Add({CollectionParam, ConversionScript});
-			}
-		}
-	}
+		return false;
+	});
 
 	if(Arguments.bIncludeParameterDefinitions)
 	{
@@ -2212,19 +1952,14 @@ void UNiagaraStackFunctionInput::GetAvailableDynamicInputs(TArray<UNiagaraScript
 void UNiagaraStackFunctionInput::SetDynamicInput(UNiagaraScript* DynamicInput, FString SuggestedName, const FGuid& InScriptVersion)
 {
 	FScopedTransaction ScopedTransaction(MakeTransactionText(LOCTEXT("SetDynamicInput", "Make dynamic input")));
-
-	UEdGraphPin& OverridePin = GetOrCreateOverridePin();
-	FNiagaraStackGraphUtilities::RemoveNodesForStackFunctionInputOverridePin(OverridePin);
-	if (IsRapidIterationCandidate())
+	const UNiagaraNodeFunctionCall* FunctionCallNode = DynamicInput != nullptr ? UE::Niagara::AssetOperations::Private::SetDynamicInputValue(*OwningFunctionCallNode, InputHandle.GetVariable(), *DynamicInput, InScriptVersion, SuggestedName, false, &GetSystemViewModel()->GetSystem()) : nullptr;
+	if (!ensureMsgf(FunctionCallNode != nullptr, TEXT("Could not set a dynamic input on input %s."), *InputParameterHandle.GetParameterHandleString().ToString()))
 	{
-		RemoveRapidIterationParametersForAffectedScripts();
+		return;
 	}
 
-	UNiagaraNodeFunctionCall* FunctionCallNode;
-	FNiagaraStackGraphUtilities::SetDynamicInputForFunctionInput(OverridePin, DynamicInput, FunctionCallNode, FGuid(), SuggestedName, InScriptVersion);
-	UE::Niagara::AssetOperations::Private::ApplyInputDefaults(*FunctionCallNode);
-	FNiagaraStackGraphUtilities::RelayoutGraph(*OwningFunctionCallNode->GetGraph());
-
+	OverrideNodeCache.Reset();
+	OverridePinCache.Reset();
 	TSharedRef<FNiagaraSystemViewModel> CachedSysViewModel = GetSystemViewModel();
 	CachedSysViewModel->NotifyDataObjectChanged(TArray<UObject*>(), ENiagaraDataObjectChange::Unknown);
 	if (CachedSysViewModel->GetSystemStackViewModel())
@@ -2241,17 +1976,14 @@ FText UNiagaraStackFunctionInput::GetCustomExpressionText() const
 void UNiagaraStackFunctionInput::SetCustomExpression(const FString& InCustomExpression)
 {
 	FScopedTransaction ScopedTransaction(MakeTransactionText(LOCTEXT("SetCustomExpressionInput", "Make custom expression input")));
-
-	UEdGraphPin& OverridePin = GetOrCreateOverridePin();
-	FNiagaraStackGraphUtilities::RemoveNodesForStackFunctionInputOverridePin(OverridePin);
-	if (IsRapidIterationCandidate())
+	const bool bExpressionSet = UE::Niagara::AssetOperations::Private::SetExpressionInputValue(*OwningFunctionCallNode, InputHandle.GetVariable(), InCustomExpression, false, &GetSystemViewModel()->GetSystem());
+	if (!ensureMsgf(bExpressionSet, TEXT("Could not set an expression on input %s."), *InputParameterHandle.GetParameterHandleString().ToString()))
 	{
-		RemoveRapidIterationParametersForAffectedScripts();
+		return;
 	}
 
-	UNiagaraNodeCustomHlsl* FunctionCallNode;
-	FNiagaraStackGraphUtilities::SetCustomExpressionForFunctionInput(OverridePin, InCustomExpression, FunctionCallNode);
-	FNiagaraStackGraphUtilities::RelayoutGraph(*OwningFunctionCallNode->GetGraph());
+	OverrideNodeCache.Reset();
+	OverridePinCache.Reset();
 	TSharedRef<FNiagaraSystemViewModel> CachedSysViewModel = GetSystemViewModel();
 	CachedSysViewModel->NotifyDataObjectChanged(TArray<UObject*>(), ENiagaraDataObjectChange::Unknown);
 	if (CachedSysViewModel->GetSystemStackViewModel())
@@ -2429,23 +2161,10 @@ void UNiagaraStackFunctionInput::SetDataInterfaceValue(TSubclassOf<UNiagaraDataI
 
 	TGuardValue<bool> UpdateGuard(bUpdatingLocalValueDirectly, true);
 	FScopedTransaction ScopedTransaction(MakeTransactionText(LOCTEXT("UpdateInputLocalDataValue", "Update input local data interface value")), bShouldTransact);
-	bool bGraphWillNeedRelayout = false;
-	UEdGraphPin* OverridePin = GetOverridePin();
-
-	if (OverridePin != nullptr && OverridePin->LinkedTo.Num() > 0)
-	{
-		// If there is an override pin and it's linked we'll need to remove all of the linked nodes to set a local value.
-		FNiagaraStackGraphUtilities::RemoveNodesForStackFunctionInputOverridePin(*OverridePin);
-		bGraphWillNeedRelayout = true;
-	}
-
-	if (OverridePin == nullptr)
-	{
-		OverridePin = &GetOrCreateOverridePin();
-	}
-
-	UNiagaraDataInterface* InputDataInterface = nullptr;
-	FNiagaraStackGraphUtilities::SetDataInterfaceValueForFunctionInput(*OverridePin, InDataInterfaceType, AliasedInputParameterHandle.GetParameterHandleString().ToString(), InputDataInterface);
+	const bool bValueSet = UE::Niagara::AssetOperations::SetDataInterfaceInputValue(GetSystemViewModel()->GetSystem(), InputHandle, *GetDefault<UNiagaraDataInterface>(InDataInterfaceType), false);
+	ensureMsgf(bValueSet, TEXT("Could not set data interface for input %s."), *InputParameterHandle.GetParameterHandleString().ToString());
+	OverrideNodeCache.Reset();
+	OverridePinCache.Reset();
 	RefreshValues();
 }
 
@@ -3450,6 +3169,18 @@ void UNiagaraStackFunctionInput::OnInputValueChanged(UNiagaraSystem& OwningSyste
 	{
 		bCanResetCache.Reset();
 		bCanResetToBaseCache.Reset();
+		// An override data interface written in place leaves the placeholder the details panel edits holding its old values.
+		if (PlaceholderDataInterfaceHandle.IsValid())
+		{
+			// The write's transaction is still open, so undoing it restores the placeholder along with the override.
+			if (UNiagaraDataInterface* Placeholder = PlaceholderDataInterfaceHandle->GetDataInterface())
+			{
+				Placeholder->Modify(false);
+			}
+
+			GetSystemViewModel()->GetPlaceholderDataInterfaceManager()->ForgetSyncedOverride(*PlaceholderDataInterfaceHandle);
+			RefreshValues();
+		}
 	}
 }
 

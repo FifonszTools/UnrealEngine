@@ -71,6 +71,8 @@ private:
 
 	NIAGARAEDITOR_API void OnModuleAdded(UNiagaraSystem& OwningSystem, const FNiagaraModuleHandle& AddedModule);
 
+	NIAGARAEDITOR_API void OnModuleMoved(UNiagaraSystem& OwningSystem, const FNiagaraModuleHandle& MovedModule);
+
 	NIAGARAEDITOR_API void OnSystemScriptCompiled(UNiagaraScript* InScript, const FGuid& ScriptVersion);
 
 	NIAGARAEDITOR_API void OnParticleScriptCompiled(UNiagaraScript* InScript, const FGuid& ScriptVersion);

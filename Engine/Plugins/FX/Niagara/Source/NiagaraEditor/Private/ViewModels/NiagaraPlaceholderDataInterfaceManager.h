@@ -77,6 +77,9 @@ public:
 	 */
 	void SyncPlaceholderToOverride(const FNiagaraPlaceholderDataInterfaceHandle& PlaceholderHandle, UNiagaraDataInterface& OverrideDataInterface);
 
+	/** Has the next SyncPlaceholderToOverride copy the override even when the placeholder writes to it, for an override written to without the placeholder. */
+	void ForgetSyncedOverride(const FNiagaraPlaceholderDataInterfaceHandle& PlaceholderHandle);
+
 	virtual void AddReferencedObjects(FReferenceCollector& Collector) override;
 	virtual FString GetReferencerName() const override
 	{

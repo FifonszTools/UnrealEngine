@@ -64,6 +64,12 @@ FOnModuleAdded& OnModuleAdded()
 	return Delegate;
 }
 
+FOnModuleMoved& OnModuleMoved()
+{
+	static FOnModuleMoved Delegate;
+	return Delegate;
+}
+
 FOnSetParametersEntryAdded& OnSetParametersEntryAdded()
 {
 	static FOnSetParametersEntryAdded Delegate;
@@ -388,6 +394,39 @@ namespace StackAssetOperationsPrivate
 	bool IsModule(UNiagaraNodeFunctionCall& FunctionCall)
 	{
 		return FNiagaraStackGraphUtilities::GetParameterMapOutputPin(FunctionCall) != nullptr;
+	}
+
+	/** A scratch pad of another system or emitter would be called from a stack whose owner does not own it. */
+	bool IsScratchPadOf(const UNiagaraScript& Script, const UNiagaraSystem& System, const FVersionedNiagaraEmitterData* EmitterData)
+	{
+		const bool bIsSystemScratchPad = Script.GetOuter() == &System && System.ScratchPadScripts.Contains(&Script);
+		const bool bIsEmitterScratchPad = EmitterData != nullptr && EmitterData->ScratchPads != nullptr && EmitterData->ScratchPads->Scripts.Contains(&Script);
+		// An emitter without a parent owns the scratch pads its former parent left in ParentScratchPads, as the merge counts them.
+		const bool bIsFormerParentScratchPad = EmitterData != nullptr && EmitterData->GetParent().Emitter == nullptr && EmitterData->ParentScratchPads != nullptr && EmitterData->ParentScratchPads->Scripts.Contains(&Script);
+		return bIsSystemScratchPad || bIsEmitterScratchPad || bIsFormerParentScratchPad;
+	}
+
+	/** Whether Script has Version, an invalid one standing for the exposed version, and if not, why. */
+	bool HasScriptVersion(const UNiagaraScript& Script, const FGuid& Version, FText& OutReason)
+	{
+		if (!Version.IsValid() || (Script.IsVersioningEnabled() && Script.GetScriptData(Version) != nullptr))
+		{
+			return true;
+		}
+
+		if (!Script.IsVersioningEnabled())
+		{
+			OutReason = FText::Format(LOCTEXT("NotVersioned", "'{0}' is not versioned, so it takes no version; leave the version empty."), FText::FromString(Script.GetName()));
+			return false;
+		}
+
+		const FString Versions = FString::JoinBy(Script.GetAllAvailableVersions(), TEXT(", "), [](const FNiagaraAssetVersion& Available)
+		{
+			return FString::Printf(TEXT("%d.%d"), Available.MajorVersion, Available.MinorVersion);
+		});
+
+		OutReason = FText::Format(LOCTEXT("UnknownVersion", "'{0}' has no version {1}; it has {2}. Leave the version empty for the exposed one."), FText::FromString(Script.GetName()), FText::FromString(Version.ToString(EGuidFormats::DigitsWithHyphens)), FText::FromString(Versions));
+		return false;
 	}
 
 	/** Null for a call the system does not have and for a node that is not a module, which only a handle assembled from a wrong node names. */
@@ -725,6 +764,53 @@ bool Private::RemoveModule(UNiagaraSystem& OwningSystem, const FNiagaraEmitterHa
 	return true;
 }
 
+bool MoveModule(UNiagaraSystem& System, const FNiagaraModuleHandle& Module, int32 Index, bool bShouldTransact)
+{
+	UNiagaraNodeFunctionCall* ModuleNode = StackAssetOperationsPrivate::ResolveModule(System, Module);
+	UNiagaraNodeOutput* OutputNode = ModuleNode != nullptr ? StackAssetOperationsPrivate::FindStackOutputNode(System, Module.GetStack()) : nullptr;
+	if (OutputNode == nullptr)
+	{
+		return false;
+	}
+
+	TArray<UNiagaraNodeFunctionCall*> ModuleNodes;
+	FNiagaraStackGraphUtilities::GetOrderedModuleNodes(*OutputNode, ModuleNodes);
+	const int32 SourceIndex = ModuleNodes.IndexOfByKey(ModuleNode);
+	const int32 TargetIndex = Index == INDEX_NONE ? ModuleNodes.Num() - 1 : Index;
+	if (SourceIndex == INDEX_NONE || !ModuleNodes.IsValidIndex(TargetIndex))
+	{
+		return false;
+	}
+
+	if (TargetIndex == SourceIndex)
+	{
+		return true;
+	}
+
+	const FNiagaraEmitterHandle& EmitterHandle = StackAssetOperationsPrivate::GetEmitterHandle(System, Module.GetStack());
+	UNiagaraScript* StackScript = FNiagaraEditorUtilities::GetScriptFromSystem(System, EmitterHandle.GetId(), OutputNode->GetUsage(), OutputNode->GetUsageId());
+	if (StackScript == nullptr)
+	{
+		return false;
+	}
+
+	const FScopedTransaction Transaction(LOCTEXT("MoveModule", "Move module"), bShouldTransact);
+	// The utility inserts before a module of the stack as it is before the move, which still holds the moved module.
+	const int32 InsertIndex = TargetIndex < SourceIndex ? TargetIndex : TargetIndex + 1;
+	UNiagaraNodeFunctionCall* MovedNode = nullptr;
+	FNiagaraStackGraphUtilities::MoveModule(*StackScript, *ModuleNode, System, EmitterHandle.GetId(), OutputNode->GetUsage(), OutputNode->GetUsageId(), InsertIndex, false, MovedNode);
+	if (MovedNode == nullptr)
+	{
+		return false;
+	}
+
+	UNiagaraGraph* Graph = OutputNode->GetNiagaraGraph();
+	FNiagaraStackGraphUtilities::RelayoutGraph(*Graph);
+	Graph->NotifyGraphNeedsRecompile();
+	OnModuleMoved().Broadcast(System, Module);
+	return true;
+}
+
 bool RemoveUnreferencedParameterUsers(UNiagaraSystem& System, const FNiagaraEmitterHandle& EmitterHandle, TConstArrayView<FNiagaraVariable> Parameters, TOptional<FName> StackContextNamespace, bool bShouldTransact)
 {
 	const TArray<FNiagaraVariable> Unreferenced = StackAssetOperationsPrivate::FindUnreferencedParameters(System, EmitterHandle.GetId(), Parameters, StackContextNamespace);
@@ -816,22 +902,13 @@ bool Private::CanAddModule(UNiagaraSystem& System, const FNiagaraEmitterHandle& 
 	}
 	const FNiagaraEmitterHandle* Handle = EmitterHandleId.IsValid() ? System.GetEmitterHandles().FindByPredicate([&EmitterHandleId](const FNiagaraEmitterHandle& Candidate) { return Candidate.GetId() == EmitterHandleId; }) : nullptr;
 	const FVersionedNiagaraEmitterData* EmitterData = Handle != nullptr && Handle->GetEmitterMode() == ENiagaraEmitterMode::Standard ? Handle->GetEmitterData() : nullptr;
-	const bool bIsSystemScratchPad = ModuleScript.GetOuter() == &System && System.ScratchPadScripts.Contains(&ModuleScript);
-	// An emitter without a parent owns the scratch pads its former parent left in ParentScratchPads, as the merge counts them.
-	const bool bIsEmitterScratchPad = EmitterData != nullptr && ((EmitterData->ScratchPads != nullptr && EmitterData->ScratchPads->Scripts.Contains(&ModuleScript))
-		|| (EmitterData->GetParent().Emitter == nullptr && EmitterData->ParentScratchPads != nullptr && EmitterData->ParentScratchPads->Scripts.Contains(&ModuleScript)));
-	// A scratch pad of another system or emitter would be called from a stack whose owner does not own it.
-	if (!ModuleScript.IsAsset() && !bIsSystemScratchPad && !bIsEmitterScratchPad)
+	if (!ModuleScript.IsAsset() && !StackAssetOperationsPrivate::IsScratchPadOf(ModuleScript, System, EmitterData))
 	{
 		OutReason = FText::Format(LOCTEXT("ModuleNotOwned", "'{0}' is neither a module asset nor one of the scratch pads of '{1}' or of the target emitter; make it a scratch pad of this system, or a module asset to share it between systems."), FText::FromString(ModuleScript.GetPathName()), FText::FromString(System.GetPathName()));
 		return false;
 	}
-	if (Version.IsValid() && (!ModuleScript.IsVersioningEnabled() || ModuleScript.GetScriptData(Version) == nullptr))
+	if (!StackAssetOperationsPrivate::HasScriptVersion(ModuleScript, Version, OutReason))
 	{
-		const FString Versions = FString::JoinBy(ModuleScript.GetAllAvailableVersions(), TEXT(", "), [](const FNiagaraAssetVersion& Available) { return FString::Printf(TEXT("%d.%d"), Available.MajorVersion, Available.MinorVersion); });
-		OutReason = ModuleScript.IsVersioningEnabled()
-			? FText::Format(LOCTEXT("UnknownVersion", "'{0}' has no version {1}; it has {2}. Leave the version empty for the exposed one."), FText::FromString(ModuleScript.GetName()), FText::FromString(Version.ToString(EGuidFormats::DigitsWithHyphens)), FText::FromString(Versions))
-			: FText::Format(LOCTEXT("NotVersioned", "'{0}' is not versioned, so it takes no version; leave the version empty."), FText::FromString(ModuleScript.GetName()));
 		return false;
 	}
 	const FVersionedNiagaraScriptData* ModuleData = ModuleScript.GetScriptData(Version.IsValid() ? Version : ModuleScript.GetExposedVersion().VersionGuid);
@@ -1475,18 +1552,93 @@ namespace Private
 		FNiagaraStackGraphUtilities::SetObjectAssetValueForFunctionInput(OverridePin, ObjectClass, Site.AliasedHandle.GetParameterHandleString().ToString(), Object);
 	}
 
-	void SetDataInterfaceOverride(UNiagaraNodeFunctionCall& FunctionCall, const FNiagaraVariableBase& Input, const FInputSite& Site, const UNiagaraDataInterface& Source)
+	/** A new override data interface of Source's class, holding a copy of it. */
+	UNiagaraDataInterface* SetDataInterfaceOverride(UNiagaraNodeFunctionCall& FunctionCall, const FNiagaraVariableBase& Input, const FInputSite& Site, const UNiagaraDataInterface& Source)
 	{
-		UClass* DataInterfaceClass = Input.GetType().GetClass();
 		const FGuid VariableId = Site.CalledGraph->GetScriptVariableGuid(Input).Get(FGuid());
-		UEdGraphPin& OverridePin = FNiagaraStackGraphUtilities::GetOrCreateStackFunctionInputOverridePin(FunctionCall, Site.AliasedHandle, FNiagaraTypeDefinition(DataInterfaceClass), VariableId, FGuid());
+		UEdGraphPin& OverridePin = FNiagaraStackGraphUtilities::GetOrCreateStackFunctionInputOverridePin(FunctionCall, Site.AliasedHandle, Input.GetType(), VariableId, FGuid());
 		FNiagaraStackGraphUtilities::RemoveNodesForStackFunctionInputOverridePin(OverridePin);
 		UNiagaraDataInterface* OverrideDataInterface = nullptr;
-		FNiagaraStackGraphUtilities::SetDataInterfaceValueForFunctionInput(OverridePin, DataInterfaceClass, Site.AliasedHandle.GetParameterHandleString().ToString(), OverrideDataInterface);
+		FNiagaraStackGraphUtilities::SetDataInterfaceValueForFunctionInput(OverridePin, Source.GetClass(), Site.AliasedHandle.GetParameterHandleString().ToString(), OverrideDataInterface);
 		if (OverrideDataInterface != nullptr)
 		{
 			Source.CopyTo(OverrideDataInterface);
 		}
+
+		return OverrideDataInterface;
+	}
+
+	UNiagaraDataInterface* FindOverrideDataInterface(UNiagaraNodeFunctionCall& FunctionCall, const FInputSite& Site)
+	{
+		const UEdGraphPin* OverridePin = FNiagaraStackGraphUtilities::GetStackFunctionInputOverridePin(FunctionCall, Site.AliasedHandle);
+		const UEdGraphNode* LinkedNode = OverridePin != nullptr && OverridePin->LinkedTo.Num() == 1 && OverridePin->LinkedTo[0] != nullptr ? OverridePin->LinkedTo[0]->GetOwningNodeUnchecked() : nullptr;
+		const UNiagaraNodeInput* InputNode = Cast<UNiagaraNodeInput>(LinkedNode);
+		return InputNode != nullptr ? InputNode->GetDataInterface() : nullptr;
+	}
+
+	/** An input whose value comes from its override no longer reads its rapid iteration parameter, so the stack scripts drop it. */
+	void RemoveInputRapidIterationValues(UNiagaraNodeFunctionCall& FunctionCall, const FNiagaraVariableBase& Input, const FInputSite& Site, const FNiagaraScriptCallInputValue& Default)
+	{
+		if (!IsRapidIterationInput(Input, Site, Default))
+		{
+			return;
+		}
+
+		const FNiagaraVariable RapidParameter = MakeRapidIterationParameter(Input, Site);
+		TArray<TWeakObjectPtr<UNiagaraScript>> AffectedScripts;
+		FNiagaraStackGraphUtilities::FindAffectedScripts(Site.System, Site.Emitter, FunctionCall, AffectedScripts);
+		for (const TWeakObjectPtr<UNiagaraScript>& AffectedScript : AffectedScripts)
+		{
+			if (UNiagaraScript* Script = AffectedScript.Get())
+			{
+				Script->Modify();
+				Script->RapidIterationParameters.RemoveParameter(RapidParameter);
+			}
+		}
+	}
+
+	/** The input's override pin with nothing wired to it, for a source that is wired in next. */
+	UEdGraphPin& ClearInputOverride(UNiagaraNodeFunctionCall& FunctionCall, const FNiagaraVariableBase& Input, const FInputSite& Site)
+	{
+		UEdGraphPin* OverridePin = FNiagaraStackGraphUtilities::GetStackFunctionInputOverridePin(FunctionCall, Site.AliasedHandle);
+		// A pin can outlive a change of its input's type, and the source has to be wired to a pin of the input's type.
+		if (OverridePin != nullptr && !UEdGraphSchema_Niagara::PinToTypeDefinition(OverridePin).IsSameBaseDefinition(Input.GetType()))
+		{
+			RemoveInputOverride(FunctionCall, Site);
+			OverridePin = nullptr;
+		}
+
+		if (OverridePin == nullptr)
+		{
+			const FGuid VariableId = Site.CalledGraph->GetScriptVariableGuid(Input).Get(FGuid());
+			OverridePin = &FNiagaraStackGraphUtilities::GetOrCreateStackFunctionInputOverridePin(FunctionCall, Site.AliasedHandle, Input.GetType(), VariableId, FGuid());
+		}
+		else
+		{
+			FNiagaraStackGraphUtilities::RemoveNodesForStackFunctionInputOverridePin(*OverridePin);
+		}
+
+		RemoveInputRapidIterationValues(FunctionCall, Input, Site, ReadInputDefault(FunctionCall, Input, Site));
+		return *OverridePin;
+	}
+
+	/** The type of the value a dynamic input script returns; invalid when its graph does not return exactly one. */
+	FNiagaraTypeDefinition GetDynamicInputReturnType(const UNiagaraScript& Script, const FGuid& Version)
+	{
+		const UNiagaraScriptSource* Source = Cast<UNiagaraScriptSource>(Script.GetSource(Version.IsValid() ? Version : Script.GetExposedVersion().VersionGuid));
+		TArray<UNiagaraNodeOutput*> OutputNodes;
+		if (Source != nullptr && Source->NodeGraph != nullptr)
+		{
+			Source->NodeGraph->GetNodesOfClass<UNiagaraNodeOutput>(OutputNodes);
+		}
+
+		FPinCollectorArray ReturnPins;
+		if (OutputNodes.Num() == 1)
+		{
+			OutputNodes[0]->GetInputPins(ReturnPins);
+		}
+
+		return ReturnPins.Num() == 1 ? UEdGraphSchema_Niagara::PinToTypeDefinition(ReturnPins[0]) : FNiagaraTypeDefinition();
 	}
 
 	struct FInputStorage
@@ -1716,6 +1868,172 @@ bool Private::SetObjectInputValue(UNiagaraNodeFunctionCall& FunctionCall, const 
 	return true;
 }
 
+bool Private::SetDataInterfaceInputValue(UNiagaraNodeFunctionCall& FunctionCall, const FNiagaraVariableBase& Input, const UNiagaraDataInterface& Source, bool bShouldTransact, UNiagaraSystem* HandleSystem)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE_ON_CHANNEL(UE::Niagara::AssetOperations::SetDataInterfaceInputValue, NiagaraChannel);
+
+	const UClass* InputClass = Input.GetType().GetClass();
+	Private::FInputSite Site;
+	// Data interface types are only assignable to their own class, so a subclass would wire a mistyped value into the input.
+	if (!Input.GetType().IsDataInterface() || InputClass == nullptr || Source.GetClass() != InputClass || !Private::FindInputSite(FunctionCall, Input, Site))
+	{
+		return false;
+	}
+
+	UNiagaraDataInterface* OverrideDataInterface = Private::FindOverrideDataInterface(FunctionCall, Site);
+	const bool bKeepOverride = OverrideDataInterface != nullptr && OverrideDataInterface->GetClass() == InputClass;
+	if (bKeepOverride && OverrideDataInterface->Equals(&Source))
+	{
+		return true;
+	}
+
+	const FScopedTransaction Transaction(Private::MakeInputTransactionText(NSLOCTEXT("Niagara", "SetInputDataInterface", "Set input data interface"), FunctionCall, Input), bShouldTransact);
+	if (bKeepOverride)
+	{
+		// The override is kept, so whatever holds it stays valid.
+		OverrideDataInterface->Modify();
+		Source.CopyTo(OverrideDataInterface);
+	}
+	else
+	{
+		OverrideDataInterface = Private::SetDataInterfaceOverride(FunctionCall, Input, Site, Source);
+		FNiagaraStackGraphUtilities::RelayoutGraph(*FunctionCall.GetNiagaraGraph());
+	}
+
+	// An emitter edited as an asset has no owning system; its view updates the system it previews.
+	if (Site.System != nullptr && OverrideDataInterface != nullptr)
+	{
+		PropagateDataObjectChange(*Site.System, MakeArrayView(&OverrideDataInterface, 1));
+	}
+
+	Private::BroadcastInputValueChanged(HandleSystem, FunctionCall, Input);
+	return true;
+}
+
+bool Private::SetExpressionInputValue(UNiagaraNodeFunctionCall& FunctionCall, const FNiagaraVariableBase& Input, const FString& Expression, bool bShouldTransact, UNiagaraSystem* HandleSystem)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE_ON_CHANNEL(UE::Niagara::AssetOperations::SetExpressionInputValue, NiagaraChannel);
+
+	Private::FInputSite Site;
+	if (Input.GetType().IsUObject() || !Private::FindInputSite(FunctionCall, Input, Site) || Site.bStatic)
+	{
+		return false;
+	}
+
+	const FScopedTransaction Transaction(Private::MakeInputTransactionText(NSLOCTEXT("Niagara", "SetInputExpression", "Set input expression"), FunctionCall, Input), bShouldTransact);
+	UEdGraphPin& OverridePin = Private::ClearInputOverride(FunctionCall, Input, Site);
+	UNiagaraNodeCustomHlsl* ExpressionNode = nullptr;
+	FNiagaraStackGraphUtilities::SetCustomExpressionForFunctionInput(OverridePin, Expression, ExpressionNode);
+	FNiagaraStackGraphUtilities::RelayoutGraph(*FunctionCall.GetNiagaraGraph());
+	Private::BroadcastInputValueChanged(HandleSystem, FunctionCall, Input);
+	return true;
+}
+
+namespace Private
+{
+	bool CanSetDynamicInputValue(UNiagaraSystem& System, UNiagaraNodeFunctionCall& FunctionCall, const FNiagaraVariableBase& Input, const UNiagaraScript& Script, const FGuid& Version, FText& OutReason)
+	{
+		const FText InputName = FText::FromName(FNiagaraParameterHandle(Input.GetName()).GetName());
+		FInputSite Site;
+		if (!FindInputSite(FunctionCall, Input, Site))
+		{
+			OutReason = FText::Format(LOCTEXT("DynamicInputTargetMissing", "'{0}' does not declare the input {1}."), FText::FromString(FunctionCall.GetFunctionName()), InputName);
+			return false;
+		}
+
+		if (Site.bStatic)
+		{
+			OutReason = FText::Format(LOCTEXT("DynamicInputOnStaticSwitch", "{0} is a static switch, which takes no dynamic input."), InputName);
+			return false;
+		}
+
+		if (Script.GetUsage() != ENiagaraScriptUsage::DynamicInput)
+		{
+			OutReason = FText::Format(LOCTEXT("NotDynamicInputScript", "'{0}' is not a dynamic input script."), FText::FromString(Script.GetPathName()));
+			return false;
+		}
+
+		const FVersionedNiagaraEmitterData* EmitterData = Site.Emitter.Emitter != nullptr ? Site.Emitter.GetEmitterData() : nullptr;
+		if (!Script.IsAsset() && !StackAssetOperationsPrivate::IsScratchPadOf(Script, System, EmitterData))
+		{
+			OutReason = FText::Format(LOCTEXT("DynamicInputNotOwned", "'{0}' is neither a dynamic input asset nor one of the scratch pads of '{1}' or of the input's emitter; make it a scratch pad of this system, or a dynamic input asset to share it between systems."), FText::FromString(Script.GetPathName()), FText::FromString(System.GetPathName()));
+			return false;
+		}
+
+		if (!StackAssetOperationsPrivate::HasScriptVersion(Script, Version, OutReason))
+		{
+			return false;
+		}
+
+		const FNiagaraTypeDefinition ReturnType = GetDynamicInputReturnType(Script, Version);
+		if (!ReturnType.IsValid() || !FNiagaraEditorUtilities::AreTypesAssignable(ReturnType, Input.GetType()))
+		{
+			OutReason = FText::Format(LOCTEXT("DynamicInputTypeMismatch", "'{0}' returns {1}, which the input {2} of type {3} cannot take."), FText::FromString(Script.GetName()), ReturnType.IsValid() ? ReturnType.GetNameText() : LOCTEXT("NoSingleReturn", "no single value"), InputName, Input.GetType().GetNameText());
+			return false;
+		}
+
+		return true;
+	}
+}
+
+UNiagaraNodeFunctionCall* Private::SetDynamicInputValue(UNiagaraNodeFunctionCall& FunctionCall, const FNiagaraVariableBase& Input, UNiagaraScript& Script, const FGuid& Version, const FString& SuggestedName, bool bShouldTransact, UNiagaraSystem* HandleSystem)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE_ON_CHANNEL(UE::Niagara::AssetOperations::SetDynamicInputValue, NiagaraChannel);
+
+	Private::FInputSite Site;
+	if (!Private::FindInputSite(FunctionCall, Input, Site) || Site.bStatic)
+	{
+		return nullptr;
+	}
+
+	const FScopedTransaction Transaction(Private::MakeInputTransactionText(NSLOCTEXT("Niagara", "SetInputDynamicInput", "Set input dynamic input"), FunctionCall, Input), bShouldTransact);
+	UEdGraphPin& OverridePin = Private::ClearInputOverride(FunctionCall, Input, Site);
+	UNiagaraNodeFunctionCall* DynamicInput = nullptr;
+	FNiagaraStackGraphUtilities::SetDynamicInputForFunctionInput(OverridePin, &Script, DynamicInput, FGuid(), SuggestedName, Version);
+	if (DynamicInput != nullptr)
+	{
+		Private::ApplyInputDefaults(*DynamicInput);
+	}
+
+	FNiagaraStackGraphUtilities::RelayoutGraph(*FunctionCall.GetNiagaraGraph());
+	Private::BroadcastInputValueChanged(HandleSystem, FunctionCall, Input);
+	return DynamicInput;
+}
+
+bool Private::SetLinkedInputValue(UNiagaraNodeFunctionCall& FunctionCall, const FNiagaraVariableBase& Input, const FNiagaraVariableBase& Parameter, bool bShouldTransact, UNiagaraSystem& System)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE_ON_CHANNEL(UE::Niagara::AssetOperations::SetLinkedInputValue, NiagaraChannel);
+
+	Private::FInputSite Site;
+	if (!Private::FindInputSite(FunctionCall, Input, Site) || Site.bStatic)
+	{
+		return false;
+	}
+
+	const FScopedTransaction Transaction(Private::MakeInputTransactionText(NSLOCTEXT("Niagara", "UpdateLinkedInputValue", "Update linked input value"), FunctionCall, Input), bShouldTransact);
+	const FNiagaraScriptCallInputValue Default = Private::ReadInputDefault(FunctionCall, Input, Site);
+	Private::RemoveInputOverride(FunctionCall, Site);
+	Private::RemoveInputRapidIterationValues(FunctionCall, Input, Site, Default);
+	// The script reads its default link without an override.
+	if (Default.Mode != ENiagaraScriptCallInputValueMode::Linked || Default.LinkedParameter != Parameter)
+	{
+		const FGuid VariableId = Site.CalledGraph->GetScriptVariableGuid(Input).Get(FGuid());
+		UEdGraphPin& OverridePin = FNiagaraStackGraphUtilities::GetOrCreateStackFunctionInputOverridePin(FunctionCall, Site.AliasedHandle, Input.GetType(), VariableId, FGuid());
+		TSet<FNiagaraVariableBase> KnownParameters;
+		FNiagaraStackGraphUtilities::GetParametersForContext(OverridePin.GetOwningNode()->GetGraph(), System, KnownParameters);
+		FNiagaraStackGraphUtilities::SetLinkedParameterValueForFunctionInput(OverridePin, Parameter, KnownParameters);
+		const FGuid LinkedOutputId = FNiagaraStackGraphUtilities::GetScriptVariableIdForLinkedModuleParameter(Parameter, *FunctionCall.GetNiagaraGraph());
+		if (LinkedOutputId.IsValid())
+		{
+			FunctionCall.UpdateInputNameBinding(LinkedOutputId, Parameter.GetName());
+		}
+	}
+
+	FNiagaraStackGraphUtilities::RelayoutGraph(*FunctionCall.GetNiagaraGraph());
+	Private::BroadcastInputValueChanged(&System, FunctionCall, Input);
+	return true;
+}
+
 bool Private::CanResetInput(UNiagaraNodeFunctionCall& FunctionCall, const FNiagaraVariableBase& Input, bool bIncludeBranchesCulledBySwitch)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE_ON_CHANNEL(UE::Niagara::AssetOperations::CanResetInput, NiagaraChannel);
@@ -1897,6 +2215,19 @@ namespace Private
 
 		return nullptr;
 	}
+
+	/** The module whose input a chain of dynamic inputs ends in, the call itself for a module; null when the chain is cut off. */
+	UNiagaraNodeFunctionCall* FindOwningModule(UNiagaraNodeFunctionCall& FunctionCall)
+	{
+		UNiagaraNodeFunctionCall* Call = &FunctionCall;
+		while (Call != nullptr && !StackAssetOperationsPrivate::IsModule(*Call))
+		{
+			FNiagaraVariableBase SuppliedInput;
+			Call = FindSuppliedInput(*Call, SuppliedInput);
+		}
+
+		return Call;
+	}
 }
 
 TOptional<FNiagaraScriptCallInputValue> GetInputValue(const UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input)
@@ -1950,6 +2281,89 @@ bool SetObjectInputValue(UNiagaraSystem& System, const FNiagaraScriptCallInputHa
 {
 	UNiagaraNodeFunctionCall* FunctionCall = Private::FindScriptCall(System, Input.GetScriptCall());
 	return FunctionCall != nullptr && Private::SetObjectInputValue(*FunctionCall, Input.GetVariable(), Object, bShouldTransact, &System);
+}
+
+bool SetDataInterfaceInputValue(UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input, const UNiagaraDataInterface& Source, bool bShouldTransact)
+{
+	UNiagaraNodeFunctionCall* FunctionCall = Private::FindScriptCall(System, Input.GetScriptCall());
+	return FunctionCall != nullptr && Private::SetDataInterfaceInputValue(*FunctionCall, Input.GetVariable(), Source, bShouldTransact, &System);
+}
+
+bool SetExpressionInputValue(UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input, const FString& Expression, bool bShouldTransact)
+{
+	UNiagaraNodeFunctionCall* FunctionCall = Private::FindScriptCall(System, Input.GetScriptCall());
+	return FunctionCall != nullptr && Private::SetExpressionInputValue(*FunctionCall, Input.GetVariable(), Expression, bShouldTransact, &System);
+}
+
+bool CanSetDynamicInputValue(UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input, const UNiagaraScript& Script, FText& OutReason, const FGuid& Version)
+{
+	UNiagaraNodeFunctionCall* FunctionCall = Private::FindScriptCall(System, Input.GetScriptCall());
+	if (FunctionCall == nullptr)
+	{
+		OutReason = FText::Format(LOCTEXT("DynamicInputCallMissing", "'{0}' does not have the call the input handle names; it may have been removed."), FText::FromString(System.GetPathName()));
+		return false;
+	}
+
+	return Private::CanSetDynamicInputValue(System, *FunctionCall, Input.GetVariable(), Script, Version, OutReason);
+}
+
+FNiagaraDynamicInputHandle SetDynamicInputValue(UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input, UNiagaraScript& Script, const FGuid& Version, bool bShouldTransact)
+{
+	FText Reason;
+	UNiagaraNodeFunctionCall* FunctionCall = Private::FindScriptCall(System, Input.GetScriptCall());
+	if (FunctionCall == nullptr || !Private::CanSetDynamicInputValue(System, *FunctionCall, Input.GetVariable(), Script, Version, Reason))
+	{
+		return FNiagaraDynamicInputHandle();
+	}
+
+	UNiagaraNodeFunctionCall* DynamicInput = Private::SetDynamicInputValue(*FunctionCall, Input.GetVariable(), Script, Version, FString(), bShouldTransact, &System);
+	return DynamicInput != nullptr ? Private::MakeDynamicInputHandle(System, *DynamicInput) : FNiagaraDynamicInputHandle();
+}
+
+TArray<FNiagaraVariableBase> GetLinkableParameters(const UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE_ON_CHANNEL(UE::Niagara::AssetOperations::GetLinkableParameters, NiagaraChannel);
+
+	TArray<FNiagaraVariableBase> Parameters;
+	UNiagaraNodeFunctionCall* FunctionCall = Private::FindScriptCallToRead(System, Input.GetScriptCall());
+	UNiagaraNodeFunctionCall* Module = FunctionCall != nullptr ? Private::FindOwningModule(*FunctionCall) : nullptr;
+	Private::FInputSite Site;
+	if (Module == nullptr || !Private::FindInputSite(*FunctionCall, Input.GetVariable(), Site) || Site.bStatic)
+	{
+		return Parameters;
+	}
+
+	const FNiagaraTypeDefinition& InputType = Input.GetVariable().GetType();
+	FNiagaraStackGraphUtilities::VisitLinkableParametersForStackFunctionInput(System, *Module, [&Parameters, &InputType](const FNiagaraVariableBase& Parameter)
+	{
+		if (!FNiagaraEditorUtilities::AreTypesAssignable(Parameter.GetType(), InputType))
+		{
+			return false;
+		}
+
+		Parameters.AddUnique(Parameter);
+		return true;
+	});
+	return Parameters;
+}
+
+bool SetLinkedInputValue(UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input, const FNiagaraVariableBase& Parameter, bool bShouldTransact)
+{
+	UNiagaraNodeFunctionCall* FunctionCall = Private::FindScriptCall(System, Input.GetScriptCall());
+	Private::FInputSite Site;
+	if (FunctionCall == nullptr || !Private::FindInputSite(*FunctionCall, Input.GetVariable(), Site))
+	{
+		return false;
+	}
+
+	const FNiagaraScriptCallInputValue Default = Private::ReadInputDefault(*FunctionCall, Input.GetVariable(), Site);
+	const bool bIsDefaultLink = Default.Mode == ENiagaraScriptCallInputValueMode::Linked && Default.LinkedParameter == Parameter;
+	if (!bIsDefaultLink && !GetLinkableParameters(System, Input).Contains(Parameter))
+	{
+		return false;
+	}
+
+	return Private::SetLinkedInputValue(*FunctionCall, Input.GetVariable(), Parameter, bShouldTransact, System);
 }
 
 bool CanResetInput(UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input)

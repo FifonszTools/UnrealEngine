@@ -10,10 +10,13 @@
 #include "EditApi/NiagaraEditApiLiterals.h"
 #include "EditApi/NiagaraEditApiUtilities.h"
 #include "NiagaraConstants.h"
+#include "NiagaraDataInterface.h"
+#include "NiagaraEditorSettings.h"
 #include "NiagaraEmitter.h"
 #include "NiagaraEmitterHandle.h"
 #include "NiagaraGraph.h"
 #include "NiagaraNodeAssignment.h"
+#include "NiagaraNodeCustomHlsl.h"
 #include "NiagaraNodeFunctionCall.h"
 #include "NiagaraNodeOutput.h"
 #include "NiagaraScript.h"
@@ -266,7 +269,18 @@ namespace NiagaraEditApiStacksPrivate
 		return true;
 	}
 
-	/** Empty for a value that is neither a constant nor an object. A literal has no static type, and a static value has its value type's layout. */
+	/** A transient copy, as the input's own data interface can be the called script's object, which Python must not edit. */
+	UNiagaraDataInterface* CopyDataInterface(const UNiagaraDataInterface& DataInterface)
+	{
+		UNiagaraDataInterface* Copy = NewObject<UNiagaraDataInterface>(GetTransientPackage(), DataInterface.GetClass());
+		DataInterface.CopyTo(Copy);
+		return Copy;
+	}
+
+	/**
+	 * Empty for a value that is neither a constant, an object nor a data interface. A literal has no static type, and a static value has its value
+	 * type's layout. A data interface is copied, so editing the literal's changes nothing the system holds.
+	 */
 	FNiagaraApiLiteral MakeValueLiteral(const FNiagaraScriptCallInputHandle& Input, const FNiagaraScriptCallInputValue& Value)
 	{
 		const FNiagaraTypeDefinition Type = Input.GetType().RemoveStaticDef();
@@ -276,6 +290,16 @@ namespace NiagaraEditApiStacksPrivate
 			return UE::Niagara::EditApi::MakeLiteral(Type, Value.LocalValue);
 		case ENiagaraScriptCallInputValueMode::Object:
 			return FNiagaraApiLiteral(Type, FNiagaraVariant(Value.Object));
+		case ENiagaraScriptCallInputValueMode::DataInterface:
+		{
+			if (Value.DataInterface == nullptr)
+			{
+				return FNiagaraApiLiteral();
+			}
+
+			UNiagaraDataInterface* Copy = CopyDataInterface(*Value.DataInterface);
+			return FNiagaraApiLiteral(FNiagaraTypeDefinition(Copy->GetClass()), FNiagaraVariant(Copy));
+		}
 		default:
 			return FNiagaraApiLiteral();
 		}
@@ -289,6 +313,11 @@ namespace NiagaraEditApiStacksPrivate
 		const UNiagaraGraph* CalledGraph = Input.Module->GetCalledGraph();
 		Result.bStaticSwitch = CalledGraph != nullptr && CalledGraph->IsStaticSwitch(FNiagaraVariable(Handle.GetVariable())).Get(false);
 		Result.Value = Input.Value;
+		if (Input.Value.DataInterface != nullptr)
+		{
+			Result.Value.DataInterface = CopyDataInterface(*Input.Value.DataInterface);
+		}
+
 		if (Input.Value.Mode == ENiagaraScriptCallInputValueMode::Linked)
 		{
 			Result.LinkedParameter = FNiagaraApiVariableDescriptor::FromVariable(Input.Value.LinkedParameter);
@@ -598,6 +627,49 @@ void UNiagaraEditApiStacks::RemoveModule(UNiagaraSystem* System, const FNiagaraM
 	System->RequestCompile(false);
 }
 
+void UNiagaraEditApiStacks::MoveModule(UNiagaraSystem* System, const FNiagaraModuleHandle& Module, int32 Index, bool bShouldTransact)
+{
+	using namespace NiagaraEditApiStacksPrivate;
+	if (System == nullptr)
+	{
+		return RaiseError<void>(TEXT("System is null."));
+	}
+
+	const FNiagaraStackHandle& Stack = Module.GetStack();
+	FResolvedStack Resolved;
+	FString Error;
+	int32 SourceIndex = INDEX_NONE;
+	UNiagaraNodeFunctionCall* Node = FindModule(*System, Module, Resolved, SourceIndex, Error);
+	if (Node == nullptr)
+	{
+		return RaiseError<void>(Error);
+	}
+
+	if (IsInherited(Resolved, *Node))
+	{
+		return RaiseError<void>(FString::Printf(TEXT("Module '%s' in %s comes from the emitter's parent, so only the parent can move it; a merge from the parent would put it back."), *Node->GetFunctionName(), *DescribeStack(Stack, Resolved.Handle)));
+	}
+
+	const int32 ModuleCount = UE::Niagara::AssetOperations::GetModules(*System, Stack).Num();
+	if (Index < INDEX_NONE || Index >= ModuleCount)
+	{
+		return RaiseError<void>(FString::Printf(TEXT("Cannot move module '%s' in %s to %d: the stack has %d modules, so the index is -1 for last or 0 to %d."), *Node->GetFunctionName(), *DescribeStack(Stack, Resolved.Handle), Index, ModuleCount, ModuleCount - 1));
+	}
+
+	const int32 TargetIndex = Index == INDEX_NONE ? ModuleCount - 1 : Index;
+	if (TargetIndex == SourceIndex)
+	{
+		return;
+	}
+
+	if (!UE::Niagara::AssetOperations::MoveModule(*System, Module, Index, bShouldTransact))
+	{
+		return RaiseError<void>(FString::Printf(TEXT("Cannot move module '%s' in %s to %d."), *Node->GetFunctionName(), *DescribeStack(Stack, Resolved.Handle), Index));
+	}
+
+	System->RequestCompile(false);
+}
+
 TArray<FNiagaraScriptCallInputHandle> UNiagaraEditApiStacks::GetInputs(const UNiagaraSystem* System, const FNiagaraScriptCallHandle& ScriptCall) const
 {
 	using namespace NiagaraEditApiStacksPrivate;
@@ -662,9 +734,9 @@ FNiagaraApiLiteral UNiagaraEditApiStacks::GetInputValue(const UNiagaraSystem* Sy
 	}
 
 	const ENiagaraScriptCallInputValueMode Mode = Resolved.Value.Mode;
-	if (Mode != ENiagaraScriptCallInputValueMode::Local && Mode != ENiagaraScriptCallInputValueMode::Object)
+	if (Mode != ENiagaraScriptCallInputValueMode::Local && Mode != ENiagaraScriptCallInputValueMode::Object && Mode != ENiagaraScriptCallInputValueMode::DataInterface)
 	{
-		return RaiseError<FNiagaraApiLiteral>(FString::Printf(TEXT("%s holds a %s value, which is neither a constant nor an object; get_input_data reports the mode of its value."), *DescribeInput(*Resolved.Module, Input), *GetModeName(Mode)));
+		return RaiseError<FNiagaraApiLiteral>(FString::Printf(TEXT("%s holds a %s value, which is neither a constant, an object nor a data interface; get_input_data reports the mode of its value."), *DescribeInput(*Resolved.Module, Input), *GetModeName(Mode)));
 	}
 
 	const FNiagaraApiLiteral Literal = MakeValueLiteral(Input, Resolved.Value);
@@ -693,16 +765,23 @@ void UNiagaraEditApiStacks::SetInputValue(UNiagaraSystem* System, const FNiagara
 
 	const FString InputName = DescribeInput(*Resolved.Module, Input);
 	const FNiagaraTypeDefinition InputType = Input.GetType().RemoveStaticDef();
-	if (InputType.IsDataInterface())
-	{
-		return RaiseError<void>(FString::Printf(TEXT("%s is a data interface, %s, which set_input_value does not set."), *InputName, *FNiagaraApiTypeDescriptor::FromTypeDefinition(InputType).ToDisplayString()));
-	}
-
 	FNiagaraTypeDefinition LiteralType;
 	FNiagaraVariant LiteralValue;
 	if (!Value.ToStorage(LiteralType, LiteralValue, Error))
 	{
 		return RaiseError<void>(FString::Printf(TEXT("%s cannot be set: %s"), *InputName, *Error));
+	}
+
+	if (InputType.IsDataInterface())
+	{
+		const UNiagaraDataInterface* DataInterface = LiteralType.IsDataInterface() ? LiteralValue.GetDataInterface() : nullptr;
+		if (DataInterface == nullptr || !UE::Niagara::AssetOperations::SetDataInterfaceInputValue(*System, Input, *DataInterface, bShouldTransact))
+		{
+			return RaiseError<void>(FString::Printf(TEXT("%s takes a data interface literal of %s (literals.make_data_interface), not %s."), *InputName, *FNiagaraApiTypeDescriptor::FromTypeDefinition(InputType).ToDisplayString(), *Value.Type.ToDisplayString()));
+		}
+
+		System->RequestCompile(false);
+		return;
 	}
 
 	// Any object literal can carry an object of the input's class, so an object input checks the object rather than the literal's declared type.
@@ -728,6 +807,110 @@ void UNiagaraEditApiStacks::SetInputValue(UNiagaraSystem* System, const FNiagara
 		{
 			return RaiseError<void>(FString::Printf(TEXT("%s cannot hold a %s constant."), *InputName, *Value.Type.ToDisplayString()));
 		}
+	}
+
+	System->RequestCompile(false);
+}
+
+void UNiagaraEditApiStacks::SetInputExpression(UNiagaraSystem* System, const FNiagaraScriptCallInputHandle& Input, const FString& Expression, bool bShouldTransact)
+{
+	using namespace NiagaraEditApiStacksPrivate;
+	if (System == nullptr)
+	{
+		return RaiseError<void>(TEXT("System is null."));
+	}
+
+	FResolvedInput Resolved;
+	FString Error;
+	if (!ResolveInput(*System, Input, Resolved, Error))
+	{
+		return RaiseError<void>(Error);
+	}
+
+	const FString InputName = DescribeInput(*Resolved.Module, Input);
+	if (!GetDefault<UNiagaraEditorSettings>()->IsCustomCodeAllowed<UNiagaraNodeCustomHlsl>())
+	{
+		return RaiseError<void>(FString::Printf(TEXT("%s cannot be set to an expression: the editor's settings disallow custom HLSL."), *InputName));
+	}
+
+	if (!UE::Niagara::AssetOperations::SetExpressionInputValue(*System, Input, Expression, bShouldTransact))
+	{
+		return RaiseError<void>(FString::Printf(TEXT("%s, of type %s, cannot hold an expression: static switches, objects and data interfaces take none."), *InputName, *FNiagaraApiTypeDescriptor::FromTypeDefinition(Input.GetType()).ToDisplayString()));
+	}
+
+	System->RequestCompile(false);
+}
+
+FNiagaraDynamicInputHandle UNiagaraEditApiStacks::SetDynamicInput(UNiagaraSystem* System, const FNiagaraScriptCallInputHandle& Input, UNiagaraScript* Script, const FNiagaraApiScriptVersionId& Version, bool bShouldTransact)
+{
+	using namespace NiagaraEditApiStacksPrivate;
+	if (System == nullptr || Script == nullptr)
+	{
+		return RaiseError<FNiagaraDynamicInputHandle>(System == nullptr ? TEXT("System is null.") : TEXT("Script is null."));
+	}
+
+	FResolvedInput Resolved;
+	FString Error;
+	if (!ResolveInput(*System, Input, Resolved, Error))
+	{
+		return RaiseError<FNiagaraDynamicInputHandle>(Error);
+	}
+
+	FText Reason;
+	if (!UE::Niagara::AssetOperations::CanSetDynamicInputValue(*System, Input, *Script, Reason, Version.GetGuid()))
+	{
+		return RaiseError<FNiagaraDynamicInputHandle>(FString::Printf(TEXT("%s cannot take '%s' as its dynamic input:\n%s"), *DescribeInput(*Resolved.Module, Input), *Script->GetName(), *Reason.ToString()));
+	}
+
+	const FNiagaraDynamicInputHandle DynamicInput = UE::Niagara::AssetOperations::SetDynamicInputValue(*System, Input, *Script, Version.GetGuid(), bShouldTransact);
+	if (!DynamicInput.IsValid())
+	{
+		return RaiseError<FNiagaraDynamicInputHandle>(FString::Printf(TEXT("%s cannot take '%s' as its dynamic input."), *DescribeInput(*Resolved.Module, Input), *Script->GetName()));
+	}
+
+	System->RequestCompile(false);
+	return DynamicInput;
+}
+
+TArray<FNiagaraApiVariableDescriptor> UNiagaraEditApiStacks::GetLinkableParameters(const UNiagaraSystem* System, const FNiagaraScriptCallInputHandle& Input) const
+{
+	using namespace NiagaraEditApiStacksPrivate;
+	if (System == nullptr)
+	{
+		return RaiseError<TArray<FNiagaraApiVariableDescriptor>>(TEXT("System is null."));
+	}
+
+	FResolvedInput Resolved;
+	FString Error;
+	if (!ResolveInput(*System, Input, Resolved, Error))
+	{
+		return RaiseError<TArray<FNiagaraApiVariableDescriptor>>(Error);
+	}
+
+	TArray<FNiagaraApiVariableDescriptor> Parameters;
+	Algo::Transform(UE::Niagara::AssetOperations::GetLinkableParameters(*System, Input), Parameters, &FNiagaraApiVariableDescriptor::FromVariable);
+	return Parameters;
+}
+
+void UNiagaraEditApiStacks::SetInputLink(UNiagaraSystem* System, const FNiagaraScriptCallInputHandle& Input, const FNiagaraApiVariableDescriptor& Parameter, bool bShouldTransact)
+{
+	using namespace NiagaraEditApiStacksPrivate;
+	if (System == nullptr)
+	{
+		return RaiseError<void>(TEXT("System is null."));
+	}
+
+	FResolvedInput Resolved;
+	FString Error;
+	FNiagaraVariableBase NativeParameter;
+	if (!ResolveInput(*System, Input, Resolved, Error) || !Parameter.ToVariable(NativeParameter, Error))
+	{
+		return RaiseError<void>(Error);
+	}
+
+	if (!UE::Niagara::AssetOperations::SetLinkedInputValue(*System, Input, NativeParameter, bShouldTransact))
+	{
+		return RaiseError<void>(FString::Printf(TEXT("%s cannot read %s: it is not one of the parameters get_linkable_parameters lists for the input."), *DescribeInput(*Resolved.Module, Input), *Parameter.ToDisplayString()));
 	}
 
 	System->RequestCompile(false);

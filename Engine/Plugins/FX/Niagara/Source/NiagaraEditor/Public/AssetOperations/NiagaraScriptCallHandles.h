@@ -200,8 +200,8 @@ struct FNiagaraScriptCallInputValue
 	UPROPERTY()
 	FNiagaraVariableBase LinkedParameter;
 
-	/** The one in the input's graph, or its class default when the graph has none. Kept from Python, as it can be the called script's own object. */
-	UPROPERTY()
+	/** The one in the input's graph, or its class default when the graph has none, so it can be the called script's own object. The Edit API gives Python a copy. */
+	UPROPERTY(meta = (PythonReadOnly))
 	TObjectPtr<const UNiagaraDataInterface> DataInterface;
 
 	UPROPERTY(meta = (PythonReadOnly))

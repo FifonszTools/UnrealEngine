@@ -115,6 +115,19 @@ void FNiagaraPlaceholderDataInterfaceManager::SyncPlaceholderToOverride(const FN
 	}
 }
 
+void FNiagaraPlaceholderDataInterfaceManager::ForgetSyncedOverride(const FNiagaraPlaceholderDataInterfaceHandle& PlaceholderHandle)
+{
+	const UNiagaraDataInterface* PlaceholderDataInterface = PlaceholderHandle.GetDataInterface();
+	FPlaceholderDataInterfaceInfo* PlaceholderDataInterfaceInfo = PlaceholderDataInterfaceInfos.FindByPredicate([PlaceholderDataInterface](const FPlaceholderDataInterfaceInfo& Info)
+	{
+		return Info.PlaceholderDataInterface == PlaceholderDataInterface;
+	});
+	if (PlaceholderDataInterface != nullptr && PlaceholderDataInterfaceInfo != nullptr)
+	{
+		PlaceholderDataInterfaceInfo->CachedOverrideDataInterface.Reset();
+	}
+}
+
 void FNiagaraPlaceholderDataInterfaceManager::AddReferencedObjects(FReferenceCollector& Collector)
 {
 	for (FPlaceholderDataInterfaceInfo& PlaceholderDataInterfaceInfo : PlaceholderDataInterfaceInfos)

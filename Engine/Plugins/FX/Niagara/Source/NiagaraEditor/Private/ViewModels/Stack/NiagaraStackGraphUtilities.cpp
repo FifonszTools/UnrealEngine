@@ -36,6 +36,7 @@
 #include "NiagaraEditorModule.h"
 #include "NiagaraEditorUtilities.h"
 #include "NiagaraConstants.h"
+#include "NiagaraParameterCollection.h"
 #include "EdGraph/EdGraph.h"
 #include "EdGraph/EdGraphNode.h"
 #include "EdGraph/EdGraphPin.h"
@@ -601,6 +602,217 @@ void FNiagaraStackGraphUtilities::BuildParameterMapHistoryWithStackContextResolu
 	OutHistories = MoveTemp(Builder.Histories);
 }
 
+namespace FNiagaraStackGraphUtilitiesImpl
+{
+	static bool IsSpawnUsage(ENiagaraScriptUsage Usage)
+	{
+		return Usage == ENiagaraScriptUsage::SystemSpawnScript || Usage == ENiagaraScriptUsage::EmitterSpawnScript || Usage == ENiagaraScriptUsage::ParticleSpawnScript;
+	}
+
+	/** A system stack cannot read emitter or particle attributes, nor an emitter stack particle attributes. */
+	static bool IsNamespaceReadableFrom(FName SourceNamespace, FName ReaderNamespace)
+	{
+		if (ReaderNamespace == FNiagaraConstants::SystemNamespace)
+		{
+			return SourceNamespace != FNiagaraConstants::EmitterNamespace && SourceNamespace != FNiagaraConstants::ParticleAttributeNamespace;
+		}
+
+		return ReaderNamespace != FNiagaraConstants::EmitterNamespace || SourceNamespace != FNiagaraConstants::ParticleAttributeNamespace;
+	}
+
+	/** Whether stack A has run by the time stack B does. An event script counts in its later place when bEventsRunLate. */
+	static bool StackRunsBefore(const UNiagaraNodeOutput& A, const UNiagaraNodeOutput& B, bool bEventsRunLate, const FVersionedNiagaraEmitter& Emitter)
+	{
+		static const TArray<ENiagaraScriptUsage> UsagesInExecutionOrder
+		{
+			ENiagaraScriptUsage::SystemSpawnScript,
+			ENiagaraScriptUsage::SystemUpdateScript,
+			ENiagaraScriptUsage::EmitterSpawnScript,
+			ENiagaraScriptUsage::EmitterUpdateScript,
+			ENiagaraScriptUsage::ParticleSpawnScript,
+			ENiagaraScriptUsage::ParticleEventScript,
+			ENiagaraScriptUsage::ParticleUpdateScript,
+			ENiagaraScriptUsage::ParticleEventScript,
+			ENiagaraScriptUsage::ParticleSimulationStageScript
+		};
+
+		const int32 IndexA = bEventsRunLate ? UsagesInExecutionOrder.FindLast(A.GetUsage()) : UsagesInExecutionOrder.Find(A.GetUsage());
+		const int32 IndexB = bEventsRunLate ? UsagesInExecutionOrder.FindLast(B.GetUsage()) : UsagesInExecutionOrder.Find(B.GetUsage());
+		const FVersionedNiagaraEmitterData* EmitterData = Emitter.Emitter != nullptr ? Emitter.GetEmitterData() : nullptr;
+		if (IndexA == IndexB && A.GetUsage() == ENiagaraScriptUsage::ParticleSimulationStageScript && EmitterData != nullptr)
+		{
+			// Simulation stages run in the emitter's order; one the emitter no longer lists counts as first.
+			const TArray<UNiagaraSimulationStageBase*>& Stages = EmitterData->GetSimulationStages();
+			const int32 StageA = Stages.IndexOfByKey(EmitterData->GetSimulationStageById(A.GetUsageId()));
+			const int32 StageB = Stages.IndexOfByKey(EmitterData->GetSimulationStageById(B.GetUsageId()));
+			return StageA < StageB || (StageA == INDEX_NONE && StageB != INDEX_NONE);
+		}
+
+		return IndexA < IndexB;
+	}
+
+	static void GetGraphOutputNodes(const UNiagaraScriptSourceBase* Source, TArray<UNiagaraNodeOutput*>& OutOutputNodes)
+	{
+		const UNiagaraScriptSource* ScriptSource = Cast<UNiagaraScriptSource>(Source);
+		if (ScriptSource != nullptr && ScriptSource->NodeGraph != nullptr)
+		{
+			ScriptSource->NodeGraph->GetNodesOfClass<UNiagaraNodeOutput>(OutOutputNodes);
+		}
+	}
+
+	/** Visits what the stacks that have run by the time ModuleNode does write, in the forms the module can read it. */
+	static void VisitParametersWrittenByStacks(const FVersionedNiagaraEmitter& OwningEmitter, TConstArrayView<UNiagaraNodeOutput*> OutputNodes, const UNiagaraNodeFunctionCall& ModuleNode, UNiagaraNodeOutput& ReaderOutput, TFunctionRef<bool(const FNiagaraVariableBase& Parameter)> Visitor)
+	{
+		const FVersionedNiagaraEmitterData* EmitterData = OwningEmitter.Emitter != nullptr ? OwningEmitter.GetEmitterData() : nullptr;
+
+		// A handler for spawned particles runs with particle spawn unless spawning is interpolated, which moves it after particle update.
+		bool bSpawnEventScript = false;
+		if (ReaderOutput.GetUsage() == ENiagaraScriptUsage::ParticleEventScript && EmitterData != nullptr)
+		{
+			const FNiagaraEventScriptProperties* Handler = EmitterData->GetEventHandlers().FindByPredicate([&ReaderOutput](const FNiagaraEventScriptProperties& Candidate)
+			{
+				return Candidate.Script != nullptr && Candidate.Script->GetUsageId() == ReaderOutput.GetUsageId();
+			});
+			bSpawnEventScript = Handler != nullptr && Handler->ExecutionMode == EScriptExecutionMode::SpawnedParticles;
+		}
+
+		const bool bEventsRunLate = !bSpawnEventScript || (EmitterData != nullptr && EmitterData->UsesInterpolatedSpawning());
+		const FName ReaderNamespace = FNiagaraStackGraphUtilities::GetNamespaceForScriptUsage(ReaderOutput.GetUsage()).Get(NAME_None);
+		const TArray<FName> StackContextRoots = FNiagaraStackGraphUtilities::StackContextResolution(OwningEmitter, &ReaderOutput);
+		for (UNiagaraNodeOutput* OutputNode : OutputNodes)
+		{
+			// A spawn stack is offered what every stack writes, the later ones included.
+			if (OutputNode == nullptr || !(OutputNode == &ReaderOutput || IsSpawnUsage(ReaderOutput.GetUsage()) || StackRunsBefore(*OutputNode, ReaderOutput, bEventsRunLate, OwningEmitter)))
+			{
+				continue;
+			}
+
+			TArray<FNiagaraStackGraphUtilities::FStackNodeGroup> StackGroups;
+			FNiagaraStackGraphUtilities::GetStackNodeGroups(*OutputNode, StackGroups);
+			int32 EndGroupIndex = StackGroups.Num() - 1;
+			if (OutputNode == &ReaderOutput)
+			{
+				// Within its own stack the module reads only the modules above it.
+				const int32 ModuleIndex = StackGroups.IndexOfByPredicate([&ModuleNode](const FNiagaraStackGraphUtilities::FStackNodeGroup& Group)
+				{
+					return Group.EndNode == &ModuleNode;
+				});
+				if (ModuleIndex != INDEX_NONE)
+				{
+					EndGroupIndex = ModuleIndex;
+				}
+			}
+
+			const FName OutputNamespace = FNiagaraStackGraphUtilities::GetNamespaceForScriptUsage(OutputNode->GetUsage()).Get(NAME_None);
+			TArray<TPair<FNiagaraVariableBase, FNiagaraParameterHandle>> WrittenInOwnNamespace;
+			for (int32 GroupIndex = 1; GroupIndex < EndGroupIndex; ++GroupIndex)
+			{
+				TArray<FNiagaraParameterMapHistory> Histories;
+				FNiagaraStackGraphUtilities::BuildParameterMapHistoryWithStackContextResolution(OwningEmitter, OutputNode, StackGroups[GroupIndex].EndNode, Histories, false);
+				if (Histories.Num() != 1)
+				{
+					continue;
+				}
+
+				const FNiagaraParameterMapHistory& History = Histories[0];
+				for (int32 VariableIndex = 0; VariableIndex < History.Variables.Num(); ++VariableIndex)
+				{
+					const FNiagaraVariable& Written = History.Variables[VariableIndex];
+					const FNiagaraParameterHandle WrittenHandle(Written.GetName());
+					if (!IsNamespaceReadableFrom(WrittenHandle.GetNamespace(), ReaderNamespace))
+					{
+						continue;
+					}
+
+					const bool bWritten = History.PerVariableWriteHistory[VariableIndex].ContainsByPredicate([](const FNiagaraParameterMapHistory::FModuleScopedPin& WritePin)
+					{
+						return Cast<UNiagaraNodeParameterMapSet>(WritePin.Pin->GetOwningNode()) != nullptr;
+					});
+					// Transient and output parameters last only for the stack that writes them.
+					const bool bLeavesItsStack = !WrittenHandle.IsOutputHandle() && !WrittenHandle.IsTransientHandle();
+					if (!bWritten || (OutputNode != &ReaderOutput && !bLeavesItsStack) || !Visitor(Written))
+					{
+						continue;
+					}
+
+					if (WrittenHandle.GetNamespace() == OutputNamespace)
+					{
+						WrittenInOwnNamespace.Emplace(Written, WrittenHandle);
+					}
+
+					for (const FName& StackContextRoot : StackContextRoots)
+					{
+						if (Written.IsInNameSpace(StackContextRoot))
+						{
+							// Replacing only the root keeps any modifiers in the name.
+							const FString StackContextName = Written.GetName().ToString().Replace(*StackContextRoot.ToString(), *FNiagaraConstants::StackContextNamespace.ToString());
+							Visitor(FNiagaraVariableBase(Written.GetType(), *StackContextName));
+						}
+					}
+				}
+			}
+
+			if (OutputNode != &ReaderOutput && IsSpawnUsage(OutputNode->GetUsage()) && !OutputNamespace.IsNone())
+			{
+				// What another stack's spawn script wrote is also there as the value it started with.
+				for (const TPair<FNiagaraVariableBase, FNiagaraParameterHandle>& Written : WrittenInOwnNamespace)
+				{
+					if (!Written.Key.GetType().IsStatic() && !Written.Key.GetType().IsUObject())
+					{
+						Visitor(FNiagaraVariableBase(Written.Key.GetType(), FNiagaraParameterHandle::CreateInitialParameterHandle(Written.Value).GetParameterHandleString()));
+					}
+				}
+			}
+		}
+	}
+}
+
+void FNiagaraStackGraphUtilities::VisitLinkableParametersForStackFunctionInput(const UNiagaraSystem& System, UNiagaraNodeFunctionCall& ModuleNode, TFunctionRef<bool(const FNiagaraVariableBase& Parameter)> Visitor)
+{
+	for (const FNiagaraVariable& EngineConstant : FNiagaraConstants::GetEngineConstants())
+	{
+		Visitor(EngineConstant);
+	}
+
+	TArray<FNiagaraVariable> UserParameters;
+	System.GetExposedParameters().GetParameters(UserParameters);
+	for (const FNiagaraVariable& UserParameter : UserParameters)
+	{
+		Visitor(UserParameter);
+	}
+
+	UNiagaraNodeOutput* ReaderOutput = GetEmitterOutputNodeForStackNode(ModuleNode);
+	const UNiagaraGraph* ModuleGraph = ModuleNode.GetNiagaraGraph();
+	if (ReaderOutput != nullptr && ModuleGraph != nullptr)
+	{
+		const FVersionedNiagaraEmitter OwningEmitter = ModuleGraph->GetOwningEmitter();
+		TArray<UNiagaraNodeOutput*> OutputNodes;
+		if (const FVersionedNiagaraEmitterData* EmitterData = OwningEmitter.Emitter != nullptr ? OwningEmitter.GetEmitterData() : nullptr)
+		{
+			FNiagaraStackGraphUtilitiesImpl::GetGraphOutputNodes(EmitterData->GraphSource, OutputNodes);
+		}
+
+		// The system an emitter asset is edited in has no stacks of its own to read from.
+		const UNiagaraSystemEditorData* SystemEditorData = Cast<UNiagaraSystemEditorData>(System.GetEditorData());
+		const UNiagaraScript* SystemScript = System.GetSystemSpawnScript();
+		if ((SystemEditorData == nullptr || !SystemEditorData->GetOwningSystemIsPlaceholder()) && SystemScript != nullptr)
+		{
+			FNiagaraStackGraphUtilitiesImpl::GetGraphOutputNodes(SystemScript->GetLatestSource(), OutputNodes);
+		}
+
+		FNiagaraStackGraphUtilitiesImpl::VisitParametersWrittenByStacks(OwningEmitter, OutputNodes, ModuleNode, *ReaderOutput, Visitor);
+	}
+
+	TArray<UNiagaraParameterCollection*> ParameterCollections;
+	FNiagaraEditorUtilities::GetAvailableParameterCollections(ParameterCollections);
+	for (const UNiagaraParameterCollection* Collection : ParameterCollections)
+	{
+		for (const FNiagaraVariable& CollectionParameter : Collection->GetParameters())
+		{
+			Visitor(CollectionParameter);
+		}
+	}
+}
 
 UNiagaraNodeInput* FNiagaraStackGraphUtilities::GetEmitterInputNodeForStackNode(UNiagaraNode& StackNode)
 {

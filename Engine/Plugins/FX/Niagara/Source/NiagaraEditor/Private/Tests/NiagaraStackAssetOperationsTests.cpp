@@ -26,6 +26,8 @@
 #include "NiagaraConstants.h"
 #include "NiagaraDataInterfaceColorCurve.h"
 #include "NiagaraDataInterfaceCurve.h"
+#include "NiagaraDataInterfaceGrid2DCollection.h"
+#include "NiagaraDataInterfaceGrid2DCollectionReader.h"
 #include "NiagaraEditorModule.h"
 #include "NiagaraEditorTestUtilities.h"
 #include "NiagaraEditorUtilities.h"
@@ -36,6 +38,7 @@
 #include "NiagaraNodeCustomHlsl.h"
 #include "NiagaraNodeInput.h"
 #include "NiagaraNodeOutput.h"
+#include "NiagaraNodeParameterMapGet.h"
 #include "NiagaraNodeParameterMapSet.h"
 #include "NiagaraParameterDefinitions.h"
 #include "NiagaraParameterMapHistory.h"
@@ -1464,6 +1467,144 @@ void FNiagaraModuleAssetOperationsSpec::Define()
 			});
 		}
 	});
+
+	Describe("MoveModule", [this]()
+	{
+		// The order a move to Index gives: the module taken out, then put in at Index, INDEX_NONE meaning last.
+		auto OrderAfterMove = [](TArray<FGuid> Order, FGuid Moved, int32 Index)
+		{
+			Order.Remove(Moved);
+			Order.Insert(Moved, Index == INDEX_NONE ? Order.Num() : Index);
+			return Order;
+		};
+
+		BeforeEach([this]()
+		{
+			GEditor->Trans->Reset(NSLOCTEXT("NiagaraModuleAssetOperationsTests", "MoveFixture", "Move module fixture"));
+		});
+
+		It("Puts the module at the index in execution order, shifting the modules between, in one undo step", [this, OrderAfterMove]()
+		{
+			const TArray<FGuid> Before = GetModuleOrder();
+			const int32 SourceIndex = Before.IndexOfByKey(Module->NodeGuid);
+			if (!TestTrue(TEXT("The module has modules before and after it"), SourceIndex > 0 && SourceIndex < Before.Num() - 1))
+			{
+				return;
+			}
+
+			for (const int32 Index : { 0, SourceIndex - 1, SourceIndex + 1, Before.Num() - 1, int32(INDEX_NONE) })
+			{
+				GEditor->Trans->Reset(NSLOCTEXT("NiagaraModuleAssetOperationsTests", "MoveSetup", "Move module test setup"));
+				FNiagaraEditorTestUtilities::TScopedDelegateCounter Moved(OnModuleMoved());
+				TestTrue(FString::Printf(TEXT("Moving to %d succeeds"), Index), MoveModule(*System, ModuleHandle, Index));
+				TestTrue(FString::Printf(TEXT("Moving to %d puts it there"), Index), GetModuleOrder() == OrderAfterMove(Before, Module->NodeGuid, Index));
+				TestTrue(FString::Printf(TEXT("Moving to %d keeps the handle"), Index), NodeOf(*System, ModuleHandle) == Module);
+				TestEqual(FString::Printf(TEXT("Moving to %d notifies once, inside the transaction"), Index), Moved.CountInsideTransaction, 1);
+				TestEqual(FString::Printf(TEXT("Moving to %d is one undo step"), Index), GEditor->Trans->GetQueueLength(), 1);
+				TestTrue(TEXT("Undo"), GEditor->UndoTransaction());
+				TestTrue(FString::Printf(TEXT("Undoing the move to %d restores the order"), Index), GetModuleOrder() == Before);
+			}
+
+			TestTrue(TEXT("Redo"), GEditor->RedoTransaction());
+			TestTrue(TEXT("Redo moves it again"), GetModuleOrder() == OrderAfterMove(Before, Module->NodeGuid, INDEX_NONE));
+		});
+
+		It("Keeps the module's input values and marks its graph for recompile", [this]()
+		{
+			const TArray<FNiagaraScriptCallInputHandle> Inputs = GetInputs(*System, ModuleHandle);
+			const FNiagaraFloat Value(7.0f);
+			if (Inputs.IsEmpty() || !TestTrue(TEXT("The module's input is set"), SetLocalInputValue(*System, Inputs[0], FConstStructView::Make(Value), false)))
+			{
+				AddError(TEXT("The module has an input to set"));
+				return;
+			}
+
+			const FGuid ChangeIdBefore = Graph->GetChangeID();
+			TestTrue(TEXT("Moving to the front succeeds"), MoveModule(*System, ModuleHandle, 0));
+			TestTrue(TEXT("It lists the same inputs"), GetInputs(*System, ModuleHandle) == Inputs);
+			const TOptional<FNiagaraScriptCallInputValue> Read = GetInputValue(*System, Inputs[0]);
+			TestTrue(TEXT("The input keeps its value"), Read.IsSet() && Read->Mode == ENiagaraScriptCallInputValueMode::Local && Read->LocalValue.Get<FNiagaraFloat>().Value == Value.Value);
+			TestNotEqual(TEXT("The graph needs a recompile"), Graph->GetChangeID(), ChangeIdBefore);
+		});
+
+		It("Moving a module to where it is records nothing", [this]()
+		{
+			const TArray<FGuid> Before = GetModuleOrder();
+			const int32 SourceIndex = Before.IndexOfByKey(Module->NodeGuid);
+			FNiagaraEditorTestUtilities::TScopedDelegateCounter Moved(OnModuleMoved());
+			TestTrue(TEXT("Moving to its own index succeeds"), MoveModule(*System, ModuleHandle, SourceIndex));
+			TestTrue(TEXT("The order is unchanged"), GetModuleOrder() == Before);
+			TestEqual(TEXT("Nothing is notified"), Moved.Count, 0);
+			TestEqual(TEXT("Nothing is recorded"), GEditor->Trans->GetQueueLength(), 0);
+		});
+
+		It("Refuses an index outside the stack and a module the system does not have, changing nothing", [this]()
+		{
+			const TArray<FGuid> Before = GetModuleOrder();
+			FNiagaraEditorTestUtilities::TScopedDelegateCounter Moved(OnModuleMoved());
+			TestFalse(TEXT("An index past the last module is refused"), MoveModule(*System, ModuleHandle, Before.Num()));
+			TestFalse(TEXT("A negative index other than INDEX_NONE is refused"), MoveModule(*System, ModuleHandle, -2));
+			TestFalse(TEXT("An invalid handle is refused"), MoveModule(*System, FNiagaraModuleHandle(), 0));
+			TestTrue(TEXT("The order is unchanged"), GetModuleOrder() == Before);
+			TestEqual(TEXT("Nothing is recorded"), GEditor->Trans->GetQueueLength(), 0);
+			TestTrue(TEXT("The module is removed"), RemoveModule(*System, ModuleHandle, false));
+			TestFalse(TEXT("A removed module is refused"), MoveModule(*System, ModuleHandle, 0));
+			TestEqual(TEXT("Nothing is notified"), Moved.Count, 0);
+		});
+
+		for (bool bShouldTransact : {true, false})
+		{
+			It(bShouldTransact ? "Joins an outer transaction" : "Opted out records in an outer transaction", [this, bShouldTransact]()
+			{
+				const TArray<FGuid> Before = GetModuleOrder();
+				{
+					const FScopedTransaction Outer(NSLOCTEXT("NiagaraModuleAssetOperationsTests", "GroupedMoves", "Move modules"));
+					TestTrue(TEXT("The first move succeeds"), MoveModule(*System, ModuleHandle, 0, bShouldTransact));
+					TestTrue(TEXT("The second move succeeds"), MoveModule(*System, ModuleHandle, INDEX_NONE, bShouldTransact));
+				}
+				TestEqual(TEXT("Both are the outer transaction"), GEditor->Trans->GetQueueLength(), 1);
+				TestTrue(TEXT("Undo"), GEditor->UndoTransaction());
+				TestTrue(TEXT("Undo restores the order"), GetModuleOrder() == Before);
+			});
+		}
+
+		It("An open stack shows the move at once", [this]()
+		{
+			CreateModel();
+			TArray<UNiagaraStackScriptItemGroup*> Groups;
+			Model->GetEmitterHandleViewModelById(EmitterId)->GetEmitterStackViewModel()->GetRootEntry()->GetUnfilteredChildrenOfType(Groups, true);
+			UNiagaraStackScriptItemGroup* const* SpawnGroup = Groups.FindByPredicate([](const UNiagaraStackScriptItemGroup* Group)
+			{
+				return Group->GetScriptUsage() == ENiagaraScriptUsage::EmitterSpawnScript;
+			});
+
+			UNiagaraStackScriptItemGroup* const* UpdateGroup = Groups.FindByPredicate([](const UNiagaraStackScriptItemGroup* Group)
+			{
+				return Group->GetScriptUsage() == ENiagaraScriptUsage::EmitterUpdateScript;
+			});
+
+			if (!TestNotNull(TEXT("The open editor shows the emitter spawn stack"), SpawnGroup) || !TestNotNull(TEXT("The open editor shows the emitter update stack"), UpdateGroup))
+			{
+				return;
+			}
+
+			UNiagaraStackScriptItemGroup* Spawn = *SpawnGroup;
+			FNiagaraEditorTestUtilities::TScopedDelegateCounter Restructures(Spawn->OnStructureChanged());
+			FNiagaraEditorTestUtilities::TScopedDelegateCounter UpdateRestructures((*UpdateGroup)->OnStructureChanged());
+			TestTrue(TEXT("Moving to the front succeeds"), MoveModule(*System, ModuleHandle, 0));
+			TestEqual(TEXT("The stack rebuilds once"), Restructures.Count, 1);
+			TestEqual(TEXT("The emitter update stack, in the same graph, is not rebuilt"), UpdateRestructures.Count, 0);
+			TArray<UNiagaraStackModuleItem*> Items;
+			Spawn->GetUnfilteredChildrenOfType(Items);
+			TArray<FGuid> Shown;
+			for (const UNiagaraStackModuleItem* Item : Items)
+			{
+				Shown.Add(Item->GetModuleNode().NodeGuid);
+			}
+
+			TestTrue(TEXT("It lists the modules in their new order"), Shown == GetModuleOrder());
+		});
+	});
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FNiagaraStackHandleValuesTest, "Niagara.Editor.AssetOperations.Stacks.RefusesMismatchedStackValues", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -2811,6 +2952,464 @@ bool FNiagaraInputLocalValueStorageRefusalTest::RunTest(const FString& Parameter
 	TestFalse(TEXT("Unsupported local storage is rejected by the operation"), SetLocalInputValue(*Fixture.System, FindInputOf(*Fixture.System, *Function, Input), Value));
 	UEdGraphPin* Override = Fixture.Override.Get();
 	TestTrue(TEXT("Storage refusal preserves the linked input"), Override != nullptr && Override->LinkedTo.Num() == 1);
+	return !HasAnyErrors();
+}
+
+namespace NiagaraStackAssetOperationsTestsPrivate
+{
+	/** A system whose one emitter calls Scale Color in particle update, and its curve input. */
+	struct FColorCurveFixture
+	{
+		explicit FColorCurveFixture(FAutomationTestBase& InTest)
+			: Test(InTest)
+			, Emitter(FNiagaraEditorTestUtilities::CreateEmptyTestEmitter())
+			, System(FNiagaraEditorTestUtilities::CreateTestSystemForEmitter(Emitter.Get()))
+		{
+			// These tests require a disposable editor session because they clear its undo history.
+			GEditor->Trans->Reset(NSLOCTEXT("NiagaraStackAssetOperationsTests", "CurveSetup", "Color curve test setup"));
+		}
+
+		~FColorCurveFixture()
+		{
+			System->KillAllActiveCompilations();
+			if (Model.IsValid())
+			{
+				Model->Cleanup();
+			}
+
+			GEditor->Trans->Reset(NSLOCTEXT("NiagaraStackAssetOperationsTests", "CurveTeardown", "Color curve test teardown"));
+			FNiagaraScriptMergeManager::Get()->ClearMergeAdapterCache();
+		}
+
+		bool Initialize()
+		{
+			UNiagaraScript* ScaleColor = LoadObject<UNiagaraScript>(nullptr, TEXT("/Niagara/Modules/Update/Color/ScaleColor.ScaleColor"));
+			if (!Test.TestNotNull(TEXT("The Scale Color module loads"), ScaleColor))
+			{
+				return false;
+			}
+
+			FAddModuleOptions Options;
+			Options.bRequestCompile = false;
+			Module = AddModule(*System, NiagaraAssetOperationsTests::StackOf(System->GetEmitterHandles()[0], ENiagaraScriptUsage::ParticleUpdateScript, FGuid()), *ScaleColor, INDEX_NONE, Options);
+			Curve = Private::MakeInputHandle(Module, FNiagaraVariableBase(FNiagaraTypeDefinition(UNiagaraDataInterfaceColorCurve::StaticClass()), TEXT("Module.Linear Color Curve")));
+			return Test.TestTrue(TEXT("The module is added with its curve input"), Module.IsValid() && GetInputValue(*System, Curve).IsSet());
+		}
+
+		const UNiagaraDataInterface* ReadCurve() const
+		{
+			const TOptional<FNiagaraScriptCallInputValue> Value = GetInputValue(*System, Curve);
+			return Value.IsSet() && Value->Mode == ENiagaraScriptCallInputValueMode::DataInterface ? Value->DataInterface : nullptr;
+		}
+
+		/** The curve as the stack shows it, which in curve mode is the only mode that lists it. */
+		UNiagaraStackFunctionInput* FindStackCurve()
+		{
+			if (!Model.IsValid())
+			{
+				for (const FNiagaraScriptCallInputHandle& Input : GetInputs(*System, Module))
+				{
+					if (FNiagaraParameterHandle(Input.GetName()).GetName() == FName("Scale Mode"))
+					{
+						SetLocalInputValue(*System, Input, FConstStructView::Make(FNiagaraInt32{ 2 }));
+					}
+				}
+
+				FNiagaraSystemViewModelOptions Options;
+				Options.bCanAutoCompile = false;
+				Options.bCanSimulate = false;
+				Options.bCompileForEdit = false;
+				Options.MessageLogGuid = FGuid::NewGuid();
+				Model = MakeShared<FNiagaraSystemViewModel>();
+				Model->Initialize(*System, Options);
+			}
+
+			Model->Tick(0.0f);
+			TArray<UNiagaraStackModuleItem*> Modules;
+			for (const TSharedRef<FNiagaraEmitterHandleViewModel>& Handle : Model->GetEmitterHandleViewModels())
+			{
+				Handle->GetEmitterStackViewModel()->GetRootEntry()->GetUnfilteredChildrenOfType(Modules, true);
+			}
+
+			for (UNiagaraStackModuleItem* StackModule : Modules)
+			{
+				if (StackModule->GetModuleNode().NodeGuid == Private::FHandleAccess::GetNodeId(Module))
+				{
+					TArray<UNiagaraStackFunctionInput*> Inputs;
+					StackModule->GetUnfilteredChildrenOfType(Inputs, true);
+					for (UNiagaraStackFunctionInput* Input : Inputs)
+					{
+						if (Input->GetInputParameterHandle().GetParameterHandleString() == Curve.GetName())
+						{
+							return Input;
+						}
+					}
+				}
+			}
+
+			return nullptr;
+		}
+
+		static UNiagaraDataInterfaceColorCurve* MakeCurve(float Red)
+		{
+			UNiagaraDataInterfaceColorCurve* Result = NewObject<UNiagaraDataInterfaceColorCurve>(GetTransientPackage());
+			Result->RedCurve.Reset();
+			Result->RedCurve.AddKey(0.0f, Red);
+			Result->UpdateLUT();
+			return Result;
+		}
+
+		FAutomationTestBase& Test;
+		TStrongObjectPtr<UNiagaraEmitter> Emitter;
+		TStrongObjectPtr<UNiagaraSystem> System;
+		FNiagaraModuleHandle Module;
+		FNiagaraScriptCallInputHandle Curve;
+		TSharedPtr<FNiagaraSystemViewModel> Model;
+	};
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FNiagaraInputDataInterfaceCopyTest, "Niagara.Editor.AssetOperations.Stacks.Inputs.DataInterface.CopiesSourceIntoKeptOverride", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FNiagaraInputDataInterfaceCopyTest::RunTest(const FString& Parameters)
+{
+	FColorCurveFixture Fixture(*this);
+	if (!Fixture.Initialize())
+	{
+		return false;
+	}
+
+	GEditor->Trans->Reset(NSLOCTEXT("NiagaraStackAssetOperationsTests", "CurveAdded", "Color curve module added"));
+	UNiagaraDataInterfaceColorCurve* Source = FColorCurveFixture::MakeCurve(0.25f);
+	TestTrue(TEXT("A copy of the source becomes the input's value"), SetDataInterfaceInputValue(*Fixture.System, Fixture.Curve, *Source));
+	const UNiagaraDataInterface* Override = Fixture.ReadCurve();
+	if (!TestNotNull(TEXT("The input holds a data interface"), Override))
+	{
+		return false;
+	}
+
+	TestTrue(TEXT("It holds a copy, not the source"), Override != Source && Override->Equals(Source));
+	Source->RedCurve.AddKey(1.0f, 0.75f);
+	Source->UpdateLUT();
+	TestFalse(TEXT("Editing the source afterwards leaves the input as set"), Override->Equals(Source));
+	TestTrue(TEXT("Setting the edited source"), SetDataInterfaceInputValue(*Fixture.System, Fixture.Curve, *Source));
+	TestTrue(TEXT("The override is kept and copied into"), Fixture.ReadCurve() == Override && Override->Equals(Source));
+	TestEqual(TEXT("Each set is one undo step"), GEditor->Trans->GetQueueLength(), 2);
+	TestTrue(TEXT("Undo"), GEditor->UndoTransaction());
+	TestTrue(TEXT("Undo restores the kept override's earlier values"), Fixture.ReadCurve() == Override && Override->Equals(FColorCurveFixture::MakeCurve(0.25f)));
+
+	const int32 QueueLength = GEditor->Trans->GetQueueLength();
+	TestFalse(TEXT("A data interface of another class is refused"), SetDataInterfaceInputValue(*Fixture.System, Fixture.Curve, *NewObject<UNiagaraDataInterfaceCurve>(GetTransientPackage())));
+	TestEqual(TEXT("A refusal is no undo step"), GEditor->Trans->GetQueueLength(), QueueLength);
+	return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FNiagaraInputDataInterfaceStackTest, "Niagara.Editor.AssetOperations.Stacks.Inputs.DataInterface.ShowsWriteInOpenStack", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FNiagaraInputDataInterfaceStackTest::RunTest(const FString& Parameters)
+{
+	FColorCurveFixture Fixture(*this);
+	if (!Fixture.Initialize() || !TestTrue(TEXT("The curve gets an override to keep"), SetDataInterfaceInputValue(*Fixture.System, Fixture.Curve, *FColorCurveFixture::MakeCurve(0.25f))))
+	{
+		return false;
+	}
+
+	UNiagaraStackFunctionInput* Input = Fixture.FindStackCurve();
+	if (!TestNotNull(TEXT("The stack shows the curve"), Input) || !TestNotNull(TEXT("The stack's curve has a value"), Input->GetDataValueObject()))
+	{
+		return false;
+	}
+
+	const UNiagaraDataInterfaceColorCurve* Source = FColorCurveFixture::MakeCurve(0.5f);
+	TestTrue(TEXT("Writing the kept override"), SetDataInterfaceInputValue(*Fixture.System, Fixture.Curve, *Source));
+	Input = Fixture.FindStackCurve();
+	if (TestNotNull(TEXT("The stack still shows the curve"), Input) && TestNotNull(TEXT("The stack's curve has a value"), Input->GetDataValueObject()))
+	{
+		TestTrue(TEXT("The stack shows the written values"), Input->GetDataValueObject()->Equals(Source));
+	}
+
+	return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FNiagaraInputDataInterfaceStackUndoTest, "Niagara.Editor.AssetOperations.Stacks.Inputs.DataInterface.UndoRestoresOpenStackValue", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FNiagaraInputDataInterfaceStackUndoTest::RunTest(const FString& Parameters)
+{
+	FColorCurveFixture Fixture(*this);
+	const TStrongObjectPtr<UNiagaraDataInterfaceColorCurve> First(FColorCurveFixture::MakeCurve(0.25f));
+	if (!Fixture.Initialize() || !TestTrue(TEXT("The curve gets an override to keep"), SetDataInterfaceInputValue(*Fixture.System, Fixture.Curve, *First)))
+	{
+		return false;
+	}
+
+	UNiagaraStackFunctionInput* Input = Fixture.FindStackCurve();
+	if (!TestNotNull(TEXT("The stack shows the curve"), Input) || !TestNotNull(TEXT("The stack's curve has a value"), Input->GetDataValueObject()))
+	{
+		return false;
+	}
+
+	GEditor->Trans->Reset(NSLOCTEXT("NiagaraStackAssetOperationsTests", "CurveShown", "Color curve shown in the stack"));
+	const TStrongObjectPtr<UNiagaraDataInterfaceColorCurve> Second(FColorCurveFixture::MakeCurve(0.5f));
+	TestTrue(TEXT("Writing other values"), SetDataInterfaceInputValue(*Fixture.System, Fixture.Curve, *Second));
+	TestTrue(TEXT("Undo"), GEditor->UndoTransaction());
+
+	// The open stack syncs what it shows back into the input, so it must show the restored values too.
+	Input = Fixture.FindStackCurve();
+	TestTrue(TEXT("Undo restores the input's values"), Fixture.ReadCurve() != nullptr && Fixture.ReadCurve()->Equals(First.Get()));
+	if (TestNotNull(TEXT("The stack still shows the curve"), Input) && TestNotNull(TEXT("The stack's curve has a value"), Input->GetDataValueObject()))
+	{
+		TestTrue(TEXT("And the stack shows them"), Input->GetDataValueObject()->Equals(First.Get()));
+	}
+
+	return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FNiagaraInputExpressionWriteTest, "Niagara.Editor.AssetOperations.Stacks.Inputs.Expression.ReplacesValueAndDropsRapidIterationValue", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FNiagaraInputExpressionWriteTest::RunTest(const FString& Parameters)
+{
+	FFixture Fixture(*this, FNiagaraTypeDefinition::GetFloatDef());
+	if (!Fixture.Initialize())
+	{
+		return false;
+	}
+
+	const FNiagaraVariableBase Input = Fixture.GetInput();
+	UNiagaraScript* Script = Fixture.System->GetSystemSpawnScript();
+	const FNiagaraVariable RapidParameter = GetRapidParameter(*Fixture.Function, Input, *Script);
+	const FNiagaraFloat Value(13.0f);
+	TestTrue(TEXT("A constant is stored"), SetLocalInputValue(*Fixture.System, FindInputOf(*Fixture.System, *Fixture.Function, Input), FConstStructView::Make(Value)));
+	TestNotEqual(TEXT("As a rapid iteration value"), Script->RapidIterationParameters.IndexOf(RapidParameter), static_cast<int32>(INDEX_NONE));
+
+	const FString Hlsl(TEXT("Engine.DeltaTime * 2.0"));
+	TestTrue(TEXT("Setting an expression"), SetExpressionInputValue(*Fixture.System, FindInputOf(*Fixture.System, *Fixture.Function, Input), Hlsl));
+	const TOptional<FNiagaraScriptCallInputValue> Read = GetInputValue(*Fixture.System, FindInputOf(*Fixture.System, *Fixture.Function, Input));
+	TestTrue(TEXT("The input holds the expression"), Read.IsSet() && Read->Mode == ENiagaraScriptCallInputValueMode::Expression && Read->Expression == Hlsl);
+	TestEqual(TEXT("The rapid iteration value it no longer reads is dropped"), Script->RapidIterationParameters.IndexOf(RapidParameter), static_cast<int32>(INDEX_NONE));
+
+	TestTrue(TEXT("Undo"), GEditor->UndoTransaction());
+	const TOptional<FNiagaraScriptCallInputValue> Restored = GetInputValue(*Fixture.System, FindInputOf(*Fixture.System, *Fixture.Function, Input));
+	TestTrue(TEXT("Undo restores the constant"), Restored.IsSet() && Restored->Mode == ENiagaraScriptCallInputValueMode::Local);
+	return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FNiagaraInputDynamicInputWriteTest, "Niagara.Editor.AssetOperations.Stacks.Inputs.DynamicInput.PlacesCallAndRefusesUnfitScripts", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FNiagaraInputDynamicInputWriteTest::RunTest(const FString& Parameters)
+{
+	FFixture Fixture(*this, FNiagaraTypeDefinition::GetFloatDef());
+	UNiagaraScript* Ranged = LoadUniformRangedFloat();
+	UNiagaraScript* RangedVector = LoadObject<UNiagaraScript>(nullptr, TEXT("/Niagara/DynamicInputs/UniformRange/UniformRangedVector.UniformRangedVector"));
+	UNiagaraScript* ScaleColor = LoadObject<UNiagaraScript>(nullptr, TEXT("/Niagara/Modules/Update/Color/ScaleColor.ScaleColor"));
+	if (Ranged == nullptr || RangedVector == nullptr || ScaleColor == nullptr)
+	{
+		AddError(TEXT("The scripts load"));
+		return false;
+	}
+
+	if (!Fixture.Initialize())
+	{
+		return false;
+	}
+
+	const FNiagaraScriptCallInputHandle Input = FindInputOf(*Fixture.System, *Fixture.Function, Fixture.GetInput());
+	FText Reason;
+	TestFalse(TEXT("A module script is refused"), CanSetDynamicInputValue(*Fixture.System, Input, *ScaleColor, Reason));
+	TestTrue(TEXT("Saying it is not a dynamic input"), Reason.ToString().Contains(TEXT("not a dynamic input")));
+	TestFalse(TEXT("A dynamic input returning a vector is refused for a float"), CanSetDynamicInputValue(*Fixture.System, Input, *RangedVector, Reason));
+	TestTrue(TEXT("Saying what it returns"), Reason.ToString().Contains(TEXT("returns")));
+	TestFalse(TEXT("A refused script is not placed"), SetDynamicInputValue(*Fixture.System, Input, *RangedVector).IsValid());
+
+	const FNiagaraDynamicInputHandle Placed = SetDynamicInputValue(*Fixture.System, Input, *Ranged);
+	const TOptional<FNiagaraScriptCallInputValue> Read = GetInputValue(*Fixture.System, Input);
+	TestTrue(TEXT("The input's value names the placed call"), Placed.IsValid() && Read.IsSet() && Read->Mode == ENiagaraScriptCallInputValueMode::Dynamic && Read->DynamicInput == Placed);
+	TestFalse(TEXT("The call's inputs are listed"), GetInputs(*Fixture.System, Placed).IsEmpty());
+	TestTrue(TEXT("The call supplies the input"), GetDynamicInputTarget(*Fixture.System, Placed) == Input);
+
+	TestTrue(TEXT("Undo"), GEditor->UndoTransaction());
+	const TOptional<FNiagaraScriptCallInputValue> Restored = GetInputValue(*Fixture.System, Input);
+	TestTrue(TEXT("Undo restores the link"), Restored.IsSet() && Restored->Mode == ENiagaraScriptCallInputValueMode::Linked);
+	return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FNiagaraInputLinkWriteTest, "Niagara.Editor.AssetOperations.Stacks.Inputs.Link.LinksListedParameterAsStackLists", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FNiagaraInputLinkWriteTest::RunTest(const FString& Parameters)
+{
+	FFixture Fixture(*this, FNiagaraTypeDefinition::GetFloatDef());
+	if (!Fixture.Initialize())
+	{
+		return false;
+	}
+
+	const FNiagaraScriptCallInputHandle Input = FindInputOf(*Fixture.System, *Fixture.Function, Fixture.GetInput());
+	const TArray<FNiagaraVariableBase> Linkable = GetLinkableParameters(*Fixture.System, Input);
+	const FNiagaraVariableBase DeltaTime(FNiagaraTypeDefinition::GetFloatDef(), TEXT("Engine.DeltaTime"));
+	TestTrue(TEXT("It lists an engine constant"), Linkable.Contains(DeltaTime));
+	TestTrue(TEXT("It lists a user parameter"), Linkable.Contains(FNiagaraVariableBase(FNiagaraTypeDefinition::GetFloatDef(), TEXT("User.InputSource"))));
+
+	Fixture.InitializeModel();
+	UNiagaraStackFunctionInput* StackInput = Fixture.FindStackInput();
+	if (TestNotNull(TEXT("The stack shows the input"), StackInput))
+	{
+		TSet<UNiagaraStackFunctionInput::FNiagaraAvailableParameterInfo> Available;
+		UNiagaraStackFunctionInput::FGetAvailableParameterArgs Args;
+		Args.bIncludeConversionScripts = false;
+		StackInput->GetAvailableParameters(Available, Args);
+		TestEqual(TEXT("It lists as many as the stack's link menu"), Linkable.Num(), Available.Num());
+		for (const UNiagaraStackFunctionInput::FNiagaraAvailableParameterInfo& Info : Available)
+		{
+			TestTrue(*FString::Printf(TEXT("It lists %s as the stack's link menu does"), *Info.Variable.GetName().ToString()), Linkable.Contains(Info.Variable));
+		}
+	}
+
+	TestFalse(TEXT("A parameter it cannot read is refused"), SetLinkedInputValue(*Fixture.System, Input, FNiagaraVariableBase(FNiagaraTypeDefinition::GetFloatDef(), TEXT("System.NothingWritesThis"))));
+	TestTrue(TEXT("Linking a listed parameter"), SetLinkedInputValue(*Fixture.System, Input, DeltaTime));
+	const TOptional<FNiagaraScriptCallInputValue> Read = GetInputValue(*Fixture.System, Input);
+	TestTrue(TEXT("The input reads it"), Read.IsSet() && Read->Mode == ENiagaraScriptCallInputValueMode::Linked && Read->LinkedParameter == DeltaTime);
+	return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FNiagaraInputDefaultLinkTest, "Niagara.Editor.AssetOperations.Stacks.Inputs.Link.RemovesOverrideForDefaultLink", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FNiagaraInputDefaultLinkTest::RunTest(const FString& Parameters)
+{
+	FFixture Fixture(*this, FNiagaraTypeDefinition::GetFloatDef());
+	if (!Fixture.Initialize())
+	{
+		return false;
+	}
+
+	UNiagaraScriptVariable* Variable = Fixture.Function->GetFunctionScriptSource()->NodeGraph->AddParameter(Fixture.GetInput());
+	Variable->DefaultMode = ENiagaraDefaultMode::Binding;
+	Variable->DefaultBinding.SetName(FName("System.InputFallback"));
+	const FNiagaraVariableBase Fallback(FNiagaraTypeDefinition::GetFloatDef(), FName("System.InputFallback"));
+	const FNiagaraScriptCallInputHandle Input = FindInputOf(*Fixture.System, *Fixture.Function, Fixture.GetInput());
+	TestFalse(TEXT("Nothing writes the default link"), GetLinkableParameters(*Fixture.System, Input).Contains(Fallback));
+	TestTrue(TEXT("Linking the default link"), SetLinkedInputValue(*Fixture.System, Input, Fallback));
+	const FNiagaraParameterHandle Aliased = FNiagaraParameterHandle::CreateAliasedModuleParameterHandle(FNiagaraParameterHandle(Fixture.GetInput().GetName()), Fixture.Function);
+	TestNull(TEXT("Removes the override"), FNiagaraStackGraphUtilities::GetStackFunctionInputOverridePin(*Fixture.Function, Aliased));
+	TestFalse(TEXT("Leaves the input at its default"), CanResetInput(*Fixture.System, Input));
+	return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FNiagaraInputDefaultLinkChainTest, "Niagara.Editor.AssetOperations.Stacks.Inputs.Link.StackResetsWhenPickingChainedDefault", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FNiagaraInputDefaultLinkChainTest::RunTest(const FString& Parameters)
+{
+	const FNiagaraVariable Chained(FNiagaraTypeDefinition::GetFloatDef(), TEXT("Module.Chained"));
+	const FNiagaraVariableBase DeltaTime(FNiagaraTypeDefinition::GetFloatDef(), TEXT("Engine.DeltaTime"));
+	UNiagaraScript* Script = FNiagaraEditorTestUtilities::CreateTestModuleScript({ Chained });
+	UNiagaraGraph* ScriptGraph = CastChecked<UNiagaraScriptSource>(Script->GetLatestSource())->NodeGraph;
+	TArray<UNiagaraNodeParameterMapGet*> Reads;
+	ScriptGraph->GetNodesOfClass(Reads);
+	auto IsChainedOutput = [](const UEdGraphPin* Pin)
+	{
+		return Pin->Direction == EGPD_Output && Pin->PinName == TEXT("Module.Chained");
+	};
+
+	UEdGraphPin* const* FoundPin = Reads.Num() == 1 ? Reads[0]->Pins.FindByPredicate(IsChainedOutput) : nullptr;
+	UEdGraphPin* ChainedPin = FoundPin != nullptr ? *FoundPin : nullptr;
+	if (!TestNotNull(TEXT("The module reads its input"), ChainedPin))
+	{
+		return false;
+	}
+
+	// The input's default reads a particle attribute, falling back to the delta time, so a system stack, which has no particles, defaults to the second.
+	const UEdGraphSchema_Niagara* Schema = GetDefault<UEdGraphSchema_Niagara>();
+	auto CreateRead = [ScriptGraph]()
+	{
+		FGraphNodeCreator<UNiagaraNodeParameterMapGet> Creator(*ScriptGraph);
+		UNiagaraNodeParameterMapGet* Read = Creator.CreateNode();
+		Creator.Finalize();
+		return Read;
+	};
+
+	// The schema links no two pins of one node, so each step of the chain reads from its own node.
+	UNiagaraNodeParameterMapGet* FirstRead = CreateRead();
+	UNiagaraNodeParameterMapGet* SecondRead = CreateRead();
+	const FNiagaraVariable ChainFirst(FNiagaraTypeDefinition::GetFloatDef(), TEXT("Particles.ChainFirst"));
+	UEdGraphPin* FirstPin = FirstRead->RequestNewTypedPin(EGPD_Output, ChainFirst.GetType(), ChainFirst.GetName());
+	UEdGraphPin* SecondPin = SecondRead->RequestNewTypedPin(EGPD_Output, FNiagaraTypeDefinition::GetFloatDef(), DeltaTime.GetName());
+	// A default pin takes a link only when its parameter's default mode is Custom.
+	ScriptGraph->AddParameter(Chained)->DefaultMode = ENiagaraDefaultMode::Custom;
+	ScriptGraph->AddParameter(ChainFirst)->DefaultMode = ENiagaraDefaultMode::Custom;
+	Reads[0]->SynchronizeDefaultPins();
+	FirstRead->SynchronizeDefaultPins();
+	if (!TestTrue(TEXT("The chain links up"), FirstPin != nullptr && SecondPin != nullptr && Schema->TryCreateConnection(Reads[0]->GetDefaultPin(ChainedPin), FirstPin) && Schema->TryCreateConnection(FirstRead->GetDefaultPin(FirstPin), SecondPin)))
+	{
+		return false;
+	}
+
+	ScriptGraph->NotifyGraphChanged();
+	const TStrongObjectPtr<UNiagaraEmitter> Emitter(FNiagaraEditorTestUtilities::CreateEmptyTestEmitter());
+	const TStrongObjectPtr<UNiagaraSystem> System(FNiagaraEditorTestUtilities::CreateTestSystemForEmitter(Emitter.Get()));
+	TSharedPtr<FNiagaraSystemViewModel> Model;
+	GEditor->Trans->Reset(NSLOCTEXT("NiagaraStackAssetOperationsTests", "ChainSystemCreated", "Chain system created"));
+	ON_SCOPE_EXIT
+	{
+		if (Model.IsValid())
+		{
+			Model->Cleanup();
+		}
+
+		System->KillAllActiveCompilations();
+		FNiagaraScriptMergeManager::Get()->ClearMergeAdapterCache();
+		GEditor->Trans->Reset(NSLOCTEXT("NiagaraStackAssetOperationsTests", "ChainSystemDone", "Chain system test done"));
+	};
+
+	Script->Rename(nullptr, System.Get(), REN_DontCreateRedirectors);
+	Script->ClearFlags(RF_Transient);
+	Script->GetLatestScriptData()->ModuleUsageBitmask = 1 << static_cast<int32>(ENiagaraScriptUsage::SystemSpawnScript);
+	System->ScratchPadScripts.Add(Script);
+	const FNiagaraVariable Source(FNiagaraTypeDefinition::GetFloatDef(), TEXT("User.ChainSource"));
+	System->GetExposedParameters().AddParameter(Source, true, true);
+	FAddModuleOptions Options;
+	Options.bRequestCompile = false;
+	const FNiagaraModuleHandle Module = AddModule(*System, FNiagaraStackHandle::SystemSpawn(), *Script, INDEX_NONE, Options);
+	const FNiagaraScriptCallInputHandle Input = Private::MakeInputHandle(Module, Chained);
+	if (!TestTrue(TEXT("The module is added"), Module.IsValid()) || !TestTrue(TEXT("Its input reads another parameter"), SetLinkedInputValue(*System, Input, Source)))
+	{
+		return false;
+	}
+
+	FNiagaraSystemViewModelOptions ModelOptions;
+	ModelOptions.bCanAutoCompile = false;
+	ModelOptions.bCanSimulate = false;
+	ModelOptions.bCompileForEdit = false;
+	ModelOptions.MessageLogGuid = FGuid::NewGuid();
+	Model = MakeShared<FNiagaraSystemViewModel>();
+	Model->Initialize(*System, ModelOptions);
+	TArray<UNiagaraStackFunctionInput*> StackInputs;
+	Model->GetSystemStackViewModel()->GetRootEntry()->GetUnfilteredChildrenOfType(StackInputs, true);
+	UNiagaraStackFunctionInput* const* StackInput = StackInputs.FindByPredicate([](const UNiagaraStackFunctionInput* Candidate)
+	{
+		return Candidate->GetInputParameterHandle().GetName() == FName("Chained");
+	});
+
+	if (!TestNotNull(TEXT("The stack shows the input"), StackInput))
+	{
+		return false;
+	}
+
+	TestFalse(TEXT("The first parameter of the chain is not linkable here"), GetLinkableParameters(*System, Input).Contains(FNiagaraVariableBase(FNiagaraTypeDefinition::GetFloatDef(), TEXT("Particles.ChainFirst"))));
+	(*StackInput)->SetLinkedParameterValue(DeltaTime);
+	UNiagaraNodeFunctionCall* Call = Private::FindScriptCall(*System, Module);
+	const FNiagaraParameterHandle Aliased = FNiagaraParameterHandle::CreateAliasedModuleParameterHandle(FNiagaraParameterHandle(Chained.GetName()), Call);
+	TestTrue(TEXT("Picking the default the stack resolved removes the override"), Call != nullptr && FNiagaraStackGraphUtilities::GetStackFunctionInputOverridePin(*Call, Aliased) == nullptr);
+	TestFalse(TEXT("Leaving the input at its default"), CanResetInput(*System, Input));
+	return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FNiagaraInputDataInterfaceSubclassTest, "Niagara.Editor.AssetOperations.Stacks.Inputs.DataInterface.RefusesSubclassOfInputClass", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FNiagaraInputDataInterfaceSubclassTest::RunTest(const FString& Parameters)
+{
+	FFixture Fixture(*this, FNiagaraTypeDefinition(UNiagaraDataInterfaceGrid2DCollection::StaticClass()));
+	if (!Fixture.Initialize())
+	{
+		return false;
+	}
+
+	const FNiagaraScriptCallInputHandle Input = FindInputOf(*Fixture.System, *Fixture.Function, Fixture.GetInput());
+	const int32 QueueLength = GEditor->Trans->GetQueueLength();
+	TestFalse(TEXT("A subclass of the input's class is refused"), SetDataInterfaceInputValue(*Fixture.System, Input, *NewObject<UNiagaraDataInterfaceGrid2DCollectionReader>(GetTransientPackage())));
+	TestEqual(TEXT("A refusal is no undo step"), GEditor->Trans->GetQueueLength(), QueueLength);
+	const TOptional<FNiagaraScriptCallInputValue> Read = GetInputValue(*Fixture.System, Input);
+	TestTrue(TEXT("The input keeps its link"), Read.IsSet() && Read->Mode == ENiagaraScriptCallInputValueMode::Linked);
+	TestTrue(TEXT("The input's own class is taken"), SetDataInterfaceInputValue(*Fixture.System, Input, *NewObject<UNiagaraDataInterfaceGrid2DCollection>(GetTransientPackage())));
+	const TOptional<FNiagaraScriptCallInputValue> Written = GetInputValue(*Fixture.System, Input);
+	TestTrue(TEXT("Holding a data interface of exactly that class"), Written.IsSet() && Written->Mode == ENiagaraScriptCallInputValueMode::DataInterface && Written->DataInterface != nullptr && Written->DataInterface->GetClass() == UNiagaraDataInterfaceGrid2DCollection::StaticClass());
 	return !HasAnyErrors();
 }
 

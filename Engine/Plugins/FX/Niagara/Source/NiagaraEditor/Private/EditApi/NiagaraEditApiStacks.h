@@ -157,7 +157,7 @@ struct FNiagaraApiInputData
 	UPROPERTY(meta = (PythonReadOnly))
 	bool bStaticSwitch = false;
 
-	/** The value it holds now, as the native input operations read it: its mode, and the constant, object, expression HLSL or dynamic input call the mode names. */
+	/** The value it holds now, as the native input operations read it: its mode, and the constant, object, data interface, expression HLSL or dynamic input call the mode names. The data interface is a copy, so editing it changes nothing the system holds. */
 	UPROPERTY(meta = (PythonReadOnly))
 	FNiagaraScriptCallInputValue Value;
 
@@ -200,10 +200,10 @@ struct FNiagaraApiInputData
  * set and reset like a module's, to any depth. A module or dynamic input handle names its call for as long as the call is placed in its stack,
  * and an input handle its input for as long as the call is placed and its script declares the input. What the get_x_data calls return is a
  * reading: read it again after an edit. Inputs are data, so
- * one a static switch currently culls is listed and can be set like any other. An input value that is neither a constant nor an object is
- * reported by its mode, with the parameter a link reads and the HLSL of an expression; a link, a dynamic input or a data interface can be
- * replaced or reset here, not authored. A failure raises and leaves the asset unchanged. An edit is one undo step and has the system recompile;
- * it does not wait for the compile.
+ * one a static switch currently culls is listed and can be set like any other. An input's value is a constant, an object or a copy of a data
+ * interface set with set_input_value, an HLSL expression set with set_input_expression, a new dynamic input placed with set_dynamic_input, or a
+ * link to one of get_linkable_parameters set with set_input_link. A failure raises and leaves the asset unchanged. An edit is one undo step and
+ * has the system recompile; it does not wait for the compile.
  */
 UCLASS()
 class UNiagaraEditApiStacks : public UObject
@@ -272,6 +272,13 @@ public:
 	void RemoveModule(UNiagaraSystem* System, const FNiagaraModuleHandle& Module, bool bShouldTransact = true);
 
 	/**
+	 * Moves the module within its stack so it runs at Index in execution order, -1 last; the modules in between shift by one. It keeps its
+	 * handle, inputs and values. Refused for an Index outside the stack, and for an inherited module, whose place a merge from its parent restores.
+	 */
+	UFUNCTION(meta = (PythonCallable))
+	void MoveModule(UNiagaraSystem* System, const FNiagaraModuleHandle& Module, int32 Index, bool bShouldTransact = true);
+
+	/**
 	 * Every input the called script declares, a module's or a dynamic input's, its static switches included; for a Set Parameters module, one
 	 * per parameter it writes. An input whose value cannot be read, such as a switch left on the call by an older version of its script, is
 	 * left out.
@@ -287,16 +294,49 @@ public:
 	UFUNCTION(meta = (PythonCallable))
 	FNiagaraApiDynamicInputData GetDynamicInputData(const UNiagaraSystem* System, const FNiagaraDynamicInputHandle& DynamicInput) const;
 
-	/** The constant or object the input holds, as the literal set_input_value takes. Refused for any other value mode, which get_input_data reports. */
+	/**
+	 * The constant, object or data interface the input holds, as the literal set_input_value takes. A data interface comes as a copy the system
+	 * does not hold: edit it, then pass it to set_input_value. Refused for any other value mode, which get_input_data reports.
+	 */
 	UFUNCTION(meta = (PythonCallable))
 	FNiagaraApiLiteral GetInputValue(const UNiagaraSystem* System, const FNiagaraScriptCallInputHandle& Input) const;
 
 	/**
 	 * Sets the input to Value, a literal of the input's type without its static flag, in place of whatever it held. An object input takes an
-	 * object literal of its class, or of None. Refused for a data interface input.
+	 * object literal of its class, or of None. A data interface input takes a data interface literal of its class, which is copied, so later edits
+	 * to that data interface reach the input only when it is set again.
 	 */
 	UFUNCTION(meta = (PythonCallable))
 	void SetInputValue(UNiagaraSystem* System, const FNiagaraScriptCallInputHandle& Input, const FNiagaraApiLiteral& Value, bool bShouldTransact = true);
+
+	/**
+	 * Makes the HLSL Expression the input's value in place of whatever it held. The text is not checked: the next compile reports its errors.
+	 * Refused when the editor's settings disallow custom HLSL, and for a static switch, an object or a data interface input.
+	 */
+	UFUNCTION(meta = (PythonCallable))
+	void SetInputExpression(UNiagaraSystem* System, const FNiagaraScriptCallInputHandle& Input, const FString& Expression, bool bShouldTransact = true);
+
+	/**
+	 * Places a call to Script, a dynamic input asset or one of the system's or the emitter's scratch pads, as the input's value in place of whatever
+	 * it held, with its inputs set to the defaults the script declares, and returns its handle. Version, one of get_script_versions, selects the
+	 * script version, empty the exposed one. Refused for a static switch and when the value Script returns is not of a type the input takes.
+	 */
+	UFUNCTION(meta = (PythonCallable, CPP_Default_Version = "()"))
+	FNiagaraDynamicInputHandle SetDynamicInput(UNiagaraSystem* System, const FNiagaraScriptCallInputHandle& Input, UNiagaraScript* Script, const FNiagaraApiScriptVersionId& Version, bool bShouldTransact = true);
+
+	/**
+	 * The parameters the input can read, each of a type it takes: engine constants, the system's user parameters, what the stacks that have run by
+	 * the time its module does write, and parameter collections. Empty for a static switch.
+	 */
+	UFUNCTION(meta = (PythonCallable))
+	TArray<FNiagaraApiVariableDescriptor> GetLinkableParameters(const UNiagaraSystem* System, const FNiagaraScriptCallInputHandle& Input) const;
+
+	/**
+	 * Has the input read Parameter, one of get_linkable_parameters, in place of whatever it held. Linking it to the parameter its script reads by
+	 * default leaves it on that default. Refused for any other parameter.
+	 */
+	UFUNCTION(meta = (PythonCallable))
+	void SetInputLink(UNiagaraSystem* System, const FNiagaraScriptCallInputHandle& Input, const FNiagaraApiVariableDescriptor& Parameter, bool bShouldTransact = true);
 
 	/** Returns the input to the default the called script declares, not to the parent emitter's value. Changes nothing when can_reset is false. */
 	UFUNCTION(meta = (PythonCallable))

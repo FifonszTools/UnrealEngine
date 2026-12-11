@@ -99,6 +99,15 @@ namespace FNiagaraStackGraphUtilities
 	TArray<FName> StackContextResolution(FVersionedNiagaraEmitter OwningEmitter, UNiagaraNodeOutput* OutputNodeInChain);
 	void BuildParameterMapHistoryWithStackContextResolution(FVersionedNiagaraEmitter OwningEmitter, UNiagaraNodeOutput* OutputNodeInChain, UNiagaraNode* NodeToVisit, TArray<FNiagaraParameterMapHistory>& OutHistories, bool bRecursive = true, bool bFilterForCompilation = true);
 
+	/**
+	 * Visits the parameters an input of ModuleNode can read: engine constants, the system's user parameters, what the stacks that have run by the
+	 * time the module does write, and parameter collections. The stacks are those of the module's emitter and, unless System only hosts an emitter
+	 * edited as an asset, the system's own. A parameter can be visited more than once.
+	 * @param Visitor Returns whether the input takes the parameter as it is. The forms derived from a written parameter, its stack context alias
+	 * and its initial value, are visited only when it does.
+	 */
+	void VisitLinkableParametersForStackFunctionInput(const UNiagaraSystem& System, UNiagaraNodeFunctionCall& ModuleNode, TFunctionRef<bool(const FNiagaraVariableBase& Parameter)> Visitor);
+
 	struct FInputDataCollection
 	{
 		TMap<FGuid, UNiagaraNodeFunctionCall*> NodeGuidToModuleNodeMap;

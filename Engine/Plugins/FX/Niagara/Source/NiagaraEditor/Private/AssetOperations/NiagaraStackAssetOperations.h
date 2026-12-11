@@ -34,6 +34,7 @@ namespace UE::Niagara::AssetOperations
 	DECLARE_MULTICAST_DELEGATE_TwoParams(FOnModuleEnabledChanged, UNiagaraSystem&, const FNiagaraModuleHandle&);
 	DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnModuleRemoved, UNiagaraSystem&, const FNiagaraModuleHandle&, const TArray<UObject*>&);
 	DECLARE_MULTICAST_DELEGATE_TwoParams(FOnModuleAdded, UNiagaraSystem&, const FNiagaraModuleHandle&);
+	DECLARE_MULTICAST_DELEGATE_TwoParams(FOnModuleMoved, UNiagaraSystem&, const FNiagaraModuleHandle&);
 	DECLARE_MULTICAST_DELEGATE_TwoParams(FOnSetParametersEntryAdded, UNiagaraSystem&, const FNiagaraModuleHandle&);
 	DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnParameterUsersRemoved, UNiagaraSystem&, const FNiagaraEmitterHandle&, const TArray<FNiagaraVariable>&);
 	DECLARE_MULTICAST_DELEGATE_TwoParams(FOnDataInterfacesRemoved, const UNiagaraGraph&, const TArray<UNiagaraDataInterface*>&);
@@ -51,6 +52,9 @@ namespace UE::Niagara::AssetOperations
 	/** Broadcasts after AddModule or AddSetParametersModule placed the module and laid out its graph, within the transaction scope. */
 	FOnModuleAdded& OnModuleAdded();
 
+	/** Broadcasts after MoveModule reordered the module's stack and laid out its graph, within the transaction scope. A move to where the module is already does not broadcast. */
+	FOnModuleMoved& OnModuleMoved();
+
 	/** Broadcasts after AddSetParametersEntry added the entry to the module and set up its input, within the transaction scope. */
 	FOnSetParametersEntryAdded& OnSetParametersEntryAdded();
 
@@ -61,8 +65,8 @@ namespace UE::Niagara::AssetOperations
 	FOnDataInterfacesRemoved& OnDataInterfacesRemoved();
 
 	/**
-	 * Broadcasts after SetLocalInputValue, SetObjectInputValue, ResetInput or ResetInputToBase changed the value of an input, within the
-	 * transaction scope, with the system that has the input's call. A handle names no system, so a listener compares both.
+	 * Broadcasts after an operation here that sets, links or resets an input changed its value, within the transaction scope, with the system
+	 * that has the input's call. A handle names no system, so a listener compares both.
 	 */
 	FOnInputValueChanged& OnInputValueChanged();
 
@@ -91,6 +95,13 @@ namespace UE::Niagara::AssetOperations
 	 * changed, for a module System does not have.
 	 */
 	bool RemoveModule(UNiagaraSystem& System, const FNiagaraModuleHandle& Module, bool bShouldTransact = true);
+
+	/**
+	 * Moves a module within its stack so it runs at Index in execution order afterwards, INDEX_NONE last; the modules in between shift by one. The
+	 * module keeps its handle, inputs and values, and its graph needs a recompile. True when the module ends at Index, recording nothing when it
+	 * was there already. False, with nothing changed, for a module System does not have or an Index outside the stack.
+	 */
+	bool MoveModule(UNiagaraSystem& System, const FNiagaraModuleHandle& Module, int32 Index, bool bShouldTransact = true);
 
 	/**
 	 * For each parameter no graph references any more, clears what reads it outside the graphs: renderer and simulation stage bindings and, for a
@@ -262,6 +273,47 @@ namespace UE::Niagara::AssetOperations
 	 * not an object type, or when Object is not of the input's class.
 	 */
 	bool SetObjectInputValue(UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input, UObject* Object, bool bShouldTransact = true);
+
+	/**
+	 * Makes a copy of Source the data interface of an input, replacing its current source. An override data interface of Source's class is kept
+	 * and copied into, so whatever holds it stays valid. The owning system's compiled scripts take the change at once; compilation is caller
+	 * controlled. False, with nothing changed, when the called script no longer declares the input and when Source is not of the input's class.
+	 */
+	bool SetDataInterfaceInputValue(UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input, const UNiagaraDataInterface& Source, bool bShouldTransact = true);
+
+	/**
+	 * Makes the HLSL Expression the value of an input, replacing its current source. The text is not checked: the next compile reports its errors.
+	 * Compilation is caller controlled. False, with nothing changed, when the called script no longer declares the input, and for a static switch,
+	 * data interface or object input.
+	 */
+	bool SetExpressionInputValue(UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input, const FString& Expression, bool bShouldTransact = true);
+
+	/**
+	 * Whether SetDynamicInputValue would have Script supply the input, and if not, why: Script must be a dynamic input asset, or a scratch pad of the
+	 * system or of the input's emitter, its Version must exist, the value it returns must be assignable to the input, and the input must not be a
+	 * static switch.
+	 */
+	bool CanSetDynamicInputValue(UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input, const UNiagaraScript& Script, FText& OutReason, const FGuid& Version = FGuid());
+
+	/**
+	 * Has a new call to Script supply an input, replacing its current source, and gives the new call's inputs their script defaults. An invalid
+	 * Version selects the exposed version. Compilation is caller controlled. Invalid, with nothing changed, when CanSetDynamicInputValue refuses it.
+	 */
+	FNiagaraDynamicInputHandle SetDynamicInputValue(UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input, UNiagaraScript& Script, const FGuid& Version = FGuid(), bool bShouldTransact = true);
+
+	/**
+	 * The parameters an input can read, each of a type assignable to the input's: engine constants, the system's user parameters, what the stacks
+	 * that have run by the time the input's module does write, and parameter collections. Empty when System does not have the call, and for a
+	 * static switch.
+	 */
+	TArray<FNiagaraVariableBase> GetLinkableParameters(const UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input);
+
+	/**
+	 * Has an input read Parameter, replacing its current source. Linking it to the parameter its called script reads by default removes the
+	 * override instead. Compilation is caller controlled. False, with nothing changed, when Parameter is neither among GetLinkableParameters nor
+	 * that default.
+	 */
+	bool SetLinkedInputValue(UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input, const FNiagaraVariableBase& Parameter, bool bShouldTransact = true);
 
 	/** Whether an input differs from the default its called script declares, so ResetInput would change it. Changes nothing. */
 	bool CanResetInput(UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input);

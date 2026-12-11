@@ -656,6 +656,7 @@ void UNiagaraStackScriptItemGroup::Initialize(
 	{
 		OnGraphChangedHandle = UE::Niagara::AssetOperations::OnGraphChanged().AddUObject(this, &UNiagaraStackScriptItemGroup::OnScriptGraphChanged);
 		UE::Niagara::AssetOperations::OnModuleAdded().AddUObject(this, &UNiagaraStackScriptItemGroup::OnModuleAdded);
+		UE::Niagara::AssetOperations::OnModuleMoved().AddUObject(this, &UNiagaraStackScriptItemGroup::OnModuleMoved);
 	}
 
 	if (ScriptUsage == ENiagaraScriptUsage::SystemSpawnScript || ScriptUsage == ENiagaraScriptUsage::EmitterSpawnScript)
@@ -702,6 +703,7 @@ void UNiagaraStackScriptItemGroup::FinalizeInternal()
 
 	UE::Niagara::AssetOperations::OnGraphChanged().Remove(OnGraphChangedHandle);
 	UE::Niagara::AssetOperations::OnModuleAdded().RemoveAll(this);
+	UE::Niagara::AssetOperations::OnModuleMoved().RemoveAll(this);
 	if (AddUtilities.IsValid())
 	{
 		AddUtilities.Reset();
@@ -1617,6 +1619,20 @@ void UNiagaraStackScriptItemGroup::OnModuleAdded(UNiagaraSystem& OwningSystem, c
 	{
 		RefreshChildren();
 		ModuleRefreshedOnAdd = AddedModuleNode;
+	}
+}
+
+void UNiagaraStackScriptItemGroup::OnModuleMoved(UNiagaraSystem& OwningSystem, const FNiagaraModuleHandle& MovedModule)
+{
+	if (IsFinalized() || !IsSystemViewModelValid() || &GetSystemViewModel()->GetSystem() != &OwningSystem)
+	{
+		return;
+	}
+
+	UNiagaraNodeFunctionCall* MovedModuleNode = UE::Niagara::AssetOperations::Private::FindScriptCall(OwningSystem, MovedModule);
+	if (MovedModuleNode != nullptr && MovedModuleNode->GetGraph() == ScriptGraph.Get() && FNiagaraStackGraphUtilities::GetEmitterOutputNodeForStackNode(*MovedModuleNode) == GetScriptOutputNode())
+	{
+		RefreshChildren();
 	}
 }
 

@@ -24,6 +24,7 @@
 #include "Materials/MaterialInterface.h"
 #include "Misc/ScopeExit.h"
 #include "NiagaraAssetOperationsTestUtilities.h"
+#include "NiagaraDataInterfaceColorCurve.h"
 #include "NiagaraDataInterfaceCurve.h"
 #include "NiagaraEditorTestUtilities.h"
 #include "NiagaraEmitter.h"
@@ -759,6 +760,76 @@ void FNiagaraEditApiStacksSpec::Define()
 		TestTrue(TEXT("Undo brings the removed module back"), GetNodeIds(&GetEmitterHandle(), ENiagaraScriptUsage::ParticleUpdateScript).Contains(NodeId));
 		TestNotRaised(TEXT("The handle names the module again after the undo"), [this, &Module]() { Stacks()->GetModuleData(System.Get(), Module); });
 	});
+
+	It("Moves a module within its stack in one undo step, and refuses an index outside it or an inherited module", [this]()
+	{
+		UNiagaraScript* LocalScript = LoadScript(ScaleSpriteSizePath);
+		if (LocalScript == nullptr)
+		{
+			AddError(TEXT("Scale Sprite Size loads"));
+			return;
+		}
+
+		const FNiagaraStackHandle Update = FindStack(ENiagaraEditApiScriptUsage::ParticleUpdate);
+		const FNiagaraModuleHandle First = UE::Niagara::AssetOperations::AddModule(*System, FNiagaraStackHandle::ParticleUpdate(GetEmitterHandle()), *LocalScript, INDEX_NONE);
+		const FNiagaraModuleHandle Second = UE::Niagara::AssetOperations::AddModule(*System, FNiagaraStackHandle::ParticleUpdate(GetEmitterHandle()), *LocalScript, INDEX_NONE);
+		Transactions->Reset(NSLOCTEXT("NiagaraEditApiStacksTests", "LocalModulesAdded", "Local modules added"));
+		const TArray<FGuid> Before = ReadModuleIds(Update);
+		if (!TestTrue(TEXT("The emitter's own two modules are last"), First.IsValid() && Second.IsValid() && Before.Num() >= 2))
+		{
+			return;
+		}
+
+		const int32 FirstIndex = Before.Num() - 2;
+		FNiagaraEditorTestUtilities::TScopedDelegateCounter Moved(UE::Niagara::AssetOperations::OnModuleMoved());
+		auto MoveSecond = [this, &Second](int32 Index)
+		{
+			Stacks()->MoveModule(System.Get(), Second, Index);
+		};
+
+		TestNotRaised(TEXT("Moving the second ahead of the first"), [&MoveSecond, FirstIndex]()
+		{
+			MoveSecond(FirstIndex);
+		});
+
+		TArray<FGuid> Expected = Before;
+		Expected.Swap(FirstIndex, FirstIndex + 1);
+		TestTrue(TEXT("They run in the new order"), ReadModuleIds(Update) == Expected);
+		TestEqual(TEXT("The handle reads its new place"), ReadModule(Second).Index, FirstIndex);
+		TestEqual(TEXT("It notifies once, inside the transaction"), Moved.CountInsideTransaction, 1);
+		TestEqual(TEXT("It is one undo step"), Transactions->GetQueueLength(), 1);
+
+		TestNotRaised(TEXT("Moving it to where it is"), [&MoveSecond, FirstIndex]()
+		{
+			MoveSecond(FirstIndex);
+		});
+
+		TestEqual(TEXT("Records nothing"), Transactions->GetQueueLength(), 1);
+		TestEqual(TEXT("Notifies nothing"), Moved.Count, 1);
+		TestRaised(TEXT("An index past the last module"), [&MoveSecond, &Before]()
+		{
+			MoveSecond(Before.Num());
+		}, TEXT("so the index is -1 for last or 0 to"));
+
+		TestRaised(TEXT("A negative index other than -1"), [&MoveSecond]()
+		{
+			MoveSecond(-2);
+		}, TEXT("so the index is -1 for last or 0 to"));
+
+		const FNiagaraStackHandle EmitterSpawn = FindStack(ENiagaraEditApiScriptUsage::EmitterSpawn);
+		const TArray<FGuid> EmitterSpawnBefore = ReadModuleIds(EmitterSpawn);
+		const FNiagaraModuleHandle Inherited = FindModuleHandle(EmitterSpawn, InheritedModuleId);
+		TestRaised(TEXT("An inherited module"), [this, &Inherited]()
+		{
+			Stacks()->MoveModule(System.Get(), Inherited, -1);
+		}, TEXT("comes from the emitter's parent"));
+
+		TestTrue(TEXT("Refusals keep the order"), ReadModuleIds(Update) == Expected && ReadModuleIds(EmitterSpawn) == EmitterSpawnBefore);
+		TestEqual(TEXT("Refusals notify nothing"), Moved.Count, 1);
+
+		TestTrue(TEXT("Undo"), GEditor->UndoTransaction());
+		TestTrue(TEXT("Undo restores the order"), ReadModuleIds(Update) == Before);
+	});
 	It("Removing a Set Parameters module with no editor open clears what read its target, in the same undo step", [this]()
 	{
 		const FNiagaraVariable Color(FNiagaraTypeDefinition::GetColorDef(), FName("Particles.StacksRemovalColor"));
@@ -875,6 +946,13 @@ BEGIN_DEFINE_SPEC(FNiagaraEditApiStackInputsSpec, "Niagara.Editor.EditApi.Stacks
 			Result = NiagaraEditApiStacksTestsPrivate::Stacks()->GetInputValue(System.Get(), Input);
 		});
 		return Result;
+	}
+
+	/** The data interface the system holds for the input, read natively, which the Edit API only ever hands out copies of. */
+	const UNiagaraDataInterface* GetHeldDataInterface(const FNiagaraScriptCallInputHandle& Input) const
+	{
+		const TOptional<FNiagaraScriptCallInputValue> Value = UE::Niagara::AssetOperations::GetInputValue(*System, Input);
+		return Value.IsSet() ? Value->DataInterface.Get() : nullptr;
 	}
 
 	/** reset_input or reset_input_to_base, expected to succeed; returns the input read again. */
@@ -1223,7 +1301,7 @@ void FNiagaraEditApiStackInputsSpec::Define()
 		TestTrue(TEXT("The input reads its parameter again"), ResetInput.Value.Mode == ENiagaraScriptCallInputValueMode::Linked && ResetInput.LinkedParameter.Name == Linked->LinkedParameter.Name && !ResetInput.bCanReset);
 	});
 
-	It("Refuses a null system, an empty handle, a removed module, another system's module, an undeclared input, a data interface and a value of another type", [this]()
+	It("Refuses a null system, an empty handle, a removed module, another system's module, an undeclared input and a value of another type", [this]()
 	{
 		const FNiagaraStackHandle Update = FNiagaraStackHandle::ParticleUpdate(GetEmitterHandle());
 		const FNiagaraModuleHandle Module = AddModule(Update, ScaleColorPath);
@@ -1282,7 +1360,7 @@ void FNiagaraEditApiStackInputsSpec::Define()
 		if (TestNotNull(TEXT("Scale Color has a data interface input"), Curve))
 		{
 			TestTrue(TEXT("It is reported as a data interface"), Curve->Value.Mode == ENiagaraScriptCallInputValueMode::DataInterface);
-			TestSetValueRaised(TEXT("A value for a data interface"), System.Get(), Curve->Handle, Literals()->MakeFloat(1.0f), TEXT("is a data interface"));
+			TestSetValueRaised(TEXT("A value for a data interface"), System.Get(), Curve->Handle, Literals()->MakeFloat(1.0f), TEXT("takes a data interface literal"));
 		}
 
 		const FNiagaraScriptCallInputHandle Undeclared = UE::Niagara::AssetOperations::Private::MakeInputHandle(Module, FNiagaraVariableBase(FNiagaraTypeDefinition::GetFloatDef(), TEXT("Module.No Such Input")));
@@ -1398,6 +1476,185 @@ void FNiagaraEditApiStackInputsSpec::Define()
 		const FReadInput Read = ReadInput(SpawnRate->Handle);
 		TestTrue(TEXT("The input reads as an expression with its HLSL"), Read.Value.Mode == ENiagaraScriptCallInputValueMode::Expression && Read.Value.Expression == Hlsl);
 		TestFalse(TEXT("An expression names no dynamic input"), Read.Value.DynamicInput.IsValid());
+	});
+
+	It("Copies a data interface out, and sets an edited copy as the input's value in one undo step", [this]()
+	{
+		const FNiagaraModuleHandle Module = AddModule(FNiagaraStackHandle::ParticleUpdate(GetEmitterHandle()), ScaleColorPath);
+		const TArray<FReadInput> ModuleInputs = ListInputs(Module);
+		const FReadInput* Curve = ModuleInputs.FindByPredicate([](const FReadInput& Input)
+		{
+			return Input.Handle.GetType().IsDataInterface();
+		});
+		if (!TestNotNull(TEXT("Scale Color has a data interface input"), Curve))
+		{
+			return;
+		}
+
+		Transactions->Reset();
+		UNiagaraDataInterfaceColorCurve* Copy = Cast<UNiagaraDataInterfaceColorCurve>(Literals()->GetDataInterface(GetValue(Curve->Handle)));
+		if (!TestNotNull(TEXT("get_input_value returns the color curve"), Copy))
+		{
+			return;
+		}
+
+		TestTrue(TEXT("It is a copy, not the input's own"), Copy != GetHeldDataInterface(Curve->Handle));
+		Copy->RedCurve.Reset();
+		Copy->RedCurve.AddKey(0.0f, 0.5f);
+		Copy->UpdateLUT();
+		const UNiagaraDataInterface* Held = GetHeldDataInterface(Curve->Handle);
+		TestTrue(TEXT("Editing the copy leaves the input as it was"), Held != nullptr && !Held->Equals(Copy));
+
+		const FReadInput Set = SetValue(TEXT("Setting the edited copy"), Curve->Handle, Literals()->MakeDataInterface(Copy));
+		const UNiagaraDataInterface* SetHeld = GetHeldDataInterface(Curve->Handle);
+		TestTrue(TEXT("The input holds its own data interface with the edited values"), Set.Value.Mode == ENiagaraScriptCallInputValueMode::DataInterface && SetHeld != Copy && SetHeld != nullptr && SetHeld->Equals(Copy));
+		TestEqual(TEXT("It is one undo step"), Transactions->GetQueueLength(), 1);
+		TestSetValueRaised(TEXT("A float curve for a color curve"), System.Get(), Curve->Handle, Literals()->MakeDataInterface(NewObject<UNiagaraDataInterfaceCurve>(GetTransientPackage())), TEXT("takes a data interface literal"));
+		TestEqual(TEXT("A refusal is no undo step"), Transactions->GetQueueLength(), 1);
+	});
+
+	It("Gives a data interface in the input's data as a new copy each read, at its script default and as an override", [this]()
+	{
+		const FNiagaraModuleHandle Module = AddModule(FNiagaraStackHandle::ParticleUpdate(GetEmitterHandle()), ScaleColorPath);
+		const TArray<FReadInput> ModuleInputs = ListInputs(Module);
+		const FReadInput* Curve = ModuleInputs.FindByPredicate([](const FReadInput& Input)
+		{
+			return Input.Handle.GetType().IsDataInterface();
+		});
+		if (!TestNotNull(TEXT("Scale Color has a data interface input"), Curve))
+		{
+			return;
+		}
+
+		auto TestReadsAsCopy = [this, Curve](const TCHAR* What)
+		{
+			const UNiagaraDataInterface* Held = GetHeldDataInterface(Curve->Handle);
+			const UNiagaraDataInterface* First = ReadInput(Curve->Handle).Value.DataInterface;
+			const UNiagaraDataInterface* Second = ReadInput(Curve->Handle).Value.DataInterface;
+			TestTrue(FString::Printf(TEXT("%s: the data holds a transient copy equal to the held one"), What), Held != nullptr && First != nullptr && First != Held && First->GetOutermost() == GetTransientPackage() && First->Equals(Held));
+			TestTrue(FString::Printf(TEXT("%s: each read copies again"), What), Second != nullptr && Second != First);
+		};
+
+		TestTrue(TEXT("The input starts at its script default"), !ReadInput(Curve->Handle).bCanReset);
+		TestReadsAsCopy(TEXT("At its script default"));
+
+		UNiagaraDataInterfaceColorCurve* Edited = Cast<UNiagaraDataInterfaceColorCurve>(const_cast<UNiagaraDataInterface*>(ReadInput(Curve->Handle).Value.DataInterface.Get()));
+		if (!TestNotNull(TEXT("The data holds the color curve"), Edited))
+		{
+			return;
+		}
+
+		const UNiagaraDataInterface* Default = GetHeldDataInterface(Curve->Handle);
+		Edited->RedCurve.Reset();
+		Edited->RedCurve.AddKey(0.0f, 0.5f);
+		Edited->UpdateLUT();
+		TestTrue(TEXT("Editing the copy leaves the script default as it was"), Default != nullptr && !Default->Equals(Edited) && !ReadInput(Curve->Handle).bCanReset);
+
+		SetValue(TEXT("Setting the edited copy"), Curve->Handle, Literals()->MakeDataInterface(Edited));
+		TestTrue(TEXT("The input is overridden"), ReadInput(Curve->Handle).bCanReset);
+		TestReadsAsCopy(TEXT("As an override"));
+	});
+
+	It("Sets an HLSL expression in place of a constant in one undo step, and refuses a static switch and a data interface", [this]()
+	{
+		const TOptional<FReadInput> SpawnRate = FindInput(FNiagaraStackHandle::EmitterUpdate(GetEmitterHandle()), "SpawnRate");
+		const FNiagaraModuleHandle Module = AddModule(FNiagaraStackHandle::ParticleUpdate(GetEmitterHandle()), ScaleColorPath);
+		const TOptional<FReadInput> ScaleMode = FindInput(Module, "Scale Mode");
+		const TArray<FReadInput> ModuleInputs = ListInputs(Module);
+		const FReadInput* Curve = ModuleInputs.FindByPredicate([](const FReadInput& Input)
+		{
+			return Input.Handle.GetType().IsDataInterface();
+		});
+		if (!TestTrue(TEXT("The fixture has a float, a static switch and a data interface input"), SpawnRate.IsSet() && ScaleMode.IsSet() && Curve != nullptr))
+		{
+			return;
+		}
+
+		Transactions->Reset();
+		const FString Hlsl(TEXT("Engine.DeltaTime * 2.0"));
+		TestNotRaised(TEXT("Setting the expression"), [this, &SpawnRate, &Hlsl]()
+		{
+			Stacks()->SetInputExpression(System.Get(), SpawnRate->Handle, Hlsl);
+		});
+		const FReadInput Read = ReadInput(SpawnRate->Handle);
+		TestTrue(TEXT("The input reads as the expression"), Read.Value.Mode == ENiagaraScriptCallInputValueMode::Expression && Read.Value.Expression == Hlsl && Read.bCanReset);
+		TestEqual(TEXT("It is one undo step"), Transactions->GetQueueLength(), 1);
+		TestTrue(TEXT("Undo"), Transactions->Undo());
+		TestTrue(TEXT("Undo restores the constant"), ReadInput(SpawnRate->Handle).Value.Mode == ENiagaraScriptCallInputValueMode::Local);
+
+		TestRaised(TEXT("A static switch"), [this, &ScaleMode, &Hlsl]()
+		{
+			Stacks()->SetInputExpression(System.Get(), ScaleMode->Handle, Hlsl);
+		}, TEXT("cannot hold an expression"));
+		TestRaised(TEXT("A data interface"), [this, Curve, &Hlsl]()
+		{
+			Stacks()->SetInputExpression(System.Get(), Curve->Handle, Hlsl);
+		}, TEXT("cannot hold an expression"));
+	});
+
+	It("Places a dynamic input and returns its handle in one undo step, and refuses a module script and one returning another type", [this]()
+	{
+		const TOptional<FReadInput> SpawnRate = FindInput(FNiagaraStackHandle::EmitterUpdate(GetEmitterHandle()), "SpawnRate");
+		if (!TestTrue(TEXT("The fountain has a SpawnRate input"), SpawnRate.IsSet()))
+		{
+			return;
+		}
+
+		Transactions->Reset();
+		FNiagaraDynamicInputHandle Placed;
+		TestNotRaised(TEXT("Placing the dynamic input"), [this, &SpawnRate, &Placed]()
+		{
+			Placed = Stacks()->SetDynamicInput(System.Get(), SpawnRate->Handle, LoadScript(UniformRangedFloatPath), FNiagaraApiScriptVersionId());
+		});
+		const FReadInput Read = ReadInput(SpawnRate->Handle);
+		TestTrue(TEXT("The input's value names the placed dynamic input"), Placed.IsValid() && Read.Value.Mode == ENiagaraScriptCallInputValueMode::Dynamic && Read.Value.DynamicInput == Placed);
+		TestTrue(TEXT("Its inputs are listed"), FindInput(Placed, "Minimum").IsSet());
+		TestEqual(TEXT("It is one undo step"), Transactions->GetQueueLength(), 1);
+
+		TestRaised(TEXT("A module script"), [this, &SpawnRate]()
+		{
+			Stacks()->SetDynamicInput(System.Get(), SpawnRate->Handle, LoadScript(ScaleColorPath), FNiagaraApiScriptVersionId());
+		}, TEXT("is not a dynamic input script"));
+		TestRaised(TEXT("A vector dynamic input for a float"), [this, &SpawnRate]()
+		{
+			Stacks()->SetDynamicInput(System.Get(), SpawnRate->Handle, LoadScript(TEXT("/Niagara/DynamicInputs/UniformRange/UniformRangedVector.UniformRangedVector")), FNiagaraApiScriptVersionId());
+		}, TEXT("returns"));
+		TestEqual(TEXT("Refusals are no undo step"), Transactions->GetQueueLength(), 1);
+	});
+
+	It("Lists the parameters an input can read and links it to one in one undo step, refusing one it cannot read", [this]()
+	{
+		const TOptional<FReadInput> SpawnRate = FindInput(FNiagaraStackHandle::EmitterUpdate(GetEmitterHandle()), "SpawnRate");
+		if (!TestTrue(TEXT("The fountain has a SpawnRate input"), SpawnRate.IsSet()))
+		{
+			return;
+		}
+
+		TArray<FNiagaraApiVariableDescriptor> Linkable;
+		TestNotRaised(TEXT("Listing what it can read"), [this, &SpawnRate, &Linkable]()
+		{
+			Linkable = Stacks()->GetLinkableParameters(System.Get(), SpawnRate->Handle);
+		});
+		const FNiagaraApiVariableDescriptor DeltaTime = FNiagaraApiVariableDescriptor::FromVariable(FNiagaraVariableBase(FNiagaraTypeDefinition::GetFloatDef(), TEXT("Engine.DeltaTime")));
+		TestTrue(TEXT("It can read the frame's delta time"), Linkable.ContainsByPredicate([&DeltaTime](const FNiagaraApiVariableDescriptor& Parameter)
+		{
+			return Parameter.Name == DeltaTime.Name && Parameter.Type.ClassStructOrEnum == DeltaTime.Type.ClassStructOrEnum;
+		}));
+
+		Transactions->Reset();
+		TestNotRaised(TEXT("Linking it"), [this, &SpawnRate, &DeltaTime]()
+		{
+			Stacks()->SetInputLink(System.Get(), SpawnRate->Handle, DeltaTime);
+		});
+		const FReadInput Read = ReadInput(SpawnRate->Handle);
+		TestTrue(TEXT("The input reads the linked parameter"), Read.Value.Mode == ENiagaraScriptCallInputValueMode::Linked && Read.LinkedParameter.Name == DeltaTime.Name);
+		TestEqual(TEXT("It is one undo step"), Transactions->GetQueueLength(), 1);
+
+		TestRaised(TEXT("A parameter nothing writes"), [this, &SpawnRate]()
+		{
+			Stacks()->SetInputLink(System.Get(), SpawnRate->Handle, FNiagaraApiVariableDescriptor::FromVariable(FNiagaraVariableBase(FNiagaraTypeDefinition::GetFloatDef(), TEXT("Emitter.NothingWritesThis"))));
+		}, TEXT("is not one of the parameters"));
+		TestEqual(TEXT("A refusal is no undo step"), Transactions->GetQueueLength(), 1);
 	});
 
 	It("Names no dynamic input for a constant, and refuses a null system, an empty handle and the handles of a removed dynamic input and its inputs", [this]()
