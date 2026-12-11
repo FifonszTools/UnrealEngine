@@ -171,18 +171,18 @@ extern "C"
 		void (*OnThrow)(void*);
 #endif  // AUTORTFM_NOTIFY_ON_THROW
 
-		// Custom abort handler for writes that that were added with the
+		// Custom abort handler for writes that were added with the
 		// autortfm_write_custom_rollback flag. It is the responsibility of this
 		// function to perform the rollback (copy of Size bytes from Value to
 		// Address).
-		// RollbackWrite may contain multiple writes condensed into a single
-		// contigious block of memory, and the writes may be split into multiple
-		// calls with no defined size or alignment granularity.
+		// A single call may cover several writes with the same flags, recorded
+		// at adjacent addresses and condensed into one contiguous block of
+		// memory.
+		// A write may be split across several calls, but only at offsets from
+		// the start of the write that are a multiple of 8 bytes.
 		// Calls are ordered starting with the most recently recorded writes.
 		// Address / Value pointers are ordered starting with the least recently
 		// recorded writes.
-		// Split writes are guaranteed to be "completed" with the next immediate
-		// call(s).
 		void (*RollbackWrite)(void* Address, const void* Value, size_t Size, autortfm_write_flags Flags);
 	} autortfm_extern_api;
 

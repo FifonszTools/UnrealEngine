@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <numeric>
 #include <random>
+#include <unordered_set>
 #include <vector>
 
 TEST_CASE("FWriteLog")
@@ -401,5 +402,150 @@ TEST_CASE("FWriteLog.Reset")
 		REQUIRE(AutoRTFM::FMemoryStats::GetTotalBytesAllocated() == InitialBytes);
 		WriteLog.Push(Entry);
 		REQUIRE(WriteLog.TotalSize() == 8);
+	}
+}
+
+// RollbackWrite in CAPI.h promises that a CustomRollback write is only split at
+// offsets from its start that are a multiple of 8 bytes. This test checks that
+// the records FWriteLog produces keep that promise.
+//
+// The test pushes a random mix of regular writes of any size, which leave the
+// blocks filled to arbitrary bytes, and slot-aligned CustomRollback writes. It
+// checks the records of that log, and of a second log that the first log's
+// records are pushed into, as happens when a nested transaction commits into
+// its parent.
+//
+// The test also pins the implementation, which is stricter than the contract.
+// Every CustomRollback record starts and ends at the start or end of a pushed
+// write, or at a multiple of FCustomRollbackRecordLayout::MaxSize from the
+// start of one. This catches a write cut where a block happens to fill up,
+// even when the block fills at a multiple of 8 bytes.
+TEST_CASE("FWriteLog.CustomRollbackRecordsAreNotCut")
+{
+	using AutoRTFM::EWriteFlags;
+	constexpr size_t MaxSize = AutoRTFM::FWriteLog::FCustomRollbackRecordLayout::MaxSize;
+	constexpr size_t SlotSize = 8;
+	constexpr size_t MaxRegularSize = 64;
+	constexpr size_t MaxCustomRollbackSlots = 3 * MaxSize / SlotSize + 5;
+
+	std::mt19937 Rand(0x5eed);
+
+	// The bytes that every write is copied from. Their values don't matter
+	// here, because the FWriteLog test case checks the contents of records.
+	std::vector<std::byte> Source(MaxCustomRollbackSlots * SlotSize);
+
+	auto IsCustomRollback = [](EWriteFlags Flags)
+	{
+		return (Flags & EWriteFlags::CustomRollback) == EWriteFlags::CustomRollback;
+	};
+
+	// Returns a random size in [Min, Max].
+	auto RandomSize = [&Rand](size_t Min, size_t Max)
+	{
+		return Min + static_cast<size_t>(Rand()) % (Max - Min + 1);
+	};
+
+	for (int Iteration = 0; Iteration < 50; Iteration++)
+	{
+		CATCH_CAPTURE(Iteration);
+
+		AutoRTFM::FWriteLog Child;
+
+		// Every address that may start or end a CustomRollback record.
+		std::unordered_set<uintptr_t> CustomRollbackEdges;
+
+		// Pushes Num random regular writes of 1..MaxRegularSize bytes to Log, at
+		// addresses from *NextAddress.
+		auto PushRegularWrites = [&](AutoRTFM::FWriteLog& Log, uintptr_t& NextAddress, size_t Num)
+		{
+			for (size_t I = 0; I < Num; I++)
+			{
+				AutoRTFM::FWriteLogEntry Entry{};
+				Entry.LogicalAddress = reinterpret_cast<std::byte*>(NextAddress);
+				Entry.Data = Source.data();
+				Entry.Size = RandomSize(1, MaxRegularSize);
+				Entry.Flags = (Rand() & 1) ? EWriteFlags::Default : EWriteFlags::NoSanitize;
+				Log.Push(Entry);
+				NextAddress += Entry.Size + (Rand() & 1);  // Sometimes adjacent, so that they coalesce.
+			}
+		};
+
+		uintptr_t NextRegularAddress = 0x10000000;
+		uintptr_t NextSlotAddress = 0x20000000;
+		for (int Write = 0; Write < 400; Write++)
+		{
+			if (Rand() & 1)
+			{
+				PushRegularWrites(Child, NextRegularAddress, 1);
+				continue;
+			}
+
+			// A CustomRollback write of whole slots. It is usually a few
+			// slots, and sometimes more than MaxSize bytes.
+			const size_t NumSlots = (Rand() % 16 == 0) ? RandomSize(1, MaxCustomRollbackSlots) : RandomSize(1, 4);
+
+			AutoRTFM::FWriteLogEntry Entry{};
+			Entry.LogicalAddress = reinterpret_cast<std::byte*>(NextSlotAddress);
+			Entry.Data = Source.data();
+			Entry.Size = NumSlots * SlotSize;
+			// Different flags on adjacent writes stop them coalescing.
+			Entry.Flags = (Rand() & 3) ? EWriteFlags::CustomRollback : (EWriteFlags::CustomRollback | EWriteFlags::CustomFlag0);
+			Child.Push(Entry);
+
+			for (size_t Offset = 0; Offset < Entry.Size; Offset += MaxSize)
+			{
+				CustomRollbackEdges.insert(NextSlotAddress + Offset);
+			}
+			CustomRollbackEdges.insert(NextSlotAddress + Entry.Size);
+
+			NextSlotAddress += Entry.Size + ((Rand() & 1) ? 0 : SlotSize);  // Sometimes adjacent, so that they coalesce.
+		}
+		const size_t ExpectedTotalSize = Child.TotalSize();
+
+		// Checks that every CustomRollback record in Log is whole slots, at most
+		// MaxSize bytes, and starts and ends at an edge of a pushed write. Uses
+		// ForEachBackward(), which is how FTransaction::Undo() visits records.
+		auto CheckCustomRollbackRecords = [&](const AutoRTFM::FWriteLog& Log)
+		{
+			size_t NumRecords = 0;
+			size_t NumCustomRollbackRecords = 0;
+			Log.ForEachBackward(
+				/* Regular */ [&](std::byte*, std::byte*, size_t) { NumRecords++; },
+				/* CustomRollback */ [&](std::byte* LogicalAddress, std::byte*, size_t Size, EWriteFlags Flags)
+				{
+					NumRecords++;
+					NumCustomRollbackRecords++;
+					const uintptr_t Start = reinterpret_cast<uintptr_t>(LogicalAddress);
+					CATCH_CAPTURE(Start, Size);
+					REQUIRE(IsCustomRollback(Flags));
+					REQUIRE(Size <= MaxSize);
+					REQUIRE(Start % SlotSize == 0);
+					REQUIRE(Size % SlotSize == 0);
+					REQUIRE(CustomRollbackEdges.count(Start) == 1);
+					REQUIRE(CustomRollbackEdges.count(Start + Size) == 1);
+				});
+			REQUIRE(NumRecords == Log.Num());
+			REQUIRE(NumCustomRollbackRecords > 0);
+		};
+
+		// The records of the log the writes were pushed to.
+		CheckCustomRollbackRecords(Child);
+
+		// The records of a parent log that the child's records are pushed into.
+		// Fill the parent's blocks to an arbitrary byte first, as the parent
+		// transaction's own writes would.
+		AutoRTFM::FWriteLog Parent;
+		uintptr_t NextParentAddress = 0x30000000;
+		const size_t NumParentWrites = RandomSize(0, 64);
+		PushRegularWrites(Parent, NextParentAddress, NumParentWrites);
+		const size_t ParentOwnSize = Parent.TotalSize();
+
+		for (AutoRTFM::FWriteLogEntry Record : Child)
+		{
+			Parent.Push(Record);
+		}
+
+		REQUIRE(Parent.TotalSize() == ParentOwnSize + ExpectedTotalSize);
+		CheckCustomRollbackRecords(Parent);
 	}
 }
