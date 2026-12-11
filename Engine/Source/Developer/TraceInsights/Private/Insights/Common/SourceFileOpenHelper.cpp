@@ -152,12 +152,7 @@ static TArray<FString> FindOpenerLocalFiles(const ISourceFileOpener& Opener, con
 
 bool CanOpenSourceFile(const FString& TracedFile)
 {
-	if (const ISourceFileOpener* Opener = FindSourceFileOpener(TracedFile))
-	{
-		return !FindOpenerLocalFiles(*Opener, TracedFile).IsEmpty();
-	}
-	ISourceCodeAccessModule& SourceCodeAccessModule = FModuleManager::LoadModuleChecked<ISourceCodeAccessModule>("SourceCodeAccess");
-	return SourceCodeAccessModule.GetAccessor().CanAccessSourceCode();
+	return GetSourceFileMenuInfo(TracedFile).CanOpen();
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -198,7 +193,7 @@ void OpenSourceFile(const FString& TracedFile, uint32 Line)
 	}
 	else
 	{
-		SourceCodeAccessModule.OnOpenFileFailed().Broadcast(UsablePath);
+		SourceCodeAccessModule.OnOpenFileFailed().Broadcast(TracedFile);
 	}
 }
 
@@ -213,6 +208,28 @@ static void OpenLocalSourceFile(FString TracedFile, FString LocalFile, uint32 Li
 		ISourceCodeAccessModule& SourceCodeAccessModule = FModuleManager::LoadModuleChecked<ISourceCodeAccessModule>("SourceCodeAccess");
 		SourceCodeAccessModule.OnOpenFileFailed().Broadcast(LocalFile);
 	}
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+static void AddLocalSourceFilesSubMenu(FMenuBuilder& MenuBuilder, const FText& Label, const FText& ToolTip, const FSlateIcon& Icon, const FString& TracedFile, TArray<FString> LocalFiles, uint32 Line)
+{
+	MenuBuilder.AddSubMenu(
+		Label,
+		ToolTip,
+		FNewMenuDelegate::CreateLambda([TracedFile, LocalFiles = MoveTemp(LocalFiles), Line](FMenuBuilder& SubMenuBuilder)
+		{
+			for (const FString& LocalFile : LocalFiles)
+			{
+				SubMenuBuilder.AddMenuEntry(
+					FText::FromString(LocalFile),
+					FText::GetEmpty(),
+					FSlateIcon(),
+					FUIAction(FExecuteAction::CreateStatic(&OpenLocalSourceFile, TracedFile, LocalFile, Line)));
+			}
+		}),
+		false,
+		Icon);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -253,22 +270,7 @@ static void AddSourceFileOpenerMenuEntry(FMenuBuilder& MenuBuilder, const ISourc
 			LineText,
 			FText::AsNumber(LocalFiles.Num()),
 			EditorName);
-		MenuBuilder.AddSubMenu(
-			ItemLabel,
-			ItemToolTip,
-			FNewMenuDelegate::CreateLambda([TracedFile, LocalFiles = MoveTemp(LocalFiles), Line](FMenuBuilder& SubMenuBuilder)
-			{
-				for (const FString& LocalFile : LocalFiles)
-				{
-					SubMenuBuilder.AddMenuEntry(
-						FText::FromString(LocalFile),
-						FText::GetEmpty(),
-						FSlateIcon(),
-						FUIAction(FExecuteAction::CreateStatic(&OpenLocalSourceFile, TracedFile, LocalFile, Line)));
-				}
-			}),
-			false,
-			ItemIcon);
+		AddLocalSourceFilesSubMenu(MenuBuilder, ItemLabel, ItemToolTip, ItemIcon, TracedFile, MoveTemp(LocalFiles), Line);
 	}
 }
 
@@ -331,6 +333,57 @@ void AddOpenSourceMenuEntry(FMenuBuilder& MenuBuilder, TSharedPtr<const FUIComma
 		ItemLabel,
 		ItemToolTip,
 		FSlateIcon(SourceCodeAccessor.GetStyleSet(), SourceCodeAccessor.GetOpenIconName()));
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+FSourceFileMenuInfo GetSourceFileMenuInfo(const FString& TracedFile)
+{
+	FSourceFileMenuInfo Info;
+	if (const ISourceFileOpener* Opener = FindSourceFileOpener(TracedFile))
+	{
+		Info.Icon = FSlateIcon(FInsightsStyle::GetStyleSetName(), "MainFrame.OpenSourceCodeEditor");
+		Info.LocalFiles = FindOpenerLocalFiles(*Opener, TracedFile);
+		if (!Info.LocalFiles.IsEmpty())
+		{
+			Info.EditorName = Opener->GetEditorName();
+		}
+		else
+		{
+			Info.CannotOpenReason = LOCTEXT("SourceFileMenu_NoLocalFile", "No local file matches this path.");
+		}
+		return Info;
+	}
+
+	ISourceCodeAccessModule& SourceCodeAccessModule = FModuleManager::LoadModuleChecked<ISourceCodeAccessModule>("SourceCodeAccess");
+	ISourceCodeAccessor& SourceCodeAccessor = SourceCodeAccessModule.GetAccessor();
+	Info.Icon = FSlateIcon(SourceCodeAccessor.GetStyleSet(), SourceCodeAccessor.GetOpenIconName());
+	if (SourceCodeAccessor.CanAccessSourceCode())
+	{
+		Info.EditorName = SourceCodeAccessor.GetNameText();
+	}
+	else
+	{
+		Info.CannotOpenReason = LOCTEXT("SourceFileMenu_NoAccessor", "Source Code Accessor is not available.");
+	}
+	return Info;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void AddOpenSourceFileMenuEntry(FMenuBuilder& MenuBuilder, const FText& Label, const FText& ToolTip, const FString& TracedFile, uint32 Line, const FSourceFileMenuInfo& Info)
+{
+	if (Info.LocalFiles.Num() > 1)
+	{
+		AddLocalSourceFilesSubMenu(MenuBuilder, Label, ToolTip, Info.Icon, TracedFile, Info.LocalFiles, Line);
+		return;
+	}
+
+	MenuBuilder.AddMenuEntry(
+		Label,
+		ToolTip,
+		Info.Icon,
+		FUIAction(FExecuteAction::CreateLambda([TracedFile, Line]() { OpenSourceFile(TracedFile, Line); })));
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////

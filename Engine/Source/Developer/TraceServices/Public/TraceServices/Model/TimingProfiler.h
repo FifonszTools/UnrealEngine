@@ -317,8 +317,32 @@ enum class EVerseSampleType : uint8
 
 struct FVerseSamplePoint
 {
+	static constexpr uint32 InvalidNativeCallSiteId = ~0u;
+
 	double Time = 0.0;
 	EVerseSampleType Type = EVerseSampleType::Bytecode;
+	/** The depth of a native sample's native on the sampled stack, 0 being outermost; set with NativeCallSiteId. */
+	uint16 NativeDepth = 0;
+	/**
+	 * A native sample's call site, see ITimingProfilerProvider::GetVerseNativeCallSite. Invalid for bytecode samples, for native
+	 * samples whose event has no Line field (older runtimes) and for native samples with an empty stack.
+	 */
+	uint32 NativeCallSiteId = InvalidNativeCallSiteId;
+};
+
+// A trace can hold tens of millions of sample points; the native's depth and call site id use the padding after Type.
+static_assert(sizeof(FVerseSamplePoint) == 16, "FVerseSamplePoint is stored once per Verse sample.");
+
+/** Where Verse code called a native function, as the samples of the native show it. */
+struct FVerseNativeCallSite
+{
+	static constexpr uint32 NoCaller = ~0u;
+
+	uint32 NativeTimerId = 0;
+	/** The Verse function that made the call, or NoCaller when the native is alone on the sampled stack. */
+	uint32 CallerTimerId = NoCaller;
+	/** The line of the call in the caller's file, or 0 when the sample has none. */
+	uint32 Line = 0;
 };
 
 enum class EEnumerateResult
@@ -423,6 +447,20 @@ public:
 
 	/** Enumerates the Verse sample points in the [StartTime, EndTime] closed interval, in increasing time order. */
 	virtual void EnumerateVerseSamplePoints(double StartTime, double EndTime, EnumerateVerseSamplePointsCallback Callback) const {}
+
+	/** Native call site ids are in [0, GetVerseNativeCallSiteCount()). */
+	virtual uint32 GetVerseNativeCallSiteCount() const { return 0; }
+
+	/** The call site with this id, or null. The pointer is only valid in the current session read scope. */
+	virtual const FVerseNativeCallSite* GetVerseNativeCallSite(uint32 CallSiteId) const { return nullptr; }
+
+	/**
+	 * Counts the native samples with StartTime < Time <= EndTime per call site. When the trace has RunningSince, a sample's events
+	 * end at its time, so a sample at StartTime belongs to the span before it.
+	 *
+	 * @param OutCounts	Gets GetVerseNativeCallSiteCount() counts, indexed by call site id.
+	 */
+	virtual void CountVerseNativeCallSamples(double StartTime, double EndTime, TArray<uint32>& OutCounts) const { OutCounts.Reset(); }
 
 	//////////////////////////////////////////////////
 	// CPU

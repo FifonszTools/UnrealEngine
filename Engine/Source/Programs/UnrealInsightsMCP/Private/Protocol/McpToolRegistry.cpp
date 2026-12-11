@@ -2351,7 +2351,7 @@ void FMcpToolRegistry::PopulateTools()
 
 		Register(
 			"trace_verse_calltree",
-			TEXT("Butterfly view of one Verse function on the VerseVM sampling timeline: its callers and callees with sampled inclusive time, plus the function's own exclusive time and bytecode/native sample counts. Several Verse functions can share a name (closures, same-named methods and overrides, functions moved by a Verse push); file and definition_line narrow them down. Of the functions left, the one with the most sampled time in the window is shown. candidates lists up to top_n of them, most time first, out of candidate_count: pass a candidate's file and definition_line to see another. Callers, callees and candidates carry file and definition_line. Requires trace_open with include_verse=true."),
+			TEXT("Butterfly view of one Verse function on the VerseVM sampling timeline: its callers and callees with sampled inclusive time, plus the function's own exclusive time and bytecode/native sample counts. Several Verse functions can share a name (closures, same-named methods and overrides, functions moved by a Verse push); file and definition_line narrow them down. Of the functions left, the one with the most sampled time in the window is shown. candidates lists up to top_n of them, most time first, out of candidate_count: pass a candidate's file and definition_line to see another. Callers, callees and candidates carry file and definition_line. When the function is a native function, each caller carries call_lines: up to top_n lines in the caller's file that called it, with their sample counts, most sampled first (line 0: the call traced no line); native callees of a Verse function carry the same for their calls from it. call_lines is left out when there are none. Requires trace_open with include_verse=true."),
 			MakeSchema(Props, RequiredList({ TEXT("function_name") })),
 			EMcpToolAccessMode::Read,
 			ToolsetVerse,
@@ -2441,7 +2441,7 @@ void FMcpToolRegistry::PopulateTools()
 
 		Register(
 			"trace_verse_lines",
-			TEXT("Hot Verse source lines: sampled time per (function, file, definition_line, line) from VerseVM bytecode samples and native samples carrying the line of their call, each attributed to the Verse function executing it or making the native call. Use after trace_verse_summary to find the lines inside a costly function. Requires trace_open with include_verse=true."),
+			TEXT("Hot Verse source lines: sampled time per (function, file, definition_line, line) from VerseVM bytecode samples and native samples carrying the line of their call, each attributed to the Verse function executing it or making the native call. A line with native samples lists native_calls: up to top_n native functions called on it, with their sample counts. Use after trace_verse_summary to find the lines inside a costly function. Requires trace_open with include_verse=true."),
 			MakeSchema(Props),
 			EMcpToolAccessMode::Read,
 			ToolsetVerse,

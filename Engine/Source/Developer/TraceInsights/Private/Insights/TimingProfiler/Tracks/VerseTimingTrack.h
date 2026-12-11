@@ -13,6 +13,9 @@
 namespace UE::Insights::TimingProfiler
 {
 
+struct FVerseSourceLocation;
+struct FVerseSpanCallSite;
+
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
 class FVerseTimingTrack : public FThreadTimingTrackImpl
@@ -28,12 +31,29 @@ public:
 	}
 
 	virtual void PreUpdate(const ITimingTrackUpdateContext& Context) override;
+	virtual void BuildContextMenu(FMenuBuilder& MenuBuilder) override;
 
 protected:
 	virtual FStringView GetTimerDisplayName(const TraceServices::FTimingProfilerTimer& Timer) const override;
 	virtual void PreInitTooltip(FTooltipDrawState& InOutTooltip, const TraceServices::FTimingProfilerTimer& Timer) const override;
+	virtual void PostInitTooltip(FTooltipDrawState& InOutTooltip, const FThreadTrackEvent& TooltipEvent, const TraceServices::IAnalysisSession& Session, const TCHAR* TimerName) const override;
 
 private:
+	/**
+	 * True when the event is a native's or a ">native" leaf and its span shows where it was called from, or the search reached its
+	 * sample limit. Call it in a session read scope.
+	 */
+	bool FindEventCallSite(const TraceServices::ITimingProfilerProvider& TimingProfilerProvider, const FThreadTrackEvent& Event, FVerseSpanCallSite& OutCallSite) const;
+
+	/**
+	 * Where an event opens when it has no call site: its function's definition, or a ">bytecode" leaf's sampled line. Call it in a
+	 * session read scope.
+	 */
+	bool FindEventSource(const TraceServices::ITimingProfilerTimerReader& TimerReader, const FThreadTrackEvent& Event, FVerseSourceLocation& OutLocation) const;
+
+	/** The timer of the event above Event, or null at depth 0. Call it in a session read scope. */
+	const TraceServices::FTimingProfilerTimer* FindParentTimer(const TraceServices::ITimingProfilerTimerReader& TimerReader, const FThreadTrackEvent& Event) const;
+
 	/** How timer names are rendered on this track; refreshed from the settings on every update. */
 	EVerseTimerNameDisplayMode VerseTimerNameMode = EVerseTimerNameDisplayMode::FunctionOnly;
 };

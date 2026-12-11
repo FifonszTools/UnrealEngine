@@ -159,6 +159,8 @@ public:
 	explicit FThreadTimingSharedState(STimingView* InTimingView);
 	virtual ~FThreadTimingSharedState() override = default;
 
+	STimingView* GetTimingView() const { return TimingView; }
+
 	//////////////////////////////////////////////////
 	// GPU
 

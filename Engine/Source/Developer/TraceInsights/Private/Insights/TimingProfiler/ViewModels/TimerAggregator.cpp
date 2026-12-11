@@ -12,6 +12,7 @@
 // TraceInsights
 #include "Insights/TimingProfiler/TimingProfilerManager.h"
 #include "Insights/TimingProfiler/ViewModels/ThreadTimingSharedState.h"
+#include "Insights/TimingProfiler/ViewModels/VerseCallSites.h"
 #include "Insights/TimingProfiler/Widgets/STimingProfilerWindow.h"
 #include "Insights/Widgets/STimingView.h"
 
@@ -69,9 +70,15 @@ public:
 		return ResultAggregation.IsValid() ? &ResultAggregation->GetTable() : nullptr;
 	}
 
+	const FVerseCallSiteTable* GetResultVerseCallSites() const
+	{
+		return ResultVerseCallSites.GetPtrOrNull();
+	}
+
 	void ResetResults()
 	{
 		ResultAggregation.Reset();
+		ResultVerseCallSites.Reset();
 	}
 
 	TOptional<uint32> GetAggregatedFrameCount() const
@@ -92,6 +99,7 @@ private:
 	ETimerAggregationMode AggregationMode;
 	TOptional<uint32> AggregatedFrameCount; // only set when aggregating per frame
 	TUniquePtr<TraceServices::ITimingProfilerAggregation> ResultAggregation;
+	TOptional<FVerseCallSiteTable> ResultVerseCallSites;
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -154,6 +162,12 @@ void FTimerAggregationWorker::DoWork(TSharedPtr<TraceServices::FCancellationToke
 	if (ResultAggregation.IsValid())
 	{
 		AggregatedFrameCount = ResultAggregation->GetFrameCount();
+	}
+
+	if (bIncludeVerseSampling && !CancellationToken->ShouldCancel())
+	{
+		TraceServices::FAnalysisSessionReadScope SessionReadScope(*Session.Get());
+		ResultVerseCallSites.Emplace(FVerseCallSiteTable::Build(*TimingProfilerProvider, StartTime, EndTime));
 	}
 }
 
@@ -247,6 +261,19 @@ const TraceServices::ITable<TraceServices::FTimingProfilerAggregatedStats>* FTim
 	check(Worker != nullptr);
 
 	return Worker->GetResultTable();
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+const FVerseCallSiteTable* FTimerAggregator::GetResultVerseCallSites() const
+{
+	// It can only be called from OnFinishedCallback.
+	check(IsFinished());
+
+	FTimerAggregationWorker* Worker = (FTimerAggregationWorker*)GetWorker();
+	check(Worker != nullptr);
+
+	return Worker->GetResultVerseCallSites();
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////

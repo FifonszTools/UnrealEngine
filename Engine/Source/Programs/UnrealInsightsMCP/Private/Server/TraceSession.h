@@ -925,6 +925,13 @@ struct FVerseSummaryResult
 	TArray<FVerseFunctionStat> Functions;
 };
 
+// The native samples of the calls on one line of the calling Verse function.
+struct FVerseCallLine
+{
+	uint32 Line = 0;                   // 0 when the call traced no line
+	uint64 SampleCount = 0;
+};
+
 // One caller or callee of a Verse function in a butterfly aggregation. Carries no exclusive time: a
 // caller's or callee's own time lives in marker leaves outside this butterfly path.
 struct FVerseCallTreeEntry
@@ -934,6 +941,9 @@ struct FVerseCallTreeEntry
 	uint32 DefinitionLine = 0;
 	uint64 Count = 0;
 	double InclusiveMs = 0.0;
+	// When this entry or the call tree's function is a native function called by the other: the lines of the calls in the
+	// caller's file, most sampled first, up to the call tree's TopN.
+	TArray<FVerseCallLine> CallLines;
 };
 
 // Result of a Verse call-tree (butterfly) query for one function. ExclusiveMs and the sample counts
@@ -967,6 +977,13 @@ struct FVerseTimelineBin
 	uint64 NativeSampleCount = 0;
 };
 
+// The native samples of one native function called on a Verse source line.
+struct FVerseNativeCallStat
+{
+	FString Function;
+	uint64 SampleCount = 0;
+};
+
 // Sampled time on one Verse source line, attributed to the function executing it.
 struct FVerseLineStat
 {
@@ -976,6 +993,7 @@ struct FVerseLineStat
 	int32 Line = 0;
 	uint64 SampleCount = 0;
 	double TimeMs = 0.0;
+	TArray<FVerseNativeCallStat> NativeCalls; // the natives called on the line, most sampled first, up to the query's TopN
 };
 
 // Result of a hot-lines query over [StartTime, EndTime].

@@ -4,7 +4,9 @@
 #include "Analyzers/VerseTraceAnalysis.h"
 #include "CoreTypes.h"
 #include "Misc/AutomationTest.h"
+#include "Model/VerseNativeCallSites.h"
 #include "Tests/TraceServicesTestNames.h"
+#include "TraceServices/Containers/SlabAllocator.h"
 
 namespace UE::Insights::Automation
 {
@@ -156,6 +158,67 @@ bool FVerseSharedStackTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Back in the caller"), FVerseAnalyzer::ComputeSharedStackSize(Native, Caller), 2);
 	TestEqual(TEXT("Deeper"), FVerseAnalyzer::ComputeSharedStackSize(Caller, Native), 2);
 	TestEqual(TEXT("Empty previous stack"), FVerseAnalyzer::ComputeSharedStackSize(Empty, Native), 0);
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FVerseNativeCallSitesTest,
+	TRACESERVICES_TEST_NAME("Verse.NativeCallSites"),
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProgramContext | EAutomationTestFlags::EngineFilter)
+
+bool FVerseNativeCallSitesTest::RunTest(const FString& Parameters)
+{
+	using namespace TraceServices;
+
+	FVerseNativeCallSites CallSites;
+	const uint32 Line10 = CallSites.FindOrAdd(FVerseNativeCallSite{ .NativeTimerId = 7, .CallerTimerId = 3, .Line = 10 });
+	const uint32 Line20 = CallSites.FindOrAdd(FVerseNativeCallSite{ .NativeTimerId = 7, .CallerTimerId = 3, .Line = 20 });
+	const uint32 OtherCaller = CallSites.FindOrAdd(FVerseNativeCallSite{ .NativeTimerId = 7, .CallerTimerId = 4, .Line = 10 });
+	const uint32 Alone = CallSites.FindOrAdd(FVerseNativeCallSite{ .NativeTimerId = 7 });
+	TestEqual(TEXT("A known call site keeps its id"), CallSites.FindOrAdd(FVerseNativeCallSite{ .NativeTimerId = 7, .CallerTimerId = 3, .Line = 10 }), Line10);
+	TestEqual(TEXT("Each native, caller and line is one call site"), CallSites.Num(), 4u);
+	TestTrue(TEXT("Ids are distinct"), Line10 != Line20 && Line10 != OtherCaller && Line20 != OtherCaller && Alone != Line10);
+	TestTrue(TEXT("A native alone on its stack has no caller"), CallSites.Find(Alone) && CallSites.Find(Alone)->CallerTimerId == FVerseNativeCallSite::NoCaller);
+	TestNull(TEXT("An unknown id has no call site"), CallSites.Find(CallSites.Num()));
+	TestNull(TEXT("The invalid id has no call site"), CallSites.Find(FVerseSamplePoint::InvalidNativeCallSiteId));
+
+	// Page size 2, so a range crosses pages.
+	FSlabAllocator Allocator(64 << 10);
+	TPagedArray<FVerseSamplePoint> Points(Allocator, 2);
+	auto AddPoint = [&Points](double Time, EVerseSampleType Type, uint32 CallSiteId)
+	{
+		Points.EmplaceBack(FVerseSamplePoint{ .Time = Time, .Type = Type, .NativeCallSiteId = CallSiteId });
+	};
+	AddPoint(1.0, EVerseSampleType::Native, Line10);
+	AddPoint(2.0, EVerseSampleType::Bytecode, FVerseSamplePoint::InvalidNativeCallSiteId);
+	AddPoint(3.0, EVerseSampleType::Native, Line20);
+	AddPoint(4.0, EVerseSampleType::Native, Line10);
+	AddPoint(5.0, EVerseSampleType::Native, OtherCaller);
+
+	TArray<uint32> Counts;
+	CallSites.CountSamples(Points, 0.0, 10.0, Counts);
+	TestEqual(TEXT("Whole range: one count per call site"), Counts.Num(), 4);
+	if (Counts.Num() == 4)
+	{
+		TestEqual(TEXT("Whole range: line 10"), Counts[Line10], 2u);
+		TestEqual(TEXT("Whole range: line 20"), Counts[Line20], 1u);
+		TestEqual(TEXT("Whole range: other caller"), Counts[OtherCaller], 1u);
+		TestEqual(TEXT("Whole range: bytecode samples aren't counted"), Counts[Alone], 0u);
+	}
+
+	CallSites.CountSamples(Points, 1.0, 4.0, Counts);
+	if (TestEqual(TEXT("Range: one count per call site"), Counts.Num(), 4))
+	{
+		TestEqual(TEXT("Range: a sample at the start belongs to the span before"), Counts[Line10], 1u);
+		TestEqual(TEXT("Range: a sample at the end is in"), Counts[Line20], 1u);
+		TestEqual(TEXT("Range: a sample after the end is out"), Counts[OtherCaller], 0u);
+	}
+
+	CallSites.CountSamples(Points, 5.0, 10.0, Counts);
+	TestEqual(TEXT("After the last sample: nothing"), Counts[OtherCaller], 0u);
+	CallSites.CountSamples(Points, 4.0, 4.0, Counts);
+	TestEqual(TEXT("Empty range: nothing"), Counts[Line10], 0u);
 
 	return true;
 }

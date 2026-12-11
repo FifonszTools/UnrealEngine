@@ -38,9 +38,11 @@ void FVerseAnalyzer::OnAnalysisBegin(const FOnAnalysisContext& Context)
 
 void FVerseAnalyzer::OnAnalysisEnd()
 {
+	uint32 NumNativeCallSites = 0;
 	if (NumSamples > 0)
 	{
 		FAnalysisSessionEditScope _(Session);
+		NumNativeCallSites = TimingProfilerProvider.GetVerseNativeCallSiteCount();
 		IEditableTimeline<FTimingProfilerEvent>* Timeline = TimingProfilerProvider.GetVerseEditableTimeline();
 		const double EndTime = ComputeLastSampleEndTime(LastSample);
 		if (Timeline)
@@ -58,7 +60,8 @@ void FVerseAnalyzer::OnAnalysisEnd()
 	}
 	Timers.Reset();
 
-	UE_LOGF(LogTraceServices, Log, "[Verse] Analysis completed (%u timers, %u samples; max stack size = %d).", NumVerseTimers, NumSamples, MaxStackSize);
+	UE_LOGF(LogTraceServices, Log, "[Verse] Analysis completed (%u timers, %u samples, %u native samples, %u native call sites; max stack size = %d).",
+		NumVerseTimers, NumSamples, NumNativeSamples, NumNativeCallSites, MaxStackSize);
 }
 
 bool FVerseAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOnEventContext& Context)
@@ -192,6 +195,25 @@ bool FVerseAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOnEventContext
 			FVerseSamplePoint SamplePoint;
 			SamplePoint.Time = Time;
 			SamplePoint.Type = (RouteId == RouteId_BytecodeSample) ? EVerseSampleType::Bytecode : EVerseSampleType::Native;
+			if (RouteId == RouteId_NativeSample)
+			{
+				++NumNativeSamples;
+
+				// In a native sample with a line, the native is innermost and the line is that of its call. Older runtimes also traced
+				// bytecode run from a native callback as native samples, without a line.
+				if (NewSampleStackSize > 0 && EventData.GetTypeInfo().GetFieldIndex("Line") >= 0)
+				{
+					FVerseNativeCallSite CallSite;
+					CallSite.NativeTimerId = GetOrAddVerseTimerId(Callstack[NewSampleStackSize - 1]);
+					if (NewSampleStackSize > 1)
+					{
+						CallSite.CallerTimerId = GetOrAddVerseTimerId(Callstack[NewSampleStackSize - 2]);
+					}
+					CallSite.Line = static_cast<uint32>(Line);
+					SamplePoint.NativeCallSiteId = TimingProfilerProvider.AddVerseNativeCallSite(CallSite);
+					SamplePoint.NativeDepth = static_cast<uint16>(FMath::Min(NewSampleStackSize - 1, int32(MAX_uint16)));
+				}
+			}
 			TimingProfilerProvider.AddVerseSamplePoint(SamplePoint);
 
 			IEditableTimeline<FTimingProfilerEvent>* Timeline = TimingProfilerProvider.GetVerseEditableTimeline();

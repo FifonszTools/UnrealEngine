@@ -5321,9 +5321,43 @@ namespace
 			});
 	}
 
-	// Emits Root's children as call-tree entries, top TopN by inclusive time. Marker children are folded
-	// into OutSelfTime when it is given and dropped otherwise (a callers tree never has any).
-	void FillVerseCallTreeEntries(const TraceServices::FTimingProfilerButterflyNode& Root, int32 TopN, TArray<FVerseCallTreeEntry>& OutEntries, FVerseSelfTime* OutSelfTime)
+	// The lines of the native calls sampled in (StartTime, EndTime], keyed by native and caller timer ids, most sampled first.
+	using FVerseCallLinesMap = TMap<TPair<uint32, uint32>, TArray<FVerseCallLine>>;
+
+	FVerseCallLinesMap CollectVerseCallLines(const TraceServices::ITimingProfilerProvider& Provider, double StartTime, double EndTime)
+	{
+		TArray<uint32> Counts;
+		Provider.CountVerseNativeCallSamples(StartTime, EndTime, Counts);
+
+		FVerseCallLinesMap CallLines;
+		for (int32 CallSiteId = 0; CallSiteId < Counts.Num(); ++CallSiteId)
+		{
+			const TraceServices::FVerseNativeCallSite* CallSite = Counts[CallSiteId] > 0 ? Provider.GetVerseNativeCallSite(static_cast<uint32>(CallSiteId)) : nullptr;
+			if (CallSite != nullptr && CallSite->CallerTimerId != TraceServices::FVerseNativeCallSite::NoCaller)
+			{
+				CallLines.FindOrAdd(TPair<uint32, uint32>(CallSite->NativeTimerId, CallSite->CallerTimerId)).Add(FVerseCallLine{ .Line = CallSite->Line, .SampleCount = Counts[CallSiteId] });
+			}
+		}
+		for (TPair<TPair<uint32, uint32>, TArray<FVerseCallLine>>& Pair : CallLines)
+		{
+			Pair.Value.Sort([](const FVerseCallLine& A, const FVerseCallLine& B)
+			{
+				return A.SampleCount != B.SampleCount ? A.SampleCount > B.SampleCount : A.Line < B.Line;
+			});
+		}
+		return CallLines;
+	}
+
+	enum class EVerseCallTreeDirection : uint8
+	{
+		Callers,
+		Callees,
+	};
+
+	// Emits Root's children as call-tree entries, top TopN by inclusive time, each with up to TopN call lines between it and Root.
+	// Marker children are folded into OutSelfTime when it is given and dropped otherwise (a callers tree never has any).
+	void FillVerseCallTreeEntries(const TraceServices::FTimingProfilerButterflyNode& Root, EVerseCallTreeDirection Direction, int32 TopN, TArray<FVerseCallTreeEntry>& OutEntries,
+		FVerseSelfTime* OutSelfTime, const FVerseCallLinesMap& CallLines)
 	{
 		for (const TraceServices::FTimingProfilerButterflyNode* Child : Root.Children)
 		{
@@ -5345,6 +5379,16 @@ namespace
 			Entry.DefinitionLine = Child->Timer->Line;
 			Entry.Count = Child->Count;
 			Entry.InclusiveMs = Child->InclusiveTime * 1000.0;
+			if (Root.Timer != nullptr)
+			{
+				const TPair<uint32, uint32> NativeAndCaller = (Direction == EVerseCallTreeDirection::Callers)
+					? TPair<uint32, uint32>(Root.Timer->Id, Child->Timer->Id)
+					: TPair<uint32, uint32>(Child->Timer->Id, Root.Timer->Id);
+				if (const TArray<FVerseCallLine>* Lines = CallLines.Find(NativeAndCaller))
+				{
+					Entry.CallLines.Append(Lines->GetData(), FMath::Min(Lines->Num(), TopN));
+				}
+			}
 		}
 		OutEntries.Sort([](const FVerseCallTreeEntry& A, const FVerseCallTreeEntry& B) { return A.InclusiveMs > B.InclusiveMs; });
 		if (OutEntries.Num() > TopN)
@@ -5668,15 +5712,17 @@ FVerseCallTreeResult FInsightsTraceSession::GetVerseCallTree(const FString& Func
 		Out.Candidates.Add(MoveTemp(Ranked[Index].Entry));
 	}
 
+	const FVerseCallLinesMap CallLines = CollectVerseCallLines(*Provider, StartTime, EndTime);
+
 	const TraceServices::FTimingProfilerButterflyNode& CallersRoot = Butterfly->GenerateCallersTree(FoundId);
 	Out.Count = CallersRoot.Count;
 	Out.InclusiveMs = CallersRoot.InclusiveTime * 1000.0;
-	FillVerseCallTreeEntries(CallersRoot, TopN, Out.Callers, nullptr);
+	FillVerseCallTreeEntries(CallersRoot, EVerseCallTreeDirection::Callers, TopN, Out.Callers, nullptr, CallLines);
 
 	// The function's own time is in its marker callees; the root's exclusive time only covers gaps.
 	FVerseSelfTime SelfTime;
 	const TraceServices::FTimingProfilerButterflyNode& CalleesRoot = Butterfly->GenerateCalleesTree(FoundId);
-	FillVerseCallTreeEntries(CalleesRoot, TopN, Out.Callees, &SelfTime);
+	FillVerseCallTreeEntries(CalleesRoot, EVerseCallTreeDirection::Callees, TopN, Out.Callees, &SelfTime, CallLines);
 	Out.ExclusiveMs = (CallersRoot.ExclusiveTime + SelfTime.Seconds) * 1000.0;
 	Out.BytecodeSampleCount = SelfTime.BytecodeSampleCount;
 	Out.NativeSampleCount = SelfTime.NativeSampleCount;
@@ -5790,6 +5836,7 @@ FVerseLinesResult FInsightsTraceSession::GetVerseLines(double StartTime, double 
 	{
 		uint64 SampleCount = 0;
 		double Seconds = 0.0;
+		TMap<uint32, uint64> NativeCallCounts;
 	};
 	TMap<TPair<uint32, int32>, FLineAccum> Accum;
 	TArray<uint32> Stack; // timer index per depth of the event being enumerated
@@ -5844,6 +5891,7 @@ FVerseLinesResult FInsightsTraceSession::GetVerseLines(double StartTime, double 
 					LineStats.Seconds += FMath::Max(0.0, FMath::Min(EventEnd, EndTime) - FMath::Max(EventStart, StartTime));
 					if (bIsNativeMarker)
 					{
+						++LineStats.NativeCallCounts.FindOrAdd(Stack[static_cast<int32>(Depth) - 1]);
 						++Out.NativeSampleCount;
 					}
 					else
@@ -5864,6 +5912,16 @@ FVerseLinesResult FInsightsTraceSession::GetVerseLines(double StartTime, double 
 		Stat.Line = Pair.Key.Value;
 		Stat.SampleCount = Pair.Value.SampleCount;
 		Stat.TimeMs = Pair.Value.Seconds * 1000.0;
+		for (const TPair<uint32, uint64>& NativeCall : Pair.Value.NativeCallCounts)
+		{
+			const TraceServices::FTimingProfilerTimer* NativeTimer = TimerReader.GetTimer(NativeCall.Key);
+			Stat.NativeCalls.Add(FVerseNativeCallStat{ .Function = (NativeTimer != nullptr && NativeTimer->Name != nullptr) ? NativeTimer->Name : TEXT(""), .SampleCount = NativeCall.Value });
+		}
+		Stat.NativeCalls.Sort([](const FVerseNativeCallStat& A, const FVerseNativeCallStat& B) { return A.SampleCount > B.SampleCount; });
+		if (Stat.NativeCalls.Num() > TopN)
+		{
+			Stat.NativeCalls.SetNum(TopN);
+		}
 	}
 	Out.LineCount = Out.Lines.Num();
 	Out.Lines.Sort([](const FVerseLineStat& A, const FVerseLineStat& B) { return A.TimeMs > B.TimeMs; });

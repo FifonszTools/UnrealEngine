@@ -3764,12 +3764,25 @@ namespace
 		FJsonDomBuilder::FArray Arr;
 		for (const FVerseCallTreeEntry& Entry : Entries)
 		{
-			Arr.Add(FJsonDomBuilder::FObject()
+			FJsonDomBuilder::FObject EntryObject;
+			EntryObject
 				.Set(TEXT("name"), Entry.Name)
 				.Set(TEXT("file"), Entry.File)
 				.Set(TEXT("definition_line"), static_cast<double>(Entry.DefinitionLine))
 				.Set(TEXT("count"), static_cast<double>(Entry.Count))
-				.Set(TEXT("inclusive_ms"), RoundVerseValue(Entry.InclusiveMs)));
+				.Set(TEXT("inclusive_ms"), RoundVerseValue(Entry.InclusiveMs));
+			if (!Entry.CallLines.IsEmpty())
+			{
+				FJsonDomBuilder::FArray CallLinesArr;
+				for (const FVerseCallLine& CallLine : Entry.CallLines)
+				{
+					CallLinesArr.Add(FJsonDomBuilder::FObject()
+						.Set(TEXT("line"), static_cast<double>(CallLine.Line))
+						.Set(TEXT("samples"), static_cast<double>(CallLine.SampleCount)));
+				}
+				EntryObject.Set(TEXT("call_lines"), CallLinesArr);
+			}
+			Arr.Add(EntryObject);
 		}
 		return Arr;
 	}
@@ -3912,13 +3925,26 @@ FString TraceVerseLines(const FInsightsTraceSession& Session, double StartTime, 
 	FJsonDomBuilder::FArray LinesArr;
 	for (const FVerseLineStat& Stat : Lines.Lines)
 	{
-		LinesArr.Add(FJsonDomBuilder::FObject()
+		FJsonDomBuilder::FObject LineObject;
+		LineObject
 			.Set(TEXT("function"), Stat.Function)
 			.Set(TEXT("file"), Stat.File)
 			.Set(TEXT("definition_line"), static_cast<double>(Stat.DefinitionLine))
 			.Set(TEXT("line"), Stat.Line)
 			.Set(TEXT("samples"), static_cast<double>(Stat.SampleCount))
-			.Set(TEXT("time_ms"), RoundVerseValue(Stat.TimeMs)));
+			.Set(TEXT("time_ms"), RoundVerseValue(Stat.TimeMs));
+		if (!Stat.NativeCalls.IsEmpty())
+		{
+			FJsonDomBuilder::FArray NativeCallsArr;
+			for (const FVerseNativeCallStat& NativeCall : Stat.NativeCalls)
+			{
+				NativeCallsArr.Add(FJsonDomBuilder::FObject()
+					.Set(TEXT("function"), NativeCall.Function)
+					.Set(TEXT("samples"), static_cast<double>(NativeCall.SampleCount)));
+			}
+			LineObject.Set(TEXT("native_calls"), NativeCallsArr);
+		}
+		LinesArr.Add(LineObject);
 	}
 
 	return FJsonDomBuilder::FObject()

@@ -923,6 +923,34 @@ void FTimingProfilerProvider::EnumerateVerseSamplePoints(double StartTime, doubl
 	}
 }
 
+uint32 FTimingProfilerProvider::GetVerseNativeCallSiteCount() const
+{
+	Session.ReadAccessCheck();
+
+	return VerseNativeCallSites.Num();
+}
+
+const FVerseNativeCallSite* FTimingProfilerProvider::GetVerseNativeCallSite(uint32 CallSiteId) const
+{
+	Session.ReadAccessCheck();
+
+	return VerseNativeCallSites.Find(CallSiteId);
+}
+
+void FTimingProfilerProvider::CountVerseNativeCallSamples(double StartTime, double EndTime, TArray<uint32>& OutCounts) const
+{
+	Session.ReadAccessCheck();
+
+	VerseNativeCallSites.CountSamples(VerseSamplePoints, StartTime, EndTime, OutCounts);
+}
+
+uint32 FTimingProfilerProvider::AddVerseNativeCallSite(const FVerseNativeCallSite& CallSite)
+{
+	Session.WriteAccessCheck();
+
+	return VerseNativeCallSites.FindOrAdd(CallSite);
+}
+
 bool FTimingProfilerProvider::ReadTimeline(uint32 Index, TFunctionRef<void(const Timeline &)> Callback) const
 {
 	Session.ReadAccessCheck();

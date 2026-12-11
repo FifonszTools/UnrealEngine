@@ -1,10 +1,13 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
+#include "CborWriter.h"
 #include "CoreTypes.h"
+#include "Internationalization/Internationalization.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/Guid.h"
 #include "Misc/StringBuilder.h"
+#include "Serialization/MemoryWriter.h"
 #include "UObject/SoftObjectPath.h"
 #include "InsightsCore/Common/AsyncOperationProgress.h"
 #include "TraceServices/Model/ObjectProvider.h"
@@ -16,8 +19,10 @@
 #include "Insights/ObjectProfiler/ViewModels/ObjectNode.h"
 #include "Insights/TaskGraphProfiler/TaskGraphProfilerManager.h"
 #include "Insights/Tests/InsightsTestUtils.h"
+#include "Insights/TimingProfiler/ViewModels/VerseCallSites.h"
 #include "Insights/TimingProfiler/ViewModels/VerseTimerName.h"
 #include "TraceServices/Model/TasksProfiler.h"
+#include "TraceServices/Model/TimingProfiler.h"
 
 namespace UE::Insights::Automation
 {
@@ -1003,6 +1008,262 @@ bool FTaskGraphCriticalPathTest::RunTest(const FString& Parameters)
 		TestTrue(FString::Printf(TEXT("Subsequent search on a %d-layer lattice looks up each task a bounded number of times (%lld lookups, at most %lld expected)"), NumLayers, Provider.GetNumLookups(), MaxExpectedLookups), Provider.GetNumLookups() <= MaxExpectedLookups);
 		TestEqual(TEXT("Subsequent chain spans every layer"), Chain.Num(), NumLayers);
 	}
+
+	return true;
+}
+
+namespace VerseCallSitesTests
+{
+	using FNativeCallSite = TraceServices::FVerseNativeCallSite;
+	using FSamplePoint = TraceServices::FVerseSamplePoint;
+
+	class FStubProvider : public TraceServices::ITimingProfilerProvider
+	{
+	public:
+		TArray<FNativeCallSite> CallSites;
+		TArray<FSamplePoint> SamplePoints; // sorted by time
+
+		void AddNativeSample(double Time, uint32 CallSiteId, uint16 NativeDepth = 1)
+		{
+			SamplePoints.Add(FSamplePoint{ .Time = Time, .Type = TraceServices::EVerseSampleType::Native, .NativeDepth = NativeDepth, .NativeCallSiteId = CallSiteId });
+		}
+
+		void AddBytecodeSample(double Time)
+		{
+			SamplePoints.Add(FSamplePoint{ .Time = Time, .Type = TraceServices::EVerseSampleType::Bytecode });
+		}
+
+		virtual bool ReadTimeline(uint32 Index, TFunctionRef<void(const Timeline&)> Callback) const override { return false; }
+		virtual uint32 GetTimelineCount() const override { return 0; }
+		virtual void EnumerateTimelines(TFunctionRef<void(const Timeline&)> Callback) const override {}
+		virtual bool GetCpuThreadTimelineIndex(uint32 ThreadId, uint32& OutTimelineIndex) const override { return false; }
+
+		virtual void EnumerateVerseSamplePoints(double StartTime, double EndTime, EnumerateVerseSamplePointsCallback Callback) const override
+		{
+			for (const FSamplePoint& SamplePoint : SamplePoints)
+			{
+				if (SamplePoint.Time < StartTime)
+				{
+					continue;
+				}
+				if (SamplePoint.Time > EndTime || Callback(SamplePoint) == TraceServices::EEnumerateResult::Stop)
+				{
+					break;
+				}
+			}
+		}
+
+		virtual uint32 GetVerseNativeCallSiteCount() const override { return static_cast<uint32>(CallSites.Num()); }
+
+		virtual const FNativeCallSite* GetVerseNativeCallSite(uint32 CallSiteId) const override
+		{
+			return CallSiteId < GetVerseNativeCallSiteCount() ? &CallSites[CallSiteId] : nullptr;
+		}
+
+		virtual void CountVerseNativeCallSamples(double StartTime, double EndTime, TArray<uint32>& OutCounts) const override
+		{
+			OutCounts.Init(0, CallSites.Num());
+			for (const FSamplePoint& SamplePoint : SamplePoints)
+			{
+				if (SamplePoint.Time > StartTime && SamplePoint.Time <= EndTime && SamplePoint.NativeCallSiteId < GetVerseNativeCallSiteCount())
+				{
+					++OutCounts[SamplePoint.NativeCallSiteId];
+				}
+			}
+		}
+	};
+
+	constexpr uint32 Native = 10;
+	constexpr uint32 OtherNative = 20;
+	constexpr uint32 Caller = 1;
+	constexpr uint32 OtherCaller = 2;
+
+	TraceServices::FTimingProfilerTimer MakeVerseTimer(const TCHAR* Name)
+	{
+		TraceServices::FTimingProfilerTimer Timer;
+		Timer.Name = Name;
+		Timer.Type = TraceServices::ETimingProfilerTimerType::VerseSampling;
+		return Timer;
+	}
+
+	// Call sites 0 to 4: Native from Caller at 5 and 9 and from OtherCaller at 7, Native alone, OtherNative from Caller at 5.
+	void AddCallSites(FStubProvider& Provider)
+	{
+		Provider.CallSites.Add(FNativeCallSite{ .NativeTimerId = Native, .CallerTimerId = Caller, .Line = 5 });
+		Provider.CallSites.Add(FNativeCallSite{ .NativeTimerId = Native, .CallerTimerId = OtherCaller, .Line = 7 });
+		Provider.CallSites.Add(FNativeCallSite{ .NativeTimerId = Native, .CallerTimerId = Caller, .Line = 9 });
+		Provider.CallSites.Add(FNativeCallSite{ .NativeTimerId = OtherNative, .CallerTimerId = Caller, .Line = 5 });
+		Provider.CallSites.Add(FNativeCallSite{ .NativeTimerId = Native });
+	}
+
+	class FScopedEnglishCulture
+	{
+	public:
+		FScopedEnglishCulture()
+		{
+			FInternationalization::Get().BackupCultureState(CultureState);
+			FInternationalization::Get().SetCurrentCulture(TEXT("en"));
+		}
+
+		~FScopedEnglishCulture()
+		{
+			FInternationalization::Get().RestoreCultureState(CultureState);
+		}
+
+	private:
+		FInternationalization::FCultureStateSnapshot CultureState;
+	};
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVerseCallSiteTableTest, GetTraceInsightsUnitTestBaseName() + TEXT("VerseCallSiteTable"), EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+
+bool FVerseCallSiteTableTest::RunTest(const FString& Parameters)
+{
+	using namespace VerseCallSitesTests;
+	using namespace UE::Insights::TimingProfiler;
+
+	FStubProvider Provider;
+	AddCallSites(Provider);
+	Provider.AddNativeSample(1.0, 0);
+	Provider.AddBytecodeSample(1.5);
+	Provider.AddNativeSample(2.0, 0);
+	Provider.AddNativeSample(3.0, 2);
+	Provider.AddNativeSample(4.0, 0);
+	Provider.AddNativeSample(5.0, 1);
+	Provider.AddNativeSample(6.0, 2);
+	Provider.AddNativeSample(7.0, 3);
+	Provider.AddNativeSample(8.0, 4);
+
+	const FVerseCallSiteTable Table = FVerseCallSiteTable::Build(Provider, 0.0, 10.0);
+	TArray<uint32> NativeTimerIds = Table.GetNativeTimerIds();
+	NativeTimerIds.Sort();
+	TestTrue(TEXT("Native timer ids"), NativeTimerIds.Num() == 2 && NativeTimerIds[0] == Native && NativeTimerIds[1] == OtherNative);
+
+	const TConstArrayView<FVerseCallSite> NativeCallSites = Table.GetCallSites(Native);
+	if (TestEqual(TEXT("A native's call sites"), NativeCallSites.Num(), 4))
+	{
+		TestTrue(TEXT("Most samples first"), NativeCallSites[0].Line == 5 && NativeCallSites[0].SampleCount == 3);
+		TestTrue(TEXT("Then fewer"), NativeCallSites[1].Line == 9 && NativeCallSites[1].SampleCount == 2);
+		TestTrue(TEXT("A tie goes to the lower caller id"), NativeCallSites[2].CallerTimerId == OtherCaller && NativeCallSites[3].CallerTimerId == FNativeCallSite::NoCaller);
+	}
+	TestEqual(TEXT("Another native's call sites"), Table.GetCallSites(OtherNative).Num(), 1);
+	TestEqual(TEXT("A caller has no call sites"), Table.GetCallSites(Caller).Num(), 0);
+
+	const FVerseCallSiteTable Range = FVerseCallSiteTable::Build(Provider, 2.0, 5.0);
+	const TConstArrayView<FVerseCallSite> RangeCallSites = Range.GetCallSites(Native);
+	if (TestEqual(TEXT("Range: call sites with samples in (2, 5]"), RangeCallSites.Num(), 3))
+	{
+		TestEqual(TEXT("Range: the sample at the start belongs to the span before"), RangeCallSites[0].SampleCount + RangeCallSites[1].SampleCount + RangeCallSites[2].SampleCount, 3u);
+	}
+	TestTrue(TEXT("Range: a native without samples in it has no call sites"), Range.GetCallSites(OtherNative).IsEmpty());
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVerseSpanCallSiteTest, GetTraceInsightsUnitTestBaseName() + TEXT("VerseSpanCallSite"), EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+
+bool FVerseSpanCallSiteTest::RunTest(const FString& Parameters)
+{
+	using namespace VerseCallSitesTests;
+	using namespace UE::Insights::TimingProfiler;
+
+	{
+		FStubProvider Provider;
+		AddCallSites(Provider);
+		Provider.AddNativeSample(1.0, 0);
+		Provider.AddBytecodeSample(2.0);
+		Provider.AddNativeSample(3.0, 3);
+		Provider.AddNativeSample(4.0, 2);
+
+		TestTrue(TEXT("A native is known"), IsVerseNativeTimer(Provider, Native));
+		TestFalse(TEXT("A caller isn't a native"), IsVerseNativeTimer(Provider, Caller));
+
+		const FVerseSpanCallSite First = FindVerseCallSiteInSpan(Provider, 1.0, 4.0, 1);
+		TestTrue(TEXT("The first native sample after the start"), First.CallSite.IsSet() && First.CallSite->NativeTimerId == OtherNative);
+		const FVerseSpanCallSite AtEnd = FindVerseCallSiteInSpan(Provider, 3.0, 4.0, 1);
+		TestTrue(TEXT("The sample at the end is in"), AtEnd.CallSite.IsSet() && AtEnd.CallSite->Line == 9);
+		TestFalse(TEXT("No sample limit"), AtEnd.bSampleLimitReached);
+	}
+	{
+		// Caller calls Native at line 5 (call site 0), Native runs Caller as a callback, and that calls Native at line 9 (call site 2):
+		// the same native and caller, the outer Native at depth 1 and the inner one at depth 3.
+		FStubProvider Provider;
+		AddCallSites(Provider);
+		Provider.AddNativeSample(1.0, 2, 3);
+		Provider.AddNativeSample(2.0, 0, 1);
+
+		const FVerseSpanCallSite Outer = FindVerseCallSiteInSpan(Provider, 0.0, 10.0, 1);
+		TestTrue(TEXT("Recursion: the outer call's own sample, not the inner call before it"), Outer.CallSite.IsSet() && Outer.CallSite->Line == 5);
+		const FVerseSpanCallSite Inner = FindVerseCallSiteInSpan(Provider, 0.0, 10.0, 3);
+		TestTrue(TEXT("Recursion: the inner call at its depth"), Inner.CallSite.IsSet() && Inner.CallSite->Line == 9);
+		TestFalse(TEXT("No native at another depth"), FindVerseCallSiteInSpan(Provider, 0.0, 10.0, 2).CallSite.IsSet());
+	}
+	{
+		FStubProvider Provider;
+		AddCallSites(Provider);
+		for (int32 Index = 0; Index < FVerseSpanCallSite::MaxSamplePoints; ++Index)
+		{
+			Provider.AddBytecodeSample(1.0 + Index * 0.001);
+		}
+		Provider.AddNativeSample(10.0, 0);
+		const FVerseSpanCallSite Found = FindVerseCallSiteInSpan(Provider, 0.0, 10.0, 1);
+		TestFalse(TEXT("At most MaxSamplePoints visited"), Found.CallSite.IsSet());
+		TestTrue(TEXT("None in them: the sample limit"), Found.bSampleLimitReached);
+	}
+	{
+		FStubProvider Provider;
+		AddCallSites(Provider);
+		Provider.AddNativeSample(1.0, 0);
+		for (int32 Index = 0; Index < FVerseSpanCallSite::MaxSamplePoints; ++Index)
+		{
+			Provider.AddBytecodeSample(2.0 + Index * 0.001);
+		}
+		const FVerseSpanCallSite Found = FindVerseCallSiteInSpan(Provider, 0.0, 10.0, 1);
+		TestTrue(TEXT("A long span with an early match: no sample limit"), Found.CallSite.IsSet() && !Found.bSampleLimitReached);
+	}
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVerseSampleLineTest, GetTraceInsightsUnitTestBaseName() + TEXT("VerseSampleLine"), EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+
+bool FVerseSampleLineTest::RunTest(const FString& Parameters)
+{
+	using namespace VerseCallSitesTests;
+	using namespace UE::Insights::TimingProfiler;
+
+	// The metadata FVerseAnalyzer gives a sample leaf.
+	TArray<uint8> Metadata;
+	{
+		FMemoryWriter MemoryWriter(Metadata, false, true);
+		FCborWriter CborWriter(&MemoryWriter, ECborEndianness::StandardCompliant);
+		CborWriter.WriteContainerStart(ECborCode::Map, 2);
+		CborWriter.WriteValue("Offset", 6);
+		CborWriter.WriteValue(int64(12));
+		CborWriter.WriteValue("Line", 4);
+		CborWriter.WriteValue(int64(57));
+	}
+	TestEqual(TEXT("The sampled line"), ReadVerseSampleLine(Metadata), 57u);
+	TestEqual(TEXT("No metadata"), ReadVerseSampleLine(TArrayView<const uint8>()), 0u);
+	TestTrue(TEXT("The bytecode leaf"), IsVerseBytecodeLeaf(MakeVerseTimer(TEXT(">bytecode"))));
+	TestFalse(TEXT("Not the native leaf"), IsVerseBytecodeLeaf(MakeVerseTimer(TEXT(">native"))));
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVerseCallSiteTextTest, GetTraceInsightsUnitTestBaseName() + TEXT("VerseCallSiteText"), EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+
+bool FVerseCallSiteTextTest::RunTest(const FString& Parameters)
+{
+	using namespace VerseCallSitesTests;
+	using namespace UE::Insights::TimingProfiler;
+
+	const FScopedEnglishCulture EnglishCulture;
+	TestEqual(TEXT("Name, file name and line"), MakeVerseSourceName(TEXTVIEW("OnBegin"), TEXTVIEW("Devices/my_device.verse"), 81).ToString(), FString(TEXT("OnBegin - my_device.verse (81)")));
+	TestEqual(TEXT("No line"), MakeVerseSourceName(TEXTVIEW("OnBegin"), TEXTVIEW("my_device.verse"), 0).ToString(), FString(TEXT("OnBegin - my_device.verse")));
+	TestEqual(TEXT("No file"), MakeVerseSourceName(TEXTVIEW("OnBegin"), FStringView(), 0).ToString(), FString(TEXT("OnBegin")));
+	TestEqual(TEXT("One sample"), MakeVerseCallSiteSamplesText(1, 1).ToString(), FString(TEXT("1 sample (100%)")));
+	TestEqual(TEXT("A third"), MakeVerseCallSiteSamplesText(1, 3).ToString(), FString(TEXT("1 sample (33.3%)")));
 
 	return true;
 }

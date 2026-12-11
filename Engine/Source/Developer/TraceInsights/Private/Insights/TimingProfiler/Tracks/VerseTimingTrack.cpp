@@ -8,9 +8,15 @@
 #include "InsightsCore/Timing/ViewModels/TimingTrackViewport.h"
 #include "InsightsCore/Timing/ViewModels/TooltipDrawState.h"
 
+// TraceServices
+#include "TraceServices/Model/AnalysisSession.h"
+
 // TraceInsights
 #include "Insights/InsightsManager.h"
 #include "Insights/TimingProfiler/ViewModels/ThreadTimingSharedState.h"
+#include "Insights/TimingProfiler/ViewModels/VerseCallSites.h"
+#include "Insights/ViewModels/ThreadTrackEvent.h"
+#include "Insights/Widgets/STimingView.h"
 
 #define LOCTEXT_NAMESPACE "UE::Insights::TimingProfiler::VerseTimingTrack"
 
@@ -56,6 +62,128 @@ void FVerseTimingTrack::PreInitTooltip(FTooltipDrawState& InOutTooltip, const Tr
 		SplitQualifiedVerseName(Timer.Name, NameParts))
 	{
 		InOutTooltip.AddNameValueTextLine(TEXTVIEW("Verse Path:"), NameParts.ScopePath);
+	}
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+const TraceServices::FTimingProfilerTimer* FVerseTimingTrack::FindParentTimer(const TraceServices::ITimingProfilerTimerReader& TimerReader, const FThreadTrackEvent& Event) const
+{
+	const TraceServices::FTimingProfilerTimer* ParentTimer = nullptr;
+	if (Event.GetDepth() > 0)
+	{
+		ReadTimeline([&Event, &TimerReader, &ParentTimer](const TraceServices::ITimingProfilerProvider::Timeline& Timeline)
+		{
+			TimelineEventInfo ParentInfo;
+			if (Timeline.GetEventInfo((Event.GetStartTime() + Event.GetEndTime()) / 2, 0, Event.GetDepth() - 1, ParentInfo))
+			{
+				ParentTimer = TimerReader.GetTimer(ParentInfo.Event.TimerIndex);
+			}
+		});
+	}
+	return ParentTimer;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+bool FVerseTimingTrack::FindEventCallSite(const TraceServices::ITimingProfilerProvider& TimingProfilerProvider, const FThreadTrackEvent& Event, FVerseSpanCallSite& OutCallSite) const
+{
+	const TraceServices::ITimingProfilerTimerReader& TimerReader = TimingProfilerProvider.GetTimerReader();
+	const TraceServices::FTimingProfilerTimer* Timer = TimerReader.GetTimer(Event.GetTimerId());
+	if (!Timer)
+	{
+		return false;
+	}
+	// The native of a ">native" leaf is the event above it. Matching the native's depth leaves out the native's calls from the callbacks
+	// it runs, including recursive calls from the same caller.
+	if (IsVerseNativeLeaf(*Timer) && Event.GetDepth() > 0)
+	{
+		OutCallSite = FindVerseCallSiteInSpan(TimingProfilerProvider, Event.GetStartTime(), Event.GetEndTime(), Event.GetDepth() - 1);
+	}
+	else if (IsVerseNativeTimer(TimingProfilerProvider, Timer->Id))
+	{
+		OutCallSite = FindVerseCallSiteInSpan(TimingProfilerProvider, Event.GetStartTime(), Event.GetEndTime(), Event.GetDepth());
+	}
+	return OutCallSite.CallSite.IsSet() || OutCallSite.bSampleLimitReached;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+bool FVerseTimingTrack::FindEventSource(const TraceServices::ITimingProfilerTimerReader& TimerReader, const FThreadTrackEvent& Event, FVerseSourceLocation& OutLocation) const
+{
+	const TraceServices::FTimingProfilerTimer* Timer = TimerReader.GetTimer(Event.GetTimerId());
+	if (!Timer || IsVerseNativeLeaf(*Timer))
+	{
+		return false;
+	}
+
+	// A ">bytecode" leaf opens the function above it at the sampled line.
+	const bool bIsBytecodeLeaf = IsVerseBytecodeLeaf(*Timer);
+	const TraceServices::FTimingProfilerTimer* Function = bIsBytecodeLeaf ? FindParentTimer(TimerReader, Event) : Timer;
+	if (!Function)
+	{
+		return false;
+	}
+	const uint32 SampleLine = bIsBytecodeLeaf ? ReadVerseSampleLine(TimerReader.GetMetadata(Event.GetTimerIndex())) : 0;
+
+	OutLocation.FunctionName = FString(GetTimerDisplayName(*Function));
+	OutLocation.File = Function->File ? Function->File : TEXT("");
+	OutLocation.Line = SampleLine != 0 ? SampleLine : Function->Line;
+	return true;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void FVerseTimingTrack::PostInitTooltip(FTooltipDrawState& InOutTooltip, const FThreadTrackEvent& TooltipEvent, const TraceServices::IAnalysisSession& Session, const TCHAR* TimerName) const
+{
+	const TraceServices::ITimingProfilerProvider* TimingProfilerProvider = TraceServices::ReadTimingProfilerProvider(Session);
+	if (!TimingProfilerProvider)
+	{
+		return;
+	}
+
+	FVerseSpanCallSite CallSite;
+	if (!FindEventCallSite(*TimingProfilerProvider, TooltipEvent, CallSite))
+	{
+		return;
+	}
+	const FString CalledFrom = GetVerseSpanCallSiteText(*TimingProfilerProvider, CallSite);
+	if (!CalledFrom.IsEmpty())
+	{
+		InOutTooltip.AddNameValueTextLine(TEXTVIEW("Called from:"), CalledFrom);
+	}
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void FVerseTimingTrack::BuildContextMenu(FMenuBuilder& MenuBuilder)
+{
+	FThreadTimingTrackImpl::BuildContextMenu(MenuBuilder);
+
+	const STimingView* TimingView = GetSharedState().GetTimingView();
+	const TSharedPtr<const ITimingEvent> HoveredEvent = TimingView ? TimingView->GetHoveredEvent() : nullptr;
+	if (!HoveredEvent.IsValid() || !HoveredEvent->CheckTrack(this) || !HoveredEvent->Is<FThreadTrackEvent>())
+	{
+		return;
+	}
+
+	bool bHasCallSite = false;
+	FVerseSpanCallSite CallSite;
+	bool bHasSource = false;
+	FVerseSourceLocation Source;
+	ReadTimers([this, &bHasCallSite, &CallSite, &bHasSource, &Source, &Event = HoveredEvent->As<FThreadTrackEvent>()](const TraceServices::ITimingProfilerProvider& TimingProfilerProvider, const TraceServices::ITimingProfilerTimerReader& TimerReader)
+	{
+		bHasCallSite = FindEventCallSite(TimingProfilerProvider, Event, CallSite);
+		bHasSource = !bHasCallSite && FindEventSource(TimerReader, Event, Source);
+	});
+
+	if (bHasCallSite)
+	{
+		AddVerseSpanCallSiteMenuSection(MenuBuilder, CallSite);
+	}
+	else if (bHasSource)
+	{
+		AddVerseSourceMenuSection(MenuBuilder, Source);
 	}
 }
 

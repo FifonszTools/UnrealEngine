@@ -122,6 +122,7 @@ FTimerNode::~FTimerNode()
 void FTimerNode::ResetAggregatedStats()
 {
 	AggregatedStats = TraceServices::FTimingProfilerAggregatedStats();
+	VerseCallSites.Reset();
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////

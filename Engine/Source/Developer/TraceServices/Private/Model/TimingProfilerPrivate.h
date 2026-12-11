@@ -6,6 +6,7 @@
 #include "Common/PagedArray.h"
 #include "Model/MonotonicTimeline.h"
 #include "Model/Tables.h"
+#include "Model/VerseNativeCallSites.h"
 #include "TraceServices/Containers/SlabAllocator.h"
 #include "TraceServices/Model/TimingProfiler.h"
 
@@ -73,6 +74,9 @@ public:
 	virtual bool GetVerseTimelineIndex(uint32& OutTimelineIndex) const override;
 	virtual uint64 GetVerseSamplePointCount() const override;
 	virtual void EnumerateVerseSamplePoints(double StartTime, double EndTime, EnumerateVerseSamplePointsCallback Callback) const override;
+	virtual uint32 GetVerseNativeCallSiteCount() const override;
+	virtual const FVerseNativeCallSite* GetVerseNativeCallSite(uint32 CallSiteId) const override;
+	virtual void CountVerseNativeCallSamples(double StartTime, double EndTime, TArray<uint32>& OutCounts) const override;
 
 	// CPU
 
@@ -137,6 +141,9 @@ public:
 	virtual IEditableTimeline<FTimingProfilerEvent>* GetVerseEditableTimeline() override;
 	virtual void AddVerseSamplePoint(const FVerseSamplePoint& SamplePoint) override;
 
+	/** The id to give the native sample points of this call site. */
+	uint32 AddVerseNativeCallSite(const FVerseNativeCallSite& CallSite);
+
 	// CPU
 
 	virtual IEditableTimeline<FTimingProfilerEvent>& GetCpuThreadEditableTimeline(uint32 ThreadId) override;
@@ -186,6 +193,7 @@ private:
 
 	static const uint32 VerseTimelineIndex = 2;
 	TPagedArray<FVerseSamplePoint> VerseSamplePoints;
+	FVerseNativeCallSites VerseNativeCallSites;
 
 	// CPU
 

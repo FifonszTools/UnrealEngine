@@ -24,6 +24,7 @@
 #include "Insights/TimingProfiler/ViewModels/TimerNode.h"
 #include "Insights/TimingProfiler/ViewModels/TimerNodeHelper.h"
 #include "Insights/TimingProfiler/ViewModels/TimersViewColumnFactory.h"
+#include "Insights/TimingProfiler/ViewModels/VerseCallSites.h"
 #include "Insights/TimingProfiler/Widgets/STimersView.h"
 #include "Insights/TimingProfiler/Widgets/STimingProfilerWindow.h"
 
@@ -446,6 +447,11 @@ END_SLATE_FUNCTION_BUILD_OPTIMIZATION
 
 bool STimersViewTooltip::GetSource(const TSharedPtr<FTimerNode> TreeNodePtr, FText& OutSourcePrefix, FText& OutSourceSuffix)
 {
+	if (TreeNodePtr.IsValid() && GetVerseCallSiteSourceText(*TreeNodePtr, OutSourcePrefix, OutSourceSuffix))
+	{
+		return true;
+	}
+
 	bool bIsSourceFileValid = false;
 	if (TreeNodePtr.IsValid())
 	{

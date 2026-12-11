@@ -56,6 +56,7 @@
 #include "Insights/TimingProfiler/ViewModels/TimerNodeHelper.h"
 #include "Insights/TimingProfiler/ViewModels/TimersViewColumnFactory.h"
 #include "Insights/TimingProfiler/ViewModels/TimingExporter.h"
+#include "Insights/TimingProfiler/ViewModels/VerseCallSites.h"
 #include "Insights/TimingProfiler/ViewModels/VerseTimerName.h"
 #include "Insights/TimingProfiler/Widgets/SFrameTrack.h"
 #include "Insights/TimingProfiler/Widgets/STimersViewTooltip.h"
@@ -743,13 +744,7 @@ TSharedPtr<SWidget> STimersView::TreeView_GetMenuContent()
 			FSlateIcon(FAppStyle::Get().GetStyleSetName(), "Icons.FindInstance")
 		);
 
-		// Open Source in IDE
-		{
-			FString File;
-			uint32 Line = 0;
-			const bool bIsValidSource = bIsValidNode && SingleSelectedNode->GetSourceFileAndLine(File, Line);
-			AddOpenSourceMenuEntry(MenuBuilder, FTimersViewCommands::Get().Command_OpenSource, bIsValidSource, File, Line);
-		}
+		AddTimerNodeSourceMenuEntry(MenuBuilder, FTimersViewCommands::Get().Command_OpenSource, bIsValidNode ? SingleSelectedNode.Get() : nullptr);
 
 		MenuBuilder.AddMenuEntry
 		(
@@ -3020,6 +3015,18 @@ void STimersView::FinishAggregation()
 	}
 
 	ApplyAggregation(Aggregator->GetResultTable());
+
+	if (const FVerseCallSiteTable* VerseCallSites = Aggregator->GetResultVerseCallSites())
+	{
+		for (const uint32 NativeTimerId : VerseCallSites->GetNativeTimerIds())
+		{
+			if (const FTimerNodePtr NodePtr = GetTimerNode(NativeTimerId))
+			{
+				NodePtr->SetVerseCallSites(TArray<FVerseCallSite>(VerseCallSites->GetCallSites(NativeTimerId)));
+			}
+		}
+	}
+
 	Aggregator->ResetResults();
 
 	// Invalidate all tree table rows.

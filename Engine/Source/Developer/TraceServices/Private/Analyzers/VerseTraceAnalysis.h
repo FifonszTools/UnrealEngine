@@ -76,6 +76,7 @@ private:
 	TArray<uint32> LastSampleStack;
 	FSampleTiming LastSample;
 	uint32 NumSamples = 0;
+	uint32 NumNativeSamples = 0;
 	int32 MaxStackSize = 0;
 
 	TMap<uint32, uint32> Timers; // string id -> timer id

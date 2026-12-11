@@ -21,6 +21,8 @@
 namespace UE::Insights::TimingProfiler
 {
 
+class FVerseCallSiteTable;
+
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
 enum class ETimerAggregationMode
@@ -168,6 +170,8 @@ public:
 	virtual ~FTimerAggregator() = default;
 
 	const TraceServices::ITable<TraceServices::FTimingProfilerAggregatedStats>* GetResultTable() const;
+	/** The Verse native call sites of the aggregated interval; null when the Verse track isn't aggregated. */
+	const FVerseCallSiteTable* GetResultVerseCallSites() const;
 	void ResetResults();
 
 protected:

@@ -13,6 +13,9 @@
 // TraceInsightsCore
 #include "InsightsCore/Table/ViewModels/BaseTreeNode.h"
 
+// TraceInsights
+#include "Insights/TimingProfiler/ViewModels/VerseCallSites.h"
+
 namespace UE::Insights::TimingProfiler
 {
 
@@ -145,8 +148,13 @@ public:
 	const TraceServices::FTimingProfilerAggregatedStats& GetAggregatedStats() const { return AggregatedStats; }
 	TraceServices::FTimingProfilerAggregatedStats& GetAggregatedStats() { return AggregatedStats; }
 
+	/** Also forgets the Verse call sites, which belong to the same aggregation. */
 	void ResetAggregatedStats();
 	void SetAggregatedStats(const TraceServices::FTimingProfilerAggregatedStats& AggregatedStats);
+
+	/** The call sites the node's Open Call Site lists, most sampled first; empty when the node opens its own source instead. */
+	const TArray<FVerseCallSite>& GetVerseCallSites() const { return VerseCallSites; }
+	void SetVerseCallSites(TArray<FVerseCallSite> InVerseCallSites) { VerseCallSites = MoveTemp(InVerseCallSites); }
 
 	bool IsHotPath() const { return bIsHotPath; }
 	void SetIsHotPath(bool bOnOff) { bIsHotPath = bOnOff; }
@@ -180,6 +188,8 @@ private:
 
 	/** Aggregated stats. */
 	TraceServices::FTimingProfilerAggregatedStats AggregatedStats;
+
+	TArray<FVerseCallSite> VerseCallSites;
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
