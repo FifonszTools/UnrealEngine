@@ -26,7 +26,7 @@
 
 /**
  * Dynamic loading of external entities: a world opened with DontLoadExternalEntitiesTag (added by SceneGraph.EntityMetaData.Enabled with
- * SceneGraph.EntityMetaData.DontLoadExternalEntities) leaves the external children of its entities on disk. The scene is a prefab with children Alpha and Beta, placed once in the
+ * SceneGraph.EntityMetaData.DontLoadExternalEntities) leaves the external children of its entities on disk. The scene is a prefab with children Alpha, Beta and Gamma, placed once in the
  * level as Instance, whose children are saved as external files and whose Beta is deleted. Everything goes through a real save and
  * a cold reload; objects are resolved by name after each reload.
  */
@@ -39,6 +39,7 @@ BEGIN_DEFINE_SPEC(FEntityDynamicLoadingSpec, "SceneGraph.EntityDynamicLoading", 
 	int32 RunIndex = 0;
 	FString AlphaPackageName;
 	FString BetaRemovedPackageName;
+	FString GammaPackageName;
 
 	FString WorldPackageName() const { return RunRoot / TEXT("World"); }
 	FString PrefabPackageName() const { return RunRoot / TEXT("Prefab"); }
@@ -93,6 +94,7 @@ void FEntityDynamicLoadingSpec::CreateScene()
 	verse::entity* Root = CreateEntity(TEXT("PrefabRoot"));
 	CreateEntity(TEXT("Alpha"), Root);
 	CreateEntity(TEXT("Beta"), Root);
+	CreateEntity(TEXT("Gamma"), Root);
 	UEntityPrefab* Prefab = UE::SceneGraphUtil::CreateEmptyPrefab(TEXT("Prefab"), PrefabPackageName());
 	verse::entity* LeftoverInstance = UE::SceneGraphUtil::CreatePrefabFromEntity(Root, Prefab);
 	ALevelEntity::GetLevelEntityActorChecked(LeftoverInstance)->DestroyEntity(LeftoverInstance);
@@ -103,11 +105,13 @@ void FEntityDynamicLoadingSpec::CreateScene()
 	// Saving the prefab recompiles it, which replaces its instances: resolve again by name
 	verse::entity* Alpha = FindChild(GetInstance(), TEXT("Alpha"));
 	verse::entity* Beta = FindChild(GetInstance(), TEXT("Beta"));
-	if (!TestNotNull(TEXT("Alpha is in the instance"), Alpha) || !TestNotNull(TEXT("Beta is in the instance"), Beta))
+	verse::entity* Gamma = FindChild(GetInstance(), TEXT("Gamma"));
+	if (!TestNotNull(TEXT("Alpha is in the instance"), Alpha) || !TestNotNull(TEXT("Beta is in the instance"), Beta) || !TestNotNull(TEXT("Gamma is in the instance"), Gamma))
 	{
 		return;
 	}
 	AlphaPackageName = Alpha->GetPackage()->GetName();
+	GammaPackageName = Gamma->GetPackage()->GetName();
 	// A deleted inherited child is recorded by a placeholder package next to its siblings
 	BetaRemovedPackageName = FPaths::GetPath(Beta->GetPackage()->GetName()) / (Beta->GetArchetype()->GetName() + TEXT("_removed"));
 
@@ -250,6 +254,16 @@ void FEntityDynamicLoadingSpec::Define()
 				TestEqual(TEXT("Alpha is in its own package"), Alpha->GetPackage()->GetName(), AlphaPackageName);
 			}
 			TestNull(TEXT("Beta is still deleted"), FindChild(Instance, TEXT("Beta")));
+		});
+
+		It(TEXT("keeps skipping the external entities after a save"), [this]()
+		{
+			Reload(/*bSkipExternalEntities*/ true);
+			SaveRun();
+
+			// Saving the world drops its linker, and the tag with it: loading Alpha imports the world, which gets a new linker without the tag
+			TestNotNull(TEXT("Alpha's package loads"), LoadPackage(nullptr, *AlphaPackageName, LOAD_None));
+			TestNull(TEXT("Gamma's package is not loaded"), FindPackage(nullptr, *GammaPackageName));
 		});
 
 		It(TEXT("loads the skipped child of a deleted entity, so its file is deleted with it"), [this]()

@@ -49,6 +49,7 @@
 #include "UObject/OverrideEventHelper.h"
 #include "UObject/PackageStructuredMetadata.h"
 #include "UObject/PropertyVisitor.h"
+#include "UObject/UObjectAnnotation.h"
 #include "UObject/UObjectHash.h"
 #include "UObject/UObjectGlobals.h"
 #include "UObject/UObjectThreadContext.h"
@@ -213,6 +214,29 @@ namespace verse
 
 #if WITH_EDITOR
 
+namespace UE::EntityPackage::Private
+{
+	// This annotation transfers the semantics of DontLoadExternalEntitiesTag into the package object, to protect against loss of the linker.
+	// Saving a package resets its linker (ResetLoadersForSave), so the next package importing it re-links it: a new linker, without context, binds
+	// the objects already in memory without reading them again. That linker must skip too, since nothing would add what it loads to its owner.
+	FUObjectAnnotationSparseBool DontLoadExternalEntitiesAnnotation;
+
+	// Called from every entity's PostLoad, which runs before its package can be saved. Could be called earlier, but that's an obvious spot for it.
+	void RecordSkippingExternalEntities(const FLinkerLoad& Linker)
+	{
+		if (Linker.GetInstancingContext().HasTag(GetDontLoadExternalEntitiesTag()))
+		{
+			DontLoadExternalEntitiesAnnotation.Set(Linker.LinkerRoot);
+		}
+	}
+
+	// The getter checks but the linker tag and the annotation, so it works before PostLoad is executed.
+	bool ShouldSkipExternalEntities(const FLinkerLoad& Linker)
+	{
+		return Linker.GetInstancingContext().HasTag(GetDontLoadExternalEntitiesTag()) || DontLoadExternalEntitiesAnnotation.Get(Linker.LinkerRoot);
+	}
+}
+
 class FEntityExternalObjectsOverrideHelper : public FExternalObjectsOverrideHelper
 {
 	public:
@@ -284,7 +308,7 @@ UObject* FEntityExternalObjectsOverrideHelper::GetEmptyPackageDummyEntityOuter(v
 
 void FEntityExternalObjectsOverrideHelper::ImportExternalOverrides(const FLinkerLoad& Linker, const FObjectExport& Export, TArray<FDynamicImport>& OutDynamicImports)
 {
-	if (Linker.GetInstancingContext().HasTag(UE::EntityPackage::GetDontLoadExternalEntitiesTag()))
+	if (UE::EntityPackage::Private::ShouldSkipExternalEntities(Linker))
 	{
 		// This package is marked to not load external entities, so skip
 		return;
@@ -700,7 +724,7 @@ struct FEntityPropertyArrayExternalOverrideHandler : public IClassPropertyArrayE
 
 			// Packages loaded with this tag skip their external entities entirely: injection did not add them as imports and nothing must load them
 			const FLinkerLoad* Linker = Entity ? Entity->GetLinker() : nullptr;
-			if (Linker && Linker->GetInstancingContext().HasTag(UE::EntityPackage::GetDontLoadExternalEntitiesTag()))
+			if (Linker && UE::EntityPackage::Private::ShouldSkipExternalEntities(*Linker))
 			{
 				FEntityExternalObjectsOverrideHelper Helper(Entity);
 				Helper.RemoveSkippedExternalEntities(Overrides);
@@ -2413,13 +2437,18 @@ void entity::PostLoad()
 {
 	Super::PostLoad();
 #if WITH_EDITOR	
+	if (const FLinkerLoad* Linker = GetLinker())
+	{
+		UE::EntityPackage::Private::RecordSkippingExternalEntities(*Linker);
+	}
+
 	// RF_HasDynamicImports triggers the importing of external entities during loading, much earlier than this. Only take the legacy path based on bSaveOwnedEntitiesAsExternalFiles if RF_HasDynamicImports is not present.
 	if (!HasAnyFlags(RF_HasDynamicImports))
 	{
 	    if (!IsTemplate())
 	    {
 		    // In PIE, PostLoad gets called but we already properly duplicated entities, so no need to do this (no linker in PIE).
-		    if (FLinkerLoad* OuterLinker = GetLinker(); OuterLinker && !OuterLinker->GetInstancingContext().HasTag(UE::EntityPackage::GetDontLoadExternalEntitiesTag()))
+		    if (FLinkerLoad* OuterLinker = GetLinker(); OuterLinker && !UE::EntityPackage::Private::ShouldSkipExternalEntities(*OuterLinker))
 		    {
 			    const bool IsLoadingPreSceneGraphExternalOwnedEntities = OuterLinker->CustomVer(FFortniteSeasonBranchObjectVersion::GUID) < FFortniteSeasonBranchObjectVersion::SceneGraphExternalOwnedEntities;
 			    			    
@@ -2479,7 +2508,7 @@ void entity::PostLoadSubobjects(FObjectInstancingGraph* OuterInstanceGraph)
 #if WITH_EDITOR
 	if (IsPackageExternal() && !IsTemplate())
 	{
-		if (FLinkerLoad* OuterLinker = GetLinker(); OuterLinker && !OuterLinker->GetInstancingContext().HasTag(UE::EntityPackage::GetDontLoadExternalEntitiesTag()))
+		if (FLinkerLoad* OuterLinker = GetLinker(); OuterLinker && !UE::EntityPackage::Private::ShouldSkipExternalEntities(*OuterLinker))
 		{
 			entity* ParentEntity = CastChecked<entity>(GetOuter());
 
