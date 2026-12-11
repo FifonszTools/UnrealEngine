@@ -3638,6 +3638,28 @@ namespace UnrealGameSync
 			return syncPaths.Select(x => project.ClientRootPath + x).ToList();
 		}
 
+		/// <summary>
+		/// The path of a folder of the workspace relative to its root, in the form of a sync path: "/Samples/Games/Lyra",
+		/// or "" for the root itself. Slicing FullName by the length of the root drops the leading separator when the root
+		/// is a drive root ("P:\", whose FullName keeps its trailing separator, unlike "D:\P4\Main"), which made
+		/// "EngineTest/..." and then "//client" + "EngineTest/..." (an invalid path) out of a workspace mounted on a drive.
+		/// </summary>
+		internal static string GetRelativeProjectPath(DirectoryReference rootDir, DirectoryInfo projectDir)
+		{
+			string relativePath = Path.GetRelativePath(rootDir.FullName, projectDir.FullName);
+			return (relativePath == ".") ? "" : "/" + relativePath.Replace('\\', '/');
+		}
+
+		/// <summary>
+		/// Whether a sync path from GetRelativeProjectPath is in the /Templates folder, whose projects are synced all together.
+		/// The whole folder name must match: "/TemplatesExtra/Game" is a project of its own.
+		/// </summary>
+		internal static bool IsInTemplatesFolder(string relativeProjectPath)
+		{
+			return relativeProjectPath.Equals("/Templates", StringComparison.OrdinalIgnoreCase)
+				|| relativeProjectPath.StartsWith("/Templates/", StringComparison.OrdinalIgnoreCase);
+		}
+
 #pragma warning disable IDE0060 // Remove unused parameter
 		public static List<string> GetRelativeSyncPaths(ProjectInfo project, WorkspaceUpdateOptions options, IReadOnlyList<string>? syncFilter, ISet<string> additionalPathsToSync, ISet<string> baseContentPaths)
 #pragma warning restore IDE0060 // Remove unused parameter
@@ -3690,9 +3712,9 @@ namespace UnrealGameSync
 							if (file.Name.EndsWith(".uproject", System.StringComparison.OrdinalIgnoreCase))
 							{
 								bIsProjectDir = true;
-								string relativeProjectPath = currentDir.FullName.Substring(project.LocalRootPath.FullName.Length).Replace('\\', '/');
+								string relativeProjectPath = GetRelativeProjectPath(project.LocalRootPath, currentDir);
 
-								if (relativeProjectPath.StartsWith("/Templates", System.StringComparison.OrdinalIgnoreCase))
+								if (IsInTemplatesFolder(relativeProjectPath))
 								{
 									// Special handling for /Templates: this directory contains lots of projects and we don't want to add 40 or so individual
 									// template directories to the sync filter. If at least one template is present, sync all of them.
