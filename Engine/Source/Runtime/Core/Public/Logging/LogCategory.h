@@ -4,6 +4,8 @@
 #pragma once
 
 #include "CoreTypes.h"
+#include "Algo/Compare.h"
+#include "Containers/StringView.h"
 #include "Logging/LogTrace.h"
 #include "Logging/LogVerbosity.h"
 #include "Misc/Build.h"
@@ -24,6 +26,38 @@ namespace UE::Logging::Private
 
 class FLogSuppressionImplementation;
 
+/** Selects the FLogCategoryBase constructors that skip the runtime name check. */
+struct FUncheckedNameTag
+{
+};
+
+/**
+ * Whether Name is a word that Log commands read as a keyword.
+ * Lowers by hand, because Core's case-insensitive compares (FCString::Stricmp, TChar::ToLower) are not constexpr.
+ */
+template <typename CharType>
+constexpr bool IsLogCommandKeyword(TStringView<CharType> Name)
+{
+	constexpr auto EqualsLowered = [](CharType Char, ANSICHAR KeywordChar)
+		{
+			const CharType Lower = ((Char >= 'A' && Char <= 'Z') ? static_cast<CharType>(Char + ('a' - 'A')) : Char);
+			return Lower == KeywordChar;
+		};
+
+	constexpr FAnsiStringView Keywords[] =
+		{ ANSITEXTVIEW("log"), ANSITEXTVIEW("global"), ANSITEXTVIEW("bootglobal"), ANSITEXTVIEW("reset"), ANSITEXTVIEW("list") };
+	for (const FAnsiStringView Keyword : Keywords)
+	{
+		// Whole-name match only, so a name that starts with a keyword, such as Logs, is not reported.
+		if (Algo::Compare(Name, Keyword, EqualsLowered))
+		{
+			return true;
+		}
+	}
+
+	return false;
+}
+
 } // UE::Logging::Private
 
 /** Base class for all log categories. */
@@ -31,6 +65,9 @@ struct FLogCategoryBase
 {
 	/**
 	 * Constructor, registers with the log suppression system and sets up the default values.
+	 * Outside Shipping, logs a warning for a name that Log commands cannot address,
+	 * unless CompileTimeVerbosity is NoLogging, because such a category never registers.
+	 * For a dotted name, use DECLARE_LOG_SUBCATEGORY_EXTERN instead.
 	 *
 	 * @param CategoryName           Name of the category.
 	 * @param DefaultVerbosity       Default verbosity used to filter this category at runtime.
@@ -40,6 +77,9 @@ struct FLogCategoryBase
 
 	/**
 	 * Constructor, registers with the log suppression system and sets up the default values.
+	 * Outside Shipping, logs a warning for a name that Log commands cannot address,
+	 * unless CompileTimeVerbosity is NoLogging, because such a category never registers.
+	 * For a dotted name, use DECLARE_LOG_SUBCATEGORY_EXTERN instead.
 	 *
 	 * @param CategoryName           Name of the category.
 	 * @param DefaultVerbosity       Default verbosity used to filter this category at runtime.
@@ -75,9 +115,25 @@ struct FLogCategoryBase
 	/** Gets the compile time verbosity. */
 	inline ELogVerbosity::Type GetCompileTimeVerbosity() const { return CompileTimeVerbosity; }
 
+protected:
+	/**
+	 * Constructor that skips the runtime name check, for a caller that has already checked the name.
+	 * The log category macros check it at compile time, since a C++ identifier cannot hold a banned character,
+	 * a static_assert rejects the keywords, and only the subcategory macros insert a dot.
+	 */
+	UE_API FLogCategoryBase(const ANSICHAR* CategoryName, ELogVerbosity::Type DefaultVerbosity,
+		ELogVerbosity::Type CompileTimeVerbosity, UE::Logging::Private::FUncheckedNameTag);
+
 private:
 	friend class UE::Logging::Private::FLogSuppressionImplementation;
 	friend class FLogScopedVerbosityOverride;
+
+	/**
+	 * Shared by the other constructors. The public ones check the name after it runs.
+	 * The tag only keeps it apart from the public constructor with the same parameters.
+	 */
+	FLogCategoryBase(const FLogCategoryName& CategoryName, ELogVerbosity::Type DefaultVerbosity,
+		ELogVerbosity::Type CompileTimeVerbosity, UE::Logging::Private::FUncheckedNameTag);
 
 	/** Internal call to set up the working verbosity from the boot time default. */
 	void ResetFromDefault();
@@ -119,6 +175,12 @@ struct FLogCategory : public FLogCategoryBase
 		: FLogCategoryBase(InCategoryName, InDefaultVerbosity, CompileTimeVerbosity)
 	{
 	}
+
+protected:
+	UE_FORCEINLINE_HINT FLogCategory(const ANSICHAR* InCategoryName, UE::Logging::Private::FUncheckedNameTag Tag)
+		: FLogCategoryBase(InCategoryName, InDefaultVerbosity, CompileTimeVerbosity, Tag)
+	{
+	}
 };
 
 #if NO_LOGGING
@@ -139,7 +201,9 @@ struct FLogCategory : public FLogCategoryBase
 		{ \
 			static_assert(::ELogVerbosity::DefaultVerbosity <= ::ELogVerbosity::CompileTimeVerbosity, \
 				"Default verbosity of log category " #CategoryName " cannot be higher than its compile time verbosity."); \
-			UE_FORCEINLINE_HINT FLogCategory##CategoryName() : FLogCategory(TEXT(#CategoryName)) {} \
+			static_assert(!::UE::Logging::Private::IsLogCommandKeyword(ANSITEXTVIEW(#CategoryName)), \
+				"Log category " #CategoryName " is named like a Log command keyword (see IsLogCommandKeyword)."); \
+			UE_FORCEINLINE_HINT FLogCategory##CategoryName() : FLogCategory(#CategoryName, ::UE::Logging::Private::FUncheckedNameTag()) {} \
 		} CategoryName;
 
 	/**

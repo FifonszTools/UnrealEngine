@@ -41,18 +41,55 @@ struct FLogCategoryPtrs
 	}
 };
 
+#if !UE_BUILD_SHIPPING && !NO_LOGGING
+void WarnAboutBadCategoryName(FName Name)
+{
+	const FString NameString = Name.ToString();
+
+	// A dot is the one banned character that has a supported form, so its warning names that form.
+	if (NameString.Contains(TEXT(".")))
+	{
+		UE_LOGF(LogHAL, Warning,
+			"Log category '%ls' has a dotted name, use DECLARE_LOG_SUBCATEGORY_EXTERN to declare it instead",
+			*NameString);
+	}
+	else
+	{
+		UE_LOGF(LogHAL, Warning,
+			"Log category '%ls' has a name that Log commands cannot address (see IsLogCommandKeyword and CheckLogCategoryContainsBannedChar).",
+			*NameString);
+	}
+}
+#endif // !UE_BUILD_SHIPPING && !NO_LOGGING
+
 } // namespace
 
 /** A "fake" logging category that is used as a proxy for changing all categories **/
 static const FLogCategoryBase& GetGlobalVerbosity()
 {
-	static FLogCategoryBase GlobalVerbosity(TEXT("Global"), ELogVerbosity::All, ELogVerbosity::All);
+	// The unchecked constructor, because "Global" is a Log command keyword which the public constructors warn about.
+	struct FGlobalVerbosityCategory : public FLogCategoryBase
+	{
+		FGlobalVerbosityCategory() : FLogCategoryBase("Global", ELogVerbosity::All, ELogVerbosity::All, FUncheckedNameTag())
+		{
+		}
+	};
+
+	static FGlobalVerbosityCategory GlobalVerbosity;
 	return GlobalVerbosity;
 }
 /** A "fake" logging category that is used as a proxy for changing the default of all categories at boot time. **/
 static const FLogCategoryBase& GetBootGlobalVerbosity()
 {
-	static FLogCategoryBase BootGlobalVerbosity(TEXT("BootGlobal"), ELogVerbosity::All, ELogVerbosity::All);
+	// The unchecked constructor, because "BootGlobal" is a Log command keyword which the public constructors warn about.
+	struct FBootGlobalVerbosityCategory : public FLogCategoryBase
+	{
+		FBootGlobalVerbosityCategory() : FLogCategoryBase("BootGlobal", ELogVerbosity::All, ELogVerbosity::All, FUncheckedNameTag())
+		{
+		}
+	};
+
+	static FBootGlobalVerbosityCategory BootGlobalVerbosity;
 	return BootGlobalVerbosity;
 }
 
@@ -457,6 +494,21 @@ void FLogSuppressionImplementation::DisassociateSuppress(FLogCategoryBase* Desti
 	}
 }
 
+#if !UE_BUILD_SHIPPING && !NO_LOGGING
+void FLogSuppressionImplementation::ReportBadCategoryName(FName Name)
+{
+	FLogSuppressionImplementation& Implementation = TLazySingleton<FLogSuppressionImplementation>::Get();
+	if (Implementation.bInitialized)
+	{
+		WarnAboutBadCategoryName(Name);
+	}
+	else
+	{
+		Implementation.PendingBadCategoryNames.Add(Name);
+	}
+}
+#endif // !UE_BUILD_SHIPPING && !NO_LOGGING
+
 void FLogSuppressionImplementation::OnConfigSectionsChanged(const FString& IniFilename, const TSet<FString>& SectionNames)
 {
 	if (IniFilename == GEngineIni && SectionNames.Contains(TEXT("Core.Log")))
@@ -550,6 +602,15 @@ void FLogSuppressionImplementation::ProcessConfigAndCommandLine()
 	}
 
 	bInitialized = true;
+
+#if !UE_BUILD_SHIPPING && !NO_LOGGING
+	for (const FName Name : PendingBadCategoryNames)
+	{
+		WarnAboutBadCategoryName(Name);
+	}
+
+	PendingBadCategoryNames.Empty();
+#endif // !UE_BUILD_SHIPPING && !NO_LOGGING
 }
 
 const FLogCategoryBase* FLogSuppressionImplementation::FindCategory(const FName& Name) const

@@ -25,6 +25,20 @@ class FLogSuppressionImplementation: public FLogSuppressionInterface, private FS
 {
 	enum { NumInlineCategories = 256 };
 
+#if !UE_BUILD_SHIPPING && !NO_LOGGING
+public:
+	/**
+	 * Warns about a category name that Log commands cannot address.
+	 * A category constructed during static initialization can come before LogHAL and the output devices exist,
+	 * so its warning waits for the first ProcessConfigAndCommandLine.
+	 */
+	static void ReportBadCategoryName(FName Name);
+
+private:
+	/** Bad names of directly constructed categories, held until the first ProcessConfigAndCommandLine. */
+	TArray<FName> PendingBadCategoryNames;
+#endif // !UE_BUILD_SHIPPING && !NO_LOGGING
+
 	/** Categories waiting to be added to ReverseAssociations */
 	TArray<FLogCategoryBase*, TInlineAllocator<NumInlineCategories>> PendingAssociations;
 

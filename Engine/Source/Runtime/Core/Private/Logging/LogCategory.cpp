@@ -6,6 +6,8 @@
 #include "Containers/UnrealString.h"
 #include "CoreGlobals.h"
 #include "HAL/PlatformMisc.h"
+#include "Logging/LogSubcategory.h"
+#include "Logging/LogSuppressionImplementation.h"
 #include "Logging/LogSuppressionInterface.h"
 #include "Logging/LogTrace.h"
 #include "Math/UnrealMathUtility.h"
@@ -13,7 +15,48 @@
 #include "Misc/CoreDelegates.h"
 #include "Misc/OutputDeviceRedirector.h"
 
+#if !UE_BUILD_SHIPPING && !NO_LOGGING
+namespace UE::Logging::Private
+{
+
+namespace
+{
+
+bool IsBadLogCategoryName(FName Name)
+{
+	const FNameBuilder NameBuilder(Name);
+	const FStringView NameView = NameBuilder.ToView();
+	return IsLogCommandKeyword(NameView) || CheckLogCategoryContainsBannedChar(NameView);
+}
+
+} // namespace
+
+} // UE::Logging::Private
+#endif // !UE_BUILD_SHIPPING && !NO_LOGGING
+
 FLogCategoryBase::FLogCategoryBase(const FLogCategoryName& InCategoryName, ELogVerbosity::Type InDefaultVerbosity, ELogVerbosity::Type InCompileTimeVerbosity)
+	: FLogCategoryBase(InCategoryName, InDefaultVerbosity, InCompileTimeVerbosity, UE::Logging::Private::FUncheckedNameTag())
+{
+#if !UE_BUILD_SHIPPING && !NO_LOGGING
+	// A category with nothing compiled in never registers, so no Log command needs to address it.
+	if (CompileTimeVerbosity > ELogVerbosity::NoLogging)
+	{
+		const FName Name(CategoryName);
+		if (UE::Logging::Private::IsBadLogCategoryName(Name))
+		{
+			UE::Logging::Private::FLogSuppressionImplementation::ReportBadCategoryName(Name);
+		}
+	}
+#endif // !UE_BUILD_SHIPPING && !NO_LOGGING
+}
+
+FORCENOINLINE FLogCategoryBase::FLogCategoryBase(const TCHAR* InCategoryName, ELogVerbosity::Type InDefaultVerbosity, ELogVerbosity::Type InCompileTimeVerbosity)
+	: FLogCategoryBase(FLogCategoryName{InCategoryName}, InDefaultVerbosity, InCompileTimeVerbosity)
+{
+}
+
+FLogCategoryBase::FLogCategoryBase(const FLogCategoryName& InCategoryName, ELogVerbosity::Type InDefaultVerbosity,
+	ELogVerbosity::Type InCompileTimeVerbosity, UE::Logging::Private::FUncheckedNameTag)
 	: DefaultVerbosity(InDefaultVerbosity)
 	, CompileTimeVerbosity(InCompileTimeVerbosity)
 	, CategoryName(InCategoryName)
@@ -30,8 +73,9 @@ FLogCategoryBase::FLogCategoryBase(const FLogCategoryName& InCategoryName, ELogV
 	checkSlow(!(Verbosity & ELogVerbosity::BreakOnLog)); // this bit is factored out of this variable, always
 }
 
-FORCENOINLINE FLogCategoryBase::FLogCategoryBase(const TCHAR* InCategoryName, ELogVerbosity::Type InDefaultVerbosity, ELogVerbosity::Type InCompileTimeVerbosity)
-	: FLogCategoryBase(FLogCategoryName{InCategoryName}, InDefaultVerbosity, InCompileTimeVerbosity)
+FORCENOINLINE FLogCategoryBase::FLogCategoryBase(const ANSICHAR* InCategoryName, ELogVerbosity::Type InDefaultVerbosity,
+	ELogVerbosity::Type InCompileTimeVerbosity, UE::Logging::Private::FUncheckedNameTag Tag)
+	: FLogCategoryBase(FLogCategoryName{InCategoryName}, InDefaultVerbosity, InCompileTimeVerbosity, Tag)
 {
 }
 
