@@ -2,7 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "NiagaraComponent.h"
-#include "Async/UniqueLock.h"
+#include "AutoRTFM.h"
 #include "RHIDefinitions.h"
 #include "Engine/CollisionProfile.h"
 #include "Engine/Level.h"
@@ -70,6 +70,28 @@ namespace NiagaraComponentPrivate
 		const UNiagaraComponent* Template = nullptr;
 	};
 	thread_local TArray<FTemplateCopy, TInlineAllocator<4>> TemplateCopies;
+
+	// Holds a template's copy mutex exclusively, outside any AutoRTFM transaction. A transactionally safe mutex would keep it until
+	// the transaction ends, across loads that wait on the loader threads this blocks.
+	struct FTemplateCopyUniqueLock
+	{
+		explicit FTemplateCopyUniqueLock(UE::FSharedMutex& InMutex)
+			: Mutex(InMutex)
+		{
+			UE_AUTORTFM_OPEN{ Mutex.Lock(); };
+			AutoRTFM::PushOnAbortHandler(this, [LockedMutex = &Mutex]() { LockedMutex->Unlock(); });
+		}
+
+		~FTemplateCopyUniqueLock()
+		{
+			AutoRTFM::PopOnAbortHandler(this);
+			UE_AUTORTFM_OPEN{ Mutex.Unlock(); };
+		}
+
+		UE_NONCOPYABLE(FTemplateCopyUniqueLock)
+
+		UE::FSharedMutex& Mutex;
+	};
 
 #if WITH_EDITOR
 	float bFakePSODelay = 0.0f;
@@ -3445,7 +3467,7 @@ void UNiagaraComponent::PostLoad()
 #endif
 
 	// Taken after loading anything else, since loader threads waiting on it may hold what that load needs.
-	UE::TUniqueLock TemplateCopyLock(TemplateCopyMutex);
+	NiagaraComponentPrivate::FTemplateCopyUniqueLock TemplateCopyLock(TemplateCopyMutex);
 
 	OverrideParameters.PostLoad(this);
 	OverrideParameters.SanityCheckData();
