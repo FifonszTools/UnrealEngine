@@ -1194,11 +1194,19 @@ namespace verse {
  */
 enum class EEntityOperationType : uint8
 {
-	AddEntity,
-	RemoveEntity,
-	AddComponent,
-	RemoveComponent,
+	Entity,
+	Component,
 	Lambda,
+	Unset
+};
+
+/**
+ * Whether an entity or component operation adds or removes its object. Lambda operations leave it Unset.
+ */
+enum class EEntityOperationAction : uint8
+{
+	Add,
+	Remove,
 	Unset
 };
 
@@ -1219,16 +1227,28 @@ static const TCHAR* LexToString(const EEntityOperationType EntityOperationType)
 {
 	switch (EntityOperationType)
 	{
-	case EEntityOperationType::AddEntity:			return TEXT("AddEntity");
-	case EEntityOperationType::RemoveEntity:		return TEXT("RemoveEntity");
-	case EEntityOperationType::AddComponent:		return TEXT("AddComponent");
-	case EEntityOperationType::RemoveComponent:		return TEXT("RemoveComponent");
-	case EEntityOperationType::Lambda:				return TEXT("Lambda");
+	case EEntityOperationType::Entity:			return TEXT("Entity");
+	case EEntityOperationType::Component:		return TEXT("Component");
+	case EEntityOperationType::Lambda:			return TEXT("Lambda");
 	default:
 		ensureMsgf(false, TEXT("Unhandled operation type: %d"), EnumToUnderlyingType(EntityOperationType));
 	}
 
 	return TEXT("Unhandled operation type");
+}
+
+static const TCHAR* LexToString(const EEntityOperationAction EntityOperationAction)
+{
+	switch (EntityOperationAction)
+	{
+	case EEntityOperationAction::Add:			return TEXT("Add");
+	case EEntityOperationAction::Remove:		return TEXT("Remove");
+	case EEntityOperationAction::Unset:			return TEXT("Unset");
+	default:
+		ensureMsgf(false, TEXT("Unhandled operation action: %d"), EnumToUnderlyingType(EntityOperationAction));
+	}
+
+	return TEXT("Unhandled operation action");
 }
 
 /**
@@ -1258,25 +1278,22 @@ static void GetRequiredNotifications(const EEntityNotificationState State, bool&
 		|| State == EEntityNotificationState::RemovedFromScene;
 }
 
-static bool IsComponentOperation(EEntityOperationType OperationType)
-{
-	return OperationType == EEntityOperationType::AddComponent || OperationType == EEntityOperationType::RemoveComponent;
-}
-
 /**
  * Struct holding pending operations for a given entity
  */
 struct FEntityPendingOperation
 {
-	explicit FEntityPendingOperation(TNotNull<UObject*> InObject, const EEntityOperationType InType, const EEntityOperationMode InMode = EEntityOperationMode::Single)
+	explicit FEntityPendingOperation(TNotNull<UObject*> InObject, const EEntityOperationType InType, const EEntityOperationAction InAction, const EEntityOperationMode InMode = EEntityOperationMode::Single)
 		: Object(InObject)
 		, Type(InType)
+		, Action(InAction)
 		, Mode(InMode)
 	{
 	}
 
-	explicit FEntityPendingOperation(const EEntityOperationType InType, const EEntityOperationMode InMode = EEntityOperationMode::Single)
+	explicit FEntityPendingOperation(const EEntityOperationType InType, const EEntityOperationAction InAction, const EEntityOperationMode InMode = EEntityOperationMode::Single)
 		: Type(InType)
+		, Action(InAction)
 		, Mode(InMode)
 	{
 	}
@@ -1292,6 +1309,7 @@ struct FEntityPendingOperation
 		: Lambda(MoveTemp(Other.Lambda))
 		, Object(Other.Object)
 		, Type(Other.Type)
+		, Action(Other.Action)
 		, Mode(Other.Mode)
 		, NextPendingOperationIndex(Other.NextPendingOperationIndex)
 		, PrevPendingOperationIndex(Other.PrevPendingOperationIndex)
@@ -1303,15 +1321,16 @@ struct FEntityPendingOperation
 
 	bool operator ==(const FEntityPendingOperation& Other) const
 	{
-		return Object == Other.Object && Type == Other.Type;
+		return Object == Other.Object && Type == Other.Type && Action == Other.Action;
 	}
 
 	TUniquePtr<TFunction<void(TNotNull<entity*> Entity)>> Lambda;
 	UObject* Object = nullptr;
 	EEntityOperationType Type = EEntityOperationType::Unset;
+	EEntityOperationAction Action = EEntityOperationAction::Unset;
 	EEntityOperationMode Mode = EEntityOperationMode::Single;
 
-	// Links between the component operations (AddComponent and RemoveComponent) of one FEntityOperationList: the index of the next and the
+	// Links between the component operations (Add and Remove) of one FEntityOperationList: the index of the next and the
 	// previous component operation in PendingOperations, INDEX_NONE at either end. Lambda and entity operations are never linked.
 	// Set only by FEntityOperationList::Queue(); FEntityOperationList::StartNextOperation() reads them.
 	int32 NextPendingOperationIndex = INDEX_NONE;
@@ -1340,10 +1359,10 @@ struct FEntityOperationList
 
 	void Queue(FEntityPendingOperation&& Operation)
 	{
-		UE_LOGF(LogEntity, Verbose, "Entity '%ls(0x%p)' --> Queuing '%ls'", *GetNameSafe(Entity), (entity*)Entity, LexToString(Operation.Type));
+		UE_LOGF(LogEntity, Verbose, "Entity '%ls(0x%p)' --> Queuing '%ls %ls'", *GetNameSafe(Entity), (entity*)Entity, LexToString(Operation.Action), LexToString(Operation.Type));
 		PendingOperations.Emplace(MoveTemp(Operation));
 
-		if (IsComponentOperation(Operation.Type))
+		if (Operation.Type == EEntityOperationType::Component)
 		{
 			FEntityPendingOperation& LastOperation = PendingOperations.Last();
 			const int32 LastOperationIndex = PendingOperations.Num() - 1;
@@ -1363,7 +1382,7 @@ struct FEntityOperationList
 	FEntityPendingOperation StartNextOperation()
 	{
 		FEntityPendingOperation Operation = MoveTemp(PendingOperations[CurrOperationIndex++]);
-		if (IsComponentOperation(Operation.Type))
+		if (Operation.Type == EEntityOperationType::Component)
 		{
 			FirstComponentOperationIndex = Operation.NextPendingOperationIndex;
 		}
@@ -1528,7 +1547,7 @@ void ForEachPendingComponentOperation(TNotNull<const entity*> Entity, VisitorTyp
 	{
 		ForEachEntityOperation(Entity, [&Visitor](const FEntityPendingOperation& PendingOperation) -> EIteration
 		{
-			if (IsComponentOperation(PendingOperation.Type))
+			if (PendingOperation.Type == EEntityOperationType::Component)
 			{
 				return Visitor(PendingOperation);
 			}
@@ -1553,7 +1572,7 @@ void ForEachPendingComponentOperation(TNotNull<const entity*> Entity, VisitorTyp
 			while (OperationIndex != INDEX_NONE)
 			{
 				const FEntityPendingOperation& PendingOperation = Operations->PendingOperations[OperationIndex];
-				if (ensure(IsComponentOperation(PendingOperation.Type)))
+				if (ensure(PendingOperation.Type == EEntityOperationType::Component))
 				{
 					if (Visitor(PendingOperation) == EIteration::Break)
 					{
@@ -1592,7 +1611,7 @@ void ForEachPendingComponentOperationReverse(TNotNull<const entity*> Entity, Vis
 	{
 		ForEachEntityOperationReverse(Entity, [&Visitor](const FEntityPendingOperation& PendingOperation) -> EIteration
 		{
-			if (IsComponentOperation(PendingOperation.Type))
+			if (PendingOperation.Type == EEntityOperationType::Component)
 			{
 				return Visitor(PendingOperation);
 			}
@@ -1617,7 +1636,7 @@ void ForEachPendingComponentOperationReverse(TNotNull<const entity*> Entity, Vis
 			while (OperationIndex >= Operations->CurrOperationIndex)
 			{
 				const FEntityPendingOperation& PendingOperation = Operations->PendingOperations[OperationIndex];
-				if (ensure(IsComponentOperation(PendingOperation.Type)))
+				if (ensure(PendingOperation.Type == EEntityOperationType::Component))
 				{
 					if (Visitor(PendingOperation) == EIteration::Break)
 					{
@@ -1642,7 +1661,7 @@ void ForEachPendingComponentOperationReverse(TNotNull<const entity*> Entity, Vis
  */
 static bool IsComponentOperationPendingForEntity(TNotNull<const entity*> Entity, FEntityPendingOperation&& Operation)
 {
-	checkSlow(IsComponentOperation(Operation.Type));
+	checkSlow(Operation.Type == EEntityOperationType::Component);
 	if (!bUseComponentOperationLinks)
 	{
 		return IsOperationPendingForEntity(Entity, MoveTemp(Operation));
@@ -2126,9 +2145,13 @@ void entity::GetEntitiesImpl(TArray<TNonNullPtr<entity>>& Results, EEntityIterat
 		// Look for all pending operations that could affect the results
 		ForEachEntityOperation(this, [&Results, CallerPath, bEnforceAccessSpecifiers](const FEntityPendingOperation& Operation)
 		{
-			switch (Operation.Type)
+			if (Operation.Type != EEntityOperationType::Entity)
 			{
-			case EEntityOperationType::AddEntity:
+				return EIteration::Continue;
+			}
+			switch (Operation.Action)
+			{
+			case EEntityOperationAction::Add:
 				if (entity* PendingEntity = CastChecked<entity>(Operation.Object))
 				{
 					if (!bEnforceAccessSpecifiers || PendingEntity->IsDirectlyAccessible(*CallerPath))
@@ -2137,7 +2160,7 @@ void entity::GetEntitiesImpl(TArray<TNonNullPtr<entity>>& Results, EEntityIterat
 					}
 				}
 				break;
-			case EEntityOperationType::RemoveEntity:
+			case EEntityOperationAction::Remove:
 				if (entity* PendingEntity = CastChecked<entity>(Operation.Object))
 				{
 					Results.Remove(PendingEntity);
@@ -2266,9 +2289,14 @@ void entity::GetComponentsImpl(TArray<TNonNullPtr<component>>& Results, EEntityI
 		// Look for all pending operations that could affect the results
 		auto ApplyPendingOperation = [&Results, CallerPath, bEnforceAccessSpecifiers](const FEntityPendingOperation& Operation) -> EIteration
 		{
-			switch (Operation.Type)
+			if (Operation.Type != EEntityOperationType::Component)
 			{
-			case EEntityOperationType::AddComponent:
+				return EIteration::Continue;
+			}
+
+			switch (Operation.Action)
+			{
+			case EEntityOperationAction::Add:
 			{
 				component* PendingComponent = CastChecked<component>(Operation.Object);
 
@@ -2278,7 +2306,7 @@ void entity::GetComponentsImpl(TArray<TNonNullPtr<component>>& Results, EEntityI
 				}
 			}
 			break;
-			case EEntityOperationType::RemoveComponent:
+			case EEntityOperationAction::Remove:
 			{
 				component* PendingComponent = CastChecked<component>(Operation.Object);
 				Results.Remove(PendingComponent);
@@ -3451,60 +3479,74 @@ void entity::ProcessPendingOperations(const entity* Entity)
 {
 	ProcessEntityPendingOperations(Entity, [](TNotNull<entity*> EntityToProcess, const FEntityPendingOperation& Operation, TArray<TNotNull<entity*>>& BatchedEntities)
 	{
-		UE_LOGF(LogEntity, Verbose, "Entity '%ls(0x%p)' --> Processing pending '%ls'", *GetNameSafe(EntityToProcess), static_cast<entity*>(EntityToProcess), LexToString(Operation.Type));
+		UE_LOGF(LogEntity, Verbose, "Entity '%ls(0x%p)' --> Processing pending '%ls %ls'", *GetNameSafe(EntityToProcess), static_cast<entity*>(EntityToProcess), LexToString(Operation.Action), LexToString(Operation.Type));
 		switch (Operation.Type)
 		{
-		case EEntityOperationType::AddEntity:
+		case EEntityOperationType::Entity:
 		{
-			checkf(IsValid(Operation.Object), TEXT("Expecting a valid object here"));
-			TNotNull<entity*> EntityToAdd = CastChecked<entity>(Operation.Object);
-			checkf(IsValid(EntityToAdd), TEXT("Expecting a valid entity at this point"));
-
-			// Intentionally not calling AddEntitiesInternal since phases are already propagated,
-			// the only missing part was to add to the parent owned entities list.
-			checkf(!FEntitySerializedDataAccess::ContainsOwnedEntity(EntityToProcess, EntityToAdd), TEXT("Entity already exist in the list of entities"));
-			FEntitySerializedDataAccess::AddOwnedEntity(EntityToProcess, EntityToAdd);
-			break;
-		}
-		case EEntityOperationType::RemoveEntity:
-		{
-			checkf(IsValid(Operation.Object), TEXT("Expecting a valid object here"));
-			TNotNull<entity*> EntityToRemove = CastChecked<entity>(Operation.Object);
-
-			if (Operation.Mode == EEntityOperationMode::Single)
+			if (Operation.Action == EEntityOperationAction::Add)
 			{
-				EntityToProcess->RemoveEntityInternal(EntityToRemove);
+				checkf(IsValid(Operation.Object), TEXT("Expecting a valid object here"));
+				TNotNull<entity*> EntityToAdd = CastChecked<entity>(Operation.Object);
+				checkf(IsValid(EntityToAdd), TEXT("Expecting a valid entity at this point"));
+
+				// Intentionally not calling AddEntitiesInternal since phases are already propagated,
+				// the only missing part was to add to the parent owned entities list.
+				checkf(!FEntitySerializedDataAccess::ContainsOwnedEntity(EntityToProcess, EntityToAdd), TEXT("Entity already exist in the list of entities"));
+				FEntitySerializedDataAccess::AddOwnedEntity(EntityToProcess, EntityToAdd);
 			}
-			else // EEntityOperationMode::BatchInProgress, EEntityOperationMode::BatchDone
+			else if (Operation.Action == EEntityOperationAction::Remove)
 			{
-				BatchedEntities.Emplace(EntityToRemove);
-				if (Operation.Mode == EEntityOperationMode::BatchDone)
+				checkf(IsValid(Operation.Object), TEXT("Expecting a valid object here"));
+				TNotNull<entity*> EntityToRemove = CastChecked<entity>(Operation.Object);
+
+				if (Operation.Mode == EEntityOperationMode::Single)
 				{
-					EntityToProcess->RemoveEntitiesInternal(BatchedEntities);
-					BatchedEntities.Reset();
+					EntityToProcess->RemoveEntityInternal(EntityToRemove);
+				}
+				else // EEntityOperationMode::BatchInProgress, EEntityOperationMode::BatchDone
+				{
+					BatchedEntities.Emplace(EntityToRemove);
+					if (Operation.Mode == EEntityOperationMode::BatchDone)
+					{
+						EntityToProcess->RemoveEntitiesInternal(BatchedEntities);
+						BatchedEntities.Reset();
+					}
 				}
 			}
+			else
+			{
+				ensureMsgf(false, TEXT("Unhandled entity operation action: %s"), LexToString(Operation.Action));
+			}
 			break;
 		}
-		case EEntityOperationType::AddComponent:
+		case EEntityOperationType::Component:
 		{
-			checkf(IsValid(Operation.Object), TEXT("Expecting a valid object here"));
-			TNotNull<component*> ComponentToAdd = CastChecked<component>(Operation.Object);
-			checkf(IsValid(ComponentToAdd), TEXT("Expecting a valid component at this point"));
+			if (Operation.Action == EEntityOperationAction::Add)
+			{
+				checkf(IsValid(Operation.Object), TEXT("Expecting a valid object here"));
+				TNotNull<component*> ComponentToAdd = CastChecked<component>(Operation.Object);
+				checkf(IsValid(ComponentToAdd), TEXT("Expecting a valid component at this point"));
 
-			// Intentionally not calling AddComponentsInternal since phases are already propagated,
-			// the only missing part was to add to the parent owned components list.
-			UClass* Type = ComponentToAdd->GetClass();
-			const verse::component* ExistingComponent = FEntitySerializedDataAccess::FindComponentByClass(EntityToProcess, Type);
-			checkf(ExistingComponent == nullptr, TEXT("Component '%s' already exists '(0x%p)' on entity '%s(0x%p)'"), *Type->GetName(), ExistingComponent, *EntityToProcess->GetName(), NotNullGet(EntityToProcess));
+				// Intentionally not calling AddComponentsInternal since phases are already propagated,
+				// the only missing part was to add to the parent owned components list.
+				UClass* Type = ComponentToAdd->GetClass();
+				const verse::component* ExistingComponent = FEntitySerializedDataAccess::FindComponentByClass(EntityToProcess, Type);
+				checkf(ExistingComponent == nullptr, TEXT("Component '%s' already exists '(0x%p)' on entity '%s(0x%p)'"), *Type->GetName(), ExistingComponent, *EntityToProcess->GetName(), NotNullGet(EntityToProcess));
 
-			FEntitySerializedDataAccess::AddComponent(EntityToProcess, ComponentToAdd);
+				FEntitySerializedDataAccess::AddComponent(EntityToProcess, ComponentToAdd);
+			}
+			else if (Operation.Action == EEntityOperationAction::Remove)
+			{
+				checkf(IsValid(Operation.Object), TEXT("Expecting a valid object here"));
+				EntityToProcess->RemoveComponentInternal(CastChecked<component>(Operation.Object));
+			}
+			else
+			{
+				ensureMsgf(false, TEXT("Unhandled component operation action: %s"), LexToString(Operation.Action));
+			}
 			break;
 		}
-		case EEntityOperationType::RemoveComponent:
-			checkf(IsValid(Operation.Object), TEXT("Expecting a valid object here"));
-			EntityToProcess->RemoveComponentInternal(CastChecked<component>(Operation.Object));
-			break;
 		case EEntityOperationType::Lambda:
 			(*Operation.Lambda)(EntityToProcess);
 			break;
@@ -3662,7 +3704,7 @@ bool entity::AddEntitiesInternal(TArrayView<const TNotNull<entity*>> Entities, T
 		}
 
 		if (FEntitySerializedDataAccess::ContainsOwnedEntity(this, Entity) ||
-			IsOperationPendingForEntity(this, FEntityPendingOperation(Entity, EEntityOperationType::AddEntity)) )
+			IsOperationPendingForEntity(this, FEntityPendingOperation(Entity, EEntityOperationType::Entity, EEntityOperationAction::Add)))
 		{
 			// It is ok if the parent is not set if we are not Initialized yet (this can happen during reinstantiation)
 			if (!IsInitialized() && !Entity->GetParentNative())
@@ -3810,7 +3852,7 @@ bool entity::AddEntitiesInternal(TArrayView<const TNotNull<entity*>> Entities, T
 		{
 			if (bShouldQueueAdd)
 			{
-				QueueOperationForEntity(this, FEntityPendingOperation(Entity, EEntityOperationType::AddEntity));
+				QueueOperationForEntity(this, FEntityPendingOperation(Entity, EEntityOperationType::Entity, EEntityOperationAction::Add));
 			}
 			else
 			{
@@ -3917,7 +3959,7 @@ entity::EOperationResult entity::RemoveEntitiesInternal(TArrayView<const TNotNul
 		for (TNotNull<entity*> Entity : Entities)
 		{
 			if (FEntitySerializedDataAccess::ContainsOwnedEntity(this, Entity)
-					|| IsOperationPendingForEntity(this, FEntityPendingOperation(Entity, EEntityOperationType::AddEntity)))
+					|| IsOperationPendingForEntity(this, FEntityPendingOperation(Entity, EEntityOperationType::Entity, EEntityOperationAction::Add)))
 			{
 				EntitiesToQueue.Emplace(Entity);
 			}
@@ -3938,7 +3980,7 @@ entity::EOperationResult entity::RemoveEntitiesInternal(TArrayView<const TNotNul
 			for (TNotNull<entity*> Entity : EntitiesToQueue)
 			{
 				const EEntityOperationMode Mode = (Entity != EntitiesToQueue.Last()) ? EEntityOperationMode::BatchInProgress : EEntityOperationMode::BatchDone;
-				QueueOperationForEntity(this, FEntityPendingOperation(Entity, EEntityOperationType::RemoveEntity, Mode));
+				QueueOperationForEntity(this, FEntityPendingOperation(Entity, EEntityOperationType::Entity, EEntityOperationAction::Remove, Mode));
 			}
 		}
 		return Result;
@@ -4183,7 +4225,7 @@ void entity::AddComponentsInternal(TArrayView<const TNotNull<component*>> NewCom
 
 		if (IsProcessingOperation())
 		{
-			QueueOperationForEntity(this, FEntityPendingOperation(NewComponent, EEntityOperationType::AddComponent));
+			QueueOperationForEntity(this, FEntityPendingOperation(NewComponent, EEntityOperationType::Component, EEntityOperationAction::Add));
 		}
 		else
 		{
@@ -4394,7 +4436,7 @@ entity::EOperationResult entity::RemoveComponentsInternal(TArrayView<const TNotN
 		for (TNotNull<component*> Component : ComponentsToRemove)
 		{
 			if (FEntitySerializedDataAccess::ContainsComponent(this, Component)
-					|| IsComponentOperationPendingForEntity(this, FEntityPendingOperation(Component, EEntityOperationType::AddComponent)))
+					|| IsComponentOperationPendingForEntity(this, FEntityPendingOperation(Component, EEntityOperationType::Component, EEntityOperationAction::Add)))
 			{
 				ComponentsToQueue.Add(Component);
 			}
@@ -4415,7 +4457,7 @@ entity::EOperationResult entity::RemoveComponentsInternal(TArrayView<const TNotN
 			for (TNotNull<component*> Component : ComponentsToQueue)
 			{
 				const EEntityOperationMode Mode = (Component != ComponentsToQueue.Last()) ? EEntityOperationMode::BatchInProgress : EEntityOperationMode::BatchDone;
-				QueueOperationForEntity(this, FEntityPendingOperation(Component, EEntityOperationType::RemoveComponent, Mode));
+				QueueOperationForEntity(this, FEntityPendingOperation(Component, EEntityOperationType::Component, EEntityOperationAction::Remove, Mode));
 			}
 		}
 		return Result;
@@ -4550,13 +4592,16 @@ component* entity::GetComponentByClass(const UClass* ComponentClass) const
 		{
 			if (Operation.Object && Operation.Object->IsA(ComponentClass))
 			{
-				if (Operation.Type == EEntityOperationType::RemoveComponent)
+				if (Operation.Type == EEntityOperationType::Component)
 				{
-					Result = nullptr;
-				}
-				else if (Operation.Type == EEntityOperationType::AddComponent)
-				{
-					Result = CastChecked<component>(Operation.Object);
+					if (Operation.Action == EEntityOperationAction::Remove)
+					{
+						Result = nullptr;
+					}
+					else if (Operation.Action == EEntityOperationAction::Add)
+					{
+						Result = CastChecked<component>(Operation.Object);
+					}
 				}
 			}
 			return !Result.IsSet() ? EIteration::Continue : EIteration::Break;
