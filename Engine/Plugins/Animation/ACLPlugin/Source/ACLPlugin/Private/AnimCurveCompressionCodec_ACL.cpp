@@ -16,7 +16,6 @@
 #include "Animation/AnimSequence.h"
 #include "Animation/MorphTarget.h"
 #include "Engine/SkeletalMesh.h"
-#include "Rendering/SkeletalMeshLODModel.h"
 #include "Rendering/SkeletalMeshModel.h"
 
 THIRD_PARTY_INCLUDES_START
@@ -82,24 +81,19 @@ static TArray<float> GetMorphTargetMaxPositionDeltas(const FCompressibleAnimData
 		return MorphTargetMaxPositionDeltas;
 	}
 
-	const FSkeletalMeshModel* ImportedModel = MorphTargetSource->GetImportedModel();
-	const TMap<FName, FMorphTargetLODModel>* Lod0MorphTargets = (ImportedModel != nullptr && ImportedModel->LODModels.IsValidIndex(0))
-		? &ImportedModel->LODModels[0].MorphTargets
-		: nullptr;
-
 	for (int32 CurveIndex = 0; CurveIndex < NumCurves; ++CurveIndex)
 	{
 		float MaxDeltaPosition = 0.0f;
 
 		const FFloatCurve& Curve = AnimSeq.RawFloatCurves[CurveIndex];
-		if (Lod0MorphTargets != nullptr)
+		UMorphTarget* Target = MorphTargetSource->FindMorphTarget(Curve.GetName());
+		if (Target != nullptr)
 		{
-			if (const FMorphTargetLODModel* MorphModel = Lod0MorphTargets->Find(Curve.GetName()))
+			// This curve drives a morph target, find the largest displacement it can have
+			constexpr int32 LODIndex = 0;
+			for (const FMorphTargetDelta& Delta: Target->GetMorphTargetDeltas(LODIndex))
 			{
-				for (const FMorphTargetDelta& Delta : MorphModel->Vertices)
-				{
-					MaxDeltaPosition = FMath::Max(MaxDeltaPosition, Delta.PositionDelta.Size());
-				}
+				MaxDeltaPosition = FMath::Max(MaxDeltaPosition, Delta.PositionDelta.Size());
 			}
 		}
 
