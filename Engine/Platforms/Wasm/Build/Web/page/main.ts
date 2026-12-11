@@ -99,7 +99,9 @@ const uaData = (
 
 function frame(): { framed: boolean; parent: string } {
   const framed = attempt(() => window.self !== window.top, true);
-  return { framed, parent: framed ? (location.ancestorOrigins?.[0] ?? "") : "" };
+  // Firefox has no location.ancestorOrigins, though lib.dom types it as always present
+  const ancestors = (location as { ancestorOrigins?: DOMStringList }).ancestorOrigins;
+  return { framed, parent: framed ? (ancestors?.[0] ?? "") : "" };
 }
 
 function probeWebGl(): { renderer: string | null; fastContext: boolean | null } {
