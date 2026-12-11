@@ -2713,14 +2713,14 @@ void FDynamicMeshEditor::AppendTriangles(const FDynamicMesh3* SourceMesh, const 
 		}
 
 		int NewTriangleID = Mesh->AppendTriangle(NewTri, NewGroupID);
-		if (bComputeTriangleMap)
-		{
-			IndexMaps.SetTriangle(SourceTriangleID, NewTriangleID);
-		}
 		ResultOut.NewTriangles.Add(NewTriangleID);
 
 		if (NewTriangleID >= 0)
 		{
+			if (bComputeTriangleMap)
+			{
+				IndexMaps.SetTriangle(SourceTriangleID, NewTriangleID);
+			}
 			AppendTriangleAttributes(SourceMesh, SourceTriangleID, Mesh, NewTriangleID, IndexMaps, ResultOut);
 		}
 
