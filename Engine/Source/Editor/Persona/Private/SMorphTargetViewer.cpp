@@ -778,7 +778,7 @@ void SMorphTargetViewer::CreateMorphTargetList( const FString& SearchText )
 					? ImportedModel->LODModels[LodIndex].MorphTargets.Find(MorphTargetName)
 					: nullptr;
 				MorphLodInfos[LodIndex].bIsValidLodMorph = (LodMorph != nullptr && !LodMorph->Vertices.IsEmpty());
-				if (MorphLodInfos[LodIndex].bIsValidLodMorph)
+				if (LodMorph != nullptr && MorphLodInfos[LodIndex].bIsValidLodMorph)
 				{
 					const bool bIsGeneratedByEngine = LodMorph->SourceFilename.IsEmpty() && LodMorph->bGeneratedByEngine;
 					if (LodIndex > 0 && bIsGeneratedByEngine && SkeletalMesh->IsReductionActive(LodIndex))
