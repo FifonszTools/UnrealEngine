@@ -43,6 +43,7 @@ namespace Gauntlet
 			var ProfRawFiles = Directory.GetFiles(ArtifactPath, "*.profraw");
 			if (ProfRawFiles.Length == 0)
 			{
+				Horde.UpdateStepMessage(Horde.GauntletHordeStepMessage.MissingArtifacts);
 				throw new AutomationException(string.Format("Process exited cleanly but no .profraw PGO files were found in the output directory \"{0}\".", ArtifactPath));
 			}
 
