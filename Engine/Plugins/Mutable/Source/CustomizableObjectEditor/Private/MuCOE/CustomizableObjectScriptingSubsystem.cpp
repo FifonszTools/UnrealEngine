@@ -204,37 +204,20 @@ namespace UE::CustomizableObjectScripting::Private
 	/**
 	 * A path for an error message, in quotes. When the content browser shows its package at another path, that path follows, so
 	 * that a UEFN user can find it. Example: "'/Game/A/CO.CO' (shown as '/All/Game/A/CO')".
-	 * The path can be any text from a script. AssetScriptingUtils::ConvertToVirtualPath makes an FName of the virtual path, and an
-	 * FName longer than NAME_SIZE stops the editor. So this function calls the content browser's text conversion, without an FName.
 	 */
 	FString DescribePath(const FString& InternalPath)
 	{
 		const FString PackageName = FPackageName::ObjectPathToPackageName(InternalPath);
-		FString VirtualPath = PackageName;
-		if (UContentBrowserDataSubsystem* ContentBrowserData = IContentBrowserDataModule::Get().GetSubsystem())
-		{
-			TStringBuilder<FName::StringBufferSize> VirtualPathBuilder;
-			ContentBrowserData->ConvertInternalPathToVirtual(PackageName, VirtualPathBuilder);
-			if (VirtualPathBuilder.Len() > 0)
-			{
-				VirtualPath = VirtualPathBuilder.ToString();
-			}
-		}
-
+		const FString VirtualPath = AssetScriptingUtils::ConvertToVirtualPath(PackageName);
 		return VirtualPath == PackageName
 			? FString::Printf(TEXT("'%s'"), *InternalPath)
 			: FString::Printf(TEXT("'%s' (shown as '%s')"), *InternalPath, *VirtualPath);
 	}
 
 
-	/** An object's path for an error message, as DescribePath. For an object without an asset, e.g. a transient object, only its path. 'None' for null. */
+	/** An object's path for an error message, as DescribePath. For an object without an asset, e.g. a transient object, only its path. */
 	FString DescribeObjectPath(const UObject* Object)
 	{
-		if (!Object)
-		{
-			return TEXT("'None'");
-		}
-
 		return GetPermissionAsset(Object) ? DescribePath(Object->GetPathName()) : FString::Printf(TEXT("'%s'"), *Object->GetPathName());
 	}
 
@@ -418,8 +401,8 @@ namespace UE::CustomizableObjectScripting::Private
 		const UClass* Class = Cast<UClass>(Object);
 		if (Class && !UE::PropertyEditor::IsClassAllowed(Class))
 		{
-			RaiseError(ErrorCode::InvalidArgument, ArgumentName, FString::Printf(TEXT("Class %s is not available in this project: the project's class filter hides it."),
-				*DescribeObjectPath(Class)));
+			RaiseError(ErrorCode::InvalidArgument, ArgumentName, FString::Printf(TEXT("Class '%s' is not available in this project: the project's class filter hides it."),
+				*Class->GetPathName()));
 			return false;
 		}
 
@@ -1026,7 +1009,7 @@ namespace UE::CustomizableObjectScripting::Private
 		UEdGraph* Graph = Object->GetPrivate()->GetSource();
 		if (!Graph)
 		{
-			return Fail(RaiseError(ErrorCode::NotFound, ArgumentName, FString::Printf(TEXT("Customizable Object %s has no graph."), *DescribeObjectPath(Object))));
+			return Fail(RaiseError(ErrorCode::NotFound, ArgumentName, FString::Printf(TEXT("Customizable Object '%s' has no graph."), *Object->GetPathName())));
 		}
 
 		return Graph;
@@ -1062,8 +1045,8 @@ namespace UE::CustomizableObjectScripting::Private
 		const UCustomizableObjectMacro* Macro = Cast<UCustomizableObjectMacro>(ObjectOrMacro);
 		if (!Macro)
 		{
-			RaiseError(ErrorCode::InvalidArgument, TEXT("ObjectOrMacro"), FString::Printf(TEXT("%s is a %s, not a Customizable Object or a macro (GetMacro returns one)."),
-				*DescribeObjectPath(ObjectOrMacro), *ObjectOrMacro->GetClass()->GetName()));
+			RaiseError(ErrorCode::InvalidArgument, TEXT("ObjectOrMacro"), FString::Printf(TEXT("'%s' is a %s, not a Customizable Object or a macro (GetMacro returns one)."),
+				*ObjectOrMacro->GetPathName(), *ObjectOrMacro->GetClass()->GetName()));
 			return nullptr;
 		}
 
@@ -1087,7 +1070,7 @@ namespace UE::CustomizableObjectScripting::Private
 
 		if (!Macro->Graph)
 		{
-			RaiseError(ErrorCode::NotFound, TEXT("ObjectOrMacro"), FString::Printf(TEXT("Macro '%s' of %s has no graph."), *Macro->Name.ToString(), *DescribeObjectPath(Library)));
+			RaiseError(ErrorCode::NotFound, TEXT("ObjectOrMacro"), FString::Printf(TEXT("Macro '%s' of '%s' has no graph."), *Macro->Name.ToString(), *Library->GetPathName()));
 			return nullptr;
 		}
 
@@ -1883,8 +1866,8 @@ namespace UE::CustomizableObjectScripting::Private
 			}
 		}
 
-		RaiseError(ErrorCode::NotFound, ArgumentName, FString::Printf(TEXT("No macro '%s' in %s. Macros: %s"),
-			*MacroName, *DescribeObjectPath(&Library), *JoinNames(GetMacroNames(Library))));
+		RaiseError(ErrorCode::NotFound, ArgumentName, FString::Printf(TEXT("No macro '%s' in '%s'. Macros: %s"),
+			*MacroName, *Library.GetPathName(), *JoinNames(GetMacroNames(Library))));
 		return nullptr;
 	}
 
@@ -3166,8 +3149,8 @@ namespace UE::CustomizableObjectScripting::Private
 				if (!Reference->HasAnyFlags(RF_Public))
 				{
 					RaiseError(ErrorCode::InvalidArgument, ArgumentName, FString::Printf(
-						TEXT("Property '%s' references %s, which is private to package %s, so %s could not be saved. Reference an asset instead, or leave the property out."),
-						*Value.Key->GetName(), *DescribeObjectPath(Reference), *DescribePath(Reference->GetPackage()->GetName()), *DescribePath(Package->GetName())));
+						TEXT("Property '%s' references '%s', which is private to package '%s', so '%s' could not be saved. Reference an asset instead, or leave the property out."),
+						*Value.Key->GetName(), *Reference->GetPathName(), *Reference->GetPackage()->GetName(), *Package->GetName()));
 					return false;
 				}
 
@@ -3643,8 +3626,8 @@ namespace UE::CustomizableObjectScripting::Private
 			Names.Add(FString::Printf(TEXT("%s (\"%s\")"), *GroupNode->GetName(), *GroupName));
 		}
 
-		RaiseError(ErrorCode::NotFound, TEXT("ParentGroupNode"), FString::Printf(TEXT("No Group node '%s' in %s. Group nodes: %s"),
-			*GroupNodeName, *DescribeObjectPath(ParentObject), *JoinNames(Names)));
+		RaiseError(ErrorCode::NotFound, TEXT("ParentGroupNode"), FString::Printf(TEXT("No Group node '%s' in '%s'. Group nodes: %s"),
+			*GroupNodeName, *ParentObject->GetPathName(), *JoinNames(Names)));
 		return nullptr;
 	}
 
@@ -3664,8 +3647,8 @@ namespace UE::CustomizableObjectScripting::Private
 		{
 			if (Ancestor == Object)
 			{
-				RaiseError(ErrorCode::InvalidArgument, TEXT("ParentObject"), FString::Printf(TEXT("%s cannot be the parent of %s: it is the object itself or one of its children."),
-					*DescribeObjectPath(ParentObject), *DescribeObjectPath(Object)));
+				RaiseError(ErrorCode::InvalidArgument, TEXT("ParentObject"), FString::Printf(TEXT("'%s' cannot be the parent of '%s': it is the object itself or one of its children."),
+					*ParentObject->GetPathName(), *Object->GetPathName()));
 				return false;
 			}
 
@@ -3693,7 +3676,7 @@ namespace UE::CustomizableObjectScripting::Private
 		UCustomizableObjectNodeObject* BaseNode = Graph ? FindBaseObjectNode(Graph) : nullptr;
 		if (!BaseNode)
 		{
-			RaiseError(ErrorCode::NotFound, TEXT("Object"), FString::Printf(TEXT("Customizable Object %s has no base Object node."), *DescribeObjectPath(Object)));
+			RaiseError(ErrorCode::NotFound, TEXT("Object"), FString::Printf(TEXT("Customizable Object '%s' has no base Object node."), *GetPathNameSafe(Object)));
 			return false;
 		}
 
@@ -3881,8 +3864,8 @@ namespace UE::CustomizableObjectScripting::Private
 		UCustomizableObject* Object = Instance->GetCustomizableObject();
 		if (!Object)
 		{
-			const FString Error = RaiseError(ErrorCode::InvalidArgument, TEXT("Instance"), FString::Printf(TEXT("Instance %s has no Customizable Object. Set one with SetInstanceCustomizableObject."),
-				*DescribeObjectPath(Instance)));
+			const FString Error = RaiseError(ErrorCode::InvalidArgument, TEXT("Instance"), FString::Printf(TEXT("Instance '%s' has no Customizable Object. Set one with SetInstanceCustomizableObject."),
+				*Instance->GetPathName()));
 			if (OutError)
 			{
 				*OutError = Error;
@@ -4019,8 +4002,8 @@ namespace UE::CustomizableObjectScripting::Private
 
 		if (IsSavedObject(Instance) && (Value->GetPackage() == GetTransientPackage() || Value->HasAnyFlags(RF_Transient)))
 		{
-			RaiseError(ErrorCode::InvalidArgument, ArgumentName, FString::Printf(TEXT("%s is transient: instance %s could not be saved referencing it."),
-				*DescribeObjectPath(Value), *DescribeObjectPath(Instance)));
+			RaiseError(ErrorCode::InvalidArgument, ArgumentName, FString::Printf(TEXT("'%s' is transient: instance '%s' could not be saved referencing it."),
+				*Value->GetPathName(), *Instance->GetPathName()));
 			return false;
 		}
 
@@ -4063,8 +4046,8 @@ namespace UE::CustomizableObjectScripting::Private
 
 			if (!Reference->HasAnyFlags(RF_Public))
 			{
-				RaiseError(ErrorCode::InvalidArgument, ArgumentName, FString::Printf(TEXT("%s is private to package %s: instance %s could not be saved referencing it."),
-					*DescribeObjectPath(Reference), *DescribePath(Reference->GetPackage()->GetName()), *DescribeObjectPath(Instance)));
+				RaiseError(ErrorCode::InvalidArgument, ArgumentName, FString::Printf(TEXT("'%s' is private to package '%s': instance '%s' could not be saved referencing it."),
+					*Reference->GetPathName(), *Reference->GetPackage()->GetName(), *Instance->GetPathName()));
 				return false;
 			}
 
@@ -4539,8 +4522,8 @@ namespace UE::CustomizableObjectScripting::Private
 	{
 		if (!GraphTraversal::GetRootObject(Object))
 		{
-			RaiseError(ErrorCode::InvalidArgument, TEXT("Object"), FString::Printf(TEXT("Customizable Object %s cannot make automatic layout blocks: its chain of parents loops back to it. Make one of them a root object with SetParentObject."),
-				*DescribeObjectPath(Object)));
+			RaiseError(ErrorCode::InvalidArgument, TEXT("Object"), FString::Printf(TEXT("Customizable Object '%s' cannot make automatic layout blocks: its chain of parents loops back to it. Make one of them a root object with SetParentObject."),
+				*Object->GetPathName()));
 			return false;
 		}
 
@@ -5206,7 +5189,7 @@ UCustomizableObjectScriptingCompileAsyncResult* UCustomizableObjectScriptingSubs
 
 	if (Object->GetPrivate()->IsCookedForEditor())
 	{
-		return MakeErrorResult(RaiseError(ErrorCode::InvalidArgument, TEXT("Object"), FString::Printf(TEXT("Customizable Object %s is cooked and cannot be compiled."), *DescribeObjectPath(Object))));
+		return MakeErrorResult(RaiseError(ErrorCode::InvalidArgument, TEXT("Object"), FString::Printf(TEXT("Customizable Object '%s' is cooked and cannot be compiled."), *Object->GetPathName())));
 	}
 
 	// Requests are compiled as the Customizable Object system ticks, which it does not while Mutable is disabled: the result would
@@ -5223,7 +5206,7 @@ UCustomizableObjectScriptingCompileAsyncResult* UCustomizableObjectScriptingSubs
 	const UCustomizableObject* RootObject = GraphTraversal::GetRootObject(Object);
 	if (!RootObject)
 	{
-		return MakeErrorResult(RaiseError(ErrorCode::InvalidArgument, TEXT("Object"), FString::Printf(TEXT("Customizable Object %s cannot be compiled: its chain of parents loops back to it. Make one of them a root object with SetParentObject."), *DescribeObjectPath(Object))));
+		return MakeErrorResult(RaiseError(ErrorCode::InvalidArgument, TEXT("Object"), FString::Printf(TEXT("Customizable Object '%s' cannot be compiled: its chain of parents loops back to it. Make one of them a root object with SetParentObject."), *Object->GetPathName())));
 	}
 
 	UCustomizableObjectScriptingCompileAsyncResult* AsyncResult = NewObject<UCustomizableObjectScriptingCompileAsyncResult>();
@@ -6779,9 +6762,9 @@ FCustomizableObjectScriptingNodeInfo UCustomizableObjectScriptingSubsystem::SetE
 			}
 
 			RaiseError(Match ? ErrorCode::InvalidArgument : ErrorCode::NotFound, TEXT("ExposePinNodeName"), FString::Printf(
-				TEXT("'%s' %s. Expose Pin nodes of PinType '%s' in %s: %s"), *ExposePinNodeName,
+				TEXT("'%s' %s. Expose Pin nodes of PinType '%s' in '%s': %s"), *ExposePinNodeName,
 				Match ? *FString::Printf(TEXT("has PinType '%s', not '%s'"), *(*Match)->PinType.ToString(), *Node->PinType.ToString()) : TEXT("is not an Expose Pin node of SourceObject"),
-				*Node->PinType.ToString(), *DescribeObjectPath(SourceObject), *JoinNames(Names)));
+				*Node->PinType.ToString(), *SourceObject->GetPathName(), *JoinNames(Names)));
 			return {};
 		}
 
@@ -6981,8 +6964,8 @@ UCustomizableObjectInstance* UCustomizableObjectScriptingSubsystem::CreateCustom
 		UCustomizableObjectInstance::StaticClass()->GetClassPathName());
 	if (!IsSavedObject(Object))
 	{
-		RaiseError(ErrorCode::InvalidArgument, TEXT("Object"), FString::Printf(TEXT("%s is transient: instance %s could not be saved referencing it."),
-			*DescribeObjectPath(Object), *DescribePath(PackageName)));
+		RaiseError(ErrorCode::InvalidArgument, TEXT("Object"), FString::Printf(TEXT("'%s' is transient: instance '%s' could not be saved referencing it."),
+			*Object->GetPathName(), *PackageName));
 		return nullptr;
 	}
 
@@ -7139,8 +7122,8 @@ void UCustomizableObjectScriptingSubsystem::RandomizeInstanceParameters(UCustomi
 	// The only function that needs it: the values are drawn for the compiled object's parameters, which only it knows
 	if (!Object->IsCompiled())
 	{
-		RaiseError(ErrorCode::InvalidArgument, TEXT("Instance"), FString::Printf(TEXT("Customizable Object %s of instance %s is not compiled: its parameters, which random values are drawn for, are unknown. Compile it first (CompileCustomizableObject)."),
-			*DescribeObjectPath(Object), *DescribeObjectPath(Instance)));
+		RaiseError(ErrorCode::InvalidArgument, TEXT("Instance"), FString::Printf(TEXT("Customizable Object '%s' of instance '%s' is not compiled: its parameters, which random values are drawn for, are unknown. Compile it first (CompileCustomizableObject)."),
+			*Object->GetPathName(), *Instance->GetPathName()));
 		return;
 	}
 
@@ -7382,13 +7365,13 @@ UCustomizableObjectScriptingInstanceBakeAsyncResult* UCustomizableObjectScriptin
 
 	if (Object->GetPrivate()->IsCookedForEditor())
 	{
-		return MakeErrorResult(RaiseError(ErrorCode::InvalidArgument, TEXT("Instance"), FString::Printf(TEXT("Customizable Object %s is cooked: it cannot be compiled for the bake."), *DescribeObjectPath(Object))));
+		return MakeErrorResult(RaiseError(ErrorCode::InvalidArgument, TEXT("Instance"), FString::Printf(TEXT("Customizable Object '%s' is cooked: it cannot be compiled for the bake."), *Object->GetPathName())));
 	}
 
 	// As CompileCustomizableObject: a specific error rather than a failed compilation
 	if (!GraphTraversal::GetRootObject(Object))
 	{
-		return MakeErrorResult(RaiseError(ErrorCode::InvalidArgument, TEXT("Instance"), FString::Printf(TEXT("Customizable Object %s cannot be compiled for the bake: its chain of parents loops back to it. Make one of them a root object with SetParentObject."), *DescribeObjectPath(Object))));
+		return MakeErrorResult(RaiseError(ErrorCode::InvalidArgument, TEXT("Instance"), FString::Printf(TEXT("Customizable Object '%s' cannot be compiled for the bake: its chain of parents loops back to it. Make one of them a root object with SetParentObject."), *Object->GetPathName())));
 	}
 
 	FString Folder;
@@ -7446,8 +7429,8 @@ UCustomizableObjectScriptingInstanceBakeAsyncResult* UCustomizableObjectScriptin
 
 	if (BakeAsyncResult)
 	{
-		return MakeErrorResult(RaiseError(ErrorCode::OperationFailed, TEXT("Instance"), FString::Printf(TEXT("Instance %s is baking: only one instance bakes at a time. Wait until the result of its bake completes."),
-			*DescribeObjectPath(BakingInstance.Get()))));
+		return MakeErrorResult(RaiseError(ErrorCode::OperationFailed, TEXT("Instance"), FString::Printf(TEXT("Instance '%s' is baking: only one instance bakes at a time. Wait until the result of its bake completes."),
+			*GetPathNameSafe(BakingInstance.Get()))));
 	}
 
 	FBakingConfiguration Configuration;

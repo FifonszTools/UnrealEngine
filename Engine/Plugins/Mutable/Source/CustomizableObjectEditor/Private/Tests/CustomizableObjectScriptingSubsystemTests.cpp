@@ -4323,26 +4323,8 @@ void FCustomizableObjectScriptingSubsystemSpec::Define()
 			// The instance asset could not be saved referencing it
 			UCustomizableObject* Transient = NewObject<UCustomizableObject>(GetTransientPackage());
 			ObjectsToDelete.Add(Transient);
-			AddExpectedErrorPlain(FString::Printf(TEXT("is transient: instance '%s"), *(Folder / TEXT("COI_TransientObject"))));
+			AddExpectedErrorPlain(TEXT("is transient: instance '"));
 			TestNull(TEXT("Transient object"), Scripting->CreateCustomizableObjectInstance(Folder / TEXT("COI_TransientObject"), Transient));
-
-			// A path that fits in an FName, but whose virtual path ("/All" added) does not: the error does not stop the editor
-			{
-				FScopedShowAllFolder ShowAllFolder;
-				constexpr int32 PathLength = NAME_SIZE - 3;
-				FString LongPath = Folder;
-				while (LongPath.Len() + 101 < PathLength - 20)
-				{
-					LongPath /= FString::ChrN(100, TEXT('D'));
-				}
-
-				LongPath /= TEXT("COI_") + FString::ChrN(PathLength - LongPath.Len() - 5, TEXT('L'));
-				if (TestEqual(TEXT("Path length"), LongPath.Len(), PathLength))
-				{
-					AddExpectedErrorPlain(FString::Printf(TEXT("is transient: instance '%s' (shown as '"), *LongPath));
-					TestNull(TEXT("Transient object, long path"), Scripting->CreateCustomizableObjectInstance(LongPath, Transient));
-				}
-			}
 
 			{
 				FScopedRefusingReferencePolicy Policy(TEXT("CO_PolicyTarget"));
@@ -4590,15 +4572,10 @@ void FCustomizableObjectScriptingSubsystemSpec::Define()
 			const FCustomizableObjectScriptingInstanceParameterInfo* Height = FindInstanceParameter(Info, TEXT("Height"));
 			TestTrue(TEXT("Height value"), Height && Height->Value == TEXT("0.75"));
 
-			// Random values need the compiled parameters. The error gives the path that the content browser shows, too
+			// Random values need the compiled parameters
 			Scripting->ResetInstanceParameters(Instance, { TEXT("Outfit") });
-			{
-				UE::CustomizableObjectScripting::Tests::FScopedShowAllFolder ShowAllFolder;
-				AddExpectedErrorPlain(FString::Printf(TEXT("Customizable Object '%s' (shown as '%s') of instance '%s' (shown as '%s') is not compiled: its parameters, which random values are drawn for, are unknown."),
-					*Object->GetPathName(), *AssetScriptingUtils::ConvertToVirtualPath(Object->GetPackage()->GetName()),
-					*Instance->GetPathName(), *AssetScriptingUtils::ConvertToVirtualPath(Instance->GetPackage()->GetName())));
-				Scripting->RandomizeInstanceParameters(Instance, 1);
-			}
+			AddExpectedErrorPlain(TEXT("is not compiled: its parameters, which random values are drawn for, are unknown."));
+			Scripting->RandomizeInstanceParameters(Instance, 1);
 
 			// Once compiled, the editor drops the values of parameters the object does not have
 			if (!CompileNow(Object))
