@@ -20,6 +20,14 @@ namespace UE::AIAssistant
 			Delegate.HandleResult(HandlerId, ResultJson, bResultJsonIsError);
 		}
 
+		// Call Delegate.HandleResultWithReply(), as JavaScript calling the bound object does.
+		static FString CallHandleResultWithReply(
+			UAIAssistantWebJavaScriptResultDelegate& Delegate,
+			const FString& HandlerId, const FString& ResultJson, bool bResultJsonIsError)
+		{
+			return Delegate.HandleResultWithReply(HandlerId, ResultJson, bResultJsonIsError);
+		}
+
 		// The calls still registered with Delegate: handlers and pending futures alike.
 		static int32 GetNumberOfPendingCalls(UAIAssistantWebJavaScriptResultDelegate& Delegate)
 		{

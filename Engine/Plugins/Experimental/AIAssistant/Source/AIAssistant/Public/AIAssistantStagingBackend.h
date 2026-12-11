@@ -86,6 +86,38 @@ namespace UE::AIAssistant
 		END_JSON_SERIALIZER
 	};
 
+	// Values of FPendingFileDecisionResult::ReasonCode. The frontend shows its own, translated
+	// text for each, and a generic one for a code it does not know.
+	namespace PendingFileDecisionReasonCode
+	{
+		// One of the conversation's tool calls is still running.
+		inline constexpr const TCHAR* ToolCallRunning = TEXT("toolCallRunning");
+		// The assistant panel is shutting down.
+		inline constexpr const TCHAR* PanelShuttingDown = TEXT("panelShuttingDown");
+		// The sandbox could not tell which files the conversation changed, or could not keep them.
+		inline constexpr const TCHAR* SandboxFailed = TEXT("sandboxFailed");
+	}
+
+	// What the editor did with a pending file decision; returned to the OnPendingFileDecision
+	// caller.
+	struct FPendingFileDecisionResult : public FJsonSerializable
+	{
+		// False when the decision was refused, in which case every change was kept as it was.
+		bool bApplied = true;
+		// Why the decision was refused, one of PendingFileDecisionReasonCode; unset when it was
+		// applied.
+		TOptional<FString> ReasonCode;
+		// For the agent: what a Reject undid, what it could not roll back and which created
+		// objects it destroyed; unset when the backend has no such note to give.
+		TOptional<FString> OutcomeNote;
+
+		BEGIN_JSON_SERIALIZER
+			JSON_SERIALIZE("applied", bApplied);
+			JSON_SERIALIZE_OPTIONAL("reasonCode", ReasonCode);
+			JSON_SERIALIZE_OPTIONAL("outcomeNote", OutcomeNote);
+		END_JSON_SERIALIZER
+	};
+
 /** Sink for pending-file-list updates emitted by a staging backend. */
 using FOnUpdatePendingFileList = TFunction<void(FUpdatePendingFileListOptions)>;
 
@@ -176,8 +208,14 @@ public:
 	 * Handle a pending file accept/reject decision from the user. Accept drops the
 	 * conversation's changes from the staging area (leaving them on disk); reject
 	 * reverts them to their pre-agent state.
+	 *
+	 * @param Options Conversation decided and whether the user accepted its changes.
+	 * @return Whether the decision was applied. A refused decision carries the reason and
+	 *         leaves every change as it was; an applied Reject may carry a note for the agent
+	 *         describing what it rolled back.
 	 */
-	virtual void OnPendingFileDecision(const FOnPendingFileDecisionOptions& Options) = 0;
+	virtual FPendingFileDecisionResult OnPendingFileDecision(
+		const FOnPendingFileDecisionOptions& Options) = 0;
 
 	/**
 	 * Set the sink this backend emits pending-file-list updates through. The

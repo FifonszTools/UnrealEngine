@@ -76,9 +76,11 @@ namespace UE::AIAssistant
 			return MakeValue(TUniquePtr<IToolCallScope>(MakeUnique<FRecordingScope>(*this)));
 		}
 
-		virtual void OnPendingFileDecision(const FOnPendingFileDecisionOptions& Options) override
+		virtual FPendingFileDecisionResult OnPendingFileDecision(
+			const FOnPendingFileDecisionOptions& Options) override
 		{
 			++PendingFileDecisionCount;
+			return DecisionResult;
 		}
 
 		virtual void SetOnUpdatePendingFileList(
@@ -118,6 +120,8 @@ namespace UE::AIAssistant
 		// What this backend's scopes tell the agent when aborted.
 		FString AbortNote;
 		int32 PendingFileDecisionCount = 0;
+		// What this backend returns for a pending file decision.
+		FPendingFileDecisionResult DecisionResult;
 		int32 ResetCount = 0;
 		TArray<FPendingFileMetadata> PendingFiles;
 		FOnUpdatePendingFileList OnUpdatePendingFileList;
@@ -1763,6 +1767,146 @@ namespace UE::AIAssistant
 					Backend->GetUndoRecorder().GetEntryCount(ConversationId), 0);
 				(void)TestEqual(
 					TEXT("InnerDecision"), Inner->PendingFileDecisionCount, 1);
+			});
+		});
+
+		Describe(TEXT("pending file decision result"), [this]
+		{
+			It(TEXT("refuses a decision while the conversation has a call running, saying why"),
+				[this]
+			{
+				AddExpectedMessage(
+					TEXT("one of its tool calls is still running"),
+					ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains);
+				if (!TestTrue(TEXT("Committed"), CommitPackagedObjectMutation()))
+				{
+					return;
+				}
+				TUniquePtr<IToolCallScope> Running = BeginToolCall(TEXT("call-2"));
+				if (!Running)
+				{
+					return;
+				}
+				FOnPendingFileDecisionOptions Options;
+				Options.ConversationId = MakeConversationId(ConversationId);
+				Options.bAccepted = false;
+
+				const FPendingFileDecisionResult Result = Backend->OnPendingFileDecision(Options);
+
+				TestFalse(TEXT("Refused"), Result.bApplied);
+				TestEqualSensitive(
+					TEXT("SaysACallIsRunning"), Result.ReasonCode.Get(FString()),
+					FString(PendingFileDecisionReasonCode::ToolCallRunning));
+				TestFalse(TEXT("NoOutcomeNote"), Result.OutcomeNote.IsSet());
+				Running->Complete();
+			});
+
+			It(TEXT("returns a note naming the created objects a reject destroyed"), [this]
+			{
+				Backend = MakeShared<FAgentUndoStagingBackend>(nullptr);
+				TUniquePtr<IToolCallScope> Scope = BeginToolCall();
+				if (!Scope)
+				{
+					return;
+				}
+				// Already dirty, so the call does not record the package itself.
+				Package->SetDirtyFlag(true);
+				UAIAssistantStagingBackendTestObject* Created = nullptr;
+				EditInSpan(*Scope, [this, &Created]
+				{
+					PackagedObject->Modify();
+					PackagedObject->IntValue = 42;
+					Created = NewObject<UAIAssistantStagingBackendTestObject>(
+						Package.Get(), NAME_None, RF_Transactional);
+				});
+				if (!TestNotNull(TEXT("Created"), Created) || !Created)
+				{
+					return;
+				}
+				const FString CreatedPath = Created->GetPathName();
+				Scope->Complete();
+				FOnPendingFileDecisionOptions Options;
+				Options.ConversationId = MakeConversationId(ConversationId);
+				Options.bAccepted = false;
+
+				const FPendingFileDecisionResult Result = Backend->OnPendingFileDecision(Options);
+
+				TestTrue(TEXT("Applied"), Result.bApplied);
+				TestFalse(TEXT("NoReasonCode"), Result.ReasonCode.IsSet());
+				const FString Note = Result.OutcomeNote.Get(FString());
+				TestTrue(TEXT("SaysTheUserRejected"), Note.Contains(TEXT("rejected")));
+				TestTrue(TEXT("CountsWhatWasUndone"), Note.Contains(TEXT("2 of 2")));
+				TestTrue(TEXT("NamesTheDestroyedObject"), Note.Contains(CreatedPath));
+				TestEqual(TEXT("ChangeRolledBack"), PackagedObject->IntValue, 1);
+			});
+
+			It(TEXT("returns no note when a reject had nothing to roll back"), [this]
+			{
+				Backend = MakeShared<FAgentUndoStagingBackend>(nullptr);
+				FOnPendingFileDecisionOptions Options;
+				Options.ConversationId = MakeConversationId(ConversationId);
+				Options.bAccepted = false;
+
+				const FPendingFileDecisionResult Result = Backend->OnPendingFileDecision(Options);
+
+				TestTrue(TEXT("Applied"), Result.bApplied);
+				TestFalse(TEXT("NoOutcomeNote"), Result.OutcomeNote.IsSet());
+			});
+
+			It(TEXT("returns applied with nothing to report when the user accepts"), [this]
+			{
+				Backend = MakeShared<FAgentUndoStagingBackend>(nullptr);
+				if (!TestTrue(TEXT("Committed"), CommitPackagedObjectMutation()))
+				{
+					return;
+				}
+				FOnPendingFileDecisionOptions Options;
+				Options.ConversationId = MakeConversationId(ConversationId);
+				Options.bAccepted = true;
+
+				const FPendingFileDecisionResult Result = Backend->OnPendingFileDecision(Options);
+
+				TestTrue(TEXT("Applied"), Result.bApplied);
+				TestFalse(TEXT("NoReasonCode"), Result.ReasonCode.IsSet());
+				TestFalse(TEXT("NoOutcomeNote"), Result.OutcomeNote.IsSet());
+			});
+
+			It(TEXT("returns the wrapped backend's result"), [this]
+			{
+				if (!TestTrue(TEXT("Committed"), CommitPackagedObjectMutation()))
+				{
+					return;
+				}
+				Inner->DecisionResult.bApplied = false;
+				Inner->DecisionResult.ReasonCode = TEXT("innerRefused");
+				FOnPendingFileDecisionOptions Options;
+				Options.ConversationId = MakeConversationId(ConversationId);
+				Options.bAccepted = false;
+
+				const FPendingFileDecisionResult Result = Backend->OnPendingFileDecision(Options);
+
+				TestFalse(TEXT("Refused"), Result.bApplied);
+				TestEqualSensitive(
+					TEXT("InnerReasonCode"), Result.ReasonCode.Get(FString()),
+					FString(TEXT("innerRefused")));
+			});
+
+			It(TEXT("keeps the conversation's undo entries when the wrapped backend refuses"), [this]
+			{
+				if (!TestTrue(TEXT("Committed"), CommitPackagedObjectMutation()))
+				{
+					return;
+				}
+				Inner->DecisionResult.bApplied = false;
+				FOnPendingFileDecisionOptions Options;
+				Options.ConversationId = MakeConversationId(ConversationId);
+				Options.bAccepted = false;
+
+				Backend->OnPendingFileDecision(Options);
+
+				TestEqual(
+					TEXT("EntriesKept"),
+					Backend->GetUndoRecorder().GetEntryCount(ConversationId), 1);
 			});
 		});
 	}

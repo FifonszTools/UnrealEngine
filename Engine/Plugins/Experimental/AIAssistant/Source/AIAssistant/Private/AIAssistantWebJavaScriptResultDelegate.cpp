@@ -43,10 +43,13 @@ FString UAIAssistantWebJavaScriptResultDelegate::CreateHandlerId()
 void UAIAssistantWebJavaScriptResultDelegate::RegisterResultHandlerWithId(
 	FResultHandler&& Handler, const FString& HandlerId, TOptional<TPromise<FResult>>&& Promise)
 {
+	TSharedPtr<FReplyingResultHandler> ReplyingHandler = MakeShared<FReplyingResultHandler>(
+		[Handler = MoveTemp(Handler)](FResultHandlerContext&& ResultHandlerContext) mutable
+		{
+			return FHandlerReply{ Handler(MoveTemp(ResultHandlerContext)) };
+		});
 	UE::TUniqueLock Lock(PendingCallsLock);
-	PendingCalls.Emplace(
-		HandlerId,
-		FPendingCall{ MakeShared<FResultHandler>(MoveTemp(Handler)), MoveTemp(Promise) });
+	PendingCalls.Emplace(HandlerId, FPendingCall{ MoveTemp(ReplyingHandler), MoveTemp(Promise) });
 }
 
 void UAIAssistantWebJavaScriptResultDelegate::UnregisterResultHandler(const FString& HandlerId)
@@ -106,25 +109,54 @@ FString UAIAssistantWebJavaScriptResultDelegate::RegisterResultHandlerForCallbac
 	return HandlerId;
 }
 
+FString UAIAssistantWebJavaScriptResultDelegate::RegisterResultHandlerForReplyingCallback(
+	TFunction<FHandlerReply(FResult)> Callback)
+{
+	FString HandlerId = CreateHandlerId();
+	FPendingCall Call;
+	Call.Handler = MakeShared<FReplyingResultHandler>(
+		[Callback = MoveTemp(Callback)](FResultHandlerContext&& ResultHandlerContext) mutable
+		{
+			return Callback(MoveTemp(ResultHandlerContext));
+		});
+	UE::TUniqueLock Lock(PendingCallsLock);
+	PendingCalls.Emplace(HandlerId, MoveTemp(Call));
+	return HandlerId;
+}
+
 void UAIAssistantWebJavaScriptResultDelegate::HandleResult(
 	const FString& HandlerId, const FString& ResultJson, bool bResultJsonIsError)
 {
-	TSharedPtr<FResultHandler> Handler;
+	// Only a call through FormatJavaScriptReplyingHandler() has a caller waiting for the reply.
+	RunResultHandler(HandlerId, ResultJson, bResultJsonIsError);
+}
+
+FString UAIAssistantWebJavaScriptResultDelegate::HandleResultWithReply(
+	const FString& HandlerId, const FString& ResultJson, bool bResultJsonIsError)
+{
+	return RunResultHandler(HandlerId, ResultJson, bResultJsonIsError);
+}
+
+FString UAIAssistantWebJavaScriptResultDelegate::RunResultHandler(
+	const FString& HandlerId, const FString& ResultJson, bool bResultJsonIsError)
+{
+	TSharedPtr<FReplyingResultHandler> Handler;
 	{
 		UE::TUniqueLock Lock(PendingCallsLock);
 		const FPendingCall* Call = PendingCalls.Find(HandlerId);
 		if (!Call)
 		{
-			return;
+			return FString();
 		}
 		Handler = Call->Handler;
 	}
-	EHandlerStatus Result =
-		(*Handler)(FResultHandlerContext{ { ResultJson, bResultJsonIsError }, HandlerId });
-	if (Result == EHandlerStatus::Unregister)
+	FResultHandlerContext Context{ { ResultJson, bResultJsonIsError }, HandlerId };
+	FHandlerReply Reply = (*Handler)(MoveTemp(Context));
+	if (Reply.Status == EHandlerStatus::Unregister)
 	{
 		UnregisterResultHandler(HandlerId);
 	}
+	return MoveTemp(Reply.Json);
 }
 
 FString UAIAssistantWebJavaScriptResultDelegate::FormatJavaScriptHandler(const FString& HandlerId) const
@@ -134,6 +166,17 @@ FString UAIAssistantWebJavaScriptResultDelegate::FormatJavaScriptHandler(const F
 		*GetName(),
 		*GET_FUNCTION_NAME_CHECKED(
 			UAIAssistantWebJavaScriptResultDelegate, HandleResult).ToString().ToLower(),
+		*HandlerId);
+}
+
+FString UAIAssistantWebJavaScriptResultDelegate::FormatJavaScriptReplyingHandler(
+	const FString& HandlerId) const
+{
+	return FString::Printf(
+		TEXT(R"js(window.ue.%s.%s("%s", JSON.stringify({0}), {1}))js"),
+		*GetName(),
+		*GET_FUNCTION_NAME_CHECKED(
+			UAIAssistantWebJavaScriptResultDelegate, HandleResultWithReply).ToString().ToLower(),
 		*HandlerId);
 }
 

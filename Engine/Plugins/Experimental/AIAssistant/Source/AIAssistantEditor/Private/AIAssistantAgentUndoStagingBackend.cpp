@@ -110,19 +110,13 @@ namespace UE::AIAssistant
 			return TEXT("it could not be restored safely");
 		}
 
-		// Describe a failed call's rollback for the agent: how much was undone,
-		// which created objects it could refer to are gone and whether their
-		// names are free yet, what was not rolled back and why, and what the
-		// editor kept it from tracking at all.
-		static FString DescribeRollbackForAgent(const FAgentToolCallRollback& Rollback)
+		// The sentences of a rollback note naming which created objects the agent
+		// could refer to are gone and whether their names are free yet, and what
+		// was not rolled back and why; empty when there is nothing to name.
+		// Creator names what created the objects, such as "the call".
+		static FString DescribeRolledBackObjects(
+			const TArray<FAgentRecordRestoreReport>& Reports, const TCHAR* Creator)
 		{
-			const TArray<FAgentRecordRestoreReport>& Reports = Rollback.Reports;
-			if (Reports.IsEmpty()
-				&& !Rollback.bEditorResetDuringCall
-				&& Rollback.CaptureDiscardedReason.IsEmpty())
-			{
-				return FString();
-			}
 			TArray<FString> DestroyedWithNameFree;
 			TArray<FString> DestroyedWithNameTaken;
 			TArray<FString> NotRolledBack;
@@ -166,6 +160,41 @@ namespace UE::AIAssistant
 				}
 			}
 
+			FString Details;
+			if (!DestroyedWithNameFree.IsEmpty())
+			{
+				Details += FString::Printf(TEXT(" Objects %s created were destroyed, and their "
+					"names are free to use again: %s."),
+					Creator, *JoinObjectPaths(DestroyedWithNameFree));
+			}
+			if (!DestroyedWithNameTaken.IsEmpty())
+			{
+				Details += FString::Printf(TEXT(" Objects %s created were destroyed but keep "
+					"their names until garbage collection: %s."),
+					Creator, *JoinObjectPaths(DestroyedWithNameTaken));
+			}
+			if (!NotRolledBack.IsEmpty())
+			{
+				Details += TEXT(" These were not rolled back: ")
+					+ JoinObjectPaths(NotRolledBack) + TEXT(".");
+			}
+			return Details;
+		}
+
+		// Describe a failed call's rollback for the agent: how much was undone,
+		// which created objects it could refer to are gone and whether their
+		// names are free yet, what was not rolled back and why, and what the
+		// editor kept it from tracking at all.
+		static FString DescribeRollbackForAgent(const FAgentToolCallRollback& Rollback)
+		{
+			const TArray<FAgentRecordRestoreReport>& Reports = Rollback.Reports;
+			if (Reports.IsEmpty()
+				&& !Rollback.bEditorResetDuringCall
+				&& Rollback.CaptureDiscardedReason.IsEmpty())
+			{
+				return FString();
+			}
+
 			FString Note;
 			if (!Rollback.CaptureDiscardedReason.IsEmpty())
 			{
@@ -194,23 +223,23 @@ namespace UE::AIAssistant
 				Note += TEXT(" The editor reset undo during the call, so changes the call made "
 					"after that may not have been tracked and can still be in effect.");
 			}
-			if (!DestroyedWithNameFree.IsEmpty())
+			return Note + DescribeRolledBackObjects(Reports, TEXT("the call"));
+		}
+
+		// Describe a rejected conversation's rollback for the agent, as
+		// DescribeRollbackForAgent does a failed call's; empty when the
+		// conversation had no changes to roll back.
+		static FString DescribeRejectForAgent(const TArray<FAgentRecordRestoreReport>& Reports)
+		{
+			if (Reports.IsEmpty())
 			{
-				Note += TEXT(" Objects the call created were destroyed, and their names are "
-					"free to use again: ") + JoinObjectPaths(DestroyedWithNameFree) + TEXT(".");
+				return FString();
 			}
-			if (!DestroyedWithNameTaken.IsEmpty())
-			{
-				Note += TEXT(" Objects the call created were destroyed but keep their names "
-					"until garbage collection: ") + JoinObjectPaths(DestroyedWithNameTaken)
-					+ TEXT(".");
-			}
-			if (!NotRolledBack.IsEmpty())
-			{
-				Note += TEXT(" These were not rolled back: ")
-					+ JoinObjectPaths(NotRolledBack) + TEXT(".");
-			}
-			return Note;
+			return FString::Printf(
+				TEXT("The user rejected the conversation's changes, so the editor rolled back "
+					"the ones it still tracked: %d of %d change(s) were undone."),
+				CountRolledBack(Reports), Reports.Num())
+				+ DescribeRolledBackObjects(Reports, TEXT("the conversation's tool calls"));
 		}
 	}
 
@@ -522,7 +551,8 @@ TValueOrError<TUniquePtr<IToolCallScope>, FString> FAgentUndoStagingBackend::Beg
 		MoveTemp(CaptureBuffer), MoveTemp(CaptureUnavailableReason))));
 }
 
-void FAgentUndoStagingBackend::OnPendingFileDecision(const FOnPendingFileDecisionOptions& Options)
+FPendingFileDecisionResult FAgentUndoStagingBackend::OnPendingFileDecision(
+	const FOnPendingFileDecisionOptions& Options)
 {
 	const FString& ConversationId = Options.ConversationId.Id;
 	if (UndoRecorder->IsConversationCapturing(ConversationId))
@@ -540,7 +570,23 @@ void FAgentUndoStagingBackend::OnPendingFileDecision(const FOnPendingFileDecisio
 		// pending and the user decides again once the call finishes. Re-emitted
 		// so the list the user is looking at matches what is still held.
 		EmitPendingFileList(ConversationId);
-		return;
+		FPendingFileDecisionResult Refused;
+		Refused.bApplied = false;
+		Refused.ReasonCode = PendingFileDecisionReasonCode::ToolCallRunning;
+		return Refused;
+	}
+	FPendingFileDecisionResult Result;
+	if (InnerBackend)
+	{
+		// Asked before this layer forgets anything: a refusal leaves every row
+		// pending, so the conversation's entries must survive it for the next
+		// decision. This layer rolls nothing back here, so the wrapped backend's
+		// answer is the whole one.
+		Result = InnerBackend->OnPendingFileDecision(Options);
+		if (!Result.bApplied)
+		{
+			return Result;
+		}
 	}
 	const TSet<FString> DecidedPackageNames = UndoRecorder->GetTouchedPackageNames(ConversationId);
 	for (auto It = PackagesCreatedByAgent.CreateIterator(); It; ++It)
@@ -568,12 +614,13 @@ void FAgentUndoStagingBackend::OnPendingFileDecision(const FOnPendingFileDecisio
 		UE_LOGF(LogAIAssistant, Log,
 			"Agent undo: rejected conversation '%ls'; rolled back %d of %d change(s)",
 			*ConversationId, AgentUndoStagingBackend::CountRolledBack(Reports), Reports.Num());
+		FString Note = AgentUndoStagingBackend::DescribeRejectForAgent(Reports);
+		if (!Note.IsEmpty())
+		{
+			Result.OutcomeNote = MoveTemp(Note);
+		}
 	}
-
-	if (InnerBackend)
-	{
-		InnerBackend->OnPendingFileDecision(Options);
-	}
+	return Result;
 }
 
 void FAgentUndoStagingBackend::SetOnUpdatePendingFileList(

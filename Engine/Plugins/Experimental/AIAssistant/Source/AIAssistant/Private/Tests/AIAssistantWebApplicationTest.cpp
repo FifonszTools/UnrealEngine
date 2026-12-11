@@ -3161,8 +3161,11 @@ namespace UE::AIAssistant
 					CaptureBufferQueryCount)));
 		}
 
-		virtual void OnPendingFileDecision(const FOnPendingFileDecisionOptions& Options) override
+		virtual FPendingFileDecisionResult OnPendingFileDecision(
+			const FOnPendingFileDecisionOptions& Options) override
 		{
+			DecidedConversationIds.Add(Options.ConversationId.Id);
+			return DecisionResult;
 		}
 
 		virtual void SetOnUpdatePendingFileList(
@@ -3195,7 +3198,108 @@ namespace UE::AIAssistant
 		FString LastToolCallName;
 		FString LastConversationId;
 		FOnUpdatePendingFileList OnUpdatePendingFileList;
+		// What OnPendingFileDecision returns, and the conversations it was called for.
+		FPendingFileDecisionResult DecisionResult;
+		TArray<FString> DecidedConversationIds;
 	};
+
+	BEGIN_DEFINE_SPEC(
+		FAIAssistantWebApplicationPendingFileDecisionSpec,
+		"AIAssistant.Assistant.WebApplication.PendingFileDecision",
+		AIAssistantTest::Flags)
+		TOptional<FInitializedSpyWebApplication> Application;
+		TSharedPtr<FFakeStagingBackend> Backend;
+
+		// The id of the handler the frontend was given for pending file decisions, or empty
+		// when it was given none.
+		FString FindDecisionHandlerId(const FFakeWebApi& WebApi) const
+		{
+			const TArray<FFakeWebApi::FExecutedAsyncFunction> Registrations =
+				WebApi.FindExecutedAsyncFunctions(nullptr, TEXT("registerOnPendingFileDecision"));
+			for (const FString& HandlerId : WebApi.RegisteredCallbackHandlerIds)
+			{
+				for (const FFakeWebApi::FExecutedAsyncFunction& Registration : Registrations)
+				{
+					if (Registration.Arguments.Contains(HandlerId))
+					{
+						return HandlerId;
+					}
+				}
+			}
+			return FString();
+		}
+	END_DEFINE_SPEC(FAIAssistantWebApplicationPendingFileDecisionSpec)
+
+	void FAIAssistantWebApplicationPendingFileDecisionSpec::Define()
+	{
+		BeforeEach([this]
+		{
+			Application.Emplace(*this);
+			Backend = MakeShared<FFakeStagingBackend>();
+			if (!TestTrue(TEXT("Initialized"), Application->EnsureInitialized()))
+			{
+				return;
+			}
+			FAIAssistantWebApplicationAccessor::SetStagingBackend(
+				*Application->WebApplication, Backend);
+		});
+
+		AfterEach([this]
+		{
+			Backend.Reset();
+			Application.Reset();
+		});
+
+		It(TEXT("returns what the staging backend did with the decision"), [this]
+		{
+			Backend->DecisionResult.bApplied = true;
+			Backend->DecisionResult.OutcomeNote = TEXT("rolled back");
+			FOnPendingFileDecisionOptions Options;
+			Options.ConversationId = MakeConversationId(TEXT("conv-1"));
+
+			const FPendingFileDecisionResult Result =
+				Application->WebApplication->OnPendingFileDecision(Options);
+
+			TestTrue(TEXT("Applied"), Result.bApplied);
+			TestEqualSensitive(
+				TEXT("OutcomeNote"), Result.OutcomeNote.Get(FString()),
+				FString(TEXT("rolled back")));
+			TestEqual(
+				TEXT("Decided"), Backend->DecidedConversationIds,
+				TArray<FString>{ TEXT("conv-1") });
+		});
+
+		It(TEXT("returns the staging backend's result to the frontend's callback as JSON"), [this]
+		{
+			Backend->DecisionResult.bApplied = false;
+			Backend->DecisionResult.ReasonCode = PendingFileDecisionReasonCode::ToolCallRunning;
+			Backend->DecisionResult.OutcomeNote = TEXT("kept");
+			const TSharedPtr<FFakeWebApi> WebApi = Application->Tracker.GetWebApi();
+			if (!TestTrue(TEXT("HasWebApi"), WebApi.IsValid()))
+			{
+				return;
+			}
+			const FString HandlerId = FindDecisionHandlerId(*WebApi);
+			if (!TestFalse(TEXT("Registered"), HandlerId.IsEmpty()))
+			{
+				return;
+			}
+
+			const FString Reply = WebApi->InvokeReplyingCallback(
+				HandlerId,
+				TEXT(R"js({ "conversationId": { "id": "conv-1", "type": "ConversationId" }, )js")
+				TEXT(R"js("accepted": false })js"),
+				false);
+
+			TestEqualSensitive(
+				TEXT("Reply"), Reply,
+				FString(TEXT(R"json({"applied":false,"reasonCode":"toolCallRunning",)json")
+					TEXT(R"json("outcomeNote":"kept"})json")));
+			TestEqual(
+				TEXT("Decided"), Backend->DecidedConversationIds,
+				TArray<FString>{ TEXT("conv-1") });
+		});
+	}
 
 	BEGIN_DEFINE_SPEC(
 		FAIAssistantWebApplicationToolCallContextSpec,

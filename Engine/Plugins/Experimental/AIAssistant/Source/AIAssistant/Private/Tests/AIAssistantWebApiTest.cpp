@@ -51,6 +51,12 @@ namespace UE::AIAssistant
 			return WebApi.FormatFunctionCallback(HandlerId);
 		}
 
+		static FString FormatReplyingFunctionCallback(
+			FWebApi& WebApi, const FString& HandlerId)
+		{
+			return WebApi.FormatReplyingFunctionCallback(HandlerId);
+		}
+
 		static TPair<FString, FString> FormatResultAndErrorHandlers(
 			FWebApi& WebApi, const FString& HandlerId)
 		{
@@ -256,13 +262,14 @@ void FAIAssistantWebApiTest::Define()
 					[&CallCount](FOnPendingFileDecisionOptions Options)
 					{
 						CallCount += 1;
+						return FPendingFileDecisionResult();
 					});
 			const FString& HandlerId = WebApi->RegisteredCallbackHandlerIds.Last();
 			WebApi->TestExpectAsyncFunctionCallAndComplete(
 				*this,
 				nullptr,
 				TEXT("registerOnPendingFileDecision"),
-				*FWebApiAccessor::FormatFunctionCallback(*WebApi, *HandlerId),
+				*FWebApiAccessor::FormatReplyingFunctionCallback(*WebApi, *HandlerId),
 				TEXT(""),
 				false);
 			TestEqual(TEXT("RegisterOnPendingFileDecision_NoCalls"), CallCount, 0);
@@ -280,13 +287,14 @@ void FAIAssistantWebApiTest::Define()
 					ActualConversationId = Options.ConversationId.Id;
 					bActualAccepted = Options.bAccepted;
 					CallCount += 1;
+					return FPendingFileDecisionResult();
 				});
 			const FString& HandlerId = WebApi->RegisteredCallbackHandlerIds.Last();
 			if (!WebApi->TestExpectAsyncFunctionCallAndComplete(
 				*this,
 				nullptr,
 				TEXT("registerOnPendingFileDecision"),
-				*FWebApiAccessor::FormatFunctionCallback(*WebApi, *HandlerId),
+				*FWebApiAccessor::FormatReplyingFunctionCallback(*WebApi, *HandlerId),
 				TEXT(""),
 				false))
 			{
@@ -314,13 +322,14 @@ void FAIAssistantWebApiTest::Define()
 				[&bActualAccepted](FOnPendingFileDecisionOptions Options)
 				{
 					bActualAccepted = Options.bAccepted;
+					return FPendingFileDecisionResult();
 				});
 			const FString& HandlerId = WebApi->RegisteredCallbackHandlerIds.Last();
 			if (!WebApi->TestExpectAsyncFunctionCallAndComplete(
 				*this,
 				nullptr,
 				TEXT("registerOnPendingFileDecision"),
-				*FWebApiAccessor::FormatFunctionCallback(*WebApi, *HandlerId),
+				*FWebApiAccessor::FormatReplyingFunctionCallback(*WebApi, *HandlerId),
 				TEXT(""),
 				false))
 			{
@@ -334,7 +343,42 @@ void FAIAssistantWebApiTest::Define()
 			TestFalse(TEXT("RegisterOnPendingFileDecision_Rejected"), bActualAccepted);
 		});
 
-		It("unregisters via UnregisterOnPendingFileDecision", [this]
+		It(TEXT("returns the callback's result to the frontend as JSON"), [this]
+		{
+			FFakeWebApiContainer WebApi;
+			TFuture<TValueOrError<FWebApi::FEventCallbackHandle, FString>> Result =
+				WebApi->RegisterOnPendingFileDecision(
+					[](FOnPendingFileDecisionOptions Options)
+					{
+						FPendingFileDecisionResult Refused;
+						Refused.bApplied = false;
+						Refused.ReasonCode = PendingFileDecisionReasonCode::ToolCallRunning;
+						return Refused;
+					});
+			const FString HandlerId = WebApi->RegisteredCallbackHandlerIds.Last();
+			if (!WebApi->TestExpectAsyncFunctionCallAndComplete(
+				*this,
+				nullptr,
+				TEXT("registerOnPendingFileDecision"),
+				*FWebApiAccessor::FormatReplyingFunctionCallback(*WebApi, *HandlerId),
+				TEXT(""),
+				false))
+			{
+				return;
+			}
+
+			const FString Reply = WebApi->InvokeReplyingCallback(
+				HandlerId,
+				TEXT(R"js({ "conversationId": { "id": "conv-1", "type": "ConversationId" }, )js")
+				TEXT(R"js("accepted": false })js"),
+				false);
+
+			TestEqualSensitive(
+				TEXT("Reply"), Reply,
+				FString(TEXT(R"json({"applied":false,"reasonCode":"toolCallRunning"})json")));
+		});
+
+		It(TEXT("unregisters via UnregisterOnPendingFileDecision"), [this]
 		{
 			FFakeWebApiContainer WebApi;
 
@@ -344,13 +388,14 @@ void FAIAssistantWebApiTest::Define()
 				[&CallCount](FOnPendingFileDecisionOptions Options)
 				{
 					CallCount += 1;
+					return FPendingFileDecisionResult();
 				});
 			const FString& HandlerId = WebApi->RegisteredCallbackHandlerIds.Last();
 			if (!WebApi->TestExpectAsyncFunctionCallAndComplete(
 				*this,
 				nullptr,
 				TEXT("registerOnPendingFileDecision"),
-				*FWebApiAccessor::FormatFunctionCallback(*WebApi, *HandlerId),
+				*FWebApiAccessor::FormatReplyingFunctionCallback(*WebApi, *HandlerId),
 				TEXT(""),
 				false))
 			{
@@ -1442,6 +1487,30 @@ try {
 						{ TEXT("HandleResult"), *Handlers.Key },
 						{ TEXT("HandleError"), *Handlers.Value },
 					}));
+		});
+	});
+
+	Describe(TEXT("FormatReplyingFunctionCallback"), [this]
+	{
+		It(TEXT("returns the parsed reply of the handler's bound reply function"), [this]
+		{
+			FFakeWebApiContainer WebApi;
+			const FString FakeHandlerId = TEXT("foobar");
+			UAIAssistantWebJavaScriptResultDelegate& JavaScriptResultDelegate =
+				FWebApiAccessor::GetJavaScriptResultDelegate(*WebApi);
+			const FString CallHandler = FString::Format(
+				*JavaScriptResultDelegate.FormatJavaScriptReplyingHandler(FakeHandlerId),
+				FStringFormatOrderedArguments{ TEXT("result"), TEXT("false") });
+			TestEqual(
+				TEXT("FormatReplyingFunctionCallback"),
+				FWebApiAccessor::FormatReplyingFunctionCallback(*WebApi, FakeHandlerId),
+				FString::Format(
+					TEXT(R"js(
+(result) => {
+  return {CallHandler}.then((reply) => reply ? JSON.parse(reply) : undefined);
+}
+)js"),
+					FStringFormatNamedArguments{ { TEXT("CallHandler"), CallHandler } }));
 		});
 	});
 

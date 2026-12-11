@@ -560,6 +560,22 @@ void FAIAssistantSandboxManagerTestOnPendingFileDecision::Define()
 			(void)TestTrue(TEXT("ConvRetained"),
 				Accessor->GetConversationSandbox(TEXT("conv-no-attr")).IsSet());
 		});
+
+		It(TEXT("reports the decision as refused, saying why"), [this]
+		{
+			AddExpectedMessage(
+				TEXT("No file attribution found for conversation conv-no-attr"),
+				ELogVerbosity::Error,
+				EAutomationExpectedMessageFlags::Contains);
+
+			const FPendingFileDecisionResult Result =
+				Manager->OnPendingFileDecision(MakeOptions(TEXT("conv-no-attr"), false));
+
+			TestFalse(TEXT("Refused"), Result.bApplied);
+			TestEqualSensitive(
+				TEXT("ReasonCode"), Result.ReasonCode.Get(FString()),
+				FString(PendingFileDecisionReasonCode::SandboxFailed));
+		});
 	});
 
 	Describe(TEXT("when the EDA sandbox is active and attribution is present"), [this]
@@ -573,6 +589,20 @@ void FAIAssistantSandboxManagerTestOnPendingFileDecision::Define()
 			(void)TestFalse(TEXT("SandboxLeft"), FGlobalSandbox::IsActive());
 			(void)TestFalse(TEXT("ConvRemoved"),
 				Accessor->GetConversationSandbox(TEXT("conv-accept")).IsSet());
+		});
+
+		It(TEXT("reports an accept as applied"), [this]
+		{
+			if (!TestTrue(TEXT("EntrySuccess"), EnterAndComplete(TEXT("conv-accept"))))
+			{
+				return;
+			}
+
+			const FPendingFileDecisionResult Result =
+				Manager->OnPendingFileDecision(MakeOptions(TEXT("conv-accept"), true));
+
+			TestTrue(TEXT("Applied"), Result.bApplied);
+			TestFalse(TEXT("NoReasonCode"), Result.ReasonCode.IsSet());
 		});
 
 		It(TEXT("reject: leaves the sandbox when it is the last conversation"), [this]

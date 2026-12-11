@@ -478,4 +478,126 @@ void FAIAssistantWebJavaScriptResultDelegateUnbindSpec::Define()
 	});
 }
 
+BEGIN_DEFINE_SPEC(
+	FAIAssistantWebJavaScriptResultDelegateReplySpec,
+	"AIAssistant.Assistant.WebJavaScriptResultDelegate.Reply",
+	AIAssistantTest::Flags)
+
+	using FResult = UAIAssistantWebJavaScriptResultDelegate::FResult;
+	using FHandlerReply = UAIAssistantWebJavaScriptResultDelegate::FHandlerReply;
+	using EHandlerStatus = UAIAssistantWebJavaScriptResultDelegate::EHandlerStatus;
+
+	FFakeWebJavaScriptDelegateBinder Binder;
+	TStrongObjectPtr<UAIAssistantWebJavaScriptResultDelegate> ResultDelegate;
+	// Every result the replying callback registered in BeforeEach was called with, in order.
+	TArray<FString> ReceivedJson;
+	FString ReplyingHandlerId;
+
+	FString CallHandleResultWithReply(const FString& HandlerId, const FString& ResultJson)
+	{
+		return FWebJavaScriptResultDelegateAccessor::CallHandleResultWithReply(
+			*ResultDelegate, HandlerId, ResultJson, false);
+	}
+
+END_DEFINE_SPEC(FAIAssistantWebJavaScriptResultDelegateReplySpec)
+
+void FAIAssistantWebJavaScriptResultDelegateReplySpec::Define()
+{
+	BeforeEach([this]
+	{
+		ResultDelegate.Reset(NewObject<UAIAssistantWebJavaScriptResultDelegate>());
+		ResultDelegate->Bind(Binder);
+		ReceivedJson.Reset();
+		ReplyingHandlerId = ResultDelegate->RegisterResultHandlerForReplyingCallback(
+			[this](FResult Result)
+			{
+				ReceivedJson.Add(Result.Json);
+				return FHandlerReply{
+					EHandlerStatus::Continue, TEXT(R"json({"applied":true})json") };
+			});
+	});
+
+	AfterEach([this]
+	{
+		ResultDelegate->Unbind();
+		ResultDelegate.Reset();
+	});
+
+	Describe(TEXT("HandleResultWithReply"), [this]
+	{
+		It(TEXT("returns the reply of a replying callback"), [this]
+		{
+			const FString Reply = CallHandleResultWithReply(ReplyingHandlerId, TEXT("{}"));
+
+			TestEqualSensitive(TEXT("Reply"), Reply, FString(TEXT(R"json({"applied":true})json")));
+			TestEqual(TEXT("Received"), ReceivedJson, TArray<FString>{ TEXT("{}") });
+		});
+
+		It(TEXT("returns an empty reply from a callback that does not reply"), [this]
+		{
+			int32 CallCount = 0;
+			const FString HandlerId = ResultDelegate->RegisterResultHandlerForCallback(
+				[&CallCount](FResult) -> EHandlerStatus
+				{
+					++CallCount;
+					return EHandlerStatus::Continue;
+				});
+
+			const FString Reply = CallHandleResultWithReply(HandlerId, TEXT("{}"));
+
+			TestEqual(TEXT("Reply"), Reply, FString());
+			TestEqual(TEXT("CallCount"), CallCount, 1);
+		});
+
+		It(TEXT("returns an empty reply for a handler that is not registered"), [this]
+		{
+			TestEqual(
+				TEXT("Reply"), CallHandleResultWithReply(TEXT("not-registered"), TEXT("{}")),
+				FString());
+		});
+
+		It(TEXT("unregisters a replying callback that asks to be"), [this]
+		{
+			const FString HandlerId = ResultDelegate->RegisterResultHandlerForReplyingCallback(
+				[](FResult) -> FHandlerReply
+				{
+					return FHandlerReply{ EHandlerStatus::Unregister, TEXT("1") };
+				});
+
+			TestEqual(TEXT("FirstReply"), CallHandleResultWithReply(HandlerId, TEXT("{}")),
+				FString(TEXT("1")));
+			TestEqual(TEXT("SecondReply"), CallHandleResultWithReply(HandlerId, TEXT("{}")),
+				FString());
+		});
+	});
+
+	Describe(TEXT("HandleResult"), [this]
+	{
+		It(TEXT("runs a replying callback and keeps it registered"), [this]
+		{
+			FWebJavaScriptResultDelegateAccessor::CallHandleResult(
+				*ResultDelegate, ReplyingHandlerId, TEXT("1"), false);
+			FWebJavaScriptResultDelegateAccessor::CallHandleResult(
+				*ResultDelegate, ReplyingHandlerId, TEXT("2"), false);
+
+			TestEqual(
+				TEXT("Received"), ReceivedJson, TArray<FString>{ TEXT("1"), TEXT("2") });
+		});
+	});
+
+	Describe(TEXT("FormatJavaScriptReplyingHandler"), [this]
+	{
+		It(TEXT("returns the Promise of the bound reply function's return value"), [this]
+		{
+			TestEqualSensitive(
+				TEXT("Format"),
+				ResultDelegate->FormatJavaScriptReplyingHandler(TEXT("foobar")),
+				FString::Printf(
+					TEXT(R"js(window.ue.%s.handleresultwithreply()js")
+					TEXT(R"js("foobar", JSON.stringify({0}), {1}))js"),
+					*ResultDelegate->GetName()));
+		});
+	});
+}
+
 #endif  // WITH_DEV_AUTOMATION_TESTS

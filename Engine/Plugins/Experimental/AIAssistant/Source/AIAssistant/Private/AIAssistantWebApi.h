@@ -127,9 +127,16 @@ namespace UE::AIAssistant
 		// Send dropped assets and files to the frontend.
 		void ConsumeDragAndDropPayload(const FDragAndDropPayload& Payload);
 
-		using FOnPendingFileDecisionCallback = TFunction<void(FOnPendingFileDecisionOptions)>;
+		using FOnPendingFileDecisionCallback =
+			TFunction<FPendingFileDecisionResult(FOnPendingFileDecisionOptions)>;
 
-		// Register a callback for when the user approves or rejects pending file changes.
+		/**
+		 * Register a callback for when the user approves or rejects pending file changes.
+		 *
+		 * @param OnPendingFileDecision Called with each decision; what it returns is the value
+		 *        the frontend's call to the registered callback resolves with.
+		 * @return The registration, or the error the frontend reported registering it.
+		 */
 		AIASSISTANT_API TFuture<TValueOrError<FEventCallbackHandle, FString>> RegisterOnPendingFileDecision(
 			FOnPendingFileDecisionCallback OnPendingFileDecision);
 
@@ -261,6 +268,10 @@ namespace UE::AIAssistant
 		// Format a function callback which calls a given handler ID with a result.
 		AIASSISTANT_API FString FormatFunctionCallback(const FString& HandlerId) const;
 
+		// Format a function callback which calls a given handler ID with a result and returns a
+		// Promise of the handler's reply, parsed from JSON; undefined when it has none.
+		AIASSISTANT_API FString FormatReplyingFunctionCallback(const FString& HandlerId) const;
+
 		// Format JavaScript for result and error handler function calls.
 		AIASSISTANT_API TPair<FString, FString> FormatResultAndErrorHandlers(const FString& HandlerId) const;
 
@@ -274,6 +285,13 @@ namespace UE::AIAssistant
 		// in tests.
 		AIASSISTANT_API virtual FString RegisterCallback(
 			TFunction<UAIAssistantWebJavaScriptResultDelegate::EHandlerStatus(
+				UAIAssistantWebJavaScriptResultDelegate::FResult)> Callback);
+
+		// Register a callback with Javascript, like RegisterCallback(), whose reply is returned
+		// to the Javascript caller. This is virtual so that the returned handler ID can be
+		// captured in tests.
+		AIASSISTANT_API virtual FString RegisterReplyingCallback(
+			TFunction<UAIAssistantWebJavaScriptResultDelegate::FHandlerReply(
 				UAIAssistantWebJavaScriptResultDelegate::FResult)> Callback);
 
 		// Execute a javascript function handling the result with the specified handler.
@@ -399,34 +417,51 @@ namespace UE::AIAssistant
 					return InternalCallback(ParsedOptions);
 				});
 
-			TFuture<FResult> Future = ExecuteFunction(
-				*WebApiObjectName, JsFunctionName,
-				*FormatFunctionCallback(HandlerId));
-
-			TWeakObjectPtr<UAIAssistantWebJavaScriptResultDelegate> WeakDelegate(
-				WebJavaScriptResultDelegate.Get());
-
-			return Future.Next(
-				[HandlerId, WeakDelegate](const FResult& Result)
-					-> TValueOrError<FEventCallbackHandle, FString>
-				{
-					if (Result.bJsonIsError)
-					{
-						// The JS registration failed; the handler will never fire.
-						// Clean it up to avoid leaking it in the delegate's map.
-						if (UAIAssistantWebJavaScriptResultDelegate* Delegate = WeakDelegate.Get())
-						{
-							Delegate->UnregisterResultHandler(HandlerId);
-						}
-						return MakeError(Result.Json);
-					}
-					return MakeValue(FEventCallbackHandle
-						{
-							HandlerId,
-							Result.Json
-						});
-				});
+			return RegisterEventCallbackScript(
+				JsFunctionName, HandlerId, FormatFunctionCallback(HandlerId));
 		}
+
+		// Register a callback for a JavaScript event whose return value reaches JavaScript,
+		// parsing the event JSON into OptionsType. The JavaScript callback returns a Promise
+		// that resolves with what InternalCallback returns. The callback stays registered
+		// until it is unregistered or an event fails to parse, which resolves the Promise with
+		// undefined.
+		template<typename OptionsType, typename ReplyType>
+		TFuture<TValueOrError<FEventCallbackHandle, FString>> RegisterReplyingEventCallback(
+			const TCHAR* JsFunctionName,
+			TFunction<ReplyType(const OptionsType&)> InternalCallback)
+		{
+			using FResult = UAIAssistantWebJavaScriptResultDelegate::FResult;
+			using FHandlerReply = UAIAssistantWebJavaScriptResultDelegate::FHandlerReply;
+			FString HandlerId = RegisterReplyingCallback(
+				[InternalCallback = MoveTemp(InternalCallback)](FResult Result) -> FHandlerReply
+				{
+					OptionsType ParsedOptions;
+					if (Result.bJsonIsError || !ParsedOptions.FromJson(Result.Json))
+					{
+						UE_LOGF(
+							LogAIAssistant, Error,
+							"Javascript Error running callback: %ls",
+							*Result.Json);
+						return FHandlerReply{
+							UAIAssistantWebJavaScriptResultDelegate::EHandlerStatus::Unregister };
+					}
+					const ReplyType Reply = InternalCallback(ParsedOptions);
+					return FHandlerReply{
+						UAIAssistantWebJavaScriptResultDelegate::EHandlerStatus::Continue,
+						Reply.ToJson(false) };
+				});
+			return RegisterEventCallbackScript(
+				JsFunctionName, HandlerId, FormatReplyingFunctionCallback(HandlerId));
+		}
+
+		// Pass CallbackScript, a JavaScript callback that calls the handler registered under
+		// HandlerId, to the registration function JsFunctionName. If the registration fails,
+		// the handler is unregistered.
+		AIASSISTANT_API TFuture<TValueOrError<FEventCallbackHandle, FString>>
+			RegisterEventCallbackScript(
+				const TCHAR* JsFunctionName, const FString& HandlerId,
+				const FString& CallbackScript);
 
 		// Unregister a previously registered event callback.
 		AIASSISTANT_API void UnregisterEventCallback(
@@ -463,6 +498,10 @@ namespace UE::AIAssistant
 		//   a function error.
 		static AIASSISTANT_API const FString FunctionCallFormatTemplate;
 		static AIASSISTANT_API const FString FunctionCallbackFormatTemplate;
+		// FString::Format() template that requires:
+		// * CallHandlerForReply: JavaScript expression that calls the handler with "result"
+		//   and evaluates to a Promise of the handler's reply JSON.
+		static AIASSISTANT_API const FString ReplyingFunctionCallbackFormatTemplate;
 
 		// JavaScript that converts a variable called "error" into a string or returns the
 		// original object.

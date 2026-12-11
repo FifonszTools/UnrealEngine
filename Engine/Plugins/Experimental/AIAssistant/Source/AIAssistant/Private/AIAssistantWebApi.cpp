@@ -143,6 +143,12 @@ try {
 }
 )js");
 
+	const FString FWebApi::ReplyingFunctionCallbackFormatTemplate = TEXT(R"js(
+(result) => {
+  return {CallHandlerForReply}.then((reply) => reply ? JSON.parse(reply) : undefined);
+}
+)js");
+
 	const FString FWebApi::ConvertErrorToString =
 		TEXT(R"js(error instanceof Error ? error.toString() : error)js");
 
@@ -272,12 +278,13 @@ try {
 		FWebApi::RegisterOnPendingFileDecision(
 		FOnPendingFileDecisionCallback OnPendingFileDecision)
 	{
-		return RegisterEventCallback<FOnPendingFileDecisionOptions>(
+		return RegisterReplyingEventCallback<
+			FOnPendingFileDecisionOptions, FPendingFileDecisionResult>(
 			TEXT("registerOnPendingFileDecision"),
 			[OnPendingFileDecision = MoveTemp(OnPendingFileDecision)](
-				const FOnPendingFileDecisionOptions& Options) {
-				OnPendingFileDecision(Options);
-				return UAIAssistantWebJavaScriptResultDelegate::EHandlerStatus::Continue;
+				const FOnPendingFileDecisionOptions& Options)
+			{
+				return OnPendingFileDecision(Options);
 			});
 	}
 
@@ -527,6 +534,22 @@ try {
 			});
 	}
 
+	FString FWebApi::FormatReplyingFunctionCallback(const FString& HandlerId) const
+	{
+		FString CallHandlerForReply;
+		if (!HandlerId.IsEmpty())
+		{
+			CallHandlerForReply = FString::Format(
+				*WebJavaScriptResultDelegate->FormatJavaScriptReplyingHandler(HandlerId),
+				{ TEXT("result"), TEXT("false") });
+		}
+		return FString::Format(
+			*ReplyingFunctionCallbackFormatTemplate,
+			FStringFormatNamedArguments {
+				{ TEXT("CallHandlerForReply"), CallHandlerForReply }
+			});
+	}
+
 	TPair<FString, FString> FWebApi::FormatResultAndErrorHandlers(const FString& HandlerId) const
 	{
 		if (!HandlerId.IsEmpty())
@@ -562,6 +585,52 @@ try {
 			return FString();
 		}
 		return WebJavaScriptResultDelegate->RegisterResultHandlerForCallback(Callback);
+	}
+
+	FString FWebApi::RegisterReplyingCallback(
+		TFunction<UAIAssistantWebJavaScriptResultDelegate::FHandlerReply(
+			UAIAssistantWebJavaScriptResultDelegate::FResult)> Callback)
+	{
+		if (!WebJavaScriptResultDelegate.IsValid())
+		{
+			return FString();
+		}
+		return WebJavaScriptResultDelegate->RegisterResultHandlerForReplyingCallback(
+			MoveTemp(Callback));
+	}
+
+	TFuture<TValueOrError<FWebApi::FEventCallbackHandle, FString>>
+		FWebApi::RegisterEventCallbackScript(
+			const TCHAR* JsFunctionName, const FString& HandlerId,
+			const FString& CallbackScript)
+	{
+		using FResult = UAIAssistantWebJavaScriptResultDelegate::FResult;
+		TFuture<FResult> Future = ExecuteFunction(
+			*WebApiObjectName, JsFunctionName, *CallbackScript);
+
+		TWeakObjectPtr<UAIAssistantWebJavaScriptResultDelegate> WeakDelegate(
+			WebJavaScriptResultDelegate.Get());
+
+		return Future.Next(
+			[HandlerId, WeakDelegate](const FResult& Result)
+				-> TValueOrError<FEventCallbackHandle, FString>
+			{
+				if (Result.bJsonIsError)
+				{
+					// The JS registration failed; the handler will never fire.
+					// Clean it up to avoid leaking it in the delegate's map.
+					if (UAIAssistantWebJavaScriptResultDelegate* Delegate = WeakDelegate.Get())
+					{
+						Delegate->UnregisterResultHandler(HandlerId);
+					}
+					return MakeError(Result.Json);
+				}
+				return MakeValue(FEventCallbackHandle
+					{
+						HandlerId,
+						Result.Json
+					});
+			});
 	}
 
 	void FWebApi::ExecuteAsyncFunction(

@@ -278,11 +278,12 @@ namespace UE::AIAssistant
 	// File decision handling
 	// -------------------------------------------------------------------------
 
-	void FAgentSandboxManager::OnPendingFileDecision(
+	FPendingFileDecisionResult FAgentSandboxManager::OnPendingFileDecision(
 		const FOnPendingFileDecisionOptions& Options)
 	{
 		check(IsInGameThread());
 		const FString& ConversationId = Options.ConversationId.Id;
+		FPendingFileDecisionResult Result;
 
 		if (IsAssistantSandboxActive())
 		{
@@ -294,7 +295,9 @@ namespace UE::AIAssistant
 					"No file attribution found for conversation %ls; nothing %s",
 					*ConversationId,
 					Options.bAccepted ? "persisted" : "discarded");
-				return;
+				Result.bApplied = false;
+				Result.ReasonCode = PendingFileDecisionReasonCode::SandboxFailed;
+				return Result;
 			}
 
 			if (Options.bAccepted)
@@ -304,7 +307,9 @@ namespace UE::AIAssistant
 					UE_LOGF(LogAIAssistant, Error,
 						"Failed to persist sandbox changes for conversation %ls",
 						*ConversationId);
-					return;
+					Result.bApplied = false;
+					Result.ReasonCode = PendingFileDecisionReasonCode::SandboxFailed;
+					return Result;
 				}
 				UE_LOGF(LogAIAssistant, Display,
 					"Sandbox changes persisted for conversation: %ls", *ConversationId);
@@ -332,6 +337,7 @@ namespace UE::AIAssistant
 		}
 
 		SandboxNameByConversationId.Remove(ConversationId);
+		return Result;
 	}
 
 	// -------------------------------------------------------------------------

@@ -113,6 +113,11 @@ namespace UE::AIAssistant
 		void InvokeCallback(
 			const FString& HandlerId, const FString& ResultJson, bool bResultJsonIsError);
 
+		// Invoke a registered callback as a replying callback script does, returning the reply
+		// the JavaScript caller's Promise resolves with.
+		FString InvokeReplyingCallback(
+			const FString& HandlerId, const FString& ResultJson, bool bResultJsonIsError);
+
 	protected:
 		void ExecuteAsyncFunction(
 			const TCHAR* InstanceName, const TCHAR* FunctionName, const TCHAR* Arguments,
@@ -120,6 +125,10 @@ namespace UE::AIAssistant
 
 		FString RegisterCallback(
 			TFunction<UAIAssistantWebJavaScriptResultDelegate::EHandlerStatus(
+				UAIAssistantWebJavaScriptResultDelegate::FResult)> Callback) override;
+
+		FString RegisterReplyingCallback(
+			TFunction<UAIAssistantWebJavaScriptResultDelegate::FHandlerReply(
 				UAIAssistantWebJavaScriptResultDelegate::FResult)> Callback) override;
 
 		// If possible, get the value of a result as JSON.  If the value cannot be converted to

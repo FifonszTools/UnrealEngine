@@ -478,8 +478,15 @@ namespace UE::AIAssistant
 		// Handle updates to the conversation.
 		AIASSISTANT_API TFuture<TValueOrError<void, FString>> OnConversationUpdate(const FConversationId& ConversationId);
 
-		// Handle pending file decision (accept/reject) from the user.
-		AIASSISTANT_API void OnPendingFileDecision(const FOnPendingFileDecisionOptions& Options);
+		/**
+		 * Handle pending file decision (accept/reject) from the user.
+		 *
+		 * @param Options Conversation decided and whether the user accepted its changes.
+		 * @return What the staging backend did with the decision; applied, with nothing to
+		 *         report, when there is no staging backend.
+		 */
+		AIASSISTANT_API FPendingFileDecisionResult OnPendingFileDecision(
+			const FOnPendingFileDecisionOptions& Options);
 
 		// Handle an asset-open request from the frontend.
 		AIASSISTANT_API void OnAssetOpen(const FString& AssetPath);

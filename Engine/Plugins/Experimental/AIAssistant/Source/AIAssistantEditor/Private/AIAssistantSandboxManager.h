@@ -142,9 +142,11 @@ public:
 	 * FUpdatePendingFileListOptions to clear the pending file list UI when the
 	 * decision is fully processed. OnUpdatePendingFileList is not called when the
 	 * decision cannot be processed (e.g., attribution was missing) so that the UI
-	 * remains intact and the user can retry.
+	 * remains intact and the user can retry, and the decision is reported as
+	 * refused.
 	 */
-	void OnPendingFileDecision(const FOnPendingFileDecisionOptions& Options) override;
+	FPendingFileDecisionResult OnPendingFileDecision(
+		const FOnPendingFileDecisionOptions& Options) override;
 
 	// -------------------------------------------------------------------------
 	// State management

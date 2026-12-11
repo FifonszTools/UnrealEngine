@@ -1589,12 +1589,14 @@ namespace UE::AIAssistant
 			});
 	}
 
-	void FWebApplication::OnPendingFileDecision(const FOnPendingFileDecisionOptions& Options)
+	FPendingFileDecisionResult FWebApplication::OnPendingFileDecision(
+		const FOnPendingFileDecisionOptions& Options)
 	{
 		if (StagingBackend)
 		{
-			StagingBackend->OnPendingFileDecision(Options);
+			return StagingBackend->OnPendingFileDecision(Options);
 		}
+		return FPendingFileDecisionResult();
 	}
 
 	void FWebApplication::OnAssetOpen(const FString& AssetPath)
@@ -2314,10 +2316,16 @@ namespace UE::AIAssistant
 					WebApi.RegisterOnPendingFileDecision(
 						[WeakThis](FOnPendingFileDecisionOptions Options)
 						{
-							auto This = WeakThis.Pin();
-							if (!This) return;
-
-							This->OnPendingFileDecision(Options);
+							TSharedPtr<FWebApplication> This = WeakThis.Pin();
+							if (!This)
+							{
+								FPendingFileDecisionResult Refused;
+								Refused.bApplied = false;
+								Refused.ReasonCode =
+									PendingFileDecisionReasonCode::PanelShuttingDown;
+								return Refused;
+							}
+							return This->OnPendingFileDecision(Options);
 						}).Next([WeakThis](auto HandleOrError) {
 							auto This = WeakThis.Pin();
 							if (!This) return;

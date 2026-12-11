@@ -68,6 +68,16 @@ public:
 	// EHandlerStatus::Continue to leave the handler registered for future callbacks.
 	using FResultHandler = TFunction<EHandlerStatus(FResultHandlerContext&&)>;
 
+	// What a replying callback returns: whether it stays registered, and the reply for the
+	// JavaScript caller.
+	struct FHandlerReply
+	{
+		EHandlerStatus Status = EHandlerStatus::Continue;
+		// JSON the JavaScript caller's Promise resolves with; empty resolves it with an empty
+		// string, which the caller reads as no reply.
+		FString Json;
+	};
+
 public:
 	// Bind this object to a JavaScript execution environment as Name ("aiassistantresultdelegate").
 	AIASSISTANT_API void Bind(
@@ -95,6 +105,14 @@ public:
 	// from the callback to unregister the handler, or explicitly call UnregisterResultHandler.
 	AIASSISTANT_API FString RegisterResultHandlerForCallback(TFunction<EHandlerStatus(FResult)> Callback);
 
+	// Register a callback that may be called multiple times and replies to its JavaScript caller.
+	// Called through the format string from FormatJavaScriptReplyingHandler(), its reply becomes
+	// the value the caller's Promise resolves with; called through FormatJavaScriptHandler(), its
+	// reply is dropped. Return EHandlerStatus::Unregister in the reply to unregister the handler,
+	// or explicitly call UnregisterResultHandler.
+	AIASSISTANT_API FString RegisterResultHandlerForReplyingCallback(
+		TFunction<FHandlerReply(FResult)> Callback);
+
 	// Unregister a previously registered handler with the specified ID. A future registered under
 	// the ID that has not completed is canceled, and its continuation runs inside this call.
 	AIASSISTANT_API void UnregisterResultHandler(const FString& HandlerId);
@@ -104,6 +122,13 @@ public:
 	// that expects to accept an object that can be serialized as JSON to pass to the
 	// ResultHandler and "{1}" which should be truthy if the result is an error, falsey otherwise.
 	AIASSISTANT_API FString FormatJavaScriptHandler(const FString& HandlerId) const;
+
+	// Generate a FString::Format() format string, with the same two arguments as
+	// FormatJavaScriptHandler(), for a JavaScript expression that calls the handler using the
+	// specified ID and evaluates to a Promise. The Promise resolves with the reply JSON a
+	// callback registered through RegisterResultHandlerForReplyingCallback() returned, or with an
+	// empty string when the handler returned none or is no longer registered.
+	AIASSISTANT_API FString FormatJavaScriptReplyingHandler(const FString& HandlerId) const;
 
 	// Get the name of the delegate.
 	AIASSISTANT_API const FString& GetName() const;
@@ -116,20 +141,36 @@ protected:
 	AIASSISTANT_API void HandleResult(
 		const FString& HandlerId, const FString& ResultJson, bool bResultJsonIsError);
 
+	// Handle the result of an execution as HandleResult() does, and return the handler's reply.
+	// A bound UFUNCTION called from JavaScript returns a Promise there, which the web browser
+	// resolves with this return value. Empty when the handler has no reply or is not registered.
+	UFUNCTION(BlueprintCallable, Category = "JavaScript", meta = (BlueprintInternalUseOnly))
+	AIASSISTANT_API FString HandleResultWithReply(
+		const FString& HandlerId, const FString& ResultJson, bool bResultJsonIsError);
+
 	// Called when the object starts being destroyed, this unbinds and cancels all pending
 	// promises.
 	void BeginDestroy() override;
 
 private:
+	// Handles a JavaScript execution result and replies to the caller.
+	using FReplyingResultHandler = TFunction<FHandlerReply(FResultHandlerContext&&)>;
+
 	// A registered JavaScript call that has not finished with this object: its handler, and the
 	// promise it completes when it was registered through RegisterResultHandlerForFuture().
 	struct FPendingCall
 	{
-		TSharedPtr<FResultHandler> Handler;
+		TSharedPtr<FReplyingResultHandler> Handler;
 		TOptional<TPromise<FResult>> Promise;
 	};
 
-	// Register a handler for a JavaScript execution with the specified ID.
+	// Run the handler registered under HandlerId, unregistering it if it asks to be.
+	// Returns its reply, empty when it has none or no handler is registered under the ID.
+	FString RunResultHandler(
+		const FString& HandlerId, const FString& ResultJson, bool bResultJsonIsError);
+
+	// Register a handler for a JavaScript execution with the specified ID. The handler's reply
+	// carries its status and no JSON.
 	void RegisterResultHandlerWithId(
 		FResultHandler&& Handler, const FString& HandlerId, TOptional<TPromise<FResult>>&& Promise);
 

@@ -96,6 +96,21 @@ namespace UE::AIAssistant
 			*WebJavaScriptResultDelegate, HandlerId, ResultJson, bResultJsonIsError);
 	}
 
+	FString FFakeWebApi::InvokeReplyingCallback(
+		const FString& HandlerId, const FString& ResultJson, bool bResultJsonIsError)
+	{
+		return FWebJavaScriptResultDelegateAccessor::CallHandleResultWithReply(
+			*WebJavaScriptResultDelegate, HandlerId, ResultJson, bResultJsonIsError);
+	}
+
+	FString FFakeWebApi::RegisterReplyingCallback(
+		TFunction<UAIAssistantWebJavaScriptResultDelegate::FHandlerReply(
+			UAIAssistantWebJavaScriptResultDelegate::FResult)> Callback)
+	{
+		RegisteredCallbackHandlerIds.Add(FWebApi::RegisterReplyingCallback(MoveTemp(Callback)));
+		return RegisteredCallbackHandlerIds.Last();
+	}
+
 	FString FFakeWebApi::RegisterCallback(
 		TFunction<UAIAssistantWebJavaScriptResultDelegate::EHandlerStatus(
 			UAIAssistantWebJavaScriptResultDelegate::FResult)> Callback)

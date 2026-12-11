@@ -76,7 +76,8 @@ public:
 		const FString& ToolCallName,
 		const TOptional<FString>& ToolCallId,
 		const FString& ConversationId) override;
-	virtual void OnPendingFileDecision(const FOnPendingFileDecisionOptions& Options) override;
+	virtual FPendingFileDecisionResult OnPendingFileDecision(
+		const FOnPendingFileDecisionOptions& Options) override;
 	virtual void SetOnUpdatePendingFileList(
 		FOnUpdatePendingFileList InOnUpdatePendingFileList) override;
 	virtual TArray<FPendingFileMetadata> GetPendingFiles(
