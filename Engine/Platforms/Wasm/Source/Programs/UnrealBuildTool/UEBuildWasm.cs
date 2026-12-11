@@ -175,8 +175,6 @@ namespace UnrealBuildTool
 			rules.PublicDefinitions.Add("UE_USE_MALLOC_FILL_BYTES=0");
 			rules.PublicDefinitions.Add("DISABLE_NONUFS_INI_WHEN_COOKED=1");
 
-			rules.bEnableExceptions = false;
-
 			if (moduleName == "Core")
 			{
 				rules.PublicDependencyModuleNames.Add("zlib");
