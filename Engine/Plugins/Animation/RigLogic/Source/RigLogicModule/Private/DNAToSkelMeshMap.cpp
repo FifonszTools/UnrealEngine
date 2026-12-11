@@ -251,7 +251,7 @@ void FDNAToSkelMeshMap::MapMorphTargets(IDNAReader* InDNAReader)
 	// Assemble the reverse map, for each MorphTarget index save corresponding FDNABlendShapeTarget Index
 	// Keeping MeshIndex and TargetIndex for each MorphTarget.
 	MeshBlendShapeTargets.Empty();
-	MeshBlendShapeTargets.Init(FDNABlendShapeTarget(), TargetSkelMesh->GetMorphTargets().Num());
+	MeshBlendShapeTargets.Init(FDNABlendShapeTarget(), TargetSkelMesh->GetNumMorphTargets());
 
 	for (int16 MeshIndex = 0; MeshIndex < MeshCount; MeshIndex++)
 	{
@@ -266,9 +266,8 @@ void FDNAToSkelMeshMap::MapMorphTargets(IDNAReader* InDNAReader)
 			const FName MorphTargetName = FName{ *MorphTargetStr };
 
 			// Find MorphTarget from SkelMesh by previously constructed name.
-			int32 MorphTargetIndex;
-			UMorphTarget* MorphTarget = TargetSkelMesh->FindMorphTargetAndIndex(MorphTargetName, MorphTargetIndex);
-			if (MorphTarget != nullptr)
+			const int32 MorphTargetIndex = TargetSkelMesh->FindMorphTargetIndex(MorphTargetName);
+			if (MorphTargetIndex != INDEX_NONE)
 			{
 				// Store MeshIndex and TargetIndex for found MorphTarget.
 				MeshBlendShapeTargets[MorphTargetIndex].MeshIndex = MeshIndex;

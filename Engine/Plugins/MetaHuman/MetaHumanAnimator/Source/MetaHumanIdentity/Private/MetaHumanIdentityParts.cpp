@@ -1496,39 +1496,38 @@ void UMetaHumanIdentityFace::UpdateSourceData(USkeletalMesh* SkelMesh, IDNAReade
 			}
 		}
 
-		// Update morph targets. 
-		const int32 MorphTargetCount = SkelMesh->GetMorphTargets().Num();
+		// Update morph targets.
+		const TConstArrayView<FName> MorphTargetNames = SkelMesh->GetMorphTargetNames();
+		const int32 MorphTargetCount = MorphTargetNames.Num();
 		ImportData.MorphTargetModifiedPoints.Empty(MorphTargetCount);
 		ImportData.MorphTargetNames.Empty(MorphTargetCount);
 		ImportData.MorphTargets.Empty(MorphTargetCount);
 		if (LODIndex == 0)
 		{
 			// Blend shapes are used only in LOD0.
-			for (int32 MorphIndex = 0; MorphIndex < MorphTargetCount; MorphIndex++)
+			for (const FName MorphName : MorphTargetNames)
 			{
-				UMorphTarget* MorphTarget = SkelMesh->GetMorphTargets()[MorphIndex];
-				// Add Morph target name.
-				ImportData.MorphTargetNames.Add(MorphTarget->GetName());
+				ImportData.MorphTargetNames.Add(MorphName.ToString());
 				FSkeletalMeshImportData MorphTargetImportDeltas;
-				FMorphTargetLODModel& MorphLODModel = MorphTarget->GetMorphLODModels()[LODIndex];
-
-				// Init deltas and vertices for the current morph target.
-				int32 NumDeltas = MorphLODModel.Vertices.Num();
-				MorphTargetImportDeltas.Points.Reserve(NumDeltas);
 				TSet<uint32> MorphTargetImportVertices;
-				MorphTargetImportVertices.Reserve(NumDeltas);
 
-				FMorphTargetDelta* Deltas = MorphLODModel.Vertices.GetData();
-				for (int32 DeltaIndex = 0; DeltaIndex < NumDeltas; DeltaIndex++)
+				if (const FMorphTargetLODModel* MorphLODModel = LODModel.MorphTargets.Find(MorphName))
 				{
-					const uint32 SourceIndex = LODModel.MeshToImportVertexMap[Deltas[DeltaIndex].SourceIdx];
-					MorphTargetImportDeltas.Points.Add(ImportData.Points[SourceIndex] + Deltas[DeltaIndex].PositionDelta);
-					MorphTargetImportVertices.Add(SourceIndex);
-				}
-				ImportData.MorphTargetModifiedPoints.Add(MorphTargetImportVertices);
-				ImportData.MorphTargets.Add(MorphTargetImportDeltas);
-			}
+					const int32 NumDeltas = MorphLODModel->Vertices.Num();
+					MorphTargetImportDeltas.Points.Reserve(NumDeltas);
+					MorphTargetImportVertices.Reserve(NumDeltas);
 
+					const FMorphTargetDelta* Deltas = MorphLODModel->Vertices.GetData();
+					for (int32 DeltaIndex = 0; DeltaIndex < NumDeltas; ++DeltaIndex)
+					{
+						const uint32 SourceIndex = LODModel.MeshToImportVertexMap[Deltas[DeltaIndex].SourceIdx];
+						MorphTargetImportDeltas.Points.Add(ImportData.Points[SourceIndex] + Deltas[DeltaIndex].PositionDelta);
+						MorphTargetImportVertices.Add(SourceIndex);
+					}
+				}
+				ImportData.MorphTargetModifiedPoints.Add(MoveTemp(MorphTargetImportVertices));
+				ImportData.MorphTargets.Add(MoveTemp(MorphTargetImportDeltas));
+			}
 		}
 
 		ImportData.GetMeshDescription(SkelMesh, &SkelMesh->GetLODInfo(LODIndex)->BuildSettings, *MeshDescription);

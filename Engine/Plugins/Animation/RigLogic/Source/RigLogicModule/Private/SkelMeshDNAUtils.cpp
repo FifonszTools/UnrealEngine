@@ -209,71 +209,131 @@ void USkelMeshDNAUtils::UpdateMorphTargets(USkeletalMesh* InSkelMesh, IDNAReader
 		UE_LOGF(LogDNAUtils, Warning, "No morph targets updated!");
 		return;
 	}
-	FSkeletalMeshModel* ImportedModel = InSkelMesh->GetImportedModel();
 
-	uint16 ChannelCount = InDNAReader->GetBlendShapeChannelCount();
-	ParallelFor(InSkelMesh->GetMorphTargets().Num(), [&](int32 MorphIndex)
+	FSkeletalMeshModel* ImportedModel = InSkelMesh->GetImportedModel();
+	if (!ImportedModel || ImportedModel->LODModels.IsEmpty())
+	{
+		return;
+	}
+
+	TArray<FName> ExistingMorphNames(InSkelMesh->GetMorphTargetNames());
+	const int32 NumMorphs = FMath::Min(ExistingMorphNames.Num(), MeshBlendShapeTargets.Num());
+	if (NumMorphs <= 0)
+	{
+		return;
+	}
+
+	int32 LODStart = 0;
+	int32 LODRangeEnd = 0;
+	GetLODRange(InUpdateOption, ImportedModel->LODModels.Num(), LODStart, LODRangeEnd);
+	const int32 NumUpdatedLODs = LODRangeEnd - LODStart;
+	if (NumUpdatedLODs <= 0)
+	{
+		return;
+	}
+
+	TArray<TArray<FMorphTargetLODModel>> BuiltMorphs;
+	BuiltMorphs.SetNum(NumMorphs);
+	for (int32 MorphIndex = 0; MorphIndex < NumMorphs; ++MorphIndex)
+	{
+		BuiltMorphs[MorphIndex].SetNum(NumUpdatedLODs);
+	}
+
+	ParallelFor(
+		NumMorphs,
+		[
+			&MeshBlendShapeTargets,
+			InDNAReader,
+			InDNAToSkelMeshMap,
+			ImportedModel,
+			LODStart,
+			LODRangeEnd,
+			&BuiltMorphs
+		](int32 MorphIndex)
 		{
-			UMorphTarget* MorphTarget = InSkelMesh->GetMorphTargets()[MorphIndex];
 			const FDNABlendShapeTarget& MeshTarget = MeshBlendShapeTargets[MorphIndex];
-			// First get all DNA deltas for current Morph Target.
+			if (MeshTarget.MeshIndex == INDEX_NONE || MeshTarget.TargetIndex == INDEX_NONE)
+			{
+				return;
+			}
+
 			TArrayView<const uint32> BlendShapeVertexIndices = InDNAReader->GetBlendShapeTargetVertexIndices(MeshTarget.MeshIndex, MeshTarget.TargetIndex);
 			const int32 NumOfDeltas = BlendShapeVertexIndices.Num();
 			if (NumOfDeltas > 0)
 			{
-				int32 LODStart;
-				int32 LODRangeSize;
-				GetLODRange(InUpdateOption, MorphTarget->GetMorphLODModels().Num(), LODStart, LODRangeSize);
-				for (int32 LODIndex = LODStart; LODIndex < LODRangeSize; LODIndex++)
+				TArrayView<const float> DeltaXs = InDNAReader->GetBlendShapeTargetDeltaXs(MeshTarget.MeshIndex, MeshTarget.TargetIndex);
+				TArrayView<const float> DeltaYs = InDNAReader->GetBlendShapeTargetDeltaYs(MeshTarget.MeshIndex, MeshTarget.TargetIndex);
+				TArrayView<const float> DeltaZs = InDNAReader->GetBlendShapeTargetDeltaZs(MeshTarget.MeshIndex, MeshTarget.TargetIndex);
+
+				for (int32 LODIndex = LODStart; LODIndex < LODRangeEnd; ++LODIndex)
 				{
-					// MorphTarget vertex indices refer to full vertex index buffer of imported mesh.
-					FMorphTargetLODModel& MorphLODModel = MorphTarget->GetMorphLODModels()[LODIndex];
-					MorphLODModel.NumBaseMeshVerts = NumOfDeltas;
+					FMorphTargetLODModel& MorphLODModel = BuiltMorphs[MorphIndex][LODIndex - LODStart];
+					MorphLODModel.NumBaseMeshVerts = ImportedModel->LODModels[LODIndex].NumVertices;
 					MorphLODModel.bGeneratedByEngine = false;
 					MorphLODModel.SectionIndices.Empty();
 					MorphLODModel.Vertices.Reset(NumOfDeltas);
-					TArrayView<const float> DeltaXs = InDNAReader->GetBlendShapeTargetDeltaXs(MeshTarget.MeshIndex, MeshTarget.TargetIndex);
-					TArrayView<const float> DeltaYs = InDNAReader->GetBlendShapeTargetDeltaYs(MeshTarget.MeshIndex, MeshTarget.TargetIndex);
-					TArrayView<const float> DeltaZs = InDNAReader->GetBlendShapeTargetDeltaZs(MeshTarget.MeshIndex, MeshTarget.TargetIndex);
 
-					for (int32 DeltaIndex = 0; DeltaIndex < NumOfDeltas; DeltaIndex++)
+					for (int32 DeltaIndex = 0; DeltaIndex < NumOfDeltas; ++DeltaIndex)
 					{
-						FVector PositionDelta = FVector(DeltaXs[DeltaIndex], DeltaYs[DeltaIndex], DeltaZs[DeltaIndex]);
-						FMorphTargetDelta MorphDelta;
-						int32 DNAVertexIndex = BlendShapeVertexIndices[DeltaIndex];
-						int32 UEVertexIndex = InDNAToSkelMeshMap->ImportDNAVtxToUEVtxIndex[LODIndex][MeshTarget.MeshIndex][DNAVertexIndex];
+						const int32 DNAVertexIndex = BlendShapeVertexIndices[DeltaIndex];
+						const int32 UEVertexIndex = InDNAToSkelMeshMap->ImportDNAVtxToUEVtxIndex[LODIndex][MeshTarget.MeshIndex][DNAVertexIndex];
 						if (UEVertexIndex > INDEX_NONE)
 						{
-							MorphDelta.SourceIdx = (uint32)UEVertexIndex;
-							MorphDelta.PositionDelta = FVector3f{ PositionDelta };
+							FMorphTargetDelta MorphDelta;
+							MorphDelta.SourceIdx = static_cast<uint32>(UEVertexIndex);
+							MorphDelta.PositionDelta = FVector3f(DeltaXs[DeltaIndex], DeltaYs[DeltaIndex], DeltaZs[DeltaIndex]);
 							MorphDelta.TangentZDelta = FVector3f::ZeroVector;
 							MorphLODModel.Vertices.Add(MorphDelta);
-							// Find section indices that are involved in these morph deltas.
-							int32 SectionIdx = InDNAToSkelMeshMap->UEVertexToSectionIndices[LODIndex][UEVertexIndex];
-							if (!MorphLODModel.SectionIndices.Contains(SectionIdx) && SectionIdx > INDEX_NONE)
+
+							const int32 SectionIdx = InDNAToSkelMeshMap->UEVertexToSectionIndices[LODIndex][UEVertexIndex];
+							if (SectionIdx > INDEX_NONE && !MorphLODModel.SectionIndices.Contains(SectionIdx))
 							{
 								MorphLODModel.SectionIndices.Add(SectionIdx);
 							}
 						}
 					}
 					MorphLODModel.Vertices.Sort(FCompareMorphTargetDeltas());
+					MorphLODModel.NumVertices = MorphLODModel.Vertices.Num();
+				}
+			}
+#ifdef DEBUG
+			else
+			{
+				UE_LOGF(LogDNAUtils, Warning, " 0 deltas found for mesh %d and blend shape target %d", MeshTarget.MeshIndex, MeshTarget.TargetIndex);
+			}
+#endif
+		});
+
+	for (int32 LODIndex = LODStart; LODIndex < LODRangeEnd; ++LODIndex)
+	{
+		TMap<FName, FMorphTargetLODModel> LodMorphs = ImportedModel->LODModels[LODIndex].MorphTargets;
+		for (int32 MorphIndex = 0; MorphIndex < NumMorphs; ++MorphIndex)
+		{
+			const FName MorphName = ExistingMorphNames[MorphIndex];
+			FMorphTargetLODModel& UpdatedModel = BuiltMorphs[MorphIndex][LODIndex - LODStart];
+			if (!UpdatedModel.Vertices.IsEmpty())
+			{
+				if (FMorphTargetLODModel* ExistingModel = LodMorphs.Find(MorphName))
+				{
+					UpdatedModel.SourceFilename = MoveTemp(ExistingModel->SourceFilename);
+					*ExistingModel = MoveTemp(UpdatedModel);
+				}
+				else
+				{
+					LodMorphs.Add(MorphName, MoveTemp(UpdatedModel));
 				}
 			}
 			else
 			{
-				int32 LODStart;
-				int32 LODRangeSize;
-				GetLODRange(InUpdateOption, MorphTarget->GetMorphLODModels().Num(), LODStart, LODRangeSize);
-				for (int32 LODIndex = LODStart; LODIndex < LODRangeSize; LODIndex++)
-				{
-					FMorphTargetLODModel& MorphLODModel = MorphTarget->GetMorphLODModels()[LODIndex];
-					MorphLODModel.Reset();
-				}
-#ifdef DEBUG
-				UE_LOGF(LogDNAUtils, Warning, " 0 deltas found for mesh %d and blend shape target %d", MeshTarget.MeshIndex, MeshTarget.TargetIndex);
-#endif 
+				LodMorphs.Remove(MorphName);
 			}
-		});
+		}
+
+		InSkelMesh->SetMorphTargetsForLOD(LODIndex, MoveTemp(LodMorphs), false);
+	}
+
+	// Preserve the mesh's registered morph name order so FDNAToSkelMeshMap indices remain stable even when a blend shape has 0 deltas.
+	InSkelMesh->SetMorphTargetNames(MoveTemp(ExistingMorphNames));
 }
 
 /* Updates Bone influences using Skin Weights from DNA. */
@@ -384,6 +444,8 @@ void USkelMeshDNAUtils::RebuildRenderData(USkeletalMesh* InSkelMesh)
 
 			const FSkeletalMeshLODModel* LODModelPtr = &LODModelRef;
 			LODRenderData.BuildFromLODModel(LODModelPtr, {}, BuildSettings);
+			LODRenderData.MorphTargetVertexInfoBuffers.ResetCPUData();
+			LODRenderData.SyncMorphTargetMetadataFromOwner(InSkelMesh, LODIndex);
 			LODIndex++;
 		}
 	}

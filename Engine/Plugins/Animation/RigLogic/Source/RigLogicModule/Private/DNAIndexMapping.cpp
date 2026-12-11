@@ -257,8 +257,7 @@ void FDNAIndexMapping::MapMorphTargets(const IDNAReader* DNAReader, const USkele
 	LLM_SCOPE_BYNAME(TEXT("Animation/RigLogic"));
 
 	const uint16 LODCount = DNAReader->GetLODCount();
-	const TMap<FName, int32>& MorphTargetIndexMap = SkeletalMesh->GetMorphTargetIndexMap();
-	const TArray<UMorphTarget*>& MorphTargets = SkeletalMesh->GetMorphTargets();
+	const TConstArrayView<FName> MorphTargetNames = SkeletalMesh->GetMorphTargetNames();
 
 	MorphTargetCurvesPerLOD.Reset(LODCount);
 	MorphTargetCurvesPerLOD.AddDefaulted(LODCount);
@@ -276,11 +275,10 @@ void FDNAIndexMapping::MapMorphTargets(const IDNAReader* DNAReader, const USkele
 			const FString BlendShapeName = DNAReader->GetBlendShapeChannelName(Mapping.BlendShapeChannelIndex);
 			const FString MorphTargetStr = MeshName + TEXT("__") + BlendShapeName;
 			const FName MorphTargetName(*MorphTargetStr);
-			const int32* MorphTargetIndex = MorphTargetIndexMap.Find(MorphTargetName);
-			if ((MorphTargetIndex != nullptr) && (*MorphTargetIndex != INDEX_NONE))
+			const int32 MorphTargetIndex = SkeletalMesh->FindMorphTargetIndex(MorphTargetName);
+			if (MorphTargetNames.IsValidIndex(MorphTargetIndex))
 			{
-				const UMorphTarget* MorphTarget = MorphTargets[*MorphTargetIndex];
-				MorphTargetCurvesPerLOD[LODIndex].Add(MorphTarget->GetFName(), Mapping.BlendShapeChannelIndex);
+				MorphTargetCurvesPerLOD[LODIndex].Add(MorphTargetNames[MorphTargetIndex], Mapping.BlendShapeChannelIndex);
 			}
 		}
 

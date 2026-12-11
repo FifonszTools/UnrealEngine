@@ -388,10 +388,10 @@ namespace UE::MLDeformer
 		}
 	}
 
-	void FMLDeformerMorphModelEditorModel::UpdateMorphErrorValues(TArrayView<UMorphTarget*> MorphTargets)
+	void FMLDeformerMorphModelEditorModel::UpdateMorphErrorValues(TConstArrayView<FMorphTargetLODModel> MorphTargets)
 	{
 		if (MorphTargets.IsEmpty())
-		{			
+		{
 			return;
 		}
 
@@ -408,11 +408,10 @@ namespace UE::MLDeformer
 			ErrorValues.SetNumZeroed(NumMorphs);
 		}
 
-		const int32 LOD = 0;
 		TArray<float> DeltaLengths;
 		for (int32 MorphIndex = 0; MorphIndex < NumMorphs; ++MorphIndex)	// We have one extra morph for the means, skip that one.
 		{
-			const UMorphTarget* MorphTarget = MorphTargets[MorphIndex + 1];
+			const FMorphTargetLODModel& MorphLODModel = MorphTargets[MorphIndex + 1];
 
 			// Calculate the maximum of the absolute values of the min and max weight we saw during training.
 			// We will multiply this with the length of the deltas later on to get an estimate of the maximum deformation for all deltas.
@@ -420,12 +419,11 @@ namespace UE::MLDeformer
 				? FMath::Max(FMath::Abs(MinMaxMorphWeights[MorphIndex].Min), FMath::Abs(MinMaxMorphWeights[MorphIndex].Max))
 				: 1.0f;
 
-			// Get the array of deltas.
-			TConstArrayView<FMorphTargetDelta> Deltas = MorphTarget->GetMorphTargetDeltas(LOD);
+			TConstArrayView<FMorphTargetDelta> Deltas = MorphLODModel.Vertices;
 
 			// Build the array of position delta lengths.
 			DeltaLengths.Reset(Deltas.Num());
-			for (const FMorphTargetDelta& VertexDelta: Deltas)
+			for (const FMorphTargetDelta& VertexDelta : Deltas)
 			{
 				DeltaLengths.Add(VertexDelta.PositionDelta.Length() * MaxWeight);
 			}
@@ -657,12 +655,12 @@ namespace UE::MLDeformer
 	}
 
 	void FMLDeformerMorphModelEditorModel::CreateMorphTargets(
-		TArray<UMorphTarget*>& OutMorphTargets, 
-		const TArray<FVector3f>& Deltas, 
-		const FString& NamePrefix, 
-		int32 LOD, 
-		float DeltaThreshold, 
-		bool bIncludeNormals, 
+		TArray<FMorphTargetLODModel>& OutMorphTargets,
+		const TArray<FVector3f>& Deltas,
+		const FString& NamePrefix,
+		int32 LOD,
+		float DeltaThreshold,
+		bool bIncludeNormals,
 		EMLDeformerMaskChannel MaskChannel,
 		bool bInvertMaskChannel)
 	{
@@ -700,15 +698,16 @@ namespace UE::MLDeformer
 		USkeletalMesh* SkelMesh = Model->GetSkeletalMesh();
 		FSkeletalMeshRenderData* RenderData = SkelMesh->GetResourceForRendering();
 		check(RenderData);
-		check(!RenderData->LODRenderData.IsEmpty());
-		const int32 NumRenderVertices = RenderData->LODRenderData[LOD].GetNumVertices();
+		check(RenderData->LODRenderData.IsValidIndex(LOD));
+		const FSkeletalMeshLODRenderData& LODRenderData = RenderData->LODRenderData[LOD];
+		const int32 NumRenderVertices = LODRenderData.GetNumVertices();
 
 		// Calculate the normals for the base mesh.
 		const FSkeletalMeshModel* ImportedModel = SkelMesh->GetImportedModel();
 		const TArrayView<const uint32> IndexArray = ImportedModel->LODModels[LOD].IndexBuffer;
 		const TArray<int32>& VertexMap = ImportedModel->LODModels[LOD].MeshToImportVertexMap;
 		const TArrayView<const FVector3f> BaseVertexPositions = Sampler->GetUnskinnedVertexPositions();
-		const FColorVertexBuffer& ColorBuffer = RenderData->LODRenderData[LOD].StaticVertexBuffers.ColorVertexBuffer;
+		const FColorVertexBuffer& ColorBuffer = LODRenderData.StaticVertexBuffers.ColorVertexBuffer;
 
 		// Precalc an array that maps imported vertices to a render vertex.
 		TArray<int32> ImportedVertexToRenderVertexMapping;
@@ -723,89 +722,96 @@ namespace UE::MLDeformer
 		// Calculate the global mask weights.
 		const TArray<float> GlobalMaskWeights = CalcGlobalMaskWeights(VertexMap, ColorBuffer, MaskChannel, bInvertMaskChannel);
 
-		// Initialize an engine morph target for each model morph target.
-		UE_LOGF(LogMLDeformer, Display, "Initializing %d engine morph targets of %d vertices each", NumMorphTargets, Deltas.Num() / NumMorphTargets);
+		UE_LOGF(LogMLDeformer, Display, "Initializing %d morph target LOD models of %d vertices each", NumMorphTargets, Deltas.Num() / NumMorphTargets);
 
-		for (int32 MorphTargetIndex = 0; MorphTargetIndex < NumMorphTargets; ++MorphTargetIndex)
-		{
-			const FName MorphName = *FString::Printf(TEXT("%s%.3d"), *NamePrefix, MorphTargetIndex);
-			UMorphTarget* MorphTarget = NewObject<UMorphTarget>(SkelMesh, MorphName);
-			MorphTarget->BaseSkelMesh = SkelMesh;
-			OutMorphTargets.Add(MorphTarget);
-		}
-		
-		ParallelFor(NumMorphTargets, [&](int32 MorphTargetIndex)
-		{
-			TArray<FVector3f> DeltaNormals;
-			if (bIncludeNormals)
+		OutMorphTargets.SetNum(NumMorphTargets);
+
+		ParallelFor(
+			NumMorphTargets,
+			[
+				this,
+				LOD,
+				SkelMesh,
+				&Deltas,
+				&BaseVertexPositions,
+				&BaseNormals,
+				&ImportedVertexToRenderVertexMapping,
+				&ColorBuffer,
+				MaskChannel,
+				bInvertMaskChannel,
+				&GlobalMaskWeights,
+				&OutMorphTargets,
+				&VertexMap,
+				&LODRenderData,
+				NumRenderVertices,
+				NumBaseMeshVerts,
+				DeltaThreshold,
+				bIncludeNormals
+			](int32 MorphTargetIndex)
 			{
-				CalcMorphTargetNormals(LOD, SkelMesh, MorphTargetIndex, Deltas, BaseVertexPositions, BaseNormals, ImportedVertexToRenderVertexMapping, 
-					ColorBuffer, MaskChannel, bInvertMaskChannel, GlobalMaskWeights, DeltaNormals);
-			}
-
-			UMorphTarget* MorphTarget = OutMorphTargets[MorphTargetIndex];
-
-			// Create a new LOD model for this morph.
-			TArray<FMorphTargetLODModel>& MorphLODs = MorphTarget->GetMorphLODModels();
-			MorphLODs.AddDefaulted();
-			FMorphTargetLODModel& MorphLODModel = MorphLODs.Last();
-
-			// Initialize the morph target LOD level.
-			MorphLODModel.Reset();
-			MorphLODModel.bGeneratedByEngine = true;
-			MorphLODModel.NumBaseMeshVerts = NumRenderVertices;
-			MorphLODModel.NumVertices = NumRenderVertices;
-
-			// Get the optional input mask for this morph target.
-			const TArrayView<const float> MorphMask = (MorphTargetIndex > 0) ? GetMaskForMorphTarget(MorphTargetIndex - 1) : TArrayView<const float>();
-
-			// Init deltas for this morph target.
-			MorphLODModel.Vertices.Reserve(NumRenderVertices);
-			TSet<int32> SectionIndices;
-			for (int32 VertexIndex = 0; VertexIndex < NumRenderVertices; ++VertexIndex)
-			{
-				const int32 ImportedVertexNumber = VertexMap[VertexIndex];
-				if (ImportedVertexNumber != INDEX_NONE)
+				TArray<FVector3f> DeltaNormals;
+				if (bIncludeNormals)
 				{
-					const float GlobalMaskWeight = GlobalMaskWeights[VertexIndex];
-					const float MorphMaskWeight = MorphMask.IsEmpty() ? 1.0f : MorphMask[ImportedVertexNumber];
-					const FVector3f RawDelta = Deltas[ImportedVertexNumber + MorphTargetIndex * NumBaseMeshVerts];
-					const FVector3f RawDeltaNormal = !DeltaNormals.IsEmpty() ? DeltaNormals[ImportedVertexNumber] : FVector3f::ZeroVector;
-					FVector3f ScaledDelta;
-					FVector3f ScaledDeltaNormal;				
-					if (ProcessVertexDelta(ScaledDelta, ScaledDeltaNormal, RawDelta, RawDeltaNormal, DeltaThreshold, MorphMaskWeight, GlobalMaskWeight))
-					{
-						MorphLODModel.Vertices.AddDefaulted();
-						FMorphTargetDelta& MorphTargetDelta = MorphLODModel.Vertices.Last();
-						MorphTargetDelta.PositionDelta = ScaledDelta;
-						MorphTargetDelta.SourceIdx = VertexIndex;
-						MorphTargetDelta.TangentZDelta = bIncludeNormals ? ScaledDeltaNormal : FVector3f::ZeroVector;
+					CalcMorphTargetNormals(LOD, SkelMesh, MorphTargetIndex, Deltas, BaseVertexPositions, BaseNormals, ImportedVertexToRenderVertexMapping,
+						ColorBuffer, MaskChannel, bInvertMaskChannel, GlobalMaskWeights, DeltaNormals);
+				}
 
-						// Make sure we update the list of sections that we touch.
-						int32 RenderSection = INDEX_NONE;
-						int32 TempVertexIndex = INDEX_NONE;
-						RenderData->LODRenderData[0].GetSectionFromVertexIndex(VertexIndex, RenderSection, TempVertexIndex);
-						if (RenderSection != INDEX_NONE)
+				FMorphTargetLODModel& MorphLODModel = OutMorphTargets[MorphTargetIndex];
+
+				// Initialize the morph target LOD level.
+				MorphLODModel.Reset();
+				MorphLODModel.bGeneratedByEngine = true;
+				MorphLODModel.NumBaseMeshVerts = NumRenderVertices;
+				MorphLODModel.NumVertices = NumRenderVertices;
+
+				// Get the optional input mask for this morph target.
+				const TArrayView<const float> MorphMask = (MorphTargetIndex > 0) ? GetMaskForMorphTarget(MorphTargetIndex - 1) : TArrayView<const float>();
+
+				// Init deltas for this morph target.
+				MorphLODModel.Vertices.Reserve(NumRenderVertices);
+				TSet<int32> SectionIndices;
+				for (int32 VertexIndex = 0; VertexIndex < NumRenderVertices; ++VertexIndex)
+				{
+					const int32 ImportedVertexNumber = VertexMap[VertexIndex];
+					if (ImportedVertexNumber != INDEX_NONE)
+					{
+						const float GlobalMaskWeight = GlobalMaskWeights[VertexIndex];
+						const float MorphMaskWeight = MorphMask.IsEmpty() ? 1.0f : MorphMask[ImportedVertexNumber];
+						const FVector3f RawDelta = Deltas[ImportedVertexNumber + MorphTargetIndex * NumBaseMeshVerts];
+						const FVector3f RawDeltaNormal = !DeltaNormals.IsEmpty() ? DeltaNormals[ImportedVertexNumber] : FVector3f::ZeroVector;
+						FVector3f ScaledDelta;
+						FVector3f ScaledDeltaNormal;
+						if (ProcessVertexDelta(ScaledDelta, ScaledDeltaNormal, RawDelta, RawDeltaNormal, DeltaThreshold, MorphMaskWeight, GlobalMaskWeight))
 						{
-							SectionIndices.Add(RenderSection);
+							FMorphTargetDelta& MorphTargetDelta = MorphLODModel.Vertices.AddDefaulted_GetRef();
+							MorphTargetDelta.PositionDelta = ScaledDelta;
+							MorphTargetDelta.SourceIdx = VertexIndex;
+							MorphTargetDelta.TangentZDelta = bIncludeNormals ? ScaledDeltaNormal : FVector3f::ZeroVector;
+
+							// Make sure we update the list of sections that we touch.
+							int32 RenderSection = INDEX_NONE;
+							int32 TempVertexIndex = INDEX_NONE;
+							LODRenderData.GetSectionFromVertexIndex(VertexIndex, RenderSection, TempVertexIndex);
+							if (RenderSection != INDEX_NONE)
+							{
+								SectionIndices.Add(RenderSection);
+							}
 						}
 					}
 				}
-			}	// for all render vertices
-			
-			// Add all unique section indices.
-			for (int32 SectionIndex : SectionIndices)
-			{
-				MorphLODModel.SectionIndices.Add(SectionIndex);
-			}
 
-			MorphLODModel.Vertices.Shrink();
-		}); // For all morph targets.
+				for (int32 SectionIndex : SectionIndices)
+				{
+					MorphLODModel.SectionIndices.Add(SectionIndex);
+				}
+
+				MorphLODModel.Vertices.Shrink();
+			});
 
 		bool bHasOnlyEmptyMorphs = true;
 		for (int32 MorphTargetIndex = 0; MorphTargetIndex < NumMorphTargets; ++MorphTargetIndex)
 		{
-			if (!OutMorphTargets[MorphTargetIndex]->GetMorphLODModels()[0].Vertices.IsEmpty())
+			if (!OutMorphTargets[MorphTargetIndex].Vertices.IsEmpty())
 			{
 				bHasOnlyEmptyMorphs = false;
 				break;
@@ -816,15 +822,15 @@ namespace UE::MLDeformer
 		Task.TickProgress();
 	}
 
-	void FMLDeformerMorphModelEditorModel::CompressMorphTargets(FMorphTargetVertexInfoBuffers& OutMorphBuffers, const TArray<UMorphTarget*>& MorphTargets, int32 LOD, float MorphErrorTolerance)
+	void FMLDeformerMorphModelEditorModel::CompressMorphTargets(FMorphTargetVertexInfoBuffers& OutMorphBuffers, TConstArrayView<FMorphTargetLODModel> MorphTargets, int32 LOD, float MorphErrorTolerance)
 	{
 		FScopedSlowTask Task(1, LOCTEXT("CompressMorphTargetsProgress", "Compressing morph targets"));
-		Task.MakeDialogDelayed(2.0f, false);	
+		Task.MakeDialogDelayed(2.0f, false);
 
 		USkeletalMesh* SkelMesh = Model->GetSkeletalMesh();
 		FSkeletalMeshRenderData* RenderData = SkelMesh->GetResourceForRendering();
 		check(RenderData);
-		check(!RenderData->LODRenderData.IsEmpty());
+		check(RenderData->LODRenderData.IsValidIndex(LOD));
 		const int32 NumRenderVertices = RenderData->LODRenderData[LOD].GetNumVertices();
 
 		// Release any existing morph buffer data.
@@ -837,16 +843,19 @@ namespace UE::MLDeformer
 		OutMorphBuffers = FMorphTargetVertexInfoBuffers();
 		OutMorphBuffers.SetEmptyMorphCPUDataOnInitRHI(false);
 
-		// Initialize the compressed morph target buffers.
-		OutMorphBuffers.InitMorphResources
-		(
+		TArray<const FMorphTargetLODModel*, TInlineAllocator<64>> MorphModelPtrs;
+		MorphModelPtrs.Reserve(MorphTargets.Num());
+		for (const FMorphTargetLODModel& MorphLODModel : MorphTargets)
+		{
+			MorphModelPtrs.Add(&MorphLODModel);
+		}
+
+		OutMorphBuffers.InitMorphResourcesStreaming(
 			GMaxRHIShaderPlatform,
 			RenderData->LODRenderData[LOD].RenderSections,
-			MorphTargets,
+			MorphModelPtrs,
 			NumRenderVertices,
-			LOD,
-			MorphErrorTolerance
-		);
+			MorphErrorTolerance);
 
 		// Reinit the render resources.
 		if (OutMorphBuffers.IsMorphCPUDataValid() && OutMorphBuffers.GetNumMorphs() > 0 && OutMorphBuffers.GetNumBatches() > 0)
@@ -913,12 +922,12 @@ namespace UE::MLDeformer
 		const EMLDeformerMaskChannel MaskChannel = MorphModel->GetMaskChannel();
 		const bool bInvertMaskChannel = MorphModel->GetInvertMaskChannel();
 	
-		// Create the engine morph targets.
-		TArray<UMorphTarget*> MorphTargets;
+		// Create the LOD0 morph target models.
+		TArray<FMorphTargetLODModel> MorphTargetsLODZero;
 		CreateMorphTargets(
-			MorphTargets,
-			Deltas, 
-			TEXT("MLDeformerMorph_"), 
+			MorphTargetsLODZero,
+			Deltas,
+			TEXT("MLDeformerMorph_"),
 			LODZero,
 			MorphModel->GetMorphDeltaZeroThreshold(),
 			bIncludeNormals,
@@ -926,21 +935,22 @@ namespace UE::MLDeformer
 			bInvertMaskChannel);
 
 		// Analyze the error values of the morph targets.
-		UpdateMorphErrorValues(MorphTargets);
+		UpdateMorphErrorValues(MorphTargetsLODZero);
 
 		// Transfer morphs to the LOD levels.
-		TransferMorphTargets(MorphTargets);
-	
+		TArray<TArray<FMorphTargetLODModel>> MorphTargetsPerLOD;
+		TransferMorphTargets(MorphTargetsLODZero, MorphTargetsPerLOD);
+
 		// Resize to the new desired size.
 		MorphModel->ClearMorphTargetSets();
-		const int32 NumLODs = !MorphTargets.IsEmpty() ? MorphTargets[0]->GetMorphLODModels().Num() : 0;
+		const int32 NumLODs = MorphTargetsPerLOD.Num();
 		MorphModel->AddMorphSets(NumLODs);
 
 		// Now compress the morph targets to GPU friendly buffers.
 		for (int32 LOD = 0; LOD < NumLODs; ++LOD)
 		{
 			FMorphTargetVertexInfoBuffers& MorphBuffers = MorphModel->GetMorphTargetSet(LOD)->MorphBuffers;
-			CompressMorphTargets(MorphBuffers, MorphTargets, LOD, MorphModel->GetMorphCompressionLevel());
+			CompressMorphTargets(MorphBuffers, MorphTargetsPerLOD[LOD], LOD, MorphModel->GetMorphCompressionLevel());
 
 			if (MorphBuffers.GetNumBatches() == 0 || MorphBuffers.GetNumMorphs() == 0)
 			{
@@ -950,15 +960,6 @@ namespace UE::MLDeformer
 
 		MorphModel->UpdateStatistics();
 
-		// Remove the morph targets again, as we don't need them anymore.
-		// They keep their deterministic names on the skeletal mesh until GC, so move them to the transient package
-		// first to leave those names free for the next InitEngineMorphTargets call.
-		for (UMorphTarget* MorphTarget : MorphTargets)
-		{
-			MorphTarget->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_NonTransactional | REN_DoNotDirty);
-			MorphTarget->MarkAsGarbage();
-		}
-
 		// Update the editor actor skel mesh components for all the ones that also have an ML Deformer on it.
 		for (FMLDeformerEditorActor* EditorActor : EditorActors)
 		{
@@ -966,7 +967,7 @@ namespace UE::MLDeformer
 			USkeletalMeshComponent* SkelMeshComponent = EditorActor->GetSkeletalMeshComponent();
 			if (SkelMeshComponent && MLDeformerComponent)
 			{
-				SkelMeshComponent->RefreshExternalMorphTargetWeights();			
+				SkelMeshComponent->RefreshExternalMorphTargetWeights();
 				MLDeformerComponent->UpdateSkeletalMeshComponent();
 			}
 		}
@@ -974,19 +975,40 @@ namespace UE::MLDeformer
 		UpdateMemoryUsage();
 	}
 
-	void FMLDeformerMorphModelEditorModel::TransferMorphTargets(TArray<UMorphTarget*> MorphTargetsLODZero)
+	void FMLDeformerMorphModelEditorModel::TransferMorphTargets(
+		TConstArrayView<FMorphTargetLODModel> MorphTargetsLODZero,
+		TArray<TArray<FMorphTargetLODModel>>& OutMorphTargetsPerLOD)
 	{
+		OutMorphTargetsPerLOD.Reset();
+		if (MorphTargetsLODZero.IsEmpty())
+		{
+			return;
+		}
+
 		const USkeletalMesh* SkelMesh = Model->GetSkeletalMesh();
 		if (!SkelMesh || !SkelMesh->GetImportedModel())
 		{
+			OutMorphTargetsPerLOD.Add(TArray<FMorphTargetLODModel>(MorphTargetsLODZero));
 			return;
 		}
 
 		const int32 MaxLodWithMorphs = Model->GetMaxNumLODs();
 		const int32 NumLODs = FMath::Min(SkelMesh->GetLODNum(), MaxLodWithMorphs);
-		const int32 NumTaskItems = 1 + (NumLODs - 1) * MorphTargetsLODZero.Num();	// +1 because we see preparing the lookup tables as one task item as well.
+		if (NumLODs <= 0)
+		{
+			return;
+		}
+
+		OutMorphTargetsPerLOD.SetNum(NumLODs);
+		OutMorphTargetsPerLOD[0] = MorphTargetsLODZero;
+		if (NumLODs == 1)
+		{
+			return;
+		}
+
+		const int32 NumTaskItems = 1 + (NumLODs - 1) * MorphTargetsLODZero.Num();
 		FScopedSlowTask Task(NumTaskItems, LOCTEXT("TransferMorphTargetProgress", "Generating morph target LODs"));
-		Task.MakeDialogDelayed(2.0f, false);	
+		Task.MakeDialogDelayed(2.0f, false);
 
 		const double StartTime = FPlatformTime::Seconds();
 
@@ -999,8 +1021,7 @@ namespace UE::MLDeformer
 		RenderVertexToMorphVertexLodZero.SetNum(MorphTargetsLODZero.Num());
 		for (int32 MorphIndex = 0; MorphIndex < MorphTargetsLODZero.Num(); ++MorphIndex)
 		{
-			UMorphTarget* MorphTarget = MorphTargetsLODZero[MorphIndex];
-			const TArray<FMorphTargetDelta>& MorphVertices = MorphTarget->GetMorphLODModels()[0].Vertices;
+			const TArray<FMorphTargetDelta>& MorphVertices = MorphTargetsLODZero[MorphIndex].Vertices;
 			const int32 NumMorphVerts = MorphVertices.Num();
 			RenderVertexToMorphVertexLodZero[MorphIndex].Reserve(NumMorphVerts);
 			for (int32 MorphTargetVertexIndex = 0; MorphTargetVertexIndex < NumMorphVerts; ++MorphTargetVertexIndex)
@@ -1014,12 +1035,10 @@ namespace UE::MLDeformer
 
 		for (int32 LOD = 1; LOD < NumLODs; ++LOD)
 		{
+			OutMorphTargetsPerLOD[LOD].SetNum(MorphTargetsLODZero.Num());
 			for (int32 MorphIndex = 0; MorphIndex < MorphTargetsLODZero.Num(); ++MorphIndex)
 			{
-				// Add an LOD to this morph target.
-				UMorphTarget* MorphTarget = MorphTargetsLODZero[MorphIndex];
-				MorphTarget->GetMorphLODModels().AddDefaulted();
-				FMorphTargetLODModel& MorphLODModel = MorphTarget->GetMorphLODModels().Last();
+				FMorphTargetLODModel& MorphLODModel = OutMorphTargetsPerLOD[LOD][MorphIndex];
 
 				const FSkeletalMeshLODModel& LODModel = SkelMesh->GetImportedModel()->LODModels[LOD];
 				const int32 NumRenderVertices = LODModel.NumVertices;
@@ -1030,7 +1049,7 @@ namespace UE::MLDeformer
 				MorphLODModel.Vertices.Reserve(NumRenderVertices);
 
 				const TArray<int32>& MappingToLODZero = LODMappings[LOD].VtxMappingToLODZero;
-				const FMorphTargetLODModel& MorphLODModelZero = MorphTarget->GetMorphLODModels()[0];
+				const FMorphTargetLODModel& MorphLODModelZero = MorphTargetsLODZero[MorphIndex];
 
 				// Add all vertices.
 				for (int32 RenderVertexIndex = 0; RenderVertexIndex < NumRenderVertices; ++RenderVertexIndex)
@@ -1038,21 +1057,17 @@ namespace UE::MLDeformer
 					// Try to locate a vertex in the morph target that uses the same render vertex index.
 					const int32* MorphVertexIndexLODZero = RenderVertexToMorphVertexLodZero[MorphIndex].Find(MappingToLODZero[RenderVertexIndex]);
 					const FMorphTargetDelta* DeltaInLODZero = MorphVertexIndexLODZero ? &MorphLODModelZero.Vertices[*MorphVertexIndexLODZero] : nullptr;
-					
-					// Make sure we found one, if we didn't find it, we can skip this vertex.
+
 					if (!DeltaInLODZero)
 					{
 						continue;
 					}
 
-					// Add the vertex to the morph target.
-					MorphLODModel.Vertices.AddDefaulted();
-					FMorphTargetDelta& MorphTargetDelta = MorphLODModel.Vertices.Last();
+					FMorphTargetDelta& MorphTargetDelta = MorphLODModel.Vertices.AddDefaulted_GetRef();
 					MorphTargetDelta.PositionDelta = DeltaInLODZero->PositionDelta;
 					MorphTargetDelta.SourceIdx = RenderVertexIndex;
 					MorphTargetDelta.TangentZDelta = DeltaInLODZero->TangentZDelta;
 
-					// Make sure we update the list of sections that we touch.
 					int32 RenderSection = INDEX_NONE;
 					int32 TempVertexIndex = INDEX_NONE;
 					RenderData->LODRenderData[LOD].GetSectionFromVertexIndex(RenderVertexIndex, RenderSection, TempVertexIndex);
@@ -1064,8 +1079,8 @@ namespace UE::MLDeformer
 				MorphLODModel.NumBaseMeshVerts = NumRenderVertices;
 				MorphLODModel.NumVertices = NumRenderVertices;
 				MorphLODModel.Vertices.Shrink();
-			} // For each morph target.
-		} // For each LOD to generate.
+			}
+		}
 
 		const double TotalTime = FPlatformTime::Seconds() - StartTime;
 		UE_LOGF(LogMLDeformer, Display, "Finished Morph Target LOD generation in %.2f seconds", TotalTime);

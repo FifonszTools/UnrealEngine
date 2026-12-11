@@ -1377,10 +1377,10 @@ bool FValidateMetaHumanCommand::Update()
 			TEST_EQUAL(GetTestName(TEXT("DNA Asset File Version")), DNAReader->GetFileFormatVersion(), 1);
 
 			// TODO: See if Greater Equal is a valid test here: https://jira.it.epicgames.com/browse/MH-12329
-			const TArray<UMorphTarget*>& FaceSkelMeshMorphTargets = FaceSkelMesh->GetMorphTargets();
-			TEST_GREATER_EQUAL(GetTestName(TEXT("DNA Asset File Blend Shapes")), DNAReader->GetMeshBlendShapeChannelMappingCount(), FaceSkelMeshMorphTargets.Num());
+			const TConstArrayView<FName> FaceSkelMeshMorphTargetNames = FaceSkelMesh->GetMorphTargetNames();
+			TEST_GREATER_EQUAL(GetTestName(TEXT("DNA Asset File Blend Shapes")), DNAReader->GetMeshBlendShapeChannelMappingCount(), FaceSkelMeshMorphTargetNames.Num());
 
-			if (!FaceSkelMeshMorphTargets.IsEmpty())
+			if (!FaceSkelMeshMorphTargetNames.IsEmpty())
 			{
 				// If we have Morph Targets in the Face Mesh, make sure they are also in the DNA
 
@@ -1395,18 +1395,19 @@ bool FValidateMetaHumanCommand::Update()
 				}
 
 				// Now make sure all MorphTargets from the Skeletal Mesh are in the DNA
-				for (UMorphTarget* MorphTarget : FaceSkelMeshMorphTargets)
+				for (const FName MorphTargetName : FaceSkelMeshMorphTargetNames)
 				{
-					const FString MorphTargetTestName = FString::Format(TEXT("Morph Target '{0}' is in DNA"), {MorphTarget->GetName()});
-					TEST_TRUE(GetTestName(MorphTargetTestName), DNABlendShapes.Contains(MorphTarget->GetName()));
+					const FString MorphTargetNameStr = MorphTargetName.ToString();
+					const FString MorphTargetTestName = FString::Format(TEXT("Morph Target '{0}' is in DNA"), {MorphTargetNameStr});
+					TEST_TRUE(GetTestName(MorphTargetTestName), DNABlendShapes.Contains(MorphTargetNameStr));
 
-					auto GetMorphTargetTestName = [&GetTestName, FaceSkeleton, MorphTarget](const FString& InBaseTestName)
+					auto GetMorphTargetTestName = [&GetTestName, FaceSkeleton, &MorphTargetNameStr](const FString& InBaseTestName)
 					{
-						return FString::Format(TEXT("Face Skeleton '{0}' Morph Target '{1}' {2}"), {FaceSkeleton->GetName(), MorphTarget->GetName(), InBaseTestName});
+						return FString::Format(TEXT("Face Skeleton '{0}' Morph Target '{1}' {2}"), {FaceSkeleton->GetName(), MorphTargetNameStr, InBaseTestName});
 					};
 
 					// Check if the skeleton has the morph target as a curve
-					const FCurveMetaData* FaceSkeletonCurveMetadata = FaceSkeleton->GetCurveMetaData(MorphTarget->GetFName());
+					const FCurveMetaData* FaceSkeletonCurveMetadata = FaceSkeleton->GetCurveMetaData(MorphTargetName);
 					TEST_NOT_NULL(GetMorphTargetTestName(TEXT("Has Curve Metadata")), FaceSkeletonCurveMetadata);
 					TEST_FALSE(GetMorphTargetTestName(TEXT("Curve is not of Material Type")), FaceSkeletonCurveMetadata->Type.bMaterial);
 					TEST_TRUE(GetMorphTargetTestName(TEXT("Curve is of Morph Target Type")), FaceSkeletonCurveMetadata->Type.bMorphtarget);

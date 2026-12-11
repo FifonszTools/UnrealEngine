@@ -1,4 +1,4 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
@@ -6,7 +6,6 @@
 #include "CoreMinimal.h"
 #include "Misc/AutomationTest.h"
 
-#include "Animation/MorphTarget.h"
 #include "Animation/Skeleton.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Containers/Array.h"
@@ -80,21 +79,15 @@ namespace UE::RigLogic::Tests::RigUnit
 		return Skeleton;
 	}
 
-	// Build a transient SkeletalMesh that uses the supplied skeleton as its ref skeleton.
-	// USkeletalMesh::RegisterMorphTarget ensureMsgf's on HasValidData() — true for cooked
-	// morphs, but our synthetic UMorphTargets carry no morph LOD models. Sidestep that by
-	// appending directly to the mesh's morph-target array, then call InitMorphTargets with
-	// bInKeepEmptyMorphTargets=true to populate the index map.
 	static USkeletalMesh* BuildSkeletalMeshForDNA(USkeleton* Skeleton, const IDNAReader& DNAReader)
 	{
 		USkeletalMesh* Mesh = NewObject<USkeletalMesh>(GetTransientPackage(), NAME_None, RF_Transient);
-		check(Mesh != nullptr);
 		Mesh->SetSkeleton(Skeleton);
 		Mesh->SetRefSkeleton(Skeleton->GetReferenceSkeleton());
 
 		const uint16 LODCount = DNAReader.GetLODCount();
 		TSet<FName> RegisteredNames;
-		TArray<UMorphTarget*> MorphTargetList = Mesh->GetMorphTargets();
+		TArray<FName> MorphTargetNames;
 		for (uint16 LODIndex = 0; LODIndex < LODCount; ++LODIndex)
 		{
 			TArrayView<const uint16> Mappings = DNAReader.GetMeshBlendShapeChannelMappingIndicesForLOD(LODIndex);
@@ -105,16 +98,15 @@ namespace UE::RigLogic::Tests::RigUnit
 				const FString BlendShapeName = DNAReader.GetBlendShapeChannelName(Mapping.BlendShapeChannelIndex);
 				const FName MorphTargetName(*(MeshName + TEXT("__") + BlendShapeName));
 
-				if (!RegisteredNames.Contains(MorphTargetName))
+				bool bAlreadyRegistered = false;
+				RegisteredNames.Add(MorphTargetName, &bAlreadyRegistered);
+				if (!bAlreadyRegistered)
 				{
-					UMorphTarget* MorphTarget = NewObject<UMorphTarget>(Mesh, MorphTargetName, RF_Transient);
-					MorphTargetList.Add(MorphTarget);
-					RegisteredNames.Add(MorphTargetName);
+					MorphTargetNames.Add(MorphTargetName);
 				}
 			}
 		}
-		Mesh->SetMorphTargets(MorphTargetList);
-		Mesh->InitMorphTargets(/*bInKeepEmptyMorphTargets=*/true);
+		Mesh->SetMorphTargetNames(MoveTemp(MorphTargetNames));
 		return Mesh;
 	}
 

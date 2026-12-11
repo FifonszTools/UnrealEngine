@@ -14,6 +14,7 @@
 
 class UMLDeformerMorphModel;
 class UMLDeformerMorphModelVizSettings;
+struct FMorphTargetLODModel;
 
 namespace UE::MLDeformer
 {
@@ -173,7 +174,7 @@ namespace UE::MLDeformer
 		UE_API void RebuildEngineMorphTargets();
 
 	protected:
-		UE_API void TransferMorphTargets(TArray<UMorphTarget*> MorphTargetsLODZero);
+		UE_API void TransferMorphTargets(TConstArrayView<FMorphTargetLODModel> MorphTargetsLODZero, TArray<TArray<FMorphTargetLODModel>>& OutMorphTargetsPerLOD);
 
 		/** Creates and compresses morph targets from concatenated deltas.
 		 * Each target contains Model->GetNumBaseMeshVerts() vectors in imported LOD0 vertex order. */
@@ -190,7 +191,7 @@ namespace UE::MLDeformer
 		 * Internally this calls SetMorphTargetsErrorOrder to set the actual order and errors.
 		 * @param MorphTargets The morph targets to calculate the errors and order for.
 		 */
-		UE_API void UpdateMorphErrorValues(TArrayView<UMorphTarget*> MorphTargets);
+		UE_API void UpdateMorphErrorValues(TConstArrayView<FMorphTargetLODModel> MorphTargets);
 
 		/** Calculates imported vertex delta normals for one target from base positions and normals.
 		 * Uses input and supplied global mask weights and resizes OutDeltaNormals. */
@@ -214,10 +215,10 @@ namespace UE::MLDeformer
 		/** Zero all deltas with a length equal to, or smaller than the threshold value. */
 		UE_API void ZeroDeltasByLengthThreshold(TArray<FVector3f>& Deltas, float Threshold);
 
-		/** Generates engine morph targets from concatenated imported vertex deltas and input and global masks.
+		/** Generates morph target LOD models from concatenated imported vertex deltas and input and global masks.
 		 * Resets OutMorphTargets and includes scaled position deltas with length at least DeltaThreshold. */
 		UE_API void CreateMorphTargets(
-			TArray<UMorphTarget*>& OutMorphTargets,
+			TArray<FMorphTargetLODModel>& OutMorphTargets,
 			const TArray<FVector3f>& Deltas,
 			const FString& NamePrefix = TEXT("MorphTarget_"),
 			int32 LOD = 0,
@@ -233,7 +234,7 @@ namespace UE::MLDeformer
 		 * @param LOD The LOD index to generate the morphs for.
 		 * @param MorphErrorTolerance The error tolerance for the delta compression, in cm. Higher values compress better but can result in artifacts.
 		 */
-		UE_API void CompressMorphTargets(FMorphTargetVertexInfoBuffers& OutMorphBuffers, const TArray<UMorphTarget*>& MorphTargets, int32 LOD = 0, float MorphErrorTolerance = 0.01f);
+		UE_API void CompressMorphTargets(FMorphTargetVertexInfoBuffers& OutMorphBuffers, TConstArrayView<FMorphTargetLODModel> MorphTargets, int32 LOD = 0, float MorphErrorTolerance = 0.01f);
 
 		/**
 		 * Calculate the normals for each vertex, given the triangle data and positions.

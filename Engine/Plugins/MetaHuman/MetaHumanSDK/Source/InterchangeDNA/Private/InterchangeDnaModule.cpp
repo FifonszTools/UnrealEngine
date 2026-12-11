@@ -103,14 +103,7 @@ static void RegenerateSkeletonFromScratch(USkeletalMesh* InSkelMesh)
 
 	// Morph-target curve metadata: remove any morph target curve that is no longer backed by a morph target
 	// on the freshly imported mesh (AddCurveMetaData on import is additive and never removes stale entries).
-	TSet<FName> ValidMorphCurveNames;
-	for (const TObjectPtr<UMorphTarget>& MorphTarget : InSkelMesh->GetMorphTargets())
-	{
-		if (MorphTarget)
-		{
-			ValidMorphCurveNames.Add(MorphTarget->GetFName());
-		}
-	}
+	TSet<FName> ValidMorphCurveNames(InSkelMesh->GetMorphTargetNames());
 
 	TArray<FName> AllCurveNames;
 	Skeleton->GetCurveMetaDataNames(AllCurveNames);

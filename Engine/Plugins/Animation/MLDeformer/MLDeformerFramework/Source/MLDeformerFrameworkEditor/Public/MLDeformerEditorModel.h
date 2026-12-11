@@ -34,7 +34,6 @@ class USkeletalMesh;
 class UAnimSequence;
 class UMaterial;
 class UGeometryCache;
-class UMorphTarget;
 class FMorphTargetVertexInfoBuffers;
 struct FMLDeformerTrainingInputAnim;
 struct FMLDeformerTrainingInputAnimName;

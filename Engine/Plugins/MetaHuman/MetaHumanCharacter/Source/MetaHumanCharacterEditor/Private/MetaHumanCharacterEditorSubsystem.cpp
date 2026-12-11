@@ -3379,7 +3379,7 @@ void UMetaHumanCharacterEditorSubsystem::RemoveFaceRig(UMetaHumanCharacter* InCh
 	InCharacter->MarkPackageDirty();
 
 	// delete morph targets if there are any
-	if (!CharacterData->FaceMesh->GetMorphTargets().IsEmpty())
+	if (CharacterData->FaceMesh->GetNumMorphTargets() > 0)
 	{
 		CharacterData->FaceMesh->UnregisterAllMorphTarget();
 	}
@@ -3433,7 +3433,7 @@ void UMetaHumanCharacterEditorSubsystem::RemoveBodyRig(TNotNull<UMetaHumanCharac
 	InCharacter->MarkPackageDirty();
 
 	// delete morph targets if there are any
-	if (!CharacterData->BodyMesh->GetMorphTargets().IsEmpty())
+	if (CharacterData->BodyMesh->GetNumMorphTargets() > 0)
 	{
 		CharacterData->BodyMesh->UnregisterAllMorphTarget();
 	}
