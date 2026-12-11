@@ -17,7 +17,7 @@
 #include "VerseVM/Inline/VVMObjectInline.h"
 #include "VerseVM/Inline/VVMRefInline.h"
 #include "VerseVM/Inline/VVMShapeInline.h"
-#include "VerseVM/VBPVMRuntimeType.h"
+#include "VerseVM/LegacyRuntimeType.h"
 #include "VerseVM/VVMInt.h"
 #include "VerseVM/VVMNativeConverter.h"
 #include "VerseVM/VVMNativeRational.h"
@@ -497,13 +497,8 @@ VValue VNativeRef::Peek(FAllocationContext Context, const void* Container, FProp
 		}
 	}
 
-	// We couldn't handle this type
-#if WITH_EDITORONLY_DATA
-	// See if it's a legacy type
+	// Fall back to legacy BPVM property representations.
 	return FVRestValueProperty::ConvertToVValueLegacy(Context, Container, Property);
-#else
-	VERSE_UNREACHABLE();
-#endif
 }
 
 FOpResult VNativeRef::GetStruct(FAllocationContext Context, const void* Data, UScriptStruct* Struct)
@@ -560,7 +555,7 @@ VValue VNativeRef::PeekStruct(FAllocationContext Context, const void* Data, UScr
 
 	V_DIE_UNLESS(Class);
 
-	if (Class->IsNativeRepresentation())
+	if (Class->UsesNativeRepresentation())
 	{
 		VEmergentType& EmergentType = Class->GetOrCreateEmergentTypeForNativeStruct(Context);
 		VNativeStruct& NativeStruct = VNativeStruct::NewUninitialized(Context, EmergentType);
@@ -806,6 +801,13 @@ FOpResult VNativeRef::Set(FAllocationContext Context, BaseType Base, FProperty* 
 		}
 		else
 		{
+			V_REQUIRE_CONCRETE(Value);
+			if (!Value.IsUObject())
+			{
+				Context.RaiseVerseRuntimeError(ERuntimeDiagnostic::ErrRuntime_NativeInternal, FText::FromString(TEXT("Cannot store a non-UObject value in a natively-represented object field.")));
+				return {FOpResult::Error};
+			}
+
 			// Convert as TNonNullPtr<UObject> but write as TNonNullPtr<TObjectPtr<UObject>> for the write barrier.
 
 			TFromVValue<TNonNullPtr<UObject>> NativeValue;
@@ -884,7 +886,7 @@ FOpResult VNativeRef::Set(FAllocationContext Context, BaseType Base, FProperty* 
 			Class = &ImportedType->StaticCast<VClass>();
 		}
 
-		if (Class->IsNativeRepresentation())
+		if (Class->UsesNativeRepresentation())
 		{
 			// Conservatively assume the struct may contain a TArray or TMap.
 			Context.BumpWriteEpoch();
@@ -1006,18 +1008,21 @@ FOpResult VNativeRef::Set(FAllocationContext Context, BaseType Base, FProperty* 
 		}
 	}
 
-	// We couldn't handle this type
-#if WITH_EDITORONLY_DATA
-	// See if it's a legacy type
-	return WriteImpl<WriteMode>(Context, Base, BaseProperty, [Context, Container, Property, Value] {
-		if (!FVRestValueProperty::ConvertFromVValueLegacy(Context, Container, Property, Value))
-		{
-			V_DIE_UNLESS(false);
-		}
+	// Fall back to legacy BPVM property representations.
+	bool bConverted = false;
+	FOpResult Result = WriteImpl<WriteMode>(Context, Base, BaseProperty, [Context, Container, Property, Value, &bConverted] {
+		bConverted = FVRestValueProperty::ConvertFromVValueLegacy(Context, Container, Property, Value, WriteMode);
 	});
-#else
-	VERSE_UNREACHABLE();
-#endif
+	OP_RESULT_HELPER(Result);
+	if (!bConverted)
+	{
+		if constexpr (WriteMode == EWriteMode::Transactional)
+		{
+			Context.RaiseVerseRuntimeError(ERuntimeDiagnostic::ErrRuntime_NativeInternal, FText::FromString(TEXT("Cannot store this value in a natively-represented field.")));
+		}
+		return {FOpResult::Error};
+	}
+	return Result;
 }
 
 #undef OP_RESULT_HELPER

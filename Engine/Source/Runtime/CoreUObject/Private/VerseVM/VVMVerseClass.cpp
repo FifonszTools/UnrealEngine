@@ -40,9 +40,7 @@
 #include "UObject/PropertyBagRepository.h"
 #endif
 
-#if WITH_VERSE_BPVM
 #include "VerseVM/VBPVMDynamicProperty.h"
-#endif
 
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 #include "UObject/VerseValueProperty.h"
@@ -2338,12 +2336,10 @@ void ApplyInstancedObjectPropertyFlags(FProperty* RefProp)
 		}
 #endif // WITH_EDITOR
 	}
-#if WITH_VERSE_BPVM
 	else if (FVerseDynamicProperty* DynamicProperty = CastField<FVerseDynamicProperty>(RefProp))
 	{
 		DynamicProperty->SetPropertyFlags(CPF_InstancedReference);
 	}
-#endif // WITH_VERSE_BPVM
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 	else if (FVRestValueProperty* RestValueProperty = CastField<FVRestValueProperty>(RefProp))
 	{
@@ -2411,12 +2407,10 @@ void ClearInstancedObjectPropertyFlags(FProperty* RefProp)
 		}
 #endif // WITH_EDITOR
 	}
-#if WITH_VERSE_BPVM
 	else if (FVerseDynamicProperty* DynamicProperty = CastField<FVerseDynamicProperty>(RefProp))
 	{
 		DynamicProperty->ClearPropertyFlags(CPF_InstancedReference);
 	}
-#endif // WITH_VERSE_BPVM
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 	else if (FVRestValueProperty* RestValueProperty = CastField<FVRestValueProperty>(RefProp))
 	{

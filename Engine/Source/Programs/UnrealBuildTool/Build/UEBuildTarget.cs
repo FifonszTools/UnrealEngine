@@ -8195,6 +8195,15 @@ namespace UnrealBuildTool
 				globalCompileEnvironment.Definitions.Add("WITH_VERSE_BPVM=0");
 			}
 
+			if (Rules.bUseVerseVMLayout)
+			{
+				globalCompileEnvironment.Definitions.Add("WITH_VERSE_VM_LAYOUT=1");
+			}
+			else
+			{
+				globalCompileEnvironment.Definitions.Add("WITH_VERSE_VM_LAYOUT=0");
+			}
+
 			if (Rules.bCompileWithStatsWithoutEngine)
 			{
 				globalCompileEnvironment.Definitions.Add("USE_STATS_WITHOUT_ENGINE=1");

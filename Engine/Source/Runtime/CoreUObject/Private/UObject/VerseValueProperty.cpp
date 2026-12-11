@@ -432,8 +432,6 @@ void FVRestValueProperty::VisitProperties(const FPropertyVisitorContext& Visitor
 	VisitValue(Context, VisitorContext, InFunc, Value);
 }
 
-#if WITH_EDITORONLY_DATA
-
 Verse::VValue FVRestValueProperty::ConvertToVValueLegacy(Verse::FAllocationContext Context, const void* Container, FProperty* Property)
 {
 	if (FVerseDynamicProperty* DynamicProperty = CastField<FVerseDynamicProperty>(Property))
@@ -444,7 +442,7 @@ Verse::VValue FVRestValueProperty::ConvertToVValueLegacy(Verse::FAllocationConte
 
 	if (FVerseFunctionProperty* FunctionProperty = CastField<FVerseFunctionProperty>(Property))
 	{
-		return FunctionProperty->ResolveFunction(Context, Container);
+		return FVerseFunctionProperty::ResolveFunction(Context, *FunctionProperty->ContainerPtrToValuePtr<Verse::FLegacyFunction>(Container));
 	}
 
 	// Convert type values.  `subtype` with class or interface upper bound and
@@ -456,41 +454,86 @@ Verse::VValue FVRestValueProperty::ConvertToVValueLegacy(Verse::FAllocationConte
 		if (UObject* Object = TypeProperty->GetObjectPtrPropertyValue_InContainer(Container))
 		{
 			Verse::FNativeType NativeType(CastChecked<UStruct>(Object));
-			return *NativeType.Type;
+			return *NativeType.GetType(Context);
 		}
+		return Verse::VValue();
 	}
 
-	return Verse::VValue();
+	VERSE_UNREACHABLE();
 }
 
-bool FVRestValueProperty::ConvertFromVValueLegacy(Verse::FAllocationContext Context, void* Container, FProperty* Property, Verse::VValue Value)
+bool FVRestValueProperty::ConvertFromVValueLegacy(Verse::FAllocationContext Context, void* Container, FProperty* Property, Verse::VValue Value, Verse::EWriteMode WriteMode)
 {
 	if (FVerseDynamicProperty* DynamicProperty = CastField<FVerseDynamicProperty>(Property))
 	{
-		// Leave dynamic values default-initialized. Their deserialization code ignores the old value.
-		return true;
+		bool bConverted = false;
+		UE_AUTORTFM_OPEN
+		{
+			UE::FDynamicallyTypedValue TempValue;
+			bConverted = TempValue.InitializeFromVValue(Context, Value);
+			if (bConverted)
+			{
+				UE::FDynamicallyTypedValue* DestValue = DynamicProperty->ContainerPtrToValuePtr<UE::FDynamicallyTypedValue>(Container);
+				if (WriteMode == Verse::EWriteMode::Transactional)
+				{
+					// Copy (not move) in closed mode so AutoRTFM tracks DestValue's allocations, while TempValue is destroyed in open mode.
+					(void)AutoRTFM::CloseIfTransactional([DestValue, &TempValue] {
+						*DestValue = TempValue;
+					});
+				}
+				else
+				{
+					*DestValue = MoveTemp(TempValue);
+				}
+			}
+		};
+		return bConverted;
 	}
 
 	if (FVerseFunctionProperty* FunctionProperty = CastField<FVerseFunctionProperty>(Property))
 	{
-		// Leave the pair empty. SerializeItem rewrites both of its members.
+		Verse::FLegacyFunction Temp;
+		bool bConverted = false;
+		UE_AUTORTFM_OPEN
+		{
+			bConverted = FVerseFunctionProperty::FromFunction(Context, Value, Temp);
+		};
+		if (!bConverted)
+		{
+			return false;
+		}
+		*FunctionProperty->ContainerPtrToValuePtr<Verse::FLegacyFunction>(Container) = Temp;
 		return true;
 	}
 
 	if (FObjectProperty* TypeProperty = CastField<FObjectProperty>(Property))
 	{
-		// Leave non-class/struct types default-initialized. BPVM data cannot represent them anyway.
-		if (Verse::VClass* Class = Value.DynamicCast<Verse::VClass>())
+		UObject* UEType = nullptr;
+		bool bValidType = false;
+		UE_AUTORTFM_OPEN
 		{
-			TypeProperty->SetObjectPropertyValue_InContainer(Container, Class->GetUETypeChecked<UObject>());
+			if (Verse::VClass* Class = Value.DynamicCast<Verse::VClass>())
+			{
+				UEType = Class->GetUETypeChecked<UObject>();
+				bValidType = true;
+			}
+			else if (Value.IsCellOfType<Verse::VType>())
+			{
+				// Non-class/struct types (e.g. `type = int` default initializers) have no UStruct representation;
+				// match BPVM by storing nullptr.
+				bValidType = true;
+			}
+		};
+		if (!bValidType)
+		{
+			return false;
 		}
+		TypeProperty->SetObjectPropertyValue_InContainer(Container, UEType);
 		return true;
 	}
 
-	return false;
+	VERSE_UNREACHABLE();
 }
-
-#endif // WITH_EDITORONLY_DATA
 
 static EConvertFromTypeResult SerializeWithConversion(FProperty* Property, const FPropertyTag& Tag, FStructuredArchive::FSlot Slot, uint8* Data, const UStruct* DefaultsStruct, const uint8* DefaultsData)
 {
@@ -560,7 +603,7 @@ EConvertFromTypeResult FVRestValueProperty::ConvertFromType(const FPropertyTag& 
 		}
 
 		Verse::FOpResult Result = Verse::VNativeRef::Set<Verse::EWriteMode::NonTransactional>(Context, nullptr, nullptr, DeserializedData, LegacyProperty, Value);
-		V_DIE_UNLESS(Result.IsReturn());
+		V_DIE_UNLESS(Result.IsReturn() || Result.IsError());
 	}
 
 	// Serialize the legacy data. If Defaults is provided, convert it in the same way as Data above.
@@ -579,7 +622,7 @@ EConvertFromTypeResult FVRestValueProperty::ConvertFromType(const FPropertyTag& 
 			}
 
 			Verse::FOpResult Result = Verse::VNativeRef::Set<Verse::EWriteMode::NonTransactional>(Context, nullptr, nullptr, DefaultsData, LegacyProperty, Value);
-			V_DIE_UNLESS(Result.IsReturn());
+			V_DIE_UNLESS(Result.IsReturn() || Result.IsError());
 		}
 
 		FSerializedPropertyScope SerializedProperty(Slot.GetUnderlyingArchive(), this);

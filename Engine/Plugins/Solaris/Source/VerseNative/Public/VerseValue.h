@@ -3,11 +3,10 @@
 
 #pragma once
 
-#if WITH_VERSE_BPVM
 #include "CoreMinimal.h"
 #include "UObject/DynamicallyTypedValue.h"
 #include "VerseRuntimeType.h"
-#else
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
 #include "VerseVM/VVMExecutionContext.h"
 #include "VerseVM/VVMValuePrinting.h"
 #include "VerseVM/VVMWriteBarrier.h"
@@ -49,7 +48,7 @@ struct FVerseValue
 
 	explicit operator bool() const { return IsInitialized(); }
 
-#if WITH_VERSE_BPVM
+#if !WITH_VERSE_VM_LAYOUT
 	bool IsInitialized() const
 	{
 		return &Value.GetType() != &UE::FDynamicallyTypedValue::NullType();
@@ -72,6 +71,27 @@ struct FVerseValue
 		Type.DestroyValue(Value.GetDataPointer());
 		Type.InitializeValueFromCopy(Value.GetDataPointer(), &InValue);
 	}
+
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+	explicit FVerseValue(Verse::VValue InValue)
+	{
+		Verse::FAllocationContext Context = Verse::FAllocationContextPromise{};
+		UE_AUTORTFM_OPEN
+		{
+			Value.InitializeFromVValue(Context, InValue);
+		};
+	}
+
+	Verse::VValue GetValue() const
+	{
+		if (!IsInitialized())
+		{
+			return Verse::VValue();
+		}
+		Verse::FAllocationContext Context = Verse::FAllocationContextPromise{};
+		return Value.ToVValue(Context);
+	}
+#endif
 
 	VERSENATIVE_API static FVerseValue MakeFromProperty(FProperty* Property, const void* Data);
 
@@ -136,6 +156,7 @@ struct FVerseValue
 	const void* GetDataPointer() const { return Value.GetDataPointer(); }
 
 	const UE::FDynamicallyTypedValue& GetDynamicallyTypedValue() const { return Value; }
+	UE::FDynamicallyTypedValue& GetMutableDynamicallyTypedValue() { return Value; }
 
 	UE::Verse::FRuntimeType& GetType() const
 	{
@@ -161,6 +182,17 @@ struct FVerseValue
 		Value.GetType().MarkReachable(Collector);
 		Value.GetType().MarkValueReachable(Value.GetDataPointer(), Collector);
 	}
+
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+	bool IsTypeOf(::verse::FExecutionContext ExecutionContext, ::Verse::FNativeType const& Type) const
+	{
+		if (LIKELY(IsUObject()))
+		{
+			return AsUObjectChecked()->IsA(Type.AsUEClassCheckedUnsafeDoNotUse());
+		}
+		return false;
+	}
+#endif
 
 private:
 	UE::FDynamicallyTypedValue Value;
@@ -325,18 +357,35 @@ struct Verse::TFromVValue<FVerseValue>
 
 inline Verse::VValue Verse::FNativeConverter::ToVValue(FAllocationContext Context, const FVerseValue& Value)
 {
+#if WITH_VERSE_VM_LAYOUT
 	return Value.GetValue();
+#else
+	if (!Value.IsInitialized())
+	{
+		return VValue();
+	}
+	return Value.GetDynamicallyTypedValue().ToVValue(Context);
+#endif
 }
 
 inline Verse::FOpResult Verse::FNativeConverter::FromVValue(FAllocationContext Context, const VValue Value, Verse::TFromVValue<FVerseValue>& OutNative)
 {
+#if WITH_VERSE_VM_LAYOUT
 	OutNative.Value.SetValue(Context, Value);
 	return {FOpResult::Return};
+#else
+	if (!OutNative.Value.GetMutableDynamicallyTypedValue().InitializeFromVValue(Context, Value))
+	{
+		Context.RaiseVerseRuntimeError(ERuntimeDiagnostic::ErrRuntime_GeneratedNativeInternal, FText::FromString("Cannot store this value in an FVerseValue."));
+		return {FOpResult::Error};
+	}
+	return {FOpResult::Return};
+#endif
 }
 #endif
 
 // FVerseValue should just be a simple wrapper around the types 
-#if WITH_VERSE_BPVM
+#if !WITH_VERSE_VM_LAYOUT
 static_assert(sizeof(FVerseValue) == sizeof(UE::FDynamicallyTypedValue));
 #else
 static_assert(sizeof(FVerseValue) == sizeof(Verse::TWriteBarrier<Verse::VValue>));

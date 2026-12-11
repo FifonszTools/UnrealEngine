@@ -57,6 +57,8 @@ namespace UE
 #if WITH_VERSE_VM
 		// TODO(SOL-9481): Replace AUTORTFM_OVERRIDE_MAY_DISABLE with AUTORTFM_DISABLE and fix callers.
 		AUTORTFM_OVERRIDE_MAY_DISABLE virtual ::Verse::VValue ToVValue(::Verse::FAllocationContext Context, const void* Data) const = 0;
+		// Initializes uninitialized DestData from Value. On failure, leaves DestData uninitialized and returns false.
+		AUTORTFM_DISABLE virtual bool InitializeFromVValue(::Verse::FAllocationContext Context, void* DestData, ::Verse::VValue Value) const = 0;
 #endif
 
 		virtual void SerializeValue(FStructuredArchive::FSlot Slot, void* Data, const void* DefaultData) const = 0;
@@ -152,6 +154,24 @@ namespace UE
 		::Verse::VValue ToVValue(::Verse::FAllocationContext Context) const
 		{
 			return Type->ToVValue(Context, GetDataPointer());
+		}
+
+		AUTORTFM_DISABLE COREUOBJECT_API bool InitializeFromVValue(::Verse::FAllocationContext Context, ::Verse::VValue Value);
+
+		AUTORTFM_DISABLE bool InitializeFromVValue(::Verse::FAllocationContext Context, FDynamicallyTypedValueType& NewType, ::Verse::VValue Value)
+		{
+			check(&NewType != nullptr);
+			Deinit();
+			Type = &NewType;
+			AllocateData();
+			if (!Type->InitializeFromVValue(Context, GetDataPointer(), Value))
+			{
+				FreeData();
+				InitializeToNull();
+				return false;
+			}
+			MarkTypeReachableIfIncrementalReachabilityPending();
+			return true;
 		}
 #endif
 

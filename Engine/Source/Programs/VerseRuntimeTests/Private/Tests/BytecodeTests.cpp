@@ -7918,6 +7918,8 @@ void FVerseVMBytecodeTestFixture::Define()
 		});
 	});
 
+#if WITH_VERSE_VM_LAYOUT
+	// Disabled when WITH_VERSE_VM_LAYOUT is 0 because this synthetic test constructs unbound VClasses without BindNativeClass (expecting VValueObjects).
 	Describe("Test calling superclass methods from blocks", [this]() {
 		It("should work", [this]() {
 			using namespace Verse;
@@ -7988,7 +7990,7 @@ void FVerseVMBytecodeTestFixture::Define()
 					CBlocks = &Emitter.MakeProcedure(Context);
 				}
 
-				VPackage& Package = VPackage::New(Context, VUniqueString::New(Context, ""), VUniqueString::New(Context, ""), 32);
+				VPackage& Package = VPackage::New(Context, VUniqueString::New(Context, "BytecodeTestPkg"), VUniqueString::New(Context, "/BytecodeTestPkg"), 32);
 				TArray<VArchetype::VEntry> CEntries{
 					VArchetype::VEntry::Constant(Context, CNameFoo, VValue(), *CFoo),
 				};
@@ -8116,6 +8118,7 @@ void FVerseVMBytecodeTestFixture::Define()
 			});
 		});
 	});
+#endif
 
 	Describe("Fast fail suspensions", [this]() {
 		auto CompileIf = [](FEmptyLocationOpEmitter& Emitter, FRegisterIndex LeniencyIndicator, auto Condition, auto Then, auto Else) {

@@ -36,6 +36,8 @@
 #include "VerseVM/Inline/VVMEnterVMInline.h"
 #include "VerseVM/Inline/VVMShapeInline.h"
 #include "VerseVM/Inline/VVMVerseClassInline.h"
+#include "VerseVM/LegacyFunction.h"
+#include "VerseVM/LegacyFunctionProperty.h"
 #include "VerseVM/VVMCoroutine.h"
 #include "VerseVM/VVMFunction.h"
 #include "VerseVM/VVMIfNoRuntimeError.h"
@@ -541,10 +543,15 @@ static_assert(alignof(FVerseFunction) == alignof(Verse::FLegacyFunction));
 
 struct FVerseFunction
 {
+#if WITH_VERSE_VM_LAYOUT
 	Verse::TWriteBarrier<Verse::VFunction> Function;
+#else
+	Verse::FLegacyFunction Value;
+#endif
 
 	FVerseFunction(EDefaultConstructVerseFunction) {}
 
+#if WITH_VERSE_VM_LAYOUT
 	FVerseFunction(const FVerseFunction& Other)
 	{
 		Function.SetTransactionallyIfClosed(Verse::FAllocationContextPromise(), Other.Function.Get());
@@ -554,9 +561,19 @@ struct FVerseFunction
 		Function.SetTransactionallyIfClosed(Verse::FAllocationContextPromise(), Other.Function.Get());
 		return *this;
 	}
+#else
+	FVerseFunction(const FVerseFunction&) = default;
+	FVerseFunction& operator=(const FVerseFunction&) = default;
+
+	FVerseFunction(UObject* InContext, const FName& InFunction)
+		: Value(InContext, InFunction)
+	{
+	}
+#endif
 
 	FVerseFunction(verse::FExecutionContext ExecContext, UObject* InContext, FUtf8StringView DecoratedFunctionName)
 	{
+#if WITH_VERSE_VM_LAYOUT
 		Verse::FAllocationContext Context = ExecContext.GetContext();
 
 		Verse::FOpResult LoadResult = AutoRTFM::Open([&] {
@@ -565,10 +582,14 @@ struct FVerseFunction
 		});
 		checkSlow(LoadResult.IsReturn()); // Loading a field containing Verse function should never result in a runtime error.
 		Function.SetTransactionallyIfClosed(Context, &LoadResult.Value.StaticCast<Verse::VFunction>());
+#else
+		Value = Verse::FLegacyFunction(InContext, FName(Verse::Names::Private::EncodeName(DecoratedFunctionName)));
+#endif
 	}
 
 	FVerseFunction(verse::FExecutionContext ExecContext, FUtf8StringView VersePackageName, FUtf8StringView VerseScopePath, FUtf8StringView DecoratedFunctionName)
 	{
+#if WITH_VERSE_VM_LAYOUT
 		Verse::FAllocationContext Context = ExecContext.GetContext();
 
 		Verse::VFunction* LookupResult = AutoRTFM::Open([&] {
@@ -581,21 +602,35 @@ struct FVerseFunction
 		{
 			Function.SetTransactionallyIfClosed(Context, LookupResult);
 		}
+#else
+		UClass* ModuleClass = AutoRTFM::Open([&] {
+			Verse::VPackage* Package = Verse::GlobalProgram->LookupPackage(VersePackageName);
+			return Package ? Cast<UClass>(Package->LookupDefinition(VerseScopePath).Follow().ExtractUObject()) : nullptr;
+		});
+		if (ModuleClass)
+		{
+			// <suspends> module functions omit the scope prefix in DecoratedFunctionName; prepend VerseScopePath so ResolveFunction can find them.
+			FName UEFuncName;
+			if (Verse::Names::GetScopePath(DecoratedFunctionName).IsEmpty())
+			{
+				const TUtf8StringBuilder<Verse::Names::DefaultNameLength> Qualified = Verse::Names::GetDecoratedName(VerseScopePath, DecoratedFunctionName);
+				UEFuncName = FName(Verse::Names::Private::EncodeName(Qualified.ToView()));
+			}
+			else
+			{
+				UEFuncName = FName(Verse::Names::Private::EncodeName(DecoratedFunctionName));
+			}
+			Value = Verse::FLegacyFunction(ModuleClass->GetDefaultObject(), UEFuncName);
+		}
+#endif
 	}
 
+#if WITH_VERSE_VM_LAYOUT
 	COREUOBJECT_API bool IsValid() const;
-
 	COREUOBJECT_API UObject* GetUObject() const;
-
-	FName GetUFunctionName() const
-	{
-		return UVerseFunction::GetUFunctionFName(*Function);
-	}
-
-	void AddReferencedObjects(FReferenceCollector& Collector)
-	{
-		Collector.AddReferencedVerseValue(Function);
-	}
+	FName GetUFunctionName() const { return UVerseFunction::GetUFunctionFName(*Function); }
+	void AddReferencedObjects(FReferenceCollector& Collector) { Collector.AddReferencedVerseValue(Function); }
+	COREUOBJECT_API bool CanBeCalledFromPredicts() const;
 
 	// Verse functions are not generally comparable or hashable, but the framework currently hashes FVerseFunctions.
 	friend uint32 GetTypeHash(const FVerseFunction& InFunction)
@@ -615,8 +650,34 @@ struct FVerseFunction
 		}
 		return HashCombine(SelfHash, GetTypeHash(InFunction.Function->Procedure.Get().ExtractCell()));
 	}
+#else
+	Verse::FLegacyFunction& GetLegacyFunction() { return Value; }
+	const Verse::FLegacyFunction& GetLegacyFunction() const { return Value; }
 
-	COREUOBJECT_API bool CanBeCalledFromPredicts() const;
+	bool IsValid() const { return Value.IsValid(); }
+	UObject* GetUObject() const { return Value.GetUObject(); }
+	FName GetFunctionName() const { return Value.GetFunctionName(); }
+	FName GetUFunctionName() const { return Value.GetUFunctionName(); }
+	bool CanBeCalledFromPredicts() const { return Value.CanBeCalledFromPredicts(); }
+	void AddReferencedObjects(FReferenceCollector& Collector) { Value.AddReferencedObjects(Collector); }
+	void InstanceSubobjects(const FVerseFunction* DefaultFunction, TNotNull<UObject*> Owner, FObjectInstancingGraph* InstanceGraph)
+	{
+		Value.InstanceSubobjects(DefaultFunction ? &DefaultFunction->Value : nullptr, Owner, InstanceGraph);
+	}
+
+	friend bool operator==(const FVerseFunction& Left, const FVerseFunction& Right) { return Left.Value == Right.Value; }
+	friend uint32 GetTypeHash(const FVerseFunction& InFunction) { return GetTypeHash(InFunction.Value); }
+#endif
+
+	AUTORTFM_DISABLE Verse::VFunction* ResolveFunction(Verse::FAllocationContext Context) const
+	{
+#if WITH_VERSE_VM_LAYOUT
+		return Function.Get();
+#else
+		Verse::VValue Resolved = FVerseFunctionProperty::ResolveFunction(Context, Value);
+		return Resolved.DynamicCast<Verse::VFunction>();
+#endif
+	}
 
 protected:
 	template <typename ReturnType, typename... ParamTypes>
@@ -674,7 +735,9 @@ protected:
 		TArray<Verse::TWriteBarrier<Verse::VUniqueString>> ArgNames = MapNamedArgs(Context, NamedArgs, ArgValues, NamedArgValues);
 		Verse::FOpResult OpResult{Verse::FOpResult::Error};
 		Context.EnterVM([this, Context, &ArgValues, &ArgNames, &NamedArgValues, &OpResult] {
-			OpResult = Function->Spawn(Context, ArgValues, ArgNames, NamedArgValues);
+			Verse::VFunction* TargetFunction = ResolveFunction(Context);
+			V_DIE_UNLESS(TargetFunction);
+			OpResult = TargetFunction->Spawn(Context, ArgValues, ArgNames, NamedArgValues);
 		});
 		return FVerseTask(Context, OpResult.Value.DynamicCast<Verse::VTask>(), verse::FContentScopeGuard::GetActiveScope());
 	}
@@ -742,11 +805,18 @@ private:
 		TArray<Verse::TWriteBarrier<Verse::VUniqueString>> ArgNames = MapNamedArgs(Context, NamedArgs, ArgValues, NamedArgValues);
 		Verse::FOpResult OpResult{Verse::FOpResult::Error};
 		Context.EnterVM([this, Context, &ArgValues, &ArgNames, &NamedArgValues, &OpResult] {
-			OpResult = Function->Invoke(Context, ArgValues, ArgNames, NamedArgValues);
+			Verse::VFunction* TargetFunction = ResolveFunction(Context);
+			V_DIE_UNLESS(TargetFunction);
+			OpResult = TargetFunction->Invoke(Context, ArgValues, ArgNames, NamedArgValues);
 		});
 		return OpResult;
 	}
 };
+
+#if !WITH_VERSE_VM_LAYOUT
+static_assert(sizeof(FVerseFunction) == sizeof(Verse::FLegacyFunction));
+static_assert(alignof(FVerseFunction) == alignof(Verse::FLegacyFunction));
+#endif
 #endif // WITH_VERSE_BPVM
 
 // Needs to be declared to support compilation by VC in non-standards-compliant mode.
@@ -993,14 +1063,27 @@ struct Verse::TFromVValue<TVerseFunction<ReturnType(ParamTypes...)>>
 
 inline Verse::VValue Verse::FNativeConverter::ToVValue(FAllocationContext Context, const FVerseFunction& Function)
 {
+#if WITH_VERSE_VM_LAYOUT
 	return *Function.Function;
+#else
+	return FVerseFunctionProperty::ResolveFunction(Context, Function.Value);
+#endif
 }
 
 template <typename ReturnType, typename... ParamTypes>
 inline Verse::FOpResult Verse::FNativeConverter::FromVValue(FAllocationContext Context, const VValue Value, Verse::TFromVValue<TVerseFunction<ReturnType(ParamTypes...)>>& OutNative)
 {
+#if WITH_VERSE_VM_LAYOUT
 	OutNative.Value.Function.Set(Context, Value.StaticCast<VFunction>());
 	return {FOpResult::Return};
+#else
+	if (!FVerseFunctionProperty::FromFunction(Context, Value, OutNative.Value.Value))
+	{
+		Context.RaiseVerseRuntimeError(ERuntimeDiagnostic::ErrRuntime_GeneratedNativeInternal, FText::FromString("Cannot convert this function to a legacy function."));
+		return {FOpResult::Error};
+	}
+	return {FOpResult::Return};
+#endif
 }
 
 template <typename ReturnType, typename... ParamTypes>

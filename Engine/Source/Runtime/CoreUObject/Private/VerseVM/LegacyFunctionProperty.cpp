@@ -16,9 +16,12 @@
 #if WITH_VERSE_VM
 #include "VerseVM/Inline/VVMShapeInline.h"
 #include "VerseVM/Inline/VVMVerseClassInline.h"
+#include "VerseVM/VVMFalse.h"
 #include "VerseVM/VVMFunction.h"
 #include "VerseVM/VVMGlobalProgram.h"
+#include "VerseVM/VVMNativeProcedure.h"
 #include "VerseVM/VVMPackage.h"
+#include "VerseVM/VVMProcedure.h"
 #include "VerseVM/VVMShape.h"
 #include "VerseVM/VVMVerseClass.h"
 #include "VerseVM/VVMVerseModuleClass.h"
@@ -321,13 +324,12 @@ void FVerseFunctionProperty::EmitReferenceInfo(UE::GC::FSchemaBuilder& Schema, i
 
 #if WITH_VERSE_VM
 
-Verse::VValue FVerseFunctionProperty::ResolveFunction(Verse::FAllocationContext Context, const void* Container) const
+Verse::VValue FVerseFunctionProperty::ResolveFunction(Verse::FAllocationContext Context, const Verse::FLegacyFunction& Value)
 {
 	using namespace Verse;
 
-	const Verse::FLegacyFunction* Value = ContainerPtrToValuePtr<Verse::FLegacyFunction>(Container);
-	UObject* SelfObject = Value->GetUObject();
-	const FName FunctionName = Value->GetFunctionName();
+	UObject* SelfObject = Value.GetUObject();
+	const FName FunctionName = Value.GetFunctionName();
 	if (SelfObject == nullptr && FunctionName.IsNone())
 	{
 		// BPVM wrote an empty pair for a field with no initializer. That has its own representation
@@ -350,14 +352,21 @@ Verse::VValue FVerseFunctionProperty::ResolveFunction(Verse::FAllocationContext 
 		if (VPackage* Package = GlobalProgram->LookupPackage(Context, SelfObject->GetOutermost()))
 		{
 			// Package definitions are keyed by a name decorated twice: once with the scope the function
-			// is defined in, and once with the scope of its base definition. The mangled name carries a
-			// single scope, which stands for both.
+			// is defined in, and once with the scope of its base definition.
 			const FUtf8StringView QualifiedName(DecoratedName);
-			const TUtf8StringBuilder<Names::DefaultNameLength> Key =
-				Names::GetDecoratedName(Names::GetScopePath(QualifiedName), QualifiedName);
-			if (VFunction* Function = Package->LookupDefinition<VFunction>(Key.ToView()))
+			const FUtf8StringView ScopePath = Names::GetScopePath(QualifiedName);
+			if (!ScopePath.IsEmpty())
 			{
-				// A module-scoped function stores False for its self, so it needs no receiver.
+				const TUtf8StringBuilder<Names::DefaultNameLength> Key = Names::GetDecoratedName(ScopePath, QualifiedName);
+				if (VFunction* Function = Package->LookupDefinition<VFunction>(Key.ToView()))
+				{
+					// A module-scoped function stores False for its self, so it needs no receiver.
+					return VValue(*Function);
+				}
+			}
+			// <suspends> module functions omit the inner scope prefix in their procedure name, so their package key is single-decorated.
+			if (VFunction* Function = Package->LookupDefinition<VFunction>(QualifiedName))
+			{
 				return VValue(*Function);
 			}
 		}
@@ -379,6 +388,75 @@ Verse::VValue FVerseFunctionProperty::ResolveFunction(Verse::FAllocationContext 
 	}
 
 	return VValue();
+}
+
+bool FVerseFunctionProperty::FromFunction(Verse::FAllocationContext Context, Verse::VValue Value, Verse::FLegacyFunction& OutValue)
+{
+	using namespace Verse;
+
+	VFunction* Function = Value.DynamicCast<VFunction>();
+	if (!Function)
+	{
+		return false;
+	}
+
+	if (!Function->HasProcedure())
+	{
+		OutValue = Verse::FLegacyFunction();
+		return true;
+	}
+
+	const FName FunctionName = UVerseFunction::GetUFunctionFName(*Function);
+	if (FunctionName.IsNone())
+	{
+		return false;
+	}
+
+	auto IsMethodScope = [](const VScope* Scope) -> bool {
+		return Scope
+			&& Scope->NumCaptures == 1
+			&& Scope->Captures[0].Get().IsCellOfType<VArchetype>();
+	};
+
+	VValue Self = Function->Self.Get();
+	VScope* ParentScope = Function->ParentScope.Get();
+	if (Self.IsUObject())
+	{
+		// Methods carry a single-capture ClassScope (holding VArchetype); local closures have either
+		// no ParentScope or a nested capture scope and cannot be represented as an FLegacyFunction.
+		if (!IsMethodScope(ParentScope))
+		{
+			return false;
+		}
+		OutValue = Verse::FLegacyFunction(Self.AsUObject(), FunctionName);
+		return true;
+	}
+
+	if (Self == GlobalFalse() && !ParentScope)
+	{
+		// Module-scoped functions are created with Self = GlobalFalse() and ParentScope = nullptr.
+		FUtf8StringView ProcName;
+		if (VProcedure* Procedure = Function->Procedure.Get().DynamicCast<VProcedure>())
+		{
+			ProcName = Procedure->Name->AsStringView();
+		}
+		else if (VNativeProcedure* NativeProcedure = Function->Procedure.Get().DynamicCast<VNativeProcedure>())
+		{
+			ProcName = NativeProcedure->Name->AsStringView();
+		}
+		const FUtf8StringView ScopePath = Names::GetScopePath(ProcName);
+		if (ScopePath.IsEmpty())
+		{
+			return false;
+		}
+		if (UVerseModuleClass* ModuleClass = GlobalProgram->LookupModuleClass(ScopePath))
+		{
+			OutValue = Verse::FLegacyFunction(ModuleClass->GetDefaultObject(), FunctionName);
+			return true;
+		}
+	}
+
+	return false;
 }
 
 #endif // WITH_VERSE_VM

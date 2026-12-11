@@ -1,7 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-#include "VerseVM/VBPVMRuntimeType.h"
+#include "VerseVM/LegacyRuntimeType.h"
 #include "VerseVM/VVMEngineEnvironment.h"
 #include "VerseVM/VVMVerse.h"
 
@@ -61,6 +61,17 @@ void FRuntimeTypeDynamic::InitializeValueFrom(void* DestData, const void* Source
 {
 	const FDynamicallyTypedValue& Value = *static_cast<const FDynamicallyTypedValue*>(Data);
 	return Value.ToVValue(Context);
+}
+
+bool FRuntimeTypeDynamic::InitializeFromVValue(::Verse::FAllocationContext Context, void* DestData, ::Verse::VValue Value) const
+{
+	FDynamicallyTypedValue* Dest = new (DestData) FDynamicallyTypedValue();
+	if (!Dest->InitializeFromVValue(Context, Value))
+	{
+		Dest->~FDynamicallyTypedValue();
+		return false;
+	}
+	return true;
 }
 #endif
 

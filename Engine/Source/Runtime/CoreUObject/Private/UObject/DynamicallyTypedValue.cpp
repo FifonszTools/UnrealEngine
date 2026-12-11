@@ -2,6 +2,9 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "UObject/DynamicallyTypedValue.h"
+#include "VerseVM/LegacyRuntimeType.h"
+#include "VerseVM/VVMEngineEnvironment.h"
+#include "VerseVM/VVMVerse.h"
 
 UE::FDynamicallyTypedValueType& UE::FDynamicallyTypedValue::NullType()
 {
@@ -19,6 +22,7 @@ UE::FDynamicallyTypedValueType& UE::FDynamicallyTypedValue::NullType()
 
 #if WITH_VERSE_VM
 		virtual ::Verse::VValue ToVValue(::Verse::FAllocationContext Context, const void* Data) const override { return {}; }
+		AUTORTFM_DISABLE virtual bool InitializeFromVValue(::Verse::FAllocationContext Context, void* DestData, ::Verse::VValue Value) const override { return false; }
 #endif
 
 		virtual void SerializeValue(FStructuredArchive::FSlot Slot, void* Data, const void* DefaultData) const override {}
@@ -32,3 +36,30 @@ UE::FDynamicallyTypedValueType& UE::FDynamicallyTypedValue::NullType()
 	static FNullType Singleton;
 	return Singleton;
 }
+
+#if WITH_VERSE_VM
+bool UE::FDynamicallyTypedValue::InitializeFromVValue(::Verse::FAllocationContext Context, ::Verse::VValue Value)
+{
+	if (Value.IsUninitialized())
+	{
+		SetToNull();
+		return true;
+	}
+
+	::Verse::IEngineEnvironment* Environment = ::Verse::VerseVM::GetEngineEnvironment();
+	if (!Environment)
+	{
+		SetToNull();
+		return false;
+	}
+
+	UE::Verse::FRuntimeType* RuntimeType = Environment->GetRuntimeTypeForVValue(Context, Value);
+	if (!RuntimeType)
+	{
+		SetToNull();
+		return false;
+	}
+
+	return InitializeFromVValue(Context, *RuntimeType, Value);
+}
+#endif

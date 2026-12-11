@@ -46,6 +46,9 @@ AUTORTFM_DISABLE int main(int ArgC, char* ArgV[])
 
     ON_SCOPE_EXIT
     {
+        // Unload modules before static destructors tear down uLang's CModularFeatureManager.
+        FModuleManager::Get().UnloadModulesAtShutdown();
+
         // Set GIsRequestingExit flag so that static dtors don't crash
         if (!IsEngineExitRequested())
         {

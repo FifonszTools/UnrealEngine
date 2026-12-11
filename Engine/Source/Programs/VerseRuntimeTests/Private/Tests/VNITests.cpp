@@ -1318,13 +1318,23 @@ void FVerseVMVNITestFixture::Define()
 			VNativeStruct& NativeStruct1 = MyNativeAroStructClass.NewNativeStruct(Context, verse::my_native_aro_struct(NativeBox1));
 			NativeStructArray.AddNativeStruct(Context, &NativeStruct1);
 
-			// There should be 4 native structs around at this point
-			check(verse::my_native_aro_struct::ConstructCount - verse::my_native_aro_struct::DestructCount.load() == 4);
+#if WITH_VERSE_VM_LAYOUT
+			// 4 VNativeStructs (FVerseValue stores a VValue reference without copying).
+			constexpr int32 ExpectedLiveCount = 4;
+#else
+			// 4 VNativeStructs plus 3 copies stored by value inside NativeBox1..3's FDynamicallyTypedValue.
+			constexpr int32 ExpectedLiveCount = 7;
+#endif
+			check(verse::my_native_aro_struct::ConstructCount - verse::my_native_aro_struct::DestructCount.load() == ExpectedLiveCount);
 
 			CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
 
-			// There should be still 4 native structs around at this point
+#if WITH_VERSE_VM_LAYOUT
+			check(verse::my_native_aro_struct::ConstructCount - verse::my_native_aro_struct::DestructCount.load() == ExpectedLiveCount);
+#else
+			// NativeStruct2..4 are unreferenced after being copied into NativeBox1..3, so only NativeStruct1 + the 3 copies survive.
 			check(verse::my_native_aro_struct::ConstructCount - verse::my_native_aro_struct::DestructCount.load() == 4);
+#endif
 
 			// Now let them go
 			NativeStructArray.Reset();
@@ -1419,6 +1429,8 @@ void FVerseVMVNITestFixture::Define()
 			}
 		});
 
+#if WITH_VERSE_VM_LAYOUT
+		// These tests pass anonymous closures to TVerseFunction parameters, which are unsupported under legacy layout.
 		It("`InvokeInt()` takes a FVerseFunction and an integer argument, invokes the function with the argument, and passes the result back", [this]() {
 			FRunningContext Context = FRunningContextPromise{};
 
@@ -1614,6 +1626,7 @@ void FVerseVMVNITestFixture::Define()
 
 			check(Result.Get(0) == 8);
 		});
+#endif
 
 		It("VNI test helper should shut down without issue", [this]() {
 			FVNITestHelper::End();

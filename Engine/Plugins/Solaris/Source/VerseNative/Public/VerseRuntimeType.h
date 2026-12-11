@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "VerseVM/VBPVMRuntimeType.h"
+#include "VerseVM/LegacyRuntimeType.h"
 #include "VerseVM/VVMNativeFunction.h"
 #include "Containers/StringFwd.h"
 #include "CoreMinimal.h"
@@ -42,6 +42,9 @@ using VerseEnumIntType = uint8_t;
 enum class EVerseAnyEnum : VerseEnumIntType {};
 
 VERSENATIVE_API UE::Verse::FRuntimeType& GetRuntimeTypeFromProperty(FProperty* Property);
+#if WITH_VERSE_VM
+AUTORTFM_DISABLE VERSENATIVE_API UE::Verse::FRuntimeType* GetRuntimeTypeForVValue(::Verse::FAllocationContext Context, ::Verse::VValue Value);
+#endif
 VERSENATIVE_API void operator<<(FStructuredArchive::FSlot Slot, FRuntimeType*& Type);
 VERSENATIVE_API UE::Verse::FRuntimeType* ImportRuntimeTypeFromText(const TCHAR*& InputCursor, FOutputDevice* ErrorText);
 VERSENATIVE_API void ExportRuntimeTypeToText(FString& OutputString, UE::Verse::FRuntimeType& Type);
@@ -58,9 +61,7 @@ namespace Private
 	VERSENATIVE_API void AppendDiagnosticStringForCType(FUtf8StringBuilderBase& Builder, const verse::string& S, uint32 RecursionDepth);
 	VERSENATIVE_API void AppendDiagnosticStringForCType(FUtf8StringBuilderBase& Builder, FName N, uint32 RecursionDepth);
 	VERSENATIVE_API void AppendDiagnosticStringForCType(FUtf8StringBuilderBase& Builder, UObject* Object, uint32 RecursionDepth);
-#if !WITH_VERSE_VM
 	inline void AppendDiagnosticStringForCType(FUtf8StringBuilderBase& Builder, const ::Verse::FLegacyFunction& Function, uint32 RecursionDepth) { Function.AppendDiagnosticString(Builder, RecursionDepth); }
-#endif
 
 	template<typename CType>
 	struct TRuntimeTypeFromCType : FRuntimeType
@@ -126,6 +127,28 @@ namespace Private
 			else
 			{
 				return ::Verse::FNativeConverter::ToVValue(Context, *static_cast<const CType*>(Data));
+			}
+		}
+
+		AUTORTFM_DISABLE virtual bool InitializeFromVValue(::Verse::FAllocationContext Context, void* DestData, ::Verse::VValue Value) const override
+		{
+			if constexpr (std::is_same_v<CType, EVerseAnyEnum>)
+			{
+				VERSE_UNREACHABLE(); // This version of the function must be overridden in a child class
+			}
+			else if constexpr (std::is_same_v<CType, FName>)
+			{
+				return false; // The BPVerse dialect's `name` has no VerseVM value yet.
+			}
+			else
+			{
+				::Verse::TFromVValue<CType> NativeValue;
+				if (!::Verse::FNativeConverter::FromVValue(Context, Value, NativeValue).IsReturn())
+				{
+					return false;
+				}
+				new (DestData) CType(MoveTemp(NativeValue.Value));
+				return true;
 			}
 		}
 #endif
@@ -215,8 +238,11 @@ namespace Private
 	}
 	template<>
 	void TRuntimeTypeFromCType<TObjectPtr<UObject>>::InstanceSubobjects(TObjectPtr<UObject>& Object, const TObjectPtr<UObject>* DefaultData, TNotNull<UObject*> Owner, FObjectInstancingGraph* InstanceGraph) const;
+#if WITH_VERSE_VM
+	template<>
+	AUTORTFM_DISABLE VERSENATIVE_API bool TRuntimeTypeFromCType<TObjectPtr<UObject>>::InitializeFromVValue(::Verse::FAllocationContext Context, void* DestData, ::Verse::VValue Value) const;
+#endif
 
-#if !WITH_VERSE_VM
 	template<>
 	constexpr EContainsReferences TRuntimeTypeFromCType<::Verse::FLegacyFunction>::ContainsReferenceSpecialize = EContainsReferences::Maybe;
 	template<>
@@ -226,7 +252,6 @@ namespace Private
 	}
 	template<>
 	void TRuntimeTypeFromCType<::Verse::FLegacyFunction>::InstanceSubobjects(::Verse::FLegacyFunction& Object, const ::Verse::FLegacyFunction* DefaultData, TNotNull<UObject*> Owner, FObjectInstancingGraph* InstanceGraph) const;
-#endif // !WITH_VERSE_VM
 	template<>
 	inline bool TRuntimeTypeFromCType<TObjectPtr<UObject>>::HasIntrusiveUnsetOptionalState() const
 	{
@@ -265,8 +290,18 @@ VERSE_DEFINE_NONPARAMETRIC_RUNTIME_TYPE(FRuntimeTypeChar32, verse::char32)
 DEFINE_VERSE_RUNTIME_TYPE_FROM_C_TYPE(Object, TObjectPtr<UObject>, !!*reinterpret_cast<const TObjectPtr<UObject>*>(Data))
 VERSE_DEFINE_NONPARAMETRIC_RUNTIME_TYPE(FRuntimeTypeObject, TObjectPtr<UObject>)
 
-#if !WITH_VERSE_VM
+#if WITH_VERSE_VM
+namespace Private
+{
+	template<>
+	VERSENATIVE_API ::Verse::VValue TRuntimeTypeFromCType<::Verse::FLegacyFunction>::ToVValue(::Verse::FAllocationContext Context, const void* Data) const;
+	template<>
+	AUTORTFM_DISABLE VERSENATIVE_API bool TRuntimeTypeFromCType<::Verse::FLegacyFunction>::InitializeFromVValue(::Verse::FAllocationContext Context, void* DestData, ::Verse::VValue Value) const;
+}
+#endif
+
 DEFINE_VERSE_RUNTIME_TYPE_FROM_C_TYPE(Function, ::Verse::FLegacyFunction, reinterpret_cast<const ::Verse::FLegacyFunction*>(Data)->IsValid())
+#if !WITH_VERSE_VM_LAYOUT
 VERSE_DEFINE_NONPARAMETRIC_RUNTIME_TYPE(FRuntimeTypeFunction, FVerseFunction)
 #endif
 
@@ -282,16 +317,21 @@ struct TRuntimeTypeTraits<TNonNullPtr<ObjectType>>
 	}
 };
 
-#if !WITH_VERSE_VM
+#if !WITH_VERSE_VM_LAYOUT
 template<typename FunctionType>
 struct TRuntimeTypeTraits<TVerseFunction<FunctionType>> : public TRuntimeTypeTraits<FVerseFunction>
 {
 };
-#endif // !WITH_VERSE_VM
+#endif // !WITH_VERSE_VM_LAYOUT
 
 struct FRuntimeTypeClass : FRuntimeTypeObject
 {
 	static VERSENATIVE_API FRuntimeTypeClass& Get();
+
+#if WITH_VERSE_VM
+	AUTORTFM_DISABLE VERSENATIVE_API virtual ::Verse::VValue ToVValue(::Verse::FAllocationContext Context, const void* Data) const override;
+	AUTORTFM_DISABLE VERSENATIVE_API virtual bool InitializeFromVValue(::Verse::FAllocationContext Context, void* DestData, ::Verse::VValue Value) const override;
+#endif
 
 	virtual void InstanceSubobjects(void* Data, void const* DefaultData, TNotNull<UObject*> Owner, FObjectInstancingGraph* InstanceGraph) const override
 	{
@@ -438,6 +478,7 @@ struct FRuntimeTypeOption : FRuntimeType
 
 #if WITH_VERSE_VM
 	AUTORTFM_DISABLE VERSENATIVE_API virtual ::Verse::VValue ToVValue(::Verse::FAllocationContext Context, const void* Data) const override;
+	AUTORTFM_DISABLE VERSENATIVE_API virtual bool InitializeFromVValue(::Verse::FAllocationContext Context, void* DestData, ::Verse::VValue Value) const override;
 #endif
 
 	VERSENATIVE_API virtual void SerializeValue(FStructuredArchive::FSlot Slot, void* Data, const void* DefaultData) const override;
@@ -500,6 +541,7 @@ struct FRuntimeTypeReference : FRuntimeType
 
 #if WITH_VERSE_VM
 	AUTORTFM_DISABLE VERSENATIVE_API virtual ::Verse::VValue ToVValue(::Verse::FAllocationContext Context, const void* Data) const override;
+	AUTORTFM_DISABLE VERSENATIVE_API virtual bool InitializeFromVValue(::Verse::FAllocationContext Context, void* DestData, ::Verse::VValue Value) const override;
 #endif
 
 	VERSENATIVE_API virtual void SerializeValue(FStructuredArchive::FSlot Slot, void* Data, const void* DefaultData) const override;
@@ -563,6 +605,7 @@ struct FRuntimeTypeArray : FRuntimeType
 
 #if WITH_VERSE_VM
 	AUTORTFM_DISABLE VERSENATIVE_API virtual ::Verse::VValue ToVValue(::Verse::FAllocationContext Context, const void* Data) const override;
+	AUTORTFM_DISABLE VERSENATIVE_API virtual bool InitializeFromVValue(::Verse::FAllocationContext Context, void* DestData, ::Verse::VValue Value) const override;
 #endif
 
 	VERSENATIVE_API virtual void SerializeValue(FStructuredArchive::FSlot Slot, void* Data, const void* DefaultData) const override;
@@ -618,6 +661,7 @@ struct FRuntimeTypeMap : FRuntimeType
 
 #if WITH_VERSE_VM
 	AUTORTFM_DISABLE VERSENATIVE_API virtual ::Verse::VValue ToVValue(::Verse::FAllocationContext Context, const void* Data) const override;
+	AUTORTFM_DISABLE VERSENATIVE_API virtual bool InitializeFromVValue(::Verse::FAllocationContext Context, void* DestData, ::Verse::VValue Value) const override;
 #endif
 
 	VERSENATIVE_API virtual void SerializeValue(FStructuredArchive::FSlot Slot, void* Data, const void* DefaultData) const override;
@@ -677,6 +721,7 @@ struct FRuntimeTypeTuple : FRuntimeType
 
 #if WITH_VERSE_VM
 	AUTORTFM_DISABLE VERSENATIVE_API virtual ::Verse::VValue ToVValue(::Verse::FAllocationContext Context, const void* Data) const override;
+	AUTORTFM_DISABLE VERSENATIVE_API virtual bool InitializeFromVValue(::Verse::FAllocationContext Context, void* DestData, ::Verse::VValue Value) const override;
 #endif
 
 	VERSENATIVE_API virtual void SerializeValue(FStructuredArchive::FSlot Slot, void* Data, const void* DefaultData) const override;
@@ -745,6 +790,7 @@ struct FRuntimeTypeStruct : FRuntimeType
 
 #if WITH_VERSE_VM
 	AUTORTFM_DISABLE VERSENATIVE_API virtual ::Verse::VValue ToVValue(::Verse::FAllocationContext Context, const void* Data) const override;
+	AUTORTFM_DISABLE VERSENATIVE_API virtual bool InitializeFromVValue(::Verse::FAllocationContext Context, void* DestData, ::Verse::VValue Value) const override;
 #endif
 
 	VERSENATIVE_API virtual void SerializeValue(FStructuredArchive::FSlot Slot, void* Data, const void* DefaultData) const override;
@@ -782,6 +828,7 @@ struct FRuntimeTypeEnum : Private::TRuntimeTypeFromCType<EVerseAnyEnum>
 
 #if WITH_VERSE_VM
 	AUTORTFM_DISABLE VERSENATIVE_API virtual ::Verse::VValue ToVValue(::Verse::FAllocationContext Context, const void* Data) const override;
+	AUTORTFM_DISABLE VERSENATIVE_API virtual bool InitializeFromVValue(::Verse::FAllocationContext Context, void* DestData, ::Verse::VValue Value) const override;
 #endif
 
 	VERSENATIVE_API virtual void SerializeValue(FStructuredArchive::FSlot Slot, void* Data, const void* DefaultData) const override;

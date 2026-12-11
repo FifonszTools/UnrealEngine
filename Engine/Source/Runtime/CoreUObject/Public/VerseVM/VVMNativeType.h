@@ -6,18 +6,12 @@
 #include "Templates/Casts.h"
 #include "UObject/Class.h"
 #include "UObject/Object.h"
-#include "VerseVM/VVMRuntimeError.h"
-
-#if WITH_VERSE_BPVM
 #include "UObject/ObjectPtr.h"
-#endif
-
-#if WITH_VERSE_VM || defined(__INTELLISENSE__)
 #include "VerseVM/VVMFalse.h"
 #include "VerseVM/VVMGlobalProgram.h"
+#include "VerseVM/VVMRuntimeError.h"
 #include "VerseVM/VVMVerseClass.h"
 #include "VerseVM/VVMWriteBarrier.h"
-#endif
 
 namespace Verse
 {
@@ -89,6 +83,7 @@ public:
 	FNativeType() = delete;
 	FNativeType(EDefaultConstructNativeType) {}
 
+#if WITH_VERSE_VM_LAYOUT
 	FNativeType(const FNativeType& Other)
 	{
 		Type.SetTransactionallyIfClosed(FAllocationContextPromise(), Other.Type.Get());
@@ -102,33 +97,21 @@ public:
 	FNativeType(UStruct* InType)
 	{
 		FAllocationContext Context = FAllocationContextPromise{};
-		if (!InType)
-		{
-			Type.SetTransactionallyIfClosed(Context, &GlobalFalse());
-		}
-		else if (UVerseClass* VerseClass = Cast<UVerseClass>(InType))
-		{
-			Type.SetTransactionallyIfClosed(Context, VerseClass->Class.Get());
-		}
-		else if (UVerseStruct* VerseStruct = Cast<UVerseStruct>(InType))
-		{
-			Type.SetTransactionallyIfClosed(Context, VerseStruct->Class.Get());
-		}
-		else
-		{
-			VNamedType* ImportedType = AutoRTFM::Open([Context, &ImportedType, InType] {
-				return GlobalProgram->LookupImport(Context, InType);
-			});
-			V_DIE_UNLESS(ImportedType);
-			Type.SetTransactionallyIfClosed(Context, ImportedType);
-		}
+		Type.SetTransactionallyIfClosed(Context, GetType(Context, InType));
 	}
+#else
+	FNativeType(UStruct* InType)
+		: Type(InType)
+	{
+	}
+#endif
 
 	bool IsNullUnsafeDoNotUse() const { return !Type; }
 	bool IsEqualUnsafeDoNotUse(const FNativeType& Other) const { return Type == Other.Type; }
 
 	UStruct* AsUEStructNullableUnsafeDoNotUse() const
 	{
+#if WITH_VERSE_VM_LAYOUT
 		if (Type)
 		{
 			if (VClass* Class = Type->DynamicCast<VClass>())
@@ -137,6 +120,9 @@ public:
 			}
 		}
 		return nullptr;
+#else
+		return Type.Get();
+#endif
 	}
 
 	UClass* AsUEClassNullableUnsafeDoNotUse() const
@@ -146,9 +132,18 @@ public:
 
 	UClass* AsUEClassCheckedUnsafeDoNotUse() const { return AsUEClassChecked(); }
 
+	VType* GetType(FAllocationContext Context) const
+	{
+#if WITH_VERSE_VM_LAYOUT
+		return Type.Get();
+#else
+		return GetType(Context, Type.Get());
+#endif
+	}
+
 	AUTORTFM_DISABLE bool Subsumes(FAllocationContext Context, VCell& Object) const
 	{
-		return Type->Subsumes(Context, Object);
+		return GetType(Context)->Subsumes(Context, Object);
 	}
 
 	AUTORTFM_DISABLE TSharedPtr<FJsonValue> ToJSON(
@@ -159,21 +154,22 @@ public:
 		uint32 RecursionDepth,
 		FJsonObject* Defs) const
 	{
-		if (TSharedPtr<FJsonValue> Result = Callback(Context, *Type, Format, VisitedObjects, RecursionDepth, Defs))
+		VType* ResolvedType = GetType(Context);
+		if (TSharedPtr<FJsonValue> Result = Callback(Context, *ResolvedType, Format, VisitedObjects, RecursionDepth, Defs))
 		{
 			return Result;
 		}
-		return Type->ToJSON(Context, Format, VisitedObjects, Callback, RecursionDepth, Defs);
+		return ResolvedType->ToJSON(Context, Format, VisitedObjects, Callback, RecursionDepth, Defs);
 	}
 
 	AUTORTFM_DISABLE VValue FromJSON(FRunningContext Context, const FJsonValue& JsonValue, EValueJSONFormat Format, FFromJsonCallback Callback) const
 	{
-		return Type->FromJSON(Context, JsonValue, Format, Callback);
+		return GetType(Context)->FromJSON(Context, JsonValue, Format, Callback);
 	}
 
-	bool IsSubtype(const Verse::VType& InType)
+	bool IsSubtype(const Verse::VType& InType) const
 	{
-		return InType.GetCppClassInfo()->IsA(Type->GetCppClassInfo());
+		return InType.GetCppClassInfo()->IsA(GetType(FAllocationContextPromise{})->GetCppClassInfo());
 	}
 
 protected:
@@ -195,8 +191,37 @@ private:
 	template <typename NativeType, typename>
 	friend struct Verse::TToVValue;
 
+	static VType* GetType(FAllocationContext Context, UStruct* InType)
+	{
+		if (!InType)
+		{
+			return &GlobalFalse();
+		}
+		else if (UVerseClass* VerseClass = Cast<UVerseClass>(InType))
+		{
+			return VerseClass->Class.Get();
+		}
+		else if (UVerseStruct* VerseStruct = Cast<UVerseStruct>(InType))
+		{
+			return VerseStruct->Class.Get();
+		}
+		else
+		{
+			VNamedType* ImportedType = AutoRTFM::Open([Context, InType] {
+				return GlobalProgram->LookupImport(Context, InType);
+			});
+			V_DIE_UNLESS(ImportedType);
+			return ImportedType;
+		}
+	}
+
+#if WITH_VERSE_VM_LAYOUT
 	// This class is used via FVRestValueProperty, so must be a thin wrapper around this pointer.
 	TWriteBarrier<VType> Type;
+#else
+	// This class is used via FObjectProperty, so must be a thin wrapper around this pointer.
+	TObjectPtr<UStruct> Type;
+#endif
 };
 #endif
 

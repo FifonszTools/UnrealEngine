@@ -6,7 +6,6 @@
 #include "VerseVM/VVMVerseFunction.h"
 
 #if WITH_VERSE_BPVM
-
 FVerseFunction::FVerseFunction(verse::FExecutionContext ExecContext, UObject* InContext, FUtf8StringView DecoratedFunctionName)
 	: FVerseFunction(InContext, FName(Verse::Names::Private::EncodeName(DecoratedFunctionName)))
 {
@@ -16,9 +15,9 @@ void FVerseFunction::AppendDiagnosticString(FUtf8StringBuilderBase& Builder, uin
 {
 	Value.AppendDiagnosticString(Builder, RecursionDepth);
 }
+#endif
 
-#else
-
+#if WITH_VERSE_VM_LAYOUT
 bool FVerseFunction::IsValid() const
 {
 	return Function.Get() && Function->Self.Get();
@@ -44,5 +43,4 @@ bool FVerseFunction::CanBeCalledFromPredicts() const
 	}
 	return false;
 }
-
 #endif

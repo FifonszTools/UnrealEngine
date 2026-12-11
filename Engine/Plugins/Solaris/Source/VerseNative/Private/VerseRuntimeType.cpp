@@ -37,13 +37,28 @@
 #include <limits>
 
 #if WITH_VERSE_VM
+#include "VerseVM/Inline/VVMArrayBaseInline.h"
+#include "VerseVM/Inline/VVMIntInline.h"
+#include "VerseVM/Inline/VVMMapInline.h"
+#include "VerseVM/Inline/VVMNativeStructInline.h"
+#include "VerseVM/Inline/VVMValueInline.h"
 #include "VerseVM/VVMArray.h"
+#include "VerseVM/VVMClass.h"
+#include "VerseVM/VVMEnumeration.h"
+#include "VerseVM/VVMEnumerator.h"
 #include "VerseVM/VVMFalse.h"
+#include "VerseVM/VVMFloat.h"
+#include "VerseVM/VVMFunction.h"
+#include "VerseVM/VVMInt.h"
 #include "VerseVM/VVMMap.h"
 #include "VerseVM/VVMNativeRef.h"
 #include "VerseVM/VVMNativeString.h"
+#include "VerseVM/Inline/VVMObjectInline.h"
+#include "VerseVM/Inline/VVMShapeInline.h"
+#include "VerseVM/VVMNativeStruct.h"
 #include "VerseVM/VVMOption.h"
 #include "VerseVM/VVMValue.h"
+#include "VerseVM/VVMValueObject.h"
 #endif
 
 DEFINE_LOG_CATEGORY_STATIC(LogVerseRuntimeType, Display, All);
@@ -450,9 +465,7 @@ UE::Verse::FRuntimeType* UE::Verse::ImportRuntimeTypeFromText(const TCHAR*& Inpu
 	else if (KindString == "name"    ) { return &FRuntimeTypeName    ::Get(); }
 	else if (KindString == "class"   ) { return &FRuntimeTypeClass   ::Get(); }
 	else if (KindString == "object"  ) { return &FRuntimeTypeObject  ::Get(); }
-#if !WITH_VERSE_VM
 	else if (KindString == "function") { return &FRuntimeTypeFunction::Get(); }
-#endif
 	else if (KindString == "option")
 	{
 		if (*InputCursor != TEXT('('))
@@ -617,12 +630,10 @@ UE::Verse::FRuntimeType& GetRuntimeTypeFromProperty(FProperty* Property)
 	{
 		return FRuntimeTypeFloat::Get();
 	}
-#if !WITH_VERSE_VM
 	else if (CastField<FVerseFunctionProperty>(Property))
 	{
 		return FRuntimeTypeFunction::Get();
 	}
-#endif
 	else if (CastField<FBoolProperty>(Property))
 	{
 		return FRuntimeTypeLogic::Get();
@@ -724,9 +735,7 @@ void operator<<(FStructuredArchive::FSlot Slot, FRuntimeType*& Type)
 		case FRuntimeType::EKind::Name: Type = &FRuntimeTypeName::Get(); break;
 		case FRuntimeType::EKind::Class: Type = &FRuntimeTypeClass::Get(); break;
 		case FRuntimeType::EKind::Object: Type = &FRuntimeTypeObject::Get(); break;
-#if !WITH_VERSE_VM
 		case FRuntimeType::EKind::Function: Type = &FRuntimeTypeFunction::Get(); break;
-#endif
 		case FRuntimeType::EKind::Option:
 		{
 			FRuntimeType* ValueType = nullptr;
@@ -942,8 +951,89 @@ VERSE_IMPLEMENT_GLOBAL_RUNTIME_TYPE(FRuntimeTypeString)
 VERSE_IMPLEMENT_GLOBAL_RUNTIME_TYPE(FRuntimeTypeName)
 VERSE_IMPLEMENT_GLOBAL_RUNTIME_TYPE(FRuntimeTypeClass)
 VERSE_IMPLEMENT_GLOBAL_RUNTIME_TYPE(FRuntimeTypeObject)
-#if !WITH_VERSE_VM
 VERSE_IMPLEMENT_GLOBAL_RUNTIME_TYPE(FRuntimeTypeFunction)
+
+#if WITH_VERSE_VM
+FRuntimeType* GetRuntimeTypeForVValue(::Verse::FAllocationContext Context, ::Verse::VValue Value)
+{
+	using namespace ::Verse;
+
+	if (Value.IsLogic())
+	{
+		return &FRuntimeTypeLogic::Get();
+	}
+	if (Value.IsInt())
+	{
+		return Value.AsInt().IsInt64() ? &FRuntimeTypeInt64::Get() : nullptr;
+	}
+	if (Value.IsFloat())
+	{
+		return &FRuntimeTypeFloat::Get();
+	}
+	if (Value.IsChar())
+	{
+		return &FRuntimeTypeChar8::Get();
+	}
+	if (Value.IsChar32())
+	{
+		return &FRuntimeTypeChar32::Get();
+	}
+	if (Value.IsUObject())
+	{
+		return &FRuntimeTypeObject::Get();
+	}
+	if (VRational* Rational = Value.DynamicCast<VRational>())
+	{
+		return (Rational->Numerator.Get().AsInt().IsInt64() && Rational->Denominator.Get().AsInt().IsInt64())
+			? &FRuntimeTypeRational::Get()
+			: nullptr;
+	}
+	if (VEnumerator* Enumerator = Value.DynamicCast<VEnumerator>())
+	{
+		VEnumeration* Enumeration = Enumerator->GetEnumeration();
+		UEnum* Enum = Enumeration ? Enumeration->GetOrCreateUEType<UEnum>(Context) : nullptr;
+		return Enum ? &FRuntimeTypeEnum::Get(Enum) : nullptr;
+	}
+	if (VClass* Class = Value.DynamicCast<VClass>())
+	{
+		return Class->GetOrCreateNativeType(Context) ? &FRuntimeTypeClass::Get() : nullptr;
+	}
+	if (Value.IsCellOfType<VOption>())
+	{
+		return &FRuntimeTypeOption::Get(FRuntimeTypeDynamic::Get());
+	}
+	if (VArrayBase* Array = Value.DynamicCast<VArrayBase>())
+	{
+		if (Array->GetArrayType() == EArrayType::Char8)
+		{
+			return &FRuntimeTypeString::Get();
+		}
+		return &FRuntimeTypeArray::Get(FRuntimeTypeDynamic::Get());
+	}
+	if (Value.IsCellOfType<VMapBase>())
+	{
+		return &FRuntimeTypeMap::Get(FRuntimeTypeDynamic::Get(), FRuntimeTypeDynamic::Get());
+	}
+	if (VNativeStruct* NativeStruct = Value.DynamicCast<VNativeStruct>())
+	{
+		UScriptStruct* ScriptStruct = VNativeStruct::GetUScriptStruct(*NativeStruct->GetEmergentType());
+		return ScriptStruct ? &FRuntimeTypeStruct::Get(ScriptStruct) : nullptr;
+	}
+	if (VValueObject* ValueStruct = Value.DynamicCast<VValueObject>())
+	{
+		VClass* Class = ValueStruct->GetEmergentType()->Type.Get()->DynamicCast<VClass>();
+		if (Class && Class->IsStruct())
+		{
+			UScriptStruct* ScriptStruct = Cast<UScriptStruct>(Class->GetOrCreateNativeType(Context));
+			return ScriptStruct ? &FRuntimeTypeStruct::Get(ScriptStruct) : nullptr;
+		}
+	}
+	if (Value.IsCellOfType<VFunction>())
+	{
+		return &FRuntimeTypeFunction::Get();
+	}
+	return nullptr;
+}
 #endif
 
 template<>
@@ -1191,7 +1281,19 @@ void UE::Verse::Private::TRuntimeTypeFromCType<TObjectPtr<UObject>>::InstanceSub
 	Object = InstancedObject;
 }
 
-#if !WITH_VERSE_VM
+#if WITH_VERSE_VM
+template<>
+bool UE::Verse::Private::TRuntimeTypeFromCType<TObjectPtr<UObject>>::InitializeFromVValue(::Verse::FAllocationContext Context, void* DestData, ::Verse::VValue Value) const
+{
+	if (Value.IsUObject())
+	{
+		new (DestData) TObjectPtr<UObject>(Value.AsUObject());
+		return true;
+	}
+	return false;
+}
+#endif
+
 void FRuntimeTypeFunction::ExportValueToText(FString& OutputString, const void* Data, const void* DefaultData, UObject* Parent, UObject* ExportRootScope) const
 {
 	const ::Verse::FLegacyFunction& Value = *static_cast<const ::Verse::FLegacyFunction*>(Data);
@@ -1218,7 +1320,50 @@ void UE::Verse::Private::TRuntimeTypeFromCType<::Verse::FLegacyFunction>::Instan
 {
 	Function.InstanceSubobjects(DefaultFunction, Owner, InstanceGraph);
 }
-#endif // !WITH_VERSE_VM
+
+#if WITH_VERSE_VM
+template<>
+::Verse::VValue UE::Verse::Private::TRuntimeTypeFromCType<::Verse::FLegacyFunction>::ToVValue(::Verse::FAllocationContext Context, const void* Data) const
+{
+	return FVerseFunctionProperty::ResolveFunction(Context, *static_cast<const ::Verse::FLegacyFunction*>(Data));
+}
+
+template<>
+bool UE::Verse::Private::TRuntimeTypeFromCType<::Verse::FLegacyFunction>::InitializeFromVValue(::Verse::FAllocationContext Context, void* DestData, ::Verse::VValue Value) const
+{
+	::Verse::FLegacyFunction Function;
+	if (!FVerseFunctionProperty::FromFunction(Context, Value, Function))
+	{
+		return false;
+	}
+	new (DestData) ::Verse::FLegacyFunction(MoveTemp(Function));
+	return true;
+}
+
+::Verse::VValue FRuntimeTypeClass::ToVValue(::Verse::FAllocationContext Context, const void* Data) const
+{
+	const TObjectPtr<UObject>& Object = *static_cast<const TObjectPtr<UObject>*>(Data);
+	if (!Object)
+	{
+		return ::Verse::VValue();
+	}
+	::Verse::FNativeType NativeType(CastChecked<UStruct>(Object.Get()));
+	return *NativeType.GetType(Context);
+}
+
+bool FRuntimeTypeClass::InitializeFromVValue(::Verse::FAllocationContext Context, void* DestData, ::Verse::VValue Value) const
+{
+	if (::Verse::VClass* Class = Value.DynamicCast<::Verse::VClass>())
+	{
+		if (UStruct* UEType = Class->GetOrCreateNativeType(Context))
+		{
+			new (DestData) TObjectPtr<UObject>(UEType);
+			return true;
+		}
+	}
+	return false;
+}
+#endif
 
 bool FRuntimeTypeClass::HasIntrusiveUnsetOptionalState() const
 {
@@ -1621,6 +1766,30 @@ void FRuntimeTypeOption::InitializeValueFrom(void* DestData, const void* SourceD
 		return ::Verse::GlobalFalse();
 	}
 }
+
+bool FRuntimeTypeOption::InitializeFromVValue(::Verse::FAllocationContext Context, void* DestData, ::Verse::VValue Value) const
+{
+	if (Value == ::Verse::GlobalFalse())
+	{
+		InitializeValue(DestData);
+		return true;
+	}
+	::Verse::VOption* Option = Value.DynamicCast<::Verse::VOption>();
+	if (!Option)
+	{
+		return false;
+	}
+	if (!ValueType.InitializeFromVValue(Context, DestData, Option->GetValue()))
+	{
+		return false;
+	}
+	if (!bValueHasIntrusiveUnsetOptionalState)
+	{
+		bool* DestIsSetPointer = reinterpret_cast<bool*>(reinterpret_cast<uint8*>(DestData) + ValueType.GetNumBytes());
+		*DestIsSetPointer = true;
+	}
+	return true;
+}
 #endif
 
 void FRuntimeTypeOption::SerializeValue(FStructuredArchive::FSlot Slot, void* Data, const void* DefaultData) const
@@ -1933,6 +2102,11 @@ void FRuntimeTypeReference::DestroyValue(void* Data) const
 		return ::Verse::GlobalFalse();
 	}
 }
+
+bool FRuntimeTypeReference::InitializeFromVValue(::Verse::FAllocationContext Context, void* DestData, ::Verse::VValue Value) const
+{
+	return false;
+}
 #endif
 
 void FRuntimeTypeReference::SerializeValue(FStructuredArchive::FSlot Slot, void* Data, const void* DefaultData) const
@@ -2189,6 +2363,35 @@ void FRuntimeTypeArray::InitializeValueFrom(void* DestData, const void* SourceDa
 		return ElementType.ToVValue(Context, (uint8*)Array->GetData() + Index * ElementType.GetNumBytes());
 	});
 	return NewArray;
+}
+
+bool FRuntimeTypeArray::InitializeFromVValue(::Verse::FAllocationContext Context, void* DestData, ::Verse::VValue Value) const
+{
+	::Verse::VArrayBase* Array = Value.DynamicCast<::Verse::VArrayBase>();
+	if (!Array)
+	{
+		return false;
+	}
+
+	const int32 ElementBytes = IntCastChecked<int32>(ElementType.GetNumBytes());
+	const uint32 ElementAlignment = ElementType.GetMinAlignment();
+	FScriptArray* DestArray = new (DestData) FScriptArray;
+	const uint32 Num = Array->Num();
+	DestArray->Add(IntCastChecked<int32>(Num), ElementBytes, ElementAlignment);
+	uint8* DestElementData = static_cast<uint8*>(DestArray->GetData());
+	for (uint32 Index = 0; Index < Num; ++Index)
+	{
+		if (!ElementType.InitializeFromVValue(Context, DestElementData + static_cast<SIZE_T>(Index) * ElementBytes, Array->GetValue(Index)))
+		{
+			for (uint32 DestroyIndex = 0; DestroyIndex < Index; ++DestroyIndex)
+			{
+				ElementType.DestroyValue(DestElementData + static_cast<SIZE_T>(DestroyIndex) * ElementBytes);
+			}
+			DestArray->~FScriptArray();
+			return false;
+		}
+	}
+	return true;
 }
 #endif
 
@@ -2611,6 +2814,56 @@ void FRuntimeTypeMap::InitializeValueFrom(void* DestData, const void* SourceData
 		}
 	}
 	return ::Verse::VMapBase::New<::Verse::VMap>(Context, Pairs.Num(), [&](uint32 I) { return Pairs[I]; });
+}
+
+bool FRuntimeTypeMap::InitializeFromVValue(::Verse::FAllocationContext Context, void* DestData, ::Verse::VValue Value) const
+{
+	::Verse::VMapBase* Map = Value.DynamicCast<::Verse::VMapBase>();
+	if (!Map)
+	{
+		return false;
+	}
+
+	const FScriptMapLayout MapLayout = CalcMapLayout(*this);
+	FScriptMap* DestMap = new (DestData) FScriptMap;
+	DestMap->Empty(IntCastChecked<int32>(Map->Num()), MapLayout);
+	int32 InitializedPairs = 0;
+	auto DestroyInitializedPairs = [this, &MapLayout, DestMap](int32 Count)
+	{
+		for (int32 CleanupIndex = 0; CleanupIndex < Count; ++CleanupIndex)
+		{
+			uint8* PairData = static_cast<uint8*>(DestMap->GetData(CleanupIndex, MapLayout));
+			KeyType.DestroyValue(PairData);
+			ValueType.DestroyValue(PairData + MapLayout.ValueOffset);
+		}
+		DestMap->Empty(0, MapLayout);
+		DestMap->~FScriptMap();
+	};
+
+	for (TPair<::Verse::VValue, ::Verse::VValue> Pair : *Map)
+	{
+		const int32 DestIndex = DestMap->AddUninitialized(MapLayout);
+		check(DestIndex == InitializedPairs);
+		uint8* DestPairData = static_cast<uint8*>(DestMap->GetData(DestIndex, MapLayout));
+		uint8* DestKeyData = DestPairData;
+		uint8* DestValueData = DestPairData + MapLayout.ValueOffset;
+		if (!KeyType.InitializeFromVValue(Context, DestKeyData, Pair.Key))
+		{
+			DestroyInitializedPairs(InitializedPairs);
+			return false;
+		}
+		if (!ValueType.InitializeFromVValue(Context, DestValueData, Pair.Value))
+		{
+			KeyType.DestroyValue(DestKeyData);
+			DestroyInitializedPairs(InitializedPairs);
+			return false;
+		}
+		++InitializedPairs;
+	}
+	DestMap->Rehash(MapLayout, [this](const void* KeyData) {
+		return KeyType.GetValueHash(KeyData);
+	});
+	return true;
 }
 #endif
 
@@ -3117,6 +3370,36 @@ void FRuntimeTypeTuple::InitializeValueFrom(void* DestData, const void* SourceDa
 	}
 	return NewArray;
 }
+
+bool FRuntimeTypeTuple::InitializeFromVValue(::Verse::FAllocationContext Context, void* DestData, ::Verse::VValue Value) const
+{
+	::Verse::VArrayBase* Array = Value.DynamicCast<::Verse::VArrayBase>();
+	if (!Array || Array->Num() != static_cast<uint32>(ElementTypes.Num()))
+	{
+		return false;
+	}
+
+	InitializeEmptyTuplePadding(ElementTypes, DestData);
+	FStructBuilder StructBuilder;
+	uint8* ElementsData = static_cast<uint8*>(DestData);
+	for (int32 ElementIndex = 0; ElementIndex < ElementTypes.Num(); ++ElementIndex)
+	{
+		const FRuntimeType& ElementType = *ElementTypes[ElementIndex];
+		const int32 ElementOffset = StructBuilder.AddMember(CoerceSizeToInt32(ElementType.GetNumBytes()), ElementType.GetMinAlignment());
+		if (!ElementType.InitializeFromVValue(Context, ElementsData + ElementOffset, Array->GetValue(ElementIndex)))
+		{
+			FStructBuilder DestroyBuilder;
+			for (int32 DestroyIndex = 0; DestroyIndex < ElementIndex; ++DestroyIndex)
+			{
+				const FRuntimeType& DestroyType = *ElementTypes[DestroyIndex];
+				const int32 DestroyOffset = DestroyBuilder.AddMember(CoerceSizeToInt32(DestroyType.GetNumBytes()), DestroyType.GetMinAlignment());
+				DestroyType.DestroyValue(ElementsData + DestroyOffset);
+			}
+			return false;
+		}
+	}
+	return true;
+}
 #endif
 
 void FRuntimeTypeTuple::SerializeValue(FStructuredArchive::FSlot Slot, void* Data, const void* DefaultData) const
@@ -3520,6 +3803,48 @@ void FRuntimeTypeStruct::InitializeValueFrom(void* DestData, const void* SourceD
 	V_DIE_UNLESS(Result.IsReturn() || Result.IsError());
 	return Result.Value;
 }
+
+bool FRuntimeTypeStruct::InitializeFromVValue(::Verse::FAllocationContext Context, void* DestData, ::Verse::VValue Value) const
+{
+	if (::Verse::VNativeStruct* NativeStruct = Value.DynamicCast<::Verse::VNativeStruct>())
+	{
+		if (::Verse::VNativeStruct::GetUScriptStruct(*NativeStruct->GetEmergentType()) != Struct)
+		{
+			return false;
+		}
+		Struct->InitializeStruct(DestData);
+		Struct->CopyScriptStruct(DestData, NativeStruct->GetStruct());
+		return true;
+	}
+	if (::Verse::VValueObject* ValueStruct = Value.DynamicCast<::Verse::VValueObject>())
+	{
+		UVerseStruct* VerseStruct = Cast<UVerseStruct>(Struct);
+		if (!VerseStruct || VerseStruct->Class.Get() != ValueStruct->GetEmergentType()->Type.Get())
+		{
+			return false;
+		}
+		::Verse::VShape& Shape = VerseStruct->Shape.Get(Context).StaticCast<::Verse::VShape>();
+		Struct->InitializeStruct(DestData);
+		for (auto ShapeEntry = Shape.CreateFieldsIterator(); ShapeEntry; ++ShapeEntry)
+		{
+			::Verse::FOpResult LoadResult = ValueStruct->LoadField(Context, *ShapeEntry->Key);
+			if (!LoadResult.IsReturn())
+			{
+				Struct->DestroyStruct(DestData);
+				return false;
+			}
+			V_DIE_UNLESS(ShapeEntry->Value.Type == ::Verse::EFieldType::FProperty || ShapeEntry->Value.Type == ::Verse::EFieldType::FVerseProperty);
+			::Verse::FOpResult WriteResult = ::Verse::VNativeRef::Set<::Verse::EWriteMode::NonTransactional>(Context, nullptr, nullptr, DestData, ShapeEntry->Value.UProperty, LoadResult.Value);
+			if (!WriteResult.IsReturn())
+			{
+				Struct->DestroyStruct(DestData);
+				return false;
+			}
+		}
+		return true;
+	}
+	return false;
+}
 #endif
 
 void FRuntimeTypeStruct::SerializeValue(FStructuredArchive::FSlot Slot, void* Data, const void* DefaultData) const
@@ -3627,6 +3952,23 @@ void FRuntimeTypeEnum::MarkReachable(FReferenceCollector& Collector)
 	const EVerseAnyEnum& Value = *static_cast<const EVerseAnyEnum*>(Data);
 	UVerseEnum* VerseEnum = CastChecked<UVerseEnum>(Enum);
 	return VerseEnum->Enumeration->GetEnumeratorChecked(static_cast<int32>(Value));
+}
+
+bool FRuntimeTypeEnum::InitializeFromVValue(::Verse::FAllocationContext Context, void* DestData, ::Verse::VValue Value) const
+{
+	::Verse::VEnumerator* Enumerator = Value.DynamicCast<::Verse::VEnumerator>();
+	if (!Enumerator)
+	{
+		return false;
+	}
+	::Verse::VEnumeration* Enumeration = Enumerator->GetEnumeration();
+	UEnum* ValueEnum = Enumeration ? Enumeration->GetOrCreateUEType<UEnum>(Context) : nullptr;
+	if (ValueEnum != Enum)
+	{
+		return false;
+	}
+	new (DestData) EVerseAnyEnum(static_cast<EVerseAnyEnum>(Enumerator->GetIntValue()));
+	return true;
 }
 #endif
 

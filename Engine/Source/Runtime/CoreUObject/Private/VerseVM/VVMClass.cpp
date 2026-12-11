@@ -790,7 +790,7 @@ VShape* VClass::CreateShapeForUStruct(
 				{
 					FieldProperty = CreateProperty(Class, ChainArchetype, EntryIndex);
 					V_DIE_UNLESS(FieldProperty != nullptr);
-					if (Entry.IsNativeRepresentation())
+					if (Entry.UsesNativeRepresentation())
 					{
 						VValue FieldType = Entry.Type.Follow();
 						V_DIE_IF(FieldType.IsUninitialized() || FieldType.IsPlaceholder());
@@ -1176,7 +1176,7 @@ FOpResult VClass::BindNativeClass(FAllocationContext Context, bool bImported)
 					PropName,
 					CrcPropName,
 					Entry.Type.Follow(),
-					Entry.IsNativeRepresentation(),
+					Entry.UsesNativeRepresentation(),
 					Entry.IsInstanced());
 
 				if (!Entry.HasDefaultValueExpression())
@@ -1211,7 +1211,7 @@ FOpResult VClass::BindNativeClass(FAllocationContext Context, bool bImported)
 				if (FieldProperty != nullptr)
 				{
 					VType* PropertyType = Entry.Type.Follow().DynamicCast<VType>();
-					if (!VerseVM::GetEngineEnvironment()->ValidateProperty(Context, FName(*PropNameString), PropertyType, FieldProperty, Entry.IsNativeRepresentation(), Entry.IsInstanced()))
+					if (!VerseVM::GetEngineEnvironment()->ValidateProperty(Context, FName(*PropNameString), PropertyType, FieldProperty, Entry.UsesNativeRepresentation(), Entry.IsInstanced()))
 					{
 						V_DIE("The imported type: `%ls` does not have the required property type for the property `%ls`", *GetBaseName().AsString(), *PropNameString);
 					}
@@ -2022,7 +2022,7 @@ VValue VClass::FromJSONImpl(FRunningContext Context, const FJsonValue& JsonValue
 		return VArchetype::New(Context, VValue(), Entries);
 	};
 
-	if (IsNativeRepresentation())
+	if (UsesNativeRepresentation())
 	{
 		if (IsStruct())
 		{

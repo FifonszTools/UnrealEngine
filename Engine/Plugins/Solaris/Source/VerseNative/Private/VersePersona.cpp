@@ -29,7 +29,7 @@
 
 #include "VerseContentScope.h"
 #include "VerseType.h"
-#include "VerseVM/VBPVMRuntimeType.h"
+#include "VerseVM/LegacyRuntimeType.h"
 #include "VerseVM/VVMNames.h"
 #include "VerseVM/VVMNativeType.h"
 #include "VerseVM/VVMVerseClass.h"
@@ -151,7 +151,7 @@ TSharedPtr<FJsonObject> MessageToJson(const UStruct& Struct)
 	return nullptr;
 }
 
-#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+#if WITH_VERSE_VM_LAYOUT
 static const UClass* GetObjectClass(Verse::VType& Type)
 {
 	Verse::VNamedType* NamedType = Type.DynamicCast<Verse::VNamedType>();
@@ -502,7 +502,7 @@ static bool EveryTypeAdmitsValue(const FJsonValue& Schema)
 }
 }
 
-#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+#if WITH_VERSE_VM_LAYOUT
 static TSharedPtr<FJsonValue> ToJson(FCustomToJson CustomToJson, const type& Type, TMap<const void*, Verse::EVisitState>& VisitedObjects, FJsonObject& Defs)
 {
 	return AutoRTFM::Open([&]
@@ -541,7 +541,7 @@ TOptional<string> Persona::ToJson(FCustomToJson CustomToJson, type Type)
 	TMap<const void*, Verse::EVisitState> VisitedObjects;
 	TSharedRef<FJsonObject> Result = MakeShared<FJsonObject>();
 	TSharedRef<FJsonObject> Defs = MakeShared<FJsonObject>(); // unused atm, left in place to make re-implementing $defs/$ref easier
-#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+#if WITH_VERSE_VM_LAYOUT
 	TSharedPtr<FJsonValue> Value = verse::ToJson(CustomToJson, Type, VisitedObjects, *Defs);
 	if (!Value || !verse::EveryTypeAdmitsValue(*Value))
 	{
@@ -584,12 +584,12 @@ TOptional<string> Persona::ToJson(FCustomToJson CustomToJson, const TArray<type>
 	TSharedRef<FJsonObject> Properties = MakeShared<FJsonObject>();
 	TSharedRef<FJsonObject> Defs = MakeShared<FJsonObject>(); // unused atm, left in place to make re-implementing $defs/$ref easier
 	uint32 I = 0;
-#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+#if WITH_VERSE_VM_LAYOUT
 	Verse::FRunningContext Context = Verse::FRunningContextPromise{};
 #endif
 	for (const type& Type : Types)
 	{
-#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+#if WITH_VERSE_VM_LAYOUT
 		TSharedPtr<FJsonValue> Value = verse::ToJson(CustomToJson, Type, VisitedObjects, *Defs);
 		if (!Value || !verse::EveryTypeAdmitsValue(*Value))
 		{
@@ -875,7 +875,7 @@ static TOptional<FVerseValue> FromJson(FCustomFromJson CustomFromJson, const FJs
 			}
 			return FVerseValue{TNonNullPtr<UObject>{Object}};
 		}
-#if WITH_VERSE_BPVM
+#if !WITH_VERSE_VM_LAYOUT
 		if (UScriptStruct* ScriptStruct = Cast<UScriptStruct>(&Struct))
 		{
 			FVerseValue Value = FVerseValue::MakeFromRuntimeType(UE::Verse::FRuntimeTypeStruct::Get(ScriptStruct));
@@ -1119,7 +1119,7 @@ static bool FromJson(FCustomFromJson CustomFromJson, const FJsonValue& JsonValue
 
 bool Persona::FallsBackPerField(type Type)
 {
-#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+#if WITH_VERSE_VM_LAYOUT
 	return GVersePersonaFieldFallback && Verse::Persona::FallsBackPerField(Type);
 #else
 	const UStruct* Struct = Type.AsUEStructNullableUnsafeDoNotUse();
@@ -1136,7 +1136,7 @@ TOptional<FVerseValue> Persona::FromJson(FCustomFromJson CustomFromJson, const s
 		return {};
 	}
 	const bool bFieldFallback = FieldFallback == EFieldFallback::DefaultValue && GVersePersonaFieldFallback;
-#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+#if WITH_VERSE_VM_LAYOUT
 	Verse::FRunningContext Context = Verse::FRunningContextPromise{};
 	Verse::VValue Value;
 	AutoRTFM::Open([&] {
@@ -1187,7 +1187,7 @@ TOptional<TArray<TOptional<FVerseValue>>> Persona::FromJson(FCustomFromJson Cust
 	TArray<TOptional<FVerseValue>> Result;
 	Result.SetNum(Types.Num());
 	const bool bFieldFallback = FieldFallback == EFieldFallback::DefaultValue && GVersePersonaFieldFallback;
-#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+#if WITH_VERSE_VM_LAYOUT
 	Verse::FRunningContext Context = Verse::FRunningContextPromise{};
 #endif
 	TArray<bool> Seen;
@@ -1215,7 +1215,7 @@ TOptional<TArray<TOptional<FVerseValue>>> Persona::FromJson(FCustomFromJson Cust
 			continue;
 		}
 		Seen[I] = true;
-#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+#if WITH_VERSE_VM_LAYOUT
 		Verse::VValue Value;
 		AutoRTFM::Open([&] {
 			// Each call uses its own mode, not the one of an outer call still running on this thread
@@ -1253,7 +1253,7 @@ TOptional<TArray<TOptional<FVerseValue>>> Persona::FromJson(const string& Arg, c
 
 TOptional<FVerseValue> Persona::Cast(const FVerseValue& Arg, type Type)
 {
-#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+#if WITH_VERSE_VM_LAYOUT
 	Verse::VCell* Cell = Arg.GetValue().ExtractCell();
 	if (!Cell)
 	{

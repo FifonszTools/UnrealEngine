@@ -1066,6 +1066,18 @@ namespace UnrealBuildTool
 		public bool bUseVerseBPVM { get; set; } = true;
 
 		/// <summary>
+		/// Whether to use the Verse VM's layout (FVRestValueProperty/VRestValue) for reflected UClass/UStruct fields.
+		/// Defaults to true when bUseVerseBPVM is false; always false when bUseVerseBPVM is true.
+		/// </summary>
+		[RequiresUniqueBuildEnvironment]
+		public bool bUseVerseVMLayout
+		{
+			get => !bUseVerseBPVM && (_useVerseVMLayoutPrivate ?? true);
+			set => _useVerseVMLayoutPrivate = value;
+		}
+		private bool? _useVerseVMLayoutPrivate;
+
+		/// <summary>
 		/// Whether to use the AutoRTFM Clang compiler.
 		/// </summary>
 		[RequiresUniqueBuildEnvironment]

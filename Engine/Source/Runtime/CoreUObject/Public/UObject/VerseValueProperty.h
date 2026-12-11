@@ -202,11 +202,9 @@ class FVRestValueProperty : public TWriteBarrierProperty<Verse::VValue>
 	COREUOBJECT_API FProperty* GetOrCreateLegacyProperty(Verse::FAllocationContext Context);
 	AUTORTFM_DISABLE COREUOBJECT_API void* AllocateAndInitializeLegacyValue(Verse::FAllocationContext Context);
 
-#if WITH_EDITORONLY_DATA
-	// For conversion from uncooked BPVM data during deserialization.
+	// For conversion between VValue and legacy BPVM property representations.
 	COREUOBJECT_API static Verse::VValue ConvertToVValueLegacy(Verse::FAllocationContext Context, const void* Container, FProperty* Property);
-	COREUOBJECT_API static bool ConvertFromVValueLegacy(Verse::FAllocationContext Context, void* Container, FProperty* Property, Verse::VValue Value);
-#endif
+	COREUOBJECT_API static bool ConvertFromVValueLegacy(Verse::FAllocationContext Context, void* Container, FProperty* Property, Verse::VValue Value, Verse::EWriteMode WriteMode = Verse::EWriteMode::NonTransactional);
 };
 
 inline bool IsVerseProperty(const FProperty* Property)
@@ -217,10 +215,10 @@ inline bool IsVerseProperty(const FProperty* Property)
 AUTORTFM_DISABLE COREUOBJECT_API TSharedPtr<FJsonValue> VersePropertyToJSON(Verse::FRunningContext, const FProperty*, const void* Value, TMap<const void*, Verse::EVisitState>& VisitedObjects, Verse::FToJsonCallback, const uint32 RecursionDepth = 0);
 #endif // WITH_VERSE_VM
 
-// FVerseValue uses a different representation in BPVM and Verse VM.
-#if WITH_VERSE_BPVM 
+// FVerseValue uses a different representation depending on WITH_VERSE_VM_LAYOUT.
+#if WITH_VERSE_VM_LAYOUT
+using FVerseValueProperty = FVRestValueProperty;
+#else
 class FVerseDynamicProperty;
 using FVerseValueProperty = FVerseDynamicProperty;
-#else
-using FVerseValueProperty = FVRestValueProperty;
 #endif

@@ -8269,7 +8269,7 @@ AUTORTFM_DISABLE bool ExecuteAssertMethod(const SAssert& Assert, const CUTF8Stri
 
             const FString DisassemblyText =
                 Verse::PrintProcedure(BytecodeExecContext.GetContext(),
-                                      BytecodeFunction.Function->Procedure.Get().StaticCast<Verse::VProcedure>());
+                                      BytecodeFunction.ResolveFunction(BytecodeExecContext.GetContext())->Procedure.Get().StaticCast<Verse::VProcedure>());
 
             CUTF8String CheckError;
             if (!RunBytecodeChecks(DisassemblyText, Assert.BytecodeChecks, CheckError))
@@ -8582,7 +8582,7 @@ AUTORTFM_DISABLE bool ExecuteAssertMethod(const SAssert& Assert, const CUTF8Stri
 #else
                 GLog->Logf(TEXT("****** %s ******"), UTF8_TO_TCHAR(*DecoratedString));
                 FString DisassemblyText = Verse::PrintProcedure(
-                    ExecContext.GetContext(), AssertFunction.Function->Procedure.Get().StaticCast<Verse::VProcedure>());
+                    ExecContext.GetContext(), AssertFunction.ResolveFunction(ExecContext.GetContext())->Procedure.Get().StaticCast<Verse::VProcedure>());
                 GLog->Log(DisassemblyText);
 #endif // WITH_VERSE_BPVM
             }
