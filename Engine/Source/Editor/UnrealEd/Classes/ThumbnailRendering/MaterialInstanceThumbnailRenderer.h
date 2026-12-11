@@ -31,9 +31,11 @@ class UMaterialInstanceThumbnailRenderer : public UDefaultSizedThumbnailRenderer
 	UNREALED_API virtual void BeginDestroy() override;
 
 private:
-	/** Material instance created only when the base material instance can't be used directly for thumbnail rendering. */
-	UPROPERTY()
-	TObjectPtr<class UMaterialInstanceConstant> OverrideMaterialInstance;
+	/**
+	 * Material instance created only when the base material instance can't be used directly for thumbnail rendering. Weak, so that it
+	 * doesn't keep the last drawn material alive (eg, preventing its package from being purged when reloaded or unmounted).
+	 */
+	TWeakObjectPtr<class UMaterialInstanceConstant> OverrideMaterialInstance;
 
 	class FMaterialThumbnailScene* ThumbnailScene;
 	class FWidgetRenderer* WidgetRenderer;
