@@ -14,13 +14,13 @@
 #include "UObject/StrongObjectPtr.h"
 #include "UObject/UObjectGlobals.h"
 
-#include "AIAssistantAgentUndoRecords.h"
-#include "Tests/AIAssistantAgentUndoTestObjects.h"
-#include "Tests/AIAssistantTestFlags.h"
+#include "AgentUndo/AgentUndoRecords.h"
+#include "Tests/AgentUndo/AgentUndoTestObjects.h"
+#include "Tests/ToolsetRegistryTestFlags.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
-namespace UE::AIAssistant
+namespace UE::ToolsetRegistry
 {
 	// Reference collector that records every object reported to it.
 	class FAgentUndoTestReferenceCollector final : public FReferenceCollector
@@ -50,12 +50,12 @@ namespace UE::AIAssistant
 	};
 
 	BEGIN_DEFINE_SPEC(
-		FAIAssistantAgentUndoRecordsSpec,
-		"AIAssistant.Assistant.AgentUndoRecords",
-		AIAssistantTest::Flags)
+		FAgentUndoRecordsSpec,
+		"AIAssistant.ToolsetRegistry.AgentUndoRecords",
+		ToolsetRegistryTest::Flags)
 		TUniquePtr<FAgentUndoRecordStore> Store;
-		TStrongObjectPtr<UAIAssistantAgentUndoTestObject> Object;
-		TStrongObjectPtr<UAIAssistantAgentUndoTestObject> ReferencedObject;
+		TStrongObjectPtr<UAgentUndoTestObject> Object;
+		TStrongObjectPtr<UAgentUndoTestObject> ReferencedObject;
 
 		// Set the test object to a known pre-capture state.
 		void SetInitialState()
@@ -99,16 +99,16 @@ namespace UE::AIAssistant
 			(void)TestEqual(TEXT("IntArrayNum"), Object->IntArray.Num(), 2);
 			(void)TestTrue(TEXT("ObjectRefCleared"), Object->ObjectRef == nullptr);
 		}
-	END_DEFINE_SPEC(FAIAssistantAgentUndoRecordsSpec)
+	END_DEFINE_SPEC(FAgentUndoRecordsSpec)
 
-	void FAIAssistantAgentUndoRecordsSpec::Define()
+	void FAgentUndoRecordsSpec::Define()
 	{
 		BeforeEach([this]
 		{
 			Store = MakeUnique<FAgentUndoRecordStore>();
-			Object.Reset(NewObject<UAIAssistantAgentUndoTestObject>(GetTransientPackage()));
+			Object.Reset(NewObject<UAgentUndoTestObject>(GetTransientPackage()));
 			ReferencedObject.Reset(
-				NewObject<UAIAssistantAgentUndoTestObject>(GetTransientPackage()));
+				NewObject<UAgentUndoTestObject>(GetTransientPackage()));
 			SetInitialState();
 		});
 
@@ -247,7 +247,7 @@ namespace UE::AIAssistant
 			It(TEXT("reports excluded classes without restoring them"), [this]
 			{
 				Store = MakeUnique<FAgentUndoRecordStore>(
-					TArray<const UClass*>{UAIAssistantAgentUndoTestObject::StaticClass()});
+					TArray<const UClass*>{UAgentUndoTestObject::StaticClass()});
 				(void)TestTrue(TEXT("Captured"), Store->CaptureObject(Object.Get()));
 				MutateState();
 
@@ -266,7 +266,7 @@ namespace UE::AIAssistant
 				[this]
 			{
 				Store = MakeUnique<FAgentUndoRecordStore>(
-					TArray<const UClass*>{UAIAssistantAgentUndoTestObject::StaticClass()});
+					TArray<const UClass*>{UAgentUndoTestObject::StaticClass()});
 				Store->MarkCreated(Object.Get(), AllocateAgentCaptureSequence());
 
 				TArray<FAgentRecordRestoreReport> Reports = Store->RestoreAll();
@@ -345,7 +345,7 @@ namespace UE::AIAssistant
 				// recorded level stand in for every object inside it and spare
 				// everything an earlier entry created there.
 				Store = MakeUnique<FAgentUndoRecordStore>(
-					TArray<const UClass*>{UAIAssistantAgentUndoTestObject::StaticClass()});
+					TArray<const UClass*>{UAgentUndoTestObject::StaticClass()});
 				TestTrue(TEXT("Captured"), Store->CaptureObject(Object.Get()));
 
 				FAgentHeldCaptures HeldCaptures;
@@ -401,8 +401,8 @@ namespace UE::AIAssistant
 				// created object the hold does not reach is still destroyed.
 				Store->MarkCreated(Object.Get(), AllocateAgentCaptureSequence());
 				Store->MarkCreated(ReferencedObject.Get(), AllocateAgentCaptureSequence());
-				UAIAssistantAgentUndoTestObject* Inner =
-					NewObject<UAIAssistantAgentUndoTestObject>(Object.Get());
+				UAgentUndoTestObject* Inner =
+					NewObject<UAgentUndoTestObject>(Object.Get());
 
 				Store->BlockSupersededRestores({{Inner, AllocateAgentCaptureSequence()}});
 				TArray<FAgentRecordRestoreReport> Reports = Store->RestoreAll();
@@ -421,8 +421,8 @@ namespace UE::AIAssistant
 				// spares the created object.
 				const uint64 EarlierCapture = AllocateAgentCaptureSequence();
 				Store->MarkCreated(Object.Get(), AllocateAgentCaptureSequence());
-				UAIAssistantAgentUndoTestObject* Inner =
-					NewObject<UAIAssistantAgentUndoTestObject>(Object.Get());
+				UAgentUndoTestObject* Inner =
+					NewObject<UAgentUndoTestObject>(Object.Get());
 
 				Store->BlockSupersededRestores({{Inner, EarlierCapture}});
 				TArray<FAgentRecordRestoreReport> Reports = Store->RestoreAll();
@@ -442,8 +442,8 @@ namespace UE::AIAssistant
 				// survives this teardown, so the record that holds it still
 				// applies. Sparing on that basis stranded every object an agent
 				// created inside any container a later call had touched.
-				UAIAssistantAgentUndoTestObject* Inner =
-					NewObject<UAIAssistantAgentUndoTestObject>(Object.Get());
+				UAgentUndoTestObject* Inner =
+					NewObject<UAgentUndoTestObject>(Object.Get());
 				Store->MarkCreated(Inner, AllocateAgentCaptureSequence());
 
 				Store->BlockSupersededRestores({{Object.Get(), AllocateAgentCaptureSequence()}});
@@ -466,8 +466,8 @@ namespace UE::AIAssistant
 				// is no reason to skip a plain property revert.
 				TestTrue(TEXT("Captured"), Store->CaptureObject(Object.Get()));
 				MutateState();
-				UAIAssistantAgentUndoTestObject* Inner =
-					NewObject<UAIAssistantAgentUndoTestObject>(Object.Get());
+				UAgentUndoTestObject* Inner =
+					NewObject<UAgentUndoTestObject>(Object.Get());
 
 				Store->BlockSupersededRestores({{Inner, AllocateAgentCaptureSequence()}});
 				TArray<FAgentRecordRestoreReport> Reports = Store->RestoreAll();
@@ -747,7 +747,7 @@ namespace UE::AIAssistant
 					TEXT("Model"), Store->IsClassExcluded(UModel::StaticClass()));
 				(void)TestFalse(
 					TEXT("PlainObject"),
-					Store->IsClassExcluded(UAIAssistantAgentUndoTestObject::StaticClass()));
+					Store->IsClassExcluded(UAgentUndoTestObject::StaticClass()));
 			});
 
 			It(TEXT("excludes subclasses of excluded classes"), [this]
@@ -756,7 +756,7 @@ namespace UE::AIAssistant
 					TArray<const UClass*>{UObject::StaticClass()});
 				(void)TestTrue(
 					TEXT("Subclass"),
-					Store->IsClassExcluded(UAIAssistantAgentUndoTestObject::StaticClass()));
+					Store->IsClassExcluded(UAgentUndoTestObject::StaticClass()));
 			});
 		});
 
@@ -783,7 +783,7 @@ namespace UE::AIAssistant
 				// GC reference it could be collected and leave IsClassExcluded
 				// comparing against a dangling pointer.
 				Store = MakeUnique<FAgentUndoRecordStore>(
-					TArray<const UClass*>{UAIAssistantAgentUndoTestObject::StaticClass()});
+					TArray<const UClass*>{UAgentUndoTestObject::StaticClass()});
 
 				FAgentUndoTestReferenceCollector Collector;
 				Store->AddReferencedObjects(Collector);
@@ -791,7 +791,7 @@ namespace UE::AIAssistant
 				(void)TestTrue(
 					TEXT("ExcludedClassCollected"),
 					Collector.CollectedObjects.Contains(
-						UAIAssistantAgentUndoTestObject::StaticClass()));
+						UAgentUndoTestObject::StaticClass()));
 			});
 		});
 
@@ -804,8 +804,8 @@ namespace UE::AIAssistant
 
 				// Stand-in for the reinstanced object; the reinstancer carries the
 				// current (mutated) state onto the replacement instance.
-				TStrongObjectPtr<UAIAssistantAgentUndoTestObject> Replacement(
-					NewObject<UAIAssistantAgentUndoTestObject>(GetTransientPackage()));
+				TStrongObjectPtr<UAgentUndoTestObject> Replacement(
+					NewObject<UAgentUndoTestObject>(GetTransientPackage()));
 				Replacement->IntValue = Object->IntValue;
 				Replacement->StringValue = Object->StringValue;
 				Replacement->IntArray = Object->IntArray;
@@ -841,8 +841,8 @@ namespace UE::AIAssistant
 				// Replacement whose class renamed StringValue, retyped IntArray,
 				// dropped ObjectRef, and added bBoolValue relative to the captured
 				// layout; only IntValue still matches the pre-state by name and type.
-				TStrongObjectPtr<UAIAssistantAgentUndoTestReinstancedObject> Replacement(
-					NewObject<UAIAssistantAgentUndoTestReinstancedObject>(
+				TStrongObjectPtr<UAgentUndoTestReinstancedObject> Replacement(
+					NewObject<UAgentUndoTestReinstancedObject>(
 						GetTransientPackage()));
 				Replacement->IntValue = 42;
 				Replacement->RenamedStringValue = TEXT("live");
@@ -877,10 +877,10 @@ namespace UE::AIAssistant
 			{
 				(void)Store->CaptureObject(Object.Get());
 
-				TStrongObjectPtr<UAIAssistantAgentUndoTestObject> Unrelated(
-					NewObject<UAIAssistantAgentUndoTestObject>(GetTransientPackage()));
-				TStrongObjectPtr<UAIAssistantAgentUndoTestObject> UnrelatedReplacement(
-					NewObject<UAIAssistantAgentUndoTestObject>(GetTransientPackage()));
+				TStrongObjectPtr<UAgentUndoTestObject> Unrelated(
+					NewObject<UAgentUndoTestObject>(GetTransientPackage()));
+				TStrongObjectPtr<UAgentUndoTestObject> UnrelatedReplacement(
+					NewObject<UAgentUndoTestObject>(GetTransientPackage()));
 				TMap<UObject*, UObject*> OldToNew;
 				OldToNew.Add(Unrelated.Get(), UnrelatedReplacement.Get());
 
@@ -951,8 +951,8 @@ namespace UE::AIAssistant
 
 			It(TEXT("keeps a record whose object now references a different object"), [this]
 			{
-				TStrongObjectPtr<UAIAssistantAgentUndoTestObject> OtherReferencedObject(
-					NewObject<UAIAssistantAgentUndoTestObject>(GetTransientPackage()));
+				TStrongObjectPtr<UAgentUndoTestObject> OtherReferencedObject(
+					NewObject<UAgentUndoTestObject>(GetTransientPackage()));
 				Store->CaptureObject(Object.Get());
 				Object->ObjectRef = OtherReferencedObject.Get();
 
@@ -979,8 +979,8 @@ namespace UE::AIAssistant
 			{
 				// A subobject's record serializes without its name and outer, so
 				// its state alone does not show the rename.
-				TStrongObjectPtr<UAIAssistantAgentUndoTestObject> Subobject(
-					NewObject<UAIAssistantAgentUndoTestObject>(
+				TStrongObjectPtr<UAgentUndoTestObject> Subobject(
+					NewObject<UAgentUndoTestObject>(
 						ReferencedObject.Get(), NAME_None, RF_DefaultSubObject));
 				Store->CaptureObject(Subobject.Get());
 				const FName NewName = MakeUniqueObjectName(
@@ -997,8 +997,8 @@ namespace UE::AIAssistant
 			It(TEXT("keeps a record for a default subobject renamed only in case since its "
 				"capture"), [this]
 			{
-				TStrongObjectPtr<UAIAssistantAgentUndoTestObject> Subobject(
-					NewObject<UAIAssistantAgentUndoTestObject>(
+				TStrongObjectPtr<UAgentUndoTestObject> Subobject(
+					NewObject<UAgentUndoTestObject>(
 						ReferencedObject.Get(), TEXT("AgentUndoRecordsCaseRenamedSubobject"),
 						RF_DefaultSubObject));
 				Store->CaptureObject(Subobject.Get());
@@ -1014,8 +1014,8 @@ namespace UE::AIAssistant
 			It(TEXT("keeps a record whose object changed only in its transaction annotation"),
 				[this]
 			{
-				TStrongObjectPtr<UAIAssistantAgentUndoTestAnnotatedObject> AnnotatedObject(
-					NewObject<UAIAssistantAgentUndoTestAnnotatedObject>(GetTransientPackage()));
+				TStrongObjectPtr<UAgentUndoTestAnnotatedObject> AnnotatedObject(
+					NewObject<UAgentUndoTestAnnotatedObject>(GetTransientPackage()));
 				Store->CaptureObject(AnnotatedObject.Get());
 				AnnotatedObject->AnnotatedValue = 1;
 
@@ -1026,8 +1026,8 @@ namespace UE::AIAssistant
 
 			It(TEXT("drops a record whose object's transaction annotation is unchanged"), [this]
 			{
-				TStrongObjectPtr<UAIAssistantAgentUndoTestAnnotatedObject> AnnotatedObject(
-					NewObject<UAIAssistantAgentUndoTestAnnotatedObject>(GetTransientPackage()));
+				TStrongObjectPtr<UAgentUndoTestAnnotatedObject> AnnotatedObject(
+					NewObject<UAgentUndoTestAnnotatedObject>(GetTransientPackage()));
 				Store->CaptureObject(AnnotatedObject.Get());
 
 				Store->DropUnchangedRecords({});
@@ -1061,7 +1061,7 @@ namespace UE::AIAssistant
 			It(TEXT("keeps a record for an object of an excluded class"), [this]
 			{
 				Store = MakeUnique<FAgentUndoRecordStore>(
-					TArray<const UClass*>{UAIAssistantAgentUndoTestObject::StaticClass()});
+					TArray<const UClass*>{UAgentUndoTestObject::StaticClass()});
 				Store->CaptureObject(Object.Get());
 
 				Store->DropUnchangedRecords({});
@@ -1083,7 +1083,7 @@ namespace UE::AIAssistant
 			{
 				// An edit made without Modify() can leave only this record.
 				UPackage* Package =
-					CreatePackage(TEXT("/Temp/AIAssistantAgentUndoRecordsTest_Dirtied"));
+					CreatePackage(TEXT("/Temp/AgentUndoRecordsTest_Dirtied"));
 				if (!TestNotNull(TEXT("Package"), Package))
 				{
 					return;
@@ -1102,13 +1102,13 @@ namespace UE::AIAssistant
 				[this]
 			{
 				UPackage* Package = CreatePackage(
-					TEXT("/Temp/AIAssistantAgentUndoRecordsTest_DirtiedWithObject"));
+					TEXT("/Temp/AgentUndoRecordsTest_DirtiedWithObject"));
 				if (!TestNotNull(TEXT("Package"), Package))
 				{
 					return;
 				}
-				TStrongObjectPtr<UAIAssistantAgentUndoTestObject> PackagedObject(
-					NewObject<UAIAssistantAgentUndoTestObject>(Package));
+				TStrongObjectPtr<UAgentUndoTestObject> PackagedObject(
+					NewObject<UAgentUndoTestObject>(Package));
 				Package->SetDirtyFlag(false);
 				Store->CaptureObject(PackagedObject.Get());
 				Store->CaptureObject(Package);
@@ -1124,13 +1124,13 @@ namespace UE::AIAssistant
 				[this]
 			{
 				UPackage* Package = CreatePackage(
-					TEXT("/Temp/AIAssistantAgentUndoRecordsTest_DirtiedWithChange"));
+					TEXT("/Temp/AgentUndoRecordsTest_DirtiedWithChange"));
 				if (!TestNotNull(TEXT("Package"), Package))
 				{
 					return;
 				}
-				TStrongObjectPtr<UAIAssistantAgentUndoTestObject> PackagedObject(
-					NewObject<UAIAssistantAgentUndoTestObject>(Package));
+				TStrongObjectPtr<UAgentUndoTestObject> PackagedObject(
+					NewObject<UAgentUndoTestObject>(Package));
 				Package->SetDirtyFlag(false);
 				Store->CaptureObject(PackagedObject.Get());
 				Store->CaptureObject(Package);
@@ -1147,7 +1147,7 @@ namespace UE::AIAssistant
 			It(TEXT("drops a record for a package whose dirty state did not change"), [this]
 			{
 				UPackage* Package =
-					CreatePackage(TEXT("/Temp/AIAssistantAgentUndoRecordsTest_Clean"));
+					CreatePackage(TEXT("/Temp/AgentUndoRecordsTest_Clean"));
 				if (!TestNotNull(TEXT("Package"), Package))
 				{
 					return;
@@ -1188,19 +1188,19 @@ namespace UE::AIAssistant
 
 			It(TEXT("returns the package name of a captured asset object"), [this]
 			{
-				UPackage* Package = CreatePackage(TEXT("/Temp/AIAssistantAgentUndoRecordsTest"));
+				UPackage* Package = CreatePackage(TEXT("/Temp/AgentUndoRecordsTest"));
 				if (!TestNotNull(TEXT("Package"), Package) || !Package)
 				{
 					return;
 				}
-				TStrongObjectPtr<UAIAssistantAgentUndoTestObject> Asset(
-					NewObject<UAIAssistantAgentUndoTestObject>(Package));
+				TStrongObjectPtr<UAgentUndoTestObject> Asset(
+					NewObject<UAgentUndoTestObject>(Package));
 				(void)Store->CaptureObject(Asset.Get());
 
 				(void)TestTrue(
 					TEXT("PackageReported"),
 					Store->GetTouchedPackageNames().Contains(
-						TEXT("/Temp/AIAssistantAgentUndoRecordsTest")));
+						TEXT("/Temp/AgentUndoRecordsTest")));
 			});
 		});
 
@@ -1217,8 +1217,8 @@ namespace UE::AIAssistant
 			It(TEXT("counts the transaction annotation a record keeps"), [this]
 			{
 				constexpr int32 PayloadBytes = 4096;
-				TStrongObjectPtr<UAIAssistantAgentUndoTestAnnotatedObject> AnnotatedObject(
-					NewObject<UAIAssistantAgentUndoTestAnnotatedObject>(GetTransientPackage()));
+				TStrongObjectPtr<UAgentUndoTestAnnotatedObject> AnnotatedObject(
+					NewObject<UAgentUndoTestAnnotatedObject>(GetTransientPackage()));
 				AnnotatedObject->AnnotationPayloadBytes = PayloadBytes;
 
 				Store->CaptureObject(AnnotatedObject.Get());

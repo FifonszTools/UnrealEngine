@@ -8,9 +8,9 @@
 #include "Templates/SharedPointer.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 
-#include "AIAssistantAgentTransBuffer.generated.h"
+#include "AgentUndoTransBuffer.generated.h"
 
-namespace UE::AIAssistant
+namespace UE::ToolsetRegistry
 {
 	class FAgentUndoRecordStore;
 }
@@ -19,7 +19,7 @@ namespace UE::AIAssistant
  * Transaction buffer for agent tool-call capture windows.
  *
  * Installed as the GEditor->Trans override while an agent tool call runs (see
- * UE::AIAssistant::FAgentUndoManager, which owns one buffer per call), so
+ * UE::ToolsetRegistry::FAgentUndoRecorder, which owns one buffer per call), so
  * internal FScopedTransaction / BeginTransaction calls made by tools route here
  * instead of the editor's undo queue. Every transaction it begins is a
  * FAgentCaptureTransaction wired to the record store, so Modify() snapshots tee
@@ -31,7 +31,7 @@ namespace UE::AIAssistant
  * the record store instead.
  */
 UCLASS(transient)
-class UAIAssistantAgentTransBuffer : public UTransBuffer
+class UAgentUndoTransBuffer : public UTransBuffer
 {
 	GENERATED_BODY()
 
@@ -45,7 +45,7 @@ public:
 	 * @param InRecordStore Store receiving safe records; empty to stop
 	 *        capturing. Held weakly, so it may outlive or predecease the buffer.
 	 */
-	void SetRecordStore(TWeakPtr<UE::AIAssistant::FAgentUndoRecordStore> InRecordStore);
+	void SetRecordStore(TWeakPtr<UE::ToolsetRegistry::FAgentUndoRecordStore> InRecordStore);
 
 	/** Set what runs after each reset of this buffer. A reset empties the buffer but not the record store. */
 	void SetOnReset(TFunction<void()> InOnReset);
@@ -76,7 +76,7 @@ public:
 
 private:
 	/** Store wired into transactions this buffer begins. */
-	TWeakPtr<UE::AIAssistant::FAgentUndoRecordStore> RecordStore;
+	TWeakPtr<UE::ToolsetRegistry::FAgentUndoRecordStore> RecordStore;
 
 	/** Runs after each reset of this buffer. */
 	TFunction<void()> OnReset;

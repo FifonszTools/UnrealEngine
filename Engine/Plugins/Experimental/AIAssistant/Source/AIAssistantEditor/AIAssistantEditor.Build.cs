@@ -53,7 +53,6 @@ public class AIAssistantEditor : ModuleRules
 				"JsonUtilitiesEditor",
 				"Kismet",
 				"LevelEditor",
-				"MaterialEditor",
 				"ModelContextProtocol",
 				"PlatformCrypto",
 				"PlatformCryptoContext",

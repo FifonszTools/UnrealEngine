@@ -9,7 +9,7 @@
 #include "Logging/LogMacros.h"
 #include "UObject/NameTypes.h"
 
-DECLARE_LOG_CATEGORY_EXTERN(LogToolsetRegistryEditor, Log, Log);
+DECLARE_LOG_CATEGORY_EXTERN(LogToolsetRegistryEditor, Log, Verbose);
 
 class FToolsetRegistryEditorModule : public IModuleInterface
 {

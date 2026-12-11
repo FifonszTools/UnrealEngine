@@ -27,18 +27,18 @@
 #include "UObject/UObjectGlobals.h"
 #include "UObject/UObjectIterator.h"
 
-#include "AIAssistantAgentUndoManager.h"
-#include "Tests/AIAssistantTestFlags.h"
+#include "ToolsetRegistry/AgentUndoRecorder.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
-namespace UE::AIAssistant
+namespace UE::ToolsetRegistry
 {
 	BEGIN_DEFINE_SPEC(
-		FAIAssistantAgentUndoMaterialEditorSpec,
-		"AIAssistant.Assistant.AgentUndoMaterialEditor",
-		AIAssistantTest::Flags)
-		TUniquePtr<FAgentUndoManager> Manager;
+		FMaterialEditorAgentUndoSpec,
+		"AIAssistant.Toolsets.EditorToolset.MaterialEditorAgentUndo",
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter
+		| EAutomationTestFlags::CriticalPriority)
+		TUniquePtr<FAgentUndoRecorder> Recorder;
 		TStrongObjectPtr<UPackage> Package;
 		TStrongObjectPtr<UObject> EditedAsset;
 		TStrongObjectPtr<UMaterial> ParentMaterial;
@@ -78,18 +78,18 @@ namespace UE::AIAssistant
 			const FString CallId = TEXT("conv-1-call");
 			if (!TestTrue(
 				TEXT("BeginToolCall"),
-				Manager->BeginToolCall(CallId, ConversationId, TEXT("test-tool")).HasValue()))
+				Recorder->BeginToolCall(CallId, ConversationId, TEXT("test-tool")).HasValue()))
 			{
 				return false;
 			}
 			{
 				// The capture step a tool call's span installs.
 				const UE::AsyncFunctionResult::FTransactionBufferOverride Span(
-					Manager->GetCaptureBuffer(CallId).Get());
+					Recorder->GetCaptureBuffer(CallId).Get());
 				Edit();
 			}
-			Manager->FinalizeToolCall(CallId);
-			Manager->UndoAllEntries(ConversationId);
+			Recorder->FinalizeToolCall(CallId);
+			Recorder->UndoAllEntries(ConversationId);
 			CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
 			return true;
 		}
@@ -146,9 +146,9 @@ namespace UE::AIAssistant
 			}
 			return {};
 		}
-	END_DEFINE_SPEC(FAIAssistantAgentUndoMaterialEditorSpec)
+	END_DEFINE_SPEC(FMaterialEditorAgentUndoSpec)
 
-	void FAIAssistantAgentUndoMaterialEditorSpec::Define()
+	void FMaterialEditorAgentUndoSpec::Define()
 	{
 		BeforeEach([this]
 		{
@@ -158,8 +158,8 @@ namespace UE::AIAssistant
 				TEXT("UndoCaptureParticipantRegistered"),
 				IModularFeatures::Get().IsModularFeatureAvailable(
 					UE::ToolsetRegistry::IUndoCaptureParticipant::ModularFeatureName));
-			Manager = MakeUnique<FAgentUndoManager>();
-			Package.Reset(CreatePackage(TEXT("/Temp/AIAssistantAgentUndoMaterialEditorSpec")));
+			Recorder = MakeUnique<FAgentUndoRecorder>();
+			Package.Reset(CreatePackage(TEXT("/Temp/AgentUndoMaterialEditorSpec")));
 		});
 
 		AfterEach([this]
@@ -169,7 +169,7 @@ namespace UE::AIAssistant
 			{
 				Subsystem->CloseAllEditorsForAsset(EditedAsset.Get());
 			}
-			Manager.Reset();
+			Recorder.Reset();
 			DestroyAsset(EditedAsset.Get());
 			EditedAsset.Reset();
 			DestroyAsset(ParentMaterial.Get());

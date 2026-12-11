@@ -10,17 +10,17 @@
 #include "UObject/StrongObjectPtr.h"
 #include "UObject/UObjectGlobals.h"
 
-#include "AIAssistantAgentCaptureTransaction.h"
+#include "AgentUndo/AgentCaptureTransaction.h"
 #include "AsyncFunctionResultEditor/TransactionBufferOverride.h"
 
-#include "AIAssistantAgentTransBuffer.h"
-#include "AIAssistantAgentUndoRecords.h"
-#include "Tests/AIAssistantAgentUndoTestObjects.h"
-#include "Tests/AIAssistantTestFlags.h"
+#include "AgentUndo/AgentUndoTransBuffer.h"
+#include "AgentUndo/AgentUndoRecords.h"
+#include "Tests/AgentUndo/AgentUndoTestObjects.h"
+#include "Tests/ToolsetRegistryTestFlags.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
-namespace UE::AIAssistant
+namespace UE::ToolsetRegistry
 {
 	// A change held outside the object's properties, as mesh and other editing
 	// tools hand to the transaction.
@@ -42,17 +42,17 @@ namespace UE::AIAssistant
 	};
 
 	BEGIN_DEFINE_SPEC(
-		FAIAssistantAgentCaptureSpec,
-		"AIAssistant.Assistant.AgentCapture",
-		AIAssistantTest::Flags)
+		FAgentCaptureSpec,
+		"AIAssistant.ToolsetRegistry.AgentCapture",
+		ToolsetRegistryTest::Flags)
 		TSharedPtr<FAgentUndoRecordStore> Store;
-		TStrongObjectPtr<UAIAssistantAgentUndoTestObject> Object;
+		TStrongObjectPtr<UAgentUndoTestObject> Object;
 
 		// Owned the way a tool call owns its capture buffer, so the specs
 		// exercise the same lifetime production does. The tracker specs also
 		// install it: a tracker claims a creation only while its own buffer is
 		// the editor's.
-		TStrongObjectPtr<UAIAssistantAgentTransBuffer> Buffer;
+		TStrongObjectPtr<UAgentUndoTransBuffer> Buffer;
 
 		void SetInitialState()
 		{
@@ -74,14 +74,14 @@ namespace UE::AIAssistant
 			(void)TestEqual(TEXT("StringValue"), Object->StringValue, TEXT("original"));
 			(void)TestEqual(TEXT("IntArrayNum"), Object->IntArray.Num(), 3);
 		}
-	END_DEFINE_SPEC(FAIAssistantAgentCaptureSpec)
+	END_DEFINE_SPEC(FAgentCaptureSpec)
 
-	void FAIAssistantAgentCaptureSpec::Define()
+	void FAgentCaptureSpec::Define()
 	{
 		BeforeEach([this]
 		{
 			Store = MakeShared<FAgentUndoRecordStore>();
-			Object.Reset(NewObject<UAIAssistantAgentUndoTestObject>(GetTransientPackage()));
+			Object.Reset(NewObject<UAgentUndoTestObject>(GetTransientPackage()));
 			Object->SetFlags(RF_Transactional);
 			SetInitialState();
 		});
@@ -171,11 +171,11 @@ namespace UE::AIAssistant
 			});
 		});
 
-		Describe(TEXT("UAIAssistantAgentTransBuffer"), [this]
+		Describe(TEXT("UAgentUndoTransBuffer"), [this]
 		{
 			BeforeEach([this]
 			{
-				Buffer.Reset(NewObject<UAIAssistantAgentTransBuffer>());
+				Buffer.Reset(NewObject<UAgentUndoTransBuffer>());
 				Buffer->SetRecordStore(Store);
 			});
 
@@ -249,12 +249,12 @@ namespace UE::AIAssistant
 		{
 			It(TEXT("tracks transactional objects created while active"), [this]
 			{
-				Buffer.Reset(NewObject<UAIAssistantAgentTransBuffer>());
+				Buffer.Reset(NewObject<UAgentUndoTransBuffer>());
 				const UE::AsyncFunctionResult::FTransactionBufferOverride Span(
 					Buffer.Get());
 				FAgentCreatedObjectTracker Tracker(Buffer.Get());
-				UAIAssistantAgentUndoTestObject* Created =
-					NewObject<UAIAssistantAgentUndoTestObject>(
+				UAgentUndoTestObject* Created =
+					NewObject<UAgentUndoTestObject>(
 						GetTransientPackage(), NAME_None, RF_Transactional);
 				Tracker.FlushTo(*Store);
 
@@ -266,11 +266,11 @@ namespace UE::AIAssistant
 
 			It(TEXT("ignores objects without RF_Transactional"), [this]
 			{
-				Buffer.Reset(NewObject<UAIAssistantAgentTransBuffer>());
+				Buffer.Reset(NewObject<UAgentUndoTransBuffer>());
 				const UE::AsyncFunctionResult::FTransactionBufferOverride Span(
 					Buffer.Get());
 				FAgentCreatedObjectTracker Tracker(Buffer.Get());
-				(void)NewObject<UAIAssistantAgentUndoTestObject>(GetTransientPackage());
+				(void)NewObject<UAgentUndoTestObject>(GetTransientPackage());
 				Tracker.FlushTo(*Store);
 
 				(void)TestTrue(TEXT("StoreEmpty"), Store->IsEmpty());
@@ -278,11 +278,11 @@ namespace UE::AIAssistant
 
 			It(TEXT("ignores transient objects"), [this]
 			{
-				Buffer.Reset(NewObject<UAIAssistantAgentTransBuffer>());
+				Buffer.Reset(NewObject<UAgentUndoTransBuffer>());
 				const UE::AsyncFunctionResult::FTransactionBufferOverride Span(
 					Buffer.Get());
 				FAgentCreatedObjectTracker Tracker(Buffer.Get());
-				(void)NewObject<UAIAssistantAgentUndoTestObject>(
+				(void)NewObject<UAgentUndoTestObject>(
 					GetTransientPackage(), NAME_None, RF_Transactional | RF_Transient);
 				Tracker.FlushTo(*Store);
 
@@ -291,12 +291,12 @@ namespace UE::AIAssistant
 
 			It(TEXT("ignores objects that died before the flush"), [this]
 			{
-				Buffer.Reset(NewObject<UAIAssistantAgentTransBuffer>());
+				Buffer.Reset(NewObject<UAgentUndoTransBuffer>());
 				const UE::AsyncFunctionResult::FTransactionBufferOverride Span(
 					Buffer.Get());
 				FAgentCreatedObjectTracker Tracker(Buffer.Get());
-				UAIAssistantAgentUndoTestObject* Created =
-					NewObject<UAIAssistantAgentUndoTestObject>(
+				UAgentUndoTestObject* Created =
+					NewObject<UAgentUndoTestObject>(
 						GetTransientPackage(), NAME_None, RF_Transactional);
 				Created->MarkAsGarbage();
 				Tracker.FlushTo(*Store);
@@ -306,15 +306,15 @@ namespace UE::AIAssistant
 
 			It(TEXT("transfers tracking from a replaced instance to its replacement"), [this]
 			{
-				Buffer.Reset(NewObject<UAIAssistantAgentTransBuffer>());
+				Buffer.Reset(NewObject<UAgentUndoTransBuffer>());
 				const UE::AsyncFunctionResult::FTransactionBufferOverride Span(
 					Buffer.Get());
 				FAgentCreatedObjectTracker Tracker(Buffer.Get());
-				UAIAssistantAgentUndoTestObject* Old =
-					NewObject<UAIAssistantAgentUndoTestObject>(
+				UAgentUndoTestObject* Old =
+					NewObject<UAgentUndoTestObject>(
 						GetTransientPackage(), NAME_None, RF_Transactional);
-				UAIAssistantAgentUndoTestObject* Replacement =
-					NewObject<UAIAssistantAgentUndoTestObject>(
+				UAgentUndoTestObject* Replacement =
+					NewObject<UAgentUndoTestObject>(
 						GetTransientPackage(), NAME_None, RF_Transactional);
 
 				TMap<UObject*, UObject*> OldToNew;
@@ -331,16 +331,16 @@ namespace UE::AIAssistant
 
 			It(TEXT("drops replacements of instances that predate the window"), [this]
 			{
-				UAIAssistantAgentUndoTestObject* PreExisting =
-					NewObject<UAIAssistantAgentUndoTestObject>(
+				UAgentUndoTestObject* PreExisting =
+					NewObject<UAgentUndoTestObject>(
 						GetTransientPackage(), NAME_None, RF_Transactional);
 
-				Buffer.Reset(NewObject<UAIAssistantAgentTransBuffer>());
+				Buffer.Reset(NewObject<UAgentUndoTransBuffer>());
 				const UE::AsyncFunctionResult::FTransactionBufferOverride Span(
 					Buffer.Get());
 				FAgentCreatedObjectTracker Tracker(Buffer.Get());
-				UAIAssistantAgentUndoTestObject* Replacement =
-					NewObject<UAIAssistantAgentUndoTestObject>(
+				UAgentUndoTestObject* Replacement =
+					NewObject<UAgentUndoTestObject>(
 						GetTransientPackage(), NAME_None, RF_Transactional);
 
 				TMap<UObject*, UObject*> OldToNew;

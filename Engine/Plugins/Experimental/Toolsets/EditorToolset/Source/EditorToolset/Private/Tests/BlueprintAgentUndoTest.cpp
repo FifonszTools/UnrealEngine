@@ -26,18 +26,18 @@
 #include "UObject/StrongObjectPtr.h"
 #include "UObject/UObjectGlobals.h"
 
-#include "AIAssistantAgentUndoManager.h"
-#include "Tests/AIAssistantTestFlags.h"
+#include "ToolsetRegistry/AgentUndoRecorder.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
-namespace UE::AIAssistant
+namespace UE::ToolsetRegistry
 {
 	BEGIN_DEFINE_SPEC(
-		FAIAssistantAgentUndoBlueprintSpec,
-		"AIAssistant.Assistant.AgentUndoBlueprint",
-		AIAssistantTest::Flags)
-		TUniquePtr<FAgentUndoManager> Manager;
+		FBlueprintAgentUndoSpec,
+		"AIAssistant.Toolsets.EditorToolset.BlueprintAgentUndo",
+		EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter
+		| EAutomationTestFlags::CriticalPriority)
+		TUniquePtr<FAgentUndoRecorder> Recorder;
 		TStrongObjectPtr<UPackage> Package;
 		TStrongObjectPtr<UBlueprint> Blueprint;
 		TStrongObjectPtr<UStaticMesh> OriginalMesh;
@@ -102,9 +102,9 @@ namespace UE::AIAssistant
 			}
 			return true;
 		}
-	END_DEFINE_SPEC(FAIAssistantAgentUndoBlueprintSpec)
+	END_DEFINE_SPEC(FBlueprintAgentUndoSpec)
 
-	void FAIAssistantAgentUndoBlueprintSpec::Define()
+	void FBlueprintAgentUndoSpec::Define()
 	{
 		BeforeEach([this]
 		{
@@ -114,11 +114,11 @@ namespace UE::AIAssistant
 				TEXT("UndoCaptureParticipantRegistered"),
 				IModularFeatures::Get().IsModularFeatureAvailable(
 					UE::ToolsetRegistry::IUndoCaptureParticipant::ModularFeatureName));
-			Manager = MakeUnique<FAgentUndoManager>();
+			Recorder = MakeUnique<FAgentUndoRecorder>();
 			// A package of its own for each spec: the previous spec's Blueprint keeps its name
 			// in its package until garbage collection.
 			Package.Reset(CreatePackage(*FString::Printf(
-				TEXT("/Temp/AIAssistantAgentUndoBlueprintSpec_%s"), *FGuid::NewGuid().ToString())));
+				TEXT("/Temp/AgentUndoBlueprintSpec_%s"), *FGuid::NewGuid().ToString())));
 
 			OriginalMesh.Reset(
 				LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")));
@@ -149,7 +149,7 @@ namespace UE::AIAssistant
 
 		AfterEach([this]
 		{
-			Manager.Reset();
+			Recorder.Reset();
 			if (Blueprint.IsValid())
 			{
 				Blueprint->OnCompiled().Remove(CompiledHandle);
@@ -179,23 +179,23 @@ namespace UE::AIAssistant
 				const FString CallId = TEXT("conv-1-call");
 				if (!TestTrue(
 					TEXT("BeginToolCall"),
-					Manager->BeginToolCall(CallId, ConversationId, TEXT("test-tool")).HasValue()))
+					Recorder->BeginToolCall(CallId, ConversationId, TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
 				{
 					// The capture step a tool call's span installs.
 					const UE::AsyncFunctionResult::FTransactionBufferOverride Span(
-						Manager->GetCaptureBuffer(CallId).Get());
+						Recorder->GetCaptureBuffer(CallId).Get());
 					Template->Modify();
 					Template->SetStaticMesh(EditedMesh.Get());
 					FKismetEditorUtilities::CompileBlueprint(Blueprint.Get());
 				}
-				Manager->FinalizeToolCall(CallId);
+				Recorder->FinalizeToolCall(CallId);
 				const int32 CompileCountAfterCall = CompileCount;
 				TestEqual(TEXT("CompileCountAfterCall"), CompileCountAfterCall, 1);
 
-				Manager->UndoAllEntries(ConversationId);
+				Recorder->UndoAllEntries(ConversationId);
 
 				Template = FindMeshTemplate();
 				if (TestNotNull(TEXT("TemplateAfterUndo"), Template))
@@ -239,14 +239,14 @@ namespace UE::AIAssistant
 				const FString CallId = TEXT("conv-1-call");
 				if (!TestTrue(
 					TEXT("BeginToolCall"),
-					Manager->BeginToolCall(CallId, ConversationId, TEXT("test-tool")).HasValue()))
+					Recorder->BeginToolCall(CallId, ConversationId, TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
 				{
 					// Insert a node between the two, as a graph edit tool does.
 					const UE::AsyncFunctionResult::FTransactionBufferOverride Span(
-						Manager->GetCaptureBuffer(CallId).Get());
+						Recorder->GetCaptureBuffer(CallId).Get());
 					UK2Node_CallFunction* Inserted = AddPrintStringNode(*EventGraph);
 					FirstThen->BreakLinkTo(SecondExecute);
 					FirstThen->MakeLinkTo(Inserted->GetExecPin());
@@ -257,7 +257,7 @@ namespace UE::AIAssistant
 				// node listed there, and the Blueprint participant drops it before recompiling.
 				AddExpectedMessagePlain(TEXT("the rollback left broken"), ELogVerbosity::Warning);
 
-				Manager->AbortToolCall(CallId);
+				Recorder->AbortToolCall(CallId);
 
 				FirstThen = First->GetThenPin();
 				SecondExecute = Second->GetExecPin();
@@ -309,7 +309,7 @@ namespace UE::AIAssistant
 				const FString CallId = TEXT("conv-1-call");
 				if (!TestTrue(
 					TEXT("BeginToolCall"),
-					Manager->BeginToolCall(CallId, ConversationId, TEXT("test-tool")).HasValue()))
+					Recorder->BeginToolCall(CallId, ConversationId, TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
@@ -318,13 +318,13 @@ namespace UE::AIAssistant
 					// node is captured after the sequence node, so the rollback, newest first,
 					// reads it back first, while the pin it links to does not exist yet.
 					const UE::AsyncFunctionResult::FTransactionBufferOverride Span(
-						Manager->GetCaptureBuffer(CallId).Get());
+						Recorder->GetCaptureBuffer(CallId).Get());
 					Sequence->Modify();
 					ThirdThen->BreakAllPinLinks();
 					Sequence->RemovePinFromExecutionNode(ThirdThen);
 				}
 
-				Manager->AbortToolCall(CallId);
+				Recorder->AbortToolCall(CallId);
 
 				ThirdThen = Sequence->FindPinById(ThirdThenId);
 				LinkedExecute = Linked->GetExecPin();
@@ -352,14 +352,14 @@ namespace UE::AIAssistant
 				const FString CallId = TEXT("conv-1-call");
 				if (!TestTrue(
 					TEXT("BeginToolCall"),
-					Manager->BeginToolCall(CallId, ConversationId, TEXT("test-tool")).HasValue()))
+					Recorder->BeginToolCall(CallId, ConversationId, TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
 				UBlueprint* ScratchBlueprint = nullptr;
 				{
 					const UE::AsyncFunctionResult::FTransactionBufferOverride Span(
-						Manager->GetCaptureBuffer(CallId).Get());
+						Recorder->GetCaptureBuffer(CallId).Get());
 					ScratchBlueprint = FKismetEditorUtilities::CreateBlueprint(
 						AActor::StaticClass(), GetTransientPackage(),
 						MakeUniqueObjectName(GetTransientPackage(), UBlueprint::StaticClass(),
@@ -373,7 +373,7 @@ namespace UE::AIAssistant
 				}
 				const TStrongObjectPtr<UBlueprint> CacheReference(ScratchBlueprint);
 
-				Manager->AbortToolCall(CallId);
+				Recorder->AbortToolCall(CallId);
 
 				if (!TestNotNull(TEXT("ScratchBlueprint"), ScratchBlueprint) || !ScratchBlueprint)
 				{
@@ -412,10 +412,10 @@ namespace UE::AIAssistant
 				const FString AssetCallId = TEXT("conv-1-asset-call");
 				const FString GraphCallId = TEXT("conv-1-graph-call");
 				if (!TestTrue(TEXT("BeginAssetCall"),
-					Manager->BeginToolCall(
+					Recorder->BeginToolCall(
 						AssetCallId, ConversationId, TEXT("test-tool")).HasValue())
 					|| !TestTrue(TEXT("BeginGraphCall"),
-						Manager->BeginToolCall(
+						Recorder->BeginToolCall(
 							GraphCallId, ConversationId, TEXT("test-tool")).HasValue()))
 				{
 					return;
@@ -424,9 +424,9 @@ namespace UE::AIAssistant
 				UBlueprint* Created = nullptr;
 				{
 					const UE::AsyncFunctionResult::FTransactionBufferOverride Span(
-						Manager->GetCaptureBuffer(AssetCallId).Get());
+						Recorder->GetCaptureBuffer(AssetCallId).Get());
 					CreatedPackage = CreatePackage(*FString::Printf(
-						TEXT("/Temp/AIAssistantAgentUndoBlueprintSpecCreated_%s"),
+						TEXT("/Temp/AgentUndoBlueprintSpecCreated_%s"),
 						*FGuid::NewGuid().ToString()));
 					Created = FKismetEditorUtilities::CreateBlueprint(
 						AActor::StaticClass(), CreatedPackage,
@@ -459,20 +459,20 @@ namespace UE::AIAssistant
 				}
 				{
 					const UE::AsyncFunctionResult::FTransactionBufferOverride Span(
-						Manager->GetCaptureBuffer(GraphCallId).Get());
+						Recorder->GetCaptureBuffer(GraphCallId).Get());
 					AddPrintStringNode(*EventGraph);
 				}
-				Manager->FinalizeToolCall(GraphCallId);
+				Recorder->FinalizeToolCall(GraphCallId);
 				{
 					// What a save leaves on the package and on the Blueprint it writes.
 					const UE::AsyncFunctionResult::FTransactionBufferOverride Span(
-						Manager->GetCaptureBuffer(AssetCallId).Get());
+						Recorder->GetCaptureBuffer(AssetCallId).Get());
 					CreatedPackage->SetFlags(RF_WasLoaded | RF_LoadCompleted);
 					Created->SetFlags(RF_WasLoaded | RF_LoadCompleted);
 				}
-				Manager->FinalizeToolCall(AssetCallId);
+				Recorder->FinalizeToolCall(AssetCallId);
 
-				Manager->UndoAllEntries(ConversationId);
+				Recorder->UndoAllEntries(ConversationId);
 
 				TestTrue(TEXT("CreatedKept"), IsValid(Created));
 				TestEqual(TEXT("CompilesOfKeptBlueprint"), CreatedCompileCount, 0);

@@ -1,7 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-#include "AIAssistantAgentCaptureTransaction.h"
+#include "AgentUndo/AgentCaptureTransaction.h"
 
 #include "Editor.h"
 #include "Editor/EditorEngine.h"
@@ -10,9 +10,9 @@
 #include "UObject/Package.h"
 #include "UObject/UObjectHash.h"
 
-#include "AIAssistantAgentUndoRecords.h"
+#include "AgentUndo/AgentUndoRecords.h"
 
-namespace UE::AIAssistant
+namespace UE::ToolsetRegistry
 {
 
 void FAgentCaptureTransaction::SaveObject(UObject* Object)
@@ -274,4 +274,4 @@ void FAgentCreatedObjectTracker::Unregister()
 	}
 }
 
-} // namespace UE::AIAssistant
+} // namespace UE::ToolsetRegistry

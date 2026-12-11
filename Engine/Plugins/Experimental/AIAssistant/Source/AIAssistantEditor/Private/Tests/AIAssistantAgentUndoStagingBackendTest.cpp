@@ -21,9 +21,9 @@
 
 #include "AsyncFunctionResultEditor/TransactionBufferOverride.h"
 
-#include "AIAssistantAgentUndoManager.h"
+#include "ToolsetRegistry/AgentUndoRecorder.h"
 #include "AIAssistantAgentUndoStagingBackend.h"
-#include "Tests/AIAssistantAgentUndoTestObjects.h"
+#include "Tests/AIAssistantStagingBackendTestObject.h"
 #include "Tests/AIAssistantTestFlags.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -214,9 +214,9 @@ namespace UE::AIAssistant
 		AIAssistantTest::Flags)
 		TSharedPtr<FRecordingInnerBackend> Inner;
 		TSharedPtr<FAgentUndoStagingBackend> Backend;
-		TStrongObjectPtr<UAIAssistantAgentUndoTestObject> Object;
+		TStrongObjectPtr<UAIAssistantStagingBackendTestObject> Object;
 		TStrongObjectPtr<UPackage> Package;
-		TStrongObjectPtr<UAIAssistantAgentUndoTestObject> PackagedObject;
+		TStrongObjectPtr<UAIAssistantStagingBackendTestObject> PackagedObject;
 		TArray<FUpdatePendingFileListOptions> ReceivedUpdates;
 
 		// Package names of each status refresh the backend asked for, in order.
@@ -348,11 +348,11 @@ namespace UE::AIAssistant
 			OriginalTransBuffer = GEditor ? GEditor->Trans.Get() : nullptr;
 			Inner = MakeShared<FRecordingInnerBackend>();
 			Backend = MakeShared<FAgentUndoStagingBackend>(Inner);
-			Object.Reset(NewObject<UAIAssistantAgentUndoTestObject>(GetTransientPackage()));
+			Object.Reset(NewObject<UAIAssistantStagingBackendTestObject>(GetTransientPackage()));
 			Object->SetFlags(RF_Transactional);
 			Object->IntValue = 1;
 			Package.Reset(CreatePackage(PackageName));
-			PackagedObject.Reset(NewObject<UAIAssistantAgentUndoTestObject>(
+			PackagedObject.Reset(NewObject<UAIAssistantStagingBackendTestObject>(
 				Package.Get(), NAME_None, RF_Transactional));
 			PackagedObject->IntValue = 1;
 		});
@@ -392,7 +392,7 @@ namespace UE::AIAssistant
 			(void)TestEqual(TEXT("ChangeKept"), Object->IntValue, 42);
 			(void)TestEqual(
 				TEXT("EntryQueued"),
-				Backend->GetUndoManager().GetEntryCount(ConversationId), 1);
+				Backend->GetUndoRecorder().GetEntryCount(ConversationId), 1);
 		});
 
 		It(TEXT("rolls back and aborts the inner scope on Abort"), [this]
@@ -412,7 +412,7 @@ namespace UE::AIAssistant
 			(void)TestEqual(TEXT("ChangeRolledBack"), Object->IntValue, 1);
 			(void)TestEqual(
 				TEXT("NothingQueued"),
-				Backend->GetUndoManager().GetEntryCount(ConversationId), 0);
+				Backend->GetUndoRecorder().GetEntryCount(ConversationId), 0);
 			TestTrue(TEXT("NoteCountsTheUndoneChange"), Note.Contains(TEXT("1 of 1")));
 		});
 
@@ -431,9 +431,9 @@ namespace UE::AIAssistant
 			(void)TestEqual(TEXT("ChangeKept"), Object->IntValue, 42);
 			(void)TestEqual(
 				TEXT("NothingQueued"),
-				Backend->GetUndoManager().GetEntryCount(ConversationId), 0);
+				Backend->GetUndoRecorder().GetEntryCount(ConversationId), 0);
 			(void)TestFalse(
-				TEXT("WindowClosed"), Backend->GetUndoManager().IsToolCallOpen(TEXT("call-1")));
+				TEXT("WindowClosed"), Backend->GetUndoRecorder().IsToolCallOpen(TEXT("call-1")));
 		});
 
 		It(TEXT("propagates inner Begin errors and discards the capture"), [this]
@@ -446,7 +446,7 @@ namespace UE::AIAssistant
 
 			(void)TestTrue(TEXT("BeginFailed"), Result.HasError());
 			(void)TestFalse(
-				TEXT("CaptureClosed"), Backend->GetUndoManager().IsToolCallOpen(TEXT("call-1")));
+				TEXT("CaptureClosed"), Backend->GetUndoRecorder().IsToolCallOpen(TEXT("call-1")));
 			(void)TestTrue(
 				TEXT("EditorBufferUntouched"), GEditor && GEditor->Trans == OriginalTransBuffer);
 		});
@@ -460,10 +460,10 @@ namespace UE::AIAssistant
 
 			(void)TestTrue(
 				TEXT("FirstCapturing"),
-				Backend->GetUndoManager().IsToolCallOpen(TEXT("call-1")));
+				Backend->GetUndoRecorder().IsToolCallOpen(TEXT("call-1")));
 			(void)TestTrue(
 				TEXT("SecondCapturing"),
-				Backend->GetUndoManager().IsToolCallOpen(TEXT("call-2")));
+				Backend->GetUndoRecorder().IsToolCallOpen(TEXT("call-2")));
 			(void)TestNotEqual(
 				TEXT("SeparateBuffers"),
 				FirstScope->GetCaptureBuffer().Get(),
@@ -474,10 +474,10 @@ namespace UE::AIAssistant
 			(void)TestEqual(TEXT("InnerAbort"), Inner->AbortCount, 1);
 			(void)TestTrue(
 				TEXT("FirstStillCapturing"),
-				Backend->GetUndoManager().IsToolCallOpen(TEXT("call-1")));
+				Backend->GetUndoRecorder().IsToolCallOpen(TEXT("call-1")));
 			(void)TestFalse(
 				TEXT("SecondClosed"),
-				Backend->GetUndoManager().IsToolCallOpen(TEXT("call-2")));
+				Backend->GetUndoRecorder().IsToolCallOpen(TEXT("call-2")));
 			TestTrue(TEXT("NothingToRollBack"), Note.IsEmpty());
 		});
 
@@ -520,12 +520,12 @@ namespace UE::AIAssistant
 				{
 					return;
 				}
-				UAIAssistantAgentUndoTestObject* Created = nullptr;
+				UAIAssistantStagingBackendTestObject* Created = nullptr;
 				EditInSpan(*Scope, [this, &Created]
 				{
 					Object->Modify();
 					Object->IntValue = 42;
-					Created = NewObject<UAIAssistantAgentUndoTestObject>(
+					Created = NewObject<UAIAssistantStagingBackendTestObject>(
 						Package.Get(), NAME_None, RF_Transactional);
 				});
 				if (!TestNotNull(TEXT("Created"), Created) || !Created)
@@ -547,10 +547,10 @@ namespace UE::AIAssistant
 				{
 					return;
 				}
-				UAIAssistantAgentUndoTestObject* Created = nullptr;
+				UAIAssistantStagingBackendTestObject* Created = nullptr;
 				EditInSpan(*Scope, [this, &Created]
 				{
-					Created = NewObject<UAIAssistantAgentUndoTestObject>(
+					Created = NewObject<UAIAssistantStagingBackendTestObject>(
 						Package.Get(), TEXT("NamedAtCreation"), RF_Transactional);
 				});
 				if (!TestNotNull(TEXT("Created"), Created) || !Created)
@@ -579,11 +579,11 @@ namespace UE::AIAssistant
 				{
 					return;
 				}
-				UAIAssistantAgentUndoTestObject* CreatedObject = nullptr;
+				UAIAssistantStagingBackendTestObject* CreatedObject = nullptr;
 				USceneComponent* CreatedComponent = nullptr;
 				EditInSpan(*Scope, [this, &CreatedObject, &CreatedComponent]
 				{
-					CreatedObject = NewObject<UAIAssistantAgentUndoTestObject>(
+					CreatedObject = NewObject<UAIAssistantStagingBackendTestObject>(
 						Package.Get(), NAME_None, RF_Transactional);
 					CreatedComponent = NewObject<USceneComponent>(
 						Package.Get(), NAME_None, RF_Transactional);
@@ -621,19 +621,19 @@ namespace UE::AIAssistant
 				const FString CreatedPackageName = FString::Printf(
 					TEXT("/Temp/AgentUndoBackendSpecCreatedPackage_%s"),
 					*FGuid::NewGuid().ToString());
-				UAIAssistantAgentUndoTestObject* Standalone = nullptr;
-				UAIAssistantAgentUndoTestObject* Nested = nullptr;
-				UAIAssistantAgentUndoTestObject* InTransientPackage = nullptr;
+				UAIAssistantStagingBackendTestObject* Standalone = nullptr;
+				UAIAssistantStagingBackendTestObject* Nested = nullptr;
+				UAIAssistantStagingBackendTestObject* InTransientPackage = nullptr;
 				UPackage* CreatedPackage = nullptr;
 				EditInSpan(*Scope,
 					[this, &CreatedPackageName, &Standalone, &Nested, &InTransientPackage,
 						&CreatedPackage]
 				{
-					Standalone = NewObject<UAIAssistantAgentUndoTestObject>(
+					Standalone = NewObject<UAIAssistantStagingBackendTestObject>(
 						Package.Get(), TEXT("StandaloneCreation"), RF_Transactional);
-					Nested = NewObject<UAIAssistantAgentUndoTestObject>(
+					Nested = NewObject<UAIAssistantStagingBackendTestObject>(
 						Standalone, TEXT("NestedCreation"), RF_Transactional);
-					InTransientPackage = NewObject<UAIAssistantAgentUndoTestObject>(
+					InTransientPackage = NewObject<UAIAssistantStagingBackendTestObject>(
 						GetTransientPackage(), NAME_None, RF_Transactional);
 					CreatedPackage = CreatePackage(*CreatedPackageName);
 					// As dirtying it inside a transaction does, which is what makes a
@@ -742,7 +742,7 @@ namespace UE::AIAssistant
 					Object->Modify();
 					Object->IntValue = 42;
 				});
-				Backend->GetUndoManager().DropAll(TEXT("the map is changing"));
+				Backend->GetUndoRecorder().DropAll(TEXT("the map is changing"));
 
 				const FString Note = Scope->Abort();
 
@@ -764,7 +764,7 @@ namespace UE::AIAssistant
 				{
 					return;
 				}
-				Backend->GetUndoManager().DropAll(TEXT("the map is changing"));
+				Backend->GetUndoRecorder().DropAll(TEXT("the map is changing"));
 
 				const FString Note = Scope->Abort();
 
@@ -827,13 +827,13 @@ namespace UE::AIAssistant
 				const FString Suffix = FGuid::NewGuid().ToString(EGuidFormats::Digits);
 				const FString CreatedName = TEXT("OuterTheCallCreated_") + Suffix;
 				const FString NestedName = TEXT("NestedObject_") + Suffix;
-				UAIAssistantAgentUndoTestObject* Created = nullptr;
-				UAIAssistantAgentUndoTestObject* Nested = nullptr;
+				UAIAssistantStagingBackendTestObject* Created = nullptr;
+				UAIAssistantStagingBackendTestObject* Nested = nullptr;
 				EditInSpan(*FirstScope, [this, &CreatedName, &NestedName, &Created, &Nested]
 				{
-					Created = NewObject<UAIAssistantAgentUndoTestObject>(
+					Created = NewObject<UAIAssistantStagingBackendTestObject>(
 						Package.Get(), *CreatedName, RF_Transactional);
-					Nested = NewObject<UAIAssistantAgentUndoTestObject>(
+					Nested = NewObject<UAIAssistantStagingBackendTestObject>(
 						Created, *NestedName, RF_Transactional);
 				});
 				if (!TestNotNull(TEXT("Created"), Created)
@@ -971,7 +971,7 @@ namespace UE::AIAssistant
 			(void)TestEqual(TEXT("InnerReset"), Inner->ResetCount, 1);
 			(void)TestEqual(
 				TEXT("QueueDropped"),
-				Backend->GetUndoManager().GetEntryCount(ConversationId), 0);
+				Backend->GetUndoRecorder().GetEntryCount(ConversationId), 0);
 		});
 
 		It(TEXT("forwards pending file decisions to the inner backend"), [this]
@@ -998,7 +998,7 @@ namespace UE::AIAssistant
 				TestEqual(
 					TEXT("IsTheManagersBuffer"),
 					Scope->GetCaptureBuffer().Get(),
-					Backend->GetUndoManager().GetCaptureBuffer(TEXT("call-1")).Get());
+					Backend->GetUndoRecorder().GetCaptureBuffer(TEXT("call-1")).Get());
 
 				Scope->Complete();
 			});
@@ -1248,7 +1248,7 @@ namespace UE::AIAssistant
 
 				(void)TestEqual(
 					TEXT("OnlyNewestQueued"),
-					Backend->GetUndoManager().GetEntryCount(ConversationId), 1);
+					Backend->GetUndoRecorder().GetEntryCount(ConversationId), 1);
 				(void)TestEqual(
 					TEXT("EvictedChangeStaysApplied"), PackagedObject->IntValue, 42);
 				if (!TestTrue(TEXT("UpdateEmitted"), !ReceivedUpdates.IsEmpty())) return;
@@ -1280,7 +1280,7 @@ namespace UE::AIAssistant
 				TestFalse(TEXT("PackageNoLongerListed"),
 					ContainsPackageFile(ReceivedUpdates.Last().Files));
 				TestEqual(TEXT("EntryDropped"),
-					Backend->GetUndoManager().GetEntryCount(ConversationId), 0);
+					Backend->GetUndoRecorder().GetEntryCount(ConversationId), 0);
 				TestEqual(TEXT("SubmittedChangeKept"), PackagedObject->IntValue, 42);
 			});
 
@@ -1299,7 +1299,7 @@ namespace UE::AIAssistant
 				TestTrue(TEXT("PackageListed"),
 					ContainsPackageFile(Backend->GetPendingFiles(ConversationId)));
 				TestEqual(TEXT("EntryKept"),
-					Backend->GetUndoManager().GetEntryCount(ConversationId), 1);
+					Backend->GetUndoRecorder().GetEntryCount(ConversationId), 1);
 			});
 
 			It(TEXT("keeps listing a package that is still opened"), [this]
@@ -1448,7 +1448,7 @@ namespace UE::AIAssistant
 				TestFalse(TEXT("PackageNoLongerListed"),
 					ContainsPackageFile(Backend->GetPendingFiles(ConversationId)));
 				TestEqual(TEXT("EntryDropped"),
-					Backend->GetUndoManager().GetEntryCount(ConversationId), 0);
+					Backend->GetUndoRecorder().GetEntryCount(ConversationId), 0);
 			});
 
 			It(TEXT("stops listing a package it saw opened once it is untracked"),
@@ -1468,7 +1468,7 @@ namespace UE::AIAssistant
 				TestFalse(TEXT("PackageNoLongerListed"),
 					ContainsPackageFile(Backend->GetPendingFiles(ConversationId)));
 				TestEqual(TEXT("EntryDropped"),
-					Backend->GetUndoManager().GetEntryCount(ConversationId), 0);
+					Backend->GetUndoRecorder().GetEntryCount(ConversationId), 0);
 			});
 
 			It(TEXT("keeps listing an untracked package it never saw opened"),
@@ -1486,7 +1486,7 @@ namespace UE::AIAssistant
 				TestTrue(TEXT("PackageListed"),
 					ContainsPackageFile(Backend->GetPendingFiles(ConversationId)));
 				TestEqual(TEXT("EntryKept"),
-					Backend->GetUndoManager().GetEntryCount(ConversationId), 1);
+					Backend->GetUndoRecorder().GetEntryCount(ConversationId), 1);
 			});
 
 			It(TEXT("keeps a package it saw opened while the provider holds no state for it"),
@@ -1590,7 +1590,7 @@ namespace UE::AIAssistant
 				TestFalse(TEXT("PackageNoLongerListed"),
 					ContainsPackageFile(Backend->GetPendingFiles(ConversationId)));
 				TestEqual(TEXT("EntryDropped"),
-					Backend->GetUndoManager().GetEntryCount(ConversationId), 0);
+					Backend->GetUndoRecorder().GetEntryCount(ConversationId), 0);
 			});
 		});
 
@@ -1675,7 +1675,7 @@ namespace UE::AIAssistant
 
 				(void)TestEqual(
 					TEXT("EntryKept"),
-					Backend->GetUndoManager().GetEntryCount(ConversationId), 1);
+					Backend->GetUndoRecorder().GetEntryCount(ConversationId), 1);
 				(void)TestEqual(
 					TEXT("InnerNotTold"), Inner->PendingFileDecisionCount, 0);
 
@@ -1701,7 +1701,7 @@ namespace UE::AIAssistant
 
 				(void)TestEqual(
 					TEXT("EntryDropped"),
-					Backend->GetUndoManager().GetEntryCount(ConversationId), 0);
+					Backend->GetUndoRecorder().GetEntryCount(ConversationId), 0);
 				(void)TestEqual(
 					TEXT("InnerTold"), Inner->PendingFileDecisionCount, 1);
 
@@ -1723,7 +1723,7 @@ namespace UE::AIAssistant
 				(void)TestEqual(TEXT("ChangeRolledBack"), PackagedObject->IntValue, 1);
 				(void)TestEqual(
 					TEXT("EntriesDropped"),
-					Backend->GetUndoManager().GetEntryCount(ConversationId), 0);
+					Backend->GetUndoRecorder().GetEntryCount(ConversationId), 0);
 				if (TestTrue(TEXT("ClearedListEmitted"), !ReceivedUpdates.IsEmpty()))
 				{
 					(void)TestTrue(
@@ -1743,7 +1743,7 @@ namespace UE::AIAssistant
 				(void)TestEqual(TEXT("ChangeKept"), PackagedObject->IntValue, 42);
 				(void)TestEqual(
 					TEXT("EntriesDropped"),
-					Backend->GetUndoManager().GetEntryCount(ConversationId), 0);
+					Backend->GetUndoRecorder().GetEntryCount(ConversationId), 0);
 				(void)TestEqual(
 					TEXT("InnerDecision"), Inner->PendingFileDecisionCount, 1);
 			});
@@ -1760,7 +1760,7 @@ namespace UE::AIAssistant
 				(void)TestEqual(TEXT("ChangeKept"), PackagedObject->IntValue, 42);
 				(void)TestEqual(
 					TEXT("EntriesDropped"),
-					Backend->GetUndoManager().GetEntryCount(ConversationId), 0);
+					Backend->GetUndoRecorder().GetEntryCount(ConversationId), 0);
 				(void)TestEqual(
 					TEXT("InnerDecision"), Inner->PendingFileDecisionCount, 1);
 			});

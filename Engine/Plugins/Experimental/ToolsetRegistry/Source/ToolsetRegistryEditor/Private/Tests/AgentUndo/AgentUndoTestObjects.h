@@ -10,12 +10,12 @@
 #include "UObject/Object.h"
 #include "UObject/ObjectPtr.h"
 
-#include "AIAssistantAgentUndoTestObjects.generated.h"
+#include "AgentUndoTestObjects.generated.h"
 
 // Object with a representative property mix (value, string, container, object
 // reference) for exercising agent undo record capture and restore.
 UCLASS()
-class UAIAssistantAgentUndoTestObject : public UObject
+class UAgentUndoTestObject : public UObject
 {
 	GENERATED_BODY()
 
@@ -37,10 +37,10 @@ public:
 };
 
 // Annotation carrying one value of the object it was made for.
-class FAIAssistantAgentUndoTestAnnotation final : public ITransactionObjectAnnotation
+class FAgentUndoTestAnnotation final : public ITransactionObjectAnnotation
 {
 public:
-	FAIAssistantAgentUndoTestAnnotation(int32 InAnnotatedValue, int32 InPayloadBytes)
+	FAgentUndoTestAnnotation(int32 InAnnotatedValue, int32 InPayloadBytes)
 		: AnnotatedValue(InAnnotatedValue)
 	{
 		Payload.SetNumZeroed(InPayloadBytes);
@@ -64,7 +64,7 @@ private:
 // Object that keeps part of its state in a transaction annotation rather than its
 // properties, as some imported assets keep their source data.
 UCLASS()
-class UAIAssistantAgentUndoTestAnnotatedObject : public UObject
+class UAgentUndoTestAnnotatedObject : public UObject
 {
 	GENERATED_BODY()
 
@@ -79,22 +79,22 @@ protected:
 	virtual TSharedPtr<ITransactionObjectAnnotation> FactoryTransactionAnnotation(
 		const ETransactionAnnotationCreationMode InCreationMode) const override
 	{
-		return MakeShared<FAIAssistantAgentUndoTestAnnotation>(
+		return MakeShared<FAgentUndoTestAnnotation>(
 			AnnotatedValue, AnnotationPayloadBytes);
 	}
 };
 
-// Stand-in for the layout of UAIAssistantAgentUndoTestObject after a class
+// Stand-in for the layout of UAgentUndoTestObject after a class
 // edit: IntValue is unchanged, StringValue was renamed, IntArray was retyped,
 // ObjectRef was removed, and bBoolValue was added. Only IntValue should match
-// a UAIAssistantAgentUndoTestObject pre-state by name during a tagged restore.
+// a UAgentUndoTestObject pre-state by name during a tagged restore.
 UCLASS()
-class UAIAssistantAgentUndoTestReinstancedObject : public UObject
+class UAgentUndoTestReinstancedObject : public UObject
 {
 	GENERATED_BODY()
 
 public:
-	/** Unchanged: same name and type as UAIAssistantAgentUndoTestObject::IntValue. */
+	/** Unchanged: same name and type as UAgentUndoTestObject::IntValue. */
 	UPROPERTY()
 	int32 IntValue = 0;
 

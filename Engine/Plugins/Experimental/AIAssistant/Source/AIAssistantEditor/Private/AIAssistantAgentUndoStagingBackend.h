@@ -12,7 +12,7 @@
 #include "Templates/UniquePtr.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 
-#include "AIAssistantAgentUndoManager.h"
+#include "ToolsetRegistry/AgentUndoRecorder.h"
 #include "AIAssistantStagingBackend.h"
 
 class FObjectPreSaveContext;
@@ -67,8 +67,8 @@ public:
 	explicit FAgentUndoStagingBackend(TSharedPtr<IAgentStagingBackend> InInnerBackend);
 	virtual ~FAgentUndoStagingBackend() override;
 
-	/** @return The undo manager owning the capture windows and queues. */
-	FAgentUndoManager& GetUndoManager();
+	/** @return The undo recorder owning the capture windows and queues. */
+	ToolsetRegistry::FAgentUndoRecorder& GetUndoRecorder();
 
 	//~ Begin IAgentStagingBackend Interface.
 	virtual FName GetBackendName() const override;
@@ -150,7 +150,7 @@ private:
 	 * while garbage collection holds the UObject hash tables or while package
 	 * data is being serialized.
 	 *
-	 * @param LongPackageName Package name, as the undo manager reports it.
+	 * @param LongPackageName Package name, as the undo recorder reports it.
 	 * @return True when a loaded package of that name was recorded as created.
 	 */
 	bool WasPackageCreatedByAgent(const FString& LongPackageName) const;
@@ -241,7 +241,7 @@ private:
 	FDelegateHandle RevisionControlProviderChangedHandle;
 
 	/** Owns capture windows, queues, and lifecycle subscriptions. */
-	TUniquePtr<FAgentUndoManager> UndoManager;
+	TUniquePtr<ToolsetRegistry::FAgentUndoRecorder> UndoRecorder;
 };
 
 } // namespace UE::AIAssistant

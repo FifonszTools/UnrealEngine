@@ -36,50 +36,50 @@
 
 #include "AsyncFunctionResultEditor/TransactionBufferOverride.h"
 
-#include "AIAssistantAgentUndoManager.h"
-#include "Tests/AIAssistantAgentUndoTestObjects.h"
-#include "Tests/AIAssistantTestFlags.h"
+#include "ToolsetRegistry/AgentUndoRecorder.h"
+#include "Tests/AgentUndo/AgentUndoTestObjects.h"
+#include "Tests/ToolsetRegistryTestFlags.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
-namespace UE::AIAssistant
+namespace UE::ToolsetRegistry
 {
-	// Drives the manager's private lifecycle handlers directly. Broadcasting
+	// Drives the recorder's private lifecycle handlers directly. Broadcasting
 	// the real engine-global delegates from a test reaches unrelated listeners
 	// (e.g. EditorTelemetry's PIE handler) that assert in headless automation;
 	// the real subscriptions are exercised end-to-end by the Blueprint
 	// reinstance regression test below.
-	class FAgentUndoManagerTestAccessor
+	class FAgentUndoRecorderTestAccessor
 	{
 	public:
-		static void PreBeginPIE(FAgentUndoManager& Manager)
+		static void PreBeginPIE(FAgentUndoRecorder& Recorder)
 		{
-			Manager.HandlePreBeginPIE(false);
+			Recorder.HandlePreBeginPIE(false);
 		}
 
-		static void MapChange(FAgentUndoManager& Manager)
+		static void MapChange(FAgentUndoRecorder& Recorder)
 		{
-			Manager.HandleMapChange(0);
+			Recorder.HandleMapChange(0);
 		}
 
-		static void PrepareToCleanse(FAgentUndoManager& Manager, UObject* Object)
+		static void PrepareToCleanse(FAgentUndoRecorder& Recorder, UObject* Object)
 		{
-			Manager.HandlePrepareToCleanse(Object);
+			Recorder.HandlePrepareToCleanse(Object);
 		}
 
 		static void ObjectsReinstanced(
-			FAgentUndoManager& Manager, const TMap<UObject*, UObject*>& OldToNewInstances)
+			FAgentUndoRecorder& Recorder, const TMap<UObject*, UObject*>& OldToNewInstances)
 		{
-			Manager.HandleObjectsReinstanced(OldToNewInstances);
+			Recorder.HandleObjectsReinstanced(OldToNewInstances);
 		}
 	};
 
 	BEGIN_DEFINE_SPEC(
-		FAIAssistantAgentUndoManagerSpec,
-		"AIAssistant.Assistant.AgentUndoManager",
-		AIAssistantTest::Flags)
-		TUniquePtr<FAgentUndoManager> Manager;
-		TStrongObjectPtr<UAIAssistantAgentUndoTestObject> Object;
+		FAgentUndoRecorderSpec,
+		"AIAssistant.ToolsetRegistry.AgentUndoRecorder",
+		ToolsetRegistryTest::Flags)
+		TUniquePtr<FAgentUndoRecorder> Recorder;
+		TStrongObjectPtr<UAgentUndoTestObject> Object;
 
 		void SetInitialState()
 		{
@@ -117,21 +117,21 @@ namespace UE::AIAssistant
 		}
 
 		// Install a call's buffer for the length of one edit, as the code running
-		// a tool call's span does. The manager hands the buffer out; it does not
+		// a tool call's span does. The recorder hands the buffer out; it does not
 		// install it.
 		void EditInSpan(const FString& CallId, TFunctionRef<void()> Edit)
 		{
 			const UE::AsyncFunctionResult::FTransactionBufferOverride Span(
-				Manager->GetCaptureBuffer(CallId).Get());
+				Recorder->GetCaptureBuffer(CallId).Get());
 			Edit();
 		}
 
 		// Resets a call's buffer from inside one of its spans, as the editor does once what came before cannot be undone.
 		void ResetCaptureBuffer(const FString& CallId)
 		{
-			if (UTransactor* CaptureBuffer = Manager->GetCaptureBuffer(CallId).Get())
+			if (UTransactor* CaptureBuffer = Recorder->GetCaptureBuffer(CallId).Get())
 			{
-				CaptureBuffer->Reset(FText::FromString(TEXT("AgentUndoManagerSpec")));
+				CaptureBuffer->Reset(FText::FromString(TEXT("AgentUndoRecorderSpec")));
 			}
 		}
 
@@ -147,7 +147,7 @@ namespace UE::AIAssistant
 				REN_DontCreateRedirectors | REN_NonTransactional);
 			TMap<UObject*, UObject*> OldToNew;
 			OldToNew.Add(Object.Get(), &Replacement);
-			FAgentUndoManagerTestAccessor::ObjectsReinstanced(*Manager, OldToNew);
+			FAgentUndoRecorderTestAccessor::ObjectsReinstanced(*Recorder, OldToNew);
 		}
 
 		// Record one transaction in the editor's own buffer, outside any call, as a
@@ -170,7 +170,7 @@ namespace UE::AIAssistant
 		bool CommitOneMutation(const FString& ConversationId)
 		{
 			const FString CallId = CallIdFor(ConversationId);
-			if (!Manager->BeginToolCall(CallId, ConversationId, TEXT("test-tool")).HasValue())
+			if (!Recorder->BeginToolCall(CallId, ConversationId, TEXT("test-tool")).HasValue())
 			{
 				return false;
 			}
@@ -179,15 +179,15 @@ namespace UE::AIAssistant
 				Object->Modify();
 				MutateState();
 			});
-			Manager->FinalizeToolCall(CallId);
+			Recorder->FinalizeToolCall(CallId);
 			return true;
 		}
 
 		// Begin a call, set an object's IntValue to 4242 in a span, and finalize an entry.
-		bool CommitEditTo(UAIAssistantAgentUndoTestObject& Edited, const FString& ConversationId)
+		bool CommitEditTo(UAgentUndoTestObject& Edited, const FString& ConversationId)
 		{
 			const FString CallId = CallIdFor(ConversationId);
-			if (!Manager->BeginToolCall(CallId, ConversationId, TEXT("test-tool")).HasValue())
+			if (!Recorder->BeginToolCall(CallId, ConversationId, TEXT("test-tool")).HasValue())
 			{
 				return false;
 			}
@@ -196,7 +196,7 @@ namespace UE::AIAssistant
 				Edited.Modify();
 				Edited.IntValue = 4242;
 			});
-			Manager->FinalizeToolCall(CallId);
+			Recorder->FinalizeToolCall(CallId);
 			return true;
 		}
 
@@ -207,19 +207,19 @@ namespace UE::AIAssistant
 		{
 			TStrongObjectPtr<UWorld> World;
 			TStrongObjectPtr<ULevel> Level;
-			TStrongObjectPtr<UAIAssistantAgentUndoTestObject> ObjectInLevel;
+			TStrongObjectPtr<UAgentUndoTestObject> ObjectInLevel;
 		};
 
 		static FCleansedSublevel MakeSublevel()
 		{
 			UPackage* Package = CreatePackage(*FString::Printf(
-				TEXT("/Temp/AgentUndoManagerSpec/Sublevel_%ls"),
+				TEXT("/Temp/AgentUndoRecorderSpec/Sublevel_%ls"),
 				*FGuid::NewGuid().ToString(EGuidFormats::Digits)));
 			FCleansedSublevel Sublevel;
 			Sublevel.World.Reset(NewObject<UWorld>(Package, TEXT("Sublevel")));
 			Sublevel.Level.Reset(NewObject<ULevel>(Sublevel.World.Get(), TEXT("PersistentLevel")));
 			Sublevel.ObjectInLevel.Reset(
-				NewObject<UAIAssistantAgentUndoTestObject>(Sublevel.Level.Get()));
+				NewObject<UAgentUndoTestObject>(Sublevel.Level.Get()));
 			Sublevel.ObjectInLevel->SetFlags(RF_Transactional);
 			return Sublevel;
 		}
@@ -229,7 +229,7 @@ namespace UE::AIAssistant
 		bool CommitIntValueChange(const FString& ConversationId, int32 NewValue)
 		{
 			const FString CallId = CallIdFor(ConversationId);
-			if (!Manager->BeginToolCall(CallId, ConversationId, TEXT("test-tool")).HasValue())
+			if (!Recorder->BeginToolCall(CallId, ConversationId, TEXT("test-tool")).HasValue())
 			{
 				return false;
 			}
@@ -238,7 +238,7 @@ namespace UE::AIAssistant
 				Object->Modify();
 				Object->IntValue = NewValue;
 			});
-			Manager->FinalizeToolCall(CallId);
+			Recorder->FinalizeToolCall(CallId);
 			return true;
 		}
 
@@ -248,7 +248,7 @@ namespace UE::AIAssistant
 		bool BeginCallSettingIntValue(
 			const FString& CallId, const FString& ConversationId, int32 NewValue)
 		{
-			if (!Manager->BeginToolCall(CallId, ConversationId, TEXT("test-tool")).HasValue())
+			if (!Recorder->BeginToolCall(CallId, ConversationId, TEXT("test-tool")).HasValue())
 			{
 				return false;
 			}
@@ -265,17 +265,17 @@ namespace UE::AIAssistant
 		// usually are, so the engine does not save it into the call's transaction
 		// and the only record of its creation is the call's tracker until that
 		// flushes.
-		UAIAssistantAgentUndoTestObject* BeginCallCreatingObject(
+		UAgentUndoTestObject* BeginCallCreatingObject(
 			const FString& CallId, const FString& ConversationId)
 		{
-			if (!Manager->BeginToolCall(CallId, ConversationId, TEXT("test-tool")).HasValue())
+			if (!Recorder->BeginToolCall(CallId, ConversationId, TEXT("test-tool")).HasValue())
 			{
 				return nullptr;
 			}
-			UAIAssistantAgentUndoTestObject* Created = nullptr;
+			UAgentUndoTestObject* Created = nullptr;
 			EditInSpan(CallId, [&Created]
 			{
-				Created = NewObject<UAIAssistantAgentUndoTestObject>(GetTransientPackage());
+				Created = NewObject<UAgentUndoTestObject>(GetTransientPackage());
 				Created->SetFlags(RF_Transactional);
 			});
 			return Created;
@@ -286,10 +286,10 @@ namespace UE::AIAssistant
 		bool BeginCallEditing(
 			const FString& CallId,
 			const FString& ConversationId,
-			UAIAssistantAgentUndoTestObject& Edited,
+			UAgentUndoTestObject& Edited,
 			int32 NewValue)
 		{
-			if (!Manager->BeginToolCall(CallId, ConversationId, TEXT("test-tool")).HasValue())
+			if (!Recorder->BeginToolCall(CallId, ConversationId, TEXT("test-tool")).HasValue())
 			{
 				return false;
 			}
@@ -301,10 +301,10 @@ namespace UE::AIAssistant
 			return true;
 		}
 
-		// Replaces the manager with one whose queue budget is zero, so every commit
+		// Replaces the recorder with one whose queue budget is zero, so every commit
 		// evicts all but the newest entry. The configured budget is put back once
-		// the manager has read it.
-		bool RecreateManagerWithZeroBudget()
+		// the recorder has read it.
+		bool RecreateRecorderWithZeroBudget()
 		{
 			if (!TestNotNull(TEXT("GConfig"), GConfig))
 			{
@@ -316,7 +316,7 @@ namespace UE::AIAssistant
 				SavedMaxMb, GEditorPerProjectIni);
 			GConfig->SetInt(
 				TEXT("AIAssistant"), TEXT("AgentUndoQueueMaxMB"), 0, GEditorPerProjectIni);
-			Manager = MakeUnique<FAgentUndoManager>();
+			Recorder = MakeUnique<FAgentUndoRecorder>();
 			if (bHadConfiguredBudget)
 			{
 				GConfig->SetInt(
@@ -347,7 +347,7 @@ namespace UE::AIAssistant
 		struct FPlacedLevelInstance
 		{
 			FPlacedLevelInstance(ULevelEditorSubsystem& InLevelEditorSubsystem, const FString& InOriginalLevelPath)
-				: Sandbox(TEXT("AgentUndoManagerSpec"))
+				: Sandbox(TEXT("AgentUndoRecorderSpec"))
 				, LevelEditorSubsystem(InLevelEditorSubsystem)
 				, OriginalLevelPath(InOriginalLevelPath)
 			{
@@ -435,7 +435,7 @@ namespace UE::AIAssistant
 		public:
 			FScopedAssetPackage()
 				: Package(CreatePackage(*FString::Printf(
-					TEXT("/Temp/AgentUndoManagerSpecCreatedAsset_%s"),
+					TEXT("/Temp/AgentUndoRecorderSpecCreatedAsset_%s"),
 					*FGuid::NewGuid().ToString())))
 			{
 			}
@@ -466,9 +466,9 @@ namespace UE::AIAssistant
 
 		// Create an asset in Package with the flags an asset factory gives one.
 		// Call inside a span so the call's tracker records the creation.
-		static UAIAssistantAgentUndoTestObject* NewCreatedAsset(UPackage& Package)
+		static UAgentUndoTestObject* NewCreatedAsset(UPackage& Package)
 		{
-			return NewObject<UAIAssistantAgentUndoTestObject>(
+			return NewObject<UAgentUndoTestObject>(
 				&Package, CreatedAssetName, RF_Public | RF_Standalone | RF_Transactional);
 		}
 
@@ -491,7 +491,7 @@ namespace UE::AIAssistant
 		bool CommitPackagedIntValueChange(const FString& ConversationId, int32 NewValue)
 		{
 			const FString CallId = CallIdFor(ConversationId);
-			if (!Manager->BeginToolCall(CallId, ConversationId, TEXT("test-tool")).HasValue())
+			if (!Recorder->BeginToolCall(CallId, ConversationId, TEXT("test-tool")).HasValue())
 			{
 				return false;
 			}
@@ -500,39 +500,39 @@ namespace UE::AIAssistant
 				PackagedObject->Modify();
 				PackagedObject->IntValue = NewValue;
 			});
-			Manager->FinalizeToolCall(CallId);
+			Recorder->FinalizeToolCall(CallId);
 			return true;
 		}
 
 		TStrongObjectPtr<UPackage> PackagedObjectPackage;
-		TStrongObjectPtr<UAIAssistantAgentUndoTestObject> PackagedObject;
+		TStrongObjectPtr<UAgentUndoTestObject> PackagedObject;
 
 		static constexpr const TCHAR* PackagedObjectPackageName =
-			TEXT("/Temp/AIAssistantAgentUndoPackagedSpec");
+			TEXT("/Temp/AgentUndoPackagedSpec");
 
 	// The editor's own transaction buffer, so a spec can tell whether a capture
 	// window's redirect is installed and whether it was put back.
 	UTransactor* OriginalTransBuffer = nullptr;
-	END_DEFINE_SPEC(FAIAssistantAgentUndoManagerSpec)
+	END_DEFINE_SPEC(FAgentUndoRecorderSpec)
 
-	void FAIAssistantAgentUndoManagerSpec::Define()
+	void FAgentUndoRecorderSpec::Define()
 	{
 		BeforeEach([this]
 		{
 			OriginalTransBuffer = GEditor ? GEditor->Trans.Get() : nullptr;
-			Manager = MakeUnique<FAgentUndoManager>();
-			Object.Reset(NewObject<UAIAssistantAgentUndoTestObject>(GetTransientPackage()));
+			Recorder = MakeUnique<FAgentUndoRecorder>();
+			Object.Reset(NewObject<UAgentUndoTestObject>(GetTransientPackage()));
 			Object->SetFlags(RF_Transactional);
 			SetInitialState();
 			PackagedObjectPackage.Reset(CreatePackage(PackagedObjectPackageName));
-			PackagedObject.Reset(NewObject<UAIAssistantAgentUndoTestObject>(
+			PackagedObject.Reset(NewObject<UAgentUndoTestObject>(
 				PackagedObjectPackage.Get(), NAME_None, RF_Transactional));
 			PackagedObject->IntValue = 1;
 		});
 
 		AfterEach([this]
 		{
-			Manager.Reset();
+			Recorder.Reset();
 			Object.Reset();
 			if (PackagedObjectPackage)
 			{
@@ -549,7 +549,7 @@ namespace UE::AIAssistant
 			It(TEXT("rolls back modifications made in the window when aborted"), [this]
 			{
 				if (!TestTrue(TEXT("Opened"),
-					Manager->BeginToolCall(TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
+					Recorder->BeginToolCall(TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
@@ -560,13 +560,14 @@ namespace UE::AIAssistant
 				});
 
 				TArray<FAgentRecordRestoreReport> Reports =
-					Manager->AbortToolCall(TEXT("conv-1-call")).Reports;
+					Recorder->AbortToolCall(TEXT("conv-1-call")).Reports;
 
 				(void)TestEqual(TEXT("ReportCount"), Reports.Num(), 1);
 				ExpectInitialState();
-				(void)TestFalse(TEXT("WindowClosed"), Manager->IsToolCallOpen(TEXT("conv-1-call")));
+				(void)TestFalse(TEXT("WindowClosed"),
+					Recorder->IsToolCallOpen(TEXT("conv-1-call")));
 				(void)TestEqual(
-					TEXT("NothingQueued"), Manager->GetEntryCount(TEXT("conv-1")), 0);
+					TEXT("NothingQueued"), Recorder->GetEntryCount(TEXT("conv-1")), 0);
 			});
 
 			It(TEXT("leaves a level instance edit able to close when the call that entered it is aborted"), [this]
@@ -581,7 +582,7 @@ namespace UE::AIAssistant
 				// Entering the edit resets the transaction buffer, which the span reports as lost capture.
 				AddExpectedError(TEXT("cancelled the transaction this span opened"), EAutomationExpectedErrorFlags::Contains, 1);
 
-				if (!TestTrue(TEXT("Began"), Manager->BeginToolCall(TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
+				if (!TestTrue(TEXT("Began"), Recorder->BeginToolCall(TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
@@ -589,7 +590,7 @@ namespace UE::AIAssistant
 				{
 					LevelInstanceSubsystem->EditLevelInstance(LevelInstance);
 				});
-				(void)Manager->AbortToolCall(TEXT("conv-1-call"));
+				(void)Recorder->AbortToolCall(TEXT("conv-1-call"));
 
 				// The abort can leave the edit open, and closing it pops the actor editor context the edit pushed.
 				if (LevelInstanceSubsystem->IsEditingLevelInstance(LevelInstance))
@@ -602,7 +603,7 @@ namespace UE::AIAssistant
 			It(TEXT("keeps what the call recorded before the editor reset its buffer when aborted"), [this]
 			{
 				AddExpectedError(TEXT("cancelled the transaction this span opened"), EAutomationExpectedErrorFlags::Contains, 1);
-				if (!TestTrue(TEXT("Opened"), Manager->BeginToolCall(TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
+				if (!TestTrue(TEXT("Opened"), Recorder->BeginToolCall(TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
@@ -613,7 +614,7 @@ namespace UE::AIAssistant
 					ResetCaptureBuffer(TEXT("conv-1-call"));
 				});
 
-				(void)Manager->AbortToolCall(TEXT("conv-1-call"));
+				(void)Recorder->AbortToolCall(TEXT("conv-1-call"));
 
 				ExpectMutatedState();
 			});
@@ -626,7 +627,7 @@ namespace UE::AIAssistant
 					EAutomationExpectedErrorFlags::Contains,
 					1);
 				if (!TestTrue(TEXT("Opened"),
-					Manager->BeginToolCall(
+					Recorder->BeginToolCall(
 						TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
@@ -639,7 +640,7 @@ namespace UE::AIAssistant
 				});
 
 				const TArray<FAgentRecordRestoreReport> Reports =
-					Manager->AbortToolCall(TEXT("conv-1-call")).Reports;
+					Recorder->AbortToolCall(TEXT("conv-1-call")).Reports;
 
 				if (!TestEqual(TEXT("ReportCount"), Reports.Num(), 1) || Reports.Num() != 1)
 				{
@@ -662,7 +663,7 @@ namespace UE::AIAssistant
 					EAutomationExpectedErrorFlags::Contains,
 					1);
 				if (!TestTrue(TEXT("Opened"),
-					Manager->BeginToolCall(
+					Recorder->BeginToolCall(
 						TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
@@ -674,7 +675,8 @@ namespace UE::AIAssistant
 					MutateState();
 				});
 
-				const FAgentToolCallRollback Rollback = Manager->AbortToolCall(TEXT("conv-1-call"));
+				const FAgentToolCallRollback Rollback =
+					Recorder->AbortToolCall(TEXT("conv-1-call"));
 
 				TestTrue(TEXT("ResetReported"), Rollback.bEditorResetDuringCall);
 				TestTrue(TEXT("NothingRecorded"), Rollback.Reports.IsEmpty());
@@ -689,7 +691,7 @@ namespace UE::AIAssistant
 					EAutomationExpectedErrorFlags::Contains,
 					1);
 				if (!TestTrue(TEXT("Opened"),
-					Manager->BeginToolCall(
+					Recorder->BeginToolCall(
 						TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
@@ -705,7 +707,8 @@ namespace UE::AIAssistant
 					nullptr,
 					REN_DontCreateRedirectors | REN_NonTransactional);
 
-				const FAgentToolCallRollback Rollback = Manager->AbortToolCall(TEXT("conv-1-call"));
+				const FAgentToolCallRollback Rollback =
+					Recorder->AbortToolCall(TEXT("conv-1-call"));
 
 				if (!TestEqual(TEXT("ReportCount"), Rollback.Reports.Num(), 1)
 					|| Rollback.Reports.Num() != 1)
@@ -721,7 +724,7 @@ namespace UE::AIAssistant
 			It(TEXT("reports what a call recorded before the editor discarded its capture"), [this]
 			{
 				if (!TestTrue(TEXT("Opened"),
-					Manager->BeginToolCall(
+					Recorder->BeginToolCall(
 						TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
@@ -731,9 +734,10 @@ namespace UE::AIAssistant
 					Object->Modify();
 					MutateState();
 				});
-				Manager->DropAll(TEXT("the map is changing"));
+				Recorder->DropAll(TEXT("the map is changing"));
 
-				const FAgentToolCallRollback Rollback = Manager->AbortToolCall(TEXT("conv-1-call"));
+				const FAgentToolCallRollback Rollback =
+					Recorder->AbortToolCall(TEXT("conv-1-call"));
 
 				TestEqual(
 					TEXT("Reason"),
@@ -758,7 +762,7 @@ namespace UE::AIAssistant
 			It(TEXT("forgets a discarded capture once its call is discarded"), [this]
 			{
 				if (!TestTrue(TEXT("Opened"),
-					Manager->BeginToolCall(
+					Recorder->BeginToolCall(
 						TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
@@ -768,10 +772,11 @@ namespace UE::AIAssistant
 					Object->Modify();
 					MutateState();
 				});
-				Manager->DropAll(TEXT("the map is changing"));
-				Manager->DiscardToolCall(TEXT("conv-1-call"));
+				Recorder->DropAll(TEXT("the map is changing"));
+				Recorder->DiscardToolCall(TEXT("conv-1-call"));
 
-				const FAgentToolCallRollback Rollback = Manager->AbortToolCall(TEXT("conv-1-call"));
+				const FAgentToolCallRollback Rollback =
+					Recorder->AbortToolCall(TEXT("conv-1-call"));
 
 				TestTrue(TEXT("NoReports"), Rollback.Reports.IsEmpty());
 				TestTrue(TEXT("NoReason"), Rollback.CaptureDiscardedReason.IsEmpty());
@@ -781,7 +786,7 @@ namespace UE::AIAssistant
 				[this]
 			{
 				if (!TestTrue(TEXT("Opened"),
-					Manager->BeginToolCall(
+					Recorder->BeginToolCall(
 						TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
@@ -791,7 +796,8 @@ namespace UE::AIAssistant
 					Object->Modify();
 				});
 
-				const FAgentToolCallRollback Rollback = Manager->AbortToolCall(TEXT("conv-1-call"));
+				const FAgentToolCallRollback Rollback =
+					Recorder->AbortToolCall(TEXT("conv-1-call"));
 
 				TestTrue(TEXT("NoReports"), Rollback.Reports.IsEmpty());
 				TestFalse(TEXT("NoReset"), Rollback.bEditorResetDuringCall);
@@ -801,7 +807,7 @@ namespace UE::AIAssistant
 			It(TEXT("rolls back what the call records after the editor reset its buffer when aborted"), [this]
 			{
 				AddExpectedError(TEXT("cancelled the transaction this span opened"), EAutomationExpectedErrorFlags::Contains, 1);
-				if (!TestTrue(TEXT("Opened"), Manager->BeginToolCall(TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
+				if (!TestTrue(TEXT("Opened"), Recorder->BeginToolCall(TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
@@ -817,7 +823,7 @@ namespace UE::AIAssistant
 					Object->StringValue = TEXT("mutated");
 				});
 
-				(void)Manager->AbortToolCall(TEXT("conv-1-call"));
+				(void)Recorder->AbortToolCall(TEXT("conv-1-call"));
 
 				(void)TestEqual(TEXT("IntValueKept"), Object->IntValue, 42);
 				(void)TestEqual(TEXT("StringValueRestored"), Object->StringValue, TEXT("original"));
@@ -826,18 +832,18 @@ namespace UE::AIAssistant
 			It(TEXT("keeps an object the call created before the editor reset its buffer when aborted"), [this]
 			{
 				AddExpectedError(TEXT("cancelled the transaction this span opened"), EAutomationExpectedErrorFlags::Contains, 1);
-				if (!TestTrue(TEXT("Opened"), Manager->BeginToolCall(TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
+				if (!TestTrue(TEXT("Opened"), Recorder->BeginToolCall(TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
-				UAIAssistantAgentUndoTestObject* Created = nullptr;
+				UAgentUndoTestObject* Created = nullptr;
 				EditInSpan(TEXT("conv-1-call"), [this, &Created]
 				{
-					Created = NewObject<UAIAssistantAgentUndoTestObject>(GetTransientPackage(), NAME_None, RF_Transactional);
+					Created = NewObject<UAgentUndoTestObject>(GetTransientPackage(), NAME_None, RF_Transactional);
 					ResetCaptureBuffer(TEXT("conv-1-call"));
 				});
 
-				(void)Manager->AbortToolCall(TEXT("conv-1-call"));
+				(void)Recorder->AbortToolCall(TEXT("conv-1-call"));
 
 				(void)TestTrue(TEXT("CreatedKept"), IsValid(Created));
 			});
@@ -849,7 +855,7 @@ namespace UE::AIAssistant
 				{
 					return;
 				}
-				if (!TestTrue(TEXT("SecondOpened"), Manager->BeginToolCall(TEXT("conv-2-call"), TEXT("conv-2"), TEXT("test-tool")).HasValue()))
+				if (!TestTrue(TEXT("SecondOpened"), Recorder->BeginToolCall(TEXT("conv-2-call"), TEXT("conv-2"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
@@ -860,10 +866,10 @@ namespace UE::AIAssistant
 					ResetCaptureBuffer(TEXT("conv-2-call"));
 				});
 
-				ExpectSingleOutcome(Manager->UndoAllEntries(TEXT("conv-1")), EAgentRecordRestoreOutcome::SkippedSuperseded);
+				ExpectSingleOutcome(Recorder->UndoAllEntries(TEXT("conv-1")), EAgentRecordRestoreOutcome::SkippedSuperseded);
 				(void)TestEqual(TEXT("LaterValueKept"), Object->IntValue, 4242);
 
-				Manager->DiscardToolCall(TEXT("conv-2-call"));
+				Recorder->DiscardToolCall(TEXT("conv-2-call"));
 			});
 
 			It(TEXT("clears the editor's undo history when the editor resets undo during a call"),
@@ -879,16 +885,16 @@ namespace UE::AIAssistant
 
 				AddExpectedError(TEXT("cancelled the transaction this span opened"),
 					EAutomationExpectedErrorFlags::Contains, 1);
-				if (!TestTrue(TEXT("Opened"), Manager->BeginToolCall(
+				if (!TestTrue(TEXT("Opened"), Recorder->BeginToolCall(
 					TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
 				EditInSpan(TEXT("conv-1-call"), []
 				{
-					GEditor->ResetTransaction(FText::FromString(TEXT("AgentUndoManagerSpec")));
+					GEditor->ResetTransaction(FText::FromString(TEXT("AgentUndoRecorderSpec")));
 				});
-				Manager->DiscardToolCall(TEXT("conv-1-call"));
+				Recorder->DiscardToolCall(TEXT("conv-1-call"));
 
 				TestEqual(TEXT("EditorHistoryCleared"), OriginalTransBuffer->GetQueueLength(), 0);
 			});
@@ -905,7 +911,7 @@ namespace UE::AIAssistant
 
 				AddExpectedError(TEXT("cancelled the transaction this span opened"),
 					EAutomationExpectedErrorFlags::Contains, 1);
-				if (!TestTrue(TEXT("OuterOpened"), Manager->BeginToolCall(
+				if (!TestTrue(TEXT("OuterOpened"), Recorder->BeginToolCall(
 					TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
@@ -913,20 +919,20 @@ namespace UE::AIAssistant
 				bool bInnerOpened = false;
 				EditInSpan(TEXT("conv-1-call"), [this, &bInnerOpened]
 				{
-					bInnerOpened = Manager->BeginToolCall(
+					bInnerOpened = Recorder->BeginToolCall(
 						TEXT("conv-2-call"), TEXT("conv-2"), TEXT("test-tool")).HasValue();
 				});
 				if (!TestTrue(TEXT("InnerOpened"), bInnerOpened))
 				{
-					Manager->DiscardToolCall(TEXT("conv-1-call"));
+					Recorder->DiscardToolCall(TEXT("conv-1-call"));
 					return;
 				}
 				EditInSpan(TEXT("conv-2-call"), []
 				{
-					GEditor->ResetTransaction(FText::FromString(TEXT("AgentUndoManagerSpec")));
+					GEditor->ResetTransaction(FText::FromString(TEXT("AgentUndoRecorderSpec")));
 				});
-				Manager->DiscardToolCall(TEXT("conv-2-call"));
-				Manager->DiscardToolCall(TEXT("conv-1-call"));
+				Recorder->DiscardToolCall(TEXT("conv-2-call"));
+				Recorder->DiscardToolCall(TEXT("conv-1-call"));
 
 				TestEqual(TEXT("EditorHistoryCleared"), OriginalTransBuffer->GetQueueLength(), 0);
 			});
@@ -941,20 +947,20 @@ namespace UE::AIAssistant
 				}
 				const int32 HistoryBefore = OriginalTransBuffer->GetQueueLength();
 
-				if (!TestTrue(TEXT("Opened"), Manager->BeginToolCall(
+				if (!TestTrue(TEXT("Opened"), Recorder->BeginToolCall(
 					TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
 				UTransactor* const CallBuffer =
-					Manager->GetCaptureBuffer(TEXT("conv-1-call")).Get();
+					Recorder->GetCaptureBuffer(TEXT("conv-1-call")).Get();
 				if (!TestNotNull(TEXT("CallBuffer"), CallBuffer) || !CallBuffer)
 				{
-					Manager->DiscardToolCall(TEXT("conv-1-call"));
+					Recorder->DiscardToolCall(TEXT("conv-1-call"));
 					return;
 				}
-				CallBuffer->Reset(FText::FromString(TEXT("AgentUndoManagerSpec")));
-				Manager->DiscardToolCall(TEXT("conv-1-call"));
+				CallBuffer->Reset(FText::FromString(TEXT("AgentUndoRecorderSpec")));
+				Recorder->DiscardToolCall(TEXT("conv-1-call"));
 
 				TestEqual(TEXT("EditorHistoryKept"),
 					OriginalTransBuffer->GetQueueLength(), HistoryBefore);
@@ -972,7 +978,7 @@ namespace UE::AIAssistant
 
 				AddExpectedError(TEXT("cancelled the transaction this span opened"),
 					EAutomationExpectedErrorFlags::Contains, 1);
-				if (!TestTrue(TEXT("Opened"), Manager->BeginToolCall(
+				if (!TestTrue(TEXT("Opened"), Recorder->BeginToolCall(
 					TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
@@ -980,29 +986,30 @@ namespace UE::AIAssistant
 				TStrongObjectPtr<UWorld> OutgoingWorld(NewObject<UWorld>(GetTransientPackage()));
 				EditInSpan(TEXT("conv-1-call"), [this, &OutgoingWorld]
 				{
-					FAgentUndoManagerTestAccessor::PrepareToCleanse(*Manager, OutgoingWorld.Get());
-					GEditor->ResetTransaction(FText::FromString(TEXT("AgentUndoManagerSpec")));
+					FAgentUndoRecorderTestAccessor::PrepareToCleanse(
+						*Recorder, OutgoingWorld.Get());
+					GEditor->ResetTransaction(FText::FromString(TEXT("AgentUndoRecorderSpec")));
 				});
 
-				TestFalse(TEXT("CaptureClosed"), Manager->IsToolCallOpen(TEXT("conv-1-call")));
+				TestFalse(TEXT("CaptureClosed"), Recorder->IsToolCallOpen(TEXT("conv-1-call")));
 				TestEqual(TEXT("EditorHistoryCleared"), OriginalTransBuffer->GetQueueLength(), 0);
 			});
 
 			It(TEXT("destroys objects created in the window when aborted"), [this]
 			{
 				if (!TestTrue(TEXT("Opened"),
-					Manager->BeginToolCall(TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
+					Recorder->BeginToolCall(TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
-				UAIAssistantAgentUndoTestObject* Created = nullptr;
+				UAgentUndoTestObject* Created = nullptr;
 				EditInSpan(TEXT("conv-1-call"), [&Created]
 				{
-					Created = NewObject<UAIAssistantAgentUndoTestObject>(
+					Created = NewObject<UAgentUndoTestObject>(
 						GetTransientPackage(), NAME_None, RF_Transactional);
 				});
 
-				(void)Manager->AbortToolCall(TEXT("conv-1-call"));
+				(void)Recorder->AbortToolCall(TEXT("conv-1-call"));
 
 				(void)TestFalse(TEXT("CreatedDestroyed"), IsValid(Created));
 			});
@@ -1011,12 +1018,12 @@ namespace UE::AIAssistant
 			{
 				const FScopedAssetPackage AssetPackage;
 				if (!TestTrue(TEXT("Opened"),
-					Manager->BeginToolCall(
+					Recorder->BeginToolCall(
 						TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
-				UAIAssistantAgentUndoTestObject* Created = nullptr;
+				UAgentUndoTestObject* Created = nullptr;
 				EditInSpan(TEXT("conv-1-call"), [&Created, &AssetPackage]
 				{
 					Created = NewCreatedAsset(*AssetPackage);
@@ -1030,7 +1037,8 @@ namespace UE::AIAssistant
 				AssetPackage->SetDirtyFlag(true);
 				const FString CreatedPath = Created->GetPathName();
 
-				const FAgentToolCallRollback Rollback = Manager->AbortToolCall(TEXT("conv-1-call"));
+				const FAgentToolCallRollback Rollback =
+					Recorder->AbortToolCall(TEXT("conv-1-call"));
 
 				TestTrue(TEXT("ReportsTheAssetNameFree"), Rollback.Reports.ContainsByPredicate(
 					[&CreatedPath](const FAgentRecordRestoreReport& Report)
@@ -1051,7 +1059,7 @@ namespace UE::AIAssistant
 				// the same name, and so builds the new asset in whatever package
 				// still holds that name.
 				const FString PackageName = FString::Printf(
-					TEXT("/Temp/AgentUndoManagerSpecCreatedPackage_%s"),
+					TEXT("/Temp/AgentUndoRecorderSpecCreatedPackage_%s"),
 					*FGuid::NewGuid().ToString());
 				ON_SCOPE_EXIT
 				{
@@ -1061,13 +1069,13 @@ namespace UE::AIAssistant
 					}
 				};
 				if (!TestTrue(TEXT("Opened"),
-					Manager->BeginToolCall(
+					Recorder->BeginToolCall(
 						TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
 				UPackage* CreatedPackage = nullptr;
-				UAIAssistantAgentUndoTestObject* Created = nullptr;
+				UAgentUndoTestObject* Created = nullptr;
 				EditInSpan(TEXT("conv-1-call"), [&PackageName, &CreatedPackage, &Created]
 				{
 					CreatedPackage = CreatePackage(*PackageName);
@@ -1083,7 +1091,8 @@ namespace UE::AIAssistant
 				}
 				CreatedPackage->SetDirtyFlag(true);
 
-				const FAgentToolCallRollback Rollback = Manager->AbortToolCall(TEXT("conv-1-call"));
+				const FAgentToolCallRollback Rollback =
+					Recorder->AbortToolCall(TEXT("conv-1-call"));
 
 				TestTrue(TEXT("PackageCreationRolledBack"), Rollback.Reports.ContainsByPredicate(
 					[&PackageName](const FAgentRecordRestoreReport& Report)
@@ -1106,7 +1115,7 @@ namespace UE::AIAssistant
 				// while its constructor creates transactional objects inside it. Destroying only
 				// those leaves an asset that crashes the next code that reads them.
 				const FString PackageName = FString::Printf(
-					TEXT("/Temp/AgentUndoManagerSpecUntransactedAsset_%s"),
+					TEXT("/Temp/AgentUndoRecorderSpecUntransactedAsset_%s"),
 					*FGuid::NewGuid().ToString());
 				ON_SCOPE_EXIT
 				{
@@ -1116,19 +1125,19 @@ namespace UE::AIAssistant
 					}
 				};
 				if (!TestTrue(TEXT("Opened"),
-					Manager->BeginToolCall(
+					Recorder->BeginToolCall(
 						TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
-				UAIAssistantAgentUndoTestObject* Created = nullptr;
-				UAIAssistantAgentUndoTestObject* CreatedInner = nullptr;
+				UAgentUndoTestObject* Created = nullptr;
+				UAgentUndoTestObject* CreatedInner = nullptr;
 				EditInSpan(TEXT("conv-1-call"), [&PackageName, &Created, &CreatedInner]
 				{
 					UPackage* CreatedPackage = CreatePackage(*PackageName);
-					Created = NewObject<UAIAssistantAgentUndoTestObject>(
+					Created = NewObject<UAgentUndoTestObject>(
 						CreatedPackage, CreatedAssetName, RF_Public | RF_Standalone);
-					CreatedInner = NewObject<UAIAssistantAgentUndoTestObject>(
+					CreatedInner = NewObject<UAgentUndoTestObject>(
 						Created, TEXT("CreatedInner"), RF_Transactional);
 				});
 				if (!TestTrue(TEXT("CreatedIsAsset"), Created && Created->IsAsset())
@@ -1138,7 +1147,7 @@ namespace UE::AIAssistant
 				}
 				const FString CreatedPath = Created->GetPathName();
 
-				const FAgentToolCallRollback Rollback = Manager->AbortToolCall(TEXT("conv-1-call"));
+				const FAgentToolCallRollback Rollback = Recorder->AbortToolCall(TEXT("conv-1-call"));
 
 				TestTrue(TEXT("ReportsTheAssetDestroyed"), Rollback.Reports.ContainsByPredicate(
 					[&CreatedPath](const FAgentRecordRestoreReport& Report)
@@ -1157,7 +1166,7 @@ namespace UE::AIAssistant
 				// it by name rather than creating it, and the retry's tracker never sees the
 				// package created.
 				const FString PackageName = FString::Printf(
-					TEXT("/Temp/AgentUndoManagerSpecRetriedAsset_%s"),
+					TEXT("/Temp/AgentUndoRecorderSpecRetriedAsset_%s"),
 					*FGuid::NewGuid().ToString());
 				ON_SCOPE_EXIT
 				{
@@ -1168,40 +1177,40 @@ namespace UE::AIAssistant
 				};
 				const auto CreateAssetInSpan =
 					[this, &PackageName](const FString& CallId, UPackage*& OutPackage,
-						UAIAssistantAgentUndoTestObject*& OutAsset,
-						UAIAssistantAgentUndoTestObject*& OutInner)
+						UAgentUndoTestObject*& OutAsset,
+						UAgentUndoTestObject*& OutInner)
 					{
 						EditInSpan(CallId, [&PackageName, &OutPackage, &OutAsset, &OutInner]
 						{
 							OutPackage = CreatePackage(*PackageName);
-							OutAsset = NewObject<UAIAssistantAgentUndoTestObject>(
+							OutAsset = NewObject<UAgentUndoTestObject>(
 								OutPackage, CreatedAssetName, RF_Public | RF_Standalone);
-							OutInner = NewObject<UAIAssistantAgentUndoTestObject>(
+							OutInner = NewObject<UAgentUndoTestObject>(
 								OutAsset, TEXT("CreatedInner"), RF_Transactional);
 						});
 					};
 				if (!TestTrue(TEXT("OpenedFirst"),
-					Manager->BeginToolCall(
+					Recorder->BeginToolCall(
 						TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
 				UPackage* FirstPackage = nullptr;
-				UAIAssistantAgentUndoTestObject* FirstCreated = nullptr;
-				UAIAssistantAgentUndoTestObject* FirstInner = nullptr;
+				UAgentUndoTestObject* FirstCreated = nullptr;
+				UAgentUndoTestObject* FirstInner = nullptr;
 				CreateAssetInSpan(TEXT("conv-1-call"), FirstPackage, FirstCreated, FirstInner);
-				Manager->AbortToolCall(TEXT("conv-1-call"));
+				Recorder->AbortToolCall(TEXT("conv-1-call"));
 				if (!TestFalse(TEXT("FirstCreatedDestroyed"), IsValid(FirstCreated))
 					|| !TestTrue(TEXT("OpenedRetry"),
-						Manager->BeginToolCall(
+						Recorder->BeginToolCall(
 							TEXT("conv-1-retry"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
 
 				UPackage* RetryPackage = nullptr;
-				UAIAssistantAgentUndoTestObject* Created = nullptr;
-				UAIAssistantAgentUndoTestObject* CreatedInner = nullptr;
+				UAgentUndoTestObject* Created = nullptr;
+				UAgentUndoTestObject* CreatedInner = nullptr;
 				CreateAssetInSpan(TEXT("conv-1-retry"), RetryPackage, Created, CreatedInner);
 				if (!TestEqual(TEXT("RetryFoundTheLeftPackage"), RetryPackage, FirstPackage)
 					|| !TestTrue(TEXT("CreatedIsAsset"), Created && Created->IsAsset())
@@ -1212,7 +1221,7 @@ namespace UE::AIAssistant
 				const FString CreatedPath = Created->GetPathName();
 
 				const FAgentToolCallRollback Rollback =
-					Manager->AbortToolCall(TEXT("conv-1-retry"));
+					Recorder->AbortToolCall(TEXT("conv-1-retry"));
 
 				TestTrue(TEXT("ReportsTheAssetDestroyed"), Rollback.Reports.ContainsByPredicate(
 					[&CreatedPath](const FAgentRecordRestoreReport& Report)
@@ -1231,18 +1240,18 @@ namespace UE::AIAssistant
 				// transient afterwards. The cache still holds it, so destroying what was built
 				// inside it would leave the cache holding a broken object.
 				if (!TestTrue(TEXT("Opened"),
-					Manager->BeginToolCall(
+					Recorder->BeginToolCall(
 						TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
-				UAIAssistantAgentUndoTestObject* Created = nullptr;
-				UAIAssistantAgentUndoTestObject* CreatedInner = nullptr;
+				UAgentUndoTestObject* Created = nullptr;
+				UAgentUndoTestObject* CreatedInner = nullptr;
 				EditInSpan(TEXT("conv-1-call"), [&Created, &CreatedInner]
 				{
-					Created = NewObject<UAIAssistantAgentUndoTestObject>(
+					Created = NewObject<UAgentUndoTestObject>(
 						GetTransientPackage(), NAME_None, RF_Transactional);
-					CreatedInner = NewObject<UAIAssistantAgentUndoTestObject>(
+					CreatedInner = NewObject<UAgentUndoTestObject>(
 						Created, NAME_None, RF_Transactional);
 					Created->SetFlags(RF_Transient);
 				});
@@ -1251,7 +1260,7 @@ namespace UE::AIAssistant
 					return;
 				}
 
-				const FAgentToolCallRollback Rollback = Manager->AbortToolCall(TEXT("conv-1-call"));
+				const FAgentToolCallRollback Rollback = Recorder->AbortToolCall(TEXT("conv-1-call"));
 
 				TestTrue(TEXT("CreatedKept"), IsValid(Created));
 				TestTrue(TEXT("InnerKept"), IsValid(CreatedInner));
@@ -1270,19 +1279,19 @@ namespace UE::AIAssistant
 				// would leave the saved asset half rolled back.
 				const FScopedAssetPackage AssetPackage;
 				if (!TestTrue(TEXT("Opened"),
-					Manager->BeginToolCall(
+					Recorder->BeginToolCall(
 						TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
-				UAIAssistantAgentUndoTestObject* Created = nullptr;
-				UAIAssistantAgentUndoTestObject* CreatedInner = nullptr;
+				UAgentUndoTestObject* Created = nullptr;
+				UAgentUndoTestObject* CreatedInner = nullptr;
 				EditInSpan(TEXT("conv-1-call"), [&AssetPackage, &Created, &CreatedInner]
 				{
 					Created = NewCreatedAsset(*AssetPackage);
 					// Made transactional after construction, as graph nodes and components
 					// often are, so its first capture is a real state and not its creation.
-					CreatedInner = NewObject<UAIAssistantAgentUndoTestObject>(
+					CreatedInner = NewObject<UAgentUndoTestObject>(
 						Created, TEXT("CreatedInner"));
 					CreatedInner->SetFlags(RF_Transactional);
 					CreatedInner->Modify();
@@ -1306,7 +1315,7 @@ namespace UE::AIAssistant
 				const FString CreatedPath = Created->GetPathName();
 				const FString CreatedInnerPath = CreatedInner->GetPathName();
 
-				const FAgentToolCallRollback Rollback = Manager->AbortToolCall(TEXT("conv-1-call"));
+				const FAgentToolCallRollback Rollback = Recorder->AbortToolCall(TEXT("conv-1-call"));
 
 				TestTrue(TEXT("CreatedKept"), IsValid(Created));
 				TestTrue(TEXT("InnerKept"), IsValid(CreatedInner));
@@ -1339,15 +1348,15 @@ namespace UE::AIAssistant
 				// already recorded as created by the time this call saves it.
 				const FScopedAssetPackage AssetPackage;
 				if (!TestTrue(TEXT("Opened"),
-					Manager->BeginToolCall(
+					Recorder->BeginToolCall(
 						TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue())
 					|| !TestTrue(TEXT("OpenedOther"),
-						Manager->BeginToolCall(
+						Recorder->BeginToolCall(
 							TEXT("conv-2-call"), TEXT("conv-2"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
-				UAIAssistantAgentUndoTestObject* Created = nullptr;
+				UAgentUndoTestObject* Created = nullptr;
 				EditInSpan(TEXT("conv-1-call"), [&AssetPackage, &Created]
 				{
 					Created = NewCreatedAsset(*AssetPackage);
@@ -1361,7 +1370,7 @@ namespace UE::AIAssistant
 					Created->ClearFlags(RF_Public | RF_Standalone);
 					Created->MarkAsGarbage();
 				};
-				Manager->AbortToolCall(TEXT("conv-2-call"));
+				Recorder->AbortToolCall(TEXT("conv-2-call"));
 				EditInSpan(TEXT("conv-1-call"), [&AssetPackage, &Created]
 				{
 					// What a save leaves on the package and on the asset it writes.
@@ -1370,7 +1379,7 @@ namespace UE::AIAssistant
 				});
 				const FString CreatedPath = Created->GetPathName();
 
-				const FAgentToolCallRollback Rollback = Manager->AbortToolCall(TEXT("conv-1-call"));
+				const FAgentToolCallRollback Rollback = Recorder->AbortToolCall(TEXT("conv-1-call"));
 
 				TestTrue(TEXT("CreatedKept"), IsValid(Created));
 				TestTrue(TEXT("ReportsTheAssetNotRolledBack"), Rollback.Reports.ContainsByPredicate(
@@ -1386,15 +1395,15 @@ namespace UE::AIAssistant
 				// A widget added to an existing widget tree is one of these: a retry
 				// that adds it again by name must not find the destroyed one there.
 				if (!TestTrue(TEXT("Opened"),
-					Manager->BeginToolCall(
+					Recorder->BeginToolCall(
 						TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
-				UAIAssistantAgentUndoTestObject* Created = nullptr;
+				UAgentUndoTestObject* Created = nullptr;
 				EditInSpan(TEXT("conv-1-call"), [this, &Created]
 				{
-					Created = NewObject<UAIAssistantAgentUndoTestObject>(
+					Created = NewObject<UAgentUndoTestObject>(
 						Object.Get(), TEXT("CreatedChild"), RF_Transactional);
 				});
 				if (!TestNotNull(TEXT("Created"), Created) || !Created)
@@ -1403,7 +1412,8 @@ namespace UE::AIAssistant
 				}
 				const FString CreatedPath = Created->GetPathName();
 
-				const FAgentToolCallRollback Rollback = Manager->AbortToolCall(TEXT("conv-1-call"));
+				const FAgentToolCallRollback Rollback =
+					Recorder->AbortToolCall(TEXT("conv-1-call"));
 
 				TestTrue(TEXT("ReportsTheNameFree"), Rollback.Reports.ContainsByPredicate(
 					[&CreatedPath](const FAgentRecordRestoreReport& Report)
@@ -1423,15 +1433,15 @@ namespace UE::AIAssistant
 			{
 				// Finalizing a call flushes every open call's creations, often
 				// before an object is made transactional after construction.
-				if (!TestTrue(TEXT("Opened"), Manager->BeginToolCall(
+				if (!TestTrue(TEXT("Opened"), Recorder->BeginToolCall(
 					TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
-				UAIAssistantAgentUndoTestObject* Created = nullptr;
+				UAgentUndoTestObject* Created = nullptr;
 				EditInSpan(TEXT("conv-1-call"), [&Created]
 				{
-					Created = NewObject<UAIAssistantAgentUndoTestObject>(GetTransientPackage());
+					Created = NewObject<UAgentUndoTestObject>(GetTransientPackage());
 				});
 				if (!TestTrue(TEXT("OtherCommitted"), CommitOneMutation(TEXT("conv-2"))))
 				{
@@ -1442,7 +1452,7 @@ namespace UE::AIAssistant
 					Created->SetFlags(RF_Transactional);
 				});
 
-				Manager->AbortToolCall(TEXT("conv-1-call"));
+				Recorder->AbortToolCall(TEXT("conv-1-call"));
 
 				TestFalse(TEXT("CreatedDestroyed"), IsValid(Created));
 			});
@@ -1453,15 +1463,15 @@ namespace UE::AIAssistant
 				// The reset keeps everything the call did before it, this creation too.
 				AddExpectedError(TEXT("cancelled the transaction this span opened"),
 					EAutomationExpectedErrorFlags::Contains, 1);
-				if (!TestTrue(TEXT("Opened"), Manager->BeginToolCall(
+				if (!TestTrue(TEXT("Opened"), Recorder->BeginToolCall(
 					TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
-				UAIAssistantAgentUndoTestObject* Created = nullptr;
+				UAgentUndoTestObject* Created = nullptr;
 				EditInSpan(TEXT("conv-1-call"), [this, &Created]
 				{
-					Created = NewObject<UAIAssistantAgentUndoTestObject>(GetTransientPackage());
+					Created = NewObject<UAgentUndoTestObject>(GetTransientPackage());
 					ResetCaptureBuffer(TEXT("conv-1-call"));
 				});
 				EditInSpan(TEXT("conv-1-call"), [Created]
@@ -1469,7 +1479,7 @@ namespace UE::AIAssistant
 					Created->SetFlags(RF_Transactional);
 				});
 
-				Manager->AbortToolCall(TEXT("conv-1-call"));
+				Recorder->AbortToolCall(TEXT("conv-1-call"));
 
 				TestTrue(TEXT("CreatedKept"), IsValid(Created));
 			});
@@ -1478,23 +1488,23 @@ namespace UE::AIAssistant
 				"transactional later"), [this]
 			{
 				// Destroying the outer would take the inner, and the kept edit to it, along.
-				if (!TestTrue(TEXT("CreatorOpened"), Manager->BeginToolCall(
+				if (!TestTrue(TEXT("CreatorOpened"), Recorder->BeginToolCall(
 					TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
-				UAIAssistantAgentUndoTestObject* Outer = nullptr;
-				UAIAssistantAgentUndoTestObject* Inner = nullptr;
+				UAgentUndoTestObject* Outer = nullptr;
+				UAgentUndoTestObject* Inner = nullptr;
 				EditInSpan(TEXT("conv-1-call"), [&Outer, &Inner]
 				{
-					Outer = NewObject<UAIAssistantAgentUndoTestObject>(GetTransientPackage());
-					Inner = NewObject<UAIAssistantAgentUndoTestObject>(
+					Outer = NewObject<UAgentUndoTestObject>(GetTransientPackage());
+					Inner = NewObject<UAgentUndoTestObject>(
 						Outer, NAME_None, RF_Transactional);
 				});
-				if (!TestTrue(TEXT("EditorOpened"), Manager->BeginToolCall(
+				if (!TestTrue(TEXT("EditorOpened"), Recorder->BeginToolCall(
 					TEXT("conv-2-call"), TEXT("conv-2"), TEXT("test-tool")).HasValue()))
 				{
-					Manager->DiscardToolCall(TEXT("conv-1-call"));
+					Recorder->DiscardToolCall(TEXT("conv-1-call"));
 					return;
 				}
 				EditInSpan(TEXT("conv-2-call"), [Inner]
@@ -1502,13 +1512,13 @@ namespace UE::AIAssistant
 					Inner->Modify();
 					Inner->IntValue = 7;
 				});
-				Manager->DiscardToolCall(TEXT("conv-2-call"));
+				Recorder->DiscardToolCall(TEXT("conv-2-call"));
 				EditInSpan(TEXT("conv-1-call"), [Outer]
 				{
 					Outer->SetFlags(RF_Transactional);
 				});
 
-				Manager->AbortToolCall(TEXT("conv-1-call"));
+				Recorder->AbortToolCall(TEXT("conv-1-call"));
 
 				TestTrue(TEXT("OuterKept"), IsValid(Outer));
 				TestEqual(TEXT("KeptEdit"), Inner->IntValue, 7);
@@ -1520,7 +1530,7 @@ namespace UE::AIAssistant
 				// A creation between spans belongs to whoever was editing then,
 				// so rollback must leave it alone.
 				if (!TestTrue(TEXT("Opened"),
-					Manager->BeginToolCall(TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
+					Recorder->BeginToolCall(TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
@@ -1529,11 +1539,11 @@ namespace UE::AIAssistant
 					Object->Modify();
 					MutateState();
 				});
-				UAIAssistantAgentUndoTestObject* BetweenSpans =
-					NewObject<UAIAssistantAgentUndoTestObject>(
+				UAgentUndoTestObject* BetweenSpans =
+					NewObject<UAgentUndoTestObject>(
 						GetTransientPackage(), NAME_None, RF_Transactional);
 
-				(void)Manager->AbortToolCall(TEXT("conv-1-call"));
+				(void)Recorder->AbortToolCall(TEXT("conv-1-call"));
 
 				(void)TestTrue(TEXT("BetweenSpansKept"), IsValid(BetweenSpans));
 				ExpectInitialState();
@@ -1544,27 +1554,27 @@ namespace UE::AIAssistant
 				// Every open call's tracker sees every creation, so the one whose
 				// buffer is installed has to be the only one that claims it.
 				if (!TestTrue(TEXT("Opened1"),
-					Manager->BeginToolCall(TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
+					Recorder->BeginToolCall(TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
 				if (!TestTrue(TEXT("Opened2"),
-					Manager->BeginToolCall(TEXT("conv-2-call"), TEXT("conv-2"), TEXT("other-tool")).HasValue()))
+					Recorder->BeginToolCall(TEXT("conv-2-call"), TEXT("conv-2"), TEXT("other-tool")).HasValue()))
 				{
 					return;
 				}
-				UAIAssistantAgentUndoTestObject* SecondCallsObject = nullptr;
+				UAgentUndoTestObject* SecondCallsObject = nullptr;
 				EditInSpan(TEXT("conv-2-call"), [&SecondCallsObject]
 				{
-					SecondCallsObject = NewObject<UAIAssistantAgentUndoTestObject>(
+					SecondCallsObject = NewObject<UAgentUndoTestObject>(
 						GetTransientPackage(), NAME_None, RF_Transactional);
 				});
 
-				(void)Manager->AbortToolCall(TEXT("conv-1-call"));
+				(void)Recorder->AbortToolCall(TEXT("conv-1-call"));
 
 				(void)TestTrue(
 					TEXT("OtherCallsObjectKept"), IsValid(SecondCallsObject));
-				Manager->DiscardToolCall(TEXT("conv-2-call"));
+				Recorder->DiscardToolCall(TEXT("conv-2-call"));
 			});
 
 			It(TEXT("skips a record a call that captured later has committed when aborted"), [this]
@@ -1582,10 +1592,10 @@ namespace UE::AIAssistant
 				{
 					return;
 				}
-				Manager->FinalizeToolCall(TEXT("second-call"));
+				Recorder->FinalizeToolCall(TEXT("second-call"));
 
 				ExpectSingleOutcome(
-					Manager->AbortToolCall(TEXT("first-call")).Reports,
+					Recorder->AbortToolCall(TEXT("first-call")).Reports,
 					EAgentRecordRestoreOutcome::SkippedSuperseded);
 				TestEqual(TEXT("CommittedEditKept"), Object->IntValue, 20);
 			});
@@ -1605,10 +1615,10 @@ namespace UE::AIAssistant
 				{
 					return;
 				}
-				Manager->FinalizeToolCall(TEXT("first-call"));
+				Recorder->FinalizeToolCall(TEXT("first-call"));
 
 				ExpectSingleOutcome(
-					Manager->AbortToolCall(TEXT("second-call")).Reports,
+					Recorder->AbortToolCall(TEXT("second-call")).Reports,
 					EAgentRecordRestoreOutcome::Restored);
 				TestEqual(TEXT("CommittedEditKept"), Object->IntValue, 10);
 			});
@@ -1631,10 +1641,10 @@ namespace UE::AIAssistant
 					Object->Modify();
 					Object->IntValue = 30;
 				});
-				Manager->FinalizeToolCall(TEXT("other-call"));
+				Recorder->FinalizeToolCall(TEXT("other-call"));
 
 				ExpectSingleOutcome(
-					Manager->AbortToolCall(TEXT("aborted-call")).Reports,
+					Recorder->AbortToolCall(TEXT("aborted-call")).Reports,
 					EAgentRecordRestoreOutcome::SkippedSuperseded);
 				TestEqual(TEXT("OtherCallsSecondEditKept"), Object->IntValue, 30);
 			});
@@ -1653,10 +1663,10 @@ namespace UE::AIAssistant
 				}
 
 				ExpectSingleOutcome(
-					Manager->AbortToolCall(TEXT("first-call")).Reports,
+					Recorder->AbortToolCall(TEXT("first-call")).Reports,
 					EAgentRecordRestoreOutcome::SkippedSuperseded);
 				TestEqual(TEXT("InFlightEditKept"), Object->IntValue, 20);
-				Manager->DiscardToolCall(TEXT("second-call"));
+				Recorder->DiscardToolCall(TEXT("second-call"));
 			});
 
 			It(TEXT("keeps an object it created once a later call has captured it when aborted"),
@@ -1665,7 +1675,7 @@ namespace UE::AIAssistant
 				// What a call creates is recorded when its tracker flushes, but it
 				// was created before the later call captured it, and that order is
 				// what decides whether destroying it would wipe the later edit.
-				UAIAssistantAgentUndoTestObject* Created =
+				UAgentUndoTestObject* Created =
 					BeginCallCreatingObject(TEXT("first-call"), TEXT("conv-1"));
 				if (!TestNotNull(TEXT("Created"), Created))
 				{
@@ -1676,10 +1686,10 @@ namespace UE::AIAssistant
 				{
 					return;
 				}
-				Manager->FinalizeToolCall(TEXT("second-call"));
+				Recorder->FinalizeToolCall(TEXT("second-call"));
 
 				ExpectSingleOutcome(
-					Manager->AbortToolCall(TEXT("first-call")).Reports,
+					Recorder->AbortToolCall(TEXT("first-call")).Reports,
 					EAgentRecordRestoreOutcome::SkippedSuperseded);
 				TestTrue(TEXT("CreatedKept"), IsValid(Created));
 			});
@@ -1690,7 +1700,7 @@ namespace UE::AIAssistant
 				// The second edit records the object after the later call did.
 				// The record is a creation all the same, so it orders by when the
 				// object was created, which is still before the later capture.
-				UAIAssistantAgentUndoTestObject* Created =
+				UAgentUndoTestObject* Created =
 					BeginCallCreatingObject(TEXT("first-call"), TEXT("conv-1"));
 				if (!TestNotNull(TEXT("Created"), Created))
 				{
@@ -1701,7 +1711,7 @@ namespace UE::AIAssistant
 				{
 					return;
 				}
-				Manager->FinalizeToolCall(TEXT("second-call"));
+				Recorder->FinalizeToolCall(TEXT("second-call"));
 				EditInSpan(TEXT("first-call"), [Created]
 				{
 					Created->Modify();
@@ -1709,7 +1719,7 @@ namespace UE::AIAssistant
 				});
 
 				ExpectSingleOutcome(
-					Manager->AbortToolCall(TEXT("first-call")).Reports,
+					Recorder->AbortToolCall(TEXT("first-call")).Reports,
 					EAgentRecordRestoreOutcome::SkippedSuperseded);
 				TestTrue(TEXT("CreatedKept"), IsValid(Created));
 			});
@@ -1721,31 +1731,31 @@ namespace UE::AIAssistant
 				// closes. Destroying this call's object would take the capturing
 				// call's inner with it, leaving that call a record it can never
 				// account for.
-				UAIAssistantAgentUndoTestObject* CreatedOuter =
+				UAgentUndoTestObject* CreatedOuter =
 					BeginCallCreatingObject(TEXT("first-call"), TEXT("conv-1"));
 				if (!TestNotNull(TEXT("CreatedOuter"), CreatedOuter))
 				{
 					return;
 				}
 				if (!TestTrue(TEXT("SecondBegan"),
-					Manager->BeginToolCall(
+					Recorder->BeginToolCall(
 						TEXT("second-call"), TEXT("conv-2"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
-				UAIAssistantAgentUndoTestObject* CapturingCallsInner = nullptr;
+				UAgentUndoTestObject* CapturingCallsInner = nullptr;
 				EditInSpan(TEXT("second-call"), [&CapturingCallsInner, CreatedOuter]
 				{
-					CapturingCallsInner = NewObject<UAIAssistantAgentUndoTestObject>(CreatedOuter);
+					CapturingCallsInner = NewObject<UAgentUndoTestObject>(CreatedOuter);
 					CapturingCallsInner->SetFlags(RF_Transactional);
 				});
 
 				ExpectSingleOutcome(
-					Manager->AbortToolCall(TEXT("first-call")).Reports,
+					Recorder->AbortToolCall(TEXT("first-call")).Reports,
 					EAgentRecordRestoreOutcome::SkippedSuperseded);
 				TestTrue(TEXT("CreatedOuterAlive"), IsValid(CreatedOuter));
 				TestTrue(TEXT("CapturingCallsInnerAlive"), IsValid(CapturingCallsInner));
-				Manager->DiscardToolCall(TEXT("second-call"));
+				Recorder->DiscardToolCall(TEXT("second-call"));
 			});
 
 			It(TEXT("queues an entry and keeps the modifications when committed"), [this]
@@ -1753,27 +1763,27 @@ namespace UE::AIAssistant
 				if (!TestTrue(TEXT("Committed"), CommitOneMutation(TEXT("conv-1")))) return;
 
 				ExpectMutatedState();
-				(void)TestEqual(TEXT("EntryCount"), Manager->GetEntryCount(TEXT("conv-1")), 1);
+				(void)TestEqual(TEXT("EntryCount"), Recorder->GetEntryCount(TEXT("conv-1")), 1);
 				(void)TestEqual(
-					TEXT("OtherConversationEmpty"), Manager->GetEntryCount(TEXT("conv-2")), 0);
+					TEXT("OtherConversationEmpty"), Recorder->GetEntryCount(TEXT("conv-2")), 0);
 			});
 
 			It(TEXT("queues nothing when a window with no modifications is committed"), [this]
 			{
 				if (!TestTrue(TEXT("Opened"),
-					Manager->BeginToolCall(TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
+					Recorder->BeginToolCall(TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
-				Manager->FinalizeToolCall(TEXT("conv-1-call"));
-				(void)TestEqual(TEXT("EntryCount"), Manager->GetEntryCount(TEXT("conv-1")), 0);
+				Recorder->FinalizeToolCall(TEXT("conv-1-call"));
+				(void)TestEqual(TEXT("EntryCount"), Recorder->GetEntryCount(TEXT("conv-1")), 0);
 			});
 
 			It(TEXT("queues nothing when the window only saved an object it left unchanged"), [this]
 			{
 				const FString CallId = CallIdFor(TEXT("conv-1"));
 				if (!TestTrue(TEXT("Opened"),
-					Manager->BeginToolCall(CallId, TEXT("conv-1"), TEXT("test-tool")).HasValue()))
+					Recorder->BeginToolCall(CallId, TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
@@ -1782,28 +1792,28 @@ namespace UE::AIAssistant
 					Object->Modify();
 				});
 
-				Manager->FinalizeToolCall(CallId);
+				Recorder->FinalizeToolCall(CallId);
 
-				TestEqual(TEXT("EntryCount"), Manager->GetEntryCount(TEXT("conv-1")), 0);
+				TestEqual(TEXT("EntryCount"), Recorder->GetEntryCount(TEXT("conv-1")), 0);
 			});
 
 			It(TEXT("queues nothing for an unchanged object saved in a clean package"),
 				[this]
 			{
 				UPackage* Package = CreatePackage(*FString::Printf(
-					TEXT("/Temp/AgentUndoManagerSpec/Clean_%ls"),
+					TEXT("/Temp/AgentUndoRecorderSpec/Clean_%ls"),
 					*FGuid::NewGuid().ToString(EGuidFormats::Digits)));
 				if (!TestNotNull(TEXT("Package"), Package))
 				{
 					return;
 				}
-				TStrongObjectPtr<UAIAssistantAgentUndoTestObject> ObjectInPackage(
-					NewObject<UAIAssistantAgentUndoTestObject>(Package));
+				TStrongObjectPtr<UAgentUndoTestObject> ObjectInPackage(
+					NewObject<UAgentUndoTestObject>(Package));
 				ObjectInPackage->SetFlags(RF_Transactional);
 				Package->SetDirtyFlag(false);
 				const FString CallId = CallIdFor(TEXT("conv-1"));
 				if (!TestTrue(TEXT("Opened"),
-					Manager->BeginToolCall(CallId, TEXT("conv-1"), TEXT("test-tool")).HasValue()))
+					Recorder->BeginToolCall(CallId, TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
@@ -1813,13 +1823,13 @@ namespace UE::AIAssistant
 				});
 				const bool bPackageDirtied = Package->IsDirty();
 
-				Manager->FinalizeToolCall(CallId);
+				Recorder->FinalizeToolCall(CallId);
 
 				TestTrue(TEXT("PackageDirtied"), bPackageDirtied);
-				TestEqual(TEXT("EntryCount"), Manager->GetEntryCount(TEXT("conv-1")), 0);
+				TestEqual(TEXT("EntryCount"), Recorder->GetEntryCount(TEXT("conv-1")), 0);
 				TestTrue(
 					TEXT("NoPackagesReported"),
-					Manager->GetTouchedPackageNames(TEXT("conv-1")).IsEmpty());
+					Recorder->GetTouchedPackageNames(TEXT("conv-1")).IsEmpty());
 				Package->SetDirtyFlag(false);
 			});
 
@@ -1828,19 +1838,19 @@ namespace UE::AIAssistant
 			{
 				// As an editing library does when it changes an asset without Modify().
 				UPackage* Package = CreatePackage(*FString::Printf(
-					TEXT("/Temp/AgentUndoManagerSpec/Dirtied_%ls"),
+					TEXT("/Temp/AgentUndoRecorderSpec/Dirtied_%ls"),
 					*FGuid::NewGuid().ToString(EGuidFormats::Digits)));
 				if (!TestNotNull(TEXT("Package"), Package))
 				{
 					return;
 				}
-				TStrongObjectPtr<UAIAssistantAgentUndoTestObject> ObjectInPackage(
-					NewObject<UAIAssistantAgentUndoTestObject>(Package));
+				TStrongObjectPtr<UAgentUndoTestObject> ObjectInPackage(
+					NewObject<UAgentUndoTestObject>(Package));
 				ObjectInPackage->SetFlags(RF_Transactional);
 				Package->SetDirtyFlag(false);
 				const FString CallId = CallIdFor(TEXT("conv-1"));
 				if (!TestTrue(TEXT("Opened"),
-					Manager->BeginToolCall(CallId, TEXT("conv-1"), TEXT("test-tool")).HasValue()))
+					Recorder->BeginToolCall(CallId, TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
@@ -1849,12 +1859,12 @@ namespace UE::AIAssistant
 					ObjectInPackage->MarkPackageDirty();
 				});
 
-				Manager->FinalizeToolCall(CallId);
+				Recorder->FinalizeToolCall(CallId);
 
-				TestEqual(TEXT("EntryCount"), Manager->GetEntryCount(TEXT("conv-1")), 1);
+				TestEqual(TEXT("EntryCount"), Recorder->GetEntryCount(TEXT("conv-1")), 1);
 				TestTrue(
 					TEXT("PackageReported"),
-					Manager->GetTouchedPackageNames(TEXT("conv-1")).Contains(
+					Recorder->GetTouchedPackageNames(TEXT("conv-1")).Contains(
 						Package->GetName()));
 				Package->SetDirtyFlag(false);
 			});
@@ -1871,7 +1881,7 @@ namespace UE::AIAssistant
 					return;
 				}
 
-				TestEqual(TEXT("EntryCount"), Manager->GetEntryCount(TEXT("conv-1")), 1);
+				TestEqual(TEXT("EntryCount"), Recorder->GetEntryCount(TEXT("conv-1")), 1);
 			});
 
 			It(TEXT("keeps a record whose object a later call put back to its captured state"),
@@ -1891,13 +1901,13 @@ namespace UE::AIAssistant
 					return;
 				}
 
-				Manager->FinalizeToolCall(TEXT("first-call"));
-				TestEqual(TEXT("EntryCount"), Manager->GetEntryCount(TEXT("conv-1")), 1);
-				Manager->FinalizeToolCall(TEXT("second-call"));
-				TestEqual(TEXT("BothEntriesQueued"), Manager->GetEntryCount(TEXT("conv-1")), 2);
-				TestTrue(TEXT("SecondUndone"), Manager->UndoLastEntry(TEXT("conv-1")).IsSet());
+				Recorder->FinalizeToolCall(TEXT("first-call"));
+				TestEqual(TEXT("EntryCount"), Recorder->GetEntryCount(TEXT("conv-1")), 1);
+				Recorder->FinalizeToolCall(TEXT("second-call"));
+				TestEqual(TEXT("BothEntriesQueued"), Recorder->GetEntryCount(TEXT("conv-1")), 2);
+				TestTrue(TEXT("SecondUndone"), Recorder->UndoLastEntry(TEXT("conv-1")).IsSet());
 				TestEqual(TEXT("SecondCallsEditRestored"), Object->IntValue, 10);
-				TestTrue(TEXT("FirstUndone"), Manager->UndoLastEntry(TEXT("conv-1")).IsSet());
+				TestTrue(TEXT("FirstUndone"), Recorder->UndoLastEntry(TEXT("conv-1")).IsSet());
 
 				TestEqual(TEXT("OriginalValueRestored"), Object->IntValue, 1);
 			});
@@ -1905,20 +1915,20 @@ namespace UE::AIAssistant
 			It(TEXT("refuses to capture twice under one tool call id"), [this]
 			{
 				if (!TestTrue(TEXT("Opened"),
-					Manager->BeginToolCall(TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
+					Recorder->BeginToolCall(TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
 				(void)TestTrue(
 					TEXT("SecondOpenFails"),
-					Manager->BeginToolCall(TEXT("conv-1-call"), TEXT("conv-1"), TEXT("other-tool")).HasError());
-				(void)Manager->AbortToolCall(TEXT("conv-1-call"));
+					Recorder->BeginToolCall(TEXT("conv-1-call"), TEXT("conv-1"), TEXT("other-tool")).HasError());
+				(void)Recorder->AbortToolCall(TEXT("conv-1-call"));
 			});
 
 			It(TEXT("discards the open window without rolling back or queueing anything"), [this]
 			{
 				if (!TestTrue(TEXT("Opened"),
-					Manager->BeginToolCall(TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
+					Recorder->BeginToolCall(TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
@@ -1928,12 +1938,13 @@ namespace UE::AIAssistant
 					MutateState();
 				});
 
-				Manager->DiscardToolCall(TEXT("conv-1-call"));
+				Recorder->DiscardToolCall(TEXT("conv-1-call"));
 
-				(void)TestFalse(TEXT("WindowClosed"), Manager->IsToolCallOpen(TEXT("conv-1-call")));
+				(void)TestFalse(TEXT("WindowClosed"),
+					Recorder->IsToolCallOpen(TEXT("conv-1-call")));
 				ExpectMutatedState();
 				(void)TestEqual(
-					TEXT("NothingQueued"), Manager->GetEntryCount(TEXT("conv-1")), 0);
+					TEXT("NothingQueued"), Recorder->GetEntryCount(TEXT("conv-1")), 0);
 			});
 		});
 
@@ -1944,7 +1955,7 @@ namespace UE::AIAssistant
 				// Handed out, not installed: whoever runs the call's spans is
 				// what puts it at GEditor->Trans.
 				if (!TestTrue(TEXT("Began"),
-					Manager->BeginToolCall(
+					Recorder->BeginToolCall(
 						TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
@@ -1952,20 +1963,20 @@ namespace UE::AIAssistant
 
 				TestTrue(
 					TEXT("BufferReturned"),
-					Manager->GetCaptureBuffer(TEXT("conv-1-call")).IsValid());
+					Recorder->GetCaptureBuffer(TEXT("conv-1-call")).IsValid());
 				TestNotEqual(
-					TEXT("NotInstalledByTheManager"),
-					Manager->GetCaptureBuffer(TEXT("conv-1-call")).Get(),
+					TEXT("NotInstalledByTheRecorder"),
+					Recorder->GetCaptureBuffer(TEXT("conv-1-call")).Get(),
 					GEditor ? ToRawPtr(GEditor->Trans) : nullptr);
 
-				Manager->DiscardToolCall(TEXT("conv-1-call"));
+				Recorder->DiscardToolCall(TEXT("conv-1-call"));
 			});
 
 			It(TEXT("names nothing for a call that is not capturing"), [this]
 			{
 				TestFalse(
 					TEXT("NoBuffer"),
-					Manager->GetCaptureBuffer(TEXT("conv-1-call")).IsValid());
+					Recorder->GetCaptureBuffer(TEXT("conv-1-call")).IsValid());
 			});
 
 			It(TEXT("names nothing once the call is finalized"), [this]
@@ -1977,7 +1988,7 @@ namespace UE::AIAssistant
 
 				TestFalse(
 					TEXT("NoBuffer"),
-					Manager->GetCaptureBuffer(TEXT("conv-1-call")).IsValid());
+					Recorder->GetCaptureBuffer(TEXT("conv-1-call")).IsValid());
 			});
 
 			It(TEXT("kills the handle taken during a window when that window closes"), [this]
@@ -1987,18 +1998,18 @@ namespace UE::AIAssistant
 				// would land in a buffer wired to no store, or worse to the next
 				// window's.
 				if (!TestTrue(TEXT("Opened"),
-					Manager->BeginToolCall(TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
+					Recorder->BeginToolCall(TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
 				const TWeakObjectPtr<UTransactor> HandleFromFirstWindow =
-					Manager->GetCaptureBuffer(TEXT("conv-1-call"));
+					Recorder->GetCaptureBuffer(TEXT("conv-1-call"));
 				if (!TestTrue(TEXT("HandleTaken"), HandleFromFirstWindow.IsValid()))
 				{
 					return;
 				}
 
-				Manager->DiscardToolCall(TEXT("conv-1-call"));
+				Recorder->DiscardToolCall(TEXT("conv-1-call"));
 
 				TestFalse(TEXT("HandleDead"), HandleFromFirstWindow.IsValid());
 			});
@@ -2009,24 +2020,24 @@ namespace UE::AIAssistant
 				// would let a call that outlived its window record into the next
 				// window's store, under another conversation and tool call.
 				if (!TestTrue(TEXT("OpenedFirst"),
-					Manager->BeginToolCall(TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
+					Recorder->BeginToolCall(TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
-				const TWeakObjectPtr<UTransactor> FirstBuffer = Manager->GetCaptureBuffer(TEXT("conv-1-call"));
-				Manager->DiscardToolCall(TEXT("conv-1-call"));
+				const TWeakObjectPtr<UTransactor> FirstBuffer = Recorder->GetCaptureBuffer(TEXT("conv-1-call"));
+				Recorder->DiscardToolCall(TEXT("conv-1-call"));
 
 				if (!TestTrue(TEXT("OpenedSecond"),
-					Manager->BeginToolCall(TEXT("conv-2-call"), TEXT("conv-2"), TEXT("test-tool")).HasValue()))
+					Recorder->BeginToolCall(TEXT("conv-2-call"), TEXT("conv-2"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
-				const TWeakObjectPtr<UTransactor> SecondBuffer = Manager->GetCaptureBuffer(TEXT("conv-2-call"));
+				const TWeakObjectPtr<UTransactor> SecondBuffer = Recorder->GetCaptureBuffer(TEXT("conv-2-call"));
 
 				TestTrue(TEXT("SecondBufferLive"), SecondBuffer.IsValid());
 				TestFalse(TEXT("FirstBufferDead"), FirstBuffer.IsValid());
 
-				Manager->DiscardToolCall(TEXT("conv-2-call"));
+				Recorder->DiscardToolCall(TEXT("conv-2-call"));
 			});
 		});
 
@@ -2037,11 +2048,11 @@ namespace UE::AIAssistant
 				if (!TestTrue(TEXT("Committed"), CommitOneMutation(TEXT("conv-1")))) return;
 
 				TOptional<TArray<FAgentRecordRestoreReport>> Reports =
-					Manager->UndoLastEntry(TEXT("conv-1"));
+					Recorder->UndoLastEntry(TEXT("conv-1"));
 
 				(void)TestTrue(TEXT("ReportsReturned"), Reports.IsSet());
 				ExpectInitialState();
-				(void)TestEqual(TEXT("EntryCount"), Manager->GetEntryCount(TEXT("conv-1")), 0);
+				(void)TestEqual(TEXT("EntryCount"), Recorder->GetEntryCount(TEXT("conv-1")), 0);
 			});
 
 			It(TEXT("skips a record a later conversation's entry still holds"), [this]
@@ -2062,7 +2073,7 @@ namespace UE::AIAssistant
 				}
 
 				TOptional<TArray<FAgentRecordRestoreReport>> Reports =
-					Manager->UndoLastEntry(TEXT("conv-1"));
+					Recorder->UndoLastEntry(TEXT("conv-1"));
 
 				if (TestTrue(TEXT("ReportsReturned"), Reports.IsSet())
 					&& TestEqual(TEXT("ReportCount"), Reports->Num(), 1))
@@ -2080,7 +2091,7 @@ namespace UE::AIAssistant
 				// names. A follow-up restoring in capture order ends at the
 				// pre-agent value instead, and this assertion is what will catch it.
 				TOptional<TArray<FAgentRecordRestoreReport>> NewerReports =
-					Manager->UndoLastEntry(TEXT("conv-2"));
+					Recorder->UndoLastEntry(TEXT("conv-2"));
 
 				if (TestTrue(TEXT("NewerUndone"), NewerReports.IsSet())
 					&& TestEqual(TEXT("NewerReportCount"), NewerReports->Num(), 1))
@@ -2109,11 +2120,11 @@ namespace UE::AIAssistant
 				{
 					return;
 				}
-				Manager->FinalizeToolCall(TEXT("second-call"));
-				Manager->FinalizeToolCall(TEXT("first-call"));
+				Recorder->FinalizeToolCall(TEXT("second-call"));
+				Recorder->FinalizeToolCall(TEXT("first-call"));
 
 				TOptional<TArray<FAgentRecordRestoreReport>> Reports =
-					Manager->UndoLastEntry(TEXT("conv-1"));
+					Recorder->UndoLastEntry(TEXT("conv-1"));
 
 				if (TestTrue(TEXT("ReportsReturned"), Reports.IsSet()))
 				{
@@ -2138,16 +2149,16 @@ namespace UE::AIAssistant
 				{
 					return;
 				}
-				Manager->FinalizeToolCall(TEXT("conv-2-call"));
+				Recorder->FinalizeToolCall(TEXT("conv-2-call"));
 				EditInSpan(TEXT("conv-1-call"), [this]
 				{
 					Object->Modify();
 					Object->IntValue = 30;
 				});
-				Manager->FinalizeToolCall(TEXT("conv-1-call"));
+				Recorder->FinalizeToolCall(TEXT("conv-1-call"));
 
 				TOptional<TArray<FAgentRecordRestoreReport>> Reports =
-					Manager->UndoLastEntry(TEXT("conv-2"));
+					Recorder->UndoLastEntry(TEXT("conv-2"));
 
 				if (TestTrue(TEXT("ReportsReturned"), Reports.IsSet()))
 				{
@@ -2171,11 +2182,11 @@ namespace UE::AIAssistant
 				{
 					return;
 				}
-				Manager->FinalizeToolCall(TEXT("conv-1-call"));
-				Manager->FinalizeToolCall(TEXT("conv-2-call"));
+				Recorder->FinalizeToolCall(TEXT("conv-1-call"));
+				Recorder->FinalizeToolCall(TEXT("conv-2-call"));
 
 				TOptional<TArray<FAgentRecordRestoreReport>> Reports =
-					Manager->UndoLastEntry(TEXT("conv-1"));
+					Recorder->UndoLastEntry(TEXT("conv-1"));
 
 				if (TestTrue(TEXT("ReportsReturned"), Reports.IsSet()))
 				{
@@ -2194,7 +2205,7 @@ namespace UE::AIAssistant
 				Object->IntValue = 7777;
 
 				TOptional<TArray<FAgentRecordRestoreReport>> Reports =
-					Manager->UndoLastEntry(TEXT("conv-1"));
+					Recorder->UndoLastEntry(TEXT("conv-1"));
 
 				if (TestTrue(TEXT("ReportsReturned"), Reports.IsSet())
 					&& TestEqual(TEXT("ReportCount"), Reports->Num(), 1))
@@ -2209,7 +2220,7 @@ namespace UE::AIAssistant
 			It(TEXT("returns unset for a conversation with no entries"), [this]
 			{
 				(void)TestFalse(
-					TEXT("NoEntries"), Manager->UndoLastEntry(TEXT("conv-none")).IsSet());
+					TEXT("NoEntries"), Recorder->UndoLastEntry(TEXT("conv-none")).IsSet());
 			});
 		});
 
@@ -2221,23 +2232,23 @@ namespace UE::AIAssistant
 				// rejected work has to be able to create the asset again by name.
 				const FScopedAssetPackage AssetPackage;
 				if (!TestTrue(TEXT("Opened"),
-					Manager->BeginToolCall(
+					Recorder->BeginToolCall(
 						TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
-				UAIAssistantAgentUndoTestObject* Created = nullptr;
+				UAgentUndoTestObject* Created = nullptr;
 				EditInSpan(TEXT("conv-1-call"), [&Created, &AssetPackage]
 				{
 					Created = NewCreatedAsset(*AssetPackage);
 				});
-				Manager->FinalizeToolCall(TEXT("conv-1-call"));
+				Recorder->FinalizeToolCall(TEXT("conv-1-call"));
 				if (!TestTrue(TEXT("CreatedKeptByCommit"), IsValid(Created)))
 				{
 					return;
 				}
 
-				Manager->UndoAllEntries(TEXT("conv-1"));
+				Recorder->UndoAllEntries(TEXT("conv-1"));
 
 				TestCreatedAssetReleased(*AssetPackage, *Created);
 			});
@@ -2251,16 +2262,16 @@ namespace UE::AIAssistant
 				const FString AssetCallId = TEXT("conv-1-asset-call");
 				const FString InnerCallId = TEXT("conv-1-inner-call");
 				if (!TestTrue(TEXT("OpenedAssetCall"),
-					Manager->BeginToolCall(
+					Recorder->BeginToolCall(
 						AssetCallId, TEXT("conv-1"), TEXT("test-tool")).HasValue())
 					|| !TestTrue(TEXT("OpenedInnerCall"),
-						Manager->BeginToolCall(
+						Recorder->BeginToolCall(
 							InnerCallId, TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
-				UAIAssistantAgentUndoTestObject* Created = nullptr;
-				UAIAssistantAgentUndoTestObject* CreatedInner = nullptr;
+				UAgentUndoTestObject* Created = nullptr;
+				UAgentUndoTestObject* CreatedInner = nullptr;
 				EditInSpan(AssetCallId, [&Created, &AssetPackage]
 				{
 					Created = NewCreatedAsset(*AssetPackage);
@@ -2271,24 +2282,24 @@ namespace UE::AIAssistant
 				}
 				EditInSpan(InnerCallId, [&Created, &CreatedInner]
 				{
-					CreatedInner = NewObject<UAIAssistantAgentUndoTestObject>(
+					CreatedInner = NewObject<UAgentUndoTestObject>(
 						Created, TEXT("CreatedInner"), RF_Transactional);
 				});
-				Manager->FinalizeToolCall(InnerCallId);
+				Recorder->FinalizeToolCall(InnerCallId);
 				EditInSpan(AssetCallId, [&AssetPackage, &Created]
 				{
 					// What a save leaves on the package and on the asset it writes.
 					AssetPackage->SetFlags(RF_WasLoaded | RF_LoadCompleted);
 					Created->SetFlags(RF_WasLoaded | RF_LoadCompleted);
 				});
-				Manager->FinalizeToolCall(AssetCallId);
+				Recorder->FinalizeToolCall(AssetCallId);
 				ON_SCOPE_EXIT
 				{
 					Created->ClearFlags(RF_Public | RF_Standalone);
 					Created->MarkAsGarbage();
 				};
 
-				Manager->UndoAllEntries(TEXT("conv-1"));
+				Recorder->UndoAllEntries(TEXT("conv-1"));
 
 				TestTrue(TEXT("CreatedKept"), IsValid(Created));
 				TestTrue(TEXT("InnerKept"), IsValid(CreatedInner));
@@ -2310,7 +2321,7 @@ namespace UE::AIAssistant
 				const int32 ValueAfterBoth = Object->IntValue;
 
 				TArray<FAgentRecordRestoreReport> Reports =
-					Manager->UndoAllEntries(TEXT("conv-1"));
+					Recorder->UndoAllEntries(TEXT("conv-1"));
 
 				if (TestEqual(TEXT("ReportCount"), Reports.Num(), 1))
 				{
@@ -2337,11 +2348,11 @@ namespace UE::AIAssistant
 				{
 					return;
 				}
-				Manager->FinalizeToolCall(TEXT("second-call"));
-				Manager->FinalizeToolCall(TEXT("first-call"));
+				Recorder->FinalizeToolCall(TEXT("second-call"));
+				Recorder->FinalizeToolCall(TEXT("first-call"));
 
 				TArray<FAgentRecordRestoreReport> Reports =
-					Manager->UndoAllEntries(TEXT("conv-1"));
+					Recorder->UndoAllEntries(TEXT("conv-1"));
 
 				if (TestEqual(TEXT("ReportCount"), Reports.Num(), 2))
 				{
@@ -2353,7 +2364,7 @@ namespace UE::AIAssistant
 						Reports[1].Outcome, EAgentRecordRestoreOutcome::Restored);
 				}
 				ExpectInitialState();
-				TestEqual(TEXT("QueueEmptied"), Manager->GetEntryCount(TEXT("conv-1")), 0);
+				TestEqual(TEXT("QueueEmptied"), Recorder->GetEntryCount(TEXT("conv-1")), 0);
 			});
 
 			It(TEXT("restores a record that a later-queued entry captured before it"),
@@ -2369,11 +2380,11 @@ namespace UE::AIAssistant
 				{
 					return;
 				}
-				Manager->FinalizeToolCall(TEXT("conv-1-call"));
-				Manager->FinalizeToolCall(TEXT("conv-2-call"));
+				Recorder->FinalizeToolCall(TEXT("conv-1-call"));
+				Recorder->FinalizeToolCall(TEXT("conv-2-call"));
 
 				ExpectSingleOutcome(
-					Manager->UndoAllEntries(TEXT("conv-1")),
+					Recorder->UndoAllEntries(TEXT("conv-1")),
 					EAgentRecordRestoreOutcome::Restored);
 				TestEqual(TEXT("OtherConversationsEditKept"), Object->IntValue, 10);
 			});
@@ -2384,7 +2395,7 @@ namespace UE::AIAssistant
 				// so a reject arriving mid-call must not restore over it.
 				if (!TestTrue(TEXT("Committed"), CommitOneMutation(TEXT("conv-1")))) return;
 				if (!TestTrue(TEXT("Opened"),
-					Manager->BeginToolCall(TEXT("conv-2-call"), TEXT("conv-2"), TEXT("test-tool")).HasValue()))
+					Recorder->BeginToolCall(TEXT("conv-2-call"), TEXT("conv-2"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
@@ -2395,7 +2406,7 @@ namespace UE::AIAssistant
 				});
 
 				TArray<FAgentRecordRestoreReport> Reports =
-					Manager->UndoAllEntries(TEXT("conv-1"));
+					Recorder->UndoAllEntries(TEXT("conv-1"));
 
 				if (TestEqual(TEXT("ReportCount"), Reports.Num(), 1))
 				{
@@ -2404,7 +2415,7 @@ namespace UE::AIAssistant
 						Reports[0].Outcome, EAgentRecordRestoreOutcome::SkippedSuperseded);
 				}
 				TestEqual(TEXT("InFlightEditKept"), Object->IntValue, 4242);
-				(void)Manager->AbortToolCall(TEXT("conv-2-call"));
+				(void)Recorder->AbortToolCall(TEXT("conv-2-call"));
 			});
 
 			It(TEXT("skips a created record the open window has built inside"), [this]
@@ -2414,34 +2425,34 @@ namespace UE::AIAssistant
 				// the component the window just added to it, leaving the window
 				// a record it can never account for.
 				if (!TestTrue(TEXT("Opened1"),
-					Manager->BeginToolCall(TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
+					Recorder->BeginToolCall(TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
-				UAIAssistantAgentUndoTestObject* CreatedOuter = nullptr;
+				UAgentUndoTestObject* CreatedOuter = nullptr;
 				EditInSpan(TEXT("conv-1-call"), [&CreatedOuter]
 				{
-					CreatedOuter = NewObject<UAIAssistantAgentUndoTestObject>(
+					CreatedOuter = NewObject<UAgentUndoTestObject>(
 						GetTransientPackage(), NAME_None, RF_Transactional);
 				});
-				Manager->FinalizeToolCall(TEXT("conv-1-call"));
+				Recorder->FinalizeToolCall(TEXT("conv-1-call"));
 
 				if (!TestTrue(TEXT("Opened2"),
-					Manager->BeginToolCall(TEXT("conv-2-call"), TEXT("conv-2"), TEXT("test-tool")).HasValue()))
+					Recorder->BeginToolCall(TEXT("conv-2-call"), TEXT("conv-2"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
-				UAIAssistantAgentUndoTestObject* WindowInner = nullptr;
+				UAgentUndoTestObject* WindowInner = nullptr;
 				// Made transactional after construction, so the engine does not
 				// save it into the window's transaction and only the tracker has it.
 				EditInSpan(TEXT("conv-2-call"), [&WindowInner, CreatedOuter]
 				{
-					WindowInner = NewObject<UAIAssistantAgentUndoTestObject>(CreatedOuter);
+					WindowInner = NewObject<UAgentUndoTestObject>(CreatedOuter);
 					WindowInner->SetFlags(RF_Transactional);
 				});
 
 				TArray<FAgentRecordRestoreReport> Reports =
-					Manager->UndoAllEntries(TEXT("conv-1"));
+					Recorder->UndoAllEntries(TEXT("conv-1"));
 
 				if (TestEqual(TEXT("ReportCount"), Reports.Num(), 1))
 				{
@@ -2451,7 +2462,7 @@ namespace UE::AIAssistant
 				}
 				TestTrue(TEXT("CreatedOuterAlive"), IsValid(CreatedOuter));
 				TestTrue(TEXT("WindowInnerAlive"), IsValid(WindowInner));
-				(void)Manager->DiscardToolCall(TEXT("conv-2-call"));
+				(void)Recorder->DiscardToolCall(TEXT("conv-2-call"));
 			});
 
 			It(TEXT("undoes every committed entry for a conversation and empties its queue"),
@@ -2460,14 +2471,14 @@ namespace UE::AIAssistant
 				if (!TestTrue(TEXT("Committed1"), CommitOneMutation(TEXT("conv-1")))) return;
 				SetInitialState();
 				if (!TestTrue(TEXT("Committed2"), CommitOneMutation(TEXT("conv-1")))) return;
-				(void)TestEqual(TEXT("TwoEntries"), Manager->GetEntryCount(TEXT("conv-1")), 2);
+				(void)TestEqual(TEXT("TwoEntries"), Recorder->GetEntryCount(TEXT("conv-1")), 2);
 
 				TArray<FAgentRecordRestoreReport> Reports =
-					Manager->UndoAllEntries(TEXT("conv-1"));
+					Recorder->UndoAllEntries(TEXT("conv-1"));
 
 				(void)TestTrue(TEXT("ReportsReturned"), Reports.Num() >= 1);
 				(void)TestEqual(
-					TEXT("QueueEmptied"), Manager->GetEntryCount(TEXT("conv-1")), 0);
+					TEXT("QueueEmptied"), Recorder->GetEntryCount(TEXT("conv-1")), 0);
 				ExpectInitialState();
 			});
 
@@ -2477,10 +2488,10 @@ namespace UE::AIAssistant
 				SetInitialState();
 				if (!TestTrue(TEXT("Committed2"), CommitOneMutation(TEXT("conv-2")))) return;
 
-				(void)Manager->UndoAllEntries(TEXT("conv-1"));
+				(void)Recorder->UndoAllEntries(TEXT("conv-1"));
 
-				(void)TestEqual(TEXT("Conv1Emptied"), Manager->GetEntryCount(TEXT("conv-1")), 0);
-				(void)TestEqual(TEXT("Conv2Kept"), Manager->GetEntryCount(TEXT("conv-2")), 1);
+				(void)TestEqual(TEXT("Conv1Emptied"), Recorder->GetEntryCount(TEXT("conv-1")), 0);
+				(void)TestEqual(TEXT("Conv2Kept"), Recorder->GetEntryCount(TEXT("conv-2")), 1);
 			});
 		});
 
@@ -2489,7 +2500,7 @@ namespace UE::AIAssistant
 			It(TEXT("notifies with the conversation id on commit and on undo"), [this]
 			{
 				TArray<FString> Notified;
-				Manager->SetOnEntriesChanged(
+				Recorder->SetOnEntriesChanged(
 					[&Notified](const TArray<FString>& ConversationIds)
 					{
 						Notified.Append(ConversationIds);
@@ -2502,14 +2513,14 @@ namespace UE::AIAssistant
 				(void)TestTrue(TEXT("NotifiedOnCommit"), Notified.Contains(TEXT("conv-1")));
 
 				Notified.Reset();
-				(void)Manager->UndoAllEntries(TEXT("conv-1"));
+				(void)Recorder->UndoAllEntries(TEXT("conv-1"));
 				(void)TestTrue(TEXT("NotifiedOnUndo"), Notified.Contains(TEXT("conv-1")));
 			});
 
 			It(TEXT("does not notify from the destructor while entries are dropped"), [this]
 			{
 				bool bNotified = false;
-				Manager->SetOnEntriesChanged(
+				Recorder->SetOnEntriesChanged(
 					[&bNotified](const TArray<FString>&)
 					{
 						bNotified = true;
@@ -2520,12 +2531,12 @@ namespace UE::AIAssistant
 				}
 				bNotified = false;
 
-				// Destroying the manager with queued entries must not call back
+				// Destroying the recorder with queued entries must not call back
 				// into a client that may itself be mid-teardown.
-				Manager.Reset();
+				Recorder.Reset();
 
 				(void)TestFalse(TEXT("NoTeardownNotify"), bNotified);
-				Manager = MakeUnique<FAgentUndoManager>();
+				Recorder = MakeUnique<FAgentUndoRecorder>();
 			});
 		});
 
@@ -2535,18 +2546,18 @@ namespace UE::AIAssistant
 			{
 				if (!TestTrue(TEXT("Committed"), CommitOneMutation(TEXT("conv-1")))) return;
 
-				FAgentUndoManagerTestAccessor::PreBeginPIE(*Manager);
+				FAgentUndoRecorderTestAccessor::PreBeginPIE(*Recorder);
 
-				(void)TestEqual(TEXT("EntryCount"), Manager->GetEntryCount(TEXT("conv-1")), 0);
+				(void)TestEqual(TEXT("EntryCount"), Recorder->GetEntryCount(TEXT("conv-1")), 0);
 			});
 
 			It(TEXT("drops queues when the map changes"), [this]
 			{
 				if (!TestTrue(TEXT("Committed"), CommitOneMutation(TEXT("conv-1")))) return;
 
-				FAgentUndoManagerTestAccessor::MapChange(*Manager);
+				FAgentUndoRecorderTestAccessor::MapChange(*Recorder);
 
-				(void)TestEqual(TEXT("EntryCount"), Manager->GetEntryCount(TEXT("conv-1")), 0);
+				(void)TestEqual(TEXT("EntryCount"), Recorder->GetEntryCount(TEXT("conv-1")), 0);
 			});
 
 			It(TEXT("drops queues before the editor cleanses the outgoing world"), [this]
@@ -2557,10 +2568,10 @@ namespace UE::AIAssistant
 				}
 
 				TStrongObjectPtr<UWorld> World(NewObject<UWorld>(GetTransientPackage()));
-				FAgentUndoManagerTestAccessor::PrepareToCleanse(*Manager, World.Get());
+				FAgentUndoRecorderTestAccessor::PrepareToCleanse(*Recorder, World.Get());
 
-				TestEqual(TEXT("EntryCount"), Manager->GetEntryCount(TEXT("conv-1")), 0);
-				TestTrue(TEXT("NoTouchedPackages"), Manager->GetTouchedPackageNames(TEXT("conv-1")).IsEmpty());
+				TestEqual(TEXT("EntryCount"), Recorder->GetEntryCount(TEXT("conv-1")), 0);
+				TestTrue(TEXT("NoTouchedPackages"), Recorder->GetTouchedPackageNames(TEXT("conv-1")).IsEmpty());
 			});
 
 			It(TEXT("keeps queues holding nothing in a sublevel the editor cleanses"), [this]
@@ -2572,9 +2583,9 @@ namespace UE::AIAssistant
 
 				TStrongObjectPtr<UWorld> World(NewObject<UWorld>(GetTransientPackage()));
 				TStrongObjectPtr<ULevel> Level(NewObject<ULevel>(World.Get()));
-				FAgentUndoManagerTestAccessor::PrepareToCleanse(*Manager, Level.Get());
+				FAgentUndoRecorderTestAccessor::PrepareToCleanse(*Recorder, Level.Get());
 
-				TestEqual(TEXT("EntryCount"), Manager->GetEntryCount(TEXT("conv-1")), 1);
+				TestEqual(TEXT("EntryCount"), Recorder->GetEntryCount(TEXT("conv-1")), 1);
 			});
 
 			It(TEXT("drops an entry holding an object in a sublevel the editor cleanses"), [this]
@@ -2586,9 +2597,9 @@ namespace UE::AIAssistant
 					return;
 				}
 
-				FAgentUndoManagerTestAccessor::PrepareToCleanse(*Manager, Sublevel.Level.Get());
+				FAgentUndoRecorderTestAccessor::PrepareToCleanse(*Recorder, Sublevel.Level.Get());
 
-				TestEqual(TEXT("EntryCount"), Manager->GetEntryCount(TEXT("conv-1")), 0);
+				TestEqual(TEXT("EntryCount"), Recorder->GetEntryCount(TEXT("conv-1")), 0);
 				TestEqual(TEXT("EditKept"), Sublevel.ObjectInLevel->IntValue, 4242);
 			});
 
@@ -2602,9 +2613,9 @@ namespace UE::AIAssistant
 					return;
 				}
 
-				FAgentUndoManagerTestAccessor::PrepareToCleanse(*Manager, Sublevel.Level.Get());
+				FAgentUndoRecorderTestAccessor::PrepareToCleanse(*Recorder, Sublevel.Level.Get());
 
-				TestEqual(TEXT("EntryCount"), Manager->GetEntryCount(TEXT("conv-1")), 0);
+				TestEqual(TEXT("EntryCount"), Recorder->GetEntryCount(TEXT("conv-1")), 0);
 			});
 
 			It(TEXT("drops only the entry holding an object in a cleansed sublevel"),
@@ -2621,10 +2632,10 @@ namespace UE::AIAssistant
 					return;
 				}
 
-				FAgentUndoManagerTestAccessor::PrepareToCleanse(*Manager, Sublevel.Level.Get());
+				FAgentUndoRecorderTestAccessor::PrepareToCleanse(*Recorder, Sublevel.Level.Get());
 
-				TestEqual(TEXT("SublevelEntryDropped"), Manager->GetEntryCount(TEXT("conv-1")), 0);
-				TestEqual(TEXT("OtherEntryKept"), Manager->GetEntryCount(TEXT("conv-2")), 1);
+				TestEqual(TEXT("SublevelEntryDropped"), Recorder->GetEntryCount(TEXT("conv-1")), 0);
+				TestEqual(TEXT("OtherEntryKept"), Recorder->GetEntryCount(TEXT("conv-2")), 1);
 			});
 
 			It(TEXT("discards an open window holding an object in a sublevel the editor cleanses"),
@@ -2638,9 +2649,9 @@ namespace UE::AIAssistant
 					return;
 				}
 
-				FAgentUndoManagerTestAccessor::PrepareToCleanse(*Manager, Sublevel.Level.Get());
+				FAgentUndoRecorderTestAccessor::PrepareToCleanse(*Recorder, Sublevel.Level.Get());
 
-				TestFalse(TEXT("WindowClosed"), Manager->IsToolCallOpen(TEXT("conv-1-call")));
+				TestFalse(TEXT("WindowClosed"), Recorder->IsToolCallOpen(TEXT("conv-1-call")));
 				TestEqual(TEXT("EditKept"), Sublevel.ObjectInLevel->IntValue, 7);
 			});
 
@@ -2654,9 +2665,10 @@ namespace UE::AIAssistant
 				{
 					return;
 				}
-				FAgentUndoManagerTestAccessor::PrepareToCleanse(*Manager, Sublevel.Level.Get());
+				FAgentUndoRecorderTestAccessor::PrepareToCleanse(*Recorder, Sublevel.Level.Get());
 
-				const FAgentToolCallRollback Rollback = Manager->AbortToolCall(TEXT("conv-1-call"));
+				const FAgentToolCallRollback Rollback =
+					Recorder->AbortToolCall(TEXT("conv-1-call"));
 
 				TestFalse(TEXT("ReasonGiven"), Rollback.CaptureDiscardedReason.IsEmpty());
 				const FString EditedPath = Sublevel.ObjectInLevel->GetPathName();
@@ -2678,7 +2690,7 @@ namespace UE::AIAssistant
 			It(TEXT("discards an open window whose creation lives in a cleansed sublevel"), [this]
 			{
 				const FCleansedSublevel Sublevel = MakeSublevel();
-				if (!TestTrue(TEXT("Began"), Manager->BeginToolCall(
+				if (!TestTrue(TEXT("Began"), Recorder->BeginToolCall(
 					TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
@@ -2687,21 +2699,21 @@ namespace UE::AIAssistant
 				// recorded only in the call's tracker.
 				EditInSpan(TEXT("conv-1-call"), [&Sublevel]
 				{
-					UAIAssistantAgentUndoTestObject* Created =
-						NewObject<UAIAssistantAgentUndoTestObject>(Sublevel.Level.Get());
+					UAgentUndoTestObject* Created =
+						NewObject<UAgentUndoTestObject>(Sublevel.Level.Get());
 					Created->SetFlags(RF_Transactional);
 				});
 
-				FAgentUndoManagerTestAccessor::PrepareToCleanse(*Manager, Sublevel.Level.Get());
+				FAgentUndoRecorderTestAccessor::PrepareToCleanse(*Recorder, Sublevel.Level.Get());
 
-				TestFalse(TEXT("WindowClosed"), Manager->IsToolCallOpen(TEXT("conv-1-call")));
+				TestFalse(TEXT("WindowClosed"), Recorder->IsToolCallOpen(TEXT("conv-1-call")));
 			});
 
 			It(TEXT("drops an entry holding the world of a sublevel the editor cleanses"), [this]
 			{
 				const FCleansedSublevel Sublevel = MakeSublevel();
 				Sublevel.World->SetFlags(RF_Transactional);
-				if (!TestTrue(TEXT("Began"), Manager->BeginToolCall(
+				if (!TestTrue(TEXT("Began"), Recorder->BeginToolCall(
 					TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
@@ -2710,15 +2722,15 @@ namespace UE::AIAssistant
 				{
 					Sublevel.World->Modify();
 				});
-				Manager->FinalizeToolCall(TEXT("conv-1-call"));
-				if (!TestEqual(TEXT("EntryQueued"), Manager->GetEntryCount(TEXT("conv-1")), 1))
+				Recorder->FinalizeToolCall(TEXT("conv-1-call"));
+				if (!TestEqual(TEXT("EntryQueued"), Recorder->GetEntryCount(TEXT("conv-1")), 1))
 				{
 					return;
 				}
 
-				FAgentUndoManagerTestAccessor::PrepareToCleanse(*Manager, Sublevel.Level.Get());
+				FAgentUndoRecorderTestAccessor::PrepareToCleanse(*Recorder, Sublevel.Level.Get());
 
-				TestEqual(TEXT("EntryCount"), Manager->GetEntryCount(TEXT("conv-1")), 0);
+				TestEqual(TEXT("EntryCount"), Recorder->GetEntryCount(TEXT("conv-1")), 0);
 			});
 
 			It(TEXT("notifies the conversation whose entry a sublevel cleanse drops"), [this]
@@ -2730,13 +2742,13 @@ namespace UE::AIAssistant
 					return;
 				}
 				TArray<FString> Notified;
-				Manager->SetOnEntriesChanged(
+				Recorder->SetOnEntriesChanged(
 					[&Notified](const TArray<FString>& ConversationIds)
 					{
 						Notified.Append(ConversationIds);
 					});
 
-				FAgentUndoManagerTestAccessor::PrepareToCleanse(*Manager, Sublevel.Level.Get());
+				FAgentUndoRecorderTestAccessor::PrepareToCleanse(*Recorder, Sublevel.Level.Get());
 
 				if (TestEqual(TEXT("NotifiedCount"), Notified.Num(), 1))
 				{
@@ -2763,12 +2775,12 @@ namespace UE::AIAssistant
 					Sublevel.ObjectInLevel->Modify();
 					Sublevel.ObjectInLevel->IntValue = 7;
 				});
-				Manager->FinalizeToolCall(TEXT("conv-2-call"));
+				Recorder->FinalizeToolCall(TEXT("conv-2-call"));
 
-				FAgentUndoManagerTestAccessor::PrepareToCleanse(*Manager, Sublevel.Level.Get());
+				FAgentUndoRecorderTestAccessor::PrepareToCleanse(*Recorder, Sublevel.Level.Get());
 
 				ExpectSingleOutcome(
-					Manager->UndoAllEntries(TEXT("conv-1")),
+					Recorder->UndoAllEntries(TEXT("conv-1")),
 					EAgentRecordRestoreOutcome::SkippedSuperseded);
 				TestEqual(TEXT("DroppedEntryValueKept"), Object->IntValue, 4242);
 			});
@@ -2792,11 +2804,11 @@ namespace UE::AIAssistant
 					Sublevel.ObjectInLevel->IntValue = 7;
 				});
 
-				FAgentUndoManagerTestAccessor::PrepareToCleanse(*Manager, Sublevel.Level.Get());
+				FAgentUndoRecorderTestAccessor::PrepareToCleanse(*Recorder, Sublevel.Level.Get());
 
-				TestFalse(TEXT("WindowClosed"), Manager->IsToolCallOpen(TEXT("conv-2-call")));
+				TestFalse(TEXT("WindowClosed"), Recorder->IsToolCallOpen(TEXT("conv-2-call")));
 				ExpectSingleOutcome(
-					Manager->UndoAllEntries(TEXT("conv-1")),
+					Recorder->UndoAllEntries(TEXT("conv-1")),
 					EAgentRecordRestoreOutcome::SkippedSuperseded);
 				TestEqual(TEXT("DiscardedWindowsValueKept"), Object->IntValue, 4242);
 			});
@@ -2811,7 +2823,7 @@ namespace UE::AIAssistant
 				}
 				const TWeakObjectPtr<UWorld> SublevelWorld(Sublevel.World.Get());
 
-				FAgentUndoManagerTestAccessor::PrepareToCleanse(*Manager, Sublevel.Level.Get());
+				FAgentUndoRecorderTestAccessor::PrepareToCleanse(*Recorder, Sublevel.Level.Get());
 				Sublevel = FCleansedSublevel();
 				CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
 
@@ -2840,7 +2852,7 @@ namespace UE::AIAssistant
 				}
 				const TWeakObjectPtr<UWorld> EditedWorld = EditedLevel->GetTypedOuter<UWorld>();
 
-				if (!TestTrue(TEXT("Began"), Manager->BeginToolCall(
+				if (!TestTrue(TEXT("Began"), Recorder->BeginToolCall(
 					TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
@@ -2853,8 +2865,8 @@ namespace UE::AIAssistant
 					World->SpawnActor<AActor>(
 						AActor::StaticClass(), FTransform::Identity, SpawnParameters);
 				});
-				Manager->FinalizeToolCall(TEXT("conv-1-call"));
-				TestEqual(TEXT("EntryQueued"), Manager->GetEntryCount(TEXT("conv-1")), 1);
+				Recorder->FinalizeToolCall(TEXT("conv-1-call"));
+				TestEqual(TEXT("EntryQueued"), Recorder->GetEntryCount(TEXT("conv-1")), 1);
 
 				// Saved first so the commit raises no save prompt. A save commit can leave the
 				// edit open, which a discard then closes.
@@ -2868,7 +2880,7 @@ namespace UE::AIAssistant
 
 				TestFalse(TEXT("StillEditing"),
 					LevelInstanceSubsystem->IsEditingLevelInstance(LevelInstance));
-				TestEqual(TEXT("EntryDropped"), Manager->GetEntryCount(TEXT("conv-1")), 0);
+				TestEqual(TEXT("EntryDropped"), Recorder->GetEntryCount(TEXT("conv-1")), 0);
 				// A leaked world may already be flagged garbage, so garbage counts as
 				// still alive.
 				TestFalse(TEXT("EditedWorldStillInMemory"),
@@ -2878,7 +2890,7 @@ namespace UE::AIAssistant
 			It(TEXT("discards an open window when a drop trigger fires"), [this]
 			{
 				if (!TestTrue(TEXT("Opened"),
-					Manager->BeginToolCall(TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
+					Recorder->BeginToolCall(TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
@@ -2888,11 +2900,12 @@ namespace UE::AIAssistant
 					MutateState();
 				});
 
-				FAgentUndoManagerTestAccessor::MapChange(*Manager);
+				FAgentUndoRecorderTestAccessor::MapChange(*Recorder);
 
 				// The window is gone and its changes stay applied (never restore
 				// into a world that is changing underneath us).
-				(void)TestFalse(TEXT("WindowClosed"), Manager->IsToolCallOpen(TEXT("conv-1-call")));
+				(void)TestFalse(TEXT("WindowClosed"),
+					Recorder->IsToolCallOpen(TEXT("conv-1-call")));
 				ExpectMutatedState();
 			});
 
@@ -2902,10 +2915,10 @@ namespace UE::AIAssistant
 				SetInitialState();
 				if (!TestTrue(TEXT("Committed2"), CommitOneMutation(TEXT("conv-2")))) return;
 
-				Manager->DropConversation(TEXT("conv-1"));
+				Recorder->DropConversation(TEXT("conv-1"));
 
-				(void)TestEqual(TEXT("Conv1Empty"), Manager->GetEntryCount(TEXT("conv-1")), 0);
-				(void)TestEqual(TEXT("Conv2Kept"), Manager->GetEntryCount(TEXT("conv-2")), 1);
+				(void)TestEqual(TEXT("Conv1Empty"), Recorder->GetEntryCount(TEXT("conv-1")), 0);
+				(void)TestEqual(TEXT("Conv2Kept"), Recorder->GetEntryCount(TEXT("conv-2")), 1);
 			});
 
 			It(TEXT("blocks an earlier entry from restoring over a dropped conversation"),
@@ -2924,9 +2937,9 @@ namespace UE::AIAssistant
 					return;
 				}
 
-				Manager->DropConversation(TEXT("conv-2"));
+				Recorder->DropConversation(TEXT("conv-2"));
 				TArray<FAgentRecordRestoreReport> Reports =
-					Manager->UndoAllEntries(TEXT("conv-1"));
+					Recorder->UndoAllEntries(TEXT("conv-1"));
 
 				if (TestEqual(TEXT("ReportCount"), Reports.Num(), 1))
 				{
@@ -2947,7 +2960,7 @@ namespace UE::AIAssistant
 					return;
 				}
 				if (!TestTrue(TEXT("Opened"),
-					Manager->BeginToolCall(TEXT("conv-2-call"), TEXT("conv-2"), TEXT("test-tool")).HasValue()))
+					Recorder->BeginToolCall(TEXT("conv-2-call"), TEXT("conv-2"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
@@ -2956,10 +2969,10 @@ namespace UE::AIAssistant
 					Object->Modify();
 					Object->IntValue = 4242;
 				});
-				Manager->DiscardToolCall(TEXT("conv-2-call"));
+				Recorder->DiscardToolCall(TEXT("conv-2-call"));
 
 				TArray<FAgentRecordRestoreReport> Reports =
-					Manager->UndoAllEntries(TEXT("conv-1"));
+					Recorder->UndoAllEntries(TEXT("conv-1"));
 
 				if (TestEqual(TEXT("ReportCount"), Reports.Num(), 1))
 				{
@@ -2985,11 +2998,11 @@ namespace UE::AIAssistant
 				{
 					return;
 				}
-				Manager->FinalizeToolCall(TEXT("committed-call"));
-				Manager->DiscardToolCall(TEXT("discarded-call"));
+				Recorder->FinalizeToolCall(TEXT("committed-call"));
+				Recorder->DiscardToolCall(TEXT("discarded-call"));
 
 				ExpectSingleOutcome(
-					Manager->UndoAllEntries(TEXT("conv-1")),
+					Recorder->UndoAllEntries(TEXT("conv-1")),
 					EAgentRecordRestoreOutcome::Restored);
 				TestEqual(TEXT("DiscardedCallsValueKept"), Object->IntValue, 10);
 			});
@@ -3006,10 +3019,10 @@ namespace UE::AIAssistant
 				{
 					return;
 				}
-				Manager->DiscardToolCall(TEXT("discarded-call"));
+				Recorder->DiscardToolCall(TEXT("discarded-call"));
 
 				ExpectSingleOutcome(
-					Manager->AbortToolCall(TEXT("capturing-call")).Reports,
+					Recorder->AbortToolCall(TEXT("capturing-call")).Reports,
 					EAgentRecordRestoreOutcome::SkippedSuperseded);
 				TestEqual(TEXT("DiscardedCallsValueKept"), Object->IntValue, 20);
 			});
@@ -3020,7 +3033,7 @@ namespace UE::AIAssistant
 				// The creation is still waiting in the capturing call's tracker
 				// when the discard blocks that call's store, so it has to be
 				// flushed first or the later abort destroys the kept edit.
-				UAIAssistantAgentUndoTestObject* Created =
+				UAgentUndoTestObject* Created =
 					BeginCallCreatingObject(TEXT("capturing-call"), TEXT("conv-1"));
 				if (!TestNotNull(TEXT("Created"), Created))
 				{
@@ -3031,10 +3044,10 @@ namespace UE::AIAssistant
 				{
 					return;
 				}
-				Manager->DiscardToolCall(TEXT("discarded-call"));
+				Recorder->DiscardToolCall(TEXT("discarded-call"));
 
 				ExpectSingleOutcome(
-					Manager->AbortToolCall(TEXT("capturing-call")).Reports,
+					Recorder->AbortToolCall(TEXT("capturing-call")).Reports,
 					EAgentRecordRestoreOutcome::SkippedSuperseded);
 				if (TestTrue(TEXT("CreatedKept"), IsValid(Created)))
 				{
@@ -3058,13 +3071,13 @@ namespace UE::AIAssistant
 				{
 					return;
 				}
-				Manager->FinalizeToolCall(TEXT("conv-2-call"));
-				Manager->FinalizeToolCall(TEXT("conv-1-call"));
+				Recorder->FinalizeToolCall(TEXT("conv-2-call"));
+				Recorder->FinalizeToolCall(TEXT("conv-1-call"));
 
-				Manager->DropConversation(TEXT("conv-2"));
+				Recorder->DropConversation(TEXT("conv-2"));
 
 				ExpectSingleOutcome(
-					Manager->UndoAllEntries(TEXT("conv-1")),
+					Recorder->UndoAllEntries(TEXT("conv-1")),
 					EAgentRecordRestoreOutcome::SkippedSuperseded);
 				TestEqual(TEXT("AcceptedValueKept"), Object->IntValue, 20);
 			});
@@ -3082,13 +3095,13 @@ namespace UE::AIAssistant
 				{
 					return;
 				}
-				Manager->FinalizeToolCall(TEXT("conv-1-call"));
-				Manager->FinalizeToolCall(TEXT("conv-2-call"));
+				Recorder->FinalizeToolCall(TEXT("conv-1-call"));
+				Recorder->FinalizeToolCall(TEXT("conv-2-call"));
 
-				Manager->DropConversation(TEXT("conv-2"));
+				Recorder->DropConversation(TEXT("conv-2"));
 
 				ExpectSingleOutcome(
-					Manager->UndoAllEntries(TEXT("conv-1")),
+					Recorder->UndoAllEntries(TEXT("conv-1")),
 					EAgentRecordRestoreOutcome::Restored);
 				TestEqual(TEXT("AcceptedValueKept"), Object->IntValue, 10);
 			});
@@ -3106,12 +3119,12 @@ namespace UE::AIAssistant
 				{
 					return;
 				}
-				Manager->FinalizeToolCall(TEXT("conv-2-call"));
+				Recorder->FinalizeToolCall(TEXT("conv-2-call"));
 
-				Manager->DropConversation(TEXT("conv-2"));
+				Recorder->DropConversation(TEXT("conv-2"));
 
 				ExpectSingleOutcome(
-					Manager->AbortToolCall(TEXT("capturing-call")).Reports,
+					Recorder->AbortToolCall(TEXT("capturing-call")).Reports,
 					EAgentRecordRestoreOutcome::SkippedSuperseded);
 				TestEqual(TEXT("AcceptedValueKept"), Object->IntValue, 20);
 			});
@@ -3119,7 +3132,7 @@ namespace UE::AIAssistant
 			It(TEXT("keeps a capturing call's creation that a dropped conversation edited"),
 				[this]
 			{
-				UAIAssistantAgentUndoTestObject* Created =
+				UAgentUndoTestObject* Created =
 					BeginCallCreatingObject(TEXT("capturing-call"), TEXT("conv-1"));
 				if (!TestNotNull(TEXT("Created"), Created))
 				{
@@ -3130,12 +3143,12 @@ namespace UE::AIAssistant
 				{
 					return;
 				}
-				Manager->FinalizeToolCall(TEXT("conv-2-call"));
+				Recorder->FinalizeToolCall(TEXT("conv-2-call"));
 
-				Manager->DropConversation(TEXT("conv-2"));
+				Recorder->DropConversation(TEXT("conv-2"));
 
 				ExpectSingleOutcome(
-					Manager->AbortToolCall(TEXT("capturing-call")).Reports,
+					Recorder->AbortToolCall(TEXT("capturing-call")).Reports,
 					EAgentRecordRestoreOutcome::SkippedSuperseded);
 				if (TestTrue(TEXT("CreatedKept"), IsValid(Created)))
 				{
@@ -3151,13 +3164,13 @@ namespace UE::AIAssistant
 				AddExpectedMessage(
 					TEXT("alone exceeds the"), ELogVerbosity::Warning,
 					EAutomationExpectedMessageFlags::Contains, 0);
-				if (!RecreateManagerWithZeroBudget())
+				if (!RecreateRecorderWithZeroBudget())
 				{
 					return;
 				}
 
 				TArray<FString> Notified;
-				Manager->SetOnEntriesChanged(
+				Recorder->SetOnEntriesChanged(
 					[&Notified](const TArray<FString>& ConversationIds)
 					{
 						Notified.Append(ConversationIds);
@@ -3168,9 +3181,9 @@ namespace UE::AIAssistant
 				if (!TestTrue(TEXT("Committed2"), CommitOneMutation(TEXT("conv-2")))) return;
 
 				(void)TestEqual(
-					TEXT("OldestEvicted"), Manager->GetEntryCount(TEXT("conv-1")), 0);
+					TEXT("OldestEvicted"), Recorder->GetEntryCount(TEXT("conv-1")), 0);
 				(void)TestEqual(
-					TEXT("NewestKept"), Manager->GetEntryCount(TEXT("conv-2")), 1);
+					TEXT("NewestKept"), Recorder->GetEntryCount(TEXT("conv-2")), 1);
 				(void)TestTrue(TEXT("EvictionNotified"), Notified.Contains(TEXT("conv-1")));
 			});
 
@@ -3183,7 +3196,7 @@ namespace UE::AIAssistant
 				AddExpectedMessage(
 					TEXT("alone exceeds the"), ELogVerbosity::Warning,
 					EAutomationExpectedMessageFlags::Contains, 0);
-				if (!RecreateManagerWithZeroBudget())
+				if (!RecreateRecorderWithZeroBudget())
 				{
 					return;
 				}
@@ -3197,15 +3210,15 @@ namespace UE::AIAssistant
 				{
 					return;
 				}
-				Manager->FinalizeToolCall(TEXT("conv-2-call"));
-				Manager->FinalizeToolCall(TEXT("conv-1-call"));
-				if (!TestEqual(TEXT("Evicted"), Manager->GetEntryCount(TEXT("conv-2")), 0))
+				Recorder->FinalizeToolCall(TEXT("conv-2-call"));
+				Recorder->FinalizeToolCall(TEXT("conv-1-call"));
+				if (!TestEqual(TEXT("Evicted"), Recorder->GetEntryCount(TEXT("conv-2")), 0))
 				{
 					return;
 				}
 
 				ExpectSingleOutcome(
-					Manager->UndoAllEntries(TEXT("conv-1")),
+					Recorder->UndoAllEntries(TEXT("conv-1")),
 					EAgentRecordRestoreOutcome::SkippedSuperseded);
 				TestEqual(TEXT("EvictedEditKept"), Object->IntValue, 20);
 			});
@@ -3215,17 +3228,17 @@ namespace UE::AIAssistant
 		{
 			It(TEXT("reports the packages of objects modified in committed entries"), [this]
 			{
-				UPackage* Package = CreatePackage(TEXT("/Temp/AIAssistantAgentUndoSpec"));
+				UPackage* Package = CreatePackage(TEXT("/Temp/AgentUndoSpec"));
 				if (!TestNotNull(TEXT("Package"), Package) || !Package)
 				{
 					return;
 				}
-				TStrongObjectPtr<UAIAssistantAgentUndoTestObject> ObjectInPackage(
-					NewObject<UAIAssistantAgentUndoTestObject>(
+				TStrongObjectPtr<UAgentUndoTestObject> ObjectInPackage(
+					NewObject<UAgentUndoTestObject>(
 						Package, NAME_None, RF_Transactional));
 
 				if (!TestTrue(TEXT("Opened"),
-					Manager->BeginToolCall(TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
+					Recorder->BeginToolCall(TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
@@ -3234,13 +3247,13 @@ namespace UE::AIAssistant
 					ObjectInPackage->Modify();
 					ObjectInPackage->IntValue = 42;
 				});
-				Manager->FinalizeToolCall(TEXT("conv-1-call"));
+				Recorder->FinalizeToolCall(TEXT("conv-1-call"));
 
-				const TSet<FString> Packages = Manager->GetTouchedPackageNames(TEXT("conv-1"));
+				const TSet<FString> Packages = Recorder->GetTouchedPackageNames(TEXT("conv-1"));
 				(void)TestTrue(TEXT("ContainsPackage"),
-					Packages.Contains(TEXT("/Temp/AIAssistantAgentUndoSpec")));
+					Packages.Contains(TEXT("/Temp/AgentUndoSpec")));
 				(void)TestTrue(TEXT("OtherConversationEmpty"),
-					Manager->GetTouchedPackageNames(TEXT("conv-2")).IsEmpty());
+					Recorder->GetTouchedPackageNames(TEXT("conv-2")).IsEmpty());
 				Package->SetDirtyFlag(false);
 			});
 		});
@@ -3255,14 +3268,14 @@ namespace UE::AIAssistant
 				}
 
 				TestTrue(TEXT("ContainsPackage"),
-					Manager->GetAllTouchedPackageNames().Contains(PackagedObjectPackageName));
+					Recorder->GetAllTouchedPackageNames().Contains(PackagedObjectPackageName));
 			});
 
 			It(TEXT("reports the packages a call still capturing has touched"), [this]
 			{
 				const FString CallId = CallIdFor(TEXT("conv-1"));
 				if (!TestTrue(TEXT("Opened"),
-					Manager->BeginToolCall(CallId, TEXT("conv-1"), TEXT("test-tool")).HasValue()))
+					Recorder->BeginToolCall(CallId, TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
@@ -3273,8 +3286,8 @@ namespace UE::AIAssistant
 				});
 
 				TestTrue(TEXT("ContainsPackage"),
-					Manager->GetAllTouchedPackageNames().Contains(PackagedObjectPackageName));
-				Manager->AbortToolCall(CallId);
+					Recorder->GetAllTouchedPackageNames().Contains(PackagedObjectPackageName));
+				Recorder->AbortToolCall(CallId);
 			});
 		});
 
@@ -3284,7 +3297,7 @@ namespace UE::AIAssistant
 			{
 				const FString CallId = CallIdFor(TEXT("conv-1"));
 				if (!TestTrue(TEXT("Opened"),
-					Manager->BeginToolCall(CallId, TEXT("conv-1"), TEXT("test-tool")).HasValue()))
+					Recorder->BeginToolCall(CallId, TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
@@ -3295,14 +3308,14 @@ namespace UE::AIAssistant
 					Object->Modify();
 					MutateState();
 				});
-				Manager->FinalizeToolCall(CallId);
+				Recorder->FinalizeToolCall(CallId);
 
-				Manager->ForgetPackages({PackagedObjectPackageName});
+				Recorder->ForgetPackages({PackagedObjectPackageName});
 
 				TestTrue(TEXT("PackageNoLongerTouched"),
-					Manager->GetTouchedPackageNames(TEXT("conv-1")).IsEmpty());
-				TestEqual(TEXT("EntryKeptForTheRest"), Manager->GetEntryCount(TEXT("conv-1")), 1);
-				Manager->UndoAllEntries(TEXT("conv-1"));
+					Recorder->GetTouchedPackageNames(TEXT("conv-1")).IsEmpty());
+				TestEqual(TEXT("EntryKeptForTheRest"), Recorder->GetEntryCount(TEXT("conv-1")), 1);
+				Recorder->UndoAllEntries(TEXT("conv-1"));
 				TestEqual(TEXT("ForgottenChangeKept"), PackagedObject->IntValue, 42);
 				ExpectInitialState();
 			});
@@ -3314,25 +3327,25 @@ namespace UE::AIAssistant
 					return;
 				}
 				TArray<FString> NotifiedConversations;
-				Manager->SetOnEntriesChanged(
+				Recorder->SetOnEntriesChanged(
 					[&NotifiedConversations](const TArray<FString>& ConversationIds)
 					{
 						NotifiedConversations.Append(ConversationIds);
 					});
 
-				Manager->ForgetPackages({PackagedObjectPackageName});
+				Recorder->ForgetPackages({PackagedObjectPackageName});
 
-				TestEqual(TEXT("EntryDropped"), Manager->GetEntryCount(TEXT("conv-1")), 0);
+				TestEqual(TEXT("EntryDropped"), Recorder->GetEntryCount(TEXT("conv-1")), 0);
 				TestTrue(TEXT("Notified"), NotifiedConversations.Contains(TEXT("conv-1")));
 				TestEqual(TEXT("ChangeKept"), PackagedObject->IntValue, 42);
-				Manager->SetOnEntriesChanged(nullptr);
+				Recorder->SetOnEntriesChanged(nullptr);
 			});
 
 			It(TEXT("keeps a call still capturing from restoring the package when aborted"), [this]
 			{
 				const FString CallId = CallIdFor(TEXT("conv-1"));
 				if (!TestTrue(TEXT("Opened"),
-					Manager->BeginToolCall(CallId, TEXT("conv-1"), TEXT("test-tool")).HasValue()))
+					Recorder->BeginToolCall(CallId, TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
@@ -3342,8 +3355,8 @@ namespace UE::AIAssistant
 					PackagedObject->IntValue = 42;
 				});
 
-				Manager->ForgetPackages({PackagedObjectPackageName});
-				Manager->AbortToolCall(CallId);
+				Recorder->ForgetPackages({PackagedObjectPackageName});
+				Recorder->AbortToolCall(CallId);
 
 				TestEqual(TEXT("SubmittedChangeKept"), PackagedObject->IntValue, 42);
 			});
@@ -3355,10 +3368,10 @@ namespace UE::AIAssistant
 					return;
 				}
 
-				Manager->ForgetPackages({PackagedObjectPackageName});
+				Recorder->ForgetPackages({PackagedObjectPackageName});
 
-				TestEqual(TEXT("EntryKept"), Manager->GetEntryCount(TEXT("conv-1")), 1);
-				Manager->UndoAllEntries(TEXT("conv-1"));
+				TestEqual(TEXT("EntryKept"), Recorder->GetEntryCount(TEXT("conv-1")), 1);
+				Recorder->UndoAllEntries(TEXT("conv-1"));
 				ExpectInitialState();
 			});
 
@@ -3368,7 +3381,7 @@ namespace UE::AIAssistant
 				// later work is kept for good, aborting the earlier call must not
 				// put that pre-state back over it.
 				const FString EarlierCallId = CallIdFor(TEXT("conv-2"));
-				if (!TestTrue(TEXT("EarlierOpened"), Manager->BeginToolCall(
+				if (!TestTrue(TEXT("EarlierOpened"), Recorder->BeginToolCall(
 					EarlierCallId, TEXT("conv-2"), TEXT("test-tool")).HasValue()))
 				{
 					return;
@@ -3381,12 +3394,12 @@ namespace UE::AIAssistant
 				if (!TestTrue(TEXT("LaterCommitted"),
 					CommitPackagedIntValueChange(TEXT("conv-1"), 42)))
 				{
-					Manager->DiscardToolCall(EarlierCallId);
+					Recorder->DiscardToolCall(EarlierCallId);
 					return;
 				}
 
-				Manager->ForgetPackages({PackagedObjectPackageName});
-				Manager->AbortToolCall(EarlierCallId);
+				Recorder->ForgetPackages({PackagedObjectPackageName});
+				Recorder->AbortToolCall(EarlierCallId);
 
 				TestEqual(TEXT("KeptWorkSurvives"), PackagedObject->IntValue, 42);
 			});
@@ -3396,12 +3409,12 @@ namespace UE::AIAssistant
 		{
 			It(TEXT("remaps window records to replacement instances"), [this]
 			{
-				TStrongObjectPtr<UAIAssistantAgentUndoTestObject> Replacement(
-					NewObject<UAIAssistantAgentUndoTestObject>(GetTransientPackage()));
+				TStrongObjectPtr<UAgentUndoTestObject> Replacement(
+					NewObject<UAgentUndoTestObject>(GetTransientPackage()));
 				Replacement->SetFlags(RF_Transactional);
 
 				if (!TestTrue(TEXT("Opened"),
-					Manager->BeginToolCall(TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
+					Recorder->BeginToolCall(TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
 				}
@@ -3418,9 +3431,9 @@ namespace UE::AIAssistant
 				Replacement->IntArray = Object->IntArray;
 				TMap<UObject*, UObject*> OldToNew;
 				OldToNew.Add(Object.Get(), Replacement.Get());
-				FAgentUndoManagerTestAccessor::ObjectsReinstanced(*Manager, OldToNew);
+				FAgentUndoRecorderTestAccessor::ObjectsReinstanced(*Recorder, OldToNew);
 
-				(void)Manager->AbortToolCall(TEXT("conv-1-call"));
+				(void)Recorder->AbortToolCall(TEXT("conv-1-call"));
 
 				(void)TestEqual(TEXT("ReplacementIntValue"), Replacement->IntValue, 1);
 				(void)TestEqual(
@@ -3436,10 +3449,10 @@ namespace UE::AIAssistant
 					TEXT("cancelled the transaction this span opened"),
 					EAutomationExpectedErrorFlags::Contains,
 					1);
-				TStrongObjectPtr<UAIAssistantAgentUndoTestObject> Replacement(
-					NewObject<UAIAssistantAgentUndoTestObject>(GetTransientPackage()));
+				TStrongObjectPtr<UAgentUndoTestObject> Replacement(
+					NewObject<UAgentUndoTestObject>(GetTransientPackage()));
 				if (!TestTrue(TEXT("Opened"),
-					Manager->BeginToolCall(
+					Recorder->BeginToolCall(
 						TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
@@ -3452,7 +3465,8 @@ namespace UE::AIAssistant
 				});
 				ReinstanceObject(*Replacement);
 
-				const FAgentToolCallRollback Rollback = Manager->AbortToolCall(TEXT("conv-1-call"));
+				const FAgentToolCallRollback Rollback =
+					Recorder->AbortToolCall(TEXT("conv-1-call"));
 
 				if (!TestEqual(TEXT("ReportCount"), Rollback.Reports.Num(), 1)
 					|| Rollback.Reports.Num() != 1)
@@ -3466,10 +3480,10 @@ namespace UE::AIAssistant
 			It(TEXT("names a change a discarded capture kept by the instance that replaced its "
 				"object"), [this]
 			{
-				TStrongObjectPtr<UAIAssistantAgentUndoTestObject> Replacement(
-					NewObject<UAIAssistantAgentUndoTestObject>(GetTransientPackage()));
+				TStrongObjectPtr<UAgentUndoTestObject> Replacement(
+					NewObject<UAgentUndoTestObject>(GetTransientPackage()));
 				if (!TestTrue(TEXT("Opened"),
-					Manager->BeginToolCall(
+					Recorder->BeginToolCall(
 						TEXT("conv-1-call"), TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 				{
 					return;
@@ -3479,10 +3493,11 @@ namespace UE::AIAssistant
 					Object->Modify();
 					MutateState();
 				});
-				Manager->DropAll(TEXT("the map is changing"));
+				Recorder->DropAll(TEXT("the map is changing"));
 				ReinstanceObject(*Replacement);
 
-				const FAgentToolCallRollback Rollback = Manager->AbortToolCall(TEXT("conv-1-call"));
+				const FAgentToolCallRollback Rollback =
+					Recorder->AbortToolCall(TEXT("conv-1-call"));
 
 				if (!TestEqual(TEXT("ReportCount"), Rollback.Reports.Num(), 1)
 					|| Rollback.Reports.Num() != 1)
@@ -3522,7 +3537,7 @@ namespace UE::AIAssistant
 				Component->SetRelativeLocation(OriginalLocation);
 
 				if (!TestTrue(TEXT("Opened"),
-					Manager->BeginToolCall(TEXT("conv-bp-call"), TEXT("conv-bp"), TEXT("bp-tool")).HasValue()))
+					Recorder->BeginToolCall(TEXT("conv-bp-call"), TEXT("conv-bp"), TEXT("bp-tool")).HasValue()))
 				{
 					return;
 				}
@@ -3547,7 +3562,7 @@ namespace UE::AIAssistant
 
 				// The line that crashed the old design.
 				TArray<FAgentRecordRestoreReport> Reports =
-					Manager->AbortToolCall(TEXT("conv-bp-call")).Reports;
+					Recorder->AbortToolCall(TEXT("conv-bp-call")).Reports;
 
 				(void)TestTrue(TEXT("RollbackRan"), Reports.Num() > 0);
 

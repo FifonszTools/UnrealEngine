@@ -1,7 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-#include "AIAssistantAgentUndoManager.h"
+#include "ToolsetRegistry/AgentUndoRecorder.h"
 
 #include "BlueprintCompilationManager.h"
 #include "CoreGlobals.h"
@@ -16,13 +16,14 @@
 #include "UObject/PackageReload.h"
 #include "UObject/UObjectGlobals.h"
 
-#include "AIAssistantAgentCaptureTransaction.h"
-#include "AIAssistantAgentTransBuffer.h"
-#include "AIAssistantLog.h"
+#include "AgentUndo/AgentCaptureTransaction.h"
+#include "AgentUndo/AgentUndoRecords.h"
+#include "AgentUndo/AgentUndoTransBuffer.h"
+#include "ToolsetRegistryEditor/Module.h"
 
-namespace UE::AIAssistant
+namespace UE::ToolsetRegistry
 {
-	namespace AgentUndoManager
+	namespace AgentUndoRecorder
 	{
 		static constexpr int32 DefaultMaxQueuedMb = 64;
 
@@ -86,26 +87,26 @@ namespace UE::AIAssistant
 		}
 	}
 
-	FAgentUndoManager::FAgentUndoManager()
-		: MaxQueuedBytes(AgentUndoManager::GetConfiguredMaxQueuedBytes())
+	FAgentUndoRecorder::FAgentUndoRecorder()
+		: MaxQueuedBytes(AgentUndoRecorder::GetConfiguredMaxQueuedBytes())
 	{
 		check(IsInGameThread());
 
 		ObjectsReinstancedHandle = FCoreUObjectDelegates::OnObjectsReinstanced.AddRaw(
-			this, &FAgentUndoManager::HandleObjectsReinstanced);
+			this, &FAgentUndoRecorder::HandleObjectsReinstanced);
 		PreBeginPIEHandle = UE::Editor::PIE::OnPreBegin.AddRaw(
-			this, &FAgentUndoManager::HandlePreBeginPIE);
+			this, &FAgentUndoRecorder::HandlePreBeginPIE);
 		PrepareToCleanseHandle = FEditorSupportDelegates::PrepareToCleanseEditorObject.AddRaw(
-			this, &FAgentUndoManager::HandlePrepareToCleanse);
+			this, &FAgentUndoRecorder::HandlePrepareToCleanse);
 		MapChangeHandle = FEditorDelegates::MapChange.AddRaw(
-			this, &FAgentUndoManager::HandleMapChange);
+			this, &FAgentUndoRecorder::HandleMapChange);
 		MapOpenedHandle = FEditorDelegates::OnMapOpened.AddRaw(
-			this, &FAgentUndoManager::HandleMapOpened);
+			this, &FAgentUndoRecorder::HandleMapOpened);
 		PackageReloadedHandle = FCoreUObjectDelegates::OnPackageReloaded.AddRaw(
-			this, &FAgentUndoManager::HandlePackageReloaded);
+			this, &FAgentUndoRecorder::HandlePackageReloaded);
 	}
 
-	FAgentUndoManager::~FAgentUndoManager()
+	FAgentUndoRecorder::~FAgentUndoRecorder()
 	{
 		check(IsInGameThread());
 
@@ -120,10 +121,10 @@ namespace UE::AIAssistant
 		// itself be mid-destruction.
 		OnEntriesChanged = nullptr;
 
-		DropAll(TEXT("agent undo manager shutting down"));
+		DropAll(TEXT("agent undo recorder shutting down"));
 	}
 
-	TValueOrError<void, FString> FAgentUndoManager::BeginToolCall(
+	TValueOrError<void, FString> FAgentUndoRecorder::BeginToolCall(
 		const FString& ToolCallId,
 		const FString& ConversationId,
 		const FString& ToolCallName)
@@ -165,7 +166,7 @@ namespace UE::AIAssistant
 		// is installed and one call's edits cannot land in another's store. Its
 		// engine-side records exist only to make Modify() fire; the rollback
 		// records live in the store below.
-		Capture->Buffer.Reset(NewObject<UAIAssistantAgentTransBuffer>());
+		Capture->Buffer.Reset(NewObject<UAgentUndoTransBuffer>());
 		Capture->Store = MakeShared<FAgentUndoRecordStore>();
 
 		// Wired before any span installs the buffer, so the first span's
@@ -183,7 +184,7 @@ namespace UE::AIAssistant
 		return MakeValue();
 	}
 
-	void FAgentUndoManager::FinalizeToolCall(const FString& ToolCallId)
+	void FAgentUndoRecorder::FinalizeToolCall(const FString& ToolCallId)
 	{
 		check(IsInGameThread());
 		DiscardedToolCalls.Remove(ToolCallId);
@@ -214,7 +215,7 @@ namespace UE::AIAssistant
 		NotifyEntriesChanged({ConversationId});
 	}
 
-	FAgentToolCallRollback FAgentUndoManager::AbortToolCall(const FString& ToolCallId)
+	FAgentToolCallRollback FAgentUndoRecorder::AbortToolCall(const FString& ToolCallId)
 	{
 		check(IsInGameThread());
 		FAgentToolCallRollback Rollback;
@@ -223,11 +224,11 @@ namespace UE::AIAssistant
 		{
 			Rollback.CaptureDiscardedReason = MoveTemp(DiscardedCall.Reason);
 			Rollback.bEditorResetDuringCall = DiscardedCall.bEditorResetDuringCall;
-			AgentUndoManager::AppendUnrestoredReports(
+			AgentUndoRecorder::AppendUnrestoredReports(
 				DiscardedCall.KeptByEditorReset,
 				EAgentRecordRestoreOutcome::SkippedKeptByEditorReset,
 				Rollback.Reports);
-			AgentUndoManager::AppendUnrestoredReports(
+			AgentUndoRecorder::AppendUnrestoredReports(
 				DiscardedCall.Discarded,
 				EAgentRecordRestoreOutcome::SkippedCaptureDiscarded,
 				Rollback.Reports);
@@ -240,7 +241,7 @@ namespace UE::AIAssistant
 			return Rollback;
 		}
 		Rollback.bEditorResetDuringCall = (*Capture)->bEditorResetDuringCall;
-		AgentUndoManager::AppendUnrestoredReports(
+		AgentUndoRecorder::AppendUnrestoredReports(
 			(*Capture)->KeptByEditorReset,
 			EAgentRecordRestoreOutcome::SkippedKeptByEditorReset,
 			Rollback.Reports);
@@ -253,11 +254,11 @@ namespace UE::AIAssistant
 		Store->DropUnchangedRecords(HeldCaptures);
 		Store->BlockSupersededRestores(HeldCaptures);
 		Rollback.Reports.Append(Store->RestoreAll());
-		AgentUndoManager::NotifyRolledBack({Store.Get()});
+		AgentUndoRecorder::NotifyRolledBack({Store.Get()});
 		return Rollback;
 	}
 
-	void FAgentUndoManager::DiscardToolCall(const FString& ToolCallId)
+	void FAgentUndoRecorder::DiscardToolCall(const FString& ToolCallId)
 	{
 		check(IsInGameThread());
 		DiscardedToolCalls.Remove(ToolCallId);
@@ -266,7 +267,7 @@ namespace UE::AIAssistant
 		{
 			return;
 		}
-		UE_LOGF(LogAIAssistant, Verbose,
+		UE_LOGF(LogToolsetRegistryEditor, Verbose,
 			"Agent undo: discarding the capture for tool call '%ls'",
 			*(*Capture)->ToolCallName);
 		TSharedPtr<FAgentUndoRecordStore> Store = CloseToolCall(ToolCallId);
@@ -276,13 +277,13 @@ namespace UE::AIAssistant
 		}
 	}
 
-	bool FAgentUndoManager::IsToolCallOpen(const FString& ToolCallId) const
+	bool FAgentUndoRecorder::IsToolCallOpen(const FString& ToolCallId) const
 	{
 		check(IsInGameThread());
 		return ToolCallCaptures.Contains(ToolCallId);
 	}
 
-	TWeakObjectPtr<UTransactor> FAgentUndoManager::GetCaptureBuffer(
+	TWeakObjectPtr<UTransactor> FAgentUndoRecorder::GetCaptureBuffer(
 		const FString& ToolCallId) const
 	{
 		check(IsInGameThread());
@@ -290,13 +291,13 @@ namespace UE::AIAssistant
 		return Capture ? (*Capture)->Buffer.Get() : nullptr;
 	}
 
-	bool FAgentUndoManager::IsAnyToolCallOpen() const
+	bool FAgentUndoRecorder::IsAnyToolCallOpen() const
 	{
 		check(IsInGameThread());
 		return !ToolCallCaptures.IsEmpty();
 	}
 
-	bool FAgentUndoManager::IsConversationCapturing(const FString& ConversationId) const
+	bool FAgentUndoRecorder::IsConversationCapturing(const FString& ConversationId) const
 	{
 		check(IsInGameThread());
 		for (const TPair<FString, TUniquePtr<FToolCallCapture>>& Pair : ToolCallCaptures)
@@ -309,7 +310,7 @@ namespace UE::AIAssistant
 		return false;
 	}
 
-	bool FAgentUndoManager::IsEditorsOwnTransactionActive() const
+	bool FAgentUndoRecorder::IsEditorsOwnTransactionActive() const
 	{
 		if (!GEditor || !GEditor->Trans || !GEditor->Trans->IsActive())
 		{
@@ -328,7 +329,7 @@ namespace UE::AIAssistant
 		return true;
 	}
 
-	TOptional<TArray<FAgentRecordRestoreReport>> FAgentUndoManager::UndoLastEntry(
+	TOptional<TArray<FAgentRecordRestoreReport>> FAgentUndoRecorder::UndoLastEntry(
 		const FString& ConversationId)
 	{
 		check(IsInGameThread());
@@ -342,14 +343,14 @@ namespace UE::AIAssistant
 			Entries.RemoveAt(EntryIndex);
 			Entry->Records->BlockSupersededRestores(CollectHeldCaptures());
 			TArray<FAgentRecordRestoreReport> Reports = Entry->Records->RestoreAll();
-			AgentUndoManager::NotifyRolledBack({Entry->Records.Get()});
+			AgentUndoRecorder::NotifyRolledBack({Entry->Records.Get()});
 			NotifyEntriesChanged({ConversationId});
 			return Reports;
 		}
 		return {};
 	}
 
-	TArray<FAgentRecordRestoreReport> FAgentUndoManager::UndoAllEntries(
+	TArray<FAgentRecordRestoreReport> FAgentUndoRecorder::UndoAllEntries(
 		const FString& ConversationId)
 	{
 		check(IsInGameThread());
@@ -378,12 +379,12 @@ namespace UE::AIAssistant
 		}
 		TArray<FAgentRecordRestoreReport> Reports =
 			FAgentUndoRecordStore::RestoreAllNewestFirst(Stores);
-		AgentUndoManager::NotifyRolledBack(Stores);
+		AgentUndoRecorder::NotifyRolledBack(Stores);
 		NotifyEntriesChanged({ConversationId});
 		return Reports;
 	}
 
-	TSet<FString> FAgentUndoManager::GetTouchedPackageNames(const FString& ConversationId) const
+	TSet<FString> FAgentUndoRecorder::GetTouchedPackageNames(const FString& ConversationId) const
 	{
 		TSet<FString> PackageNames;
 		for (const TUniquePtr<FAgentUndoEntry>& Entry : Entries)
@@ -396,7 +397,7 @@ namespace UE::AIAssistant
 		return PackageNames;
 	}
 
-	TSet<FString> FAgentUndoManager::GetAllTouchedPackageNames() const
+	TSet<FString> FAgentUndoRecorder::GetAllTouchedPackageNames() const
 	{
 		TSet<FString> PackageNames;
 		for (const TUniquePtr<FAgentUndoEntry>& Entry : Entries)
@@ -413,13 +414,13 @@ namespace UE::AIAssistant
 		return PackageNames;
 	}
 
-	void FAgentUndoManager::SetOnEntriesChanged(
+	void FAgentUndoRecorder::SetOnEntriesChanged(
 		TFunction<void(const TArray<FString>&)> InOnEntriesChanged)
 	{
 		OnEntriesChanged = MoveTemp(InOnEntriesChanged);
 	}
 
-	int32 FAgentUndoManager::GetEntryCount(const FString& ConversationId) const
+	int32 FAgentUndoRecorder::GetEntryCount(const FString& ConversationId) const
 	{
 		int32 Count = 0;
 		for (const TUniquePtr<FAgentUndoEntry>& Entry : Entries)
@@ -432,7 +433,7 @@ namespace UE::AIAssistant
 		return Count;
 	}
 
-	void FAgentUndoManager::DropConversation(const FString& ConversationId)
+	void FAgentUndoRecorder::DropConversation(const FString& ConversationId)
 	{
 		check(IsInGameThread());
 		TArray<TUniquePtr<FAgentUndoEntry>> DroppedEntries;
@@ -455,7 +456,7 @@ namespace UE::AIAssistant
 		NotifyEntriesChanged({ConversationId});
 	}
 
-	void FAgentUndoManager::ForgetPackages(const TSet<FString>& LongPackageNames)
+	void FAgentUndoRecorder::ForgetPackages(const TSet<FString>& LongPackageNames)
 	{
 		check(IsInGameThread());
 		TArray<TUniquePtr<FAgentUndoRecordStore>> KeptRecords;
@@ -499,7 +500,7 @@ namespace UE::AIAssistant
 		NotifyEntriesChanged(AffectedConversations);
 	}
 
-	void FAgentUndoManager::DropAll(const FString& Reason)
+	void FAgentUndoRecorder::DropAll(const FString& Reason)
 	{
 		check(IsInGameThread());
 		TArray<FString> CapturingIds;
@@ -511,7 +512,7 @@ namespace UE::AIAssistant
 		}
 		if (!Entries.IsEmpty())
 		{
-			UE_LOGF(LogAIAssistant, Log,
+			UE_LOGF(LogToolsetRegistryEditor, Log,
 				"Agent undo: dropping %d queued entr%ls (%ls)",
 				Entries.Num(), Entries.Num() == 1 ? TEXT("y") : TEXT("ies"), *Reason);
 			TArray<FString> AffectedConversations;
@@ -524,7 +525,7 @@ namespace UE::AIAssistant
 		}
 	}
 
-	TSharedPtr<FAgentUndoRecordStore> FAgentUndoManager::DiscardRunningCapture(
+	TSharedPtr<FAgentUndoRecordStore> FAgentUndoRecorder::DiscardRunningCapture(
 		const FString& ToolCallId,
 		const FString& Reason)
 	{
@@ -534,7 +535,7 @@ namespace UE::AIAssistant
 			return nullptr;
 		}
 		FToolCallCapture& Capture = **Found;
-		UE_LOGF(LogAIAssistant, Warning,
+		UE_LOGF(LogToolsetRegistryEditor, Warning,
 			"Agent undo: discarding the capture for tool call '%ls' (%ls); "
 			"its changes can no longer be rolled back",
 			*Capture.ToolCallName, *Reason);
@@ -551,7 +552,7 @@ namespace UE::AIAssistant
 		return Store;
 	}
 
-	TSharedPtr<FAgentUndoRecordStore> FAgentUndoManager::CloseToolCall(const FString& ToolCallId)
+	TSharedPtr<FAgentUndoRecordStore> FAgentUndoRecorder::CloseToolCall(const FString& ToolCallId)
 	{
 		TUniquePtr<FToolCallCapture>* Found = ToolCallCaptures.Find(ToolCallId);
 		if (!Found)
@@ -570,7 +571,7 @@ namespace UE::AIAssistant
 		// Unwired rather than ended: the transaction belongs to whichever span
 		// installed the buffer, and a span still running would otherwise go on
 		// recording into a call that has finished.
-		if (UAIAssistantAgentTransBuffer* Buffer = Capture->Buffer.Get())
+		if (UAgentUndoTransBuffer* Buffer = Capture->Buffer.Get())
 		{
 			Buffer->SetRecordStore({});
 			Buffer->SetOnReset(nullptr);
@@ -601,7 +602,7 @@ namespace UE::AIAssistant
 	// TODO: a record blocked by these captures is never restored, so the edit
 	// being rejected stays applied for good, whichever entry or capturing call
 	// holds the later capture.
-	FAgentHeldCaptures FAgentUndoManager::CollectHeldCaptures()
+	FAgentHeldCaptures FAgentUndoRecorder::CollectHeldCaptures()
 	{
 		FAgentHeldCaptures HeldCaptures;
 		for (const TUniquePtr<FAgentUndoEntry>& Entry : Entries)
@@ -621,7 +622,7 @@ namespace UE::AIAssistant
 		return HeldCaptures;
 	}
 
-	void FAgentUndoManager::BlockRestoresOverKeptWork(const FAgentUndoRecordStore& Kept)
+	void FAgentUndoRecorder::BlockRestoresOverKeptWork(const FAgentUndoRecordStore& Kept)
 	{
 		FAgentHeldCaptures KeptCaptures;
 		Kept.AppendHeldCaptures(KeptCaptures);
@@ -646,7 +647,7 @@ namespace UE::AIAssistant
 		}
 	}
 
-	void FAgentUndoManager::FlushCapturingCallsCreations()
+	void FAgentUndoRecorder::FlushCapturingCallsCreations()
 	{
 		for (const TPair<FString, TUniquePtr<FToolCallCapture>>& Pair : ToolCallCaptures)
 		{
@@ -661,7 +662,7 @@ namespace UE::AIAssistant
 		}
 	}
 
-	void FAgentUndoManager::EnforceQueueBudget()
+	void FAgentUndoRecorder::EnforceQueueBudget()
 	{
 		SIZE_T TotalBytes = 0;
 		for (const TUniquePtr<FAgentUndoEntry>& Entry : Entries)
@@ -674,7 +675,7 @@ namespace UE::AIAssistant
 		// steady state - an oversized entry is evicted by the next commit.
 		while (TotalBytes > MaxQueuedBytes && Entries.Num() > 1)
 		{
-			UE_LOGF(LogAIAssistant, Log,
+			UE_LOGF(LogToolsetRegistryEditor, Log,
 				"Agent undo: dropping the oldest entry ('%ls') to stay within the %llu MB budget",
 				*Entries[0]->ToolCallName,
 				static_cast<uint64>(MaxQueuedBytes / (1024 * 1024)));
@@ -687,7 +688,7 @@ namespace UE::AIAssistant
 		}
 		if (TotalBytes > MaxQueuedBytes && !Entries.IsEmpty())
 		{
-			UE_LOGF(LogAIAssistant, Warning,
+			UE_LOGF(LogToolsetRegistryEditor, Warning,
 				"Agent undo: the newest entry ('%ls', %llu bytes) alone exceeds the %llu MB "
 				"budget; keeping it so the tool call can still be rejected",
 				*Entries.Last()->ToolCallName,
@@ -697,7 +698,7 @@ namespace UE::AIAssistant
 		NotifyEntriesChanged(AffectedConversations);
 	}
 
-	void FAgentUndoManager::DropHoldersOfObjectsWithin(const UObject& Outer, const FString& Reason)
+	void FAgentUndoRecorder::DropHoldersOfObjectsWithin(const UObject& Outer, const FString& Reason)
 	{
 		check(IsInGameThread());
 
@@ -733,7 +734,7 @@ namespace UE::AIAssistant
 		{
 			return;
 		}
-		UE_LOGF(LogAIAssistant, Log,
+		UE_LOGF(LogToolsetRegistryEditor, Log,
 			"Agent undo: dropping %d queued entr%ls (%ls)",
 			DroppedEntries.Num(), DroppedEntries.Num() == 1 ? TEXT("y") : TEXT("ies"), *Reason);
 		TArray<FString> AffectedConversations;
@@ -745,21 +746,21 @@ namespace UE::AIAssistant
 		NotifyEntriesChanged(AffectedConversations);
 	}
 
-	UTransactor* FAgentUndoManager::FindEditorsOwnBuffer() const
+	UTransactor* FAgentUndoRecorder::FindEditorsOwnBuffer() const
 	{
 		if (!GEditor)
 		{
 			return nullptr;
 		}
-		if (const UAIAssistantAgentTransBuffer* InstalledCallBuffer =
-			Cast<UAIAssistantAgentTransBuffer>(GEditor->Trans))
+		if (const UAgentUndoTransBuffer* InstalledCallBuffer =
+			Cast<UAgentUndoTransBuffer>(GEditor->Trans))
 		{
 			return InstalledCallBuffer->GetEditorBuffer();
 		}
 		return GEditor->Trans;
 	}
 
-	void FAgentUndoManager::DropToolCallRecordsSoFar(const FString& ToolCallId)
+	void FAgentUndoRecorder::DropToolCallRecordsSoFar(const FString& ToolCallId)
 	{
 		check(IsInGameThread());
 		const TUniquePtr<FToolCallCapture>* Found = ToolCallCaptures.Find(ToolCallId);
@@ -785,13 +786,13 @@ namespace UE::AIAssistant
 		{
 			return;
 		}
-		UE_LOGF(LogAIAssistant, Warning, "Agent undo: the editor reset undo during tool call '%ls', so its changes so far can no longer be rolled back", *Capture.ToolCallName);
+		UE_LOGF(LogToolsetRegistryEditor, Warning, "Agent undo: the editor reset undo during tool call '%ls', so its changes so far can no longer be rolled back", *Capture.ToolCallName);
 		BlockRestoresOverKeptWork(*Capture.Store);
 		Capture.KeptByEditorReset.Append(Capture.Store->CollectUnrestoredRecords());
 		Capture.Store->Reset();
 	}
 
-	void FAgentUndoManager::NotifyEntriesChanged(const TArray<FString>& ConversationIds)
+	void FAgentUndoRecorder::NotifyEntriesChanged(const TArray<FString>& ConversationIds)
 	{
 		if (OnEntriesChanged && !ConversationIds.IsEmpty())
 		{
@@ -799,7 +800,7 @@ namespace UE::AIAssistant
 		}
 	}
 
-	void FAgentUndoManager::HandleObjectsReinstanced(
+	void FAgentUndoRecorder::HandleObjectsReinstanced(
 		const TMap<UObject*, UObject*>& OldToNewInstances)
 	{
 		// Mirrors UTransBuffer::OnObjectsReinstanced: skip loading-thread
@@ -821,14 +822,14 @@ namespace UE::AIAssistant
 			{
 				Capture->Tracker->HandleObjectsReinstanced(OldToNewInstances);
 			}
-			NumRemapped += AgentUndoManager::RemapReinstancedUnrestoredRecords(
+			NumRemapped += AgentUndoRecorder::RemapReinstancedUnrestoredRecords(
 				Capture->KeptByEditorReset, OldToNewInstances);
 		}
 		for (TPair<FString, FDiscardedToolCall>& Pair : DiscardedToolCalls)
 		{
-			NumRemapped += AgentUndoManager::RemapReinstancedUnrestoredRecords(
+			NumRemapped += AgentUndoRecorder::RemapReinstancedUnrestoredRecords(
 				Pair.Value.KeptByEditorReset, OldToNewInstances);
-			NumRemapped += AgentUndoManager::RemapReinstancedUnrestoredRecords(
+			NumRemapped += AgentUndoRecorder::RemapReinstancedUnrestoredRecords(
 				Pair.Value.Discarded, OldToNewInstances);
 		}
 		for (const TUniquePtr<FAgentUndoEntry>& Entry : Entries)
@@ -837,17 +838,17 @@ namespace UE::AIAssistant
 		}
 		if (NumRemapped > 0)
 		{
-			UE_LOGF(LogAIAssistant, Verbose,
+			UE_LOGF(LogToolsetRegistryEditor, Verbose,
 				"Agent undo: remapped %d record(s) to reinstanced objects", NumRemapped);
 		}
 	}
 
-	void FAgentUndoManager::HandlePreBeginPIE(const bool bIsSimulating)
+	void FAgentUndoRecorder::HandlePreBeginPIE(const bool bIsSimulating)
 	{
 		DropAll(TEXT("PIE is starting"));
 	}
 
-	void FAgentUndoManager::HandlePrepareToCleanse(UObject* Object)
+	void FAgentUndoRecorder::HandlePrepareToCleanse(UObject* Object)
 	{
 		// Broadcast before the old world is destroyed and garbage collected, so
 		// the records must let go of it here: MapChange fires only after the new
@@ -870,17 +871,17 @@ namespace UE::AIAssistant
 		}
 	}
 
-	void FAgentUndoManager::HandleMapChange(uint32 MapChangeFlags)
+	void FAgentUndoRecorder::HandleMapChange(uint32 MapChangeFlags)
 	{
 		DropAll(TEXT("the map is changing"));
 	}
 
-	void FAgentUndoManager::HandleMapOpened(const FString& Filename, bool bAsTemplate)
+	void FAgentUndoRecorder::HandleMapOpened(const FString& Filename, bool bAsTemplate)
 	{
 		DropAll(TEXT("a map was opened"));
 	}
 
-	void FAgentUndoManager::HandlePackageReloaded(
+	void FAgentUndoRecorder::HandlePackageReloaded(
 		EPackageReloadPhase Phase, FPackageReloadedEvent* Event)
 	{
 		if (Phase == EPackageReloadPhase::PostPackageFixup)
@@ -889,4 +890,4 @@ namespace UE::AIAssistant
 		}
 	}
 
-} // namespace UE::AIAssistant
+} // namespace UE::ToolsetRegistry

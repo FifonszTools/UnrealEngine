@@ -12,14 +12,14 @@
 #include "UObject/StrongObjectPtr.h"
 #include "UObject/UObjectGlobals.h"
 
-#include "AIAssistantAgentUndoManager.h"
-#include "AIAssistantAgentUndoRecords.h"
-#include "Tests/AIAssistantAgentUndoTestObjects.h"
-#include "Tests/AIAssistantTestFlags.h"
+#include "ToolsetRegistry/AgentUndoRecorder.h"
+#include "AgentUndo/AgentUndoRecords.h"
+#include "Tests/AgentUndo/AgentUndoTestObjects.h"
+#include "Tests/ToolsetRegistryTestFlags.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
-namespace UE::AIAssistant
+namespace UE::ToolsetRegistry
 {
 	// Claims one object as derived editor state and records every rollback it hears about.
 	class FAgentUndoTestParticipant final : public UE::ToolsetRegistry::IUndoCaptureParticipant
@@ -40,20 +40,20 @@ namespace UE::AIAssistant
 	};
 
 	BEGIN_DEFINE_SPEC(
-		FAIAssistantAgentUndoParticipantSpec,
-		"AIAssistant.Assistant.AgentUndoParticipant",
-		AIAssistantTest::Flags)
+		FAgentUndoParticipantSpec,
+		"AIAssistant.ToolsetRegistry.AgentUndoParticipant",
+		ToolsetRegistryTest::Flags)
 		FAgentUndoTestParticipant Participant;
 		TUniquePtr<FAgentUndoRecordStore> Store;
-		TUniquePtr<FAgentUndoManager> Manager;
+		TUniquePtr<FAgentUndoRecorder> Recorder;
 		TStrongObjectPtr<UPackage> Package;
-		TStrongObjectPtr<UAIAssistantAgentUndoTestObject> Asset;
+		TStrongObjectPtr<UAgentUndoTestObject> Asset;
 
 		// Run one edit under the capture step a tool call's span installs.
 		void EditInSpan(const FString& CallId, TFunctionRef<void()> Edit)
 		{
 			const UE::AsyncFunctionResult::FTransactionBufferOverride Span(
-				Manager->GetCaptureBuffer(CallId).Get());
+				Recorder->GetCaptureBuffer(CallId).Get());
 			Edit();
 		}
 
@@ -62,7 +62,7 @@ namespace UE::AIAssistant
 		{
 			if (!TestTrue(
 				TEXT("BeginToolCall"),
-				Manager->BeginToolCall(CallId, TEXT("conv-1"), TEXT("test-tool")).HasValue()))
+				Recorder->BeginToolCall(CallId, TEXT("conv-1"), TEXT("test-tool")).HasValue()))
 			{
 				return false;
 			}
@@ -97,9 +97,9 @@ namespace UE::AIAssistant
 				TEXT("RestoredAsset"),
 				Participant.Rollbacks[0].Contains(static_cast<UObject*>(Asset.Get())));
 		}
-	END_DEFINE_SPEC(FAIAssistantAgentUndoParticipantSpec)
+	END_DEFINE_SPEC(FAgentUndoParticipantSpec)
 
-	void FAIAssistantAgentUndoParticipantSpec::Define()
+	void FAgentUndoParticipantSpec::Define()
 	{
 		BeforeEach([this]
 		{
@@ -108,16 +108,16 @@ namespace UE::AIAssistant
 			IModularFeatures::Get().RegisterModularFeature(
 				UE::ToolsetRegistry::IUndoCaptureParticipant::ModularFeatureName, &Participant);
 			Store = MakeUnique<FAgentUndoRecordStore>();
-			Manager = MakeUnique<FAgentUndoManager>();
-			Package.Reset(CreatePackage(TEXT("/Temp/AIAssistantAgentUndoParticipantSpec")));
-			Asset.Reset(NewObject<UAIAssistantAgentUndoTestObject>(
+			Recorder = MakeUnique<FAgentUndoRecorder>();
+			Package.Reset(CreatePackage(TEXT("/Temp/AgentUndoParticipantSpec")));
+			Asset.Reset(NewObject<UAgentUndoTestObject>(
 				Package.Get(), TEXT("AgentUndoParticipantSpecAsset"),
 				RF_Public | RF_Standalone | RF_Transactional));
 		});
 
 		AfterEach([this]
 		{
-			Manager.Reset();
+			Recorder.Reset();
 			Store.Reset();
 			IModularFeatures::Get().UnregisterModularFeature(
 				UE::ToolsetRegistry::IUndoCaptureParticipant::ModularFeatureName, &Participant);
@@ -153,7 +153,7 @@ namespace UE::AIAssistant
 			});
 		});
 
-		Describe(TEXT("FAgentUndoManager"), [this]
+		Describe(TEXT("FAgentUndoRecorder"), [this]
 		{
 			It(TEXT("tells participants which assets UndoAllEntries restored"), [this]
 			{
@@ -161,9 +161,9 @@ namespace UE::AIAssistant
 				{
 					return;
 				}
-				Manager->FinalizeToolCall(TEXT("call-1"));
+				Recorder->FinalizeToolCall(TEXT("call-1"));
 
-				Manager->UndoAllEntries(TEXT("conv-1"));
+				Recorder->UndoAllEntries(TEXT("conv-1"));
 
 				ExpectOneRollbackOfAsset();
 			});
@@ -174,9 +174,9 @@ namespace UE::AIAssistant
 				{
 					return;
 				}
-				Manager->FinalizeToolCall(TEXT("call-1"));
+				Recorder->FinalizeToolCall(TEXT("call-1"));
 
-				Manager->UndoLastEntry(TEXT("conv-1"));
+				Recorder->UndoLastEntry(TEXT("conv-1"));
 
 				ExpectOneRollbackOfAsset();
 			});
@@ -188,15 +188,15 @@ namespace UE::AIAssistant
 					return;
 				}
 
-				Manager->AbortToolCall(TEXT("call-1"));
+				Recorder->AbortToolCall(TEXT("call-1"));
 
 				ExpectOneRollbackOfAsset();
 			});
 
 			It(TEXT("names the edited asset when its package holds several assets"), [this]
 			{
-				UAIAssistantAgentUndoTestObject* SecondAsset =
-					NewObject<UAIAssistantAgentUndoTestObject>(
+				UAgentUndoTestObject* SecondAsset =
+					NewObject<UAgentUndoTestObject>(
 						Package.Get(), TEXT("AgentUndoParticipantSpecSecondAsset"),
 						RF_Public | RF_Standalone | RF_Transactional);
 				ON_SCOPE_EXIT
@@ -206,7 +206,7 @@ namespace UE::AIAssistant
 				};
 				if (!TestTrue(
 					TEXT("BeginToolCall"),
-					Manager->BeginToolCall(TEXT("call-1"), TEXT("conv-1"), TEXT("test-tool"))
+					Recorder->BeginToolCall(TEXT("call-1"), TEXT("conv-1"), TEXT("test-tool"))
 						.HasValue()))
 				{
 					return;
@@ -216,9 +216,9 @@ namespace UE::AIAssistant
 					SecondAsset->Modify();
 					SecondAsset->IntValue = 42;
 				});
-				Manager->FinalizeToolCall(TEXT("call-1"));
+				Recorder->FinalizeToolCall(TEXT("call-1"));
 
-				Manager->UndoAllEntries(TEXT("conv-1"));
+				Recorder->UndoAllEntries(TEXT("conv-1"));
 
 				if (TestEqual(TEXT("RollbackCount"), Participant.Rollbacks.Num(), 1))
 				{
@@ -230,12 +230,12 @@ namespace UE::AIAssistant
 
 			It(TEXT("names the asset that owns an edited subobject"), [this]
 			{
-				UAIAssistantAgentUndoTestObject* Subobject =
-					NewObject<UAIAssistantAgentUndoTestObject>(
+				UAgentUndoTestObject* Subobject =
+					NewObject<UAgentUndoTestObject>(
 						Asset.Get(), NAME_None, RF_Transactional);
 				if (!TestTrue(
 					TEXT("BeginToolCall"),
-					Manager->BeginToolCall(TEXT("call-1"), TEXT("conv-1"), TEXT("test-tool"))
+					Recorder->BeginToolCall(TEXT("call-1"), TEXT("conv-1"), TEXT("test-tool"))
 						.HasValue()))
 				{
 					return;
@@ -245,9 +245,9 @@ namespace UE::AIAssistant
 					Subobject->Modify();
 					Subobject->IntValue = 42;
 				});
-				Manager->FinalizeToolCall(TEXT("call-1"));
+				Recorder->FinalizeToolCall(TEXT("call-1"));
 
-				Manager->UndoAllEntries(TEXT("conv-1"));
+				Recorder->UndoAllEntries(TEXT("conv-1"));
 
 				ExpectOneRollbackOfAsset();
 			});
@@ -259,7 +259,7 @@ namespace UE::AIAssistant
 					return;
 				}
 
-				Manager->FinalizeToolCall(TEXT("call-1"));
+				Recorder->FinalizeToolCall(TEXT("call-1"));
 
 				TestEqual(TEXT("RollbackCount"), Participant.Rollbacks.Num(), 0);
 			});

@@ -1,7 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-#include "AIAssistantAgentUndoRecords.h"
+#include "AgentUndo/AgentUndoRecords.h"
 
 #include "Algo/Compare.h"
 #include "Algo/StableSort.h"
@@ -23,9 +23,9 @@
 #include "UObject/Object.h"
 #include "UObject/Package.h"
 
-#include "AIAssistantLog.h"
+#include "ToolsetRegistryEditor/Module.h"
 
-namespace UE::AIAssistant
+namespace UE::ToolsetRegistry
 {
 	namespace AgentUndoRecords
 	{
@@ -839,7 +839,7 @@ namespace UE::AIAssistant
 		UObject* Object = Record.ObjectRef.Get();
 		if (!Object)
 		{
-			UE_LOGF(LogAIAssistant, Warning,
+			UE_LOGF(LogToolsetRegistryEditor, Warning,
 				"Agent undo: could not resolve '%ls'; skipping restore",
 				*Record.ObjectPathAtCapture);
 			Report.Outcome = EAgentRecordRestoreOutcome::SkippedInvalid;
@@ -858,14 +858,14 @@ namespace UE::AIAssistant
 			return Report;
 
 		case ERestoreDisposition::Excluded:
-			UE_LOGF(LogAIAssistant, Warning,
+			UE_LOGF(LogToolsetRegistryEditor, Warning,
 				"Agent undo: '%ls' has an excluded class (%ls); its changes were not rolled back",
 				*Record.ObjectPathAtCapture, *Object->GetClass()->GetName());
 			Report.Outcome = EAgentRecordRestoreOutcome::SkippedExcluded;
 			return Report;
 
 		case ERestoreDisposition::KeptCreated:
-			UE_LOGF(LogAIAssistant, Log,
+			UE_LOGF(LogToolsetRegistryEditor, Log,
 				"Agent undo: '%ls' belongs to an object the tool call created and the editor "
 				"kept; leaving it as the call left it",
 				*Report.ObjectPath);
@@ -879,7 +879,7 @@ namespace UE::AIAssistant
 			return Report;
 
 		case ERestoreDisposition::Superseded:
-			UE_LOGF(LogAIAssistant, Log,
+			UE_LOGF(LogToolsetRegistryEditor, Log,
 				"Agent undo: '%ls' is still held by a later capture; skipping restore",
 				*Record.ObjectPathAtCapture);
 			Report.Outcome = EAgentRecordRestoreOutcome::SkippedSuperseded;
@@ -889,7 +889,7 @@ namespace UE::AIAssistant
 			// Logged because the teardown does not go through the transaction
 			// buffer: anything built on the object goes with it, and the editor's
 			// own undo cannot bring it back.
-			UE_LOGF(LogAIAssistant, Log,
+			UE_LOGF(LogToolsetRegistryEditor, Log,
 				"Agent undo: destroying '%ls', created during the tool call",
 				*Record.ObjectPathAtCapture);
 			// A package the call created is named by its asset.
@@ -900,14 +900,14 @@ namespace UE::AIAssistant
 			return Report;
 
 		case ERestoreDisposition::ReinstancedClass:
-			UE_LOGF(LogAIAssistant, Warning,
+			UE_LOGF(LogToolsetRegistryEditor, Warning,
 				"Agent undo: '%ls' has a superseded class (%ls); skipping restore",
 				*Record.ObjectPathAtCapture, *Object->GetClass()->GetName());
 			Report.Outcome = EAgentRecordRestoreOutcome::SkippedInvalid;
 			return Report;
 
 		case ERestoreDisposition::AliveSinceGarbageCapture:
-			UE_LOGF(LogAIAssistant, Log,
+			UE_LOGF(LogToolsetRegistryEditor, Log,
 				"Agent undo: '%ls' was garbage when captured but is alive now; "
 				"skipping restore",
 				*Record.ObjectPathAtCapture);
@@ -920,7 +920,7 @@ namespace UE::AIAssistant
 
 		case ERestoreDisposition::DeletedWorldObject:
 			// Reported rather than leaving a live object that is absent from the world.
-			UE_LOGF(LogAIAssistant, Warning,
+			UE_LOGF(LogToolsetRegistryEditor, Warning,
 				"Agent undo: '%ls' is a deleted %ls; reviving world objects is not "
 				"supported, leaving it removed",
 				*Record.ObjectPathAtCapture, *Object->GetClass()->GetName());
@@ -1228,7 +1228,7 @@ namespace UE::AIAssistant
 
 	FString FAgentUndoRecordStore::GetReferencerName() const
 	{
-		return TEXT("UE::AIAssistant::FAgentUndoRecordStore");
+		return TEXT("UE::ToolsetRegistry::FAgentUndoRecordStore");
 	}
 
 	FAgentUndoRecordStore::FAgentObjectRecord* FAgentUndoRecordStore::FindRecord(
@@ -1273,4 +1273,4 @@ namespace UE::AIAssistant
 		return KeptCreated;
 	}
 
-} // namespace UE::AIAssistant
+} // namespace UE::ToolsetRegistry

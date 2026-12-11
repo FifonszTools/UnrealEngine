@@ -18,13 +18,17 @@
 #include "UObject/Package.h"
 #include "UObject/UObjectGlobals.h"
 
-#include "AIAssistantAgentUndoManager.h"
+#include "ToolsetRegistry/AgentUndoRecorder.h"
 #include "AIAssistantConversationTypes.h"
 #include "AIAssistantLog.h"
 #include "AIAssistantPendingFile.h"
 
 namespace UE::AIAssistant
 {
+	using ToolsetRegistry::EAgentRecordRestoreOutcome;
+	using ToolsetRegistry::FAgentRecordRestoreReport;
+	using ToolsetRegistry::FAgentToolCallRollback;
+
 	namespace AgentUndoStagingBackend
 	{
 		// Append files whose FullPath is not already present.
@@ -239,7 +243,7 @@ public:
 		{
 			if (TSharedPtr<FAgentUndoStagingBackend> PinnedBackend = Backend.Pin())
 			{
-				PinnedBackend->GetUndoManager().DiscardToolCall(CapturingToolCallId);
+				PinnedBackend->GetUndoRecorder().DiscardToolCall(CapturingToolCallId);
 			}
 		}
 	}
@@ -250,7 +254,7 @@ public:
 		{
 			if (TSharedPtr<FAgentUndoStagingBackend> PinnedBackend = Backend.Pin())
 			{
-				PinnedBackend->GetUndoManager().FinalizeToolCall(CapturingToolCallId);
+				PinnedBackend->GetUndoRecorder().FinalizeToolCall(CapturingToolCallId);
 			}
 			CapturingToolCallId.Reset();
 			CaptureBuffer.Reset();
@@ -269,7 +273,7 @@ public:
 			if (TSharedPtr<FAgentUndoStagingBackend> PinnedBackend = Backend.Pin())
 			{
 				const FAgentToolCallRollback Rollback =
-					PinnedBackend->GetUndoManager().AbortToolCall(CapturingToolCallId);
+					PinnedBackend->GetUndoRecorder().AbortToolCall(CapturingToolCallId);
 				if (!Rollback.Reports.IsEmpty())
 				{
 					UE_LOGF(LogAIAssistant, Log,
@@ -328,12 +332,12 @@ private:
 FAgentUndoStagingBackend::FAgentUndoStagingBackend(
 	TSharedPtr<IAgentStagingBackend> InInnerBackend)
 	: InnerBackend(MoveTemp(InInnerBackend))
-	, UndoManager(MakeUnique<FAgentUndoManager>())
+	, UndoRecorder(MakeUnique<ToolsetRegistry::FAgentUndoRecorder>())
 {
-	// Raw capture is safe: this backend owns the manager, the manager clears
+	// Raw capture is safe: this backend owns the recorder, the recorder clears
 	// the callback in its own destructor, and it is declared last so any
 	// teardown notification would still see live members.
-	UndoManager->SetOnEntriesChanged(
+	UndoRecorder->SetOnEntriesChanged(
 		[this](const TArray<FString>& ConversationIds)
 		{
 			// The provider's cache may not show a tool call's saves yet: without
@@ -446,9 +450,9 @@ FAgentUndoStagingBackend::ClassifyRevisionControlState(const FRevisionControlFil
 		: ERevisionControlState::NotControlled;
 }
 
-FAgentUndoManager& FAgentUndoStagingBackend::GetUndoManager()
+ToolsetRegistry::FAgentUndoRecorder& FAgentUndoStagingBackend::GetUndoRecorder()
 {
-	return *UndoManager;
+	return *UndoRecorder;
 }
 
 FName FAgentUndoStagingBackend::GetBackendName() const
@@ -474,7 +478,7 @@ TValueOrError<TUniquePtr<IToolCallScope>, FString> FAgentUndoStagingBackend::Beg
 	FString CaptureUnavailableReason;
 	{
 		TValueOrError<void, FString> CaptureResult =
-			UndoManager->BeginToolCall(CaptureId, ConversationId, ToolCallName);
+			UndoRecorder->BeginToolCall(CaptureId, ConversationId, ToolCallName);
 		if (CaptureResult.HasError())
 		{
 			// The undo queue must never block a tool; run without rollback.
@@ -500,7 +504,7 @@ TValueOrError<TUniquePtr<IToolCallScope>, FString> FAgentUndoStagingBackend::Beg
 			// The tool will not run; nothing was captured yet.
 			if (!CapturingToolCallId.IsEmpty())
 			{
-				UndoManager->DiscardToolCall(CapturingToolCallId);
+				UndoRecorder->DiscardToolCall(CapturingToolCallId);
 			}
 			return MakeError(InnerResult.StealError());
 		}
@@ -510,7 +514,7 @@ TValueOrError<TUniquePtr<IToolCallScope>, FString> FAgentUndoStagingBackend::Beg
 	TWeakObjectPtr<UTransactor> CaptureBuffer;
 	if (!CapturingToolCallId.IsEmpty())
 	{
-		CaptureBuffer = UndoManager->GetCaptureBuffer(CapturingToolCallId);
+		CaptureBuffer = UndoRecorder->GetCaptureBuffer(CapturingToolCallId);
 	}
 
 	return MakeValue(TUniquePtr<IToolCallScope>(MakeUnique<FScope>(
@@ -521,7 +525,7 @@ TValueOrError<TUniquePtr<IToolCallScope>, FString> FAgentUndoStagingBackend::Beg
 void FAgentUndoStagingBackend::OnPendingFileDecision(const FOnPendingFileDecisionOptions& Options)
 {
 	const FString& ConversationId = Options.ConversationId.Id;
-	if (UndoManager->IsConversationCapturing(ConversationId))
+	if (UndoRecorder->IsConversationCapturing(ConversationId))
 	{
 		// Deciding now would drop or roll back entries while one of this
 		// conversation's tools is still editing, and a reject would restore over
@@ -538,7 +542,7 @@ void FAgentUndoStagingBackend::OnPendingFileDecision(const FOnPendingFileDecisio
 		EmitPendingFileList(ConversationId);
 		return;
 	}
-	const TSet<FString> DecidedPackageNames = UndoManager->GetTouchedPackageNames(ConversationId);
+	const TSet<FString> DecidedPackageNames = UndoRecorder->GetTouchedPackageNames(ConversationId);
 	for (auto It = PackagesCreatedByAgent.CreateIterator(); It; ++It)
 	{
 		// A package that has since been discarded can never name a row again,
@@ -554,13 +558,13 @@ void FAgentUndoStagingBackend::OnPendingFileDecision(const FOnPendingFileDecisio
 		// Accept keeps the work. On reject with a file-level backend wrapped,
 		// that backend owns rollback (disk state is authoritative); replaying
 		// our in-memory records on top of its revert would fight it.
-		UndoManager->DropConversation(ConversationId);
+		UndoRecorder->DropConversation(ConversationId);
 	}
 	else
 	{
 		// No file-level backend: the undo queue is the rollback mechanism.
 		const TArray<FAgentRecordRestoreReport> Reports =
-			UndoManager->UndoAllEntries(ConversationId);
+			UndoRecorder->UndoAllEntries(ConversationId);
 		UE_LOGF(LogAIAssistant, Log,
 			"Agent undo: rejected conversation '%ls'; rolled back %d of %d change(s)",
 			*ConversationId, AgentUndoStagingBackend::CountRolledBack(Reports), Reports.Num());
@@ -620,7 +624,7 @@ TArray<FPendingFileMetadata> FAgentUndoStagingBackend::GetPendingFiles(
 
 void FAgentUndoStagingBackend::Reset()
 {
-	UndoManager->DropAll(TEXT("staging backend reset"));
+	UndoRecorder->DropAll(TEXT("staging backend reset"));
 	PackagesCreatedByAgent.Reset();
 	if (InnerBackend)
 	{
@@ -632,7 +636,7 @@ TArray<FPendingFileMetadata> FAgentUndoStagingBackend::GetOwnPendingFiles(
 	const FString& ConversationId) const
 {
 	TArray<FPendingFileMetadata> Files;
-	for (const FString& PackageName : UndoManager->GetTouchedPackageNames(ConversationId))
+	for (const FString& PackageName : UndoRecorder->GetTouchedPackageNames(ConversationId))
 	{
 		TOptional<EPendingFileStatus> KnownStatus;
 		if (WasPackageCreatedByAgent(PackageName))
@@ -667,7 +671,7 @@ bool FAgentUndoStagingBackend::WasPackageCreatedByAgent(const FString& LongPacka
 void FAgentUndoStagingBackend::HandlePackagePreSave(
 	UPackage* Package, FObjectPreSaveContext Context)
 {
-	// The undo manager, the created-package set, and this object's own
+	// The undo recorder, the created-package set, and this object's own
 	// destruction all belong to the game thread. A save raised on a worker
 	// cannot be served here, so the package reports Modified rather than
 	// Added; ensure rather than check because the engine's only broadcaster
@@ -681,7 +685,7 @@ void FAgentUndoStagingBackend::HandlePackagePreSave(
 	// treated as an agent edit.
 	if (!Package
 		|| Context.IsProceduralSave()
-		|| !UndoManager->IsAnyToolCallOpen()
+		|| !UndoRecorder->IsAnyToolCallOpen()
 		|| !Package->HasAnyPackageFlags(PKG_NewlyCreated))
 	{
 		return;
@@ -706,7 +710,7 @@ void FAgentUndoStagingBackend::RequestRevisionControlRefresh()
 	// Every touched package, not only those seen opened: a clean state in the
 	// cache can be stale, and an opened state never seen makes a later submit
 	// look like a file that was never checked out.
-	const TArray<FString> PackagesToRefresh = UndoManager->GetAllTouchedPackageNames().Array();
+	const TArray<FString> PackagesToRefresh = UndoRecorder->GetAllTouchedPackageNames().Array();
 	if (PackagesToRefresh.IsEmpty())
 	{
 		return;
@@ -744,7 +748,7 @@ void FAgentUndoStagingBackend::ResampleRevisionControlStates()
 	check(IsInGameThread());
 	TSet<FString> StillOpened;
 	TSet<FString> SubmittedPackageNames;
-	for (const FString& PackageName : UndoManager->GetAllTouchedPackageNames())
+	for (const FString& PackageName : UndoRecorder->GetAllTouchedPackageNames())
 	{
 		const bool bWasOpened = PackagesOpenedInRevisionControl.Contains(PackageName);
 		switch (RevisionControlStateQuery(PackageName))
@@ -790,7 +794,7 @@ void FAgentUndoStagingBackend::ResampleRevisionControlStates()
 			It.RemoveCurrent();
 		}
 	}
-	UndoManager->ForgetPackages(SubmittedPackageNames);
+	UndoRecorder->ForgetPackages(SubmittedPackageNames);
 }
 
 void FAgentUndoStagingBackend::HandleRevisionControlProviderChanged(

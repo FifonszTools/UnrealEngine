@@ -5,9 +5,11 @@
 
 #include "Containers/Array.h"
 #include "Containers/Map.h"
+#include "Containers/Set.h"
 #include "Containers/UnrealString.h"
 #include "Delegates/IDelegateInstance.h"
 #include "Misc/Optional.h"
+#include "Templates/Function.h"
 #include "Templates/SharedPointer.h"
 #include "Templates/UniquePtr.h"
 #include "Templates/ValueOrError.h"
@@ -16,17 +18,20 @@
 #include "UObject/StrongObjectPtr.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 
-#include "AIAssistantAgentUndoRecords.h"
+#include "ToolsetRegistry/AgentUndoRecordTypes.h"
 
-class UAIAssistantAgentTransBuffer;
+#define UE_API TOOLSETREGISTRYEDITOR_API
+
+class UAgentUndoTransBuffer;
 class UTransactor;
 enum class EPackageReloadPhase : uint8;
 class FPackageReloadedEvent;
 
-namespace UE::AIAssistant
+namespace UE::ToolsetRegistry
 {
 
 class FAgentCreatedObjectTracker;
+class FAgentUndoRecordStore;
 
 /** What rolling back a failed tool call did, and what it could not account for. */
 struct FAgentToolCallRollback
@@ -73,14 +78,14 @@ struct FAgentToolCallRollback
  * validation at restore time is the backstop for anything the triggers miss. Every method runs on
  * the game thread, construction and destruction included.
  */
-class FAgentUndoManager final
+class FAgentUndoRecorder final
 {
 public:
-	FAgentUndoManager();
-	~FAgentUndoManager();
+	UE_API FAgentUndoRecorder();
+	UE_API ~FAgentUndoRecorder();
 
-	FAgentUndoManager(const FAgentUndoManager&) = delete;
-	FAgentUndoManager& operator=(const FAgentUndoManager&) = delete;
+	FAgentUndoRecorder(const FAgentUndoRecorder&) = delete;
+	FAgentUndoRecorder& operator=(const FAgentUndoRecorder&) = delete;
 
 	/**
 	 * Start capturing one tool call's edits, giving it its own buffer, record
@@ -101,7 +106,7 @@ public:
 	 * @return Success, or an error describing why capture cannot start. Another
 	 *         call's transaction is not a conflict.
 	 */
-	TValueOrError<void, FString> BeginToolCall(
+	UE_API TValueOrError<void, FString> BeginToolCall(
 		const FString& ToolCallId,
 		const FString& ConversationId,
 		const FString& ToolCallName);
@@ -113,7 +118,7 @@ public:
 	 *
 	 * @param ToolCallId Call to finish. No-op if it is not capturing.
 	 */
-	void FinalizeToolCall(const FString& ToolCallId);
+	UE_API void FinalizeToolCall(const FString& ToolCallId);
 
 	/**
 	 * Finish a call and roll its work back through the record store's validated
@@ -130,7 +135,7 @@ public:
 	 *        its capture was not discarded.
 	 * @return What the rollback did, and what it could not account for.
 	 */
-	FAgentToolCallRollback AbortToolCall(const FString& ToolCallId);
+	UE_API FAgentToolCallRollback AbortToolCall(const FString& ToolCallId);
 
 	/**
 	 * Finish a call without restoring anything and without queueing an entry (a
@@ -140,13 +145,13 @@ public:
 	 *
 	 * @param ToolCallId Call to discard. No-op if it is not capturing.
 	 */
-	void DiscardToolCall(const FString& ToolCallId);
+	UE_API void DiscardToolCall(const FString& ToolCallId);
 
 	/**
 	 * @param ToolCallId Call to test.
 	 * @return true while that call is capturing.
 	 */
-	bool IsToolCallOpen(const FString& ToolCallId) const;
+	UE_API bool IsToolCallOpen(const FString& ToolCallId) const;
 
 	/**
 	 * The buffer a call's edits are captured into, for whoever installs it
@@ -155,7 +160,7 @@ public:
 	 * @param ToolCallId Call whose buffer is wanted.
 	 * @return The call's buffer, or null when it is not capturing.
 	 */
-	TWeakObjectPtr<UTransactor> GetCaptureBuffer(const FString& ToolCallId) const;
+	UE_API TWeakObjectPtr<UTransactor> GetCaptureBuffer(const FString& ToolCallId) const;
 
 	/**
 	 * Whether any call is capturing, in any conversation. Work a tool causes
@@ -166,7 +171,7 @@ public:
 	 *
 	 * @return true while at least one call is capturing.
 	 */
-	bool IsAnyToolCallOpen() const;
+	UE_API bool IsAnyToolCallOpen() const;
 
 	/**
 	 * Whether one conversation has a call capturing. A decision about that
@@ -176,7 +181,7 @@ public:
 	 * @param ConversationId Conversation to test.
 	 * @return true while at least one of its calls is capturing.
 	 */
-	bool IsConversationCapturing(const FString& ConversationId) const;
+	UE_API bool IsConversationCapturing(const FString& ConversationId) const;
 
 	/**
 	 * Undo the newest committed entry for a conversation. A record that
@@ -190,7 +195,8 @@ public:
 	 * @param ConversationId Conversation whose newest entry is undone.
 	 * @return Restore reports, or unset if the conversation has no entries.
 	 */
-	TOptional<TArray<FAgentRecordRestoreReport>> UndoLastEntry(const FString& ConversationId);
+	UE_API TOptional<TArray<FAgentRecordRestoreReport>> UndoLastEntry(
+		const FString& ConversationId);
 
 	/**
 	 * Undo every committed entry for a conversation (a rejected pending-file
@@ -204,7 +210,7 @@ public:
 	 * @param ConversationId Conversation whose entries are undone.
 	 * @return Restore reports across all undone entries, in restore order.
 	 */
-	TArray<FAgentRecordRestoreReport> UndoAllEntries(const FString& ConversationId);
+	UE_API TArray<FAgentRecordRestoreReport> UndoAllEntries(const FString& ConversationId);
 
 	/**
 	 * Long package names touched by a conversation's committed entries, for
@@ -213,7 +219,7 @@ public:
 	 * @param ConversationId Conversation to report packages for.
 	 * @return Unique long package names.
 	 */
-	TSet<FString> GetTouchedPackageNames(const FString& ConversationId) const;
+	UE_API TSet<FString> GetTouchedPackageNames(const FString& ConversationId) const;
 
 	/**
 	 * Long package names touched by every conversation's committed entries and
@@ -221,7 +227,7 @@ public:
 	 *
 	 * @return Unique long package names.
 	 */
-	TSet<FString> GetAllTouchedPackageNames() const;
+	UE_API TSet<FString> GetAllTouchedPackageNames() const;
 
 	/**
 	 * Set a callback invoked whenever conversations' committed entries change
@@ -230,7 +236,7 @@ public:
 	 *
 	 * @param InOnEntriesChanged Change callback; may be null to disconnect.
 	 */
-	void SetOnEntriesChanged(TFunction<void(const TArray<FString>&)> InOnEntriesChanged);
+	UE_API void SetOnEntriesChanged(TFunction<void(const TArray<FString>&)> InOnEntriesChanged);
 
 	/**
 	 * Number of committed undo entries for a conversation.
@@ -238,7 +244,7 @@ public:
 	 * @param ConversationId Conversation to count entries for.
 	 * @return Entry count.
 	 */
-	int32 GetEntryCount(const FString& ConversationId) const;
+	UE_API int32 GetEntryCount(const FString& ConversationId) const;
 
 	/**
 	 * Drop all committed entries for one conversation without restoring, keeping
@@ -249,7 +255,7 @@ public:
 	 *
 	 * @param ConversationId Conversation whose entries are dropped.
 	 */
-	void DropConversation(const FString& ConversationId);
+	UE_API void DropConversation(const FString& ConversationId);
 
 	/**
 	 * Stop tracking the agent's changes to some packages, keeping them for good,
@@ -266,19 +272,19 @@ public:
 	 * @param LongPackageNames Packages to stop tracking, as
 	 *        GetTouchedPackageNames reports them.
 	 */
-	void ForgetPackages(const TSet<FString>& LongPackageNames);
+	UE_API void ForgetPackages(const TSet<FString>& LongPackageNames);
 
 	/**
 	 * Drop every queue and discard any open window without restoring.
 	 *
 	 * @param Reason Human-readable reason, logged for diagnosis.
 	 */
-	void DropAll(const FString& Reason);
+	UE_API void DropAll(const FString& Reason);
 
 private:
 	// Lets specs drive the private lifecycle handlers without broadcasting
 	// engine-global delegates (whose other listeners misbehave headless).
-	friend class FAgentUndoManagerTestAccessor;
+	friend class FAgentUndoRecorderTestAccessor;
 
 	/** One committed capture window. */
 	struct FAgentUndoEntry
@@ -299,7 +305,7 @@ private:
 		 * edits stay out of it, and rooted here for as long as the call holds
 		 * it.
 		 */
-		TStrongObjectPtr<UAIAssistantAgentTransBuffer> Buffer;
+		TStrongObjectPtr<UAgentUndoTransBuffer> Buffer;
 
 		/**
 		 * Records for the whole call rather than per span: an object touched in
@@ -461,4 +467,6 @@ private:
 	FDelegateHandle PackageReloadedHandle;
 };
 
-} // namespace UE::AIAssistant
+} // namespace UE::ToolsetRegistry
+
+#undef UE_API

@@ -1,17 +1,17 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-#include "AIAssistantAgentTransBuffer.h"
+#include "AgentUndo/AgentUndoTransBuffer.h"
 
 #include "Editor.h"
 #include "Editor/EditorEngine.h"
 
-#include "AIAssistantAgentCaptureTransaction.h"
-#include "AIAssistantAgentUndoRecords.h"
-#include "AIAssistantLog.h"
+#include "AgentUndo/AgentCaptureTransaction.h"
+#include "AgentUndo/AgentUndoRecords.h"
+#include "ToolsetRegistryEditor/Module.h"
 
-void UAIAssistantAgentTransBuffer::SetRecordStore(
-	TWeakPtr<UE::AIAssistant::FAgentUndoRecordStore> InRecordStore)
+void UAgentUndoTransBuffer::SetRecordStore(
+	TWeakPtr<UE::ToolsetRegistry::FAgentUndoRecordStore> InRecordStore)
 {
 	RecordStore = InRecordStore;
 	// Transactions copy the store at Begin, so re-point the ones already begun
@@ -24,40 +24,40 @@ void UAIAssistantAgentTransBuffer::SetRecordStore(
 	// buffer.
 	for (const TSharedRef<FTransaction>& Transaction : UndoBuffer)
 	{
-		static_cast<UE::AIAssistant::FAgentCaptureTransaction&>(Transaction.Get())
+		static_cast<UE::ToolsetRegistry::FAgentCaptureTransaction&>(Transaction.Get())
 			.SetRecordStore(InRecordStore);
 	}
 }
 
-int32 UAIAssistantAgentTransBuffer::Begin(const TCHAR* SessionContext, const FText& Description)
+int32 UAgentUndoTransBuffer::Begin(const TCHAR* SessionContext, const FText& Description)
 {
 	const int32 Result =
-		BeginInternal<UE::AIAssistant::FAgentCaptureTransaction>(SessionContext, Description);
+		BeginInternal<UE::ToolsetRegistry::FAgentCaptureTransaction>(SessionContext, Description);
 	// Only the outermost begin creates a transaction; wire it to the store.
 	if (Result == 0 && UndoBuffer.Num() > 0)
 	{
-		static_cast<UE::AIAssistant::FAgentCaptureTransaction&>(UndoBuffer.Last().Get())
+		static_cast<UE::ToolsetRegistry::FAgentCaptureTransaction&>(UndoBuffer.Last().Get())
 			.SetRecordStore(RecordStore);
 	}
 	return Result;
 }
 
-void UAIAssistantAgentTransBuffer::SetOnReset(TFunction<void()> InOnReset)
+void UAgentUndoTransBuffer::SetOnReset(TFunction<void()> InOnReset)
 {
 	OnReset = MoveTemp(InOnReset);
 }
 
-void UAIAssistantAgentTransBuffer::SetEditorBuffer(UTransactor* InEditorBuffer)
+void UAgentUndoTransBuffer::SetEditorBuffer(UTransactor* InEditorBuffer)
 {
 	EditorBuffer = InEditorBuffer;
 }
 
-UTransactor* UAIAssistantAgentTransBuffer::GetEditorBuffer() const
+UTransactor* UAgentUndoTransBuffer::GetEditorBuffer() const
 {
 	return EditorBuffer.Get();
 }
 
-void UAIAssistantAgentTransBuffer::Reset(const FText& Reason)
+void UAgentUndoTransBuffer::Reset(const FText& Reason)
 {
 	Super::Reset(Reason);
 	UTransactor* const EditorsOwnBuffer = EditorBuffer.Get();
@@ -67,7 +67,7 @@ void UAIAssistantAgentTransBuffer::Reset(const FText& Reason)
 		{
 			// Reset cancels an open transaction through GUndo, which names this buffer's
 			// transaction rather than the editor's.
-			UE_LOGF(LogAIAssistant, Warning,
+			UE_LOGF(LogToolsetRegistryEditor, Warning,
 				"Agent transaction buffer: the editor reset undo during an agent tool call, but "
 				"its own undo buffer has a transaction open, so that history was kept");
 		}
@@ -82,18 +82,18 @@ void UAIAssistantAgentTransBuffer::Reset(const FText& Reason)
 	}
 }
 
-bool UAIAssistantAgentTransBuffer::Undo(bool bCanRedo)
+bool UAgentUndoTransBuffer::Undo(bool bCanRedo)
 {
 	// Flip-applying captured engine records is the reinstancing crash path this
 	// buffer exists to avoid; agent rollback goes through the record store.
-	UE_LOGF(LogAIAssistant, Warning,
+	UE_LOGF(LogToolsetRegistryEditor, Warning,
 		"Agent transaction buffer: ignoring an undo request made during an agent tool call");
 	return false;
 }
 
-bool UAIAssistantAgentTransBuffer::Redo()
+bool UAgentUndoTransBuffer::Redo()
 {
-	UE_LOGF(LogAIAssistant, Warning,
+	UE_LOGF(LogToolsetRegistryEditor, Warning,
 		"Agent transaction buffer: ignoring a redo request made during an agent tool call");
 	return false;
 }

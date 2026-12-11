@@ -40,9 +40,6 @@ void FAIAssistantModuleRedirectSpec::Define()
 
 		const FExpectedRedirect ExpectedRedirects[] = {
 			{ ECoreRedirectFlags::Type_Class,
-				TEXT("/Script/AIAssistant.AIAssistantAgentTransBuffer"),
-				TEXT("/Script/AIAssistantEditor.AIAssistantAgentTransBuffer") },
-			{ ECoreRedirectFlags::Type_Class,
 				TEXT("/Script/AIAssistant.AIAssistantContextProject"),
 				TEXT("/Script/AIAssistantEditor.AIAssistantContextProject") },
 			{ ECoreRedirectFlags::Type_Class,

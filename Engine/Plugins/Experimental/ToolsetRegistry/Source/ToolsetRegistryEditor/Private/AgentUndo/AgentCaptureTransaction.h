@@ -11,9 +11,9 @@
 #include "UObject/UObjectArray.h"
 #include "UObject/WeakObjectPtr.h"
 
-#include "AIAssistantAgentUndoRecords.h"
+#include "AgentUndo/AgentUndoRecords.h"
 
-namespace UE::AIAssistant
+namespace UE::ToolsetRegistry
 {
 
 /**
@@ -204,4 +204,4 @@ private:
 	bool bRegistered = false;
 };
 
-} // namespace UE::AIAssistant
+} // namespace UE::ToolsetRegistry

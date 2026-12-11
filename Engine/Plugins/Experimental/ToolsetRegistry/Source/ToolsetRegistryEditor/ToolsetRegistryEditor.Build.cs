@@ -39,6 +39,8 @@ public class ToolsetRegistryEditor : ModuleRules
 				"AgentCapability",
 				"AssetRegistry",
 				"AssetTools",
+				// Agent undo specs only: they install capture buffers as a tool call would.
+				"AsyncFunctionResultEditor",
 				"BlueprintEditorLibrary",
 				"ClassViewer",
 				"ContentBrowserData",
@@ -56,6 +58,8 @@ public class ToolsetRegistryEditor : ModuleRules
 				"JsonUtilitiesEditor",
 				"Kismet",
 				"BlueprintGraph",
+				// Agent undo specs only: they edit actors in a level.
+				"LevelEditor",
 				"Projects",
 				"PropertyEditor",
 				"PythonScriptPlugin",
