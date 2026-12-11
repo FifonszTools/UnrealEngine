@@ -2216,7 +2216,7 @@ void FNiagaraSystemViewModel::ResetStack()
 	RefreshAll();
 }
 
-void FNiagaraSystemViewModel::OnModuleAdded(UNiagaraSystem& OwningSystem, const FNiagaraScriptCallHandle& Module)
+void FNiagaraSystemViewModel::OnModuleAdded(UNiagaraSystem& OwningSystem, const FNiagaraModuleHandle& Module)
 {
 	// The add may come from outside this view, so the preview and the curve selection are told here.
 	if (System == &OwningSystem)
@@ -2225,7 +2225,7 @@ void FNiagaraSystemViewModel::OnModuleAdded(UNiagaraSystem& OwningSystem, const 
 	}
 }
 
-void FNiagaraSystemViewModel::OnSetParametersEntryAdded(UNiagaraSystem& OwningSystem, const FNiagaraScriptCallHandle& Module)
+void FNiagaraSystemViewModel::OnSetParametersEntryAdded(UNiagaraSystem& OwningSystem, const FNiagaraModuleHandle& Module)
 {
 	if (System == &OwningSystem)
 	{
@@ -2233,7 +2233,7 @@ void FNiagaraSystemViewModel::OnSetParametersEntryAdded(UNiagaraSystem& OwningSy
 	}
 }
 
-void FNiagaraSystemViewModel::OnModuleRemoved(UNiagaraSystem& OwningSystem, const FNiagaraScriptCallHandle& Module, const TArray<UObject*>& RemovedDataInterfaces)
+void FNiagaraSystemViewModel::OnModuleRemoved(UNiagaraSystem& OwningSystem, const FNiagaraModuleHandle& Module, const TArray<UObject*>& RemovedDataInterfaces)
 {
 	if (System != &OwningSystem)
 	{

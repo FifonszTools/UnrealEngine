@@ -390,15 +390,15 @@ namespace StackAssetOperationsPrivate
 		return FNiagaraStackGraphUtilities::GetParameterMapOutputPin(FunctionCall) != nullptr;
 	}
 
-	/** Null for a call the system does not have and for a dynamic input, which is a script call but not a module. */
-	UNiagaraNodeFunctionCall* ResolveModule(UNiagaraSystem& System, const FNiagaraScriptCallHandle& Module)
+	/** Null for a call the system does not have and for a node that is not a module, which only a handle assembled from a wrong node names. */
+	UNiagaraNodeFunctionCall* ResolveModule(UNiagaraSystem& System, const FNiagaraModuleHandle& Module)
 	{
 		UNiagaraNodeFunctionCall* FunctionCall = Private::FindScriptCall(System, Module);
 		return FunctionCall != nullptr && IsModule(*FunctionCall) ? FunctionCall : nullptr;
 	}
 
 	/** The Set Parameters module a handle identifies in the system, or null with OutReason, when given, saying why it identifies none. */
-	UNiagaraNodeAssignment* FindSetParametersModule(UNiagaraSystem& System, const FNiagaraScriptCallHandle& Module, FText* OutReason)
+	UNiagaraNodeAssignment* FindSetParametersModule(UNiagaraSystem& System, const FNiagaraModuleHandle& Module, FText* OutReason)
 	{
 		UNiagaraNodeFunctionCall* FunctionCall = StackAssetOperationsPrivate::ResolveModule(System, Module);
 		if (FunctionCall == nullptr)
@@ -448,9 +448,9 @@ namespace Private
 {
 	bool RemoveModule(UNiagaraSystem& OwningSystem, const FNiagaraEmitterHandle& OwningEmitterHandle, UNiagaraNodeFunctionCall& ModuleNode, bool bShouldTransact);
 	bool CanAddModule(UNiagaraSystem& System, const FNiagaraEmitterHandle& EmitterHandle, ENiagaraScriptUsage Usage, FGuid UsageId, const UNiagaraScript& ModuleScript, int32 Index, FText& OutReason, const FGuid& Version, const FGuid& NodeId);
-	FNiagaraScriptCallHandle AddModule(UNiagaraSystem& System, const FNiagaraEmitterHandle& EmitterHandle, ENiagaraScriptUsage Usage, FGuid UsageId, UNiagaraScript& ModuleScript, int32 Index, const FAddModuleOptions& Options, bool bShouldTransact);
+	FNiagaraModuleHandle AddModule(UNiagaraSystem& System, const FNiagaraEmitterHandle& EmitterHandle, ENiagaraScriptUsage Usage, FGuid UsageId, UNiagaraScript& ModuleScript, int32 Index, const FAddModuleOptions& Options, bool bShouldTransact);
 	bool CanAddSetParametersModule(UNiagaraSystem& System, const FNiagaraEmitterHandle& EmitterHandle, ENiagaraScriptUsage Usage, FGuid UsageId, TConstArrayView<FSetParametersEntry> Entries, int32 Index, FText& OutReason, const FGuid& NodeId);
-	FNiagaraScriptCallHandle AddSetParametersModule(UNiagaraSystem& System, const FNiagaraEmitterHandle& EmitterHandle, ENiagaraScriptUsage Usage, FGuid UsageId, TConstArrayView<FSetParametersEntry> Entries, int32 Index, const FAddSetParametersModuleOptions& Options, bool bShouldTransact);
+	FNiagaraModuleHandle AddSetParametersModule(UNiagaraSystem& System, const FNiagaraEmitterHandle& EmitterHandle, ENiagaraScriptUsage Usage, FGuid UsageId, TConstArrayView<FSetParametersEntry> Entries, int32 Index, const FAddSetParametersModuleOptions& Options, bool bShouldTransact);
 	bool CanAddSetParametersEntry(UNiagaraSystem& System, const UNiagaraNodeAssignment& Module, const FSetParametersEntry& Entry, FText& OutReason);
 	bool AddSetParametersEntry(UNiagaraSystem& System, UNiagaraNodeAssignment& Module, const FSetParametersEntry& Entry, const FAddSetParametersEntryOptions& Options, bool bShouldTransact);
 	bool CanRemoveSetParametersEntry(UNiagaraSystem& System, const UNiagaraNodeAssignment& Module, const FNiagaraVariableBase& Target, FText& OutReason);
@@ -511,6 +511,18 @@ FNiagaraScriptCallHandle Private::MakeScriptCallHandle(const UNiagaraSystem& Sys
 	return Stack.IsValid() ? FHandleAccess::MakeScriptCall(Stack, FunctionCall.NodeGuid) : FNiagaraScriptCallHandle();
 }
 
+FNiagaraModuleHandle Private::MakeModuleHandle(const UNiagaraSystem& System, UNiagaraNodeFunctionCall& FunctionCall)
+{
+	const FNiagaraScriptCallHandle ScriptCall = StackAssetOperationsPrivate::IsModule(FunctionCall) ? MakeScriptCallHandle(System, FunctionCall) : FNiagaraScriptCallHandle();
+	return ScriptCall.IsValid() ? FHandleAccess::MakeModule(ScriptCall.GetStack(), FunctionCall.NodeGuid) : FNiagaraModuleHandle();
+}
+
+FNiagaraDynamicInputHandle Private::MakeDynamicInputHandle(const UNiagaraSystem& System, UNiagaraNodeFunctionCall& FunctionCall)
+{
+	const FNiagaraScriptCallHandle ScriptCall = !StackAssetOperationsPrivate::IsModule(FunctionCall) ? MakeScriptCallHandle(System, FunctionCall) : FNiagaraScriptCallHandle();
+	return ScriptCall.IsValid() ? FHandleAccess::MakeDynamicInput(ScriptCall.GetStack(), FunctionCall.NodeGuid) : FNiagaraDynamicInputHandle();
+}
+
 UNiagaraNodeFunctionCall* Private::FindScriptCall(UNiagaraSystem& System, const FNiagaraScriptCallHandle& ScriptCall)
 {
 	const UNiagaraNodeOutput* OutputNode = ScriptCall.IsValid() ? StackAssetOperationsPrivate::FindStackOutputNode(System, ScriptCall.GetStack()) : nullptr;
@@ -524,6 +536,12 @@ UNiagaraNodeFunctionCall* Private::FindScriptCall(UNiagaraSystem& System, const 
 	for (UEdGraphNode* Node : Graph->Nodes)
 	{
 		UNiagaraNodeFunctionCall* FunctionCall = Node != nullptr && Node->NodeGuid == NodeId ? Cast<UNiagaraNodeFunctionCall>(Node) : nullptr;
+		// A custom expression is a function call node, but it calls no script.
+		if (FunctionCall != nullptr && FunctionCall->IsA<UNiagaraNodeCustomHlsl>())
+		{
+			return nullptr;
+		}
+
 		// The stacks of an emitter share one graph, so finding the id in it does not put the call in this stack.
 		if (FunctionCall != nullptr && FNiagaraStackGraphUtilities::GetEmitterOutputNodeForStackNode(*FunctionCall) == OutputNode)
 		{
@@ -534,15 +552,32 @@ UNiagaraNodeFunctionCall* Private::FindScriptCall(UNiagaraSystem& System, const 
 	return nullptr;
 }
 
-TOptional<ENiagaraScriptCallKind> Private::FindScriptCallKind(UNiagaraSystem& System, const FNiagaraScriptCallHandle& ScriptCall)
+UNiagaraNodeFunctionCall* Private::FindScriptCallToRead(const UNiagaraSystem& System, const FNiagaraScriptCallHandle& ScriptCall)
 {
-	UNiagaraNodeFunctionCall* FunctionCall = FindScriptCall(System, ScriptCall);
+	return FindScriptCall(const_cast<UNiagaraSystem&>(System), ScriptCall);
+}
+
+TOptional<ENiagaraScriptCallKind> GetScriptCallKind(const UNiagaraSystem& System, const FNiagaraScriptCallHandle& ScriptCall)
+{
+	UNiagaraNodeFunctionCall* FunctionCall = Private::FindScriptCallToRead(System, ScriptCall);
 	if (FunctionCall == nullptr)
 	{
 		return TOptional<ENiagaraScriptCallKind>();
 	}
 
 	return StackAssetOperationsPrivate::IsModule(*FunctionCall) ? ENiagaraScriptCallKind::Module : ENiagaraScriptCallKind::DynamicInput;
+}
+
+FNiagaraModuleHandle AsModule(const UNiagaraSystem& System, const FNiagaraScriptCallHandle& ScriptCall)
+{
+	UNiagaraNodeFunctionCall* FunctionCall = Private::FindScriptCallToRead(System, ScriptCall);
+	return FunctionCall != nullptr ? Private::MakeModuleHandle(System, *FunctionCall) : FNiagaraModuleHandle();
+}
+
+FNiagaraDynamicInputHandle AsDynamicInput(const UNiagaraSystem& System, const FNiagaraScriptCallHandle& ScriptCall)
+{
+	UNiagaraNodeFunctionCall* FunctionCall = Private::FindScriptCallToRead(System, ScriptCall);
+	return FunctionCall != nullptr ? Private::MakeDynamicInputHandle(System, *FunctionCall) : FNiagaraDynamicInputHandle();
 }
 
 TArray<FNiagaraStackHandle> GetSystemStacks(const UNiagaraSystem& System)
@@ -595,9 +630,9 @@ TArray<FNiagaraStackHandle> GetEmitterStacks(const UNiagaraSystem& System, const
 	return Stacks;
 }
 
-TArray<FNiagaraScriptCallHandle> GetModules(UNiagaraSystem& System, const FNiagaraStackHandle& Stack)
+TArray<FNiagaraModuleHandle> GetModules(UNiagaraSystem& System, const FNiagaraStackHandle& Stack)
 {
-	TArray<FNiagaraScriptCallHandle> Modules;
+	TArray<FNiagaraModuleHandle> Modules;
 	UNiagaraNodeOutput* OutputNode = StackAssetOperationsPrivate::FindStackOutputNode(System, Stack);
 	if (OutputNode == nullptr)
 	{
@@ -610,14 +645,14 @@ TArray<FNiagaraScriptCallHandle> GetModules(UNiagaraSystem& System, const FNiaga
 	{
 		if (ModuleNode != nullptr)
 		{
-			Modules.Add(Private::FHandleAccess::MakeScriptCall(Stack, ModuleNode->NodeGuid));
+			Modules.Add(Private::FHandleAccess::MakeModule(Stack, ModuleNode->NodeGuid));
 		}
 	}
 
 	return Modules;
 }
 
-bool CanMoveAndDeleteModule(UNiagaraSystem& System, const FNiagaraScriptCallHandle& Module, FVersionedNiagaraEmitter BaseEmitter)
+bool CanMoveAndDeleteModule(UNiagaraSystem& System, const FNiagaraModuleHandle& Module, FVersionedNiagaraEmitter BaseEmitter)
 {
 	const UNiagaraNodeFunctionCall* ModuleNode = StackAssetOperationsPrivate::ResolveModule(System, Module);
 	const UNiagaraNodeOutput* OutputNode = ModuleNode != nullptr ? StackAssetOperationsPrivate::FindStackOutputNode(System, Module.GetStack()) : nullptr;
@@ -635,7 +670,7 @@ bool CanMoveAndDeleteModule(UNiagaraSystem& System, const FNiagaraScriptCallHand
 	return !MergeManager->IsMergeableScriptUsage(OutputNode->GetUsage()) || !MergeManager->HasBaseModule(BaseEmitter, OutputNode->GetUsage(), OutputNode->GetUsageId(), ModuleNode->NodeGuid);
 }
 
-void SetModuleEnabled(UNiagaraSystem& System, const FNiagaraScriptCallHandle& Module, bool bEnabled, bool bShouldTransact)
+void SetModuleEnabled(UNiagaraSystem& System, const FNiagaraModuleHandle& Module, bool bEnabled, bool bShouldTransact)
 {
 	if (UNiagaraNodeFunctionCall* ModuleNode = StackAssetOperationsPrivate::ResolveModule(System, Module))
 	{
@@ -645,7 +680,7 @@ void SetModuleEnabled(UNiagaraSystem& System, const FNiagaraScriptCallHandle& Mo
 	}
 }
 
-bool RemoveModule(UNiagaraSystem& System, const FNiagaraScriptCallHandle& Module, bool bShouldTransact)
+bool RemoveModule(UNiagaraSystem& System, const FNiagaraModuleHandle& Module, bool bShouldTransact)
 {
 	UNiagaraNodeFunctionCall* ModuleNode = StackAssetOperationsPrivate::ResolveModule(System, Module);
 	if (ModuleNode == nullptr)
@@ -661,7 +696,7 @@ bool Private::RemoveModule(UNiagaraSystem& OwningSystem, const FNiagaraEmitterHa
 {
 	const FScopedTransaction Transaction(LOCTEXT("RemoveModule", "Delete modules"), bShouldTransact);
 	// Once removed the call is in no stack, so its handle has to be made first.
-	const FNiagaraScriptCallHandle Module = MakeScriptCallHandle(OwningSystem, ModuleNode);
+	const FNiagaraModuleHandle Module = MakeModuleHandle(OwningSystem, ModuleNode);
 	// Read while the module is still in its stack, whose output node gives the namespace its stack context targets run in.
 	const UNiagaraNodeAssignment* Assignment = Cast<UNiagaraNodeAssignment>(&ModuleNode);
 	const TArray<FNiagaraVariable> AssignmentTargets = Assignment != nullptr ? Assignment->GetAssignmentTargets() : TArray<FNiagaraVariable>();
@@ -745,11 +780,11 @@ bool CanAddModule(UNiagaraSystem& System, const FNiagaraStackHandle& Stack, cons
 	return StackAssetOperationsPrivate::IsStackOf(System, Stack, OutReason) && Private::CanAddModule(System, StackAssetOperationsPrivate::GetEmitterHandle(System, Stack), Stack.GetUsage(), StackAssetOperationsPrivate::GetUsageId(Stack), ModuleScript, Index, OutReason, Version, NodeId);
 }
 
-FNiagaraScriptCallHandle AddModule(UNiagaraSystem& System, const FNiagaraStackHandle& Stack, UNiagaraScript& ModuleScript, int32 Index, const FAddModuleOptions& Options, bool bShouldTransact)
+FNiagaraModuleHandle AddModule(UNiagaraSystem& System, const FNiagaraStackHandle& Stack, UNiagaraScript& ModuleScript, int32 Index, const FAddModuleOptions& Options, bool bShouldTransact)
 {
 	if (!StackAssetOperationsPrivate::IsStackOf(System, Stack))
 	{
-		return FNiagaraScriptCallHandle();
+		return FNiagaraModuleHandle();
 	}
 
 	return Private::AddModule(System, StackAssetOperationsPrivate::GetEmitterHandle(System, Stack), Stack.GetUsage(), StackAssetOperationsPrivate::GetUsageId(Stack), ModuleScript, Index, Options, bShouldTransact);
@@ -760,11 +795,11 @@ bool CanAddSetParametersModule(UNiagaraSystem& System, const FNiagaraStackHandle
 	return StackAssetOperationsPrivate::IsStackOf(System, Stack, OutReason) && Private::CanAddSetParametersModule(System, StackAssetOperationsPrivate::GetEmitterHandle(System, Stack), Stack.GetUsage(), StackAssetOperationsPrivate::GetUsageId(Stack), Entries, Index, OutReason, NodeId);
 }
 
-FNiagaraScriptCallHandle AddSetParametersModule(UNiagaraSystem& System, const FNiagaraStackHandle& Stack, TConstArrayView<FSetParametersEntry> Entries, int32 Index, const FAddSetParametersModuleOptions& Options, bool bShouldTransact)
+FNiagaraModuleHandle AddSetParametersModule(UNiagaraSystem& System, const FNiagaraStackHandle& Stack, TConstArrayView<FSetParametersEntry> Entries, int32 Index, const FAddSetParametersModuleOptions& Options, bool bShouldTransact)
 {
 	if (!StackAssetOperationsPrivate::IsStackOf(System, Stack))
 	{
-		return FNiagaraScriptCallHandle();
+		return FNiagaraModuleHandle();
 	}
 
 	return Private::AddSetParametersModule(System, StackAssetOperationsPrivate::GetEmitterHandle(System, Stack), Stack.GetUsage(), StackAssetOperationsPrivate::GetUsageId(Stack), Entries, Index, Options, bShouldTransact);
@@ -814,12 +849,12 @@ bool Private::CanAddModule(UNiagaraSystem& System, const FNiagaraEmitterHandle& 
 	return StackAssetOperationsPrivate::CanUseNodeId(*FindStackOutputNode(System, EmitterHandle, Usage, UsageId), NodeId, OutReason);
 }
 
-FNiagaraScriptCallHandle Private::AddModule(UNiagaraSystem& System, const FNiagaraEmitterHandle& EmitterHandle, ENiagaraScriptUsage Usage, FGuid UsageId, UNiagaraScript& ModuleScript, int32 Index, const FAddModuleOptions& Options, bool bShouldTransact)
+FNiagaraModuleHandle Private::AddModule(UNiagaraSystem& System, const FNiagaraEmitterHandle& EmitterHandle, ENiagaraScriptUsage Usage, FGuid UsageId, UNiagaraScript& ModuleScript, int32 Index, const FAddModuleOptions& Options, bool bShouldTransact)
 {
 	FText Reason;
 	if (!CanAddModule(System, EmitterHandle, Usage, UsageId, ModuleScript, Index, Reason, Options.Version, Options.NodeId))
 	{
-		return FNiagaraScriptCallHandle();
+		return FNiagaraModuleHandle();
 	}
 	UNiagaraNodeOutput* OutputNode = FindStackOutputNode(System, EmitterHandle, Usage, UsageId);
 
@@ -841,7 +876,7 @@ FNiagaraScriptCallHandle Private::AddModule(UNiagaraSystem& System, const FNiaga
 	{
 		System.RequestCompile(false);
 	}
-	const FNiagaraScriptCallHandle Module = Private::MakeScriptCallHandle(System, *ModuleNode);
+	const FNiagaraModuleHandle Module = Private::MakeModuleHandle(System, *ModuleNode);
 	OnModuleAdded().Broadcast(System, Module);
 	return Module;
 }
@@ -855,14 +890,14 @@ bool Private::CanAddSetParametersModule(UNiagaraSystem& System, const FNiagaraEm
 		&& StackAssetOperationsPrivate::ResolveSetParametersEntries(Entries, Targets, Defaults, OutReason);
 }
 
-FNiagaraScriptCallHandle Private::AddSetParametersModule(UNiagaraSystem& System, const FNiagaraEmitterHandle& EmitterHandle, ENiagaraScriptUsage Usage, FGuid UsageId, TConstArrayView<FSetParametersEntry> Entries, int32 Index, const FAddSetParametersModuleOptions& Options, bool bShouldTransact)
+FNiagaraModuleHandle Private::AddSetParametersModule(UNiagaraSystem& System, const FNiagaraEmitterHandle& EmitterHandle, ENiagaraScriptUsage Usage, FGuid UsageId, TConstArrayView<FSetParametersEntry> Entries, int32 Index, const FAddSetParametersModuleOptions& Options, bool bShouldTransact)
 {
 	FText Reason;
 	TArray<FNiagaraVariable> Targets;
 	TArray<FString> Defaults;
 	if (!CanAddSetParametersModule(System, EmitterHandle, Usage, UsageId, Entries, Index, Reason, Options.NodeId) || !StackAssetOperationsPrivate::ResolveSetParametersEntries(Entries, Targets, Defaults, Reason))
 	{
-		return FNiagaraScriptCallHandle();
+		return FNiagaraModuleHandle();
 	}
 	UNiagaraNodeOutput* OutputNode = FindStackOutputNode(System, EmitterHandle, Usage, UsageId);
 
@@ -881,30 +916,30 @@ FNiagaraScriptCallHandle Private::AddSetParametersModule(UNiagaraSystem& System,
 	{
 		System.RequestCompile(false);
 	}
-	const FNiagaraScriptCallHandle Module = Private::MakeScriptCallHandle(System, *ModuleNode);
+	const FNiagaraModuleHandle Module = Private::MakeModuleHandle(System, *ModuleNode);
 	OnModuleAdded().Broadcast(System, Module);
 	return Module;
 }
 
-bool CanAddSetParametersEntry(UNiagaraSystem& System, const FNiagaraScriptCallHandle& Module, const FSetParametersEntry& Entry, FText& OutReason)
+bool CanAddSetParametersEntry(UNiagaraSystem& System, const FNiagaraModuleHandle& Module, const FSetParametersEntry& Entry, FText& OutReason)
 {
 	const UNiagaraNodeAssignment* Assignment = StackAssetOperationsPrivate::FindSetParametersModule(System, Module, &OutReason);
 	return Assignment != nullptr && Private::CanAddSetParametersEntry(System, *Assignment, Entry, OutReason);
 }
 
-bool AddSetParametersEntry(UNiagaraSystem& System, const FNiagaraScriptCallHandle& Module, const FSetParametersEntry& Entry, const FAddSetParametersEntryOptions& Options, bool bShouldTransact)
+bool AddSetParametersEntry(UNiagaraSystem& System, const FNiagaraModuleHandle& Module, const FSetParametersEntry& Entry, const FAddSetParametersEntryOptions& Options, bool bShouldTransact)
 {
 	UNiagaraNodeAssignment* Assignment = StackAssetOperationsPrivate::FindSetParametersModule(System, Module, nullptr);
 	return Assignment != nullptr && Private::AddSetParametersEntry(System, *Assignment, Entry, Options, bShouldTransact);
 }
 
-bool CanRemoveSetParametersEntry(UNiagaraSystem& System, const FNiagaraScriptCallHandle& Module, const FNiagaraVariableBase& Target, FText& OutReason)
+bool CanRemoveSetParametersEntry(UNiagaraSystem& System, const FNiagaraModuleHandle& Module, const FNiagaraVariableBase& Target, FText& OutReason)
 {
 	const UNiagaraNodeAssignment* Assignment = StackAssetOperationsPrivate::FindSetParametersModule(System, Module, &OutReason);
 	return Assignment != nullptr && Private::CanRemoveSetParametersEntry(System, *Assignment, Target, OutReason);
 }
 
-bool RemoveSetParametersEntry(UNiagaraSystem& System, const FNiagaraScriptCallHandle& Module, const FNiagaraVariableBase& Target, bool bShouldTransact, bool* OutClearedUsers)
+bool RemoveSetParametersEntry(UNiagaraSystem& System, const FNiagaraModuleHandle& Module, const FNiagaraVariableBase& Target, bool bShouldTransact, bool* OutClearedUsers)
 {
 	if (OutClearedUsers != nullptr)
 	{
@@ -955,7 +990,7 @@ bool Private::AddSetParametersEntry(UNiagaraSystem& System, UNiagaraNodeAssignme
 	{
 		System.RequestCompile(false);
 	}
-	OnSetParametersEntryAdded().Broadcast(System, MakeScriptCallHandle(System, Module));
+	OnSetParametersEntryAdded().Broadcast(System, MakeModuleHandle(System, Module));
 	return true;
 }
 
@@ -1313,9 +1348,10 @@ namespace Private
 			Value.Mode = ENiagaraScriptCallInputValueMode::Linked;
 			Value.LinkedParameter = UEdGraphSchema_Niagara::PinToNiagaraVariable(OverridePin.LinkedTo[0]);
 		}
-		else if (LinkedNode != nullptr && LinkedNode->IsA<UNiagaraNodeCustomHlsl>())
+		else if (const UNiagaraNodeCustomHlsl* ExpressionNode = Cast<UNiagaraNodeCustomHlsl>(LinkedNode))
 		{
 			Value.Mode = ENiagaraScriptCallInputValueMode::Expression;
+			Value.Expression = ExpressionNode->GetCustomHlsl();
 		}
 		else if (LinkedNode != nullptr && LinkedNode->IsA<UNiagaraNodeFunctionCall>())
 		{
@@ -1363,6 +1399,7 @@ namespace Private
 		return Value;
 	}
 
+	/** Leaves DynamicInput unset: naming the call needs the system its handle is issued for. */
 	TOptional<FNiagaraScriptCallInputValue> GetInputValue(UNiagaraNodeFunctionCall& FunctionCall, const FNiagaraVariableBase& Input)
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE_ON_CHANNEL(UE::Niagara::AssetOperations::GetInputValue, NiagaraChannel);
@@ -1821,10 +1858,86 @@ TOptional<FNiagaraVariableMetaData> GetInputMetaData(UNiagaraSystem& System, con
 	return FunctionCall != nullptr ? Private::GetInputMetaData(*FunctionCall, Input.GetVariable()) : TOptional<FNiagaraVariableMetaData>();
 }
 
-TOptional<FNiagaraScriptCallInputValue> GetInputValue(UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input)
+namespace Private
 {
-	UNiagaraNodeFunctionCall* FunctionCall = Private::FindScriptCall(System, Input.GetScriptCall());
-	return FunctionCall != nullptr ? Private::GetInputValue(*FunctionCall, Input.GetVariable()) : TOptional<FNiagaraScriptCallInputValue>();
+	/** The dynamic input an override pin is linked to; null for any other source. */
+	UNiagaraNodeFunctionCall* FindDynamicInputNode(const UEdGraphPin& OverridePin)
+	{
+		UEdGraphNode* LinkedNode = OverridePin.LinkedTo.Num() == 1 && OverridePin.LinkedTo[0] != nullptr ? OverridePin.LinkedTo[0]->GetOwningNodeUnchecked() : nullptr;
+		return LinkedNode != nullptr && !LinkedNode->IsA<UNiagaraNodeCustomHlsl>() ? Cast<UNiagaraNodeFunctionCall>(LinkedNode) : nullptr;
+	}
+
+	/** The call whose input DynamicInput supplies, with that input in OutInput; null when the override it feeds belongs to no call that still reads it there. */
+	UNiagaraNodeFunctionCall* FindSuppliedInput(UNiagaraNodeFunctionCall& DynamicInput, FNiagaraVariableBase& OutInput)
+	{
+		FPinCollectorArray OutputPins;
+		DynamicInput.GetOutputPins(OutputPins);
+		UEdGraphPin* OverridePin = !OutputPins.IsEmpty() && OutputPins[0] != nullptr && OutputPins[0]->LinkedTo.Num() == 1 ? OutputPins[0]->LinkedTo[0] : nullptr;
+		UNiagaraNodeParameterMapSet* OverrideNode = OverridePin != nullptr ? Cast<UNiagaraNodeParameterMapSet>(OverridePin->GetOwningNodeUnchecked()) : nullptr;
+		UEdGraphPin* OverrideMapOutput = OverrideNode != nullptr ? FNiagaraStackGraphUtilities::GetParameterMapOutputPin(*OverrideNode) : nullptr;
+		if (OverrideMapOutput == nullptr)
+		{
+			return nullptr;
+		}
+
+		const FNiagaraParameterHandle AliasedHandle(OverridePin->PinName);
+		const FNiagaraParameterHandle ModuleHandle = FNiagaraParameterHandle::CreateModuleParameterHandle(AliasedHandle.GetName());
+		for (UEdGraphPin* LinkedPin : OverrideMapOutput->LinkedTo)
+		{
+			UNiagaraNodeFunctionCall* Owner = LinkedPin != nullptr ? Cast<UNiagaraNodeFunctionCall>(LinkedPin->GetOwningNodeUnchecked()) : nullptr;
+			// The override node's map also flows on to later stack nodes, and sibling dynamic inputs share one override node, so only the call
+			// whose name the pin is aliased with, and that reads it as its override, owns it.
+			if (Owner != nullptr && FNiagaraParameterHandle::CreateAliasedModuleParameterHandle(ModuleHandle, Owner) == AliasedHandle && FNiagaraStackGraphUtilities::GetStackFunctionInputOverridePin(*Owner, AliasedHandle) == OverridePin)
+			{
+				const FNiagaraTypeDefinition Type = UEdGraphSchema_Niagara::PinToTypeDefinition(OverridePin);
+				OutInput = FNiagaraVariableBase(Type, ModuleHandle.GetParameterHandleString());
+				return Owner;
+			}
+		}
+
+		return nullptr;
+	}
+}
+
+TOptional<FNiagaraScriptCallInputValue> GetInputValue(const UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input)
+{
+	UNiagaraNodeFunctionCall* FunctionCall = Private::FindScriptCallToRead(System, Input.GetScriptCall());
+	if (FunctionCall == nullptr)
+	{
+		return TOptional<FNiagaraScriptCallInputValue>();
+	}
+
+	TOptional<FNiagaraScriptCallInputValue> Value = Private::GetInputValue(*FunctionCall, Input.GetVariable());
+	if (!Value.IsSet() || Value->Mode != ENiagaraScriptCallInputValueMode::Dynamic)
+	{
+		return Value;
+	}
+
+	const FNiagaraParameterHandle AliasedHandle = FNiagaraParameterHandle::CreateAliasedModuleParameterHandle(FNiagaraParameterHandle(Input.GetName()), FunctionCall);
+	const UEdGraphPin* OverridePin = FNiagaraStackGraphUtilities::GetStackFunctionInputOverridePin(*FunctionCall, AliasedHandle);
+	UNiagaraNodeFunctionCall* DynamicInput = OverridePin != nullptr ? Private::FindDynamicInputNode(*OverridePin) : nullptr;
+	Value->DynamicInput = DynamicInput != nullptr ? Private::MakeDynamicInputHandle(System, *DynamicInput) : FNiagaraDynamicInputHandle();
+	return Value;
+}
+
+FNiagaraScriptCallInputHandle GetDynamicInputTarget(const UNiagaraSystem& System, const FNiagaraDynamicInputHandle& DynamicInput)
+{
+	UNiagaraNodeFunctionCall* FunctionCall = Private::FindScriptCallToRead(System, DynamicInput);
+	if (FunctionCall == nullptr || StackAssetOperationsPrivate::IsModule(*FunctionCall))
+	{
+		return FNiagaraScriptCallInputHandle();
+	}
+
+	FNiagaraVariableBase Input;
+	UNiagaraNodeFunctionCall* Owner = Private::FindSuppliedInput(*FunctionCall, Input);
+	Private::FInputSite Site;
+	if (Owner == nullptr || !Private::FindInputSite(*Owner, Input, Site))
+	{
+		return FNiagaraScriptCallInputHandle();
+	}
+
+	const FNiagaraScriptCallHandle OwnerCall = Private::MakeScriptCallHandle(System, *Owner);
+	return OwnerCall.IsValid() ? Private::MakeInputHandle(OwnerCall, Input) : FNiagaraScriptCallInputHandle();
 }
 
 bool SetLocalInputValue(UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input, FConstStructView Value, bool bShouldTransact)

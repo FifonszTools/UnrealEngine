@@ -624,9 +624,9 @@ void FNiagaraEditApiCodeModulesSpec::Define()
 			TestEqual(FString::Printf(TEXT("%s's calls"), *Area->GetName()), NumFunctions, ExpectedFunctions);
 		};
 		CheckArea(UNiagaraEditApiCodeModules::StaticClass(), 9);
-		CheckArea(UNiagaraEditApiStacks::StaticClass(), 17);
+		CheckArea(UNiagaraEditApiStacks::StaticClass(), 18);
 #if WITH_METADATA
-		for (const UScriptStruct* Struct : { FNiagaraApiCodeModuleParameter::StaticStruct(), FNiagaraApiCodeModuleDefinition::StaticStruct(), FNiagaraApiCodeFunction::StaticStruct(), FNiagaraStackHandle::StaticStruct(), FNiagaraApiModuleData::StaticStruct(), FNiagaraScriptCallHandle::StaticStruct(), FNiagaraApiInputData::StaticStruct(), FNiagaraScriptCallInputHandle::StaticStruct(), FNiagaraScriptCallInputValue::StaticStruct(), FNiagaraApiScriptVersionId::StaticStruct(), FNiagaraApiScriptVersion::StaticStruct() })
+		for (const UScriptStruct* Struct : { FNiagaraApiCodeModuleParameter::StaticStruct(), FNiagaraApiCodeModuleDefinition::StaticStruct(), FNiagaraApiCodeFunction::StaticStruct(), FNiagaraStackHandle::StaticStruct(), FNiagaraApiModuleData::StaticStruct(), FNiagaraApiDynamicInputData::StaticStruct(), FNiagaraScriptCallHandle::StaticStruct(), FNiagaraModuleHandle::StaticStruct(), FNiagaraDynamicInputHandle::StaticStruct(), FNiagaraApiInputData::StaticStruct(), FNiagaraScriptCallInputHandle::StaticStruct(), FNiagaraScriptCallInputValue::StaticStruct(), FNiagaraApiScriptVersionId::StaticStruct(), FNiagaraApiScriptVersion::StaticStruct() })
 		{
 			TestTrue(FString::Printf(TEXT("%s is a Python type"), *Struct->GetName()), Struct->HasMetaData(TEXT("PythonType")));
 		}

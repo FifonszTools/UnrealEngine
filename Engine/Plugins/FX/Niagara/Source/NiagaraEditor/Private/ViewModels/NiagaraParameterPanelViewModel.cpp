@@ -2172,7 +2172,7 @@ TArray<FNiagaraParameterPanelItem> FNiagaraSystemToolkitParameterPanelViewModel:
 								{
 									const FVersionedNiagaraEmitterData* OwningEmitterData = OwningAssignment->GetNiagaraGraph()->GetOwningEmitter().GetEmitterData();
 									const UNiagaraNodeOutput* AssignmentOutputNode = FNiagaraStackGraphUtilities::GetEmitterOutputNodeForStackNode(*OwningAssignment);
-									bEditableAssignment = AssignmentOutputNode != nullptr && (OwningEmitterData == nullptr || UE::Niagara::AssetOperations::CanMoveAndDeleteModule(SystemViewModel->GetSystem(), UE::Niagara::AssetOperations::Private::MakeScriptCallHandle(SystemViewModel->GetSystem(), *OwningAssignment), OwningEmitterData->GetParent()));
+									bEditableAssignment = AssignmentOutputNode != nullptr && (OwningEmitterData == nullptr || UE::Niagara::AssetOperations::CanMoveAndDeleteModule(SystemViewModel->GetSystem(), UE::Niagara::AssetOperations::Private::MakeModuleHandle(SystemViewModel->GetSystem(), *OwningAssignment), OwningEmitterData->GetParent()));
 								}
 								bVarOnlyInTopLevelGraph &= AllGraphs.Contains(static_cast<const UNiagaraGraph*>(WriteGraph)) || bEditableAssignment;
 							}

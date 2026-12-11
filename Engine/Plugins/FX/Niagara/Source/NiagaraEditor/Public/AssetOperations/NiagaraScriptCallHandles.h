@@ -21,7 +21,7 @@ namespace UE::Niagara::AssetOperations::Private
 }
 
 /** What a script call is in the system or emitter that holds it. */
-UENUM()
+UENUM(meta = (PythonType))
 enum class ENiagaraScriptCallKind : uint8
 {
 	/** A module in one of the scripts of a system or emitter, a Set Parameters module included. */
@@ -53,7 +53,7 @@ enum class ENiagaraScriptCallInputValueMode : uint8
 	/** A custom HLSL expression. */
 	Expression,
 
-	/** A dynamic input: another script call supplies the value. */
+	/** A dynamic input: another script call supplies the value, which the value's DynamicInput names. */
 	Dynamic,
 
 	/**
@@ -63,31 +63,6 @@ enum class ENiagaraScriptCallInputValueMode : uint8
 	Unsupported,
 };
 
-/** A value as an input of a script call holds it, read by the asset operations. Only the member its mode names is set. */
-USTRUCT(meta = (PythonType, ScriptName = "NiagaraScriptCallInputValue"))
-struct FNiagaraScriptCallInputValue
-{
-	GENERATED_BODY()
-
-	UPROPERTY(meta = (PythonReadOnly))
-	ENiagaraScriptCallInputValueMode Mode = ENiagaraScriptCallInputValueMode::None;
-
-	/** The constant, as a struct of the input's type. */
-	UPROPERTY(meta = (PythonReadOnly))
-	FInstancedStruct LocalValue;
-
-	/** The parameter the input reads. */
-	UPROPERTY()
-	FNiagaraVariableBase LinkedParameter;
-
-	/** The one in the input's graph, or its class default when the graph has none. Kept from Python, as it can be the called script's own object. */
-	UPROPERTY()
-	TObjectPtr<const UNiagaraDataInterface> DataInterface;
-
-	UPROPERTY(meta = (PythonReadOnly))
-	TObjectPtr<UObject> Object;
-};
-
 /**
  * Identifies one call of a script placed in a stack: a module, or a dynamic input on an input of another call in that stack.
  *
@@ -95,6 +70,9 @@ struct FNiagaraScriptCallInputValue
  * nothing of either, so it stays good when a merge or an undo replaces the objects behind the call. Like its stack handle it names no system:
  * the asset operations that take one look the call up in the system they are given, and refuse a handle whose call that system's stack does
  * not have, as after the call is removed or moved to another stack. FNiagaraScriptCallInputHandle names one input of the call.
+ *
+ * The operations issue it as an FNiagaraModuleHandle or an FNiagaraDynamicInputHandle, which add nothing to it, and take this type where both
+ * kinds apply alike, as the input operations do. Where a call can be of either kind, as an input handle's call, it is this type.
  */
 USTRUCT(meta = (PythonType, ScriptName = "NiagaraScriptCallHandle"))
 struct FNiagaraScriptCallHandle
@@ -120,14 +98,15 @@ struct FNiagaraScriptCallHandle
 		return Stack == Other.Stack && NodeId == Other.NodeId;
 	}
 
-private:
-	friend struct UE::Niagara::AssetOperations::Private::FHandleAccess;
-
+protected:
 	FNiagaraScriptCallHandle(const FNiagaraStackHandle& InStack, const FGuid& InNodeId)
 		: Stack(InStack)
 		, NodeId(InNodeId)
 	{
 	}
+
+private:
+	friend struct UE::Niagara::AssetOperations::Private::FHandleAccess;
 
 	UPROPERTY()
 	FNiagaraStackHandle Stack;
@@ -144,6 +123,97 @@ struct TStructOpsTypeTraits<FNiagaraScriptCallHandle> : public TStructOpsTypeTra
 	{
 		WithIdenticalViaEquality = true,
 	};
+};
+
+/**
+ * Identifies one module placed in a stack: a call that has a place in its stack's order and that the module operations add, remove, enable
+ * and disable. The asset operations issue it from a stack's modules and from the module operations that add one.
+ */
+USTRUCT(meta = (PythonType, ScriptName = "NiagaraModuleHandle"))
+struct FNiagaraModuleHandle : public FNiagaraScriptCallHandle
+{
+	GENERATED_BODY()
+
+	FNiagaraModuleHandle() = default;
+
+private:
+	friend struct UE::Niagara::AssetOperations::Private::FHandleAccess;
+
+	FNiagaraModuleHandle(const FNiagaraStackHandle& InStack, const FGuid& InNodeId)
+		: FNiagaraScriptCallHandle(InStack, InNodeId)
+	{
+	}
+};
+
+template<>
+struct TStructOpsTypeTraits<FNiagaraModuleHandle> : public TStructOpsTypeTraitsBase2<FNiagaraModuleHandle>
+{
+	enum
+	{
+		WithIdenticalViaEquality = true,
+	};
+};
+
+/**
+ * Identifies one dynamic input: a call that supplies the value of one input of another call, a module or a dynamic input, and has no place
+ * in its stack's order. The asset operations issue it from the input it supplies, and name that input back from it.
+ */
+USTRUCT(meta = (PythonType, ScriptName = "NiagaraDynamicInputHandle"))
+struct FNiagaraDynamicInputHandle : public FNiagaraScriptCallHandle
+{
+	GENERATED_BODY()
+
+	FNiagaraDynamicInputHandle() = default;
+
+private:
+	friend struct UE::Niagara::AssetOperations::Private::FHandleAccess;
+
+	FNiagaraDynamicInputHandle(const FNiagaraStackHandle& InStack, const FGuid& InNodeId)
+		: FNiagaraScriptCallHandle(InStack, InNodeId)
+	{
+	}
+};
+
+template<>
+struct TStructOpsTypeTraits<FNiagaraDynamicInputHandle> : public TStructOpsTypeTraitsBase2<FNiagaraDynamicInputHandle>
+{
+	enum
+	{
+		WithIdenticalViaEquality = true,
+	};
+};
+
+/** A value as an input of a script call holds it, read by the asset operations. Only the member its mode names is set. */
+USTRUCT(meta = (PythonType, ScriptName = "NiagaraScriptCallInputValue"))
+struct FNiagaraScriptCallInputValue
+{
+	GENERATED_BODY()
+
+	UPROPERTY(meta = (PythonReadOnly))
+	ENiagaraScriptCallInputValueMode Mode = ENiagaraScriptCallInputValueMode::None;
+
+	/** The constant, as a struct of the input's type. */
+	UPROPERTY(meta = (PythonReadOnly))
+	FInstancedStruct LocalValue;
+
+	/** The parameter the input reads. */
+	UPROPERTY()
+	FNiagaraVariableBase LinkedParameter;
+
+	/** The one in the input's graph, or its class default when the graph has none. Kept from Python, as it can be the called script's own object. */
+	UPROPERTY()
+	TObjectPtr<const UNiagaraDataInterface> DataInterface;
+
+	UPROPERTY(meta = (PythonReadOnly))
+	TObjectPtr<UObject> Object;
+
+	/** The HLSL a custom expression computes the value with. */
+	UPROPERTY(meta = (PythonReadOnly))
+	FString Expression;
+
+	/** The dynamic input call that supplies the value. */
+	UPROPERTY(meta = (PythonReadOnly))
+	FNiagaraDynamicInputHandle DynamicInput;
 };
 
 /**

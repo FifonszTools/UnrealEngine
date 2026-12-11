@@ -2953,7 +2953,7 @@ void UNiagaraExternalEditUtilities::RemoveSetParameterEntry(const FNiagaraExt_St
 
 	const FNiagaraVariable VarToRemove = AssignmentNode->GetAssignmentTarget(TargetIndex);
 
-	const FNiagaraScriptCallHandle AssignmentModule = UE::Niagara::AssetOperations::Private::MakeScriptCallHandle(*System, *AssignmentNode);
+	const FNiagaraModuleHandle AssignmentModule = UE::Niagara::AssetOperations::Private::MakeModuleHandle(*System, *AssignmentNode);
 	FText Reason;
 	if (!UE::Niagara::AssetOperations::CanRemoveSetParametersEntry(*System, AssignmentModule, VarToRemove, Reason))
 	{

@@ -17,6 +17,16 @@ namespace UE::Niagara::AssetOperations::Private
 			return FNiagaraScriptCallHandle(Stack, NodeId);
 		}
 
+		static FNiagaraModuleHandle MakeModule(const FNiagaraStackHandle& Stack, const FGuid& NodeId)
+		{
+			return FNiagaraModuleHandle(Stack, NodeId);
+		}
+
+		static FNiagaraDynamicInputHandle MakeDynamicInput(const FNiagaraStackHandle& Stack, const FGuid& NodeId)
+		{
+			return FNiagaraDynamicInputHandle(Stack, NodeId);
+		}
+
 		static const FGuid& GetNodeId(const FNiagaraScriptCallHandle& ScriptCall)
 		{
 			return ScriptCall.NodeId;

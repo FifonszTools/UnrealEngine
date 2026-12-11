@@ -31,7 +31,7 @@ struct FNiagaraGraphParameterReference;
 class FNiagaraOverviewGraphViewModel;
 struct FNiagaraParameterStore;
 class FNiagaraPlaceholderDataInterfaceManager;
-struct FNiagaraScriptCallHandle;
+struct FNiagaraModuleHandle;
 struct FNiagaraScriptCallInputHandle;
 class FNiagaraSystemGraphSelectionViewModel;
 class FNiagaraSystemInstance;
@@ -682,9 +682,9 @@ private:
 
 	/** Called when a property on the System is changed. */
 	void SystemChanged(UNiagaraSystem* ChangedSystem);
-	void OnModuleAdded(UNiagaraSystem& OwningSystem, const FNiagaraScriptCallHandle& Module);
-	void OnSetParametersEntryAdded(UNiagaraSystem& OwningSystem, const FNiagaraScriptCallHandle& Module);
-	void OnModuleRemoved(UNiagaraSystem& OwningSystem, const FNiagaraScriptCallHandle& Module, const TArray<UObject*>& RemovedDataInterfaces);
+	void OnModuleAdded(UNiagaraSystem& OwningSystem, const FNiagaraModuleHandle& Module);
+	void OnSetParametersEntryAdded(UNiagaraSystem& OwningSystem, const FNiagaraModuleHandle& Module);
+	void OnModuleRemoved(UNiagaraSystem& OwningSystem, const FNiagaraModuleHandle& Module, const TArray<UObject*>& RemovedDataInterfaces);
 	void OnParameterUsersRemoved(UNiagaraSystem& OwningSystem, const FNiagaraEmitterHandle& EmitterHandle, const TArray<FNiagaraVariable>& Parameters);
 	void OnDataInterfacesRemoved(const UNiagaraGraph& Graph, const TArray<UNiagaraDataInterface*>& RemovedDataInterfaces);
 	void OnInputValueChanged(UNiagaraSystem& OwningSystem, const FNiagaraScriptCallInputHandle& Input);

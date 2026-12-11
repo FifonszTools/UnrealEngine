@@ -24,7 +24,7 @@ namespace UE::Niagara::AssetOperations::Private
  * for an event handler or simulation stage. A factory given less returns an invalid handle, as the default constructor does, and every
  * operation refuses that. It names its emitter by id and holds nothing of it, so it stays good across renames and version changes of the
  * emitter. The asset operations that take one look the stack up in the system they are given, and refuse a handle whose stack that system
- * does not have. FNiagaraScriptCallHandle names one module in a stack.
+ * does not have. FNiagaraModuleHandle names one module in a stack, FNiagaraDynamicInputHandle one dynamic input on an input of a call in it.
  */
 USTRUCT(meta = (PythonType, ScriptName = "NiagaraStackHandle"))
 struct FNiagaraStackHandle

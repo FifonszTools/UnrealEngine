@@ -33,6 +33,7 @@
 #include "NiagaraEmitterHandle.h"
 #include "NiagaraGraph.h"
 #include "NiagaraNodeAssignment.h"
+#include "NiagaraNodeCustomHlsl.h"
 #include "NiagaraNodeInput.h"
 #include "NiagaraNodeOutput.h"
 #include "NiagaraNodeParameterMapSet.h"
@@ -77,7 +78,7 @@ BEGIN_DEFINE_SPEC(FNiagaraModuleAssetOperationsSpec, "Niagara.Editor.AssetOperat
 	UNiagaraNodeOutput* Output = nullptr;
 	UNiagaraNodeAssignment* Module = nullptr;
 	/** Made while Module is in its stack, as a removed module's node gives no handle. */
-	FNiagaraScriptCallHandle ModuleHandle;
+	FNiagaraModuleHandle ModuleHandle;
 	UNiagaraNodeAssignment* PreviousModule = nullptr;
 	UNiagaraNodeAssignment* NextModule = nullptr;
 	FGuid InheritedModuleId;
@@ -115,7 +116,7 @@ void FNiagaraModuleAssetOperationsSpec::CreateModel(bool bReadOnly, bool bProces
 	Graph = CastChecked<UNiagaraScriptSource>(System->GetEmitterHandles()[0].GetEmitterData()->GraphSource)->NodeGraph;
 	Output = Graph->FindOutputNode(ENiagaraScriptUsage::EmitterSpawnScript);
 	Module = CastChecked<UNiagaraNodeAssignment>(&FindModuleItem(ModuleId)->GetModuleNode());
-	ModuleHandle = NiagaraAssetOperationsTests::CallOf(*System, *Module);
+	ModuleHandle = NiagaraAssetOperationsTests::ModuleOf(*System, *Module);
 	PreviousModule = CastChecked<UNiagaraNodeAssignment>(&FindModuleItem(PreviousId)->GetModuleNode());
 	NextModule = CastChecked<UNiagaraNodeAssignment>(&FindModuleItem(NextId)->GetModuleNode());
 }
@@ -169,19 +170,19 @@ void FNiagaraModuleAssetOperationsSpec::Define()
 		Output = Graph->FindOutputNode(ENiagaraScriptUsage::EmitterSpawnScript);
 		PreviousModule = AddAssignment(*Output, "Emitter.BeforeValue");
 		Module = AddAssignment(*Output, "Emitter.ModuleValue");
-		ModuleHandle = CallOf(*System, *Module);
+		ModuleHandle = ModuleOf(*System, *Module);
 		NextModule = AddAssignment(*Output, "Emitter.AfterValue");
 		GlobalEnabledNotifications = 0;
 		GlobalRemovalNotifications = 0;
 		bNotificationInsideTransaction = false;
-		EnabledDelegateHandle = OnModuleEnabledChanged().AddLambda([this](UNiagaraSystem& OwningSystem, const FNiagaraScriptCallHandle& ChangedModule)
+		EnabledDelegateHandle = OnModuleEnabledChanged().AddLambda([this](UNiagaraSystem& OwningSystem, const FNiagaraModuleHandle& ChangedModule)
 		{
 			++GlobalEnabledNotifications;
 			TestTrue(TEXT("The enabled change identifies its system"), &OwningSystem == System.Get());
 			bNotificationInsideTransaction = GEditor->IsTransactionActive();
 		});
 		RemovedDelegateHandle = OnModuleRemoved().AddLambda(
-			[this](UNiagaraSystem& OwningSystem, const FNiagaraScriptCallHandle& RemovedModule, const TArray<UObject*>& RemovedObjects)
+			[this](UNiagaraSystem& OwningSystem, const FNiagaraModuleHandle& RemovedModule, const TArray<UObject*>& RemovedObjects)
 		{
 			++GlobalRemovalNotifications;
 			bNotificationInsideTransaction = GEditor->IsTransactionActive();
@@ -213,7 +214,7 @@ void FNiagaraModuleAssetOperationsSpec::Define()
 	{
 		UNiagaraNodeInput* Input = AddCurveInput(*Module, "Curve");
 		UNiagaraNodeParameterMapSet* Overrides = FNiagaraStackGraphUtilities::GetStackFunctionOverrideNode(*Module);
-		SetModuleEnabled(*System, CallOf(*System, *Module), false);
+		SetModuleEnabled(*System, ModuleOf(*System, *Module), false);
 		for (UNiagaraNode* Node : TArray<UNiagaraNode*>{Module, Overrides, Input})
 		{
 			TestEqual(TEXT("Every module node is disabled"), Node->GetDesiredEnabledState(), ENodeEnabledState::Disabled);
@@ -237,11 +238,11 @@ void FNiagaraModuleAssetOperationsSpec::Define()
 				++RecompileNotifications;
 			}
 		});
-		SetModuleEnabled(*System, CallOf(*System, *Module), false);
+		SetModuleEnabled(*System, ModuleOf(*System, *Module), false);
 		UE::Niagara::AssetOperations::OnGraphChanged().Remove(Handle);
 		TestEqual(TEXT("Same-value enable still notifies"), RecompileNotifications, 1);
 		TestEqual(TEXT("Repeated setter also publishes its operation"), GlobalEnabledNotifications, 2);
-		SetModuleEnabled(*System, CallOf(*System, *Module), true);
+		SetModuleEnabled(*System, ModuleOf(*System, *Module), true);
 		for (UNiagaraNode* Node : TArray<UNiagaraNode*>{Module, Overrides, Input})
 		{
 			TestEqual(TEXT("Native enable restores every module node"), Node->GetDesiredEnabledState(), ENodeEnabledState::Enabled);
@@ -266,7 +267,7 @@ void FNiagaraModuleAssetOperationsSpec::Define()
 		FNiagaraStackGraphUtilities::CleanUpStaleRapidIterationParameters(*Script, Emitter);
 		TestTrue(TEXT("Rapid parameter belongs to the existing module"), Script->RapidIterationParameters.IndexOf(RapidParameter) != INDEX_NONE);
 
-		TestTrue(TEXT("Native removal succeeds"), RemoveModule(*System, CallOf(*System, *Module)));
+		TestTrue(TEXT("Native removal succeeds"), RemoveModule(*System, ModuleOf(*System, *Module)));
 		TestTrue(TEXT("Stack reconnects its neighbors"), GetModuleOrder() == RemovedOrder);
 		TestFalse(TEXT("Module is removed from the graph"), Graph->Nodes.Contains(Module));
 		TestFalse(TEXT("Parameter input is removed"), Graph->Nodes.Contains(ParameterInput));
@@ -296,8 +297,8 @@ void FNiagaraModuleAssetOperationsSpec::Define()
 			const TArray<FGuid> InitialOrder = GetModuleOrder();
 			{
 				const FScopedTransaction Outer(NSLOCTEXT("NiagaraModuleAssetOperationsTests", "GroupedEdits", "Edit modules"));
-				SetModuleEnabled(*System, CallOf(*System, *PreviousModule), false, bShouldTransact);
-				TestTrue(TEXT("Grouped removal succeeds"), RemoveModule(*System, CallOf(*System, *Module), bShouldTransact));
+				SetModuleEnabled(*System, ModuleOf(*System, *PreviousModule), false, bShouldTransact);
+				TestTrue(TEXT("Grouped removal succeeds"), RemoveModule(*System, ModuleOf(*System, *Module), bShouldTransact));
 			}
 			TestTrue(TEXT("Undo grouped edits succeeds"), GEditor->UndoTransaction());
 			TestTrue(TEXT("Undo restores module order"), GetModuleOrder() == InitialOrder);
@@ -328,7 +329,7 @@ void FNiagaraModuleAssetOperationsSpec::Define()
 			// Same shape as the external edit utilities' module removal; undo reallocates the system's handle array.
 			const FScopedTransaction Outer(NSLOCTEXT("NiagaraModuleAssetOperationsTests", "SystemRemoval", "Remove module with system"));
 			System->Modify();
-			TestTrue(TEXT("Removal inside a system transaction succeeds"), RemoveModule(*System, CallOf(*System, *Module), false));
+			TestTrue(TEXT("Removal inside a system transaction succeeds"), RemoveModule(*System, ModuleOf(*System, *Module), false));
 		}
 		TestTrue(TEXT("Undo system removal succeeds"), GEditor->UndoTransaction());
 		TestTrue(TEXT("Undo leaves handle views on the live handles"), HandlesAreLive());
@@ -355,15 +356,15 @@ void FNiagaraModuleAssetOperationsSpec::Define()
 			}
 			const FVersionedNiagaraEmitter Parent(BaseEmitter.Get(), BaseEmitter->GetExposedVersion().VersionGuid);
 			const FVersionedNiagaraEmitter Context = bProcessingOnly ? FVersionedNiagaraEmitter() : Parent;
-			TestFalse(TEXT("Native parent context identifies inherited module"), CanMoveAndDeleteModule(*System, CallOf(*System, Inherited->GetModuleNode()), Parent));
+			TestFalse(TEXT("Native parent context identifies inherited module"), CanMoveAndDeleteModule(*System, ModuleOf(*System, Inherited->GetModuleNode()), Parent));
 			TestEqual(TEXT("Caller selects the expected inherited eligibility"), Inherited->CanMoveAndDelete(), bProcessingOnly);
 			TestEqual(TEXT("Native predicate agrees with selected context"),
-				CanMoveAndDeleteModule(*System, CallOf(*System, Inherited->GetModuleNode()), Context), Inherited->CanMoveAndDelete());
+				CanMoveAndDeleteModule(*System, ModuleOf(*System, Inherited->GetModuleNode()), Context), Inherited->CanMoveAndDelete());
 			TestEqual(TEXT("Cached eligibility is stable"), Inherited->CanMoveAndDelete(), bProcessingOnly);
 			TestTrue(TEXT("Locally added module is eligible"), Local->CanMoveAndDelete());
-			TestTrue(TEXT("Native local eligibility agrees"), CanMoveAndDeleteModule(*System, CallOf(*System, *Module), Context));
+			TestTrue(TEXT("Native local eligibility agrees"), CanMoveAndDeleteModule(*System, ModuleOf(*System, *Module), Context));
 			TestTrue(TEXT("System module is eligible"), SystemItem->CanMoveAndDelete());
-			TestTrue(TEXT("Native system eligibility agrees"), CanMoveAndDeleteModule(*System, CallOf(*System, *SystemModule), FVersionedNiagaraEmitter()));
+			TestTrue(TEXT("Native system eligibility agrees"), CanMoveAndDeleteModule(*System, ModuleOf(*System, *SystemModule), FVersionedNiagaraEmitter()));
 			FText Message;
 			TestEqual(TEXT("Inherited delete gate follows view policy"), Inherited->TestCanDeleteWithMessage(Message), bProcessingOnly);
 		});
@@ -424,7 +425,7 @@ void FNiagaraModuleAssetOperationsSpec::Define()
 		const FDelegateHandle ItemHandle = Item->OnRequestFullRefreshDeferred().AddLambda([&Refreshes]() { ++Refreshes; });
 		const FDelegateHandle NeighborHandle = Neighbor->OnRequestFullRefreshDeferred().AddLambda([&NeighborRefreshes]() { ++NeighborRefreshes; });
 
-		SetModuleEnabled(*System, CallOf(*System, *Module), false);
+		SetModuleEnabled(*System, ModuleOf(*System, *Module), false);
 		TestFalse(TEXT("Direct native edit updates the read only view cache"), Item->GetIsEnabled());
 		TestEqual(TEXT("Matching view requests one refresh"), Refreshes, 1);
 		TestEqual(TEXT("Unrelated module requests no refresh"), NeighborRefreshes, 0);
@@ -449,7 +450,7 @@ void FNiagaraModuleAssetOperationsSpec::Define()
 		Refreshes = 0;
 		const FDelegateHandle FinalizedHandle = Item->OnRequestFullRefreshDeferred().AddLambda([&Refreshes]() { ++Refreshes; });
 		const int32 NotificationsBefore = GlobalEnabledNotifications;
-		SetModuleEnabled(*System, CallOf(*System, Item->GetModuleNode()), true);
+		SetModuleEnabled(*System, ModuleOf(*System, Item->GetModuleNode()), true);
 		TestEqual(TEXT("The enable ran"), GlobalEnabledNotifications, NotificationsBefore + 1);
 		TestEqual(TEXT("Finalized item receives no operation callback"), Refreshes, 0);
 		Item->OnRequestFullRefreshDeferred().Remove(FinalizedHandle);
@@ -485,7 +486,7 @@ void FNiagaraModuleAssetOperationsSpec::Define()
 			return;
 		}
 
-		TestTrue(TEXT("The copy's module has the handle of the original's"), CallOf(*Copy, (*CopyItem)->GetModuleNode()) == ModuleHandle);
+		TestTrue(TEXT("The copy's module has the handle of the original's"), ModuleOf(*Copy, (*CopyItem)->GetModuleNode()) == ModuleHandle);
 		UNiagaraStackModuleItem* Item = FindModuleItem(Module->NodeGuid);
 		int32 Refreshes = 0;
 		int32 CopyRefreshes = 0;
@@ -514,7 +515,7 @@ void FNiagaraModuleAssetOperationsSpec::Define()
 		UNiagaraCurveSelectionViewModel* Curves = Model->GetCurveSelectionViewModel();
 		const FDelegateHandle CurveHandle = Curves->OnRefreshed().AddLambda([&CurveRefreshes]() { ++CurveRefreshes; });
 
-		TestTrue(TEXT("Native removal with live views succeeds"), RemoveModule(*System, CallOf(*System, *Module)));
+		TestTrue(TEXT("Native removal with live views succeeds"), RemoveModule(*System, ModuleOf(*System, *Module)));
 		TestEqual(TEXT("Matching item forwards removal once"), ItemNotifications, 1);
 		TestEqual(TEXT("Unrelated item does not forward removal"), NeighborNotifications, 0);
 		TestEqual(TEXT("Module removal refreshes curves before returning"), CurveRefreshes, 1);
@@ -562,7 +563,7 @@ void FNiagaraModuleAssetOperationsSpec::Define()
 		const FDelegateHandle OtherHandle = OtherCurves->OnRefreshed().AddLambda([&OtherCurveRefreshes]() { ++OtherCurveRefreshes; });
 
 		Model->Cleanup();
-		TestTrue(TEXT("Removal succeeds after matching view cleanup"), RemoveModule(*System, CallOf(*System, *Module)));
+		TestTrue(TEXT("Removal succeeds after matching view cleanup"), RemoveModule(*System, ModuleOf(*System, *Module)));
 		TestEqual(TEXT("Other asset's view ignores removal"), OtherCurveRefreshes, 0);
 		OtherCurves->OnRefreshed().Remove(OtherHandle);
 		OtherModel->Cleanup();
@@ -609,7 +610,7 @@ void FNiagaraModuleAssetOperationsSpec::Define()
 			}
 			GEditor->Trans->Reset(NSLOCTEXT("NiagaraModuleAssetOperationsTests", "Bound", "Colour bound"));
 			FNiagaraEditorTestUtilities::TScopedDelegateCounter Cleared(OnParameterUsersRemoved());
-			TestTrue(TEXT("Removal succeeds"), RemoveModule(*System, CallOf(*System, *Write)));
+			TestTrue(TEXT("Removal succeeds"), RemoveModule(*System, ModuleOf(*System, *Write)));
 			TestTrue(TEXT("The binding is reset"), IsParameterBindingAtDefault(*Sprite, Sprite->ColorBinding));
 			TestEqual(TEXT("The cleanup is announced once, inside the transaction"), Cleared.CountInsideTransaction, 1);
 			TestEqual(TEXT("It is one undo step"), GEditor->Trans->GetQueueLength(), 1);
@@ -629,7 +630,7 @@ void FNiagaraModuleAssetOperationsSpec::Define()
 				return;
 			}
 			FNiagaraEditorTestUtilities::TScopedDelegateCounter Cleared(OnParameterUsersRemoved());
-			TestTrue(TEXT("Removal succeeds"), RemoveModule(*System, CallOf(*System, *Write)));
+			TestTrue(TEXT("Removal succeeds"), RemoveModule(*System, ModuleOf(*System, *Write)));
 			TestEqual(TEXT("The binding is kept"), Sprite->ColorBinding.GetParamMapBindableVariable().GetName(), RemovalColor.GetName());
 			TestEqual(TEXT("Nothing is announced"), Cleared.Count, 0);
 		});
@@ -648,7 +649,7 @@ void FNiagaraModuleAssetOperationsSpec::Define()
 			{
 				return;
 			}
-			TestTrue(TEXT("Removal succeeds"), RemoveModule(*System, CallOf(*System, *Write)));
+			TestTrue(TEXT("Removal succeeds"), RemoveModule(*System, ModuleOf(*System, *Write)));
 			TestTrue(TEXT("The particle binding is reset"), IsParameterBindingAtDefault(*Sprite, Sprite->ColorBinding));
 		});
 
@@ -683,7 +684,7 @@ void FNiagaraModuleAssetOperationsSpec::Define()
 			TestTrue(TEXT("The panel listens to the native notification"), OnParameterUsersRemoved().IsBoundToObject(&Panel.Get()));
 			FNiagaraEditorTestUtilities::TScopedDelegateCounter Cleared(OnParameterUsersRemoved());
 			FNiagaraEditorTestUtilities::TScopedDelegateCounter Relayed(Model->OnParameterRemovedExternally());
-			TestTrue(TEXT("Removal succeeds"), RemoveModule(*System, CallOf(*System, *Write)));
+			TestTrue(TEXT("Removal succeeds"), RemoveModule(*System, ModuleOf(*System, *Write)));
 			TestTrue(TEXT("The binding is reset"), IsParameterBindingAtDefault(*Sprite, Sprite->ColorBinding));
 			TestEqual(TEXT("The cleanup runs once"), Cleared.Count, 1);
 			TestEqual(TEXT("The view model no longer relays the targets to the panel"), Relayed.Count, 0);
@@ -776,7 +777,7 @@ void FNiagaraModuleAssetOperationsSpec::Define()
 			FNiagaraEditorTestUtilities::TScopedDelegateCounter Cleared(OnParameterUsersRemoved());
 			FNiagaraEditorTestUtilities::TScopedDelegateCounter FirstRelayed(Model->OnParameterRemovedExternally());
 			FNiagaraEditorTestUtilities::TScopedDelegateCounter SecondRelayed(SecondModel->OnParameterRemovedExternally());
-			TestTrue(TEXT("Removal succeeds"), RemoveModule(*System, CallOf(*System, *Write)));
+			TestTrue(TEXT("Removal succeeds"), RemoveModule(*System, ModuleOf(*System, *Write)));
 			TestTrue(TEXT("The binding is reset"), IsParameterBindingAtDefault(*Sprite, Sprite->ColorBinding));
 			TestEqual(TEXT("The cleanup runs once, not once per editor"), Cleared.Count, 1);
 			TestEqual(TEXT("Neither editor relays the targets"), FirstRelayed.Count + SecondRelayed.Count, 0);
@@ -829,7 +830,7 @@ void FNiagaraModuleAssetOperationsSpec::Define()
 		{
 			return;
 		}
-		TestTrue(TEXT("Removal succeeds"), RemoveModule(*System, CallOf(*System, *Module)));
+		TestTrue(TEXT("Removal succeeds"), RemoveModule(*System, ModuleOf(*System, *Module)));
 		const TSharedPtr<const FNiagaraScriptRuntimeData> After = System->GetScriptRuntimeData(FGuid(), ENiagaraScriptUsage::SystemSpawnScript, FGuid());
 		TestTrue(TEXT("The runtime data is rebuilt"), After.IsValid() && After != Before);
 	});
@@ -1035,7 +1036,7 @@ void FNiagaraModuleAssetOperationsSpec::Define()
 			TestNotNull(TEXT("The add succeeds"), ModuleNode);
 			TestEqual(TEXT("Adding notifies once"), Added.Count, 1);
 			TestEqual(TEXT("Inside its transaction"), Added.CountInsideTransaction, 1);
-			TestTrue(TEXT("For the system and the module"), Added.LastArguments.IsSet() && Added.LastArguments->Get<0>() == System.Get() && ModuleNode != nullptr && Added.LastArguments->Get<1>() == CallOf(*System, *ModuleNode));
+			TestTrue(TEXT("For the system and the module"), Added.LastArguments.IsSet() && Added.LastArguments->Get<0>() == System.Get() && ModuleNode != nullptr && Added.LastArguments->Get<1>() == ModuleOf(*System, *ModuleNode));
 			TArray<UNiagaraStackModuleItem*> UpdateItems;
 			Update->GetUnfilteredChildrenOfType(UpdateItems);
 			TestTrue(TEXT("The open update stack lists it when the add returns"), UpdateItems.ContainsByPredicate([ModuleNode](const UNiagaraStackModuleItem* Item) { return &Item->GetModuleNode() == ModuleNode; }));
@@ -1401,7 +1402,7 @@ void FNiagaraModuleAssetOperationsSpec::Define()
 			TestNotNull(TEXT("The add succeeds"), ModuleNode);
 			TestEqual(TEXT("Adding notifies once"), Added.Count, 1);
 			TestEqual(TEXT("Inside its transaction"), Added.CountInsideTransaction, 1);
-			TestTrue(TEXT("For the system and the module"), Added.LastArguments.IsSet() && Added.LastArguments->Get<0>() == System.Get() && ModuleNode != nullptr && Added.LastArguments->Get<1>() == CallOf(*System, *ModuleNode));
+			TestTrue(TEXT("For the system and the module"), Added.LastArguments.IsSet() && Added.LastArguments->Get<0>() == System.Get() && ModuleNode != nullptr && Added.LastArguments->Get<1>() == ModuleOf(*System, *ModuleNode));
 			TestFalse(TEXT("No compile is requested"), System->HasOutstandingCompilationRequests());
 		});
 
@@ -1543,18 +1544,18 @@ bool FNiagaraStackListingTest::RunTest(const FString& Parameters)
 	FSetParametersEntry Color;
 	Color.Target = FNiagaraVariableBase(FNiagaraTypeDefinition::GetColorDef(), "Particles.Color");
 	const FNiagaraStackHandle ParticleUpdate = FNiagaraStackHandle::ParticleUpdate(*Emitter);
-	const FNiagaraScriptCallHandle Last = AddSetParametersModule(*System, ParticleUpdate, { Mass }, INDEX_NONE);
-	const FNiagaraScriptCallHandle First = AddSetParametersModule(*System, ParticleUpdate, { Color }, 0);
+	const FNiagaraModuleHandle Last = AddSetParametersModule(*System, ParticleUpdate, { Mass }, INDEX_NONE);
+	const FNiagaraModuleHandle First = AddSetParametersModule(*System, ParticleUpdate, { Color }, 0);
 
 	TArray<UNiagaraNodeFunctionCall*> ModuleNodes;
 	FNiagaraStackGraphUtilities::GetOrderedModuleNodes(*Output, ModuleNodes);
-	const TArray<FNiagaraScriptCallHandle> Modules = GetModules(*System, ParticleUpdate);
+	const TArray<FNiagaraModuleHandle> Modules = GetModules(*System, ParticleUpdate);
 	TestTrue(TEXT("The added modules are listed where they were placed"), Modules.Num() >= 2 && First.IsValid() && Last.IsValid() && Modules[0] == First && Modules.Last() == Last);
 	TestEqual(TEXT("Every module of the stack is listed"), Modules.Num(), ModuleNodes.Num());
 	for (int32 Index = 0; Index < FMath::Min(Modules.Num(), ModuleNodes.Num()); ++Index)
 	{
 		TestTrue(TEXT("Modules are listed in execution order"), Private::FindScriptCall(*System, Modules[Index]) == ModuleNodes[Index]);
-		TestTrue(TEXT("A listed call is a module"), Private::FindScriptCallKind(*System, Modules[Index]) == ENiagaraScriptCallKind::Module);
+		TestTrue(TEXT("A listed call is a module"), GetScriptCallKind(*System, Modules[Index]) == ENiagaraScriptCallKind::Module);
 	}
 
 	System->GetEmitterHandle(0).SetName(TEXT("RenamedEmitter"), *System);
@@ -1580,11 +1581,11 @@ bool FNiagaraInvalidHandleTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("An invalid stack handle lists no modules"), GetModules(*System, FNiagaraStackHandle()).IsEmpty());
 	TestFalse(TEXT("An invalid stack handle takes no Set Parameters module"), CanAddSetParametersModule(*System, FNiagaraStackHandle(), TConstArrayView<FSetParametersEntry>(), INDEX_NONE, Reason));
 	TestFalse(TEXT("The refusal says why"), Reason.IsEmpty());
-	TestFalse(TEXT("An invalid module handle is not removed"), RemoveModule(*System, FNiagaraScriptCallHandle()));
+	TestFalse(TEXT("An invalid module handle is not removed"), RemoveModule(*System, FNiagaraModuleHandle()));
 	FSetParametersEntry Mass;
 	Mass.Target = FNiagaraVariableBase(FNiagaraTypeDefinition::GetFloatDef(), "Particles.Mass");
-	TestFalse(TEXT("An invalid module handle takes no entry"), CanAddSetParametersEntry(*System, FNiagaraScriptCallHandle(), Mass, Reason));
-	TestFalse(TEXT("An invalid module handle gives up no entry"), CanRemoveSetParametersEntry(*System, FNiagaraScriptCallHandle(), Mass.Target, Reason));
+	TestFalse(TEXT("An invalid module handle takes no entry"), CanAddSetParametersEntry(*System, FNiagaraModuleHandle(), Mass, Reason));
+	TestFalse(TEXT("An invalid module handle gives up no entry"), CanRemoveSetParametersEntry(*System, FNiagaraModuleHandle(), Mass.Target, Reason));
 	return !HasAnyErrors();
 }
 
@@ -1605,7 +1606,7 @@ bool FNiagaraRemovedModuleHandleTest::RunTest(const FString& Parameters)
 	Mass.Target = FNiagaraVariableBase(FNiagaraTypeDefinition::GetFloatDef(), "Particles.Mass");
 	FSetParametersEntry Color;
 	Color.Target = FNiagaraVariableBase(FNiagaraTypeDefinition::GetColorDef(), "Particles.Color");
-	const FNiagaraScriptCallHandle Module = AddSetParametersModule(*System, FNiagaraStackHandle::ParticleUpdate(System->GetEmitterHandles()[0]), { Mass }, INDEX_NONE, FAddSetParametersModuleOptions(), false);
+	const FNiagaraModuleHandle Module = AddSetParametersModule(*System, FNiagaraStackHandle::ParticleUpdate(System->GetEmitterHandles()[0]), { Mass }, INDEX_NONE, FAddSetParametersModuleOptions(), false);
 	if (!TestTrue(TEXT("A placed module's handle is valid"), Module.IsValid()))
 	{
 		return false;
@@ -1645,7 +1646,7 @@ bool FNiagaraMergedModuleHandleTest::RunTest(const FString& Parameters)
 	Mass.Target = FNiagaraVariableBase(FNiagaraTypeDefinition::GetFloatDef(), "Particles.Mass");
 	FAddSetParametersModuleOptions Options;
 	Options.bRequestCompile = false;
-	const FNiagaraScriptCallHandle Module = AddSetParametersModule(*System, FNiagaraStackHandle::ParticleUpdate(System->GetEmitterHandle(0)), { Mass }, INDEX_NONE, Options, false);
+	const FNiagaraModuleHandle Module = AddSetParametersModule(*System, FNiagaraStackHandle::ParticleUpdate(System->GetEmitterHandle(0)), { Mass }, INDEX_NONE, Options, false);
 	const UNiagaraNodeFunctionCall* NodeBeforeMerge = Private::FindScriptCall(*System, Module);
 	if (!TestNotNull(TEXT("The child has its own module"), NodeBeforeMerge))
 	{
@@ -1671,7 +1672,7 @@ bool FNiagaraMergedModuleHandleTest::RunTest(const FString& Parameters)
 
 	const UNiagaraNodeFunctionCall* NodeAfterMerge = Private::FindScriptCall(*System, Module);
 	TestTrue(TEXT("The handle names the module the merge made in place of the old one"), NodeAfterMerge != nullptr && NodeAfterMerge != NodeBeforeMerge && NodeAfterMerge->GetGraph() == CastChecked<UNiagaraScriptSource>(Child.GetEmitterData()->GraphSource)->NodeGraph);
-	TestTrue(TEXT("The handle still names a module"), Private::FindScriptCallKind(*System, Module) == ENiagaraScriptCallKind::Module);
+	TestTrue(TEXT("The handle still names a module"), GetScriptCallKind(*System, Module) == ENiagaraScriptCallKind::Module);
 	TestTrue(TEXT("The module is listed under the same handle"), GetModules(*System, Module.GetStack()).Contains(Module));
 	const FNiagaraFloat Value(3.0f);
 	TestTrue(TEXT("An input handle read before the merge still sets the input"), SetLocalInputValue(*System, InputsBeforeMerge[0], FConstStructView::Make(Value), false));
@@ -1702,8 +1703,8 @@ bool FNiagaraMovedModuleHandleTest::RunTest(const FString& Parameters)
 	Options.bRequestCompile = false;
 	FSetParametersEntry Color;
 	Color.Target = FNiagaraVariableBase(FNiagaraTypeDefinition::GetColorDef(), "Particles.Color");
-	const FNiagaraScriptCallHandle Other = AddSetParametersModule(*System, ParticleUpdate, { Color }, 0, Options, false);
-	const FNiagaraScriptCallHandle Module = AddSetParametersModule(*System, ParticleUpdate, { Mass }, INDEX_NONE, Options, false);
+	const FNiagaraModuleHandle Other = AddSetParametersModule(*System, ParticleUpdate, { Color }, 0, Options, false);
+	const FNiagaraModuleHandle Module = AddSetParametersModule(*System, ParticleUpdate, { Mass }, INDEX_NONE, Options, false);
 	UNiagaraNodeFunctionCall* Node = Private::FindScriptCall(*System, Module);
 	if (!TestNotNull(TEXT("The module is placed"), Node))
 	{
@@ -1717,7 +1718,7 @@ bool FNiagaraMovedModuleHandleTest::RunTest(const FString& Parameters)
 		return false;
 	}
 
-	const TArray<FNiagaraScriptCallHandle> UpdateModules = GetModules(*System, ParticleUpdate);
+	const TArray<FNiagaraModuleHandle> UpdateModules = GetModules(*System, ParticleUpdate);
 	TestTrue(TEXT("The other module keeps its handle too"), Other.IsValid() && UpdateModules.Contains(Other));
 	TestTrue(TEXT("A module moved within its stack keeps its handle"), Private::FindScriptCall(*System, Module) == Reordered && !UpdateModules.IsEmpty() && UpdateModules[0] == Module);
 
@@ -1730,7 +1731,7 @@ bool FNiagaraMovedModuleHandleTest::RunTest(const FString& Parameters)
 
 	TestNull(TEXT("The stack the handle names no longer has the module"), Private::FindScriptCall(*System, Module));
 	TestFalse(TEXT("The handle no longer removes the module"), RemoveModule(*System, Module, false));
-	const FNiagaraScriptCallHandle MovedModule = Private::MakeScriptCallHandle(*System, *Moved);
+	const FNiagaraModuleHandle MovedModule = Private::MakeModuleHandle(*System, *Moved);
 	TestTrue(TEXT("The moved module has a handle of its new stack"), MovedModule.IsValid() && MovedModule.GetStack() == ParticleSpawn && !(MovedModule == Module));
 	TestTrue(TEXT("Its new stack lists it under that handle"), GetModules(*System, ParticleSpawn).Contains(MovedModule));
 	return !HasAnyErrors();
@@ -1756,8 +1757,8 @@ bool FNiagaraSharedNodeIdHandleTest::RunTest(const FString& Parameters)
 	FAddSetParametersModuleOptions Options;
 	Options.bRequestCompile = false;
 	Options.NodeId = FGuid::NewGuid();
-	const FNiagaraScriptCallHandle FirstModule = AddSetParametersModule(*System, FNiagaraStackHandle::ParticleUpdate(First), { Mass }, INDEX_NONE, Options, false);
-	const FNiagaraScriptCallHandle TwinModule = AddSetParametersModule(*System, FNiagaraStackHandle::ParticleUpdate(Twin), { Mass }, INDEX_NONE, Options, false);
+	const FNiagaraModuleHandle FirstModule = AddSetParametersModule(*System, FNiagaraStackHandle::ParticleUpdate(First), { Mass }, INDEX_NONE, Options, false);
+	const FNiagaraModuleHandle TwinModule = AddSetParametersModule(*System, FNiagaraStackHandle::ParticleUpdate(Twin), { Mass }, INDEX_NONE, Options, false);
 	const UNiagaraNodeFunctionCall* FirstNode = Private::FindScriptCall(*System, FirstModule);
 	const UNiagaraNodeFunctionCall* TwinNode = Private::FindScriptCall(*System, TwinModule);
 	if (!TestTrue(TEXT("Both emitters take a module with the same node id"), FirstNode != nullptr && TwinNode != nullptr && FirstNode->NodeGuid == Options.NodeId && TwinNode->NodeGuid == Options.NodeId))
@@ -1827,6 +1828,13 @@ namespace NiagaraStackAssetOperationsTestsPrivate
 		// An invalid handle is refused by every operation, so a refusal test would pass without testing its refusal.
 		ensureAlwaysMsgf(Found != nullptr, TEXT("'%s' does not list the input '%s'"), *FunctionCall.GetFunctionName(), *Input.GetName().ToString());
 		return Found != nullptr ? *Found : FNiagaraScriptCallInputHandle();
+	}
+
+	/** The dynamic input the input's value names; invalid when it holds no Dynamic value. */
+	FNiagaraDynamicInputHandle ReadDynamicInput(const UNiagaraSystem& System, const FNiagaraScriptCallInputHandle& Input)
+	{
+		const TOptional<FNiagaraScriptCallInputValue> Value = GetInputValue(System, Input);
+		return Value.IsSet() ? Value->DynamicInput : FNiagaraDynamicInputHandle();
 	}
 
 	struct FFixture
@@ -2097,6 +2105,31 @@ namespace NiagaraStackAssetOperationsTestsPrivate
 			Test.TestTrue(TEXT("The stack shows the parent's curve"), Input->GetDataValueObject()->Equals(ParentValue));
 			Test.TestFalse(TEXT("A curve reset to the parent cannot reset again"), Input->CanResetToBase());
 		}
+	}
+
+	UNiagaraScript* LoadUniformRangedFloat()
+	{
+		return LoadObject<UNiagaraScript>(nullptr, TEXT("/Niagara/DynamicInputs/UniformRange/UniformRangedFloat.UniformRangedFloat"));
+	}
+
+	/** The override pin of Input on FunctionCall, emptied of whatever supplied it. */
+	UEdGraphPin& ClearInputOverride(UNiagaraNodeFunctionCall& FunctionCall, const FNiagaraVariableBase& Input)
+	{
+		const FNiagaraParameterHandle Aliased = FNiagaraParameterHandle::CreateAliasedModuleParameterHandle(FNiagaraParameterHandle(Input.GetName()), &FunctionCall);
+		UEdGraphPin& Pin = FNiagaraStackGraphUtilities::GetOrCreateStackFunctionInputOverridePin(FunctionCall, Aliased, Input.GetType(), FGuid(), FGuid());
+		if (Pin.LinkedTo.Num() > 0)
+		{
+			FNiagaraStackGraphUtilities::RemoveNodesForStackFunctionInputOverridePin(Pin);
+		}
+
+		return Pin;
+	}
+
+	UNiagaraNodeFunctionCall* SetDynamicInput(UNiagaraNodeFunctionCall& FunctionCall, const FNiagaraVariableBase& Input, UNiagaraScript* Script)
+	{
+		UNiagaraNodeFunctionCall* DynamicInput = nullptr;
+		FNiagaraStackGraphUtilities::SetDynamicInputForFunctionInput(ClearInputOverride(FunctionCall, Input), Script, DynamicInput);
+		return DynamicInput;
 	}
 }
 
@@ -2503,12 +2536,13 @@ bool FNiagaraInputLocalValueRemovalTest::RunTest(const FString& Parameters)
 		return false;
 	}
 
-	const FNiagaraScriptCallHandle DynamicCall = Private::MakeScriptCallHandle(*Fixture.System, *DynamicNode);
-	TestTrue(TEXT("A dynamic input's handle says it is one"), Private::FindScriptCallKind(*Fixture.System, DynamicCall) == ENiagaraScriptCallKind::DynamicInput);
-	TestTrue(TEXT("The call it supplies is a module"), Private::FindScriptCallKind(*Fixture.System, Private::MakeScriptCallHandle(*Fixture.System, *Fixture.Function)) == ENiagaraScriptCallKind::Module);
-	TestFalse(TEXT("A handle of no call has no kind"), Private::FindScriptCallKind(*Fixture.System, FNiagaraScriptCallHandle()).IsSet());
-	TestFalse(TEXT("A dynamic input is not removed as a module"), RemoveModule(*Fixture.System, DynamicCall));
-	TestTrue(TEXT("The refused removal leaves the dynamic input placed"), NiagaraAssetOperationsTests::NodeOf(*Fixture.System, DynamicCall) == DynamicNode);
+	const FNiagaraDynamicInputHandle DynamicCall = NiagaraAssetOperationsTests::DynamicInputOf(*Fixture.System, *DynamicNode);
+	TestTrue(TEXT("A dynamic input's handle says it is one"), GetScriptCallKind(*Fixture.System, DynamicCall) == ENiagaraScriptCallKind::DynamicInput);
+	TestTrue(TEXT("The call it supplies is a module"), GetScriptCallKind(*Fixture.System, NiagaraAssetOperationsTests::ModuleOf(*Fixture.System, *Fixture.Function)) == ENiagaraScriptCallKind::Module);
+	TestFalse(TEXT("A handle of no call has no kind"), GetScriptCallKind(*Fixture.System, FNiagaraScriptCallHandle()).IsSet());
+	TestFalse(TEXT("A dynamic input gets no module handle"), NiagaraAssetOperationsTests::ModuleOf(*Fixture.System, *DynamicNode).IsValid());
+	TestFalse(TEXT("A module gets no dynamic input handle"), NiagaraAssetOperationsTests::DynamicInputOf(*Fixture.System, *Fixture.Function).IsValid());
+	TestTrue(TEXT("Both name the call its kind-neutral handle names"), DynamicCall == Private::MakeScriptCallHandle(*Fixture.System, *DynamicNode) && NiagaraAssetOperationsTests::ModuleOf(*Fixture.System, *Fixture.Function) == Private::MakeScriptCallHandle(*Fixture.System, *Fixture.Function));
 
 	// A dynamic script can retain an override after the corresponding input is removed from its source.
 	const FNiagaraParameterHandle CurveInput(FName("Module.LegacyCurve"));
@@ -2552,9 +2586,9 @@ bool FNiagaraInputLocalValueRemovalTest::RunTest(const FString& Parameters)
 	}));
 	const TSharedPtr<const FNiagaraScriptRuntimeData> RuntimeAfter = Fixture.System->GetScriptRuntimeData(nullptr, *Fixture.System->GetSystemSpawnScript());
 	TestTrue(TEXT("DI removal invalidates runtime data synchronously"), RuntimeAfter.IsValid() && RuntimeAfter != RuntimeBefore);
-	TestTrue(TEXT("The system no longer has the replaced dynamic input's call"), NiagaraAssetOperationsTests::NodeOf(*Fixture.System, DynamicCall) == nullptr && !Private::FindScriptCallKind(*Fixture.System, DynamicCall).IsSet());
+	TestTrue(TEXT("The system no longer has the replaced dynamic input's call"), NiagaraAssetOperationsTests::NodeOf(*Fixture.System, DynamicCall) == nullptr && !GetScriptCallKind(*Fixture.System, DynamicCall).IsSet());
 	TestTrue(TEXT("The complete edit is undoable"), GEditor->UndoTransaction());
-	TestTrue(TEXT("Undo has the handle name the dynamic input again"), NiagaraAssetOperationsTests::NodeOf(*Fixture.System, DynamicCall) == DynamicNode && Private::FindScriptCallKind(*Fixture.System, DynamicCall) == ENiagaraScriptCallKind::DynamicInput);
+	TestTrue(TEXT("Undo has the handle name the dynamic input again"), NiagaraAssetOperationsTests::NodeOf(*Fixture.System, DynamicCall) == DynamicNode && GetScriptCallKind(*Fixture.System, DynamicCall) == ENiagaraScriptCallKind::DynamicInput);
 	TestEqual(TEXT("Undo restores graph layout with the native input"), Output->NodePosX, 13579);
 	UEdGraphPin* Restored = Fixture.Override.Get();
 	TestTrue(TEXT("Undo restores the dynamic input link"), Restored != nullptr && Restored->LinkedTo.Num() == 1 && Restored->LinkedTo[0]->GetOwningNode()->NodeGuid == DynamicNodeId);
@@ -2580,6 +2614,178 @@ bool FNiagaraInputLocalValueRemovalTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Undo restores graph layout with the stack input"), Output->NodePosX, 13579);
 	Restored = Fixture.Override.Get();
 	TestTrue(TEXT("Undo restores the stack's dynamic input link"), Restored != nullptr && Restored->LinkedTo.Num() == 1 && Restored->LinkedTo[0]->GetOwningNode()->NodeGuid == DynamicNodeId);
+	return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FNiagaraInputDynamicInputWalkTest, "Niagara.Editor.AssetOperations.Stacks.Inputs.WalksNestedDynamicInputsBothWays", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FNiagaraInputDynamicInputWalkTest::RunTest(const FString& Parameters)
+{
+	FFixture Fixture(*this, FNiagaraTypeDefinition::GetFloatDef());
+	UNiagaraScript* Script = LoadUniformRangedFloat();
+	if (!Fixture.Initialize() || !TestNotNull(TEXT("The dynamic input script loads"), Script))
+	{
+		return false;
+	}
+
+	UNiagaraSystem& System = *Fixture.System;
+	const FNiagaraScriptCallInputHandle Input = FindInputOf(System, *Fixture.Function, Fixture.GetInput());
+	TestFalse(TEXT("A linked input has no dynamic input"), ReadDynamicInput(System, Input).IsValid());
+
+	UNiagaraNodeFunctionCall* Outer = SetDynamicInput(*Fixture.Function, Fixture.GetInput(), Script);
+	if (!TestNotNull(TEXT("The input is supplied by a dynamic input"), Outer))
+	{
+		return false;
+	}
+
+	const FNiagaraDynamicInputHandle OuterCall = ReadDynamicInput(System, Input);
+	TestTrue(TEXT("The input names the dynamic input that supplies it"), OuterCall.IsValid() && OuterCall == Private::MakeScriptCallHandle(System, *Outer));
+	TestTrue(TEXT("The dynamic input names the input it supplies"), GetDynamicInputTarget(System, OuterCall) == Input);
+	TestTrue(TEXT("The dynamic input shares its module's stack"), OuterCall.GetStack() == Input.GetScriptCall().GetStack());
+
+	const FNiagaraVariableBase Minimum(FNiagaraTypeDefinition::GetFloatDef(), FName("Module.Minimum"));
+	TestTrue(TEXT("The dynamic input lists its script's inputs"), GetInputs(System, OuterCall).ContainsByPredicate([&Minimum](const FNiagaraScriptCallInputHandle& Candidate)
+	{
+		return Candidate.GetVariable() == Minimum;
+	}));
+
+	UNiagaraNodeFunctionCall* Inner = SetDynamicInput(*Outer, Minimum, Script);
+	if (!TestNotNull(TEXT("The dynamic input's input is supplied by another"), Inner))
+	{
+		return false;
+	}
+
+	const FNiagaraScriptCallInputHandle OuterMinimum = FindInputOf(System, *Outer, Minimum);
+	const FNiagaraDynamicInputHandle InnerCall = ReadDynamicInput(System, OuterMinimum);
+	TestTrue(TEXT("The nested input names the inner dynamic input"), InnerCall.IsValid() && InnerCall == Private::MakeScriptCallHandle(System, *Inner));
+	TestTrue(TEXT("The inner dynamic input names the outer one's input"), GetDynamicInputTarget(System, InnerCall) == OuterMinimum);
+	TestTrue(TEXT("The outer one's input belongs to the outer call"), OuterMinimum.GetScriptCall() == OuterCall);
+	TestTrue(TEXT("The inner dynamic input is one"), GetScriptCallKind(System, InnerCall) == ENiagaraScriptCallKind::DynamicInput);
+
+	const FNiagaraScriptCallInputHandle InnerSupplies = GetDynamicInputTarget(System, InnerCall);
+	const FNiagaraDynamicInputHandle UpOne = AsDynamicInput(System, InnerSupplies.GetScriptCall());
+	const FNiagaraScriptCallInputHandle OuterSupplies = GetDynamicInputTarget(System, UpOne);
+	TestTrue(TEXT("Walking up from the inner dynamic input reaches the outer one"), UpOne.IsValid() && UpOne == OuterCall);
+	TestTrue(TEXT("And then the module's input and the module"), OuterSupplies == Input && AsModule(System, OuterSupplies.GetScriptCall()) == NiagaraAssetOperationsTests::ModuleOf(System, *Fixture.Function));
+	TestFalse(TEXT("A dynamic input is no module"), AsModule(System, InnerSupplies.GetScriptCall()).IsValid());
+	TestFalse(TEXT("A module is no dynamic input"), AsDynamicInput(System, Input.GetScriptCall()).IsValid());
+	TestFalse(TEXT("A handle of no call is neither"), AsModule(System, FNiagaraScriptCallHandle()).IsValid() || AsDynamicInput(System, FNiagaraScriptCallHandle()).IsValid());
+	TestTrue(TEXT("The call of a dynamic input's input is a dynamic input"), GetScriptCallKind(System, InnerSupplies.GetScriptCall()) == ENiagaraScriptCallKind::DynamicInput);
+	TestTrue(TEXT("The call of a module's input is a module"), GetScriptCallKind(System, OuterSupplies.GetScriptCall()) == ENiagaraScriptCallKind::Module);
+
+	const TOptional<FNiagaraScriptCallInputValue> Value = GetInputValue(System, OuterMinimum);
+	TestTrue(TEXT("The nested input reads as a dynamic input"), Value.IsSet() && Value->Mode == ENiagaraScriptCallInputValueMode::Dynamic);
+	TestFalse(TEXT("A handle of no call supplies no input"), GetDynamicInputTarget(System, FNiagaraDynamicInputHandle()).IsValid());
+	return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FNiagaraInputNestedDynamicInputEditTest, "Niagara.Editor.AssetOperations.Stacks.Inputs.SetsAndResetsInputOfNestedDynamicInput", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FNiagaraInputNestedDynamicInputEditTest::RunTest(const FString& Parameters)
+{
+	FFixture Fixture(*this, FNiagaraTypeDefinition::GetFloatDef());
+	UNiagaraScript* Script = LoadUniformRangedFloat();
+	if (!Fixture.Initialize() || !TestNotNull(TEXT("The dynamic input script loads"), Script))
+	{
+		return false;
+	}
+
+	UNiagaraSystem& System = *Fixture.System;
+	const FNiagaraVariableBase Minimum(FNiagaraTypeDefinition::GetFloatDef(), FName("Module.Minimum"));
+	const FNiagaraVariableBase Maximum(FNiagaraTypeDefinition::GetFloatDef(), FName("Module.Maximum"));
+	UNiagaraNodeFunctionCall* Outer = SetDynamicInput(*Fixture.Function, Fixture.GetInput(), Script);
+	UNiagaraNodeFunctionCall* Inner = Outer != nullptr ? SetDynamicInput(*Outer, Minimum, Script) : nullptr;
+	if (!TestNotNull(TEXT("The nested dynamic input is set"), Inner))
+	{
+		return false;
+	}
+
+	GEditor->Trans->Reset(NSLOCTEXT("NiagaraStackAssetOperationsTests", "Authored", "Nested dynamic input authored"));
+	const FNiagaraScriptCallInputHandle InnerMaximum = FindInputOf(System, *Inner, Maximum);
+	TestFalse(TEXT("The script default cannot be reset"), CanResetInput(System, InnerMaximum));
+
+	const FNiagaraFloat Value(7.0f);
+	TestTrue(TEXT("The nested input takes a local value"), SetLocalInputValue(System, InnerMaximum, FConstStructView::Make(Value)));
+	TOptional<FNiagaraScriptCallInputValue> Read = GetInputValue(System, InnerMaximum);
+	if (TestTrue(TEXT("The nested input reads as local"), Read.IsSet() && Read->Mode == ENiagaraScriptCallInputValueMode::Local))
+	{
+		TestEqual(TEXT("The nested input reads the value set"), Read->LocalValue.Get<FNiagaraFloat>().Value, Value.Value);
+	}
+
+	TestTrue(TEXT("The set value can be reset"), CanResetInput(System, InnerMaximum));
+	TestTrue(TEXT("The nested input resets"), ResetInput(System, InnerMaximum));
+	TestFalse(TEXT("The reset input has nothing more to reset"), CanResetInput(System, InnerMaximum));
+	TestTrue(TEXT("The reset is undoable"), GEditor->UndoTransaction());
+	Read = GetInputValue(System, InnerMaximum);
+	TestTrue(TEXT("Undo restores the set value"), Read.IsSet() && Read->Mode == ENiagaraScriptCallInputValueMode::Local && Read->LocalValue.Get<FNiagaraFloat>().Value == Value.Value);
+	TestTrue(TEXT("The set is undoable"), GEditor->UndoTransaction());
+	TestFalse(TEXT("Undo restores the script default"), CanResetInput(System, InnerMaximum));
+	const FNiagaraDynamicInputHandle StillInner = ReadDynamicInput(System, FindInputOf(System, *Outer, Minimum));
+	TestTrue(TEXT("The outer input still holds the inner dynamic input"), StillInner.IsValid() && StillInner == Private::MakeScriptCallHandle(System, *Inner));
+	return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FNiagaraInputSiblingDynamicInputTargetTest, "Niagara.Editor.AssetOperations.Stacks.Inputs.NamesTargetOfDynamicInputUnderSecondSibling", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FNiagaraInputSiblingDynamicInputTargetTest::RunTest(const FString& Parameters)
+{
+	FFixture Fixture(*this, FNiagaraTypeDefinition::GetFloatDef());
+	UNiagaraScript* Script = LoadUniformRangedFloat();
+	if (!Fixture.Initialize() || !TestNotNull(TEXT("The dynamic input script loads"), Script))
+	{
+		return false;
+	}
+
+	UNiagaraSystem& System = *Fixture.System;
+	const FNiagaraVariableBase Minimum(FNiagaraTypeDefinition::GetFloatDef(), FName("Module.Minimum"));
+	const FNiagaraVariableBase Maximum(FNiagaraTypeDefinition::GetFloatDef(), FName("Module.Maximum"));
+	UNiagaraNodeFunctionCall* Outer = SetDynamicInput(*Fixture.Function, Fixture.GetInput(), Script);
+	UNiagaraNodeFunctionCall* First = Outer != nullptr ? SetDynamicInput(*Outer, Minimum, Script) : nullptr;
+	UNiagaraNodeFunctionCall* Second = Outer != nullptr ? SetDynamicInput(*Outer, Maximum, Script) : nullptr;
+	if (!TestNotNull(TEXT("The outer dynamic input's Minimum is supplied by a dynamic input"), First) || !TestNotNull(TEXT("The outer dynamic input's Maximum is supplied by a dynamic input"), Second) || First == nullptr || Second == nullptr)
+	{
+		return false;
+	}
+
+	const FNiagaraFloat Value(3.0f);
+	TestTrue(TEXT("The first sibling's input takes a local value"), SetLocalInputValue(System, FindInputOf(System, *First, Maximum), FConstStructView::Make(Value)));
+	UNiagaraNodeFunctionCall* Nested = SetDynamicInput(*Second, Minimum, Script);
+	if (!TestNotNull(TEXT("The second sibling's input is supplied by a nested dynamic input"), Nested))
+	{
+		return false;
+	}
+
+	UNiagaraNodeParameterMapSet* SharedOverrideNode = FNiagaraStackGraphUtilities::GetStackFunctionOverrideNode(*First);
+	TestTrue(TEXT("The siblings share one override node"), SharedOverrideNode != nullptr && SharedOverrideNode == FNiagaraStackGraphUtilities::GetStackFunctionOverrideNode(*Second));
+	const FNiagaraScriptCallInputHandle SecondMinimum = FindInputOf(System, *Second, Minimum);
+	TestTrue(TEXT("The nested dynamic input names the second sibling's input"), GetDynamicInputTarget(System, NiagaraAssetOperationsTests::DynamicInputOf(System, *Nested)) == SecondMinimum);
+	return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FNiagaraInputExpressionReadTest, "Niagara.Editor.AssetOperations.Stacks.Inputs.ReadsExpressionTextOfExpressionInput", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FNiagaraInputExpressionReadTest::RunTest(const FString& Parameters)
+{
+	FFixture Fixture(*this, FNiagaraTypeDefinition::GetFloatDef());
+	if (!Fixture.Initialize())
+	{
+		return false;
+	}
+
+	UNiagaraSystem& System = *Fixture.System;
+	const FString Hlsl(TEXT("Engine.DeltaTime * 2.0"));
+	UNiagaraNodeCustomHlsl* ExpressionNode = nullptr;
+	FNiagaraStackGraphUtilities::SetCustomExpressionForFunctionInput(ClearInputOverride(*Fixture.Function, Fixture.GetInput()), Hlsl, ExpressionNode);
+	if (!TestNotNull(TEXT("The input is supplied by an expression"), ExpressionNode))
+	{
+		return false;
+	}
+
+	const FNiagaraScriptCallInputHandle Input = FindInputOf(System, *Fixture.Function, Fixture.GetInput());
+	const TOptional<FNiagaraScriptCallInputValue> Value = GetInputValue(System, Input);
+	if (TestTrue(TEXT("The input reads as an expression"), Value.IsSet() && Value->Mode == ENiagaraScriptCallInputValueMode::Expression))
+	{
+		TestEqual(TEXT("The expression reads its HLSL"), Value->Expression, Hlsl);
+	}
+
+	TestFalse(TEXT("An expression is not a dynamic input"), ReadDynamicInput(System, Input).IsValid());
+	TestFalse(TEXT("An expression is not a script call"), GetScriptCallKind(System, Private::MakeScriptCallHandle(System, *ExpressionNode)).IsSet());
 	return !HasAnyErrors();
 }
 

@@ -23,10 +23,16 @@ inline FNiagaraStackHandle StackOf(const FNiagaraEmitterHandle& EmitterHandle, E
 	return UE::Niagara::AssetOperations::Private::MakeStackHandle(EmitterHandle, Usage, UsageId);
 }
 
-/** The handle of a module or dynamic input a test holds as a node; invalid when it is in no stack of the system. */
-inline FNiagaraScriptCallHandle CallOf(const UNiagaraSystem& System, UNiagaraNodeFunctionCall& FunctionCall)
+/** The handle of a module a test holds as a node; invalid when it is a dynamic input or in no stack of the system. */
+inline FNiagaraModuleHandle ModuleOf(const UNiagaraSystem& System, UNiagaraNodeFunctionCall& FunctionCall)
 {
-	return UE::Niagara::AssetOperations::Private::MakeScriptCallHandle(System, FunctionCall);
+	return UE::Niagara::AssetOperations::Private::MakeModuleHandle(System, FunctionCall);
+}
+
+/** The handle of a dynamic input a test holds as a node; invalid when it is a module or in no stack of the system. */
+inline FNiagaraDynamicInputHandle DynamicInputOf(const UNiagaraSystem& System, UNiagaraNodeFunctionCall& FunctionCall)
+{
+	return UE::Niagara::AssetOperations::Private::MakeDynamicInputHandle(System, FunctionCall);
 }
 
 /** The node of a call a test holds as a handle; null when the system does not have the call. */

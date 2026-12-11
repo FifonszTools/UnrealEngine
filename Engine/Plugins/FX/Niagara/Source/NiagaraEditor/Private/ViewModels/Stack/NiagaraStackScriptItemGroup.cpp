@@ -1600,7 +1600,7 @@ void UNiagaraStackScriptItemGroup::OnScriptGraphChanged(const UNiagaraGraph& Cha
 	}
 }
 
-void UNiagaraStackScriptItemGroup::OnModuleAdded(UNiagaraSystem& OwningSystem, const FNiagaraScriptCallHandle& AddedModule)
+void UNiagaraStackScriptItemGroup::OnModuleAdded(UNiagaraSystem& OwningSystem, const FNiagaraModuleHandle& AddedModule)
 {
 	if (IsFinalized() || !IsSystemViewModelValid() || &GetSystemViewModel()->GetSystem() != &OwningSystem)
 	{

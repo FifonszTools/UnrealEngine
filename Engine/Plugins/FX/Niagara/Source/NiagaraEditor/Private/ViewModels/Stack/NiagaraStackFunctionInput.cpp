@@ -2720,7 +2720,7 @@ void UNiagaraStackFunctionInput::DeleteInput()
 		// Read first, as the removal can refresh this input and clear its emitter view model.
 		UNiagaraEmitter* Emitter = GetEmitterViewModel().IsValid() ? GetEmitterViewModel()->GetEmitter().Emitter.Get() : nullptr;
 		bool bCleared = false;
-		if (!UE::Niagara::AssetOperations::RemoveSetParametersEntry(CachedSysViewModel->GetSystem(), UE::Niagara::AssetOperations::Private::MakeScriptCallHandle(CachedSysViewModel->GetSystem(), *NodeAssignment), Var, false, &bCleared))
+		if (!UE::Niagara::AssetOperations::RemoveSetParametersEntry(CachedSysViewModel->GetSystem(), UE::Niagara::AssetOperations::Private::MakeModuleHandle(CachedSysViewModel->GetSystem(), *NodeAssignment), Var, false, &bCleared))
 		{
 			return;
 		}

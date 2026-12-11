@@ -23,12 +23,14 @@
 #include "Materials/Material.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/ScopeExit.h"
+#include "NiagaraAssetOperationsTestUtilities.h"
 #include "NiagaraDataInterfaceCurve.h"
 #include "NiagaraEditorTestUtilities.h"
 #include "NiagaraEmitter.h"
 #include "NiagaraEmitterHandle.h"
 #include "NiagaraGraph.h"
 #include "NiagaraNodeAssignment.h"
+#include "NiagaraNodeCustomHlsl.h"
 #include "NiagaraNodeFunctionCall.h"
 #include "NiagaraNodeInput.h"
 #include "NiagaraNodeOutput.h"
@@ -42,6 +44,7 @@
 #include "UObject/StrongObjectPtr.h"
 #include "ViewModels/NiagaraEmitterHandleViewModel.h"
 #include "ViewModels/NiagaraSystemViewModel.h"
+#include "ViewModels/Stack/NiagaraParameterHandle.h"
 #include "ViewModels/Stack/NiagaraStackGraphUtilities.h"
 #include "ViewModels/Stack/NiagaraStackModuleItem.h"
 #include "ViewModels/Stack/NiagaraStackScriptItemGroup.h"
@@ -80,6 +83,9 @@ const TCHAR* ShapeLocationPath = TEXT("/Niagara/Modules/Spawn/Location/V2/ShapeL
 
 /** Scale Mode is a static switch that selects which of its scale inputs the module uses. */
 const TCHAR* ScaleColorPath = TEXT("/Niagara/Modules/Update/Color/ScaleColor.ScaleColor");
+
+/** A float dynamic input with float Minimum and Maximum inputs, so it can supply its own inputs too. */
+const TCHAR* UniformRangedFloatPath = TEXT("/Niagara/DynamicInputs/UniformRange/UniformRangedFloat.UniformRangedFloat");
 
 /** The constant of type ValueType the input holds, a default one when it holds none, which fails the test. */
 template<typename ValueType>
@@ -165,21 +171,21 @@ BEGIN_DEFINE_SPEC(FNiagaraEditApiStacksSpec, "Niagara.Editor.EditApi.Stacks", EA
 	{
 		FReadModule() = default;
 
-		FReadModule(FNiagaraApiModuleData&& InData, const FNiagaraScriptCallHandle& InHandle, const FGuid& InNodeId)
+		FReadModule(FNiagaraApiModuleData&& InData, const FNiagaraModuleHandle& InHandle, const FGuid& InNodeId)
 			: FNiagaraApiModuleData(MoveTemp(InData))
 			, Handle(InHandle)
 			, NodeId(InNodeId)
 		{
 		}
 
-		FNiagaraScriptCallHandle Handle;
+		FNiagaraModuleHandle Handle;
 
 		/** The id of the module's node, which the tests compare with the graph's; invalid when the system does not have the module. */
 		FGuid NodeId;
 	};
 
 	/** get_module_data, expected to succeed. */
-	FReadModule ReadModule(const FNiagaraScriptCallHandle& Module)
+	FReadModule ReadModule(const FNiagaraModuleHandle& Module)
 	{
 		FNiagaraApiModuleData Data;
 		TestNotRaised(TEXT("Reading the module's data"), [this, &Data, &Module]()
@@ -195,7 +201,7 @@ BEGIN_DEFINE_SPEC(FNiagaraEditApiStacksSpec, "Niagara.Editor.EditApi.Stacks", EA
 	TArray<FReadModule> ListModules(const FNiagaraStackHandle& Stack)
 	{
 		TArray<FReadModule> Modules;
-		for (const FNiagaraScriptCallHandle& Module : NiagaraEditApiStacksTestsPrivate::Stacks()->GetModules(System.Get(), Stack))
+		for (const FNiagaraModuleHandle& Module : NiagaraEditApiStacksTestsPrivate::Stacks()->GetModules(System.Get(), Stack))
 		{
 			Modules.Add(ReadModule(Module));
 		}
@@ -216,14 +222,14 @@ BEGIN_DEFINE_SPEC(FNiagaraEditApiStacksSpec, "Niagara.Editor.EditApi.Stacks", EA
 	}
 
 	/** The handle get_modules lists for the module whose node has that id, invalid when it lists none. */
-	FNiagaraScriptCallHandle FindModuleHandle(const FNiagaraStackHandle& Stack, const FGuid& NodeId)
+	FNiagaraModuleHandle FindModuleHandle(const FNiagaraStackHandle& Stack, const FGuid& NodeId)
 	{
 		const TArray<FReadModule> Modules = ListModules(Stack);
 		const FReadModule* Found = Modules.FindByPredicate([&NodeId](const FReadModule& Module)
 		{
 			return Module.NodeId == NodeId;
 		});
-		return Found != nullptr ? Found->Handle : FNiagaraScriptCallHandle();
+		return Found != nullptr ? Found->Handle : FNiagaraModuleHandle();
 	}
 
 	UNiagaraNodeFunctionCall* FindNode(const FGuid& NodeId, ENiagaraScriptUsage Usage)
@@ -311,8 +317,8 @@ void FNiagaraEditApiStacksSpec::Define()
 			TestTrue(TEXT("A module runs until disabled"), Modules.Last().bEnabled);
 			TestTrue(TEXT("The emitter's own module is not inherited"), Local != nullptr && Modules.Last().NodeId == Local->NodeGuid && !Modules.Last().bInherited);
 			TestTrue(TEXT("The parent's are"), Modules[0].bInherited);
-			const FNiagaraScriptCallHandle SameModule = Local != nullptr ? UE::Niagara::AssetOperations::Private::MakeScriptCallHandle(*System, *Local) : FNiagaraScriptCallHandle();
-			TestTrue(TEXT("Handles compare by value, as Python compares them"), FNiagaraScriptCallHandle::StaticStruct()->CompareScriptStruct(&Modules.Last().Handle, &SameModule, PPF_None));
+			const FNiagaraModuleHandle SameModule = Local != nullptr ? UE::Niagara::AssetOperations::Private::MakeModuleHandle(*System, *Local) : FNiagaraModuleHandle();
+			TestTrue(TEXT("Handles compare by value, as Python compares them"), FNiagaraModuleHandle::StaticStruct()->CompareScriptStruct(&Modules.Last().Handle, &SameModule, PPF_None));
 		}
 
 		const TArray<FReadModule> SpawnModules = ListModules(FindStack(ENiagaraEditApiScriptUsage::EmitterSpawn));
@@ -683,8 +689,8 @@ void FNiagaraEditApiStacksSpec::Define()
 		const FNiagaraStackHandle Update = FindStack(ENiagaraEditApiScriptUsage::ParticleUpdate);
 		const FNiagaraStackHandle Spawn = FindStack(ENiagaraEditApiScriptUsage::EmitterSpawn);
 		const FReadModule Module = ReadModule(Stacks()->AddSetParameters(System.Get(), Update, { Mass }, -1));
-		const FNiagaraScriptCallHandle ScriptModule = Stacks()->GetModules(System.Get(), Update)[0];
-		const FNiagaraScriptCallHandle Inherited = FindModuleHandle(Spawn, InheritedModuleId);
+		const FNiagaraModuleHandle ScriptModule = Stacks()->GetModules(System.Get(), Update)[0];
+		const FNiagaraModuleHandle Inherited = FindModuleHandle(Spawn, InheritedModuleId);
 		Transactions->Reset(NSLOCTEXT("NiagaraEditApiStacksTests", "RefusalsReady", "Set Parameters module added"));
 
 		TestRaised(TEXT("A parameter it writes already"), [this, &Module, &Mass]() { Stacks()->AddSetParametersEntry(System.Get(), Module.Handle, Mass); }, TEXT("already writes"));
@@ -707,7 +713,7 @@ void FNiagaraEditApiStacksSpec::Define()
 			AddError(TEXT("The fixture's particle update stack has modules"));
 			return;
 		}
-		const FNiagaraScriptCallHandle Module = Modules.Last().Handle;
+		const FNiagaraModuleHandle Module = Modules.Last().Handle;
 		FNiagaraEditorTestUtilities::TScopedDelegateCounter Changed(UE::Niagara::AssetOperations::OnModuleEnabledChanged());
 		TestNotRaised(TEXT("Disabling"), [this, &Module]() { Stacks()->SetModuleEnabled(System.Get(), Module, false); });
 		TestTrue(TEXT("It reads back disabled"), !Stacks()->GetModuleData(System.Get(), Module).bEnabled);
@@ -734,7 +740,7 @@ void FNiagaraEditApiStacksSpec::Define()
 			AddError(TEXT("The particle update stack lists the emitter's own module"));
 			return;
 		}
-		const FNiagaraScriptCallHandle Module = Modules.Last().Handle;
+		const FNiagaraModuleHandle Module = Modules.Last().Handle;
 		const FGuid NodeId = Modules.Last().NodeId;
 		TestTrue(TEXT("The emitter's own module is last"), Local != nullptr && NodeId == Local->NodeGuid);
 		FNiagaraEditorTestUtilities::TScopedDelegateCounter Removed(UE::Niagara::AssetOperations::OnModuleRemoved());
@@ -744,9 +750,9 @@ void FNiagaraEditApiStacksSpec::Define()
 		TestEqual(TEXT("It is one undo step"), Transactions->GetQueueLength(), 1);
 		TestRaised(TEXT("Reading a removed module"), [this, &Module]() { Stacks()->GetModuleData(System.Get(), Module); }, TEXT("does not have the module"));
 		TestRaised(TEXT("Removing it again"), [this, &Module]() { Stacks()->RemoveModule(System.Get(), Module); }, TEXT("does not have the module"));
-		TestRaised(TEXT("A handle that names no module"), [this]() { Stacks()->GetModuleData(System.Get(), FNiagaraScriptCallHandle()); }, TEXT("names no module"));
+		TestRaised(TEXT("A handle that names no module"), [this]() { Stacks()->GetModuleData(System.Get(), FNiagaraModuleHandle()); }, TEXT("names no module"));
 
-		const FNiagaraScriptCallHandle Inherited = FindModuleHandle(FindStack(ENiagaraEditApiScriptUsage::EmitterSpawn), InheritedModuleId);
+		const FNiagaraModuleHandle Inherited = FindModuleHandle(FindStack(ENiagaraEditApiScriptUsage::EmitterSpawn), InheritedModuleId);
 		TestRaised(TEXT("An inherited module"), [this, &Inherited]() { Stacks()->RemoveModule(System.Get(), Inherited); }, TEXT("comes from the emitter's parent"));
 		TestTrue(TEXT("The inherited module stays"), GetNodeIds(&GetEmitterHandle(), ENiagaraScriptUsage::EmitterSpawnScript).Contains(InheritedModuleId));
 		TestTrue(TEXT("Undo"), GEditor->UndoTransaction());
@@ -767,7 +773,7 @@ void FNiagaraEditApiStacksSpec::Define()
 		}
 		Transactions->Reset(NSLOCTEXT("NiagaraEditApiStacksTests", "ColourBound", "Colour bound"));
 		const FNiagaraStackHandle Update = FindStack(ENiagaraEditApiScriptUsage::ParticleUpdate);
-		const FNiagaraScriptCallHandle Module = FindModuleHandle(Update, Write->NodeGuid);
+		const FNiagaraModuleHandle Module = FindModuleHandle(Update, Write->NodeGuid);
 		TestNotRaised(TEXT("Removing"), [this, &Module]() { Stacks()->RemoveModule(System.Get(), Module); });
 		TestTrue(TEXT("The binding is reset"), UE::Niagara::AssetOperations::IsParameterBindingAtDefault(*Sprite, Sprite->ColorBinding));
 		TestFalse(TEXT("No view of the system was needed"), TNiagaraViewModelManager<UNiagaraSystem, FNiagaraSystemViewModel>::GetExistingViewModelForObject(System.Get()).IsValid());
@@ -830,11 +836,11 @@ BEGIN_DEFINE_SPEC(FNiagaraEditApiStackInputsSpec, "Niagara.Editor.EditApi.Stacks
 		return FReadInput(MoveTemp(Data), Input);
 	}
 
-	/** Every input the module lists, each with its data. */
-	TArray<FReadInput> ListInputs(const FNiagaraScriptCallHandle& Module)
+	/** Every input the module or dynamic input lists, each with its data. */
+	TArray<FReadInput> ListInputs(const FNiagaraScriptCallHandle& ScriptCall)
 	{
 		TArray<FReadInput> ModuleInputs;
-		for (const FNiagaraScriptCallInputHandle& Input : NiagaraEditApiStacksTestsPrivate::Stacks()->GetInputs(System.Get(), Module))
+		for (const FNiagaraScriptCallInputHandle& Input : NiagaraEditApiStacksTestsPrivate::Stacks()->GetInputs(System.Get(), ScriptCall))
 		{
 			ModuleInputs.Add(ReadInput(Input));
 		}
@@ -894,9 +900,9 @@ BEGIN_DEFINE_SPEC(FNiagaraEditApiStackInputsSpec, "Niagara.Editor.EditApi.Stacks
 		return System->GetEmitterHandles()[0];
 	}
 
-	TOptional<FReadInput> FindInput(const FNiagaraScriptCallHandle& Module, FName Name)
+	TOptional<FReadInput> FindInput(const FNiagaraScriptCallHandle& ScriptCall, FName Name)
 	{
-		const TArray<FReadInput> ModuleInputs = ListInputs(Module);
+		const TArray<FReadInput> ModuleInputs = ListInputs(ScriptCall);
 		const FReadInput* Found = ModuleInputs.FindByPredicate([Name](const FNiagaraApiInputData& Input)
 		{
 			return Input.Name == Name;
@@ -907,7 +913,7 @@ BEGIN_DEFINE_SPEC(FNiagaraEditApiStackInputsSpec, "Niagara.Editor.EditApi.Stacks
 	/** The first input of that name among the stack's modules, as a script finds one. */
 	TOptional<FReadInput> FindInput(const FNiagaraStackHandle& Stack, FName Name)
 	{
-		for (const FNiagaraScriptCallHandle& Module : NiagaraEditApiStacksTestsPrivate::Stacks()->GetModules(System.Get(), Stack))
+		for (const FNiagaraModuleHandle& Module : NiagaraEditApiStacksTestsPrivate::Stacks()->GetModules(System.Get(), Stack))
 		{
 			if (TOptional<FReadInput> Input = FindInput(Module, Name))
 			{
@@ -918,7 +924,7 @@ BEGIN_DEFINE_SPEC(FNiagaraEditApiStackInputsSpec, "Niagara.Editor.EditApi.Stacks
 		return TOptional<FReadInput>();
 	}
 
-	FNiagaraScriptCallHandle AddModule(const FNiagaraStackHandle& Stack, const TCHAR* ScriptPath)
+	FNiagaraModuleHandle AddModule(const FNiagaraStackHandle& Stack, const TCHAR* ScriptPath)
 	{
 		return NiagaraEditApiStacksTestsPrivate::Stacks()->AddModule(System.Get(), Stack, NiagaraEditApiStacksTestsPrivate::LoadScript(ScriptPath), -1, FNiagaraApiScriptVersionId());
 	}
@@ -934,6 +940,39 @@ BEGIN_DEFINE_SPEC(FNiagaraEditApiStackInputsSpec, "Niagara.Editor.EditApi.Stacks
 		UNiagaraEditApiLiterals* Area = NiagaraEditApiStacksTestsPrivate::Literals();
 		UEnum* Enum = Cast<UEnum>(Switch.Type.ClassStructOrEnum);
 		return Enum != nullptr ? Area->MakeEnum(Enum, Value) : Area->MakeInt(Value);
+	}
+
+	/** The override pin of Input, emptied of whatever supplied it; null when the system does not have its call. */
+	UEdGraphPin* ClearInputOverride(const FNiagaraScriptCallInputHandle& Input)
+	{
+		UNiagaraNodeFunctionCall* Owner = NiagaraAssetOperationsTests::NodeOf(*System, Input.GetScriptCall());
+		if (Owner == nullptr)
+		{
+			return nullptr;
+		}
+
+		const FNiagaraParameterHandle Aliased = FNiagaraParameterHandle::CreateAliasedModuleParameterHandle(FNiagaraParameterHandle(Input.GetName()), Owner);
+		UEdGraphPin& Pin = FNiagaraStackGraphUtilities::GetOrCreateStackFunctionInputOverridePin(*Owner, Aliased, Input.GetType(), FGuid(), FGuid());
+		if (Pin.LinkedTo.Num() > 0)
+		{
+			FNiagaraStackGraphUtilities::RemoveNodesForStackFunctionInputOverridePin(Pin);
+		}
+
+		return &Pin;
+	}
+
+	/** Has Uniform Ranged Float supply Input, authored in the graph as fixture setup, and returns its handle. */
+	FNiagaraDynamicInputHandle SetDynamicInput(const FNiagaraScriptCallInputHandle& Input)
+	{
+		UEdGraphPin* Pin = ClearInputOverride(Input);
+		UNiagaraNodeFunctionCall* DynamicInput = nullptr;
+		if (Pin != nullptr)
+		{
+			FNiagaraStackGraphUtilities::SetDynamicInputForFunctionInput(*Pin, NiagaraEditApiStacksTestsPrivate::LoadScript(NiagaraEditApiStacksTestsPrivate::UniformRangedFloatPath), DynamicInput);
+		}
+
+		Transactions->Reset();
+		return DynamicInput != nullptr ? NiagaraAssetOperationsTests::DynamicInputOf(*System, *DynamicInput) : FNiagaraDynamicInputHandle();
 	}
 END_DEFINE_SPEC(FNiagaraEditApiStackInputsSpec)
 
@@ -965,8 +1004,8 @@ void FNiagaraEditApiStackInputsSpec::Define()
 	It("Lists a module's inputs by name and type with the value each holds", [this]()
 	{
 		const FNiagaraStackHandle Update = FNiagaraStackHandle::EmitterUpdate(GetEmitterHandle());
-		const TArray<FNiagaraScriptCallHandle> Modules = Stacks()->GetModules(System.Get(), Update);
-		const FNiagaraScriptCallHandle* SpawnRateModule = Modules.FindByPredicate([this](const FNiagaraScriptCallHandle& Module)
+		const TArray<FNiagaraModuleHandle> Modules = Stacks()->GetModules(System.Get(), Update);
+		const FNiagaraModuleHandle* SpawnRateModule = Modules.FindByPredicate([this](const FNiagaraModuleHandle& Module)
 		{
 			return FindInput(Module, "SpawnRate").IsSet();
 		});
@@ -1038,7 +1077,7 @@ void FNiagaraEditApiStackInputsSpec::Define()
 
 	It("Sets a static switch and resets it to its script's default", [this]()
 	{
-		const FNiagaraScriptCallHandle Module = AddModule(FNiagaraStackHandle::ParticleUpdate(GetEmitterHandle()), ScaleColorPath);
+		const FNiagaraModuleHandle Module = AddModule(FNiagaraStackHandle::ParticleUpdate(GetEmitterHandle()), ScaleColorPath);
 		const TOptional<FReadInput> ScaleMode = FindInput(Module, "Scale Mode");
 		if (!TestTrue(TEXT("Scale Color lists its Scale Mode switch"), ScaleMode.IsSet()))
 		{
@@ -1064,7 +1103,7 @@ void FNiagaraEditApiStackInputsSpec::Define()
 
 	It("Keeps listing and setting a module's inputs whichever way its static switch culls them", [this]()
 	{
-		const FNiagaraScriptCallHandle Module = AddModule(FNiagaraStackHandle::ParticleUpdate(GetEmitterHandle()), ScaleColorPath);
+		const FNiagaraModuleHandle Module = AddModule(FNiagaraStackHandle::ParticleUpdate(GetEmitterHandle()), ScaleColorPath);
 		const TOptional<FReadInput> ScaleMode = FindInput(Module, "Scale Mode");
 		const TArray<FReadInput> Before = ListInputs(Module);
 		const TArray<FReadInput> Floats = Before.FilterByPredicate([](const FNiagaraApiInputData& Input)
@@ -1099,7 +1138,7 @@ void FNiagaraEditApiStackInputsSpec::Define()
 		FNiagaraApiAssignmentEntry Mass;
 		Mass.Target = FNiagaraApiVariableDescriptor::FromVariable(FNiagaraVariableBase(FNiagaraTypeDefinition::GetFloatDef(), TEXT("Particles.Mass")));
 		Mass.Value = Literals()->MakeFloat(2.0f);
-		const FNiagaraScriptCallHandle Module = Stacks()->AddSetParameters(System.Get(), FNiagaraStackHandle::ParticleUpdate(GetEmitterHandle()), { Mass }, -1);
+		const FNiagaraModuleHandle Module = Stacks()->AddSetParameters(System.Get(), FNiagaraStackHandle::ParticleUpdate(GetEmitterHandle()), { Mass }, -1);
 		const TArray<FReadInput> ModuleInputs = ListInputs(Module);
 		if (!TestEqual(TEXT("One input per parameter written"), ModuleInputs.Num(), 1))
 		{
@@ -1123,7 +1162,7 @@ void FNiagaraEditApiStackInputsSpec::Define()
 		}
 
 		FNiagaraStackGraphUtilities::AddParameterModuleToStack({ FNiagaraVariable(MaterialType, "System.InputMaterial") }, *Output, INDEX_NONE, { FString() });
-		const TArray<FNiagaraScriptCallHandle> Modules = Stacks()->GetModules(System.Get(), FNiagaraStackHandle::SystemSpawn());
+		const TArray<FNiagaraModuleHandle> Modules = Stacks()->GetModules(System.Get(), FNiagaraStackHandle::SystemSpawn());
 		const TOptional<FReadInput> Input = Modules.Num() > 0 ? FindInput(Modules.Last(), "System.InputMaterial") : TOptional<FReadInput>();
 		if (!TestTrue(TEXT("The module lists its object input"), Input.IsSet()))
 		{
@@ -1150,7 +1189,7 @@ void FNiagaraEditApiStackInputsSpec::Define()
 
 	It("Reports a linked input by its mode and parameter, replaces the link with a constant, and resets to the link", [this]()
 	{
-		const FNiagaraScriptCallHandle Module = AddModule(FNiagaraStackHandle::ParticleUpdate(GetEmitterHandle()), ScaleSpriteSizePath);
+		const FNiagaraModuleHandle Module = AddModule(FNiagaraStackHandle::ParticleUpdate(GetEmitterHandle()), ScaleSpriteSizePath);
 		const TArray<FReadInput> ModuleInputs = ListInputs(Module);
 		const FReadInput* Linked = ModuleInputs.FindByPredicate([](const FNiagaraApiInputData& Input)
 		{
@@ -1187,7 +1226,7 @@ void FNiagaraEditApiStackInputsSpec::Define()
 	It("Refuses a null system, an empty handle, a removed module, another system's module, an undeclared input, a data interface and a value of another type", [this]()
 	{
 		const FNiagaraStackHandle Update = FNiagaraStackHandle::ParticleUpdate(GetEmitterHandle());
-		const FNiagaraScriptCallHandle Module = AddModule(Update, ScaleColorPath);
+		const FNiagaraModuleHandle Module = AddModule(Update, ScaleColorPath);
 		const TOptional<FReadInput> ScaleMode = FindInput(Module, "Scale Mode");
 		const TOptional<FReadInput> SpawnRate = FindInput(FNiagaraStackHandle::EmitterUpdate(GetEmitterHandle()), "SpawnRate");
 		if (!TestTrue(TEXT("The fixture has both inputs"), ScaleMode.IsSet() && SpawnRate.IsSet()))
@@ -1267,6 +1306,135 @@ void FNiagaraEditApiStackInputsSpec::Define()
 		{
 			Stacks()->ResetInput(System.Get(), ScaleMode->Handle);
 		}, TEXT("does not have the module"));
+	});
+
+	It("Reads the dynamic input that is an input's value from the input's data, and the input back from the dynamic input's data", [this]()
+	{
+		const TOptional<FReadInput> SpawnRate = FindInput(FNiagaraStackHandle::EmitterUpdate(GetEmitterHandle()), "SpawnRate");
+		const FNiagaraDynamicInputHandle Outer = SpawnRate.IsSet() ? SetDynamicInput(SpawnRate->Handle) : FNiagaraDynamicInputHandle();
+		if (!TestTrue(TEXT("The fountain's SpawnRate is supplied by a dynamic input"), Outer.IsValid()))
+		{
+			return;
+		}
+
+		const FReadInput Read = ReadInput(SpawnRate->Handle);
+		TestTrue(TEXT("The input reads as a dynamic input"), Read.Value.Mode == ENiagaraScriptCallInputValueMode::Dynamic);
+		TestTrue(TEXT("Its value names the dynamic input call"), Read.Value.DynamicInput == Outer);
+		TestTrue(TEXT("Its data says it is an input of a module"), Read.OwnerKind == ENiagaraScriptCallKind::Module);
+		FNiagaraApiDynamicInputData Data;
+		TestNotRaised(TEXT("Reading the dynamic input's data"), [this, &Outer, &Data]()
+		{
+			Data = Stacks()->GetDynamicInputData(System.Get(), Outer);
+		});
+		TestTrue(TEXT("Its data names its script"), Data.Script == LoadScript(UniformRangedFloatPath));
+		TestTrue(TEXT("Its data names the input whose value it is"), Data.Target == SpawnRate->Handle);
+		TestEqual(TEXT("Reading is no undo step"), Transactions->GetQueueLength(), 0);
+	});
+
+	It("Lists, sets, reads back and resets the inputs of a nested dynamic input, one undo step each", [this]()
+	{
+		const TOptional<FReadInput> SpawnRate = FindInput(FNiagaraStackHandle::EmitterUpdate(GetEmitterHandle()), "SpawnRate");
+		const FNiagaraDynamicInputHandle Outer = SpawnRate.IsSet() ? SetDynamicInput(SpawnRate->Handle) : FNiagaraDynamicInputHandle();
+		const TOptional<FReadInput> Minimum = Outer.IsValid() ? FindInput(Outer, "Minimum") : TOptional<FReadInput>();
+		const FNiagaraDynamicInputHandle Inner = Minimum.IsSet() ? SetDynamicInput(Minimum->Handle) : FNiagaraDynamicInputHandle();
+		const TOptional<FReadInput> Maximum = Inner.IsValid() ? FindInput(Inner, "Maximum") : TOptional<FReadInput>();
+		if (!TestTrue(TEXT("The dynamic input's Minimum is supplied by another, which lists its Maximum"), Maximum.IsSet()))
+		{
+			return;
+		}
+
+		TestTrue(TEXT("The outer Minimum reads as a dynamic input"), ReadInput(Minimum->Handle).Value.Mode == ENiagaraScriptCallInputValueMode::Dynamic);
+		const FReadInput Set = SetValue(TEXT("Setting the nested Maximum"), Maximum->Handle, Literals()->MakeFloat(7.0f));
+		TestTrue(TEXT("It holds the constant and can reset"), Set.Value.Mode == ENiagaraScriptCallInputValueMode::Local && ReadFloat(Set) == 7.0f && Set.bCanReset);
+		TestEqual(TEXT("It is one undo step"), Transactions->GetQueueLength(), 1);
+
+		const FReadInput ResetInput = Reset(TEXT("Resetting the nested Maximum"), Maximum->Handle);
+		TestTrue(TEXT("Its script default is back"), !ResetInput.bCanReset);
+		TestEqual(TEXT("The reset is one more undo step"), Transactions->GetQueueLength(), 2);
+		TestTrue(TEXT("Undo"), Transactions->Undo());
+		TestEqual(TEXT("Undo restores the constant"), Literals()->GetFloat(GetValue(Maximum->Handle)), 7.0f);
+
+		TestTrue(TEXT("The outer Minimum still holds the inner dynamic input"), ReadInput(Minimum->Handle).Value.DynamicInput == Inner);
+	});
+
+	It("Walks a chain of dynamic inputs back up to its module, each input's data naming only the owner of its kind", [this]()
+	{
+		const TOptional<FReadInput> SpawnRate = FindInput(FNiagaraStackHandle::EmitterUpdate(GetEmitterHandle()), "SpawnRate");
+		const FNiagaraDynamicInputHandle Outer = SpawnRate.IsSet() ? SetDynamicInput(SpawnRate->Handle) : FNiagaraDynamicInputHandle();
+		const TOptional<FReadInput> Minimum = Outer.IsValid() ? FindInput(Outer, "Minimum") : TOptional<FReadInput>();
+		const FNiagaraDynamicInputHandle Inner = Minimum.IsSet() ? SetDynamicInput(Minimum->Handle) : FNiagaraDynamicInputHandle();
+		if (!TestTrue(TEXT("The dynamic input's Minimum is supplied by another"), Inner.IsValid()))
+		{
+			return;
+		}
+
+		FNiagaraApiInputData UpZero;
+		FNiagaraApiInputData UpTwo;
+		TestNotRaised(TEXT("Walking up"), [this, &Inner, &UpZero, &UpTwo]()
+		{
+			UpZero = Stacks()->GetInputData(System.Get(), Stacks()->GetDynamicInputData(System.Get(), Inner).Target);
+			UpTwo = Stacks()->GetInputData(System.Get(), Stacks()->GetDynamicInputData(System.Get(), UpZero.OwnerDynamicInput).Target);
+		});
+		TestTrue(TEXT("The inner dynamic input supplies an input of the outer one"), UpZero.OwnerKind == ENiagaraScriptCallKind::DynamicInput && UpZero.OwnerDynamicInput == Outer);
+		TestFalse(TEXT("An input of a dynamic input names no module"), UpZero.OwnerModule.IsValid());
+		TestTrue(TEXT("Which supplies SpawnRate of a module"), UpTwo.Name == FName("SpawnRate") && UpTwo.OwnerKind == ENiagaraScriptCallKind::Module);
+		TestTrue(TEXT("The module listed for the stack"), Stacks()->GetModules(System.Get(), FNiagaraStackHandle::EmitterUpdate(GetEmitterHandle())).Contains(UpTwo.OwnerModule));
+		TestFalse(TEXT("An input of a module names no dynamic input"), UpTwo.OwnerDynamicInput.IsValid());
+		TestEqual(TEXT("Reading is no undo step"), Transactions->GetQueueLength(), 0);
+	});
+
+	It("Reads the HLSL of an expression input", [this]()
+	{
+		const TOptional<FReadInput> SpawnRate = FindInput(FNiagaraStackHandle::EmitterUpdate(GetEmitterHandle()), "SpawnRate");
+		UEdGraphPin* Pin = SpawnRate.IsSet() ? ClearInputOverride(SpawnRate->Handle) : nullptr;
+		if (!TestNotNull(TEXT("The fountain's SpawnRate has an override pin"), Pin))
+		{
+			return;
+		}
+
+		const FString Hlsl(TEXT("Engine.DeltaTime * 2.0"));
+		UNiagaraNodeCustomHlsl* ExpressionNode = nullptr;
+		FNiagaraStackGraphUtilities::SetCustomExpressionForFunctionInput(*Pin, Hlsl, ExpressionNode);
+		const FReadInput Read = ReadInput(SpawnRate->Handle);
+		TestTrue(TEXT("The input reads as an expression with its HLSL"), Read.Value.Mode == ENiagaraScriptCallInputValueMode::Expression && Read.Value.Expression == Hlsl);
+		TestFalse(TEXT("An expression names no dynamic input"), Read.Value.DynamicInput.IsValid());
+	});
+
+	It("Names no dynamic input for a constant, and refuses a null system, an empty handle and the handles of a removed dynamic input and its inputs", [this]()
+	{
+		const TOptional<FReadInput> SpawnRate = FindInput(FNiagaraStackHandle::EmitterUpdate(GetEmitterHandle()), "SpawnRate");
+		if (!TestTrue(TEXT("The fountain has a SpawnRate input"), SpawnRate.IsSet()))
+		{
+			return;
+		}
+
+		TestFalse(TEXT("A constant names no dynamic input"), SpawnRate->Value.DynamicInput.IsValid());
+		TestRaised(TEXT("An empty handle"), [this]()
+		{
+			Stacks()->GetDynamicInputData(System.Get(), FNiagaraDynamicInputHandle());
+		}, TEXT("names no module or dynamic input"));
+
+		const FNiagaraDynamicInputHandle Outer = SetDynamicInput(SpawnRate->Handle);
+		const TOptional<FReadInput> Minimum = Outer.IsValid() ? FindInput(Outer, "Minimum") : TOptional<FReadInput>();
+		if (!TestTrue(TEXT("The dynamic input has a Minimum input"), Minimum.IsSet()))
+		{
+			return;
+		}
+
+		TestRaised(TEXT("A null system"), [&Outer]()
+		{
+			Stacks()->GetDynamicInputData(nullptr, Outer);
+		}, TEXT("System is null"));
+		Reset(TEXT("Resetting the input, which removes its dynamic input"), SpawnRate->Handle);
+		TestRaised(TEXT("Reading the data of an input of the removed dynamic input"), [this, &Minimum]()
+		{
+			Stacks()->GetInputData(System.Get(), Minimum->Handle);
+		}, TEXT("does not have the module or dynamic input"));
+		TestRaised(TEXT("Reading the data of the removed dynamic input"), [this, &Outer]()
+		{
+			Stacks()->GetDynamicInputData(System.Get(), Outer);
+		}, TEXT("does not have the module or dynamic input"));
+		TestEqual(TEXT("Only the reset is an undo step"), Transactions->GetQueueLength(), 1);
 	});
 }
 

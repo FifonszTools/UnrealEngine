@@ -137,7 +137,7 @@ void RemoveScratchPadAndCallers(UNiagaraSystem& System, UObject& Owner, TArray<T
 		}
 		if (Script.GetUsage() == ENiagaraScriptUsage::Module)
 		{
-			RemoveModule(System, Private::MakeScriptCallHandle(System, *Caller), false);
+			RemoveModule(System, Private::MakeModuleHandle(System, *Caller), false);
 		}
 		else if (UEdGraphPin* OverridePin = ScratchPadPrivate::FindDynamicInputOverridePin(*Caller))
 		{
