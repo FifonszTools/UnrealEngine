@@ -139,7 +139,7 @@ struct FQosPingServerInfo
 {
 	GENERATED_USTRUCT_BODY()
 
-	/** Address of server */
+	/** IPv4 or IPv6 address of the server, or a DNS name that expands to all of its addresses */
 	UPROPERTY()
 	FString Address;
 	/** Port of server */
@@ -265,6 +265,9 @@ struct FQosFamilyPingStats
 	/** Number of pings answered */
 	UPROPERTY(Transient)
 	int32 NumResponses = 0;
+	/** Number of pings that reported a result, answered or not */
+	UPROPERTY(Transient)
+	int32 NumPings = 0;
 	/** Lowest ping answered, UNREACHABLE_PING when none */
 	UPROPERTY(Transient)
 	int32 MinPingMs = UNREACHABLE_PING;
@@ -275,6 +278,18 @@ struct FQosFamilyPingStats
 	int32 TotalPingMs = 0;
 	/** Lowest ping answered by each address of this family, keyed by the address the ping resolved to */
 	TMap<FString, int32> MinPingMsByAddress;
+
+	/** Returns whether the family answered at least half of its pings */
+	bool HasAnsweredHalf() const
+	{
+		return NumPings > 0 && NumResponses * 2 >= NumPings;
+	}
+
+	/** Returns whether the family answered every ping */
+	bool HasAnsweredAll() const
+	{
+		return NumPings > 0 && NumResponses == NumPings;
+	}
 
 	void Reset()
 	{
@@ -307,6 +322,18 @@ struct FDatacenterQosInstance
 	FQosFamilyPingStats IPv4Stats;
 	UPROPERTY(Transient)
 	FQosFamilyPingStats IPv6Stats;
+
+	/** Returns whether either address family answered at least half of its pings */
+	bool HasFamilyAnsweredHalf() const
+	{
+		return IPv4Stats.HasAnsweredHalf() || IPv6Stats.HasAnsweredHalf();
+	}
+
+	/** Returns whether to use a family's pings. Prefers a family that answered at least half of them. */
+	bool IsFamilyViable(const FQosFamilyPingStats& Stats) const
+	{
+		return Stats.HasAnsweredHalf() || !HasFamilyAnsweredHalf();
+	}
 	/** FPlatformTime::Seconds() when this datacenter was last checked */
 	UPROPERTY(Transient)
 	double LastCheckTimestamp;

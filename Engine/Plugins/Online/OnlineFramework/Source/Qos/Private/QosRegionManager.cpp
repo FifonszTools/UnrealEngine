@@ -503,6 +503,10 @@ namespace
 		const double Now = FPlatformTime::Seconds();
 		for (const FQosFamilyPingStats* Stats : { &Datacenter.IPv4Stats, &Datacenter.IPv6Stats })
 		{
+			if (!Datacenter.IsFamilyViable(*Stats))
+			{
+				continue;
+			}
 			for (const TPair<FString, int32>& Address : Stats->MinPingMsByAddress)
 			{
 				FAddressRttTable::Get().PushMinRtt(Address.Key, Address.Value / 1000.0, Now);
@@ -929,7 +933,7 @@ bool UQosRegionManager::AllRegionsFound() const
 	{
 		for (const FDatacenterQosInstance& Datacenter : Region.DatacenterOptions)
 		{
-			const bool bGoodPercentage = Datacenter.PingResults.Num() > 0 && (((float)Datacenter.NumResponses / (float)Datacenter.PingResults.Num()) >= 0.5f);
+			const bool bGoodPercentage = Datacenter.HasFamilyAnsweredHalf();
 			NumDatacentersWithGoodResponses += bGoodPercentage ? 1 : 0;
 		}
 	}

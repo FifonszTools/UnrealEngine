@@ -91,8 +91,33 @@ namespace
 	struct FPingState
 	{
 		TArray<FIcmpEchoResult> Results;
+		EIcmpEchoManyStatus Status = EIcmpEchoManyStatus::Invalid;
 		bool bComplete = false;
 	};
+
+	// Ticks the core ticker until the ping completes or five seconds pass.
+	void TickUntilComplete(const FPingState& State)
+	{
+		const double Deadline = FPlatformTime::Seconds() + 5.0;
+		while (!State.bComplete && FPlatformTime::Seconds() < Deadline)
+		{
+			FTSTicker::GetCoreTicker().Tick(0.01f);
+			FPlatformProcess::Sleep(0.005f);
+		}
+	}
+
+	// Pings the targets as one batch and returns once the batch completes or five seconds pass.
+	TSharedRef<FPingState> PingTargets(const TArray<FIcmpTarget>& Targets)
+	{
+		TSharedRef<FPingState> State = MakeShared<FPingState>();
+		FIcmpEchoManyResultDelegate OnResult;
+		OnResult.BindLambda([State](FIcmpEchoManyResult Result) { State->Results.Add(Result.EchoResult); });
+		FIcmpEchoManyCompleteDelegate OnComplete;
+		OnComplete.BindLambda([State](FIcmpEchoManyCompleteResult Result) { State->Status = Result.Status; State->bComplete = true; });
+		FUDPPing::UDPEchoMany(Targets, 0.25f, OnResult, OnComplete);
+		TickUntilComplete(*State);
+		return State;
+	}
 
 	// Pings the responder once, via FUDPPing::UDPEcho with the target as text or UDPEchoMany with one target; returns the ping's result.
 	FIcmpEchoResult PingLoopback(FLoopbackResponder& Responder, const FName Protocol, const TCHAR* LoopbackIp, const bool bSingleTarget)
@@ -170,22 +195,71 @@ TEST_CASE("Net::EchoResponder::SingleAndManyTargetPingsAgreeOnLoopback", "[Net][
 	CHECK(Single.Time == Catch::Approx(Many.Time).margin(FLoopbackResponder::DelaySeconds * 0.5f));
 }
 
+// The batch reports the IPv4 target alone while IPv6 is off (net.DisableIPv6=1). The IPv6 target has no usable address.
+TEST_CASE("Net::EchoResponder::TargetOfADisabledFamilyGetsNoResult", "[Net][AddressSelection]")
+{
+	TGuardConsoleVariable<int32> DisableIPv6(TEXT("net.DisableIPv6"), 1);
+
+	const TSharedRef<FPingState> State = PingTargets({ FIcmpTarget(TEXT("127.0.0.1"), 65536), FIcmpTarget(TEXT("::1"), 65536) });
+	REQUIRE(State->bComplete);
+	CHECK(State->Status == EIcmpEchoManyStatus::Success);
+	REQUIRE(State->Results.Num() == 1);
+	CHECK(State->Results[0].ResolvedAddress == TEXT("127.0.0.1"));
+}
+
+// The IPv4 address has no IPv6 address to ping, and the IPv6 address is unusable while IPv6 is off (net.DisableIPv6=1).
+TEST_CASE("Net::EchoResponder::BatchOfUnusableTargetsSucceedsWithNoResults", "[Net][AddressSelection]")
+{
+	TGuardConsoleVariable<int32> DisableIPv6(TEXT("net.DisableIPv6"), 1);
+
+	const TSharedRef<FPingState> State = PingTargets(
+		{ FIcmpTarget(TEXT("127.0.0.1"), 65536, FNetworkProtocolTypes::IPv6), FIcmpTarget(TEXT("::1"), 65536) });
+	REQUIRE(State->bComplete);
+	CHECK(State->Results.Num() == 0);
+	CHECK(State->Status == EIcmpEchoManyStatus::Success);
+}
+
+TEST_CASE("Net::EchoResponder::IPv6AddressTargetOfTheIPv4FamilyGetsNoResult", "[Net][AddressSelection]")
+{
+	TGuardConsoleVariable<int32> EnableIPv6(TEXT("net.DisableIPv6"), 0);
+
+	const TSharedRef<FPingState> State = PingTargets({ FIcmpTarget(TEXT("::1"), 65536, FNetworkProtocolTypes::IPv4) });
+	REQUIRE(State->bComplete);
+	CHECK(State->Results.Num() == 0);
+	CHECK(State->Status == EIcmpEchoManyStatus::Success);
+}
+
+TEST_CASE("Net::EchoResponder::TargetThatDoesNotResolveReportsUnresolvable", "[Net][AddressSelection]")
+{
+	const TSharedRef<FPingState> State = PingTargets(
+		{ FIcmpTarget(TEXT("not a host name"), 65536, FNetworkProtocolTypes::IPv4), FIcmpTarget(TEXT("not a host name"), 65536) });
+	REQUIRE(State->bComplete);
+	REQUIRE(State->Results.Num() == 2);
+	for (const FIcmpEchoResult& Result : State->Results)
+	{
+		CHECK(Result.Status == EIcmpResponseStatus::Unresolvable);
+		CHECK(Result.ResolvedAddress.IsEmpty());
+	}
+}
+
+// The IPv6 address is unusable while IPv6 is off (net.DisableIPv6=1).
+TEST_CASE("Net::EchoResponder::SingleTargetPingOfAnUnusableAddressReportsUnresolvable", "[Net][AddressSelection]")
+{
+	TGuardConsoleVariable<int32> DisableIPv6(TEXT("net.DisableIPv6"), 1);
+
+	TSharedRef<FPingState> State = MakeShared<FPingState>();
+	FUDPPing::UDPEcho(TEXT("[::1]:7"), 0.25f, [State](FIcmpEchoResult Result) { State->Results.Add(Result); State->bComplete = true; });
+	TickUntilComplete(*State);
+	REQUIRE(State->Results.Num() == 1);
+	CHECK(State->Results[0].Status == EIcmpResponseStatus::Unresolvable);
+}
+
 // An unanswered ping reports a timeout of the length asked for, soon after it: the worker's wait ends at the deadline.
 TEST_CASE("Net::EchoResponder::TargetWithAnInvalidPortGetsNoReply", "[Net][AddressSelection]")
 {
-	TSharedRef<FPingState> State = MakeShared<FPingState>();
-	FIcmpEchoManyResultDelegate OnResult;
-	OnResult.BindLambda([State](FIcmpEchoManyResult Result) { State->Results.Add(Result.EchoResult); });
-	FIcmpEchoManyCompleteDelegate OnComplete;
-	OnComplete.BindLambda([State](FIcmpEchoManyCompleteResult) { State->bComplete = true; });
-	FUDPPing::UDPEchoMany({ FIcmpTarget(TEXT("127.0.0.1"), 65536), FIcmpTarget(TEXT("::1"), 65536) }, 0.25f, OnResult, OnComplete);
+	TGuardConsoleVariable<int32> EnableIPv6(TEXT("net.DisableIPv6"), 0);
 
-	const double Deadline = FPlatformTime::Seconds() + 5.0;
-	while (!State->bComplete && FPlatformTime::Seconds() < Deadline)
-	{
-		FTSTicker::GetCoreTicker().Tick(0.01f);
-		FPlatformProcess::Sleep(0.005f);
-	}
+	const TSharedRef<FPingState> State = PingTargets({ FIcmpTarget(TEXT("127.0.0.1"), 65536), FIcmpTarget(TEXT("::1"), 65536) });
 	REQUIRE(State->bComplete);
 	REQUIRE(State->Results.Num() == 2);
 	CHECK(State->Results[0].Status != EIcmpResponseStatus::Success);

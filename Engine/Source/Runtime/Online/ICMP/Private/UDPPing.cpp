@@ -11,6 +11,8 @@
 #include "HostPort.h"
 #include "Containers/Queue.h"
 #include "Icmp.h"
+#include "Algo/RandomShuffle.h"
+#include "Algo/Rotate.h"
 #include "SocketSubsystem.h"
 #include "IPAddress.h"
 
@@ -131,6 +133,9 @@ class FUdpPingWorker
 
 		/* Ping result */
 		FIcmpEchoResult Result;
+
+		/* Address family to ping the target's DNS name in, NAME_None for any */
+		FName ProtocolType;
 
 		/* The shared socket used to send/receive the ping */
 		FSocket* SocketPtr;
@@ -417,6 +422,46 @@ static TSharedPtr<FInternetAddr> ParseIPv6Literal(ISocketSubsystem* SocketSubsys
 	return Literal.IsValid() && Literal->IsValid() ? Literal : nullptr;
 }
 
+/** Shuffles addresses with a seed from the platform's random bytes. FMath::Rand() repeats its sequence on each new thread on some platforms. */
+static void ShuffleAddresses(TArray<TSharedRef<FInternetAddr>>& Addresses)
+{
+	int32 Seed = 0;
+	FPlatformMisc::GetFastRandomBytes(&Seed, sizeof(Seed));
+	FRandomStream RandomStream(Seed);
+	Algo::RandomShuffle(Addresses, RandomStream);
+}
+
+/** Looks up a DNS name and returns its addresses by address family, each family's in random order, and the lookup's return code. */
+static TMap<FName, TArray<TSharedRef<FInternetAddr>>> ResolveByFamily(ISocketSubsystem* SocketSubsystem, const FString& Host,
+	ESocketErrors& OutReturnCode)
+{
+	const FAddressInfoResult Result = SocketSubsystem->GetAddressInfo(*Host, nullptr, EAddressInfoFlags::OnlyUsableAddresses, NAME_None,
+		ESocketType::SOCKTYPE_Datagram);
+	OutReturnCode = Result.ReturnCode;
+
+	TMap<FName, TArray<TSharedRef<FInternetAddr>>> Families;
+	if (Result.ReturnCode == SE_NO_ERROR)
+	{
+		for (const FAddressInfoResultData& Found : Result.Results)
+		{
+			Families.FindOrAdd(Found.Address->GetProtocolType()).Add(Found.Address);
+		}
+	}
+	for (TPair<FName, TArray<TSharedRef<FInternetAddr>>>& Family : Families)
+	{
+		ShuffleAddresses(Family.Value);
+	}
+	return Families;
+}
+
+/** Returns whether the host resolves to an address of either family, usable or not. */
+static bool HostResolves(ISocketSubsystem* SocketSubsystem, const FString& Host)
+{
+	const FAddressInfoResult Result = SocketSubsystem->GetAddressInfo(*Host, nullptr, EAddressInfoFlags::Default, NAME_None,
+		ESocketType::SOCKTYPE_Datagram);
+	return Result.ReturnCode == SE_NO_ERROR;
+}
+
 bool FUdpPingWorker::InitProgressTable(const TArray<FIcmpTarget>& PingTargets)
 {
 	if (!SocketSubsystem)
@@ -426,6 +471,9 @@ bool FUdpPingWorker::InitProgressTable(const TArray<FIcmpTarget>& PingTargets)
 
 	ProgressTable.Empty();
 
+	TMap<FString, TMap<FName, TArray<TSharedRef<FInternetAddr>>>> Lookups;
+	// Whether each host resolved to an address, regardless of usability.
+	TMap<FString, bool> ResolvedHosts;
 	int Index = 0;
 
 	for (const FIcmpTarget& Target : PingTargets)
@@ -435,20 +483,56 @@ bool FUdpPingWorker::InitProgressTable(const TArray<FIcmpTarget>& PingTargets)
 		FProgress Progress;
 		Progress.Address = Target.Address;
 		Progress.Port = Target.Port;
+		Progress.ProtocolType = Target.ProtocolType;
 		Progress.TimeoutDuration = Timeout;
 		Progress.EchoId = static_cast<uint16>(EchoId);
 
-		TSharedPtr<FInternetAddr> Literal = ParseIPv6Literal(SocketSubsystem, Target.Address);
+		TSharedPtr<FInternetAddr> ToAddr = ParseIPv6Literal(SocketSubsystem, Target.Address);
 		FString ResolvedAddress;
-		const bool bResolveOk = Literal.IsValid() || ResolveIp(SocketSubsystem, Target.Address, ResolvedAddress);
+		bool bResolveOk = false;
+		if (ToAddr.IsValid())
+		{
+			if (Target.ProtocolType == FNetworkProtocolTypes::IPv4)
+			{
+				continue;
+			}
+			bResolveOk = true;
+		}
+		else if (Target.ProtocolType.IsNone())
+		{
+			bResolveOk = ResolveIp(SocketSubsystem, Target.Address, ResolvedAddress);
+		}
+		else
+		{
+			TMap<FName, TArray<TSharedRef<FInternetAddr>>>* Families = Lookups.Find(Target.Address);
+			if (Families == nullptr)
+			{
+				// Keep a lookup that found no addresses too. A name that does not resolve fails the lookup for every target.
+				ESocketErrors ReturnCode = SE_NO_ERROR;
+				Families = &Lookups.Add(Target.Address, ResolveByFamily(SocketSubsystem, Target.Address, ReturnCode));
+
+				// Record whether the host resolves when the return code settles it. Other errors can mean that the host has no usable address.
+				if (ReturnCode == SE_NO_ERROR || ReturnCode == SE_TRY_AGAIN || ReturnCode == SE_NO_RECOVERY)
+				{
+					ResolvedHosts.Add(Target.Address, ReturnCode == SE_NO_ERROR);
+				}
+			}
+
+			if (TArray<TSharedRef<FInternetAddr>>* Addresses = Families->Find(Target.ProtocolType))
+			{
+				bResolveOk = true;
+				ToAddr = (*Addresses)[0]->Clone();
+				Algo::Rotate(*Addresses, 1);
+			}
+		}
 
 		if (bResolveOk)
 		{
-			if (Literal.IsValid())
+			if (ToAddr.IsValid())
 			{
-				ResolvedAddress = Literal->ToString(false);
-				Literal->SetPort(Target.Port);
-				Progress.ToAddr = MoveTemp(Literal);
+				ResolvedAddress = ToAddr->ToString(false);
+				ToAddr->SetPort(Target.Port);
+				Progress.ToAddr = MoveTemp(ToAddr);
 			}
 			Progress.Result.ResolvedAddress = ResolvedAddress;
 
@@ -459,6 +543,16 @@ bool FUdpPingWorker::InitProgressTable(const TArray<FIcmpTarget>& PingTargets)
 		}
 		else
 		{
+			// Skip a target whose host resolves and has no usable address of the target's family.
+			const bool* Cached = ResolvedHosts.Find(Target.Address);
+			const bool bHostResolves = Cached != nullptr ? *Cached
+				: ResolvedHosts.Add(Target.Address, HostResolves(SocketSubsystem, Target.Address));
+			if (bHostResolves)
+			{
+				UE_LOGF(LogPing, Verbose, "InitProgressTable; no usable address for %ls:%d", *Target.Address, Target.Port);
+				continue;
+			}
+
 			Progress.Result.Status = EIcmpResponseStatus::Unresolvable;
 
 			// Add an entry to table, pre-filled with unresolvable status.
@@ -515,10 +609,10 @@ bool FUdpPingWorker::DestroySockets()
 
 bool FUdpPingWorker::SendPings(ISocketSubsystem& SocketSub)
 {
-	if (ProgressTable.Num() == 0)
+	// No usable addresses is not a failure. The lookups succeeded and there is nothing to send.
+	if (ProgressTable.IsEmpty())
 	{
-		UE_LOGF(LogPing, Warning, "SendPings; empty progress table");
-		return false;
+		return true;
 	}
 
 	typedef TMap<FProgressKey, FProgress>::TIterator TProgressIterator;
@@ -584,7 +678,7 @@ bool FUdpPingWorker::SendPings(ISocketSubsystem& SocketSub)
 						Progress->SocketPtr = nullptr;
 
 						// Notify result listeners (e.g. so results can be aggregated).
-						const FIcmpTarget OriginalSendInfo(Progress->Address, Progress->Port);
+						const FIcmpTarget OriginalSendInfo(Progress->Address, Progress->Port, Progress->ProtocolType);
 						GotResultDelegate.ExecuteIfBound(FIcmpEchoManyResult(Progress->Result, OriginalSendInfo));
 
 						++NumValidRepliesReceived;
@@ -706,7 +800,7 @@ bool FUdpPingWorker::SendPings(ISocketSubsystem& SocketSub)
 			UE_LOGF(LogPing, Verbose, "SendPings(Done): %ls:%d (id: %d, seq: %d) had non-successful status '%ls' after send loop", *Progress.Address, Progress.Port, Progress.EchoId, Progress.SequenceNum, LexToString(Result.Status));
 			Result.Time = Progress.TimeoutDuration;
 			Result.ReplyFrom.Empty();
-			const FIcmpTarget SendInfo(Progress.Address, Progress.Port);
+			const FIcmpTarget SendInfo(Progress.Address, Progress.Port, Progress.ProtocolType);
 			GotResultDelegate.ExecuteIfBound(FIcmpEchoManyResult(Progress.Result, SendInfo));
 		}
 	}
@@ -750,7 +844,7 @@ int FUdpPingWorker::CheckAwaitReplies()
 			Progress.SocketPtr = nullptr;
 
 			// Notify result listeners since we failed
-			const FIcmpTarget SendInfo(Progress.Address, Progress.Port);
+			const FIcmpTarget SendInfo(Progress.Address, Progress.Port, Progress.ProtocolType);
 			GotResultDelegate.ExecuteIfBound(FIcmpEchoManyResult(Progress.Result, SendInfo));
 		}
 	}
@@ -1463,8 +1557,8 @@ void FUDPPing::UDPEcho(const FString& TargetAddress, float Timeout, FIcmpEchoRes
 	}
 	const EIcmpResponseStatus NoResultStatus = Targets.IsEmpty() ? EIcmpResponseStatus::Unresolvable : EIcmpResponseStatus::InternalError;
 
-	// One worker per call, done once its target has reported. A completion without a result is a run that could not start, lacking a
-	// socket subsystem or a target.
+	// One worker per call, done once its target has reported. A completion without a result means that the run could not start, lacking a
+	// socket subsystem or a target, or that the target has no usable address.
 	FIcmpEchoManyCompleteDelegate OnComplete;
 	OnComplete.BindLambda([HandleResult = MoveTemp(HandleResult), NoResultStatus](FIcmpEchoManyCompleteResult Complete)
 	{
@@ -1475,7 +1569,7 @@ void FUDPPing::UDPEcho(const FString& TargetAddress, float Timeout, FIcmpEchoRes
 		}
 		else
 		{
-			Result.Status = NoResultStatus;
+			Result.Status = (Complete.Status == EIcmpEchoManyStatus::Success) ? EIcmpResponseStatus::Unresolvable : NoResultStatus;
 		}
 		HandleResult(MoveTemp(Result));
 	});

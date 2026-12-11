@@ -65,14 +65,21 @@ struct FIcmpTarget
 {
 	FString Address;
 	int32 Port;
+	/**
+	 * The address family (FNetworkProtocolTypes) of the host's addresses to ping. Pings to the same host and family rotate through the host's
+	 * addresses of that family in a random order. A host with no usable address of the family gets no result.
+	 * When this is NAME_None, each ping goes to the first address found, of any family this machine can use.
+	 */
+	FName ProtocolType;
 
 	FIcmpTarget()
 		: Port(0)
 	{}
 
-	FIcmpTarget(const FString& InAddress, int32 InPort)
+	FIcmpTarget(const FString& InAddress, int32 InPort, const FName InProtocolType = NAME_None)
 		: Address(InAddress)
 		, Port(InPort)
+		, ProtocolType(InProtocolType)
 	{}
 }; // struct FIcmpTarget
 
@@ -110,7 +117,7 @@ struct FIcmpEchoManyCompleteResult
 
 typedef TFunction<void(FIcmpEchoManyCompleteResult)> FIcmpEchoManyCompleteCallback;
 DECLARE_DELEGATE_OneParam(FIcmpEchoManyCompleteDelegate, FIcmpEchoManyCompleteResult);
-// One target's result, as soon as it is known; every target reports exactly once before the completion delegate (none when nothing
+// One target's result, as soon as it is known; each target reports at most once before the completion delegate (none when nothing
 // could be sent, see UDPEchoMany).
 DECLARE_DELEGATE_OneParam(FIcmpEchoManyResultDelegate, FIcmpEchoManyResult);
 
@@ -228,7 +235,8 @@ public:
 
 	/**
 	 * UDPEchoMany(Targets, Timeout, CompletionDelegate) with ResultDelegate called on the game thread for each target as its reply arrives, times
-	 * out or fails, ahead of the completion.
+	 * out or fails, ahead of the completion. A target whose host resolves and has no usable address, or none of the target's address family,
+	 * gets no result. A batch of such targets completes with EIcmpEchoManyStatus::Success.
 	 * Without a socket subsystem nothing is sent: only the completion runs, with EIcmpEchoManyStatus::Invalid.
 	 */
 	static ICMP_API void UDPEchoMany(const TArray<FIcmpTarget>& Targets, float Timeout, FIcmpEchoManyResultDelegate ResultDelegate, FIcmpEchoManyCompleteDelegate CompletionDelegate);

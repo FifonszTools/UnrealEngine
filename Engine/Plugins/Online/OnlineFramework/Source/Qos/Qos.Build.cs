@@ -17,7 +17,8 @@ public class Qos : ModuleRules
 				"Json",
                 "Icmp",
 				"OnlineSubsystem",
-				"OnlineSubsystemUtils"
+				"OnlineSubsystemUtils",
+				"Sockets"
 			}
 		);
 
