@@ -19,13 +19,11 @@ public:
 	FExpressionInput Input;
 
 	//~ Begin UMaterialExpressionMaterialX Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Em) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual void GetExpressionToolTip(TArray<FString>& OutToolTip) override;
 	virtual FText GetKeywords() const override {return FText::FromString(TEXT("rgbtohsv"));}
-#endif
 	//~ End UMaterialExpressionMaterialX Interface
 };
 #endif // WITH_EDITOR

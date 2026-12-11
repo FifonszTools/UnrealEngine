@@ -33,7 +33,6 @@ class UMaterialExpressionAntialiasedTextureMask : public UMaterialExpressionText
 	UPROPERTY(EditAnywhere, Category=MaterialExpressionAntialiasedTextureMask)
 	TEnumAsByte<enum ETextureColorChannel> Channel = TCC_Alpha;
 
-#if WITH_EDITOR
 	//~ Begin UMaterialExpressionTextureSampleParameter Interface
 	virtual bool TextureIsValid(UTexture* InTexture, FString& OutMessage) override;
 	virtual void SetDefaultTexture() override;
@@ -44,7 +43,6 @@ class UMaterialExpressionAntialiasedTextureMask : public UMaterialExpressionText
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	//~ End UMaterialExpression Interface
-#endif // WITH_EDITOR
 };
 #endif // WITH_EDITOR
 

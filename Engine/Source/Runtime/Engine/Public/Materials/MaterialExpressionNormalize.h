@@ -25,12 +25,10 @@ public:
 
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override { OutCaptions.Add(TEXT("Normalize")); }
 	virtual FText GetKeywords() const override { return FText::FromString(TEXT("normal")); }
-#endif
 	//~ End UMaterialExpression Interface
 };
 #endif // WITH_EDITOR

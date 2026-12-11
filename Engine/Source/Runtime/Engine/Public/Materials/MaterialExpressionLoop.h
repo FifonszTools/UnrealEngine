@@ -5,8 +5,10 @@
 
 #include "Misc/Guid.h"
 #include "UObject/ObjectMacros.h"
+#if WITH_EDITOR
 #include "MaterialExpressionIO.h"
 #include "Materials/MaterialExpression.h"
+#endif
 #include "MaterialExpressionLoop.generated.h"
 
 namespace MIR { struct FValueRef; }
@@ -59,7 +61,6 @@ class UMaterialExpressionLoop : public UMaterialExpression
 	//~ End UObject Interface
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
@@ -67,14 +68,11 @@ class UMaterialExpressionLoop : public UMaterialExpression
 	virtual EMaterialValueType GetOutputValueType(int32 OutputIndex) override;
 	virtual bool IsResultMaterialAttributes(int32 OutputIndex, TMaterialRecursionGuard<UMaterialExpression> RecursionGuard) override;
 	virtual void PostCopyNode(const TArray<UMaterialExpression*>& CopiedExpressions) override;
-#endif
 	//~ End UMaterialExpression Interface
 
-#if WITH_EDITOR
 	// Returns the iteration value of this loop, emitting it the first time it is called in the current subgraph context.
 	// Called by this loop and by its loop iterations, whichever builds first.
 	MIR::FValueRef GetIterationValue(FMaterialEmitter& Em);
-#endif
 
 private:
 	// Generates the loop GUID if it isn't valid yet, or unconditionally if bForceGeneration is set.
@@ -100,7 +98,6 @@ class UMaterialExpressionLoopIteration : public UMaterialExpression
 	ENGINE_API void SetLoop(UMaterialExpressionLoop* InLoop);
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual FBuildParams GetBuildParams() const override { return UMaterialExpression::GetBuildParams().EnableOnDemandInputRequest(); }
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
@@ -108,7 +105,6 @@ class UMaterialExpressionLoopIteration : public UMaterialExpression
 	virtual EMaterialValueType GetOutputValueType(int32 OutputIndex) override;
 	virtual bool IsResultMaterialAttributes(int32 OutputIndex, TMaterialRecursionGuard<UMaterialExpression> RecursionGuard) override;
 	virtual void PostCopyNode(const TArray<UMaterialExpression*>& CopiedExpressions) override;
-#endif
 	//~ End UMaterialExpression Interface
 };
 #endif // WITH_EDITOR

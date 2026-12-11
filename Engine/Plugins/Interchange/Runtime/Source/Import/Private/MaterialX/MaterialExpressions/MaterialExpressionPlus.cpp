@@ -1,8 +1,10 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 #include "MaterialExpressionPlus.h"
-#include "MaterialCompiler.h"
 #include "Materials/Translation/MaterialEmitter.h"
+#if WITH_EDITOR
+#include "MaterialCompiler.h"
+#endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialExpressionPlus)
 
@@ -23,12 +25,9 @@ UMaterialExpressionMaterialXPlus::UMaterialExpressionMaterialXPlus(const FObject
 	};
 	static FConstructorStatics ConstructorStatics;
 
-#if WITH_EDITORONLY_DATA
 	MenuCategories.Add(ConstructorStatics.NAME_MaterialX);
-#endif
 }
 
-#if WITH_EDITOR
 int32 UMaterialExpressionMaterialXPlus::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	if(!A.GetTracedInput().Expression)
@@ -63,7 +62,6 @@ void UMaterialExpressionMaterialXPlus::GetCaption(TArray<FString>& OutCaptions) 
 	OutCaptions.Add(TEXT("MaterialX Plus"));
 }
 
-#endif
 #endif // WITH_EDITOR
 
 #undef LOCTEXT_NAMESPACE 

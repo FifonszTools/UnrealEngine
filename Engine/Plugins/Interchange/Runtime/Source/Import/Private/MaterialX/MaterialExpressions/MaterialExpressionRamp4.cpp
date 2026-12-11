@@ -1,8 +1,10 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 #include "MaterialExpressionRamp4.h"
-#include "MaterialCompiler.h"
 #include "Materials/Translation/MaterialEmitter.h"
+#if WITH_EDITOR
+#include "MaterialCompiler.h"
+#endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialExpressionRamp4)
 
@@ -23,12 +25,9 @@ UMaterialExpressionMaterialXRamp4::UMaterialExpressionMaterialXRamp4(const FObje
 	};
 	static FConstructorStatics ConstructorStatics;
 
-#if WITH_EDITORONLY_DATA
 	MenuCategories.Add(ConstructorStatics.NAME_MaterialX);
-#endif
 }
 
-#if WITH_EDITOR
 int32 UMaterialExpressionMaterialXRamp4::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	if(!A.GetTracedInput().Expression)
@@ -103,7 +102,6 @@ void UMaterialExpressionMaterialXRamp4::GetExpressionToolTip(TArray<FString>& Ou
 	ConvertToMultilineToolTip(TEXT("A 4-corner bilinear value ramp."), 40, OutToolTip);
 }
 
-#endif
 #endif // WITH_EDITOR
 
 #undef LOCTEXT_NAMESPACE 

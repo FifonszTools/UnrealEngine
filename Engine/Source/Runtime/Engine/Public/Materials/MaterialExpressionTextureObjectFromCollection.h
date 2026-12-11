@@ -60,7 +60,6 @@ public:
 	ETextureCollectionMemberType TextureType = ETextureCollectionMemberType::Texture2D;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual EMaterialValueType GetInputValueType(int32 InputIndex) override;
@@ -68,7 +67,6 @@ public:
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 
 	virtual UTextureCollection* GetReferencedTextureCollection() const override { return TextureCollectionObject; }
-#endif
 	//~ End UMaterialExpression Interface
 };
 #endif // WITH_EDITOR

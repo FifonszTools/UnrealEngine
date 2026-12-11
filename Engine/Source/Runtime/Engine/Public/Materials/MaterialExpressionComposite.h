@@ -5,9 +5,11 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
-#include "Materials/MaterialExpression.h"
 #include "Materials/MaterialExpressionReroute.h"
 #include "Materials/MaterialExpressionPinBase.h"
+#if WITH_EDITOR
+#include "Materials/MaterialExpression.h"
+#endif
 #include "MaterialExpressionComposite.generated.h"
 
 /**
@@ -61,7 +63,6 @@ class UMaterialExpressionComposite : public UMaterialExpression
 	UPROPERTY()
 	TObjectPtr<UMaterialExpressionPinBase> OutputExpressions;
 
-#if WITH_EDITOR
 	/** Get all reroute expressions used by this composite & its pin bases */
 	virtual TArray<UMaterialExpressionReroute*> GetCurrentReroutes() const;
 
@@ -92,7 +93,6 @@ class UMaterialExpressionComposite : public UMaterialExpression
 	//~ End UObject Interface.
 
 	bool ModifyCompositeOnly(bool bAlwaysMarkDirty = true);
-#endif // WITH_EDITOR
 };
 #endif // WITH_EDITOR
 

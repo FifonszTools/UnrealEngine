@@ -26,12 +26,10 @@ class UDEPRECATED_MaterialExpressionGoogleARCorePassthroughCamera : public UMate
 	uint32 ConstCoordinate;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual int32 CompilePreview(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	//~ End UMaterialExpression Interface
-#endif // WITH_EDITOR
 };
 #endif // WITH_EDITOR
 

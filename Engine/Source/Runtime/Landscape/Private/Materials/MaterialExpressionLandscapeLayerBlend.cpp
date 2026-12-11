@@ -5,7 +5,6 @@
 #include "Engine/Engine.h"
 #include "Engine/Texture.h"
 #include "EngineGlobals.h"
-#include "MaterialCompiler.h"
 #include "DataDrivenShaderPlatformInfo.h"
 #include "LandscapeUtilsPrivate.h"
 #include "Materials/MaterialAggregate.h"
@@ -19,8 +18,9 @@
 
 #if WITH_EDITOR
 #include "Editor/IEditorMaterialGraphProvider.h"
-#include "Materials/MaterialAttributesAggregate.h"
 #include "MIR/MIRTypes.h"
+#include "MaterialCompiler.h"
+#include "Materials/MaterialAttributesAggregate.h"
 #endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialExpressionLandscapeLayerBlend)
@@ -85,9 +85,7 @@ UMaterialExpressionLandscapeLayerBlend::UMaterialExpressionLandscapeLayerBlend(c
 	};
 	static FConstructorStatics ConstructorStatics;
 
-#if WITH_EDITORONLY_DATA
 	MenuCategories.Add(ConstructorStatics.NAME_Landscape);
-#endif
 }
 
 void UMaterialExpressionLandscapeLayerBlend::Serialize(FStructuredArchive::FRecord Record)

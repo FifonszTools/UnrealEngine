@@ -2,8 +2,10 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "MaterialExpressionContrast.h"
-#include "MaterialCompiler.h"
 #include "Materials/Translation/MaterialEmitter.h"
+#if WITH_EDITOR
+#include "MaterialCompiler.h"
+#endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialExpressionContrast)
 
@@ -24,12 +26,9 @@ UMaterialExpressionMaterialXContrast::UMaterialExpressionMaterialXContrast(const
 	};
 	static FConstructorStatics ConstructorStatics;
 
-#if WITH_EDITORONLY_DATA
 	MenuCategories.Add(ConstructorStatics.NAME_MaterialX);
-#endif
 }
 
-#if WITH_EDITOR
 int32 UMaterialExpressionMaterialXContrast::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	if(!Input.GetTracedInput().Expression)
@@ -64,7 +63,6 @@ void UMaterialExpressionMaterialXContrast::GetCaption(TArray<FString>& OutCaptio
 	OutCaptions.Add(TEXT("MaterialX Contrast"));
 }
 
-#endif
 #endif // WITH_EDITOR
 
 #undef LOCTEXT_NAMESPACE 

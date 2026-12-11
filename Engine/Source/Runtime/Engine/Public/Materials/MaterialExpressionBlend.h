@@ -5,8 +5,10 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
+#if WITH_EDITOR
 #include "MaterialExpressionIO.h"
 #include "Materials/MaterialExpression.h"
+#endif
 #include "MaterialExpressionBlend.generated.h"
 
 UENUM()
@@ -39,7 +41,6 @@ public:
 	UPROPERTY(EditAnywhere, Category=MaterialExpressionBlend)
 	EMaterialExpressionBlendMode VertexAttributesBlendMode;
 
-#if WITH_EDITOR
 	//~ Begin UMaterialExpression Interface
 	virtual void 				GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual EMaterialValueType 	GetInputValueType(int32 InputIndex) override;
@@ -47,6 +48,5 @@ public:
 	virtual bool 				IsResultMaterialAttributes(int32 OutputIndex, TMaterialRecursionGuard<UMaterialExpression> RecursionGuard) override;
 	virtual void 				Build(FMaterialEmitter& Emitter) override;
 	//~ End UMaterialExpression Interface
-#endif // WITH_EDITOR
 };
 #endif // WITH_EDITOR

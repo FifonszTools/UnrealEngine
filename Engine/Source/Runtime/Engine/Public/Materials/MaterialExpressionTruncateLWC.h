@@ -24,12 +24,10 @@ public:
 	FExpressionInput Input;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Em) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override { OutCaptions.Add(TEXT("TruncateLWC")); }
 	virtual FText GetKeywords() const override { return FText::FromString(TEXT("truncate lwc")); }
-#endif
 	//~ End UMaterialExpression Interface
 };
 #endif // WITH_EDITOR

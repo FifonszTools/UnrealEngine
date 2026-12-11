@@ -6,7 +6,6 @@
 #include "EdGraph/EdGraphNode.h"
 #include "Engine/Engine.h"
 #include "EngineGlobals.h"
-#include "MaterialCompiler.h"
 #include "Materials/MaterialExpressionEditorFunctions.h"
 #include "Materials/MaterialExpressionGraphData.h"
 #include "Materials/Translation/MaterialEmitter.h"
@@ -17,6 +16,7 @@
 
 #if WITH_EDITOR
 #include "Editor/IEditorMaterialGraphProvider.h"
+#include "MaterialCompiler.h"
 #endif // WITH_EDITOR
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialExpressionLandscapePhysicalMaterialOutput)
@@ -38,12 +38,10 @@ UMaterialExpressionLandscapePhysicalMaterialOutput::UMaterialExpressionLandscape
 	};
 	static FConstructorStatics ConstructorStatics;
 
-#if WITH_EDITORONLY_DATA
 	MenuCategories.Add(ConstructorStatics.NAME_Landscape);
 
 	// No outputs
 	Outputs.Reset();
-#endif
 }
 
 void UMaterialExpressionLandscapePhysicalMaterialOutput::GetCaption(TArray<FString>& OutCaptions) const

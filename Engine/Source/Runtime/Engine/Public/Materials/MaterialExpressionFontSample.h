@@ -6,11 +6,13 @@
 
 #include "CoreMinimal.h"
 #include "Engine/EngineTypes.h"
-#include "Materials/MaterialExpression.h"
 #include "RHIShaderPlatform.h"
 #include "Templates/Tuple.h"
 #include "UObject/ObjectMacros.h"
 
+#if WITH_EDITOR
+#include "Materials/MaterialExpression.h"
+#endif
 #include "MaterialExpressionFontSample.generated.h"
 
 class UTexture;
@@ -40,7 +42,6 @@ class UMaterialExpressionFontSample : public UMaterialExpression
 
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
@@ -56,7 +57,6 @@ class UMaterialExpressionFontSample : public UMaterialExpression
 	virtual UObject* GetReferencedTexture() const override;
 
 	virtual bool CanReferenceTexture() const override { return true; }
-#endif // WITH_EDITOR
 	//~ End UMaterialExpression Interface
 
 protected:

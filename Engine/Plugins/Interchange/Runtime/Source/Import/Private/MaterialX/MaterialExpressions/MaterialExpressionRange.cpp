@@ -41,12 +41,9 @@ UMaterialExpressionMaterialXRange::UMaterialExpressionMaterialXRange(const FObje
 	ConstGamma = 1.f;
 	bConstClamp = false;
 
-#if WITH_EDITORONLY_DATA
 	MenuCategories.Add(ConstructorStatics.NAME_MaterialX);
-#endif
 }
 
-#if WITH_EDITOR
 int32 UMaterialExpressionMaterialXRange::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	UMaterialExpressionMaterialXRemap* Remap1 = NewObject<UMaterialExpressionMaterialXRemap>();
@@ -183,7 +180,6 @@ void UMaterialExpressionMaterialXRange::GetCaption(TArray<FString>& OutCaptions)
 {
 	OutCaptions.Add(TEXT("MaterialX Range"));
 }
-#endif
 #endif // WITH_EDITOR
 
 #undef LOCTEXT_NAMESPACE 

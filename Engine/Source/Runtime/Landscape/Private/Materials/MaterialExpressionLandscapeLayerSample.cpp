@@ -7,11 +7,11 @@
 #include "Engine/Texture.h"
 #include "EngineGlobals.h"
 #include "LandscapeUtilsPrivate.h"
-#include "MaterialCompiler.h"
 #include "Materials/Material.h"
 #include "Materials/Translation/MaterialEmitter.h"
 #if WITH_EDITOR
 #include "MIR/MIRTypes.h"
+#include "MaterialCompiler.h"
 #endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialExpressionLandscapeLayerSample)
@@ -37,9 +37,7 @@ UMaterialExpressionLandscapeLayerSample::UMaterialExpressionLandscapeLayerSample
 		}
 	};
 	static FConstructorStatics ConstructorStatics;
-#if WITH_EDITORONLY_DATA
 	MenuCategories.Add(ConstructorStatics.NAME_Landscape);
-#endif
 }
 
 int32 UMaterialExpressionLandscapeLayerSample::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)

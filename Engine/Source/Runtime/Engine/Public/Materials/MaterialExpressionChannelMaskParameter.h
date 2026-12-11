@@ -22,7 +22,6 @@ class UMaterialExpressionChannelMaskParameter : public UMaterialExpressionVector
 	UPROPERTY()
 	FExpressionInput Input;
 
-#if WITH_EDITOR
 	virtual bool GetParameterValue(FMaterialParameterMetadata& OutMeta) const override
 	{
 		if (Super::GetParameterValue(OutMeta))
@@ -43,8 +42,6 @@ class UMaterialExpressionChannelMaskParameter : public UMaterialExpressionVector
 
 	virtual bool IsInputConnectionRequired(int32 InputIndex) const override {return true;}
 	virtual EMaterialValueType GetInputValueType(int32 InputIndex) override {return MCT_Float4;}
-
-#endif
 
 	virtual bool IsUsedAsChannelMask() const override {return true;}
 };

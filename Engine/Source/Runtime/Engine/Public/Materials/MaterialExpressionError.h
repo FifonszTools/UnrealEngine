@@ -7,8 +7,10 @@
 #include "Containers/UnrealString.h"
 #include "CoreTypes.h"
 #include "MaterialValueType.h"
-#include "Materials/MaterialExpression.h"
 #include "UObject/ObjectMacros.h"
+#if WITH_EDITOR
+#include "Materials/MaterialExpression.h"
+#endif
 #include "MaterialExpressionError.generated.h"
 
 UENUM()
@@ -48,14 +50,12 @@ public:
 	UPROPERTY(EditAnywhere, Category=MaterialExpressionError)
 	EMaterialExpressionErrorType Type = EMaterialExpressionErrorType::Unknown;
 
-#if WITH_EDITOR
 	//~ Begin UMaterialExpression Interface
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual EMaterialValueType GetOutputValueType(int32 OutputIndex) override;
 	virtual bool IsResultMaterialAttributes(int32 OutputIndex, TMaterialRecursionGuard<UMaterialExpression> RecursionGuard) override;
 	//~ End UMaterialExpression Interface
-#endif // WITH_EDITOR
 };
 #endif // WITH_EDITOR
 

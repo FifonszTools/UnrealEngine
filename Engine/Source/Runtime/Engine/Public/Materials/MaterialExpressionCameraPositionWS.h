@@ -6,7 +6,9 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
+#if WITH_EDITOR
 #include "Materials/MaterialExpression.h"
+#endif
 #include "MaterialExpressionCameraPositionWS.generated.h"
 
 #if WITH_EDITOR
@@ -18,11 +20,9 @@ class UMaterialExpressionCameraPositionWS : public UMaterialExpression
 public:
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
-#endif
 	//~ End UMaterialExpression Interface
 };
 #endif // WITH_EDITOR

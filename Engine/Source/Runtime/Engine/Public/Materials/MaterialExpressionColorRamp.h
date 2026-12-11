@@ -6,9 +6,11 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
+#include "Curves/CurveLinearColor.h"
+#if WITH_EDITOR
 #include "MaterialExpressionIO.h"
 #include "Materials/MaterialExpression.h"
-#include "Curves/CurveLinearColor.h"
+#endif
 #include "MaterialExpressionColorRamp.generated.h"
 
 #if WITH_EDITOR
@@ -34,12 +36,10 @@ public:
 	//~ End UObject Interface
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual void HandleCurvePropertyChanged(UCurveBase* Curve, EPropertyChangeType::Type ChangeType);
-#endif // WITH_EDITOR
 	//~ End UMaterialExpression Interface
 };
 #endif // WITH_EDITOR

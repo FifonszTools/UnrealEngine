@@ -6,10 +6,12 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
-#include "MaterialExpressionIO.h"
 #include "MaterialValueType.h"
-#include "Materials/MaterialExpression.h"
 #include "RHIFeatureLevel.h"
+#if WITH_EDITOR
+#include "MaterialExpressionIO.h"
+#include "Materials/MaterialExpression.h"
+#endif
 #include "MaterialExpressionDataDrivenShaderPlatformInfoSwitch.generated.h"
 
 enum EShaderPlatform : uint16;
@@ -55,12 +57,9 @@ class UMaterialExpressionDataDrivenShaderPlatformInfoSwitch : public UMaterialEx
 
 		//~ Begin UObject Interface
 		virtual void PostLoad() override;
-#if WITH_EDITOR
 		virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
-#endif
 		//~ End UObject Interface
 		// 
-#if WITH_EDITOR
 	FExpressionInput* GetEffectiveInput(EShaderPlatform ShaderPlatform, FString& OutError);
 
 	//~ Begin UMaterialExpression Interface
@@ -74,7 +73,6 @@ class UMaterialExpressionDataDrivenShaderPlatformInfoSwitch : public UMaterialEx
 	virtual FSubstrateOperator* SubstrateGenerateMaterialTopologyTree(struct FSubstrateTranslatorDataInterface& SubstrateTranslatorData, class UMaterialExpression* Parent, int32 OutputIndex) override;
 	virtual EMaterialValueType GetInputValueType(int32 InputIndex) override { return MCT_Unknown; }
 	virtual EMaterialValueType GetOutputValueType(int32 OutputIndex) override { return MCT_Unknown; }
-#endif // WITH_EDITOR
 	//~ End UMaterialExpression Interface
 };
 #endif // WITH_EDITOR

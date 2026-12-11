@@ -6,8 +6,10 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
+#if WITH_EDITOR
 #include "MaterialExpressionIO.h"
 #include "Materials/MaterialExpression.h"
+#endif
 #include "MaterialExpressionDistanceToNearestSurface.generated.h"
 
 #if WITH_EDITOR
@@ -26,7 +28,6 @@ public:
 	EPositionOrigin WorldPositionOriginType = EPositionOrigin::Absolute;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual FName GetInputName(int32 InputIndex) const override;
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
@@ -34,7 +35,6 @@ public:
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual FText GetConfigurationWarning() const override;
 
-#endif
 	//~ End UMaterialExpression Interface
 };
 #endif // WITH_EDITOR

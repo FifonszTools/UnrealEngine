@@ -20,7 +20,6 @@ class UMaterialExpressionDoubleVectorParameter : public UMaterialExpressionParam
 	FVector4d DefaultValue;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
@@ -45,13 +44,10 @@ class UMaterialExpressionDoubleVectorParameter : public UMaterialExpressionParam
 		}
 		return false;
 	}
-#endif
 	//~ End UMaterialExpression Interface
 
-#if WITH_EDITOR
 	bool SetParameterValue(FName InParameterName, FVector4d InValue, EMaterialExpressionSetParameterValueFlags Flags);
 
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
-#endif
 };
 #endif // WITH_EDITOR

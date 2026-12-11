@@ -7,7 +7,9 @@
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
 #include "MaterialValueType.h"
+#if WITH_EDITOR
 #include "Materials/MaterialExpression.h"
+#endif
 #include "MaterialExpressionConstant2Vector.generated.h"
 
 #if WITH_EDITOR
@@ -24,13 +26,11 @@ class UMaterialExpressionConstant2Vector : public UMaterialExpression
 
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual FString GetDescription() const override;
 	virtual EMaterialValueType GetOutputValueType(int32 OutputIndex) override {return MCT_Float2;}
-#endif // WITH_EDITOR
 	//~ End UMaterialExpression Interface
 };
 #endif // WITH_EDITOR

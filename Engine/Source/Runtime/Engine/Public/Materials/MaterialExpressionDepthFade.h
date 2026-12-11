@@ -9,8 +9,10 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
+#if WITH_EDITOR
 #include "MaterialExpressionIO.h"
 #include "Materials/MaterialExpression.h"
+#endif
 #include "MaterialExpressionDepthFade.generated.h"
 
 #if WITH_EDITOR
@@ -35,8 +37,6 @@ class UMaterialExpressionDepthFade : public UMaterialExpression
 	UPROPERTY(EditAnywhere, Category=MaterialExpressionDepthFade, meta=(OverridingInputProperty = "FadeDistance"))
 	float FadeDistanceDefault = 100.0f;
 
-#if WITH_EDITOR
-
 	//~ Begin UMaterialExpression Interface
 	virtual FName GetInputName(int32 InputIndex) const override
 	{
@@ -56,7 +56,6 @@ class UMaterialExpressionDepthFade : public UMaterialExpression
 		OutCaptions.Add(TEXT("Depth Fade"));
 	}
 
-#endif
 	//~ End UMaterialExpression Interface#endif
 };
 #endif // WITH_EDITOR

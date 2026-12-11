@@ -39,7 +39,6 @@ public:
 public:
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
@@ -72,12 +71,9 @@ public:
 		}
 		return false;
 	}
-#endif
 	//~ End UMaterialExpression Interface
 
-#if WITH_EDITOR
 	bool SetParameterValue(FName InParameterName, bool InR, bool InG, bool InB, bool InA, FGuid InExpressionGuid, EMaterialExpressionSetParameterValueFlags Flags = EMaterialExpressionSetParameterValueFlags::None);
-#endif
 };
 #endif // WITH_EDITOR
 

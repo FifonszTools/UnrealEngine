@@ -6,9 +6,11 @@
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
 #include "Misc/Guid.h"
-#include "MaterialExpressionIO.h"
 #include "MaterialValueType.h"
+#if WITH_EDITOR
+#include "MaterialExpressionIO.h"
 #include "Materials/MaterialExpression.h"
+#endif
 #include "MaterialExpressionGetMaterialAttributes.generated.h"
 
 struct FPropertyChangedEvent;
@@ -24,20 +26,15 @@ class UMaterialExpressionGetMaterialAttributes : public UMaterialExpression
 
 	UPROPERTY(EditAnywhere, Category=MaterialAttributes)
 	TArray<FGuid> AttributeGetTypes;
-#if WITH_EDITOR
 	TArray<FGuid> PreEditAttributeGetTypes;
-#endif
 
 	//~ Begin UObject Interface
-#if WITH_EDITOR
 	virtual void PreEditChange(FProperty* PropertyAboutToChange) override;
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 	virtual void PostLoad() override;
-#endif
 	//~ End UObject Interface
  
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	ENGINE_API int32 CreateOrGetOutputAttribute(EMaterialProperty Attribute);
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual FBuildParams GetBuildParams() const override { return UMaterialExpression::GetBuildParams().EnableOnDemandInputRequest(); }
@@ -51,7 +48,6 @@ class UMaterialExpressionGetMaterialAttributes : public UMaterialExpression
 	virtual bool IsResultSubstrateMaterial(int32 OutputIndex, TMaterialRecursionGuard<UMaterialExpression> RecursionGuard) override;
 	virtual void GatherSubstrateMaterialInfo(FSubstrateMaterialInfo& SubstrateMaterialInfo, int32 OutputIndex) override;
 	virtual FSubstrateOperator* SubstrateGenerateMaterialTopologyTree(struct FSubstrateTranslatorDataInterface& SubstrateTranslatorData, class UMaterialExpression* Parent, int32 OutputIndex) override;
-#endif
 	//~ End UMaterialExpression Interface
 };
 #endif // WITH_EDITOR

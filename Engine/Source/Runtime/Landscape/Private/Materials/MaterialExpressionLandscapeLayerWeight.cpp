@@ -6,12 +6,12 @@
 #include "Engine/Engine.h"
 #include "Engine/Texture.h"
 #include "EngineGlobals.h"
-#include "MaterialCompiler.h"
 #include "Materials/Material.h"
 #include "Materials/Translation/MaterialEmitter.h"
 #include "Materials/Translation/SubstrateTranslation.h"
 #if WITH_EDITOR
 #include "MIR/MIRTypes.h"
+#include "MaterialCompiler.h"
 #endif
 #include "LandscapeUtilsPrivate.h"
 #include "Materials/MaterialAttributeDefinitionMap.h"
@@ -40,9 +40,7 @@ UMaterialExpressionLandscapeLayerWeight::UMaterialExpressionLandscapeLayerWeight
 	};
 	static FConstructorStatics ConstructorStatics;
 
-#if WITH_EDITORONLY_DATA
 	MenuCategories.Add(ConstructorStatics.NAME_Landscape);
-#endif
 
 	PreviewWeight = 0.0f;
 	ConstBase = FVector(0.f, 0.f, 0.f);
@@ -52,12 +50,10 @@ void UMaterialExpressionLandscapeLayerWeight::PostLoad()
 {
 	Super::PostLoad();
 
-#if WITH_EDITORONLY_DATA
 	if (GetLinkerUEVersion() < VER_UE4_FIXUP_TERRAIN_LAYER_NODES)
 	{
 		UpdateParameterGuid(true, true);
 	}
-#endif // WITH_EDITORONLY_DATA
 }
 
 bool UMaterialExpressionLandscapeLayerWeight::IsResultMaterialAttributes(int32 OutputIndex, TMaterialRecursionGuard<UMaterialExpression> RecursionGuard)

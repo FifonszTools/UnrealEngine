@@ -5,9 +5,11 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
-#include "MaterialExpressionIO.h"
 #include "MaterialValueType.h"
+#if WITH_EDITOR
+#include "MaterialExpressionIO.h"
 #include "Materials/MaterialExpression.h"
+#endif
 #include "MaterialExpressionBlendMaterialAttributes.generated.h"
 
 UENUM()
@@ -55,7 +57,6 @@ class UMaterialExpressionBlendMaterialAttributes : public UMaterialExpression
 	TEnumAsByte<EMaterialAttributeBlend::Type> VertexAttributeBlendType = EMaterialAttributeBlend::Blend;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual FBuildParams GetBuildParams() const override { return UMaterialExpression::GetBuildParams().EnableOnDemandInputRequest(); }
 	virtual FExpressionInput* GetInput(int32 InputIndex) override;
@@ -65,7 +66,6 @@ class UMaterialExpressionBlendMaterialAttributes : public UMaterialExpression
 	virtual bool IsInputConnectionRequired(int32 InputIndex) const override {return true;}
 	virtual bool IsResultMaterialAttributes(int32 OutputIndex, TMaterialRecursionGuard<UMaterialExpression> RecursionGuard) override {return true;}
 	virtual EMaterialValueType GetInputValueType(int32 InputIndex) override {return InputIndex == 2 ? MCT_Float1 : MCT_MaterialAttributes;}
-#endif
 	//~ End UMaterialExpression Interface
 };
 

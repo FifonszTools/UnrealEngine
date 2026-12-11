@@ -61,7 +61,6 @@
 #include "EngineModule.h"
 #include "LandscapeRender.h"
 #include "LandscapeGrassWeightExporter.h"
-#include "MaterialCompiler.h"
 #include "Algo/Accumulate.h"
 #include "Algo/ForEach.h"
 #include "UObject/Package.h"
@@ -89,6 +88,7 @@
 
 #if WITH_EDITOR
 #include "Editor/IEditorMaterialGraphProvider.h"
+#include "MaterialCompiler.h"
 #endif // WITH_EDITOR
 
 #define LOCTEXT_NAMESPACE "Landscape"
@@ -1453,12 +1453,10 @@ UMaterialExpressionLandscapeGrassOutput::UMaterialExpressionLandscapeGrassOutput
 	};
 	static FConstructorStatics ConstructorStatics;
 
-#if WITH_EDITORONLY_DATA
 	MenuCategories.Add(ConstructorStatics.STRING_Landscape);
 
 	// No outputs
 	Outputs.Reset();
-#endif
 
 	// Default input
 	new(GrassTypes)FGrassInput(ConstructorStatics.NAME_Grass);

@@ -2,9 +2,11 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "MaterialExpressionFractal.h"
-#include "MaterialCompiler.h"
 #include "Materials/MaterialExpressionCustom.h"
 #include "Materials/Translation/MaterialEmitter.h"
+#if WITH_EDITOR
+#include "MaterialCompiler.h"
+#endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialExpressionFractal)
 
@@ -25,7 +27,6 @@ UMaterialExpressionMaterialXFractal::UMaterialExpressionMaterialXFractal(const F
 	};
 	static FConstructorStatics ConstructorStatics;
 
-#if WITH_EDITORONLY_DATA
 	Outputs.Reset();
 	Outputs.Add(FExpressionOutput(TEXT("R"), 1, 1, 0, 0, 0));
 	Outputs.Add(FExpressionOutput(TEXT("RG"), 1, 1, 1, 0, 0));
@@ -35,10 +36,8 @@ UMaterialExpressionMaterialXFractal::UMaterialExpressionMaterialXFractal(const F
 	bShowMaskColorsOnPin = false;
 
 	MenuCategories.Add(ConstructorStatics.NAME_MaterialX);
-#endif
 }
 
-#if WITH_EDITOR
 int32 UMaterialExpressionMaterialXFractal::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	int32 IndexPosition = Position.GetTracedInput().Expression ? Position.Compile(Compiler) : Compiler->LocalPosition(EPositionIncludedOffsets::IncludeOffsets, ELocalPositionOrigin::Instance);
@@ -280,7 +279,6 @@ void UMaterialExpressionMaterialXFractal::GetConnectorToolTip(int32 InputIndex, 
 		Super::GetConnectorToolTip(InputIndex, OutputIndex, OutToolTip);
 	}
 }
-#endif
 #endif // WITH_EDITOR
 
 #undef LOCTEXT_NAMESPACE 

@@ -4,8 +4,10 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
-#include "Materials/MaterialExpression.h"
 #include "Shader/ShaderTypes.h"
+#if WITH_EDITOR
+#include "Materials/MaterialExpression.h"
+#endif
 #include "MaterialExpressionGenericConstant.generated.h"
 
 #if WITH_EDITOR
@@ -17,12 +19,10 @@ class UMaterialExpressionGenericConstant : public UMaterialExpression
 	virtual UE::Shader::FValue GetConstantValue() const PURE_VIRTUAL(UMaterialExpressionGenericConstant::GetConstantValue, return UE::Shader::FValue(););
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual FString GetDescription() const override;
-#endif // WITH_EDITOR
 
 	//~ End UMaterialExpression Interface
 };

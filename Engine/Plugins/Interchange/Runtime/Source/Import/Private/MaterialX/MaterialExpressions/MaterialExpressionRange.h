@@ -3,8 +3,10 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Materials/MaterialExpression.h"
 
+#if WITH_EDITOR
+#include "Materials/MaterialExpression.h"
+#endif
 #include "MaterialExpressionRange.generated.h"
 
 /**
@@ -57,12 +59,10 @@ class UMaterialExpressionMaterialXRange : public UMaterialExpression
 	bool bConstClamp;
 
 	//~ Begin UMaterialExpressionMaterialX Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 
-#endif
 	//~ End UMaterialExpressionMaterialX Interface
 };
 #endif // WITH_EDITOR

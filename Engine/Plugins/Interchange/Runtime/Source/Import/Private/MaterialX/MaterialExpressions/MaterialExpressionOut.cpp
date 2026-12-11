@@ -1,8 +1,10 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 #include "MaterialExpressionOut.h"
-#include "MaterialCompiler.h"
 #include "Materials/Translation/MaterialEmitter.h"
+#if WITH_EDITOR
+#include "MaterialCompiler.h"
+#endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialExpressionOut)
 
@@ -23,12 +25,9 @@ UMaterialExpressionMaterialXOut::UMaterialExpressionMaterialXOut(const FObjectIn
 	};
 	static FConstructorStatics ConstructorStatics;
 
-#if WITH_EDITORONLY_DATA
 	MenuCategories.Add(ConstructorStatics.NAME_MaterialX);
-#endif
 }
 
-#if WITH_EDITOR
 int32 UMaterialExpressionMaterialXOut::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	if(!A.GetTracedInput().Expression)
@@ -72,7 +71,6 @@ void UMaterialExpressionMaterialXOut::GetCaption(TArray<FString>& OutCaptions) c
 	OutCaptions.Add(TEXT("MaterialX Out"));
 }
 
-#endif
 #endif // WITH_EDITOR
 
 #undef LOCTEXT_NAMESPACE 

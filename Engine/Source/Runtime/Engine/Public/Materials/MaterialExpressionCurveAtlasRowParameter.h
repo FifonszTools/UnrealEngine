@@ -25,7 +25,6 @@ class UMaterialExpressionCurveAtlasRowParameter : public UMaterialExpressionScal
 	FExpressionInput InputTime;
 
 	virtual bool IsUsedAsAtlasPosition() const override { return true; }
-#if WITH_EDITOR
 	virtual UObject* GetReferencedTexture() const override;
 	virtual bool CanReferenceTexture() const override { return true; }
 
@@ -54,7 +53,6 @@ class UMaterialExpressionCurveAtlasRowParameter : public UMaterialExpressionScal
 	{
 		return TEXT("CurveTime");
 	}
-#endif
 };
 #endif // WITH_EDITOR
 

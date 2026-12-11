@@ -3,8 +3,10 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Materials/MaterialExpression.h"
 
+#if WITH_EDITOR
+#include "Materials/MaterialExpression.h"
+#endif
 #include "MaterialExpressionDisjointOver.generated.h"
 
 /**
@@ -39,11 +41,9 @@ class UMaterialExpressionMaterialXDisjointOver : public UMaterialExpression
 	float ConstAlpha = 1.f;
 
 	//~ Begin UMaterialExpressionMaterialX Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
-#endif
 	//~ End UMaterialExpressionMaterialX Interface
 };
 #endif // WITH_EDITOR

@@ -37,7 +37,6 @@ class UMaterialExpressionFontSampleParameter : public UMaterialExpressionFontSam
 	int32 SortPriority = 32;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
@@ -75,24 +74,19 @@ class UMaterialExpressionFontSampleParameter : public UMaterialExpressionFontSam
 		}
 		return false;
 	}
-#endif
 	//~ End UMaterialExpression Interface
 	
-#if WITH_EDITOR
 	bool SetParameterValue(FName InParameterName, UFont* InFontValue, int32 InFontPage, EMaterialExpressionSetParameterValueFlags Flags = EMaterialExpressionSetParameterValueFlags::None);
-#endif
 
 	/**
 	*	Sets the default Font if none is set
 	*/
 	virtual void SetDefaultFont();
 	
-#if WITH_EDITORONLY_DATA
 	virtual FGuid& GetParameterExpressionId() override
 	{
 		return ExpressionGUID;
 	}
-#endif // WITH_EDITORONLY_DATA
 };
 #endif // WITH_EDITOR
 

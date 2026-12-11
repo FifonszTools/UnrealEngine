@@ -5,8 +5,10 @@
 
 #include "CoreMinimal.h"
 #include "MaterialValueType.h"
-#include "Materials/MaterialExpression.h"
 #include "UObject/ObjectMacros.h"
+#if WITH_EDITOR
+#include "Materials/MaterialExpression.h"
+#endif
 #include "MaterialExpressionDistanceFieldsRenderingSwitch.generated.h"
 
 #if WITH_EDITOR
@@ -27,7 +29,6 @@ public:
 	FExpressionInput Yes;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual FBuildParams GetBuildParams() const override { return UMaterialExpression::GetBuildParams().EnableOnDemandInputRequest(); }
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
@@ -36,7 +37,6 @@ public:
 	virtual EMaterialValueType GetOutputValueType(int32 OutputIndex) override { return MCT_Unknown; }
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 
-#endif
 	//~ End UMaterialExpression Interface
 };
 #endif // WITH_EDITOR

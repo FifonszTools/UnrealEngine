@@ -2,8 +2,9 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 #pragma once
 
+#if WITH_EDITOR
 #include "Materials/MaterialExpression.h"
-
+#endif
 #include "MaterialExpressionFractal.generated.h"
 
 /**
@@ -70,7 +71,6 @@ class UMaterialExpressionMaterialXFractal : public UMaterialExpression
 	float OutputMax_DEPRECATED = 1.f;
 
 	//~ Begin UMaterialExpressionMaterialX Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
@@ -79,7 +79,6 @@ class UMaterialExpressionMaterialXFractal : public UMaterialExpression
 
 private:
 	bool bFractal2dType = false;
-#endif
 	//~ End UMaterialExpressionMaterialX Interface
 };
 #endif // WITH_EDITOR

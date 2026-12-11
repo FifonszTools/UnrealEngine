@@ -7,11 +7,11 @@
 #include "Engine/Texture.h"
 #include "EngineGlobals.h"
 #include "LandscapeUtilsPrivate.h"
-#include "MaterialCompiler.h"
 #include "Materials/Material.h"
 #include "Materials/Translation/MaterialEmitter.h"
 #if WITH_EDITOR
 #include "MIR/MIRTypes.h"
+#include "MaterialCompiler.h"
 #endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialExpressionLandscapeLayerSwitch)
@@ -38,11 +38,9 @@ UMaterialExpressionLandscapeLayerSwitch::UMaterialExpressionLandscapeLayerSwitch
 	};
 	static FConstructorStatics ConstructorStatics;
 
-#if WITH_EDITORONLY_DATA
 	MenuCategories.Add(ConstructorStatics.NAME_Landscape);
 
 	bCollapsed = false;
-#endif
 
 	PreviewUsed = true;
 }
@@ -190,12 +188,10 @@ void UMaterialExpressionLandscapeLayerSwitch::PostLoad()
 {
 	Super::PostLoad();
 
-#if WITH_EDITORONLY_DATA
 	if (GetLinkerUEVersion() < VER_UE4_FIXUP_TERRAIN_LAYER_NODES)
 	{
 		UpdateParameterGuid(true, true);
 	}
-#endif // WITH_EDITORONLY_DATA
 }
 
 void UMaterialExpressionLandscapeLayerSwitch::GetLandscapeLayerNames(TArray<FName>& OutLayers) const
