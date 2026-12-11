@@ -6,6 +6,7 @@
 #include "Mass/CommandBuffer.h"
 #include "Templates/UnrealTemplate.h"
 #include "TypedElementDatabase.h"
+#include "TypedElementDataStorageProfilingMacros.h"
 
 namespace UE::Editor::DataStorage
 {
@@ -259,9 +260,14 @@ namespace UE::Editor::DataStorage
 			{
 				StagedColumnRegistry.FlushAll(MassEntityManager, GetDirectDeferredCommands(), ScratchBuffer);
 			}
-			for (FEnvironmentCommand& Command : *ProcessingQueue)
+			if (!ProcessingQueue->IsEmpty())
 			{
-				Command.CommandFunction(Command.CommandData);
+				TEDS_EVENT_SCOPE("Environment::FlushDeferred: Run commands");
+				for (FEnvironmentCommand& Command : *ProcessingQueue)
+				{
+					TEDS_EVENT_SCOPE_TEXT(Command.DebugName ? Command.DebugName : TEDS_EVENT_PREFIX TEXT("Environment command"));
+					Command.CommandFunction(Command.CommandData);
+				}
 			}
 			ProcessingQueue->SetNum(0, EAllowShrinking::No);
 

@@ -10,6 +10,7 @@
 #include "DataStorage/Queries/Types.h"
 #include "Elements/Framework/TypedElementQueryCapabilities.h"
 #include "Elements/Framework/TypedElementRowHandleArrayView.h"
+#include "Misc/GeneratedTypeName.h"
 #include "UObject/Class.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 #include "Templates/Function.h"
@@ -165,9 +166,14 @@ namespace UE::Editor::DataStorage
 		 */
 		template<typename T>
 		void PushCommand(T CommandContext);
-		
-		virtual void PushCommand(void (*CommandFunction)(void* /*CommandData*/), void* InCommandData) = 0;
+
 	protected:
+		/**
+		 * Untyped version of the template above, which is the only way to push a command. DebugName is the name the command is
+		 * shown under in profiling captures and has to outlive the command.
+		 */
+		virtual void PushCommand(void (*CommandFunction)(void* /*CommandData*/), void* CommandData, const TCHAR* DebugName) = 0;
+
 		struct FEmplaceObjectParams
 		{
 			size_t ObjectSize;
@@ -635,6 +641,9 @@ namespace UE::Editor::DataStorage
 	template <typename T>
 	void ICommonQueryContext::PushCommand(T CommandContext)
 	{
+		// Built once per command type, so pushing a command doesn't pay for the prefix.
+		static const FString DebugName = FString(TEXT("[TEDS] ")) + GetGeneratedTypeName<T>();
+
 		if constexpr(std::is_empty_v<T>)
 		{
 			// The command object doesn't hold any arguments so use a cheaper path that only stores the callback.
@@ -643,7 +652,7 @@ namespace UE::Editor::DataStorage
 				{
 					T Instance;
 					Instance.operator()();
-				}, nullptr);
+				}, nullptr, *DebugName);
 		}
 		else
 		{
@@ -678,7 +687,7 @@ namespace UE::Editor::DataStorage
 			Params.SourceObject = &CommandContext;
 				
 			void* EmplacedCommandContext = EmplaceObjectInScratch(Params);
-			PushCommand(CommandFunction, EmplacedCommandContext);
+			PushCommand(CommandFunction, EmplacedCommandContext, *DebugName);
 		}
 	}
 

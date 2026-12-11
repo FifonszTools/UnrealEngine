@@ -418,7 +418,7 @@ namespace UE::Editor::DataStorage
 				return Context.GetDeltaTimeSeconds();
 			}
 
-			void PushCommand(void (*CommandFunction)(void*), void* InCommandData) const
+			void PushCommand(void (*CommandFunction)(void*), void* InCommandData, const TCHAR* DebugName) const
 			{
 				if (!ensure(CommandFunction))
 				{
@@ -427,7 +427,8 @@ namespace UE::Editor::DataStorage
 				const FEnvironment::FEnvironmentCommand Command
 				{
 					.CommandFunction = CommandFunction,
-					.CommandData = InCommandData
+					.CommandData = InCommandData,
+					.DebugName = DebugName
 				};
 				Environment.PushCommands(MakeConstArrayView(&Command, 1));
 			}
@@ -740,9 +741,12 @@ namespace UE::Editor::DataStorage
 				}
 			}
 			virtual RowHandle GetParentRow(RowHandle Target) const override { return HierarchyAccessInterface ? HierarchyAccessInterface->GetParentRow(*static_cast<const IDirectQueryContext*>(this), Target) : InvalidRowHandle; }
-			virtual void PushCommand(void(* CommandFunction)(void*), void* InCommandData) override  { return Implementation.PushCommand(CommandFunction, InCommandData); }
-		
+
 		protected:
+			virtual void PushCommand(void(* CommandFunction)(void*), void* CommandData, const TCHAR* DebugName) override
+			{
+				return Implementation.PushCommand(CommandFunction, CommandData, DebugName);
+			}
 			void* EmplaceObjectInScratch(const FEmplaceObjectParams& Params) override { return Implementation.EmplaceObjectInScratch(Params.ObjectSize, Params.Alignment, Params.Construct, Params.Destroy, Params.SourceObject); }
 
 		public:
@@ -798,8 +802,11 @@ namespace UE::Editor::DataStorage
 			virtual void SetRelations(RelationTypeHandle Type, RowHandle Subject, FRowHandleArrayView Objects) override { Implementation.SetRelations(*this, Type, Subject, Objects); }
 			virtual void SetUnresolvedParent(RowHandle Target, FMapKey ParentId, FName MappingDomain) override { Implementation.SetUnresolvedParent(*static_cast<ISubqueryContext*>(this), Target, ParentId, MappingDomain); }
 			virtual RowHandle GetParentRow(RowHandle Target) const override { return Implementation.GetParent(*static_cast<const ISubqueryContext*>(this), Target); }
-			void PushCommand(void (*CommandFunction)(void*), void* CommandData) override { return Implementation.PushCommand(CommandFunction, CommandData); }
 		protected:
+			void PushCommand(void (*CommandFunction)(void*), void* CommandData, const TCHAR* DebugName) override
+			{
+				return Implementation.PushCommand(CommandFunction, CommandData, DebugName);
+			}
 			void* EmplaceObjectInScratch(const FEmplaceObjectParams& Params) override { return Implementation.EmplaceObjectInScratch(Params.ObjectSize, Params.Alignment, Params.Construct, Params.Destroy, Params.SourceObject); }
 			
 			FMassWithEnvironmentContextCommon Implementation;
@@ -956,7 +963,6 @@ namespace UE::Editor::DataStorage
 			virtual void SetRelations(RelationTypeHandle Type, RowHandle Subject, FRowHandleArrayView Objects) override { Implementation.SetRelations(*this, Type, Subject, Objects); }
 			virtual void SetUnresolvedParent(RowHandle Target, FMapKey ParentId, FName MappingDomain) override { Implementation.SetUnresolvedParent(*static_cast<IQueryContext*>(this), Target, ParentId, MappingDomain); }
 			virtual RowHandle GetParentRow(RowHandle Target) const override { return Implementation.GetParent(*static_cast<const IQueryContext*>(this), Target); }
-			void PushCommand(void (*CommandFunction)(void*), void* Context) override { return Implementation.PushCommand(CommandFunction, Context); }
 			const UObject* GetDependency(const UClass* DependencyClass) override { return Implementation.GetDependency(DependencyClass); }
 			UObject* GetMutableDependency(const UClass* DependencyClass) override { return Implementation.GetMutableDependency(DependencyClass); }
 			void GetDependencies(TArrayView<UObject*> RetrievedAddresses, TConstArrayView<TWeakObjectPtr<const UClass>> DependencyTypes, TConstArrayView<EQueryAccessType> AccessTypes) override { return Implementation.GetDependencies(RetrievedAddresses, DependencyTypes, AccessTypes); }
@@ -970,6 +976,10 @@ namespace UE::Editor::DataStorage
 			void ClearSubRange() { Implementation.ClearSubRange(); }
 
 		protected:
+			void PushCommand(void (*CommandFunction)(void*), void* Context, const TCHAR* DebugName) override
+			{
+				return Implementation.PushCommand(CommandFunction, Context, DebugName);
+			}
 			void* EmplaceObjectInScratch(const FEmplaceObjectParams& Params) override { return Implementation.EmplaceObjectInScratch(Params.ObjectSize, Params.Alignment, Params.Construct, Params.Destroy, Params.SourceObject); }
 
 		protected:

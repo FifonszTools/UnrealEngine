@@ -92,6 +92,8 @@ namespace UE::Editor::DataStorage
 			void (*CommandFunction)(void*);
 			// If this is not static data or null, it should be a pointer into the scratch buffer
 			void* CommandData = nullptr;
+			// The name the command is shown under in profiling captures. Has to outlive the command.
+			const TCHAR* DebugName = nullptr;
 		};
 
 		// Deferred work is automatically flushed on NextUpdateCycle or when explicitly flushed with `FlushDeferred`.

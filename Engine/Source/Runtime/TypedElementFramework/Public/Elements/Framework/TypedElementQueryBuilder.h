@@ -489,8 +489,6 @@ namespace UE::Editor::DataStorage::Queries
 		inline void RemoveStat(RowHandle Stat) override;
 		inline FHierarchyHandle GetStatHierarchy() const override;
 
-		inline void PushCommand(void(* CommandFunction)(void*), void* CommandData) override;
-
 		inline FQueryResult RunQuery(QueryHandle Query) override;
 		inline FQueryResult RunSubquery(int32 SubqueryIndex) override;
 		inline FQueryResult RunSubquery(int32 SubqueryIndex, SubqueryCallbackRef Callback) override;
