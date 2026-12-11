@@ -133,35 +133,16 @@ namespace Chaos::Softs
 	void FGaussSeidelCrossAssetSpringConstraints::ComputeIncidentElements()
 	{
 		// source and target have to be separate unlike the base class
-		TArray<TArray<int32>> ExtraConstraints, SecondExtraConstraints;
-		ExtraConstraints.Init(TArray<int32>(), ConstraintsData.Size());
-		SecondExtraConstraints.Init(TArray<int32>(), ConstraintsData.Size());
-		for (int32 ConstraintIdx = 0; ConstraintIdx < ExtraConstraints.Num(); ++ConstraintIdx)
+		// Rows are refilled in place, so pooled repulsion constraints keep their allocations between collision detections
+		NoCollisionConstraints.SetNum(ConstraintsData.Size());
+		NoCollisionSecondConstraints.SetNum(ConstraintsData.Size());
+		for (int32 ConstraintIdx = 0; ConstraintIdx < ConstraintsData.Size(); ++ConstraintIdx)
 		{
-			ExtraConstraints[ConstraintIdx].SetNum(ConstraintsData.GetIndices(ConstraintIdx).Num());
-			SecondExtraConstraints[ConstraintIdx].SetNum(ConstraintsData.GetSecondIndices(ConstraintIdx).Num());
-			for (int32 LocalIdx = 0; LocalIdx < ConstraintsData.GetIndices(ConstraintIdx).Num(); ++LocalIdx)
-			{
-				ExtraConstraints[ConstraintIdx][LocalIdx] = ConstraintsData.GetIndices(ConstraintIdx)[LocalIdx];
-			}
-			for (int32 LocalSecondIdx = 0; LocalSecondIdx < ConstraintsData.GetSecondIndices(ConstraintIdx).Num(); ++LocalSecondIdx)
-			{
-				SecondExtraConstraints[ConstraintIdx][LocalSecondIdx] = ConstraintsData.GetSecondIndices(ConstraintIdx)[LocalSecondIdx];
-			}
+			NoCollisionConstraints[ConstraintIdx] = ConstraintsData.GetIndices(ConstraintIdx);
+			NoCollisionSecondConstraints[ConstraintIdx] = ConstraintsData.GetSecondIndices(ConstraintIdx);
 		}
-		WCIncidentElements = Chaos::Utilities::ComputeIncidentElements(ExtraConstraints, &WCIncidentElementsLocal);
-		WCSecondIncidentElements = Chaos::Utilities::ComputeIncidentElements(SecondExtraConstraints, &WCSecondIncidentElementsLocal);
-
-		NoCollisionConstraints = ExtraConstraints;
-		NoCollisionSecondConstraints = SecondExtraConstraints;
-	}
-
-	void FGaussSeidelCrossAssetSpringConstraints::SetNoCollisionData()
-	{
-		Base::SetNoCollisionData();
-		NoCollisionSecondNodalWeights = SecondNodalWeights;
-		NoCollisionWCSecondIncidentElements = WCSecondIncidentElements;
-		NoCollisionWCSecondIncidentElementsLocal = WCSecondIncidentElementsLocal;
+		Chaos::Utilities::ComputeIncidentElements(NoCollisionConstraints, WCIncidentElements, &WCIncidentElementsLocal);
+		Chaos::Utilities::ComputeIncidentElements(NoCollisionSecondConstraints, WCSecondIncidentElements, &WCSecondIncidentElementsLocal);
 	}
 
 	void FGaussSeidelCrossAssetSpringConstraints::UpdateNodalWeight(const FSolverParticlesRange& SourceParticles, const FSolverParticlesRange& TargetParticles, bool bUseParticleX)

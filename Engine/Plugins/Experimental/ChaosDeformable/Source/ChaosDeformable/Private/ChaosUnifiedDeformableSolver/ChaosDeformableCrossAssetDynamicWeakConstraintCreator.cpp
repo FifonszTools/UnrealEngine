@@ -5,9 +5,15 @@
 #include "Chaos/CollectionPropertyFacade.h"
 #include "ChaosUnifiedDeformableSolver/ChaosDeformableCrossAssetConstraints.h"
 #include "Chaos/Plane.h"
+#include "Chaos/AABB.h"
+#include "Chaos/Framework/Parallel.h"
 
 namespace Chaos::Softs
 {
+	static TAutoConsoleVariable<bool> CVarDeformableOffsetGeometricContactParallelDetection(TEXT("p.Chaos.Deformable.OGC.ParallelDetection"), true, TEXT("Run the Offset Geometric Contact point-triangle queries in parallel. Results match the serial path. [def: true]"));
+
+	static constexpr int32 OffsetGeometricContactParallelDetectionMinBatchSize = 128;
+
 	bool bUseOffsetGeometricContact = true;
 	FAutoConsoleVariableRef CVarDeformableUseOffsetGeometricContact(TEXT("p.Chaos.Deformable.UseOffsetGeometricContact"), bUseOffsetGeometricContact, TEXT("Enable/disable Offset Geometric Contact method for collision. [def: true]"));
 
@@ -52,19 +58,8 @@ namespace Chaos::Softs
 	{
 		check(InTriangleMeshes.Num() == NumParticles.Num());
 		TriangleMeshes = InTriangleMeshes;
-		TriangleMeshCollisions.Reset();
-		TriangleMeshCollisions.Reserve(InTriangleMeshes.Num());
-		for (int32 MeshIdx = 0; MeshIdx < InTriangleMeshes.Num(); ++MeshIdx)
-		{
-			TriangleMeshCollisions.Add(InTriangleMeshes[MeshIdx]
-				? MakeUnique<Softs::FPBDTriangleMeshCollisions>(
-					/*InOffset = */ 0,
-					NumParticles[MeshIdx],
-					*InTriangleMeshes[MeshIdx],
-					/*bInGlobalIntersectionAnalysis = */ false,
-					/*bInContourMinimization = */ false)
-				: nullptr);
-		}
+		TriangleSpatialHashes.Reset();
+		TriangleSpatialHashes.SetNum(InTriangleMeshes.Num());
 	}
 
 	bool FCrossAssetDynamicSpringConstraintCreator::IsCollidable(int32 SoftBodyId) const
@@ -162,30 +157,43 @@ namespace Chaos::Softs
 		TArray<TArrayView<FSolverReal>>& ParticleConservativeBounds,
 		FSolverReal ParticleConservativeBoundRatio)
 	{
-		check(SoftBodyParticles.Num() == TriangleMeshCollisions.Num());
+		check(SoftBodyParticles.Num() == TriangleSpatialHashes.Num());
 		check(SoftBodyParticles.Num() == ParticleConservativeBounds.Num());
 		check(SoftBodyParticles.Num() == SoftBodyContactMap.Num());
+		// Also rejects NaN, which would never end the growing search below
+		if (!(DetectRadius > (FSolverReal)0.))
+		{
+			return true;
+		}
 		// Update ParticleConservativeBounds if within DetectRadius
 		// but only add repulsion constraint if within RepulsionRadius
-		const FSolverReal HalfRadius = DetectRadius / 2;
-		
-		for (int32 MeshIdx = 0; MeshIdx < TriangleMeshCollisions.Num(); ++MeshIdx)
+		const FSolverReal DetectRadiusSquared = DetectRadius * DetectRadius;
+		// Most contacts that matter are within the repulsion radius
+		const FSolverReal InitialSearchRadius = FMath::Min(DetectRadius, FMath::Max(RepulsionRadius, (FSolverReal)0.25 * DetectRadius));
+		// Cells about the size of the first query box keep the entries scanned per query low
+		const FSolverReal MinSpatialLodSize = (FSolverReal)2. * InitialSearchRadius;
+
+		for (int32 MeshIdx = 0; MeshIdx < TriangleSpatialHashes.Num(); ++MeshIdx)
 		{
 			if (SoftBodyContactMap[MeshIdx].Num() == 0)
 			{
 				continue; // failed broad phase AABB collision, don't build SpatialHash
 			}
+			// The hash is built from the positions it is queried with, since detection also reruns inside the iteration loop
+			const FSolverParticlesRange& Particles = SoftBodyParticles[MeshIdx];
+			HashPositions.SetNumUninitialized(Particles.Size(), EAllowShrinking::No);
 			// prevent particle positions overflow
 			constexpr FSolverReal Huge = (FSolverReal)UE_FLOAT_NON_FRACTIONAL;
-			for (int32 ParticleIdx = 0; ParticleIdx < SoftBodyParticles[MeshIdx].Size(); ++ParticleIdx)
+			for (int32 ParticleIdx = 0; ParticleIdx < Particles.Size(); ++ParticleIdx)
 			{
-				const FVector3f Pos = SoftBodyParticles[MeshIdx].GetX(ParticleIdx);
+				const FSolverVec3& Pos = Particles.GetP(ParticleIdx);
 				if (FMath::Abs(Pos.X) > Huge || FMath::Abs(Pos.Y) > Huge || FMath::Abs(Pos.Z) > Huge)
 				{
 					return false;
 				}
+				HashPositions[ParticleIdx] = Pos;
 			}
-			TriangleMeshCollisions[MeshIdx]->InitFlesh(SoftBodyParticles[MeshIdx], DetectRadius, /*bUseFullMesh*/ true);
+			TriangleMeshes[MeshIdx]->BuildSpatialHash(TConstArrayView<FSolverVec3>(HashPositions), TriangleSpatialHashes[MeshIdx], MinSpatialLodSize);
 		}
 
 		for (int32 ParticleMeshIdx = 0; ParticleMeshIdx < SoftBodyContactMap.Num(); ++ParticleMeshIdx)
@@ -193,64 +201,89 @@ namespace Chaos::Softs
 			check(ParticleConservativeBounds[ParticleMeshIdx].Num() == SoftBodyParticles[ParticleMeshIdx].Size());
 			for (int32 MeshIdx: SoftBodyContactMap[ParticleMeshIdx])
 			{
-				TArray<TArray<int32>> PositionTargetIndices;
-				TArray<TArray<FSolverReal>> PositionTargetWeights;
-				TArray<TArray<int32>> PositionTargetSecondIndices;
-				TArray<TArray<FSolverReal>> PositionTargetSecondWeights;
-				TArray<FSolverReal> PositionTargetStiffness;
+				RepulsionContacts.Reset();
+				const FSolverParticlesRange& QueryParticles = SoftBodyParticles[ParticleMeshIdx];
 				const FSolverParticlesRange& TriangleMeshParticle = SoftBodyParticles[MeshIdx];
-				for (int32 ParticleIdx = 0; ParticleIdx < SoftBodyParticles[ParticleMeshIdx].Size(); ++ParticleIdx)
-				{
-					TArray<TTriangleCollisionPoint<FSolverReal>> Result;
-					if (TriangleMeshes[MeshIdx]->PointClosestTriangleQuery<FSolverReal>(TriangleMeshCollisions[MeshIdx]->GetDynamicSpatialHash(),
-						[&TriangleMeshParticle](int32 PointIndex)->const FSolverVec3&
-						{
-							return TriangleMeshParticle.GetP(PointIndex);
-						},
-						ParticleIdx, SoftBodyParticles[ParticleMeshIdx].GetP(ParticleIdx), HalfRadius, HalfRadius,
-						[this](const int32 PointIndex, const int32 TriangleIndex)->bool
-						{
-							//TODO: add broad phase test
-							return true;
-						},
-						Result))
+				const FTriangleMesh& TriangleMesh = *TriangleMeshes[MeshIdx];
+				const FTriangleMesh::TSpatialHashType<FSolverReal>& SpatialHash = TriangleSpatialHashes[MeshIdx];
+				const int32 NumQueryParticles = QueryParticles.Size();
+
+				// Queries only read the hash, mesh and positions; contacts are assembled below in particle order so the result matches a serial run.
+				ClosestTriangles.SetNumUninitialized(NumQueryParticles, EAllowShrinking::No);
+				PhysicsParallelForRange(NumQueryParticles,
+					[&QueryParticles, &TriangleMeshParticle, &TriangleMesh, &SpatialHash, DetectRadiusSquared, InitialSearchRadius, this](int32 StartIdx, int32 EndIdx)
 					{
-						for (const TTriangleCollisionPoint<FSolverReal>& CollisionPoint : Result)
+						const TArray<TVec3<int32>>& Elements = TriangleMesh.GetElements();
+						for (int32 ParticleIdx = StartIdx; ParticleIdx < EndIdx; ++ParticleIdx)
 						{
-							const FSolverReal Distance = FMath::Abs(CollisionPoint.Phi);
-							ParticleConservativeBounds[ParticleMeshIdx][ParticleIdx] = FMath::Min(ParticleConservativeBounds[ParticleMeshIdx][ParticleIdx], Distance);
-							const TVector<int32, 3>& Elem = TriangleMeshes[MeshIdx]->GetElements()[CollisionPoint.Indices[1]];
-							for (int32 TriVdx = 0; TriVdx < 3; ++TriVdx)
+							FClosestTriangle& Closest = ClosestTriangles[ParticleIdx];
+							Closest.TriangleIndex = INDEX_NONE;
+							const FSolverVec3& Point = QueryParticles.GetP(ParticleIdx);
+							FSolverReal MinDistanceSquared = DetectRadiusSquared;
+							// Only the closest triangle is needed: a hit within a small radius is the global closest, since any closer
+							// triangle's bounds overlap the same box. Grow the box only when it holds no hit, to keep the candidate count low.
+							for (FSolverReal SearchRadius = InitialSearchRadius; ; SearchRadius = FMath::Min((FSolverReal)2. * SearchRadius, DetectRadius))
 							{
-								ParticleConservativeBounds[MeshIdx][Elem[TriVdx]] = FMath::Min(ParticleConservativeBounds[MeshIdx][Elem[TriVdx]], Distance);
-							}
-							if (Distance < RepulsionRadius)
-							{
-								PositionTargetIndices.Add({ Elem[0], Elem[1] ,Elem[2] });
-								PositionTargetSecondIndices.Add({ ParticleIdx });
-								PositionTargetWeights.Add({ CollisionPoint.Bary[1], CollisionPoint.Bary[2], CollisionPoint.Bary[3] });
-								PositionTargetSecondWeights.Add({ FSolverReal(1.f) });
-								FSolverReal SpringStiffness = 0.f;
-								for (int32 k = 0; k < 3; k++)
+								TAABB<FSolverReal, 3> QueryBounds(Point, Point);
+								QueryBounds.Thicken(SearchRadius);
+								MinDistanceSquared = SearchRadius < DetectRadius ? SearchRadius * SearchRadius : DetectRadiusSquared;
+								//TODO: add broad phase test
+								SpatialHash.ForEachIntersection(QueryBounds, [&](const int32 TriangleIndex)
 								{
-									SpringStiffness += CollisionPoint.Bary[k + 1] * SpringStiffnessMultiplier * SoftBodyParticles[MeshIdx].M(Elem[k]);
+									const TVec3<int32>& Elem = Elements[TriangleIndex];
+									FSolverVec3 Bary;
+									const FSolverVec3 ClosestPoint = FindClosestPointAndBaryOnTriangle(
+										TriangleMeshParticle.GetP(Elem[0]), TriangleMeshParticle.GetP(Elem[1]), TriangleMeshParticle.GetP(Elem[2]), Point, Bary);
+									const FSolverReal DistanceSquared = (Point - ClosestPoint).SizeSquared();
+									// Hash candidates come in a thread-dependent order, so ties go to the lowest triangle index to keep the result deterministic
+									if (DistanceSquared < MinDistanceSquared
+										|| (DistanceSquared == MinDistanceSquared && Closest.TriangleIndex != INDEX_NONE && TriangleIndex < Closest.TriangleIndex))
+									{
+										MinDistanceSquared = DistanceSquared;
+										Closest.TriangleIndex = TriangleIndex;
+										Closest.Bary = Bary;
+									}
+								});
+								if (Closest.TriangleIndex != INDEX_NONE || SearchRadius >= DetectRadius)
+								{
+									break;
 								}
-								SpringStiffness += SpringStiffnessMultiplier * SoftBodyParticles[ParticleMeshIdx].M(ParticleIdx);
-								PositionTargetStiffness.Add(SpringStiffness);
+							}
+							if (Closest.TriangleIndex != INDEX_NONE)
+							{
+								Closest.Distance = FMath::Sqrt(MinDistanceSquared);
 							}
 						}
+					}, OffsetGeometricContactParallelDetectionMinBatchSize, /*bForceSingleThreaded =*/ !CVarDeformableOffsetGeometricContactParallelDetection.GetValueOnAnyThread());
+
+				for (int32 ParticleIdx = 0; ParticleIdx < NumQueryParticles; ++ParticleIdx)
+				{
+					const FClosestTriangle& Closest = ClosestTriangles[ParticleIdx];
+					if (Closest.TriangleIndex == INDEX_NONE)
+					{
+						continue;
+					}
+					const FSolverReal Distance = Closest.Distance;
+					ParticleConservativeBounds[ParticleMeshIdx][ParticleIdx] = FMath::Min(ParticleConservativeBounds[ParticleMeshIdx][ParticleIdx], Distance);
+					const TVector<int32, 3>& Elem = TriangleMesh.GetElements()[Closest.TriangleIndex];
+					for (int32 TriVdx = 0; TriVdx < 3; ++TriVdx)
+					{
+						ParticleConservativeBounds[MeshIdx][Elem[TriVdx]] = FMath::Min(ParticleConservativeBounds[MeshIdx][Elem[TriVdx]], Distance);
+					}
+					if (Distance < RepulsionRadius)
+					{
+						FSolverReal SpringStiffness = 0.f;
+						for (int32 k = 0; k < 3; k++)
+						{
+							SpringStiffness += Closest.Bary[k] * SpringStiffnessMultiplier * TriangleMeshParticle.M(Elem[k]);
+						}
+						SpringStiffness += SpringStiffnessMultiplier * QueryParticles.M(ParticleIdx);
+						RepulsionContacts.Add({ Elem, Closest.Bary, ParticleIdx, SpringStiffness });
 					}
 				}
-				if (PositionTargetIndices.Num())
+				if (RepulsionContacts.Num())
 				{
-					DeformableCrossAssetConstraints->AddDynamicRepulsionConstraint(
-						MeshIdx, ParticleMeshIdx,
-						PositionTargetIndices,
-						PositionTargetWeights,
-						PositionTargetSecondIndices,
-						PositionTargetSecondWeights,
-						PositionTargetStiffness,
-						RepulsionRadius);
+					DeformableCrossAssetConstraints->AddDynamicRepulsionConstraint(MeshIdx, ParticleMeshIdx, RepulsionContacts, RepulsionRadius);
 				}
 			}
 		}

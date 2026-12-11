@@ -3,7 +3,8 @@
 #pragma once
 
 #include "ChaosUnifiedDeformableSolver/ChaosDeformableCrossAssetConstraints.h"
-#include "Chaos/PBDTriangleMeshCollisions.h"
+#include "Chaos/HierarchicalSpatialHash.h"
+#include "Chaos/TriangleMesh.h"
 
 namespace Chaos
 {
@@ -63,13 +64,22 @@ namespace Chaos::Softs
 
 		FDeformableEvolution* Evolution;
 		TArray<const ::Chaos::FTriangleMesh*> TriangleMeshes; // Soft body triangle (boundary if volumetric) meshes for collision
-		TArray<TUniquePtr<FPBDTriangleMeshCollisions>> TriangleMeshCollisions;
+		TArray<FTriangleMesh::TSpatialHashType<FSolverReal>> TriangleSpatialHashes; // Per soft body, built from P at each detection
+		TArray<FSolverVec3> HashPositions; // Scratch for building a hash, kept to avoid reallocating every detection
 		TSharedRef<FDeformableCrossAssetConstraints> DeformableCrossAssetConstraints;
 		TArray<TArray<int32>> SoftBodyContactMap; // Records soft bodies that are in contact with each soft body
-
 		static const bool bUseZeroRestLengthSpring = true; //Push-out type collision springs should be zero rest length
 		FSolverReal SpringStiffnessMultiplier = (FSolverReal)0.f;
 		FSolverReal DetectRadius = (FSolverReal)0.f;
 		FSolverReal RepulsionRadius = (FSolverReal)0.f;
+
+		struct FClosestTriangle
+		{
+			int32 TriangleIndex;
+			FSolverReal Distance;
+			FSolverVec3 Bary;
+		};
+		TArray<FClosestTriangle> ClosestTriangles; // Per query particle, kept across detections to avoid reallocating
+		TArray<FPointTriangleRepulsionContact> RepulsionContacts; // Per soft body pair, kept across detections to avoid reallocating
 	};
 }// End namespace Chaos::Softs

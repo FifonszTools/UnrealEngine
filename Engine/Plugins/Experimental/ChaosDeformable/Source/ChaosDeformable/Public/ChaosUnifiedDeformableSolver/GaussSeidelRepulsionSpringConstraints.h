@@ -2,10 +2,20 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 #pragma once
 
+#include "Containers/ArrayView.h"
 #include "ChaosUnifiedDeformableSolver/GaussSeidelCrossAssetWeakConstraints.h"
 
 namespace Chaos::Softs
 {
+	/** A source soft body triangle repelling a target soft body particle. */
+	struct FPointTriangleRepulsionContact
+	{
+		TVec3<int32> TriangleIndices;
+		FSolverVec3 Bary;
+		int32 ParticleIndex;
+		FSolverReal Stiffness;
+	};
+
 	/**
 	 * Two-stage barrier/activation function E(d):
 	 *
@@ -89,6 +99,21 @@ namespace Chaos::Softs
 			const TArray<TArray<FSolverReal>>& InSecondWeights,
 			const TArray<float>& InRepulsionRadius
 		);
+
+		// Same constraints as the array overload with the triangle as source and the particle as target, without the intermediate per-spring arrays
+		FGaussSeidelRepulsionSpringConstraints(
+			const FSolverParticlesRange& SourceParticles,
+			const FSolverParticlesRange& TargetParticles,
+			TConstArrayView<FPointTriangleRepulsionContact> Contacts,
+			FSolverReal RepulsionRadius
+		);
+
+		/** Replaces all constraints with the given contacts like the contacts constructor, reusing the allocations. */
+		void SetContacts(
+			const FSolverParticlesRange& SourceParticles,
+			const FSolverParticlesRange& TargetParticles,
+			TConstArrayView<FPointTriangleRepulsionContact> Contacts,
+			FSolverReal RepulsionRadius);
 
 #if CHAOS_DEBUG_DRAW
 		/** Repulsion constraints are semantically collision regardless of the base class's InitialWCSize partitioning. */

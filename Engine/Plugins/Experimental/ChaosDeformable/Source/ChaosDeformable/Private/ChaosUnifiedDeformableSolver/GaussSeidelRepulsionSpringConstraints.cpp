@@ -33,6 +33,60 @@ namespace Chaos::Softs
 		ComputeInitialWCData(SourceParticles, TargetParticles);
 	}
 
+	FGaussSeidelRepulsionSpringConstraints::FGaussSeidelRepulsionSpringConstraints(
+		const FSolverParticlesRange& SourceParticles,
+		const FSolverParticlesRange& TargetParticles,
+		TConstArrayView<FPointTriangleRepulsionContact> Contacts,
+		const FSolverReal RepulsionRadius
+	) : FGaussSeidelCrossAssetSpringConstraints(
+		SourceParticles, TargetParticles, TArray<TArray<int32>>(), TArray<TArray<FSolverReal>>(), TArray<FSolverReal>(), TArray<TArray<int32>>(), TArray<TArray<FSolverReal>>(),
+		/*bIsAnisotropic = */false,
+		/*bIsZeroRestLength = */false,
+		/*bRunComputeInitialWCData = */false)
+	{
+		SetContacts(SourceParticles, TargetParticles, Contacts, RepulsionRadius);
+	}
+
+	void FGaussSeidelRepulsionSpringConstraints::SetContacts(
+		const FSolverParticlesRange& SourceParticles,
+		const FSolverParticlesRange& TargetParticles,
+		TConstArrayView<FPointTriangleRepulsionContact> Contacts,
+		const FSolverReal RepulsionRadius)
+	{
+		const int32 NumContacts = Contacts.Num();
+		ConstraintsData.Resize(NumContacts);
+		Barriers.Reset(NumContacts);
+		TArray<int32> TriangleIndices;
+		TriangleIndices.SetNumUninitialized(3);
+		TArray<FSolverReal> TriangleWeights;
+		TriangleWeights.SetNumUninitialized(3);
+		TArray<int32> ParticleIndices;
+		ParticleIndices.SetNumUninitialized(1);
+		const TArray<FSolverReal> ParticleWeights = { (FSolverReal)1. };
+		for (int32 ContactIdx = 0; ContactIdx < NumContacts; ++ContactIdx)
+		{
+			const FPointTriangleRepulsionContact& Contact = Contacts[ContactIdx];
+			ParticleIndices[0] = Contact.ParticleIndex;
+			for (int32 LocalIdx = 0; LocalIdx < 3; ++LocalIdx)
+			{
+				TriangleIndices[LocalIdx] = Contact.TriangleIndices[LocalIdx];
+				TriangleWeights[LocalIdx] = Contact.Bary[LocalIdx];
+			}
+			ConstraintsData.SetIndices(ContactIdx, TriangleIndices);
+			ConstraintsData.SetSecondIndices(ContactIdx, ParticleIndices);
+			ConstraintsData.SetWeights(ContactIdx, TriangleWeights);
+			ConstraintsData.SetSecondWeights(ContactIdx, ParticleWeights);
+			ConstraintsData.SetStiffness(ContactIdx, Contact.Stiffness);
+			ConstraintsData.SetIsAnisotropic(ContactIdx, false);
+			ConstraintsData.SetNormal(ContactIdx, TVec3<FSolverReal>((FSolverReal)0.));
+			ConstraintsData.SetIsZeroRestLength(ContactIdx, false);
+			ConstraintsData.SetRestLength(ContactIdx, (FSolverReal)0.);
+			Barriers.Emplace(FTwoStageBarrier(Contact.Stiffness, RepulsionRadius));
+		}
+
+		ComputeInitialWCData(SourceParticles, TargetParticles);
+	}
+
 	void FGaussSeidelRepulsionSpringConstraints::SetConstraintsRestLengthInternal(const FSolverParticlesRange& InParticles, const FSolverParticlesRange& InSecondParticles)
 	{
 		for (int32 ConstraintIdx = 0; ConstraintIdx < ConstraintsData.Size(); ++ConstraintIdx)

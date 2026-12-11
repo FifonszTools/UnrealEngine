@@ -68,6 +68,12 @@ namespace Chaos
 			const TArray<FSolverReal>& SpringStiffness,
 			FSolverReal DetectRadius);
 
+		void AddDynamicRepulsionConstraint(
+			int32 SourceSoftBodyId,
+			int32 TargetSoftBodyId,
+			TConstArrayView<Softs::FPointTriangleRepulsionContact> Contacts,
+			FSolverReal RepulsionRadius);
+
 		void InitializeGSTransientColor();
 
 		// GSMain::Init wipes transient topology; lambdas + tracking survive. Re-seed topology
@@ -90,6 +96,8 @@ namespace Chaos
 		friend class Softs::FCrossAssetDynamicSpringConstraintCreator;
 
 		void ClearDynamicConstraintRules();
+		bool HasGSMainConstraints(int32 SourceSoftBodyId, int32 TargetSoftBodyId) const;
+		void AddGSDynamicRepulsionConstraint(int32 SourceSoftBodyId, int32 TargetSoftBodyId, const TSharedRef<Softs::FGaussSeidelRepulsionSpringConstraints>& GSDynamicRepulsionWeakConstraint);
 		void AddPostInitialGuessCrossAssetInitRule(Softs::FDeformableEvolution::CrossAssetInitFunc&& Rule);
 		void AddPerIterationPBDCrossAssetDynamicConstraintRule(int32 SourceSoftBodyId, int32 TargetSoftBodyId, Softs::FDeformableEvolution::PBDCrossAssetConstraintRuleFunc&& Rule);
 
@@ -116,6 +124,8 @@ namespace Chaos
 		TArray<TPair<int32, int32>> DynamicRepulsionWeakConstraintsSoftBodyIds;
 		TArray<TSharedRef<Softs::FGaussSeidelRepulsionSpringConstraints>> GSDynamicRepulsionWeakConstraints; // collision constraints
 		TArray<TPair<int32, int32>> GSDynamicRepulsionWeakConstraintsSoftBodyIds;
+		// Cleared collision constraints per (source, target) soft body pair, refilled at the next detection to reuse their allocations
+		TMap<TPair<int32, int32>, TSharedPtr<Softs::FGaussSeidelRepulsionSpringConstraints>> GSDynamicRepulsionWeakConstraintsPool;
 		bool bUseGSRules = false;
 	};
 } // namespace Chaos

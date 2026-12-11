@@ -56,8 +56,9 @@ namespace Chaos::Softs
 
 		const TArray<TArray<int32>>& GetTargetStaticConstraintArrays(const TArray<TArray<int32>>*& OutIncidentElements, const TArray<TArray<int32>>*& OutIncidentElementsLocal) const
 		{
-			OutIncidentElements = &NoCollisionWCSecondIncidentElements;
-			OutIncidentElementsLocal = &NoCollisionWCSecondIncidentElementsLocal;
+			// No collision constraints are ever added to the cross asset springs, so the live arrays are the static ones
+			OutIncidentElements = &WCSecondIncidentElements;
+			OutIncidentElementsLocal = &WCSecondIncidentElementsLocal;
 			return NoCollisionSecondConstraints;
 		}
 
@@ -89,20 +90,20 @@ namespace Chaos::Softs
 	private:
 		virtual void ComputeIncidentElements() override;
 
-		virtual void SetNoCollisionData() override;
-
 		template<bool bComputeSource>
 		void ComputeNodalWeights(const FSolverParticlesRange& Particles, TArray<TArray<FSolverReal>>& OutNodalWeights)
 		{
-			OutNodalWeights.Init({}, Particles.Size());
 			const TArray<TArray<int32>>& InWCIncidentElements = bComputeSource ? WCIncidentElements : WCSecondIncidentElements;
 			const TArray<TArray<int32>>& InWCIncidentElementsLocal = bComputeSource ? WCIncidentElementsLocal : WCSecondIncidentElementsLocal;
 
-			for (int32 Vdx = 0; Vdx < InWCIncidentElements.Num(); ++Vdx)
+			// Rewritten in place to keep the row allocations, since the nodal weights are recomputed at every init and collision detection
+			OutNodalWeights.SetNum(Particles.Size());
+			for (int32 Vdx = 0; Vdx < OutNodalWeights.Num(); ++Vdx)
 			{
-				if (InWCIncidentElements[Vdx].Num() > 0)
+				OutNodalWeights[Vdx].Reset();
+				if (InWCIncidentElements.IsValidIndex(Vdx) && InWCIncidentElements[Vdx].Num() > 0)
 				{
-					OutNodalWeights[Vdx].Init(FSolverReal(0), 6);
+					OutNodalWeights[Vdx].AddZeroed(6);
 					for (int32 LocalIdx = 0; LocalIdx < InWCIncidentElements[Vdx].Num(); LocalIdx++)
 					{
 						const int32 ConstraintIndex = InWCIncidentElements[Vdx][LocalIdx];
@@ -146,10 +147,7 @@ namespace Chaos::Softs
 		TArray<TArray<int32>> WCSecondIncidentElements;
 		TArray<TArray<int32>> WCSecondIncidentElementsLocal;
 
-		TArray<TArray<FSolverReal>> NoCollisionSecondNodalWeights;
 		TArray<TArray<int32>> NoCollisionSecondConstraints;
-		TArray<TArray<int32>> NoCollisionWCSecondIncidentElements;
-		TArray<TArray<int32>> NoCollisionWCSecondIncidentElementsLocal;
 	};
 }// End namespace Chaos::Softs
 

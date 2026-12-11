@@ -76,6 +76,7 @@ void FDeformableCrossAssetConstraints::DropDynamicConstraints()
 		return;
 	}
 	ClearDynamicConstraintRules();
+	GSDynamicRepulsionWeakConstraintsPool.Empty();
 	Evolution->RequireCollisionDetection();
 }
 
@@ -105,8 +106,12 @@ void FDeformableCrossAssetConstraints::ClearDynamicConstraintRules()
 					}
 				}
 			}
-			GSDynamicRepulsionWeakConstraints.Empty();
-			GSDynamicRepulsionWeakConstraintsSoftBodyIds.Empty();
+			for (int32 ConstraintIdx = 0; ConstraintIdx < GSDynamicRepulsionWeakConstraints.Num(); ++ConstraintIdx)
+			{
+				GSDynamicRepulsionWeakConstraintsPool.Add(GSDynamicRepulsionWeakConstraintsSoftBodyIds[ConstraintIdx], GSDynamicRepulsionWeakConstraints[ConstraintIdx]);
+			}
+			GSDynamicRepulsionWeakConstraints.Reset();
+			GSDynamicRepulsionWeakConstraintsSoftBodyIds.Reset();
 		}
 		else
 		{
@@ -149,60 +154,14 @@ void FDeformableCrossAssetConstraints::AddDynamicRepulsionConstraint(
 
 	if (bUseGSRules)
 	{
-		TSharedPtr<FDeformableSoftBodyConstraints>* const SourceDeformableConstraint = DeformableConstraints.Find(SourceSoftBodyId);
-		TSharedPtr<FDeformableSoftBodyConstraints>* const TargetDeformableConstraint = DeformableConstraints.Find(TargetSoftBodyId);
-		if (!SourceDeformableConstraint || !TargetDeformableConstraint)
+		if (HasGSMainConstraints(SourceSoftBodyId, TargetSoftBodyId))
 		{
-			return;
+			AddGSDynamicRepulsionConstraint(SourceSoftBodyId, TargetSoftBodyId, MakeShared<Softs::FGaussSeidelRepulsionSpringConstraints>(
+				Evolution->GetSoftBodyParticlesRange(SourceSoftBodyId),
+				Evolution->GetSoftBodyParticlesRange(TargetSoftBodyId),
+				SpringIndices, SpringWeights, SpringStiffness, SpringSecondIndices,
+				SpringSecondWeights, RepulsionRadius));
 		}
-		const TSharedPtr<FGaussSeidelMainConstraints> SourceGSMainConstraint = (*SourceDeformableConstraint)->GetGSMainConstraint();
-		const TSharedPtr<FGaussSeidelMainConstraints> TargetGSMainConstraint = (*TargetDeformableConstraint)->GetGSMainConstraint();
-		if (!SourceGSMainConstraint || !TargetGSMainConstraint)
-		{
-			return;
-		}
-
-		TSharedRef<Softs::FGaussSeidelRepulsionSpringConstraints> GSDynamicRepulsionWeakConstraint = MakeShared<Softs::FGaussSeidelRepulsionSpringConstraints>(
-			Evolution->GetSoftBodyParticlesRange(SourceSoftBodyId),
-			Evolution->GetSoftBodyParticlesRange(TargetSoftBodyId),
-			SpringIndices, SpringWeights, SpringStiffness, SpringSecondIndices,
-			SpringSecondWeights, RepulsionRadius);
-		GSDynamicRepulsionWeakConstraints.Add(GSDynamicRepulsionWeakConstraint);
-		GSDynamicRepulsionWeakConstraintsSoftBodyIds.Add(TPair<int32, int32>(SourceSoftBodyId, TargetSoftBodyId));
-
-		const int32 SourceDynamicIndex = SourceGSMainConstraint->AddTransientConstraintResidualAndHessianRange(1);
-		SourceGSMainConstraint->TransientConstraintResidualAndHessian()[SourceDynamicIndex] = [GSDynamicRepulsionWeakConstraint, Evolution = this->Evolution, SourceSoftBodyId, TargetSoftBodyId](const FSolverParticlesRange& Particles, const int32 ConstraintIndex, const int32 ConstraintIndexLocal, const FSolverReal Dt, TVec3<FSolverReal>& ParticleResidual, Chaos::PMatrix<FSolverReal, 3, 3>& ParticleHessian)
-			{
-				GSDynamicRepulsionWeakConstraint->AddSourceWCResidual(Evolution->GetSoftBodyParticlesRange(SourceSoftBodyId), Evolution->GetSoftBodyParticlesRange(TargetSoftBodyId), ConstraintIndex, ConstraintIndexLocal, Dt, ParticleResidual);
-			};
-
-		const int32 SourcePerNodeIndex = SourceGSMainConstraint->AddTransientPerNodeHessianRange(1);
-		SourceGSMainConstraint->TransientPerNodeHessian()[SourcePerNodeIndex] = [GSDynamicRepulsionWeakConstraint](const int32 p, const FSolverReal Dt, Chaos::PMatrix<FSolverReal, 3, 3>& ParticleHessian)
-			{
-				GSDynamicRepulsionWeakConstraint->AddSourceWCHessian(p, Dt, ParticleHessian);
-			};
-
-		const int32 TargetDynamicIndex = TargetGSMainConstraint->AddTransientConstraintResidualAndHessianRange(1);
-		TargetGSMainConstraint->TransientConstraintResidualAndHessian()[TargetDynamicIndex] = [GSDynamicRepulsionWeakConstraint, Evolution = this->Evolution, SourceSoftBodyId, TargetSoftBodyId](const FSolverParticlesRange& Particles, const int32 ConstraintIndex, const int32 ConstraintIndexLocal, const FSolverReal Dt, TVec3<FSolverReal>& ParticleResidual, Chaos::PMatrix<FSolverReal, 3, 3>& ParticleHessian)
-			{
-				GSDynamicRepulsionWeakConstraint->AddTargetWCResidual(Evolution->GetSoftBodyParticlesRange(SourceSoftBodyId), Evolution->GetSoftBodyParticlesRange(TargetSoftBodyId), ConstraintIndex, ConstraintIndexLocal, Dt, ParticleResidual);
-			};
-
-		const int32 TargetPerNodeIndex = TargetGSMainConstraint->AddTransientPerNodeHessianRange(1);
-		TargetGSMainConstraint->TransientPerNodeHessian()[TargetPerNodeIndex] = [GSDynamicRepulsionWeakConstraint](const int32 p, const FSolverReal Dt, Chaos::PMatrix<FSolverReal, 3, 3>& ParticleHessian)
-			{
-				GSDynamicRepulsionWeakConstraint->AddTargetWCHessian(p, Dt, ParticleHessian);
-			};
-		// Init GS transient constraint
-		// Note: all static constraints for repulsion springs are considered transient
-		const TArray<TArray<int32>>* SourceStaticIncidentElements = nullptr;
-		const TArray<TArray<int32>>* SourceStaticIncidentElementsLocal = nullptr;
-		const TArray<TArray<int32>>& SourceStaticConstraints = GSDynamicRepulsionWeakConstraint->GetSourceStaticConstraintArrays(SourceStaticIncidentElements, SourceStaticIncidentElementsLocal);
-		SourceGSMainConstraint->AddTransientConstraints(SourceStaticConstraints, *SourceStaticIncidentElements, *SourceStaticIncidentElementsLocal);
-		const TArray<TArray<int32>>* TargetStaticIncidentElements = nullptr;
-		const TArray<TArray<int32>>* TargetStaticIncidentElementsLocal = nullptr;
-		const TArray<TArray<int32>>& TargetStaticConstraints = GSDynamicRepulsionWeakConstraint->GetTargetStaticConstraintArrays(TargetStaticIncidentElements, TargetStaticIncidentElementsLocal);
-		TargetGSMainConstraint->AddTransientConstraints(TargetStaticConstraints, *TargetStaticIncidentElements, *TargetStaticIncidentElementsLocal);
 	}
 	else
 	{
@@ -219,6 +178,103 @@ void FDeformableCrossAssetConstraints::AddDynamicRepulsionConstraint(
 				DynamicRepulsionWeakConstraint->ApplyInParallel(Particles, SecondParticles, Dt);
 			});
 	}
+}
+
+void FDeformableCrossAssetConstraints::AddDynamicRepulsionConstraint(
+	int32 SourceSoftBodyId,
+	int32 TargetSoftBodyId,
+	TConstArrayView<Softs::FPointTriangleRepulsionContact> Contacts,
+	FSolverReal RepulsionRadius)
+{
+	using namespace Softs;
+	if (bUseGSRules)
+	{
+		if (HasGSMainConstraints(SourceSoftBodyId, TargetSoftBodyId))
+		{
+			const FSolverParticlesRange SourceParticles = Evolution->GetSoftBodyParticlesRange(SourceSoftBodyId);
+			const FSolverParticlesRange TargetParticles = Evolution->GetSoftBodyParticlesRange(TargetSoftBodyId);
+			TSharedPtr<FGaussSeidelRepulsionSpringConstraints> GSDynamicRepulsionWeakConstraint;
+			if (GSDynamicRepulsionWeakConstraintsPool.RemoveAndCopyValue(TPair<int32, int32>(SourceSoftBodyId, TargetSoftBodyId), GSDynamicRepulsionWeakConstraint))
+			{
+				GSDynamicRepulsionWeakConstraint->SetContacts(SourceParticles, TargetParticles, Contacts, RepulsionRadius);
+			}
+			else
+			{
+				GSDynamicRepulsionWeakConstraint = MakeShared<FGaussSeidelRepulsionSpringConstraints>(SourceParticles, TargetParticles, Contacts, RepulsionRadius);
+			}
+			AddGSDynamicRepulsionConstraint(SourceSoftBodyId, TargetSoftBodyId, GSDynamicRepulsionWeakConstraint.ToSharedRef());
+		}
+		return;
+	}
+
+	TArray<TArray<int32>> SpringIndices, SpringSecondIndices;
+	TArray<TArray<FSolverReal>> SpringWeights, SpringSecondWeights;
+	TArray<FSolverReal> SpringStiffness;
+	SpringIndices.Reserve(Contacts.Num());
+	SpringSecondIndices.Reserve(Contacts.Num());
+	SpringWeights.Reserve(Contacts.Num());
+	SpringSecondWeights.Reserve(Contacts.Num());
+	SpringStiffness.Reserve(Contacts.Num());
+	for (const FPointTriangleRepulsionContact& Contact : Contacts)
+	{
+		SpringIndices.Add({ Contact.TriangleIndices[0], Contact.TriangleIndices[1], Contact.TriangleIndices[2] });
+		SpringSecondIndices.Add({ Contact.ParticleIndex });
+		SpringWeights.Add({ Contact.Bary[0], Contact.Bary[1], Contact.Bary[2] });
+		SpringSecondWeights.Add({ (FSolverReal)1. });
+		SpringStiffness.Add(Contact.Stiffness);
+	}
+	AddDynamicRepulsionConstraint(SourceSoftBodyId, TargetSoftBodyId, SpringIndices, SpringWeights, SpringSecondIndices, SpringSecondWeights, SpringStiffness, RepulsionRadius);
+}
+
+bool FDeformableCrossAssetConstraints::HasGSMainConstraints(int32 SourceSoftBodyId, int32 TargetSoftBodyId) const
+{
+	const TSharedPtr<FDeformableSoftBodyConstraints>* const SourceDeformableConstraint = DeformableConstraints.Find(SourceSoftBodyId);
+	const TSharedPtr<FDeformableSoftBodyConstraints>* const TargetDeformableConstraint = DeformableConstraints.Find(TargetSoftBodyId);
+	return SourceDeformableConstraint && TargetDeformableConstraint
+		&& (*SourceDeformableConstraint)->GetGSMainConstraint() && (*TargetDeformableConstraint)->GetGSMainConstraint();
+}
+
+void FDeformableCrossAssetConstraints::AddGSDynamicRepulsionConstraint(int32 SourceSoftBodyId, int32 TargetSoftBodyId, const TSharedRef<Softs::FGaussSeidelRepulsionSpringConstraints>& GSDynamicRepulsionWeakConstraint)
+{
+	using namespace Softs;
+	const TSharedPtr<FGaussSeidelMainConstraints> SourceGSMainConstraint = DeformableConstraints.FindChecked(SourceSoftBodyId)->GetGSMainConstraint();
+	const TSharedPtr<FGaussSeidelMainConstraints> TargetGSMainConstraint = DeformableConstraints.FindChecked(TargetSoftBodyId)->GetGSMainConstraint();
+	GSDynamicRepulsionWeakConstraints.Add(GSDynamicRepulsionWeakConstraint);
+	GSDynamicRepulsionWeakConstraintsSoftBodyIds.Add(TPair<int32, int32>(SourceSoftBodyId, TargetSoftBodyId));
+
+	const int32 SourceDynamicIndex = SourceGSMainConstraint->AddTransientConstraintResidualAndHessianRange(1);
+	SourceGSMainConstraint->TransientConstraintResidualAndHessian()[SourceDynamicIndex] = [GSDynamicRepulsionWeakConstraint, Evolution = this->Evolution, SourceSoftBodyId, TargetSoftBodyId](const FSolverParticlesRange& Particles, const int32 ConstraintIndex, const int32 ConstraintIndexLocal, const FSolverReal Dt, TVec3<FSolverReal>& ParticleResidual, Chaos::PMatrix<FSolverReal, 3, 3>& ParticleHessian)
+		{
+			GSDynamicRepulsionWeakConstraint->AddSourceWCResidual(Evolution->GetSoftBodyParticlesRange(SourceSoftBodyId), Evolution->GetSoftBodyParticlesRange(TargetSoftBodyId), ConstraintIndex, ConstraintIndexLocal, Dt, ParticleResidual);
+		};
+
+	const int32 SourcePerNodeIndex = SourceGSMainConstraint->AddTransientPerNodeHessianRange(1);
+	SourceGSMainConstraint->TransientPerNodeHessian()[SourcePerNodeIndex] = [GSDynamicRepulsionWeakConstraint](const int32 p, const FSolverReal Dt, Chaos::PMatrix<FSolverReal, 3, 3>& ParticleHessian)
+		{
+			GSDynamicRepulsionWeakConstraint->AddSourceWCHessian(p, Dt, ParticleHessian);
+		};
+
+	const int32 TargetDynamicIndex = TargetGSMainConstraint->AddTransientConstraintResidualAndHessianRange(1);
+	TargetGSMainConstraint->TransientConstraintResidualAndHessian()[TargetDynamicIndex] = [GSDynamicRepulsionWeakConstraint, Evolution = this->Evolution, SourceSoftBodyId, TargetSoftBodyId](const FSolverParticlesRange& Particles, const int32 ConstraintIndex, const int32 ConstraintIndexLocal, const FSolverReal Dt, TVec3<FSolverReal>& ParticleResidual, Chaos::PMatrix<FSolverReal, 3, 3>& ParticleHessian)
+		{
+			GSDynamicRepulsionWeakConstraint->AddTargetWCResidual(Evolution->GetSoftBodyParticlesRange(SourceSoftBodyId), Evolution->GetSoftBodyParticlesRange(TargetSoftBodyId), ConstraintIndex, ConstraintIndexLocal, Dt, ParticleResidual);
+		};
+
+	const int32 TargetPerNodeIndex = TargetGSMainConstraint->AddTransientPerNodeHessianRange(1);
+	TargetGSMainConstraint->TransientPerNodeHessian()[TargetPerNodeIndex] = [GSDynamicRepulsionWeakConstraint](const int32 p, const FSolverReal Dt, Chaos::PMatrix<FSolverReal, 3, 3>& ParticleHessian)
+		{
+			GSDynamicRepulsionWeakConstraint->AddTargetWCHessian(p, Dt, ParticleHessian);
+		};
+	// Init GS transient constraint
+	// Note: all static constraints for repulsion springs are considered transient
+	const TArray<TArray<int32>>* SourceStaticIncidentElements = nullptr;
+	const TArray<TArray<int32>>* SourceStaticIncidentElementsLocal = nullptr;
+	const TArray<TArray<int32>>& SourceStaticConstraints = GSDynamicRepulsionWeakConstraint->GetSourceStaticConstraintArrays(SourceStaticIncidentElements, SourceStaticIncidentElementsLocal);
+	SourceGSMainConstraint->AddTransientConstraints(SourceStaticConstraints, *SourceStaticIncidentElements, *SourceStaticIncidentElementsLocal);
+	const TArray<TArray<int32>>* TargetStaticIncidentElements = nullptr;
+	const TArray<TArray<int32>>* TargetStaticIncidentElementsLocal = nullptr;
+	const TArray<TArray<int32>>& TargetStaticConstraints = GSDynamicRepulsionWeakConstraint->GetTargetStaticConstraintArrays(TargetStaticIncidentElements, TargetStaticIncidentElementsLocal);
+	TargetGSMainConstraint->AddTransientConstraints(TargetStaticConstraints, *TargetStaticIncidentElements, *TargetStaticIncidentElementsLocal);
 }
 
 void FDeformableCrossAssetConstraints::InitializeGSTransientColor()
