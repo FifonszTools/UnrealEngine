@@ -50,6 +50,12 @@ public:
 					FStringView EngineRoot, FStringView ProjectRoot,
 					FStringView ProjectFilePath);
 	UE_API bool TryCreateOplog(FStringView InProjectId, FStringView InOplogId, FStringView InOplogLifetimeMarkerPath);
+	/**
+	 * Open the existing oplog InOplogId of project InProjectId for reads and AppendOp, for a tool that adds ops to a
+	 * cooked oplog. Creates neither the project nor the oplog: returns false, without logging, when either is missing
+	 * or the server does not answer.
+	 */
+	UE_API bool TryOpenOplog(FStringView InProjectId, FStringView InOplogId);
 	UE_API bool TryDeleteOplog(FStringView InProjectId, FStringView InOplogId);
 
 	/**
@@ -130,6 +136,8 @@ private:
 	bool Delete(Zen::FZenHttpRequest& Request, FStringView Uri);
 	/** Reads /prj/<project>/oplog/<oplog> and, on success, points TempDirPath at that oplog's temp directory. */
 	bool TryReadOplogInfo(Zen::FZenHttpRequest& Request, FStringView InProjectId, FStringView InOplogId, bool bLogFailure);
+	/** Points the project, oplog and op entry paths at InProjectId/InOplogId. */
+	void SetOplogPaths(FStringView InProjectId, FStringView InOplogId);
 	enum class EGroupRpcRetry : uint8
 	{
 		/** Also the routing 404 of a starting server: in both cases the request was never applied. */

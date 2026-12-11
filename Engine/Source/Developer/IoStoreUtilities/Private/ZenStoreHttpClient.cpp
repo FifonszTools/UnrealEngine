@@ -183,16 +183,36 @@ FZenStoreHttpClient::TryCreateProject(FStringView InProjectId,
 		}
 	}
 
-	ProjectPath = WriteToString<128>("/prj/", InProjectId);
-	OplogPath = WriteToString<128>("/prj/", InProjectId, "/oplog/", InOplogId);
-	OplogRpcPath = WriteToAnsiString<128>("/prj/", InProjectId, "/oplog/", InOplogId, "/rpc");
-	OplogNewEntryPath = WriteToString<128>("/prj/", InProjectId, "/oplog/", InOplogId, "/new");
-	OplogPrepNewEntryPath = WriteToString<128>("/prj/", InProjectId, "/oplog/", InOplogId, "/prep");
+	SetOplogPaths(InProjectId, InOplogId);
 
 	bAllowRead = true;
 	bAllowEdit = true;
 
 	return bConnectionSucceeded;
+}
+
+void FZenStoreHttpClient::SetOplogPaths(FStringView InProjectId, FStringView InOplogId)
+{
+	ProjectPath = WriteToString<128>("/prj/", InProjectId);
+	OplogPath = WriteToString<128>("/prj/", InProjectId, "/oplog/", InOplogId);
+	OplogRpcPath = WriteToAnsiString<128>("/prj/", InProjectId, "/oplog/", InOplogId, "/rpc");
+	OplogNewEntryPath = WriteToString<128>("/prj/", InProjectId, "/oplog/", InOplogId, "/new");
+	OplogPrepNewEntryPath = WriteToString<128>("/prj/", InProjectId, "/oplog/", InOplogId, "/prep");
+}
+
+bool FZenStoreHttpClient::TryOpenOplog(FStringView InProjectId, FStringView InOplogId)
+{
+	UE::Zen::FZenScopedRequestPtr Request(RequestPool.Get(), false /* bLogErrors */);
+	if (!TryReadOplogInfo(*Request, InProjectId, InOplogId, false /* bLogFailure */))
+	{
+		return false;
+	}
+
+	SetOplogPaths(InProjectId, InOplogId);
+	bConnectionSucceeded = true;
+	bAllowRead = true;
+	bAllowEdit = true;
+	return true;
 }
 
 bool FZenStoreHttpClient::TryDeleteOplog(FStringView InProjectId, FStringView InOplogId)
@@ -1793,6 +1813,11 @@ bool FZenStoreHttpClient::TryDeleteOplog(FStringView InProjectId, FStringView In
 }
 
 bool FZenStoreHttpClient::TryCreateOplog(FStringView InProjectId, FStringView InOplogId, FStringView InOplogLifetimeMarkerPath)
+{
+	return false;
+}
+
+bool FZenStoreHttpClient::TryOpenOplog(FStringView InProjectId, FStringView InOplogId)
 {
 	return false;
 }
