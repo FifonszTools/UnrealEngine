@@ -623,49 +623,15 @@ NIAGARA_API bool UNiagaraDataInterfaceRenderTarget2D::SimCacheWriteFrame(UObject
 	if (InstanceData_GT->TargetTexture)
 	{
 		const FNiagaraDataInterfaceProxyRenderTarget2DProxy* RT_Proxy = GetProxyAs<FNiagaraDataInterfaceProxyRenderTarget2DProxy>();
-		const FTextureRenderTargetResource* RT_TargetTexture = InstanceData_GT->TargetTexture->GameThread_GetRenderTargetResource();
 
 		TArray<uint8> TextureData;
-		ENQUEUE_RENDER_COMMAND(NDIRenderTargetVolumeRead)
+		ENQUEUE_RENDER_COMMAND(NDIRenderTarget2DRead)
 		(
-			[RT_Proxy, RT_InstanceID = SystemInstance->GetId(), RT_TargetTexture, RT_TextureData = &TextureData, RT_VolumeResolution = InstanceData_GT->Size](FRHICommandListImmediate& RHICmdList)
+			[RT_Proxy, RT_InstanceID = SystemInstance->GetId(), RT_TextureData = &TextureData](FRHICommandListImmediate& RHICmdList)
 			{
 				if (const FRenderTarget2DRWInstanceData_RenderThread* InstanceData_RT = RT_Proxy->SystemInstancesToProxyData_RT.Find(RT_InstanceID))
 				{
-					RHICmdList.Transition(FRHITransitionInfo(InstanceData_RT->TextureRHI, ERHIAccess::SRVMask, ERHIAccess::CopySrc));
-
-					FRHIGPUTextureReadback RenderTargetReadback("ReadRTTexture");
-
-					RenderTargetReadback.EnqueueCopy(RHICmdList, InstanceData_RT->TextureRHI, FIntVector(0, 0, 0), 0, FIntVector(RT_VolumeResolution.X, RT_VolumeResolution.Y, 1));
-
-					// Sync the GPU. Unfortunately we can't use the fences because not all RHIs implement them yet.
-					constexpr bool bFlushResources = true;
-					RHICmdList.SubmitAndBlockUntilGPUIdle(bFlushResources);
-
-					//Lock the readback staging texture
-					int32 RowPitchInPixels;
-					int32 BufferHeight;
-					const uint8* LockedData = (const uint8*)RenderTargetReadback.Lock(RowPitchInPixels, &BufferHeight);
-
-					uint32 BlockBytes = GPixelFormats[InstanceData_RT->TextureRHI->GetFormat()].BlockBytes;
-					int32 Count = InstanceData_RT->Size.X * InstanceData_RT->Size.Y * BlockBytes;
-					RT_TextureData->AddUninitialized(Count);
-
-					const uint8* SliceStart = LockedData;
-
-					const uint8* RowStart = SliceStart;
-					for (int32 Y = 0; Y < InstanceData_RT->Size.Y; ++Y)
-					{
-						int32 Offset = 0 + Y * InstanceData_RT->Size.X;
-						FMemory::Memcpy(RT_TextureData->GetData() + Offset * BlockBytes, RowStart, BlockBytes * InstanceData_RT->Size.X);
-
-						RowStart += RowPitchInPixels * BlockBytes;
-					}
-										
-					//Unlock the staging texture
-					RenderTargetReadback.Unlock();
-
-					RHICmdList.Transition(FRHITransitionInfo(InstanceData_RT->TextureRHI, ERHIAccess::CopySrc, ERHIAccess::SRVMask));
+					UNDIRenderTargetSimCacheData::ReadbackTexture_RenderThread(RHICmdList, InstanceData_RT->TextureRHI, FIntVector(InstanceData_RT->Size.X, InstanceData_RT->Size.Y, 1), *RT_TextureData);
 				}
 			}
 		);

@@ -76,6 +76,7 @@
 #include "DataInterface/NiagaraDataInterfaceDynamicMesh.h"
 #include "DataInterface/NiagaraDataInterfaceMemoryBuffer.h"
 #include "DataInterface/NiagaraDataInterfaceSimpleCounter.h"
+#include "NiagaraDataInterfaceGrid2DCollection.h"
 #include "NiagaraDataInterfaceRenderTarget2D.h"
 #include "NiagaraDataInterfaceRenderTargetVolume.h"
 
@@ -1772,6 +1773,7 @@ void FNiagaraEditorModule::StartupModule()
 	RegisterDataInterfaceCacheVisualizer(UNiagaraDataInterfaceDataChannelWrite::StaticClass(), MakeShared<FNiagaraDataChannelSimCacheVisualizer>());
 	RegisterDataInterfaceCacheVisualizer(UNiagaraDataInterfaceDynamicMesh::StaticClass(), MakeShared<FNiagaraDynamicMeshSimCacheVisualizer>());
 	RegisterDataInterfaceCacheVisualizer(UNiagaraDataInterfaceMemoryBuffer::StaticClass(), MakeShared<FNiagaraMemoryBufferSimCacheVisualizer>());
+	RegisterDataInterfaceCacheVisualizer(UNiagaraDataInterfaceGrid2DCollection::StaticClass(), MakeShared<FNiagaraRenderTargetSimCacheVisualizer>());
 	RegisterDataInterfaceCacheVisualizer(UNiagaraDataInterfaceRenderTarget2D::StaticClass(), MakeShared<FNiagaraRenderTargetSimCacheVisualizer>());
 	RegisterDataInterfaceCacheVisualizer(UNiagaraDataInterfaceRenderTargetVolume::StaticClass(), MakeShared<FNiagaraRenderTargetVolumeSimCacheVisualizer>());
 	RegisterDataInterfaceCacheVisualizer(UNiagaraDataInterfaceSimpleCounter::StaticClass(), MakeShared<FNiagaraSimpleCounterSimCacheVisualizer>());

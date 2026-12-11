@@ -9,7 +9,10 @@
 #include "Misc/Paths.h"
 #include "ImageCoreUtils.h"
 #include "ImageUtils.h"
+#include "RenderGraphBuilder.h"
+#include "RenderGraphUtils.h"
 #include "RHIGlobals.h"
+#include "RHIGPUReadback.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(NDIRenderTargetSimCacheData)
 
@@ -19,41 +22,144 @@ namespace NDIRenderTargetSimCacheDataPrivate
 	{
 		switch (Format)
 		{
-			case PF_FloatRGBA:		return true;
+			case PF_FloatRGBA:
 			case PF_G16R16F:
-			case PF_G16R16F_FILTER:	return true;
-			default:				return false;
+			case PF_G16R16F_FILTER:
+			case PF_R16F:
+			case PF_R16F_FILTER:
+			case PF_R32_FLOAT:
+			case PF_G32R32F:
+			case PF_A32B32G32R32F:
+			case PF_G8:
+			case PF_R8:
+			case PF_R8G8:
+			case PF_R8G8B8A8:
+			case PF_B8G8R8A8:
+				return true;
+			default:
+				return false;
 		}
 	}
 
 	FLinearColor ConvertPixel(const uint8* SourceData, EPixelFormat Format)
 	{
-		FLinearColor Color;
+		auto ReadHalf = [SourceData](int32 Index) -> float { return *reinterpret_cast<const FFloat16*>(SourceData + Index * 2); };
+		auto ReadFloat = [SourceData](int32 Index) -> float { return *reinterpret_cast<const float*>(SourceData + Index * 4); };
+		auto ReadUNorm = [SourceData](int32 Index) -> float { return float(SourceData[Index]) / 255.0f; };
+
 		switch (Format)
 		{
-			case PF_FloatRGBA:
-				Color.R = *reinterpret_cast<const FFloat16*>(SourceData);
-				Color.G = *reinterpret_cast<const FFloat16*>(SourceData + 2);
-				Color.B = *reinterpret_cast<const FFloat16*>(SourceData + 4);
-				Color.A = *reinterpret_cast<const FFloat16*>(SourceData + 6);
-				break;
-
+			case PF_FloatRGBA:			return FLinearColor(ReadHalf(0), ReadHalf(1), ReadHalf(2), ReadHalf(3));
 			case PF_G16R16F:
-			case PF_G16R16F_FILTER:
-				Color.R = *reinterpret_cast<const FFloat16*>(SourceData);
-				Color.G = *reinterpret_cast<const FFloat16*>(SourceData + 2);
-				Color.B = 0.0f;
-				Color.A = 1.0f;
-				break;
-
-			default: // do nothing;
-				Color.R = 0.0f;
-				Color.G = 0.0f;
-				Color.B = 0.0f;
-				Color.A = 1.0f;
-				break;
+			case PF_G16R16F_FILTER:		return FLinearColor(ReadHalf(0), ReadHalf(1), 0.0f, 1.0f);
+			case PF_R16F:
+			case PF_R16F_FILTER:		return FLinearColor(ReadHalf(0), 0.0f, 0.0f, 1.0f);
+			case PF_R32_FLOAT:			return FLinearColor(ReadFloat(0), 0.0f, 0.0f, 1.0f);
+			case PF_G32R32F:			return FLinearColor(ReadFloat(0), ReadFloat(1), 0.0f, 1.0f);
+			case PF_A32B32G32R32F:		return FLinearColor(ReadFloat(0), ReadFloat(1), ReadFloat(2), ReadFloat(3));
+			case PF_G8:
+			case PF_R8:					return FLinearColor(ReadUNorm(0), 0.0f, 0.0f, 1.0f);
+			case PF_R8G8:				return FLinearColor(ReadUNorm(0), ReadUNorm(1), 0.0f, 1.0f);
+			case PF_R8G8B8A8:			return FLinearColor(ReadUNorm(0), ReadUNorm(1), ReadUNorm(2), ReadUNorm(3));
+			case PF_B8G8R8A8:			return FLinearColor(ReadUNorm(2), ReadUNorm(1), ReadUNorm(0), ReadUNorm(3));
+			default:					return FLinearColor(0.0f, 0.0f, 0.0f, 1.0f);
 		}
-		return Color;
+	}
+}
+
+bool UNDIRenderTargetSimCacheData::CanDecodePixelFormat(EPixelFormat Format)
+{
+	return NDIRenderTargetSimCacheDataPrivate::CanConvertPixelFormat(Format);
+}
+
+bool UNDIRenderTargetSimCacheData::GetSliceAsLinearColors(int32 FrameIndex, int32 Slice, TArray<FLinearColor>& OutColors) const
+{
+	OutColors.Reset();
+	if (!HasPixelData(FrameIndex))
+	{
+		return false;
+	}
+
+	const FNDIRenderTargetSimCacheFrame& FrameData = Frames[FrameIndex];
+	if (!CanDecodePixelFormat(FrameData.Format) || Slice < 0 || Slice >= FrameData.Size.Z)
+	{
+		return false;
+	}
+
+	const TArray<uint8> PixelData = GetPixelData(FrameIndex);
+	const int32 BlockBytes = GPixelFormats[FrameData.Format].BlockBytes;
+	const int32 PixelsPerSlice = FrameData.Size.X * FrameData.Size.Y;
+	const int64 SliceOffset = int64(Slice) * PixelsPerSlice * BlockBytes;
+	if (SliceOffset + int64(PixelsPerSlice) * BlockBytes > PixelData.Num())
+	{
+		return false;
+	}
+
+	OutColors.SetNumUninitialized(PixelsPerSlice);
+	const uint8* SliceData = PixelData.GetData() + SliceOffset;
+	for (int32 i = 0; i < PixelsPerSlice; ++i)
+	{
+		OutColors[i] = NDIRenderTargetSimCacheDataPrivate::ConvertPixel(SliceData + i * BlockBytes, FrameData.Format);
+	}
+	return true;
+}
+
+void UNDIRenderTargetSimCacheData::ReadbackTexture_RenderThread(FRHICommandListImmediate& RHICmdList, FRHITexture* Texture, FIntVector Size, TArray<uint8>& OutPixelData)
+{
+	if (Texture != nullptr)
+	{
+		ReadbackTexture_RenderThread(RHICmdList, CreateRenderTarget(Texture, TEXT("NiagaraSimCacheReadback")), Size, OutPixelData);
+	}
+}
+
+void UNDIRenderTargetSimCacheData::ReadbackTexture_RenderThread(FRHICommandListImmediate& RHICmdList, const TRefCountPtr<IPooledRenderTarget>& Texture, FIntVector Size, TArray<uint8>& OutPixelData)
+{
+	OutPixelData.Reset();
+	if (!Texture.IsValid() || Size.X <= 0 || Size.Y <= 0 || Size.Z <= 0)
+	{
+		return;
+	}
+
+	TArray<TUniquePtr<FRHIGPUTextureReadback>> Readbacks;
+	Readbacks.Reserve(Size.Z);
+	{
+		FRDGBuilder GraphBuilder(RHICmdList, RDG_EVENT_NAME("NiagaraSimCacheReadback"));
+		FRDGTextureRef RDGTexture = GraphBuilder.RegisterExternalTexture(Texture);
+		for (int32 Slice = 0; Slice < Size.Z; ++Slice)
+		{
+			FRHIGPUTextureReadback* Readback = Readbacks.Emplace_GetRef(MakeUnique<FRHIGPUTextureReadback>(TEXT("NiagaraSimCacheReadback"))).Get();
+			AddEnqueueCopyPass(GraphBuilder, Readback, RDGTexture, FResolveRect(0, 0, Size.X, Size.Y), uint32(Slice));
+		}
+		GraphBuilder.SetTextureAccessFinal(RDGTexture, ERHIAccess::SRVMask);
+		GraphBuilder.Execute();
+	}
+
+	// Sync the GPU. Unfortunately we can't use the fences because not all RHIs implement them yet.
+	constexpr bool bFlushResources = true;
+	RHICmdList.SubmitAndBlockUntilGPUIdle(bFlushResources);
+
+	const EPixelFormat Format = Texture->GetDesc().Format;
+	const int32 BlockBytes = GPixelFormats[Format].BlockBytes;
+	const int32 RowBytes = Size.X * BlockBytes;
+	OutPixelData.SetNumUninitialized(RowBytes * Size.Y * Size.Z);
+
+	for (int32 Slice = 0; Slice < Size.Z; ++Slice)
+	{
+		int32 RowPitchInPixels = 0;
+		int32 BufferHeight = 0;
+		const uint8* LockedData = static_cast<const uint8*>(Readbacks[Slice]->Lock(RowPitchInPixels, &BufferHeight));
+		if (LockedData == nullptr)
+		{
+			OutPixelData.Reset();
+			return;
+		}
+
+		uint8* SliceDest = OutPixelData.GetData() + int64(Slice) * RowBytes * Size.Y;
+		for (int32 Y = 0; Y < Size.Y; ++Y)
+		{
+			FMemory::Memcpy(SliceDest + int64(Y) * RowBytes, LockedData + int64(Y) * RowPitchInPixels * BlockBytes, RowBytes);
+		}
+		Readbacks[Slice]->Unlock();
 	}
 }
 
@@ -173,6 +279,23 @@ TSharedPtr<FJsonObject> UNDIRenderTargetSimCacheData::FrameToJson(int FrameIndex
 	JsonCacheObject->SetNumberField(TEXT("SizeX"), CacheFrame.Size.X);
 	JsonCacheObject->SetNumberField(TEXT("SizeY"), CacheFrame.Size.Y);
 	JsonCacheObject->SetNumberField(TEXT("SizeZ"), CacheFrame.Size.Z);
+
+	if (Attributes.Num() > 0)
+	{
+		TArray<TSharedPtr<FJsonValue>> JsonAttributes;
+		for (const FNDIRenderTargetSimCacheAttribute& Attribute : Attributes)
+		{
+			TSharedPtr<FJsonObject> JsonAttribute = MakeShared<FJsonObject>();
+			JsonAttribute->SetStringField(TEXT("Name"), Attribute.Name.ToString());
+			JsonAttribute->SetNumberField(TEXT("FirstSlice"), Attribute.FirstSlice);
+			JsonAttribute->SetNumberField(TEXT("NumComponents"), Attribute.NumComponents);
+			JsonAttributes.Emplace(MakeShared<FJsonValueObject>(JsonAttribute));
+		}
+		JsonCacheObject->SetArrayField(TEXT("Attributes"), JsonAttributes);
+
+		// Attribute slices are not color images, only the description is exported
+		return JsonCacheObject;
+	}
 
 	TArray<uint8> PixelData = GetPixelData(FrameIndex);
 	if (PixelData.Num() == 0 || !TargetFolder.IsSet() || !FilenamePrefix.IsSet())

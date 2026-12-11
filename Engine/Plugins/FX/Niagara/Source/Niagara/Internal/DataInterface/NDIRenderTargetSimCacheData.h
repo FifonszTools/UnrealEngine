@@ -9,6 +9,25 @@
 #include "NDIRenderTargetSimCacheData.generated.h"
 
 class FJsonObject;
+class FRHICommandListImmediate;
+class FRHITexture;
+struct IPooledRenderTarget;
+
+/** A named attribute stored across one or more texture slices, one slice per component. */
+USTRUCT()
+struct FNDIRenderTargetSimCacheAttribute
+{
+	GENERATED_BODY();
+
+	UPROPERTY()
+	FName Name;
+
+	UPROPERTY()
+	int32 FirstSlice = 0;
+
+	UPROPERTY()
+	int32 NumComponents = 1;
+};
 
 USTRUCT()
 struct FNDIRenderTargetSimCacheFrame
@@ -41,7 +60,7 @@ public:
 	NIAGARA_API virtual void Serialize(FArchive& Ar) override;
 
 	bool IsValidFrame(int32 FrameIndex) const { return Frames.IsValidIndex(FrameIndex); }
-	bool HasPixelData(int32 FrameIndex) const { return Frames.IsValidIndex(FrameIndex) && Frames[FrameIndex].CompressedSize > 0; }
+	bool HasPixelData(int32 FrameIndex) const { return Frames.IsValidIndex(FrameIndex) && Frames[FrameIndex].UncompressedSize > 0; }
 	FIntVector GetTextureSize(int32 FrameIndex) const { check(Frames.IsValidIndex(FrameIndex)); return Frames[FrameIndex].Size; }
 	EPixelFormat GetTextureFormat(int32 FrameIndex) const { check(Frames.IsValidIndex(FrameIndex)); return Frames[FrameIndex].Format; }
 	int32 GetCompressedSize(int32 FrameIndex) const { check(Frames.IsValidIndex(FrameIndex)); return Frames[FrameIndex].CompressedSize; }
@@ -67,8 +86,22 @@ public:
 	// Set pixel data for the given frame
 	NIAGARA_API void SetPixelData(int32 FrameIndex, FIntVector Size, EPixelFormat Format, TArrayView<uint8> PixelData);
 
+	// Decodes one slice of the frame to linear colors, channels the format lacks are zero with alpha one. Returns false when the format can not be decoded.
+	NIAGARA_API bool GetSliceAsLinearColors(int32 FrameIndex, int32 Slice, TArray<FLinearColor>& OutColors) const;
+
+	// Returns true if pixels of this format can be decoded by GetSliceAsLinearColors
+	static NIAGARA_API bool CanDecodePixelFormat(EPixelFormat Format);
+
+	// Copies every slice of the texture back to the CPU, tightly packed with slices one after another. Blocks until the GPU is idle.
+	static NIAGARA_API void ReadbackTexture_RenderThread(FRHICommandListImmediate& RHICmdList, const TRefCountPtr<IPooledRenderTarget>& Texture, FIntVector Size, TArray<uint8>& OutPixelData);
+	static NIAGARA_API void ReadbackTexture_RenderThread(FRHICommandListImmediate& RHICmdList, FRHITexture* Texture, FIntVector Size, TArray<uint8>& OutPixelData);
+
 	UPROPERTY()
 	FName CompressionType;
+
+	/** Named attributes held in the slices, empty when the texture is a plain render target. */
+	UPROPERTY()
+	TArray<FNDIRenderTargetSimCacheAttribute> Attributes;
 
 protected:
 	UPROPERTY()

@@ -29,10 +29,34 @@
 #include "TextureResource.h"
 
 #include "NiagaraDataInterfaceGrid2DCollectionReader.h"
+#include "NiagaraSimCache.h"
+#include "DataInterface/NDIRenderTargetSimCacheData.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraDataInterfaceGrid2DCollection)
 
 #define LOCTEXT_NAMESPACE "NiagaraDataInterfaceGrid2DCollection"
+
+namespace UE::Niagara::DataInterfaceGrid2DCollection
+{
+	static int32 GSimCacheCaptureMode = 1;
+	static FAutoConsoleVariableRef CVarSimCacheCaptureMode(
+		TEXT("fx.Niagara.Grid2D.SimCacheCaptureMode"),
+		GSimCacheCaptureMode,
+		TEXT("Controls whether grid contents are stored in sim caches, capturing stalls the GPU each frame.\n")
+		TEXT("0 = Never\n")
+		TEXT("1 = Debug sim caches only (default)\n")
+		TEXT("2 = All sim caches\n"),
+		ECVF_Default
+	);
+
+	static int32 GSimCacheCompressed = 1;
+	static FAutoConsoleVariableRef CVarSimCacheCompressed(
+		TEXT("fx.Niagara.Grid2D.SimCacheCompressed"),
+		GSimCacheCompressed,
+		TEXT("When enabled compression is used for the grid sim cache data."),
+		ECVF_Default
+	);
+} // namespace UE::Niagara::DataInterfaceGrid2DCollection
 
 IMPLEMENT_TYPE_LAYOUT(FNiagaraDataInterfaceParametersCS_Grid2DCollection);
 
@@ -2109,6 +2133,92 @@ void UNiagaraDataInterfaceGrid2DCollection::DestroyPerInstanceData(void* PerInst
 	// Make sure to clear out the reference to the render target if we created one.
 	FNiagaraSystemInstanceID SysId = SystemInstance->GetId();
 	ManagedRenderTargets.Remove(SysId);
+}
+
+UObject* UNiagaraDataInterfaceGrid2DCollection::SimCacheBeginWrite(UObject* InSimCache, FNiagaraSystemInstance* NiagaraSystemInstance, const void* OptionalPerInstanceData, FNiagaraSimCacheFeedbackContext& FeedbackContext) const
+{
+	using namespace UE::Niagara::DataInterfaceGrid2DCollection;
+
+	const FGrid2DCollectionRWInstanceData_GameThread* InstanceData = static_cast<const FGrid2DCollectionRWInstanceData_GameThread*>(OptionalPerInstanceData);
+	if (InstanceData == nullptr || InstanceData->OtherDI != nullptr || GSimCacheCaptureMode <= 0)
+	{
+		return nullptr;
+	}
+
+	const UNiagaraSimCache* SimCache = Cast<const UNiagaraSimCache>(InSimCache);
+	if (GSimCacheCaptureMode == 1 && (SimCache == nullptr || SimCache->GetDebugData() == nullptr))
+	{
+		return nullptr;
+	}
+
+	UNDIRenderTargetSimCacheData* SimCacheData = NewObject<UNDIRenderTargetSimCacheData>(InSimCache);
+	SimCacheData->CompressionType = GSimCacheCompressed ? NAME_Oodle : NAME_None;
+	return SimCacheData;
+}
+
+bool UNiagaraDataInterfaceGrid2DCollection::SimCacheWriteFrame(UObject* StorageObject, int FrameIndex, FNiagaraSystemInstance* SystemInstance, const void* OptionalPerInstanceData, FNiagaraSimCacheFeedbackContext& FeedbackContext) const
+{
+	check(OptionalPerInstanceData);
+	const FGrid2DCollectionRWInstanceData_GameThread* InstanceData = static_cast<const FGrid2DCollectionRWInstanceData_GameThread*>(OptionalPerInstanceData);
+	if (!InstanceData->PixelFormat.IsSet())
+	{
+		return true;
+	}
+
+	UNDIRenderTargetSimCacheData* SimCacheData = CastChecked<UNDIRenderTargetSimCacheData>(StorageObject);
+	if (SimCacheData->Attributes.Num() == 0)
+	{
+		for (int32 i = 0; i < InstanceData->Vars.Num(); ++i)
+		{
+			FNDIRenderTargetSimCacheAttribute& Attribute = SimCacheData->Attributes.AddDefaulted_GetRef();
+			Attribute.Name = InstanceData->Vars[i].GetName();
+			Attribute.FirstSlice = int32(InstanceData->Offsets[i]);
+			Attribute.NumComponents = FMath::Max(1, InstanceData->Vars[i].GetType().GetSize() / int32(sizeof(float)));
+		}
+		for (int32 i = 0; i < NumAttributes; ++i)
+		{
+			FNDIRenderTargetSimCacheAttribute& Attribute = SimCacheData->Attributes.AddDefaulted_GetRef();
+			Attribute.Name = FName(FString::Printf(TEXT("%s %d"), *AnonymousAttributeString, i));
+			Attribute.FirstSlice = i;
+			Attribute.NumComponents = 1;
+		}
+	}
+
+	const FNiagaraDataInterfaceProxyGrid2DCollectionProxy* RT_Proxy = GetProxyAs<FNiagaraDataInterfaceProxyGrid2DCollectionProxy>();
+	TArray<uint8> TextureData;
+	FIntVector TextureSize = FIntVector::ZeroValue;
+	ENQUEUE_RENDER_COMMAND(NDIGrid2DCollectionSimCacheRead)
+	(
+		[RT_Proxy, RT_InstanceID = SystemInstance->GetId(), RT_TextureData = &TextureData, RT_TextureSize = &TextureSize](FRHICommandListImmediate& RHICmdList)
+		{
+			const FGrid2DCollectionRWInstanceData_RenderThread* InstanceData_RT = RT_Proxy->SystemInstancesToProxyData_RT.Find(RT_InstanceID);
+			if (InstanceData_RT && InstanceData_RT->CurrentData && InstanceData_RT->CurrentData->IsValid())
+			{
+				*RT_TextureSize = FIntVector(InstanceData_RT->NumCells.X, InstanceData_RT->NumCells.Y, InstanceData_RT->NumAttributes);
+				UNDIRenderTargetSimCacheData::ReadbackTexture_RenderThread(RHICmdList, InstanceData_RT->CurrentData->GetPooledTexture(), *RT_TextureSize, *RT_TextureData);
+			}
+		}
+	);
+	FlushRenderingCommands();
+
+	if (TextureData.Num() > 0)
+	{
+		SimCacheData->SetPixelData(FrameIndex, TextureSize, InstanceData->PixelFormat.GetValue(), TextureData);
+	}
+	return true;
+}
+
+bool UNiagaraDataInterfaceGrid2DCollection::SimCacheCompareFrame(const UObject* LhsStorageObject, const UObject* RhsStorageObject, int FrameIndex, TOptional<float> Tolerance, FString& OutErrors) const
+{
+	const UNDIRenderTargetSimCacheData* LhsSimCacheData = CastChecked<UNDIRenderTargetSimCacheData>(LhsStorageObject);
+	const UNDIRenderTargetSimCacheData* RhsSimCacheData = CastChecked<UNDIRenderTargetSimCacheData>(RhsStorageObject);
+	return LhsSimCacheData->CompareFrame(RhsSimCacheData, FrameIndex, Tolerance, OutErrors);
+}
+
+TSharedPtr<FJsonObject> UNiagaraDataInterfaceGrid2DCollection::SimCacheToJson(const UObject* StorageObject, int FrameIndex, TOptional<FString> TargetFolder, TOptional<FString> FilenamePrefix) const
+{
+	const UNDIRenderTargetSimCacheData* SimCacheData = CastChecked<UNDIRenderTargetSimCacheData>(StorageObject);
+	return SimCacheData->FrameToJson(FrameIndex, TargetFolder, FilenamePrefix);
 }
 
 bool UNiagaraDataInterfaceGrid2DCollection::PerInstanceTick(void* PerInstanceData, FNiagaraSystemInstance* SystemInstance, float DeltaSeconds)
