@@ -19,6 +19,7 @@
 
 #define LOCTEXT_NAMESPACE "Landscape"
 
+#if WITH_EDITOR
 
 ///////////////////////////////////////////////////////////////////////////////
 // UMaterialExpressionLandscapeVisibilityMask
@@ -43,7 +44,6 @@ UMaterialExpressionLandscapeVisibilityMask::UMaterialExpressionLandscapeVisibili
 #endif
 }
 
-#if WITH_EDITOR
 int32 UMaterialExpressionLandscapeVisibilityMask::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	const bool bTextureArrayEnabled = UE::Landscape::Private::UseWeightmapTextureArray(Compiler->GetShaderPlatform());
@@ -83,7 +83,6 @@ void UMaterialExpressionLandscapeVisibilityMask::GetCaption(TArray<FString>& Out
 	OutCaptions.Add(FString("Landscape Visibility Mask"));
 }
 #endif // WITH_EDITOR
-
 
 #undef LOCTEXT_NAMESPACE
 

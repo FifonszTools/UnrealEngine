@@ -8,6 +8,8 @@
 #include "MaterialValueType.h"
 #include "MaterialExpressionLandscapePhysicalMaterialOutput.generated.h"
 
+#define UE_API LANDSCAPE_API
+
 /** Structure linking a material expression input with a physical material. For use by UMaterialExpressionLandscapePhysicalMaterialOutput. */
 USTRUCT()
 struct FPhysicalMaterialInput
@@ -25,6 +27,7 @@ struct FPhysicalMaterialInput
 	{}
 };
 
+#if WITH_EDITOR
 /** 
  * Custom output node to write out physical material weights.
  * This can be used to generate the dominant physical material for each point on a landscape.
@@ -42,22 +45,20 @@ class UMaterialExpressionLandscapePhysicalMaterialOutput : public UMaterialExpre
 	UPROPERTY(EditAnywhere, Category = PhysicalMaterial)
 	TArray< FPhysicalMaterialInput > Inputs;
 
-#if WITH_EDITOR
 	//~ Begin UObject Interface
-	LANDSCAPE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+	UE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 	//~ End UObject Interface
 
 	//~ Begin UMaterialExpression Interface
-	LANDSCAPE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
+	UE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	UE_DEPRECATED_OVERRIDE(5.5, "Use FExpressionInputIterator instead or GetInput() directly.")
-	LANDSCAPE_API virtual TArrayView<FExpressionInput*> GetInputsView() override;
-	LANDSCAPE_API virtual FExpressionInput* GetInput(int32 InputIndex) override;
-	LANDSCAPE_API virtual FName GetInputName(int32 InputIndex) const override;
+	UE_API virtual TArrayView<FExpressionInput*> GetInputsView() override;
+	UE_API virtual FExpressionInput* GetInput(int32 InputIndex) override;
+	UE_API virtual FName GetInputName(int32 InputIndex) const override;
 	virtual EMaterialValueType GetInputValueType(int32 InputIndex) override { return MCT_Float; }
-	LANDSCAPE_API virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
-	LANDSCAPE_API virtual void Build(FMaterialEmitter& Em) override;
+	UE_API virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
+	UE_API virtual void Build(FMaterialEmitter& Em) override;
 	//~ End UMaterialExpression Interface
-#endif
 
 	//~ Begin UMaterialExpressionCustomOutput Interface
 	virtual int32 GetNumOutputs() const override { return Inputs.Num(); }
@@ -65,3 +66,6 @@ class UMaterialExpressionLandscapePhysicalMaterialOutput : public UMaterialExpre
 	virtual FString GetFunctionName() const override { return TEXT("GetPhysicalMaterial"); }
 	//~ End UMaterialExpressionCustomOutput Interface
 };
+#endif // WITH_EDITOR
+
+#undef UE_API

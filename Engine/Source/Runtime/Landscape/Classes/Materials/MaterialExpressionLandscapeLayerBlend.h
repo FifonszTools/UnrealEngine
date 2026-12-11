@@ -73,6 +73,7 @@ struct FLayerBlendInput
 	}
 };
 
+#if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
 class UMaterialExpressionLandscapeLayerBlend : public UMaterialExpression
 {
@@ -104,7 +105,6 @@ class UMaterialExpressionLandscapeLayerBlend : public UMaterialExpression
 	UE_API virtual void Serialize(FStructuredArchive::FRecord Record) override;
 	UE_API virtual void PostLoad() override;
 	UE_API virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
-#if WITH_EDITOR
 	UE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 	//~ End UObject Interface
 
@@ -128,7 +128,6 @@ class UMaterialExpressionLandscapeLayerBlend : public UMaterialExpression
 	UE_API virtual UObject* GetReferencedTexture() const override;
 	UE_API virtual ReferencedTextureArray GetReferencedTextures() const override;
 	virtual bool CanReferenceTexture() const override { return true; }
-#endif
 	//~ End UMaterialExpression Interface
 
 	/** Returns true if the legacy behavior can be individually overridden on each material expression (i.e. landscape.UseLegacyLayerBlendMaterialExpressionBehavior == 1) */
@@ -137,5 +136,6 @@ class UMaterialExpressionLandscapeLayerBlend : public UMaterialExpression
 	UE_API bool UseLegacyBlendBehavior() const;
 	
 };
+#endif // WITH_EDITOR
 
 #undef UE_API

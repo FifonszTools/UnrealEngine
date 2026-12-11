@@ -9,6 +9,8 @@
 #include "Materials/MaterialExpression.h"
 #include "MaterialExpressionLandscapeLayerCoords.generated.h"
 
+#define UE_API LANDSCAPE_API
+
 UENUM()
 enum ETerrainCoordMappingType : int
 {
@@ -32,6 +34,7 @@ enum ELandscapeCustomizedCoordType : int
 	LCCT_MAX,
 };
 
+#if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
 class UMaterialExpressionLandscapeLayerCoords : public UMaterialExpression
 {
@@ -62,13 +65,11 @@ class UMaterialExpressionLandscapeLayerCoords : public UMaterialExpression
 	float MappingPanV;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
-	LANDSCAPE_API virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
-	LANDSCAPE_API virtual void Build(FMaterialEmitter& Em) override;
-	LANDSCAPE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
-#endif
+	UE_API virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
+	UE_API virtual void Build(FMaterialEmitter& Em) override;
+	UE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	//~ End UMaterialExpression Interface
 };
+#endif // WITH_EDITOR
 
-
-
+#undef UE_API

@@ -23,6 +23,7 @@
 
 #define LOCTEXT_NAMESPACE "Landscape"
 
+#if WITH_EDITOR
 UMaterialExpressionLandscapePhysicalMaterialOutput::UMaterialExpressionLandscapePhysicalMaterialOutput(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
@@ -44,8 +45,6 @@ UMaterialExpressionLandscapePhysicalMaterialOutput::UMaterialExpressionLandscape
 	Outputs.Reset();
 #endif
 }
-
-#if WITH_EDITOR
 
 void UMaterialExpressionLandscapePhysicalMaterialOutput::GetCaption(TArray<FString>& OutCaptions) const
 {
@@ -138,7 +137,6 @@ void UMaterialExpressionLandscapePhysicalMaterialOutput::PostEditChangeProperty(
 		}
 	}
 }
-
 #endif // WITH_EDITOR
 
 #undef LOCTEXT_NAMESPACE

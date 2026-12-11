@@ -1431,6 +1431,7 @@ public:
 	}
 };
 
+#if WITH_EDITOR
 //
 // UMaterialExpressionLandscapeGrassOutput
 //
@@ -1463,7 +1464,6 @@ UMaterialExpressionLandscapeGrassOutput::UMaterialExpressionLandscapeGrassOutput
 	new(GrassTypes)FGrassInput(ConstructorStatics.NAME_Grass);
 }
 
-#if WITH_EDITOR
 int32 UMaterialExpressionLandscapeGrassOutput::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	if (GrassTypes.IsValidIndex(OutputIndex))
@@ -1512,10 +1512,8 @@ FName UMaterialExpressionLandscapeGrassOutput::GetInputName(int32 InputIndex) co
 {
 	return GrassTypes[InputIndex].Name;
 }
-#endif // WITH_EDITOR
 
 
-#if WITH_EDITOR
 void UMaterialExpressionLandscapeGrassOutput::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
 {
 	Super::PostEditChangeProperty(PropertyChangedEvent);
@@ -1577,7 +1575,7 @@ void UMaterialExpressionLandscapeGrassOutput::ValidateInputName(FGrassInput& InI
 		InInput.Name = PotentialName;
 	}
 }
-#endif
+#endif // WITH_EDITOR
 
 //
 // FGrassVariety

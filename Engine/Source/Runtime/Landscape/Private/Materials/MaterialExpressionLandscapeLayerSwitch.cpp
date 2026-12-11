@@ -18,6 +18,7 @@
 
 #define LOCTEXT_NAMESPACE "Landscape"
 
+#if WITH_EDITOR
 
 ///////////////////////////////////////////////////////////////////////////////
 // UMaterialExpressionLandscapeLayerSwitch
@@ -46,7 +47,6 @@ UMaterialExpressionLandscapeLayerSwitch::UMaterialExpressionLandscapeLayerSwitch
 	PreviewUsed = true;
 }
 
-#if WITH_EDITOR
 bool UMaterialExpressionLandscapeLayerSwitch::IsResultMaterialAttributes(int32 OutputIndex, TMaterialRecursionGuard<UMaterialExpression> RecursionGuard)
 {
 	if (RecursionGuard.Contains(this))
@@ -175,8 +175,6 @@ bool UMaterialExpressionLandscapeLayerSwitch::MatchesSearchQuery(const TCHAR* Se
 	return Super::MatchesSearchQuery(SearchQuery);
 }
 
-#endif // WITH_EDITOR
-
 void UMaterialExpressionLandscapeLayerSwitch::Serialize(FStructuredArchive::FRecord Record)
 {
 	Super::Serialize(Record);
@@ -200,7 +198,6 @@ void UMaterialExpressionLandscapeLayerSwitch::PostLoad()
 #endif // WITH_EDITORONLY_DATA
 }
 
-#if WITH_EDITOR
 void UMaterialExpressionLandscapeLayerSwitch::GetLandscapeLayerNames(TArray<FName>& OutLayers) const
 {
 	OutLayers.AddUnique(ParameterName);

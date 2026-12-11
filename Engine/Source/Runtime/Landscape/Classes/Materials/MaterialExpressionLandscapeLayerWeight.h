@@ -17,6 +17,7 @@
 class UTexture;
 struct FMaterialParameterInfo;
 
+#if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
 class UMaterialExpressionLandscapeLayerWeight : public UMaterialExpression
 {
@@ -41,7 +42,6 @@ class UMaterialExpressionLandscapeLayerWeight : public UMaterialExpression
 public:
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	UE_API virtual bool IsResultMaterialAttributes(int32 OutputIndex, TMaterialRecursionGuard<UMaterialExpression> RecursionGuard) override;
 	UE_API virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	UE_API virtual void Build(FMaterialEmitter& Em) override;
@@ -59,7 +59,6 @@ public:
 	 * Gets the landscape layer names
 	 */
 	UE_API virtual void GetLandscapeLayerNames(TArray<FName>& OutLayers) const override;
-#endif //WITH_EDITOR
 	//~ End UMaterialExpression Interface
 
 	//~ Begin UObject Interface
@@ -70,5 +69,6 @@ public:
 	UE_API virtual void PostLoad() override;
 	//~ End UObject Interface
 };
+#endif // WITH_EDITOR
 
 #undef UE_API

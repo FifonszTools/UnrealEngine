@@ -20,6 +20,7 @@
 
 #define LOCTEXT_NAMESPACE "Landscape"
 
+#if WITH_EDITOR
 
 ///////////////////////////////////////////////////////////////////////////////
 // UMaterialExpressionLandscapeLayerWeight
@@ -59,7 +60,6 @@ void UMaterialExpressionLandscapeLayerWeight::PostLoad()
 #endif // WITH_EDITORONLY_DATA
 }
 
-#if WITH_EDITOR
 bool UMaterialExpressionLandscapeLayerWeight::IsResultMaterialAttributes(int32 OutputIndex, TMaterialRecursionGuard<UMaterialExpression> RecursionGuard)
 {
 	if (RecursionGuard.Contains(this))

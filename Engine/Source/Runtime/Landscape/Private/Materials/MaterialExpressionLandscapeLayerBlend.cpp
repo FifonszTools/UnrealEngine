@@ -27,6 +27,7 @@
 
 #define LOCTEXT_NAMESPACE "Landscape"
 
+#if WITH_EDITOR
 namespace UE::Landscape::Private
 {
 static TAutoConsoleVariable<int32> CVarUseLegacyLayerBlendMaterialExpressionBehavior(
@@ -130,8 +131,6 @@ void UMaterialExpressionLandscapeLayerBlend::PreSave(FObjectPreSaveContext Objec
 		LegacyBlendBehavior = ELandscapeLayerBlendLegacyBehavior::UseNew;
 	}
 }
-
-#if WITH_EDITOR
 
 TArrayView<FExpressionInput*> UMaterialExpressionLandscapeLayerBlend::GetInputsView()
 {
@@ -1070,7 +1069,6 @@ UMaterialExpression::ReferencedTextureArray UMaterialExpressionLandscapeLayerBle
 {
 	return { GEngine->WeightMapPlaceholderTexture, GEngine->WeightMapArrayPlaceholderTexture };
 }
-#endif // WITH_EDITOR
 
 bool UMaterialExpressionLandscapeLayerBlend::IsLegacyBlendBehaviorUserOverridable()
 {
@@ -1095,7 +1093,6 @@ bool UMaterialExpressionLandscapeLayerBlend::UseLegacyBlendBehavior() const
 	return true;
 }
 
-#if WITH_EDITOR
 void UMaterialExpressionLandscapeLayerBlend::GetCaption(TArray<FString>& OutCaptions) const
 {
 	OutCaptions.Add(FString("Landscape Layer Blend"));

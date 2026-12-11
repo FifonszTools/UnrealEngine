@@ -15,6 +15,7 @@
 class UTexture;
 struct FMaterialParameterInfo;
 
+#if WITH_EDITOR
 UCLASS(collapseCategories, hideCategories=Object, MinimalAPI)
 class UMaterialExpressionLandscapeVisibilityMask : public UMaterialExpression
 {
@@ -23,7 +24,6 @@ class UMaterialExpressionLandscapeVisibilityMask : public UMaterialExpression
 public:
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	UE_API virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	UE_API virtual void Build(FMaterialEmitter& Em) override;
 	UE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
@@ -36,8 +36,8 @@ public:
 	UE_API virtual UObject* GetReferencedTexture() const override;
 	UE_API virtual ReferencedTextureArray GetReferencedTextures() const override;
 	virtual bool CanReferenceTexture() const override { return true; }
-#endif
 	//~ End UMaterialExpression Interface
 };
+#endif // WITH_EDITOR
 
 #undef UE_API

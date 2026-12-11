@@ -41,12 +41,12 @@ struct FGrassInput
 	{}
 };
 
+#if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
 class UMaterialExpressionLandscapeGrassOutput : public UMaterialExpressionCustomOutput
 {
 	GENERATED_UCLASS_BODY()
 
-#if WITH_EDITOR
 	UE_API virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	UE_API virtual void Build(FMaterialEmitter& Em) override;
 	UE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
@@ -55,15 +55,12 @@ class UMaterialExpressionLandscapeGrassOutput : public UMaterialExpressionCustom
 	UE_API virtual FExpressionInput* GetInput(int32 InputIndex) override;
 	UE_API virtual FName GetInputName(int32 InputIndex) const override;
 	UE_API void ValidateInputName(FGrassInput& Input) const;
-#endif
 
 	//~ Begin UObject Interface
-#if WITH_EDITOR
 	UE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 	//~ End UObject Interface
 
 	virtual EMaterialValueType GetInputValueType(int32 InputIndex) override { return MCT_Float; }
-#endif
 
 	virtual int32 GetNumOutputs() const override { return GrassTypes.Num(); }
 	virtual int32 GetMaxOutputs() const override { return UE::Landscape::MaxGrassTypes; };
@@ -75,6 +72,7 @@ class UMaterialExpressionLandscapeGrassOutput : public UMaterialExpressionCustom
 private:
 	static UE_API FName PinDefaultName;
 };
+#endif // WITH_EDITOR
 
 #undef UE_API
 

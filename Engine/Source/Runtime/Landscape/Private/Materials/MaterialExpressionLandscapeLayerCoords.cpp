@@ -15,6 +15,7 @@
 
 #define LOCTEXT_NAMESPACE "Landscape"
 
+#if WITH_EDITOR
 
 ///////////////////////////////////////////////////////////////////////////////
 // UMaterialExpressionLandscapeLayerCoords
@@ -41,7 +42,6 @@ UMaterialExpressionLandscapeLayerCoords::UMaterialExpressionLandscapeLayerCoords
 #endif
 }
 
-#if WITH_EDITOR
 int32 UMaterialExpressionLandscapeLayerCoords::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	switch (CustomUVType)
@@ -168,7 +168,6 @@ void UMaterialExpressionLandscapeLayerCoords::GetCaption(TArray<FString>& OutCap
 {
 	OutCaptions.Add(FString("Landscape Coords"));
 }
-
 #endif // WITH_EDITOR
 
 #undef LOCTEXT_NAMESPACE

@@ -15,6 +15,7 @@
 class UTexture;
 struct FMaterialParameterInfo;
 
+#if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
 class UMaterialExpressionLandscapeLayerSample : public UMaterialExpression
 {
@@ -29,7 +30,6 @@ class UMaterialExpressionLandscapeLayerSample : public UMaterialExpression
 public:
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual bool CanRenameNode() const override { return true; }
 	UE_API virtual FString GetEditableName() const override;
@@ -46,8 +46,8 @@ public:
 	UE_API virtual UObject* GetReferencedTexture() const override;
 	UE_API virtual ReferencedTextureArray GetReferencedTextures() const override;
 	virtual bool CanReferenceTexture() const override { return true; }
-#endif
 	//~ End UMaterialExpression Interface
 };
+#endif // WITH_EDITOR
 
 #undef UE_API
