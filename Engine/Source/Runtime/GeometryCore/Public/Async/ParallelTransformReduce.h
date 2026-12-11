@@ -25,7 +25,7 @@ namespace Geometry {
 		// ParallelFor doesn't yet support int64 NumTasks, so cap it
 		const int32 NumTasks = (int32) FMath::Min(InNumTasks, MAX_int32);
 
-		const IntType NumPerTask = (IntType)FMathf::Ceil((float)Num / (float)NumTasks);
+		const IntType NumPerTask = (IntType)FMath::DivideAndRoundUp((int64)Num, (int64)NumTasks);
 
 		TArray<T> PerTaskResults;
 		PerTaskResults.SetNum(NumTasks);
@@ -73,7 +73,7 @@ namespace Geometry {
 		// ParallelFor doesn't yet support int64 NumTasks, so cap it
 		const int32 NumTasks = (int32)FMath::Min(InNumTasks, MAX_int32);
 
-		IntType NumPerTask = (IntType)FMathf::Ceil((float)Num / (float)NumTasks);
+		IntType NumPerTask = (IntType)FMath::DivideAndRoundUp((int64)Num, (int64)NumTasks);
 
 		TArray<T> PerTaskResults;
 		PerTaskResults.SetNum(NumTasks);
@@ -162,7 +162,7 @@ namespace Geometry {
 		// ParallelFor doesn't yet support int64 NumTasks, so cap it
 		const int32 NumTasks = (int32)FMath::Min(InNumTasks, MAX_int32);
 
-		int64 NumPerTask = (int64)FMathf::Ceil((float)Num / (float)NumTasks);
+		int64 NumPerTask = FMath::DivideAndRoundUp(Num, (int64)NumTasks);
 
 		TArray<T> PerTaskResults;
 		PerTaskResults.SetNum(NumTasks);
@@ -214,7 +214,7 @@ namespace Geometry {
 		// ParallelFor doesn't yet support int64 NumTasks, so cap it
 		const int32 NumTasks = (int32)FMath::Min(InNumTasks, MAX_int32);
 
-		int64 NumPerTask = (int64)FMathf::Ceil((float)Num / (float)NumTasks);
+		int64 NumPerTask = FMath::DivideAndRoundUp(Num, (int64)NumTasks);
 
 		TArray<T> PerTaskResults;
 		PerTaskResults.SetNum(NumTasks);
