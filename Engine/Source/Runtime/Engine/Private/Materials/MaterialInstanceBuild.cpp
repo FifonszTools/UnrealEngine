@@ -868,7 +868,7 @@ struct FMaterialInstanceBuildAccess
 		}
 
 		UMaterialInstance* ParentAsInstance = Cast<UMaterialInstance>(CandidateParent);
-		if (ParentAsInstance && !Instance.IsStaticPermutationAllowedForCandidateParent(ParentAsInstance->Parent))
+		if (ParentAsInstance && !IsStaticPermutationAllowedForCandidateParent(Instance, ParentAsInstance->Parent))
 		{
 			UE_LOGF(LogMaterial, Warning,
 				"MaterialInstance '%ls' cannot allow static parameter permutations because its parent '%ls' ultimately derives from a restricted material.",
@@ -911,7 +911,7 @@ struct FMaterialInstanceBuildAccess
 	static void ValidateStaticPermutationAllowed(UMaterialInstance& Instance)
 	{
 		const bool bOldDisallowStaticParameterPermutations = Instance.bDisallowStaticParameterPermutations;
-		Instance.bDisallowStaticParameterPermutations = !Instance.IsStaticPermutationAllowedForCandidateParent(Instance.Parent);
+		Instance.bDisallowStaticParameterPermutations = !IsStaticPermutationAllowedForCandidateParent(Instance, Instance.Parent);
 
 		if (!bOldDisallowStaticParameterPermutations && Instance.bDisallowStaticParameterPermutations && Instance.GetPackage() != GetTransientPackage())
 		{
@@ -1055,7 +1055,7 @@ struct FMaterialInstanceBuildAccess
 		}
 		if (UMaterialInstance* ParentInstance = Cast<UMaterialInstance>(Instance.Parent))
 		{
-			return ParentInstance->GetEnumerationObject(Index);
+			return GetEnumerationObject(*ParentInstance, Index);
 		}
 		return TSoftObjectPtr<UObject>();
 	}
@@ -1147,7 +1147,7 @@ struct FMaterialInstanceBuildAccess
 		// Compared by property, the material instance editor forwards events for its own bFinal copy, which it applies through CopyToSourceInstance
 		if (PropertyChangedEvent.MemberProperty && PropertyChangedEvent.MemberProperty == UMaterialInstance::StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(UMaterialInstance, bFinal)))
 		{
-			Instance.RefreshDescendantsAfterFinalChange();
+			MaterialInstance_Private::RefreshDescendantStaticPermutationRules(Instance);
 		}
 
 		// Ensure that the ReferencedTextureGuids array is up to date.
@@ -1448,24 +1448,9 @@ void MaterialInstance_SerializeLegacyStaticParametersImpl(UMaterialInstance& Ins
 	FMaterialInstanceBuildAccess::SerializeLegacyStaticParameters(Instance, Ar);
 }
 
-bool MaterialInstance_SetMaterialLayersImpl(UMaterialInstance& Instance, const FMaterialLayersFunctions& LayersValue)
-{
-	return FMaterialInstanceBuildAccess::SetMaterialLayers(Instance, LayersValue);
-}
-
 bool MaterialInstance_HasStashedStaticPermutationOverridesImpl(const UMaterialInstance& Instance)
 {
 	return FMaterialInstanceBuildAccess::HasStashedStaticPermutationOverrides(Instance);
-}
-
-bool MaterialInstance_ClearStashedStaticPermutationOverridesImpl(UMaterialInstance& Instance)
-{
-	return FMaterialInstanceBuildAccess::ClearStashedStaticPermutationOverrides(Instance);
-}
-
-bool MaterialInstance_IsStaticParameterStashedForFinalImpl(const UMaterialInstance& Instance, const FMaterialParameterInfo& InParameterInfo)
-{
-	return FMaterialInstanceBuildAccess::IsStaticParameterStashedForFinal(Instance, InParameterInfo);
 }
 
 bool MaterialInstance_EnforceFinalImpl(UMaterialInstance& Instance)
@@ -1483,11 +1468,6 @@ EDataValidationResult MaterialInstance_IsDataValidImpl(const UMaterialInstance& 
 	return FMaterialInstanceBuildAccess::IsDataValid(Instance, Context);
 }
 
-bool MaterialInstance_IsStaticPermutationAllowedForCandidateParentImpl(const UMaterialInstance& Instance, UMaterialInterface* CandidateParent)
-{
-	return FMaterialInstanceBuildAccess::IsStaticPermutationAllowedForCandidateParent(Instance, CandidateParent);
-}
-
 void MaterialInstance_ValidateStaticPermutationAllowedImpl(UMaterialInstance& Instance)
 {
 	FMaterialInstanceBuildAccess::ValidateStaticPermutationAllowed(Instance);
@@ -1496,21 +1476,6 @@ void MaterialInstance_ValidateStaticPermutationAllowedImpl(UMaterialInstance& In
 void MaterialInstance_UpdateStaticPermutationImpl(UMaterialInstance& Instance, const FStaticParameterSet& NewParameters, FMaterialInstanceBasePropertyOverrides& NewBasePropertyOverrides, bool bForceStaticPermutationUpdate, FMaterialUpdateContext* MaterialUpdateContext)
 {
 	FMaterialInstanceBuildAccess::UpdateStaticPermutation(Instance, NewParameters, NewBasePropertyOverrides, bForceStaticPermutationUpdate, MaterialUpdateContext);
-}
-
-TSoftObjectPtr<UObject> MaterialInstance_GetEnumerationObjectImpl(const UMaterialInstance& Instance, int32 Index)
-{
-	return FMaterialInstanceBuildAccess::GetEnumerationObject(Instance, Index);
-}
-
-void MaterialInstance_UpdateParameterNamesImpl(UMaterialInstance& Instance)
-{
-	FMaterialInstanceBuildAccess::UpdateParameterNames(Instance);
-}
-
-void MaterialInstance_RefreshDescendantsAfterFinalChangeImpl(UMaterialInstance& Instance)
-{
-	MaterialInstance_Private::RefreshDescendantStaticPermutationRules(Instance);
 }
 
 void MaterialInstance_PostEditChangePropertyImpl(UMaterialInstance& Instance, FPropertyChangedEvent& PropertyChangedEvent)
@@ -1574,3 +1539,40 @@ void MaterialInstance_SetMaterialUsageEditorImpl(UMaterialInstance& UsageTarget,
 #endif // WITH_EDITOR
 
 } // namespace UE::Materials::Private
+
+#if WITH_EDITOR
+bool FMaterialInstanceBuildData::SetMaterialLayers(const FMaterialLayersFunctions& LayersValue)
+{
+	return UE::Materials::Private::FMaterialInstanceBuildAccess::SetMaterialLayers(GetOwner(), LayersValue);
+}
+
+bool FMaterialInstanceBuildData::IsStaticPermutationAllowedForCandidateParent(UMaterialInterface* CandidateParent) const
+{
+	return UE::Materials::Private::FMaterialInstanceBuildAccess::IsStaticPermutationAllowedForCandidateParent(GetOwner(), CandidateParent);
+}
+
+bool FMaterialInstanceBuildData::IsStaticParameterStashedForFinal(const FMaterialParameterInfo& InParameterInfo) const
+{
+	return UE::Materials::Private::FMaterialInstanceBuildAccess::IsStaticParameterStashedForFinal(GetOwner(), InParameterInfo);
+}
+
+bool FMaterialInstanceBuildData::ClearStashedStaticPermutationOverrides()
+{
+	return UE::Materials::Private::FMaterialInstanceBuildAccess::ClearStashedStaticPermutationOverrides(GetOwner());
+}
+
+void FMaterialInstanceBuildData::RefreshDescendantsAfterFinalChange()
+{
+	MaterialInstance_Private::RefreshDescendantStaticPermutationRules(GetOwner());
+}
+
+TSoftObjectPtr<UObject> FMaterialInstanceBuildData::GetEnumerationObject(int32 Index) const
+{
+	return UE::Materials::Private::FMaterialInstanceBuildAccess::GetEnumerationObject(GetOwner(), Index);
+}
+
+void FMaterialInstanceBuildData::UpdateParameterNames()
+{
+	UE::Materials::Private::FMaterialInstanceBuildAccess::UpdateParameterNames(GetOwner());
+}
+#endif // WITH_EDITOR

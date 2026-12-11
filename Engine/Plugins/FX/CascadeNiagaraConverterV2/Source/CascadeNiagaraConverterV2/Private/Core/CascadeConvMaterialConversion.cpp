@@ -329,7 +329,7 @@ CascadeConvMaterials::FResult CascadeConvMaterials::Resolve(TConstArrayView<FRen
 				// The restrictive-permutation check skips GetTransientPackage(), so use a temporary package without reserving the asset's destination name.
 				const FString ProbePackageName = TEXT("/Temp/CascadeConvProbe_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
 				UMaterialInstanceConstant* Probe = NewObject<UMaterialInstanceConstant>(CreatePackage(*ProbePackageName), NAME_None, RF_Transient);
-				if (!Probe->IsStaticPermutationAllowedForCandidateParent(CandidateParent))
+				if (!Probe->GetPartial<FMaterialInstanceBuildData>().IsStaticPermutationAllowedForCandidateParent(CandidateParent))
 				{
 					Target = nullptr;
 				}
@@ -357,7 +357,7 @@ CascadeConvMaterials::FResult CascadeConvMaterials::Resolve(TConstArrayView<FRen
 		{
 			if (UMaterialInstanceConstant* ExistingInstance = Cast<UMaterialInstanceConstant>(Target))
 			{
-				if (!ExistingInstance->IsStaticPermutationAllowedForCandidateParent(ExistingInstance->Parent))
+				if (!ExistingInstance->GetPartial<FMaterialInstanceBuildData>().IsStaticPermutationAllowedForCandidateParent(ExistingInstance->Parent))
 				{
 					Target = nullptr;
 				}

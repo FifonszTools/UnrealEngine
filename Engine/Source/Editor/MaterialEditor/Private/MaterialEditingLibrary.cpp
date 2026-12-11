@@ -1307,7 +1307,7 @@ void UMaterialEditingLibrary::RecompileMaterialInternal(const TArray<UMaterial*>
 				{
 					if (It->Parent == Material)
 					{
-						It->UpdateParameterNames();
+						It->GetPartial<FMaterialInstanceBuildData>().UpdateParameterNames();
 					}
 				}
 
@@ -1976,7 +1976,7 @@ bool UMaterialEditingLibrary::SetMaterialFunctionInstanceFinal(UMaterialFunction
 
 bool UMaterialEditingLibrary::ClearMaterialInstanceStashedFinalOverrides(UMaterialInstanceConstant* InInstance)
 {
-	if (!InInstance || !InInstance->ClearStashedStaticPermutationOverrides())
+	if (!InInstance || !InInstance->GetPartial<FMaterialInstanceBuildData>().ClearStashedStaticPermutationOverrides())
 	{
 		return false;
 	}
@@ -2327,7 +2327,7 @@ void UMaterialEditingLibrary::UpdateMaterialInstance(UMaterialInstanceConstant* 
 		Instance->PostEditChange();
 
 		Instance->UpdateStaticPermutation();
-		Instance->UpdateParameterNames();
+		Instance->GetPartial<FMaterialInstanceBuildData>().UpdateParameterNames();
 
 		// Refresh the material instance editor to reflect parameter value changes in the property window.
 		MaterialEditingLibraryImpl::NotifyMaterialEditorOfChange(Instance);

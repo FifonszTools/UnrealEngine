@@ -746,7 +746,6 @@ public:
 	virtual UE_API bool GetTexturesInPropertyChain(EMaterialProperty InProperty, TArray<UTexture*>& OutTextures,
 		TArray<FName>* OutTextureParamNames, struct FStaticParameterSet* InStaticParameterSet,
 		ERHIFeatureLevel::Type InFeatureLevel, EMaterialQualityLevel::Type InQuality) override;
-	UE_API bool SetMaterialLayers(const FMaterialLayersFunctions& LayersValue);
 #endif
 	virtual UE_API void RecacheUniformExpressions(bool bRecreateUniformBuffer) const override;
 	virtual UE_API bool GetRefractionSettings(float& OutBiasValue) const override;
@@ -870,11 +869,6 @@ public:
 	UE_API void RemapLayerParameterIndices(TArray<int32> const& InRemapLayerIndices);
 	
 	/**
-	 * Returns this material instance is allowed to override static parameters and introduce a new shader permutation when it derives from `CandidateParent`.
-	 */
-	UE_API bool IsStaticPermutationAllowedForCandidateParent(UMaterialInterface* CandidateParent) const;
-
-	/**
 	 * Updates bDisallowStaticParameterPermutations for the current parent.
 	 */
 	UE_API void ValidateStaticPermutationAllowed();
@@ -895,25 +889,6 @@ public:
 
 	/** Returns true if overrides of this instance are stashed for a final ancestor, see EnforceFinal. */
 	UE_API bool HasStashedStaticPermutationOverrides() const;
-
-	/**
-	 * Returns true if a static switch or component mask override of InParameterInfo is stashed for a final ancestor.
-	 * InParameterInfo is keyed by the layer stack the instance renders with, as the editor lists its parameters.
-	 */
-	UE_API bool IsStaticParameterStashedForFinal(FMaterialParameterInfo const& InParameterInfo) const;
-
-	/**
-	 * Discards the overrides stashed for a final ancestor, so they do not come back if the instance stops having one.
-	 * Returns false if there were none. The rendered result does not change.
-	 */
-	UE_API bool ClearStashedStaticPermutationOverrides();
-
-	/**
-	 * Recomputes the static permutations of the loaded descendants after bFinal changed, and rebuilds their open instance editors.
-	 * PostEditChangeProperty does this for an edit of bFinal. Code that sets bFinal without a property change event calls it, such as
-	 * the material instance editor applying its copy of the flag, which is also its undo and redo path.
-	 */
-	UE_API void RefreshDescendantsAfterFinalChange();
 
 	/**
 	 * Returns false for instances of landscape materials. Landscape builds its layer combinations as child instances with
@@ -975,11 +950,6 @@ public:
 	UE_API virtual bool IterateDependentFunctions(TFunctionRef<bool(UMaterialFunctionInterface*)> Predicate) const override;
 	UE_API virtual void GetDependentFunctions(TArray<class UMaterialFunctionInterface*>& DependentFunctions) const override;
 #endif // WITH_EDITORONLY_DATA
-
-#if WITH_EDITOR
-	/** Get enumeration object by index. If nothing is found at the index we also look at parent chain until we find something. Returns a null pointer if nothing is found. */
-	UE_API TSoftObjectPtr<UObject> GetEnumerationObject(int32 Index) const;
-#endif
 
 #if WITH_EDITOR
 	/** Add to the set any texture referenced by expressions, including nested functions, as well as any overrides from parameters. */
@@ -1096,14 +1066,6 @@ protected:
 	/** Returns the textures which are used by the Uniform Expressions of the given Material Resource, along with any existing transient overrides. */
 	UE_API virtual void GetTextureExpressionValues(const FMaterialResource* MaterialResource, TArray<UTexture*>& OutTextures, TArray<TArray<int32>>* OutIndices = nullptr, bool bIncludeTextureCollections = false, bool bAllowOverrides = false) const override;
 	void GetTextureCollectionExpressionValues(const FMaterialResource* MaterialResource, TArray<UTextureCollection*>& OutTextureCollections) const;
-
-#if WITH_EDITOR
-	/**
-	* Refresh parameter names using the stored reference to the expression object for the parameter.
-	*/
-	UE_API void UpdateParameterNames();
-
-#endif // WITH_EDITOR
 
 	/**
 	 * Internal interface for setting / updating values for material instances.

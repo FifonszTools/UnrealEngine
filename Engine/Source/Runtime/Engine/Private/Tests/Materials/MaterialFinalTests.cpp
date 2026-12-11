@@ -18,6 +18,7 @@
 #include "Materials/MaterialFunctionInstance.h"
 #include "Materials/MaterialFunctionMaterialLayer.h"
 #include "Materials/MaterialFunctionMaterialLayerInstance.h"
+#include "Materials/MaterialInstanceBuildData.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "Misc/DataValidation.h"
 #include "Misc/OutputDevice.h"
@@ -171,8 +172,8 @@ bool FMaterialFinalMICChildCannotPermuteTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("The final parent has no final ancestor"), FinalParent->FindFinalAncestor() == nullptr);
 	TestTrue(TEXT("The child has a final ancestor"), Child->IsFinalOrHasFinalAncestor());
 	TestTrue(TEXT("FindFinalAncestor returns the parent"), Child->FindFinalAncestor() == FinalParent.Get());
-	TestFalse(TEXT("A child of a final instance cannot permute"), Child->IsStaticPermutationAllowedForCandidateParent(FinalParent.Get()));
-	TestTrue(TEXT("The final instance itself may still permute against its material"), FinalParent->IsStaticPermutationAllowedForCandidateParent(Material.Get()));
+	TestFalse(TEXT("A child of a final instance cannot permute"), Child->GetPartial<FMaterialInstanceBuildData>().IsStaticPermutationAllowedForCandidateParent(FinalParent.Get()));
+	TestTrue(TEXT("The final instance itself may still permute against its material"), FinalParent->GetPartial<FMaterialInstanceBuildData>().IsStaticPermutationAllowedForCandidateParent(Material.Get()));
 
 	Child->ValidateStaticPermutationAllowed();
 	TestTrue(TEXT("bDisallowStaticParameterPermutations is cached on the child"), Child->bDisallowStaticParameterPermutations);
@@ -196,7 +197,7 @@ bool FMaterialFinalMICGrandchildCannotPermuteTest::RunTest(const FString& Parame
 	TestFalse(TEXT("The middle instance is not final itself"), static_cast<bool>(Middle->bFinal));
 	TestTrue(TEXT("The grandchild has a final ancestor"), Grandchild->IsFinalOrHasFinalAncestor());
 	TestTrue(TEXT("FindFinalInstance returns the grandparent"), Grandchild->FindFinalInstance() == FinalGrandparent.Get());
-	TestFalse(TEXT("A grandchild of a final instance cannot permute"), Grandchild->IsStaticPermutationAllowedForCandidateParent(Middle.Get()));
+	TestFalse(TEXT("A grandchild of a final instance cannot permute"), Grandchild->GetPartial<FMaterialInstanceBuildData>().IsStaticPermutationAllowedForCandidateParent(Middle.Get()));
 
 	Grandchild->ValidateStaticPermutationAllowed();
 	TestTrue(TEXT("bDisallowStaticParameterPermutations is cached on the grandchild"), Grandchild->bDisallowStaticParameterPermutations);
@@ -365,7 +366,7 @@ bool FMaterialFinalLayerStackStashedTest::RunTest(const FString& Parameters)
 	FGuid OtherSwitchGuid;
 	TStrongObjectPtr<UMaterialFunctionMaterialLayer> OtherLayer = CreateLayerWithStaticSwitch(OtherSwitchGuid);
 	ParentLayers.Layers[2] = OtherLayer.Get();
-	Parent->SetMaterialLayers(ParentLayers);
+	Parent->GetPartial<FMaterialInstanceBuildData>().SetMaterialLayers(ParentLayers);
 
 	// Authored before the parent is final: the parent's layers reordered, plus a layer only the child has
 	TStrongObjectPtr<UMaterialInstanceConstant> Child = CreateInstance(Parent.Get(), false);
@@ -377,7 +378,7 @@ bool FMaterialFinalLayerStackStashedTest::RunTest(const FString& Parameters)
 	}
 	ChildLayers.MoveBlendedLayer(1, 2);
 	ChildLayers.Layers[ChildLayers.AppendBlendedLayer()] = Layer.Get();
-	Child->SetMaterialLayers(ChildLayers);
+	Child->GetPartial<FMaterialInstanceBuildData>().SetMaterialLayers(ChildLayers);
 
 	const FMaterialParameterInfo ValueOnMovedLayer(TEXT("LayerScalar"), EMaterialParameterAssociation::LayerParameter, 2);
 	const FMaterialParameterInfo ValueOnOwnLayer(TEXT("LayerScalar"), EMaterialParameterAssociation::LayerParameter, 3);
@@ -432,7 +433,7 @@ bool FMaterialFinalLayerStackStashedTest::RunTest(const FString& Parameters)
 	// The final ancestor reorders its stack while the child's is stashed, the child's value follows its layer again
 	FMaterialLayersFunctions ReorderedParentLayers = ParentLayers;
 	ReorderedParentLayers.MoveBlendedLayer(1, 2);
-	Parent->SetMaterialLayers(ReorderedParentLayers);
+	Parent->GetPartial<FMaterialInstanceBuildData>().SetMaterialLayers(ReorderedParentLayers);
 	TestTrue(TEXT("Enforcing after the inherited stack changed rekeys the child's values"), Child->EnforceFinal());
 	{
 		FMaterialParameterMetadata Meta;
@@ -662,11 +663,11 @@ bool FMaterialFinalMICClearStashedOverridesTest::RunTest(const FString& Paramete
 		return false;
 	}
 
-	TestTrue(TEXT("Clearing reports that it cleared something"), Child->ClearStashedStaticPermutationOverrides());
+	TestTrue(TEXT("Clearing reports that it cleared something"), Child->GetPartial<FMaterialInstanceBuildData>().ClearStashedStaticPermutationOverrides());
 	TestFalse(TEXT("Nothing is stashed after clearing"), Child->HasStashedStaticPermutationOverrides());
 	TestTrue(TEXT("An override that does not change shader code is kept"), static_cast<bool>(Child->BasePropertyOverrides.bOverride_MaxWorldPositionOffsetDisplacement));
 	TestEqual(TEXT("The kept override still applies"), Child->GetMaxWorldPositionOffsetDisplacement(), 5.0f);
-	TestFalse(TEXT("A second clear has nothing to do"), Child->ClearStashedStaticPermutationOverrides());
+	TestFalse(TEXT("A second clear has nothing to do"), Child->GetPartial<FMaterialInstanceBuildData>().ClearStashedStaticPermutationOverrides());
 
 	// Cleared overrides do not come back with the final ancestor gone
 	FinalParent->bFinal = false;
@@ -678,8 +679,43 @@ bool FMaterialFinalMICClearStashedOverridesTest::RunTest(const FString& Paramete
 	// Control: overrides that are not stashed are left alone
 	TStrongObjectPtr<UMaterialInstanceConstant> Unrestricted = CreateInstance(Material.Get(), false);
 	Unrestricted->BasePropertyOverrides.bOverride_TwoSided = true;
-	TestFalse(TEXT("Without a final ancestor there is nothing to clear"), Unrestricted->ClearStashedStaticPermutationOverrides());
+	TestFalse(TEXT("Without a final ancestor there is nothing to clear"), Unrestricted->GetPartial<FMaterialInstanceBuildData>().ClearStashedStaticPermutationOverrides());
 	TestTrue(TEXT("Without a final ancestor the override is kept"), static_cast<bool>(Unrestricted->BasePropertyOverrides.bOverride_TwoSided));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialFinalMICBuildDataHelpersTest,
+	"Engine.Materials.Final.MICBuildDataHelpers",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMaterialFinalMICBuildDataHelpersTest::RunTest(const FString& Parameters)
+{
+	TStrongObjectPtr<UMaterial> Material = CreateMaterial();
+	TStrongObjectPtr<UMaterialInstanceConstant> Parent = CreateInstance(Material.Get(), false);
+	TStrongObjectPtr<UMaterialInstanceConstant> Child = CreateInstance(Parent.Get(), false);
+	FMaterialInstanceBuildData& ParentData = Parent->GetPartial<FMaterialInstanceBuildData>();
+	FMaterialInstanceBuildData& ChildData = Child->GetPartial<FMaterialInstanceBuildData>();
+
+	// Enumeration objects are looked up the parent chain
+	ParentData.EnumerationObjects.Add(TSoftObjectPtr<UObject>(Material.Get()));
+	TestTrue(TEXT("A child without its own enumeration object finds its parent's"), ChildData.GetEnumerationObject(0).Get() == Material.Get());
+	TestTrue(TEXT("An index no instance in the chain has is null"), ChildData.GetEnumerationObject(1).IsNull());
+
+	// Setting bFinal without a property change event leaves the descendants until they are refreshed
+	const FMaterialParameterInfo SwitchInfo(TEXT("UseRed"));
+	ChildData.SetStaticSwitchParameterValueEditorOnly(SwitchInfo, true);
+	Child->BasePropertyOverrides.bOverride_TwoSided = true;
+	Child->BasePropertyOverrides.TwoSided = true;
+	Parent->bFinal = true;
+	TestFalse(TEXT("Nothing is stashed before the refresh"), Child->HasStashedStaticPermutationOverrides());
+	ParentData.RefreshDescendantsAfterFinalChange();
+	TestTrue(TEXT("The refresh stashes the child's permuting overrides"), Child->HasStashedStaticPermutationOverrides());
+	TestTrue(TEXT("The stashed switch is reported"), ChildData.IsStaticParameterStashedForFinal(SwitchInfo));
+	TestFalse(TEXT("Another parameter is not reported as stashed"), ChildData.IsStaticParameterStashedForFinal(FMaterialParameterInfo(TEXT("Other"))));
+
+	// The material has no parameter expressions, so no name changes and the stash stays
+	ChildData.UpdateParameterNames();
+	TestTrue(TEXT("Refreshing parameter names keeps the stash"), ChildData.IsStaticParameterStashedForFinal(SwitchInfo));
 	return true;
 }
 

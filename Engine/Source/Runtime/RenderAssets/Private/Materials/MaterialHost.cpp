@@ -481,19 +481,12 @@ static struct FDefaultMaterialBuildHost final : IMaterialBuildHost
 	{
 		checkf(false, TEXT("MaterialInstance_SerializeLegacyStaticParameters requires a registered IMaterialBuildHost"));
 	}
-	virtual bool MaterialInstance_SetMaterialLayers(UMaterialInstance&, const FMaterialLayersFunctions&) override { return false; }
 	virtual bool MaterialInstance_HasStashedStaticPermutationOverrides(const UMaterialInstance&) override { return false; }
-	virtual bool MaterialInstance_ClearStashedStaticPermutationOverrides(UMaterialInstance&) override { return false; }
-	virtual bool MaterialInstance_IsStaticParameterStashedForFinal(const UMaterialInstance&, const FMaterialParameterInfo&) override { return false; }
 	virtual bool MaterialInstance_EnforceFinal(UMaterialInstance&) override { return false; }
 	virtual bool MaterialInstance_CanEditChange(const UMaterialInstance&, const FProperty*) override { return true; }
 	virtual EDataValidationResult MaterialInstance_IsDataValid(const UMaterialInstance&, FDataValidationContext&) override { return EDataValidationResult::NotValidated; }
-	virtual bool MaterialInstance_IsStaticPermutationAllowedForCandidateParent(const UMaterialInstance&, UMaterialInterface*) override { return true; }
 	virtual void MaterialInstance_ValidateStaticPermutationAllowed(UMaterialInstance&) override {}
 	virtual void MaterialInstance_UpdateStaticPermutation(UMaterialInstance&, const FStaticParameterSet&, FMaterialInstanceBasePropertyOverrides&, bool, FMaterialUpdateContext*) override {}
-	virtual TSoftObjectPtr<UObject> MaterialInstance_GetEnumerationObject(const UMaterialInstance&, int32) override { return TSoftObjectPtr<UObject>(); }
-	virtual void MaterialInstance_UpdateParameterNames(UMaterialInstance&) override {}
-	virtual void MaterialInstance_RefreshDescendantsAfterFinalChange(UMaterialInstance&) override {}
 	virtual void MaterialInstance_PostEditChangeProperty(UMaterialInstance&, FPropertyChangedEvent&) override {}
 	virtual void MaterialInstance_PreEditUndo(UMaterialInstance&) override {}
 	virtual void MaterialInstance_PostEditUndo(UMaterialInstance&) override {}

@@ -3794,15 +3794,6 @@ bool UMaterialInstance::IsCompiling() const
 }
 #endif
 
-
-
-#if WITH_EDITOR
-bool UMaterialInstance::SetMaterialLayers(const FMaterialLayersFunctions& LayersValue)
-{
-	return UE::Materials::GetMaterialBuildHost().MaterialInstance_SetMaterialLayers(*this, LayersValue);
-}
-#endif // WITH_EDITOR
-
 template <typename ParameterType>
 void TrimToOverriddenOnly(TArray<ParameterType>& Parameters)
 {
@@ -4360,16 +4351,6 @@ bool UMaterialInstance::HasStashedStaticPermutationOverrides() const
 	return UE::Materials::GetMaterialBuildHost().MaterialInstance_HasStashedStaticPermutationOverrides(*this);
 }
 
-bool UMaterialInstance::ClearStashedStaticPermutationOverrides()
-{
-	return UE::Materials::GetMaterialBuildHost().MaterialInstance_ClearStashedStaticPermutationOverrides(*this);
-}
-
-bool UMaterialInstance::IsStaticParameterStashedForFinal(FMaterialParameterInfo const& InParameterInfo) const
-{
-	return UE::Materials::GetMaterialBuildHost().MaterialInstance_IsStaticParameterStashedForFinal(*this, InParameterInfo);
-}
-
 bool UMaterialInstance::EnforceFinal()
 {
 	return UE::Materials::GetMaterialBuildHost().MaterialInstance_EnforceFinal(*this);
@@ -4414,11 +4395,6 @@ EDataValidationResult UMaterialInstance::IsDataValid(FDataValidationContext& Con
 		Result = EDataValidationResult::Invalid;
 	}
 	return Result;
-}
-
-bool UMaterialInstance::IsStaticPermutationAllowedForCandidateParent(UMaterialInterface* CandidateParent) const
-{
-	return UE::Materials::GetMaterialBuildHost().MaterialInstance_IsStaticPermutationAllowedForCandidateParent(*this, CandidateParent);
 }
 
 void UMaterialInstance::ValidateStaticPermutationAllowed()
@@ -5069,10 +5045,6 @@ void UMaterialInstance::SetPermutationParameters(const FStaticParameterSet& InPa
 	EditorOnly->StaticParameters = NewParameters.EditorOnly;
 }
 
-TSoftObjectPtr<UObject> UMaterialInstance::GetEnumerationObject(int32 Index) const
-{
-	return UE::Materials::GetMaterialBuildHost().MaterialInstance_GetEnumerationObject(*this, Index);
-}
 void UMaterialInstance::GetReferencedTexturesAndOverrides(TSet<const UTexture*>& InOutTextures) const
 {
 	for (UObject* UsedObject : GetDefaultTextures())
@@ -5130,12 +5102,6 @@ void UMaterialInstance::UpdateStaticPermutation(FMaterialUpdateContext* Material
 	// Force the update, since we aren't technically changing anything
 	UpdateStaticPermutation(GetStaticParameters(), BasePropertyOverrides, true, MaterialUpdateContext);
 }
-
-
-void UMaterialInstance::UpdateParameterNames()
-{
-	UE::Materials::GetMaterialBuildHost().MaterialInstance_UpdateParameterNames(*this);
-}
 #endif // WITH_EDITOR
 
 void UMaterialInstance::RecacheUniformExpressions(bool bRecreateUniformBuffer) const
@@ -5154,11 +5120,6 @@ void UMaterialInstance::PreEditChange(FProperty* PropertyAboutToChange)
 	{
 		ParentBeforeEdit = Parent;
 	}
-}
-
-void UMaterialInstance::RefreshDescendantsAfterFinalChange()
-{
-	UE::Materials::GetMaterialBuildHost().MaterialInstance_RefreshDescendantsAfterFinalChange(*this);
 }
 
 void UMaterialInstance::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)

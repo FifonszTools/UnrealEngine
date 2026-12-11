@@ -1447,7 +1447,7 @@ TSharedRef<SWidget> FMaterialPropertyHelpers::CreateParameterNameWidget(UDEditor
 			{
 				return LocalMaterialEditorInstance->SourceFunction && LocalMaterialEditorInstance->SourceFunction->IsStaticParameterStashedForFinal(ParameterInfo.Name);
 			}
-			return LocalMaterialEditorInstance->SourceInstance && LocalMaterialEditorInstance->SourceInstance->IsStaticParameterStashedForFinal(ParameterInfo);
+			return LocalMaterialEditorInstance->SourceInstance && LocalMaterialEditorInstance->SourceInstance->GetPartial<FMaterialInstanceBuildData>().IsStaticParameterStashedForFinal(ParameterInfo);
 		}));
 }
 
@@ -1522,7 +1522,7 @@ void FMaterialPropertyHelpers::ClearStashedFinalOverrides(UMaterialEditorInstanc
 	}
 	else
 	{
-		InOutMaterialEditorInstance->SourceInstance->ClearStashedStaticPermutationOverrides();
+		InOutMaterialEditorInstance->SourceInstance->GetPartial<FMaterialInstanceBuildData>().ClearStashedStaticPermutationOverrides();
 	}
 
 	// The rows that report the overrides are built from the asset

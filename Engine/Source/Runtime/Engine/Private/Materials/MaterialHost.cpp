@@ -227,19 +227,12 @@ extern void Material_RebuildShadingModelFieldImpl(UMaterial& Material);
 extern bool MaterialInstance_UpdateParametersImpl(UMaterialInstance& Instance);
 extern void MaterialInstance_SerializeEditorImpl(UMaterialInstance& Instance, FArchive& Ar);
 extern void MaterialInstance_SerializeLegacyStaticParametersImpl(UMaterialInstance& Instance, FArchive& Ar);
-extern bool MaterialInstance_SetMaterialLayersImpl(UMaterialInstance& Instance, const FMaterialLayersFunctions& LayersValue);
 extern bool MaterialInstance_HasStashedStaticPermutationOverridesImpl(const UMaterialInstance& Instance);
-extern bool MaterialInstance_ClearStashedStaticPermutationOverridesImpl(UMaterialInstance& Instance);
-extern bool MaterialInstance_IsStaticParameterStashedForFinalImpl(const UMaterialInstance& Instance, const FMaterialParameterInfo& InParameterInfo);
 extern bool MaterialInstance_EnforceFinalImpl(UMaterialInstance& Instance);
 extern bool MaterialInstance_CanEditChangeImpl(const UMaterialInstance& Instance, const FProperty* InProperty);
 extern EDataValidationResult MaterialInstance_IsDataValidImpl(const UMaterialInstance& Instance, FDataValidationContext& Context);
-extern bool MaterialInstance_IsStaticPermutationAllowedForCandidateParentImpl(const UMaterialInstance& Instance, UMaterialInterface* CandidateParent);
 extern void MaterialInstance_ValidateStaticPermutationAllowedImpl(UMaterialInstance& Instance);
 extern void MaterialInstance_UpdateStaticPermutationImpl(UMaterialInstance& Instance, const FStaticParameterSet& NewParameters, FMaterialInstanceBasePropertyOverrides& NewBasePropertyOverrides, bool bForceStaticPermutationUpdate, FMaterialUpdateContext* MaterialUpdateContext);
-extern TSoftObjectPtr<UObject> MaterialInstance_GetEnumerationObjectImpl(const UMaterialInstance& Instance, int32 Index);
-extern void MaterialInstance_UpdateParameterNamesImpl(UMaterialInstance& Instance);
-extern void MaterialInstance_RefreshDescendantsAfterFinalChangeImpl(UMaterialInstance& Instance);
 extern void MaterialInstance_PostEditChangePropertyImpl(UMaterialInstance& Instance, FPropertyChangedEvent& PropertyChangedEvent);
 extern void MaterialInstance_PreEditUndoImpl(UMaterialInstance& Instance);
 extern void MaterialInstance_PostEditUndoImpl(UMaterialInstance& Instance);
@@ -1920,24 +1913,9 @@ static struct FEngineMaterialBuildHost final : IMaterialBuildHost
 		MaterialInstance_SerializeLegacyStaticParametersImpl(Instance, Ar);
 	}
 
-	virtual bool MaterialInstance_SetMaterialLayers(UMaterialInstance& Instance, const FMaterialLayersFunctions& LayersValue) override
-	{
-		return MaterialInstance_SetMaterialLayersImpl(Instance, LayersValue);
-	}
-
 	virtual bool MaterialInstance_HasStashedStaticPermutationOverrides(const UMaterialInstance& Instance) override
 	{
 		return MaterialInstance_HasStashedStaticPermutationOverridesImpl(Instance);
-	}
-
-	virtual bool MaterialInstance_ClearStashedStaticPermutationOverrides(UMaterialInstance& Instance) override
-	{
-		return MaterialInstance_ClearStashedStaticPermutationOverridesImpl(Instance);
-	}
-
-	virtual bool MaterialInstance_IsStaticParameterStashedForFinal(const UMaterialInstance& Instance, const FMaterialParameterInfo& InParameterInfo) override
-	{
-		return MaterialInstance_IsStaticParameterStashedForFinalImpl(Instance, InParameterInfo);
 	}
 
 	virtual bool MaterialInstance_EnforceFinal(UMaterialInstance& Instance) override
@@ -1955,11 +1933,6 @@ static struct FEngineMaterialBuildHost final : IMaterialBuildHost
 		return MaterialInstance_IsDataValidImpl(Instance, Context);
 	}
 
-	virtual bool MaterialInstance_IsStaticPermutationAllowedForCandidateParent(const UMaterialInstance& Instance, UMaterialInterface* CandidateParent) override
-	{
-		return MaterialInstance_IsStaticPermutationAllowedForCandidateParentImpl(Instance, CandidateParent);
-	}
-
 	virtual void MaterialInstance_ValidateStaticPermutationAllowed(UMaterialInstance& Instance) override
 	{
 		MaterialInstance_ValidateStaticPermutationAllowedImpl(Instance);
@@ -1968,21 +1941,6 @@ static struct FEngineMaterialBuildHost final : IMaterialBuildHost
 	virtual void MaterialInstance_UpdateStaticPermutation(UMaterialInstance& Instance, const FStaticParameterSet& NewParameters, FMaterialInstanceBasePropertyOverrides& NewBasePropertyOverrides, bool bForceStaticPermutationUpdate, FMaterialUpdateContext* MaterialUpdateContext) override
 	{
 		MaterialInstance_UpdateStaticPermutationImpl(Instance, NewParameters, NewBasePropertyOverrides, bForceStaticPermutationUpdate, MaterialUpdateContext);
-	}
-
-	virtual TSoftObjectPtr<UObject> MaterialInstance_GetEnumerationObject(const UMaterialInstance& Instance, int32 Index) override
-	{
-		return MaterialInstance_GetEnumerationObjectImpl(Instance, Index);
-	}
-
-	virtual void MaterialInstance_UpdateParameterNames(UMaterialInstance& Instance) override
-	{
-		MaterialInstance_UpdateParameterNamesImpl(Instance);
-	}
-
-	virtual void MaterialInstance_RefreshDescendantsAfterFinalChange(UMaterialInstance& Instance) override
-	{
-		MaterialInstance_RefreshDescendantsAfterFinalChangeImpl(Instance);
 	}
 
 	virtual void MaterialInstance_PostEditChangeProperty(UMaterialInstance& Instance, FPropertyChangedEvent& PropertyChangedEvent) override

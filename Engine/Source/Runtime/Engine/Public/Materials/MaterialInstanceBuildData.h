@@ -137,6 +137,39 @@ struct FMaterialInstanceBuildData
 	UE_API void SetStaticSwitchParameterValueEditorOnly(const FMaterialParameterInfo& ParameterInfo, bool Value);
 	UE_API void SetStaticComponentMaskParameterValueEditorOnly(const FMaterialParameterInfo& ParameterInfo, FStaticComponentMaskValue Value);
 
+#if WITH_EDITOR
+	/** Sets the instance's own layer stack, or clears it when LayersValue matches the parent's. Refused below a final ancestor. Returns true if the stack changed. */
+	UE_API bool SetMaterialLayers(const FMaterialLayersFunctions& LayersValue);
+
+	/** Returns true if the instance may override static parameters, and so introduce a new shader permutation, when it derives from CandidateParent. */
+	UE_API bool IsStaticPermutationAllowedForCandidateParent(UMaterialInterface* CandidateParent) const;
+
+	/**
+	 * Returns true if a static switch or component mask override of InParameterInfo is stashed for a final ancestor.
+	 * InParameterInfo is keyed by the layer stack the instance renders with, as the editor lists its parameters.
+	 */
+	UE_API bool IsStaticParameterStashedForFinal(const FMaterialParameterInfo& InParameterInfo) const;
+
+	/**
+	 * Discards the overrides stashed for a final ancestor, so they do not come back if the instance stops having one.
+	 * Returns false if there were none. The rendered result does not change.
+	 */
+	UE_API bool ClearStashedStaticPermutationOverrides();
+
+	/**
+	 * Recomputes the static permutations of the loaded descendants after bFinal changed, and rebuilds their open instance editors.
+	 * PostEditChangeProperty does this for an edit of bFinal. Code that sets bFinal without a property change event calls it, such as
+	 * the material instance editor applying its copy of the flag, which is also its undo and redo path.
+	 */
+	UE_API void RefreshDescendantsAfterFinalChange();
+
+	/** Returns the enumeration object at Index, from the nearest instance in the parent chain that has one, or null if none has. */
+	UE_API TSoftObjectPtr<UObject> GetEnumerationObject(int32 Index) const;
+
+	/** Refreshes the parameter names from their expressions, and reinitializes the render resources if any changed. */
+	UE_API void UpdateParameterNames();
+#endif // WITH_EDITOR
+
 	UPROPERTY()
 	bool bOverrideBaseProperties_DEPRECATED;
 

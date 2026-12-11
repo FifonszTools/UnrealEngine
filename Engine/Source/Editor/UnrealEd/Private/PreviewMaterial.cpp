@@ -587,7 +587,7 @@ void UMaterialEditorInstanceConstant::PostEditChangeProperty(FPropertyChangedEve
 				{
 					if (UDEditorMaterialLayersParameterValue* LayersParam = Cast<UDEditorMaterialLayersParameterValue>(Parameter))
 					{
-						if (SourceInstance->SetMaterialLayers(LayersParam->ParameterValue))
+						if (SourceInstance->GetPartial<FMaterialInstanceBuildData>().SetMaterialLayers(LayersParam->ParameterValue))
 						{
 							bLayersParameterChanged = true;
 						}
@@ -688,7 +688,7 @@ void UMaterialEditorInstanceConstant::RegenerateArrays()
 	{	
 		// Only operate on base materials
 		UMaterial* ParentMaterial = Parent->GetMaterial();
-		SourceInstance->UpdateParameterNames();	// Update any parameter names that may have changed.
+		SourceInstance->GetPartial<FMaterialInstanceBuildData>().UpdateParameterNames();	// Update any parameter names that may have changed.
 		SourceInstance->UpdateCachedData();
 
 		// Need to get layer info first as other params are collected from layers
@@ -924,7 +924,7 @@ TSoftObjectPtr<UObject> UMaterialEditorInstanceConstant::GetEnumerationObject(in
 	}
 	if (UMaterialInstance* ParentInstance = Cast<UMaterialInstance>(Parent))
 	{
-		return ParentInstance->GetEnumerationObject(Index);
+		return ParentInstance->GetPartial<FMaterialInstanceBuildData>().GetEnumerationObject(Index);
 	}
 	return TSoftObjectPtr<UObject>();
 }
@@ -1038,7 +1038,7 @@ void UMaterialEditorInstanceConstant::CopyToSourceInstance(const bool bForceStat
 		if (!bIsFunctionPreviewMaterial && static_cast<bool>(SourceInstance->bFinal) != static_cast<bool>(bFinal))
 		{
 			SourceInstance->bFinal = bFinal;
-			SourceInstance->RefreshDescendantsAfterFinalChange();
+			SourceInstance->GetPartial<FMaterialInstanceBuildData>().RefreshDescendantsAfterFinalChange();
 		}
 
 		SourceInstance->bOverrideSpecularProfile = bOverrideSpecularProfile;
@@ -1047,7 +1047,7 @@ void UMaterialEditorInstanceConstant::CopyToSourceInstance(const bool bForceStat
 		SourceInstance->GetPartial<FMaterialInterfaceEngineData>().ToonProfiles = ToonProfiles;
 
 		// Update object references and parameter names.
-		SourceInstance->UpdateParameterNames();
+		SourceInstance->GetPartial<FMaterialInstanceBuildData>().UpdateParameterNames();
 		VisibleExpressions.Empty();
 		
 		// force refresh of visibility of properties
