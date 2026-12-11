@@ -58,6 +58,9 @@ namespace UE::AIAssistant
 	{
 	public:
 		static constexpr float DefaultToolCallBlockingWindowSeconds = 5.0f;
+		// The editor clamps finite FToolCallContent::BlockingWindowMs values to this range.
+		static constexpr double MinPerCallBlockingWindowMs = 250.0;
+		static constexpr double MaxPerCallBlockingWindowMs = 30000.0;
 		// Whether a tool call may be backgrounded when the EnableToolCallBackgrounding dev
 		// option is absent or unusable.
 		static constexpr bool DefaultEnableToolCallBackgrounding = true;
@@ -536,9 +539,11 @@ namespace UE::AIAssistant
 			const FString& ConversationId,
 			UE::ToolsetRegistry::FToolCancellationToken CancellationToken = {});
 
-		// Answer a tool call that outlasted its blocking window. The tool keeps running.
+		// Answer a tool call that outlasted its blocking window of BlockingWindowSeconds. The
+		// tool keeps running.
 		void OnToolCallBackgrounded(
-			const FString& ToolName, const FString& ToolCallId, const FString& ConversationId);
+			const FString& ToolName, const FString& ToolCallId, const FString& ConversationId,
+			float BlockingWindowSeconds);
 
 		// Ask a tool call that outlasted its time limit to stop, and mark it so the report that
 		// follows keeps its changes. Runs just before OnToolCallSettled reports the limit.
@@ -583,7 +588,8 @@ namespace UE::AIAssistant
 		// running and the message's remaining calls proceed.
 		bool bEnableToolCallBackgrounding = DefaultEnableToolCallBackgrounding;
 		// Read from the ToolCallBlockingWindowSeconds dev option at construction. Unused
-		// while bEnableToolCallBackgrounding is false.
+		// while bEnableToolCallBackgrounding is false, and for a tool call that sets a finite
+		// FToolCallContent::BlockingWindowMs.
 		float ToolCallBlockingWindowSeconds = DefaultToolCallBlockingWindowSeconds;
 		// Read from the ToolCallTimeLimitSeconds dev option at construction. Applies whether
 		// or not backgrounding is on; zero means no limit.

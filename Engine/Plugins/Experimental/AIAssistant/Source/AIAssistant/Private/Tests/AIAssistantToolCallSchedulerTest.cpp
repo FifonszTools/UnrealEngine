@@ -91,6 +91,11 @@ namespace UE::AIAssistant
 				{
 					DispatchedModels.Add(Record.ToolCallId, Record.Model.GetValue());
 				}
+				if (Record.BlockingWindowMs.IsSet())
+				{
+					DispatchedBlockingWindowsMs.Add(
+						Record.ToolCallId, Record.BlockingWindowMs.GetValue());
+				}
 				if (Record.CancellationSource.IsSet())
 				{
 					DispatchedSources.Add(Record.ToolCallId, *Record.CancellationSource);
@@ -173,6 +178,7 @@ namespace UE::AIAssistant
 
 			TArray<FName> Dispatched;
 			TMap<FName, FString> DispatchedModels;
+			TMap<FName, double> DispatchedBlockingWindowsMs;
 			// Kept past Dispatch so a test can poll a token after the record is gone.
 			TMap<FName, UE::ToolsetRegistry::FToolCancellationSource> DispatchedSources;
 			TArray<FRecordedAnswer> Answers;
@@ -302,6 +308,19 @@ namespace UE::AIAssistant
 				TestEqual(TEXT("pending model has not reached the sink"), Fixture->Sink.DispatchedModels.Num(), 0);
 				Fixture->SettleSucceeded(TEXT("call-a"));
 				TestEqualSensitive(TEXT("second dispatch model"), Fixture->Sink.DispatchedModels.FindRef(TEXT("call-b")), TEXT("test-model"));
+			});
+
+			It(TEXT("preserves a call's own blocking window while dispatch is pending"), [this]
+			{
+				FToolCallContent First = MakeCall(TEXT("call-a"));
+				FToolCallContent Second = MakeCall(TEXT("call-b"));
+				Second.BlockingWindowMs = 1500.0;
+				Fixture->EnqueueCalls(RoundOne, ConversationOne, {MoveTemp(First), MoveTemp(Second)});
+				TestEqual(TEXT("PendingWindowHasNotReachedTheSink"),
+					Fixture->Sink.DispatchedBlockingWindowsMs.Num(), 0);
+				Fixture->SettleSucceeded(TEXT("call-a"));
+				TestEqual(TEXT("SecondDispatchWindow"),
+					Fixture->Sink.DispatchedBlockingWindowsMs.FindRef(TEXT("call-b")), 1500.0);
 			});
 
 			It(TEXT("holds later calls pending while one is running"), [this]

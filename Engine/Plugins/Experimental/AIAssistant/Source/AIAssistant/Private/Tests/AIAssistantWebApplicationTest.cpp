@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include <atomic>
+#include <limits>
 
 #include "Containers/Array.h"
 #include "Containers/Ticker.h"
@@ -3518,6 +3519,10 @@ namespace UE::AIAssistant
 		// the one response that follows. Return an empty string after a failed assertion.
 		FString ReadRunningResponse();
 
+		// Start the SpreadPeanutButter call with BlockingWindowMs as its own blocking window,
+		// then clear the recorded messages.
+		void StartCallWithBlockingWindow(double BlockingWindowMs);
+
 		// Assert that two sibling read-only calls run together when
 		// FToolCallScheduler::DefaultMaxConcurrentCalls allows it, with any remainder waiting.
 		void TestSiblingReadsRunUpToTheDefaultLimit();
@@ -3731,6 +3736,16 @@ namespace UE::AIAssistant
 			return FString();
 		}
 		return Response->ResponseRawJson;
+	}
+
+	void FAIAssistantWebApplicationStagingScopeSpec::StartCallWithBlockingWindow(
+		double BlockingWindowMs)
+	{
+		FToolCallContent ToolCall = MakeToolCallContent(
+			TEXT("Sandwich.SpreadPeanutButter"), TEXT("{}"), MakeTuple(1, 1));
+		ToolCall.BlockingWindowMs = BlockingWindowMs;
+		WebApplication->ProcessToolCallContent(ToolCall, TEXT("conv-1"));
+		WebApplication->AddUserMessageToConversationCalls.Reset();
 	}
 
 	void FAIAssistantWebApplicationStagingScopeSpec::Define()
@@ -5371,6 +5386,112 @@ namespace UE::AIAssistant
 
 			(void)TestEqual(TEXT("DefaultWindowStillApplies"),
 				WebApplication->AddUserMessageToConversationCalls.Num(), 0);
+
+			ToolCallPromise->SetValue(MakeValue(FFakeToolset::SUCCESSFUL_RESULT));
+		});
+
+		It(TEXT("backgrounds a tool call after a window the call sets below the default"), [this]
+		{
+			StartCallWithBlockingWindow(1000.0);
+
+			// Past the call's 1s but short of DefaultToolCallBlockingWindowSeconds.
+			FTSTicker::GetCoreTicker().Tick(2.0f);
+
+			TestEqual(TEXT("Backgrounded"),
+				WebApplication->AddUserMessageToConversationCalls.Num(), 1);
+
+			ToolCallPromise->SetValue(MakeValue(FFakeToolset::SUCCESSFUL_RESULT));
+		});
+
+		It(TEXT("holds a tool call for a window the call sets above the default"), [this]
+		{
+			StartCallWithBlockingWindow(10000.0);
+
+			// Past DefaultToolCallBlockingWindowSeconds but short of the call's 10s.
+			FTSTicker::GetCoreTicker().Tick(6.0f);
+			TestEqual(TEXT("StillBlocking"),
+				WebApplication->AddUserMessageToConversationCalls.Num(), 0);
+
+			FTSTicker::GetCoreTicker().Tick(5.0f);
+			TestEqual(TEXT("Backgrounded"),
+				WebApplication->AddUserMessageToConversationCalls.Num(), 1);
+
+			ToolCallPromise->SetValue(MakeValue(FFakeToolset::SUCCESSFUL_RESULT));
+		});
+
+		It(TEXT("raises a call's window of zero to the shortest window a call can set"), [this]
+		{
+			StartCallWithBlockingWindow(0.0);
+
+			// Short of MinPerCallBlockingWindowMs.
+			FTSTicker::GetCoreTicker().Tick(0.1f);
+			TestEqual(TEXT("StillBlocking"),
+				WebApplication->AddUserMessageToConversationCalls.Num(), 0);
+
+			FTSTicker::GetCoreTicker().Tick(0.2f);
+			TestEqual(TEXT("Backgrounded"),
+				WebApplication->AddUserMessageToConversationCalls.Num(), 1);
+
+			ToolCallPromise->SetValue(MakeValue(FFakeToolset::SUCCESSFUL_RESULT));
+		});
+
+		It(TEXT("lowers a call's window to the longest window a call can set"), [this]
+		{
+			StartCallWithBlockingWindow(100000.0);
+
+			// Short of MaxPerCallBlockingWindowMs.
+			FTSTicker::GetCoreTicker().Tick(29.0f);
+			TestEqual(TEXT("StillBlocking"),
+				WebApplication->AddUserMessageToConversationCalls.Num(), 0);
+
+			// Past MaxPerCallBlockingWindowMs but well short of the call's 100s.
+			FTSTicker::GetCoreTicker().Tick(2.0f);
+			TestEqual(TEXT("Backgrounded"),
+				WebApplication->AddUserMessageToConversationCalls.Num(), 1);
+
+			ToolCallPromise->SetValue(MakeValue(FFakeToolset::SUCCESSFUL_RESULT));
+		});
+
+		It(TEXT("keeps the default window for a call whose own window is not finite"), [this]
+		{
+			StartCallWithBlockingWindow(std::numeric_limits<double>::quiet_NaN());
+
+			// Short of DefaultToolCallBlockingWindowSeconds.
+			FTSTicker::GetCoreTicker().Tick(4.0f);
+			TestEqual(TEXT("StillBlocking"),
+				WebApplication->AddUserMessageToConversationCalls.Num(), 0);
+
+			FTSTicker::GetCoreTicker().Tick(2.0f);
+			TestEqual(TEXT("Backgrounded"),
+				WebApplication->AddUserMessageToConversationCalls.Num(), 1);
+
+			ToolCallPromise->SetValue(MakeValue(FFakeToolset::SUCCESSFUL_RESULT));
+		});
+
+		It(TEXT("applies a call's own window to a call that arrives in an agent message"), [this]
+		{
+			BuildApplication(
+				TEXT(R"({"EnableToolCallBackgrounding": true})"), {TEXT("SpreadJelly")});
+			SandwichToolset->SetToolAccessMode(
+				TEXT("SpreadPeanutButter"), EToolAccessMode::Write);
+			SandwichToolset->SetToolAccessMode(TEXT("SpreadJelly"), EToolAccessMode::Write);
+
+			TArray<FToolCallContent> ToolCalls;
+			ToolCalls.Add(MakeToolCallContent(
+				TEXT("Sandwich.SpreadPeanutButter"), TEXT("{}"), MakeTuple(1, 1)));
+			ToolCalls[0].BlockingWindowMs = 1000.0;
+			ToolCalls.Add(MakeToolCallContent(
+				TEXT("Sandwich.SpreadJelly"), TEXT("{}"), MakeTuple(1, 2)));
+			WebApplication->ProcessMessage(
+				MakeAgentToolCallMessage(1, ToolCalls), TEXT("conv-1"));
+			TestEqual(TEXT("JellyWaitsBehindPeanutButter"),
+				SandwichToolset->ToolExecutionCountsByName.FindRef(TEXT("SpreadJelly")), 0);
+
+			// Past Peanut Butter's 1s but short of DefaultToolCallBlockingWindowSeconds.
+			// Backgrounding Peanut Butter lets Jelly start.
+			FTSTicker::GetCoreTicker().Tick(2.0f);
+			TestEqual(TEXT("JellyStarted"),
+				SandwichToolset->ToolExecutionCountsByName.FindRef(TEXT("SpreadJelly")), 1);
 
 			ToolCallPromise->SetValue(MakeValue(FFakeToolset::SUCCESSFUL_RESULT));
 		});

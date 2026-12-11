@@ -148,6 +148,7 @@ namespace UE::AIAssistant
 			Record.ToolName = MoveTemp(Call.Name);
 			Record.ArgumentsRawJson = MoveTemp(Call.ArgumentsRawJson);
 			Record.Model = MoveTemp(Call.Model);
+			Record.BlockingWindowMs = Call.BlockingWindowMs;
 			Record.AccessMode = Sink->GetToolAccessMode(Record.ToolName);
 			DispatchOrder.Add(ToolCallId);
 			Records.Add(ToolCallId, MoveTemp(Record));

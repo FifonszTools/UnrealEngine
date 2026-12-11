@@ -67,6 +67,50 @@ void AIAssistantTypesToolCallContent::Define()
 			TestEqualSensitive(TEXT("model identifier"), Content.Model.Get(FString()), TEXT("test-model"));
 		});
 
+		It(TEXT("reads the blocking window a tool call sets for itself"), [this]
+		{
+			FToolCallContent Content;
+			TestTrue(TEXT("tool call parses"), Content.FromJson(TEXT(R"({"name":"agent_status","arguments":{},"blockingWindowMs":1500})")));
+			TestTrue(TEXT("blocking window is set"), Content.BlockingWindowMs.IsSet());
+			TestEqual(TEXT("blocking window"), Content.BlockingWindowMs.Get(0.0), 1500.0);
+		});
+
+		It(TEXT("reads a blocking window of zero as a window the tool call set"), [this]
+		{
+			FToolCallContent Content;
+			TestTrue(TEXT("tool call parses"), Content.FromJson(TEXT(R"({"name":"agent_status","arguments":{},"blockingWindowMs":0})")));
+			TestTrue(TEXT("blocking window is set"), Content.BlockingWindowMs.IsSet());
+		});
+
+		It(TEXT("leaves the blocking window unset when the tool call has none"), [this]
+		{
+			FToolCallContent Content;
+			TestTrue(TEXT("tool call parses"), Content.FromJson(TEXT(R"({"name":"agent_status","arguments":{}})")));
+			TestFalse(TEXT("blocking window is unset"), Content.BlockingWindowMs.IsSet());
+		});
+
+		It(TEXT("leaves the blocking window unset when its value is not a number"), [this]
+		{
+			const TCHAR* const ValuesRawJson[] = {TEXT("null"), TEXT("\"1500\""), TEXT("true")};
+			for (const TCHAR* ValueRawJson : ValuesRawJson)
+			{
+				FToolCallContent Content;
+				TestTrue(
+					FString::Printf(TEXT("tool call with %s parses"), ValueRawJson),
+					Content.FromJson(FString::Printf(
+						TEXT(R"({"name":"agent_status","arguments":{},"blockingWindowMs":%s})"),
+						ValueRawJson)));
+				TestFalse(
+					FString::Printf(TEXT("blocking window of %s is unset"), ValueRawJson),
+					Content.BlockingWindowMs.IsSet());
+			}
+		});
+
+		It(TEXT("writes no blocking window for a tool call that sets none"), [this]
+		{
+			TestFalse(TEXT("no window is written"), ToolCall.ToJson().Contains(TEXT("blockingWindowMs")));
+		});
+
 		It("emits arguments as a raw json string", [this]
 		{
 			// Now serialize it back and verify the JSON type is Object, not String.

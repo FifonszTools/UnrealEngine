@@ -1053,6 +1053,7 @@ namespace UE::AIAssistant
 		ToolCall.Name = Record.ToolName;
 		ToolCall.ArgumentsRawJson = Record.ArgumentsRawJson;
 		ToolCall.Model = Record.Model;
+		ToolCall.BlockingWindowMs = Record.BlockingWindowMs;
 		ToolCall.ToolCallId = ToolCallId.ToString();
 		ToolCall.ResponseRequired = true;
 
@@ -1261,19 +1262,29 @@ namespace UE::AIAssistant
 				Name, ToolCall.ArgumentsRawJson, MoveTemp(ToolCallContext));
 		}
 
+		const bool bHasOwnBlockingWindow = ToolCall.BlockingWindowMs.IsSet()
+			&& FMath::IsFinite(ToolCall.BlockingWindowMs.GetValue());
+		const float BlockingWindowSeconds = bHasOwnBlockingWindow
+			? static_cast<float>(FMath::Clamp(
+				ToolCall.BlockingWindowMs.GetValue(),
+				MinPerCallBlockingWindowMs, MaxPerCallBlockingWindowMs) / 1000.0)
+			: ToolCallBlockingWindowSeconds;
+
 		return FBackgroundableToolCall::Run(
 			MoveTemp(ToolFuture),
 			bEnableToolCallBackgrounding,
-			ToolCallBlockingWindowSeconds,
+			BlockingWindowSeconds,
 			ToolCallTimeLimitSeconds,
-			[WeakThis = SharedThis(this).ToWeakPtr(), Name, ToolCallId, ConversationId]()
+			[WeakThis = SharedThis(this).ToWeakPtr(), Name, ToolCallId, ConversationId,
+				BlockingWindowSeconds]()
 			{
 				TSharedPtr<FWebApplication> This = WeakThis.Pin();
 				if (!This)
 				{
 					return;
 				}
-				This->OnToolCallBackgrounded(Name, *ToolCallId, ConversationId);
+				This->OnToolCallBackgrounded(
+					Name, *ToolCallId, ConversationId, BlockingWindowSeconds);
 			},
 			[WeakThis = SharedThis(this).ToWeakPtr(), Name, ToolCallId, RunToken]()
 			{
@@ -1300,7 +1311,8 @@ namespace UE::AIAssistant
 	}
 
 	void FWebApplication::OnToolCallBackgrounded(
-		const FString& ToolName, const FString& ToolCallId, const FString& ConversationId)
+		const FString& ToolName, const FString& ToolCallId, const FString& ConversationId,
+		float BlockingWindowSeconds)
 	{
 		checkf(bEnableToolCallBackgrounding,
 			TEXT("Tool call '%s' was backgrounded with backgrounding disabled"), *ToolName);
@@ -1321,7 +1333,7 @@ namespace UE::AIAssistant
 
 		UE_LOGF(LogAIAssistant, Verbose,
 			"Tool call '%ls' exceeded the %.2fs blocking window; backgrounding it",
-			*ToolName, ToolCallBlockingWindowSeconds);
+			*ToolName, BlockingWindowSeconds);
 		// Answered, so it must not be dispatched again if the conversation is re-fetched
 		// before the tool lands.
 		ProcessedToolCallIds.Add(ToolCallId);

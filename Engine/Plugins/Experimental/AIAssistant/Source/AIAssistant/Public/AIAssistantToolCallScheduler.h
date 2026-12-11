@@ -49,6 +49,8 @@ namespace UE::AIAssistant
 		FString ToolName;
 		FString ArgumentsRawJson;
 		TOptional<FString> Model;
+		/** The blocking window the call set for itself, in milliseconds. */
+		TOptional<double> BlockingWindowMs;
 		/**
 		 * What the tool does to the editor, as the sink classified it when the call was
 		 * accepted. A tool the sink cannot classify is Execute. A read is classified again

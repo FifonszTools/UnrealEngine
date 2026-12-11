@@ -189,6 +189,12 @@ namespace UE::AIAssistant
 		// Whether agent expects response, default is set to false.
 		TOptional<bool> ResponseRequired;
 		TOptional<FString> Model;
+		// How long, in milliseconds, the call asks the editor to wait before it answers that the
+		// call is still running. The editor clamps the value to
+		// FWebApplication::MinPerCallBlockingWindowMs and MaxPerCallBlockingWindowMs, and uses its
+		// configured window when the field is unset or not finite. The field has no effect while
+		// backgrounding is disabled.
+		TOptional<double> BlockingWindowMs;
 
 		BEGIN_JSON_SERIALIZER
 			JSON_SERIALIZE("name", Name);
@@ -196,6 +202,13 @@ namespace UE::AIAssistant
 			JSON_SERIALIZE_OPTIONAL("toolCallId", ToolCallId);
 			JSON_SERIALIZE_OPTIONAL("responseRequired", ResponseRequired);
 			JSON_SERIALIZE_OPTIONAL("model", Model);
+			// Only a JSON number sets the window, because JSON_SERIALIZE_OPTIONAL reads a null
+			// or a string as zero.
+			if (!Serializer.IsLoading()
+				|| Serializer.GetObject()->HasTypedField<EJson::Number>(TEXTVIEW("blockingWindowMs")))
+			{
+				JSON_SERIALIZE_OPTIONAL("blockingWindowMs", BlockingWindowMs);
+			}
 		END_JSON_SERIALIZER
 	};
 
