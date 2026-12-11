@@ -6,6 +6,7 @@
 #include "Algo/Contains.h"
 #include "EdGraphSchema_Niagara.h"
 #include "INiagaraEditorTypeUtilities.h"
+#include "Misc/Crc.h"
 #include "Modules/ModuleManager.h"
 #include "NiagaraAttributeTrimmer.h"
 #include "NiagaraCommon.h"
@@ -167,6 +168,25 @@ void FNiagaraShaderQueueTickable::Tick(float DeltaSeconds)
 
 namespace NiagaraHlslTranslatorImpl
 {
+
+// HLSL identifiers are case-sensitive; the default FString set compares ignoring case.
+struct FCaseSensitiveStringViewKeyFuncs : BaseKeyFuncs<FStringView, FStringView, false>
+{
+	static FStringView GetSetKey(FStringView Element)
+	{
+		return Element;
+	}
+
+	static bool Matches(FStringView A, FStringView B)
+	{
+		return A.Equals(B, ESearchCase::CaseSensitive);
+	}
+
+	static uint32 GetKeyHash(FStringView Key)
+	{
+		return FCrc::MemCrc32(Key.GetData(), Key.Len() * sizeof(TCHAR));
+	}
+};
 
 // helper function to evaluate whether the given character is an ascii alpha/number
 bool IsAsciiAlnum(TCHAR ch)
@@ -1757,7 +1777,52 @@ FString TNiagaraHlslTranslator<GraphBridge>::BuildParameterMapHlslDefinitions(TA
 			return A.Value < B.Value;
 		};
 		StructMembers.Sort(SortMembers);
-		for (const TPair<FString, FString>& Line : StructMembers)
+
+		// A member named after a type hides that type for the rest of the struct (DXC rejects any later member of that type), so
+		// such members are declared after all the others.
+		TArray<TPair<FString, FString>> OrderedMembers;
+		TArray<TPair<FString, FString>> TypeNamedMembers;
+		OrderedMembers.Reserve(StructMembers.Num());
+		TSet<FStringView, NiagaraHlslTranslatorImpl::FCaseSensitiveStringViewKeyFuncs> MemberTypes;
+		MemberTypes.Reserve(StructMembers.Num());
+		for (const TPair<FString, FString>& Member : StructMembers)
+		{
+			MemberTypes.Add(Member.Key);
+		}
+		for (const TPair<FString, FString>& Member : StructMembers)
+		{
+			(MemberTypes.Contains(Member.Value) ? TypeNamedMembers : OrderedMembers).Add(Member);
+		}
+		// Among themselves, one goes next once no other waiting member has the type it is named after.
+		while (TypeNamedMembers.Num() > 0)
+		{
+			const int32 NextIndex = TypeNamedMembers.IndexOfByPredicate([&TypeNamedMembers](const TPair<FString, FString>& Candidate)
+			{
+				return !TypeNamedMembers.ContainsByPredicate([&Candidate](const TPair<FString, FString>& Other)
+				{
+					return &Other != &Candidate && Other.Key.Equals(Candidate.Value, ESearchCase::CaseSensitive);
+				});
+			});
+			if (NextIndex == INDEX_NONE)
+			{
+				TArray<FString> VariableNames;
+				for (const TPair<FString, FString>& Member : TypeNamedMembers)
+				{
+					const FNiagaraVariable* Variable = ParamStructMemberToVariable.Find(TPair<FString, FString>(StructName, Member.Value));
+					VariableNames.Add(Variable != nullptr ? Variable->GetName().ToString() : Member.Value);
+				}
+				Error(FText::Format(
+					LOCTEXT("ParameterMapMembersHideTypes", "Parameters {0} are each named after the type of another one, so HLSL cannot declare them together in any order. Rename one of them."),
+					FText::FromString(FString::Join(VariableNames, TEXT(", ")))
+				), nullptr, nullptr);
+				OrderedMembers.Append(MoveTemp(TypeNamedMembers));
+				break;
+			}
+			OrderedMembers.Add(TypeNamedMembers[NextIndex]);
+			TypeNamedMembers.RemoveAt(NextIndex);
+		}
+
+		for (const TPair<FString, FString>& Line : OrderedMembers)
 		{
 			StructDefString += TEXT("\t") + Line.Key + TEXT(" ") + Line.Value + TEXT(";\n");;
 		}
@@ -3147,6 +3212,8 @@ FNiagaraTranslateResults TNiagaraHlslTranslator<GraphBridge>::Translate(const FN
 		}
 		TranslateResults.OutputHLSL = HlslOutput;
 
+		// Building the HLSL can raise errors too (parameter map types and declarations), and HLSL with errors must not be compiled.
+		TranslateResults.bHLSLGenSucceeded = TranslateResults.NumErrors == 0;
 	}
 
 	return TranslateResults;

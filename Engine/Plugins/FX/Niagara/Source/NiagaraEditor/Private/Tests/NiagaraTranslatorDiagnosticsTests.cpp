@@ -6,6 +6,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "EdGraph/EdGraphPin.h"
+#include "HAL/IConsoleManager.h"
 #include "Internationalization/Internationalization.h"
 #include "Internationalization/Culture.h"
 #include "Internationalization/Regex.h"
@@ -15,6 +16,7 @@
 #include "UObject/UObjectIterator.h"
 #include "EdGraphSchema_Niagara.h"
 #include "NiagaraCompilationTestUtilities.h"
+#include "NiagaraCompilationTypes.h"
 #include "NiagaraEditorCommon.h"
 #include "NiagaraEditorSettings.h"
 #include "NiagaraEmitter.h"
@@ -69,6 +71,7 @@ BEGIN_DEFINE_SPEC(FNiagaraTranslatorDiagnosticsSpec, "Niagara.Editor.Compilation
 	UNiagaraScript* ParticleUpdateScript() const;
 	UNiagaraNodeOutput* ParticleUpdateOutput() const;
 	bool AddConflictingWrites();
+	bool AddParticleWrites(std::initializer_list<FNiagaraVariable> Writes);
 	bool TranslateParticleUpdate(FNiagaraTranslateResults& OutResults, FString* OutHlsl = nullptr);
 	bool AddLinkedUserRead(FName TargetName, FName UserName);
 	void TestUserReadsShareSymbol(FName FirstRead, FName SecondRead);
@@ -103,6 +106,18 @@ bool FNiagaraTranslatorDiagnosticsSpec::AddConflictingWrites()
 	const bool bFloatAdded = FNiagaraStackGraphUtilities::AddParameterModuleToStack({ FloatWrite }, *Output, INDEX_NONE, { FString() }) != nullptr;
 	const bool bVectorAdded = FNiagaraStackGraphUtilities::AddParameterModuleToStack({ VectorWrite }, *Output, INDEX_NONE, { FString() }) != nullptr;
 	return TestTrue(TEXT("Two set-parameter modules write the same name as float and as vector"), bFloatAdded && bVectorAdded);
+}
+
+bool FNiagaraTranslatorDiagnosticsSpec::AddParticleWrites(std::initializer_list<FNiagaraVariable> Writes)
+{
+	UNiagaraNodeOutput* Output = ParticleUpdateOutput();
+	if (!TestNotNull(TEXT("The emitter has a particle update output node"), Output))
+	{
+		return false;
+	}
+	TArray<FString> DefaultValues;
+	DefaultValues.SetNum(Writes.size());
+	return TestNotNull(TEXT("A set-parameter module writes the particle attributes"), FNiagaraStackGraphUtilities::AddParameterModuleToStack(TArray<FNiagaraVariable>(Writes), *Output, INDEX_NONE, DefaultValues));
 }
 
 bool FNiagaraTranslatorDiagnosticsSpec::TranslateParticleUpdate(FNiagaraTranslateResults& OutResults, FString* OutHlsl)
@@ -310,6 +325,86 @@ void FNiagaraTranslatorDiagnosticsSpec::Define()
 			TestEqual(*(TEXT("A read of User.pass translates without error; events:") + Events), Results.NumErrors, 0u);
 			TestTrue(TEXT("The parameter map writes the escaped replacement"), Hlsl.Contains(TEXT(".User.PASSASC44_VAR =")));
 			TestFalse(TEXT("No unescaped character from the replacement reaches the HLSL"), Hlsl.Contains(TEXT("PASS,")));
+		});
+
+		// A member named after a type hides the type from the members declared after it, which DXC rejects.
+		It(TEXT("MemberNamedAfterTypeIsDeclaredAfterMembersOfThatType"), [this]()
+		{
+			if (!bFixtureReady)
+			{
+				return;
+			}
+			if (!AddParticleWrites({ FNiagaraVariable(FNiagaraTypeDefinition::GetIDDef(), TEXT("Particles.NiagaraID")), FNiagaraVariable(FNiagaraTypeDefinition::GetIDDef(), TEXT("Particles.RibbonID")) }))
+			{
+				return;
+			}
+			FNiagaraTranslateResults Results;
+			FString Hlsl;
+			if (!TranslateParticleUpdate(Results, &Hlsl))
+			{
+				return;
+			}
+			const FString Events = FNiagaraCompilationTestUtilities::DescribeEvents(Results);
+			TestEqual(*(TEXT("The writes translate without error; events:") + Events), Results.NumErrors, 0u);
+			const int32 TypeNamedMember = Hlsl.Find(TEXT("\tNiagaraID NiagaraID;"), ESearchCase::CaseSensitive);
+			const int32 MemberOfType = Hlsl.Find(TEXT("\tNiagaraID RibbonID;"), ESearchCase::CaseSensitive);
+			if (TestTrue(TEXT("Both members are declared"), TypeNamedMember != INDEX_NONE && MemberOfType != INDEX_NONE))
+			{
+				TestTrue(TEXT("The member named NiagaraID is declared after the other member of type NiagaraID"), TypeNamedMember > MemberOfType);
+			}
+
+			IConsoleVariable* UseVVMDXC = IConsoleManager::Get().FindConsoleVariable(TEXT("fx.Niagara.Compiler.UseVVMDXC"));
+			if (!TestNotNull(TEXT("The VectorVM compiler override exists"), UseVVMDXC))
+			{
+				return;
+			}
+			// Set at the current priority, so a console-set value is overridden and nothing set later at a lower priority is blocked.
+			const int32 SavedUseVVMDXC = UseVVMDXC->GetInt();
+			ON_SCOPE_EXIT
+			{
+				UseVVMDXC->SetWithCurrentPriority(SavedUseVVMDXC);
+			};
+			UseVVMDXC->SetWithCurrentPriority(1);
+			if (!TestTrue(TEXT("VVM_DXC is the VectorVM compiler"), NiagaraCompilation::UseVVMDXCPath()))
+			{
+				return;
+			}
+			UNiagaraScript* Script = ParticleUpdateScript();
+			if (!TestTrue(TEXT("The system compiles"), FNiagaraCompilationTestUtilities::CompileSystem(*System)) || !TestNotNull(TEXT("The emitter has a particle update script"), Script))
+			{
+				return;
+			}
+			FString Messages = Script->GetVMExecutableData().ErrorMsg;
+			for (const FNiagaraCompileEvent& Event : Script->GetVMExecutableData().LastCompileEvents)
+			{
+				Messages += TEXT("\n") + Event.Message;
+			}
+			const ENiagaraScriptCompileStatus Status = Script->GetLastCompileStatus();
+			TestTrue(*(TEXT("The particle update script compiles with VVM_DXC: ") + Messages), Status == ENiagaraScriptCompileStatus::NCS_UpToDate || Status == ENiagaraScriptCompileStatus::NCS_UpToDateWithWarnings);
+		});
+
+		It(TEXT("MembersNamedAfterEachOthersTypesAreAnError"), [this]()
+		{
+			if (!bFixtureReady)
+			{
+				return;
+			}
+			if (!AddParticleWrites({ FNiagaraVariable(FNiagaraTypeDefinition::GetRandInfoDef(), TEXT("Particles.NiagaraID")), FNiagaraVariable(FNiagaraTypeDefinition::GetIDDef(), TEXT("Particles.NiagaraRandInfo")) }))
+			{
+				return;
+			}
+			FNiagaraTranslateResults Results;
+			if (!TranslateParticleUpdate(Results))
+			{
+				return;
+			}
+			const FString Events = FNiagaraCompilationTestUtilities::DescribeEvents(Results);
+			const bool bReported = FNiagaraCompilationTestUtilities::GetEvents(Results, ENiagaraCompileEventSeverity::Error).ContainsByPredicate([](const FNiagaraCompileEvent& Event)
+			{
+				return Event.Message.Contains(TEXT("named after the type of another one")) && Event.Message.Contains(TEXT("Particles.NiagaraID")) && Event.Message.Contains(TEXT("Particles.NiagaraRandInfo"));
+			});
+			TestTrue(*(TEXT("An error names both parameters; events:") + Events), bReported);
+			TestFalse(TEXT("HLSL with the error is not marked as generated, so it is not compiled"), Results.bHLSLGenSucceeded);
 		});
 
 		// Custom hlsl can name a uniform by the symbol generated for it, which had no whitespace before it was escaped.

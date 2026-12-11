@@ -217,7 +217,7 @@ class UNiagaraSettings : public UDeveloperSettings
 	 * fx.Niagara.Compiler.UseVVMDXC overrides this when nonzero (1 = VVM_DXC, -1 = VVM_1_0).
 	 */
 	UPROPERTY(config, EditAnywhere, Category = Niagara, meta = (ConfigRestartRequired = true))
-	bool bUseVVMDXC = false;
+	bool bUseVVMDXC = true;
 #endif
 
 	/** The quality levels Niagara uses. */
