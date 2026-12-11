@@ -68,6 +68,32 @@ BEGIN_DEFINE_SPEC(FExternalEntityPackageRoundTripTest,
 		ALevelEntity::GetLevelEntityActorChecked(LevelRoot)->SetEntityParent(Entity, NewParent);
 		GEditor->EndTransaction();
 	}
+
+	// Parent must have a package of its own, which adding then removing a transient entity under it must leave clean.
+	void TestTransientEntityLeavesPackageClean(UWorld* InWorld, verse::entity* Parent)
+	{
+		ENTITY_TEST_NOT_NULL("the parent is created", Parent);
+		ENTITY_TEST_TRUE("the parent has a package of its own", Parent->IsPackageExternal());
+		UPackage* ParentPackage = Parent->GetPackage();
+		ParentPackage->SetDirtyFlag(false);
+
+		UE::SceneGraphUtil::FCreateEntityParams Params(InWorld, verse::entity::StaticClass());
+		Params.EntityName = TEXT("TransientChild");
+		Params.ParentEntity = Parent;
+		Params.EntityFlags = RF_Transient;
+		verse::entity* TransientChild = UE::SceneGraphUtil::CreateEntity(Params);
+		ENTITY_TEST_NOT_NULL("the transient entity is created", TransientChild);
+		ENTITY_TEST_FALSE("adding a transient entity leaves the package clean", ParentPackage->IsDirty());
+
+		ENTITY_TEST_TRUE("the transient entity is removed", UE::SceneGraphAPI::RemoveOwnedEntity(Parent, TransientChild));
+		ENTITY_TEST_FALSE("removing a transient entity leaves the package clean", ParentPackage->IsDirty());
+
+		// A saved entity stored in the same file must dirty it, or the two checks above prove nothing.
+		Params.EntityName = TEXT("SavedChild");
+		Params.EntityFlags = RF_NoFlags;
+		UE::SceneGraphUtil::CreateEntity(Params);
+		ENTITY_TEST_TRUE("adding a saved entity dirties the package", ParentPackage->IsDirty());
+	}
 END_DEFINE_SPEC(FExternalEntityPackageRoundTripTest)
 
 void FExternalEntityPackageRoundTripTest::Define()
@@ -192,6 +218,24 @@ void FExternalEntityPackageRoundTripTest::Define()
 			ENTITY_TEST_TRUE("the move back is redone", GEditor->RedoTransaction());
 			ENTITY_TEST_EQUAL("the child is in its old package after redo", Child->GetExternalPackage(), ChildPackage);
 			ENTITY_TEST_EQUAL("no delete placeholder after redo", CountDeletePlaceholders(ChildPackage), 0);
+		});
+
+		It("leaves the package of an entity with its own file clean when a transient entity is added to it and removed in a game world", [this]()
+		{
+			TestTransientEntityLeavesPackageClean(World, Child);
+		});
+
+		It("leaves the package of an entity with its own file clean when a transient entity is added to it and removed in an editor world", [this]()
+		{
+			FEntityTestHelpers::FEntityTestContext EditorContext(EWorldType::Editor);
+			UWorld* EditorWorld = EditorContext.TestWorld;
+			verse::entity* EditorRoot = ALevelEntity::GetOrCreateLevelEntityActor(EditorWorld->PersistentLevel)->GetLevelEntity();
+			UE::SceneGraphUtil::SetOwnedEntitiesAsExternalFiles(EditorRoot, true);
+
+			UE::SceneGraphUtil::FCreateEntityParams Params(EditorWorld, verse::entity::StaticClass());
+			Params.EntityName = TEXT("Parent");
+			Params.ParentEntity = EditorRoot;
+			TestTransientEntityLeavesPackageClean(EditorWorld, UE::SceneGraphUtil::CreateEntity(Params));
 		});
 	});
 }

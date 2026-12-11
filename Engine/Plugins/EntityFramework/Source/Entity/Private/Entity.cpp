@@ -5880,14 +5880,14 @@ bool UE::SceneGraphAPI::RemoveOwnedEntity(TNotNull<verse::entity*> Entity, TNotN
 			FEditPropertyChain Chain;
 			Chain.AddTail(OwnedEntitiesArrayProperty);
 
-			const bool bShouldDirtyMapPackage = !Entity->HasAllFlags(RF_Transient) && !EntityToRemove->HasAllFlags(RF_Transient) && !EntityToRemove->IsPackageExternal();
-			const bool bMapPackageWasDirty = Entity->GetOutermostObject()->GetPackage()->IsDirty();
+			const bool bShouldNotDirtyEntity = !Entity->HasAllFlags(RF_Transient) && (EntityToRemove->HasAllFlags(RF_Transient) || EntityToRemove->IsPackageExternal());
+			const bool bEntityPackageWasDirty = Entity->GetPackage()->IsDirty();
 
 			Entity->PreEditChange(Chain);
 
-			if (!bShouldDirtyMapPackage && !bMapPackageWasDirty)
+			if (bShouldNotDirtyEntity && !bEntityPackageWasDirty)
 			{
-				Entity->GetOutermostObject()->GetPackage()->SetDirtyFlag(false);
+				Entity->GetPackage()->SetDirtyFlag(false);
 			}
 
 			verifyf(EntityToRemove->RemoveFromParentNative(), TEXT("Expecting the entity to be removed!"));
