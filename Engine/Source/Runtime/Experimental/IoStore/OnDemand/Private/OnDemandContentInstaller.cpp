@@ -112,6 +112,86 @@ namespace UE::IoStore
 			TEXT("Allow missing dependencies when attempting to download assets, can cause silent failures.")
 			);
 
+		// Packages an install may skip when they are missing, instead of failing with ChunkMissingError. It covers content
+		// published against a build that never cooked a package it imports (FORT-1207414: UEFN materials hard-import engine
+		// material functions the client doesn't ship). Loading such content gets a null import for the package, which is
+		// what a regular load of a missing import gets. Parsed on the thread that sets the cvar, read on the installer thread.
+		static UE::FSharedMutex AllowedMissingPackagesMutex;
+		static TSet<FPackageId> AllowedMissingPackages;
+		static FString AllowedMissingPackagesSource;
+
+		static void ParseAllowedMissingPackages(const FString& Value)
+		{
+			{
+				TSharedLock Lock(AllowedMissingPackagesMutex);
+				if (Value == AllowedMissingPackagesSource)
+				{
+					return;
+				}
+			}
+
+			static const TCHAR* Delimiters[] = { TEXT(","), TEXT(";"), TEXT(" "), TEXT("\t") };
+			TArray<FString> Tokens;
+			Value.ParseIntoArray(Tokens, Delimiters, UE_ARRAY_COUNT(Delimiters), /*bCullEmpty*/ true);
+
+			TSet<FPackageId> Parsed;
+			for (const FString& Token : Tokens)
+			{
+				if (Token.StartsWith(TEXT("0x"), ESearchCase::IgnoreCase))
+				{
+					// Accept only a whole token of 1 to 16 hex digits, so a typo is never read as a different package id
+					TCHAR* End = nullptr;
+					const uint64 PackageIdValue = FCString::Strtoui64(*Token + 2, &End, 16);
+					const int32 NumDigits = Token.Len() - 2;
+					if (NumDigits > 0 && NumDigits <= 16 && End != nullptr && *End == TEXT('\0') && PackageIdValue != 0)
+					{
+						Parsed.Add(FPackageId::FromValue(PackageIdValue));
+					}
+					else
+					{
+						UE_LOGF(LogIoStoreOnDemand, Warning, "iostore.AllowedMissingPackages: ignoring '%ls', not a package id", *Token);
+					}
+				}
+				else
+				{
+					Parsed.Add(FPackageId::FromName(FName(*Token)));
+				}
+			}
+
+			UE_LOGF(LogIoStoreOnDemand, Log, "iostore.AllowedMissingPackages: %d package(s) may be missing from an install", Parsed.Num());
+			TUniqueLock Lock(AllowedMissingPackagesMutex);
+			AllowedMissingPackages = MoveTemp(Parsed);
+			AllowedMissingPackagesSource = Value;
+		}
+
+		static void OnAllowedMissingPackagesChanged(IConsoleVariable* Var)
+		{
+			ParseAllowedMissingPackages(Var->GetString());
+		}
+
+		static TAutoConsoleVariable<FString> CVarAllowedMissingPackages(
+			TEXT("iostore.AllowedMissingPackages"),
+			TEXT(""),
+			TEXT("Packages an on-demand install may skip, with a warning, when they are missing, instead of failing with ChunkMissingError. ")
+			TEXT("A list of package names (/Engine/Functions/...) or FPackageIds in hex (0xA5E7DC193DB7A3DC), separated by commas, semicolons or spaces. ")
+			TEXT("A requested root package is never skipped."),
+			FConsoleVariableDelegate::CreateStatic(&OnAllowedMissingPackagesChanged),
+			ECVF_Default);
+
+		// The change callback is attached after registration, so it misses a value an ini set before the cvar registered.
+		// Sinks run after ini values are applied; parsing skips a value it has already parsed.
+		static void OnAllowedMissingPackagesSink()
+		{
+			ParseAllowedMissingPackages(CVarAllowedMissingPackages.GetValueOnGameThread());
+		}
+		static FAutoConsoleVariableSink CVarAllowedMissingPackagesSink(FConsoleCommandDelegate::CreateStatic(&OnAllowedMissingPackagesSink));
+
+		static bool IsMissingPackageAllowed(FPackageId PackageId)
+		{
+			TSharedLock Lock(AllowedMissingPackagesMutex);
+			return AllowedMissingPackages.Contains(PackageId);
+		}
+
 #if WITH_EDITORONLY_DATA
 		// Read on the installer thread, so read it with GetValueOnAnyThread rather than through a plain bool reference
 		static TAutoConsoleVariable<bool> CVarAllowMissingEditorOnlyDependencies(
@@ -1229,6 +1309,27 @@ static void LogInstallRequestResolved(
 }
 
 /**
+ * Returns the requested packages as the dependency walk sees them, for the iostore.AllowedMissingPackages root check:
+ * the walk queues a redirected package by its target, so a root's redirect target is a root too.
+ */
+static TSet<FPackageId> GetRootPackageIdsWithRedirects(const TSet<FPackageId>& PackageIds)
+{
+	TSet<FPackageId> RootPackageIds = PackageIds;
+	FPackageStore& PackageStore = FPackageStore::Get();
+	FPackageStoreReadScope ReadScope(PackageStore);
+	for (const FPackageId& PackageId : PackageIds)
+	{
+		FName SourcePackageName;
+		FPackageId RedirectedToPackageId;
+		if (PackageStore.GetPackageRedirectInfo(PackageId, SourcePackageName, RedirectedToPackageId))
+		{
+			RootPackageIds.Add(RedirectedToPackageId);
+		}
+	}
+	return RootPackageIds;
+}
+
+/**
  * Checks the other I/O backends for chunks that could not be resolved for an install and logs every chunk that none
  * of them has. Returns the chunks that are missing from every backend..
  */
@@ -2124,6 +2225,8 @@ void FOnDemandContentInstaller::CompleteInstallRequestWithoutCache(FRequest& Req
 		}
 
 		FPackageStoreReadScope ReadScope(FPackageStore::Get());
+		// Built on the first allowed missing package, so the root check and the allow-list check see the same cvar value
+		TOptional<TSet<FPackageId>> RootPackageIds;
 
 		// Omitting OnDemand backend altogether would skip the ref-only graph, so we just create the ref-traversing
 		// layer without the chunk-downloading layer.
@@ -2137,7 +2240,7 @@ void FOnDemandContentInstaller::CompleteInstallRequestWithoutCache(FRequest& Req
 			ReferenceOnlyPackageStore,
 			RequestedPackageIds,
 			bIncludeSoftReferences,
-			[&bContentAvailableLocally, bAllowMissingDependencies, &RequestedPackageIds](
+			[&bContentAvailableLocally, bAllowMissingDependencies, &RequestedPackageIds, &RootPackageIds](
 				FPackageId PackageId,
 				EPackageStoreEntryStatus EntryStatus,
 				const FPackageStoreEntry& PackageStoreEntry,
@@ -2156,6 +2259,20 @@ void FOnDemandContentInstaller::CompleteInstallRequestWithoutCache(FRequest& Req
 				if (bIsMissing && bAllowMissingDependencies && !RequestedPackageIds.Contains(PackageId))
 				{
 					return true;
+				}
+
+				if (Private::IsMissingPackageStoreEntryStatus(EntryStatus)
+					&& UE::IoStore::CVars::IsMissingPackageAllowed(PackageId))
+				{
+					if (!RootPackageIds.IsSet())
+					{
+						RootPackageIds.Emplace(Private::GetRootPackageIdsWithRedirects(RequestedPackageIds));
+					}
+					if (!RootPackageIds->Contains(PackageId))
+					{
+						UE_LOGF(LogIoStoreOnDemand, Verbose, "Skipping missing package 0x%016llX, allowed by iostore.AllowedMissingPackages", PackageId.Value());
+						return true;
+					}
 				}
 
 				bContentAvailableLocally = false;
@@ -2330,6 +2447,32 @@ void FOnDemandContentInstaller::ProcessInstallRequest(FRequest& Request)
 	if (Missing.IsEmpty() == false)
 	{
 		TArray<FIoChunkId> MissingChunkIds = Private::FindAndLogMissingChunks(Missing, InstallRequest.Args.ContentHandle);
+		// Built on the first allowed missing package, so the root check and the allow-list check see the same cvar value
+		TOptional<TSet<FPackageId>> RootPackageIds;
+		MissingChunkIds.RemoveAll([&InstallRequest, &PackageIdsToInstall, &RootPackageIds](const FIoChunkId& ChunkId)
+		{
+			if (ChunkId.GetChunkType() != EIoChunkType::ExportBundleData)
+			{
+				return false;
+			}
+			FPackageId PackageId;
+			FMemory::Memcpy(&PackageId, &ChunkId, sizeof(FPackageId));
+			if (!UE::IoStore::CVars::IsMissingPackageAllowed(PackageId))
+			{
+				return false;
+			}
+			if (!RootPackageIds.IsSet())
+			{
+				RootPackageIds.Emplace(Private::GetRootPackageIdsWithRedirects(PackageIdsToInstall));
+			}
+			if (RootPackageIds->Contains(PackageId))
+			{
+				return false;
+			}
+			UE_LOGF(LogIoStoreOnDemand, Warning, "Skipping missing package 0x%016llX for content handle '%ls', allowed by iostore.AllowedMissingPackages",
+				PackageId.Value(), *LexToString(InstallRequest.Args.ContentHandle));
+			return true;
+		});
 		if (MissingChunkIds.IsEmpty() == false && !EnumHasAnyFlags(InstallRequest.Args.Options, EOnDemandInstallOptions::AllowMissingDependencies) && !IoStore::CVars::bAllowAllMissingDependencies)
 		{
 			Request.Result = MakeError(UE::IoStore::OnDemand::ChunkMissingError(
