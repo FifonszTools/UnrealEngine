@@ -40,6 +40,27 @@ namespace UE::AssetPathLibrary::Private
 		return false;
 	}
 
+	/**
+	 * The object path of the main asset of a package: the one the asset registry gives for the package, which is not
+	 * always named after it, and the asset named after the package when the registry knows no asset in it.
+	 */
+	FString GetMainAssetPath(const FString& PackageName)
+	{
+		// A longer name cannot be made into the name the asset registry is asked by
+		if (PackageName.Len() < NAME_SIZE)
+		{
+			const FName PackageFName(*PackageName);
+			TMap<FName, FAssetData> PackageAssets;
+			UE::AssetRegistry::GetAssetForPackages(MakeArrayView(&PackageFName, 1), PackageAssets);
+			const FAssetData* MainAsset = PackageAssets.Find(PackageFName);
+			if (MainAsset && MainAsset->IsTopLevelAsset())
+			{
+				return MainAsset->GetObjectPathString();
+			}
+		}
+		return PackageName + TEXT(".") + FPackageName::GetLongPackageAssetName(PackageName);
+	}
+
 	/** The internal object path of an internal or virtual path, a package path naming its main asset. A null path when Path is neither. */
 	FSoftObjectPath ResolveInternalOrVirtualPath(const FString& Path)
 	{
@@ -52,7 +73,7 @@ namespace UE::AssetPathLibrary::Private
 		// A package path names its main asset, under a read-only root too. A class is named in full, never by its package.
 		if (!FPackageName::IsScriptPackage(ObjectPath) && FPackageName::IsValidLongPackageName(ObjectPath, /*bIncludeReadOnlyRoots=*/true))
 		{
-			ObjectPath += TEXT(".") + FPackageName::GetLongPackageAssetName(ObjectPath);
+			ObjectPath = GetMainAssetPath(ObjectPath);
 		}
 		// The package and the asset are names of their own, so the path can be longer than a name as long as each of them fits
 		if (HasOverlongName(ObjectPath) || !FPackageName::IsValidObjectPath(ObjectPath))

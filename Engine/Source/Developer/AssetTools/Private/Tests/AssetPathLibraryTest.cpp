@@ -18,6 +18,7 @@
 #include "GameFramework/Actor.h"
 #include "HAL/FileManager.h"
 #include "IAssetTools.h"
+#include "Misc/Guid.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
@@ -43,6 +44,23 @@ void FAssetPathLibrarySpec::Define()
 		It("Takes a package path for its main asset", [this]()
 		{
 			TestEqual(TEXT("Package path"), UAssetPathLibrary::ResolveAssetPath(PackagePath), FTopLevelAssetPath(ObjectPath));
+		});
+
+		It("Takes a package path for a main asset that is not named after its package", [this]()
+		{
+			const FString OtherPackagePath = FString::Printf(TEXT("/Temp/AssetPathLibraryTest/Package_%s"), *FGuid::NewGuid().ToString());
+			UObject* MainAsset = NewObject<USceneComponent>(CreatePackage(*OtherPackagePath), TEXT("OtherName"), RF_Public | RF_Standalone);
+			IAssetRegistry::GetChecked().AssetCreated(MainAsset);
+			ON_SCOPE_EXIT
+			{
+				IAssetRegistry::GetChecked().AssetDeleted(MainAsset);
+				// Deleting its only asset leaves the package listed as an empty one, which nothing else would clear
+				IAssetRegistry::GetChecked().RemoveEmptyPackage(FName(*OtherPackagePath));
+				MainAsset->ClearFlags(RF_Public | RF_Standalone);
+				MainAsset->MarkAsGarbage();
+			};
+
+			TestEqual(TEXT("Package path"), UAssetPathLibrary::ResolveAssetPath(OtherPackagePath), FTopLevelAssetPath(MainAsset));
 		});
 
 		It("Resolves virtual paths", [this]()
