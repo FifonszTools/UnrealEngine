@@ -1834,6 +1834,7 @@ void GetWorldPackageDependencies(const TArray<FString>& InPackagesThatWillBeSync
 		UPackage* EditorWorldPackage = EditorWorld->GetPackage();
 		check(EditorWorldPackage != nullptr);
 
+		// Actors.
 		const bool bSyncsExternalFolderPackage = InPackagesThatWillBeSynced.ContainsByPredicate(
 			[](const FString& PackageName)
 			{
@@ -1847,6 +1848,7 @@ void GetWorldPackageDependencies(const TArray<FString>& InPackagesThatWillBeSync
 			return;
 		}
 
+		// Entities.
 		const bool bSyncsLoadedExternalPackage = InLoadedPackages.ContainsByPredicate(
 			[EditorWorldPackage](const UPackage* Package)
 			{
@@ -1855,6 +1857,21 @@ void GetWorldPackageDependencies(const TArray<FString>& InPackagesThatWillBeSync
 			}
 		);
 		if (bSyncsLoadedExternalPackage)
+		{
+			OutWorldPackagesToReload.Emplace(EditorWorldPackage);
+			return;
+		}
+
+		// Entities (not currently loaded, newly added).
+		const TArray<FString> UnloadedPackageNames = InPackagesThatWillBeSynced.FilterByPredicate(
+			[](const FString& PackageName)
+			{
+				return FindPackage(nullptr, *PackageName) == nullptr;
+			}
+		);
+		TSet<UPackage*> DynamicImportWorldPackages;
+		ISourceControlHost::Get().GetWorldPackagesUsingDynamicImports(UnloadedPackageNames, DynamicImportWorldPackages);
+		if (DynamicImportWorldPackages.Contains(EditorWorldPackage))
 		{
 			OutWorldPackagesToReload.Emplace(EditorWorldPackage);
 			return;

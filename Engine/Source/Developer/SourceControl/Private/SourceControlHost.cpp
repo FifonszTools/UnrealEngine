@@ -11,6 +11,7 @@ static struct FDefaultSourceControlHost final : ISourceControlHost
 	virtual bool IsWorldPackage(UPackage*) const override { return false; }
 	virtual UPackage* GetWorldPackage(const UObject*) const override { return nullptr; }
 	virtual void GetWorldPackagesUsingExternalPaths(const TSet<FString>&, TSet<UPackage*>&) const override {}
+	virtual void GetWorldPackagesUsingDynamicImports(const TArray<FString>&, TSet<UPackage*>&) const override {}
 	virtual void PrepareLoadForDiff(FLinkerInstancingContext&) const override {}
 	virtual bool RecordAnalyticsEvent(const FString&, const TArray<FAnalyticsEventAttribute>&) const override { return false; }
 

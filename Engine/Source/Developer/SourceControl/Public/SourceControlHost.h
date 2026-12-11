@@ -29,6 +29,9 @@ public:
 	/** Adds the world packages of the loaded levels that keep external actors or objects in any of the paths. */
 	virtual void GetWorldPackagesUsingExternalPaths(const TSet<FString>& ExternalPaths, TSet<UPackage*>& OutPackages) const = 0;
 
+	/** Adds the world packages of the loaded levels that would load any of the packages as dynamic imports, e.g. entities saved as external files. */
+	virtual void GetWorldPackagesUsingDynamicImports(const TArray<FString>& PackageNames, TSet<UPackage*>& OutPackages) const = 0;
+
 	/** Called with the context a package is about to be loaded for diffing with. */
 	virtual void PrepareLoadForDiff(FLinkerInstancingContext& Context) const = 0;
 

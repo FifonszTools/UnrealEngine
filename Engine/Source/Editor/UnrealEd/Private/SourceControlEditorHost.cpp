@@ -12,6 +12,7 @@
 #include "SourceControlHost.h"
 #include "UObject/LinkerInstancingContext.h"
 #include "UObject/Package.h"
+#include "UObject/UObjectHash.h"
 #include "UObject/UObjectIterator.h"
 
 static struct FSourceControlEditorHost final : ISourceControlHost
@@ -45,6 +46,38 @@ static struct FSourceControlEditorHost final : ISourceControlHost
 						OutPackages.Add(Level->GetWorld()->GetPackage());
 					}
 				}
+			}
+		}
+	}
+
+	virtual void GetWorldPackagesUsingDynamicImports(const TArray<FString>& PackageNames, TSet<UPackage*>& OutPackages) const override
+	{
+		for (TObjectIterator<ULevel> LevelIt; LevelIt; ++LevelIt)
+		{
+			ULevel* Level = *LevelIt;
+
+			// Dynamic imports are saved under the path of the level package
+			const FString LevelPath = Level->GetPackage()->GetName() + TEXT("/");
+			if (!PackageNames.ContainsByPredicate([&LevelPath](const FString& PackageName) { return PackageName.StartsWith(LevelPath); }))
+			{
+				continue;
+			}
+
+			UPackage* WorldPackage = Level->GetWorld()->GetPackage();
+			if (OutPackages.Contains(WorldPackage))
+			{
+				continue;
+			}
+
+			bool bHasDynamicImports = false;
+			ForEachObjectWithOuterBreakable(Level, [&bHasDynamicImports](UObject* Object)
+			{
+				bHasDynamicImports = Object->HasAnyFlags(RF_HasDynamicImports);
+				return !bHasDynamicImports;
+			});
+			if (bHasDynamicImports)
+			{
+				OutPackages.Add(WorldPackage);
 			}
 		}
 	}

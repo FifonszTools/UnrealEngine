@@ -1398,6 +1398,9 @@ bool USourceControlHelpers::ApplyOperationAndReloadPackages(const TArray<FString
 
 		// See if any of the loaded levels stores their external actors in any of those paths...
 		ISourceControlHost::Get().GetWorldPackagesUsingExternalPaths(NotFoundExternalPaths, UniqueLoadedPackages);
+
+		// ...or load them as dynamic imports from under their own path (e.g. entities saved as external files)
+		ISourceControlHost::Get().GetWorldPackagesUsingDynamicImports(NotFoundPackages, UniqueLoadedPackages);
 	}
 
 	// Prepare the packages to be reverted...
