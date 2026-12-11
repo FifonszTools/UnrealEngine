@@ -371,6 +371,7 @@ struct FBoneWeightNullAdapter
 	{
 	}
 
+	/** Sort the elements in the container. Elements that the predicate doesn't order have to keep their order. */
 	template<typename Predicate>
 	static void Sort(ContainerType& InContainer, Predicate InPredicate)
 	{
@@ -565,7 +566,7 @@ class FBoneWeights
 		template<typename Predicate>
 		static void Sort(ContainerType& InContainer, Predicate InPredicate)
 		{
-			InContainer.Sort(InPredicate);
+			InContainer.StableSort(InPredicate);
 		}
 
 		template<typename Predicate>
@@ -867,7 +868,7 @@ void TBoneWeights<ContainerAdapter>::SetBoneWeightsInternal(
 	const FBoneWeightsSettings& InSettings /*= {} */
 	)
 {
-	BoneWeights.Sort(FBoneWeight::DescSortByWeightPredicate);
+	BoneWeights.StableSort(FBoneWeight::DescSortByWeightPredicate);
 
 	int32 NumEntries = FMath::Min(BoneWeights.Num(), InSettings.GetMaxWeightCount());
 	if (NumEntries == 0 && InSettings.HasDefaultBoneIndex())

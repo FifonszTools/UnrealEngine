@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "Algo/StableSort.h"
+#include "Containers/ArrayView.h"
 #include "MeshDescription.h"
 #include "BoneWeights.h"
 
@@ -79,7 +81,7 @@ namespace Internal
 			{
 				return InPredicate(FBoneWeight::FromInt32(InA), FBoneWeight::FromInt32(InB));
 			};
-			InContainer.SortByPredicate(ProxyPredicate);
+			Algo::StableSort(TArrayView<int32>(InContainer.GetData(), InContainer.Num()), ProxyPredicate);
 		}
 
 		template<typename Predicate>
