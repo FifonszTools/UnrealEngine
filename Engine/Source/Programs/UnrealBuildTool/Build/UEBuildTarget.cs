@@ -6166,6 +6166,7 @@ namespace UnrealBuildTool
 			variables.Add("ProjectDir", ProjectDirectory.FullName);
 			variables.Add("TargetName", TargetName);
 			variables.Add("TargetPlatform", Platform.ToString());
+			variables.Add("TargetArchitectures", Architectures.ToString());
 			variables.Add("TargetConfiguration", Configuration.ToString());
 			variables.Add("TargetType", TargetType.ToString());
 			if (ProjectFile != null)

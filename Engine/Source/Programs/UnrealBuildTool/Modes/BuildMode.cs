@@ -379,6 +379,7 @@ namespace UnrealBuildTool
 			variables.Add("EngineDir", Unreal.EngineDirectory.FullName);
 			variables.Add("TargetName", targetDescriptor.Name);
 			variables.Add("TargetPlatform", targetDescriptor.Platform.ToString());
+			variables.Add("TargetArchitectures", targetDescriptor.Architectures.ToString());
 			variables.Add("TargetConfiguration", targetDescriptor.Configuration.ToString());
 			if (targetDescriptor.ProjectFile != null)
 			{
