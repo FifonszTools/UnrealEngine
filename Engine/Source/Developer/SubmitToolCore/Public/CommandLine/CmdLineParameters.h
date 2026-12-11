@@ -24,6 +24,7 @@ namespace FSubmitToolCmdLine
 	const FString AcceptIncompatibleFiles = TEXT("accept-incompatible-files");
 	const FString SkippedAsFailed = TEXT("skipped-as-failed");
 	const FString EventsFile = TEXT("events-file");
+	const FString StatusFile = TEXT("status-file");
 	const FString RequestInput = TEXT("request-input");
 	const FString AnswersFile = TEXT("answers-file");
 	const FString AlwaysShelve = TEXT("always-shelve");
@@ -114,6 +115,8 @@ namespace FSubmitToolCmdLine
 		MakeShared<FCmdLineParameter>(SkippedAsFailed, false, TEXT("With -validate: comma-separated validator names/ids whose Skipped state counts as an optional failure and a submit blocker, which -accept-failed must name for -auto-submit to submit. An entry naming no validator aborts the run with exit 3."), false, nullptr,
 		TrimCommaList),
 		MakeShared<FCmdLineParameter>(EventsFile, false, TEXT("With -validate, -update or -jira-login: write that mode's JSON Lines events to this file, flushed per event and replaced each run. A path that cannot be opened aborts the run with exit 3."), false, nullptr,
+		[](FString& OutValue) { OutValue.TrimQuotesInline(); }),
+		MakeShared<FCmdLineParameter>(StatusFile, false, TEXT("Write this run's status file here instead of %LOCALAPPDATA%\\SubmitTool\\Status\\<pid>.json. The file is a JSON document that tools read to show the run's phase, validators, preflights and shelf; it is replaced atomically on each change and ends with exitedAt set. Give an absolute path: a relative one is taken from SubmitTool's executable folder. SubmitTool never deletes a file written here, as long as it is outside the default Status folder, whose old files are cleaned up. Ignored with -jira-login and -update, which write no status file."), false, nullptr,
 		[](FString& OutValue) { OutValue.TrimQuotesInline(); }),
 		MakeShared<FCmdLineParameter>(RequestInput, false, TEXT("With -validate: a dialog that asks a question is closed unanswered instead of accepted, and an operator action a validator waits on (such as starting a preflight) fails that validator; each is logged and written as an input_request event, and the verdict is NEEDS_INPUT (exit 9) when every validator that gates a preflight passed. Builds without this flag accept every dialog."), true),
 		MakeShared<FCmdLineParameter>(AnswersFile, false, TEXT("With -validate -request-input: a JSON object mapping an input_request id (a dialog's title) to the option to pick, such as {\"Shelve changes\": \"Shelve\"}. A dialog with an answer naming one of its options is answered with it, every time it appears, instead of being asked; any other dialog is asked as before. Operator actions cannot be answered. A file that cannot be read, or is not an object of strings, aborts the run with exit 3."), false, nullptr,

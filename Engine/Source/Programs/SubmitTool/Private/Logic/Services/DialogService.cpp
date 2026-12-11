@@ -45,6 +45,12 @@ EDialogFactoryResult FDialogService::ShowDialog(
 	return ButtonClicked;
 }
 
+FName FDialogService::GetAsyncDialogTag()
+{
+	static const FName Tag(TEXT("SubmitTool.AsyncDialog"));
+	return Tag;
+}
+
 TSharedPtr<SWindow> FDialogService::ShowDialogAsync(
 	const FText& Title,
 	const FText& Message,
@@ -52,6 +58,7 @@ TSharedPtr<SWindow> FDialogService::ShowDialogAsync(
 	TFunction<void(EDialogFactoryResult)> InOnResult)
 {
 	TSharedRef<SWindow> Window = SNew(SWindow)
+		.Tag(GetAsyncDialogTag())
 		.Title(Title)
 		.SizingRule(ESizingRule::Autosized)
 		.SupportsMaximize(false)

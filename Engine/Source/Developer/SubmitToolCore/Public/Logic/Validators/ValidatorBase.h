@@ -147,6 +147,12 @@ public:
 		return RunTime;
 	}
 
+	/** UTC time the last run started, or was skipped; changes with every run, so a rerun is told from the run before it. */
+	const FDateTime& GetStartTime() const
+	{
+		return Start;
+	}
+
 	EValidationStates GetState() const
 	{
 		return State;

@@ -62,7 +62,7 @@ namespace HeadlessValidatePrivate
 	}
 }
 
-int32 HeadlessValidateLoop(FModelInterface* ModelInterface)
+int32 HeadlessValidateLoop(FModelInterface* ModelInterface, TFunctionRef<void(int32)> InBeforeDispose)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(HeadlessValidateLoop);
 
@@ -1033,6 +1033,9 @@ int32 HeadlessValidateLoop(FModelInterface* ModelInterface)
 	// callback over dead services (crashed the first smoke test and ate the exit code).
 	// FullFlush, not Shutdown: Shutdown asserts on still-bound delegates by design.
 	FHttpModule::Get().GetHttpManager().Flush(EHttpFlushReason::FullFlush);
+
+	// The verdict is settled and Dispose resets the validators: the last moment the model holds the run's final state.
+	InBeforeDispose(static_cast<int32>(ExitCode));
 
 	// Held across Dispose: task cancellation in there emits telemetry, and the provider is gone after.
 	TSharedPtr<ITelemetryService> TelemetryService = ModelInterface->GetServiceProvider()->GetService<ITelemetryService>();

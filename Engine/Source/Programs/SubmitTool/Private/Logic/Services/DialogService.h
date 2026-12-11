@@ -8,6 +8,9 @@
 class FDialogService : public IDialogService
 {
 public:
+	/** Tag of the windows ShowDialogAsync opens, so code that reports what waits on the user finds them. */
+	static FName GetAsyncDialogTag();
+
 	virtual EDialogFactoryResult ShowDialog(
 		const FText& Title,
 		const FText& Message,

@@ -51,6 +51,7 @@
 #include "Configuration/Configuration.h"
 #include "Containers/Ticker.h"
 #include "GenericPlatform/GenericWindow.h"
+#include "SubmitToolStatusTracker.h"
 #include "Utils/SubmitToolInstanceRegistry.h"
 #include "Widgets/SWindow.h"
 
@@ -416,7 +417,8 @@ static FConfigServiceEnvironment MakeConfigServiceEnvironment(ESubmitToolProvide
 	return Environment;
 }
 
-static int32 EngineLoop(FModelInterface* ModelInterface)
+/** InBeforeDispose runs once the loop ends, while the model still holds the run's final state. */
+static int32 EngineLoop(FModelInterface* ModelInterface, TFunctionRef<void()> InBeforeDispose)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(EngineLoop);
 
@@ -453,6 +455,7 @@ static int32 EngineLoop(FModelInterface* ModelInterface)
 		GFrameCounter++;
 	}
 
+	InBeforeDispose();
 	// Outside the loop so it still runs when exit was requested before the first iteration.
 	if (TSharedPtr<ITelemetryService> TelemetryService = ModelInterface->GetServiceProvider()->GetService<ITelemetryService>())
 	{
@@ -650,12 +653,18 @@ int RunSubmitTool(const TCHAR* CommandLine)
 		// Wait for the sync since everything else needs the config.
 		TUniquePtr<FModelInterface> ModelInterface = MoveTemp(InitializeTask.GetResult());
 
+		// Declared after the model so it is destroyed first: it holds a reference to the model.
+		FSubmitToolStatusTracker::DeleteStaleFiles();
+		FSubmitToolStatusTracker StatusTracker(*ModelInterface, FSubmitToolStatusTracker::GetFilePath(), bHeadlessValidate);
+
 		// Build the slate ui
 		TUniquePtr<FSlateUI> SlateUI;
 		if (!bHeadlessValidate)
 		{
 			SlateUI = MakeSlateUI(ModelInterface.Get());
 			SlateUI->Build(UserPrefs.Get(), MoveTemp(LogHistory));
+			// The window handle is written now: the startup steps below can hold the game thread for seconds before the first tick.
+			StatusTracker.Refresh();
 
 			if (InstanceGuard.IsValid())
 			{
@@ -706,7 +715,18 @@ int RunSubmitTool(const TCHAR* CommandLine)
 		ModelInterface->GetServiceProvider()->RegisterService<ITelemetryService>(TelemetryService.ToSharedRef());
 
 		// Tick the application until shutdown; both loops return the process exit code.
-		ExitCode = bHeadlessValidate ? HeadlessValidateLoop(ModelInterface.Get()) : EngineLoop(ModelInterface.Get());
+		if (bHeadlessValidate)
+		{
+			// The final state is written before the model is disposed, which resets the validators, and before the forced
+			// exit, which skips the code after the loop on Linux and Mac. The call after the loop covers an early return.
+			ExitCode = HeadlessValidateLoop(ModelInterface.Get(), [&StatusTracker](int32 InExitCode) { StatusTracker.Finish(InExitCode); });
+			StatusTracker.Finish(ExitCode);
+		}
+		else
+		{
+			ExitCode = EngineLoop(ModelInterface.Get(), [&StatusTracker]() { StatusTracker.Finish(); });
+			StatusTracker.Finish();
+		}
 	}
 
 	// Make sure Telemetry service is the last one to be destroyed to prevent destructor race conditions

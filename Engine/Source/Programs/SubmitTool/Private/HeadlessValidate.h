@@ -29,7 +29,9 @@ enum class EValidateExitCode : int32
 // Runs the headless -validate (optionally -auto-submit) flow: drives validation with no Slate UI,
 // streams machine-readable JSON Lines events (schema documented in HeadlessEvents.h), and
 // returns the process exit code. Call only when -validate is on the command line.
-int32 HeadlessValidateLoop(FModelInterface* ModelInterface);
+// InBeforeDispose gets the exit code once the verdict is settled, before the model is disposed and before the forced
+// exit, which skips everything after this call on Linux and Mac. A return before the verdict does not call it.
+int32 HeadlessValidateLoop(FModelInterface* ModelInterface, TFunctionRef<void(int32)> InBeforeDispose);
 
 /// How one validator counts in the headless -validate results.
 struct FValidatorTally
