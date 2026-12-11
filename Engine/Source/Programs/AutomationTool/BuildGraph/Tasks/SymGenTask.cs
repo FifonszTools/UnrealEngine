@@ -117,8 +117,10 @@ namespace BuildGraph.Tasks
 			if (BuildHostPlatform.Current.Platform == UnrealTargetPlatform.Win64)
 			{
 				symbolDumperExecutable = Unreal.RootDirectory + @"\Engine\Source\ThirdParty\Breakpad\src\tools\windows\binaries\dump_syms.exe";
+				// Prefer the first listed format when several inputs name the same .psym.
 				string[] symbolFileExtensions = { ".pdb", ".nss", ".nrs" };
-				symbolSourceFiles = sourceFiles.Where(x => symbolFileExtensions.Contains(x.GetExtension())).ToArray();
+				symbolSourceFiles = sourceFiles.Where(x => symbolFileExtensions.Contains(x.GetExtension()))
+					.OrderBy(x => Array.IndexOf(symbolFileExtensions, x.GetExtension())).ToArray();
 				// set working dir to find our version of msdia140.dll
 				workingDirectory = Unreal.RootDirectory + @"\Engine\Binaries\Win64";
 			}
@@ -168,10 +170,11 @@ namespace BuildGraph.Tasks
 					throw new AutomationException("Symbol generation failed: ModuleName '{0}' requires exactly one symbol source file, but found {1}: {2}", moduleName, symbolSourceFiles.Length, String.Join(", ", symbolSourceFiles.Select(x => x.FullName)));
 				}
 			}
+			ILookup<string, FileReference> sourcesByOutput = symbolSourceFiles.ToLookup(x => GetSymbolFileName(x, moduleName), FileSystemReference.Comparer);
 			if (_parameters.OutputDir != null)
 			{
 				// Sources from different directories must not map to the same symbol file (eg. A/Foo.pdb and B/Foo.pdb). Use UAT's shared path comparer.
-				foreach (IGrouping<string, FileReference> group in symbolSourceFiles.GroupBy(x => GetSymbolFileName(x, moduleName), FileSystemReference.Comparer))
+				foreach (IGrouping<string, FileReference> group in sourcesByOutput)
 				{
 					if (group.Select(x => x.Directory).Distinct().Count() > 1)
 					{
@@ -183,7 +186,7 @@ namespace BuildGraph.Tasks
 			}
 
 			// Remove any existing symbol files
-			foreach (string fileName in symbolSourceFiles.Select(x => GetSymbolFileName(x, moduleName)))
+			foreach (string fileName in sourcesByOutput.Select(group => group.Key))
 			{
 				if (File.Exists(fileName))
 				{
@@ -206,16 +209,15 @@ namespace BuildGraph.Tasks
 			// Generate portable symbols from the symbol source files
 			ConcurrentBag<FileReference> symbolFiles = new ConcurrentBag<FileReference>();
 
-			Parallel.ForEach(symbolSourceFiles, (sourceFile) =>
+			Parallel.ForEach(sourcesByOutput, group =>
 			{
-				string symbolFileName = GetSymbolFileName(sourceFile, moduleName);
-				string radSymbolTemp = Path.ChangeExtension(symbolFileName, ".radpsym");
-
-				// Check if higher priority debug file or binary already created symbols 
-				if (File.Exists(symbolFileName))
+				string symbolFileName = group.Key;
+				FileReference sourceFile = group.First();
+				foreach (FileReference skipped in group.Skip(1))
 				{
-					return;
+					Logger.LogInformation("Skipping {SkippedSource} because {SelectedSource} supplies {SymbolFile}", skipped.FullName, sourceFile.FullName, symbolFileName);
 				}
+				string radSymbolTemp = Path.ChangeExtension(symbolFileName, ".radpsym");
 
 				Logger.LogInformation("Dumping Symbols: {Arg0} to {SymbolFileName}", sourceFile.FullName, symbolFileName);
 
@@ -249,7 +251,18 @@ namespace BuildGraph.Tasks
 					dumpSymsArgs = extraOptions + "\"" + sourceFile.FullName + "\"";
 				}
 
-				IProcessResult result = CommandUtils.Run(symbolDumperExeForFile, dumpSymsArgs, null, CommandUtils.ERunOptions.AppMustExist, null, FilterSpew, null, workingDirectory);
+				// The text writer buffers the dump. A second buffer here could retry a failed write during cleanup.
+				using FileStream rawSymbols = bUseRadSymForFile ? null : new FileStream(
+					Path.Combine(Path.GetDirectoryName(symbolFileName), Path.GetRandomFileName() + ".rawpsym.tmp"),
+					FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, bufferSize: 0, FileOptions.DeleteOnClose);
+				if (rawSymbols != null && !OperatingSystem.IsWindows())
+				{
+					// Unlink before writing so the OS reclaims the spool even if AutomationTool is killed.
+					File.Delete(rawSymbols.Name);
+				}
+				IProcessResult result = bUseRadSymForFile
+					? CommandUtils.Run(symbolDumperExeForFile, dumpSymsArgs, null, CommandUtils.ERunOptions.AppMustExist, null, FilterSpew, null, workingDirectory)
+					: RunAndSpoolOutput(symbolDumperExeForFile, dumpSymsArgs, rawSymbols, workingDirectory);
 				if (result.ExitCode == 0)
 				{
 					if (bUseRadSymForFile)
@@ -263,21 +276,15 @@ namespace BuildGraph.Tasks
 					}
 					else
 					{
-						// Use streaming approach to avoid 2GB string limitation
-						// Read directly from the process output without materializing it as a string
 						try
 						{
-							using (StringBuilderReader reader = result.GetOutputReader())
+							rawSymbols.Position = 0;
+							using (StreamReader reader = new StreamReader(rawSymbols, bufferSize: 4096))
+							using (StreamWriter writer = new StreamWriter(symbolFileName))
 							{
-								if (reader != null)
-								{
-									using (StreamWriter writer = new StreamWriter(symbolFileName))
-									{
-										ProcessSymbols(reader, writer, moduleName);
-										symbolFiles.Add(new FileReference(symbolFileName));
-									}
-								}
+								ProcessSymbols(reader, writer, moduleName);
 							}
+							symbolFiles.Add(new FileReference(symbolFileName));
 						}
 						catch (Exception ex)
 						{
@@ -330,17 +337,76 @@ namespace BuildGraph.Tasks
 		}
 
 		/// <summary>
+		/// Runs a symbol dumper and writes its stdout and stderr lines to a file, as they would have been captured.
+		/// A captured dump is kept in a single StringBuilder, which a dump over 2^31 characters overflows.
+		/// </summary>
+		static IProcessResult RunAndSpoolOutput(string executable, string arguments, FileStream rawSymbols, string workingDirectory)
+		{
+			StreamWriter writer = new StreamWriter(rawSymbols, bufferSize: 4096, leaveOpen: true);
+			Exception writeException = null;
+
+			// Called from the stdout and stderr reader threads
+			string SpoolLine(string line)
+			{
+				lock (rawSymbols)
+				{
+					if (writer == null || writeException != null)
+					{
+						return null;
+					}
+					try
+					{
+						writer.WriteLine(line);
+					}
+					catch (Exception ex)
+					{
+						writeException = ex;
+					}
+				}
+				return null;
+			}
+
+			IProcessResult result;
+			try
+			{
+				result = CommandUtils.Run(executable, arguments, null, CommandUtils.ERunOptions.AppMustExist | CommandUtils.ERunOptions.AllowSpew | CommandUtils.ERunOptions.NoStdOutCapture, null, SpoolLine, null, workingDirectory);
+			}
+			finally
+			{
+				// Run can time out waiting for redirected output. Serialize the final flush with any remaining callbacks.
+				lock (rawSymbols)
+				{
+					try
+					{
+						writer.Dispose();
+					}
+					catch (Exception ex)
+					{
+						writeException ??= ex;
+					}
+					writer = null;
+				}
+			}
+			if (writeException != null)
+			{
+				throw new AutomationException(writeException, "Symbol generation failed: Unable to write {0}", rawSymbols.Name);
+			}
+			return result;
+		}
+
+		/// <summary>
 		/// Processes the raw symbol dump
 		/// </summary>
 
-		static bool ProcessSymbols(StringBuilderReader reader, TextWriter writer, string moduleName)
+		static bool ProcessSymbols(TextReader reader, TextWriter writer, string moduleName)
 		{
 			char[] fieldSeparator = { ' ' };
 			string rootDirectory = CommandUtils.ConvertSeparators(PathSeparator.Slash, Unreal.RootDirectory.FullName).TrimEnd('/');
 
 			bool bSawModule = false;
-			while (reader.ReadLine(out ReadOnlySpan<char> lineSpan))
+			for (string record = reader.ReadLine(); record != null; record = reader.ReadLine())
 			{
+				ReadOnlySpan<char> lineSpan = record;
 				if (lineSpan.Contains(" = ", StringComparison.InvariantCulture))
 				{
 					Logger.LogInformation("{Text}", lineSpan.ToString());
