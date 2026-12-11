@@ -56,8 +56,11 @@ public class WindowsPlatformInstallComponent
 	/// option dependencies, which EGL doesn't support. Only set for optional base install components.
 	public IReadOnlyList<string> AdditionalSelectiveDownloadComponentIds { get; private set; }
 
-	/// Chunk assigner a build must use for this component to exist. Other builds skip the component. Only set for modular DLC.
+	/// Chunk assigner a build must use for this component to exist. Builds made with another one skip the component. Never set for the base install.
 	public string RequiredChunkAssigner { get; private set; }
+
+	/// Chunk assigners whose builds skip this component. Never set for the base install.
+	public IReadOnlyList<string> ExcludedChunkAssigners { get; private set; }
 
 	/// Direct and indirect component dependencies, derived from the bundle dependencies
 	public IReadOnlySet<string> Dependencies => DependencySet;
@@ -84,6 +87,7 @@ public class WindowsPlatformInstallComponent
 		DependencySet = new(StringComparer.OrdinalIgnoreCase);
 		DirectDependencyBundles = new(StringComparer.OrdinalIgnoreCase);
 		AdditionalSelectiveDownloadComponentIds = [];
+		ExcludedChunkAssigners = [];
 	}
 
 	/// True if this is the required base install component
@@ -104,6 +108,16 @@ public class WindowsPlatformInstallComponent
 	/// True if this component's tag lists include the empty tag for untagged files. Optional base content is only installed
 	/// on top of the base install and ignored content is never installed with it, so untagged files always come from the base install or a modular DLC.
 	public bool IncludesUntaggedFiles => IsBaseInstall || IsModularDLC;
+
+	/// True if builds made with the given chunk assigner have this component, see RequiredChunkAssigner and ExcludedChunkAssigners
+	public bool ExistsInBuild(string BuildChunkAssigner)
+	{
+		if (!string.IsNullOrEmpty(RequiredChunkAssigner) && !string.Equals(RequiredChunkAssigner, BuildChunkAssigner, StringComparison.OrdinalIgnoreCase))
+		{
+			return false;
+		}
+		return !ExcludedChunkAssigners.Contains(BuildChunkAssigner, StringComparer.OrdinalIgnoreCase);
+	}
 
 	/// Every tag this component's files could have, plus the empty tag when IncludesUntaggedFiles is set. Not every tag has staged files.
 	public HashSet<string> GetAllTags()
@@ -137,6 +151,17 @@ public class WindowsPlatformInstallComponent
 	}
 
 	/// <summary>
+	/// Gets the chunk assigner that produced the build's bundles from the stamp it writes to the generated install bundle config, see
+	/// ChunkAssignerShared.WriteGeneratedInstallBundleIni. Components and the selective download template are chosen by it.
+	/// </summary>
+	/// <param name="BundleConfig">Install bundle config hierarchy, including the generated install bundle config</param>
+	/// <returns>The chunk assigner name, or an empty string for chunk assigners that don't write the stamp</returns>
+	public static string GetBuildChunkAssigner(ConfigHierarchy BundleConfig)
+	{
+		return BundleConfig.GetString(GeneratedInstallBundleSettingsSection, "ChunkAssigner", out string BuildChunkAssigner) ? BuildChunkAssigner.Trim() : "";
+	}
+
+	/// <summary>
 	/// Loads the bundles, bundle subsets, and install components from config.
 	/// </summary>
 	/// <param name="ProjectDir">Project directory to load the Win64 install bundle config from</param>
@@ -165,7 +190,8 @@ public class WindowsPlatformInstallComponent
 		out IReadOnlyDictionary<string, WindowsPlatformInstallComponent> Components)
 	{
 		Dictionary<string, WindowsPlatformInstallComponent> ComponentsLookup = new(StringComparer.OrdinalIgnoreCase);
-		BundleConfig.GetString(GeneratedInstallBundleSettingsSection, "ChunkAssigner", out string BuildChunkAssigner);
+		List<WindowsPlatformInstallComponent> SkippedComponents = [];
+		string BuildChunkAssigner = GetBuildChunkAssigner(BundleConfig);
 		// Sections merge case insensitively across config layers, but SectionNames lists each casing separately
 		foreach (string SectionName in BundleConfig.SectionNames.Distinct(StringComparer.OrdinalIgnoreCase))
 		{
@@ -183,15 +209,18 @@ public class WindowsPlatformInstallComponent
 				throw new AutomationException($"There is already a registered Windows install component under the name '{Name}'.");
 			}
 			WindowsPlatformInstallComponent Component = LoadComponent(BundleConfig, SectionName, Name);
-			if (!string.IsNullOrEmpty(Component.RequiredChunkAssigner) && !string.Equals(Component.RequiredChunkAssigner, BuildChunkAssigner, StringComparison.OrdinalIgnoreCase))
+			if (!Component.ExistsInBuild(BuildChunkAssigner))
 			{
 				// Its bundles go to the other components as if the section didn't exist, the runtime skips it the same way
-				Log.Logger.LogInformation("Skipping install component {Component}, it requires chunk assigner {RequiredChunkAssigner} but this build used '{BuildChunkAssigner}'", Name, Component.RequiredChunkAssigner, BuildChunkAssigner ?? "");
+				Log.Logger.LogInformation("Skipping install component {Component}, builds made with chunk assigner '{BuildChunkAssigner}' don't have it (RequiredChunkAssigner '{RequiredChunkAssigner}', ExcludedChunkAssigners '{ExcludedChunkAssigners}')",
+					Name, BuildChunkAssigner, Component.RequiredChunkAssigner ?? "", string.Join(", ", Component.ExcludedChunkAssigners));
+				SkippedComponents.Add(Component);
 				continue;
 			}
 			ComponentsLookup.Add(Name, Component);
 		}
 
+		ValidateSkippedComponentOptions(ComponentsLookup, SkippedComponents, BuildChunkAssigner);
 		ValidateComponents(ComponentsLookup);
 
 		// Config section order is not stable, so fall back to the component name when priorities are equal. Ordinal to match the order the runtime uses.
@@ -273,12 +302,27 @@ public class WindowsPlatformInstallComponent
 
 		if (BundleConfig.GetString(SectionName, "RequiredChunkAssigner", out string RequiredChunkAssigner) && !string.IsNullOrWhiteSpace(RequiredChunkAssigner))
 		{
-			// Only modular DLC can come and go between builds without changing the base game selective download config
-			if (!Component.IsModularDLC)
-			{
-				throw new AutomationException($"Install component {Name} is {Type} but has a RequiredChunkAssigner. Only modular DLC can be limited to a chunk assigner");
-			}
 			Component.RequiredChunkAssigner = RequiredChunkAssigner;
+		}
+		List<string> ExcludedChunkAssigners = GetArrayOrEmpty(BundleConfig, SectionName, "ExcludedChunkAssigners");
+		if (ExcludedChunkAssigners.Any(string.IsNullOrWhiteSpace))
+		{
+			// The runtime reads the same config and compares each entry to the build's chunk assigner, which is empty for unstamped builds
+			throw new AutomationException($"Install component {Name} has a blank ExcludedChunkAssigners entry. Every entry must name a chunk assigner");
+		}
+		Component.ExcludedChunkAssigners = [.. ExcludedChunkAssigners.Distinct(StringComparer.OrdinalIgnoreCase)];
+		if (Component.RequiredChunkAssigner != null || Component.ExcludedChunkAssigners.Count > 0)
+		{
+			// The base install is in every build. Other components come and go between builds, optional base content together with a selective
+			// download template that leaves out its option.
+			if (Component.IsBaseInstall)
+			{
+				throw new AutomationException($"Install component {Name} is the base install but has a RequiredChunkAssigner or ExcludedChunkAssigners. The base install is part of every build");
+			}
+			if (Component.RequiredChunkAssigner != null && Component.ExcludedChunkAssigners.Contains(Component.RequiredChunkAssigner, StringComparer.OrdinalIgnoreCase))
+			{
+				throw new AutomationException($"Install component {Name} lists its RequiredChunkAssigner {Component.RequiredChunkAssigner} in ExcludedChunkAssigners, so no build would have it");
+			}
 		}
 
 		Component.BundleNames = GetArrayOrEmpty(BundleConfig, SectionName, "BundleNames").ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -341,6 +385,23 @@ public class WindowsPlatformInstallComponent
 		}
 		ValueToComponent.Add(Value, ComponentName);
 		return true;
+	}
+
+	private static void ValidateSkippedComponentOptions(IReadOnlyDictionary<string, WindowsPlatformInstallComponent> Components, IReadOnlyList<WindowsPlatformInstallComponent> SkippedComponents, string BuildChunkAssigner)
+	{
+		// A skipped component's selective download option is left out of this build's template, so a component that still adds its tags to that
+		// option would fail the config generation with a less obvious missing option error
+		foreach (WindowsPlatformInstallComponent Component in Components.Values.OrderBy(Component => Component.Name, StringComparer.OrdinalIgnoreCase))
+		{
+			foreach (WindowsPlatformInstallComponent SkippedComponent in SkippedComponents)
+			{
+				if (!string.IsNullOrEmpty(SkippedComponent.SelectiveDownloadComponentId) && Component.AdditionalSelectiveDownloadComponentIds.Contains(SkippedComponent.SelectiveDownloadComponentId, StringComparer.OrdinalIgnoreCase))
+				{
+					throw new AutomationException($"Install component {Component.Name} adds its tags to the selective download option {SkippedComponent.SelectiveDownloadComponentId} of {SkippedComponent.Name}, " +
+						$"which builds made with chunk assigner '{BuildChunkAssigner}' don't have. Limit {Component.Name} to the same builds as {SkippedComponent.Name} or remove the ID from its AdditionalSelectiveDownloadComponentIds");
+				}
+			}
+		}
 	}
 
 	private static void ValidateComponents(IReadOnlyDictionary<string, WindowsPlatformInstallComponent> Components)
