@@ -219,7 +219,9 @@ namespace EpicGames.UHT.Specifiers
 		/// <summary>
 		/// ScriptPackage=Module on UCLASS, UINTERFACE, USTRUCT and UENUM: the type is in the /Script/ package of another module,
 		/// so a type that moved to a module that module depends on keeps its old path, /Script/Module.Type. Delegate signatures
-		/// declared at file scope can't take it: they stay in the package of the module that declares them.
+		/// declared at file scope can't take it: they stay in the package of the module that declares them. A NoExport struct
+		/// can: the module that declares it constructs it in that package, as the package's own module constructs its own, when it
+		/// also registers a class, exported struct or enum there.
 		/// The type is registered and seen as the package's own. So either the package's module never loads, or it always loads
 		/// with the module the type is in (it links against it) and neither unloads; the runtime makes any other case fatal.
 		/// </summary>

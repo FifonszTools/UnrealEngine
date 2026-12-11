@@ -123,11 +123,24 @@ bool FLoadingTests_ScriptPackage_DeveloperTypesKeepEnginePath::RunTest(const FSt
 		return false;
 	}
 
+	// MaterialBuild constructs its NoExport structs in Engine's package, also one that no property uses
+	const FStructProperty* NoExportProperty = CastField<FStructProperty>(Class->FindPropertyByName(TEXT("NoExportStruct")));
+	if (!TestNotNull(TEXT("NoExport struct property"), NoExportProperty))
+	{
+		return false;
+	}
+	TestTrue(TEXT("NoExport struct at the Engine path"), FindObject<UScriptStruct>(nullptr, TEXT("/Script/Engine.ScriptPackageDeveloperTestNoExportStruct")) == NoExportProperty->Struct);
+	TestTrue(TEXT("NoExport struct in Engine's package object"), NoExportProperty->Struct->GetOuter() == EnginePackage);
+	TestNull(TEXT("No NoExport struct at the MaterialBuild path"), FindObject<UScriptStruct>(nullptr, TEXT("/Script/MaterialBuild.ScriptPackageDeveloperTestNoExportStruct")));
+	const UScriptStruct* UnusedNoExportStruct = FindObject<UScriptStruct>(nullptr, TEXT("/Script/Engine.ScriptPackageDeveloperTestUnusedNoExportStruct"));
+	TestTrue(TEXT("Unused NoExport struct in Engine's package object"), UnusedNoExportStruct != nullptr && UnusedNoExportStruct->GetOuter() == EnginePackage);
+
 	FLoadingTestsScope LoadingTestScope(this,
-		[Class, StructProperty](FLoadingTestsScope& Scope)
+		[Class, StructProperty, NoExportProperty](FLoadingTestsScope& Scope)
 		{
 			UObject* Inner = NewObject<UObject>(Scope.Object1, Class, TEXT("ScriptPackageDeveloperObject"));
 			SetIntProperty(StructProperty->ContainerPtrToValuePtr<void>(Inner), StructProperty->Struct, TEXT("Value"), 42);
+			SetIntProperty(NoExportProperty->ContainerPtrToValuePtr<void>(Inner), NoExportProperty->Struct, TEXT("Value"), 7);
 			Scope.Object1->HardReference = Inner;
 		});
 
@@ -140,6 +153,7 @@ bool FLoadingTests_ScriptPackage_DeveloperTypesKeepEnginePath::RunTest(const FSt
 		return false;
 	}
 	TestEqual(TEXT("Its struct value loads"), GetIntProperty(StructProperty->ContainerPtrToValuePtr<void>(Loaded), StructProperty->Struct, TEXT("Value")), 42);
+	TestEqual(TEXT("Its NoExport struct value loads"), GetIntProperty(NoExportProperty->ContainerPtrToValuePtr<void>(Loaded), NoExportProperty->Struct, TEXT("Value")), 7);
 	return true;
 }
 

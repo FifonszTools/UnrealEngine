@@ -6885,9 +6885,14 @@ namespace UECodeGen_Private
 #endif
 	}
 
+	// The same singleton calls as ConstructUPackage, so the same UBSan suppression
+	UE_DISABLE_UBSAN
 	void ConstructSharedUPackage(UPackage*& OutPackage, const FPackageParams& Params)
 	{
-		// UHT gives a shared package no metadata and no singletons: delegates can't be in another module's package
+		// UHT gives a shared package no metadata. Its singletons are this module's NoExport structs in the package and the
+		// delegates declared in this module's classes there, constructed here as the owning module constructs its own.
+		// Delegates at file scope can't be in another module's package, so this package keeps no reload delegates:
+		// Live Coding resets the class delegates with their class.
 		if (OutPackage)
 		{
 			return;
@@ -6912,6 +6917,16 @@ namespace UECodeGen_Private
 			SetScriptPackageGuid(NewPackage, FGuid(CurrentGuid.A ^ Params.BodyCRC, CurrentGuid.B ^ Params.DeclarationsCRC, 0u, 1u));
 		}
 #endif
+
+		for (FTypeConstructFunc*const* SingletonFunc = Params.SingletonFuncArray, *const* SingletonFuncEnd = SingletonFunc + Params.NumSingletons; SingletonFunc != SingletonFuncEnd; ++SingletonFunc)
+		{
+			UObject* Object = (*SingletonFunc)(ETypeConstructPhase::Outer);
+			if (Object->GetOuter() == NewPackage)
+			{
+				// Notify loader of the new top level NoExport struct
+				NotifyRegistrationEvent(Object);
+			}
+		}
 	}
 } // namespace UECodeGen_Private
 #endif // !UE_WITH_CONSTINIT_UOBJECT

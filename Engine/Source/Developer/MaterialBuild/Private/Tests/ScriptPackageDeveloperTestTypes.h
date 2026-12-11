@@ -32,6 +32,35 @@ struct FScriptPackageDeveloperTestStruct
 	EScriptPackageDeveloperTestEnum Enum = EScriptPackageDeveloperTestEnum::First;
 };
 
+// NoExport structs, like the material input mirrors moved from Engine: UHT reads the mirrors below, the compiler reads these
+// C++ types
+struct FScriptPackageDeveloperTestNoExportStruct
+{
+	int32 Value = 0;
+};
+
+struct FScriptPackageDeveloperTestUnusedNoExportStruct
+{
+	int32 Value = 0;
+};
+
+#if !CPP
+USTRUCT(noexport, ScriptPackage=Engine)
+struct FScriptPackageDeveloperTestNoExportStruct
+{
+	UPROPERTY()
+	int32 Value;
+};
+
+// No property uses it, so only the construction of the package makes it
+USTRUCT(noexport, ScriptPackage=Engine)
+struct FScriptPackageDeveloperTestUnusedNoExportStruct
+{
+	UPROPERTY()
+	int32 Value;
+};
+#endif
+
 UCLASS(Optional, ScriptPackage=Engine)
 class UScriptPackageDeveloperTestObject : public UObject
 {
@@ -40,6 +69,9 @@ class UScriptPackageDeveloperTestObject : public UObject
 public:
 	UPROPERTY()
 	FScriptPackageDeveloperTestStruct Struct;
+
+	UPROPERTY()
+	FScriptPackageDeveloperTestNoExportStruct NoExportStruct;
 
 	UPROPERTY()
 	TObjectPtr<UScriptPackageDeveloperTestObject> Other;
