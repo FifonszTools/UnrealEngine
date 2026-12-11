@@ -21,7 +21,6 @@ class UDMMaterialParameter;
 class UDMMaterialValue;
 class UDMMaterialValueFloat1;
 class UDMTextureUV;
-class UMaterialExpression;
 class UMaterialInstanceDynamic;
 enum class EDMIterationResult : uint8;
 enum class EDMMaterialPropertyType : uint8;
@@ -357,10 +356,6 @@ protected:
 	UE_DEPRECATED(5.3, "Moved to editor-only subobject.")
 	UPROPERTY()
 	TArray<TObjectPtr<UObject>> Slots;
-
-	UE_DEPRECATED(5.3, "Moved to editor-only subobject.")
-	UPROPERTY()
-	TArray<TObjectPtr<UMaterialExpression>> Expressions;
 
 	UE_DEPRECATED(5.3, "Moved to editor-only subobject.")
 	UPROPERTY()
