@@ -34,6 +34,9 @@
 //   UAFCompileTests           UserDefinedEnumEdit_RecompilesDependents_KeepsValueByName         part   G1-127 enum reorder keeps the variable default by index, not name
 //   UAFOutputTriageTests      MisconfiguredOutputComponent_LeavesALogEntry                      part   misconfigured Output Component replaced silently (DOC-013/346)
 //   UAFVariablesTests         CreateSharedVariablesFromSelection_MovesAndRewires_UndoRestores   part   undo of Create Shared Variables crashes the editor
+//   UAFSyncTests              SynchronizationModifier_BakesPhaseTrack_AndPhaseSyncUsesIt        part   G2-121 phase sync on baked phase tracks resets both clips to phase 0
+//                                                                                                       at the last marker, so the shared phase does not advance one cycle
+//                                                                                                       per cycle period (UE-415797)
 //   UAFGASPTests (AnimSandbox CL)  MovementModeNameToEnumMap_AnimSandbox                        part   content: UAF_SYS_Main movement mode map off by one (DOC-341)
 //   UAFLayeringTests (A2 CL)  ExternalPoseLayer_PlaysPoseFromAnotherUAFComponent                whole  UNRESOLVED: not yet attributed to product vs harness. Triage, then
 //                                                                                                       fix the harness or keep it here as a bug
