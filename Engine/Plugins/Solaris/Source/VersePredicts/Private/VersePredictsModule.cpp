@@ -421,6 +421,14 @@ private:
 };
 
 #if WITH_VERSE_VM
+static bool GPredictsSendVObjectStubs = false;
+static FAutoConsoleVariableRef CVarPredictsSendVObjectStubs(
+	TEXT("Verse.Predicts.SendVObjectStubs"),
+	GPredictsSendVObjectStubs,
+	TEXT("Server on the new Verse VM: send a <predicts> reference to a plain Verse object (one whose class has no <predicts> vars) to clients as a VObjectStub. ")
+	TEXT("Default off: the server sends no object in its place, so clients read the reference as unset (null, or false in an option). ")
+	TEXT("Clients without the client-side stub fixes (FORT-1214467) crash on a stub. Changing it mid-session doesn't resend references already sent."));
+
 /// Owned by the process-lifetime census root, so the GC thread never touches an FServerState.
 struct FVObjectStubs
 {
@@ -1849,6 +1857,10 @@ struct IVersePredictsModule::FServerState final : public FGCObject
 		RepContext.ServerFindVObjectStubID = [this](Verse::VObject* VObj) -> FVersePredictsID
 		{
 			FVersePredictsID SelfID;
+			if (!GPredictsSendVObjectStubs)
+			{
+				return SelfID;
+			}
 			VObjectStubs.LockRW([&](FVObjectStubs& Stubs)
 			{
 				FVersePredictsID* MaybeSelfID = Stubs.ObjectIDFromVObjectStub.Find(VObj);
@@ -2141,7 +2153,7 @@ void FPredictsReachabilityCollector::HandleField(FProperty* Prop, void* ValuePtr
 		{
 			Worklist.Push({Obj, CurrentClients});
 		}
-		else if (Verse::VObject* VObj = ActualValue.DynamicCast<Verse::VObject>())
+		else if (Verse::VObject* VObj = ActualValue.DynamicCast<Verse::VObject>(); VObj && GPredictsSendVObjectStubs)
 		{
 			Server.RegisterVObjectStub(VObj);
 		}
