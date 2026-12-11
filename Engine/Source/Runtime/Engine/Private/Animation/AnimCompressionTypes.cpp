@@ -985,6 +985,15 @@ bool FCompressibleAnimData::FetchData(const ITargetPlatform* InPlatform)
 		UE_LOGF(LogAnimation, Display, "Invalid Skeleton while trying to fetch to-compress animation data - skipping %ls.", *AnimSequence->GetPathName());
 		return false;
 	}
+
+	// The resample and the additive bake below evaluate poses through a bone container, which is not valid without a
+	// required bone. Scripts and importers can make a skeleton with no bones, for instance when a merge of the mesh bones
+	// into the skeleton fails, so skip the sequence instead of asserting.
+	if (Skeleton->GetReferenceSkeleton().GetNum() == 0)
+	{
+		UE_LOGF(LogAnimation, Warning, "Skeleton %ls has no bones - skipping compression of %ls.", *Skeleton->GetPathName(), *FullName);
+		return false;
+	}
 	
 	FAnimationUtils::BuildSkeletonMetaData(Skeleton, BoneData);
 
