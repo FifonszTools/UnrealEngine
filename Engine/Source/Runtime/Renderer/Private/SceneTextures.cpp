@@ -986,6 +986,11 @@ TArray<FRDGTextureRef> FSceneTextures::EnumerateSceneTextures() const
 	return Results;
 }
 
+static bool CanBindTexture(FRDGTextureRef Texture)
+{
+	return Texture && !EnumHasAnyFlags(Texture->Desc.Flags, TexCreate_Memoryless);
+}
+
 FRHITexture* FSceneTextureExtracts::GetDepthTexture() const
 {
 	return Depth ? Depth->GetRHI() : nullptr;
@@ -998,20 +1003,34 @@ void FSceneTextureExtracts::QueueExtractions(FRDGBuilder& GraphBuilder, const FS
 
 	ESceneTextureSetupMode SetupMode = ESceneTextureSetupMode::None;
 
-	const auto ExtractIfProduced = [&](FRDGTextureRef Texture, TRefCountPtr<IPooledRenderTarget>& OutTarget)
+	// Returns false for a texture the uniform buffer would bind without it being extracted.
+	const auto ExtractIfProduced = [&GraphBuilder](FRDGTextureRef Texture, TRefCountPtr<IPooledRenderTarget>& OutTarget) -> bool
 	{
-		if (HasBeenProduced(Texture) && !EnumHasAnyFlags(Texture->Desc.Flags, TexCreate_Memoryless))
+		if (HasBeenProduced(Texture) && CanBindTexture(Texture))
 		{
 			GraphBuilder.QueueTextureExtraction(Texture, &OutTarget, ERDGResourceExtractionFlags::AllowTransient);
+			return true;
 		}
+		return !CanBindTexture(Texture);
 	};
 
 	if (EnumHasAnyFlags(SceneTextures.Config.Extracts, ESceneTextureExtracts::Depth))
 	{
-		SetupMode |= ESceneTextureSetupMode::SceneDepth;
-		ExtractIfProduced(SceneTextures.Depth.Resolve, Depth);
-		ExtractIfProduced(SceneTextures.PartialDepth.Resolve, PartialDepth);
-		ExtractIfProduced(SceneTextures.DepthAux.Resolve, DepthAux);
+		// The extracted uniform buffer may only reference extracted textures, and not every renderer produces them
+		// (e.g. a mobile depth-only scene capture without a full depth prepass). The uniform buffer then keeps the dummy textures.
+		const bool bDepthReferenceable = ExtractIfProduced(SceneTextures.Depth.Resolve, Depth);
+		const bool bPartialDepthReferenceable = ExtractIfProduced(SceneTextures.PartialDepth.Resolve, PartialDepth);
+		const bool bDepthAuxReferenceable = ExtractIfProduced(SceneTextures.DepthAux.Resolve, DepthAux);
+
+		// Partial depth has no setup mode of its own, it is bound with scene depth.
+		if (bDepthReferenceable && bPartialDepthReferenceable)
+		{
+			SetupMode |= ESceneTextureSetupMode::SceneDepth;
+		}
+		if (bDepthAuxReferenceable)
+		{
+			SetupMode |= ESceneTextureSetupMode::SceneDepthAux;
+		}
 	}
 
 	if (EnumHasAnyFlags(SceneTextures.Config.Extracts, ESceneTextureExtracts::CustomDepth))
@@ -1028,10 +1047,11 @@ void FSceneTextureExtracts::QueueExtractions(FRDGBuilder& GraphBuilder, const FS
 	}
 
 	// Create and extract a scene texture uniform buffer for RHI code outside of the main render graph instance. This
-	// uniform buffer will reference all extracted textures.
-	const FSceneTextureShaderParameters Parameters = CreateSceneTextureShaderParameters(GraphBuilder, &SceneTextures, SceneTextures.Config.FeatureLevel, SetupMode);
+	// uniform buffer will reference all extracted textures. CreateSceneTextureShaderParameters is not used because it
+	// adds the scene depth aux setup mode whenever scene depth is set.
+	const TRDGUniformBufferRef<FSceneTextureUniformParameters> SceneTextureUniformBuffer = CreateSceneTextureUniformBuffer(GraphBuilder, &SceneTextures, SceneTextures.Config.FeatureLevel, SetupMode);
 
-	GraphBuilder.QueueUniformBufferExtraction(Parameters.SceneTextures.GetUniformBuffer(), &UniformBuffer);
+	GraphBuilder.QueueUniformBufferExtraction(SceneTextureUniformBuffer, &UniformBuffer);
 }
 
 void FSceneTextureExtracts::Release()
@@ -1122,11 +1142,6 @@ void SetupSceneTextureUniformParameters(
 
 	if (SceneTextures)
 	{
-		const auto CanBindTexture = [](FRDGTextureRef Texture)
-		{
-			return Texture && !EnumHasAnyFlags(Texture->Desc.Flags, TexCreate_Memoryless);
-		};
-
 		if (EnumHasAnyFlags(SetupMode, ESceneTextureSetupMode::SceneColor) && CanBindTexture(SceneTextures->Color.Resolve))
 		{
 			SceneTextureParameters.SceneColorTexture = SceneTextures->Color.Resolve;
