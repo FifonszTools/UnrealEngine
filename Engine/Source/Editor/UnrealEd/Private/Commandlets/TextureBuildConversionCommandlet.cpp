@@ -514,11 +514,17 @@ void FTextureProcessor::ProcessMapTextures(const FString& MapPackage, const TSet
 			const FName ActorPackage = ActorDesc->GetActorPackage();
 			return ActorPackage != MapPackageName && HasTextureExport(ActorPackage);
 		};
-		FWorldPartitionHelpers::ForEachActorWithLoading(WorldPartition, [&ProcessActorPackage](const FWorldPartitionActorDescInstance* ActorDesc)
+		FWorldPartitionHelpers::ForEachActorWithLoading(WorldPartition, [this, &MapKeys, &ProcessActorPackage](const FWorldPartitionActorDescInstance* ActorDesc)
 		{
-			if (const AActor* Actor = ActorDesc->GetActor())
+			if (AActor* Actor = ActorDesc->GetActor())
 			{
 				ProcessActorPackage(Actor);
+				// A cook reruns the construction scripts of the actors of a streaming cell, and a script can create the textures of an actor again.
+				if (Actor->IsPackageExternal() && Algo::AnyOf(MapKeys, [this](const FCacheKey& Key) { return !IsKeyFound(Key); }))
+				{
+					Actor->RerunConstructionScripts();
+					ProcessPackageTextures(Actor->GetExternalPackage(), MapKeys);
+				}
 			}
 			return true;
 		}, LoadingParams);
