@@ -36,7 +36,7 @@ namespace UVOverlapRepairLocals
 
 		int32 Num() const
 		{
-			return Neighbors.Num();
+			return CornerUVs.Num() / 3;
 		}
 
 		void SetNum(int32 NumTriangles)
@@ -55,28 +55,32 @@ namespace UVOverlapRepairLocals
 	constexpr double LargeIslandSize = 1024.0 * 1024;
 	// Most large islands to partition at once
 	constexpr int32 MaxConcurrentLargeIslands = 4;
+	// Smallest island, in triangles, whose corners are copied and neighbors found in parallel. When GrowRings is not negative, its overlaps are also marked in parallel.
+	constexpr int32 ParallelIslandTris = 64 * 1024;
 
 	struct FIslandGrid
 	{
 		FVector2d Origin = FVector2d::Zero();
 		double Spacing = 1.0;
+		// Cells from Origin to the grid's first cell. Both components must be whole numbers, for precision.
+		FVector2d CellOffset = FVector2d::Zero();
 		int32 Width = 0;
 		int32 Height = 0;
 
-		void GetCorners(const FDynamicMeshUVOverlay& UVOverlay, int32 TriangleID, FVector2d OutCorners[3]) const
+		void GetCorners(const FUVElementLayout& Layout, int32 TID, FVector2d OutCorners[3]) const
 		{
-			FVector2f A, B, C;
-			UVOverlay.GetTriElements(TriangleID, A, B, C);
-			OutCorners[0] = (FVector2d(A) - Origin) / Spacing;
-			OutCorners[1] = (FVector2d(B) - Origin) / Spacing;
-			OutCorners[2] = (FVector2d(C) - Origin) / Spacing;
+			const FIndex3i& Elements = Layout.TriangleElements[TID];
+			for (int32 SubIdx = 0; SubIdx < 3; ++SubIdx)
+			{
+				OutCorners[SubIdx] = (FVector2d(Layout.ElementUVs[Elements[SubIdx]]) - Origin) / Spacing - CellOffset;
+			}
 		}
 
 		void GetCorners(const FUVIslandTriangles& Island, int32 LocalIdx, FVector2d OutCorners[3]) const
 		{
 			for (int32 SubIdx = 0; SubIdx < 3; ++SubIdx)
 			{
-				OutCorners[SubIdx] = (Island.CornerUVs[3 * LocalIdx + SubIdx] - Origin) / Spacing;
+				OutCorners[SubIdx] = (Island.CornerUVs[3 * LocalIdx + SubIdx] - Origin) / Spacing - CellOffset;
 			}
 		}
 	};
@@ -117,23 +121,32 @@ namespace UVOverlapRepairLocals
 		}
 	}
 
-	FIslandGrid MakeIslandGrid(const FDynamicMeshUVOverlay& UVOverlay, const TArray<int32>& IslandTris, double Spacing)
+	// Makes a grid of the cells of Parent that cover Bounds. Bounds must contain every corner tested on the result.
+	// A triangle then covers exactly the same samples as on Parent.
+	FIslandGrid MakeSubGrid(const FIslandGrid& Parent, const FAxisAlignedBox2d& Bounds)
 	{
-		FAxisAlignedBox2d Bounds = FAxisAlignedBox2d::Empty();
-		for (int32 TriangleID : IslandTris)
+		FIslandGrid Grid;
+		Grid.Origin = Parent.Origin;
+		Grid.Spacing = Parent.Spacing;
+		Grid.CellOffset = Parent.CellOffset;
+		if (Bounds.IsEmpty() || Parent.Width == 0 || Parent.Height == 0)
 		{
-			FVector2f A, B, C;
-			UVOverlay.GetTriElements(TriangleID, A, B, C);
-			Bounds.Contain(FVector2d(A));
-			Bounds.Contain(FVector2d(B));
-			Bounds.Contain(FVector2d(C));
+			return Grid;
 		}
-		return MakeGridOverBounds(Bounds, Spacing);
+		const FVector2d Min = (Bounds.Min - Parent.Origin) / Parent.Spacing - Parent.CellOffset;
+		const FVector2d Max = (Bounds.Max - Parent.Origin) / Parent.Spacing - Parent.CellOffset;
+		const double FirstX = FMath::Clamp(FMath::FloorToDouble(Min.X), 0.0, double(Parent.Width - 1));
+		const double FirstY = FMath::Clamp(FMath::FloorToDouble(Min.Y), 0.0, double(Parent.Height - 1));
+		// Subtracting whole cells is exact for corners at or past the first cell
+		Grid.CellOffset += FVector2d(FirstX, FirstY);
+		Grid.Width = int32(FMath::Clamp(FMath::CeilToDouble(Max.X) + 1.0, FirstX + 1.0, double(Parent.Width)) - FirstX);
+		Grid.Height = int32(FMath::Clamp(FMath::CeilToDouble(Max.Y) + 1.0, FirstY + 1.0, double(Parent.Height)) - FirstY);
+		return Grid;
 	}
 
-	// Makes the island's sample grid, coarsened to also bound the triangle-cell pairs that partitioning stores.
-	// Sets OutPartitionSize to the grid cells plus the bound on triangle-cell pairs.
-	FIslandGrid MakeIslandGrid(const FUVElementLayout& Layout, TConstArrayView<int32> IslandTris, double Spacing, double& OutPartitionSize)
+	// Makes the island's sample grid. If OutPartitionSize is given, coarsens it to also bound the triangle-cell pairs that partitioning stores,
+	// and sets OutPartitionSize to the grid cells plus that bound.
+	FIslandGrid MakeIslandGrid(const FUVElementLayout& Layout, TConstArrayView<int32> IslandTris, double Spacing, double* OutPartitionSize)
 	{
 		FAxisAlignedBox2d Bounds = FAxisAlignedBox2d::Empty();
 		double UVArea = 0.0;
@@ -145,13 +158,21 @@ namespace UVOverlapRepairLocals
 			Bounds.Contain(Corners[0]);
 			Bounds.Contain(Corners[1]);
 			Bounds.Contain(Corners[2]);
+			if (!OutPartitionSize)
+			{
+				continue;
+			}
 			const double Area = 0.5 * FMath::Abs(FVector2d::CrossProduct(Corners[1] - Corners[0], Corners[2] - Corners[0]));
 			const double Perimeter = FVector2d::Distance(Corners[0], Corners[1]) + FVector2d::Distance(Corners[1], Corners[2]) + FVector2d::Distance(Corners[2], Corners[0]);
 			UVArea += FMath::IsFinite(Area) ? Area : 0.0;
 			UVPerimeter += FMath::IsFinite(Perimeter) ? Perimeter : 0.0;
 		}
+		if (!OutPartitionSize)
+		{
+			return MakeGridOverBounds(Bounds, Spacing);
+		}
 		const FIslandGrid Grid = MakeGridOverBounds(Bounds, Spacing, UVArea, UVPerimeter);
-		OutPartitionSize = double(Grid.Width) * double(Grid.Height) + (UVArea + 0.5 * UVPerimeter * Grid.Spacing) / (Grid.Spacing * Grid.Spacing);
+		*OutPartitionSize = double(Grid.Width) * double(Grid.Height) + (UVArea + 0.5 * UVPerimeter * Grid.Spacing) / (Grid.Spacing * Grid.Spacing);
 		return Grid;
 	}
 
@@ -175,6 +196,59 @@ namespace UVOverlapRepairLocals
 			Islands.Add(MoveTemp(Component.Indices));
 		}
 		return Islands;
+	}
+
+	// An element layout copied from an overlay's UV islands, with each layout triangle's and element's source in the overlay.
+	// Each island's triangles are in flood order. An overlay element shared by two islands gets one layout element per island.
+	struct FLayoutFromOverlay
+	{
+		TArray<TArray<int32>> Islands;
+		FUVElementLayout Layout;
+		// Mesh triangle and island of each layout triangle
+		TArray<int32> TriangleIDs;
+		TArray<int32> TriangleIslands;
+		// Overlay element of each layout element
+		TArray<int32> OverlayElements;
+		// Overlay elements used by more than one island
+		TBitArray<> IsSharedByIslands;
+	};
+
+	FLayoutFromOverlay MakeLayoutFromOverlay(const FDynamicMesh3& Mesh, const FDynamicMeshUVOverlay& UVOverlay)
+	{
+		FLayoutFromOverlay Out;
+		Out.Islands = FindUVIslands(Mesh, UVOverlay);
+		Out.Layout.NumIslands = Out.Islands.Num();
+		TArray<int32> ElementIslands;
+		ElementIslands.Init(INDEX_NONE, UVOverlay.MaxElementID());
+		Out.IsSharedByIslands.Init(false, UVOverlay.MaxElementID());
+		TArray<int32> LayoutElements;
+		LayoutElements.SetNumUninitialized(UVOverlay.MaxElementID());
+		for (int32 IslandIdx = 0; IslandIdx < Out.Islands.Num(); ++IslandIdx)
+		{
+			for (int32 TriangleID : Out.Islands[IslandIdx])
+			{
+				const FIndex3i Elements = UVOverlay.GetTriangle(TriangleID);
+				FIndex3i TriangleElements;
+				for (int32 SubIdx = 0; SubIdx < 3; ++SubIdx)
+				{
+					const int32 Element = Elements[SubIdx];
+					if (ElementIslands[Element] != IslandIdx)
+					{
+						Out.IsSharedByIslands[Element] = ElementIslands[Element] != INDEX_NONE;
+						ElementIslands[Element] = IslandIdx;
+						LayoutElements[Element] = Out.Layout.ElementUVs.Add(UVOverlay.GetElement(Element));
+						Out.Layout.ElementVertices.Add(UVOverlay.GetParentVertex(Element));
+						Out.Layout.ElementIslands.Add(IslandIdx);
+						Out.OverlayElements.Add(Element);
+					}
+					TriangleElements[SubIdx] = LayoutElements[Element];
+				}
+				Out.Layout.TriangleElements.Add(TriangleElements);
+				Out.TriangleIDs.Add(TriangleID);
+				Out.TriangleIslands.Add(IslandIdx);
+			}
+		}
+		return Out;
 	}
 
 	// A cell is marked when its stamp equals the current pass's stamp, so a new pass doesn't clear the buffer.
@@ -225,26 +299,85 @@ namespace UVOverlapRepairLocals
 		return false;
 	}
 
-	void MarkSelfOverlappingTriangles(const FDynamicMeshUVOverlay& UVOverlay, const TArray<int32>& IslandTris, const FIslandGrid& Grid, FStampBuffer& Buffer, TBitArray<>& InOutMarked)
+	// Calls OnOverlap(A, B) for pairs of the island's triangles, by index, that share a grid sample point. Returns whether it was called.
+	// Every triangle that shares a sample with another is in at least one call.
+	// GetCorners(Idx, OutCorners) sets OutCorners to the grid-space corners of the island's Idx-th triangle.
+	template<typename GetCornersFuncType, typename OnOverlapFuncType>
+	bool FindSelfOverlappingTriangles(int32 NumTris, const FIslandGrid& Grid, FStampBuffer& Buffer, GetCornersFuncType&& GetCorners, OnOverlapFuncType&& OnOverlap)
 	{
 		Buffer.Reserve(Grid, true);
 		const uint32 Stamp = Buffer.NextStamp++;
-		for (int32 TriangleID : IslandTris)
+		bool bAnyOverlap = false;
+		for (int32 Idx = 0; Idx < NumTris; ++Idx)
 		{
 			FVector2d Corners[3];
-			Grid.GetCorners(UVOverlay, TriangleID, Corners);
-			RasterizeTriangleCellCenters(Corners[0], Corners[1], Corners[2], Grid.Width, Grid.Height, [&Buffer, &InOutMarked, &Grid, Stamp, TriangleID](int32 X, int32 Y)
+			GetCorners(Idx, Corners);
+			RasterizeTriangleCellCenters(Corners[0], Corners[1], Corners[2], Grid.Width, Grid.Height, [&Buffer, &OnOverlap, &bAnyOverlap, &Grid, Stamp, Idx](int32 X, int32 Y)
 			{
 				const int32 Cell = Y * Grid.Width + X;
 				if (Buffer.Stamps[Cell] == Stamp)
 				{
-					InOutMarked[Buffer.Owners[Cell]] = true;
-					InOutMarked[TriangleID] = true;
+					OnOverlap(Buffer.Owners[Cell], Idx);
+					bAnyOverlap = true;
 				}
 				Buffer.Stamps[Cell] = Stamp;
-				Buffer.Owners[Cell] = TriangleID;
+				Buffer.Owners[Cell] = Idx;
 			});
 		}
+		return bAnyOverlap;
+	}
+
+	// Parallel version of FindSelfOverlappingTriangles that marks the triangles in OutMarked. Returns whether any were marked.
+	bool MarkSelfOverlappingTrianglesParallel(const FUVIslandTriangles& Island, const FIslandGrid& Grid, TBitArray<>& OutMarked)
+	{
+		const int32 NumCells = Grid.Width * Grid.Height;
+		TArray<std::atomic<int32>> Owners;
+		Owners.SetNum(NumCells);
+		ParallelFor(NumCells, [&Owners](int32 Cell)
+		{
+			Owners[Cell].store(INDEX_NONE, std::memory_order_relaxed);
+		});
+		TArray<std::atomic<uint8>> IsMarked;
+		IsMarked.SetNum(Island.Num());
+		ParallelFor(Island.Num(), [&IsMarked](int32 LocalIdx)
+		{
+			IsMarked[LocalIdx].store(0, std::memory_order_relaxed);
+		});
+		std::atomic<bool> bAnyMarked = false;
+		ParallelFor(Island.Num(), [&Island, &Grid, &Owners, &IsMarked, &bAnyMarked](int32 LocalIdx)
+		{
+			FVector2d Corners[3];
+			Grid.GetCorners(Island, LocalIdx, Corners);
+			RasterizeTriangleCellCenters(Corners[0], Corners[1], Corners[2], Grid.Width, Grid.Height, [&Grid, &Owners, &IsMarked, &bAnyMarked, LocalIdx](int32 X, int32 Y)
+			{
+				int32 Owner = INDEX_NONE;
+				if (!Owners[Y * Grid.Width + X].compare_exchange_strong(Owner, LocalIdx, std::memory_order_relaxed))
+				{
+					IsMarked[Owner].store(1, std::memory_order_relaxed);
+					IsMarked[LocalIdx].store(1, std::memory_order_relaxed);
+					bAnyMarked.store(true, std::memory_order_relaxed);
+				}
+			});
+		});
+		OutMarked.Init(false, Island.Num());
+		for (int32 LocalIdx = 0; LocalIdx < Island.Num(); ++LocalIdx)
+		{
+			OutMarked[LocalIdx] = IsMarked[LocalIdx].load(std::memory_order_relaxed) != 0;
+		}
+		return bAnyMarked.load();
+	}
+
+	// Marks the island's triangles that share a grid sample point with another of its triangles. Returns whether any were marked.
+	bool MarkSelfOverlappingTriangles(const FUVIslandTriangles& Island, const FIslandGrid& Grid, FStampBuffer& Buffer, bool bParallel, TBitArray<>& OutMarked)
+	{
+		if (bParallel)
+		{
+			return MarkSelfOverlappingTrianglesParallel(Island, Grid, OutMarked);
+		}
+		OutMarked.Init(false, Island.Num());
+		return FindSelfOverlappingTriangles(Island.Num(), Grid, Buffer,
+			[&Grid, &Island](int32 LocalIdx, FVector2d OutCorners[3]) { Grid.GetCorners(Island, LocalIdx, OutCorners); },
+			[&OutMarked](int32 A, int32 B) { OutMarked[A] = true; OutMarked[B] = true; });
 	}
 
 	// 3D measures and covered grid cells of an island's triangles
@@ -331,14 +464,14 @@ namespace UVOverlapRepairLocals
 		}
 	}
 
-	// Splits each part into its connected components and numbers them from 0. Returns the number of parts.
-	int32 RenumberConnectedParts(const FIslandSplitData& Island, TArray<int32>& InOutPart)
+	// Splits each part into its connected components and numbers them from 0, in order of first triangle. Returns the number of parts.
+	int32 RenumberConnectedParts(TConstArrayView<FIndex3i> Neighbors, TArray<int32>& InOutPart)
 	{
 		TArray<int32> ConnectedPart;
-		ConnectedPart.Init(INDEX_NONE, Island.Num());
+		ConnectedPart.Init(INDEX_NONE, Neighbors.Num());
 		int32 NumParts = 0;
 		TArray<int32> Stack;
-		for (int32 SeedIdx = 0; SeedIdx < Island.Num(); ++SeedIdx)
+		for (int32 SeedIdx = 0; SeedIdx < Neighbors.Num(); ++SeedIdx)
 		{
 			if (ConnectedPart[SeedIdx] != INDEX_NONE)
 			{
@@ -352,7 +485,7 @@ namespace UVOverlapRepairLocals
 				const int32 LocalIdx = Stack.Pop(EAllowShrinking::No);
 				for (int32 SubIdx = 0; SubIdx < 3; ++SubIdx)
 				{
-					const int32 NeighborIdx = Island.Neighbors[LocalIdx][SubIdx];
+					const int32 NeighborIdx = Neighbors[LocalIdx][SubIdx];
 					if (NeighborIdx != INDEX_NONE && ConnectedPart[NeighborIdx] == INDEX_NONE && InOutPart[NeighborIdx] == InOutPart[LocalIdx])
 					{
 						ConnectedPart[NeighborIdx] = NewPart;
@@ -363,6 +496,11 @@ namespace UVOverlapRepairLocals
 		}
 		InOutPart = MoveTemp(ConnectedPart);
 		return NumParts;
+	}
+
+	int32 RenumberConnectedParts(const FIslandSplitData& Island, TArray<int32>& InOutPart)
+	{
+		return RenumberConnectedParts(Island.Neighbors, InOutPart);
 	}
 
 	// Entry of the nearest-first search queues, ordered by distance
@@ -706,69 +844,322 @@ namespace UVOverlapRepairLocals
 		return Part;
 	}
 
-	// Returns connected regions of overlapping triangles, grown by GrowRings rings of neighbors
-	TArray<TArray<int32>> FindOverlapRegions(const FDynamicMesh3& Mesh, const FDynamicMeshUVOverlay& UVOverlay, const TArray<TArray<int32>>& Islands, double SampleSpacing, int32 GrowRings)
+	// Triangles of each layout island, in triangle order
+	FItemsByGroup GroupTrianglesByIsland(const FUVElementLayout& Layout)
 	{
-		TArray<TArray<int32>> Regions;
-		TBitArray<> InRegion(false, Mesh.MaxTriangleID());
-		TBitArray<> Visited(false, Mesh.MaxTriangleID());
-		FStampBuffer Buffer;
-		TArray<int32> Frontier;
-		TArray<int32> NextFrontier;
-		for (const TArray<int32>& IslandTris : Islands)
+		const int32 NumTris = Layout.TriangleElements.Num();
+		TArray<int32> TriIslands;
+		TriIslands.SetNumUninitialized(NumTris);
+		for (int32 TID = 0; TID < NumTris; ++TID)
 		{
-			const FIslandGrid Grid = MakeIslandGrid(UVOverlay, IslandTris, SampleSpacing);
-			MarkSelfOverlappingTriangles(UVOverlay, IslandTris, Grid, Buffer, InRegion);
-			Frontier.Reset();
-			for (int32 TriangleID : IslandTris)
+			TriIslands[TID] = Layout.ElementIslands[Layout.TriangleElements[TID].A];
+		}
+		FItemsByGroup IslandTris;
+		IslandTris.Build(TriIslands, Layout.NumIslands);
+		return IslandTris;
+	}
+
+	// Copies the UVs of an island's corners. Tris are the island's layout triangles. Leaves CornerPositions and Neighbors empty.
+	void CopyIslandCornerUVs(const FUVElementLayout& Layout, TConstArrayView<int32> Tris, EParallelForFlags Flags, FUVIslandTriangles& Island)
+	{
+		Island.CornerUVs.SetNumUninitialized(3 * Tris.Num());
+		ParallelFor(Tris.Num(), [&Layout, &Tris, &Island](int32 LocalIdx)
+		{
+			const FIndex3i& Elements = Layout.TriangleElements[Tris[LocalIdx]];
+			for (int32 SubIdx = 0; SubIdx < 3; ++SubIdx)
 			{
-				if (InRegion[TriangleID])
-				{
-					Frontier.Add(TriangleID);
-				}
+				Island.CornerUVs[3 * LocalIdx + SubIdx] = FVector2d(Layout.ElementUVs[Elements[SubIdx]]);
 			}
-			for (int32 Ring = 0; Ring < GrowRings && !Frontier.IsEmpty(); ++Ring)
+		}, Flags);
+	}
+
+	// Sets the island's neighbors. ElementLocalIndices is scratch indexed by layout element. Islands have disjoint elements, so they can share it in parallel.
+	void ComputeIslandNeighbors(const FUVElementLayout& Layout, TConstArrayView<int32> Tris, bool bParallel, TArray<int32>& ElementLocalIndices, FUVIslandTriangles& Island)
+	{
+		TArray<FIndex3i> LocalElements;
+		LocalElements.SetNumUninitialized(Tris.Num());
+		int32 NumLocalElements = 0;
+		for (int32 LocalIdx = 0; LocalIdx < Tris.Num(); ++LocalIdx)
+		{
+			const FIndex3i& Elements = Layout.TriangleElements[Tris[LocalIdx]];
+			for (int32 SubIdx = 0; SubIdx < 3; ++SubIdx)
 			{
-				NextFrontier.Reset();
-				for (int32 TriangleID : Frontier)
+				ElementLocalIndices[Elements[SubIdx]] = INDEX_NONE;
+			}
+		}
+		for (int32 LocalIdx = 0; LocalIdx < Tris.Num(); ++LocalIdx)
+		{
+			const FIndex3i& Elements = Layout.TriangleElements[Tris[LocalIdx]];
+			for (int32 SubIdx = 0; SubIdx < 3; ++SubIdx)
+			{
+				if (ElementLocalIndices[Elements[SubIdx]] == INDEX_NONE)
 				{
-					const FIndex3i NeighborTriangles = Mesh.GetTriNeighbourTris(TriangleID);
-					for (int32 SubIdx = 0; SubIdx < 3; ++SubIdx)
+					ElementLocalIndices[Elements[SubIdx]] = NumLocalElements++;
+				}
+				LocalElements[LocalIdx][SubIdx] = ElementLocalIndices[Elements[SubIdx]];
+			}
+		}
+		Island.Neighbors = ComputeTriangleEdgeNeighbors(LocalElements, NumLocalElements, bParallel);
+	}
+
+	// Returns the marked triangles and GrowRings rings of their neighbors. Sets OutSubIndices to each island triangle's index in the result, or INDEX_NONE.
+	TArray<int32> GrowMarkedTriangles(const FUVIslandTriangles& Island, const TBitArray<>& Marked, int32 GrowRings, TArray<int32>& OutSubIndices)
+	{
+		const int32 NumTris = Island.Num();
+		OutSubIndices.Init(INDEX_NONE, NumTris);
+		TArray<int32> SubTris;
+		for (int32 LocalIdx = 0; LocalIdx < NumTris; ++LocalIdx)
+		{
+			if (Marked[LocalIdx])
+			{
+				OutSubIndices[LocalIdx] = SubTris.Add(LocalIdx);
+			}
+		}
+		for (int32 Ring = 0, RingStart = 0; Ring < GrowRings && RingStart < SubTris.Num(); ++Ring)
+		{
+			const int32 RingEnd = SubTris.Num();
+			for (int32 Idx = RingStart; Idx < RingEnd; ++Idx)
+			{
+				for (int32 SubIdx = 0; SubIdx < 3; ++SubIdx)
+				{
+					const int32 NeighborIdx = Island.Neighbors[SubTris[Idx]][SubIdx];
+					if (NeighborIdx != INDEX_NONE && OutSubIndices[NeighborIdx] == INDEX_NONE)
 					{
-						const int32 NeighborID = NeighborTriangles[SubIdx];
-						if (NeighborID != IndexConstants::InvalidID && !InRegion[NeighborID] && UVOverlay.AreTrianglesConnected(TriangleID, NeighborID))
-						{
-							InRegion[NeighborID] = true;
-							NextFrontier.Add(NeighborID);
-						}
+						OutSubIndices[NeighborIdx] = SubTris.Add(NeighborIdx);
 					}
 				}
-				Swap(Frontier, NextFrontier);
 			}
+			RingStart = RingEnd;
+		}
+		return SubTris;
+	}
 
-			for (int32 SeedTriangleID : IslandTris)
+	// Partitions only the marked triangles and GrowRings rings of their neighbors, then joins those parts to the rest of the island where they don't overlap.
+	// Marked must include every triangle in an overlap. Returns each triangle's part, or empty if the island ends up as one part.
+	TArray<int32> PartitionAroundOverlaps(const FUVIslandTriangles& Island, const FIslandGrid& Grid, const TBitArray<>& Marked, int32 GrowRings, FStampBuffer& Buffer)
+	{
+		const int32 NumTris = Island.Num();
+		// Index of each triangle in the neighborhood, or INDEX_NONE
+		TArray<int32> SubIndices;
+		const TArray<int32> SubTris = GrowMarkedTriangles(Island, Marked, GrowRings, SubIndices);
+		// Partition the whole island when the neighborhood covers most of it
+		if (2 * SubTris.Num() > NumTris)
+		{
+			FIslandSplitData SplitData;
+			BuildIslandSplitData(Island, Grid, SplitData);
+			return PartitionIsland(SplitData, Grid, Buffer);
+		}
+
+		// Partition the neighborhood on the island grid's cells that cover it
+		FUVIslandTriangles Sub;
+		Sub.SetNum(SubTris.Num());
+		FAxisAlignedBox2d SubBounds = FAxisAlignedBox2d::Empty();
+		for (int32 Idx = 0; Idx < SubTris.Num(); ++Idx)
+		{
+			const int32 LocalIdx = SubTris[Idx];
+			for (int32 SubIdx = 0; SubIdx < 3; ++SubIdx)
 			{
-				if (!InRegion[SeedTriangleID] || Visited[SeedTriangleID])
+				Sub.CornerUVs[3 * Idx + SubIdx] = Island.CornerUVs[3 * LocalIdx + SubIdx];
+				Sub.CornerPositions[3 * Idx + SubIdx] = Island.CornerPositions[3 * LocalIdx + SubIdx];
+				const int32 NeighborIdx = Island.Neighbors[LocalIdx][SubIdx];
+				Sub.Neighbors[Idx][SubIdx] = NeighborIdx != INDEX_NONE ? SubIndices[NeighborIdx] : INDEX_NONE;
+				SubBounds.Contain(Sub.CornerUVs[3 * Idx + SubIdx]);
+			}
+		}
+		const FIslandGrid SubGrid = MakeSubGrid(Grid, SubBounds);
+		FIslandSplitData SubData;
+		BuildIslandSplitData(Sub, SubGrid, SubData);
+		const TArray<int32> SubParts = PartitionIsland(SubData, SubGrid, Buffer);
+		int32 NumSubParts = 0;
+		for (int32 SubPart : SubParts)
+		{
+			NumSubParts = FMath::Max(NumSubParts, SubPart + 1);
+		}
+
+		// Make each connected piece outside the neighborhood a part, numbered after the neighborhood's parts
+		TArray<int32> Part;
+		Part.Init(INDEX_NONE, NumTris);
+		for (int32 Idx = 0; Idx < SubTris.Num(); ++Idx)
+		{
+			Part[SubTris[Idx]] = SubParts[Idx];
+		}
+		int32 NumNodes = NumSubParts;
+		TArray<int32> Stack;
+		for (int32 SeedIdx = 0; SeedIdx < NumTris; ++SeedIdx)
+		{
+			if (Part[SeedIdx] != INDEX_NONE)
+			{
+				continue;
+			}
+			Part[SeedIdx] = NumNodes;
+			Stack.Add(SeedIdx);
+			while (!Stack.IsEmpty())
+			{
+				const int32 LocalIdx = Stack.Pop(EAllowShrinking::No);
+				for (int32 SubIdx = 0; SubIdx < 3; ++SubIdx)
+				{
+					const int32 NeighborIdx = Island.Neighbors[LocalIdx][SubIdx];
+					if (NeighborIdx != INDEX_NONE && Part[NeighborIdx] == INDEX_NONE)
+					{
+						Part[NeighborIdx] = NumNodes;
+						Stack.Add(NeighborIdx);
+					}
+				}
+			}
+			++NumNodes;
+		}
+
+		// Seam lengths between neighborhood parts and the pieces outside the neighborhood
+		TMap<uint64, double> SharedSeamLengths;
+		for (int32 Idx = 0; Idx < SubTris.Num(); ++Idx)
+		{
+			const int32 LocalIdx = SubTris[Idx];
+			for (int32 SubIdx = 0; SubIdx < 3; ++SubIdx)
+			{
+				const int32 NeighborIdx = Island.Neighbors[LocalIdx][SubIdx];
+				if (NeighborIdx != INDEX_NONE && SubIndices[NeighborIdx] == INDEX_NONE)
+				{
+					SharedSeamLengths.FindOrAdd((uint64(Part[LocalIdx]) << 32) | uint64(Part[NeighborIdx])) += SubData.EdgeLengths[Idx][SubIdx];
+				}
+			}
+		}
+		SharedSeamLengths.ValueSort([](double A, double B) { return A > B; });
+
+		// Join longest seams first, unless the neighborhood triangles on the two sides overlap
+		TArray<int32> MergedInto;
+		MergedInto.SetNumUninitialized(NumNodes);
+		for (int32 Node = 0; Node < NumNodes; ++Node)
+		{
+			MergedInto[Node] = Node;
+		}
+		// Neighborhood triangles of each node
+		TArray<TArray<int32>> SubMembers;
+		SubMembers.SetNum(NumNodes);
+		for (int32 Idx = 0; Idx < SubTris.Num(); ++Idx)
+		{
+			SubMembers[SubParts[Idx]].Add(Idx);
+		}
+		auto FindMergedNode = [&MergedInto](int32 Node)
+		{
+			while (MergedInto[Node] != Node)
+			{
+				MergedInto[Node] = MergedInto[MergedInto[Node]];
+				Node = MergedInto[Node];
+			}
+			return Node;
+		};
+		for (const TPair<uint64, double>& Shared : SharedSeamLengths)
+		{
+			const int32 NodeA = FindMergedNode(int32(Shared.Key >> 32));
+			const int32 NodeB = FindMergedNode(int32(Shared.Key & 0xffffffffu));
+			if (NodeA == NodeB)
+			{
+				continue;
+			}
+			const int32 Smaller = SubMembers[NodeA].Num() < SubMembers[NodeB].Num() ? NodeA : NodeB;
+			const int32 Larger = Smaller == NodeA ? NodeB : NodeA;
+			const bool bOverlaps = Algo::AnyOf(SubMembers[Smaller], [&SubData, &SubParts, &FindMergedNode, Larger](int32 Idx)
+			{
+				return Algo::AnyOf(SubData.GetCells(Idx), [&SubData, &SubParts, &FindMergedNode, Larger](int32 Cell)
+				{
+					return Algo::AnyOf(SubData.GetCellTriangles(Cell), [&SubParts, &FindMergedNode, Larger](int32 CoveringIdx) { return FindMergedNode(SubParts[CoveringIdx]) == Larger; });
+				});
+			});
+			if (!bOverlaps)
+			{
+				MergedInto[Smaller] = Larger;
+				SubMembers[Larger].Append(SubMembers[Smaller]);
+				SubMembers[Smaller].Empty();
+			}
+		}
+
+		for (int32 LocalIdx = 0; LocalIdx < NumTris; ++LocalIdx)
+		{
+			Part[LocalIdx] = FindMergedNode(Part[LocalIdx]);
+		}
+		// Number the merged parts from 0
+		const int32 NumParts = RenumberConnectedParts(Island.Neighbors, Part);
+		return NumParts > 1 ? Part : TArray<int32>();
+	}
+
+	// Returns the layout triangles of each region to repair, island by island. With GrowRings negative, a region is a whole island that overlaps itself.
+	// Otherwise the regions are the connected parts of each island's overlapping triangles grown by GrowRings rings of neighbors.
+	TArray<TArray<int32>> FindOverlapRegions(const FUVElementLayout& Layout, double SampleSpacing, int32 GrowRings)
+	{
+		TArray<TArray<int32>> Regions;
+		const FItemsByGroup IslandTris = GroupTrianglesByIsland(Layout);
+		TArray<int32> ElementLocalIndices;
+		ElementLocalIndices.SetNumUninitialized(Layout.ElementUVs.Num());
+		FStampBuffer Buffer;
+		for (int32 IslandIdx = 0; IslandIdx < Layout.NumIslands; ++IslandIdx)
+		{
+			const TConstArrayView<int32> Tris = IslandTris.Get(IslandIdx);
+			if (Tris.Num() < 2)
+			{
+				continue;
+			}
+			const FIslandGrid Grid = MakeIslandGrid(Layout, Tris, SampleSpacing, nullptr);
+			if (GrowRings < 0)
+			{
+				if (DoesIslandOverlapItself(Tris.Num(), Grid, Buffer, [&Grid, &Layout, &Tris](int32 Idx, FVector2d OutCorners[3]) { Grid.GetCorners(Layout, Tris[Idx], OutCorners); }))
+				{
+					Regions.Emplace(Tris);
+				}
+				continue;
+			}
+			const bool bParallel = Tris.Num() >= ParallelIslandTris;
+			FUVIslandTriangles Island;
+			CopyIslandCornerUVs(Layout, Tris, bParallel ? EParallelForFlags::None : EParallelForFlags::ForceSingleThread, Island);
+			TBitArray<> Marked;
+			if (!MarkSelfOverlappingTriangles(Island, Grid, Buffer, bParallel, Marked))
+			{
+				continue;
+			}
+			ComputeIslandNeighbors(Layout, Tris, bParallel, ElementLocalIndices, Island);
+			TArray<int32> SubIndices;
+			GrowMarkedTriangles(Island, Marked, GrowRings, SubIndices);
+			// Flood each connected part of the grown triangles, seeded in island order
+			TBitArray<> Visited(false, Island.Num());
+			for (int32 SeedIdx = 0; SeedIdx < Island.Num(); ++SeedIdx)
+			{
+				if (SubIndices[SeedIdx] == INDEX_NONE || Visited[SeedIdx])
 				{
 					continue;
 				}
 				TArray<int32>& Region = Regions.Emplace_GetRef();
-				Region.Add(SeedTriangleID);
-				Visited[SeedTriangleID] = true;
+				Region.Add(SeedIdx);
+				Visited[SeedIdx] = true;
 				for (int32 Idx = 0; Idx < Region.Num(); ++Idx)
 				{
-					const int32 TriangleID = Region[Idx];
-					const FIndex3i NeighborTriangles = Mesh.GetTriNeighbourTris(TriangleID);
 					for (int32 SubIdx = 0; SubIdx < 3; ++SubIdx)
 					{
-						const int32 NeighborID = NeighborTriangles[SubIdx];
-						if (NeighborID != IndexConstants::InvalidID && InRegion[NeighborID] && !Visited[NeighborID] && UVOverlay.AreTrianglesConnected(TriangleID, NeighborID))
+						const int32 NeighborIdx = Island.Neighbors[Region[Idx]][SubIdx];
+						if (NeighborIdx != INDEX_NONE && SubIndices[NeighborIdx] != INDEX_NONE && !Visited[NeighborIdx])
 						{
-							Visited[NeighborID] = true;
-							Region.Add(NeighborID);
+							Visited[NeighborIdx] = true;
+							Region.Add(NeighborIdx);
 						}
 					}
 				}
+				for (int32& LocalIdx : Region)
+				{
+					LocalIdx = Tris[LocalIdx];
+				}
+			}
+		}
+		return Regions;
+	}
+
+	// FindOverlapRegions on a mesh's UV islands. Returns mesh triangle IDs.
+	TArray<TArray<int32>> FindOverlapRegions(const FDynamicMesh3& Mesh, const FDynamicMeshUVOverlay& UVOverlay, double SampleSpacing, int32 GrowRings)
+	{
+		const FLayoutFromOverlay FromOverlay = MakeLayoutFromOverlay(Mesh, UVOverlay);
+		TArray<TArray<int32>> Regions = FindOverlapRegions(FromOverlay.Layout, SampleSpacing, GrowRings);
+		for (TArray<int32>& Region : Regions)
+		{
+			for (int32& TID : Region)
+			{
+				TID = FromOverlay.TriangleIDs[TID];
 			}
 		}
 		return Regions;
@@ -868,24 +1259,13 @@ TArray<TArray<int32>> FindSelfOverlappingUVIslands(const FDynamicMesh3& Mesh, co
 {
 	using namespace UVOverlapRepairLocals;
 
-	TArray<TArray<int32>> Overlapping;
-	FStampBuffer Buffer;
-	for (TArray<int32>& IslandTris : FindUVIslands(Mesh, UVOverlay))
-	{
-		const FIslandGrid Grid = MakeIslandGrid(UVOverlay, IslandTris, SampleSpacing);
-		if (DoesIslandOverlapItself(IslandTris.Num(), Grid, Buffer, [&Grid, &UVOverlay, &IslandTris](int32 Idx, FVector2d OutCorners[3]) { Grid.GetCorners(UVOverlay, IslandTris[Idx], OutCorners); }))
-		{
-			Overlapping.Add(MoveTemp(IslandTris));
-		}
-	}
-	return Overlapping;
+	return FindOverlapRegions(Mesh, UVOverlay, SampleSpacing, -1);
 }
 
-int32 SplitSelfOverlappingUVIslands(FUVElementLayout& Layout, TConstArrayView<FVector3d> VertexPositions, double SampleSpacing)
+int32 SplitSelfOverlappingUVIslands(FUVElementLayout& Layout, TConstArrayView<FVector3d> VertexPositions, double SampleSpacing, int32 GrowRings)
 {
 	using namespace UVOverlapRepairLocals;
 
-	const int32 NumTris = Layout.TriangleElements.Num();
 	const int32 NumIslands = Layout.NumIslands;
 	const int32 NumElements = Layout.ElementUVs.Num();
 
@@ -942,16 +1322,7 @@ int32 SplitSelfOverlappingUVIslands(FUVElementLayout& Layout, TConstArrayView<FV
 	//
 	// Step 2. Group the triangles by island, in triangle order
 	//
-	FItemsByGroup IslandTris;
-	{
-		TArray<int32> TriIslands;
-		TriIslands.SetNumUninitialized(NumTris);
-		for (int32 TID = 0; TID < NumTris; ++TID)
-		{
-			TriIslands[TID] = Layout.ElementIslands[Layout.TriangleElements[TID].A];
-		}
-		IslandTris.Build(TriIslands, NumIslands);
-	}
+	const FItemsByGroup IslandTris = GroupTrianglesByIsland(Layout);
 	auto GetIslandTris = [&IslandTris](int32 IslandIdx)
 	{
 		return IslandTris.Get(IslandIdx);
@@ -973,7 +1344,7 @@ int32 SplitSelfOverlappingUVIslands(FUVElementLayout& Layout, TConstArrayView<FV
 		const TConstArrayView<int32> Tris = GetIslandTris(IslandIdx);
 		if (Tris.Num() >= 2)
 		{
-			Grids[IslandIdx] = MakeIslandGrid(Layout, Tris, SampleSpacing, PartitionSizes[IslandIdx]);
+			Grids[IslandIdx] = MakeIslandGrid(Layout, Tris, SampleSpacing, &PartitionSizes[IslandIdx]);
 		}
 	});
 	// Islands with at least two triangles, split by size. A single triangle can't overlap itself.
@@ -989,53 +1360,39 @@ int32 SplitSelfOverlappingUVIslands(FUVElementLayout& Layout, TConstArrayView<FV
 	// Start the largest first, to shorten the tail where one large island runs alone
 	LargeIslands.Sort([&PartitionSizes](int32 IslandA, int32 IslandB) { return PartitionSizes[IslandA] > PartitionSizes[IslandB]; });
 
-	// Part of each island triangle, or empty if the island doesn't overlap itself
+	// Part of each island triangle, or empty if the island isn't split
 	TArray<TArray<int32>> IslandParts;
 	IslandParts.SetNum(NumIslands);
-	auto PartitionLayoutIsland = [&Layout, &VertexPositions, &GetIslandTris, &Grids, &IslandParts, &ElementLocalIndices](FStampBuffer& Buffer, int32 IslandIdx)
+	auto PartitionLayoutIsland = [&Layout, &VertexPositions, &GetIslandTris, &Grids, &IslandParts, &ElementLocalIndices, GrowRings](FStampBuffer& Buffer, int32 IslandIdx)
 	{
 		const TConstArrayView<int32> Tris = GetIslandTris(IslandIdx);
+		const bool bParallel = Tris.Num() >= ParallelIslandTris;
+		const EParallelForFlags IslandFlags = bParallel ? EParallelForFlags::None : EParallelForFlags::ForceSingleThread;
 		FUVIslandTriangles Island;
-		Island.SetNum(Tris.Num());
-		for (int32 LocalIdx = 0; LocalIdx < Tris.Num(); ++LocalIdx)
-		{
-			const FIndex3i& Elements = Layout.TriangleElements[Tris[LocalIdx]];
-			for (int32 SubIdx = 0; SubIdx < 3; ++SubIdx)
-			{
-				Island.CornerUVs[3 * LocalIdx + SubIdx] = FVector2d(Layout.ElementUVs[Elements[SubIdx]]);
-			}
-		}
+		CopyIslandCornerUVs(Layout, Tris, IslandFlags, Island);
 		const FIslandGrid& Grid = Grids[IslandIdx];
-		if (!DoesIslandOverlapItself(Island.Num(), Grid, Buffer, [&Grid, &Island](int32 LocalIdx, FVector2d OutCorners[3]) { Grid.GetCorners(Island, LocalIdx, OutCorners); }))
+		TBitArray<> Marked;
+		if (GrowRings >= 0 ? !MarkSelfOverlappingTriangles(Island, Grid, Buffer, bParallel, Marked)
+			: !DoesIslandOverlapItself(Island.Num(), Grid, Buffer, [&Grid, &Island](int32 LocalIdx, FVector2d OutCorners[3]) { Grid.GetCorners(Island, LocalIdx, OutCorners); }))
 		{
 			return;
 		}
 
-		int32 NumLocalElements = 0;
-		for (int32 LocalIdx = 0; LocalIdx < Tris.Num(); ++LocalIdx)
+		Island.CornerPositions.SetNumUninitialized(3 * Tris.Num());
+		ParallelFor(Tris.Num(), [&Layout, &VertexPositions, &Tris, &Island](int32 LocalIdx)
 		{
 			const FIndex3i& Elements = Layout.TriangleElements[Tris[LocalIdx]];
 			for (int32 SubIdx = 0; SubIdx < 3; ++SubIdx)
 			{
 				Island.CornerPositions[3 * LocalIdx + SubIdx] = VertexPositions[Layout.ElementVertices[Elements[SubIdx]]];
-				ElementLocalIndices[Elements[SubIdx]] = INDEX_NONE;
 			}
-		}
-		TArray<FIndex3i> LocalElements;
-		LocalElements.SetNumUninitialized(Tris.Num());
-		for (int32 LocalIdx = 0; LocalIdx < Tris.Num(); ++LocalIdx)
+		}, IslandFlags);
+		ComputeIslandNeighbors(Layout, Tris, bParallel, ElementLocalIndices, Island);
+		if (GrowRings >= 0)
 		{
-			const FIndex3i& Elements = Layout.TriangleElements[Tris[LocalIdx]];
-			for (int32 SubIdx = 0; SubIdx < 3; ++SubIdx)
-			{
-				if (ElementLocalIndices[Elements[SubIdx]] == INDEX_NONE)
-				{
-					ElementLocalIndices[Elements[SubIdx]] = NumLocalElements++;
-				}
-				LocalElements[LocalIdx][SubIdx] = ElementLocalIndices[Elements[SubIdx]];
-			}
+			IslandParts[IslandIdx] = PartitionAroundOverlaps(Island, Grid, Marked, GrowRings, Buffer);
+			return;
 		}
-		Island.Neighbors = ComputeTriangleEdgeNeighbors(LocalElements, NumLocalElements, false);
 		FIslandSplitData SplitData;
 		BuildIslandSplitData(Island, Grid, SplitData);
 		IslandParts[IslandIdx] = PartitionIsland(SplitData, Grid, Buffer);
@@ -1061,6 +1418,9 @@ int32 SplitSelfOverlappingUVIslands(FUVElementLayout& Layout, TConstArrayView<FV
 	// Step 4. Make each part an island, copying/splitting elements it shares with neighboring parts
 	//
 	int32 NumIslandsSplit = 0;
+	// Part that keeps each original element. Islands have disjoint elements. One array serves all islands.
+	TArray<int32> ElementOwnerParts;
+	ElementOwnerParts.Init(INDEX_NONE, NumElements);
 	for (int32 IslandIdx = 0; IslandIdx < NumIslands; ++IslandIdx)
 	{
 		const TArray<int32>& Parts = IslandParts[IslandIdx];
@@ -1075,7 +1435,6 @@ int32 SplitSelfOverlappingUVIslands(FUVElementLayout& Layout, TConstArrayView<FV
 		{
 			NumParts = FMath::Max(NumParts, Part + 1);
 		}
-		TMap<int32, int32> ElementOwnerParts;
 		TMap<FIndex2i, int32> PartElementCopies;
 		for (int32 LocalIdx = 0; LocalIdx < Tris.Num(); ++LocalIdx)
 		{
@@ -1084,7 +1443,11 @@ int32 SplitSelfOverlappingUVIslands(FUVElementLayout& Layout, TConstArrayView<FV
 			for (int32 SubIdx = 0; SubIdx < 3; ++SubIdx)
 			{
 				int32& Element = Layout.TriangleElements[Tris[LocalIdx]][SubIdx];
-				if (ElementOwnerParts.FindOrAdd(Element, Part) == Part)
+				if (ElementOwnerParts[Element] == INDEX_NONE)
+				{
+					ElementOwnerParts[Element] = Part;
+				}
+				if (ElementOwnerParts[Element] == Part)
 				{
 					Layout.ElementIslands[Element] = PartIsland;
 					continue;
@@ -1110,49 +1473,17 @@ int32 SplitSelfOverlappingUVIslands(FUVElementLayout& Layout, TConstArrayView<FV
 	return NumIslandsSplit;
 }
 
-int32 SplitSelfOverlappingUVIslands(FDynamicMesh3& Mesh, FDynamicMeshUVOverlay& UVOverlay, double SampleSpacing)
+int32 SplitSelfOverlappingUVIslands(FDynamicMesh3& Mesh, FDynamicMeshUVOverlay& UVOverlay, double SampleSpacing, int32 GrowRings)
 {
 	using namespace UVOverlapRepairLocals;
 
-	// Copy the islands into an element layout, with each island's triangles in flood order.
-	// Give an overlay element shared by two islands one layout element per island.
-	const TArray<TArray<int32>> Islands = FindUVIslands(Mesh, UVOverlay);
-	FUVElementLayout Layout;
-	Layout.NumIslands = Islands.Num();
-	TArray<int32> LayoutTriangleIDs;
-	TArray<int32> LayoutTriangleIslands;
-	// Overlay element of each layout element
-	TArray<int32> OverlayElements;
-	TArray<int32> ElementIslands;
-	ElementIslands.Init(INDEX_NONE, UVOverlay.MaxElementID());
-	TBitArray<> IsSharedByIslands(false, UVOverlay.MaxElementID());
-	TArray<int32> LayoutElements;
-	LayoutElements.SetNumUninitialized(UVOverlay.MaxElementID());
-	for (int32 IslandIdx = 0; IslandIdx < Islands.Num(); ++IslandIdx)
-	{
-		for (int32 TriangleID : Islands[IslandIdx])
-		{
-			const FIndex3i Elements = UVOverlay.GetTriangle(TriangleID);
-			FIndex3i TriangleElements;
-			for (int32 SubIdx = 0; SubIdx < 3; ++SubIdx)
-			{
-				const int32 Element = Elements[SubIdx];
-				if (ElementIslands[Element] != IslandIdx)
-				{
-					IsSharedByIslands[Element] = ElementIslands[Element] != INDEX_NONE;
-					ElementIslands[Element] = IslandIdx;
-					LayoutElements[Element] = Layout.ElementUVs.Add(UVOverlay.GetElement(Element));
-					Layout.ElementVertices.Add(UVOverlay.GetParentVertex(Element));
-					Layout.ElementIslands.Add(IslandIdx);
-					OverlayElements.Add(Element);
-				}
-				TriangleElements[SubIdx] = LayoutElements[Element];
-			}
-			Layout.TriangleElements.Add(TriangleElements);
-			LayoutTriangleIDs.Add(TriangleID);
-			LayoutTriangleIslands.Add(IslandIdx);
-		}
-	}
+	FLayoutFromOverlay FromOverlay = MakeLayoutFromOverlay(Mesh, UVOverlay);
+	const TArray<TArray<int32>>& Islands = FromOverlay.Islands;
+	FUVElementLayout& Layout = FromOverlay.Layout;
+	const TArray<int32>& LayoutTriangleIDs = FromOverlay.TriangleIDs;
+	const TArray<int32>& LayoutTriangleIslands = FromOverlay.TriangleIslands;
+	TArray<int32>& OverlayElements = FromOverlay.OverlayElements;
+	const TBitArray<>& IsSharedByIslands = FromOverlay.IsSharedByIslands;
 	TArray<FVector3d> Positions;
 	Positions.SetNumZeroed(Mesh.MaxVertexID());
 	for (int32 VertexID : Mesh.VertexIndicesItr())
@@ -1160,7 +1491,7 @@ int32 SplitSelfOverlappingUVIslands(FDynamicMesh3& Mesh, FDynamicMeshUVOverlay& 
 		Positions[VertexID] = Mesh.GetVertex(VertexID);
 	}
 
-	const int32 NumIslandsSplit = SplitSelfOverlappingUVIslands(Layout, Positions, SampleSpacing);
+	const int32 NumIslandsSplit = SplitSelfOverlappingUVIslands(Layout, Positions, SampleSpacing, GrowRings);
 
 	// Give split islands their own copies of overlay elements they share with other islands at a vertex.
 	const int32 NumSourceElements = OverlayElements.Num();
@@ -1217,11 +1548,7 @@ int32 RecomputeUVsOfSelfOverlappingIslands(FDynamicMesh3& Mesh, FDynamicMeshUVOv
 {
 	using namespace UVOverlapRepairLocals;
 
-	TArray<TArray<int32>> Regions = FindSelfOverlappingUVIslands(Mesh, UVOverlay, SampleSpacing);
-	if (GrowRings >= 0)
-	{
-		Regions = FindOverlapRegions(Mesh, UVOverlay, Regions, SampleSpacing, GrowRings);
-	}
+	const TArray<TArray<int32>> Regions = FindOverlapRegions(Mesh, UVOverlay, SampleSpacing, GrowRings);
 	TArray<FRegionPatchUVs> PatchUVs;
 	PatchUVs.SetNum(Regions.Num());
 	ParallelFor(Regions.Num(), [&Mesh, &Regions, &PatchUVs, &PatchSettings](int32 RegionIdx)

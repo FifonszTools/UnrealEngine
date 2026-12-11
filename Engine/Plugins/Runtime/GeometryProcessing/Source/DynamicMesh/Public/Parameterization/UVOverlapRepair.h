@@ -112,9 +112,10 @@ UE_API TArray<TArray<int32>> FindSelfOverlappingUVIslands(const FDynamicMesh3& M
  * Prefers few compact parts with short seams, measured in 3D.
  * Doesn't change UV coordinates. Overlap is tested at grid points SampleSpacing apart on a lattice through the UV origin, so smaller overlaps can remain. Very large or heavily stacked islands use a coarser grid.
  * Split islands don't share UV elements with other islands.
+ * @param GrowRings If not negative, splits only the overlapping triangles and this many rings of their neighbors into parts, then joins those parts to the rest of the island where they don't overlap. If negative, or if that region is more than half of the island, splits the whole island.
  * @return Number of islands split, or INDEX_NONE if SampleSpacing is invalid and the overlay was left unchanged
  */
-UE_API int32 SplitSelfOverlappingUVIslands(FDynamicMesh3& Mesh, FDynamicMeshUVOverlay& UVOverlay, double SampleSpacing);
+UE_API int32 SplitSelfOverlappingUVIslands(FDynamicMesh3& Mesh, FDynamicMeshUVOverlay& UVOverlay, double SampleSpacing, int32 GrowRings = -1);
 
 /**
  * Splits self-overlapping islands of an element layout into parts, as the above FDynamicMeshUVOverlay version does.
@@ -123,9 +124,10 @@ UE_API int32 SplitSelfOverlappingUVIslands(FDynamicMesh3& Mesh, FDynamicMeshUVOv
  * Non-manifold edges and triangles with a repeated element are left unconnected.
  * Appends new islands and element copies. Existing island and element indices are preserved.
  * @param VertexPositions 3D position of each mesh vertex in Layout.ElementVertices. Used to prefer few compact parts with short seams.
+ * @param GrowRings If not negative, splits only the overlapping triangles and this many rings of their neighbors into parts, then joins those parts to the rest of the island where they don't overlap. If negative, or if that region is more than half of the island, splits the whole island.
  * @return Number of islands split, or INDEX_NONE if the layout or SampleSpacing is invalid and the layout was left unchanged
  */
-UE_API int32 SplitSelfOverlappingUVIslands(FUVElementLayout& Layout, TConstArrayView<FVector3d> VertexPositions, double SampleSpacing);
+UE_API int32 SplitSelfOverlappingUVIslands(FUVElementLayout& Layout, TConstArrayView<FVector3d> VertexPositions, double SampleSpacing, int32 GrowRings = -1);
 
 /**
  * Locally replaces the UVs of self-overlapping islands with patch-based UVs, for the whole island or a region around each overlap.
