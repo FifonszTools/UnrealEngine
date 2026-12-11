@@ -4,6 +4,7 @@
 #include "HarmonixMidi/MusicMapBase.h"
 #include "HarmonixMidi/MidiConstants.h"
 #include "Math/UnrealMathUtility.h"
+#include "Misc/UEOps.h"
 #include <limits>
 
 #include "BarMap.generated.h"
@@ -50,38 +51,15 @@ public:
 	// Moves by Beats, which may be negative, carrying bars of TimeSignature. Does nothing without a numerator.
 	UE_API void IncrementByBeats(float Beats, const FTimeSignature& TimeSignature);
 
-	bool operator>=(const FMusicTimestamp& Other) const
+	// UEOps derives ==, !=, <, <=, > and >= from these. Equality is exact, as the hash is.
+	bool UEOpEquals(const FMusicTimestamp& Other) const
 	{
-		return Bar > Other.Bar ||
-			(Bar == Other.Bar && Beat >= Other.Beat);
+		return Bar == Other.Bar && Beat == Other.Beat;
 	}
 
-	bool operator>(const FMusicTimestamp& Other) const
+	bool UEOpLessThan(const FMusicTimestamp& Other) const
 	{
-		return Bar > Other.Bar ||
-			(Bar == Other.Bar && Beat > Other.Beat);
-	}
-
-	bool operator==(const FMusicTimestamp& Other) const
-	{
-		return Bar == Other.Bar && FMath::IsNearlyEqual(Beat, Other.Beat, 0.01f);
-	}
-
-	bool operator!=(const FMusicTimestamp& Other) const
-	{
-		return !operator==(Other);
-	}
-
-	bool operator<(const FMusicTimestamp& Other) const
-	{
-		return Bar < Other.Bar ||
-			(Bar == Other.Bar && Beat < Other.Beat);
-	}
-
-	bool operator<=(const FMusicTimestamp& Other) const
-	{
-		return Bar < Other.Bar ||
-			(Bar == Other.Bar && Beat <= Other.Beat);
+		return Bar < Other.Bar || (Bar == Other.Bar && Beat < Other.Beat);
 	}
 
 	friend FORCEINLINE uint32 GetTypeHash(const FMusicTimestamp& InTimestamp)

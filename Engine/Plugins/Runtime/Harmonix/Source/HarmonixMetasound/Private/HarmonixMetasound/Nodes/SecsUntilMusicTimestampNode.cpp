@@ -173,6 +173,7 @@ namespace HarmonixMetasound::Nodes::SecsUntilMusicTimestampNode
 			if (!*Inputs.Enable || !bClockIsBound)
 			{
 				*Outputs.SecsUntilTimestamp = Never;
+				MsOfTimestamp = Never; // The song maps can change unseen while disabled
 				return;
 			}
 
@@ -180,7 +181,8 @@ namespace HarmonixMetasound::Nodes::SecsUntilMusicTimestampNode
 
 			if (MsOfTimestamp == Never || *Inputs.Timestamp != CurrentTimestamp || Inputs.MidiClock->GetSongMapsChangedInBlock())
 			{
-				int32 Tick = SongMaps.MusicTimestampToTick(*Inputs.Timestamp);
+				CurrentTimestamp = *Inputs.Timestamp;
+				int32 Tick = SongMaps.MusicTimestampToTick(CurrentTimestamp);
 				MsOfTimestamp = SongMaps.TickToMs((float)Tick);
 			}
 
