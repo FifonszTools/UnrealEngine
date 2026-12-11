@@ -114,8 +114,8 @@ namespace UE::SemanticSearch
 
 		/**
 		 * Number of retryable failures RetryFailedAssets() would pick up: in an indexed folder and visible to
-		 * the user. Cheap enough to call every frame; folder and permission changes show up within a second.
-		 * Game thread only.
+		 * the user. Cheap enough to call every frame; visibility changes show up within a fraction of a second
+		 * and folder changes within a second. Game thread only.
 		 */
 		virtual int32 GetRetryableFailedCount() = 0;
 
@@ -125,7 +125,7 @@ namespace UE::SemanticSearch
 		/** Returns true if the given package path is in a folder configured for indexing. */
 		SEMANTICSEARCH_API static bool IsInIndexedFolder(FStringView PackagePath);
 
-		/** Returns true if the package path starts with one of IndexedPaths. Any thread. */
+		/** Returns true if the package path is in one of IndexedPaths or a subfolder of it. Empty entries match nothing, and an empty path is in no folder. Any thread. */
 		SEMANTICSEARCH_API static bool IsInIndexedFolder(FStringView PackagePath, TConstArrayView<FString> IndexedPaths);
 
 		/** Copy of the folders configured for indexing, for use off the game thread. Game thread only. */

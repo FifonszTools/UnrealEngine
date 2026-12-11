@@ -71,6 +71,9 @@ struct FMutationAddQuantizedBatch
 
 struct FMutationShrinkAfterBulkAdd {};
 
+/** Indexing results queued ahead of this marker are dropped. */
+struct FMutationDiscardMarker {};
+
 struct FMutationMarkFailed
 {
 	FAssetData Asset;
@@ -163,6 +166,7 @@ using FPendingMutation = TVariant<
 	FMutationAddQuantized,
 	FMutationAddQuantizedBatch,
 	FMutationShrinkAfterBulkAdd,
+	FMutationDiscardMarker,
 	FMutationMarkFailed,
 	FMutationSetRetryScope,
 	FMutationClearFailed,
@@ -443,7 +447,10 @@ struct FCommandQueueData
 	TArray<FPendingQuery> DeferredSearches;
 	std::atomic<bool> bTaskInFlight{false};
 	std::atomic<bool> bShutdownRequested{false};
-	std::atomic<bool> bDiscardMutations{false};
+	/** EnsureProcessingTask calls in progress plus launched batches that haven't returned. StopCommandQueue waits for zero. */
+	std::atomic<int32> ActiveUsers{0};
+	/** FMutationDiscardMarker entries still in PendingMutations. */
+	std::atomic<int32> QueuedDiscardMarkers{0};
 	std::atomic<bool> bPriorityBoostRequested{false};
 	std::atomic<bool> bSaveCompletionPending{false};
 	mutable FCriticalSection CachedStatsLock;
@@ -616,9 +623,11 @@ void FHybridSearchIndex::StopCommandQueue()
 	TRACE_CPUPROFILER_EVENT_SCOPE(FHybridSearchIndex::StopCommandQueue);
 	{
 		FScopeLock Lock(&QueueData->SearchSubmissionLock);
-		QueueData->bShutdownRequested.store(true, std::memory_order_release);
+		QueueData->bShutdownRequested.store(true, std::memory_order_seq_cst);
 	}
-	while (QueueData->bTaskInFlight.load(std::memory_order_acquire))
+	// Seq_cst pairs with EnsureProcessingTask: either its check sees the shutdown or this wait sees its count.
+	// The count also covers a batch's tail, which still reads the queues after releasing bTaskInFlight.
+	while (QueueData->ActiveUsers.load(std::memory_order_seq_cst) != 0)
 	{
 		FPlatformProcess::YieldThread();
 	}
@@ -707,7 +716,7 @@ bool FHybridSearchIndex::Unload()
 	}
 	QueueData->ResetObservedSaves();
 	QueueData->bVisibilityUpdatePending = false;
-	QueueData->bDiscardMutations = false;
+	QueueData->QueuedDiscardMarkers = 0;
 	QueueData->bPriorityBoostRequested = false;
 	QueueData->bSaveCompletionPending = false;
 	PendingResidentIDs.Reset();
@@ -747,23 +756,33 @@ bool FHybridSearchIndex::Unload()
 
 void FHybridSearchIndex::EnsureProcessingTask(UE::Tasks::ETaskPriority Priority)
 {
-	if (QueueData->bShutdownRequested.load(std::memory_order_acquire) || IsEngineExitRequested())
+	QueueData->ActiveUsers.fetch_add(1, std::memory_order_seq_cst);
+	if (QueueData->bShutdownRequested.load(std::memory_order_seq_cst) || IsEngineExitRequested())
 	{
+		QueueData->ActiveUsers.fetch_sub(1, std::memory_order_seq_cst);
 		return;
 	}
 
 	bool bExpected = false;
 	if (QueueData->bTaskInFlight.compare_exchange_strong(bExpected, true, std::memory_order_acq_rel))
 	{
+		// The launched batch owns this call's count and releases it when it returns.
 		UE::Tasks::Launch(TEXT("HybridSearchProcess"),
-			[this]() { ProcessCommandBatch(); },
+			[this]()
+			{
+				ProcessCommandBatch();
+				QueueData->ActiveUsers.fetch_sub(1, std::memory_order_seq_cst);
+			},
 			Priority);
+		return;
 	}
-	else if (Priority < UE::Tasks::ETaskPriority::BackgroundNormal)
+
+	if (Priority < UE::Tasks::ETaskPriority::BackgroundNormal)
 	{
 		// Task already in flight at lower priority  - request a boosted re-launch after it completes
 		QueueData->bPriorityBoostRequested.store(true, std::memory_order_release);
 	}
+	QueueData->ActiveUsers.fetch_sub(1, std::memory_order_seq_cst);
 }
 
 namespace
@@ -2030,7 +2049,10 @@ void FHybridSearchIndex::IsRetryableFailedAsync(TArray<int64> IDs,
 
 void FHybridSearchIndex::DiscardPendingMutations()
 {
-	QueueData->bDiscardMutations.store(true, std::memory_order_release);
+	// Counted before the marker is queued, so the consumer drops everything ahead of it.
+	QueueData->QueuedDiscardMarkers.fetch_add(1, std::memory_order_acq_rel);
+	QueueData->PendingMutations.Enqueue(FPendingMutation(TInPlaceType<FMutationDiscardMarker>{}));
+	EnsureProcessingTask();
 }
 
 void FHybridSearchIndex::ProcessCommandBatch()
@@ -2044,6 +2066,7 @@ void FHybridSearchIndex::ProcessCommandBatch()
 		while (QueueData->PendingMutations.Dequeue(DiscardedMutation))
 		{
 		}
+		QueueData->QueuedDiscardMarkers.store(0, std::memory_order_release);
 		QueueData->bTaskInFlight.store(false, std::memory_order_release);
 		return;
 	}
@@ -2348,24 +2371,25 @@ void FHybridSearchIndex::ProcessCommandBatch()
 		PendingIndexReadEvents.Reset();
 	}
 
-	const bool bDiscardIndexing = QueueData->bDiscardMutations.exchange(false, std::memory_order_acquire);
 	{
 		TArray<FPendingMutation, TInlineAllocator<64>> Mutations;
 		{
 			FPendingMutation Mutation;
 			while (Mutations.Num() < 256 && QueueData->PendingMutations.Dequeue(Mutation))
 			{
-				// A cancel invalidates the index ID before requesting the discard, so a batch for the current ID came
-				// after it (such as the shipped index the cancel reapplies) and is kept.
-				const FMutationAddQuantizedBatch* QueuedBatch = Mutation.TryGet<FMutationAddQuantizedBatch>();
-				const bool bIsBatch = QueuedBatch != nullptr;
-				const bool bBatchForCurrentIndex = bIsBatch && !QueuedBatch->Records.IsEmpty() && QueuedBatch->Records[0].IndexId == GetIndexId();
-				if (!bDiscardIndexing
-					|| bBatchForCurrentIndex
-					|| (!Mutation.IsType<FMutationAdd>()
-						&& !Mutation.IsType<FMutationAddQuantized>()
-						&& !Mutation.IsType<FMutationAddQuantizedBatch>()
-						&& !Mutation.IsType<FMutationMarkFailed>()))
+				if (Mutation.IsType<FMutationDiscardMarker>())
+				{
+					QueueData->QueuedDiscardMarkers.fetch_sub(1, std::memory_order_acq_rel);
+					continue;
+				}
+				// Only results queued before a discard request are dropped, so work queued after a cancel (such as the
+				// shipped index the cancel reapplies, or an asset indexed again) is kept.
+				const bool bIsBatch = Mutation.IsType<FMutationAddQuantizedBatch>();
+				const bool bIsIndexingResult = bIsBatch
+					|| Mutation.IsType<FMutationAdd>()
+					|| Mutation.IsType<FMutationAddQuantized>()
+					|| Mutation.IsType<FMutationMarkFailed>();
+				if (!bIsIndexingResult || QueueData->QueuedDiscardMarkers.load(std::memory_order_acquire) == 0)
 				{
 					Mutations.Add(MoveTemp(Mutation));
 					// A batch holds many records; let queued searches run before the next one.
@@ -2826,9 +2850,17 @@ void FHybridSearchIndex::EnsureInitialized(int32 EmbeddingDimension, TSharedPtr<
 	UE_LOGF(LogSemanticSearch, Display, "No codebook found, creating flat index");
 	Type = ESemanticSearchIndexType::Flat;
 	VectorIndex = CreateVectorIndex(Type, EmbeddingDimension, Settings);
-	USemanticSearchSettings* MutableSettings = GetMutableDefault<USemanticSearchSettings>();
-	MutableSettings->IndexType = Type;
-	MutableSettings->SaveConfig();
+	// Initialize persists the fallback on the game thread; a lazy initialization on the consumer posts it there.
+	if (!IsInGameThread())
+	{
+		AsyncTask(ENamedThreads::GameThread, [Revision = Private::FSemanticSearchModule::GetEnabledStateRevision()]()
+		{
+			if (ISemanticSearchModule::IsEnabled() && Revision == Private::FSemanticSearchModule::GetEnabledStateRevision())
+			{
+				Private::FSemanticSearchModule::Get().SetIndexTypePreference(ESemanticSearchIndexType::Flat);
+			}
+		});
+	}
 	bInitialized.store(true, std::memory_order_release);
 	InitializeDiskCache();
 	UpdateCachedStats();
@@ -3893,6 +3925,9 @@ void FHybridSearchIndex::SearchDirect(
 	}
 }
 
+/** A file static, because an inline static member of this non-exported class would get one copy per DLL. */
+static FString CodebookDirectoryForTesting;
+
 FString FHybridSearchIndex::GetCodebookPath(ESemanticSearchIndexType Type)
 {
 	const FString Filename = GetCodebookFilename(Type);
@@ -3900,7 +3935,17 @@ FString FHybridSearchIndex::GetCodebookPath(ESemanticSearchIndexType Type)
 	{
 		return FString();
 	}
+	if (!CodebookDirectoryForTesting.IsEmpty())
+	{
+		return CodebookDirectoryForTesting / Filename;
+	}
 	return FPaths::ProjectConfigDir() / TEXT("SemanticSearch") / Filename;
+}
+
+void FHybridSearchIndex::SetCodebookDirectoryForTesting(FString Directory)
+{
+	check(IsInGameThread());
+	CodebookDirectoryForTesting = MoveTemp(Directory);
 }
 
 bool FHybridSearchIndex::LoadFromFile(const FString& FilePath, const IVectorIndex* ExpectedIndex)

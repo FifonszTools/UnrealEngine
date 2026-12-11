@@ -118,7 +118,7 @@ public:
 
 	/** Stop work and hand persistence and memory release to a worker. Game thread only.
 	 *  Pending changes remain owned until saved or restored by a later initialization. */
-	bool Unload();
+	UE_INTERNAL bool Unload();
 
 	/** Discard queued indexing results; retain lifecycle and persistence commands. */
 	SEMANTICSEARCH_API void DiscardPendingMutations();
@@ -193,14 +193,14 @@ public:
 	SEMANTICSEARCH_API void Save(FString FilePath, uint32 IndexId);
 
 	/** Publish current editor permissions. Coalesced on the worker; disk records remain intact. */
-	void SetAssetVisibilityFilter(TSharedRef<const FAssetVisibilityFilter> Visibility);
+	UE_INTERNAL void SetAssetVisibilityFilter(TSharedRef<const FAssetVisibilityFilter> Visibility);
 
 	/**
 	 * Queue registry metadata that can change who may see an asset, such as loaded-object tag refreshes.
 	 * Never treated as new content. Possible revocations are withheld from results immediately; searches
 	 * submitted afterwards wait for the update so a grant is not missed. Copies the metadata; any thread.
 	 */
-	void UpdateAssetMetadata(TConstArrayView<FAssetData> Assets);
+	UE_INTERNAL void UpdateAssetMetadata(TConstArrayView<FAssetData> Assets);
 
 	/**
 	 * Queue assets whose saved version may have changed. Affected results are withheld until the worker
@@ -208,10 +208,10 @@ public:
 	 * SavedHash is the package's new saved hash when known from the save itself, since the registry keeps
 	 * reporting the previous hash until it rescans the file. Any thread.
 	 */
-	void UpdateSavedAssets(TConstArrayView<FAssetData> Assets, TOptional<FIoHash> SavedHash = {});
+	UE_INTERNAL void UpdateSavedAssets(TConstArrayView<FAssetData> Assets, TOptional<FIoHash> SavedHash = {});
 
 	/** UpdateAssetMetadata and UpdateSavedAssets for a registry rescan, computing each asset's ID once. Any thread. */
-	void UpdateAssetsOnDisk(TConstArrayView<FAssetData> Assets);
+	UE_INTERNAL void UpdateAssetsOnDisk(TConstArrayView<FAssetData> Assets);
 
 	/**
 	 * Async search. Fuses vector + BM25 results via RRF.
@@ -257,7 +257,7 @@ public:
 	// --- Read-only queries ---
 
 	/** Whether BM25 hybrid search is enabled (from settings). */
-	bool IsHybridEnabled() const;
+	UE_INTERNAL bool IsHybridEnabled() const;
 
 	/** Reset BM25 and failed sets (enqueued to consumer thread). Used when re-indexing all assets from scratch. */
 	SEMANTICSEARCH_API void ResetBM25AndFailedState();
@@ -290,11 +290,20 @@ public:
 	 * Must be called before StartCommandQueue (not thread-safe with the consumer thread).
 	 * @param ExpectedIndex Optional resolved index policy; saved type, dimension and codebook must match.
 	 * Opens only cache metadata and the codebook. Payloads load after visibility is captured.
+	 * On an initial load, FilePath becomes the cache path even when this returns false, so a cache created afterwards
+	 * (EnsureInitialized) is written over the rejected file.
 	 */
 	SEMANTICSEARCH_API bool LoadFromFile(const FString& FilePath, const IVectorIndex* ExpectedIndex = nullptr);
 
-	/** Get the path to the shared codebook file for the given index type (in the project Config/SemanticSearch directory). */
+	/** Get the path to the shared codebook file for the given index type. */
 	SEMANTICSEARCH_API static FString GetCodebookPath(ESemanticSearchIndexType Type);
+
+	/**
+	 * While Directory is not empty, GetCodebookPath returns paths in Directory instead of the project's Config/SemanticSearch, so a test
+	 * can load and train codebooks without touching Config/. An empty Directory undoes it. Game thread only, while no switch or retrain
+	 * runs and the index is initialized or its command queue is stopped.
+	 */
+	UE_INTERNAL static void SetCodebookDirectoryForTesting(FString Directory);
 
 	/** Get the current index ID. */
 	SEMANTICSEARCH_API uint32 GetIndexId() const;
@@ -303,7 +312,9 @@ public:
 	SEMANTICSEARCH_API void InvalidateIndexId();
 
 	/** Ensure the index is initialized with a valid (possibly empty) vector index.
-	 *  InitialIndex overrides user preferences. Call before StartCommandQueue or on the consumer thread. */
+	 *  InitialIndex overrides user preferences. Call before StartCommandQueue or on the consumer thread.
+	 *  A fallback to Flat shows in GetCachedIndexStats().IndexType. On the game thread it never changes the settings;
+	 *  on the consumer thread it posts the Flat preference to the game thread. */
 	SEMANTICSEARCH_API void EnsureInitialized(int32 EmbeddingDimension, TSharedPtr<IVectorIndex> InitialIndex = nullptr);
 
 	/** Delegate broadcast when the index changes (e.g. after switching type or retraining). Game thread only. */

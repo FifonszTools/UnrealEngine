@@ -158,6 +158,17 @@ void UE::SemanticSearch::Private::FSemanticSearchModule::ResetRateLimitForTestin
 	GRateLimitedUntilSeconds.store(0.0, std::memory_order_release);
 }
 
+bool UE::SemanticSearch::Private::FSemanticSearchModule::ExpirePendingOpTimeoutForTesting()
+{
+	check(IsInGameThread());
+	if (!GEditor || !GEditor->GetTimerManager()->IsTimerActive(PendingOpTimeoutHandle))
+	{
+		return false;
+	}
+	ClearIndexingPending();
+	return true;
+}
+
 bool UE::SemanticSearch::Private::IsReferencedContentEnabled()
 {
 	return CVarSemanticSearchReferencedContent.GetValueOnAnyThread();
@@ -290,25 +301,31 @@ bool USemanticSearchSettings::IsFabAvailable()
 	return UE::SemanticSearch::Private::IsFabConfigured();
 }
 
-ESemanticSearchEmbeddingProvider USemanticSearchSettings::GetEffectiveProvider() const
+ESemanticSearchEmbeddingProvider UE::SemanticSearch::Private::ResolveEmbeddingProvider(
+	ESemanticSearchEmbeddingProvider Configured, bool bLociAvailable, bool bFabAvailable)
 {
-	if ((Provider == ESemanticSearchEmbeddingProvider::Loci && IsLociAvailable())
-		|| (Provider == ESemanticSearchEmbeddingProvider::Fab && IsFabAvailable())
-		|| Provider == ESemanticSearchEmbeddingProvider::OpenAI)
+	if ((Configured == ESemanticSearchEmbeddingProvider::Loci && bLociAvailable)
+		|| (Configured == ESemanticSearchEmbeddingProvider::Fab && bFabAvailable)
+		|| Configured == ESemanticSearchEmbeddingProvider::OpenAI)
 	{
-		return Provider;
+		return Configured;
 	}
 
 	// Fallback order: Loci, then Fab, then OpenAI, which works anywhere given an API key.
-	if (IsLociAvailable())
+	if (bLociAvailable)
 	{
 		return ESemanticSearchEmbeddingProvider::Loci;
 	}
-	if (IsFabAvailable())
+	if (bFabAvailable)
 	{
 		return ESemanticSearchEmbeddingProvider::Fab;
 	}
 	return ESemanticSearchEmbeddingProvider::OpenAI;
+}
+
+ESemanticSearchEmbeddingProvider USemanticSearchSettings::GetEffectiveProvider() const
+{
+	return UE::SemanticSearch::Private::ResolveEmbeddingProvider(Provider, IsLociAvailable(), IsFabAvailable());
 }
 
 void USemanticSearchSettings::PostInitProperties()
@@ -404,6 +421,10 @@ void USemanticSearchSettings::PostEditChangeProperty(FPropertyChangedEvent& Prop
 				? TEXT("provider switched")
 				: TEXT("config field edited"));
 	}
+	else if (PropertyName == GET_MEMBER_NAME_CHECKED(USemanticSearchSettings, IndexedPaths))
+	{
+		UE::SemanticSearch::Private::FSemanticSearchModule::Get().MarkRetryScopeStale();
+	}
 	else if (PropertyChangedEvent.MemberProperty->GetMetaData(TEXT("Category")) == TEXT("Provider")
 		|| PropertyChangedEvent.MemberProperty->GetMetaData(TEXT("Category")) == TEXT("HTTP"))
 	{
@@ -417,13 +438,28 @@ void USemanticSearchSettings::PostEditChangeProperty(FPropertyChangedEvent& Prop
 }
 
 
+namespace UE::SemanticSearch::Private
+{
+/** Folder contains PackagePath. A folder only holds what is below it: /Game/Props doesn't hold /Game/PropsOld. */
+static bool IsUnderFolder(FStringView PackagePath, FStringView Folder)
+{
+	// A blank settings row is a folder nobody picked, not the whole project.
+	if (Folder.IsEmpty())
+	{
+		return false;
+	}
+	return PackagePath.StartsWith(Folder)
+		&& (Folder.EndsWith(TEXT('/')) || PackagePath.Len() == Folder.Len() || PackagePath[Folder.Len()] == TEXT('/'));
+}
+}
+
 bool UE::SemanticSearch::ISemanticSearchModule::IsInIndexedFolder(FStringView PackagePath)
 {
 	const USemanticSearchSettings* Settings = USemanticSearchSettings::Get();
 	if (!Settings) { return false; }
 	for (const FDirectoryPath& Dir : Settings->IndexedPaths)
 	{
-		if (PackagePath.StartsWith(Dir.Path))
+		if (Private::IsUnderFolder(PackagePath, Dir.Path))
 		{
 			return true;
 		}
@@ -441,7 +477,7 @@ bool UE::SemanticSearch::ISemanticSearchModule::IsInIndexedFolder(FStringView Pa
 {
 	for (const FString& Path : IndexedPaths)
 	{
-		if (PackagePath.StartsWith(Path))
+		if (Private::IsUnderFolder(PackagePath, Path))
 		{
 			return true;
 		}
@@ -712,9 +748,9 @@ void FSemanticSearchModule::RetryFailedAssets()
 int32 FSemanticSearchModule::GetRetryableFailedCount()
 {
 	check(IsInGameThread());
-	// Indexed folders and aliases change without a notification, so poll them at a low rate.
+	// Indexed folders change without a notification, so poll them at a low rate. A recaptured visibility filter applies at once.
 	const double Now = FPlatformTime::Seconds();
-	if (Now >= NextRetryScopeUpdateTime)
+	if (Now >= NextRetryScopeUpdateTime || VisibilityFilter != RetryScopeVisibility)
 	{
 		NextRetryScopeUpdateTime = Now + RetryScopeUpdateIntervalSeconds;
 		UpdateRetryScope();
@@ -857,8 +893,14 @@ void FSemanticSearchModule::SubmitPreparedIndexing()
 
 IMPLEMENT_MODULE(FSemanticSearchModule, SemanticSearch)
 
+static bool GForceShippedCodebookPolicyForTesting = false;
+
 static bool ShouldUseShippedCodebook()
 {
+	if (GForceShippedCodebookPolicyForTesting)
+	{
+		return true;
+	}
 #if SEMANTICSEARCH_USE_SHIPPED_CODEBOOK
 	return GIsEditor && !IsRunningCommandlet();
 #else
@@ -866,8 +908,18 @@ static bool ShouldUseShippedCodebook()
 #endif
 }
 
+void FSemanticSearchModule::ForceShippedCodebookPolicyForTesting(bool bForce)
+{
+	check(IsInGameThread());
+	GForceShippedCodebookPolicyForTesting = bForce;
+}
+
 FString FSemanticSearchModule::GetSavedIndexPath()
 {
+	if (!SavedIndexPathForTesting.IsEmpty())
+	{
+		return SavedIndexPathForTesting;
+	}
 	return FPaths::ProjectSavedDir() / TEXT("SemanticSearch") / TEXT("SearchIndex.bin");
 }
 
@@ -1085,6 +1137,12 @@ void FSemanticSearchModule::Initialize()
 	else
 	{
 		Index.EnsureInitialized(ProviderDimension, MoveTemp(InitialIndex));
+		// Without a codebook EnsureInitialized falls back to Flat; persist it so the next load accepts this cache.
+		const FSemanticSearchIndexStats InitialStats = Index.GetCachedIndexStats();
+		if (InitialStats.bIsInitialized && InitialStats.IndexType != USemanticSearchSettings::Get()->IndexType)
+		{
+			SetIndexTypePreference(InitialStats.IndexType);
+		}
 	}
 
 	{
@@ -1141,6 +1199,9 @@ void FSemanticSearchModule::StartTrackingEvents()
 				VisibilityListSubscriptions.Emplace(List, List->OnFilterChanged().AddRaw(this, &FSemanticSearchModule::MarkVisibilityFilterStale));
 			}
 		}
+		const TSharedRef<FNamePermissionList>& AssetPermissionList = AssetTools.GetAssetPermissionList();
+		AssetPermissionListSubscription.Key = AssetPermissionList;
+		AssetPermissionListSubscription.Value = AssetPermissionList->OnFilterChanged().AddRaw(this, &FSemanticSearchModule::MarkVisibilityFilterStale);
 	}
 
 	if (!bIsInitialized || PackageSavedDelegateHandle.IsValid())
@@ -1192,6 +1253,12 @@ void FSemanticSearchModule::StopTrackingEvents()
 		}
 	}
 	VisibilityListSubscriptions.Empty();
+	if (const TSharedPtr<FNamePermissionList> AssetPermissionList = AssetPermissionListSubscription.Key.Pin())
+	{
+		AssetPermissionList->OnFilterChanged().Remove(AssetPermissionListSubscription.Value);
+	}
+	AssetPermissionListSubscription.Key.Reset();
+	AssetPermissionListSubscription.Value.Reset();
 	FTSTicker::RemoveTicker(VisibilityTickerHandle);
 	VisibilityTickerHandle.Reset();
 	bVisibilityFilterStale = true;
@@ -1940,11 +2007,20 @@ void FSemanticSearchModule::RebuildVectorIndexForProvider(int32 NewDimension)
 		ApplyShippedIndex();
 	}
 
-	USemanticSearchSettings* MutableSettings = GetMutableDefault<USemanticSearchSettings>();
-	if (!ShouldUseShippedCodebook() && MutableSettings && MutableSettings->IndexType != ESemanticSearchIndexType::Flat)
+	if (!ShouldUseShippedCodebook() && Settings && Settings->IndexType != ESemanticSearchIndexType::Flat)
 	{
-		MutableSettings->IndexType = ESemanticSearchIndexType::Flat;
-		MutableSettings->SaveConfig();
+		SetIndexTypePreference(ESemanticSearchIndexType::Flat);
+	}
+}
+
+void FSemanticSearchModule::SetIndexTypePreference(ESemanticSearchIndexType Type)
+{
+	check(IsInGameThread());
+	USemanticSearchSettings* Settings = GetMutableDefault<USemanticSearchSettings>();
+	Settings->IndexType = Type;
+	if (!bSettingsSaveSuppressedForTesting)
+	{
+		Settings->SaveConfig();
 	}
 }
 
@@ -2395,9 +2471,7 @@ void FSemanticSearchModule::SwitchToFlatIndex()
 	FHybridSearchIndex::Get().SetVectorIndex(NewIndex);
 	FHybridSearchIndex::Get().ClearBM25();
 
-	USemanticSearchSettings* MutableSettings = GetMutableDefault<USemanticSearchSettings>();
-	MutableSettings->IndexType = ESemanticSearchIndexType::Flat;
-	MutableSettings->SaveConfig();
+	SetIndexTypePreference(ESemanticSearchIndexType::Flat);
 
 	UE_LOGF(LogSemanticSearch, Log, "Switched to Flat index, re-indexing all assets from DDC...");
 	bIsSwitchingIndexType = false;
@@ -2455,9 +2529,7 @@ void FSemanticSearchModule::SwitchToQuantizedIndex(
 		FHybridSearchIndex::Get().SetVectorIndex(NewIndex);
 		FHybridSearchIndex::Get().ClearBM25();
 
-		USemanticSearchSettings* MutableSettings = GetMutableDefault<USemanticSearchSettings>();
-		MutableSettings->IndexType = NewType;
-		MutableSettings->SaveConfig();
+		SetIndexTypePreference(NewType);
 
 		UE_LOGF(LogSemanticSearch, Log, "Switched to quantized index with existing codebook, re-indexing from DDC...");
 		bIsSwitchingIndexType = false;
@@ -2521,9 +2593,11 @@ void FSemanticSearchModule::SwitchToQuantizedIndex(
 					NSLOCTEXT("SemanticSearch", "TrainingIndex", "Training quantized index..."), 0);
 				TrainingProgressHandle = SwitchProgress;
 
+				FString CodebookPath = FHybridSearchIndex::GetCodebookPath(NewType);
 				// Train on background thread, then swap and re-index from DDC on game thread
 				Async(EAsyncExecution::ThreadPool,
-					[this, NewType, TrainedIndex, TrainingVectors = MoveTemp(TrainingVectors), NumVectors = AllIDs.Num(), Revision]() mutable
+					[this, NewType, TrainedIndex, TrainingVectors = MoveTemp(TrainingVectors), NumVectors = AllIDs.Num(), Revision,
+						CodebookPath = MoveTemp(CodebookPath)]() mutable
 					{
 						if (!IsEnabled() || Revision != GetEnabledStateRevision())
 						{
@@ -2538,7 +2612,6 @@ void FSemanticSearchModule::SwitchToQuantizedIndex(
 						auto* QuantizedIndex = static_cast<IQuantizedVectorIndex*>(TrainedIndex.Get());
 
 						// Save codebook
-						const FString CodebookPath = FHybridSearchIndex::GetCodebookPath(NewType);
 						if (!CodebookPath.IsEmpty())
 						{
 							TArray<uint8> CodebookData = QuantizedIndex->SerializeCodebook();
@@ -2567,9 +2640,7 @@ void FSemanticSearchModule::SwitchToQuantizedIndex(
 								FHybridSearchIndex::Get().SetVectorIndex(MoveTemp(TrainedIndex));
 								FHybridSearchIndex::Get().ClearBM25();
 
-								USemanticSearchSettings* MutableSettings = GetMutableDefault<USemanticSearchSettings>();
-								MutableSettings->IndexType = NewType;
-								MutableSettings->SaveConfig();
+								SetIndexTypePreference(NewType);
 								bIsSwitchingIndexType = false;
 
 						UE_LOGF(LogSemanticSearch, Log, "Quantized index trained, re-indexing %d assets from DDC...", NumVectors);

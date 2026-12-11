@@ -17,7 +17,8 @@ namespace UE::SemanticSearch
 	/**
 	 * A copy of the editor's asset visibility rules, taken on the game thread and safe to query from
 	 * any thread. Applies the same rules as the Content Browser: the AssetTools class and folder
-	 * permission lists, aliases in visible folders, and the private and Epic-internal content lists.
+	 * permission lists, the package-name list, aliases in visible folders, and the private and
+	 * more content lists.
 	 * Hosts such as UEFN fill these lists; when nothing is registered every asset passes.
 	 *
 	 * Get the current copy with ISemanticSearchModule::GetAssetVisibilityFilter().
@@ -48,6 +49,8 @@ namespace UE::SemanticSearch
 		bool bUnrestricted = true;
 
 		FPathPermissionList ClassPermissions;
+		/** Packages denied by name (IAssetTools::GetAssetPermissionList). An alias doesn't make them visible. */
+		FNamePermissionList AssetPermissions;
 		FPathPermissionList FolderPermissions;
 		FPathPermissionList ShowPrivateContent;
 		FPathPermissionList ShowEpicInternalContent;

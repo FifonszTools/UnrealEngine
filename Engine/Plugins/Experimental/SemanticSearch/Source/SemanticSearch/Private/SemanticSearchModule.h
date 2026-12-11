@@ -42,6 +42,9 @@ namespace UE::SemanticSearch::Private
 enum class EIndexingMode : uint8;
 struct FIndexingRequest;
 
+/** The provider GetEffectiveProvider picks: Configured when this build can use it, otherwise Loci, then Fab, then OpenAI. Any thread. */
+ESemanticSearchEmbeddingProvider ResolveEmbeddingProvider(ESemanticSearchEmbeddingProvider Configured, bool bLociAvailable, bool bFabAvailable);
+
 class FSemanticSearchModule : public ISemanticSearchModule
 {
 public:
@@ -64,6 +67,70 @@ public:
 
 	/** Lifts the recorded rate limit, so a test can start from a known state. */
 	static void ResetRateLimitForTesting();
+
+	/**
+	 * Runs the SetIndexingPending safety timeout now instead of after 5 s, as if no indexing had started. Returns false
+	 * when no timeout is armed. Game thread only.
+	 */
+	bool ExpirePendingOpTimeoutForTesting();
+
+	/**
+	 * While bForce is true, the module follows the shipped-codebook policy of SEMANTICSEARCH_USE_SHIPPED_CODEBOOK editors
+	 * on any target: the index type is locked, SwitchIndexType and RetrainIndex are rejected, and provider rebuilds use
+	 * the shipped codebook or fall back to Flat. Set it after the feature is initialized and clear it before disabling,
+	 * because Initialize also follows the policy. Game thread only.
+	 */
+	static void ForceShippedCodebookPolicyForTesting(bool bForce);
+
+	/**
+	 * Makes the next GetRetryableFailedCount refresh the retry scope, after a change with no notification such as an
+	 * IndexedPaths edit. Game thread only.
+	 */
+	void MarkRetryScopeStale()
+	{
+		check(IsInGameThread());
+		NextRetryScopeUpdateTime = 0.0;
+	}
+
+	/** The provider RegisterEmbeddingProvider stored last, also while the feature is disabled. Game thread only. */
+	TSharedPtr<IEmbeddingProvider> GetRegisteredEmbeddingProvider() const
+	{
+		return RegisteredEmbeddingProvider;
+	}
+
+	/**
+	 * Puts back a provider object from GetRegisteredEmbeddingProvider, so a test can undo a replacement. Cancels
+	 * indexing like RegisterEmbeddingProvider, but never rebuilds the index. Game thread only.
+	 */
+	void RestoreEmbeddingProviderForTesting(TSharedPtr<IEmbeddingProvider> Provider)
+	{
+		check(IsInGameThread());
+		CancelIndexing();
+		RegisteredEmbeddingProvider = MoveTemp(Provider);
+	}
+
+	/**
+	 * While Path is not empty, Initialize loads and SaveIndex saves the index at Path instead of the project's saved
+	 * index, so a test never reads or replaces a developer's index. An empty Path undoes it. Game thread only.
+	 */
+	static void SetSavedIndexPathForTesting(FString Path)
+	{
+		check(IsInGameThread());
+		SavedIndexPathForTesting = MoveTemp(Path);
+	}
+
+	/**
+	 * While bSuppress is true, index type changes update the preference in memory but never save the settings, so a test can switch,
+	 * retrain or rebuild without writing the user's config. Game thread only.
+	 */
+	static void SetSettingsSaveSuppressedForTesting(bool bSuppress)
+	{
+		check(IsInGameThread());
+		bSettingsSaveSuppressedForTesting = bSuppress;
+	}
+
+	/** Sets the index type preference and saves the settings to the user's per-project config, unless a test suppressed saving. Game thread only. */
+	void SetIndexTypePreference(ESemanticSearchIndexType Type);
 
 	virtual TSharedPtr<IEmbeddingProvider> GetEmbeddingProvider() const override;
 
@@ -166,6 +233,8 @@ private:
 	void SaveIndex();
 
 	static FString GetSavedIndexPath();
+	static inline FString SavedIndexPathForTesting;
+	static inline bool bSettingsSaveSuppressedForTesting = false;
 
 	TArray<FSearchCacheSessionPtr> CaptureProjectSessions() const;
 	/** Check registered destinations before preprocessing; pending mounts are ordered ahead of resulting adds. */
@@ -198,6 +267,8 @@ private:
 	uint32 VisibilityFilterAliasesRevision = 0;
 	/** Permission lists whose OnFilterChanged marks VisibilityFilter stale. */
 	TArray<TPair<TWeakPtr<FPathPermissionList>, FDelegateHandle>> VisibilityListSubscriptions;
+	/** Package-name list whose OnFilterChanged marks VisibilityFilter stale. */
+	TPair<TWeakPtr<FNamePermissionList>, FDelegateHandle> AssetPermissionListSubscription;
 
 	/** Push the indexed folders and visibility rules to the index if they changed since the last push. */
 	void UpdateRetryScope();

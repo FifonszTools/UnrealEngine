@@ -35,12 +35,15 @@ TSharedRef<const FAssetVisibilityFilter> FAssetVisibilityFilter::Capture()
 	{
 		TRACE_CPUPROFILER_EVENT_SCOPE(SemanticSearch_CopyPermissions);
 		Filter->ClassPermissions = *AssetTools.GetAssetClassPathPermissionList(EAssetClassAction::ViewAsset);
+		// Append copies the rules without the live list's OnFilterChanged bindings.
+		Filter->AssetPermissions.Append(*AssetTools.GetAssetPermissionList());
 		Filter->FolderPermissions = *AssetTools.GetFolderPermissionList();
 		Filter->ShowPrivateContent = *ContentBrowser.GetShowPrivateContentPermissionList();
 		Filter->ShowEpicInternalContent = *ContentBrowser.GetShowEpicInternalContentPermissionList();
 	}
 
 	Filter->bUnrestricted = !Filter->ClassPermissions.HasFiltering()
+		&& !Filter->AssetPermissions.HasFiltering()
 		&& !Filter->FolderPermissions.HasFiltering()
 		&& !Filter->ShowPrivateContent.HasFiltering()
 		&& !Filter->ShowEpicInternalContent.HasFiltering();
@@ -115,6 +118,10 @@ bool FAssetVisibilityFilter::IsVisible(const FAssetData& AssetData, FQueryCache*
 		}
 	}
 	if (!bClassVisible)
+	{
+		return false;
+	}
+	if (AssetPermissions.HasFiltering() && !AssetPermissions.PassesFilter(AssetData.PackageName))
 	{
 		return false;
 	}

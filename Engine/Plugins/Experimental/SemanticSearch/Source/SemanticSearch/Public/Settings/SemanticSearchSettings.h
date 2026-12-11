@@ -52,7 +52,7 @@ public:
 	// True when the build target supplied a Fab backend URL.
 	static SEMANTICSEARCH_API bool IsFabAvailable();
 
-	// The configured provider, or the first available fallback if it isn't available in this build.
+	// The configured provider, or the first available of Loci, Fab and OpenAI if it isn't available in this build.
 	SEMANTICSEARCH_API ESemanticSearchEmbeddingProvider GetEffectiveProvider() const;
 
 	// Most concurrent caption or embedding requests to send to a public service such as Fab.
