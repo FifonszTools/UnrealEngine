@@ -7,6 +7,7 @@
 #include "HttpConnectionTypes.h"
 #include "HttpConnectionRequestReadContext.h"
 #include "HttpConnectionResponseWriteContext.h"
+#include "HttpConnectionStream.h"
 #include "HttpResultCallback.h"
 #include "HttpServerConfig.h"
 #include "HttpServerConstants.h"
@@ -27,11 +28,18 @@ struct FHttpConnection final : public TSharedFromThis<FHttpConnection>
 public:
 
 	/**
-	 * Constructor
+	 * Constructor for a plain connection
 	 * 
-	 * @param InSocket The underlying file descriptor
+	 * @param InSocket The underlying file descriptor, which the connection takes ownership of
 	 */
 	FHttpConnection(FSocket* InSocket, TSharedPtr<FHttpRouter> InRouter, uint32 InOriginPort, uint32 InConnectionId);
+
+	/**
+	 * Constructor
+	 *
+	 * @param InStream The byte stream to the client
+	 */
+	FHttpConnection(TUniquePtr<IHttpConnectionStream> InStream, TSharedPtr<FHttpRouter> InRouter, uint32 InOriginPort, uint32 InConnectionId);
 	/**
 	 * Destructor
 	 */
@@ -67,14 +75,22 @@ public:
 		return bKeepAlive;
 	}
 
+	/**
+	 * Hands over the stream of a destroyed connection that still holds the end of its response, such as a TLS
+	 * close_notify the client was too slow to take. The caller keeps flushing it. The connection must be discarded afterwards.
+	 *
+	 * @return The stream, or nullptr if nothing is pending
+	 */
+	TUniquePtr<IHttpConnectionStream> ReleaseStreamForLingeringClose();
+
 	FORCEINLINE bool operator==(const FHttpConnection& Other) const
 	{
-		return this->Socket == Other.Socket;
+		return this->Stream == Other.Stream;
 	}
 
 	friend uint32 GetTypeHash(const FHttpConnection& Conn)
 	{
-		return GetTypeHash(Conn.Socket);
+		return GetTypeHash(Conn.Stream.Get());
 	}
 
 private:
@@ -159,6 +175,13 @@ private:
 	 * Completes a previously begun write operation
 	 */
 	void CompleteWrite();
+
+	/**
+	 * Completes the write operation once the stream has sent every byte of the response
+	 *
+	 * @param DeltaTime The elapsed time since the last invocation
+	 */
+	void CompleteWriteAfterFlush(float DeltaTime);
 
 	/**
 	 * Determines whether the last accepted response, queued or in flight, still expects another response for the current request.
@@ -255,8 +278,8 @@ private:
 
 private:
 
-	/** Accepted external socket */
-	FSocket* Socket;
+	/** The byte stream to the client, over the accepted external socket */
+	TUniquePtr<IHttpConnectionStream> Stream;
 
 	/** State of the connection  */
 	EHttpConnectionState State = EHttpConnectionState::AwaitingRead;
@@ -281,6 +304,9 @@ private:
 
 	/** Whether to gracefully close pending current operations */
 	bool bGracefulDestroyRequested = false;
+
+	/** Whether the response is written but the stream still holds bytes of it, which a TLS stream does until the socket accepts its records. */
+	bool bAwaitingStreamFlush = false;
 
 	/** Internal state tracker (incremented per-request-read) used to validate request/response throughput */
 	uint32 LastRequestNumber = 0;

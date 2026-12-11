@@ -41,6 +41,9 @@ public:
 	/** The IP address of the peer that initiated the request. */
 	TSharedPtr<FInternetAddr> PeerAddress;
 
+	/** Whether the request arrived over TLS, which makes it an "https" request (RFC 9110 section 4.2.2). */
+	bool bIsSecure = false;
+
 	/** The full HTTP path as originally received */
 	FHttpPath FullPath;
 

@@ -19,25 +19,44 @@
 
 DEFINE_LOG_CATEGORY(LogHttpConnection)
 
+namespace HttpConnectionUtils
+{
+	static TUniquePtr<IHttpConnectionStream> MakeSocketStream(FSocket* Socket)
+	{
+		check(nullptr != Socket);
+		// Windows has no SIGPIPE, and Apple sockets use SO_NOSIGPIPE, so the send flag is optional on those platforms.
+		Socket->SetSendFlags(ESocketSendFlags::NoSignal);
+
+		return MakeUnique<FHttpSocketConnectionStream>(FUniqueSocket(Socket, FSocketDeleter(ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM))));
+	}
+
+	static TUniquePtr<IHttpConnectionStream> RequireStream(TUniquePtr<IHttpConnectionStream> Stream)
+	{
+		check(Stream.IsValid());
+		return Stream;
+	}
+}
+
 FHttpConnection::FHttpConnection(FSocket* InSocket, TSharedPtr<FHttpRouter> InRouter, uint32 InOriginPort, uint32 InConnectionId)
-	: Socket(InSocket)
+	: FHttpConnection(HttpConnectionUtils::MakeSocketStream(InSocket), MoveTemp(InRouter), InOriginPort, InConnectionId)
+{
+}
+
+FHttpConnection::FHttpConnection(TUniquePtr<IHttpConnectionStream> InStream, TSharedPtr<FHttpRouter> InRouter, uint32 InOriginPort, uint32 InConnectionId)
+	: Stream(HttpConnectionUtils::RequireStream(MoveTemp(InStream)))
 	,Router(InRouter)
 	,OriginPort(InOriginPort)
 	,ConnectionId(InConnectionId)
-	,ReadContext(InSocket)
-	,WriteContext(InSocket)
+	,ReadContext(*Stream)
+	,WriteContext(*Stream)
 	,ConnectionLiveness(MakeShared<FHttpConnectionLiveness>())
 {
-	check(nullptr != Socket);
-	// Windows has no SIGPIPE, and Apple sockets use SO_NOSIGPIPE, so the send flag is optional on those platforms.
-	Socket->SetSendFlags(ESocketSendFlags::NoSignal);
-
 	Config = FHttpServerConfig::GetConnectionConfig();
 }
 
 FHttpConnection::~FHttpConnection()
 {
-	check(nullptr == Socket);
+	check(EHttpConnectionState::Destroyed == State);
 }
 
 void FHttpConnection::Tick(float DeltaTime)
@@ -108,7 +127,9 @@ void FHttpConnection::BeginRead(float DeltaTime)
 {
 	QUICK_SCOPE_CYCLE_COUNTER(STAT_FHttpConnection_BeginRead);
 	const FTimespan WaitTime = FTimespan::FromMilliseconds(Config.BeginReadWaitTimeMS);
-	if (!Socket->Wait(ESocketWaitConditions::WaitForRead, WaitTime))
+	// A pipelined request is already in memory, where the stream cannot report it.
+	const EHttpConnectionStreamReadState ReadState = ReadContext.HasPipelinedBytes() ? EHttpConnectionStreamReadState::DataAvailable : Stream->PollRead(WaitTime);
+	if (ReadState == EHttpConnectionStreamReadState::NotReady)
 	{
 		const float SecondsPollingSocketThisFrame = WaitTime.GetTotalSeconds();
 		// We don't add DeltaTime on the first attempt as only 1ms has passed since we started waiting for the socket to be reachable.
@@ -121,26 +142,27 @@ void FHttpConnection::BeginRead(float DeltaTime)
 			"SecondsWaitingForReadableSocket\t [%d][%u]-%u : %f",
 				OriginPort, ConnectionId, LastRequestNumber, ReadContext.GetSecondsWaitingForReadableSocket());
 
+		const float SecondsWaitedForReadableSocket = ReadContext.GetSecondsWaitingForReadableSocket();
 		ReadContext.ResetSecondsWaitingForReadableSocket();
 
 		// The socket is reachable, however there may not be data in the pipe
-		uint32 PendingDataSize = 0;
-		if (Socket->HasPendingData(PendingDataSize))
+		if (ReadState == EHttpConnectionStreamReadState::DataAvailable)
 		{
 			TransferState(EHttpConnectionState::AwaitingRead, EHttpConnectionState::Reading);
 			LastRequestNumber++;
 			ReadContext.ResetContext();
 			ContinueRead(DeltaTime);
 		}
-		else if (HasPeerClosed())
+		else if (ReadState == EHttpConnectionStreamReadState::Closed)
 		{
-			// Readable without data is the client's end-of-file. Keeping the connection until the keep-alive timeout
-			// would hold the client's socket half-closed that long, which exhausts clients that open many connections.
+			// Keeping the connection until the keep-alive timeout would hold the client's socket half-closed that long,
+			// which exhausts clients that open many connections.
 			Destroy(EConnectionDestroyReason::ClientClosed);
 		}
 		else
 		{
-			ReadContext.AddElapsedIdleTime(DeltaTime);
+			// Bytes that are not request data, such as a TLS handshake sent a few bytes at a time, must not restart the wait for a request.
+			ReadContext.AddSecondsWaitingForReadableSocket(SecondsWaitedForReadableSocket + DeltaTime);
 		}
 	}
 }
@@ -361,6 +383,7 @@ void FHttpConnection::BeginWrite(TUniquePtr<FHttpServerResponse>&& Response, uin
 	// The listener's writing pass writes a BodyStream response, so a request dispatched earlier in the
 	// same tick does not get a second budget of archive reads from this call.
 	const bool bWaitForWritingPass = Response->BodyStream.IsValid() && !bIsHeadRequest;
+	bAwaitingStreamFlush = false;
 	WriteContext.ResetContext(MoveTemp(Response), bIsHeadRequest);
 	if (!bWaitForWritingPass)
 	{
@@ -373,19 +396,64 @@ void FHttpConnection::ContinueWrite(float DeltaTime)
 	QUICK_SCOPE_CYCLE_COUNTER(STAT_FHttpConnection_ContinueWrite);
 	check(State == EHttpConnectionState::Writing);
 
+	if (bAwaitingStreamFlush)
+	{
+		CompleteWriteAfterFlush(DeltaTime);
+		return;
+	}
+
 	auto WriterState = WriteContext.WriteStream(DeltaTime);
 	switch (WriterState)
 	{
 	case EHttpConnectionContextState::Continue:
+	{
+		// A streaming response that waits for its producer writes nothing, which would leave what the stream still holds unsent.
+		const int32 PendingSendSizeBeforeFlush = Stream->GetPendingSendSize();
+		if (!Stream->Flush())
+		{
+			HandleWriteError(UE_HTTP_SERVER_ERROR_STR_SOCKET_SEND_FAILURE);
+		}
+		else if (Stream->GetPendingSendSize() < PendingSendSizeBeforeFlush)
+		{
+			WriteContext.ResetElapsedIdleTime();
+		}
 		break;
+	}
 
 	case EHttpConnectionContextState::Done:
-		CompleteWrite();
+		CompleteWriteAfterFlush(0.0f);
 		break;
 
 	case EHttpConnectionContextState::Error:
 		HandleWriteError(*WriteContext.GetErrorStr());
 		break;
+	}
+}
+
+void FHttpConnection::CompleteWriteAfterFlush(float DeltaTime)
+{
+	// Reading the next request, or closing, before the stream has sent the whole response would leave its end unsent.
+	const int32 PendingSendSizeBeforeFlush = Stream->GetPendingSendSize();
+	if (!Stream->Flush())
+	{
+		HandleWriteError(UE_HTTP_SERVER_ERROR_STR_SOCKET_SEND_FAILURE);
+		return;
+	}
+
+	const int32 PendingSendSize = Stream->GetPendingSendSize();
+	bAwaitingStreamFlush = PendingSendSize > 0;
+	if (!bAwaitingStreamFlush)
+	{
+		CompleteWrite();
+	}
+	else if (PendingSendSize == PendingSendSizeBeforeFlush)
+	{
+		// Counts toward the write timeout `Tick` checks.
+		WriteContext.AddElapsedIdleTime(DeltaTime);
+	}
+	else
+	{
+		WriteContext.ResetElapsedIdleTime();
 	}
 }
 
@@ -499,6 +567,7 @@ void FHttpConnection::RequestDestroy(bool bGraceful)
 void FHttpConnection::Destroy(EConnectionDestroyReason Reason)
 {
 	check(State != EHttpConnectionState::Destroyed);
+	const bool bResponseCutShort = State == EHttpConnectionState::Writing && Reason != EConnectionDestroyReason::WriteComplete;
 	ChangeState(EHttpConnectionState::Destroyed);
 
 	// Unconditional: a socketless connection carries a response no better than one still holding a socket.
@@ -511,26 +580,37 @@ void FHttpConnection::Destroy(EConnectionDestroyReason Reason)
 		PendingInheritedFramingBodyless.Reset();
 	}
 
-	if (Socket)
+	// `ReadContext` and `WriteContext` keep referring to the stream, so every entry into them stays state-gated behind `Destroyed`.
+	if (bResponseCutShort)
 	{
-		ISocketSubsystem *SocketSubsystem = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM);
-		if (SocketSubsystem)
-		{
-			SocketSubsystem->DestroySocket(Socket);
-		}
-		// `ReadContext` and `WriteContext` keep their own copies of this pointer, so every entry into them stays state-gated behind `Destroyed`.
-		Socket = nullptr;
-
-		if (Reason == EConnectionDestroyReason::ClientDisconnect || Reason == EConnectionDestroyReason::ReadTimeout || Reason == EConnectionDestroyReason::WriteTimeout)
-		{
-			// Handler authors need to identify disconnects that abandon an outstanding response, and a timeout that cuts a request or response short is otherwise invisible on the server.
-			UE_LOGF(LogHttpConnection, Log, "ConnectionDestroyed, Reason: %ls\t [%d][%u]-%u", LexToString(Reason), OriginPort, ConnectionId, LastRequestNumber);
-		}
-		else
-		{
-			UE_LOGF(LogHttpConnection, Verbose, "ConnectionDestroyed, Reason: %ls", LexToString(Reason));
-		}
+		// An orderly end would tell the client that a response delimited by the end of the connection is complete.
+		Stream->Abort();
 	}
+	else
+	{
+		// Closes the socket, unless the stream still holds the end of the response for `ReleaseStreamForLingeringClose`.
+		Stream->Close();
+	}
+
+	if (Reason == EConnectionDestroyReason::ClientDisconnect || Reason == EConnectionDestroyReason::ReadTimeout || Reason == EConnectionDestroyReason::WriteTimeout)
+	{
+		// Handler authors need to identify disconnects that abandon an outstanding response, and a timeout that cuts a request or response short is otherwise invisible on the server.
+		UE_LOGF(LogHttpConnection, Log, "ConnectionDestroyed, Reason: %ls\t [%d][%u]-%u", LexToString(Reason), OriginPort, ConnectionId, LastRequestNumber);
+	}
+	else
+	{
+		UE_LOGF(LogHttpConnection, Verbose, "ConnectionDestroyed, Reason: %ls", LexToString(Reason));
+	}
+}
+
+TUniquePtr<IHttpConnectionStream> FHttpConnection::ReleaseStreamForLingeringClose()
+{
+	check(EHttpConnectionState::Destroyed == State);
+	if (Stream.IsValid() && Stream->GetPendingSendSize() > 0)
+	{
+		return MoveTemp(Stream);
+	}
+	return nullptr;
 }
 
 void FHttpConnection::HandleReadError(EHttpServerResponseCodes ErrorCode, const TCHAR* ErrorCodeStr)
@@ -571,17 +651,7 @@ bool FHttpConnection::HasPeerClosed() const
 	// Sound only here, where nothing drains the read side, so end-of-file is the peer's and not ours.
 	check(State == EHttpConnectionState::AwaitingProcessing || State == EHttpConnectionState::AwaitingRead);
 
-	if (Socket == nullptr)
-	{
-		return false;
-	}
-
-	// One peek, because a pending-data test paired with a readable test lets a byte arriving between them read as end-of-file and tear down a live connection.
-	// Idle answers `SE_EWOULDBLOCK`, so this relies on the non-blocking socket `FHttpListener::AcceptConnections` sets.
-	// A peer that sends neither FIN nor RST can look idle indefinitely, so this probe cannot guarantee reachability.
-	uint8 PeekedByte = 0;
-	int32 PeekedBytesRead = 0;
-	return !Socket->Recv(&PeekedByte, 1, PeekedBytesRead, ESocketReceiveFlags::Peek);
+	return Stream->HasPeerClosed();
 }
 
 namespace HttpConnectionUtils

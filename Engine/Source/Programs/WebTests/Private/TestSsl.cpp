@@ -799,6 +799,59 @@ TEST_CASE("Https sequential requests to the same server succeed", HTTP_TAG SSL_T
 	Http.ExpectSequentialSuccess(Http.ScenarioUrl(EScenario::Valid), 5);
 }
 
+// The other cases reach the HTTP server through the scenario proxy. This one reaches a port where the HTTP server
+// itself is the TLS endpoint.
+TEST_CASE("Https requests to the port where the http server terminates TLS itself succeed", HTTP_TAG SSL_TAG)
+{
+	RequireSslTestEnv();
+	RequireHttpTrustsTestRoot();
+
+	const FWebTestSettings Settings;
+	if (Settings.WebServerIp != TEXT("127.0.0.1"))
+	{
+		SKIP("Runs only against a local server, -web_server_ip=127.0.0.1");
+	}
+
+	// A server built before the port existed, or one that could not start it, reports none.
+	const uint32 Port = GetSslTestEnv().DirectHttpsPort;
+	if (Port == 0)
+	{
+		SKIP("SSL test server does not provide its direct https port");
+	}
+	const FString UrlBase = FString::Printf(TEXT("https://127.0.0.1:%u"), Port);
+
+	FString ProbeError;
+	if (!IsTcpPortReachable(Settings.WebServerIp, Port, ProbeError))
+	{
+		FAIL("The direct https port " << Port << " the server reports cannot be reached: " << TCHAR_TO_UTF8(*ProbeError));
+	}
+
+	FSslHttpFixture Http;
+	Http.ExpectSequentialSuccess(UrlBase + MockStatusOkPath, 3);
+
+	const int32 DataLength = 4 * 1024 * 1024;
+	const int32 RepeatAt = 10;
+	TSharedRef<IHttpRequest> DownloadRequest = Http.CreateSslRequest(UrlBase + FString::Printf(TEXT("/webtests/httptests/get_data_without_chunks/%d/%d/"), DataLength, RepeatAt));
+	Http.ProcessSslRequest(DownloadRequest, [DataLength, RepeatAt](FHttpRequestPtr HttpRequest, FHttpResponsePtr HttpResponse, bool bSucceeded)
+	{
+		CHECK(bSucceeded);
+		CHECK(HttpResponse.IsValid());
+		if (HttpResponse.IsValid())
+		{
+			CHECK(HttpResponse->GetResponseCode() == 200);
+			const TArray<uint8>& Content = HttpResponse->GetContent();
+			CHECK(Content.Num() == DataLength);
+			// The route repeats the digits below RepeatAt.
+			bool bContentMatches = true;
+			for (int32 Index = 0; Index < Content.Num(); ++Index)
+			{
+				bContentMatches &= Content[Index] == '0' + (Index % RepeatAt);
+			}
+			CHECK(bContentMatches);
+		}
+	});
+}
+
 // The hostname, date and missing intermediate cases need the test root trusted: otherwise every chain is rejected as
 // untrusted, and the case would pass even if the backend did not check the property it is named after.
 TEST_CASE("Https request fails when certificate hostname mismatches", HTTP_TAG SSL_TAG)

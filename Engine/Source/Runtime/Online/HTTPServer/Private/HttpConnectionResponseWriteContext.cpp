@@ -8,13 +8,17 @@
 #include "Containers/UnrealString.h"
 #include "Math/UnrealMathUtility.h"
 #include "Serialization/Archive.h"
-#include "Sockets.h"
-#include "SocketSubsystem.h"
 
 DEFINE_LOG_CATEGORY(LogHttpConnectionResponseWriteContext);
 
+FHttpConnectionResponseWriteContext::FHttpConnectionResponseWriteContext(IHttpConnectionStream& InStream)
+	: Stream(InStream)
+{
+}
+
 FHttpConnectionResponseWriteContext::FHttpConnectionResponseWriteContext(FSocket* InSocket)
-	: Socket(InSocket)
+	: OwnedStream(MakeUnique<FHttpSocketConnectionStream>(InSocket))
+	, Stream(*OwnedStream)
 {
 }
 
@@ -232,7 +236,7 @@ FHttpConnectionResponseWriteContext::EHttpResponseFraming FHttpConnectionRespons
 EHttpConnectionContextState FHttpConnectionResponseWriteContext::WriteStream(float DeltaTime)
 {
 	// A write timeout measures stalled socket bytes, so a tick that starts with nothing pending, such as a producer wait, does not count toward it.
-	if (HeaderBytesWritten < HeaderBytes.Num() || BodyBytesWritten < (Response->BodyStream.IsValid() ? BodyStreamChunk.Num() : Response->Body.Num()))
+	if (HeaderBytesWritten < HeaderBytes.Num() || BodyBytesWritten < (Response->BodyStream.IsValid() ? BodyStreamChunk.Num() : Response->Body.Num()) || Stream.GetPendingSendSize() > 0)
 	{
 		ElapsedIdleTime += DeltaTime;
 	}
@@ -298,7 +302,7 @@ EHttpConnectionContextState FHttpConnectionResponseWriteContext::WriteStream(flo
 		Response->Body.Empty();
 		BodyBytesWritten = 0;
 		// A write timeout measures stalled socket bytes, not queued empty chunks or a producer wait.
-		if (bStreamingHeadersPending || IsWriteHeaderComplete())
+		if ((bStreamingHeadersPending || IsWriteHeaderComplete()) && Stream.GetPendingSendSize() == 0)
 		{
 			ElapsedIdleTime = 0.0f;
 		}
@@ -447,26 +451,22 @@ bool FHttpConnectionResponseWriteContext::WriteRemainingBytes(const TArray<uint8
 bool FHttpConnectionResponseWriteContext::WriteBytes(const uint8* Bytes, int32 BytesLen, int32 &OutBytesWritten)
 {
 	OutBytesWritten = 0;
-	bool bWriteSuccess = Socket->Send(Bytes, BytesLen, OutBytesWritten);
+	const int32 PendingSendSizeBeforeSend = Stream.GetPendingSendSize();
+	const bool bWriteSuccess = Stream.Send(Bytes, BytesLen, OutBytesWritten);
 	if (!bWriteSuccess)
 	{
-		ISocketSubsystem* SocketSubsystem = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM);
-		const ESocketErrors Err = SocketSubsystem->GetLastErrorCode();
-		if (Err == SE_EWOULDBLOCK || Err == SE_TRY_AGAIN)
-		{
-			bWriteSuccess = true;
-			OutBytesWritten = 0;
-		}
-		else
-		{
-			UE_LOGF(LogHttpConnectionResponseWriteContext, Warning, "WriteBytes sent %d/%d bytes", OutBytesWritten, BytesLen);
-		}
+		UE_LOGF(LogHttpConnectionResponseWriteContext, Warning, "WriteBytes sent %d/%d bytes", OutBytesWritten, BytesLen);
 	}
 
 	if (OutBytesWritten > 0)
 	{
 		UE_LOGF(LogHttpConnectionResponseWriteContext, Verbose,
 			"ElapsedIdleTime\t %f", ElapsedIdleTime);
+		ElapsedIdleTime = 0.0f;
+	}
+	else if (Stream.GetPendingSendSize() < PendingSendSizeBeforeSend)
+	{
+		// The peer took bytes the stream was holding, which is progress although the stream had no room for new ones.
 		ElapsedIdleTime = 0.0f;
 	}
 
