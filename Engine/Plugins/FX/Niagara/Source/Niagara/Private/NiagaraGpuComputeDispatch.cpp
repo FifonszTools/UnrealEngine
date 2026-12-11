@@ -106,8 +106,9 @@ namespace FNiagaraGpuComputeDispatchLocal
 	static FAutoConsoleVariableRef CVarNiagaraTickFlushMaxQueuedFrames(
 		TEXT("fx.Niagara.Batcher.TickFlush.MaxQueuedFrames"),
 		GTickFlushMaxQueuedFrames,
-		TEXT("The number of unprocessed frames with queued ticks before we process them.\n")
-		TEXT("The larger the number the more data we process in a single frame, this is generally only a concern when the application does not have focus."),
+		TEXT("Frames with unprocessed GPU ticks before a forced flush (see TickFlush.Mode). Only matters when nothing is rendering, e.g. the application has lost focus.\n")
+		TEXT("A forced flush has no scene textures, so depth collisions, scene colour/depth reads and ray-traced collisions are wrong for those ticks.\n")
+		TEXT("Leave at the default."),
 		ECVF_Default
 	);
 
@@ -115,8 +116,9 @@ namespace FNiagaraGpuComputeDispatchLocal
 	static FAutoConsoleVariableRef CVarNiagaraTickFlushMaxPendingTicks(
 		TEXT("fx.Niagara.Batcher.TickFlush.MaxPendingTicks"),
 		GTickFlushMaxPendingTicks,
-		TEXT("The maximum number of unprocess ticks before we process them.\n")
-		TEXT("The larger the number the more data we process in a single frame."),
+		TEXT("Max unprocessed GPU ticks on any one instance before a forced flush (see TickFlush.Mode).\n")
+		TEXT("A forced flush has no scene textures, so depth collisions, scene colour/depth reads and ray-traced collisions are wrong for those ticks.\n")
+		TEXT("Lowering it forces flushes during normal rendering. Leave at the default."),
 		ECVF_Default
 	);
 
@@ -126,7 +128,7 @@ namespace FNiagaraGpuComputeDispatchLocal
 		GTickFlushMode,
 		TEXT("What to do when we go over our max queued frames.\n")
 		TEXT("0 = Keep ticks queued, can result in a long pause when gaining focus again.\n")
-		TEXT("1 = (Default) Process all queued ticks with dummy view / buffer data, may result in incorrect simulation due to missing depth collisions, etc.\n")
+		TEXT("1 = (Default) Process all queued ticks with dummy view / buffer data, may result in incorrect simulation as scene textures are unavailable (depth collisions, etc.) and ray-traced collisions are disabled.\n")
 		TEXT("2 = Kill all pending ticks, may result in incorrect simulation due to missing frames of data, i.e. a particle reset.\n"),
 		ECVF_Default
 	);
