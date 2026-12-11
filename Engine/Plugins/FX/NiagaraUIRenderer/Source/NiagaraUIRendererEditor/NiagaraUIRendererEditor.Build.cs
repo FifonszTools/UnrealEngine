@@ -20,11 +20,13 @@ public class NiagaraUIRendererEditor : ModuleRules
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
 			"DeveloperSettings",
+			"Niagara",
 			"NiagaraEditor",
 			"UnrealEd",
 			"PropertyEditor",
 			"SlateCore",
 			"Slate",
+			"UMG",
 		});
 	}
 }

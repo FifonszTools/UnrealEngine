@@ -10,7 +10,7 @@
 class UNiagaraUIComponent;
 class UMaterialInterface;
 
-class SNiagaraUIWidget : public SLeafWidget
+class NIAGARAUIRENDERER_API SNiagaraUIWidget : public SLeafWidget
 {
 	using Super = SLeafWidget;
 
