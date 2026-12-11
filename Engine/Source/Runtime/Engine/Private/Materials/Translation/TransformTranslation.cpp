@@ -5,8 +5,8 @@
 
 #if WITH_EDITOR
 
-#include "Materials/MaterialSharedPrivate.h"
 #include "Materials/Translation/MaterialEmitter.h"
+#include "Materials/Translation/MaterialTranslatorUtils.h"
 #include "MIR/MIRExtern.h"
 
 static bool IsConstFloatOfPow2Expression(MIR::FValueRef TileScaleIndexValue)

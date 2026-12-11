@@ -5,15 +5,15 @@
 
 #if WITH_EDITOR
 
+#include "MaterialShared.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialExpressionDBufferTexture.h"
 #include "Materials/MaterialExpressionPathTracingBufferTexture.h"
-#include "Materials/MaterialSharedPrivate.h"
 #include "Materials/Translation/MaterialEmitter.h"
 #include "Materials/Translation/MaterialModuleData.h"
+#include "Materials/Translation/MaterialTranslatorUtils.h"
 #include "MaterialSceneTextureId.h"
 #include "MIR/MIRExtern.h"
-#include "PostProcess/PostProcessMaterialInputs.h"
 #include "RenderUtils.h"
 
 // The type of the scene textures: spelled by their id in HLSL, e.g. PPI_CustomDepth.
@@ -148,7 +148,7 @@ struct FScreenTextureExtern
 						SceneTextureId = (ESceneTextureId)CompilationOutput.FindOrAddUserSceneTexture(UserSceneTexture);
 						if ((int32)SceneTextureId == INDEX_NONE)
 						{
-							Context.Error(FString::Printf(TEXT("Too many unique UserSceneTexture inputs in the post process material. Max allowed is %d."), kPostProcessMaterialInputCountMax));
+							Context.Error(FString::Printf(TEXT("Too many unique UserSceneTexture inputs in the post process material. Max allowed is %d."), UE::Materials::MaxPostProcessMaterialInputs));
 							return;
 						}
 					}

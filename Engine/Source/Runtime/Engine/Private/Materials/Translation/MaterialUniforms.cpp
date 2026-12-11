@@ -10,7 +10,7 @@
 #include "MaterialShared.h"
 #include "Materials/MaterialInterface.h"
 #include "Materials/MaterialParameterCollection.h"
-#include "Materials/MaterialSharedPrivate.h"
+#include "Materials/MaterialSharedInternal.h"
 #include "Materials/Translation/ITextureKindTranslator.h"
 #include "Materials/Translation/MaterialFrontend.h"
 #include "Materials/Translation/MaterialModuleData.h"
