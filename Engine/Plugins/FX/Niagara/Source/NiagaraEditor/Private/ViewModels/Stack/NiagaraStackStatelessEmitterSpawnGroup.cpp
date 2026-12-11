@@ -15,6 +15,7 @@
 #include "Stateless/NiagaraDistributionPropertyCustomization.h"
 #include "Stateless/NiagaraDistributionIntPropertyCustomization.h"
 #include "Stateless/NiagaraSpawnInfoPropertyCustomization.h"
+#include "Stateless/NiagaraStatelessDistribution.h"
 #include "Stateless/NiagaraStatelessEmitter.h"
 #include "Stateless/NiagaraStatelessModule.h"
 #include "Styling/AppStyle.h"
@@ -60,6 +61,13 @@ namespace NiagaraStackStatelessEmitterSpawnGroupPrivate
 
 		OutMessage = LOCTEXT("CanPasteSpawnInfoUnsupported", "Incompatible or no data to paste.");
 		return false;
+	}
+
+	TArray<ENiagaraDistributionMode> GetDistributionModes(const FNiagaraStatelessSpawnInfo& SpawnInfo)
+	{
+		TArray<ENiagaraDistributionMode> Modes;
+		FNiagaraDistributionBase::ForEachDistribution(FNiagaraStatelessSpawnInfo::StaticStruct(), static_cast<const void*>(&SpawnInfo), [&Modes](const FNiagaraDistributionBase& Distribution) { Modes.Add(Distribution.Mode); });
+		return Modes;
 	}
 
 	FText GetPasteTransactionText(const UNiagaraStatelessEmitter* StatelessEmitter)
@@ -445,10 +453,14 @@ void UNiagaraStackStatelessEmitterSpawnItem::RefreshChildrenInternal(const TArra
 			SpawnInfoStructOnScope = MakeShared<FStructOnScope>(FNiagaraStatelessSpawnInfo::StaticStruct(), SpawnInfoPtr);
 		}
 
+		// The distribution rows lay out their widgets for the mode they were built with, and an edit outside the row does not notify them.
+		TArray<ENiagaraDistributionMode> DistributionModes = NiagaraStackStatelessEmitterSpawnGroupPrivate::GetDistributionModes(*SpawnInfo);
+
 		UNiagaraStackObject* SpawnInfoObject = SpawnInfoObjectWeak.Get();
 		UObject* StatelessEmitterObject = StatelessEmitterWeak.Get();
 		if (SpawnInfoObject == nullptr || SpawnInfoObject->GetObject() != StatelessEmitterObject ||
-			SpawnInfoObject->GetDisplayedStruct().IsValid() == false || SpawnInfoObject->GetDisplayedStruct()->GetStructMemory() != SpawnInfoPtr)
+			SpawnInfoObject->GetDisplayedStruct().IsValid() == false || SpawnInfoObject->GetDisplayedStruct()->GetStructMemory() != SpawnInfoPtr ||
+			DistributionModes != SpawnInfoObjectDistributionModes)
 		{
 			const bool bIsInTopLevelStruct = true;
 			const bool bHideTopLevelCategories = FNiagaraStackStatelessCommon::ShouldHideTopLevelCategories(FNiagaraStatelessSpawnInfo::StaticStruct());
@@ -471,6 +483,7 @@ void UNiagaraStackStatelessEmitterSpawnItem::RefreshChildrenInternal(const TArra
 			SpawnInfoObject->RegisterInstancedCustomPropertyTypeLayout(FNiagaraDistributionRangeInt::StaticStruct()->GetFName(), FOnGetPropertyTypeCustomizationInstance::CreateStatic(&FNiagaraDistributionIntPropertyCustomization::MakeIntInstance, StatelessEmitterObject));
 
 			SpawnInfoObjectWeak = SpawnInfoObject;
+			SpawnInfoObjectDistributionModes = MoveTemp(DistributionModes);
 		}
 		NewChildren.Add(SpawnInfoObject);
 
@@ -493,6 +506,7 @@ void UNiagaraStackStatelessEmitterSpawnItem::RefreshChildrenInternal(const TArra
 	{
 		SpawnInfoStructOnScope.Reset();
 		SpawnInfoObjectWeak.Reset();
+		SpawnInfoObjectDistributionModes.Reset();
 		HeaderValueHandlers.Empty();
 	}
 }
@@ -579,6 +593,8 @@ void UNiagaraStackStatelessEmitterSpawnItem::OnSpawnInfoModified(TArray<UObject*
 		SpawnInfo->SpawnTime.UpdateValuesFromDistribution();
 		SpawnInfo->Rate.UpdateValuesFromDistribution();
 		SpawnInfo->SpawnProbability.UpdateValuesFromDistribution();
+		// The rows already show a mode picked in their own widgets.
+		SpawnInfoObjectDistributionModes = NiagaraStackStatelessEmitterSpawnGroupPrivate::GetDistributionModes(*SpawnInfo);
 
 		FPropertyChangedEvent EmptyPropertyUpdateStruct(nullptr);
 		StatelessEmitter->PostEditChangeProperty(EmptyPropertyUpdateStruct);

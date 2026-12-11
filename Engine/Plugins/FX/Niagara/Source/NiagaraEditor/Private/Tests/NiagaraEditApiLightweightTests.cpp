@@ -9,16 +9,23 @@
 #include "AssetOperations/NiagaraSystemAssetOperations.h"
 #include "Blueprint/ScriptExceptionCapture.h"
 #include "EditApi/NiagaraEditApiLightweight.h"
+#include "EditApi/NiagaraEditApiLiterals.h"
+#include "EditApi/NiagaraEditApiParameterBindings.h"
+#include "EditApi/NiagaraEditApiRenderers.h"
 #include "EditApi/NiagaraEditApiSubsystem.h"
 #include "EditApi/NiagaraEditApiUtilities.h"
 #include "Editor.h"
 #include "Editor/TransBuffer.h"
 #include "Logging/LogScopedVerbosityOverride.h"
+#include "Materials/Material.h"
+#include "Materials/MaterialBuildData.h"
+#include "Materials/MaterialExpressionVectorParameter.h"
 #include "NiagaraClipboard.h"
 #include "NiagaraEditorTestUtilities.h"
 #include "NiagaraEmitter.h"
 #include "NiagaraEmitterEditorData.h"
 #include "NiagaraEmitterHandle.h"
+#include "NiagaraSpriteRendererProperties.h"
 #include "NiagaraStackEditorData.h"
 #include "NiagaraSystem.h"
 #include "NiagaraTypes.h"
@@ -33,6 +40,7 @@
 #include "ViewModels/NiagaraEmitterHandleViewModel.h"
 #include "ViewModels/NiagaraSystemViewModel.h"
 #include "ViewModels/Stack/NiagaraStackClipboardUtilities.h"
+#include "ViewModels/Stack/NiagaraStackObject.h"
 #include "ViewModels/Stack/NiagaraStackStatelessEmitterSimulateGroup.h"
 #include "ViewModels/Stack/NiagaraStackStatelessEmitterSpawnGroup.h"
 #include "ViewModels/Stack/NiagaraStackViewModel.h"
@@ -46,6 +54,17 @@ namespace NiagaraEditApiLightweightTestsPrivate
 UNiagaraEditApiLightweight* Api()
 {
 	return GEditor->GetEditorSubsystem<UNiagaraEditApiSubsystem>()->Lightweight;
+}
+
+template<typename TExpression>
+TExpression* AddParameterExpression(UMaterial& Material, FName ParameterName)
+{
+	TExpression* Expression = NewObject<TExpression>(&Material);
+	Expression->Material = &Material;
+	Expression->ParameterName = ParameterName;
+	Expression->ExpressionGUID = FGuid::NewGuid();
+	Material.GetPartial<FMaterialBuildData>().GetExpressionCollection().AddExpression(Expression);
+	return Expression;
 }
 
 FNiagaraApiVariableDescriptor Parameter(const FNiagaraTypeDefinition& Type, const TCHAR* Name)
@@ -1331,6 +1350,98 @@ void FNiagaraEditApiLightweightSpec::Define()
 		{
 			Api()->CreateSpawnInfo(Stateless, FNiagaraStatelessSpawnInfo());
 			TestEqual(TEXT("The editor shows the scripted entry"), SpawnItems().Num(), 2);
+		});
+
+		// UI such as a live color picker runs during these edits, and reads the emitter handle view models a rebuild resets.
+		It("Lightweight edits refresh the open editor's stack without rebuilding its emitter view models", [this]()
+		{
+			UEditorEngine* const Editor = GEditor;
+			UNiagaraEditApiSubsystem* EditApi = Editor != nullptr ? Editor->GetEditorSubsystem<UNiagaraEditApiSubsystem>() : nullptr;
+			const TSharedPtr<FNiagaraEmitterHandleViewModel> EmitterHandleViewModel = Model->GetEmitterHandleViewModelById(Handle.GetId());
+			if (!TestNotNull(TEXT("The edit API exists"), EditApi) || !TestValid(TEXT("The editor shows the emitter"), EmitterHandleViewModel))
+			{
+				return;
+			}
+			TArray<UNiagaraRendererProperties*> Renderers = EditApi->Renderers->GetRenderers(System.Get(), Handle);
+			UNiagaraSpriteRendererProperties* Sprite = Renderers.Num() == 1 ? Cast<UNiagaraSpriteRendererProperties>(Renderers[0]) : nullptr;
+			UNiagaraStatelessModule* Drag = FindModule(TEXT("Drag"));
+			if (!TestNotNull(TEXT("The emitter has one sprite renderer"), Sprite) || !TestNotNull(TEXT("Drag exists"), Drag))
+			{
+				return;
+			}
+			TStrongObjectPtr<UMaterial> Material(NewObject<UMaterial>(GetTransientPackage()));
+			AddParameterExpression<UMaterialExpressionVectorParameter>(*Material, TEXT("Tint"));
+			Material->UpdateCachedExpressionData();
+			Sprite->Material = Material.Get();
+
+			int32 NumViewModelRebuilds = 0;
+			const FDelegateHandle RebuildHandle = Model->OnEmitterHandleViewModelsChanged().AddLambda([&NumViewModelRebuilds]() { ++NumViewModelRebuilds; });
+
+			const FNiagaraParameterBindingHandle Tint = EditApi->Renderers->AddMaterialParameter(Sprite, TEXT("Tint"));
+			const FLinearColor Picked(0.1f, 0.6f, 0.3f, 1.0f);
+			EditApi->ParameterBindings->SetConstant(Tint, EditApi->Literals->MakeColor(Picked));
+			UE::Niagara::AssetOperations::SetModuleEnabled(*Drag, true, false, true);
+
+			TestTrue(TEXT("The color lands"), EditApi->Literals->GetColor(EditApi->ParameterBindings->GetConstant(Tint)).Equals(Picked));
+			TestNotNull(TEXT("The stack shows the enabled module"), ModuleItem(Drag));
+			TestEqual(TEXT("No edit rebuilds the emitter view models"), NumViewModelRebuilds, 0);
+			TestTrue(TEXT("The emitter view model stays initialized"), Model->GetEmitterHandleViewModelById(Handle.GetId()) == EmitterHandleViewModel && EmitterHandleViewModel->GetEmitterHandle() != nullptr);
+			Model->OnEmitterHandleViewModelsChanged().Remove(RebuildHandle);
+			Sprite->Material = nullptr;
+		});
+
+		It("Spawn entry rows rebuild for a distribution mode change and stay for a value change", [this]()
+		{
+			FNiagaraStatelessSpawnInfo Rate;
+			Rate.Type = ENiagaraStatelessSpawnInfoType::Rate;
+			Rate.Rate.InitConstant(10.0f);
+			const FNiagaraEditApiLightweightSpawnInfoId RateId = Api()->CreateSpawnInfo(Stateless, Rate);
+			const auto RateRows = [this, &RateId]() -> UNiagaraStackObject*
+			{
+				for (UNiagaraStackStatelessEmitterSpawnItem* Item : SpawnItems())
+				{
+					TArray<UNiagaraStackObject*> Rows;
+					Item->GetUnfilteredChildrenOfType(Rows);
+					if (Item->GetSourceId() == RateId.SourceId && Rows.Num() == 1)
+					{
+						return Rows[0];
+					}
+				}
+				return nullptr;
+			};
+			UNiagaraStackObject* const BuiltRows = RateRows();
+			if (!TestNotNull(TEXT("The stack shows the rate entry"), BuiltRows))
+			{
+				return;
+			}
+
+			Rate.Rate.InitConstant(20.0f);
+			Api()->SetSpawnInfo(Stateless, RateId, Rate);
+			TestTrue(TEXT("A value change keeps the rows"), RateRows() == BuiltRows);
+
+			Rate.Rate.InitRange(5.0f, 15.0f);
+			Api()->SetSpawnInfo(Stateless, RateId, Rate);
+			UNiagaraStackObject* const RangeRows = RateRows();
+			TestTrue(TEXT("A mode change rebuilds the rows"), RangeRows != nullptr && RangeRows != BuiltRows);
+			if (RangeRows == nullptr)
+			{
+				return;
+			}
+
+			// As the row's own mode picker writes it.
+			FNiagaraStatelessSpawnInfo* const Live = Stateless->FindSpawnInfoBySourceId(RateId.SourceId);
+			const TArray<UNiagaraStackStatelessEmitterSpawnItem*> Items = SpawnItems();
+			UNiagaraStackStatelessEmitterSpawnItem* const* RateItem = Items.FindByPredicate([&RateId](const UNiagaraStackStatelessEmitterSpawnItem* Item) { return Item->GetSourceId() == RateId.SourceId; });
+			if (!TestNotNull(TEXT("The rate entry exists"), Live) || !TestNotNull(TEXT("The stack shows the rate entry"), RateItem))
+			{
+				return;
+			}
+			Live->Rate.InitConstant(5.0f);
+			(*RateItem)->OnDataObjectModified().Broadcast({ Stateless }, ENiagaraDataObjectChange::Changed);
+
+			Rate.Rate.InitRange(1.0f, 2.0f);
+			Api()->SetSpawnInfo(Stateless, RateId, Rate);
+			TestTrue(TEXT("An edit back to the mode the rows were built with still rebuilds them after a row's own mode change"), RateRows() != RangeRows);
 		});
 	});
 }

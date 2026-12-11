@@ -12,6 +12,7 @@
 class FNiagaraStackItemPropertyHeaderValue;
 struct FNiagaraStatelessSpawnInfo;
 enum class ENiagaraStatelessSpawnInfoType;
+enum class ENiagaraDistributionMode : uint8;
 class UNiagaraStatelessEmitter;
 class UNiagaraStackObject;
 
@@ -114,6 +115,7 @@ private:
 	FGuid SourceId;
 	TSharedPtr<FStructOnScope> SpawnInfoStructOnScope;
 	TWeakObjectPtr<UNiagaraStackObject> SpawnInfoObjectWeak;
+	TArray<ENiagaraDistributionMode> SpawnInfoObjectDistributionModes;
 	bool bGeneratedHeaderValueHandlers = false;
 	TArray<TSharedRef<FNiagaraStackItemPropertyHeaderValue>> HeaderValueHandlers;
 	FOnRequestDelete OnRequestDeleteDelegate;

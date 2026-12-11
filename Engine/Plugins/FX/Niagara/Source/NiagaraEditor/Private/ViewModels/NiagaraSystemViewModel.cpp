@@ -3941,7 +3941,25 @@ void FNiagaraSystemViewModel::StatelessEmitterChanged(UNiagaraStatelessEmitter& 
 	{
 		return;
 	}
-	RefreshAll();
+
+	// No RefreshAll: its reset leaves the emitter handle view models empty while UI such as an open color picker can still read them.
+	for (const TSharedRef<FNiagaraEmitterHandleViewModel>& EmitterHandleViewModel : EmitterHandleViewModels)
+	{
+		const FNiagaraEmitterHandle* EmitterHandle = EmitterHandleViewModel->GetEmitterHandle();
+		if (EmitterHandle != nullptr && EmitterHandle->GetStatelessEmitter() == &ChangedEmitter)
+		{
+			if (UNiagaraStackEntry* RootEntry = EmitterHandleViewModel->GetEmitterStackViewModel()->GetRootEntry())
+			{
+				RootEntry->RefreshChildren();
+			}
+		}
+	}
+
+	if (GetSystem().HasOutstandingCompilationRequests() == false)
+	{
+		CompileSystem(false);
+	}
+	ResetSystem(ETimeResetMode::AllowResetTime, EMultiResetMode::AllowResetAllInstances, EReinitMode::ReinitializeSystem);
 }
 
 void FNiagaraSystemViewModel::StackViewModelStructureChanged(ENiagaraStructureChangedFlags Flags)
