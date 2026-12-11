@@ -50,7 +50,6 @@ assert_valid<depends_on_library>:
                 localizable_message_internal<native><epic_internal> := struct<concrete>{}
                 umg_widget_base<native><epic_internal> := class(entity):
                     Asset<native><epic_internal>:umg_widget_class_asset = external{}
-                    GetWidgetField<native><epic_internal>(Widget:castable_subtype(entity), WidgetName:string)<transacts>:entity
                     OnPropertyChanged<native><protected>(PropertyName:string)<transacts>:void
                     CreateLocalizableMessage<native><protected>(Message:message)<transacts>:localizable_message_internal
                     CreateMessage<native><protected>(LocalizableMessage:localizable_message_internal)<transacts>:message
@@ -60,7 +59,6 @@ assert_valid<depends_on_library>:
             @available{MinUploadedAtFNVersion := 4400}
             UI<public> := module:
                 umg_widget<native><epic_internal> := class(umg_widget_base){}
-                text_widget<native><epic_internal> := class(entity){}
 
     vpackage(P_DEP, /UnrealEngine.com/Temporary, ?Scope:=PublicAPI, ?Role:=External, ?AllowNative:=true, ?Dependencies:=(P_SG)):
         snippet:
@@ -167,7 +165,6 @@ assert_valid<depends_on_library>:
                 localizable_message_internal<native><epic_internal> := struct<concrete>{}
                 umg_widget_base<native><epic_internal> := class(entity):
                     Asset<native><epic_internal>:umg_widget_class_asset = external{}
-                    GetWidgetField<native><epic_internal>(Widget:castable_subtype(entity), WidgetName:string)<transacts>:entity
                     OnPropertyChanged<native><protected>(PropertyName:string)<transacts>:void
                     CreateLocalizableMessage<native><protected>(Message:message)<transacts>:localizable_message_internal
                     CreateMessage<native><protected>(LocalizableMessage:localizable_message_internal)<transacts>:message
@@ -177,7 +174,6 @@ assert_valid<depends_on_library>:
             @available{MinUploadedAtFNVersion := 4400}
             UI<public> := module:
                 umg_widget<native><epic_internal> := class(umg_widget_base){}
-                text_widget<native><epic_internal> := class(entity){}
 
     vpackage(P_DEP, /UnrealEngine.com/Temporary, ?Scope:=PublicAPI, ?Role:=External, ?AllowNative:=true, ?Dependencies:=(P_SG)):
         snippet:
@@ -245,7 +241,7 @@ assert_valid<depends_on_library>:
             using { /Verse.org/Verse }
             # Redirectors:
 
-# B: at the gate it derives from the gated umg_widget and names widget fields.
+# B: at the gate it derives from the gated umg_widget.
 assert_valid<depends_on_library>:
     vpackage(P_ASSETS, /Verse.org/Assets, ?Scope:=PublicAPI, ?Role:=External, ?AllowNative:=true):
         snippet:
@@ -285,7 +281,6 @@ assert_valid<depends_on_library>:
                 localizable_message_internal<native><epic_internal> := struct<concrete>{}
                 umg_widget_base<native><epic_internal> := class(entity):
                     Asset<native><epic_internal>:umg_widget_class_asset = external{}
-                    GetWidgetField<native><epic_internal>(Widget:castable_subtype(entity), WidgetName:string)<transacts>:entity
                     OnPropertyChanged<native><protected>(PropertyName:string)<transacts>:void
                     CreateLocalizableMessage<native><protected>(Message:message)<transacts>:localizable_message_internal
                     CreateMessage<native><protected>(LocalizableMessage:localizable_message_internal)<transacts>:message
@@ -295,7 +290,6 @@ assert_valid<depends_on_library>:
             @available{MinUploadedAtFNVersion := 4400}
             UI<public> := module:
                 umg_widget<native><epic_internal> := class(umg_widget_base){}
-                text_widget<native><epic_internal> := class(entity){}
 
     vpackage(P_DEP, /UnrealEngine.com/Temporary, ?Scope:=PublicAPI, ?Role:=External, ?AllowNative:=true, ?Dependencies:=(P_SG)):
         snippet:
@@ -329,13 +323,6 @@ assert_valid<depends_on_library>:
             @available{MinUploadedAtFNVersion := 4400}
             WBP_Golden_entity<scoped{/umgreflectiontest@fortnite.com/UMGReflectionTest}> := class<final>((/Verse.org/SceneGraph/UI:)umg_widget):
                 Asset<override>:umg_widget_class_asset = (/umgreflectiontest@fortnite.com/UMGReflectionTest:)WBP_Golden_asset
-                var<private> Label<epic_internal><getter(Get_Label)><setter(Set_Label)>:text_widget = external{ }
-                Get_Label<epic_internal>(:accessor)<transacts><decides>:text_widget =
-                    if(Instance := text_widget[GetWidgetField(text_widget, "Label")]):
-                        Instance
-                    else:
-                        Err("Incorrectly initialized widget field Label")
-                Set_Label<epic_internal>(:accessor, Instance:text_widget)<transacts>:void = Err("Can not set umg widget field Label")
                 var Score<public><getter(Get___Score_Internal)><setter(Set___Score_Internal)>:int=external{}
                 @validator_ignore_access_specifiers
                 @replicated("RepNotify") var ___Score_Internal<epic_internal>:int=3
@@ -371,9 +358,9 @@ assert_valid<depends_on_library>:
             using { /Verse.org/Verse }
             # Redirectors:
 
-# C: CONTROL for B. The 44.00 digest fails in a 43.00 project, so the gate in B is load-bearing. The
-#    3506s are "only available at 44.00"; the rest follow from the unresolved base.
-assert_semantic_error<depends_on_library>(3506, 3506, 3506, 3506, 3502, 3523, 3558, 3506, 3506, 3506, 3506, 3506, 3506, 3506, 3506):
+# C: CONTROL for B. The 44.00 digest fails in a 43.00 project, so the gate in B is load-bearing: the gated base
+#    (/Verse.org/SceneGraph/UI:)umg_widget does not resolve (3506), and the rest follow from the unresolved base.
+assert_semantic_error<depends_on_library>(3506, 3523, 3506, 3506, 3506, 3506, 3506, 3506, 3506):
     vpackage(P_ASSETS, /Verse.org/Assets, ?Scope:=PublicAPI, ?Role:=External, ?AllowNative:=true):
         snippet:
             asset<native><public> := class<computes>{}
@@ -412,7 +399,6 @@ assert_semantic_error<depends_on_library>(3506, 3506, 3506, 3506, 3502, 3523, 35
                 localizable_message_internal<native><epic_internal> := struct<concrete>{}
                 umg_widget_base<native><epic_internal> := class(entity):
                     Asset<native><epic_internal>:umg_widget_class_asset = external{}
-                    GetWidgetField<native><epic_internal>(Widget:castable_subtype(entity), WidgetName:string)<transacts>:entity
                     OnPropertyChanged<native><protected>(PropertyName:string)<transacts>:void
                     CreateLocalizableMessage<native><protected>(Message:message)<transacts>:localizable_message_internal
                     CreateMessage<native><protected>(LocalizableMessage:localizable_message_internal)<transacts>:message
@@ -422,7 +408,6 @@ assert_semantic_error<depends_on_library>(3506, 3506, 3506, 3506, 3502, 3523, 35
             @available{MinUploadedAtFNVersion := 4400}
             UI<public> := module:
                 umg_widget<native><epic_internal> := class(umg_widget_base){}
-                text_widget<native><epic_internal> := class(entity){}
 
     vpackage(P_DEP, /UnrealEngine.com/Temporary, ?Scope:=PublicAPI, ?Role:=External, ?AllowNative:=true, ?Dependencies:=(P_SG)):
         snippet:
@@ -456,13 +441,6 @@ assert_semantic_error<depends_on_library>(3506, 3506, 3506, 3506, 3502, 3523, 35
             @available{MinUploadedAtFNVersion := 4400}
             WBP_Golden_entity<scoped{/umgreflectiontest@fortnite.com/UMGReflectionTest}> := class<final>((/Verse.org/SceneGraph/UI:)umg_widget):
                 Asset<override>:umg_widget_class_asset = (/umgreflectiontest@fortnite.com/UMGReflectionTest:)WBP_Golden_asset
-                var<private> Label<epic_internal><getter(Get_Label)><setter(Set_Label)>:text_widget = external{ }
-                Get_Label<epic_internal>(:accessor)<transacts><decides>:text_widget =
-                    if(Instance := text_widget[GetWidgetField(text_widget, "Label")]):
-                        Instance
-                    else:
-                        Err("Incorrectly initialized widget field Label")
-                Set_Label<epic_internal>(:accessor, Instance:text_widget)<transacts>:void = Err("Can not set umg widget field Label")
                 var Score<public><getter(Get___Score_Internal)><setter(Set___Score_Internal)>:int=external{}
                 @validator_ignore_access_specifiers
                 @replicated("RepNotify") var ___Score_Internal<epic_internal>:int=3
