@@ -644,7 +644,7 @@ void FGLTFDelayedSkeletalMeshTask::ProcessRenderData(const TArray<FSkeletalMater
 
 				for (uint32 LocalBatchIndex = 0; LocalBatchIndex < NumBatches; ++LocalBatchIndex)
 				{
-					const uint64 HeaderDwordOffset64 = static_cast<uint64>(BatchStartOffset + LocalBatchIndex) * UE::MorphTargetVertexCodec::NumBatchHeaderDwords;
+					const uint64 HeaderDwordOffset64 = (static_cast<uint64>(BatchStartOffset) + LocalBatchIndex) * UE::MorphTargetVertexCodec::NumBatchHeaderDwords;
 					if (HeaderDwordOffset64 + UE::MorphTargetVertexCodec::NumBatchHeaderDwords > static_cast<uint64>(PackedMorphData.Num()))
 					{
 						break;
