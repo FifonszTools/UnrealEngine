@@ -39,12 +39,34 @@
 
 namespace UE::AIAssistant
 {
+	namespace
+	{
+		// A canceled call is one the page can no longer answer, because the web API that made it
+		// was released or unbound: on a page reset, or for every pending call at exit. That is
+		// expected, so it is not reported as an error or a warning.
+		template<typename ValueType>
+		bool IsCanceled(const TValueOrError<ValueType, FString>& Result)
+		{
+			return Result.HasError()
+				&& Result.GetError() == UAIAssistantWebJavaScriptResultDelegate::CanceledError;
+		}
+	}
+
 	template<typename ValueType>
 	bool FWebApplication::HandleErrorResult(const FString& HandlerContext, const TValueOrError<ValueType, FString>& Result)
 	{
 		if (Result.HasError())
 		{
-			UE_LOGF(LogAIAssistant, Error, "JavaScript Execution Failed %ls: '%ls'", *HandlerContext, *Result.GetError());
+			if (IsCanceled(Result))
+			{
+				UE_LOGF(LogAIAssistant, Log, "JavaScript Execution Canceled %ls", *HandlerContext);
+			}
+			else
+			{
+				UE_LOGF(
+					LogAIAssistant, Error, "JavaScript Execution Failed %ls: '%ls'",
+					*HandlerContext, *Result.GetError());
+			}
 			ResetState(ELoadState::Error);
 			return true;
 		}
@@ -2078,6 +2100,10 @@ namespace UE::AIAssistant
 						return;
 					}
 				}
+				if (IsCanceled(HandleOrError))
+				{
+					return;
+				}
 				// A frontend without this callback must keep the assistant usable.
 				if (HandleOrError.HasError())
 				{
@@ -2229,6 +2255,10 @@ namespace UE::AIAssistant
 							{
 								return;
 							}
+							if (IsCanceled(HandleOrError))
+							{
+								return;
+							}
 
 							// A frontend without this callback must keep the assistant usable.
 							if (HandleOrError.HasError())
@@ -2282,6 +2312,10 @@ namespace UE::AIAssistant
 						{
 							auto This = WeakThis.Pin();
 							if (!This) return;
+							if (IsCanceled(HandleOrError))
+							{
+								return;
+							}
 							// A frontend without this callback must keep the assistant usable.
 							if (HandleOrError.HasError())
 							{
@@ -2308,6 +2342,10 @@ namespace UE::AIAssistant
 							{
 								return;
 							}
+							if (IsCanceled(HandleOrError))
+							{
+								return;
+							}
 							// A frontend without this callback must keep the assistant usable.
 							if (HandleOrError.HasError())
 							{
@@ -2331,6 +2369,10 @@ namespace UE::AIAssistant
 						{
 							const TSharedPtr<FWebApplication> This = WeakThis.Pin();
 							if (!This)
+							{
+								return;
+							}
+							if (IsCanceled(HandleOrError))
 							{
 								return;
 							}
@@ -2379,6 +2421,10 @@ namespace UE::AIAssistant
 						{
 							const TSharedPtr<FWebApplication> This = WeakThis.Pin();
 							if (!This)
+							{
+								return;
+							}
+							if (IsCanceled(HandleOrError))
 							{
 								return;
 							}

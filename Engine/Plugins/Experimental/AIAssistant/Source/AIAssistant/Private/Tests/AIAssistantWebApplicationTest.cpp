@@ -1,6 +1,8 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
+#include <atomic>
+
 #include "Containers/Array.h"
 #include "Containers/Ticker.h"
 #include "Containers/UnrealString.h"
@@ -11,6 +13,8 @@
 #include "IWebBrowserWindow.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/EngineVersion.h"
+#include "Misc/OutputDevice.h"
+#include "Misc/OutputDeviceRedirector.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "Misc/Optional.h"
@@ -32,6 +36,7 @@
 #include "AIAssistantBackgroundableToolCall.h"
 #include "AIAssistantConfig.h"
 #include "AIAssistantHostAccessToken.h"
+#include "AIAssistantLog.h"
 #include "AIAssistantMessageUtils.h"
 #include "AIAssistantMessages.h"
 #include "AIAssistantToolCallToolset.h"
@@ -1673,6 +1678,49 @@ namespace UE::AIAssistant
 			return Checks;
 		}
 
+		// Counts the errors and warnings logged to LogAIAssistant while it is in scope.
+		class FScopedLogProblemCounter : public FOutputDevice
+		{
+		public:
+			FScopedLogProblemCounter()
+			{
+				// Delivers what was logged before this scope to the devices already attached, so
+				// none of it is counted here.
+				GLog->Flush();
+				GLog->AddOutputDevice(this);
+				// Attaching replays the log's backlog while backlog capture is on, so counting
+				// starts only once the device is attached.
+				bCounting = true;
+			}
+
+			virtual ~FScopedLogProblemCounter() override
+			{
+				GLog->RemoveOutputDevice(this);
+			}
+
+			virtual void Serialize(
+				const TCHAR* Message, ELogVerbosity::Type Verbosity, const FName& Category) override
+			{
+				if (bCounting
+					&& (Verbosity & ELogVerbosity::VerbosityMask) <= ELogVerbosity::Warning
+					&& Category == LogAIAssistant.GetCategoryName())
+				{
+					++Count;
+				}
+			}
+
+			int32 GetCount() const
+			{
+				// The log reaches its output devices asynchronously.
+				GLog->Flush();
+				return Count;
+			}
+
+		private:
+			std::atomic<int32> Count = 0;
+			std::atomic<bool> bCounting = false;
+		};
+
 	END_DEFINE_SPEC(FAIAssistantWebApplicationLoadStateSpec)
 
 	void FAIAssistantWebApplicationLoadStateSpec::Define()
@@ -1787,6 +1835,88 @@ namespace UE::AIAssistant
 					true);
 
 				TestEqual(TEXT("NotLoaded"), WebApplication->GetLoadState(), ELoadState::NotLoaded);
+			});
+
+			It(TEXT("logs no problem when exit cancels the calls that would reset the page"), [this]
+			{
+				WebApplicationWithTracker->NavigateToMainUrl();
+				if (!TestTrue(TEXT("Available"),
+					WebApplicationWithTracker->TestExpectIsInitialized()
+					&& WebApplicationWithTracker->TestExpectUpdateGlobalLocale()))
+				{
+					return;
+				}
+				const TSharedPtr<FFakeWebApiWithFakeJavaScriptEnvironment> Environment =
+					WebApplicationWithTracker->WebApiTracker.WebApis.Last();
+				if (!TestEqual(TEXT("OneConfiguration"),
+					Environment->WebApi->FindExecutedAsyncFunctions(
+						nullptr, TEXT("addAgentEnvironment")).Num(), 1))
+				{
+					return;
+				}
+
+				FScopedLogProblemCounter LogProblemCounter;
+				Environment->UnbindDelegate.Broadcast();
+
+				TestEqual(TEXT("NoErrorsOrWarnings"), LogProblemCounter.GetCount(), 0);
+			});
+
+			It(TEXT("logs no problem when exit cancels its optional page callback registrations"),
+				[this]
+			{
+				// Every host service that registers an optional page callback.
+				FWebHostServices HostServices;
+				HostServices.RevealAsset = [](const FString&) {};
+				HostServices.RevealFolder = [](const FString&) {};
+				HostServices.OpenFile = [](const FString&) {};
+				HostServices.SelectAgent = [](const FString&) {};
+				HostServices.GetAvailableAgents =
+					[](const TOptional<FExternalAgentLaunch>&) { return FAvailableAgents(); };
+				HostServices.OpenSettings = [](const FOpenSettingsRequest&) {};
+				HostServices.OpenInCodeEditor = [](const FOpenInCodeEditorRequest&) {};
+				HostServices.ShowNotification =
+					[](const FShowNotificationRequest&, TFunction<void()>) {};
+				WebApplicationWithTracker = MakeUnique<FWebApplicationWithTracker>(
+					*this, FString(), MoveTemp(HostServices));
+				if (!TestTrue(TEXT("Initialized"), WebApplicationWithTracker->EnsureInitialized()))
+				{
+					return;
+				}
+				// Answered, because canceling any of them resets the page, and a reset makes the
+				// optional registrations ignore their results before they look at them.
+				const TSharedPtr<FFakeWebApi> FakeWebApi = WebApplicationWithTracker->GetWebApi();
+				for (const TCHAR* ResettingRegistration :
+					{ TEXT("registerOnConversationUpdate"), TEXT("registerOnPendingFileDecision") })
+				{
+					const TArray<FFakeWebApi::FExecutedAsyncFunction> Registrations =
+						FakeWebApi->FindExecutedAsyncFunctions(nullptr, ResettingRegistration);
+					if (!TestEqual(ResettingRegistration, Registrations.Num(), 1))
+					{
+						return;
+					}
+					FakeWebApi->CompleteAsyncFunction(Registrations[0], TEXT(""), false);
+				}
+				for (const TCHAR* OptionalRegistration :
+					{ TEXT("registerOnNotificationCounts"), TEXT("registerOnAssetOpen"),
+						TEXT("registerOnFolderOpen"), TEXT("registerOnFileOpen"),
+						TEXT("registerOnAgentSelect"), TEXT("registerOnOpenSettings"),
+						TEXT("registerOnOpenInCodeEditor"), TEXT("registerOnShowNotification") })
+				{
+					TestEqual(OptionalRegistration,
+						FakeWebApi->FindExecutedAsyncFunctions(nullptr, OptionalRegistration).Num(),
+						1);
+				}
+
+				const TSharedPtr<FFakeWebApiWithFakeJavaScriptEnvironment> Environment =
+					WebApplicationWithTracker->WebApiTracker.WebApis.Last();
+				FScopedLogProblemCounter LogProblemCounter;
+				Environment->UnbindDelegate.Broadcast();
+
+				TestEqual(TEXT("NoErrorsOrWarnings"), LogProblemCounter.GetCount(), 0);
+				const TSharedPtr<FSpyWebApplication> WebApplication =
+					WebApplicationWithTracker->WebApplication;
+				TestEqual(
+					TEXT("StillComplete"), WebApplication->GetLoadState(), ELoadState::Complete);
 			});
 		});
 	}
