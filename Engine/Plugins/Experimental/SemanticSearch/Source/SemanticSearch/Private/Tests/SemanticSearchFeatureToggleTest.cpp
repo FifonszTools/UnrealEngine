@@ -394,6 +394,12 @@ bool FSemanticSearchIndexLoadingTest::RunTest(const FString& Parameters)
 	{
 		return false;
 	}
+	// The index never makes a hidden asset resident, and UEFN's visibility rules hide /Engine.
+	if (!ISemanticSearchModule::IsAssetVisible(Asset))
+	{
+		AddInfo(TEXT("Skipped: the editor's visibility rules hide the /Engine/BasicShapes fixture assets."));
+		return true;
+	}
 	TSharedRef<FIndexLoadingTestState> State = MakeShareable(new FIndexLoadingTestState(),
 		[](FIndexLoadingTestState* Released)
 		{
@@ -745,6 +751,13 @@ bool FSemanticSearchResultInvalidationTest::RunTest(const FString& Parameters)
 	if (!TestTrue(TEXT("Fixture assets are registered"), State->Cube.IsValid() && State->Cone.IsValid() && State->Sphere.IsValid()))
 	{
 		return false;
+	}
+	// The index never makes a hidden asset resident, and UEFN's visibility rules hide /Engine.
+	if (!ISemanticSearchModule::IsAssetVisible(State->Cube) || !ISemanticSearchModule::IsAssetVisible(State->Cone)
+		|| !ISemanticSearchModule::IsAssetVisible(State->Sphere))
+	{
+		AddInfo(TEXT("Skipped: the editor's visibility rules hide the /Engine/BasicShapes fixture assets."));
+		return true;
 	}
 	const TOptional<FAssetPackageData> CubePackage = AssetRegistry.GetAssetPackageDataCopy(State->Cube.PackageName);
 	const TOptional<FAssetPackageData> ConePackage = AssetRegistry.GetAssetPackageDataCopy(State->Cone.PackageName);

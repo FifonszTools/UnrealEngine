@@ -29,7 +29,7 @@ namespace UE::SemanticSearch::Private::Tests
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FNiagaraProcessorsSupportedClassTest,
-	"Plugins.SemanticSearch.NiagaraProcessors.SupportedClass",
+	"System.SemanticSearch.NiagaraProcessors.SupportedClass",
 	EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
 
 bool FNiagaraProcessorsSupportedClassTest::RunTest(const FString& Parameters)
@@ -50,7 +50,7 @@ bool FNiagaraProcessorsSupportedClassTest::RunTest(const FString& Parameters)
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FNiagaraScriptProcessorMetadataTest,
-	"Plugins.SemanticSearch.NiagaraProcessors.ScriptMetadata",
+	"System.SemanticSearch.NiagaraProcessors.ScriptMetadata",
 	EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
 
 bool FNiagaraScriptProcessorMetadataTest::RunTest(const FString& Parameters)
