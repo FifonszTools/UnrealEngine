@@ -6,7 +6,9 @@
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
 #include "Misc/Guid.h"
+#if WITH_EDITOR
 #include "Materials/MaterialExpression.h"
+#endif
 #include "MaterialExpressionGoogleARCorePassthroughCamera.generated.h"
 
 /**

@@ -4,8 +4,10 @@
 #include "MaterialExpressionGoogleARCorePassthroughCamera.h"
 #include "Engine/Engine.h"
 #include "EngineGlobals.h"
-#include "MaterialCompiler.h"
 #include "GoogleARCorePassthroughCameraExternalTextureGuid.h"
+#if WITH_EDITOR
+#include "MaterialCompiler.h"
+#endif
 
 #if WITH_EDITOR
 UDEPRECATED_MaterialExpressionGoogleARCorePassthroughCamera::UDEPRECATED_MaterialExpressionGoogleARCorePassthroughCamera(const FObjectInitializer& ObjectInitializer)
