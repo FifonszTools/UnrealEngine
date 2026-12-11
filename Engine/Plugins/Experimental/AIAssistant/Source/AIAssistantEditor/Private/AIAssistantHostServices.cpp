@@ -43,6 +43,7 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
+#include "String/Find.h"
 #include "Templates/Greater.h"
 #include "Templates/UniquePtr.h"
 #include "Templates/UnrealTemplate.h"
@@ -120,6 +121,27 @@ namespace UE::AIAssistant
 			}
 		}
 
+		// A query or fragment isn't part of the object path. A subobject name can hold a ?, so only one before the subobject counts.
+		FSoftObjectPath ConvertLinkToObjectPath(const FString& Link, FString& OutFailureReason)
+		{
+			const int32 PathEnd = UE::String::FindFirstOfAnyChar(Link, { TEXT('?'), TEXT('#'), SUBOBJECT_DELIMITER_CHAR });
+			const FString Path = PathEnd != INDEX_NONE && Link[PathEnd] != SUBOBJECT_DELIMITER_CHAR ? Link.Left(PathEnd) : Link;
+			const FString ObjectPath = EditorScriptingHelpers::ConvertAnyPathToSubObjectPath(Path, OutFailureReason);
+			// An FName of NAME_SIZE or more is fatal, and long path support lets the conversion accept one.
+			int32 SubobjectStart = INDEX_NONE;
+			const FStringView AssetPath = ObjectPath.FindChar(SUBOBJECT_DELIMITER_CHAR, SubobjectStart)
+				? FStringView(ObjectPath).Left(SubobjectStart)
+				: FStringView(ObjectPath);
+			int32 AssetNameStart = INDEX_NONE;
+			AssetPath.FindChar(TEXT('.'), AssetNameStart);
+			if (AssetNameStart >= NAME_SIZE || AssetPath.Len() - AssetNameStart - 1 >= NAME_SIZE)
+			{
+				OutFailureReason = FString::Printf(TEXT("A package or asset name is longer than %d characters: %s"), NAME_SIZE - 1, *Link);
+				return FSoftObjectPath();
+			}
+			return FSoftObjectPath(ObjectPath);
+		}
+
 		void RevealAsset(const FString& Link)
 		{
 			FString AssetPath;
@@ -127,7 +149,7 @@ namespace UE::AIAssistant
 			// Agents emit short package paths and full object paths, optionally with a subobject such as a Blueprint
 			// graph or node. They percent-encode spaces in names, which a markdown link cannot contain.
 			FString FailureReason;
-			const FSoftObjectPath ObjectPath(EditorScriptingHelpers::ConvertAnyPathToSubObjectPath(AssetPath, FailureReason));
+			const FSoftObjectPath ObjectPath = ConvertLinkToObjectPath(AssetPath, FailureReason);
 			if (ObjectPath.IsNull())
 			{
 				UE_LOGF(LogAIAssistant, Warning, "Can't reveal asset: %ls", *FailureReason);
@@ -395,7 +417,7 @@ namespace UE::AIAssistant
 			FString AssetPath;
 			SplitPropertyLink(Link, AssetPath);
 			FString FailureReason;
-			const FSoftObjectPath ObjectPath(EditorScriptingHelpers::ConvertAnyPathToSubObjectPath(AssetPath, FailureReason));
+			const FSoftObjectPath ObjectPath = ConvertLinkToObjectPath(AssetPath, FailureReason);
 			if (ObjectPath.IsNull())
 			{
 				return {};
