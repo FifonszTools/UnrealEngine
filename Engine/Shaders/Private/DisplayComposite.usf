@@ -33,6 +33,9 @@ float2 ForegroundExtentInverse;
 float OneOverPreExposure;
 float SceneReferredPeakLuminance;
 
+// Luminance in nits of the foreground's 1.0 white on HDR output devices: UILuminance, or paper white for extended sRGB and BT.1886.
+float ForegroundWhiteNits;
+
 // Without DISPLAY_COMPOSITE_FLAG_PROCESS_ALPHA, the background's alpha is passed through. OpaqueAlpha is the alpha of full coverage.
 float OpaqueAlpha;
 
@@ -69,6 +72,18 @@ float4 SampleForeground(float2 SvPosition)
 		Red = sRGBToLinear4(saturate(Red));
 		Green = sRGBToLinear4(saturate(Green));
 		Blue = sRGBToLinear4(saturate(Blue));
+	}
+	else if (HasFlag(DISPLAY_COMPOSITE_FLAG_EXTENDED_SRGB))
+	{
+		Red = sign(Red) * sRGBToLinear4(abs(Red));
+		Green = sign(Green) * sRGBToLinear4(abs(Green));
+		Blue = sign(Blue) * sRGBToLinear4(abs(Blue));
+	}
+	else if (HasFlag(DISPLAY_COMPOSITE_FLAG_BT1886))
+	{
+		Red = pow(saturate(Red), 2.4);
+		Green = pow(saturate(Green), 2.4);
+		Blue = pow(saturate(Blue), 2.4);
 	}
 	else if (HasFlag(DISPLAY_COMPOSITE_FLAG_DISPLAY_GAMMA))
 	{
@@ -142,7 +157,7 @@ void MainPS(float4 SvPosition : SV_POSITION, out float4 OutColor : SV_Target0)
 	if (any(Foreground != 0))
 	{
 		// Output device values decode to the output device's linear color already.
-		const float3 ForegroundDisplayLinear = HasFlag(DISPLAY_COMPOSITE_FLAG_OUTPUT_DEVICE) ? Foreground.rgb : LinearRec709ToDisplayLinear(Foreground.rgb);
+		const float3 ForegroundDisplayLinear = HasFlag(DISPLAY_COMPOSITE_FLAG_OUTPUT_DEVICE) ? Foreground.rgb : LinearRec709ToDisplayLinear(Foreground.rgb, ForegroundWhiteNits);
 		OutColor.rgb = EncodeDisplayColor(DecodeDisplayColor(Background.rgb) * (1 - Foreground.a) + ForegroundDisplayLinear);
 	}
 	OutColor.a = HasFlag(DISPLAY_COMPOSITE_FLAG_PROCESS_ALPHA) ? lerp(Background.a, OpaqueAlpha, Foreground.a) : Background.a;

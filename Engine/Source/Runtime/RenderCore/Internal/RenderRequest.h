@@ -221,6 +221,8 @@ namespace UE::Renderer::Requests
 	 * the broker builds it with graph resources first.
 	 * The textures and buffers are read-only: they may be the renderer's own resources, or shared with other requests.
 	 * Textures the client provided through FRequest::SetResponsePool may be written again once the response's handle is released.
+	 * With multiple GPUs, the client's textures and buffers hold their contents on GPU0, whichever GPUs rendered the view.
+	 * The client's textures are left in ERHIAccess::SRVMask, for reads outside of a render graph.
 	 */
 	template<typename TextureType, typename BufferType>
 	struct TResponse
@@ -246,6 +248,7 @@ namespace UE::Renderer::Requests
 				FrameNumber = Other.FrameNumber;
 				ResultCode = Other.ResultCode;
 				Reason = MoveTemp(Other.Reason);
+				PrimaryOutput = Other.PrimaryOutput;
 				Textures = MoveTemp(Other.Textures);
 				Buffers = MoveTemp(Other.Buffers);
 				Data = MoveTemp(Other.Data);
@@ -264,6 +267,9 @@ namespace UE::Renderer::Requests
 
 		EResultCode ResultCode = EResultCode::NotFound;
 		FText Reason;
+
+		/** The name of the endpoint's primary output, see FEndpointOffer::PrimaryOutput. None if it's unnamed or no endpoint was found. */
+		FName PrimaryOutput;
 
 		TArray<TResponseTexture<TextureType>, TInlineAllocator<1>> Textures;
 		TArray<TResponseBuffer<BufferType>, TInlineAllocator<1>> Buffers;
@@ -418,7 +424,8 @@ namespace UE::Renderer::Requests
 		 * Replaces the response pool with these slots, holding the client's textures the outputs are drawn into, matched
 		 * to outputs by name. Outputs without a client texture get a renderer-owned one. 
 		 * The number of responses in the array determines the maximum number of responses in flight; empty is like
-		 * CreateDefaultResponsePool(0). Do not call after request is submitted.
+		 * CreateDefaultResponsePool(0). Do not call after request is submitted. A client whose textures are only known on the rendering
+		 * thread, e.g. a render target initialized this frame, may call it there, in a render command enqueued before the render.
 		 */
 		RENDERCORE_API void SetResponsePool(TArray<FResponse>&& PoolResponses);
 

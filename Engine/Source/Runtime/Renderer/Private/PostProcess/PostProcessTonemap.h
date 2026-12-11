@@ -23,6 +23,9 @@ END_SHADER_PARAMETER_STRUCT()
 
 RENDERER_API FTonemapperOutputDeviceParameters GetTonemapperOutputDeviceParameters(const FSceneViewFamily& Family);
 
+/** The encoding of the image after post processing, which is the tonemapper's unless IsSDRSceneInHDROutput, where the SDR scene is encoded for the HDR display. */
+FTonemapperOutputDeviceParameters GetDisplayOutputDeviceParameters(const FSceneViewFamily& Family);
+
 // Whether the showflags force the tonemap pass to only apply display gamma, instead of the full tonemap and output device encoding.
 bool DoShowFlagsForceTonemapperGammaOnly(const FSceneViewFamily& Family);
 
@@ -42,6 +45,12 @@ FScreenPassTexture AddSDRSceneToHDRPass(FRDGBuilder& GraphBuilder, const FViewIn
 
 /** HDR output where after-tonemap post-process materials see SDR-referred values; see r.HDR.SDRReferredAfterTonemapMaterials. */
 bool IsSDRReferredAfterTonemapMaterials(const FSceneViewFamily& Family);
+
+/** Luminance in nits that SDR-referred 1.0 (paper white) maps to when the after-tonemap materials' output is converted back to HDR. */
+float GetAfterTonemapMaterialsPaperWhiteNits(const FViewInfo& View);
+
+/** The luminance, in nits, AddSDRSceneToHDRPass shows SDR scene color's paper white (1.0) at. */
+float GetSDRSceneToHDRPaperWhiteNits(const FViewInfo& View);
 
 /**
  * Converts the HDR tonemapper output to extended nonlinear sRGB (sRGB primaries, 1 = paper white) in a float target. In mode 1, also writes the per-pixel cap to OutClipCeiling when given.

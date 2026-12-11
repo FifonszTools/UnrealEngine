@@ -449,6 +449,9 @@ namespace UE::Renderer::ViewModes
 		{
 			const FViewInfo& View = Renderer.Views[ViewIndex];
 
+			// In a multi-GPU context, this transfers resources to GPU0, where compositing occurs.
+			Renderer.RenderBroker->TransferPendingResponses(GraphBuilder, ViewIndex, Renderer.RenderTargetGPUMask);
+
 			Compose(GraphBuilder, Renderer, ViewIndex, FScreenPassRenderTarget(ViewFamilyTexture, GetOutputRect(View), ERenderTargetLoadAction::ELoad), ViewOutputs[ViewIndex].Encoding);
 		}
 	}

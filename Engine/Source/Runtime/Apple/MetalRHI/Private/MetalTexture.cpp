@@ -2103,7 +2103,8 @@ void FMetalRHICommandContext::RHICopyTexture(FRHITexture* SourceTextureRHI, FRHI
 #endif
                     CopyFromTextureToBuffer(MetalSrcTexture->Texture.get(), SourceSliceIndex, SourceMipIndex, SourceOrigin, SourceSize, Buffer, 0, AlignedStride, BytesPerImage, Options);
                     SetIntraPassBarrier(MTL::StageBlit, MTL::StageBlit, /*bResourceAlias=*/false);
-                    CopyFromBufferToTexture(Buffer, 0, Stride, BytesPerImage, DestSize, MetalDestTexture->Texture.get(), DestSliceIndex, DestMipIndex, DestinationOrigin, Options);
+                    // Reads the rows with the pitch they were written with.
+                    CopyFromBufferToTexture(Buffer, 0, AlignedStride, BytesPerImage, DestSize, MetalDestTexture->Texture.get(), DestSliceIndex, DestMipIndex, DestinationOrigin, Options);
                     
 					FMetalDynamicRHI::Get().DeferredDelete(Buffer);
                 }

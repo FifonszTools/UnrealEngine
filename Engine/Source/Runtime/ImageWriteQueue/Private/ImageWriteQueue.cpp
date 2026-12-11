@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "ImageWriteQueue.h"
+#include "ImageReadbackSinks.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/ThreadSafeBool.h"
 #include "HAL/FileManager.h"
@@ -12,6 +13,7 @@
 #include "Modules/ModuleManager.h"
 #include "IImageWrapperModule.h"
 #include "Misc/QueuedThreadPoolWrapper.h"
+#include "RenderResponseReadback.h"
 
 DEFINE_LOG_CATEGORY(LogImageWriteQueue);
 
@@ -468,16 +470,21 @@ class FImageWriteQueueModule : public IImageWriteQueueModule
 {
 	virtual void StartupModule() override
 	{
-		Queue = MakeUnique<FImageWriteQueue>();
+		Queue = MakeShared<FImageWriteQueue, ESPMode::ThreadSafe>();
 	}
 
 	virtual void PreUnloadCallback() override
 	{
+		// Before the queue shuts down, so successful readbacks still write their images.
+		CancelReadbacks();
 		Queue->BeginShutdown();
 	}
 
 	virtual void ShutdownModule() override
 	{
+		// Again, as only shutdown calls PreUnloadCallback, not every unload.
+		CancelReadbacks();
+
 		Queue->BeginShutdown();
 		Queue.Reset();
 	}
@@ -487,7 +494,55 @@ class FImageWriteQueueModule : public IImageWriteQueueModule
 		return *Queue;
 	}
 
-	TUniquePtr<FImageWriteQueue> Queue;
+	virtual TFuture<bool> AddFileReadback(const TSharedRef<const UE::Renderer::Requests::FRequest>& Request, FName Output, const FImageWriteTaskOptions& Options, EGammaSpace Encoding) override
+	{
+		return AddReadback(Request, Output, [this, &Options, Encoding](TPromise<bool>&& Completion)
+		{
+			return UE::ImageWriteQueue::Private::MakeReadbackFileSink(Queue.ToSharedRef(), Options, Encoding, MoveTemp(Completion));
+		});
+	}
+
+	virtual TFuture<bool> AddPipeReadback(const TSharedRef<const UE::Renderer::Requests::FRequest>& Request, FName Output, const TSharedRef<FImagePixelPipe, ESPMode::ThreadSafe>& Pipe, EGammaSpace Encoding) override
+	{
+		return AddReadback(Request, Output, [&Pipe, Encoding](TPromise<bool>&& Completion)
+		{
+			return UE::ImageWriteQueue::Private::MakeReadbackPipeSink(Pipe, Encoding, MoveTemp(Completion));
+		});
+	}
+
+	/**
+	 * The sinks run this module's code, so they're only made here and added right away: the readback system holds them all, and
+	 * CancelReadbacks covers them before the module unloads.
+	 */
+	template <typename MakeSinkType>
+	TFuture<bool> AddReadback(const TSharedRef<const UE::Renderer::Requests::FRequest>& Request, FName Output, MakeSinkType&& MakeSink)
+	{
+		check(IsInGameThread());
+
+		TPromise<bool> Completion;
+		TFuture<bool> Future = Completion.GetFuture();
+
+		// CancelReadbacks doesn't cover readbacks added after it, nor does the queue accept writes once it shuts down.
+		if (bUnloading)
+		{
+			Completion.SetValue(false);
+			return Future;
+		}
+
+		UE::Renderer::Requests::Readback::Add(Request, Output, UE::Renderer::Requests::Readback::FSink(MakeSink(MoveTemp(Completion)), this));
+		return Future;
+	}
+
+	void CancelReadbacks()
+	{
+		bUnloading = true;
+		UE::Renderer::Requests::Readback::Cancel(INVTEXT("The ImageWriteQueue module was unloaded."), this);
+	}
+
+	TSharedPtr<FImageWriteQueue, ESPMode::ThreadSafe> Queue;
+
+	/** Game thread. */
+	bool bUnloading = false;
 };
 
 IMPLEMENT_MODULE(FImageWriteQueueModule, ImageWriteQueue)

@@ -57,8 +57,15 @@ float3 EncodeDisplayColor(float3 Color)
 	return Color;
 }
 
+// Converts linear Rec.709 color to the primaries and scale of the decoded display color, with 1.0 shown at WhiteNits on HDR
+// output devices.
+float3 LinearRec709ToDisplayLinear(float3 Color, float WhiteNits)
+{
+	return DisplayColorEncoding == DISPLAY_COLOR_ENCODING_OUTPUT_DEVICE ? LinearRec709ToOutputDeviceLinear(Color, OutputDevice, OutputGamut, WhiteNits) : Color;
+}
+
 // Converts linear Rec.709 color, where 1.0 is SDR reference white, to the primaries and scale of the decoded display color.
 float3 LinearRec709ToDisplayLinear(float3 Color)
 {
-	return DisplayColorEncoding == DISPLAY_COLOR_ENCODING_OUTPUT_DEVICE ? LinearRec709ToOutputDeviceLinear(Color, OutputDevice, OutputGamut, UILuminance) : Color;
+	return LinearRec709ToDisplayLinear(Color, UILuminance);
 }

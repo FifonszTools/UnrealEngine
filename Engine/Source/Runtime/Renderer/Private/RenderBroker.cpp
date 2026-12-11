@@ -10,6 +10,7 @@
 #include "RenderGraphBuilder.h"
 #include "RenderGraphUtils.h"
 #include "RHIStaticStates.h"
+#include "RenderResponseReadback.h"
 #include "SceneRendering.h"
 #include "ScreenPass.h"
 #include "ShaderParameterStruct.h"
@@ -218,6 +219,7 @@ namespace UE::Renderer::Requests
 
 		FPendingResponse Response;
 		Response.FrameNumber = ViewFamily.FrameCounter;
+		Response.PrimaryOutput = Slot.PrimaryOutput;
 		Response.RequestParameters = Served.Request->Parameters;
 		return Response;
 	}
@@ -1065,6 +1067,15 @@ namespace UE::Renderer::Requests
 		// Pending responses hold graph resources, so Finish must run in the graph they're built in.
 		ensureMsgf(!AnswerGraphBuilder || AnswerGraphBuilder == &GraphBuilder, TEXT("%s is answered in a different graph than the render's other requests."), *Request.Endpoint.ToString());
 		AnswerGraphBuilder = &GraphBuilder;
+		Slot.AnswerGPUMask = GraphBuilder.RHICmdList.GetGPUMask();
+
+		// In a scope wider than the view's, e.g. AllViewsGPUMask, the passes also ran on GPUs that didn't render the view, from stale
+		// copies of its inputs. The response is valid on the GPUs that rendered the view.
+		const FSceneView* View = ViewFamily.Views.IsValidIndex(Request.ViewIndex) ? ViewFamily.Views[Request.ViewIndex] : nullptr;
+		if (View && View->bIsViewInfo && Slot.AnswerGPUMask.Intersects(View->GPUMask))
+		{
+			Slot.AnswerGPUMask &= View->GPUMask;
+		}
 
 		FPendingResponse Answer = MakePendingResponse(Slot);
 		Answer.ResultCode = Response.ResultCode;
@@ -1431,6 +1442,169 @@ namespace UE::Renderer::Requests
 		return nullptr;
 	}
 
+#if WITH_MGPU
+	BEGIN_SHADER_PARAMETER_STRUCT(FResponseTransferParameters, )
+		RDG_TEXTURE_ACCESS_ARRAY(Textures)
+		RDG_BUFFER_ACCESS_ARRAY(Buffers)
+	END_SHADER_PARAMETER_STRUCT()
+
+	/**
+	 * Copies a response's resources from the first GPU of SourceGPUMask, which wrote them, to the GPUs of DestGPUMask it doesn't contain.
+	 * Returns false, adding nothing, if a resource isn't allocated on all of those GPUs, so their contents can't be the response's.
+	 */
+	static bool AddResponseTransferPass(FRDGBuilder& GraphBuilder, const FPendingResponse& Response, FRHIGPUMask SourceGPUMask, FRHIGPUMask DestGPUMask)
+	{
+		TArray<uint32, TInlineAllocator<2>> DestGPUIndices;
+		for (const uint32 GPUIndex : DestGPUMask)
+		{
+			if (!SourceGPUMask.Contains(GPUIndex))
+			{
+				DestGPUIndices.Add(GPUIndex);
+			}
+		}
+		if (DestGPUIndices.IsEmpty() || (Response.Textures.IsEmpty() && Response.Buffers.IsEmpty()))
+		{
+			return true;
+		}
+
+		const uint32 SourceGPUIndex = SourceGPUMask.GetFirstIndex();
+		auto IsOnBothGPUs = [SourceGPUIndex, DestGPUMask](FRHIGPUMask ResourceGPUMask, const TCHAR* Name)
+		{
+			return ensureMsgf(ResourceGPUMask.Contains(SourceGPUIndex) && ResourceGPUMask.ContainsAll(DestGPUMask),
+				TEXT("Response resource %s isn't allocated on GPU%u and the GPUs it's transferred to, so it can't be transferred."), Name, SourceGPUIndex);
+		};
+
+		// Of a 2D texture, only the viewport of mip 0 is transferred, which the response wrote, so the rest of a shared or client
+		// texture keeps its GPU0 contents. An empty rect transfers the whole resource: other textures, which a transfer rect
+		// can't describe, and the renderer's own mipmapped textures, which only the response wrote.
+		TArray<FIntRect, TInlineAllocator<2>> TextureRects;
+		for (const FPendingResponseTexture& Texture : Response.Textures)
+		{
+			// RegisterExternalTexture rebuilds the RDG desc from the pooled render target's, which loses the RHI texture's GPU mask.
+			const FRDGTextureDesc& Desc = Texture.Texture->Desc;
+			const FRHIGPUMask TextureGPUMask = Texture.Texture->IsExternal() ? Texture.Texture->GetRHIUnchecked()->GetDesc().GPUMask : Desc.GPUMask;
+			if (!IsOnBothGPUs(TextureGPUMask, Texture.Texture->Name))
+			{
+				return false;
+			}
+
+			FIntRect Rect;
+			if (Desc.IsTexture2D() && !Desc.IsTextureArray() && !(Texture.bRendererOwned && Desc.NumMips > 1))
+			{
+				const FIntRect FullRect(FIntPoint::ZeroValue, Desc.Extent);
+				Rect = Texture.Transform.Viewport.IsEmpty() ? FullRect : Texture.Transform.Viewport;
+
+				// Copy regions of block-compressed textures are whole blocks, or end at the texture's edge. Rounding out also transfers the
+				// texels sharing a block with the viewport.
+				const FIntPoint BlockSize(GPixelFormats[Desc.Format].BlockSizeX, GPixelFormats[Desc.Format].BlockSizeY);
+				if (BlockSize != FIntPoint(1, 1))
+				{
+					Rect.Min = FIntPoint(AlignDown(Rect.Min.X, BlockSize.X), AlignDown(Rect.Min.Y, BlockSize.Y));
+					Rect.Max = FIntPoint(FMath::Min(Align(Rect.Max.X, BlockSize.X), Desc.Extent.X), FMath::Min(Align(Rect.Max.Y, BlockSize.Y), Desc.Extent.Y));
+				}
+
+				// D3D12 copies depth-stencil and multisampled textures only as whole subresources, without a region.
+				if (IsDepthOrStencilFormat(Desc.Format) || Desc.NumSamples > 1)
+				{
+					const bool bWholeResource = Texture.bRendererOwned || (Rect == FullRect && Desc.NumMips == 1);
+					if (!ensureMsgf(bWholeResource, TEXT("Response texture %s is depth-stencil or multisampled, so it can only be transferred whole, but the response covers part of it."), Texture.Texture->Name))
+					{
+						return false;
+					}
+					Rect = FIntRect();
+				}
+			}
+			TextureRects.Add(Rect);
+		}
+		// The RDG buffer desc has no GPU mask: buffers RDG allocates are on all GPUs, except NNE ones, which D3D12 allocates on GPU0 only.
+		// Registered buffers are checked by their RHI buffer.
+		for (const FPendingResponseBuffer& Buffer : Response.Buffers)
+		{
+			FRHIGPUMask BufferGPUMask = FRHIGPUMask::All();
+			if (Buffer.Buffer->IsExternal())
+			{
+				BufferGPUMask = Buffer.Buffer->GetRHIUnchecked()->GetDesc().GPUMask;
+			}
+			else if (EnumHasAnyFlags(Buffer.Buffer->Desc.Usage, EBufferUsageFlags::NNE))
+			{
+				BufferGPUMask = FRHIGPUMask::GPU0();
+			}
+			if (!IsOnBothGPUs(BufferGPUMask, Buffer.Buffer->Name))
+			{
+				return false;
+			}
+		}
+
+		FResponseTransferParameters* PassParameters = GraphBuilder.AllocParameters<FResponseTransferParameters>();
+		for (const FPendingResponseTexture& Texture : Response.Textures)
+		{
+			PassParameters->Textures.Emplace(Texture.Texture, ERHIAccess::CopySrc);
+		}
+		for (const FPendingResponseBuffer& Buffer : Response.Buffers)
+		{
+			PassParameters->Buffers.Emplace(Buffer.Buffer, ERHIAccess::CopySrc);
+		}
+
+		RDG_GPU_MASK_SCOPE(GraphBuilder, FRHIGPUMask::All());
+		GraphBuilder.AddPass(
+			RDG_EVENT_NAME("RenderResponseTransfer"),
+			PassParameters,
+			ERDGPassFlags::Copy | ERDGPassFlags::NeverCull,
+			[PassParameters, TextureRects = MoveTemp(TextureRects), SourceGPUIndex, DestGPUIndices = MoveTemp(DestGPUIndices)](FRHICommandList& RHICmdList)
+		{
+			TArray<FTransferResourceParams, TInlineAllocator<2>> TransferParams;
+			for (const uint32 DestGPUIndex : DestGPUIndices)
+			{
+				for (int32 TextureIndex = 0; TextureIndex < PassParameters->Textures.Num(); ++TextureIndex)
+				{
+					FRHITexture* Texture = PassParameters->Textures[TextureIndex]->GetRHI();
+					const FIntRect& Rect = TextureRects[TextureIndex];
+					if (Rect.IsEmpty())
+					{
+						TransferParams.Emplace(Texture, SourceGPUIndex, DestGPUIndex, true, true);
+					}
+					else
+					{
+						// Not SetRect, which turns a full-extent rect into a whole-resource transfer, including the other mips.
+						TransferParams.Emplace(Texture, Rect, SourceGPUIndex, DestGPUIndex, true, true);
+					}
+				}
+				for (const FRDGBufferAccess& Buffer : PassParameters->Buffers)
+				{
+					TransferParams.Emplace(Buffer->GetRHI(), SourceGPUIndex, DestGPUIndex, true, true);
+				}
+			}
+			RHICmdList.TransferResources(TransferParams);
+		});
+		return true;
+	}
+#endif
+
+	void FBroker::TransferPendingResponses(FRDGBuilder& GraphBuilder, int32 ViewIndex, FRHIGPUMask DestGPUMask)
+	{
+#if WITH_MGPU
+		check(IsInRenderingThread());
+
+		for (FSlot& Slot : Slots)
+		{
+			// Limited slots share the served slot's resources, which that slot transfers. Exported responses are transferred by Finish.
+			if (Slot.Request->ViewIndex != ViewIndex || Slot.State != ESlotState::Answered || IsError(Slot.Response.ResultCode)
+				|| Private::HasResponsePool(*Slot.Request))
+			{
+				continue;
+			}
+
+			if (!AddResponseTransferPass(GraphBuilder, Slot.Response, Slot.AnswerGPUMask, DestGPUMask))
+			{
+				Slot.Response.ResultCode = EResultCode::InternalError;
+				Slot.Response.Reason = INVTEXT("A response resource isn't allocated on the GPUs it's read on.");
+				Slot.Response.Textures.Reset();
+				Slot.Response.Buffers.Reset();
+			}
+		}
+#endif
+	}
+
 	void FBroker::Finish(FRDGBuilder& GraphBuilder)
 	{
 		check(IsInRenderingThread());
@@ -1487,8 +1661,20 @@ namespace UE::Renderer::Requests
 			// Keep failed outputs charged through graph execution and response retirement.
 			Response.OutputReservation = MoveTemp(Slot.OutputReservation);
 			Response.FrameNumber = Slot.Response.FrameNumber;
+#if WITH_MGPU
+			if (!AddResponseTransferPass(GraphBuilder, Slot.Response, Slot.AnswerGPUMask, FRHIGPUMask::GPU0()))
+			{
+				// The pool's textures go back to the client unused below.
+				Slot.Response.ResultCode = EResultCode::InternalError;
+				Slot.Response.Reason = INVTEXT("A response resource isn't allocated on GPU0, which exported responses are read from.");
+				Slot.Response.Textures.Reset();
+				Slot.Response.Buffers.Reset();
+				Slot.UsedPoolTextures.Reset();
+			}
+#endif
 			Response.ResultCode = Slot.Response.ResultCode;
 			Response.Reason = Slot.Response.Reason;
+			Response.PrimaryOutput = Slot.Response.PrimaryOutput;
 			Response.Data = Slot.Response.Data;
 			Response.RequestParameters = Slot.Response.RequestParameters;
 
@@ -1496,6 +1682,8 @@ namespace UE::Renderer::Requests
 			for (const FPendingResponseTexture& Texture : Slot.Response.Textures)
 			{
 				Response.Textures.Add({ Texture.Name, GraphBuilder.ConvertToExternalTexture(Texture.Texture), Texture.Transform, Texture.bRendererOwned });
+				// Overrides a producer's extraction access: later graphs pick up the tracked access, but clients reading outside one can't.
+				GraphBuilder.SetTextureAccessFinal(Texture.Texture, ERHIAccess::SRVMask);
 			}
 			for (const FPendingResponseBuffer& Buffer : Slot.Response.Buffers)
 			{
@@ -1526,6 +1714,9 @@ namespace UE::Renderer::Requests
 					Private::EnqueueResponse(*Entry.Key, MoveTemp(Entry.Value));
 				}
 			});
+
+			// After the callback above queued the responses.
+			Readback::ProcessResponses(GraphBuilder);
 		}
 
 #if UE_WITH_RENDER_ENDPOINT_DISCOVERY

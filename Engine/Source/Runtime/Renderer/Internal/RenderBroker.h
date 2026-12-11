@@ -169,6 +169,13 @@ namespace UE::Renderer::Requests
 		 */
 		const FPendingResponse* GetPendingResponse(const FRequest& Request) const;
 
+		/**
+		 * In a multi-GPU context, this copies the resources of responses that are only answered in the graph to the GPUs of DestGPUMask they weren't
+		 * written on, so they can be read there before Finish, e.g. when compositing onto a render target on another GPU. A response
+		 * whose resources aren't allocated on those GPUs fails with InternalError instead.
+		 */
+		void TransferPendingResponses(FRDGBuilder& GraphBuilder, int32 ViewIndex, FRHIGPUMask DestGPUMask);
+
 		bool HasRequestForEndpointStartingWith(FStringView Prefix) const;
 
 		/** True if there is an unanswered request for the endpoint. */
@@ -241,6 +248,12 @@ namespace UE::Renderer::Requests
 			TSharedPtr<FOutputResourceReservation, ESPMode::ThreadSafe> OutputReservation;
 			/** MapOutputTexture already charged these allocations before Respond exports them. */
 			TArray<FRDGTextureRef, TInlineAllocator<1>> ChargedMappedTextures;
+
+			/**
+			 * The GPUs holding the response's resources: the GPU mask it was answered in, which wrote them, narrowed to the view's GPUs.
+			 * Endpoints answer in the scope of the passes producing them.
+			 */
+			FRHIGPUMask AnswerGPUMask = FRHIGPUMask::GPU0();
 
 			/** For a limited slot, the slot that was served. */
 			int32 ServedSlot = INDEX_NONE;

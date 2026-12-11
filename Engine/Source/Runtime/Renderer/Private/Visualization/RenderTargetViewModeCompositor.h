@@ -19,7 +19,7 @@ class FCanvas;
 class FRDGBuilder;
 class FSceneRenderer;
 class FViewInfo;
-enum class EDisplayCompositeFlags : uint8;
+enum class EDisplayCompositeFlags : uint16;
 
 namespace UE::Renderer::ViewModes
 {

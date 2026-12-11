@@ -388,7 +388,7 @@ static float GetOutputMaxLuminance(const FSceneViewFamily& Family, bool bIsHDR)
 		Family.RenderTargetMaximumLuminanceInNits;
 }
 
-FTonemapperOutputDeviceParameters GetTonemapperOutputDeviceParameters(const FSceneViewFamily& Family)
+static FTonemapperOutputDeviceParameters GetOutputDeviceParameters(const FSceneViewFamily& Family, bool bTonemapperOutput)
 {
 	EDisplayOutputFormat OutputDeviceValue;
 	bool bIsHDR = false;
@@ -407,7 +407,7 @@ FTonemapperOutputDeviceParameters GetTonemapperOutputDeviceParameters(const FSce
 		bIsHDR = Family.RenderTarget->GetSceneHDREnabled();
 	}
 
-	const bool bSDRSceneInHDROutput = bIsHDR && IsSDRSceneInHDROutput(Family);
+	const bool bSDRSceneInHDROutput = bTonemapperOutput && bIsHDR && IsSDRSceneInHDROutput(Family);
 	if (bSDRSceneInHDROutput)
 	{
 		OutputDeviceValue = EDisplayOutputFormat::SDR_sRGB;
@@ -427,7 +427,9 @@ FTonemapperOutputDeviceParameters GetTonemapperOutputDeviceParameters(const FSce
 		OutputDeviceValue = EDisplayOutputFormat::SDR_ExplicitGammaMapping;
 	}
 
-	const EDisplayColorGamut OutputGamut = bSDRSceneInHDROutput ? EDisplayColorGamut::sRGB_D65 : Family.RenderTarget->GetDisplayColorGamut();
+	// SDRSceneToHDR writes scRGB in Rec.709 primaries, unlike the tonemapper's HDR output, which is in the display gamut.
+	const bool bSDRSceneInScRGBOutput = !bTonemapperOutput && OutputDeviceValue == EDisplayOutputFormat::HDR_scRGB && IsSDRSceneInHDROutput(Family);
+	const EDisplayColorGamut OutputGamut = (bSDRSceneInHDROutput || bSDRSceneInScRGBOutput) ? EDisplayColorGamut::sRGB_D65 : Family.RenderTarget->GetDisplayColorGamut();
 
 	const bool bOutputDeviceIsHDR =
 		OutputDeviceValue == EDisplayOutputFormat::HDR_ST2084 ||
@@ -447,6 +449,16 @@ FTonemapperOutputDeviceParameters GetTonemapperOutputDeviceParameters(const FSce
 	Parameters.OutputMaxLuminance = bSDRSceneInHDROutput ? UE_BT1886_WHITE_NITS : GetOutputMaxLuminance(Family, bIsHDR);
 	Parameters.bOutputDeviceIsHDR = bOutputDeviceIsHDR ? 1 : 0;
 	return Parameters;
+}
+
+FTonemapperOutputDeviceParameters GetTonemapperOutputDeviceParameters(const FSceneViewFamily& Family)
+{
+	return GetOutputDeviceParameters(Family, true);
+}
+
+FTonemapperOutputDeviceParameters GetDisplayOutputDeviceParameters(const FSceneViewFamily& Family)
+{
+	return GetOutputDeviceParameters(Family, false);
 }
 
 BEGIN_SHADER_PARAMETER_STRUCT(FFilmGrainParameters, )
@@ -1506,6 +1518,11 @@ public:
 
 IMPLEMENT_GLOBAL_SHADER(FSDRSceneToHDRPS, "/Engine/Private/PostProcessSDRSceneToHDR.usf", "MainPS", SF_Pixel);
 
+float GetSDRSceneToHDRPaperWhiteNits(const FViewInfo& View)
+{
+	return FMath::Min(View.Family->RenderTargetHDRPaperWhiteInNits, GetOutputMaxLuminance(*View.Family, true));
+}
+
 FScreenPassTexture AddSDRSceneToHDRPass(FRDGBuilder& GraphBuilder, const FViewInfo& View, const FSDRSceneToHDRInputs& Inputs)
 {
 	check(Inputs.SceneColor.IsValid());
@@ -1521,7 +1538,7 @@ FScreenPassTexture AddSDRSceneToHDRPass(FRDGBuilder& GraphBuilder, const FViewIn
 	PassParameters->SvPositionToInputTextureUV = (
 		FScreenTransform::ChangeTextureBasisFromTo(FScreenPassTextureViewport(Output), FScreenTransform::ETextureBasis::TexelPosition, FScreenTransform::ETextureBasis::ViewportUV) *
 		FScreenTransform::ChangeTextureBasisFromTo(FScreenPassTextureViewport(Inputs.SceneColor), FScreenTransform::ETextureBasis::ViewportUV, FScreenTransform::ETextureBasis::TextureUV));
-	PassParameters->PaperWhiteNits = FMath::Min(View.Family->RenderTargetHDRPaperWhiteInNits, GetOutputMaxLuminance(*View.Family, true));
+	PassParameters->PaperWhiteNits = GetSDRSceneToHDRPaperWhiteNits(View);
 	PassParameters->OutputGamut = static_cast<uint32>(View.Family->RenderTarget->GetDisplayColorGamut());
 	PassParameters->bOutputScRGB = View.Family->RenderTarget->GetDisplayOutputFormat() == EDisplayOutputFormat::HDR_scRGB ? 1 : 0;
 	PassParameters->RenderTargets[0] = Output.GetRenderTargetBinding();
@@ -1582,7 +1599,7 @@ static FScreenTransform GetSvPositionToTextureUV(const FScreenPassRenderTarget& 
 		FScreenTransform::ChangeTextureBasisFromTo(FScreenPassTextureViewport(Input), FScreenTransform::ETextureBasis::ViewportUV, FScreenTransform::ETextureBasis::TextureUV);
 }
 
-static float GetAfterTonemapMaterialsPaperWhiteNits(const FViewInfo& View)
+float GetAfterTonemapMaterialsPaperWhiteNits(const FViewInfo& View)
 {
 	return FMath::Min(View.Family->RenderTarget->GetHDRPaperWhiteInNits(), GetOutputMaxLuminance(*View.Family, true));
 }

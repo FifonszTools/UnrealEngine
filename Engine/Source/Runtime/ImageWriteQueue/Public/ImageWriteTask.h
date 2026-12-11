@@ -45,22 +45,27 @@ public:
 	virtual void OnAbandoned() = 0;
 };
 
-class FImageWriteTask
-	: public IImageWriteTaskBase
+/** Where and how an FImageWriteTask writes its image file. */
+struct FImageWriteTaskOptions
 {
-public:
-
 	/** The filename to write to */
 	FString Filename;
 
 	/** The desired image format to write out */
-	EImageFormat Format;
+	EImageFormat Format = EImageFormat::BMP;
 
 	/** A compression quality setting specific to the desired image format */
-	int32 CompressionQuality;
+	int32 CompressionQuality = (int32)EImageCompressionQuality::Default;
 
 	/** True if this task is allowed to overwrite an existing file, false otherwise. */
-	bool bOverwriteFile;
+	bool bOverwriteFile = true;
+};
+
+class FImageWriteTask
+	: public IImageWriteTaskBase
+	, public FImageWriteTaskOptions
+{
+public:
 
 	/** A function to invoke on the game thread when the task has completed */
 	TFunction<void(bool)> OnCompleted;
@@ -71,10 +76,10 @@ public:
 	/** Array of preprocessors to apply serially to the pixel data when this task is executed. */
 	TArray<FPixelPreProcessor> PixelPreProcessors;
 
-	FImageWriteTask()
-		: Format(EImageFormat::BMP)
-		, CompressionQuality((int32)EImageCompressionQuality::Default)
-		, bOverwriteFile(true)
+	FImageWriteTask() = default;
+
+	explicit FImageWriteTask(const FImageWriteTaskOptions& InOptions)
+		: FImageWriteTaskOptions(InOptions)
 	{}
 
 public:

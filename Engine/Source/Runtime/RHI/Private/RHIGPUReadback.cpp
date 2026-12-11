@@ -154,8 +154,10 @@ void FRHIGPUTextureReadback::EnqueueCopy(FRHICommandList& RHICmdList, FRHITextur
 
 				FString FenceName = Fence->GetFName().ToString();
 
+				// Only mip 0 is copied, and a cropped extent can be too small for the source's mip count.
 				FRHITextureCreateDesc Desc = FRHITextureCreateDesc(SourceTexture->GetDesc(), ERHIAccess::CopyDest, *FenceName)
 					.SetExtent(StagingTextureSize.X, StagingTextureSize.Y)
+					.SetNumMips(1)
 					.SetFlags(ETextureCreateFlags::CPUReadback | ETextureCreateFlags::HideInVisualizeTexture);
 
 				if (GRHIGlobals.SupportLinearTextureVolumeFormat)

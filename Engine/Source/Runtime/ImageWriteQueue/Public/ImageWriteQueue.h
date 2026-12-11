@@ -11,11 +11,19 @@
 #include "Misc/CoreDefines.h"
 #include "Modules/ModuleInterface.h"
 #include "Templates/Function.h"
+#include "Templates/SharedPointer.h"
 #include "Templates/UniquePtr.h"
+#include "UObject/NameTypes.h"
 
 DECLARE_LOG_CATEGORY_EXTERN(LogImageWriteQueue, Warning, Warning);
 
 class IImageWriteTaskBase;
+struct FImagePixelPipe;
+
+namespace UE::Renderer::Requests
+{
+	class FRequest;
+}
 
 /**
  * Public interface for an asynchronous queue of work dedicated to writing images to disk
@@ -68,4 +76,22 @@ public:
 	 * Access a global queue of image writing tasks
 	 */
 	virtual IImageWriteQueue& GetWriteQueue() = 0;
+
+	/**
+	 * Reads back Output of the request's next response, and writes the pixels to a file.
+	 * Call on game thread. 
+	 * The returned future is set once the file is written, false if the readback or write failed.
+	 * It may be set on a write thread before the queue retires the write, so its continuations must not wait on the queue (CreateFence, BeginShutdown).
+	 * Encoding is the transfer function of the read back color values, Linear or sRGB, see AddPipeReadback.
+	 */
+	virtual TFuture<bool> AddFileReadback(const TSharedRef<const UE::Renderer::Requests::FRequest>& Request, FName Output, const FImageWriteTaskOptions& Options, EGammaSpace Encoding) = 0;
+
+	/**
+	 * Reads back Output of the request's next response, and pushes the pixels into Pipe. 
+	 * Call on game thread. 
+	 * The returned future is set to whether the pixels were pushed.
+	 * Encoding is the transfer function of the read back color values. 
+	 * 8-bit pixels are pushed as FColor with that encoding; others as linear float pixels, decoding sRGB values.
+	 */
+	virtual TFuture<bool> AddPipeReadback(const TSharedRef<const UE::Renderer::Requests::FRequest>& Request, FName Output, const TSharedRef<FImagePixelPipe, ESPMode::ThreadSafe>& Pipe, EGammaSpace Encoding) = 0;
 };

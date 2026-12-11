@@ -7,6 +7,7 @@
 #include "PixelShaderUtils.h"
 #include "PostProcess/PostProcessCombineLUTs.h"
 #include "PostProcess/PostProcessing.h" // IsPostProcessingWithAlphaChannelSupported
+#include "PostProcess/PostProcessTonemap.h"
 #include "SceneRendering.h"
 #include "SceneTextureParameters.h"
 #include "SystemTextures.h"
@@ -14,7 +15,8 @@
 FDisplayEncodingParameters GetDisplayEncodingParameters(const FViewInfo& View, EDisplayColorEncoding Encoding)
 {
 	FDisplayEncodingParameters Parameters;
-	Parameters.OutputDevice = GetTonemapperOutputDeviceParameters(*View.Family);
+	// The composites draw onto the image after post processing, so after any SDR scene was converted to HDR.
+	Parameters.OutputDevice = GetDisplayOutputDeviceParameters(*View.Family);
 	Parameters.TonemappingSDRInvEOTF = GetTonemappingSDRInvEOTF(View.FinalPostProcessSettings);
 	Parameters.bDisplayGammaAdjusted = DoesTonemapperApplyDisplayGammaAdjustment(View.FinalPostProcessSettings);
 	Parameters.DisplayColorEncoding = static_cast<uint32>(Encoding);
@@ -30,9 +32,9 @@ public:
 	SHADER_USE_PARAMETER_STRUCT(FDisplayCompositePS, FGlobalShader);
 
 	/** Flags the pass derives itself, in the bits above EDisplayCompositeFlags. */
-	static constexpr uint32 FlagHasBackground = 1u << 8;
-	static constexpr uint32 FlagProcessAlpha = 1u << 9;
-	static_assert(sizeof(EDisplayCompositeFlags) == 1, "The derived flags must not overlap EDisplayCompositeFlags.");
+	static constexpr uint32 FlagHasBackground = 1u << 16;
+	static constexpr uint32 FlagProcessAlpha = 1u << 17;
+	static_assert(sizeof(EDisplayCompositeFlags) == 2, "The derived flags must not overlap EDisplayCompositeFlags.");
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER_RDG_TEXTURE(Texture2D, BackgroundTexture)
@@ -47,6 +49,7 @@ public:
 		SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<float4>, EyeAdaptationBuffer)
 		SHADER_PARAMETER(float, OneOverPreExposure)
 		SHADER_PARAMETER(float, SceneReferredPeakLuminance)
+		SHADER_PARAMETER(float, ForegroundWhiteNits)
 		SHADER_PARAMETER(float, OpaqueAlpha)
 		SHADER_PARAMETER_STRUCT_INCLUDE(FDisplayEncodingParameters, DisplayEncoding)
 		RENDER_TARGET_BINDING_SLOTS()
@@ -62,6 +65,8 @@ public:
 		OutEnvironment.SetDefine(TEXT("DISPLAY_COMPOSITE_FLAG_DISPLAY_GAMMA"), uint32(EDisplayCompositeFlags::DisplayGamma));
 		OutEnvironment.SetDefine(TEXT("DISPLAY_COMPOSITE_FLAG_OUTPUT_DEVICE"), uint32(EDisplayCompositeFlags::OutputDevice));
 		OutEnvironment.SetDefine(TEXT("DISPLAY_COMPOSITE_FLAG_SCENE_REFERRED"), uint32(EDisplayCompositeFlags::SceneReferred));
+		OutEnvironment.SetDefine(TEXT("DISPLAY_COMPOSITE_FLAG_EXTENDED_SRGB"), uint32(EDisplayCompositeFlags::ExtendedSRGB));
+		OutEnvironment.SetDefine(TEXT("DISPLAY_COMPOSITE_FLAG_BT1886"), uint32(EDisplayCompositeFlags::BT1886));
 		OutEnvironment.SetDefine(TEXT("DISPLAY_COMPOSITE_FLAG_HAS_BACKGROUND"), FlagHasBackground);
 		OutEnvironment.SetDefine(TEXT("DISPLAY_COMPOSITE_FLAG_PROCESS_ALPHA"), FlagProcessAlpha);
 	}
@@ -82,7 +87,7 @@ void AddDisplayCompositePass(
 {
 	check(Foreground.IsValid() && Output.IsValid());
 	check(!EnumHasAnyFlags(Flags, EDisplayCompositeFlags::SceneReferred)
-		|| (!EnumHasAnyFlags(Flags, EDisplayCompositeFlags::SRGB | EDisplayCompositeFlags::DisplayGamma | EDisplayCompositeFlags::OutputDevice) && PreExposure > 0.0f));
+		|| (!EnumHasAnyFlags(Flags, EDisplayCompositeFlags::SRGB | EDisplayCompositeFlags::ExtendedSRGB | EDisplayCompositeFlags::BT1886 | EDisplayCompositeFlags::DisplayGamma | EDisplayCompositeFlags::OutputDevice) && PreExposure > 0.0f));
 	check(!Background.IsValid() || Background.ViewRect.Size() == Output.ViewRect.Size());
 
 	const FIntPoint OutputSize = Output.ViewRect.Size();
@@ -139,9 +144,20 @@ void AddDisplayCompositePass(
 	PassParameters->OneOverPreExposure = 1.0f / PreExposure;
 	// The tone scale takes the peak in nits of 100 nit white, while the composite shows 1.0 at UILuminance on HDR output devices.
 	const bool bOutputIsHDR = OutputEncoding == EDisplayColorEncoding::OutputDevice && PassParameters->DisplayEncoding.OutputDevice.bOutputDeviceIsHDR;
+	// UILuminance is 0 with r.HDR.UI.Level 0, which the clamp maps to the highest peak.
 	PassParameters->SceneReferredPeakLuminance = bOutputIsHDR
-		? FMath::Clamp(100.0f * PassParameters->DisplayEncoding.OutputDevice.OutputMaxLuminance / PassParameters->DisplayEncoding.UILuminance, 100.0f, 10000.0f)
+		? FMath::Clamp(100.0f * PassParameters->DisplayEncoding.OutputDevice.OutputMaxLuminance / FMath::Max(PassParameters->DisplayEncoding.UILuminance, UE_SMALL_NUMBER), 100.0f, 10000.0f)
 		: 100.0f;
+	// Extended sRGB and BT.1886 are SDR-referred: 1.0 is paper white, which their HDR conversion maps to its own luminance.
+	PassParameters->ForegroundWhiteNits = PassParameters->DisplayEncoding.UILuminance;
+	if (bOutputIsHDR && EnumHasAnyFlags(Flags, EDisplayCompositeFlags::ExtendedSRGB))
+	{
+		PassParameters->ForegroundWhiteNits = GetAfterTonemapMaterialsPaperWhiteNits(View);
+	}
+	else if (bOutputIsHDR && EnumHasAnyFlags(Flags, EDisplayCompositeFlags::BT1886))
+	{
+		PassParameters->ForegroundWhiteNits = GetSDRSceneToHDRPaperWhiteNits(View);
+	}
 	PassParameters->RenderTargets[0] = FRenderTargetBinding(Output.Texture, ERenderTargetLoadAction::ELoad);
 
 	TShaderMapRef<FDisplayCompositePS> PixelShader(View.ShaderMap);

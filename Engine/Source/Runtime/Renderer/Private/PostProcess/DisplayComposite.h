@@ -24,7 +24,7 @@ END_SHADER_PARAMETER_STRUCT()
 FDisplayEncodingParameters GetDisplayEncodingParameters(const FViewInfo& View, EDisplayColorEncoding Encoding);
 
 /** How AddDisplayCompositePass reads the foreground. */
-enum class EDisplayCompositeFlags : uint8
+enum class EDisplayCompositeFlags : uint16
 {
 	/** Linear premultiplied color (Rec.709 primaries, 1.0 = SDR reference white), coverage in alpha, like the authoring overlay. */
 	None = 0,
@@ -61,6 +61,19 @@ enum class EDisplayCompositeFlags : uint8
 	 * other artistic settings don't apply, so the visualization doesn't depend on them. Applied after filtering.
 	 */
 	SceneReferred = 1 << 6,
+
+	/**
+	 * Color holds extended sRGB values: sRGB encoded with paper white at 1.0, keeping values above it and below 0 (mirrored around 0), e.g.
+	 * SDR-referred color that's converted to HDR later. Unlike SRGB, which clamps to [0, 1]. On HDR output devices, 1.0 shows at the paper
+	 * white of that conversion (GetAfterTonemapMaterialsPaperWhiteNits), not UILuminance.
+	 */
+	ExtendedSRGB = 1 << 7,
+
+	/**
+	 * Color holds BT.1886 values: gamma 2.4 with paper white at 1.0, clipped to [0, 1], e.g. SDR scene color that's converted to HDR later
+	 * (r.HDR.Display.SDRScene). On HDR output devices, 1.0 shows at the paper white of that conversion (GetSDRSceneToHDRPaperWhiteNits).
+	 */
+	BT1886 = 1 << 8,
 };
 ENUM_CLASS_FLAGS(EDisplayCompositeFlags);
 
