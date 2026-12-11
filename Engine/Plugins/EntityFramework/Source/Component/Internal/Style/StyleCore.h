@@ -76,6 +76,25 @@ COMPONENT_API void FindImplementers(TConstArrayView<const verse::entity*> Entiti
 	TArrayView<const UObject*> OutImplementers);
 
 /**
+ * FindImplementers that skips the implementers Accept rejects: for each of Entities, the nearest implementer of StyleType
+ * that Accept takes, for the Verse code at CallerPath. Owner is the entity whose cascade objects hold Implementer.
+ * A rejected implementer does not end the cascade: the search goes on after it among Owner's objects, then at Owner's
+ * parent. A style scope that keeps StyleType out still ends it, whatever Accept says.
+ * Accept must be pure for the duration of the call, giving the same answer for the same arguments without side effects:
+ * results are memoized for the call, so one answer serves every entity whose cascade reaches that implementer. Like the
+ * subtree visitor, it may run style queries but must not change entities or components or collect garbage.
+ */
+COMPONENT_API void FindImplementers(TConstArrayView<const verse::entity*> Entities,
+	const UE::Core::FWeakVersePath& CallerPath, const UClass* StyleType,
+	TFunctionRef<bool(const verse::entity& Owner, const UObject* Implementer)> Accept,
+	TArrayView<const UObject*> OutImplementers);
+
+/** FindImplementers with Accept for native code, which sees every component. */
+COMPONENT_API void FindImplementers(TConstArrayView<const verse::entity*> Entities, const UClass* StyleType,
+	TFunctionRef<bool(const verse::entity& Owner, const UObject* Implementer)> Accept,
+	TArrayView<const UObject*> OutImplementers);
+
+/**
  * Calls Visitor with Root and each of its descendants, parents before their children, and the entity's nearest
  * implementer of StyleType as FindImplementers finds it for the Verse code at CallerPath, or null. The effective-style
  * merger is not applied. Each level of the subtree and of Root's ancestors is checked at most once per call, so a
@@ -93,6 +112,19 @@ COMPONENT_API void ForEachImplementerInSubtree(const verse::entity& Root, const 
 
 /** ForEachImplementerInSubtree for native code, which sees every component as the path-free CollectCascadeObjects does. */
 COMPONENT_API void ForEachImplementerInSubtree(const verse::entity& Root, const UClass* StyleType,
+	TFunctionRef<void(const verse::entity&, const UObject*)> Visitor);
+
+/**
+ * ForEachImplementerInSubtree that passes Visitor the nearest implementer Accept takes, as the FindImplementers overload
+ * with Accept finds it, for the Verse code at CallerPath. Accept is held to the same rules as there.
+ */
+COMPONENT_API void ForEachImplementerInSubtree(const verse::entity& Root, const UE::Core::FWeakVersePath& CallerPath,
+	const UClass* StyleType, TFunctionRef<bool(const verse::entity& Owner, const UObject* Implementer)> Accept,
+	TFunctionRef<void(const verse::entity&, const UObject*)> Visitor);
+
+/** ForEachImplementerInSubtree with Accept for native code, which sees every component. */
+COMPONENT_API void ForEachImplementerInSubtree(const verse::entity& Root, const UClass* StyleType,
+	TFunctionRef<bool(const verse::entity& Owner, const UObject* Implementer)> Accept,
 	TFunctionRef<void(const verse::entity&, const UObject*)> Visitor);
 
 /**

@@ -11,6 +11,7 @@
 #include "Algo/Sort.h"
 #include "AutoRTFM.h"
 #include "Containers/Map.h"
+#include "Containers/Set.h"
 #include "Entity.h"
 #include "EntityTestUtils.h"
 #include "Misc/Optional.h"
@@ -325,21 +326,94 @@ bool VisitsEachOnce(TArray<const verse::entity*> Visited, const verse::entity& R
 	return Visited == Subtree;
 }
 
-/** FindImplementers for Entities, for the Verse code at CallerPath, or for native code when CallerPath is null. */
+using FAccept = TFunctionRef<bool(const verse::entity& Owner, const UObject* Implementer)>;
+
+/**
+ * FindImplementers for Entities, for the Verse code at CallerPath, or for native code when CallerPath is null.
+ * A non-null Accept picks the overload that takes it.
+ */
 TArray<const UObject*> FindImplementersFor(TConstArrayView<const verse::entity*> Entities, const UClass* StyleType,
-	const UE::Core::FWeakVersePath* CallerPath = nullptr)
+	const UE::Core::FWeakVersePath* CallerPath = nullptr, const FAccept* Accept = nullptr)
 {
 	TArray<const UObject*> Found;
 	Found.SetNumZeroed(Entities.Num());
-	if (CallerPath)
+	if (CallerPath && Accept)
+	{
+		FindImplementers(Entities, *CallerPath, StyleType, *Accept, Found);
+	}
+	else if (CallerPath)
 	{
 		FindImplementers(Entities, *CallerPath, StyleType, Found);
+	}
+	else if (Accept)
+	{
+		FindImplementers(Entities, StyleType, *Accept, Found);
 	}
 	else
 	{
 		FindImplementers(Entities, StyleType, Found);
 	}
 	return Found;
+}
+
+/** Entity's cascade objects for the Verse code at CallerPath, or for native code when CallerPath is null. */
+FCascadeObjects CollectFor(const verse::entity& Entity, const UE::Core::FWeakVersePath* CallerPath)
+{
+	FCascadeObjects Objects;
+	if (CallerPath)
+	{
+		CollectCascadeObjects(Entity, *CallerPath, Objects);
+	}
+	else
+	{
+		CollectCascadeObjects(Entity, Objects);
+	}
+	return Objects;
+}
+
+/** The entity each cascade object in the subtree at Root belongs to. */
+TMap<const UObject*, const verse::entity*> CollectOwners(const verse::entity& Root,
+	const UE::Core::FWeakVersePath* CallerPath)
+{
+	TMap<const UObject*, const verse::entity*> Owners;
+	for (const verse::entity* Entity : CollectSubtree(Root))
+	{
+		for (const UObject* Object : CollectFor(*Entity, CallerPath))
+		{
+			Owners.Add(Object, Entity);
+		}
+	}
+	return Owners;
+}
+
+/**
+ * The nearest implementer Accept takes, found as a consumer finds it without the overloads that take Accept:
+ * FindCascadedStyle from Entity, then FindCascadedStyle from each implementer Accept rejects, until Accept takes one or
+ * nothing is left. Owners gives Accept each implementer's entity. Has no lambdas, as the Verse VM runs it closed.
+ */
+const UObject* FindAcceptedByWalkingOn(FAutomationTestBase& Test, const verse::entity& Entity, const UClass* StyleType,
+	const UE::Core::FWeakVersePath* CallerPath, const TMap<const UObject*, const verse::entity*>& Owners, FAccept Accept)
+{
+	const UObject* Implementer = CallerPath ? FindCascadedStyle(&Entity, *CallerPath, StyleType)
+		: FindCascadedStyle(&Entity, StyleType);
+	for (int32 Steps = 0; Implementer; ++Steps)
+	{
+		const verse::entity* Owner = Owners.FindRef(Implementer);
+		// Each step passes one implementer, so more steps than cascade objects means the walk does not end.
+		if (!Owner || Steps > Owners.Num())
+		{
+			Test.AddError(FString::Printf(TEXT("Walking on from %s for %s: %s"), *Entity.GetName(),
+				*StyleType->GetName(), Owner ? TEXT("the walk does not end") : TEXT("an implementer outside the tree")));
+			return nullptr;
+		}
+		if (Accept(*Owner, Implementer))
+		{
+			return Implementer;
+		}
+		Implementer = CallerPath ? FindCascadedStyle(Implementer, *CallerPath, StyleType)
+			: FindCascadedStyle(Implementer, StyleType);
+	}
+	return nullptr;
 }
 
 /** Whether the cascade matches Object for StyleType: an interface its class implements or a class it derives from. */
@@ -388,10 +462,132 @@ bool ScopeLetsThrough(const verse::style_scope_component& Scope, const UClass& S
 }
 
 /**
+ * Checks that the overloads with Accept find, for every entity of InOrder (a whole tree, parents first), what
+ * FindAcceptedByWalkingOn finds. The Accepts reject the implementers marked unset: none, the nearest implementer of each
+ * entity (Nearest, from the overloads without Accept), alternate halves of the tree's implementers, and all of them.
+ * Each also rejects an Owner that is not the implementer's entity, so a wrong Owner shows as a mismatch.
+ */
+void TestAcceptMatchesWalkingOn(FAutomationTestBase& Test, const FString& What,
+	TConstArrayView<const verse::entity*> InOrder, const UClass* StyleType, const UE::Core::FWeakVersePath* CallerPath,
+	const TMap<const UObject*, const verse::entity*>& Owners, const TMap<const verse::entity*, const UObject*>& Nearest)
+{
+	TArray<const UObject*> Implementers;
+	for (const verse::entity* Entity : InOrder)
+	{
+		for (const UObject* Object : CollectFor(*Entity, CallerPath))
+		{
+			if (IsOfStyleType(*Object, *StyleType))
+			{
+				Implementers.Add(Object);
+			}
+		}
+	}
+	struct FUnsetCase
+	{
+		const TCHAR* Name;
+		TSet<const UObject*> Unset;
+	};
+	FUnsetCase Cases[] = {{TEXT("none unset")}, {TEXT("nearest unset")}, {TEXT("even unset")}, {TEXT("odd unset")},
+		{TEXT("all unset")}};
+	for (const TPair<const verse::entity*, const UObject*>& Pair : Nearest)
+	{
+		if (Pair.Value)
+		{
+			Cases[1].Unset.Add(Pair.Value);
+		}
+	}
+	for (int32 Index = 0; Index < Implementers.Num(); ++Index)
+	{
+		Cases[Index % 2 == 0 ? 2 : 3].Unset.Add(Implementers[Index]);
+		Cases[4].Unset.Add(Implementers[Index]);
+	}
+
+	TArray<const verse::entity*> Reversed(InOrder);
+	Algo::Reverse(Reversed);
+	for (const FUnsetCase& Case : Cases)
+	{
+		const FString CaseWhat = FString::Printf(TEXT("%s, %s"), *What, Case.Name);
+		auto AcceptSet = [&Test, &Owners, &Case, &CaseWhat](const verse::entity& Owner, const UObject* Implementer)
+		{
+			const verse::entity* const* Known = Owners.Find(Implementer);
+			if (!Known)
+			{
+				// Owners holds only the cascade objects the caller can reach.
+				Test.AddError(FString::Printf(TEXT("%s: Accept is passed %s, which the caller can't reach"), *CaseWhat,
+					*GetNameSafe(Implementer)));
+				return false;
+			}
+			return *Known == &Owner && !Case.Unset.Contains(Implementer);
+		};
+		const FAccept Accept(AcceptSet);
+		TMap<const verse::entity*, const UObject*> Expected;
+		for (const verse::entity* Entity : InOrder)
+		{
+			Expected.Add(Entity, FindAcceptedByWalkingOn(Test, *Entity, StyleType, CallerPath, Owners, Accept));
+		}
+		const bool bNoneUnset = Case.Unset.IsEmpty();
+		const bool bAllUnset = Case.Unset.Num() == Implementers.Num();
+		for (const verse::entity* Entity : InOrder)
+		{
+			if (bNoneUnset)
+			{
+				Test.TestTrue(FString::Printf(TEXT("%s: walking on finds the nearest implementer of %s"), *CaseWhat,
+					*Entity->GetName()), Expected[Entity] == Nearest.FindRef(Entity));
+			}
+			if (bAllUnset)
+			{
+				Test.TestNull(FString::Printf(TEXT("%s: walking on finds nothing for %s"), *CaseWhat, *Entity->GetName()),
+					Expected[Entity]);
+			}
+		}
+
+		const TArray<const UObject*> Found = FindImplementersFor(InOrder, StyleType, CallerPath, &Accept);
+		const TArray<const UObject*> FoundReversed = FindImplementersFor(Reversed, StyleType, CallerPath, &Accept);
+		for (int32 Index = 0; Index < InOrder.Num(); ++Index)
+		{
+			Test.TestTrue(FString::Printf(TEXT("%s: FindImplementers with Accept matches walking on, on %s"), *CaseWhat,
+				*InOrder[Index]->GetName()), Found[Index] == Expected[InOrder[Index]]);
+			Test.TestTrue(FString::Printf(TEXT("%s: FindImplementers with Accept in reverse order matches on %s"),
+				*CaseWhat, *Reversed[Index]->GetName()), FoundReversed[Index] == Expected[Reversed[Index]]);
+		}
+
+		for (const verse::entity* SubtreeRoot : InOrder)
+		{
+			TArray<const verse::entity*> Visited;
+			auto Visitor = [&](const verse::entity& Entity, const UObject* Implementer)
+			{
+				Visited.Add(&Entity);
+				const FString VisitWhat = FString::Printf(
+					TEXT("%s: subtree walk with Accept from %s matches walking on, on %s"), *CaseWhat,
+					*SubtreeRoot->GetName(), *Entity.GetName());
+				const UObject* const* Single = Expected.Find(&Entity);
+				if (!Single)
+				{
+					Test.AddError(VisitWhat);
+					return;
+				}
+				Test.TestTrue(VisitWhat, *Single == Implementer);
+			};
+			if (CallerPath)
+			{
+				ForEachImplementerInSubtree(*SubtreeRoot, *CallerPath, StyleType, Accept, Visitor);
+			}
+			else
+			{
+				ForEachImplementerInSubtree(*SubtreeRoot, StyleType, Accept, Visitor);
+			}
+			Test.TestTrue(FString::Printf(TEXT("%s: subtree walk with Accept from %s visits each subtree entity once"),
+				*CaseWhat, *SubtreeRoot->GetName()), VisitsEachOnce(MoveTemp(Visited), *SubtreeRoot));
+		}
+	}
+}
+
+/**
  * Checks, for every entity in the tree at Root and every one of StyleTypes, that FindImplementers and
  * ForEachImplementerInSubtree find what FindCascadedStyle finds for the entity alone. An entity carries no style, so
  * FindCascadedStyle from it is FindImplementer's walk over the entity's whole cascade. Then walks on from each implementer
- * found, as a style that reads the style cascaded down to it does. A null CallerPath checks the native overloads.
+ * found, as a style that reads the style cascaded down to it does, and checks the overloads with Accept with
+ * TestAcceptMatchesWalkingOn. A null CallerPath checks the native overloads.
  */
 void TestBatchedMatchesSingle(FAutomationTestBase& Test, const TCHAR* Tree, verse::entity& Root,
 	TConstArrayView<UClass*> StyleTypes, const UE::Core::FWeakVersePath* CallerPath)
@@ -412,32 +608,12 @@ void TestBatchedMatchesSingle(FAutomationTestBase& Test, const TCHAR* Tree, vers
 			ForEachImplementerInSubtree(SubtreeRoot, StyleType, Visitor);
 		}
 	};
-	auto Collect = [CallerPath](const verse::entity& Entity)
-	{
-		FCascadeObjects Objects;
-		if (CallerPath)
-		{
-			CollectCascadeObjects(Entity, *CallerPath, Objects);
-		}
-		else
-		{
-			CollectCascadeObjects(Entity, Objects);
-		}
-		return Objects;
-	};
 
 	const TArray<const verse::entity*> InOrder = CollectSubtree(Root);
 	// Children before their parents, so that the memo fills from the other end.
 	TArray<const verse::entity*> Reversed = InOrder;
 	Algo::Reverse(Reversed);
-	TMap<const UObject*, const verse::entity*> Owners;
-	for (const verse::entity* Entity : InOrder)
-	{
-		for (const UObject* Object : Collect(*Entity))
-		{
-			Owners.Add(Object, Entity);
-		}
-	}
+	const TMap<const UObject*, const verse::entity*> Owners = CollectOwners(Root, CallerPath);
 
 	for (UClass* StyleType : StyleTypes)
 	{
@@ -486,7 +662,7 @@ void TestBatchedMatchesSingle(FAutomationTestBase& Test, const TCHAR* Tree, vers
 			{
 				continue;
 			}
-			const FCascadeObjects Objects = Collect(**Owner);
+			const FCascadeObjects Objects = CollectFor(**Owner, CallerPath);
 			const UObject* NextOnEntity = nullptr;
 			for (int32 Index = Objects.IndexOfByKey(Implementer) + 1; Index < Objects.Num() && !NextOnEntity; ++Index)
 			{
@@ -514,6 +690,8 @@ void TestBatchedMatchesSingle(FAutomationTestBase& Test, const TCHAR* Tree, vers
 			Test.TestTrue(FString::Printf(TEXT("%s: walking on from %s matches FindImplementers on its entity's parent"),
 				*What, *Implementer->GetName()), WalkedOn == FromParent);
 		}
+
+		TestAcceptMatchesWalkingOn(Test, What, InOrder, StyleType, CallerPath, Owners, Expected);
 	}
 }
 
@@ -612,6 +790,57 @@ bool FStyleBatchedCascadeTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("and lets in what is on Self's entity after Self"),
 		FindCascadedStyle(StyledA, Types.InterfaceA) == StyledDerivedA);
 
+	// Accept: a rejected implementer does not end the cascade, and a scope still does.
+	auto AcceptOnlyStyledDerivedA = [StyledDerivedA](const verse::entity&, const UObject* Implementer)
+	{
+		return Implementer == StyledDerivedA;
+	};
+	auto RejectStyled = [Styled](const verse::entity& Owner, const UObject*)
+	{
+		return &Owner != Styled;
+	};
+	auto RejectInnerDerivedA = [InnerDerivedA](const verse::entity&, const UObject* Implementer)
+	{
+		return Implementer != InnerDerivedA;
+	};
+	auto RejectAll = [](const verse::entity&, const UObject*)
+	{
+		return false;
+	};
+	auto AcceptAll = [](const verse::entity&, const UObject*)
+	{
+		return true;
+	};
+	const FAccept OnlyStyledDerivedA(AcceptOnlyStyledDerivedA);
+	const FAccept NotStyled(RejectStyled);
+	const FAccept NotInnerDerivedA(RejectInnerDerivedA);
+	const FAccept TakesNone(RejectAll);
+	const FAccept TakesAll(AcceptAll);
+	TestTrue(TEXT("Accept: past a rejected implementer, the next one on the same entity is taken"),
+		FindImplementersFor({UnstyledChild}, Types.InterfaceA, nullptr, &OnlyStyledDerivedA)[0] == StyledDerivedA);
+	TestTrue(TEXT("Accept: past the rejected implementers of an entity, its parent's implementer is taken"),
+		FindImplementersFor({UnstyledChild}, Types.InterfaceA, nullptr, &NotStyled)[0] == RootA);
+	TestTrue(TEXT("Accept: above the scope there is an implementer of DerivedA"),
+		FindImplementersFor({Unstyled}, Types.DerivedA)[0] == StyledDerivedA);
+	TestNull(TEXT("Accept: past a rejected implementer below a scope that keeps the style type out, nothing is taken"),
+		FindImplementersFor({InnerStyled}, Types.DerivedA, nullptr, &NotInnerDerivedA)[0]);
+	TestNull(TEXT("Accept: rejecting every implementer takes nothing"),
+		FindImplementersFor({UnstyledChild}, Types.InterfaceA, nullptr, &TakesNone)[0]);
+	TestTrue(TEXT("Accept: taking every implementer takes the nearest"),
+		FindImplementersFor({UnstyledChild}, Types.InterfaceA, nullptr, &TakesAll)[0]
+			== FindImplementersFor({UnstyledChild}, Types.InterfaceA)[0]);
+	const UObject* WalkedUnstyledChild = nullptr;
+	ForEachImplementerInSubtree(*Styled, Types.InterfaceA, NotStyled,
+		[UnstyledChild, &WalkedUnstyledChild](const verse::entity& Entity, const UObject* Implementer)
+		{
+			if (&Entity == UnstyledChild)
+			{
+				WalkedUnstyledChild = Implementer;
+			}
+		});
+	TestTrue(TEXT("Accept: the subtree walk also takes the parent's implementer past the rejected ones"),
+		WalkedUnstyledChild == RootA);
+
 	const FEntityTestHelpers::FScopedVerseCaller VerseCaller;
 	const FScopedAccessSpecifiers NotEnforced(/*bEnforce*/ false, /*bHideEpicInternal*/ false);
 	TestBatchedMatchesSingleBoth(*this, TEXT("Cascade"), *Root, GetBatchedStyleTypes(), VerseCaller.GetPath());
@@ -698,7 +927,9 @@ TMap<const verse::entity*, const UObject*> WalkSubtree(const verse::entity& Root
 /**
  * Walks the subtree at Root natively for InterfaceA and, from each entity visited, runs FindImplementers,
  * FindCascadedStyle and a nested ForEachImplementerInSubtree for CallerPath, checking each against FindCascadedStyle
- * before the walk. Both visitors are made at the top of this function, as the Verse VM can run it inside a transaction.
+ * before the walk. Also runs the native overloads with an Accept that calls FindCascadedStyle itself, before and during
+ * the walk, checking them against FindAcceptedByWalkingOn before the walk. The visitors and Accept are made at the top
+ * of this function, as the Verse VM can run it inside a transaction.
  */
 void TestReentrantWalk(FAutomationTestBase& Test, const TCHAR* Where, const verse::entity& Root,
 	const UE::Core::FWeakVersePath& CallerPath)
@@ -723,6 +954,50 @@ void TestReentrantWalk(FAutomationTestBase& Test, const TCHAR* Where, const vers
 		NestedMismatches += !Expected || *Expected != Implementer ? 1 : 0;
 	};
 	const TFunctionRef<void(const verse::entity&, const UObject*)> NestedWalk(NestedVisitor);
+
+	// Takes an implementer of InterfaceA only where an InterfaceB style cascades down to it.
+	auto ReentrantAccept = [&CallerPath, &Types](const verse::entity&, const UObject* Implementer)
+	{
+		return FindCascadedStyle(Implementer, CallerPath, Types.InterfaceB) != nullptr;
+	};
+	const FAccept Accept(ReentrantAccept);
+	const TMap<const UObject*, const verse::entity*> Owners = CollectOwners(Root, nullptr);
+	TMap<const verse::entity*, const UObject*> ExpectedAccepted;
+	for (const verse::entity* Entity : Entities)
+	{
+		ExpectedAccepted.Add(Entity, FindAcceptedByWalkingOn(Test, *Entity, Types.InterfaceA, nullptr, Owners, Accept));
+	}
+	int32 NumTaken = 0;
+	int32 NumRejected = 0;
+	for (const verse::entity* Entity : Entities)
+	{
+		NumTaken += ExpectedAccepted[Entity] ? 1 : 0;
+		NumRejected += ExpectedAccepted[Entity] != ExpectedA[Entity] ? 1 : 0;
+	}
+	Test.TestTrue(FString::Printf(TEXT("%s: the re-entrant Accept takes some nearest implementers and rejects others"),
+		Where), NumTaken > 0 && NumRejected > 0);
+	int32 AcceptedMismatches = 0;
+	TArray<const verse::entity*> AcceptedVisited;
+	auto AcceptedVisitor = [&ExpectedAccepted, &AcceptedMismatches, &AcceptedVisited](const verse::entity& Entity,
+		const UObject* Implementer)
+	{
+		AcceptedVisited.Add(&Entity);
+		const UObject* const* Expected = ExpectedAccepted.Find(&Entity);
+		AcceptedMismatches += !Expected || *Expected != Implementer ? 1 : 0;
+	};
+	const TFunctionRef<void(const verse::entity&, const UObject*)> AcceptedWalk(AcceptedVisitor);
+	const TArray<const UObject*> Accepted = FindImplementersFor(Entities, Types.InterfaceA, nullptr, &Accept);
+	for (int32 Index = 0; Index < Entities.Num(); ++Index)
+	{
+		Test.TestTrue(FString::Printf(TEXT("%s: FindImplementers with a re-entrant Accept matches walking on, on %s"),
+			Where, *Entities[Index]->GetName()), Accepted[Index] == ExpectedAccepted.FindRef(Entities[Index]));
+	}
+	ForEachImplementerInSubtree(Root, Types.InterfaceA, Accept, AcceptedWalk);
+	Test.TestEqual(FString::Printf(TEXT("%s: a subtree walk with a re-entrant Accept matches walking on"), Where),
+		AcceptedMismatches, 0);
+	Test.TestTrue(FString::Printf(TEXT("%s: a subtree walk with a re-entrant Accept visits every entity once"), Where),
+		VisitsEachOnce(MoveTemp(AcceptedVisited), Root));
+
 	TArray<const verse::entity*> Visited;
 	auto Visitor = [&](const verse::entity& Entity, const UObject* Implementer)
 	{
@@ -734,6 +1009,9 @@ void TestReentrantWalk(FAutomationTestBase& Test, const TCHAR* Where, const vers
 			FindImplementersFor({&Entity}, Types.InterfaceB, &CallerPath)[0] == ExpectedB.FindRef(&Entity));
 		Test.TestTrue(FString::Printf(TEXT("%s: FindCascadedStyle mid-walk finds InterfaceA for %s"), Where, *Name),
 			FindCascadedStyle(&Entity, Types.InterfaceA) == Implementer);
+		Test.TestTrue(FString::Printf(TEXT("%s: FindImplementers with a re-entrant Accept mid-walk matches for %s"), Where,
+			*Name),
+			FindImplementersFor({&Entity}, Types.InterfaceA, nullptr, &Accept)[0] == ExpectedAccepted.FindRef(&Entity));
 		NestedVisited.Reset();
 		NestedMismatches = 0;
 		ForEachImplementerInSubtree(Entity, CallerPath, Types.InterfaceB, NestedWalk);

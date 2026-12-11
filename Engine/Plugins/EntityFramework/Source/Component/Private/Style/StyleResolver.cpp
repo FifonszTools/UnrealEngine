@@ -43,6 +43,9 @@ TMap<FObjectKey, TArray<TWeakObjectPtr<UObject>>> GTestStyleObjects;
 
 using FCascadeComponents = TArray<TNonNullPtr<verse::component>>;
 
+/** Whether a batched query takes an implementer. A query without one takes every implementer. */
+using FAcceptImplementer = TFunctionRef<bool(const verse::entity& Owner, const UObject* Implementer)>;
+
 /**
  * The components of Entity as entity::GetComponents() returns them to the Verse code at CallerPath, so a style the caller
  * could not reach through GetComponents does not reach it through the cascade either. A null CallerPath is native code,
@@ -157,11 +160,12 @@ struct FCascadeLevel
 
 /**
  * One level of the cascade. Every query runs it, so the cascade rules live only here: the first object of StyleType at
- * Level.Objects[FirstIndex..] and, without one, whether StyleType cascades in from Entity's parent past the style scope
- * among Entity's components, wherever FirstIndex is.
+ * Level.Objects[FirstIndex..] that Accept takes and, without one, whether StyleType cascades in from Entity's parent past
+ * the style scope among Entity's components, wherever FirstIndex is. Accept has no say in the scope. A null Accept takes
+ * every object of StyleType.
  */
 FCascadeLevel CascadeLevel(const verse::entity& Entity, const FLevelObjects& Level, int32 FirstIndex,
-	const UClass& StyleType)
+	const UClass& StyleType, const FAcceptImplementer* Accept)
 {
 	const bool bInterfaceType = StyleType.HasAnyClassFlags(CLASS_Interface);
 	for (int32 Index = FirstIndex; Index < Level.Objects.Num(); ++Index)
@@ -172,7 +176,9 @@ FCascadeLevel CascadeLevel(const verse::entity& Entity, const FLevelObjects& Lev
 		{
 			continue;
 		}
-		if (bInterfaceType ? Class->ImplementsInterface(&StyleType) : Class->IsChildOf(&StyleType))
+		const bool bOfStyleType = bInterfaceType ? Class->ImplementsInterface(&StyleType) : Class->IsChildOf(&StyleType);
+		// A rejected implementer does not stop the cascade: the search goes on past it.
+		if (bOfStyleType && (!Accept || (*Accept)(Entity, Level.Objects[Index])))
 		{
 			return {.Implementer = Level.Objects[Index]};
 		}
@@ -207,26 +213,29 @@ struct FCascadeScratch
 const UObject* FindImplementerImpl(const verse::entity& Entity, const UE::Core::FWeakVersePath* CallerPath,
 	const FLevelObjects& Objects, int32 FirstIndex, const UClass& StyleType)
 {
-	FCascadeLevel Level = CascadeLevel(Entity, Objects, FirstIndex, StyleType);
+	FCascadeLevel Level = CascadeLevel(Entity, Objects, FirstIndex, StyleType, nullptr);
 	FCascadeScratch Scratch;
 	// Iterative so that a deep parent chain can't exhaust the stack.
 	while (!Level.Implementer && Level.Parent)
 	{
-		Level = CascadeLevel(*Level.Parent, Scratch.Collect(*Level.Parent, CallerPath), 0, StyleType);
+		Level = CascadeLevel(*Level.Parent, Scratch.Collect(*Level.Parent, CallerPath), 0, StyleType, nullptr);
 	}
 	return Level.Implementer;
 }
 
 /**
  * The whole-entity cascades of one batched query. Each entity's result is memoized for the call, so entities that share
- * ancestors check each shared level once. Nothing outlives the call, so it sees every change made between calls.
+ * ancestors check each shared level once. Nothing outlives the call, so it sees every change made between calls, and a
+ * result holds only for the call's Accept.
  */
 class FBatchCascade
 {
 public:
-	FBatchCascade(const UE::Core::FWeakVersePath* InCallerPath, const UClass& InStyleType)
+	FBatchCascade(const UE::Core::FWeakVersePath* InCallerPath, const UClass& InStyleType,
+		const FAcceptImplementer* InAccept)
 		: CallerPath(InCallerPath)
 		, StyleType(InStyleType)
+		, Accept(InAccept)
 	{
 	}
 
@@ -247,7 +256,8 @@ public:
 				Result = *Known;
 				break;
 			}
-			const FCascadeLevel Level = CascadeLevel(*Current, Scratch.Collect(*Current, CallerPath), 0, StyleType);
+			const FCascadeLevel Level =
+				CascadeLevel(*Current, Scratch.Collect(*Current, CallerPath), 0, StyleType, Accept);
 			Chain.Add(Current);
 			Result = Level.Implementer;
 			Current = Level.Parent;
@@ -262,15 +272,19 @@ public:
 private:
 	const UE::Core::FWeakVersePath* CallerPath;
 	const UClass& StyleType;
+	const FAcceptImplementer* Accept;
 	FCascadeScratch Scratch;
-	/** An entity's nearest implementer, or null where a style scope blocks the cascade or no implementer is above. */
+	/**
+	 * An entity's nearest implementer that Accept takes, or null where a style scope blocks the cascade or no such
+	 * implementer is above.
+	 */
 	TMap<const verse::entity*, const UObject*> Memo;
 	/** The entities Resolve walked through, which share the result it finds. */
 	TArray<const verse::entity*, TInlineAllocator<16>> Chain;
 };
 
 void FindImplementersImpl(TConstArrayView<const verse::entity*> Entities, const UE::Core::FWeakVersePath* CallerPath,
-	const UClass* StyleType, TArrayView<const UObject*> OutImplementers)
+	const UClass* StyleType, const FAcceptImplementer* Accept, TArrayView<const UObject*> OutImplementers)
 {
 	check(IsInGameThread());
 	check(OutImplementers.Num() == Entities.Num());
@@ -282,7 +296,7 @@ void FindImplementersImpl(TConstArrayView<const verse::entity*> Entities, const 
 		}
 		return;
 	}
-	FBatchCascade Cascade(CallerPath, *StyleType);
+	FBatchCascade Cascade(CallerPath, *StyleType, Accept);
 	Cascade.Reserve(Entities.Num());
 	for (int32 Index = 0; Index < Entities.Num(); ++Index)
 	{
@@ -291,13 +305,14 @@ void FindImplementersImpl(TConstArrayView<const verse::entity*> Entities, const 
 }
 
 void ForEachImplementerInSubtreeImpl(const verse::entity& Root, const UE::Core::FWeakVersePath* CallerPath,
-	const UClass* StyleType, TFunctionRef<void(const verse::entity&, const UObject*)> Visitor)
+	const UClass* StyleType, const FAcceptImplementer* Accept,
+	TFunctionRef<void(const verse::entity&, const UObject*)> Visitor)
 {
 	check(IsInGameThread());
 	TOptional<FBatchCascade> Cascade;
 	if (StyleType)
 	{
-		Cascade.Emplace(CallerPath, *StyleType);
+		Cascade.Emplace(CallerPath, *StyleType, Accept);
 	}
 	// Iterative so that a deep subtree can't exhaust the stack. A parent's result is memoized before its children are
 	// resolved, so each child adds one level.
@@ -464,25 +479,53 @@ const UObject* FindCascadedStyle(const UObject* Self, const UClass* StyleType)
 void FindImplementers(TConstArrayView<const verse::entity*> Entities, const UE::Core::FWeakVersePath& CallerPath,
 	const UClass* StyleType, TArrayView<const UObject*> OutImplementers)
 {
-	FindImplementersImpl(Entities, &CallerPath, StyleType, OutImplementers);
+	FindImplementersImpl(Entities, &CallerPath, StyleType, nullptr, OutImplementers);
 }
 
 void FindImplementers(TConstArrayView<const verse::entity*> Entities, const UClass* StyleType,
 	TArrayView<const UObject*> OutImplementers)
 {
-	FindImplementersImpl(Entities, nullptr, StyleType, OutImplementers);
+	FindImplementersImpl(Entities, nullptr, StyleType, nullptr, OutImplementers);
+}
+
+void FindImplementers(TConstArrayView<const verse::entity*> Entities, const UE::Core::FWeakVersePath& CallerPath,
+	const UClass* StyleType, TFunctionRef<bool(const verse::entity& Owner, const UObject* Implementer)> Accept,
+	TArrayView<const UObject*> OutImplementers)
+{
+	FindImplementersImpl(Entities, &CallerPath, StyleType, &Accept, OutImplementers);
+}
+
+void FindImplementers(TConstArrayView<const verse::entity*> Entities, const UClass* StyleType,
+	TFunctionRef<bool(const verse::entity& Owner, const UObject* Implementer)> Accept,
+	TArrayView<const UObject*> OutImplementers)
+{
+	FindImplementersImpl(Entities, nullptr, StyleType, &Accept, OutImplementers);
 }
 
 void ForEachImplementerInSubtree(const verse::entity& Root, const UE::Core::FWeakVersePath& CallerPath,
 	const UClass* StyleType, TFunctionRef<void(const verse::entity&, const UObject*)> Visitor)
 {
-	ForEachImplementerInSubtreeImpl(Root, &CallerPath, StyleType, Visitor);
+	ForEachImplementerInSubtreeImpl(Root, &CallerPath, StyleType, nullptr, Visitor);
 }
 
 void ForEachImplementerInSubtree(const verse::entity& Root, const UClass* StyleType,
 	TFunctionRef<void(const verse::entity&, const UObject*)> Visitor)
 {
-	ForEachImplementerInSubtreeImpl(Root, nullptr, StyleType, Visitor);
+	ForEachImplementerInSubtreeImpl(Root, nullptr, StyleType, nullptr, Visitor);
+}
+
+void ForEachImplementerInSubtree(const verse::entity& Root, const UE::Core::FWeakVersePath& CallerPath,
+	const UClass* StyleType, TFunctionRef<bool(const verse::entity& Owner, const UObject* Implementer)> Accept,
+	TFunctionRef<void(const verse::entity&, const UObject*)> Visitor)
+{
+	ForEachImplementerInSubtreeImpl(Root, &CallerPath, StyleType, &Accept, Visitor);
+}
+
+void ForEachImplementerInSubtree(const verse::entity& Root, const UClass* StyleType,
+	TFunctionRef<bool(const verse::entity& Owner, const UObject* Implementer)> Accept,
+	TFunctionRef<void(const verse::entity&, const UObject*)> Visitor)
+{
+	ForEachImplementerInSubtreeImpl(Root, nullptr, StyleType, &Accept, Visitor);
 }
 
 FEffectiveStyleMerger SetEffectiveStyleMerger(FEffectiveStyleMerger Merger)
