@@ -114,16 +114,37 @@ namespace ContentBrowserItemAttributes
 	const FName ItemAssetTreeFolderOpenBrush = "ItemAssetTreeFolderOpenBrush";
 
 	/**
+	 * Attribute key that can be used to query the style set containing the ItemAssetTreeFolderOpenBrush brush.
+	 * Only queried when ItemAssetTreeFolderOpenBrush is set. If unset, the Content Browser's default style set is used.
+	 * Type: Style set name (as FName).
+	 */
+	const FName ItemAssetTreeFolderOpenStyleSet = "ItemAssetTreeFolderOpenStyleSet";
+
+	/**
 	 * Attribute key that can be used to query the item's brush to use for a closed folder in an asset tree.
 	 * Type: Brush name (as FName).
 	 */
 	const FName ItemAssetTreeFolderClosedBrush = "ItemAssetTreeFolderClosedBrush";
 
 	/**
+	 * Attribute key that can be used to query the style set containing the ItemAssetTreeFolderClosedBrush brush.
+	 * Only queried when ItemAssetTreeFolderClosedBrush is set. If unset, the Content Browser's default style set is used.
+	 * Type: Style set name (as FName).
+	 */
+	const FName ItemAssetTreeFolderClosedStyleSet = "ItemAssetTreeFolderClosedStyleSet";
+
+	/**
 	 * Attribute key that can be used to query the item's brush to use for a folder in a list view.
 	 * Type: Brush name (as FName).
 	 */
 	const FName ItemListViewFolderBrush = "ItemListViewFolderBrush";
+
+	/**
+	 * Attribute key that can be used to query the style set containing the ItemListViewFolderBrush brush.
+	 * Only queried when ItemListViewFolderBrush is set. If unset, the Content Browser's default style set is used.
+	 * Type: Style set name (as FName).
+	 */
+	const FName ItemListViewFolderStyleSet = "ItemListViewFolderStyleSet";
 }
 
 /**

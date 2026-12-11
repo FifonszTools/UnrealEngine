@@ -11,7 +11,9 @@
 #include "Editor.h"
 #include "Editor/EditorEngine.h"
 #include "HAL/PlatformCrt.h"
+#include "Styling/AppStyle.h"
 #include "Templates/UnrealTemplate.h"
+#include "Textures/SlateIcon.h"
 #include "ThumbnailRendering/ThumbnailManager.h"
 #include "Widgets/Layout/SBox.h"
 #include "UObject/NameTypes.h"
@@ -24,6 +26,7 @@ TSharedRef<FContentBrowserDataDragDropOp> FContentBrowserDataDragDropOp::New(TAr
 
 	Operation->Init(MoveTemp(InDraggedItems));
 	Operation->FolderBrushName = InThumbnailOverrideParams.FolderBrushName;
+	Operation->FolderBrushStyleSetName = InThumbnailOverrideParams.FolderBrushStyleSetName;
 	Operation->FolderShadowBrushName = InThumbnailOverrideParams.FolderShadowBrushName;
 	Operation->FolderColorOverride = InThumbnailOverrideParams.FolderColorOverride;
 
@@ -186,7 +189,12 @@ bool FContentBrowserDataDragDropOp::ShouldOverrideThumbnailWidget() const
 
 TSharedPtr<SWidget> FContentBrowserDataDragDropOp::GetFolderWidget() const
 {
-	const FSlateBrush* FolderBrush = FAppStyle::GetOptionalBrush(FolderBrushName, nullptr, FAppStyle::GetBrush("ContentBrowser.ListViewFolderIcon"));
+	const FName StyleSetName = FolderBrushStyleSetName.IsNone() ? FAppStyle::GetAppStyleSetName() : FolderBrushStyleSetName;
+	const FSlateBrush* FolderBrush = FSlateIcon(StyleSetName, FolderBrushName).GetOptionalIcon();
+	if (!FolderBrush)
+	{
+		FolderBrush = FAppStyle::GetBrush("ContentBrowser.ListViewFolderIcon");
+	}
 	const FSlateBrush* FolderShadowBrush = FAppStyle::GetOptionalBrush(FolderShadowBrushName, nullptr , FAppStyle::GetBrush("ContentBrowser.FolderItem.DropShadow"));
 
 	if (FolderBrush && FolderShadowBrush)
@@ -196,7 +204,7 @@ TSharedPtr<SWidget> FContentBrowserDataDragDropOp::GetFolderWidget() const
 			.Padding(FMargin(0,0,2.0f,2.0f))
 			[
 				SNew(SImage)
-				.Image(FAppStyle::GetBrush(FolderBrushName))
+				.Image(FolderBrush)
 				.ColorAndOpacity(FolderColorOverride)
 			];
 	}

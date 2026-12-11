@@ -44,12 +44,12 @@
 
 namespace DragDropHandlerUtilsPrivate
 {
-	void RetrieveFolderInformation(const FContentBrowserItem& InFolder, FName& OutFolderBrushName, FName& OutFolderShadowName, FLinearColor& OutFolderOverrideColor)
+	void RetrieveFolderInformation(const FContentBrowserItem& InFolder, FSlateIcon& OutFolderIcon, FName& OutFolderShadowName, FLinearColor& OutFolderOverrideColor)
 	{
 		// We are just dragging folders so add information on the FolderBrush to use and the color
 		if (InFolder.IsValid() && InFolder.IsFolder())
 		{
-			ContentBrowserUtils::TryGetFolderBrushAndShadowName(InFolder, OutFolderBrushName, OutFolderShadowName);
+			ContentBrowserUtils::TryGetFolderBrushAndShadowName(InFolder, OutFolderIcon, OutFolderShadowName);
 
 			const bool bCollectionFolder = EnumHasAnyFlags(InFolder.GetItemCategory(), EContentBrowserItemFlags::Category_Collection);
 			if (bCollectionFolder)
@@ -110,17 +110,18 @@ TSharedPtr<FDragDropOperation> CreateDragOperation(TArrayView<const FContentBrow
 	}
 
 	// Generic handling
-	FName FolderBrushName = NAME_None;
+	FSlateIcon FolderIcon;
 	FName FolderShadowBrushName = NAME_None;
 	FLinearColor FolderColor = ContentBrowserUtils::GetDefaultColor();
 	// This information will be later used by the ContentBrowserDragAnDropOp in case you are dragging only folders
 	if (InItems.Num() > 0)
 	{
-		DragDropHandlerUtilsPrivate::RetrieveFolderInformation(InItems[0], FolderBrushName, FolderShadowBrushName, FolderColor);
+		DragDropHandlerUtilsPrivate::RetrieveFolderInformation(InItems[0], FolderIcon, FolderShadowBrushName, FolderColor);
 	}
 
 	FThumbnailOverrideParams FolderThumbnailOverrideParams;
-	FolderThumbnailOverrideParams.FolderBrushName = FolderBrushName;
+	FolderThumbnailOverrideParams.FolderBrushName = FolderIcon.GetStyleName();
+	FolderThumbnailOverrideParams.FolderBrushStyleSetName = FolderIcon.GetStyleSetName();
 	FolderThumbnailOverrideParams.FolderShadowBrushName = FolderShadowBrushName;
 	FolderThumbnailOverrideParams.FolderColorOverride = FolderColor;
 

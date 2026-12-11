@@ -66,6 +66,7 @@
 #include "Styling/AppStyle.h"
 #include "Styling/SlateColor.h"
 #include "Templates/UnrealTemplate.h"
+#include "Textures/SlateIcon.h"
 #include "Types/SlateEnums.h"
 #include "UObject/TopLevelAssetPath.h"
 #include "Widgets/DeclarativeSyntaxSupport.h"
@@ -626,7 +627,7 @@ bool ContentBrowserUtils::IsItemPluginRootFolder(const FContentBrowserItem& InIt
 	return IsItemPluginContent(InItem);
 }
 
-bool ContentBrowserUtils::TryGetFolderBrushAndShadowName(const FContentBrowserItem& InFolder, FName& OutBrushName, FName& OutShadowBrushName)
+bool ContentBrowserUtils::TryGetFolderBrushAndShadowName(const FContentBrowserItem& InFolder, FSlateIcon& OutFolderIcon, FName& OutShadowBrushName)
 {
 	if (!InFolder.IsValid() || !InFolder.IsFolder())
 	{
@@ -634,11 +635,20 @@ bool ContentBrowserUtils::TryGetFolderBrushAndShadowName(const FContentBrowserIt
 	}
 
 	OutShadowBrushName = TEXT("ContentBrowser.FolderItem.DropShadow");
+
+	FName BrushName;
+	FName StyleSetName = FAppStyle::GetAppStyleSetName();
 
 	FContentBrowserItemDataAttributeValue FolderBrushAttribute = InFolder.GetItemAttribute(ContentBrowserItemAttributes::ItemListViewFolderBrush);
 	if (FolderBrushAttribute.IsValid())
 	{
-		OutBrushName = FolderBrushAttribute.GetValueName();
+		BrushName = FolderBrushAttribute.GetValueName();
+
+		FContentBrowserItemDataAttributeValue FolderStyleSetAttribute = InFolder.GetItemAttribute(ContentBrowserItemAttributes::ItemListViewFolderStyleSet);
+		if (FolderStyleSetAttribute.IsValid())
+		{
+			StyleSetName = FolderStyleSetAttribute.GetValueName();
+		}
 	}
 	else
 	{
@@ -650,31 +660,32 @@ bool ContentBrowserUtils::TryGetFolderBrushAndShadowName(const FContentBrowserIt
 
 		if (bDeveloperFolder)
 		{
-			OutBrushName = TEXT("ContentBrowser.ListViewDeveloperFolderIcon");
+			BrushName = TEXT("ContentBrowser.ListViewDeveloperFolderIcon");
 		}
 		else if (bCodeFolder)
 		{
-			OutBrushName = TEXT("ContentBrowser.ListViewCodeFolderIcon");
+			BrushName = TEXT("ContentBrowser.ListViewCodeFolderIcon");
 		}
 		else if (bVirtualFolder && ShouldShowCustomVirtualFolderIcon())
 		{
-			OutBrushName = TEXT("ContentBrowser.ListViewVirtualFolderIcon");
+			BrushName = TEXT("ContentBrowser.ListViewVirtualFolderIcon");
 			OutShadowBrushName = TEXT("ContentBrowser.ListViewVirtualFolderShadow");
 		}
 		else if (bPluginFolder && ShouldShowPluginFolderIcon())
 		{
-			OutBrushName = TEXT("ContentBrowser.ListViewPluginFolderIcon");
+			BrushName = TEXT("ContentBrowser.ListViewPluginFolderIcon");
 		}
 		else
 		{
-			OutBrushName = TEXT("ContentBrowser.ListViewFolderIcon");
+			BrushName = TEXT("ContentBrowser.ListViewFolderIcon");
 		}
 	}
 
+	OutFolderIcon = FSlateIcon(StyleSetName, BrushName);
 	return true;
 }
 
-bool ContentBrowserUtils::TryGetFolderBrushAndShadowNameSmall(const FContentBrowserItem& InFolder, FName& OutBrushName, FName& OutShadowBrushName)
+bool ContentBrowserUtils::TryGetFolderBrushAndShadowNameSmall(const FContentBrowserItem& InFolder, FSlateIcon& OutFolderIcon, FName& OutShadowBrushName)
 {
 	if (!InFolder.IsValid() || !InFolder.IsFolder())
 	{
@@ -683,10 +694,19 @@ bool ContentBrowserUtils::TryGetFolderBrushAndShadowNameSmall(const FContentBrow
 
 	OutShadowBrushName = TEXT("ContentBrowser.FolderItem.DropShadow");
 
+	FName BrushName;
+	FName StyleSetName = FAppStyle::GetAppStyleSetName();
+
 	FContentBrowserItemDataAttributeValue FolderBrushAttribute = InFolder.GetItemAttribute(ContentBrowserItemAttributes::ItemAssetTreeFolderClosedBrush);
 	if (FolderBrushAttribute.IsValid())
 	{
-		OutBrushName = FolderBrushAttribute.GetValueName();
+		BrushName = FolderBrushAttribute.GetValueName();
+
+		FContentBrowserItemDataAttributeValue FolderStyleSetAttribute = InFolder.GetItemAttribute(ContentBrowserItemAttributes::ItemAssetTreeFolderClosedStyleSet);
+		if (FolderStyleSetAttribute.IsValid())
+		{
+			StyleSetName = FolderStyleSetAttribute.GetValueName();
+		}
 	}
 	else
 	{
@@ -698,27 +718,28 @@ bool ContentBrowserUtils::TryGetFolderBrushAndShadowNameSmall(const FContentBrow
 
 		if (bDeveloperFolder)
 		{
-			OutBrushName = TEXT("ContentBrowser.AssetTreeFolderClosedDeveloper");
+			BrushName = TEXT("ContentBrowser.AssetTreeFolderClosedDeveloper");
 		}
 		else if (bCodeFolder)
 		{
-			OutBrushName = TEXT("ContentBrowser.AssetTreeFolderClosedCode");
+			BrushName = TEXT("ContentBrowser.AssetTreeFolderClosedCode");
 		}
 		else if (bVirtualFolder && ShouldShowCustomVirtualFolderIcon())
 		{
-			OutBrushName = TEXT("ContentBrowser.AssetTreeFolderClosedVirtual");
+			BrushName = TEXT("ContentBrowser.AssetTreeFolderClosedVirtual");
 			OutShadowBrushName = TEXT("ContentBrowser.ListViewVirtualFolderShadow");
 		}
 		else if (bPluginFolder && ShouldShowPluginFolderIcon())
 		{
-			OutBrushName = TEXT("ContentBrowser.AssetTreeFolderClosedPluginRoot");
+			BrushName = TEXT("ContentBrowser.AssetTreeFolderClosedPluginRoot");
 		}
 		else
 		{
-			OutBrushName = TEXT("ContentBrowser.AssetTreeFolderClosed");
+			BrushName = TEXT("ContentBrowser.AssetTreeFolderClosed");
 		}
 	}
 
+	OutFolderIcon = FSlateIcon(StyleSetName, BrushName);
 	return true;
 }
 
@@ -2091,11 +2112,9 @@ TArray<FContentBrowserItem> ContentBrowserUtils::GetChildItemsFromVirtualPath(
 	return SubItems;
 }
 
-TSharedPtr<SWidget> ContentBrowserUtils::GetFolderWidgetForNavigationBar(const FText& InFolderName, const FName& InFolderBrushName, const FLinearColor& InFolderColor)
+TSharedPtr<SWidget> ContentBrowserUtils::GetFolderWidgetForNavigationBar(const FText& InFolderName, const FSlateIcon& InFolderIcon, const FLinearColor& InFolderColor)
 {
-	const FSlateBrush* FolderBrush = FAppStyle::GetBrush(InFolderBrushName);
-
-	if (FolderBrush != FAppStyle::GetDefaultBrush())
+	if (const FSlateBrush* FolderBrush = InFolderIcon.GetOptionalIcon())
 	{
 		return SNew(SHorizontalBox)
 			+ SHorizontalBox::Slot()

@@ -32,6 +32,7 @@ struct FContentBrowserInstanceConfig;
 struct FContentBrowserItem;
 struct FContentBrowserItemPath;
 struct FPathViewConfig;
+struct FSlateIcon;
 enum class EContentBrowserIsFolderVisibleFlags : uint8;
 enum class EContentBrowserItemAttributeFilter : uint8;
 enum class EContentBrowserItemCategoryFilter : uint8;
@@ -108,11 +109,11 @@ namespace ContentBrowserUtils
 	/** Check whether the given item is the root folder of a plugin */
 	bool IsItemPluginRootFolder(const FContentBrowserItem& InItem);
 
-	/** Given a Folder, work out the BrushName and ShadowBrushName to use for it */
-	bool TryGetFolderBrushAndShadowName(const FContentBrowserItem& InFolder, FName& OutBrushName, FName& OutShadowBrushName);
+	/** Given a Folder, work out the icon (style set and brush name) and ShadowBrushName to use for it. The shadow brush is always in the app style. */
+	bool TryGetFolderBrushAndShadowName(const FContentBrowserItem& InFolder, FSlateIcon& OutFolderIcon, FName& OutShadowBrushName);
 
-	/** Given a Folder, work out the small version of the BrushName and ShadowBrushName to use for it */
-	bool TryGetFolderBrushAndShadowNameSmall(const FContentBrowserItem& InFolder, FName& OutBrushName, FName& OutShadowBrushName);
+	/** Given a Folder, work out the small version of the icon (style set and brush name) and ShadowBrushName to use for it. The shadow brush is always in the app style. */
+	bool TryGetFolderBrushAndShadowNameSmall(const FContentBrowserItem& InFolder, FSlateIcon& OutFolderIcon, FName& OutShadowBrushName);
 
 	/** Check to see whether the given path is rooted against a collection directory, optionally extracting the collection container, name and share type from the path */
 	bool IsCollectionPath(const FString& InPath, TSharedPtr<ICollectionContainer>* OutCollectionContainer = nullptr, FName* OutCollectionName = nullptr, ECollectionShareType::Type* OutCollectionShareType = nullptr);
@@ -246,5 +247,5 @@ namespace ContentBrowserUtils
 	TArray<FContentBrowserItem> GetChildItemsFromVirtualPath(const FName& Path, EContentBrowserItemCategoryFilter ItemCategoryFilter, EContentBrowserItemAttributeFilter ItemAttributeFilter, const FName& ConfigInstanceName, const SPathView& PathViewForFiltering);
 
 	/** Creates a widget that represents a folder with the given name, brush, and color. */
-	TSharedPtr<SWidget> GetFolderWidgetForNavigationBar(const FText& InFolderName, const FName& InFolderBrushName, const FLinearColor& InFolderColor);
+	TSharedPtr<SWidget> GetFolderWidgetForNavigationBar(const FText& InFolderName, const FSlateIcon& InFolderIcon, const FLinearColor& InFolderColor);
 }

@@ -2559,19 +2559,19 @@ TSharedRef<SWidget> SContentBrowser::OnGetCrumbDelimiterContent(const FString& C
 
 			for (const FContentBrowserItem& SubItem : SubItems)
 			{
-				FName FolderBrushName = NAME_None;
+				FSlateIcon FolderIcon;
 				FName FolderShadowBrushName = NAME_None;
-				ContentBrowserUtils::TryGetFolderBrushAndShadowNameSmall(SubItem, FolderBrushName, FolderShadowBrushName);
+				ContentBrowserUtils::TryGetFolderBrushAndShadowNameSmall(SubItem, FolderIcon, FolderShadowBrushName);
 				
 				FText EntryName = SubItem.GetDisplayName();
 				FUIAction EntryAction = FUIAction(FExecuteAction::CreateSP(const_cast<SContentBrowser*>(this), &SContentBrowser::OnPathMenuItemClicked, SubItem.GetVirtualPath().ToString()));
 
-				if (FolderBrushName != NAME_None)
+				if (FolderIcon.IsSet())
 				{
 					FLinearColor FolderColor = UE::Editor::ContentBrowser::ExtensionUtils::GetFolderColor(SubItem).Get(ContentBrowserUtils::GetDefaultColor());
 						
 					FMenuEntryParams Params;
-					Params.EntryWidget = ContentBrowserUtils::GetFolderWidgetForNavigationBar(EntryName, FolderBrushName, FolderColor);
+					Params.EntryWidget = ContentBrowserUtils::GetFolderWidgetForNavigationBar(EntryName, FolderIcon, FolderColor);
 					Params.DirectActions = EntryAction;
 					MenuBuilder.AddMenuEntry(Params);
 				}
@@ -2580,7 +2580,7 @@ TSharedRef<SWidget> SContentBrowser::OnGetCrumbDelimiterContent(const FString& C
 					MenuBuilder.AddMenuEntry(
 						EntryName,
 						FText::GetEmpty(),
-						FSlateIcon(FAppStyle::GetAppStyleSetName(), FolderBrushName),
+						FolderIcon,
 						EntryAction
 					);
 				}

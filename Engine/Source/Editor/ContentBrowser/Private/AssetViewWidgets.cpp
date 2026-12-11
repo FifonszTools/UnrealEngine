@@ -76,6 +76,7 @@
 #include "Styling/StyleColors.h"
 #include "Styling/StyleDefaults.h"
 #include "Templates/Tuple.h"
+#include "Textures/SlateIcon.h"
 #include "Types/ISlateMetaData.h"
 #include "UObject/Class.h"
 #include "UObject/EnumProperty.h"
@@ -159,10 +160,10 @@ TSharedRef<SWidget> FAssetViewItemHelper::CreateListTileItemContents(T* const In
 		TSharedPtr<FAssetViewItem>& AssetItem = InTileOrListItem->AssetItem;
 
 		// Default values
-		FName FolderBrushName = TEXT("ContentBrowser.ListViewFolderIcon");
+		FSlateIcon FolderIcon(FAppStyle::GetAppStyleSetName(), TEXT("ContentBrowser.ListViewFolderIcon"));
 		FName FolderShadowBrushName = TEXT("ContentBrowser.FolderItem.DropShadow");
-		ContentBrowserUtils::TryGetFolderBrushAndShadowName(AssetItem->GetItem(), FolderBrushName, FolderShadowBrushName);
-		
+		ContentBrowserUtils::TryGetFolderBrushAndShadowName(AssetItem->GetItem(), FolderIcon, FolderShadowBrushName);
+
 		const bool bCollectionFolder = EnumHasAnyFlags(AssetItem->GetItem().GetItemCategory(), EContentBrowserItemFlags::Category_Collection);
 		ECollectionShareType::Type CollectionFolderShareType = ECollectionShareType::CST_All;
 		if (bCollectionFolder)
@@ -170,7 +171,7 @@ TSharedRef<SWidget> FAssetViewItemHelper::CreateListTileItemContents(T* const In
 			ContentBrowserUtils::IsCollectionPath(AssetItem->GetItem().GetVirtualPath().ToString(), nullptr, nullptr, &CollectionFolderShareType);
 		}
 
-		const FSlateBrush* FolderBaseImage = FAppStyle::GetBrush(FolderBrushName);
+		const FSlateBrush* FolderBaseImage = FolderIcon.GetIcon();
 		const FSlateBrush* DropShadowImage = FAppStyle::GetBrush(FolderShadowBrushName);
 
 		// Folder base
@@ -1265,9 +1266,9 @@ TSharedRef<SWidget> SAssetViewItem::CreateToolTipWidget() const
 			}
 
 			// Default values
-			FName FolderBrushName = TEXT("ContentBrowser.ListViewFolderIcon");
+			FSlateIcon FolderIcon(FAppStyle::GetAppStyleSetName(), TEXT("ContentBrowser.ListViewFolderIcon"));
 			FName FolderShadowBrushName = TEXT("ContentBrowser.FolderItem.DropShadow");
-			ContentBrowserUtils::TryGetFolderBrushAndShadowName(AssetItem->GetItem(), FolderBrushName, FolderShadowBrushName);
+			ContentBrowserUtils::TryGetFolderBrushAndShadowName(AssetItem->GetItem(), FolderIcon, FolderShadowBrushName);
 
 			return SNew(SVerticalBox)
 
@@ -1309,7 +1310,7 @@ TSharedRef<SWidget> SAssetViewItem::CreateToolTipWidget() const
 							[
 								SNew(SImage)
 								.ColorAndOpacity(GetAssetColor())
-								.Image(FAppStyle::GetBrush(FolderBrushName))
+								.Image(FolderIcon.GetIcon())
 							]
 						]
 

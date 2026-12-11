@@ -29,6 +29,9 @@ struct FThumbnailOverrideParams
 	/** Folder brush name to use */
 	FName FolderBrushName = NAME_None;
 
+	/** Style set containing FolderBrushName. If unset, the app style is used. */
+	FName FolderBrushStyleSetName = NAME_None;
+
 	/** Folder shadow brush name to use */
 	FName FolderShadowBrushName = NAME_None;
 
@@ -82,6 +85,7 @@ private:
 
 private:
 	FName FolderBrushName;
+	FName FolderBrushStyleSetName;
 	FName FolderShadowBrushName;
 	FLinearColor FolderColorOverride = FLinearColor::Gray;
 	TArray<FContentBrowserItem> DraggedItems;

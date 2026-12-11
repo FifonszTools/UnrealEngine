@@ -35,6 +35,7 @@
 #include "Styling/AppStyle.h"
 #include "Styling/StyleColors.h"
 #include "Templates/Function.h"
+#include "Textures/SlateIcon.h"
 #include "UObject/NameTypes.h"
 #include "Widgets/Images/SImage.h"
 #include "Widgets/Layout/SBorder.h"
@@ -325,10 +326,17 @@ const FSlateBrush* SAssetTreeItem::GetFolderIcon() const
 	// First see if this item has a custom implementation
 	if (TSharedPtr<FTreeItem> TreeItemPin = TreeItem.Pin())
 	{
-		FContentBrowserItemDataAttributeValue FolderAttributeValue = TreeItemPin->GetItem().GetItemAttribute(bIsItemExpanded ? ContentBrowserItemAttributes::ItemAssetTreeFolderOpenBrush : ContentBrowserItemAttributes::ItemAssetTreeFolderClosedBrush);
+		const FContentBrowserItem& Item = TreeItemPin->GetItem();
+		FContentBrowserItemDataAttributeValue FolderAttributeValue = Item.GetItemAttribute(bIsItemExpanded ? ContentBrowserItemAttributes::ItemAssetTreeFolderOpenBrush : ContentBrowserItemAttributes::ItemAssetTreeFolderClosedBrush);
 		if (FolderAttributeValue.IsValid())
 		{
 			FName BrushName = FolderAttributeValue.GetValue<FName>();
+
+			FContentBrowserItemDataAttributeValue StyleSetAttributeValue = Item.GetItemAttribute(bIsItemExpanded ? ContentBrowserItemAttributes::ItemAssetTreeFolderOpenStyleSet : ContentBrowserItemAttributes::ItemAssetTreeFolderClosedStyleSet);
+			if (StyleSetAttributeValue.IsValid())
+			{
+				return FSlateIcon(StyleSetAttributeValue.GetValue<FName>(), BrushName).GetIcon();
+			}
 
 			const FSlateStyleSet& ContentBrowserStyle = UE::ContentBrowser::Private::FContentBrowserStyle::Get();
 			return ContentBrowserStyle.GetBrush(BrushName);
