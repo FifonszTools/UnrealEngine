@@ -24,8 +24,6 @@ namespace UnrealBuildTool.Rules
 					"RHI",
 				}
 			);
-
-			AutoRTFM.DefaultMode = AutoRTFMMode.Disabled;
 		}
 	}
 }
