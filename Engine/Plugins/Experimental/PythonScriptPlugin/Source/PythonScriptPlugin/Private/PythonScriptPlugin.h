@@ -239,7 +239,8 @@ public:
 		const TCHAR* InFile,
 		const TCHAR* InArgs,
 		FPythonCommandEx& InOutPythonCommand,
-		PyObject* InModuleGlobals = nullptr);
+		PyObject* InModuleGlobals = nullptr,
+		const bool bTrackRecentFile = true);
 
 	PyObject* GetDefaultGlobalDict() { return PyDefaultGlobalDict.Get(); }
 	PyObject* GetDefaultLocalDict()  { return PyDefaultLocalDict.Get();  }

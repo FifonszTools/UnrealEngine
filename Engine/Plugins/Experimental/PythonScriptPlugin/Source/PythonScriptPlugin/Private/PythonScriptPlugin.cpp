@@ -2634,7 +2634,8 @@ bool FPythonScriptPlugin::RunFile(
 	const TCHAR* InFile,
 	const TCHAR* InArgs,
 	FPythonCommandEx& InOutPythonCommand,
-	PyObject* InModuleGlobals)
+	PyObject* InModuleGlobals,
+	const bool bTrackRecentFile)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*FString::Printf(TEXT("FPythonScriptPlugin::RunFile(%s)"), InFile ? InFile : TEXT("null")));
 
@@ -2695,8 +2696,8 @@ bool FPythonScriptPlugin::RunFile(
 	FString FileStr;
 	bool bLoaded = FFileHelper::LoadFileToString(FileStr, *ResolvedFilePath);
 #if WITH_EDITOR
-	// We don't want to update the menu entries for the recent files when running the startups scripts
-	if (CmdMenu && bIsFullyInitialized)
+	// Startup scripts set bTrackRecentFile to false
+	if (CmdMenu && bTrackRecentFile)
 	{
 		CmdMenu->OnRunFile(ResolvedFilePath, bLoaded);
 	}
@@ -3799,7 +3800,7 @@ bool FPythonScriptPlugin::RunStartupScript(const FString& InPythonPath, const FP
 	// Paths without a content-module lifetime retain their shared console execution scope.
 	FPythonCommandEx InitUnrealPythonCommand;
 	InitUnrealPythonCommand.FileExecutionScope = EPythonFileExecutionScope::Public;
-	RunFile(*StartupScript, *InitUnrealPythonCommand.Command, InitUnrealPythonCommand);
+	RunFile(*StartupScript, *InitUnrealPythonCommand.Command, InitUnrealPythonCommand, nullptr, false);
 	return true;
 }
 
@@ -3914,7 +3915,7 @@ bool FPythonScriptPlugin::RunContentModuleStartupScript(const FString& InFilenam
 		// RunFile acquires the GIL for Python work; keep native file IO and reinstancing outside it.
 		// Module retains ModuleGlobals until the GIL is reacquired below.
 		Py_BEGIN_ALLOW_THREADS
-		RunFile(*InFilename, *Command.Command, Command, ModuleGlobals);
+		RunFile(*InFilename, *Command.Command, Command, ModuleGlobals, false);
 		Py_END_ALLOW_THREADS
 
 		// Export partial startup definitions only if selection succeeds; missing __all__ names prevent all exports.
