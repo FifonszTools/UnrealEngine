@@ -93,15 +93,17 @@ void UMaterialInstanceThumbnailRenderer::Draw(UObject* Object, int32 X, int32 Y,
 			// instance with the usage flag set and use that for the thumbnail rendering.
 			if (!MaterialInterface->GetUsageByFlag(MATUSAGE_StaticMesh))
 			{
-				if (!OverrideMaterialInstance || OverrideMaterialInstance->Parent != MaterialInterface)
+				UMaterialInstanceConstant* OverrideInstance = OverrideMaterialInstance.Get();
+				if (!OverrideInstance || OverrideInstance->Parent != MaterialInterface)
 				{
-					OverrideMaterialInstance = NewObject<UMaterialInstanceConstant>();
-					OverrideMaterialInstance->SetParentEditorOnly(MaterialInterface);
-					OverrideMaterialInstance->BasePropertyOverrides.bOverride_UsageFlags = (1 << MATUSAGE_StaticMesh);
-					OverrideMaterialInstance->BasePropertyOverrides.UsageFlags = (1 << MATUSAGE_StaticMesh);
-					OverrideMaterialInstance->UpdateStaticPermutation();
+					OverrideInstance = NewObject<UMaterialInstanceConstant>();
+					OverrideInstance->SetParentEditorOnly(MaterialInterface);
+					OverrideInstance->BasePropertyOverrides.bOverride_UsageFlags = (1 << MATUSAGE_StaticMesh);
+					OverrideInstance->BasePropertyOverrides.UsageFlags = (1 << MATUSAGE_StaticMesh);
+					OverrideInstance->UpdateStaticPermutation();
+					OverrideMaterialInstance = OverrideInstance;
 				}
-				ThumbnailScene->SetMaterialInterface(OverrideMaterialInstance);
+				ThumbnailScene->SetMaterialInterface(OverrideInstance);
 			}
 			else
 			{
