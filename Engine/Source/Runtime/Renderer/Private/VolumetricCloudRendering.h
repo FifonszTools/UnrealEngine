@@ -9,7 +9,6 @@
 
 #include "CoreMinimal.h"
 #include "Containers/SparseArray.h"
-#include "EngineDefines.h"
 #include "RendererInterface.h"
 #include "RenderResource.h"
 #include "SceneExtensions.h"

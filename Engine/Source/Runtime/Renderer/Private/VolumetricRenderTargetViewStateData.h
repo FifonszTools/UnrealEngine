@@ -8,7 +8,6 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "EngineDefines.h"
 #include "RendererInterface.h"
 #include "RenderGraphResources.h"
 

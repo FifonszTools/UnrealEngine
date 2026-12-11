@@ -19,7 +19,6 @@
 #include "UObject/Package.h"
 #include "UObject/UObjectIterator.h"
 #include "Misc/PackageName.h"
-#include "EngineDefines.h"
 #include "Components/ActorComponent.h"
 #include "ComponentReregisterContext.h"
 #include "RHI.h"

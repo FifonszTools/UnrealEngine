@@ -6,7 +6,6 @@
 #include "CoreMinimal.h"
 #include "Components/SceneComponent.h"
 #include "Components/PrimitiveComponent.h"
-#include "EngineDefines.h"
 #include "GameFramework/Info.h"
 
 #include "SparseVolumeTexture/SparseVolumeTexture.h"

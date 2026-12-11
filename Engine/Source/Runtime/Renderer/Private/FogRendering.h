@@ -7,13 +7,13 @@
 
 #pragma once
 
-#include "EngineDefines.h"
 #include "ShaderParameterMacros.h"
 #include "RenderGraphFwd.h"
 #include "SceneCore.h"
 #include "ScenePrivateBase.h"
 #include "SceneExtensions.h"
 #include "SceneUniformBuffer.h"
+#include "ViewUniformShaderConstants.h"
 
 class FSceneViewFamily;
 class FScene;

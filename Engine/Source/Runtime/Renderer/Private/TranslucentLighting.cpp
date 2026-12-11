@@ -10,7 +10,6 @@
 #include "CoreMinimal.h"
 #include "Stats/Stats.h"
 #include "HAL/IConsoleManager.h"
-#include "EngineDefines.h"
 #include "RHI.h"
 #include "RenderResource.h"
 #include "HitProxies.h"

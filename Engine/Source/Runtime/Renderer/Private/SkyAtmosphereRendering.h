@@ -7,7 +7,6 @@
 
 #pragma once
 
-#include "EngineDefines.h"
 #include "RenderGraph.h"
 #include "RenderResource.h"
 #include "Rendering/SkyAtmosphereCommonData.h"
