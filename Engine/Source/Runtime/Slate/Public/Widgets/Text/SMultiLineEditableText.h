@@ -88,6 +88,7 @@ public:
 		, _ApplyLineHeightToBottomLine( false )
 		, _Justification( ETextJustify::Left )
 		, _JustificationMethod( ETextJustifyMethod::InterWord )
+		, _JustifiedLines( ETextJustifyLines::None )
 		, _OnTextChanged()
 		, _OnTextCommitted()
 		, _AllowMultiLine(true)
@@ -154,6 +155,12 @@ public:
 
 		/** Where lines are stretched when the justification is ETextJustify::Justify */
 		SLATE_ATTRIBUTE(ETextJustifyMethod, JustificationMethod)
+
+		/**
+		 * The lines that ETextJustify::Justify stretches besides the soft-wrapped lines that don't end a paragraph.
+		 * Editable text ignores UnwrappedLines: its scroll range is the unstretched size, which a stretch could push the caret past.
+		 */
+		SLATE_ATTRIBUTE(ETextJustifyLines, JustifiedLines)
 
 		/** Sets whether this text box can actually be modified interactively by the user */
 		SLATE_ATTRIBUTE(bool, IsReadOnly)
@@ -347,6 +354,9 @@ public:
 
 	/** See JustificationMethod attribute */
 	SLATE_API void SetJustificationMethod(TAttribute<ETextJustifyMethod> InJustificationMethod);
+
+	/** See JustifiedLines attribute */
+	SLATE_API void SetJustifiedLines(TAttribute<ETextJustifyLines> InJustifiedLines);
 
 	/** Sets the overflow policy for this text block */
 	SLATE_API void SetOverflowPolicy(const TOptional<ETextOverflowPolicy>& InOverflowPolicy);

@@ -897,6 +897,13 @@ BEGIN_DEFINE_SPEC(FTextLayoutJustify, "Slate.Core.Text.TextLayout.Justify", EAut
 	UE::SlateCore::Tests::Private::Justify::FEllipsisGlyphs GetEllipsisGlyphs();
 	/** Carets on the stretched lines of the layout, trailing whitespace included, stay inside the layout */
 	void TestCaretsStayInsideTheLayout(const FString& What);
+	/**
+	 * Line LineViewIndex of TextLayout is stretched with the shares of Method, compared with the same line of ReferenceLayout (Left),
+	 * and its content (trailing whitespace excluded) spans the display-space range [Left, Left + Width]
+	 */
+	void TestLineIsStretchedAcross(const FString& What, int32 LineViewIndex, ETextJustifyMethod Method, float Width, float Left = 0.0f);
+	/** Line LineViewIndex of TextLayout is laid out and displayed exactly like the same line of ReferenceLayout */
+	void TestLineIsLaidOutAsLeft(const FString& What, int32 LineViewIndex);
 END_DEFINE_SPEC(FTextLayoutJustify)
 
 UE::SlateCore::Tests::Private::Justify::FEllipsisGlyphs FTextLayoutJustify::GetEllipsisGlyphs()
@@ -1450,6 +1457,44 @@ void FTextLayoutJustify::TestHighlightsFollowExpansions(const FString& Paragraph
 	}
 }
 
+void FTextLayoutJustify::TestLineIsStretchedAcross(const FString& What, int32 LineViewIndex, ETextJustifyMethod Method, float Width, float Left)
+{
+	using namespace UE::SlateCore::Tests::Private::Justify;
+
+	const TArray<FTextLayout::FLineView>& LineViews = TextLayout->GetLineViews();
+	if (!TestTrue(FString::Printf(TEXT("%s: line %d exists"), *What, LineViewIndex), LineViews.IsValidIndex(LineViewIndex))
+		|| !TestFalse(FString::Printf(TEXT("%s: line %d is stretched"), *What, LineViewIndex), LineViews[LineViewIndex].BlockJustificationExpansions.IsEmpty()))
+	{
+		return;
+	}
+	TestUnitShares(What, LineViewIndex, [Method](const FString& Text, TConstArrayView<int32> Boundaries, const int32 ClusterIndex) { return GetExpectedShares(Method, Text, Boundaries, ClusterIndex); }, /*bSpansWrapWidth*/false);
+
+	const FTextLayout::FLineView& LineView = LineViews[LineViewIndex];
+	const FString& Text = *TextLayout->GetLineModels()[LineView.ModelIndex].Text;
+	const int32 ContentEnd = GetContentEnd(Text, LineView.Range);
+	const float BeginX = TextLayout->GetLocationAt(FTextLocation(LineView.ModelIndex, LineView.Range.BeginIndex), false).X;
+	const float EndX = TextLayout->GetLocationAt(FTextLocation(LineView.ModelIndex, ContentEnd), ContentEnd == LineView.Range.EndIndex).X;
+	TestEqual(FString::Printf(TEXT("%s: line %d starts at the left edge"), *What, LineViewIndex), FMath::Min(BeginX, EndX), Left, PreciseTolerance);
+	TestEqual(FString::Printf(TEXT("%s: line %d ends at the right edge"), *What, LineViewIndex), FMath::Max(BeginX, EndX), Left + Width, PreciseTolerance);
+}
+
+void FTextLayoutJustify::TestLineIsLaidOutAsLeft(const FString& What, int32 LineViewIndex)
+{
+	const TArray<FTextLayout::FLineView>& LineViews = TextLayout->GetLineViews();
+	const TArray<FTextLayout::FLineView>& ReferenceLineViews = ReferenceLayout->GetLineViews();
+	if (!TestTrue(FString::Printf(TEXT("%s: line %d exists in both layouts"), *What, LineViewIndex), LineViews.IsValidIndex(LineViewIndex) && ReferenceLineViews.IsValidIndex(LineViewIndex)))
+	{
+		return;
+	}
+	const FTextLayout::FLineView& LineView = LineViews[LineViewIndex];
+	const FTextLayout::FLineView& ReferenceLineView = ReferenceLineViews[LineViewIndex];
+	TestTrue(FString::Printf(TEXT("%s: line %d is not stretched"), *What, LineViewIndex), LineView.BlockJustificationExpansions.IsEmpty());
+	TestTrue(FString::Printf(TEXT("%s: line %d holds Left's text"), *What, LineViewIndex), LineView.Range == ReferenceLineView.Range);
+	TestEqual(FString::Printf(TEXT("%s: line %d has Left's blocks"), *What, LineViewIndex), LineView.Blocks.Num(), ReferenceLineView.Blocks.Num());
+	TestEqual(FString::Printf(TEXT("%s: line %d has Left's width"), *What, LineViewIndex), LineView.Size.X, ReferenceLineView.Size.X);
+	TestEqual(FString::Printf(TEXT("%s: line %d has Left's display offset"), *What, LineViewIndex), TextLayout->GetLineViewHorizontalDisplayOffset(LineView), ReferenceLayout->GetLineViewHorizontalDisplayOffset(ReferenceLineView));
+}
+
 void FTextLayoutJustify::Define()
 {
 	using namespace UE::SlateCore::Tests::Private;
@@ -1618,6 +1663,292 @@ void FTextLayoutJustify::Define()
 		// The same text is stretched once it wraps
 		LayoutParagraphs(*TextLayout, { ParagraphText }, ETextJustify::Justify);
 		TestFalse(TEXT("The paragraph is stretched when it wraps"), TextLayout->GetLineViews()[0].BlockJustificationExpansions.IsEmpty());
+	});
+
+	It("StretchesUnwrappedLinesToTheVisibleWidthOnlyWhenAsked", [this]()
+	{
+		// Without a wrapping width, LayoutParagraphs shows the text in a view WrapWidth wide
+		const TArray<FString> Paragraphs = { TEXT("A short line"), TEXT("Another short one") };
+		for (const ETextJustifyMethod Method : { ETextJustifyMethod::InterWord, ETextJustifyMethod::InterCharacter, ETextJustifyMethod::Auto })
+		{
+			const FString What = UEnum::GetValueAsString(Method);
+			TextLayout->SetJustificationMethod(Method);
+			TextLayout->SetJustifiedLines(ETextJustifyLines::UnwrappedLines);
+			LayoutParagraphs(*TextLayout, Paragraphs, ETextJustify::Justify, 1.0f, 0.0f);
+			LayoutParagraphs(*ReferenceLayout, Paragraphs, ETextJustify::Left, 1.0f, 0.0f);
+			if (!TestEqual(What + TEXT(": one line per paragraph"), TextLayout->GetLineViews().Num(), 2))
+			{
+				continue;
+			}
+			for (int32 LineViewIndex = 0; LineViewIndex < 2; ++LineViewIndex)
+			{
+				TestLineIsStretchedAcross(What, LineViewIndex, Method, WrapWidth);
+			}
+			// The stretch comes from the view, so reporting it would hold a widget at its allotted width
+			TestTrue(What + TEXT(": same layout size as Left"), FVector2f(TextLayout->GetSize()) == FVector2f(ReferenceLayout->GetSize()));
+			TestTrue(What + TEXT(": same wrapped size as Left"), FVector2f(TextLayout->GetWrappedSize()) == FVector2f(ReferenceLayout->GetWrappedSize()));
+
+			// The width follows the view, less the margin
+			const FMargin Margin(10.0f, 0.0f, 20.0f, 0.0f);
+			const float Scale = 2.0f;
+			LayoutParagraphs(*TextLayout, Paragraphs, ETextJustify::Justify, Scale, 0.0f, Margin);
+			LayoutParagraphs(*ReferenceLayout, Paragraphs, ETextJustify::Left, Scale, 0.0f, Margin);
+			TextLayout->SetVisibleSize(FVector2f(WrapWidth + 50.0f, 400.0f));
+			TextLayout->UpdateIfNeeded();
+			TestLineIsStretchedAcross(What + TEXT(" in a wider view, inside the margin"), 0, Method, (WrapWidth + 50.0f - Margin.GetTotalSpaceAlong<Orient_Horizontal>()) * Scale, Margin.Left * Scale);
+
+			// Off, or with only the option for wrapped last lines, unwrapped text stays Left
+			for (const ETextJustifyLines JustifiedLines : { ETextJustifyLines::None, ETextJustifyLines::LastLines })
+			{
+				const FString WhatOff = What + (JustifiedLines == ETextJustifyLines::None ? TEXT(" without the option") : TEXT(" with LastLines"));
+				TextLayout->SetJustifiedLines(JustifiedLines);
+				LayoutParagraphs(*TextLayout, Paragraphs, ETextJustify::Justify, 1.0f, 0.0f);
+				LayoutParagraphs(*ReferenceLayout, Paragraphs, ETextJustify::Left, 1.0f, 0.0f);
+				for (int32 LineViewIndex = 0; LineViewIndex < 2; ++LineViewIndex)
+				{
+					TestLineIsLaidOutAsLeft(WhatOff, LineViewIndex);
+				}
+			}
+		}
+	});
+
+	It("StretchesLastLinesOnlyWhenAsked", [this]()
+	{
+		// The first paragraph's last line ends in a hard line-break, the second paragraph fits on one line,
+		// and the third's last line ends the text. Each has more than one word
+		const FString LongParagraph = ParagraphText + TEXT(" Then it rests.");
+		const TArray<FString> Paragraphs = { LongParagraph, TEXT("A short line"), LongParagraph };
+		for (const ETextJustifyMethod Method : { ETextJustifyMethod::InterWord, ETextJustifyMethod::InterCharacter, ETextJustifyMethod::Auto })
+		{
+			const FString What = UEnum::GetValueAsString(Method);
+			TextLayout->SetJustificationMethod(Method);
+			TextLayout->SetJustifiedLines(ETextJustifyLines::LastLines);
+			LayoutParagraphs(*TextLayout, Paragraphs, ETextJustify::Justify);
+			LayoutParagraphs(*ReferenceLayout, Paragraphs, ETextJustify::Left);
+			const TArray<FLineView>& LineViews = TextLayout->GetLineViews();
+			if (!TestEqual(What + TEXT(": wraps like Left"), LineViews.Num(), ReferenceLayout->GetLineViews().Num()) || !TestTrue(What + TEXT(": wraps the long paragraphs"), LineViews.Num() >= 5))
+			{
+				continue;
+			}
+			int32 NumLastLines = 0;
+			for (int32 LineViewIndex = 0; LineViewIndex < LineViews.Num(); ++LineViewIndex)
+			{
+				NumLastLines += IsLastViewOfModel(LineViews, LineViewIndex) ? 1 : 0;
+				TestLineIsStretchedAcross(What, LineViewIndex, Method, WrapWidth);
+			}
+			TestEqual(What + TEXT(": three last lines"), NumLastLines, 3);
+			TestTrue(What + TEXT(": not reported wider than Left text or the wrapping width"), TextLayout->GetSize().X <= FMath::Max(ReferenceLayout->GetSize().X, WrapWidth) + UE_KINDA_SMALL_NUMBER);
+
+			// Off, or with only the option for unwrapped lines, last lines stay Left and the others are still stretched
+			for (const ETextJustifyLines JustifiedLines : { ETextJustifyLines::None, ETextJustifyLines::UnwrappedLines })
+			{
+				const FString WhatOff = What + (JustifiedLines == ETextJustifyLines::None ? TEXT(" without the option") : TEXT(" with UnwrappedLines"));
+				TextLayout->SetJustifiedLines(JustifiedLines);
+				TextLayout->UpdateLayout();
+				for (int32 LineViewIndex = 0; LineViewIndex < LineViews.Num(); ++LineViewIndex)
+				{
+					if (IsLastViewOfModel(LineViews, LineViewIndex))
+					{
+						TestLineIsLaidOutAsLeft(WhatOff, LineViewIndex);
+					}
+					else
+					{
+						TestFalse(FString::Printf(TEXT("%s: soft-wrapped line %d is stretched"), *WhatOff, LineViewIndex), LineViews[LineViewIndex].BlockJustificationExpansions.IsEmpty());
+					}
+				}
+			}
+		}
+
+		// Lines broken between grapheme clusters are made apart from the others: the last piece of a word too long for a line
+		TextLayout->SetJustificationMethod(ETextJustifyMethod::InterCharacter);
+		TextLayout->SetJustifiedLines(ETextJustifyLines::LastLines);
+		TextLayout->SetWrappingPolicy(ETextWrappingPolicy::AllowPerCharacterWrapping);
+		ReferenceLayout->SetWrappingPolicy(ETextWrappingPolicy::AllowPerCharacterWrapping);
+		const FString LongWord = TEXT("Pneumonoultramicroscopicsilicovolcanoconiosis");
+		LayoutParagraphs(*TextLayout, { LongWord }, ETextJustify::Justify);
+		LayoutParagraphs(*ReferenceLayout, { LongWord }, ETextJustify::Left);
+		const int32 LastLineIndex = TextLayout->GetLineViews().Num() - 1;
+		if (TestTrue(TEXT("The word is broken between its clusters"), LastLineIndex >= 1))
+		{
+			TestLineIsStretchedAcross(TEXT("Per-character wrapping"), LastLineIndex, ETextJustifyMethod::InterCharacter, WrapWidth);
+		}
+	});
+
+	It("StretchesRightToLeftLastAndUnwrappedLinesWhenAsked", [this]()
+	{
+		const FString ShortHebrew = TEXT("\u05E9\u05DC\u05D5\u05DD \u05E2\u05D5\u05DC\u05DD");
+		for (const ETextJustifyMethod Method : { ETextJustifyMethod::InterWord, ETextJustifyMethod::InterCharacter, ETextJustifyMethod::Auto })
+		{
+			const FString What = UEnum::GetValueAsString(Method);
+			for (FTestTextLayout* Layout : { TextLayout.Get(), ReferenceLayout.Get() })
+			{
+				Layout->SetTextFlowDirection(ETextFlowDirection::RightToLeft);
+			}
+			TextLayout->SetJustificationMethod(Method);
+
+			TextLayout->SetJustifiedLines(ETextJustifyLines::UnwrappedLines);
+			LayoutParagraphs(*TextLayout, { ShortHebrew }, ETextJustify::Justify, 1.0f, 0.0f);
+			LayoutParagraphs(*ReferenceLayout, { ShortHebrew }, ETextJustify::Left, 1.0f, 0.0f);
+			TestTrue(What + TEXT(": the line has an RTL base direction"), TextLayout->GetLineViews()[0].TextBaseDirection == TextBiDi::ETextDirection::RightToLeft);
+			TestLineIsStretchedAcross(What + TEXT(" unwrapped"), 0, Method, WrapWidth);
+
+			TextLayout->SetJustifiedLines(ETextJustifyLines::LastLines);
+			LayoutParagraphs(*TextLayout, { HebrewParagraphText, ShortHebrew }, ETextJustify::Justify);
+			LayoutParagraphs(*ReferenceLayout, { HebrewParagraphText, ShortHebrew }, ETextJustify::Left);
+			const TArray<FLineView>& LineViews = TextLayout->GetLineViews();
+			for (int32 LineViewIndex = 0; LineViewIndex < LineViews.Num(); ++LineViewIndex)
+			{
+				if (IsLastViewOfModel(LineViews, LineViewIndex))
+				{
+					// A single word has no opportunity other than between its letters
+					const FLineView& LineView = LineViews[LineViewIndex];
+					const FString& Text = *TextLayout->GetLineModels()[LineView.ModelIndex].Text;
+					int32 SpaceIndex = INDEX_NONE;
+					if (Method != ETextJustifyMethod::InterCharacter && !Text.Mid(LineView.Range.BeginIndex, LineView.Range.Len()).TrimStartAndEnd().FindChar(TEXT(' '), SpaceIndex))
+					{
+						TestLineIsLaidOutAsLeft(What + TEXT(" single word"), LineViewIndex);
+						continue;
+					}
+					TestLineIsStretchedAcross(What + TEXT(" wrapped"), LineViewIndex, Method, WrapWidth);
+				}
+			}
+
+			TextLayout->SetJustifiedLines(ETextJustifyLines::None);
+			TextLayout->UpdateLayout();
+			for (int32 LineViewIndex = 0; LineViewIndex < LineViews.Num(); ++LineViewIndex)
+			{
+				if (IsLastViewOfModel(LineViews, LineViewIndex))
+				{
+					TestLineIsLaidOutAsLeft(What + TEXT(" without the option"), LineViewIndex);
+				}
+			}
+		}
+	});
+
+	It("KeepsAnEllipsizedUnwrappedLineAsLeft", [this]()
+	{
+		// A line wider than its view has no room to stretch, and is ellipsized after its last visible glyph like Left.
+		// A line that fits is stretched to the clip, and takes no ellipsis
+		const FEllipsisGlyphs Ellipsis = GetEllipsisGlyphs();
+		const FSlateRect Clip(0.0f, 0.0f, WrapWidth, 400.0f);
+		for (const ETextJustifyMethod Method : { ETextJustifyMethod::InterWord, ETextJustifyMethod::InterCharacter, ETextJustifyMethod::Auto })
+		{
+			const FString What = UEnum::GetValueAsString(Method);
+			for (FTestTextLayout* Layout : { TextLayout.Get(), ReferenceLayout.Get() })
+			{
+				Layout->SetTextOverflowPolicy(ETextOverflowPolicy::Ellipsis);
+			}
+			TextLayout->SetJustificationMethod(Method);
+			TextLayout->SetJustifiedLines(ETextJustifyLines::UnwrappedLines);
+
+			LayoutParagraphs(*TextLayout, { ParagraphText }, ETextJustify::Justify, 1.0f, 0.0f);
+			LayoutParagraphs(*ReferenceLayout, { ParagraphText }, ETextJustify::Left, 1.0f, 0.0f);
+			TestLineIsLaidOutAsLeft(What + TEXT(" overflowing"), 0);
+			const TArray<FPaintedTextElement> Elements = PaintTextElements(*TextLayout, Clip);
+			const TArray<FPaintedTextElement> ReferenceElements = PaintTextElements(*ReferenceLayout, Clip);
+			// The batcher ellipsizes the clipped element, so painting Left's elements ellipsizes the line as Left
+			if (TestEqual(What + TEXT(": paints Left's elements"), Elements.Num(), ReferenceElements.Num()))
+			{
+				for (int32 Index = 0; Index < Elements.Num(); ++Index)
+				{
+					TestTrue(FString::Printf(TEXT("%s: element %d draws Left's text"), *What, Index), Elements[Index].SourceRange == ReferenceElements[Index].SourceRange && Elements[Index].NumGlyphs == ReferenceElements[Index].NumGlyphs);
+					TestEqual(FString::Printf(TEXT("%s: element %d is at Left's position"), *What, Index), Elements[Index].Left, ReferenceElements[Index].Left, static_cast<double>(PreciseTolerance));
+					TestEqual(FString::Printf(TEXT("%s: element %d is ellipsized as Left's"), *What, Index), Elements[Index].bForcesEllipsis, ReferenceElements[Index].bForcesEllipsis);
+				}
+			}
+
+			LayoutParagraphs(*TextLayout, { TEXT("A short line") }, ETextJustify::Justify, 1.0f, 0.0f);
+			LayoutParagraphs(*ReferenceLayout, { TEXT("A short line") }, ETextJustify::Left, 1.0f, 0.0f);
+			TestLineIsStretchedAcross(What + TEXT(" fitting"), 0, Method, WrapWidth);
+			const TArray<FPaintedTextElement> FittingElements = PaintTextElements(*TextLayout, Clip);
+			TestFalse(What + TEXT(": the stretched line is not ellipsized"), FittingElements.ContainsByPredicate([](const FPaintedTextElement& Element) { return Element.bForcesEllipsis; }));
+			TestFalse(What + TEXT(": and draws no ellipsis"), FittingElements.ContainsByPredicate([&Ellipsis](const FPaintedTextElement& Element) { return Ellipsis.Matches(Element); }));
+		}
+	});
+
+	It("StretchesAnUnwrappedLineWhoseRunsHaveOutlinesAndShadows", [this]()
+	{
+		// Outlines and shadows pad the ends of each run, and adjoining blocks overlap that padding,
+		// so the line is narrower than its runs measure together, and stretches in a view between the two
+		static FTextBlockStyle DecoratedStyle = MakeTextStyle();
+		DecoratedStyle.Font.OutlineSettings.OutlineSize = 4;
+		DecoratedStyle.SetShadowOffset(FVector2f(3.0f, 3.0f));
+		DecoratedStyle.SetShadowColorAndOpacity(FLinearColor::Black);
+		const TSharedRef<FString> RichText = MakeShared<FString>(TEXT("Alpha beta gamma delta"));
+		auto MakeLines = [&RichText]()
+		{
+			// One run per word and the space after it
+			TArray<TSharedRef<IRun>> Runs;
+			for (int32 RunBegin = 0; RunBegin < RichText->Len(); )
+			{
+				const int32 Space = RichText->Find(TEXT(" "), ESearchCase::CaseSensitive, ESearchDir::FromStart, RunBegin);
+				const int32 RunEnd = (Space == INDEX_NONE) ? RichText->Len() : Space + 1;
+				Runs.Add(FSlateTextRun::Create(FRunInfo(), RichText, DecoratedStyle, FTextRange(RunBegin, RunEnd)));
+				RunBegin = RunEnd;
+			}
+			TArray<FTextLayout::FNewLineData> Lines;
+			Lines.Emplace(RichText, MoveTemp(Runs));
+			return Lines;
+		};
+
+		LayoutLines(*ReferenceLayout, MakeLines(), ETextJustify::Left, 1.0f, 0.0f);
+		const FLineView& ReferenceLineView = ReferenceLayout->GetLineViews()[0];
+		const float LineWidth = ReferenceLineView.Size.X;
+		float SummedRunWidths = 0.0f;
+		for (const TSharedRef<ILayoutBlock>& Block : ReferenceLineView.Blocks)
+		{
+			SummedRunWidths += Block->GetBlockSize().X;
+		}
+		if (!TestTrue(TEXT("The runs measure wider together than the line"), SummedRunWidths > LineWidth + 2.0f * Tolerance))
+		{
+			return;
+		}
+		const float ViewWidth = (LineWidth + SummedRunWidths) * 0.5f;
+
+		for (const ETextJustifyMethod Method : { ETextJustifyMethod::InterWord, ETextJustifyMethod::InterCharacter, ETextJustifyMethod::Auto })
+		{
+			const FString What = UEnum::GetValueAsString(Method);
+			TextLayout->SetJustificationMethod(Method);
+			TextLayout->SetJustifiedLines(ETextJustifyLines::UnwrappedLines);
+			LayoutLines(*TextLayout, MakeLines(), ETextJustify::Justify, 1.0f, 0.0f);
+			TextLayout->SetVisibleSize(FVector2f(ViewWidth, 400.0f));
+			TextLayout->UpdateIfNeeded();
+			const FLineView& LineView = TextLayout->GetLineViews()[0];
+			TestFalse(What + TEXT(": the line is stretched"), LineView.BlockJustificationExpansions.IsEmpty());
+			TestEqual(What + TEXT(": the line spans the view"), LineView.Size.X, ViewWidth, Tolerance);
+
+			// A view narrower than the line leaves it as Left
+			for (FTestTextLayout* Layout : { TextLayout.Get(), ReferenceLayout.Get() })
+			{
+				Layout->SetVisibleSize(FVector2f(LineWidth - Tolerance, 400.0f));
+				Layout->UpdateIfNeeded();
+			}
+			TestLineIsLaidOutAsLeft(What + TEXT(" in a view narrower than the line"), 0);
+		}
+	});
+
+	It("AlignsAStretchedUnwrappedRightToLeftLineWithinTheView", [this]()
+	{
+		// The long paragraph overflows the view, which makes the layout wider than the view
+		const FString ShortHebrew = TEXT("\u05E9\u05DC\u05D5\u05DD \u05E2\u05D5\u05DC\u05DD");
+		for (FTestTextLayout* Layout : { TextLayout.Get(), ReferenceLayout.Get() })
+		{
+			Layout->SetTextFlowDirection(ETextFlowDirection::RightToLeft);
+		}
+		for (const ETextJustifyMethod Method : { ETextJustifyMethod::InterWord, ETextJustifyMethod::InterCharacter, ETextJustifyMethod::Auto })
+		{
+			const FString What = UEnum::GetValueAsString(Method);
+			TextLayout->SetJustificationMethod(Method);
+			TextLayout->SetJustifiedLines(ETextJustifyLines::UnwrappedLines);
+			LayoutParagraphs(*TextLayout, { ShortHebrew, HebrewParagraphText }, ETextJustify::Justify, 1.0f, 0.0f);
+			LayoutParagraphs(*ReferenceLayout, { ShortHebrew, HebrewParagraphText }, ETextJustify::Left, 1.0f, 0.0f);
+			if (!TestTrue(What + TEXT(": the long line is wider than the view"), ReferenceLayout->GetSize().X > WrapWidth))
+			{
+				continue;
+			}
+			TestLineIsStretchedAcross(What + TEXT(" short line"), 0, Method, WrapWidth);
+			TestLineIsLaidOutAsLeft(What + TEXT(" overflowing line"), 1);
+		}
 	});
 
 	It("AppliesTheMargin", [this]()
@@ -3744,6 +4075,84 @@ void FTextLayoutJustify::Define()
 			TestTrue(FString::Printf(TEXT("Down from offset %d lands where it does when the method was set first (%d:%d, expected %d:%d)"), Offset, Actual.GetLineIndex(), Actual.GetOffset(), Expected.GetLineIndex(), Expected.GetOffset()), Actual == Expected);
 		}
 		TestTrue(TEXT("The method moves some carets out of the column of the line below"), NumOffsetsTheMethodMoves > 0);
+	});
+
+	It("KeepsTheCursorColumnWhenAJustifiedLinesFlagThatDoesNotApplyChanges", [this]()
+	{
+		// Down from the long first line onto the short one and back up returns to the column it started from
+		const FText Text = FText::FromString(TEXT("The quick brown fox jumps\nHi\nThe quick brown fox jumps"));
+		const FTextLocation Start(0, 20);
+		struct FCase { const TCHAR* What; float WrapTextAt; ETextJustifyLines JustifiedLines; };
+		for (const FCase& Case : { FCase{ TEXT("Wrapped, UnwrappedLines"), WrapWidth, ETextJustifyLines::UnwrappedLines },
+			FCase{ TEXT("Unwrapped, LastLines"), 0.0f, ETextJustifyLines::LastLines },
+			FCase{ TEXT("Unwrapped, UnwrappedLines"), 0.0f, ETextJustifyLines::UnwrappedLines } })
+		{
+			const TSharedRef<SMultiLineEditableText> Widget = SNew(SMultiLineEditableText).Text(Text).WrapTextAt(Case.WrapTextAt).Justification(ETextJustify::Justify)
+				.TextFlowDirection(ETextFlowDirection::LeftToRight).TextShapingMethod(ETextShapingMethod::FullShaping);
+			auto Move = [&Widget](const FKey& Key)
+			{
+				StaticCastSharedRef<SWidget>(Widget)->OnKeyDown(FGeometry(), FKeyEvent(Key, FModifierKeysState(), 0, false, 0, 0));
+				return Widget->GetCursorLocation();
+			};
+			Widget->SlatePrepass(1.0f);
+			Widget->GoTo(Start);
+			if (!TestEqual(FString::Printf(TEXT("%s: down lands on the short line"), Case.What), Move(EKeys::Down).GetLineIndex(), 1))
+			{
+				continue;
+			}
+			Widget->SetJustifiedLines(Case.JustifiedLines);
+			Widget->SlatePrepass(1.0f);
+			const FTextLocation Above = Move(EKeys::Up);
+			TestTrue(FString::Printf(TEXT("%s: up returns to the starting column (%d:%d)"), Case.What, Above.GetLineIndex(), Above.GetOffset()), Above == Start);
+		}
+	});
+
+	It("ScrollsTheCursorIntoViewWhenLastLinesMovesIt", [this]()
+	{
+		// The text wraps wider than the widget, and its only line ends the paragraph, so LastLines stretches its end out of view
+		const TSharedRef<SScrollBar> HScrollBar = SNew(SScrollBar).Orientation(Orient_Horizontal);
+		const FString Text = TEXT("A short line");
+		const TSharedRef<SMultiLineEditableText> Widget = SNew(SMultiLineEditableText).Text(FText::FromString(Text)).WrapTextAt(WrapWidth * 2.0f).Justification(ETextJustify::Justify)
+			.TextFlowDirection(ETextFlowDirection::LeftToRight).TextShapingMethod(ETextShapingMethod::FullShaping).HScrollBar(HScrollBar);
+		const FGeometry Geometry = FGeometry::MakeRoot(FVector2f(WrapWidth, 100.0f), FSlateLayoutTransform());
+		auto TickWidget = [&Widget, &Geometry]()
+		{
+			Widget->SlatePrepass(1.0f);
+			StaticCastSharedRef<SWidget>(Widget)->Tick(Geometry, 0.0, 1.0f / 60.0f);
+		};
+		TickWidget();
+		Widget->GoTo(FTextLocation(0, Text.Len()));
+		TickWidget();
+		TickWidget();
+		TestEqual(TEXT("The end of the unstretched line is in view"), HScrollBar->DistanceFromTop(), 0.0f);
+
+		Widget->SetJustifiedLines(ETextJustifyLines::LastLines);
+		TickWidget();
+		TickWidget();
+		TestTrue(TEXT("Stretching the line scrolls to the cursor"), HScrollBar->DistanceFromTop() > 0.0f);
+	});
+
+	It("LeavesTheUnwrappedLinesOfEditableTextUnstretched", [this]()
+	{
+		// Editable text scrolls by the unstretched size, so it doesn't stretch unwrapped lines; a text block does
+		const FText Text = FText::FromString(TEXT("A short line"));
+		const ETextFlowDirection Flow = ETextFlowDirection::LeftToRight;
+		const ETextShapingMethod Shaping = ETextShapingMethod::FullShaping;
+		const TSharedRef<STextBlock> TextBlock = SNew(STextBlock).Text(Text).Justification(ETextJustify::Justify).JustificationMethod(ETextJustifyMethod::InterCharacter)
+			.JustifiedLines(ETextJustifyLines::UnwrappedLines).TextFlowDirection(Flow).TextShapingMethod(Shaping);
+		TestTrue(TEXT("STextBlock stretches its unwrapped line"), CountGapGlyphs(PaintWidgetGlyphs(TextBlock)) > 0);
+
+		const TSharedRef<SWidget> EditableWidgets[] = {
+			SNew(SMultiLineEditableText).Text(Text).Justification(ETextJustify::Justify).JustificationMethod(ETextJustifyMethod::InterCharacter)
+				.JustifiedLines(ETextJustifyLines::UnwrappedLines).TextFlowDirection(Flow).TextShapingMethod(Shaping),
+			SNew(SMultiLineEditableTextBox).Text(Text).Justification(ETextJustify::Justify).JustificationMethod(ETextJustifyMethod::InterCharacter)
+				.JustifiedLines(ETextJustifyLines::UnwrappedLines).TextFlowDirection(Flow).TextShapingMethod(Shaping) };
+		for (const TSharedRef<SWidget>& Widget : EditableWidgets)
+		{
+			// The first paint gives the layout its visible size
+			PaintWidgetGlyphs(Widget);
+			TestEqual(FString::Printf(TEXT("%s leaves its unwrapped line unstretched"), *Widget->GetTypeAsString()), CountGapGlyphs(PaintWidgetGlyphs(Widget)), 0);
+		}
 	});
 
 	It("PaintsTheGapsOfRunsThatMakeTheirOwnBlocks", [this]()

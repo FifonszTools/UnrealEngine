@@ -14,10 +14,12 @@ SLATE_IMPLEMENT_WIDGET(SRichTextBlock)
 void SRichTextBlock::PrivateRegisterAttributes(FSlateAttributeInitializer& AttributeInitializer)
 {
 	SLATE_ADD_MEMBER_ATTRIBUTE_DEFINITION(AttributeInitializer, JustificationMethod, EInvalidateWidgetReason::Layout);
+	SLATE_ADD_MEMBER_ATTRIBUTE_DEFINITION(AttributeInitializer, JustifiedLines, EInvalidateWidgetReason::Layout);
 }
 
 SRichTextBlock::SRichTextBlock()
 	: JustificationMethod(*this, ETextJustifyMethod::InterWord)
+	, JustifiedLines(*this, ETextJustifyLines::None)
 {
 }
 
@@ -41,6 +43,7 @@ void SRichTextBlock::Construct( const FArguments& InArgs )
 	ApplyLineHeightToBottomLine = InArgs._ApplyLineHeightToBottomLine;
 	Justification = InArgs._Justification;
 	JustificationMethod.Assign(*this, InArgs._JustificationMethod);
+	JustifiedLines.Assign(*this, InArgs._JustifiedLines);
 	MinDesiredWidth = InArgs._MinDesiredWidth;
 
 	{
@@ -102,7 +105,7 @@ FVector2D SRichTextBlock::ComputeDesiredSize(float LayoutScaleMultiplier) const
 {
 	// ComputeDesiredSize will also update the text layout cache if required
 	const FVector2D TextSize = TextLayoutCache->ComputeDesiredSize(
-		FSlateTextBlockLayout::FWidgetDesiredSizeArgs(BoundText.Get(), HighlightText.Get(), WrapTextAt.Get(), AutoWrapText.Get(), WrappingPolicy.Get(), TransformPolicy.Get(), Margin.Get(), LineHeightPercentage.Get(), ApplyLineHeightToBottomLine.Get(), Justification.Get(), JustificationMethod.Get()),
+		FSlateTextBlockLayout::FWidgetDesiredSizeArgs(BoundText.Get(), HighlightText.Get(), WrapTextAt.Get(), AutoWrapText.Get(), WrappingPolicy.Get(), TransformPolicy.Get(), Margin.Get(), LineHeightPercentage.Get(), ApplyLineHeightToBottomLine.Get(), Justification.Get(), JustificationMethod.Get(), JustifiedLines.Get()),
 		LayoutScaleMultiplier * TextBlockScale, TextStyle) * TextBlockScale;
 
 	return FVector2D(FMath::Max(TextSize.X, MinDesiredWidth.Get()), TextSize.Y);
@@ -197,6 +200,11 @@ void SRichTextBlock::SetJustification(const TAttribute<ETextJustify::Type>& InJu
 void SRichTextBlock::SetJustificationMethod(const TAttribute<ETextJustifyMethod>& InJustificationMethod)
 {
 	JustificationMethod.Assign(*this, InJustificationMethod);
+}
+
+void SRichTextBlock::SetJustifiedLines(const TAttribute<ETextJustifyLines>& InJustifiedLines)
+{
+	JustifiedLines.Assign(*this, InJustifiedLines);
 }
 
 void SRichTextBlock::SetTextStyle(const FTextBlockStyle& InTextStyle)

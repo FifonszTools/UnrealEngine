@@ -62,12 +62,12 @@ namespace ETextJustify
 		 * Fully justify the text: every soft-wrapped line is stretched so it spans the wrapping width,
 		 * at the justification opportunities that the layout's ETextJustifyMethod chooses
 		 * (by default, the whitespace between words).
-		 * The last line of a paragraph, lines ending in a hard line-break,
+		 * The last line of a paragraph and lines ending in a hard line-break (unless ETextJustifyLines::LastLines),
+		 * unwrapped lines (unless ETextJustifyLines::UnwrappedLines),
 		 * and lines without justification opportunities
 		 * are justified as Left.
 		 * Runs with ERunAttributes::RigidWhitespace or VisibleWhitespace (e.g. passwords and hyperlinks)
 		 * never stretch inside.
-		 * Has no visible effect unless the text is wrapped.
 		 */
 		Justify,
 	};
@@ -96,6 +96,30 @@ enum class ETextJustifyMethod : uint8
 	 */
 	Auto,
 };
+
+/**
+ * The lines that ETextJustify::Justify stretches besides the soft-wrapped lines that don't end a paragraph.
+ * Lines without justification opportunities are never stretched.
+ */
+enum class ETextJustifyLines : uint8
+{
+	/** Only soft-wrapped lines that don't end their paragraph */
+	None = 0,
+
+	/**
+	 * With a wrapping width, also the last line of each paragraph:
+	 * the line that ends the paragraph or a hard line-break, and so a paragraph that fits on one line.
+	 */
+	LastLines = 1 << 0,
+
+	/**
+	 * Without a wrapping width, every line, stretched to the visible width (see SetVisibleSize) less the margin.
+	 * Widgets set the visible width to their allotted width, so a line only stretches as far as it is shown.
+	 * The stretch is left out of the layout's size, so it never widens the widget's desired size.
+	 */
+	UnwrappedLines = 1 << 1,
+};
+ENUM_CLASS_FLAGS(ETextJustifyLines)
 
 
 /** 
@@ -691,6 +715,10 @@ public:
 	inline ETextJustifyMethod GetJustificationMethod() const { return JustificationMethod; }
 	SLATE_API void SetJustificationMethod( ETextJustifyMethod Value );
 
+	/** The lines that ETextJustify::Justify stretches besides the soft-wrapped lines that don't end a paragraph */
+	inline ETextJustifyLines GetJustifiedLines() const { return JustifiedLines; }
+	SLATE_API void SetJustifiedLines( ETextJustifyLines Value );
+
 	/** Get the visual justification for this document (based on the visual justification used by the first line of text) */
 	SLATE_API ETextJustify::Type GetVisualJustification() const;
 
@@ -1182,6 +1210,9 @@ protected:
 
 	/** Where ETextJustify::Justify stretches lines */
 	ETextJustifyMethod JustificationMethod = ETextJustifyMethod::InterWord;
+
+	/** The lines ETextJustify::Justify stretches besides the soft-wrapped lines that don't end a paragraph */
+	ETextJustifyLines JustifiedLines = ETextJustifyLines::None;
 
 	/** Unicode BiDi text detection */
 	TUniquePtr<TextBiDi::ITextBiDi> TextBiDiDetection;

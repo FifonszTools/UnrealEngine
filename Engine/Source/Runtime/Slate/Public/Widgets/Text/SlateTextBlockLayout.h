@@ -35,7 +35,8 @@ public:
 			const float InLineHeightPercentage,
 			const bool InApplyLineHeightToBottomLine,
 			const ETextJustify::Type InJustification,
-			const ETextJustifyMethod InJustificationMethod = ETextJustifyMethod::InterWord
+			const ETextJustifyMethod InJustificationMethod = ETextJustifyMethod::InterWord,
+			const ETextJustifyLines InJustifiedLines = ETextJustifyLines::None
 		)
 			: Text(InText)
 			, HighlightText(InHighlightText)
@@ -47,6 +48,7 @@ public:
 			, TransformPolicy(InTransformPolicy)
 			, Justification(InJustification)
 			, JustificationMethod(InJustificationMethod)
+			, JustifiedLines(InJustifiedLines)
 			, AutoWrapText(InAutoWrapText)
 		{
 		}
@@ -85,6 +87,7 @@ public:
 		const ETextTransformPolicy TransformPolicy;
 		const ETextJustify::Type Justification;
 		const ETextJustifyMethod JustificationMethod = ETextJustifyMethod::InterWord;
+		const ETextJustifyLines JustifiedLines = ETextJustifyLines::None;
 		const bool AutoWrapText = false;
 	};
 

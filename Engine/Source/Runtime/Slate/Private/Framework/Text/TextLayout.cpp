@@ -1500,8 +1500,7 @@ void FTextLayout::CreateLineViewBlocks( int32 LineModelIndex, int32 LineViewInse
 		return InFirst.StartIndex < InSecond.StartIndex;
 	});
 
-	// The caller only gives a FullJustificationWidth to soft-wrapped lines
-	// that are not the last line of their paragraph.
+	// The caller only gives a FullJustificationWidth to the lines ETextJustify::Justify stretches (see ETextJustifyLines).
 	// Even a line whose JustificationWidth already reaches it may have room: a format character after a trailing space
 	// keeps that space in the JustificationWidth, but not in the content that is stretched.
 	FCharClasses JustifyCharClasses;
@@ -1983,7 +1982,13 @@ void FTextLayout::CreateLineViewBlocks( int32 LineModelIndex, int32 LineViewInse
 				// The trailing whitespace pushed past the wrapping width is left out.
 				// Right-aligned lines align to the layout width, which would then exceed the wrapping width
 				// on every stretched line, and widgets size and scroll to it.
-				LineDrawWidth = FMath::Max(LineDrawWidth, TargetWidth);
+				// An unwrapped line keeps its unstretched width: it is stretched to the visible width,
+				// which the layout width already includes, and counting it would hold a widget's desired size
+				// at its allotted width.
+				if (WrappingWidth > 0.0f)
+				{
+					LineDrawWidth = FMath::Max(LineDrawWidth, TargetWidth);
+				}
 			}
 		}
 
@@ -2085,7 +2090,11 @@ float FTextLayout::GetLineViewHorizontalDisplayOffset(const FLineView& LineView)
 		return 0.0f;
 	}
 
-	const float LayoutWidthNoMargin = FMath::Max(TextLayoutSize.DrawWidth, ViewSize.X * Scale) - (Margin.GetTotalSpaceAlong<Orient_Horizontal>() * Scale);
+	// A line stretched without a wrapping width spans the view, so it aligns within the view even when a wider line
+	// makes the layout wider
+	const bool bIsStretchedToTheView = WrappingWidth <= 0.0f && !LineView.BlockJustificationExpansions.IsEmpty();
+	const float LayoutWidth = bIsStretchedToTheView ? ViewSize.X * Scale : FMath::Max(TextLayoutSize.DrawWidth, ViewSize.X * Scale);
+	const float LayoutWidthNoMargin = LayoutWidth - (Margin.GetTotalSpaceAlong<Orient_Horizontal>() * Scale);
 
 	const ETextJustify::Type VisualJustification = CalculateLineViewVisualJustification(LineView);
 
@@ -2309,11 +2318,53 @@ FInt32Range FTextLayout::FlowLineLayout(const int32 LineModelIndex, int32 LineVi
 	const int32 OriginalLineViewInsertionIndex = LineViewInsertionIndex;
 	int32 PreviousNumLineViews = LineViews.Num();
 
+	const bool bJustifies = Justification == ETextJustify::Justify;
+	const bool bJustifiesLastLines = bJustifies && EnumHasAnyFlags(JustifiedLines, ETextJustifyLines::LastLines);
+
 	// if the Line doesn't have any BreakCandidates, or we're not wrapping text
 	if (!IsWrapping || LineModel.BreakCandidates.Num() == 0 )
 	{
+		// Without a wrapping width, the width a line can be stretched to is the one it is shown in
+		TOptional<float> UnwrappedJustificationWidth;
+		if (!IsWrapping && bJustifies && EnumHasAnyFlags(JustifiedLines, ETextJustifyLines::UnwrappedLines))
+		{
+			const float VisibleDrawWidth = (ViewSize.X - Margin.GetTotalSpaceAlong<Orient_Horizontal>()) * Scale;
+			if (VisibleDrawWidth > 0.0f)
+			{
+				UnwrappedJustificationWidth = VisibleDrawWidth;
+			}
+		}
+
 		//Then iterate over all of its runs
+		const int32 FirstRendererIndex = CurrentRendererIndex;
 		CreateLineViewBlocks(LineModelIndex, LineViewInsertionIndex, INDEX_NONE, 0.0f, TOptional<float>(), TOptional<float>(), /*OUT*/CurrentRunIndex, /*OUT*/CurrentRendererIndex, /*OUT*/PreviousBlockEnd, SoftLine );
+
+		// A line that already fills the view (e.g. an ellipsized one) has nothing to stretch, and keeps these blocks of Left,
+		// which stretching would split at its opportunities.
+		// Only positioning the blocks tells its width: outlines and shadows overlap between them.
+		if (UnwrappedJustificationWidth.IsSet() && PreviousNumLineViews != LineViews.Num() && LineViews[LineViewInsertionIndex].DrawWidth < UnwrappedJustificationWidth.GetValue())
+		{
+			// The stretch depends on the view, so every size reported stays Left's
+			const float LeftDrawWidth = LineViews[LineViewInsertionIndex].DrawWidth;
+			const FTextLayoutSize LeftTextLayoutSize = TextLayoutSize;
+			LineViews.RemoveAt(LineViewInsertionIndex);
+			CurrentRunIndex = 0;
+			PreviousBlockEnd = 0;
+			CurrentRendererIndex = FirstRendererIndex;
+			SoftLine.Reset();
+			// Runs that make a widget per block (e.g. hyperlinks) drop the ones made for the discarded blocks
+			for (FRunModel& RunModel : LineModel.Runs)
+			{
+				RunModel.EndLayout();
+				RunModel.BeginLayout();
+			}
+			CreateLineViewBlocks(LineModelIndex, LineViewInsertionIndex, INDEX_NONE, 0.0f, TOptional<float>(), UnwrappedJustificationWidth, /*OUT*/CurrentRunIndex, /*OUT*/CurrentRendererIndex, /*OUT*/PreviousBlockEnd, SoftLine );
+			TextLayoutSize = LeftTextLayoutSize;
+			if (PreviousNumLineViews != LineViews.Num())
+			{
+				LineViews[LineViewInsertionIndex].DrawWidth = LeftDrawWidth;
+			}
+		}
 		checkf(CurrentRunIndex == LineModel.Runs.Num(), TEXT("Debug Source: %s"), *DebugSourceInfo.Get(FString()));
 		if (PreviousNumLineViews != LineViews.Num())
 		{
@@ -2344,11 +2395,11 @@ FInt32Range FTextLayout::FlowLineLayout(const int32 LineModelIndex, int32 LineVi
 				const FString NonBreakingString = FString::ConstructFromPtrSize(**LineModel.Text + NonBreakingStringIndexOffset, Break.TrimmedRange.EndIndex - NonBreakingStringIndexOffset);
 				GraphemeBreakIterator->SetStringRef(&NonBreakingString);
 
-				// A justified line made here is stretched unless it ends the paragraph.
+				// A justified line made here is stretched unless it ends the paragraph and last lines aren't justified.
 				// Stretching re-points GraphemeBreakIterator, so it is moved back to where this loop is.
 				auto CreateGraphemeWrappedLineViewBlocks = [&, this](const int32 BlockEnd, const bool bEndsParagraph, const int32 IteratorPosition)
 				{
-					const bool bIsStretched = Justification == ETextJustify::Justify && !bEndsParagraph;
+					const bool bIsStretched = bJustifies && (!bEndsParagraph || bJustifiesLastLines);
 					const TOptional<float> FullJustificationWidth = bIsStretched ? TOptional<float>(WrappingDrawWidth) : TOptional<float>();
 					CreateLineViewBlocks(LineModelIndex, LineViewInsertionIndex, BlockEnd, CurrentWidth, TOptional<float>(), FullJustificationWidth, /*OUT*/CurrentRunIndex, /*OUT*/CurrentRendererIndex, /*OUT*/PreviousBlockEnd, SoftLine);
 					if (bIsStretched)
@@ -2511,7 +2562,9 @@ FInt32Range FTextLayout::FlowLineLayout(const int32 LineModelIndex, int32 LineVi
 					JustifiedLineWidth = CurrentWidth - (&FinalBreakOnSoftLine == &Break ? 0.0f : FinalBreakOnSoftLine.ActualSize.X) + FinalBreakOnSoftLine.TrimmedWidth;
 				}
 
-				const TOptional<float> FullJustificationWidth = (Justification == ETextJustify::Justify && JustifiedLineWidth.IsSet()) ? TOptional<float>(WrappingDrawWidth) : TOptional<float>();
+				// Only the line that ends the paragraph has no JustifiedLineWidth
+				const bool bIsStretched = bJustifies && (JustifiedLineWidth.IsSet() || bJustifiesLastLines);
+				const TOptional<float> FullJustificationWidth = bIsStretched ? TOptional<float>(WrappingDrawWidth) : TOptional<float>();
 				CreateLineViewBlocks(LineModelIndex, LineViewInsertionIndex, FinalBreakOnSoftLine.ActualRange.EndIndex, WrappedLineWidth, JustifiedLineWidth, FullJustificationWidth, /*OUT*/CurrentRunIndex, /*OUT*/CurrentRendererIndex, /*OUT*/PreviousBlockEnd, SoftLine );
 				if (PreviousNumLineViews != LineViews.Num())
 				{
@@ -4798,8 +4851,10 @@ void FTextLayout::SetMargin( const FMargin& InMargin )
 	{
 		// Justification offsets are computed at render time and do not require a relayout.
 		// Word-wrap depends on GetWrappingDrawWidth, which subtracts the horizontal margin from WrappingWidth.
+		// Stretched unwrapped lines depend on the visible width less the margin.
 		const bool bIsWrapping = WrappingWidth > 0.0f;
-		if (bIsWrapping)
+		const bool bStretchesUnwrappedLines = Justification == ETextJustify::Justify && EnumHasAnyFlags(JustifiedLines, ETextJustifyLines::UnwrappedLines);
+		if (bIsWrapping || bStretchesUnwrappedLines)
 		{
 			if (bLazyViewGeneration)
 			{
@@ -4887,11 +4942,11 @@ void FTextLayout::SetJustification( ETextJustify::Type Value )
 
 	// Other justification modes are applied at render time,
 	// but justified lines have their blocks stretched during layout,
-	// and only when they are soft-wrapped
+	// and only when they are soft-wrapped or ETextJustifyLines::UnwrappedLines stretches unwrapped ones
 	const bool bChangesFullJustification = (Justification == ETextJustify::Justify) || (Value == ETextJustify::Justify);
 	Justification = Value;
 
-	if (bChangesFullJustification && WrappingWidth > 0.0f)
+	if (bChangesFullJustification && (WrappingWidth > 0.0f || EnumHasAnyFlags(JustifiedLines, ETextJustifyLines::UnwrappedLines)))
 	{
 		DirtyFlags |= ETextLayoutDirtyState::Layout;
 	}
@@ -4906,8 +4961,26 @@ void FTextLayout::SetJustificationMethod( ETextJustifyMethod Value )
 
 	JustificationMethod = Value;
 
-	// Only lines stretched by ETextJustify::Justify depend on it, and only soft-wrapped lines are stretched
-	if (Justification == ETextJustify::Justify && WrappingWidth > 0.0f)
+	// Only lines stretched by ETextJustify::Justify depend on it
+	if (Justification == ETextJustify::Justify && (WrappingWidth > 0.0f || EnumHasAnyFlags(JustifiedLines, ETextJustifyLines::UnwrappedLines)))
+	{
+		DirtyFlags |= ETextLayoutDirtyState::Layout;
+	}
+}
+
+void FTextLayout::SetJustifiedLines( ETextJustifyLines Value )
+{
+	if ( JustifiedLines == Value )
+	{
+		return;
+	}
+
+	// LastLines only applies to wrapped text and UnwrappedLines only to unwrapped text
+	const ETextJustifyLines AppliedFlag = (WrappingWidth > 0.0f) ? ETextJustifyLines::LastLines : ETextJustifyLines::UnwrappedLines;
+	const bool bChangesStretchedLines = Justification == ETextJustify::Justify && EnumHasAnyFlags(JustifiedLines ^ Value, AppliedFlag);
+	JustifiedLines = Value;
+
+	if (bChangesStretchedLines)
 	{
 		DirtyFlags |= ETextLayoutDirtyState::Layout;
 	}

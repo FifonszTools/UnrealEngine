@@ -59,6 +59,7 @@ public:
 
 		SLATE_ADD_NESTED_MEMBER_ATTRIBUTE_DEFINITION(AttributeInitializer, InPointerToAttributeOwner, Justification, EInvalidateWidgetReason::Layout);
 		SLATE_ADD_NESTED_MEMBER_ATTRIBUTE_DEFINITION(AttributeInitializer, InPointerToAttributeOwner, JustificationMethod, EInvalidateWidgetReason::Layout);
+		SLATE_ADD_NESTED_MEMBER_ATTRIBUTE_DEFINITION(AttributeInitializer, InPointerToAttributeOwner, JustifiedLines, EInvalidateWidgetReason::Layout);
 		SLATE_ADD_NESTED_MEMBER_ATTRIBUTE_DEFINITION(AttributeInitializer, InPointerToAttributeOwner, LineHeightPercentage, EInvalidateWidgetReason::Layout);
 		SLATE_ADD_NESTED_MEMBER_ATTRIBUTE_DEFINITION(AttributeInitializer, InPointerToAttributeOwner, ApplyLineHeightToBottomLine, EInvalidateWidgetReason::Layout);
 	}
@@ -89,6 +90,7 @@ public:
 		, Margin(InOwnerWidget, FMargin(0))
 		, Justification(InOwnerWidget, ETextJustify::Left)
 		, JustificationMethod(InOwnerWidget, ETextJustifyMethod::InterWord)
+		, JustifiedLines(InOwnerWidget, ETextJustifyLines::None)
 		, LineHeightPercentage(InOwnerWidget, 1.0f)
 		, ApplyLineHeightToBottomLine(InOwnerWidget, false)
 		, bHasRegisteredTextInputMethodContext(false)
@@ -217,6 +219,11 @@ public:
 	SLATE_API void SetJustificationMethod(TAttribute<ETextJustifyMethod> InJustificationMethod);
 	/** Get where lines are stretched when the justification is ETextJustify::Justify */
 	SLATE_API ETextJustifyMethod GetJustificationMethod() const;
+
+	/** Set the lines that ETextJustify::Justify stretches besides the soft-wrapped lines that don't end a paragraph (editable text ignores UnwrappedLines) */
+	SLATE_API void SetJustifiedLines(TAttribute<ETextJustifyLines> InJustifiedLines);
+	/** Get the lines that ETextJustify::Justify stretches besides the soft-wrapped lines that don't end a paragraph */
+	SLATE_API ETextJustifyLines GetJustifiedLines() const;
 
 	/** Set the amount to scale each lines height by */
 	SLATE_API void SetLineHeightPercentage(TAttribute<float> InLineHeightPercentage);
@@ -771,6 +778,9 @@ private:
 
 	/** Where lines are stretched when the justification is ETextJustify::Justify */
 	TSlateNestedAttribute<ETextJustifyMethod> JustificationMethod;
+
+	/** The lines that ETextJustify::Justify stretches besides the soft-wrapped lines that don't end a paragraph */
+	TSlateNestedAttribute<ETextJustifyLines> JustifiedLines;
 
 	/** The amount to scale each lines height by */
 	TSlateNestedAttribute<float> LineHeightPercentage;

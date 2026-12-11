@@ -583,6 +583,16 @@ ETextJustifyMethod FSlateEditableTextLayout::GetJustificationMethod() const
 	return JustificationMethod.Get();
 }
 
+void FSlateEditableTextLayout::SetJustifiedLines(TAttribute<ETextJustifyLines> InJustifiedLines)
+{
+	JustifiedLines.Assign(OwnerWidget->GetSlateWidget().Get(), MoveTemp(InJustifiedLines));
+}
+
+ETextJustifyLines FSlateEditableTextLayout::GetJustifiedLines() const
+{
+	return JustifiedLines.Get();
+}
+
 void FSlateEditableTextLayout::SetLineHeightPercentage(TAttribute<float> InLineHeightPercentage)
 {
 	LineHeightPercentage.Assign(OwnerWidget->GetSlateWidget().Get(), MoveTemp(InLineHeightPercentage));
@@ -3917,15 +3927,24 @@ void FSlateEditableTextLayout::CacheDesiredSize(float LayoutScaleMultiplier)
 	TextLayout->SetApplyLineHeightToBottomLine(ApplyLineHeightToBottomLine.Get());
 	TextLayout->SetJustification(Justification.Get());
 	const ETextJustifyMethod NewJustificationMethod = JustificationMethod.Get();
-	const bool bMovesJustifiedCarets = NewJustificationMethod != TextLayout->GetJustificationMethod() && TextLayout->GetJustification() == ETextJustify::Justify;
+	// Unwrapped lines aren't stretched: the stretch is left out of the layout size that bounds scrolling,
+	// so a caret after trailing whitespace pushed past the view could not be scrolled to
+	const ETextJustifyLines NewJustifiedLines = JustifiedLines.Get() & ~ETextJustifyLines::UnwrappedLines;
+	// LastLines only applies with a wrapping width
+	const bool bChangesStretchedLines = TextLayout->GetWrappingWidth() > 0.0f && EnumHasAnyFlags(NewJustifiedLines ^ TextLayout->GetJustifiedLines(), ETextJustifyLines::LastLines);
+	const bool bMovesJustifiedCarets = (NewJustificationMethod != TextLayout->GetJustificationMethod() || bChangesStretchedLines) && TextLayout->GetJustification() == ETextJustify::Justify;
 	TextLayout->SetJustificationMethod(NewJustificationMethod);
+	TextLayout->SetJustifiedLines(NewJustifiedLines);
 	TextLayout->SetVisibleSize(CachedSize);
 	TextLayout->UpdateIfNeeded();
 
 	if (bMovesJustifiedCarets)
 	{
-		// The method moves the carets of stretched lines, and vertical navigation starts from the column of the cursor
+		// The change moves the carets of stretched lines: vertical navigation starts from the column of the cursor,
+		// and the cursor may have moved out of view
 		UpdatePreferredCursorScreenOffsetInLine();
+		PositionToScrollIntoView = SlateEditableTextTypes::FScrollInfo(CursorInfo.GetCursorInteractionLocation(), CursorInfo.GetCursorAlignment());
+		OwnerWidget->EnsureActiveTick();
 	}
 }
 
@@ -3949,7 +3968,7 @@ FVector2D FSlateEditableTextLayout::ComputeDesiredSize(float LayoutScaleMultipli
 		MarginValue.Right += CaretWidth;
 
 		const FVector2D HintTextSize = HintTextLayout->ComputeDesiredSize(
-			FSlateTextBlockLayout::FWidgetDesiredSizeArgs(HintText.Get(), FText::GetEmpty(), WrappingWidth, AutoWrapText.Get(), WrappingPolicy.Get(), ETextTransformPolicy::None, MarginValue, LineHeightPercentage.Get(), ApplyLineHeightToBottomLine.Get(), Justification.Get(), JustificationMethod.Get()),
+			FSlateTextBlockLayout::FWidgetDesiredSizeArgs(HintText.Get(), FText::GetEmpty(), WrappingWidth, AutoWrapText.Get(), WrappingPolicy.Get(), ETextTransformPolicy::None, MarginValue, LineHeightPercentage.Get(), ApplyLineHeightToBottomLine.Get(), Justification.Get(), JustificationMethod.Get(), JustifiedLines.Get() & ~ETextJustifyLines::UnwrappedLines),
 			LayoutScaleMultiplier, HintTextStyle
 			);
 

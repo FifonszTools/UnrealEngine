@@ -77,6 +77,8 @@ void STextBlock::PrivateRegisterAttributes(FSlateAttributeInitializer& Attribute
 		.OnValueChanged(FSlateAttributeDescriptor::FAttributeValueChangedDelegate::CreateStatic(FInvalidation::UpdateDesiredSize));
 	SLATE_ADD_MEMBER_ATTRIBUTE_DEFINITION(AttributeInitializer, JustificationMethod, EInvalidateWidgetReason::Layout)
 		.OnValueChanged(FSlateAttributeDescriptor::FAttributeValueChangedDelegate::CreateStatic(FInvalidation::UpdateDesiredSize));
+	SLATE_ADD_MEMBER_ATTRIBUTE_DEFINITION(AttributeInitializer, JustifiedLines, EInvalidateWidgetReason::Layout)
+		.OnValueChanged(FSlateAttributeDescriptor::FAttributeValueChangedDelegate::CreateStatic(FInvalidation::UpdateDesiredSize));
 	SLATE_ADD_MEMBER_ATTRIBUTE_DEFINITION(AttributeInitializer, LineHeightPercentage, EInvalidateWidgetReason::Layout)
 		.OnValueChanged(FSlateAttributeDescriptor::FAttributeValueChangedDelegate::CreateStatic(FInvalidation::UpdateDesiredSize));
 	SLATE_ADD_MEMBER_ATTRIBUTE_DEFINITION(AttributeInitializer, ApplyLineHeightToBottomLine, EInvalidateWidgetReason::Layout)
@@ -100,6 +102,7 @@ STextBlock::STextBlock()
 	, WrapTextAt(*this, 0.0f)
 	, Justification(*this)
 	, JustificationMethod(*this, ETextJustifyMethod::InterWord)
+	, JustifiedLines(*this, ETextJustifyLines::None)
 	, LineHeightPercentage(*this, 1.0f)
 	, MinDesiredWidth(*this, 0.0f)
 	, Union_Flags(0)
@@ -141,6 +144,7 @@ void STextBlock::Construct( const FArguments& InArgs )
 	SetApplyLineHeightToBottomLine(InArgs._ApplyLineHeightToBottomLine);
 	SetJustification(InArgs._Justification);
 	SetJustificationMethod(InArgs._JustificationMethod);
+	SetJustifiedLines(InArgs._JustifiedLines);
 	SetMinDesiredWidth(InArgs._MinDesiredWidth);
 
 	SetFont(InArgs._Font);
@@ -511,6 +515,11 @@ void STextBlock::SetJustificationMethod(TAttribute<ETextJustifyMethod> InJustifi
 	JustificationMethod.Assign(*this, MoveTemp(InJustificationMethod));
 }
 
+void STextBlock::SetJustifiedLines(TAttribute<ETextJustifyLines> InJustifiedLines)
+{
+	JustifiedLines.Assign(*this, MoveTemp(InJustifiedLines));
+}
+
 void STextBlock::SetFontFacesLoadingPaintPolicy(EFontFacesLoadingPaintPolicy InFontFacesLoadingPaintPolicy)
 {
 	if (TextLayoutCache)
@@ -559,7 +568,8 @@ void STextBlock::UpdateTextBlockLayout(float LayoutScaleMultiplier) const
 			LineHeightPercentage.Get(),
 			ApplyLineHeightToBottomLine.Get(),
 			Justification.Get(),
-			JustificationMethod.Get()
+			JustificationMethod.Get(),
+			JustifiedLines.Get()
 		);
 		TextLayoutCache->ComputeDesiredSize(DesiredSizeArgs, LayoutScaleMultiplier);
 

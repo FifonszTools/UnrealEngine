@@ -114,6 +114,7 @@ void SMultiLineEditableTextBox::Construct(const FArguments& InArgs)
 					.CreateSlateTextLayout( InArgs._CreateSlateTextLayout )
 					.Justification(InArgs._Justification)
 					.JustificationMethod(InArgs._JustificationMethod)
+					.JustifiedLines(InArgs._JustifiedLines)
 					.RevertTextOnEscape(InArgs._RevertTextOnEscape)
 					.SelectAllTextWhenFocused(InArgs._SelectAllTextWhenFocused)
 					.SelectWordOnMouseDoubleClick(InArgs._SelectWordOnMouseDoubleClick)
@@ -411,6 +412,11 @@ void SMultiLineEditableTextBox::SetJustification(TAttribute<ETextJustify::Type> 
 void SMultiLineEditableTextBox::SetJustificationMethod(TAttribute<ETextJustifyMethod> InJustificationMethod)
 {
 	EditableText->SetJustificationMethod(MoveTemp(InJustificationMethod));
+}
+
+void SMultiLineEditableTextBox::SetJustifiedLines(TAttribute<ETextJustifyLines> InJustifiedLines)
+{
+	EditableText->SetJustifiedLines(MoveTemp(InJustifiedLines));
 }
 
 void SMultiLineEditableTextBox::SetOverflowPolicy(const TOptional<ETextOverflowPolicy>& InOverflowPolicy)

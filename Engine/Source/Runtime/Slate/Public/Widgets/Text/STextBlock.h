@@ -70,6 +70,7 @@ public:
 		, _ApplyLineHeightToBottomLine(true)
 		, _Justification(ETextJustify::Left)
 		, _JustificationMethod(ETextJustifyMethod::InterWord)
+		, _JustifiedLines(ETextJustifyLines::None)
 		, _MinDesiredWidth(0.0f)
 		, _TextShapingMethod()
 		, _TextFlowDirection()
@@ -139,6 +140,9 @@ public:
 
 		/** Where lines are stretched when the justification is ETextJustify::Justify */
 		SLATE_ATTRIBUTE( ETextJustifyMethod, JustificationMethod )
+
+		/** The lines that ETextJustify::Justify stretches besides the soft-wrapped lines that don't end a paragraph */
+		SLATE_ATTRIBUTE( ETextJustifyLines, JustifiedLines )
 
 		/** Minimum width that a text block should be */
 		SLATE_ATTRIBUTE( float, MinDesiredWidth )
@@ -273,6 +277,9 @@ public:
 	/** See JustificationMethod attribute */
 	SLATE_API void SetJustificationMethod(TAttribute<ETextJustifyMethod> InJustificationMethod);
 
+	/** See JustifiedLines attribute */
+	SLATE_API void SetJustifiedLines(TAttribute<ETextJustifyLines> InJustifiedLines);
+
 	/** See FontFacesLoadingPaintPolicy argument */
 	SLATE_API void SetFontFacesLoadingPaintPolicy(EFontFacesLoadingPaintPolicy InFontFacesLoadingPaintPolicy);
 	// SWidget interface
@@ -384,6 +391,9 @@ private:
 
 	/** Where lines are stretched when the justification is ETextJustify::Justify */
 	TSlateAttribute<ETextJustifyMethod> JustificationMethod;
+
+	/** The lines that ETextJustify::Justify stretches besides the soft-wrapped lines that don't end a paragraph */
+	TSlateAttribute<ETextJustifyLines> JustifiedLines;
 
 	/** The amount to scale each line height by. */
 	TSlateAttribute<float> LineHeightPercentage;

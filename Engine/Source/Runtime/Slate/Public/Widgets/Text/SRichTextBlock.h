@@ -53,6 +53,7 @@ public:
 		, _ApplyLineHeightToBottomLine( true )
 		, _Justification( ETextJustify::Left )
 		, _JustificationMethod( ETextJustifyMethod::InterWord )
+		, _JustifiedLines( ETextJustifyLines::None )
 		, _TextShapingMethod()
 		, _TextFlowDirection()
 		, _Decorators()
@@ -109,6 +110,9 @@ public:
 
 		/** Where lines are stretched when the justification is ETextJustify::Justify */
 		SLATE_ATTRIBUTE( ETextJustifyMethod, JustificationMethod )
+
+		/** The lines that ETextJustify::Justify stretches besides the soft-wrapped lines that don't end a paragraph */
+		SLATE_ATTRIBUTE( ETextJustifyLines, JustifiedLines )
 
 		/** Which text shaping method should we use? (unset to use the default returned by GetDefaultTextShapingMethod) */
 		SLATE_ARGUMENT( TOptional<ETextShapingMethod>, TextShapingMethod )
@@ -238,6 +242,9 @@ public:
 	/** See JustificationMethod attribute */
 	SLATE_API void SetJustificationMethod(const TAttribute<ETextJustifyMethod>& InJustificationMethod);
 
+	/** See JustifiedLines attribute */
+	SLATE_API void SetJustifiedLines(const TAttribute<ETextJustifyLines>& InJustifiedLines);
+
 	/** See TextStyle argument */
 	SLATE_API void SetTextStyle(const FTextBlockStyle& InTextStyle);
 
@@ -306,6 +313,9 @@ private:
 	 * Managed, so that a bound value that changes invalidates the layout that it is applied in.
 	 */
 	TSlateAttribute< ETextJustifyMethod > JustificationMethod;
+
+	/** The lines that ETextJustify::Justify stretches besides the soft-wrapped lines that don't end a paragraph */
+	TSlateAttribute< ETextJustifyLines > JustifiedLines;
 
 	/** The amount to scale each lines height by. */
 	TAttribute< float > LineHeightPercentage;
