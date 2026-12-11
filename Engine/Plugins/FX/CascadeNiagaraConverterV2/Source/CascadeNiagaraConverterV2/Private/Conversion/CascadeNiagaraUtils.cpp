@@ -161,7 +161,12 @@ namespace CascadeNiagaraUtilsPrivate
 		Emitter->SetRendererBinding(Renderer, BindingName, FName(DrawnName), ENiagaraRendererSourceDataMode::Particles);
 	}
 
-	bool HasNonUnitDynamicParameterDefault(const UNiagaraRendererProperties* Renderer)
+	// Cascade's null dynamic parameter buffer is FVector4f(1.0f), which leaves Y and Z at 0.
+	const FLinearColor CascadeMissingDynamicParameter(1.0f, 0.0f, 0.0f, 1.0f);
+	// Cascade's GPU sprite factory never writes the dynamic parameter, so materials read the zeroed default.
+	const FLinearColor CascadeGpuDynamicParameter(0.0f, 0.0f, 0.0f, 0.0f);
+
+	bool HasNonCascadeDynamicParameterDefault(const UNiagaraRendererProperties* Renderer, const FLinearColor& CascadeValue)
 	{
 		// A mesh renderer's GetUsedMaterials reads the mesh's render data, which a mesh can be missing at conversion time.
 		TArray<UMaterialInterface*> Materials;
@@ -200,7 +205,7 @@ namespace CascadeNiagaraUtilsPrivate
 			BaseMaterial->GetPartial<FMaterialBuildData>().GetAllExpressionsInMaterialAndFunctionsOfType<UMaterialExpressionDynamicParameter>(Expressions);
 			for (const UMaterialExpressionDynamicParameter* Expression : Expressions)
 			{
-				if (Expression->ParameterIndex == 0 && Expression->DefaultValue != FLinearColor::White)
+				if (Expression->ParameterIndex == 0 && Expression->DefaultValue != CascadeValue)
 				{
 					return true;
 				}
@@ -290,10 +295,11 @@ namespace CascadeConv::Utils
 		}
 	}
 
-	void BindCascadeDefaultDynamicParameter(UCascadeConvEmitterContext* Emitter, TConstArrayView<UParticleModule*> Modules)
+	void BindCascadeDefaultDynamicParameter(UCascadeConvEmitterContext* Emitter, TConstArrayView<UParticleModule*> Modules, bool bGpuEmitter)
 	{
 		using namespace CascadeNiagaraUtilsPrivate;
 
+		const FLinearColor& CascadeValue = bGpuEmitter ? CascadeGpuDynamicParameter : CascadeMissingDynamicParameter;
 		const bool bHasDynamicParameter = Modules.ContainsByPredicate([](const UParticleModule* Module) { return Module != nullptr && Module->bEnabled && Module->IsA<UParticleModuleParameterDynamic>(); });
 		if (bHasDynamicParameter)
 		{
@@ -308,14 +314,14 @@ namespace CascadeConv::Utils
 		for (UNiagaraRendererProperties* Renderer : Emitter->GetAllRenderers())
 		{
 			const bool bRibbon = Renderer->IsA<UNiagaraRibbonRendererProperties>();
-			if (!(bRibbon || Renderer->IsA<UNiagaraSpriteRendererProperties>() || Renderer->IsA<UNiagaraMeshRendererProperties>()) || !HasNonUnitDynamicParameterDefault(Renderer))
+			if (!(bRibbon || Renderer->IsA<UNiagaraSpriteRendererProperties>() || Renderer->IsA<UNiagaraMeshRendererProperties>()) || !HasNonCascadeDynamicParameterDefault(Renderer, CascadeValue))
 			{
 				continue;
 			}
 			bool& bDefaultSet = bRibbon ? bParticleDefaultSet : bEmitterDefaultSet;
 			if (!bDefaultSet)
 			{
-				Emitter->SetParameterDirectly(bRibbon ? ParticleDefault : EmitterDefault, CreateScriptInputVec4(FVector4f(1.0f, 1.0f, 1.0f, 1.0f)), bRibbon ? ECascadeConvScriptExecutionCategory::ParticleSpawn : ECascadeConvScriptExecutionCategory::EmitterSpawn);
+				Emitter->SetParameterDirectly(bRibbon ? ParticleDefault : EmitterDefault, CreateScriptInputVec4(FVector4f(CascadeValue)), bRibbon ? ECascadeConvScriptExecutionCategory::ParticleSpawn : ECascadeConvScriptExecutionCategory::EmitterSpawn);
 				bDefaultSet = true;
 			}
 			Emitter->SetRendererBinding(Renderer, TEXT("DynamicMaterialBinding"), FName(bRibbon ? ParticleDefault : EmitterDefault), ENiagaraRendererSourceDataMode::Particles);

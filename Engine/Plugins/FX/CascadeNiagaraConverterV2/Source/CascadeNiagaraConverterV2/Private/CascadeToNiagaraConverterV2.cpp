@@ -39,6 +39,7 @@
 #include "Particles/ParticleSystem.h"
 #include "Particles/Spawn/ParticleModuleSpawn.h"
 #include "Particles/TypeData/ParticleModuleTypeDataBase.h"
+#include "Particles/TypeData/ParticleModuleTypeDataGpu.h"
 
 namespace
 {
@@ -221,7 +222,7 @@ namespace
 			ModuleConverter->Convert(Args);
 		}
 		CascadeConv::Utils::ApplyCascadeOwnerScaleToRenderers(EmitterCtx, Required);
-		CascadeConv::Utils::BindCascadeDefaultDynamicParameter(EmitterCtx, Modules);
+		CascadeConv::Utils::BindCascadeDefaultDynamicParameter(EmitterCtx, Modules, TypeData != nullptr && TypeData->IsA<UParticleModuleTypeDataGpu>());
 		SystemCtx->LogRandomParameterUsage(*EmitterCtx);
 		SystemCtx->ApplyEmitterTimeCurve(*EmitterCtx);
 

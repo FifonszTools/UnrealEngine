@@ -34,11 +34,11 @@ namespace CascadeConv::Utils
 	void ApplyCascadeOwnerScaleToRenderers(UCascadeConvEmitterContext* Emitter, const UParticleModuleRequired* Required);
 
 	/**
-	 * Cascade draws an emitter without a Parameter Dynamic module with dynamic parameter 0 at (1,1,1,1); Niagara draws an unwritten
-	 * dynamic parameter at the material's defaults. Binds each renderer whose material defaults differ to (1,1,1,1). Call once the
-	 * emitter's renderers are all added.
+	 * Cascade draws an emitter without a Parameter Dynamic module with dynamic parameter 0 at (1,0,0,1), or (0,0,0,0) on the GPU;
+	 * Niagara draws an unwritten dynamic parameter at the material's defaults. Binds each renderer whose material defaults differ to
+	 * Cascade's value. Call once the emitter's renderers are all added.
 	 */
-	void BindCascadeDefaultDynamicParameter(UCascadeConvEmitterContext* Emitter, TConstArrayView<UParticleModule*> Modules);
+	void BindCascadeDefaultDynamicParameter(UCascadeConvEmitterContext* Emitter, TConstArrayView<UParticleModule*> Modules, bool bGpuEmitter);
 
 	/**
 	 * Cascade particles with no lifetime never age: their relative time stays 0, so over-life curves hold their first value. Turns off the
