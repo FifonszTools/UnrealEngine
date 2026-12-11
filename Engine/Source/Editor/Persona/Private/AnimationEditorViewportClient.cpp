@@ -1451,7 +1451,7 @@ FText FAnimationViewportClient::GetDisplayInfo(bool bDisplayAllInfo) const
 		TextValue = ConcatenateLine(TextValue, LOCTEXT("AdditiveRefPoseWarning", "<AnimViewport.WarningText>Additive ref pose contains scales of 0.0, this can cause additive animations to not give the desired results</>"));
 	}
 
-	if (PreviewMeshComponent->GetSkeletalMeshAsset()->GetMorphTargets().Num() > 0)
+	if (PreviewMeshComponent->GetSkeletalMeshAsset()->GetNumMorphTargets() > 0)
 	{
 		TArray<UMaterial*> ProcessedMaterials;
 		TArray<UMaterial*> MaterialsThatNeedMorphFlagOn;
@@ -1459,33 +1459,26 @@ FText FAnimationViewportClient::GetDisplayInfo(bool bDisplayAllInfo) const
 
 		const TIndirectArray<FSkeletalMeshLODModel>& LODModels = PreviewMeshComponent->GetSkeletalMeshAsset()->GetImportedModel()->LODModels;
 		const TArray<FSkeletalMaterial>& SkeletalMeshMaterials = PreviewMeshComponent->GetSkeletalMeshAsset()->GetMaterials();
-		int32 LodNumber = LODModels.Num();
+		const int32 LodNumber = LODModels.Num();
 		TArray<UMaterialInterface*> MaterialUsingMorphTarget;
-		for (UMorphTarget *MorphTarget : PreviewMeshComponent->GetSkeletalMeshAsset()->GetMorphTargets())
+		for (int32 LodIdx = 0; LodIdx < LodNumber; ++LodIdx)
 		{
-			if (MorphTarget == nullptr)
+			const TArray<int32>& LODMaterialMap = PreviewMeshComponent->GetSkeletalMeshAsset()->GetLODInfo(LodIdx)->LODMaterialMap;
+			const FSkeletalMeshLODModel& LODModel = LODModels[LodIdx];
+			for (const TPair<FName, FMorphTargetLODModel>& MorphPair : LODModel.MorphTargets)
 			{
-				continue;
-			}
-			for (const FMorphTargetLODModel& MorphTargetLODModel : MorphTarget->GetMorphLODModels())
-			{
-				for (int32 SectionIndex : MorphTargetLODModel.SectionIndices)
+				for (const int32 SectionIndex : MorphPair.Value.SectionIndices)
 				{
-					for (int32 LodIdx = 0; LodIdx < LodNumber; LodIdx++)
+					if (LODModel.Sections.IsValidIndex(SectionIndex))
 					{
-						const TArray<int32>& LODMaterialMap = PreviewMeshComponent->GetSkeletalMeshAsset()->GetLODInfo(LodIdx)->LODMaterialMap;
-						const FSkeletalMeshLODModel& LODModel = LODModels[LodIdx];
-						if (LODModel.Sections.IsValidIndex(SectionIndex))
+						int32 SectionMaterialIndex = LODModel.Sections[SectionIndex].MaterialIndex;
+						if (LODMaterialMap.IsValidIndex(SectionIndex) && LODMaterialMap[SectionIndex] != INDEX_NONE)
 						{
-							int32 SectionMaterialIndex = LODModel.Sections[SectionIndex].MaterialIndex;
-							if (LODMaterialMap.IsValidIndex(SectionIndex) && LODMaterialMap[SectionIndex] != INDEX_NONE)
-							{
-								SectionMaterialIndex = LODMaterialMap[SectionIndex];
-							}
-							if (SkeletalMeshMaterials.IsValidIndex(SectionMaterialIndex))
-							{
-								MaterialUsingMorphTarget.AddUnique(SkeletalMeshMaterials[SectionMaterialIndex].MaterialInterface);
-							}
+							SectionMaterialIndex = LODMaterialMap[SectionIndex];
+						}
+						if (SkeletalMeshMaterials.IsValidIndex(SectionMaterialIndex))
+						{
+							MaterialUsingMorphTarget.AddUnique(SkeletalMeshMaterials[SectionMaterialIndex].MaterialInterface);
 						}
 					}
 				}

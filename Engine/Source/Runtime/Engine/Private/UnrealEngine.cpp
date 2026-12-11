@@ -8372,7 +8372,7 @@ bool UEngine::HandleSkeletalMeshReportCommand(const TCHAR* Cmd, FOutputDevice& A
 					Mesh->GetRefSkeleton().GetNum(),
 					RenderData.RequiredBones.Num(),
 					RenderData.ActiveBoneIndices.Num(),
-					Mesh->GetMorphTargets().Num(),
+					Mesh->GetNumMorphTargets(),
 					RenderData.SkinWeightVertexBuffer.GetMaxBoneInfluences(),
 					RenderData.SkinWeightVertexBuffer.Use16BitBoneIndex() ? TEXT("Y") : TEXT("N"),
 					bUseUnlimitedBoneInfluences ? TEXT("Y") : TEXT("N"),

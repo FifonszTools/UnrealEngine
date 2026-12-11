@@ -18,7 +18,6 @@
 
 class Error;
 class UAnimInstance;
-class UMorphTarget;
 class USkeletalMesh;
 class USkeletalMeshSocket;
 
@@ -376,7 +375,7 @@ class UDebugSkelMeshComponent : public USkeletalMeshComponent, public IAnimPrevi
 
 	/** Array of morphtargets to render verts for */
 	UPROPERTY(transient)
-	TArray<TObjectPtr<class UMorphTarget>> MorphTargetOfInterests;
+	TArray<FName> MorphTargetOfInterests;
 	
 	UPROPERTY(transient, NonTransactional)
 	TObjectPtr<class UAnimPreviewInstance> PreviewInstance;

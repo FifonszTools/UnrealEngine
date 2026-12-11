@@ -4287,7 +4287,7 @@ FReply FPersonaMeshDetails::ApplyLODChanges(int32 LODIndex)
 
 	RequestLayoutUpdate();
 	
-	if (SkelMesh->GetMorphTargets().Num() > 0)
+	if (SkelMesh->GetNumMorphTargets() > 0)
 	{
 		GetPersonaToolkit()->GetPreviewScene()->BroadcastOnMorphTargetsChanged();
 	}
@@ -4614,7 +4614,7 @@ void FPersonaMeshDetails::ApplyChanges()
 		//PostEditChange will be call when going out of scope
 	}
 	//Update the morph target list since we have rebuild the asset
-	if (SkelMesh->GetMorphTargets().Num() > 0)
+	if (SkelMesh->GetNumMorphTargets() > 0)
 	{
 		GetPersonaToolkit()->GetPreviewScene()->BroadcastOnMorphTargetsChanged();
 	}

@@ -3,8 +3,11 @@
 
 #include "Tasks/GLTFDelayedMeshTasks.h"
 #include "Algo/AllOf.h"
+#include "Algo/AnyOf.h"
+#include "Animation/MorphTarget.h"
 #include "Converters/GLTFMeshUtilities.h"
 #include "Converters/GLTFBufferAdapter.h"
+#include "Converters/GLTFBufferUtilities.h"
 #include "Builders/GLTFConvertBuilder.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/SkeletalMesh.h"
@@ -13,6 +16,9 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "StaticMeshComponentLODInfo.h"
 #include "StaticMeshResources.h"
+#include "Rendering/MorphTargetVertexCodec.h"
+#include "Rendering/MorphTargetVertexInfoBuffers.h"
+#include "Rendering/SkeletalMeshLODModel.h"
 #include "Rendering/SkeletalMeshRenderData.h"
 #include "Rendering/SkeletalMeshModel.h"
 #include "SkeletalMeshAttributes.h"
@@ -556,22 +562,153 @@ void FGLTFDelayedSkeletalMeshTask::ProcessRenderData(const TArray<FSkeletalMater
 
 	if (Builder.ExportOptions->bExportMorphTargets)
 	{
-		const TArray<TObjectPtr<UMorphTarget>>& MorphTargetObjectPtrs = SkeletalMesh->GetMorphTargets();
-		for (const TObjectPtr<UMorphTarget>& MorphTargetObjectPtr : MorphTargetObjectPtrs)
+		const TConstArrayView<FName> MorphTargetNames = SkeletalMesh->GetMorphTargetNames();
+#if WITH_EDITOR
+		const FSkeletalMeshModel* ImportedModel = SkeletalMesh->GetImportedModel();
+		const TMap<FName, FMorphTargetLODModel>* EditorLodMorphTargets = nullptr;
+		if (ImportedModel != nullptr && ImportedModel->LODModels.IsValidIndex(LODIndex))
 		{
-			const UMorphTarget* MorphTarget = MorphTargetObjectPtr;
-
-			FTargetDeltas& PositionsDeltas = MorphTargetsPositions.AddDefaulted_GetRef();
-			FTargetDeltas& NormalsDeltas = MorphTargetsNormals.AddDefaulted_GetRef();
-
-			for (FMorphTargetDeltaIterator DeltaIt = MorphTarget->GetDeltaIteratorForLOD(LODIndex); !DeltaIt.AtEnd(); ++DeltaIt)
+			const bool bAnyImportedLodHasMorphVertices = Algo::AnyOf(ImportedModel->LODModels, [](const FSkeletalMeshLODModel& LodModel)
 			{
-				PositionsDeltas.Add(DeltaIt->SourceIdx, DeltaIt->PositionDelta);
-				NormalsDeltas.Add(DeltaIt->SourceIdx, DeltaIt->TangentZDelta);
+				return Algo::AnyOf(LodModel.MorphTargets, [](const TPair<FName, FMorphTargetLODModel>& Pair)
+				{
+					return !Pair.Value.Vertices.IsEmpty();
+				});
+			});
+			if (bAnyImportedLodHasMorphVertices)
+			{
+				EditorLodMorphTargets = &ImportedModel->LODModels[LODIndex].MorphTargets;
+			}
+		}
+#endif
+		const FMorphTargetVertexInfoBuffers& MorphBuffers = RenderData.MorphTargetVertexInfoBuffers;
+		bool bExportedMorphsFromRenderData = false;
+		TArray<uint32> ReadbackMorphDataDwords;
+		if (
+#if WITH_EDITOR
+			EditorLodMorphTargets == nullptr &&
+#endif
+			!MorphTargetNames.IsEmpty()
+			&& !MorphBuffers.IsMorphCPUDataValid()
+			&& MorphBuffers.IsRHIInitialized()
+			&& MorphBuffers.MorphDataBuffer.IsValid())
+		{
+			TArray<uint8> ReadbackMorphDataBytes;
+			FGLTFBufferUtilities::ReadRHIBuffer(MorphBuffers.MorphDataBuffer.GetReference(), ReadbackMorphDataBytes);
+			const int32 NumDwords = ReadbackMorphDataBytes.Num() / sizeof(uint32);
+			if (NumDwords > 0)
+			{
+				ReadbackMorphDataDwords.SetNumUninitialized(NumDwords);
+				FMemory::Memcpy(ReadbackMorphDataDwords.GetData(), ReadbackMorphDataBytes.GetData(), static_cast<SIZE_T>(NumDwords) * sizeof(uint32));
+			}
+		}
+
+		for (int32 MorphIndex = 0; MorphIndex < MorphTargetNames.Num(); ++MorphIndex)
+		{
+			FTargetDeltas PositionsDeltas;
+			FTargetDeltas NormalsDeltas;
+
+#if WITH_EDITOR
+			if (EditorLodMorphTargets != nullptr)
+			{
+				if (const FMorphTargetLODModel* MorphModel = EditorLodMorphTargets->Find(MorphTargetNames[MorphIndex]))
+				{
+					for (const FMorphTargetDelta& Delta : MorphModel->Vertices)
+					{
+						PositionsDeltas.Add(Delta.SourceIdx, Delta.PositionDelta);
+						NormalsDeltas.Add(Delta.SourceIdx, Delta.TangentZDelta);
+					}
+				}
+			}
+			else
+#endif
+			if (MorphBuffers.IsMorphCPUDataValid())
+			{
+				bExportedMorphsFromRenderData = true;
+				for (FMorphTargetDeltaIterator DeltaIt = RenderData.GetMorphTargetDeltaIterator(MorphIndex); !DeltaIt.AtEnd(); ++DeltaIt)
+				{
+					// Known limitation: cooked SM5 morph buffers omit TangentZDelta on unmasked recompute-tangent sections,
+					// so runtime exports intentionally emit position-only morph deltas there and report a suggestion below.
+					PositionsDeltas.Add(DeltaIt->SourceIdx, DeltaIt->PositionDelta);
+					NormalsDeltas.Add(DeltaIt->SourceIdx, DeltaIt->TangentZDelta);
+				}
+			}
+			else if (!ReadbackMorphDataDwords.IsEmpty() && static_cast<uint32>(MorphIndex) < MorphBuffers.GetNumMorphs())
+			{
+				bExportedMorphsFromRenderData = true;
+				const TConstArrayView<uint32> PackedMorphData(ReadbackMorphDataDwords);
+				const uint32 BatchStartOffset = MorphBuffers.GetBatchStartOffset(MorphIndex);
+				const uint32 NumBatches = MorphBuffers.GetNumBatches(MorphIndex);
+				const float PositionPrecision = MorphBuffers.GetPositionPrecision();
+				const float TangentZPrecision = MorphBuffers.GetTangentZPrecision();
+
+				for (uint32 LocalBatchIndex = 0; LocalBatchIndex < NumBatches; ++LocalBatchIndex)
+				{
+					const uint64 HeaderDwordOffset64 = static_cast<uint64>(BatchStartOffset + LocalBatchIndex) * UE::MorphTargetVertexCodec::NumBatchHeaderDwords;
+					if (HeaderDwordOffset64 + UE::MorphTargetVertexCodec::NumBatchHeaderDwords > static_cast<uint64>(PackedMorphData.Num()))
+					{
+						break;
+					}
+
+					UE::MorphTargetVertexCodec::FDeltaBatchHeader BatchHeader;
+					UE::MorphTargetVertexCodec::ReadHeader(
+						BatchHeader,
+						PackedMorphData.Slice(static_cast<int32>(HeaderDwordOffset64), UE::MorphTargetVertexCodec::NumBatchHeaderDwords));
+
+					if (BatchHeader.NumElements == 0)
+					{
+						continue;
+					}
+
+					const uint64 BatchDwordOffset64 = BatchHeader.DataOffset / sizeof(uint32);
+					const uint64 BatchDwords64 = UE::MorphTargetVertexCodec::CalculateBatchDwords(BatchHeader);
+					if (BatchDwordOffset64 + BatchDwords64 > static_cast<uint64>(PackedMorphData.Num()))
+					{
+						break;
+					}
+
+					const TConstArrayView<uint32> BatchData = PackedMorphData.RightChop(static_cast<int32>(BatchDwordOffset64));
+					uint32 BitOffsetInBatch = 0;
+					for (uint32 ElementIndex = 0; ElementIndex < BatchHeader.NumElements; ++ElementIndex)
+					{
+						const FMorphTargetDelta Delta = UE::MorphTargetVertexCodec::DecodeBatchElement(
+							BatchHeader,
+							BatchData,
+							ElementIndex,
+							BitOffsetInBatch,
+							PositionPrecision,
+							TangentZPrecision);
+						// Known limitation: cooked SM5 morph buffers omit TangentZDelta on unmasked recompute-tangent sections,
+						// so runtime exports intentionally emit position-only morph deltas there and report a suggestion below.
+						PositionsDeltas.Add(Delta.SourceIdx, Delta.PositionDelta);
+						NormalsDeltas.Add(Delta.SourceIdx, Delta.TangentZDelta);
+					}
+				}
 			}
 
 			PositionsDeltas.GenerateIsValid();
 			NormalsDeltas.GenerateIsValid();
+
+			if (PositionsDeltas.bIsValid || NormalsDeltas.bIsValid)
+			{
+				JsonMesh->TargetNames.Add(MorphTargetNames[MorphIndex].ToString());
+				MorphTargetsPositions.Add(MoveTemp(PositionsDeltas));
+				MorphTargetsNormals.Add(MoveTemp(NormalsDeltas));
+			}
+		}
+
+		if (bExportedMorphsFromRenderData && !MorphTargetsPositions.IsEmpty())
+		{
+			const bool bHasUnmaskedRecomputeTangentsSection = Algo::AnyOf(RenderData.RenderSections, [](const FSkelMeshRenderSection& Section)
+			{
+				return !FMorphTargetVertexInfoBuffers::NeedsTangents(Section.bRecomputeTangent, Section.RecomputeTangentsVertexMaskChannel);
+			});
+			if (bHasUnmaskedRecomputeTangentsSection)
+			{
+				Builder.LogSuggestion(FString::Printf(
+					TEXT("Cooked morph targets in mesh %s omit normal deltas on sections using Recompute Tangents, which may affect glTF shading"),
+					*SkeletalMesh->GetName()));
+			}
 		}
 	}
 

@@ -896,16 +896,20 @@ void UDebugSkelMeshComponent::FillVertexDebugData(FDebugSkelMeshDynamicData& Dyn
 
 	if (bDrawMorphTargetVerts)
 	{
-		for (const UMorphTarget* MorphTarget : MorphTargetOfInterests)
+		if (const USkinnedAsset* Asset = GetSkinnedAsset())
 		{
-			if (MorphTarget == nullptr)
+			for (const FName MorphTargetName : MorphTargetOfInterests)
 			{
-				continue;
-			}
+				const int32 MorphTargetIndex = Asset->FindMorphTargetIndex(MorphTargetName);
+				if (MorphTargetIndex == INDEX_NONE)
+				{
+					continue;
+				}
 
-			for (FMorphTargetDeltaIterator DeltaIt = MorphTarget->GetDeltaIteratorForLOD(LODIndex); !DeltaIt.AtEnd(); ++DeltaIt)
-			{
-				OverlayWeights[DeltaIt->SourceIdx] += 1.0f;
+				for (FMorphTargetDeltaIterator DeltaIt = LODData.GetMorphTargetDeltaIterator(MorphTargetIndex); !DeltaIt.AtEnd(); ++DeltaIt)
+				{
+					OverlayWeights[DeltaIt->SourceIdx] += 1.0f;
+				}
 			}
 		}
 	}

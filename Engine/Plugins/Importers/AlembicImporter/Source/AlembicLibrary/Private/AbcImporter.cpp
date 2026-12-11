@@ -758,35 +758,23 @@ TArray<UObject*> FAbcImporter::ImportAsSkeletalMesh(UObject* InParent, EObjectFl
 					{
 						FAbcMeshSample* BaseSample = CompressedData.BaseSamples[BaseIndex];
 
-						// Create new morph target with name based on object and base index
-						UMorphTarget* MorphTarget = NewObject<UMorphTarget>(SkeletalMesh, FName(*FString::Printf(TEXT("Base_%i_%i"), BaseIndex, ObjectIndex)));
-
-						// Setup morph target vertices directly
 						TArray<FMorphTargetDelta> MorphDeltas;
 						GenerateMorphTargetVertices(BaseSample, MorphDeltas, AverageSample, WedgeOffset, MorphTargetVertexRemapping, UsedVertexIndicesForMorphs, VertexOffset, WedgeOffset);
 
 						const bool bCompareNormals = true;
-						MorphTarget->PopulateDeltas(MorphDeltas, 0, LODModel.Sections, bCompareNormals);
+						FMorphTargetLODModel MorphModel;
+						MorphModel.PopulateDeltas(MorphDeltas, LODModel.Sections, bCompareNormals);
 
-						const float PercentageOfVerticesInfluences = ((float)MorphTarget->GetMorphLODModels()[0].Vertices.Num() / (float)NumIndices) * 100.0f;
+						const float PercentageOfVerticesInfluences = (static_cast<float>(MorphModel.Vertices.Num()) / static_cast<float>(NumIndices)) * 100.0f;
 						if (PercentageOfVerticesInfluences > ImportSettings->CompressionSettings.MinimumNumberOfVertexInfluencePercentage)
 						{
-							SkeletalMesh->RegisterMorphTarget(MorphTarget);
-							MorphTarget->MarkPackageDirty();
+							const FString CurveName = FString::Printf(TEXT("Base_%i_%i"), BaseIndex, ObjectIndex);
+							const FName ConstCurveName(*CurveName);
+							LODModel.MorphTargets.Add(ConstCurveName, MoveTemp(MorphModel));
 
-							// Set up curves
 							const TArray<float>& CurveValues = CompressedData.CurveValues[BaseIndex];
 							const TArray<float>& TimeValues = CompressedData.TimeValues[BaseIndex];
-							// Morph target stuffies
-							FString CurveName = FString::Printf(TEXT("Base_%i_%i"), BaseIndex, ObjectIndex);
-							FName ConstCurveName = *CurveName;
-
-							// Sets up the morph target curves with the sample values and time keys
 							SetupMorphTargetCurves(Skeleton, ConstCurveName, Sequence, CurveValues, TimeValues, Controller, bShouldTransact);
-						}
-						else
-						{
-							MorphTarget->MarkAsGarbage();
 						}
 					}
 				}
@@ -796,6 +784,9 @@ TArray<UObject*> FAbcImporter::ImportAsSkeletalMesh(UObject* InParent, EObjectFl
 
 				++ObjectIndex;
 			}
+
+			TMap<FName, FMorphTargetLODModel> BuiltLodMorphs = MoveTemp(LODModel.MorphTargets);
+			SkeletalMesh->SetMorphTargetsForLOD(0, MoveTemp(BuiltLodMorphs), false);
 
 			// Add a track for translating the RootBone by the samples centers
 			// Each mesh has the same samples centers so use the first one

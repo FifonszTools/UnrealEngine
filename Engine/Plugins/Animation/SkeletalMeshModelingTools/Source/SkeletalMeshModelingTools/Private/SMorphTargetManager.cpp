@@ -934,20 +934,12 @@ void SMorphTargetManager::AddMissingMorphTargetsFromSkeletalMesh(USkeletalMesh* 
 		return;
 	}
 
-	const TArray<TObjectPtr<UMorphTarget>>& SourceMorphs = SourceMesh->GetMorphTargets();
-	TArray<FName> SourceNames;
-	SourceNames.Reserve(SourceMorphs.Num());
-	for (const TObjectPtr<UMorphTarget>& Morph : SourceMorphs)
-	{
-		if (Morph)
-		{
-			SourceNames.Add(Morph->GetFName());
-		}
-	}
-	if (SourceNames.IsEmpty())
+	const TConstArrayView<FName> SourceNamesView = SourceMesh->GetMorphTargetNames();
+	if (SourceNamesView.IsEmpty())
 	{
 		return;
 	}
+	TArray<FName> SourceNames(SourceNamesView);
 
 	FScopedTransaction Transaction(LOCTEXT("AddMissingMorphTargets", "Add Empty Morph Targets From Template"));
 	const TArray<FName> Created = DataSource->AddMorphTargetsIfMissing(SourceNames);

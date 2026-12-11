@@ -4162,30 +4162,28 @@ bool UnrealToUsd::ConvertSkeletalMesh(
 
 		// Relationships can't target prims inside variants, so if we have BlendShapes to export we have to disable the edit target
 		// so that the blend shapes end up outside the variants and the Meshes can have their blendShapeTargets relationships pointing at them
-		if (bExportMultipleLODs && SkeletalMesh->GetMorphTargets().Num() > 0)
+		if (bExportMultipleLODs && SkeletalMesh->GetNumMorphTargets() > 0)
 		{
 			EditContext.Reset();
 		}
 
 		pxr::VtArray<pxr::TfToken> AddedBlendShapes;
 		pxr::SdfPathVector AddedBlendShapeTargets;
-		for (UMorphTarget* MorphTarget : SkeletalMesh->GetMorphTargets())
+		for (const FName MorphTargetName : SkeletalMesh->GetMorphTargetNames())
 		{
-			if (!MorphTarget || !MorphTarget->HasDataForLOD(LODIndex))
+			const FMorphTargetLODModel* MorphModel = LODModel.MorphTargets.Find(MorphTargetName);
+			if (!MorphModel || MorphModel->Vertices.IsEmpty())
 			{
 				continue;
 			}
 
-			TConstArrayView<FMorphTargetDelta> DeltaArray = MorphTarget->GetMorphTargetDeltas(LODIndex);
-			if (DeltaArray.IsEmpty())
-			{
-				continue;
-			}
+			TConstArrayView<FMorphTargetDelta> DeltaArray = MorphModel->Vertices;
+			const FString MorphTargetNameStr = MorphTargetName.ToString();
 
 			pxr::SdfPath ParentPath = bExportMultipleLODs ? SkelRootPrim.GetPath() : UsdLODPrim.GetPath();
 
 			pxr::SdfPath BlendShapePath = ParentPath.AppendPath(
-				UnrealToUsd::ConvertPath(*UsdUtils::SanitizeUsdIdentifier(*MorphTarget->GetName())).Get()
+				UnrealToUsd::ConvertPath(*UsdUtils::SanitizeUsdIdentifier(*MorphTargetNameStr)).Get()
 			);
 			pxr::UsdPrim BlendShapePrim = UsdLODPrim.GetStage()->DefinePrim(BlendShapePath, UnrealToUsd::ConvertToken(TEXT("BlendShape")).Get());
 			pxr::UsdSkelBlendShape BlendShape{BlendShapePrim};
@@ -4201,7 +4199,7 @@ bool UnrealToUsd::ConvertSkeletalMesh(
 				continue;
 			}
 
-			AddedBlendShapes.push_back(UnrealToUsd::ConvertToken(*UsdUtils::SanitizeUsdIdentifier(*MorphTarget->GetName())).Get());
+			AddedBlendShapes.push_back(UnrealToUsd::ConvertToken(*UsdUtils::SanitizeUsdIdentifier(*MorphTargetNameStr)).Get());
 			AddedBlendShapeTargets.push_back(BlendShapePath);
 		}
 

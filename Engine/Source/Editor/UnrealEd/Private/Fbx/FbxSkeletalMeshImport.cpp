@@ -2708,7 +2708,7 @@ USkeletalMesh* UnFbx::FFbxImporter::ReimportSkeletalMesh(USkeletalMesh* Mesh, UF
 		}
 		//Empty the morph target before re-importing, it will prevent to have old data that can point on random vertex
 		//Do not empty the morph if we import weights only
-		if (Mesh->GetMorphTargets().Num() > 0 && !ImportOptions->bImportAsSkeletalSkinning)
+		if (Mesh->GetNumMorphTargets() > 0 && !ImportOptions->bImportAsSkeletalSkinning)
 		{
 			Mesh->UnregisterAllMorphTarget();
 		}
@@ -4897,7 +4897,7 @@ void UnFbx::FFbxImporter::ImportMorphTargetsInternal( TArray<FbxNode*>& SkelMesh
 // Import Morph target
 void UnFbx::FFbxImporter::ImportFbxMorphTarget(TArray<FbxNode*> &SkelMeshNodeArray, USkeletalMesh* BaseSkelMesh, int32 LODIndex, FSkeletalMeshImportData &BaseSkeletalMeshImportData, const bool bMapMorphTargetToTimeZero)
 {
-	if (!CanImportClass(UMorphTarget::StaticClass()))
+	if (!CanImportClass(USkeletalMesh::StaticClass()))
 	{
 		return;
 	}

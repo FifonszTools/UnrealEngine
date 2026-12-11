@@ -14,7 +14,6 @@
 #include "Widgets/Views/SListView.h"
 
 class USkeletalMesh;
-class UMorphTarget;
 
 //////////////////////////////////////////////////////////////////////////
 // FDisplayedMorphTargetInfo
@@ -166,7 +165,7 @@ public:
 	void OnReimportMorphTargets(int32 LodIndex);
 	void OnReimportMorphTargetsWithNewFile(int32 LodIndex);
 
-	void InternalImportMorphTarget(int32 LodIndex, bool bWithNewFile, UMorphTarget* ReimportMorphTarget, bool bRecreateMorphTargetList);
+	void InternalImportMorphTarget(int32 LodIndex, bool bWithNewFile, FName ReimportMorphTargetName, bool bRecreateMorphTargetList);
 
 
 

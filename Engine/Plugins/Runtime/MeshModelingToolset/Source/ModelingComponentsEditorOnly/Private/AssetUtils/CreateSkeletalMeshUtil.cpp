@@ -1,4 +1,4 @@
-﻿// Copyright Epic Games, Inc. All Rights Reserved.
+// Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "AssetUtils/CreateSkeletalMeshUtil.h"
@@ -58,7 +58,7 @@ UE::AssetUtils::ECreateSkeletalMeshResult UE::AssetUtils::CreateSkeletalMeshAsse
 
 		NewSkeletalMesh->PreEditChange(nullptr);
 
-		if (!NewSkeletalMesh->GetMorphTargets().IsEmpty())
+		if (NewSkeletalMesh->GetNumMorphTargets() > 0)
 		{
 			NewSkeletalMesh->UnregisterAllMorphTarget();
 		}

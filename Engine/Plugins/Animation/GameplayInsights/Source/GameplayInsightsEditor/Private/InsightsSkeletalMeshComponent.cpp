@@ -47,7 +47,7 @@ void UInsightsSkeletalMeshComponent::InitAnim(bool bForceReInit)
 			}
 		}
 
-		MorphTargetWeights.SetNumZeroed(GetSkeletalMeshAsset()->GetMorphTargets().Num());
+		MorphTargetWeights.SetNumZeroed(GetSkeletalMeshAsset()->GetNumMorphTargets());
 	}
 
 	USkeletalMeshComponent::InitAnim(bForceReInit);

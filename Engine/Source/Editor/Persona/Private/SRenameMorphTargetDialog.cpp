@@ -3,11 +3,10 @@
 
 #include "SRenameMorphTargetDialog.h"
 
-#include "Animation/MorphTarget.h"
-#include "Engine/SkinnedAssetCommon.h"
+#include "Engine/SkeletalMesh.h"
 #include "Framework/Application/SlateApplication.h"
-#include "SkeletalMeshAttributes.h"
-#include "SkeletalMeshTypes.h"
+#include "Styling/AppStyle.h"
+#include "UObject/UObjectGlobals.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SEditableTextBox.h"
 #include "Widgets/Layout/SBox.h"
@@ -19,11 +18,11 @@
 
 void SRenameMorphTargetDialog::Construct(const FArguments& InArgs)
 {
-	check(InArgs._SkeletalMesh)
-	check(InArgs._MorphTarget)
+	check(InArgs._SkeletalMesh);
+	check(!InArgs._MorphTargetName.IsNone());
 
 	SkeletalMesh = InArgs._SkeletalMesh;
-	MorphTarget = InArgs._MorphTarget;
+	MorphTargetName = InArgs._MorphTargetName;
 
 	ChildSlot
 	[
@@ -51,7 +50,7 @@ void SRenameMorphTargetDialog::Construct(const FArguments& InArgs)
 			[
 				SNew(STextBlock)
 				.Font(FAppStyle::GetFontStyle( TEXT("PropertyWindow.NormalFont")))
-				.Text(FText::FromName(MorphTarget->GetFName()))
+				.Text(FText::FromName(MorphTargetName))
 			]
 			
 			// New name controls
@@ -72,7 +71,7 @@ void SRenameMorphTargetDialog::Construct(const FArguments& InArgs)
 			[
 				SAssignNew(NewMorphTargetNameTextBox, SEditableTextBox)
 				.Font(FAppStyle::GetFontStyle( TEXT("PropertyWindow.NormalFont")))
-				.Text(FText::FromName(MorphTarget->GetFName()))
+				.Text(FText::FromName(MorphTargetName))
 				.MaximumLength(NAME_SIZE-1)
 				.OnVerifyTextChanged(this, &SRenameMorphTargetDialog::OnVerifyNameChanged)
 				.OnTextCommitted(this, &SRenameMorphTargetDialog::OnRenameTextCommitted)
@@ -119,81 +118,55 @@ void SRenameMorphTargetDialog::Construct(const FArguments& InArgs)
 
 bool SRenameMorphTargetDialog::OnVerifyNameChanged(const FText& InText, FText& OutErrorMessage)
 {
-	const FString OriginalMorphTargetName = MorphTarget->GetName();
-	if (InText.ToString().Equals(OriginalMorphTargetName))
+	const FString NewMorphTargetNameString = InText.ToString();
+	if (NewMorphTargetNameString.Equals(MorphTargetName.ToString()))
 	{
 		return true;
 	}
 
-	if (!MorphTarget->Rename(*(InText.ToString()), nullptr, REN_Test))
+	const FName NewMorphName(*NewMorphTargetNameString);
+	if (NewMorphName.IsNone() || !NewMorphName.IsValidObjectName(OutErrorMessage))
 	{
-		OutErrorMessage = LOCTEXT("VerifyBadName", "Bad name");
+		if (OutErrorMessage.IsEmpty())
+		{
+			OutErrorMessage = LOCTEXT("VerifyBadName", "Bad name");
+		}
 		return false;
 	}
+
+	if (SkeletalMesh->FindMorphTargetIndex(NewMorphName) != INDEX_NONE || FindObject<UObject>(SkeletalMesh, *NewMorphTargetNameString) != nullptr)
+	{
+		OutErrorMessage = LOCTEXT("VerifyDuplicateName", "Morph target or subobject already exists");
+		return false;
+	}
+
 	return true;
 }
 
 void SRenameMorphTargetDialog::RenameAndClose()
 {
-	const FString MorphTargetToRename = MorphTarget->GetName();
-	const FString NewMorphTargetName = NewMorphTargetNameTextBox->GetText().ToString();
-	if (NewMorphTargetName.Equals(MorphTargetToRename))
+	const FText NewNameText = NewMorphTargetNameTextBox->GetText();
+	const FString NewMorphTargetName = NewNameText.ToString();
+	if (NewMorphTargetName.Equals(MorphTargetName.ToString()))
 	{
 		CloseContainingWindow();
 		return;
 	}
-	if (MorphTarget->Rename(*NewMorphTargetName, nullptr, REN_Test))
+
+	FText ErrorMessage;
+	if (!OnVerifyNameChanged(NewNameText, ErrorMessage))
 	{
-		if (MorphTarget->Rename(*NewMorphTargetName, nullptr))
-		{
-			for (int32 LodIndex = 0; LodIndex < SkeletalMesh->GetLODNum(); ++LodIndex)
-			{
-				//The rename is successful, we now update the source model so it build the skeletal mesh with the correct name
-				if (FMeshDescription* MeshDescription = SkeletalMesh->GetMeshDescription(LodIndex))
-				{
-					FSkeletalMeshAttributes MeshDescriptionAttribute(*MeshDescription);
-					FName OriginalMorphAttributeName = *MorphTargetToRename;
-					FName NewMorphAttributeName = *NewMorphTargetName;
-					bool bHasVertexMorphPositionDelta = MeshDescriptionAttribute.HasMorphTargetPositionsAttribute(OriginalMorphAttributeName);
-					bool bHasMorphTargetNormalAttribute = MeshDescriptionAttribute.HasMorphTargetNormalsAttribute(OriginalMorphAttributeName);
-					if (bHasVertexMorphPositionDelta)
-					{
-						bool bMorphTargetAttributeExist = MeshDescriptionAttribute.HasMorphTargetPositionsAttribute(NewMorphAttributeName);
-						if (!bMorphTargetAttributeExist && bHasVertexMorphPositionDelta)
-						{
-							FScopedSkeletalMeshPostEditChange PostEditChangeScope(SkeletalMesh);
-							MeshDescriptionAttribute.RegisterMorphTargetAttribute(NewMorphAttributeName, bHasMorphTargetNormalAttribute);
-							TVertexAttributesRef<FVector3f> OriginalVertexMorphPositionDelta = MeshDescriptionAttribute.GetVertexMorphPositionDelta(OriginalMorphAttributeName);
-							TVertexAttributesRef<FVector3f> RenamedVertexMorphPositionDelta = MeshDescriptionAttribute.GetVertexMorphPositionDelta(NewMorphAttributeName);
-							RenamedVertexMorphPositionDelta.Copy(OriginalVertexMorphPositionDelta);
-							if (bHasMorphTargetNormalAttribute)
-							{
-								TVertexInstanceAttributesRef<FVector3f> OriginalVertexInstanceMorphNormalDelta = MeshDescriptionAttribute.GetVertexInstanceMorphNormalDelta(OriginalMorphAttributeName);
-								TVertexInstanceAttributesRef<FVector3f> RenamedVertexInstanceMorphNormalDelta = MeshDescriptionAttribute.GetVertexInstanceMorphNormalDelta(NewMorphAttributeName);
-								RenamedVertexInstanceMorphNormalDelta.Copy(OriginalVertexInstanceMorphNormalDelta);
-							}
-							MeshDescriptionAttribute.UnregisterMorphTargetAttribute(OriginalMorphAttributeName);
-							SkeletalMesh->CommitMeshDescription(0);
-							FSkeletalMeshLODInfo* LodInfo = SkeletalMesh->GetLODInfo(LodIndex);
-							if (ensure(LodInfo))
-							{
-								if (FMorphTargetImportedSourceFileInfo* MorphTargetImportedSourceFileInfo = LodInfo->ImportedMorphTargetSourceFilename.Find(MorphTargetToRename))
-								{
-									const FString OriginalSourceFile = MorphTargetImportedSourceFileInfo->GetSourceFilename();
-									const bool bIsGeneratedByEngine = MorphTargetImportedSourceFileInfo->IsGeneratedByEngine();
-									LodInfo->ImportedMorphTargetSourceFilename.Remove(MorphTargetToRename);
-									//Add the mapping to the lod info so we can re-import the morph target
-									FMorphTargetImportedSourceFileInfo& NewData = LodInfo->ImportedMorphTargetSourceFilename.FindOrAdd(NewMorphTargetName);
-									NewData.SetSourceFilename(OriginalSourceFile);
-									NewData.SetGeneratedByEngine(bIsGeneratedByEngine);
-								}
-							}
-						}
-					}
-				}
-			}
-		}
+		NewMorphTargetNameTextBox->SetError(ErrorMessage);
+		return;
 	}
+
+	const FName NewMorphAttributeName(*NewMorphTargetName);
+	if (!SkeletalMesh->RenameMorphTarget(MorphTargetName, NewMorphAttributeName))
+	{
+		NewMorphTargetNameTextBox->SetError(LOCTEXT("VerifyBadName", "Bad name"));
+		return;
+	}
+
 	CloseContainingWindow();
 }
 

@@ -3,14 +3,13 @@
 
 #pragma once
 
-#include "Animation/MorphTarget.h"
 #include "Engine/SkeletalMesh.h"
+#include "UObject/NameTypes.h"
 #include "UObject/ObjectPtr.h"
 #include "Widgets/SCompoundWidget.h"
 
 class SEditableTextBox;
 namespace ETextCommit { enum Type : int; }
-class UMorphTarget;
 
 class SRenameMorphTargetDialog : public SCompoundWidget
 {
@@ -19,11 +18,11 @@ public:
 
 	SLATE_BEGIN_ARGS(SRenameMorphTargetDialog)
 		: _SkeletalMesh(nullptr)
-		, _MorphTarget(nullptr)
+		, _MorphTargetName(NAME_None)
 		, _Padding(FMargin(15))
 		{}
 		SLATE_ARGUMENT(TObjectPtr<USkeletalMesh>, SkeletalMesh)
-		SLATE_ARGUMENT(TObjectPtr<UMorphTarget>, MorphTarget)
+		SLATE_ARGUMENT(FName, MorphTargetName)
 		SLATE_ARGUMENT(FMargin, Padding)
 	SLATE_END_ARGS()
 
@@ -52,7 +51,7 @@ private:
 private:
 	TObjectPtr<USkeletalMesh> SkeletalMesh = nullptr;
 
-	TObjectPtr<UMorphTarget> MorphTarget = nullptr;
+	FName MorphTargetName = NAME_None;
 
 	TSharedPtr<SEditableTextBox> NewMorphTargetNameTextBox;
 };

@@ -396,7 +396,7 @@ TSharedPtr<FExistingSkelMeshData> SkeletalMeshImportUtils::SaveExistingSkelMeshD
 	ExistingMeshDataPtr->ExistingPostProcessAnimBlueprint = SourceSkeletalMesh->GetPostProcessAnimBlueprint();
 	ExistingMeshDataPtr->ExistingLODSettings = SourceSkeletalMesh->GetLODSettings();
 
-	ExistingMeshDataPtr->ExistingMorphTargets = SourceSkeletalMesh->GetMorphTargets();
+	ExistingMeshDataPtr->ExistingMorphTargetNames = TArray<FName>(SourceSkeletalMesh->GetMorphTargetNames());
 	ExistingMeshDataPtr->ExistingAssetImportData = SourceSkeletalMesh->GetAssetImportData();
 	ExistingMeshDataPtr->ExistingThumbnailInfo = SourceSkeletalMesh->GetThumbnailInfo();
 	ExistingMeshDataPtr->ExistingClothingAssets = SourceSkeletalMesh->GetMeshClothingAssets();
@@ -910,9 +910,30 @@ void SkeletalMeshImportUtils::RestoreExistingSkelMeshData(const TSharedPtr<const
 		SkeletalMesh->SetDefaultMeshDeformer(MeshData->ExistingDefaultMeshDeformer);
 		SkeletalMesh->SetTargetMeshDeformers(MeshData->ExistingTargetMeshDeformers);
 
-		SkeletalMesh->GetMorphTargets().Empty(MeshData->ExistingMorphTargets.Num());
-		SkeletalMesh->GetMorphTargets().Append(MeshData->ExistingMorphTargets);
-		SkeletalMesh->InitMorphTargets();
+		for (int32 LODIndex = 0; LODIndex < SkeletalMeshImportedModel->LODModels.Num() && LODIndex < MeshData->ExistingLODModels.Num(); ++LODIndex)
+		{
+			TMap<FName, FMorphTargetLODModel>& CurrentLodMorphs = SkeletalMeshImportedModel->LODModels[LODIndex].MorphTargets;
+			const TMap<FName, FMorphTargetLODModel>& ExistingLodMorphs = MeshData->ExistingLODModels[LODIndex].MorphTargets;
+			if (CurrentLodMorphs.IsEmpty() && !ExistingLodMorphs.IsEmpty())
+			{
+				CurrentLodMorphs = ExistingLodMorphs;
+			}
+			else
+			{
+				for (TPair<FName, FMorphTargetLODModel>& Pair : CurrentLodMorphs)
+				{
+					if (const FMorphTargetLODModel* ExistingMorph = ExistingLodMorphs.Find(Pair.Key))
+					{
+						if (Pair.Value.SourceFilename.IsEmpty() && !ExistingMorph->SourceFilename.IsEmpty())
+						{
+							Pair.Value.SourceFilename = ExistingMorph->SourceFilename;
+							Pair.Value.bGeneratedByEngine = ExistingMorph->bGeneratedByEngine;
+						}
+					}
+				}
+			}
+		}
+		SkeletalMesh->SetMorphTargetNames(MeshData->ExistingMorphTargetNames);
 		SkeletalMesh->SetAssetImportData(MeshData->ExistingAssetImportData.Get());
 		SkeletalMesh->SetThumbnailInfo(MeshData->ExistingThumbnailInfo.Get());
 		SkeletalMesh->SetMeshClothingAssets(MeshData->ExistingClothingAssets);

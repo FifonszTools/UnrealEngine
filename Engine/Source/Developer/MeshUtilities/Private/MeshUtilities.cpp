@@ -5734,6 +5734,7 @@ void FMeshUtilities::CreateImportDataFromLODModel(USkeletalMesh* SkeletalMesh, b
 			if (TempLODModel.NumVertices > 0)
 			{
 				FSkeletalMeshLODModel& ToUpdateLODModel = SkeletalMesh->GetImportedModel()->LODModels[LodIndex];
+				TMap<FName, FMorphTargetLODModel> UpdatedLodMorphs = MoveTemp(ToUpdateLODModel.MorphTargets);
 
 				// Unbind any existing clothing assets before loading the reduction data
 				TArray<ClothingAssetUtils::FClothingAssetMeshBinding> ClothingBindings;
@@ -5748,28 +5749,22 @@ void FMeshUtilities::CreateImportDataFromLODModel(USkeletalMesh* SkeletalMesh, b
 				//Since we load the reduction LODModel we have to validate the material indexes.
 				SkeletalMesh->ValidateAllLodMaterialIndexes();
 
-				TArray<UMorphTarget*> OriginalMorphTargets;
-				OriginalMorphTargets.Reserve(LODMorphTargetData.Num());
 				for (const TPair<FString, TArray<FMorphTargetDelta>>& MorphTargetChannel : LODMorphTargetData)
 				{
-					UMorphTarget* ExistingMorphTarget = nullptr;
-					for (UMorphTarget* MorphTarget : SkeletalMesh->GetMorphTargets())
+					const FName MorphTargetName(*MorphTargetChannel.Key);
+					if (SkeletalMesh->FindMorphTargetIndex(MorphTargetName) == INDEX_NONE)
 					{
-						if (MorphTarget->GetName() == MorphTargetChannel.Key)
-						{
-							ExistingMorphTarget = MorphTarget;
-						}
-					}
-					if (!ExistingMorphTarget)
-					{
-						FName MorphTargetName = *(MorphTargetChannel.Key);
-						ExistingMorphTarget = NewObject<UMorphTarget>(SkeletalMesh, MorphTargetName);
-						check(ExistingMorphTarget);
+						continue;
 					}
 
-					const TArray<FMorphTargetDelta>& MorphTargetDeltas = MorphTargetChannel.Value;
-					ExistingMorphTarget->PopulateDeltas(MorphTargetDeltas, LodIndex, ToUpdateLODModel.Sections, ThisLODInfo->BuildSettings.bRecomputeNormals, false, ThisLODInfo->BuildSettings.MorphThresholdPosition);
+					FMorphTargetLODModel& MorphModel = UpdatedLodMorphs.FindOrAdd(MorphTargetName);
+					MorphModel.PopulateDeltas(MorphTargetChannel.Value, ToUpdateLODModel.Sections, ThisLODInfo->BuildSettings.bRecomputeNormals, false, ThisLODInfo->BuildSettings.MorphThresholdPosition);
+					if (MorphModel.Vertices.IsEmpty() && MorphModel.SourceFilename.IsEmpty())
+					{
+						UpdatedLodMorphs.Remove(MorphTargetName);
+					}
 				}
+				SkeletalMesh->SetMorphTargetsForLOD(LodIndex, MoveTemp(UpdatedLodMorphs), false);
 			}
 			
 			// The model got pulled out of the reduction storage, don't reset the LOD reduction settings,
@@ -5922,22 +5917,22 @@ void FMeshUtilities::CreateImportDataFromLODModel(USkeletalMesh* SkeletalMesh, b
 		//Recreate smooth group
 		ImportData.ComputeSmoothGroupFromNormals();
 
-		const int32 SrcMorphTargetNum = SkeletalMesh->GetMorphTargets().Num();
+		const int32 SrcMorphTargetNum = LODModel->MorphTargets.Num();
 		ImportData.MorphTargetNames.Reserve(SrcMorphTargetNum);
 		ImportData.MorphTargetModifiedPoints.Reserve(SrcMorphTargetNum);
 		ImportData.MorphTargets.Reserve(SrcMorphTargetNum);
-		for (UMorphTarget* MorphTarget : SkeletalMesh->GetMorphTargets())
+		for (const FName MorphTargetName : SkeletalMesh->GetMorphTargetNames())
 		{
-			if (!MorphTarget->HasDataForLOD(LodIndex))
+			const FMorphTargetLODModel* BaseMorphModel = LODModel->MorphTargets.Find(MorphTargetName);
+			if (BaseMorphModel == nullptr || BaseMorphModel->Vertices.IsEmpty())
 			{
 				continue;
 			}
-			ImportData.MorphTargetNames.Add(MorphTarget->GetName());
-			const FMorphTargetLODModel& BaseMorphModel = MorphTarget->GetMorphLODModels()[LodIndex];
+			ImportData.MorphTargetNames.Add(MorphTargetName.ToString());
 			FSkeletalMeshImportData& MorphImportShape = ImportData.MorphTargets.AddDefaulted_GetRef();
 			TSet<uint32>& ModifiedPoints = ImportData.MorphTargetModifiedPoints.AddDefaulted_GetRef();
 			//Iterate each original morph target source index to fill the NewMorphTargetDeltas array with the TargetMatchData.
-			for (const FMorphTargetDelta& MorphTargetDelta : BaseMorphModel.Vertices)
+			for (const FMorphTargetDelta& MorphTargetDelta : BaseMorphModel->Vertices)
 			{
 				ModifiedPoints.Add(MorphTargetDelta.SourceIdx);
 				MorphImportShape.Points.Add(MorphTargetDelta.PositionDelta + Vertices[MorphTargetDelta.SourceIdx].Position);

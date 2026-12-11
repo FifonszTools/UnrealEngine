@@ -3,6 +3,7 @@
 
 #include "SkeletalMeshEditorSubsystem.h"
 
+#include "Algo/AnyOf.h"
 #include "AnimPreviewInstance.h"
 #include "Animation/DebugSkelMeshComponent.h"
 #include "Animation/MorphTarget.h"
@@ -45,6 +46,7 @@
 #include "PhysicsEngine/PhysicsAsset.h"
 #include "Rendering/SkeletalMeshLODModel.h"
 #include "Rendering/SkeletalMeshModel.h"
+#include "Rendering/SkeletalMeshRenderData.h"
 #include "ScopedTransaction.h"
 #include "SkeletalMeshNotifier.h"
 #include "SkeletalMeshTypes.h"
@@ -369,20 +371,19 @@ namespace UE::SkeletalMeshEditorScripting::Private
 
 	TArray<FString> GetMorphTargetNames(const USkeletalMesh* SkeletalMesh)
 	{
+		const TConstArrayView<FName> RegisteredNames = SkeletalMesh->GetMorphTargetNames();
 		TArray<FString> Names;
-		for (const UMorphTarget* MorphTarget : SkeletalMesh->GetMorphTargets())
+		Names.Reserve(RegisteredNames.Num());
+		for (const FName MorphTargetName : RegisteredNames)
 		{
-			if (MorphTarget)
-			{
-				Names.Add(MorphTarget->GetName());
-			}
+			Names.Add(MorphTargetName.ToString());
 		}
 		return Names;
 	}
 
 	bool ValidateMorphTarget(const USkeletalMesh* SkeletalMesh, const FString& MorphTargetName, const TCHAR* ArgumentName)
 	{
-		if (!SkeletalMesh->FindMorphTarget(FName(*MorphTargetName)))
+		if (SkeletalMesh->FindMorphTargetIndex(FName(*MorphTargetName)) == INDEX_NONE)
 		{
 			RaiseError(ErrorCode::NotFound, ArgumentName, FString::Printf(TEXT("No morph target '%s'. Morph targets: %s."), *MorphTargetName, *JoinNames(GetMorphTargetNames(SkeletalMesh))));
 			return false;
@@ -1793,17 +1794,38 @@ TArray<FSkeletalMeshEditorMorphTargetInfo> USkeletalMeshEditorSubsystem::ListMor
 		return {};
 	}
 	TArray<FSkeletalMeshEditorMorphTargetInfo> MorphTargets;
-	for (const UMorphTarget* MorphTarget : SkeletalMesh->GetMorphTargets())
+	const FSkeletalMeshModel* ImportedModel = SkeletalMesh->GetImportedModel();
+	const bool bUseImportedModelMorphs = ImportedModel != nullptr && Algo::AnyOf(ImportedModel->LODModels, [](const FSkeletalMeshLODModel& LodModel)
 	{
-		if (!MorphTarget)
-		{
-			continue;
-		}
+		return !LodModel.MorphTargets.IsEmpty();
+	});
+	const FSkeletalMeshRenderData* RenderData = SkeletalMesh->GetResourceForRendering();
+	const TConstArrayView<FName> MorphTargetNames = SkeletalMesh->GetMorphTargetNames();
+	const int32 NumLODs = SkeletalMesh->GetLODNum();
+	for (int32 MorphIndex = 0; MorphIndex < MorphTargetNames.Num(); ++MorphIndex)
+	{
+		const FName MorphTargetName = MorphTargetNames[MorphIndex];
 		FSkeletalMeshEditorMorphTargetInfo& Info = MorphTargets.AddDefaulted_GetRef();
-		Info.Name = MorphTarget->GetName();
-		for (int32 LODIndex = 0; LODIndex < SkeletalMesh->GetLODNum(); ++LODIndex)
+		Info.Name = MorphTargetName.ToString();
+		for (int32 LODIndex = 0; LODIndex < NumLODs; ++LODIndex)
 		{
-			if (MorphTarget->HasDataForLOD(LODIndex))
+			bool bHasLodData = false;
+			if (bUseImportedModelMorphs)
+			{
+				if (ImportedModel->LODModels.IsValidIndex(LODIndex))
+				{
+					if (const FMorphTargetLODModel* MorphModel = ImportedModel->LODModels[LODIndex].MorphTargets.Find(MorphTargetName))
+					{
+						bHasLodData = !MorphModel->Vertices.IsEmpty();
+					}
+				}
+			}
+			else if (RenderData != nullptr && RenderData->LODRenderData.IsValidIndex(LODIndex) && RenderData->LODRenderData[LODIndex].MorphTargetMetadata.IsValidIndex(MorphIndex))
+			{
+				bHasLodData = RenderData->LODRenderData[LODIndex].MorphTargetMetadata[MorphIndex].NumDeltas > 0;
+			}
+
+			if (bHasLodData)
 			{
 				Info.LODIndices.Add(LODIndex);
 			}
@@ -1837,7 +1859,7 @@ void USkeletalMeshEditorSubsystem::RenameMorphTarget(USkeletalMesh* SkeletalMesh
 	{
 		return;
 	}
-	if (SkeletalMesh->FindMorphTarget(FName(*NewName)) || FindObject<UObject>(SkeletalMesh, *NewName))
+	if (SkeletalMesh->FindMorphTargetIndex(FName(*NewName)) != INDEX_NONE || FindObject<UObject>(SkeletalMesh, *NewName))
 	{
 		RaiseError(ErrorCode::InvalidArgument, TEXT("NewName"), FString::Printf(TEXT("The mesh already has a morph target or object named '%s'."), *NewName));
 		return;

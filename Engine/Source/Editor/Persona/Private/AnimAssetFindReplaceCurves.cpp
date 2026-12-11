@@ -573,16 +573,15 @@ void UAnimAssetFindReplaceCurves::ReplaceInAsset(const FAssetData& InAssetData) 
 				{
 					TArray<TPair<FName, FName>> FindReplacePairs;
 
-					for(UMorphTarget* MorphTarget : SkeletalMesh->GetMorphTargets())
+					for (const FName MorphTargetName : SkeletalMesh->GetMorphTargetNames())
 					{
-						const FString MorphNameString = MorphTarget->GetName();
-						if(NameMatches(MorphNameString))
+						const FString MorphNameString = MorphTargetName.ToString();
+						if (NameMatches(MorphNameString))
 						{
-							const FName FindMorphName(MorphTarget->GetFName());
 							const FString NewName = MorphNameString.Replace(*GetFindStringRef(), *GetReplaceStringRef(), GetSearchCase());
 							const FName ReplaceMorphName(*NewName);
 
-							FindReplacePairs.Emplace(FindMorphName, ReplaceMorphName);
+							FindReplacePairs.Emplace(MorphTargetName, ReplaceMorphName);
 						}
 					}
 
@@ -786,11 +785,11 @@ void UAnimAssetFindReplaceCurves::RemoveInAsset(const FAssetData& InAssetData) c
 				else
 				{
 					TArray<FName> MorphsToRemove;
-					for(UMorphTarget* MorphTarget : SkeletalMesh->GetMorphTargets())
+					for (const FName MorphTargetName : SkeletalMesh->GetMorphTargetNames())
 					{
-						if(NameMatches(MorphTarget->GetFName().ToString()))
+						if (NameMatches(MorphTargetName.ToString()))
 						{
-							MorphsToRemove.AddUnique(MorphTarget->GetFName());
+							MorphsToRemove.AddUnique(MorphTargetName);
 						}
 					}
 
@@ -812,11 +811,22 @@ void UAnimAssetFindReplaceCurves::RemoveInAsset(const FAssetData& InAssetData) c
 				else
 				{
 					TArray<FName> MaterialParametersToRemove;
-					for(UMorphTarget* MorphTarget : SkeletalMesh->GetMorphTargets())
+					for (const FSkeletalMaterial& SkeletalMaterial : SkeletalMesh->GetMaterials())
 					{
-						if(NameMatches(MorphTarget->GetFName().ToString()))
+						UMaterial* Material = (SkeletalMaterial.MaterialInterface != nullptr) ? SkeletalMaterial.MaterialInterface->GetMaterial() : nullptr;
+						if (Material)
 						{
-							MaterialParametersToRemove.AddUnique(MorphTarget->GetFName());
+							TArray<FMaterialParameterInfo> OutParameterInfo;
+							TArray<FGuid> OutParameterIds;
+							SkeletalMaterial.MaterialInterface->GetAllScalarParameterInfo(OutParameterInfo, OutParameterIds);
+
+							for (const FMaterialParameterInfo& MaterialParameterInfo : OutParameterInfo)
+							{
+								if (NameMatches(MaterialParameterInfo.Name.ToString()))
+								{
+									MaterialParametersToRemove.AddUnique(MaterialParameterInfo.Name);
+								}
+							}
 						}
 					}
 

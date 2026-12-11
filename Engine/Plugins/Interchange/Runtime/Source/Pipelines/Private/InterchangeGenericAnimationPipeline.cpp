@@ -147,37 +147,24 @@ namespace UE::Interchange::Private
 
 		//If no SceneNode was found, we can leverage morph targets name to check for compatibility.
 		USkeletalMesh* PreviewMesh = Skeleton->GetPreviewMesh();
-		if (PreviewMesh)
+		if (PreviewMesh && PreviewMesh->GetNumMorphTargets() > 0)
 		{
-			const TArray<TObjectPtr<UMorphTarget>>& SkeletalMeshMorphTargets = PreviewMesh->GetMorphTargets();
-			TSet<FString> MorphTargetNames;
-			for (const TObjectPtr<UMorphTarget>& MorphTarget : SkeletalMeshMorphTargets)
+			TMap<FString, FString> MorphTargetNodeAnimationPayloadKeyUids;
+			TMap<FString, uint8> MorphTargetNodeAnimationPayloadKeyTypes;
+			TrackNode.GetMorphTargetNodeAnimationPayloadKeys(MorphTargetNodeAnimationPayloadKeyUids, MorphTargetNodeAnimationPayloadKeyTypes);
+
+			TSet<FString> MorphTargetNodeUIDs;
+			MorphTargetNodeAnimationPayloadKeyUids.GetKeys(MorphTargetNodeUIDs);
+
+			for (const FString& MorphTargetNodeUID : MorphTargetNodeUIDs)
 			{
-				if (MorphTarget)
+				if (const UInterchangeMeshNode* MeshNode = Cast<UInterchangeMeshNode>(BaseNodeContainer->GetNode(MorphTargetNodeUID)))
 				{
-					MorphTargetNames.Add(MorphTarget->GetName());
-				}
-			}
-
-			if (MorphTargetNames.Num() > 0)
-			{
-				TMap<FString, FString> MorphTargetNodeAnimationPayloadKeyUids;
-				TMap<FString, uint8> MorphTargetNodeAnimationPayloadKeyTypes;
-				TrackNode.GetMorphTargetNodeAnimationPayloadKeys(MorphTargetNodeAnimationPayloadKeyUids, MorphTargetNodeAnimationPayloadKeyTypes);
-
-				TSet<FString> MorphTargetNodeUIDs;
-				MorphTargetNodeAnimationPayloadKeyUids.GetKeys(MorphTargetNodeUIDs);
-
-				for (const FString& MorphTargetNodeUID : MorphTargetNodeUIDs)
-				{
-					if (const UInterchangeMeshNode* MeshNode = Cast<UInterchangeMeshNode>(BaseNodeContainer->GetNode(MorphTargetNodeUID)))
+					const FName MorphTargetName(*MeshNode->GetDisplayLabel());
+					if (!MorphTargetName.IsNone() && PreviewMesh->FindMorphTargetIndex(MorphTargetName) != INDEX_NONE)
 					{
-						FString MorphTargetName = MeshNode->GetDisplayLabel();
-						if (MorphTargetNames.Contains(MorphTargetName))
-						{
-							//If at least one morph target name matches the animated morphs targets of this TrackNode then we consider the skeleton compatible.
-							return true;
-						}
+						//If at least one morph target name matches the animated morphs targets of this TrackNode then we consider the skeleton compatible.
+						return true;
 					}
 				}
 			}

@@ -13,6 +13,7 @@
 #include "GeometryCollection/ManagedArrayCollection.h"
 #include "MeshDescriptionToDynamicMesh.h"
 #include "PhysicsEngine/PhysicsAsset.h"
+#include "Rendering/SkeletalMeshLODModel.h"
 #include "Rendering/SkeletalMeshModel.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(SkeletalMeshImportNode)
@@ -144,21 +145,20 @@ void FChaosClothAssetSkeletalMeshImportNode_v2::Evaluate(UE::Dataflow::FContext&
 					// Use Sim2DToSKMIndex to get a map from SKMIndex to Sim3D index
 					const TMap<int32, int32> SKMToSim3DLookup = Private::GenerateSKMToSim3DLookup(ClothFacade, Sim2DToSKMIndex);
 
-					const TArray<TObjectPtr<UMorphTarget>>& MorphTargets = InSkeletalMesh->GetMorphTargets();
-					for (const UMorphTarget* const MorphTarget : MorphTargets)
+					for (const FName MorphTargetName : InSkeletalMesh->GetMorphTargetNames())
 					{
-						if (MorphTarget && MorphTarget->HasDataForLOD(InLODIndex))
+						const FMorphTargetLODModel* const MorphTargetLODModel = LODModel.MorphTargets.Find(MorphTargetName);
+						if (MorphTargetLODModel && !MorphTargetLODModel->Vertices.IsEmpty())
 						{
-							const FMorphTargetLODModel& MorphTargetLODModel = MorphTarget->GetMorphLODModels()[InLODIndex];
-
+							const FString MorphTargetNameStr = MorphTargetName.ToString();
 							TArray<int32> MissingIndices;
 							TArray<FVector3f> PositionDelta;
 							TArray<FVector3f> NormalZDelta;
 							TArray<int32> SimIndex;
-							PositionDelta.Reserve(MorphTargetLODModel.NumVertices);
-							NormalZDelta.Reserve(MorphTargetLODModel.NumVertices);
-							SimIndex.Reserve(MorphTargetLODModel.NumVertices);
-							for (const FMorphTargetDelta& Delta : MorphTargetLODModel.Vertices)
+							PositionDelta.Reserve(MorphTargetLODModel->Vertices.Num());
+							NormalZDelta.Reserve(MorphTargetLODModel->Vertices.Num());
+							SimIndex.Reserve(MorphTargetLODModel->Vertices.Num());
+							for (const FMorphTargetDelta& Delta : MorphTargetLODModel->Vertices)
 							{
 								if (const int32* const SimIndex3D = SKMToSim3DLookup.Find(Delta.SourceIdx))
 								{
@@ -178,7 +178,7 @@ void FChaosClothAssetSkeletalMeshImportNode_v2::Evaluate(UE::Dataflow::FContext&
 							if (NumTargetVertices > 0)
 							{
 								FCollectionClothSimMorphTargetFacade MorphTargetFacade = ClothFacade.AddGetSimMorphTarget();
-								MorphTargetFacade.Initialize(MorphTarget->GetName(), PositionDelta, NormalZDelta, SimIndex);
+								MorphTargetFacade.Initialize(MorphTargetNameStr, PositionDelta, NormalZDelta, SimIndex);
 								if (!MissingIndices.IsEmpty())
 								{
 									FString MissingIndicesString;
@@ -190,12 +190,12 @@ void FChaosClothAssetSkeletalMeshImportNode_v2::Evaluate(UE::Dataflow::FContext&
 											MissingIndicesString += ", ";
 										}
 									}
-									Context.Warning(FString::Printf(TEXT("Failed to find corresponding sim vertex index for the following indices for morph target '%s': %s"), *MorphTarget->GetName(), *MissingIndicesString), this, Out);
+									Context.Warning(FString::Printf(TEXT("Failed to find corresponding sim vertex index for the following indices for morph target '%s': %s"), *MorphTargetNameStr, *MissingIndicesString), this, Out);
 								}
 							}
 							else
 							{
-								Context.Warning(FString::Printf(TEXT("Failed to import morph target '%s': no valid vertices found"), *MorphTarget->GetName()), this, Out);
+								Context.Warning(FString::Printf(TEXT("Failed to import morph target '%s': no valid vertices found"), *MorphTargetNameStr), this, Out);
 							}
 						}
 					}

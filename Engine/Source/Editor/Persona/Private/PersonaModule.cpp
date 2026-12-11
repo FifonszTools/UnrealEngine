@@ -588,10 +588,9 @@ void FPersonaModule::TestSkeletonCurveMetaDataForUse(const TSharedRef<IEditableS
 				const USkeletalMesh* Mesh = Cast<USkeletalMesh>(SkeletalMeshes[MeshIdx].GetAsset());
 
 				// Filter morph targets from curves
-				const TArray<UMorphTarget*>& MorphTargets = Mesh->GetMorphTargets();
-				for (int32 I = 0; I < MorphTargets.Num(); ++I)
+				for (const FName MorphTargetName : Mesh->GetMorphTargetNames())
 				{
-					const int32 CurveIndex = UnusedNames.RemoveSingleSwap(MorphTargets[I]->GetFName(), EAllowShrinking::No);
+					UnusedNames.RemoveSingleSwap(MorphTargetName, EAllowShrinking::No);
 				}
 
 				// Filter material params from curves

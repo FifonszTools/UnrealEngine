@@ -17,7 +17,6 @@
 #include "SkeletalMeshTypes.h"
 
 class UAssetImportData;
-class UMorphTarget;
 class UPhysicsAsset;
 class USkeletalMeshSocket;
 class USkeleton;
@@ -79,7 +78,7 @@ struct FExistingSkelMeshData
 	FReferenceSkeleton						ExistingRefSkeleton;
 	TArray<FSkeletalMaterial>				ExistingMaterials;
 	bool									bSaveRestoreMaterials;
-	TArray<UMorphTarget*>					ExistingMorphTargets;
+	TArray<FName>							ExistingMorphTargetNames;
 	TArray<UPhysicsAsset*>					ExistingPhysicsAssets;
 	UPhysicsAsset*							ExistingShadowPhysicsAsset;
 	USkeleton*								ExistingSkeleton;
