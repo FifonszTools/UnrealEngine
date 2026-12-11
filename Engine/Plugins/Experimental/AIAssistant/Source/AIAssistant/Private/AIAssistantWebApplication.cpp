@@ -452,6 +452,7 @@ namespace UE::AIAssistant
 
 	FWebApplication::~FWebApplication()
 	{
+		UnsubscribeFromToolsetRegistry(FWebApplication::FindToolsetRegistry());
 		// Detached rather than simply dropped: the toolset is shared with any other live
 		// application, so it has to be told this one is going. Once the last of them has,
 		// it reads as invalid and the registry stops offering it - it is never unregistered.
@@ -914,15 +915,32 @@ namespace UE::AIAssistant
 			}));
 	}
 
-	UE::ToolsetRegistry::FToolsetRegistry& FWebApplication::GetToolsetRegistry()
+	UE::ToolsetRegistry::FToolsetRegistry* FWebApplication::FindToolsetRegistry()
 	{
 		if (HostServices.ToolsetRegistry.IsValid())
 		{
-			return *HostServices.ToolsetRegistry;
+			return HostServices.ToolsetRegistry.Get();
 		}
-		UE::ToolsetRegistry::FToolsetRegistry* ToolsetRegistry = UE::ToolsetRegistry::FToolsetRegistry::Get();
+		return UE::ToolsetRegistry::FToolsetRegistry::Get();
+	}
+
+	UE::ToolsetRegistry::FToolsetRegistry& FWebApplication::GetToolsetRegistry()
+	{
+		UE::ToolsetRegistry::FToolsetRegistry* ToolsetRegistry = FindToolsetRegistry();
 		check(ToolsetRegistry);
 		return *ToolsetRegistry;
+	}
+
+	void FWebApplication::UnsubscribeFromToolsetRegistry(
+		UE::ToolsetRegistry::FToolsetRegistry* CurrentRegistry)
+	{
+		if (SubscribedToolsetRegistry && SubscribedToolsetRegistry == CurrentRegistry)
+		{
+			SubscribedToolsetRegistry->OnToolsetRegistryChanged().Remove(
+				OnToolsetRegisteredCallbackHandle);
+		}
+		OnToolsetRegisteredCallbackHandle.Reset();
+		SubscribedToolsetRegistry = nullptr;
 	}
 
 	TFuture<TValueOrError<void, FString>> FWebApplication::OnConversationUpdate(
@@ -2054,16 +2072,17 @@ namespace UE::AIAssistant
 		// Register for toolset changes.
 		if (!OnToolsetRegisteredCallbackHandle.IsValid())
 		{
-			auto& Delegate = GetToolsetRegistry().OnToolsetRegistryChanged();
-			OnToolsetRegisteredCallbackHandle = UE::ToolsetRegistry::FDelegateHandleRaii::Create(
-				Delegate,
-				Delegate.AddLambda([WeakThis = SharedThis(this).ToWeakPtr()](UE::ToolsetRegistry::EToolsetRegistryChange, TConstArrayView<FString>)
-				{
-					if (const TSharedPtr<FWebApplication> This = WeakThis.Pin())
+			SubscribedToolsetRegistry = &GetToolsetRegistry();
+			OnToolsetRegisteredCallbackHandle =
+				SubscribedToolsetRegistry->OnToolsetRegistryChanged().AddLambda(
+					[WeakThis = SharedThis(this).ToWeakPtr()](
+						UE::ToolsetRegistry::EToolsetRegistryChange, TConstArrayView<FString>)
 					{
-						This->ScheduleAgentEnvironmentUpdate(TEXT("New toolset detected"));
-					}
-				}));
+						if (const TSharedPtr<FWebApplication> This = WeakThis.Pin())
+						{
+							This->ScheduleAgentEnvironmentUpdate(TEXT("New toolset detected"));
+						}
+					});
 		}
 	}
 
@@ -2757,7 +2776,7 @@ namespace UE::AIAssistant
 	{
 		UE::TUniqueLock StateLock(StateMutex);
 		ResetPageState();
-		OnToolsetRegisteredCallbackHandle.Reset();
+		UnsubscribeFromToolsetRegistry(FindToolsetRegistry());
 		FTSTicker::GetCoreTicker().RemoveTicker(AgentEnvironmentUpdateTickerHandle);
 		AgentEnvironmentUpdateTickerHandle.Reset();
 		if (NewLoadState.IsSet())

@@ -428,6 +428,15 @@ namespace UE::AIAssistant
 		// Resets load/conversation state without tearing down the WebApi.
 		void ResetPageState();
 
+		/**
+		 * Stop listening for toolset registry changes. The subscription is removed only when
+		 * CurrentRegistry is the registry it was added to: at editor exit the module owning the
+		 * registry can shut down, destroying it, before this application is destroyed.
+		 *
+		 * @param CurrentRegistry The registry a lookup returns now, or null if there is none.
+		 */
+		void UnsubscribeFromToolsetRegistry(UE::ToolsetRegistry::FToolsetRegistry* CurrentRegistry);
+
 		// Whether the assistant application has been loaded.
 		bool IsLoaded() const;
 
@@ -446,8 +455,22 @@ namespace UE::AIAssistant
 		// Reset the application state.
 		AIASSISTANT_API void ResetState(const TOptional<ELoadState>&& NewLoadState = TOptional<ELoadState>());
 
-		// Get the toolset registry. This is virtual to allow overriding in tests.
-		virtual AIASSISTANT_API UE::ToolsetRegistry::FToolsetRegistry& GetToolsetRegistry();
+		/**
+		 * Find the toolset registry. This is virtual to allow overriding in tests; the
+		 * destructor calls this base version.
+		 *
+		 * @return The host-supplied registry if there is one, else the ToolsetRegistry module's;
+		 *         null when there is no host registry and that module is not loaded or has shut
+		 *         down.
+		 */
+		virtual AIASSISTANT_API UE::ToolsetRegistry::FToolsetRegistry* FindToolsetRegistry();
+
+		/**
+		 * Get the toolset registry, which must exist.
+		 *
+		 * @return The registry returned by FindToolsetRegistry().
+		 */
+		AIASSISTANT_API UE::ToolsetRegistry::FToolsetRegistry& GetToolsetRegistry();
 
 		// Handle updates to the conversation.
 		AIASSISTANT_API TFuture<TValueOrError<void, FString>> OnConversationUpdate(const FConversationId& ConversationId);
@@ -714,7 +737,12 @@ namespace UE::AIAssistant
 		// Advances with each page state reset, so a check that started before it is not taken for the current page.
 		uint32 PageStateGeneration = 0;
 
-		UE::ToolsetRegistry::FDelegateHandleRaii OnToolsetRegisteredCallbackHandle;
+		// Subscription to toolset registry changes.
+		FDelegateHandle OnToolsetRegisteredCallbackHandle;
+		// The registry the subscription was added to. It may have been destroyed since: the
+		// pointer is only compared, and is dereferenced only after the current lookup returns
+		// the same pointer.
+		UE::ToolsetRegistry::FToolsetRegistry* SubscribedToolsetRegistry = nullptr;
 		FTSTicker::FDelegateHandle AgentEnvironmentUpdateTickerHandle;
 
 		// Registration and sending an environment each advance the generation.

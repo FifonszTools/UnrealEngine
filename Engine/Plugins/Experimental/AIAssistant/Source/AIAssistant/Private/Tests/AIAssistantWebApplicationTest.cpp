@@ -291,7 +291,10 @@ namespace UE::AIAssistant
 		virtual ~FSpyWebApplication() override
 		{
 			DeliverHeldMessages();
-			ResetState();
+			if (bResetStateOnDestruction)
+			{
+				ResetState();
+			}
 		}
 
 		void DeliverHeldMessages()
@@ -330,10 +333,9 @@ namespace UE::AIAssistant
 			Registry = InRegistry;
 		}
 
-		virtual UE::ToolsetRegistry::FToolsetRegistry& GetToolsetRegistry() override
+		virtual UE::ToolsetRegistry::FToolsetRegistry* FindToolsetRegistry() override
 		{
-			check(Registry);
-			return *Registry;
+			return Registry.Get();
 		}
 
 		using FWebApplication::OnConversationUpdate;
@@ -398,6 +400,10 @@ namespace UE::AIAssistant
 		}
 
 		TSharedPtr<UE::ToolsetRegistry::FToolsetRegistry> Registry = UE::ToolsetRegistry::FToolsetRegistryTestFactory::CreateForTesting();
+
+		// When cleared, destruction leaves the application's state to the base destructor,
+		// as it does for an application that is not a spy.
+		bool bResetStateOnDestruction = true;
 
 		bool bCallBaseAddUserMessageToConversation = true;
 		TArray<FAddMessageToConversationOptions> AddUserMessageToConversationCalls;
@@ -481,6 +487,15 @@ namespace UE::AIAssistant
 		static bool IsLoaded(const FWebApplication& App)
 		{
 			return App.IsLoaded();
+		}
+
+		// Whether the application is subscribed to ExpectedRegistry's changes.
+		static bool HasToolsetRegistrySubscription(
+			const FWebApplication& App,
+			const UE::ToolsetRegistry::FToolsetRegistry& ExpectedRegistry)
+		{
+			return App.OnToolsetRegisteredCallbackHandle.IsValid()
+				&& App.SubscribedToolsetRegistry == &ExpectedRegistry;
 		}
 
 		// The toolset the application registered, so a test can drive the same instance
@@ -5911,6 +5926,142 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
 	BEGIN_DEFINE_SPEC(
+		FAIAssistantWebApplicationToolsetRegistryLifetime,
+		"AIAssistant.Assistant.WebApplication.ToolsetRegistryLifetime",
+		AIAssistantTest::Flags)
+
+		// How the application under test finds its registry and how it is destroyed.
+		struct FApplicationOptions
+		{
+			// Supply the registry through the host services, which the base destructor's
+			// lookup reads, as well as through the spy's lookup.
+			bool bSupplyRegistryThroughHost = false;
+			// Skip the spy's ResetState() so the base destructor does the unsubscribing.
+			bool bSkipResetStateOnDestruction = false;
+		};
+
+		// Creates and initializes an application, and checks that it subscribed to Registry
+		// and that nothing else did. Returns false after a failed assertion.
+		bool CreateSubscribedApplication(
+			TOptional<FSpyWebApplicationWithTracker>& Tracker,
+			const TSharedPtr<UE::ToolsetRegistry::FToolsetRegistry>& Registry,
+			const FApplicationOptions& Options)
+		{
+			if (!TestFalse(TEXT("RegistryUnboundBeforeInitialization"),
+				Registry->OnToolsetRegistryChanged().IsBound()))
+			{
+				return false;
+			}
+			FWebHostServices HostServices;
+			if (Options.bSupplyRegistryThroughHost)
+			{
+				HostServices.ToolsetRegistry = Registry;
+			}
+			Tracker.Emplace(*this, FString(), MoveTemp(HostServices));
+			Tracker->WebApplication->SetRegistry(Registry);
+			Tracker->WebApplication->bResetStateOnDestruction =
+				!Options.bSkipResetStateOnDestruction;
+			if (!TestTrue(TEXT("Initialized"), Tracker->EnsureInitialized()))
+			{
+				return false;
+			}
+			if (!TestTrue(TEXT("SubscribedToRegistry"),
+				FAIAssistantWebApplicationAccessor::HasToolsetRegistrySubscription(
+					*Tracker->WebApplication, *Registry)))
+			{
+				return false;
+			}
+			return TestTrue(TEXT("RegistryBoundAfterInitialization"),
+				Registry->OnToolsetRegistryChanged().IsBound());
+		}
+
+		// Destroys the application. Returns false after a failed assertion.
+		bool DestroyApplication(TOptional<FSpyWebApplicationWithTracker>& Tracker)
+		{
+			const TWeakPtr<FSpyWebApplication> WeakWebApplication = Tracker->WebApplication;
+			Tracker.Reset();
+			return TestFalse(TEXT("ApplicationDestroyed"), WeakWebApplication.IsValid());
+		}
+
+	END_DEFINE_SPEC(FAIAssistantWebApplicationToolsetRegistryLifetime)
+
+	void FAIAssistantWebApplicationToolsetRegistryLifetime::Define()
+	{
+		// At editor exit the module owning the registry can shut down, destroying it, before
+		// the last reference to the application is dropped, so the application leaves a
+		// registry it can no longer find untouched.
+		Describe(TEXT("when the application is destroyed"), [this]
+		{
+			It(TEXT("unsubscribes from a registry it can still find when reset"), [this]
+			{
+				const TSharedPtr<UE::ToolsetRegistry::FToolsetRegistry> Registry =
+					UE::ToolsetRegistry::FToolsetRegistryTestFactory::CreateForTesting();
+				TOptional<FSpyWebApplicationWithTracker> Tracker;
+				if (!CreateSubscribedApplication(Tracker, Registry, FApplicationOptions())
+					|| !DestroyApplication(Tracker))
+				{
+					return;
+				}
+				TestFalse(TEXT("RegistryBound"), Registry->OnToolsetRegistryChanged().IsBound());
+			});
+
+			It(TEXT("unsubscribes from a host-supplied registry without a reset"), [this]
+			{
+				const TSharedPtr<UE::ToolsetRegistry::FToolsetRegistry> Registry =
+					UE::ToolsetRegistry::FToolsetRegistryTestFactory::CreateForTesting();
+				FApplicationOptions Options;
+				Options.bSupplyRegistryThroughHost = true;
+				Options.bSkipResetStateOnDestruction = true;
+				TOptional<FSpyWebApplicationWithTracker> Tracker;
+				if (!CreateSubscribedApplication(Tracker, Registry, Options)
+					|| !DestroyApplication(Tracker))
+				{
+					return;
+				}
+				TestFalse(TEXT("RegistryBound"), Registry->OnToolsetRegistryChanged().IsBound());
+			});
+
+			It(TEXT("leaves a registry it can no longer find bound when reset"), [this]
+			{
+				const TSharedPtr<UE::ToolsetRegistry::FToolsetRegistry> Registry =
+					UE::ToolsetRegistry::FToolsetRegistryTestFactory::CreateForTesting();
+				TOptional<FSpyWebApplicationWithTracker> Tracker;
+				if (!CreateSubscribedApplication(Tracker, Registry, FApplicationOptions()))
+				{
+					return;
+				}
+				Tracker->WebApplication->SetRegistry(nullptr);
+				if (!DestroyApplication(Tracker))
+				{
+					return;
+				}
+				TestTrue(TEXT("RegistryBound"), Registry->OnToolsetRegistryChanged().IsBound());
+			});
+
+			// Without host services the base destructor's lookup returns the module's
+			// registry, never the one the spy's lookup supplied.
+			It(TEXT("leaves a registry it can no longer find bound without a reset"), [this]
+			{
+				const TSharedPtr<UE::ToolsetRegistry::FToolsetRegistry> Registry =
+					UE::ToolsetRegistry::FToolsetRegistryTestFactory::CreateForTesting();
+				FApplicationOptions Options;
+				Options.bSkipResetStateOnDestruction = true;
+				TOptional<FSpyWebApplicationWithTracker> Tracker;
+				if (!CreateSubscribedApplication(Tracker, Registry, Options))
+				{
+					return;
+				}
+				Tracker->WebApplication->SetRegistry(nullptr);
+				if (!DestroyApplication(Tracker))
+				{
+					return;
+				}
+				TestTrue(TEXT("RegistryBound"), Registry->OnToolsetRegistryChanged().IsBound());
+			});
+		});
+	}
+
+	BEGIN_DEFINE_SPEC(
 		FAIAssistantWebApplicationConversationUpdateRouting,
 		"AIAssistant.Assistant.WebApplication.ConversationUpdateRouting",
 		AIAssistantTest::Flags)
@@ -5975,8 +6126,8 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		}
 
 	private: 
-		// FSpyWebApplication cannot be the last to hold  the ToolsetRegistry SharedPtr 
-		// because its base class holds a reference to it (via the OnToolsetRegisteredCallbackHandle)
+		// Held here so the registry outlives the application, as the module-owned registry
+		// normally does in the editor.
 		TSharedPtr<UE::ToolsetRegistry::FToolsetRegistry> ToolsetRegistry;
 		TOptional<FSpyWebApplicationWithTracker> WebApplicationWithTracker;
 		TSharedPtr<FSpyWebApplication> WebApplication;
