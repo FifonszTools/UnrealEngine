@@ -70,15 +70,14 @@ public:
 	 * @param FilePath          Absolute path to the .utrace file.
 	 * @param WaitSeconds       How long to wait for trace analysis to finish before returning. 0 returns at once.
 	 * @param bForceReload      Discard an earlier load of the same file and analyse it again.
-	 * @param bAllowUnsafeData  Load non-backwards-compatible data types even in Safe Loading Mode. It does not change the
-	 *                          Particle Extra Data Loading Mode: natively serialized extra data is listed under
-	 *                          LoadReport.NativeTypesTraced, and is stripped unless LoadReport.ParticleExtraDataLoadingMode
-	 *                          (the mode set when the load started) is LoadAll. Omitting it on a later call with the same
-	 *                          FilePath reloads the file with the default (false) and returns a new RecordingId.
+	 * @param bAllowUnsafeData  Load non-backwards-compatible data types even in Safe Loading Mode. It doesn't affect particle
+	 *                          extra data, which LoadReport.bLoadParticleExtraData (the setting when the load started) turns
+	 *                          on or off. Omitting it on a later call with the same FilePath reloads the file with the
+	 *                          default (false) and returns a new RecordingId.
 	 * @return JSON object: {"RecordingId", "FilePath", "bComplete", "bAllowUnsafeData", "GameFrameCount",
 	 *         "Solvers": [{"Id", "Name", "bIsServer", "FrameRange", "FrameCount", "KeyFrameCount", "ResimFrameCount",
 	 *         "bHasNetworkTickOffset", "InternalFrameRange"}], "LoadReport"?: {"TypesSkippedInSafeMode",
-	 *         "NativeTypesTraced", "ParticleExtraDataLoadingMode", "TypesSkippedByProcessor", "MissingDataProcessors", "TypesFailedToSerialize",
+	 *         "bLoadParticleExtraData", "TypesSkippedByProcessor", "MissingDataProcessors", "TypesFailedToSerialize",
 	 *         "UnsafeTypesProcessed"}, "Status"?} or {"Error": "..."}. LoadReport is present once analysis has produced
 	 *         it; Status explains a recording without CVD data yet, in which case Solvers is absent. */
 	UFUNCTION(meta = (AICallable, AIAccessMode = "Read"), Category = "ChaosVDToolset")

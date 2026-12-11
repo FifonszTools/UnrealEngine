@@ -55,11 +55,7 @@ struct FChaosVDTraceLoadReport
 	TArray<FString> TypesFailedToSerialize;
 	TArray<FString> UnsafeTypesProcessed;
 
-	/** Natively serialized particle extra-data struct types found in the recording. The Particle Extra Data Loading Mode
-	 *  at the time each entry was processed decided whether it was kept (Load All) or stripped (SerializeBin Only). */
-	TArray<FString> NativeTypesTraced;
-
-	/** Data types whose processor skipped them entirely (for example Particle Extra Data Loading Mode: Skip All). */
+	/** Data types whose processor skipped them entirely (for example particle extra data when Load Particle Extra Data is off). */
 	TArray<FString> TypesSkippedByProcessor;
 };
 
@@ -147,14 +143,6 @@ private:
 
 	/** Shows a Slate dialog warning that non-backwards-compatible types were loaded with Safe Loading Mode disabled. */
 	void ShowUnsafeDataDialog();
-
-	/** Shows a Slate dialog warning that natively-serialized particle extra data entries are present,
-	 *  and lets the user choose whether to display them or skip them. */
-	void ShowNativeSerializationDialog();
-
-	/** Shows a Slate dialog informing the user that natively-serialized particle extra data entries
-	 *  were stripped because Particle Extra Data Loading Mode is set to SerializeBin Only. */
-	void ShowSerializeBinOnlyStrippedDialog();
 
 	FBinaryDataContainer& FindOrAddUnprocessedData(const int32 DataID);
 	void RemoveUnprocessedData(const int32 DataID);

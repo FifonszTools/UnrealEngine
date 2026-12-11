@@ -292,9 +292,9 @@ enum class ECadenceVDInputRaiseKind : uint8
  * One Verse input raise as the viewer shows it: its action by name, and its trigger event and role as enum names. It carries the Cadence frame key the input
  * is recorded under rather than VerseInput's server-frame stamps: the send stamp is internal to VerseInput, and the frame key is what Cadence
  * records, replays and compares the input at.
- * Serialized tagged, as an element of FCadenceVDInputFrame::Raises: the record's SerializeBin writes an array's struct elements through
- * UScriptStruct::SerializeItem, which the payload's memory writer writes as tagged properties (an enum as its name). A field appended here
- * therefore reads as its default from a recording made before it; renaming or retyping a field still loses its old value.
+ * Recorded field by field as an element of FCadenceVDInputFrame::Raises (see Chaos::VisualDebugger::WriteStruct).
+ * A recording made before a field was added, removed or retyped still reads: fields are matched by name, and a field the recording doesn't
+ * have, or holds as a type that can't take its value, keeps its default.
  */
 USTRUCT(DisplayName = "Cadence Input Raise")
 struct FCadenceVDInputRaise
@@ -355,11 +355,9 @@ struct FCadenceVDInputRaise
  * player raised in it, none when it raised none (see UE::Cadence::VD::EndGameThreadFrameRecords). The game-thread particle's payload holds
  * the one of its own frame; the physics particle's holds one per game-thread frame since its last payload, in the order the frames ran:
  * forward frames, and a resim's partial step and replays, which ResimKind tells apart.
- * Serialized by UStruct::SerializeBin, which is positional (untagged) for the record's own fields: any change to them, an appended field
- * included, is a format change that records made before it do not survive (reading one runs past its end or misreads it, and the viewer skips an
- * entry whose read fails), so a layout change takes a new struct name. Pre-release exception, 2026-10-29: layout changes are made in place until
- * the first recordings are shared. A field appended to the nested FCadenceVDInputRaise, which serialises tagged, leaves older recordings
- * readable.
+ * Recorded field by field, the nested FCadenceVDInputRaise too (see Chaos::VisualDebugger::WriteStruct).
+ * A recording made before a field was added, removed or retyped still reads: fields are matched by name, and a field the recording doesn't
+ * have, or holds as a type that can't take its value, keeps its default.
  */
 USTRUCT(DisplayName = "Cadence Input Frame")
 struct FCadenceVDInputFrame
@@ -422,11 +420,11 @@ enum class ECadenceVDPredictsVarKind : uint8
 /**
  * One <predicts> var's value in an FCadenceVDPredictsVarsFrame, as the viewer's details panel shows it: the Verse name, the Verse type and the
  * value as text. Value is the recorded number: it is what a trace holds and what the panel shows. IntValue and FloatValue are the exact value
- * in memory, for tests and the harness, and nothing else: they are not UPROPERTYs, so UStruct::SerializeBin does not write them, and a record
- * read back from a trace or a payload has them zeroed.
- * Serialized tagged, as an element of FCadenceVDPredictsVarsFrame::Vars: the record's SerializeBin writes an array's struct elements through
- * UScriptStruct::SerializeItem, which the payload's memory writer writes as tagged properties (an enum as its name). A field appended here
- * therefore reads as its default from a recording made before it; renaming or retyping a field still loses its old value.
+ * in memory, for tests and the harness, and nothing else: they are not UPROPERTYs, so they aren't recorded, and a record read back from a
+ * trace or a payload has them zeroed.
+ * Recorded field by field as an element of FCadenceVDPredictsVarsFrame::Vars (see Chaos::VisualDebugger::WriteStruct).
+ * A recording made before a field was added, removed or retyped still reads: fields are matched by name, and a field the recording doesn't
+ * have, or holds as a type that can't take its value, keeps its default.
  */
 USTRUCT(DisplayName = "Cadence Predicts Var")
 struct FCadenceVDPredictsVar
@@ -466,12 +464,9 @@ struct FCadenceVDPredictsVar
  * UE::Cadence::VD::EndGameThreadFrameRecords). The game-thread particle's payload holds one per object of its own frame; the physics
  * particle's one per object and game-thread frame since its last payload, in the order the frames ran, with the same stamp, frame number and
  * resim kind as the FCadenceVDInputFrame of that frame.
- * Serialized by UStruct::SerializeBin, which is positional (untagged) for the record's own fields: any change to them, an appended field
- * included, is a format change that records made before it do not survive (reading one runs past its end or misreads it, and the viewer skips an
- * entry whose read fails), so a layout change takes a new struct name. Pre-release exception, 2026-10-29: layout changes are made in place until
- * the first recordings are shared (SourceStamp was appended so on 2026-11-01, accepted as a pre-release format change: the predicts-vars entries
- * of recordings made before it are skipped). A field appended to the nested FCadenceVDPredictsVar, which serialises tagged, leaves older
- * recordings readable.
+ * Recorded field by field, the nested FCadenceVDPredictsVar too (see Chaos::VisualDebugger::WriteStruct).
+ * A recording made before a field was added, removed or retyped still reads: fields are matched by name, and a field the recording doesn't
+ * have, or holds as a type that can't take its value, keeps its default.
  */
 USTRUCT(DisplayName = "Cadence Predicts Vars Frame")
 struct FCadenceVDPredictsVarsFrame

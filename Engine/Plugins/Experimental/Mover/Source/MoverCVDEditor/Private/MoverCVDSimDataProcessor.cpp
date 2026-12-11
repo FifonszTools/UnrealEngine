@@ -7,8 +7,6 @@
 
 FMoverCVDSimDataProcessor::FMoverCVDSimDataProcessor() : FChaosVDDataProcessorBase(FMoverCVDSimDataWrapper::WrapperTypeName)
 {
-	// Uses SerializeBin on raw structs with no explicit versioning  - not safe to read across binary-incompatible builds.
-	bBackwardsCompatible = false;
 }
 
 bool FMoverCVDSimDataProcessor::ProcessRawData(const TArray<uint8>& InData)

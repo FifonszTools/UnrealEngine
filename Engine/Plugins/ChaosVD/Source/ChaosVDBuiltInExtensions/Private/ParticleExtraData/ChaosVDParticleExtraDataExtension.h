@@ -6,7 +6,7 @@
 #include "ExtensionsSystem/ChaosVDExtension.h"
 
 /**
- * Built-in CVD extension that registers the FChaosVDParticleExtraDataProcessor.
+ * Built-in CVD extension that registers the FChaosVDParticleExtraDataProcessor, and the processor for the descriptions of traced structs.
  *
  * UChaosVDParticleExtraDataComponent is registered directly as a default subobject
  * on AChaosVDSolverInfoActor, so this extension only handles processor registration.

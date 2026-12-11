@@ -15,14 +15,10 @@ using namespace Chaos::VisualDebugger;
 
 FChaosVDParticleExtraDataProcessor::FChaosVDParticleExtraDataProcessor()
 	: FChaosVDDataProcessorBase(FChaosVDParticleExtraData::WrapperTypeName)
-	, CachedLoadingMode(EChaosVDParticleExtraDataLoadingMode::SerializeBinOnly)
 {
-	// Raw struct serialisation with no explicit versioning  - not safe to read across binary-incompatible builds.
-	bBackwardsCompatible = false;
-
 	if (UChaosVDGeneralSettings* Settings = FChaosVDSettingsManager::Get().GetSettingsObject<UChaosVDGeneralSettings>())
 	{
-		CachedLoadingMode = Settings->ParticleExtraDataLoadingMode;
+		bLoadParticleExtraData = Settings->bLoadParticleExtraData;
 		Settings->OnSettingsChanged().AddRaw(this, &FChaosVDParticleExtraDataProcessor::HandleSettingsChanged);
 	}
 }
@@ -43,26 +39,13 @@ void FChaosVDParticleExtraDataProcessor::HandleSettingsChanged(UObject* InSettin
 {
 	if (const UChaosVDGeneralSettings* Settings = Cast<UChaosVDGeneralSettings>(InSettings))
 	{
-		CachedLoadingMode = Settings->ParticleExtraDataLoadingMode;
+		bLoadParticleExtraData = Settings->bLoadParticleExtraData;
 	}
 }
 
 bool FChaosVDParticleExtraDataProcessor::ShouldAlwaysSkip() const
 {
-	return CachedLoadingMode == EChaosVDParticleExtraDataLoadingMode::SkipAll;
-}
-
-bool FChaosVDParticleExtraDataProcessor::IsBackwardsCompatible() const
-{
-	// SerializeBinOnly strips NativeSerialization entries internally -- no crash risk.
-	// Tell the provider we're "safe" so it won't add us to UnsafeTypesProcessed.
-	// LoadAll returns false so the unsafe-data warning is shown.
-	return CachedLoadingMode == EChaosVDParticleExtraDataLoadingMode::SerializeBinOnly;
-}
-
-void FChaosVDParticleExtraDataProcessor::GetPostLoadNativeTypesWithChannels(TMap<FName, FName>& OutTypeToChannel) const
-{
-	OutTypeToChannel.Append(NativeTypesToChannel);
+	return !bLoadParticleExtraData;
 }
 
 void FChaosVDParticleExtraDataProcessor::MergeExtraData(FChaosVDParticleExtraData& Into, FChaosVDParticleExtraData&& From)
@@ -107,26 +90,13 @@ bool FChaosVDParticleExtraDataProcessor::ProcessRawData(const TArray<uint8>& InD
 					Container->NameTable = ProviderSharedPtr->GetNameTableInstance();
 				}
 
-				const bool bFilterNative = CachedLoadingMode == EChaosVDParticleExtraDataLoadingMode::SerializeBinOnly;
-
+				// Entries with no type are from recordings made before the current format, which can't be read.
 				for (FChaosVDExtraDataCategory& Category : ExtraData->Categories)
 				{
-					// Register native entries first (for the post-load dialog), then strip them if filtering.
-					for (const FChaosVDExtraDataStructEntry& Entry : Category.Entries)
+					if (Category.Entries.RemoveAll([](const FChaosVDExtraDataStructEntry& Entry) { return Entry.StructTypePath.IsNone(); }) > 0 && !bLoggedOldRecording)
 					{
-						if (Entry.SerializationMode == EChaosVDExtraDataSerializationMode::NativeSerialization)
-						{
-							NativeTypesToChannel.FindOrAdd(Entry.StructTypePath) = Category.SourceChannelId;
-							Container->NativeSerializedStructTypes.Add(Entry.StructTypePath);
-						}
-					}
-
-					if (bFilterNative)
-					{
-						Category.Entries.RemoveAll([](const FChaosVDExtraDataStructEntry& Entry)
-						{
-							return Entry.SerializationMode == EChaosVDExtraDataSerializationMode::NativeSerialization;
-						});
+						bLoggedOldRecording = true;
+						UE_LOGF(LogChaosVDEditor, Warning, "This recording's particle extra data was made by an older engine version and can't be shown.");
 					}
 				}
 

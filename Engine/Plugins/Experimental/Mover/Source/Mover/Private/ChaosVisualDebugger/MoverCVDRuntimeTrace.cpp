@@ -12,6 +12,7 @@
 #include "Serialization/MemoryReader.h"
 #include "ChaosVisualDebugger/ChaosVisualDebuggerTrace.h"
 #include "ChaosVisualDebugger/ChaosVDParticleExtraData.h"
+#include "ChaosVisualDebugger/ChaosVDTracedStruct.h"
 #include "MoverComponent.h"
 #include "Chaos/PhysicsObjectInterface.h"
 #include "Chaos/PhysicsObjectInternalInterface.h"
@@ -28,124 +29,47 @@ namespace UE::MoverUtils
 CVD_DEFINE_OPTIONAL_DATA_CHANNEL(MoverNetworkedData, EChaosVDDataChannelInitializationFlags::CanChangeEnabledState)
 CVD_DEFINE_OPTIONAL_DATA_CHANNEL(MoverLocalSimData, EChaosVDDataChannelInitializationFlags::CanChangeEnabledState)
 
-// FSkipObjectRefsMemoryWriter and FSkipObjectRefsMemoryReader are a
-// workaround for serializing mover info structs with object references in them, such as the mover base.
-// It currently skips object references altogether, except if those are UScriptStruct objects, which it serializes
-// as the script struct name, hoping the type exists on the receiving end. This allows us to pass FInstancedStruct
-// as member properties of mover info structs. It is not backwads compatible though, and may cause crashes if the
-// underlying types have changed.
-// Ultimately we need to implement better backwards compatibility, possiblly using FPropertyBags. When the referenced object
-// is an actor with a primitive component though, we might want to attempt to translate the object reference to a particle ID and resolve that on the CVD side
-// by linking to the corresponding CVD particle, if found.
-class FSkipObjectRefsMemoryWriter : public FMemoryWriter
-{
-public:
-	FSkipObjectRefsMemoryWriter(TArray<uint8, TSizedDefaultAllocator<32>>& InBytes, bool bIsPersistent = false, bool bSetOffset = false, const FName InArchiveName = NAME_None)
-		: FMemoryWriter(InBytes, bIsPersistent, bSetOffset, InArchiveName)
-	{
-	}
-
-	virtual FArchive& operator<<(struct FObjectPtr& Value) override
-	{
-		UScriptStruct* ScriptStruct = Cast<UScriptStruct>(Value.Get());
-		bool bIsScriptStruct = (ScriptStruct != nullptr);
-		*this << bIsScriptStruct;
-		if (ScriptStruct)
-		{
-			// The FullName of the script struct will be something like "ScriptStruct /Script/Mover.FCharacterDefaultInputs"
-			FString FullStructName = ScriptStruct->GetFullName(nullptr);
-			// We don't need to save the first part since we only ever save UScriptStructs (C++ structs)
-			FString StructName = FullStructName.RightChop(13); // So we chop the "ScriptStruct " part (hence 13 characters)
-			*this << StructName;
-		}
-		return *this;
-	}
-
-	virtual FArchive& operator<<(struct FWeakObjectPtr& Value) override
-	{
-		return *this;
-	}
-
-	virtual FArchive& operator<<(class UObject*& Res) override
-	{
-		if (Res)
-		{
-			if (UScriptStruct* ScriptStruct = Cast<UScriptStruct>(Res))
-			{
-				// The FullName of the script struct will be something like "ScriptStruct /Script/Mover.FCharacterDefaultInputs"
-				FString FullStructName = ScriptStruct->GetFullName(nullptr);
-				// We don't need to save the first part since we only ever save UScriptStructs (C++ structs)
-				FString StructName = FullStructName.RightChop(13); // So we chop the "ScriptStruct " part (hence 13 characters)
-				*this << StructName;
-			}
-		}
-		return *this;
-	}
-};
-class FSkipObjectRefsMemoryReader : public FMemoryReader
-{
-public:
-	FSkipObjectRefsMemoryReader(const TArray<uint8, TSizedDefaultAllocator<32>>& InBytes, bool bIsPersistent = false)
-		: FMemoryReader(InBytes, bIsPersistent)
-	{
-	}
-
-	virtual FArchive& operator<<(struct FObjectPtr& Value) override
-	{
-		bool bIsScriptStruct = false;
-		*this << bIsScriptStruct;
-		if (bIsScriptStruct)
-		{
-			FString StructName;
-			*this << StructName;
-			Value = Cast<UScriptStruct>(FindObject<UStruct>(nullptr, *StructName));
-		}
-		return *this;
-	}
-
-	virtual FArchive& operator<<(struct FWeakObjectPtr& Value) override
-	{
-		return *this;
-	}
-
-	virtual FArchive& operator<<(class UObject*& Res) override
-	{
-		FString StructName;
-		*this << StructName;
-		Res = Cast<UScriptStruct>(FindObject<UStruct>(nullptr, *StructName));
-		return *this;
-	}
-};
-
+// Mover structs are written with the CVD traced struct format: no type's own serializer runs, object references are left out,
+// and a struct only reads back when it hasn't changed since the recording. One that doesn't is left out (null).
 void FMoverCVDRuntimeTrace::UnwrapSimData(const FMoverCVDSimDataWrapper& InSimDataWrapper, TSharedPtr<FMoverInputCmdContext>& OutInputCmd, TSharedPtr<FMoverSyncState>& OutSyncState, TArray<TPair<FName, TSharedPtr<FMoverDataCollection>>>& OutLocalSimDataSections)
 {
-	// Input Cmd
+	using namespace Chaos::VisualDebugger;
+
+	// Input Cmd and its collection of custom structs
+	OutInputCmd = MakeShared<FMoverInputCmdContext>();
 	{
-		// Deserialize into a new struct allocated dynamically
-		FMemoryReader ArReader(InSimDataWrapper.InputCmdBytes, true);
-		OutInputCmd = MakeShared<FMoverInputCmdContext>();
-		FMoverInputCmdContext::StaticStruct()->SerializeBin(ArReader, OutInputCmd.Get());
-		// Input cmd's Collection of custom structs
-		FSkipObjectRefsMemoryReader ArInputCollectionReader(InSimDataWrapper.InputMoverDataCollectionBytes, true);
-		OutInputCmd->InputCollection.SerializeDebugData(ArInputCollectionReader);
+		FMemoryReader ArReader(InSimDataWrapper.InputCmdBytes, /* bIsPersistent = */ true);
+		if (!ReadStruct(ArReader, *FMoverInputCmdContext::StaticStruct(), OutInputCmd.Get()))
+		{
+			OutInputCmd.Reset();
+		}
+	}
+	if (OutInputCmd)
+	{
+		FMemoryReader ArReader(InSimDataWrapper.InputMoverDataCollectionBytes, /* bIsPersistent = */ true);
+		OutInputCmd->InputCollection.SerializeDebugData(ArReader);
 	}
 
-	// Sync State
+	// Sync State and its collection of custom structs
+	OutSyncState = MakeShared<FMoverSyncState>();
 	{
-		// Deserialize into a new struct allocated dynamically
-		FMemoryReader ArReader(InSimDataWrapper.SyncStateBytes, true);
-		OutSyncState = MakeShared<FMoverSyncState>();
-		FMoverSyncState::StaticStruct()->SerializeBin(ArReader, OutSyncState.Get());
-		// Sync State's Collection of custom structs
-		FSkipObjectRefsMemoryReader ArSyncStateCollectionReader(InSimDataWrapper.SyncStateDataCollectionBytes, true);
-		OutSyncState->SyncStateCollection.SerializeDebugData(ArSyncStateCollectionReader);
+		FMemoryReader ArReader(InSimDataWrapper.SyncStateBytes, /* bIsPersistent = */ true);
+		if (!ReadStruct(ArReader, *FMoverSyncState::StaticStruct(), OutSyncState.Get()))
+		{
+			OutSyncState.Reset();
+		}
+	}
+	if (OutSyncState)
+	{
+		FMemoryReader ArReader(InSimDataWrapper.SyncStateDataCollectionBytes, /* bIsPersistent = */ true);
+		OutSyncState->SyncStateCollection.SerializeDebugData(ArReader);
 	}
 
 	// Local sim data  - one deserialized FMoverDataCollection per named section
 	for (const TPair<FName, TArray<uint8>>& Section : InSimDataWrapper.LocalSimDataSections)
 	{
 		TSharedPtr<FMoverDataCollection> DataCollection = MakeShared<FMoverDataCollection>();
-		FSkipObjectRefsMemoryReader ArReader(Section.Value, true);
+		FMemoryReader ArReader(Section.Value, /* bIsPersistent = */ true);
 		DataCollection->SerializeDebugData(ArReader);
 		OutLocalSimDataSections.Add(TPair<FName, TSharedPtr<FMoverDataCollection>>(Section.Key, MoveTemp(DataCollection)));
 	}
@@ -153,29 +77,28 @@ void FMoverCVDRuntimeTrace::UnwrapSimData(const FMoverCVDSimDataWrapper& InSimDa
 
 void FMoverCVDRuntimeTrace::WrapSimData(uint32 SolverID, uint32 ParticleID, const FMoverInputCmdContext& InInputCmd, const FMoverSyncState& InSyncState, const NamedDataCollections* LocalSimDataCollections, FMoverCVDSimDataWrapper& OutSimDataWrapper)
 {
+	using namespace Chaos::VisualDebugger;
+
 	OutSimDataWrapper.SolverID = SolverID;
 	OutSimDataWrapper.ParticleID = ParticleID;
 
-	// Input Cmd
+	// Input Cmd and its collection of custom structs
 	{
-		FMemoryWriter ArWriter(OutSimDataWrapper.InputCmdBytes, true);
-		// This is not version friendly, we need to instead use SerializeTagParticles. Slower and Sergio is working on a faster version, but it's not available yet.
-		InInputCmd.StaticStruct()->SerializeBin(ArWriter, &const_cast<FMoverInputCmdContext&>(InInputCmd));
+		FMemoryWriter ArWriter(OutSimDataWrapper.InputCmdBytes, /* bIsPersistent = */ true);
+		WriteStruct(ArWriter, *FMoverInputCmdContext::StaticStruct(), &InInputCmd);
 	}
-	// Input cmd's Collection of custom structs
 	{
-		FSkipObjectRefsMemoryWriter ArWriter(OutSimDataWrapper.InputMoverDataCollectionBytes, true);
+		FMemoryWriter ArWriter(OutSimDataWrapper.InputMoverDataCollectionBytes, /* bIsPersistent = */ true);
 		const_cast<FMoverInputCmdContext&>(InInputCmd).InputCollection.SerializeDebugData(ArWriter);
 	}
 
-	// Sync State
+	// Sync State and its collection of custom structs
 	{
-		FMemoryWriter ArWriter(OutSimDataWrapper.SyncStateBytes, true);
-		// This is not version friendly, we need to instead use SerializeTagParticles. Slower and Sergio is working on a faster version, but it's not available yet.
-		InSyncState.StaticStruct()->SerializeBin(ArWriter, &const_cast<FMoverSyncState&>(InSyncState));
+		FMemoryWriter ArWriter(OutSimDataWrapper.SyncStateBytes, /* bIsPersistent = */ true);
+		WriteStruct(ArWriter, *FMoverSyncState::StaticStruct(), &InSyncState);
 	}
 	{
-		FSkipObjectRefsMemoryWriter ArWriter(OutSimDataWrapper.SyncStateDataCollectionBytes, true);
+		FMemoryWriter ArWriter(OutSimDataWrapper.SyncStateDataCollectionBytes, /* bIsPersistent = */ true);
 		const_cast<FMoverSyncState&>(InSyncState).SyncStateCollection.SerializeDebugData(ArWriter);
 	}
 
@@ -188,7 +111,7 @@ void FMoverCVDRuntimeTrace::WrapSimData(uint32 SolverID, uint32 ParticleID, cons
 			Section.Key = NamedCollection.Key;
 			if (NamedCollection.Value)
 			{
-				FSkipObjectRefsMemoryWriter ArWriter(Section.Value, true);
+				FMemoryWriter ArWriter(Section.Value, /* bIsPersistent = */ true);
 				const_cast<FMoverDataCollection*>(NamedCollection.Value)->SerializeDebugData(ArWriter);
 			}
 		}

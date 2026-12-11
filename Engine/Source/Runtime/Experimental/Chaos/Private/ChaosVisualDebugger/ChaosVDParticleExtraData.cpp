@@ -4,9 +4,10 @@
 #include "ChaosVisualDebugger/ChaosVDParticleExtraData.h"
 
 #include "ChaosVisualDebugger/ChaosVDMemWriterReader.h"
-#include "ChaosVisualDebugger/ChaosVDStructCollectionMemWriterReader.h"
+#include "ChaosVisualDebugger/ChaosVDTracedStruct.h"
 #include "ChaosVisualDebugger/ChaosVisualDebuggerTrace.h"
 #include "Logging/LogMacros.h"
+#include "Serialization/MemoryReader.h"
 #include "UObject/Class.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogChaosVDParticleExtraData, Log, All);
@@ -15,41 +16,69 @@ namespace Chaos::VisualDebugger
 {
 	FStringView FChaosVDParticleExtraData::WrapperTypeName = TEXT("FChaosVDParticleExtraData");
 
+	/** Bytes written by WriteStruct. Recordings that predate it hold another value here, and their bytes are dropped on load. */
+	static constexpr uint8 TracedStructFormat = 2;
+
 	bool FChaosVDExtraDataStructEntry::Serialize(FArchive& Ar)
 	{
 		Ar << StructTypePath;
-		uint8 ModeVal = static_cast<uint8>(SerializationMode);
-		Ar << ModeVal;
+
+		uint8 Format = TracedStructFormat;
+		Ar << Format;
+
 		if (Ar.IsLoading())
 		{
-			SerializationMode = static_cast<EChaosVDExtraDataSerializationMode>(ModeVal);
-		}
-		Ar << Bytes;
-		return !Ar.IsError();
-	}
+			// Read the size by hand: TArray would allocate any size a recording claims.
+			int32 NumBytes = 0;
+			Ar << NumBytes;
+			if (Ar.IsError() || NumBytes < 0 || NumBytes > Ar.TotalSize() - Ar.Tell())
+			{
+				Ar.SetError();
+				return false;
+			}
+			Bytes.SetNumUninitialized(NumBytes);
+			Ar.Serialize(Bytes.GetData(), NumBytes);
 
-	void FChaosVDExtraDataStructEntry::SerializeFrom(UScriptStruct* Struct, const void* Data,
-		const TSharedRef<FChaosVDSerializableNameTable>& NameTable,
-		EChaosVDExtraDataSerializationMode Mode)
-	{
-		SerializationMode = Mode;
-		FChaosVDStructCollectionMemoryWriter Writer(Bytes, NameTable);
-		if (Mode == EChaosVDExtraDataSerializationMode::SerializeBin)
-		{
-			Struct->SerializeBin(Writer, const_cast<void*>(Data));
+			if (Format != TracedStructFormat)
+			{
+				StructTypePath = NAME_None;
+				Bytes.Empty();
+			}
 		}
 		else
 		{
-			Struct->SerializeItem(Writer, const_cast<void*>(Data), nullptr);
+			Ar << Bytes;
 		}
+
+		return !Ar.IsError();
 	}
 
-	void FChaosVDExtraDataCategory::AddEntry(UScriptStruct* Struct, const void* Data, EChaosVDExtraDataSerializationMode Mode)
+	void FChaosVDExtraDataStructEntry::SerializeFrom(const UScriptStruct& Struct, const void* Data, const TSharedRef<FChaosVDSerializableNameTable>& NameTable)
+	{
+		StructTypePath = GetTracedStructPath(Struct);
+		FChaosVDMemoryWriter Writer(Bytes, NameTable);
+		WriteStruct(Writer, Struct, Data);
+	}
+
+	const UScriptStruct* FChaosVDExtraDataStructEntry::FindStructType() const
+	{
+		FMemoryReader Reader(Bytes);
+		return FindRecordedStructType(StructTypePath, Reader);
+	}
+
+	bool FChaosVDExtraDataStructEntry::ReadInto(const UScriptStruct& Struct, void* Data, const TSharedRef<FChaosVDSerializableNameTable>& NameTable) const
+	{
+		FChaosVDMemoryReader Reader(Bytes, NameTable);
+		return ReadStruct(Reader, Struct, Data) && Reader.Tell() == Bytes.Num();
+	}
+
+	void FChaosVDExtraDataCategory::AddEntry(UScriptStruct* Struct, const void* Data)
 	{
 #if WITH_CHAOS_VISUAL_DEBUGGER
-		FChaosVDExtraDataStructEntry& Entry = Entries.AddDefaulted_GetRef();
-		Entry.StructTypePath = FName(Struct->GetPathName());
-		Entry.SerializeFrom(Struct, Data, FChaosVisualDebuggerTrace::GetNameTableInstance(), Mode);
+		if (Struct && Data)
+		{
+			Entries.AddDefaulted_GetRef().SerializeFrom(*Struct, Data, FChaosVisualDebuggerTrace::GetNameTableInstance());
+		}
 #endif
 	}
 

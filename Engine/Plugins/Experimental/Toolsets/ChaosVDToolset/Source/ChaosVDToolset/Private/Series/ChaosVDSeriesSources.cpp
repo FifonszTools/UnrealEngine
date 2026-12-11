@@ -6,7 +6,6 @@
 #include "ChaosVDRecording.h"
 #include "ChaosVDRecordingReader.h"
 #include "ChaosVisualDebugger/ChaosVDParticleExtraData.h"
-#include "ChaosVisualDebugger/ChaosVDStructCollectionMemWriterReader.h"
 #include "DataWrappers/ChaosVDCharacterGroundConstraintDataWrappers.h"
 #include "DataWrappers/ChaosVDCollisionDataWrappers.h"
 #include "DataWrappers/ChaosVDParticleDataWrapper.h"
@@ -203,12 +202,6 @@ namespace UE::ChaosVDToolset::Series
 				return;
 			}
 
-			for (const FName& NativeType : Container->NativeSerializedStructTypes)
-			{
-				AddUndecoded(OutUndecoded, TEXT("ExtraData"), NativeType.ToString(),
-					TEXT("Natively serialized extra data was traced in this frame. It is stripped at load when Particle Extra Data Loading Mode is SerializeBin Only (CVD General Settings), and kept otherwise."));
-			}
-
 			const TMap<int32, TSharedPtr<FChaosVDParticleExtraData>>* PerParticle = Container->DataBySolverAndParticleID.Find(Request.SolverId);
 			const TSharedPtr<FChaosVDParticleExtraData>* ExtraData = PerParticle ? PerParticle->Find(Request.ParticleIndex) : nullptr;
 			if (!ExtraData || !ExtraData->IsValid())
@@ -379,9 +372,6 @@ namespace UE::ChaosVDToolset::Series
 		if (Source.CollisionDataPerShape.Num() > 0) { Merged.CollisionDataPerShape = Source.CollisionDataPerShape; }
 	}
 
-	// The entry does not record the struct layout it was written with, so bytes from an older layout are read with the
-	// current one. Reader errors are only seen after the struct returns, and a garbage container count runs its full loop.
-	// TODO: Skip entries whose recorded layout differs, once the extra-data trace stores one.
 	TSharedPtr<FJsonObject> ExtraDataEntryToJson(
 		const Chaos::VisualDebugger::FChaosVDExtraDataStructEntry& Entry,
 		const TSharedRef<Chaos::VisualDebugger::FChaosVDSerializableNameTable>& NameTable,
@@ -390,27 +380,17 @@ namespace UE::ChaosVDToolset::Series
 		using namespace Chaos::VisualDebugger;
 
 		const FString TypePath = Entry.StructTypePath.ToString();
-		UScriptStruct* Struct = FindObject<UScriptStruct>(nullptr, *TypePath);
+		const UScriptStruct* Struct = Entry.FindStructType();
 		if (!Struct)
 		{
-			OutError = FString::Printf(TEXT("Struct type '%s' is not loaded in this editor."), *TypePath);
+			OutError = FString::Printf(TEXT("CVD can't show '%s': it isn't a traced struct type, and the recording doesn't describe it."), *TypePath);
 			return nullptr;
 		}
 
 		FStructOnScope Scope(Struct);
-		FChaosVDStructCollectionMemoryReader Reader(Entry.Bytes, NameTable);
-		if (Entry.SerializationMode == EChaosVDExtraDataSerializationMode::SerializeBin)
+		if (!Entry.ReadInto(*Struct, Scope.GetStructMemory(), NameTable))
 		{
-			Struct->SerializeBin(Reader, Scope.GetStructMemory());
-		}
-		else
-		{
-			Struct->SerializeItem(Reader, Scope.GetStructMemory(), nullptr);
-		}
-
-		if (Reader.IsError())
-		{
-			OutError = FString::Printf(TEXT("Failed to deserialize '%s' (%d bytes); the recording may come from a binary-incompatible build."), *TypePath, Entry.Bytes.Num());
+			OutError = FString::Printf(TEXT("Failed to read '%s' (%d bytes); the entry is malformed."), *TypePath, Entry.Bytes.Num());
 			return nullptr;
 		}
 

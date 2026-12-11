@@ -6,8 +6,6 @@
 #include "HAL/Platform.h"
 #include "Trace/DataProcessors/ChaosVDDataProcessorBase.h"
 
-enum class EChaosVDParticleExtraDataLoadingMode : uint8;
-
 namespace Chaos::VisualDebugger
 {
 	struct FChaosVDParticleExtraData;
@@ -26,8 +24,6 @@ public:
 	CHAOSVD_API virtual bool ProcessRawData(const TArray<uint8>& InData) override;
 
 	virtual bool ShouldAlwaysSkip() const override;
-	virtual bool IsBackwardsCompatible() const override;
-	virtual void GetPostLoadNativeTypesWithChannels(TMap<FName, FName>& OutTypeToChannel) const override;
 
 	/** Merges extra data traced again for the same particle in the same frame into the data stored first: entries of a
 	 * category with the same name are appended to it, other categories are added after the existing ones. */
@@ -36,6 +32,6 @@ public:
 private:
 	void HandleSettingsChanged(UObject* InSettings);
 
-	TMap<FName, FName> NativeTypesToChannel;
-	EChaosVDParticleExtraDataLoadingMode CachedLoadingMode;
+	bool bLoadParticleExtraData = true;
+	bool bLoggedOldRecording = false;
 };

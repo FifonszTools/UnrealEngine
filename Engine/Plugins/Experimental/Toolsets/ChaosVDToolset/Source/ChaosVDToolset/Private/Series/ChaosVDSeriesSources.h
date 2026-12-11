@@ -101,7 +101,10 @@ namespace UE::ChaosVDToolset::Series
 	 * sub-structs keeps the others from earlier writes. CVD playback instead replaces the whole wrapper. */
 	void MergeParticleWrapper(const FChaosVDParticleDataWrapper& Source, FChaosVDParticleDataWrapper& Merged, bool& bInOutHasAny);
 
-	/** Deserializes one traced extra-data struct the way the CVD details panel does. Null with OutError set on failure. */
+	/**
+	 * Reads one traced extra-data struct the way the CVD details panel does: as its own type when it's a traced struct type,
+	 * otherwise as a bag of the fields the recording describes. Null with OutError set on failure.
+	 */
 	TSharedPtr<FJsonObject> ExtraDataEntryToJson(
 		const Chaos::VisualDebugger::FChaosVDExtraDataStructEntry& Entry,
 		const TSharedRef<Chaos::VisualDebugger::FChaosVDSerializableNameTable>& NameTable,

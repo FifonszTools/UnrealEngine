@@ -370,7 +370,7 @@ struct FChaosMoverSimulationEventsDebugData : public FMoverDataStructBase
 {
 	GENERATED_BODY()
 
-	UPROPERTY(VisibleAnywhere, Category = "Mover Info")
+	UPROPERTY(VisibleAnywhere, Category = "Mover Info", meta = (BaseStruct = "/Script/Mover.MoverSimulationEventData"))
 	TArray<FInstancedStruct> Events;
 
 	virtual FMoverDataStructBase* Clone() const override

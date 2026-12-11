@@ -35,8 +35,8 @@ struct FLoadedRecording
 	/** Whether this load was made with Safe Loading Mode bypassed. */
 	bool bAllowUnsafeData = false;
 
-	/** The Particle Extra Data Loading Mode set when the load started, which decides whether native entries were kept. */
-	FString ExtraDataLoadingMode;
+	/** Whether Load Particle Extra Data was on when the load started. */
+	bool bLoadParticleExtraData = true;
 
 	bool IsAnalysisComplete() const
 	{

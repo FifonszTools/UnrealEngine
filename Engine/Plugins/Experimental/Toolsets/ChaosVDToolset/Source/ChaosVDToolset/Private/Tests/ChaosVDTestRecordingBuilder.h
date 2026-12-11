@@ -8,6 +8,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "ChaosVDRecording.h"
+#include "ChaosVisualDebugger/ChaosVDTracedStruct.h"
 #include "Containers/Array.h"
 #include "Containers/Map.h"
 #include "Containers/UnrealString.h"
@@ -36,9 +37,11 @@ namespace UE::ChaosVDToolset::Tests
 		/** Adds a collision shape to the particle's last write in the last frame. */
 		FTestRecordingBuilder& WriteParticleShape(int32 SolverId, int32 ParticleIndex, uint64 CollisionChannelMask);
 
+		/** Writes Struct the way CVD_TRACE_PARTICLE_EXTRA_DATA does, which also makes T a traced struct type. */
 		template <typename T>
 		FTestRecordingBuilder& WriteExtraData(int32 SolverId, int32 ParticleIndex, FName Category, const T& Struct)
 		{
+			(void)&Chaos::VisualDebugger::TChaosVDTracedStructRegistration<T>::Instance;
 			return WriteExtraDataStruct(SolverId, ParticleIndex, Category, T::StaticStruct(), &Struct);
 		}
 
@@ -51,9 +54,6 @@ namespace UE::ChaosVDToolset::Tests
 
 		/** Records the destruction of a particle on the last frame and its last stage, as the trace analyzer does. */
 		FTestRecordingBuilder& DestroyParticle(int32 SolverId, int32 ParticleIndex);
-
-		/** Records a natively serialized extra-data type on the last frame, as the processor does when it strips one. */
-		FTestRecordingBuilder& MarkNativeSerializedType(int32 SolverId, FName StructTypePath);
 
 		TSharedRef<FChaosVDRecording> Build();
 

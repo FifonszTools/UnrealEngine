@@ -94,12 +94,6 @@ public:
 	/** Sets the Trace Provider that is storing the data being analyzed */
 	CHAOSVD_API void SetTraceProvider(const TSharedPtr<FChaosVDTraceProvider>& InProvider);
 
-	/** Returns natively-serialized struct types encountered during ProcessRawData, mapped to the
-	 *  CVD optional data channel they were traced through (NAME_None if unknown).
-	 *  Used by the post-load NativeSerialization warning dialog. */
-	virtual void GetPostLoadNativeTypesWithChannels(TMap<FName, FName>& OutTypeToChannel) const {}
-
-
 	/**
 	 * Returns true if this processor's data format is backwards compatible, meaning it
 	 * uses UE's property system or explicit version fields that allow graceful forward/backward reading.
@@ -112,7 +106,7 @@ public:
 	virtual bool IsBackwardsCompatible() const { return bBackwardsCompatible; }
 
 	/** When true, the provider skips this processor silently regardless of bSafeLoadingMode.
-	 *  Use when the processor has its own loading-mode control (e.g. EChaosVDParticleExtraDataLoadingMode). */
+	 *  Use when the processor has its own setting to turn it off (e.g. bLoadParticleExtraData). */
 	virtual bool ShouldAlwaysSkip() const { return false; }
 
 protected:

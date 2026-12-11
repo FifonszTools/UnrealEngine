@@ -14,7 +14,6 @@
 #include "Chaos/ImplicitObject.h"
 #include "Chaos/ImplicitObjectType.h"
 #include "ChaosVisualDebugger/ChaosVDParticleExtraData.h"
-#include "ChaosVisualDebugger/ChaosVDStructCollectionMemWriterReader.h"
 #include "ChaosVisualDebugger/ChaosVisualDebuggerTrace.h"
 #include "Containers/Array.h"
 #include "Containers/ArrayView.h"
@@ -72,32 +71,19 @@ namespace UE::Cadence::VD::Test
 		return Frame;
 	}
 
-	/** An entry's struct read back the way the viewer reads it: SerializeBin through the CVD name table. */
-	static bool DecodeInputFrame(const Chaos::VisualDebugger::FChaosVDExtraDataStructEntry& Entry, FCadenceVDInputFrame& OutFrame)
+	/** A record's bytes read back the way the viewer reads them, through the CVD name table. */
+	template<typename RecordType>
+	static bool DecodeRecord(const TArray<uint8>& Bytes, RecordType& OutRecord)
 	{
-		Chaos::VisualDebugger::FChaosVDStructCollectionMemoryReader Reader(Entry.Bytes, FChaosVisualDebuggerTrace::GetNameTableInstance());
-		FCadenceVDInputFrame::StaticStruct()->SerializeBin(Reader, &OutFrame);
-		return !Reader.IsError() && Reader.Tell() == static_cast<int64>(Entry.Bytes.Num());
+		Chaos::VisualDebugger::FChaosVDExtraDataStructEntry Entry;
+		Entry.Bytes = Bytes;
+		return Entry.ReadInto(*RecordType::StaticStruct(), &OutRecord, FChaosVisualDebuggerTrace::GetNameTableInstance());
 	}
 
-	/** The writer a payload entry is written with, leaving out the properties in Skipped: a record as a build before those properties wrote it. */
-	class FWriterWithoutProperties : public Chaos::VisualDebugger::FChaosVDStructCollectionMemoryWriter
+	static bool DecodeInputFrame(const Chaos::VisualDebugger::FChaosVDExtraDataStructEntry& Entry, FCadenceVDInputFrame& OutFrame)
 	{
-	public:
-		FWriterWithoutProperties(TArray<uint8>& InBytes, TArray<const FProperty*> InSkipped)
-			: FChaosVDStructCollectionMemoryWriter(InBytes, FChaosVisualDebuggerTrace::GetNameTableInstance())
-			, Skipped(MoveTemp(InSkipped))
-		{
-		}
-
-		virtual bool ShouldSkipProperty(const FProperty* InProperty) const override
-		{
-			return Skipped.Contains(InProperty);
-		}
-
-	private:
-		TArray<const FProperty*> Skipped;
-	};
+		return Entry.ReadInto(*FCadenceVDInputFrame::StaticStruct(), &OutFrame, FChaosVisualDebuggerTrace::GetNameTableInstance());
+	}
 
 	/**
 	 * Five <predicts> var properties of the kinds a var source captures (int64, double, bool, enum, and a second int64 whose name is mangled as
@@ -551,7 +537,6 @@ bool FCadenceVDInputAccumulatorTest::RunTest(const FString& Parameters)
 		{
 			const Chaos::VisualDebugger::FChaosVDExtraDataStructEntry& Entry = Category.Entries[EntryIndex];
 			TestEqual(FString::Printf(TEXT("entry %d is an FCadenceVDInputFrame"), EntryIndex), Entry.StructTypePath, FName(*FCadenceVDInputFrame::StaticStruct()->GetPathName()));
-			TestEqual(FString::Printf(TEXT("entry %d is SerializeBin"), EntryIndex), static_cast<uint8>(Entry.SerializationMode), static_cast<uint8>(Chaos::VisualDebugger::EChaosVDExtraDataSerializationMode::SerializeBin));
 
 			FCadenceVDInputFrame Decoded;
 			if (!TestTrue(FString::Printf(TEXT("entry %d reads back whole"), EntryIndex), DecodeInputFrame(Entry, Decoded)))
@@ -1283,12 +1268,9 @@ bool FCadenceVDPredictsVarsAccumulatorTest::RunTest(const FString& Parameters)
 	if (TestEqual(TEXT("with one entry per game-thread frame"), Category.Entries.Num(), 2))
 	{
 		TestEqual(TEXT("an FCadenceVDPredictsVarsFrame"), Category.Entries[0].StructTypePath, FName(*FCadenceVDPredictsVarsFrame::StaticStruct()->GetPathName()));
-		TestEqual(TEXT("as SerializeBin"), static_cast<uint8>(Category.Entries[0].SerializationMode), static_cast<uint8>(Chaos::VisualDebugger::EChaosVDExtraDataSerializationMode::SerializeBin));
 
 		FCadenceVDPredictsVarsFrame Decoded;
-		Chaos::VisualDebugger::FChaosVDStructCollectionMemoryReader Reader(Category.Entries[1].Bytes, FChaosVisualDebuggerTrace::GetNameTableInstance());
-		FCadenceVDPredictsVarsFrame::StaticStruct()->SerializeBin(Reader, &Decoded);
-		if (TestTrue(TEXT("the second entry reads back whole"), !Reader.IsError() && Reader.Tell() == static_cast<int64>(Category.Entries[1].Bytes.Num())))
+		if (TestTrue(TEXT("the second entry reads back whole"), DecodeRecord(Category.Entries[1].Bytes, Decoded)))
 		{
 			TestEqual(TEXT("in order: frame number"), Decoded.CadenceFrameNumber, uint64(38));
 			TestEqual(TEXT("step"), Decoded.Step, int64(4319));
@@ -1386,9 +1368,7 @@ bool FCadenceVDPredictsVarsSourceStampTest::RunTest(const FString& Parameters)
 
 	FCadenceVDPredictsVarsFrame Decoded;
 	{
-		Chaos::VisualDebugger::FChaosVDStructCollectionMemoryReader Reader(Bytes, FChaosVisualDebuggerTrace::GetNameTableInstance());
-		FCadenceVDPredictsVarsFrame::StaticStruct()->SerializeBin(Reader, &Decoded);
-		if (TestTrue(TEXT("the record reads back whole"), !Reader.IsError() && Reader.Tell() == static_cast<int64>(Bytes.Num())))
+		if (TestTrue(TEXT("the record reads back whole"), DecodeRecord(Bytes, Decoded)))
 		{
 			TestEqual(TEXT("the source stamp reads back"), Decoded.SourceStamp, SourceStamp);
 			TestEqual(TEXT("with the vars before it"), Decoded.Vars.Num(), 2);
@@ -1397,23 +1377,16 @@ bool FCadenceVDPredictsVarsSourceStampTest::RunTest(const FString& Parameters)
 	}
 
 	/**
-	 * A record from before the field is the same bytes without its last eight. Reading it runs past its end, which sets the reader's error; the
-	 * viewer (UChaosVDParticleExtraDataComponent) skips an entry whose read set the error, so a recording made before the field loses its
-	 * predicts-vars entries. That format change is accepted while the record is unreleased. The fields before the stamp still read as they were.
+	 * A record from before the field is the same bytes without its last eight. It doesn't read back: the viewer skips an entry that doesn't read
+	 * whole, so a recording made before the field loses its predicts-vars entries. That format change is accepted while the record is unreleased.
 	 */
 	if (!TestTrue(TEXT("the source stamp is the record's last eight bytes"), Bytes.Num() > static_cast<int32>(sizeof(int64))))
 	{
 		return false;
 	}
-	TArray<uint8> OldBytes(Bytes.GetData(), Bytes.Num() - static_cast<int32>(sizeof(int64)));
+	const TArray<uint8> OldBytes(Bytes.GetData(), Bytes.Num() - static_cast<int32>(sizeof(int64)));
 	FCadenceVDPredictsVarsFrame OldDecoded;
-	Chaos::VisualDebugger::FChaosVDStructCollectionMemoryReader OldReader(OldBytes, FChaosVisualDebuggerTrace::GetNameTableInstance());
-	FCadenceVDPredictsVarsFrame::StaticStruct()->SerializeBin(OldReader, &OldDecoded);
-	TestTrue(TEXT("an old record is short by the stamp, so reading it sets the reader's error and the viewer skips the entry"), OldReader.IsError());
-	TestEqual(TEXT("an old record reads no source stamp"), OldDecoded.SourceStamp, int64(INDEX_NONE));
-	TestEqual(TEXT("an old record's frame number reads as it was"), OldDecoded.CadenceFrameNumber, uint64(40));
-	TestEqual(TEXT("an old record's object name reads as it was"), OldDecoded.ObjectName, FString(TEXT("CadenceVDTestObject")));
-	TestEqual(TEXT("an old record's vars read as they were"), OldDecoded.Vars.Num(), 2);
+	TestFalse(TEXT("an old record is short by the stamp, so the viewer skips the entry"), DecodeRecord(OldBytes, OldDecoded));
 	return true;
 }
 
@@ -2127,8 +2100,8 @@ bool FCadenceVDInputRaiseStepFractionAndKindTest::RunTest(const FString& Paramet
 	}
 
 	/**
-	 * The raises inside a record are tagged (the payload's writer wants no binary property serialization for nested structs), so a record from
-	 * before the two fields is the same tags without theirs: the payload's writer told to skip the two properties writes it.
+	 * A record carries a hash of its struct's fields, so one from a build before the two fields doesn't read back and the viewer skips it. A
+	 * record whose hash doesn't match stands in for it.
 	 */
 	FCadenceVDInputFrame Single = MakeInputFrame(int64(31) << 6, 31, FCadenceVDFrameInfo::ResimKindForward, 0);
 	FCadenceVDInputRaise FrameEnd = MakeRecordRaise(TEXT("IA_CadenceVDRaiseKindTest"), 31);
@@ -2142,33 +2115,17 @@ bool FCadenceVDInputRaiseStepFractionAndKindTest::RunTest(const FString& Paramet
 	{
 		return false;
 	}
-	const FProperty* StepFractionProperty = FCadenceVDInputRaise::StaticStruct()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(FCadenceVDInputRaise, StepFraction));
-	const FProperty* KindProperty = FCadenceVDInputRaise::StaticStruct()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(FCadenceVDInputRaise, Kind));
-	if (!TestNotNull(TEXT("StepFraction is a property"), StepFractionProperty) || !TestNotNull(TEXT("Kind is a property"), KindProperty))
+	FCadenceVDInputFrame SingleDecoded;
+	if (TestTrue(TEXT("the one-raise record reads back whole"), DecodeInputFrame(SinglePayload.Categories[0].Entries[0], SingleDecoded))
+		&& TestEqual(TEXT("with its raise"), SingleDecoded.Raises.Num(), 1))
 	{
-		return false;
+		TestEqual(TEXT("the raise keeps its kind"), SingleDecoded.Raises[0].Kind, ECadenceVDInputRaiseKind::FrameEndLevel);
+		TestEqual(TEXT("and its fraction"), SingleDecoded.Raises[0].StepFraction, 0.75f);
 	}
-	TArray<uint8> OldBytes;
-	{
-		FWriterWithoutProperties OldWriter(OldBytes, { StepFractionProperty, KindProperty });
-		FCadenceVDInputFrame::StaticStruct()->SerializeBin(OldWriter, &Single);
-	}
-	TestTrue(TEXT("an old record is shorter, with no tags for the two"), OldBytes.Num() < SinglePayload.Categories[0].Entries[0].Bytes.Num());
-
+	TArray<uint8> OldBytes = SinglePayload.Categories[0].Entries[0].Bytes;
+	OldBytes[0] ^= 0xFF;
 	FCadenceVDInputFrame OldDecoded;
-	Chaos::VisualDebugger::FChaosVDStructCollectionMemoryReader OldReader(OldBytes, FChaosVisualDebuggerTrace::GetNameTableInstance());
-	FCadenceVDInputFrame::StaticStruct()->SerializeBin(OldReader, &OldDecoded);
-	TestTrue(TEXT("an old record reads back whole"), !OldReader.IsError() && OldReader.Tell() == static_cast<int64>(OldBytes.Num()));
-	if (TestEqual(TEXT("an old record still holds its raise"), OldDecoded.Raises.Num(), 1))
-	{
-		const FCadenceVDInputRaise& Old = OldDecoded.Raises[0];
-		TestEqual(TEXT("an old raise reads as Whole"), Old.Kind, ECadenceVDInputRaiseKind::Whole);
-		TestEqual(TEXT("an old raise reads at fraction 0"), Old.StepFraction, 0.0f);
-		TestEqual(TEXT("an old raise's action reads as it was"), Old.ActionName, FString(TEXT("IA_CadenceVDRaiseKindTest")));
-		TestEqual(TEXT("an old raise's recorded frame reads as it was"), Old.RecordedFrame, uint64(31));
-		TestFalse(TEXT("an old raise's resim flag reads as it was"), Old.bResimulating);
-	}
-	TestEqual(TEXT("an old record's frame number reads as it was"), OldDecoded.CadenceFrameNumber, uint64(31));
+	TestFalse(TEXT("an old record doesn't read back"), DecodeRecord(OldBytes, OldDecoded));
 
 	/** A sim-proxy raise is the forwarded entry as the server raised it, whole, where the entry says it took effect. */
 	FCadenceInputEntry Forwarded;

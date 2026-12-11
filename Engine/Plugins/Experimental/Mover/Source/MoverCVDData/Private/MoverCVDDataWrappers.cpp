@@ -10,6 +10,29 @@ DEFINE_LOG_CATEGORY_STATIC(LogMoverCVDData, Log, All);
 
 FStringView FMoverCVDSimDataWrapper::WrapperTypeName = TEXT("FMoverCVDSimDataWrapper");
 
+namespace UE::MoverCVDData::Private
+{
+	/** A byte array whose size, when loading, can't claim more than the bytes left. TArray would allocate any size it reads. */
+	static void SerializeBytes(FArchive& Ar, TArray<uint8>& Bytes)
+	{
+		if (!Ar.IsLoading())
+		{
+			Ar << Bytes;
+			return;
+		}
+
+		int32 NumBytes = 0;
+		Ar << NumBytes;
+		if (Ar.IsError() || NumBytes < 0 || NumBytes > Ar.TotalSize() - Ar.Tell())
+		{
+			Ar.SetError();
+			return;
+		}
+		Bytes.SetNumUninitialized(NumBytes);
+		Ar.Serialize(Bytes.GetData(), NumBytes);
+	}
+}
+
 bool FMoverCVDSimDataWrapper::Serialize(FArchive& Ar)
 {
 	Ar << bHasValidData;
@@ -21,10 +44,11 @@ bool FMoverCVDSimDataWrapper::Serialize(FArchive& Ar)
 
 	Ar << SolverID;
 	Ar << ParticleID;
-	Ar << SyncStateBytes;
-	Ar << SyncStateDataCollectionBytes;
-	Ar << InputCmdBytes;
-	Ar << InputMoverDataCollectionBytes;
+	using UE::MoverCVDData::Private::SerializeBytes;
+	SerializeBytes(Ar, SyncStateBytes);
+	SerializeBytes(Ar, SyncStateDataCollectionBytes);
+	SerializeBytes(Ar, InputCmdBytes);
+	SerializeBytes(Ar, InputMoverDataCollectionBytes);
 
 	// Serialize named sections individually so section keys (FNames) are tracked by the CVD name table
 	// when the outer archive is an FChaosVDMemoryWriter/Reader.
@@ -47,7 +71,7 @@ bool FMoverCVDSimDataWrapper::Serialize(FArchive& Ar)
 	for (TPair<FName, TArray<uint8>>& Section : LocalSimDataSections)
 	{
 		Ar << Section.Key;
-		Ar << Section.Value;
+		SerializeBytes(Ar, Section.Value);
 	}
 
 	return !Ar.IsError();

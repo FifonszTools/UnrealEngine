@@ -347,17 +347,17 @@ namespace Private
 		return true;
 	}
 
-	/** The Particle Extra Data Loading Mode currently set in the CVD general settings, or empty when unknown. */
-	FString GetExtraDataLoadingModeName()
+	/** Whether Load Particle Extra Data is on in the CVD general settings. On when the settings aren't available, like its default. */
+	bool IsParticleExtraDataLoaded()
 	{
 		if (FChaosVDSettingsManager* SettingsManager = FChaosVDSettingsManager::TryGet())
 		{
 			if (const UChaosVDGeneralSettings* Settings = SettingsManager->GetSettingsObject<UChaosVDGeneralSettings>())
 			{
-				return StaticEnum<EChaosVDParticleExtraDataLoadingMode>()->GetNameStringByValue(static_cast<int64>(Settings->ParticleExtraDataLoadingMode));
+				return Settings->bLoadParticleExtraData;
 			}
 		}
-		return FString();
+		return true;
 	}
 
 	bool SaveDumpFile(const FString& DumpPath, const FString& Contents, FString& OutError)
@@ -566,7 +566,7 @@ FString UChaosVDToolset::CvdLoadRecording(const FString& FilePath, double WaitSe
 		Loaded->FilePath = RecordingPath;
 		Loaded->SessionName = SessionName;
 		Loaded->bAllowUnsafeData = bAllowUnsafeData;
-		Loaded->ExtraDataLoadingMode = GetExtraDataLoadingModeName();
+		Loaded->bLoadParticleExtraData = IsParticleExtraDataLoaded();
 		Loaded->Session = SessionsManager->GetSession(SessionName);
 		if (!Loaded->Session.IsValid())
 		{
@@ -595,11 +595,7 @@ FString UChaosVDToolset::CvdLoadRecording(const FString& FilePath, double WaitSe
 	{
 		const TSharedRef<FJsonObject> ReportJson = MakeShared<FJsonObject>();
 		ReportJson->SetArrayField(TEXT("TypesSkippedInSafeMode"), MakeStringArrayJson(Report->TypesSkippedInSafeMode));
-		ReportJson->SetArrayField(TEXT("NativeTypesTraced"), MakeStringArrayJson(Report->NativeTypesTraced));
-		if (!Loaded->ExtraDataLoadingMode.IsEmpty())
-		{
-			ReportJson->SetStringField(TEXT("ParticleExtraDataLoadingMode"), Loaded->ExtraDataLoadingMode);
-		}
+		ReportJson->SetBoolField(TEXT("bLoadParticleExtraData"), Loaded->bLoadParticleExtraData);
 		ReportJson->SetArrayField(TEXT("TypesSkippedByProcessor"), MakeStringArrayJson(Report->TypesSkippedByProcessor));
 		ReportJson->SetArrayField(TEXT("MissingDataProcessors"), MakeStringArrayJson(Report->MissingDataProcessors));
 		ReportJson->SetArrayField(TEXT("TypesFailedToSerialize"), MakeStringArrayJson(Report->TypesFailedToSerialize));

@@ -45,33 +45,6 @@ namespace UE::ChaosVDToolset::Tests::ReviewFixes
 	}
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FChaosVDReviewNativeStrippedTest,
-	"ChaosVDToolset.Series.Review.NativeStrippedReported",
-	EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
-
-bool FChaosVDReviewNativeStrippedTest::RunTest(const FString& Parameters)
-{
-	using namespace UE::ChaosVDToolset;
-	using namespace UE::ChaosVDToolset::Tests;
-	using namespace UE::ChaosVDToolset::Tests::ReviewFixes;
-
-	FChaosVDProbeValues Probe;
-	Probe.Add(TEXT("Serial"), 1);
-
-	FTestRecordingBuilder Builder;
-	Builder.AddSolver(Solver, /* bIsServer = */ true);
-	Builder.AddFrame(Solver, 0, INDEX_NONE, /* bResim = */ false, /* bKeyFrame = */ true);
-	Builder.WriteExtraData(Solver, Particle, TEXT("BagProbe"), Probe);
-	Builder.MarkNativeSerializedType(Solver, TEXT("/Script/Somewhere.NativeThing"));
-	const TSharedRef<FChaosVDRecording> Recording = Builder.Build();
-
-	const TSharedRef<FJsonObject> Result = Series::DescribeData(*Recording, ParticleRequest(), /* bComplete = */ true, INDEX_NONE, TEXT(""));
-	const TArray<TSharedPtr<FJsonValue>> Undecoded = ArrayField(Result, TEXT("Undecoded"));
-	TestTrue(TEXT("A natively serialized type stripped at load is reported"), HasEntryWithField(Undecoded, TEXT("TypePath"), TEXT("/Script/Somewhere.NativeThing")));
-
-	return true;
-}
-
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FChaosVDReviewCompareUnknownPathTest,
 	"ChaosVDToolset.Series.Review.CompareUnknownPath",
 	EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)

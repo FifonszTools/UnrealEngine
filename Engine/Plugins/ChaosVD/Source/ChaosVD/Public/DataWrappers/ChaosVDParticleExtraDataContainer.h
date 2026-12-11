@@ -30,8 +30,4 @@ struct FChaosVDParticleExtraDataContainer
 
 	/** Recording-session name table, cached here by the processor so the component can resolve FName IDs in inner struct bytes. */
 	TSharedPtr<Chaos::VisualDebugger::FChaosVDSerializableNameTable> NameTable;
-
-	/** Struct type paths for entries that used NativeSerialization mode.
-	 *  Populated by FChaosVDParticleExtraDataProcessor at load time. */
-	TSet<FName> NativeSerializedStructTypes;
 };

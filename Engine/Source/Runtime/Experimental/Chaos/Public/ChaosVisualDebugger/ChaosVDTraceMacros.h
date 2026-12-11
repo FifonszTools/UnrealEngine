@@ -232,36 +232,27 @@
 
 	/**
 	 * Trace a single UStruct instance as particle extra data in one line.
-	 * StructType must be a USTRUCT (provides ::StaticStruct()). Mode defaults to SerializeBin.
+	 * StructType must be a USTRUCT (provides ::StaticStruct()).
 	 *
-	 * Unlike the rest of the particle trace data, extra data is NOT guaranteed to be backwards
-	 * compatible. This is by design: it trades version safety for convenience — callers can pass
-	 * any USTRUCT directly without writing a dedicated data wrapper.
+	 * The struct's VisibleAnywhere fields show in the CVD particle details panel. Numbers, bools, enums,
+	 * names, strings, arrays and instanced structs are recorded; object references and other field types
+	 * are not. See WriteStruct.
 	 *
-	 * The default mode (SerializeBin) uses property-tagged serialization and handles field additions
-	 * and removals gracefully. Passing EChaosVDExtraDataSerializationMode::NativeSerialization invokes
-	 * the struct's native Serialize function, which may be binary-incompatible across builds and can
-	 * cause a crash if the struct layout has changed. Native serialization generally requires the CVD
-	 * viewer binary to match the one that produced the recording; it is safe to use when CVD runs
-	 * from inside the editor against a session recorded by the same editor build.
-	 *
-	 * If this causes issues when loading older recordings, enable Safe Loading Mode in CVD General
-	 * Settings (Project > Plugins > Chaos Visual Debugger > General). When active, CVD skips all
-	 * non-backwards-compatible data rather than risking a crash.
+	 * Extra data is recorded with a hash of the struct's fields. A recording made before the struct changed
+	 * shows its entries with the fields they were recorded with.
 	 *
 	 * Usage:
 	 *   CVD_TRACE_PARTICLE_EXTRA_DATA(SolverID, ParticleID, "MyCategory", FMyStruct, MyData);
-	 *   CVD_TRACE_PARTICLE_EXTRA_DATA(SolverID, ParticleID, "MyCategory", FMyStruct, MyData, EChaosVDExtraDataSerializationMode::NativeSerialization);
 	 */
 	#ifndef CVD_TRACE_PARTICLE_EXTRA_DATA
-		#define CVD_TRACE_PARTICLE_EXTRA_DATA(SolverID, ParticleID, InCategoryName, StructType, Data, ...) \
+		#define CVD_TRACE_PARTICLE_EXTRA_DATA(SolverID, ParticleID, InCategoryName, StructType, Data) \
 		{ \
 			if (FChaosVisualDebuggerTrace::IsTracing()) \
 			{ \
 				Chaos::VisualDebugger::FChaosVDParticleExtraData CVDParticleExtraData__; \
 				Chaos::VisualDebugger::FChaosVDExtraDataCategory& CVDCategory__ = CVDParticleExtraData__.Categories.AddDefaulted_GetRef(); \
 				CVDCategory__.CategoryName = (InCategoryName); \
-				CVDCategory__.AddEntry(StructType::StaticStruct(), &(Data), ##__VA_ARGS__); \
+				CVDCategory__.AddEntry(StructType::StaticStruct(), static_cast<const StructType*>(&(Data))); \
 				Chaos::VisualDebugger::TraceChaosVDParticleExtraData((SolverID), (ParticleID), CVDParticleExtraData__); \
 			} \
 		}
@@ -269,10 +260,9 @@
 
 	/** Channel-aware variant of CVD_TRACE_PARTICLE_EXTRA_DATA.
 	 *  ChannelId should be passed as FName(TEXT("ChannelName")) or NAME_None.
-	 *  Records which CVD optional data channel this entry was traced from so the
-	 *  post-load native-serialization dialog can name the source channel. */
+	 *  Records which CVD optional data channel this entry was traced from. */
 	#ifndef CVD_TRACE_PARTICLE_EXTRA_DATA_IN_CHANNEL
-		#define CVD_TRACE_PARTICLE_EXTRA_DATA_IN_CHANNEL(SolverID, ParticleID, ChannelId, InCategoryName, StructType, Data, ...) \
+		#define CVD_TRACE_PARTICLE_EXTRA_DATA_IN_CHANNEL(SolverID, ParticleID, ChannelId, InCategoryName, StructType, Data) \
 		{ \
 			if (FChaosVisualDebuggerTrace::IsTracing()) \
 			{ \
@@ -280,7 +270,7 @@
 				Chaos::VisualDebugger::FChaosVDExtraDataCategory& CVDCategory__ = CVDParticleExtraData__.Categories.AddDefaulted_GetRef(); \
 				CVDCategory__.CategoryName = (InCategoryName); \
 				CVDCategory__.SourceChannelId = (ChannelId); \
-				CVDCategory__.AddEntry(StructType::StaticStruct(), &(Data), ##__VA_ARGS__); \
+				CVDCategory__.AddEntry(StructType::StaticStruct(), static_cast<const StructType*>(&(Data))); \
 				Chaos::VisualDebugger::TraceChaosVDParticleExtraData((SolverID), (ParticleID), CVDParticleExtraData__); \
 			} \
 		}
@@ -427,11 +417,11 @@
 	#endif
 
 	#ifndef CVD_TRACE_PARTICLE_EXTRA_DATA
-		#define CVD_TRACE_PARTICLE_EXTRA_DATA(SolverID, ParticleID, InCategoryName, StructType, Data, ...)
+		#define CVD_TRACE_PARTICLE_EXTRA_DATA(SolverID, ParticleID, InCategoryName, StructType, Data)
 	#endif
 
 	#ifndef CVD_TRACE_PARTICLE_EXTRA_DATA_IN_CHANNEL
-		#define CVD_TRACE_PARTICLE_EXTRA_DATA_IN_CHANNEL(SolverID, ParticleID, ChannelId, InCategoryName, StructType, Data, ...)
+		#define CVD_TRACE_PARTICLE_EXTRA_DATA_IN_CHANNEL(SolverID, ParticleID, ChannelId, InCategoryName, StructType, Data)
 	#endif
 
 #endif // WITH_CHAOS_VISUAL_DEBUGGER

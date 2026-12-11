@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "ChaosVisualDebugger/ChaosVDTracedStruct.h"
 #include "Containers/Array.h"
 #include "Containers/Map.h"
 #include "Containers/StringFwd.h"
@@ -17,38 +18,26 @@ namespace Chaos::VisualDebugger
 {
 	class FChaosVDSerializableNameTable;
 
-	/** Controls how the struct content bytes inside FChaosVDExtraDataStructEntry were written.
-	 *  Recorded in the trace so the reader can apply the symmetric deserialization. */
-	enum class EChaosVDExtraDataSerializationMode : uint8
-	{
-		/** Default. Uses UStruct::SerializeBin — property-tagged, handles field additions/removals gracefully. */
-		SerializeBin = 0,
-		/** Opt-in. Uses UScriptStruct::SerializeItem — invokes native Serialize if present.
-		 *  More expressive but potentially binary-incompatible across builds. */
-		NativeSerialization = 1,
-	};
-
-	/** A single serialized struct entry: the reflected type path and the struct's serialized bytes. */
+	/** A single traced struct: the path of its type and its fields, as written by WriteStruct. */
 	struct FChaosVDExtraDataStructEntry
 	{
-		/** Full path of the UScriptStruct, e.g. "/Script/Mover.FMoverDefaultSyncState".
+		/** Full path of the UScriptStruct, e.g. "/Script/Mover.MoverDefaultSyncState".
 		 *  Stored as FName so it deduplicates via the CVD name table when serialized
-		 *  with FChaosVDMemoryWriter/Reader. */
+		 *  with FChaosVDMemoryWriter/Reader. NAME_None for an entry this version can't read. */
 		FName StructTypePath;
 
-		/** Struct content serialized with FChaosVDStructCollectionMemoryWriter. */
 		TArray<uint8> Bytes;
-
-		/** How the bytes were written. Read back at load time to apply symmetric deserialization. */
-		EChaosVDExtraDataSerializationMode SerializationMode = EChaosVDExtraDataSerializationMode::SerializeBin;
 
 		CHAOS_API bool Serialize(FArchive& Ar);
 
-		/** Serialize the struct into Bytes using the given mode and record the mode.
-		 *  Callers should use this instead of writing Bytes manually. */
-		CHAOS_API void SerializeFrom(UScriptStruct* Struct, const void* Data,
-			const TSharedRef<FChaosVDSerializableNameTable>& NameTable,
-			EChaosVDExtraDataSerializationMode Mode = EChaosVDExtraDataSerializationMode::SerializeBin);
+		/** Writes Data, an instance of Struct, into this entry. */
+		CHAOS_API void SerializeFrom(const UScriptStruct& Struct, const void* Data, const TSharedRef<FChaosVDSerializableNameTable>& NameTable);
+
+		/** The struct to read this entry into, see FindRecordedStructType. */
+		CHAOS_API const UScriptStruct* FindStructType() const;
+
+		/** Reads this entry into Data, an initialized instance of the struct FindStructType returned. False if the bytes can't be read into it. */
+		CHAOS_API bool ReadInto(const UScriptStruct& Struct, void* Data, const TSharedRef<FChaosVDSerializableNameTable>& NameTable) const;
 	};
 
 	/** A named group of struct entries.  Entries sharing a CategoryName are displayed together
@@ -63,10 +52,24 @@ namespace Chaos::VisualDebugger
 
 		CHAOS_API bool Serialize(FArchive& Ar);
 
-		/** Serialize a struct instance into a new entry. Fetches the CVD name table internally.
-		 *  This is a no-op when WITH_CHAOS_VISUAL_DEBUGGER is not set. */
-		CHAOS_API void AddEntry(UScriptStruct* Struct, const void* Data,
-			EChaosVDExtraDataSerializationMode Mode = EChaosVDExtraDataSerializationMode::SerializeBin);
+		/**
+		 * Adds Data, an instance of Struct, as a new entry. Struct can be a child of T, which is how a collection of
+		 * base pointers is traced. CVD only shows structs it was told about this way, or structs without C++ code,
+		 * so use this typed version for native structs.
+		 * This is a no-op when WITH_CHAOS_VISUAL_DEBUGGER is not set.
+		 */
+		template<typename T>
+			requires requires { T::StaticStruct(); }
+		void AddEntry(UScriptStruct* Struct, const T* Data)
+		{
+#if WITH_CHAOS_VISUAL_DEBUGGER
+			(void)&TChaosVDTracedStructRegistration<T>::Instance;
+			AddEntry(Struct, static_cast<const void*>(Data));
+#endif
+		}
+
+		/** Adds Data, an instance of Struct, as a new entry. A native Struct only shows in CVD if it was also traced through the typed AddEntry. */
+		CHAOS_API void AddEntry(UScriptStruct* Struct, const void* Data);
 	};
 
 	/**

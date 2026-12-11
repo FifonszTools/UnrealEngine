@@ -107,8 +107,7 @@ namespace UE::ChaosVDToolset::Tests
 		Chaos::VisualDebugger::FChaosVDExtraDataCategory& TargetCategory = Private::FindOrAddCategory(LastFrame(SolverId), SolverId, ParticleIndex, Category, NameTable);
 
 		Chaos::VisualDebugger::FChaosVDExtraDataStructEntry& Entry = TargetCategory.Entries.AddDefaulted_GetRef();
-		Entry.StructTypePath = FName(Struct->GetPathName());
-		Entry.SerializeFrom(Struct, Data, NameTable.ToSharedRef());
+		Entry.SerializeFrom(*Struct, Data, NameTable.ToSharedRef());
 		return *this;
 	}
 
@@ -170,17 +169,6 @@ namespace UE::ChaosVDToolset::Tests
 		{
 			Frame.SolverSteps.Last().ParticlesDestroyedIDs.Add(ParticleIndex);
 		}
-		return *this;
-	}
-
-	FTestRecordingBuilder& FTestRecordingBuilder::MarkNativeSerializedType(int32 SolverId, FName StructTypePath)
-	{
-		const TSharedPtr<FChaosVDParticleExtraDataContainer> Container = LastFrame(SolverId).GetCustomData().GetOrAddDefaultData<FChaosVDParticleExtraDataContainer>();
-		if (!Container->NameTable.IsValid())
-		{
-			Container->NameTable = MakeShared<Chaos::VisualDebugger::FChaosVDSerializableNameTable>();
-		}
-		Container->NativeSerializedStructTypes.Add(StructTypePath);
 		return *this;
 	}
 

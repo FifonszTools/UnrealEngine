@@ -18,6 +18,7 @@
 #include "ChaosVisualDebugger/ChaosVDDataWrapperUtils.h"
 #include "ChaosVisualDebugger/ChaosVDMemWriterReader.h"
 #include "ChaosVisualDebugger/ChaosVDSerializedNameTable.h"
+#include "ChaosVisualDebugger/ChaosVDTracedStruct.h"
 #include "Compression/OodleDataCompressionUtil.h"
 #include "Containers/StripedMap.h"
 #include "DataWrappers/ChaosVDCharacterGroundConstraintDataWrappers.h"
@@ -1415,6 +1416,7 @@ TSharedRef<FChaosVDSerializableNameTable>& FChaosVisualDebuggerTrace::GetNameTab
 void FChaosVisualDebuggerTrace::Reset()
 {
 	SessionState.CVDNameTable->ResetTable();
+	Chaos::VisualDebugger::ResetTracedStructDescriptions();
 
 	SessionState.TraceRelevancyVolume = FBox(EForceInit::ForceInitToZero);
 

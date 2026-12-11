@@ -6,11 +6,12 @@
 #include "ChaosVDModule.h"
 #include "ChaosVDScene.h"
 #include "ChaosVisualDebugger/ChaosVDParticleExtraData.h"
-#include "ChaosVisualDebugger/ChaosVDStructCollectionMemWriterReader.h"
+#include "ChaosVisualDebugger/ChaosVDTracedStruct.h"
 #include "DataWrappers/ChaosVDParticleExtraDataContainer.h"
 #include "DetailCategoryBuilder.h"
 #include "DetailLayoutBuilder.h"
 #include "IDetailsView.h"
+#include "Misc/PackageName.h"
 #include "UObject/Class.h"
 #include "UObject/UObjectGlobals.h"
 
@@ -118,30 +119,18 @@ void UChaosVDParticleExtraDataComponent::HandleParticleDetailsExtraData(int32 In
 		{
 			for (const FChaosVDExtraDataStructEntry& Entry : Category.Entries)
 			{
-				UScriptStruct* Struct = FindObject<UScriptStruct>(nullptr, *Entry.StructTypePath.ToString());
+				// Only types CVD may create are created. Others show as a bag of the recorded fields, if the recording describes them.
+				const UScriptStruct* Struct = Entry.FindStructType();
 				if (!Struct)
 				{
-					UE_LOGF(LogChaosVDEditor, Warning,
-						"UChaosVDParticleExtraDataComponent: Could not resolve UScriptStruct '%ls'  - type may not be loaded.",
-						*Entry.StructTypePath.ToString());
 					continue;
 				}
 
 				TSharedPtr<FStructOnScope> StructScope = MakeShared<FStructOnScope>(Struct);
-				FChaosVDStructCollectionMemoryReader Reader(Entry.Bytes, NameTable.ToSharedRef());
-				if (Entry.SerializationMode == EChaosVDExtraDataSerializationMode::SerializeBin)
-				{
-					Struct->SerializeBin(Reader, StructScope->GetStructMemory());
-				}
-				else
-				{
-					Struct->SerializeItem(Reader, StructScope->GetStructMemory(), nullptr);
-				}
-
-				if (Reader.IsError())
+				if (!Entry.ReadInto(*Struct, StructScope->GetStructMemory(), NameTable.ToSharedRef()))
 				{
 					UE_LOGF(LogChaosVDEditor, Warning,
-						"UChaosVDParticleExtraDataComponent: Failed to deserialize '%ls'  - skipping entry.",
+						"UChaosVDParticleExtraDataComponent: '%ls' can't be read from the recording, which doesn't describe this version of it. Skipping it.",
 						*Entry.StructTypePath.ToString());
 					continue;
 				}
@@ -171,7 +160,9 @@ void UChaosVDParticleExtraDataComponent::HandleParticleDetailsExtraData(int32 In
 		IDetailCategoryBuilder& CategoryBuilder = DetailBuilder.EditCategory(ScopeEntry.CategoryName);
 		if (IDetailPropertyRow* Row = CategoryBuilder.AddExternalStructure(ScopeEntry.Scope))
 		{
-			Row->DisplayName(ScopeEntry.Scope->GetStruct()->GetDisplayNameText());
+			const UScriptStruct* Struct = Cast<const UScriptStruct>(ScopeEntry.Scope->GetStruct());
+			const bool bIsBag = Struct && IsRecordedStructBag(*Struct);
+			Row->DisplayName(bIsBag ? FText::FromString(FString(FPackageName::ObjectPathToObjectName(ScopeEntry.StructTypePath.ToString()))) : ScopeEntry.Scope->GetStruct()->GetDisplayNameText());
 			Row->ShouldAutoExpand(true);
 			// CVD data is read-only: hide the reset-to-default arrow for the entire struct tree.
 			Row->OverrideResetToDefault(FResetToDefaultOverride::Hide(/* bPropagateToChildren= */ true));
@@ -239,16 +230,12 @@ void UChaosVDParticleExtraDataComponent::HandleParticleDetailsRefresh(int32 InSo
 				return;
 			}
 
-			if (UScriptStruct* Struct = const_cast<UScriptStruct*>(Cast<const UScriptStruct>(ScopeEntry.Scope->GetStruct())))
+			if (const UScriptStruct* Struct = Cast<const UScriptStruct>(ScopeEntry.Scope->GetStruct()))
 			{
-				FChaosVDStructCollectionMemoryReader Reader(Entry.Bytes, NameTable.ToSharedRef());
-				if (Entry.SerializationMode == EChaosVDExtraDataSerializationMode::SerializeBin)
+				// A frame whose entry doesn't read shows the struct's defaults, not a mix of two frames.
+				if (!Entry.ReadInto(*Struct, ScopeEntry.Scope->GetStructMemory(), NameTable.ToSharedRef()))
 				{
-					Struct->SerializeBin(Reader, ScopeEntry.Scope->GetStructMemory());
-				}
-				else
-				{
-					Struct->SerializeItem(Reader, ScopeEntry.Scope->GetStructMemory(), nullptr);
+					Struct->ClearScriptStruct(ScopeEntry.Scope->GetStructMemory());
 				}
 			}
 

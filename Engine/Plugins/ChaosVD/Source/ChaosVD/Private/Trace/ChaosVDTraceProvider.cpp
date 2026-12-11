@@ -75,19 +75,6 @@ FChaosVDTraceLoadReport FChaosVDTraceProvider::GetLoadReport() const
 	Report.TypesFailedToSerialize = TypesFailedToSerialize.Array();
 	Report.UnsafeTypesProcessed = UnsafeTypesProcessed.Array();
 	Report.TypesSkippedByProcessor = TypesSkippedByProcessor.Array();
-
-	TMap<FName, FName> NativeTypesToChannel;
-	for (const TPair<FStringView, TSharedPtr<FChaosVDDataProcessorBase>>& DataProcessor : RegisteredDataProcessors)
-	{
-		if (DataProcessor.Value)
-		{
-			DataProcessor.Value->GetPostLoadNativeTypesWithChannels(NativeTypesToChannel);
-		}
-	}
-	for (const TPair<FName, FName>& NativeType : NativeTypesToChannel)
-	{
-		Report.NativeTypesTraced.Add(NativeType.Key.ToString());
-	}
 	return Report;
 }
 
@@ -507,9 +494,7 @@ void FChaosVDTraceProvider::ShowLoadWarnings()
 	}
 
 	ShowSafeModeSkippedDialog();
-	ShowSerializeBinOnlyStrippedDialog();
 	ShowUnsafeDataDialog();
-	ShowNativeSerializationDialog();
 }
 
 void FChaosVDTraceProvider::HandleAnalysisComplete()
@@ -518,14 +503,13 @@ void FChaosVDTraceProvider::HandleAnalysisComplete()
 	{
 		const FChaosVDTraceLoadReport Report = GetLoadReport();
 		UE_LOGF(LogChaosVDEditor, Log,
-			"Trace analysis complete for session [%ls] without dialogs. Skipped in Safe Loading Mode: [%ls] | Missing processors: [%ls] | Failed to serialize: [%ls] | Unsafe types loaded: [%ls] | Skipped by processor: [%ls] | Native types traced: [%ls]",
+			"Trace analysis complete for session [%ls] without dialogs. Skipped in Safe Loading Mode: [%ls] | Missing processors: [%ls] | Failed to serialize: [%ls] | Unsafe types loaded: [%ls] | Skipped by processor: [%ls]",
 			Session.GetName(),
 			*FString::Join(Report.TypesSkippedInSafeMode, TEXT(", ")),
 			*FString::Join(Report.MissingDataProcessors, TEXT(", ")),
 			*FString::Join(Report.TypesFailedToSerialize, TEXT(", ")),
 			*FString::Join(Report.UnsafeTypesProcessed, TEXT(", ")),
-			*FString::Join(Report.TypesSkippedByProcessor, TEXT(", ")),
-			*FString::Join(Report.NativeTypesTraced, TEXT(", ")));
+			*FString::Join(Report.TypesSkippedByProcessor, TEXT(", ")));
 	}
 	else
 	{
@@ -779,281 +763,6 @@ void FChaosVDTraceProvider::ShowUnsafeDataDialog()
 							if (UChaosVDGeneralSettings* CVDSettings = WeakSettings.Get())
 							{
 								CVDSettings->bShowUnsafeDataWarning = false;
-								CVDSettings->SaveConfig();
-							}
-						}
-						if (TSharedPtr<SWindow> DialogWindowPinned = DialogWindowWeak.Pin())
-						{
-							DialogWindowPinned->RequestDestroyWindow();
-						}
-						return FReply::Handled();
-					})
-				]
-			]
-		);
-
-		FSlateApplication::Get().AddModalWindow(DialogWindow, FSlateApplication::Get().GetActiveTopLevelWindow());
-		return false;
-	}));
-}
-
-void FChaosVDTraceProvider::ShowNativeSerializationDialog()
-{
-	// Only show in LoadAll mode — SerializeBinOnly strips native entries silently (notified via
-	// ShowSerializeBinOnlyStrippedDialog); SkipAll skips the processor entirely.
-	FChaosVDSettingsManager* SettingsManager = FChaosVDSettingsManager::TryGet();
-	UChaosVDGeneralSettings* Settings = SettingsManager ? SettingsManager->GetSettingsObject<UChaosVDGeneralSettings>() : nullptr;
-	if (!Settings || Settings->ParticleExtraDataLoadingMode != EChaosVDParticleExtraDataLoadingMode::LoadAll
-		|| !Settings->bShowNativeSerializationWarning)
-	{
-		return;
-	}
-
-	TMap<FName, FName> AllNativeTypes; // type path → channel id
-	for (const TPair<FStringView, TSharedPtr<FChaosVDDataProcessorBase>>& DataProcessor : RegisteredDataProcessors)
-	{
-		if (DataProcessor.Value)
-		{
-			DataProcessor.Value->GetPostLoadNativeTypesWithChannels(AllNativeTypes);
-		}
-	}
-
-	if (AllNativeTypes.IsEmpty())
-	{
-		return;
-	}
-
-	TSet<FString> FormattedTypes;
-	for (const TPair<FName, FName>& Pair : AllNativeTypes)
-	{
-		if (!Pair.Value.IsNone())
-		{
-			FormattedTypes.Add(FText::FormatOrdered(
-				LOCTEXT("NativeTypeWithChannel", "{0} (via {1} channel)"),
-				FText::FromName(Pair.Key),
-				FText::FromName(Pair.Value)).ToString());
-		}
-		else
-		{
-			FormattedTypes.Add(Pair.Key.ToString());
-		}
-	}
-
-	FText Message = FText::FormatOrdered(
-		LOCTEXT("NativeSerializationWarning",
-			"This recording contains particle extra data using native struct serialization "
-			"for the following types:\n\n{0}\n\n"
-			"Native serialization reads bytes at fixed offsets and displays exact recorded values "
-			"-- but only when the struct layout matches the one at record time. If the layout has "
-			"changed, the result may be a crash or silently corrupt values with no warning.\n\n"
-			"Reflection-based entries (also present) are crash-safe but may show inaccurate values "
-			"if struct properties were added, removed, or renamed since recording.\n\n"
-			"Choose 'Reflection-Based Only' to strip native entries and avoid crash risk. "
-			"Choose 'Load All' only if the recording and viewer binaries are known to match."),
-		FText::FromString(GenerateFormattedStringListFromSet(FormattedTypes)));
-
-	TWeakObjectPtr<UChaosVDGeneralSettings> WeakSettings(Settings);
-
-	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Message, WeakSettings](float) -> bool
-	{
-		TSharedPtr<bool> bSuppressInFuture = MakeShared<bool>(false);
-
-		TSharedRef<SWindow> DialogWindow = SNew(SWindow)
-			.Title(LOCTEXT("NativeSerializationTitle", "Native-Serialized Extra Data Detected"))
-			.SizingRule(ESizingRule::Autosized)
-			.SupportsMaximize(false)
-			.SupportsMinimize(false);
-
-		DialogWindow->SetContent(
-			SNew(SVerticalBox)
-			+ SVerticalBox::Slot().AutoHeight().Padding(16.f, 16.f, 16.f, 8.f)
-			[
-				SNew(STextBlock).Text(Message).WrapTextAt(500.f)
-			]
-			+ SVerticalBox::Slot().AutoHeight().Padding(16.f, 4.f)
-			[
-				SNew(SCheckBox)
-				.IsChecked(ECheckBoxState::Checked)
-				.OnCheckStateChanged_Lambda([bSuppressInFuture](ECheckBoxState State)
-				{
-					*bSuppressInFuture = (State == ECheckBoxState::Unchecked);
-				})
-				[
-					SNew(STextBlock).Text(LOCTEXT("NativeSerializationShowWarning", "Show this warning in future"))
-				]
-			]
-			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right).Padding(16.f, 8.f, 16.f, 16.f)
-			[
-				SNew(SHorizontalBox)
-				+ SHorizontalBox::Slot().AutoWidth().Padding(0.f, 0.f, 8.f, 0.f)
-				[
-					SNew(SButton)
-					.Text(LOCTEXT("NativeSerializationShowAll", "Load All"))
-					.ToolTipText(LOCTEXT("NativeSerializationShowAllTip",
-						"Display all extra data including native-serialized entries (may crash if struct layout changed)."))
-					.OnClicked_Lambda([DialogWindowWeak = TWeakPtr<SWindow>(DialogWindow), bSuppressInFuture, WeakSettings]() -> FReply
-					{
-						if (*bSuppressInFuture)
-						{
-							if (UChaosVDGeneralSettings* CVDSettings = WeakSettings.Get())
-							{
-								CVDSettings->bShowNativeSerializationWarning = false;
-								CVDSettings->SaveConfig();
-							}
-						}
-						if (TSharedPtr<SWindow> DialogWindowPinned = DialogWindowWeak.Pin())
-						{
-							DialogWindowPinned->RequestDestroyWindow();
-						}
-						return FReply::Handled();
-					})
-				]
-				+ SHorizontalBox::Slot().AutoWidth()
-				[
-					SNew(SButton)
-					.Text(LOCTEXT("NativeSerializationSkip", "Reflection-Based Only"))
-					.ToolTipText(LOCTEXT("NativeSerializationSkipTip",
-						"Strip natively-serialized entries; only reflection-based (property-tagged) data is displayed (safe)."))
-					.OnClicked_Lambda([DialogWindowWeak = TWeakPtr<SWindow>(DialogWindow), bSuppressInFuture, WeakSettings]() -> FReply
-					{
-						if (UChaosVDGeneralSettings* CVDSettings = WeakSettings.Get())
-						{
-							CVDSettings->ParticleExtraDataLoadingMode = EChaosVDParticleExtraDataLoadingMode::SerializeBinOnly;
-							if (*bSuppressInFuture)
-							{
-								CVDSettings->bShowNativeSerializationWarning = false;
-							}
-							CVDSettings->SaveConfig();
-						}
-						if (TSharedPtr<SWindow> DialogWindowPinned = DialogWindowWeak.Pin())
-						{
-							DialogWindowPinned->RequestDestroyWindow();
-						}
-						return FReply::Handled();
-					})
-				]
-			]
-		);
-
-		FSlateApplication::Get().AddModalWindow(DialogWindow, FSlateApplication::Get().GetActiveTopLevelWindow());
-		return false;
-	}));
-}
-
-void FChaosVDTraceProvider::ShowSerializeBinOnlyStrippedDialog()
-{
-	FChaosVDSettingsManager* SettingsManager = FChaosVDSettingsManager::TryGet();
-	UChaosVDGeneralSettings* Settings = SettingsManager ? SettingsManager->GetSettingsObject<UChaosVDGeneralSettings>() : nullptr;
-	if (!Settings || Settings->ParticleExtraDataLoadingMode != EChaosVDParticleExtraDataLoadingMode::SerializeBinOnly
-		|| !Settings->bShowSafeModeSkippedWarning)
-	{
-		return;
-	}
-
-	TMap<FName, FName> AllNativeTypes;
-	for (const TPair<FStringView, TSharedPtr<FChaosVDDataProcessorBase>>& DataProcessor : RegisteredDataProcessors)
-	{
-		if (DataProcessor.Value)
-		{
-			DataProcessor.Value->GetPostLoadNativeTypesWithChannels(AllNativeTypes);
-		}
-	}
-
-	if (AllNativeTypes.IsEmpty())
-	{
-		return;
-	}
-
-	TSet<FString> FormattedTypes;
-	for (const TPair<FName, FName>& Pair : AllNativeTypes)
-	{
-		if (!Pair.Value.IsNone())
-		{
-			FormattedTypes.Add(FText::FormatOrdered(
-				LOCTEXT("NativeTypeWithChannel", "{0} (via {1} channel)"),
-				FText::FromName(Pair.Key),
-				FText::FromName(Pair.Value)).ToString());
-		}
-		else
-		{
-			FormattedTypes.Add(Pair.Key.ToString());
-		}
-	}
-
-	FText Message = FText::FormatOrdered(
-		LOCTEXT("SerializeBinOnlyStrippedMessage",
-			"The following particle extra data types were recorded with native struct serialization "
-			"and have been stripped because Particle Extra Data Loading Mode is set to "
-			"Reflection-Based Only:\n\n{0}\n\n"
-			"These entries are not shown. Native serialization reads bytes at fixed offsets -- "
-			"if the struct layout has changed since recording, loading them may crash or display "
-			"corrupt values.\n\n"
-			"To load them anyway, set Particle Extra Data Loading Mode to 'Load All' in CVD "
-			"General Settings. Only do this when the recording and viewer binaries are known to match."),
-		FText::FromString(GenerateFormattedStringListFromSet(FormattedTypes)));
-
-	TWeakObjectPtr<UChaosVDGeneralSettings> WeakSettings(Settings);
-
-	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Message, WeakSettings](float) -> bool
-	{
-		TSharedPtr<bool> bSuppressInFuture = MakeShared<bool>(false);
-
-		TSharedRef<SWindow> DialogWindow = SNew(SWindow)
-			.Title(LOCTEXT("SerializeBinOnlyStrippedTitle", "Native-Serialized Extra Data Stripped"))
-			.SizingRule(ESizingRule::Autosized)
-			.SupportsMaximize(false)
-			.SupportsMinimize(false);
-
-		DialogWindow->SetContent(
-			SNew(SVerticalBox)
-			+ SVerticalBox::Slot().AutoHeight().Padding(16.f, 16.f, 16.f, 8.f)
-			[
-				SNew(STextBlock).Text(Message).WrapTextAt(500.f)
-			]
-			+ SVerticalBox::Slot().AutoHeight().Padding(16.f, 4.f)
-			[
-				SNew(SCheckBox)
-				.IsChecked(ECheckBoxState::Checked)
-				.OnCheckStateChanged_Lambda([bSuppressInFuture](ECheckBoxState NewState)
-				{
-					*bSuppressInFuture = (NewState == ECheckBoxState::Unchecked);
-				})
-				[
-					SNew(STextBlock).Text(LOCTEXT("SerializeBinOnlyStrippedShowWarning", "Show this warning in future"))
-				]
-			]
-			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Right).Padding(16.f, 8.f, 16.f, 16.f)
-			[
-				SNew(SHorizontalBox)
-				+ SHorizontalBox::Slot().AutoWidth().Padding(0.f, 0.f, 8.f, 0.f)
-				[
-					SNew(SButton)
-					.ButtonStyle(FAppStyle::Get(), "SimpleButton")
-					.ToolTipText(LOCTEXT("SerializeBinOnlyStrippedCopyTooltip", "Copy the text in this message to the clipboard (CTRL+C)"))
-					.ContentPadding(2.f)
-					.OnClicked_Lambda([Message]() -> FReply
-					{
-						FPlatformApplicationMisc::ClipboardCopy(*Message.ToString());
-						return FReply::Handled();
-					})
-					.Content()
-					[
-						SNew(SImage)
-						.Image(FAppStyle::Get().GetBrush("Icons.Clipboard"))
-						.ColorAndOpacity(FSlateColor::UseForeground())
-					]
-				]
-				+ SHorizontalBox::Slot().AutoWidth()
-				[
-					SNew(SButton)
-					.Text(LOCTEXT("SerializeBinOnlyStrippedOK", "OK"))
-					.OnClicked_Lambda([DialogWindowWeak = TWeakPtr<SWindow>(DialogWindow), bSuppressInFuture, WeakSettings]() -> FReply
-					{
-						if (*bSuppressInFuture)
-						{
-							if (UChaosVDGeneralSettings* CVDSettings = WeakSettings.Get())
-							{
-								CVDSettings->bShowSafeModeSkippedWarning = false;
 								CVDSettings->SaveConfig();
 							}
 						}
