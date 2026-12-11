@@ -4445,6 +4445,20 @@ static_assert(FMath::ConstExprCeilLogTwo(uint64(1) << 32) == 32, "2^32 -> 32");
 static_assert(FMath::ConstExprCeilLogTwo(uint64(0xfffffffffffffffe)) == 64, "2^64 - 2 -> 64");
 static_assert(FMath::ConstExprCeilLogTwo(uint64(0xffffffffffffffff)) == 64, "2^64 - 1 -> 64");
 
+// RoundUpToPowerOfTwo and RoundUpToPowerOfTwo64 in constant evaluation, where an out-of-range shift fails to compile.
+// The FMath versions must be constexpr on every platform too.
+static_assert(FGenericPlatformMath::RoundUpToPowerOfTwo(0) == 1, "0 -> 1");
+static_assert(FGenericPlatformMath::RoundUpToPowerOfTwo(3) == 4, "3 -> 4");
+static_assert(FGenericPlatformMath::RoundUpToPowerOfTwo(0x80000000u) == 0x80000000u, "2^31 -> 2^31");
+static_assert(FGenericPlatformMath::RoundUpToPowerOfTwo(0x80000001u) == 0, "2^31 + 1 -> 0");
+static_assert(FGenericPlatformMath::RoundUpToPowerOfTwo64(0) == 1, "0 -> 1");
+static_assert(FGenericPlatformMath::RoundUpToPowerOfTwo64(uint64(1) << 63) == uint64(1) << 63, "2^63 -> 2^63");
+static_assert(FGenericPlatformMath::RoundUpToPowerOfTwo64((uint64(1) << 63) + 1) == 0, "2^63 + 1 -> 0");
+static_assert(FMath::RoundUpToPowerOfTwo(3) == 4, "3 -> 4");
+static_assert(FMath::RoundUpToPowerOfTwo(0x80000001u) == 0, "2^31 + 1 -> 0");
+static_assert(FMath::RoundUpToPowerOfTwo64(uint64(3) << 32) == uint64(1) << 34, "3 * 2^32 -> 2^34");
+static_assert(FMath::RoundUpToPowerOfTwo64((uint64(1) << 63) + 1) == 0, "2^63 + 1 -> 0");
+
 
 
 TEST_CASE_NAMED(FIsNearlyEqualByULPTest, "System::Core::Math::IsNearlyEqualByULP", "[ApplicationContextMask][SmokeFilter]")
@@ -4648,6 +4662,26 @@ TEST_CASE_NAMED(FMathIntegerTests, "System::Core::Math::IntegerFunctions", "[App
 	CHECK_MESSAGE(TEXT("FloorLog2_64(0x7fffffff'ffffffff)"), FMath::FloorLog2_64(0x7fffffff'ffffffff) == uint64(62));
 	CHECK_MESSAGE(TEXT("FloorLog2_64(0x80000000'00000000)"), FMath::FloorLog2_64(0x80000000'00000000) == uint64(63));
 	CHECK_MESSAGE(TEXT("FloorLog2_64(0xffffffff'ffffffff)"), FMath::FloorLog2_64(0xffffffff'ffffffff) == uint64(63));
+
+	// Test RoundUpToPowerOfTwo
+	CHECK_MESSAGE(TEXT("RoundUpToPowerOfTwo(0)"), FMath::RoundUpToPowerOfTwo(0) == 1);
+	CHECK_MESSAGE(TEXT("RoundUpToPowerOfTwo(1)"), FMath::RoundUpToPowerOfTwo(1) == 1);
+	CHECK_MESSAGE(TEXT("RoundUpToPowerOfTwo(2)"), FMath::RoundUpToPowerOfTwo(2) == 2);
+	CHECK_MESSAGE(TEXT("RoundUpToPowerOfTwo(3)"), FMath::RoundUpToPowerOfTwo(3) == 4);
+	CHECK_MESSAGE(TEXT("RoundUpToPowerOfTwo(0x7fffffff)"), FMath::RoundUpToPowerOfTwo(0x7fffffff) == 0x80000000);
+	CHECK_MESSAGE(TEXT("RoundUpToPowerOfTwo(0x80000000)"), FMath::RoundUpToPowerOfTwo(0x80000000) == 0x80000000);
+	CHECK_MESSAGE(TEXT("RoundUpToPowerOfTwo(0x80000001)"), FMath::RoundUpToPowerOfTwo(0x80000001) == 0);
+	CHECK_MESSAGE(TEXT("RoundUpToPowerOfTwo(0xffffffff)"), FMath::RoundUpToPowerOfTwo(0xffffffff) == 0);
+
+	// Test RoundUpToPowerOfTwo64
+	CHECK_MESSAGE(TEXT("RoundUpToPowerOfTwo64(0)"), FMath::RoundUpToPowerOfTwo64(0) == uint64(1));
+	CHECK_MESSAGE(TEXT("RoundUpToPowerOfTwo64(1)"), FMath::RoundUpToPowerOfTwo64(1) == uint64(1));
+	CHECK_MESSAGE(TEXT("RoundUpToPowerOfTwo64(2)"), FMath::RoundUpToPowerOfTwo64(2) == uint64(2));
+	CHECK_MESSAGE(TEXT("RoundUpToPowerOfTwo64(3)"), FMath::RoundUpToPowerOfTwo64(3) == uint64(4));
+	CHECK_MESSAGE(TEXT("RoundUpToPowerOfTwo64(0x80000001)"), FMath::RoundUpToPowerOfTwo64(0x80000001) == uint64(0x1'00000000));
+	CHECK_MESSAGE(TEXT("RoundUpToPowerOfTwo64(0x80000000'00000000)"), FMath::RoundUpToPowerOfTwo64(0x80000000'00000000) == uint64(0x80000000'00000000));
+	CHECK_MESSAGE(TEXT("RoundUpToPowerOfTwo64(0x80000000'00000001)"), FMath::RoundUpToPowerOfTwo64(0x80000000'00000001) == uint64(0));
+	CHECK_MESSAGE(TEXT("RoundUpToPowerOfTwo64(0xffffffff'ffffffff)"), FMath::RoundUpToPowerOfTwo64(0xffffffff'ffffffff) == uint64(0));
 }
 
 TEST_CASE_NAMED(FNanInfVerificationTest, "System::Core::Math::NaNandInfTest", "[ApplicationContextMask][SmokeFilter]")

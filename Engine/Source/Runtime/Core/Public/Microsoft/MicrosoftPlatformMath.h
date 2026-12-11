@@ -73,14 +73,16 @@ struct FMicrosoftPlatformMathBase : public TUnrealPlatformMathSSE4Base<FGenericP
 		return 32 - CountLeadingZeros(Arg - 1);
 	}
 
-	static UE_FORCEINLINE_HINT uint32 RoundUpToPowerOfTwo(uint32 Arg)
+	static constexpr UE_FORCEINLINE_HINT uint32 RoundUpToPowerOfTwo(uint32 Arg)
 	{
-		return 1u << CeilLogTwo(Arg);
+		const uint32 Exponent = CeilLogTwo(Arg);
+		return Exponent < 32 ? 1u << Exponent : 0u;
 	}
 
-	static UE_FORCEINLINE_HINT uint64 RoundUpToPowerOfTwo64(uint64 Arg)
+	static constexpr UE_FORCEINLINE_HINT uint64 RoundUpToPowerOfTwo64(uint64 Arg)
 	{
-		return uint64(1) << CeilLogTwo64(Arg);
+		const uint64 Exponent = CeilLogTwo64(Arg);
+		return Exponent < 64 ? uint64(1) << Exponent : 0u;
 	}
 
 	#pragma intrinsic(_BitScanReverse64)
@@ -112,7 +114,7 @@ struct FMicrosoftPlatformMathBase : public TUnrealPlatformMathSSE4Base<FGenericP
 		}
 	}
 
-	static inline uint64 CeilLogTwo64(uint64 Arg)
+	static constexpr inline uint64 CeilLogTwo64(uint64 Arg)
 	{
 		// if Arg is 0, change it to 1 so that we return 0
 		Arg = Arg ? Arg : 1;

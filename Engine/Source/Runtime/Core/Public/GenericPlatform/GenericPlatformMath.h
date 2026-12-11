@@ -806,15 +806,18 @@ struct FGenericPlatformMath
 		return 1 + ConstExprCeilLogTwo((Arg + 1) / 2);
 	}
 
-	/** @return Rounds the given number up to the next highest power of two. */
+	/** @return Rounds the given number up to the next highest power of two, or 0 if Arg is above 2^31. */
 	[[nodiscard]] static constexpr UE_FORCEINLINE_HINT uint32 RoundUpToPowerOfTwo(uint32 Arg)
 	{
-		return 1u << CeilLogTwo(Arg);
+		const uint32 Exponent = CeilLogTwo(Arg);
+		return Exponent < 32 ? 1u << Exponent : 0u;
 	}
 
+	/** @return Rounds the given number up to the next highest power of two, or 0 if V is above 2^63. */
 	[[nodiscard]] static constexpr UE_FORCEINLINE_HINT uint64 RoundUpToPowerOfTwo64(uint64 V)
 	{
-		return uint64(1) << CeilLogTwo64(V);
+		const uint64 Exponent = CeilLogTwo64(V);
+		return Exponent < 64 ? uint64(1) << Exponent : 0u;
 	}
 
 	[[nodiscard]] static constexpr UE_FORCEINLINE_HINT uint64 RoundDownToPowerOfTwo64(uint64 V)

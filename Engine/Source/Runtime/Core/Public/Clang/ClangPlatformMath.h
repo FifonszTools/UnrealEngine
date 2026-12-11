@@ -130,12 +130,14 @@ struct FClangPlatformMath : public FGenericPlatformMath
 
 	static UE_FORCEINLINE_HINT constexpr uint32 RoundUpToPowerOfTwo(uint32 Arg)
 	{
-		return uint32(1) << CeilLogTwo(Arg);
+		const uint32 Exponent = CeilLogTwo(Arg);
+		return Exponent < 32 ? uint32(1) << Exponent : 0u;
 	}
 
 	static UE_FORCEINLINE_HINT constexpr uint64 RoundUpToPowerOfTwo64(uint64 Arg)
 	{
-		return uint64(1) << CeilLogTwo64(Arg);
+		const uint64 Exponent = CeilLogTwo64(Arg);
+		return Exponent < 64 ? uint64(1) << Exponent : 0u;
 	}
 
 	[[nodiscard]] static UE_FORCEINLINE_HINT constexpr int32 CountBits(uint32 Bits)

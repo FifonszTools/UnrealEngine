@@ -216,8 +216,8 @@ bool UWorldPartitionMiniMapBuilder::PostRun(UWorld* World, FPackageSourceControl
 
 	// Compute relevant UV space for the minimap
 	{
-		FVector2D TexturePOW2ScaleFactor = FVector2D((float)MinimapImageSizeX / FMath::RoundUpToPowerOfTwo(MinimapImageSizeX),
-			(float)MinimapImageSizeY / FMath::RoundUpToPowerOfTwo(MinimapImageSizeY));
+		FVector2D TexturePOW2ScaleFactor = FVector2D((float)MinimapImageSizeX / FMath::Max(1u, FMath::RoundUpToPowerOfTwo(MinimapImageSizeX)),
+			(float)MinimapImageSizeY / FMath::Max(1u, FMath::RoundUpToPowerOfTwo(MinimapImageSizeY)));
 
 		WorldMiniMap->UVOffset.Min = FVector2d(0, 0);
 		WorldMiniMap->UVOffset.Max = TexturePOW2ScaleFactor;
