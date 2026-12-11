@@ -18,6 +18,7 @@
 #include "Interfaces/OnlineIdentityInterface.h"
 #include "Interfaces/OnlineStoreInterfaceV2.h"
 #include "Misc/Guid.h"
+#include "Misc/ScopeExit.h"
 
 #include "Helpers/Identity/IdentityGetUniquePlayerIdHelper.h"
 #include "Helpers/Purchase/PurchaseRealAssertionsNullHelper.h"
@@ -236,6 +237,13 @@ PURCHASE_TEST_CASE("Null: Checkout of an unknown offer fails once with a failed 
 	bool bControlSucceeded = false;
 	bool bUnknownChecked = false;
 
+	// Null logs the unknown-offer failure on LogOnline at Error level on the tick that completes the Checkout. The step
+	// before the unknown-offer Checkout sets LogOnline to Fatal and the step after it restores the saved verbosity;
+	// ON_SCOPE_EXIT restores it if a REQUIRE ends the case in between. With the log hidden, the callback checks the
+	// error text to tell the unknown-offer failure from Null's other Checkout failures.
+	const ELogVerbosity::Type SavedLogOnlineVerbosity = LogOnline.GetVerbosity();
+	ON_SCOPE_EXIT{ LogOnline.SetVerbosity(SavedLogOnlineVerbosity); };
+
 	GetPipeline()
 		.EmplaceLambda(MakeFreshUserStep(&BuyerId))
 		// Positive control: the same user and request shape succeed with an offer Null knows.
@@ -259,15 +267,18 @@ PURCHASE_TEST_CASE("Null: Checkout of an unknown offer fails once with a failed 
 				REQUIRE(Store != nullptr);
 				REQUIRE(!Store->GetOffer(UnknownId).IsValid());
 			})
+		.EmplaceLambda([](IOnlineSubsystem* OnlineSubsystem) { LogOnline.SetVerbosity(ELogVerbosity::Fatal); })
 		// Negative: the unknown offer id.
 		.EmplaceStep<FPurchaseNullCheckoutStep>(&BuyerId, MakeCheckoutRequest(UnknownId), [&bUnknownChecked](const FOnlineError& Result, const FPurchaseReceipt& Receipt)
 			{
 				INFO(Result.ToLogString());
 				CHECK(!Result.bSucceeded);
+				CHECK(Result.GetErrorRaw().Contains(TEXT("Could not find corresponding offer")));
 				CHECK(Receipt.TransactionState == EPurchaseTransactionState::Failed);
 				CHECK(Receipt.ReceiptOffers.IsEmpty());
 				bUnknownChecked = true;
 			})
+		.EmplaceLambda([SavedLogOnlineVerbosity](IOnlineSubsystem* OnlineSubsystem) { LogOnline.SetVerbosity(SavedLogOnlineVerbosity); })
 		.EmplaceLambda([&BuyerId, &ReceiptsAfterControl, &bUnknownChecked](IOnlineSubsystem* OnlineSubsystem)
 			{
 				REQUIRE(bUnknownChecked);
