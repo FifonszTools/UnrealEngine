@@ -400,20 +400,17 @@ namespace
 	public:
 		// A slow task can hold its dialog back until it has run for a while (the wait for skinned asset compilation
 		// holds it for a second), and only the dialog ticks Slate. A fast machine may finish the rigged add before then
-		// and never tick Slate. Open the dialog at the first progress report of a task the test started, so the
-		// nested Slate tick does not depend on machine speed.
-		virtual void ProgressReported(const float InTotalProgressInterp, FText InDisplayMessage) override
+		// and never tick Slate. Open the dialog on the first progress tick of a task the test started, so the nested
+		// Slate tick does not depend on machine speed. The tick delegate fires on every progress frame; ProgressReported
+		// would not do, as the context passes at most five UI updates a second on to it.
+		FReentrantAddFeedbackContext()
+			: ProgressHandle(FSlowTask::OnProgress().AddRaw(this, &FReentrantAddFeedbackContext::OpenDialogOfFirstOwnTask))
 		{
-			const FSlowTaskStack& Tasks = GetScopeStack();
-			for (int32 TaskIndex = NumOuterTasks; !GIsSlowTask && TaskIndex < Tasks.Num(); ++TaskIndex)
-			{
-				if (Tasks[TaskIndex]->Visibility != ESlowTaskVisibility::Invisible)
-				{
-					Tasks[TaskIndex]->MakeDialog();
-				}
-			}
+		}
 
-			FFeedbackContextEditor::ProgressReported(InTotalProgressInterp, MoveTemp(InDisplayMessage));
+		virtual ~FReentrantAddFeedbackContext() override
+		{
+			FSlowTask::OnProgress().Remove(ProgressHandle);
 		}
 
 		virtual void Serialize(const TCHAR* InMessage, ELogVerbosity::Type InVerbosity, const FName& InCategory) override
@@ -437,10 +434,25 @@ namespace
 		}
 
 	private:
+		// Opening the dialog here is what FSlowTask::TickProgress does itself for a task past its dialog delay.
+		void OpenDialogOfFirstOwnTask()
+		{
+			const FSlowTaskStack& Tasks = GetScopeStack();
+			for (int32 TaskIndex = NumOuterTasks; !GIsSlowTask && TaskIndex < Tasks.Num(); ++TaskIndex)
+			{
+				if (Tasks[TaskIndex]->Visibility != ESlowTaskVisibility::Invisible)
+				{
+					Tasks[TaskIndex]->MakeDialog();
+				}
+			}
+		}
+
 		UE::FOutputDeviceBeneathFeedbackContext Beneath{*this};
 
 		// Tasks already running when the test put this context in use. Their dialogs would outlive it.
 		const int32 NumOuterTasks = GWarn->GetScopeStack().Num();
+
+		FDelegateHandle ProgressHandle;
 	};
 
 	class FReentrantAddAutomationTestBase : public FAutomationTestBase

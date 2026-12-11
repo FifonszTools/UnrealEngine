@@ -65,23 +65,6 @@ public:
 		Pipeline.Run(PipelineRunParameters);
 	}
 
-	// A per-node mode runs every node on a background thread of its own and FPipeline::Run needs one thread more
-	// than there are nodes. Run turns the pipeline's thread limit check off, so on a machine with fewer threads the
-	// pipeline would end at once with no frame processed. Returns false, with the reason, when that is the case.
-	bool HasThreadsForPerNodeRun(FString& OutReason) const
-	{
-		const int32 RequiredThreads = Pipeline.GetNodeCount() + 1;
-		const int32 AvailableThreads = FTaskGraphInterface::Get().GetNumBackgroundThreads();
-		if (AvailableThreads >= RequiredThreads)
-		{
-			return true;
-		}
-
-		OutReason = FString::Printf(TEXT("Skipped: a per-node run of %d nodes needs %d background threads, this machine has %d."),
-			Pipeline.GetNodeCount(), RequiredThreads, AvailableThreads);
-		return false;
-	}
-
 	FPipeline Pipeline;
 	int32 FrameCompleteCount = 0;
 	int32 ProcessCompleteCount = 0;
@@ -96,7 +79,6 @@ public:
 	double EndTime = 0;
 	TSharedPtr<FFaceTrackerIPhoneManagedNode> NLS;
 	int32 CancelOnFrame = -1;
-	FString SkipReason; // Set when the pipeline was not run on this machine. The later stages then check nothing.
 
 	TArray<TSharedPtr<const FPipelineData>> PipelineData;
 
@@ -218,6 +200,91 @@ static bool IsPerNodeMethod(const FString& InMethod)
 	return InMethod == "PushSyncNodes" || InMethod == "PushAsyncNodes";
 }
 
+// Background threads a per-node run of the named graph needs: FPipeline::Run wants one thread per node, the two
+// internal nodes included, plus one. Only the graphs big enough to matter are listed; the others run on any machine
+// with a handful of threads. The test checks the real node count against this rule once the graph is built.
+static int32 PerNodeRunBackgroundThreads(const FString& InTestName)
+{
+	constexpr int32 InternalNodes = 2;
+
+	TArray<FString> Params;
+	InTestName.ParseIntoArray(Params, TEXT("-"), true);
+
+	if (Params.Num() == 4 && Params[0] == "Queue")
+	{
+		// Params keeps the test name here (RunTest strips it): frame count, chain length and queue size follow.
+		// The graph is Src, Inc1 and a chain of Inc2 nodes as long as the chain length
+		return 2 + FCString::Atoi(*Params[2]) + InternalNodes + 1;
+	}
+
+	if (Params.Num() == 1 && Params[0] == "Rotate")
+	{
+		// Load, 11 Rotate and 4 Save nodes
+		return 16 + InternalNodes + 1;
+	}
+
+	return 0;
+}
+
+class FPipelineTestBase : public FAutomationTestBase
+{
+public:
+
+	using FAutomationTestBase::FAutomationTestBase;
+
+	// Parameters are "<Test> <Method> <Stage>". A per-node run that this machine has too few background threads for
+	// is skipped, with the reason in the report, rather than failing with no frame processed.
+	virtual bool CanRunInEnvironment(const FString& InTestParams, FString* OutReason, bool* OutWarn) const override
+	{
+		TArray<FString> Tokens;
+		InTestParams.ParseIntoArray(Tokens, TEXT(" "), true);
+
+		if (Tokens.Num() < 2 || !IsPerNodeMethod(Tokens[1]))
+		{
+			return true;
+		}
+
+		const int32 RequiredThreads = PerNodeRunBackgroundThreads(Tokens[0]);
+		const int32 AvailableThreads = FTaskGraphInterface::Get().GetNumBackgroundThreads();
+
+		if (RequiredThreads <= AvailableThreads)
+		{
+			return true;
+		}
+
+		if (OutReason)
+		{
+			*OutReason = FString::Printf(TEXT("A %s run of %s needs %d background threads, this machine has %d"), *Tokens[1], *Tokens[0], RequiredThreads, AvailableThreads);
+		}
+
+		if (OutWarn)
+		{
+			*OutWarn = false;
+		}
+
+		return false;
+	}
+
+protected:
+
+	// Called with the graph built, before the run. The tests turn the pipeline's own thread check off, so a per-node
+	// run short of threads exits at once with InsufficientThreadsForNodes and Stage3 reports it. CanRunInEnvironment
+	// skips such a run from the size rule above; when this check fails, PerNodeRunBackgroundThreads is out of date
+	// for the graph. The run still goes ahead, so the stages that follow behave as they always did.
+	bool TestThreadsForPerNodeRun(const FString& InMethod, const FPipeline& InPipeline)
+	{
+		if (!IsPerNodeMethod(InMethod))
+		{
+			return true;
+		}
+
+		const int32 RequiredThreads = InPipeline.GetNodeCount() + 1;
+		const int32 AvailableThreads = FTaskGraphInterface::Get().GetNumBackgroundThreads();
+
+		return TestTrue(FString::Printf(TEXT("Machine has the %d background threads a per-node run of %d nodes needs (it has %d; update PerNodeRunBackgroundThreads so the run is skipped)"), RequiredThreads, InPipeline.GetNodeCount(), AvailableThreads), AvailableThreads >= RequiredThreads);
+	}
+};
+
 DEFINE_LATENT_AUTOMATION_COMMAND_ONE_PARAMETER(FPipelineTestNodesComplete, FString, Name);
 
 bool FPipelineTestNodesComplete::Update()
@@ -225,8 +292,8 @@ bool FPipelineTestNodesComplete::Update()
 	return (TestHelper && TestHelper->ProcessCompleteCount != 0);
 }
 
-IMPLEMENT_COMPLEX_AUTOMATION_TEST(FPipelineTestBasicNodes, "MetaHuman.Pipeline.BasicNodes", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
-IMPLEMENT_COMPLEX_AUTOMATION_TEST(FPipelineTestAdvancedNodes, "MetaHuman.Pipeline.AdvancedNodes", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+IMPLEMENT_CUSTOM_COMPLEX_AUTOMATION_TEST(FPipelineTestBasicNodes, FPipelineTestBase, "MetaHuman.Pipeline.BasicNodes", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+IMPLEMENT_CUSTOM_COMPLEX_AUTOMATION_TEST(FPipelineTestAdvancedNodes, FPipelineTestBase, "MetaHuman.Pipeline.AdvancedNodes", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 IMPLEMENT_COMPLEX_AUTOMATION_TEST(FPipelineTestBenchmarks, "MetaHuman.Benchmarks", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 void FPipelineTestBasicNodes::GetTests(TArray<FString>& OutBeautifiedNames, TArray<FString>& OutTestCommands) const
@@ -925,11 +992,12 @@ bool FPipelineTestBasicNodes::RunTest(const FString& InTestCommand)
 		{
 			bIsOK &= TestValid(TEXT("Test helper set"), TestHelper);
 
-			if (bIsOK && IsPerNodeMethod(Method) && !TestHelper->HasThreadsForPerNodeRun(TestHelper->SkipReason))
+			if (bIsOK)
 			{
-				AddInfo(TestHelper->SkipReason);
+				TestThreadsForPerNodeRun(Method, TestHelper->Pipeline);
 			}
-			else if (bIsOK)
+
+			if (bIsOK)
 			{
 				if (Test == "NodeError")
 				{
@@ -988,11 +1056,7 @@ bool FPipelineTestBasicNodes::RunTest(const FString& InTestCommand)
 		{
 			bIsOK &= TestValid(TEXT("Test helper set"), TestHelper);
 
-			if (bIsOK && !TestHelper->SkipReason.IsEmpty())
-			{
-				AddInfo(TestHelper->SkipReason);
-			}
-			else if (bIsOK)
+			if (bIsOK)
 			{
 				bIsOK &= TestEqual(TEXT("Process complete count"), TestHelper->ProcessCompleteCount, 1);
 
@@ -2019,11 +2083,12 @@ bool FPipelineTestAdvancedNodes::RunTest(const FString& InTestCommand)
 					bIsOK &= TestTrue(TEXT("Known test"), false);
 				}
 
-				if (bIsOK && IsPerNodeMethod(Method) && !TestHelper->HasThreadsForPerNodeRun(TestHelper->SkipReason))
+				if (bIsOK)
 				{
-					AddInfo(TestHelper->SkipReason);
+					TestThreadsForPerNodeRun(Method, TestHelper->Pipeline);
 				}
-				else if (bIsOK)
+
+				if (bIsOK)
 				{
 					if (Method == "PushSync")
 					{
@@ -2050,24 +2115,13 @@ bool FPipelineTestAdvancedNodes::RunTest(const FString& InTestCommand)
 		}
 		else if (Stage == "Stage2")
 		{
-			if (TestHelper.IsValid() && !TestHelper->SkipReason.IsEmpty())
-			{
-				AddInfo(TestHelper->SkipReason);
-			}
-			else
-			{
-				ADD_LATENT_AUTOMATION_COMMAND(FPipelineTestNodesComplete(Test));
-			}
+			ADD_LATENT_AUTOMATION_COMMAND(FPipelineTestNodesComplete(Test));
 		}
 		else if (Stage == "Stage3")
 		{
 			bIsOK &= TestValid(TEXT("Test helper set"), TestHelper);
 
-			if (bIsOK && !TestHelper->SkipReason.IsEmpty())
-			{
-				AddInfo(TestHelper->SkipReason);
-			}
-			else if (bIsOK)
+			if (bIsOK)
 			{
 				bIsOK &= TestEqual(TEXT("Process complete count"), TestHelper->ProcessCompleteCount, 1);
 				bIsOK &= TestEqual(TEXT("Exit status"), TestHelper->ExitStatus, EPipelineExitStatus::Ok);
