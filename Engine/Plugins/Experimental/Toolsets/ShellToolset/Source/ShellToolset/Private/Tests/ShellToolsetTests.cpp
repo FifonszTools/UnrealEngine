@@ -267,7 +267,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FShellToolsetRunProcessArgumentsTest, "AIAssist
 
 bool FShellToolsetRunProcessArgumentsTest::RunTest(const FString& Parameters)
 {
-	const FString Expected(TEXT("a\" b's"));
+	const TArray<FString> ExpectedArguments = {TEXT(""), TEXT("plain"), TEXT("two words"), TEXT("tab\tvalue"), TEXT("line1\nline2"), TEXT("carriage\rreturn"), TEXT("vertical\vtab"), TEXT("form\ffeed"), TEXT("a\" b's"), TEXT("a\"b"), TEXT("\\"), TEXT("plain\\"), TEXT("space \\"), TEXT("before\\\"after"), TEXT("two\\\\\"quotes"), TEXT("&|<>^(),;=+"), TEXT("%!"), TEXT("")};
+	const FString Expected = FString::Join(ExpectedArguments, TEXT("\x1F"));
 #if defined(UE_PYTHON_DIR)
 	// The engine's Python at the version this build uses (UE_PYTHON_DIR, from the Python3 module)
 	FString PythonDir = UTF8_TO_TCHAR(UE_PYTHON_DIR);
@@ -277,11 +278,56 @@ bool FShellToolsetRunProcessArgumentsTest::RunTest(const FString& Parameters)
 	AddWarning(TEXT("This build has no engine Python (UE_PYTHON_DIR isn't defined)"));
 	return true;
 #endif
-	UToolCallAsyncResultShellExecution* Result = UE::ShellToolset::Tests::RunProcessForTest(PythonExecutable, {TEXT("-c"), TEXT("import sys; sys.stdout.write(sys.argv[1])"), Expected});
+	TArray<FString> Arguments = {TEXT("-c"), TEXT("import sys; sys.stdout.reconfigure(newline=''); sys.stdout.write('\\x1f'.join(sys.argv[1:]))")};
+	Arguments.Append(ExpectedArguments);
+	UToolCallAsyncResultShellExecution* Result = UE::ShellToolset::Tests::RunProcessForTest(PythonExecutable, Arguments);
 	ADD_LATENT_AUTOMATION_COMMAND(FWaitForRunProcessResult({TStrongObjectPtr<UToolCallAsyncResultShellExecution>(Result), this, FPlatformTime::Seconds(), [Expected](FAutomationTestBase& Test, const FShellExecutionResult& Value)
 	{
 		Test.TestEqual(TEXT("Exit code"), Value.ExitCode, 0);
-		Test.TestEqual(TEXT("Argument"), Value.StandardOutput, Expected);
+		Test.TestEqual(TEXT("Arguments"), Value.StandardOutput, Expected);
+		Test.TestTrue(TEXT("No standard error"), Value.StandardError.IsEmpty());
+	}}));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FShellToolsetRunProcessCommandInterpreterSplitArgumentsTest, "AIAssistant.Toolsets.ShellToolset.RunsCommandInterpreterWithSplitArguments", UE::ShellToolset::Tests::TestFlags)
+
+bool FShellToolsetRunProcessCommandInterpreterSplitArgumentsTest::RunTest(const FString& Parameters)
+{
+	UToolCallAsyncResultShellExecution* Result = UE::ShellToolset::Tests::RunProcessForTest(TEXT("cmd.exe"), {TEXT("/d"), TEXT("/c"), TEXT("echo"), TEXT("shell-ok")});
+	ADD_LATENT_AUTOMATION_COMMAND(FWaitForRunProcessResult({TStrongObjectPtr<UToolCallAsyncResultShellExecution>(Result), this, FPlatformTime::Seconds(), [](FAutomationTestBase& Test, const FShellExecutionResult& Value)
+	{
+		Test.TestEqual(TEXT("Exit code"), Value.ExitCode, 0);
+		Test.TestEqual(TEXT("Command output"), Value.StandardOutput.TrimStartAndEnd(), FString(TEXT("shell-ok")));
+		Test.TestTrue(TEXT("No standard error"), Value.StandardError.IsEmpty());
+	}}));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FShellToolsetRunProcessCommandInterpreterJoinedArgumentsTest, "AIAssistant.Toolsets.ShellToolset.RunsCommandInterpreterWithJoinedArguments", UE::ShellToolset::Tests::TestFlags)
+
+bool FShellToolsetRunProcessCommandInterpreterJoinedArgumentsTest::RunTest(const FString& Parameters)
+{
+	UToolCallAsyncResultShellExecution* Result = UE::ShellToolset::Tests::RunProcessForTest(TEXT("cmd.exe"), {TEXT("/d"), TEXT("/c"), TEXT("echo shell-ok")});
+	ADD_LATENT_AUTOMATION_COMMAND(FWaitForRunProcessResult({TStrongObjectPtr<UToolCallAsyncResultShellExecution>(Result), this, FPlatformTime::Seconds(), [](FAutomationTestBase& Test, const FShellExecutionResult& Value)
+	{
+		Test.TestEqual(TEXT("Exit code"), Value.ExitCode, 0);
+		Test.TestEqual(TEXT("Command output"), Value.StandardOutput.TrimStartAndEnd(), FString(TEXT("shell-ok")));
+		Test.TestTrue(TEXT("No standard error"), Value.StandardError.IsEmpty());
+	}}));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FShellToolsetRunProcessCommandInterpreterMetacharactersTest, "AIAssistant.Toolsets.ShellToolset.QuotesCommandInterpreterMetacharacters", UE::ShellToolset::Tests::TestFlags)
+
+bool FShellToolsetRunProcessCommandInterpreterMetacharactersTest::RunTest(const FString& Parameters)
+{
+	UToolCallAsyncResultShellExecution* Result = UE::ShellToolset::Tests::RunProcessForTest(TEXT("cmd.exe"), {TEXT("/d"), TEXT("/c"), TEXT("echo"), TEXT("shell-ok&echo.second"), TEXT("a|b"), TEXT("c<d"), TEXT("e>f"), TEXT("g^h"), TEXT("i(j"), TEXT("k)l"), TEXT("m,n"), TEXT("o;p"), TEXT("q=r"), TEXT("s+t")});
+	ADD_LATENT_AUTOMATION_COMMAND(FWaitForRunProcessResult({TStrongObjectPtr<UToolCallAsyncResultShellExecution>(Result), this, FPlatformTime::Seconds(), [](FAutomationTestBase& Test, const FShellExecutionResult& Value)
+	{
+		Test.TestEqual(TEXT("Exit code"), Value.ExitCode, 0);
+		Test.TestEqual(TEXT("Command output"), Value.StandardOutput.TrimStartAndEnd(), FString(TEXT("\"shell-ok&echo.second\" \"a|b\" \"c<d\" \"e>f\" \"g^h\" \"i(j\" \"k)l\" \"m,n\" \"o;p\" \"q=r\" \"s+t\"")));
+		Test.TestTrue(TEXT("No standard error"), Value.StandardError.IsEmpty());
 	}}));
 	return true;
 }

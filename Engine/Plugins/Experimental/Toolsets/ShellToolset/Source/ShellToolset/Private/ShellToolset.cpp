@@ -9,6 +9,7 @@
 #include "Async/TaskGraphInterfaces.h"
 #include "AsyncFunctionResult/AsyncFunctionResultUtils.h"
 #include "Containers/StringConv.h"
+#include "Containers/StringView.h"
 #include "Containers/Ticker.h"
 #include "HAL/CriticalSection.h"
 #include "HAL/FileManager.h"
@@ -19,6 +20,7 @@
 #include "Misc/Guid.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeLock.h"
+#include "String/Find.h"
 #include "Templates/ValueOrError.h"
 #include "ToolsetRegistry/RaiseScriptError.h"
 #include "UObject/StrongObjectPtr.h"
@@ -164,8 +166,13 @@ namespace UE::ShellToolset::Private
 		return CurrentWorkingDirectory && !CurrentWorkingDirectory->IsEmpty() ? FPaths::ConvertRelativePathToFull(*CurrentWorkingDirectory) : FPaths::ConvertRelativePathToFull(FPaths::ProjectDir());
 	}
 
+	// Leave simple tokens unquoted so cmd.exe built-ins run, while keeping Win32 quoting for empty arguments, whitespace, quotes, and cmd.exe operators and delimiters.
 	FString QuoteProcessArgument(const FString& Argument)
 	{
+		if (!Argument.IsEmpty() && UE::String::FindFirstOfAnyChar(Argument, TEXTVIEW(" \t\r\n\v\f\"&|<>^(),;=+")) == INDEX_NONE)
+		{
+			return Argument;
+		}
 		FString Quoted(TEXT("\""));
 		int32 BackslashCount = 0;
 		for (const TCHAR Character : Argument)
