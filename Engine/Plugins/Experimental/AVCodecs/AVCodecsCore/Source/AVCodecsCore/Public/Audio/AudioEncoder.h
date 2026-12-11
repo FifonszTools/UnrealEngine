@@ -7,6 +7,8 @@
 #include "Audio/AudioPacket.h"
 #include "Audio/AudioResource.h"
 
+#include <type_traits>
+
 /*
  * Implementation of Audio Encoding domain, see TAVCoder for inheritance model
  */
@@ -65,10 +67,44 @@ public:
 	template <typename TChildResource, typename TChildConfig>
 	class TWrapper : public TAVCoder<TAudioEncoder, TResource, TConfig>::template TWrapper<TChildResource, TChildConfig>
 	{
+	private:
+		bool bHasAppliedConfig = false;
+
 	public:
 		TWrapper(TSharedRef<TAudioEncoder<TChildResource, TChildConfig>> const& Child)
 			: TAVCoder<TAudioEncoder, TResource, TConfig>::template TWrapper<TChildResource, TChildConfig>(Child)
 		{
+		}
+
+		virtual void Close() override
+		{
+			bHasAppliedConfig = false;
+			TAVCoder<TAudioEncoder, TResource, TConfig>::template TWrapper<TChildResource, TChildConfig>::Close();
+		}
+
+		virtual FAVResult ApplyConfig() override
+		{
+			TConfig const PreviousAppliedConfig = this->GetAppliedConfig();
+			FAVResult Result = TAVCoder<TAudioEncoder, TResource, TConfig>::template TWrapper<TChildResource, TChildConfig>::ApplyConfig();
+			if (Result.IsNotSuccess())
+			{
+				return Result;
+			}
+
+			Result = this->Child->ApplyConfig();
+			if (Result.IsNotSuccess())
+			{
+				if (bHasAppliedConfig)
+				{
+					this->AppliedConfig = PreviousAppliedConfig;
+					this->SetPendingConfig(PreviousAppliedConfig);
+				}
+
+				return Result;
+			}
+
+			bHasAppliedConfig = true;
+			return Result;
 		}
 
 		virtual FAVResult SendFrame(TSharedPtr<TResource> const& Resource, uint32 Timestamp) override
@@ -87,6 +123,11 @@ public:
 			if (!Resource.IsValid())
 			{
 				return this->Child->SendFrame(nullptr, Timestamp);
+			}
+
+			if constexpr (std::is_same_v<TChildResource, TResource>)
+			{
+				return this->Child->SendFrame(Resource, Timestamp);
 			}
 
 			FScopeLock const Lock = Resource->LockScope();

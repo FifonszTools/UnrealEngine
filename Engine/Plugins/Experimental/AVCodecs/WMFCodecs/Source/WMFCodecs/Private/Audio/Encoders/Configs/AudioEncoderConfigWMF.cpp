@@ -16,6 +16,25 @@ REGISTER_TYPEID(FAudioEncoderConfigWMF);
 template <>
 DLLEXPORT FAVResult FAVExtension::TransformConfig(FAudioEncoderConfigWMF& OutConfig, FAudioEncoderConfigAAC const& InConfig)
 {
+	// The sample rate, channel count and bitrate the caller asked for, not the WMF defaults.
+	static_cast<FAudioEncoderConfig&>(OutConfig) = InConfig;
+	// WMF AACMFTEncoder only accepts 96, 128, 160, or 192 kbps.
+	if (OutConfig.Bitrate <= 112000)
+	{
+		OutConfig.Bitrate = 96000;
+	}
+	else if (OutConfig.Bitrate <= 144000)
+	{
+		OutConfig.Bitrate = 128000;
+	}
+	else if (OutConfig.Bitrate <= 176000)
+	{
+		OutConfig.Bitrate = 160000;
+	}
+	else
+	{
+		OutConfig.Bitrate = 192000;
+	}
 	OutConfig.CodecType = __uuidof(AACMFTEncoder);
 
 	return EAVResult::Success;

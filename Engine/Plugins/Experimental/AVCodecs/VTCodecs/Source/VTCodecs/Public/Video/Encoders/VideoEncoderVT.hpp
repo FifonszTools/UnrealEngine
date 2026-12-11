@@ -204,6 +204,23 @@ FAVResult TVideoEncoderVT<TResource>::SendFrame(TSharedPtr<FVideoResourceMetal> 
 {
     if (IsOpen())
     {
+        if (!Resource.IsValid())
+        {
+            if (!IsInitialized())
+            {
+                return EAVResult::Success;
+            }
+
+            // Flush encoder
+            OSStatus Status = VTCompressionSessionCompleteFrames(Encoder, kCMTimeInvalid);
+            if (Status != kCVReturnSuccess)
+            {
+                return FAVResult(EAVResult::Error, TEXT("Failed to flush"), TEXT("VT"), Status);
+            }
+
+            return EAVResult::Success;
+        }
+
         FVideoEncoderConfigVT &PendingConfig = this->EditPendingConfig();
         PendingConfig.PixelFormat = Resource->GetFormat();
 
@@ -213,9 +230,7 @@ FAVResult TVideoEncoderVT<TResource>::SendFrame(TSharedPtr<FVideoResourceMetal> 
             return AVResult;
         }
 
-        if (Resource.IsValid())
-        {
-            float TimestampSecs = Timestamp / 1000000.0f;
+        float TimestampSecs = Timestamp / 1000000.0f;
             CMTime PresentationTime = CMTimeMakeWithSeconds(TimestampSecs, NSEC_PER_SEC);
             CFDictionaryRef FrameProperties = nullptr;
             if (bForceKeyframe)
@@ -288,18 +303,6 @@ FAVResult TVideoEncoderVT<TResource>::SendFrame(TSharedPtr<FVideoResourceMetal> 
             }
 
             return EAVResult::Success;
-        }
-        else
-        {
-            // Flush encoder
-            OSStatus Status = VTCompressionSessionCompleteFrames(Encoder, kCMTimeInvalid);
-            if (Status != kCVReturnSuccess)
-            {
-                return FAVResult(EAVResult::Error, TEXT("Failed to flush"), TEXT("VT"), Status);
-            }
-
-            return EAVResult::Success;
-        }
     }
 
     return FAVResult(EAVResult::ErrorInvalidState, TEXT("Encoder not open"), TEXT("VT"));

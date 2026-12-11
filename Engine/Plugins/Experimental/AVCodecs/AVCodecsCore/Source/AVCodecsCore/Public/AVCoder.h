@@ -97,6 +97,12 @@ public:
 	 * Gracefully tear down the underlying coder architecture.
 	 */
 	virtual void Close() = 0;
+
+	/**
+	 * Name of the implementation that does the work, e.g. "NVENC", "AMF", "VideoToolbox", "libvpx", "WMF" or "libopus".
+	 * Wrappers report their child's name, so callers learn which backend a factory picked.
+	 */
+	virtual FString GetBackendName() const = 0;
 };
 
 /**
@@ -169,6 +175,11 @@ public:
 			{
 				Child->Close();
 			}
+		}
+
+		virtual FString GetBackendName() const override
+		{
+			return Child->GetBackendName();
 		}
 
 		virtual FAVResult ApplyConfig() override
@@ -609,6 +620,11 @@ public:
 		this->Instance = NewInstance;
 
 		return EAVResult::Success;
+	}
+
+	virtual FString GetBackendName() const override
+	{
+		return TEXT("Unknown");
 	}
 };
 

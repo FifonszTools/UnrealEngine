@@ -144,7 +144,7 @@ bool USimpleAudioEncoder::SendFrame(float const* ResourceData, double Timestamp,
 		{
 			ResourceCPU = MakeShared<FAudioResourceCPU>(
 				Child->GetDevice().ToSharedRef(),
-				MakeShareable(new float[ResourceLayout.Size]),
+				TSharedPtr<float>(new float[ResourceLayout.Size], [](float* Ptr) { delete[] Ptr; }),
 				ResourceLayout,
 				ResourceDescriptor);
 		}
@@ -162,7 +162,7 @@ bool USimpleAudioEncoder::SendFrame(float const* ResourceData, double Timestamp,
 	{
 		TSharedPtr<FAudioResourceCPU> const Resource = MakeShared<FAudioResourceCPU>(
 				Child->GetDevice().ToSharedRef(),
-				MakeShareable(new float[ResourceLayout.Size]),
+				TSharedPtr<float>(new float[ResourceLayout.Size], [](float* Ptr) { delete[] Ptr; }),
 				ResourceLayout,
 				ResourceDescriptor);
 

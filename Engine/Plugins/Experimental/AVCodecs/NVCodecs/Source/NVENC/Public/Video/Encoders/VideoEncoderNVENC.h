@@ -84,6 +84,7 @@ public:
 	// Begin TVideoEncoder interface
 	NVENC_API virtual FAVResult Open(TSharedRef<FAVDevice> const& NewDevice, TSharedRef<FAVInstance> const& NewInstance) override;
 	NVENC_API virtual void Close() override;
+	virtual FString GetBackendName() const override { return TEXT("NVENC"); }
 	NVENC_API virtual bool IsOpen() const override;
 	NVENC_API virtual FAVResult ApplyConfig() override;
 	NVENC_API virtual FAVResult SendFrame(TSharedPtr<FVideoResourceCUDA> const& Resource, uint32 Timestamp, bool bForceKeyframe = false) override;
@@ -118,6 +119,7 @@ public:
 	// Begin TVideoEncoder interface
 	NVENC_API virtual FAVResult Open(TSharedRef<FAVDevice> const& NewDevice, TSharedRef<FAVInstance> const& NewInstance) override;
 	NVENC_API virtual void Close() override;
+	virtual FString GetBackendName() const override { return TEXT("NVENC"); }
 	NVENC_API virtual bool IsOpen() const override;
 	NVENC_API virtual FAVResult ApplyConfig() override;
 	NVENC_API virtual FAVResult SendFrame(TSharedPtr<FVideoResourceD3D11> const& Resource, uint32 Timestamp, bool bForceKeyframe = false) override;
@@ -151,6 +153,7 @@ public:
 	// Begin TVideoEncoder interface
 	NVENC_API virtual FAVResult Open(TSharedRef<FAVDevice> const& NewDevice, TSharedRef<FAVInstance> const& NewInstance) override;
 	NVENC_API virtual void Close() override;
+	virtual FString GetBackendName() const override { return TEXT("NVENC"); }
 	NVENC_API virtual bool IsOpen() const override;
 	NVENC_API virtual FAVResult ApplyConfig() override;
 	NVENC_API virtual FAVResult SendFrame(TSharedPtr<FVideoResourceD3D12> const& Resource, uint32 Timestamp, bool bForceKeyframe = false) override;

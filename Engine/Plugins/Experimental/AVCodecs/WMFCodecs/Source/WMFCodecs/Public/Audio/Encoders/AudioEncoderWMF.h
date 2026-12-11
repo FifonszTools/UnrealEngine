@@ -17,7 +17,7 @@ THIRD_PARTY_INCLUDES_END
 #include "Audio/Encoders/Configs/AudioEncoderConfigWMF.h"
 #include "Audio/Resources/AudioResourceCPU.h"
 
-class WMFCODECS_API FAudioEncoderWMF : public TAudioEncoder<FAudioResourceCPU, FAudioEncoderConfigWMF>
+class FAudioEncoderWMF : public TAudioEncoder<FAudioResourceCPU, FAudioEncoderConfigWMF>
 {
 private:
 	TRefCountPtr<IMFTransform> Encoder = nullptr;
@@ -32,17 +32,18 @@ public:
 	uint8 bOpen : 1;
 	
 	FAudioEncoderWMF() = default;
-	virtual ~FAudioEncoderWMF() override;
+	WMFCODECS_API virtual ~FAudioEncoderWMF() override;
 
-	virtual bool IsOpen() const override;
-	virtual FAVResult Open(TSharedRef<FAVDevice> const& NewDevice, TSharedRef<FAVInstance> const& NewInstance) override;
-	virtual void Close() override;
+	WMFCODECS_API virtual bool IsOpen() const override;
+	WMFCODECS_API virtual FAVResult Open(TSharedRef<FAVDevice> const& NewDevice, TSharedRef<FAVInstance> const& NewInstance) override;
+	WMFCODECS_API virtual void Close() override;
+	virtual FString GetBackendName() const override { return TEXT("WMF"); }
 
-	bool IsInitialized() const;
+	WMFCODECS_API bool IsInitialized() const;
 
-	virtual FAVResult ApplyConfig() override;
+	WMFCODECS_API virtual FAVResult ApplyConfig() override;
 	
-	virtual FAVResult SendFrame(TSharedPtr<FAudioResourceCPU> const& Resource, uint32 Timestamp) override;
+	WMFCODECS_API virtual FAVResult SendFrame(TSharedPtr<FAudioResourceCPU> const& Resource, uint32 Timestamp) override;
 
-	virtual FAVResult ReceivePacket(FAudioPacket& OutPacket) override;
+	WMFCODECS_API virtual FAVResult ReceivePacket(FAudioPacket& OutPacket) override;
 };

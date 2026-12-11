@@ -56,6 +56,15 @@ FAVResult FAudioEncoderWMF::ApplyConfig()
 	if (IsOpen())
 	{
 		FAudioEncoderConfigWMF const& PendingConfig = GetPendingConfig();
+		if (IsInitialized()
+			&& (AppliedConfig.CodecType != PendingConfig.CodecType
+				|| AppliedConfig.Samplerate != PendingConfig.Samplerate
+				|| AppliedConfig.NumChannels != PendingConfig.NumChannels
+				|| AppliedConfig.Bitrate != PendingConfig.Bitrate))
+		{
+			SetPendingConfig(AppliedConfig);
+			return FAVResult(EAVResult::ErrorUnsupported, TEXT("Reconfiguring an initialized WMF audio encoder is not supported"), TEXT("WMF"));
+		}
 		if (AppliedConfig != PendingConfig)
 		{
 			if (!IsInitialized())

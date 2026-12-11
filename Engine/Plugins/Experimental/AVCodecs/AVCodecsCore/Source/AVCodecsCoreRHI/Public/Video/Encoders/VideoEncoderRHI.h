@@ -92,6 +92,11 @@ public:
 		}
 	}
 
+	virtual FString GetBackendName() const override
+	{
+		return Child.IsValid() ? Child->GetBackendName() : FString(TEXT("RHI"));
+	}
+
 	virtual FAVResult ApplyConfig() override
 	{
 		if (!this->IsOpen())
