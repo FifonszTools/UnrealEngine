@@ -219,15 +219,6 @@ void UGridSampleGrassPreset::PostInitProperties()
 	}
 }
 
-void UGridSampleGrassPreset::PostLoad()
-{
-	Super::PostLoad();
-	if (GIsEditor && !IsRunningCommandlet())
-	{
-		GridSampleGrassEditing::RefreshResolvedSummaries(Tuning);
-	}
-}
-
 void UGridSampleGrassPreset::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
 {
 	GridSampleGrassEditing::SanitizeTuning(Tuning);
@@ -240,6 +231,19 @@ void UGridSampleGrassPreset::PostEditChangeProperty(FPropertyChangedEvent& Prope
 	}
 }
 #endif
+
+void UGridSampleGrassPreset::PostLoad()
+{
+	Super::PostLoad();
+	// The settings convert old ring densities as they load. Repeated here so a preset never depends on that, a second pass changes nothing.
+	Tuning.Lod.RingSet.MigrateLegacyDensity();
+#if WITH_EDITOR
+	if (GIsEditor && !IsRunningCommandlet())
+	{
+		GridSampleGrassEditing::RefreshResolvedSummaries(Tuning);
+	}
+#endif
+}
 
 void UGridSampleGrassFieldSubsystem::AddMember(UObject* Source, FGridSampleGrassGatherMember Gather, FGridSampleGrassReportIssue ReportIssue)
 {
@@ -339,6 +343,13 @@ UGridSampleGrassPreset* UGridSampleGrassFieldSubsystem::FindOrAddSharedPreset(UG
 	for (FGridSampleGrassRing& Ring : Settings.Lod.RingSet.Rings)
 	{
 		Ring.ResolvedSummary.Reset();
+	}
+	for (int32 Quality = 0; Quality < GridSampleGrassNumQualityLevels; ++Quality)
+	{
+		for (FGridSampleGrassRing& Ring : Settings.Lod.RingSet.QualitySettings.GetLevel(Quality).OverrideRings)
+		{
+			Ring.ResolvedSummary.Reset();
+		}
 	}
 #endif
 	// Hash common differences first. The full comparison also checks nested settings.

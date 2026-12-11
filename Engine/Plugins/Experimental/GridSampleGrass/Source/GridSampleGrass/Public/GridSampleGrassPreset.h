@@ -40,13 +40,13 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Grass", meta = (ShowOnlyInnerProperties))
 	FGridSampleGrassTuning Tuning;
 
-#if WITH_EDITOR
 	//~ Begin UObject Interface
-	virtual void PostInitProperties() override;
 	virtual void PostLoad() override;
+#if WITH_EDITOR
+	virtual void PostInitProperties() override;
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
-	//~ End UObject Interface
 #endif
+	//~ End UObject Interface
 };
 
 #if WITH_EDITOR

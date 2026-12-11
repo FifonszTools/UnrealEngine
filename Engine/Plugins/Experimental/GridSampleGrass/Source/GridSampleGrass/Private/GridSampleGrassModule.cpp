@@ -24,6 +24,7 @@
 #include "GridSampleGrassExclusionComponent.h"
 #include "GridSampleGrassPreset.h"
 #include "GridSampleGrassRenderer.h"
+#include "GridSampleGrassRingDetails.h"
 #include "GridSampleGrassSceneProxy.h"
 #include "GridSampleGrassSettings.h"
 #include "ShaderCore.h"
@@ -1121,6 +1122,7 @@ public:
 		if (FPropertyEditorModule* PropertyEditor = CustomizedClassName.IsNone() ? nullptr : FModuleManager::GetModulePtr<FPropertyEditorModule>(TEXT("PropertyEditor")))
 		{
 			PropertyEditor->UnregisterCustomClassLayout(CustomizedClassName);
+			GridSampleGrassEditing::UnregisterRingLayouts(*PropertyEditor);
 		}
 		if (FPropertyEditorModule* PropertyEditor = VisualizedClassName.IsNone() ? nullptr : FModuleManager::GetModulePtr<FPropertyEditorModule>(TEXT("PropertyEditor")))
 		{
@@ -1495,6 +1497,7 @@ private:
 			FCoreUObjectDelegates::OnObjectsReplaced.AddRaw(this, &FGridSampleGrassModule::OnExclusionObjectsReplaced);
 			CustomizedClassName = UGridSampleGrassComponent::StaticClass()->GetFName();
 			FModuleManager::LoadModuleChecked<FPropertyEditorModule>(TEXT("PropertyEditor")).RegisterCustomClassLayout(CustomizedClassName, FOnGetDetailCustomizationInstance::CreateStatic(&FGridSampleGrassComponentDetails::MakeInstance));
+			GridSampleGrassEditing::RegisterRingLayouts(FModuleManager::LoadModuleChecked<FPropertyEditorModule>(TEXT("PropertyEditor")));
 		}
 		if (GUnrealEd)
 		{

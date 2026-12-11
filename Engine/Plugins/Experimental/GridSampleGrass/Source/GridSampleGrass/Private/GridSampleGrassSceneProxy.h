@@ -431,6 +431,7 @@ public:
 		FGridSampleGrassTuning Tuning;
 		float QualityMaxDistanceCm = 0.0f;
 		float QualityShrinkFadeCm = 150.0f;
+		bool bDrawInMotionPass = true;
 		float ImpostorDensityScale = 0.4f;
 		float MaxBladeRadiusCm = 50.0f;
 		float MaxBladeHeightCm = 32.0f;

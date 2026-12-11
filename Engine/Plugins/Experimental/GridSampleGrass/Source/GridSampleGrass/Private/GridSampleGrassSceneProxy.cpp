@@ -358,7 +358,8 @@ FGridSampleGrassSceneProxy::FGridSampleGrassSceneProxy(UGridSampleGrassComponent
 	int32 RingClumpLods[GridSampleGrassMaxRings] = {};
 	int32 RingAuthoredBlades[GridSampleGrassMaxRings] = {};
 	// Sanitize a copy: tuning can arrive from Blueprint, and the shader assumes rings only grow outward and only lose detail.
-	FGridSampleGrassRingSet SafeRings = Tuning.Lod.RingSet;
+	const int32 Quality = FMath::Clamp(GridSampleGrassCVars::GetQualityAnyThread(), 0, GridSampleGrassNumQualityLevels - 1);
+	FGridSampleGrassRingSet SafeRings = Tuning.Lod.RingSet.ResolveForQuality(Quality);
 	SafeRings.Sanitize();
 	{
 		Config.NumRings = (uint32)SafeRings.Rings.Num();
@@ -376,7 +377,6 @@ FGridSampleGrassSceneProxy::FGridSampleGrassSceneProxy(UGridSampleGrassComponent
 			Config.RingEndsCm[RingIndex] = LastEnd;
 		}
 	}
-	const int32 Quality = FMath::Clamp(GridSampleGrassCVars::GetQualityAnyThread(), 0, GridSampleGrassNumQualityLevels - 1);
 	Config.bAnyCardRing = SafeRings.UsesImpostorCards(Quality, Tuning.GridResolution, Tuning.CellSizeCm, Tuning.Lod.RingBoundaryJitterCm, GridSampleGrassCVars::GetForceRing());
 	const float CaptureWidth = Tuning.Impostor.CaptureBladeWidthScale;
 	Config.Tuning.Impostor.CaptureBladeWidthScale = Config.bAnyCardRing && FMath::IsFinite(CaptureWidth) ? FMath::Max(CaptureWidth, 0.01f) : 1.0f;
@@ -407,6 +407,12 @@ FGridSampleGrassSceneProxy::FGridSampleGrassSceneProxy(UGridSampleGrassComponent
 		const FGridSampleGrassQualityLevel QualityLevel = SafeRings.QualitySettings.Resolve(Quality);
 		Config.QualityMaxDistanceCm = QualityLevel.MaxDistance;
 		Config.QualityShrinkFadeCm = QualityLevel.ShrinkFadeDistance;
+		Config.bDrawInMotionPass = QualityLevel.bDrawInMotionPass;
+		if (QualityLevel.bOverrideCardFade)
+		{
+			Config.Tuning.Impostor.OuterFadeCm = QualityLevel.CardFadeDistance;
+			Config.Tuning.Impostor.ShrinkFadeCm = QualityLevel.CardFadeDistance;
+		}
 		// Slots per cell set the placement pitch, so they are a look property, not a tier lever.
 		Config.SlotsPerCellAxis = (uint32)FMath::Max(1, FMath::FloorToInt32(FMath::Sqrt((float)Tuning.MaxSlotsPerCell)));
 		Config.GridResolution = QualityLevel.ResolveGridResolution(Config.GridResolution);
@@ -506,7 +512,7 @@ FGridSampleGrassSceneProxy::FGridSampleGrassSceneProxy(UGridSampleGrassComponent
 				Footprint = FMath::Max(Config.RingMergedFootprintOverrides[RingIndex] > 0.0f ? Config.RingMergedFootprintOverrides[RingIndex] : TypeFootprint, 1.0f);
 			}
 			Config.RingFootprintScales[RingIndex] = Footprint;
-			Config.RingPassRateScales[RingIndex] = RingIndex < Config.NumRings ? SafeRings.Rings[RingIndex].ResolveDensityScale(Tuning.DensityScale, Quality) / (Footprint * Footprint) : 0.0f;
+			Config.RingPassRateScales[RingIndex] = RingIndex < Config.NumRings ? SafeRings.Rings[RingIndex].ResolveDensityScale(Tuning.DensityScale) / (Footprint * Footprint) : 0.0f;
 		}
 	}
 	// A merged aggregate is wider than a clump, so the cull margin has to grow with it or aggregates pop in at the screen edges.
@@ -861,7 +867,7 @@ FPrimitiveViewRelevance FGridSampleGrassSceneProxy::GetViewRelevance(const FScen
 	Result.bRenderInMainPass = ShouldRenderInMainPass();
 	Result.bShadowRelevance = false;
 	MaterialRelevance.SetPrimitiveViewRelevance(Result);
-	Result.bVelocityRelevance = DrawsVelocity() && Result.bOpaque && Result.bRenderInMainPass;
+	Result.bVelocityRelevance = Config.bDrawInMotionPass && DrawsVelocity() && Result.bOpaque && Result.bRenderInMainPass;
 	return Result;
 }
 

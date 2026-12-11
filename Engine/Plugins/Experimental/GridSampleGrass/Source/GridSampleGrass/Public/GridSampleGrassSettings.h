@@ -161,7 +161,7 @@ inline constexpr float GridSampleGrassDefaultBoundaryJitterCm = 120.0f;
 inline constexpr int32 GridSampleGrassMaxTypes = 8;
 
 /** Capture directions per grass type. The atlas is one tile column per azimuth, so both bound its width. */
-inline constexpr int32 GridSampleGrassMinAzimuths = 4;
+inline constexpr int32 GridSampleGrassMinAzimuths = 2;
 inline constexpr int32 GridSampleGrassMaxAzimuths = 16;
 
 /** Layout of the packed texture holding every coarse Landscape LOD, one tile per Landscape component and LOD.
@@ -208,22 +208,22 @@ inline int32 GridSampleGrassDefaultBladesPerClump(EGridSampleGrassRingContent Co
 
 inline constexpr int32 GridSampleGrassNumQualityLevels = 4;
 
-/** Fraction of a ring's clumps or cards to keep at each grass quality. */
-USTRUCT(BlueprintType)
+/** The shape ring density was saved in while every ring held one value per quality level. Only used to read old data. */
+USTRUCT()
 struct FGridSampleGrassRingDensitySettings
 {
 	GENERATED_BODY()
 
-	UPROPERTY(EditAnywhere, Category = "Density", meta = (ClampMin = 0.0, ClampMax = 1.0, DisplayName = "Quality 0"))
+	UPROPERTY()
 	float Quality0 = 1.0f;
 
-	UPROPERTY(EditAnywhere, Category = "Density", meta = (ClampMin = 0.0, ClampMax = 1.0, DisplayName = "Quality 1"))
+	UPROPERTY()
 	float Quality1 = 1.0f;
 
-	UPROPERTY(EditAnywhere, Category = "Density", meta = (ClampMin = 0.0, ClampMax = 1.0, DisplayName = "Quality 2"))
+	UPROPERTY()
 	float Quality2 = 1.0f;
 
-	UPROPERTY(EditAnywhere, Category = "Density", meta = (ClampMin = 0.0, ClampMax = 1.0, DisplayName = "Quality 3"))
+	UPROPERTY()
 	float Quality3 = 1.0f;
 
 	float& GetLevel(int32 Quality)
@@ -271,8 +271,8 @@ struct FGridSampleGrassRing
 	FString ResolvedSummary;
 #endif
 
-	/** How far from the camera this band reaches, in cm.*/
-	UPROPERTY(EditAnywhere, Category = "Ring", meta = (ClampMin = 50.0))
+	/** How far from the camera this band reaches. */
+	UPROPERTY(EditAnywhere, Category = "Ring", meta = (ClampMin = 50.0, ForceUnits = "cm", DisplayName = "End Distance"))
 	float EndCm = 500.0f;
 
 	/** Randomly varies this ring's outer switch-over distance. Any negative value inherits Default Boundary Jitter. */
@@ -300,17 +300,22 @@ struct FGridSampleGrassRing
 	UPROPERTY(EditAnywhere, Category = "Ring", meta = (ClampMin = 1.0, ClampMax = 6.0, EditCondition = "Content == EGridSampleGrassRingContent::ImpostorCards"))
 	float CardWidthScale = 1.0f;
 
-	/** Use a separate density for this ring instead of the field density. */
-	UPROPERTY(EditAnywhere, Category = "Ring", meta = (InlineEditConditionToggle))
+	/** Use a separate density for this ring instead of the field density. Shown as the checkbox next to the ring's density. */
+	UPROPERTY(EditAnywhere, Category = "Ring", meta = (DisplayName = "Own Density"))
 	bool bOverrideDensityScale = false;
 
-	/** Per-quality density instead of the field density. Global and speed-based scaling still apply. */
-	UPROPERTY(EditAnywhere, Category = "Ring", meta = (EditCondition = "bOverrideDensityScale", DisplayName = "Density Scale"))
+	// Old data saved one density per quality level on every ring. It moves into Density Scale when the ring set is read.
+	UPROPERTY()
 	FGridSampleGrassRingDensitySettings DensityScaleByQuality;
 
-	float ResolveDensityScale(float FieldDensityScale, int32 Quality) const
+	/** Fraction of this ring's clumps or cards to keep, instead of the field density. Global and speed-based scaling still apply. */
+	// Declared after the older settings. Placed in the middle, it broke loading a build that was cooked before this setting existed.
+	UPROPERTY(EditAnywhere, Category = "Ring", meta = (EditCondition = "bOverrideDensityScale", ClampMin = 0.0, ClampMax = 1.0))
+	float DensityScale = 1.0f;
+
+	float ResolveDensityScale(float FieldDensityScale) const
 	{
-		const float Density = bOverrideDensityScale ? DensityScaleByQuality.GetLevel(Quality) : FieldDensityScale;
+		const float Density = bOverrideDensityScale ? DensityScale : FieldDensityScale;
 		return FMath::IsFinite(Density) ? FMath::Clamp(Density, 0.0f, 1.0f) : 1.0f;
 	}
 
@@ -332,12 +337,12 @@ struct FGridSampleGrassQualityLevel
 	UPROPERTY(EditAnywhere, Category = "Quality", meta = (ClampMin = 0.0, ClampMax = 1.0))
 	float GridScale = 1.0f;
 
-	/** Scales authored ring distances. The distance limit is applied afterwards. */
-	UPROPERTY(EditAnywhere, Category = "Quality", meta = (ClampMin = 0.0, ClampMax = 1.0))
+	/** Scales the default ring distances. The distance limit is applied afterwards. Not used by a level with its own rings. */
+	UPROPERTY(EditAnywhere, Category = "Quality", meta = (ClampMin = 0.0, ClampMax = 1.0, DisplayName = "Ring Distance Scale"))
 	float RingScale = 1.0f;
 
-	/** Drops one blade-detail step and caps clumps at eight blades. */
-	UPROPERTY(EditAnywhere, Category = "Quality")
+	/** Drops the default rings one blade-detail step and caps clumps at eight blades. Not used by a level with its own rings. */
+	UPROPERTY(EditAnywhere, Category = "Quality", meta = (DisplayName = "Lower Blade Detail"))
 	bool bDemoteRings = false;
 
 	/** Scales the blade triangle budget. Zero keeps one triangle per blade. */
@@ -351,6 +356,28 @@ struct FGridSampleGrassQualityLevel
 	/** Distance over which blades shrink to zero before the final ring or distance limit. */
 	UPROPERTY(EditAnywhere, Category = "Quality", meta = (ClampMin = 1.0, ForceUnits = "cm"))
 	float ShrinkFadeDistance = 150.0f;
+
+	/** Use this level's own card fade instead of the shared card setting. */
+	UPROPERTY(EditAnywhere, Category = "Quality", meta = (InlineEditConditionToggle))
+	bool bOverrideCardFade = false;
+
+	/** Distance over which the last cards thin out and shrink away at this quality level. Replaces both the Outer Fade Distance and the Shrink Fade Distance of the card settings. */
+	UPROPERTY(EditAnywhere, Category = "Quality", meta = (EditCondition = "bOverrideCardFade", ClampMin = 1.0, ForceUnits = "cm"))
+	float CardFadeDistance = 450.0f;
+
+	/** Draws this level's grass in the motion pass. Grass only moves there through the blade material, for example wind, so turn it off to save the pass when that motion does not matter. */
+	UPROPERTY(EditAnywhere, Category = "Quality")
+	bool bDrawInMotionPass = true;
+
+	/** Rings this quality level draws instead of the default rings, leave it empty to draw the default rings. Ring Distance Scale and Lower Blade Detail do not apply to own rings. */
+	UPROPERTY(EditAnywhere, Category = "Quality", meta = (DisplayName = "Own Rings"))
+	TArray<FGridSampleGrassRing> OverrideRings;
+
+	/** A level with an empty list draws the default rings. */
+	bool HasOwnRings() const
+	{
+		return !OverrideRings.IsEmpty();
+	}
 
 	GRIDSAMPLEGRASS_API int32 ResolveGridResolution(int32 AuthoredResolution) const;
 };
@@ -394,15 +421,28 @@ struct FGridSampleGrassRingSet
 {
 	GENERATED_BODY()
 
-	/** Bands of distance around the camera, nearest first, each never more detailed than the one before it. */
-	UPROPERTY(EditAnywhere, Category = "Rings")
+	/** Bands of distance around the camera, nearest first, each never more detailed than the one before it. Every quality level draws these unless it has its own rings. */
+	UPROPERTY(EditAnywhere, Category = "Rings", meta = (DisplayName = "Default Rings"))
 	TArray<FGridSampleGrassRing> Rings;
 
+	/** How each quality level scales the rings above, or which rings it draws instead. */
 	UPROPERTY(EditAnywhere, Category = "Quality")
 	FGridSampleGrassQualitySettings QualitySettings;
 
 	/** Forces a legal ring list. Returns true if it changed anything. */
 	GRIDSAMPLEGRASS_API bool Sanitize();
+
+	/** Moves density saved per quality level on each ring into the single ring value, keeping what every level draws. Returns true if it changed anything. */
+	GRIDSAMPLEGRASS_API bool MigrateLegacyDensity();
+
+	/** The rings a quality level draws: its own list when it has one, the shared list otherwise. */
+	GRIDSAMPLEGRASS_API const TArray<FGridSampleGrassRing>& GetRings(int32 Quality) const;
+
+	/** Gives a quality level its own copy of the default rings, with its distance scale and lower blade detail written in, so it keeps drawing what it drew. */
+	GRIDSAMPLEGRASS_API void CopyDefaultRingsToLevel(int32 Quality);
+
+	/** A copy whose shared list is the one this quality level draws, so ring code only ever reads Rings. */
+	GRIDSAMPLEGRASS_API FGridSampleGrassRingSet ResolveForQuality(int32 Quality) const;
 
 	/** Takes sanitized rings, resolves inherited jitter and prevents boundary crossings after quality scaling and clipmap clamping. */
 	GRIDSAMPLEGRASS_API FVector4f ResolveBoundaryJitter(float DefaultJitterCm, float DistanceScale, float MaxEndCm) const;
@@ -547,40 +587,44 @@ struct FGridSampleGrassImpostorTuning
 {
 	GENERATED_BODY()
 
-	/** How many cards are planted compared to real clumps, since one card stands in for a whole clump. */
-	UPROPERTY(EditAnywhere, Category = "Impostor Cards|Density", meta = (ClampMin = 0.01, ClampMax = 2.0))
+	/** How many cards are planted compared to real clumps, since one card stands in for a whole clump. Multiplies every card ring on top of the ring's own density. */
+	UPROPERTY(EditAnywhere, Category = "Impostor Cards|Density", meta = (ClampMin = 0.01, ClampMax = 2.0, DisplayName = "Cards Per Clump"))
 	float DensityScale = 0.4f;
 
 	/** Extra cards right where real grass hands over, easing back to normal over Near Ramp Cm. Above 1 keeps the swap from looking thinner than the grass it replaced. */
 	UPROPERTY(EditAnywhere, Category = "Impostor Cards|Density", AdvancedDisplay, meta = (ClampMin = 0.1, ClampMax = 8.0))
 	float NearBoost = 2.2f;
 
-	UPROPERTY(EditAnywhere, Category = "Impostor Cards|Density", AdvancedDisplay, meta = (ClampMin = 1.0))
+	/** Distance over which Near Boost eases back to the normal card count. */
+	UPROPERTY(EditAnywhere, Category = "Impostor Cards|Density", AdvancedDisplay, meta = (ClampMin = 1.0, ForceUnits = "cm", DisplayName = "Near Ramp Distance"))
 	float NearRampCm = 300.0f;
 
-	/** Start of the near-density ramp in cm from the camera. -1 uses the first card ring's start. */
-	UPROPERTY(EditAnywhere, Category = "Impostor Cards|Density", AdvancedDisplay, meta = (ClampMin = -1.0))
+	/** Distance from the camera where the near ramp starts. -1 uses the first card ring's start. */
+	UPROPERTY(EditAnywhere, Category = "Impostor Cards|Density", AdvancedDisplay, meta = (ClampMin = -1.0, ForceUnits = "cm", DisplayName = "Near Ramp Start"))
 	float NearRampStartCm = -1.0f;
 
 	/** Thins out the outermost card band, eased in over Far Ramp Cm. */
 	UPROPERTY(EditAnywhere, Category = "Impostor Cards|Density", AdvancedDisplay, meta = (ClampMin = 0.05, ClampMax = 1.0))
 	float FarFactor = 0.5f;
 
-	UPROPERTY(EditAnywhere, Category = "Impostor Cards|Density", AdvancedDisplay, meta = (ClampMin = 1.0))
+	/** Distance over which Far Factor eases in. */
+	UPROPERTY(EditAnywhere, Category = "Impostor Cards|Density", AdvancedDisplay, meta = (ClampMin = 1.0, ForceUnits = "cm", DisplayName = "Far Ramp Distance"))
 	float FarRampCm = 400.0f;
 
 	/** How much bigger cards get to make up for the thinning above, for the near and the far band. */
 	UPROPERTY(EditAnywhere, Category = "Impostor Cards|Density", AdvancedDisplay, meta = (ClampMin = 0.0, ClampMax = 2.0))
 	float NearScaleBoost = 0.15f;
 
+	/** How much bigger cards get in the far band to make up for Far Factor. */
 	UPROPERTY(EditAnywhere, Category = "Impostor Cards|Density", AdvancedDisplay, meta = (ClampMin = 0.0, ClampMax = 2.0))
 	float FarScaleBoost = 0.55f;
 
-	/** Distance over which the last cards fade away, and the distance over which they shrink away. */
-	UPROPERTY(EditAnywhere, Category = "Impostor Cards|Density", AdvancedDisplay, meta = (ClampMin = 1.0))
+	/** Distance over which the last cards thin out before the grass ends. A quality level can replace it with its own Card Fade Distance. */
+	UPROPERTY(EditAnywhere, Category = "Impostor Cards|Density", AdvancedDisplay, meta = (ClampMin = 1.0, ForceUnits = "cm", DisplayName = "Outer Fade Distance"))
 	float OuterFadeCm = 450.0f;
 
-	UPROPERTY(EditAnywhere, Category = "Impostor Cards|Density", AdvancedDisplay, meta = (ClampMin = 1.0))
+	/** Distance over which the last cards shrink away before the grass ends. A quality level can replace it with its own Card Fade Distance. */
+	UPROPERTY(EditAnywhere, Category = "Impostor Cards|Density", AdvancedDisplay, meta = (ClampMin = 1.0, ForceUnits = "cm", DisplayName = "Shrink Fade Distance"))
 	float ShrinkFadeCm = 300.0f;
 
 	/** Maximum card width and height multiplier with distance. 1 disables growth. Larger cards cost more pixels. */
@@ -600,7 +644,7 @@ struct FGridSampleGrassImpostorTuning
 	bool bUseQuadCards = true;
 
 	/** How many directions around the clump get captured. More is smoother as you walk around it, at the cost of a bigger texture and more draw calls. */
-	UPROPERTY(EditAnywhere, Category = "Impostor Cards|Capture", meta = (ClampMin = 4, ClampMax = 16))
+	UPROPERTY(EditAnywhere, Category = "Impostor Cards|Capture", meta = (ClampMin = 2, ClampMax = 16))
 	int32 AzimuthCount = 8;
 
 	/** Pixel size of each photo. Raise it if cards look blurry; it halves itself on low-end devices, which is why the floor is 64. The atlas is this squared times Azimuth Count times the number of grass types. */
