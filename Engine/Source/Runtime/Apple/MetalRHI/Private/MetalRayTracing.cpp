@@ -1575,23 +1575,7 @@ static ERayTracingAccelerationStructureFlags GetRayTracingAccelerationStructureB
 template<typename TEnc>
 void TMetalRHICommandContext<TEnc>::WriteCompactedAccelerationStructureSize(MTLAccelerationStructurePtr AccelerationStructure, FMetalBufferPtr CompactedStructureSizeBuffer, uint32 Offset)
 {
-	if (!Encoder.GetCommandBuffer())
-	{
-		StartCommandBuffer();
-		check(Encoder.GetCommandBuffer());
-	}
-	
-	if (!Encoder.IsAccelerationStructureCommandEncoderActive())
-	{
-		StateCache.ClearPreviousComputeState();
-		if (Encoder.IsAnyCommandEncoderActive())
-		{
-			Encoder.EndEncoding();
-		}
-		
-		// TODO: Carl - Sample Counters
-		Encoder.BeginAccelerationStructureCommandEncoding();
-	}
+	check(Encoder.IsAccelerationStructureCommandEncoderActive());
 
 	// GetMTLBuffer() is the shared parent, so the sub-allocation offset has to be added here - the
 	// encoders take a raw MTL::Buffer and cannot know it, while the CPU readback goes through
@@ -1605,23 +1589,7 @@ void TMetalRHICommandContext<TEnc>::WriteCompactedAccelerationStructureSize(MTLA
 template<typename TEnc>
 void TMetalRHICommandContext<TEnc>::CopyAndCompactAccelerationStructure(MTLAccelerationStructurePtr AccelerationStructureSrc, MTLAccelerationStructurePtr AccelerationStructureDest)
 {
-	if (!Encoder.GetCommandBuffer())
-	{
-		StartCommandBuffer();
-		check(Encoder.GetCommandBuffer());
-	}
-	
-	if (!Encoder.IsAccelerationStructureCommandEncoderActive())
-	{
-		StateCache.ClearPreviousComputeState();
-		if (Encoder.IsAnyCommandEncoderActive())
-		{
-			Encoder.EndEncoding();
-		}
-		
-		// TODO: Carl - Sample Counters
-		Encoder.BeginAccelerationStructureCommandEncoding();
-	}
+	check(Encoder.IsAccelerationStructureCommandEncoderActive());
 
 	Encoder.CopyAndCompactAccelerationStructure(AccelerationStructureSrc.get(), AccelerationStructureDest.get());
 }
@@ -2488,23 +2456,7 @@ void TMetalRHICommandContext<TEnc>::BuildAccelerationStructure(FMetalBufferPtr C
 {
 	MTL_SCOPED_AUTORELEASE_POOL;
 
-	if (!Encoder.GetCommandBuffer())
-	{
-		StartCommandBuffer();
-		check(Encoder.GetCommandBuffer());
-	}
-	
-	if (!Encoder.IsAccelerationStructureCommandEncoderActive())
-	{
-		StateCache.ClearPreviousComputeState();
-		if (Encoder.IsAnyCommandEncoderActive())
-		{
-			Encoder.EndEncoding();
-		}
-		
-		// TODO: Carl - Sample Counters
-		Encoder.BeginAccelerationStructureCommandEncoding();
-	}
+	check(Encoder.IsAccelerationStructureCommandEncoderActive());
 
 	AS->SetHitContributionsBuffer(HitGroupContributionsBuffer);
 
@@ -2553,23 +2505,7 @@ void TMetalRHICommandContext<TEnc>::BuildAccelerationStructure(FMetalRayTracingG
 {
 	MTL_SCOPED_AUTORELEASE_POOL;
 
-	if (!Encoder.GetCommandBuffer())
-	{
-		StartCommandBuffer();
-		check(Encoder.GetCommandBuffer());
-	}
-
-	if (!Encoder.IsAccelerationStructureCommandEncoderActive())
-	{
-		StateCache.ClearPreviousComputeState();
-		if (Encoder.IsAnyCommandEncoderActive())
-		{
-			Encoder.EndEncoding();
-		}
-
-		// TODO: Carl - Sample Counters
-		Encoder.BeginAccelerationStructureCommandEncoding();
-	}
+	check(Encoder.IsAccelerationStructureCommandEncoderActive());
 
 	MTLAccelerationStructurePtr AS = Geometry->GetAccelerationStructure()->GetAccelerationStructure();
 
@@ -2592,23 +2528,7 @@ void TMetalRHICommandContext<TEnc>::RefitAccelerationStructure(FMetalRayTracingG
 {
 	MTL_SCOPED_AUTORELEASE_POOL;
 
-	if (!Encoder.GetCommandBuffer())
-	{
-		StartCommandBuffer();
-		check(Encoder.GetCommandBuffer());
-	}
-
-	if (!Encoder.IsAccelerationStructureCommandEncoderActive())
-	{
-		StateCache.ClearPreviousComputeState();
-		if (Encoder.IsAnyCommandEncoderActive())
-		{
-			Encoder.EndEncoding();
-		}
-
-		// TODO: Carl - Sample Counters
-		Encoder.BeginAccelerationStructureCommandEncoding();
-	}
+	check(Encoder.IsAccelerationStructureCommandEncoderActive());
 
 	// A null destination refits in place
 	MTLAccelerationStructurePtr SrcBLAS = Geometry->GetAccelerationStructure()->GetAccelerationStructure();
@@ -2653,7 +2573,7 @@ void FMetalRayTracingScene::BuildAccelerationStructure(FMetalRHICommandContext& 
 			TRHICommandList_RecursiveHazardous<FMetalRHICommandContext> RHICmdList(&CommandContext);
 			
 			const FRHIBufferCreateDesc CreateDesc = FRHIBufferCreateDesc::CreateStructured(TEXT("BuildScratchTLAS"), SizeInfo.BuildScratchSize, 0)
-													.AddUsage(EBufferUsageFlags::UnorderedAccess)
+													.AddUsage(EBufferUsageFlags::RayTracingScratch)
 													.SetInitialState(ERHIAccess::UAVCompute);
 			
 			ScratchBuffer = ResourceCast(RHICmdList.CreateBuffer(CreateDesc).GetReference());
@@ -2681,8 +2601,61 @@ void FMetalRayTracingScene::BuildAccelerationStructure(FMetalRHICommandContext& 
 }
 
 template<typename TEnc>
+static void BeginAccelerationStructureBatch(TMetalRHICommandContext<TEnc>& Context, TEnc& Encoder, MTL::Stages ProducerStages)
+{
+	if (!Encoder.GetCommandBuffer())
+	{
+		Context.StartCommandBuffer();
+		check(Encoder.GetCommandBuffer());
+	}
+
+	const bool bWasEncoderOpen = Encoder.IsAccelerationStructureCommandEncoderActive();
+	if (!bWasEncoderOpen)
+	{
+		Context.GetStateCache().ClearPreviousComputeState();
+		if (Encoder.IsAnyCommandEncoderActive())
+		{
+			Encoder.EndEncoding();
+		}
+
+		Encoder.BeginAccelerationStructureCommandEncoding();
+	}
+
+	if constexpr (TEnc::bIsMetal4)
+	{
+		const bool bResourceAlias = false;
+		if (bWasEncoderOpen)
+		{
+			Encoder.SetIntraPassBarrier(ProducerStages, MTL::StageAccelerationStructure, bResourceAlias);
+			Encoder.FlushBarriers();
+		}
+
+		Encoder.EmitConsumerBarrier(ProducerStages, MTL::StageAccelerationStructure, bResourceAlias);
+	}
+}
+
+template<typename TEnc>
+static void EndAccelerationStructureBatch(TEnc& Encoder, MTL::Stages ConsumerStages)
+{
+	if constexpr (TEnc::bIsMetal4)
+	{
+		const bool bResourceAlias = false;
+		Encoder.EmitProducerBarrier(MTL::StageAccelerationStructure, ConsumerStages, bResourceAlias);
+		Encoder.SetIntraPassBarrier(MTL::StageAccelerationStructure, ConsumerStages, bResourceAlias);
+	}
+}
+
+template<typename TEnc>
 void TMetalRHICommandContext<TEnc>::RHIBuildAccelerationStructures(TConstArrayView<FRayTracingSceneBuildParams> Params)
 {
+	if (Params.IsEmpty())
+	{
+		return;
+	}
+
+	const MTL::Stages InputProducerStages = MTL::StageDispatch | MTL::StageBlit | MTL::StageAccelerationStructure;
+	BeginAccelerationStructureBatch(*this, Encoder, InputProducerStages);
+
 	for (const FRayTracingSceneBuildParams& SceneBuildParams : Params)
 	{
 		FMetalRayTracingScene* const Scene = ResourceCast(SceneBuildParams.Scene);
@@ -2699,11 +2672,19 @@ void TMetalRHICommandContext<TEnc>::RHIBuildAccelerationStructures(TConstArrayVi
 			HitGroupContributionsBuffer, SceneBuildParams.HitGroupContributionsBufferOffset,
 			SceneBuildParams.NumInstances);
 	}
+
+	const MTL::Stages ConsumerStages = MTL::StageDispatch | MTL::StageAccelerationStructure;
+	EndAccelerationStructureBatch(Encoder, ConsumerStages);
 }
 
 template<typename TEnc>
 void TMetalRHICommandContext<TEnc>::RHIBuildAccelerationStructures(TConstArrayView<FRayTracingGeometryBuildParams> Params, const FRHIBufferRange& ScratchBufferRange)
 {
+	if (Params.IsEmpty())
+	{
+		return;
+	}
+
 	checkf(ScratchBufferRange.Buffer != nullptr, TEXT("BuildAccelerationStructures requires valid scratch buffer"));
 
 	// Update geometry vertex buffers
@@ -2754,7 +2735,8 @@ void TMetalRHICommandContext<TEnc>::RHIBuildAccelerationStructures(TConstArrayVi
 	TArray<FGeometryBuildData, TInlineAllocator<32>> GeometryToRefit;
 	GeometryToBuild.Reserve(Params.Num());
 	GeometryToRefit.Reserve(Params.Num());
-	
+
+	bool bHasCompactedSizeWrites = false;
 	for (const FRayTracingGeometryBuildParams& P : Params)
 	{
 		FMetalRayTracingGeometry* const Geometry = ResourceCast(P.Geometry.GetReference());
@@ -2794,22 +2776,43 @@ void TMetalRHICommandContext<TEnc>::RHIBuildAccelerationStructures(TConstArrayVi
 			GeometryToRefit.Add({Geometry, SourceGeometry, ScratchBufferOffset});
 		}
 
+		if (P.CompactedSizeOutputBuffer != nullptr)
+		{
+			bHasCompactedSizeWrites = true;
+		}
+
 		ScratchBufferOffset = Align(ScratchBufferOffset + ScratchBufferRequiredSize, ScratchAlignment);
 	}
 
 	FMetalBufferPtr ScratchBufferRes = ScratchBuffer->GetCurrentBuffer();
 	check(ScratchBufferRes);
 
+	const uint32 ScratchBaseOffset = static_cast<uint32>(ScratchBufferRes->GetOffset());
+	const MTL::Stages InputProducerStages = bHasCompactedSizeWrites
+		? MTL::StageAll
+		: (MTL::StageDispatch | MTL::StageBlit | MTL::StageAccelerationStructure);
+	BeginAccelerationStructureBatch(*this, Encoder, InputProducerStages);
+
 	for (FGeometryBuildData& BuildRequest : GeometryToBuild)
 	{
 		FMetalRayTracingGeometry* Geometry = BuildRequest.Geometry;
 
-		BuildAccelerationStructure(Geometry, ScratchBufferRes, BuildRequest.Offset);
+		BuildAccelerationStructure(Geometry, ScratchBufferRes, ScratchBaseOffset + BuildRequest.Offset);
 	}
 
 	for (FGeometryBuildData& RefitRequest : GeometryToRefit)
 	{
-		RefitAccelerationStructure(RefitRequest.Geometry, RefitRequest.SourceGeometry, ScratchBufferRes->GetMTLBuffer(), RefitRequest.Offset);
+		RefitAccelerationStructure(RefitRequest.Geometry, RefitRequest.SourceGeometry, ScratchBufferRes->GetMTLBuffer(), ScratchBaseOffset + RefitRequest.Offset);
+	}
+
+	if constexpr (TEnc::bIsMetal4)
+	{
+		if (bHasCompactedSizeWrites)
+		{
+			const bool bResourceAlias = false;
+			Encoder.SetIntraPassBarrier(MTL::StageAccelerationStructure, MTL::StageAccelerationStructure, bResourceAlias);
+			Encoder.FlushBarriers();
+		}
 	}
 
 	for (const FRayTracingGeometryBuildParams& P : Params)
@@ -2829,12 +2832,24 @@ void TMetalRHICommandContext<TEnc>::RHIBuildAccelerationStructures(TConstArrayVi
 
 		Geometry->SetupHitGroupSystemParameters();
 	}
+
+	const MTL::Stages ConsumerStages = bHasCompactedSizeWrites
+		? MTL::StageAll
+		: (MTL::StageDispatch | MTL::StageAccelerationStructure);
+	EndAccelerationStructureBatch(Encoder, ConsumerStages);
 }
 
 template<typename TEnc>
 void TMetalRHICommandContext<TEnc>::RHICopyAccelerationStructures(TConstArrayView<FRHIRayTracingAccelerationStructureCopyParams> Params)
 {
+	if (Params.IsEmpty())
+	{
+		return;
+	}
+
 	MTL_SCOPED_AUTORELEASE_POOL;
+
+	BeginAccelerationStructureBatch(*this, Encoder, MTL::StageAccelerationStructure);
 
 	for (const FRHIRayTracingAccelerationStructureCopyParams& P : Params)
 	{
@@ -2855,29 +2870,15 @@ void TMetalRHICommandContext<TEnc>::RHICopyAccelerationStructures(TConstArrayVie
 		}
 		else
 		{
-			if (!Encoder.GetCommandBuffer())
-			{
-				StartCommandBuffer();
-				check(Encoder.GetCommandBuffer());
-			}
-
-			if (!Encoder.IsAccelerationStructureCommandEncoderActive())
-			{
-				StateCache.ClearPreviousComputeState();
-				if (Encoder.IsAnyCommandEncoderActive())
-				{
-					Encoder.EndEncoding();
-				}
-
-				Encoder.BeginAccelerationStructureCommandEncoding();
-			}
-
 			Encoder.CopyAccelerationStructure(SrcBLAS.get(), DstBLAS.get());
 		}
 
 		// The copy replaces a build of Dst: set up its hit group parameters like RHIBuildAccelerationStructures does
 		Dst->SetupHitGroupSystemParameters();
 	}
+
+	const MTL::Stages ConsumerStages = MTL::StageDispatch | MTL::StageAccelerationStructure;
+	EndAccelerationStructureBatch(Encoder, ConsumerStages);
 }
 
 bool FMetalDynamicRHI::RHIAllowsRayTracingGeometryCompaction(const FRayTracingGeometryInitializer& Initializer)
@@ -3123,18 +3124,18 @@ void TMetalRHICommandContext<TEnc>::DispatchRays(
 		StateCache.FlushUsedResources<EMetalShaderStages::Compute, MTL::FunctionTypeKernel>(&Encoder);
 	}
 
-	Encoder.CommitArgumentTables();
-
-	// MTL4: the indirect dispatch reads ArgBuffer (threadgroup count) and the blit-written
-	// DispatchRayArgs (ray-grid dims) on this same reused compute encoder. Gate the dispatch against
-	// both the prior args-CS dispatch and the blit.
-	if (ArgBuffer != nullptr && TEnc::bIsMetal4)
+	if constexpr (TEnc::bIsMetal4)
 	{
-		Encoder.SetIntraPassBarrier(MTL::StageDispatch | MTL::StageBlit, MTL::StageDispatch, /*bResourceAlias=*/false);
+		if (ArgBuffer != nullptr)
+		{
+			const bool bResourceAlias = false;
+			Encoder.SetIntraPassBarrier(MTL::StageDispatch | MTL::StageBlit, MTL::StageDispatch, bResourceAlias);
+		}
 	}
 
-	// Emit transition-staged intra barriers (e.g. TLAS BVHWrite->BVHRead) on both dispatch paths (no-op on Metal 3).
 	Encoder.FlushBarriers();
+
+	Encoder.CommitArgumentTables();
 
 	if (ArgBuffer != nullptr)
 	{

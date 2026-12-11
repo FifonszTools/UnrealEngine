@@ -18,13 +18,22 @@
 
 //------------------------------------------------------------------------------
 
-/**
- * Maps ERHIAccess flags to Metal pipeline stages for precise barrier synchronization.
- *
- * @param Access The RHI access flags to map
- * @return MTL::Stages bitmask representing the Metal pipeline stages
- */
-static MTL::Stages GetMetalStagesForAccess(ERHIAccess Access)
+static const FRHIBuffer* GetTransitionBuffer(const FRHITransitionInfo& Info)
+{
+	if (Info.Type == FRHITransitionInfo::EType::Buffer)
+	{
+		return Info.Buffer;
+	}
+
+	if (Info.Type == FRHITransitionInfo::EType::UAV && Info.UAV && Info.UAV->IsBuffer())
+	{
+		return Info.UAV->GetBuffer();
+	}
+
+	return nullptr;
+}
+
+static MTL::Stages GetMetalStagesForAccess(ERHIAccess Access, const FRHITransitionInfo& Info)
 {
 	MTL::Stages Stages = 0;
 
@@ -83,11 +92,18 @@ static MTL::Stages GetMetalStagesForAccess(ERHIAccess Access)
 		Stages |= MTL::StageAccelerationStructure;
 	}
 
-	// AS reads happen on the ray-tracing dispatch (RGS traversal) and on a TLAS build reading its
-	// BLASes.
 	if (EnumHasAnyFlags(Access, ERHIAccess::BVHRead))
 	{
 		Stages |= MTL::StageDispatch | MTL::StageAccelerationStructure;
+	}
+
+	if (EnumHasAnyFlags(Access, ERHIAccess::UAVCompute))
+	{
+		const FRHIBuffer* Buffer = GetTransitionBuffer(Info);
+		if (Buffer && EnumHasAllFlags(Buffer->GetUsage(), EBufferUsageFlags::RayTracingScratch))
+		{
+			Stages |= MTL::StageAccelerationStructure;
+		}
 	}
 #endif
 
@@ -141,8 +157,7 @@ FMetalTransitionData::FMetalTransitionData(ERHIPipeline                         
 	{
 		for (const FRHITransitionInfo& Info : Infos)
 		{
-			const FRHIBuffer* Buffer = Info.Type == FRHITransitionInfo::EType::Buffer ? Info.Buffer
-				: (Info.Type == FRHITransitionInfo::EType::UAV && Info.UAV && Info.UAV->IsBuffer()) ? Info.UAV->GetBuffer() : nullptr;
+			const FRHIBuffer* Buffer = GetTransitionBuffer(Info);
 			if (Buffer && EnumHasAnyFlags(Buffer->GetUsage(), EBufferUsageFlags::ReservedResource))
 			{
 				bHasReservedBuffer = true;
@@ -186,13 +201,12 @@ bool FMetalTransitionData::ComputeStages(IRHIComputeContext& Context, bool bIsMe
 			continue;
 		}
 
-		// On Metal 4 the first-use barrier orders memory leaving Discard against all prior work, so it
-		// doesn't widen the source stages of the transition's other state changes.
 		if (!(bIsMetal4 && Info.AccessBefore == ERHIAccess::Discard))
 		{
-			OutSrcStages |= GetMetalStagesForAccess(State.AccessBefore);
+			OutSrcStages |= GetMetalStagesForAccess(State.AccessBefore, Info);
 		}
-		OutDstStages |= GetMetalStagesForAccess(State.AccessAfter);
+
+		OutDstStages |= GetMetalStagesForAccess(State.AccessAfter, Info);
 		bHasStageWork = true;
 
 		checkSlow(Info.Type == FRHITransitionInfo::EType::Texture ||
@@ -239,8 +253,8 @@ void FMetalTransitionData::GetBeginProducerStages(MTL::Stages& InOutAfterStages,
 			continue;
 		}
 
-		InOutAfterStages  |= GetMetalStagesForAccess(Info.AccessBefore);
-		InOutBeforeStages |= GetMetalStagesForAccess(Info.AccessAfter);
+		InOutAfterStages  |= GetMetalStagesForAccess(Info.AccessBefore, Info);
+		InOutBeforeStages |= GetMetalStagesForAccess(Info.AccessAfter, Info);
 	}
 }
 

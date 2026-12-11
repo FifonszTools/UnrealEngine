@@ -383,17 +383,12 @@ private:
 	void WriteEncoderBeginAnchor();
 	void WriteEncoderEndAnchor();
 	void CloseParkedRenderEncoder();
-	// Flushes transition barriers only, so acceleration structure operations leave the compacted size reader barrier pending.
-	void FlushTransitionBarriers(bool bResetAfterFlush = true);
 	MTL4ComputeCommandEncoderPtr ComputeCommandEncoder = nullptr;
 
 	// Per-stage argument tables. Indexed by uint32(FunctionType). 
 	MTL4ArgumentTablePtr ArgumentTables[int(MTL::FunctionTypeObject) + 1];
 
 	FMetal4BarrierData IntraPassBarrier;
-
-	bool bHasUnorderedAccelerationStructureWrite = false;
-	bool bHasPendingCompactedSizeWrites = false;
 
 	// Consumer-barrier requests that arrived between encoders. EndResourceTransitions runs in the
 	// producer's epilogue, after EndEncoding() but before the next encoder begins
