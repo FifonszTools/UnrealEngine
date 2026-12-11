@@ -646,7 +646,7 @@ void UMaterialInterface::PostLoadDefaultMaterials()
 	// in the order material domains are defined. Surface -> deferred decal -> etc.
 	static bool bPostLoaded = false;
 	static TSet<UMaterialInterface*> OnStack;
-	if (!bPostLoaded)
+	if (!bPostLoaded && OnStack.IsEmpty())
 	{
 		check(IsInGameThread());
 		bPostLoaded = true;
@@ -669,7 +669,14 @@ void UMaterialInterface::PostLoadDefaultMaterials()
 				UMaterial* Material = TryResolveDefaultMaterial(Domain);
 				if (OnStack.Contains(Material))
 				{
-					// We obviously can't sync load ourselves while we're in our own postload function
+					// We obviously can't sync load ourselves while we're in our own postload function.
+					// Our own domain is left to the completion delegate from InitDefaultMaterials, which only runs once this
+					// package completes. Another material can post load before that happens, for example when a
+					// ConstructorHelpers load during ProcessNewlyLoadedUObjects flushes the default materials, so leave this
+					// pass available: the next material to post load resolves the domain synchronously through
+					// GetDefaultMaterial instead of asserting in AssertDefaultMaterialsPostLoaded. Re-entry while this pass
+					// is still running stays blocked through OnStack.
+					bPostLoaded = false;
 					continue;
 				}
 
