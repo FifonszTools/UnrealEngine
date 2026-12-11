@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "GaussianSplatComponent.h"
+#include "GaussianSplatEditSession.h"
 #include "Modules/ModuleManager.h"
 
 #include "GaussianSplatRenderer.h"
@@ -82,6 +83,14 @@ void UGaussianSplatComponent::PostEditChangeProperty(FPropertyChangedEvent& Prop
 	}
 
 	Super::PostEditChangeProperty(PropertyChangedEvent);
+}
+#endif
+
+#if WITH_EDITORONLY_DATA
+void UGaussianSplatComponent::SetEditSession(UGaussianSplatEditSession* InEditSession)
+{
+	EditSession = InEditSession;
+	MarkEditPreviewChanged();
 }
 #endif
 

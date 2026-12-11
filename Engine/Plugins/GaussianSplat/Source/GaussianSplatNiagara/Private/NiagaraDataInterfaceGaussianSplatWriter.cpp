@@ -483,39 +483,44 @@ static void InitInstanceConfig(const UNiagaraDataInterfaceGaussianSplatWriter& W
 	using namespace NDIGaussianSplatWriterLocal;
 
 	const UGaussianSplat* Asset = GetReaderAsset(Reader);
+	const FGaussianSplatFormat* AssetFormat = Asset ? Asset->GetRuntimeData<FGaussianSplatFormat>() : nullptr;
+	const bool bAssetHasSplats = AssetFormat && AssetFormat->GetNumSplats() > 0;
 
-	// Propagate the asset storage format if it exists, otherwise use quantized format
+	// Propagate the asset storage format if it has splats, otherwise use quantized format
 	const FGaussianSplatFormatQuantized* FormatQuantized = Asset ? Asset->GetRuntimeData<FGaussianSplatFormatQuantized>() : nullptr;
-	const bool bQuantized = (Asset == nullptr) || (FormatQuantized != nullptr);
+	const bool bQuantized = !bAssetHasSplats || (FormatQuantized != nullptr);
 	const int32 SHDegree = Writer.SHDegree.Get(Asset ? Reader->GetSHDegree() : 0);
 	Config.SetLayout(bQuantized, FMath::Clamp(SHDegree, 0, GaussianSplatCommon::MaxSupportedSHDegree));
 	Config.SHCoordinateSpace = Writer.SHCoordinateSpace.Get(Asset ? Asset->GetSHCoordinateSpace() : EGaussianSplatCoordinateSpace::LH_FRU);
-	Config.NumSplats = FMath::Clamp(Writer.NumSplats.Get(Asset ? Asset->GetNumSplats() : 0), 0, FMath::Max(GMaxNumSplats, 0));
+	const int32 NumSplats = Writer.NumSplats.IsSet() ? Writer.NumSplats.GetValue() : (Asset ? Asset->GetNumFinestLODSplats() : 0);
+	Config.NumSplats = FMath::Clamp(NumSplats, 0, FMath::Max(GMaxNumSplats, 0));
 
 	if (bQuantized)
 	{
+		// An empty asset has zero quantization ranges, so use the defaults instead
+		const FGaussianSplatFormatQuantized* AssetRanges = bAssetHasSplats ? FormatQuantized : nullptr;
 		const bool bQuantizationOverrideIsSet = Writer.MaxScale.IsSet() || Writer.MaxSHCoefficient.IsSet();
-		if (FormatQuantized && !bQuantizationOverrideIsSet)
+		if (AssetRanges && !bQuantizationOverrideIsSet)
 		{
-			Config.ScaleScale = FormatQuantized->ScaleScaleBias[0];
-			Config.ScaleBias = FormatQuantized->ScaleScaleBias[1];
-			Config.ColorScale = FormatQuantized->ColorScaleBias[0];
-			Config.ColorBias = FormatQuantized->ColorScaleBias[1];
-			Config.SHScale = FormatQuantized->SHScaleBias[0];
-			Config.SHBias = FormatQuantized->SHScaleBias[1];
+			Config.ScaleScale = AssetRanges->ScaleScaleBias[0];
+			Config.ScaleBias = AssetRanges->ScaleScaleBias[1];
+			Config.ColorScale = AssetRanges->ColorScaleBias[0];
+			Config.ColorBias = AssetRanges->ColorScaleBias[1];
+			Config.SHScale = AssetRanges->SHScaleBias[0];
+			Config.SHBias = AssetRanges->SHScaleBias[1];
 			return;
 		}
 
 		float MaxScale = 100.0f;
 		float MaxSHCoefficient = 2.0f;
-		if (FormatQuantized)
+		if (AssetRanges)
 		{
 			// Inverts FInstanceConfig::SetQuantizationRanges.
-			const FVector3f LogMax = FormatQuantized->ScaleScaleBias[1] + FormatQuantized->ScaleScaleBias[0] * FVector3f(2047.0f, 2047.0f, 1023.0f);
+			const FVector3f LogMax = AssetRanges->ScaleScaleBias[1] + AssetRanges->ScaleScaleBias[0] * FVector3f(2047.0f, 2047.0f, 1023.0f);
 			MaxScale = FMath::Exp(LogMax.GetMax());
 
-			const FVector3f SHMin = FormatQuantized->SHScaleBias[1];
-			const FVector3f SHMax = SHMin + FormatQuantized->SHScaleBias[0] * 255.0f;
+			const FVector3f SHMin = AssetRanges->SHScaleBias[1];
+			const FVector3f SHMax = SHMin + AssetRanges->SHScaleBias[0] * 255.0f;
 			MaxSHCoefficient = FMath::Max(SHMin.GetAbsMax(), SHMax.GetAbsMax());
 		}
 		Config.SetQuantizationRanges(Writer.MaxScale.Get(MaxScale), Writer.MaxSHCoefficient.Get(MaxSHCoefficient));

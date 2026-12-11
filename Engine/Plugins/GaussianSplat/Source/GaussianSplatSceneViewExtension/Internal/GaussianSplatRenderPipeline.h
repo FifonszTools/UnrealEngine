@@ -36,6 +36,20 @@ public:
 	TRefCountPtr<FRDGPooledBuffer> ClusterBuffer; // set on render thread in RegisterComponent
 	uint32 NumClusters = 0;
 
+#if WITH_EDITORONLY_DATA
+	// FGaussianSplatEditMask per 64 editor splats; editor splat N is resident splat EditPreviewSplatOffset + N.
+	// Null when no splat is selected or hidden, which draws with the production shaders.
+	TRefCountPtr<FRDGPooledBuffer> EditPreviewBuffer;
+	uint32 EditPreviewSplatOffset = 0;
+	uint32 NumEditPreviewSplats = 0;
+
+	// Resident LOD level to draw exclusively; INDEX_NONE uses the normal LOD selection.
+	int32 ForcedLOD = INDEX_NONE;
+
+	// Blended over selected splats; alpha is the blend weight.
+	FLinearColor SelectionColor = FLinearColor::Transparent;
+#endif
+
 	FVector3f ScaleScale	= FVector3f::One();
 	FVector3f ScaleBias		= FVector3f::Zero();
 	FVector3f SHScale		= FVector3f::One();

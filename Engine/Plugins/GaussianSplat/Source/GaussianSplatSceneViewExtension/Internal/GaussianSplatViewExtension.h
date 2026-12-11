@@ -58,6 +58,10 @@ protected:
 	void Render(FRDGBuilder& GraphBuilder, const FSceneView& View, const FScreenPassRenderTarget& Output, FRDGTexture* SceneDepthTexture, FRDGTexture* SceneVelocityTexture);
 
 private:
+#if WITH_EDITORONLY_DATA
+	void UpdateEditPreview(const UGaussianSplatComponent& Component, uint32 UniqueID);
+#endif
+
 	TArray<const UGaussianSplatComponent*> RegisteredComponents;
 	TSortedSet<uint32> Components_GameThread;
 	TSortedMap<uint32, TUniquePtr<FGaussianSplatRenderProxy>> RenderProxy_RenderThread;

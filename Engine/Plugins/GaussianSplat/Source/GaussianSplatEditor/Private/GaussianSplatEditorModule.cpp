@@ -3,16 +3,16 @@
 
 #include "GaussianSplatEditorModule.h"
 
-#include "EditorModeRegistry.h"
-#include "GaussianSplatEditorEdMode.h"
+#include "GaussianSplatEditorCommands.h"
+#include "GaussianSplatEditorStyle.h"
 #include "Interfaces/IPluginManager.h"
-#include "UObject/UObjectBase.h"
 
 #define LOCTEXT_NAMESPACE "GaussianSplatEditorModule"
 
 void FGaussianSplatEditorModule::StartupModule()
 {
-	FEditorModeRegistry::Get().RegisterMode<FGaussianSplatEditorEdMode>(FGaussianSplatEditorEdMode::Id);
+	FGaussianSplatEditorStyle::Initialize();
+	FGaussianSplatEditorCommands::Register();
 
 	if (IPluginManager::Get().FindEnabledPlugin(TEXT("Niagara")))
 	{
@@ -22,10 +22,8 @@ void FGaussianSplatEditorModule::StartupModule()
 
 void FGaussianSplatEditorModule::ShutdownModule()
 {
-	if (UObjectInitialized())
-	{
-		FEditorModeRegistry::Get().UnregisterMode(FGaussianSplatEditorEdMode::Id);
-	}
+	FGaussianSplatEditorCommands::Unregister();
+	FGaussianSplatEditorStyle::Shutdown();
 }
 
 #undef LOCTEXT_NAMESPACE

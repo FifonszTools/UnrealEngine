@@ -19,6 +19,12 @@
 #include "GaussianSplatSubsystem.h"
 #include "Engine/World.h"
 #include "Containers/SortedMap.h"
+#include "RenderGraphUtils.h"
+
+#if WITH_EDITORONLY_DATA
+#include "GaussianSplatEditMasks.h"
+#include "GaussianSplatEditSession.h"
+#endif
 
 #define INVALID_ID 0xFFFFFFFF
 
@@ -34,6 +40,32 @@ namespace
 	{
 		return IsValid(Component->Asset) ? Component->GetUniqueID() : INVALID_ID;
 	}
+
+#if WITH_EDITORONLY_DATA
+	static_assert(sizeof(FGaussianSplatEditMask) == 2 * sizeof(FUintVector2), "Edit masks are read as two uint2 by the shaders");
+
+	void UpdateEditPreviewBuffer(FRHICommandListBase& RHICmdList, FGaussianSplatRenderProxy& Proxy, TConstArrayView<FGaussianSplatEditMask> Mask, uint32 NumEditorSplats)
+	{
+		Proxy.EditPreviewBuffer = nullptr;
+		Proxy.EditPreviewSplatOffset = 0;
+		Proxy.NumEditPreviewSplats = 0;
+
+		if (Mask.IsEmpty() || Proxy.GetFinestLODLevel() != 0 || int64(NumEditorSplats) != int64(Proxy.GetNumSplats(0)))
+		{
+			return;
+		}
+
+		// A new buffer each time, since the previous one may still be read by frames in flight
+		const uint64 BufferSize = Mask.NumBytes();
+		Proxy.EditPreviewBuffer = AllocatePooledBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(FGaussianSplatEditMask), uint32(Mask.Num())), TEXT("GaussianSplat.EditPreview"));
+		void* UploadMemory = RHICmdList.LockBuffer(Proxy.EditPreviewBuffer->GetRHI(), 0, BufferSize, RLM_WriteOnly);
+		FMemory::Memcpy(UploadMemory, Mask.GetData(), BufferSize);
+		RHICmdList.UnlockBuffer(Proxy.EditPreviewBuffer->GetRHI());
+
+		Proxy.EditPreviewSplatOffset = Proxy.FinestResidentSplatOffset;
+		Proxy.NumEditPreviewSplats = NumEditorSplats;
+	}
+#endif
 }
 
 FGaussianSplatViewExtension::FGaussianSplatViewExtension(const FAutoRegister& AutoRegister, UWorld* InWorld)
@@ -108,6 +140,15 @@ void FGaussianSplatViewExtension::SetupViewFamily(FSceneViewFamily& InViewFamily
 			const float OpacityScale = Component->OpacityScale;
 			float InverseToneCurveStrength = Component->bInvertToneCurve ? Component->InverseToneCurveStrength : 0.0f;
 			bool bInvertExpandGamutLUT = Component->bInvertExpandGamut;
+#if WITH_EDITORONLY_DATA
+			int32 ForcedLOD = INDEX_NONE;
+			FLinearColor SelectionColor = FLinearColor::Transparent;
+			if (const UGaussianSplatEditSession* EditSession = Component->GetEditSession())
+			{
+				ForcedLOD = EditSession->IsForcingFinestLOD() ? 0 : INDEX_NONE;
+				SelectionColor = EditSession->GetSelectionColor();
+			}
+#endif
 
 			ENQUEUE_RENDER_COMMAND(FCreateGaussianSplatRenderProxy)(
 				[
@@ -120,6 +161,10 @@ void FGaussianSplatViewExtension::SetupViewFamily(FSceneViewFamily& InViewFamily
 					OpacityScale,
 					InverseToneCurveStrength,
 					bInvertExpandGamutLUT
+#if WITH_EDITORONLY_DATA
+					, ForcedLOD
+					, SelectionColor
+#endif
 				](FRHICommandList& RHICmdList)
 				{
 					TSharedPtr<FGaussianSplatViewExtension> This = StaticCastWeakPtr<FGaussianSplatViewExtension>(WeakThis).Pin();
@@ -134,13 +179,57 @@ void FGaussianSplatViewExtension::SetupViewFamily(FSceneViewFamily& InViewFamily
 							(*Proxy)->OpacityScale = OpacityScale;
 							(*Proxy)->InverseToneCurveStrength = InverseToneCurveStrength;
 							(*Proxy)->bInvertExpandGamutLUT = bInvertExpandGamutLUT;
+#if WITH_EDITORONLY_DATA
+							(*Proxy)->ForcedLOD = ForcedLOD;
+							(*Proxy)->SelectionColor = SelectionColor;
+#endif
 						}
 					}
 				}
 			);
+
+#if WITH_EDITORONLY_DATA
+			if (Component->ConsumeEditPreviewChanged())
+			{
+				UpdateEditPreview(*Component, UniqueID);
+			}
+#endif
 		}
 	}
 }
+
+#if WITH_EDITORONLY_DATA
+void FGaussianSplatViewExtension::UpdateEditPreview(const UGaussianSplatComponent& Component, uint32 UniqueID)
+{
+	const UGaussianSplatEditSession* EditSession = Component.GetEditSession();
+
+	TArray<FGaussianSplatEditMask> Masks;
+	uint32 NumEditorSplats = 0;
+	if (EditSession && EditSession->GetSourcePreview() && EditSession->GetSourcePreview() == Component.Asset)
+	{
+		GaussianSplat::EditMasks::BuildEditMask(*EditSession, Masks);
+		NumEditorSplats = uint32(EditSession->GetSourcePreview()->GetNumSplats());
+	}
+
+	ENQUEUE_RENDER_COMMAND(FUpdateGaussianSplatEditPreview)(
+		[
+			WeakThis = AsWeak(),
+			UniqueID,
+			Masks = MoveTemp(Masks),
+			NumEditorSplats
+		](FRHICommandList& RHICmdList)
+		{
+			if (TSharedPtr<FGaussianSplatViewExtension> This = StaticCastWeakPtr<FGaussianSplatViewExtension>(WeakThis).Pin())
+			{
+				if (TUniquePtr<FGaussianSplatRenderProxy>* Proxy = This->RenderProxy_RenderThread.Find(UniqueID))
+				{
+					UpdateEditPreviewBuffer(RHICmdList, **Proxy, Masks, NumEditorSplats);
+				}
+			}
+		}
+	);
+}
+#endif
 
 void FGaussianSplatViewExtension::SubscribeToPostProcessingPass(EPostProcessingPass PassId, const FSceneView& View, FAfterPassCallbackDelegateArray& InOutPassCallbacks, bool bIsPassEnabled)
 {
@@ -325,6 +414,10 @@ void FGaussianSplatViewExtension::RegisterComponent(const UGaussianSplatComponen
 				}
 			}
 		);
+
+#if WITH_EDITORONLY_DATA
+		Component->MarkEditPreviewChanged();
+#endif
 	}
 }
 

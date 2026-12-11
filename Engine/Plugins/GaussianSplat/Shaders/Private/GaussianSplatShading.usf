@@ -73,6 +73,37 @@ float OpacityScale;
 float OpacityThreshold;
 float CovarianceScale;
 
+#if GAUSSIAN_SPLAT_EDIT_PREVIEW
+// Matches FGaussianSplatEditMask; each mask is (low, high) words, bit N of entry W is editor splat W * 64 + N
+struct FGaussianSplatEditMask
+{
+	uint2 WorkingHidden;
+	uint2 Selected;
+};
+
+// One per 64 editor splats; editor splat N is resident splat EditPreviewSplatOffset + N
+uint EditPreviewSplatOffset;
+uint NumEditPreviewSplats;
+StructuredBuffer<FGaussianSplatEditMask> EditPreviewBuffer;
+float4 SelectionColor;
+
+bool TestMaskBit(uint2 Mask, uint Bit)
+{
+	return Bit < 64u && ((Bit < 32u ? Mask.x >> Bit : Mask.y >> (Bit - 32u)) & 1u) != 0u;
+}
+
+// Returns the tint for bit EditBit of EditMask; alpha 0 leaves it untinted.
+float4 GetEditTint(FGaussianSplatEditMask EditMask, uint EditBit)
+{
+	return TestMaskBit(EditMask.Selected, EditBit) ? SelectionColor : float4(0.0f, 0.0f, 0.0f, 0.0f);
+}
+
+float3 ApplyEditTint(float3 Color, float4 TintColor, float OneOverPreExposure)
+{
+	return lerp(Color, min(TintColor.rgb * OneOverPreExposure, MaxHalfFloat), TintColor.a);
+}
+#endif
+
 // Output
 RWStructuredBuffer<FPackedShadedGaussianSplatData> RWShadedGaussianSplatBuffer;
 RWBuffer<uint> RWSplatCount;
@@ -365,6 +396,17 @@ void MainCS(
 			FGaussianSplatData SplatData = UnpackGaussianSplatData(SplatDataIndex, Cluster);
 			float Opacity = saturate(SplatData.Opacity * OpacityScale);
 			bVisible = Opacity >= OpacityThreshold;
+#if GAUSSIAN_SPLAT_EDIT_PREVIEW
+			// Splats outside LOD0 have no edit state
+			const uint EditorSplatIndex = SplatDataIndex - EditPreviewSplatOffset;
+			FGaussianSplatEditMask EditMask = (FGaussianSplatEditMask)0;
+			if (SplatDataIndex >= EditPreviewSplatOffset && EditorSplatIndex < NumEditPreviewSplats)
+			{
+				EditMask = EditPreviewBuffer[EditorSplatIndex >> 6u];
+			}
+			const uint EditBit = EditorSplatIndex & 63u;
+			bVisible = bVisible && !TestMaskBit(EditMask.WorkingHidden, EditBit);
+#endif
 			if (BufferFormat == 0)
 			{
 				bVisible &= any(SplatData.Scale != 0.0f);
@@ -385,6 +427,13 @@ void MainCS(
 					float3 WorldCameraDir = GetCameraVectorFromWorldPosition(SplatData.Position);
 					float3 LocalCameraDir = normalize(mul(float4(WorldCameraDir, 0.0), WorldToLocal).xyz);
 					ShadedSplatData.Color = float4(CalculateColor(SplatDataIndex, LocalCameraDir), Opacity);
+#if GAUSSIAN_SPLAT_EDIT_PREVIEW
+					const float4 EditTint = GetEditTint(EditMask, EditBit);
+					if (EditTint.a > 0.0f)
+					{
+						ShadedSplatData.Color.rgb = ApplyEditTint(ShadedSplatData.Color.rgb, EditTint, ResolvedView.OneOverPreExposure);
+					}
+#endif
 				}
 			}
 		}

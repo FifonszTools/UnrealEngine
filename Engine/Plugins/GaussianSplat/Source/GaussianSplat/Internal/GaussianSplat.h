@@ -20,6 +20,11 @@ class FGaussianSplatRenderResource;
 class UAssetImportData;
 class UAssetUserData;
 
+namespace GaussianSplatPrivate
+{
+	class FHiddenSplatMaskChange;
+}
+
 namespace GaussianSplat
 {
 	UE_API bool IsEnabled();
@@ -47,6 +52,7 @@ public:
 #endif
 #if WITH_EDITOR
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+	virtual void PostEditUndo() override;
 #endif
 	virtual void BeginDestroy() override;
 	virtual bool IsReadyForFinishDestroy() override;
@@ -66,6 +72,8 @@ public:
 	UE_API uint64 GetRuntimeMemoryUsage() const;
 
 	int32 GetNumSplats() const { return NumSplats; }
+
+	UE_API int32 GetNumFinestLODSplats() const;
 
 	FBox3f GetBounds() const { return Bounds; }
 
@@ -112,6 +120,15 @@ public:
 	// Creates a transient copy for preview
 	UE_API UGaussianSplat* CreatePreview(int32 InMinLOD, int32 InSHDegree) const;
 
+	UE_API UGaussianSplat* CreateSourcePreview(int32 InSHDegree) const;
+	UE_API bool CanRenderSourcePreviewFinestLOD(int32 InSHDegree) const;
+	uint32 GetSourceDataRevision() const { return SourceDataRevision; }
+	const FGaussianSplatFormatFloat& GetEditorData() const { return EditorDataStruct.Get<FGaussianSplatFormatFloat>(); }
+	TConstArrayView<uint64> GetHiddenSplatMask() const { return HiddenSplatMask; }
+	bool HasHiddenSplats() const { return !HiddenSplatMask.IsEmpty(); }
+	UE_API int32 GetNumHiddenSplats() const;
+	UE_API void SetHiddenSplatMask(TArray<uint64>&& InMask);
+
 #if WITH_DEV_AUTOMATION_TESTS
 	/** Exposes the source-data cache key without exporting the private key builder. */
 	UE_API FString BuildDerivedDataKeyForAutomationTest() const;
@@ -125,17 +142,24 @@ private:
 	// Drops the render resource and waits for the release to complete
 	void ReleaseResourceAndWait();
 
-	// Builds the key to look up into the derived data cache
-	FString BuildDerivedDataKey() const;
+	// Builds the key to look up into the derived data cache with the specified hidden mask applied
+	FString BuildDerivedDataKey(TConstArrayView<uint64> InHiddenMask) const;
 
-	// Builds the derived data
-	void BuildDerivedData();
+	// Builds runtime data for this splat with the specified hidden mask applied */
+	FSharedStruct BuildRuntimeData(TConstArrayView<uint64> InHiddenMask) const;
+
+	// Reads the runtime data with InHiddenMask applied from the derived data cache, or builds and caches it on a miss
+	FSharedStruct CacheRuntimeData(TConstArrayView<uint64> InHiddenMask) const;
 
 	// Caches the derived data, it if exists otherwise builds it
 	void CacheDerivedData();
 
 	FGaussianSplatFormatFloat& GetEditorData() { return EditorDataStruct.Get<FGaussianSplatFormatFloat>(); }
-	const FGaussianSplatFormatFloat& GetEditorData() const { return EditorDataStruct.Get<FGaussianSplatFormatFloat>(); }
+
+	// Stores InMask and rebuilds the runtime data without recording undo or broadcasting GetOnDataChanged
+	void ApplyHiddenSplatMask(TArray<uint64> InMask);
+
+	friend class GaussianSplatPrivate::FHiddenSplatMaskChange;
 #endif
 
 private:
@@ -191,8 +215,15 @@ private:
 	UPROPERTY(EditAnywhere, Category = "Splat Data")
 	EGaussianSplatAggregation LODAggregation = EGaussianSplatAggregation::MomentPreserving;
 
+	 // Buffer that stores which splats are hidden, one bit per splat. Empty when no splat is hidden.
+	UPROPERTY()
+	TArray<uint64> HiddenSplatMask;
+
 	// Always FGaussianSplatFormatFloat and uses custom serialization for performance
 	FSharedStruct EditorDataStruct;
+
+	// Revision number for tracking changes to the splat excluding changes to the hidden splat mask
+	uint32 SourceDataRevision = 0;
 
 	bool bUpgradedOnLoad = false;
 #endif

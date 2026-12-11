@@ -20,9 +20,14 @@
 
 #if WITH_EDITORONLY_DATA
 #include "GaussianSplatDerivedData.h"
+#include "GaussianSplatEditMasks.h"
+#include "CoreGlobals.h"
 #include "DerivedDataCache.h"
 #include "HAL/PlatformTime.h"
 #include "Interfaces/ITargetPlatform.h"
+#include "Misc/Change.h"
+#include "Misc/ITransaction.h"
+#include "Misc/ScopedSlowTask.h"
 #endif
 
 // Key for the gaussian derived data
@@ -52,6 +57,74 @@ namespace GaussianSplatPrivate
 			}
 		}
 	};
+
+#if WITH_EDITORONLY_DATA
+	class FHiddenSplatMaskChange final : public FCommandChange
+	{
+	public:
+		FHiddenSplatMaskChange(TArray<uint64> InBefore, TArray<uint64> InAfter)
+			: Before(MoveTemp(InBefore))
+			, After(MoveTemp(InAfter))
+		{
+		}
+
+		virtual void Apply(UObject* Object) override
+		{
+			CastChecked<UGaussianSplat>(Object)->ApplyHiddenSplatMask(After);
+		}
+
+		virtual void Revert(UObject* Object) override
+		{
+			CastChecked<UGaussianSplat>(Object)->ApplyHiddenSplatMask(Before);
+		}
+
+		virtual FString ToString() const override
+		{
+			return TEXT("Gaussian Splat Hidden Mask Change");
+		}
+
+		virtual SIZE_T GetSize() const override
+		{
+			return Before.GetAllocatedSize() + After.GetAllocatedSize();
+		}
+
+	private:
+		TArray<uint64> Before;
+		TArray<uint64> After;
+	};
+
+	void CopyVisibleSplats(const FGaussianSplatFormatFloat& Source, TConstArrayView<uint64> HiddenMask, int32 SHDimension,
+		TArray<FGaussianSplatFormatFloat::FBaseData>& OutBaseData, TArray<FVector3f>& OutSHData)
+	{
+		using namespace GaussianSplat::EditMasks;
+
+		auto IsHidden = [HiddenMask](int32 SplatIndex)
+		{
+			const int32 MaskIndex = SplatIndex / int32(SplatsPerMask);
+			return MaskIndex < HiddenMask.Num() && ((HiddenMask[MaskIndex] >> (SplatIndex % SplatsPerMask)) & 1) != 0;
+		};
+
+		const int32 NumSplats = Source.BaseData.Num();
+		for (int32 SplatIndex = 0; SplatIndex < NumSplats; ++SplatIndex)
+		{
+			if (!IsHidden(SplatIndex))
+			{
+				OutBaseData.Add(Source.BaseData[SplatIndex]);
+				OutSHData.Append(Source.SHData.GetData() + int64(SplatIndex) * SHDimension, SHDimension);
+			}
+		}
+	}
+#endif
+	
+	int32 GetNumHiddenSplats(TConstArrayView<uint64> InHiddenMask)
+	{
+		int32 NumHidden = 0;
+		for (const uint64 Word : InHiddenMask)
+		{
+			NumHidden += FMath::CountBits64(Word);
+		}
+		return NumHidden;
+	}
 }
 
 void UGaussianSplat::PostInitProperties()
@@ -203,6 +276,7 @@ void UGaussianSplat::GetAssetRegistryTags(FAssetRegistryTagsContext Context) con
 	}
 
 	Context.AddTag(FAssetRegistryTag(TEXT("NumSplats"), FString::FromInt(GetNumSplats()), FAssetRegistryTag::TT_Numerical));
+	Context.AddTag(FAssetRegistryTag(TEXT("NumHiddenSplats"), FString::FromInt(GetNumHiddenSplats()), FAssetRegistryTag::TT_Numerical));
 	Context.AddTag(FAssetRegistryTag(TEXT("SHDegree"), FString::FromInt(GetSHDegree()), FAssetRegistryTag::TT_Numerical));
 	//Context.AddTag(FAssetRegistryTag(TEXT("MemoryUsage"), FString::FromInt(float(GetRawMemoryUsage()) / (1024.0f * 1024.0f)), FAssetRegistryTag::TT_Numerical));
 
@@ -235,6 +309,13 @@ void UGaussianSplat::PostEditChangeProperty(FPropertyChangedEvent& PropertyChang
 		CacheDerivedData();
 		GetOnDataChanged().Broadcast(this);
 	}
+}
+
+void UGaussianSplat::PostEditUndo()
+{
+	Super::PostEditUndo();
+
+	GetOnDataChanged().Broadcast(this);
 }
 #endif
 
@@ -316,6 +397,13 @@ uint64 UGaussianSplat::GetRuntimeMemoryUsage() const
 	return FormatData ? FormatData->CalculateMemoryUsage() : 0;
 }
 
+int32 UGaussianSplat::GetNumFinestLODSplats() const
+{
+	const FGaussianSplatFormat* RuntimeFormat = RuntimeDataStruct.GetPtr<FGaussianSplatFormat>();
+	TArray<FGaussianSplatFormat::FDataRange> LevelTable;
+	return RuntimeFormat && RuntimeFormat->BuildLevelTable(LevelTable) ? int32(LevelTable[0].SplatCount) : 0;
+}
+
 int32 UGaussianSplat::GetSHDimension() const
 {
 	return GaussianSplatCommon::GetSHDimension(SHDegree);
@@ -382,6 +470,8 @@ void UGaussianSplat::SetData(FGaussianSplatBuilder& InBuilder)
 		EditorData.SHDegree = 0;
 	}
 
+	HiddenSplatMask.Empty();
+
 	CacheDerivedData();
 
 	GetOnDataChanged().Broadcast(this);
@@ -399,6 +489,58 @@ void UGaussianSplat::SetUseQuantizedFormat(bool bValue)
 	ReleaseResourceAndWait();
 	CacheDerivedData();
 	GetOnDataChanged().Broadcast(this);
+}
+
+void UGaussianSplat::SetHiddenSplatMask(TArray<uint64>&& InMask)
+{
+	using namespace GaussianSplat::EditMasks;
+
+	const int32 NumMask = FMath::DivideAndRoundUp(FMath::Max(NumSplats, 0), int32(SplatsPerMask));
+	InMask.SetNumZeroed(NumMask);
+	if (NumMask > 0)
+	{
+		const uint32 SplatsInLastMask = uint32(NumSplats) - uint32(NumMask - 1) * SplatsPerMask;
+		InMask.Last() &= CreateBitMask(SplatsInLastMask);
+	}
+
+	// If the mask is entirely zero, then empty it, indicating that there is no active mask
+	if (!InMask.ContainsByPredicate([](uint64 Mask) { return Mask != 0; }))
+	{
+		InMask.Empty();
+	}
+
+	// Skip applying the new mask if it is identical to the current mask
+	if (InMask == HiddenSplatMask)
+	{
+		return;
+	}
+
+	if (GUndo)
+	{
+		GUndo->StoreUndo(this, MakeUnique<GaussianSplatPrivate::FHiddenSplatMaskChange>(HiddenSplatMask, InMask));
+	}
+
+	ApplyHiddenSplatMask(MoveTemp(InMask));
+	GetOnDataChanged().Broadcast(this);
+}
+
+void UGaussianSplat::ApplyHiddenSplatMask(TArray<uint64> InMask)
+{
+	FScopedSlowTask SlowTask(1.0f, NSLOCTEXT("GaussianSplat", "RebuildingSplats", "Rebuilding splat data..."));
+	SlowTask.MakeDialog();
+	SlowTask.EnterProgressFrame();
+
+	MarkPackageDirty();
+	ReleaseResourceAndWait();
+
+	HiddenSplatMask = MoveTemp(InMask);
+	Bounds = GaussianSplat::CalculateSplatBounds(GetEditorData().BaseData, HiddenSplatMask);
+	RuntimeDataStruct = CacheRuntimeData(HiddenSplatMask);
+}
+
+int32 UGaussianSplat::GetNumHiddenSplats() const
+{
+	return GaussianSplatPrivate::GetNumHiddenSplats(HiddenSplatMask);
 }
 
 UGaussianSplat::FOnDataChanged& UGaussianSplat::GetOnDataChanged()
@@ -433,6 +575,41 @@ UGaussianSplat* UGaussianSplat::CreatePreview(int32 InMinLOD, int32 InSHDegree) 
 	return Preview;
 }
 
+UGaussianSplat* UGaussianSplat::CreateSourcePreview(int32 InSHDegree) const
+{
+	if (HiddenSplatMask.IsEmpty())
+	{
+		return CreatePreview(0, InSHDegree);
+	}
+
+	UGaussianSplat* Preview = NewObject<UGaussianSplat>(GetTransientPackage(), NAME_None, RF_Transient);
+	Preview->Bounds = GaussianSplat::CalculateSplatBounds(GetEditorData().BaseData);
+	Preview->NumSplats = NumSplats;
+	Preview->SHDegree = SHDegree;
+	Preview->SHCoordinateSpace = SHCoordinateSpace;
+
+	FSharedStruct SourceData = CacheRuntimeData({});
+	if (SourceData.IsValid() && InSHDegree < SHDegree)
+	{
+		SourceData.Get<FGaussianSplatFormat>().Truncate(0, InSHDegree);
+		Preview->RuntimeDataStruct = FSharedStruct::Make(SourceData.GetScriptStruct(), SourceData.GetMemory());
+	}
+	else
+	{
+		Preview->RuntimeDataStruct = MoveTemp(SourceData);
+	}
+	return Preview;
+}
+
+bool UGaussianSplat::CanRenderSourcePreviewFinestLOD(int32 InSHDegree) const
+{
+	const int32 ClusterSize = FMath::Clamp(MaxSplatsPerCluster, GaussianSplatCommon::MinSplatsPerCluster, GaussianSplatCommon::MaxSplatsPerCluster);
+	const int64 NumHierarchySplats = GaussianSplat::BoundLevelOfDetailSplatCount(NumSplats, ClusterSize);
+	const int32 PreviewSHDegree = FMath::Clamp(InSHDegree, 0, SHDegree);
+	const uint64 SplatStride = FGaussianSplatRenderResource::GetSplatStrideForFormat(GaussianSplatCommon::GetSHDimension(PreviewSHDegree), bUseQuantizedFormat);
+	return uint64(NumHierarchySplats) * SplatStride <= FGaussianSplatRenderResource::GetResourceSizeLimitInBytes();
+}
+
 UScriptStruct* UGaussianSplat::GetRuntimeFormatStruct() const
 {
 	return bUseQuantizedFormat
@@ -443,11 +620,11 @@ UScriptStruct* UGaussianSplat::GetRuntimeFormatStruct() const
 #if WITH_DEV_AUTOMATION_TESTS
 FString UGaussianSplat::BuildDerivedDataKeyForAutomationTest() const
 {
-	return BuildDerivedDataKey();
+	return BuildDerivedDataKey(HiddenSplatMask);
 }
 #endif
 
-FString UGaussianSplat::BuildDerivedDataKey() const
+FString UGaussianSplat::BuildDerivedDataKey(TConstArrayView<uint64> InHiddenMask) const
 {
 	FString KeySuffix;
 
@@ -467,6 +644,10 @@ FString UGaussianSplat::BuildDerivedDataKey() const
 		FBlake3 Hasher;
 		Hasher.Update(MakeMemoryView(EditorData.BaseData));
 		Hasher.Update(MakeMemoryView(EditorData.SHData));
+		if (!InHiddenMask.IsEmpty())
+		{
+			Hasher.Update(MakeMemoryView(InHiddenMask));
+		}
 		const FBlake3Hash SourceHash = Hasher.Finalize();
 		KeySuffix.Append(LexToString(SourceHash));
 	}
@@ -474,25 +655,47 @@ FString UGaussianSplat::BuildDerivedDataKey() const
 	return UE::DerivedData::BuildLegacyCacheKeyString(TEXT("GaussianSplat"), GAUSSIANSPLAT_DERIVED_DATA_VERSION, KeySuffix);
 }
 
-void UGaussianSplat::BuildDerivedData()
+FSharedStruct UGaussianSplat::BuildRuntimeData(TConstArrayView<uint64> InHiddenMask) const
 {
+	FSharedStruct RuntimeDataResult;
 	if (NumSplats <= 0)
 	{
-		RuntimeDataStruct.InitializeAs(GetRuntimeFormatStruct(), nullptr);
-		return;
+		RuntimeDataResult.InitializeAs(GetRuntimeFormatStruct(), nullptr);
+		return RuntimeDataResult;
 	}
 
 	const FGaussianSplatFormatFloat& EditorData = GetEditorData();
 	const int32 SHDimension = GetSHDimension();
 
-	// Copy editor data, then permute it
+	// Copy visible editor data, then permute it
 	const double CopyStartTime = FPlatformTime::Seconds();
-	FGaussianSplatFormatFloat RuntimeData = EditorData;
-	RuntimeData.NumSplats = NumSplats;
+	FGaussianSplatFormatFloat RuntimeData;
+	if (InHiddenMask.IsEmpty())
+	{
+		RuntimeData = EditorData;
+		RuntimeData.NumSplats = NumSplats;
+	}
+	else
+	{
+		const int32 NumHidden = GaussianSplatPrivate::GetNumHiddenSplats(InHiddenMask);
+		const int32 NumVisibleSplats = FMath::Max(EditorData.BaseData.Num() - NumHidden, 0);
+		RuntimeData.BaseData.Reserve(NumVisibleSplats);
+		RuntimeData.SHData.Reserve(int64(NumVisibleSplats) * SHDimension);
+		GaussianSplatPrivate::CopyVisibleSplats(EditorData, InHiddenMask, SHDimension, RuntimeData.BaseData, RuntimeData.SHData);
+		RuntimeData.NumSplats = RuntimeData.BaseData.Num();
+		RuntimeData.SHDegree = EditorData.SHDegree;
+	}
 	const double CopyEndTime = FPlatformTime::Seconds();
 
+	if (RuntimeData.NumSplats <= 0)
+	{
+		RuntimeDataResult.InitializeAs(GetRuntimeFormatStruct(), nullptr);
+		RuntimeDataResult.Get<FGaussianSplatFormat>().SHDegree = SHDegree;
+		return RuntimeDataResult;
+	}
+
 	TArray<FGaussianSplatCluster> Clusters;
-	GaussianSplat::BuildClusters(RuntimeData, NumSplats, MaxSplatsPerCluster, ClusterGrouping, Clusters);
+	GaussianSplat::BuildClusters(RuntimeData, RuntimeData.NumSplats, MaxSplatsPerCluster, ClusterGrouping, Clusters);
 	RuntimeData.Clusters = MoveTemp(Clusters);
 	const double ClusterEndTime = FPlatformTime::Seconds();
 
@@ -501,8 +704,8 @@ void UGaussianSplat::BuildDerivedData()
 
 	if (bUseQuantizedFormat)
 	{
-		RuntimeDataStruct.InitializeAs(FGaussianSplatFormatQuantized::StaticStruct(), nullptr);
-		FGaussianSplatFormatQuantized& Quantized = RuntimeDataStruct.Get<FGaussianSplatFormatQuantized>();
+		RuntimeDataResult.InitializeAs(FGaussianSplatFormatQuantized::StaticStruct(), nullptr);
+		FGaussianSplatFormatQuantized& Quantized = RuntimeDataResult.Get<FGaussianSplatFormatQuantized>();
 
 		Quantized.Build(RuntimeData, RuntimeData.GetNumSplats(), SHDimension);
 		Quantized.Clusters = MoveTemp(RuntimeData.Clusters);
@@ -510,8 +713,8 @@ void UGaussianSplat::BuildDerivedData()
 	}
 	else
 	{
-		RuntimeDataStruct.InitializeAs(FGaussianSplatFormatFloat::StaticStruct(), nullptr);
-		FGaussianSplatFormatFloat& Runtime = RuntimeDataStruct.Get<FGaussianSplatFormatFloat>();
+		RuntimeDataResult.InitializeAs(FGaussianSplatFormatFloat::StaticStruct(), nullptr);
+		FGaussianSplatFormatFloat& Runtime = RuntimeDataResult.Get<FGaussianSplatFormatFloat>();
 
 		Runtime.BaseData	= MoveTemp(RuntimeData.BaseData);
 		Runtime.SHData		= MoveTemp(RuntimeData.SHData);
@@ -524,7 +727,41 @@ void UGaussianSplat::BuildDerivedData()
 		"Derived-data build for '%ls': Copy %.3f sec, Clusters %.3f sec, LODs %.3f sec, %ls %.3f sec (%d source splats, %d runtime splats).",
 		*GetPathName(), CopyEndTime - CopyStartTime, ClusterEndTime - CopyEndTime, LODEndTime - ClusterEndTime,
 		bUseQuantizedFormat ? TEXT("Quantization") : TEXT("Float finalization"), FormatEndTime - LODEndTime,
-		NumSplats, RuntimeDataStruct.Get<FGaussianSplatFormat>().NumSplats);
+		NumSplats, RuntimeDataResult.Get<FGaussianSplatFormat>().NumSplats);
+	return RuntimeDataResult;
+}
+
+FSharedStruct UGaussianSplat::CacheRuntimeData(TConstArrayView<uint64> InHiddenMask) const
+{
+	if (!bUseQuantizedFormat || IsRunningCookCommandlet())
+	{
+		return BuildRuntimeData(InHiddenMask);
+	}
+
+	const FString DerivedDataKey = BuildDerivedDataKey(InHiddenMask);
+	const uint64 ChunkSizeInBytes = GaussianSplat::DerivedData::DefaultChunkSizeInBytes;
+	FSharedStruct CachedData = FSharedStruct::Make<FGaussianSplatFormatQuantized>();
+	const double CacheReadStartTime = FPlatformTime::Seconds();
+	if (GaussianSplat::DerivedData::ReadCache(UE::DerivedData::GetCache(), DerivedDataKey, GetPathName(), ChunkSizeInBytes,
+		CachedData.Get<FGaussianSplatFormatQuantized>()))
+	{
+		return CachedData;
+	}
+
+	UE_LOGF(LogGaussianSplat, Verbose, "DDC miss for '%ls' after %.3f sec. Rebuilding derived data.",
+		*GetPathName(), FPlatformTime::Seconds() - CacheReadStartTime);
+	const double BuildStartTime = FPlatformTime::Seconds();
+	FSharedStruct BuiltData = BuildRuntimeData(InHiddenMask);
+	UE_LOGF(LogGaussianSplat, Verbose, "Built derived data for '%ls' in %.3f sec.", *GetPathName(), FPlatformTime::Seconds() - BuildStartTime);
+
+	const FGaussianSplatFormatQuantized& Quantized = BuiltData.Get<FGaussianSplatFormatQuantized>();
+	if (!GaussianSplat::DerivedData::WriteCache(UE::DerivedData::GetCache(), DerivedDataKey, GetPathName(), Quantized, ChunkSizeInBytes))
+	{
+		UE_LOGF(LogGaussianSplat, Warning,
+			"Cannot write derived-data cache for Gaussian Splat '%ls'. Chunked cache storage failed; runtime data remains available.",
+			*GetPathName());
+	}
+	return BuiltData;
 }
 
 void UGaussianSplat::CacheDerivedData()
@@ -538,36 +775,7 @@ void UGaussianSplat::CacheDerivedData()
 		bUpgradedOnLoad = true;
 	}
 
-	if (!bUseQuantizedFormat || IsRunningCookCommandlet())
-	{
-		BuildDerivedData();
-		return;
-	}
-
-	const FString DerivedDataKey = BuildDerivedDataKey();
-	const uint64 ChunkSizeInBytes = GaussianSplat::DerivedData::DefaultChunkSizeInBytes;
-	FSharedStruct CachedData = FSharedStruct::Make<FGaussianSplatFormatQuantized>();
-	const double CacheReadStartTime = FPlatformTime::Seconds();
-	if (GaussianSplat::DerivedData::ReadCache(UE::DerivedData::GetCache(), DerivedDataKey, GetPathName(), ChunkSizeInBytes,
-		CachedData.Get<FGaussianSplatFormatQuantized>()))
-	{
-		RuntimeDataStruct = MoveTemp(CachedData);
-	}
-	else
-	{
-		UE_LOGF(LogGaussianSplat, Verbose, "DDC miss for '%ls' after %.3f sec. Rebuilding derived data.",
-			*GetPathName(), FPlatformTime::Seconds() - CacheReadStartTime);
-		const double BuildStartTime = FPlatformTime::Seconds();
-		BuildDerivedData();
-		UE_LOGF(LogGaussianSplat, Verbose, "Built derived data for '%ls' in %.3f sec.", *GetPathName(), FPlatformTime::Seconds() - BuildStartTime);
-
-		const FGaussianSplatFormatQuantized& Quantized = RuntimeDataStruct.Get<FGaussianSplatFormatQuantized>();
-		if (!GaussianSplat::DerivedData::WriteCache(UE::DerivedData::GetCache(), DerivedDataKey, GetPathName(), Quantized, ChunkSizeInBytes))
-		{
-			UE_LOGF(LogGaussianSplat, Warning,
-				"Cannot write derived-data cache for Gaussian Splat '%ls'. Chunked cache storage failed; runtime data remains available.",
-				*GetPathName());
-		}
-	}
+	++SourceDataRevision;
+	RuntimeDataStruct = CacheRuntimeData(HiddenSplatMask);
 }
 #endif //WITH_EDITORONLY_DATA

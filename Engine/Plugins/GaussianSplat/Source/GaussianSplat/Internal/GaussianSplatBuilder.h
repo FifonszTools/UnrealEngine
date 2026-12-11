@@ -7,6 +7,13 @@
 
 #define UE_API GAUSSIANSPLAT_API
 
+namespace GaussianSplat
+{
+	// Calculates the bounds of BaseData, skipping splats whose bit is set in HiddenMask and splats with NaN position or scale.
+	// Returns a zero box if no splat contributes.
+	UE_API FBox3f CalculateSplatBounds(TConstArrayView<FGaussianSplatFormatFloat::FBaseData> BaseData, TConstArrayView<uint64> HiddenMask = {});
+}
+
 struct FGaussianSplatBuilder
 {
 	// Returns false is we have no data / the bounds are invalid / data is invalid

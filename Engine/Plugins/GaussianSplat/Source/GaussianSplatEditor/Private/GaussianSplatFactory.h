@@ -37,6 +37,12 @@ class UGaussianSplatFactory : public UFactory, public FReimportHandler
 	TObjectPtr<UGaussianSplatImportOptions> ImportOptions;
 
 private:
+	/** Returns whether the import or reimport runs without a user to answer prompts */
+	bool IsNonInteractive() const;
+
 	UObject* ImportBuffer(UClass* InClass, UObject* InParent, FName InName, EObjectFlags Flags,
 		const FString& Filename, const FString& Extension, TConstArrayView64<uint8> Buffer, FFeedbackContext* Warn, GaussianSplatAnalytics::FImportEvent& Event);
+
+	/** Asset whose source file SetReimportPaths changed to a different file, until its next Reimport */
+	TWeakObjectPtr<UObject> NewSourceFileObject;
 };

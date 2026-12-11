@@ -50,7 +50,22 @@ public:
 	int32 GetPreviewMinLOD() const { return PreviewMinLOD; }
 	int32 GetPreviewSHDegree() const;
 
-	const UGaussianSplat* GetRenderedAsset() const { return PreviewAsset ? PreviewAsset.Get() : WeakAsset.Get(); }
+	const UGaussianSplat* GetRenderedAsset() const { return SourcePreview ? SourcePreview.Get() : PreviewAsset ? PreviewAsset.Get() : WeakAsset.Get(); }
+
+	/**
+	 * When set, the preview component draws the asset's source preview, created on demand, instead of its runtime data.
+	 * Preview Min LOD does not apply to the source preview.
+	 */
+	void SetShowSourcePreview(bool bInShowSourcePreview);
+	
+	/** Indicates that the asset's source preview splats are being drawn instead of the asset's runtime splats */
+	bool IsShowingSourcePreview() const { return bShowSourcePreview; }
+
+	/** Returns the source preview being drawn, or null. */
+	const UGaussianSplat* GetSourcePreview() const { return SourcePreview; }
+
+	/** Broadcast after the source preview is created, replaced or released. */
+	FSimpleMulticastDelegate& OnSourcePreviewChanged() { return SourcePreviewChanged; }
 
 	// BEGIN: FGCObject interface
 	virtual void AddReferencedObjects(FReferenceCollector& Collector) override;
@@ -67,6 +82,15 @@ private:
 	TObjectPtr<UGaussianSplat> PreviewAsset;
 	int32 PreviewMinLOD = 0;
 	int32 PreviewMaxSHDegree = 0;
+
+	bool bShowSourcePreview = false;
+	TObjectPtr<UGaussianSplat> SourcePreview;
+
+	// Asset source data revision and SH degree SourcePreview was created for
+	uint32 SourcePreviewDataRevision = 0;
+	int32 SourcePreviewSHDegree = 0;
+
+	FSimpleMulticastDelegate SourcePreviewChanged;
 
 	FDelegateHandle OnDataChangedHandle;
 	FDelegateHandle OnObjectPropertyChangedHandle;

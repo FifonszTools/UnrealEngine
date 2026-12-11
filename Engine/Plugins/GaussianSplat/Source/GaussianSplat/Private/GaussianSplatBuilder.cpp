@@ -3,6 +3,7 @@
 
 #include "GaussianSplatBuilder.h"
 #include "GaussianSplatCommon.h"
+#include "GaussianSplatEditMasks.h"
 #include "GaussianSplatRenderResource.h"
 #include "Async/ParallelFor.h"
 #include "CoreGlobals.h"
@@ -97,34 +98,31 @@ uint64 FGaussianSplatBuilder::GetQuantizedDerivedDataSize(int32 NumSplats, int32
 	return HeaderBytes + ClusterBytes + SplatBytes;
 }
 
+FBox3f GaussianSplat::CalculateSplatBounds(TConstArrayView<FGaussianSplatFormatFloat::FBaseData> BaseData, TConstArrayView<uint64> HiddenMask)
+{
+	FVector3f BoundsMin = FVector3f(TNumericLimits<float>::Max());
+	FVector3f BoundsMax = FVector3f(-TNumericLimits<float>::Max());
+
+	bool bValid = false;
+	const float ScaleFactor = GaussianSplatCommon::SplatBoundsScale;
+	for (int32 SplatIndex = 0; SplatIndex < BaseData.Num(); ++SplatIndex)
+	{
+		const FGaussianSplatFormatFloat::FBaseData& Splat = BaseData[SplatIndex];
+		if (EditMasks::TestBit(HiddenMask, uint32(SplatIndex)) || Splat.Position.ContainsNaN() || Splat.Scale.ContainsNaN())
+		{
+			continue;
+		}
+
+		const FVector3f Scale(ScaleFactor * Splat.Scale.GetAbsMax());
+		BoundsMin = BoundsMin.ComponentMin(Splat.Position - Scale);
+		BoundsMax = BoundsMax.ComponentMax(Splat.Position + Scale);
+		bValid = true;
+	}
+
+	return bValid ? FBox3f(BoundsMin, BoundsMax) : FBox3f(EForceInit::ForceInitToZero);
+}
+
 void FGaussianSplatBuilder::CalculateBounds()
 {
-	Bounds = FBox3f(EForceInit::ForceInitToZero);
-
-	const int32 NumSplats = GetNumSplats();
-	if (NumSplats > 0)
-	{
-		FVector3f BoundsMin = FVector3f(TNumericLimits<float>::Max());
-		FVector3f BoundsMax = FVector3f(-TNumericLimits<float>::Max());
-
-		bool bValid = false;
-		const float ScaleFactor = GaussianSplatCommon::SplatBoundsScale;
-		for (const FGaussianSplatFormatFloat::FBaseData& Splat : BaseData)
-		{
-			if (Splat.Position.ContainsNaN() || Splat.Scale.ContainsNaN())
-			{
-				continue;
-			}
-
-			const FVector3f Scale(ScaleFactor * Splat.Scale.GetAbsMax());
-			BoundsMin = BoundsMin.ComponentMin(Splat.Position - Scale);
-			BoundsMax = BoundsMax.ComponentMax(Splat.Position + Scale);
-			bValid = true;
-		}
-
-		if (bValid)
-		{
-			Bounds = FBox3f(BoundsMin, BoundsMax);
-		}
-	}
+	Bounds = GaussianSplat::CalculateSplatBounds(BaseData);
 }

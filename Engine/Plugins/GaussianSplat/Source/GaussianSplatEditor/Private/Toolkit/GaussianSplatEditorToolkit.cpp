@@ -5,6 +5,7 @@
 #include "GaussianSplat.h"
 #include "GaussianSplatEditorEdMode.h"
 
+#include "Toolkit/GaussianSplatEditorModeUILayer.h"
 #include "ViewModels/GaussianSplatEditorPreviewSettings.h"
 #include "ViewModels/GaussianSplatEditorViewModel.h"
 #include "Widgets/SGaussianSplatEditorViewport.h"
@@ -12,6 +13,8 @@
 #include "AssetEditorModeManager.h"
 #include "EditorModeManager.h"
 #include "IDetailsView.h"
+#include "Misc/App.h"
+#include "Misc/MessageDialog.h"
 #include "Modules/ModuleManager.h"
 #include "PropertyEditorModule.h"
 #include "Tools/EdModeInteractiveToolsContext.h"
@@ -25,6 +28,11 @@ namespace GaussianSplatEditorToolkitPrivate
 	const FName ViewportTabId = FName("GaussianSplatEditor_Viewport");
 	const FName DetailsTabId = FName("GaussianSplatEditor_Details");
 	const FName PreviewSettingsTabId = FName("GaussianSplatEditor_PreviewSettings");
+
+	FText GetApplyOnSaveMessage()
+	{
+		return LOCTEXT("ApplyOnSave", "Apply the {0} pending splat visibility changes to {1} before saving?\n(Selecting 'No' saves without them and keeps them pending.)");
+	}
 
 	TSharedRef<SDockTab> MakeDetailsTab(UObject* Object)
 	{
@@ -90,13 +98,21 @@ void FGaussianSplatEditorToolkit::Initialize(const EToolkitMode::Type Mode, cons
 	// Created before InitAssetEditor so the viewport spawned during it shares this manager
 	EditorModeManager = MakeShared<FAssetEditorModeManager>();
 
-	const TSharedRef<FTabManager::FLayout> StandaloneDefaultLayout = FTabManager::NewLayout("Standalone_GaussianSplatEditor_Layout_V5")
+	const TSharedRef<FTabManager::FLayout> StandaloneDefaultLayout = FTabManager::NewLayout("Standalone_GaussianSplatEditor_Layout_V6")
 		->AddArea
 		(
 			FTabManager::NewPrimaryArea()->SetOrientation(Orient_Horizontal)
 			->Split(
 				FTabManager::NewStack()
-				->SetSizeCoefficient(0.8f)
+				->SetSizeCoefficient(0.15f)
+				->SetHideTabWell(true)
+				// Its spawner is registered once the mode toolkit is hosted, which then opens the tab here
+				->AddTab(UAssetEditorUISubsystem::TopLeftTabID, ETabState::ClosedTab)
+			)
+			->Split(
+				FTabManager::NewStack()
+				->SetSizeCoefficient(0.65f)
+				->SetHideTabWell(true)
 				->AddTab(ViewportTabId, ETabState::OpenedTab)
 			)
 			->Split
@@ -122,11 +138,94 @@ void FGaussianSplatEditorToolkit::Initialize(const EToolkitMode::Type Mode, cons
 	constexpr bool bCreateDefaultToolbar = true;
 	InitAssetEditor(Mode, InitToolkitHost, GaussianSplatEditorAppName, StandaloneDefaultLayout, bCreateDefaultStandaloneMenu, bCreateDefaultToolbar, Asset);
 
-	EditorModeManager->SetDefaultMode(FGaussianSplatEditorEdMode::Id);
+	// Must exist before the mode is activated, since activation hosts the mode toolkit
+	ModeUILayer = MakeShared<FGaussianSplatEditorModeUILayer>(&GetToolkitHost().Get(), WorkspaceMenuCategory.ToSharedRef());
+
+	EditorModeManager->SetDefaultMode(UGaussianSplatEditorEdMode::Id);
 	EditorModeManager->ActivateDefaultMode();
+	if (UGaussianSplatEditorEdMode* SplatMode = Cast<UGaussianSplatEditorEdMode>(EditorModeManager->GetActiveScriptableMode(UGaussianSplatEditorEdMode::Id)))
+	{
+		SplatMode->SetViewModel(ViewModel);
+	}
 	if (UModeManagerInteractiveToolsContext* ToolsContext = EditorModeManager->GetInteractiveToolsContext())
 	{
 		ToolsContext->SetViewportInteractionsEnabled(true);
+	}
+}
+
+void FGaussianSplatEditorToolkit::OnToolkitHostingStarted(const TSharedRef<IToolkit>& Toolkit)
+{
+	if (ModeUILayer)
+	{
+		ModeUILayer->OnToolkitHostingStarted(Toolkit);
+	}
+}
+
+void FGaussianSplatEditorToolkit::OnToolkitHostingFinished(const TSharedRef<IToolkit>& Toolkit)
+{
+	if (ModeUILayer)
+	{
+		ModeUILayer->OnToolkitHostingFinished(Toolkit);
+	}
+}
+
+bool FGaussianSplatEditorToolkit::OnRequestClose(EAssetEditorCloseReason InCloseReason)
+{
+	// No prompt when the asset itself is going away
+	if (InCloseReason != EAssetEditorCloseReason::AssetForceDeleted && InCloseReason != EAssetEditorCloseReason::AssetUnloadingOrInvalid)
+	{
+		const FText Message = LOCTEXT("ApplyOnClose", "Apply the {0} pending splat visibility changes to {1}?\n(Selecting 'No' discards them.)");
+		if (!PromptToApplyPendingChanges(Message))
+		{
+			return false;
+		}
+	}
+	return FAssetEditorToolkit::OnRequestClose(InCloseReason);
+}
+
+void FGaussianSplatEditorToolkit::SaveAsset_Execute()
+{
+	if (PromptToApplyPendingChanges(GaussianSplatEditorToolkitPrivate::GetApplyOnSaveMessage()))
+	{
+		FAssetEditorToolkit::SaveAsset_Execute();
+	}
+}
+
+void FGaussianSplatEditorToolkit::SaveAssetAs_Execute()
+{
+	if (PromptToApplyPendingChanges(GaussianSplatEditorToolkitPrivate::GetApplyOnSaveMessage()))
+	{
+		FAssetEditorToolkit::SaveAssetAs_Execute();
+	}
+}
+
+UGaussianSplatEditorEdMode* FGaussianSplatEditorToolkit::GetSplatMode() const
+{
+	return EditorModeManager ? Cast<UGaussianSplatEditorEdMode>(EditorModeManager->GetActiveScriptableMode(UGaussianSplatEditorEdMode::Id)) : nullptr;
+}
+
+bool FGaussianSplatEditorToolkit::PromptToApplyPendingChanges(const FText& Message) const
+{
+	UGaussianSplatEditorEdMode* SplatMode = GetSplatMode();
+	const int64 NumPending = SplatMode ? SplatMode->GetNumPendingChanges() : 0;
+	if (NumPending == 0 || FApp::IsUnattended() || GIsRunningUnattendedScript)
+	{
+		return true;
+	}
+
+	const UGaussianSplat* Asset = ViewModel ? ViewModel->GetAsset() : nullptr;
+	const FText AssetName = Asset ? FText::FromName(Asset->GetFName()) : FText::GetEmpty();
+	switch (FMessageDialog::Open(EAppMsgType::YesNoCancel, FText::Format(Message, FText::AsNumber(NumPending), AssetName)))
+	{
+		case EAppReturnType::Yes:
+			SplatMode->ApplyPendingChanges();
+			return true;
+
+		case EAppReturnType::No:
+			return true;
+
+		default:
+			return false;
 	}
 }
 

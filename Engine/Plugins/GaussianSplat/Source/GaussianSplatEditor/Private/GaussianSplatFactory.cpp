@@ -18,6 +18,7 @@
 #include "Misc/App.h"
 #include "Misc/FeedbackContext.h"
 #include "Misc/FileHelper.h"
+#include "Misc/MessageDialog.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
 #include "Modules/ModuleManager.h"
@@ -903,7 +904,12 @@ void UGaussianSplatFactory::SetReimportPaths(UObject* InObject, const TArray<FSt
 	UGaussianSplat* SplatData = Cast<UGaussianSplat>(InObject);
 	if (SplatData && ensure(SplatData->GetAssetImportData()) && ensure(NewReimportPaths.Num() == 1))
 	{
-		SplatData->GetAssetImportData()->UpdateFilenameOnly(NewReimportPaths[0]);
+		UAssetImportData* ImportData = SplatData->GetAssetImportData();
+		if (!FPaths::IsSamePath(ImportData->GetFirstFilename(), NewReimportPaths[0]))
+		{
+			NewSourceFileObject = SplatData;
+		}
+		ImportData->UpdateFilenameOnly(NewReimportPaths[0]);
 	}
 }
 
@@ -915,6 +921,9 @@ EReimportResult::Type UGaussianSplatFactory::Reimport(UObject* InObject)
 		return EReimportResult::Failed;
 	}
 
+	const bool bNewSourceFile = NewSourceFileObject == SplatData;
+	NewSourceFileObject.Reset();
+
 	const FString Filename = SplatData->GetAssetImportData()->GetFirstFilename();
 	const UGaussianSplatImportOptions* Options = ImportOptions ? ImportOptions.Get() : GetDefault<UGaussianSplatImportOptions>();
 	GaussianSplatAnalytics::FImportEvent Event(
@@ -923,6 +932,18 @@ EReimportResult::Type UGaussianSplatFactory::Reimport(UObject* InObject)
 	if (Filename.IsEmpty() || !FPaths::FileExists(Filename))
 	{
 		return EReimportResult::Failed;
+	}
+
+	const int32 NumHiddenSplats = SplatData->GetNumHiddenSplats();
+	if (NumHiddenSplats > 0 && !bNewSourceFile && !IsNonInteractive())
+	{
+		const FText Message = FText::Format(NSLOCTEXT("GaussianSplatFactory", "ReimportShowsHiddenSplats",
+			"Reimporting {0} shows its {1} hidden splats again, because hidden splats are not kept across a reimport. Continue?"),
+			FText::FromName(SplatData->GetFName()), FText::AsNumber(NumHiddenSplats));
+		if (FMessageDialog::Open(EAppMsgType::OkCancel, Message) != EAppReturnType::Ok)
+		{
+			return EReimportResult::Cancelled;
+		}
 	}
 
 	TArray<uint8> Data;
@@ -943,6 +964,11 @@ int32 UGaussianSplatFactory::GetPriority() const
 	return ImportPriority;
 }
 
+bool UGaussianSplatFactory::IsNonInteractive() const
+{
+	return IsAutomatedImport() || IsAutomatedReimport() || IsRunningCommandlet() || UE::IsRunningUnattendedScript() || FApp::IsUnattended();
+}
+
 bool UGaussianSplatFactory::ConfigureProperties()
 {
 	// Create options if we don't have them
@@ -952,7 +978,7 @@ bool UGaussianSplatFactory::ConfigureProperties()
 	}
 
 	// Automated / unattended import
-	if (IsAutomatedImport() || UE::IsRunningUnattendedScript() || FApp::IsUnattended())
+	if (IsNonInteractive())
 	{
 		return true;
 	}

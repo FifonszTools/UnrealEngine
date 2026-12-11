@@ -635,7 +635,9 @@ class FShadeGaussianSplatCS : public FGlobalShader
 	// Permutations
 	class FShaderDebug : SHADER_PERMUTATION_BOOL("SHADER_DEBUG");
 	class FSHDegree : SHADER_PERMUTATION_INT ("SH_DEGREE", 4);
-	using FPermutationDomain = TShaderPermutationDomain<FShaderDebug, FSHDegree>;
+	// Hides and tints splats from EditPreviewBuffer. Compiled only with editor-only data, so absent from cooked shader maps.
+	class FEditPreview : SHADER_PERMUTATION_BOOL("GAUSSIAN_SPLAT_EDIT_PREVIEW");
+	using FPermutationDomain = TShaderPermutationDomain<FShaderDebug, FSHDegree, FEditPreview>;
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		// Scene data
@@ -686,6 +688,12 @@ class FShadeGaussianSplatCS : public FGlobalShader
 		SHADER_PARAMETER(float, OpacityThreshold)
 		SHADER_PARAMETER(float, CovarianceScale)
 
+		// Edit preview, read only by FEditPreview=1
+		SHADER_PARAMETER(uint32, EditPreviewSplatOffset)
+		SHADER_PARAMETER(uint32, NumEditPreviewSplats)
+		SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<FGaussianSplatEditMask>, EditPreviewBuffer)
+		SHADER_PARAMETER(FVector4f, SelectionColor)
+
 		// Output
 		SHADER_PARAMETER_RDG_BUFFER_UAV(RWStructuredBuffer<FPackedShadedGaussianSplatData>, RWShadedGaussianSplatBuffer)
 		SHADER_PARAMETER_RDG_BUFFER_UAV(RWBuffer<uint>, RWSplatCount)
@@ -698,6 +706,12 @@ class FShadeGaussianSplatCS : public FGlobalShader
 	END_SHADER_PARAMETER_STRUCT()
 
 	static int32 GetThreadGroupSize1D() { return 64; }
+
+	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
+	{
+		const FPermutationDomain PermutationVector(Parameters.PermutationId);
+		return !PermutationVector.Get<FEditPreview>() || EnumHasAllFlags(Parameters.Flags, EShaderPermutationFlags::HasEditorOnlyData);
+	}
 
 	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
 	{
@@ -1902,6 +1916,12 @@ static void RenderProxyInternal(
 				PassParameters->TileScaleBound = FMath::Abs(RenderProxy.PointScaleFactor) * QuantizedScaleBound;
 
 				PassParameters->LOD = !Context.bGPUDriven || RenderProxy.GetNumSplats(RenderProxy.GetFinestLODLevel()) == RenderProxy.NumSplats ? 0 : CVarGaussianSplatLOD.GetValueOnRenderThread();
+#if WITH_EDITORONLY_DATA
+				if (RenderProxy.ForcedLOD >= 0)
+				{
+					PassParameters->LOD = RenderProxy.ForcedLOD;
+				}
+#endif
 				PassParameters->ErrorThreshold = CVarGaussianSplatErrorThreshold.GetValueOnRenderThread();
 
 				// Output
@@ -1951,6 +1971,10 @@ static void RenderProxyInternal(
 			FShadeGaussianSplatCS::FPermutationDomain PermutationVector;
 			PermutationVector.Set<FShadeGaussianSplatCS::FShaderDebug>(bDebug);
 			PermutationVector.Set<FShadeGaussianSplatCS::FSHDegree>(FMath::Clamp(RenderProxy.SHDegree, 0, 3));
+#if WITH_EDITORONLY_DATA
+			const bool bEditPreview = RenderProxy.EditPreviewBuffer.IsValid();
+			PermutationVector.Set<FShadeGaussianSplatCS::FEditPreview>(bEditPreview);
+#endif
 			TShaderMapRef<FShadeGaussianSplatCS> ComputeShader(GetGlobalShaderMap(View.GetShaderPlatform()), PermutationVector);
 			FShadeGaussianSplatCS::FParameters* PassParameters = GraphBuilder.AllocParameters<FShadeGaussianSplatCS::FParameters>();
 
@@ -2004,6 +2028,16 @@ static void RenderProxyInternal(
 
 				PassParameters->OpacityThreshold = GetShadingOpacityThreshold();
 				PassParameters->CovarianceScale = 1.0f / float(DownsampleFactor * DownsampleFactor);
+
+#if WITH_EDITORONLY_DATA
+				if (bEditPreview)
+				{
+					PassParameters->EditPreviewSplatOffset = RenderProxy.EditPreviewSplatOffset;
+					PassParameters->NumEditPreviewSplats = RenderProxy.NumEditPreviewSplats;
+					PassParameters->EditPreviewBuffer = GraphBuilder.CreateSRV(GraphBuilder.RegisterExternalBuffer(RenderProxy.EditPreviewBuffer));
+					PassParameters->SelectionColor = FVector4f(RenderProxy.SelectionColor);
+				}
+#endif
 
 				// Output
 				PassParameters->RWShadedGaussianSplatBuffer = GraphBuilder.CreateUAV(ShadedGaussianSplatBuffer);

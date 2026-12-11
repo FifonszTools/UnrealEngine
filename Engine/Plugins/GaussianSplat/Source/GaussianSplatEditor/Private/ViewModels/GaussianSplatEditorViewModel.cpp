@@ -69,7 +69,8 @@ void FGaussianSplatEditorViewModel::UpdatePreviewAsset(bool bAssetChanged)
 
 	PreviewSettings->MinLOD = FMath::Clamp(PreviewSettings->MinLOD, 0, FMath::Max(Asset->GetNumLODLevels() - 1, 0));
 	PreviewSettings->MaxSHDegree = FMath::Clamp(PreviewSettings->MaxSHDegree, 0, GaussianSplatCommon::MaxSupportedSHDegree);
-	if (!bAssetChanged && PreviewSettings->MinLOD == PreviewMinLOD && PreviewSettings->MaxSHDegree == PreviewMaxSHDegree)
+	const bool bShowingSourcePreview = SourcePreview != nullptr;
+	if (!bAssetChanged && PreviewSettings->MinLOD == PreviewMinLOD && PreviewSettings->MaxSHDegree == PreviewMaxSHDegree && bShowingSourcePreview == bShowSourcePreview)
 	{
 		return;
 	}
@@ -77,14 +78,50 @@ void FGaussianSplatEditorViewModel::UpdatePreviewAsset(bool bAssetChanged)
 	PreviewMinLOD = PreviewSettings->MinLOD;
 	PreviewMaxSHDegree = PreviewSettings->MaxSHDegree;
 	const int32 PreviewSHDegree = GetPreviewSHDegree();
-	PreviewAsset = (PreviewMinLOD > 0 || PreviewSHDegree < Asset->GetSHDegree()) ? Asset->CreatePreview(PreviewMinLOD, PreviewSHDegree) : nullptr;
-	GaussianSplatComponent->Asset = PreviewAsset ? PreviewAsset.Get() : Asset;
-	GaussianSplatComponent->ReregisterComponent();
+
+	UGaussianSplat* OldSourcePreview = SourcePreview;
+	if (bShowSourcePreview)
+	{
+		// A hidden mask change leaves the source preview as it is, so only other data changes recreate it
+		if (!SourcePreview || SourcePreviewDataRevision != Asset->GetSourceDataRevision() || SourcePreviewSHDegree != PreviewSHDegree)
+		{
+			SourcePreview = Asset->CreateSourcePreview(PreviewSHDegree);
+			SourcePreviewDataRevision = Asset->GetSourceDataRevision();
+			SourcePreviewSHDegree = PreviewSHDegree;
+		}
+		PreviewAsset = nullptr;
+	}
+	else
+	{
+		SourcePreview = nullptr;
+		PreviewAsset = (PreviewMinLOD > 0 || PreviewSHDegree < Asset->GetSHDegree()) ? Asset->CreatePreview(PreviewMinLOD, PreviewSHDegree) : nullptr;
+	}
+
+	UGaussianSplat* ComponentAsset = SourcePreview ? SourcePreview.Get() : PreviewAsset ? PreviewAsset.Get() : Asset;
+	if (GaussianSplatComponent->Asset != ComponentAsset || !bShowSourcePreview)
+	{
+		GaussianSplatComponent->Asset = ComponentAsset;
+		GaussianSplatComponent->ReregisterComponent();
+	}
+
+	if (SourcePreview != OldSourcePreview)
+	{
+		SourcePreviewChanged.Broadcast();
+	}
+}
+
+void FGaussianSplatEditorViewModel::SetShowSourcePreview(bool bInShowSourcePreview)
+{
+	if (bShowSourcePreview != bInShowSourcePreview)
+	{
+		bShowSourcePreview = bInShowSourcePreview;
+		UpdatePreviewAsset(false);
+	}
 }
 
 void FGaussianSplatEditorViewModel::OnSplatDataChanged(UGaussianSplat* ChangedAsset)
 {
-	if (ChangedAsset == WeakAsset.Get() && (PreviewAsset || GetPreviewSHDegree() < ChangedAsset->GetSHDegree()))
+	if (ChangedAsset == WeakAsset.Get() && (PreviewAsset || SourcePreview || GetPreviewSHDegree() < ChangedAsset->GetSHDegree()))
 	{
 		UpdatePreviewAsset(true);
 	}
@@ -174,6 +211,7 @@ void FGaussianSplatEditorViewModel::AddReferencedObjects(FReferenceCollector& Co
 	Collector.AddReferencedObject(GaussianSplatComponent);
 	Collector.AddReferencedObject(PreviewSettings);
 	Collector.AddReferencedObject(PreviewAsset);
+	Collector.AddReferencedObject(SourcePreview);
 }
 
 FString FGaussianSplatEditorViewModel::GetReferencerName() const

@@ -48,8 +48,12 @@ namespace UnrealBuildTool.Rules
 				new string[] {
 					"AdvancedPreviewScene",
 					"Analytics",
+					"EditorInteractiveToolsFramework",
+					"EditorStyle",
 					"EditorViewport",
 					"InputCore",
+					"InteractiveToolsFramework",
+					"StatusBar",
 					"TypedElementFramework",
 					"ToolMenus"
 				}

@@ -92868,6 +92868,9 @@
     <File Name="Engine/Plugins/Fab/ThirdParty/libBuildPatchInstallerLib.so" Hash="df807c67f12bc5774eaf0091d59c008fcaeecb26" />
     <File Name="Engine/Plugins/GaussianSplat/Content/LUTs/UE_InverseFilmicTC.uasset" Hash="2a3c81c6018902d3c3dcc07159936ca3c3e6af31" />
     <File Name="Engine/Plugins/GaussianSplat/Content/LUTs/UE_InverseFilmicTC_Full.uasset" Hash="9c6816e986669a8f16b1f5ab96a13909538c2ce0" />
+    <File Name="Engine/Plugins/GaussianSplat/Resources/Icons/BoxSelection.svg" Hash="839a71cb154c7e910e86226491ef51816e5a3609" />
+    <File Name="Engine/Plugins/GaussianSplat/Resources/Icons/Lasso.svg" Hash="5ea9ef50a7e68c6c00f37637d71084e544f27ae5" />
+    <File Name="Engine/Plugins/GaussianSplat/Resources/Icons/PolySelection.svg" Hash="8c068b810a17a38b395e55bcfee5622408c0a58d" />
     <File Name="Engine/Plugins/GaussianSplat/Source/GaussianSplatTests/TestData/Ply/Corrupt.ply" Hash="89be8dec49e5efbdb16e84b76c859cbf831a1d1b" />
     <File Name="Engine/Plugins/GaussianSplat/Source/GaussianSplatTests/TestData/Ply/Minimal.ply" Hash="ad44b3b7c9b212666e69e3a17c12bbdba6bcc4a2" />
     <File Name="Engine/Plugins/GaussianSplat/Source/GaussianSplatTests/TestData/Ply/Truncated.ply" Hash="d16393d03e295f0362f1c04ab2b313a0b5205eb3" />

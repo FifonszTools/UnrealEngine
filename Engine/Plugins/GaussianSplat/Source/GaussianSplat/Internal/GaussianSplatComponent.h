@@ -5,12 +5,14 @@
 
 #include "Components/SceneComponent.h"
 #include "GaussianSplat.h"
+#include "UObject/WeakObjectPtr.h"
 
 #include "GaussianSplatComponent.generated.h"
 
 #define UE_API GAUSSIANSPLAT_API
 
 class IGaussianSplatRenderer;
+class UGaussianSplatEditSession;
 
 UCLASS(BlueprintType, PrioritizeCategories = "GaussianSplat", meta = (Valkyrie_DevelopmentStatus = "Experimental", UEFN_DevelopmentStatus = "Experimental"))
 class UGaussianSplatComponent : public USceneComponent
@@ -63,9 +65,33 @@ public:
 	//~ End UObject interface
 #endif
 
+#if WITH_EDITORONLY_DATA
+	// Returns the edit session whose edits this component draws while it shows the session's source preview, or null.
+	UGaussianSplatEditSession* GetEditSession() const { return EditSession.Get(); }
+
+	// Sets the session returned by GetEditSession. Called by UGaussianSplatEditSession.
+	void SetEditSession(UGaussianSplatEditSession* InEditSession);
+
+	// Records that the edits drawn by this component changed: its edit session's edits, or the session itself.
+	void MarkEditPreviewChanged() const { bEditPreviewChanged = true; }
+
+	// Returns whether the edits changed since the last call, and clears the flag.
+	bool ConsumeEditPreviewChanged() const
+	{
+		const bool bChanged = bEditPreviewChanged;
+		bEditPreviewChanged = false;
+		return bChanged;
+	}
+#endif
+
 private:
 	/** The renderer chosen at OnRegister; cleared on OnUnregister. Lifetime owned by the renderer's module. */
 	IGaussianSplatRenderer* ActiveRenderer = nullptr;
+
+#if WITH_EDITORONLY_DATA
+	TWeakObjectPtr<UGaussianSplatEditSession> EditSession;
+	mutable bool bEditPreviewChanged = false;
+#endif
 };
 
 #undef UE_API
