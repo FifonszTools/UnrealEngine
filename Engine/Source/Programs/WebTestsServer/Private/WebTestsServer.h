@@ -20,6 +20,11 @@ void EnqueueDeferredResponse(FHttpResultCallback&& OnComplete, TUniquePtr<FHttpS
 void FlushDeferredResponses();
 
 void StartHttpServer(uint32 Port);
+
+class ISslServerContext;
+
+/** Serves the routes of StartHttpServer on a second port, over TLS that the HTTP server terminates itself. Returns false if the port could not be started. */
+bool StartHttpsServer(uint32 Port, const TSharedPtr<ISslServerContext>& TlsContext);
 void StartWebSocketServer(uint32 Port);
 
 class IWebSocketClientConnection;

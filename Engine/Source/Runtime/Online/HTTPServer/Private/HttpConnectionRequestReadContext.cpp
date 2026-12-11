@@ -3,6 +3,7 @@
 
 #include "HttpConnectionRequestReadContext.h"
 #include "Algo/AllOf.h"
+#include "HAL/IConsoleManager.h"
 #include "HttpServerConstants.h"
 #include "HttpServerConstantsPrivate.h"
 #include "HttpServerRequest.h"
@@ -14,8 +15,17 @@
 
 DEFINE_LOG_CATEGORY(LogHttpConnectionRequestReadContext)
 
+static TAutoConsoleVariable<bool> CVarHttpServerPipeliningEnabled(
+	TEXT("HTTPServer.PipeliningEnabled"),
+	true,
+	TEXT("Whether bytes a client sends after the end of a request are read as its next request (RFC 9112 section 9.3.2). When disabled, such a request is answered with 400.")
+);
+
 namespace HttpRequestHeaderUtils
 {
+	/** How a chunked body with no content looks on the wire (RFC 9112 section 7.1). */
+	static const uint8 EmptyChunkedBody[] = { '0', '\r', '\n', '\r', '\n' };
+
 	static bool IsHttpOptionalWhitespace(const TCHAR Character)
 	{
 		return Character == TEXT(' ') || Character == TEXT('\t');
@@ -72,8 +82,14 @@ namespace HttpRequestHeaderUtils
 	}
 }
 
+FHttpConnectionRequestReadContext::FHttpConnectionRequestReadContext(IHttpConnectionStream& InStream)
+	: Stream(InStream)
+{
+}
+
 FHttpConnectionRequestReadContext::FHttpConnectionRequestReadContext(FSocket* InSocket)
-	: Socket(InSocket)
+	: OwnedStream(MakeUnique<FHttpSocketConnectionStream>(InSocket))
+	, Stream(*OwnedStream)
 {
 }
 
@@ -86,6 +102,7 @@ void FHttpConnectionRequestReadContext::ResetContext()
 	ErrorCode = EHttpServerResponseCodes::Unknown;
 	HeaderBytes.Empty();
 	IncomingRequestBodyBytesToRead = 0;
+	ChunkedTerminatorBytesToRead = 0;
 
 	bParseHeaderComplete = false;
 	bParseBodyComplete = false;
@@ -98,7 +115,15 @@ EHttpConnectionContextState FHttpConnectionRequestReadContext::ReadStream(float 
 	const uint32 ByteBufferSize = 1024 * 64; // 64k - safe value to remain under SCA limit (/analyze:stacksize 81940)
 	uint8 ByteBuffer[ByteBufferSize] = { 0 };
 	int32 BytesRead = 0;
-	if (!Socket->Recv(ByteBuffer, sizeof(ByteBuffer) - 1, BytesRead, ESocketReceiveFlags::None))
+	if (PipelinedBytes.Num() > 0)
+	{
+		// They came from one read into a buffer of this size.
+		check(static_cast<uint32>(PipelinedBytes.Num()) < ByteBufferSize);
+		BytesRead = PipelinedBytes.Num();
+		FMemory::Memcpy(ByteBuffer, PipelinedBytes.GetData(), BytesRead);
+		PipelinedBytes.Reset();
+	}
+	else if (!Stream.Recv(ByteBuffer, sizeof(ByteBuffer) - 1, BytesRead))
 	{
 		AddError(UE_HTTP_SERVER_ERROR_STR_SOCKET_RECV_FAILURE);
 		return EHttpConnectionContextState::Error;
@@ -182,6 +207,10 @@ bool FHttpConnectionRequestReadContext::ParseHeader(uint8* ByteBuffer, int32 Buf
 
 			// Try to parse the rest of the request body here in the same frame
 			ParseContentLength(*Request.Get(), IncomingRequestBodyBytesToRead);
+			if (Request->Headers.Contains(UE_HTTP_SERVER_HEADER_KEYS_TRANSFER_ENCODING))
+			{
+				ChunkedTerminatorBytesToRead = UE_ARRAY_COUNT(HttpRequestHeaderUtils::EmptyChunkedBody);
+			}
 
 			//                    base         relative offset    absolute offset
 			auto BodyBytesPtr = ByteBuffer +  (SearchIndex + 4 - PreviousHeaderBytesLen);
@@ -208,28 +237,33 @@ bool FHttpConnectionRequestReadContext::ParseHeader(uint8* ByteBuffer, int32 Buf
 
 bool FHttpConnectionRequestReadContext::ParseBody(uint8* ByteBuffer, int32 BufferLen)
 {
+	// Chunked request bodies are not decoded. Some HTTP clients (e.g. xCurl with CURL_HTTP_VERSION_2TLS falling back to
+	// HTTP/1.1) announce one even for a bodyless request and send only the empty body, which is accepted. Any other
+	// chunked body is refused, because its bytes would otherwise be read as the client's next request.
+	while (ChunkedTerminatorBytesToRead > 0 && BufferLen > 0)
+	{
+		const int32 TerminatorIndex = UE_ARRAY_COUNT(HttpRequestHeaderUtils::EmptyChunkedBody) - ChunkedTerminatorBytesToRead;
+		if (*ByteBuffer != HttpRequestHeaderUtils::EmptyChunkedBody[TerminatorIndex])
+		{
+			AddError(UE_HTTP_SERVER_ERROR_STR_MISMATCHED_CONTENT_LENGTH_BODY_TOO_LARGE, EHttpServerResponseCodes::BadRequest);
+			return false;
+		}
+		++ByteBuffer;
+		--BufferLen;
+		--ChunkedTerminatorBytesToRead;
+	}
+
 	if (BufferLen > IncomingRequestBodyBytesToRead)
 	{
-		// Some HTTP clients (e.g. xCurl with CURL_HTTP_VERSION_2TLS falling back to HTTP/1.1) send
-		// "Transfer-Encoding: chunked" even for bodyless requests (GET, HEAD, etc.) and append the
-		// chunked empty-body terminator "0\r\n\r\n" (5 bytes) after the request headers. Since the
-		// server does not implement chunked request-body decoding, accept this specific case:
-		// when no body was expected (IncomingRequestBodyBytesToRead == 0) and the extra bytes are
-		// exactly the chunked terminator, treat the body as empty and complete.
-		static const uint8 ChunkedTerminator[] = { '0', '\r', '\n', '\r', '\n' };
-		static constexpr int32 ChunkedTerminatorLen = UE_ARRAY_COUNT(ChunkedTerminator);
-		if (IncomingRequestBodyBytesToRead == 0 &&
-			BufferLen >= ChunkedTerminatorLen &&
-			FMemory::Memcmp(ByteBuffer, ChunkedTerminator, ChunkedTerminatorLen) == 0)
+		if (!CVarHttpServerPipeliningEnabled.GetValueOnAnyThread())
 		{
-			// Empty chunked body — consume the terminator and complete body parsing
-			bParseBodyComplete = true;
-			return true;
+			AddError(UE_HTTP_SERVER_ERROR_STR_MISMATCHED_CONTENT_LENGTH_BODY_TOO_LARGE, EHttpServerResponseCodes::BadRequest);
+			return false;
 		}
 
-		// Error - Sent data size exceeds expected
-		AddError(UE_HTTP_SERVER_ERROR_STR_MISMATCHED_CONTENT_LENGTH_BODY_TOO_LARGE, EHttpServerResponseCodes::BadRequest);
-		return false;
+		// RFC 9112 Section 9.3.2: a client may send its next request without waiting for the response to this one.
+		PipelinedBytes.Append(ByteBuffer + IncomingRequestBodyBytesToRead, BufferLen - IncomingRequestBodyBytesToRead);
+		BufferLen = IncomingRequestBodyBytesToRead;
 	}
 
 	// Append bytes
@@ -239,7 +273,7 @@ bool FHttpConnectionRequestReadContext::ParseBody(uint8* ByteBuffer, int32 Buffe
 		IncomingRequestBodyBytesToRead -= BufferLen;
 	}
 
-	bParseBodyComplete = (0 == IncomingRequestBodyBytesToRead);
+	bParseBodyComplete = (0 == IncomingRequestBodyBytesToRead && 0 == ChunkedTerminatorBytesToRead);
 	return true;
 }
 
@@ -253,6 +287,35 @@ bool FHttpConnectionRequestReadContext::IsRequestValid(const FHttpServerRequest&
 	{
 		AddError(UE_HTTP_SERVER_ERROR_STR_INVALID_CONTENT_LENGTH_HEADER, EHttpServerResponseCodes::BadRequest);
 		return false;
+	}
+
+	// RFC 9112 Section 6.3: a request with both lengths can be read differently by a proxy in front of this server,
+	// which lets its sender hide a second request from that proxy.
+	if (ContentLengthResult == EContentLengthParseResult::Valid && InRequest.Headers.Contains(UE_HTTP_SERVER_HEADER_KEYS_TRANSFER_ENCODING))
+	{
+		AddError(UE_HTTP_SERVER_ERROR_STR_INVALID_CONTENT_LENGTH_HEADER, EHttpServerResponseCodes::BadRequest);
+		return false;
+	}
+
+	if (const TArray<FString>* TransferEncodingValues = InRequest.Headers.Find(UE_HTTP_SERVER_HEADER_KEYS_TRANSFER_ENCODING))
+	{
+		const FString& LastValue = TransferEncodingValues->Last();
+		int32 LastCommaIndex = INDEX_NONE;
+		const FString FinalCoding = LastValue.FindLastChar(TCHAR(','), LastCommaIndex) ? LastValue.Mid(LastCommaIndex + 1).TrimStartAndEnd() : LastValue;
+
+		// RFC 9112 Section 6.3: a body whose final transfer coding is not chunked has no reliable end, which takes a 400.
+		if (!FinalCoding.Equals(TEXT("chunked"), ESearchCase::IgnoreCase))
+		{
+			AddError(UE_HTTP_SERVER_ERROR_STR_UNSUPPORTED_TRANSFER_ENCODING, EHttpServerResponseCodes::BadRequest);
+			return false;
+		}
+
+		// RFC 9112 Section 6.1: a coding applied before chunked is one this server cannot decode.
+		if (TransferEncodingValues->Num() != 1 || LastCommaIndex != INDEX_NONE)
+		{
+			AddError(UE_HTTP_SERVER_ERROR_STR_UNSUPPORTED_TRANSFER_ENCODING, EHttpServerResponseCodes::NotSupported);
+			return false;
+		}
 	}
 
 	switch (InRequest.Verb)
@@ -366,17 +429,15 @@ TSharedPtr<FHttpServerRequest> FHttpConnectionRequestReadContext::BuildRequest(c
 
 	Request = MakeShared<FHttpServerRequest>();
 
-	if (Socket)
+	if (ISocketSubsystem* SocketSubsystem = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM))
 	{
-		if (ISocketSubsystem* SocketSubsystem = ISocketSubsystem::Get(PLATFORM_SOCKETSUBSYSTEM))
+		TSharedRef<FInternetAddr> RemoteAddress = SocketSubsystem->CreateInternetAddr();
+		if (Stream.GetPeerAddress(*RemoteAddress))
 		{
-			TSharedRef<FInternetAddr> RemoteAddress = SocketSubsystem->CreateInternetAddr();
-			if (Socket->GetPeerAddress(*RemoteAddress))
-			{
-				Request->PeerAddress = MoveTemp(RemoteAddress);
-			}
+			Request->PeerAddress = MoveTemp(RemoteAddress);
 		}
 	}
+	Request->bIsSecure = Stream.IsSecure();
 
 	auto RequestVerb = HttpMethodTokens[0];
 	if (0 == RequestVerb.Compare(TEXT("GET"),

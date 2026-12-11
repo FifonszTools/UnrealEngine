@@ -13,6 +13,19 @@ public:
 	/** The association of port bindings and respective HTTP listeners. Shared rather than unique so a tick can hold a listener alive while a handler replaces it. */
 	TMap<uint32, TSharedPtr<FHttpListener>> Listeners;
 
+	/** TLS settings by port. Kept apart from the listeners so a listener that replaces another on its port cannot serve it in plaintext. */
+	TMap<uint32, TSharedPtr<ISslServerContext>> TlsContexts;
+
+	TSharedRef<FHttpListener> CreateListener(uint32 Port) const
+	{
+		TSharedRef<FHttpListener> Listener = MakeShared<FHttpListener>(Port);
+		if (const TSharedPtr<ISslServerContext>* TlsContext = TlsContexts.Find(Port))
+		{
+			Listener->SetTlsContext(*TlsContext);
+		}
+		return Listener;
+	}
+
 	/** Whether GetHttpRouter automatically starts listeners */
 	bool bHttpListenersEnabled = false;
 };
@@ -161,7 +174,7 @@ TSharedPtr<IHttpRouter> FHttpServerModule::GetHttpRouter(uint32 Port, bool bFail
 
 	// Otherwise create a new one
 	UE_LOGF(LogHttpServerModule, VeryVerbose, "[%s] creating a new listener for port %d", __FUNCTION__, Port);
-	TSharedPtr<FHttpListener> NewListener = MakeShared<FHttpListener>(Port);
+	TSharedPtr<FHttpListener> NewListener = Impl->CreateListener(Port);
 
 	// Try to start this listener now
 	if (Impl->bHttpListenersEnabled)
@@ -200,7 +213,7 @@ TSharedPtr<IHttpRouter> FHttpServerModule::StartListener(uint32 Port)
 	TSharedPtr<FHttpListener>& RegisteredListener = Impl->Listeners.FindOrAdd(Port);
 	if (!RegisteredListener)
 	{
-		RegisteredListener = MakeShared<FHttpListener>(Port);
+		RegisteredListener = Impl->CreateListener(Port);
 	}
 	const TSharedPtr<FHttpListener> Listener = RegisteredListener;
 	if (!Listener->IsListening() && !Listener->StartListening())
@@ -217,6 +230,24 @@ void FHttpServerModule::StopListener(uint32 Port)
 	if (const TSharedPtr<FHttpListener>* Listener = Impl->Listeners.Find(Port))
 	{
 		(*Listener)->StopListening(false);
+	}
+}
+
+void FHttpServerModule::SetListenerTlsContext(uint32 Port, const TSharedPtr<ISslServerContext>& TlsContext)
+{
+	check(IsInGameThread());
+	check(Singleton == this);
+	if (TlsContext.IsValid())
+	{
+		Impl->TlsContexts.Add(Port, TlsContext);
+	}
+	else
+	{
+		Impl->TlsContexts.Remove(Port);
+	}
+	if (const TSharedPtr<FHttpListener>* Listener = Impl->Listeners.Find(Port))
+	{
+		(*Listener)->SetTlsContext(TlsContext);
 	}
 }
 
