@@ -42,6 +42,9 @@ bool ULoreSourceControlBranchExplorerHooks::FilterImmediate(const FString& Corre
 			SendEvent(CorrelationId, TEXT("editor:event"), TEXT("culture"), EventData);
 		}
 
+		// Changes are only sent when the width crosses the threshold, so a reloading graph needs the current one
+		SendEvent(CorrelationId, TEXT("editor:event"), TEXT("layoutChanged"), Layout.Get());
+
 		if (TSharedPtr<ILoreSourceControlBranchExplorerController> ActiveController = Controller)
 		{
 			const TSharedRef<FLoreBranchExplorerFilter> ViewFilter = ActiveController->GetViewFilter();
@@ -95,6 +98,14 @@ bool ULoreSourceControlBranchExplorerHooks::FilterImmediate(const FString& Corre
 	}
 
 	return false;
+}
+
+void ULoreSourceControlBranchExplorerHooks::SendEvent(const FString& CorrelationId, const FString& CommandName, const FString& InEventName, ELoreBranchExplorerLayout InLayout)
+{
+	FBranchExplorerLayoutChangedEventData EventData = {
+		InLayout == ELoreBranchExplorerLayout::Vertical ? TEXT("vertical") : TEXT("horizontal")
+	};
+	SendEvent(CorrelationId, CommandName, InEventName, EventData);
 }
 
 void ULoreSourceControlBranchExplorerHooks::SendEvent(const FString& CorrelationId, const FString& CommandName, const FString& Args)

@@ -5,6 +5,7 @@
 
 #include "Containers/UnrealString.h"
 #include "Layout/Visibility.h"
+#include "Misc/Attribute.h"
 #include "Styling/SlateTypes.h"
 #include "Templates/SharedPointer.h"
 #include "Widgets/DeclarativeSyntaxSupport.h"
@@ -12,6 +13,7 @@
 #include "Widgets/Views/SListView.h"
 
 class ILoreSourceControlBranchExplorerController;
+enum class ELoreBranchExplorerLayout : uint8;
 struct FLoreBranchExplorerRevisionData;
 
 /** Read-only history of the branch selected in the branch explorer */
@@ -20,6 +22,8 @@ class SLoreSourceControlBranchExplorerRevisionHistory : public SCompoundWidget
 public:
 	SLATE_BEGIN_ARGS(SLoreSourceControlBranchExplorerRevisionHistory) {}
 		SLATE_ARGUMENT(TSharedPtr<ILoreSourceControlBranchExplorerController>, Controller)
+		/** The layout of the Branch Explorer holding the history */
+		SLATE_ATTRIBUTE(ELoreBranchExplorerLayout, Layout)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs);
@@ -67,6 +71,7 @@ private:
 	EVisibility GetListVisibility() const;
 
 	TSharedPtr<ILoreSourceControlBranchExplorerController> Controller;
+	TAttribute<ELoreBranchExplorerLayout> Layout;
 
 	/** Revisions listed, must be kept alive for SListView */
 	TArray<TSharedPtr<FLoreBranchExplorerRevisionData>> Items;

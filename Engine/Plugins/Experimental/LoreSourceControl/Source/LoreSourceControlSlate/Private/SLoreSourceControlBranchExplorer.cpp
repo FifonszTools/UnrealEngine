@@ -45,6 +45,9 @@ namespace BranchExplorerUtil
 static constexpr float RevisionDetailsMinWidth = 250.f;
 static constexpr float RevisionDetailsMaxWidthRatio = 1.f / 2.f;
 
+/** Narrower Branch Explorers use the vertical layout; a starting value, to be tuned with UX */
+static constexpr float VerticalLayoutWidthThreshold = 800.f;
+
 /** Unicode blocks the editor's font stack has real coverage for, beyond printable ASCII. */
 static const EUnicodeBlockRange RenderableBranchNameBlocks[] =
 {
@@ -900,6 +903,13 @@ public:
 	}
 
 	/** SWidget overrides */
+	virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime) override
+	{
+		SCompoundWidget::Tick(AllottedGeometry, InCurrentTime, InDeltaTime);
+
+		UpdateLayout(AllottedGeometry.GetLocalSize().X);
+	}
+
 	virtual FReply OnKeyUp(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override
 	{
 		FReply Reply = SCompoundWidget::OnKeyUp(MyGeometry, InKeyEvent);
@@ -945,6 +955,7 @@ private:
 		Hooks->AddToRoot();
 		WebBrowser->BindUObject("ucs", Hooks, true);
 		Hooks->Controller = Controller;
+		Hooks->Layout = TAttribute<ELoreBranchExplorerLayout>::CreateSP(this, &SLoreSourceControlBranchExplorerWidget::GetLayout);
 		Hooks->WebBrowser = WebBrowser;
 		Hooks->WebBrowser->LoadURL(BranchExplorerUtil::GetInitialURL());
 
@@ -957,6 +968,7 @@ private:
 		{
 			Hooks->WebBrowser = nullptr;
 			Hooks->Controller = nullptr;
+			Hooks->Layout = TAttribute<ELoreBranchExplorerLayout>();
 		}
 
 		if (WebBrowser.IsValid() && Hooks != nullptr)
@@ -990,6 +1002,31 @@ private:
 	bool IsRevisionHistoryShown() const
 	{
 		return Controller->GetCurrentView() == ELoreBranchExplorerView::RevisionHistory;
+	}
+
+	ELoreBranchExplorerLayout GetLayout() const
+	{
+		return Layout;
+	}
+
+	/** Each explorer, drawer or docked tab, has its own width and so its own layout */
+	void UpdateLayout(float InWidth)
+	{
+		const ELoreBranchExplorerLayout NewLayout = InWidth < BranchExplorerUtil::VerticalLayoutWidthThreshold
+			? ELoreBranchExplorerLayout::Vertical
+			: ELoreBranchExplorerLayout::Horizontal;
+		if (NewLayout == Layout)
+		{
+			return;
+		}
+
+		Layout = NewLayout;
+		UE_LOGF(LogLoreBranchExplorerWindow, Verbose, "Layout switched to %ls at width %.0f", Layout == ELoreBranchExplorerLayout::Vertical ? TEXT("vertical") : TEXT("horizontal"), InWidth);
+
+		if (Hooks != nullptr)
+		{
+			Hooks->SendEvent(TEXT(""), TEXT("editor:event"), TEXT("layoutChanged"), Layout);
+		}
 	}
 
 	FReply OnRevisionDetailsSidebarClicked()
@@ -1373,6 +1410,7 @@ private:
 						[
 							SAssignNew(RevisionHistory, SLoreSourceControlBranchExplorerRevisionHistory)
 							.Controller(Controller)
+							.Layout(this, &SLoreSourceControlBranchExplorerWidget::GetLayout)
 							.Visibility_Lambda([this]() { return IsRevisionHistoryShown() ? EVisibility::Visible : EVisibility::Collapsed; })
 						]
 					]
@@ -1388,6 +1426,7 @@ private:
 						[
 							SAssignNew(RevisionDetails, SLoreSourceControlBranchExplorerRevisionDetails)
 							.Controller(Controller)
+							.Layout(this, &SLoreSourceControlBranchExplorerWidget::GetLayout)
 							.OnShowRevisionInOtherView(this, &SLoreSourceControlBranchExplorerWidget::OnShowRevisionInOtherView)
 							.OnFollowRevisionLink(this, &SLoreSourceControlBranchExplorerWidget::FollowRevisionLink)
 							.BackToolTip(this, &SLoreSourceControlBranchExplorerWidget::GetBackToolTip)
@@ -2129,6 +2168,7 @@ private:
 	TSharedPtr<ILoreSourceControlBranchExplorerController> Controller;
 	/** If true it will draw the Dock In Layout button */
 	bool bIsDrawer = false;
+	ELoreBranchExplorerLayout Layout = ELoreBranchExplorerLayout::Horizontal;
 
 	/** The Branch Selector in the toolbar */
 	TSharedPtr<SLoreSourceControlBranchTree> BranchTree;

@@ -6,12 +6,14 @@
 #include "Containers/Queue.h"
 #include "JsonObjectWrapper.h"
 #include "JsonObjectConverter.h"
+#include "Misc/Attribute.h"
 #include "Policies/CondensedJsonPrintPolicy.h"
 #include <atomic>
 #include "LoreSourceControlBranchExplorerHooks.generated.h"
 
 class SWebBrowser;
 class ILoreSourceControlBranchExplorerController;
+enum class ELoreBranchExplorerLayout : uint8;
 
 USTRUCT()
 struct FUrcPayload
@@ -393,6 +395,16 @@ struct FBranchExplorerRewoundStateChangedEventData
 	bool RewoundState = false;
 };
 
+/** Layout is "horizontal" or "vertical" */
+USTRUCT()
+struct FBranchExplorerLayoutChangedEventData
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FString Layout;
+};
+
 // Feature flags pushed to the web UI in response to the 'init' message.
 USTRUCT()
 struct FBranchExplorerFeatureFlagsEventData
@@ -415,6 +427,9 @@ public:
 
 	/** The Branch Explorer controller used to interact with Branch Explorer data */
 	TSharedPtr<ILoreSourceControlBranchExplorerController> Controller;
+
+	/** The layout of the Branch Explorer that owns the web browser, sent to a loading graph */
+	TAttribute<ELoreBranchExplorerLayout> Layout;
 
 	/** Process the invoke command sent by the CEF. */
 	UFUNCTION()
@@ -445,6 +460,9 @@ public:
 			}
 		}
 	}
+
+	/** Sends a layout under the lowercase name the CEF expects, which the JSON converter can't produce from the enum */
+	void SendEvent(const FString& CorrelationId, const FString& CommandName, const FString& InEventName, ELoreBranchExplorerLayout InLayout);
 
 private:
 

@@ -91,6 +91,13 @@ enum class ELoreBranchExplorerView : uint8
 	BranchGraph,
 };
 
+/** How a Branch Explorer arranges its panels, picked from its own width */
+enum class ELoreBranchExplorerLayout : uint8
+{
+	Horizontal,
+	Vertical,
+};
+
 /** Declared in display order */
 enum class ELoreBranchExplorerFileState : uint8
 {

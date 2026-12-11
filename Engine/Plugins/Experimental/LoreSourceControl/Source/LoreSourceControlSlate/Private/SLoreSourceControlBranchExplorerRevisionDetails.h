@@ -23,6 +23,7 @@ class SBox;
 class SLoreBranchExplorerRevisionDetailsListView;
 class SSearchBox;
 enum class ELoreBranchExplorerFileState : uint8;
+enum class ELoreBranchExplorerLayout : uint8;
 struct FKeyEvent;
 struct FLoreBranchExplorerRevisionData;
 struct FLoreBranchExplorerRevisionDetailsEntry;
@@ -37,6 +38,8 @@ class SLoreSourceControlBranchExplorerRevisionDetails : public SCompoundWidget
 public:
 	SLATE_BEGIN_ARGS(SLoreSourceControlBranchExplorerRevisionDetails) {}
 		SLATE_ARGUMENT(TSharedPtr<ILoreSourceControlBranchExplorerController>, Controller)
+		/** The layout of the Branch Explorer holding the panel */
+		SLATE_ATTRIBUTE(ELoreBranchExplorerLayout, Layout)
 		/** Shows the given revision on the opposite view */
 		SLATE_EVENT(FOnShowRevisionInOtherView, OnShowRevisionInOtherView)
 		/** Shows the given revision, from the given branch, in the current view; Back then returns to the revision shown before */
@@ -102,6 +105,7 @@ private:
 
 	TSharedPtr<ILoreSourceControlBranchExplorerController> Controller;
 	TSharedPtr<ILoreSourceControlBranchExplorerRevisionDetailsController> DetailsController;
+	TAttribute<ELoreBranchExplorerLayout> Layout;
 	FOnShowRevisionInOtherView OnShowRevisionInOtherViewDelegate;
 	FOnFollowRevisionLink OnFollowRevisionLinkDelegate;
 	TAttribute<FText> BackToolTip;

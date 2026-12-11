@@ -416,6 +416,7 @@ void SLoreSourceControlBranchExplorerRevisionHistory::Construct(const FArguments
 {
 	Controller = InArgs._Controller;
 	check(Controller.IsValid());
+	Layout = InArgs._Layout;
 
 	Controller->OnBranchSwitched().AddSP(this, &SLoreSourceControlBranchExplorerRevisionHistory::OnBranchSwitched);
 	Controller->OnBranchSynced().AddSP(this, &SLoreSourceControlBranchExplorerRevisionHistory::OnBranchSynced);

@@ -431,6 +431,7 @@ void SLoreSourceControlBranchExplorerRevisionDetails::Construct(const FArguments
 	Controller = InArgs._Controller;
 	check(Controller.IsValid());
 	DetailsController = Controller->GetRevisionDetailsController();
+	Layout = InArgs._Layout;
 	OnShowRevisionInOtherViewDelegate = InArgs._OnShowRevisionInOtherView;
 	OnFollowRevisionLinkDelegate = InArgs._OnFollowRevisionLink;
 	BackToolTip = InArgs._BackToolTip;
