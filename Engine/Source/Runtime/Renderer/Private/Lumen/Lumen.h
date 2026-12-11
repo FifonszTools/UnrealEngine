@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "EngineDefines.h"
+#include "WorldSizeDefines.h"
 #include "HAL/LowLevelMemTracker.h"
 #include "Math/Vector.h"
 #include "RHIShaderPlatform.h"

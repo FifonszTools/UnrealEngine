@@ -9,7 +9,7 @@ ShadowSetupMobile.cpp: Shadow setup implementation for mobile specific features.
 #include "Stats/Stats.h"
 #include "HAL/IConsoleManager.h"
 #include "Engine/World.h"
-#include "EngineDefines.h"
+#include "WorldSizeDefines.h"
 #include "ConvexVolume.h"
 #include "RendererInterface.h"
 #include "Math/GenericOctree.h"

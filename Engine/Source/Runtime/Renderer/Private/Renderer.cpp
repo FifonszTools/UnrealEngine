@@ -10,7 +10,7 @@
 #include "Stats/Stats.h"
 #include "Modules/ModuleManager.h"
 #include "Async/TaskGraphInterfaces.h"
-#include "EngineDefines.h"
+#include "WorldSizeDefines.h"
 #include "RenderingAvailable.h"
 #include "RenderingThread.h"
 #include "RHIStaticStates.h"

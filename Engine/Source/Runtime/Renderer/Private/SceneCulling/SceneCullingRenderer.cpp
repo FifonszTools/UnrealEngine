@@ -13,6 +13,7 @@
 #include "StaticMeshes/StaticMeshSceneExtension.h"
 #include "UnrealEngine.h"
 #include "SceneManagement.h"
+#include "WorldSizeDefines.h"
 
 static TAutoConsoleVariable<int32> CVarSceneCullingDebugRenderMode(
 	TEXT("r.SceneCulling.DebugRenderMode"), 

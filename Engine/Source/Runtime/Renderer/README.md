@@ -20,6 +20,7 @@ passes use. It is one renderer built on RenderCore; other code that draws (UI, m
 ## Dependencies
 
 - Today: Engine, publicly. This is what the direction above removes.
+- EngineCore, for definitions the game side and the renderer share that are not about scene content, such as the world size.
 - It must not be depended on by RenderCore, RenderScene or EngineCore.
 
 ## Adding new code

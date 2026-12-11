@@ -12,7 +12,7 @@ LightGridInjection.cpp
 #include "UniformBuffer.h"
 #include "ShaderParameters.h"
 #include "RendererInterface.h"
-#include "EngineDefines.h"
+#include "WorldSizeDefines.h"
 #include "PrimitiveSceneProxy.h"
 #include "Shader.h"
 #include "SceneUtils.h"

@@ -29,7 +29,8 @@ Engine registers the streams and keeps the helpers that fill them from component
 - Core, RHI, RenderCore, RenderAssets and StateStream. Scene types can name the render assets they draw (materials, textures),
   so RenderScene sits above RenderAssets; RenderAssets must not depend on RenderScene.
 - It must not depend on Renderer, EngineCore or Engine.
-- EngineCore (game side) and Renderer (render side) both depend on it and not on each other.
+- EngineCore (game side) and Renderer (render side) both depend on it. Renderer may depend on EngineCore; EngineCore must not
+  depend on Renderer.
 
 ## Adding new code
 

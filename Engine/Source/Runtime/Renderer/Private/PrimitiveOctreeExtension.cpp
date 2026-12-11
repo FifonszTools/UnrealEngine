@@ -3,7 +3,7 @@
 
 #include "PrimitiveOctreeExtension.h"
 
-#include "EngineDefines.h"
+#include "WorldSizeDefines.h"
 #include "PrimitiveSceneProxy.h"
 #include "RendererPrivateUtils.h"
 #include "ScenePrivate.h"

@@ -4,7 +4,7 @@
 #pragma once
 
 #include "Containers/Map.h"
-#include "EngineDefines.h"
+#include "WorldSizeDefines.h"
 #include "Math/Box.h"
 #include "Math/GenericOctree.h"
 #include "Misc/Guid.h"

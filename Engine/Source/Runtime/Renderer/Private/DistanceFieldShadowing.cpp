@@ -36,6 +36,7 @@
 #include "PixelShaderUtils.h"
 #include "Engine/Engine.h"
 #include "ShowFlags/LightingShowFlags.h"
+#include "WorldSizeDefines.h"
 
 UE_IMPLEMENT_MODULAR_SHOW_FLAGS(FDistanceFieldShadowsShowFlags, RayTracedDistanceFieldShadows, SFG_LightingFeatures)
 

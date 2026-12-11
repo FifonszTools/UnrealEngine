@@ -50,6 +50,7 @@ public class Renderer : ModuleRules
 			new string[] {
 				"AutoRTFM",
 				"CoreUObject",
+				"EngineCore",
 				"ApplicationCore",
 				"RenderAssets",
 				"RenderCore",

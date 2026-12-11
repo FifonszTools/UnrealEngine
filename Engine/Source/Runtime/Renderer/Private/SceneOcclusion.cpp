@@ -24,6 +24,7 @@
 #include "Misc/Compression.h"
 #include "SceneViewState.h"
 #include "Engine/Engine.h"
+#include "WorldSizeDefines.h"
 
 /*-----------------------------------------------------------------------------
 	Globals

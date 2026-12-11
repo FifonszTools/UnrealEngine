@@ -5,7 +5,7 @@
 
 #include "CoreMinimal.h"
 #include "Containers/HashTable.h"
-#include "EngineDefines.h"
+#include "WorldSizeDefines.h"
 #include "Experimental/Containers/RobinHoodHashTable.h"
 #include "SceneCullingDefinitions.h"
 #include "Rendering/RenderingSpatialHash.h"

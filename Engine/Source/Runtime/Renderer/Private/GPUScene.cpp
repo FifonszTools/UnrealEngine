@@ -33,6 +33,7 @@
 #include "SceneRendererInterface.h"
 #include "UnrealEngine.h"
 #include "Lumen/LumenSceneData.h"
+#include "WorldSizeDefines.h"
 
 // Useful for debugging
 #define FORCEINLINE_GPUSCENE FORCEINLINE

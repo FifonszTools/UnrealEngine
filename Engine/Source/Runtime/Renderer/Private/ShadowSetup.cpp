@@ -121,6 +121,7 @@
 #include "SceneViewState.h"
 #include "Skinning/SkinningSceneExtension.h"
 #include "ShowFlags/PrimitiveShowFlags.h"
+#include "WorldSizeDefines.h"
 
 using namespace UE::Geometry;
 using namespace ShadowRendering;

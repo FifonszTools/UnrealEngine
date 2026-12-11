@@ -13,7 +13,7 @@
 #include "DataDrivenShaderPlatformInfo.h"
 #include "Misc/App.h"
 #include "Misc/MemStack.h"
-#include "EngineDefines.h"
+#include "WorldSizeDefines.h"
 #include "RHIDefinitions.h"
 #include "RHI.h"
 #include "RenderingThread.h"

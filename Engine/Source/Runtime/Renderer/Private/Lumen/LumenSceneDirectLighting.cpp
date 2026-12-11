@@ -72,6 +72,7 @@
 #include "SceneViewState.h"
 #include "TextureFallbacksRDG.h"
 #include "ShowFlags/LightingShowFlags.h"
+#include "WorldSizeDefines.h"
 
 using namespace LightFunctionAtlas;
 

@@ -16,6 +16,7 @@
 #include "ShadowRendering.h"
 #include "Materials/MaterialRenderProxy.h"
 #include "LogRenderer.h"
+#include "WorldSizeDefines.h"
 
 float GVolumetricFogLightFunctionDirectionalLightSupersampleScale = 2.0f;
 FAutoConsoleVariableRef CVarVolumetricFogLightFunctionSupersampleScale(

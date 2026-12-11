@@ -17,6 +17,7 @@
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 #include "LogRenderer.h"
 #include "DynamicPrimitiveDrawing.h"
+#include "WorldSizeDefines.h"
 
   // Keep these in the ifdef to make it easier to iterate 
   // UE_DISABLE_OPTIMIZATION
