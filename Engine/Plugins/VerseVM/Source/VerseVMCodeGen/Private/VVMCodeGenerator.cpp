@@ -687,6 +687,12 @@ private:
 
 	TOptional<FFastFailureContext> FastFailureContext{};
 
+	// Verse path data of the definition whose code this generator compiles, stamped on the procedures it makes.
+	// Closures and local functions have no Verse path of their own, so nested generators inherit it. This is used
+	// by runtime access to know from which scope to validate access against definition.
+	// A procedure without a path is taken for a native caller, which runtime access checks never restrict.
+	const FVersePathData VersePathData;
+
 	using IntrinsicCallFn = CCodeResult (*)(
 		FOpEmitter& Emitter,
 		const FLocation&,
@@ -713,6 +719,7 @@ public:
 		CSymbolToResult* Outer,
 		VMutableArray& AllProcedures,
 		TMap<const uLang::CScope*, FGlobalInitializer>& GlobalInitializers,
+		const FVersePathData& VersePathData,
 		const bool bIsCurrentlyCompilingConstructorBody = false)
 		: Config(Config)
 		// TODO: Handle optional parameters
@@ -721,6 +728,7 @@ public:
 		, AllProcedures(AllProcedures)
 		, GlobalInitializers(GlobalInitializers)
 		, bIsCurrentlyCompilingConstructorBody(bIsCurrentlyCompilingConstructorBody)
+		, VersePathData(VersePathData)
 	{
 		if (Config.bAllProceduresNeedHeapFrames)
 		{
@@ -741,6 +749,7 @@ public:
 			&SymbolToResult,
 			AllProcedures,
 			GlobalInitializers,
+			VersePathData,
 			bIsCurrentlyCompilingConstructorBody};
 		Nested.Emitter.SetDefinitionLocation(Location);
 		return Nested;
@@ -751,9 +760,35 @@ public:
 		return Value.AsValueOperand(Emitter);
 	}
 
+	// The Verse path data for a generator that compiles the code of Definition. Its procedures, and those of the
+	// generators nested in it, report Definition's Verse path as their caller path.
+	static FVersePathData MakeVersePathData(VPackage& Package, const uLang::CDefinition& Definition)
+	{
+		FVersePathData Result;
+		FName UPackageName(Verse::Names::GetUPackagePath(Package.GetName().AsStringView()));
+		if (UE::VersePathRegistry::UVersePathRegistryPayload* PathRegistryPayload = UE::VersePathRegistry::FVersePathRegistry::Get().FindCompilationPayload(UPackageName))
+		{
+			Result.SetVersePathRegistryPayloadAndPath(PathRegistryPayload, Definition.GetVersePath());
+		}
+		return Result;
+	}
+
+	// The Verse path data for a generator whose procedures have no definition to report: the wrappers the compiler
+	// generates around native functions and constructors, and the package, module and global initializers. Runtime
+	// access checks take a procedure without a path for native code and do not restrict it, so code written inside a
+	// definition must get that definition's path instead.
+	static FVersePathData NoVersePath()
+	{
+		return FVersePathData();
+	}
+
 	VProcedure& MakeProcedure()
 	{
 		VProcedure& Code = Emitter.MakeProcedure(Config.Context);
+		if (VersePathData.PathRegistryPayload)
+		{
+			Code.VersePathData = VersePathData;
+		}
 		AllProcedures.AddValue(Config.Context, VValue(Code));
 		return Code;
 	}
@@ -3319,7 +3354,9 @@ public:
 			FVmCodeGeneratorImpl::NumNamedParams(Function),
 			&SymbolToResult,
 			AllProcedures,
-			GlobalInitializers);
+			GlobalInitializers,
+			// A local function has no Verse path, the compiler checks its code from the definition that contains it
+			VersePathData);
 		CodeGenerator.CompileParameters(Function);
 		CodeGenerator.CompileFunctionBody(Function);
 		CompileClosure(Location, Result, CodeGenerator.MakeProcedure(), CompileSelf(Location), Function);
@@ -4432,6 +4469,7 @@ public:
 					&SymbolToResult,
 					AllProcedures,
 					GlobalInitializers,
+					VersePathData,
 					bIsCurrentlyCompilingConstructorBody);
 				InitSuperCodeGenerator.Emitter.SetDefinitionLocation(Location);
 
@@ -5335,6 +5373,11 @@ public:
 		{
 			TGuardValue<bool> GuardIsCurrentlyCompilingConstructorBody(bIsCurrentlyCompilingConstructorBody, true);
 
+			// Stamp the class-body constructor procedure with the class's Verse path data. The VClass
+			// constructor adopts this, so the class resolves its path from the stamped blob index on
+			// both creation paths(VClass::New below and NewClass interpreter op).
+			const FVersePathData ClassVersePathData = MakeVersePathData(Package, Definition);
+
 			const FUtf8String ConstructorProcedure = FUtf8String::Printf("%s_ConstructorProcedure", Definition.GetName().AsCString());
 			FVmCodeGeneratorImpl CodeGenerator(
 				Config,
@@ -5347,6 +5390,7 @@ public:
 				Outer,
 				AllProcedures,
 				GlobalInitializers,
+				ClassVersePathData,
 				bIsCurrentlyCompilingConstructorBody);
 			CodeGenerator.Emitter.SetDefinitionLocation(GetLocation(Definition));
 			TOptional<FVmCodeGeneratorImpl> BlocksCodeGenerator;
@@ -5366,6 +5410,8 @@ public:
 						Outer,
 						AllProcedures,
 						GlobalInitializers,
+						// Blocks run in the class's scope, and runtime access checks take the calling procedure's path as the caller's identity.
+						ClassVersePathData,
 						bIsCurrentlyCompilingConstructorBody);
 					BlocksCodeGenerator->Emitter.SetDefinitionLocation(GetLocation(Definition));
 				}
@@ -5390,23 +5436,6 @@ public:
 				if (Kind == VClass::EKind::Class)
 				{
 					Blocks = &BlocksCodeGenerator->MakeProcedure();
-				}
-			}
-
-			// Stamp the class-body constructor procedure with the class's Verse path data. The VClass
-			// constructor adopts this, so the class resolves its path from the stamped blob index on
-			// both creation paths(VClass::New below and NewClass interpreter op).
-			// The blocks procedure gets it too: blocks run in the class's scope, and runtime access checks
-			// take the calling procedure's path as the caller's identity.
-			{
-				FName ClassUPackageName(Verse::Names::GetUPackagePath(Package.GetName().AsStringView()));
-				if (UE::VersePathRegistry::UVersePathRegistryPayload* ClassPathRegistryPayload = UE::VersePathRegistry::FVersePathRegistry::Get().FindCompilationPayload(ClassUPackageName))
-				{
-					Constructor->VersePathData.SetVersePathRegistryPayloadAndPath(ClassPathRegistryPayload, Definition.GetVersePath());
-					if (Blocks)
-					{
-						Blocks->VersePathData.SetVersePathRegistryPayloadAndPath(ClassPathRegistryPayload, Definition.GetVersePath());
-					}
 				}
 			}
 		}
@@ -6203,19 +6232,14 @@ public:
 				FVmCodeGeneratorImpl::NumNamedParams(Function),
 				&SymbolToResult,
 				AllProcedures,
-				GlobalInitializers);
+				GlobalInitializers,
+				// Store reference to VersePathPayload so that we may tie the payload lifetime to this object, as well as lookup this object's registry data at runtime
+				MakeVersePathData(Package, Function));
 
 			CodeGenerator.CompileParameters(Function);
 			CodeGenerator.CompileFunctionBody(Function);
 			VProcedure& Code = CodeGenerator.MakeProcedure();
 			Package.AddDefinition(Config.Context, ProcedurePath, Code);
-
-			// Store reference to VersePathPayload so that we may tie the payload lifetime to this object, as well as lookup this object's registry data at runtime
-			FName UPackageName(Verse::Names::GetUPackagePath(Package.GetName().AsStringView()));
-			if (UE::VersePathRegistry::UVersePathRegistryPayload* PathRegistryPayload = UE::VersePathRegistry::FVersePathRegistry::Get().FindCompilationPayload(UPackageName))
-			{
-				Code.VersePathData.SetVersePathRegistryPayloadAndPath(PathRegistryPayload, Function.GetVersePath());
-			}
 
 			NewEntry = &OutEntries.Emplace_GetRef(VArchetype::VEntry::Constant(Config.Context, BaseDecoratedName, UFunctionParamsType, Code));
 		}
@@ -6255,7 +6279,8 @@ public:
 				NumNamedParams,
 				&SymbolToResult,
 				AllProcedures,
-				GlobalInitializers);
+				GlobalInitializers,
+				NoVersePath());
 
 			CodeGenerator.CompileParameters(Function);
 			if (NumPosParams != NativeProcedure.NumPositionalParameters || NumNamedParams != 0 || !CodeGenerator.Emitter.IsEmpty())
@@ -6363,19 +6388,14 @@ public:
 				FVmCodeGeneratorImpl::NumNamedParams(Function),
 				&SymbolToResult,
 				AllProcedures,
-				GlobalInitializers);
+				GlobalInitializers,
+				// Store reference to VersePathPayload so that we may tie the payload lifetime to this object, as well as lookup this object's registry data at runtime
+				MakeVersePathData(Package, Function));
 
 			CodeGenerator.CompileParameters(Function);
 			CodeGenerator.CompileFunctionBody(Function);
 			VProcedure& Code = CodeGenerator.MakeProcedure();
 			Package.AddDefinition(Config.Context, ProcedurePath, Code);
-
-			// Store reference to VersePathPayload so that we may tie the payload lifetime to this object, as well as lookup this object's registry data at runtime
-			FName UPackageName(Verse::Names::GetUPackagePath(Package.GetName().AsStringView()));
-			if (UE::VersePathRegistry::UVersePathRegistryPayload* PathRegistryPayload = UE::VersePathRegistry::FVersePathRegistry::Get().FindCompilationPayload(UPackageName))
-			{
-				Code.VersePathData.SetVersePathRegistryPayloadAndPath(PathRegistryPayload, Function.GetVersePath());
-			}
 
 			FunctionResult = CCodeResult(VFunction::New(Config.Context, Code, GlobalFalse()));
 		}
@@ -6415,7 +6435,8 @@ public:
 				NumNamedParams,
 				&SymbolToResult,
 				AllProcedures,
-				GlobalInitializers);
+				GlobalInitializers,
+				NoVersePath());
 
 			CodeGenerator.CompileParameters(Function);
 			if (NumPosParams != NativeProcedure.NumPositionalParameters || NumNamedParams != 0 || !CodeGenerator.Emitter.IsEmpty())
@@ -6548,6 +6569,7 @@ public:
 				&SymbolToResult,
 				AllProcedures,
 				GlobalInitializers,
+				MakeVersePathData(Package, Function),
 				bIsCurrentlyCompilingConstructorBody);
 			CodeGenerator.Emitter.SetDefinitionLocation(GetLocation(Function));
 			CodeGenerator.CompileParameters(Function, NumConstructorParams);
@@ -6593,6 +6615,7 @@ public:
 			&SymbolToResult,
 			AllProcedures,
 			GlobalInitializers,
+			NoVersePath(),
 			bIsCurrentlyCompilingConstructorBody);
 		CodeGeneratorWrapper.Emitter.MarkCompilerGenerated();
 		CodeGeneratorWrapper.CompileConstructorWrapper(Function, ArchetypeClass, *ConstructorFunctionArchetype, ConstructorBodyFunction);
@@ -6948,7 +6971,7 @@ public:
 		constexpr uint32 NumParams = 0;
 		constexpr uint32 NumNamedParams = 0;
 		FVmCodeGeneratorImpl PackageCodeGenerator(
-			Config, FilePath, ProcedureName, &Package, CanAccessEpicInternal(AstPackage->_RootModule), NumParams, NumNamedParams, &Environment, AllProcedures, GlobalInitializers);
+			Config, FilePath, ProcedureName, &Package, CanAccessEpicInternal(AstPackage->_RootModule), NumParams, NumNamedParams, &Environment, AllProcedures, GlobalInitializers, NoVersePath());
 
 		// Compile a separate procedure for each module, wrapped in BeginModule/EndModule.
 		// They will be invoked in topological order with CDO constructors.
@@ -6965,7 +6988,7 @@ public:
 
 			FVmCodeGeneratorImpl& ModuleCodeGenerator = ModuleCodeGenerators.Emplace(
 				ModulePart->GetModule(),
-				FVmCodeGeneratorImpl(Config, FilePath, ProcedureName, &Package, CanAccessEpicInternal(ModulePart), NumParams, NumNamedParams, &Environment, AllProcedures, GlobalInitializers));
+				FVmCodeGeneratorImpl(Config, FilePath, ProcedureName, &Package, CanAccessEpicInternal(ModulePart), NumParams, NumNamedParams, &Environment, AllProcedures, GlobalInitializers, NoVersePath()));
 
 			FConstantIndex ModuleConstant = ModuleCodeGenerator.Emitter.AllocateConstant(ModulePlaceholder);
 			ModuleConstants.Add(ModuleConstant);
@@ -7225,7 +7248,7 @@ public:
 		constexpr uint32 NumParams = 0;
 		constexpr uint32 NumNamedParams = 0;
 		FVmCodeGeneratorImpl CodeGenerator(
-			Config, FilePath, ProcedureName, nullptr /*Package*/, false, NumParams, NumNamedParams, &Environment, AllProcedures, GlobalInitializers);
+			Config, FilePath, ProcedureName, nullptr /*Package*/, false, NumParams, NumNamedParams, &Environment, AllProcedures, GlobalInitializers, NoVersePath());
 		for (TPair<const uLang::CScope*, FGlobalInitializer>& Pair : GlobalInitializers)
 		{
 			CodeGenerator.ScheduleGlobalInitializer(Pair.Key, Pair.Value, nullptr, Modules);
