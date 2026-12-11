@@ -98,6 +98,13 @@ public sealed class LocalizeOptions
 	public bool IncrementalGather { get; init; }
 
 	/// <summary>
+	/// Whether the localization config and content folders are read as the workspace has them, rather than synced to head at
+	/// the start of the run, eg on a build machine synced to the gathered revision. Only allowed with DryRun, as a real run submits
+	/// over the files at head.
+	/// </summary>
+	public bool SkipLocalizationSync { get; init; }
+
+	/// <summary>
 	/// Localization config files to generate plugin configs from, absolute or relative to the project directory.
 	/// Empty uses the default settings.
 	/// </summary>
