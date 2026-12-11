@@ -15,6 +15,8 @@
 #include "RHIUtilities.h"
 #include "RenderingThread.h"
 #include "RenderCaptureInterface.h"
+#include "RenderGraphBuilder.h"
+#include "RenderGraphUtils.h"
 #include "Engine/Engine.h"
 #include "Engine/Canvas.h"
 #include "TextureResource.h"
@@ -68,15 +70,38 @@ void UKismetRenderingLibrary::ClearRenderTarget2D(UObject* WorldContextObject, U
 	{
 		FTextureRenderTargetResource* RenderTargetResource = TextureRenderTarget->GameThread_GetRenderTargetResource();
 		ENQUEUE_RENDER_COMMAND(ClearRTCommand)(
-			[RenderTargetResource, ClearColor](FRHICommandList& RHICmdList)
+			[RenderTargetResource, ClearColor](FRHICommandListImmediate& RHICmdList)
 		{
-			FRHIRenderPassInfo RPInfo(RenderTargetResource->GetRenderTargetTexture(), ERenderTargetActions::DontLoad_Store);
-			RHICmdList.Transition(FRHITransitionInfo(RenderTargetResource->GetRenderTargetTexture(), ERHIAccess::Unknown, ERHIAccess::RTV));
-			RHICmdList.BeginRenderPass(RPInfo, TEXT("ClearRT"));
-			DrawClearQuad(RHICmdList, ClearColor);
-			RHICmdList.EndRenderPass();
+			FRHITexture* RenderTargetTexture = RenderTargetResource->GetRenderTargetTexture();
+			FRHITexture* ShaderResourceTexture = RenderTargetResource->GetShaderResourceTexture();
 
-			RHICmdList.Transition(FRHITransitionInfo(RenderTargetResource->GetRenderTargetTexture(), ERHIAccess::RTV, ERHIAccess::SRVMask));
+			if (!RenderTargetTexture && !ShaderResourceTexture)
+			{
+				return;
+			}
+
+			FRDGBuilder GraphBuilder(RHICmdList, RDG_EVENT_NAME("ClearRT"));
+
+			auto ClearTexture = [&GraphBuilder, ClearColor](FRHITexture* Texture, const TCHAR* Name)
+			{
+				FRDGTextureRef TextureRDG = RegisterExternalTexture(GraphBuilder, Texture, Name);
+				FRDGTextureClearInfo ClearInfo;
+				ClearInfo.ClearColor = ClearColor;
+				ClearInfo.NumMips = TextureRDG->Desc.NumMips;
+				AddClearRenderTargetPass(GraphBuilder, TextureRDG, ClearInfo);
+			};
+
+			if (RenderTargetTexture)
+			{
+				ClearTexture(RenderTargetTexture, TEXT("ClearRT"));
+			}
+
+			if (ShaderResourceTexture && ShaderResourceTexture != RenderTargetTexture)
+			{
+				ClearTexture(ShaderResourceTexture, TEXT("ClearRTShaderResource"));
+			}
+
+			GraphBuilder.Execute();
 		});
 	}
 }
