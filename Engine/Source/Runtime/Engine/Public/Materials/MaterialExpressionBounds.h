@@ -9,6 +9,7 @@
 #include "Materials/MaterialExpressionExternalCodeBase.h"
 #include "MaterialExpressionBounds.generated.h"
 
+#if WITH_EDITOR
 UENUM()
 enum EMaterialExpressionBoundsType : uint8
 {
@@ -39,7 +40,6 @@ class UMaterialExpressionBounds : public UMaterialExpressionExternalCodeBase
 	UPROPERTY(EditAnywhere, Category = MaterialExpressionBounds, meta = (DisplayName = "Type", ShowAsInputPin = "Advanced"))
 	TEnumAsByte<EMaterialExpressionBoundsType> Type = MEILB_InstanceLocal;
 
-#if WITH_EDITOR
 	//~ Begin UMaterialExpression Interface
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
@@ -49,8 +49,6 @@ class UMaterialExpressionBounds : public UMaterialExpressionExternalCodeBase
 
 	//~ End UMaterialExpression Interface
 
-#if WITH_EDITORONLY_DATA
 	TArray<FString> OutputToolTips;
-#endif
-#endif
 };
+#endif // WITH_EDITOR

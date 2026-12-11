@@ -1,8 +1,10 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 #include "MaterialExpressionRange.h"
-#include "MaterialExpressionRemap.h"
+
+#if WITH_EDITOR
 #include "MaterialCompiler.h"
+#include "MaterialExpressionRemap.h"
 #include "Materials/MaterialExpressionAbs.h"
 #include "Materials/MaterialExpressionClamp.h"
 #include "Materials/MaterialExpressionDivide.h"
@@ -11,6 +13,7 @@
 #include "Materials/MaterialExpressionPower.h"
 #include "Materials/MaterialExpressionSign.h"
 #include "Materials/Translation/MaterialEmitter.h"
+#endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialExpressionRange)
 

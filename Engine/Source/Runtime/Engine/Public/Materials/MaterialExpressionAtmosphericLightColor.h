@@ -9,6 +9,7 @@
 #include "Materials/MaterialExpressionExternalCodeBase.h"
 #include "MaterialExpressionAtmosphericLightColor.generated.h"
 
+#if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories = Object, DisplayName = "Atmosphere Sun Light Illuminance On Ground")
 class UMaterialExpressionAtmosphericLightColor : public UMaterialExpressionExternalCodeBase
 {
@@ -17,11 +18,10 @@ class UMaterialExpressionAtmosphericLightColor : public UMaterialExpressionExter
 public:
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 
-#endif
 	//~ End UMaterialExpression Interface
 };
+#endif // WITH_EDITOR
 
 

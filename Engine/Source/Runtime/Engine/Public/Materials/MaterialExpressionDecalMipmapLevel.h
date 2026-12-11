@@ -11,6 +11,7 @@
 #include "Materials/MaterialExpressionExternalCodeBase.h"
 #include "MaterialExpressionDecalMipmapLevel.generated.h"
 
+#if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories = Object)
 class UMaterialExpressionDecalMipmapLevel : public UMaterialExpressionExternalCodeBase
 {
@@ -28,10 +29,9 @@ class UMaterialExpressionDecalMipmapLevel : public UMaterialExpressionExternalCo
 	float ConstHeight;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Em) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
-#endif
 	//~ End UMaterialExpression Interface
 };
+#endif // WITH_EDITOR

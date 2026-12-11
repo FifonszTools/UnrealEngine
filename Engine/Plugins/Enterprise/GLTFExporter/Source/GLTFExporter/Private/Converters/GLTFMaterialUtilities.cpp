@@ -29,6 +29,7 @@
 #include "Materials/MaterialExpressionTextureSample.h"
 #include "Materials/MaterialExpressionTextureSampleParameter2D.h"
 #include "Materials/MaterialExpressionVectorParameter.h"
+#include "Materials/MaterialFunctionInterfaceUtils.h"
 #endif
 
 #include "Materials/MaterialInstance.h"
@@ -424,7 +425,7 @@ void FGLTFMaterialUtilities::GetAllInputExpressionsOfType(const UMaterialInterfa
 
 		if (UMaterialFunctionInterface* MaterialFunction = UE::MaterialBuild::GetExpressionFunctionPointer(Expression))
 		{
-			MaterialFunction->GetAllExpressionsOfType<ExpressionType>(OutExpressions);
+			UE::MaterialBuild::GetAllExpressionsOfType<ExpressionType>(*MaterialFunction, OutExpressions);
 		}
 		else if (TOptional<UE::MaterialBuild::FLayersInterfaces> LayersInterfaces = UE::MaterialBuild::GetExpressionLayers(Expression))
 		{
@@ -432,7 +433,7 @@ void FGLTFMaterialUtilities::GetAllInputExpressionsOfType(const UMaterialInterfa
 			{
 				if (Layer != nullptr)
 				{
-					Layer->GetAllExpressionsOfType<ExpressionType>(OutExpressions);
+					UE::MaterialBuild::GetAllExpressionsOfType<ExpressionType>(*Layer, OutExpressions);
 				}
 			}
 
@@ -440,7 +441,7 @@ void FGLTFMaterialUtilities::GetAllInputExpressionsOfType(const UMaterialInterfa
 			{
 				if (Blend != nullptr)
 				{
-					Blend->GetAllExpressionsOfType<ExpressionType>(OutExpressions);
+					UE::MaterialBuild::GetAllExpressionsOfType<ExpressionType>(*Blend, OutExpressions);
 				}
 			}
 		}

@@ -9,14 +9,14 @@
 #include "Materials/MaterialExpressionExternalCodeBase.h"
 #include "MaterialExpressionDecalLifetimeOpacity.generated.h"
 
+#if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories = Object)
 class UMaterialExpressionDecalLifetimeOpacity : public UMaterialExpressionExternalCodeBase
 {
 	GENERATED_UCLASS_BODY()
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
-#endif
 	//~ End UMaterialExpression Interface
 };
+#endif // WITH_EDITOR

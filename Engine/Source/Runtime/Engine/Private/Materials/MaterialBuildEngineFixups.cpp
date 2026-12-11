@@ -274,9 +274,9 @@ void FMaterialBuildEngineFixups::BackwardsCompatibilityInputConversion(UMaterial
 {
 	if( Material.ShadingModel != MSM_Unlit )
 	{
-		FMaterialBuildData& BuildData = Material.GetPartial<FMaterialBuildData>();
+		FMaterialLegacyBuildData& LegacyData = Material.GetPartial<FMaterialLegacyBuildData>();
 		UMaterialEditorOnlyData* EditorOnly = Material.GetEditorOnlyData();
-		bool bIsDS = BuildData.DiffuseColor_DEPRECATED.IsConnected() || BuildData.SpecularColor_DEPRECATED.IsConnected();
+		bool bIsDS = LegacyData.DiffuseColor_DEPRECATED.IsConnected() || LegacyData.SpecularColor_DEPRECATED.IsConnected();
 		bool bIsBMS = EditorOnly->BaseColor.IsConnected() || EditorOnly->Metallic.IsConnected() || EditorOnly->Specular.IsConnected();
 
 		if( bIsDS && !bIsBMS )
@@ -300,14 +300,14 @@ void FMaterialBuildEngineFixups::BackwardsCompatibilityInputConversion(UMaterial
 			FunctionExpression->MaterialFunction = GConvertFromDiffSpecMaterialFunction;
 			FunctionExpression->UpdateFromFunctionResource();
 
-			if( BuildData.DiffuseColor_DEPRECATED.IsConnected() )
+			if( LegacyData.DiffuseColor_DEPRECATED.IsConnected() )
 			{
-				FunctionExpression->GetInput(0)->Connect( BuildData.DiffuseColor_DEPRECATED.OutputIndex, BuildData.DiffuseColor_DEPRECATED.Expression );
+				FunctionExpression->GetInput(0)->Connect( LegacyData.DiffuseColor_DEPRECATED.OutputIndex, LegacyData.DiffuseColor_DEPRECATED.Expression );
 			}
 
-			if( BuildData.SpecularColor_DEPRECATED.IsConnected() )
+			if( LegacyData.SpecularColor_DEPRECATED.IsConnected() )
 			{
-				FunctionExpression->GetInput(1)->Connect( BuildData.SpecularColor_DEPRECATED.OutputIndex, BuildData.SpecularColor_DEPRECATED.Expression );
+				FunctionExpression->GetInput(1)->Connect( LegacyData.SpecularColor_DEPRECATED.OutputIndex, LegacyData.SpecularColor_DEPRECATED.Expression );
 			}
 
 			EditorOnly->BaseColor.Connect( 0, FunctionExpression );

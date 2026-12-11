@@ -81,22 +81,50 @@ struct FMaterialFunctionBuildData
 	/* Whether all expressions in the function loaded correctly. */
 	uint8 bAllExpressionsLoadedCorrectly : 1;
 
-	/** The function call expressions that may depend on this function. */
-	UPROPERTY()
-	TArray<TObjectPtr<UMaterialExpressionMaterialFunctionCall>> DependentFunctionExpressionCandidates;
-
 	/** The graph of this function while it is open in the material editor. */
 	UMaterialGraph* MaterialGraph = nullptr;
-
-	/** Expressions saved before they moved to the editor-only data; PostLoad moves them there. */
-	UPROPERTY()
-	TArray<TObjectPtr<UMaterialExpression>> FunctionExpressions_DEPRECATED;
-
-	/** Comments saved before they moved to the editor-only data; PostLoad moves them there. */
-	UPROPERTY()
-	TArray<TObjectPtr<UMaterialExpressionComment>> FunctionEditorComments_DEPRECATED;
 };
 
 #endif // WITH_EDITORONLY_DATA
+
+#if WITH_EDITOR
+
+/**
+ * The function call expressions of UMaterialFunction, which name the functions it depends on. Their type exists only with the
+ * editor, so builds without it skip this data when they load a function.
+ */
+UPARTIAL(UMaterialFunction)
+struct FMaterialFunctionDependentsBuildData
+{
+	GENERATED_BODY()
+
+	// WITH_EDITOR implies it. UHT reads it to keep the property editor-only, so cooking doesn't save it with the function
+#if WITH_EDITORONLY_DATA
+	/** The function call expressions that may depend on this function. */
+	UPROPERTY()
+	TArray<TObjectPtr<UMaterialExpressionMaterialFunctionCall>> DependentFunctionExpressionCandidates;
+#endif // WITH_EDITORONLY_DATA
+};
+
+/**
+ * Expressions and comments of UMaterialFunction saved before they moved to UMaterialFunctionEditorOnlyData. PostLoad moves them
+ * there. Their types exist only with the editor, so builds without it skip this data when they load an old function.
+ */
+UPARTIAL(UMaterialFunction)
+struct FMaterialFunctionLegacyBuildData
+{
+	GENERATED_BODY()
+
+	// WITH_EDITOR implies it. UHT reads it to keep the properties editor-only, so cooking doesn't save them with the function
+#if WITH_EDITORONLY_DATA
+	UPROPERTY()
+	TArray<TObjectPtr<UMaterialExpression>> FunctionExpressions_DEPRECATED;
+
+	UPROPERTY()
+	TArray<TObjectPtr<UMaterialExpressionComment>> FunctionEditorComments_DEPRECATED;
+#endif // WITH_EDITORONLY_DATA
+};
+
+#endif // WITH_EDITOR
 
 #undef UE_API

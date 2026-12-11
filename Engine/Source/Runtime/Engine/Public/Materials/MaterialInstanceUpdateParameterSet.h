@@ -8,6 +8,7 @@
 #include "Materials/Material.h"
 #if WITH_EDITOR
 #include "Materials/MaterialBuildData.h"
+#include "Materials/MaterialFunctionInterfaceUtils.h"
 #endif
 #include "Materials/MaterialFunctionInterface.h"
 #include "Materials/MaterialInstance.h"
@@ -104,7 +105,7 @@ namespace MaterialInstance_Private
 			}
 			else if (UMaterialExpressionMaterialFunctionCall* FunctionCall = Cast<UMaterialExpressionMaterialFunctionCall>(Expression))
 			{
-				if (FunctionCall->MaterialFunction && FunctionCall->MaterialFunction->UpdateParameterSet<ParameterType, ExpressionType>(Parameter))
+				if (FunctionCall->MaterialFunction && UE::MaterialBuild::UpdateParameterSet<ParameterType, ExpressionType>(*FunctionCall->MaterialFunction, Parameter))
 				{
 					return true;
 				}
@@ -116,7 +117,7 @@ namespace MaterialInstance_Private
 
 				for (auto* Layer : Layers)
 				{
-					if (Layer && Layer->UpdateParameterSet<ParameterType, ExpressionType>(Parameter))
+					if (Layer && UE::MaterialBuild::UpdateParameterSet<ParameterType, ExpressionType>(*Layer, Parameter))
 					{
 						return true;
 					}
@@ -124,7 +125,7 @@ namespace MaterialInstance_Private
 
 				for (auto* Blend : Blends)
 				{
-					if (Blend && Blend->UpdateParameterSet<ParameterType, ExpressionType>(Parameter))
+					if (Blend && UE::MaterialBuild::UpdateParameterSet<ParameterType, ExpressionType>(*Blend, Parameter))
 					{
 						return true;
 					}
@@ -183,7 +184,7 @@ namespace MaterialInstance_Private
 		return false;
 	}
 
-	/** Visits the same expressions, in the same order, as UMaterialFunctionInterface::UpdateParameterSet. */
+	/** Visits the expressions in the order UE::MaterialBuild::UpdateParameterSet does, so the memoized GUID for a name is the one a full traversal would pick. */
 	template <typename ExpressionType>
 	void GatherFunctionParameterGuidsByName(UMaterialFunctionInterface* MaterialFunction, FParameterGuidsByName& InOutGuids, bool& bInOutStable)
 	{

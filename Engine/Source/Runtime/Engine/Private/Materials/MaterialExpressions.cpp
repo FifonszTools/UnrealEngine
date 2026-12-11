@@ -368,6 +368,7 @@
 #include "EdGraph/EdGraphSchema.h"
 #include "Editor/IEditorMiscProvider.h"
 #include "Editor/IEditorMaterialGraphProvider.h"
+#include "Materials/MaterialFunctionInterfaceUtils.h"
 #else
 #include "Materials/MaterialExpressionVertexInterpolator.h"
 #include "Materials/MaterialParameterCollection.h"
@@ -5912,7 +5913,7 @@ bool UMaterialExpressionMaterialAttributeLayers::ValidateLayerConfiguration(cons
 	auto CountPayloadInputs = [](UMaterialFunctionInterface* InFunction)
 	{
 		TArray<UMaterialExpressionFunctionInput*> InputExpressions;
-		InFunction->GetAllExpressionsOfType<UMaterialExpressionFunctionInput>(InputExpressions, false);
+		UE::MaterialBuild::GetAllExpressionsOfType<UMaterialExpressionFunctionInput>(*InFunction, InputExpressions, false);
 		return Algo::CountIf(InputExpressions, [](UMaterialExpressionFunctionInput const* InInput)
 		{
 			return InInput->BlendInputRelevance != EBlendInputRelevance::ReadOnly;
@@ -8757,12 +8758,10 @@ void UMaterialExpressionVertexColor::GetCaption(TArray<FString>& OutCaptions) co
 {
 	OutCaptions.Add(TEXT("Vertex Color"));
 }
-#endif // WITH_EDITOR
 
 UMaterialExpressionFontSignedDistance::UMaterialExpressionFontSignedDistance(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
-#if WITH_EDITORONLY_DATA
 	Outputs.Reset();
 	Outputs.Add(FExpressionOutput(TEXT("Signed Distance"), 1, 1, 0, 0, 0));
 	Outputs.Add(FExpressionOutput(TEXT("Smooth Signed Distance"), 1, 0, 1, 0, 0));
@@ -8771,10 +8770,8 @@ UMaterialExpressionFontSignedDistance::UMaterialExpressionFontSignedDistance(con
 
 	bShowOutputNameOnPin = true;
 	bShowMaskColorsOnPin = false;
-#endif
 }
 
-#if WITH_EDITOR
 void UMaterialExpressionFontSignedDistance::GetCaption(TArray<FString>& OutCaptions) const
 {
 	OutCaptions.Add(TEXT("Font Signed Distance"));
@@ -11105,7 +11102,6 @@ void UMaterialExpressionObjectLocalBounds::GetExpressionToolTip(TArray<FString>&
 		"Usable in vertex or pixel shader (no need to pipe this through vertex interpolators)."
 		"Hover the output pins for more information."), 40, OutToolTip);
 }
-#endif // WITH_EDITOR
 
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -11114,7 +11110,6 @@ void UMaterialExpressionObjectLocalBounds::GetExpressionToolTip(TArray<FString>&
 UMaterialExpressionBounds::UMaterialExpressionBounds(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
-#if WITH_EDITORONLY_DATA
 	bShowOutputNameOnPin = true;
 
 	Outputs.Reset();
@@ -11133,10 +11128,8 @@ UMaterialExpressionBounds::UMaterialExpressionBounds(const FObjectInitializer& O
 	check(BoundsMaxOutputIndex == Outputs.Num());
 	Outputs.Add(FExpressionOutput(TEXT("Max"), 1, 1, 1, 1, 0));
 	OutputToolTips.Add("Maximum 3D point of the bounding box. In local space.");
-#endif
 }
 
-#if WITH_EDITOR
 int32 UMaterialExpressionBounds::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	if (Material && Material->MaterialDomain == MD_DeferredDecal)
@@ -11170,12 +11163,10 @@ void UMaterialExpressionBounds::GetCaption(TArray<FString>& OutCaptions) const
 
 void UMaterialExpressionBounds::GetConnectorToolTip(int32 InputIndex, int32 OutputIndex, TArray<FString>& OutToolTip)
 {
-#if WITH_EDITORONLY_DATA
 	if (OutputIndex >= 0 && OutputIndex < OutputToolTips.Num())
 	{
 		ConvertToMultilineToolTip(OutputToolTips[OutputIndex], 40, OutToolTip);
 	}
-#endif // WITH_EDITORONLY_DATA
 }
 
 void UMaterialExpressionBounds::GetExpressionToolTip(TArray<FString>& OutToolTip)
@@ -12100,12 +12091,13 @@ void UE::Materials::Private::MaterialFunction_UpdateInputOutputTypesImpl(UMateri
 #if WITH_EDITOR
 void FMaterialFunctionBuildData::UpdateDependentFunctionCandidates()
 {
-	DependentFunctionExpressionCandidates.Reset();
+	TArray<TObjectPtr<UMaterialExpressionMaterialFunctionCall>>& Candidates = GetOwner().GetPartial<FMaterialFunctionDependentsBuildData>().DependentFunctionExpressionCandidates;
+	Candidates.Reset();
 	for (UMaterialExpression* CurrentExpression : GetOwner().GetExpressions())
 	{
 		if (UMaterialExpressionMaterialFunctionCall* MaterialFunctionExpression = Cast<UMaterialExpressionMaterialFunctionCall>(CurrentExpression))
 		{
-			DependentFunctionExpressionCandidates.Add(MaterialFunctionExpression);
+			Candidates.Add(MaterialFunctionExpression);
 		}
 	}
 }
@@ -12151,30 +12143,36 @@ void UE::Materials::Private::MaterialFunction_SerializeEditorImpl(UMaterialFunct
 #if WITH_EDITORONLY_DATA
 void UE::Materials::Private::MaterialFunction_PreSaveEditorOnlyImpl(UMaterialFunction& Function)
 {
-	if (Function.GetPartial<FMaterialFunctionBuildData>().DependentFunctionExpressionCandidates.Remove(nullptr))
+#if WITH_EDITOR
+	if (Function.GetPartial<FMaterialFunctionDependentsBuildData>().DependentFunctionExpressionCandidates.Remove(nullptr))
 	{
 		UE_LOGF(LogMaterial, Warning, "Material Function %ls contained some null dependent function expression calls. "
 			"Please close and reopen this Material Function and verify it is still valid.",
 			   *Function.GetFullName());
 	}
+#endif // WITH_EDITOR
 }
 
 void UE::Materials::Private::MaterialFunction_PostLoadEditorOnlyImpl(UMaterialFunction& Function)
 {
 	UMaterialFunctionEditorOnlyData* EditorOnly = Function.GetEditorOnlyData();
-	FMaterialFunctionBuildData& BuildData = Function.GetPartial<FMaterialFunctionBuildData>();
 
-	if (EditorOnly && BuildData.FunctionExpressions_DEPRECATED.Num() > 0)
+#if WITH_EDITOR
+	// The legacy expressions exist only with the editor, so builds without it don't upgrade them
+	FMaterialFunctionLegacyBuildData& LegacyData = Function.GetPartial<FMaterialFunctionLegacyBuildData>();
+
+	if (EditorOnly && LegacyData.FunctionExpressions_DEPRECATED.Num() > 0)
 	{
 		ensure(EditorOnly->ExpressionCollection.Expressions.Num() == 0);
-		EditorOnly->ExpressionCollection.Expressions = MoveTemp(BuildData.FunctionExpressions_DEPRECATED);
+		EditorOnly->ExpressionCollection.Expressions = MoveTemp(LegacyData.FunctionExpressions_DEPRECATED);
 	}
 
-	if (EditorOnly && BuildData.FunctionEditorComments_DEPRECATED.Num() > 0)
+	if (EditorOnly && LegacyData.FunctionEditorComments_DEPRECATED.Num() > 0)
 	{
 		ensure(EditorOnly->ExpressionCollection.EditorComments.Num() == 0);
-		EditorOnly->ExpressionCollection.EditorComments = MoveTemp(BuildData.FunctionEditorComments_DEPRECATED);
+		EditorOnly->ExpressionCollection.EditorComments = MoveTemp(LegacyData.FunctionEditorComments_DEPRECATED);
 	}
+#endif // WITH_EDITOR
 	
 	if (EditorOnly)
 	{
@@ -12194,6 +12192,8 @@ void UE::Materials::Private::MaterialFunction_PostLoadEditorOnlyImpl(UMaterialFu
 	}
 
 #if WITH_EDITOR
+	FMaterialFunctionBuildData& BuildData = Function.GetPartial<FMaterialFunctionBuildData>();
+
 	if (Function.CombinedOutputTypes == 0)
 	{
 		Function.UpdateInputOutputTypes();
@@ -12735,7 +12735,7 @@ bool UE::Materials::Private::MaterialFunction_IsDependentImpl(UMaterialFunction&
 bool UE::Materials::Private::MaterialFunction_IterateDependentFunctionsImpl(const UMaterialFunction& Function, TFunctionRef<bool(UMaterialFunctionInterface*)> Predicate)
 {
 #if WITH_EDITOR
-	for (UMaterialExpressionMaterialFunctionCall* MaterialFunctionExpression : Function.GetPartial<FMaterialFunctionBuildData>().DependentFunctionExpressionCandidates)
+	for (UMaterialExpressionMaterialFunctionCall* MaterialFunctionExpression : Function.GetPartial<FMaterialFunctionDependentsBuildData>().DependentFunctionExpressionCandidates)
 	{
 		if(!MaterialFunctionExpression->IterateDependentFunctions(Predicate))
 		{
@@ -15509,7 +15509,6 @@ bool UMaterialExpressionCollectionTransform::MatchesSearchQuery(const TCHAR* Sea
 
 	return Super::MatchesSearchQuery(SearchQuery);
 }
-#endif // WITH_EDITOR
 
 //
 //	UMaterialExpressionLightmapUVs
@@ -15517,16 +15516,13 @@ bool UMaterialExpressionCollectionTransform::MatchesSearchQuery(const TCHAR* Sea
 UMaterialExpressionLightmapUVs::UMaterialExpressionLightmapUVs(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
-#if WITH_EDITORONLY_DATA
 	bShowOutputNameOnPin = true;
 	bHidePreviewWindow = true;
 
 	Outputs.Reset();
 	Outputs.Add(FExpressionOutput(TEXT(""), 1, 1, 1, 0, 0));
-#endif
 }
 
-#if WITH_EDITOR
 int32 UMaterialExpressionLightmapUVs::Compile( FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	return Compiler->LightmapUVs();
@@ -18035,7 +18031,6 @@ void UMaterialExpressionDecalDerivative::GetCaption(TArray<FString>& OutCaptions
 {
 	OutCaptions.Add(TEXT("Decal Derivative"));
 }
-#endif // WITH_EDITOR
 
 //
 //	UMaterialExpressionDecalColor
@@ -18043,7 +18038,6 @@ void UMaterialExpressionDecalDerivative::GetCaption(TArray<FString>& OutCaptions
 UMaterialExpressionDecalColor::UMaterialExpressionDecalColor(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
-#if WITH_EDITORONLY_DATA
 	bShowOutputNameOnPin = true;
 
 	Outputs.Reset();
@@ -18053,15 +18047,12 @@ UMaterialExpressionDecalColor::UMaterialExpressionDecalColor(const FObjectInitia
 	Outputs.Add(FExpressionOutput(TEXT("B"), 1, 0, 0, 1, 0));
 	Outputs.Add(FExpressionOutput(TEXT("A"), 1, 0, 0, 0, 1));
 	Outputs.Add(FExpressionOutput(TEXT("RGBA"), 1, 1, 1, 1, 1));
-#endif
 }
 
-#if WITH_EDITOR
 void UMaterialExpressionDecalColor::GetCaption(TArray<FString>& OutCaptions) const
 {
 	OutCaptions.Add(TEXT("Decal Color"));
 }
-#endif // WITH_EDITOR
 
 //
 //	UMaterialExpressionDecalLifetimeOpacity
@@ -18069,18 +18060,14 @@ void UMaterialExpressionDecalColor::GetCaption(TArray<FString>& OutCaptions) con
 UMaterialExpressionDecalLifetimeOpacity::UMaterialExpressionDecalLifetimeOpacity(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
-#if WITH_EDITORONLY_DATA
 	Outputs.Reset();
 	Outputs.Add(FExpressionOutput(TEXT("Opacity")));
-#endif
 }
 
-#if WITH_EDITOR
 void UMaterialExpressionDecalLifetimeOpacity::GetCaption(TArray<FString>& OutCaptions) const
 {
 	OutCaptions.Add(TEXT("Decal Lifetime Opacity"));
 }
-#endif // WITH_EDITOR
 
 //
 //	UMaterialExpressionDecalMipmapLevel
@@ -18090,12 +18077,9 @@ UMaterialExpressionDecalMipmapLevel::UMaterialExpressionDecalMipmapLevel(const F
 	, ConstWidth(256.0f)
 	, ConstHeight(ConstWidth)
 {
-#if WITH_EDITORONLY_DATA
 	bCollapsed = true;
-#endif
 }
 
-#if WITH_EDITOR
 int32 UMaterialExpressionDecalMipmapLevel::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	if (Material && Material->MaterialDomain != MD_DeferredDecal)
@@ -18177,7 +18161,6 @@ int32 UMaterialExpressionSphericalParticleOpacity::Compile(class FMaterialCompil
 	const int32 DensityIndex = Density.GetTracedInput().Expression ? Density.Compile(Compiler) : Compiler->Constant(ConstantDensity);
 	return Compiler->SphericalParticleOpacity(DensityIndex);
 }
-#endif // WITH_EDITOR
 
 ///////////////////////////////////////////////////////////////////////////////
 // UMaterialExpressionDepthOfFieldFunction
@@ -18185,12 +18168,9 @@ int32 UMaterialExpressionSphericalParticleOpacity::Compile(class FMaterialCompil
 UMaterialExpressionDepthOfFieldFunction::UMaterialExpressionDepthOfFieldFunction(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
-#if WITH_EDITORONLY_DATA
 	bCollapsed = false;
-#endif
 }
 
-#if WITH_EDITOR
 int32 UMaterialExpressionDepthOfFieldFunction::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	int32 DepthInput;
@@ -18443,15 +18423,13 @@ void UMaterialExpressionParticleSpriteRotation::GetCaption(TArray<FString>& OutC
 /*------------------------------------------------------------------------------
 	Atmospheric fog material expression.
 ------------------------------------------------------------------------------*/
+#if WITH_EDITOR
 UMaterialExpressionAtmosphericFogColor::UMaterialExpressionAtmosphericFogColor(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
-#if WITH_EDITORONLY_DATA
 	bCollapsed = false;
-#endif
 }
 
-#if WITH_EDITOR
 FName UMaterialExpressionAtmosphericFogColor::GetInputName(int32 InputIndex) const
 {
 	if (GetInput(InputIndex) == &WorldPosition)
@@ -18568,16 +18546,14 @@ bool UMaterialExpressionSpeedTree::CanEditChange(const FProperty* InProperty) co
 ///////////////////////////////////////////////////////////////////////////////
 // UMaterialExpressionEyeAdaptation
 ///////////////////////////////////////////////////////////////////////////////
+#if WITH_EDITOR
 UMaterialExpressionEyeAdaptation::UMaterialExpressionEyeAdaptation(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
-#if WITH_EDITORONLY_DATA
 	Outputs.Reset();
 	Outputs.Add(FExpressionOutput(TEXT("EyeAdaptation")));
-#endif
 }
 
-#if WITH_EDITOR
 int32 UMaterialExpressionEyeAdaptation::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {    
 	return Compiler->EyeAdaptation();
@@ -18587,7 +18563,6 @@ void UMaterialExpressionEyeAdaptation::GetCaption(TArray<FString>& OutCaptions) 
 {
 	OutCaptions.Add(FString("EyeAdaptation"));
 }
-#endif // WITH_EDITOR
 
 ///////////////////////////////////////////////////////////////////////////////
 // UMaterialExpressionEyeAdaptationInverse
@@ -18595,13 +18570,10 @@ void UMaterialExpressionEyeAdaptation::GetCaption(TArray<FString>& OutCaptions) 
 UMaterialExpressionEyeAdaptationInverse::UMaterialExpressionEyeAdaptationInverse(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
-#if WITH_EDITORONLY_DATA
 	Outputs.Reset();
 	Outputs.Add(FExpressionOutput(TEXT("EyeAdaptationInverse")));
-#endif
 }
 
-#if WITH_EDITOR
 int32 UMaterialExpressionEyeAdaptationInverse::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {    
 	int32 LightValueArg = (LightValueInput.GetTracedInput().Expression ? LightValueInput.Compile(Compiler) : Compiler->Constant3(1.0f,1.0f,1.0f));

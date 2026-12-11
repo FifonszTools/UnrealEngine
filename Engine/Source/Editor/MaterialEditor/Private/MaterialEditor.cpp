@@ -43,6 +43,7 @@
 #include "Materials/MaterialFunctionBuildData.h"
 #include "Materials/MaterialFunctionEditorOnlyData.h"
 #include "Materials/MaterialFunctionInterfaceBuildData.h"
+#include "Materials/MaterialFunctionInterfaceUtils.h"
 #include "Materials/MaterialInstance.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInstanceConstant.h"
@@ -1264,7 +1265,7 @@ void FMaterialEditor::UpdateMaterialExpressionGroups()
 				if (FunctionCall->MaterialFunction)
 				{
 					TArray<UMaterialExpression*> FunctionExpressions;
-					FunctionCall->MaterialFunction->GetAllExpressionsOfType<UMaterialExpression>(FunctionExpressions);
+					UE::MaterialBuild::GetAllExpressionsOfType<UMaterialExpression>(*FunctionCall->MaterialFunction, FunctionExpressions);
 					FunctionsExpressions.Append(FunctionExpressions);
 				}
 			}

@@ -17,8 +17,10 @@
 #include "Templates/RefCounting.h"
 
 #if WITH_EDITORONLY_DATA
-#include "MaterialExpressionIO.h"
 #include "Materials/MaterialEditorOnlyData.h"
+#endif
+#if WITH_EDITOR
+#include "MaterialExpressionIO.h"
 #endif
 
 #include "MaterialBuildData.generated.h"
@@ -92,9 +94,7 @@ namespace UE::MaterialBuild
 
 	/** Fixup feature level nodes that haven't set the SM6 pin. Returns true if a fixup was needed. */
 	UE_API bool FixFeatureLevelNodesForSM6(TArray<UMaterialExpression*> const& InExpressions);
-#endif // WITH_EDITOR
 
-#if WITH_EDITORONLY_DATA
 	struct FLayersInterfaces
 	{
 		TConstArrayView<UMaterialFunctionInterface*> Layers;
@@ -103,7 +103,9 @@ namespace UE::MaterialBuild
 
 	UE_API UMaterialFunctionInterface* GetExpressionFunctionPointer(const UMaterialExpression* Expression);
 	UE_API TOptional<FLayersInterfaces> GetExpressionLayers(const UMaterialExpression* Expression);
+#endif // WITH_EDITOR
 
+#if WITH_EDITORONLY_DATA
 	/**
 	 * Flip the X coordinates of a material's expressions and space them out more
 	 *
@@ -126,7 +128,7 @@ namespace UE::MaterialBuild
 #if WITH_EDITORONLY_DATA
 
 /**
- * Editor-only graph, UI layout, tracking, and deprecated legacy input data for UMaterial.
+ * Editor-only graph, UI layout and tracking data for UMaterial. The legacy inputs are in FMaterialLegacyBuildData.
  */
 UPARTIAL(UMaterial)
 struct FMaterialBuildData
@@ -142,15 +144,10 @@ struct FMaterialBuildData
 		, MaterialGraph(nullptr)
 		, bSavedCachedExpressionData_DEPRECATED(false)
 	{
-		DiffuseColor_DEPRECATED.Constant = FColor(128, 128, 128);
-		SpecularColor_DEPRECATED.Constant = FColor(128, 128, 128);
 	}
 
 	/** Return true if the material supports shading model override. */
 	UE_API bool SupportsShadingModelOverride() const;
-
-	/** Builds a map with Guids as keys and Expressions as values. */
-	UE_API void BuildExpressionParametersGuidsMap(TMap<FGuid, TObjectPtr<UMaterialExpression>>& OutExpressionMap);
 
 	/** Try to get an existing sorting group with the given name. Nullptr if none is found. */
 	UE_API const FParameterGroupData* GetSortingGroup(const FString& InGroupName);
@@ -162,19 +159,6 @@ struct FMaterialBuildData
 
 	/** Includes subgraphs expressions. */
 	UE_API TArray<TObjectPtr<UMaterialExpression>> GetAllExpressions() const;
-
-	/**
-	 * Attempt to find a expression by its GUID.
-	 */
-	template<typename ExpressionType>
-	ExpressionType* FindExpressionByGUID(const FGuid& InGUID)
-	{
-		if (InGUID.IsValid())
-		{
-			return Cast<ExpressionType>(FindExpressionByGUIDInternal(InGUID, ExpressionType::StaticClass()));
-		}
-		return nullptr;
-	}
 
 	/* Get all expressions of the requested type */
 	template<typename ExpressionType>
@@ -188,6 +172,23 @@ struct FMaterialBuildData
 				OutExpressions.Add(ExpressionPtr);
 			}
 		}
+	}
+
+#if WITH_EDITOR
+	/** Builds a map with Guids as keys and Expressions as values. */
+	UE_API void BuildExpressionParametersGuidsMap(TMap<FGuid, TObjectPtr<UMaterialExpression>>& OutExpressionMap);
+
+	/**
+	 * Attempt to find a expression by its GUID.
+	 */
+	template<typename ExpressionType>
+	ExpressionType* FindExpressionByGUID(const FGuid& InGUID)
+	{
+		if (InGUID.IsValid())
+		{
+			return Cast<ExpressionType>(FindExpressionByGUIDInternal(InGUID, ExpressionType::StaticClass()));
+		}
+		return nullptr;
 	}
 
 	/** Visits all expressions in this material and recursively in any referenced material functions/layers. Stops early if Predicate returns false. */
@@ -230,7 +231,6 @@ struct FMaterialBuildData
 	UE_API void GetAllCustomOutputExpressions(TArray<class UMaterialExpressionCustomOutput*>& OutCustomOutputs) const;
 	UE_API void GetAllExpressionsForCustomInterpolators(TArray<class UMaterialExpression*>& OutExpressions) const;
 
-#if WITH_EDITOR
 	UE_API TConstArrayView<TObjectPtr<UMaterialExpressionComment>> GetEditorComments() const;
 	UE_API const FMaterialExpressionCollection& GetExpressionCollection() const;
 	UE_API FMaterialExpressionCollection& GetExpressionCollection();
@@ -478,14 +478,42 @@ struct FMaterialBuildData
 	UPROPERTY()
 	TArray<FGuid> ReferencedTextureGuids;
 
+	UPROPERTY(meta = (DeprecatedProperty, DeprecationMessage = "GetEditorOnlyData().ParameterGroupData"))
+	TArray<FParameterGroupData> ParameterGroupData_DEPRECATED;
+
+private:
+#if WITH_EDITOR
+	/** Helper function to find an expression by GUID taking into account UMaterialExpressionMaterialFunctionCall. */
+	UE_API UMaterialExpression* FindExpressionByGUIDInternal(const FGuid& InGUID, const UClass* ExpectedClass = nullptr);
+#endif // WITH_EDITOR
+};
+
+#endif // WITH_EDITORONLY_DATA
+
+#if WITH_EDITOR
+
+/**
+ * Inputs and expressions of UMaterial saved before they moved to UMaterialEditorOnlyData. PostLoad moves them there. Their types
+ * exist only with the editor, so builds without it skip this data when they load an old material.
+ */
+UPARTIAL(UMaterial)
+struct FMaterialLegacyBuildData
+{
+	GENERATED_BODY()
+
+	FMaterialLegacyBuildData()
+	{
+		DiffuseColor_DEPRECATED.Constant = FColor(128, 128, 128);
+		SpecularColor_DEPRECATED.Constant = FColor(128, 128, 128);
+	}
+
+	// WITH_EDITOR implies it. UHT reads it to keep the properties editor-only, so cooking doesn't save them with the material
+#if WITH_EDITORONLY_DATA
 	UPROPERTY()
 	TArray<TObjectPtr<class UMaterialExpressionComment>> EditorComments_DEPRECATED;
 
 	UPROPERTY()
 	TArray<TObjectPtr<class UMaterialExpression>> Expressions_DEPRECATED;
-
-	UPROPERTY(meta = (DeprecatedProperty, DeprecationMessage = "GetEditorOnlyData().ParameterGroupData"))
-	TArray<FParameterGroupData> ParameterGroupData_DEPRECATED;
 
 	UPROPERTY()
 	FColorMaterialInput DiffuseColor_DEPRECATED;
@@ -555,12 +583,9 @@ struct FMaterialBuildData
 
 	UPROPERTY()
 	FSubstrateMaterialInput FrontMaterial_DEPRECATED;
-
-private:
-	/** Helper function to find an expression by GUID taking into account UMaterialExpressionMaterialFunctionCall. */
-	UE_API UMaterialExpression* FindExpressionByGUIDInternal(const FGuid& InGUID, const UClass* ExpectedClass = nullptr);
+#endif // WITH_EDITORONLY_DATA
 };
 
-#endif // WITH_EDITORONLY_DATA
+#endif // WITH_EDITOR
 
 #undef UE_API
