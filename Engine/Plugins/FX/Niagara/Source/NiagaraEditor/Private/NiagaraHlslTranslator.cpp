@@ -3213,7 +3213,7 @@ FNiagaraTranslateResults TNiagaraHlslTranslator<GraphBridge>::Translate(const FN
 		TranslateResults.OutputHLSL = HlslOutput;
 
 		// Building the HLSL can raise errors too (parameter map types and declarations), and HLSL with errors must not be compiled.
-		TranslateResults.bHLSLGenSucceeded = TranslateResults.NumErrors == 0;
+		TranslateResults.bHLSLGenSucceeded = TranslateResults.NumErrors == 0; //-V547 Error() calls while building the HLSL above raise NumErrors.
 	}
 
 	return TranslateResults;
