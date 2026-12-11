@@ -79,6 +79,11 @@ struct FUAFRigVMComponent : public FUAFScriptComponent
 	// calls into other assets are not.
 	static UE_API TArray<ETickingGroup> GetSystemOutputTickGroups(const UUAFRigVMAsset& InAsset);
 
+	// Copies a value of ArgProperty at ArgMemory into OutputArg, as a function's output is copied.
+	// Handles float/double, integer-width, and enum/byte coercion.
+	// Returns false on a size or type mismatch the coercion can't resolve, and warns about it unless bInWarn is false.
+	static bool CopyOutputArgument(const UE::UAF::FFunctionArg& OutputArg, const FProperty* ArgProperty, const void* ArgMemory, bool bInWarn = true);
+
 private:
 	// Calls an event in RigVM with appropriate context setup, possibly using external VMs / execute contexts if needed
 	UE_API static void StaticCallEvent(TStructView<FUAFScriptComponent> InScriptComponent, TConstStructView<FUAFScriptContextData> InContextData);
@@ -90,11 +95,10 @@ private:
 
 	// Copies an input argument into VM memory; returns false on size/type mismatch the coercion path can't resolve.
 	static bool CopyInputArgument(const UE::UAF::FFunctionArg& InputArg, const FProperty* ArgProperty, void* ArgMemory);
-	// Copies an output argument out of VM memory; handles float/double, integer-width, and enum/byte coercion. returns false on size/type mismatch the coercion path can't resolve.
-	static bool CopyOutputArgument(const UE::UAF::FFunctionArg& OutputArg, const FProperty* ArgProperty, const void* ArgMemory);
 
 	// Handles type-coercion from float<->double, (unsigned)integer-types, and enums (through it underlying storage type), returns false if coercion failed
-	static bool CopyArgumentCoerced(const FProperty* SrcProp, const void* SrcMem, int32 SrcSize, const FProperty* DstProp, void* DstMem, int32 DstSize);
+	static bool CopyArgumentCoerced(const FProperty* SrcProp, const void* SrcMem, int32 SrcSize, const FProperty* DstProp, void* DstMem, int32 DstSize,
+		bool bInWarn = true);
 	
 	static const FAnimNextRigVMFunctionData* FindFunctionData(const UUAFRigVMAsset& Asset, const FAnimNextFunctionReference& Ref);
 

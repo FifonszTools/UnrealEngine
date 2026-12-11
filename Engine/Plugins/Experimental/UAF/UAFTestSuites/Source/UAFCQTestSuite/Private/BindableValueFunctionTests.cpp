@@ -11,6 +11,7 @@
 #include "CQTest.h"
 
 #include "AnimNextFunctionReference.h"
+#include "Async/ParallelFor.h"
 #include "AnimNextRigVMAsset.h"
 #include "BindingPropertyUtils.h"
 #include "Editor.h"
@@ -41,7 +42,17 @@
 #include "BindableValue/UAFBindableTypes.h"
 #include "BindableValue/UAFBindableValueCustomization.h"
 #include "BindableValue/UAFFunctionCall.h"
+#include "BindableValue/UAFNativeFunction.h"
+#include "BindableValue/UAFDataAssetProperty.h"
+#include "Misc/ScopeExit.h"
+#include "Engine/Texture.h"
+#include "Curves/RichCurve.h"
+#include "BindableValue/UAFObjectFieldReference.h"
 #include "BindableValue/UAFPropertyBinding.h"
+#include "NativeBindingUtils.h"
+#include "BindableValue/UAFNativeBindingCustomization.h"
+#include "UAF/AnimNodeCore/UAFAnimNode.h"
+#include "UAF/AnimNodes/IUAFAnimNodeTimeline.h"
 #include "Graph/AnimNextAnimationGraph.h"
 #include "Module/AnimNextModule.h"
 #include "Module/AnimNextModuleFactory.h"
@@ -3588,6 +3599,1241 @@ TEST_CLASS(FFunctionCallDeltaTimeTests, "Animation.UAF.Functional")
 			ASSERT_THAT(IsNear(Field.GetValue(SystemInstance.Get()), FrameDelta, UE_KINDA_SMALL_NUMBER));
 			ASSERT_THAT(IsNear(GetContextDeltaTime(*SystemInstance), FrameDelta, UE_KINDA_SMALL_NUMBER));
 		});
+	}
+};
+
+// ---------------------------------------------------------------------------
+// Native bindings
+// ---------------------------------------------------------------------------
+
+namespace
+{
+
+/** A native binding to the function registered as InFunctionId, passing InArguments and reading InMemberPath in its return value. */
+FUAFPropertyBinding MakeNativeBinding(FName InFunctionId, TArray<FUAFFunctionArgument> InArguments = {}, const TCHAR* InMemberPath = nullptr)
+{
+	FUAFPropertyBinding Binding;
+	Binding.SourceType = EUAFBindingSourceType::Native;
+	Binding.NativeCall = FUAFNativeCall(InFunctionId, MoveTemp(InArguments));
+	if (InMemberPath != nullptr)
+	{
+		// As the editor writes it, with the members resolved from the type the call returns.
+		TArray<FString> Segments;
+		FString(InMemberPath).ParseIntoArray(Segments, TEXT("."));
+		TArray<FName> MemberPath;
+		for (const FString& Segment : Segments)
+		{
+			MemberPath.Add(FName(*Segment));
+		}
+		UE::UAF::UncookedOnly::NativeBindingUtils::SetMemberPath(Binding, MemberPath);
+	}
+	return Binding;
+}
+
+/** A float bindable bound to Min_Float(InA, InB). */
+FBindableFloat MakeMinFloat(const FBindableFloat& InA, const FBindableFloat& InB, float InConstant = -100.0f)
+{
+	FBindableFloat Bindable;
+	Bindable.SetConstantValue(InConstant);
+	Bindable.SetBinding(MakeNativeBinding(TEXT("Min_Float"), { MakeArgument(TEXT("A"), InA), MakeArgument(TEXT("B"), InB) }));
+	return Bindable;
+}
+
+FBindableFloat MakeConstantFloat(float InValue)
+{
+	FBindableFloat Bindable;
+	Bindable.SetConstantValue(InValue);
+	return Bindable;
+}
+
+/** The arguments of a Data Asset Property call reading InProperty of InAsset, with InClass as the field's class. */
+TArray<FUAFFunctionArgument> MakeDataAssetPropertyArguments(UObject* InAsset, FName InProperty,
+	UClass* InClass = UUAFNativeBindingTestDataAsset::StaticClass())
+{
+	const FUAFObjectFieldReference Field(FindFProperty<FProperty>(InClass, InProperty));
+	return { MakeArgument(TEXT("Asset"), FBindableObject(InAsset, UDataAsset::StaticClass())), MakeArgument(TEXT("Field"), FBindableStruct(Field)) };
+}
+
+UUAFNativeBindingTestDataAsset* MakeTestDataAsset()
+{
+	UUAFNativeBindingTestDataAsset* DataAsset = NewObject<UUAFNativeBindingTestDataAsset>(GetTransientPackage(), NAME_None, RF_Transient);
+	DataAsset->Speed = 7.5f;
+	DataAsset->Count = 3;
+	DataAsset->bEnabled = true;
+	DataAsset->Offset = FVector(1.0, 2.0, 3.0);
+	DataAsset->Settings.Weight = 0.25f;
+	DataAsset->Settings.Direction = FVector(0.0, 0.0, 1.0);
+	return DataAsset;
+}
+
+// Whether InFunctions has the function registered as InFunctionId.
+bool HasFunction(const TArray<const UE::UAF::FNativeFunction*>& InFunctions, FName InFunctionId)
+{
+	return InFunctions.ContainsByPredicate([InFunctionId](const UE::UAF::FNativeFunction* InFunction) { return InFunction->Id == InFunctionId; });
+}
+
+// A float bindable bound to InCalls nested Min_Float calls, each the first argument of the next, whose result is 1.
+FBindableFloat MakeNestedMin(int32 InCalls)
+{
+	FBindableFloat Nested = MakeMinFloat(MakeConstantFloat(1.0f), MakeConstantFloat(2.0f));
+	for (int32 Call = 1; Call < InCalls; ++Call)
+	{
+		Nested = MakeMinFloat(Nested, MakeConstantFloat(2.0f));
+	}
+	return Nested;
+}
+
+// A name no native function is registered under, new for each run, since a missing function is only reported once.
+FName MakeUnregisteredFunctionId()
+{
+	return FName(*FString::Printf(TEXT("UAFTestNoSuchFunction_%s"), *FGuid::NewGuid().ToString()));
+}
+
+// The names of the call arguments the rows InNodes and their children show, and how many rows show no property, as custom rows do.
+void GatherArgumentRows(const TArray<TSharedRef<IDetailTreeNode>>& InNodes, TArray<FName>& OutArgumentNames, int32& OutCustomRows)
+{
+	for (const TSharedRef<IDetailTreeNode>& Node : InNodes)
+	{
+		const TSharedPtr<IPropertyHandle> Handle = Node->CreatePropertyHandle();
+		const FStructProperty* StructProperty = Handle.IsValid() ? CastField<FStructProperty>(Handle->GetProperty()) : nullptr;
+		if (StructProperty != nullptr && StructProperty->Struct == FUAFFunctionArgument::StaticStruct())
+		{
+			Handle->EnumerateConstRawData([&OutArgumentNames](const void* InRawData, const int32, const int32)
+			{
+				OutArgumentNames.Add(static_cast<const FUAFFunctionArgument*>(InRawData)->GetName());
+				return false;
+			});
+		}
+		else if (!Handle.IsValid() && Node->GetNodeType() == EDetailNodeType::Item)
+		{
+			++OutCustomRows;
+		}
+
+		TArray<TSharedRef<IDetailTreeNode>> Children;
+		Node->GetChildren(Children);
+		GatherArgumentRows(Children, OutArgumentNames, OutCustomRows);
+	}
+}
+
+// A customization that adds no rows, so a test can tell which one a call got.
+class FEmptyNativeBindingCustomization : public UE::UAF::Editor::INativeBindingCustomization
+{
+public:
+	virtual void CustomizeArguments(const UE::UAF::Editor::FNativeBindingCustomizationContext& InContext,
+		IDetailChildrenBuilder& InChildBuilder) override
+	{
+	}
+};
+
+// Stands in for a player: reports a fixed timeline, and resolves bindables in its update, where the Timeline native function reads it.
+class FNativeBindingTimelineProbeNode : public UE::UAF::FUAFAnimNode, public UE::UAF::IUAFAnimNodeTimeline
+{
+public:
+	struct FProbe
+	{
+		FUAFAssetInstance* Instance = nullptr;
+		FBindableFloat Time;
+		FBindableFloat Phase;
+		FBindableBool bLooping;
+		FBindableStruct State = FBindableStruct(UE::UAF::FUAFAnimNodeTimelineState());
+		bool bHasTimeline = true;
+		float ResolvedTime = 0.0f;
+		float ResolvedPhase = 0.0f;
+		bool bResolvedLooping = false;
+		UE::UAF::FUAFAnimNodeTimelineState ResolvedState;
+	};
+
+	FNativeBindingTimelineProbeNode(UE::UAF::FUAFAnimGraphUpdateContext& Context, FProbe* InProbe)
+		: FUAFAnimNode(Context)
+		, Probe(InProbe)
+	{
+		InitializeAs<FNativeBindingTimelineProbeNode>(Context);
+		SourceOp.SetDebugOwner(this);
+		SetPostAnimOp(&SourceOp);
+	}
+
+	virtual void GetTimelineState(UE::UAF::FUAFAnimNodeTimelineState& OutTimelineState) const override
+	{
+		OutTimelineState = UE::UAF::FUAFAnimNodeTimelineState();
+		OutTimelineState.CurrentTime = 2.5f;
+		OutTimelineState.Duration = 4.0f;
+		OutTimelineState.CurrentPhase = UE::UAF::FPhaseValue(0.4f);
+		OutTimelineState.bIsLooping = true;
+	}
+
+	virtual void* GetInterface(UE::UAF::FUAFAnimNodeInterfaceId Id, UE::UAF::FUAFAnimNodeVisitorStack& VisitorStack) override
+	{
+		if (Id == UE::UAF::IUAFAnimNodeTimeline::InterfaceId && Probe->bHasTimeline)
+		{
+			return static_cast<UE::UAF::IUAFAnimNodeTimeline*>(this);
+		}
+		return FUAFAnimNode::GetInterface(Id, VisitorStack);
+	}
+
+protected:
+	virtual void PreUpdate(UE::UAF::FUAFAnimGraphUpdateContext& Context) override
+	{
+		Probe->ResolvedTime = Probe->Time.GetValue(Probe->Instance);
+		Probe->ResolvedPhase = Probe->Phase.GetValue(Probe->Instance);
+		Probe->bResolvedLooping = Probe->bLooping.GetValue(Probe->Instance);
+		Probe->State.GetValue(Probe->Instance, Probe->ResolvedState);
+	}
+
+private:
+	FProbe* Probe = nullptr;
+	UE::UAF::FUAFNativeBindingTestSourceAnimOp SourceOp;
+};
+
+// Resolves bindables in its update, where the native functions that read the anim node update give their values.
+class FNativeBindingUpdateProbeNode : public UE::UAF::FUAFAnimNode
+{
+public:
+	struct FProbe
+	{
+		FUAFAssetInstance* Instance = nullptr;
+		FBindableFloat ScaledDeltaTime;
+		FBindableFloat TargetPhase;
+		float ResolvedScaledDeltaTime = 0.0f;
+		float ResolvedTargetPhase = 0.0f;
+	};
+
+	FNativeBindingUpdateProbeNode(UE::UAF::FUAFAnimGraphUpdateContext& Context, FProbe* InProbe)
+		: FUAFAnimNode(Context)
+		, Probe(InProbe)
+	{
+		InitializeAs<FNativeBindingUpdateProbeNode>(Context);
+		SourceOp.SetDebugOwner(this);
+		SetPostAnimOp(&SourceOp);
+	}
+
+protected:
+	virtual void PreUpdate(UE::UAF::FUAFAnimGraphUpdateContext& Context) override
+	{
+		Probe->ResolvedScaledDeltaTime = Probe->ScaledDeltaTime.GetValue(Probe->Instance);
+		Probe->ResolvedTargetPhase = Probe->TargetPhase.GetValue(Probe->Instance);
+	}
+
+private:
+	FProbe* Probe = nullptr;
+	UE::UAF::FUAFNativeBindingTestSourceAnimOp SourceOp;
+};
+
+} // namespace
+
+TEST_CLASS(FNativeBindingTests, "Animation.UAF.Functional.NativeBinding")
+{
+	TEST_METHOD(Registry_HasTheFunctionsModulesRegister)
+	{
+		using namespace UE::UAF;
+
+		ASSERT_THAT(IsNotNull(FNativeFunctionRegistry::Find(TEXT("Timeline"))));
+		ASSERT_THAT(IsNotNull(FNativeFunctionRegistry::Find(TEXT("DataAssetProperty"))));
+		for (const TCHAR* Overload : { TEXT("Min_Float"), TEXT("Min_Double"), TEXT("Min_Int32"), TEXT("Min_Int64") })
+		{
+			const FNativeFunction* Function = FNativeFunctionRegistry::Find(Overload);
+			ASSERT_THAT(IsNotNull(Function));
+			ASSERT_THAT(AreEqual(Function->OverloadGroup, FName(TEXT("Min"))));
+		}
+
+		// A function registered at runtime is found until it is unregistered.
+		FNativeFunction TestFunction;
+		TestFunction.Id = TEXT("UAFTestNativeRegistry");
+		TestFunction.ReturnType = FAnimNextParamType::GetType<float>();
+		TestFunction.Invoke = [](FNativeFunctionContext& InContext)
+		{
+			InContext.EmplaceResult<float>() = 1.0f;
+			return true;
+		};
+		FNativeFunctionRegistry::Register(MoveTemp(TestFunction));
+		ON_SCOPE_EXIT
+		{
+			FNativeFunctionRegistry::Unregister(TEXT("UAFTestNativeRegistry"));
+		};
+		ASSERT_THAT(IsNotNull(FNativeFunctionRegistry::Find(TEXT("UAFTestNativeRegistry"))));
+
+		// Registering under the id again, once unregistered, gives the new function.
+		FNativeFunctionRegistry::Unregister(TEXT("UAFTestNativeRegistry"));
+		FNativeFunction Replacement;
+		Replacement.Id = TEXT("UAFTestNativeRegistry");
+		Replacement.ReturnType = FAnimNextParamType::GetType<float>();
+		Replacement.Invoke = [](FNativeFunctionContext& InContext)
+		{
+			InContext.EmplaceResult<float>() = 2.0f;
+			return true;
+		};
+		FNativeFunctionRegistry::Register(MoveTemp(Replacement));
+
+		UUAFSystem* Asset = CreateEmptySystemAsset();
+		FUAFAssetInstance Instance;
+		FFixture::InitInstanceFromAsset(Instance, Asset);
+		FBindableFloat Bindable;
+		Bindable.SetConstantValue(-1.0f);
+		Bindable.SetBinding(MakeNativeBinding(TEXT("UAFTestNativeRegistry")));
+		ASSERT_THAT(IsNear(Bindable.GetValue(&Instance), 2.0f, UE_KINDA_SMALL_NUMBER));
+
+		FNativeFunctionRegistry::Unregister(TEXT("UAFTestNativeRegistry"));
+		ASSERT_THAT(IsNull(FNativeFunctionRegistry::Find(TEXT("UAFTestNativeRegistry"))));
+
+		// Unregistering an id that isn't registered does nothing.
+		FNativeFunctionRegistry::Unregister(TEXT("UAFTestNativeRegistry"));
+	}
+
+	TEST_METHOD(Min_ResolvesEachOverload)
+	{
+		UUAFSystem* Asset = CreateEmptySystemAsset();
+		FUAFAssetInstance Instance;
+		FFixture::InitInstanceFromAsset(Instance, Asset);
+
+		ASSERT_THAT(IsNear(MakeMinFloat(MakeConstantFloat(3.0f), MakeConstantFloat(-2.0f)).GetValue(&Instance), -2.0f, UE_KINDA_SMALL_NUMBER));
+
+		FBindableInt32 A;
+		A.SetConstantValue(7);
+		FBindableInt32 B;
+		B.SetConstantValue(4);
+		FBindableInt32 IntMin;
+		IntMin.SetConstantValue(-1);
+		IntMin.SetBinding(MakeNativeBinding(TEXT("Min_Int32"), { MakeArgument(TEXT("A"), A), MakeArgument(TEXT("B"), B) }));
+		ASSERT_THAT(AreEqual(IntMin.GetValue(&Instance), 4));
+
+		// The float overload bound to a double converts its result.
+		FBindableDouble DoubleMin;
+		DoubleMin.SetConstantValue(-1.0);
+		DoubleMin.SetBinding(MakeNativeBinding(TEXT("Min_Float"), { MakeArgument(TEXT("A"), MakeConstantFloat(1.5f)), MakeArgument(TEXT("B"),
+			MakeConstantFloat(6.0f)) }));
+		ASSERT_THAT(IsNear(DoubleMin.GetValue(&Instance), 1.5, UE_DOUBLE_KINDA_SMALL_NUMBER));
+	}
+
+	TEST_METHOD(Arguments_NestNativeCalls)
+	{
+		UUAFSystem* Asset = CreateEmptySystemAsset();
+		FUAFAssetInstance Instance;
+		FFixture::InitInstanceFromAsset(Instance, Asset);
+
+		// Min(Min(5, 1), 3)
+		const FBindableFloat Inner = MakeMinFloat(MakeConstantFloat(5.0f), MakeConstantFloat(1.0f));
+		ASSERT_THAT(IsNear(MakeMinFloat(Inner, MakeConstantFloat(3.0f)).GetValue(&Instance), 1.0f, UE_KINDA_SMALL_NUMBER));
+	}
+
+	TEST_METHOD(Arguments_BindToVariables)
+	{
+		UUAFSystem* Asset = CreateAssetWithVariable(FAnimNextParamType::GetType<float>(), TEXT("Limit"));
+		ASSERT_THAT(IsNotNull(Asset));
+		FUAFAssetInstance Instance;
+		FFixture::InitInstanceFromAsset(Instance, Asset);
+		ASSERT_THAT(IsTrue(Instance.SetVariable(FAnimNextVariableReference::FromName(TEXT("Limit"), Asset), 2.5f) == EPropertyBagResult::Success));
+
+		FBindableFloat Limit;
+		Limit.SetConstantValue(50.0f);
+		Limit.SetBinding(MakeVariableSourceBinding(EUAFBindingSourceType::Variable, TEXT("Limit"), Asset));
+
+		ASSERT_THAT(IsNear(MakeMinFloat(Limit, MakeConstantFloat(10.0f)).GetValue(&Instance), 2.5f, UE_KINDA_SMALL_NUMBER));
+	}
+
+	TEST_METHOD(Arguments_NestWithFunctionCalls)
+	{
+		UUAFSystem* Asset = CreateAssetWithIdentityFunction(TEXT("float"), TEXT("0.0"));
+		ASSERT_THAT(IsNotNull(Asset));
+		FUAFAssetInstance Instance;
+		FFixture::InitInstanceFromAsset(Instance, Asset);
+
+		// A native call whose argument is a function call: Min(Identity(1.5), 9)
+		FBindableFloat Identity;
+		Identity.SetConstantValue(-50.0f);
+		Identity.SetBinding(MakeFunctionBinding(TEXT("Identity"), Asset, { MakeArgument(TEXT("Input"), MakeConstantFloat(1.5f)) }));
+		ASSERT_THAT(IsNear(MakeMinFloat(Identity, MakeConstantFloat(9.0f)).GetValue(&Instance), 1.5f, UE_KINDA_SMALL_NUMBER));
+
+		// A function call whose argument is a native call: Identity(Min(4, 6))
+		FBindableFloat Outer;
+		Outer.SetConstantValue(-50.0f);
+		Outer.SetBinding(MakeFunctionBinding(TEXT("Identity"), Asset, { MakeArgument(TEXT("Input"), MakeMinFloat(MakeConstantFloat(4.0f),
+			MakeConstantFloat(6.0f))) }));
+		ASSERT_THAT(IsNear(Outer.GetValue(&Instance), 4.0f, UE_KINDA_SMALL_NUMBER));
+	}
+
+	TEST_METHOD(DataAssetProperty_ReadsFieldsOfAnyType)
+	{
+		UUAFSystem* Asset = CreateEmptySystemAsset();
+		FUAFAssetInstance Instance;
+		FFixture::InitInstanceFromAsset(Instance, Asset);
+		UUAFNativeBindingTestDataAsset* DataAsset = MakeTestDataAsset();
+
+		FBindableFloat Speed;
+		Speed.SetConstantValue(-1.0f);
+		Speed.SetBinding(MakeNativeBinding(TEXT("DataAssetProperty"), MakeDataAssetPropertyArguments(DataAsset, TEXT("Speed"))));
+		ASSERT_THAT(IsNear(Speed.GetValue(&Instance), 7.5f, UE_KINDA_SMALL_NUMBER));
+
+		// An int field read by a float converts.
+		FBindableFloat Count;
+		Count.SetConstantValue(-1.0f);
+		Count.SetBinding(MakeNativeBinding(TEXT("DataAssetProperty"), MakeDataAssetPropertyArguments(DataAsset, TEXT("Count"))));
+		ASSERT_THAT(IsNear(Count.GetValue(&Instance), 3.0f, UE_KINDA_SMALL_NUMBER));
+
+		FBindableBool Enabled;
+		Enabled.SetBinding(MakeNativeBinding(TEXT("DataAssetProperty"), MakeDataAssetPropertyArguments(DataAsset, TEXT("bEnabled"))));
+		ASSERT_THAT(IsTrue(Enabled.GetValue(&Instance)));
+
+		FBindableVector Offset;
+		Offset.SetBinding(MakeNativeBinding(TEXT("DataAssetProperty"), MakeDataAssetPropertyArguments(DataAsset, TEXT("Offset"))));
+		ASSERT_THAT(IsTrue(Offset.GetValue(&Instance).Equals(FVector(1.0, 2.0, 3.0))));
+
+		// A member of a struct field, through the binding's member path.
+		FBindableFloat Weight;
+		Weight.SetConstantValue(-1.0f);
+		Weight.SetBinding(MakeNativeBinding(TEXT("DataAssetProperty"), MakeDataAssetPropertyArguments(DataAsset, TEXT("Settings")), TEXT("Weight")));
+		ASSERT_THAT(IsNear(Weight.GetValue(&Instance), 0.25f, UE_KINDA_SMALL_NUMBER));
+
+		// The whole struct field into a struct bindable.
+		FBindableStruct Settings(FUAFNativeBindingTestSettings{});
+		Settings.SetBinding(MakeNativeBinding(TEXT("DataAssetProperty"), MakeDataAssetPropertyArguments(DataAsset, TEXT("Settings"))));
+		FUAFNativeBindingTestSettings ResolvedSettings;
+		Settings.GetValue(&Instance, ResolvedSettings);
+		ASSERT_THAT(IsNear(ResolvedSettings.Weight, 0.25f, UE_KINDA_SMALL_NUMBER));
+	}
+
+	TEST_METHOD(DataAssetProperty_FallsBackToTheConstant)
+	{
+		UUAFSystem* Asset = CreateEmptySystemAsset();
+		FUAFAssetInstance Instance;
+		FFixture::InitInstanceFromAsset(Instance, Asset);
+		UUAFNativeBindingTestDataAsset* DataAsset = MakeTestDataAsset();
+
+		// A property the asset doesn't have
+		FBindableFloat Missing;
+		Missing.SetConstantValue(-1.0f);
+		Missing.SetBinding(MakeNativeBinding(TEXT("DataAssetProperty"), MakeDataAssetPropertyArguments(DataAsset, TEXT("NoSuchField"))));
+		ASSERT_THAT(IsNear(Missing.GetValue(&Instance), -1.0f, UE_KINDA_SMALL_NUMBER));
+
+		// No asset
+		FBindableFloat NoAsset;
+		NoAsset.SetConstantValue(-2.0f);
+		NoAsset.SetBinding(MakeNativeBinding(TEXT("DataAssetProperty"), MakeDataAssetPropertyArguments(nullptr, TEXT("Speed"))));
+		ASSERT_THAT(IsNear(NoAsset.GetValue(&Instance), -2.0f, UE_KINDA_SMALL_NUMBER));
+
+		// A field that can't convert to the bindable's type.
+		// It warns once per function, so the warning isn't expected here: another test may have caused it.
+		FBindableFloat WrongType;
+		WrongType.SetConstantValue(-3.0f);
+		WrongType.SetBinding(MakeNativeBinding(TEXT("DataAssetProperty"), MakeDataAssetPropertyArguments(DataAsset, TEXT("Offset"))));
+		ASSERT_THAT(IsNear(WrongType.GetValue(&Instance), -3.0f, UE_KINDA_SMALL_NUMBER));
+	}
+
+	TEST_METHOD(DataAssetProperty_ReadsTheAssetAVariableHolds)
+	{
+		UUAFSystem* Asset = CreateAssetWithVariable(FAnimNextParamType::GetType<TObjectPtr<UObject>>(), TEXT("LookAtData"));
+		ASSERT_THAT(IsNotNull(Asset));
+		FUAFAssetInstance Instance;
+		FFixture::InitInstanceFromAsset(Instance, Asset);
+		UUAFNativeBindingTestDataAsset* DataAsset = MakeTestDataAsset();
+		ASSERT_THAT(IsTrue(Instance.SetVariable(FAnimNextVariableReference::FromName(TEXT("LookAtData"), Asset),
+			TObjectPtr<UObject>(DataAsset)) == EPropertyBagResult::Success));
+
+		// The variable is typed as a plain object, as a data asset's Blueprint class can't be a variable's type, so the field names the class.
+		FBindableObject AssetArgument;
+		AssetArgument.SetBinding(MakeVariableSourceBinding(EUAFBindingSourceType::Variable, TEXT("LookAtData"), Asset));
+		const FUAFObjectFieldReference Field(FindFProperty<FProperty>(UUAFNativeBindingTestDataAsset::StaticClass(), TEXT("Speed")));
+
+		FBindableFloat Speed;
+		Speed.SetConstantValue(-1.0f);
+		Speed.SetBinding(MakeNativeBinding(TEXT("DataAssetProperty"), { MakeArgument(TEXT("Asset"), AssetArgument), MakeArgument(TEXT("Field"),
+			FBindableStruct(Field)) }));
+		ASSERT_THAT(IsNear(Speed.GetValue(&Instance), 7.5f, UE_KINDA_SMALL_NUMBER));
+	}
+
+	TEST_METHOD(Resolve_UnregisteredFunctionFallsBackToTheConstant)
+	{
+		UUAFSystem* Asset = CreateEmptySystemAsset();
+		FUAFAssetInstance Instance;
+		FFixture::InitInstanceFromAsset(Instance, Asset);
+
+		const FName MissingId = MakeUnregisteredFunctionId();
+		TestRunner->AddExpectedError(TEXT("no native function is registered as"), EAutomationExpectedErrorFlags::Contains, 1);
+		FBindableFloat Bindable;
+		Bindable.SetConstantValue(-4.0f);
+		Bindable.SetBinding(MakeNativeBinding(MissingId));
+		ASSERT_THAT(IsNear(Bindable.GetValue(&Instance), -4.0f, UE_KINDA_SMALL_NUMBER));
+
+		// Later evaluations don't warn again, as validation reports the binding.
+		ASSERT_THAT(IsNear(Bindable.GetValue(&Instance), -4.0f, UE_KINDA_SMALL_NUMBER));
+	}
+
+	TEST_METHOD(Resolve_NestingPastTheLimitFallsBackToTheConstant)
+	{
+		UUAFSystem* Asset = CreateEmptySystemAsset();
+		FUAFAssetInstance Instance;
+		FFixture::InitInstanceFromAsset(Instance, Asset);
+
+		// Every depth up to the limit resolves.
+		for (int32 Calls = 1; Calls <= FUAFFunctionCall::MaxCallDepth; ++Calls)
+		{
+			ASSERT_THAT(IsNear(MakeNestedMin(Calls).GetValue(&Instance), 1.0f, UE_KINDA_SMALL_NUMBER));
+		}
+
+		// One more call than the limit fails every call.
+		const FString ExpectedWarning = FString::Printf(TEXT("nests function calls more than %d deep"), FUAFFunctionCall::MaxCallDepth);
+		TestRunner->AddExpectedError(ExpectedWarning, EAutomationExpectedErrorFlags::Contains, 1);
+		ASSERT_THAT(IsNear(MakeNestedMin(FUAFFunctionCall::MaxCallDepth + 1).GetValue(&Instance), -100.0f, UE_KINDA_SMALL_NUMBER));
+
+		// The next evaluation starts again from the top.
+		ASSERT_THAT(IsNear(MakeNestedMin(2).GetValue(&Instance), 1.0f, UE_KINDA_SMALL_NUMBER));
+	}
+
+	TEST_METHOD(Timeline_ReadsTheUpdatingNode)
+	{
+		using namespace UE::UAF;
+
+		UUAFSystem* Asset = CreateEmptySystemAsset();
+		FUAFAssetInstance Instance;
+		FFixture::InitInstanceFromAsset(Instance, Asset);
+
+		FNativeBindingTimelineProbeNode::FProbe Probe;
+		Probe.Instance = &Instance;
+		Probe.Time.SetConstantValue(-1.0f);
+		Probe.Time.SetBinding(MakeNativeBinding(TEXT("Timeline"), {}, TEXT("CurrentTime")));
+		Probe.Phase.SetConstantValue(-1.0f);
+		Probe.Phase.SetBinding(MakeNativeBinding(TEXT("Timeline"), {}, TEXT("CurrentPhase.Value")));
+		Probe.bLooping.SetBinding(MakeNativeBinding(TEXT("Timeline"), {}, TEXT("bIsLooping")));
+		Probe.State.SetBinding(MakeNativeBinding(TEXT("Timeline")));
+
+		// Outside an update there is no node to read, so the constants come back.
+		ASSERT_THAT(IsNear(Probe.Time.GetValue(&Instance), -1.0f, UE_KINDA_SMALL_NUMBER));
+
+		FUAFAnimNodeReferenceCollector GCReferences;
+		FUAFAnimNodePtr Root;
+		{
+			FUAFAnimGraphUpdateContext Context(nullptr, nullptr, GCReferences, 0.0f);
+			Root = MakeAnimNode<FNativeBindingTimelineProbeNode>(Context, &Probe);
+		}
+		ASSERT_THAT(IsTrue(Root.IsValid()));
+		{
+			FUAFAnimGraphUpdateContext UpdateContext(nullptr, nullptr, GCReferences, 1.0f / 30.0f);
+			UpdateGraph(UpdateContext, *Root);
+		}
+		{
+			// Releasing the last node reference needs a live update context
+			FUAFAnimGraphUpdateContext Context(nullptr, nullptr, GCReferences, 0.0f);
+			Root = nullptr;
+		}
+
+		ASSERT_THAT(IsNear(Probe.ResolvedTime, 2.5f, UE_KINDA_SMALL_NUMBER));
+		ASSERT_THAT(IsNear(Probe.ResolvedPhase, 0.4f, UE_KINDA_SMALL_NUMBER));
+		ASSERT_THAT(IsTrue(Probe.bResolvedLooping));
+
+		// The whole state, into a struct bindable.
+		ASSERT_THAT(IsNear(Probe.ResolvedState.Duration, 4.0f, UE_KINDA_SMALL_NUMBER));
+		ASSERT_THAT(IsTrue(Probe.ResolvedState.bIsLooping));
+	}
+
+	TEST_METHOD(UpdateFunctions_ReadTheUpdatingNode)
+	{
+		using namespace UE::UAF;
+
+		UUAFSystem* Asset = CreateEmptySystemAsset();
+		FUAFAssetInstance Instance;
+		FFixture::InitInstanceFromAsset(Instance, Asset);
+
+		FNativeBindingUpdateProbeNode::FProbe Probe;
+		Probe.Instance = &Instance;
+		Probe.ScaledDeltaTime.SetConstantValue(-1.0f);
+		Probe.ScaledDeltaTime.SetBinding(MakeNativeBinding(TEXT("ScaledDeltaTime")));
+		Probe.TargetPhase.SetConstantValue(-1.0f);
+		Probe.TargetPhase.SetBinding(MakeNativeBinding(TEXT("TargetPhase")));
+
+		constexpr float DeltaTime = 1.0f / 30.0f;
+		FUAFAnimNodeReferenceCollector GCReferences;
+		FUAFAnimNodePtr Root;
+		{
+			FUAFAnimGraphUpdateContext Context(nullptr, nullptr, GCReferences, 0.0f);
+			Root = MakeAnimNode<FNativeBindingUpdateProbeNode>(Context, &Probe);
+		}
+		ASSERT_THAT(IsTrue(Root.IsValid()));
+		{
+			FUAFAnimGraphUpdateContext UpdateContext(nullptr, nullptr, GCReferences, DeltaTime);
+			UpdateGraph(UpdateContext, *Root);
+		}
+		{
+			// Releasing the last node reference needs a live update context
+			FUAFAnimGraphUpdateContext Context(nullptr, nullptr, GCReferences, 0.0f);
+			Root = nullptr;
+		}
+
+		ASSERT_THAT(IsNear(Probe.ResolvedScaledDeltaTime, DeltaTime, UE_KINDA_SMALL_NUMBER));
+
+		// No parent drives sync, so there is no target phase, and the constant comes back.
+		ASSERT_THAT(IsNear(Probe.ResolvedTargetPhase, -1.0f, UE_KINDA_SMALL_NUMBER));
+	}
+
+	TEST_METHOD(UpdateFunctions_UseTheConstantOutsideAnUpdate)
+	{
+		using namespace UE::UAF;
+
+		UUAFSystem* Asset = CreateEmptySystemAsset();
+		FUAFAssetInstance Instance;
+		FFixture::InitInstanceFromAsset(Instance, Asset);
+
+		FBindableFloat PlayRate(-1.0f);
+		PlayRate.SetBinding(MakeNativeBinding(TEXT("PlayRate")));
+		FBindableBool bIsBlendingOut(true);
+		bIsBlendingOut.SetBinding(MakeNativeBinding(TEXT("IsBlendingOut")));
+
+		ASSERT_THAT(IsNear(PlayRate.GetValue(&Instance), -1.0f, UE_KINDA_SMALL_NUMBER));
+		ASSERT_THAT(IsTrue(bIsBlendingOut.GetValue(&Instance)));
+	}
+
+	TEST_METHOD(Serialization_RoundTripsThroughText)
+	{
+		FBindableFloat Source = MakeMinFloat(MakeConstantFloat(3.0f), MakeMinFloat(MakeConstantFloat(1.0f), MakeConstantFloat(2.0f)));
+		FString Text;
+		FBindableFloat::StaticStruct()->ExportText(Text, &Source, nullptr, nullptr, PPF_None, nullptr);
+
+		FBindableFloat Imported;
+		ASSERT_THAT(IsNotNull(FBindableFloat::StaticStruct()->ImportText(*Text, &Imported, nullptr, PPF_None, GLog, TEXT("FBindableFloat"))));
+		ASSERT_THAT(IsNotNull(Imported.GetBinding()));
+		ASSERT_THAT(IsTrue(*Imported.GetBinding() == *Source.GetBinding()));
+
+		UUAFSystem* Asset = CreateEmptySystemAsset();
+		FUAFAssetInstance Instance;
+		FFixture::InitInstanceFromAsset(Instance, Asset);
+		ASSERT_THAT(IsNear(Imported.GetValue(&Instance), 1.0f, UE_KINDA_SMALL_NUMBER));
+	}
+
+	TEST_METHOD(Validation_TypesNativeBindings)
+	{
+		using namespace UE::UAF::UncookedOnly;
+		using FValidation = BindingPropertyUtils::Validation;
+		const FAnimNextParamType FloatType = FAnimNextParamType::GetType<float>();
+		const FAnimNextParamType VectorType = FAnimNextParamType::GetType<FVector>();
+
+		const FUAFPropertyBinding MinFloat = *MakeMinFloat(MakeConstantFloat(1.0f), MakeConstantFloat(2.0f)).GetBinding();
+		ASSERT_THAT(AreEqual(FValidation::ValidatePropertyBinding(MinFloat, FloatType, nullptr), EBindingValidationResult::Valid));
+		ASSERT_THAT(AreEqual(FValidation::ValidatePropertyBinding(MinFloat, VectorType, nullptr), EBindingValidationResult::FunctionIncompatible));
+		ASSERT_THAT(IsTrue(FValidation::GetBindingValueType(MinFloat) == FloatType));
+
+		const FUAFPropertyBinding Missing = MakeNativeBinding(MakeUnregisteredFunctionId());
+		ASSERT_THAT(AreEqual(FValidation::ValidatePropertyBinding(Missing, FloatType, nullptr), EBindingValidationResult::NativeFunctionNotFound));
+
+		// An argument missing, and an argument of the wrong type
+		ASSERT_THAT(AreEqual(FValidation::ValidatePropertyBinding(MakeNativeBinding(TEXT("Min_Float"), { MakeArgument(TEXT("A"),
+			MakeConstantFloat(1.0f)) }), FloatType, nullptr),
+			EBindingValidationResult::FunctionArgumentsInvalid));
+		FBindableInt32 IntArgument;
+		ASSERT_THAT(AreEqual(FValidation::ValidatePropertyBinding(MakeNativeBinding(TEXT("Min_Float"), { MakeArgument(TEXT("A"),
+			MakeConstantFloat(1.0f)), MakeArgument(TEXT("B"), IntArgument) }), FloatType, nullptr),
+			EBindingValidationResult::FunctionArgumentsInvalid));
+
+		// A member path into a struct return value
+		const FUAFPropertyBinding TimelineTime = MakeNativeBinding(TEXT("Timeline"), {}, TEXT("CurrentTime"));
+		ASSERT_THAT(AreEqual(FValidation::ValidatePropertyBinding(TimelineTime, FloatType, nullptr), EBindingValidationResult::Valid));
+		ASSERT_THAT(AreEqual(FValidation::ValidatePropertyBinding(MakeNativeBinding(TEXT("Timeline"), {}, TEXT("NoSuchMember")), FloatType, nullptr),
+			EBindingValidationResult::SubPropertyNotFound));
+
+		// A dependent return type: the field decides it, and without one it can't be typed.
+		UUAFNativeBindingTestDataAsset* DataAsset = MakeTestDataAsset();
+		const FUAFPropertyBinding Speed = MakeNativeBinding(TEXT("DataAssetProperty"), MakeDataAssetPropertyArguments(DataAsset, TEXT("Speed")));
+		ASSERT_THAT(AreEqual(FValidation::ValidatePropertyBinding(Speed, FloatType, nullptr), EBindingValidationResult::Valid));
+		ASSERT_THAT(AreEqual(FValidation::ValidatePropertyBinding(Speed, VectorType, nullptr), EBindingValidationResult::FunctionIncompatible));
+		const FUAFPropertyBinding Weight = MakeNativeBinding(TEXT("DataAssetProperty"), MakeDataAssetPropertyArguments(DataAsset, TEXT("Settings")),
+			TEXT("Weight"));
+		ASSERT_THAT(IsTrue(FValidation::GetBindingValueType(Weight) == FloatType));
+		const FUAFPropertyBinding NoField = MakeNativeBinding(TEXT("DataAssetProperty"), MakeDataAssetPropertyArguments(DataAsset, NAME_None));
+		ASSERT_THAT(AreEqual(FValidation::ValidatePropertyBinding(NoField, FloatType, nullptr),
+			EBindingValidationResult::NativeReturnTypeUnresolved));
+
+		// The field decides the type, so it can't be bound.
+		TArray<FUAFFunctionArgument> BoundFieldArguments = MakeDataAssetPropertyArguments(DataAsset, TEXT("Speed"));
+		FBindableStruct BoundField(FUAFObjectFieldReference{});
+		BoundField.SetBinding(MakeNativeBinding(TEXT("Timeline")));
+		BoundFieldArguments[1] = MakeArgument(TEXT("Field"), BoundField);
+		ASSERT_THAT(AreEqual(FValidation::ValidatePropertyBinding(MakeNativeBinding(TEXT("DataAssetProperty"), MoveTemp(BoundFieldArguments)),
+			FloatType, nullptr),
+			EBindingValidationResult::FunctionArgumentsInvalid));
+
+		// Native calls count toward the nesting limit with function calls.
+		FBindableFloat Nested = MakeMinFloat(MakeConstantFloat(1.0f), MakeConstantFloat(2.0f));
+		for (int32 Depth = 1; Depth <= FUAFFunctionCall::MaxCallDepth; ++Depth)
+		{
+			Nested = MakeMinFloat(Nested, MakeConstantFloat(2.0f));
+		}
+		ASSERT_THAT(AreEqual(FValidation::ValidatePropertyBinding(*Nested.GetBinding(), FloatType, nullptr),
+			EBindingValidationResult::FunctionNestingTooDeep));
+	}
+
+	TEST_METHOD(Functions_AreFilteredByTheTargetType)
+	{
+		using namespace UE::UAF;
+		using namespace UE::UAF::UncookedOnly;
+
+		// A float takes the float overload of Min, which hides the overloads that would convert.
+		// Timeline qualifies through its float members.
+		TArray<const FNativeFunction*> FloatFunctions;
+		NativeBindingUtils::GetFunctionsForType(FAnimNextParamType::GetType<float>(), FloatFunctions);
+		ASSERT_THAT(IsTrue(HasFunction(FloatFunctions, TEXT("Min_Float"))));
+		ASSERT_THAT(IsFalse(HasFunction(FloatFunctions, TEXT("Min_Int32"))));
+		ASSERT_THAT(IsFalse(HasFunction(FloatFunctions, TEXT("Min_Double"))));
+		ASSERT_THAT(IsTrue(HasFunction(FloatFunctions, TEXT("Timeline"))));
+		ASSERT_THAT(IsTrue(HasFunction(FloatFunctions, TEXT("DataAssetProperty"))));
+
+		TArray<const FNativeFunction*> IntFunctions;
+		NativeBindingUtils::GetFunctionsForType(FAnimNextParamType::GetType<int32>(), IntFunctions);
+		ASSERT_THAT(IsTrue(HasFunction(IntFunctions, TEXT("Min_Int32"))));
+		ASSERT_THAT(IsFalse(HasFunction(IntFunctions, TEXT("Min_Float"))));
+
+		// No Min, and no timeline member, gives a vector, while a data asset field might.
+		TArray<const FNativeFunction*> VectorFunctions;
+		NativeBindingUtils::GetFunctionsForType(FAnimNextParamType::GetType<FVector>(), VectorFunctions);
+		ASSERT_THAT(IsFalse(HasFunction(VectorFunctions, TEXT("Min_Float"))));
+		ASSERT_THAT(IsFalse(HasFunction(VectorFunctions, TEXT("Min_Int32"))));
+		ASSERT_THAT(IsFalse(HasFunction(VectorFunctions, TEXT("Timeline"))));
+		ASSERT_THAT(IsTrue(HasFunction(VectorFunctions, TEXT("DataAssetProperty"))));
+
+		// An unfiltered bindable is offered every overload, each named with its type.
+		TArray<const FNativeFunction*> AllFunctions;
+		NativeBindingUtils::GetFunctionsForType(FAnimNextParamType(), AllFunctions);
+		for (const TCHAR* Overload : { TEXT("Min_Float"), TEXT("Min_Double"), TEXT("Min_Int32"), TEXT("Min_Int64") })
+		{
+			ASSERT_THAT(IsTrue(HasFunction(AllFunctions, Overload)));
+		}
+		const FNativeFunction* MinFloat = FNativeFunctionRegistry::Find(TEXT("Min_Float"));
+		ASSERT_THAT(IsNotNull(MinFloat));
+		ASSERT_THAT(IsTrue(NativeBindingUtils::GetDisplayName(*MinFloat).ToString().Contains(TEXT("float"))));
+	}
+
+	TEST_METHOD(DataAssetProperty_TypesFromTheAssetItReads)
+	{
+		using namespace UE::UAF;
+		using namespace UE::UAF::UncookedOnly;
+		const UClass* DataAssetClass = UUAFNativeBindingTestDataAsset::StaticClass();
+
+		// A constant asset of the class that declares the property decides the class.
+		const FUAFPropertyBinding Speed = MakeNativeBinding(TEXT("DataAssetProperty"), MakeDataAssetPropertyArguments(MakeTestDataAsset(), TEXT("Speed")));
+		ASSERT_THAT(IsTrue(BindingPropertyUtils::Validation::GetBindingValueType(Speed) == FAnimNextParamType::GetType<float>()));
+
+		// A constant asset of an unrelated class doesn't have the property, so the call has no type.
+		UUAFNativeBindingOtherTestDataAsset* Other = NewObject<UUAFNativeBindingOtherTestDataAsset>(GetTransientPackage(), NAME_None, RF_Transient);
+		TArray<FUAFFunctionArgument> OtherArguments = MakeDataAssetPropertyArguments(nullptr, TEXT("Speed"));
+		OtherArguments[0] = MakeArgument(TEXT("Asset"), FBindableObject(Other, UDataAsset::StaticClass()));
+		const FUAFPropertyBinding OtherSpeed = MakeNativeBinding(TEXT("DataAssetProperty"), MoveTemp(OtherArguments));
+		ASSERT_THAT(AreEqual(BindingPropertyUtils::Validation::ValidatePropertyBinding(OtherSpeed, FAnimNextParamType::GetType<float>(), nullptr),
+			EBindingValidationResult::NativeReturnTypeUnresolved));
+
+		// With no asset there is no class, so the call has no type until an asset is assigned.
+		const FUAFPropertyBinding NoAsset = MakeNativeBinding(TEXT("DataAssetProperty"), MakeDataAssetPropertyArguments(nullptr, TEXT("Offset")));
+		ASSERT_THAT(AreEqual(BindingPropertyUtils::Validation::ValidatePropertyBinding(NoAsset, FAnimNextParamType::GetType<FVector>(), nullptr),
+			EBindingValidationResult::NativeReturnTypeUnresolved));
+
+		// A bound asset's class isn't known until the call runs, so the field's class types it.
+		FBindableObject BoundAsset(UDataAsset::StaticClass());
+		BoundAsset.SetBinding(MakeNativeBinding(TEXT("Timeline")));
+		TArray<FUAFFunctionArgument> BoundArguments = MakeDataAssetPropertyArguments(nullptr, TEXT("Offset"));
+		BoundArguments[0] = MakeArgument(TEXT("Asset"), BoundAsset);
+		const FUAFPropertyBinding Offset = MakeNativeBinding(TEXT("DataAssetProperty"), MoveTemp(BoundArguments));
+		ASSERT_THAT(IsTrue(BindingPropertyUtils::Validation::GetBindingValueType(Offset) == FAnimNextParamType::GetType<FVector>()));
+
+		// Properties a cooked game doesn't have, or that aren't editable, can't be bound.
+		ASSERT_THAT(IsFalse(ObjectField::IsReadableProperty(DataAssetClass->FindPropertyByName(TEXT("EditorOnlySpeed")))));
+		ASSERT_THAT(IsFalse(ObjectField::IsReadableProperty(DataAssetClass->FindPropertyByName(TEXT("Internal")))));
+		ASSERT_THAT(IsTrue(ObjectField::IsReadableProperty(DataAssetClass->FindPropertyByName(TEXT("Speed")))));
+	}
+
+	TEST_METHOD(DataAssetProperty_ReadsOnlyAssetsOfTheClassThatDeclaresTheProperty)
+	{
+		UUAFSystem* Asset = CreateEmptySystemAsset();
+		FUAFAssetInstance Instance;
+		FFixture::InitInstanceFromAsset(Instance, Asset);
+
+		// A subclass's asset has the property its base class declares.
+		UUAFNativeBindingDerivedTestDataAsset* Derived = NewObject<UUAFNativeBindingDerivedTestDataAsset>(GetTransientPackage(), NAME_None, RF_Transient);
+		Derived->Speed = 2.5f;
+		TArray<FUAFFunctionArgument> DerivedArguments = MakeDataAssetPropertyArguments(nullptr, TEXT("Speed"));
+		DerivedArguments[0] = MakeArgument(TEXT("Asset"), FBindableObject(Derived, UDataAsset::StaticClass()));
+		FBindableFloat DerivedSpeed;
+		DerivedSpeed.SetConstantValue(-1.0f);
+		DerivedSpeed.SetBinding(MakeNativeBinding(TEXT("DataAssetProperty"), MoveTemp(DerivedArguments)));
+		ASSERT_THAT(IsNear(DerivedSpeed.GetValue(&Instance), 2.5f, UE_KINDA_SMALL_NUMBER));
+
+		// An unrelated class's property of the same name isn't read, so the bindable uses its constant.
+		UUAFNativeBindingOtherTestDataAsset* Other = NewObject<UUAFNativeBindingOtherTestDataAsset>(GetTransientPackage(), NAME_None, RF_Transient);
+		Other->Speed = 4.0f;
+		TArray<FUAFFunctionArgument> OtherArguments = MakeDataAssetPropertyArguments(nullptr, TEXT("Speed"));
+		OtherArguments[0] = MakeArgument(TEXT("Asset"), FBindableObject(Other, UDataAsset::StaticClass()));
+		FBindableFloat OtherSpeed;
+		OtherSpeed.SetConstantValue(-1.0f);
+		OtherSpeed.SetBinding(MakeNativeBinding(TEXT("DataAssetProperty"), MoveTemp(OtherArguments)));
+		ASSERT_THAT(IsNear(OtherSpeed.GetValue(&Instance), -1.0f, UE_KINDA_SMALL_NUMBER));
+	}
+
+	TEST_METHOD(DataAssetProperty_FieldThatNoLongerResolvesFallsBackToTheConstant)
+	{
+		using namespace UE::UAF::UncookedOnly;
+
+		UUAFSystem* Asset = CreateEmptySystemAsset();
+		FUAFAssetInstance Instance;
+		FFixture::InitInstanceFromAsset(Instance, Asset);
+
+		// A path to a property the class no longer has, as after the property is renamed or removed.
+		FUAFObjectFieldReference Field;
+		Field.Property.Generate(*(UUAFNativeBindingTestDataAsset::StaticClass()->GetPathName() + TEXT(":RemovedSpeed")));
+		ASSERT_THAT(IsFalse(Field.Property.IsPathToFieldEmpty()));
+		ASSERT_THAT(IsNull(Field.ResolveProperty()));
+
+		FBindableFloat Speed;
+		Speed.SetConstantValue(-1.0f);
+		Speed.SetBinding(MakeNativeBinding(TEXT("DataAssetProperty"), { MakeArgument(TEXT("Asset"), FBindableObject(MakeTestDataAsset(), UDataAsset::StaticClass())),
+			MakeArgument(TEXT("Field"), FBindableStruct(Field)) }));
+		ASSERT_THAT(IsNear(Speed.GetValue(&Instance), -1.0f, UE_KINDA_SMALL_NUMBER));
+		ASSERT_THAT(AreEqual(BindingPropertyUtils::Validation::ValidatePropertyBinding(*Speed.GetBinding(), FAnimNextParamType::GetType<float>(), nullptr),
+			EBindingValidationResult::NativeReturnTypeUnresolved));
+	}
+
+	TEST_METHOD(DataAssetProperty_MemberPathStepsThroughAnObjectOfTheDeclaringClass)
+	{
+		using namespace UE::UAF::UncookedOnly;
+
+		UUAFSystem* Asset = CreateEmptySystemAsset();
+		FUAFAssetInstance Instance;
+		FFixture::InitInstanceFromAsset(Instance, Asset);
+		UUAFNativeBindingTestDataAsset* DataAsset = MakeTestDataAsset();
+
+		// A property of the asset an object field holds, here of a subclass of the field's class.
+		UUAFNativeBindingDerivedTestDataAsset* Derived = NewObject<UUAFNativeBindingDerivedTestDataAsset>(GetTransientPackage(), NAME_None, RF_Transient);
+		Derived->Speed = 2.5f;
+		DataAsset->Next = Derived;
+		FBindableFloat NextSpeed;
+		NextSpeed.SetConstantValue(-1.0f);
+		NextSpeed.SetBinding(MakeNativeBinding(TEXT("DataAssetProperty"), MakeDataAssetPropertyArguments(DataAsset, TEXT("Next")), TEXT("Speed")));
+		ASSERT_THAT(IsTrue(NativeBindingUtils::IsMemberPathResolved(*NextSpeed.GetBinding())));
+		ASSERT_THAT(IsNear(NextSpeed.GetValue(&Instance), 2.5f, UE_KINDA_SMALL_NUMBER));
+
+		// An object of an unrelated class, as data written before the field's type changed can hold, doesn't have the member.
+		UUAFNativeBindingOtherTestDataAsset* Other = NewObject<UUAFNativeBindingOtherTestDataAsset>(GetTransientPackage(), NAME_None, RF_Transient);
+		Other->Speed = 4.0f;
+		reinterpret_cast<TObjectPtr<UObject>&>(DataAsset->Next) = Other;
+		ASSERT_THAT(IsNear(NextSpeed.GetValue(&Instance), -1.0f, UE_KINDA_SMALL_NUMBER));
+
+		// A null object has no members to read.
+		DataAsset->Next = nullptr;
+		ASSERT_THAT(IsNear(NextSpeed.GetValue(&Instance), -1.0f, UE_KINDA_SMALL_NUMBER));
+	}
+
+	TEST_METHOD(DataAssetProperty_MemberPathThatNoLongerResolvesFallsBackToTheConstant)
+	{
+		using namespace UE::UAF::UncookedOnly;
+
+		UUAFSystem* Asset = CreateEmptySystemAsset();
+		FUAFAssetInstance Instance;
+		FFixture::InitInstanceFromAsset(Instance, Asset);
+
+		// A member the struct no longer has, as after the member is renamed or removed.
+		FUAFPropertyBinding Binding = MakeNativeBinding(TEXT("DataAssetProperty"), MakeDataAssetPropertyArguments(MakeTestDataAsset(), TEXT("Settings")),
+			TEXT("Weight"));
+		ASSERT_THAT(AreEqual(Binding.NativeMemberPath.Num(), 1));
+		Binding.NativeMemberPath[0].Property.Generate(*(FUAFNativeBindingTestSettings::StaticStruct()->GetPathName() + TEXT(":RemovedWeight")));
+
+		FBindableFloat Weight;
+		Weight.SetConstantValue(-1.0f);
+		Weight.SetBinding(Binding);
+		ASSERT_THAT(IsNear(Weight.GetValue(&Instance), -1.0f, UE_KINDA_SMALL_NUMBER));
+		ASSERT_THAT(AreEqual(BindingPropertyUtils::Validation::ValidatePropertyBinding(Binding, FAnimNextParamType::GetType<float>(), nullptr),
+			EBindingValidationResult::SubPropertyNotFound));
+
+		// A member path the editor didn't resolve isn't followed.
+		FUAFPropertyBinding Unresolved = MakeNativeBinding(TEXT("DataAssetProperty"), MakeDataAssetPropertyArguments(MakeTestDataAsset(), TEXT("Settings")));
+		Unresolved.SubPropertyPath.FromString(TEXT("Weight"));
+		FBindableFloat UnresolvedWeight;
+		UnresolvedWeight.SetConstantValue(-2.0f);
+		UnresolvedWeight.SetBinding(Unresolved);
+		ASSERT_THAT(IsNear(UnresolvedWeight.GetValue(&Instance), -2.0f, UE_KINDA_SMALL_NUMBER));
+	}
+
+	TEST_METHOD(DataAssetProperty_InstancesResolveOneBindingConcurrently)
+	{
+		UUAFSystem* Asset = CreateEmptySystemAsset();
+		FUAFAssetInstance Instances[2];
+		FFixture::InitInstanceFromAsset(Instances[0], Asset);
+		FFixture::InitInstanceFromAsset(Instances[1], Asset);
+		UUAFNativeBindingTestDataAsset* DataAsset = MakeTestDataAsset();
+
+		// Unresolved until the first evaluation, so the worker threads race to resolve the field and the member path, then read them.
+		FBindableFloat Weight;
+		Weight.SetConstantValue(-1.0f);
+		Weight.SetBinding(MakeNativeBinding(TEXT("DataAssetProperty"), MakeDataAssetPropertyArguments(DataAsset, TEXT("Settings")), TEXT("Weight")));
+
+		std::atomic<int32> WrongValues = 0;
+		ParallelFor(256, [&Weight, &Instances, &WrongValues](int32 InIndex)
+		{
+			if (!FMath::IsNearlyEqual(Weight.GetValue(&Instances[InIndex % 2]), 0.25f, UE_KINDA_SMALL_NUMBER))
+			{
+				WrongValues.fetch_add(1);
+			}
+		});
+		ASSERT_THAT(AreEqual(WrongValues.load(), 0));
+	}
+
+	TEST_METHOD(ObjectFieldReference_FallsBackWhenItsOwnerIsCollected)
+	{
+		// A struct made at runtime, which nothing keeps once a reference has resolved against it, as a deleted Blueprint class.
+		UScriptStruct* Struct = NewObject<UScriptStruct>(GetTransientPackage(),
+			MakeUniqueObjectName(GetTransientPackage(), UScriptStruct::StaticClass(), TEXT("UAFTestCollectedStruct")), RF_Transient);
+		FFloatProperty* Value = new FFloatProperty(Struct, TEXT("Value"));
+		Struct->AddCppProperty(Value);
+		Struct->Bind();
+		Struct->StaticLink(true);
+
+		const FUAFObjectFieldReference Field(Value);
+		ASSERT_THAT(IsTrue(Field.ResolveProperty() == Value));
+
+		// The published owner is a weak identity, so the next read finds it gone rather than reading freed memory.
+		Struct->MarkAsGarbage();
+		CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+		ASSERT_THAT(IsNull(Field.ResolveProperty()));
+	}
+
+	TEST_METHOD(DataAssetProperty_BoundAssetOfASpecificClassDecidesTheClass)
+	{
+		using namespace UE::UAF;
+		UClass* DataAssetClass = UUAFNativeBindingTestDataAsset::StaticClass();
+
+		FBindableObject BoundAsset(UDataAsset::StaticClass());
+		BoundAsset.SetBinding(MakeNativeBinding(TEXT("Timeline")));
+		TArray<FUAFFunctionArgument> Arguments = MakeDataAssetPropertyArguments(nullptr, TEXT("Speed"));
+		Arguments[0] = MakeArgument(TEXT("Asset"), BoundAsset);
+
+		const auto GetArgumentType = [DataAssetClass](const FUAFFunctionArgument&)
+		{
+			return FAnimNextParamType(EPropertyBagPropertyType::Object, EPropertyBagContainerType::None, DataAssetClass);
+		};
+		const FNativeTypeContext Context{ Arguments, GetArgumentType };
+
+		// Given another field class, the bound asset's specific class still decides.
+		ASSERT_THAT(IsTrue(ObjectField::ResolveClass(Context, TEXT("Asset"), UUAFNativeBindingTestObject::StaticClass()) == DataAssetClass));
+		ASSERT_THAT(IsFalse(ObjectField::NeedsFieldClass(Context, TEXT("Asset"))));
+	}
+
+	TEST_METHOD(DataAssetProperty_ReadsEveryBindableType)
+	{
+		UUAFSystem* Asset = CreateEmptySystemAsset();
+		FUAFAssetInstance Instance;
+		FFixture::InitInstanceFromAsset(Instance, Asset);
+		UUAFNativeBindingTestDataAsset* DataAsset = MakeTestDataAsset();
+		DataAsset->Label = TEXT("Walk");
+		DataAsset->BigCount = int64(1) << 40;
+		DataAsset->SmallCount = 200;
+		DataAsset->Rotation = FQuat(FVector::UpVector, 0.5);
+		DataAsset->Pose = FTransform(FVector(4.0, 5.0, 6.0));
+		DataAsset->Mode = EUAFNativeBindingTestMode::Third;
+		DataAsset->Other = MakeTestDataAsset();
+		DataAsset->Weights = { 0.5f, 0.75f };
+
+		FBindableName Label;
+		Label.SetBinding(MakeNativeBinding(TEXT("DataAssetProperty"), MakeDataAssetPropertyArguments(DataAsset, TEXT("Label"))));
+		ASSERT_THAT(AreEqual(Label.GetValue(&Instance), FName(TEXT("Walk"))));
+
+		FBindableInt64 BigCount;
+		BigCount.SetBinding(MakeNativeBinding(TEXT("DataAssetProperty"), MakeDataAssetPropertyArguments(DataAsset, TEXT("BigCount"))));
+		ASSERT_THAT(AreEqual(BigCount.GetValue(&Instance), int64(1) << 40));
+
+		FBindableByte SmallCount;
+		SmallCount.SetBinding(MakeNativeBinding(TEXT("DataAssetProperty"), MakeDataAssetPropertyArguments(DataAsset, TEXT("SmallCount"))));
+		ASSERT_THAT(AreEqual(SmallCount.GetValue(&Instance), uint8(200)));
+
+		FBindableQuat Rotation;
+		Rotation.SetBinding(MakeNativeBinding(TEXT("DataAssetProperty"), MakeDataAssetPropertyArguments(DataAsset, TEXT("Rotation"))));
+		ASSERT_THAT(IsTrue(Rotation.GetValue(&Instance).Equals(DataAsset->Rotation)));
+
+		FBindableTransform Pose;
+		Pose.SetBinding(MakeNativeBinding(TEXT("DataAssetProperty"), MakeDataAssetPropertyArguments(DataAsset, TEXT("Pose"))));
+		ASSERT_THAT(IsTrue(Pose.GetValue(&Instance).Equals(DataAsset->Pose)));
+
+		FBindableEnum Mode;
+		Mode.SetEnumClass(StaticEnum<EUAFNativeBindingTestMode>());
+		Mode.SetBinding(MakeNativeBinding(TEXT("DataAssetProperty"), MakeDataAssetPropertyArguments(DataAsset, TEXT("Mode"))));
+		ASSERT_THAT(AreEqual(Mode.GetValue(&Instance), static_cast<int32>(EUAFNativeBindingTestMode::Third)));
+
+		FBindableObject Other;
+		Other.SetBinding(MakeNativeBinding(TEXT("DataAssetProperty"), MakeDataAssetPropertyArguments(DataAsset, TEXT("Other"))));
+		ASSERT_THAT(IsTrue(Other.GetValue(&Instance) == DataAsset->Other));
+
+		FBindableContainer Weights(FAnimNextParamType(EPropertyBagPropertyType::Float, EPropertyBagContainerType::Array));
+		Weights.SetBinding(MakeNativeBinding(TEXT("DataAssetProperty"), MakeDataAssetPropertyArguments(DataAsset, TEXT("Weights"))));
+		TArray<float> ResolvedWeights;
+		Weights.GetValueToMem(&Instance, &ResolvedWeights);
+		ASSERT_THAT(AreEqual(ResolvedWeights.Num(), 2));
+		ASSERT_THAT(IsNear(ResolvedWeights[1], 0.75f, UE_KINDA_SMALL_NUMBER));
+	}
+
+	TEST_METHOD(DataAssetProperty_ReadsThroughAnObjectField)
+	{
+		UUAFSystem* Asset = CreateEmptySystemAsset();
+		FUAFAssetInstance Instance;
+		FFixture::InitInstanceFromAsset(Instance, Asset);
+		UUAFNativeBindingTestDataAsset* DataAsset = MakeTestDataAsset();
+		UUAFNativeBindingTestDataAsset* Other = MakeTestDataAsset();
+		Other->Speed = 9.0f;
+		DataAsset->Other = Other;
+
+		// The member path follows the object the field holds, with the members of the field's class.
+		FBindableFloat NextSpeed;
+		NextSpeed.SetConstantValue(-1.0f);
+		DataAsset->Next = Other;
+		NextSpeed.SetBinding(MakeNativeBinding(TEXT("DataAssetProperty"), MakeDataAssetPropertyArguments(DataAsset, TEXT("Next")), TEXT("Speed")));
+		ASSERT_THAT(IsNear(NextSpeed.GetValue(&Instance), 9.0f, UE_KINDA_SMALL_NUMBER));
+
+		// A field typed as any object has no members to resolve, so its member path isn't followed, whatever object it holds.
+		FBindableFloat OtherSpeed;
+		OtherSpeed.SetConstantValue(-1.0f);
+		OtherSpeed.SetBinding(MakeNativeBinding(TEXT("DataAssetProperty"), MakeDataAssetPropertyArguments(DataAsset, TEXT("Other")), TEXT("Speed")));
+		ASSERT_THAT(IsNear(OtherSpeed.GetValue(&Instance), -1.0f, UE_KINDA_SMALL_NUMBER));
+		ASSERT_THAT(AreEqual(UE::UAF::UncookedOnly::BindingPropertyUtils::Validation::ValidatePropertyBinding(*OtherSpeed.GetBinding(),
+			FAnimNextParamType::GetType<float>(), nullptr), UE::UAF::UncookedOnly::EBindingValidationResult::SubPropertyNotFound));
+
+		// A null object has nothing to read, so the constant is used without a warning.
+		DataAsset->Next = nullptr;
+		ASSERT_THAT(IsNear(NextSpeed.GetValue(&Instance), -1.0f, UE_KINDA_SMALL_NUMBER));
+	}
+
+	TEST_METHOD(DataAssetProperty_RejectsWhatTheBindableCantTake)
+	{
+		using namespace UE::UAF;
+		using namespace UE::UAF::UncookedOnly;
+
+		UUAFSystem* Asset = CreateEmptySystemAsset();
+		FUAFAssetInstance Instance;
+		FFixture::InitInstanceFromAsset(Instance, Asset);
+		UUAFNativeBindingTestDataAsset* DataAsset = MakeTestDataAsset();
+		DataAsset->Mode = EUAFNativeBindingTestMode::Third;
+		DataAsset->Other = MakeTestDataAsset();
+
+		// An enum field read by a bindable of another enum.
+		FBindableEnum OtherEnum;
+		OtherEnum.SetEnumClass(StaticEnum<ERichCurveInterpMode>());
+		OtherEnum.SetConstantValue(0);
+		OtherEnum.SetBinding(MakeNativeBinding(TEXT("DataAssetProperty"), MakeDataAssetPropertyArguments(DataAsset, TEXT("Mode"))));
+		ASSERT_THAT(AreEqual(OtherEnum.GetValue(&Instance), 0));
+
+		// An object field holding an object of a class the bindable doesn't take.
+		FBindableObject Texture(nullptr, UTexture::StaticClass());
+		Texture.SetBinding(MakeNativeBinding(TEXT("DataAssetProperty"), MakeDataAssetPropertyArguments(DataAsset, TEXT("Other"))));
+		ASSERT_THAT(IsNull(Texture.GetValue(&Instance)));
+
+		// An object that isn't a data asset, as reading it on a worker thread could race the game thread.
+		TStrongObjectPtr<UUAFNativeBindingTestObject> NotADataAsset(NewObject<UUAFNativeBindingTestObject>(GetTransientPackage(), NAME_None, RF_Transient));
+		FBindableObject NotADataAssetArgument(NotADataAsset.Get());
+		FBindableFloat Speed;
+		Speed.SetConstantValue(-1.0f);
+		const FUAFObjectFieldReference Field(FindFProperty<FProperty>(UUAFNativeBindingTestObject::StaticClass(), TEXT("Value")));
+		Speed.SetBinding(MakeNativeBinding(TEXT("DataAssetProperty"),
+			{ MakeArgument(TEXT("Asset"), NotADataAssetArgument), MakeArgument(TEXT("Field"), FBindableStruct(Field)) }));
+		ASSERT_THAT(IsNear(Speed.GetValue(&Instance), -1.0f, UE_KINDA_SMALL_NUMBER));
+
+		// A member a cooked game doesn't have can't be bound.
+		const FUAFPropertyBinding EditorOnly = MakeNativeBinding(TEXT("DataAssetProperty"), MakeDataAssetPropertyArguments(DataAsset, TEXT("Settings")),
+			TEXT("EditorOnlyWeight"));
+		ASSERT_THAT(AreEqual(BindingPropertyUtils::Validation::ValidatePropertyBinding(EditorOnly, FAnimNextParamType::GetType<float>(), nullptr),
+			EBindingValidationResult::SubPropertyNotFound));
+	}
+
+	TEST_METHOD(Min_DoubleAndInt64OverloadsResolveExactly)
+	{
+		UUAFSystem* Asset = CreateEmptySystemAsset();
+		FUAFAssetInstance Instance;
+		FFixture::InitInstanceFromAsset(Instance, Asset);
+
+		FBindableDouble DoubleA(0.125);
+		FBindableDouble DoubleB(3.0);
+		FBindableDouble DoubleMin;
+		DoubleMin.SetBinding(MakeNativeBinding(TEXT("Min_Double"), { MakeArgument(TEXT("A"), DoubleA), MakeArgument(TEXT("B"), DoubleB) }));
+		ASSERT_THAT(IsNear(DoubleMin.GetValue(&Instance), 0.125, UE_DOUBLE_KINDA_SMALL_NUMBER));
+
+		// Above 2^24, so a float on the way would lose it.
+		const int64 Big = (int64(1) << 40) + 1;
+		FBindableInt64 IntA(Big);
+		FBindableInt64 IntB(Big + 5);
+		FBindableInt64 IntMin;
+		IntMin.SetBinding(MakeNativeBinding(TEXT("Min_Int64"), { MakeArgument(TEXT("A"), IntA), MakeArgument(TEXT("B"), IntB) }));
+		ASSERT_THAT(AreEqual(IntMin.GetValue(&Instance), Big));
+
+		// Arguments of the wrong type make the call fail, so the constant is used.
+		FBindableFloat WrongType;
+		WrongType.SetConstantValue(-1.0f);
+		WrongType.SetBinding(MakeNativeBinding(TEXT("Min_Int32"), { MakeArgument(TEXT("A"), MakeConstantFloat(1.0f)), MakeArgument(TEXT("B"),
+			MakeConstantFloat(2.0f)) }));
+		ASSERT_THAT(IsNear(WrongType.GetValue(&Instance), -1.0f, UE_KINDA_SMALL_NUMBER));
+	}
+
+	TEST_METHOD(Resolve_FunctionWithoutAResultUsesTheConstant)
+	{
+		using namespace UE::UAF;
+
+		FNativeFunction NoResult;
+		NoResult.Id = TEXT("UAFTestNativeNoResult");
+		NoResult.ReturnType = FAnimNextParamType::GetType<float>();
+		NoResult.Invoke = [](FNativeFunctionContext&) { return true; };
+		FNativeFunctionRegistry::Register(MoveTemp(NoResult));
+		ON_SCOPE_EXIT
+		{
+			FNativeFunctionRegistry::Unregister(TEXT("UAFTestNativeNoResult"));
+		};
+
+		UUAFSystem* Asset = CreateEmptySystemAsset();
+		FUAFAssetInstance Instance;
+		FFixture::InitInstanceFromAsset(Instance, Asset);
+		FBindableFloat Bindable;
+		Bindable.SetConstantValue(-3.0f);
+		Bindable.SetBinding(MakeNativeBinding(TEXT("UAFTestNativeNoResult")));
+		ASSERT_THAT(IsNear(Bindable.GetValue(&Instance), -3.0f, UE_KINDA_SMALL_NUMBER));
+	}
+
+	TEST_METHOD(Timeline_NodeWithoutATimelineUsesTheConstant)
+	{
+		using namespace UE::UAF;
+
+		UUAFSystem* Asset = CreateEmptySystemAsset();
+		FUAFAssetInstance Instance;
+		FFixture::InitInstanceFromAsset(Instance, Asset);
+
+		FNativeBindingTimelineProbeNode::FProbe Probe;
+		Probe.Instance = &Instance;
+		Probe.bHasTimeline = false;
+		Probe.Time.SetConstantValue(-1.0f);
+		Probe.Time.SetBinding(MakeNativeBinding(TEXT("Timeline"), {}, TEXT("CurrentTime")));
+
+		FUAFAnimNodeReferenceCollector GCReferences;
+		FUAFAnimNodePtr Root;
+		{
+			FUAFAnimGraphUpdateContext Context(nullptr, nullptr, GCReferences, 0.0f);
+			Root = MakeAnimNode<FNativeBindingTimelineProbeNode>(Context, &Probe);
+		}
+		{
+			FUAFAnimGraphUpdateContext UpdateContext(nullptr, nullptr, GCReferences, 1.0f / 30.0f);
+			UpdateGraph(UpdateContext, *Root);
+		}
+		{
+			// Releasing the last node reference needs a live update context.
+			FUAFAnimGraphUpdateContext Context(nullptr, nullptr, GCReferences, 0.0f);
+			Root = nullptr;
+		}
+
+		ASSERT_THAT(IsNear(Probe.ResolvedTime, -1.0f, UE_KINDA_SMALL_NUMBER));
+	}
+
+	TEST_METHOD(SetArgument_ReplacesTheArgument)
+	{
+		using namespace UE::UAF::UncookedOnly;
+
+		UUAFNativeBindingTestDataAsset* DataAsset = MakeTestDataAsset();
+		FUAFPropertyBinding Binding = MakeNativeBinding(TEXT("DataAssetProperty"), MakeDataAssetPropertyArguments(DataAsset, NAME_None));
+
+		// What picking Settings.Weight in the property picker writes
+		const FUAFObjectFieldReference Field(FindFProperty<FProperty>(UUAFNativeBindingTestDataAsset::StaticClass(), TEXT("Settings")));
+		ASSERT_THAT(IsTrue(NativeBindingUtils::SetArgument(Binding.NativeCall, TEXT("Field"),
+			TInstancedStruct<FBindableValueBase>::Make<FBindableStruct>(FBindableStruct(Field)))));
+		ASSERT_THAT(IsTrue(NativeBindingUtils::SetMemberPath(Binding, { TEXT("Weight") })));
+		ASSERT_THAT(IsFalse(NativeBindingUtils::SetArgument(Binding.NativeCall, TEXT("NoSuchArgument"),
+			TInstancedStruct<FBindableValueBase>::Make<FBindableFloat>())));
+		ASSERT_THAT(AreEqual(BindingPropertyUtils::Validation::ValidatePropertyBinding(Binding, FAnimNextParamType::GetType<float>(), nullptr),
+			EBindingValidationResult::Valid));
+
+		UUAFSystem* Asset = CreateEmptySystemAsset();
+		FUAFAssetInstance Instance;
+		FFixture::InitInstanceFromAsset(Instance, Asset);
+		FBindableFloat Weight;
+		Weight.SetConstantValue(-1.0f);
+		Weight.SetBinding(Binding);
+		ASSERT_THAT(IsNear(Weight.GetValue(&Instance), 0.25f, UE_KINDA_SMALL_NUMBER));
+	}
+
+	TEST_METHOD(Customization_IsFoundByIdThenOverloadGroup)
+	{
+		using namespace UE::UAF;
+		using namespace UE::UAF::Editor;
+
+		const FNativeBindingCustomizationContext Context;
+		const FNativeFunction* DataAssetProperty = FNativeFunctionRegistry::Find(TEXT("DataAssetProperty"));
+		const FNativeFunction* MinFloat = FNativeFunctionRegistry::Find(TEXT("Min_Float"));
+		const FNativeFunction* MinInt32 = FNativeFunctionRegistry::Find(TEXT("Min_Int32"));
+		ASSERT_THAT(IsNotNull(DataAssetProperty));
+		ASSERT_THAT(IsNotNull(MinFloat));
+		ASSERT_THAT(IsNotNull(MinInt32));
+
+		ASSERT_THAT(IsTrue(FNativeBindingCustomizationRegistry::MakeCustomization(*DataAssetProperty, Context).IsValid()));
+		ASSERT_THAT(IsFalse(FNativeBindingCustomizationRegistry::MakeCustomization(*MinFloat, Context).IsValid()));
+
+		// One for the group serves every overload, and one for an overload's id takes its place, here by asking for the default rows.
+		FNativeBindingCustomizationRegistry::Register(TEXT("Min"),
+			[](const FNativeBindingCustomizationContext&) { return MakeShared<FEmptyNativeBindingCustomization>(); });
+		FNativeBindingCustomizationRegistry::Register(TEXT("Min_Int32"),
+			[](const FNativeBindingCustomizationContext&) { return TSharedPtr<INativeBindingCustomization>(); });
+		const bool bGroupServesFloat = FNativeBindingCustomizationRegistry::MakeCustomization(*MinFloat, Context).IsValid();
+		const bool bIdOverridesInt32 = !FNativeBindingCustomizationRegistry::MakeCustomization(*MinInt32, Context).IsValid();
+		FNativeBindingCustomizationRegistry::Unregister(TEXT("Min"));
+		FNativeBindingCustomizationRegistry::Unregister(TEXT("Min_Int32"));
+		ASSERT_THAT(IsTrue(bGroupServesFloat));
+		ASSERT_THAT(IsTrue(bIdOverridesInt32));
+	}
+
+	TEST_METHOD(Customization_ShowsTheAssetAndAPropertyPicker)
+	{
+		UUAFNativeBindingTestDataAsset* DataAsset = MakeTestDataAsset();
+		TStrongObjectPtr<UUAFNativeBindingTestObject> Object(NewObject<UUAFNativeBindingTestObject>(GetTransientPackage(), NAME_None, RF_Transient));
+		Object->Value.SetBinding(MakeNativeBinding(TEXT("DataAssetProperty"), MakeDataAssetPropertyArguments(DataAsset, TEXT("Speed"))));
+
+		FPropertyEditorModule& PropertyEditor = FModuleManager::GetModuleChecked<FPropertyEditorModule>("PropertyEditor");
+		const TSharedRef<IPropertyRowGenerator> Generator = PropertyEditor.CreatePropertyRowGenerator(FPropertyRowGeneratorArgs());
+		Generator->SetObjects({ Object.Get() });
+
+		TArray<FName> ArgumentNames;
+		int32 CustomRows = 0;
+		GatherArgumentRows(Generator->GetRootTreeNodes(), ArgumentNames, CustomRows);
+
+		// The Asset argument's own row, then the property picker in place of a row for the Field argument and its members.
+		// A constant asset gives the class, so there is no class row.
+		ASSERT_THAT(AreEqual(ArgumentNames.Num(), 1));
+		ASSERT_THAT(AreEqual(ArgumentNames[0], FName(TEXT("Asset"))));
+		ASSERT_THAT(AreEqual(CustomRows, 1));
+
+		// A bound asset doesn't give the class, so a class row comes before the property picker.
+		FBindableObject BoundAsset(UDataAsset::StaticClass());
+		BoundAsset.SetBinding(MakeNativeBinding(TEXT("Timeline")));
+		TArray<FUAFFunctionArgument> BoundArguments = MakeDataAssetPropertyArguments(nullptr, TEXT("Speed"));
+		BoundArguments[0] = MakeArgument(TEXT("Asset"), BoundAsset);
+		Object->Value.SetBinding(MakeNativeBinding(TEXT("DataAssetProperty"), MoveTemp(BoundArguments)));
+		Generator->SetObjects({ Object.Get() });
+
+		ArgumentNames.Reset();
+		CustomRows = 0;
+		GatherArgumentRows(Generator->GetRootTreeNodes(), ArgumentNames, CustomRows);
+		ASSERT_THAT(AreEqual(ArgumentNames.Num(), 1));
+		ASSERT_THAT(AreEqual(CustomRows, 2));
+	}
+
+	TEST_METHOD(RegenerateArguments_DropsABoundConstantOnlyArgument)
+	{
+		using namespace UE::UAF::UncookedOnly;
+
+		// A bound Field argument makes the call invalid, so Update Arguments resets it to its default.
+		TArray<FUAFFunctionArgument> Arguments = MakeDataAssetPropertyArguments(MakeTestDataAsset(), TEXT("Speed"));
+		FBindableStruct BoundField(FUAFObjectFieldReference{});
+		BoundField.SetBinding(MakeNativeBinding(TEXT("Timeline")));
+		Arguments[1] = MakeArgument(TEXT("Field"), BoundField);
+		FUAFNativeCall Call(TEXT("DataAssetProperty"), MoveTemp(Arguments));
+
+		ASSERT_THAT(IsTrue(NativeBindingUtils::RegenerateArguments(Call)));
+		ASSERT_THAT(IsFalse(Call.GetArguments()[1].GetValue().Get().HasBinding()));
+		ASSERT_THAT(IsNotNull(Call.GetArguments()[0].GetValue().Get<FBindableObject>().GetConstantValue()));
+	}
+
+	TEST_METHOD(RegenerateArguments_KeepsMatchingArguments)
+	{
+		using namespace UE::UAF::UncookedOnly;
+
+		// B is missing, and an argument no input has is dropped.
+		FUAFNativeCall Call(TEXT("Min_Float"), { MakeArgument(TEXT("A"), MakeConstantFloat(8.0f)), MakeArgument(TEXT("Removed"),
+			MakeConstantFloat(1.0f)) });
+		ASSERT_THAT(IsTrue(NativeBindingUtils::RegenerateArguments(Call)));
+		ASSERT_THAT(AreEqual(Call.GetArguments().Num(), 2));
+		ASSERT_THAT(AreEqual(Call.GetArguments()[0].GetName(), FName(TEXT("A"))));
+		ASSERT_THAT(IsNear(Call.GetArguments()[0].GetValue().Get<FBindableFloat>().GetConstantValue(), 8.0f, UE_KINDA_SMALL_NUMBER));
+		ASSERT_THAT(AreEqual(Call.GetArguments()[1].GetName(), FName(TEXT("B"))));
+		ASSERT_THAT(IsFalse(NativeBindingUtils::RegenerateArguments(Call)));
 	}
 };
 

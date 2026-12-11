@@ -119,8 +119,9 @@ FText GetBindableDisplayText(const FBindableValueBase& Bindable, EStateTreeNodeF
 	}
 	else
 	{
-		Name = Binding->SourceVariable.GetName().ToString();
-		if (Binding->SourceType == EUAFBindingSourceType::SubProperty
+		const bool bNative = Binding->SourceType == EUAFBindingSourceType::Native;
+		Name = bNative ? UE::UAF::GetNativeCallLabel(Binding->NativeCall.GetFunctionId()) : Binding->SourceVariable.GetName().ToString();
+		if ((bNative || Binding->SourceType == EUAFBindingSourceType::SubProperty)
 			&& Binding->SubPropertyPath.NumSegments() > 0)
 		{
 			for (const FPropertyBindingPathSegment& Segment : Binding->SubPropertyPath.GetSegments())

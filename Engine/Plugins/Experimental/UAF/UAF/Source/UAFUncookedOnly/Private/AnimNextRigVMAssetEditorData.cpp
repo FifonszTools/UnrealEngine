@@ -4217,6 +4217,15 @@ bool UUAFRigVMAssetLibrary::GetBindingSource(const TInstancedStruct<FBindableVal
 		return true;
 	}
 
+	// A native function is code, so it has no owner.
+	if (Binding->SourceType == EUAFBindingSourceType::Native)
+	{
+		bOutIsFunction = true;
+		OutSourceName = Binding->NativeCall.GetFunctionId();
+		OutSubPropertyPath = Binding->SubPropertyPath.ToString();
+		return true;
+	}
+
 	OutSourceName = Binding->SourceVariable.GetName();
 	OutSourceOwner = const_cast<UUAFRigVMAsset*>(Cast<UUAFRigVMAsset>(Binding->SourceVariable.GetObject().Get()));
 	if (Binding->SourceType == EUAFBindingSourceType::SubProperty)

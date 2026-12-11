@@ -104,6 +104,7 @@
 #include "Variables/UAFAssetDataPropertyCustomization.h"
 #include "UAF/Wizard/AssetWizard.h"
 #include "BindableValue/UAFBindableValueCustomization.h"
+#include "BindableValue/UAFNativeBindingCustomization.h"
 #include "BindableValue/UAFBindableOutputCustomization.h"
 #include "BindableValue/UAFBindableOutputTypes.h"
 #include "BindableValue/UAFFunctionCallCustomization.h"
@@ -221,6 +222,7 @@ void FAnimNextEditorModule::StartupModule()
 	FSetBindingEditorCommands::Register();
 	FOutlinerCommands::Register();
 	FUAFStyle::Get();
+	UE::UAF::Editor::RegisterNativeBindingCustomizations();
 
 	// Register settings for user editing
 	ISettingsModule& SettingsModule = FModuleManager::Get().LoadModuleChecked<ISettingsModule>("Settings");
@@ -781,6 +783,8 @@ void FAnimNextEditorModule::StartupModule()
 
 void FAnimNextEditorModule::ShutdownModule()
 {
+	UE::UAF::Editor::UnregisterNativeBindingCustomizations();
+
 	if(FModuleManager::Get().IsModuleLoaded("PropertyEditor"))
 	{
 		FPropertyEditorModule& PropertyModule = FModuleManager::LoadModuleChecked<FPropertyEditorModule>("PropertyEditor");

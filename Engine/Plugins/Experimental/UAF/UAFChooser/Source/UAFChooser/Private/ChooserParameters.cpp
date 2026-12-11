@@ -36,11 +36,12 @@ FUAFAssetInstance* GetFirstUAFAssetInstance(FChooserEvaluationContext& Context)
 // Bindables only resolve values for reading.  Parameters which write, or which need the live
 // storage itself, resolve Variable and SubProperty bindings to the bound property here.
 // Every caller writes, so Parameter variables fail to resolve.
-// Function bindings have no storage, so never resolve.
+// Function and native bindings have no storage, so never resolve.
 bool AccessBoundProperty(const FBindableValueBase& Bindable, FUAFAssetInstance* Instance, TFunctionRef<bool(const FProperty*, uint8*)> InFunction)
 {
 	const FUAFPropertyBinding* Binding = Bindable.GetBinding();
-	if (Instance == nullptr || Binding == nullptr || Binding->SourceType == EUAFBindingSourceType::Function)
+	if (Instance == nullptr || Binding == nullptr
+		|| (Binding->SourceType != EUAFBindingSourceType::Variable && Binding->SourceType != EUAFBindingSourceType::SubProperty))
 	{
 		return false;
 	}
@@ -183,8 +184,9 @@ FString GetBindingLabel(const FUAFPropertyBinding& Binding)
 		return Binding.FunctionCall.GetDebugName();
 	}
 
-	FString Label = GetVariableLeafName(Binding.SourceVariable);
-	if (Binding.SourceType == EUAFBindingSourceType::SubProperty && Binding.SubPropertyPath.NumSegments() > 0)
+	const bool bNative = Binding.SourceType == EUAFBindingSourceType::Native;
+	FString Label = bNative ? UE::UAF::GetNativeCallLabel(Binding.NativeCall.GetFunctionId()) : GetVariableLeafName(Binding.SourceVariable);
+	if ((bNative || Binding.SourceType == EUAFBindingSourceType::SubProperty) && Binding.SubPropertyPath.NumSegments() > 0)
 	{
 		Label += TEXT(".") + Binding.SubPropertyPath.ToString();
 	}
@@ -219,9 +221,20 @@ void GetBindableContainerName(const FBindableValueBase& Bindable, FText& OutName
 	const UObject* SourceObject = nullptr;
 	if (const FUAFPropertyBinding* Binding = Bindable.GetBinding())
 	{
-		SourceObject = Binding->SourceType == EUAFBindingSourceType::Function
-			? Binding->FunctionCall.GetObject().Get()
-			: Binding->SourceVariable.GetObject().Get();
+		switch (Binding->SourceType)
+		{
+		case EUAFBindingSourceType::Function:
+			SourceObject = Binding->FunctionCall.GetObject().Get();
+			break;
+		case EUAFBindingSourceType::Variable:
+		case EUAFBindingSourceType::SubProperty:
+			SourceObject = Binding->SourceVariable.GetObject().Get();
+			break;
+		case EUAFBindingSourceType::Native:
+			// A native function is code, not an asset, so its section names where it comes from.
+			OutName = FText::FromString(UE::UAF::GetNativeFunctionSection(Binding->NativeCall.GetFunctionId()));
+			return;
+		}
 	}
 
 	OutName = SourceObject ? FText::FromString(SourceObject->GetName()) : FText::GetEmpty();

@@ -34,6 +34,7 @@
 #include "BindableValue/UAFOutputPropertyBinding.h"
 #include "BindableValue/UAFPropertyBinding.h"
 #include "Entries/AnimNextVariableEntry.h"
+#include "NativeBindingUtils.h"
 #include "ObjectTools.h"
 #include "StateTree.h"
 #include "StateTreeCompilerLog.h"
@@ -819,6 +820,88 @@ TEST_CLASS(FUAFStateTreeTests, "Animation.UAF.Coverage.StateTree")
 		// the full clip length on entry, so Start plays the same ~0.7 s with or without the guard (also with an entry blend).
 		ASSERT_THAT(IsTrue(Unguarded >= 19 && Unguarded <= 23, *(TEXT("Unguarded Start is not skipped: ") + Summary)));
 		ASSERT_THAT(IsTrue(UnguardedBlend >= 19 && UnguardedBlend <= 23, *(TEXT("Unguarded Start with an entry blend is not skipped: ") + Summary)));
+	}
+
+	// A transition on the Timeline native binding (Timeline.CurrentTime > 1) fires 1 s into the state's clip, as Time Remaining does.
+	TEST_METHOD(TimelineNativeBinding_CurrentTime_FiresOnTime)
+	{
+		using namespace UE::UAF::Coverage::StateTree;
+
+		USkeletalMesh* Mesh = LoadCube();
+		ASSERT_THAT(IsNotNull(Mesh));
+		UAnimSequence* IdleSeq = MakeMarkerSequence(Mesh->GetSkeleton(), 1.0f, 1.0f, true);
+		UAnimSequence* PlaySeq = MakeMarkerSequence(Mesh->GetSkeleton(), 4.0f, 2.0f, false);
+		UAnimSequence* NextSeq = MakeMarkerSequence(Mesh->GetSkeleton(), 1.0f, 3.0f, true);
+
+		// Returns the number of frames spent in Play, -1 on setup failure, -2 if Next was never reached
+		auto RunVariant = [&](bool bTimeline, float InBlend) -> int32
+		{
+			UUAFSharedVariables* SV = MakeFloatSV(bTimeline ? TEXT("SV_CovST_TimelineNative") : TEXT("SV_CovST_TimelineControl"), { TEXT("Go"),
+				TEXT("StateId") });
+			FCoverageStateTree Tree = CreateStateTree(SV);
+			Track(Tree.Asset);
+			if (SV == nullptr || !Tree.IsValid())
+			{
+				return -1;
+			}
+			UStateTreeState& Idle = Tree.Root->AddChildState(TEXT("Idle"));
+			UStateTreeState& Play = Tree.Root->AddChildState(TEXT("Play"));
+			UStateTreeState& Next = Tree.Root->AddChildState(TEXT("Next"));
+			AddAnimationTask(Idle, IdleSeq, 0.0f);
+			AddSetFloatTask(Idle, SV, TEXT("StateId"), 1.0f);
+			AddFloatCompare(AddTransition(Idle, EStateTreeTransitionTrigger::OnTick, &Play).Conditions, Idle, SV, TEXT("Go"),
+				UE::StateTree::EComparisonOperator::Greater, 0.5);
+			AddAnimationTask(Play, PlaySeq, InBlend, UE::UAF::EAnimAssetLoopMode::Auto);
+			AddSetFloatTask(Play, SV, TEXT("StateId"), 2.0f);
+			FStateTreeTransition& ToNext = AddTransition(Play, EStateTreeTransitionTrigger::OnTick, &Next);
+			if (bTimeline)
+			{
+				FStateTreeEditorNode& Node = AddEditorNode(ToNext.Conditions, &Play, UE::UAF::StateTree::FUAFFloatCompareCondition::StaticStruct());
+				UE::UAF::StateTree::FUAFFloatCompareCondition& Cond = Node.Node.GetMutable<UE::UAF::StateTree::FUAFFloatCompareCondition>();
+				FUAFPropertyBinding Binding;
+				Binding.SourceType = EUAFBindingSourceType::Native;
+				Binding.NativeCall = FUAFNativeCall(TEXT("Timeline"));
+				UE::UAF::UncookedOnly::NativeBindingUtils::SetMemberPath(Binding, { TEXT("CurrentTime") });
+				Cond.Value.SetBinding(Binding);
+				Cond.Operator = UE::StateTree::EComparisonOperator::Greater;
+				Cond.CompareValue.SetConstantValue(1.0);
+				Cond.Tolerance = 0.0;
+			}
+			else
+			{
+				AddTimeRemaining(ToNext.Conditions, Play, UE::StateTree::EComparisonOperator::Less, 3.0);
+			}
+			AddAnimationTask(Next, NextSeq, 0.0f);
+			AddSetFloatTask(Next, SV, TEXT("StateId"), 3.0f);
+
+			TUniquePtr<FCoverageRunner> Runner;
+			if (!Launch(Tree, SV, Mesh, Runner).IsEmpty())
+			{
+				return -1;
+			}
+			Runner->Watch<float>(SV, TEXT("StateId"));
+			Runner->Tick(Dt, 3);
+			Runner->Set<float>(SV, TEXT("Go"), 1.0f);
+			int32 FramesInPlay = 0;
+			for (int32 Frame = 0; Frame < 120; ++Frame)
+			{
+				Runner->Tick(Dt);
+				FramesInPlay += FMath::IsNearlyEqual(Runner->GetFloat(TEXT("StateId")), 2.0f) ? 1 : 0;
+			}
+			return FMath::IsNearlyEqual(Runner->GetFloat(TEXT("StateId")), 3.0f) ? FramesInPlay : -2;
+		};
+
+		const int32 Timeline = RunVariant(true, 0.0f);
+		const int32 TimelineBlend = RunVariant(true, 0.2f);
+		const int32 Control = RunVariant(false, 0.0f);
+		const FString Summary = FString::Printf(TEXT("frames in Play: timeline=%d timeline+0.2s blend=%d time remaining=%d"), Timeline, TimelineBlend,
+			Control);
+		TestRunner->AddInfo(Summary);
+		ASSERT_THAT(IsTrue(Timeline >= 0 && TimelineBlend >= 0 && Control >= 0, *(TEXT("Setup / Next reached: ") + Summary)));
+		// 1 s at 30 Hz
+		ASSERT_THAT(IsTrue(Control >= 28 && Control <= 32, *Summary));
+		ASSERT_THAT(IsTrue(Timeline >= 28 && Timeline <= 32, *Summary));
+		ASSERT_THAT(IsTrue(TimelineBlend >= 28 && TimelineBlend <= 32, *Summary));
 	}
 
 	// CovID: G3-007 - Time Active above the clip length never fires on a looping clip; a transition Delay does
