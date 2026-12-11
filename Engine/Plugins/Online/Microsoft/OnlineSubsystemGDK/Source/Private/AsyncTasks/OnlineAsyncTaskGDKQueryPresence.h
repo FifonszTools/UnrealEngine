@@ -49,10 +49,11 @@ private:
 	IOnlinePresence::FOnPresenceTaskCompleteDelegate Delegate;
 
 	/** Result of the async presence query. Used to update cached data in Finalize(). */
-	FGDKPresenceRecordHandle PresenceResult;
+	FGDKPresenceRecordHandle PresenceRecordHandle;
 
 	/** Result of the async stats query. Used to update cached data in Finalize(). */
-	XblUserStatisticsResult* StatsResult = nullptr;
+	TArray<uint8> StatsResultBuffer;
+	XblUserStatisticsResult* StatisticsResult = nullptr;
 
 	XAsyncBlock PresenceAsyncBlock = XAsyncBlock{ 0 };
 	XAsyncBlock StatsAsyncBlock = XAsyncBlock{ 0 };
@@ -61,8 +62,4 @@ private:
 	bool bPresenceTaskSucceeded = false;
 	bool bStatsTaskIsDone = false;
 	bool bStatsTaskSucceeded = false;
-
-	TArray<uint8> StatsResultBuffer;
-	XblUserStatisticsResult* StatisticsResult = nullptr;
-	FGDKPresenceRecordHandle PresenceRecordHandle;
 };

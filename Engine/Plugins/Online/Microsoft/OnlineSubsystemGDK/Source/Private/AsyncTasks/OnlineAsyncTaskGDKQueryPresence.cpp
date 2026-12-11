@@ -138,7 +138,7 @@ void FOnlineAsyncTaskGDKQueryPresence::Finalize()
 	TSharedRef<FOnlineUserPresenceGDK> NewPresence = MakeShared<FOnlineUserPresenceGDK>(PresenceRecordHandle);
 	if (StatisticsResult != nullptr)
 	{
-		NewPresence->SetStatusPropertiesFromStatistics(*StatsResult);
+		NewPresence->SetStatusPropertiesFromStatistics(*StatisticsResult);
 	}
 	PresenceGDK->PresenceCache.Emplace(User, NewPresence);
 
