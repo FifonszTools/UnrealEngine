@@ -50,6 +50,8 @@ public:
 	// FN1 Internal Extensions BEGIN
 
 #if WITH_EDITOR
+	bool GetUseInverseSquaredFalloff() const { return UseInverseSquaredFalloff.Get(); }
+	double GetLightFalloffExponent() const { return LightFalloffExponent.Get(); }
 	UE_API void SetUseInverseSquaredFalloff(bool bUseInverseSquaredFalloff);
 	UE_API void SetLightFalloffExponent(double InLightFalloffExponent);
 #endif // WITH_EDITOR

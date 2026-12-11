@@ -549,14 +549,20 @@ namespace verse
 	// Enabled
 	void light_component::Enable()
 	{
-		Enabled = true;
-		UpdateEnabled();
+		if (!Enabled.Get())
+		{
+			Enabled.Set(true, this);
+			UpdateEnabled();
+		}
 	}
 
 	void light_component::Disable()
 	{
-		Enabled = false;
-		UpdateEnabled();
+		if (Enabled.Get())
+		{
+			Enabled.Set(false, this);
+			UpdateEnabled();
+		}
 	}
 
 	TOptional<EVerseTrue> light_component::IsEnabled()

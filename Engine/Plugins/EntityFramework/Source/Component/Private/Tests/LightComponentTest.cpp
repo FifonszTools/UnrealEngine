@@ -17,8 +17,13 @@
 #include "RectLightEntityComponent.h"
 #include "SphereLightEntityComponent.h"
 #include "SpotLightEntityComponent.h"
+#include "UObject/OverriddenPropertySet.h"
+#include "UObject/OverridableManager.h"
 #include "UObject/Package.h"
+#include "UObject/PropertyVisitor.h"
+#include "UObject/UnrealType.h"
 #include "UObject/UObjectGlobals.h"
+#include "VerseVM/VVMNames.h"
 
 #define UE_LIGHT_TEST_ROOT "System.Engine.EntityFramework.Component.Light"
 
@@ -99,6 +104,8 @@ bool FLightEntityComponentFillFragmentsSpotTest::RunTest(const FString& Paramete
 	TestEqual(TEXT("BloomScale"), Fragments.LightFragment.BloomScale, 0.7f);
 	TestFalse(TEXT("bUseInverseSquaredFalloff"), Fragments.LightFragment.bUseInverseSquaredFalloff != 0);
 	TestEqual(TEXT("LightFalloffExponent"), Fragments.LightFragment.LightFalloffExponent, 3.0f);
+	TestFalse(TEXT("GetUseInverseSquaredFalloff"), Spot->GetUseInverseSquaredFalloff());
+	TestEqual(TEXT("GetLightFalloffExponent"), Spot->GetLightFalloffExponent(), 3.0);
 #endif // WITH_EDITOR
 
 	TestEqual(TEXT("Intensity"), Fragments.RadianceFragment.Intensity, 1234.0f);
@@ -108,6 +115,8 @@ bool FLightEntityComponentFillFragmentsSpotTest::RunTest(const FString& Paramete
 #if WITH_EDITOR
 	TestTrue(TEXT("bUseTemperature"), Fragments.RadianceFragment.bUseTemperature != 0);
 	TestEqual(TEXT("Temperature"), Fragments.RadianceFragment.Temperature, 3200.0f);
+	TestTrue(TEXT("GetUseTemperature"), Spot->GetUseTemperature());
+	TestEqual(TEXT("GetTemperature"), Spot->GetTemperature(), 3200.0);
 #endif // WITH_EDITOR
 
 	TestEqual(TEXT("AttenuationRadius"), Fragments.InfluenceFragment.AttenuationRadius, 750.0f);
@@ -141,6 +150,8 @@ bool FLightEntityComponentFillFragmentsSphereTest::RunTest(const FString& Parame
 #if WITH_EDITOR
 	TestFalse(TEXT("bUseInverseSquaredFalloff"), Fragments.LightFragment.bUseInverseSquaredFalloff != 0);
 	TestEqual(TEXT("LightFalloffExponent"), Fragments.LightFragment.LightFalloffExponent, 2.0f);
+	TestFalse(TEXT("GetUseInverseSquaredFalloff"), Sphere->GetUseInverseSquaredFalloff());
+	TestEqual(TEXT("GetLightFalloffExponent"), Sphere->GetLightFalloffExponent(), 2.0);
 #endif // WITH_EDITOR
 	TestEqual(TEXT("Intensity"), Fragments.RadianceFragment.Intensity, 500.0f);
 	TestEqual(TEXT("AttenuationRadius"), Fragments.InfluenceFragment.AttenuationRadius, 300.0f);
@@ -171,6 +182,8 @@ bool FLightEntityComponentFillFragmentsCapsuleTest::RunTest(const FString& Param
 #if WITH_EDITOR
 	TestFalse(TEXT("bUseInverseSquaredFalloff"), Fragments.LightFragment.bUseInverseSquaredFalloff != 0);
 	TestEqual(TEXT("LightFalloffExponent"), Fragments.LightFragment.LightFalloffExponent, 4.0f);
+	TestFalse(TEXT("GetUseInverseSquaredFalloff"), Capsule->GetUseInverseSquaredFalloff());
+	TestEqual(TEXT("GetLightFalloffExponent"), Capsule->GetLightFalloffExponent(), 4.0);
 #endif // WITH_EDITOR
 	TestEqual(TEXT("Intensity"), Fragments.RadianceFragment.Intensity, 250.0f);
 	TestEqual(TEXT("AttenuationRadius"), Fragments.InfluenceFragment.AttenuationRadius, 400.0f);
@@ -254,6 +267,55 @@ bool FLightEntityComponentLightTypesTest::RunTest(const FString& Parameters)
 
 	return true;
 }
+
+#if WITH_EDITOR
+
+// A component that comes from a prefab is saved as its recorded changes only, so a light switched on or off has to record one.
+// A call that changes nothing records none: a recorded change stops the component from following its prefab.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLightEntityComponentEnableDisableRecordTest, UE_LIGHT_TEST_ROOT ".EnableDisableRecordTheChange", LightEntityComponentTests::TestFlags)
+bool FLightEntityComponentEnableDisableRecordTest::RunTest(const FString& Parameters)
+{
+	using namespace LightEntityComponentTests;
+
+	// Override events are only sent in the editor: a game run of the editor binary records nothing.
+	if (!GIsEditor)
+	{
+		return true;
+	}
+
+	const FProperty* EnabledProperty = verse::light_component::StaticClass()->FindPropertyByName(Verse::Names::VersePropToUEFName(TEXTVIEW("Enabled")));
+	UTEST_NOT_NULL(TEXT("The Enabled property of the light component class"), EnabledProperty);
+	const FPropertyVisitorPath EnabledPath{ FPropertyVisitorInfo(EnabledProperty) };
+
+	FOverridableManager& Overrides = FOverridableManager::Get();
+
+	verse::spot_light_component* SwitchedOff = NewTransientObject<verse::spot_light_component>();
+	Overrides.Enable(SwitchedOff);
+	UTEST_TRUE(TEXT("A new light has no recorded change of Enabled"), Overrides.GetOverriddenPropertyOperation(SwitchedOff, EnabledPath) == EOverriddenPropertyOperation::None);
+	SwitchedOff->Enable();
+	TestTrue(TEXT("Enable on a light that is on records nothing"), Overrides.GetOverriddenPropertyOperation(SwitchedOff, EnabledPath) == EOverriddenPropertyOperation::None);
+	SwitchedOff->Disable();
+	TestFalse(TEXT("Disable switches the light off"), SwitchedOff->IsEnabledNativeEditor());
+	TestTrue(TEXT("Disable records the change of Enabled"), Overrides.GetOverriddenPropertyOperation(SwitchedOff, EnabledPath) != EOverriddenPropertyOperation::None);
+
+	// A change is recorded even on an object that does not record its changes yet, so the switch off is cleared from the
+	// record to get a light that is off with nothing recorded.
+	verse::spot_light_component* SwitchedOn = NewTransientObject<verse::spot_light_component>();
+	Overrides.Enable(SwitchedOn);
+	SwitchedOn->Disable();
+	Overrides.ClearOverriddenProperty(SwitchedOn, EnabledPath);
+	UTEST_TRUE(TEXT("A light that is off has no recorded change of Enabled once its record is cleared"), Overrides.GetOverriddenPropertyOperation(SwitchedOn, EnabledPath) == EOverriddenPropertyOperation::None);
+	UTEST_FALSE(TEXT("Clearing the record leaves the light off"), SwitchedOn->IsEnabledNativeEditor());
+	SwitchedOn->Disable();
+	TestTrue(TEXT("Disable on a light that is off records nothing"), Overrides.GetOverriddenPropertyOperation(SwitchedOn, EnabledPath) == EOverriddenPropertyOperation::None);
+	SwitchedOn->Enable();
+	TestTrue(TEXT("Enable switches the light on"), SwitchedOn->IsEnabledNativeEditor());
+	TestTrue(TEXT("Enable records the change of Enabled"), Overrides.GetOverriddenPropertyOperation(SwitchedOn, EnabledPath) != EOverriddenPropertyOperation::None);
+
+	return true;
+}
+
+#endif // WITH_EDITOR
 
 #undef UE_LIGHT_TEST_ROOT
 

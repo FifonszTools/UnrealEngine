@@ -188,6 +188,8 @@ public:
 	UE_API UTextureLightProfile* GetIESProfileTextureNative() const;
 	bool GetUseIESIntensity() const { return UseIESIntensity.Get(); }
 	double GetIESIntensityScale() const { return IESIntensityScale.Get(); }
+	bool GetUseTemperature() const { return UseTemperature.Get(); }
+	double GetTemperature() const { return Temperature.Get(); }
 	UE_API bool IsEnabledNativeEditor() const;
 	UE_API void SetEnableLightingChannel0(bool bInEnableLightingChannel0);
 	UE_API void SetEnableLightingChannel1(bool bInEnableLightingChannel1);
