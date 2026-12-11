@@ -6,6 +6,7 @@
 #include "CoreTypes.h"
 
 #include "Framework/Commands/Commands.h"
+#include "Misc/Optional.h"
 
 // TraceInsightsCore
 #include "InsightsCore/Timing/ViewModels/TimingEventsTrack.h"
@@ -19,6 +20,7 @@ class FTimingEventSearchParameters;
 namespace UE::Insights::LoadingProfiler
 {
 
+class FLoadingEventFilter;
 class FLoadingSharedState;
 class STimingView;
 
@@ -29,12 +31,7 @@ class FLoadingTimingTrack : public FTimingEventsTrack
 	INSIGHTS_DECLARE_RTTI(FLoadingTimingTrack, FTimingEventsTrack)
 
 public:
-	explicit FLoadingTimingTrack(FLoadingSharedState& InSharedState, uint32 InTimelineIndex, const FString& InName)
-		: FTimingEventsTrack(InName)
-		, SharedState(InSharedState)
-		, TimelineIndex(InTimelineIndex)
-	{
-	}
+	explicit FLoadingTimingTrack(FLoadingSharedState& InSharedState, uint32 InTimelineIndex, const FString& InName);
 	virtual ~FLoadingTimingTrack() = default;
 
 	virtual void BuildDrawState(ITimingEventsTrackDrawStateBuilder& Builder, const ITimingTrackUpdateContext& Context) override;
@@ -46,6 +43,12 @@ public:
 	virtual const TSharedPtr<const ITimingEvent> SearchEvent(const FTimingEventSearchParameters& InSearchParameters) const override;
 
 	virtual void SetFilterConfigurator(TSharedPtr<UE::Insights::FFilterConfigurator> InFilterConfigurator) override;
+
+	virtual TSharedPtr<ITimingEventFilter> GetFilterByEvent(const TSharedPtr<const ITimingEvent> InTimingEvent) const override;
+
+	TSharedPtr<FLoadingEventFilter> MakeEventFilter(const TSharedPtr<const ITimingEvent>& InTimingEvent) const;
+
+	TOptional<TraceServices::FLoadTimeProfilerCpuEvent> GetLoadTimeProfilerCpuEvent(TSharedPtr<const ITimingEvent> InSelectedEvent) const;
 
 protected:
 	// Helper function to find an event given search parameters

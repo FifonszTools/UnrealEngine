@@ -3,6 +3,8 @@
 
 #include "LoadingTimingTrack.h"
 
+#include "Containers/Array.h"
+
 // TraceServices
 #include "TraceServices/Containers/Timelines.h"
 #include "TraceServices/Model/AnalysisSession.h"
@@ -19,6 +21,7 @@
 
 // TraceInsights
 #include "Insights/InsightsManager.h"
+#include "Insights/LoadingProfiler/ViewModels/LoadingEventFilter.h"
 #include "Insights/LoadingProfiler/ViewModels/LoadingSharedState.h"
 
 #define LOCTEXT_NAMESPACE "UE::Insights::LoadingProfiler"
@@ -107,7 +110,7 @@ private:
 	double EventStartTime = 0.0;
 	double EventEndTime = 0.0;
 	uint32 EventDepth = 0;
-	const TraceServices::FLoadTimeProfilerCpuEvent* Event;
+	const TraceServices::FLoadTimeProfilerCpuEvent* Event = nullptr;
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -115,6 +118,15 @@ private:
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
 INSIGHTS_IMPLEMENT_RTTI(FLoadingTimingTrack)
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+FLoadingTimingTrack::FLoadingTimingTrack(FLoadingSharedState& InSharedState, uint32 InTimelineIndex, const FString& InName)
+	: FTimingEventsTrack(InName)
+	, SharedState(InSharedState)
+	, TimelineIndex(InTimelineIndex)
+{
+}
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -183,38 +195,104 @@ void FLoadingTimingTrack::BuildFilteredDrawState(ITimingEventsTrackDrawStateBuil
 		return;
 	}
 
-	if (HasCustomFilter())
+	const TraceServices::ILoadTimeProfilerProvider* LoadTimeProfilerProvider = TraceServices::ReadLoadTimeProfilerProvider(*Session.Get());
+	if (!LoadTimeProfilerProvider)
 	{
-		if (const TraceServices::ILoadTimeProfilerProvider* LoadTimeProfilerProvider = TraceServices::ReadLoadTimeProfilerProvider(*Session.Get()))
-		{
-			FLoadingTimingTrackFilterContext FilterContext(*this);
-			const FTimingTrackViewport& Viewport = Context.GetViewport();
-
-			TraceServices::FAnalysisSessionReadScope SessionReadScope(*Session.Get());
-			LoadTimeProfilerProvider->ReadTimeline(TimelineIndex,
-				[this, &Builder, &Viewport, &FilterContext]
-				(const TraceServices::ILoadTimeProfilerProvider::CpuTimeline& Timeline)
-				{
-					Timeline.EnumerateEvents(Viewport.GetStartTime(), Viewport.GetEndTime(),
-						[this, &Builder, &FilterContext]
-						(double StartTime, double EndTime, uint32 Depth, const TraceServices::FLoadTimeProfilerCpuEvent& Event)
-						{
-							if (Event.Package)
-							{
-								FilterContext.SetEvent(StartTime, EndTime, Depth, Event);
-								if (FilterConfigurator->ApplyFilters(FilterContext))
-								{
-									const TCHAR* Name = SharedState.GetEventName(Depth, Event);
-									const uint64 Type = static_cast<uint64>(Event.EventType);
-									const uint32 Color = 0;
-									Builder.AddEvent(StartTime, EndTime, Depth, Name, Type, Color);
-								}
-							}
-							return TraceServices::EEventEnumerate::Continue;
-						}); // EnumerateEvents
-				}); // ReadTimeline
-		}
+		return;
 	}
+
+	const TSharedPtr<ITimingEventFilter> EventFilter = Context.GetEventFilter();
+
+	// A loading filter that doesn't apply to this track is ignored, so only the custom filter is applied.
+	const FLoadingEventFilter* LoadingFilter =
+		(EventFilter.IsValid() && EventFilter->Is<FLoadingEventFilter>() && EventFilter->FilterTrack(*this))
+			? &EventFilter->As<FLoadingEventFilter>()
+			: nullptr;
+
+	const bool bHasUserFilter = HasCustomFilter();
+	if (!LoadingFilter && !bHasUserFilter)
+	{
+		return;
+	}
+
+	FLoadingTimingTrackFilterContext FilterContext(*this);
+	const FTimingTrackViewport& Viewport = Context.GetViewport();
+
+	auto AddFilteredEvent = [this, &Builder, &FilterContext, bHasUserFilter]
+		(double StartTime, double EndTime, uint32 Depth, const TraceServices::FLoadTimeProfilerCpuEvent& Event)
+		{
+			if (bHasUserFilter)
+			{
+				FilterContext.SetEvent(StartTime, EndTime, Depth, Event);
+				if (!FilterConfigurator->ApplyFilters(FilterContext))
+				{
+					return;
+				}
+			}
+
+			const TCHAR* Name = SharedState.GetEventName(Depth, Event);
+			const uint64 Type = static_cast<uint64>(Event.EventType);
+			const uint32 Color = 0;
+			Builder.AddEvent(StartTime, EndTime, Depth, Name, Type, Color);
+		};
+
+	TraceServices::FAnalysisSessionReadScope SessionReadScope(*Session.Get());
+	LoadTimeProfilerProvider->ReadTimeline(TimelineIndex,
+		[&Viewport, LoadingFilter, &AddFilteredEvent]
+		(const TraceServices::ILoadTimeProfilerProvider::CpuTimeline& Timeline)
+		{
+			if (!LoadingFilter)
+			{
+				Timeline.EnumerateEvents(Viewport.GetStartTime(), Viewport.GetEndTime(),
+					[&AddFilteredEvent]
+					(double StartTime, double EndTime, uint32 Depth, const TraceServices::FLoadTimeProfilerCpuEvent& Event)
+					{
+						if (Event.Package)
+						{
+							AddFilteredEvent(StartTime, EndTime, Depth, Event);
+						}
+						return TraceServices::EEventEnumerate::Continue;
+					}); // EnumerateEvents
+				return;
+			}
+
+			// Filtering has to check every event (no downsampling), so the loading filter runs on worker threads, like the event type filter of the CPU thread tracks.
+			struct FFilteredEvent
+			{
+				double StartTime;
+				double EndTime;
+				uint32 Depth;
+				TraceServices::FLoadTimeProfilerCpuEvent Event;
+			};
+			TArray<TArray<FFilteredEvent>> FilteredEventsPerTask;
+
+			TraceServices::ILoadTimeProfilerProvider::CpuTimeline::EnumerateAsyncParams Params;
+			Params.IntervalStart = Viewport.GetStartTime();
+			Params.IntervalEnd = Viewport.GetEndTime();
+			Params.Resolution = 0.0;
+			Params.SetupCallback = [&FilteredEventsPerTask](uint32 NumTasks)
+			{
+				FilteredEventsPerTask.AddDefaulted(NumTasks);
+			};
+			Params.EventRangeCallback = [LoadingFilter, &FilteredEventsPerTask]
+				(double StartTime, double EndTime, uint32 Depth, const TraceServices::FLoadTimeProfilerCpuEvent& Event, uint32 TaskIndex)
+				{
+					if (Event.Package && LoadingFilter->ApplyFilter(Event))
+					{
+						FilteredEventsPerTask[TaskIndex].Add(FFilteredEvent{ StartTime, EndTime, Depth, Event });
+					}
+					return TraceServices::EEventEnumerate::Continue;
+				};
+			Timeline.EnumerateEventsDownSampledAsync(Params);
+
+			for (const TArray<FFilteredEvent>& FilteredEvents : FilteredEventsPerTask)
+			{
+				for (const FFilteredEvent& FilteredEvent : FilteredEvents)
+				{
+					AddFilteredEvent(FilteredEvent.StartTime, FilteredEvent.EndTime, FilteredEvent.Depth, FilteredEvent.Event);
+				}
+			}
+		}); // ReadTimeline
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -383,6 +461,145 @@ void FLoadingTimingTrack::SetFilterConfigurator(TSharedPtr<FFilterConfigurator> 
 		FilterConfigurator = InFilterConfigurator;
 		SetDirtyFlag();
 	}
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+TOptional<TraceServices::FLoadTimeProfilerCpuEvent> FLoadingTimingTrack::GetLoadTimeProfilerCpuEvent(const TSharedPtr<const ITimingEvent> InSelectedEvent) const
+{
+	if (!InSelectedEvent.IsValid())
+	{
+		return {};
+	}
+
+	// The end time of an open event grows as the analysis advances, so the event can end later than the selected one.
+	auto MatchEvent = [&InSelectedEvent](double InStartTime, double InEndTime, uint32 InDepth)
+	{
+		return InDepth == InSelectedEvent->GetDepth()
+			&& InStartTime == InSelectedEvent->GetStartTime()
+			&& InEndTime >= InSelectedEvent->GetEndTime();
+	};
+
+	FTimingEventSearchParameters SearchParameters(InSelectedEvent->GetStartTime(), InSelectedEvent->GetEndTime(), ETimingEventSearchFlags::StopAtFirstMatch, MatchEvent);
+
+	TOptional<TraceServices::FLoadTimeProfilerCpuEvent> FoundCpuEvent;
+	FindLoadTimeProfilerCpuEvent(SearchParameters,
+		[&FoundCpuEvent]
+		(double InFoundStartTime, double InFoundEndTime, uint32 InFoundDepth, const TraceServices::FLoadTimeProfilerCpuEvent& InFoundEvent)
+		{
+			FoundCpuEvent = InFoundEvent;
+		});
+
+	return FoundCpuEvent;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+// Each load of a package has its own FPackageInfo. The names are stored in the session's string store, so equal names have equal pointers.
+static bool IsSamePackageName(const TraceServices::FPackageInfo* A, const TraceServices::FPackageInfo* B)
+{
+	if (A == B)
+	{
+		return true;
+	}
+	return A && B && A->Name && A->Name == B->Name;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+// Classes with the same name can have separate FClassInfo records, but their names are in the session's string store, so equal names have equal pointers.
+// The analysis sets the class of an export when its creation ends, so it is read when the predicate runs.
+static const TCHAR* GetExportClassName(const TraceServices::FPackageExportInfo* Export)
+{
+	return Export && Export->Class ? Export->Class->Name : nullptr;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+static FLoadingEventFilter::FLoadingTrackPredicate GetEventPredicate(const TraceServices::FLoadTimeProfilerCpuEvent& InEvent, ELoadingColorSchema Schema)
+{
+	using namespace TraceServices;
+
+	switch (Schema)
+	{
+	case ELoadingColorSchema::EventType:
+		return [Type = InEvent.EventType](const FLoadTimeProfilerCpuEvent& Event) -> bool
+		{
+			return Event.EventType == Type;
+		};
+	case ELoadingColorSchema::PackageName:
+		return [Package = InEvent.Package](const FLoadTimeProfilerCpuEvent& Event) -> bool
+		{
+			return IsSamePackageName(Event.Package, Package);
+		};
+	case ELoadingColorSchema::ExportClassName:
+		return [Export = InEvent.Export](const FLoadTimeProfilerCpuEvent& Event) -> bool
+		{
+			return GetExportClassName(Event.Export) == GetExportClassName(Export);
+		};
+	case ELoadingColorSchema::PackageAndExportClassName:
+		return [Package = InEvent.Package, Export = InEvent.Export](const FLoadTimeProfilerCpuEvent& Event) -> bool
+		{
+			return IsSamePackageName(Event.Package, Package)
+				&& GetExportClassName(Event.Export) == GetExportClassName(Export);
+		};
+	default:
+		return [](const FLoadTimeProfilerCpuEvent& Event) -> bool
+		{
+			return true;
+		};
+	}
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+TSharedPtr<ITimingEventFilter> FLoadingTimingTrack::GetFilterByEvent(const TSharedPtr<const ITimingEvent> InTimingEvent) const
+{
+	if (InTimingEvent.IsValid() && SharedState.IsEventFilterCreatedFrom(*InTimingEvent))
+	{
+		return nullptr;
+	}
+	return MakeEventFilter(InTimingEvent);
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+TSharedPtr<FLoadingEventFilter> FLoadingTimingTrack::MakeEventFilter(const TSharedPtr<const ITimingEvent>& InTimingEvent) const
+{
+	TSharedPtr<const TraceServices::IAnalysisSession> Session = FInsightsManager::Get()->GetSession();
+	if (!Session.IsValid())
+	{
+		return nullptr;
+	}
+
+	if (!InTimingEvent.IsValid() || !InTimingEvent->CheckTrack(this))
+	{
+		return nullptr;
+	}
+
+	TOptional<TraceServices::FLoadTimeProfilerCpuEvent> CpuEvent = GetLoadTimeProfilerCpuEvent(InTimingEvent);
+	if (!CpuEvent.IsSet())
+	{
+		return nullptr;
+	}
+
+	TraceServices::FAnalysisSessionReadScope SessionReadScope(*Session.Get());
+
+	const ELoadingColorSchema Schema = SharedState.GetColorSchema();
+
+	// The request group track is highlighted only when the events are matched by package.
+	FLoadingEventFilter::FRequestTrackPredicate RequestPredicate;
+	if (CpuEvent->Package && (Schema == ELoadingColorSchema::PackageName || Schema == ELoadingColorSchema::PackageAndExportClassName))
+	{
+		RequestPredicate = [RequestId = CpuEvent->Package->RequestId](const FRequestEventFilterContext& Context) -> bool
+		{
+			return Context.RequestId == RequestId;
+		};
+	}
+
+	TSharedRef<FLoadingEventFilter> EventFilter = MakeShared<FLoadingEventFilter>(GetEventPredicate(CpuEvent.GetValue(), Schema), MoveTemp(RequestPredicate));
+	EventFilter->SetSourceEvent(InTimingEvent);
+	return EventFilter;
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////

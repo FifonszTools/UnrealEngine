@@ -14,6 +14,8 @@
 
 // TraceInsights
 #include "Insights/LoadingProfiler/Tracks/LoadingTimingTrack.h"
+#include "Insights/LoadingProfiler/Tracks/RequestGroupTrack.h"
+#include "Insights/LoadingProfiler/ViewModels/LoadingEventFilter.h"
 #include "Insights/LoadingProfiler/ViewModels/LoadingTimingViewCommands.h"
 #include "Insights/Widgets/STimingView.h"
 
@@ -32,7 +34,6 @@ FLoadingSharedState::FLoadingSharedState(UE::Insights::TimingProfiler::STimingVi
 	, bShowHideAllLoadingTracks(false)
 	//, LoadingTracks
 	, LoadTimeProfilerTimelineCount(0)
-	//, GetEventNameDelegate
 {
 	check(TimingView != nullptr);
 }
@@ -58,8 +59,14 @@ void FLoadingSharedState::OnBeginSession(UE::Insights::Timing::ITimingViewSessio
 	LoadingTracks.Reset();
 
 	LoadTimeProfilerTimelineCount = 0;
+	RequestsTimelineModCount = 0;
 
-	SetColorSchema(1);
+	SetColorSchema(ELoadingColorSchema::PackageName);
+
+	RequestGroupTrack = MakeShared<FRequestGroupTrack>(TEXT("Load Requests"), *this);
+	RequestGroupTrack->SetOrder(FTimingTrackOrder::Cpu - 3000);
+	RequestGroupTrack->SetVisibilityFlag(bShowHideAllLoadingTracks);
+	InSession.AddScrollableTrack(RequestGroupTrack);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -74,16 +81,24 @@ void FLoadingSharedState::OnEndSession(UE::Insights::Timing::ITimingViewSession&
 	bShowHideAllLoadingTracks = false;
 
 	LoadingTracks.Reset();
+	RequestGroupTrack.Reset();
 
 	LoadTimeProfilerTimelineCount = 0;
-
-	GetEventNameDelegate = nullptr;
+	RequestsTimelineModCount = 0;
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-void FLoadingSharedState::Tick(UE::Insights::Timing::ITimingViewSession& InSession, const TraceServices::IAnalysisSession& InAnalysisSession)
+void FLoadingSharedState::Tick(const UE::Insights::Timing::FTimingViewExtenderTickParams& Params)
 {
+	if (!Params.AnalysisSession)
+	{
+		return;
+	}
+
+	UE::Insights::Timing::ITimingViewSession& InSession = Params.Session;
+	const TraceServices::IAnalysisSession& InAnalysisSession = *Params.AnalysisSession;
+
 	if (&InSession != TimingView)
 	{
 		return;
@@ -118,6 +133,20 @@ void FLoadingSharedState::Tick(UE::Insights::Timing::ITimingViewSession& InSessi
 							InSession.AddScrollableTrack(LoadingThreadTrack);
 							LoadingTracks.Add(LoadingTimelineIndex, LoadingThreadTrack);
 						}
+					}
+				});
+		}
+
+		if (RequestGroupTrack)
+		{
+			// Request group events change after they are added (end time, request), so the track is redrawn when the timeline changes.
+			LoadTimeProfilerProvider->ReadRequestsTimeline([this](const TraceServices::ILoadTimeProfilerProvider::RequestsTimeline& Timeline)
+				{
+					const uint64 ModCount = Timeline.GetModCount();
+					if (ModCount != RequestsTimelineModCount)
+					{
+						RequestsTimelineModCount = ModCount;
+						RequestGroupTrack->SetDirtyFlag();
 					}
 				});
 		}
@@ -166,6 +195,11 @@ void FLoadingSharedState::SetAllLoadingTracksToggle(bool bOnOff)
 	{
 		FLoadingTimingTrack& Track = *KV.Value;
 		Track.SetVisibilityFlag(bShowHideAllLoadingTracks);
+	}
+
+	if (RequestGroupTrack)
+	{
+		RequestGroupTrack->SetVisibilityFlag(bShowHideAllLoadingTracks);
 	}
 
 	TimingView->HandleTrackVisibilityChanged();
@@ -223,31 +257,52 @@ const TCHAR* FLoadingSharedState::GetEventNameByPackageAndExportClassName(uint32
 
 const TCHAR* FLoadingSharedState::GetEventName(uint32 Depth, const TraceServices::FLoadTimeProfilerCpuEvent& Event) const
 {
-	if (GetEventNameDelegate.IsBound())
+	switch (ColorSchema)
 	{
-		return GetEventNameDelegate.Execute(Depth, Event);
+	case ELoadingColorSchema::EventType:
+		return GetEventNameByEventType(Depth, Event);
+	case ELoadingColorSchema::PackageName:
+		return GetEventNameByPackageName(Depth, Event);
+	case ELoadingColorSchema::ExportClassName:
+		return GetEventNameByExportClassName(Depth, Event);
+	case ELoadingColorSchema::PackageAndExportClassName:
+		return GetEventNameByPackageAndExportClassName(Depth, Event);
 	}
 	return TEXT("");
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-void FLoadingSharedState::SetColorSchema(int32 Schema)
+void FLoadingSharedState::SetColorSchema(ELoadingColorSchema Schema)
 {
-	switch (Schema)
-	{
-	case 0: GetEventNameDelegate = FLoadingTrackGetEventNameDelegate::CreateRaw(this, &FLoadingSharedState::GetEventNameByEventType); break;
-	case 1: GetEventNameDelegate = FLoadingTrackGetEventNameDelegate::CreateRaw(this, &FLoadingSharedState::GetEventNameByPackageName); break;
-	case 2: GetEventNameDelegate = FLoadingTrackGetEventNameDelegate::CreateRaw(this, &FLoadingSharedState::GetEventNameByExportClassName); break;
-	case 3: GetEventNameDelegate = FLoadingTrackGetEventNameDelegate::CreateRaw(this, &FLoadingSharedState::GetEventNameByPackageAndExportClassName); break;
-	default: GetEventNameDelegate.Unbind();
-	};
+	ColorSchema = Schema;
 
 	for (const auto& KV : LoadingTracks)
 	{
 		FLoadingTimingTrack& Track = *KV.Value;
 		Track.SetDirtyFlag();
 	}
+
+	// A highlight created from a loading track event depends on the color schema, so it is recreated for the new one.
+	const TSharedPtr<ITimingEventFilter> EventFilter = TimingView->GetEventFilter();
+	if (EventFilter.IsValid() && EventFilter->Is<FLoadingEventFilter>())
+	{
+		const TSharedPtr<const ITimingEvent> SourceEvent = EventFilter->As<FLoadingEventFilter>().GetSourceEvent();
+		if (SourceEvent.IsValid() && SourceEvent->GetTrack()->Is<FLoadingTimingTrack>())
+		{
+			TimingView->SetEventFilter(SourceEvent->GetTrack()->As<FLoadingTimingTrack>().MakeEventFilter(SourceEvent));
+		}
+	}
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+bool FLoadingSharedState::IsEventFilterCreatedFrom(const ITimingEvent& InEvent) const
+{
+	const TSharedPtr<ITimingEventFilter> EventFilter = TimingView->GetEventFilter();
+	return EventFilter.IsValid()
+		&& EventFilter->Is<FLoadingEventFilter>()
+		&& EventFilter->As<FLoadingEventFilter>().IsCreatedFrom(InEvent);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////

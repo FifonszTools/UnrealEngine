@@ -6,7 +6,6 @@
 #include "CoreTypes.h"
 
 #include "Containers/Map.h"
-#include "Delegates/DelegateCombinations.h"
 #include "Templates/SharedPointer.h"
 
 // TraceInsightsCore
@@ -14,6 +13,7 @@
 #include "InsightsCore/Timing/ViewModels/ITimingViewSession.h"
 
 class FMenuBuilder;
+class ITimingEvent;
 
 namespace TraceServices
 {
@@ -30,11 +30,18 @@ namespace UE::Insights::LoadingProfiler
 {
 
 class FLoadingTimingTrack;
+class FRequestGroupTrack;
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-/** Defines FLoadingTrackGetEventNameDelegate delegate interface. Returns the name for a timing event in a Loading track. */
-DECLARE_DELEGATE_RetVal_TwoParams(const TCHAR*, FLoadingTrackGetEventNameDelegate, uint32 /*Depth*/, const TraceServices::FLoadTimeProfilerCpuEvent& /*Event*/);
+/** Selects how the events in the loading tracks are named and which events are highlighted together. */
+enum class ELoadingColorSchema
+{
+	EventType,
+	PackageName,
+	ExportClassName,
+	PackageAndExportClassName,
+};
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -49,8 +56,7 @@ public:
 
 	virtual void OnBeginSession(UE::Insights::Timing::ITimingViewSession& InSession) override;
 	virtual void OnEndSession(UE::Insights::Timing::ITimingViewSession& InSession) override;
-	UE_DEPRECATED_OVERRIDE(5.7, "Use newer Tick overload taking TimingViewExtenderTickParams. Be advised that one can be called with a null AnalysisSession.")
-	virtual void Tick(UE::Insights::Timing::ITimingViewSession& InSession, const TraceServices::IAnalysisSession& InAnalysisSession) override;
+	virtual void Tick(const UE::Insights::Timing::FTimingViewExtenderTickParams& Params) override;
 	virtual void ExtendOtherTracksFilterMenu(UE::Insights::Timing::ITimingViewSession& InSession, FMenuBuilder& InMenuBuilder) override;
 
 	//////////////////////////////////////////////////
@@ -58,7 +64,11 @@ public:
 	void BindCommands();
 
 	const TCHAR* GetEventName(uint32 Depth, const TraceServices::FLoadTimeProfilerCpuEvent& Event) const;
-	void SetColorSchema(int32 Schema);
+	void SetColorSchema(ELoadingColorSchema Schema);
+	ELoadingColorSchema GetColorSchema() const { return ColorSchema; }
+
+	/** Returns true if the timing view's event filter is a FLoadingEventFilter created from InEvent. */
+	bool IsEventFilterCreatedFrom(const ITimingEvent& InEvent) const;
 
 	TSharedPtr<FLoadingTimingTrack> GetLoadingTrack(uint32 InThreadId)
 	{
@@ -82,13 +92,18 @@ private:
 	UE::Insights::TimingProfiler::STimingView* TimingView;
 
 	bool bShowHideAllLoadingTracks;
+	ELoadingColorSchema ColorSchema = ELoadingColorSchema::PackageName;
 
 	/** Maps thread id to track pointer. */
 	TMap<uint32, TSharedPtr<FLoadingTimingTrack>> LoadingTracks;
 
-	uint64 LoadTimeProfilerTimelineCount;
+	/** Shows the load request groups. */
+	TSharedPtr<FRequestGroupTrack> RequestGroupTrack;
 
-	FLoadingTrackGetEventNameDelegate GetEventNameDelegate;
+	/** The mod count of the requests timeline when the request group track was last marked dirty. */
+	uint64 RequestsTimelineModCount = 0;
+
+	uint64 LoadTimeProfilerTimelineCount;
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////

@@ -439,25 +439,25 @@ FReply STimingView::OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKe
 	}
 	else if (InKeyEvent.GetKey() == EKeys::One)
 	{
-		LoadingSharedState->SetColorSchema(0);
+		LoadingSharedState->SetColorSchema(LoadingProfiler::ELoadingColorSchema::EventType);
 		Viewport.AddDirtyFlags(ETimingTrackViewportDirtyFlags::HInvalidated);
 		return FReply::Handled();
 	}
 	else if (InKeyEvent.GetKey() == EKeys::Two)
 	{
-		LoadingSharedState->SetColorSchema(1);
+		LoadingSharedState->SetColorSchema(LoadingProfiler::ELoadingColorSchema::PackageName);
 		Viewport.AddDirtyFlags(ETimingTrackViewportDirtyFlags::HInvalidated);
 		return FReply::Handled();
 	}
 	else if (InKeyEvent.GetKey() == EKeys::Three)
 	{
-		LoadingSharedState->SetColorSchema(2);
+		LoadingSharedState->SetColorSchema(LoadingProfiler::ELoadingColorSchema::ExportClassName);
 		Viewport.AddDirtyFlags(ETimingTrackViewportDirtyFlags::HInvalidated);
 		return FReply::Handled();
 	}
 	else if (InKeyEvent.GetKey() == EKeys::Four)
 	{
-		LoadingSharedState->SetColorSchema(3);
+		LoadingSharedState->SetColorSchema(LoadingProfiler::ELoadingColorSchema::PackageAndExportClassName);
 		Viewport.AddDirtyFlags(ETimingTrackViewportDirtyFlags::HInvalidated);
 		return FReply::Handled();
 	}

@@ -9,6 +9,7 @@
 #include "Common/PagedArray.h"
 #include "Common/StringStore.h"
 #include "Model/MonotonicTimeline.h"
+#include "Model/StackedIntervalTimeline.h"
 #include "Model/Tables.h"
 
 namespace TraceServices
@@ -21,6 +22,7 @@ class FLoadTimeProfilerProvider
 {
 public:
 	typedef TMonotonicTimeline<FLoadTimeProfilerCpuEvent> CpuTimelineInternal;
+	typedef TStackedIntervalTimeline<FLoadTimeProfilerRequestEvent> RequestsTimelineInternal;
 
 	explicit FLoadTimeProfilerProvider(IAnalysisSession& Session, IEditableCounterProvider& EditableCounterProvider);
 	virtual ~FLoadTimeProfilerProvider() = default;
@@ -28,6 +30,7 @@ public:
 	virtual uint32 GetTimelineCount() const override { return CpuTimelines.Num(); }
 	virtual bool GetCpuThreadTimelineIndex(uint32 ThreadId, uint32& OutTimelineIndex) const override;
 	virtual bool ReadTimeline(uint32 Index, TFunctionRef<void(const CpuTimeline&)> Callback) const override;
+	virtual bool ReadRequestsTimeline(TFunctionRef<void(const RequestsTimeline&)> Callback) const override;
 	virtual ITable<FLoadTimeProfilerAggregatedStats>* CreateEventAggregation(double IntervalStart, double IntervalEnd) const override;
 	virtual ITable<FLoadTimeProfilerAggregatedStats>* CreateObjectTypeAggregation(double IntervalStart, double IntervalEnd) const override;
 	virtual ITable<FPackagesTableRow>* CreatePackageDetailsTable(double IntervalStart, double IntervalEnd) const override;
@@ -41,6 +44,7 @@ public:
 	FPackageInfo& CreatePackage();
 	FPackageExportInfo& CreateExport();
 
+	RequestsTimelineInternal& EditRequestsTimeline();
 	CpuTimelineInternal& EditCpuTimeline(uint32 ThreadId);
 	uint64 BeginIoDispatcherBatch(uint64 BatchId, double Time);
 	void EndIoDispatcherBatch(uint64 BatchHandle, double Time, uint64 TotalSize);
@@ -105,6 +109,7 @@ private:
 	TPagedArray<FIoDispatcherBatch> IoDispatcherBatches;
 	TPagedArray<FPackageExportInfo> Exports;
 	TArray<TSharedRef<CpuTimelineInternal>> CpuTimelines;
+	TSharedRef<RequestsTimelineInternal> RequestsTimelinePtr;
 	TMap<uint32, uint32> CpuTimelinesThreadMap;
 	
 	TTableView<FLoadRequest> RequestsTable;

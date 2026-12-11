@@ -41,8 +41,12 @@ private:
 		TArray<FRequestState*> Requests;
 		FLoadRequest* LoadRequest = nullptr;
 		uint64 LatestEndCycle = 0;
+		double LatestEndTime = 0.0;
 		uint64 ActiveRequestsCount = 0;
+		uint64 EventIndex = INDEX_NONE;
 		uint32 CallstackId = 0;
+		bool bIsCapturing = true;
+		bool bIsUngrouped = false;
 	};
 
 	struct FRequestState
@@ -50,9 +54,10 @@ private:
 		uint64 WallTimeStartCycle;
 		uint64 WallTimeEndCycle;
 		uint32 ThreadId;
+		uint32 CallstackId = 0;
 		TSharedPtr<FRequestGroupState> Group;
 		TArray<FAsyncPackageState*> AsyncPackages;
-		uint32 CallstackId = 0;
+		uint32 TotalPackageCount = 0;
 	};
 
 	struct FAsyncPackageState
@@ -62,6 +67,7 @@ private:
 		FLinkerLoadState* Linker = nullptr;
 		TSet<FAsyncPackageState*> ImportedAsyncPackages;
 		TSet<FAsyncPackageState*> ImportedByAsyncPackages;
+		bool bIsRootPackage = false;
 	};
 
 	struct FLinkerLoadState
@@ -94,7 +100,17 @@ private:
 		FPackageExportInfo* GetCurrentExportScope();
 	};
 
+	struct FRequestsTimelineState
+	{
+		FLoadTimeProfilerProvider::RequestsTimelineInternal* Timeline = nullptr;
+
+		void BeginGroup(double Time, FRequestGroupState& Group);
+		void EndGroup(double Time, FRequestGroupState& Group);
+	};
+
 	void PackageRequestAssociation(const FOnEventContext& Context, FAsyncPackageState* AsyncPackageState, FRequestState* RequestState);
+	/** Records Importer as the first importer of Imported if both are attributed to the same load request and Imported isn't the root package of its request. */
+	static void UpdateFirstImporter(const FAsyncPackageState& Importer, FAsyncPackageState& Imported);
 	FThreadState& GetThreadState(uint32 ThreadId);
 	const FClassInfo* GetClassInfo(uint64 ClassPtr) const;
 
@@ -175,6 +191,7 @@ private:
 	template<typename ValueType>
 	using TPointerMap = TMap<uint64, ValueType, FDefaultSetAllocator, FPointerMapKeyFuncs<ValueType>>;
 
+	FRequestsTimelineState RequestsTimelineState;
 	TPointerMap<FAsyncPackageState*> ActiveAsyncPackagesMap;
 	TPointerMap<FLinkerLoadState*> ActiveLinkersMap;
 	TPointerMap<FPackageExportInfo*> ExportsMap;

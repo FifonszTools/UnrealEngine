@@ -62,6 +62,8 @@ FAsyncLoadingTraceAnalyzer::FAsyncLoadingTraceAnalyzer(IAnalysisSession& InSessi
 	: Session(InSession)
 	, LoadTimeProfilerProvider(InLoadTimeProfilerProvider)
 {
+	FAnalysisSessionEditScope EditScope(InSession);
+	RequestsTimelineState.Timeline = &LoadTimeProfilerProvider.EditRequestsTimeline();
 }
 
 FAsyncLoadingTraceAnalyzer::~FAsyncLoadingTraceAnalyzer()
@@ -129,7 +131,7 @@ void FAsyncLoadingTraceAnalyzer::OnAnalysisBegin(const FOnAnalysisContext& Conte
 	Builder.RouteEvent(RouteId_BeginPostLoadObject, "LoadTime", "BeginPostLoadObject");
 	Builder.RouteEvent(RouteId_EndPostLoadObject, "LoadTime", "EndPostLoadObject");
 	Builder.RouteEvent(RouteId_NewAsyncPackage, "LoadTime", "NewAsyncPackage");
-	Builder.RouteEvent(RouteId_FinishAsyncPackage, "LoadTime", "FinishAsyncPackage");
+	Builder.RouteEvent(RouteId_FinishAsyncPackage, "LoadTime", "FinishAsyncPackage"); // Added in UE 6.0
 	Builder.RouteEvent(RouteId_DestroyAsyncPackage, "LoadTime", "DestroyAsyncPackage");
 	Builder.RouteEvent(RouteId_NewLinker, "LoadTime", "NewLinker");
 	Builder.RouteEvent(RouteId_DestroyLinker, "LoadTime", "DestroyLinker");
@@ -154,6 +156,21 @@ void FAsyncLoadingTraceAnalyzer::OnAnalysisBegin(const FOnAnalysisContext& Conte
 
 void FAsyncLoadingTraceAnalyzer::OnAnalysisEnd()
 {
+	// The trace can end inside a request group scope. Groups with no active request end with their last request, like the ones whose scope ended.
+	{
+		FAnalysisSessionEditScope _(Session);
+		for (const auto& KV : ThreadStatesMap)
+		{
+			for (const TSharedPtr<FRequestGroupState>& Group : KV.Value->RequestGroupStack)
+			{
+				if (Group && Group->ActiveRequestsCount == 0)
+				{
+					RequestsTimelineState.EndGroup(Group->LatestEndTime, *Group);
+				}
+			}
+		}
+	}
+
 	if (ErrorCount > 0)
 	{
 		UE_LOAD_TIME_TRACE_ANALYSIS_LOG(Error, "%llu errors, %llu warnings", ErrorCount, WarningCount);
@@ -655,6 +672,14 @@ bool FAsyncLoadingTraceAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOn
 		{
 			RequestGroup = MakeShared<FRequestGroupState>();
 			RequestGroup->Name = TEXT("[ungrouped]");
+			RequestGroup->bIsUngrouped = true;
+			RequestGroup->bIsCapturing = false;
+		}
+
+		if (RequestGroup->EventIndex == INDEX_NONE)
+		{
+			FAnalysisSessionEditScope _(Session);
+			RequestsTimelineState.BeginGroup(Time, *RequestGroup);
 		}
 
 		RequestGroup->Requests.Add(RequestState);
@@ -664,10 +689,6 @@ bool FAsyncLoadingTraceAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOn
 			RequestGroup->CallstackId = RequestState->CallstackId;
 		}
 
-		if (RequestGroup->LoadRequest)
-		{
-			RequestGroup->LoadRequest->EndTime = std::numeric_limits<double>::max();
-		}
 		RequestState->Group = RequestGroup;
 		break;
 	}
@@ -700,16 +721,16 @@ bool FAsyncLoadingTraceAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOn
 		{
 			RequestState->WallTimeEndCycle = Cycle;
 			RequestState->Group->LatestEndCycle = FMath::Max(RequestState->Group->LatestEndCycle, RequestState->WallTimeEndCycle);
+			RequestState->Group->LatestEndTime = Context.EventTime.AsSeconds(RequestState->Group->LatestEndCycle);
 			--RequestState->Group->ActiveRequestsCount;
 
-			if (RequestState->Group->LoadRequest && RequestState->Group->ActiveRequestsCount == 0)
+			if (RequestState->Group->bIsUngrouped || (!RequestState->Group->bIsCapturing && RequestState->Group->ActiveRequestsCount == 0))
 			{
 				FAnalysisSessionEditScope _(Session);
-				double EndTime = Context.EventTime.AsSeconds(RequestState->Group->LatestEndCycle);
-				RequestState->Group->LoadRequest->EndTime = EndTime;
+				double EndTime = RequestState->Group->LatestEndTime;
+				RequestsTimelineState.EndGroup(EndTime, *RequestState->Group);
 				Session.UpdateDurationSeconds(EndTime);
 			}
-
 
 			for (FAsyncPackageState* State : RequestState->AsyncPackages)
 			{
@@ -769,6 +790,18 @@ bool FAsyncLoadingTraceAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOn
 
 		if (ThreadState.RequestGroupStack.Num())
 		{
+			TSharedPtr<FRequestGroupState> Group = ThreadState.RequestGroupStack.Top();
+			if (Group)
+			{
+				Group->bIsCapturing = false;
+
+				if (Group->ActiveRequestsCount == 0)
+				{
+					FAnalysisSessionEditScope _(Session);
+					RequestsTimelineState.EndGroup(Group->LatestEndTime, *Group);
+				}
+			}
+
 			ThreadState.RequestGroupStack.Pop(EAllowShrinking::No);
 		}
 		else
@@ -795,8 +828,7 @@ bool FAsyncLoadingTraceAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOn
 			}
 #endif // UE_LOAD_TIME_TRACE_ANALYSIS_BACKWARD_COMPATIBILITY
 
-			// For older traces without this field, leave StartTime as 0
-			if (uint64 Cycle = EventData.GetValue<uint64>("Cycle"))
+			if (uint64 Cycle = EventData.GetValue<uint64>("Cycle")) // Added in UE 6.0
 			{
 				double Time = Context.EventTime.AsSeconds(Cycle);
 				AsyncPackageState->PackageInfo->StartTime = Time;
@@ -805,7 +837,7 @@ bool FAsyncLoadingTraceAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOn
 		ActiveAsyncPackagesMap.Add(AsyncPackagePtr, AsyncPackageState);
 		break;
 	}
-	case RouteId_FinishAsyncPackage:
+	case RouteId_FinishAsyncPackage: // Added in UE 6.0
 	{
 		uint64 AsyncPackagePtr = EventData.GetValue<uint64>("AsyncPackage");
 		UE_LOAD_TIME_TRACE_ANALYSIS_LOG1(TEXT("FinishAsyncPackage AsyncPackage=%llu"), AsyncPackagePtr);
@@ -813,11 +845,14 @@ bool FAsyncLoadingTraceAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOn
 		if (FAsyncPackageState* AsyncPackageState = ActiveAsyncPackagesMap.FindRef(AsyncPackagePtr))
 		{
 			uint64 Cycle = EventData.GetValue<uint64>("Cycle");
-			double Time = Context.EventTime.AsSeconds(Cycle);
+			if (Cycle)
+			{
+				double Time = Context.EventTime.AsSeconds(Cycle);
 
-			FAnalysisSessionEditScope _(Session);
-			AsyncPackageState->PackageInfo->FinishTime = Time;
-			Session.UpdateDurationSeconds(Time);
+				FAnalysisSessionEditScope _(Session);
+				AsyncPackageState->PackageInfo->FinishTime = Time;
+				Session.UpdateDurationSeconds(Time);
+			}
 		}
 		break;
 	}
@@ -941,6 +976,7 @@ bool FAsyncLoadingTraceAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOn
 				{
 					PackageRequestAssociation(Context, ImportedAsyncPackage, AsyncPackage->Request);
 				}
+				UpdateFirstImporter(*AsyncPackage, *ImportedAsyncPackage);
 			}
 		}
 		break;
@@ -1141,6 +1177,26 @@ bool FAsyncLoadingTraceAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOn
 	return true;
 }
 
+void FAsyncLoadingTraceAnalyzer::FRequestsTimelineState::BeginGroup(double Time, FRequestGroupState& State)
+{
+	// The event is appended when the group's first request begins, even if no package is loaded yet (LoadRequest == nullptr),
+	// so the start times stay monotonically increasing. FLoadTimeProfilerRequestEvent::Request is set later, in PackageRequestAssociation().
+	State.EventIndex = Timeline->AppendBeginEvent(Time, FLoadTimeProfilerRequestEvent{ .Request = State.LoadRequest });
+}
+
+void FAsyncLoadingTraceAnalyzer::FRequestsTimelineState::EndGroup(double Time, FRequestGroupState& State)
+{
+	if (State.EventIndex != INDEX_NONE)
+	{
+		// A group has no FLoadRequest if all its packages were already loaded.
+		if (State.LoadRequest)
+		{
+			State.LoadRequest->EndTime = Time;
+		}
+		Timeline->EndEvent(State.EventIndex, Time);
+	}
+}
+
 void FAsyncLoadingTraceAnalyzer::FThreadState::EnterScope(double Time, const FPackageInfo* PackageInfo)
 {
 	FScopeStackEntry& StackEntry = CpuScopeStack[CpuScopeStackDepth++];
@@ -1209,27 +1265,58 @@ void FAsyncLoadingTraceAnalyzer::PackageRequestAssociation(const FOnEventContext
 		UE_LOAD_TIME_TRACE_ANALYSIS_LOG2(TEXT("PackageRequestAssociation(AsyncPackageState=%p, RequestState=%p)"), AsyncPackageState, RequestState);
 		RequestState->AsyncPackages.Add(AsyncPackageState);
 		AsyncPackageState->Request = RequestState;
+		const bool bIsFirstPackageOfRequest = (RequestState->TotalPackageCount++ == 0);
 		FLoadRequest* LoadRequest = RequestState->Group->LoadRequest;
 		if (!LoadRequest)
 		{
+			// BeginRequest has already added the group's event to the timeline (see FRequestsTimelineState::BeginGroup).
+			check(RequestState->Group->EventIndex != INDEX_NONE);
+
 			LoadRequest = &LoadTimeProfilerProvider.CreateRequest();
-			LoadRequest->StartTime = Context.EventTime.AsSeconds(RequestState->WallTimeStartCycle);
+			// The group's event begins with its first request, which can be earlier than its first request with a package.
+			LoadRequest->StartTime = RequestsTimelineState.Timeline->GetEventStartTime(RequestState->Group->EventIndex);
 			LoadRequest->EndTime = std::numeric_limits<double>::infinity();
 			LoadRequest->Name = Session.StoreString(*RequestState->Group->Name);
 			LoadRequest->CallstackId = RequestState->Group->CallstackId;
 			LoadRequest->ThreadId = RequestState->ThreadId;
 			RequestState->Group->LoadRequest = LoadRequest;
+
+			FLoadTimeProfilerRequestEvent& Event = RequestsTimelineState.Timeline->EditEvent(RequestState->Group->EventIndex);
+			Event.Request = LoadRequest;
+
 			UE_LOAD_TIME_TRACE_ANALYSIS_LOG2(TEXT("Provider.CreateRequest \"%ls\""), LoadRequest->Name);
 		}
 		if (AsyncPackageState->PackageInfo)
 		{
 			LoadRequest->Packages.Add(AsyncPackageState->PackageInfo);
-			AsyncPackageState->PackageInfo->RequestId = LoadRequest->Id;
+
+			// A package can be associated with another request after its request ends. Its load stays attributed to the first one.
+			if (AsyncPackageState->PackageInfo->RequestId == 0)
+			{
+				AsyncPackageState->PackageInfo->RequestId = LoadRequest->Id;
+				AsyncPackageState->bIsRootPackage = bIsFirstPackageOfRequest;
+			}
 		}
 		for (FAsyncPackageState* ImportedAsyncPackage : AsyncPackageState->ImportedAsyncPackages)
 		{
 			PackageRequestAssociation(Context, ImportedAsyncPackage, RequestState);
+			UpdateFirstImporter(*AsyncPackageState, *ImportedAsyncPackage);
 		}
+	}
+}
+
+void FAsyncLoadingTraceAnalyzer::UpdateFirstImporter(const FAsyncPackageState& Importer, FAsyncPackageState& Imported)
+{
+	const FPackageInfo* ImporterPackageInfo = Importer.PackageInfo;
+	FPackageInfo* ImportedPackageInfo = Imported.PackageInfo;
+	if (ImporterPackageInfo
+		&& ImportedPackageInfo
+		&& ImportedPackageInfo->RequestId != 0
+		&& ImportedPackageInfo->RequestId == ImporterPackageInfo->RequestId
+		&& !Imported.bIsRootPackage
+		&& !ImportedPackageInfo->FirstImporter)
+	{
+		ImportedPackageInfo->FirstImporter = ImporterPackageInfo;
 	}
 }
 

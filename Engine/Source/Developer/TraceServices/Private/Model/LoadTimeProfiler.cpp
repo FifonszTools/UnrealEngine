@@ -112,6 +112,7 @@ FLoadTimeProfilerProvider::FLoadTimeProfilerProvider(IAnalysisSession& InSession
 	, Packages(Session.GetLinearAllocator(), 16384)
 	, IoDispatcherBatches(Session.GetLinearAllocator(), 16384)
 	, Exports(Session.GetLinearAllocator(), 16384)
+	, RequestsTimelinePtr(MakeShared<RequestsTimelineInternal>(Session.GetLinearAllocator()))
 	, RequestsTable(Requests)
 	, Frames(Session.GetLinearAllocator(), 4096)
 {
@@ -255,6 +256,13 @@ bool FLoadTimeProfilerProvider::ReadTimeline(uint32 Index, TFunctionRef<void(con
 		return false;
 	}
 	Callback(*CpuTimelines[Index]);
+	return true;
+}
+
+bool FLoadTimeProfilerProvider::ReadRequestsTimeline(TFunctionRef<void(const RequestsTimeline&)> Callback) const
+{
+	Session.ReadAccessCheck();
+	Callback(*RequestsTimelinePtr);
 	return true;
 }
 
@@ -737,6 +745,12 @@ FPackageExportInfo& FLoadTimeProfilerProvider::CreateExport()
 	FPackageExportInfo& Export = Exports.PushBack();
 	Export.Id = ExportId;
 	return Export;
+}
+
+FLoadTimeProfilerProvider::RequestsTimelineInternal& FLoadTimeProfilerProvider::EditRequestsTimeline()
+{
+	Session.WriteAccessCheck();
+	return *RequestsTimelinePtr;
 }
 
 FLoadTimeProfilerProvider::CpuTimelineInternal& FLoadTimeProfilerProvider::EditCpuTimeline(uint32 ThreadId)

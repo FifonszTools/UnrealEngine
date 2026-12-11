@@ -122,10 +122,15 @@ struct FPackageInfo
 	TArray<const FPackageInfo*> ImportedPackages;
 	TArray<const FPackageExportInfo*> Exports;
 	uint64 TotalExportsSerialSize = 0;
+
+	/** The load request that loaded this package first. Later requests that use the package also list it in FLoadRequest::Packages. */
 	uint64 RequestId = 0;
 
-	double StartTime = 0.;
-	double FinishTime = 0.;
+	double StartTime = 0.0;
+	double FinishTime = 0.0;
+
+	/** The first package of the same load request that imported this package. Null for the request's root package. */
+	const FPackageInfo* FirstImporter = nullptr;
 };
 
 struct FLoadRequest
@@ -185,6 +190,11 @@ struct FLoadTimeProfilerCpuEvent
 	ELoadTimeProfilerObjectEventType EventType = LoadTimeProfilerObjectEventType_None;
 };
 
+struct FLoadTimeProfilerRequestEvent
+{
+	const FLoadRequest* Request = nullptr;
+};
+
 struct FLoadTimeProfilerAggregatedStats
 {
 	const TCHAR* Name;
@@ -203,6 +213,7 @@ class ILoadTimeProfilerProvider
 {
 public:
 	typedef ITimeline<FLoadTimeProfilerCpuEvent> CpuTimeline;
+	typedef ITimeline<FLoadTimeProfilerRequestEvent> RequestsTimeline;
 
 	virtual ~ILoadTimeProfilerProvider() = default;
 	virtual uint32 GetTimelineCount() const = 0;
@@ -215,6 +226,7 @@ public:
 	virtual ITable<FRequestsTableRow>* CreateRequestsTable(double IntervalStart, double IntervalEnd) const = 0;
 
 	virtual const ITable<FLoadRequest>& GetRequestsTable() const = 0;
+	virtual bool ReadRequestsTimeline(TFunctionRef<void(const RequestsTimeline&)> Callback) const = 0;
 };
 
 TRACESERVICES_API FName GetLoadTimeProfilerProviderName();
