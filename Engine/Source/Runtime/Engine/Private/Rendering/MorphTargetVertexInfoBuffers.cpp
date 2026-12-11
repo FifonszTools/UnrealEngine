@@ -225,6 +225,77 @@ void FMorphTargetVertexInfoBuffers::InitMorphResourcesStreaming(
 	ValidateVertexBuffers(true);
 }
 
+TArrayView<uint32> FMorphTargetVertexInfoBuffers::AllocatePackedMorphData(
+	EShaderPlatform ShaderPlatform,
+	TConstArrayView<uint32> InBatchesPerMorph,
+	TConstArrayView<FVector4f> InMinimumValuePerMorph,
+	TConstArrayView<FVector4f> InMaximumValuePerMorph,
+	uint32 InTotalPayloadDwords,
+	float InPositionPrecision,
+	float InTangentZPrecision)
+{
+	ResetCPUData();
+
+	const bool bSupportsGPUShader = IsPlatformShaderSupported(ShaderPlatform);
+	if (!bSupportsGPUShader)
+	{
+		// Platforms without SM5 morph shaders only read compressed morph buffers on the CPU.
+		bEmptyMorphCPUDataOnInitRHI = false;
+	}
+	MorphData.SetAllowCPUAccess(!bEmptyMorphCPUDataOnInitRHI);
+
+	if (InBatchesPerMorph.IsEmpty())
+	{
+		return {};
+	}
+
+	check(InMinimumValuePerMorph.Num() == InBatchesPerMorph.Num());
+	check(InMaximumValuePerMorph.Num() == InBatchesPerMorph.Num());
+
+	PositionPrecision = InPositionPrecision;
+	TangentZPrecision = InTangentZPrecision;
+
+	const int32 NumMorphs = InBatchesPerMorph.Num();
+	BatchesPerMorph.Empty(NumMorphs);
+	BatchStartOffsetPerMorph.Empty(NumMorphs);
+	MinimumValuePerMorph.Empty(NumMorphs);
+	MaximumValuePerMorph.Empty(NumMorphs);
+
+	uint64 AccumulatedBatches = 0;
+	for (int32 MorphIndex = 0; MorphIndex < NumMorphs; ++MorphIndex)
+	{
+		const uint32 MorphNumBatches = InBatchesPerMorph[MorphIndex];
+		BatchesPerMorph.Add(MorphNumBatches);
+		BatchStartOffsetPerMorph.Add(static_cast<uint32>(AccumulatedBatches));
+		MinimumValuePerMorph.Add(InMinimumValuePerMorph[MorphIndex]);
+		MaximumValuePerMorph.Add(InMaximumValuePerMorph[MorphIndex]);
+		AccumulatedBatches += MorphNumBatches;
+	}
+	check(AccumulatedBatches <= MAX_uint32);
+	NumTotalBatches = static_cast<uint32>(AccumulatedBatches);
+	check(NumTotalBatches > 0 || InTotalPayloadDwords == 0);
+
+	const uint64 HeaderDwords = AccumulatedBatches * UE::MorphTargetVertexCodec::NumBatchHeaderDwords;
+	const uint64 TotalDataSizeInDwords = HeaderDwords + InTotalPayloadDwords;
+	if (TotalDataSizeInDwords > 0)
+	{
+		// Pad by 3 dwords so 16-byte load4 reads at the end of the bitstream remain in-bounds.
+		const uint64 PaddedDataSizeInDwords = TotalDataSizeInDwords + 3;
+		check(PaddedDataSizeInDwords <= MAX_int32);
+		MorphData.SetNumUninitialized(static_cast<int32>(PaddedDataSizeInDwords));
+		MorphData[static_cast<int32>(TotalDataSizeInDwords)] = 0u;
+		MorphData[static_cast<int32>(TotalDataSizeInDwords) + 1] = 0u;
+		MorphData[static_cast<int32>(TotalDataSizeInDwords) + 2] = 0u;
+	}
+
+	bRHIInitialized = false;
+	bIsMorphCPUDataValid = true;
+	bResourcesInitialized = true;
+	ValidateVertexBuffers(true);
+
+	return TotalDataSizeInDwords > 0 ? TArrayView<uint32>(MorphData.GetData(), static_cast<int32>(TotalDataSizeInDwords)) : TArrayView<uint32>();
+}
+
 void FMorphTargetVertexInfoBuffers::InitDataFromCompressedMorphs(
 		TConstArrayView<const FMorphTargetCompressedLODModel*> InCompressedMorphTargets, 
 		TConstArrayView<FVector4f> InMinimumValuePerMorph,  

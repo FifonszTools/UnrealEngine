@@ -556,7 +556,9 @@ void FSkeletalMeshLODRenderData::InitResources(bool bNeedsVertexColors, int32 LO
 		}
 
 		MorphTargetVertexInfoBuffers.SetEmptyMorphCPUDataOnInitRHI(false);
-		const bool bNeedsMorphTargetRenderData = OwnerMorphCount > 0 && !MorphTargetVertexInfoBuffers.IsMorphResourcesInitialized();
+		// Non-inlined LODs have no resident vertex buffers during InitResources unless preloaded from cooked-for-editor bulk data.
+		const bool bHasResidentLODData = bStreamedDataInlined || Owner->GetOutermost()->bIsCookedForEditor;
+		const bool bNeedsMorphTargetRenderData = bHasResidentLODData && OwnerMorphCount > 0 && !MorphTargetVertexInfoBuffers.IsMorphResourcesInitialized();
 		if (bNeedsMorphTargetRenderData)
 		{
 			const FSkeletalMeshLODInfo* SkeletalMeshLODInfo = Owner->GetLODInfo(LODIndex);
@@ -576,7 +578,8 @@ void FSkeletalMeshLODRenderData::InitResources(bool bNeedsVertexColors, int32 LO
 			SyncMorphTargetMetadataFromOwner(Owner, LODIndex);
 		}
 
-		bool bNeedsMorphTargetRenderData = !MorphTargets.IsEmpty() && !MorphTargetVertexInfoBuffers.IsMorphResourcesInitialized();
+		// Non-inlined LODs have no resident vertex buffers during InitResources and initialize morph buffers when streamed in.
+		const bool bNeedsMorphTargetRenderData = bStreamedDataInlined && !MorphTargets.IsEmpty() && !MorphTargetVertexInfoBuffers.IsMorphResourcesInitialized();
 		if (bNeedsMorphTargetRenderData)
 		{
 			const FSkeletalMeshLODInfo* SkeletalMeshLODInfo = Owner->GetLODInfo(LODIndex);

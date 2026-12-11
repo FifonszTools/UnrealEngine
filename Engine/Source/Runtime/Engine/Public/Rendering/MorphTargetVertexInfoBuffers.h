@@ -26,6 +26,15 @@ public:
 
 	ENGINE_API void InitMorphResourcesStreaming(EShaderPlatform ShaderPlatform, TConstArrayView<const FMorphTargetCompressedLODModel*> MorphTargets, TConstArrayView<FVector4f> InMinimumValuePerMorph, TConstArrayView<FVector4f> InMaximumValuesPerMorph);
 
+	ENGINE_API TArrayView<uint32> AllocatePackedMorphData(
+		EShaderPlatform ShaderPlatform,
+		TConstArrayView<uint32> InBatchesPerMorph,
+		TConstArrayView<FVector4f> InMinimumValuePerMorph,
+		TConstArrayView<FVector4f> InMaximumValuePerMorph,
+		uint32 InTotalPayloadDwords,
+		float InPositionPrecision,
+		float InTangentZPrecision);
+
 	inline bool IsMorphResourcesInitialized() const { return bResourcesInitialized; }
 	inline bool IsRHIInitialized() const { return bRHIInitialized; }
 	inline bool IsMorphCPUDataValid() const{ return bIsMorphCPUDataValid; }
