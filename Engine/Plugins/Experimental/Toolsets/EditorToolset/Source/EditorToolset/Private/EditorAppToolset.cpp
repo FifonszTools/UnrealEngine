@@ -89,6 +89,7 @@
 #include "ToolsetRegistry/ToolCallAsyncResultImage.h"
 #include "ToolsetRegistry/ToolCallAsyncResultImageArray.h"
 #include "ToolsetRegistry/ToolsetImage.h"
+#include "ToolsetRegistry/ToolsetLibrary.h"
 #include "UObject/StrongObjectPtr.h"
 #include "UObject/UObjectGlobals.h"
 
@@ -1425,13 +1426,21 @@ int32 UEditorAppToolset::CloseEditorForAsset(
 	// Resolve unsaved changes before closing so a failure leaves the editor open.
 	if (Asset->GetPackage()->IsDirty())
 	{
+		const bool bWritable = UToolsetLibrary::IsObjectWritable(Asset);
 		switch (UnsavedChanges)
 		{
 		case EEditorCloseUnsavedChanges::Fail:
-			UKismetSystemLibrary::RaiseScriptError(FString::Printf(
-				TEXT("%s has unsaved changes. Choose Save or Discard to close its editor."), *AssetPath));
+			UKismetSystemLibrary::RaiseScriptError(bWritable
+				? FString::Printf(TEXT("%s has unsaved changes. Choose Save or Discard to close its editor."), *AssetPath)
+				: FString::Printf(TEXT("%s has unsaved changes but is read-only in this project. Choose Discard to close its editor."), *AssetPath));
 			return 0;
 		case EEditorCloseUnsavedChanges::Save:
+			if (!bWritable)
+			{
+				UKismetSystemLibrary::RaiseScriptError(FString::Printf(
+					TEXT("%s is read-only in this project, so its changes can't be saved. Choose Discard to close its editor."), *AssetPath));
+				return 0;
+			}
 			if (!UEditorAssetLibrary::SaveLoadedAsset(Asset, /*bOnlyIfIsDirty=*/ true))
 			{
 				UKismetSystemLibrary::RaiseScriptError(

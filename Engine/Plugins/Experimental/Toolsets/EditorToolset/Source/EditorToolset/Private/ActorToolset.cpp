@@ -574,7 +574,8 @@ void UActorToolset::SetParentComponent(USceneComponent* Component, USceneCompone
 		}
 		// Attaching adds the component to the new parent's children without recording the parent, so undo would
 		// leave it listed there. Moving from another parent records the old one, as it detaches first.
-		Parent->Modify();
+		// The children list isn't saved, so the parent isn't marked dirty.
+		Parent->Modify(/*bAlwaysMarkDirty=*/false);
 		// Don't cancel the transaction if this fails: when nested in a caller's transaction, Cancel() discards
 		// the whole outer transaction.
 		if (!Component->AttachToComponent(Parent, FAttachmentTransformRules::KeepWorldTransform))

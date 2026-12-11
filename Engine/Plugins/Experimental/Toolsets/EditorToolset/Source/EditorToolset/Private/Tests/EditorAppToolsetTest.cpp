@@ -72,6 +72,7 @@
 #include "EditorAppToolsetTestFixtures.h"
 #include "PIEStartupState.h"
 #include "PlayInEditorDataTypes.h"
+#include "ReadOnlyAssetTestHelpers.h"
 #include "AsyncFunctionResult/AsyncFunctionResultVoid.h"
 #include "AsyncFunctionResult/AsyncFunctionResultFutureHandler.h"
 #include "Tests/AutomationEditorCommon.h"
@@ -1773,6 +1774,49 @@ void FEditorAppToolsetSpec::Define()
 		TestFalse("Editor closed after Discard",
 			UEditorAppToolset::GetOpenAssets().Contains(ObjectPath));
 		TestTrue("Discard left the asset dirty", Blueprint->GetPackage()->IsDirty());
+	});
+
+	It(TEXT("CloseEditorForAsset points a read-only asset to Discard and refuses to save it"), [this]()
+	{
+		if (GIsBuildMachine || !FApp::CanEverRender())
+		{
+			AddInfo(TEXT("Skipping: opening asset editors requires an active editor UI."));
+			return;
+		}
+
+		UAssetEditorSubsystem* Subsystem = GEditor
+			? GEditor->GetEditorSubsystem<UAssetEditorSubsystem>() : nullptr;
+		if (!TestNotNull("AssetEditorSubsystem", Subsystem))
+		{
+			return;
+		}
+		UE::EditorToolset::Testing::FScopedReadOnlyAssetFolder ReadOnly;
+		UMaterial* Material = ReadOnly.CreateAsset<UMaterial>(TEXT("ReadOnlyMaterial"));
+		const FString ObjectPath = Material->GetPathName();
+		ON_SCOPE_EXIT { Subsystem->CloseAllEditorsForAsset(Material); };
+		// As the Content Browser opens a read-only asset.
+		if (!TestTrue("Editor opened", Subsystem->OpenEditorForAsset(Material, EToolkitMode::Standalone,
+			TSharedPtr<IToolkitHost>(), /*bShowProgressWindow=*/false, EAssetTypeActivationOpenedMethod::View)))
+		{
+			return;
+		}
+		Material->GetPackage()->MarkPackageDirty();
+
+		UE::ToolsetRegistry::FToolCallExceptionHandler FailHandler;
+		FailHandler.CaptureErrorsIn([&ObjectPath]
+		{
+			UEditorAppToolset::CloseEditorForAsset(ObjectPath, EEditorCloseUnsavedChanges::Fail);
+		});
+		TestTrue("Fail points to Discard only", FailHandler.GetException().Contains(TEXT("read-only"))
+			&& !FailHandler.GetException().Contains(TEXT("Save or Discard")));
+
+		UE::ToolsetRegistry::FToolCallExceptionHandler Handler;
+		Handler.CaptureErrorsIn([&ObjectPath]
+		{
+			UEditorAppToolset::CloseEditorForAsset(ObjectPath, EEditorCloseUnsavedChanges::Save);
+		});
+		TestTrue("Script error raised", Handler.GetException().Contains(TEXT("read-only")));
+		TestTrue("Editor still open after Save", UEditorAppToolset::GetOpenAssets().Contains(ObjectPath));
 	});
 
 	It(TEXT("CloseEditorForAsset raises a script error for a non-existent asset"), [this]()

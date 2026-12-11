@@ -1034,6 +1034,23 @@ void FMaterialToolsetSpec::Define()
 			TestTrue(TEXT("Raises"), Error.Contains(TEXT("read-only")));
 			TestFalse(TEXT("Does not report the group lookup"), Error.Contains(TEXT("not found")));
 		});
+
+		It(TEXT("Recompile refuses a read-only Material and MaterialFunction and leaves them clean"), [this]()
+		{
+			UE::EditorToolset::Testing::FScopedReadOnlyAssetFolder ReadOnlyFolder;
+			UMaterial* Material = ReadOnlyFolder.Duplicate(Sandbox->CreateMaterial(), TEXT("ReadOnlyMat"));
+			UMaterialFunction* Function = ReadOnlyFolder.Duplicate(Sandbox->CreateFunction(), TEXT("ReadOnlyFunc"));
+			Material->GetPackage()->SetDirtyFlag(false);
+			Function->GetPackage()->SetDirtyFlag(false);
+
+			const FString MaterialError = CaptureError([&]() { UMaterialToolset::Recompile(Material); });
+			TestTrue(TEXT("Material raises"), MaterialError.Contains(TEXT("read-only")));
+			TestFalse(TEXT("Material left clean"), Material->GetPackage()->IsDirty());
+
+			const FString FunctionError = CaptureError([&]() { UMaterialToolset::Recompile(Function); });
+			TestTrue(TEXT("Function raises"), FunctionError.Contains(TEXT("read-only")));
+			TestFalse(TEXT("Function left clean"), Function->GetPackage()->IsDirty());
+		});
 	});
 }
 

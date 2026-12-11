@@ -168,10 +168,6 @@ void UMaterialInstanceToolset::SetStaticSwitchParameter(UMaterialInstanceConstan
 	Instance->Modify();
 	UMaterialEditingLibrary::SetMaterialInstanceStaticSwitchParameterValue(Instance, FName(*Name), Value);
 	UMaterialEditingLibrary::UpdateMaterialInstance(Instance);
-	// Unlike scalar/vector/texture, a static switch override always triggers a full shader
-	// recompile that happens asynchronously; flush it synchronously to avoid a data race during
-	// object destruction if the recompile hasn't finished before the instance is garbage collected.
-	UMaterialEditingLibrary::RecompileMaterial(Instance->GetBaseMaterial());
 	RefreshEditor(Instance);
 }
 

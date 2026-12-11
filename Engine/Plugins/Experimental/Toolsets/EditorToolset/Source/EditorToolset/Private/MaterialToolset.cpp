@@ -479,6 +479,10 @@ void UMaterialToolset::Recompile(UObject* MaterialOrFunction)
 {
 	if (UMaterial* Material = Cast<UMaterial>(MaterialOrFunction))
 	{
+		if (!UE::EditorToolset::RequireEditable(Material))
+		{
+			return;
+		}
 		const TArray<FString> Errors = UMaterialEditingLibrary::RecompileMaterial(Material);
 		if (Errors.Num() > 0)
 		{
@@ -490,6 +494,10 @@ void UMaterialToolset::Recompile(UObject* MaterialOrFunction)
 	}
 	else if (UMaterialFunction* Function = Cast<UMaterialFunction>(MaterialOrFunction))
 	{
+		if (!UE::EditorToolset::RequireEditable(Function))
+		{
+			return;
+		}
 		UMaterialEditingLibrary::UpdateMaterialFunction(Function);
 	}
 	else

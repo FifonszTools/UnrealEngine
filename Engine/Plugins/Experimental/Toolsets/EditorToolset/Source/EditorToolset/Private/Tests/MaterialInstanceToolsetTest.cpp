@@ -397,6 +397,25 @@ void FMaterialInstanceToolsetSpec::Define()
 			UMaterialInstanceToolset::SetParent(Instance, Parent);
 			FAssetCompilingManager::Get().FinishAllCompilation();
 		});
+
+		It(TEXT("SetStaticSwitchParameter on a writable instance leaves its read-only parent clean"), [this]()
+		{
+			UE::EditorToolset::Testing::FScopedReadOnlyAssetFolder ReadOnlyFolder;
+			UMaterial* Parent = Sandbox->CreateMaterialWithAllParams();
+			UMaterial* ReadOnlyParent = ReadOnlyFolder.Duplicate(Parent, TEXT("ReadOnlySwitchParent"));
+			UMaterialInstanceConstant* Instance = Sandbox->CreateInstance(ReadOnlyParent);
+			ReadOnlyParent->GetPackage()->SetDirtyFlag(false);
+			const FString Error = CaptureError([&]()
+			{
+				UMaterialInstanceToolset::SetStaticSwitchParameter(Instance, TEXT("TestSwitch"), true);
+			});
+			TestEqual(TEXT("Does not raise"), Error, FString());
+			TestTrue(TEXT("Switch set"), UMaterialInstanceToolset::GetStaticSwitchParameter(Instance, TEXT("TestSwitch")));
+			TestFalse(TEXT("Parent left clean"), ReadOnlyParent->GetPackage()->IsDirty());
+			// Re-parent before the read-only copy is discarded at scope exit.
+			UMaterialInstanceToolset::SetParent(Instance, Parent);
+			FAssetCompilingManager::Get().FinishAllCompilation();
+		});
 	});
 }
 
