@@ -1,0 +1,70 @@
+<?xml version='1.0' ?>
+<BuildGraph xmlns="http://www.epicgames.com/BuildGraph" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.epicgames.com/BuildGraph ../../Schema.xsd" >
+
+	<!--
+		Derived data build workers: the programs that run shader and texture builds outside the editor, on this machine or on a compute service.
+
+		The editor looks for a worker in Engine/Binaries/<Host>, or in Engine/Platforms/<Platform>/Binaries/<Host> for a worker of a restricted platform:
+		its target receipt, or without one its .worker package, or without either its .worker-descriptor file. A package holds every file of its worker,
+		so the package alone is what to distribute to run the worker.
+
+		Restricted platforms are named in a list separated by '+'. A platform whose worker targets are not in the workspace is skipped.
+	-->
+
+	<Property Name="BuildWorkerTypes" Value="Shader;Texture"/>
+
+	<!-- The workers that build for each unrestricted target platform, as the prefixes of their target names. The workers of a restricted platform are prefixed with its name.
+	     Not every prefix has a worker of every type. Keep the prefixes in step with SetBuildWorkerTargets. -->
+	<Property Name="WindowsBuildWorkerPrefixes" Value="Base;Windows"/>
+	<Property Name="MacBuildWorkerPrefixes" Value="Base;Apple"/>
+	<Property Name="IOSBuildWorkerPrefixes" Value="Base;Apple"/>
+	<Property Name="LinuxBuildWorkerPrefixes" Value="Base"/>
+	<Property Name="AndroidBuildWorkerPrefixes" Value="Base"/>
+
+	<!-- Sets BuildWorkerTargets to the worker targets of unrestricted platforms that compile for a host platform with CompileArguments.
+	     AppleShaderBuildWorker does not link for Win64 on ARM64. -->
+	<Property Name="BuildWorkerTargets" Value=""/>
+	<Macro Name="SetBuildWorkerTargets" Arguments="HostPlatform" OptionalArguments="CompileArguments">
+		<Property Name="BuildWorkerTargets" Value="BaseShaderBuildWorker;BaseTextureBuildWorker"/>
+		<Property Name="BuildWorkerTargets" Value="$(BuildWorkerTargets);AppleShaderBuildWorker" If="('$(HostPlatform)' == 'Win64' and !Contains('$(CompileArguments)', 'arm64')) or '$(HostPlatform)' == 'Mac'"/>
+		<Property Name="BuildWorkerTargets" Value="$(BuildWorkerTargets);WindowsShaderBuildWorker" If="'$(HostPlatform)' == 'Win64'"/>
+	</Macro>
+
+	<!-- Compiles the build workers for a host platform. The workers of restricted platforms compile only for Win64 on x64.
+	     Tag is given to the compiled files of every worker, which include its target receipt. -->
+	<Macro Name="CompileBuildWorkers" Arguments="HostPlatform;RestrictedPlatforms;Tag" OptionalArguments="CompileArguments">
+		<Expand Name="SetBuildWorkerTargets" HostPlatform="$(HostPlatform)" CompileArguments="$(CompileArguments)"/>
+		<ForEach Name="BuildWorkerTarget" Values="$(BuildWorkerTargets)">
+			<Compile Target="$(BuildWorkerTarget)" Platform="$(HostPlatform)" Configuration="Development" Arguments="$(CompileArguments)" Tag="$(Tag)"/>
+		</ForEach>
+		<Do If="'$(HostPlatform)' == 'Win64' and !Contains('$(CompileArguments)', 'arm64')">
+			<ForEach Name="RestrictedPlatform" Values="$(RestrictedPlatforms)" Separator="+">
+				<ForEach Name="BuildWorkerType" Values="$(BuildWorkerTypes)">
+					<Property Name="RestrictedBuildWorkerTarget" Value="$(RestrictedPlatform)$(BuildWorkerType)BuildWorker"/>
+					<Compile Target="$(RestrictedBuildWorkerTarget)" Platform="$(HostPlatform)" Configuration="Development" Arguments="$(CompileArguments)" Tag="$(Tag)" If="Exists('Engine/Platforms/$(RestrictedPlatform)/Source/Programs/$(RestrictedBuildWorkerTarget)/$(RestrictedBuildWorkerTarget).Target.cs')"/>
+				</ForEach>
+			</ForEach>
+		</Do>
+	</Macro>
+
+	<!--
+		Packages every build worker that has its target receipt in Files into a .worker file beside the receipt, and tags the packages with Tag.
+		Files is what CompileBuildWorkers tagged. A package has the name of its receipt, which UnrealBuildTool decorates for an architecture
+		other than the default one, and the editor looks only for the undecorated name.
+
+		With DescriptorTag, also makes a .worker-descriptor file beside each package and tags the descriptors. A descriptor names the files of its worker
+		without holding them.
+
+		Expand it on the host platform, after signing the workers if they are signed, because a package holds copies of the files as they are when it is made.
+		Packaging marks each receipt with its package, so expand this in the node that compiled the workers: a node may not modify the build products of another node.
+		Packaging launches each worker to ask for its versions, so a worker that the machine cannot run is left out: one compiled for another platform,
+		or for an architecture that the machine does not have.
+	-->
+	<Macro Name="PackageBuildWorkers" Arguments="HostPlatform;Files;Tag" OptionalArguments="CompileArguments;DescriptorTag">
+		<Compile Target="DerivedDataTool" Platform="$(HostPlatform)" Configuration="Development" Arguments="$(CompileArguments)" Tag="#BuildWorkerToolFiles"/>
+		<Tag Files="#BuildWorkerToolFiles" Filter="*.target" With="#BuildWorkerToolReceipt"/>
+		<Tag Files="$(Files)" Filter="*.target" With="#BuildWorkerReceipts"/>
+		<PackageBuildWorker Files="#BuildWorkerReceipts" Tool="#BuildWorkerToolReceipt" Tag="$(Tag)" DescriptorTag="$(DescriptorTag)"/>
+	</Macro>
+
+</BuildGraph>
