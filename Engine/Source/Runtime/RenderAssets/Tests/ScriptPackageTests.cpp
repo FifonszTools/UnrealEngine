@@ -4,7 +4,7 @@
 #if WITH_LOW_LEVEL_TESTS
 
 #include "Engine/Texture.h"
-#include "ScriptPackageTestTypes.h"
+#include "ScriptPackageLowLevelTestTypes.h"
 #include "TestHarness.h"
 #include "UObject/Package.h"
 #include "UObject/UObjectGlobals.h"
@@ -12,13 +12,14 @@
 namespace UE::RenderAssets::Tests
 {
 
-// Without Engine, RenderAssets constructs /Script/Engine on its own and its types are found at their old paths
+// Without Engine, the tests module constructs /Script/Engine on its own and its types are found at their old paths
 TEST_CASE("RenderAssets::ScriptPackage::TypesKeepEnginePath", "[RenderAssets][ScriptPackage]")
 {
-	UClass* Class = FindObject<UClass>(nullptr, TEXT("/Script/Engine.ScriptPackageTestObject"));
-	REQUIRE(Class == UScriptPackageTestObject::StaticClass());
-	CHECK(Class->GetPathName() == TEXT("/Script/Engine.ScriptPackageTestObject"));
-	CHECK(FindObject<UClass>(nullptr, TEXT("/Script/RenderAssets.ScriptPackageTestObject")) == nullptr);
+	UClass* Class = FindObject<UClass>(nullptr, TEXT("/Script/Engine.ScriptPackageLowLevelTestObject"));
+	REQUIRE(Class == UScriptPackageLowLevelTestObject::StaticClass());
+	CHECK(Class->GetPathName() == TEXT("/Script/Engine.ScriptPackageLowLevelTestObject"));
+	CHECK(FindObject<UClass>(nullptr, TEXT("/Script/RenderAssetsTests.ScriptPackageLowLevelTestObject")) == nullptr);
+	CHECK(FindObject<UClass>(nullptr, TEXT("/Script/RenderAssets.ScriptPackageLowLevelTestObject")) == nullptr);
 
 	UPackage* Package = Class->GetOutermost();
 	CHECK(Package->GetFName() == FName(TEXT("/Script/Engine")));
@@ -29,28 +30,28 @@ TEST_CASE("RenderAssets::ScriptPackage::TypesKeepEnginePath", "[RenderAssets][Sc
 	// The module's own types stay in its own package
 	CHECK(UTexture::StaticClass()->GetOutermost()->GetFName() == FName(TEXT("/Script/RenderAssets")));
 
-	CHECK(FindObject<UScriptStruct>(nullptr, TEXT("/Script/Engine.ScriptPackageTestStruct")) == FScriptPackageTestStruct::StaticStruct());
-	CHECK(FindObject<UEnum>(nullptr, TEXT("/Script/Engine.EScriptPackageTestEnum")) == StaticEnum<EScriptPackageTestEnum>());
-	UClass* InterfaceClass = FindObject<UClass>(nullptr, TEXT("/Script/Engine.ScriptPackageTestInterface"));
-	REQUIRE(InterfaceClass == UScriptPackageTestInterface::StaticClass());
+	CHECK(FindObject<UScriptStruct>(nullptr, TEXT("/Script/Engine.ScriptPackageLowLevelTestStruct")) == FScriptPackageLowLevelTestStruct::StaticStruct());
+	CHECK(FindObject<UEnum>(nullptr, TEXT("/Script/Engine.EScriptPackageLowLevelTestEnum")) == StaticEnum<EScriptPackageLowLevelTestEnum>());
+	UClass* InterfaceClass = FindObject<UClass>(nullptr, TEXT("/Script/Engine.ScriptPackageLowLevelTestInterface"));
+	REQUIRE(InterfaceClass == UScriptPackageLowLevelTestInterface::StaticClass());
 	CHECK(Class->ImplementsInterface(InterfaceClass));
 
 	// Properties and functions are bound to the types at the old path
 	const FStructProperty* StructProperty = CastField<FStructProperty>(Class->FindPropertyByName(TEXT("Struct")));
 	REQUIRE(StructProperty);
-	CHECK(StructProperty->Struct == FScriptPackageTestStruct::StaticStruct());
+	CHECK(StructProperty->Struct == FScriptPackageLowLevelTestStruct::StaticStruct());
 	const FObjectPropertyBase* OtherProperty = CastField<FObjectPropertyBase>(Class->FindPropertyByName(TEXT("Other")));
 	REQUIRE(OtherProperty);
 	CHECK(OtherProperty->PropertyClass == Class);
 	CHECK(Class->FindFunctionByName(TEXT("Twice")) != nullptr);
 
-	UScriptPackageTestObject* Default = Class->GetDefaultObject<UScriptPackageTestObject>();
+	UScriptPackageLowLevelTestObject* Default = Class->GetDefaultObject<UScriptPackageLowLevelTestObject>();
 	REQUIRE(Default);
-	CHECK(Default->GetPathName() == TEXT("/Script/Engine.Default__ScriptPackageTestObject"));
+	CHECK(Default->GetPathName() == TEXT("/Script/Engine.Default__ScriptPackageLowLevelTestObject"));
 
 	// Loading by path finds the type without an Engine module to load
-	CHECK(LoadObject<UClass>(nullptr, TEXT("/Script/Engine.ScriptPackageTestObject")) == Class);
-	CHECK(StaticLoadClass(UObject::StaticClass(), nullptr, TEXT("/Script/Engine.ScriptPackageTestObject")) == Class);
+	CHECK(LoadObject<UClass>(nullptr, TEXT("/Script/Engine.ScriptPackageLowLevelTestObject")) == Class);
+	CHECK(StaticLoadClass(UObject::StaticClass(), nullptr, TEXT("/Script/Engine.ScriptPackageLowLevelTestObject")) == Class);
 
 #if WITH_EDITORONLY_DATA
 	// The GUID is UHT's hash, not a random one: Engine's (D zero) when Engine is in the target, otherwise the sharing

@@ -470,9 +470,6 @@
 #include "Camera/CameraShakeBase.h"
 #include "GameFramework/ForceFeedbackEffect.h"
 #include "Materials/Material.h"
-#include "MaterialExpressionIO.h"
-#include "Materials/MaterialExpressionMaterialFunctionCall.h"
-#include "Materials/MaterialExpression.h"
 #include "Materials/MaterialFunction.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerMuteList.h"
@@ -513,3 +510,9 @@
 #include "AlphaBlend.h"
 #include "Animation/AnimCompositeBase.h"
 #include "TimerManager.h"
+
+#if WITH_EDITOR
+#include "MaterialExpressionIO.h"
+#include "Materials/MaterialExpression.h"
+#include "Materials/MaterialExpressionMaterialFunctionCall.h"
+#endif

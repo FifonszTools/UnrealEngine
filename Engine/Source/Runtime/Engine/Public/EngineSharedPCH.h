@@ -188,10 +188,7 @@
 #include "Kismet/BlueprintFunctionLibrary.h"
 #include "LatentActions.h"
 #include "LocalVertexFactory.h"
-#include "MaterialExpressionIO.h"
 #include "Materials/Material.h"
-#include "Materials/MaterialExpression.h"
-#include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/MaterialFunction.h"
 #include "Materials/MaterialInstance.h"
 #include "Materials/MaterialInstanceBasePropertyOverrides.h"
@@ -237,6 +234,12 @@
 #include "VisualLogger/VisualLogger.h"
 #include "VisualLogger/VisualLoggerTypes.h"
 #include "WorldCollision.h"
+
+#if WITH_EDITOR
+#include "MaterialExpressionIO.h"
+#include "Materials/MaterialExpression.h"
+#include "Materials/MaterialExpressionMaterialFunctionCall.h"
+#endif
 
 // Chaos
 #include "Chaos/ParticleHandle.h"

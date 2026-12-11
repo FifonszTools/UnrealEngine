@@ -501,12 +501,7 @@ class UMaterialExpression : public UObject
 	UE_API void UpdateParameterGuid(bool bForceGeneration, bool bAllowMarkingPackageDirty);
 
 	/** Callback to access derived classes' parameter expression id. */
-	virtual FGuid& GetParameterExpressionId()
-	{
-		checkf(!bIsParameterExpression, TEXT("Expressions with bIsParameterExpression==true must implement their own GetParameterExpressionId!"));
-		static FGuid Dummy;
-		return Dummy;
-	}
+	UE_API virtual FGuid& GetParameterExpressionId();
 
 	/**
 	* Generates a GUID for this expression if one doesn't already exist.

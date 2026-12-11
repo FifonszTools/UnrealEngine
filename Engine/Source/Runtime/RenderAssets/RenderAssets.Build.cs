@@ -15,6 +15,10 @@ public class RenderAssets : ModuleRules
 {
 	public RenderAssets(ReadOnlyTargetRules Target) : base(Target)
 	{
+		// Tests/ belongs to the tests module only: its low-level tests compile to nothing elsewhere, and its copy of the
+		// ScriptPackage test types must not register beside the ones in Private/ScriptPackageTestTypes.h
+		bForceIncludeTestsFolder = false;
+
 		PublicDependencyModuleNames.AddRange([
 			"Core",
 			"CoreUObject",

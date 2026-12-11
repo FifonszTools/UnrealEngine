@@ -9,8 +9,9 @@
 #include "ScriptPackageTestTypes.generated.h"
 
 // Types of RenderAssets that keep the /Script/Engine path, as types moved out of Engine do with the UHT ScriptPackage
-// specifier. Tests/ScriptPackageTests.cpp checks them without Engine; the Engine loading tests and the Kismet editor
-// tests check them with it. Test builds only, so no shipping program has them.
+// specifier. The Engine loading tests and the Kismet and UnrealEd editor tests check them. Test builds only, so no
+// shipping program has them. Module test builds compile RenderAssets with WITH_TESTS=0, so the low-level tests check a
+// copy in the tests module instead: Tests/ScriptPackageLowLevelTestTypes.h.
 #if WITH_TESTS
 
 // Blueprint and Python types, so the editor tests can use them as Blueprint variables and from Python

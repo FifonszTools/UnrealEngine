@@ -344,6 +344,53 @@ static void SyncGraphNodeComment(UMaterialExpression& Expression)
 	}
 }
 
+/** Shows a changed property of Comment on its graph node, if it has one. */
+static void SyncCommentGraphNode(UMaterialExpressionComment& Comment, FName PropertyName)
+{
+	UEdGraphNode* GraphNode = Comment.GetPartial<FMaterialExpressionGraphData>().GraphNode;
+	if (!GraphNode)
+	{
+		return;
+	}
+
+	IEditorMaterialGraphProvider* MaterialGraphProvider = GEditorMaterialGraphProvider;
+	if (PropertyName == GET_MEMBER_NAME_CHECKED(UMaterialExpressionComment, Text))
+	{
+		GraphNode->Modify();
+		GraphNode->NodeComment = Comment.Text;
+	}
+	else if (PropertyName == GET_MEMBER_NAME_CHECKED(UMaterialExpressionComment, CommentColor))
+	{
+		GraphNode->Modify();
+		MaterialGraphProvider->SetMaterialCommentNodeColor(GraphNode, Comment.CommentColor);
+	}
+	else if (PropertyName == GET_MEMBER_NAME_CHECKED(UMaterialExpressionComment, FontSize))
+	{
+		GraphNode->Modify();
+		MaterialGraphProvider->SetMaterialCommentNodeFontSize(GraphNode, Comment.FontSize);
+	}
+	else if (PropertyName == GET_MEMBER_NAME_CHECKED(UMaterialExpressionComment, bColorCommentBubble))
+	{
+		GraphNode->Modify();
+		MaterialGraphProvider->SetMaterialCommentNodeColorBubble(GraphNode, Comment.bColorCommentBubble);
+	}
+	else if (PropertyName == GET_MEMBER_NAME_CHECKED(UMaterialExpressionComment, bCommentBubbleVisible_InDetailsPanel))
+	{
+		GraphNode->Modify();
+		MaterialGraphProvider->SetMaterialCommentNodeBubbleVisible(GraphNode, Comment.bCommentBubbleVisible_InDetailsPanel);
+	}
+	else if (PropertyName == GET_MEMBER_NAME_CHECKED(UMaterialExpressionComment, bGroupMode))
+	{
+		GraphNode->Modify();
+		MaterialGraphProvider->SetMaterialCommentNodeGroupMode(GraphNode, Comment.bGroupMode);
+	}
+	else if (PropertyName == GET_MEMBER_NAME_CHECKED(UMaterialExpressionComment, bLocked))
+	{
+		GraphNode->Modify();
+		MaterialGraphProvider->SetMaterialCommentNodeLocked(GraphNode, Comment.bLocked);
+	}
+}
+
 void MaterialExpression_PostEditChangePropertyImpl(UMaterialExpression& Expression, FPropertyChangedEvent& PropertyChangedEvent)
 {
 	// PropertyChangedEvent.MemberProperty is the owner of PropertyChangedEvent.Property so check for MemberProperty
@@ -374,6 +421,11 @@ void MaterialExpression_PostEditChangePropertyImpl(UMaterialExpression& Expressi
 			// Don't need to update preview after changing description
 			Expression.bNeedToUpdatePreview = false;
 		}
+	}
+
+	if (UMaterialExpressionComment* Comment = Cast<UMaterialExpressionComment>(&Expression))
+	{
+		SyncCommentGraphNode(*Comment, PropertyChangedEvent.GetMemberPropertyName());
 	}
 }
 

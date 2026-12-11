@@ -820,6 +820,13 @@ void UMaterialExpression::UpdateParameterGuid(bool bForceGeneration, bool bAllow
 	}
 }
 
+FGuid& UMaterialExpression::GetParameterExpressionId()
+{
+	checkf(!bIsParameterExpression, TEXT("Expressions with bIsParameterExpression==true must implement their own GetParameterExpressionId!"));
+	static FGuid Dummy;
+	return Dummy;
+}
+
 void UMaterialExpression::ValidateState()
 {
 }

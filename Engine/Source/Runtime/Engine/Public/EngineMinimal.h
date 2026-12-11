@@ -102,10 +102,13 @@ MONOLITHIC_HEADER_BOILERPLATE()
 #include "Engine/Texture2D.h"
 #include "Engine/CollisionProfile.h"
 #include "Kismet/GameplayStatics.h"
-#include "MaterialExpressionIO.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInstance.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Sound/SoundBase.h"
 #include "Sound/SoundWave.h"
+
+#if WITH_EDITOR
+#include "MaterialExpressionIO.h"
+#endif
 

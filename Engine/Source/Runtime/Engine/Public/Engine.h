@@ -73,7 +73,6 @@ MONOLITHIC_HEADER_BOILERPLATE()
 #include "SceneUtils.h"
 #include "Distributions.h"
 #include "Scalability.h"
-#include "MaterialExpressionIO.h"
 #include "EngineMinimal.h"
 
 #include "Engine/EngineBaseTypes.h"

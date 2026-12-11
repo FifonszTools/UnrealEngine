@@ -14,6 +14,8 @@
 
 #include "DynamicMaterialModel.generated.h"
 
+#define UE_API DYNAMICMATERIAL_API
+
 class UDMMaterialComponent;
 class UDMMaterialParameter;
 class UDMMaterialValue;
@@ -43,58 +45,58 @@ class UDynamicMaterialModel : public UDynamicMaterialModelBase
 
 public:
 	/** Tokens used for Components. */
-	DYNAMICMATERIAL_API static const FString ValuesPathToken;
-	DYNAMICMATERIAL_API static const FString ParametersPathToken;
+	UE_API static const FString ValuesPathToken;
+	UE_API static const FString ParametersPathToken;
 
 	/** FNames for global parameters values. */
-	DYNAMICMATERIAL_API static const FLazyName GlobalBaseColorValueName;
-	DYNAMICMATERIAL_API static const FLazyName GlobalBaseColorParameterName;
-	DYNAMICMATERIAL_API static const FLazyName GlobalEmissiveColorValueName;
-	DYNAMICMATERIAL_API static const FLazyName GlobalEmissiveColorParameterName;
-	DYNAMICMATERIAL_API static const FLazyName GlobalOpacityValueName;
-	DYNAMICMATERIAL_API static const FLazyName GlobalOpacityParameterName;
-	DYNAMICMATERIAL_API static const FLazyName GlobalMetallicValueName;
-	DYNAMICMATERIAL_API static const FLazyName GlobalMetallicParameterName;
-	DYNAMICMATERIAL_API static const FLazyName GlobalRoughnessValueName;
-	DYNAMICMATERIAL_API static const FLazyName GlobalRoughnessParameterName;
-	DYNAMICMATERIAL_API static const FLazyName GlobalNormalValueName;
-	DYNAMICMATERIAL_API static const FLazyName GlobalNormalParameterName;
-	DYNAMICMATERIAL_API static const FLazyName GlobalSpecularValueName;
-	DYNAMICMATERIAL_API static const FLazyName GlobalSpecularParameterName;
-	DYNAMICMATERIAL_API static const FLazyName GlobalAnisotropyValueName;
-	DYNAMICMATERIAL_API static const FLazyName GlobalAnisotropyParameterName;
-	DYNAMICMATERIAL_API static const FLazyName GlobalWorldPositionOffsetValueName;
-	DYNAMICMATERIAL_API static const FLazyName GlobalWorldPositionOffsetParameterName;
-	DYNAMICMATERIAL_API static const FLazyName GlobalAmbientOcclusionValueName;
-	DYNAMICMATERIAL_API static const FLazyName GlobalAmbientOcclusionParameterName;
-	DYNAMICMATERIAL_API static const FLazyName GlobalRefractionValueName;
-	DYNAMICMATERIAL_API static const FLazyName GlobalRefractionParameterName;
-	DYNAMICMATERIAL_API static const FLazyName GlobalTangentValueName;
-	DYNAMICMATERIAL_API static const FLazyName GlobalTangentParameterName;
-	DYNAMICMATERIAL_API static const FLazyName GlobalPixelDepthOffsetValueName;
-	DYNAMICMATERIAL_API static const FLazyName GlobalPixelDepthOffsetParameterName;
-	DYNAMICMATERIAL_API static const FLazyName GlobalDisplacementValueName;
-	DYNAMICMATERIAL_API static const FLazyName GlobalDisplacementParameterName;
-	DYNAMICMATERIAL_API static const FLazyName GlobalSubsurfaceColorValueName;
-	DYNAMICMATERIAL_API static const FLazyName GlobalSubsurfaceColorParameterName;
-	DYNAMICMATERIAL_API static const FLazyName GlobalSurfaceThicknessValueName;
-	DYNAMICMATERIAL_API static const FLazyName GlobalSurfaceThicknessParameterName;
-	DYNAMICMATERIAL_API static const FLazyName GlobalOffsetValueName;
-	DYNAMICMATERIAL_API static const FLazyName GlobalOffsetParameterName;
-	DYNAMICMATERIAL_API static const FLazyName GlobalTilingValueName;
-	DYNAMICMATERIAL_API static const FLazyName GlobalTilingParameterName;
-	DYNAMICMATERIAL_API static const FLazyName GlobalRotationValueName;
-	DYNAMICMATERIAL_API static const FLazyName GlobalRotationParameterName;
+	UE_API static const FLazyName GlobalBaseColorValueName;
+	UE_API static const FLazyName GlobalBaseColorParameterName;
+	UE_API static const FLazyName GlobalEmissiveColorValueName;
+	UE_API static const FLazyName GlobalEmissiveColorParameterName;
+	UE_API static const FLazyName GlobalOpacityValueName;
+	UE_API static const FLazyName GlobalOpacityParameterName;
+	UE_API static const FLazyName GlobalMetallicValueName;
+	UE_API static const FLazyName GlobalMetallicParameterName;
+	UE_API static const FLazyName GlobalRoughnessValueName;
+	UE_API static const FLazyName GlobalRoughnessParameterName;
+	UE_API static const FLazyName GlobalNormalValueName;
+	UE_API static const FLazyName GlobalNormalParameterName;
+	UE_API static const FLazyName GlobalSpecularValueName;
+	UE_API static const FLazyName GlobalSpecularParameterName;
+	UE_API static const FLazyName GlobalAnisotropyValueName;
+	UE_API static const FLazyName GlobalAnisotropyParameterName;
+	UE_API static const FLazyName GlobalWorldPositionOffsetValueName;
+	UE_API static const FLazyName GlobalWorldPositionOffsetParameterName;
+	UE_API static const FLazyName GlobalAmbientOcclusionValueName;
+	UE_API static const FLazyName GlobalAmbientOcclusionParameterName;
+	UE_API static const FLazyName GlobalRefractionValueName;
+	UE_API static const FLazyName GlobalRefractionParameterName;
+	UE_API static const FLazyName GlobalTangentValueName;
+	UE_API static const FLazyName GlobalTangentParameterName;
+	UE_API static const FLazyName GlobalPixelDepthOffsetValueName;
+	UE_API static const FLazyName GlobalPixelDepthOffsetParameterName;
+	UE_API static const FLazyName GlobalDisplacementValueName;
+	UE_API static const FLazyName GlobalDisplacementParameterName;
+	UE_API static const FLazyName GlobalSubsurfaceColorValueName;
+	UE_API static const FLazyName GlobalSubsurfaceColorParameterName;
+	UE_API static const FLazyName GlobalSurfaceThicknessValueName;
+	UE_API static const FLazyName GlobalSurfaceThicknessParameterName;
+	UE_API static const FLazyName GlobalOffsetValueName;
+	UE_API static const FLazyName GlobalOffsetParameterName;
+	UE_API static const FLazyName GlobalTilingValueName;
+	UE_API static const FLazyName GlobalTilingParameterName;
+	UE_API static const FLazyName GlobalRotationValueName;
+	UE_API static const FLazyName GlobalRotationParameterName;
 
 	UDynamicMaterialModel();
 
 	/** Returns this if this is IsValid() and isn't isn't being destroyed. */
 	UFUNCTION(BlueprintPure, Category = "Material Designer")
-	DYNAMICMATERIAL_API bool IsModelValid() const;
+	UE_API bool IsModelValid() const;
 
 	/** Returns a specific global parameter value (such as global opacity) for the given material property or nullptr. */
 	UFUNCTION(BlueprintPure, Category = "Material Designer")
-	DYNAMICMATERIAL_API UDMMaterialValue* GetGlobalParameterValueForMaterialProperty(EDMMaterialPropertyType InProperty) const;
+	UE_API UDMMaterialValue* GetGlobalParameterValueForMaterialProperty(EDMMaterialPropertyType InProperty) const;
 
 	/** Returns a Cast version of a specific global value (such as global opacity) or nullptr. */
 	template<typename InValueClass>
@@ -105,7 +107,7 @@ public:
 
 	/** Returns a specific global parameter value (such as global opacity) of the given object name (see global parameter FNames) or nullptr. */
 	UFUNCTION(BlueprintPure, Category = "Material Designer")
-	DYNAMICMATERIAL_API UDMMaterialValue* GetGlobalParameterValue(FName InName) const;
+	UE_API UDMMaterialValue* GetGlobalParameterValue(FName InName) const;
 
 	/** Returns a Cast version of a specific global value (such as global opacity) or nullptr. */
 	template<typename InValueClass>
@@ -118,10 +120,10 @@ public:
 
 	/** Searches the model for a specific component based on a path. */
 	UFUNCTION(BlueprintCallable, Category = "Material Designer")
-	DYNAMICMATERIAL_API UDMMaterialComponent* GetComponentByPath(const FString& InPath) const;
+	UE_API UDMMaterialComponent* GetComponentByPath(const FString& InPath) const;
 
 	/** Searches the model for a specific component based on a path. */
-	DYNAMICMATERIAL_API UDMMaterialComponent* GetComponentByPath(FDMComponentPath& InPath) const;
+	UE_API UDMMaterialComponent* GetComponentByPath(FDMComponentPath& InPath) const;
 
 	/** Searches the model for a specific component based on a path and Casts it to the given type. */
 	template<typename InComponentClass>
@@ -136,7 +138,7 @@ public:
 
 	/** Returns a specific (non-global parameter) value of the given object name. */
 	UFUNCTION(BlueprintPure, Category = "Material Designer")
-	DYNAMICMATERIAL_API UDMMaterialValue* GetValueByName(FName InName) const;
+	UE_API UDMMaterialValue* GetValueByName(FName InName) const;
 
 	/** Returns a set of components that require a runtime reference, such as texture uvs. */
 	const TSet<TObjectPtr<UDMMaterialComponent>>& GetRuntimeComponents() const { return RuntimeComponents; }
@@ -150,11 +152,11 @@ public:
 	TScriptInterface<IDynamicMaterialModelEditorOnlyDataInterface> BP_GetEditorOnlyData() const;
 
 	/** Returns the editor only data for this model. */
-	DYNAMICMATERIAL_API IDynamicMaterialModelEditorOnlyDataInterface* GetEditorOnlyData() const;
+	UE_API IDynamicMaterialModelEditorOnlyDataInterface* GetEditorOnlyData() const;
 
 	/** Creates a new value of the given class and returns it. */
 	UFUNCTION(BlueprintCallable, Category = "Material Designer")
-	DYNAMICMATERIAL_API UDMMaterialValue* AddValue(TSubclassOf<UDMMaterialValue> InValueClass);
+	UE_API UDMMaterialValue* AddValue(TSubclassOf<UDMMaterialValue> InValueClass);
 
 	/** Adds a reference to a component so they don't get garbage collected at runtime. */
 	void AddRuntimeComponentReference(UDMMaterialComponent* InValue);
@@ -170,7 +172,7 @@ public:
 	 * Will not include automatically generated component parameter names.
 	 */
 	UFUNCTION(BlueprintPure, Category = "Material Designer")
-	DYNAMICMATERIAL_API bool HasParameterName(FName InParameterName) const;
+	UE_API bool HasParameterName(FName InParameterName) const;
 
 	/** Creates a new parameter and assigns it a unique name. */
 	UDMMaterialParameter* CreateUniqueParameter(FName InBaseName);
@@ -205,15 +207,15 @@ public:
 	virtual UDynamicMaterialInstance* GetDynamicMaterialInstance() const override { return DynamicMaterialInstance; }
 	virtual void SetDynamicMaterialInstance(UDynamicMaterialInstance* InDynamicMaterialInstance) override;
 	virtual UMaterial* GetGeneratedMaterial() const override { return DynamicMaterial; }
-	DYNAMICMATERIAL_API virtual void ApplyComponents(UMaterialInstanceDynamic* InMID) override;
+	UE_API virtual void ApplyComponents(UMaterialInstanceDynamic* InMID) override;
 	//~ End UDynamicMaterialModelBase
 
 	//~ Begin UObject
-	DYNAMICMATERIAL_API virtual void PostLoad() override;
+	UE_API virtual void PostLoad() override;
 #if WITH_EDITOR
-	DYNAMICMATERIAL_API virtual void PostEditUndo() override;
-	DYNAMICMATERIAL_API virtual void PostEditImport() override;
-	DYNAMICMATERIAL_API virtual void PostDuplicate(bool bInDuplicateForPIE) override;
+	UE_API virtual void PostEditUndo() override;
+	UE_API virtual void PostEditImport() override;
+	UE_API virtual void PostDuplicate(bool bInDuplicateForPIE) override;
 	//~ End UObject
 
 	/** Called to ensure that the object hierarchy is correct. */
@@ -369,3 +371,5 @@ protected:
 	TObjectPtr<UDMMaterialValueFloat1> GlobalOpacityValue;
 #endif
 };
+
+#undef UE_API
