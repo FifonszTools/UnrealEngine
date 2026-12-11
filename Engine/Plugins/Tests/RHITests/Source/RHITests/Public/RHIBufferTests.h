@@ -323,10 +323,10 @@ public:
 		{
 			// Float       32-bit     16-bit
 			// 0.2345  = 0x3e7020c5 | 0x3381
-			// 0.8499  = 0x3f59930c | 0x3acc
+			// 0.849609375 = 0x3f598000 | 0x3acc (exact in half precision, so the result doesn't depend on the rounding mode)
 			// 0.00145 = 0x3abe0ded | 0x15f0
 			// 0.417   = 0x3ed58106 | 0x36ac
-			const FVector4f ClearValueFloat(0.2345f, 0.8499f, 0.417f, 0.00145f);
+			const FVector4f ClearValueFloat(0.2345f, 0.849609375f, 0.417f, 0.00145f);
 
 			// Half precision float tests
 			RUN_TEST(RunTest_UAVClear_Buffer(RHICmdList, BUF_VertexBuffer, 2048, PF_R16F          , 0, false, ClearValueFloat, &FRHICommandListImmediate::ClearUAVFloat, { 0x81, 0x33 }));
@@ -336,8 +336,8 @@ public:
 
 			// Full precision float tests
 			RUN_TEST(RunTest_UAVClear_Buffer(RHICmdList, BUF_VertexBuffer, 2048, PF_R32_FLOAT    , 0, false, ClearValueFloat, &FRHICommandListImmediate::ClearUAVFloat, { 0xc5, 0x20, 0x70, 0x3e }));
-			RUN_TEST(RunTest_UAVClear_Buffer(RHICmdList, BUF_VertexBuffer, 2048, PF_G32R32F      , 0, false, ClearValueFloat, &FRHICommandListImmediate::ClearUAVFloat, { 0xc5, 0x20, 0x70, 0x3e, 0x0c, 0x93, 0x59, 0x3f }));
-			RUN_TEST(RunTest_UAVClear_Buffer(RHICmdList, BUF_VertexBuffer, 2048, PF_A32B32G32R32F, 0, false, ClearValueFloat, &FRHICommandListImmediate::ClearUAVFloat, { 0xc5, 0x20, 0x70, 0x3e, 0x0c, 0x93, 0x59, 0x3f, 0x06, 0x81, 0xd5, 0x3e, 0xed, 0x0d, 0xbe, 0x3a }));
+			RUN_TEST(RunTest_UAVClear_Buffer(RHICmdList, BUF_VertexBuffer, 2048, PF_G32R32F      , 0, false, ClearValueFloat, &FRHICommandListImmediate::ClearUAVFloat, { 0xc5, 0x20, 0x70, 0x3e, 0x00, 0x80, 0x59, 0x3f }));
+			RUN_TEST(RunTest_UAVClear_Buffer(RHICmdList, BUF_VertexBuffer, 2048, PF_A32B32G32R32F, 0, false, ClearValueFloat, &FRHICommandListImmediate::ClearUAVFloat, { 0xc5, 0x20, 0x70, 0x3e, 0x00, 0x80, 0x59, 0x3f, 0x06, 0x81, 0xd5, 0x3e, 0xed, 0x0d, 0xbe, 0x3a }));
 
 			// @todo - 11,11,10 formats etc.
 

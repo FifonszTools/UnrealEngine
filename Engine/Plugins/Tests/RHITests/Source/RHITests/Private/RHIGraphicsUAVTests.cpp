@@ -31,6 +31,10 @@ class FTestGraphicsUAVWriteVS : public FGlobalShader
 	{
 		RWVertexShaderOutput.Bind(Initializer.ParameterMap, TEXT("RWVertexShaderOutput"), SPF_Mandatory);
 	}
+	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
+	{
+		return FDataDrivenShaderPlatformInfo::GetSupportsVertexShaderUAVs(Parameters.Platform) != ERHIFeatureSupport::Unsupported;
+	}
 	static void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)
 	{
 	}
@@ -162,7 +166,8 @@ bool FRHIGraphicsUAVTests::Test_GraphicsUAV_PixelShader(FRHICommandListImmediate
 
 bool FRHIGraphicsUAVTests::Test_GraphicsUAV_VertexShader(FRHICommandListImmediate& RHICmdList)
 {
-	if (!GRHIGlobals.SupportsVertexShaderUAVs)
+	const bool bShaderPlatformSupportsVertexShaderUAVs = FDataDrivenShaderPlatformInfo::GetSupportsVertexShaderUAVs(GMaxRHIShaderPlatform) != ERHIFeatureSupport::Unsupported;
+	if (!GRHIGlobals.SupportsVertexShaderUAVs || !bShaderPlatformSupportsVertexShaderUAVs)
 	{
 		return true;
 	}
