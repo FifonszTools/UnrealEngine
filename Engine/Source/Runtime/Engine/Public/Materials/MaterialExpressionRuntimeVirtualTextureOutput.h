@@ -4,10 +4,13 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Materials/MaterialExpressionCustomOutput.h"
 #include "UObject/ObjectMacros.h"
+#if WITH_EDITOR
+#include "Materials/MaterialExpressionCustomOutput.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionRuntimeVirtualTextureOutput.generated.h"
 
+#if WITH_EDITOR
 /** Material output expression for writing to a runtime virtual texture. */
 UCLASS(collapsecategories, hidecategories = Object)
 class UMaterialExpressionRuntimeVirtualTextureOutput : public UMaterialExpressionCustomOutput
@@ -51,13 +54,11 @@ class UMaterialExpressionRuntimeVirtualTextureOutput : public UMaterialExpressio
 	FExpressionInput Mask4;
 
 public:
-#if WITH_EDITOR
 	//~ Begin UMaterialExpression Interface
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual void Build(FMaterialEmitter& Em) override;
 	//~ End UMaterialExpression Interface
-#endif
 
 	//~ Begin UMaterialExpressionCustomOutput Interface
 	virtual int32 GetNumOutputs() const override;
@@ -65,3 +66,4 @@ public:
 	virtual FString GetDisplayName() const override;
 	//~ End UMaterialExpressionCustomOutput Interface
 };
+#endif // WITH_EDITOR

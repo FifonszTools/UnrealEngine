@@ -5,11 +5,14 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
+#include "Materials/OutlineLerpParameterNames.h"
+#if WITH_EDITOR
 #include "MaterialExpressionIO.h"
 #include "Materials/MaterialExpressionCustomOutput.h"
-#include "Materials/OutlineLerpParameterNames.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionOutlineLerp.generated.h"
 
+#if WITH_EDITOR
 /**
  * Blends the scene color with its outline-tinted version:
  *   Max(lerp(LineScale * Desaturate(SceneColor), SceneColor, Outline), 0)
@@ -54,7 +57,6 @@ class UMaterialExpressionOutlineLerp : public UMaterialExpressionCustomOutput
 	float FocusFadeRadius = 0.0f;
 
 public:
-#if WITH_EDITOR
 	//~ Begin UMaterialExpression Interface
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
@@ -65,8 +67,7 @@ public:
 	virtual FText GetKeywords() const override { return FText::FromString(TEXT("outline lerp tsr")); }
 	//~ End UMaterialExpression Interface
 
-	ENGINE_API bool ValidatePlacement(FString& OutError) const;
-#endif
+	bool ValidatePlacement(FString& OutError) const;
 
 	//~ Begin UMaterialExpressionCustomOutput Interface
 	virtual int32 GetNumOutputs() const override { return 4; }
@@ -80,3 +81,4 @@ public:
 	static FName GetLineScaleMaxParameterName() { return UE::Materials::OutlineLerp::GetLineScaleMaxParameterName(); }
 	static FName GetFocusFadeRadiusParameterName() { return UE::Materials::OutlineLerp::GetFocusFadeRadiusParameterName(); }
 };
+#endif // WITH_EDITOR

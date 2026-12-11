@@ -6,9 +6,11 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
+#if WITH_EDITOR
 #include "MaterialExpressionIO.h"
 #include "Materials/MaterialExpression.h"
 #include "Materials/MaterialExpressionExternalCodeBase.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionNoise.generated.h"
 
 UENUM()
@@ -57,6 +59,7 @@ enum ENoiseFunction : int
 	NOISEFUNCTION_MAX,
 };
 
+#if WITH_EDITOR
 UCLASS(MinimalAPI)
 class UMaterialExpressionNoise : public UMaterialExpression
 {
@@ -113,14 +116,12 @@ class UMaterialExpressionNoise : public UMaterialExpression
 	uint32 RepeatSize;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual bool CanEditChange(const FProperty* InProperty) const override;
 	virtual FName GetInputName(int32 InputIndex) const override;
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
-#endif
 	//~ End UMaterialExpression Interface
 };
 
@@ -132,12 +133,11 @@ class UMaterialExpressionScalarBlueNoise : public UMaterialExpressionExternalCod
 	// Later, we could add a 2D Position input if needed to overide pixel position
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual EMaterialValueType GetOutputValueType(int32 OutputIndex) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual void GetExpressionToolTip(TArray<FString>& OutToolTip) override;
 	virtual void GetConnectorToolTip(int32 InputIndex, int32 OutputIndex, TArray<FString>& OutToolTip) override;
-#endif
 	//~ End UMaterialExpression Interface
 };
+#endif // WITH_EDITOR

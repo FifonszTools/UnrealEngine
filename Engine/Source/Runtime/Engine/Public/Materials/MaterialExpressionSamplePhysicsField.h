@@ -5,15 +5,18 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
+#include "Field/FieldSystemTypes.h"
+#if WITH_EDITOR
 #include "MaterialExpressionIO.h"
 #include "Materials/MaterialExpression.h"
-#include "Field/FieldSystemTypes.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionSamplePhysicsField.generated.h"
 
 /**
  * Material expresions to sample the global physics field
  */
 
+#if WITH_EDITOR
 UCLASS()
 class UMaterialExpressionSamplePhysicsVectorField : public UMaterialExpression
 {
@@ -33,14 +36,12 @@ public:
 	TEnumAsByte<EFieldVectorType> FieldTarget;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual FName GetInputName(int32 InputIndex) const override;
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 
-#endif
 	//~ End UMaterialExpression Interface
 };
 
@@ -52,11 +53,9 @@ class UMaterialExpressionEvalPhysicsVectorField : public UMaterialExpressionSamp
 public:
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
-#endif
 	//~ End UMaterialExpression Interface
 };
 
@@ -79,14 +78,12 @@ public:
 	TEnumAsByte<EFieldScalarType> FieldTarget = EFieldScalarType::Scalar_DynamicConstraint;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual FName GetInputName(int32 InputIndex) const override;
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 
-#endif
 	//~ End UMaterialExpression Interface
 };
 
@@ -98,11 +95,9 @@ class UMaterialExpressionEvalPhysicsScalarField : public UMaterialExpressionSamp
 public:
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
-#endif
 	//~ End UMaterialExpression Interface
 };
 
@@ -125,14 +120,12 @@ public:
 	TEnumAsByte<EFieldIntegerType> FieldTarget = EFieldIntegerType::Integer_DynamicState;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual FName GetInputName(int32 InputIndex) const override;
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 
-#endif
 	//~ End UMaterialExpression Interface
 };
 
@@ -145,10 +138,9 @@ class UMaterialExpressionEvalPhysicsIntegerField : public UMaterialExpressionSam
 public:
 	
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
-#endif
 	//~ End UMaterialExpression Interface
 };
+#endif // WITH_EDITOR

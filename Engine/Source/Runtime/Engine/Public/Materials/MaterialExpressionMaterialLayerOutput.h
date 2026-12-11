@@ -5,18 +5,20 @@
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
 #include "Misc/Guid.h"
-#include "MaterialExpressionIO.h"
 #include "MaterialValueType.h"
+#if WITH_EDITOR
+#include "MaterialExpressionIO.h"
 #include "Materials/MaterialExpressionFunctionOutput.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionMaterialLayerOutput.generated.h"
 
 struct FPropertyChangedEvent;
 
+#if WITH_EDITOR
 UCLASS(hidecategories=object, MinimalAPI)
 class UMaterialExpressionMaterialLayerOutput : public UMaterialExpressionFunctionOutput
 {
 	GENERATED_UCLASS_BODY()
-#if WITH_EDITOR
 	virtual EMaterialValueType GetInputValueType(int32 InputIndex) override
 	{
 		return MCT_MaterialAttributes;
@@ -26,8 +28,8 @@ class UMaterialExpressionMaterialLayerOutput : public UMaterialExpressionFunctio
 	{
 		return false;
 	}
-#endif
 };
+#endif // WITH_EDITOR
 
 
 

@@ -5,7 +5,9 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
+#if WITH_EDITOR
 #include "Materials/MaterialExpression.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionSpeedTree.generated.h"
 
 UENUM()
@@ -37,7 +39,7 @@ enum ESpeedTreeLODType : int
 	STLOD_Smooth	UMETA(DisplayName="Smooth")
 };
 
-
+#if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
 class UMaterialExpressionSpeedTree : public UMaterialExpression
 {
@@ -74,16 +76,13 @@ public:
 
 	//~ Begin UObject Interface
 	virtual void Serialize(FStructuredArchive::FRecord Record) override;
-#if WITH_EDITOR
 	virtual bool CanEditChange(const FProperty* InProperty) const override;
-#endif // WITH_EDITOR
 	//~ End UObject Interface
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
-#endif
 	//~ End UMaterialExpression Interface
 };
+#endif // WITH_EDITOR

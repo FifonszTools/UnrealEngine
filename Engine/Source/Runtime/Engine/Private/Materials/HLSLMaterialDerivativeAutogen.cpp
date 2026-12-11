@@ -5,7 +5,7 @@
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(HLSLMaterialDerivativeAutogen)
 
-#if WITH_EDITORONLY_DATA
+#if WITH_EDITOR
 
 static int32 GDebugGenerateAllFunctionsEnabled = 0;
 static FAutoConsoleVariableRef CVarAnalyticDerivDebugGenerateAllFunctions(
@@ -2422,4 +2422,4 @@ FString FMaterialDerivativeAutogen::ApplyUnMirror(FString Value, bool bUnMirrorU
 	return Value;	
 }
 
-#endif // WITH_EDITORONLY_DATA
+#endif // WITH_EDITOR

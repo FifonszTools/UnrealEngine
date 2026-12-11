@@ -1476,6 +1476,7 @@ public:
 	/** Get bitfield indicating which feature levels should be compiled by default */
 	UE_API static uint32 GetFeatureLevelsToCompileForAllMaterials();
 
+#if WITH_EDITOR
 	/** Return number of used texture coordinates and whether or not the Vertex data is used in the shader graph */
 	UE_API void AnalyzeMaterialProperty(EMaterialProperty InProperty, int32& OutNumTextureCoordinates, bool& bOutRequiresVertexData);
 
@@ -1488,7 +1489,6 @@ public:
 	/** Return insight on what (e.g. texture coordinates, vertex data, etc) is used in the shader graph compiled by a callback */
 	UE_API void AnalyzeMaterialCompilationInCallback(TFunctionRef<void (FMaterialCompiler*)> InCompilationCallback, FMaterialAnalysisResult& OutResult);
 
-#if WITH_EDITOR
 	/** Return insight on errors or warnings generated during translation. */
 	UE_DEPRECATED(5.7, "Please use AnalyzeMaterialTranslationOutput with ValidationMode argument")
 	UE_API void AnalyzeMaterialTranslationOutput(FMaterialResource* MaterialResource, EShaderPlatform ShaderPlatform, FMaterialAnalysisResult& OutResult);

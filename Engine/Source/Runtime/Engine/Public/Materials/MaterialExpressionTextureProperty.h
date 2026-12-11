@@ -6,8 +6,10 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
+#if WITH_EDITOR
 #include "MaterialExpressionIO.h"
 #include "Materials/MaterialExpression.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionTextureProperty.generated.h"
 
 class UTexture;
@@ -28,6 +30,7 @@ enum EMaterialExposedTextureProperty : int
 	TMTM_MAX,
 };
 
+#if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
 class UMaterialExpressionTextureProperty : public UMaterialExpression
 {
@@ -41,16 +44,15 @@ class UMaterialExpressionTextureProperty : public UMaterialExpression
 	TEnumAsByte<EMaterialExposedTextureProperty> Property = TMTM_TextureSize;
 	
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
-	ENGINE_API virtual void Build(FMaterialEmitter& Emitter) override;
-	ENGINE_API virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
-	ENGINE_API virtual void GetTexturesForceMaterialRecompile(TArray<UTexture *> &Textures) const override;
-	ENGINE_API virtual uint64 GetTexturesForceMaterialRecompileHash() const override;
+	virtual void Build(FMaterialEmitter& Emitter) override;
+	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
+	virtual void GetTexturesForceMaterialRecompile(TArray<UTexture *> &Textures) const override;
+	virtual uint64 GetTexturesForceMaterialRecompileHash() const override;
 	
-	ENGINE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
-	ENGINE_API virtual EMaterialValueType GetInputValueType(int32 InputIndex) override;
-	ENGINE_API virtual bool MatchesSearchQuery(const TCHAR* SearchQuery) override;
+	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
+	virtual EMaterialValueType GetInputValueType(int32 InputIndex) override;
+	virtual bool MatchesSearchQuery(const TCHAR* SearchQuery) override;
 
-#endif //WITH_EDITOR
 	//~ End UMaterialExpression Interface
 };
+#endif // WITH_EDITOR

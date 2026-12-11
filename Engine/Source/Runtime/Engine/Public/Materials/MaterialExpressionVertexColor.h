@@ -6,10 +6,13 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
-#include "Materials/MaterialExpressionExternalCodeBase.h"
 #include "Materials/MaterialParameters.h"
+#if WITH_EDITOR
+#include "Materials/MaterialExpressionExternalCodeBase.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionVertexColor.generated.h"
 
+#if WITH_EDITOR
 struct FPropertyChangedEvent;
 
 UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
@@ -21,17 +24,14 @@ class UMaterialExpressionVertexColor : public UMaterialExpressionExternalCodeBas
 	FParameterChannelNames ChannelNames;
 
 	//~ Begin UObject Interface
-#if WITH_EDITOR
-	ENGINE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
-	ENGINE_API void ApplyChannelNames();
-#endif
+	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+	void ApplyChannelNames();
 	//~ End UObject Interface
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual FText GetKeywords() const override { return FText::FromString(TEXT("vertex color")); }
-#endif
 	//~ End UMaterialExpression Interface
 };
+#endif // WITH_EDITOR

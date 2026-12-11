@@ -4,7 +4,9 @@
 
 #pragma once
 
+#if WITH_EDITOR
 #include "Materials/MaterialExpressionParameter.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionScalarParameter.generated.h"
 
 class IMaterialEnumerationProvider;
@@ -20,6 +22,7 @@ enum class EMaterialScalarParameterControlType : uint8
 	EnumerationIndex,
 };
 
+#if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
 class UMaterialExpressionScalarParameter : public UMaterialExpressionParameter
 {
@@ -60,7 +63,6 @@ class UMaterialExpressionScalarParameter : public UMaterialExpressionParameter
 	UPROPERTY(EditAnywhere, Category = CustomPrimitiveData, meta = (ClampMin = "0", EditCondition = "bUseCustomPrimitiveData"))
 	uint8 PrimitiveDataIndex = 0;
 
-#if WITH_EDITOR
 	//~ Begin UObject Interface
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 	//~ End UObject Interface
@@ -76,8 +78,8 @@ class UMaterialExpressionScalarParameter : public UMaterialExpressionParameter
 	//~ End UMaterialExpression Interface
 
 	bool SetParameterValue(FName InParameterName, float InValue, EMaterialExpressionSetParameterValueFlags Flags = EMaterialExpressionSetParameterValueFlags::None);
-#endif
 	
 	/** Used to override behavior in derived curve atlas parameter types. */
 	virtual bool IsUsedAsAtlasPosition() const { return false; }
 };
+#endif // WITH_EDITOR

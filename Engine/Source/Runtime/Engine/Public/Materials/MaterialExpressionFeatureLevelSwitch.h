@@ -6,14 +6,17 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
-#include "MaterialExpressionIO.h"
 #include "MaterialValueType.h"
-#include "Materials/MaterialExpression.h"
 #include "RHIFeatureLevel.h"
+#if WITH_EDITOR
+#include "MaterialExpressionIO.h"
+#include "Materials/MaterialExpression.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionFeatureLevelSwitch.generated.h"
 
 enum EShaderPlatform : uint16;
 
+#if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
 class UMaterialExpressionFeatureLevelSwitch : public UMaterialExpression
 {
@@ -32,7 +35,6 @@ public:
 	virtual void Serialize(FStructuredArchive::FRecord Record) override;
 	//~ End UObject Interface.
 
-#if WITH_EDITOR
 	ERHIFeatureLevel::Type GetFeatureLevelToCompile(EShaderPlatform ShaderPlatform, ERHIFeatureLevel::Type FeatureLevel);
 
 	//~ Begin UMaterialExpression Interface
@@ -46,6 +48,6 @@ public:
 	virtual bool IsResultMaterialAttributes(int32 OutputIndex, TMaterialRecursionGuard<UMaterialExpression> RecursionGuard) override;
 	virtual EMaterialValueType GetInputValueType(int32 InputIndex) override {return MCT_Unknown;}
 	virtual EMaterialValueType GetOutputValueType(int32 OutputIndex) override {return MCT_Unknown;}
-#endif // WITH_EDITOR
 	//~ End UMaterialExpression Interface
 };
+#endif // WITH_EDITOR

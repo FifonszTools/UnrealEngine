@@ -126,8 +126,6 @@ extern void MarkFallbackProxyDependentDirtyImpl(UObject& Dependent);
 extern const UClass* GetMaterialEditorOnlyDataClassImpl();
 extern UMaterialEditorOnlyData* CastToMaterialEditorOnlyDataImpl(UObject* Object);
 extern void DeclareMaterialConstructClassesImpl(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass);
-extern void FMaterialResource_GatherCustomOutputExpressionsImpl(const FMaterialResource& Resource, TArray<UMaterialExpressionCustomOutput*>& OutCustomOutputs);
-extern void FMaterialResource_GatherExpressionsForCustomInterpolatorsImpl(const FMaterialResource& Resource, TArray<UMaterialExpression*>& OutExpressions);
 extern void Material_SerializeEditorOnlyImpl(UMaterial& Material, FArchive& Ar);
 extern void Material_PostLoadEditorOnlyPreImpl(UMaterial& Material);
 extern void Material_PostLoadEditorOnlyExpressionsImpl(UMaterial& Material);
@@ -139,12 +137,16 @@ extern bool Material_IsFrontMaterialConnectedImpl(const UMaterial& Material, boo
 extern bool MaterialInstance_ConsumeLegacySavedCachedDataFlagImpl(UMaterialInstance& Instance);
 extern void MaterialInstance_SerializeLegacyOverrideFlagImpl(UMaterialInstance& Instance, FArchive& Ar);
 extern void MaterialInstance_ClearFinalStashImpl(UMaterialInstance& Instance);
-extern void MaterialInterface_AnalyzeMaterialCompilationInCallbackImpl(UMaterialInterface& Material, TFunctionRef<void(FMaterialCompiler*)> InCompilationCallback, FMaterialAnalysisResult& OutResult);
-extern void MaterialInterface_AnalyzeMaterialCustomOutputImpl(UMaterialInterface& Material, UMaterialExpressionCustomOutput* InCustomOutput, int32 InOutputIndex, FMaterialAnalysisResult& OutResult);
-extern void MaterialInterface_AnalyzeMaterialPropertyExImpl(UMaterialInterface& Material, EMaterialProperty InProperty, FMaterialAnalysisResult& OutResult);
 #endif // WITH_EDITORONLY_DATA
 
 #if WITH_EDITOR
+extern void FMaterialResource_GatherCustomOutputExpressionsImpl(const FMaterialResource& Resource, TArray<UMaterialExpressionCustomOutput*>& OutCustomOutputs);
+extern void FMaterialResource_GatherExpressionsForCustomInterpolatorsImpl(const FMaterialResource& Resource, TArray<UMaterialExpression*>& OutExpressions);
+
+extern void MaterialInterface_AnalyzeMaterialCompilationInCallbackImpl(UMaterialInterface& Material, TFunctionRef<void(FMaterialCompiler*)> InCompilationCallback, FMaterialAnalysisResult& OutResult);
+extern void MaterialInterface_AnalyzeMaterialCustomOutputImpl(UMaterialInterface& Material, UMaterialExpressionCustomOutput* InCustomOutput, int32 InOutputIndex, FMaterialAnalysisResult& OutResult);
+extern void MaterialInterface_AnalyzeMaterialPropertyExImpl(UMaterialInterface& Material, EMaterialProperty InProperty, FMaterialAnalysisResult& OutResult);
+
 extern void SwapEngineLayerParameterIndicesImpl(UMaterialInstance& Instance, int32 OriginalIndex, int32 NewIndex);
 extern void RemoveEngineLayerParameterIndexImpl(UMaterialInstance& Instance, int32 Index);
 extern void RemapEngineLayerParameterIndicesImpl(UMaterialInstance& Instance, TArrayView<const int32> InRemapLayerIndices);
@@ -1262,16 +1264,6 @@ static struct FEngineMaterialBuildHost final : IMaterialBuildHost
 		DeclareMaterialConstructClassesImpl(OutConstructClasses, SpecificSubclass);
 	}
 
-	virtual void FMaterialResource_GatherCustomOutputExpressions(const FMaterialResource& Resource, TArray<UMaterialExpressionCustomOutput*>& OutCustomOutputs) override
-	{
-		FMaterialResource_GatherCustomOutputExpressionsImpl(Resource, OutCustomOutputs);
-	}
-
-	virtual void FMaterialResource_GatherExpressionsForCustomInterpolators(const FMaterialResource& Resource, TArray<UMaterialExpression*>& OutExpressions) override
-	{
-		FMaterialResource_GatherExpressionsForCustomInterpolatorsImpl(Resource, OutExpressions);
-	}
-
 	virtual void Material_SerializeEditorOnly(UMaterial& Material, FArchive& Ar) override
 	{
 		Material_SerializeEditorOnlyImpl(Material, Ar);
@@ -1327,6 +1319,26 @@ static struct FEngineMaterialBuildHost final : IMaterialBuildHost
 		MaterialInstance_ClearFinalStashImpl(Instance);
 	}
 
+	virtual const UClass* GetMaterialFunctionEditorOnlyDataClass() override { return UMaterialFunctionEditorOnlyData::StaticClass(); }
+	virtual UMaterialFunctionEditorOnlyData* CastToMaterialFunctionEditorOnlyData(UMaterialFunctionInterfaceEditorOnlyData* Object) override { return CastChecked<UMaterialFunctionEditorOnlyData>(Object); }
+	virtual void MaterialFunction_PreSaveEditorOnly(UMaterialFunction& Function) override { MaterialFunction_PreSaveEditorOnlyImpl(Function); }
+	virtual void MaterialFunction_PostLoadEditorOnly(UMaterialFunction& Function) override { MaterialFunction_PostLoadEditorOnlyImpl(Function); }
+	virtual TConstArrayView<TObjectPtr<UMaterialExpression>> MaterialFunction_GetExpressions(const UMaterialFunction& Function) override { return MaterialFunction_GetExpressionsImpl(Function); }
+	virtual bool MaterialFunction_IsDependent(UMaterialFunction& Function, UMaterialFunctionInterface* OtherFunction) override { return MaterialFunction_IsDependentImpl(Function, OtherFunction); }
+	virtual bool MaterialFunction_IterateDependentFunctions(const UMaterialFunction& Function, TFunctionRef<bool(UMaterialFunctionInterface*)> Predicate) override { return MaterialFunction_IterateDependentFunctionsImpl(Function, Predicate); }
+	virtual void MaterialFunctionLayerBlend_PostLoadEditorOnly(UMaterialFunctionMaterialLayerBlend& Blend) override { MaterialFunctionLayerBlend_PostLoadEditorOnlyImpl(Blend); }
+#endif
+#if WITH_EDITOR
+	virtual void FMaterialResource_GatherCustomOutputExpressions(const FMaterialResource& Resource, TArray<UMaterialExpressionCustomOutput*>& OutCustomOutputs) override
+	{
+		FMaterialResource_GatherCustomOutputExpressionsImpl(Resource, OutCustomOutputs);
+	}
+
+	virtual void FMaterialResource_GatherExpressionsForCustomInterpolators(const FMaterialResource& Resource, TArray<UMaterialExpression*>& OutExpressions) override
+	{
+		FMaterialResource_GatherExpressionsForCustomInterpolatorsImpl(Resource, OutExpressions);
+	}
+
 	virtual void MaterialInterface_AnalyzeMaterialCompilationInCallback(UMaterialInterface& Material, TFunctionRef<void(FMaterialCompiler*)> InCompilationCallback, FMaterialAnalysisResult& OutResult) override
 	{
 		MaterialInterface_AnalyzeMaterialCompilationInCallbackImpl(Material, InCompilationCallback, OutResult);
@@ -1342,16 +1354,6 @@ static struct FEngineMaterialBuildHost final : IMaterialBuildHost
 		MaterialInterface_AnalyzeMaterialPropertyExImpl(Material, InProperty, OutResult);
 	}
 
-	virtual const UClass* GetMaterialFunctionEditorOnlyDataClass() override { return UMaterialFunctionEditorOnlyData::StaticClass(); }
-	virtual UMaterialFunctionEditorOnlyData* CastToMaterialFunctionEditorOnlyData(UMaterialFunctionInterfaceEditorOnlyData* Object) override { return CastChecked<UMaterialFunctionEditorOnlyData>(Object); }
-	virtual void MaterialFunction_PreSaveEditorOnly(UMaterialFunction& Function) override { MaterialFunction_PreSaveEditorOnlyImpl(Function); }
-	virtual void MaterialFunction_PostLoadEditorOnly(UMaterialFunction& Function) override { MaterialFunction_PostLoadEditorOnlyImpl(Function); }
-	virtual TConstArrayView<TObjectPtr<UMaterialExpression>> MaterialFunction_GetExpressions(const UMaterialFunction& Function) override { return MaterialFunction_GetExpressionsImpl(Function); }
-	virtual bool MaterialFunction_IsDependent(UMaterialFunction& Function, UMaterialFunctionInterface* OtherFunction) override { return MaterialFunction_IsDependentImpl(Function, OtherFunction); }
-	virtual bool MaterialFunction_IterateDependentFunctions(const UMaterialFunction& Function, TFunctionRef<bool(UMaterialFunctionInterface*)> Predicate) override { return MaterialFunction_IterateDependentFunctionsImpl(Function, Predicate); }
-	virtual void MaterialFunctionLayerBlend_PostLoadEditorOnly(UMaterialFunctionMaterialLayerBlend& Blend) override { MaterialFunctionLayerBlend_PostLoadEditorOnlyImpl(Blend); }
-#endif
-#if WITH_EDITOR
 	virtual void MaterialExpression_ReorderMaterialAttributeInputs(UMaterialExpression& Expression, const FPackageFileVersion& UEVer, int32 RenderObjVer, int32 UE5MainVer) override { MaterialExpression_ReorderMaterialAttributeInputsImpl(Expression, UEVer, RenderObjVer, UE5MainVer); }
 
 	virtual void AnalyzeMaterialCachedExpressionData(FMaterialCachedExpressionData& CachedData, UMaterial& Material, const FMaterialLayersFunctions* LayersOverrides) override

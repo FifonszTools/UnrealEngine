@@ -4,9 +4,12 @@
 #pragma once
 
 #include "Engine/TextureCollection.h"
+#if WITH_EDITOR
 #include "Materials/MaterialExpression.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionTextureCollection.generated.h"
 
+#if WITH_EDITOR
 UCLASS(MinimalAPI)
 class UMaterialExpressionTextureCollection : public UMaterialExpression
 {
@@ -16,13 +19,12 @@ class UMaterialExpressionTextureCollection : public UMaterialExpression
 	TObjectPtr<UTextureCollection> TextureCollection;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual EMaterialValueType GetOutputValueType(int32 OutputIndex) override;
 
 	virtual UTextureCollection* GetReferencedTextureCollection() const override { return TextureCollection; }
-#endif
 	//~ End UMaterialExpression Interface
 };
+#endif // WITH_EDITOR

@@ -5,9 +5,12 @@
 
 #include "CoreMinimal.h"
 #include "Materials/MaterialParameters.h"
+#if WITH_EDITOR
 #include "Materials/MaterialExpressionRuntimeVirtualTextureSample.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionRuntimeVirtualTextureSampleParameter.generated.h"
 
+#if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories = Object, MinimalAPI)
 class UMaterialExpressionRuntimeVirtualTextureSampleParameter : public UMaterialExpressionRuntimeVirtualTextureSample
 {
@@ -29,13 +32,10 @@ class UMaterialExpressionRuntimeVirtualTextureSampleParameter : public UMaterial
 	UPROPERTY(EditAnywhere, Category = MaterialParameter)
 	int32 SortPriority = 32;
 
-#if WITH_EDITOR
 	/** If this is the named parameter from this material expression, then set its value. */
 	bool SetParameterValue(FName InParameterName, URuntimeVirtualTexture* InValue, EMaterialExpressionSetParameterValueFlags Flags = EMaterialExpressionSetParameterValueFlags::None);
-#endif
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual bool CanRenameNode() const override { return true; }
 	virtual void SetEditableName(const FString& NewName) override;
 	virtual FString GetEditableName() const override;
@@ -70,9 +70,7 @@ class UMaterialExpressionRuntimeVirtualTextureSampleParameter : public UMaterial
 		}
 		return false;
 	}
-#endif
-#if WITH_EDITORONLY_DATA
 	virtual FGuid& GetParameterExpressionId() override { return ExpressionGUID; }
-#endif // WITH_EDITORONLY_DATA
 	//~ End UMaterialExpression Interface
 };
+#endif // WITH_EDITOR

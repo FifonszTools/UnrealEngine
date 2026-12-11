@@ -4,10 +4,13 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Materials/MaterialExpressionCustomOutput.h"
 #include "UObject/ObjectMacros.h"
+#if WITH_EDITOR
+#include "Materials/MaterialExpressionCustomOutput.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionSubsurfaceMediumMaterialOutput.generated.h"
 
+#if WITH_EDITOR
 /** Material output expression for setting the mean free path and scattering distribution properties of subsurface profile (for the Path Tracer Only). */
 UCLASS(MinimalAPI, collapsecategories, hidecategories = Object)
 class UMaterialExpressionSubsurfaceMediumMaterialOutput : public UMaterialExpressionCustomOutput
@@ -23,14 +26,12 @@ class UMaterialExpressionSubsurfaceMediumMaterialOutput : public UMaterialExpres
 	FExpressionInput ScatteringDistribution;
 
 public:
-#if WITH_EDITOR
 	//~ Begin UMaterialExpression Interface
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual EMaterialValueType GetInputValueType(int32 InputIndex) override;
 	//~ End UMaterialExpression Interface
-#endif
 
 	//~ Begin UMaterialExpressionCustomOutput Interface
 	virtual int32 GetNumOutputs() const override;
@@ -38,3 +39,4 @@ public:
 	virtual FString GetDisplayName() const override;
 	//~ End UMaterialExpressionCustomOutput Interface
 };
+#endif // WITH_EDITOR

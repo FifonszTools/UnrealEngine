@@ -6,11 +6,14 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
-#include "MaterialExpressionIO.h"
 #include "MaterialValueType.h"
+#if WITH_EDITOR
+#include "MaterialExpressionIO.h"
 #include "Materials/MaterialExpression.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionBreakMaterialAttributes.generated.h"
 
+#if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
 class UMaterialExpressionBreakMaterialAttributes : public UMaterialExpression
 {
@@ -24,7 +27,6 @@ class UMaterialExpressionBreakMaterialAttributes : public UMaterialExpression
 	//~ End UObject Interface
  
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual FBuildParams GetBuildParams() const override { return UMaterialExpression::GetBuildParams().EnableOnDemandInputRequest(); }
 	virtual FExpressionInput* GetInput(int32 InputIndex) override { return InputIndex == 0 ? &MaterialAttributes : nullptr; }
@@ -38,9 +40,9 @@ class UMaterialExpressionBreakMaterialAttributes : public UMaterialExpression
 	static TMap<EMaterialProperty, int32> PropertyToIOIndexMap;
 	static void BuildPropertyToIOIndexMap();
 
-#endif // WITH_EDITOR
 	//~ End UMaterialExpression Interface
 };
+#endif // WITH_EDITOR
 
 
 

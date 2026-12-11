@@ -6,8 +6,10 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
+#if WITH_EDITOR
 #include "MaterialExpressionIO.h"
 #include "Materials/MaterialExpression.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionTransform.generated.h"
 
 UENUM()
@@ -64,6 +66,7 @@ enum EMaterialVectorCoordTransform : int
 	TRANSFORM_MAX,
 };
 
+#if WITH_EDITOR
 UCLASS(MinimalAPI, collapsecategories, hidecategories=Object)
 class UMaterialExpressionTransform : public UMaterialExpression
 {
@@ -84,13 +87,12 @@ public:
 	TEnumAsByte<enum EMaterialVectorCoordTransform> TransformType = TRANSFORM_World;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Em) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
-#endif
 	//~ End UMaterialExpression Interface
 };
+#endif // WITH_EDITOR
 
 
 

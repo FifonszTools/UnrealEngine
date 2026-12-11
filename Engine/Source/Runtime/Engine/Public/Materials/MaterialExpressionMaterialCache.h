@@ -73,6 +73,7 @@ struct FMaterialExpressionMaterialCacheAttribute
 	FExpressionInput Input;
 };
 
+#if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories = Object, MinimalAPI, meta = (DisplayName = "MaterialCache"))
 class UMaterialExpressionMaterialCache : public UMaterialExpressionCustomOutput
 {
@@ -149,9 +150,7 @@ public:
 
 	virtual FString GetFunctionName() const override { return TEXT("GetMaterialCache"); }
 	virtual FString GetDisplayName() const override { return TEXT("MaterialCache"); }
-#if WITH_EDITOR
 	virtual bool IsAllowedIn(const UObject* MaterialOrFunction) const override;
-#endif // WITH_EDITOR
 
 	bool IsSample() const
 	{
@@ -160,7 +159,6 @@ public:
 
 	UMaterialExpressionMaterialCache(const FObjectInitializer& ObjectInitializer);
 
-#if WITH_EDITOR
 	void ConstructFromTag();
 	void ConstructLayout();
 	void ConstructOutputs();
@@ -185,10 +183,8 @@ public:
 	virtual bool CanEditChange(const FProperty* InProperty) const override;
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 	virtual void PostLoad() override;
-#endif // WITH_EDITOR
 
 private:
-#if WITH_EDITOR
 	enum class ESampleInput : uint8
 	{
 		None,
@@ -211,7 +207,7 @@ private:
 	
 	/** Packed attribute layout */
 	FMaterialCacheTagLayout TagLayout;
-#endif
 };
+#endif // WITH_EDITOR
 
 #undef UE_API

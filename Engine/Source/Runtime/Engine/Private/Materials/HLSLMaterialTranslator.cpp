@@ -85,14 +85,14 @@
 #include "MaterialCache/MaterialCacheAttribute.h"
 #include "MaterialCache/MaterialCacheCodeGen.h"
 
-#if WITH_EDITORONLY_DATA
+#if WITH_EDITOR
 #include "Materials/MaterialExpressionSubstrate.h"
 #include "ShaderPlatformCachedIniValue.h"
 #endif
 
 #include <functional>
 
-#if WITH_EDITORONLY_DATA
+#if WITH_EDITOR
 #include "RenderCooker/TextureBuildData.h"
 #endif
 
@@ -161,7 +161,7 @@ static FCookStatsManager::FAutoRegisterCallback RegisterCookStats([](FCookStatsM
 
 #endif
 
-#if WITH_EDITORONLY_DATA
+#if WITH_EDITOR
 
 using namespace Substrate;
 
@@ -6777,7 +6777,6 @@ void FHLSLMaterialTranslator::AllocateSlot(TBitArray<>& InBitArray, int32 InSlot
 	}
 }
 
-#if WITH_EDITOR
 int32 FHLSLMaterialTranslator::MaterialBakingWorldPosition()
 {
 	if (ShaderFrequency == SF_Vertex)
@@ -6793,7 +6792,6 @@ int32 FHLSLMaterialTranslator::MaterialBakingWorldPosition()
 	// The UV does not get assigned to a half temporary in cases where the texture sample is done directly from interpolated UVs
 	return AddInlinedCodeChunk(MCT_Float3, TEXT("float3(Parameters.TexCoords[6].x, Parameters.TexCoords[6].y, Parameters.TexCoords[7].x)"));
 }
-#endif
 		
 
 int32 FHLSLMaterialTranslator::TextureCoordinate(uint32 CoordinateIndex, bool UnMirrorU, bool UnMirrorV)
@@ -16877,4 +16875,4 @@ int32 FHLSLMaterialTranslator::SparseVolumeTextureSample(int32 SparseVolumeTextu
 	return AddCodeChunk(MCT_Float4, TEXT("SparseVolumeTextureCombineMipSamples(%s, %s, %s)"), *GetParameterCode(Mip0SampleIndex), *GetParameterCode(Mip1SampleIndex), *GetParameterCode(LerpAlphaIndex));
 }
 
-#endif // WITH_EDITORONLY_DATA
+#endif // WITH_EDITOR

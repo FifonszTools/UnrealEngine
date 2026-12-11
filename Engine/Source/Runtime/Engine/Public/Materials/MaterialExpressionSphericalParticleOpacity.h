@@ -6,10 +6,13 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
+#if WITH_EDITOR
 #include "MaterialExpressionIO.h"
 #include "Materials/MaterialExpressionExternalCodeBase.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionSphericalParticleOpacity.generated.h"
 
+#if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories=Object)
 class UMaterialExpressionSphericalParticleOpacity : public UMaterialExpressionExternalCodeBase
 {
@@ -25,16 +28,15 @@ class UMaterialExpressionSphericalParticleOpacity : public UMaterialExpressionEx
 
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override
 	{
 		OutCaptions.Add(TEXT("Spherical Particle Opacity"));
 	}
-#endif
 	//~ End UMaterialExpression Interface
 };
+#endif // WITH_EDITOR
 
 
 

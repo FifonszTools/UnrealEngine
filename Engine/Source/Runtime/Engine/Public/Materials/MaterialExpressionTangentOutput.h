@@ -5,11 +5,14 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
-#include "MaterialExpressionIO.h"
 #include "MaterialValueType.h"
+#if WITH_EDITOR
+#include "MaterialExpressionIO.h"
 #include "Materials/MaterialExpressionCustomOutput.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionTangentOutput.generated.h"
 
+#if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
 class UMaterialExpressionTangentOutput : public UMaterialExpressionCustomOutput
 {
@@ -18,14 +21,13 @@ class UMaterialExpressionTangentOutput : public UMaterialExpressionCustomOutput
 	UPROPERTY(meta = (RequiredInput = "true"))
 	FExpressionInput Input;
 
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual EMaterialValueType GetInputValueType(int32 InputIndex) override { return MCT_Float; }
-#endif
 
 	virtual int32 GetNumOutputs() const override { return 1; }
 	virtual FString GetFunctionName() const override { return TEXT("GetTangentOutput"); }
 	virtual FString GetDisplayName() const override { return TEXT("CustomEyeTangent"); }
 };
+#endif // WITH_EDITOR

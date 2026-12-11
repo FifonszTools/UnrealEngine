@@ -3,21 +3,22 @@
 
 #pragma once
 
+#if WITH_EDITOR
 #include "Materials/MaterialExpressionExternalCodeBase.h"
-
+#endif // WITH_EDITOR
 #include "MaterialExpressionMeshPaintTextureObject.generated.h"
 
+#if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
 class UMaterialExpressionMeshPaintTextureObject : public UMaterialExpressionExternalCodeBase
 {
 	GENERATED_UCLASS_BODY()
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual void GetExpressionToolTip(TArray<FString>& OutToolTip) override;
 	virtual EMaterialValueType GetOutputValueType(int32 OutputIndex) override;
-#endif
 	//~ End UMaterialExpression Interface
 };
+#endif // WITH_EDITOR

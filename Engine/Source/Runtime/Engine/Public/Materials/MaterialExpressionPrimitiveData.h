@@ -4,9 +4,12 @@
 
 #pragma once
 
+#if WITH_EDITOR
 #include "Materials/MaterialExpressionExternalCodeBase.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionPrimitiveData.generated.h"
 
+#if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories = Object, DisplayName = "Primitive Data")
 class UMaterialExpressionPrimitiveData : public UMaterialExpressionExternalCodeBase
 {
@@ -22,11 +25,10 @@ public:
 	TArray<FString> GetPrimitiveProperties() const;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void PostInitProperties() override;
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
-#endif
 	//~ End UMaterialExpression Interface
 };
+#endif // WITH_EDITOR

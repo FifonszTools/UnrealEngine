@@ -11,12 +11,17 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
+#if WITH_EDITOR
 #include "MaterialExpressionIO.h"
 #include "Materials/MaterialExpression.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionDynamicParameter.generated.h"
+
+#define UE_API ENGINE_API
 
 struct FPropertyChangedEvent;
 
+#if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
 class UMaterialExpressionDynamicParameter : public UMaterialExpression
 {
@@ -38,15 +43,12 @@ class UMaterialExpressionDynamicParameter : public UMaterialExpression
 	uint32 ParameterIndex = 0;
 
 	//~ Begin UObject Interface
-#if WITH_EDITOR
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
-#endif // WITH_EDITOR
 
 	virtual void PostLoad() override;
 	//~ End UObject Interface
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
@@ -56,16 +58,13 @@ class UMaterialExpressionDynamicParameter : public UMaterialExpression
 	virtual int32 GetLabelPadding() override { return 8; }
 	virtual FText GetKeywords() const override { return FText::FromString(TEXT("dynamic")); }
 
-#endif
 	//~ End UMaterialExpression Interface
 
-#if WITH_EDITORONLY_DATA
 	/**
 	 * Iterate through all of the expression nodes until we find another 
 	 * dynamic parameter we can copy the properties from
 	 */
-	ENGINE_API void UpdateDynamicParameterProperties();
-#endif // WITH_EDITORONLY_DATA
+	UE_API void UpdateDynamicParameterProperties();
 
 	/**
 	 * Copy the properties from the specified dynamic parameter
@@ -75,6 +74,9 @@ class UMaterialExpressionDynamicParameter : public UMaterialExpression
 	 */
 	bool CopyDynamicParameterProperties(const UMaterialExpressionDynamicParameter* FromParam);
 };
+#endif // WITH_EDITOR
+
+#undef UE_API
 
 
 

@@ -5,20 +5,22 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
+#if WITH_EDITOR
 #include "Materials/MaterialExpressionExternalCodeBase.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionCloudLayer.generated.h"
 
+#if WITH_EDITOR
 UCLASS()
 class UMaterialExpressionCloudSampleAttribute : public UMaterialExpressionExternalCodeBase
 {
 	GENERATED_UCLASS_BODY()
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual void GetExpressionToolTip(TArray<FString>& OutToolTip) override;
-#endif
 	//~ End UMaterialExpression Interface
 };
+#endif // WITH_EDITOR
 
 

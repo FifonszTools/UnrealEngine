@@ -5,17 +5,19 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
+#if WITH_EDITOR
 #include "Materials/MaterialExpressionTextureSampleParameter.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionTextureSampleParameterVolume.generated.h"
 
 class UTexture;
 
+#if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
 class UMaterialExpressionTextureSampleParameterVolume : public UMaterialExpressionTextureSampleParameter
 {
 	GENERATED_UCLASS_BODY()
 
-#if WITH_EDITOR
 	//~ Begin UMaterialExpression Interface
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual void Build(FMaterialEmitter& Emitter) override;
@@ -30,5 +32,5 @@ class UMaterialExpressionTextureSampleParameterVolume : public UMaterialExpressi
 	//~ Begin UMaterialExpressionTextureBase Interface
 	virtual bool IsAllowedTextureAsset(const FAssetData& AssetData) const override;
 	//~ End UMaterialExpressionTextureBase Interface
-#endif // WITH_EDITOR
 };
+#endif // WITH_EDITOR

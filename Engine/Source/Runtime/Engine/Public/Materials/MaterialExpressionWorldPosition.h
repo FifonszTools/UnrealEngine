@@ -6,7 +6,9 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
+#if WITH_EDITOR
 #include "Materials/MaterialExpression.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionWorldPosition.generated.h"
 
 /** Specifies which shader generated offsets should included in the world position (displacement/WPO etc.) */
@@ -28,6 +30,7 @@ enum EWorldPositionIncludedOffsets : int
 	WPT_MAX
 };
 
+#if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
 class UMaterialExpressionWorldPosition : public UMaterialExpression
 {
@@ -37,14 +40,13 @@ class UMaterialExpressionWorldPosition : public UMaterialExpression
 	TEnumAsByte<EWorldPositionIncludedOffsets> WorldPositionShaderOffset = WPT_Default;
 	
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual FText GetKeywords() const override {return FText::FromString(TEXT("position"));}
-#endif
 	//~ End UMaterialExpression Interface
 };
+#endif // WITH_EDITOR
 
 
 

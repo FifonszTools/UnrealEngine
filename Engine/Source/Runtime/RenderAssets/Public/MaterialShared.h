@@ -3352,13 +3352,13 @@ public:
 	inline bool IsOwnerBeginDestroyed() const { return false; }
 #endif
 
-#if WITH_EDITORONLY_DATA
+#if WITH_EDITOR
 	/* Gather any UMaterialExpressionCustomOutput expressions they can be compiled in turn */
 	virtual void GatherCustomOutputExpressions(TArray<class UMaterialExpressionCustomOutput*>& OutCustomOutputs) const {}
 
 	/* Gather any UMaterialExpressionCustomOutput expressions in the material and referenced function calls */
 	virtual void GatherExpressionsForCustomInterpolators(TArray<class UMaterialExpression*>& OutExpressions) const {}
-#endif // WITH_EDITORONLY_DATA
+#endif // WITH_EDITOR
 
 #if WITH_ODSC
 	uint8 GetODSCMetaData() const { return ODSCMetaData.load(std::memory_order_relaxed); };
@@ -3924,11 +3924,11 @@ protected:
 	UE_API virtual int32 CompileCustomAttribute(const FGuid& AttributeID, FMaterialCompiler* Compiler) const override;
 #endif // WITH_EDITOR
 
-#if WITH_EDITORONLY_DATA
+#if WITH_EDITOR
 	/* Gives the material a chance to compile any custom output nodes it has added */
 	UE_API virtual void GatherCustomOutputExpressions(TArray<class UMaterialExpressionCustomOutput*>& OutCustomOutputs) const override;
 	UE_API virtual void GatherExpressionsForCustomInterpolators(TArray<class UMaterialExpression*>& OutExpressions) const override;
-#endif // WITH_EDITORONLY_DATA
+#endif // WITH_EDITOR
 
 	UE_API virtual bool HasVertexPositionOffsetConnected() const override;
 	UE_API virtual bool HasPixelDepthOffsetConnected() const override;

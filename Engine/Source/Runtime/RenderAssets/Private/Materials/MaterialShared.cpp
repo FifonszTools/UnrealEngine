@@ -3280,41 +3280,31 @@ int32 UMaterialInterface::CompileProperty(FMaterialCompiler* Compiler, EMaterial
 {
 	return UE::Materials::GetMaterialBuildHost().MaterialInterface_CompileProperty(*this, Compiler, Property, ForceCastFlags);
 }
-#endif // WITH_EDITOR
 
 void UMaterialInterface::AnalyzeMaterialProperty(EMaterialProperty InProperty, int32& OutNumTextureCoordinates, bool& bOutRequiresVertexData)
 {
-#if WITH_EDITORONLY_DATA
 	FMaterialAnalysisResult Result;
 	AnalyzeMaterialPropertyEx(InProperty, Result);
 
 	OutNumTextureCoordinates = Result.TextureCoordinates.FindLast(true) + 1;
 	bOutRequiresVertexData = Result.bRequiresVertexData;
-#endif
 }
 
 void UMaterialInterface::AnalyzeMaterialPropertyEx(EMaterialProperty InProperty, FMaterialAnalysisResult& OutResult)
 {
-#if WITH_EDITORONLY_DATA
 	UE::Materials::GetMaterialBuildHost().MaterialInterface_AnalyzeMaterialPropertyEx(*this, InProperty, OutResult);
-#endif
 }
 
 void UMaterialInterface::AnalyzeMaterialCustomOutput(UMaterialExpressionCustomOutput* InCustomOutput, int32 InOutputIndex, FMaterialAnalysisResult& OutResult)
 {
-#if WITH_EDITORONLY_DATA
 	UE::Materials::GetMaterialBuildHost().MaterialInterface_AnalyzeMaterialCustomOutput(*this, InCustomOutput, InOutputIndex, OutResult);
-#endif
 }
 
 void UMaterialInterface::AnalyzeMaterialCompilationInCallback(TFunctionRef<void (FMaterialCompiler*)> InCompilationCallback, FMaterialAnalysisResult& OutResult)
 {
-#if WITH_EDITORONLY_DATA
 	UE::Materials::GetMaterialBuildHost().MaterialInterface_AnalyzeMaterialCompilationInCallback(*this, InCompilationCallback, OutResult);
-#endif
 }
 
-#if WITH_EDITOR
 void UMaterialInterface::AnalyzeMaterialTranslationOutput(FMaterialResource* MaterialResource, EShaderPlatform ShaderPlatform, FMaterialAnalysisResult& OutResult)
 {
 	UMaterialInterface::AnalyzeMaterialTranslationOutput(MaterialResource, ShaderPlatform, false, OutResult);

@@ -5,15 +5,17 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
+#if WITH_EDITOR
 #include "Materials/MaterialExpression.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionPreSkinnedLocalBounds.generated.h"
 
+#if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories = Object)
 class UMaterialExpressionPreSkinnedLocalBounds : public UMaterialExpression
 {
 	GENERATED_UCLASS_BODY()
 
-#if WITH_EDITOR
 	//~ Begin UMaterialExpression Interface
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
@@ -22,8 +24,6 @@ class UMaterialExpressionPreSkinnedLocalBounds : public UMaterialExpression
 	virtual void GetExpressionToolTip(TArray<FString>& OutToolTip) override;
 	//~ End UMaterialExpression Interface
 
-#if WITH_EDITORONLY_DATA
 	TArray<FString> OutputToolTips;
-#endif
-#endif
 };
+#endif // WITH_EDITOR

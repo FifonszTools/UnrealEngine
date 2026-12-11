@@ -5,18 +5,19 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
+#if WITH_EDITOR
 #include "Materials/MaterialExpressionExternalCodeBase.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionVolumetricAdvancedMaterialInput.generated.h"
 
+#if WITH_EDITOR
 UCLASS()
 class UMaterialExpressionVolumetricAdvancedMaterialInput : public UMaterialExpressionExternalCodeBase
 {
 	GENERATED_UCLASS_BODY()
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
-#endif
 	//~ End UMaterialExpression Interface
 };
 
@@ -28,10 +29,9 @@ class UDEPRECATED_MaterialExpressionVolumetricCloudEmptySpaceSkippingInput : pub
 
 public:
 
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override { }
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override { return INDEX_NONE; }
-#endif
 };
+#endif // WITH_EDITOR
 
 

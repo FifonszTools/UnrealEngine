@@ -224,9 +224,6 @@ static struct FDefaultMaterialBuildHost final : IMaterialBuildHost
 		OutConstructClasses.Add(FTopLevelAssetPath(UMaterialInterfaceEditorOnlyData::StaticClass()));
 	}
 
-	virtual void FMaterialResource_GatherCustomOutputExpressions(const FMaterialResource&, TArray<UMaterialExpressionCustomOutput*>&) override {}
-	virtual void FMaterialResource_GatherExpressionsForCustomInterpolators(const FMaterialResource&, TArray<UMaterialExpression*>&) override {}
-
 	virtual void Material_SerializeEditorOnly(UMaterial& Material, FArchive& Ar) override
 	{
 		// Only legacy loading of old MD_Volume materials needs the build host; modern saves and CDO DeclareCustomVersions serialize nothing here.
@@ -248,10 +245,6 @@ static struct FDefaultMaterialBuildHost final : IMaterialBuildHost
 	}
 	virtual void MaterialInstance_ClearFinalStash(UMaterialInstance&) override {}
 
-	virtual void MaterialInterface_AnalyzeMaterialCompilationInCallback(UMaterialInterface&, TFunctionRef<void(FMaterialCompiler*)>, FMaterialAnalysisResult&) override {}
-	virtual void MaterialInterface_AnalyzeMaterialCustomOutput(UMaterialInterface&, UMaterialExpressionCustomOutput*, int32, FMaterialAnalysisResult&) override {}
-	virtual void MaterialInterface_AnalyzeMaterialPropertyEx(UMaterialInterface&, EMaterialProperty, FMaterialAnalysisResult&) override {}
-
 	virtual const UClass* GetMaterialFunctionEditorOnlyDataClass() override { return UMaterialFunctionInterfaceEditorOnlyData::StaticClass(); }
 	virtual UMaterialFunctionEditorOnlyData* CastToMaterialFunctionEditorOnlyData(UMaterialFunctionInterfaceEditorOnlyData*) override { return nullptr; }
 	virtual void MaterialFunction_PreSaveEditorOnly(UMaterialFunction&) override {}
@@ -263,6 +256,13 @@ static struct FDefaultMaterialBuildHost final : IMaterialBuildHost
 #endif // WITH_EDITORONLY_DATA
 
 #if WITH_EDITOR
+	virtual void FMaterialResource_GatherCustomOutputExpressions(const FMaterialResource&, TArray<UMaterialExpressionCustomOutput*>&) override {}
+	virtual void FMaterialResource_GatherExpressionsForCustomInterpolators(const FMaterialResource&, TArray<UMaterialExpression*>&) override {}
+
+	virtual void MaterialInterface_AnalyzeMaterialCompilationInCallback(UMaterialInterface&, TFunctionRef<void(FMaterialCompiler*)>, FMaterialAnalysisResult&) override {}
+	virtual void MaterialInterface_AnalyzeMaterialCustomOutput(UMaterialInterface&, UMaterialExpressionCustomOutput*, int32, FMaterialAnalysisResult&) override {}
+	virtual void MaterialInterface_AnalyzeMaterialPropertyEx(UMaterialInterface&, EMaterialProperty, FMaterialAnalysisResult&) override {}
+
 	virtual void MaterialExpression_ReorderMaterialAttributeInputs(UMaterialExpression&, const FPackageFileVersion&, int32, int32) override {}
 
 	virtual void AnalyzeMaterialCachedExpressionData(FMaterialCachedExpressionData&, UMaterial&, const FMaterialLayersFunctions*) override {}

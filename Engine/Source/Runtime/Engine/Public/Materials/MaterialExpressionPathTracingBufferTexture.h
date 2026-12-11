@@ -5,7 +5,9 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
+#if WITH_EDITOR
 #include "Materials/MaterialExpression.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionPathTracingBufferTexture.generated.h"
 
 UENUM()
@@ -26,6 +28,7 @@ enum EPathTracingBufferTextureId : int
 	PTBT_Variance UMETA(DisplayName = "Variance (Path Tracing)"),
 };
 
+#if WITH_EDITOR
 /** Path tracing buffer is only accessable in postprocess material. */
 UCLASS(collapsecategories, hidecategories = Object)
 class UMaterialExpressionPathTracingBufferTexture : public UMaterialExpression
@@ -41,10 +44,9 @@ class UMaterialExpressionPathTracingBufferTexture : public UMaterialExpression
 	TEnumAsByte<EPathTracingBufferTextureId> PathTracingBufferTextureId;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
-#endif
 	//~ End UMaterialExpression Interface
 };
+#endif // WITH_EDITOR

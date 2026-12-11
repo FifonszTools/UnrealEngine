@@ -260,7 +260,7 @@ static bool ShouldCaptureMaterialInsights(EShaderPlatform ShaderPlatform)
 namespace UE::Materials::Private
 {
 
-#if WITH_EDITORONLY_DATA
+#if WITH_EDITOR
 void MaterialInterface_AnalyzeMaterialPropertyExImpl(UMaterialInterface& Material, EMaterialProperty InProperty, FMaterialAnalysisResult& OutResult)
 {
 	Material.AnalyzeMaterialCompilationInCallback([InProperty, &Material](FMaterialCompiler* Compiler)
@@ -332,9 +332,7 @@ void MaterialInterface_AnalyzeMaterialCompilationInCallbackImpl(UMaterialInterfa
 	OutResult.EstimatedNumTextureSamplesVS = TempOutput.EstimatedNumTextureSamplesVS;
 	OutResult.EstimatedNumTextureSamplesPS = TempOutput.EstimatedNumTextureSamplesPS;
 }
-#endif // WITH_EDITORONLY_DATA
 
-#if WITH_EDITOR
 
 struct FMaterialSharedBuildAccess
 {

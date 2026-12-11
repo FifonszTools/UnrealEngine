@@ -3,9 +3,12 @@
 
 #pragma once
 
+#if WITH_EDITOR
 #include "Materials/MaterialExpression.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionRecordTextureStreamingInfo.generated.h"
 
+#if WITH_EDITOR
 /** Adds functionality to record the material UV scales for use by the automatic texture streaming system. */
 UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
 class UMaterialExpressionRecordTextureStreamingInfo : public UMaterialExpression
@@ -20,7 +23,6 @@ class UMaterialExpressionRecordTextureStreamingInfo : public UMaterialExpression
 	UPROPERTY(meta = (RequiredInput = "true"))
 	FExpressionInput Coordinates;
 
-#if WITH_EDITOR
 	virtual FExpressionInput* GetInput(int32 InputIndex) override;
 	virtual EMaterialValueType GetInputValueType(int32 InputIndex) override;
 	virtual EMaterialValueType GetOutputValueType(int32 OutputIndex) override;
@@ -28,5 +30,5 @@ class UMaterialExpressionRecordTextureStreamingInfo : public UMaterialExpression
 	virtual void GetExpressionToolTip(TArray<FString>& OutToolTip) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void Build(FMaterialEmitter& Em) override;
-#endif // WITH_EDITOR
 };
+#endif // WITH_EDITOR

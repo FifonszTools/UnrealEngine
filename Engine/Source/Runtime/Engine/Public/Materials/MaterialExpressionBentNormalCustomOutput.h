@@ -6,11 +6,14 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
-#include "MaterialExpressionIO.h"
 #include "MaterialValueType.h"
+#if WITH_EDITOR
+#include "MaterialExpressionIO.h"
 #include "Materials/MaterialExpressionCustomOutput.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionBentNormalCustomOutput.generated.h"
 
+#if WITH_EDITOR
 UCLASS()
 class UMaterialExpressionBentNormalCustomOutput : public UMaterialExpressionCustomOutput
 {
@@ -19,17 +22,16 @@ class UMaterialExpressionBentNormalCustomOutput : public UMaterialExpressionCust
 	UPROPERTY(meta = (RequiredInput = "true"))
 	FExpressionInput Input;
 
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual EMaterialValueType GetInputValueType(int32 InputIndex) override { return MCT_Float3; }
 	virtual FExpressionInput* GetInput(int32 InputIndex) override;
-#endif
 	virtual int32 GetNumOutputs() const override { return 1; }
 	virtual FString GetFunctionName() const override { return TEXT("GetBentNormal"); }
 	virtual FString GetDisplayName() const override { return TEXT("BentNormal"); }
 };
+#endif // WITH_EDITOR
 
 
 

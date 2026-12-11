@@ -112,6 +112,7 @@ struct FMaterialExpressionOperatorInput
 	}
 };
  
+#if WITH_EDITOR
 UCLASS(MinimalAPI, meta=(NewMaterialTranslator))
 class UMaterialExpressionOperator : public UMaterialExpression
 {
@@ -135,7 +136,6 @@ public:
 	UMaterialExpressionOperator(const FObjectInitializer& ObjectInitializer);
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void AddInputPin();	
 	virtual bool CanDeletePin(EEdGraphPinDirection PinDirection, int32 PinIndex) const override;
 	virtual void DeletePin(EEdGraphPinDirection PinDirection, int32 PinIndex) override;	
@@ -152,9 +152,9 @@ public:
 	virtual void PostLoad() override;
 
 	virtual void Build(FMaterialEmitter& Emitter) override;
-#endif // WITH_EDITOR
 	//~ End UMaterialExpression Interface
 };
+#endif // WITH_EDITOR
 
 
 

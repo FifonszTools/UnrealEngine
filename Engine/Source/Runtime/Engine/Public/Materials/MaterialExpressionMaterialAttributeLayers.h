@@ -10,6 +10,8 @@
 #include "Materials/MaterialLayersFunctions.h"
 #include "MaterialExpressionMaterialAttributeLayers.generated.h"
 
+#define UE_API ENGINE_API
+
 class FMaterialCompiler;
 class UMaterialAggregate;
 class UMaterialFunctionInterface;
@@ -55,14 +57,14 @@ class UMaterialExpressionMaterialAttributeLayers : public UMaterialExpression
 	TObjectPtr<UMaterialAggregate> ReadOnlyAggregate;
 
 #if WITH_EDITOR
-	ENGINE_API UE::MaterialLayers::FLayerSignature GetSignature() const;
+	UE_API UE::MaterialLayers::FLayerSignature GetSignature() const;
 	/** True when the ReadOnly pin is declared and connected. A connection left on a pin whose aggregate was cleared does not count. */
 	bool IsReadOnlyInputActive() const;
 	/**
 	 * The first layers node among the top-level expressions of InMaterial's base material, or null. Material functions are not searched.
 	 * Callers treat null as "no constraint" on the layer and blend functions.
 	 */
-	ENGINE_API static UMaterialExpressionMaterialAttributeLayers* FindInMaterial(UMaterialInterface const* InMaterial);
+	UE_API static UMaterialExpressionMaterialAttributeLayers* FindInMaterial(UMaterialInterface const* InMaterial);
 #endif
 
 	const TArray<UMaterialFunctionInterface*>& GetLayers() const
@@ -128,7 +130,7 @@ class UMaterialExpressionMaterialAttributeLayers : public UMaterialExpression
 	//~ Begin UObject Interface
 
 #if WITH_EDITOR
-	ENGINE_API void OverrideLayerGraph(const FMaterialLayersFunctions* OverrideLayers);
+	UE_API void OverrideLayerGraph(const FMaterialLayersFunctions* OverrideLayers);
 
 	void RebuildLayerGraph(bool bReportErrors);
 #endif // WITH_EDITOR
@@ -199,6 +201,7 @@ struct FMaterialLayerInput : public FExpressionInput
 #endif
 };
 
+#if WITH_EDITOR
 /**
  * The experimental Layer Stack expression has been removed. This shell only exists so materials that still contain it
  * load with their layers, filter sets and connections intact, and fail translation with an error asking for a
@@ -219,13 +222,10 @@ public:
 	UPROPERTY(VisibleAnywhere, Category = AvailableFunctions)
 	TSet<TObjectPtr<UMaterialFunctionInterface>> AvailableBlends;
 
-#if WITH_EDITOR
 	/** Reported by both translators and shown as the node tooltip. */
 	static constexpr TCHAR const* RemovedError = TEXT("Layer Stack has been removed. Replace it with a Material Attribute Layers node.");
-#endif
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void Build(FMaterialEmitter& Em) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
@@ -235,6 +235,8 @@ public:
 	UE_DEPRECATED_OVERRIDE(5.5, "Use FExpressionInputIterator instead or GetInput() directly.")
 	virtual TArrayView<FExpressionInput*> GetInputsView() override;
 	virtual EMaterialValueType GetInputValueType(int32 InputIndex) override;
-#endif
 	//~ End UMaterialExpression Interface
 };
+#endif // WITH_EDITOR
+
+#undef UE_API

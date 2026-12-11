@@ -38,7 +38,7 @@
 #include "Runtime/RenderCore/Internal/ShaderCompilerDefinitions.h"
 #include "Runtime/Engine/Internal/MaterialCache/MaterialCacheAttribute.h"
 
-#if WITH_EDITORONLY_DATA
+#if WITH_EDITOR
 #include "MaterialCompiler.h"
 #include "Materials/MaterialExpressionSceneTexture.h"
 #include "Materials/MaterialExpressionUserSceneTexture.h"
@@ -68,7 +68,7 @@ namespace UE::DerivedData
 	class FRequestOwner;
 }
 
-#if WITH_EDITORONLY_DATA
+#if WITH_EDITOR
 
 enum EMaterialExpressionVisitResult
 {
@@ -960,9 +960,7 @@ protected:
 
 	void AllocateSlot(TBitArray<>& InBitArray, int32 InSlotIndex, int32 InSlotCount = 1) const;
 
-#if WITH_EDITOR
 	virtual int32 MaterialBakingWorldPosition() override;
-#endif
 
 	virtual int32 TextureCoordinate(uint32 CoordinateIndex, bool UnMirrorU, bool UnMirrorV) override;
 	virtual void SetPotentiallyManipulateTexCoords() override;
@@ -1534,4 +1532,4 @@ private:
 	FHLSLMaterialTranslator* Translator;
 };
 
-#endif // WITH_EDITORONLY_DATA
+#endif // WITH_EDITOR

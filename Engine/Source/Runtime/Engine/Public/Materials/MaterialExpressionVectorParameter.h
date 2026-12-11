@@ -5,11 +5,14 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
+#if WITH_EDITOR
 #include "Materials/MaterialExpressionParameter.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionVectorParameter.generated.h"
 
 struct FPropertyChangedEvent;
 
+#if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
 class UMaterialExpressionVectorParameter : public UMaterialExpressionParameter
 {
@@ -28,7 +31,6 @@ class UMaterialExpressionVectorParameter : public UMaterialExpressionParameter
 	FParameterChannelNames ChannelNames;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
@@ -60,10 +62,8 @@ class UMaterialExpressionVectorParameter : public UMaterialExpressionParameter
 		}
 		return false;
 	}
-#endif
 	//~ End UMaterialExpression Interface
 
-#if WITH_EDITOR
 	virtual bool SetParameterValue(FName InParameterName, FLinearColor InValue, EMaterialExpressionSetParameterValueFlags Flags = EMaterialExpressionSetParameterValueFlags::None);
 
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;	
@@ -72,16 +72,14 @@ class UMaterialExpressionVectorParameter : public UMaterialExpressionParameter
 
 	virtual void ValidateParameterName(const bool bAllowDuplicateName) override;
 	virtual bool HasClassAndNameCollision(UMaterialExpression* OtherExpression) const override;
-#endif
 
 	virtual bool IsUsedAsChannelMask() const {return false;}
 
-#if WITH_EDITOR
 	FParameterChannelNames GetVectorChannelNames() const
 	{
 		return ChannelNames;
 	}
-#endif
 };
+#endif // WITH_EDITOR
 
 

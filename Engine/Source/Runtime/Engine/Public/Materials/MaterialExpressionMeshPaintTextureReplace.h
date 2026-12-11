@@ -3,10 +3,12 @@
 
 #pragma once
 
+#if WITH_EDITOR
 #include "Materials/MaterialExpression.h"
-
+#endif // WITH_EDITOR
 #include "MaterialExpressionMeshPaintTextureReplace.generated.h"
 
+#if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories = Object, MinimalAPI)
 class UMaterialExpressionMeshPaintTextureReplace : public UMaterialExpression
 {
@@ -19,12 +21,11 @@ class UMaterialExpressionMeshPaintTextureReplace : public UMaterialExpression
 	FExpressionInput MeshPaintTexture;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual FBuildParams GetBuildParams() const override { return UMaterialExpression::GetBuildParams().EnableOnDemandInputRequest(); }
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual void GetExpressionToolTip(TArray<FString>& OutToolTip) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
-#endif
 	//~ End UMaterialExpression Interface
 };
+#endif // WITH_EDITOR

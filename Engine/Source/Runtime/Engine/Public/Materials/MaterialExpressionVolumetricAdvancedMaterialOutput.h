@@ -4,11 +4,14 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Materials/MaterialExpressionCustomOutput.h"
 #include "UObject/ObjectMacros.h"
 #include "Shader/ShaderTypes.h"
+#if WITH_EDITOR
+#include "Materials/MaterialExpressionCustomOutput.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionVolumetricAdvancedMaterialOutput.generated.h"
 
+#if WITH_EDITOR
 /** Material output expression for writing advanced volumetric material properties. */
 UCLASS(MinimalAPI, collapsecategories, hidecategories = Object)
 class UMaterialExpressionVolumetricAdvancedMaterialOutput : public UMaterialExpressionCustomOutput
@@ -93,7 +96,6 @@ class UMaterialExpressionVolumetricAdvancedMaterialOutput : public UMaterialExpr
 	bool bClampMultiScatteringContribution = true;
 
 public:
-#if WITH_EDITOR
 	//~ Begin UMaterialExpression Interface
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
@@ -102,8 +104,6 @@ public:
 
 	bool GetEvaluatePhaseOncePerSample() const;
 	uint32 GetMultiScatteringApproximationOctaveCount() const;
-
-#endif
 
 	//~ Begin UMaterialExpressionCustomOutput Interface
 	virtual int32 GetNumOutputs() const override;
@@ -122,10 +122,9 @@ public:
 
 	virtual int32 GetNumOutputs() const override { return 0; }
 
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override {}
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override { return INDEX_NONE; }
-#endif
 
 	virtual FString GetFunctionName() const override;
 };
+#endif // WITH_EDITOR

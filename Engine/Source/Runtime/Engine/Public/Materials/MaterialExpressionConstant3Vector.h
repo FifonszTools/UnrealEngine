@@ -6,9 +6,12 @@
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
 #include "MaterialValueType.h"
+#if WITH_EDITOR
 #include "Materials/MaterialExpression.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionConstant3Vector.generated.h"
 
+#if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
 class UMaterialExpressionConstant3Vector
 	: public UMaterialExpression
@@ -21,11 +24,10 @@ class UMaterialExpressionConstant3Vector
 public:
 
 	//~ UMaterialExpression interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual FString GetDescription() const override;
 	virtual EMaterialValueType GetOutputValueType(int32 OutputIndex) override {return MCT_Float3;}
-#endif // WITH_EDITOR
 };
+#endif // WITH_EDITOR

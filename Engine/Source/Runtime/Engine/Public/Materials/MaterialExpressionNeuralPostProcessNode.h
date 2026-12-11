@@ -10,7 +10,9 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
+#if WITH_EDITOR
 #include "Materials/MaterialExpressionCustomOutput.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionNeuralPostProcessNode.generated.h"
 
 struct FPropertyChangedEvent;
@@ -27,6 +29,7 @@ enum ENeuralIndexType : int
 
 };
 
+#if WITH_EDITOR
 UCLASS(MinimalAPI, collapsecategories, hidecategories=Object)
 class UMaterialExpressionNeuralNetworkInput : public UMaterialExpressionCustomOutput 
 {
@@ -54,13 +57,10 @@ class UMaterialExpressionNeuralNetworkInput : public UMaterialExpressionCustomOu
 	UPROPERTY(EditAnywhere, CateGory = "Default", meta = (DisplayName = "Index Type"))
 	TEnumAsByte<ENeuralIndexType> NeuralIndexType;
 	
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Em) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual EMaterialValueType GetInputValueType(int32 InputIndex) override;
-
-#endif // WITH_EDITOR
 
 	//~ Begin UMaterialExpressionCustomOutput Interface
 	virtual int32 GetNumOutputs() const override;
@@ -89,14 +89,12 @@ class UMaterialExpressionNeuralNetworkOutput : public UMaterialExpression
 	UPROPERTY(EditAnywhere, Category = "Default", meta = (DisplayName = "Index Type"))
 	TEnumAsByte<ENeuralIndexType> NeuralIndexType;
 
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Em) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual EMaterialValueType GetInputValueType(int32 InputIndex) override;
 
-#endif // WITH_EDITOR
-
 };
+#endif // WITH_EDITOR
 
 

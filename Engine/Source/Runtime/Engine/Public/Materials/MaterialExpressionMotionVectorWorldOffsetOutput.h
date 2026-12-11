@@ -5,9 +5,12 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
+#if WITH_EDITOR
 #include "Materials/MaterialExpressionCustomOutput.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionMotionVectorWorldOffsetOutput.generated.h"
 
+#if WITH_EDITOR
 /** Material output expression for generating a per-pixel motion vector offset that will be added to the existing motion vector. */
 UCLASS(collapsecategories, hidecategories=Object, Experimental, meta = (DisplayName = "Motion Vector World Offset (Per-Pixel)"), MinimalAPI)
 class UMaterialExpressionMotionVectorWorldOffsetOutput : public UMaterialExpressionCustomOutput
@@ -24,14 +27,12 @@ class UMaterialExpressionMotionVectorWorldOffsetOutput : public UMaterialExpress
 	FExpressionInput Input;
 
 public:
-#if WITH_EDITOR
 	//~ Begin UMaterialExpression Interface
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual EMaterialValueType GetInputValueType(int32 InputIndex) override;
 	//~ End UMaterialExpression Interface
-#endif
 
 	//~ Begin UMaterialExpressionCustomOutput Interface
 	virtual int32 GetNumOutputs() const override;
@@ -39,3 +40,4 @@ public:
 	virtual FString GetDisplayName() const override;
 	//~ End UMaterialExpressionCustomOutput Interface
 };
+#endif // WITH_EDITOR

@@ -5,16 +5,18 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
+#if WITH_EDITOR
 #include "Materials/MaterialExpression.h"
 #include "Materials/MaterialExpressionExternalCodeBase.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionObjectLocalBounds.generated.h"
 
+#if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories = Object)
 class UMaterialExpressionObjectLocalBounds : public UMaterialExpressionExternalCodeBase
 {
 	GENERATED_UCLASS_BODY()
 
-#if WITH_EDITOR
 	//~ Begin UMaterialExpression Interface
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
@@ -23,8 +25,6 @@ class UMaterialExpressionObjectLocalBounds : public UMaterialExpressionExternalC
 
 	//~ End UMaterialExpression Interface
 
-#if WITH_EDITORONLY_DATA
 	TArray<FString> OutputToolTips;
-#endif
-#endif
 };
+#endif // WITH_EDITOR

@@ -5,9 +5,14 @@
 
 #include "CoreMinimal.h"
 #include "Engine/EngineTypes.h"
+#if WITH_EDITOR
 #include "Materials/MaterialExpression.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionShadingModel.generated.h"
 
+#define UE_API ENGINE_API
+
+#if WITH_EDITOR
 class FMaterialCompiler;
 
 /**
@@ -19,7 +24,7 @@ class FMaterialCompiler;
  * @param Alpha					Bland factor [0..1]
  * @return						Index to a new code chunk
  */
-ENGINE_API extern int32 CompileShadingModelBlendFunction(FMaterialCompiler* Compiler, int32 A, int32 B, int32 Alpha);
+UE_API extern int32 CompileShadingModelBlendFunction(FMaterialCompiler* Compiler, int32 A, int32 B, int32 Alpha);
 
 UCLASS(collapsecategories, hidecategories = Object, MinimalAPI)
 class UMaterialExpressionShadingModel : public UMaterialExpression
@@ -27,15 +32,16 @@ class UMaterialExpressionShadingModel : public UMaterialExpression
 	GENERATED_UCLASS_BODY()
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual int32 CompilePreview(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual EMaterialValueType GetOutputValueType(int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
-#endif
 public:
 	UPROPERTY(EditAnywhere, Category=ShadingModel,  meta=(ValidEnumValues="MSM_DefaultLit, MSM_Subsurface, MSM_PreintegratedSkin, MSM_ClearCoat, MSM_SubsurfaceProfile, MSM_TwoSidedFoliage, MSM_Hair, MSM_Cloth, MSM_Eye", ShowAsInputPin = "Primary"))
 	TEnumAsByte<enum EMaterialShadingModel> ShadingModel = MSM_DefaultLit;
 	//~ End UMaterialExpression Interface
 };
+#endif // WITH_EDITOR
+
+#undef UE_API

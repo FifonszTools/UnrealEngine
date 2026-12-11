@@ -35,6 +35,7 @@ struct FSwitchCustomInput
 	FExpressionInput Input;
 };
 
+#if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
 class UMaterialExpressionSwitch : public UMaterialExpression
 {
@@ -61,15 +62,12 @@ class UMaterialExpressionSwitch : public UMaterialExpression
 	TArray<struct FSwitchCustomInput> Inputs;
 
 	//~ Begin UObject Interface.
-#if WITH_EDITOR
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 	void RebuildOutputs();
-#endif // WITH_EDITOR
 	virtual void Serialize(FStructuredArchive::FRecord Record) override;
 	//~ End UObject Interface.
 	
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual FBuildParams GetBuildParams() const override { return UMaterialExpression::GetBuildParams().EnableOnDemandInputRequest(); }
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
@@ -81,9 +79,9 @@ class UMaterialExpressionSwitch : public UMaterialExpression
 	virtual FName GetInputName(int32 InputIndex) const override;
 	virtual EMaterialValueType GetInputValueType(int32 InputIndex) override {return MCT_Unknown;}
 
-#endif // WITH_EDITOR
 	//~ End UMaterialExpression Interface
 };
+#endif // WITH_EDITOR
 
 
 

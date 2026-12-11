@@ -4,10 +4,13 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Materials/MaterialExpressionCustomOutput.h"
 #include "UObject/ObjectMacros.h"
+#if WITH_EDITOR
+#include "Materials/MaterialExpressionCustomOutput.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionFirstPersonOutput.generated.h"
 
+#if WITH_EDITOR
 /** Material output expression for writing first person rendering properties. */
 UCLASS(MinimalAPI, collapsecategories, hidecategories = Object)
 class UMaterialExpressionFirstPersonOutput : public UMaterialExpressionCustomOutput
@@ -23,22 +26,19 @@ class UMaterialExpressionFirstPersonOutput : public UMaterialExpressionCustomOut
 	float ConstFirstPersonInterpolationAlpha = 1.0f;
 
 public:
-#if WITH_EDITOR
 	//~ Begin UMaterialExpression Interface
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 
 	//~ End UMaterialExpression Interface
-#endif
 
 	//~ Begin UMaterialExpressionCustomOutput Interface
 	virtual int32 GetNumOutputs() const override;
 	virtual FString GetFunctionName() const override;
 	virtual FString GetDisplayName() const override;
-#if WITH_EDITOR
 	virtual bool NeedsPreviousFrameEvaluation() override { return true; }
 	virtual EShaderFrequency GetShaderFrequency(uint32 OutputIndex) override { return SF_Vertex; }
-#endif
 	//~ End UMaterialExpressionCustomOutput Interface
 };
+#endif // WITH_EDITOR

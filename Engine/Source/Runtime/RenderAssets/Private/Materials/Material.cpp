@@ -165,9 +165,7 @@ int32 FMaterialResource::CompileCustomAttribute(const FGuid& AttributeID, FMater
 {
 	return UE::Materials::GetMaterialBuildHost().FMaterialResource_CompileCustomAttribute(*this, AttributeID, Compiler);
 }
-#endif // WITH_EDITOR
 
-#if WITH_EDITORONLY_DATA
 void FMaterialResource::GatherCustomOutputExpressions(TArray<UMaterialExpressionCustomOutput*>& OutCustomOutputs) const
 {
 	UE::Materials::GetMaterialBuildHost().FMaterialResource_GatherCustomOutputExpressions(*this, OutCustomOutputs);
@@ -177,9 +175,7 @@ void FMaterialResource::GatherExpressionsForCustomInterpolators(TArray<UMaterial
 {
 	UE::Materials::GetMaterialBuildHost().FMaterialResource_GatherExpressionsForCustomInterpolators(*this, OutExpressions);
 }
-#endif // WITH_EDITORONLY_DATA
 
-#if WITH_EDITOR
 void FMaterialResource::BeginAllowCachingStaticParameterValues()
 {
 	if (MaterialInstance)

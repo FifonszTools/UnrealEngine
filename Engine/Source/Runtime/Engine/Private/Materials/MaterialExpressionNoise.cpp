@@ -17,6 +17,7 @@
 #define LOCTEXT_NAMESPACE "MaterialExpressionNoise"
 
 
+#if WITH_EDITOR
 ///////////////////////////////////////////////////////////////////////////////
 // UMaterialExpressionNoise
 ///////////////////////////////////////////////////////////////////////////////
@@ -45,13 +46,10 @@ UMaterialExpressionNoise::UMaterialExpressionNoise(const FObjectInitializer& Obj
 	bTiling = false;
 	RepeatSize = 512;
 
-#if WITH_EDITORONLY_DATA
 	MenuCategories.Add(ConstructorStatics.NAME_Utility);
-#endif
 
 }
 
-#if WITH_EDITOR
 bool UMaterialExpressionNoise::CanEditChange(const FProperty* InProperty) const
 {
 	bool bIsEditable = Super::CanEditChange(InProperty);
@@ -140,7 +138,6 @@ void UMaterialExpressionNoise::GetCaption(TArray<FString>& OutCaptions) const
 	OutCaptions.Add(NFEnum->GetDisplayNameTextByValue(NoiseFunction).ToString());
 	OutCaptions.Add(TEXT("Noise"));
 }
-#endif // WITH_EDITOR
 
 
 
@@ -166,12 +163,9 @@ UMaterialExpressionVectorNoise::UMaterialExpressionVectorNoise(const FObjectInit
 	bTiling = false;
 	TileSize = 300;
 
-#if WITH_EDITORONLY_DATA
 	MenuCategories.Add(ConstructorStatics.NAME_Utility);
-#endif
 }
 
-#if WITH_EDITOR
 bool UMaterialExpressionVectorNoise::CanEditChange(const FProperty* InProperty) const
 {
 	bool bIsEditable = Super::CanEditChange(InProperty);
@@ -242,7 +236,6 @@ void UMaterialExpressionVectorNoise::GetCaption(TArray<FString>& OutCaptions) co
 	OutCaptions.Add(VNFEnum->GetDisplayNameTextByValue(NoiseFunction).ToString());
 	OutCaptions.Add(TEXT("Vector Noise"));
 }
-#endif // WITH_EDITOR
 
 
 
@@ -263,12 +256,8 @@ UMaterialExpressionScalarBlueNoise::UMaterialExpressionScalarBlueNoise(const FOb
 	};
 	static FConstructorStatics ConstructorStatics;
 
-#if WITH_EDITORONLY_DATA
 	MenuCategories.Add(ConstructorStatics.NAME_Utility);
-#endif
 }
-
-#if WITH_EDITOR
 
 EMaterialValueType UMaterialExpressionScalarBlueNoise::GetOutputValueType(int32 OutputIndex) 
 {

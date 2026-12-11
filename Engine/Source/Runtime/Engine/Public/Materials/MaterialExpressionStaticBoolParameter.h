@@ -7,9 +7,12 @@
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
 #include "MaterialValueType.h"
+#if WITH_EDITOR
 #include "Materials/MaterialExpressionParameter.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionStaticBoolParameter.generated.h"
 
+#if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
 class UMaterialExpressionStaticBoolParameter : public UMaterialExpressionParameter
 {
@@ -32,7 +35,6 @@ class UMaterialExpressionStaticBoolParameter : public UMaterialExpressionParamet
 
 public:
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual int32 CompilePreview(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
@@ -61,13 +63,11 @@ public:
 		}
 		return false;
 	}
-#endif
 	//~ End UMaterialExpression Interface
 
-#if WITH_EDITOR
 	bool SetParameterValue(FName InParameterName, bool OutValue, FGuid InExpressionGuid, EMaterialExpressionSetParameterValueFlags Flags = EMaterialExpressionSetParameterValueFlags::None);
-#endif
 };
+#endif // WITH_EDITOR
 
 
 

@@ -129,9 +129,6 @@ public:
 	virtual UMaterialEditorOnlyData* CastToMaterialEditorOnlyData(UObject* Object) = 0;
 	virtual void DeclareMaterialConstructClasses(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass) = 0;
 
-	virtual void FMaterialResource_GatherCustomOutputExpressions(const FMaterialResource& Resource, TArray<UMaterialExpressionCustomOutput*>& OutCustomOutputs) = 0;
-	virtual void FMaterialResource_GatherExpressionsForCustomInterpolators(const FMaterialResource& Resource, TArray<UMaterialExpression*>& OutExpressions) = 0;
-
 	virtual void Material_SerializeEditorOnly(UMaterial& Material, FArchive& Ar) = 0;
 	virtual void Material_PostLoadEditorOnlyPre(UMaterial& Material) = 0;
 	virtual void Material_PostLoadEditorOnlyExpressions(UMaterial& Material) = 0;
@@ -145,10 +142,6 @@ public:
 	virtual void MaterialInstance_SerializeLegacyOverrideFlag(UMaterialInstance& Instance, FArchive& Ar) = 0;
 	virtual void MaterialInstance_ClearFinalStash(UMaterialInstance& Instance) = 0;
 
-	virtual void MaterialInterface_AnalyzeMaterialCompilationInCallback(UMaterialInterface& Material, TFunctionRef<void(FMaterialCompiler*)> InCompilationCallback, FMaterialAnalysisResult& OutResult) = 0;
-	virtual void MaterialInterface_AnalyzeMaterialCustomOutput(UMaterialInterface& Material, UMaterialExpressionCustomOutput* InCustomOutput, int32 InOutputIndex, FMaterialAnalysisResult& OutResult) = 0;
-	virtual void MaterialInterface_AnalyzeMaterialPropertyEx(UMaterialInterface& Material, EMaterialProperty InProperty, FMaterialAnalysisResult& OutResult) = 0;
-
 	// UMaterialFunction editor-only data; its expressions are Engine types.
 	virtual const UClass* GetMaterialFunctionEditorOnlyDataClass() = 0;
 	virtual UMaterialFunctionEditorOnlyData* CastToMaterialFunctionEditorOnlyData(UMaterialFunctionInterfaceEditorOnlyData* Object) = 0;
@@ -161,6 +154,13 @@ public:
 #endif // WITH_EDITORONLY_DATA
 
 #if WITH_EDITOR
+	virtual void FMaterialResource_GatherCustomOutputExpressions(const FMaterialResource& Resource, TArray<UMaterialExpressionCustomOutput*>& OutCustomOutputs) = 0;
+	virtual void FMaterialResource_GatherExpressionsForCustomInterpolators(const FMaterialResource& Resource, TArray<UMaterialExpression*>& OutExpressions) = 0;
+
+	virtual void MaterialInterface_AnalyzeMaterialCompilationInCallback(UMaterialInterface& Material, TFunctionRef<void(FMaterialCompiler*)> InCompilationCallback, FMaterialAnalysisResult& OutResult) = 0;
+	virtual void MaterialInterface_AnalyzeMaterialCustomOutput(UMaterialInterface& Material, UMaterialExpressionCustomOutput* InCustomOutput, int32 InOutputIndex, FMaterialAnalysisResult& OutResult) = 0;
+	virtual void MaterialInterface_AnalyzeMaterialPropertyEx(UMaterialInterface& Material, EMaterialProperty InProperty, FMaterialAnalysisResult& OutResult) = 0;
+
 	/**
 	 * Fixes up the connections of Expression's inputs to Break Material Attributes expressions in data saved before the
 	 * attribute order changed.

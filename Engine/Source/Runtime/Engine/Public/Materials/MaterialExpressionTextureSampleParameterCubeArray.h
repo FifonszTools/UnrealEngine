@@ -6,11 +6,14 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
+#if WITH_EDITOR
 #include "Materials/MaterialExpressionTextureSampleParameter.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionTextureSampleParameterCubeArray.generated.h"
 
 class UTexture;
 
+#if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories = Object, MinimalAPI)
 class UMaterialExpressionTextureSampleParameterCubeArray : public UMaterialExpressionTextureSampleParameter
 {
@@ -18,23 +21,18 @@ class UMaterialExpressionTextureSampleParameterCubeArray : public UMaterialExpre
 
 public:
 
-#if WITH_EDITOR
 	//~ Begin UMaterialExpression Interface
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	//~ End UMaterialExpression Interface
-#endif // WITH_EDITOR
 
 	//~ Begin UMaterialExpressionTextureSampleParameter Interface
-#if WITH_EDITOR
 	virtual bool TextureIsValid(UTexture* InTexture, FString& OutMessage) override;
-#endif // WITH_EDITOR
 	virtual const TCHAR* GetRequirements();
 	//~ End UMaterialExpressionTextureSampleParameter Interface
 
-#if WITH_EDITOR
 	//~ Begin UMaterialExpressionTextureBase Interface
 	virtual bool IsAllowedTextureAsset(const FAssetData& AssetData) const override;
 	//~ End UMaterialExpressionTextureBase Interface
-#endif // WITH_EDITOR
 };
+#endif // WITH_EDITOR

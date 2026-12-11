@@ -8,11 +8,14 @@
 #include "UObject/ObjectMacros.h"
 #include "Misc/Guid.h"
 #include "Materials/MaterialParameters.h"
+#if WITH_EDITOR
 #include "Materials/MaterialExpression.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionParameter.generated.h"
 
 struct FMaterialParameterInfo;
 
+#if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
 class UMaterialExpressionParameter : public UMaterialExpression
 {
@@ -36,8 +39,6 @@ class UMaterialExpressionParameter : public UMaterialExpression
 
 	static FName ParameterDefaultName;
 
-
-#if WITH_EDITOR
 
 	//~ Begin UMaterialExpression Interface
 	virtual bool MatchesSearchQuery( const TCHAR* SearchQuery ) override;
@@ -64,13 +65,11 @@ class UMaterialExpressionParameter : public UMaterialExpression
 		// UMaterialExpressionParameter is not allowed, but subclasses of UMaterialExpressionParameter are allowed.
 		return GetClass() != UMaterialExpressionParameter::StaticClass();
 	}
-#endif
 	//~ End UMaterialExpression Interface
 
-#if WITH_EDITORONLY_DATA
 	virtual FGuid& GetParameterExpressionId() override
 	{
 		return ExpressionGUID;
 	}
-#endif // WITH_EDITORONLY_DATA
 };
+#endif // WITH_EDITOR

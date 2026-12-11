@@ -26,7 +26,7 @@ enum class EDerivativeStatus : uint8
 	Valid,
 };
 
-#if WITH_EDITORONLY_DATA
+#if WITH_EDITOR
 
 inline bool IsDerivativeValid(EDerivativeStatus Status)
 {
@@ -204,4 +204,4 @@ private:
 	
 };
 
-#endif // WITH_EDITORONLY_DATA
+#endif // WITH_EDITOR

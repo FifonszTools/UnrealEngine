@@ -3,9 +3,12 @@
 
 #pragma once
 
+#if WITH_EDITOR
 #include "Materials/MaterialExpressionTextureCollection.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionTextureCollectionParameter.generated.h"
 
+#if WITH_EDITOR
 UCLASS(MinimalAPI)
 class UMaterialExpressionTextureCollectionParameter : public UMaterialExpressionTextureCollection
 {
@@ -28,7 +31,6 @@ class UMaterialExpressionTextureCollectionParameter : public UMaterialExpression
 	int32 SortPriority = 32;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void  Build(FMaterialEmitter& Emitter) override;
 	virtual void  GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
@@ -44,15 +46,11 @@ class UMaterialExpressionTextureCollectionParameter : public UMaterialExpression
 
 	virtual bool GetParameterValue(FMaterialParameterMetadata& OutMeta) const override;
 	virtual bool SetParameterValue(const FName& Name, const FMaterialParameterMetadata& Meta, EMaterialExpressionSetParameterValueFlags Flags) override;
-#endif
 
-#if WITH_EDITORONLY_DATA
 	virtual FGuid& GetParameterExpressionId() override;
-#endif // WITH_EDITORONLY_DATA
 	//~ End UMaterialExpression Interface
 
-#if WITH_EDITOR
 	bool TextureCollectionIsValid(UTextureCollection* InTextureCollection, FString& OutMessage);
 	bool SetParameterValue(const FName& InParameterName, UTextureCollection* InValue, EMaterialExpressionSetParameterValueFlags Flags = EMaterialExpressionSetParameterValueFlags::None);
-#endif
 };
+#endif // WITH_EDITOR
