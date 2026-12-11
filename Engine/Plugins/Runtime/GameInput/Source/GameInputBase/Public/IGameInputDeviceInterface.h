@@ -59,6 +59,8 @@ protected:
 	
 	/**
 	 * A callback for when an input device connection change has been detected.
+	 * Called on a GameInput thread, possibly after the UObject subsystem has shut down, so it must not read any UObject.
+	 * It queues the change for ProcessDeferredDeviceConnectionChanges on the poll thread (game or input thread).
 	 */
 	GAMEINPUTBASE_API virtual void OnDeviceConnectionChanged(GameInputCallbackToken CallbackToken, IGameInputDevice* Device, uint64 Timestamp, GameInputDeviceStatus CurrentStatus, GameInputDeviceStatus PreviousStatus);
 
@@ -67,6 +69,7 @@ protected:
 	 * 
 	 * This may return false for devices which have specific PID/VID's which this project does not wish GameInput to process,
 	 * or if the device is within a specific family that we do not want to process.
+	 * Reads the developer settings, so do not call from GameInput callback threads.
 	 */
 	GAMEINPUTBASE_API virtual bool IsSupportedDevice(IGameInputDevice* Device) const;
 

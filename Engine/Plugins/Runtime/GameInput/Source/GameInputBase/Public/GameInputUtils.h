@@ -30,7 +30,11 @@ namespace UE::GameInput
 	* "Unknown" will be used if no valid version is found.
 	*/
 	GAMEINPUTBASE_API FString GetMinVersionOfGameInputRedistString();
-	
+
+	/**
+	* Describes the device for logging. Safe to call from any thread. The configured hardware ID from
+	* UGameInputDeveloperSettings is only included when called on the game thread.
+	*/
 	GAMEINPUTBASE_API FString LexToString(IGameInputDevice* Device);
 
 	GAMEINPUTBASE_API const TCHAR* GetMouseButtonName(EMouseButtons::Type MouseButton);

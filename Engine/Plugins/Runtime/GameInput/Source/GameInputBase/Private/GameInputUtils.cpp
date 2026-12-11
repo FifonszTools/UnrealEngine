@@ -3,6 +3,7 @@
 
 #include "GameInputUtils.h"
 
+#include "CoreGlobals.h"
 #include "GameInputBaseModule.h"
 #include "GameInputDeveloperSettings.h"
 #include "Misc/Paths.h"
@@ -121,9 +122,8 @@ namespace UE::GameInput
 	{
 		FString Result = TEXT("<invalid device>");
 
-		if (Device)
+		if (const GameInputDeviceInfo* Info = UE::GameInput::GetDeviceInfo(Device))
 		{
-			const GameInputDeviceInfo* Info = UE::GameInput::GetDeviceInfo(Device);
 			const bool bIsVirtualDevice = Info->deviceFamily == GameInputFamilyVirtual;
 
 #if GAMEINPUT_API_VERSION <= 0
@@ -138,15 +138,21 @@ namespace UE::GameInput
 				TEXT("Unknown");
 #endif
 
-			// If we have a custom device setup for this, print that name too
-			const UGameInputDeveloperSettings* Settings = GetDefault<UGameInputDeveloperSettings>();
+			// If we have a custom device setup for this, print that name too.
+			// Only on the game thread: GameInput callback threads and the input thread call this too, and the settings
+			// CDO can be reloaded, or already destroyed during engine exit, while they run.
+			FString CustomHardwareId;
+			if (IsInGameThread())
+			{
+				if (const UGameInputDeveloperSettings* Settings = GetDefault<UGameInputDeveloperSettings>())
+				{
+					if (const FGameInputDeviceConfiguration* CustomDeviceConfig = Settings->FindDeviceConfiguration(Info))
+					{
+						CustomHardwareId = FString::Printf(TEXT("(%s)"), *CustomDeviceConfig->OverriddenHardwareDeviceId);
+					}
+				}
+			}
 
-			const FGameInputDeviceConfiguration* CustomDeviceConfig = Settings->FindDeviceConfiguration(Info);
-			const FString CustomHardwareId =
-				CustomDeviceConfig ?
-				FString::Printf(TEXT("(%s)"), *CustomDeviceConfig->OverriddenHardwareDeviceId) :
-				TEXT("");
-			
 			Result = FString::Printf(TEXT("%p   DeviceName: %s %s %s ProdId: %04x (%u) VendId: %04x (%u)"),
 				Device, 
 				*DeviceDisplayName,

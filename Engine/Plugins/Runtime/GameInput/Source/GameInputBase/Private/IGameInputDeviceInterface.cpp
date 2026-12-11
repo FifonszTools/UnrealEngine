@@ -486,20 +486,12 @@ bool IGameInputDeviceInterface::BindDeviceStatusCallbacks()
 }
 
 void IGameInputDeviceInterface::OnDeviceConnectionChanged(GameInputCallbackToken CallbackToken, IGameInputDevice* Device, uint64 Timestamp, GameInputDeviceStatus CurrentStatus, GameInputDeviceStatus PreviousStatus)
-{	
-	if (!IsSupportedDevice(Device))
-	{
-		UE_LOGF(
-			LogGameInput,
-			Verbose,
-			"%ls is an unsupported Device and will not be processed. (Connection Changed detected from '%ls' to '%ls')",
-			*UE::GameInput::LexToString(Device), *UE::GameInput::LexToString(PreviousStatus), *UE::GameInput::LexToString(CurrentStatus));
-		
-		return;
-	}
-	
+{
+	// This runs on a GameInput thread, so do not touch any UObject here (IsSupportedDevice reads the developer settings).
+	// The first callback of the async enumeration can arrive after the UObject subsystem has shut down during engine exit.
+	// The device is filtered in ProcessDeferredDeviceConnectionChanges on the poll thread (game or input thread) instead.
 	FScopeLock Lock(&DeviceInfoCS);
-	
+
 	// This event may come in async from GameInput from outside the game thread, so defer it until Tick so we can guarantee game thread access
 	IGameInputDeviceInterface::FDeferredDeviceConnectionChanges Event = {};
 	Event.Device = Device;
@@ -625,6 +617,17 @@ void IGameInputDeviceInterface::ProcessDeferredDeviceConnectionChanges()
 		
 		for (const FDeferredDeviceConnectionChanges& Event : DeferredDeviceConnectionChanges)
 		{
+			if (!IsSupportedDevice(Event.Device))
+			{
+				UE_LOGF(
+					LogGameInput,
+					Verbose,
+					"%ls is an unsupported Device and will not be processed. (Connection Changed detected from '%ls' to '%ls')",
+					*UE::GameInput::LexToString(Event.Device), *UE::GameInput::LexToString(Event.PreviousStatus), *UE::GameInput::LexToString(Event.CurrentStatus));
+
+				continue;
+			}
+
 			// If this event was for a connection, we also need to check if there is Haptic info ready yet.
 			// We may receive an event after the initial connection from the device to handle haptics being ready.
 			const bool bCurrentlyHasHapticsReady = (static_cast<uint32>(Event.CurrentStatus) & UE::GameInput::HapticInfoReadyDeviceStatusV3) != 0;
