@@ -342,15 +342,17 @@ namespace BuildGraph.Tasks
 		/// </summary>
 		static IProcessResult RunAndSpoolOutput(string executable, string arguments, FileStream rawSymbols, string workingDirectory)
 		{
-			StreamWriter writer = new StreamWriter(rawSymbols, bufferSize: 4096, leaveOpen: true);
+			object writeLock = new object();
+			using StreamWriter writer = new StreamWriter(rawSymbols, bufferSize: 4096, leaveOpen: true);
 			Exception writeException = null;
+			bool closed = false;
 
 			// Called from the stdout and stderr reader threads
 			string SpoolLine(string line)
 			{
-				lock (rawSymbols)
+				lock (writeLock)
 				{
-					if (writer == null || writeException != null)
+					if (closed || writeException != null)
 					{
 						return null;
 					}
@@ -374,17 +376,17 @@ namespace BuildGraph.Tasks
 			finally
 			{
 				// Run can time out waiting for redirected output. Serialize the final flush with any remaining callbacks.
-				lock (rawSymbols)
+				lock (writeLock)
 				{
 					try
 					{
-						writer.Dispose();
+						writer.Flush();
 					}
 					catch (Exception ex)
 					{
 						writeException ??= ex;
 					}
-					writer = null;
+					closed = true;
 				}
 			}
 			if (writeException != null)
