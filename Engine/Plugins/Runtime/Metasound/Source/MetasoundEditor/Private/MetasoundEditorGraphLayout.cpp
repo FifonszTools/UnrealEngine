@@ -3,6 +3,7 @@
 
 #include "MetasoundEditorGraphLayout.h"
 
+#include "Containers/Set.h"
 #include "Containers/UnrealString.h"
 #include "Math/NumericLimits.h"
 #include "Math/UnrealMathUtility.h"
@@ -1207,7 +1208,11 @@ namespace Metasound::Editor
 		OutOutputs.Append(OtherOutputs);
 	}
 
-	TOptional<TArray<FGuid>> LayoutPage(FMetaSoundFrontendDocumentBuilder& DocBuilder, const FGuid& PageID, EGraphLayoutMode Mode)
+	static TOptional<TArray<FGuid>> LayoutPageNodes(
+		FMetaSoundFrontendDocumentBuilder& DocBuilder,
+		const FGuid& PageID,
+		EGraphLayoutMode Mode,
+		const TSet<FGuid>* NodeIDsToPlace)
 	{
 		using namespace GraphLayout;
 
@@ -1246,6 +1251,10 @@ namespace Metasound::Editor
 		TArray<TArray<const FMetasoundFrontendVertex*>> OutputsInDisplayOrder;
 		for (const FMetasoundFrontendNode& Node : Graph->Nodes)
 		{
+			if (NodeIDsToPlace && Node.Style.Display.Locations.IsEmpty() && !NodeIDsToPlace->Contains(Node.GetID()))
+			{
+				continue;
+			}
 			IndexOf.Add(Node.GetID(), Input.Nodes.Num());
 			NodeIDs.Add(Node.GetID());
 
@@ -1334,5 +1343,16 @@ namespace Metasound::Editor
 #endif // WITH_EDITORONLY_DATA
 
 		return MoveTemp(PositionedNodeIDs);
+	}
+
+	TOptional<TArray<FGuid>> LayoutPage(FMetaSoundFrontendDocumentBuilder& DocBuilder, const FGuid& PageID, EGraphLayoutMode Mode)
+	{
+		return LayoutPageNodes(DocBuilder, PageID, Mode, nullptr);
+	}
+
+	TOptional<TArray<FGuid>> PlaceNodes(FMetaSoundFrontendDocumentBuilder& DocBuilder, const FGuid& PageID, TConstArrayView<FGuid> NodeIDs)
+	{
+		const TSet<FGuid> NodeIDsToPlace(NodeIDs);
+		return LayoutPageNodes(DocBuilder, PageID, EGraphLayoutMode::Unpositioned, &NodeIDsToPlace);
 	}
 } // namespace Metasound::Editor

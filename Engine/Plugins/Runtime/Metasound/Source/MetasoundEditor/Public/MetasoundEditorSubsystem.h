@@ -311,9 +311,10 @@ public:
 
 	/**
 	 * Creates graph output OutputName, as the Members panel does. Its node is on every page with no location. Call
-	 * PlaceUnplacedNodes to put it on the canvas. Returns the output as GetGraphOutputs lists it. Raises if OutputName
-	 * is empty or has a character a member name can't use. Also raises if OutputName or its namespace matches another
-	 * output's name, or OutputName matches another output's namespace. Raises if a graph member can't use DataTypeName.
+	 * AddGraphOutputNode or PlaceUnplacedNodes to put it on the canvas. Returns the output as GetGraphOutputs lists
+	 * it. Raises if OutputName is empty or has a character a member name can't use. Also raises if OutputName or its
+	 * namespace matches another output's name, or OutputName matches another output's namespace. Raises if a graph
+	 * member can't use DataTypeName.
 	 *
 	 * @param bIsConstructorOutput True for an output written once, when the MetaSound is built. Raises if the data
 	 *                             type has no constructor form.
@@ -460,10 +461,11 @@ public:
 
 	/**
 	 * Declares the highest version of InterfaceName and creates its inputs and outputs, as the interface panel does.
-	 * Output nodes have no location. Call PlaceUnplacedNodes to put them on the canvas, and AddGraphInputNode to place
-	 * an input. Raises if InterfaceName is unknown or declared already. Raises if the MetaSound's class can't add it, or it is experimental and experimental
-	 * classes are hidden. Raises if a graph input or output has an interface member's name. Raises on a preset or a
-	 * MetaSound locked as externally referenceable.
+	 * Output nodes have no location. Call AddGraphOutputNode or PlaceUnplacedNodes to put them on the canvas, and
+	 * AddGraphInputNode to place an input. Raises if InterfaceName is unknown or declared already. Raises if the
+	 * MetaSound's class can't add it, or it is experimental and experimental classes are hidden. Raises if a graph
+	 * input or output has an interface member's name. Raises on a preset or a MetaSound locked as externally
+	 * referenceable.
 	 */
 	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Asset")
 	static UE_API void AddMetaSoundInterface(UObject* MetaSound, FName InterfaceName);
@@ -545,6 +547,47 @@ public:
 	 */
 	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Asset")
 	static UE_API FMetaSoundDataTypeChange SetGraphOutputDataType(UObject* MetaSound, FName OutputName, FName DataTypeName);
+
+	/**
+	 * Renames graph input InputName to NewName on every page, as the Members panel does. Stops the editor preview.
+	 * Its nodes, edges and defaults stay. Renaming to the current name does nothing. Raises if the input doesn't exist
+	 * or belongs to an interface. Raises if NewName is empty, has a character a member name can't use, or differs from
+	 * InputName only in case. Also raises if NewName or its namespace matches another input's name, or NewName matches
+	 * another input's namespace.
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Asset")
+	static UE_API void SetGraphInputName(UObject* MetaSound, FName InputName, FName NewName);
+
+	/**
+	 * Renames graph output OutputName to NewName on every page, as the Members panel does. Its node and edges stay.
+	 * Renaming to the current name does nothing. Raises if the output doesn't exist or belongs to an interface. Raises
+	 * if NewName is empty, has a character a member name can't use, or differs from OutputName only in case. Also
+	 * raises if NewName or its namespace matches another output's name, or NewName matches another output's namespace.
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Asset")
+	static UE_API void SetGraphOutputName(UObject* MetaSound, FName OutputName, FName NewName);
+
+	/**
+	 * Sets whether graph input InputName is read once, when the MetaSound is built, as the Members panel's Constructor
+	 * Pin does. Stops the editor preview. Setting the current state does nothing. Raises if the input doesn't exist or
+	 * belongs to an interface. Raises on True if the input's data type has no constructor form.
+	 *
+	 * @return The edges False dropped, one entry per page. A constructor node input can't read a reference input.
+	 *         So False drops those edges, including ones from the input's canvas nodes. True drops nothing.
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Asset")
+	static UE_API TArray<FMetaSoundPageEdges> SetGraphInputIsConstructor(UObject* MetaSound, FName InputName, bool bIsConstructor);
+
+	/**
+	 * Sets whether graph output OutputName is written once, when the MetaSound is built, as the Members panel's
+	 * Constructor Pin does. Stops the editor preview. Setting the current state does nothing. Raises if the output
+	 * doesn't exist or belongs to an interface. Raises on True if the output's data type has no constructor form.
+	 *
+	 * @return The edges True dropped, one entry per page. A constructor output can't read a node output that isn't a
+	 *         constructor, so that edge goes. False drops nothing.
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Asset")
+	static UE_API TArray<FMetaSoundPageEdges> SetGraphOutputIsConstructor(UObject* MetaSound, FName OutputName, bool bIsConstructor);
 
 	/**
 	 * Shows DisplayName in place of InputName, on the canvas and on this MetaSound's node in other graphs, as the
@@ -629,9 +672,9 @@ public:
 
 	/**
 	 * Gives a location to PageName's nodes that have none, as a block below everything already placed.
-	 * The editor doesn't draw a node without a location, and nodes a script adds have none, so call this once
-	 * the script's edits are done. Placed nodes don't move; with none placed, the whole page is arranged.
-	 * An output deleted from the canvas keeps its node without a location, so this draws it again.
+	 * The editor doesn't draw a node without a location. CreateGraphInput, CreateGraphOutput, AddMetaSoundInterface
+	 * and RemoveGraphOutputNode leave member nodes without one, so call this once the script's edits are done. Placed
+	 * nodes don't move; with none placed, the whole page is arranged. It also places an output taken off the canvas.
 	 * Raises if the MetaSound has no graph for PageName.
 	 */
 	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Asset")
@@ -666,10 +709,10 @@ public:
 	static UE_API TArray<FMetaSoundGraphEdge> GetEdges(UObject* MetaSound, FName PageName);
 
 	/**
-	 * Adds a node of ClassName's highest registered version to PageName. Gives it, and every other node on the page
-	 * without one, a canvas position. Raises if the MetaSound has no graph for PageName, or no class the editor's add
-	 * menu offers has that name. Also raises if the class's MetaSound asset is this
-	 * MetaSound or references it.
+	 * Adds a node of ClassName's highest registered version to PageName, with a canvas position below the placed
+	 * nodes. Other nodes without a position keep none. Raises if the MetaSound has no graph for PageName, or no class
+	 * the editor's add menu offers has that name. Also raises if the class's MetaSound asset is this MetaSound or
+	 * references it.
 	 *
 	 * @param ClassName As GetAllNodeClasses lists it, with bIsAddable set.
 	 */
@@ -677,8 +720,8 @@ public:
 	static UE_API FMetaSoundNodeInstance AddNode(UObject* MetaSound, FName PageName, const FMetasoundFrontendClassName& ClassName);
 
 	/**
-	 * Adds a node that reads the value VariableName's Set node wrote earlier in the same block. Gives it, and every
-	 * other node on the page without one, a canvas position. Raises if the MetaSound has no graph for PageName or the
+	 * Adds a node that reads the value VariableName's Set node wrote earlier in the same block. Gives it a canvas
+	 * position below the placed nodes. Raises if the MetaSound has no graph for PageName or the
 	 * page has no such variable.
 	 */
 	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Asset")
@@ -686,16 +729,15 @@ public:
 
 	/**
 	 * Adds a node that reads VariableName's value from the previous block, so it can feed the variable's own Set node.
-	 * Gives it, and every other node on the page without one, a canvas position. Raises if the MetaSound has no graph
-	 * for PageName or the page has no such variable.
+	 * Gives it a canvas position below the placed nodes. Raises if the MetaSound has no graph for PageName or the page
+	 * has no such variable.
 	 */
 	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Asset")
 	static UE_API FMetaSoundNodeInstance AddVariableGetDelayedNode(UObject* MetaSound, FName PageName, FName VariableName);
 
 	/**
-	 * Adds the node that writes VariableName. Gives it, and every other node on the page without one, a canvas
-	 * position. Raises if the MetaSound has no graph for PageName or the page has no such variable. Also raises if
-	 * the variable has a Set node already.
+	 * Adds the node that writes VariableName, with a canvas position below the placed nodes. Raises if the MetaSound
+	 * has no graph for PageName or the page has no such variable. Also raises if the variable has a Set node already.
 	 */
 	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Asset")
 	static UE_API FMetaSoundNodeInstance AddVariableSetNode(UObject* MetaSound, FName PageName, FName VariableName);
@@ -703,16 +745,36 @@ public:
 	/**
 	 * Adds a node that shows the existing graph input InputName on the canvas. Dragging the input from the Members
 	 * panel does the same. Doesn't create the input. Connect from this node, not from the input's own node, which the
-	 * editor doesn't draw. Each call adds another node.
-	 * Gives it, and every other node on the page without one, a canvas position. Raises if the MetaSound has no
-	 * graph for PageName or no graph input named InputName.
+	 * editor doesn't draw. Each call adds another node, with a canvas position below the placed nodes. Raises if the
+	 * MetaSound has no graph for PageName or no graph input named InputName.
 	 */
 	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Asset")
 	static UE_API FMetaSoundNodeInstance AddGraphInputNode(UObject* MetaSound, FName PageName, FName InputName);
 
 	/**
+	 * Adds graph output OutputName's node to PageName's canvas. An output has one node per page, always in the graph.
+	 * The node is unplaced after CreateGraphOutput, AddMetaSoundInterface and RemoveGraphOutputNode. PlaceUnplacedNodes
+	 * and ArrangeMetaSound place it too. Doesn't create the output. Gives the node a new canvas position below the
+	 * placed nodes. Raises if the MetaSound has no graph for PageName or no graph output named OutputName. Also raises
+	 * if the output's node is placed already.
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Asset")
+	static UE_API FMetaSoundNodeInstance AddGraphOutputNode(UObject* MetaSound, FName PageName, FName OutputName);
+
+	/**
+	 * Removes graph output OutputName's node from PageName's canvas, with its edges there, as deleting it on the canvas
+	 * does. The output and its node stay in the graph, because every page needs the node. GetNodes still lists the
+	 * node, with bHasLocation False. AddGraphOutputNode, PlaceUnplacedNodes and ArrangeMetaSound place it again. Raises
+	 * if the MetaSound has no graph for PageName or no graph output named OutputName. Also raises if the node is
+	 * unplaced already, or an interface requires the output.
+	 */
+	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Asset")
+	static UE_API void RemoveGraphOutputNode(UObject* MetaSound, FName PageName, FName OutputName);
+
+	/**
 	 * Removes Node and its edges from PageName. Raises if the MetaSound has no graph for PageName or Node names no
-	 * node there. Also raises on a graph input's, output's or variable's own node, which goes with its member.
+	 * node there. Also raises on a graph input's, output's or variable's own node, which goes with its member. Call
+	 * RemoveGraphOutputNode to take an output's node off the canvas.
 	 */
 	UFUNCTION(meta = (PythonCallable), Category = "Audio|MetaSound|Asset")
 	static UE_API void RemoveNode(UObject* MetaSound, FName PageName, const FString& Node);

@@ -164,7 +164,10 @@ struct FMetaSoundNodeInstance
 	UPROPERTY(meta = (PythonReadOnly))
 	FVector2D Location = FVector2D::ZeroVector;
 
-	/** True when the node has a canvas position. PlaceUnplacedNodes gives one to a node without. */
+	/**
+	 * True when the node has a canvas position. The editor draws only nodes that have one. A graph output's node can
+	 * stay in the graph without one. PlaceUnplacedNodes gives one to a node without.
+	 */
 	UPROPERTY(meta = (PythonReadOnly))
 	bool bHasLocation = false;
 

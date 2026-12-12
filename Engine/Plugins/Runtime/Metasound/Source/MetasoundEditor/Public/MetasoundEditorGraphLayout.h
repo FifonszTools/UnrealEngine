@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Containers/Array.h"
+#include "Containers/ArrayView.h"
 #include "CoreTypes.h"
 #include "Misc/Guid.h"
 #include "Misc/Optional.h"
@@ -34,6 +35,8 @@ namespace Metasound::Editor
 	 * @return IDs of the nodes given a location, or unset when the document has no graph for PageID.
 	 */
 	UE_API TOptional<TArray<FGuid>> LayoutPage(FMetaSoundFrontendDocumentBuilder& DocBuilder, const FGuid& PageID, EGraphLayoutMode Mode);
+
+	UE_API TOptional<TArray<FGuid>> PlaceNodes(FMetaSoundFrontendDocumentBuilder& DocBuilder, const FGuid& PageID, TConstArrayView<FGuid> NodeIDs);
 
 	/**
 	 * A node's pins in the order the editor draws them: the pins a user can connect, by the class interface's

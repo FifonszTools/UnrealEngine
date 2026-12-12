@@ -443,6 +443,11 @@ BEGIN_DEFINE_SPEC(
 		return Node;
 	}
 
+	void RemoveGraphOutputNode(FName Output)
+	{
+		ExpectNoRaise([this, Output]() { UMetaSoundEditorSubsystem::RemoveGraphOutputNode(MetaSound.Get(), DefaultPage, Output); });
+	}
+
 	void Connect(const FString& FromNode, FName FromPin, const FString& ToNode, FName ToPin)
 	{
 		ExpectNoRaise([this, &FromNode, FromPin, &ToNode, ToPin]() { UMetaSoundEditorSubsystem::ConnectNodes(MetaSound.Get(), DefaultPage, FromNode, FromPin, ToNode, ToPin); });
@@ -4619,6 +4624,539 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 			});
 			CreateSavedPreset();
 			ExpectRaise(TEXT("is a preset"), [this]() { UMetaSoundEditorSubsystem::SetMetaSoundOutputFormat(Preset.Get(), EMetaSoundOutputAudioFormat::Stereo); });
+		});
+	});
+
+	Describe(TEXT("Member names"), [this]()
+	{
+		It(TEXT("SetGraphInputName renames the input and keeps its nodes, edges and page defaults"), [this]()
+		{
+			SetDefault(LowPage, 2.0f);
+			const FMetaSoundNodeInstance InputNode = AddGraphInputNode(InputName);
+			const FMetaSoundNodeInstance Sine = AddNode();
+			Connect(InputNode.Ref, NAME_None, Sine.Ref, "Frequency");
+			const FGuid MemberNodeID = AssetBuilder().GetConstBuilder().FindGraphInput(InputName)->NodeID;
+
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::SetGraphInputName(MetaSound.Get(), InputName, "Volume"); });
+			TestFalse(TEXT("Old name gone"), HasMember(UMetaSoundEditorSubsystem::GetGraphInputs(MetaSound.Get()), InputName));
+			const FMetasoundFrontendClassInput* Renamed = AssetBuilder().GetConstBuilder().FindGraphInput("Volume");
+			if (TestNotNull(TEXT("Renamed input"), Renamed))
+			{
+				TestEqual(TEXT("Same member"), Renamed->NodeID, MemberNodeID);
+			}
+			const TArray<FMetaSoundGraphInputPageDefault> Defaults = UMetaSoundEditorSubsystem::GetGraphInputPageDefaults(MetaSound.Get(), "Volume");
+			TestEqual(TEXT("Page defaults kept"), Defaults.Num(), 2);
+			const FMetaSoundGraphInputPageDefault* LowDefault = Defaults.FindByPredicate([this](const FMetaSoundGraphInputPageDefault& Default) { return Default.PageName == LowPage; });
+			if (TestNotNull(TEXT("Low page default kept"), LowDefault))
+			{
+				TestEqual(TEXT("Low page value kept"), FloatOf(LowDefault->Value), 2.0f);
+			}
+			const FMetaSoundNodeInstance CanvasNode = ReadNode(InputNode.NodeID);
+			TestTrue(TEXT("Canvas node still placed"), CanvasNode.bHasLocation);
+			const TArray<FMetaSoundGraphEdge> Edges = GetEdges();
+			TestTrue(TEXT("Input still feeds its canvas node"), Edges.ContainsByPredicate([&CanvasNode](const FMetaSoundGraphEdge& Edge) { return Edge.FromNode == TEXT("Volume") && Edge.ToNode == CanvasNode.Ref && Edge.Problem.IsEmpty(); }));
+			TestTrue(TEXT("Edge kept"), Edges.ContainsByPredicate([&Sine](const FMetaSoundGraphEdge& Edge) { return Edge.ToNode == Sine.Ref && Edge.ToPin == "Frequency" && Edge.Problem.IsEmpty(); }));
+			ResetModifyContext();
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::SetGraphInputName(MetaSound.Get(), "Volume", "Gain2"); });
+			TestTrue(TEXT("Member marked modified"), IsMemberModified(MemberNodeID));
+		});
+
+		It(TEXT("SetGraphOutputName renames the output and keeps its edge"), [this]()
+		{
+			const FMetaSoundNodeInstance InputNode = AddGraphInputNode(InputName);
+			Connect(InputNode.Ref, NAME_None, TEXT("Level"), NAME_None);
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::SetGraphOutputName(MetaSound.Get(), "Level", "Loudness"); });
+			TestFalse(TEXT("Old name gone"), HasMember(UMetaSoundEditorSubsystem::GetGraphOutputs(MetaSound.Get()), "Level"));
+			TestTrue(TEXT("New name listed"), HasMember(UMetaSoundEditorSubsystem::GetGraphOutputs(MetaSound.Get()), "Loudness"));
+			TestTrue(TEXT("Edge kept"), HasEdge(InputNode.Ref, TEXT("Loudness")));
+		});
+
+		It(TEXT("an input and an output may take each other's names"), [this]()
+		{
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::SetGraphInputName(MetaSound.Get(), "Seed", "Level"); });
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::SetGraphOutputName(MetaSound.Get(), "Level", InputName); });
+			TestTrue(TEXT("Input took the output's name"), HasMember(UMetaSoundEditorSubsystem::GetGraphInputs(MetaSound.Get()), "Level"));
+			TestTrue(TEXT("Output took the input's name"), HasMember(UMetaSoundEditorSubsystem::GetGraphOutputs(MetaSound.Get()), InputName));
+		});
+
+		It(TEXT("renaming to the current name does nothing"), [this]()
+		{
+			const int32 QueueLength = GetUndoQueueLength();
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::SetGraphInputName(MetaSound.Get(), InputName, InputName); });
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::SetGraphOutputName(MetaSound.Get(), "Level", "Level"); });
+			TestEqual(TEXT("No transaction"), GetUndoQueueLength(), QueueLength);
+		});
+
+		It(TEXT("renames undo in one step"), [this]()
+		{
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::SetGraphInputName(MetaSound.Get(), InputName, "Volume"); });
+			Undo();
+			TestTrue(TEXT("Input name after undo"), HasMember(UMetaSoundEditorSubsystem::GetGraphInputs(MetaSound.Get()), InputName));
+			TestFalse(TEXT("New input name gone"), HasMember(UMetaSoundEditorSubsystem::GetGraphInputs(MetaSound.Get()), "Volume"));
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::SetGraphOutputName(MetaSound.Get(), "Level", "Loudness"); });
+			Undo();
+			TestTrue(TEXT("Output name after undo"), HasMember(UMetaSoundEditorSubsystem::GetGraphOutputs(MetaSound.Get()), "Level"));
+		});
+
+		It(TEXT("renames update the editor members"), [this]()
+		{
+			UMetasoundEditorGraph* Graph = SyncEditorGraph();
+			if (!Graph)
+			{
+				return;
+			}
+			const FGuid InputNodeID = AssetBuilder().GetConstBuilder().FindGraphInput(InputName)->NodeID;
+			const FGuid OutputNodeID = AssetBuilder().GetConstBuilder().FindGraphOutput("Level")->NodeID;
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::SetGraphInputName(MetaSound.Get(), InputName, "Volume"); });
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::SetGraphOutputName(MetaSound.Get(), "Level", "Loudness"); });
+			SyncEditorGraph();
+			const UMetasoundEditorGraphInput* EditorInput = Graph->FindInput(InputNodeID);
+			const UMetasoundEditorGraphOutput* EditorOutput = Graph->FindOutput(OutputNodeID);
+			if (TestNotNull(TEXT("Editor input"), EditorInput))
+			{
+				TestEqual(TEXT("Editor input name"), EditorInput->GetMemberName(), FName("Volume"));
+			}
+			if (TestNotNull(TEXT("Editor output"), EditorOutput))
+			{
+				TestEqual(TEXT("Editor output name"), EditorOutput->GetMemberName(), FName("Loudness"));
+			}
+		});
+
+		It(TEXT("SetGraphInputName re-registers the MetaSound"), [this]()
+		{
+			TestReregisters(TEXT("SetGraphInputName"), [this]()
+			{
+				ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::SetGraphInputName(MetaSound.Get(), InputName, "Volume"); });
+			});
+			FMetasoundFrontendClass RegisteredClass;
+			TestNotNull(TEXT("Registered under the new name"), FindRegisteredInput(RegisteredClass, "Volume"));
+		});
+
+		It(TEXT("raise on an unknown or interface member"), [this]()
+		{
+			ExpectRaise(TEXT("has no graph input 'Missing'"), [this]() { UMetaSoundEditorSubsystem::SetGraphInputName(MetaSound.Get(), "Missing", "Volume"); });
+			ExpectRaise(TEXT("has no graph output 'Missing'"), [this]() { UMetaSoundEditorSubsystem::SetGraphOutputName(MetaSound.Get(), "Missing", "Volume"); });
+			ExpectRaise(TEXT("'UE.Source.OnPlay' belongs to interface 'UE.Source', which sets its name"),
+				[this]() { UMetaSoundEditorSubsystem::SetGraphInputName(MetaSound.Get(), "UE.Source.OnPlay", "Play"); });
+			const FName InterfaceOutput = FindInterfaceOutput();
+			if (TestFalse(TEXT("An interface output"), InterfaceOutput.IsNone()))
+			{
+				ExpectRaise(FString::Printf(TEXT("'%s' belongs to interface"), *InterfaceOutput.ToString()),
+					[this, InterfaceOutput]() { UMetaSoundEditorSubsystem::SetGraphOutputName(MetaSound.Get(), InterfaceOutput, "Out"); });
+			}
+		});
+
+		It(TEXT("raise on a bad new name"), [this]()
+		{
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::CreateGraphInput(MetaSound.Get(), "Group.Freq", "Float"); });
+			ExpectRaise(TEXT("SetGraphInputName: NewName must not be empty"), [this]() { UMetaSoundEditorSubsystem::SetGraphInputName(MetaSound.Get(), InputName, NAME_None); });
+			ExpectRaise(TEXT("SetGraphInputName: NewName must not be empty"), [this]() { UMetaSoundEditorSubsystem::SetGraphInputName(MetaSound.Get(), InputName, "  "); });
+			ExpectRaise(TEXT("'Bad,Name' can't be a graph input name"), [this]() { UMetaSoundEditorSubsystem::SetGraphInputName(MetaSound.Get(), InputName, "Bad,Name"); });
+			ExpectRaise(TEXT("has a graph input named 'Seed' already"), [this]() { UMetaSoundEditorSubsystem::SetGraphInputName(MetaSound.Get(), InputName, "Seed"); });
+			ExpectRaise(TEXT("'Seed.Fine' can't use namespace 'Seed': a graph input has that name"),
+				[this]() { UMetaSoundEditorSubsystem::SetGraphInputName(MetaSound.Get(), InputName, "Seed.Fine"); });
+			ExpectRaise(TEXT("'Group' is the namespace of graph input 'Group.Freq'"), [this]() { UMetaSoundEditorSubsystem::SetGraphInputName(MetaSound.Get(), InputName, "Group"); });
+			ExpectRaise(TEXT("'gain' differs from 'Gain' only in case, which a rename can't change"),
+				[this]() { UMetaSoundEditorSubsystem::SetGraphInputName(MetaSound.Get(), InputName, "gain"); });
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::CreateGraphOutput(MetaSound.Get(), "Peak", "Float"); });
+			ExpectRaise(TEXT("SetGraphOutputName: NewName must not be empty"), [this]() { UMetaSoundEditorSubsystem::SetGraphOutputName(MetaSound.Get(), "Level", NAME_None); });
+			ExpectRaise(TEXT("has a graph output named 'Peak' already"), [this]() { UMetaSoundEditorSubsystem::SetGraphOutputName(MetaSound.Get(), "Level", "Peak"); });
+			TestTrue(TEXT("Input kept its name"), HasMember(UMetaSoundEditorSubsystem::GetGraphInputs(MetaSound.Get()), InputName));
+			TestTrue(TEXT("Output kept its name"), HasMember(UMetaSoundEditorSubsystem::GetGraphOutputs(MetaSound.Get()), "Level"));
+		});
+
+		It(TEXT("raise on a preset or a locked MetaSound"), [this]()
+		{
+			WithPublicLock([this]()
+			{
+				ExpectRaise(LockedError(TEXT("graph")), [this]() { UMetaSoundEditorSubsystem::SetGraphInputName(MetaSound.Get(), InputName, "Volume"); });
+				ExpectRaise(LockedError(TEXT("graph")), [this]() { UMetaSoundEditorSubsystem::SetGraphOutputName(MetaSound.Get(), "Level", "Loudness"); });
+			});
+			CreateSavedPreset();
+			const FString Expected = TEXT("is a preset; its graph is rebuilt from its parent, so it can't be edited");
+			ExpectRaise(Expected, [this]() { UMetaSoundEditorSubsystem::SetGraphInputName(Preset.Get(), InputName, "Volume"); });
+			ExpectRaise(Expected, [this]() { UMetaSoundEditorSubsystem::SetGraphOutputName(Preset.Get(), "Level", "Loudness"); });
+		});
+	});
+
+	Describe(TEXT("Constructor flags"), [this]()
+	{
+		It(TEXT("SetGraphInputIsConstructor sets the flag both ways"), [this]()
+		{
+			TArray<FMetaSoundPageEdges> Dropped;
+			ExpectNoRaise([this, &Dropped]() { Dropped = UMetaSoundEditorSubsystem::SetGraphInputIsConstructor(MetaSound.Get(), InputName, true); });
+			TestTrue(TEXT("Input is a constructor"), ReadInput(InputName).bIsConstructor);
+			TestTrue(TEXT("True drops nothing"), Dropped.IsEmpty());
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::SetGraphInputIsConstructor(MetaSound.Get(), InputName, false); });
+			TestFalse(TEXT("Input is not a constructor"), ReadInput(InputName).bIsConstructor);
+		});
+
+		It(TEXT("SetGraphOutputIsConstructor sets the flag both ways"), [this]()
+		{
+			TArray<FMetaSoundPageEdges> Dropped;
+			ExpectNoRaise([this, &Dropped]() { Dropped = UMetaSoundEditorSubsystem::SetGraphOutputIsConstructor(MetaSound.Get(), "Level", true); });
+			TestTrue(TEXT("Output is a constructor"), ReadOutput("Level").bIsConstructor);
+			TestTrue(TEXT("Nothing to drop"), Dropped.IsEmpty());
+			ExpectNoRaise([this, &Dropped]() { Dropped = UMetaSoundEditorSubsystem::SetGraphOutputIsConstructor(MetaSound.Get(), "Level", false); });
+			TestFalse(TEXT("Output is not a constructor"), ReadOutput("Level").bIsConstructor);
+			TestTrue(TEXT("False drops nothing"), Dropped.IsEmpty());
+		});
+
+		It(TEXT("SetGraphInputIsConstructor False drops edges into constructor inputs on every page"), [this]()
+		{
+			constexpr bool bIsConstructorOutput = true;
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::CreateGraphOutput(MetaSound.Get(), "Steps", "Int32", bIsConstructorOutput); });
+			const FMetaSoundNodeInstance SeedNode = AddGraphInputNode("Seed");
+			Connect(SeedNode.Ref, NAME_None, TEXT("Steps"), NAME_None);
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::AddGraphPage(MetaSound.Get(), LowPage); });
+
+			TArray<FMetaSoundPageEdges> Dropped;
+			ExpectNoRaise([this, &Dropped]() { Dropped = UMetaSoundEditorSubsystem::SetGraphInputIsConstructor(MetaSound.Get(), "Seed", false); });
+			if (TestEqual(TEXT("Pages with dropped edges"), Dropped.Num(), 2))
+			{
+				TestDroppedEdge(Dropped[0], DefaultPage, SeedNode.Ref, TEXT("Steps"));
+				TestDroppedEdge(Dropped[1], LowPage, SeedNode.Ref, TEXT("Steps"));
+			}
+			TestFalse(TEXT("Edge gone"), HasEdge(SeedNode.Ref, TEXT("Steps")));
+			TestNotNull(TEXT("Canvas node kept"), FindListed(GetNodes(), SeedNode.NodeID));
+		});
+
+		It(TEXT("SetGraphOutputIsConstructor True drops an edge from a non-constructor"), [this]()
+		{
+			const FMetaSoundNodeInstance InputNode = AddGraphInputNode(InputName);
+			Connect(InputNode.Ref, NAME_None, TEXT("Level"), NAME_None);
+			TArray<FMetaSoundPageEdges> Dropped;
+			ExpectNoRaise([this, &Dropped]() { Dropped = UMetaSoundEditorSubsystem::SetGraphOutputIsConstructor(MetaSound.Get(), "Level", true); });
+			if (TestEqual(TEXT("Pages with dropped edges"), Dropped.Num(), 1))
+			{
+				TestDroppedEdge(Dropped[0], DefaultPage, InputNode.Ref, TEXT("Level"));
+			}
+			TestFalse(TEXT("Edge gone"), HasEdge(InputNode.Ref, TEXT("Level")));
+		});
+
+		It(TEXT("setting the current state does nothing"), [this]()
+		{
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::CreateGraphInput(MetaSound.Get(), "Go", "Trigger"); });
+			const int32 QueueLength = GetUndoQueueLength();
+			TArray<FMetaSoundPageEdges> Dropped;
+			ExpectNoRaise([this, &Dropped]() { Dropped = UMetaSoundEditorSubsystem::SetGraphInputIsConstructor(MetaSound.Get(), "Seed", true); });
+			TestTrue(TEXT("Nothing dropped"), Dropped.IsEmpty());
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::SetGraphOutputIsConstructor(MetaSound.Get(), "Level", false); });
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::SetGraphInputIsConstructor(MetaSound.Get(), "Go", false); });
+			TestEqual(TEXT("Undo queue length"), GetUndoQueueLength(), QueueLength);
+		});
+
+		It(TEXT("SetGraphInputIsConstructor undoes in one step, edges included"), [this]()
+		{
+			constexpr bool bIsConstructorOutput = true;
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::CreateGraphOutput(MetaSound.Get(), "Steps", "Int32", bIsConstructorOutput); });
+			const FMetaSoundNodeInstance SeedNode = AddGraphInputNode("Seed");
+			Connect(SeedNode.Ref, NAME_None, TEXT("Steps"), NAME_None);
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::SetGraphInputIsConstructor(MetaSound.Get(), "Seed", false); });
+			Undo();
+			TestTrue(TEXT("Constructor after undo"), ReadInput("Seed").bIsConstructor);
+			TestTrue(TEXT("Edge after undo"), HasEdge(SeedNode.Ref, TEXT("Steps")));
+		});
+
+		It(TEXT("SetGraphOutputIsConstructor undoes in one step"), [this]()
+		{
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::SetGraphOutputIsConstructor(MetaSound.Get(), "Level", true); });
+			Undo();
+			TestFalse(TEXT("Reference after undo"), ReadOutput("Level").bIsConstructor);
+		});
+
+		It(TEXT("constructor changes update the editor members and re-register"), [this]()
+		{
+			UMetasoundEditorGraph* Graph = SyncEditorGraph();
+			if (!Graph)
+			{
+				return;
+			}
+			const FGuid InputNodeID = AssetBuilder().GetConstBuilder().FindGraphInput(InputName)->NodeID;
+			TestReregisters(TEXT("SetGraphInputIsConstructor"), [this]()
+			{
+				ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::SetGraphInputIsConstructor(MetaSound.Get(), InputName, true); });
+			});
+			SyncEditorGraph();
+			const UMetasoundEditorGraphInput* EditorInput = Graph->FindInput(InputNodeID);
+			if (TestNotNull(TEXT("Editor input"), EditorInput))
+			{
+				TestEqual(TEXT("Editor access type"), EditorInput->GetVertexAccessType(), EMetasoundFrontendVertexAccessType::Value);
+			}
+			FMetasoundFrontendClass RegisteredClass;
+			const FMetasoundFrontendClassInput* Registered = FindRegisteredInput(RegisteredClass, InputName);
+			if (TestNotNull(TEXT("Registered input"), Registered))
+			{
+				TestEqual(TEXT("Registered access type"), Registered->AccessType, EMetasoundFrontendVertexAccessType::Value);
+			}
+		});
+
+		It(TEXT("raise before any edit when the member's data type isn't registered"), [this]()
+		{
+			TScriptInterface<IMetaSoundDocumentInterface> DocInterface(MetaSound.Get());
+			FMetasoundFrontendDocument& Document = const_cast<FMetasoundFrontendDocument&>(DocInterface->GetConstDocument());
+			FMetasoundFrontendClassInput* Seed = Document.RootGraph.GetDefaultInterface().Inputs.FindByPredicate(
+				[](const FMetasoundFrontendClassInput& Input) { return Input.Name == "Seed"; });
+			if (!TestNotNull(TEXT("Seed"), Seed))
+			{
+				return;
+			}
+			const FName RegisteredType = Seed->TypeName;
+			Seed->TypeName = "NoSuchType";
+			ON_SCOPE_EXIT { Seed->TypeName = RegisteredType; };
+
+			const int32 QueueLength = GetUndoQueueLength();
+			ExpectRaise(TEXT("SetGraphInputIsConstructor: 'Seed' has data type 'NoSuchType', which isn't registered, so its node can't change"),
+				[this]() { UMetaSoundEditorSubsystem::SetGraphInputIsConstructor(MetaSound.Get(), "Seed", false); });
+			TestEqual(TEXT("Access unchanged"), Seed->AccessType, EMetasoundFrontendVertexAccessType::Value);
+			TestEqual(TEXT("Undo queue length"), GetUndoQueueLength(), QueueLength);
+		});
+
+		It(TEXT("raise on True for a type with no constructor form"), [this]()
+		{
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::CreateGraphInput(MetaSound.Get(), "Go", "Trigger"); });
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::CreateGraphOutput(MetaSound.Get(), "Out", "Audio"); });
+			ExpectRaise(TEXT("SetGraphInputIsConstructor: 'Trigger' can't be the data type of a constructor input. Call GetGraphMemberDataTypes"),
+				[this]() { UMetaSoundEditorSubsystem::SetGraphInputIsConstructor(MetaSound.Get(), "Go", true); });
+			ExpectRaise(TEXT("SetGraphOutputIsConstructor: 'Audio' can't be the data type of a constructor output"),
+				[this]() { UMetaSoundEditorSubsystem::SetGraphOutputIsConstructor(MetaSound.Get(), "Out", true); });
+			TestFalse(TEXT("Input unchanged"), ReadInput("Go").bIsConstructor);
+			TestFalse(TEXT("Output unchanged"), ReadOutput("Out").bIsConstructor);
+		});
+
+		It(TEXT("raise on an unknown or interface member"), [this]()
+		{
+			ExpectRaise(TEXT("has no graph input 'Missing'"), [this]() { UMetaSoundEditorSubsystem::SetGraphInputIsConstructor(MetaSound.Get(), "Missing", true); });
+			ExpectRaise(TEXT("has no graph output 'Missing'"), [this]() { UMetaSoundEditorSubsystem::SetGraphOutputIsConstructor(MetaSound.Get(), "Missing", true); });
+			ExpectRaise(TEXT("'UE.Source.OnPlay' belongs to interface 'UE.Source', which sets its constructor flag"),
+				[this]() { UMetaSoundEditorSubsystem::SetGraphInputIsConstructor(MetaSound.Get(), "UE.Source.OnPlay", true); });
+			const FName InterfaceOutput = FindInterfaceOutput();
+			if (TestFalse(TEXT("An interface output"), InterfaceOutput.IsNone()))
+			{
+				ExpectRaise(TEXT("which sets its constructor flag"),
+					[this, InterfaceOutput]() { UMetaSoundEditorSubsystem::SetGraphOutputIsConstructor(MetaSound.Get(), InterfaceOutput, true); });
+			}
+		});
+
+		It(TEXT("raise on a preset or a locked MetaSound"), [this]()
+		{
+			WithPublicLock([this]()
+			{
+				ExpectRaise(LockedError(TEXT("graph")), [this]() { UMetaSoundEditorSubsystem::SetGraphInputIsConstructor(MetaSound.Get(), InputName, true); });
+				ExpectRaise(LockedError(TEXT("graph")), [this]() { UMetaSoundEditorSubsystem::SetGraphOutputIsConstructor(MetaSound.Get(), "Level", true); });
+			});
+			CreateSavedPreset();
+			const FString Expected = TEXT("is a preset; its graph is rebuilt from its parent, so it can't be edited");
+			ExpectRaise(Expected, [this]() { UMetaSoundEditorSubsystem::SetGraphInputIsConstructor(Preset.Get(), InputName, true); });
+			ExpectRaise(Expected, [this]() { UMetaSoundEditorSubsystem::SetGraphOutputIsConstructor(Preset.Get(), "Level", true); });
+		});
+	});
+
+	Describe(TEXT("Graph output nodes"), [this]()
+	{
+		BeforeEach([this]()
+		{
+			PlaceUnplacedNodes();
+		});
+
+		It(TEXT("RemoveGraphOutputNode takes an output's node off the canvas and drops its edges"), [this]()
+		{
+			const FMetaSoundNodeInstance InputNode = AddGraphInputNode(InputName);
+			Connect(InputNode.Ref, NAME_None, TEXT("Level"), NAME_None);
+			const FMetaSoundNodeInstance Level = ReadNode(AssetBuilder().GetConstBuilder().FindGraphOutputNode("Level")->GetID());
+			TestTrue(TEXT("Placed before"), Level.bHasLocation);
+
+			RemoveGraphOutputNode("Level");
+			const FMetaSoundNodeInstance Removed = ReadNode(Level.NodeID);
+			TestFalse(TEXT("No location"), Removed.bHasLocation);
+			TestFalse(TEXT("Edge gone"), HasEdge(InputNode.Ref, TEXT("Level")));
+			TestTrue(TEXT("Output kept"), HasMember(UMetaSoundEditorSubsystem::GetGraphOutputs(MetaSound.Get()), "Level"));
+		});
+
+		It(TEXT("AddGraphOutputNode puts the node back on the canvas"), [this]()
+		{
+			RemoveGraphOutputNode("Level");
+			FMetaSoundNodeInstance Added;
+			ExpectNoRaise([this, &Added]() { Added = UMetaSoundEditorSubsystem::AddGraphOutputNode(MetaSound.Get(), DefaultPage, "Level"); });
+			TestEqual(TEXT("The output's node"), Added.NodeID, AssetBuilder().GetConstBuilder().FindGraphOutputNode("Level")->GetID());
+			TestTrue(TEXT("Has a location"), Added.bHasLocation);
+			TestEqual(TEXT("Ref"), Added.Ref, FString(TEXT("Level")));
+			TestTrue(TEXT("Listed with a location"), ReadNode(Added.NodeID).bHasLocation);
+		});
+
+		It(TEXT("output node edits undo in one step"), [this]()
+		{
+			const FMetaSoundNodeInstance InputNode = AddGraphInputNode(InputName);
+			Connect(InputNode.Ref, NAME_None, TEXT("Level"), NAME_None);
+			const FGuid LevelID = AssetBuilder().GetConstBuilder().FindGraphOutputNode("Level")->GetID();
+			RemoveGraphOutputNode("Level");
+			Undo();
+			TestTrue(TEXT("Location after undo"), ReadNode(LevelID).bHasLocation);
+			TestTrue(TEXT("Edge after undo"), HasEdge(InputNode.Ref, TEXT("Level")));
+
+			RemoveGraphOutputNode("Level");
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::AddGraphOutputNode(MetaSound.Get(), DefaultPage, "Level"); });
+			Undo();
+			TestFalse(TEXT("No location after undoing the add"), ReadNode(LevelID).bHasLocation);
+		});
+
+		It(TEXT("output node edits update the editor graph and re-register"), [this]()
+		{
+			UMetasoundEditorGraph* Graph = SyncEditorGraph();
+			if (!Graph)
+			{
+				return;
+			}
+			const FGuid LevelID = AssetBuilder().GetConstBuilder().FindGraphOutputNode("Level")->GetID();
+			TestNotNull(TEXT("Editor node before"), FindEditorNode(*Graph, LevelID));
+			TestReregisters(TEXT("RemoveGraphOutputNode"), [this]()
+			{
+				RemoveGraphOutputNode("Level");
+			});
+			SyncEditorGraph();
+			TestNull(TEXT("Editor node after remove"), FindEditorNode(*Graph, LevelID));
+			TestReregisters(TEXT("AddGraphOutputNode"), [this]()
+			{
+				ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::AddGraphOutputNode(MetaSound.Get(), DefaultPage, "Level"); });
+			});
+			SyncEditorGraph();
+			TestNotNull(TEXT("Editor node after add"), FindEditorNode(*Graph, LevelID));
+		});
+
+		It(TEXT("Add*Node places only the node it adds, so an output taken off the canvas stays off"), [this]()
+		{
+			RemoveGraphOutputNode("Level");
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::CreateGraphOutput(MetaSound.Get(), "Peak", "Float"); });
+			const FGuid LevelID = AssetBuilder().GetConstBuilder().FindGraphOutputNode("Level")->GetID();
+			const FGuid PeakID = AssetBuilder().GetConstBuilder().FindGraphOutputNode("Peak")->GetID();
+
+			const FMetaSoundNodeInstance Sine = AddNode();
+			TestTrue(TEXT("Added node placed"), Sine.bHasLocation);
+			const FMetaSoundNodeInstance InputNode = AddGraphInputNode(InputName);
+			TestTrue(TEXT("Added input node placed"), InputNode.bHasLocation);
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::AddVariableSetNode(MetaSound.Get(), DefaultPage, "Count"); });
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::AddGraphOutputNode(MetaSound.Get(), DefaultPage, "Peak"); });
+			TestFalse(TEXT("Removed output still off the canvas"), ReadNode(LevelID).bHasLocation);
+			TestTrue(TEXT("Added output placed"), ReadNode(PeakID).bHasLocation);
+
+			PlaceUnplacedNodes();
+			TestTrue(TEXT("PlaceUnplacedNodes draws the removed output again"), ReadNode(LevelID).bHasLocation);
+		});
+
+		It(TEXT("AddGraphOutputNode on a page with nothing placed ignores the other unplaced outputs"), [this]()
+		{
+			for (FMetasoundFrontendNode& Node : MutableDefaultGraph().Nodes)
+			{
+				Node.Style.Display.Locations.Reset();
+			}
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::CreateGraphOutput(MetaSound.Get(), "Zed", "Float"); });
+			const TArray<FName> Others = { "Aa", "Ab", "Ac", "Ad" };
+			for (const FName Other : Others)
+			{
+				ExpectNoRaise([this, Other]() { UMetaSoundEditorSubsystem::CreateGraphOutput(MetaSound.Get(), Other, "Float"); });
+			}
+
+			FMetaSoundNodeInstance WithOthers;
+			ExpectNoRaise([this, &WithOthers]() { WithOthers = UMetaSoundEditorSubsystem::AddGraphOutputNode(MetaSound.Get(), DefaultPage, "Zed"); });
+			TestTrue(TEXT("Placed"), WithOthers.bHasLocation);
+			for (const FName Other : Others)
+			{
+				TestFalse(FString::Printf(TEXT("%s still unplaced"), *Other.ToString()), ReadNode(AssetBuilder().GetConstBuilder().FindGraphOutputNode(Other)->GetID()).bHasLocation);
+			}
+
+			Undo();
+			for (const FName Other : Others)
+			{
+				ExpectNoRaise([this, Other]() { UMetaSoundEditorSubsystem::RemoveGraphOutput(MetaSound.Get(), Other); });
+			}
+			FMetaSoundNodeInstance Alone;
+			ExpectNoRaise([this, &Alone]() { Alone = UMetaSoundEditorSubsystem::AddGraphOutputNode(MetaSound.Get(), DefaultPage, "Zed"); });
+			TestEqual(TEXT("Same position as when it is the only output"), WithOthers.Location, Alone.Location);
+		});
+
+		It(TEXT("output node edits on another page leave the Default page alone"), [this]()
+		{
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::AddGraphPage(MetaSound.Get(), LowPage); });
+			const FGuid LevelID = AssetBuilder().GetConstBuilder().FindGraphOutputNode("Level")->GetID();
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::RemoveGraphOutputNode(MetaSound.Get(), LowPage, "Level"); });
+			const TArray<FMetaSoundNodeInstance> LowNodes = GetNodes(LowPage);
+			const FMetaSoundNodeInstance* LowLevel = FindListed(LowNodes, LevelID);
+			if (TestNotNull(TEXT("Low page lists Level"), LowLevel))
+			{
+				TestFalse(TEXT("Off the Low page's canvas"), LowLevel->bHasLocation);
+			}
+			TestTrue(TEXT("Still on the Default page's canvas"), ReadNode(LevelID).bHasLocation);
+
+			FMetaSoundNodeInstance Added;
+			ExpectNoRaise([this, &Added]() { Added = UMetaSoundEditorSubsystem::AddGraphOutputNode(MetaSound.Get(), LowPage, "Level"); });
+			TestTrue(TEXT("Back on the Low page's canvas"), Added.bHasLocation);
+		});
+
+		It(TEXT("AddGraphOutputNode places the node of an output CreateGraphOutput just made"), [this]()
+		{
+			ExpectNoRaise([this]() { UMetaSoundEditorSubsystem::CreateGraphOutput(MetaSound.Get(), "Peak", "Float"); });
+			const FGuid PeakID = AssetBuilder().GetConstBuilder().FindGraphOutputNode("Peak")->GetID();
+			TestFalse(TEXT("Unplaced after create"), ReadNode(PeakID).bHasLocation);
+			FMetaSoundNodeInstance Added;
+			ExpectNoRaise([this, &Added]() { Added = UMetaSoundEditorSubsystem::AddGraphOutputNode(MetaSound.Get(), DefaultPage, "Peak"); });
+			TestEqual(TEXT("The output's node"), Added.NodeID, PeakID);
+			TestTrue(TEXT("Placed"), Added.bHasLocation);
+		});
+
+		It(TEXT("RemoveGraphOutputNode takes an interface output's node off the canvas unless the interface requires it"), [this]()
+		{
+			const TArray<FMetaSoundGraphMember> Outputs = UMetaSoundEditorSubsystem::GetGraphOutputs(MetaSound.Get());
+			const FName OnFinished = "UE.Source.OneShot.OnFinished";
+			if (TestTrue(TEXT("Has On Finished"), HasMember(Outputs, OnFinished)))
+			{
+				ExpectRaise(TEXT("RemoveGraphOutputNode: Interface 'UE.Source.OneShot' requires graph output 'UE.Source.OneShot.OnFinished' on the canvas"),
+					[this, OnFinished]() { UMetaSoundEditorSubsystem::RemoveGraphOutputNode(MetaSound.Get(), DefaultPage, OnFinished); });
+			}
+			const FMetaSoundGraphMember* Optional = Outputs.FindByPredicate([OnFinished](const FMetaSoundGraphMember& Output) { return !Output.InterfaceName.IsNone() && Output.Name != OnFinished; });
+			if (TestNotNull(TEXT("An optional interface output"), Optional))
+			{
+				RemoveGraphOutputNode(Optional->Name);
+			}
+		});
+
+		It(TEXT("RemoveGraphOutputNode and AddGraphOutputNode raise on a node already unplaced or placed"), [this]()
+		{
+			ExpectRaise(TEXT("AddGraphOutputNode: Graph output 'Level' has a node on page 'Default' already. An output has one node per page"),
+				[this]() { UMetaSoundEditorSubsystem::AddGraphOutputNode(MetaSound.Get(), DefaultPage, "Level"); });
+			RemoveGraphOutputNode("Level");
+			ExpectRaise(TEXT("RemoveGraphOutputNode: Graph output 'Level' has no node on page 'Default'. Call AddGraphOutputNode to add it"),
+				[this]() { UMetaSoundEditorSubsystem::RemoveGraphOutputNode(MetaSound.Get(), DefaultPage, "Level"); });
+		});
+
+		It(TEXT("raise on an unknown output or page"), [this]()
+		{
+			ExpectRaise(TEXT("has no graph output 'Missing'"), [this]() { UMetaSoundEditorSubsystem::AddGraphOutputNode(MetaSound.Get(), DefaultPage, "Missing"); });
+			ExpectRaise(TEXT("has no graph output 'Missing'"), [this]() { UMetaSoundEditorSubsystem::RemoveGraphOutputNode(MetaSound.Get(), DefaultPage, "Missing"); });
+			const FString NoPage = FString::Printf(TEXT("has no graph for page '%s'"), *LowPage.ToString());
+			ExpectRaise(NoPage, [this]() { UMetaSoundEditorSubsystem::AddGraphOutputNode(MetaSound.Get(), LowPage, "Level"); });
+			ExpectRaise(NoPage, [this]() { UMetaSoundEditorSubsystem::RemoveGraphOutputNode(MetaSound.Get(), LowPage, "Level"); });
+		});
+
+		It(TEXT("RemoveNode raises on a member's own node and points an output's at RemoveGraphOutputNode"), [this]()
+		{
+			ExpectRaise(TEXT("'Gain' is the node of graph member 'Gain'. Remove the member instead"),
+				[this]() { UMetaSoundEditorSubsystem::RemoveNode(MetaSound.Get(), DefaultPage, TEXT("Gain")); });
+			ExpectRaise(TEXT("RemoveNode: 'Level' is the node of graph output 'Level'. Call RemoveGraphOutputNode to take it off the canvas, or RemoveGraphOutput to remove the output"),
+				[this]() { UMetaSoundEditorSubsystem::RemoveNode(MetaSound.Get(), DefaultPage, TEXT("Level")); });
+			TestTrue(TEXT("Level still placed"), ReadNode(AssetBuilder().GetConstBuilder().FindGraphOutputNode("Level")->GetID()).bHasLocation);
+		});
+
+		It(TEXT("raise on a preset or a locked MetaSound"), [this]()
+		{
+			WithPublicLock([this]()
+			{
+				ExpectRaise(LockedError(TEXT("graph")), [this]() { UMetaSoundEditorSubsystem::AddGraphOutputNode(MetaSound.Get(), DefaultPage, "Level"); });
+				ExpectRaise(LockedError(TEXT("graph")), [this]() { UMetaSoundEditorSubsystem::RemoveGraphOutputNode(MetaSound.Get(), DefaultPage, "Level"); });
+			});
+			CreateSavedPreset();
+			const FString Expected = TEXT("is a preset; its graph is rebuilt from its parent, so it can't be edited");
+			ExpectRaise(Expected, [this]() { UMetaSoundEditorSubsystem::AddGraphOutputNode(Preset.Get(), DefaultPage, "Level"); });
+			ExpectRaise(Expected, [this]() { UMetaSoundEditorSubsystem::RemoveGraphOutputNode(Preset.Get(), DefaultPage, "Level"); });
 		});
 	});
 
