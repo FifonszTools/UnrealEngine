@@ -165,6 +165,7 @@ public class DatasmithSDKTarget : TargetRules
 			(@"$(EngineDir)\Source\Runtime\CoreUObject\Public\", Path.Combine(DstDatasmithSDK,"Private\\"), "*.h"),
 			(@"$(EngineDir)\Source\Runtime\CoreUObject\Public\", Path.Combine(DstDatasmithSDK,"Private\\"), "*.inl"),
 			(@"$(EngineDir)\Intermediate\Build\Win64\DatasmithSDK\Inc\CoreUObject\UHT\", Path.Combine(DstDatasmithSDK,"Private\\UObject\\"), "*.generated.h"),
+			(@"$(EngineDir)\Source\Runtime\Core\Private\HAL\", Path.Combine(DstDatasmithSDK,"Private\\Runtime\\Core\\Private\\HAL\\"),"PtrToRecordTable.h"),
 		};
 
 		foreach ((string, string, string) ToCopy in FilesToCopy)
