@@ -19,7 +19,10 @@ void FCaptureSourceImportTest::GetTests(TArray<FString>& OutBeautifiedNames, TAr
 	TArray<FString> Tests;
 
 	Tests.Add("CheckHMCImport");
+#if PLATFORM_WINDOWS
+	// Live Link Face archive conversion is only implemented on Windows
 	Tests.Add("CheckLLFArchiveImport");
+#endif
 
 	for (const FString& Test : Tests)
 	{
