@@ -6454,6 +6454,71 @@ bool FRL5CompiledUnitsEachCookedJointsLayoutIsTheDumpUnderItsSet::RunTest(const 
 	return TestTrue(TEXT("they differ in the compiled-metadata unit and in compiled joints units alone"), bSameUnits && bMetadataDiffers && bJointsAndMetadataAlone);
 }
 
+// A whole image dumped under the residency's configuration: its first use under Compiled stands, Resident, every unit
+// restored, and tells no unit from source. The same rig dumped under the other rotation type, whose compiled form the
+// Metadata check refuses: the first use stands, every unit compiled from source, told in one Warning naming the check's
+// finding. No Error on either.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5CompiledUnitsAFirstUseTellsTheMetadataChecksFindingOnceAndOverASoundFormNothing,
+	"RigLogic5.RL5.CompiledUnits.AFirstUseOverAFormTheMetadataCheckRefusesTellsItsFindingInOneWarningAndOverASoundFormNothing",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FRL5CompiledUnitsAFirstUseTellsTheMetadataChecksFindingOnceAndOverASoundFormNothing::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::ResidencyTests;
+
+	struct FFirstUse
+	{
+		bool bResident = false;
+		rl5::Stats Units{};
+		rl5::Result Finding;
+	};
+	const double Now = 100.0;
+	const FAuthoredRig Authored = AuthorRig(*this, 2u);
+	if (!Authored.Image.IsValid())
+	{
+		return false;
+	}
+	const FRL5Configuration Asked = FRL5Configuration::OfPlatform(n2io::PersistentId(), nullptr);
+	FRL5Configuration Other = Asked;
+	Other.RotationType = Asked.RotationType == ERL5RotationType::Quaternions ? ERL5RotationType::EulerAngles : ERL5RotationType::Quaternions;
+	pma::MemoryResource* const Scratch = FDNA3ImageTestSeam::GetMemoryResources()->Get(EDNA3MemoryCategory::Scratch);
+	const auto FirstUseOf = [this, &Authored, &Asked, Scratch, Now](const FRL5Configuration& Dumped, const TCHAR* Name)
+	{
+		FFirstUse Made;
+		const FDNA3CookedImage Cooked = FRL5RigLogic::DumpCompiledUnits(Authored.Image->GetBytes(), Dumped.Resolved(), Scratch);
+		const TSharedPtr<FDNA3Image> Image = Cooked.Bytes.IsEmpty() ? nullptr : FDNA3ImageTestSeam::Load(TArray<uint8>(Cooked.Bytes)).Image;
+		if (!TestTrue(*FString::Printf(TEXT("%s: the dump loads, an image holding every rig unit"), Name), Image.IsValid() && Image->HoldsEveryRigUnit()))
+		{
+			return Made;
+		}
+		Made.Finding = UE::RL5Module::Private::ValidateCompiledUnits(Image->TryLock(), Asked, rl5::CompiledUnitCheck::Metadata);
+		const TSharedRef<FRL5Residency> Residency = FRL5Residency::Create(Image.ToSharedRef(), Asked, EDNA3ResidencyPolicy::OnDemand, EDNA3EvictionPolicy::Never, rl5::UnitRepresentation::Compiled, Name);
+		Residency->KeepAlive(FRL5MeshLOD{0});
+		const bool bEnded = WaitUntil([&Residency]() { return Residency->IsTaskComplete(); }) && FRL5SharedRigsTestSeam::EndFrame(*Residency, Now);
+		const TSharedPtr<FRL5SharedRig> Rig = Residency->GetRig().Rig;
+		Made.bResident = bEnded && Rig.IsValid() && Residency->GetRig().Fetch == ERL5ImageFetch::Resident && static_cast<bool>(Residency->GetRig().Result);
+		if (Rig.IsValid())
+		{
+			Made.Units = Rig->GetRigLogic().GetStats(nullptr);
+		}
+		return Made;
+	};
+	const FLoggedLines FromSource(TEXT(" units compile from source: "));
+	const FFirstUse Sound = FirstUseOf(Asked, TEXT("sound"));
+	TestTrue(*FString::Printf(TEXT("a sound form: the Metadata check accepts it, the rig stands Resident, every unit restored (%u of %u), no unit told from source (%d lines)"),
+		Sound.Units.numRestoredUnits, Sound.Units.numUnits, FromSource.Lines.Num()),
+		Sound.Finding.status == rl5::Status::Ok && Sound.Finding.data > 0u && Sound.bResident && Sound.Units.numUnits > 0u
+		&& Sound.Units.numRestoredUnits == Sound.Units.numUnits && FromSource.Lines.IsEmpty());
+	AddExpectedMessagePlain(TEXT(" units compile from source: "), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+	const FFirstUse Refused = FirstUseOf(Other, TEXT("refused"));
+	const FString Line = FString::Printf(TEXT("refused: %u of its %u units compile from source: %s"), Refused.Units.numUnits, Refused.Units.numUnits,
+		*UE::RL5Module::Private::DescribeResult(Refused.Finding));
+	TestTrue(*FString::Printf(TEXT("a form of the other rotation type: the Metadata check refuses it (%s), the rig stands Resident, no unit restored (%u of %u), one Warning naming the finding (%d lines)"),
+		*UE::RL5Module::Private::DescribeResult(Refused.Finding), Refused.Units.numRestoredUnits, Refused.Units.numUnits, FromSource.Lines.Num()),
+		Refused.Finding.status == rl5::Status::CompiledUnitRefused && Refused.Finding.data == static_cast<std::size_t>(rl5::CompilationStatus::Configuration)
+		&& Refused.bResident && Refused.Units.numUnits > 0u && Refused.Units.numRestoredUnits == 0u && FromSource.Lines.Num() == 1 && FromSource.Lines[0].Contains(Line));
+	return true;
+}
+
 // a.RigLogic5.RepresentationPolicy, read where a residency is made and where a cook dumps: 0, the default, asks Compiled
 // and the cook dumps; 1 asks Source and the cook dumps nothing, refusing nothing; one made before keeps its own.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5CompiledUnitsTheRepresentationPolicy,

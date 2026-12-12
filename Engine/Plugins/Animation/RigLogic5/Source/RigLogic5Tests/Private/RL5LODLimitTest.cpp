@@ -1352,6 +1352,21 @@ namespace UE::RL5Module::LODLimitTests
 			return Carried;
 		}
 
+		virtual TArray<uint8> CookMeshData(const USkeletalMesh& Mesh, const UDNA3Asset& Asset) const override
+		{
+			return Standing.CookMeshData(Mesh, Asset);
+		}
+
+		virtual FString GetMeshDataCookKey(const USkeletalMesh& Mesh, const UDNA3Asset& Asset) const override
+		{
+			return Standing.GetMeshDataCookKey(Mesh, Asset);
+		}
+
+		virtual FString ValidateCookedMeshData(TConstArrayView<uint8> Cooked, const USkeletalMesh& Mesh, const UDNA3Asset& Asset) const override
+		{
+			return Standing.ValidateCookedMeshData(Cooked, Mesh, Asset);
+		}
+
 		virtual void OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext, EDNA3CookOutput Output) const override
 		{
 			Standing.OnCookEvent(CookEvent, CookContext, Output);

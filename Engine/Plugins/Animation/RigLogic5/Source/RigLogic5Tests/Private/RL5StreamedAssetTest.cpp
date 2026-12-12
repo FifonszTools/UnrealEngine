@@ -6,6 +6,7 @@
 #include "AnimNode_RL5.h"
 #include "DNA3Asset.h"
 #include "DNA3AssetCustomVersion.h"
+#include "DNA3AssetTestSeam.h"
 #include "DNA3AssetUserData.h"
 #include "DNA3BulkByteSource.h"
 #include "DNA3Image.h"
@@ -13,9 +14,11 @@
 #include "DNA3ImageExtension.h"
 #include "DNA3ImportReport.h"
 #include "DNA3Module.h"
+#include "DNA3VendoredRevisions.h"
 #include "RL5AnimNodeFixture.h"
 #include "RL5AuthoredRig.h"
 #include "RL5ImageExtension.h"
+#include "RL5MeshNames.h"
 #include "RL5RigLogic.h"
 #include "RL5Settings.h"
 #include "RL5SharedRig.h"
@@ -27,12 +30,14 @@
 #include "Async/Future.h"
 #include "Containers/ArrayView.h"
 #include "Containers/SharedString.h"
+#include "Cooker/CookDependencyContext.h"
 #include "DerivedDataCache.h"
 #include "DerivedDataCacheInterface.h"
 #include "DerivedDataCacheKey.h"
 #include "DerivedDataRequestOwner.h"
 #include "DerivedDataValue.h"
 #include "Engine/Engine.h"
+#include "Hash/Blake3.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformMemory.h"
 #include "HAL/PlatformMisc.h"
@@ -4196,10 +4201,10 @@ namespace UE::RL5Module::StreamedAssetTests
 		return Bytes.IsSet() ? MoveTemp(*Bytes) : TArray<uint8>();
 	}
 
-	// Asset cooked for Target, its derived data cache's puts landed behind the cook.
-	static void CookThroughTheCache(UDNA3Asset& Asset, const ITargetPlatform* Target)
+	// Object's PreSave for a cook for Target, its derived data cache's puts landed behind it.
+	static void CookThroughTheCache(UObject& Object, const ITargetPlatform* Target)
 	{
-		PreSaveForCook(Asset, Target);
+		PreSaveForCook(Object, Target);
 		UE::DerivedData::GetCache().WaitForIdle();
 	}
 
@@ -4209,12 +4214,16 @@ namespace UE::RL5Module::StreamedAssetTests
 	}
 
 	// RigLogic 5's image extension, its cooks counted in NumCookBuilds and its key new to the derived data cache at each
-	// construction; where Dumped is set, a cook dumps under it in place of the configuration the extension asks.
+	// construction; where Dumped is set, a cook dumps under it in place of the configuration the extension asks. Its mesh
+	// data builds are counted in NumMeshDataBuilds and its checks of mesh data in NumMeshDataGates, under a key whose
+	// MeshDataKey is new at each construction; where bTruncatesMeshData, a build hands back the record less its last byte.
 	class FCountedRL5ImageExtension final : public IDNA3ImageExtension
 	{
 	public:
-		explicit FCountedRL5ImageExtension(int32& InNumCookBuilds)
+		FCountedRL5ImageExtension(int32& InNumCookBuilds, int32& InNumMeshDataBuilds, int32& InNumMeshDataGates)
 			: NumCookBuilds(InNumCookBuilds)
+			, NumMeshDataBuilds(InNumMeshDataBuilds)
+			, NumMeshDataGates(InNumMeshDataGates)
 		{
 		}
 
@@ -4255,10 +4264,37 @@ namespace UE::RL5Module::StreamedAssetTests
 			return Key;
 		}
 
+		virtual TArray<uint8> CookMeshData(const USkeletalMesh& Mesh, const UDNA3Asset& Asset) const override
+		{
+			++NumMeshDataBuilds;
+			TArray<uint8> Built = Standing.CookMeshData(Mesh, Asset);
+			if (bTruncatesMeshData && !Built.IsEmpty())
+			{
+				Built.SetNum(Built.Num() - 1);
+			}
+			return Built;
+		}
+
+		virtual FString GetMeshDataCookKey(const USkeletalMesh& Mesh, const UDNA3Asset& Asset) const override
+		{
+			const FString Text = Standing.GetMeshDataCookKey(Mesh, Asset);
+			return Text.IsEmpty() ? Text : Text + TEXT(" Test=") + MeshDataKey;
+		}
+
+		virtual FString ValidateCookedMeshData(TConstArrayView<uint8> Cooked, const USkeletalMesh& Mesh, const UDNA3Asset& Asset) const override
+		{
+			++NumMeshDataGates;
+			return Standing.ValidateCookedMeshData(Cooked, Mesh, Asset);
+		}
+
 		const FRL5ImageExtension Standing;
 		TOptional<FRL5Configuration> Dumped;
 		const FString Key = FGuid::NewGuid().ToString();
 		int32& NumCookBuilds;
+		FString MeshDataKey = FGuid::NewGuid().ToString();
+		int32& NumMeshDataBuilds;
+		int32& NumMeshDataGates;
+		bool bTruncatesMeshData = false;
 	};
 
 	// An asset of Rig cooked for the running platform under an FCountedRL5ImageExtension, the joints layout following the
@@ -4273,7 +4309,7 @@ namespace UE::RL5Module::StreamedAssetTests
 			, Running(GetRunningTargetPlatform())
 			, Asset(NewObject<UDNA3Asset>(GetTransientPackage(), NAME_None, RF_Transient))
 			, LayoutWas(GetMutableDefault<URL5Settings>()->JointsLayout)
-			, Extension(NumCookBuilds)
+			, Extension(NumCookBuilds, NumMeshDataBuilds, NumMeshDataGates)
 		{
 			URL5Settings* Settings = GetMutableDefault<URL5Settings>();
 			Settings->JointsLayout = FPerPlatformRL5JointsLayout();
@@ -4325,16 +4361,130 @@ namespace UE::RL5Module::StreamedAssetTests
 			}
 		}
 
+		// A line arrives on the thread that logs it, before the logging call returns: the game thread, for every line holding
+		// Told. A device that answers false gets it from the log's own thread, maybe behind its removal: uncounted.
+		virtual bool CanBeUsedOnMultipleThreads() const override
+		{
+			return true;
+		}
+
 		const FAuthoredRig& Rig;
 		const TCHAR* const Told;
 		const ITargetPlatform* const Running;
 		UDNA3Asset* const Asset;
 		const FPerPlatformRL5JointsLayout LayoutWas;
 		int32 NumCookBuilds = 0;
+		int32 NumMeshDataBuilds = 0;
+		int32 NumMeshDataGates = 0;
 		FCountedRL5ImageExtension Extension;
 		FRL5Configuration Asked;
 		FRL5Configuration Other;
 		bool bTaken = false;
+		int32 NumTold = 0;
+	};
+
+	// The DNA3 user data of Fixture's mesh, cooked through the derived data cache under an FCountedRL5ImageExtension
+	// registered across each PreSave; the LogDNA3 lines holding Told counted across them. Take reads the user data once
+	// Fixture holds a mesh carrying an asset.
+	class FMeshDataCook final : public FOutputDevice
+	{
+	public:
+		explicit FMeshDataCook(const TCHAR* InTold)
+			: Told(InTold)
+			, Running(GetRunningTargetPlatform())
+			, Extension(NumCookBuilds, NumMeshDataBuilds, NumMeshDataGates)
+		{
+		}
+
+		bool Take()
+		{
+			UserData = Fixture.Mesh.IsValid() ? Fixture.Mesh->GetAssetUserData<UDNA3AssetUserData>() : nullptr;
+			return UserData != nullptr && UserData->DNA3Asset != nullptr && Running != nullptr;
+		}
+
+		// The key the user data's PreSave asks the derived data cache under.
+		FString CacheKey() const
+		{
+			return FDNA3AssetTestSeam::GetCookKey({TEXT("MeshData=") + Extension.GetMeshDataCookKey(*Fixture.Mesh, *Fixture.Asset)});
+		}
+
+		// Bytes held by the derived data cache under CacheKey.
+		void Store(TConstArrayView<uint8> Bytes) const
+		{
+			using namespace UE::DerivedData;
+			FRequestOwner Blocking(EPriority::Blocking);
+			GetCache().PutValue({FCachePutValueRequest{UE::FSharedString(TEXT("RL5StreamedAssetTest")), ConvertLegacyCacheKey(CacheKey()),
+				FValue::Compress(FSharedBuffer::MakeView(Bytes.GetData(), Bytes.Num())), ECachePolicy::Store}}, Blocking);
+			Blocking.Wait();
+		}
+
+		// Whether the derived data cache holds a value under CacheKey.
+		bool IsHeld() const
+		{
+			using namespace UE::DerivedData;
+			bool bHeld = false;
+			FRequestOwner Blocking(EPriority::Blocking);
+			GetCache().GetValue({FCacheGetValueRequest{UE::FSharedString(TEXT("RL5StreamedAssetTest")), ConvertLegacyCacheKey(CacheKey())}}, Blocking, [&bHeld](FCacheGetValueResponse&& Response)
+			{
+				bHeld = Response.Status == EStatus::Ok;
+			});
+			Blocking.Wait();
+			return bHeld;
+		}
+
+		// A cook's PreSave for Target, the puts landed behind it.
+		void PreSave(const ITargetPlatform* Target)
+		{
+			const FRegisteredImageExtension Registered(&Extension);
+			GLog->AddOutputDevice(this);
+			CookThroughTheCache(*UserData, Target);
+			GLog->RemoveOutputDevice(this);
+		}
+
+		// The record Target's save writes, empty for none; unset where its cooked load does not read it whole.
+		TOptional<TArray<uint8>> Saved(const ITargetPlatform* Target)
+		{
+			TArray<uint8> Bytes;
+			const TOptional<TSharedPtr<const TArray<uint8>>> Carried = CookSerialize(*UserData, Bytes, Target) ? CookedMeshDataLoadedFrom(Bytes, Fixture.Mesh.Get())
+				: TOptional<TSharedPtr<const TArray<uint8>>>();
+			if (!Carried.IsSet())
+			{
+				return TOptional<TArray<uint8>>();
+			}
+			return TOptional<TArray<uint8>>(Carried.GetValue().IsValid() ? *Carried.GetValue() : TArray<uint8>());
+		}
+
+		// A cook for the running target, PreSave then save, its prepared record released behind it: the next cook asks the
+		// derived data cache.
+		TOptional<TArray<uint8>> Cook()
+		{
+			PreSave(Running);
+			TOptional<TArray<uint8>> Record = Saved(Running);
+			UserData->ClearAllCachedCookedPlatformData();
+			return Record;
+		}
+
+		virtual void Serialize(const TCHAR* Text, ELogVerbosity::Type Verbosity, const FName& Category) override
+		{
+			if (Category == FName(TEXT("LogDNA3")) && FCString::Strstr(Text, Told) != nullptr)
+			{
+				++NumTold;
+			}
+		}
+
+		virtual bool CanBeUsedOnMultipleThreads() const override
+		{
+			return true;
+		}
+
+		FAnimNodeFixture Fixture;
+		const TCHAR* const Told;
+		const ITargetPlatform* const Running;
+		int32 NumCookBuilds = 0;
+		int32 NumMeshDataBuilds = 0;
+		int32 NumMeshDataGates = 0;
+		FCountedRL5ImageExtension Extension;
+		UDNA3AssetUserData* UserData = nullptr;
 		int32 NumTold = 0;
 	};
 }
@@ -4703,6 +4853,87 @@ bool FDNA3CookACachedImageOfTheStatedFloatingPointTypeIsTaken::RunTest(const FSt
 	return true;
 }
 
+// A cooked image the derived data cache holds under the cook's key, dumped under the asked configuration, one byte of
+// its largest compiled unit changed behind the save that hashed it: the structural gates pass it and the hash gate
+// refuses it, in one line, and the cook builds it again once, storing the bytes a clean cook makes.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDNA3CookACachedImageWithACompiledUnitByteChangedIsBuiltAgain,
+	"RigLogic5.DNA3.Cook.ACachedImageWithAByteOfACompiledUnitChangedIsRefusedByTheHashGateAndBuiltAgainOnce",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FDNA3CookACachedImageWithACompiledUnitByteChangedIsBuiltAgain::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::StreamedAssetTests;
+
+	const FAuthoredRig Rig = AuthorRig(*this, 2u);
+	const FString Told = FString::Printf(TEXT("the derived data cache holds is refused: it fails the structural gates or the hash gate: %hs"),
+		dna3::statusName(dna3::Status::CorruptManifest));
+	FFloatingPointTypeCook Cook(Rig, *Told);
+	const TArray<uint8> Fresh = Cook.DumpUnder(Cook.Asked);
+	const TArray<FUnitExtent> Extents = Fresh.IsEmpty() ? TArray<FUnitExtent>() : ExtentsOf(Fresh);
+	int32 Largest = INDEX_NONE;
+	for (int32 Index = 0; Index < Extents.Num(); ++Index)
+	{
+		if (IsCompiledUnitType(Extents[Index].Entry.type) && (Largest == INDEX_NONE || Extents[Index].Entry.size > Extents[Largest].Entry.size))
+		{
+			Largest = Index;
+		}
+	}
+	if (!TestTrue(TEXT("the asset takes the authored image, and its dump holds a compiled unit"), Cook.bTaken && Largest != INDEX_NONE && Extents[Largest].Entry.size > 0u))
+	{
+		return false;
+	}
+	TArray<uint8> Changed(Fresh);
+	Changed[static_cast<int32>(Extents[Largest].Offset + static_cast<uint64>(Extents[Largest].Entry.size) / 2u)] ^= 0x01;
+	const TSharedPtr<FDNA3Image> Loaded = FDNA3ImageTestSeam::Load(TArray<uint8>(Changed)).Image;
+	if (!TestTrue(TEXT("the changed image loads, passes the structural gates and fails the hash gate alone"), Loaded.IsValid()
+		&& static_cast<bool>(Loaded->TryLock().Validate(dna3::ValidationTier::Structural))
+		&& Loaded->TryLock().Validate(dna3::ValidationTier::Hash).status == dna3::Status::CorruptManifest))
+	{
+		return false;
+	}
+	Cook.Store(Changed);
+	const TArray<uint8> Cooked = Cook.Cook();
+	TestTrue(TEXT("the cached image is refused in one line naming the hash gate's verdict"), Cook.NumTold == 1);
+	TestTrue(TEXT("one build, its bytes a clean cook's"), Cook.NumCookBuilds == 1 && HoldSameBytes(Cooked, Fresh));
+	return true;
+}
+
+// A cooked image the derived data cache holds under the cook's key, dumped under the asked configuration, one byte
+// between two of its units changed: outside every unit's hash and the manifest's, it is taken: no build, no refusal.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDNA3CookACachedImageWithAByteBetweenUnitsChangedIsTaken,
+	"RigLogic5.DNA3.Cook.ACachedImageWithAByteOfThePaddingBetweenItsUnitsChangedIsTaken",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FDNA3CookACachedImageWithAByteBetweenUnitsChangedIsTaken::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::StreamedAssetTests;
+
+	const FAuthoredRig Rig = AuthorRig(*this, 2u);
+	FFloatingPointTypeCook Cook(Rig, TEXT("the derived data cache holds is refused"));
+	const TArray<uint8> Fresh = Cook.DumpUnder(Cook.Asked);
+	if (!TestTrue(TEXT("the asset takes the authored image, and it is dumped"), Cook.bTaken && !Fresh.IsEmpty()))
+	{
+		return false;
+	}
+	TArray<FUnitExtent> Extents = ExtentsOf(Fresh);
+	Extents.Sort([](const FUnitExtent& A, const FUnitExtent& B) { return A.Offset < B.Offset; });
+	int32 Padding = INDEX_NONE;
+	for (int32 Index = 1; Padding == INDEX_NONE && Index < Extents.Num(); ++Index)
+	{
+		const uint64 End = Extents[Index - 1].Offset + static_cast<uint64>(Extents[Index - 1].Entry.size);
+		Padding = End < Extents[Index].Offset ? static_cast<int32>(End) : INDEX_NONE;
+	}
+	if (Padding == INDEX_NONE)
+	{
+		AddWarning(TEXT("skipped: the dump holds no byte between two of its units"));
+		return true;
+	}
+	TArray<uint8> Changed(Fresh);
+	Changed[Padding] ^= 0x01;
+	Cook.Store(Changed);
+	const TArray<uint8> Cooked = Cook.Cook();
+	TestTrue(TEXT("no build and no refusal: the cached image is taken"), Cook.NumCookBuilds == 0 && Cook.NumTold == 0 && !Cooked.IsEmpty());
+	return true;
+}
+
 // A cook whose own dump the Restore check refuses is never built again: one build, the refusal in the cook's one
 // Warning, and the asset's own image stored in place of a cooked one.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDNA3CookABuiltImageTheRestoreCheckRefusesIsNotBuiltAgain,
@@ -4722,6 +4953,268 @@ bool FDNA3CookABuiltImageTheRestoreCheckRefusesIsNotBuiltAgain::RunTest(const FS
 	AddExpectedMessagePlain(TEXT("no compiled unit is cooked: the cooked image is refused: the Restore check refused: "), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
 	const TArray<uint8> Cooked = Cook.Cook();
 	TestTrue(TEXT("one build, told in one line, and the asset's own image stored"), Cook.NumCookBuilds == 1 && Cook.NumTold == 1 && HoldSameBytes(Cooked, Rig.Image->GetBytes()));
+	return true;
+}
+
+// The first cook of a mesh's DNA3 user data builds its record and puts it in the derived data cache; a second cook of the
+// unchanged mesh and asset, its prepared record released between, takes it from there: no build, the same bytes, the
+// mesh's record.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDNA3CookASecondCookOfAMeshBuildsNoRecord,
+	"RigLogic5.DNA3.Cook.ASecondCookOfAnUnchangedMeshAndAssetBuildsNoNamesRecord",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FDNA3CookASecondCookOfAMeshBuildsNoRecord::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::StreamedAssetTests;
+
+	FMeshDataCook Cook(TEXT("the cooked mesh data the derived data cache holds is refused"));
+	if (!TestTrue(TEXT("the mesh carries an asset of the authored rig"), Cook.Fixture.BuildMesh(*this, true, 2u) && Cook.Take()))
+	{
+		return false;
+	}
+	const TOptional<TArray<uint8>> First = Cook.Cook();
+	const TOptional<TArray<uint8>> Second = Cook.Cook();
+	TestTrue(TEXT("one build and no refusal across two cooks, both saves the same record"),
+		Cook.Extension.NumMeshDataBuilds == 1 && Cook.NumTold == 0 && First.IsSet() && Second.IsSet() && !First->IsEmpty() && HoldSameBytes(*First, *Second));
+	TestTrue(TEXT("the record the cache held is the mesh's under the key a game takes, mapping it as Resolve does"),
+		Second.IsSet() && ParsedNamesRecordOf(*Second, *Cook.Fixture.Asset, *Cook.Fixture.Mesh).IsValid());
+	return true;
+}
+
+// The key of a mesh's record names its inputs in order, and each changed alone gives a key of its own; a cook behind each
+// change the tests can make builds again - a renamed bone, a renamed morph target, the extension's part of the key
+// changed as a step of the code would change it, the asset's rig re-imported with a joint renamed - and a cook behind a
+// rotated reference pose, no name changed, builds none.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDNA3CookEachInputOfTheMeshDataKeyBuildsAgain,
+	"RigLogic5.DNA3.Cook.EachInputOfTheNamesRecordsKeyBuildsAgainAndARotatedReferencePoseDoesNot",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FDNA3CookEachInputOfTheMeshDataKeyBuildsAgain::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::StreamedAssetTests;
+
+	FMeshDataCook Cook(TEXT("the cooked mesh data the derived data cache holds is refused"));
+	const FAuthoredRig Renamed = AuthorRig(*this, 2u, [](dna3::Fragment& Fragment)
+	{
+		SetText(Fragment.joints(0u).names()[1], TEXT("renamed_joint"));
+	});
+	if (!TestTrue(TEXT("the mesh carries an asset of the authored rig, and the rig authors with a joint renamed"),
+		Cook.Fixture.BuildMesh(*this, true, 2u) && Cook.Take() && Renamed.Image.IsValid()))
+	{
+		return false;
+	}
+	USkeletalMesh& Mesh = *Cook.Fixture.Mesh;
+	const FString Text = Cook.Extension.Standing.GetMeshDataCookKey(Mesh, *Cook.Fixture.Asset);
+	TArray<FString> Fields;
+	Text.ParseIntoArray(Fields, TEXT(" "));
+	const TArray<FString> Names = {TEXT("N2IO"), TEXT("DNA3"), TEXT("Form"), TEXT("Rules"), TEXT("Rig"), TEXT("LODs"), TEXT("Mesh")};
+	bool bNamed = Fields.Num() == Names.Num();
+	TSet<FString> Keys = {FDNA3AssetTestSeam::GetCookKey({TEXT("MeshData=") + Text})};
+	for (int32 Field = 0; bNamed && Field < Fields.Num(); ++Field)
+	{
+		bNamed = Fields[Field].StartsWith(Names[Field] + TEXT("="), ESearchCase::CaseSensitive);
+		TArray<FString> Changed = Fields;
+		Changed[Field] += TEXT("changed");
+		Keys.Add(FDNA3AssetTestSeam::GetCookKey({TEXT("MeshData=") + FString::Join(Changed, TEXT(" "))}));
+	}
+	TestTrue(*FString::Printf(TEXT("the key's inputs are N2IO, DNA3, Form, Rules, Rig, LODs, Mesh, in that order: %s"), *Text), bNamed);
+	TestTrue(TEXT("each input changed alone gives a key of its own"), Keys.Num() == Fields.Num() + 1);
+	const auto BuildsBehindACook = [&Cook]()
+	{
+		const TOptional<TArray<uint8>> Record = Cook.Cook();
+		return Record.IsSet() && !Record->IsEmpty() ? Cook.Extension.NumMeshDataBuilds : INDEX_NONE;
+	};
+	const int32 AtTheFirstCook = BuildsBehindACook();
+	const int32 NumBones = Mesh.GetRefSkeleton().GetNum();
+	{
+		FReferenceSkeletonModifier Modifier(Mesh.GetRefSkeleton(), Cook.Fixture.Skeleton.Get());
+		Modifier.UpdateRefPoseTransform(NumBones - 1, FTransform(FQuat(FVector::ZAxisVector, 0.5)));
+	}
+	const int32 BehindTheRotatedPose = BuildsBehindACook();
+	{
+		FReferenceSkeletonModifier Modifier(Mesh.GetRefSkeleton(), Cook.Fixture.Skeleton.Get());
+		Modifier.Rename(Mesh.GetRefSkeleton().GetBoneName(NumBones - 1), FName(TEXT("renamed_bone")));
+	}
+	const int32 BehindTheRenamedBone = BuildsBehindACook();
+	TArray<UMorphTarget*> MorphTargets = Mesh.GetMorphTargets();
+	if (!TestTrue(TEXT("the mesh has morph targets"), MorphTargets.Num() > 0))
+	{
+		return false;
+	}
+	MorphTargets[0] = NewObject<UMorphTarget>(&Mesh, FName(TEXT("renamed__morph_target")), RF_Transient);
+	Mesh.SetMorphTargets(MorphTargets);
+	Mesh.InitMorphTargets(true);
+	const int32 BehindTheRenamedMorphTarget = BuildsBehindACook();
+	Cook.Extension.MeshDataKey += TEXT("stepped");
+	const int32 BehindTheSteppedCode = BuildsBehindACook();
+	const bool bTaken = Cook.Fixture.Asset->Import(Renamed.Image.ToSharedRef());
+	const int32 BehindTheRenamedJoint = BuildsBehindACook();
+	TestTrue(*FString::Printf(TEXT("builds: %d at the first cook, %d behind the rotated pose, %d behind the renamed bone, %d behind the renamed morph target, %d behind the stepped code, %d behind the renamed joint"),
+		AtTheFirstCook, BehindTheRotatedPose, BehindTheRenamedBone, BehindTheRenamedMorphTarget, BehindTheSteppedCode, BehindTheRenamedJoint),
+		AtTheFirstCook == 1 && BehindTheRotatedPose == 1 && BehindTheRenamedBone == 2 && BehindTheRenamedMorphTarget == 3 && BehindTheSteppedCode == 4 && bTaken
+		&& BehindTheRenamedJoint == 5);
+	TestTrue(TEXT("no cached record is refused"), Cook.NumTold == 0);
+	return true;
+}
+
+// A composed character's mesh cooked under one composition and then under a second composition of the same assets builds
+// its record under each, each the mesh's under its own composition.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDNA3CookAnotherCompositionBuildsTheRecordAgain,
+	"RigLogic5.DNA3.Cook.AComposedCharactersMeshCookedUnderAnotherCompositionBuildsItsNamesRecordAgain",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FDNA3CookAnotherCompositionBuildsTheRecordAgain::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::StreamedAssetTests;
+
+	const n2io::UnitId SecondMemberLODs[FComposedRig::NumLODs] = {0u, 3u};
+	const FComposedRig Whole = AuthorComposedRig(*this, FComposedRig::Composing | FComposedRig::Member, FComposedRig::MemberUnit, FComposedRig::MemberLODs, nullptr, SecondMemberLODs);
+	FMeshDataCook Cook(TEXT("the cooked mesh data the derived data cache holds is refused"));
+	const TCHAR* const Prefixes[] = {TEXT(""), TEXT("body_")};
+	Cook.Fixture.BuildSkeletalMesh(Prefixes);
+	if (!TestTrue(TEXT("the mesh carries an asset of the composed character under its first composition"),
+		Whole.Image.IsValid() && Cook.Fixture.BuildAsset(*this, Whole.Image, Whole.Composition, true) && Cook.Take()))
+	{
+		return false;
+	}
+	const TOptional<TArray<uint8>> UnderTheFirst = Cook.Cook();
+	const bool bFirstParses = UnderTheFirst.IsSet() && ParsedNamesRecordOf(*UnderTheFirst, *Cook.Fixture.Asset, *Cook.Fixture.Mesh).IsValid();
+	const bool bTaken = Cook.Fixture.Asset->Import(Whole.Image.ToSharedRef(), Whole.SecondComposition);
+	const TOptional<TArray<uint8>> UnderTheSecond = Cook.Cook();
+	TestTrue(*FString::Printf(TEXT("a build under each composition (%d), each record the mesh's under its own"), Cook.Extension.NumMeshDataBuilds),
+		bFirstParses && bTaken && Cook.Extension.NumMeshDataBuilds == 2 && UnderTheSecond.IsSet()
+		&& ParsedNamesRecordOf(*UnderTheSecond, *Cook.Fixture.Asset, *Cook.Fixture.Mesh).IsValid());
+	return true;
+}
+
+// A record the derived data cache holds under the cook's key that the check refuses - one keyed to another mesh's names,
+// one cut short - is no hit: it is told in one Log line and built again once, the save carries the built record, and the
+// next cook takes the value put in its place.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDNA3CookACachedRecordTheCheckRefusesIsBuiltAgain,
+	"RigLogic5.DNA3.Cook.ACachedNamesRecordThatFailsItsCheckIsBuiltAgain",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FDNA3CookACachedRecordTheCheckRefusesIsBuiltAgain::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::StreamedAssetTests;
+
+	struct FRefusedRecord
+	{
+		const TCHAR* What;
+		TArray<uint8> Bytes;
+	};
+	FMeshDataCook Cook(TEXT("the cooked mesh data the derived data cache holds is refused: "));
+	if (!TestTrue(TEXT("the mesh carries an asset of the authored rig"), Cook.Fixture.BuildMesh(*this, true, 2u) && Cook.Take()))
+	{
+		return false;
+	}
+	const TArray<uint8> Fresh = Cook.Extension.Standing.CookMeshData(*Cook.Fixture.Mesh, *Cook.Fixture.Asset);
+	// The mesh's key: the eight bytes behind the form and the rig's key.
+	const int32 MeshKeyAt = 1 + static_cast<int32>(sizeof(uint64));
+	if (!TestTrue(TEXT("the standing extension builds the mesh's record"), Fresh.Num() > MeshKeyAt))
+	{
+		return false;
+	}
+	FRefusedRecord Refused[] = {{TEXT("a record keyed to another mesh's names"), Fresh}, {TEXT("a record cut short"), TArray<uint8>(Fresh.GetData(), Fresh.Num() - 1)}};
+	Refused[0].Bytes[MeshKeyAt] = static_cast<uint8>(~Refused[0].Bytes[MeshKeyAt]);
+	for (const FRefusedRecord& Each : Refused)
+	{
+		Cook.Extension.MeshDataKey = FGuid::NewGuid().ToString();
+		const int32 BuildsBefore = Cook.Extension.NumMeshDataBuilds;
+		const int32 ToldBefore = Cook.NumTold;
+		Cook.Store(Each.Bytes);
+		const TOptional<TArray<uint8>> Rebuilt = Cook.Cook();
+		const int32 AtTheRebuild = Cook.Extension.NumMeshDataBuilds;
+		const int32 ToldAtTheRebuild = Cook.NumTold;
+		const TOptional<TArray<uint8>> Taken = Cook.Cook();
+		TestTrue(*FString::Printf(TEXT("%s: told in one line and built again once, the save carrying the built record, the next cook taking the value put in its place"), Each.What),
+			ToldAtTheRebuild == ToldBefore + 1 && AtTheRebuild == BuildsBefore + 1 && Cook.Extension.NumMeshDataBuilds == AtTheRebuild && Cook.NumTold == ToldAtTheRebuild
+			&& Rebuilt.IsSet() && Taken.IsSet() && HoldSameBytes(*Rebuilt, Fresh) && HoldSameBytes(*Taken, Fresh));
+	}
+	return true;
+}
+
+// A record built that the check refuses (the extension hands back the record cut short) is neither put nor written: one
+// Warning, the save writes no record, and the derived data cache holds nothing under the cook's key.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDNA3CookABuiltRecordTheCheckRefusesIsNeitherPutNorWritten,
+	"RigLogic5.DNA3.Cook.ABuiltNamesRecordThatFailsItsCheckIsNeitherPutNorWritten",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FDNA3CookABuiltRecordTheCheckRefusesIsNeitherPutNorWritten::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::StreamedAssetTests;
+
+	FMeshDataCook Cook(TEXT("no cooked mesh data is written for "));
+	if (!TestTrue(TEXT("the mesh carries an asset of the authored rig"), Cook.Fixture.BuildMesh(*this, true, 2u) && Cook.Take()))
+	{
+		return false;
+	}
+	Cook.Extension.bTruncatesMeshData = true;
+	AddExpectedMessagePlain(TEXT("no cooked mesh data is written for "), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+	const TOptional<TArray<uint8>> Record = Cook.Cook();
+	TestTrue(TEXT("one build, told in one Warning, the save writing no record, read whole, and nothing held under the key"),
+		Cook.Extension.NumMeshDataBuilds == 1 && Cook.NumTold == 1 && Record.IsSet() && Record->IsEmpty() && !Cook.IsHeld());
+	return true;
+}
+
+// Two targets' PreSaves back to back, with no wait between, make one record: one build and one check, the second target
+// asking no cache, and both targets' saves write the same record.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDNA3CookTwoTargetsBackToBackMakeOneRecord,
+	"RigLogic5.DNA3.Cook.TwoTargetsPreSavedBackToBackMakeOneNamesRecord",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FDNA3CookTwoTargetsBackToBackMakeOneRecord::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::StreamedAssetTests;
+
+	const TArray<ITargetPlatform*>& Platforms = GetTargetPlatformManagerRef().GetTargetPlatforms();
+	if (Platforms.Num() < 2)
+	{
+		AddWarning(TEXT("skipped: the editor knows fewer than two target platforms"));
+		return true;
+	}
+	FMeshDataCook Cook(TEXT("the cooked mesh data the derived data cache holds is refused"));
+	if (!TestTrue(TEXT("the mesh carries an asset of the authored rig"), Cook.Fixture.BuildMesh(*this, true, 2u) && Cook.Take()))
+	{
+		return false;
+	}
+	{
+		const FRegisteredImageExtension Registered(&Cook.Extension);
+		PreSaveForCook(*Cook.UserData, Platforms[0]);
+		PreSaveForCook(*Cook.UserData, Platforms[1]);
+	}
+	const TOptional<TArray<uint8>> First = Cook.Saved(Platforms[0]);
+	const TOptional<TArray<uint8>> Second = Cook.Saved(Platforms[1]);
+	UE::DerivedData::GetCache().WaitForIdle();
+	TestTrue(TEXT("one build and one check across the two targets, both saves the same record"),
+		Cook.Extension.NumMeshDataBuilds == 1 && Cook.Extension.NumMeshDataGates == 1 && First.IsSet() && Second.IsSet() && !First->IsEmpty() && HoldSameBytes(*First, *Second));
+	return true;
+}
+
+// The key of a mesh's record begins with the code it is made by - the revisions of N2IO and DNA3, the record's form and
+// the version of its rules - and the record's cook dependency hashes that text and nothing else: the two name the same
+// facts.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDNA3CookTheMeshDataKeyAndItsDependencyNameTheSameCode,
+	"RigLogic5.DNA3.Cook.TheNamesRecordsKeyAndItsCookDependencyNameTheSameCode",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FDNA3CookTheMeshDataKeyAndItsDependencyNameTheSameCode::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::StreamedAssetTests;
+
+	FAnimNodeFixture Fixture;
+	if (!Fixture.BuildMesh(*this, true, 2u))
+	{
+		return false;
+	}
+	const FRL5ImageExtension Extension;
+	const FString Text = Extension.GetMeshDataCookKey(*Fixture.Mesh, *Fixture.Asset);
+	const int32 RigAt = Text.Find(TEXT(" Rig="), ESearchCase::CaseSensitive);
+	const FString Code = RigAt != INDEX_NONE ? Text.Left(RigAt) : FString();
+	FBlake3 Hasher;
+	bool bError = false;
+	UE::Cook::FCookDependencyContext Context(&Hasher, [&bError](ELogVerbosity::Type, FString&&, bool bInvalidated)
+	{
+		bError |= bInvalidated;
+	}, NAME_None);
+	FRL5ImageExtension::HashMeshDataCookDependency(FCbFieldViewIterator(), Context);
+	const FBlake3Hash OfTheDependency = Hasher.Finalize();
+	TestEqual(TEXT("the key begins with the code: the revisions of N2IO and DNA3, the record's form and the version of its rules"), Code,
+		FString::Printf(TEXT("N2IO=%hs DNA3=%hs Form=%d Rules=%d"), DNA3LIB_N2IO_REVISION, DNA3LIB_DNA3_REVISION, static_cast<int32>(FRL5MeshNames::CookedForm), static_cast<int32>(FRL5MeshNames::CookedRules)));
+	TestTrue(TEXT("the dependency hashes that text and nothing else"), !bError && OfTheDependency == FBlake3::HashBuffer(*Code, static_cast<uint64>(Code.Len()) * sizeof(TCHAR)));
 	return true;
 }
 

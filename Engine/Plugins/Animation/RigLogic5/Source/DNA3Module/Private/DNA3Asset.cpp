@@ -7,6 +7,7 @@
 #include "DNA3AssetImportData.h"
 #include "DNA3AssetTestSeam.h"
 #include "DNA3BulkByteSource.h"
+#include "DNA3CookCache.h"
 #include "DNA3Image.h"
 #include "DNA3ImageBulkData.h"
 #include "DNA3ImageExtension.h"
@@ -15,7 +16,6 @@
 #include "DNA3VendoredRevisions.h"
 
 #include "Containers/ArrayView.h"
-#include "Containers/SharedString.h"
 #include "Containers/StringConv.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformProperties.h"
@@ -41,11 +41,6 @@
 #include "Cooker/CookDependency.h"
 #include "Cooker/CookDependencyContext.h"
 #include "Cooker/CookEvents.h"
-#include "DerivedDataCache.h"
-#include "DerivedDataCacheInterface.h"
-#include "DerivedDataCacheKey.h"
-#include "DerivedDataRequestOwner.h"
-#include "DerivedDataValue.h"
 #include "Hash/Blake3.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
@@ -784,7 +779,7 @@ TOptional<UDNA3Asset::FSavedLayout> UDNA3Asset::PrepareCook(const ITargetPlatfor
 		return FSavedLayout{nullptr, TArray<uint8>(), MoveTemp(LevelRefusal), Settings};
 	}
 	// The key, and with it the source image's hash, is taken once a save, here.
-	TValueOrError<TSharedPtr<FDNA3ImageBulkData>, FString> Layout = CreateCookedLayout(Target, CookKeyOf(CookKeyInputs(Target)));
+	TValueOrError<TSharedPtr<FDNA3ImageBulkData>, FString> Layout = CreateCookedLayout(Target, UE::DNA3Module::Private::CookKeyOf(CookKeyInputs(Target)));
 	if (Layout.HasError())
 	{
 		return FSavedLayout{nullptr, TArray<uint8>(), Layout.StealError(), Settings};
@@ -919,13 +914,6 @@ EDNA3CookedContent UDNA3Asset::CookedContentOf(const ITargetPlatform* Target) co
 	return UE::DNA3Module::Private::CookedContentOf(Target, CookedContent);
 }
 
-FString UDNA3Asset::CookKeyOf(const TArray<FString>& Inputs)
-{
-	const FString Joined = FString::Join(Inputs, TEXT("\n"));
-	const FBlake3Hash Key = FBlake3::HashBuffer(*Joined, static_cast<uint64>(Joined.Len()) * sizeof(TCHAR));
-	return TEXT("DNA3COOK_") + BytesToHex(Key.GetBytes(), static_cast<int32>(sizeof(FBlake3Hash::ByteArray)));
-}
-
 TValueOrError<TSharedPtr<FDNA3ImageBulkData>, FString> UDNA3Asset::CreateCookedLayout(const ITargetPlatform* Target, const FString& CacheKey) const
 {
 	FDNA3Module& Module = FDNA3Module::Get();
@@ -954,94 +942,74 @@ TValueOrError<TSharedPtr<FDNA3ImageBulkData>, FString> UDNA3Asset::CreateCookedL
 		const TUniquePtr<const n2io::ImageFilter> CompiledRigUnits = ImageExtension->MakeCompiledRigUnits(Locked, GetComposition(), Target);
 		return FDNA3ImageBulkData::Create(Cooked, Kept, CompiledRigUnits.Get());
 	};
-	// A cooked image, the cache's or built here, is stored only behind the load gates, the structural gates and the
-	// extension's check of its units; else the refusal's words.
-	const auto Gate = [this, &Module, ImageExtension, Target, Kept](TArray<uint8>&& Bytes) -> TValueOrError<TSharedRef<FDNA3Image>, FString>
+	// A cooked image, the cache's or built here, is stored only behind the load gates, the structural gates, the hash
+	// gate, the extension's check of its units and a stored layout made of it; else the refusal's words. The hash gate
+	// refuses a cached image whose unit bytes changed after the Canonical save that hashed them.
+	TSharedPtr<FDNA3ImageBulkData> Taken;
+	const auto Gate = [this, &Module, ImageExtension, Target, Kept, &LayoutOf, &Taken](TArray<uint8>&& Bytes) -> FString
 	{
 		TValueOrError<TSharedRef<FDNA3Image>, dna3::Result> Loaded = FDNA3Image::Load(MoveTemp(Bytes), Module.GetMemoryResources());
 		if (Loaded.HasError())
 		{
-			return MakeError(FString::Printf(TEXT("it does not load: %hs"), dna3::statusName(Loaded.GetError().status)));
+			return FString::Printf(TEXT("it does not load: %hs"), dna3::statusName(Loaded.GetError().status));
 		}
-		const dna3::Result Structural = Loaded.GetValue()->TryLock().Validate(dna3::ValidationTier::Structural);
-		if (!Structural)
+		const dna3::Result Gated = Loaded.GetValue()->TryLock().Validate(dna3::ValidationTier::Structural | dna3::ValidationTier::Hash);
+		if (!Gated)
 		{
-			return MakeError(FString::Printf(TEXT("it fails the structural gates: %hs"), dna3::statusName(Structural.status)));
+			return FString::Printf(TEXT("it fails the structural gates or the hash gate: %hs"), dna3::statusName(Gated.status));
 		}
-		const FString Refusal = ImageExtension->ValidateCookedImage(*Loaded.GetValue(), GetComposition(), Target, Kept);
+		FString Refusal = ImageExtension->ValidateCookedImage(*Loaded.GetValue(), GetComposition(), Target, Kept);
 		if (!Refusal.IsEmpty())
 		{
-			return MakeError(Refusal);
+			return Refusal;
 		}
-		return MakeValue(Loaded.StealValue());
+		Taken = LayoutOf(*Loaded.GetValue());
+		return Taken.IsValid() ? FString() : FString(TEXT("it has no stored layout"));
 	};
-	using namespace UE::DerivedData;
-	const FCacheKey Key = ConvertLegacyCacheKey(CacheKey);
-	TArray<uint8> Cached;
-	bool bCached = false;
+	FDNA3CookedImage CookedImage;
+	const auto Build = [this, ImageExtension, Target, &CookedImage]() -> TArray<uint8>
 	{
-		FRequestOwner Blocking(EPriority::Blocking);
-		GetCache().GetValue({FCacheGetValueRequest{UE::FSharedString(GetPathName()), Key}}, Blocking, [&Cached, &bCached](FCacheGetValueResponse&& Response)
-		{
-			if (Response.Status == EStatus::Ok)
-			{
-				const FSharedBuffer Value = Response.Value.GetData().Decompress();
-				Cached.Append(static_cast<const uint8*>(Value.GetData()), static_cast<int32>(Value.GetSize()));
-				bCached = true;
-			}
-		});
-		Blocking.Wait();
-	}
-	if (bCached)
+		CookedImage = ImageExtension->CookImage(*Image, GetComposition(), Target);
+		return MoveTemp(CookedImage.Bytes);
+	};
+	using namespace UE::DNA3Module::Private;
+	const FCookCacheResult Cooked = TakeOrBuildCooked(GetPathName(), TEXT("cooked image"), CacheKey, Gate, Build);
+	switch (Cooked.Outcome)
 	{
-		const TValueOrError<TSharedRef<FDNA3Image>, FString> Hit = Gate(MoveTemp(Cached));
-		TSharedPtr<FDNA3ImageBulkData> CachedLayout = Hit.HasValue() ? LayoutOf(*Hit.GetValue()) : nullptr;
-		if (CachedLayout.IsValid())
+	case ECookCacheOutcome::Cached:
+	case ECookCacheOutcome::Built:
+		return MakeValue(MoveTemp(Taken));
+	case ECookCacheOutcome::BuiltRefused:
+		if (bCompiled)
 		{
-			return MakeValue(MoveTemp(CachedLayout));
+			return MakeError(FString::Printf(TEXT("its Cooked Content is Compiled units only and the cooked image is refused: %s"), *Cooked.Refusal));
 		}
-		UE_LOGF(LogDNA3, Log, "%ls: the cooked image the derived data cache holds is refused: %ls: it is cooked again", *GetPathName(),
-			Hit.HasValue() ? TEXT("it has no stored layout") : *Hit.GetError());
+		UE_LOGF(LogDNA3, Warning, "%ls: no compiled unit is cooked: the cooked image is refused: %ls", *GetPathName(), *Cooked.Refusal);
+		return MakeValue(FDNA3ImageBulkData::Create(*Image, Kept));
+	case ECookCacheOutcome::NotBuilt:
+		break;
 	}
-	FDNA3CookedImage CookedImage = ImageExtension->CookImage(*Image, GetComposition(), Target);
 	switch (CookedImage.Status)
 	{
-	case EDNA3CookStatus::Cooked:
-		break;
 	case EDNA3CookStatus::NothingToAdd:
 		if (bCompiled)
 		{
 			return MakeError(FString(TEXT("its Cooked Content is Compiled units only and the image extension adds no compiled unit: the Representation Policy is Source")));
 		}
 		return MakeValue(FDNA3ImageBulkData::Create(*Image, Kept));
-	case EDNA3CookStatus::Refused:
-		if (bCompiled)
-		{
-			return MakeError(FString::Printf(TEXT("its Cooked Content is Compiled units only and no compiled unit is cooked: %s"), *CookedImage.Message));
-		}
-		UE_LOGF(LogDNA3, Warning, "%ls: no compiled unit is cooked: %ls", *GetPathName(), *CookedImage.Message);
-		return MakeValue(FDNA3ImageBulkData::Create(*Image, Kept));
 	case EDNA3CookStatus::ImageRefused:
 		return MakeError(MoveTemp(CookedImage.Message));
+	// Cooked with no bytes breaks the extension's contract: refused as no cook.
+	case EDNA3CookStatus::Cooked:
+	case EDNA3CookStatus::Refused:
+		break;
 	}
-	const TValueOrError<TSharedRef<FDNA3Image>, FString> Built = Gate(MoveTemp(CookedImage.Bytes));
-	TSharedPtr<FDNA3ImageBulkData> CookedLayout = Built.HasValue() ? LayoutOf(*Built.GetValue()) : nullptr;
-	if (!CookedLayout.IsValid() && bCompiled)
+	if (bCompiled)
 	{
-		return MakeError(FString::Printf(TEXT("its Cooked Content is Compiled units only and the cooked image is refused: %s"), Built.HasValue() ? TEXT("it has no stored layout") : *Built.GetError()));
+		return MakeError(FString::Printf(TEXT("its Cooked Content is Compiled units only and no compiled unit is cooked: %s"), *CookedImage.Message));
 	}
-	if (!CookedLayout.IsValid())
-	{
-		UE_LOGF(LogDNA3, Warning, "%ls: no compiled unit is cooked: the cooked image is refused: %ls", *GetPathName(),
-			Built.HasValue() ? TEXT("it has no stored layout") : *Built.GetError());
-		return MakeValue(FDNA3ImageBulkData::Create(*Image, Kept));
-	}
-	const TConstArrayView<uint8> Bytes = Built.GetValue()->GetBytes();
-	// Stored where an entry stands too; the put outlives its owner, as a put the cook does not wait for.
-	FRequestOwner Storing(EPriority::Normal);
-	GetCache().PutValue({FCachePutValueRequest{UE::FSharedString(GetPathName()), Key, FValue::Compress(FSharedBuffer::MakeView(Bytes.GetData(), Bytes.Num())), ECachePolicy::Store}}, Storing);
-	Storing.KeepAlive();
-	return MakeValue(MoveTemp(CookedLayout));
+	UE_LOGF(LogDNA3, Warning, "%ls: no compiled unit is cooked: %ls", *GetPathName(), *CookedImage.Message);
+	return MakeValue(FDNA3ImageBulkData::Create(*Image, Kept));
 }
 
 void UDNA3Asset::PostSaveRoot(FObjectPostSaveRootContext SaveContext)
@@ -1287,7 +1255,7 @@ TArray<FString> FDNA3AssetTestSeam::GetCookKeyInputs(const UDNA3Asset& Asset, co
 
 FString FDNA3AssetTestSeam::GetCookKey(const TArray<FString>& Inputs)
 {
-	return UDNA3Asset::CookKeyOf(Inputs);
+	return UE::DNA3Module::Private::CookKeyOf(Inputs);
 }
 
 void FDNA3AssetTestSeam::HashCookedContentDependency(const UDNA3Asset& Asset, const ITargetPlatform* Target, UE::Cook::FCookDependencyContext& Context)

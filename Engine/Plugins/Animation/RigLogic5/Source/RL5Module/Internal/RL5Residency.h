@@ -309,7 +309,7 @@ private:
 	// The image holds bytes of every unit the rig's names are read from, as the last first use's launch found: every cook
 	// keeps them. False: a holder with no record it accepts is not driven.
 	bool bImageHoldsNames = true;
-	// The compiled units' Metadata check ran at the first rig made under Compiled, its refusal logged once.
+	// The first rig made under Compiled told the units it compiles from source, once.
 	bool bCompiledUnitsChecked = false;
 	dna3::Result ImageResult;
 	TSharedPtr<FRL5SharedRig> Rig;

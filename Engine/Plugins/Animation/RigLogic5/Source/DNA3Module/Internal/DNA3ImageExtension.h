@@ -108,6 +108,19 @@ public:
 	{
 		return TArray<uint8>();
 	}
+	// Everything CookMeshData's bytes for Mesh and Asset depend on, as text: the derived data cache's key of the cooked
+	// mesh data. Empty where CookMeshData makes none: no cache is asked. Game thread.
+	virtual FString GetMeshDataCookKey(const USkeletalMesh& Mesh, const UDNA3Asset& Asset) const
+	{
+		return FString();
+	}
+	// Empty where Cooked, mesh data the derived data cache held or CookMeshData built, is what a cooked game takes for
+	// Mesh under Asset; else why not. The one check both pass ahead of their store: a cached one it refuses is cooked
+	// again, a built one is neither put nor written. Game thread.
+	virtual FString ValidateCookedMeshData(TConstArrayView<uint8> Cooked, const USkeletalMesh& Mesh, const UDNA3Asset& Asset) const
+	{
+		return FString();
+	}
 	// Declares what Output's bytes depend on - the code they are made by, the settings and console variables read for
 	// the cook's target - as the package's own cook dependencies: a change of one cooks again the packages it reaches, on
 	// the platforms it reaches.

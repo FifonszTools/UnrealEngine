@@ -180,7 +180,8 @@ struct FRL5MeshCapture
 	TArray<int32> BoneParents;
 	TArray<FQuat> ReferenceRotations;
 	TMap<FName, int32> BoneIndices;
-	// By morph target index; None for a null morph target.
+	// The mesh's morph target name list, by morph target index: the list the engine builds its index map from, not the
+	// UMorphTarget array, a copy that may lag it.
 	TArray<FName> MorphTargets;
 	TMap<FName, int32> MorphTargetIndices;
 	uint32 NameHash = 0;

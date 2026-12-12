@@ -564,6 +564,7 @@ void FRL5Residency::LaunchWholeImagesTask()
 		FDNA3FetchLock Locked = Image->TryLockToFetch();
 		FFirstUse FirstUse;
 		FirstUse.LODLimit = Locked.IsValid() ? HoldLODLimit(Locked) : LODLimit;
+		FirstUse.Representation = Representation;
 		FirstUse.Meshes = MoveTemp(ClaimedMeshes);
 		LaunchTask(MoveTemp(Locked), EFetch::None, MoveTemp(FirstUse), TOptional<FRL5Arrival>());
 	}
@@ -852,7 +853,6 @@ void FRL5Residency::OnTaskCompleted(FTaskResult& Result)
 	{
 		bCompiledUnitsChecked = true;
 		const rl5::Stats Units = Rig->GetRigLogic().GetStats(nullptr);
-		const rl5::Result Accepted = UE::RL5Module::Private::ValidateCompiledUnits(Result.Locked, Configuration, rl5::CompiledUnitCheck::Metadata);
 		const uint32 NumFromSource = Units.numUnits - Units.numRestoredUnits;
 		const FString RunsUnder = StaticEnum<ERL5InstructionSet>()->GetNameStringByValue(static_cast<int64>(Units.instructionSet));
 		// Over an image of compiled units only every stated mismatch refused the rig ahead of its fetch: a unit not restored
@@ -861,12 +861,18 @@ void FRL5Residency::OnTaskCompleted(FTaskResult& Result)
 		{
 			LogCompiledFromSource(NumFromSource, Units.numUnits);
 		}
-		else if (NumFromSource > 0u && (Accepted.status != rl5::Status::Ok || Accepted.data > 0u))
+		else if (NumFromSource > 0u)
 		{
-			const FString Why = Accepted.status != rl5::Status::Ok ? UE::RL5Module::Private::DescribeResult(Accepted)
-				: FString::Printf(TEXT("%u behind a refused restore, %u whose compiled units are laid at a block layout %s does not walk, %u more the rig units filter leaves out; the library names no reason for the last"),
-					Units.numRefusedUnits, Units.numBlockLayoutUnits, *RunsUnder, NumFromSource - Units.numRefusedUnits - Units.numBlockLayoutUnits);
-			UE_LOGF(LogRL5, Warning, "%ls: %u of its %u units compile from source: %ls", *Name, NumFromSource, Units.numUnits, *Why);
+			// The create counts the units it compiled from source and names no finding of the form, nor whether the image
+			// lists a compiled unit at all: the Metadata check, asked here alone, names both.
+			const rl5::Result Accepted = UE::RL5Module::Private::ValidateCompiledUnits(Result.Locked, Configuration, rl5::CompiledUnitCheck::Metadata);
+			if (Accepted.status != rl5::Status::Ok || Accepted.data > 0u)
+			{
+				const FString Why = Accepted.status != rl5::Status::Ok ? UE::RL5Module::Private::DescribeResult(Accepted)
+					: FString::Printf(TEXT("%u behind a refused restore, %u whose compiled units are laid at a block layout %s does not walk, %u more the rig units filter leaves out; the library names no reason for the last"),
+						Units.numRefusedUnits, Units.numBlockLayoutUnits, *RunsUnder, NumFromSource - Units.numRefusedUnits - Units.numBlockLayoutUnits);
+				UE_LOGF(LogRL5, Warning, "%ls: %u of its %u units compile from source: %ls", *Name, NumFromSource, Units.numUnits, *Why);
+			}
 		}
 		if (Units.numWalkedLayoutUnits > 0u)
 		{

@@ -3,7 +3,6 @@
 
 #include "RL5MeshMapping.h"
 
-#include "Animation/MorphTarget.h"
 #include "Animation/Skeleton.h"
 #include "Containers/BitArray.h"
 #include "Containers/StringConv.h"
@@ -496,10 +495,7 @@ TSharedRef<const FRL5MeshCapture> FRL5MeshCapture::Read(const USkeletalMesh& Mes
 			Result->BoneIndices.Add(Name, Bone);
 		}
 	}
-	for (const UMorphTarget* MorphTarget : Mesh.GetMorphTargets())
-	{
-		Result->MorphTargets.Add(MorphTarget != nullptr ? MorphTarget->GetFName() : FName());
-	}
+	Result->MorphTargets = Mesh.GetMorphTargetNames();
 	Result->MorphTargetIndices = Mesh.GetMorphTargetIndexMap();
 	Result->CookedNames = CookedNamesOf(Mesh);
 	Result->NameHash = NameHashOf(Mesh);
@@ -512,7 +508,7 @@ bool FRL5MeshCapture::IsCurrent(const USkeletalMesh& Mesh, ERL5NameCheck NameChe
 	const USkeleton* Skeleton = Mesh.GetSkeleton();
 	return SkeletonGuid == (Skeleton != nullptr ? Skeleton->GetGuid() : FGuid())
 		&& BoneNames.Num() == Mesh.GetRefSkeleton().GetNum()
-		&& MorphTargets.Num() == Mesh.GetMorphTargets().Num()
+		&& MorphTargets.Num() == Mesh.GetNumMorphTargets()
 		&& CookedNames == CookedNamesOf(Mesh)
 		&& (NameCheck == ERL5NameCheck::Skip || (NameHash == NameHashOf(Mesh) && ReferenceRotationHash == ReferenceRotationHashOf(Mesh)));
 }
@@ -796,9 +792,9 @@ uint32 FRL5MeshCapture::NameHashOf(const USkeletalMesh& Mesh)
 	{
 		Hash = HashCombine(Hash, GetTypeHash(RefSkeleton.GetBoneName(Bone)));
 	}
-	for (const UMorphTarget* MorphTarget : Mesh.GetMorphTargets())
+	for (const FName MorphTarget : Mesh.GetMorphTargetNames())
 	{
-		Hash = HashCombine(Hash, GetTypeHash(MorphTarget != nullptr ? MorphTarget->GetFName() : FName()));
+		Hash = HashCombine(Hash, GetTypeHash(MorphTarget));
 	}
 	return Hash;
 }

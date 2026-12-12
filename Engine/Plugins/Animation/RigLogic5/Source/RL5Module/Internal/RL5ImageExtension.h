@@ -60,13 +60,23 @@ public:
 	// keyed by RigNamesDigestOf behind ValidateRigNamesHashes; empty where Asset's image is not whole, the gate refuses
 	// (one Log line) or a curve's text is too long for a record. It reads no cook level, policy or setting.
 	RL5MODULE_API virtual TArray<uint8> CookMeshData(const USkeletalMesh& Mesh, const UDNA3Asset& Asset) const override;
+	// The text HashMeshDataCookDependency hashes, then the record's key and the mesh's: "Rig=<RigDigest> LODs=<NumLODs>
+	// Mesh=<MeshNamesDigestOf>", the digests in hex; empty where Asset's image is not whole, the gate refuses (its one Log
+	// line) or no key is made.
+	RL5MODULE_API virtual FString GetMeshDataCookKey(const USkeletalMesh& Mesh, const UDNA3Asset& Asset) const override;
+	// FRL5MeshNames::FromCooked of Cooked under the record's key and Mesh's capture, the parse a cooked load runs, its
+	// refusal as DescribeRecordRefusal states it.
+	RL5MODULE_API virtual FString ValidateCookedMeshData(TConstArrayView<uint8> Cooked, const USkeletalMesh& Mesh, const UDNA3Asset& Asset) const override;
 	// What a cook of Output for Target depends on. Image: HashCookDependency over Target's platform name;
 	// a.RigLogic5.RepresentationPolicy for Target and URL5Settings, which hold the policy and the per-platform values a
 	// cooked package carries or dumps by: values a project or a platform sets. A change of a carried value alone saves the
-	// package again under the same GetCookKey, its compiled units taken from the derived data cache. MeshData: the code
-	// the record is made by, a function of N2IO's and DNA3's revisions, which read the names, and of
-	// FRL5MeshNames::CookedForm.
+	// package again under the same GetCookKey, its compiled units taken from the derived data cache. MeshData:
+	// HashMeshDataCookDependency.
 	RL5MODULE_API TArray<UE::Cook::FCookDependency, TInlineAllocator<3>> GetCookDependencies(const ITargetPlatform* Target, EDNA3CookOutput Output) const;
+	// The cook dependency function of MeshData: the code a mesh's names record is made by, as the text "N2IO=<revision>
+	// DNA3=<revision> Form=<FRL5MeshNames::CookedForm> Rules=<FRL5MeshNames::CookedRules>" (N2IO and DNA3 read the
+	// names), the text GetMeshDataCookKey begins with: the cache key and the dependency name the same facts. Args unread.
+	static RL5MODULE_API void HashMeshDataCookDependency(FCbFieldViewIterator Args, UE::Cook::FCookDependencyContext& Context);
 	// The cook dependency function: the RigLogic 5 revision the compiled units are dumped by, the form of the configuration
 	// the package carries, and HashCookResolution of what GetDumpConfiguration and FRL5Configuration::OfPlatform resolve for
 	// the target whose ITargetPlatform::PlatformName is Args' one string. An incremental cook runs it again over the

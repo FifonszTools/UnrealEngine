@@ -330,7 +330,6 @@ private:
 	void ValidateForCook();
 	// The cache key's one source: every input, "Name=Value".
 	TArray<FString> CookKeyInputs(const ITargetPlatform* Target) const;
-	static FString CookKeyOf(const TArray<FString>& Inputs);
 	// What Target's cooked layout keeps, by CookedContent's value for Target's platform. A cook for a target records the
 	// target and CookedContent as a dependency of its save, answered again at each incremental cook.
 	EDNA3CookedContent CookedContentOf(const ITargetPlatform* Target) const;

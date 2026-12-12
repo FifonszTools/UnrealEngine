@@ -4,6 +4,7 @@
 #include "DNA3AssetUserData.h"
 
 #include "DNA3Asset.h"
+#include "DNA3CookCache.h"
 #include "DNA3ImageExtension.h"
 #include "DNA3LoadArchive.h"
 #include "DNA3Module.h"
@@ -71,11 +72,13 @@ void UDNA3AssetUserData::Serialize(FArchive& Ar)
 		}
 		return;
 	}
-#if WITH_EDITOR
-	// Never empty: PreSave adds none for no bytes. A saving archive reads the array, never writes it.
-	TArray<uint8>* Prepared = CookedMeshDataByTarget.Find(Ar.CookingTarget());
-#else
 	TArray<uint8>* Prepared = nullptr;
+#if WITH_EDITOR
+	// The shared buffer, written from in place: a saving archive reads the array, never writes it.
+	if (const TSharedRef<FPreparedMeshData>* Entry = CookedMeshDataByTarget.Find(Ar.CookingTarget()))
+	{
+		Prepared = &(*Entry)->Bytes;
+	}
 #endif
 	uint8 Layout = Prepared != nullptr ? UE::DNA3Module::Private::CookedMeshDataLayout : 0;
 	Ar << Layout;
@@ -90,22 +93,64 @@ void UDNA3AssetUserData::PreSave(FObjectPreSaveContext SaveContext)
 	Super::PreSave(SaveContext);
 #if WITH_EDITOR
 	const ITargetPlatform* const Target = SaveContext.GetTargetPlatform();
+	// Asked ahead of the removal: the target's own standing entry is shared like any other of its key.
+	const TSharedPtr<FPreparedMeshData> Prepared = SaveContext.IsCooking() ? PrepareCook() : nullptr;
 	CookedMeshDataByTarget.Remove(Target);
-	const USkeletalMesh* const Mesh = Cast<USkeletalMesh>(GetOuter());
-	const IDNA3ImageExtension* const ImageExtension = FDNA3Module::Get().GetImageExtension();
-	if (!SaveContext.IsCooking() || Mesh == nullptr || DNA3Asset == nullptr || ImageExtension == nullptr)
+	if (Prepared.IsValid())
 	{
-		return;
-	}
-	TArray<uint8> Bytes = ImageExtension->CookMeshData(*Mesh, *DNA3Asset);
-	if (!Bytes.IsEmpty())
-	{
-		CookedMeshDataByTarget.Add(Target, MoveTemp(Bytes));
+		CookedMeshDataByTarget.Add(Target, Prepared.ToSharedRef());
 	}
 #endif
 }
 
 #if WITH_EDITOR
+TSharedPtr<UDNA3AssetUserData::FPreparedMeshData> UDNA3AssetUserData::PrepareCook() const
+{
+	const USkeletalMesh* const Mesh = Cast<USkeletalMesh>(GetOuter());
+	const IDNA3ImageExtension* const ImageExtension = FDNA3Module::Get().GetImageExtension();
+	if (Mesh == nullptr || DNA3Asset == nullptr || ImageExtension == nullptr)
+	{
+		return nullptr;
+	}
+	const FString MeshDataKey = ImageExtension->GetMeshDataCookKey(*Mesh, *DNA3Asset);
+	if (MeshDataKey.IsEmpty())
+	{
+		return nullptr;
+	}
+	// One bucket with the cooked image's: no input of the image's key begins "MeshData=".
+	const FString CacheKey = UE::DNA3Module::Private::CookKeyOf({TEXT("MeshData=") + MeshDataKey});
+	for (const TPair<const ITargetPlatform*, TSharedRef<FPreparedMeshData>>& Each : CookedMeshDataByTarget)
+	{
+		if (Each.Value->CacheKey == CacheKey)
+		{
+			return Each.Value;
+		}
+	}
+	const UDNA3Asset& Asset = *DNA3Asset;
+	const TSharedRef<FPreparedMeshData> Prepared = MakeShared<FPreparedMeshData>();
+	Prepared->CacheKey = CacheKey;
+	const auto Gate = [ImageExtension, Mesh, &Asset, &Prepared](TArray<uint8>&& Bytes) -> FString
+	{
+		FString Refusal = ImageExtension->ValidateCookedMeshData(Bytes, *Mesh, Asset);
+		if (Refusal.IsEmpty())
+		{
+			Prepared->Bytes = MoveTemp(Bytes);
+		}
+		return Refusal;
+	};
+	const auto Build = [ImageExtension, Mesh, &Asset]() -> TArray<uint8>
+	{
+		return ImageExtension->CookMeshData(*Mesh, Asset);
+	};
+	using namespace UE::DNA3Module::Private;
+	const FCookCacheResult Cooked = TakeOrBuildCooked(GetPathName(), TEXT("cooked mesh data"), CacheKey, Gate, Build);
+	if (Cooked.Outcome == ECookCacheOutcome::BuiltRefused)
+	{
+		UE_LOGF(LogDNA3, Warning, "%ls: no cooked mesh data is written for %ls: the built one is refused: %ls", *Mesh->GetPathName(), *Asset.GetPathName(), *Cooked.Refusal);
+	}
+	return Cooked.Outcome == ECookCacheOutcome::Cached || Cooked.Outcome == ECookCacheOutcome::Built ? Prepared.ToSharedPtr() : nullptr;
+}
+
 void UDNA3AssetUserData::OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext)
 {
 	Super::OnCookEvent(CookEvent, CookContext);

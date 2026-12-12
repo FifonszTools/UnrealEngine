@@ -247,8 +247,11 @@ bool FRL5MeshMappingAMappingIsMadeWithNoReadOfTheImage::RunTest(const FString& P
 		}
 		TestTrue(TEXT("the joints, by id and bone name, and the one that is its own parent"),
 			Names.Joints.Ids == TArray<n2io::PersistentId>(Authored.JointIds, FAuthoredRig::NumJoints) && Names.Joints.Names == JointNames && Names.RootJoints == RootJoints);
-		TestTrue(TEXT("the raw controls, by id and curve: <object>_<attribute>"),
-			Names.RawControls.Ids == TArray<n2io::PersistentId>(Authored.ControlIds, FAuthoredRig::NumControls) && Names.RawControls.Names == TArray<FName>(FAuthoredRig::ControlCurves()));
+		if (!TestTrue(TEXT("the raw controls, by id and curve: <object>_<attribute>"),
+			Names.RawControls.Ids == TArray<n2io::PersistentId>(Authored.ControlIds, FAuthoredRig::NumControls) && Names.RawControls.Names == TArray<FName>(FAuthoredRig::ControlCurves())))
+		{
+			return false;
+		}
 		TestTrue(TEXT("the animated map, by id and curve"), Names.AnimatedMaps.Ids == TArray<n2io::PersistentId>({Authored.AnimatedMapId}) && Names.AnimatedMaps.Names == TArray<FName>({FName(TEXT("head_wm_jawOpen"))}));
 		TestTrue(TEXT("no mesh region"), Names.MeshRegions.Ids.IsEmpty() && Names.MeshRegions.Names.IsEmpty());
 		{
@@ -386,8 +389,11 @@ bool FRL5MeshMappingTheMeshRegionsAreReadByIdAndName::RunTest(const FString& Par
 		return false;
 	}
 	const FRL5RigNames Names = FRL5RigNames::Read(Authored.Image->TryLock(), Rig->GetLibraryRig().lods(), n2io::PersistentId());
-	TestTrue(TEXT("the mesh regions, by id and name"),
-		Names.MeshRegions.Ids == TArray<n2io::PersistentId>(RegionIds, 2) && Names.MeshRegions.Names == TArray<FName>({FName(TEXT("CTRL_ML_brow")), FName(TEXT("CTRL_ML_jaw"))}));
+	if (!TestTrue(TEXT("the mesh regions, by id and name"),
+		Names.MeshRegions.Ids == TArray<n2io::PersistentId>(RegionIds, 2) && Names.MeshRegions.Names == TArray<FName>({FName(TEXT("CTRL_ML_brow")), FName(TEXT("CTRL_ML_jaw"))})))
+	{
+		return false;
+	}
 	const TSharedRef<const FRL5MeshCapture> Capture = FRL5MeshCapture::Read(*Fixture.Mesh);
 	const TSharedRef<const FRL5MeshMapping> Mapping = FRL5MeshMapping::Create(*Rig, *Rig->GetLibraryRig().plan(), FRL5MeshNames::Resolve(Names, *Capture), *Capture, FRL5RigLOD());
 	TestTrue(TEXT("both regions are on curves"), FRL5SharedRigsTestSeam::GetSummary(*Mapping).MeshRegions == 2 && FRL5SharedRigsTestSeam::GetSummary(*Mapping).MappedMeshRegions == 2);
@@ -1298,6 +1304,55 @@ bool FRL5MeshMappingResolveMatchesEachNameToTheMesh::RunTest(const FString& Para
 		return false;
 	}
 	TestTrue(TEXT("a pair left out keeps its mesh among the pairs' meshes"), Left.PairMeshes == Resolved.PairMeshes && Left.MorphTargets[0].Mesh == 0);
+	return true;
+}
+
+// The UMorphTarget array, a copy of the mesh's morph target name list, reordered behind the list as a copy that lags it
+// stands: the capture, its index map and its names check follow the name list, so each channel is on the morph target
+// the engine's index map gives for its name.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5MeshMappingTheCaptureFollowsTheMorphTargetNameListNotTheObjectArray,
+	"RigLogic5.RL5.MeshMapping.TheCaptureFollowsTheMorphTargetNameListNotTheObjectArray",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FRL5MeshMappingTheCaptureFollowsTheMorphTargetNameListNotTheObjectArray::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::Tests;
+
+	FAnimNodeFixture Fixture;
+	FAuthoredRig Authored = AuthorRig(*this, 2u);
+	if (!Fixture.BuildMesh(*this, false) || !Authored.Image.IsValid())
+	{
+		return false;
+	}
+	const TSharedRef<const FRL5MeshCapture> Before = FRL5MeshCapture::Read(*Fixture.Mesh);
+	TArray<TObjectPtr<UMorphTarget>>& Objects = Fixture.Mesh->GetMorphTargets();
+	if (!TestTrue(TEXT("the mesh holds the two morph targets"), Objects.Num() == FAuthoredRig::NumControls && Fixture.Mesh->GetNumMorphTargets() == FAuthoredRig::NumControls))
+	{
+		return false;
+	}
+	Objects.Swap(0, 1);
+	const TConstArrayView<FName> Names = Fixture.Mesh->GetMorphTargetNames();
+	if (!TestTrue(TEXT("the object array disagrees with the name list it copies"),
+		Objects[0] != nullptr && Objects[0]->GetFName() == Names[1] && Names[0] == FAuthoredRig::MorphTargetCurves()[0]))
+	{
+		return false;
+	}
+	TestTrue(TEXT("a capture of the names stays current while the object array alone changes"), Before->IsCurrent(*Fixture.Mesh, ERL5NameCheck::Compare));
+
+	const TSharedRef<const FRL5MeshCapture> Capture = FRL5MeshCapture::Read(*Fixture.Mesh);
+	TestTrue(TEXT("the capture's morph targets are the name list, element for element"), Capture->MorphTargets == TArray<FName>(Names));
+	const FRL5MeshNames Resolved = FRL5MeshNames::Resolve(FRL5RigNames::Read(Authored.Image->TryLock(), 2u, n2io::PersistentId()), *Capture);
+	if (!TestEqual(TEXT("every pair on a morph target"), Resolved.MorphTargets.Num(), FAuthoredRig::NumControls))
+	{
+		return false;
+	}
+	for (int32 Channel = 0; Channel < FAuthoredRig::NumControls; ++Channel)
+	{
+		const FRL5MeshNames::FMorphTarget& Matched = Resolved.MorphTargets[Channel];
+		const FName Curve = FAuthoredRig::MorphTargetCurves()[Channel];
+		TestTrue(*FString::Printf(TEXT("channel %d is on the index the engine's index map gives %s, which names it"), Channel, *Curve.ToString()),
+			Matched.Channel == Authored.ChannelIds[Channel] && Matched.MorphTarget == Fixture.Mesh->FindMorphTargetIndex(Curve)
+			&& Capture->MorphTargets.IsValidIndex(Matched.MorphTarget) && Capture->MorphTargets[Matched.MorphTarget] == Curve);
+	}
 	return true;
 }
 

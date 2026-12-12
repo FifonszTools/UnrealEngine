@@ -103,11 +103,17 @@ struct FRL5MeshNames
 	// a morph target and a name of another form are left out. Any thread: it reads Mesh's capture, no USkeletalMesh.
 	RL5MODULE_API static FRL5MeshNames Resolve(const FRL5RigNames& RigNames, const FRL5MeshCapture& Mesh);
 
-	// The first byte of ToCooked's bytes, the form of the rest: stepped on any change of their shape or of a rule by which
-	// FRL5RigNames::Read forms a name or Resolve matches one.
+	// The first byte of ToCooked's bytes, the form of the rest: stepped on any change of their shape.
 	enum : uint8
 	{
 		CookedForm = 1
+	};
+
+	// The version of the rules a record's names are made by, in its cache key and cook dependency: stepped on any change
+	// of a rule by which FRL5RigNames::Read forms a name or Resolve matches one.
+	enum : uint8
+	{
+		CookedRules = 1
 	};
 
 	// These names as Mesh's cooked record, little-endian: CookedForm | u64 RigDigest | u64 MeshNamesDigestOf(Mesh) | u32 the

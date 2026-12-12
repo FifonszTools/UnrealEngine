@@ -35,8 +35,10 @@ public:
 	// from its export's end, no error of the mesh's load. An editor package's bytes are the tagged properties alone, with
 	// no custom version.
 	virtual void Serialize(FArchive& Ar) override;
-	// A cook's PreSave of the mesh's package for a target, where this is a skeletal mesh's: the image extension's
-	// CookMeshData of DNA3Asset for the mesh, what the target's cook Serialize writes.
+	// A cook's PreSave of the mesh's package for a target, where this is a skeletal mesh's: the image extension's cooked
+	// mesh data of DNA3Asset for the mesh, through the derived data cache under GetMeshDataCookKey, behind
+	// ValidateCookedMeshData: what the target's cook Serialize writes. A built one that check refuses is not written:
+	// one Warning.
 	virtual void PreSave(FObjectPreSaveContext SaveContext) override;
 #if WITH_EDITOR
 	// The image extension's MeshData cook dependencies, and DNA3Asset's package: its source bytes are what the cooked
@@ -55,11 +57,21 @@ public:
 private:
 	TSharedPtr<const TArray<uint8>> CookedMeshData;
 #if WITH_EDITOR
-	// By target, as UDNA3Asset's saved layouts: a cook's save writes only what its own target's PreSave made, though the
-	// bytes are the same for every target. Written on the game thread by PreSave, never during a cook's Serialize, which
-	// reads it on a save worker. An entry stands until the next PreSave for its target or
-	// ClearAllCachedCookedPlatformData: a later save pass of the same target, which the cooker runs with no PreSave,
-	// writes what the first wrote.
-	TMap<const ITargetPlatform*, TArray<uint8>> CookedMeshDataByTarget;
+	struct FPreparedMeshData
+	{
+		// The derived data cache's key the bytes were taken or built under.
+		FString CacheKey;
+		// Never empty.
+		TArray<uint8> Bytes;
+	};
+	// What a cook's PreSave for this mesh prepares; null where none. A standing entry of the same key is shared, with no
+	// cache asked. Game thread.
+	TSharedPtr<FPreparedMeshData> PrepareCook() const;
+	// By target: a save writes what its own target's PreSave prepared, none with no PreSave for it, and an entry stands
+	// until the next PreSave for its target or ClearAllCachedCookedPlatformData, so a later save pass of the same target,
+	// which the cooker runs with no PreSave, writes what the first wrote. Entries of one key share one buffer: a second
+	// target's PreSave, which the cooker runs back to back with the first's, ahead of the first's put landing, asks no
+	// cache. Written on the game thread by PreSave, never during a cook's Serialize, which reads it on a save worker.
+	TMap<const ITargetPlatform*, TSharedRef<FPreparedMeshData>> CookedMeshDataByTarget;
 #endif
 };

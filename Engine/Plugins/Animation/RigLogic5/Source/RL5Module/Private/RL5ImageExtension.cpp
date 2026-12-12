@@ -51,20 +51,59 @@ namespace UE::RL5Module::Private
 	}
 
 #if WITH_EDITOR
-	// The code a mesh's names record is made by: N2IO's and DNA3's revisions, which read the names, and the record's form.
-	static void HashMeshNamesRecordForm(FCbFieldViewIterator, UE::Cook::FCookDependencyContext& Context)
+	static FString MeshNamesRecordCode()
 	{
-		Context.Update(DNA3LIB_N2IO_REVISION, sizeof(DNA3LIB_N2IO_REVISION) - 1);
-		Context.Update(DNA3LIB_DNA3_REVISION, sizeof(DNA3LIB_DNA3_REVISION) - 1);
-		const uint8 Form = FRL5MeshNames::CookedForm;
-		Context.Update(&Form, sizeof(Form));
+		return FString::Printf(TEXT("N2IO=%hs DNA3=%hs Form=%d Rules=%d"), DNA3LIB_N2IO_REVISION, DNA3LIB_DNA3_REVISION,
+			static_cast<int32>(FRL5MeshNames::CookedForm), static_cast<int32>(FRL5MeshNames::CookedRules));
+	}
+
+	// What a mesh's names record is made of under an asset: its whole image, locked, the record's key, the mesh's capture.
+	struct FMeshRecordInputs
+	{
+		FDNA3LockedImage Locked;
+		FRL5RecordKey Key;
+		TSharedPtr<const FRL5MeshCapture> Capture;
+	};
+
+	// Unset where Asset's image is not whole, the Hash gate refuses the units its names are read from (one Log line) or no
+	// key is made. Game thread.
+	static TOptional<FMeshRecordInputs> ReadMeshRecordInputs(const USkeletalMesh& Mesh, const UDNA3Asset& Asset)
+	{
+		check(IsInGameThread());
+		const TSharedPtr<const FDNA3Image> Image = Asset.GetImage();
+		if (!Image.IsValid() || Image->IsStreamed())
+		{
+			return TOptional<FMeshRecordInputs>();
+		}
+		FDNA3LockedImage Locked = Image->TryLock();
+		if (!Locked.IsValid())
+		{
+			return TOptional<FMeshRecordInputs>();
+		}
+		const dna3::Result Gate = ValidateRigNamesHashes(Locked);
+		if (!Gate)
+		{
+			UE_LOGF(LogRL5, Log, "%ls: no names record is cooked for %ls: the units its names are read from fail the Hash gate: %hs", *Mesh.GetPathName(), *Asset.GetPathName(), dna3::statusName(Gate.status));
+			return TOptional<FMeshRecordInputs>();
+		}
+		const TOptional<FRL5RecordKey> Key = RecordKeyOf(Locked, Asset.GetComposition());
+		if (!Key.IsSet())
+		{
+			return TOptional<FMeshRecordInputs>();
+		}
+		TOptional<FMeshRecordInputs> Inputs;
+		Inputs.Emplace();
+		Inputs->Locked = MoveTemp(Locked);
+		Inputs->Key = Key.GetValue();
+		Inputs->Capture = FRL5MeshCapture::Read(Mesh);
+		return Inputs;
 	}
 #endif
 }
 
 #if WITH_EDITOR
 UE_COOK_DEPENDENCY_FUNCTION(HashRigLogic5Cook, FRL5ImageExtension::HashCookDependency);
-UE_COOK_DEPENDENCY_FUNCTION(HashMeshNamesRecordForm, UE::RL5Module::Private::HashMeshNamesRecordForm);
+UE_COOK_DEPENDENCY_FUNCTION(HashMeshNamesRecordForm, FRL5ImageExtension::HashMeshDataCookDependency);
 #endif
 
 FRL5ImageExtension::FRL5ImageExtension()
@@ -187,33 +226,44 @@ TArray<uint8> FRL5ImageExtension::GetCookedConfiguration(const ITargetPlatform* 
 
 TArray<uint8> FRL5ImageExtension::CookMeshData(const USkeletalMesh& Mesh, const UDNA3Asset& Asset) const
 {
+	const TOptional<UE::RL5Module::Private::FMeshRecordInputs> Inputs = UE::RL5Module::Private::ReadMeshRecordInputs(Mesh, Asset);
+	if (!Inputs.IsSet())
+	{
+		return TArray<uint8>();
+	}
+	return FRL5MeshNames::Resolve(FRL5RigNames::Read(Inputs->Locked, Inputs->Key.NumLODs, Asset.GetComposition()), *Inputs->Capture).ToCooked(Inputs->Key.RigDigest, *Inputs->Capture);
+}
+
+FString FRL5ImageExtension::GetMeshDataCookKey(const USkeletalMesh& Mesh, const UDNA3Asset& Asset) const
+{
 	using namespace UE::RL5Module::Private;
 
-	check(IsInGameThread());
-	const TSharedPtr<const FDNA3Image> Image = Asset.GetImage();
-	if (!Image.IsValid() || Image->IsStreamed())
+	const TOptional<FMeshRecordInputs> Inputs = ReadMeshRecordInputs(Mesh, Asset);
+	if (!Inputs.IsSet())
 	{
-		return TArray<uint8>();
+		return FString();
 	}
-	const FDNA3LockedImage Locked = Image->TryLock();
-	if (!Locked.IsValid())
+	return FString::Printf(TEXT("%s Rig=%016llx LODs=%u Mesh=%016llx"), *MeshNamesRecordCode(), static_cast<unsigned long long>(Inputs->Key.RigDigest),
+		Inputs->Key.NumLODs, static_cast<unsigned long long>(MeshNamesDigestOf(*Inputs->Capture)));
+}
+
+FString FRL5ImageExtension::ValidateCookedMeshData(TConstArrayView<uint8> Cooked, const USkeletalMesh& Mesh, const UDNA3Asset& Asset) const
+{
+	using namespace UE::RL5Module::Private;
+
+	const TOptional<FMeshRecordInputs> Inputs = ReadMeshRecordInputs(Mesh, Asset);
+	if (!Inputs.IsSet())
 	{
-		return TArray<uint8>();
+		return DescribeRecordRefusal(ERL5RecordRefusal::NoKey);
 	}
-	const dna3::Result Gate = ValidateRigNamesHashes(Locked);
-	if (!Gate)
-	{
-		UE_LOGF(LogRL5, Log, "%ls: no names record is cooked for %ls: the units its names are read from fail the Hash gate: %hs", *Mesh.GetPathName(), *Asset.GetPathName(), dna3::statusName(Gate.status));
-		return TArray<uint8>();
-	}
-	const n2io::PersistentId Composition = Asset.GetComposition();
-	const TOptional<FRL5RecordKey> Key = RecordKeyOf(Locked, Composition);
-	if (!Key.IsSet())
-	{
-		return TArray<uint8>();
-	}
-	const TSharedRef<const FRL5MeshCapture> Capture = FRL5MeshCapture::Read(Mesh);
-	return FRL5MeshNames::Resolve(FRL5RigNames::Read(Locked, Key->NumLODs, Composition), *Capture).ToCooked(Key->RigDigest, *Capture);
+	const FRL5RecordVerdict Verdict = FRL5MeshNames::FromCooked(Cooked, Inputs->Key.RigDigest, *Inputs->Capture, Inputs->Key.NumLODs);
+	return Verdict.HasValue() ? FString() : FString(DescribeRecordRefusal(Verdict.GetError()));
+}
+
+void FRL5ImageExtension::HashMeshDataCookDependency(FCbFieldViewIterator, UE::Cook::FCookDependencyContext& Context)
+{
+	const FString Code = UE::RL5Module::Private::MeshNamesRecordCode();
+	Context.Update(*Code, static_cast<uint64>(Code.Len()) * sizeof(TCHAR));
 }
 
 TArray<UE::Cook::FCookDependency, TInlineAllocator<3>> FRL5ImageExtension::GetCookDependencies(const ITargetPlatform* Target, EDNA3CookOutput Output) const
