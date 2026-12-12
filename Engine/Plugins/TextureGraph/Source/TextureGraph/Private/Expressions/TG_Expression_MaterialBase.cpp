@@ -11,10 +11,10 @@
 #include "TG_Texture.h"
 #include "TG_Var.h"
 #include "FxMat/MaterialManager.h"
-#include "Materials/MaterialAttributeDefinitionMap.h"
 #include "Materials/MaterialInstanceConstant.h"
 
 #if WITH_EDITOR
+#include "Materials/MaterialAttributeDefinitionMap.h"
 #include "TextureCompiler.h"
 #endif
 

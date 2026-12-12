@@ -1,7 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-#if WITH_LOW_LEVEL_TESTS
+#if WITH_LOW_LEVEL_TESTS && WITH_EDITOR
 
 #include "Materials/MaterialAttributeDefinitions.h"
 #include "Materials/MaterialProperty.h"
@@ -9,10 +9,10 @@
 #include "RHIDefinitions.h"
 #include "TestHarness.h"
 
-namespace UE::RenderAssets::Tests
+namespace UE::MaterialBuild::Tests
 {
 
-TEST_CASE("RenderAssets::MaterialAttributeDefinitions::DefinitionsWithoutEngine", "[RenderAssets][MaterialAttributeDefinitions]")
+TEST_CASE("MaterialBuild::MaterialAttributeDefinitions::DefinitionsWithoutEngine", "[MaterialBuild][MaterialAttributeDefinitions]")
 {
 	const FGuid BaseColorID(0x69B8D336, 0x16ED4D49, 0x9AA49729, 0x2F050F7A);
 	CHECK(FMaterialAttributeDefinitions::GetID(MP_BaseColor) == BaseColorID);
@@ -35,7 +35,7 @@ TEST_CASE("RenderAssets::MaterialAttributeDefinitions::DefinitionsWithoutEngine"
 	CHECK(CustomAttributes.Num() == 9);
 }
 
-TEST_CASE("RenderAssets::MaterialAttributeDefinitions::DDCKeyIsStable", "[RenderAssets][MaterialAttributeDefinitions]")
+TEST_CASE("MaterialBuild::MaterialAttributeDefinitions::DDCKeyIsStable", "[MaterialBuild][MaterialAttributeDefinitions]")
 {
 	// SHA1 of the attribute IDs in definition order, then the custom output IDs. A change here invalidates every material shader map.
 	TUtf8StringBuilder<64> Key;
@@ -43,6 +43,6 @@ TEST_CASE("RenderAssets::MaterialAttributeDefinitions::DDCKeyIsStable", "[Render
 	CHECK(FUtf8StringView(Key) == UTF8TEXTVIEW("832BCA007A2C4164BA2FB30C8CD0F64684ACE108"));
 }
 
-} // namespace UE::RenderAssets::Tests
+} // namespace UE::MaterialBuild::Tests
 
-#endif // WITH_LOW_LEVEL_TESTS
+#endif // WITH_LOW_LEVEL_TESTS && WITH_EDITOR

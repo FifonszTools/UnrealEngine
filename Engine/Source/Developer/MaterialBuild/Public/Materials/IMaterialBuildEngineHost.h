@@ -99,6 +99,12 @@ public:
 
 	/** Rebuilds the graph node a material editor shows for Expression, if it has one, after its pins changed. */
 	virtual void ReconstructExpressionGraphNode(UMaterialExpression& Expression) = 0;
+
+	/**
+	 * For a material with a material cache output: adds the UV channels Expression reads to UVChannelsUsedMask, and returns
+	 * whether Expression reads vertex data other than UVs.
+	 */
+	virtual bool IsMaterialCacheExpressionNonUVDerived(const UMaterialExpression& Expression, uint64& UVChannelsUsedMask) const = 0;
 };
 
 namespace UE::MaterialBuild

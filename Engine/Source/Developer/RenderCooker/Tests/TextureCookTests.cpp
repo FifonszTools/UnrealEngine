@@ -480,7 +480,8 @@ TEST_CASE("RenderCooker::TextureCook::The texture answers build questions throug
 	SECTION("The channel range comes from the source pixels")
 	{
 		const uint8 Pixels[] = { 0, 51, 102, 255, 255, 51, 204, 255 };
-		FLinearColor Min, Max;
+		FLinearColor Min(ForceInit);
+		FLinearColor Max(ForceInit);
 		REQUIRE(MakeTestTexture(2, 1, Pixels)->GetPartial<FTextureBuildData>().ComputeTextureSourceChannelMinMax(Min, Max));
 		CHECK(Min.B == 0.f);
 		CHECK(Max.B == 1.f);

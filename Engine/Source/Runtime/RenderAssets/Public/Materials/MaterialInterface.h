@@ -688,9 +688,6 @@ public:
 	/** Returns the profile selecting the translator for this material and how it translates. Reads from the base material. */
 	UE_API EMaterialTranslatorProfile GetTranslatorProfile() const;
 
-	UE_DEPRECATED(5.8, "Use IsUsingNewHLSLGenerator instead")
-	UE_API bool IsUsingNewTranslatorPrototype() const;
-
 	UE_API const FSubstrateCompilationConfig& GetSubstrateCompilationConfig() const;
 	UE_API void SetSubstrateCompilationConfig(FSubstrateCompilationConfig& SubstrateCompilationConfig);
 

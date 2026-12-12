@@ -12,7 +12,6 @@
 #include "MaterialSharedPrivate.h"
 #include "Engine/Texture.h"
 #include "Engine/TextureCollection.h"
-#include "Materials/MaterialAttributeDefinitionMap.h"
 #include "Field/FieldSystemTypes.h"
 #include "Materials/MaterialExpressionCustom.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
@@ -27,6 +26,7 @@
 #include "Materials/MaterialExpressionInputLoop.h"
 #include "Materials/MaterialInterfaceEngineData.h"
 #if WITH_EDITOR
+#include "Materials/MaterialAttributeDefinitionMap.h"
 #include "Materials/MaterialBuildData.h"
 #include "Materials/MaterialEditorOnlyData.h"
 #include "Materials/MaterialExpressionCustomOutput.h"
@@ -48,6 +48,7 @@
 #include "Materials/MaterialExternalCodeRegistry.h"
 #include "Materials/SubstrateMaterial.h"
 #if WITH_EDITOR
+#include "Materials/MaterialCachedDataAnalysis.h"
 #include "Materials/MaterialInsights.h"
 #include "Materials/MaterialShaderMapKey.h"
 #include "Materials/MaterialSourceTemplate.h"
@@ -193,12 +194,6 @@ static FAutoConsoleVariableRef CVarLWCEnabled(
 	GLWCEnabled,
 	TEXT("Enable generation of LWC values in materials. If disabled, materials will perform all operations at float-precision")
 );
-
-static bool GPedanticErrorChecksEnabled = false;
-static FAutoConsoleVariableRef CVarPedanticErrorChecksEnabled(
-	TEXT("r.Material.PedanticErrorChecksEnabled"),
-	GPedanticErrorChecksEnabled,
-	TEXT("Enables material compilation pedantic error checking"));
 
 static bool GCullIntermediateUniformExpressions = true;
 static FAutoConsoleVariableRef CVarCullIntermediateUniformExpressions(
@@ -1354,7 +1349,7 @@ void FHLSLMaterialTranslator::TranslateMaterial()
 	Material->ErrorExpressions.Empty();
 
 	// If pedantic error checking is enabled, log out the pre-compilation errors
-	if (GPedanticErrorChecksEnabled)
+	if (UE::MaterialBuild::IsPedanticErrorChecksEnabled())
 	{
 		TranslationResult = Material->CheckInValidStateForCompilation(this) ? EHLSLMaterialTranslatorResult::Success : EHLSLMaterialTranslatorResult::Failure;
 		if (TranslationResult != EHLSLMaterialTranslatorResult::Success)

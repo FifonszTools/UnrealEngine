@@ -10,7 +10,6 @@
 #include "MaterialShaderType.h"
 #include "MaterialShared.h"
 #include "Materials/Material.h"
-#include "Materials/MaterialAttributeDefinitionMap.h"
 #include "Materials/MaterialBuildData.h"
 #include "Materials/MaterialEngineData.h"
 #include "Materials/MaterialExpressionClearCoatNormalCustomOutput.h"
@@ -49,6 +48,7 @@
 #include "UObject/UE5MainStreamObjectVersion.h"
 
 #if WITH_EDITOR
+#include "Materials/MaterialAttributeDefinitionMap.h"
 #include "Materials/MaterialEditorOnlyData.h"
 #include "Materials/MaterialExpressionConstant.h"
 #include "Materials/MaterialExpressionConstant3Vector.h"

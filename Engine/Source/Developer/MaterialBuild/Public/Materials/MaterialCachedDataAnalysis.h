@@ -1,0 +1,36 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+// Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
+
+#pragma once
+
+#include "Containers/ArrayView.h"
+#include "UObject/ObjectPtr.h"
+
+#if WITH_EDITOR
+
+#define UE_API MATERIALBUILD_API
+
+class UMaterialExpression;
+class UMaterialInterface;
+struct FMaterialCachedExpressionData;
+struct FMaterialLayersFunctions;
+
+namespace UE::MaterialBuild
+{
+	/**
+	 * Fills CachedData from Expressions, a material's graph, and from the functions and layers they use. LayersOverrides
+	 * replaces the layers of the graph's layers expression, e.g. with a material instance's; null keeps them. The caller
+	 * sets which material properties are connected first.
+	 */
+	UE_API void AnalyzeMaterialCachedExpressionData(FMaterialCachedExpressionData& CachedData, TConstArrayView<TObjectPtr<UMaterialExpression>> Expressions, const FMaterialLayersFunctions* LayersOverrides);
+
+	/** Checks the consistency of CachedData, and drops the include file paths that name no shader source file. Material names the material in warnings. */
+	UE_API void ValidateMaterialCachedExpressionData(FMaterialCachedExpressionData& CachedData, const UMaterialInterface& Material);
+
+	/** Whether r.Material.PedanticErrorChecksEnabled is set: material analysis and translation then report more errors. */
+	UE_API bool IsPedanticErrorChecksEnabled();
+}
+
+#undef UE_API
+
+#endif // WITH_EDITOR

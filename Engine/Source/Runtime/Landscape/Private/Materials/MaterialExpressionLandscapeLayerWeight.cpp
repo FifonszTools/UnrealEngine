@@ -6,15 +6,15 @@
 #include "Engine/Engine.h"
 #include "Engine/Texture.h"
 #include "EngineGlobals.h"
+#include "LandscapeUtilsPrivate.h"
 #include "Materials/Material.h"
 #include "Materials/Translation/MaterialEmitter.h"
 #include "Materials/Translation/SubstrateTranslation.h"
 #if WITH_EDITOR
 #include "MIR/MIRTypes.h"
 #include "MaterialCompiler.h"
-#endif
-#include "LandscapeUtilsPrivate.h"
 #include "Materials/MaterialAttributeDefinitionMap.h"
+#endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialExpressionLandscapeLayerWeight)
 

@@ -12,7 +12,7 @@
 #include "Misc/Optional.h"
 #include "Templates/UnrealTemplate.h"
 
-#define UE_API RENDERASSETS_API
+#define UE_API MATERIALBUILD_API
 
 enum EMaterialProperty : int;
 enum EShaderFrequency : uint8;
@@ -244,8 +244,5 @@ namespace UE::MaterialAttributeDefinitionMap
 	/** Guards the definitions */
 	extern UE_API FRWLock GlobalDDCStringLock;
 }
-
-using FMaterialAttributeDefintion UE_DEPRECATED(5.9, "FMaterialAttributeDefintion was renamed to FMaterialAttributeDefinition")  = FMaterialAttributeDefinition;
-using FMaterialCustomOutputAttributeDefintion UE_DEPRECATED(5.9, "FMaterialCustomOutputAttributeDefintion was renamed to FMaterialCustomOutputAttributeDefinition") = FMaterialCustomOutputAttributeDefinition;
 
 #undef UE_API

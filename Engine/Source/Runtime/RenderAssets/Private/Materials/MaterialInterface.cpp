@@ -398,11 +398,6 @@ EMaterialTranslatorProfile UMaterialInterface::GetTranslatorProfile() const
 	return GetDefaultMaterialTranslatorProfile();
 }
 
-bool UMaterialInterface::IsUsingNewTranslatorPrototype() const
-{
-	return IsUsingNewHLSLGenerator();
-}
-
 const FSubstrateCompilationConfig& UMaterialInterface::GetSubstrateCompilationConfig() const
 {
 	const UMaterial* BaseMaterial = GetMaterial_Concurrent();

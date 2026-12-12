@@ -83,6 +83,9 @@ public:
 	{
 		ClearedAggregateAttributes.Add(AttributeName);
 	}
+	virtual void OnNumericParameterDefaultChanged(UMaterialExpression&, EMaterialParameterType, FName, const UE::Shader::FValue&) override {}
+	virtual void ReconstructExpressionGraphNode(UMaterialExpression&) override {}
+	virtual bool IsMaterialCacheExpressionNonUVDerived(const UMaterialExpression&, uint64&) const override { return false; }
 
 private:
 	uint64 FakeContextStorage = 0;

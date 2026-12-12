@@ -37,7 +37,6 @@
 #include "RHIShaderPlatform.h"
 #include "MaterialSharedPrivate.h"
 #include "Materials/HLSLMaterialTranslator.h"
-#include "Materials/MaterialAttributeDefinitionMap.h"
 #include "Materials/MaterialCookDeterminism.h"
 #if WITH_EDITORONLY_DATA
 #include "Materials/MaterialBuildData.h"
@@ -80,6 +79,7 @@
 #include "Logging/StructuredLog.h"
 #include "ShaderPlatformConfig.h"
 #if WITH_EDITOR
+#include "Materials/MaterialAttributeDefinitionMap.h"
 #include "Materials/MaterialAttributesAggregate.h"
 #include "Materials/MaterialBuildExpressionTranslation.h"
 #include "Materials/MaterialExpressionComment.h"

@@ -8,7 +8,6 @@
 #include "Materials/MaterialExpressionSubstrate.h"
 #include "EdGraph/EdGraphNode.h"
 #include "Materials/HLSLMaterialTranslator.h"
-#include "Materials/MaterialAttributeDefinitionMap.h"
 #include "Materials/MaterialExpressionGraphData.h"
 #include "Materials/MaterialExpressionSetMaterialAttributes.h"
 #include "Materials/MaterialExpressionMakeMaterialAttributes.h"
@@ -18,6 +17,7 @@
 
 #if WITH_EDITOR
 #include "MaterialExpressionIO.h"
+#include "Materials/MaterialAttributeDefinitionMap.h"
 #include "SubstrateMaterial.h"
 #include "SubstrateTranslatorCommon.h"
 #include "Materials/MaterialEditorOnlyData.h"

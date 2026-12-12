@@ -3,18 +3,11 @@
 
 #include "Materials/MaterialAttributeDefinitionMap.h"
 
+#if WITH_EDITOR
+
+#include "MaterialCompiler.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
-#include "Materials/MaterialFunctionInterface.h"
-#include "Misc/DelayedAutoRegister.h"
-#include "Misc/ScopeRWLock.h"
-#include "RenderUtils.h"
-
-#if WITH_EDITORONLY_DATA
-#include "MaterialCompiler.h"
-#endif
-
-#if WITH_EDITOR
 #include "Materials/MaterialExpressionBentNormalCustomOutput.h"
 #include "Materials/MaterialExpressionClearCoatNormalCustomOutput.h"
 #include "Materials/MaterialExpressionFirstPersonOutput.h"
@@ -27,11 +20,13 @@
 #include "Materials/MaterialExpressionTangentOutput.h"
 #include "Materials/MaterialExpressionTemporalResponsivenessOutput.h"
 #include "Materials/MaterialExpressionThinTranslucentMaterialOutput.h"
-#endif
+#include "Materials/MaterialFunctionInterface.h"
+#include "Misc/DelayedAutoRegister.h"
+#include "Misc/ScopeRWLock.h"
+#include "RenderUtils.h"
 
 #define LOCTEXT_NAMESPACE "MaterialShared"
 
-#if WITH_EDITORONLY_DATA
 int32 FMaterialAttributeDefinitionMap::CompileDefaultValue(const FMaterialAttributeDefinition& Attribute, FMaterialCompiler* Compiler)
 {
 	const EMaterialProperty Property = Attribute.Property;
@@ -106,7 +101,6 @@ int32 FMaterialAttributeDefinitionMap::CompileDefaultValue(const FMaterialAttrib
 
 	return Ret;
 }
-#endif // WITH_EDITORONLY_DATA
 
 //////////////////////////////////////////////////////////////////////////
 
@@ -114,8 +108,6 @@ void FMaterialAttributeDefinitionMap::RegisterEngineParts()
 {
 	FWriteScopeLock WriteScopeLock(UE::MaterialAttributeDefinitionMap::GlobalDDCStringLock);
 
-#if WITH_EDITOR
-	// Only editor code compiles materials and reads the custom outputs' expression classes, which exist only in editor builds
 	GMaterialPropertyAttributesMap.Find(MP_ShadingModel)->BlendFunction = &CompileShadingModelBlendFunction;
 
 	auto SetClass = [](const FGuid& AttributeID, UClass* ExpressionClass)
@@ -137,12 +129,10 @@ void FMaterialAttributeDefinitionMap::RegisterEngineParts()
 	SetClass(FGuid(0x6B1237CA, 0x1B8C43C2, 0xA9C8A020, 0x430F1258), UMaterialExpressionMaterialCache::StaticClass());
 	SetClass(FGuid(0xB58CD3FB, 0x8CB4411D, 0x83C4C11E, 0xF89953AD), UMaterialExpressionTemporalResponsivenessOutput::StaticClass());
 	SetClass(FGuid(0x48A2CEAB, 0x8E63473F, 0x821345BC, 0x6FA907F7), UMaterialExpressionMotionVectorWorldOffsetOutput::StaticClass());
-#endif
 }
 
 static FDelayedAutoRegisterHelper GRegisterMaterialAttributeEngineParts(EDelayedRegisterRunPhase::StartOfEnginePreInit, &FMaterialAttributeDefinitionMap::RegisterEngineParts);
 
-#if WITH_EDITORONLY_DATA
 /** Compiles the default expression for a material attribute */
 int32 FMaterialAttributeDefinitionMap::CompileDefaultExpression(FMaterialCompiler* Compiler, EMaterialProperty Property)
 {
@@ -160,7 +150,6 @@ int32 FMaterialAttributeDefinitionMap::CompileDefaultExpression(FMaterialCompile
 	FMaterialAttributeDefinition* Attribute = GMaterialPropertyAttributesMap.Find(AttributeID);
 	return CompileDefaultValue(*Attribute, Compiler);
 }
-#endif // WITH_EDITORONLY_DATA
 
 /** Returns the display name of a material attribute, accounting for overrides based on properties of a given material */
 FText FMaterialAttributeDefinitionMap::GetDisplayNameForMaterial(EMaterialProperty Property, const UMaterialInterface* Material)
@@ -332,7 +321,6 @@ FString FMaterialAttributeDefinitionMap::GetPinNameFromShadingModelFieldInLock(F
 	return OutPinName;
 }
 
-#if WITH_EDITOR
 uint64 FMaterialAttributeDefinitionMap::GetConnectedMaterialAttributesBitmask(TConstArrayView<TObjectPtr<UMaterialExpression>> Expressions)
 {
 	return GetConnectedMaterialAttributesBitmask_Internal(Expressions);
@@ -412,6 +400,7 @@ uint64 FMaterialAttributeDefinitionMap::GetCustomOutputNodesBitmask(TConstArrayV
 	}
 	return Out;
 }
-#endif // WITH_EDITOR
 
 #undef LOCTEXT_NAMESPACE
+
+#endif // WITH_EDITOR

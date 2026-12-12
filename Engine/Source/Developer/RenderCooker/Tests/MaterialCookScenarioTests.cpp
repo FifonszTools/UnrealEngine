@@ -7,10 +7,12 @@
 
 #if WITH_LOW_LEVEL_TESTS && WITH_EDITOR
 
+#include "MaterialCachedData.h"
 #include "MaterialCookFixture.h"
 #include "MaterialExpressionCookTestTypes.h"
 #include "Materials/IMaterialCookHost.h"
 #include "Materials/Material.h"
+#include "Materials/MaterialCachedDataAnalysis.h"
 #include "Materials/MaterialDefaultPaths.h"
 #include "Materials/MaterialEditorOnlyData.h"
 #include "Materials/MaterialExpressionComment.h"
@@ -181,6 +183,40 @@ TEST_CASE("RenderCooker::MaterialCook::A material goes from graph to cooked pack
 		REQUIRE(LoadedExpressions.Num() == 2);
 		CHECK(LoadedExpressions[0] == LoadedSource);
 		CHECK(LoadedExpressions[1] == LoadedTarget);
+	}
+
+	SECTION("A material's graph analyzes into cached expression data without Engine")
+	{
+		UMaterialExpressionCookTestParameter* Brightness = NewObject<UMaterialExpressionCookTestParameter>(Material);
+		Brightness->ParameterName = TEXT("Brightness");
+		Brightness->DefaultValue = 2.0f;
+		const FGuid BrightnessGuid = Brightness->MaterialExpressionGuid = FGuid::NewGuid();
+		UMaterialExpressionCookTestExpression* Plain = NewObject<UMaterialExpressionCookTestExpression>(Material);
+		UMaterialExpressionCookTestAnalyzedChild* Analyzed = NewObject<UMaterialExpressionCookTestAnalyzedChild>(Material);
+		const TArray<TObjectPtr<UMaterialExpression>> Expressions = { Brightness, Plain, Analyzed };
+
+		FMaterialCachedExpressionData CachedData;
+		REQUIRE(CachedData.EditorOnlyData);
+		UE::MaterialBuild::AnalyzeMaterialCachedExpressionData(CachedData, Expressions, nullptr);
+		UE::MaterialBuild::ValidateMaterialCachedExpressionData(CachedData, *Material);
+
+		// The parameter expression's value and id, and the parameter the analyzed class declares. The plain expression adds none.
+		const FMaterialCachedParameterEntry& Scalars = CachedData.GetParameterTypeEntry(EMaterialParameterType::Scalar);
+		REQUIRE(Scalars.ParameterInfoSet.Num() == 2);
+		const int32 BrightnessIndex = Scalars.ParameterInfoSet.FindId(FMaterialParameterInfo(TEXT("Brightness"))).AsInteger();
+		const int32 DeclaredIndex = Scalars.ParameterInfoSet.FindId(FMaterialParameterInfo(TEXT("Declared"))).AsInteger();
+		REQUIRE(BrightnessIndex != INDEX_NONE);
+		REQUIRE(DeclaredIndex != INDEX_NONE);
+		CHECK(CachedData.ScalarValues[BrightnessIndex] == 2.0f);
+		CHECK(CachedData.ScalarValues[DeclaredIndex] == 1.5f);
+		CHECK(CachedData.EditorOnlyData->EditorEntries[(int32)EMaterialParameterType::Scalar].EditorInfo[BrightnessIndex].ExpressionGuid == BrightnessGuid);
+
+		// The subclass's analysis runs after its base class's, once per expression.
+		CHECK(CachedData.DynamicParameterNames == TArray<FName>{ TEXT("Analyzed"), TEXT("AnalyzedChild") });
+
+		// No material cache output, and without Engine no host tells of vertex data reads.
+		CHECK_FALSE(CachedData.bHasMaterialCacheOutput);
+		CHECK_FALSE(CachedData.bMaterialCacheHasNonUVDerivedExpression);
 	}
 }
 

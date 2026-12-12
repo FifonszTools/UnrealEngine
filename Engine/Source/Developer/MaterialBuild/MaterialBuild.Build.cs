@@ -29,6 +29,7 @@ public class MaterialBuild : ModuleRules
 
 		PrivateDependencyModuleNames.AddRange([
 			"AssetRegistry",
+			"Curves",
 			"DerivedDataCache",
 			"RenderScene",
 			"TargetPlatform",

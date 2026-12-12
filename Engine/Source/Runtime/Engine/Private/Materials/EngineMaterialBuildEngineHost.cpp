@@ -9,6 +9,7 @@
 #include "EditorSupportDelegates.h"
 #include "EngineModule.h"
 #include "Framework/Notifications/NotificationManager.h"
+#include "MaterialCache/MaterialCacheMaterial.h"
 #include "Materials/IMaterialBuildEngineHost.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialAggregate.h"
@@ -193,6 +194,11 @@ public:
 		{
 			GraphNode->ReconstructNode();
 		}
+	}
+
+	virtual bool IsMaterialCacheExpressionNonUVDerived(const UMaterialExpression& Expression, uint64& UVChannelsUsedMask) const override
+	{
+		return MaterialCacheIsExpressionNonUVDerived(&Expression, UVChannelsUsedMask);
 	}
 };
 
