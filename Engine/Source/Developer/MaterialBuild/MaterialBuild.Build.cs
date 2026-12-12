@@ -18,6 +18,10 @@ public class MaterialBuild : ModuleRules
 		// Tests/ belongs to the tests module only: it declares a test texture UCLASS that must not register in MaterialBuild
 		bForceIncludeTestsFolder = false;
 
+		// Without Server in SupportedTargetTypes the default would be Uninstrumented, and an uninstrumented
+		// module cannot bind transactionally-safe delegates such as FCoreUObjectDelegates::OnObjectModified
+		AutoRTFM.DefaultMode = AutoRTFMMode.Enabled;
+
 		PublicDependencyModuleNames.AddRange([
 			"Core",
 			"CoreUObject",
