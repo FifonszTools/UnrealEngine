@@ -861,6 +861,24 @@ bool FValue::Equals(const FValue* Other) const
 	// at the front of the structure, assuming it is unimportant for comparisons.
 	const uint32 IgnoreSize = sizeof(MIR::FValueAnalysisData);
 
+	// Each module has its own implementation table for an extern definition type, so externs emitted from different
+	// modules compare the token of their definition type instead of the table pointer. A definition holding a pointer,
+	// e.g. to a string literal, still only matches the same pointer, which can differ between modules too.
+	if (const FExtern* Extern = As<FExtern>())
+	{
+		const FExtern* OtherExtern = Other->As<FExtern>();
+		if (!OtherExtern || Extern->Impl->DefinitionTypeTag != OtherExtern->Impl->DefinitionTypeTag)
+		{
+			return false;
+		}
+		const uint8* Bytes = (const uint8*)this;
+		const uint8* OtherBytes = (const uint8*)Other;
+		const uint32 ImplOffset = uint32((const uint8*)&Extern->Impl - Bytes);
+		const uint32 AfterImpl = ImplOffset + sizeof(Extern->Impl);
+		return FMemory::Memcmp(Bytes + IgnoreSize, OtherBytes + IgnoreSize, ImplOffset - IgnoreSize) == 0
+			&& FMemory::Memcmp(Bytes + AfterImpl, OtherBytes + AfterImpl, SizeInBytes - AfterImpl) == 0;
+	}
+
 	return FMemory::Memcmp((const uint8*)this + IgnoreSize, (const uint8*)Other + IgnoreSize, SizeInBytes - IgnoreSize) == 0;
 }
 

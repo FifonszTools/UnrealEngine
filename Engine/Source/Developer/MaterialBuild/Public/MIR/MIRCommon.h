@@ -7,12 +7,15 @@
 #include "Containers/UnrealString.h"
 #include "Logging/LogMacros.h"
 #include "Math/MathFwd.h"
+#include "Misc/GeneratedTypeName.h"
 #include "Misc/MemStack.h"
 #include "MIR/MIRUtils.h"
 
 #if WITH_EDITOR
 
-MATERIALBUILD_API DECLARE_LOG_CATEGORY_EXTERN(LogMIR, Log, All);
+#define UE_API MATERIALBUILD_API
+
+UE_API DECLARE_LOG_CATEGORY_EXTERN(LogMIR, Log, All);
 
 //------------------------------------------------------------------------
 //                          Forward declarations
@@ -175,12 +178,97 @@ enum class EDerivativeAxis : unsigned char
 	X, Y,
 };
 
-// Returns a stable per-type opaque token unique to T, suitable for type-identity checks without RTTI.
-template <typename T>
-uintptr_t GetTypeToken()
+namespace Private
 {
-	static uint8 Token = 0;
-	return reinterpret_cast<uintptr_t>(&Token);
+	// Whether Name starts with Prefix.
+	constexpr bool TypeNameStartsWith(UETypeName_Private::FSubstr Name, const char* Prefix)
+	{
+		uint32 Index = 0;
+		for (; Prefix[Index]; ++Index)
+		{
+			if (Index >= Name.Len() || Name[Index] != Prefix[Index])
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	// Whether Name contains Needle.
+	constexpr bool TypeNameContains(UETypeName_Private::FSubstr Name, const char* Needle)
+	{
+		for (uint32 Start = 0; Start < Name.Len(); ++Start)
+		{
+			if (TypeNameStartsWith(Name.PopFront(Start), Needle))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	// Length of the class, struct, enum or union keyword followed by a space that Name starts with, 0 if none.
+	constexpr uint32 TypeKeywordLength(UETypeName_Private::FSubstr Name)
+	{
+		return TypeNameStartsWith(Name, "class ") ? 6
+			: TypeNameStartsWith(Name, "struct ") ? 7
+			: TypeNameStartsWith(Name, "enum ") ? 5
+			: TypeNameStartsWith(Name, "union ") ? 6
+			: 0;
+	}
+
+	// The 64-bit FNV-1a hash of Name without the class, struct, enum or union keywords MSVC puts in front of the type and
+	// of each type in its template arguments. Those keywords come from the declarations the compiling file sees, which can differ
+	// between files, so they are left out of the hash.
+	constexpr uint64 HashTypeNameWithoutKeywords(UETypeName_Private::FSubstr Name)
+	{
+		uint64 Hash = 0xcbf29ce484222325ull;
+		bool bAtNameStart = true;
+		for (uint32 Index = 0; Index < Name.Len();)
+		{
+			if (bAtNameStart)
+			{
+				Index += TypeKeywordLength(Name.PopFront(Index));
+				bAtNameStart = false;
+				continue;
+			}
+			const char Char = Name[Index++];
+			Hash = (Hash ^ uint8(Char)) * 0x100000001b3ull;
+			bAtNameStart = Char == '<' || Char == ',' || Char == '(' || Char == ' ';
+		}
+		return Hash;
+	}
+
+	// Whether the compiler names a type in an anonymous namespace, as MSVC, clang or GCC spell it.
+	constexpr bool IsInAnonymousNamespace(UETypeName_Private::FSubstr Name)
+	{
+		return TypeNameContains(Name, "anonymous namespace") || TypeNameContains(Name, "{anonymous}");
+	}
+
+	// The token of T, held in a variable so that it is computed at compile time.
+	template <typename T>
+	inline constexpr uint64 TypeToken = HashTypeNameWithoutKeywords(UETypeName_Private::GetTypeSubstr<T>());
+}
+
+// Returns the token GetTypeToken gives a type the compiler names Name, e.g. "MIR::FNamedUserType".
+template <uint32 N>
+constexpr uint64 HashTypeName(const char (&Name)[N])
+{
+	return Private::HashTypeNameWithoutKeywords({ Name, N - 1 });
+}
+
+// Returns a per-type token, which identifies T in type checks without RTTI: the hash of its name (HashTypeName), computed
+// at compile time, so it is the same in every module. Values one module tags are found by the others. Uses Core's
+// UETypeName_Private, the parser behind GetGeneratedTypeName, to get the name.
+// Two types of the same name share a token. Types in anonymous namespaces are rejected, since two files can each declare
+// one of the same name; give them a named namespace instead. Types local to a function are named after it, so two only
+// share a token if their functions have the same full name.
+template <typename T>
+constexpr uint64 GetTypeToken()
+{
+	static_assert(!Private::IsInAnonymousNamespace(UETypeName_Private::GetTypeSubstr<T>()),
+		"MIR type tokens hash the type name, so a type in an anonymous namespace could share its token with a type of the same name in another file. Use a named namespace.");
+	return Private::TypeToken<T>;
 }
 
 // Generic HLSL print tags. Streamed with Printer << TagName to emit the corresponding chunk.
@@ -213,5 +301,7 @@ namespace PrintTokens {
 } // namespace PrintTokens
 
 } // namespace MIR
+
+#undef UE_API
 
 #endif // #if WITH_EDITOR

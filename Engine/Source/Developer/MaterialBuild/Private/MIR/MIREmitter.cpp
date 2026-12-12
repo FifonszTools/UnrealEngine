@@ -116,10 +116,21 @@ bool FSwizzleMask::IsXYZW() const
 
 struct FEmitter::FPrivate
 {
-	// Hashes the bytes that identify a value, which leave out the analysis data at its front.
+	// Hashes the bytes that identify a value, which leave out the analysis data at its front. An extern hashes the token of
+	// its definition type in place of its implementation table pointer, which differs between modules (see FValue::Equals).
 	static uint32 HashValue(const FValue* Value)
 	{
-		return MIR::HashBytes((const uint8*)Value + sizeof(FValueAnalysisData), Value->GetSizeInBytes() - sizeof(FValueAnalysisData));
+		const uint8* Bytes = (const uint8*)Value + sizeof(FValueAnalysisData);
+		const uint32 Size = Value->GetSizeInBytes() - sizeof(FValueAnalysisData);
+		if (const FExtern* Extern = Value->As<FExtern>())
+		{
+			const uint32 ImplOffset = uint32((const uint8*)&Extern->Impl - Bytes);
+			const uint32 AfterImpl = ImplOffset + sizeof(Extern->Impl);
+			uint32 Hash = MIR::HashBytes(Bytes, ImplOffset);
+			Hash = HashCombineFast(Hash, GetTypeHash(Extern->Impl->DefinitionTypeTag));
+			return HashCombineFast(Hash, MIR::HashBytes(Bytes + AfterImpl, Size - AfterImpl));
+		}
+		return MIR::HashBytes(Bytes, Size);
 	}
 
 	// Searches the emitter’s value set for an existing FValue matching Prototype, whose HashValue is Hash, or returns nullptr.

@@ -36,7 +36,8 @@
 namespace MaterialTranslation
 {
 
-namespace
+// Named, not anonymous: the MIR type tokens of the types here hash their names (see MIR::GetTypeToken).
+namespace VirtualTextureTranslationPrivate
 {
 
 enum class ESourceKind : uint8
@@ -964,7 +965,9 @@ struct FVirtualTextureSampleExtern
 	}
 };
 
-} // namespace
+} // namespace VirtualTextureTranslationPrivate
+
+using namespace VirtualTextureTranslationPrivate;
 
 MIR::FType GetVirtualTextureType()
 {
@@ -2367,7 +2370,7 @@ void GenerateVirtualTextureHLSL(const FMaterial* Material, const MIR::FModule* M
 	OutParameters.Add(TEXT("material_cache_pass"),   GeneratedPass);
 }
 
-namespace
+namespace VirtualTextureTranslationPrivate
 {
 
 // Builds the contiguous component slice [Offset .. Offset + Count) as a swizzle mask, e.g. (1, 2) -> .yz.
@@ -2703,7 +2706,7 @@ static MIR::FValueRef DecodeMaterialCacheAttribute(FMaterialEmitter& Em, MIR::FV
 	}
 }
 
-} // namespace
+} // namespace VirtualTextureTranslationPrivate
 
 MIR::FValueRef EmitMaterialCacheFieldParameter(FMaterialEmitter& Em, FName ParameterName)
 {

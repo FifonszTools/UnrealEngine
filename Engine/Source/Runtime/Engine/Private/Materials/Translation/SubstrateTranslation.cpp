@@ -98,9 +98,13 @@ public:
 	virtual void SetShadingModelOverriddenToDefaultLit(FMaterialEmitter& Em) const override;
 };
 
+// Constant-initialized, so it is ready before any static initializer can translate.
 static const FEngineSubstrateTranslator GEngineSubstrateTranslator;
-// Constant-initialized, so it is set before any static initializer can translate.
-const MaterialTranslation::ISubstrateTranslator* MaterialTranslation::GSubstrateTranslator = &GEngineSubstrateTranslator;
+
+const MaterialTranslation::ISubstrateTranslator& MaterialTranslation::GetSubstrateTranslator()
+{
+	return GEngineSubstrateTranslator;
+}
 
 MIR::FType FEngineSubstrateTranslator::GetDataType() const
 {

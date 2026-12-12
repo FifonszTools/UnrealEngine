@@ -810,8 +810,10 @@ struct FExternImpl
 	// The byte size of the whole Extern value.
 	uint32 ByteSize;
 
-	// Stable per-definition-type token for safe downcasting (see AsExternDefinition).
-	uintptr_t DefinitionTypeTag;
+	// Token of the definition type (see GetTypeToken), for safe downcasting (see AsExternDefinition) and for comparing
+	// externs: each module has its own copy of the implementation table of a definition type, so its address doesn't
+	// identify the type.
+	uint64 DefinitionTypeTag;
 
 	// Returns a const pointer to the TDefinition subobject, performing the layout-correct downcast.
 	const void* (*GetDefinition)(const FExtern* Extern);

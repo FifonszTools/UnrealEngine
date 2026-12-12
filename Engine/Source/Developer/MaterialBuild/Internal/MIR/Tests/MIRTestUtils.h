@@ -12,6 +12,7 @@
 #include "MIR/MIRModule.h"
 #include "MIR/MIRModuleAnalyzer.h"
 #include "MIR/MIRTypes.h"
+#include "MIR/MIRUserData.h"
 #include "MIR/MIRValues.h"
 #include "RHIShaderPlatform.h"
 #include "Templates/Function.h"
@@ -39,6 +40,19 @@ namespace UE::MIRTests
 			Printer << TEXT("TestInput") << MIR::ExternTag_DD << TEXT("()");
 		}
 	};
+
+	// User data that MaterialBuild's code sets for the type token tests of other modules to read back.
+	struct FTestUserData
+	{
+		int32 Value = 0;
+	};
+
+	// Emits FTestInputExtern from MaterialBuild's code, for tests in other modules checking that the extern they emit for
+	// the same definition merges with it (see MIR::GetTypeToken).
+	UE_API MIR::FValueRef EmitTestInputFromMaterialBuild(MIR::FEmitter& Em);
+
+	// Sets FTestUserData to Value in UserData from MaterialBuild's code, for tests in other modules reading it back.
+	UE_API void SetTestUserDataFromMaterialBuild(MIR::FUserData& UserData, int32 Value);
 
 	// A core emitter following the compatibility or the standard semantics, which outputs values from one entry point
 	// per stage.

@@ -191,6 +191,20 @@ namespace UE::MIRTests
 		return MIR::DebugDumpIR(TEXTVIEW("Test"), Module, &AnalysisResult);
 	}
 
+	// A type token is the hash of the type's name without a class or struct keyword, the same in every module. The type
+	// token tests of Engine check the same.
+	static_assert(MIR::GetTypeToken<FTestInputExtern>() == MIR::HashTypeName("UE::MIRTests::FTestInputExtern"));
+
+	MIR::FValueRef EmitTestInputFromMaterialBuild(MIR::FEmitter& Em)
+	{
+		return Em.Extern<FTestInputExtern>({});
+	}
+
+	void SetTestUserDataFromMaterialBuild(MIR::FUserData& UserData, int32 Value)
+	{
+		UserData.Set(FTestUserData{ Value });
+	}
+
 	MIR::FValueRef CallTestFunction(FTestEmitter& Em, bool bPure, MIR::FValueRef Argument, TCHAR const* InName)
 	{
 		MIR::FFunctionHLSLDesc Desc;

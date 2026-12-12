@@ -7,13 +7,22 @@
 
 #include "AssetRegistry/IAssetRegistry.h"
 #include "DataDrivenShaderPlatformInfo.h"
+#include "MaterialCachedData.h"
 #include "Materials/MaterialAggregate.h"
+#include "Materials/MaterialAttributeDefinitions.h"
 #include "Materials/MaterialAttributesAggregate.h"
 #include "Materials/MaterialExpression.h"
+#include "Materials/MaterialFunctionInterface.h"
+#include "Materials/MaterialInterface.h"
+#include "Materials/MaterialLayersFunctions.h"
+#include "Materials/Translation/MaterialEmitter.h"
+#include "Materials/Translation/MaterialModuleData.h"
 #include "MIR/MIREmitter.h"
+#include "MIR/MIRUserData.h"
 #include "MIR/MIRValues.h"
 #include "Misc/PackageName.h"
 #include "RenderUtils.h"
+#include "StaticParameterSet.h"
 #include "UObject/Package.h"
 
 // Finds the expression input index. Although the implementation has O(n) complexity, it is only used for error reporting.
@@ -115,6 +124,118 @@ ERHIFeatureLevel::Type MaterialTranslation::GetFeatureLevelToCompile(EShaderPlat
 		return FDataDrivenShaderPlatformInfo::GetMaxFeatureLevel(FDataDrivenShaderPlatformInfo::GetPreviewShaderPlatformParent(ShaderPlatform));
 	}
 	return FeatureLevel;
+}
+
+bool MaterialTranslation::IsMaterialLayerActive(TConstArrayView<TObjectPtr<UMaterialFunctionInterface>> InLayers, TConstArrayView<bool> InLayerStates, int32 InLayerIndex)
+{
+	return InLayers.IsValidIndex(InLayerIndex) && InLayers[InLayerIndex] && (!InLayerStates.IsValidIndex(InLayerIndex) || InLayerStates[InLayerIndex]);
+}
+
+void MaterialTranslation::UpdateMaterialLayerFunctions(const FMaterialModuleParams& Params)
+{
+	// The stack the layers expression builds is the override of the static parameter set, else its defaults, which the
+	// cached expression data of the material holds.
+	FMaterialLayersFunctions OverrideLayers;
+	TConstArrayView<TObjectPtr<UMaterialFunctionInterface>> Layers;
+	TConstArrayView<TObjectPtr<UMaterialFunctionInterface>> Blends;
+	TConstArrayView<bool> LayerStates;
+	if (Params.StaticParameters && Params.StaticParameters->GetMaterialLayers(OverrideLayers))
+	{
+		Layers = OverrideLayers.Layers;
+		Blends = OverrideLayers.Blends;
+		LayerStates = OverrideLayers.EditorOnly.LayerStates;
+	}
+	else
+	{
+		const FMaterialCachedExpressionData& CachedExpressionData = Params.MaterialInterface->GetCachedExpressionData();
+		if (!CachedExpressionData.bHasMaterialLayers)
+		{
+			return;
+		}
+		Layers = CachedExpressionData.MaterialLayers.Layers;
+		Blends = CachedExpressionData.MaterialLayers.Blends;
+		if (CachedExpressionData.EditorOnlyData)
+		{
+			LayerStates = CachedExpressionData.EditorOnlyData->MaterialLayers.LayerStates;
+		}
+	}
+
+	// The functions the layers expression builds: those of the active layers, and of the blends onto those layers.
+	TArray<UMaterialFunctionInterface*, TInlineAllocator<16>> Functions;
+	for (int32 LayerIndex = 0; LayerIndex < Layers.Num(); ++LayerIndex)
+	{
+		if (!IsMaterialLayerActive(Layers, LayerStates, LayerIndex))
+		{
+			continue;
+		}
+		Functions.AddUnique(Layers[LayerIndex]);
+
+		const int32 BlendIndex = LayerIndex - 1;
+		if (Blends.IsValidIndex(BlendIndex) && Blends[BlendIndex])
+		{
+			Functions.AddUnique(Blends[BlendIndex]);
+		}
+	}
+	if (Functions.IsEmpty())
+	{
+		return;
+	}
+
+	// The update can write function call expressions, which is only safe on the game thread.
+	checkf(IsInGameThread(), TEXT("The layer functions of %s would be brought up to date off the game thread."), *Params.MaterialInterface->GetPathName());
+	for (UMaterialFunctionInterface* Function : Functions)
+	{
+		Function->UpdateFromFunctionResource();
+	}
+}
+
+namespace MaterialTranslation
+{
+	// Compatibility mode: the primitive values that a static switch yielding MaterialAttributes passed through from its
+	// active branch.
+	struct FStaticSwitchPrimitives
+	{
+		TSet<const MIR::FValue*> Values;
+	};
+}
+
+void MaterialTranslation::RecordStaticSwitchPrimitive(FMaterialEmitter& Em, MIR::FValueRef Value)
+{
+	Em.BuildUserData().GetOrSetNew<FStaticSwitchPrimitives>().Values.Add(Value);
+}
+
+MIR::FValueRef MaterialTranslation::MakeStaticSwitchPrimitiveMaterialAttributes(FMaterialEmitter& Em, MIR::FValueRef Value)
+{
+	const FStaticSwitchPrimitives* StaticSwitchPrimitives = Em.BuildUserData().Get<FStaticSwitchPrimitives>();
+	if (!StaticSwitchPrimitives || !Value)
+	{
+		return {};
+	}
+
+	MIR::FValue* RecordedValue = Value;
+	while (const MIR::FPrecisionCast* PrecisionCast = MIR::As<MIR::FPrecisionCast>(RecordedValue))
+	{
+		RecordedValue = PrecisionCast->Arg;
+	}
+	if (!StaticSwitchPrimitives->Values.Contains(RecordedValue))
+	{
+		return {};
+	}
+
+	const MIR::FAttributeAssignment BaseColorAssignment = { *FMaterialAttributeDefinitions::GetAttributeName(MP_BaseColor), Value };
+	return Em.Aggregate(Em.GetMaterialAttributesAggregate(), {}, MakeArrayView(&BaseColorAssignment, 1));
+}
+
+void MaterialTranslation::ApplyStaticSwitchPrimitive(FMaterialEmitter& Em, MIR::FValueRef& InOutValue)
+{
+	if (!Em.IsCompatibilityMode())
+	{
+		return;
+	}
+	if (const MIR::FValueRef StaticSwitchValue = MakeStaticSwitchPrimitiveMaterialAttributes(Em, InOutValue))
+	{
+		InOutValue = InOutValue.To(StaticSwitchValue);
+	}
 }
 
 ERHIShadingPath::Type MaterialTranslation::GetShadingPathToCompile(EShaderPlatform ShaderPlatform, ERHIFeatureLevel::Type FeatureLevel)

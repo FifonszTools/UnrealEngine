@@ -452,13 +452,6 @@ struct FMaterialLayersTranslationState
 {
 };
 
-// Whether layer InLayerIndex of a layer stack is built: it has a function and is enabled. A layer with no recorded state
-// counts as enabled.
-static bool IsMaterialLayerActive(TConstArrayView<TObjectPtr<UMaterialFunctionInterface>> InLayers, TConstArrayView<bool> InLayerStates, int32 InLayerIndex)
-{
-	return InLayers.IsValidIndex(InLayerIndex) && InLayers[InLayerIndex] && (!InLayerStates.IsValidIndex(InLayerIndex) || InLayerStates[InLayerIndex]);
-}
-
 // The scope an active layer or blend of a layer stack builds in.
 struct FMaterialLayerScope
 {
@@ -580,7 +573,7 @@ void UMaterialExpressionMaterialAttributeLayers::Build(FMaterialEmitter& Em)
 	TArray<int32, TInlineAllocator<8>> LayerScopes;
 	for (int32 LayerIndex = 0; LayerIndex < EffectiveLayers->Layers.Num(); ++LayerIndex)
 	{
-		if (!IsMaterialLayerActive(EffectiveLayers->Layers, LayerStates, LayerIndex))
+		if (!MaterialTranslation::IsMaterialLayerActive(EffectiveLayers->Layers, LayerStates, LayerIndex))
 		{
 			continue;
 		}
@@ -602,7 +595,7 @@ void UMaterialExpressionMaterialAttributeLayers::Build(FMaterialEmitter& Em)
 	TArray<int32, TInlineAllocator<8>> BlendScopes;
 	for (int32 BlendIndex = 0; BlendIndex < EffectiveLayers->Blends.Num(); ++BlendIndex)
 	{
-		if (!IsMaterialLayerActive(EffectiveLayers->Layers, LayerStates, BlendIndex + 1))
+		if (!MaterialTranslation::IsMaterialLayerActive(EffectiveLayers->Layers, LayerStates, BlendIndex + 1))
 		{
 			continue;
 		}
@@ -695,64 +688,6 @@ void UMaterialExpressionMaterialAttributeLayers::Build(FMaterialEmitter& Em)
 	Declaration.OutputNestedScopes = MakeArrayView(&TerminalScope, 1);
 	Declaration.NestedScopes = NestedDeclarations;
 	Em.Subgraph(Declaration);
-}
-
-void MaterialTranslation::UpdateMaterialLayerFunctions(const FMaterialModuleParams& Params)
-{
-	// The stack the layers expression builds is the override of the static parameter set, else its defaults, which the
-	// cached expression data of the material holds.
-	FMaterialLayersFunctions OverrideLayers;
-	TConstArrayView<TObjectPtr<UMaterialFunctionInterface>> Layers;
-	TConstArrayView<TObjectPtr<UMaterialFunctionInterface>> Blends;
-	TConstArrayView<bool> LayerStates;
-	if (Params.StaticParameters && Params.StaticParameters->GetMaterialLayers(OverrideLayers))
-	{
-		Layers = OverrideLayers.Layers;
-		Blends = OverrideLayers.Blends;
-		LayerStates = OverrideLayers.EditorOnly.LayerStates;
-	}
-	else
-	{
-		const FMaterialCachedExpressionData& CachedExpressionData = Params.MaterialInterface->GetCachedExpressionData();
-		if (!CachedExpressionData.bHasMaterialLayers)
-		{
-			return;
-		}
-		Layers = CachedExpressionData.MaterialLayers.Layers;
-		Blends = CachedExpressionData.MaterialLayers.Blends;
-		if (CachedExpressionData.EditorOnlyData)
-		{
-			LayerStates = CachedExpressionData.EditorOnlyData->MaterialLayers.LayerStates;
-		}
-	}
-
-	// The functions the layers expression builds: those of the active layers, and of the blends onto those layers.
-	TArray<UMaterialFunctionInterface*, TInlineAllocator<16>> Functions;
-	for (int32 LayerIndex = 0; LayerIndex < Layers.Num(); ++LayerIndex)
-	{
-		if (!IsMaterialLayerActive(Layers, LayerStates, LayerIndex))
-		{
-			continue;
-		}
-		Functions.AddUnique(Layers[LayerIndex]);
-
-		const int32 BlendIndex = LayerIndex - 1;
-		if (Blends.IsValidIndex(BlendIndex) && Blends[BlendIndex])
-		{
-			Functions.AddUnique(Blends[BlendIndex]);
-		}
-	}
-	if (Functions.IsEmpty())
-	{
-		return;
-	}
-
-	// The update can write function call expressions, which is only safe on the game thread.
-	checkf(IsInGameThread(), TEXT("The layer functions of %s would be brought up to date off the game thread."), *Params.MaterialInterface->GetPathName());
-	for (UMaterialFunctionInterface* Function : Functions)
-	{
-		Function->UpdateFromFunctionResource();
-	}
 }
 
 void UMaterialExpressionLayerStack::Build(FMaterialEmitter& Em)
@@ -908,49 +843,6 @@ void UMaterialExpressionFunctionInput::Build(FMaterialEmitter& Em)
 	}
 
 	Em.Output(0, OutputValue);
-}
-
-// Compatibility mode: the primitive values that a static switch yielding MaterialAttributes passed through from its active branch.
-struct FStaticSwitchPrimitives
-{
-	TSet<const MIR::FValue*> Values;
-};
-
-// Returns the MaterialAttributes value with only BaseColor set that legacy compiles for a primitive recorded by
-// CompileStaticSwitchActiveBranch, or an invalid value when Value was not recorded.
-// Looks through precision casts, which the switch output and function outputs wrap around the recorded value.
-static FValueRef MakeStaticSwitchPrimitiveMaterialAttributes(FMaterialEmitter& Em, FValueRef Value)
-{
-	const FStaticSwitchPrimitives* StaticSwitchPrimitives = Em.BuildUserData().Get<FStaticSwitchPrimitives>();
-	if (!StaticSwitchPrimitives || !Value)
-	{
-		return {};
-	}
-
-	MIR::FValue* RecordedValue = Value;
-	while (const MIR::FPrecisionCast* PrecisionCast = MIR::As<MIR::FPrecisionCast>(RecordedValue))
-	{
-		RecordedValue = PrecisionCast->Arg;
-	}
-	if (!StaticSwitchPrimitives->Values.Contains(RecordedValue))
-	{
-		return {};
-	}
-
-	const MIR::FAttributeAssignment BaseColorAssignment = { *FMaterialAttributeDefinitionMap::GetAttributeName(MP_BaseColor), Value };
-	return Em.Aggregate(Em.GetMaterialAttributesAggregate(), {}, MakeArrayView(&BaseColorAssignment, 1));
-}
-
-void MaterialTranslation::ApplyStaticSwitchPrimitive(FMaterialEmitter& Em, MIR::FValueRef& InOutValue)
-{
-	if (!Em.IsCompatibilityMode())
-	{
-		return;
-	}
-	if (const FValueRef StaticSwitchValue = MakeStaticSwitchPrimitiveMaterialAttributes(Em, InOutValue))
-	{
-		InOutValue = InOutValue.To(StaticSwitchValue);
-	}
 }
 
 void UMaterialExpressionFunctionOutput::Build(FMaterialEmitter& Em)
@@ -1147,7 +1039,7 @@ static FValueRef CompileStaticSwitchActiveBranch(FMaterialEmitter& Em, UMaterial
 	// attribute defaults for everything but BaseColor while a MaterialAttributes consumer compiles it per attribute.
 	// Broadcast instead, a 0 would mark Displacement as used while legacy and the cached expression data see it as unset.
 	// The value is passed through unchanged and only recorded, BroadcastPrimitiveToMaterialAttributes applies the rule.
-	Em.BuildUserData().GetOrSetNew<FStaticSwitchPrimitives>().Values.Add(InActiveValue);
+	MaterialTranslation::RecordStaticSwitchPrimitive(Em, InActiveValue);
 	return InActiveValue;
 }
 
@@ -4353,8 +4245,8 @@ static FValueRef BroadcastPrimitiveToMaterialAttributes(FMaterialEmitter& Em, FV
 {
 	const MIR::FAggregate* MaterialAttributes = Em.GetMaterialAttributesAggregate();
 
-	// A primitive passed through by a static switch yielding MaterialAttributes only sets BaseColor, see CompileStaticSwitchActiveBranch.
-	if (const FValueRef StaticSwitchValue = MakeStaticSwitchPrimitiveMaterialAttributes(Em, Value))
+	// A primitive passed through by a static switch yielding MaterialAttributes only sets BaseColor, see MaterialTranslation::RecordStaticSwitchPrimitive.
+	if (const FValueRef StaticSwitchValue = MaterialTranslation::MakeStaticSwitchPrimitiveMaterialAttributes(Em, Value))
 	{
 		return StaticSwitchValue;
 	}

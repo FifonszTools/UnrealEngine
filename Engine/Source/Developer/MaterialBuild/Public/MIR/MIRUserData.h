@@ -129,7 +129,7 @@ struct FUserData
 	FMemStackBase& Allocator;
 
 	// Map from (Name, TypeId) to the stored value pointer.
-	TMap<TPair<FName, uintptr_t>, void*> Data;
+	TMap<TPair<FName, uint64>, void*> Data;
 
 	// Linked list of registered destructors, walked at destruction in reverse insertion order.
 	struct FOwnedNode;
@@ -168,7 +168,7 @@ template <typename T, typename... TArgs>
 T* FUserData::SetNew(FName Name, TArgs&&... Args)
 {
 	T* Ptr = New<T>(Forward<TArgs>(Args)...);
-	Data.FindOrAdd(TPair<FName, uintptr_t>{ Name, MIR::GetTypeToken<T>() }) = Ptr;
+	Data.FindOrAdd(TPair<FName, uint64>{ Name, MIR::GetTypeToken<T>() }) = Ptr;
 	return Ptr;
 }
 
@@ -227,7 +227,7 @@ template <typename T>
 T* FUserData::Get(FName Name)
 {
 	void* Found;
-	if (MIR::Find(Data, TPair<FName, uintptr_t>{ Name, MIR::GetTypeToken<T>() }, Found))
+	if (MIR::Find(Data, TPair<FName, uint64>{ Name, MIR::GetTypeToken<T>() }, Found))
 	{
 		return static_cast<T*>(Found);
 	}
@@ -238,7 +238,7 @@ template <typename T>
 const T* FUserData::Get(FName Name) const
 {
 	void* Found;
-	if (MIR::Find(Data, TPair<FName, uintptr_t>{ Name, MIR::GetTypeToken<T>() }, Found))
+	if (MIR::Find(Data, TPair<FName, uint64>{ Name, MIR::GetTypeToken<T>() }, Found))
 	{
 		return static_cast<const T*>(Found);
 	}

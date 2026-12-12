@@ -145,7 +145,7 @@ struct FUserType
 	}
 
 	// Identifies the concrete descriptor for checked casts, independently of its spelling.
-	virtual uintptr_t GetConcreteTypeToken() const = 0;
+	virtual uint64 GetConcreteTypeToken() const = 0;
 
 	// Returns the descriptor only when T is its concrete C++ type.
 	template <typename T>
@@ -159,7 +159,7 @@ struct FUserType
 template <typename T>
 struct TUserType : FUserType
 {
-	virtual uintptr_t GetConcreteTypeToken() const final override
+	virtual uint64 GetConcreteTypeToken() const final override
 	{
 		return MIR::GetTypeToken<T>();
 	}
