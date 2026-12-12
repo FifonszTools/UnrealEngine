@@ -2863,6 +2863,7 @@ namespace UE::SkeletalMeshOperations::Private
 					TArray<FEdgeID, TInlineAllocator<2>> EdgeIDs;
 					FVertexInstanceID VertexInstanceID;
 					uint8 CornerIndex = 0;
+					bool bIsDegenerate = false;
 				};
 
 				TMap<FTriangleID, FTriEdgeInfo> TriInfoMap;
@@ -2884,26 +2885,30 @@ namespace UE::SkeletalMeshOperations::Private
 					TriInfoMap.Reset();
 					// Smoothing groups follow mesh-description vertex-ID connectivity (identical to FStaticMeshOperations::ComputeTangentsAndNormals);
 					// separate coincident vertex IDs are distinct topological vertices by design.
+					// Keep degenerate triangles in TriInfoMap so smooth-edge traversal bridges across zero-area slivers without emitting INDEX_NONE triangles into IncidentTris or GroupTriangles.
+					int32 NumNonDegenerateTris = 0;
 					for (const FEdgeID& EdgeID : Mesh.GetVertexConnectedEdgeIDs(VertexID))
 					{
 						for (const FTriangleID& TriangleID : Mesh.GetEdgeConnectedTriangleIDs(EdgeID))
 						{
-							if (TriangleVertices[TriangleID.GetValue() * 3] == INDEX_NONE)
-							{
-								continue;
-							}
 							FTriEdgeInfo* Info = TriInfoMap.Find(TriangleID);
 							if (!Info)
 							{
+								const bool bIsDegenerate = (TriangleVertices[TriangleID.GetValue() * 3] == INDEX_NONE);
 								Info = &TriInfoMap.Add(TriangleID);
-								TArrayView<const FVertexInstanceID> Corners = Mesh.GetTriangleVertexInstances(TriangleID);
-								for (uint8 Corner = 0; Corner < 3; ++Corner)
+								Info->bIsDegenerate = bIsDegenerate;
+								if (!bIsDegenerate)
 								{
-									if (Mesh.GetVertexInstanceVertex(Corners[Corner]) == VertexID)
+									++NumNonDegenerateTris;
+									TArrayView<const FVertexInstanceID> Corners = Mesh.GetTriangleVertexInstances(TriangleID);
+									for (uint8 Corner = 0; Corner < 3; ++Corner)
 									{
-										Info->VertexInstanceID = Corners[Corner];
-										Info->CornerIndex = Corner;
-										break;
+										if (Mesh.GetVertexInstanceVertex(Corners[Corner]) == VertexID)
+										{
+											Info->VertexInstanceID = Corners[Corner];
+											Info->CornerIndex = Corner;
+											break;
+										}
 									}
 								}
 							}
@@ -2911,30 +2916,33 @@ namespace UE::SkeletalMeshOperations::Private
 						}
 					}
 
-					if (TriInfoMap.IsEmpty())
+					if (NumNonDegenerateTris == 0)
 					{
 						continue;
 					}
 
 					FPerVertexGroups& Out = PerVertex[VertIdx];
-					Out.IncidentTris.Reserve(TriInfoMap.Num());
-					for (const TPair<FTriangleID, FTriEdgeInfo>& Kvp : TriInfoMap)
+					Out.IncidentTris.Reserve(NumNonDegenerateTris);
+					for (const TPair<FTriangleID, FTriEdgeInfo>& TriInfo : TriInfoMap)
 					{
-						Out.IncidentTris.Add(Kvp.Key.GetValue());
+						if (!TriInfo.Value.bIsDegenerate)
+						{
+							Out.IncidentTris.Add(TriInfo.Key.GetValue());
+						}
 					}
 
 					ConsumedTris.Reset();
 					ConsumedEdges.Reset();
-					for (const TPair<FTriangleID, FTriEdgeInfo>& Kvp : TriInfoMap)
+					for (const TPair<FTriangleID, FTriEdgeInfo>& TriInfo : TriInfoMap)
 					{
-						if (ConsumedTris.Contains(Kvp.Key))
+						if (TriInfo.Value.bIsDegenerate || ConsumedTris.Contains(TriInfo.Key))
 						{
 							continue;
 						}
 
 						CurrentGroup.Reset();
 						Queue.Reset();
-						Queue.Add(Kvp.Key);
+						Queue.Add(TriInfo.Key);
 						while (!Queue.IsEmpty())
 						{
 							const FTriangleID CurrentTriID = Queue.Pop(EAllowShrinking::No);
@@ -2943,9 +2951,13 @@ namespace UE::SkeletalMeshOperations::Private
 								continue;
 							}
 							ConsumedTris.Add(CurrentTriID);
-							CurrentGroup.Add(CurrentTriID);
 
 							const FTriEdgeInfo& CurrentInfo = TriInfoMap.FindChecked(CurrentTriID);
+							if (!CurrentInfo.bIsDegenerate)
+							{
+								CurrentGroup.Add(CurrentTriID);
+							}
+
 							for (const FEdgeID& EdgeID : CurrentInfo.EdgeIDs)
 							{
 								if (EdgeHardnesses[EdgeID] || ConsumedEdges.Contains(EdgeID))

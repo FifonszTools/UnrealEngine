@@ -23,9 +23,11 @@
 #include "Rendering/SkeletalMeshModel.h"
 #include "Rendering/SkeletalMeshRenderData.h"
 #include "SkeletalMeshAttributes.h"
+#include "SkeletalMeshOperations.h"
 #include "SkeletalMeshReductionSettings.h"
 #include "SkinnedAssetCompiler.h"
 #include "StaticMeshAttributes.h"
+#include "StaticMeshOperations.h"
 #include "Templates/Tuple.h"
 #include "UObject/Package.h"
 
@@ -1093,6 +1095,293 @@ bool FSkeletalMeshDirectBuildMorphTargetsTest::RunTest(const FString& Parameters
 		TestEqual(TEXT("DDC round-trip preserves LOD 2 SecondMorph delta count"), ReloadedLOD2Second->Vertices.Num(), BuiltLOD2SecondDeltas);
 	}
 	TestEqual(TEXT("DDC round-trip keeps LOD 3 morphs empty"), SkeletalMesh->GetImportedModel()->LODModels[3].MorphTargets.Num(), 0);
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSkeletalMeshMorphNormalsDegenerateTopologyTest, "System.SkeletalMeshReduction.MorphNormalsDegenerateTopology", SkeletalSimplifier::Tests::DirectLODBuildTestFlags)
+bool FSkeletalMeshMorphNormalsDegenerateTopologyTest::RunTest(const FString& Parameters)
+{
+	using namespace SkeletalSimplifier::Tests;
+
+	// 1. Collapsed-vertex degenerate triangle sharing a smooth edge with a valid triangle, plus an isolated all-degenerate triangle:
+	//    neither Full nor Fill mode may assert on TriInfoMap lookups, and separating the degenerate vertex in the morph must not
+	//    pollute the valid neighbor's morphed normal.
+	{
+		auto BuildQuadMesh = [](FMeshDescription& OutMesh, bool bAddDegenerateTriangles)
+		{
+			FSkeletalMeshAttributes Attributes(OutMesh);
+			Attributes.Register();
+			TVertexAttributesRef<FVector3f> Positions = Attributes.GetVertexPositions();
+			TVertexInstanceAttributesRef<FVector2f> UVs = Attributes.GetVertexInstanceUVs();
+			UVs.SetNumChannels(1);
+
+			const FVector3f QuadPositions[4] =
+			{
+				FVector3f(0.0f, 0.0f, 0.0f),
+				FVector3f(0.0f, 10.0f, 0.0f),
+				FVector3f(10.0f, 0.0f, 0.0f),
+				FVector3f(10.0f, 10.0f, 0.0f)
+			};
+
+			FVertexID QuadVertices[4];
+			for (int32 Index = 0; Index < 4; ++Index)
+			{
+				QuadVertices[Index] = OutMesh.CreateVertex();
+				Positions[QuadVertices[Index]] = QuadPositions[Index];
+			}
+
+			const FPolygonGroupID PolygonGroupID = OutMesh.CreatePolygonGroup();
+			auto AddTriangle = [&OutMesh, &UVs, PolygonGroupID](FVertexID V0, FVertexID V1, FVertexID V2)
+			{
+				FVertexInstanceID Instances[3] =
+				{
+					OutMesh.CreateVertexInstance(V0),
+					OutMesh.CreateVertexInstance(V1),
+					OutMesh.CreateVertexInstance(V2)
+				};
+				for (int32 Corner = 0; Corner < 3; ++Corner)
+				{
+					UVs.Set(Instances[Corner], 0, FVector2f::ZeroVector);
+				}
+				OutMesh.CreateTriangle(PolygonGroupID, Instances);
+			};
+
+			AddTriangle(QuadVertices[0], QuadVertices[1], QuadVertices[2]);
+			AddTriangle(QuadVertices[2], QuadVertices[1], QuadVertices[3]);
+
+			if (bAddDegenerateTriangles)
+			{
+				// Shares smooth edge (QuadVertices[0], QuadVertices[1]) with the first triangle while CollapsedVert coincides with QuadVertices[1].
+				const FVertexID CollapsedVert = OutMesh.CreateVertex();
+				Positions[CollapsedVert] = QuadPositions[1];
+				AddTriangle(QuadVertices[0], QuadVertices[1], CollapsedVert);
+
+				// Isolated vertex neighborhood whose incident triangles are all base-pose degenerate.
+				const FVertexID IsoV0 = OutMesh.CreateVertex();
+				const FVertexID IsoV1 = OutMesh.CreateVertex();
+				const FVertexID IsoV2 = OutMesh.CreateVertex();
+				Positions[IsoV0] = FVector3f(50.0f, 0.0f, 0.0f);
+				Positions[IsoV1] = FVector3f(50.0f, 0.0f, 0.0f);
+				Positions[IsoV2] = FVector3f(60.0f, 0.0f, 0.0f);
+				AddTriangle(IsoV0, IsoV1, IsoV2);
+			}
+
+			FStaticMeshOperations::ComputeTriangleTangentsAndNormals(OutMesh, 0.0f);
+			FStaticMeshOperations::ComputeTangentsAndNormals(OutMesh, EComputeNTBsFlags::Normals | EComputeNTBsFlags::WeightedNTBs);
+
+			const FName FullMorphName("DegenerateFullMorph");
+			const FName FillMorphName("DegenerateFillMorph");
+			Attributes.RegisterMorphTargetAttribute(FullMorphName, /*bIncludeNormals*/ false);
+			Attributes.RegisterMorphTargetAttribute(FillMorphName, /*bIncludeNormals*/ true);
+
+			TVertexAttributesRef<FVector3f> FullPos = Attributes.GetVertexMorphPositionDelta(FullMorphName);
+			TVertexAttributesRef<FVector3f> FillPos = Attributes.GetVertexMorphPositionDelta(FillMorphName);
+			TVertexInstanceAttributesRef<FVector3f> FillNorm = Attributes.GetVertexInstanceMorphNormalDelta(FillMorphName);
+			const TVertexInstanceAttributesConstRef<FVector3f> BaseNormals = Attributes.GetVertexInstanceNormals();
+
+			FullPos[QuadVertices[2]] = FVector3f(0.0f, 0.0f, 5.0f);
+			FillPos[QuadVertices[2]] = FVector3f(0.0f, 0.0f, 5.0f);
+			if (bAddDegenerateTriangles)
+			{
+				// Separate the collapsed vertex in the morph to verify base-pose degenerate triangles stay excluded from morphed face normals.
+				FullPos[FVertexID(4)] = FVector3f(0.0f, -10.0f, 7.0f);
+				FillPos[FVertexID(4)] = FVector3f(0.0f, -10.0f, 7.0f);
+				FullPos[FVertexID(5)] = FVector3f(0.0f, 0.0f, 3.0f);
+				FillPos[FVertexID(5)] = FVector3f(0.0f, 0.0f, 3.0f);
+			}
+
+			for (const FVertexInstanceID InstanceID : OutMesh.VertexInstances().GetElementIDs())
+			{
+				// Cancels BaseNormal so RecomputeMorphTargetNormals selects Fill mode.
+				FillNorm[InstanceID] = -BaseNormals[InstanceID];
+			}
+		};
+
+		FMeshDescription CleanMesh;
+		FMeshDescription DegenerateMesh;
+		BuildQuadMesh(CleanMesh, /*bAddDegenerateTriangles*/ false);
+		BuildQuadMesh(DegenerateMesh, /*bAddDegenerateTriangles*/ true);
+
+		FSkeletalMeshOperations::RecomputeMorphTargetNormals(CleanMesh, /*bComputeWeightedNormals*/ true, /*bForceFullRebuild*/ false);
+		FSkeletalMeshOperations::RecomputeMorphTargetNormals(DegenerateMesh, /*bComputeWeightedNormals*/ true, /*bForceFullRebuild*/ false);
+
+		FSkeletalMeshConstAttributes CleanAttrs(CleanMesh);
+		FSkeletalMeshConstAttributes DegenerateAttrs(DegenerateMesh);
+		const FName FullMorphName("DegenerateFullMorph");
+		const FName FillMorphName("DegenerateFillMorph");
+		const TVertexInstanceAttributesConstRef<FVector3f> CleanFullNorm = CleanAttrs.GetVertexInstanceMorphNormalDelta(FullMorphName);
+		const TVertexInstanceAttributesConstRef<FVector3f> DegenFullNorm = DegenerateAttrs.GetVertexInstanceMorphNormalDelta(FullMorphName);
+		const TVertexInstanceAttributesConstRef<FVector3f> CleanFillNorm = CleanAttrs.GetVertexInstanceMorphNormalDelta(FillMorphName);
+		const TVertexInstanceAttributesConstRef<FVector3f> DegenFillNorm = DegenerateAttrs.GetVertexInstanceMorphNormalDelta(FillMorphName);
+
+		for (int32 InstanceIdx = 0; InstanceIdx < 6; ++InstanceIdx)
+		{
+			const FVertexInstanceID InstanceID(InstanceIdx);
+			TestTrue(TEXT("Valid triangle morph normal delta is non-zero"), !CleanFullNorm[InstanceID].IsNearlyZero());
+			TestTrue(TEXT("Full mode ignores base-pose degenerate neighbor"), DegenFullNorm[InstanceID].Equals(CleanFullNorm[InstanceID], 1e-5f));
+			TestTrue(TEXT("Fill mode ignores base-pose degenerate neighbor"), DegenFillNorm[InstanceID].Equals(CleanFillNorm[InstanceID], 1e-5f));
+		}
+
+		for (int32 InstanceIdx = 6; InstanceIdx < 12; ++InstanceIdx)
+		{
+			const FVertexInstanceID InstanceID(InstanceIdx);
+			TestFalse(TEXT("Degenerate instance Full normal delta is finite"), DegenFullNorm[InstanceID].ContainsNaN());
+			TestTrue(TEXT("Degenerate instance Full normal delta is zero"), DegenFullNorm[InstanceID].IsNearlyZero());
+			TestFalse(TEXT("Degenerate instance Fill normal delta is finite"), DegenFillNorm[InstanceID].ContainsNaN());
+			TestTrue(TEXT("Degenerate instance Fill normal delta is zero"), DegenFillNorm[InstanceID].IsNearlyZero());
+		}
+	}
+
+	// 2. Collinear zero-area sliver triangle bridging two non-degenerate triangles at a shared vertex:
+	//    smooth edges across the sliver must keep both valid triangles in one smoothing group (matching ComputeTangentsAndNormals),
+	//    whereas marking a sliver edge hard must split them into separate groups.
+	for (const bool bHardEdgeOnSliver : { false, true })
+	{
+		FMeshDescription SliverMesh;
+		FSkeletalMeshAttributes Attributes(SliverMesh);
+		Attributes.Register();
+		TVertexAttributesRef<FVector3f> Positions = Attributes.GetVertexPositions();
+		TVertexInstanceAttributesRef<FVector2f> UVs = Attributes.GetVertexInstanceUVs();
+		UVs.SetNumChannels(1);
+		TEdgeAttributesRef<bool> EdgeHardnesses = Attributes.GetEdgeHardnesses();
+
+		const FVertexID V0 = SliverMesh.CreateVertex();
+		const FVertexID V1 = SliverMesh.CreateVertex();
+		const FVertexID V2 = SliverMesh.CreateVertex();
+		const FVertexID V3 = SliverMesh.CreateVertex();
+		const FVertexID V4 = SliverMesh.CreateVertex();
+
+		// V0, V3, V1 are strictly collinear along +Y outside PositionThreshold, making (V0, V1, V3) a zero-area sliver between Left and Right.
+		Positions[V0] = FVector3f(0.0f, 0.0f, 0.0f);
+		Positions[V1] = FVector3f(0.0f, 10.0f, 0.0f);
+		Positions[V2] = FVector3f(-10.0f, 10.0f, 0.0f);
+		Positions[V3] = FVector3f(0.0f, 5.0f, 0.0f);
+		Positions[V4] = FVector3f(10.0f, 5.0f, 0.0f);
+
+		const FPolygonGroupID PolygonGroupID = SliverMesh.CreatePolygonGroup();
+		auto AddFanTriangle = [&SliverMesh, &UVs, PolygonGroupID](FVertexID A, FVertexID B, FVertexID C) -> FVertexInstanceID
+		{
+			FVertexInstanceID Instances[3] =
+			{
+				SliverMesh.CreateVertexInstance(A),
+				SliverMesh.CreateVertexInstance(B),
+				SliverMesh.CreateVertexInstance(C)
+			};
+			for (int32 Corner = 0; Corner < 3; ++Corner)
+			{
+				UVs.Set(Instances[Corner], 0, FVector2f::ZeroVector);
+			}
+			SliverMesh.CreateTriangle(PolygonGroupID, Instances);
+			return Instances[0];
+		};
+
+		const FVertexInstanceID LeftV0Instance = AddFanTriangle(V0, V2, V1);
+		AddFanTriangle(V0, V1, V3);
+		const FVertexInstanceID RightV0Instance = AddFanTriangle(V0, V3, V4);
+
+		if (bHardEdgeOnSliver)
+		{
+			const FEdgeID SharedLeftEdge = SliverMesh.GetVertexPairEdge(V0, V1);
+			if (TestTrue(TEXT("Sliver shared edge exists"), SharedLeftEdge != INDEX_NONE))
+			{
+				EdgeHardnesses[SharedLeftEdge] = true;
+			}
+		}
+
+		FStaticMeshOperations::ComputeTriangleTangentsAndNormals(SliverMesh, 0.0f);
+		FStaticMeshOperations::ComputeTangentsAndNormals(SliverMesh, EComputeNTBsFlags::Normals | EComputeNTBsFlags::WeightedNTBs);
+
+		const FName SliverMorphName("SliverBridgeMorph");
+		Attributes.RegisterMorphTargetAttribute(SliverMorphName, /*bIncludeNormals*/ false);
+		Attributes.GetVertexMorphPositionDelta(SliverMorphName)[V2] = FVector3f(0.0f, 0.0f, 5.0f);
+
+		FSkeletalMeshOperations::RecomputeMorphTargetNormals(SliverMesh, /*bComputeWeightedNormals*/ true, /*bForceFullRebuild*/ false);
+
+		const TVertexInstanceAttributesConstRef<FVector3f> MorphNormalDeltas = Attributes.GetVertexInstanceMorphNormalDelta(SliverMorphName);
+		TestTrue(TEXT("Left triangle corner at V0 receives morph normal delta"), !MorphNormalDeltas[LeftV0Instance].IsNearlyZero());
+		if (!bHardEdgeOnSliver)
+		{
+			TestTrue(TEXT("Smooth sliver bridges Left and Right into the same smoothing group at V0"),
+				MorphNormalDeltas[RightV0Instance].Equals(MorphNormalDeltas[LeftV0Instance], 1e-5f));
+		}
+		else
+		{
+			TestTrue(TEXT("Hard sliver edge keeps Right in a separate unmoved smoothing group at V0"),
+				MorphNormalDeltas[RightV0Instance].IsNearlyZero());
+		}
+	}
+
+	// 3. End-to-end direct USkeletalMesh build with a base-pose degenerate triangle sharing a smooth edge and a morph target without normals.
+	{
+		USkeletalMesh* SourceMesh = LoadObject<USkeletalMesh>(nullptr, TEXT("/Engine/Tutorial/SubEditors/TutorialAssets/Character/TutorialTPP.TutorialTPP"));
+		if (!TestNotNull(TEXT("The source mesh loads"), SourceMesh))
+		{
+			return false;
+		}
+
+		USkeletalMesh* SkeletalMesh = DuplicateObject<USkeletalMesh>(SourceMesh, GetTransientPackage());
+		USkinnedAsset* SkinnedAssets[] = { SkeletalMesh };
+		FSkinnedAssetCompilingManager::Get().FinishCompilation(SkinnedAssets);
+
+		FMeshDescription* SourceMD = SkeletalMesh->GetMeshDescription(0);
+		if (!TestNotNull(TEXT("LOD 0 has a mesh description"), SourceMD))
+		{
+			return false;
+		}
+
+		FSkeletalMeshAttributes Attributes(*SourceMD);
+		TVertexAttributesRef<FVector3f> Positions = Attributes.GetVertexPositions();
+		const TEdgeAttributesConstRef<bool> EdgeHardnesses = Attributes.GetEdgeHardnesses();
+
+		bool bCreatedDegenerateNeighbor = false;
+		for (const FEdgeID EdgeID : SourceMD->Edges().GetElementIDs())
+		{
+			TArrayView<const FTriangleID> ConnectedTris = SourceMD->GetEdgeConnectedTriangleIDs(EdgeID);
+			if (!EdgeHardnesses[EdgeID] && ConnectedTris.Num() == 2)
+			{
+				const FVertexID EdgeV0 = SourceMD->GetEdgeVertex(EdgeID, 0);
+				const FVertexID EdgeV1 = SourceMD->GetEdgeVertex(EdgeID, 1);
+				for (const FVertexInstanceID InstanceID : SourceMD->GetTriangleVertexInstances(ConnectedTris[0]))
+				{
+					const FVertexID TriVert = SourceMD->GetVertexInstanceVertex(InstanceID);
+					if (TriVert != EdgeV0 && TriVert != EdgeV1)
+					{
+						Positions[TriVert] = Positions[EdgeV1];
+						bCreatedDegenerateNeighbor = true;
+						break;
+					}
+				}
+				if (bCreatedDegenerateNeighbor)
+				{
+					break;
+				}
+			}
+		}
+		TestTrue(TEXT("Collapsed a triangle across a smooth interior edge on TutorialTPP"), bCreatedDegenerateNeighbor);
+
+		const FName DegenerateBuildMorph("DirectBuildDegenerateMorph");
+		Attributes.RegisterMorphTargetAttribute(DegenerateBuildMorph, /*bIncludeNormals*/ false);
+		TVertexAttributesRef<FVector3f> MorphPosDeltas = Attributes.GetVertexMorphPositionDelta(DegenerateBuildMorph);
+		for (const FVertexID VertexID : SourceMD->Vertices().GetElementIDs())
+		{
+			MorphPosDeltas[VertexID] = (VertexID.GetValue() % 3 == 0) ? FVector3f(1.5f, -1.0f, 2.0f) : FVector3f::ZeroVector;
+		}
+
+		USkeletalMesh::FCommitMeshDescriptionParams CommitParams;
+		CommitParams.bUpdateMorphTargets = true;
+		CommitParams.bUpdateBuildVersion = true;
+		SkeletalMesh->CommitMeshDescription(0, CommitParams);
+
+		RebuildAndWait(*SkeletalMesh);
+
+		const FSkeletalMeshLODModel& LODModel = SkeletalMesh->GetImportedModel()->LODModels[0];
+		const FMorphTargetLODModel* MorphLODModel = LODModel.MorphTargets.Find(DegenerateBuildMorph);
+		if (TestNotNull(TEXT("Direct build with degenerate smooth neighbor produced morph target"), MorphLODModel))
+		{
+			TestTrue(TEXT("Built morph target has non-empty vertex deltas"), !MorphLODModel->Vertices.IsEmpty());
+		}
+	}
 
 	return true;
 }
