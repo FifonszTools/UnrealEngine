@@ -733,7 +733,7 @@ bool FSemanticSearchBuiltInProcessorsWardrobeItemMetadataTest::RunTest(const FSt
 	if (!Processor)
 	{
 		AddInfo(TEXT("Checking a wardrobe item processor built by the test instead of a registered one."));
-		Processor = MakeShared<Private::FMetaHumanWardrobeItemProcessor>();
+		Processor = MakeShared<UE::SemanticSearch::Private::FMetaHumanWardrobeItemProcessor>();
 	}
 
 	FAssetDataTagMap Tags;
