@@ -46,13 +46,13 @@ namespace UE::RealtimeRecorder
 		ETimingMode TimingMode = ETimingMode::WallClock;
 		/** Seconds to wait for a copy slot and encode-queue space with ETimingMode::Provided; 0 drops without waiting. After a timeout, fail fast until a slot is available again. */
 		double PushWaitTimeoutSeconds = 0.0;
-		/** Zero means the producer's size when the recording starts. Rounded down to even numbers. */
+		/** Fixed video size, rounded down to even dimensions. Zero uses the initial producer size. Aspect changes add black bars. */
 		FIntPoint EncodeSize = FIntPoint::ZeroValue;
 		/** Frames drawn before this engine frame (GFrameCounter) are not recorded; 0 records from the start. */
 		uint64 FirstEngineFrame = 0;
 		/** Frames delivered before recording starts, letting the encoder and producer settle; they are not written. */
 		int32 WarmupFrames = 0;
-		/** Stops the recording with EStopReason::DurationLimit after this many seconds; 0 = until stopped. */
+		/** Seconds to record after warm-up; 0 = until stopped. */
 		double MaxDurationSeconds = 0.0;
 		/** Audio codec used when an audio producer is given. Audio needs ETimingMode::WallClock. */
 		EAudioCodec AudioCodec = EAudioCodec::Auto;
@@ -60,6 +60,8 @@ namespace UE::RealtimeRecorder
 		int32 AudioBitrateKbps = 160;
 		/** Stops the recording with EStopReason::DiskSpace when the output volume's free space falls below this; 0 = never. */
 		uint64 MinFreeDiskBytes = 0;
+		/** Maximum frame index entries to retain. Zero disables the index. Video continues if the index overflows. */
+		int32 MaxFrameRecords = 1 << 20;
 	};
 
 	/**
@@ -122,7 +124,7 @@ namespace UE::RealtimeRecorder
 		/** Returns the recording's current lifecycle state. */
 		UE_API ERecordingState GetState() const;
 
-		/** Every recorded frame's index, engine frame, capture time and MP4 sample timing, in order. */
+		/** Complete frame index in order, or empty if disabled or MaxFrameRecords was exceeded. */
 		UE_API TArray<FFrameRecord> GetFrameRecords() const;
 
 		/** Returns the immutable settings this recording was created with. */
@@ -190,7 +192,7 @@ namespace UE::RealtimeRecorder
 		FIntPoint EncodeSize = FIntPoint::ZeroValue;
 		FString VideoBackend;
 		FTSTicker::FDelegateHandle TickerHandle;
-		double StartSeconds = 0.0;
+		std::atomic<double> StartSeconds{ -1.0 };
 		double NextDiskCheckSeconds = 0.0;
 
 		// RHI video encoders use a FIFO pool of copy slots; CPU encoders use PixelCapture.
@@ -257,11 +259,13 @@ namespace UE::RealtimeRecorder
 		bool bFatalEncoderError = false;
 		TArray<FString> Warnings;
 		TArray<FFrameRecord> FrameRecords;
+		int64 LastPresentationTime = 0;
+		uint32 LastFrameDuration = 0;
 		double DurationSeconds = 0.0;
 		FString Error;
 		TArray<FOnFinished> FinishedCallbacks;
 		FRecordingResult Result;
-		bool bStopping = false;
+		std::atomic<bool> bStopping{ false };
 		/** When BeginStop first ran; the bounded wait counts from here. */
 		double StopBeganSeconds = 0.0;
 	};

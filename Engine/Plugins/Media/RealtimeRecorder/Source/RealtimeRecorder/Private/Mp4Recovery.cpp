@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
+#include "Async/MappedFileHandle.h"
 #include "GenericPlatform/GenericPlatformFile.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformFileManager.h"
@@ -128,6 +129,15 @@ namespace UE::RealtimeRecorder
 			return false;
 		}
 		IPlatformFile& PlatformFile = FPlatformFileManager::Get().GetPlatformFile();
+#if PLATFORM_UNIX
+		// Unix OpenRead retries with other casings. OpenMappedEx2 opens the literal path
+		// without creating a file or mapping any data, matching the spelling OpenWrite uses.
+		if (PlatformFile.OpenMappedEx2(*PartialPath).HasError())
+		{
+			OutError = FString::Printf(TEXT("no partial recording with the exact spelling '%s'"), *PartialPath);
+			return false;
+		}
+#endif
 		int64 KeepBytes = 0;
 		int64 FileSize = 0;
 		{
@@ -230,7 +240,7 @@ namespace UE::RealtimeRecorder
 		if (KeepBytes < FileSize)
 		{
 			TUniquePtr<IFileHandle> Handle(PlatformFile.OpenWrite(*PartialPath, true, false));
-			if (!Handle.IsValid() || !Handle->Truncate(KeepBytes))
+			if (!Handle.IsValid() || Handle->Size() != FileSize || !Handle->Truncate(KeepBytes))
 			{
 				OutError = FString::Printf(TEXT("could not trim \"%s\""), *PartialPath);
 				return false;
@@ -243,6 +253,7 @@ namespace UE::RealtimeRecorder
 			OutError = FString::Printf(TEXT("trimmed \"%s\" but could not rename it to \"%s\""), *PartialPath, *OutResult.RecoveredPath);
 			return false;
 		}
+		Reservation.ForgetPreviousOwners();
 		return true;
 	}
 }

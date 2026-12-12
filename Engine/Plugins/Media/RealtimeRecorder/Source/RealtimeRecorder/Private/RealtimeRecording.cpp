@@ -27,6 +27,7 @@
 #include "RHICommandList.h"
 #include "ScreenPass.h"
 #include "Tasks/Task.h"
+#include "UnrealClient.h"
 
 namespace UE::RealtimeRecorder
 {
@@ -173,9 +174,9 @@ namespace UE::RealtimeRecorder
 			OutError = TEXT("[BadRequest] MaxDurationSeconds must be finite and nonnegative");
 			return nullptr;
 		}
-		if (Settings.PushWaitTimeoutSeconds < 0.0)
+		if (!FMath::IsFinite(Settings.PushWaitTimeoutSeconds) || Settings.PushWaitTimeoutSeconds < 0.0)
 		{
-			OutError = FString::Printf(TEXT("[BadRequest] PushWaitTimeoutSeconds %.3f cannot be negative"), Settings.PushWaitTimeoutSeconds);
+			OutError = FString::Printf(TEXT("[BadRequest] PushWaitTimeoutSeconds %.3f must be finite and nonnegative"), Settings.PushWaitTimeoutSeconds);
 			return nullptr;
 		}
 		if (Settings.PushWaitTimeoutSeconds > 0.0 && Settings.TimingMode != ETimingMode::Provided)
@@ -405,7 +406,10 @@ namespace UE::RealtimeRecorder
 		}
 
 		NumSinksToRollback = 0;
-		StartSeconds = FPlatformTime::Seconds();
+		if (Settings.WarmupFrames <= 0)
+		{
+			StartSeconds.store(FPlatformTime::Seconds());
+		}
 		TickerHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateThreadSafeSP(this, &FRealtimeRecording::Tick));
 		{
 			FScopeLock Lock(&StateLock);
@@ -482,7 +486,7 @@ namespace UE::RealtimeRecorder
 		{
 			Reason = EStopReason::ViewportClosed;
 		}
-		else if (Settings.MaxDurationSeconds > 0.0 && FPlatformTime::Seconds() - StartSeconds >= Settings.MaxDurationSeconds)
+		else if (const double Start = StartSeconds.load(); Start >= 0.0 && Settings.MaxDurationSeconds > 0.0 && FPlatformTime::Seconds() - Start >= Settings.MaxDurationSeconds)
 		{
 			Reason = EStopReason::DurationLimit;
 		}
@@ -594,7 +598,10 @@ namespace UE::RealtimeRecorder
 
 		if (FramesSeenForWarmup < Settings.WarmupFrames)
 		{
-			++FramesSeenForWarmup;
+			if (++FramesSeenForWarmup == Settings.WarmupFrames)
+			{
+				StartSeconds.store(FPlatformTime::Seconds());
+			}
 			return EPushFrameResult::Skipped;
 		}
 		if (Settings.TimingMode == ETimingMode::WallClock)
@@ -636,7 +643,7 @@ namespace UE::RealtimeRecorder
 				const double WaitStart = FPlatformTime::Seconds();
 				double WaitedSeconds = 0.0;
 				bool bFlushedD3D11Fences = false;
-				while (bAcceptingFrames.load() && !bPushWaitRanOut && !RhiSlot.IsValid() && WaitedSeconds < Settings.PushWaitTimeoutSeconds)
+				while (!bStopping.load() && !bPushWaitRanOut && !RhiSlot.IsValid() && WaitedSeconds < Settings.PushWaitTimeoutSeconds)
 				{
 					if (RHIGetInterfaceType() == ERHIInterfaceType::D3D11 && !bFlushedD3D11Fences)
 					{
@@ -653,7 +660,7 @@ namespace UE::RealtimeRecorder
 				{
 					*OutWaitedSeconds = WaitedSeconds;
 				}
-				if (!bAcceptingFrames.load())
+				if (bStopping.load())
 				{
 					if (RhiSlot.IsValid())
 					{
@@ -722,16 +729,25 @@ namespace UE::RealtimeRecorder
 			FRDGBuilder GraphBuilder(RHICmdList);
 			FRDGTextureRef InputTexture = GraphBuilder.RegisterExternalTexture(CreateRenderTarget(Source, TEXT("RealtimeRecorderSource")));
 			FRDGTextureRef CroppedTexture = GraphBuilder.CreateTexture(
-				FRDGTextureDesc::Create2D(EncodeSize, PF_B8G8R8A8, FClearValueBinding::None, CroppedFlags),
+				FRDGTextureDesc::Create2D(EncodeSize, PF_B8G8R8A8, FClearValueBinding::Black, CroppedFlags),
 				TEXT("RealtimeRecorderCropped"));
 			const FScreenPassTextureViewport InputViewport(InputTexture, FIntRect(Region.Min, Region.Min + RegionSize));
-			const FScreenPassTextureViewport OutputViewport(CroppedTexture);
+			// Main-view scene captures can resize the resource independently of the configured target.
+			// Fit the live region into the fixed video frame without stretching it.
+			const FIntRect OutputRect = FViewport::CalculateViewExtents(
+				static_cast<float>(RegionSize.X) / RegionSize.Y, static_cast<float>(EncodeSize.X) / EncodeSize.Y,
+				FIntRect(FIntPoint::ZeroValue, EncodeSize), EncodeSize);
+			const FScreenPassTextureViewport OutputViewport(CroppedTexture, OutputRect);
 			FGlobalShaderMap* const ShaderMap = GetGlobalShaderMap(GMaxRHIShaderPlatform);
 			TShaderMapRef<FScreenPassVS> VertexShader(ShaderMap);
 			FModifyAlphaSwizzleRgbaPS::FPermutationDomain PermutationVector;
 			PermutationVector.Set<FModifyAlphaSwizzleRgbaPS::FConversionOp>(0);
 			TShaderMapRef<FModifyAlphaSwizzleRgbaPS> PixelShader(ShaderMap, PermutationVector);
 			FModifyAlphaSwizzleRgbaPS::FParameters* const Parameters = PixelShader->AllocateAndSetParameters(GraphBuilder, InputTexture, CroppedTexture);
+			if (OutputRect.Size() != EncodeSize)
+			{
+				Parameters->RenderTargets[0].SetLoadAction(ERenderTargetLoadAction::EClear);
+			}
 			AddDrawScreenPass(GraphBuilder, RDG_EVENT_NAME("RealtimeRecorderCrop"), FScreenPassViewInfo(), OutputViewport, InputViewport,
 				VertexShader, PixelShader, Parameters);
 			GraphBuilder.QueueTextureExtraction(CroppedTexture, &CroppedTarget);
@@ -1068,11 +1084,24 @@ namespace UE::RealtimeRecorder
 			++Counters.FramesEncoded;
 			++Counters.FramesWritten;
 			Counters.BytesEncoded += Packet.Data.Num();
-			if (!FrameRecords.IsEmpty())
+			// Keep sample timing independent of the optional frame index.
+			LastFrameDuration = Counters.FramesWritten == 1
+				? static_cast<uint32>(FMath::RoundToInt64(static_cast<double>(MediaTimescale) / Settings.FrameRate))
+				: static_cast<uint32>(FMath::Clamp<int64>(Packet.Frame.PresentationTime - LastPresentationTime, 1, MAX_uint32));
+			LastPresentationTime = Packet.Frame.PresentationTime;
+			if (Counters.FramesWritten <= Settings.MaxFrameRecords)
 			{
-				FrameRecords.Last().Duration = static_cast<uint32>(FMath::Clamp<int64>(Packet.Frame.PresentationTime - FrameRecords.Last().PresentationTime, 1, MAX_uint32));
+				if (!FrameRecords.IsEmpty())
+				{
+					FrameRecords.Last().Duration = LastFrameDuration;
+				}
+				FrameRecords.Add(Packet.Frame);
 			}
-			FrameRecords.Add(Packet.Frame);
+			else if (!FrameRecords.IsEmpty())
+			{
+				FrameRecords.Empty();
+				Warnings.Add(TEXT("Frame index exceeded MaxFrameRecords and was discarded. Video recording continues."));
+			}
 			DurationSeconds = static_cast<double>(Packet.Frame.PresentationTime) / MediaTimescale + 1.0 / Settings.FrameRate;
 		}
 	}
@@ -1239,8 +1268,9 @@ namespace UE::RealtimeRecorder
 			if (!bKeepOutput)
 			{
 				bKeepOutputOnFinish.store(false);
+				bAcceptingFrames.store(false);
 			}
-			if (bStopping)
+			if (bStopping.load())
 			{
 				const bool bDone = State == ERecordingState::Finalized || State == ERecordingState::Discarded || State == ERecordingState::Failed;
 				if (!bDone && OnFinished)
@@ -1256,7 +1286,7 @@ namespace UE::RealtimeRecorder
 				}
 				return;
 			}
-			bStopping = true;
+			bStopping.store(true);
 			StopBeganSeconds = FPlatformTime::Seconds();
 			StopReason = Reason;
 			State = ERecordingState::Finalizing;
@@ -1270,14 +1300,8 @@ namespace UE::RealtimeRecorder
 			FTSTicker::RemoveTicker(TickerHandle);
 			TickerHandle.Reset();
 		}
-		if (!bKeepOutput)
-		{
-			bAcceptingFrames.store(false);
-			if (QueueSpaceAvailable != nullptr)
-			{
-				QueueSpaceAvailable->Trigger();
-			}
-		}
+		// A push waiting for capacity must wake before the queued render-thread stop can run.
+		QueueSpaceAvailable->Trigger();
 		if (Encoder.IsValid())
 		{
 			Encoder->BeginClosing();
@@ -1297,10 +1321,6 @@ namespace UE::RealtimeRecorder
 			[This = AsShared()](FRHICommandListImmediate& RHICmdList)
 			{
 				This->bAcceptingFrames.store(false);
-				if (This->QueueSpaceAvailable != nullptr)
-				{
-					This->QueueSpaceAvailable->Trigger();
-				}
 				if (RHIGetInterfaceType() == ERHIInterfaceType::D3D11 && (This->bUseRhiCopyPool || This->CapturesInFlight.load() > 0))
 				{
 					Private::FlushD3D11PendingFences(RHICmdList);
@@ -1394,7 +1414,7 @@ namespace UE::RealtimeRecorder
 		{
 			SinkErrors.Add(FString::Printf(TEXT("video encoder flush failed: %s"), *EncoderFlushError));
 		}
-		TArray<FString> CreatedFiles;
+		TArray<TSharedRef<FRecordedFile>> CreatedFiles;
 		for (const TSharedRef<ISink, ESPMode::ThreadSafe>& Sink : Sinks)
 		{
 			FString SinkError;
@@ -1411,11 +1431,11 @@ namespace UE::RealtimeRecorder
 		auto DeleteFinalizedOutputs = [&SinkErrors, &CreatedFiles]()
 		{
 			SinkErrors.Reset();
-			for (const FString& Path : CreatedFiles)
+			for (const TSharedRef<FRecordedFile>& File : CreatedFiles)
 			{
-				if (!IFileManager::Get().Delete(*Path, false, true, true))
+				if (!File->DeleteIfOwned())
 				{
-					SinkErrors.Add(FString::Printf(TEXT("could not discard '%s'"), *Path));
+					SinkErrors.Add(FString::Printf(TEXT("could not discard '%s'"), *File->Path));
 				}
 			}
 			CreatedFiles.Reset();
@@ -1434,18 +1454,12 @@ namespace UE::RealtimeRecorder
 				}
 				else
 				{
-					// The last frame lasts as long as the one before it, as the MP4 writer gives its last sample, or one nominal
-					// frame when it is the only one; the frame index then matches the file to the tick.
-					if (!FrameRecords.IsEmpty() && FrameRecords.Last().Duration == 0)
-					{
-						FrameRecords.Last().Duration = FrameRecords.Num() > 1 ? FrameRecords[FrameRecords.Num() - 2].Duration
-							: static_cast<uint32>(FMath::RoundToInt64(static_cast<double>(MediaTimescale) / FMath::Max(1, Settings.FrameRate)));
-					}
+					// Match the muxer: the last sample repeats the preceding duration, or one nominal frame.
 					if (!FrameRecords.IsEmpty())
 					{
-						// While recording, the duration assumes a nominal last frame; the file's is the one just given.
-						DurationSeconds = static_cast<double>(FrameRecords.Last().PresentationTime + FrameRecords.Last().Duration) / MediaTimescale;
+						FrameRecords.Last().Duration = LastFrameDuration;
 					}
+					DurationSeconds = static_cast<double>(LastPresentationTime + LastFrameDuration) / MediaTimescale;
 					State = !SinkErrors.IsEmpty() ? ERecordingState::Failed : bKeepOutput ? ERecordingState::Finalized : ERecordingState::Discarded;
 					Error = FString::Join(SinkErrors, TEXT("; "));
 					Result = SnapshotResultLocked();

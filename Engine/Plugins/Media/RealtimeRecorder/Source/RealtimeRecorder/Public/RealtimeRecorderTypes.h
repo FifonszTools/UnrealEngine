@@ -7,6 +7,7 @@
 #include "Containers/UnrealString.h"
 #include "CoreTypes.h"
 #include "Math/IntPoint.h"
+#include "Templates/SharedPointer.h"
 
 #define UE_API REALTIMERECORDER_API
 
@@ -270,11 +271,24 @@ namespace UE::RealtimeRecorder
 		TArray<FString> Warnings;
 	};
 
+	/** Identity of one file retained by a sink. A later writer supersedes it even if that writer has already closed. */
+	class FRecordedFile
+	{
+	public:
+		UE_API explicit FRecordedFile(const FString& InPath);
+		UE_API ~FRecordedFile();
+		FRecordedFile(const FRecordedFile&) = delete;
+		FRecordedFile& operator=(const FRecordedFile&) = delete;
+		UE_API bool DeleteIfOwned() const;
+
+		const FString Path;
+	};
+
 	/** Recording outcome, or a snapshot if a synchronous wait timed out. */
 	struct FRecordingResult
 	{
 		/** Exact files retained by sinks, including partial output on failure. */
-		TArray<FString> CreatedFiles;
+		TArray<TSharedRef<FRecordedFile>> CreatedFiles;
 
 		/** Primary output file path. */
 		FString FilePath;

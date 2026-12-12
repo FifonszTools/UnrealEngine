@@ -305,6 +305,13 @@ void FRealtimeRecorderSpec::Define()
 
 		LatentIt(TEXT("scales to MaxResolution keeping the aspect"), FTimespan::FromSeconds(LatentTimeoutSeconds), [this](const FDoneDelegate& Done)
 		{
+			// Like main-view scene capture, change the render resource without changing SizeX/SizeY.
+			ENQUEUE_RENDER_COMMAND(RealtimeRecorderTestResize)(
+				[Resource = RenderTarget->GameThread_GetRenderTargetResource()](FRHICommandListImmediate&)
+				{
+					Resource->ClampSize(320, 180);
+				});
+			RenderTarget->UpdateResourceImmediate(true);
 			FRealtimeRecordingRequest Request = MakeRenderTargetRequest(TEXT("scaled.mp4"));
 			Request.MaxDurationSeconds = 1.0;
 			Request.MaxResolution = 160;
@@ -313,7 +320,7 @@ void FRealtimeRecorderSpec::Define()
 			{
 				TestFalse(TEXT("timed out"), bTimedOut);
 				TestTrue(FString::Printf(TEXT("no error (%s)"), *PendingResult->Error), PendingResult->Error.IsEmpty());
-				TestEqual(TEXT("encode size"), PendingResult->Value.EncodeSize, FIntPoint(160, 120));
+				TestEqual(TEXT("fixed output size"), PendingResult->Value.EncodeSize, FIntPoint(160, 120));
 			}, Done);
 		});
 
@@ -860,6 +867,65 @@ void FRealtimeRecorderSpec::Define()
 
 	Describe(TEXT("Regressions"), [this]()
 	{
+		LatentIt(TEXT("excludes source warmup from the requested duration"), FTimespan::FromSeconds(LatentTimeoutSeconds), [this](const FDoneDelegate& Done)
+		{
+			FRealtimeRecordingRequest Request = MakeRenderTargetRequest(TEXT("warmup.mp4"));
+			Request.WarmupFrames = 90;
+			Request.MaxDurationSeconds = 0.75;
+			PendingResult = TStrongObjectPtr<UAsyncResultRealtimeRecording>(Recorder->Record(Request));
+			WaitUntil([this]() { return PendingResult->bIsComplete; }, RecordingTimeoutSeconds, [this](bool bTimedOut)
+			{
+				TestFalse(TEXT("timed out"), bTimedOut);
+				CheckFinishedFile(PendingResult->Value, 0.5);
+			}, Done);
+		});
+
+		LatentIt(TEXT("protects a direct writer from discard of an older handle"), FTimespan::FromSeconds(LatentTimeoutSeconds), [this](const FDoneDelegate& Done)
+		{
+			FRealtimeRecordingRequest Request = MakeRenderTargetRequest(TEXT("reused.mp4"));
+			Request.MaxDurationSeconds = 0.5;
+			Handle = Recorder->StartRecording(Request);
+			if (!TestTrue(TEXT("initial recording started"), Handle.Id.IsValid()))
+			{
+				Done.Execute();
+				return;
+			}
+			const FString Path = Recorder->GetProgress(Handle).FilePath;
+			WaitUntil([this]() { return Recorder->GetProgress(Handle).State == ERealtimeRecordingState::Finalized; }, RecordingTimeoutSeconds, [this, Path, Done](bool bTimedOut)
+			{
+				using namespace UE::RealtimeRecorder;
+				if (!TestFalse(TEXT("first recording finalized"), bTimedOut))
+				{
+					Done.Execute();
+					return;
+				}
+				FRecordingSettings Settings;
+				Settings.VideoCodec = EVideoCodec::VP9;
+				Settings.MaxFrameRecords = 1;
+				FString Error;
+				const TSharedPtr<FRealtimeRecording> Writer = FRealtimeRecording::Create(MakeRenderTargetProducer(*RenderTarget), { MakeMp4Sink(Path) }, Settings, Error);
+				if (!TestTrue(FString::Printf(TEXT("started direct writer (%s)"), *Error), Writer.IsValid()))
+				{
+					Done.Execute();
+					return;
+				}
+				WaitUntil([Writer]() { return Writer->GetProgress().Counters.FramesWritten >= 3; }, 5.0, [this, Writer, Path](bool bTimedOut)
+				{
+					TestFalse(TEXT("wrote beyond index capacity"), bTimedOut);
+					const FRecordingResult Result = Writer->StopAndWait(EStopReason::Requested);
+					TestEqual(TEXT("direct writer finalized"), Result.State, ERecordingState::Finalized);
+					TestTrue(TEXT("index overflow reported"), Result.Warnings.ContainsByPredicate([](const FString& Warning)
+					{
+						return Warning.Contains(TEXT("MaxFrameRecords"));
+					}));
+					TestTrue(TEXT("no incomplete frame index"), Writer->GetFrameRecords().IsEmpty());
+					TestTrue(TEXT("duration without index"), Result.DurationSeconds > 0.0);
+					Recorder->DiscardRecording(Handle);
+					TestTrue(TEXT("replacement survives"), IFileManager::Get().FileSize(*Path) > 0);
+				}, Done);
+			}, FDoneDelegate::CreateLambda([]() {}));
+		});
+
 		It(TEXT("reserves partial and final output names until finish"), [this]()
 		{
 			using namespace UE::RealtimeRecorder;

@@ -66,6 +66,7 @@ namespace UE::RealtimeRecorder
 		{
 			const FString Joined = FString::Join(Args, TEXT(" "));
 			FRecordingSettings Settings;
+			Settings.MaxFrameRecords = 0;
 			FString Name = FString::Printf(TEXT("Recording_%s_%s"), *FDateTime::Now().ToString(TEXT("%Y%m%d_%H%M%S")), *FGuid::NewGuid().ToString());
 			FParse::Value(*Joined, TEXT("File="), Name);
 			Name = NormalizeConsoleRecordingName(Name);
@@ -80,12 +81,11 @@ namespace UE::RealtimeRecorder
 				? ECapturePoint::Rendered : ECapturePoint::Presented;
 			int32 PIEInstance = INDEX_NONE;
 			FParse::Value(*Joined, TEXT("PIEInstance="), PIEInstance);
-			bool bAudio = false;
+			bool bAudio = true;
 			FParse::Bool(*Joined, TEXT("Audio="), bAudio);
 			FString AudioCodecName;
 			if (FParse::Value(*Joined, TEXT("AudioCodec="), AudioCodecName))
 			{
-				bAudio = true;
 				Settings.AudioCodec = AudioCodecName.Equals(TEXT("Opus"), ESearchCase::IgnoreCase) ? EAudioCodec::Opus
 					: AudioCodecName.Equals(TEXT("AAC"), ESearchCase::IgnoreCase) ? EAudioCodec::AAC : EAudioCodec::Auto;
 			}
@@ -215,7 +215,7 @@ namespace UE::RealtimeRecorder
 		{
 			IConsoleManager& ConsoleManager = IConsoleManager::Get();
 			Commands.Add(ConsoleManager.RegisterConsoleCommand(TEXT("RealtimeRecorder.Start"),
-				TEXT("Records the PIE or game viewport to Saved/RealtimeRecordings. Args: File=<name> Fps=<30> BitrateKbps=<12000> Fragment=<0.5> MaxSeconds=<0> CapturePoint=<Presented|Rendered> PIEInstance=<n>"),
+				TEXT("Records the PIE or game viewport to Saved/RealtimeRecordings. Args: File=<name> Fps=<30> BitrateKbps=<12000> Fragment=<0.5> MaxSeconds=<0> Audio=<1|0> AudioCodec=<Auto|AAC|Opus> CapturePoint=<Presented|Rendered> PIEInstance=<n>"),
 				FConsoleCommandWithArgsDelegate::CreateStatic(&Private::StartCommand)));
 			Commands.Add(ConsoleManager.RegisterConsoleCommand(TEXT("RealtimeRecorder.Stop"),
 				TEXT("Stops console recordings and finalizes their files. Args: [File=<name>]"),

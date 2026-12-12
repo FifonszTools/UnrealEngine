@@ -53,8 +53,8 @@ namespace UE::RealtimeRecorder
 		/** The file the sink writes, if any. Must remain safe to call from any thread during recording and after Finish. */
 		virtual FString GetOutputPath() const { return FString(); }
 
-		/** After Finish(true), append only files this sink owns for a late discard, including retained partial output. */
-		virtual void GetCreatedFiles(TArray<FString>& OutFiles) const {}
+		/** Register retained files before releasing their reservations in Finish(true). Append those same references here. */
+		virtual void GetCreatedFiles(TArray<TSharedRef<FRecordedFile>>& OutFiles) const {}
 
 		/** Optional: returns true with OutError if an asynchronous sink error occurred while recording. Safe to call from any thread. */
 		virtual bool HasFailed(FString& OutError) const { return false; }

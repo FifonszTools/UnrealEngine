@@ -3,11 +3,13 @@
 
 #pragma once
 
+#include "Containers/Map.h"
 #include "Containers/Set.h"
 #include "HAL/CriticalSection.h"
 #include "HAL/FileManager.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeLock.h"
+#include "RealtimeRecorderTypes.h"
 
 namespace UE::RealtimeRecorder::Private
 {
@@ -38,6 +40,16 @@ namespace UE::RealtimeRecorder::Private
 			Keys = { First, Second };
 			Active.Append(Keys);
 			return true;
+		}
+
+		// A recovered file no longer belongs to either previous recording.
+		void ForgetPreviousOwners() const
+		{
+			FScopeLock Lock(&Mutex);
+			for (const FString& Key : Keys)
+			{
+				Owners.Remove(Key);
+			}
 		}
 
 		void Release()
@@ -82,8 +94,17 @@ namespace UE::RealtimeRecorder::Private
 			return Key;
 		}
 
+		// Canonicalize already folds case on Windows and Mac. FString equality would fold it everywhere.
+		struct FOwnerKeyFuncs : TDefaultMapHashableKeyFuncs<FString, const FRecordedFile*, false>
+		{
+			static bool Matches(const FString& A, const FString& B) { return A.Equals(B, ESearchCase::CaseSensitive); }
+		};
+
 		inline static FCriticalSection Mutex;
 		inline static TSet<FString> Active;
+		friend class UE::RealtimeRecorder::FRecordedFile;
+		// Identity only. The last reference removes its own entry under Mutex.
+		inline static TMap<FString, const FRecordedFile*, FDefaultSetAllocator, FOwnerKeyFuncs> Owners;
 		TArray<FString> Keys;
 	};
 }

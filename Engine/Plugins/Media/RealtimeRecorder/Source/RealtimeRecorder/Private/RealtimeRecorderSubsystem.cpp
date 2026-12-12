@@ -112,6 +112,7 @@ namespace UE::RealtimeRecorder
 		FRecordingSettings MakeSettings(const FRealtimeRecordingRequest& Request)
 		{
 			FRecordingSettings Settings;
+			Settings.MaxFrameRecords = 0;
 			Settings.MinFreeDiskBytes = static_cast<uint64>(FMath::Max(0, CVarMinFreeDiskMB.GetValueOnGameThread())) * 1024 * 1024;
 			Settings.FrameRate = Request.FrameRate;
 			Settings.VideoBitrateKbps = Request.VideoBitrateKbps;
@@ -283,7 +284,7 @@ bool URealtimeRecorderSubsystem::ValidateRequest(const FRealtimeRecordingRequest
 		OutError = FString::Printf(TEXT("[BadRequest] A partial recording already exists at %s; recover or remove it before recording to %s."), *PartialPath, *Absolute);
 		return false;
 	}
-	if (IsOutputPathOwnedByAnother(FGuid(), Absolute, MAX_uint64))
+	if (IsOutputPathActive(Absolute))
 	{
 		OutError = FString::Printf(TEXT("[BadRequest] A running recording already writes %s."), *Absolute);
 		return false;
@@ -464,7 +465,7 @@ FRealtimeRecordingHandle URealtimeRecorderSubsystem::StartWithSettings(const TSh
 	}
 	for (const FString& SinkPath : IncomingPaths)
 	{
-		if (IsOutputPathOwnedByAnother(FGuid(), SinkPath, MAX_uint64))
+		if (IsOutputPathActive(SinkPath))
 		{
 			OutError = FString::Printf(TEXT("[BadRequest] A running recording already writes %s."), *SinkPath);
 			return FRealtimeRecordingHandle();
@@ -481,7 +482,6 @@ FRealtimeRecordingHandle URealtimeRecorderSubsystem::StartWithSettings(const TSh
 	Entry.Recording = Recording;
 	Entry.FilePath = IncomingPaths.IsEmpty() ? FString() : IncomingPaths[0];
 	Entry.OutputPaths = MoveTemp(IncomingPaths);
-	Entry.StartOrder = NextStartOrder++;
 
 	// One callback completes all waiters, including automatic stops and stops by the C++ caller.
 	Recording->AddOnFinalized([WeakThis = TWeakObjectPtr<URealtimeRecorderSubsystem>(this), Id = Handle.Id](const FRecordingResult& Result)
@@ -494,7 +494,7 @@ FRealtimeRecordingHandle URealtimeRecorderSubsystem::StartWithSettings(const TSh
 	return Handle;
 }
 
-bool URealtimeRecorderSubsystem::IsOutputPathOwnedByAnother(FGuid Id, const FString& FilePath, uint64 StartOrder) const
+bool URealtimeRecorderSubsystem::IsOutputPathActive(const FString& FilePath) const
 {
 	if (FilePath.IsEmpty())
 	{
@@ -502,11 +502,7 @@ bool URealtimeRecorderSubsystem::IsOutputPathOwnedByAnother(FGuid Id, const FStr
 	}
 	for (const TPair<FGuid, FRecordingEntry>& Pair : Recordings)
 	{
-		if (Pair.Key == Id)
-		{
-			continue;
-		}
-		if (Pair.Value.bFinished && Pair.Value.StartOrder <= StartOrder)
+		if (Pair.Value.bFinished)
 		{
 			continue;
 		}
@@ -519,18 +515,15 @@ bool URealtimeRecorderSubsystem::IsOutputPathOwnedByAnother(FGuid Id, const FStr
 	return false;
 }
 
-void URealtimeRecorderSubsystem::DiscardOutput(FGuid Id, FRecordingEntry& Entry)
+void URealtimeRecorderSubsystem::DiscardOutput(FRecordingEntry& Entry)
 {
-	if (!IsOutputPathOwnedByAnother(Id, Entry.FilePath, Entry.StartOrder))
+	for (const TSharedRef<UE::RealtimeRecorder::FRecordedFile>& File : Entry.CreatedFiles)
 	{
-		for (const FString& Path : Entry.CreatedFiles)
+		if (!File->DeleteIfOwned())
 		{
-			if (!IFileManager::Get().Delete(*Path, false, true, true))
-			{
-				Entry.Error = FString::Printf(TEXT("could not discard '%s'"), *Path);
-				Entry.Result.State = ERealtimeRecordingState::Failed;
-				return;
-			}
+			Entry.Error = FString::Printf(TEXT("could not discard '%s'"), *File->Path);
+			Entry.Result.State = ERealtimeRecordingState::Failed;
+			return;
 		}
 	}
 	Entry.CreatedFiles.Reset();
@@ -549,7 +542,7 @@ void URealtimeRecorderSubsystem::OnRecordingFinished(FGuid Id, const FRecordingR
 		// A discard that arrived while a stop was already finalizing may still have left finalized or partial output.
 		if (Entry->bDiscardRequested && Result.State != UE::RealtimeRecorder::ERecordingState::Discarded)
 		{
-			DiscardOutput(Id, *Entry);
+			DiscardOutput(*Entry);
 		}
 		// The result is all the subsystem needs from here; the recording's capturers, sinks and frame records go once
 		// every other holder lets go. Released on a later tick, since this can run inside the recording's own stop.
@@ -657,14 +650,13 @@ void URealtimeRecorderSubsystem::DiscardRecording(FRealtimeRecordingHandle Handl
 		RaiseRecorderError(UE::RealtimeRecorder::Private::OwnedByCallerError);
 		return;
 	}
-	const FGuid Id = Handle.Id;
 	Entry->bDiscardRequested = true;
 	if (Entry->bFinished)
 	{
 		// Already finished: delete what it wrote, unless a newer recording reused the path.
 		if (Entry->Result.State != ERealtimeRecordingState::Discarded)
 		{
-			DiscardOutput(Id, *Entry);
+			DiscardOutput(*Entry);
 		}
 		return;
 	}

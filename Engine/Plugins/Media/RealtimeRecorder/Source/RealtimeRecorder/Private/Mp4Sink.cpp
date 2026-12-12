@@ -16,6 +16,41 @@
 
 namespace UE::RealtimeRecorder
 {
+	using Private::FOutputReservation;
+
+	FRecordedFile::FRecordedFile(const FString& InPath)
+		: Path(FPaths::ConvertRelativePathToFull(InPath))
+	{
+		FScopeLock Lock(&FOutputReservation::Mutex);
+		FOutputReservation::Owners.Add(FOutputReservation::Canonicalize(Path), this);
+	}
+
+	FRecordedFile::~FRecordedFile()
+	{
+		FScopeLock Lock(&FOutputReservation::Mutex);
+		const FString Key = FOutputReservation::Canonicalize(Path);
+		if (FOutputReservation::Owners.FindRef(Key) == this)
+		{
+			FOutputReservation::Owners.Remove(Key);
+		}
+	}
+
+	bool FRecordedFile::DeleteIfOwned() const
+	{
+		const FString Key = FOutputReservation::Canonicalize(Path);
+		FScopeLock Lock(&FOutputReservation::Mutex);
+		if (FOutputReservation::Owners.FindRef(Key) != this || FOutputReservation::Active.Contains(Key))
+		{
+			return true;
+		}
+		if (!IFileManager::Get().Delete(*Path, false, true, true))
+		{
+			return false;
+		}
+		FOutputReservation::Owners.Remove(Key);
+		return true;
+	}
+
 	namespace Private
 	{
 		constexpr double MuxerFinishTimeoutSeconds = 10.0;
@@ -119,6 +154,10 @@ namespace UE::RealtimeRecorder
 			{
 				ON_SCOPE_EXIT
 				{
+					if (bKeepOutput && bOutputCreated)
+					{
+						RetainedFile = MakeShared<FRecordedFile>(bPublished ? FilePath : WritingPath);
+					}
 					Reservation.Release();
 				};
 				if (!Writer.IsValid())
@@ -175,11 +214,11 @@ namespace UE::RealtimeRecorder
 				return FilePath;
 			}
 
-			virtual void GetCreatedFiles(TArray<FString>& OutFiles) const override
+			virtual void GetCreatedFiles(TArray<TSharedRef<FRecordedFile>>& OutFiles) const override
 			{
-				if (bOutputCreated)
+				if (RetainedFile.IsValid())
 				{
-					OutFiles.Add(bPublished ? FilePath : WritingPath);
+					OutFiles.Add(RetainedFile.ToSharedRef());
 				}
 			}
 
@@ -311,6 +350,7 @@ namespace UE::RealtimeRecorder
 			FString FilePath;
 			FString WritingPath;
 			FOutputReservation Reservation;
+			TSharedPtr<FRecordedFile> RetainedFile;
 			FMp4SinkOptions Options;
 			FVideoStreamInfo VideoInfo;
 			mutable FCriticalSection WriterStateLock;

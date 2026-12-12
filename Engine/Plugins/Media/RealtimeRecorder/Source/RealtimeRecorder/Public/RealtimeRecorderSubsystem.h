@@ -24,6 +24,7 @@ class UWorld;
 namespace UE::RealtimeRecorder
 {
 	class FRealtimeRecording;
+	class FRecordedFile;
 	class IAudioProducer;
 	class ISink;
 	class IVideoProducer;
@@ -152,7 +153,7 @@ struct FRealtimeRecordingRequest
 	UPROPERTY()
 	int32 VideoBitrateKbps = 12000;
 
-	/** Longest edge of encoded frames in pixels (16 to 16384); larger sources scale down preserving aspect, 0 keeps source size. */
+	/** Longest edge of encoded frames in pixels (16 to 16384); larger sources scale down preserving aspect, 0 keeps the configured size. A different source aspect is padded with black. */
 	UPROPERTY()
 	int32 MaxResolution = 0;
 
@@ -176,7 +177,7 @@ struct FRealtimeRecordingRequest
 	UPROPERTY()
 	int32 WarmupFrames = 0;
 
-	/** Maximum recording duration in seconds; 0 records until stopped (required and > 0 for Record). */
+	/** Maximum recording duration in seconds after warm-up; 0 records until stopped (required and > 0 for Record). */
 	UPROPERTY()
 	double MaxDurationSeconds = 0.0;
 };
@@ -450,14 +451,13 @@ private:
 	{
 		TSharedPtr<UE::RealtimeRecorder::FRealtimeRecording, ESPMode::ThreadSafe> Recording;
 		FString FilePath;
-		/** All non-empty sink output paths owned by this recording (used for collision and discard checks). */
+		/** All non-empty sink output paths owned by this recording (used for collision checks). */
 		TArray<FString> OutputPaths;
-		TArray<FString> CreatedFiles;
+		TArray<TSharedRef<UE::RealtimeRecorder::FRecordedFile>> CreatedFiles;
 		bool bFinished = false;
 		bool bDiscardRequested = false;
 		/** Started from C++ with the caller's own sinks: the caller owns its lifecycle and output, so scripts cannot stop or discard it. */
 		bool bOwnedByCaller = false;
-		uint64 StartOrder = 0;
 		int64 FramesAccepted = 0;
 		FRealtimeRecordingResult Result;
 		FString Error;
@@ -474,9 +474,9 @@ private:
 		FString& OutError, UE::RealtimeRecorder::EVideoEncoderOpenFailure* OutEncoderFailure = nullptr);
 	void OnRecordingFinished(FGuid Id, const UE::RealtimeRecorder::FRecordingResult& Result);
 	void MarkOwnedByCaller(FRealtimeRecordingHandle Handle);
-	bool IsOutputPathOwnedByAnother(FGuid Id, const FString& FilePath, uint64 StartOrder) const;
+	bool IsOutputPathActive(const FString& FilePath) const;
 	/** Discards only files retained by this recording, unless a newer recording reused its output path. */
-	void DiscardOutput(FGuid Id, FRecordingEntry& Entry);
+	void DiscardOutput(FRecordingEntry& Entry);
 	void CompletePending(FGuid Id);
 	UAsyncResultRealtimeRecording* MakeFailedResult(const FString& Error) const;
 
@@ -488,7 +488,6 @@ private:
 	TMultiMap<FGuid, TObjectPtr<UAsyncResultRealtimeRecording>> PendingResultsById;
 
 	FEditorViewportResolver EditorViewportResolver;
-	uint64 NextStartOrder = 1;
 	bool bShuttingDown = false;
 };
 
