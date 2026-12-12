@@ -6,7 +6,8 @@
 
 		The editor looks for a worker in Engine/Binaries/<Host>, or in Engine/Platforms/<Platform>/Binaries/<Host> for a worker of a restricted platform:
 		its target receipt, or without one its .worker package, or without either its .worker-descriptor file. A package holds every file of its worker,
-		so the package alone is what to distribute to run the worker.
+		so the package alone runs the worker on a machine that has no receipt for it. Where a receipt is present, the editor uses the package only when
+		the receipt is marked with it, and otherwise makes the package again, so distribute each package together with its receipt.
 
 		Restricted platforms are named in a list separated by '+'. A platform whose worker targets are not in the workspace is skipped.
 	-->
@@ -48,7 +49,7 @@
 	</Macro>
 
 	<!--
-		Packages every build worker that has its target receipt in Files into a .worker file beside the receipt, and tags the packages with Tag.
+		Packages every build worker that has its target receipt in Files into a .worker file beside the receipt, and tags the packages and their receipts with Tag.
 		Files is what CompileBuildWorkers tagged. A package has the name of its receipt, which UnrealBuildTool decorates for an architecture
 		other than the default one, and the editor looks only for the undecorated name.
 

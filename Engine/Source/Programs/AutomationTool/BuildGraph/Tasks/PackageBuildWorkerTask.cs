@@ -31,7 +31,7 @@ namespace AutomationTool.Tasks
 		public string Tool { get; set; }
 
 		/// <summary>
-		/// Tag to apply to the packages.
+		/// Tag to apply to the packages and to their receipts.
 		/// </summary>
 		[TaskParameter(Optional = true, ValidationType = TaskParameterValidationType.TagList)]
 		public string Tag { get; set; }
@@ -125,7 +125,9 @@ namespace AutomationTool.Tasks
 			buildProducts.UnionWith(descriptorFiles);
 			foreach (string tagName in FindTagNamesFromList(_parameters.Tag))
 			{
-				FindOrAddTagSet(tagNameToFileSet, tagName).UnionWith(packageFiles);
+				HashSet<FileReference> tagFiles = FindOrAddTagSet(tagNameToFileSet, tagName);
+				tagFiles.UnionWith(packageFiles);
+				tagFiles.UnionWith(runnableReceiptFiles);
 			}
 			foreach (string tagName in FindTagNamesFromList(_parameters.DescriptorTag))
 			{
