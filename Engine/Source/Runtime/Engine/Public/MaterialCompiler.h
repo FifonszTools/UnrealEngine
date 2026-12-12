@@ -22,6 +22,7 @@
 #include "Materials/MaterialExpressionRuntimeVirtualTextureSample.h"
 
 #if WITH_EDITOR
+#include "Materials/MaterialExpressionEnums.h"
 #include "Materials/SubstrateTranslatorDataInterface.h"
 #endif
 

@@ -9,11 +9,11 @@
 
 #include "CoreMinimal.h"
 #include "Materials/HLSLMaterialDerivativeAutogen.h"
-#include "Materials/MaterialExpressionViewProperty.h"
 #include "RHIDefinitions.h"
 #include "RHIFeatureLevel.h"
 #if WITH_EDITOR
 #include "Materials/MaterialAggregate.h"
+#include "Materials/MaterialExpressionEnums.h"
 #endif
 
 #include "MaterialExternalCodeRegistry.generated.h"

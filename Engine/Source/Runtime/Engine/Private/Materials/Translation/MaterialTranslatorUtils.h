@@ -11,15 +11,14 @@
 #include "Engine/TextureDefines.h"
 #include "MaterialShared.h"
 #include "Materials/MaterialDefinitions.h"
-#include "Materials/MaterialExpressionTransform.h"
-#include "Materials/MaterialExpressionTransformPosition.h"
-#include "Materials/MaterialExpressionWorldPosition.h"
+#include "Materials/MaterialExpressionEnums.h"
 #include "Materials/MaterialProperty.h"
 #include "RHIShaderPlatform.h"
 #include "UObject/NameTypes.h"
 
 class UMaterial;
 class UTexture;
+enum class EPositionOrigin : uint8;
 
 // Utility functions shared between the old and new material translator.
 namespace UE::MaterialTranslatorUtils

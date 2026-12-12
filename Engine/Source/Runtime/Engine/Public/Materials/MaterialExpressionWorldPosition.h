@@ -8,27 +8,9 @@
 #include "UObject/ObjectMacros.h"
 #if WITH_EDITOR
 #include "Materials/MaterialExpression.h"
+#include "Materials/MaterialExpressionEnums.h"
 #endif // WITH_EDITOR
 #include "MaterialExpressionWorldPosition.generated.h"
-
-/** Specifies which shader generated offsets should included in the world position (displacement/WPO etc.) */
-UENUM()
-enum EWorldPositionIncludedOffsets : int
-{
-	/** Absolute world position with all material shader offsets applied */
-	WPT_Default UMETA(DisplayName="Absolute World Position (Including Material Shader Offsets)"),
-
-	/** Absolute world position with no material shader offsets applied */
-	WPT_ExcludeAllShaderOffsets UMETA(DisplayName="Absolute World Position (Excluding Material Shader Offsets)"),
-
-	/** Camera relative world position with all material shader offsets applied */
-	WPT_CameraRelative UMETA(DisplayName="Camera Relative World Position (Including Material Shader Offsets)"),
-
-	/** Camera relative world position with no material shader offsets applied */
-	WPT_CameraRelativeNoOffsets UMETA(DisplayName="Camera Relative World Position (Excluding Material Shader Offsets)"),
-
-	WPT_MAX
-};
 
 #if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)

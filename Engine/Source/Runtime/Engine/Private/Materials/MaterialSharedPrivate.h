@@ -14,7 +14,6 @@
 #include "Engine/EngineTypes.h"
 #include "Engine/TextureDefines.h"
 #include "MaterialShared.h"
-#include "Materials/MaterialExpressionRuntimeVirtualTextureSample.h"
 #include "Materials/MaterialShaderMapBuild.h"
 #include "Materials/Translation/MaterialTranslatorUtils.h"
 #include "RHIFeatureLevel.h"

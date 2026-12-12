@@ -9,47 +9,9 @@
 #if WITH_EDITOR
 #include "MaterialExpressionIO.h"
 #include "Materials/MaterialExpression.h"
+#include "Materials/MaterialExpressionEnums.h"
 #endif // WITH_EDITOR
 #include "MaterialExpressionTransformPosition.generated.h"
-
-UENUM()
-enum EMaterialPositionTransformSource : int
-{
-	/** Local space */
-	TRANSFORMPOSSOURCE_Local UMETA(DisplayName="Local Space"),
-	
-	/** Absolute world space */
-	TRANSFORMPOSSOURCE_World UMETA(DisplayName="Absolute World Space"),
-
-	/**
-	  Like absolute world space, but the world origin is moved to the center of the tile the camera is in.
-	  Logically similar to `fmod(CameraAbsoluteWorldPosition, TileSize) + CameraRelativeWorldPosition`.
-	  This offers better precision and scalability than absolute world position.
-	  Suitable as a position input for functions that tile based on world position, e.g. frac(Position / TileSize).
-	  Works best when the tile size is a power of two.
-	*/
-	TRANSFORMPOSSOURCE_PeriodicWorld UMETA(DisplayName="Periodic World Space"),
-	
-	/** Translated world space, i.e. world space rotation and scale but with a position relative to the camera */
-	TRANSFORMPOSSOURCE_TranslatedWorld  UMETA(DisplayName="Camera Relative World Space"),
-
-	/** First person "space", which can be thought of as a transform that is applied to a position in translated world space. */
-	TRANSFORMPOSSOURCE_FirstPersonTranslatedWorld  UMETA(DisplayName = "First Person Space (Camera Relative World Space)"),
-
-	/** View space (differs from camera space in the shadow passes) */
-	TRANSFORMPOSSOURCE_View  UMETA(DisplayName="View Space"),
-
-	/** Camera space */
-	TRANSFORMPOSSOURCE_Camera  UMETA(DisplayName="Camera Space"),
-
-	/** Particle space, deprecated value will be removed in a future release use instance space. */
-	TRANSFORMPOSSOURCE_Particle UMETA(Hidden, DisplayName = "Mesh Particle Space"),
-
-	/** Instance space (used to provide per instance transform, i.e. for Instanced Static Mesh / Particles). */
-	TRANSFORMPOSSOURCE_Instance UMETA(DisplayName = "Instance & Particle Space"),
-
-	TRANSFORMPOSSOURCE_MAX,
-};
 
 #if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)

@@ -10,26 +10,14 @@
 #include "Materials/MaterialExpressionTextureBase.h"
 #if WITH_EDITOR
 #include "MaterialExpressionIO.h"
+#include "Materials/MaterialExpressionEnums.h"
 #endif
 #include "MaterialExpressionTextureSample.generated.h"
 
 #define UE_API ENGINE_API
 
 struct FPropertyChangedEvent;
-enum ETextureMipValueMode : int;
 enum ESamplerSourceMode : int;
-
-UENUM()
-enum ETextureGatherMode : int
-{
-	TGM_None UMETA(DisplayName = "None"),
-	TGM_Red UMETA(DisplayName = "Red"),
-	TGM_Green UMETA(DisplayName = "Green"),
-	TGM_Blue UMETA(DisplayName = "Blue"),
-	TGM_Alpha UMETA(DisplayName = "Alpha"),
-
-	TGM_MAX,
-};
 
 #if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)

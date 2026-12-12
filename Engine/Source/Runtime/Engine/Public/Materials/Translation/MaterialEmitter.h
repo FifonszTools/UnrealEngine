@@ -5,19 +5,15 @@
 #if WITH_EDITOR
 
 #include "Containers/StaticArray.h"
-#include "Engine/EngineTypes.h"
 #include "MIR/MIREmitter.h"
 #include "MaterialDomain.h"
+#include "Materials/MaterialExpressionEnums.h"
 #include "Materials/MaterialParameters.h"
 #include "MaterialShared.h"
 #include "Templates/Function.h"
-#include "Materials/MaterialExpressionLocalPosition.h"
-#include "Materials/MaterialExpressionTextureObjectFromCollection.h"
-#include "Materials/MaterialExpressionTextureSample.h"
-#include "Materials/MaterialExpressionViewProperty.h"
-#include "Materials/MaterialExpressionWorldPosition.h"
 #include "VT/RuntimeVirtualTextureEnum.h"
 
+struct FExpressionOutput;
 struct FMaterialGraph;
 struct FMaterialModuleParams;
 struct FMaterialSubgraphContext;
@@ -42,6 +38,7 @@ enum EPathTracingBufferTextureId : int;
 enum ESceneTextureId : int;
 enum EVectorNoiseFunction : int;
 enum EMaterialUsage : int;
+enum class EPositionOrigin : uint8;
 
 #define UE_API ENGINE_API
 

@@ -7,34 +7,9 @@
 #include "UObject/ObjectMacros.h"
 #if WITH_EDITOR
 #include "Materials/MaterialExpression.h"
+#include "Materials/MaterialExpressionEnums.h"
 #endif // WITH_EDITOR
 #include "MaterialExpressionLocalPosition.generated.h"
-
-/** Specifies which shader generated offsets should included in the position (displacement/WPO etc.) */
-UENUM()
-enum class EPositionIncludedOffsets
-{
-	/** Position with all material shader offsets applied */
-	IncludeOffsets UMETA(DisplayName="Include Material Shader Offsets"),
-
-	/** Position with no material shader offsets applied */
-	ExcludeOffsets UMETA(DisplayName="Exclude Material Shader Offsets")
-};
-
-/** Specifies the reference point of the local position. This can be different in some cases, e.g. for instanced meshes. */
-UENUM()
-enum class ELocalPositionOrigin
-{
-	/** Position relative to instance */
-	Instance UMETA(DisplayName="Instance"),
-
-	/** Returns pre-skinned local position for skeletal meshes, usable in vertex shader only.
-	Returns the instance position for non-skeletal meshes. Incompatible with GPU skin cache feature.*/
-	InstancePreSkinning UMETA(DisplayName="Pre-Skinned Instance"),
-
-	/** Position relative to primitive actor component */
-	Primitive UMETA(DisplayName="Component")
-};
 
 #if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)

@@ -9,62 +9,9 @@
 #if WITH_EDITOR
 #include "MaterialExpressionIO.h"
 #include "Materials/MaterialExpression.h"
+#include "Materials/MaterialExpressionEnums.h"
 #endif // WITH_EDITOR
 #include "MaterialExpressionTransform.generated.h"
-
-UENUM()
-enum EMaterialVectorCoordTransformSource : int
-{
-	/** Tangent space (relative to the surface) */
-	TRANSFORMSOURCE_Tangent UMETA(DisplayName="Tangent Space"),
-	
-	/** Local space (relative to the rendered object, = object space) */
-	TRANSFORMSOURCE_Local UMETA(DisplayName="Local Space"),
-	
-	/** World space, a unit is 1cm */
-	TRANSFORMSOURCE_World UMETA(DisplayName="World Space"),
-	
-	/** View space (relative to the camera/eye, = camera space, differs from camera space in the shadow passes) */
-	TRANSFORMSOURCE_View UMETA(DisplayName="View Space"),
-
-	/** Camera space */
-	TRANSFORMSOURCE_Camera  UMETA(DisplayName="Camera Space"),
-
-	/** Particle space, deprecated value will be removed in a future release use instance space. */
-	TRANSFORMSOURCE_ParticleWorld  UMETA(Hidden, DisplayName = "Mesh particle space"),
-
-	/** Instance space (used to provide per instance transform, i.e. for Instanced Static Mesh / Particles). */
-	TRANSFORMSOURCE_Instance UMETA(DisplayName = "Instance & Particle Space"),
-
-	TRANSFORMSOURCE_MAX,
-};
-
-UENUM()
-enum EMaterialVectorCoordTransform : int
-{
-	/** Tangent space (relative to the surface) */
-	TRANSFORM_Tangent UMETA(DisplayName="Tangent Space"),
-	
-	/** Local space (relative to the rendered object, = object space) */
-	TRANSFORM_Local UMETA(DisplayName="Local Space"),
-	
-	/** World space, a unit is 1cm */
-	TRANSFORM_World UMETA(DisplayName="World Space"),
-	
-	/** View space (relative to the camera/eye, = camera space, differs from camera space in the shadow passes) */
-	TRANSFORM_View UMETA(DisplayName="View Space"),
-
-	/** Camera space */
-	TRANSFORM_Camera  UMETA(DisplayName="Camera Space"),
-
-	/** Particle space, deprecated value will be removed in a future release use instance space. */
-	TRANSFORM_ParticleWorld UMETA(Hidden, DisplayName = "Mesh particle space"),
-
-	/** Instance space (used to provide per instance transform, i.e. for Instanced Static Mesh / Particles). */
-	TRANSFORM_Instance UMETA(DisplayName = "Instance & Particle Space"),
-
-	TRANSFORM_MAX,
-};
 
 #if WITH_EDITOR
 UCLASS(MinimalAPI, collapsecategories, hidecategories=Object)
