@@ -7,6 +7,7 @@
 #include "MaterialValueType.h"
 #include "MIR/MIREmitter.h"
 #include "Materials/Translation/MaterialEmitter.h"
+#include "VT/RuntimeVirtualTextureEnum.h"
 
 #define UE_API ENGINE_API
 
@@ -16,10 +17,79 @@ class URuntimeVirtualTexture;
 class UTexture;
 class UTextureCollection;
 enum class EMaterialCacheAttribute : uint8;
+struct FMaterialCacheAttributeDecl;
 struct FMaterialCacheTagLayout;
 
 namespace MaterialTranslation
 {
+
+struct FRuntimeVirtualTextureSampleParams
+{
+	// Name of the texture parameter, or None for a texture that isn't a parameter.
+	FName Name;
+
+	// The texture sampled, with the content and page table packing it was made with.
+	URuntimeVirtualTexture* Texture = nullptr;
+	ERuntimeVirtualTextureMaterialType MaterialType = ERuntimeVirtualTextureMaterialType::BaseColor;
+	bool bSinglePhysicalSpace = true;
+
+	// The UV sampled at, or the absolute world position (double3) when bWorldPosition is set.
+	MIR::FValueRef Coordinates;
+	bool bWorldPosition = false;
+
+	FMaterialEmitter::FTextureSampleMip Mip;
+
+	// Whether the derivatives of Mip are those of the world position rather than of the UV.
+	bool bWorldDerivatives = false;
+
+	ESamplerSourceMode SamplerSourceMode = SSM_Clamp_WorldGroupSettings;
+	bool bEnableFeedback = true;
+};
+
+inline constexpr int32 NumRuntimeVirtualTextureSampleValues = 8;
+
+struct FMaterialCacheSampleParams
+{
+	// The cache's tag layout, and the tag attributes to read.
+	const FMaterialCacheTagLayout* TagLayout = nullptr;
+	TConstArrayView<FMaterialCacheAttributeDecl> Attributes;
+
+	// Where the cache is: Source, a field or a tag offset (int); otherwise the cache of primitive ID Primitive (int), or
+	// of the shaded primitive when both are null.
+	MIR::FValueRef Source;
+	MIR::FValueRef Primitive;
+
+	// Whether the field is the one of the scene's global field grid covering the position, ignoring Source.
+	bool bGlobalField = false;
+
+	// The UV sampled at, or when bPosition is set, the absolute world position the field maps to a UV. Null for the
+	// first texture coordinate, or the world position of the pixel.
+	MIR::FValueRef Coordinates;
+	bool bPosition = false;
+
+	// Whether a position sample computes the address in the field in the shader rather than with the texture unit.
+	bool bAnalyticField = false;
+
+	// The surface distance where the field has no data.
+	float SurfaceDistanceFallback = 1024.0f;
+
+	// The derivatives of Mip are those of the UV.
+	FMaterialEmitter::FTextureSampleMip Mip;
+
+	// Whether to also read the geometric normal stored next to a world space normal.
+	bool bGeometricNormal = false;
+};
+
+// The sources of a material cache sample other than a field and the shaded primitive.
+enum class EMaterialCacheSource : uint8
+{
+	Primitive,
+
+	TagOffset,
+
+	// The global field grid's field covering the sampled position.
+	GlobalField,
+};
 
 UE_API MIR::FType GetVirtualTextureType();
 
@@ -114,22 +184,22 @@ UE_API const MIR::FAggregate* GetRuntimeVirtualTextureSampleAggregate();
 // Samples a runtime virtual texture, returning an FRuntimeVirtualTextureSample of BaseColor, Specular, Roughness, Normal,
 // WorldHeight, Mask, Displacement and Mask4. Values the texture doesn't hold are defaults, and so is every value when
 // the texture is null or the platform lacks virtual texturing.
-UE_API MIR::FValueRef EmitRuntimeVirtualTextureSample(FMaterialEmitter& Em, const FMaterialEmitter::FRuntimeVirtualTextureSampleParams& Params);
+UE_API MIR::FValueRef EmitRuntimeVirtualTextureSample(FMaterialEmitter& Em, const FRuntimeVirtualTextureSampleParams& Params);
 
 // The structs of the source and of the options of a Material Cache sample.
 UE_API const MIR::FAggregate* GetMaterialCacheSourceAggregate();
 UE_API const MIR::FAggregate* GetMaterialCacheOptionsAggregate();
 
 // A material cache source of Kind. Value (int) is the primitive ID or the tag offset.
-UE_API MIR::FValueRef EmitMaterialCacheSource(FMaterialEmitter& Em, FMaterialEmitter::EMaterialCacheSource Kind, MIR::FValueRef Value = {});
+UE_API MIR::FValueRef EmitMaterialCacheSource(FMaterialEmitter& Em, EMaterialCacheSource Kind, MIR::FValueRef Value = {});
 // Sets where and how Params samples. Source is null for the shaded primitive, a field, or a material cache source of
 // constant kind. Options, null for the defaults, is a constant FMaterialCacheOptions for position samples. Returns the
 // error, null if none.
-UE_API MIR::FValueRef SetMaterialCacheSampleSource(FMaterialEmitter& Em, FMaterialEmitter::FMaterialCacheSampleParams& Params, MIR::FValueRef Source, MIR::FValueRef Options = {});
+UE_API MIR::FValueRef SetMaterialCacheSampleSource(FMaterialEmitter& Em, FMaterialCacheSampleParams& Params, MIR::FValueRef Source, MIR::FValueRef Options = {});
 // Samples a material cache, returning a struct of the values of the attributes of Params.Attributes in order, then of the
 // geometric normal if requested, named like the attributes of the tag. A surface distance, measured from the position
 // sampled at, is an error when sampling at a UV, reported if it is read. Returns the error on error.
-UE_API MIR::FValueRef EmitMaterialCacheSample(FMaterialEmitter& Em, const FMaterialEmitter::FMaterialCacheSampleParams& Params);
+UE_API MIR::FValueRef EmitMaterialCacheSample(FMaterialEmitter& Em, const FMaterialCacheSampleParams& Params);
 
 UE_API MIR::FType GetMaterialCacheABufferType(FMaterialEmitter& Em, int32 StackIndex);
 

@@ -9,7 +9,7 @@
 #include "Materials/MaterialExpressionVectorNoise.h"
 #include "MIR/MIRExtern.h"
 
-MIR::FValueRef MaterialTranslation::EmitNoise(FMaterialEmitter& Em, MIR::FValueRef WorldPosition, MIR::FValueRef FilterWidth, const FMaterialEmitter::FNoiseParams& Params)
+MIR::FValueRef MaterialTranslation::EmitNoise(FMaterialEmitter& Em, MIR::FValueRef WorldPosition, MIR::FValueRef FilterWidth, const MaterialTranslation::FNoiseParams& Params)
 {
 	const bool bTextureNoise = Params.Function == NOISEFUNCTION_SimplexTex || Params.Function == NOISEFUNCTION_GradientTex || Params.Function == NOISEFUNCTION_GradientTex3D;
 	return Em.Extern<MIR::FExternSimpleHLSL>(
@@ -31,7 +31,7 @@ MIR::FValueRef MaterialTranslation::EmitNoise(FMaterialEmitter& Em, MIR::FValueR
 // Constructs the options of a noise left unassigned with the defaults of FNoiseParams.
 static MIR::FValueRef ConstructNoiseOption(MIR::FEmitter& Em, const MIR::FAggregate& Aggregate, int32 AttributeIndex)
 {
-	const FMaterialEmitter::FNoiseParams Defaults;
+	const MaterialTranslation::FNoiseParams Defaults;
 	switch (AttributeIndex)
 	{
 		case 0: return Em.ConstantInt(static_cast<int32>(Defaults.Function));
@@ -71,7 +71,7 @@ MIR::FValueRef MaterialTranslation::EmitNoise(FMaterialEmitter& Em, MIR::FValueR
 {
 	if (!Options)
 	{
-		return EmitNoise(Em, WorldPosition, FilterWidth, FMaterialEmitter::FNoiseParams{});
+		return EmitNoise(Em, WorldPosition, FilterWidth, MaterialTranslation::FNoiseParams{});
 	}
 	if (Options.IsPoison())
 	{
@@ -108,7 +108,7 @@ MIR::FValueRef MaterialTranslation::EmitNoise(FMaterialEmitter& Em, MIR::FValueR
 		return Em.Error(TEXT("The options of a noise must be constant."));
 	}
 
-	FMaterialEmitter::FNoiseParams Params;
+	MaterialTranslation::FNoiseParams Params;
 	Params.Function = static_cast<ENoiseFunction>(*Function);
 	Params.Quality = static_cast<int32>(*Quality);
 	Params.Levels = static_cast<int32>(*Levels);

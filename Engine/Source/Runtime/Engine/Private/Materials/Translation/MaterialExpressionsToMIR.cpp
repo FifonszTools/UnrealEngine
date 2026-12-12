@@ -2506,7 +2506,7 @@ void UMaterialExpressionCurveAtlasRowParameter::Build(FMaterialEmitter& Em)
 
 void UMaterialExpressionRuntimeVirtualTextureSample::Build(FMaterialEmitter& Em)
 {
-	FMaterialEmitter::FRuntimeVirtualTextureSampleParams Params
+	MaterialTranslation::FRuntimeVirtualTextureSampleParams Params
 	{
 		.MaterialType = MaterialType,
 		.bSinglePhysicalSpace = bSinglePhysicalSpace,
@@ -2517,7 +2517,7 @@ void UMaterialExpressionRuntimeVirtualTextureSample::Build(FMaterialEmitter& Em)
 	auto OutputValues = [&Em, &Params]
 	{
 		const FValueRef Sample = MaterialTranslation::EmitRuntimeVirtualTextureSample(Em, Params);
-		for (int32 OutputIndex = 0; OutputIndex < FMaterialEmitter::NumRuntimeVirtualTextureSampleValues; ++OutputIndex)
+		for (int32 OutputIndex = 0; OutputIndex < MaterialTranslation::NumRuntimeVirtualTextureSampleValues; ++OutputIndex)
 		{
 			Em.Output(OutputIndex, Em.Subscript(Sample, OutputIndex));
 		}
@@ -2931,7 +2931,7 @@ void UMaterialExpressionMaterialCache::Build(FMaterialEmitter& Em)
 	// node shows no source pin, so it always reads back its own primitive.
 	const bool bPositionSample = IsSample() && SampleMode == EMaterialCacheSampleMode::Position;
 
-	FMaterialEmitter::FMaterialCacheSampleParams Params
+	MaterialTranslation::FMaterialCacheSampleParams Params
 	{
 		.TagLayout = &TagLayout,
 		.Attributes = TagAttributes,
@@ -5325,7 +5325,7 @@ void UMaterialExpressionNoise::Build(FMaterialEmitter& Em)
 		PositionInput = MaterialTranslation::EmitTransformVector(Em, PositionInput, MCB_TranslatedWorld, MCB_World, true, {}, {});
 	}
 
-	FMaterialEmitter::FNoiseParams Params;
+	MaterialTranslation::FNoiseParams Params;
 	Params.Function = NoiseFunction;
 	Params.Quality = Quality;
 	Params.Levels = Levels;

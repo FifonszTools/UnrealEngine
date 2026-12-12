@@ -32,7 +32,6 @@
 #include "Materials/MaterialExpressionVertexInterpolator.h"
 #include "Materials/MaterialInsights.h"
 #include "Materials/MaterialInterface.h"
-#include "Materials/MaterialSharedPrivate.h"
 #include "Materials/MaterialSourceTemplate.h"
 #include "Materials/Translation/ITextureKindTranslator.h"
 #include "Materials/Translation/MaterialEmitter.h"
@@ -40,8 +39,9 @@
 #include "Materials/Translation/MaterialGraph.h"
 #include "Materials/Translation/MaterialMIRToHLSL.h"
 #include "Materials/Translation/MaterialModuleData.h"
-#include "Materials/Translation/MaterialTranslator.h"
+#include "Materials/Translation/MaterialTranslateParams.h"
 #include "Materials/Translation/MaterialTranslatorDDC.h"
+#include "Materials/Translation/MaterialTranslatorUtils.h"
 #include "Materials/Translation/MaterialUniforms.h"
 #include "Materials/Translation/SubstrateTranslation.h"
 #include "Materials/Translation/Utility.h"
@@ -59,7 +59,6 @@
 #include "Misc/Optional.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
-#include "PostProcess/PostProcessMaterialInputs.h"
 #include "RenderUtils.h"
 #include "ShaderCompileJobManager.h"
 #include "ShaderPlatformConfig.h"
@@ -1296,9 +1295,9 @@ static bool CompleteMaterialData(FTranslation& T, const MIR::FModuleAnalysisResu
 
 	// Check the number of post process input is not too large
 	int32 NumPostProcessInputs = T.ModuleData.CompilationOutput.GetNumPostProcessInputsUsed();
-	if (NumPostProcessInputs > kPostProcessMaterialInputCountMax)
+	if (NumPostProcessInputs > UE::Materials::MaxPostProcessMaterialInputs)
 	{
-		T.Frontend.AddError(nullptr, FString::Printf(TEXT("Maximum Scene Texture post process inputs exceeded (%d > %d), between SceneTexture nodes with PostProcessInputs or UserSceneTexture nodes."), NumPostProcessInputs, kPostProcessMaterialInputCountMax));
+		T.Frontend.AddError(nullptr, FString::Printf(TEXT("Maximum Scene Texture post process inputs exceeded (%d > %d), between SceneTexture nodes with PostProcessInputs or UserSceneTexture nodes."), NumPostProcessInputs, UE::Materials::MaxPostProcessMaterialInputs));
 	}
 
 	// Generate specific code and define.

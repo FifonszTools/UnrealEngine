@@ -31,9 +31,8 @@ static TAutoConsoleVariable<int32> CVarEnforceLegacySupport(
 #include "Materials/Translation/MaterialTranslatorDDC.h"
 #include "UObject/Package.h"
 
-// Defined in MaterialTranslator_Legacy.cpp and MaterialTranslator_MIR.cpp.
+// Defined in MaterialTranslator_Legacy.cpp. TranslateMaterialToHLSL_MIR is declared in MaterialTranslateParams.h.
 bool TranslateMaterialToHLSL_Legacy(const FTranslateMaterialParams& Params, FMaterialCompilationOutput& OutCompilationOutput, TRefCountPtr<FSharedShaderCompilerEnvironment>& OutMaterialEnvironment, bool& bOutWasCacheHit);
-bool TranslateMaterialToHLSL_MIR(FTranslateMaterialParams const& Params, FMaterialCompilationOutput& OutCompilationOutput, TRefCountPtr<FSharedShaderCompilerEnvironment>& OutMaterialEnvironment, bool& bOutWasCacheHit);
 
 static TAutoConsoleVariable<float> CVarMaterialTranslationTimeDisplayThreshold(
 	TEXT("r.Material.TranslationTimeDisplayThreshold"),

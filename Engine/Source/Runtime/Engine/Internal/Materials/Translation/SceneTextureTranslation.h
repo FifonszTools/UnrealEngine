@@ -23,6 +23,9 @@ namespace UE::MaterialTranslatorUtils { struct FCustomHLSLSceneTextureRef; }
 namespace MaterialTranslation
 {
 
+// The type of the scene textures, FSceneTexture, an object whose HLSL is its id.
+UE_API MIR::FType GetSceneTextureType();
+
 // The scene texture Id, an object EmitSceneTextureSample and EmitSceneTextureViewSize read.
 UE_API MIR::FValueRef EmitSceneTexture(FMaterialEmitter& Em, ESceneTextureId Id);
 

@@ -5,9 +5,8 @@
 
 #if WITH_EDITOR
 
-#include "Materials/MaterialAttributeDefinitionMap.h"
+#include "Materials/MaterialAttributeDefinitions.h"
 #include "RenderUtils.h"
-#include "SceneTypes.h"
 #include "UObject/Package.h"
 
 EMaterialValueType UE::MaterialAggregate::ToMaterialValueType(const FMaterialAggregateAttribute& Attribute)
@@ -58,7 +57,7 @@ static EMaterialAggregateAttributeType MaterialValueTypeToMaterialAggregateAttri
 	switch (Type)
 	{
 		case MCT_Float:
-			// FMaterialAttributeDefinitionMap::InitializeAttributeMap treats Float as Float1. This is a known bug,
+			// FMaterialAttributeDefinitions::InitializeAttributeMap treats Float as Float1. This is a known bug,
 			// but fixing it would require resaving all materials because component masks are cached. This would cause the
 			// old trnaslator to generate an error about "not enough components".
 			// Fallthrough
@@ -91,7 +90,7 @@ static EMaterialAggregateAttributeType GetPropertyType(EMaterialProperty Propert
 	switch (Property)
 	{
 		case MP_SubsurfaceColor: return EMaterialAggregateAttributeType::Float4;
-		default: return MaterialValueTypeToMaterialAggregateAttributeType(FMaterialAttributeDefinitionMap::GetValueType(Property));
+		default: return MaterialValueTypeToMaterialAggregateAttributeType(FMaterialAttributeDefinitions::GetValueType(Property));
 	}
 }
 
@@ -133,12 +132,12 @@ static EMaterialAttributePrecision GetPropertyDefaultPrecision(EMaterialProperty
 static FMaterialAggregateAttribute MakeAttributeFromProperty(EMaterialProperty Property)
 {
 	FMaterialAggregateAttribute Attribute;
-	Attribute.Name = FName(FMaterialAttributeDefinitionMap::GetAttributeName(Property));
+	Attribute.Name = FName(FMaterialAttributeDefinitions::GetAttributeName(Property));
 	Attribute.Type = GetPropertyType(Property);
 	Attribute.Precision = GetPropertyDefaultPrecision(Property);
 
 	// ShadingModel defaults to 0, i.e. unlit. This is overriden for the old material system via editor only data, but we can't access that here so we force the value to Lit(1.0)
-	Attribute.DefaultValue = (Property == MP_ShadingModel) ? FVector4f(1.0f, 0.0f, 0.0f, 0.0f) : FMaterialAttributeDefinitionMap::GetDefaultValue(Property); // Should that be changed for substrate?
+	Attribute.DefaultValue = (Property == MP_ShadingModel) ? FVector4f(1.0f, 0.0f, 0.0f, 0.0f) : FMaterialAttributeDefinitions::GetDefaultValue(Property); // Should that be changed for substrate?
 
 	return Attribute;
 }
@@ -250,7 +249,7 @@ const UMaterialAggregate* Get()
 
 		// Custom-output attributes occupy stable slots after the standard MP_* range.
 		TArray<FMaterialCustomOutputAttributeDefinition> CustomAttribs;
-		FMaterialAttributeDefinitionMap::GetCustomAttributeList(CustomAttribs);
+		FMaterialAttributeDefinitions::GetCustomAttributeList(CustomAttribs);
 		for (FMaterialCustomOutputAttributeDefinition const& Custom : CustomAttribs)
 		{
 			FMaterialAggregateAttribute Attribute;
@@ -260,7 +259,7 @@ const UMaterialAggregate* Get()
 			MA->Attributes.Add(Attribute);
 		}
 
-		FMaterialAttributeDefinitionMap::FreezeCustomAttributes();
+		FMaterialAttributeDefinitions::FreezeCustomAttributes();
 		return MA;
 	}();
 	return Instance.Get();

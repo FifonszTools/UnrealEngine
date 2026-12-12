@@ -2723,7 +2723,7 @@ FString GetMaterialCacheTagLayoutError(const FMaterialCacheTagLayout& Layout)
 	return GetMaterialCacheSurfaceDistanceError(Layout.Layers);
 }
 
-static TArray<MIR::FValueRef> EmitMaterialCacheSampleValues(FMaterialEmitter& Em, const FMaterialEmitter::FMaterialCacheSampleParams& Params)
+static TArray<MIR::FValueRef> EmitMaterialCacheSampleValues(FMaterialEmitter& Em, const MaterialTranslation::FMaterialCacheSampleParams& Params)
 {
 	check(Params.TagLayout);
 	const FMaterialCacheTagLayout& TagLayout = *Params.TagLayout;
@@ -3034,7 +3034,7 @@ static MIR::FValueRef EmitVirtualTextureUnpack(FMaterialEmitter& Em, MIR::FValue
 const MIR::FAggregate* MaterialTranslation::GetRuntimeVirtualTextureSampleAggregate()
 {
 	constexpr MIR::EAggregateAttributeFlags Optional = MIR::EAggregateAttributeFlags::Optional;
-	static MIR::FAggregateAttribute Attributes[FMaterialEmitter::NumRuntimeVirtualTextureSampleValues] =
+	static MIR::FAggregateAttribute Attributes[MaterialTranslation::NumRuntimeVirtualTextureSampleValues] =
 	{
 		{ .Name = TEXT("BaseColor"), .Type = MIR::FType::MakeFloatVector(3), .Flags = Optional },
 		{ .Name = TEXT("Specular"), .Type = MIR::FType::MakeFloatScalar(), .Flags = Optional },
@@ -3049,9 +3049,9 @@ const MIR::FAggregate* MaterialTranslation::GetRuntimeVirtualTextureSampleAggreg
 	return &Aggregate;
 }
 
-MIR::FValueRef MaterialTranslation::EmitRuntimeVirtualTextureSample(FMaterialEmitter& Em, const FMaterialEmitter::FRuntimeVirtualTextureSampleParams& Params)
+MIR::FValueRef MaterialTranslation::EmitRuntimeVirtualTextureSample(FMaterialEmitter& Em, const MaterialTranslation::FRuntimeVirtualTextureSampleParams& Params)
 {
-	TStaticArray<MIR::FValueRef, FMaterialEmitter::NumRuntimeVirtualTextureSampleValues> Values;
+	TStaticArray<MIR::FValueRef, MaterialTranslation::NumRuntimeVirtualTextureSampleValues> Values;
 
 	// Without virtual texturing, only the compatibility mode reads the default values, like legacy.
 	if (!UseVirtualTexturing(Em.GetShaderPlatform()) && !Em.IsCompatibilityMode())
@@ -3062,7 +3062,7 @@ MIR::FValueRef MaterialTranslation::EmitRuntimeVirtualTextureSample(FMaterialEmi
 	const bool bSampled = Params.Texture && UseVirtualTexturing(Em.GetShaderPlatform());
 	if (!bSampled)
 	{
-		for (int32 ValueIndex = 0; ValueIndex < FMaterialEmitter::NumRuntimeVirtualTextureSampleValues; ++ValueIndex)
+		for (int32 ValueIndex = 0; ValueIndex < MaterialTranslation::NumRuntimeVirtualTextureSampleValues; ++ValueIndex)
 		{
 			FRuntimeVirtualTextureUnpackProperties UnpackProperties;
 			verify(MaterialExpressionUtils::GetRuntimeVirtualTextureUnpackProperties(Params.MaterialType, ValueIndex, false, UnpackProperties));
@@ -3162,7 +3162,7 @@ MIR::FValueRef MaterialTranslation::EmitRuntimeVirtualTextureSample(FMaterialEmi
 		}
 	}
 
-	for (int32 ValueIndex = 0; ValueIndex < FMaterialEmitter::NumRuntimeVirtualTextureSampleValues; ++ValueIndex)
+	for (int32 ValueIndex = 0; ValueIndex < MaterialTranslation::NumRuntimeVirtualTextureSampleValues; ++ValueIndex)
 	{
 		FRuntimeVirtualTextureUnpackProperties UnpackProperties;
 		verify(MaterialExpressionUtils::GetRuntimeVirtualTextureUnpackProperties(Params.MaterialType, ValueIndex, true, UnpackProperties));
@@ -3207,7 +3207,7 @@ const MIR::FAggregate* MaterialTranslation::GetMaterialCacheSourceAggregate()
 // Constructs the options of a material cache sample left unassigned with the defaults of FMaterialCacheSampleParams.
 static MIR::FValueRef ConstructMaterialCacheOption(MIR::FEmitter& Em, const MIR::FAggregate& Aggregate, int32 AttributeIndex)
 {
-	const FMaterialEmitter::FMaterialCacheSampleParams Defaults;
+	const MaterialTranslation::FMaterialCacheSampleParams Defaults;
 	return AttributeIndex == 0 ? Em.ConstantBool(Defaults.bAnalyticField) : Em.ConstantFloat(Defaults.SurfaceDistanceFallback);
 }
 
@@ -3222,13 +3222,13 @@ const MIR::FAggregate* MaterialTranslation::GetMaterialCacheOptionsAggregate()
 	return &Aggregate;
 }
 
-MIR::FValueRef MaterialTranslation::EmitMaterialCacheSource(FMaterialEmitter& Em, FMaterialEmitter::EMaterialCacheSource Kind, MIR::FValueRef Value)
+MIR::FValueRef MaterialTranslation::EmitMaterialCacheSource(FMaterialEmitter& Em, MaterialTranslation::EMaterialCacheSource Kind, MIR::FValueRef Value)
 {
 	const MIR::FValueRef Attributes[] = { Em.ConstantInt(static_cast<int32>(Kind)), Value ? Em.Cast(Value, MIR::FType::MakeIntScalar()) : Em.ConstantInt(0) };
 	return Em.Aggregate(MaterialTranslation::GetMaterialCacheSourceAggregate(), {}, Attributes);
 }
 
-MIR::FValueRef MaterialTranslation::SetMaterialCacheSampleSource(FMaterialEmitter& Em, FMaterialEmitter::FMaterialCacheSampleParams& Params, MIR::FValueRef Source, MIR::FValueRef Options)
+MIR::FValueRef MaterialTranslation::SetMaterialCacheSampleSource(FMaterialEmitter& Em, MaterialTranslation::FMaterialCacheSampleParams& Params, MIR::FValueRef Source, MIR::FValueRef Options)
 {
 	if (Source.IsPoison() || Options.IsPoison())
 	{
@@ -3260,17 +3260,17 @@ MIR::FValueRef MaterialTranslation::SetMaterialCacheSampleSource(FMaterialEmitte
 	{
 		return Em.Error(TEXT("The source of a material cache sample must be a field or a constant FMaterialCacheSource."));
 	}
-	switch (static_cast<FMaterialEmitter::EMaterialCacheSource>(*Kind))
+	switch (static_cast<MaterialTranslation::EMaterialCacheSource>(*Kind))
 	{
-		case FMaterialEmitter::EMaterialCacheSource::Primitive:
+		case MaterialTranslation::EMaterialCacheSource::Primitive:
 			Params.Primitive = Em.Subscript(Source, 1);
 			return {};
 
-		case FMaterialEmitter::EMaterialCacheSource::TagOffset:
+		case MaterialTranslation::EMaterialCacheSource::TagOffset:
 			Params.Source = Em.Subscript(Source, 1);
 			return {};
 
-		case FMaterialEmitter::EMaterialCacheSource::GlobalField:
+		case MaterialTranslation::EMaterialCacheSource::GlobalField:
 			if (!Params.bPosition)
 			{
 				return Em.Error(TEXT("The global field grid resolves a field from a position: the material cache sample needs a position."));
@@ -3283,7 +3283,7 @@ MIR::FValueRef MaterialTranslation::SetMaterialCacheSampleSource(FMaterialEmitte
 
 // The struct of the values a material cache sample reads, one attribute per value, named like the tag's attribute.
 // Declared once per distinct attribute list, as samples of the same tag may read different attributes.
-static const MIR::FAggregate* GetMaterialCacheSampleAggregate(FMaterialEmitter& Em, const FMaterialEmitter::FMaterialCacheSampleParams& Params, TConstArrayView<MIR::FValueRef> Values)
+static const MIR::FAggregate* GetMaterialCacheSampleAggregate(FMaterialEmitter& Em, const MaterialTranslation::FMaterialCacheSampleParams& Params, TConstArrayView<MIR::FValueRef> Values)
 {
 	auto GetAttributeName = [&Params](int32 Index)
 	{
@@ -3321,7 +3321,7 @@ static const MIR::FAggregate* GetMaterialCacheSampleAggregate(FMaterialEmitter& 
 	return Declared.Add_GetRef(Em.ModuleUserData().New<MIR::FAggregate>(MIR::FAggregate::Declare(AggregateName, Attributes)));
 }
 
-MIR::FValueRef MaterialTranslation::EmitMaterialCacheSample(FMaterialEmitter& Em, const FMaterialEmitter::FMaterialCacheSampleParams& Params)
+MIR::FValueRef MaterialTranslation::EmitMaterialCacheSample(FMaterialEmitter& Em, const MaterialTranslation::FMaterialCacheSampleParams& Params)
 {
 	// A value is only null when an input of the sample has none (e.g. a missing derivative): the sample has none either.
 	const TArray<MIR::FValueRef> Values = EmitMaterialCacheSampleValues(Em, Params);

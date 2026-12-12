@@ -11,7 +11,6 @@
 #include "Materials/MaterialParameters.h"
 #include "MaterialShared.h"
 #include "Templates/Function.h"
-#include "VT/RuntimeVirtualTextureEnum.h"
 
 struct FExpressionOutput;
 struct FMaterialGraph;
@@ -25,18 +24,9 @@ class UMaterialFunctionInterface;
 class UMaterialInterface;
 class UMaterialParameterCollection;
 class UObject;
-class URuntimeVirtualTexture;
 class UTexture;
 class UTextureCollection;
-struct FMaterialCacheAttributeDecl;
-struct FMaterialCacheTagLayout;
-class UMaterialCacheVirtualTextureTag;
-enum EDBufferTextureId : int;
 enum EMaterialShadingModel : int;
-enum ENoiseFunction : int;
-enum EPathTracingBufferTextureId : int;
-enum ESceneTextureId : int;
-enum EVectorNoiseFunction : int;
 enum EMaterialUsage : int;
 enum class EPositionOrigin : uint8;
 
@@ -757,74 +747,6 @@ public:
 	// Samples the curve in row Row (float) of Atlas at Time, where [0, 1] spans the curve, returning its color (float4).
 	[[nodiscard]] UE_API MIR::FValueRef SampleCurveAtlas(UCurveLinearColorAtlas* Atlas, MIR::FValueRef Row, MIR::FValueRef Time, MIR::EPrecisionFlags Precision);
 
-	struct FRuntimeVirtualTextureSampleParams
-	{
-		// Name of the texture parameter, or None for a texture that isn't a parameter.
-		FName Name;
-
-		// The texture sampled, with the content and page table packing it was made with.
-		URuntimeVirtualTexture* Texture = nullptr;
-		ERuntimeVirtualTextureMaterialType MaterialType = ERuntimeVirtualTextureMaterialType::BaseColor;
-		bool bSinglePhysicalSpace = true;
-
-		// The UV sampled at, or the absolute world position (double3) when bWorldPosition is set.
-		MIR::FValueRef Coordinates;
-		bool bWorldPosition = false;
-
-		FTextureSampleMip Mip;
-
-		// Whether the derivatives of Mip are those of the world position rather than of the UV.
-		bool bWorldDerivatives = false;
-
-		ESamplerSourceMode SamplerSourceMode = SSM_Clamp_WorldGroupSettings;
-		bool bEnableFeedback = true;
-	};
-
-	static constexpr int32 NumRuntimeVirtualTextureSampleValues = 8;
-
-	struct FMaterialCacheSampleParams
-	{
-		// The cache's tag layout, and the tag attributes to read.
-		const FMaterialCacheTagLayout* TagLayout = nullptr;
-		TConstArrayView<FMaterialCacheAttributeDecl> Attributes;
-
-		// Where the cache is: Source, a field or a tag offset (int); otherwise the cache of primitive ID Primitive (int), or
-		// of the shaded primitive when both are null.
-		MIR::FValueRef Source;
-		MIR::FValueRef Primitive;
-
-		// Whether the field is the one of the scene's global field grid covering the position, ignoring Source.
-		bool bGlobalField = false;
-
-		// The UV sampled at, or when bPosition is set, the absolute world position the field maps to a UV. Null for the
-		// first texture coordinate, or the world position of the pixel.
-		MIR::FValueRef Coordinates;
-		bool bPosition = false;
-
-		// Whether a position sample computes the address in the field in the shader rather than with the texture unit.
-		bool bAnalyticField = false;
-
-		// The surface distance where the field has no data.
-		float SurfaceDistanceFallback = 1024.0f;
-
-		// The derivatives of Mip are those of the UV.
-		FTextureSampleMip Mip;
-
-		// Whether to also read the geometric normal stored next to a world space normal.
-		bool bGeometricNormal = false;
-	};
-
-	// The sources of a material cache sample other than a field and the shaded primitive.
-	enum class EMaterialCacheSource : uint8
-	{
-		Primitive,
-
-		TagOffset,
-
-		// The global field grid's field covering the sampled position.
-		GlobalField,
-	};
-
 	// The maximum number of arguments ExternFromMaterialDecl() can pass to an extern.
 	static constexpr int32 MaxExternFromMaterialDeclArguments = 4;
 
@@ -983,26 +905,6 @@ public:
 
 	// The particle system's dynamic parameter at Index (0 to 3) (float4), Default where none is set.
 	UE_API MIR::FValueRef DynamicParameter(int32 Index, const FVector4f& Default);
-
-	struct FNoiseParams
-	{
-		// The noise function, NOISEFUNCTION_SimplexTex by default.
-		ENoiseFunction Function = ENoiseFunction(0);
-		int32 Quality = 1;
-
-		// The number of octaves, clamped to 1 to 10, each LevelScale times smaller than the previous one.
-		int32 Levels = 6;
-		float LevelScale = 2.0f;
-
-		// Whether each octave adds the absolute value of its noise, for sharp ridges.
-		bool bTurbulence = true;
-		float Scale = 1.0f;
-		float OutputMin = -1.0f;
-		float OutputMax = 1.0f;
-
-		bool bTiling = false;
-		float RepeatSize = 512.0f;
-	};
 
 	// Color (float3 or float4) converted from sRGB to the engine's working color space, keeping its alpha.
 	UE_API MIR::FValueRef SRGBColorToWorkingColorSpace(MIR::FValueRef Color);
@@ -1256,9 +1158,6 @@ namespace MaterialTranslation
 	// The type of the objects of Kind, e.g. FMaterialCacheTag.
 	UE_API MIR::FType GetObjectType(EMaterialObject Kind);
 
-	// The type of the scene textures, FSceneTexture, an object whose HLSL is its id.
-	UE_API MIR::FType GetSceneTextureType();
-
 	// An external code declaration of BaseMaterialExpressions.ini, which FMaterialEmitter::ExternFromMaterialDecl emits: its
 	// name, its number of arguments and the type of the value it returns.
 	struct FExternalCodeDeclarationInfo
@@ -1276,10 +1175,6 @@ namespace MaterialTranslation
 
 	// FHairAttributes, the struct of the attributes of a hair strand. Shared by every module.
 	UE_API const MIR::FAggregate* GetHairAttributesAggregate();
-
-	// FNoiseOptions: the members of FMaterialEmitter::FNoiseParams in order, without their b prefix, the function an int,
-	// with the same defaults. Shared by every module.
-	UE_API const MIR::FAggregate* GetNoiseOptionsAggregate();
 }
 
 

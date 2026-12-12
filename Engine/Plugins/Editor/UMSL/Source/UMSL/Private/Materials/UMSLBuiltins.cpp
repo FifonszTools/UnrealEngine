@@ -588,7 +588,7 @@ static FValueRef EmitRuntimeVirtualTextureSample(FMaterialEmitter& Em, FUMSLArgu
 	}
 
 	URuntimeVirtualTexture* const Texture = CastChecked<URuntimeVirtualTexture>(Object->Asset);
-	FMaterialEmitter::FRuntimeVirtualTextureSampleParams Params
+	MaterialTranslation::FRuntimeVirtualTextureSampleParams Params
 	{
 		.Name = Object->ParameterName,
 		.Texture = Texture,
@@ -653,7 +653,7 @@ static FValueRef EmitMaterialCacheTagSample(FMaterialEmitter& Em, FUMSLArguments
 		return Error;
 	}
 
-	FMaterialEmitter::FMaterialCacheSampleParams Params;
+	MaterialTranslation::FMaterialCacheSampleParams Params;
 	Params.Coordinates = Args[1];
 	Params.bPosition = bPosition;
 	Params.Mip = GetSampleMip(Args, MipMode);
@@ -1189,7 +1189,7 @@ FUMSLBuiltins::FUMSLBuiltins()
 	Add(TEXT("PathTracingBuffer"), { .ReturnType = Float4(), .Params = { FUMSLParam::OfEnum(TEXT("id"), *FindBuiltinEnum(TEXT("EPathTracingBuffer"))).Const(), SceneUV } },
 		[](FMaterialEmitter& Em, FUMSLArguments Args) { return MaterialTranslation::EmitPathTracingBufferTextureSample(Em, static_cast<EPathTracingBufferTextureId>(*Args[0]->TryGetConstantInteger()), Args[1]); });
 
-	using EMaterialCacheSource = FMaterialEmitter::EMaterialCacheSource;
+	using EMaterialCacheSource = MaterialTranslation::EMaterialCacheSource;
 	const FUMSLType MaterialCacheSourceType{ MIR::FType::MakeAggregate(MaterialTranslation::GetMaterialCacheSourceAggregate()) };
 	Add(TEXT("CachePrimitive"), { .ReturnType = MaterialCacheSourceType, .Params = { FUMSLParam::Of(TEXT("id"), Int()) } },
 		[](FMaterialEmitter& Em, FUMSLArguments Args) { return MaterialTranslation::EmitMaterialCacheSource(Em, EMaterialCacheSource::Primitive, Args[0]); });

@@ -11,7 +11,7 @@
 #include "Materials/MaterialAggregate.h"
 #include "Materials/MaterialProperty.h"
 
-#define UE_API ENGINE_API
+#define UE_API MATERIALBUILD_API
 
 // Aggregate APIs specific for the MaterialAttributes data type.
 namespace MaterialAttributesAggregate
