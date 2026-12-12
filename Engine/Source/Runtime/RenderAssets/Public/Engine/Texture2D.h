@@ -90,11 +90,6 @@ public:
 
 	UE_API UTextureAllMipDataProviderFactory* GetAllMipProvider() const;
 
-#if WITH_EDITOR
-	/* cooked platform data for this texture */
-	TMap<FString, FTexturePlatformData*> CookedPlatformData;
-#endif
-
 private:
 	FTextureMipDataProvider* AllocateCustomMipDataProvider();
 	FTextureMipDataProvider* AllocateDefaultMipDataProvider(bool bHighPrio);
@@ -139,9 +134,6 @@ public:
 	UE_API virtual void UpdateResourceWithParams(EUpdateResourceFlags InFlags) override;
 	UE_API virtual float GetAverageBrightness(bool bIgnoreTrueBlack, bool bUseGrayscale) override;
 	UE_API virtual FTexturePlatformData** GetRunningPlatformData() final override;
-#if WITH_EDITOR
-	virtual TMap<FString,FTexturePlatformData*>* GetCookedPlatformData() override { return &CookedPlatformData; }
-#endif
 	//~ End UTexture Interface.
 
 	//~ Begin UStreamableRenderAsset Interface

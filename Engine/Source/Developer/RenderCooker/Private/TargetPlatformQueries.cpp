@@ -3,22 +3,25 @@
 
 #include "TargetPlatformQueries.h"
 
+#include "CoreTypes.h"
 #include "Engine/Texture.h"
 #include "Engine/TextureLODSettings.h"
 #include "Interfaces/ITargetPlatform.h"
 
+#if !WITH_ENGINE
+#include "DeviceProfiles/DeviceProfileManager.h"
+#endif
+
 namespace UE::TargetPlatformQueries
 {
-
-const UTextureLODSettings* (*FindLODSettings)(const ITargetPlatformSettings& Settings);
 
 const UTextureLODSettings& GetLODSettings(const ITargetPlatformSettings& Settings)
 {
 #if WITH_ENGINE
 	return Settings.GetTextureLODSettings();
 #else
-	const UTextureLODSettings* Result = FindLODSettings ? FindLODSettings(Settings) : nullptr;
-	checkf(Result, TEXT("No texture groups for %s. A program that cooks textures links EngineCore, which has the device profiles."), *Settings.IniPlatformName());
+	const UTextureLODSettings* Result = UE::DeviceProfiles::FindTargetPlatformLODSettings(Settings);
+	checkf(Result, TEXT("No texture groups for %s in the device profiles."), *Settings.IniPlatformName());
 	return *Result;
 #endif
 }

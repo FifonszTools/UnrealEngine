@@ -24,10 +24,6 @@ public:
 	/** Get the const derived data for this texture on this platform. */
 	ENGINE_API const FTexturePlatformData* GetPlatformData() const;
 
-#if WITH_EDITOR
-	TMap<FString, FTexturePlatformData*> CookedPlatformData;
-#endif
-
 	ENGINE_API int32 GetSizeX() const;
 	ENGINE_API int32 GetSizeY() const;
 	ENGINE_API int32 GetNumSlices() const;
@@ -61,7 +57,6 @@ public:
 	virtual FTexturePlatformData** GetRunningPlatformData() override;
 #if WITH_EDITOR
 	virtual bool IsDefaultTexture() const override;
-	virtual TMap<FString, FTexturePlatformData*>* GetCookedPlatformData() override { return &CookedPlatformData; }
 #endif // WITH_EDITOR
 	//~ End UTexture Interface
 

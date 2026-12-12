@@ -12,7 +12,6 @@
 #include "Materials/MaterialInterface.h"
 #include "Serialization/BulkData.h"
 #include "Misc/MemoryReadStream.h"
-#include "DerivedDataCacheKeyProxy.h"
 #include "NaniteDefinitions.h"
 #include "Rendering/NaniteResourceData.h"
 #include "NaniteInterface.h"

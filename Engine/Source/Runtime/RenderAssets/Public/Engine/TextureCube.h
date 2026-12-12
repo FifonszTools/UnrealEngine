@@ -29,10 +29,6 @@ public:
 	/** Get the const derived data for this texture on this platform. */
 	UE_API const FTexturePlatformData* GetPlatformData() const;
 
-#if WITH_EDITOR
-	TMap<FString, FTexturePlatformData*> CookedPlatformData;
-#endif
-
 	/** Destructor */
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	virtual ~UTextureCube() = default;
@@ -47,8 +43,8 @@ public:
 #endif // WITH_EDITOR
 	UE_API virtual FString GetDesc() override;
 	UE_API virtual void GetResourceSizeEx(FResourceSizeEx& CumulativeResourceSize) override;
-	UE_API virtual bool NeedsLoadForTargetPlatform(const ITargetPlatform* TargetPlatform) const override;
 #if WITH_EDITOR
+	UE_API virtual bool NeedsLoadForTargetPlatform(const ITargetPlatform* TargetPlatform) const override;
 	UE_API virtual void OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext) override;
 #endif
 	//~ End UObject Interface.
@@ -80,7 +76,6 @@ public:
 
 #if WITH_EDITOR
 	UE_API virtual bool IsDefaultTexture() const override;
-	virtual TMap<FString, FTexturePlatformData*> *GetCookedPlatformData() override { return &CookedPlatformData; }
 #endif
 	//~ End UTexture Interface
 

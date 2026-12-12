@@ -14,12 +14,14 @@
 
 #if WITH_EDITOR
 #include "Engine/Texture2D.h"
+#include "Engine/TextureCube.h"
 #include "Engine/TexturePlatformData.h"
 #include "Math/GuardedInt.h"
 #include "RenderAssetsLogs.h"
 #include "RenderCooker/TextureBuildTask.h"
 #include "RenderCooker/TextureEncodingSettings.h"
 #include "Streaming/Texture2DMipDataProvider_DDC.h"
+#include "TextureCook.h"
 #include "TextureDerivedData.h"
 #include "TextureDerivedDataBuildUtils.h"
 #endif
@@ -77,6 +79,15 @@ static struct FTextureBuildHost final : ITextureBuildHost
 		return Texture.GetPartial<FTextureBuildData>().Source.GetLogicalSize();
 	}
 
+	virtual bool LayOutCookedMips(UTexture& Texture, const FTexturePlatformData& PlatformData, FArchive& Ar, bool bStreamable, FTextureCookedMipLayout& OutLayout) override
+	{
+#if WITH_EDITOR
+		return UE::TextureCook::LayOutCookedMips(Texture, PlatformData, Ar, bStreamable, OutLayout);
+#else
+		return false;
+#endif
+	}
+
 #if WITH_EDITOR
 	virtual void CachePlatformData(UTexture& Texture, bool bAsyncCache, bool bAllowAsyncBuild, bool bAllowAsyncLoading, ITextureCompressorModule* Compressor, bool bForceRebuild) override
 	{
@@ -126,12 +137,6 @@ static struct FTextureBuildHost final : ITextureBuildHost
 	virtual void ForceRebuildPlatformData(UTexture& Texture) override
 	{
 		UE::TextureDerivedData::ForceRebuildPlatformData(Texture);
-	}
-
-	virtual void SetDidSerializeStreamingMips(UTexture& Texture, const FString& PlatformName) override
-	{
-		// FindChecked: BeginCacheForCookedPlatformData added the entry
-		Texture.GetPartial<FTextureBuildData>().DidSerializeStreamingMipsForPlatform.FindChecked(PlatformName) = true;
 	}
 
 	virtual void SerializeCookedPlatformData(UTexture& Texture, FArchive& Ar, bool bSerializeMipData) override
@@ -280,11 +285,6 @@ static struct FTextureBuildHost final : ITextureBuildHost
 	virtual void GetBuiltTextureSize(const UTexture& Texture, const ITargetPlatformSettings* TargetPlatformSettings, int32& SizeX, int32& SizeY, int32& SizeZ) override
 	{
 		Texture.GetPartial<FTextureBuildData>().GetBuiltTextureSize(TargetPlatformSettings, SizeX, SizeY, SizeZ);
-	}
-
-	virtual FName GetDefaultTextureFormatName(const UTexture& Texture, const ITargetPlatformSettings* TargetPlatformSettings, const ITargetPlatformControls* TargetPlatformControls, int32 LayerIndex, bool bSupportCompressedVolumeTexture, bool bSupportFilteredFloat32Textures) override
-	{
-		return Texture.GetPartial<FTextureBuildData>().GetDefaultTextureFormatName(TargetPlatformSettings, TargetPlatformControls, LayerIndex, bSupportCompressedVolumeTexture, bSupportFilteredFloat32Textures);
 	}
 
 	virtual void GetPlatformTextureFormatNamesWithPrefix(const UTexture& Texture, const ITargetPlatform* TargetPlatform, TArray<TArray<FName>>& OutFormats) override
@@ -565,6 +565,26 @@ static struct FTextureBuildHost final : ITextureBuildHost
 	virtual FTextureMipDataProvider* CreateDerivedDataCacheMipDataProvider(UTexture& Texture) override
 	{
 		return new FTexture2DMipDataProvider_DDC(&Texture);
+	}
+
+	virtual void Texture2D_OnCookEvent(UTexture2D& Texture, UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext) override
+	{
+		UE::TextureCook::Texture2DOnCookEvent(Texture, CookEvent, CookContext);
+	}
+
+	virtual bool TextureCube_OnCookEvent(UTextureCube& Texture, UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext) override
+	{
+		return UE::TextureCook::TextureCubeOnCookEvent(Texture, CookEvent, CookContext);
+	}
+
+	virtual bool TextureCube_NeedsLoadForTargetPlatform(const UTextureCube& Texture, const ITargetPlatform& TargetPlatform) override
+	{
+		return UE::TextureCook::TextureCubeNeedsLoadForTargetPlatform(Texture, TargetPlatform);
+	}
+
+	virtual int32 GetMipQualityLevel(const ITargetPlatform& TargetPlatform, TextureGroup LODGroup, int32 MipSizeX, int32 MipSizeY) override
+	{
+		return UE::TextureCook::GetMipQualityLevel(TargetPlatform, LODGroup, MipSizeX, MipSizeY);
 	}
 #endif
 } GTextureBuildHostInstance;

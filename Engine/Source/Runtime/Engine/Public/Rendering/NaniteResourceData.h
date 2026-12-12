@@ -4,7 +4,6 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "DerivedDataCacheKeyProxy.h"
 #include "IO/IoHash.h"
 #include "Matrix3x4.h"
 #include "NaniteDefinitions.h"
@@ -13,6 +12,10 @@
 #include "Templates/PimplPtr.h"
 
 #include <atomic>
+
+#if WITH_EDITOR
+#include "DerivedDataCacheKeyProxy.h"
+#endif
 
 struct FResourceSizeEx;
 

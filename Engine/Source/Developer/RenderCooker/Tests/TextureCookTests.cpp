@@ -6,14 +6,18 @@
 #if WITH_LOW_LEVEL_TESTS && UE_LLT_WITH_OWN_TEST_INITIALIZATION
 
 #include "Engine/ITextureBuildHost.h"
+#include "Engine/Texture2D.h"
+#include "Engine/TextureCube.h"
 #include "Engine/TextureLODSettings.h"
 #include "Engine/TexturePlatformData.h"
 #include "Engine/TextureSourceBlock.h"
+#include "Interfaces/ITargetPlatform.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
 #include "Interfaces/ITextureFormat.h"
 #include "Modules/ModuleManager.h"
 #include "RenderCooker/ITextureCookHost.h"
 #include "RenderCooker/TextureBuildData.h"
+#include "RenderCooker/TextureCookData.h"
 #include "RenderCookerTestShaders.h"
 #include "RenderCookerTestTexture.h"
 #include "Serialization/ArchiveSavePackageData.h"
@@ -21,6 +25,7 @@
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "Streaming/TextureMipDataProvider.h"
+#include "TargetPlatformQueries.h"
 #include "TestHarness.h"
 #include "TextureCompressorModule.h"
 #include "TextureDerivedDataBuildUtils.h"
@@ -469,12 +474,12 @@ TEST_CASE("RenderCooker::TextureCook::The texture answers build questions throug
 	SECTION("An uncompressed texture gets an uncompressed default format")
 	{
 		Build.CompressionNone = true;
-		CHECK(GetDefaultTextureFormatName(Platform, Texture, 0, false, 0, false) == FName("BGRA8"));
+		CHECK(Build.GetDefaultTextureFormatName(Platform->GetTargetPlatformSettings(), Platform->GetTargetPlatformControls(), 0, false, false) == FName("BGRA8"));
 		Texture->CompressionSettings = TC_Grayscale;
 		Texture->SRGB = false;
-		CHECK(GetDefaultTextureFormatName(Platform, Texture, 0, false, 0, false) == FName("G8"));
+		CHECK(Build.GetDefaultTextureFormatName(Platform->GetTargetPlatformSettings(), Platform->GetTargetPlatformControls(), 0, false, false) == FName("G8"));
 		Texture->CompressionSettings = TC_HDR;
-		CHECK(GetDefaultTextureFormatName(Platform, Texture, 0, false, 0, false) == FName("RGBA16F"));
+		CHECK(Build.GetDefaultTextureFormatName(Platform->GetTargetPlatformSettings(), Platform->GetTargetPlatformControls(), 0, false, false) == FName("RGBA16F"));
 	}
 
 	SECTION("The channel range comes from the source pixels")
@@ -549,6 +554,107 @@ TEST_CASE("RenderCooker::TextureCook::Cooked platform data loads back with the m
 		CHECK(Loaded.SizeY == 2);
 		CHECK(GetMipBytes(Loaded) == TArray<TArray<uint8>>(MakeArrayView(Mips).RightChop(1)));
 	}
+}
+
+TEST_CASE("RenderCooker::TextureCook::The build host answers the cook questions of the runtime texture classes", "[RenderCooker]")
+{
+	const ITargetPlatform* Platform = GetTestTargetPlatform();
+	ITextureBuildHost* BuildHost = UTexture::GetBuildHost();
+	REQUIRE(BuildHost != nullptr);
+	FScopedTestLODGroups LODGroups;
+
+	// An 8x4 2D texture asset with its four built mips, in a package so that the cook can tag it.
+	UPackage* Package = CreatePackage(TEXT("/RenderCookerTextures/CookQuestions"));
+	UTexture2D* Texture = NewObject<UTexture2D>(Package, MakeUniqueObjectName(Package, UTexture2D::StaticClass(), TEXT("CookQuestions")), RF_Public | RF_Standalone);
+	Texture->GetPartial<FTextureBuildData>().Source.Init(8, 4, 1, 1, TSF_BGRA8, MakeTestPixels(8 * 4 * 4, 19).GetData());
+	Texture->SRGB = false;
+	FTexturePlatformData Built;
+	REQUIRE(CacheTestMips(*Texture, MakeTestBuildSettings(), Built).Num() == 4);
+	REQUIRE(Built.PixelFormat == PF_B8G8R8A8);
+
+	SECTION("A save without a cooking target lays out the mips itself")
+	{
+		TArray<uint8> Bytes;
+		FMemoryWriter Writer(Bytes, true);
+		FTextureCookedMipLayout Layout;
+		CHECK_FALSE(BuildHost->LayOutCookedMips(*Texture, Built, Writer, false, Layout));
+	}
+
+	SECTION("A cook drops the mips of the LOD bias, keeps the rest inline and tags the texture")
+	{
+		Texture->LODBias = 1;
+		FObjectSaveContextData SaveData;
+		FObjectSavePackageSerializeContext SaveContext(SaveData);
+		FArchiveCookContext CookContext(Package, ECookType::ByTheBook, ECookingDLC::No, Platform, nullptr);
+		FArchiveSavePackageData PackageData(SaveContext, Platform, &CookContext);
+		TArray<uint8> Bytes;
+		FMemoryWriter Writer(Bytes, true);
+		Writer.SetSavePackageData(&PackageData);
+
+		FTextureCookedMipLayout Layout;
+		REQUIRE(BuildHost->LayOutCookedMips(*Texture, Built, Writer, false, Layout));
+		CHECK(Layout.FirstMipToSerialize == 1);
+		CHECK(Layout.NumMips == 3);
+		CHECK(Layout.FirstInlineMip == 0);
+		CHECK(Layout.OptionalMips == 0);
+		CHECK_FALSE(Layout.bDuplicateNonOptionalMips);
+
+		REQUIRE(CookContext.GetCookTagList());
+		const TArray<FCookTagList::FTagNameValuePair>* Tags = CookContext.GetCookTagList()->ObjectToTags.Find(Texture);
+		REQUIRE(Tags);
+		const auto FindTag = [Tags](FName Name) -> const FString*
+		{
+			const FCookTagList::FTagNameValuePair* Tag = Tags->FindByPredicate([Name](const FCookTagList::FTagNameValuePair& Pair) { return Pair.Key == Name; });
+			return Tag ? &Tag->Value : nullptr;
+		};
+		REQUIRE(FindTag("Size"));
+		CHECK(*FindTag("Size") == TEXT("4x2"));
+		REQUIRE(FindTag("Format"));
+		CHECK(*FindTag("Format") == GPixelFormats[PF_B8G8R8A8].Name);
+		REQUIRE(FindTag("Diff_10_Tex2D_Source"));
+		CHECK(*FindTag("Diff_10_Tex2D_Source") == Texture->GetPartial<FTextureBuildData>().Source.GetIdString());
+		CHECK((FindTag("Diff_20_Tex2D_CacheKey") || FindTag("Diff_20_Tex2D_DDK")));
+	}
+
+	SECTION("Only textures with running platform data keep cooked platform data")
+	{
+		CHECK(UE::TextureCook::GetCookedPlatformData(*Texture) != nullptr);
+		CHECK(UE::TextureCook::GetCookedPlatformData(*MakeTestTexture()) == nullptr);
+	}
+
+	SECTION("A cube that is an encoded reflection capture loads only for platforms that take the encoded format")
+	{
+		UTextureCube* Cube = NewObject<UTextureCube>(GetTransientPackage());
+		CHECK(Cube->NeedsLoadForTargetPlatform(Platform));
+
+		TArray<FName> ReflectionCaptureFormats;
+		Platform->GetReflectionCaptureFormats(ReflectionCaptureFormats);
+		Cube->CompressionSettings = TC_EncodedReflectionCapture;
+		CHECK(Cube->NeedsLoadForTargetPlatform(Platform) == ReflectionCaptureFormats.Contains(FName("EncodedHDR")));
+		Cube->MarkAsGarbage();
+	}
+
+	SECTION("A mip's quality level is the lowest one whose group size takes the mip")
+	{
+		int32 MaxSizes[4];
+		UE::TargetPlatformQueries::GetLODSettings(*Platform).GetTextureLODGroup(TEXTUREGROUP_World).ComputeMaxSizesForQualityLevels(MaxSizes);
+		for (const int32 MipSize : { 1, 64, 8192, 1 << 15 })
+		{
+			INFO(MipSize);
+			const int32 QualityLevel = BuildHost->GetMipQualityLevel(*Platform, TEXTUREGROUP_World, MipSize, 1);
+			const int32 NumLowerLevels = QualityLevel == INDEX_NONE ? UE_ARRAY_COUNT(MaxSizes) : QualityLevel;
+			for (int32 LowerLevel = 0; LowerLevel < NumLowerLevels; ++LowerLevel)
+			{
+				CHECK(MaxSizes[LowerLevel] < MipSize);
+			}
+			if (QualityLevel != INDEX_NONE)
+			{
+				CHECK(MaxSizes[QualityLevel] >= MipSize);
+			}
+		}
+	}
+
+	Texture->MarkAsGarbage();
 }
 
 } // namespace UE::Cook::Tests

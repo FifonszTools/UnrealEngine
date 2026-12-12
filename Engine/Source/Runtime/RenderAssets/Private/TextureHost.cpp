@@ -61,6 +61,7 @@ static struct FDefaultTextureBuildHost final : ITextureBuildHost
 	virtual bool UsesNewMipFilter(const UTexture&) override { return false; }
 	virtual FIntPoint GetSourceSize(const UTexture&) override { return FIntPoint::ZeroValue; }
 	virtual FIntPoint GetSourceLogicalSize(const UTexture&) override { return FIntPoint::ZeroValue; }
+	virtual bool LayOutCookedMips(UTexture&, const FTexturePlatformData&, FArchive&, bool, FTextureCookedMipLayout&) override { return false; }
 
 #if WITH_EDITOR
 	virtual void CachePlatformData(UTexture&, bool, bool, bool, ITextureCompressorModule*, bool) override {}
@@ -73,7 +74,6 @@ static struct FDefaultTextureBuildHost final : ITextureBuildHost
 	virtual bool TryCancelCachePlatformData(UTexture&) override { return true; }
 	virtual void FinishCachePlatformData(UTexture&) override {}
 	virtual void ForceRebuildPlatformData(UTexture&) override {}
-	virtual void SetDidSerializeStreamingMips(UTexture&, const FString&) override {}
 	virtual void SerializeCookedPlatformData(UTexture&, FArchive& Ar, bool) override { FName PixelFormatName; Ar << PixelFormatName; }
 	virtual bool DownsizeImageUsingTextureSettings(const UTexture&, const ITargetPlatform*, FImage&, int32, int32, bool&) override { return false; }
 	virtual void GetTargetPlatformBuildSettings(const UTexture&, const ITargetPlatform*, TArray<TArray<FTextureBuildSettings>>&) override {}
@@ -102,7 +102,6 @@ static struct FDefaultTextureBuildHost final : ITextureBuildHost
 	virtual void GetLayerFormatSettings(const UTexture&, int32, FTextureFormatSettings&) override {}
 	virtual void SetLayerFormatSettings(UTexture&, int32, const FTextureFormatSettings&) override {}
 	virtual void GetBuiltTextureSize(const UTexture&, const ITargetPlatformSettings*, int32&, int32&, int32&) override {}
-	virtual FName GetDefaultTextureFormatName(const UTexture&, const ITargetPlatformSettings*, const ITargetPlatformControls*, int32, bool, bool) override { return NAME_None; }
 	virtual void GetPlatformTextureFormatNamesWithPrefix(const UTexture&, const ITargetPlatform*, TArray<TArray<FName>>&) override {}
 	virtual void GetDefaultTextureFormatNamePerLayer(const UTexture&, TArray<FName>&, const ITargetPlatformSettings*, const ITargetPlatformControls*, bool, bool) override {}
 	virtual void GetSourceDiskAndMemorySize(const UTexture&, int64&, int64&) override {}
@@ -122,6 +121,10 @@ static struct FDefaultTextureBuildHost final : ITextureBuildHost
 	virtual void ResetSource(UTexture&) override {}
 	virtual bool InitVolumeSourceFromTiles(UTexture&, UTexture&, int32, int32, int32) override { return false; }
 	virtual FTextureMipDataProvider* CreateDerivedDataCacheMipDataProvider(UTexture&) override { return nullptr; }
+	virtual void Texture2D_OnCookEvent(UTexture2D&, UE::Cook::ECookEvent, UE::Cook::FCookEventContext&) override {}
+	virtual bool TextureCube_OnCookEvent(UTextureCube&, UE::Cook::ECookEvent, UE::Cook::FCookEventContext&) override { return false; }
+	virtual bool TextureCube_NeedsLoadForTargetPlatform(const UTextureCube&, const ITargetPlatform&) override { return true; }
+	virtual int32 GetMipQualityLevel(const ITargetPlatform&, TextureGroup, int32, int32) override { return INDEX_NONE; }
 #endif
 } GDefaultTextureBuildHost;
 

@@ -9,6 +9,7 @@
 #include "Cooker/CookDirector.h"
 #include "Cooker/DefaultCookHost.h"
 #include "Engine/Texture2D.h"
+#include "Engine/TextureLODSettings.h"
 #include "HAL/FileManager.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
@@ -137,6 +138,31 @@ TEST_CASE("RenderCooker::Texture2DCook::A target platform and its settings objec
 		}
 	}
 	CHECK(Num == 1);
+}
+
+TEST_CASE("RenderCooker::Texture2DCook::A texture reads the texture groups of the platform it cooks for", "[RenderCooker]")
+{
+	const ITargetPlatformSettings& Settings = *GetTestTargetPlatform()->GetTargetPlatformSettings();
+	UTextureLODSettings& LODSettings = const_cast<UTextureLODSettings&>(TargetPlatformQueries::GetLODSettings(Settings));
+	FTextureLODGroup& Group = LODSettings.TextureLODGroups[TEXTUREGROUP_World];
+	const bool bWasDisabled = Group.CookPlatformTilingDisabled;
+
+	UTexture2D* Texture = NewObject<UTexture2D>();
+	Texture->LODGroup = TEXTUREGROUP_World;
+	Texture->CookPlatformTilingSettings = TCPTS_FromTextureGroup;
+
+	// The platform's groups, not the defaults, decide: each value of the group's setting comes back.
+	Group.CookPlatformTilingDisabled = true;
+	CHECK(Texture->IsPlatformTilingDisabled(&LODSettings));
+	Group.CookPlatformTilingDisabled = false;
+	CHECK(!Texture->IsPlatformTilingDisabled(&LODSettings));
+	// Without texture groups, only the texture's own setting decides.
+	CHECK(!Texture->IsPlatformTilingDisabled(nullptr));
+	Texture->CookPlatformTilingSettings = TCPTS_DoNotTile;
+	CHECK(Texture->IsPlatformTilingDisabled(nullptr));
+
+	Group.CookPlatformTilingDisabled = bWasDisabled;
+	Texture->MarkAsGarbage();
 }
 
 } // namespace UE::Cook::Tests

@@ -26,7 +26,6 @@
 #include "Misc/StringBuilder.h"
 #include "Containers/Ticker.h"
 #include "Templates/UnrealTemplate.h"
-#include "TargetPlatformQueries.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(DeviceProfileManager)
 
@@ -97,14 +96,18 @@ FDelayedAutoRegisterHelper GDPManagerSingletonHelper(EDelayedRegisterRunPhase::O
 #if WITH_EDITOR && !WITH_ENGINE
 // Target platforms only hold their texture groups WITH_ENGINE, so LoadProfiles keeps them here
 static TMap<const ITargetPlatformSettings*, const UTextureLODSettings*> GTargetPlatformLODSettings;
+#endif
 
-static const UTextureLODSettings* FindLODSettings(const ITargetPlatformSettings& Settings)
+#if !WITH_ENGINE
+const UTextureLODSettings* UE::DeviceProfiles::FindTargetPlatformLODSettings(const ITargetPlatformSettings& Settings)
 {
+#if WITH_EDITOR
 	UDeviceProfileManager::Get();
 	return GTargetPlatformLODSettings.FindRef(&Settings);
+#else
+	return nullptr;
+#endif
 }
-
-static const bool GFindLODSettingsSet = (UE::TargetPlatformQueries::FindLODSettings = &FindLODSettings) != nullptr;
 #endif
 
 namespace UE::CVarApplyMode

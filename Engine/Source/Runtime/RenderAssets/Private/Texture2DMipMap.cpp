@@ -4,35 +4,23 @@
 #include "Texture2DMipMap.h"
 
 #include "Engine/Texture.h"
-#include "Engine/TextureLODSettings.h"
-#include "Interfaces/ITargetPlatform.h"
-#include "TargetPlatformQueries.h"
+
+#if WITH_EDITOR
+#include "TextureHostPrivate.h"
+#endif
 
 #if UE_ENABLE_BULKDATA_PAYLOAD_TAGGING
 /**
- * Returns the lowest texture quality level (0-Low -> 3-Epic) that the mip qualifies for given it's
+ * Returns the lowest texture quality level (0-Low -> 3-Epic) that the mip qualifies for given its
  * texture lod group and dimensions and the current cooking target.
- * If nothing matches or the texture lod group does not set qualities then -1 will be returned.
+ * If nothing matches, the texture lod group does not set qualities or Ar does not cook, then -1 will be returned.
  */
 static int32 GetMipTextureQualityLevel(const FArchive& Ar, TextureGroup LodGroup, int32 MipSizeX, int32 MipSizeY)
 {
 #if WITH_EDITOR
-	const ITargetPlatform* TargetPlatform = Ar.CookingTarget();
-	if (TargetPlatform == nullptr)
+	if (const ITargetPlatform* TargetPlatform = Ar.CookingTarget())
 	{
-		return INDEX_NONE;
-	}
-
-	int32 MaxSizes[4];
-	UE::TargetPlatformQueries::GetLODSettings(*TargetPlatform).GetTextureLODGroup(LodGroup).ComputeMaxSizesForQualityLevels(MaxSizes);
-
-	const int32 MipSize = FMath::Max(MipSizeX, MipSizeY);
-	for (int32 QualityLevel = 0; QualityLevel < UE_ARRAY_COUNT(MaxSizes); ++QualityLevel)
-	{
-		if (MaxSizes[QualityLevel] >= MipSize)
-		{
-			return QualityLevel;
-		}
+		return GTextureBuildHost->GetMipQualityLevel(*TargetPlatform, LodGroup, MipSizeX, MipSizeY);
 	}
 #endif // WITH_EDITOR
 

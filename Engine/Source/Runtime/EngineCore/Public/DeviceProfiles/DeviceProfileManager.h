@@ -549,4 +549,16 @@ private:
 	static TArray<TTuple<FName, FString>> GetDPChain(const FString& DeviceProfileName, FConfigCacheIni* ConfigSystem, const TArray<FSelectedFragmentProperties>& Fragments);
 };
 
+#if !WITH_ENGINE
+class ITargetPlatformSettings;
+class UTextureLODSettings;
+
+namespace UE::DeviceProfiles
+{
+// The texture groups of the platform's cooking device profile, or null if it has none. Target platforms hold them only
+// WITH_ENGINE, so without Engine the device profiles keep them.
+UE_API const UTextureLODSettings* FindTargetPlatformLODSettings(const ITargetPlatformSettings& Settings);
+}
+#endif
+
 #undef UE_API

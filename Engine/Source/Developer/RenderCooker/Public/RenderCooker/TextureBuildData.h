@@ -315,7 +315,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	void GetLayerFormatSettings(int32 LayerIndex, FTextureFormatSettings& OutSettings) const;
 	void SetLayerFormatSettings(int32 LayerIndex, const FTextureFormatSettings& InSettings);
 	void GetBuiltTextureSize(const ITargetPlatformSettings* TargetPlatformSettings, int32& SizeX, int32& SizeY, int32& SizeZ) const;
-	FName GetDefaultTextureFormatName(const ITargetPlatformSettings* TargetPlatformSettings, const ITargetPlatformControls* TargetPlatformControls, int32 LayerIndex, bool bSupportCompressedVolumeTexture, bool bSupportFilteredFloat32Textures) const;
+	UE_API FName GetDefaultTextureFormatName(const ITargetPlatformSettings* TargetPlatformSettings, const ITargetPlatformControls* TargetPlatformControls, int32 LayerIndex, bool bSupportCompressedVolumeTexture, bool bSupportFilteredFloat32Textures) const;
 	void GetPlatformTextureFormatNamesWithPrefix(const ITargetPlatform* TargetPlatform, TArray<TArray<FName>>& OutFormats) const;
 	UE_API bool ComputeTextureSourceChannelMinMax(FLinearColor& OutColorMin, FLinearColor& OutColorMax) const;
 

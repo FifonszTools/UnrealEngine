@@ -4,6 +4,8 @@
 #pragma once
 
 #include "CoreTypes.h"
+
+#if WITH_EDITORONLY_DATA
 #include "IO/IoHash.h"
 #include "Templates/TypeCompatibleBytes.h"
 
@@ -36,3 +38,5 @@ struct FCacheKeyProxy : private TAlignedBytes<sizeof(UE::DerivedData::Private::F
 } // UE::DerivedData
 
 #undef UE_API
+
+#endif // WITH_EDITORONLY_DATA

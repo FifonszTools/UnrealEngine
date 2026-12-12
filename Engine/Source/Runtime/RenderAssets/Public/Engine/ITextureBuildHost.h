@@ -13,9 +13,31 @@ class FTextureMipDataProvider;
 class ITargetPlatformControls;
 class ITextureCompressorModule;
 class UTexture2D;
+class UTextureCube;
 struct FTextureFormatSettings;
 
+namespace UE::Cook
+{
+	enum class ECookEvent : uint32;
+	class FCookEventContext;
+}
+
 #if WITH_EDITORONLY_DATA
+
+/** Which built mips of a texture a cooked save writes, and how it writes them. */
+struct FTextureCookedMipLayout
+{
+	/** The first built mip the save writes. */
+	int32 FirstMipToSerialize = 0;
+	/** The number of mips the save writes, counted from FirstMipToSerialize. */
+	int32 NumMips = 0;
+	/** The first written mip that is inline. The written mips before it stream. */
+	int32 FirstInlineMip = 0;
+	/** The number of streaming mips, counted from the first written mip, that are optional. */
+	int32 OptionalMips = 0;
+	/** Whether the streaming mips that are not optional are also written to the optional data. */
+	bool bDuplicateNonOptionalMips = false;
+};
 
 /** The texture build. RenderCooker implements it and registers it with UTexture::SetBuildHost. */
 class ITextureBuildHost
@@ -30,6 +52,11 @@ public:
 	virtual bool UsesNewMipFilter(const UTexture& Texture) = 0;
 	virtual FIntPoint GetSourceSize(const UTexture& Texture) = 0;
 	virtual FIntPoint GetSourceLogicalSize(const UTexture& Texture) = 0;
+	/**
+	 * Lays out the built mips of PlatformData for Ar, which saves Texture cooked for Ar's cooking target, and adds the
+	 * texture's cook tags. Returns false if there is no cook to lay them out for; the save then lays them out itself.
+	 */
+	virtual bool LayOutCookedMips(UTexture& Texture, const FTexturePlatformData& PlatformData, FArchive& Ar, bool bStreamable, FTextureCookedMipLayout& OutLayout) = 0;
 
 #if WITH_EDITOR
 	virtual void CachePlatformData(UTexture& Texture, bool bAsyncCache, bool bAllowAsyncBuild, bool bAllowAsyncLoading, ITextureCompressorModule* Compressor, bool bForceRebuild) = 0;
@@ -42,7 +69,6 @@ public:
 	virtual bool TryCancelCachePlatformData(UTexture& Texture) = 0;
 	virtual void FinishCachePlatformData(UTexture& Texture) = 0;
 	virtual void ForceRebuildPlatformData(UTexture& Texture) = 0;
-	virtual void SetDidSerializeStreamingMips(UTexture& Texture, const FString& PlatformName) = 0;
 	virtual void SerializeCookedPlatformData(UTexture& Texture, FArchive& Ar, bool bSerializeMipData) = 0;
 	virtual bool DownsizeImageUsingTextureSettings(const UTexture& Texture, const ITargetPlatform* TargetPlatform, FImage& InOutImage, int32 TargetSize, int32 LayerIndex, bool& OutMadeChanges) = 0;
 	virtual void GetTargetPlatformBuildSettings(const UTexture& Texture, const ITargetPlatform* TargetPlatform, TArray<TArray<FTextureBuildSettings>>& OutSettingsPerFormatPerLayer) = 0;
@@ -72,7 +98,6 @@ public:
 	virtual void GetLayerFormatSettings(const UTexture& Texture, int32 LayerIndex, FTextureFormatSettings& OutSettings) = 0;
 	virtual void SetLayerFormatSettings(UTexture& Texture, int32 LayerIndex, const FTextureFormatSettings& InSettings) = 0;
 	virtual void GetBuiltTextureSize(const UTexture& Texture, const ITargetPlatformSettings* TargetPlatformSettings, int32& SizeX, int32& SizeY, int32& SizeZ) = 0;
-	virtual FName GetDefaultTextureFormatName(const UTexture& Texture, const ITargetPlatformSettings* TargetPlatformSettings, const ITargetPlatformControls* TargetPlatformControls, int32 LayerIndex, bool bSupportCompressedVolumeTexture, bool bSupportFilteredFloat32Textures) = 0;
 	virtual void GetPlatformTextureFormatNamesWithPrefix(const UTexture& Texture, const ITargetPlatform* TargetPlatform, TArray<TArray<FName>>& OutFormats) = 0;
 	virtual void GetDefaultTextureFormatNamePerLayer(const UTexture& Texture, TArray<FName>& OutFormatNames, const ITargetPlatformSettings* TargetPlatformSettings, const ITargetPlatformControls* TargetPlatformControls, bool bSupportCompressedVolumeTexture, bool bSupportFilteredFloat32Textures) = 0;
 	virtual void GetSourceDiskAndMemorySize(const UTexture& Texture, int64& OutDiskSize, int64& OutMemorySize) = 0;
@@ -94,6 +119,13 @@ public:
 	virtual bool InitVolumeSourceFromTiles(UTexture& Texture, UTexture& TiledTexture, int32 TileSizeX, int32 TileSizeY, int32 MaxNumSlices) = 0;
 	/** A mip data provider that streams the mips of Texture from the derived data cache, or null if there is none. */
 	virtual FTextureMipDataProvider* CreateDerivedDataCacheMipDataProvider(UTexture& Texture) = 0;
+
+	virtual void Texture2D_OnCookEvent(UTexture2D& Texture, UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext) = 0;
+	/** Returns true if it settled the cook event, which the base classes of the cube then don't see. */
+	virtual bool TextureCube_OnCookEvent(UTextureCube& Texture, UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext) = 0;
+	virtual bool TextureCube_NeedsLoadForTargetPlatform(const UTextureCube& Texture, const ITargetPlatform& TargetPlatform) = 0;
+	/** The lowest texture quality level, 0 (low) to 3 (epic), whose sizes of the group take the mip on the platform, or INDEX_NONE. */
+	virtual int32 GetMipQualityLevel(const ITargetPlatform& TargetPlatform, TextureGroup LODGroup, int32 MipSizeX, int32 MipSizeY) = 0;
 #endif
 
 protected:

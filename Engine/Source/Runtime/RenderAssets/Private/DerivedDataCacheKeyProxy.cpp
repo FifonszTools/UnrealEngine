@@ -4,14 +4,17 @@
 #include "DerivedDataCacheKeyProxy.h"
 
 #if WITH_EDITOR
-
 #include "DerivedDataCacheKey.h"
+#endif
+
+#if WITH_EDITORONLY_DATA
+#if WITH_EDITOR
 
 namespace UE::DerivedData
 {
 
-static_assert(sizeof(FCacheKeyProxy) == sizeof(FCacheKeyProxy));
-static_assert(alignof(FCacheKeyProxy) == alignof(FCacheKeyProxy));
+static_assert(sizeof(FCacheKeyProxy) == sizeof(FCacheKey));
+static_assert(alignof(FCacheKeyProxy) == alignof(FCacheKey));
 
 FCacheKeyProxy::FCacheKeyProxy()
 {
@@ -45,3 +48,4 @@ FCacheKeyProxy::~FCacheKeyProxy() = default;
 } // UE::DerivedData
 
 #endif // WITH_EDITOR
+#endif // WITH_EDITORONLY_DATA

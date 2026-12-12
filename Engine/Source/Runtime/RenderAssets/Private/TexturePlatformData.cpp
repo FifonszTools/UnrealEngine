@@ -4,19 +4,13 @@
 #include "Engine/TexturePlatformData.h"
 
 #include "Algo/AllOf.h"
-#include "AssetRegistry/CookTagList.h"
 #include "Engine/Texture.h"
-#include "Engine/TextureLODSettings.h"
 #include "RenderAssetsLogs.h"
 #include "HAL/IConsoleManager.h"
-#include "Hash/xxhash.h"
-#include "Interfaces/ITargetPlatform.h"
 #include "Interfaces/ITextureFormat.h"
 #include "Serialization/DerivedData.h"
 #include "Texture2DMipMap.h"
 #include "TextureHostPrivate.h"
-#include "TargetPlatformQueries.h"
-#include "UObject/ArchiveCookContext.h"
 #include "VT/VirtualTextureBuiltData.h"
 
 #if WITH_EDITOR
@@ -393,167 +387,29 @@ static void SerializePlatformData(
 		check(NumMips == 0);
 	}
 
-#if WITH_EDITOR
+#if WITH_EDITORONLY_DATA
+	// A cooked save with editor-only data is a cook: the cooking target decides which mips it writes.
 	if (bCooked && Ar.IsSaving())
 	{
 		check(Texture);
-		check(Ar.CookingTarget());
-
-		const int32 Width = PlatformData->SizeX;
-		const int32 Height = PlatformData->SizeY;
-		const int32 LODGroup = Texture->LODGroup;
-		const int32 LODBias = Texture->LODBias;
-		const TextureMipGenSettings MipGenSetting = GTextureBuildHost->GetMipGenSettings(*Texture);
-		const int32 LastMip = FMath::Max(NumMips - 1, 0);
-		const int32 FirstMipTailMip = NumMips - (int32)PlatformData->GetNumMipsInTail();
-		check(FirstMipTailMip >= 0);
-
-		FirstMipToSerialize = UE::TargetPlatformQueries::GetLODSettings(*Ar.CookingTarget()).CalculateLODBias(Width, Height, Texture->GetMinTextureSize(), Texture->GetMaxTextureSize(), LODGroup, LODBias, 0, MipGenSetting, bIsVirtual, Texture->IsStreamable());
-		if (!bIsVirtual)
-		{
-			// Reassign NumMips as the number of mips starting from FirstMipToSerialize.
-			FirstMipToSerialize = FMath::Clamp(FirstMipToSerialize, 0, PlatformData->GetNumMipsInTail() > 0 ? FirstMipTailMip : LastMip);
-			NumMips = FMath::Max(0, NumMips - FirstMipToSerialize);
-		}
-		else
-		{
-			FirstMipToSerialize = FMath::Clamp(FirstMipToSerialize, 0, FMath::Max((int32)PlatformData->VTData->GetNumMips() - 1, 0));
-		}
-
-		// We can't reliably strip the mip tail on non-pow2 textures after tiling on all platforms, so this gets ignored for nonpow2
-		// at runtime. Warn here to catch it earlier.
-		ETextureMipLoadOptions MipLoadOptions = UE::TargetPlatformQueries::GetLODSettings(*Ar.CookingTarget()).GetMipLoadOptions(Texture);
-		if (MipLoadOptions == ETextureMipLoadOptions::OnlyFirstMip)
-		{
-			// This property only applies to physical 2d textures and there's no point in warning if there's only 1 mip.
-			if (!bIsVirtual && Texture->GetTextureClass() == ETextureClass::TwoD && NumMips > 1)
-			{
-				if (!FMath::IsPowerOfTwo(PlatformData->Mips[FirstMipToSerialize].SizeX) ||
-					!FMath::IsPowerOfTwo(PlatformData->Mips[FirstMipToSerialize].SizeY))
-				{
-					// If you are here because you're trying to LODBias a texture with no mips and using this as a workaround,
-					// look at the Downscale setting.
-					UE_LOGF(LogTexture, Warning, "MipLoadOption OnlyFirstMip can't be applied to non pow2 textures, see Downscale option if this is being used as a workaround for LODBias on NoMipMaps. Texture: %ls", *Texture->GetName());
-				}
-			}
-		}
+		FTextureCookedMipLayout CookedMipLayout;
+		const bool bCookedMipsLaidOut = GTextureBuildHost->LayOutCookedMips(*Texture, *PlatformData, Ar, bStreamable, CookedMipLayout);
+		checkf(bCookedMipsLaidOut, TEXT("The cooked save of %s has no cooking target to lay out its mips for."), *Texture->GetPathName());
+		FirstMipToSerialize = CookedMipLayout.FirstMipToSerialize;
+		NumMips = CookedMipLayout.NumMips;
+		FirstInlineMip = CookedMipLayout.FirstInlineMip;
+		OptionalMips = CookedMipLayout.OptionalMips;
+		bDuplicateNonOptionalMips = CookedMipLayout.bDuplicateNonOptionalMips;
 	}
-#endif // #if WITH_EDITOR
-
-	// Force resident mips inline
-	if (bCooked && Ar.IsSaving() && !bIsVirtual)
+#else
+	// A cooked save without editor-only data writes all mips. Those that don't stream are inline, and all are inline if
+	// the texture doesn't stream.
+	if (bCooked && Ar.IsSaving() && !bIsVirtual && bStreamable)
 	{
-		// bStreamable comes from IsCandidateForTextureStreaming
-		//  if not bStreamable, all mips are written inline
-		//  so the runtime will see NumNonStreamingMips = all
-
-	#if WITH_EDITORONLY_DATA
-		check(Ar.CookingTarget());
-		// This also needs to check whether the project enables texture streaming.
-		// Currently, there is no reliable way to implement this because there is no difference
-		// between the project settings (CVar) and the command line setting (from -NoTextureStreaming)
-		if (bStreamable && Ar.CookingTarget()->SupportsFeature(ETargetPlatformFeatures::TextureStreaming))
-	#else
-		if (bStreamable)
-	#endif
-		{
-			check(Texture && Texture->IsPossibleToStream());
-
-			int32 NumNonStreamingMips = PlatformData->GetNumNonStreamingMips(/*bIsStreamingPossible*/ true);
-			// NumMips has been reduced by FirstMipToSerialize (LODBias)
-			NumNonStreamingMips = FMath::Min(NumNonStreamingMips, NumMips);
-			// NumNonStreamingMips is not serialized. The runtime will use NumNonStreamingMips = NumInlineMips.
-			FirstInlineMip = NumMips - NumNonStreamingMips;
-
-		#if WITH_EDITORONLY_DATA
-			static bool bDisableOptionalMips = FParse::Param(FCommandLine::Get(), TEXT("DisableOptionalMips"));
-			if (!bDisableOptionalMips && NumMips > 0 )
-			{
-				const int32 LODGroup = Texture->LODGroup;
-				const int32 FirstMipWidth  = PlatformData->Mips[FirstMipToSerialize].SizeX;
-				const int32 FirstMipHeight = PlatformData->Mips[FirstMipToSerialize].SizeY;
-
-				OptionalMips = UE::TargetPlatformQueries::GetLODSettings(*Ar.CookingTarget()).CalculateNumOptionalMips(LODGroup, FirstMipWidth, FirstMipHeight, NumMips, FirstInlineMip, GTextureBuildHost->GetMipGenSettings(*Texture));
-				bDuplicateNonOptionalMips = UE::TargetPlatformQueries::GetLODSettings(*Ar.CookingTarget()).TextureLODGroups[LODGroup].DuplicateNonOptionalMips;
-
-				// OptionalMips must be streaming mips.
-				check(OptionalMips <= FirstInlineMip);
-			}
-
-		#endif
-
-		#if WITH_EDITOR
-			// TODO [chris.tchou] : we should probably query the All Mip Provider to see what streaming state is.
-			// Otherwise we might disable streaming calculations, even though the AMP expects to stream.
-			// (this feeds into the bHasNoStreamableTextures optimization that skips streaming calculations)
-
-			// Record the use of streaming mips on the owner.
-			if (NumNonStreamingMips < NumMips)
-			{
-				// Use FindChecked because this was previously added and set to false.
-				const FString PlatformName = Ar.CookingTarget()->PlatformName();
-				GTextureBuildHost->SetDidSerializeStreamingMips(*Texture, PlatformName);
-			}
-		#endif
-		}
-	}
-
-#if WITH_EDITOR
-	// Save cook tags
-	if (bCooked && Ar.IsSaving() && Ar.GetCookContext() && Ar.GetCookContext()->GetCookTagList())
-	{
-		FCookTagList* CookTags = Ar.GetCookContext()->GetCookTagList();
-
-		if (bIsVirtual)
-		{
-			FVirtualTextureBuiltData* VTData = PlatformData->VTData;
-			CookTags->Add(Texture, "Size", FString::Printf(TEXT("%dx%d"), FMath::Max(VTData->Width >> FirstMipToSerialize, 1U), FMath::Max(VTData->Height >> FirstMipToSerialize, 1U)));
-		}
-		else if (PlatformData->Mips.Num() > 0) // PlatformData->Mips is empty if BuildTexture failed
-		{
-			FString DimensionsStr;
-			FTexture2DMipMap& TopMip = PlatformData->Mips[FirstMipToSerialize];
-			if (TopMip.SizeZ != 1)
-			{
-				DimensionsStr = FString::Printf(TEXT("%dx%dx%d"), TopMip.SizeX, TopMip.SizeY, TopMip.SizeZ);
-			}
-			else
-			{
-				DimensionsStr = FString::Printf(TEXT("%dx%d"), TopMip.SizeX, TopMip.SizeY);
-			}
-			CookTags->Add(Texture, "Size", MoveTemp(DimensionsStr));
-		}
-
-		check(Texture);
-		CookTags->Add(Texture, "Format", FString(GPixelFormats[PlatformData->PixelFormat].Name));
-
-		// Add in diff keys for change detection/blame.
-		{
-			// Did the source change?
-			CookTags->Add(Texture, "Diff_10_Tex2D_Source", GTextureBuildHost->GetSourceIdString(*Texture));
-
-			// Did the settings change?
-			if (const UE::DerivedData::FCacheKeyProxy* CacheKey = PlatformData->DerivedDataKey.TryGet<UE::DerivedData::FCacheKeyProxy>())
-			{
-				CookTags->Add(Texture, "Diff_20_Tex2D_CacheKey", *WriteToString<64>(*CacheKey->AsCacheKey()));
-			}
-			else if (const FString* DDK = PlatformData->DerivedDataKey.TryGet<FString>())
-			{
-				CookTags->Add(Texture, "Diff_20_Tex2D_DDK", FString(*DDK));
-			}
-
-			// Did something in the image processing change?
-			// We haven't yet forced a rebuild of textures, so this hash might not exist in the
-			// platform data.
-			if (PlatformData->PreEncodeMipsHash != 0)
-			{
-				FXxHash64 XxHash;
-				XxHash.Hash = PlatformData->PreEncodeMipsHash;
-				TStringBuilder<33> HashStr;
-				HashStr << XxHash;
-				CookTags->Add(Texture, "Diff_30_Tex2D_PreEncodeHash", *HashStr);
-			}
-		}
+		check(Texture && Texture->IsPossibleToStream());
+		// NumNonStreamingMips is not serialized. The runtime will use NumNonStreamingMips = NumInlineMips.
+		const int32 NumNonStreamingMips = FMath::Min(PlatformData->GetNumNonStreamingMips(/*bIsStreamingPossible*/ true), NumMips);
+		FirstInlineMip = NumMips - NumNonStreamingMips;
 	}
 #endif
 

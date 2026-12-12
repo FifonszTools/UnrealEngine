@@ -32,10 +32,6 @@ public:
 	/** Get the const derived data for this texture on this platform. */
 	UE_API const FTexturePlatformData* GetPlatformData() const;
 
-#if WITH_EDITOR
-	TMap<FString, FTexturePlatformData*> CookedPlatformData;
-#endif
-
 #if WITH_EDITORONLY_DATA
 	/** A (optional) reference texture from which the volume texture was built */
 	UPROPERTY(EditAnywhere, Category=Source2D, meta=(DisplayName="Source Texture"))
@@ -106,7 +102,6 @@ public:
 	UE_API virtual FTexturePlatformData** GetRunningPlatformData() override;
 #if WITH_EDITOR
 	UE_API virtual bool IsDefaultTexture() const override;
-	virtual TMap<FString, FTexturePlatformData*>* GetCookedPlatformData() override { return &CookedPlatformData; }
 #endif // WITH_EDITOR
 	//~ End UTexture Interface
 

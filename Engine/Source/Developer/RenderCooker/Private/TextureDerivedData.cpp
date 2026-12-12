@@ -47,6 +47,7 @@
 #include "TextureBuildUtilities.h"
 #include "TextureCompressorModule.h"
 #include "RenderCooker/ITextureCookHost.h"
+#include "RenderCooker/TextureCookData.h"
 #include "RenderCooker/TextureEncodingSettings.h"
 #include "TargetPlatformQueries.h"
 
@@ -2887,7 +2888,7 @@ void UE::TextureDerivedData::BeginCacheForCookedPlatformData(UTexture& Texture, 
 		return;
 	}
 
-	TMap<FString, FTexturePlatformData*>* CookedPlatformDataPtr = Texture.GetCookedPlatformData();
+	TMap<FString, FTexturePlatformData*>* CookedPlatformDataPtr = UE::TextureCook::GetCookedPlatformData(Texture);
 	if (CookedPlatformDataPtr && !Texture.GetOutermost()->HasAnyPackageFlags(PKG_FilterEditorOnly))
 	{
 		TMap<FString,FTexturePlatformData*>& CookedPlatformData = *CookedPlatformDataPtr;
@@ -2933,7 +2934,7 @@ void UE::TextureDerivedData::ClearCachedCookedPlatformData(UTexture& Texture, co
 		return;
 	}
 
-	TMap<FString, FTexturePlatformData*> *CookedPlatformDataPtr = Texture.GetCookedPlatformData();
+	TMap<FString, FTexturePlatformData*> *CookedPlatformDataPtr = UE::TextureCook::GetCookedPlatformData(Texture);
 
 	if ( CookedPlatformDataPtr )
 	{
@@ -2985,7 +2986,7 @@ void UE::TextureDerivedData::ClearCachedCookedPlatformData(UTexture& Texture, co
 
 void UE::TextureDerivedData::ClearAllCachedCookedPlatformData(UTexture& Texture)
 {
-	TMap<FString, FTexturePlatformData*> *CookedPlatformDataPtr = Texture.GetCookedPlatformData();
+	TMap<FString, FTexturePlatformData*> *CookedPlatformDataPtr = UE::TextureCook::GetCookedPlatformData(Texture);
 
 	if ( CookedPlatformDataPtr )
 	{
@@ -3004,13 +3005,11 @@ bool UE::TextureDerivedData::IsCachedCookedPlatformDataLoaded(UTexture& Texture,
 {
 	// @todo Oodle : if TargetPlatform->IsServerOnly() early exit?
 
-	const TMap<FString, FTexturePlatformData*>* CookedPlatformDataPtr = Texture.GetCookedPlatformData();
+	const TMap<FString, FTexturePlatformData*>* CookedPlatformDataPtr = UE::TextureCook::GetCookedPlatformData(Texture);
 	if (!CookedPlatformDataPtr)
 	{
-		// when WITH_EDITOR is 0, the derived classes don't compile their GetCookedPlatformData()
-		// so this returns the base class (nullptr). Since this function only exists when
-		// WITH_EDITOR is 1, we can assume we have this data. This code should never get hit.
-		return true; 
+		// A texture class without running platform data builds nothing to cook, so there is nothing to wait for.
+		return true;
 	}
 
 	if ( ! Texture.CanBuildPlatformData(TargetPlatform) )
@@ -3085,7 +3084,7 @@ bool UE::TextureDerivedData::IsAsyncCacheComplete(const UTexture& Texture)
 		}
 	}
 
-	if (const TMap<FString, FTexturePlatformData*>* CookedPlatformDataPtr = const_cast<UTexture*>(&Texture)->GetCookedPlatformData())
+	if (const TMap<FString, FTexturePlatformData*>* CookedPlatformDataPtr = UE::TextureCook::GetCookedPlatformData(Texture))
 	{
 		for (const TTuple<FString, FTexturePlatformData*>& Kvp : *CookedPlatformDataPtr)
 		{
@@ -3116,7 +3115,7 @@ bool UE::TextureDerivedData::TryCancelCachePlatformData(UTexture& Texture)
 		}
 	}
 
-	TMap<FString, FTexturePlatformData*>* CookedPlatformDataPtr = Texture.GetCookedPlatformData();
+	TMap<FString, FTexturePlatformData*>* CookedPlatformDataPtr = UE::TextureCook::GetCookedPlatformData(Texture);
 	if (CookedPlatformDataPtr)
 	{
 		for (TTuple<FString, FTexturePlatformData*>& Kvp : *CookedPlatformDataPtr)
@@ -3233,7 +3232,7 @@ void UE::TextureDerivedData::SerializeCookedPlatformData(UTexture& Texture, FArc
 			}
 			else if (Texture.CanBuildPlatformData())
 			{
-				TMap<FString, FTexturePlatformData*> *CookedPlatformDataPtr = Texture.GetCookedPlatformData();
+				TMap<FString, FTexturePlatformData*> *CookedPlatformDataPtr = UE::TextureCook::GetCookedPlatformData(Texture);
 				if (CookedPlatformDataPtr == nullptr)
 				{
 					return;
@@ -3336,7 +3335,7 @@ bool TryWriteCookDeterminismDiagnostics(FCbWriter& Writer, UTexture* Texture, co
 	{
 		return false;
 	}
-	TMap<FString, FTexturePlatformData*>* CookedPlatformDataPtr = Texture->GetCookedPlatformData();
+	TMap<FString, FTexturePlatformData*>* CookedPlatformDataPtr = UE::TextureCook::GetCookedPlatformData(*Texture);
 	if (!CookedPlatformDataPtr)
 	{
 		return false;

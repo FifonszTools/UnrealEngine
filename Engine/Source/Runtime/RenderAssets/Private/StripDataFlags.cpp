@@ -3,9 +3,21 @@
 
 #include "StripDataFlags.h"
 
-#include "Interfaces/ITargetPlatform.h"
 #include "Serialization/Archive.h"
-#include "TargetPlatformQueries.h"
+
+#if WITH_EDITORONLY_DATA
+#include "Interfaces/ITargetPlatform.h"
+
+// The target platform only answers this WITH_ENGINE. A program cooks audio and visual data for every platform.
+static bool AllowAudioVisualData(const ITargetPlatformControls& Controls)
+{
+#if WITH_ENGINE
+	return Controls.AllowAudioVisualData();
+#else
+	return true;
+#endif
+}
+#endif // WITH_EDITORONLY_DATA
 
 /*-----------------------------------------------------------------------------
 	Serialized data stripping.
@@ -15,15 +27,17 @@ FStripDataFlags::FStripDataFlags( class FArchive& Ar, uint8 InClassFlags /*= 0*/
 	check(InVersion >= VER_UE4_OLDEST_LOADABLE_PACKAGE);
 	if (Ar.UEVer().IsCompatible(InVersion))
 	{
+#if WITH_EDITORONLY_DATA
 		if (Ar.IsCooking())
 		{
 			// When cooking GlobalStripFlags are automatically generated based on the current target
 			// platform's properties.
 			GlobalStripFlags |= Ar.CookingTarget()->HasEditorOnlyData() ? static_cast<uint8>(FStripDataFlags::EStrippedData::None) : static_cast<uint8>(FStripDataFlags::EStrippedData::EditorOnly);
-			GlobalStripFlags |= UE::TargetPlatformQueries::AllowAudioVisualData(*Ar.CookingTarget()) ? static_cast<uint8>(FStripDataFlags::EStrippedData::None) : static_cast<uint8>(FStripDataFlags::EStrippedData::AudioVisual);
+			GlobalStripFlags |= AllowAudioVisualData(*Ar.CookingTarget()) ? static_cast<uint8>(FStripDataFlags::EStrippedData::None) : static_cast<uint8>(FStripDataFlags::EStrippedData::AudioVisual);
 			GlobalStripFlags |= Ar.CookingTarget()->SupportsFeature(ETargetPlatformFeatures::CanCookPackages) ? static_cast<uint8>(FStripDataFlags::EStrippedData::None) : static_cast<uint8>(FStripDataFlags::EStrippedData::NeededForCooking);
 			ClassStripFlags = InClassFlags;
 		}
+#endif
 		Ar << GlobalStripFlags;
 		Ar << ClassStripFlags;
 	}
@@ -56,15 +70,17 @@ FStripDataFlags::FStripDataFlags(FStructuredArchive::FSlot Slot, uint8 InClassFl
 	check(InVersion >= VER_UE4_OLDEST_LOADABLE_PACKAGE);
 	if (UnderlyingArchive.UEVer().IsCompatible(InVersion))
 	{
+#if WITH_EDITORONLY_DATA
 		if (UnderlyingArchive.IsCooking())
 		{
 			// When cooking GlobalStripFlags are automatically generated based on the current target
 			// platform's properties.
 			GlobalStripFlags |= UnderlyingArchive.IsFilterEditorOnly() ? static_cast<uint8>(FStripDataFlags::EStrippedData::EditorOnly) : static_cast<uint8>(FStripDataFlags::EStrippedData::None);
-			GlobalStripFlags |= !UE::TargetPlatformQueries::AllowAudioVisualData(*UnderlyingArchive.CookingTarget()) ? static_cast<uint8>(FStripDataFlags::EStrippedData::AudioVisual) : static_cast<uint8>(FStripDataFlags::EStrippedData::None);
+			GlobalStripFlags |= !AllowAudioVisualData(*UnderlyingArchive.CookingTarget()) ? static_cast<uint8>(FStripDataFlags::EStrippedData::AudioVisual) : static_cast<uint8>(FStripDataFlags::EStrippedData::None);
 			GlobalStripFlags |= UnderlyingArchive.CookingTarget()->SupportsFeature(ETargetPlatformFeatures::CanCookPackages) ? static_cast<uint8>(FStripDataFlags::EStrippedData::None) : static_cast<uint8>(FStripDataFlags::EStrippedData::NeededForCooking);
 			ClassStripFlags = InClassFlags;
 		}
+#endif
 		Record << SA_VALUE(TEXT("GlobalStripFlags"), GlobalStripFlags);
 		Record << SA_VALUE(TEXT("ClassStripFlags"), ClassStripFlags);
 	}

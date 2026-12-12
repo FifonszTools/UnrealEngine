@@ -19,7 +19,6 @@
 #include "UObject/Package.h"
 #include "Engine/TextureMipDataProviderFactory.h"
 #include "TextureHostPrivate.h"
-#include "TargetPlatformQueries.h"
 #include "IImageWrapper.h"
 #include "IImageWrapperModule.h"
 #include "Interfaces/ITargetPlatform.h"
@@ -651,7 +650,7 @@ void UTexture::PostLoad()
 		GTextureHost->OnLoaded(*this);
 	}
 
-	if (IsCookPlatformTilingDisabled(static_cast<ITargetPlatformSettings*>(nullptr))) // nullptr TargetPlatform means it will use UDeviceProfileManager::Get().GetActiveProfile() to get the tiling settings
+	if (IsPlatformTilingDisabled(GTextureHost->GetActiveLODSettings()))
 	{
 		// The texture was not processed/tiled during cook, so it has to be tiled when uploaded to the GPU if necessary
 		bNotOfflineProcessed = true;
@@ -731,6 +730,14 @@ bool UTexture::IsReadyForFinishDestroy()
 
 void UTexture::FinishDestroy()
 {
+#if WITH_EDITOR
+	// Before Super: the cooked platform data lives in a partial, and UObject::FinishDestroy destructs the partials.
+	if (!GExitPurge)
+	{
+		ClearAllCachedCookedPlatformData();
+	}
+#endif
+
 	Super::FinishDestroy();
 
 	check(!bAsyncResourceReleaseHasBeenStarted || ReleaseFence.IsFenceComplete());
@@ -740,12 +747,6 @@ void UTexture::FinishDestroy()
 	check(PrivateResourceRenderThread == nullptr);
 
 	CleanupCachedRunningPlatformData();
-#if WITH_EDITOR
-	if (!GExitPurge)
-	{
-		ClearAllCachedCookedPlatformData();
-	}
-#endif
 }
 
 void UTexture::PreSave(FObjectPreSaveContext ObjectSaveContext)
@@ -936,7 +937,7 @@ TextureMipGenSettings UTexture::GetMipGenSettingsFromString(const TCHAR* InStr, 
 	return bTextureGroup ? TMGS_SimpleAverage : TMGS_FromTextureGroup;
 }
 
-bool UTexture::IsCookPlatformTilingDisabled(const ITargetPlatformSettings* TargetPlatformSettings) const
+bool UTexture::IsPlatformTilingDisabled(const UTextureLODSettings* TextureLODSettings) const
 {
 	if (const UTextureMipDataProviderFactory* MipProvider = const_cast<UTexture*>(this)->GetAssetUserData<UTextureMipDataProviderFactory>())
 	{
@@ -948,37 +949,19 @@ bool UTexture::IsCookPlatformTilingDisabled(const ITargetPlatformSettings* Targe
 
 	if (CookPlatformTilingSettings.GetValue() == TextureCookPlatformTilingSettings::TCPTS_FromTextureGroup)
 	{
-		const UTextureLODSettings* TextureLODSettings = nullptr;
-
-		if (TargetPlatformSettings)
+		if (!TextureLODSettings)
 		{
-			TextureLODSettings = &UE::TargetPlatformQueries::GetLODSettings(*TargetPlatformSettings);
-		}
-		else
-		{
-			TextureLODSettings = GTextureHost->GetActiveLODSettings();
-
-			if (!TextureLODSettings)
-			{
-				return false;
-			}
+			return false;
 		}
 
-		check(TextureLODSettings);
-
-		checkf(LODGroup < TextureLODSettings->TextureLODGroups.Num(), 
-			TEXT("A texture had passed a bad LODGroup to UTexture::IsCookPlatformTilingDisabled (%d, out of %d groups). The texture name is '%s'."), 
+		checkf(LODGroup < TextureLODSettings->TextureLODGroups.Num(),
+			TEXT("A texture had passed a bad LODGroup to UTexture::IsPlatformTilingDisabled (%d, out of %d groups). The texture name is '%s'."),
 			EnumToUnderlyingType(LODGroup), TextureLODSettings->TextureLODGroups.Num(), *GetPathName());
 
 		return TextureLODSettings->TextureLODGroups[LODGroup].CookPlatformTilingDisabled;
 	}
 
 	return CookPlatformTilingSettings.GetValue() == TextureCookPlatformTilingSettings::TCPTS_DoNotTile;
-}
-
-bool UTexture::IsCookPlatformTilingDisabled(const ITargetPlatform* TargetPlatform) const
-{
-	return IsCookPlatformTilingDisabled(TargetPlatform ? TargetPlatform->GetTargetPlatformSettings(): static_cast<ITargetPlatformSettings*>(nullptr));
 }
 
 #if WITH_EDITORONLY_DATA
@@ -1528,57 +1511,19 @@ FVector3f UTexture::Blueprint_GetBuiltTextureSize()
 	return FVector3f(OutSizeX,OutSizeY,OutSizeZ);
 }
 
-// this should not be called directly; it is called from TargetPlatform GetTextureFormats
-//	entry point API is GetPlatformTextureFormatNamesWithPrefix
-FName GetDefaultTextureFormatName( const ITargetPlatformSettings* TargetPlatformSettings, const ITargetPlatformControls* TargetPlatformControls, const UTexture* Texture, int32 LayerIndex, 
-	bool bSupportCompressedVolumeTexture, int32 Unused_BlockSize, bool bSupportFilteredFloat32Textures )
-{
-	FName TextureFormatName = NAME_None;
-
-#if WITH_EDITOR
-	TextureFormatName = GTextureBuildHost->GetDefaultTextureFormatName(*Texture, TargetPlatformSettings, TargetPlatformControls, LayerIndex, bSupportCompressedVolumeTexture, bSupportFilteredFloat32Textures);
-#endif //WITH_EDITOR
-
-	//FName Result = ConditionalGetPrefixedFormat(TextureFormatName, TargetPlatform, bOodleTextureSdkVersionIsNone);
-	// changed : now NOT prefixed here, so that targetplatform remaps receive format without prefix
-	//	will be done by GetPlatformTextureFormatNamesWithPrefix, after target platform remaps
-
-	return TextureFormatName;
-}
-FName GetDefaultTextureFormatName(const ITargetPlatform* TargetPlatform, const UTexture* Texture, int32 LayerIndex,
-	bool bSupportCompressedVolumeTexture, int32 Unused_BlockSize, bool bSupportFilteredFloat32Textures)
-{
-	return GetDefaultTextureFormatName(TargetPlatform->GetTargetPlatformSettings(), TargetPlatform->GetTargetPlatformControls(), Texture, LayerIndex, bSupportCompressedVolumeTexture, Unused_BlockSize, bSupportFilteredFloat32Textures);
-}
-
-void GetAllDefaultTextureFormats( const class ITargetPlatform* TargetPlatform, TArray<FName>& OutFormats)
-{
-}
-
-void GetAllDefaultTextureFormats( const class ITargetPlatformSettings* TargetPlatformSettings, TArray<FName>& OutFormats)
-{
-}
-
 #if WITH_EDITOR
 // this is the entry point API to get the texture format name
 void UTexture::GetPlatformTextureFormatNamesWithPrefix(const class ITargetPlatform* TargetPlatform,TArray< TArray<FName> >& OutFormats) const
 {
 	GTextureBuildHost->GetPlatformTextureFormatNamesWithPrefix(*this, TargetPlatform, OutFormats);
 }
-#endif
 
 void GetDefaultTextureFormatNamePerLayer(TArray<FName>& OutFormatNames, const class ITargetPlatformSettings* TargetPlatformSettings, const class ITargetPlatformControls* TargetPlatformControls, const class UTexture* Texture,
 	bool bSupportCompressedVolumeTexture, int32 Unused_BlockSize, bool bSupportFilteredFloat32Textures )
 {
-#if WITH_EDITOR
 	GTextureBuildHost->GetDefaultTextureFormatNamePerLayer(*Texture, OutFormatNames, TargetPlatformSettings, TargetPlatformControls, bSupportCompressedVolumeTexture, bSupportFilteredFloat32Textures);
+}
 #endif // WITH_EDITOR
-}
-void GetDefaultTextureFormatNamePerLayer(TArray<FName>& OutFormatNames, const class ITargetPlatform* TargetPlatform, const class UTexture* Texture,
-	bool bSupportCompressedVolumeTexture, int32 Unused_BlockSize, bool bSupportFilteredFloat32Textures)
-{
-	GetDefaultTextureFormatNamePerLayer(OutFormatNames, TargetPlatform->GetTargetPlatformSettings(), TargetPlatform->GetTargetPlatformControls(), Texture, bSupportCompressedVolumeTexture, Unused_BlockSize, bSupportFilteredFloat32Textures);
-}
 
 #if WITH_EDITOR
 

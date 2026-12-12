@@ -46,11 +46,8 @@
 #include "ProfilingDebugging/AssetMetadataTrace.h"
 
 #if WITH_EDITOR
-#include "Cooker/CookDependency.h"
 #include "Cooker/CookEvents.h"
 #include "DerivedDataCache.h"
-#include "Interfaces/ITargetPlatform.h"
-#include "TargetPlatformQueries.h"
 #endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(Texture2D)
@@ -478,13 +475,7 @@ void UTexture2D::PreSave(FObjectPreSaveContext ObjectSaveContext)
 void UTexture2D::OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext)
 {
 	Super::OnCookEvent(CookEvent, CookContext);
-	if (CookEvent == UE::Cook::ECookEvent::PlatformCookDependencies && CookContext.IsCooking())
-	{
-		const ITargetPlatform* TargetPlatform = CookContext.GetTargetPlatform();
-		check(TargetPlatform);
-		CookContext.AddLoadBuildDependency(UE::Cook::FCookDependency::SettingsObject(
-			&UE::TargetPlatformQueries::GetLODSettings(*TargetPlatform->GetTargetPlatformSettings())));
-	}
+	GTextureBuildHost->Texture2D_OnCookEvent(*this, CookEvent, CookContext);
 }
 #endif
 

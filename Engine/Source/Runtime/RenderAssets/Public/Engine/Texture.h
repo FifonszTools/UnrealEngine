@@ -83,6 +83,7 @@ class FTextureResource;
 class ITargetPlatform;
 class ITargetPlatformSettings;
 class UAssetUserData;
+class UTextureLODSettings;
 struct FPropertyChangedEvent;
 struct FTextureBuildSettings;
 class FStripDataFlags;
@@ -401,7 +402,6 @@ public:
 	 * provide a pointer to the linked list of platform data.
 	 */
 	virtual FTexturePlatformData** GetRunningPlatformData() { return NULL; }
-	virtual TMap<FString, FTexturePlatformData*>* GetCookedPlatformData() { return NULL; }
 
 	void CleanupCachedRunningPlatformData();
 	
@@ -717,20 +717,13 @@ public:
 		return UE::TextureDefines::IsUncompressed(CompressionSettings);
 	}
 
-	/** 
-	 * Checks whether this texture should be tiled to a platform-specific format during cook, or whether the bNotOfflineProcessed flag 
-	 * should be set to true at runtime because it has not been tiled at cook
-	 * 
-	 * @param  TargetPlatformSettings	The platform for which the texture is being cooked and texture group info will be extracted from. 
-	 *									If null, this info will be extracted from UDeviceProfileManager::Get().GetActiveProfile(), possibly at runtime
-	 * @return true if platform tiling during cook is disabled for this texture 
-	 */
-	UE_API bool IsCookPlatformTilingDisabled(const ITargetPlatformSettings* TargetPlatformSettings) const;
-
 	/**
-	 * Legacy function to support the old API, will call IsCookPlatformTilingDisabled with ITargetPlatformSettings
+	 * Whether a cook leaves this texture untiled, so that it is tiled to the platform's format when uploaded to the GPU.
+	 *
+	 * @param  TextureLODSettings	The texture groups of the platform: of the cook's target when cooking, of the active device
+	 *								profile at runtime. If null, only the texture's own setting can disable tiling.
 	 */
-	UE_API bool IsCookPlatformTilingDisabled(const ITargetPlatform* TargetPlatform) const;
+	UE_API bool IsPlatformTilingDisabled(const UTextureLODSettings* TextureLODSettings) const;
 
 	/**
 	 * Calculates the size of this texture if it had MipCount miplevels streamed in.
@@ -888,23 +881,12 @@ extern UE_API FName GTextureGroupStatFNames[TEXTUREGROUP_MAX];
 
 UE_API FName GetLatestOodleTextureSdkVersion();
 
+#if WITH_EDITOR
 /**
- * Do not call these (GetDefaultTextureFormatName) directly, use GetPlatformTextureFormatNamesWithPrefix instead
- * this should only be called by TargetPlatform::GetTextureFormats()
+ * Gets an array of format names for each layer in the texture.
+ * Only TargetPlatform GetTextureFormats implementations call this; everything else uses UTexture::GetPlatformTextureFormatNamesWithPrefix.
  */
-
-/** Gets the name of a format for the given LayerIndex */
-UE_API FName GetDefaultTextureFormatName( const class ITargetPlatform* TargetPlatform, const class UTexture* Texture, int32 LayerIndex, bool bSupportCompressedVolumeTexture, int32 Unused_BlockSize, bool bSupportFilteredFloat32Textures);
-UE_API FName GetDefaultTextureFormatName( const class ITargetPlatformSettings* TargetPlatformSettings, const class ITargetPlatformControls* TargetPlatformControls, const class UTexture* Texture, int32 LayerIndex, bool bSupportCompressedVolumeTexture, int32 Unused_BlockSize, bool bSupportFilteredFloat32Textures);
-
-/** Gets an array of format names for each layer in the texture */
-UE_API void GetDefaultTextureFormatNamePerLayer(TArray<FName>& OutFormatNames, const class ITargetPlatform* TargetPlatform, const class UTexture* Texture, bool bSupportCompressedVolumeTexture, int32 Unused_BlockSize, bool bSupportFilteredFloat32Textures);
 UE_API void GetDefaultTextureFormatNamePerLayer(TArray<FName>& OutFormatNames, const class ITargetPlatformSettings* TargetPlatformSettings, const class ITargetPlatformControls* TargetPlatformControls, const class UTexture* Texture, bool bSupportCompressedVolumeTexture, int32 Unused_BlockSize, bool bSupportFilteredFloat32Textures);
-
-UE_DEPRECATED(5.9, "GetAllDefaultTextureFormats is deprecated.")
-UE_API void GetAllDefaultTextureFormats( const class ITargetPlatform* TargetPlatform, TArray<FName>& OutFormats);
-
-UE_DEPRECATED(5.9, "GetAllDefaultTextureFormats is deprecated.")
-UE_API void GetAllDefaultTextureFormats( const class ITargetPlatformSettings* TargetPlatformSettings, TArray<FName>& OutFormats);
+#endif
 
 #undef UE_API
