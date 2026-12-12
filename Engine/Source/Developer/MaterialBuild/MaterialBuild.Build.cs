@@ -15,6 +15,9 @@ public class MaterialBuild : ModuleRules
 			throw new BuildException($"Unable to instantiate {Name} module for non-editor-only-data targets.");
 		}
 
+		// Tests/ belongs to the tests module only: it declares a test texture UCLASS that must not register in MaterialBuild
+		bForceIncludeTestsFolder = false;
+
 		PublicDependencyModuleNames.AddRange([
 			"Core",
 			"CoreUObject",
