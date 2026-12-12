@@ -3,9 +3,12 @@
 
 #include "TestScript/TestScriptQueries.h"
 
+#include "Compiler/DeclarationQueries.h"
 #include "Compiler/FilterQueries.h"
+#include "Compiler/IdentifierQueries.h"
 #include "Compiler/ModuleQueries.h"
 #include "Compiler/ProjectQueries.h"
+#include "Compiler/ScopeQueries.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Containers/Array.h"
@@ -31,20 +34,32 @@
 static constexpr uint32 GTestAssertTextQueryVersion = 2;
 
 // 1 - initial version
+// 2 - outputs the scope of the body in place of the Verse path of its package
+// 3 - the package of the body has no digest: FDesugaredPackage has no field for one
+static constexpr uint32 GTestAssertBodyQueryVersion = 3;
+
+// 1 - initial version
 // 2 - the Vst of the body is saved with the ids of its nodes
 // 3 - takes the macro as a node ref, and the body has a handle per top-level node
-static constexpr uint32 GTestSemanticAssertQueryVersion = 3;
+// 4 - the glitches are those of the body's snippet with its scope
+static constexpr uint32 GTestSemanticAssertQueryVersion = 4;
 
 // 1 - initial version
 // 2 - filters the script for the Verse VM
 // 3 - given an environment, runs each assert_semantic_error whose body has no package macro
 // 4 - reads the script a top-level node at a time
-static constexpr uint32 GTestScriptQueryVersion = 4;
+// 5 - with bIdentifiers, the identifier dump of the body of each assert_valid and assert_semantic_error
+// 6 - a body has bHasErrors, which only the Legacy runner sets
+// 7 - the dump of a body has that of each member of a `module{..}` body, and no line has the reason `module body`
+static constexpr uint32 GTestScriptQueryVersion = 7;
 
 static void RegisterTestScriptQueries(IQuerySession& Session)
 {
 	Session.RegisterQuery(&TestAssertTextQuery, "TestAssertTextQuery")
 		.AddVersion(GTestAssertTextQueryVersion);
+
+	Session.RegisterQuery(&TestAssertBodyQuery, "TestAssertBodyQuery")
+		.AddVersion(GTestAssertBodyQueryVersion);
 
 	Session.RegisterQuery(&TestSemanticAssertQuery, "TestSemanticAssertQuery")
 		.AddVersion(GTestSemanticAssertQueryVersion);
@@ -152,18 +167,20 @@ static bool IsBuiltInPackage(const uLang::CUTF8String& Name)
 	return Name == "Solaris/VerseNative";
 }
 
-// As AnalyzeAssertValidOrInvalid of the Legacy runner, which analyzes a project it makes of the body
-void TestSemanticAssertQuery(IQueryContext& Context, TOutputHandle<FSnippetGlitches> OutHandle, SVstNodeRef MacroRef, TQueryHandle<FDesugaredProject> Environment, bool bDependsOnLibrary)
+// As AnalyzeAssertValidOrInvalid of the Legacy runner makes the project it analyzes
+void TestAssertBodyQuery(IQueryContext& Context, TOutputHandle<FTestAssertBody> OutHandle, SVstNodeRef MacroRef, TQueryHandle<FDesugaredProject> Environment, bool bDependsOnLibrary)
 {
 	using namespace VerseLegacy::Verse::Vst;
 
+	// As DefaultVersePath of the Legacy runner
 	const uLang::CUTF8String VersePath("/Verse.org/VerseTests");
 	const FParseSettings ParseSettings{VerseLegacy::Verse::Version::LatestUnstable, VerseLegacy::VerseFN::UploadedAtFNVersion::Latest};
 
 	// The body as a snippet at the script's path. A copy, as the script belongs to its handle.
 	const Macro& MacroNode = MacroRef.Get()->As<Macro>();
+	const char* Prefix = MacroNode.GetName()->As<Identifier>().GetSourceText() == "assert_valid" ? "Valid" : "Invalid";
 	const TNodeRef<Snippet> BodySnippet = TNodeRef<Snippet>::New(MacroRef.Member.Get()->Vst.Root->_Path);
-	Node::TransferChildren(MacroNode.GetClause(1)->CloneNode(), BodySnippet);
+	Node::TransferChildren(MacroNode.GetClause(MacroNode.GetChildCount() - 2)->CloneNode(), BodySnippet);
 
 	const TOutputHandle<FParsedSnippet> BodyHandle = Context.CreateHandle<FParsedSnippet>();
 	BodyHandle.Finalize(SplitSnippet(Context, BodySnippet));
@@ -175,7 +192,7 @@ void TestSemanticAssertQuery(IQueryContext& Context, TOutputHandle<FSnippetGlitc
 	ModuleHandle.Finalize(MoveTemp(Module));
 
 	FPackageSettings Settings;
-	Settings.Name = "InvalidPackage";
+	Settings.Name = uLang::CUTF8String("%sPackage", Prefix);
 	Settings.Settings._VersePath = VersePath;
 	Settings.Settings._VerseScope = VerseLegacy::EVerseScope::InternalAPI;
 	Settings.Settings._VerseVersion = ParseSettings.VerseVersion;
@@ -184,7 +201,7 @@ void TestSemanticAssertQuery(IQueryContext& Context, TOutputHandle<FSnippetGlitc
 
 	// The packages of the environment the body can use, in their units, then the body's
 	FDesugaredProject Project;
-	Project.Name = "InvalidProject";
+	Project.Name = uLang::CUTF8String("%sProject", Prefix);
 	FCompilationUnitPackage UnitPackage;
 	FPackageDialect Dialect;
 	for (const TQueryHandle<FCompilationUnit>& UnitHandle : Environment.Get()->CompilationUnits)
@@ -245,8 +262,31 @@ void TestSemanticAssertQuery(IQueryContext& Context, TOutputHandle<FSnippetGlitc
 	const TOutputHandle<FDesugaredProject> ProjectHandle = Context.CreateHandle<FDesugaredProject>();
 	ProjectHandle.Finalize(MoveTemp(Project));
 
-	const TQueryHandle<FModuleParts> Parent = Context.Execute(ModulePartsQuery, TQueryHandle<FDesugaredProject>(ProjectHandle), VersePath);
-	OutHandle.FinalizeForward(Context.Execute(SnippetGlitchesQuery, Desugared, TLazyQueryHandle<FModuleParts>(Parent)));
+	const TQueryHandle<FScope> BodyScope = Context.Execute(ScopeQuery, MakeSnippetScopeKey(ProjectHandle, PackageHandle, VersePath, Desugared));
+
+	OutHandle.Finalize(FTestAssertBody{ProjectHandle, Desugared, BodyScope});
+}
+
+void TestSemanticAssertQuery(IQueryContext& Context, TOutputHandle<FSnippetGlitches> OutHandle, SVstNodeRef MacroRef, TQueryHandle<FDesugaredProject> Environment, bool bDependsOnLibrary)
+{
+	const FTestAssertBody& Body = *Context.Execute(TestAssertBodyQuery, MacroRef, Environment, bDependsOnLibrary).Get();
+	OutHandle.FinalizeForward(Context.Execute(SnippetGlitchesQuery, Body.Snippet, TLazyQueryHandle<FScope>(Body.Scope)));
+}
+
+// The identifier dump of each top-level member of the body of the assert at MacroRef, and of each member of a `module{..}` in it
+static void AddBodyIdentifiers(IQueryContext& Context, FTestScriptResult& Result, const uLang::CUTF8String& MacroName, const VerseLegacy::Verse::Vst::Macro& MacroNode,
+	const SVstNodeRef& MacroRef, const TQueryHandle<FDesugaredProject>& Environment, bool bDependsOnLibrary)
+{
+	FTestBodyIdentifiers& Identifiers = Result.Bodies.AddDefaulted_GetRef();
+	Identifiers.Macro = MacroName;
+	Identifiers.Row = MacroNode.Whence().BeginRow();
+	Identifiers.Column = MacroNode.Whence().BeginColumn();
+
+	const FTestAssertBody& Body = *Context.Execute(TestAssertBodyQuery, MacroRef, Environment, bDependsOnLibrary).Get();
+	for (const TQueryHandle<FDefinition>& Declaration : GetDeclarationsWithBodies(Context, Context.Execute(SnippetDeclarationsQuery, Body.Snippet, TLazyQueryHandle<FScope>(Body.Scope))))
+	{
+		Identifiers.Lines.Append(Context.Execute(IdentifierDumpQuery, Body.Project, Declaration).Get()->Lines);
+	}
 }
 
 // The body has a macro the Legacy runner makes a package, module or snippet of
@@ -346,7 +386,7 @@ static FTestAssertResult& AddAssert(FTestScriptResult& Result, const uLang::CUTF
 	return Assert;
 }
 
-void TestScriptQuery(IQueryContext& Context, TOutputHandle<FTestScriptResult> OutHandle, uLang::CUTF8String Path, TLazyQueryHandle<FDesugaredProject> Environment)
+void TestScriptQuery(IQueryContext& Context, TOutputHandle<FTestScriptResult> OutHandle, uLang::CUTF8String Path, TLazyQueryHandle<FDesugaredProject> Environment, bool bIdentifiers)
 {
 	using namespace VerseLegacy::Verse::Vst;
 
@@ -489,6 +529,24 @@ void TestScriptQuery(IQueryContext& Context, TOutputHandle<FTestScriptResult> Ou
 				Codes.Sort();
 				Expected.Codes.Sort();
 				Assert.bPassed = Expected.bAny ? !Codes.IsEmpty() : Codes == Expected.Codes;
+
+				if (bIdentifiers)
+				{
+					AddBodyIdentifiers(Context, Result, MacroName, MacroNode, MacroRef, TQueryHandle<FDesugaredProject>(Environment), DependsOnLibrary(*MacroIdentifier));
+				}
+			}
+		}
+		else if (MacroName == "assert_valid" && bIdentifiers && !Environment.IsNullOrEmpty())
+		{
+			// TODO: run the assert. Its body is built for the identifier dump alone.
+			// TODO: an assert_valid with arguments, of which CurrentFNVersion changes what is available (ProcessAssertValid)
+			if (MacroNode.GetChildCount() == 2
+				&& MacroNode.GetClause(0)->GetTag<VerseLegacy::vsyntax::res_t>() == VerseLegacy::vsyntax::res_none
+				&& MacroNode.GetClause(0)->GetChildCount() != 0
+				&& !HasPackageMacro(*MacroNode.GetClause(0)))
+			{
+				const SVstNodeRef MacroRef{Member.Member, MemberVst.GetId(MacroNode)};
+				AddBodyIdentifiers(Context, Result, MacroName, MacroNode, MacroRef, TQueryHandle<FDesugaredProject>(Environment), DependsOnLibrary(*MacroIdentifier));
 			}
 		}
 	}

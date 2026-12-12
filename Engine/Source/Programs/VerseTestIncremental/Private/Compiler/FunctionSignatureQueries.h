@@ -73,9 +73,8 @@ struct FFunctionSignatureWords
 	uLang::CUTF8String ClosedClass;
 	uLang::CUTF8String ConstructorClass;
 
-	// `type`, `module`
+	// `type`
 	uLang::CUTF8String TypeMacro;
-	uLang::CUTF8String ModuleMacro;
 
 	// `class`, `struct`, `interface`
 	TArray<uLang::CUTF8String> ClassMacros;
@@ -90,7 +89,7 @@ struct FFunctionSignatureWords
 	TArray<uLang::CUTF8String> FieldOperatorPrefixes;
 	uLang::CUTF8String FieldOperatorSuffix;
 };
-NESS_REFLECT_STRUCT(, FFunctionSignatureWords, void, ClosedClass, ConstructorClass, TypeMacro, ModuleMacro, ClassMacros, UnnamedParameter, ImplicitOperators,
+NESS_REFLECT_STRUCT(, FFunctionSignatureWords, void, ClosedClass, ConstructorClass, TypeMacro, ClassMacros, UnnamedParameter, ImplicitOperators,
 	FieldOperatorPrefixes, FieldOperatorSuffix);
 
 // Adds the version and the data of AnalyzeFunctionSignature alone. A query that calls it registers with AddTypeExpressionAnalysis.
@@ -102,19 +101,23 @@ void AddFunctionSignatureAnalysis(FQueryRegistration& Registration);
 // As GetFunctionBodyMacroName of the legacy compiler: the name of the class of a parametric type, "c(t)"
 uLang::CUTF8String GetFunctionBodyMacroName(const uLang::CUTF8String& FunctionName, const TArray<FFunctionParam>& Params);
 
-void AnalyzeFunctionSignature(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FTypeExpressionScope& Scope, const VerseInc::CExprDefinition& Definition, const TQueryHandle<FDeclaration>& Declaration, FFunctionSignature& Result);
+void AnalyzeFunctionSignature(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FTypeExpressionScope& Scope, const VerseInc::CExprDefinition& Definition, const TQueryHandle<FDefinition>& Declaration, FFunctionSignature& Result);
+
+// What AnalyzeFunctionSignature knows of the function Definition defines in Scope when it has analyzed the parameters, as far
+// as it handles them: OutState, which is not moved afterwards. False if the function and its definitions are not made.
+bool MakeFunctionState(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FTypeExpressionScope& Scope, const VerseInc::CExprDefinition& Definition, FFunctionState& OutState);
 
 // As JoinImpl and MeetImpl of the legacy compiler, for what flows into a flow type, with their cases in their order. So far two types
 // that are one, `false` in a join, `void` and `any` in a meet, and the meet of two type types. Null if not handled.
-// Function: the scope the types are analyzed in, whose type variables with no known bound are not read.
+// Function: of the function the types are analyzed in, whose type variables with no known bound are not read.
 // TODO: every other case; they go with the relations between types
-TQueryHandle<FType> JoinImpl(FFunctionScope* Function, const TQueryHandle<FType>& Type1, const TQueryHandle<FType>& Type2);
-TQueryHandle<FType> MeetImpl(IQueryContext& Context, FFunctionScope* Function, const TQueryHandle<FType>& Type1, const TQueryHandle<FType>& Type2);
+TQueryHandle<FType> JoinImpl(FFunctionState* Function, const TQueryHandle<FType>& Type1, const TQueryHandle<FType>& Type2);
+TQueryHandle<FType> MeetImpl(IQueryContext& Context, FFunctionState* Function, const TQueryHandle<FType>& Type1, const TQueryHandle<FType>& Type2);
 
-// The signature of Definition, a function declaration of a module of Project.
+// The signature of Definition, a function declaration of a module of Project. A method of a class is not handled.
 // So far one with a return type: parameters with and without a name, named ones, tuples of them, ones that are functions,
 // explicit type parameters, the type variables of a `where`, an extension method, and its effects. And one with no return type
 // whose body is a class, struct or interface: a parametric type. The type variables of the function are handles this query makes.
 // The member is one handle, so the query runs again when the body changes. Its output changes with the body only of a parametric
 // type: a use of the function in what the body's analysis runs changes its return type (MayBeUsedInBody).
-void FunctionSignatureQuery(IQueryContext& Context, TOutputHandle<FFunctionSignature> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDeclaration> Definition);
+void FunctionSignatureQuery(IQueryContext& Context, TOutputHandle<FFunctionSignature> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Definition);

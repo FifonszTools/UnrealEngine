@@ -7,6 +7,7 @@
 #include "Compiler/GlitchRecord.h"
 #include "Compiler/ModuleQueries.h"
 #include "Compiler/ParseQueries.h"
+#include "Compiler/ScopeQueries.h"
 #include "NessCtti.h"
 #include "QueryEngine/QueryContext.h"
 
@@ -68,8 +69,8 @@ struct FSnippetGlitches
 };
 NESS_REFLECT_STRUCT(, FSnippetGlitches, void, Glitches);
 
-// Every glitch of Snippet, a snippet of the module Parent, which is not read. Each has its place in the text.
+// Every glitch of Snippet, whose scope is Scope, which is not read. Each has its place in the text.
 // It asks for the analysis of each top-level member and reads only its glitch list, not its result.
 // It opens the Vst only if a list has something.
 // So far of the members only the value of a data definition.
-void SnippetGlitchesQuery(IQueryContext& Context, TOutputHandle<FSnippetGlitches> OutHandle, TQueryHandle<FDesugaredSnippet> Snippet, TLazyQueryHandle<FModuleParts> Parent);
+void SnippetGlitchesQuery(IQueryContext& Context, TOutputHandle<FSnippetGlitches> OutHandle, TQueryHandle<FDesugaredSnippet> Snippet, TLazyQueryHandle<FScope> Scope);

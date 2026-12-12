@@ -3,11 +3,13 @@
 
 // Included by LegacyVerseTestScriptCmd.cpp while VERSE_TEST_SCRIPT_RUNTIME is 0: what stands in for the engine.
 
+#include "Compiler/Legacy/CompilerPasses/ApiLayerInjections.h"
 #include "Compiler/Legacy/CompilerPasses/IPostIrFilter.h"
 #include "Compiler/Legacy/HostServices/FileSystem.h"
 #include "Compiler/Legacy/Parser/ParserPass.h"
 #include "Compiler/Legacy/SemanticAnalyzer/IRGeneratorPass.h"
 #include "Compiler/Legacy/SourceProject/SourceFileProject.h"
+#include "Compiler/LegacyIdentifiers.h"
 #include "TestScript/TestScriptResult.h"
 
 #include "Containers/StringConv.h"
@@ -116,6 +118,14 @@ bool GParseOnly = false;
 // Gets what each assert of the script being run did, if set.
 FTestScriptResult* GScriptResult = nullptr;
 
+// The places of the identifier dump of the body of the assert being analyzed
+::TArray<FLegacySnippetIdentifiers> GBodyIdentifierPlaces;
+
+// The identifier dump of the body the last assert analyzed, until the assert is recorded
+::TArray<FIdentifierLine> GBodyIdentifiers;
+bool bGBodyHasErrors = false;
+bool bGHasBodyIdentifiers = false;
+
 bool IsParserAssertMacroName(const CUTF8String& MacroName)
 {
     return MacroName == "assert_valid_syntax" || MacroName == "assert_syntax_error" || MacroName == "assert_roundtrip";
@@ -142,6 +152,20 @@ void RecordAssert(const STextRange& AssertLocus,
         Assert.Glitches.Add(MakeGlitchRecord(*Glitch));
     }
     Assert.Printed = Printed;
+
+    // The body was analyzed just before, in AnalyzeAssertValidOrInvalid
+    const bool bHasBody = Assert.Macro == "assert_valid" || Assert.Macro == "assert_semantic_error";
+    if (bGHasBodyIdentifiers && bHasBody)
+    {
+        FTestBodyIdentifiers& Identifiers = GScriptResult->Bodies.AddDefaulted_GetRef();
+        Identifiers.Macro = Assert.Macro;
+        Identifiers.Row = Assert.Row;
+        Identifiers.Column = Assert.Column;
+        Identifiers.Lines = ::MoveTemp(GBodyIdentifiers);
+        Identifiers.bHasErrors = bGBodyHasErrors;
+    }
+    GBodyIdentifiers.Reset();
+    bGHasBodyIdentifiers = false;
 }
 
 } // namespace

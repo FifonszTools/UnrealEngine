@@ -4,7 +4,9 @@
 // VerseTestIncremental: a persistent console host for the Verse compiler front end.
 
 #include "Compiler/AccessLevelQueries.h"
+#include "Compiler/AvailableQueries.h"
 #include "Compiler/BuildQueries.h"
+#include "Compiler/BuiltInQueries.h"
 #include "Compiler/DataDefinitionQueries.h"
 #include "Compiler/DeclarationQueries.h"
 #include "Compiler/DefinitionTypeQueries.h"
@@ -13,12 +15,15 @@
 #include "Compiler/FunctionSignatureQueries.h"
 #include "Compiler/GlitchQueries.h"
 #include "Compiler/GlitchRecord.h"
+#include "Compiler/IdentifierQueries.h"
 #include "Compiler/LegacyBuild.h"
 #include "Compiler/LookupQueries.h"
 #include "Compiler/ParseQueries.h"
 #include "Compiler/ProjectQueries.h"
+#include "Compiler/ScopeQueries.h"
 #include "Compiler/TypeExpressionQueries.h"
 #include "Compiler/TypeQueries.h"
+#include "Compiler/TypeScopeQueries.h"
 #include "NessCtti.h"
 #include "QueryEngine/FileQueries.h"
 #include "QueryEngine/QueryArguments.h"
@@ -38,6 +43,7 @@
 #include "Containers/UnrealString.h"
 #include "CoreGlobals.h"
 #include "HAL/FileManager.h"
+#include "HAL/IConsoleManager.h"
 #include "HAL/PlatformMisc.h"
 #include "HAL/PlatformOutputDevices.h"
 #include "HAL/UnrealMemory.h"
@@ -139,11 +145,10 @@ static uLang::CUTF8String ToUtf8String(const FString& Text)
 class FSession
 {
 public:
-	explicit FSession(const FBuildSettings& InBuildSettings)
+	explicit FSession(VerseLegacy::EVerseDialect Dialect)
 		: FileSystem(uLang::TSRef<FQueryFileSystem>::New(uLang::TSRef<VerseLegacy::CFileSystem>::New()))
 		, QuerySession(*FileSystem)
-		, BuildHost{FileSystem, MakeBuildManager(), nullptr}
-		, BuildSettings(InBuildSettings)
+		, BuildHost{FileSystem, MakeBuildManager(), nullptr, Dialect}
 	{
 		check(GCurrentBuildHost == nullptr);
 		GCurrentBuildHost = &BuildHost;
@@ -238,8 +243,9 @@ public:
 		{
 			FString ResultsPath;
 			bool bSema = false;
+			bool bIdentifiers = false;
 			FString Path = Arguments;
-			while (Path.StartsWith(TEXT("-sema")) || Path.StartsWith(TEXT("-results=")))
+			while (Path.StartsWith(TEXT("-sema")) || Path.StartsWith(TEXT("-idents")) || Path.StartsWith(TEXT("-results=")))
 			{
 				int32 OptionEnd = 0;
 				while (OptionEnd < Path.Len() && !FChar::IsWhitespace(Path[OptionEnd]))
@@ -250,13 +256,17 @@ public:
 				{
 					ResultsPath = Path.Mid(9, OptionEnd - 9);
 				}
+				else if (Path.StartsWith(TEXT("-idents")))
+				{
+					bIdentifiers = true;
+				}
 				else
 				{
 					bSema = true;
 				}
 				Path = Path.Mid(OptionEnd).TrimStartAndEnd();
 			}
-			TestCompare(Path.TrimQuotes(), ResultsPath, bSema);
+			TestCompare(Path.TrimQuotes(), ResultsPath, bSema || bIdentifiers, bIdentifiers);
 		}
 		else if (Command == TEXT("files"))
 		{
@@ -265,6 +275,10 @@ public:
 		else if (Command == TEXT("stats"))
 		{
 			PrintStats();
+		}
+		else if (Command == TEXT("queries"))
+		{
+			PrintQueriesByName();
 		}
 		else
 		{
@@ -458,10 +472,10 @@ private:
 
 		UE_LOGF(LogVerseTestIncremental, Display, "Build %d", Builds.Num() + 1);
 
-		const FQueryCounters QueriesBefore = QuerySession.GetQueryCounters();
+		const FQueryCounters QueriesBefore = StartCountingQueries();
 		const FFileSystemCounters FileSystemBefore = FileSystem->GetCounters();
 		BeginQuerySession();
-		const TQueryHandle<FBuildRecord> Handle = QuerySession.RequestQuery(&BuildQuery, ProjectFilePath, BuildSettings);
+		const TQueryHandle<FBuildRecord> Handle = QuerySession.RequestQuery(&BuildQuery, ProjectFilePath);
 		QuerySession.Execute(Handle);
 
 		FBuildCommand Build;
@@ -485,11 +499,10 @@ private:
 			return;
 		}
 
-		const FQueryCounters QueriesBefore = QuerySession.GetQueryCounters();
+		const FQueryCounters QueriesBefore = StartCountingQueries();
 		const FFileSystemCounters FileSystemBefore = FileSystem->GetCounters();
 		BeginQuerySession();
-		const FBuildSettings& Settings = BuildSettings;
-		const TQueryHandle<FBuildRecord> Handle = QuerySession.RequestQuery(&FSession::DesugarReportQuery, ProjectFilePath, Settings);
+		const TQueryHandle<FBuildRecord> Handle = QuerySession.RequestQuery(&FSession::DesugarReportQuery, ProjectFilePath);
 		QuerySession.Execute(Handle);
 
 		const FBuildRecord& Record = *Handle.Get();
@@ -502,10 +515,9 @@ private:
 		UE_LOGF(LogVerseTestIncremental, Display, "  Handle identity %ls", *LexToString(Handle.Identity));
 
 		// The same request the report query made, so nothing runs. After the counters, which it would add to.
-		const FVstFilterSettings FilterSettings{Settings.bTargetVerseVM, Settings.bUObjectLeniency, Settings.bQualifyIdentifiers};
-		const TQueryHandle<FDesugaredProject> ProjectHandle = QuerySession.RequestQuery(&DesugarProjectQuery, ProjectFilePath, Settings.UploadedAtFNVersion, Settings.Dialect, FilterSettings);
+		const TQueryHandle<FDesugaredProject> ProjectHandle = QuerySession.RequestQuery(&DesugarProjectQuery, ProjectFilePath);
 		QuerySession.Execute(ProjectHandle);
-		PrintDesugaredProject(*ProjectHandle.Get());
+		PrintDesugaredProject(*ProjectHandle.Get(), MakeBuildSettings().UploadedAtFNVersion);
 	}
 
 	// Semantic analysis through the queries, of one package: what each snippet declares, the type of each data definition
@@ -519,13 +531,15 @@ private:
 		}
 
 		SemaFacts.Reset();
+		SemaIdentifiers.Reset();
 		TypedDataDefinitions.Reset();
+		SemaModulePaths.Reset();
+		SemaPartsPaths.Reset();
 
-		const FQueryCounters QueriesBefore = QuerySession.GetQueryCounters();
+		const FQueryCounters QueriesBefore = StartCountingQueries();
 		const FFileSystemCounters FileSystemBefore = FileSystem->GetCounters();
 		BeginQuerySession();
-		const FVstFilterSettings FilterSettings{BuildSettings.bTargetVerseVM, BuildSettings.bUObjectLeniency, BuildSettings.bQualifyIdentifiers};
-		const TQueryHandle<FDesugaredProject> ProjectHandle = QuerySession.RequestQuery(&DesugarProjectQuery, ProjectFilePath, BuildSettings.UploadedAtFNVersion, BuildSettings.Dialect, FilterSettings);
+		const TQueryHandle<FDesugaredProject> ProjectHandle = QuerySession.RequestQuery(&DesugarProjectQuery, ProjectFilePath);
 
 		TArray<TQueryHandle<FDesugaredPackage>> Packages;
 		for (const TQueryHandle<FCompilationUnit>& Unit : ProjectHandle.Get()->CompilationUnits)
@@ -548,15 +562,8 @@ private:
 			return;
 		}
 
-		const uLang::CUTF8String& RootPath = Package->Get()->Settings.Get()->Settings._VersePath;
-		if (Package->Get()->RootModule.IsNullOrEmpty())
-		{
-			PrintSnippetDeclarations(ProjectHandle, Package->Get()->Digest, QuerySession.RequestQuery(&ModulePartsQuery, ProjectHandle, RootPath));
-		}
-		else
-		{
-			PrintModuleDeclarations(ProjectHandle, RootPath, Package->Get()->RootModule);
-		}
+		PrintModuleDeclarations(ProjectHandle, *Package, Package->Get()->Settings.Get()->Settings._VersePath, Package->Get()->RootModule);
+		PrintBuiltInModules(ProjectHandle, *Package);
 		PrintFileSystemCounters(FileSystem->GetCounters() - FileSystemBefore);
 		PrintQueryCounters(QuerySession.GetQueryCounters() - QueriesBefore);
 	}
@@ -649,24 +656,152 @@ private:
 		OutFacts.Add(Structure.MoveToString());
 	}
 
-	// The package's snippets of the module at Path, then the members of the whole module, then the same for its submodules
-	void PrintModuleDeclarations(const TQueryHandle<FDesugaredProject>& ProjectHandle, const uLang::CUTF8String& Path, const TQueryHandle<FDesugaredModule>& ModuleHandle)
+	// The scope of a snippet of the package's part of the module at Path
+	TQueryHandle<FScope> RequestSnippetScope(const TQueryHandle<FDesugaredProject>& ProjectHandle, const TQueryHandle<FDesugaredPackage>& PackageHandle, const uLang::CUTF8String& Path, const TQueryHandle<FDesugaredSnippet>& SnippetHandle)
 	{
+		return QuerySession.RequestQuery(&ScopeQuery, MakeSnippetScopeKey(ProjectHandle, PackageHandle, Path, SnippetHandle));
+	}
+
+	// The lines of a built-in definition under its name, and the facts `semacompare` has the Legacy compiler's side of
+	void PrintBuiltInMember(const FModuleMember& Member)
+	{
+		const FBuiltInDefinition& BuiltIn = *Member.BuiltIn.Get();
+		// As the Legacy side of `semacompare` has it: "function x3"
+		const uLang::CUTF8String KindAndCount = BuiltIn.NumDefinitions > 1 ? uLang::CUTF8String("%s x%d", ToString(BuiltIn.Kind), BuiltIn.NumDefinitions) : uLang::CUTF8String(ToString(BuiltIn.Kind));
+		UE_LOGF(LogVerseTestIncremental, Display, "      %ls  member %s  built-in %s", *LexToString(Member.BuiltIn.GetContentHash()).Left(8), GetQualifiedName(BuiltIn).AsCString(), KindAndCount.AsCString());
+		if (!BuiltIn.AliasType.IsNullOrEmpty())
+		{
+			const TQueryHandle<FType> TypeHandle = BuiltIn.AliasType;
+			UE_LOGF(LogVerseTestIncremental, Display, "        %ls  type %s", *LexToString(TypeHandle.GetContentHash()).Left(8), TypeText(TypeHandle).AsCString());
+		}
+
+		// The facts `semacompare` has the Legacy compiler's side of
+		FSemaFact Place;
+		Place.Path = BuiltIn.ModulePath;
+		const uLang::CUTF8String QualifiedName = GetQualifiedName(BuiltIn);
+		AddSemaFact(Place, uLang::CUTF8String("built-in %s  %s", QualifiedName.AsCString(), KindAndCount.AsCString()));
+		if (!BuiltIn.AliasType.IsNullOrEmpty())
+		{
+			AddSemaFact(Place, uLang::CUTF8String("built-in %s  type %s", QualifiedName.AsCString(), TypeText(BuiltIn.AliasType).AsCString()));
+			AddSemaFact(Place, uLang::CUTF8String("built-in %s  type structure %s", QualifiedName.AsCString(), DumpType(BuiltIn.AliasType).AsCString()));
+		}
+
+		// What else the entry has, each line as the Legacy side writes it
+		TArray<uLang::CUTF8String> Details;
+		if (BuiltIn.Kind != EDefinitionKind::Function)
+		{
+			Details.Add(uLang::CUTF8String("access %s", ToString(BuiltIn.DefinitionAccess)));
+		}
+		if (BuiltIn.Attributes.Num() > 0)
+		{
+			Details.Add(uLang::CUTF8String("attributes %s", ListBuiltInAttributes(BuiltIn.Attributes).AsCString()));
+		}
+		if (!BuiltIn.Type.IsNullOrEmpty())
+		{
+			Details.Add(uLang::CUTF8String("type %s", TypeText(BuiltIn.Type).AsCString()));
+			Details.Add(uLang::CUTF8String("type structure %s  negative %s", DumpType(BuiltIn.Type).AsCString(), DumpType(BuiltIn.NegativeType).AsCString()));
+		}
+		if (!BuiltIn.Super.IsNullOrEmpty())
+		{
+			Details.Add(uLang::CUTF8String("super %s", BuiltIn.Super.Get()->Name.AsCString()));
+		}
+		for (const TQueryHandle<FBuiltInDefinition>& DataMemberHandle : BuiltIn.Members)
+		{
+			const FBuiltInDefinition& DataMember = *DataMemberHandle.Get();
+			Details.Add(uLang::CUTF8String("member %s:%s%s", DataMember.Name.AsCString(), TypeText(DataMember.Type).AsCString(), DataMember.bHasDefault ? "  has default" : ""));
+			Details.Add(uLang::CUTF8String("member %s  type structure %s  negative %s", DataMember.Name.AsCString(), DumpType(DataMember.Type).AsCString(), DumpType(DataMember.NegativeType).AsCString()));
+		}
+		for (const TQueryHandle<FBuiltInDefinition>& FunctionHandle : BuiltIn.Functions)
+		{
+			ListBuiltInFunctionFacts(*FunctionHandle.Get(), Details);
+		}
+		for (const uLang::CUTF8String& Detail : Details)
+		{
+			UE_LOGF(LogVerseTestIncremental, Display, "        %s", Detail.AsCString());
+			AddSemaFact(Place, uLang::CUTF8String("built-in %s  %s", QualifiedName.AsCString(), Detail.AsCString()));
+		}
+	}
+
+	// The parts of a module, once for each module, in their order: the package of each, and of the part of a `module{..}`
+	// definition where the macro is. As the Legacy side of `semacompare` has it (ListModulePartsFacts).
+	void PrintModuleParts(const TQueryHandle<FModuleParts>& PartsHandle, const char* Indent)
+	{
+		const FModuleParts& Parts = *PartsHandle.Get();
+		if (SemaPartsPaths.Contains(Parts.Path))
+		{
+			return;
+		}
+		SemaPartsPaths.Add(Parts.Path);
+
+		uLang::CUTF8StringBuilder Text;
+		Text.Append("module parts: ");
+		for (const FModulePart& Part : Parts.Parts)
+		{
+			if (&Part != &Parts.Parts[0])
+			{
+				Text.Append(", ");
+			}
+
+			// The built-in part is of the Legacy compiler's own package
+			Text.Append(Part.Package.Identity.IsZero() ? "$BuiltIn" : GetPackageName(Part.Package));
+			if (!Part.Definition.Identity.IsZero())
+			{
+				const VerseInc::CExprDefinition& Definition = static_cast<const VerseInc::CExprDefinition&>(*Part.Definition.Get()->Node.Get());
+				if (const VerseLegacy::Verse::Vst::Node* VstNode = Definition.Value()->GetMappedVstNode().Get())
+				{
+					Text.AppendFormat(" module{}@%s:%d:%d", GetSnippetFileName(VstNode->GetSnippetPath()).AsCString(), VstNode->Whence().BeginRow() + 1, VstNode->Whence().BeginColumn() + 1);
+				}
+			}
+		}
+
+		FSemaFact Place;
+		Place.Path = Parts.Path;
+		UE_LOGF(LogVerseTestIncremental, Display, "%s%ls  %s", Indent, *LexToString(PartsHandle.GetContentHash()).Left(8), Text.AsCString());
+		AddSemaFact(Place, Text.MoveToString());
+
+		// Who can access the module, through the definition a lookup gives of it. Copied: a request can run queries.
+		const TQueryHandle<FDesugaredProject> ProjectHandle = Parts.Project;
+		const uLang::CUTF8String Path = Parts.Path;
+		const TQueryHandle<FDefinitionAccessLevel> AccessHandle = QuerySession.RequestQuery(&DefinitionAccessLevelQuery, ProjectHandle, QuerySession.RequestQuery(&ModuleDefinitionQuery, ProjectHandle, Path));
+		const uLang::CUTF8String AccessText = uLang::CUTF8String("module %s", GetAccessLevelText(*AccessHandle.Get()).AsCString());
+		UE_LOGF(LogVerseTestIncremental, Display, "%s%ls  %s", Indent, *LexToString(AccessHandle.GetContentHash()).Left(8), AccessText.AsCString());
+		AddSemaFact(Place, AccessText);
+	}
+
+	// The package's snippets of the module at Path, then the members of the whole module, then the same for its submodules
+	void PrintModuleDeclarations(const TQueryHandle<FDesugaredProject>& ProjectHandle, const TQueryHandle<FDesugaredPackage>& PackageHandle, const uLang::CUTF8String& Path, const TQueryHandle<FDesugaredModule>& ModuleHandle)
+	{
+		// Each name through its own query, as a lookup reads it. The names are copied: a request can run queries.
+		TArray<uLang::CUTF8String> Names;
 		const TQueryHandle<FModuleParts> PartsHandle = QuerySession.RequestQuery(&ModulePartsQuery, ProjectHandle, Path);
-		const TQueryHandle<FModuleMembers> MembersHandle = QuerySession.RequestQuery(&ModuleMembersQuery, PartsHandle);
-		UE_LOGF(LogVerseTestIncremental, Display, "  %ls  module %s, %d parts", *LexToString(MembersHandle.GetContentHash()).Left(8), Path.AsCString(), PartsHandle.Get()->Parts.Num());
+		const bool bHasPart = PartsHandle.Get()->Parts.ContainsByPredicate([&PackageHandle, &ModuleHandle](const FModulePart& Part) { return Part.Package == PackageHandle && Part.Module == ModuleHandle; });
+		if (!bHasPart && !HasCompatConstraintRoot(*PackageHandle.Get()))
+		{
+			// A directory that is an error (AnalyzeFileModule): nothing in it is analyzed
+			UE_LOGF(LogVerseTestIncremental, Display, "  module %s: the directory of package %s gives it no part", Path.AsCString(), GetPackageName(PackageHandle));
+			return;
+		}
+		if (HasCompatConstraintRoot(*PackageHandle.Get()))
+		{
+			// Not the program's module at the path, whose names are not this one's
+			UE_LOGF(LogVerseTestIncremental, Display, "  module %s under a compat constraint root: not handled", Path.AsCString());
+		}
+		else
+		{
+			const TQueryHandle<FModuleMembers> MembersHandle = QuerySession.RequestQuery(&ModuleMembersQuery, PartsHandle);
+			UE_LOGF(LogVerseTestIncremental, Display, "  %ls  module %s, %d parts", *LexToString(MembersHandle.GetContentHash()).Left(8), Path.AsCString(), PartsHandle.Get()->Parts.Num());
+			PrintModuleParts(PartsHandle, "    ");
+			for (const FModuleMember& Member : MembersHandle.Get()->Members)
+			{
+				Names.Add(Member.Name);
+			}
+			SemaModulePaths.Add(Path);
+		}
 
 		const FDesugaredModule* Module = ModuleHandle.Get();
 		for (const TQueryHandle<FDesugaredSnippet>& SnippetHandle : Module->Snippets)
 		{
-			PrintSnippetDeclarations(ProjectHandle, SnippetHandle, PartsHandle);
-		}
-
-		// Each name through its own query, as a lookup reads it. The names are copied: a request can run queries.
-		TArray<uLang::CUTF8String> Names;
-		for (const FModuleMember& Member : MembersHandle.Get()->Members)
-		{
-			Names.Add(Member.Name);
+			PrintSnippetDeclarations(ProjectHandle, SnippetHandle, RequestSnippetScope(ProjectHandle, PackageHandle, Path, SnippetHandle));
 		}
 
 		for (const uLang::CUTF8String& Name : Names)
@@ -675,9 +810,9 @@ private:
 			const FModuleMember& Member = *MemberHandle.Get();
 			UE_LOGF(LogVerseTestIncremental, Display, "    %ls  name %s", *LexToString(MemberHandle.GetContentHash()).Left(8), Member.Name.AsCString());
 
-			for (const TQueryHandle<FDeclaration>& DeclarationHandle : Member.Declarations)
+			for (const TQueryHandle<FDefinition>& DeclarationHandle : Member.Declarations)
 			{
-				const FDeclaration& Declaration = *DeclarationHandle.Get();
+				const FDefinition& Declaration = *DeclarationHandle.Get();
 				UE_LOGF(LogVerseTestIncremental, Display, "      member %s  %s", GetQualifiedName(Declaration).AsCString(), ToString(Declaration.Kind));
 			}
 			if (Member.bSubmodule)
@@ -686,71 +821,52 @@ private:
 			}
 			if (!Member.BuiltIn.IsNullOrEmpty())
 			{
-				const FBuiltInDefinition& BuiltIn = *Member.BuiltIn.Get();
-				// As the Legacy side of `semacompare` has it: "function x3"
-				const uLang::CUTF8String KindAndCount = BuiltIn.NumDefinitions > 1 ? uLang::CUTF8String("%s x%d", ToString(BuiltIn.Kind), BuiltIn.NumDefinitions) : uLang::CUTF8String(ToString(BuiltIn.Kind));
-				UE_LOGF(LogVerseTestIncremental, Display, "      %ls  member %s  built-in %s", *LexToString(Member.BuiltIn.GetContentHash()).Left(8), GetQualifiedName(BuiltIn).AsCString(), KindAndCount.AsCString());
-				if (!BuiltIn.AliasType.IsNullOrEmpty())
-				{
-					const TQueryHandle<FType> TypeHandle = BuiltIn.AliasType;
-					UE_LOGF(LogVerseTestIncremental, Display, "        %ls  type %s", *LexToString(TypeHandle.GetContentHash()).Left(8), TypeText(TypeHandle).AsCString());
-				}
-
-				// The facts `semacompare` has the Legacy compiler's side of
-				FSemaFact Place;
-				Place.Path = BuiltIn.ModulePath;
-				const uLang::CUTF8String QualifiedName = GetQualifiedName(BuiltIn);
-				AddSemaFact(Place, uLang::CUTF8String("built-in %s  %s", QualifiedName.AsCString(), KindAndCount.AsCString()));
-				if (!BuiltIn.AliasType.IsNullOrEmpty())
-				{
-					AddSemaFact(Place, uLang::CUTF8String("built-in %s  type %s", QualifiedName.AsCString(), TypeText(BuiltIn.AliasType).AsCString()));
-					AddSemaFact(Place, uLang::CUTF8String("built-in %s  type structure %s", QualifiedName.AsCString(), DumpType(BuiltIn.AliasType).AsCString()));
-				}
-
-				// What else the entry has, each line as the Legacy side writes it
-				TArray<uLang::CUTF8String> Details;
-				if (BuiltIn.Kind != EDefinitionKind::Function)
-				{
-					Details.Add(uLang::CUTF8String("access %s", ToString(BuiltIn.DefinitionAccess)));
-				}
-				if (BuiltIn.Attributes.Num() > 0)
-				{
-					Details.Add(uLang::CUTF8String("attributes %s", ListBuiltInAttributes(BuiltIn.Attributes).AsCString()));
-				}
-				if (!BuiltIn.Type.IsNullOrEmpty())
-				{
-					Details.Add(uLang::CUTF8String("type %s", TypeText(BuiltIn.Type).AsCString()));
-					Details.Add(uLang::CUTF8String("type structure %s  negative %s", DumpType(BuiltIn.Type).AsCString(), DumpType(BuiltIn.NegativeType).AsCString()));
-				}
-				if (!BuiltIn.Super.IsNullOrEmpty())
-				{
-					Details.Add(uLang::CUTF8String("super %s", BuiltIn.Super.Get()->Name.AsCString()));
-				}
-				for (const TQueryHandle<FBuiltInDefinition>& DataMemberHandle : BuiltIn.Members)
-				{
-					const FBuiltInDefinition& DataMember = *DataMemberHandle.Get();
-					Details.Add(uLang::CUTF8String("member %s:%s%s", DataMember.Name.AsCString(), TypeText(DataMember.Type).AsCString(), DataMember.bHasDefault ? "  has default" : ""));
-					Details.Add(uLang::CUTF8String("member %s  type structure %s  negative %s", DataMember.Name.AsCString(), DumpType(DataMember.Type).AsCString(), DumpType(DataMember.NegativeType).AsCString()));
-				}
-				for (const TQueryHandle<FBuiltInDefinition>& FunctionHandle : BuiltIn.Functions)
-				{
-					ListBuiltInFunctionFacts(*FunctionHandle.Get(), Details);
-				}
-				for (const uLang::CUTF8String& Detail : Details)
-				{
-					UE_LOGF(LogVerseTestIncremental, Display, "        %s", Detail.AsCString());
-					AddSemaFact(Place, uLang::CUTF8String("built-in %s  %s", QualifiedName.AsCString(), Detail.AsCString()));
-				}
+				PrintBuiltInMember(Member);
 			}
 		}
 
 		for (const TQueryHandle<FDesugaredModule>& Submodule : Module->Submodules)
 		{
-			PrintModuleDeclarations(ProjectHandle, uLang::CUTF8String("%s/%s", Path.AsCString(), Submodule.Get()->Name.AsCString()), Submodule);
+			PrintModuleDeclarations(ProjectHandle, PackageHandle, uLang::CUTF8String("%s/%s", Path.AsCString(), Submodule.Get()->Name.AsCString()), Submodule);
 		}
 	}
 
-	// The plain identifiers of a data definition that analysis looks up from the module: its attributes and its type
+	// The built-in definitions of each module the package has a part of and no directory of: the part of a `module{..}`
+	// definition. With those under a directory's names, they are of every module the package has a part of, as the Legacy
+	// side lists them (ListBuiltInFacts).
+	void PrintBuiltInModules(const TQueryHandle<FDesugaredProject>& ProjectHandle, const TQueryHandle<FDesugaredPackage>& PackageHandle)
+	{
+		const FBuiltInModule BuiltInModule = MakeBuiltInModule();
+		for (const uLang::CUTF8String& Path : {BuiltInModule.Path, BuiltInModule.NativePath})
+		{
+			const TQueryHandle<FModuleParts> PartsHandle = QuerySession.RequestQuery(&ModulePartsQuery, ProjectHandle, Path);
+			const bool bHasPart = PartsHandle.Get()->Parts.ContainsByPredicate([&PackageHandle](const FModulePart& Part) { return Part.Package == PackageHandle; });
+			if (!bHasPart || SemaModulePaths.Contains(Path))
+			{
+				continue;
+			}
+
+			// The names are copied: a request can run queries
+			TArray<uLang::CUTF8String> Names;
+			const TQueryHandle<FModuleMembers> MembersHandle = QuerySession.RequestQuery(&ModuleMembersQuery, PartsHandle);
+			UE_LOGF(LogVerseTestIncremental, Display, "  %ls  module %s, %d parts: its built-in definitions", *LexToString(MembersHandle.GetContentHash()).Left(8), Path.AsCString(), PartsHandle.Get()->Parts.Num());
+			for (const FModuleMember& Member : MembersHandle.Get()->Members)
+			{
+				if (!Member.BuiltIn.IsNullOrEmpty())
+				{
+					Names.Add(Member.Name);
+				}
+			}
+			for (const uLang::CUTF8String& Name : Names)
+			{
+				const TQueryHandle<FModuleMember> MemberHandle = QuerySession.RequestQuery(&ModuleMemberQuery, PartsHandle, Name);
+				UE_LOGF(LogVerseTestIncremental, Display, "    %ls  name %s", *LexToString(MemberHandle.GetContentHash()).Left(8), Name.AsCString());
+				PrintBuiltInMember(*MemberHandle.Get());
+			}
+		}
+	}
+
+	// The plain identifiers of a data definition that analysis looks up from its scope: its attributes and its type
 	static void GetLookedUpNames(const VerseInc::CExpressionBase& Member, TArray<uLang::CUTF8String>& OutNames)
 	{
 		const auto AddIdentifier = [&OutNames](const VerseInc::CExpressionBase* Expression)
@@ -848,8 +964,152 @@ private:
 		return A.Text < B.Text;
 	}
 
+	// A line of the identifier dump, of either side
+	struct FPlacedIdentifier
+	{
+		uLang::CUTF8String Path;
+		FIdentifierLine Line;
+	};
+
+	// How the identifier lines of the two sides compare
+	struct FIdentifierTotals
+	{
+		int32 NumSame = 0;
+		int32 NumDifferent = 0;
+		int32 NumLegacyOnly = 0;
+		int32 NumQueriesOnly = 0;
+
+		// The lines the queries do not handle, by reason
+		int32 NumNotHandled = 0;
+		TArray<TPair<uLang::CUTF8String, int32>> NotHandled;
+
+		void AddNotHandled(const uLang::CUTF8String& Reason)
+		{
+			++NumNotHandled;
+			TPair<uLang::CUTF8String, int32>* Count = NotHandled.FindByPredicate([&Reason](const TPair<uLang::CUTF8String, int32>& Other) { return Other.Key == Reason; });
+			if (Count == nullptr)
+			{
+				Count = &NotHandled.Emplace_GetRef(Reason, 0);
+			}
+			++Count->Value;
+		}
+
+		// "12 same, 0 different, 3 not handled (qualifier 1, super type 2), 0 legacy only, 0 queries only"
+		uLang::CUTF8String ToText() const
+		{
+			TArray<TPair<uLang::CUTF8String, int32>> Reasons = NotHandled;
+			Reasons.Sort([](const TPair<uLang::CUTF8String, int32>& A, const TPair<uLang::CUTF8String, int32>& B) { return A.Key < B.Key; });
+
+			uLang::CUTF8StringBuilder Text;
+			Text.AppendFormat("%d same, %d different, %d not handled", NumSame, NumDifferent, NumNotHandled);
+			const char* Separator = " (";
+			for (const TPair<uLang::CUTF8String, int32>& Reason : Reasons)
+			{
+				Text.AppendFormat("%s%s %d", Separator, Reason.Key.AsCString(), Reason.Value);
+				Separator = ", ";
+			}
+			Text.Append(Reasons.IsEmpty() ? "" : ")");
+			Text.AppendFormat(", %d legacy only, %d queries only", NumLegacyOnly, NumQueriesOnly);
+			return Text.MoveToString();
+		}
+	};
+
+	static bool IsIdentifierBefore(const FPlacedIdentifier& A, const FPlacedIdentifier& B)
+	{
+		if (A.Path != B.Path)
+		{
+			return A.Path < B.Path;
+		}
+		if (A.Line.Row != B.Line.Row)
+		{
+			return A.Line.Row < B.Line.Row;
+		}
+		return A.Line.Column < B.Line.Column;
+	}
+
+	// The identifier lines of the two sides joined by where they are, each given to Print with what it is: `same`, `different`,
+	// `not handled`, `legacy only` or `queries only`, and with what it resolves to on each side, empty of a side with no line.
+	static void CompareIdentifiers(TArray<FPlacedIdentifier>& Legacy, TArray<FPlacedIdentifier>& Queries, bool bLegacyHasErrors, FIdentifierTotals& Totals,
+		TFunctionRef<void(const char* Outcome, const FPlacedIdentifier& Identifier, const uLang::CUTF8String& LegacyResolution, const uLang::CUTF8String& QueriesResolution)> Print)
+	{
+		Legacy.StableSort(&IsIdentifierBefore);
+		Queries.StableSort(&IsIdentifierBefore);
+
+		int32 LegacyIndex = 0;
+		int32 QueriesIndex = 0;
+		while (LegacyIndex < Legacy.Num() || QueriesIndex < Queries.Num())
+		{
+			const bool bHasLegacy = LegacyIndex < Legacy.Num();
+			const bool bHasQueries = QueriesIndex < Queries.Num();
+			if (bHasLegacy && (!bHasQueries || IsIdentifierBefore(Legacy[LegacyIndex], Queries[QueriesIndex])))
+			{
+				++Totals.NumLegacyOnly;
+				Print("legacy only", Legacy[LegacyIndex], Legacy[LegacyIndex].Line.Resolution, uLang::CUTF8String());
+				++LegacyIndex;
+				continue;
+			}
+			if (bHasQueries && (!bHasLegacy || IsIdentifierBefore(Queries[QueriesIndex], Legacy[LegacyIndex])))
+			{
+				const FIdentifierLine& QueriesLine = Queries[QueriesIndex].Line;
+				if (QueriesLine.bMayBeNoUse)
+				{
+					// A word that is no use of a name to the legacy compiler, which the queries do not know: not handled
+					Totals.AddNotHandled(GetNotHandledReason(QueriesLine));
+					Print("not handled", Queries[QueriesIndex], uLang::CUTF8String(), GetResolutionText(QueriesLine));
+				}
+				else
+				{
+					++Totals.NumQueriesOnly;
+					Print("queries only", Queries[QueriesIndex], uLang::CUTF8String(), GetResolutionText(QueriesLine));
+				}
+				++QueriesIndex;
+				continue;
+			}
+
+			const FIdentifierLine& LegacyLine = Legacy[LegacyIndex].Line;
+			const FIdentifierLine& QueriesLine = Queries[QueriesIndex].Line;
+			const uLang::CUTF8String Reason = GetNotHandledReason(QueriesLine);
+			const char* Outcome = "different";
+			if (LegacyLine.Text != QueriesLine.Text)
+			{
+				++Totals.NumDifferent;
+			}
+			else if (Reason.IsFilled())
+			{
+				Totals.AddNotHandled(Reason);
+				Outcome = "not handled";
+			}
+			else if (IsSameResolution(QueriesLine, LegacyLine.Resolution, bLegacyHasErrors))
+			{
+				++Totals.NumSame;
+				Outcome = "same";
+			}
+			else
+			{
+				++Totals.NumDifferent;
+			}
+			Print(Outcome, Legacy[LegacyIndex], LegacyLine.Resolution, GetResolutionText(QueriesLine));
+			++LegacyIndex;
+			++QueriesIndex;
+		}
+	}
+
+	// "ident int -> type alias (/Verse.org/Verse:)int", with what the queries have where that is something else
+	static uLang::CUTF8String DescribeIdentifier(const FPlacedIdentifier& Identifier, const uLang::CUTF8String& LegacyResolution, const uLang::CUTF8String& QueriesResolution)
+	{
+		if (LegacyResolution.IsEmpty() || LegacyResolution == QueriesResolution)
+		{
+			return uLang::CUTF8String("ident %s -> %s", Identifier.Line.Text.AsCString(), QueriesResolution.AsCString());
+		}
+		if (QueriesResolution.IsEmpty())
+		{
+			return uLang::CUTF8String("ident %s -> %s", Identifier.Line.Text.AsCString(), LegacyResolution.AsCString());
+		}
+		return uLang::CUTF8String("ident %s -> %s  queries: %s", Identifier.Line.Text.AsCString(), LegacyResolution.AsCString(), QueriesResolution.AsCString());
+	}
+
 	// `sema` of one package, then each fact of its data definitions and of the built-in definitions of its modules
-	// next to the Legacy compiler's of the last `legacybuild`
+	// next to the Legacy compiler's of the last `legacybuild`, then each line of its identifier dump next to Legacy's
 	void SemaCompare(const FString& PackageName)
 	{
 		if (!LegacyBuild.HasProgram())
@@ -919,70 +1179,112 @@ private:
 				++SemaIndex;
 			}
 		}
+
+		// The identifier dump, which is tallied apart from the other facts
+		TArray<FLegacySnippetIdentifiers> LegacySnippets;
+		LegacyBuild.ListIdentifiers(ToUtf8String(PackageName), LegacySnippets);
+		TArray<FPlacedIdentifier> LegacyIdentifiers;
+		for (const FLegacySnippetIdentifiers& Snippet : LegacySnippets)
+		{
+			for (const FIdentifierLine& Line : Snippet.Lines)
+			{
+				LegacyIdentifiers.Add(FPlacedIdentifier{Snippet.Path, Line});
+			}
+		}
+
+		UE_LOGF(LogVerseTestIncremental, Display, "  Identifiers, compared with the Legacy compiler:");
+		Path = nullptr;
+		FIdentifierTotals Identifiers;
+		CompareIdentifiers(LegacyIdentifiers, SemaIdentifiers, LegacyBuild.HasErrors(), Identifiers,
+			[&Path](const char* Outcome, const FPlacedIdentifier& Identifier, const uLang::CUTF8String& LegacyResolution, const uLang::CUTF8String& QueriesResolution)
+		{
+			if (Path == nullptr || *Path != Identifier.Path)
+			{
+				Path = &Identifier.Path;
+				UE_LOGF(LogVerseTestIncremental, Display, "    %s", Identifier.Path.AsCString());
+			}
+			UE_LOGF(LogVerseTestIncremental, Display, "      %-12s  %d:%d  %s", Outcome, Identifier.Line.Row, Identifier.Line.Column, DescribeIdentifier(Identifier, LegacyResolution, QueriesResolution).AsCString());
+		});
+
 		UE_LOGF(LogVerseTestIncremental, Display, "  %d of %d Legacy facts are the same, %d are only from the queries", NumSame, LegacyFacts.Num(), NumQueriesOnly);
+		UE_LOGF(LogVerseTestIncremental, Display, "  idents: %s", Identifiers.ToText().AsCString());
 	}
 
-	// One line per candidate of the name looked up from the module, each with the content hash of the lookup
-	void PrintLookup(const TQueryHandle<FDesugaredProject>& ProjectHandle, const TQueryHandle<FModuleParts>& ModuleHandle, const uLang::CUTF8String& Name)
+	// What the definition is, as a line of a lookup shows it
+	static uLang::CUTF8String DescribeDefinition(const TQueryHandle<FDefinition>& Handle)
 	{
-		const TQueryHandle<FNameLookup> LookupHandle = QuerySession.RequestQuery(&LookupNameQuery, ProjectHandle, ModuleHandle, Name);
+		const FDefinition& Definition = *Handle.Get();
+		if (IsBuiltIn(Definition))
+		{
+			return uLang::CUTF8String("%s  built-in %s", GetQualifiedName(Definition).AsCString(), ToString(Definition.BuiltIn.Get()->Kind));
+		}
+		if (IsModule(Definition))
+		{
+			return uLang::CUTF8String("module %s", Definition.Module.Get()->Path.AsCString());
+		}
+		return uLang::CUTF8String("%s  %s", GetQualifiedName(Definition).AsCString(), ToString(Definition.Kind));
+	}
+
+	// One line per definition the name has from the scope, each with the content hash of the lookup
+	void PrintLookup(const TQueryHandle<FScope>& ScopeHandle, const uLang::CUTF8String& Name)
+	{
+		const EIdentifierLookupKind LookupKind = GetScopeLookupKind(ScopeHandle);
+		if (LookupKind != EIdentifierLookupKind::Scope)
+		{
+			// As LookupName
+			UE_LOGF(LogVerseTestIncremental, Display, "      lookup %s: not handled: %s", Name.AsCString(), ToString(GetNotHandled(LookupKind)));
+			return;
+		}
+
+		// For the scope's package, as a use in the scope
+		const TQueryHandle<FResolvedDefinitions> LookupHandle = QuerySession.RequestQuery(&ResolveDefinitionQuery, ScopeHandle, Name, FQualifier(), ScopeHandle.Get()->Package);
 		const FString Hash = LexToString(LookupHandle.GetContentHash()).Left(8);
 
-		const TArray<FNameCandidate> Candidates = LookupHandle.Get()->Candidates;
-		if (Candidates.IsEmpty())
+		// Copied: a request can run queries
+		const TArray<TQueryHandle<FDefinition>> Definitions = LookupHandle.Get()->Definitions;
+		if (Definitions.IsEmpty())
 		{
 			UE_LOGF(LogVerseTestIncremental, Display, "      %ls  lookup %s: nothing", *Hash, Name.AsCString());
 		}
-		for (const FNameCandidate& Candidate : Candidates)
+		for (const TQueryHandle<FDefinition>& Definition : Definitions)
 		{
-			const FModuleMember& Member = *Candidate.Member.Get();
-			for (const TQueryHandle<FDeclaration>& DeclarationHandle : Member.Declarations)
-			{
-				const FDeclaration& Declaration = *DeclarationHandle.Get();
-				UE_LOGF(LogVerseTestIncremental, Display, "      %ls  lookup %s: %s  %s", *Hash, Name.AsCString(), GetQualifiedName(Declaration).AsCString(), ToString(Declaration.Kind));
-			}
-			if (Member.bSubmodule)
-			{
-				UE_LOGF(LogVerseTestIncremental, Display, "      %ls  lookup %s: a submodule", *Hash, Name.AsCString());
-			}
-			if (!Member.BuiltIn.IsNullOrEmpty())
-			{
-				const FBuiltInDefinition& BuiltIn = *Member.BuiltIn.Get();
-				UE_LOGF(LogVerseTestIncremental, Display, "      %ls  lookup %s: %s  built-in %s", *Hash, Name.AsCString(), GetQualifiedName(BuiltIn).AsCString(), ToString(BuiltIn.Kind));
-			}
+			UE_LOGF(LogVerseTestIncremental, Display, "      %ls  lookup %s: %s", *Hash, Name.AsCString(), DescribeDefinition(Definition).AsCString());
 		}
 	}
 
-	// One line for the definition the name means from the module, with the content hash of the resolve
-	void PrintResolved(const TQueryHandle<FDesugaredProject>& ProjectHandle, const TQueryHandle<FModuleParts>& ModuleHandle, const uLang::CUTF8String& Name)
+	// One line for the definition the name means from the scope, with the content hash of the resolve
+	void PrintResolved(const TQueryHandle<FScope>& ScopeHandle, const uLang::CUTF8String& Name)
 	{
-		const TQueryHandle<FResolvedIdentifier> ResolvedHandle = QuerySession.RequestQuery(&ResolveIdentifierQuery, ProjectHandle, ModuleHandle, Name);
+		const EIdentifierLookupKind LookupKind = GetScopeLookupKind(ScopeHandle);
+		if (LookupKind != EIdentifierLookupKind::Scope)
+		{
+			// As LookupName
+			UE_LOGF(LogVerseTestIncremental, Display, "      resolve %s: not handled: %s", Name.AsCString(), ToString(GetNotHandled(LookupKind)));
+			return;
+		}
+
+		const TQueryHandle<FResolvedIdentifier> ResolvedHandle = QuerySession.RequestQuery(&ResolveIdentifierQuery, ScopeHandle, Name, FQualifier());
 		const FString Hash = LexToString(ResolvedHandle.GetContentHash()).Left(8);
 
 		// Copied: a request can run queries
 		const FResolvedIdentifier Resolved = *ResolvedHandle.Get();
-		if (Resolved.Kind == EResolvedKind::Declaration)
+		if (Resolved.Kind == EResolvedKind::AccessNotHandled)
 		{
-			const FDeclaration& Declaration = *Resolved.Declaration.Get();
-			UE_LOGF(LogVerseTestIncremental, Display, "      %ls  resolve %s: %s  %s", *Hash, Name.AsCString(), GetQualifiedName(Declaration).AsCString(), ToString(Declaration.Kind));
+			// As LookupName
+			UE_LOGF(LogVerseTestIncremental, Display, "      %ls  resolve %s: not handled: %s", *Hash, Name.AsCString(), ToString(GetNotHandled(EIdentifierLookupKind::Access)));
 		}
-		else if (Resolved.Kind == EResolvedKind::BuiltIn)
+		else if (Resolved.Kind != EResolvedKind::Definition)
 		{
-			const FBuiltInDefinition& BuiltIn = *Resolved.BuiltIn.Get();
-			UE_LOGF(LogVerseTestIncremental, Display, "      %ls  resolve %s: %s  built-in %s", *Hash, Name.AsCString(), GetQualifiedName(BuiltIn).AsCString(), ToString(BuiltIn.Kind));
-		}
-		else if (Resolved.Kind == EResolvedKind::Submodule)
-		{
-			UE_LOGF(LogVerseTestIncremental, Display, "      %ls  resolve %s: module %s", *Hash, Name.AsCString(), Resolved.Submodule.Get()->Path.AsCString());
+			UE_LOGF(LogVerseTestIncremental, Display, "      %ls  resolve %s: %s", *Hash, Name.AsCString(), ToString(Resolved.Kind));
 		}
 		else
 		{
-			UE_LOGF(LogVerseTestIncremental, Display, "      %ls  resolve %s: %s", *Hash, Name.AsCString(), ToString(Resolved.Kind));
+			UE_LOGF(LogVerseTestIncremental, Display, "      %ls  resolve %s: %s", *Hash, Name.AsCString(), DescribeDefinition(Resolved.Definition).AsCString());
 		}
 	}
 
 	// One line for the type of a data definition, with the content hash of the query, then one for its value domain
-	void PrintDataDefinitionType(const TQueryHandle<FDesugaredProject>& ProjectHandle, const TQueryHandle<FDeclaration>& DeclarationHandle, const FSemaFact& Place)
+	void PrintDataDefinitionType(const TQueryHandle<FDesugaredProject>& ProjectHandle, const TQueryHandle<FDefinition>& DeclarationHandle, const FSemaFact& Place)
 	{
 		const TQueryHandle<FDataDefinitionType> TypeHandle = QuerySession.RequestQuery(&DataDefinitionTypeQuery, ProjectHandle, DeclarationHandle);
 		const FString Hash = LexToString(TypeHandle.GetContentHash()).Left(8);
@@ -1014,7 +1316,7 @@ private:
 	}
 
 	// One line for the signature of a function, with the content hash of the query, then one per parameter
-	void PrintFunctionSignature(const TQueryHandle<FDesugaredProject>& ProjectHandle, const TQueryHandle<FDeclaration>& DeclarationHandle, const FSemaFact& Place)
+	void PrintFunctionSignature(const TQueryHandle<FDesugaredProject>& ProjectHandle, const TQueryHandle<FDefinition>& DeclarationHandle, const FSemaFact& Place)
 	{
 		const TQueryHandle<FFunctionSignature> SignatureHandle = QuerySession.RequestQuery(&FunctionSignatureQuery, ProjectHandle, DeclarationHandle);
 		const FString Hash = LexToString(SignatureHandle.GetContentHash()).Left(8);
@@ -1058,22 +1360,210 @@ private:
 		}
 	}
 
+	// One line for each name a class, struct or interface has or inherits: what a lookup from the class's scope finds of it
+	// for the class's own package, in order, as CClass::FindDefinitions
+	void PrintClassDefinitions(const TQueryHandle<FDesugaredProject>& ProjectHandle, const TQueryHandle<FDefinition>& DeclarationHandle, const FSemaFact& Place)
+	{
+		// The names of its members and of those of each class it inherits from, through the super types of every version
+		TArray<uLang::CUTF8String> Names;
+		TArray<TQueryHandle<FDefinition>> Classes;
+		Classes.Add(DeclarationHandle);
+		for (int32 ClassIndex = 0; ClassIndex < Classes.Num(); ++ClassIndex)
+		{
+			// Copied: a request can run queries
+			const TQueryHandle<FDefinition> Class = Classes[ClassIndex];
+			const FTypeMembers TypeMembers = *QuerySession.RequestQuery(&TypeMembersQuery, Class).Get();
+			for (const FTypeMember& Member : TypeMembers.Members)
+			{
+				if (Member.Definition.Get()->Scope.Get()->Kind == EScopeKind::Class)
+				{
+					Names.AddUnique(Member.Name);
+				}
+			}
+
+			const FSuperTypes SuperTypes = *QuerySession.RequestQuery(&SuperTypesQuery, ProjectHandle, Class).Get();
+			if (SuperTypes.Kind == ESuperTypesKind::Analyzed)
+			{
+				if (!SuperTypes.SuperClass.Definition.Identity.IsZero())
+				{
+					Classes.AddUnique(SuperTypes.SuperClass.Definition);
+				}
+				for (const FSuperType& SuperInterface : SuperTypes.SuperInterfaces)
+				{
+					Classes.AddUnique(SuperInterface.Definition);
+				}
+			}
+		}
+		if (Names.IsEmpty())
+		{
+			return;
+		}
+
+		const TQueryHandle<FScope> ClassScope = QuerySession.RequestQuery(&ScopeQuery, MakeClassScopeKey(DeclarationHandle));
+		const TQueryHandle<FDesugaredPackage> Package = ClassScope.Get()->Package;
+		for (const uLang::CUTF8String& Name : Names)
+		{
+			// As GetNameLookupKind of a lookup from the class's scope
+			const FClassDefinitions Every = *QuerySession.RequestQuery(&ClassDefinitionsQuery, ProjectHandle, DeclarationHandle, Name, MAX_uint64).Get();
+			const EIdentifierLookupKind LookupKind = GetClassDefinitionsLookupKind(Every);
+			if (LookupKind != EIdentifierLookupKind::Scope)
+			{
+				const uLang::CUTF8String Text("has %s: not handled: %s", Name.AsCString(), ToString(GetNotHandled(LookupKind)));
+
+				// The log has what the walk comes to where it cannot say which of them the others hide
+				uLang::CUTF8StringBuilder Walk;
+				const char* Separator = ", of ";
+				for (const FClassDefinition& Definition : Every.Definitions)
+				{
+					Walk.AppendFormat("%s%s", Separator, GetQualifiedName(*Definition.Definition.Get()).AsCString());
+					Separator = ", ";
+				}
+				UE_LOGF(LogVerseTestIncremental, Display, "      %s%s", Text.AsCString(), Every.Kind == EClassDefinitionsKind::Override ? Walk.AsCString() : "");
+				AddSemaFact(Place, Text);
+				continue;
+			}
+
+			const TQueryHandle<FResolvedDefinitions> DefinitionsHandle = QuerySession.RequestQuery(&ScopeDefinitionsQuery, ClassScope, Name, FQualifier(), Package);
+
+			// Copied: a request can run queries
+			const TArray<TQueryHandle<FDefinition>> Definitions = DefinitionsHandle.Get()->Definitions;
+			uLang::CUTF8StringBuilder Text;
+			Text.AppendFormat("has %s  ", Name.AsCString());
+			const char* Separator = "";
+			for (const TQueryHandle<FDefinition>& Definition : Definitions)
+			{
+				Text.AppendFormat("%s%s", Separator, GetQualifiedName(*Definition.Get()).AsCString());
+				Separator = ", ";
+			}
+			if (Definitions.IsEmpty())
+			{
+				Text.Append("nothing");
+			}
+			UE_LOGF(LogVerseTestIncremental, Display, "      %ls  %s", *LexToString(DefinitionsHandle.GetContentHash()).Left(8), Text.AsCString());
+			AddSemaFact(Place, Text.MoveToString());
+		}
+	}
+
+	// One line for the members of the scope of a class, struct, interface or enumeration, if it has any, one for the access
+	// level of each, one for each name a class has or inherits, and one for the super types of a class or interface, each with
+	// the content hash of its query
+	void PrintTypeScope(const TQueryHandle<FDesugaredProject>& ProjectHandle, const TQueryHandle<FDefinition>& DeclarationHandle, const FSemaFact& Place)
+	{
+		const TQueryHandle<FTypeMembers> MembersHandle = QuerySession.RequestQuery(&TypeMembersQuery, DeclarationHandle);
+
+		// Copied: a request can run queries
+		const FTypeMembers TypeMembers = *MembersHandle.Get();
+		if (TypeMembers.Members.Num() > 0)
+		{
+			uLang::CUTF8StringBuilder Members;
+			if (TypeMembers.Members.ContainsByPredicate([](const FTypeMember& Member) { return Member.bNotHandled; }))
+			{
+				Members.Append("members: not handled");
+			}
+			else
+			{
+				const char* Separator = "members  ";
+				for (const FTypeMember& Member : TypeMembers.Members)
+				{
+					Members.AppendFormat("%s%s %s", Separator, ToString(Member.Definition.Get()->Kind), Member.Name.AsCString());
+					Separator = ", ";
+				}
+			}
+			UE_LOGF(LogVerseTestIncremental, Display, "      %ls  %s", *LexToString(MembersHandle.GetContentHash()).Left(8), Members.AsCString());
+			AddSemaFact(Place, Members.MoveToString());
+		}
+
+		// The access level of each member, where the member is written
+		for (const FTypeMember& Member : TypeMembers.Members)
+		{
+			if (Member.bNotHandled)
+			{
+				continue;
+			}
+
+			FSemaFact MemberPlace;
+			MemberPlace.Path = Place.Path;
+			if (const VerseLegacy::Verse::Vst::Node* VstNode = Member.Definition.Get()->Node.Get()->GetMappedVstNode().Get())
+			{
+				MemberPlace.Row = VstNode->Whence().BeginRow() + 1;
+				MemberPlace.Column = VstNode->Whence().BeginColumn() + 1;
+			}
+			const TQueryHandle<FDefinitionAccessLevel> AccessHandle = QuerySession.RequestQuery(&DefinitionAccessLevelQuery, ProjectHandle, Member.Definition);
+			const uLang::CUTF8String Text("member %s  %s", Member.Name.AsCString(), GetAccessLevelText(*AccessHandle.Get()).AsCString());
+			UE_LOGF(LogVerseTestIncremental, Display, "      %ls  %d:%d  %s", *LexToString(AccessHandle.GetContentHash()).Left(8), MemberPlace.Row, MemberPlace.Column, Text.AsCString());
+			AddSemaFact(MemberPlace, Text);
+		}
+
+		PrintClassDefinitions(ProjectHandle, DeclarationHandle, Place);
+
+		const TQueryHandle<FSuperTypes> SuperTypesHandle = QuerySession.RequestQuery(&SuperTypesQuery, ProjectHandle, DeclarationHandle);
+		const FString Hash = LexToString(SuperTypesHandle.GetContentHash()).Left(8);
+
+		// Copied: a request can run queries
+		const FSuperTypes SuperTypes = *SuperTypesHandle.Get();
+		if (SuperTypes.Kind == ESuperTypesKind::NoClass)
+		{
+			return;
+		}
+
+		uLang::CUTF8StringBuilder Text;
+		if (SuperTypes.Kind == ESuperTypesKind::NotHandled)
+		{
+			Text.Append("super: not handled");
+		}
+		else
+		{
+			Text.Append("super  class ");
+			if (!SuperTypes.SuperClass.Definition.Identity.IsZero())
+			{
+				Text.AppendFormat("%s  negative %s", DumpType(SuperTypes.SuperClass.PositiveType).AsCString(), DumpType(SuperTypes.SuperClass.NegativeType).AsCString());
+			}
+			else
+			{
+				Text.Append("none");
+			}
+			for (const FSuperType& SuperInterface : SuperTypes.SuperInterfaces)
+			{
+				Text.AppendFormat("  interface %s  negative %s", DumpType(SuperInterface.PositiveType).AsCString(), DumpType(SuperInterface.NegativeType).AsCString());
+			}
+		}
+		UE_LOGF(LogVerseTestIncremental, Display, "      %ls  %s", *Hash, Text.AsCString());
+		AddSemaFact(Place, Text.MoveToString());
+	}
+
+	// One line per identifier of the member's dump, each with the content hash of the dump
+	void PrintIdentifierDump(const TQueryHandle<FDesugaredProject>& ProjectHandle, const TQueryHandle<FDefinition>& DeclarationHandle, const uLang::CUTF8String& SnippetPath)
+	{
+		const TQueryHandle<FIdentifierDump> DumpHandle = QuerySession.RequestQuery(&IdentifierDumpQuery, ProjectHandle, DeclarationHandle);
+		const FString Hash = LexToString(DumpHandle.GetContentHash()).Left(8);
+		for (const FIdentifierLine& Line : DumpHandle.Get()->Lines)
+		{
+			UE_LOGF(LogVerseTestIncremental, Display, "      %ls  %d:%d  ident %s -> %s", *Hash, Line.Row, Line.Column, Line.Text.AsCString(), GetResolutionText(Line).AsCString());
+			SemaIdentifiers.Add(FPlacedIdentifier{SnippetPath, Line});
+		}
+	}
+
+	// "access public", "access internal  default": as the Legacy side of `semacompare` has it (GetAccessFactText)
+	static uLang::CUTF8String GetAccessLevelText(const FDefinitionAccessLevel& Access)
+	{
+		return Access.Kind != EDefinitionAccessLevelKind::HasLevel
+			? uLang::CUTF8String("access: not handled")
+			: uLang::CUTF8String("access %s%s", ToString(Access.Level), Access.bStated ? "" : "  default");
+	}
+
 	// One line for the access level of a definition, with the content hash of the query
-	void PrintDefinitionAccessLevel(const TQueryHandle<FDesugaredProject>& ProjectHandle, const TQueryHandle<FDeclaration>& DeclarationHandle, const FSemaFact& Place)
+	void PrintDefinitionAccessLevel(const TQueryHandle<FDesugaredProject>& ProjectHandle, const TQueryHandle<FDefinition>& DeclarationHandle, const FSemaFact& Place)
 	{
 		const TQueryHandle<FDefinitionAccessLevel> AccessHandle = QuerySession.RequestQuery(&DefinitionAccessLevelQuery, ProjectHandle, DeclarationHandle);
 		const FString Hash = LexToString(AccessHandle.GetContentHash()).Left(8);
 
-		const FDefinitionAccessLevel Access = *AccessHandle.Get();
-		const uLang::CUTF8String Text = Access.Kind != EDefinitionAccessLevelKind::HasLevel
-			? uLang::CUTF8String("access: not handled")
-			: uLang::CUTF8String("access %s%s", ToString(Access.Level), Access.bStated ? "" : "  default");
+		const uLang::CUTF8String Text = GetAccessLevelText(*AccessHandle.Get());
 		UE_LOGF(LogVerseTestIncremental, Display, "      %ls  %s", *Hash, Text.AsCString());
 		AddSemaFact(Place, Text);
 	}
 
 	// One line for the number literal a data definition is initialized with, with the content hash of the query
-	void PrintDataDefinitionValue(const TQueryHandle<FDeclaration>& DeclarationHandle, const FSemaFact& Definition)
+	void PrintDataDefinitionValue(const TQueryHandle<FDefinition>& DeclarationHandle, const FSemaFact& Definition)
 	{
 		// The literal is under its `-`, if it has any
 		const VerseInc::CExpressionBase* Value = static_cast<const VerseInc::CExprDefinition&>(*DeclarationHandle.Get()->Node.Get()).Value().Get();
@@ -1141,7 +1631,7 @@ private:
 
 		// The alias, as the legacy Ast has it
 		uLang::CUTF8String Alias;
-		if (!TypeExpression.Resolved.IsNullOrEmpty())
+		if (!TypeExpression.Definition.Identity.IsZero())
 		{
 			if (const FAliasType* AliasType = TypeExpression.PositiveType.Get()->As<FAliasType>())
 			{
@@ -1155,9 +1645,9 @@ private:
 	}
 
 	// One line per glitch of the snippet, each with the content hash of the snippet's glitches
-	void PrintSnippetGlitches(const TQueryHandle<FDesugaredSnippet>& SnippetHandle, const TQueryHandle<FModuleParts>& ModuleHandle)
+	void PrintSnippetGlitches(const TQueryHandle<FDesugaredSnippet>& SnippetHandle, const TQueryHandle<FScope>& ScopeHandle)
 	{
-		const TQueryHandle<FSnippetGlitches> GlitchesHandle = QuerySession.RequestQuery(&SnippetGlitchesQuery, SnippetHandle, TLazyQueryHandle<FModuleParts>(ModuleHandle));
+		const TQueryHandle<FSnippetGlitches> GlitchesHandle = QuerySession.RequestQuery(&SnippetGlitchesQuery, SnippetHandle, TLazyQueryHandle<FScope>(ScopeHandle));
 		const FString Hash = LexToString(GlitchesHandle.GetContentHash()).Left(8);
 		for (const FGlitchRecord& Glitch : GlitchesHandle.Get()->Glitches)
 		{
@@ -1168,25 +1658,35 @@ private:
 	}
 
 	// One line for the snippet, then one per top-level member: where it is, what it declares, and its name.
-	// Under a data definition, its type and the type its value domain denotes, its access level, the number it is initialized with, then what each name of its attributes and type is found to be from the module.
+	// Under a data definition, its type and the type its value domain denotes, its access level, the number it is initialized with, then what each name of its attributes and type is found to be from the snippet's scope.
 	// Then the snippet's glitches.
 	// Each line starts with the content hash of what it shows, to see what an edit changes.
-	void PrintSnippetDeclarations(const TQueryHandle<FDesugaredProject>& ProjectHandle, const TQueryHandle<FDesugaredSnippet>& SnippetHandle, const TQueryHandle<FModuleParts>& ModuleHandle)
+	void PrintSnippetDeclarations(const TQueryHandle<FDesugaredProject>& ProjectHandle, const TQueryHandle<FDesugaredSnippet>& SnippetHandle, const TQueryHandle<FScope>& ScopeHandle)
 	{
 		const uLang::CUTF8String SnippetPath = SnippetHandle.Get()->Path;
 		if (!SnippetHandle.Get()->bDesugared)
 		{
 			UE_LOGF(LogVerseTestIncremental, Display, "  A snippet with errors, which has no Ast");
-			PrintSnippetGlitches(SnippetHandle, ModuleHandle);
+			PrintSnippetGlitches(SnippetHandle, ScopeHandle);
 			return;
 		}
 
-		const TQueryHandle<FSnippetDeclarations> DeclarationsHandle = QuerySession.RequestQuery(&SnippetDeclarationsQuery, SnippetHandle, TLazyQueryHandle<FModuleParts>(ModuleHandle));
+		const TQueryHandle<FSnippetDeclarations> DeclarationsHandle = QuerySession.RequestQuery(&SnippetDeclarationsQuery, SnippetHandle, TLazyQueryHandle<FScope>(ScopeHandle));
 		UE_LOGF(LogVerseTestIncremental, Display, "  %ls  %s", *LexToString(DeclarationsHandle.GetContentHash()).Left(8), SnippetPath.AsCString());
 
-		for (const TQueryHandle<FDeclaration>& DeclarationHandle : DeclarationsHandle.Get()->Declarations)
+		PrintDeclarations(ProjectHandle, DeclarationsHandle, SnippetPath);
+
+		PrintSnippetGlitches(SnippetHandle, ScopeHandle);
+	}
+
+	// Each declaration as PrintSnippetDeclarations says, and after a `module{..}` definition the module it gives a part and the
+	// members of its body, in the same way
+	void PrintDeclarations(const TQueryHandle<FDesugaredProject>& ProjectHandle, const TQueryHandle<FSnippetDeclarations>& DeclarationsHandle, const uLang::CUTF8String& SnippetPath)
+	{
+		for (const TQueryHandle<FDefinition>& DeclarationHandle : DeclarationsHandle.Get()->Declarations)
 		{
-			const FDeclaration& Declaration = *DeclarationHandle.Get();
+			const FDefinition& Declaration = *DeclarationHandle.Get();
+			const TQueryHandle<FScope> ScopeHandle = Declaration.Scope;
 
 			int32 Row = 0;
 			int32 Column = 0;
@@ -1217,8 +1717,8 @@ private:
 				PrintDataDefinitionValue(DeclarationHandle, Place);
 				for (const uLang::CUTF8String& Name : Names)
 				{
-					PrintLookup(ProjectHandle, ModuleHandle, Name);
-					PrintResolved(ProjectHandle, ModuleHandle, Name);
+					PrintLookup(ScopeHandle, Name);
+					PrintResolved(ScopeHandle, Name);
 				}
 			}
 			else if (Declaration.Kind == EDeclarationKind::Function)
@@ -1231,10 +1731,46 @@ private:
 				AddSemaFact(Place, uLang::CUTF8String("qualified %s", GetQualifiedName(Declaration).AsCString()));
 
 				PrintFunctionSignature(ProjectHandle, DeclarationHandle, Place);
+				PrintDefinitionAccessLevel(ProjectHandle, DeclarationHandle, Place);
+
+				// The class of a parametric type
+				PrintTypeScope(ProjectHandle, DeclarationHandle, Place);
+			}
+			else if (Declaration.Kind == EDeclarationKind::TypeDefinition || Declaration.Kind == EDeclarationKind::TypeUnlessDefined || Declaration.Kind == EDeclarationKind::TypeIfGenerators
+				|| Declaration.Kind == EDeclarationKind::TypeAlias || Declaration.Kind == EDeclarationKind::Import)
+			{
+				// A class, struct or interface, an enumeration, a scoped level, a type alias or a module alias
+				FSemaFact Place;
+				Place.Path = SnippetPath;
+				Place.Row = Row;
+				Place.Column = Column;
+				PrintDefinitionAccessLevel(ProjectHandle, DeclarationHandle, Place);
+				if (Declaration.Kind == EDeclarationKind::TypeDefinition)
+				{
+					PrintTypeScope(ProjectHandle, DeclarationHandle, Place);
+				}
+			}
+
+			PrintIdentifierDump(ProjectHandle, DeclarationHandle, SnippetPath);
+
+			if (Declaration.Kind == EDeclarationKind::Module)
+			{
+				// As GetDefinedModule: the module of the name in the module the definition is written in
+				const uLang::CUTF8String ModulePath = GetSubmodulePath(GetModule(Declaration).Get()->Path, Declaration.Name);
+				const TQueryHandle<FModuleParts> PartsHandle = QuerySession.RequestQuery(&ModulePartsQuery, ProjectHandle, ModulePath);
+				if (PartsHandle.Get()->Parts.ContainsByPredicate([&DeclarationHandle](const FModulePart& Part) { return Part.Definition == DeclarationHandle; }))
+				{
+					const TQueryHandle<FModuleMembers> MembersHandle = QuerySession.RequestQuery(&ModuleMembersQuery, PartsHandle);
+					UE_LOGF(LogVerseTestIncremental, Display, "      %ls  a part of module %s, %d parts", *LexToString(MembersHandle.GetContentHash()).Left(8), ModulePath.AsCString(), PartsHandle.Get()->Parts.Num());
+					PrintModuleParts(PartsHandle, "        ");
+				}
+				else
+				{
+					UE_LOGF(LogVerseTestIncremental, Display, "      no part of module %s", ModulePath.AsCString());
+				}
+				PrintDeclarations(ProjectHandle, QuerySession.RequestQuery(&ModuleBodyDeclarationsQuery, DeclarationHandle), SnippetPath);
 			}
 		}
-
-		PrintSnippetGlitches(SnippetHandle, ModuleHandle);
 	}
 
 	static const char* GetPackageName(const TQueryHandle<FDesugaredPackage>& PackageHandle)
@@ -1282,8 +1818,26 @@ private:
 		}
 	}
 
+	// The digest a package is compiled from, or null. The requests are those DesugarProjectQuery made, so nothing runs.
+	const uLang::CUTF8String* FindCompiledDigest(const TQueryHandle<FPackageSettings>& Settings, uint32 UploadedAtFNVersion)
+	{
+		const TQueryHandle<FProjectLayout> LayoutHandle = QuerySession.RequestQuery(&ProjectLayoutQuery, ProjectFilePath);
+		QuerySession.Execute(LayoutHandle);
+		for (const FProjectPackage& Package : LayoutHandle.Get()->Packages)
+		{
+			if (Package.Settings == Settings)
+			{
+				const TQueryHandle<FPackageModules> ModulesHandle = QuerySession.RequestQuery(&PackageModulesQuery, Package.Settings, Package.Files, UploadedAtFNVersion);
+				QuerySession.Execute(ModulesHandle);
+				const FPackageModules* Modules = ModulesHandle.Get();
+				return IsCompiledFromDigest(*Settings.Get(), *Modules) ? &Modules->DigestPath : nullptr;
+			}
+		}
+		return nullptr;
+	}
+
 	// The compilation units in order, the packages of each with what they depend on, and the modules of each package
-	static void PrintDesugaredProject(const FDesugaredProject& Project)
+	void PrintDesugaredProject(const FDesugaredProject& Project, uint32 UploadedAtFNVersion)
 	{
 		UE_LOGF(LogVerseTestIncremental, Display, "  Project `%s`: %d compilation units", Project.Name.AsCString(), Project.CompilationUnits.Num());
 
@@ -1305,9 +1859,9 @@ private:
 					VerseLegacy::ToString(Package->Dialect.Get()->Dialect), Package->EffectiveVerseVersion, Package->UploadedAtFNVersion);
 				UE_LOGF(LogVerseTestIncremental, Display, "        depends on: %s", Dependencies.Len() > 0 ? Dependencies.ToString() : "nothing");
 
-				if (!Package->Digest.IsNullOrEmpty())
+				if (const uLang::CUTF8String* DigestPath = FindCompiledDigest(Package->Settings, UploadedAtFNVersion))
 				{
-					UE_LOGF(LogVerseTestIncremental, Display, "        compiled from its digest");
+					UE_LOGF(LogVerseTestIncremental, Display, "        compiled from its digest %s", DigestPath->AsCString());
 				}
 				else
 				{
@@ -1334,10 +1888,6 @@ private:
 	// Reports the glitches of the snippets in the module and its submodules, and counts the snippets.
 	static void ReportModule(const TQueryHandle<FDesugaredModule>& ModuleHandle, VerseLegacy::CDiagnostics& Diagnostics, int32& NumSnippets)
 	{
-		if (ModuleHandle.IsNullOrEmpty())
-		{
-			return;
-		}
 		const FDesugaredModule* Module = ModuleHandle.Get();
 		for (const TQueryHandle<FDesugaredSnippet>& SnippetHandle : Module->Snippets)
 		{
@@ -1352,13 +1902,12 @@ private:
 
 	// Desugars the open project through DesugarProjectQuery, and reports the glitches.
 	// For the `desugar` command, until the build uses the desugar queries.
-	static void DesugarReportQuery(IQueryContext& Context, TOutputHandle<FBuildRecord> OutHandle, uLang::CUTF8String ProjectPath, FBuildSettings Settings)
+	static void DesugarReportQuery(IQueryContext& Context, TOutputHandle<FBuildRecord> OutHandle, uLang::CUTF8String ProjectPath)
 	{
 		FBuildRecord Record;
 		const uLang::TSRef<VerseLegacy::CDiagnostics> Diagnostics = uLang::TSRef<VerseLegacy::CDiagnostics>::New();
 
-		const FVstFilterSettings FilterSettings{Settings.bTargetVerseVM, Settings.bUObjectLeniency, Settings.bQualifyIdentifiers};
-		const FDesugaredProject* Project = Context.Execute(DesugarProjectQuery, ProjectPath, Settings.UploadedAtFNVersion, Settings.Dialect, FilterSettings).Get();
+		const FDesugaredProject* Project = Context.Execute(DesugarProjectQuery, ProjectPath).Get();
 		for (const FGlitchRecord& Glitch : Project->Glitches)
 		{
 			Diagnostics->AppendGlitch(MakeGlitch(Glitch));
@@ -1376,10 +1925,6 @@ private:
 					Diagnostics->AppendGlitch(MakeGlitch(Glitch));
 				}
 
-				if (!Desugared->Digest.IsNullOrEmpty())
-				{
-					ReportSnippet(Desugared->Digest, *Diagnostics, Record.NumSnippets);
-				}
 				ReportModule(Desugared->RootModule, *Diagnostics, Record.NumSnippets);
 			}
 		}
@@ -1451,7 +1996,7 @@ private:
 		uLang::CUTF8String FullPath;
 		if (FindTests(Path, TEXT("test [-parse] <file or directory>"), FullPath))
 		{
-			bTestFailed |= !VerseLegacy::RunTestScripts(ProjectFilePath, FullPath, /*bVerbose =*/false, bParseOnly, nullptr);
+			bTestFailed |= !VerseLegacy::RunTestScripts(ProjectFilePath, FullPath, /*bVerbose =*/false, bParseOnly, /*bIdentifiers =*/false, nullptr);
 		}
 	}
 
@@ -1626,22 +2171,81 @@ private:
 		return NumMismatches;
 	}
 
+	// The identifier dumps of the bodies of one script, compared. A body only Legacy has was not built by the queries.
+	// Each line that is not the same is printed, or every line if bPrintAll. OutResults, if given, gets a line for each.
+	static void CompareBodies(const FTestScriptResult& Legacy, const FTestScriptResult& Queries, FString* OutResults, FIdentifierTotals& Totals, int32& NumBodiesNotBuilt, bool bPrintAll)
+	{
+		const auto IsSameBody = [](const FTestBodyIdentifiers& A, const FTestBodyIdentifiers& B)
+		{
+			return A.Row == B.Row && A.Column == B.Column && A.Macro == B.Macro;
+		};
+		const auto CompareLines = [&Legacy, &Totals, OutResults, bPrintAll](const FTestBodyIdentifiers* LegacyBody, const FTestBodyIdentifiers* QueryBody)
+		{
+			TArray<FPlacedIdentifier> LegacyIdentifiers;
+			TArray<FPlacedIdentifier> QueryIdentifiers;
+			for (const FIdentifierLine& Line : LegacyBody != nullptr ? LegacyBody->Lines : TArray<FIdentifierLine>())
+			{
+				LegacyIdentifiers.Add(FPlacedIdentifier{Legacy.Path, Line});
+			}
+			for (const FIdentifierLine& Line : QueryBody != nullptr ? QueryBody->Lines : TArray<FIdentifierLine>())
+			{
+				QueryIdentifiers.Add(FPlacedIdentifier{Legacy.Path, Line});
+			}
+			CompareIdentifiers(LegacyIdentifiers, QueryIdentifiers, LegacyBody != nullptr && LegacyBody->bHasErrors, Totals,
+				[&Legacy, OutResults, bPrintAll](const char* Outcome, const FPlacedIdentifier& Identifier, const uLang::CUTF8String& LegacyResolution, const uLang::CUTF8String& QueriesResolution)
+			{
+				if (bPrintAll || (FCStringAnsi::Strcmp(Outcome, "same") != 0 && FCStringAnsi::Strcmp(Outcome, "not handled") != 0))
+				{
+					UE_LOGF(LogVerseTestIncremental, Display, "  %s(%d,%d): %-12s  %s", Legacy.Path.AsCString(), Identifier.Line.Row, Identifier.Line.Column, Outcome,
+						DescribeIdentifier(Identifier, LegacyResolution, QueriesResolution).AsCString());
+				}
+				if (OutResults != nullptr)
+				{
+					*OutResults += FString::Printf(TEXT("I\t%d\t%d\t%s\t%s\t%s\t%hs\n"), Identifier.Line.Row, Identifier.Line.Column,
+						*ToFString(Identifier.Line.Text), *ToFString(LegacyResolution), *ToFString(QueriesResolution), Outcome);
+				}
+			});
+		};
+
+		for (const FTestBodyIdentifiers& LegacyBody : Legacy.Bodies)
+		{
+			const FTestBodyIdentifiers* QueryBody = Queries.Bodies.FindByPredicate([&](const FTestBodyIdentifiers& Other) { return IsSameBody(LegacyBody, Other); });
+			if (QueryBody == nullptr)
+			{
+				++NumBodiesNotBuilt;
+			}
+			else
+			{
+				CompareLines(&LegacyBody, QueryBody);
+			}
+		}
+		for (const FTestBodyIdentifiers& QueryBody : Queries.Bodies)
+		{
+			if (!Legacy.Bodies.ContainsByPredicate([&](const FTestBodyIdentifiers& Other) { return IsSameBody(QueryBody, Other); }))
+			{
+				CompareLines(nullptr, &QueryBody);
+			}
+		}
+	}
+
 	// Runs .versetest files with the Legacy test runner and through the queries, and reports each assert the parser
 	// decides that the two do not agree on. If ResultsPath is not empty, what every assert did is written there.
 	// If bSema, both also run semantic analysis, and the assert_semantic_error asserts are counted for each script.
 	// For a single script each one that does not pass is printed.
-	void TestCompare(const FString& Path, const FString& ResultsPath, bool bSema)
+	// If bIdentifiers, which needs bSema, both also dump the identifiers of the body of each assert_valid and
+	// assert_semantic_error the queries can build, and the lines are compared.
+	void TestCompare(const FString& Path, const FString& ResultsPath, bool bSema, bool bIdentifiers)
 	{
 		uLang::CUTF8String FullPath;
-		if (!FindTests(Path, TEXT("testcompare [-sema] [-results=<file>] <file or directory>"), FullPath))
+		if (!FindTests(Path, TEXT("testcompare [-sema] [-idents] [-results=<file>] <file or directory>"), FullPath))
 		{
 			return;
 		}
 
 		TArray<FTestScriptResult> LegacyResults;
-		bTestFailed |= !VerseLegacy::RunTestScripts(ProjectFilePath, FullPath, /*bVerbose =*/false, /*bParseOnly =*/!bSema, &LegacyResults);
+		bTestFailed |= !VerseLegacy::RunTestScripts(ProjectFilePath, FullPath, /*bVerbose =*/false, /*bParseOnly =*/!bSema, bIdentifiers, &LegacyResults);
 
-		const FQueryCounters QueriesBefore = QuerySession.GetQueryCounters();
+		const FQueryCounters QueriesBefore = StartCountingQueries();
 		const FFileSystemCounters FileSystemBefore = FileSystem->GetCounters();
 		BeginQuerySession();
 
@@ -1649,18 +2253,19 @@ private:
 		TLazyQueryHandle<FDesugaredProject> Environment;
 		if (bSema)
 		{
-			const FVstFilterSettings FilterSettings{BuildSettings.bTargetVerseVM, BuildSettings.bUObjectLeniency, BuildSettings.bQualifyIdentifiers};
-			Environment = QuerySession.RequestQuery(&DesugarProjectQuery, ProjectFilePath, BuildSettings.UploadedAtFNVersion, BuildSettings.Dialect, FilterSettings);
+			Environment = QuerySession.RequestQuery(&DesugarProjectQuery, ProjectFilePath);
 		}
 
 		int32 NumAsserts = 0;
 		int32 NumFailed = 0;
 		int32 NumMismatches = 0;
 		FSemanticAssertCounts Semantic;
+		FIdentifierTotals Identifiers;
+		int32 NumBodiesNotBuilt = 0;
 		FString Results;
 		for (const FTestScriptResult& Legacy : LegacyResults)
 		{
-			const TQueryHandle<FTestScriptResult> Handle = QuerySession.RequestQuery(&TestScriptQuery, Legacy.Path, Environment);
+			const TQueryHandle<FTestScriptResult> Handle = QuerySession.RequestQuery(&TestScriptQuery, Legacy.Path, Environment, bIdentifiers);
 			QuerySession.Execute(Handle);
 			const FTestScriptResult* Queries = Handle.Get();
 
@@ -1683,6 +2288,11 @@ private:
 			Semantic.NumLegacy += ScriptSemantic.NumLegacy;
 			Semantic.NumRun += ScriptSemantic.NumRun;
 			Semantic.NumPassed += ScriptSemantic.NumPassed;
+
+			if (bIdentifiers)
+			{
+				CompareBodies(Legacy, *Queries, ResultsPath.IsEmpty() ? nullptr : &Results, Identifiers, NumBodiesNotBuilt, /*bPrintAll =*/LegacyResults.Num() == 1);
+			}
 		}
 
 		if (!ResultsPath.IsEmpty())
@@ -1706,6 +2316,11 @@ private:
 		{
 			UE_LOGF(LogVerseTestIncremental, Display, "assert_semantic_error: %d of %d pass through the queries with the glitches Legacy has, %d not run by the queries.",
 				Semantic.NumPassed, Semantic.NumLegacy, Semantic.NumLegacy - Semantic.NumRun);
+		}
+		if (bIdentifiers)
+		{
+			UE_LOGF(LogVerseTestIncremental, Display, "idents: %s, %d bodies not built", Identifiers.ToText().AsCString(), NumBodiesNotBuilt);
+			bTestFailed |= Identifiers.NumDifferent != 0 || Identifiers.NumLegacyOnly != 0 || Identifiers.NumQueriesOnly != 0;
 		}
 		bTestFailed |= NumMismatches != 0 || NumFailed != 0 || Semantic.NumPassed != Semantic.NumLegacy;
 	}
@@ -1755,7 +2370,7 @@ private:
 		const FString* FoundPath = SearchPaths.FindByPredicate([](const FString& SearchPath) { return FPaths::FileExists(SearchPath); });
 		const uLang::CUTF8String FullPath = uLang::FilePathUtils::NormalizePath(ToUtf8String(FoundPath != nullptr ? *FoundPath : SearchPaths[0]));
 
-		const FQueryCounters QueriesBefore = QuerySession.GetQueryCounters();
+		const FQueryCounters QueriesBefore = StartCountingQueries();
 		const FFileSystemCounters FileSystemBefore = FileSystem->GetCounters();
 		BeginQuerySession();
 		const TQueryHandle<FReadRecord> Handle = QuerySession.RequestQuery(&FSession::ReadQuery, FullPath);
@@ -1810,7 +2425,8 @@ private:
 	// 4 - desugars through DesugarPackageQuery, which desugars a digest too
 	// 5 - was DesugarProjectQuery. Desugars through the query that now has that name.
 	// 6 - passes the build's dialect on
-	static constexpr uint32 DesugarReportQueryVersion = 6;
+	// 7 - takes no settings: DesugarProjectQuery reads them from BuildSettingsQuery
+	static constexpr uint32 DesugarReportQueryVersion = 7;
 
 	// 1 - initial version
 	static constexpr uint32 ReadQueryVersion = 1;
@@ -1830,6 +2446,55 @@ private:
 			.AddVersion(TypeTextQueryVersion);
 	}
 	static inline const FQueryRegistrar QueryRegistrar{&FSession::RegisterQueries};
+
+	// The session's totals now. `queries` lists what is counted from here on.
+	FQueryCounters StartCountingQueries()
+	{
+		QueriesByNameBefore = QuerySession.GetQueryCountersByName();
+		return QuerySession.GetQueryCounters();
+	}
+
+	// The counters of the `Queries:` line of the last command that printed one, for each query that has any
+	void PrintQueriesByName() const
+	{
+		TArray<FNamedQueryCounters> Queries;
+		int32 BeforeIndex = 0;
+		for (FNamedQueryCounters Query : QuerySession.GetQueryCountersByName())
+		{
+			// Both are in order of name, and a query that was counted before is counted now
+			if (BeforeIndex < QueriesByNameBefore.Num() && FCStringAnsi::Strcmp(QueriesByNameBefore[BeforeIndex].Name, Query.Name) == 0)
+			{
+				Query.Counters = Query.Counters - QueriesByNameBefore[BeforeIndex].Counters;
+				++BeforeIndex;
+			}
+
+			const FQueryCounters& Counters = Query.Counters;
+			if (Counters.NumRun != 0 || Counters.NumRevalidated != 0 || Counters.NumReusedFinished != 0 || Counters.NumReusedInProgress != 0)
+			{
+				Queries.Add(Query);
+			}
+		}
+		check(BeforeIndex == QueriesByNameBefore.Num());
+
+		if (Queries.IsEmpty())
+		{
+			UE_LOGF(LogVerseTestIncremental, Display, "The last command requested no query.");
+			return;
+		}
+
+		// Most runs first, then most checks; those with the same of both stay in order of name
+		Queries.StableSort([](const FNamedQueryCounters& A, const FNamedQueryCounters& B)
+		{
+			return A.Counters.NumRun != B.Counters.NumRun ? A.Counters.NumRun > B.Counters.NumRun : A.Counters.NumRevalidated > B.Counters.NumRevalidated;
+		});
+
+		UE_LOGF(LogVerseTestIncremental, Display, "     Run   Checked  Reused finished  Reused in progress  Query");
+		for (const FNamedQueryCounters& Query : Queries)
+		{
+			UE_LOGF(LogVerseTestIncremental, Display, "%8llu  %8llu  %15llu  %18llu  %hs",
+				Query.Counters.NumRun, Query.Counters.NumRevalidated, Query.Counters.NumReusedFinished, Query.Counters.NumReusedInProgress, Query.Name);
+		}
+	}
 
 	static void PrintQueryCounters(const FQueryCounters& Counters)
 	{
@@ -1903,7 +2568,7 @@ private:
 			return;
 		}
 
-		const FBuildRecord Record = LegacyBuild.Build(ProjectFilePath, BuildSettings);
+		const FBuildRecord Record = LegacyBuild.Build(ProjectFilePath, MakeBuildSettings());
 		bLegacyBuildFailed |= !Record.bSucceeded;
 		PrintBuild(Record);
 	}
@@ -1974,6 +2639,8 @@ private:
 		UE_LOGF(LogVerseTestIncremental, Display, "  semacompare <package>");
 		UE_LOGF(LogVerseTestIncremental, Display, "                 `sema`, then each fact of the package's data definitions next to what the Legacy analyzer");
 		UE_LOGF(LogVerseTestIncremental, Display, "                 found in the last `legacybuild`: same, legacy only, or queries only.");
+		UE_LOGF(LogVerseTestIncremental, Display, "                 Then each line of the identifier dump next to Legacy's: same, different, not handled,");
+		UE_LOGF(LogVerseTestIncremental, Display, "                 legacy only, or queries only, with a totals line of their own.");
 		UE_LOGF(LogVerseTestIncremental, Display, "  read <path>    Read one file through the query based compiler.");
 		UE_LOGF(LogVerseTestIncremental, Display, "  overlay [dir]  Read the project's files from dir where it has one at the same relative path.");
 		UE_LOGF(LogVerseTestIncremental, Display, "                 With no argument, removes the overlay.");
@@ -1981,14 +2648,17 @@ private:
 		UE_LOGF(LogVerseTestIncremental, Display, "                 Run a .versetest file, or every one under a directory, with the Legacy test runner.");
 		UE_LOGF(LogVerseTestIncremental, Display, "                 Front end only. The tests compile against the packages of the open project.");
 		UE_LOGF(LogVerseTestIncremental, Display, "                 With -parse, nothing is analyzed and only the asserts the parser alone decides are run.");
-		UE_LOGF(LogVerseTestIncremental, Display, "  testcompare [-sema] [-results=<file>] <path>");
+		UE_LOGF(LogVerseTestIncremental, Display, "  testcompare [-sema] [-idents] [-results=<file>] <path>");
 		UE_LOGF(LogVerseTestIncremental, Display, "                 Run the same files as `test -parse`, with the Legacy test runner and through the queries,");
 		UE_LOGF(LogVerseTestIncremental, Display, "                 and list each assert the two do not agree on.");
 		UE_LOGF(LogVerseTestIncremental, Display, "                 With -sema, run them as `test` does, and also count the assert_semantic_error asserts that");
 		UE_LOGF(LogVerseTestIncremental, Display, "                 pass through the queries with the glitches Legacy has. For one file, list those that do not.");
+		UE_LOGF(LogVerseTestIncremental, Display, "                 With -idents, as -sema, and also compare the identifier dump of the body of each assert_valid");
+		UE_LOGF(LogVerseTestIncremental, Display, "                 and assert_semantic_error the queries can build. For one file, list every line.");
 		UE_LOGF(LogVerseTestIncremental, Display, "                 With -results, also write what every assert did to that file, for Scripts/TestMatrix.py.");
 		UE_LOGF(LogVerseTestIncremental, Display, "  files          List the packages and source files of the last build.");
 		UE_LOGF(LogVerseTestIncremental, Display, "  stats          Show one line per build so far: result and file reads.");
+		UE_LOGF(LogVerseTestIncremental, Display, "  queries        Show one line per query: the counts of the last `Queries:` line, by query.");
 		UE_LOGF(LogVerseTestIncremental, Display, "  help           Show this list.");
 		UE_LOGF(LogVerseTestIncremental, Display, "  exit           End the session.");
 	}
@@ -1997,6 +2667,9 @@ private:
 
 	// Lives as long as the host, so results survive between commands.
 	FQuerySession QuerySession;
+
+	// What the session had counted when the last command that prints a `Queries:` line began
+	TArray<FNamedQueryCounters> QueriesByNameBefore;
 
 	// What BuildQuery reaches through GCurrentBuildHost
 	FBuildHost BuildHost;
@@ -2009,8 +2682,6 @@ private:
 	// Absolute path of the open project file.
 	uLang::CUTF8String ProjectFilePath;
 
-	// Of every build and desugar
-	const FBuildSettings BuildSettings;
 	TArray<FBuildCommand> Builds;
 	bool bDesugarFailed = false;
 	bool bTestFailed = false;
@@ -2021,6 +2692,15 @@ private:
 
 	// What the last `sema` found of each data definition
 	TArray<FSemaFact> SemaFacts;
+
+	// The identifier dump of the last `sema`
+	TArray<FPlacedIdentifier> SemaIdentifiers;
+
+	// The modules whose names the last `sema` printed
+	TArray<uLang::CUTF8String> SemaModulePaths;
+
+	// The modules whose parts the last `sema` listed
+	TArray<uLang::CUTF8String> SemaPartsPaths;
 };
 
 static void PrintUsage()
@@ -2090,9 +2770,16 @@ AUTORTFM_DISABLE int main(int ArgC, char* ArgV[])
 
 	BindRegisteredNessTypes();
 
-	FBuildSettings BuildSettings;
-	BuildSettings.Dialect = Dialect;
-	FSession Session(BuildSettings);
+	// The legacy compiler reads the console variable, and BuildSettingsQuery gives it to the queries. The host turns it on.
+	IConsoleVariable& EnableUnions = GetEnableUnionsVariable();
+	EnableUnions.Set(true);
+	if (!EnableUnions.GetBool())
+	{
+		UE_LOGF(LogVerseTestIncremental, Display, "verse.EnableUnions is off. Only on is supported.");
+		return 1;
+	}
+
+	FSession Session(Dialect);
 
 	if (VerseLegacy::CommandLine::Get()._Tokens.Num() > 0)
 	{

@@ -15,7 +15,8 @@ namespace VerseLegacy
 	 * Runs one .versetest file, or every one under a directory, through the Legacy compiler copy.
 	 * Front end only. The packages of the project at EnvironmentProjectPath are what the tests compile against.
 	 * If bParseOnly, nothing is analyzed: a script is parsed, and of its asserts only those the parser alone decides are run.
+	 * If bIdentifiers, an entry also gets the identifier dump of the body of each assert_valid and assert_semantic_error.
 	 * OutResults, if given, gets one entry per script.
 	 */
-	bool RunTestScripts(const uLang::CUTF8String& EnvironmentProjectPath, const uLang::CUTF8String& FileOrDirectoryPath, bool bVerbose, bool bParseOnly, ::TArray<FTestScriptResult>* OutResults);
+	bool RunTestScripts(const uLang::CUTF8String& EnvironmentProjectPath, const uLang::CUTF8String& FileOrDirectoryPath, bool bVerbose, bool bParseOnly, bool bIdentifiers, ::TArray<FTestScriptResult>* OutResults);
 }

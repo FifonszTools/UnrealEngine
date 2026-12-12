@@ -13,7 +13,9 @@
 // 1 - initial version
 // 2 - a `var` has pointer types
 // 3 - the negative type of an externally writable map has `false` for its value type
-static constexpr uint32 GDataDefinitionTypeQueryVersion = 3;
+// 4 - the value domain is analyzed in the scope the definition is written in
+// 5 - a data member of a class, struct or interface is not handled
+static constexpr uint32 GDataDefinitionTypeQueryVersion = 5;
 
 struct FDataDefinitionWords
 {
@@ -46,9 +48,9 @@ static void RegisterDataDefinitionQueries(IQuerySession& Session)
 static const FQueryRegistrar GDataDefinitionQueriesRegistrar(&RegisterDataDefinitionQueries);
 
 // As the AnalyzeType task of AnalyzeDataDefinition of the legacy compiler, and the branches for a definition with no value domain
-void DataDefinitionTypeQuery(IQueryContext& Context, TOutputHandle<FDataDefinitionType> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDeclaration> Definition)
+void DataDefinitionTypeQuery(IQueryContext& Context, TOutputHandle<FDataDefinitionType> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Definition)
 {
-	const FDeclaration& Declaration = *Definition.Get();
+	const FDefinition& Declaration = *Definition.Get();
 	check(Declaration.Kind == EDeclarationKind::Data);
 
 	const VerseInc::CExpressionBase* Node = Declaration.Node.Get();
@@ -56,23 +58,16 @@ void DataDefinitionTypeQuery(IQueryContext& Context, TOutputHandle<FDataDefiniti
 	const VerseInc::CExprDefinition& DefinitionNode = static_cast<const VerseInc::CExprDefinition&>(*Node);
 	const VerseInc::CExpressionBase* ValueDomain = DefinitionNode.ValueDomain().Get();
 
-	// The identifier the definition names, as DeclarationQuery finds it
-	const VerseInc::CExpressionBase* Element = DefinitionNode.Element().Get();
-	if (Element->GetNodeType() == VerseInc::EAstNodeType::Definition_Var)
-	{
-		Element = static_cast<const VerseInc::CExprVar&>(*Element).Operand().Get();
-	}
-	else if (Element->GetNodeType() == VerseInc::EAstNodeType::Definition_Live)
-	{
-		Element = static_cast<const VerseInc::CExprLive&>(*Element).Operand().Get();
-	}
-	check(Element->GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved);
-	const bool bExtensionField = static_cast<const VerseInc::CExprIdentifierUnresolved&>(*Element).Context().IsValid();
-
-	// TODO: data members of classes, structs and interfaces (AnalyzeDataDefinition in a class scope)
+	const bool bExtensionField = GetDataMemberName(Declaration) == nullptr;
 
 	FDataDefinitionType Result;
-	if (bExtensionField)
+	if (Declaration.Scope.Get()->Kind == EScopeKind::Class)
+	{
+		// TODO: a data member of a class, struct or interface, which AnalyzeDataDefinition analyzes as one of a module, its
+		// value domain from the class's scope, with the checks of one of an interface (LSA:21474): the type of a member of a
+		// class, with its `semacompare` facts
+	}
+	else if (bExtensionField)
 	{
 		// TODO: `(Lhs).Name:t` is ErrSemantic_Unimplemented and no data member (AnalyzeDataDefinition, LSA:21296-21304)
 	}
@@ -84,7 +79,7 @@ void DataDefinitionTypeQuery(IQueryContext& Context, TOutputHandle<FDataDefiniti
 	}
 	else
 	{
-		Result.ValueDomain = Context.Execute(TypeExpressionQuery, Project, Declaration.Parent, MakeAstNodeRef(Declaration.Node, *ValueDomain));
+		Result.ValueDomain = Context.Execute(TypeExpressionQuery, Project, Declaration.Scope, MakeAstNodeRef(Declaration.Node, *ValueDomain));
 		const FTypeExpression& TypeExpression = *Result.ValueDomain.Get();
 
 		// As IsExternallyWritable(GetPersistenceExternalAccess(..)), which is of the definition's own attributes: nothing can be
@@ -135,9 +130,9 @@ void DataDefinitionTypeQuery(IQueryContext& Context, TOutputHandle<FDataDefiniti
 }
 
 // As the AnalyzeValueExpression task of AnalyzeDataDefinition of the legacy compiler (LSA:21550), and AnalyzeNumberLiteral (LSA:12375)
-void DataDefinitionValueQuery(IQueryContext& Context, TOutputHandle<FDataDefinitionValue> OutHandle, TQueryHandle<FDeclaration> Definition)
+void DataDefinitionValueQuery(IQueryContext& Context, TOutputHandle<FDataDefinitionValue> OutHandle, TQueryHandle<FDefinition> Definition)
 {
-	const FDeclaration& Declaration = *Definition.Get();
+	const FDefinition& Declaration = *Definition.Get();
 	check(Declaration.Kind == EDeclarationKind::Data);
 
 	const VerseInc::CExpressionBase* Node = Declaration.Node.Get();
@@ -170,6 +165,8 @@ void DataDefinitionValueQuery(IQueryContext& Context, TOutputHandle<FDataDefinit
 	else if (Value->GetNodeType() != VerseInc::EAstNodeType::Literal_Number)
 	{
 		// TODO: every other expression (AnalyzeExpressionAst). A `-` on one is a call of the negation operator.
+		// TODO: `external{}`, the value of a digest's data: a CExprExternal that the type is not applied to (AnalyzeMacroCall_External,
+		// LSA:17468-17483; AnalyzeDataDefinition, LSA:21758-21765)
 	}
 	else
 	{

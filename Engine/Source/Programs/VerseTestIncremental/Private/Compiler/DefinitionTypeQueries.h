@@ -17,24 +17,23 @@
 
 // The types that are of a definition. Apart from TypeQueries.h, which the headers of the definitions include.
 
-// The definition a type is of. Only the handle of its kind is set.
+// The definition a type is of: a member of the source, or a built-in definition. Only the handle of the one it is is set.
+// TODO: the definition's handle alone, which a built-in definition has too (TQueryHandle<FDefinition>), when a query makes a
+// type of a handle a lookup gave it. SuperTypesQuery has the handle of a super class, and none of a built-in class.
 struct FTypeDefinition
 {
-	TQueryHandle<FDeclaration> Declaration;
+	TQueryHandle<FDefinition> Declaration;
 	TQueryHandle<FBuiltInDefinition> BuiltIn;
-
-	// A module that no declaration makes
-	TQueryHandle<FModuleParts> Module;
 
 	// Of the class of a parametric type, a definition in the function Declaration: its name, as GetFunctionBodyMacroName gives it
 	uLang::CUTF8String ClassName;
 
 	bool operator==(const FTypeDefinition& Other) const
 	{
-		return Declaration == Other.Declaration && BuiltIn == Other.BuiltIn && Module == Other.Module && ClassName == Other.ClassName;
+		return Declaration == Other.Declaration && BuiltIn == Other.BuiltIn && ClassName == Other.ClassName;
 	}
 };
-NESS_REFLECT_STRUCT(, FTypeDefinition, void, Declaration, BuiltIn, Module, ClassName);
+NESS_REFLECT_STRUCT(, FTypeDefinition, void, Declaration, BuiltIn, ClassName);
 
 // As CClass of the legacy compiler: a class, a struct or an interface.
 // The legacy compiler has two objects for one class, the negative one of which points to the positive one. Here bNegative tells them apart.

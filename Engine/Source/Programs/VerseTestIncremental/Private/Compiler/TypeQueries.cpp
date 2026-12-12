@@ -28,7 +28,8 @@
 // 5 - the bounds of a float type are checked to be as GetFloatTypeBound gives them
 // 6 - negative zero and zero are one bound of a float type
 // 7 - the class of a parametric type has its name in its definition
-static constexpr uint32 GTypeQueryVersion = 7;
+// 8 - the definition of a type has no module
+static constexpr uint32 GTypeQueryVersion = 8;
 
 static void RegisterTypeQueries(IQuerySession& Session)
 {
@@ -347,23 +348,16 @@ uLang::CUTF8String GetQualifiedName(const FTypeDefinition& Definition)
 {
 	if (!Definition.Declaration.IsNullOrEmpty())
 	{
-		const FDeclaration& Declaration = *Definition.Declaration.Get();
+		const FDefinition& Declaration = *Definition.Declaration.Get();
 		if (Declaration.Kind == EDeclarationKind::Function)
 		{
 			// The class of a parametric type is a definition in the function: "(/Path/c:)c(t)"
 			check(!Definition.ClassName.IsEmpty());
-			return uLang::CUTF8String("(%s/%s:)%s", Declaration.Parent.Get()->Path.AsCString(), Declaration.Name.AsCString(), Definition.ClassName.AsCString());
+			return uLang::CUTF8String("(%s/%s:)%s", GetModule(Declaration).Get()->Path.AsCString(), Declaration.Name.AsCString(), Definition.ClassName.AsCString());
 		}
 		return GetQualifiedName(Declaration);
 	}
-	if (!Definition.BuiltIn.IsNullOrEmpty())
-	{
-		return GetQualifiedName(*Definition.BuiltIn.Get());
-	}
-
-	// TODO: a module that no declaration makes (GetQualifiedNameString of a CModule)
-	checkNoEntry();
-	return "";
+	return GetQualifiedName(*Definition.BuiltIn.Get());
 }
 
 // The name alone, as CDefinition::AsNameStringView
@@ -377,14 +371,7 @@ static uLang::CUTF8String GetName(const FTypeDefinition& Definition)
 	{
 		return Definition.Declaration.Get()->Name;
 	}
-	if (!Definition.BuiltIn.IsNullOrEmpty())
-	{
-		return Definition.BuiltIn.Get()->Name;
-	}
-
-	// TODO: a module that no declaration makes
-	checkNoEntry();
-	return "";
+	return Definition.BuiltIn.Get()->Name;
 }
 
 // As ETypeSyntaxPrecedence of the legacy compiler

@@ -37,7 +37,18 @@
 //      an instance of a type parameter with constraints, and an argument that has `void` in it.
 // 13 - a use of a definition whose type depends on the one being analyzed is of the unknown type; no walk of the source before a use
 // 14 - the class of an instance of a parametric type has its name, as GetFunctionBodyMacroName
-static constexpr uint32 GTypeExpressionQueryVersion = 14;
+// 15 - names are looked up from the scope the expression is written in, and the version is of that scope's package
+// 16 - a name used in a package with a compat constraint root is not handled
+// 17 - a name in a function's signature is looked up from the function's scope, which has its parameters and type variables
+// 18 - a name used in a scope that a `using` that is not handled adds to is not handled, and so is a call of a word of the
+//      castable family where the name is not looked up
+// 19 - an identifier with a qualifier or a context is what LookupIdentifier says; outputs the definition an identifier means
+// 20 - an enumerator is no type; in a super type of a class no name closes a ring of types, also in a signature written there
+// 21 - of a member of a class: from the class's scope, in the class of a parametric type with the function's type variables;
+//      a name in it closes no ring of types
+// 22 - TypeExpressionQuery does not handle an expression of a member of a class; a method as the callee of a call is not
+//      handled, and its signature is not asked for
+static constexpr uint32 GTypeExpressionQueryVersion = 22;
 
 struct FTypeExpressionWords
 {
@@ -98,6 +109,7 @@ void AddTypeExpressionAnalysis(FQueryRegistration& Registration)
 		.AddData(MakeTypeExpressionWords())
 		.AddData(MakeTypeFormerWords());
 	AddFunctionSignatureAnalysis(Registration);
+	AddIdentifierLookup(Registration);
 }
 
 static void RegisterTypeExpressionQueries(IQuerySession& Session)
@@ -106,15 +118,42 @@ static void RegisterTypeExpressionQueries(IQuerySession& Session)
 }
 static const FQueryRegistrar GTypeExpressionQueriesRegistrar(&RegisterTypeExpressionQueries);
 
-FFunctionTypeVariable* FindTypeVariable(FFunctionScope* Function, const uLang::CUTF8String& Name)
+FFunctionMemberState GetFunctionMemberState(FFunctionState* Function, const TQueryHandle<FDefinition>& Definition)
 {
+	FFunctionMemberState Result;
 	for (; Function != nullptr; Function = Function->Enclosing)
 	{
 		for (FFunctionTypeVariable& TypeVariable : Function->TypeVariables)
 		{
-			if (TypeVariable.Name == Name)
+			if (TypeVariable.Definition == Definition)
 			{
-				return &TypeVariable;
+				// As CreateImplicitParamTypeVariable (LSA:8877), and AnalyzeParam for an explicit type parameter (LSA:9389-9410)
+				Result.bAnalyzed = true;
+				Result.Kind = EDefinitionKind::TypeVariable;
+				Result.TypeVariable = &TypeVariable;
+				return Result;
+			}
+		}
+		if (Function->DataParams.Contains(Definition))
+		{
+			// The data definition CreateExplicitParamDataDefinition made (LSA:9092), with the type AnalyzeParam gave it
+			Result.bAnalyzed = true;
+			return Result;
+		}
+	}
+
+	return Result;
+}
+
+FFunctionState* FindInnerState(FFunctionState* Enclosing, const TQueryHandle<FDefinition>& Definition)
+{
+	if (Enclosing != nullptr)
+	{
+		for (const TUniquePtr<FFunctionState>& Inner : Enclosing->Inner)
+		{
+			if (Inner->Function == Definition)
+			{
+				return Inner.Get();
 			}
 		}
 	}
@@ -122,7 +161,7 @@ FFunctionTypeVariable* FindTypeVariable(FFunctionScope* Function, const uLang::C
 	return nullptr;
 }
 
-FFunctionTypeVariable* FindUnknownBound(FFunctionScope* Function, const TQueryHandle<FType>& Type)
+FFunctionTypeVariable* FindUnknownBound(FFunctionState* Function, const TQueryHandle<FType>& Type)
 {
 	for (; Function != nullptr; Function = Function->Enclosing)
 	{
@@ -138,49 +177,46 @@ FFunctionTypeVariable* FindUnknownBound(FFunctionScope* Function, const TQueryHa
 	return nullptr;
 }
 
-const FTypeType* AsTypeType(FFunctionScope* Function, const TQueryHandle<FType>& Type)
+const FTypeType* AsTypeType(FFunctionState* Function, const TQueryHandle<FType>& Type)
 {
 	return FindUnknownBound(Function, Type) != nullptr ? nullptr : GetNormalType(Type).Get()->As<FTypeType>();
 }
 
-// How many definitions of the name Function and those around it have
-static int32 CountDefinitions(const FFunctionScope* Function, const uLang::CUTF8String& Name)
+// Asking for the type of such a Target would wait for the running query's own output. The legacy compiler finds the type task of
+// Target in progress (the TypeAlias case of AnalyzeIdentifier, Instantiate) at the one use that closes a ring; here every use of
+// one member of a ring in another says so.
+FTypeExpressionScope FTypeExpressionScope::MakeFunctionScope(FFunctionState& InFunction) const
 {
-	int32 Count = 0;
-	for (; Function != nullptr; Function = Function->Enclosing)
-	{
-		for (const FFunctionTypeVariable& TypeVariable : Function->TypeVariables)
-		{
-			Count += TypeVariable.Name == Name ? 1 : 0;
-		}
-		for (const uLang::CUTF8String& DataName : Function->DataNames)
-		{
-			Count += DataName == Name ? 1 : 0;
-		}
-	}
-
-	return Count;
+	FTypeExpressionScope FunctionScope = *this;
+	FunctionScope.Scope = InFunction.Scope;
+	FunctionScope.Function = &InFunction;
+	return FunctionScope;
 }
 
-bool DefinesData(const FFunctionScope* Function, const uLang::CUTF8String& Name)
+bool DependsOnRunningDefinition(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FTypeExpressionScope& Scope, const TQueryHandle<FDefinition>& Target)
 {
-	for (; Function != nullptr; Function = Function->Enclosing)
+	if (Scope.bSuperType)
 	{
-		if (Function->DataNames.Contains(Name))
-		{
-			return true;
-		}
+		// No query reads the super types of a class to know a type. The legacy compiler runs the super types task of a class
+		// at a use of the class (LSA:13671), and makes an error of a type alias in a super type whose own task is then in
+		// progress. Whether it is depends on which of the two it comes to first. With everything known the alias has its type.
+		return false;
 	}
 
-	return false;
-}
+	// The scope the member the expression is in is written in: around the functions whose signature the expression is in
+	TQueryHandle<FScope> MemberScope = Scope.Scope;
+	while (MemberScope.Get()->Kind == EScopeKind::Function)
+	{
+		MemberScope = MemberScope.Get()->Parent;
+	}
+	if (MemberScope.Get()->Kind == EScopeKind::Class)
+	{
+		// A member of a class: no query reads its type or signature to know another type, so it closes no ring
+		return false;
+	}
 
-// Whether the type or signature of Target depends on that of the definition the running query is of: asking for it would wait for
-// the running query's own output. The legacy compiler finds the type task of Target in progress (the TypeAlias case of
-// AnalyzeIdentifier, Instantiate) at the one use that closes a ring; here every use of one member of a ring in another says so.
-static bool DependsOnRunningDefinition(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FTypeExpressionScope& Scope, const TQueryHandle<FDeclaration>& Target)
-{
-	const TQueryHandle<FDeclaration> Running = Context.Execute(DeclarationQuery, SAstNodeRef{Scope.Root.Member, VerseInc::SAstNodeId{}}, TLazyQueryHandle<FModuleParts>(Scope.Module));
+	// The definition the expression is in: a top-level member of a snippet, or a member of the body of a `module{..}`
+	const TQueryHandle<FDefinition> Running = Context.Execute(DefinitionQuery, GetScopeMember(*MemberScope.Get(), Scope.Root), TLazyQueryHandle<FScope>(MemberScope), EDefinitionSite::Member);
 	if (!HasTypeDependencies(Target.Get()->Kind) || !HasTypeDependencies(Running.Get()->Kind))
 	{
 		// Nothing more is read of Target, or nothing reads the type of the running definition
@@ -199,30 +235,44 @@ static void SetUnknownType(IQueryContext& Context, FTypeExpression& Result)
 	Result.Kind = ETypeExpressionKind::IsType;
 	Result.NegativeType = Context.Execute(GlobalTypeQuery, ETypeKind::Unknown);
 	Result.PositiveType = Result.NegativeType;
-	Result.Resolved = TQueryHandle<FResolvedIdentifier>();
+	Result.Definition = TQueryHandle<FDefinition>();
 }
 
 // As the TypeAlias case of AnalyzeIdentifier and MaybeFunctionTypes of the legacy compiler
 static void AnalyzeTypeIdentifier(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FTypeExpressionScope& Scope, const VerseInc::CExprIdentifierUnresolved& Identifier, FTypeExpression& Result)
 {
-	if (Identifier.Context() || Identifier.Qualifier())
+	const FIdentifierLookup Lookup = LookupIdentifier(Context, Scope.Scope, Identifier);
+	if (Lookup.Kind != EIdentifierLookupKind::Scope)
 	{
-		// TODO: a qualified identifier `(Qualifier:)Name` and a member `Context.Name` (AnalyzeIdentifier, AnalyzeQualifier).
+		// TODO: a qualifier or a context that is not handled, and a name used where the lookup from the scope is not handled
+		// (LookupIdentifier)
 		return;
 	}
 
 	// TODO: attributes on the identifier are an error (MaybeAppendAttributesNotAllowedError).
 
-	// As CScope::ResolveDefinition: what the functions the expression is in define, and what their module does
-	const uLang::CUTF8String Name(Identifier._Symbol.GetText());
-	const int32 NumDefinitions = CountDefinitions(Scope.Function, Name);
-	if (NumDefinitions > 0)
+	const FResolvedIdentifier& Resolved = Lookup.Resolved;
+	if (Resolved.Kind != EResolvedKind::Definition)
 	{
-		FFunctionTypeVariable* TypeVariable = FindTypeVariable(Scope.Function, Name);
-		if (NumDefinitions > 1 || TypeVariable == nullptr || Context.Execute(ResolveIdentifierQuery, Project, Scope.Module, Name).Get()->Kind != EResolvedKind::Nothing)
+		// TODO: nothing: ErrSemantic_ExpectedType (GetFunctionTypes, AppendExpectedTypeGlitch). More than one definition, as a
+		// parameter or type variable whose name a scope around its function has too: ErrSemantic_AmbiguousIdentifier,
+		// "could be one of many types", and the unknown type. None of them accessible: ErrSemantic_Inaccessible, and the
+		// unknown type (LSA:14919-14929).
+		return;
+	}
+	Result.Definition = Resolved.Definition;
+
+	const FDefinition& Definition = *Resolved.Definition.Get();
+	if (IsFunctionMember(Definition))
+	{
+		// A definition of a function whose signature the expression is in: what it is, the analysis of that signature knows
+		FFunctionTypeVariable* TypeVariable = GetFunctionMemberState(Scope.Function, Resolved.Definition).TypeVariable;
+		if (TypeVariable == nullptr)
 		{
-			// TODO: a parameter is no type (ErrSemantic_ExpectedType). A name of more than one definition, in the functions or in
-			// their module too, is ErrSemantic_AmbiguousIdentifier, "could be one of many types", and the unknown type.
+			// TODO: a parameter whose type is analyzed is data and no type (ErrSemantic_ExpectedType). One whose type is not
+			// analyzed yet is data with no type, an explicit type parameter too: a use in its own type or in that of a parameter
+			// before it is ErrSemantic_Unimplemented, "Can't access a data definition's value from a preceding expression"
+			// (LSA:13954). Either is the unknown type.
 			return;
 		}
 
@@ -250,12 +300,9 @@ static void AnalyzeTypeIdentifier(IQueryContext& Context, const TQueryHandle<FDe
 		return;
 	}
 
-	Result.Resolved = Context.Execute(ResolveIdentifierQuery, Project, Scope.Module, Name);
-	const FResolvedIdentifier& Resolved = *Result.Resolved.Get();
-
-	if (Resolved.Kind == EResolvedKind::Declaration)
+	if (IsSourceMember(Definition))
 	{
-		if (DependsOnRunningDefinition(Context, Project, Scope, Resolved.Declaration))
+		if (DependsOnRunningDefinition(Context, Project, Scope, Resolved.Definition))
 		{
 			// As !TypeAlias->IsInitialized() in the TypeAlias case of AnalyzeIdentifier: the identifier is an error
 			// TODO: ErrSemantic_Unimplemented, "The type of type alias `a` depends on itself."
@@ -263,11 +310,17 @@ static void AnalyzeTypeIdentifier(IQueryContext& Context, const TQueryHandle<FDe
 			return;
 		}
 
+		if (DefinesNoType(Definition.Kind))
+		{
+			// TODO: ErrSemantic_ExpectedType (GetFunctionTypes)
+			return;
+		}
+
 		// As the Class, Enumeration and TypeAlias cases of AnalyzeIdentifier: the type type of the definition
-		const FDeclaredType& Declared = *Context.Execute(DeclaredTypeQuery, Project, Resolved.Declaration).Get();
+		const FDeclaredType& Declared = *Context.Execute(DeclaredTypeQuery, Project, Resolved.Definition).Get();
 		if (Declared.Kind != ETypeExpressionKind::IsType)
 		{
-			// TODO: a union or type variable, and a definition that is no type: ErrSemantic_ExpectedType (GetFunctionTypes)
+			// TODO: a union or type variable, and a type definition that is not handled
 			return;
 		}
 
@@ -277,13 +330,13 @@ static void AnalyzeTypeIdentifier(IQueryContext& Context, const TQueryHandle<FDe
 		Result.PositiveType = Declared.PositiveType;
 		return;
 	}
-	if (Resolved.Kind != EResolvedKind::BuiltIn)
+	if (!IsBuiltIn(Definition))
 	{
-		// TODO: a module, nothing, or more than one definition: ErrSemantic_ExpectedType (GetFunctionTypes, AppendExpectedTypeGlitch)
+		// TODO: a module: ErrSemantic_ExpectedType (GetFunctionTypes, AppendExpectedTypeGlitch)
 		return;
 	}
 
-	const FBuiltInDefinition& BuiltIn = *Resolved.BuiltIn.Get();
+	const FBuiltInDefinition& BuiltIn = *Definition.BuiltIn.Get();
 	if (BuiltIn.Kind != EDefinitionKind::TypeAlias)
 	{
 		// TODO: a built-in class. Each is an attribute class: a type (CClass::GetTypeType), but not of data or of an element (ValidateNonAttributeType)
@@ -311,16 +364,26 @@ static void AnalyzeArrayTypeFormer(IQueryContext& Context, const TQueryHandle<FD
 	Result.PositiveType = Context.Execute(ArrayTypeQuery, Element.PositiveType);
 }
 
-static void AnalyzeMapTypeFormer(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FTypeExpressionScope& Scope, const VerseInc::CExprMapTypeFormer& Former, FTypeExpression& Result)
+const VerseInc::CExpressionBase* GetMapKeyType(const VerseInc::CExprMapTypeFormer& Former)
 {
 	if (Former.KeyTypeAsts().Num() != 1)
 	{
 		// TODO: ErrSemantic_IncompatibleArgument, "Map type constructor expects exactly one key type argument"
+		return nullptr;
+	}
+	return &*Former.KeyTypeAsts()[0];
+}
+
+static void AnalyzeMapTypeFormer(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FTypeExpressionScope& Scope, const VerseInc::CExprMapTypeFormer& Former, FTypeExpression& Result)
+{
+	const VerseInc::CExpressionBase* KeyType = GetMapKeyType(Former);
+	if (KeyType == nullptr)
+	{
 		return;
 	}
 
 	FTypeExpression Key;
-	AnalyzeTypeExpression(Context, Project, Scope, *Former.KeyTypeAsts()[0], Key);
+	AnalyzeTypeExpression(Context, Project, Scope, *KeyType, Key);
 
 	FTypeExpression Value;
 	AnalyzeTypeExpression(Context, Project, Scope, *Former.ValueTypeAst(), Value);
@@ -396,22 +459,6 @@ static void AnalyzeTupleType(IQueryContext& Context, const TQueryHandle<FDesugar
 	Result.PositiveType = Context.Execute(TupleTypeQuery, MoveTemp(PositiveTypes), NumElements);
 }
 
-bool GetUploadedAtFNVersion(const FModuleParts& Scope, uint32& OutVersion)
-{
-	// TODO: the version of the package the expression is in, which a query of a module's expression does not know
-	for (int32 PartIndex = 0; PartIndex < Scope.Parts.Num(); ++PartIndex)
-	{
-		const uint32 Version = Scope.Parts[PartIndex].Package.Get()->UploadedAtFNVersion;
-		if (PartIndex > 0 && Version != OutVersion)
-		{
-			return false;
-		}
-		OutVersion = Version;
-	}
-
-	return Scope.Parts.Num() > 0;
-}
-
 bool IsAttributeHack(const VerseInc::SAttribute& Attribute, const uLang::CUTF8String& ClassName)
 {
 	const VerseInc::CExpressionBase* Expression = Attribute._Expression.Get();
@@ -423,10 +470,9 @@ bool IsAttributeHack(const VerseInc::SAttribute& Attribute, const uLang::CUTF8St
 	return VerseInc::IsPlainIdentifier(*Expression, ClassName);
 }
 
-bool GetEffectsFromAttributes(const FModuleParts& Scope, const VerseInc::CExpressionBase& Attributed, const FBuiltInTable& Table, const FEffectSet& DefaultEffects, FEffectSet& OutEffects)
+bool GetEffectsFromAttributes(const FScope& Scope, const VerseInc::CExpressionBase& Attributed, const FBuiltInTable& Table, const FEffectSet& DefaultEffects, FEffectSet& OutEffects)
 {
-	uint32 UploadedAtFNVersion = 0;
-	if (!GetUploadedAtFNVersion(Scope, UploadedAtFNVersion) || !VerseLegacy::VerseFN::UploadedAtFNVersion::DecidesEffectNoLongerImpliesComputes(UploadedAtFNVersion))
+	if (!VerseLegacy::VerseFN::UploadedAtFNVersion::DecidesEffectNoLongerImpliesComputes(GetUploadedAtFNVersion(Scope)))
 	{
 		// TODO: a package uploaded before 31.00, where `decides` sets what `computes` does too (_EffectDescriptorTable_Pre3100)
 		return false;
@@ -544,15 +590,14 @@ bool DefinesInInnerType(const VerseInc::CAstNode& Node, const uLang::CUTF8String
 	return bDefines;
 }
 
-// The function with no body of `type{_(:int)<transacts>:int}`
-static void AnalyzeFunctionType(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FTypeExpressionScope& Scope, const VerseInc::CExprDefinition& Definition, FTypeExpression& Result)
+bool IsFunctionTypeDefinition(IQueryContext& Context, const VerseInc::CExprDefinition& Definition)
 {
 	const VerseInc::CExpressionBase* Element = Definition.Element().Get();
 	if (Element == nullptr || Element->GetNodeType() != VerseInc::EAstNodeType::Invoke_Invocation)
 	{
 		// TODO: a definition that is no function is ErrSemantic_Unsupported, "type does not yet support subexpressions other than
 		// function declarations and 'where' clauses." (AnalyzeMacroCall_Type); `var F()` is ErrSemantic_Unimplemented
-		return;
+		return false;
 	}
 
 	const VerseInc::CExprInvocation& Invocation = static_cast<const VerseInc::CExprInvocation&>(*Element);
@@ -563,17 +608,27 @@ static void AnalyzeFunctionType(IQueryContext& Context, const TQueryHandle<FDesu
 	{
 		// TODO: a function with a name, which is a definition of the scope of the `type` (CreateFunction, RequireUnambiguousDefinition),
 		// an extension method, attributes on the name or the definition, and ErrSemantic_SquareBracketFuncDefsDisallowed
-		return;
+		return false;
 	}
 	if (!Definition.ValueDomain() || Definition.Value())
 	{
 		// TODO: a body is ErrSemantic_Unsupported, "`type` does not yet support function definitions with a body".
 		// With no return type it is a parametric type, which returns a flow type.
+		return false;
+	}
+	return true;
+}
+
+// The function with no body of `type{_(:int)<transacts>:int}`
+static void AnalyzeFunctionType(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FTypeExpressionScope& Scope, const VerseInc::CExprDefinition& Definition, FTypeExpression& Result)
+{
+	if (!IsFunctionTypeDefinition(Context, Definition))
+	{
 		return;
 	}
 
 	FFunctionSignature Signature;
-	AnalyzeFunctionSignature(Context, Project, Scope, Definition, TQueryHandle<FDeclaration>(), Signature);
+	AnalyzeFunctionSignature(Context, Project, Scope, Definition, TQueryHandle<FDefinition>(), Signature);
 	if (Signature.Kind != EFunctionSignatureKind::HasSignature)
 	{
 		// Not handled: the TODOs are in AnalyzeFunctionSignature
@@ -755,14 +810,13 @@ static bool AnalyzeFloatRange(IQueryContext& Context, const VerseInc::CExprWhere
 
 PRAGMA_RESTORE_SWITCH_UNHANDLED_ENUM_CASE_WARNINGS
 
-// As AnalyzeWhere of the legacy compiler, for the range of `type{X:int where 0 <= X, X < 256}`
-static void AnalyzeWhere(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FTypeExpressionScope& Scope, const VerseInc::CExprWhere& Where, FTypeExpression& Result)
+const VerseInc::CExprDefinition* GetWhereDefinition(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FTypeExpressionScope& Scope, const VerseInc::CExprWhere& Where)
 {
 	const VerseInc::CExpressionBase* Lhs = Where.Lhs().Get();
 	if (Lhs == nullptr || Lhs->GetNodeType() != VerseInc::EAstNodeType::Definition)
 	{
 		// TODO: ErrSemantic_Unimplemented, "The left hand side of the `where` should be a data definition"
-		return;
+		return nullptr;
 	}
 
 	const VerseInc::CExprDefinition& Definition = static_cast<const VerseInc::CExprDefinition&>(*Lhs);
@@ -771,21 +825,21 @@ static void AnalyzeWhere(IQueryContext& Context, const TQueryHandle<FDesugaredPr
 		|| Definition.HasAttributes() || !Definition.ValueDomain() || Definition.Value())
 	{
 		// TODO: a definition that is not `Name:t`: what AnalyzeDefinition makes of it, a data definition of the scope of the `type`, or the error above
-		return;
+		return nullptr;
 	}
 
 	const VerseInc::CExprIdentifierUnresolved& Identifier = static_cast<const VerseInc::CExprIdentifierUnresolved&>(*Element);
 	if (Identifier.Context() || Identifier.Qualifier())
 	{
 		// TODO: a qualified name (AnalyzeDefinitionQualifier) and an extension field
-		return;
+		return nullptr;
 	}
 
 	const uLang::CUTF8String Name(Identifier._Symbol.GetText());
-	if (Context.Execute(ResolveIdentifierQuery, Project, Scope.Module, Name).Get()->Kind != EResolvedKind::Nothing)
+	if (!FoundNothing(LookupName(Context, Scope.Scope, Name)))
 	{
 		// TODO: the name is of another definition too: what RequireUnambiguousDefinition reports, and which one a comparison means
-		return;
+		return nullptr;
 	}
 
 	TArray<uLang::CUTF8String> DefinedNames;
@@ -793,8 +847,21 @@ static void AnalyzeWhere(IQueryContext& Context, const TQueryHandle<FDesugaredPr
 	if (DefinesInInnerType(*Definition.ValueDomain(), Context.GetQueryData<FTypeFormerWords>()->TypeMacro, DefinedNames))
 	{
 		// TODO: a `type{..}` in the value domain that defines the name too (RequireUnambiguousDefinition)
+		return nullptr;
+	}
+	return &Definition;
+}
+
+// As AnalyzeWhere of the legacy compiler, for the range of `type{X:int where 0 <= X, X < 256}`
+static void AnalyzeWhere(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FTypeExpressionScope& Scope, const VerseInc::CExprWhere& Where, FTypeExpression& Result)
+{
+	const VerseInc::CExprDefinition* DefinitionOrNull = GetWhereDefinition(Context, Project, Scope, Where);
+	if (DefinitionOrNull == nullptr)
+	{
 		return;
 	}
+	const VerseInc::CExprDefinition& Definition = *DefinitionOrNull;
+	const uLang::CUTF8String Name(static_cast<const VerseInc::CExprIdentifierUnresolved&>(*Definition.Element())._Symbol.GetText());
 
 	FTypeExpression ValueDomain;
 	AnalyzeTypeExpression(Context, Project, Scope, *Definition.ValueDomain(), ValueDomain);
@@ -823,29 +890,39 @@ static void AnalyzeWhere(IQueryContext& Context, const TQueryHandle<FDesugaredPr
 	Result.PositiveType = Type;
 }
 
-// As AnalyzeMacroCall_Type of the legacy compiler: `type{..}`
-PRAGMA_DISABLE_SWITCH_UNHANDLED_ENUM_CASE_WARNINGS
-static void AnalyzeTypeMacro(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FTypeExpressionScope& Scope, const VerseInc::CExprMacroCall& MacroCall, FTypeExpression& Result)
+const VerseInc::CExpressionBase* GetTypeMacroValue(IQueryContext& Context, const VerseInc::CExprMacroCall& MacroCall)
 {
 	if (!VerseInc::IsPlainIdentifier(*MacroCall.Name(), Context.GetQueryData<FTypeFormerWords>()->TypeMacro) || MacroCall.Name()->HasAttributes())
 	{
 		// TODO: a macro whose name is a type, `c{..}`, and every other macro (AnalyzeMacroCall).
 		// Attributes on `type` are an error (MaybeAppendAttributesNotAllowedError).
-		return;
+		return nullptr;
 	}
 
 	if (!VerseInc::ValidateMacroForm(MacroCall, VerseInc::ESimpleMacroForm::m1))
 	{
-		return;
+		return nullptr;
 	}
 	const VerseInc::CExprMacroCall::CClause& Clause = MacroCall.Clauses()[0];
 	if (Clause.Exprs().Num() != 1)
 	{
 		// TODO: ErrSemantic_MalformedMacro, "`type` clause must contain a single expression."
+		return nullptr;
+	}
+	return Clause.Exprs()[0].Get();
+}
+
+// As AnalyzeMacroCall_Type of the legacy compiler: `type{..}`
+PRAGMA_DISABLE_SWITCH_UNHANDLED_ENUM_CASE_WARNINGS
+static void AnalyzeTypeMacro(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FTypeExpressionScope& Scope, const VerseInc::CExprMacroCall& MacroCall, FTypeExpression& Result)
+{
+	const VerseInc::CExpressionBase* AbstractValueOrNull = GetTypeMacroValue(Context, MacroCall);
+	if (AbstractValueOrNull == nullptr)
+	{
 		return;
 	}
 
-	const VerseInc::CExpressionBase& AbstractValue = *Clause.Exprs()[0];
+	const VerseInc::CExpressionBase& AbstractValue = *AbstractValueOrNull;
 	switch (AbstractValue.GetNodeType())
 	{
 	case VerseInc::EAstNodeType::Definition:
@@ -887,11 +964,7 @@ static void AnalyzeGeneratorTypeFormer(IQueryContext& Context, const TQueryHandl
 {
 	// TODO: square brackets are an error, and the type is made anyway (ErrSemantic_IncompatibleFailure)
 
-	uint32 UploadedAtFNVersion = 0;
-	if (!GetUploadedAtFNVersion(*Scope.Module.Get(), UploadedAtFNVersion))
-	{
-		return;
-	}
+	const uint32 UploadedAtFNVersion = GetUploadedAtFNVersion(*Scope.Scope.Get());
 
 	FTypeExpression Element;
 	AnalyzeTypeExpression(Context, Project, Scope, *Invocation.GetArgument(), Element);
@@ -916,17 +989,21 @@ static void AnalyzeGeneratorTypeFormer(IQueryContext& Context, const TQueryHandl
 	}
 }
 
-// As IsBuiltIn of AnalyzeInvocation of the legacy compiler: a definition of the name wins over the built-in predicate
-static bool IsBuiltInCall(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FTypeExpressionScope& Scope, const VerseInc::CExpressionBase& Callee, const uLang::CUTF8String& Word)
+// As IsBuiltIn of AnalyzeInvocation of the legacy compiler (LSA:16359-16372), for a callee that is Word: TypeFormer if no
+// definition has the name, as one wins over the built-in predicate. NotHandled where the name is not looked up.
+static ETypeFormerCall GetBuiltInCall(IQueryContext& Context, const FTypeExpressionScope& Scope, const uLang::CUTF8String& Word, ETypeFormerCall TypeFormer)
 {
-	return VerseInc::IsPlainIdentifier(Callee, Word)
-		&& FindTypeVariable(Scope.Function, Word) == nullptr && !DefinesData(Scope.Function, Word)
-		&& Context.Execute(ResolveIdentifierQuery, Project, Scope.Module, Word).Get()->Kind == EResolvedKind::Nothing;
+	const FIdentifierLookup Lookup = LookupName(Context, Scope.Scope, Word);
+	if (Lookup.Kind != EIdentifierLookupKind::Scope)
+	{
+		return ETypeFormerCall::NotHandled;
+	}
+	return FoundNothing(Lookup) ? TypeFormer : ETypeFormerCall::None;
 }
 
 // Whether ApplyTypeToType of the legacy compiler changes Type: it is `void`, or is made of it (AsIdentityType, SemanticTypeUtils::Transform)
 PRAGMA_DISABLE_SWITCH_UNHANDLED_ENUM_CASE_WARNINGS
-static bool HasVoidPart(FFunctionScope* Function, const TQueryHandle<FType>& Type)
+static bool HasVoidPart(FFunctionState* Function, const TQueryHandle<FType>& Type)
 {
 	if (FindUnknownBound(Function, Type) != nullptr)
 	{
@@ -1041,42 +1118,57 @@ static bool InstantiateTypeParameter(IQueryContext& Context, const FTypeExpressi
 	return true;
 }
 
-// As AnalyzeInvocation of the legacy compiler for a call, in type position, of a function that is a parametric type: `c(int)`
-static void AnalyzeParametricTypeInstance(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FTypeExpressionScope& Scope, const VerseInc::CExprInvocation& Invocation, FTypeExpression& Result)
+// The part of AnalyzeParametricTypeInstance that is before the arguments
+FParametricTypeCall GetParametricTypeCall(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FTypeExpressionScope& Scope, const VerseInc::CExprInvocation& Invocation)
 {
+	FParametricTypeCall Call;
+
 	const VerseInc::CExpressionBase& Callee = *Invocation.GetCallee();
 	if (Callee.GetNodeType() != VerseInc::EAstNodeType::Identifier_Unresolved || Invocation._CallsiteBracketStyle == VerseInc::CExprInvocation::EBracketingStyle::SquareBrackets)
 	{
 		// TODO: a callee that is no identifier, and a call that may fail (AnalyzeInvocation)
-		return;
+		return Call;
 	}
 	const VerseInc::CExprIdentifierUnresolved& Identifier = static_cast<const VerseInc::CExprIdentifierUnresolved&>(Callee);
-	const uLang::CUTF8String Name(Identifier._Symbol.GetText());
-	if (Identifier.Context() || Identifier.Qualifier() || Identifier.HasAttributes() || FindTypeVariable(Scope.Function, Name) != nullptr || DefinesData(Scope.Function, Name))
+	if (Identifier.HasAttributes())
 	{
-		// TODO: a qualified callee, a method, and a call of a parameter (AnalyzeInvocation)
-		return;
+		// TODO: attributes on the callee (MaybeAppendAttributesNotAllowedError)
+		return Call;
+	}
+	Call.bCalleeLookedUp = true;
+	const FIdentifierLookup Lookup = LookupIdentifier(Context, Scope.Scope, Identifier);
+	if (Lookup.Kind != EIdentifierLookupKind::Scope)
+	{
+		// TODO: a callee whose qualifier or context is not handled (LookupIdentifier), and a method (AnalyzeInvocation)
+		return Call;
 	}
 
-	const FResolvedIdentifier& Resolved = *Context.Execute(ResolveIdentifierQuery, Project, Scope.Module, Name).Get();
-	if (Resolved.Kind != EResolvedKind::Declaration || Resolved.Declaration.Get()->Kind != EDeclarationKind::Function)
+	const FResolvedIdentifier& Resolved = Lookup.Resolved;
+	if (Resolved.Kind != EResolvedKind::Definition || !IsSourceMember(*Resolved.Definition.Get()) || Resolved.Definition.Get()->Kind != EDeclarationKind::Function)
 	{
-		// TODO: `weak_map(k, v)`, which is a call of a built-in function, overloaded functions, and what is no function (ErrSemantic_ExpectedType)
-		return;
+		// TODO: `weak_map(k, v)`, which is a call of a built-in function, overloaded functions, a call of a parameter or type
+		// variable, and what is no function (ErrSemantic_ExpectedType)
+		return Call;
 	}
-	if (DependsOnRunningDefinition(Context, Project, Scope, Resolved.Declaration))
+	if (Resolved.Definition.Get()->Scope.Get()->Kind == EScopeKind::Class)
 	{
-		// As Instantiate with no function type: the callee is an error
-		// TODO: ErrSemantic_Unimplemented, "The signature of function `c` depends on itself.", on the function's definition
-		SetUnknownType(Context, Result);
-		return;
+		// TODO: a method as the callee, which is no type (ErrSemantic_ExpectedType), and in a signature that its own depends
+		// on an error, ErrSemantic_Unimplemented, "The signature of function `M` depends on itself.": the signature of a
+		// method, which no query has
+		Call.bMethod = true;
+		return Call;
+	}
+	if (DependsOnRunningDefinition(Context, Project, Scope, Resolved.Definition))
+	{
+		Call.bDependsOnItself = true;
+		return Call;
 	}
 
-	const FFunctionSignature& Signature = *Context.Execute(FunctionSignatureQuery, Project, Resolved.Declaration).Get();
+	const FFunctionSignature& Signature = *Context.Execute(FunctionSignatureQuery, Project, Resolved.Definition).Get();
 	if (Signature.Kind != EFunctionSignatureKind::HasSignature || !Signature.bParametricTypeScope)
 	{
 		// TODO: a function that is not handled, and one that is no type (ErrSemantic_ExpectedType)
-		return;
+		return Call;
 	}
 
 	// One argument, or a tuple of them
@@ -1096,14 +1188,37 @@ static void AnalyzeParametricTypeInstance(IQueryContext& Context, const TQueryHa
 	if (ArgumentNodes.Num() != Signature.Params.Num())
 	{
 		// TODO: ErrSemantic_IncompatibleArgument for the wrong number of arguments
+		return Call;
+	}
+
+	Call.bParametricType = true;
+	Call.Function = Resolved.Definition;
+	Call.Arguments = MoveTemp(ArgumentNodes);
+	return Call;
+}
+
+// As AnalyzeInvocation of the legacy compiler for a call, in type position, of a function that is a parametric type: `c(int)`
+static void AnalyzeParametricTypeInstance(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FTypeExpressionScope& Scope, const VerseInc::CExprInvocation& Invocation, FTypeExpression& Result)
+{
+	const FParametricTypeCall Call = GetParametricTypeCall(Context, Project, Scope, Invocation);
+	if (Call.bDependsOnItself)
+	{
+		// As Instantiate with no function type: the callee is an error
+		// TODO: ErrSemantic_Unimplemented, "The signature of function `c` depends on itself.", on the function's definition
+		SetUnknownType(Context, Result);
 		return;
 	}
+	if (!Call.bParametricType)
+	{
+		return;
+	}
+	const FFunctionSignature& Signature = *Context.Execute(FunctionSignatureQuery, Project, Call.Function).Get();
 
 	FTypeVariableSubstitutionList Substitutions;
 	for (int32 ParamIndex = 0; ParamIndex < Signature.Params.Num(); ++ParamIndex)
 	{
 		FTypeExpression ArgumentType;
-		AnalyzeTypeExpression(Context, Project, Scope, *ArgumentNodes[ParamIndex], ArgumentType);
+		AnalyzeTypeExpression(Context, Project, Scope, *Call.Arguments[ParamIndex], ArgumentType);
 		if (ArgumentType.Kind != ETypeExpressionKind::IsType)
 		{
 			// TODO: not handled, or not a type: ErrSemantic_IncompatibleArgument
@@ -1117,11 +1232,41 @@ static void AnalyzeParametricTypeInstance(IQueryContext& Context, const TQueryHa
 
 	// The type type the function returns, of its class with these for its type variables
 	FTypeDefinition ClassDefinition;
-	ClassDefinition.Declaration = Resolved.Declaration;
-	ClassDefinition.ClassName = GetFunctionBodyMacroName(Resolved.Declaration.Get()->Name, Signature.Params);
+	ClassDefinition.Declaration = Call.Function;
+	ClassDefinition.ClassName = GetFunctionBodyMacroName(Call.Function.Get()->Name, Signature.Params);
 	Result.Kind = ETypeExpressionKind::IsType;
 	Result.NegativeType = Context.Execute(ClassTypeQuery, ClassDefinition, true, Substitutions);
 	Result.PositiveType = Context.Execute(ClassTypeQuery, ClassDefinition, false, Substitutions);
+}
+
+ETypeFormerCall GetTypeFormerCall(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FTypeExpressionScope& Scope, const VerseInc::CExpressionBase& Callee)
+{
+	const FTypeFormerWords* Words = Context.GetQueryData<FTypeFormerWords>();
+	if (VerseInc::IsPlainIdentifier(Callee, Context.GetQueryData<FTypeExpressionWords>()->TupleCall))
+	{
+		return ETypeFormerCall::Tuple;
+	}
+	if (VerseInc::IsPlainIdentifier(Callee, Words->SubtypeCall))
+	{
+		return ETypeFormerCall::Subtype;
+	}
+	if (VerseInc::IsPlainIdentifier(Callee, Words->CastableSubtypeCall))
+	{
+		return GetBuiltInCall(Context, Scope, Words->CastableSubtypeCall, ETypeFormerCall::CastableSubtype);
+	}
+	if (VerseInc::IsPlainIdentifier(Callee, Words->ConcreteSubtypeCall))
+	{
+		return GetBuiltInCall(Context, Scope, Words->ConcreteSubtypeCall, ETypeFormerCall::ConcreteSubtype);
+	}
+	if (VerseInc::IsPlainIdentifier(Callee, Words->CastableConcreteSubtypeCall))
+	{
+		return GetBuiltInCall(Context, Scope, Words->CastableConcreteSubtypeCall, ETypeFormerCall::CastableConcreteSubtype);
+	}
+	if (VerseInc::IsPlainIdentifier(Callee, Words->GeneratorCall))
+	{
+		return ETypeFormerCall::Generator;
+	}
+	return ETypeFormerCall::None;
 }
 
 // As the type formers of AnalyzeInvocation of the legacy compiler
@@ -1133,34 +1278,33 @@ static void AnalyzeTypeInvocation(IQueryContext& Context, const TQueryHandle<FDe
 		return;
 	}
 
-	const FTypeFormerWords* Words = Context.GetQueryData<FTypeFormerWords>();
-	if (VerseInc::IsPlainIdentifier(*Callee, Context.GetQueryData<FTypeExpressionWords>()->TupleCall))
+	switch (GetTypeFormerCall(Context, Project, Scope, *Callee))
 	{
+	case ETypeFormerCall::Tuple:
 		AnalyzeTupleType(Context, Project, Scope, Invocation, Result);
-	}
-	else if (VerseInc::IsPlainIdentifier(*Callee, Words->SubtypeCall))
-	{
+		break;
+	case ETypeFormerCall::Subtype:
 		AnalyzeSubtype(Context, Project, Scope, Invocation, Verse::ETypeConstraintFlags::None, Result);
-	}
-	else if (IsBuiltInCall(Context, Project, Scope, *Callee, Words->CastableSubtypeCall))
-	{
+		break;
+	case ETypeFormerCall::CastableSubtype:
 		AnalyzeSubtype(Context, Project, Scope, Invocation, Verse::ETypeConstraintFlags::Castable, Result);
-	}
-	else if (IsBuiltInCall(Context, Project, Scope, *Callee, Words->ConcreteSubtypeCall))
-	{
+		break;
+	case ETypeFormerCall::ConcreteSubtype:
 		AnalyzeSubtype(Context, Project, Scope, Invocation, Verse::ETypeConstraintFlags::Concrete, Result);
-	}
-	else if (IsBuiltInCall(Context, Project, Scope, *Callee, Words->CastableConcreteSubtypeCall))
-	{
+		break;
+	case ETypeFormerCall::CastableConcreteSubtype:
 		AnalyzeSubtype(Context, Project, Scope, Invocation, Verse::ETypeConstraintFlags::All, Result);
-	}
-	else if (VerseInc::IsPlainIdentifier(*Callee, Words->GeneratorCall))
-	{
+		break;
+	case ETypeFormerCall::Generator:
 		AnalyzeGeneratorTypeFormer(Context, Project, Scope, Invocation, Result);
-	}
-	else
-	{
+		break;
+	case ETypeFormerCall::None:
 		AnalyzeParametricTypeInstance(Context, Project, Scope, Invocation, Result);
+		break;
+	case ETypeFormerCall::NotHandled:
+		// TODO: a word of the castable family where no name is looked up (LookupName): the predicate, or a call of a
+		// definition of the name. Waits for what the lookup does not handle there.
+		break;
 	}
 }
 
@@ -1197,13 +1341,22 @@ void AnalyzeTypeExpression(IQueryContext& Context, const TQueryHandle<FDesugared
 }
 PRAGMA_RESTORE_SWITCH_UNHANDLED_ENUM_CASE_WARNINGS
 
-void TypeExpressionQuery(IQueryContext& Context, TOutputHandle<FTypeExpression> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FModuleParts> Scope, SAstNodeRef Expression)
+void TypeExpressionQuery(IQueryContext& Context, TOutputHandle<FTypeExpression> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FScope> Scope, SAstNodeRef Expression)
 {
 	const VerseInc::CExpressionBase* Node = Expression.Get();
 	check(Node != nullptr);
 
 	FTypeExpression Result;
-	AnalyzeTypeExpression(Context, Project, FTypeExpressionScope{Scope, Expression, nullptr}, *Node, Result);
+	if (Scope.Get()->Kind == EScopeKind::Class)
+	{
+		// TODO: an expression of a member of a class, struct or interface, analyzed from the class's scope, in the class of a
+		// parametric type with the function's parameters and type variables: the type and the signature of a member of a
+		// class, with their `semacompare` facts
+	}
+	else
+	{
+		AnalyzeTypeExpression(Context, Project, FTypeExpressionScope{Scope, Expression, nullptr}, *Node, Result);
+	}
 
 	OutHandle.Finalize(MoveTemp(Result));
 }

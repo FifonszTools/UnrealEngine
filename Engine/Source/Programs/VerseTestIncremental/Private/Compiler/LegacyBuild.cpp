@@ -4,6 +4,7 @@
 #include "Compiler/LegacyBuild.h"
 
 #include "Compiler/GlitchRecord.h"
+#include "Compiler/IdentifierLine.h"
 
 #include "Compiler/Legacy/CompilerPasses/CompilerTypes.h"
 #include "Compiler/Legacy/Diagnostics/Diagnostics.h"
@@ -17,7 +18,10 @@
 #include "Compiler/Legacy/Semantics/DataDefinition.h"
 #include "Compiler/Legacy/Semantics/Definition.h"
 #include "Compiler/Legacy/Semantics/Expression.h"
+#include "Compiler/Legacy/Semantics/ModuleAlias.h"
+#include "Compiler/Legacy/Semantics/ScopedAccessLevelType.h"
 #include "Compiler/Legacy/Semantics/SemanticClass.h"
+#include "Compiler/Legacy/Semantics/SemanticEnumeration.h"
 #include "Compiler/Legacy/Semantics/SemanticFunction.h"
 #include "Compiler/Legacy/Semantics/SemanticProgram.h"
 #include "Compiler/Legacy/Semantics/SemanticScope.h"
@@ -39,6 +43,8 @@ struct FLegacyBuild::FImpl
 
 	// Of the last build
 	TArray<FGlitchRecord> Glitches;
+	bool bHasErrors = false;
+	VerseLegacy::EVerseDialect Dialect = VerseLegacy::EVerseDialect::Standard;
 };
 
 FSemaFact MakeGlitchFact(const FGlitchRecord& Glitch)
@@ -65,6 +71,7 @@ FLegacyBuild::~FLegacyBuild() = default;
 FBuildRecord FLegacyBuild::Build(const uLang::CUTF8String& ProjectPath, const FBuildSettings& Settings)
 {
 	checkf(Settings.bTargetVerseVM, TEXT("Targeting the BPVM is unsupported. The Legacy copy is compiled for the Verse VM only."));
+	checkf(Settings.bEnableUnions, TEXT("Compiling with verse.EnableUnions off is unsupported."));
 
 	Reset();
 
@@ -110,6 +117,8 @@ FBuildRecord FLegacyBuild::Build(const uLang::CUTF8String& ProjectPath, const FB
 		Record.Glitches.Add(MakeGlitchRecord(*Glitch));
 	}
 	Impl->Glitches = Record.Glitches;
+	Impl->bHasErrors = Record.NumErrors > 0;
+	Impl->Dialect = Settings.Dialect;
 	return Record;
 }
 
@@ -118,6 +127,11 @@ void FLegacyBuild::Reset()
 	Impl->BuildManager.Reset();
 	Impl->Project.Reset();
 	Impl->Glitches.Empty();
+}
+
+bool FLegacyBuild::HasErrors() const
+{
+	return Impl->bHasErrors;
 }
 
 bool FLegacyBuild::HasProgram() const
@@ -495,6 +509,14 @@ static void ListTypeIdentityFacts(TArray<FTypedDataDefinition>& TypedDefinitions
 	}
 }
 
+// "access public", "access internal  default": the access level of a definition at the end of the compile, as `sema` prints it
+static uLang::CUTF8String GetAccessFactText(const VerseLegacy::CDefinition& Definition)
+{
+	return uLang::CUTF8String("access %s%s",
+		VerseLegacy::SAccessLevel::KindAsCString(Definition.DerivedAccessLevel()._Kind),
+		Definition.SelfAccessLevel().IsSet() ? "" : "  default");
+}
+
 // The facts of one data definition, each in the text `sema` prints the same fact in
 static void ListDataDefinitionFacts(const VerseLegacy::CSemanticProgram& Program, const uLang::CUTF8String& Path, const VerseLegacy::CExprDataDefinition& Definition, TArray<FSemaFact>& OutFacts, TArray<FTypedDataDefinition>& OutTypedDefinitions)
 {
@@ -552,9 +574,7 @@ static void ListDataDefinitionFacts(const VerseLegacy::CSemanticProgram& Program
 		}
 	}
 
-	AddFact(Definition, uLang::CUTF8String("access %s%s",
-		VerseLegacy::SAccessLevel::KindAsCString(DataMember.DerivedAccessLevel()._Kind),
-		DataMember.SelfAccessLevel().IsSet() ? "" : "  default"));
+	AddFact(Definition, GetAccessFactText(DataMember));
 
 	// The value is inside the CExprInvokeType that applies the definition's type to it
 	const VerseLegacy::CExpressionBase* Value = Definition.Value().Get();
@@ -645,9 +665,201 @@ static void ListFunctionDefinitionFacts(const uLang::CUTF8String& Path, const Ve
 	{
 		AddFact("parametric type");
 	}
+
+	AddFact(GetAccessFactText(Function));
 }
 
-// The top-level members of the snippets under Members: of a package, or of a directory module of one. OutSnippetPaths gets the path of each snippet.
+// The definition a member that is no data, function or `module{..}` defines: a class, struct or interface, an enumeration, a
+// scoped level, a type alias or a module alias. Null of any other member.
+static const VerseLegacy::CDefinition* GetTypeMemberDefinition(const VerseLegacy::CExpressionBase& Member)
+{
+	if (Member.GetNodeType() == VerseLegacy::EAstNodeType::Definition_TypeAlias)
+	{
+		return static_cast<const VerseLegacy::CExprTypeAliasDefinition&>(Member)._TypeAlias.Get();
+	}
+	if (Member.GetNodeType() == VerseLegacy::EAstNodeType::Definition_Import)
+	{
+		return static_cast<const VerseLegacy::CExprImport&>(Member)._ModuleAlias.Get();
+	}
+	if (Member.GetNodeType() != VerseLegacy::EAstNodeType::Definition)
+	{
+		return nullptr;
+	}
+
+	// A type is the value of its definition (AnalyzeTypeDefinition)
+	const VerseLegacy::CExpressionBase* Value = static_cast<const VerseLegacy::CExprDefinition&>(Member).Value().Get();
+	if (Value == nullptr)
+	{
+		return nullptr;
+	}
+	if (Value->GetNodeType() == VerseLegacy::EAstNodeType::Definition_Class)
+	{
+		return &static_cast<const VerseLegacy::CExprClassDefinition&>(*Value)._Class;
+	}
+	if (Value->GetNodeType() == VerseLegacy::EAstNodeType::Definition_Enum)
+	{
+		return &static_cast<const VerseLegacy::CExprEnumDefinition&>(*Value)._Enum;
+	}
+	if (Value->GetNodeType() == VerseLegacy::EAstNodeType::Definition_ScopedAccessLevel)
+	{
+		return static_cast<const VerseLegacy::CExprScopedAccessLevelDefinition&>(*Value)._AccessLevelDefinition.Get();
+	}
+	return nullptr;
+}
+
+// The class, struct, interface or enumeration that is the value of Member: the definitions of its scope, if it has any, the
+// access level of each where it is written, what a class has of each name it has or inherits, and the super types of a class
+// or interface, as stored. Those of a struct are never analyzed.
+static void ListTypeScopeFacts(const uLang::CUTF8String& Path, const VerseLegacy::CExprDefinition& Member, TArray<FSemaFact>& OutFacts)
+{
+	const VerseLegacy::CExpressionBase* Value = Member.Value().Get();
+	const VerseLegacy::CClass* ClassOrNull = nullptr;
+	const VerseLegacy::CLogicalScope* Scope = nullptr;
+	if (Value != nullptr && Value->GetNodeType() == VerseLegacy::EAstNodeType::Definition_Class)
+	{
+		ClassOrNull = &static_cast<const VerseLegacy::CExprClassDefinition&>(*Value)._Class;
+		Scope = ClassOrNull;
+	}
+	else if (Value != nullptr && Value->GetNodeType() == VerseLegacy::EAstNodeType::Definition_Enum)
+	{
+		Scope = &static_cast<const VerseLegacy::CExprEnumDefinition&>(*Value)._Enum;
+	}
+	else
+	{
+		return;
+	}
+
+	FSemaFact Position;
+	Position.Path = Path;
+	if (const VerseLegacy::Verse::Vst::Node* VstNode = Member.GetMappedVstNode())
+	{
+		Position.Row = VstNode->Whence().BeginRow() + 1;
+		Position.Column = VstNode->Whence().BeginColumn() + 1;
+	}
+
+	if (Scope->GetDefinitions().Num() > 0)
+	{
+		uLang::CUTF8StringBuilder Members;
+		const char* Separator = "members  ";
+		for (const uLang::TSRef<VerseLegacy::CDefinition>& Definition : Scope->GetDefinitions())
+		{
+			const VerseLegacy::CDefinition::EKind DefinitionKind = Definition->GetKind();
+			const char* Kind = DefinitionKind == VerseLegacy::CDefinition::EKind::Data ? "data"
+				: DefinitionKind == VerseLegacy::CDefinition::EKind::Function ? "function"
+				: DefinitionKind == VerseLegacy::CDefinition::EKind::Enumerator ? "enumerator"
+				: VerseLegacy::DefinitionKindAsCString(DefinitionKind);
+			Members.AppendFormat("%s%s %s", Separator, Kind, Definition->AsNameCString());
+			Separator = ", ";
+		}
+		OutFacts.Add_GetRef(Position).Text = Members.MoveToString();
+
+		for (const uLang::TSRef<VerseLegacy::CDefinition>& Definition : Scope->GetDefinitions())
+		{
+			FSemaFact& Fact = OutFacts.AddDefaulted_GetRef();
+			Fact.Path = Path;
+			const VerseLegacy::CExpressionBase* Node = Definition->GetAstNode();
+			if (const VerseLegacy::Verse::Vst::Node* VstNode = Node != nullptr ? Node->GetMappedVstNode() : nullptr)
+			{
+				Fact.Row = VstNode->Whence().BeginRow() + 1;
+				Fact.Column = VstNode->Whence().BeginColumn() + 1;
+			}
+			Fact.Text = uLang::CUTF8String("member %s  %s", Definition->AsNameCString(), GetAccessFactText(*Definition).AsCString());
+		}
+	}
+
+	if (ClassOrNull != nullptr)
+	{
+		// What a lookup from the class finds of each name it has or inherits, for the class's own package, in order
+		TArray<VerseLegacy::CSymbol> Names;
+		Scope->ForAllDefinitions(VerseLegacy::EMemberOrigin::InheritedOrOriginal, [&Names](const VerseLegacy::CDefinition& Definition) { Names.AddUnique(Definition.GetName()); });
+		for (const VerseLegacy::CSymbol& Name : Names)
+		{
+			uLang::CUTF8StringBuilder Has;
+			const char* Separator = "";
+			Has.AppendFormat("has %s  ", Name.AsCString());
+			const VerseLegacy::SmallDefinitionArray Definitions = Scope->FindDefinitions(Name, VerseLegacy::EMemberOrigin::InheritedOrOriginal, VerseLegacy::SQualifier::Unknown(), Scope->GetPackage());
+			for (const VerseLegacy::CDefinition* Definition : Definitions)
+			{
+				Has.AppendFormat("%s%s", Separator, VerseLegacy::GetQualifiedNameString(*Definition).AsCString());
+				Separator = ", ";
+			}
+			if (Definitions.Num() == 0)
+			{
+				Has.Append("nothing");
+			}
+			OutFacts.Add_GetRef(Position).Text = Has.MoveToString();
+		}
+	}
+
+	if (ClassOrNull == nullptr || ClassOrNull->IsStruct())
+	{
+		return;
+	}
+	const VerseLegacy::CClass& Class = *ClassOrNull;
+
+	uLang::CUTF8StringBuilder Text;
+	Text.Append("super  class ");
+	if (Class._Superclass != nullptr)
+	{
+		Text.AppendFormat("%s  negative %s", DumpType(Class._Superclass).AsCString(), DumpType(Class._Negative->_Superclass).AsCString());
+	}
+	else
+	{
+		Text.Append("none");
+	}
+	for (int32 Index = 0; Index < Class._SuperInterfaces.Num(); ++Index)
+	{
+		Text.AppendFormat("  interface %s  negative %s", DumpType(Class._SuperInterfaces[Index]).AsCString(), DumpType(Class._Negative->_SuperInterfaces[Index]).AsCString());
+	}
+
+	OutFacts.Add_GetRef(Position).Text = Text.MoveToString();
+}
+
+// The members of a snippet, or of the body of a `module{..}` in it, and those of each `module{..}` among them
+static void ListSnippetMemberFacts(const VerseLegacy::CSemanticProgram& Program, const uLang::CUTF8String& Path, const VerseLegacy::CMemberDefinitions& Members, TArray<FSemaFact>& OutFacts, TArray<FTypedDataDefinition>& OutTypedDefinitions)
+{
+	for (const uLang::TSRef<VerseLegacy::CExpressionBase>& Member : Members.Members())
+	{
+		if (Member->GetNodeType() == VerseLegacy::EAstNodeType::Definition_Data)
+		{
+			ListDataDefinitionFacts(Program, Path, static_cast<const VerseLegacy::CExprDataDefinition&>(*Member), OutFacts, OutTypedDefinitions);
+		}
+		else if (Member->GetNodeType() == VerseLegacy::EAstNodeType::Definition_Function)
+		{
+			ListFunctionDefinitionFacts(Path, static_cast<const VerseLegacy::CExprFunctionDefinition&>(*Member), OutFacts);
+
+			// The class of a parametric type is the value of its function
+			ListTypeScopeFacts(Path, static_cast<const VerseLegacy::CExprFunctionDefinition&>(*Member), OutFacts);
+		}
+		else if (const VerseLegacy::CDefinition* TypeDefinition = GetTypeMemberDefinition(*Member))
+		{
+			FSemaFact& Fact = OutFacts.AddDefaulted_GetRef();
+			Fact.Path = Path;
+			if (const VerseLegacy::Verse::Vst::Node* VstNode = Member->GetMappedVstNode())
+			{
+				Fact.Row = VstNode->Whence().BeginRow() + 1;
+				Fact.Column = VstNode->Whence().BeginColumn() + 1;
+			}
+			Fact.Text = GetAccessFactText(*TypeDefinition);
+
+			if (Member->GetNodeType() == VerseLegacy::EAstNodeType::Definition)
+			{
+				ListTypeScopeFacts(Path, static_cast<const VerseLegacy::CExprDefinition&>(*Member), OutFacts);
+			}
+		}
+		else if (Member->GetNodeType() == VerseLegacy::EAstNodeType::Definition)
+		{
+			// A `module{..}` is the value of its definition (AnalyzeTypeDefinition)
+			const VerseLegacy::CExpressionBase* Value = static_cast<const VerseLegacy::CExprDefinition&>(*Member).Value().Get();
+			if (Value != nullptr && Value->GetNodeType() == VerseLegacy::EAstNodeType::Definition_Module)
+			{
+				ListSnippetMemberFacts(Program, Path, static_cast<const VerseLegacy::CExprModuleDefinition&>(*Value), OutFacts, OutTypedDefinitions);
+			}
+		}
+	}
+}
+
+// The members of the snippets under Members: of a package, or of a directory module of one. OutSnippetPaths gets the path of each snippet.
 static void ListMemberFacts(const VerseLegacy::CSemanticProgram& Program, const VerseLegacy::CMemberDefinitions& Members, TArray<FSemaFact>& OutFacts, TArray<uLang::CUTF8String>& OutSnippetPaths, TArray<FTypedDataDefinition>& OutTypedDefinitions)
 {
 	for (const uLang::TSRef<VerseLegacy::CExpressionBase>& Member : Members.Members())
@@ -660,17 +872,7 @@ static void ListMemberFacts(const VerseLegacy::CSemanticProgram& Program, const 
 		{
 			const VerseLegacy::CExprSnippet& Snippet = static_cast<const VerseLegacy::CExprSnippet&>(*Member);
 			OutSnippetPaths.Add(Snippet._Path);
-			for (const uLang::TSRef<VerseLegacy::CExpressionBase>& SnippetMember : Snippet.Members())
-			{
-				if (SnippetMember->GetNodeType() == VerseLegacy::EAstNodeType::Definition_Data)
-				{
-					ListDataDefinitionFacts(Program, Snippet._Path, static_cast<const VerseLegacy::CExprDataDefinition&>(*SnippetMember), OutFacts, OutTypedDefinitions);
-				}
-				else if (SnippetMember->GetNodeType() == VerseLegacy::EAstNodeType::Definition_Function)
-				{
-					ListFunctionDefinitionFacts(Snippet._Path, static_cast<const VerseLegacy::CExprFunctionDefinition&>(*SnippetMember), OutFacts);
-				}
-			}
+			ListSnippetMemberFacts(Program, Snippet._Path, Snippet, OutFacts, OutTypedDefinitions);
 		}
 	}
 }
@@ -870,6 +1072,53 @@ static void ListBuiltInFacts(const VerseLegacy::CSemanticProgram& Program, const
 	}
 }
 
+// The parts of each module under Scope that Package has a directory, its root or a `module{..}` definition of, in the order
+// of CModule::_Parts: the package of each, and of the part of a `module{..}` definition where the macro is.
+// A fact has the module's Verse path as its path and no position.
+static void ListModulePartsFacts(const VerseLegacy::CLogicalScope& Scope, const VerseLegacy::CAstPackage& Package, TArray<FSemaFact>& OutFacts)
+{
+	for (const uLang::TSRef<VerseLegacy::CDefinition>& Definition : Scope.GetDefinitions())
+	{
+		const VerseLegacy::CModule* Module = Definition->AsNullable<VerseLegacy::CModule>();
+		if (Module == nullptr)
+		{
+			continue;
+		}
+
+		// Not a module Package has only as a segment of its Verse path above its root
+		bool bListed = false;
+		uLang::CUTF8StringBuilder Text;
+		Text.Append("module parts: ");
+		for (const VerseLegacy::CModulePart* Part : Module->GetParts())
+		{
+			bListed = bListed || (Part->GetAstPackage() == &Package && (Part->GetAstNode() != nullptr || Part == Package._RootModule));
+
+			if (Part != Module->GetParts()[0])
+			{
+				Text.Append(", ");
+			}
+			Text.Append(Part->GetAstPackage() != nullptr ? Part->GetAstPackage()->_Name.AsCString() : "?");
+			const VerseLegacy::Verse::Vst::Node* VstNode = Part->GetAstNode() != nullptr ? Part->GetAstNode()->GetMappedVstNode() : nullptr;
+			if (VstNode != nullptr && VstNode->IsA<VerseLegacy::Verse::Vst::Macro>())
+			{
+				Text.AppendFormat(" module{}@%s:%d:%d", GetSnippetFileName(VstNode->GetSnippetPath()).AsCString(), VstNode->Whence().BeginRow() + 1, VstNode->Whence().BeginColumn() + 1);
+			}
+		}
+		if (bListed)
+		{
+			FSemaFact& Fact = OutFacts.AddDefaulted_GetRef();
+			Fact.Path = Module->GetScopePath('/', VerseLegacy::CScope::EPathMode::PrefixSeparator);
+			Fact.Text = Text.MoveToString();
+
+			FSemaFact& AccessFact = OutFacts.AddDefaulted_GetRef();
+			AccessFact.Path = Module->GetScopePath('/', VerseLegacy::CScope::EPathMode::PrefixSeparator);
+			AccessFact.Text = uLang::CUTF8String("module %s", GetAccessFactText(*Module).AsCString());
+		}
+
+		ListModulePartsFacts(*Module, Package, OutFacts);
+	}
+}
+
 bool FLegacyBuild::ListFacts(const uLang::CUTF8String& PackageName, TArray<FSemaFact>& OutFacts) const
 {
 	if (!HasProgram())
@@ -888,6 +1137,7 @@ bool FLegacyBuild::ListFacts(const uLang::CUTF8String& PackageName, TArray<FSema
 	TArray<FTypedDataDefinition> TypedDefinitions;
 	ListMemberFacts(Program, *Package, OutFacts, SnippetPaths, TypedDefinitions);
 	ListTypeIdentityFacts(TypedDefinitions, OutFacts);
+	ListModulePartsFacts(Program, *Package, OutFacts);
 
 	if (Program._BuiltInPackage && Program._BuiltInPackage->_RootModule != nullptr)
 	{
@@ -901,5 +1151,28 @@ bool FLegacyBuild::ListFacts(const uLang::CUTF8String& PackageName, TArray<FSema
 			OutFacts.Add(MakeGlitchFact(Glitch));
 		}
 	}
+	return true;
+}
+
+bool FLegacyBuild::ListIdentifiers(const uLang::CUTF8String& PackageName, TArray<FLegacySnippetIdentifiers>& OutSnippets) const
+{
+	if (!HasProgram())
+	{
+		return false;
+	}
+
+	const VerseLegacy::CSemanticProgram& Program = *Impl->BuildManager->GetProgramContext()._Program;
+	const VerseLegacy::CAstPackage* Package = Program._AstProject->FindPackageByName(PackageName);
+	if (Package == nullptr)
+	{
+		return false;
+	}
+
+	TArray<FLegacySnippetIdentifiers> Places;
+	if (const VerseLegacy::Verse::Vst::TNodePtr<VerseLegacy::Verse::Vst::Project>& VstProject = Impl->BuildManager->GetProjectVst())
+	{
+		ListLegacyIdentifierPlaces(*VstProject, PackageName, Impl->Dialect, Places);
+	}
+	ListLegacyIdentifiers(Program, *Package, Places, OutSnippets);
 	return true;
 }

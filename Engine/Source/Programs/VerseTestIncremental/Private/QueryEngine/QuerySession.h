@@ -104,10 +104,22 @@ struct FQueryCounters
 	uint64 NumReusedFinished = 0;
 	uint64 NumReusedInProgress = 0;
 
+	FQueryCounters operator+(const FQueryCounters& Other) const
+	{
+		return FQueryCounters{NumRun + Other.NumRun, NumRevalidated + Other.NumRevalidated, NumReusedFinished + Other.NumReusedFinished, NumReusedInProgress + Other.NumReusedInProgress};
+	}
+
 	FQueryCounters operator-(const FQueryCounters& Other) const
 	{
 		return FQueryCounters{NumRun - Other.NumRun, NumRevalidated - Other.NumRevalidated, NumReusedFinished - Other.NumReusedFinished, NumReusedInProgress - Other.NumReusedInProgress};
 	}
+};
+
+// The counters of one registered query
+struct FNamedQueryCounters
+{
+	const ANSICHAR* Name = nullptr;
+	FQueryCounters Counters;
 };
 
 class IQuerySession
@@ -218,6 +230,9 @@ public:
 
 	/** Totals since the session was created. */
 	virtual FQueryCounters GetQueryCounters() const = 0;
+
+	/** The same for each query that was requested, in order of name. */
+	virtual TArray<FNamedQueryCounters> GetQueryCountersByName() const = 0;
 
 	/** A request found a query that was asked for before. */
 	virtual void CountReusedRequest(const FIoHash& QueryIdentity) = 0;

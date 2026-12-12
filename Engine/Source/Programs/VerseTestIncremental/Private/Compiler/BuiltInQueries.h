@@ -64,6 +64,7 @@ enum class EExtensionFieldAccessorKind : uint8
 NESS_REFLECT_ENUM(, EExtensionFieldAccessorKind, Function, ExtensionDataMember, ExtensionMethod);
 
 struct FBuiltInDefinition;
+struct FDefinition;
 
 // One `Name := Value` of an attribute that is an archetype of its class
 struct FBuiltInAttributeArgument
@@ -169,8 +170,12 @@ struct FBuiltInEntry
 
 	// Its identity is its module and name. It changes only when that one definition does.
 	TQueryHandle<FBuiltInDefinition> Definition;
+
+	// What a lookup of the name finds, as the name map of the legacy compiler has it: the definition, or of a name of functions
+	// each function, in its order. Each is a handle of the table, of the module and name, and of a function its place.
+	TArray<TQueryHandle<FDefinition>> LookupDefinitions;
 };
-NESS_REFLECT_STRUCT(, FBuiltInEntry, void, ModulePath, Name, Definition);
+NESS_REFLECT_STRUCT(, FBuiltInEntry, void, ModulePath, Name, Definition, LookupDefinitions);
 
 // As SEffectDescriptor of the legacy compiler, with the effect class that is its key there
 struct FEffectDescriptor
@@ -213,6 +218,11 @@ struct FBuiltInTable
 	TQueryHandle<FBuiltInDefinition> ScopedClass;
 	TQueryHandle<FBuiltInDefinition> EpicInternalClass;
 
+	// The other classes SeparateAccessAttributes takes as access attributes, as _availableClass. None sets a level.
+	TQueryHandle<FBuiltInDefinition> AvailableClass;
+	TQueryHandle<FBuiltInDefinition> ExposeToWebDataSyncServiceReadsClass;
+	TQueryHandle<FBuiltInDefinition> ExposeToWebDataSyncServiceWritesClass;
+
 	// As namespace EffectSets of the legacy compiler
 	FEffectSets EffectSets;
 
@@ -225,8 +235,8 @@ struct FBuiltInTable
 	// As _predictsClass
 	TQueryHandle<FBuiltInDefinition> PredictsClass;
 };
-NESS_REFLECT_STRUCT(, FBuiltInTable, void, Entries, PublicClass, ProtectedClass, PrivateClass, InternalClass, ScopedClass, EpicInternalClass, EffectSets,
-	EffectDescriptorTable, OrderedEffectDecompositionData, PredictsClass);
+NESS_REFLECT_STRUCT(, FBuiltInTable, void, Entries, PublicClass, ProtectedClass, PrivateClass, InternalClass, ScopedClass, EpicInternalClass, AvailableClass,
+	ExposeToWebDataSyncServiceReadsClass, ExposeToWebDataSyncServiceWritesClass, EffectSets, EffectDescriptorTable, OrderedEffectDecompositionData, PredictsClass);
 
 // The level Definition sets, if it is one of the table's access level classes. Opens no handle.
 bool FindAccessLevel(const FBuiltInTable& Table, const TQueryHandle<FBuiltInDefinition>& Definition, EAccessLevel& OutLevel);
@@ -245,8 +255,10 @@ NESS_REFLECT_STRUCT(, FBuiltInModule, void, Path, NativePath);
 // For the registration of a query that needs to know the modules: a query reads it as its data, with GetQueryData.
 FBuiltInModule MakeBuiltInModule();
 
-// Every name the legacy compiler itself defines (CSemanticProgram::PopulateCoreAPI), each with a handle of its own, and the table of the effect classes.
-// The output changes only when a name of a module is added or taken away, or the table of the effect classes changes. Opens no handle.
+// Every name the legacy compiler itself defines (CSemanticProgram::PopulateCoreAPI), each with a handle of its own and the
+// FDefinition handles a lookup finds of it, and the table of the effect classes.
+// The output changes only when a name of a module or a function of a name is added or taken away, or the table of the effect
+// classes changes. Opens no handle.
 void BuiltInTableQuery(IQueryContext& Context, TOutputHandle<FBuiltInTable> OutHandle);
 
 // As CSemanticProgram::ConvertEffectClassesToEffectSet of the legacy compiler: the effects of what has EffectClasses,

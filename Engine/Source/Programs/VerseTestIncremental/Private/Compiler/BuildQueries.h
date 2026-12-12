@@ -11,6 +11,8 @@
 #include "Containers/Array.h"
 #include "HAL/Platform.h"
 
+class IConsoleVariable;
+
 #include "uLang/Common/Containers/SharedPointer.h"
 #include "uLang/Common/Text/UTF8String.h"
 #include "Compiler/Legacy/CompilerPasses/VerseDialect.h"
@@ -37,12 +39,19 @@ NESS_REFLECT_STRUCT(, FBuildRecord, void, bSucceeded, NumErrors, NumWarnings, Nu
 struct FBuildSettings
 {
 	bool bTargetVerseVM = true;
+
+	// What verse.EnableUnions is, which the legacy compiler reads (AreVerseUnionsGloballyEnabled). Only on is supported.
+	bool bEnableUnions = false;
+
 	bool bUObjectLeniency = false;
 	bool bQualifyIdentifiers = false;
 	uint32 UploadedAtFNVersion = VerseLegacy::VerseFN::UploadedAtFNVersion::Latest;
 	VerseLegacy::EVerseDialect Dialect = VerseLegacy::EVerseDialect::Standard;
 };
-NESS_REFLECT_STRUCT(, FBuildSettings, void, bTargetVerseVM, bUObjectLeniency, bQualifyIdentifiers, UploadedAtFNVersion, Dialect);
+NESS_REFLECT_STRUCT(, FBuildSettings, void, bTargetVerseVM, bEnableUnions, bUObjectLeniency, bQualifyIdentifiers, UploadedAtFNVersion, Dialect);
+
+// The console variable verse.EnableUnions. Registered if the program has none.
+IConsoleVariable& GetEnableUnionsVariable();
 
 // What BuildQuery uses that is not a query input.
 struct FBuildHost
@@ -54,13 +63,23 @@ struct FBuildHost
 
 	// The source project of the last build, null if it had none
 	uLang::TSPtr<VerseLegacy::CSourceFileProject> LastProject;
+
+	// Of the -dialect switch
+	VerseLegacy::EVerseDialect Dialect = VerseLegacy::EVerseDialect::Standard;
 };
 
 // Reached through a global, as a pointer cannot be part of a query's identity.
 extern FBuildHost* GCurrentBuildHost;
 
+// The settings of a build now: the host's dialect, and what the console variable is. Needs GCurrentBuildHost.
+FBuildSettings MakeBuildSettings();
+
+// The settings of every build. They are the data of its registration, MakeBuildSettings when the session began,
+// so it runs again only when they change.
+void BuildSettingsQuery(IQueryContext& Context, TOutputHandle<FBuildSettings> OutHandle);
+
 // Compiles the project at ProjectPath, front end only. Needs GCurrentBuildHost.
-void BuildQuery(IQueryContext& Context, TOutputHandle<FBuildRecord> OutHandle, uLang::CUTF8String ProjectPath, FBuildSettings Settings);
+void BuildQuery(IQueryContext& Context, TOutputHandle<FBuildRecord> OutHandle, uLang::CUTF8String ProjectPath);
 
 /** The source project of the project layout query's packages, or null if the project file could not be used */
 uLang::TSPtr<VerseLegacy::CSourceFileProject> MakeProject(IQueryContext& Context, const uLang::CUTF8String& ProjectPath, VerseLegacy::CDiagnostics& Diagnostics);

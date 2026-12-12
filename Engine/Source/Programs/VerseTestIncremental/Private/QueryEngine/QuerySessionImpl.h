@@ -82,7 +82,8 @@ public:
 
 	virtual EQueryExecutionState GetQueryExecutionState(const FIoHash& QueryIdentity) override;
 
-	virtual FQueryCounters GetQueryCounters() const override { return QueryCounters; }
+	virtual FQueryCounters GetQueryCounters() const override;
+	virtual TArray<FNamedQueryCounters> GetQueryCountersByName() const override;
 	virtual void CountReusedRequest(const FIoHash& QueryIdentity) override;
 
 	virtual void CreateDataItem(const FIoHash& Identity, const FIoHash& ProducingQuery) override;
@@ -160,7 +161,8 @@ private:
 
 	IQueryFileSystem& FileSystem;
 
-	FQueryCounters QueryCounters;
+	// By base identity: each query that was requested
+	TMap<FIoHash, FQueryCounters> QueryCounters;
 
 	// By base identity: every registered query
 	TMap<FIoHash, TUniquePtr<FQueryRegistration>> Registrations;

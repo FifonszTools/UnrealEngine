@@ -24,4 +24,4 @@ struct FSemanticRecord
 NESS_REFLECT_STRUCT(, FSemanticRecord, void, bSucceeded, Glitches);
 
 /** Semantic analysis of the project at ProjectPath, which needs GCurrentBuildHost */
-void SemanticBuildQuery(IQueryContext& Context, TOutputHandle<FSemanticRecord> OutHandle, uLang::CUTF8String ProjectPath, FBuildSettings Settings);
+void SemanticBuildQuery(IQueryContext& Context, TOutputHandle<FSemanticRecord> OutHandle, uLang::CUTF8String ProjectPath);

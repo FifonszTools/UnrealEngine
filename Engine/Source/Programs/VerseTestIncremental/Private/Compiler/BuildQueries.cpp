@@ -7,6 +7,7 @@
 #include "Compiler/SemanticQueries.h"
 #include "QueryEngine/QueryRegistry.h"
 
+#include "HAL/IConsoleManager.h"
 #include "Misc/AssertionMacros.h"
 #include "Templates/UnrealTemplate.h"
 
@@ -21,12 +22,20 @@
 // 4 - FBuildRecord carries every glitch of the build
 // 5 - makes the source project from the project layout query
 // 7 - reads a package's settings and files from their own handles
-static constexpr uint32 GBuildQueryVersion = 7;
+// 8 - takes no settings: SemanticBuildQuery reads them from BuildSettingsQuery
+static constexpr uint32 GBuildQueryVersion = 8;
+
+// 1 - initial version
+static constexpr uint32 GBuildSettingsQueryVersion = 1;
 
 static void RegisterBuildQueries(IQuerySession& Session)
 {
 	Session.RegisterQuery(&BuildQuery, "BuildQuery")
 		.AddVersion(GBuildQueryVersion);
+
+	Session.RegisterQuery(&BuildSettingsQuery, "BuildSettingsQuery")
+		.AddVersion(GBuildSettingsQueryVersion)
+		.AddData(MakeBuildSettings());
 }
 static const FQueryRegistrar GBuildQueriesRegistrar(&RegisterBuildQueries);
 
@@ -70,7 +79,36 @@ uLang::TSPtr<VerseLegacy::CSourceFileProject> MakeProject(IQueryContext& Context
 	return Project;
 }
 
-void BuildQuery(IQueryContext& Context, TOutputHandle<FBuildRecord> OutHandle, uLang::CUTF8String ProjectPath, FBuildSettings Settings)
+IConsoleVariable& GetEnableUnionsVariable()
+{
+	IConsoleVariable* Variable = IConsoleManager::Get().FindConsoleVariable(TEXT("verse.EnableUnions"));
+	if (Variable == nullptr)
+	{
+		Variable = IConsoleManager::Get().RegisterConsoleVariable(
+			TEXT("verse.EnableUnions"), false, TEXT("Whether the union macro is available to every Verse program."));
+	}
+	return *Variable;
+}
+
+FBuildSettings MakeBuildSettings()
+{
+	check(GCurrentBuildHost != nullptr);
+
+	FBuildSettings Settings;
+	Settings.bEnableUnions = GetEnableUnionsVariable().GetBool();
+	Settings.Dialect = GCurrentBuildHost->Dialect;
+	return Settings;
+}
+
+void BuildSettingsQuery(IQueryContext& Context, TOutputHandle<FBuildSettings> OutHandle)
+{
+	FBuildSettings Settings = *Context.GetQueryData<FBuildSettings>();
+	checkf(Settings.bEnableUnions, TEXT("Compiling with verse.EnableUnions off is unsupported."));
+
+	OutHandle.Finalize(MoveTemp(Settings));
+}
+
+void BuildQuery(IQueryContext& Context, TOutputHandle<FBuildRecord> OutHandle, uLang::CUTF8String ProjectPath)
 {
 	check(GCurrentBuildHost != nullptr);
 
@@ -88,7 +126,7 @@ void BuildQuery(IQueryContext& Context, TOutputHandle<FBuildRecord> OutHandle, u
 	if (Project && !Diagnostics->HasErrors())
 	{
 		// Semantic root
-		if (const FSemanticRecord* Semantic = Context.Execute(SemanticBuildQuery, ProjectPath, Settings).Get())
+		if (const FSemanticRecord* Semantic = Context.Execute(SemanticBuildQuery, ProjectPath).Get())
 		{
 			for (const FGlitchRecord& Glitch : Semantic->Glitches)
 			{

@@ -8,6 +8,7 @@
 #include "Compiler/Legacy/Parser/ReservedSymbols.h"
 #include "Compiler/LookupQueries.h"
 #include "Compiler/ModuleQueries.h"
+#include "Compiler/ScopeQueries.h"
 #include "Compiler/TypeExpressionQueries.h"
 #include "QueryEngine/QueryRegistry.h"
 
@@ -25,10 +26,23 @@
 // 6 - a parametric type that may be used while its own body is analyzed is not handled
 // 7 - a parametric type whose class macro ValidateMacroForm rejects is not handled
 // 8 - the class of a parametric type has its name, as GetFunctionBodyMacroName
-static constexpr uint32 GFunctionSignatureAnalysisVersion = 8;
+// 9 - names are looked up from the scope the function is written in, and the version is of that scope's package
+// 10 - a function of a package with a compat constraint root is not handled
+// 11 - a function in the body of a `module{..}`: its uses are looked for in the modules `module{..}` definitions make too
+// 12 - the uses of a parametric type are followed a definition at a time, a member of a `module{..}` body by itself
+// 13 - the parameters and type variables are the definitions of the function's scope, which the names in the signature are
+//      looked up from; what the analysis knows of a type variable is found by its definition
+// 14 - a function in a scope that a `using` that is not handled adds to is not handled
+// 15 - a function or a parameter whose name has a qualifier has its signature: no lookup reads the qualifier of a definition
+// 16 - the definitions a function's scope has of a name are asked for the scope's package
+// 17 - the generated name of a parameter with no name is tested against generated names alone
+// 18 - a method of a class, struct or interface has its signature, looked up from the function's scope in the class's, in the
+//      class of a parametric type with the function's type variables; a method with no return type is not handled
+static constexpr uint32 GFunctionSignatureAnalysisVersion = 18;
 
 // 1 - initial version. What the query outputs is AnalyzeFunctionSignature's, whose changes are those of the version above.
-static constexpr uint32 GFunctionSignatureQueryVersion = 1;
+// 2 - a method of a class, struct or interface is not handled
+static constexpr uint32 GFunctionSignatureQueryVersion = 2;
 
 // From the reserved symbols of the legacy compiler, and as GenerateUnnamedParamName and CIntrinsicSymbols::Initialize of it
 static FFunctionSignatureWords MakeFunctionSignatureWords()
@@ -40,7 +54,6 @@ static FFunctionSignatureWords MakeFunctionSignatureWords()
 	Words.ClosedClass = uLang::CUTF8String(GetReservedSymbol(EReservedSymbol::Closed));
 	Words.ConstructorClass = uLang::CUTF8String(GetReservedSymbol(EReservedSymbol::Constructor));
 	Words.TypeMacro = uLang::CUTF8String(GetReservedSymbol(EReservedSymbol::Type));
-	Words.ModuleMacro = uLang::CUTF8String(GetReservedSymbol(EReservedSymbol::Module));
 	for (const EReservedSymbol Symbol : {EReservedSymbol::Class, EReservedSymbol::Struct, EReservedSymbol::Interface})
 	{
 		Words.ClassMacros.Add(uLang::CUTF8String(GetReservedSymbol(Symbol)));
@@ -151,6 +164,26 @@ int32 CountIdentifiers(const VerseInc::CAstNode& Node, const uLang::CUTF8String&
 	return Count;
 }
 
+// Adds the name of each identifier under Node and in the attributes there, once
+static void AddIdentifierNames(const VerseInc::CAstNode& Node, TArray<uLang::CUTF8String>& OutNames)
+{
+	if (Node.GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved)
+	{
+		OutNames.AddUnique(uLang::CUTF8String(static_cast<const VerseInc::CExprIdentifierUnresolved&>(Node)._Symbol.GetText()));
+	}
+	if (const VerseInc::CExpressionBase* Expression = Node.AsExpression())
+	{
+		for (const VerseInc::SAttribute& Attribute : Expression->_Attributes)
+		{
+			AddIdentifierNames(*Attribute._Expression, OutNames);
+		}
+	}
+	Node.VisitChildrenLambda([&OutNames](const VerseInc::SAstVisitor&, const VerseInc::CAstNode& Child)
+	{
+		AddIdentifierNames(Child, OutNames);
+	});
+}
+
 // What AnalyzeFunctionDefinition and its type task do to make a function's signature
 struct FSignatureAnalysis
 {
@@ -163,17 +196,20 @@ struct FSignatureAnalysis
 	const VerseInc::CExprDefinition& DefinitionAst;
 
 	// Null of the function of a `type{..}`
-	const TQueryHandle<FDeclaration>& Declaration;
+	const TQueryHandle<FDefinition>& Declaration;
 
 	const FFunctionSignatureWords& Words;
 	const FBuiltInTable& Table;
 	FFunctionSignature& Result;
 
-	// The parameters, as Result.Params, and the type variables: those of each `where`, then those of the explicit type parameters
-	// (SParamsInfo::_ImplicitParams)
-	FFunctionScope FunctionScope;
+	// What is known of the function's definitions. Its type variables are those of each `where`, then those of the explicit type
+	// parameters (SParamsInfo::_ImplicitParams).
+	FFunctionState& State;
 
-	// Of the type variables of each `where`, which are the first of FunctionScope
+	// The parameters and type variables the function's scope has
+	TQueryHandle<FFunctionMembers> Members;
+
+	// Of the type variables of each `where`, which are the first of State
 	TArray<TOutputHandle<FTypeVariableType>> ImplicitParamOutputs;
 
 	// As SParamsInfo::_ExplicitIndex and _ImplicitIndex: which parameter, and which type variable of a `where`, is next
@@ -196,21 +232,30 @@ struct FSignatureAnalysis
 	FEffectSet Effects;
 	bool bClosed = false;
 
-	FTypeExpressionScope GetFunctionScope()
+	// The function's scope, with what is known of its definitions
+	FTypeExpressionScope GetTypeScope()
 	{
-		return FTypeExpressionScope{Scope.Module, Scope.Root, &FunctionScope};
+		return Scope.MakeFunctionScope(State);
 	}
 
 	// As GenerateUnnamedParamName
 	uLang::CUTF8String GenerateUnnamedParamName()
 	{
-		// As GenerateUniqueName: until nothing the function's scope sees has the name
+		// As GenerateUniqueName: until nothing the function's scope sees has the name. The name is a generated symbol
+		// (CSymbolTable::AddChecked with bIsGenerated), which is no symbol of an identifier of the source that has its text: a
+		// definition the source names so is not found. Of generated names the scope sees those of the parameters of the
+		// function and of each function around it.
 		for (;;)
 		{
 			const uLang::CUTF8String Name("__dupe_%s_%llu", Words.UnnamedParameter.AsCString(), static_cast<unsigned long long>(NextUniqueSymbolId++));
-			if (!DefinesData(&FunctionScope, Name) && FindTypeVariable(&FunctionScope, Name) == nullptr
-				&& Context.Execute(ResolveIdentifierQuery, Project, Scope.Module, Name).Get()->Kind == EResolvedKind::Nothing)
+			bool bGenerated = false;
+			for (const FFunctionState* Function = &State; Function != nullptr && !bGenerated; Function = Function->Enclosing)
 			{
+				bGenerated = Function->GeneratedNames.Contains(Name);
+			}
+			if (!bGenerated)
+			{
+				State.GeneratedNames.Add(Name);
 				return Name;
 			}
 		}
@@ -221,10 +266,29 @@ struct FSignatureAnalysis
 		return Context.CreateHandle<FTypeVariableType>(FFunctionTypeVariableKey{MakeAstNodeRef(Scope.Root, DefinitionAst).Id, Name});
 	}
 
-	// The function's own type variable of the name, null if it has none
-	const FFunctionTypeVariable* FindOwnTypeVariable(const uLang::CUTF8String& Name) const
+	// The definition the function's scope has of ParamAst. Null if it has none: a parameter with no name.
+	TQueryHandle<FDefinition> FindDefinition(const SAstNodeRef& ParamAst) const
 	{
-		return FunctionScope.TypeVariables.FindByPredicate([&Name](const FFunctionTypeVariable& TypeVariable) { return TypeVariable.Name == Name; });
+		for (const FFunctionMember& Member : Members.Get()->Members)
+		{
+			if (Member.Node.Hash == ParamAst.Id.Hash)
+			{
+				return Member.Definition;
+			}
+		}
+		return TQueryHandle<FDefinition>();
+	}
+
+	// How many definitions of the name the function and the functions it is in the signature of have
+	int32 CountFunctionDefinitions(const uLang::CUTF8String& Name)
+	{
+		int32 Count = 0;
+		for (TQueryHandle<FScope> FunctionScope = State.Scope; FunctionScope.Get()->Kind == EScopeKind::Function; FunctionScope = FunctionScope.Get()->Parent)
+		{
+			// For the scope's package, as RequireUnambiguousDefinition (LSA:4911)
+			Count += Context.Execute(ScopeDefinitionsQuery, FunctionScope, Name, FQualifier(), FunctionScope.Get()->Package).Get()->Definitions.Num();
+		}
+		return Count;
 	}
 
 	// As TryAnalyzeDefinitionLhs for a parameter. False if not handled.
@@ -252,11 +316,14 @@ struct FSignatureAnalysis
 			return false;
 		}
 		OutElement.Identifier = static_cast<const VerseInc::CExprIdentifierUnresolved*>(Element);
-		if (OutElement.Identifier->Context() || OutElement.Identifier->Qualifier())
+		if (OutElement.Identifier->Context())
 		{
-			// TODO: a qualified parameter (AnalyzeDefinitionQualifier) and one with a context (TryAnalyzeDefinitionLhs)
+			// TODO: a parameter with a context (TryAnalyzeDefinitionLhs)
 			return false;
 		}
+
+		// TODO: the checks of a qualifier of the parameter's name, which is kept on the definition and which no lookup reads
+		// (AnalyzeDefinitionQualifier, LSA:20839-20849; VerifyQualificationIsOk, LSA:20924-20994)
 		if (OutElement.Identifier->HasAttributes() || ParamAst.HasAttributes())
 		{
 			// TODO: ErrSemantic_InvalidAttributeScope, "Attributes are not allowed on parameters."
@@ -303,7 +370,6 @@ struct FSignatureAnalysis
 
 		if (bFunction)
 		{
-			FunctionScope.DataNames.Add(Param.Name);
 			Result.Params.Add(MoveTemp(Param));
 		}
 		return true;
@@ -328,7 +394,7 @@ struct FSignatureAnalysis
 		}
 
 		const uLang::CUTF8String Name(Element.Identifier->_Symbol.GetText());
-		if (DefinesData(&FunctionScope, Name) || FindTypeVariable(&FunctionScope, Name) != nullptr)
+		if (CountFunctionDefinitions(Name) > 1)
 		{
 			// TODO: RequireUnambiguousDefinition, "implicit parameter type variable". Two variables of one function with one name
 			// would also be two handles with one key.
@@ -338,11 +404,13 @@ struct FSignatureAnalysis
 		// As CreateFlowTypes: nothing has flowed into either bound. The handle is filled in when the bounds are known.
 		const TOutputHandle<FTypeVariableType> Output = CreateTypeVariableHandle(Name);
 		FFunctionTypeVariable TypeVariable;
+		TypeVariable.Definition = FindDefinition(MakeAstNodeRef(Scope.Root, Definition));
+		check(!TypeVariable.Definition.Identity.IsZero());
 		TypeVariable.Name = Name;
 		TypeVariable.Variable = Output;
 		TypeVariable.NegativeType = Context.Execute(GlobalTypeQuery, ETypeKind::Any);
 		TypeVariable.PositiveType = Context.Execute(GlobalTypeQuery, ETypeKind::False);
-		FunctionScope.TypeVariables.Add(MoveTemp(TypeVariable));
+		State.TypeVariables.Add(MoveTemp(TypeVariable));
 		ImplicitParamOutputs.Add(Output);
 		return true;
 	}
@@ -391,7 +459,7 @@ struct FSignatureAnalysis
 	bool AnalyzeType(const VerseInc::CExpressionBase& TypeAst, FParamType& OutType)
 	{
 		FTypeExpression TypeExpression;
-		AnalyzeTypeExpression(Context, Project, GetFunctionScope(), TypeAst, TypeExpression);
+		AnalyzeTypeExpression(Context, Project, GetTypeScope(), TypeAst, TypeExpression);
 		if (TypeExpression.Kind != ETypeExpressionKind::IsType)
 		{
 			// TODO: not handled, or not a type: the unknown type (GetTypeTypes)
@@ -412,7 +480,7 @@ struct FSignatureAnalysis
 		{
 			return false;
 		}
-		if (AsTypeType(&FunctionScope, ParamType.NegativeType) == nullptr || AsTypeType(&FunctionScope, ParamType.PositiveType) == nullptr)
+		if (AsTypeType(&State, ParamType.NegativeType) == nullptr || AsTypeType(&State, ParamType.PositiveType) == nullptr)
 		{
 			// TODO: ErrSemantic_Unimplemented, "Implicit parameters of non-`type` and non-`subtype` type aren't yet implemented."
 			return false;
@@ -421,11 +489,11 @@ struct FSignatureAnalysis
 		// As Constrain of the positive bound to the negative type, and of the positive type to the negative bound: each flows over
 		// the flow edge into the other bound (MergeNegativeChild and MergePositiveChild in ConstrainImpl, which meet and join).
 		// TODO: ErrSemantic_IncompatibleArgument if either cannot be constrained
-		FFunctionTypeVariable& TypeVariable = FunctionScope.TypeVariables[ParamOffset];
+		FFunctionTypeVariable& TypeVariable = State.TypeVariables[ParamOffset];
 		FTypeVariableType Variable;
 		Variable.Name = TypeVariable.Name;
-		Variable.NegativeType = MeetImpl(Context, &FunctionScope, TypeVariable.NegativeType, ParamType.NegativeType);
-		Variable.PositiveType = JoinImpl(&FunctionScope, TypeVariable.PositiveType, ParamType.PositiveType);
+		Variable.NegativeType = MeetImpl(Context, &State, TypeVariable.NegativeType, ParamType.NegativeType);
+		Variable.PositiveType = JoinImpl(&State, TypeVariable.PositiveType, ParamType.PositiveType);
 		if (Variable.NegativeType.Identity.IsZero() || Variable.PositiveType.Identity.IsZero())
 		{
 			// TODO: the cases MeetImpl and JoinImpl do not have
@@ -444,7 +512,7 @@ struct FSignatureAnalysis
 	{
 		for (int32 ParamOffset = 0; ParamOffset < ImplicitParamOutputs.Num(); ++ParamOffset)
 		{
-			FFunctionTypeVariable& TypeVariable = FunctionScope.TypeVariables[ParamOffset];
+			FFunctionTypeVariable& TypeVariable = State.TypeVariables[ParamOffset];
 			if (!TypeVariable.NegativeType.Identity.IsZero())
 			{
 				FTypeVariableType Variable;
@@ -474,7 +542,7 @@ struct FSignatureAnalysis
 			NegativeElementTypes.Types.Add(ElementType.NegativeType);
 			PositiveElementTypes.Types.Add(ElementType.PositiveType);
 
-			const bool bNamed = FindUnknownBound(&FunctionScope, ElementType.PositiveType) == nullptr && ElementType.PositiveType.Get()->Kind == ETypeKind::Named;
+			const bool bNamed = FindUnknownBound(&State, ElementType.PositiveType) == nullptr && ElementType.PositiveType.Get()->Kind == ETypeKind::Named;
 			if (bNamed && FirstNamedIndex == SubExprs.Num())
 			{
 				FirstNamedIndex = SubExprIndex;
@@ -507,10 +575,10 @@ struct FSignatureAnalysis
 	bool CreateExplicitTypeVariables(int32 ParamIndex, FParamType& ParamType)
 	{
 		const uLang::CUTF8String TypeVariableName = Result.Params[ParamIndex].Name;
-		if (FindOwnTypeVariable(TypeVariableName) != nullptr)
+		if (Context.Execute(ScopeDefinitionsQuery, State.Scope, TypeVariableName, FQualifier(), State.Scope.Get()->Package).Get()->Definitions.Num() > 1)
 		{
-			// TODO: the legacy compiler makes a second variable of the name and reports it later (RequireUnambiguousDefinition,
-			// ErrSemantic_AmbiguousDefinition). Here the two would be two handles with one key.
+			// TODO: the legacy compiler makes a second definition of the name and reports it later (RequireUnambiguousDefinition,
+			// ErrSemantic_AmbiguousDefinition). Two type variables of one name would be two handles with one key here.
 			return false;
 		}
 
@@ -544,12 +612,13 @@ struct FSignatureAnalysis
 		NegativeVariable.ExplicitParamVariable = TypeVariable;
 		NegativeTypeVariableOutput.Finalize(MoveTemp(NegativeVariable));
 
-		// The parameter gets a new name: `t` is now the type variable's
-		FunctionScope.TypeVariables.Add(FFunctionTypeVariable{TypeVariableName, TypeVariable});
-		FunctionScope.TypeVariables.Add(FFunctionTypeVariable{NegativeTypeVariableName, NegativeTypeVariable});
+		// The parameter gets a new name: `t` is now the type variable's (SetName, LSA:9410). The parameter's definition in the
+		// function's scope is from here the type variable. It has no name of the parameter's own to be found by.
+		const TQueryHandle<FDefinition> Definition = Result.Params[ParamIndex].Node.Member.Identity.IsZero() ? TQueryHandle<FDefinition>() : FindDefinition(Result.Params[ParamIndex].Node);
+		State.TypeVariables.Add(FFunctionTypeVariable{Definition, TypeVariableName, TypeVariable});
+		State.TypeVariables.Add(FFunctionTypeVariable{TQueryHandle<FDefinition>(), NegativeTypeVariableName, NegativeTypeVariable});
 		Result.Params[ParamIndex].Name = GenerateUnnamedParamName();
 		Result.Params[ParamIndex].ImplicitParam = TypeVariable;
-		FunctionScope.DataNames[ParamIndex] = Result.Params[ParamIndex].Name;
 
 		ParamType.NegativeType = Context.Execute(TypeTypeQuery, NegativeTypeVariableType, NegativeTypeVariableType, TypeVariablePositiveType.Constraints);
 		ParamType.PositiveType = ParamType.NegativeType;
@@ -586,7 +655,7 @@ struct FSignatureAnalysis
 				return false;
 			}
 			FEffectSet ParamFunctionEffects;
-			if (!GetEffectsFromAttributes(*Scope.Module.Get(), *Element.Invocation, Table, Table.EffectSets.FunctionDefault, ParamFunctionEffects))
+			if (!GetEffectsFromAttributes(*Scope.Scope.Get(), *Element.Invocation, Table, Table.EffectSets.FunctionDefault, ParamFunctionEffects))
 			{
 				return false;
 			}
@@ -596,10 +665,23 @@ struct FSignatureAnalysis
 
 		if (ParamIndex != INDEX_NONE)
 		{
-			if (AsTypeType(&FunctionScope, OutType.NegativeType) != nullptr && AsTypeType(&FunctionScope, OutType.PositiveType) != nullptr
-				&& !CreateExplicitTypeVariables(ParamIndex, OutType))
+			// As the test of AnalyzeParam (LSA:9351-9357): a parameter whose type is a type of types is an explicit type parameter.
+			// Its syntax does not say so: `t:type`, `t:subtype(c)`, and `t:a` where `a` is an alias of either.
+			if (AsTypeType(&State, OutType.NegativeType) != nullptr && AsTypeType(&State, OutType.PositiveType) != nullptr)
 			{
-				return false;
+				if (!CreateExplicitTypeVariables(ParamIndex, OutType))
+				{
+					return false;
+				}
+			}
+			else if (!Result.Params[ParamIndex].Node.Member.Identity.IsZero())
+			{
+				// From here the parameter's definition has a type, and is data
+				const TQueryHandle<FDefinition> Definition = FindDefinition(Result.Params[ParamIndex].Node);
+				if (!Definition.Identity.IsZero())
+				{
+					State.DataParams.Add(Definition);
+				}
 			}
 			// TODO: ErrSemantic_Unimplemented, "Parameters of a function without a specified return type must be of type `type`."
 
@@ -649,6 +731,26 @@ struct FSignatureAnalysis
 	// the definitions of its parameters. False if not handled.
 	bool AnalyzeFunctionDefinition()
 	{
+		// As CreateFunction (LSA:9737): the function is a scope in the one its definition is written in. Its definitions are
+		// those AddParamDefinitionsFromExpression makes, which FunctionMembersQuery has.
+		State.Enclosing = Scope.Function;
+		State.Scope = GetFunctionScope(Context, MakeAstNodeRef(Scope.Root, DefinitionAst), Scope.Scope);
+		State.Function = State.Scope.Get()->Function;
+		Members = Context.Execute(FunctionMembersQuery, State.Function);
+
+		State.bDefined = MakeFunctionDefinitions();
+		return State.bDefined;
+	}
+
+	bool MakeFunctionDefinitions()
+	{
+		if (GetScopeLookupKind(Scope.Scope) != EIdentifierLookupKind::Scope)
+		{
+			// TODO: a function where no name is looked up yet (LookupName): in a compat constraint package, and in a scope that
+			// a `using` that is not handled adds to
+			return false;
+		}
+
 		const VerseInc::CExpressionBase* Element = DefinitionAst.Element().Get();
 		if (Element == nullptr || Element->GetNodeType() != VerseInc::EAstNodeType::Invoke_Invocation)
 		{
@@ -662,8 +764,6 @@ struct FSignatureAnalysis
 			return false;
 		}
 		IdentifierAst = static_cast<const VerseInc::CExprIdentifierUnresolved*>(InvocationAst->GetCallee().Get());
-
-		FunctionScope.Enclosing = Scope.Function;
 
 		// `(Lhs).Name(Rhs)` is `operator'.Name'(Lhs, (Rhs))`
 		if (IdentifierAst->Context())
@@ -682,11 +782,14 @@ struct FSignatureAnalysis
 			ExtensionParams.Add(InvocationAst->GetArgument().Get());
 			Result.ExtensionFieldAccessorKind = EExtensionFieldAccessorKind::ExtensionMethod;
 		}
-		if (IdentifierAst->Qualifier() || InvocationAst->_CallsiteBracketStyle == VerseInc::CExprInvocation::EBracketingStyle::SquareBrackets)
+		if (InvocationAst->_CallsiteBracketStyle == VerseInc::CExprInvocation::EBracketingStyle::SquareBrackets)
 		{
-			// TODO: a qualified function (AnalyzeDefinitionQualifier), and ErrSemantic_SquareBracketFuncDefsDisallowed
+			// TODO: ErrSemantic_SquareBracketFuncDefsDisallowed
 			return false;
 		}
+
+		// TODO: the checks of a qualifier of the function's name, which is kept on the definition and which no lookup reads: in
+		// a module it is to be the module (AnalyzeDefinitionQualifier, LSA:20839-20849; VerifyQualificationIsOk, LSA:20924-20994)
 
 		// TODO: RequireNonReservedSymbol
 
@@ -697,9 +800,15 @@ struct FSignatureAnalysis
 			return false;
 		}
 		bParametricType = !DefinitionAst.ValueDomain();
+		if (bParametricType && Scope.Scope.Get()->Kind == EScopeKind::Class)
+		{
+			// TODO: a method with no return type: the return types are flow types that the type of the body flows into
+			// (ValidateFunctionBody), and a class in a class is an error (AnalyzeMacroCall_Class, LSA:5441)
+			return false;
+		}
 
 		// TODO: ErrSemantic_Unimplemented, "Functions representing parametric types may not have any effect other than `converges`."
-		if (!GetEffectsFromAttributes(*Scope.Module.Get(), *InvocationAst, Table, bParametricType ? Table.EffectSets.ParametricTypeDefault : Table.EffectSets.FunctionDefault, Effects))
+		if (!GetEffectsFromAttributes(*Scope.Scope.Get(), *InvocationAst, Table, bParametricType ? Table.EffectSets.ParametricTypeDefault : Table.EffectSets.FunctionDefault, Effects))
 		{
 			return false;
 		}
@@ -723,10 +832,10 @@ struct FSignatureAnalysis
 		}
 
 		// The names the function and its scope define
-		TArray<uLang::CUTF8String> DefinedNames = FunctionScope.DataNames;
-		for (const FFunctionTypeVariable& TypeVariable : FunctionScope.TypeVariables)
+		TArray<uLang::CUTF8String> DefinedNames;
+		for (const FFunctionMember& Member : Members.Get()->Members)
 		{
-			DefinedNames.Add(TypeVariable.Name);
+			DefinedNames.AddUnique(Member.Name);
 		}
 		DefinedNames.Add(uLang::CUTF8String(IdentifierAst->_Symbol.GetText()));
 		if (DefinesInInnerType(*InvocationAst->GetArgument(), Words.TypeMacro, DefinedNames) || (DefinitionAst.ValueDomain() && DefinesInInnerType(*DefinitionAst.ValueDomain(), Words.TypeMacro, DefinedNames))
@@ -742,7 +851,7 @@ struct FSignatureAnalysis
 	// Whether a use of the function may be analyzed while its body is. The function is then not Generalized, so the use is of the
 	// function itself and flows into its return types (Instantiate, StrongConnectFunctionVertex).
 	// What the body's analysis runs is the body and, through RunDefinitionTask, the definitions that an identifier in what is run
-	// means. So this follows every name of the body to every top-level definition of the project that has it: no fewer than are run.
+	// means. So this follows every name of the body to every definition of a module of the project that has it: no fewer than are run.
 	// TODO: the functions the legacy compiler calls through CSemanticProgram, not by a name (_MapRemoveKey, _ComparableEqualOp)
 	bool MayBeUsedInBody()
 	{
@@ -752,35 +861,20 @@ struct FSignatureAnalysis
 			return true;
 		}
 
-		// A `module` in the source is followed always: a `using` gives its members with no name of it
-		TArray<TQueryHandle<FModuleMembers>> Modules;
-		TArray<TQueryHandle<FDesugaredMember>> Members;
-		Members.Add(Scope.Root.Member);
-		for (const FModuleParts& Module : Context.Execute(ProjectModulesQuery, Project).Get()->Modules)
-		{
-			Modules.Add(Context.Execute(ModuleMembersQuery, Context.Execute(ModulePartsQuery, Project, Module.Path)));
-			for (const FModuleMember& ModuleMember : Modules.Last().Get()->Members)
-			{
-				for (const TQueryHandle<FDeclaration>& Definition : ModuleMember.Declarations)
-				{
-					const VerseInc::CExprMacroCall* MacroCall = GetTypeMacroCall(*Definition.Get());
-					if (MacroCall != nullptr && VerseInc::IsPlainIdentifier(*MacroCall->Name(), Words.ModuleMacro))
-					{
-						Members.AddUnique(Definition.Get()->Node.Member);
-					}
-				}
-			}
-		}
+		// The definitions run: declarations of the modules of the project, which have the members of `module{..}` bodies too
+		const TArray<TQueryHandle<FModuleMembers>> Modules = GetProjectModuleMembers(Context, Project);
+		TArray<TQueryHandle<FDefinition>> Definitions;
+		Definitions.Add(Declaration);
 
-		const auto AddDefinitions = [&Modules, &Members](const uLang::CUTF8String& Name)
+		const auto AddDefinitions = [&Modules, &Definitions](const uLang::CUTF8String& Name)
 		{
 			for (const TQueryHandle<FModuleMembers>& Module : Modules)
 			{
 				if (const FModuleMember* ModuleMember = FindMember(*Module.Get(), Name))
 				{
-					for (const TQueryHandle<FDeclaration>& Definition : ModuleMember->Declarations)
+					for (const TQueryHandle<FDefinition>& Definition : ModuleMember->Declarations)
 					{
-						Members.AddUnique(Definition.Get()->Node.Member);
+						Definitions.AddUnique(Definition);
 					}
 				}
 			}
@@ -790,15 +884,31 @@ struct FSignatureAnalysis
 			AddDefinitions(Operator);
 		}
 
-		for (int32 MemberIndex = 0; MemberIndex < Members.Num(); ++MemberIndex)
+		for (int32 DefinitionIndex = 0; DefinitionIndex < Definitions.Num(); ++DefinitionIndex)
 		{
-			const TQueryHandle<FDesugaredMember> Member = Members[MemberIndex];
-			for (const uLang::CUTF8String& Name : Member.Get()->Names.Get()->Texts)
+			const TQueryHandle<FDefinition> Definition = Definitions[DefinitionIndex];
+
+			// A top-level member has the list of its names. A member of a `module{..}` body has the identifiers under it:
+			// its top-level member's list has those of every other member of the body.
+			const SAstNodeRef& Node = Definition.Get()->Node;
+			TArray<uLang::CUTF8String> Names;
+			if (Node.Get() == Node.Member.Get()->Ast.Root.Get())
+			{
+				for (const uLang::CUTF8String& Name : Node.Member.Get()->Names.Get()->Texts)
+				{
+					Names.Add(Name);
+				}
+			}
+			else
+			{
+				AddIdentifierNames(*Node.Get(), Names);
+			}
+			for (const uLang::CUTF8String& Name : Names)
 			{
 				if (Name == FunctionName)
 				{
 					// In the function's own definition it is the one identifier counted above
-					if (Member != Scope.Root.Member)
+					if (Definition != Declaration)
 					{
 						return true;
 					}
@@ -824,7 +934,7 @@ struct FSignatureAnalysis
 		TArray<uLang::CUTF8String> ParamNames;
 		AddParamNames(*InvocationAst->GetArgument(), ParamNames);
 		const bool bHasOtherParam = Result.Params.ContainsByPredicate([](const FFunctionParam& Param) { return Param.ImplicitParam.IsNullOrEmpty(); });
-		if (bHasOtherParam || ParamNames.Num() != Result.Params.Num() || ImplicitParamOutputs.Num() > 0 || FunctionScope.TypeVariables.Num() == 0)
+		if (bHasOtherParam || ParamNames.Num() != Result.Params.Num() || ImplicitParamOutputs.Num() > 0 || State.TypeVariables.Num() == 0)
 		{
 			// TODO: ErrSemantic_Unimplemented, "Parameters of a function without a specified return type must be of type `type`.";
 			// a type parameter with no name; a `where`; and a class of a function with no type variable, which is not parametric
@@ -838,7 +948,7 @@ struct FSignatureAnalysis
 
 		// The class of a function is of its type variables, each of which is itself
 		FTypeVariableSubstitutionList Substitutions;
-		for (const FFunctionTypeVariable& TypeVariable : FunctionScope.TypeVariables)
+		for (const FFunctionTypeVariable& TypeVariable : State.TypeVariables)
 		{
 			Substitutions.Substitutions.Add(FTypeVariableSubstitution{TypeVariable.Variable, TypeVariable.Variable, TypeVariable.Variable});
 		}
@@ -857,10 +967,16 @@ struct FSignatureAnalysis
 		return true;
 	}
 
+	// The types of the parameters, in the legacy compiler's order. False if not handled.
+	bool AnalyzeParams(FParamType& OutParamType)
+	{
+		return ExtensionParams.Num() > 0 ? AnalyzeParamTuple(ExtensionParams, true, OutParamType) : AnalyzeParamExpression(*InvocationAst->GetArgument(), true, OutParamType);
+	}
+
 	// As the type task of AnalyzeFunctionDefinition: the types of the parameters, then the return type. False if not handled.
 	bool AnalyzeTypes(FParamType& OutParamType, FParamType& OutReturnType)
 	{
-		if (ExtensionParams.Num() > 0 ? !AnalyzeParamTuple(ExtensionParams, true, OutParamType) : !AnalyzeParamExpression(*InvocationAst->GetArgument(), true, OutParamType))
+		if (!AnalyzeParams(OutParamType))
 		{
 			return false;
 		}
@@ -909,7 +1025,7 @@ struct FSignatureAnalysis
 
 		// TODO: RequireUnambiguousDefinition of the function; ValidateFunctionTypeVariablePolarityUse and ValidateFunctionTypeVariableVarUse
 		FTypeVariableList TypeVariables;
-		for (const FFunctionTypeVariable& TypeVariable : FunctionScope.TypeVariables)
+		for (const FFunctionTypeVariable& TypeVariable : State.TypeVariables)
 		{
 			TypeVariables.Variables.Add(TypeVariable.Variable);
 		}
@@ -920,13 +1036,13 @@ struct FSignatureAnalysis
 };
 
 // The kind of the normal type of Type. Variable of a type variable of Function whose bounds are not known, which is not read.
-ETypeKind GetNormalKind(FFunctionScope* Function, const TQueryHandle<FType>& Type)
+ETypeKind GetNormalKind(FFunctionState* Function, const TQueryHandle<FType>& Type)
 {
 	return FindUnknownBound(Function, Type) != nullptr ? ETypeKind::Variable : GetNormalType(Type).Get()->Kind;
 }
 
 // Whether the two are one normal type
-bool IsSameNormalType(FFunctionScope* Function, const TQueryHandle<FType>& Type1, const TQueryHandle<FType>& Type2)
+bool IsSameNormalType(FFunctionState* Function, const TQueryHandle<FType>& Type1, const TQueryHandle<FType>& Type2)
 {
 	if (FindUnknownBound(Function, Type1) != nullptr || FindUnknownBound(Function, Type2) != nullptr)
 	{
@@ -936,7 +1052,7 @@ bool IsSameNormalType(FFunctionScope* Function, const TQueryHandle<FType>& Type1
 }
 } // namespace
 
-TQueryHandle<FType> JoinImpl(FFunctionScope* Function, const TQueryHandle<FType>& Type1, const TQueryHandle<FType>& Type2)
+TQueryHandle<FType> JoinImpl(FFunctionState* Function, const TQueryHandle<FType>& Type1, const TQueryHandle<FType>& Type2)
 {
 	if (IsSameNormalType(Function, Type1, Type2))
 	{
@@ -966,7 +1082,7 @@ TQueryHandle<FType> JoinImpl(FFunctionScope* Function, const TQueryHandle<FType>
 	return TQueryHandle<FType>();
 }
 
-TQueryHandle<FType> MeetImpl(IQueryContext& Context, FFunctionScope* Function, const TQueryHandle<FType>& Type1, const TQueryHandle<FType>& Type2)
+TQueryHandle<FType> MeetImpl(IQueryContext& Context, FFunctionState* Function, const TQueryHandle<FType>& Type1, const TQueryHandle<FType>& Type2)
 {
 	if (IsSameNormalType(Function, Type1, Type2))
 	{
@@ -1010,12 +1126,35 @@ TQueryHandle<FType> MeetImpl(IQueryContext& Context, FFunctionScope* Function, c
 	return TQueryHandle<FType>();
 }
 
-void AnalyzeFunctionSignature(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FTypeExpressionScope& Scope, const VerseInc::CExprDefinition& Definition, const TQueryHandle<FDeclaration>& Declaration, FFunctionSignature& Result)
+bool MakeFunctionState(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FTypeExpressionScope& Scope, const VerseInc::CExprDefinition& Definition, FFunctionState& OutState)
 {
 	const FFunctionSignatureWords& Words = *Context.GetQueryData<FFunctionSignatureWords>();
 	const FBuiltInTable& Table = *Context.Execute(BuiltInTableQuery).Get();
 
-	FSignatureAnalysis Analysis{Context, Project, Scope, Definition, Declaration, Words, Table, Result};
+	// What AnalyzeFunctionSignature does up to the return type, which does not read the declaration
+	const TQueryHandle<FDefinition> NoDeclaration;
+	FFunctionSignature Signature;
+	FSignatureAnalysis Analysis{Context, Project, Scope, Definition, NoDeclaration, Words, Table, Signature, OutState};
+	const bool bDefined = Analysis.AnalyzeFunctionDefinition();
+	if (bDefined)
+	{
+		FParamType ParamType;
+		Analysis.AnalyzeParams(ParamType);
+	}
+	Analysis.FinalizeImplicitParams();
+	return bDefined;
+}
+
+void AnalyzeFunctionSignature(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FTypeExpressionScope& Scope, const VerseInc::CExprDefinition& Definition, const TQueryHandle<FDefinition>& Declaration, FFunctionSignature& Result)
+{
+	const FFunctionSignatureWords& Words = *Context.GetQueryData<FFunctionSignatureWords>();
+	const FBuiltInTable& Table = *Context.Execute(BuiltInTableQuery).Get();
+
+	// What is known of a function of a `type{..}` is kept with the function whose signature it is in, for the identifier dump
+	FFunctionState OwnState;
+	FFunctionState& State = Scope.Function != nullptr ? *Scope.Function->Inner.Add_GetRef(MakeUnique<FFunctionState>()) : OwnState;
+
+	FSignatureAnalysis Analysis{Context, Project, Scope, Definition, Declaration, Words, Table, Result, State};
 	Analysis.Analyze();
 	if (Result.Kind != EFunctionSignatureKind::HasSignature)
 	{
@@ -1023,15 +1162,24 @@ void AnalyzeFunctionSignature(IQueryContext& Context, const TQueryHandle<FDesuga
 	}
 }
 
-void FunctionSignatureQuery(IQueryContext& Context, TOutputHandle<FFunctionSignature> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDeclaration> Definition)
+void FunctionSignatureQuery(IQueryContext& Context, TOutputHandle<FFunctionSignature> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Definition)
 {
-	const FDeclaration& Declaration = *Definition.Get();
+	const FDefinition& Declaration = *Definition.Get();
 	check(Declaration.Kind == EDeclarationKind::Function);
 
 	const VerseInc::CExpressionBase* Node = Declaration.Node.Get();
 	check(Node != nullptr && Node->GetNodeType() == VerseInc::EAstNodeType::Definition);
 
 	FFunctionSignature Result;
-	AnalyzeFunctionSignature(Context, Project, FTypeExpressionScope{Declaration.Parent, Declaration.Node, nullptr}, static_cast<const VerseInc::CExprDefinition&>(*Node), Definition, Result);
+	if (Declaration.Scope.Get()->Kind == EScopeKind::Class)
+	{
+		// TODO: a method of a class, struct or interface, analyzed from the function's scope in the class's,
+		// with what it reads of the one it overrides and `Self`: the signature of a member of a class, with its `semacompare`
+		// facts
+	}
+	else
+	{
+		AnalyzeFunctionSignature(Context, Project, FTypeExpressionScope{Declaration.Scope, Declaration.Node, nullptr}, static_cast<const VerseInc::CExprDefinition&>(*Node), Definition, Result);
+	}
 	OutHandle.Finalize(MoveTemp(Result));
 }

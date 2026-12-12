@@ -92,7 +92,7 @@ NESS_REFLECT_STRUCT(, FDesugaredModule, void, Name, bLegacyPublic, Snippets, Sub
 // The settings are those of the module's package: its snippets are filtered if bFilter, as FilterSnippetQuery says.
 void DesugarModuleQuery(IQueryContext& Context, TOutputHandle<FDesugaredModule> OutHandle, TQueryHandle<FModuleLayout> Layout, FParseSettings ParseSettings, bool bFilter, FVstFilterSettings FilterSettings);
 
-// A package and what is in it. Its members are those of its root module, or its digest alone.
+// A package and what is in it. Its members are those of its root module.
 struct FDesugaredPackage
 {
 	TQueryHandle<FPackageSettings> Settings;
@@ -105,19 +105,20 @@ struct FDesugaredPackage
 	// The package's own, or else the build's
 	uint32 UploadedAtFNVersion = 0;
 
-	// Null if the package is compiled from its digest
+	// Of a package that is compiled from its digest, a module with the digest as its one snippet
 	TQueryHandle<FDesugaredModule> RootModule;
-
-	// Null if the package is compiled from its source
-	TQueryHandle<FDesugaredSnippet> Digest;
 
 	// Those of the module tree, then the desugarer's. Not those of the snippets.
 	TArray<FGlitchRecord> Glitches;
 };
-NESS_REFLECT_STRUCT(, FDesugaredPackage, void, Settings, Dialect, EffectiveVerseVersion, UploadedAtFNVersion, RootModule, Digest, Glitches);
+NESS_REFLECT_STRUCT(, FDesugaredPackage, void, Settings, Dialect, EffectiveVerseVersion, UploadedAtFNVersion, RootModule, Glitches);
+
+// Whether the package is compiled from its digest and not from its source files, as CToolchain::FillInVst decides
+bool IsCompiledFromDigest(const FPackageSettings& Settings, const FPackageModules& Modules);
 
 // The package of the three handles, which are those of one FProjectPackage.
-// UploadedAtFNVersion is the build's. An external package that has a digest is compiled from it, as the toolchain does.
+// UploadedAtFNVersion is the build's. An external package that has a digest is compiled from it, as the toolchain does:
+// the digest is the one snippet of its root module, as CToolchain::FillInVst gives it to the package's node.
 void DesugarPackageQuery(IQueryContext& Context, TOutputHandle<FDesugaredPackage> OutHandle, TQueryHandle<FPackageSettings> Settings, TQueryHandle<FPackageFiles> Files, TQueryHandle<FPackageDialect> Dialect, uint32 UploadedAtFNVersion, FVstFilterSettings FilterSettings);
 
 // A package of a compilation unit
@@ -149,6 +150,6 @@ struct FDesugaredProject
 };
 NESS_REFLECT_STRUCT(, FDesugaredProject, void, Name, CompilationUnits, Glitches);
 
-// The project of the project file at ProjectPath. The other arguments are the build's.
-// If BuildDialect is BPVerse every package is BPVerse.
-void DesugarProjectQuery(IQueryContext& Context, TOutputHandle<FDesugaredProject> OutHandle, uLang::CUTF8String ProjectPath, uint32 UploadedAtFNVersion, VerseLegacy::EVerseDialect BuildDialect, FVstFilterSettings FilterSettings);
+// The project of the project file at ProjectPath, with the settings of BuildSettingsQuery.
+// If the build's dialect is BPVerse every package is BPVerse.
+void DesugarProjectQuery(IQueryContext& Context, TOutputHandle<FDesugaredProject> OutHandle, uLang::CUTF8String ProjectPath);

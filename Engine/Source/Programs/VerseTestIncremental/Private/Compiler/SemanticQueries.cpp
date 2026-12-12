@@ -19,7 +19,8 @@
 
 // 1 - initial version
 // 2 - gives the toolchain the build's dialect
-static constexpr uint32 GSemanticBuildQueryVersion = 2;
+// 3 - reads the build's settings from BuildSettingsQuery
+static constexpr uint32 GSemanticBuildQueryVersion = 3;
 
 static void RegisterSemanticQueries(IQuerySession& Session)
 {
@@ -93,8 +94,9 @@ static void SetSnippetVsts(IQueryContext& Context, const VerseLegacy::CSourcePro
 	}
 }
 
-void SemanticBuildQuery(IQueryContext& Context, TOutputHandle<FSemanticRecord> OutHandle, uLang::CUTF8String ProjectPath, FBuildSettings Settings)
+void SemanticBuildQuery(IQueryContext& Context, TOutputHandle<FSemanticRecord> OutHandle, uLang::CUTF8String ProjectPath)
 {
+	const FBuildSettings Settings = *Context.Execute(BuildSettingsQuery).Get();
 	checkf(Settings.bTargetVerseVM, TEXT("Targeting the BPVM is unsupported. The query based compiler targets the Verse VM only."));
 
 	check(GCurrentBuildHost != nullptr);

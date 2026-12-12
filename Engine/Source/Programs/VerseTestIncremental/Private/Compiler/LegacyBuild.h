@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Compiler/BuildQueries.h"
+#include "Compiler/LegacyIdentifiers.h"
 
 #include "Containers/Array.h"
 #include "Templates/UniquePtr.h"
@@ -42,6 +43,9 @@ public:
 	// Whether a build left an analyzed program
 	bool HasProgram() const;
 
+	// Whether the last build reported an error
+	bool HasErrors() const;
+
 	// The packages of the last build
 	TArray<uLang::CUTF8String> GetPackageNames() const;
 
@@ -52,6 +56,9 @@ public:
 	// each glitch the build reported in a snippet of the package, and what the compiler itself defines in each module
 	// the package has a part of (PopulateCoreAPI). False if it has no such package.
 	bool ListFacts(const uLang::CUTF8String& PackageName, TArray<FSemaFact>& OutFacts) const;
+
+	// The identifier dump of one package of the last build, as ListLegacyIdentifiers. False if it has no such package.
+	bool ListIdentifiers(const uLang::CUTF8String& PackageName, TArray<FLegacySnippetIdentifiers>& OutSnippets) const;
 
 private:
 	struct FImpl;

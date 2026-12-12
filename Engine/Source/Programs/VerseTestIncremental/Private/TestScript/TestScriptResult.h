@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Compiler/GlitchRecord.h"
+#include "Compiler/IdentifierLine.h"
 #include "NessCtti.h"
 #include "QueryEngine/NessCoreBindings.h"
 
@@ -31,6 +32,22 @@ struct FTestAssertResult
 };
 NESS_REFLECT_STRUCT(, FTestAssertResult, void, Macro, Row, Column, bPassed, Glitches, Printed);
 
+// The identifier dump of the body of one assert_valid or assert_semantic_error
+struct FTestBodyIdentifiers
+{
+	uLang::CUTF8String Macro;
+
+	// Where the macro starts
+	uint32 Row = 0;
+	uint32 Column = 0;
+
+	TArray<FIdentifierLine> Lines;
+
+	// The Legacy runner's: its build of the body reported an error
+	bool bHasErrors = false;
+};
+NESS_REFLECT_STRUCT(, FTestBodyIdentifiers, void, Macro, Row, Column, Lines, bHasErrors);
+
 struct FTestScriptResult
 {
 	uLang::CUTF8String Path;
@@ -40,5 +57,8 @@ struct FTestScriptResult
 
 	// In the order they ran
 	TArray<FTestAssertResult> Asserts;
+
+	// The bodies whose identifiers were dumped, in the order they ran. None unless the run asks for them.
+	TArray<FTestBodyIdentifiers> Bodies;
 };
-NESS_REFLECT_STRUCT(, FTestScriptResult, void, Path, Glitches, Asserts);
+NESS_REFLECT_STRUCT(, FTestScriptResult, void, Path, Glitches, Asserts, Bodies);

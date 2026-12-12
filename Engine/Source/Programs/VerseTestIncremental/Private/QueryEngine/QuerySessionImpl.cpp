@@ -173,7 +173,7 @@ void FQuerySession::Execute(const TQueryHandleUntyped& Target)
 		if (Executing->Fiber.IsFinished())
 		{
 			Executing->Record.State = EQueryExecutionState::Completed;
-			++QueryCounters.NumRun;
+			++QueryCounters.FindOrAdd(Executing->Record.Request.BaseIdentity).NumRun;
 
 			OrphanHandles(Executing->Record.CreatedHandles, Executing->Context.CreatedHandles);
 			Executing->Record.CreatedHandles = MoveTemp(Executing->Context.CreatedHandles);
@@ -328,15 +328,44 @@ void FQuerySession::CreateDataItem(const FIoHash& Identity, const FIoHash& Produ
 	CreateHandle(Identity, ProducingQuery);
 }
 
+FQueryCounters FQuerySession::GetQueryCounters() const
+{
+	FQueryCounters Total;
+	for (const TPair<FIoHash, FQueryCounters>& Query : QueryCounters)
+	{
+		Total = Total + Query.Value;
+	}
+	return Total;
+}
+
+TArray<FNamedQueryCounters> FQuerySession::GetQueryCountersByName() const
+{
+	TArray<FNamedQueryCounters> Queries;
+	for (const TPair<FIoHash, FQueryCounters>& Query : QueryCounters)
+	{
+		const FQueryRegistration* Registration = FindRegistration(Query.Key);
+		check(Registration != nullptr);
+		Queries.Add(FNamedQueryCounters{Registration->Name, Query.Value});
+	}
+
+	Queries.Sort([](const FNamedQueryCounters& A, const FNamedQueryCounters& B)
+	{
+		return FCStringAnsi::Strcmp(A.Name, B.Name) < 0;
+	});
+	return Queries;
+}
+
 void FQuerySession::CountReusedRequest(const FIoHash& QueryIdentity)
 {
-	if (GetQueryExecutionState(QueryIdentity) == EQueryExecutionState::Completed)
+	const FExecutionRecord& Record = *ExecutionRecords.FindChecked(QueryIdentity);
+	FQueryCounters& Counters = QueryCounters.FindOrAdd(Record.Request.BaseIdentity);
+	if (Record.State == EQueryExecutionState::Completed)
 	{
-		++QueryCounters.NumReusedFinished;
+		++Counters.NumReusedFinished;
 	}
 	else
 	{
-		++QueryCounters.NumReusedInProgress;
+		++Counters.NumReusedInProgress;
 	}
 }
 
@@ -669,7 +698,7 @@ void FQuerySession::AdvanceSuspectChecks()
 			}
 
 			Record.State = EQueryExecutionState::Completed;
-			++QueryCounters.NumRevalidated;
+			++QueryCounters.FindOrAdd(Record.Request.BaseIdentity).NumRevalidated;
 			WakeWaitingQueries(BoundIdentities);
 			bCompletedAny = true;
 		}

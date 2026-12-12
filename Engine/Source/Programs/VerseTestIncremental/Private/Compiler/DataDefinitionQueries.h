@@ -38,9 +38,9 @@ struct FDataDefinitionType
 };
 NESS_REFLECT_STRUCT(, FDataDefinitionType, void, Kind, NegativeType, PositiveType, ValueDomain);
 
-// The type of Definition, a data definition of a module of Project.
+// The type of Definition, a data definition of a module of Project. A data member of a class is not handled.
 // So far only one with a value domain that is not `live`.
-void DataDefinitionTypeQuery(IQueryContext& Context, TOutputHandle<FDataDefinitionType> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDeclaration> Definition);
+void DataDefinitionTypeQuery(IQueryContext& Context, TOutputHandle<FDataDefinitionType> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Definition);
 
 enum class EDataDefinitionValueKind : uint8
 {
@@ -75,4 +75,4 @@ NESS_REFLECT_STRUCT(, FDataDefinitionValue, void, Kind, bFloat, IntValue, FloatV
 // The value Definition is initialized with, a data definition of a module.
 // So far only a number literal, with or without a `-`, not `var` or `live`.
 // Its glitches are the output's metadata, an FGlitchList: those of a number literal and that of a definition with no value.
-void DataDefinitionValueQuery(IQueryContext& Context, TOutputHandle<FDataDefinitionValue> OutHandle, TQueryHandle<FDeclaration> Definition);
+void DataDefinitionValueQuery(IQueryContext& Context, TOutputHandle<FDataDefinitionValue> OutHandle, TQueryHandle<FDefinition> Definition);

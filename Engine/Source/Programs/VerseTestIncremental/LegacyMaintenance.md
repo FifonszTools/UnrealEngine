@@ -15,7 +15,7 @@ Both go stale on a sync. The signs:
 - `test` reports errors in `.versetest` files that are newer than the compiler copy.
 
 - `test` reports unknown identifiers in most files: the Verse natives the tests use have moved. They are a package of `TestProjects/VerseTestScript/VerseTestScript.vproject`, which names their directory.
-- `test` reports that a language feature is unknown: mainline put it behind a console variable that the mainline runner turns on. `RunTestScripts` in `LegacyTestScriptHost.inl` turns on map removal, unions and reactive programming.
+- `test` reports that a language feature is unknown: mainline put it behind a console variable that the mainline runner turns on. `RunTestScripts` in `LegacyTestScriptHost.inl` turns on map removal, unions and reactive programming. Unions are on for every command: `main` turns `verse.EnableUnions` on and the queries read it from `BuildSettingsQuery`.
 
 The two scripts in `Scripts/` bring the copies back level. Both work against the revisions the workspace has, not head, and need `p4` and Python 3 on the path. Run them from anywhere in the workspace.
 
@@ -75,8 +75,15 @@ What the script does not do:
 
 `LegacyVerseTestScriptCmd.cpp` is written by the script. Do not edit it. What is hand-written is in two files next to it:
 
-- `LegacyTestScriptStandIns.inl`: stand-ins for the engine names the remaining code uses, and what the host adds to the runner: `GParseOnly` and `RecordAssert`.
-- `LegacyTestScriptHost.inl`: `RunTestScripts`, which the host's `test` and `testcompare` commands call.
+- `LegacyTestScriptStandIns.inl`: stand-ins for the engine names the remaining code uses, and what the host adds to the runner: `GParseOnly`, `RecordAssert`, and the globals of the identifier dump of an assert's body, `GBodyIdentifierPlaces`, `GBodyIdentifiers`, `bGHasBodyIdentifiers` and `bGBodyHasErrors`.
+- `LegacyTestScriptHost.inl`: `RunTestScripts`, which the host's `test` and `testcompare` commands call, and the two injections of `testcompare -idents`: `CListBodyIdentifierPlaces` (an `IPreSemAnalysisInjection`, before the body is desugared) and `CListBodyIdentifiers` (an `IIntraSemAnalysisInjection`, after the last pass). They fill the globals, which the first clears at the start of each body, and `RecordAssert` moves the lines to the assert's record.
+
+The injections depend on two things in mainline's runner that the script does not check:
+
+- `AnalyzeAssertValidOrInvalid` names the package of a body `"%sPackage"` with `Valid` or `Invalid`. The injections find it as `ValidPackage` or `InvalidPackage`.
+- `RecordAssert` is called directly after the body's build, with no other build between (`ProcessValidBuildError` and `ProcessAssertBuildError`, after `AnalyzeAssertValidOrInvalid`).
+
+If mainline renames the packages or moves the build, Legacy lists no body, and `testcompare -idents` prints the lines of every body as `queries only`.
 
 The script also puts four host lines into the runner (the step "What the host adds"): one that skips the asserts needing more than the parser when `GParseOnly` is set, and three `RecordAssert` calls where an assert's outcome is known.
 

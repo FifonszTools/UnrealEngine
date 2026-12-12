@@ -32,7 +32,44 @@ NESS_REFLECT_STRUCT(, FDeclaredType, void, Kind, NegativeType, PositiveType);
 // The type Definition defines, a declaration of a module of Project.
 // So far a class, struct, interface or enum that is not parametric, and a type alias.
 // It does not read the body of a class or enum, and its output changes only when the type does.
-void DeclaredTypeQuery(IQueryContext& Context, TOutputHandle<FDeclaredType> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDeclaration> Definition);
+void DeclaredTypeQuery(IQueryContext& Context, TOutputHandle<FDeclaredType> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Definition);
+
+// Whether a definition of the kind defines no type, so that its name where a type is expected is an error: data, a function, an
+// import, an enumerator
+bool DefinesNoType(EDeclarationKind Kind);
+
+// The kind of definition Definition is in the legacy compiler, as CDefinition::GetKind. Of a member of the source: what
+// AnalyzeDefinition and AnalyzeTypeDefinition choose from how it is written. False where the kind is not stated: a `union`,
+// a type, module or import definition with `var`, `live`, a context or a value domain, and a parameter of a function, whose
+// kind is not in how it is written (GetFunctionMemberState). It does not say that the legacy compiler makes a
+// definition: a member it makes an error of, and that a lookup finds here, has the kind of its form or none
+// (an `enum` or `scoped` macro of the wrong form, an `import` of no path, a type definition with `var` or a value domain;
+// each a TODO in the function). Of a member of a class it is asked of those TypeMembersQuery lists alone.
+// A query that calls it registers with AddTypeDeclarationWords.
+bool GetDefinitionKind(IQueryContext& Context, const FDefinition& Definition, EDefinitionKind& OutKind);
+
+// As EClassKind of the legacy compiler
+enum class EClassDefinitionKind : uint8
+{
+	Class,
+	Struct,
+	Interface,
+};
+
+// The macro the legacy compiler makes a class, a struct or an interface of for Definition, and which of them: the value of a
+// definition of a module or snippet, or the body of a function of one that has no return type, which is the class of a
+// parametric type (AnalyzeMacroCall_Class). Null if it makes none. Opens the scope the definition is written in.
+// A query that calls it registers with AddTypeDeclarationWords.
+const VerseInc::CExprMacroCall* GetClassMacroCall(IQueryContext& Context, const FDefinition& Definition, EClassDefinitionKind& OutKind);
+
+// The macro the legacy compiler makes an enumeration of for Definition, a definition of a module or snippet
+// (AnalyzeMacroCall_Enum). Null if it makes none. A query that calls it registers with AddTypeDeclarationWords.
+const VerseInc::CExprMacroCall* GetEnumMacroCall(IQueryContext& Context, const FDefinition& Definition);
+
+// The expression DeclaredTypeQuery asks the type of: what a type alias names. Null if Declaration is no type alias it handles.
+// A query that calls it registers with AddTypeDeclarationWords.
+const VerseInc::CExpressionBase* GetAliasedExpression(IQueryContext& Context, const FDefinition& Declaration);
+void AddTypeDeclarationWords(FQueryRegistration& Registration);
 
 // Whether a type expression may ask for more of a definition of the kind than its declaration: the signature of a function,
 // what a type alias names
@@ -43,16 +80,16 @@ struct FTypeDependencies
 {
 	// The functions, type definitions and type aliases that the type expressions of the definition name: those of the signature
 	// of a function, of what a type alias names. Sorted by identity.
-	TArray<TQueryHandle<FDeclaration>> References;
+	TArray<TQueryHandle<FDefinition>> References;
 
 	// The definitions it leads to that lead back to it, itself among them. Empty if none does. Sorted by identity.
-	TArray<TQueryHandle<FDeclaration>> Ring;
+	TArray<TQueryHandle<FDefinition>> Ring;
 };
 NESS_REFLECT_STRUCT(, FTypeDependencies, void, References, Ring);
 
 struct FDefinitionTypeDependencies
 {
-	TQueryHandle<FDeclaration> Definition;
+	TQueryHandle<FDefinition> Definition;
 
 	// A handle of ProjectTypeDependenciesQuery, keyed by the definition
 	TQueryHandle<FTypeDependencies> Dependencies;
@@ -73,4 +110,4 @@ void ProjectTypeDependenciesQuery(IQueryContext& Context, TOutputHandle<FProject
 
 // The entry of Definition in ProjectTypeDependenciesQuery's output, or one with nothing if it has none.
 // Its content changes only when what that one definition names, or its ring, does.
-void TypeDependenciesQuery(IQueryContext& Context, TOutputHandle<FTypeDependencies> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDeclaration> Definition);
+void TypeDependenciesQuery(IQueryContext& Context, TOutputHandle<FTypeDependencies> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Definition);

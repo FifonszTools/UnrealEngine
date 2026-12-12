@@ -3,6 +3,8 @@
 
 #include "Compiler/DesugarQueries.h"
 
+#include "Compiler/BuildQueries.h"
+
 #include "Compiler/Ast/Desugarer.h"
 #include "QueryEngine/QueryRegistry.h"
 
@@ -34,11 +36,13 @@ static constexpr uint32 GDesugarMemberQueryVersion = 1;
 static constexpr uint32 GDesugarModuleQueryVersion = 2;
 
 // 1 - initial version
-static constexpr uint32 GDesugarPackageQueryVersion = 1;
+// 2 - a package compiled from its digest has a root module whose one snippet is the digest
+static constexpr uint32 GDesugarPackageQueryVersion = 2;
 
 // 1 - initial version
 // 2 - takes the build's dialect: in a BPVerse build every package is BPVerse
-static constexpr uint32 GDesugarProjectQueryVersion = 2;
+// 3 - reads the build's settings from BuildSettingsQuery
+static constexpr uint32 GDesugarProjectQueryVersion = 3;
 
 static void RegisterDesugarQueries(IQuerySession& Session)
 {
@@ -202,6 +206,12 @@ void DesugarModuleQuery(IQueryContext& Context, TOutputHandle<FDesugaredModule> 
 	OutHandle.Finalize(MoveTemp(Module));
 }
 
+// As the test of CToolchain::FillInVst (LegacyToolchain.cpp:369)
+bool IsCompiledFromDigest(const FPackageSettings& Settings, const FPackageModules& Modules)
+{
+	return Settings.Settings._Role == VerseLegacy::ExternalPackageRole && !Modules.DigestPath.IsEmpty();
+}
+
 // As DesugarPackage of the legacy desugarer, and the part of CToolchain::FillInVst that chooses a package's snippets
 void DesugarPackageQuery(IQueryContext& Context, TOutputHandle<FDesugaredPackage> OutHandle, TQueryHandle<FPackageSettings> Settings, TQueryHandle<FPackageFiles> Files, TQueryHandle<FPackageDialect> Dialect, uint32 UploadedAtFNVersion, FVstFilterSettings FilterSettings)
 {
@@ -232,26 +242,30 @@ void DesugarPackageQuery(IQueryContext& Context, TOutputHandle<FDesugaredPackage
 	const FParseSettings ParseSettings{Desugared.EffectiveVerseVersion, Desugared.UploadedAtFNVersion};
 	const bool bFilter = PackageSettings._VerseScope != VerseLegacy::EVerseScope::PublicUser;
 
-	if (PackageSettings._Role == VerseLegacy::ExternalPackageRole && !Modules->DigestPath.IsEmpty())
+	TQueryHandle<FModuleLayout> RootModule = Modules->RootModule;
+	if (IsCompiledFromDigest(*Package, *Modules))
 	{
-		TQueryHandle<FParsedSnippet> Parsed = Context.Execute(ParseSnippetQuery, Context.ReadFile(Modules->DigestPath), Modules->DigestPath, ParseSettings);
-		if (bFilter)
-		{
-			Parsed = Context.Execute(FilterSnippetQuery, Parsed, FilterSettings);
-		}
-		Desugared.Digest = Context.Execute(DesugarSnippetQuery, Parsed, ParseSettings);
+		// As ProcessSnippet of the digest with the package's node as its parent (LegacyToolchain.cpp:369-377): the digest is the
+		// one snippet of the package, where a snippet of its root module is, and no source file is read
+		FModuleLayout DigestLayout;
+		DigestLayout.SnippetPaths.Add(Modules->DigestPath);
+		const TOutputHandle<FModuleLayout> DigestLayoutHandle = Context.CreateHandle<FModuleLayout>();
+		DigestLayoutHandle.Finalize(MoveTemp(DigestLayout));
+		RootModule = DigestLayoutHandle;
 	}
-	else
-	{
-		Desugared.RootModule = Context.Execute(DesugarModuleQuery, Modules->RootModule, ParseSettings, bFilter, FilterSettings);
-	}
+	Desugared.RootModule = Context.Execute(DesugarModuleQuery, RootModule, ParseSettings, bFilter, FilterSettings);
 
 	OutHandle.Finalize(MoveTemp(Desugared));
 }
 
 // As DesugarProject of the legacy desugarer
-void DesugarProjectQuery(IQueryContext& Context, TOutputHandle<FDesugaredProject> OutHandle, uLang::CUTF8String ProjectPath, uint32 UploadedAtFNVersion, VerseLegacy::EVerseDialect BuildDialect, FVstFilterSettings FilterSettings)
+void DesugarProjectQuery(IQueryContext& Context, TOutputHandle<FDesugaredProject> OutHandle, uLang::CUTF8String ProjectPath)
 {
+	const FBuildSettings Settings = *Context.Execute(BuildSettingsQuery).Get();
+	const uint32 UploadedAtFNVersion = Settings.UploadedAtFNVersion;
+	const VerseLegacy::EVerseDialect BuildDialect = Settings.Dialect;
+	const FVstFilterSettings FilterSettings{Settings.bTargetVerseVM, Settings.bUObjectLeniency, Settings.bQualifyIdentifiers};
+
 	const FProjectLayout* Layout = Context.Execute(ProjectLayoutQuery, ProjectPath).Get();
 
 	FDesugaredProject Project;
@@ -348,6 +362,9 @@ void DesugarProjectQuery(IQueryContext& Context, TOutputHandle<FDesugaredProject
 				Vertices[W].bOnStack = false;
 				Unit.Packages.Add(MoveTemp(Vertices[W].Package));
 			} while (W != V);
+
+			// TODO: packages of one unit that do not have one role are ErrSemantic_PackageRoleMismatch, as a package compiled from its
+			// digest and a source package that depend on each other (AnalyzeCompilationUnit, LSA:4171-4187)
 
 			const TOutputHandle<FCompilationUnit> UnitHandle = Context.CreateHandle<FCompilationUnit>();
 			UnitHandle.Finalize(MoveTemp(Unit));

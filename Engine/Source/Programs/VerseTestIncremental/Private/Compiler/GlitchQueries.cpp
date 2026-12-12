@@ -15,7 +15,9 @@
 
 // 1 - initial version
 // 2 - reads what desugaring reported from each member
-static constexpr uint32 GSnippetGlitchesQueryVersion = 2;
+// 3 - takes the scope of the snippet
+// 4 - has the glitches of the members of the bodies of `module{..}` definitions
+static constexpr uint32 GSnippetGlitchesQueryVersion = 4;
 
 static void RegisterGlitchQueries(IQuerySession& Session)
 {
@@ -50,7 +52,7 @@ static FGlitchRecord LocateGlitch(const FGlitch& Glitch)
 	return Record;
 }
 
-void SnippetGlitchesQuery(IQueryContext& Context, TOutputHandle<FSnippetGlitches> OutHandle, TQueryHandle<FDesugaredSnippet> Snippet, TLazyQueryHandle<FModuleParts> Parent)
+void SnippetGlitchesQuery(IQueryContext& Context, TOutputHandle<FSnippetGlitches> OutHandle, TQueryHandle<FDesugaredSnippet> Snippet, TLazyQueryHandle<FScope> Scope)
 {
 	const FDesugaredSnippet* Desugared = Snippet.Get();
 
@@ -64,8 +66,7 @@ void SnippetGlitchesQuery(IQueryContext& Context, TOutputHandle<FSnippetGlitches
 		}
 	}
 
-	const TQueryHandle<FSnippetDeclarations> Declarations = Context.Execute(SnippetDeclarationsQuery, Snippet, Parent);
-	for (const TQueryHandle<FDeclaration>& Declaration : Declarations.Get()->Declarations)
+	for (const TQueryHandle<FDefinition>& Declaration : GetDeclarationsWithBodies(Context, Context.Execute(SnippetDeclarationsQuery, Snippet, Scope)))
 	{
 		// TODO: every other kind of definition, and the type and access level of a data definition
 		if (Declaration.Get()->Kind != EDeclarationKind::Data)

@@ -14,6 +14,63 @@ public:
     }
 };
 
+// Lists the places of the identifier dump of the body of an assert, before the body is desugared.
+// The body is the package AnalyzeAssertValidOrInvalid makes.
+class CListBodyIdentifierPlaces : public IPreSemAnalysisInjection
+{
+public:
+    virtual bool Ingest(const Verse::Vst::TNodeRef<Verse::Vst::Project>& VstProject, const SProgramContext&, const SBuildContext& BuildContext) override
+    {
+        // A body whose analysis does not reach its end has no lines
+        GBodyIdentifierPlaces.Reset();
+        GBodyIdentifiers.Reset();
+        bGHasBodyIdentifiers = false;
+        bGBodyHasErrors = false;
+
+        ListLegacyIdentifierPlaces(*VstProject, "InvalidPackage", BuildContext._Params._Dialect, GBodyIdentifierPlaces);
+        ListLegacyIdentifierPlaces(*VstProject, "ValidPackage", BuildContext._Params._Dialect, GBodyIdentifierPlaces);
+        return false;
+    }
+};
+
+// Lists the identifier dump of the body of an assert once it is analyzed, with errors or without
+class CListBodyIdentifiers : public IIntraSemAnalysisInjection
+{
+public:
+    virtual bool Ingest(const SIntraSemInjectArgs& Args, const SProgramContext&, const SBuildContext& BuildContext) override
+    {
+        if (Args._InjectionPass != ESemanticPass::SemanticPass__MaxValid)
+        {
+            return false;
+        }
+
+        const CSemanticProgram& Program = *Args._Program;
+        const CAstPackage* Package = Program._AstProject->FindPackageByName("InvalidPackage");
+        if (Package == nullptr)
+        {
+            Package = Program._AstProject->FindPackageByName("ValidPackage");
+        }
+        if (Package != nullptr)
+        {
+            ::TArray<FLegacySnippetIdentifiers> Snippets;
+            ListLegacyIdentifiers(Program, *Package, GBodyIdentifierPlaces, Snippets);
+            GBodyIdentifiers.Reset();
+            for (FLegacySnippetIdentifiers& Snippet : Snippets)
+            {
+                GBodyIdentifiers.Append(::MoveTemp(Snippet.Lines));
+            }
+            bGHasBodyIdentifiers = true;
+            bGBodyHasErrors = BuildContext._Diagnostics->HasErrors();
+        }
+        return false;
+    }
+
+    virtual bool RunsWithErrors() const override
+    {
+        return true;
+    }
+};
+
 // Builds the environment's packages and one test script, front end only. The static asserts run during the
 // build, from CTestScriptVstFilter. The methods made from the evaluation asserts are analyzed and not called.
 // If GParseOnly, the build ends after parsing.
@@ -102,6 +159,7 @@ bool RunTestScripts(const CUTF8String& EnvironmentProjectPath,
                     const CUTF8String& FileOrDirectoryPath,
                     bool bVerbose,
                     bool bParseOnly,
+                    bool bIdentifiers,
                     ::TArray<FTestScriptResult>* OutResults)
 {
     GParseOnly = bParseOnly;
@@ -163,6 +221,13 @@ bool RunTestScripts(const CUTF8String& EnvironmentProjectPath,
     TModularFeatureRegHandle<CValidateLociVstFilter> ValidateLociVstFilterRegistration;
     TModularFeatureRegHandle<CValidateExpressionTypesFilter> ValidateExpressionTypesFilterRegistration;
     TModularFeatureRegHandle<CDeprecatedUsageTelemetryInjection> DeprecatedUsageTelemetryRegistration;
+    ::TOptional<TModularFeatureRegHandle<CListBodyIdentifierPlaces>> ListBodyIdentifierPlacesRegistration;
+    ::TOptional<TModularFeatureRegHandle<CListBodyIdentifiers>> ListBodyIdentifiersRegistration;
+    if (bIdentifiers)
+    {
+        ListBodyIdentifierPlacesRegistration.Emplace();
+        ListBodyIdentifiersRegistration.Emplace();
+    }
 
     const TSRef<CDiagnostics> ProjectDiagnostics = TSRef<CDiagnostics>::New();
     const TSRef<CSourceProject> Environment =

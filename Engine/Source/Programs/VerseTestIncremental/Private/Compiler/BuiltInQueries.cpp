@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "Compiler/BuiltInQueries.h"
+#include "Compiler/DeclarationQueries.h"
 #include "Compiler/DefinitionTypeQueries.h"
 
 #include "QueryEngine/QueryRegistry.h"
@@ -28,7 +29,9 @@
 // 13 - a type alias has its alias type, not the type it names; the table has the named effect sets
 // 14 - a name of functions has each function, a definition of its own with its signature, parameters and type variables; the table has the table of the effect classes
 // 15 - `deprecated.Message` has the alias type of `string`; `Inf`, `NaN` and a data member of a class have their negative type; an attribute says whether it is a specifier
-static constexpr uint32 GBuiltInTableQueryVersion = 15;
+// 16 - an entry has the FDefinition handles a lookup of its name finds: the definition's, or that of each function of the name
+// 17 - the table names the handles of `available` and the two `expose_to_web_data_sync_service` classes
+static constexpr uint32 GBuiltInTableQueryVersion = 17;
 
 // What BuiltInTableQuery makes a handle for
 struct FBuiltInDefinitionKey
@@ -48,6 +51,18 @@ struct FBuiltInFunctionKey
 	int32 Index = 0;
 };
 NESS_REFLECT_STRUCT(, FBuiltInFunctionKey, void, ModulePath, Name, Index);
+
+// The FDefinition a lookup finds: of a definition of a module, or of one function of a name
+struct FBuiltInLookupDefinitionKey
+{
+	uLang::CUTF8String ModulePath;
+	uLang::CUTF8String Name;
+
+	// Of a function: its place among the functions of the name, in the legacy compiler's order
+	bool bFunction = false;
+	int32 Index = 0;
+};
+NESS_REFLECT_STRUCT(, FBuiltInLookupDefinitionKey, void, ModulePath, Name, bFunction, Index);
 
 // A parameter or a type variable of a function
 struct FBuiltInFunctionMemberKey
@@ -1161,6 +1176,16 @@ void BuiltInTableQuery(IQueryContext& Context, TOutputHandle<FBuiltInTable> OutH
 		checkf(Previous.ModulePath != Definition.ModulePath || Previous.Name != Definition.Name, TEXT("The built-in table has %hs twice"), GetQualifiedName(Definition).AsCString());
 	}
 
+	// The definition a lookup finds, which says which built-in definition it is
+	const auto MakeLookupDefinition = [&Context](const FBuiltInLookupDefinitionKey& Key, const TQueryHandle<FBuiltInDefinition>& BuiltIn) -> TQueryHandle<FDefinition>
+	{
+		const TOutputHandle<FDefinition> Handle = Context.CreateHandle<FDefinition>(Key);
+		FDefinition Definition;
+		Definition.BuiltIn = BuiltIn;
+		Handle.Finalize(MoveTemp(Definition));
+		return Handle;
+	};
+
 	for (FBuiltInDefinition& Definition : Definitions)
 	{
 		FBuiltInEntry& Entry = Table.Entries.AddDefaulted_GetRef();
@@ -1168,23 +1193,38 @@ void BuiltInTableQuery(IQueryContext& Context, TOutputHandle<FBuiltInTable> OutH
 		Entry.Name = Definition.Name;
 
 		const TOutputHandle<FBuiltInDefinition> Handle = GetHandle(Definition.ModulePath, Definition.Name);
+		if (Definition.Kind == EDefinitionKind::Function)
+		{
+			// The name is no definition of the legacy compiler: each function of it is one
+			for (int32 Index = 0; Index < Definition.Functions.Num(); ++Index)
+			{
+				Entry.LookupDefinitions.Add(MakeLookupDefinition(FBuiltInLookupDefinitionKey{Definition.ModulePath, Definition.Name, true, Index}, Definition.Functions[Index]));
+			}
+		}
+		else
+		{
+			Entry.LookupDefinitions.Add(MakeLookupDefinition(FBuiltInLookupDefinitionKey{Definition.ModulePath, Definition.Name, false, 0}, Handle));
+		}
 		Handle.Finalize(MoveTemp(Definition));
 		Entry.Definition = Handle;
 	}
 	checkf(MadeHandles.Num() == Table.Entries.Num(), TEXT("The built-in table made a handle for a definition it does not have"));
 
-	const auto FindClass = [&Table, &VersePath](const char* Name)
+	const auto FindClass = [&Table](const uLang::CUTF8String& ModulePath, const char* Name)
 	{
-		const FBuiltInEntry* Entry = Table.Entries.FindByPredicate([&VersePath, Name](const FBuiltInEntry& Listed) { return Listed.ModulePath == VersePath && Listed.Name == Name; });
+		const FBuiltInEntry* Entry = Table.Entries.FindByPredicate([&ModulePath, Name](const FBuiltInEntry& Listed) { return Listed.ModulePath == ModulePath && Listed.Name == Name; });
 		checkf(Entry, TEXT("The built-in table has no %hs"), Name);
 		return Entry->Definition;
 	};
-	Table.PublicClass = FindClass("public");
-	Table.ProtectedClass = FindClass("protected");
-	Table.PrivateClass = FindClass("private");
-	Table.InternalClass = FindClass("internal");
-	Table.ScopedClass = FindClass("scoped");
-	Table.EpicInternalClass = FindClass("epic_internal");
+	Table.PublicClass = FindClass(VersePath, "public");
+	Table.ProtectedClass = FindClass(VersePath, "protected");
+	Table.PrivateClass = FindClass(VersePath, "private");
+	Table.InternalClass = FindClass(VersePath, "internal");
+	Table.ScopedClass = FindClass(VersePath, "scoped");
+	Table.EpicInternalClass = FindClass(VersePath, "epic_internal");
+	Table.AvailableClass = FindClass(NativePath, "available");
+	Table.ExposeToWebDataSyncServiceReadsClass = FindClass(VersePath, "expose_to_web_data_sync_service_reads");
+	Table.ExposeToWebDataSyncServiceWritesClass = FindClass(VersePath, "expose_to_web_data_sync_service_writes");
 
 	OutHandle.Finalize(MoveTemp(Table));
 }

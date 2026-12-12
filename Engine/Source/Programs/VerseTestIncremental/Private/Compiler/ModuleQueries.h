@@ -11,40 +11,93 @@
 
 #include "uLang/Common/Text/UTF8String.h"
 
-// What one package gives a module
+struct FDefinition;
+
+// What one package gives a module: a directory, a segment of its Verse path, or a `module{..}` definition. As CModulePart.
 struct FModulePart
 {
+	// Null for the part of the legacy compiler's own package, which no source has (`$BuiltIn` of PopulateCoreAPI)
 	TQueryHandle<FDesugaredPackage> Package;
 
-	// Null for the root module of a package that is compiled from its digest
+	// The directory, or the root of a package with its digest. Null for every other part: built-in, Verse path, `module{..}`.
 	TQueryHandle<FDesugaredModule> Module;
-};
-NESS_REFLECT_STRUCT(, FModulePart, void, Package, Module);
 
-// A module of the project: every package directory with its Verse path
+	// The `module{..}` definition that makes the part, null for every other part
+	TQueryHandle<FDefinition> Definition;
+
+	// As CModulePart::_bExplicitDefinition: built-in, or a `module{..}` with an attribute or in a package of explicit modules
+	bool bExplicitDefinition = false;
+};
+NESS_REFLECT_STRUCT(, FModulePart, void, Package, Module, Definition, bExplicitDefinition);
+
+// A module of the program: every package directory with its Verse path, every module a package's Verse path implies, the
+// modules of the built-in definitions, and what `module{..}` definitions name
 struct FModuleParts
 {
+	TQueryHandle<FDesugaredProject> Project;
+
 	// Verse path, as "/Verse.org/Verse"
 	uLang::CUTF8String Path;
 
-	// In the order of the project's compilation units
+	// As CModule::_Parts, in the order the legacy compiler makes them: the built-in part, the part of a Verse path or of a
+	// directory of each package in compilation unit order, then the parts of `module{..}` definitions in the order it
+	// analyzes them: package by package, and of one package the snippets of a module before those of the directories in it
 	TArray<FModulePart> Parts;
 
-	// Names of the directory submodules of its parts, sorted
+	// Names of the next module of a Verse path and of directory modules in it, sorted. Not those of `module{..}` definitions.
 	TArray<uLang::CUTF8String> Submodules;
 };
-NESS_REFLECT_STRUCT(, FModuleParts, void, Path, Parts, Submodules);
+NESS_REFLECT_STRUCT(, FModuleParts, void, Project, Path, Parts, Submodules);
 
 struct FProjectModules
 {
-	// Sorted by path
+	// Sorted by path. Without the parts and the modules of `module{..}` definitions.
 	TArray<FModuleParts> Modules;
-};
-NESS_REFLECT_STRUCT(, FProjectModules, void, Modules);
 
-// Every module of Project. Reads package settings and module trees, and no snippet.
+	// The packages that have modules, in the order of the project's compilation units
+	TArray<TQueryHandle<FDesugaredPackage>> Packages;
+};
+NESS_REFLECT_STRUCT(, FProjectModules, void, Modules, Packages);
+
+// As GetRootScope of the legacy compiler does not give the program: the package's role gives a compat constraint root, and
+// its modules are under that root, apart from the program's
+bool HasCompatConstraintRoot(const FDesugaredPackage& Package);
+
+// Every module of the program of Project that no snippet makes, as the legacy compiler makes them: the modules of the built-in
+// definitions (PopulateCoreAPI), then those of each package that has no compat constraint root (FindOrCreateModuleByPath,
+// AnalyzeFileModule). Reads package settings and module trees, and no snippet.
 void ProjectModulesQuery(IQueryContext& Context, TOutputHandle<FProjectModules> OutHandle, TQueryHandle<FDesugaredProject> Project);
 
 // The module of Project at Path, with no parts if there is none.
 // Its handle is the module's identity: it changes only when what makes up that one module does.
+// A `module{..}` definition of the module's name, in the module it is in (ModuleMemberQuery), gives it a part where
+// AnalyzeMacroCall_Module of the legacy compiler makes one. No snippet is read but those that module has.
 void ModulePartsQuery(IQueryContext& Context, TOutputHandle<FModuleParts> OutHandle, TQueryHandle<FDesugaredProject> Project, uLang::CUTF8String Path);
+
+// The names of the packages every other package depends on, as SBuildContext::_BuiltInPackageNames of the legacy compiler
+struct FBuiltInPackageNames
+{
+	TArray<uLang::CUTF8String> Names;
+};
+NESS_REFLECT_STRUCT(, FBuiltInPackageNames, void, Names);
+
+struct FPackageList
+{
+	TArray<TQueryHandle<FDesugaredPackage>> Packages;
+};
+NESS_REFLECT_STRUCT(, FPackageList, void, Packages);
+
+// The built-in packages of Project, in the order of their names: of each name the first package of the compilation units,
+// as CAstProject::FindPackageByName of the legacy compiler finds it
+void BuiltInPackagesQuery(IQueryContext& Context, TOutputHandle<FPackageList> OutHandle, TQueryHandle<FDesugaredProject> Project);
+
+// What Package of Project depends on, as CAstPackage::_Dependencies of the legacy compiler: the packages of its dependency
+// list, then, unless it is a built-in package, the built-in packages of the project that are not among them
+// (AnalyzeCompilationUnit, LSA:4158-4168)
+void PackageDependenciesQuery(IQueryContext& Context, TOutputHandle<FPackageList> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDesugaredPackage> Package);
+
+// The path of the module that Path is a submodule of, empty if it is not one
+uLang::CUTF8String GetParentModulePath(const uLang::CUTF8String& Path);
+
+// The path of the module named Name in the module at ParentPath
+uLang::CUTF8String GetSubmodulePath(const uLang::CUTF8String& ParentPath, const uLang::CUTF8String& Name);
