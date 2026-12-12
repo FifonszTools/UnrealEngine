@@ -47,8 +47,12 @@ void FSequencerCoreSelection::BroadcastSelectionChanged()
 				PreBroadcastChangeEvent();
 			}
 
-			// If a selection has changed, suppress events until the end of this function to prevent re-entrancy
-			Suppressor.Emplace(this);
+			// If a selection has changed, suppress events until the end of this function to prevent re-entrancy.
+			// Emplacing again would release the previous suppressor and broadcast from inside this loop.
+			if (!Suppressor.IsSet())
+			{
+				Suppressor.Emplace(this);
+			}
 
 			Selection->OnChanged.Broadcast();
 
