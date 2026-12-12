@@ -874,7 +874,7 @@ bool FValue::Equals(const FValue* Other) const
 		const uint8* Bytes = (const uint8*)this;
 		const uint8* OtherBytes = (const uint8*)Other;
 		const uint32 ImplOffset = uint32((const uint8*)&Extern->Impl - Bytes);
-		const uint32 AfterImpl = ImplOffset + sizeof(Extern->Impl);
+		const uint32 AfterImpl = ImplOffset + uint32(sizeof(decltype(FExtern::Impl)));
 		return FMemory::Memcmp(Bytes + IgnoreSize, OtherBytes + IgnoreSize, ImplOffset - IgnoreSize) == 0
 			&& FMemory::Memcmp(Bytes + AfterImpl, OtherBytes + AfterImpl, SizeInBytes - AfterImpl) == 0;
 	}

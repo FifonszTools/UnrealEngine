@@ -125,7 +125,7 @@ struct FEmitter::FPrivate
 		if (const FExtern* Extern = Value->As<FExtern>())
 		{
 			const uint32 ImplOffset = uint32((const uint8*)&Extern->Impl - Bytes);
-			const uint32 AfterImpl = ImplOffset + sizeof(Extern->Impl);
+			const uint32 AfterImpl = ImplOffset + uint32(sizeof(decltype(FExtern::Impl)));
 			uint32 Hash = MIR::HashBytes(Bytes, ImplOffset);
 			Hash = HashCombineFast(Hash, GetTypeHash(Extern->Impl->DefinitionTypeTag));
 			return HashCombineFast(Hash, MIR::HashBytes(Bytes + AfterImpl, Size - AfterImpl));
