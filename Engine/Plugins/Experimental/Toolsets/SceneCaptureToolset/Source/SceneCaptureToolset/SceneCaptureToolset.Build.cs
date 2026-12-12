@@ -52,6 +52,16 @@ public class SceneCaptureToolset : ModuleRules
 		}
 		PrivateDefinitions.Add("WITH_SCENECAPTURE_REALTIME_RECORDER=" + (bWithRealtimeRecorder ? "1" : "0"));
 
+		// Viewport discovery is provided by the recorder's desktop editor module.
+		bool bWithRealtimeRecorderEditor = bWithRealtimeRecorder && Target.Type == TargetType.Editor
+			&& (Target.Platform == UnrealTargetPlatform.Win64
+			|| Target.Platform == UnrealTargetPlatform.Linux || Target.Platform == UnrealTargetPlatform.Mac);
+		if (bWithRealtimeRecorderEditor)
+		{
+			PrivateDependencyModuleNames.Add("RealtimeRecorderEditor");
+		}
+		PrivateDefinitions.Add("WITH_SCENECAPTURE_REALTIME_RECORDER_EDITOR=" + (bWithRealtimeRecorderEditor ? "1" : "0"));
+
 		if (Target.bBuildEditor)
 		{
 			PrivateDependencyModuleNames.AddRange(
@@ -59,8 +69,6 @@ public class SceneCaptureToolset : ModuleRules
 				{
 					"EditorViewport",
 					"LevelEditor",
-					// Owns editor viewport discovery, shared with the Realtime Recorder and RenderResourceCapture.
-					"RealtimeRecorderEditor",
 					"UnrealEd",
 				}
 			);

@@ -5,14 +5,20 @@
 
 #if WITH_EDITOR
 
+#include "CoreGlobals.h"
+#include "Misc/AssertionMacros.h"
+#include "SceneCaptureRecordingTypes.h"
+
+#if WITH_SCENECAPTURE_REALTIME_RECORDER_EDITOR
 #include "Editor.h"
 #include "RealtimeRecorderEditorSubsystem.h"
-#include "SceneCaptureRecordingTypes.h"
 #include "SEditorViewport.h"
 #include "Slate/SceneViewport.h"
+#endif
 
 namespace UE::SceneCaptureToolset::Recording
 {
+#if WITH_SCENECAPTURE_REALTIME_RECORDER_EDITOR
 	namespace
 	{
 		URealtimeRecorderEditorSubsystem* GetViewportSubsystem()
@@ -25,11 +31,13 @@ namespace UE::SceneCaptureToolset::Recording
 			return Kind == ERealtimeRecorderViewportKind::LevelEditor ? ESceneCaptureViewportKind::LevelEditor : ESceneCaptureViewportKind::AssetEditor;
 		}
 	}
+#endif
 
 	TArray<FSceneCaptureEditorViewport> ListEditorViewports()
 	{
 		check(IsInGameThread());
 		TArray<FSceneCaptureEditorViewport> Viewports;
+#if WITH_SCENECAPTURE_REALTIME_RECORDER_EDITOR
 		URealtimeRecorderEditorSubsystem* const Subsystem = GetViewportSubsystem();
 		if (!Subsystem)
 		{
@@ -46,6 +54,7 @@ namespace UE::SceneCaptureToolset::Recording
 			Viewport.bIsLastInteracted = Listed.bIsLastInteracted;
 			Viewport.bIsVisible = Listed.bIsVisible;
 		}
+#endif
 		return Viewports;
 	}
 
@@ -53,29 +62,34 @@ namespace UE::SceneCaptureToolset::Recording
 	{
 		check(IsInGameThread());
 		OutViewport = FResolvedEditorViewport();
-		URealtimeRecorderEditorSubsystem* const Subsystem = GetViewportSubsystem();
-		if (!Subsystem)
+#if WITH_SCENECAPTURE_REALTIME_RECORDER_EDITOR
+		if (URealtimeRecorderEditorSubsystem* const Subsystem = GetViewportSubsystem())
 		{
-			OutError = TEXT("Found no editor viewport: the editor's viewport registry (Realtime Recorder Editor) is not running.");
-			return false;
+			FRealtimeRecorderResolvedEditorViewport Resolved;
+			if (!Subsystem->ResolveEditorViewport(ViewportId, Resolved, OutError))
+			{
+				return false;
+			}
+			OutViewport.Widget = MoveTemp(Resolved.Widget);
+			OutViewport.SceneViewport = MoveTemp(Resolved.SceneViewport);
+			OutViewport.DisplayName = MoveTemp(Resolved.DisplayName);
+			OutViewport.bIsShown = Resolved.bIsShown;
+			return true;
 		}
-		FRealtimeRecorderResolvedEditorViewport Resolved;
-		if (!Subsystem->ResolveEditorViewport(ViewportId, Resolved, OutError))
-		{
-			return false;
-		}
-		OutViewport.Widget = MoveTemp(Resolved.Widget);
-		OutViewport.SceneViewport = MoveTemp(Resolved.SceneViewport);
-		OutViewport.DisplayName = MoveTemp(Resolved.DisplayName);
-		OutViewport.bIsShown = Resolved.bIsShown;
-		return true;
+#endif
+		OutError = TEXT("Found no editor viewport: the editor's viewport registry (Realtime Recorder Editor) is not running.");
+		return false;
 	}
 
 #if WITH_DEV_AUTOMATION_TESTS
 	TSharedPtr<SEditorViewport> FindEditorViewportForTesting(const FGuid& ViewportId)
 	{
+#if WITH_SCENECAPTURE_REALTIME_RECORDER_EDITOR
 		URealtimeRecorderEditorSubsystem* const Subsystem = GetViewportSubsystem();
 		return Subsystem ? Subsystem->FindEditorViewport(ViewportId) : nullptr;
+#else
+		return nullptr;
+#endif
 	}
 #endif
 }
