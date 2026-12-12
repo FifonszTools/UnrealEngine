@@ -4,7 +4,6 @@
 #include "PlayCheckSoftwareVideoSink.h"
 #include "PlayCheckModule.h"
 #include "PlayCheckMp4Encoder.h"
-#include "PlayCheckVideoEncoder.h"
 #include "PlayCheckWindowFrameReader.h"
 
 #include "HAL/Event.h"
@@ -13,7 +12,29 @@
 #include "HAL/PlatformTime.h"
 #include "HAL/RunnableThread.h"
 #include "Misc/Paths.h"
+#include "HAL/IConsoleManager.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
+
+#if !UE_BUILD_SHIPPING
+static TAutoConsoleVariable<int32> CVarPlayCheckGpuRecorderDebugEncodeDelayMs(
+	TEXT("capture.GpuRecorderDebugEncodeDelayMs"),
+	0,
+	TEXT("Debug: N > 0 makes the software encoder sleep N milliseconds before it encodes each frame, so an encoder that\n")
+	TEXT("cannot keep up is reproducible: a capture.GpuRecorder run waits for it (capture_encoder_waits in the manifest).\n")
+	TEXT("Not in shipping builds."),
+	ECVF_Cheat);
+#endif
+
+// Sleeps for capture.GpuRecorderDebugEncodeDelayMs before each frame the worker encodes. Not in shipping builds.
+static void SleepPlayCheckDebugEncodeDelay()
+{
+#if !UE_BUILD_SHIPPING
+	if (const int32 DelayMs = FMath::Clamp(CVarPlayCheckGpuRecorderDebugEncodeDelayMs.GetValueOnAnyThread(), 0, 10000); DelayMs > 0)
+	{
+		FPlatformProcess::SleepNoStats(DelayMs / 1000.0f);
+	}
+#endif
+}
 
 namespace PlayCheckSoftwareVideoSinkPrivate
 {

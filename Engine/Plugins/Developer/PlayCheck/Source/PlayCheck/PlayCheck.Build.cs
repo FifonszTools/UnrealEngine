@@ -47,6 +47,7 @@ public class PlayCheck : ModuleRules
 				"RenderCore",
 				"AVCodecsCore",
 				"AVCodecsCoreRHI",
+				"RealtimeRecorder",
 				// The input display burned into saved frames and the anti-aliased stamp glyphs are rendered offscreen
 				// through FWidgetRenderer.
 				"UMG",

@@ -5,12 +5,15 @@
 #include "PlayCheckDeckTexture.h"
 #include "PlayCheckInputDisplay.h"
 #include "PlayCheckMp4Encoder.h"
-#include "PlayCheckMp4Muxer.h"
 #include "PlayCheckModule.h"
 #include "PlayCheckReadbackRing.h"
 #include "PlayCheckSoftwareVideoSink.h"
-#include "PlayCheckVideoEncoder.h"
 #include "PlayCheckWindowFrameReader.h"
+#include "RealtimeRecorderSubsystem.h"
+#include "RealtimeRecording.h"
+#include "RecorderSink.h"
+#include "RecorderVideoEncoder.h"
+#include "RecorderVideoProducer.h"
 
 #include "HAL/IConsoleManager.h"
 
@@ -149,8 +152,11 @@ bool FPlayCheckRealtimeRecorder::Start(const UGameViewportClient* const GameView
 		TargetViewportClient = GameViewport;
 		const FIntPoint ViewportSize = Viewport->GetSizeXY();
 		NotedRegionSize = FIntPoint(ViewportSize.X & ~1, ViewportSize.Y & ~1);
-		// Opened lazily on the render thread at the first kept frame, at the composite's size.
-		Encoder = MakeUnique<FPlayCheckVideoEncoder>();
+		// At the viewport's render size, which the composite is made at; deferred until OnViewportRendered if 0x0 at Start.
+		if (NotedRegionSize.X >= 2 && NotedRegionSize.Y >= 2)
+		{
+			OpenRecorderSession(NotedRegionSize);
+		}
 		bRecording = true;
 		// Broadcast on the game thread, so bound and removed here.
 		ViewportRenderedHandle = UGameViewportClient::OnViewportRendered().AddRaw(this, &FPlayCheckRealtimeRecorder::OnViewportRendered);
@@ -179,7 +185,6 @@ bool FPlayCheckRealtimeRecorder::Start(const UGameViewportClient* const GameView
 			"FPlayCheckRealtimeRecorder::Start: GameViewport has no viewport widget -- realtime capture unavailable");
 		return false;
 	}
-	PublishViewportRect();
 
 	if (!FSlateApplication::IsInitialized())
 	{
@@ -188,9 +193,7 @@ bool FPlayCheckRealtimeRecorder::Start(const UGameViewportClient* const GameView
 		return false;
 	}
 
-	// Created on the game thread; the encoder is opened lazily at the first present once
-	// the true backbuffer dimensions are known (see EncodeAndDrain_RenderThread).
-	Encoder = MakeUnique<FPlayCheckVideoEncoder>();
+	PublishViewportRect();
 
 	WindowBeingDestroyedHandle = FSlateApplication::Get().OnWindowBeingDestroyed().AddRaw(
 		this, &FPlayCheckRealtimeRecorder::OnWindowBeingDestroyed);
@@ -236,6 +239,21 @@ void FPlayCheckRealtimeRecorder::PublishViewportRect()
 	const TSharedPtr<SViewport> ViewportWidget = TargetViewportWidget.Pin();
 	if (!ViewportWidget.IsValid())
 	{
+		if (!bRecorderOpenTried.load())
+		{
+			const TSharedPtr<SWindow> Window = TargetWindowWeak.Pin();
+			if (!Window.IsValid())
+			{
+				return;
+			}
+			const FVector2f Size = Window->GetClientSizeInScreen();
+			const FIntPoint WindowSize(FMath::RoundToInt(Size.X), FMath::RoundToInt(Size.Y));
+			if (WindowSize.X < 2 || WindowSize.Y < 2)
+			{
+				return;
+			}
+			OpenRecorderSession(WindowSize);
+		}
 		FScopeLock Lock(&QueueCS);
 		bViewportWidgetGone = true;
 		return;
@@ -248,6 +266,11 @@ void FPlayCheckRealtimeRecorder::PublishViewportRect()
 	const FVector2f Size = Geometry.GetAbsoluteSize();
 	const FIntPoint Min(FMath::RoundToInt(Position.X), FMath::RoundToInt(Position.Y));
 	const FIntRect Rect(Min, Min + FIntPoint(FMath::RoundToInt(Size.X), FMath::RoundToInt(Size.Y)));
+	// A present can use the rect as soon as it is published. Open first, outside the lock.
+	if (!bRecorderOpenTried.load() && Rect.Width() >= 2 && Rect.Height() >= 2)
+	{
+		OpenRecorderSession(Rect.Size());
+	}
 	FScopeLock Lock(&QueueCS);
 	ViewportRectInWindow = Rect;
 }
@@ -331,8 +354,6 @@ bool FPlayCheckRealtimeRecorder::IsKeyframeDue(const int32 FramesEncodedBefore, 
 
 void FPlayCheckRealtimeRecorder::EncodeAndDrain_RenderThread(FRHITexture* BackBuffer, double NowSeconds)
 {
-	const double FrameInterval = 1.0 / FMath::Max(1, Options.RecordFps);
-
 	// Paced: this present is a frame only when it shows the engine frame the oldest request asked for. A request for an
 	// earlier engine frame was never presented: Slate skipped that frame's present.
 	FPacedRequest PacedRequest;
@@ -377,10 +398,9 @@ void FPlayCheckRealtimeRecorder::EncodeAndDrain_RenderThread(FRHITexture* BackBu
 	}
 	const FIntPoint CaptureSize = CaptureRect.Size();
 
-	// Lazy-open NVENC at the capture rect on the first present, resolved against the true backbuffer
-	// (the viewport's reported size does not match the backbuffer Extent, so we cannot open earlier
-	// on the game thread).
-	if (!bEncoderOpenAttempted)
+	// Take up the session at the capture rect on the first present after the game thread opened it, resolved against the
+	// true backbuffer; a frame of another size than the session's is scaled to it by the recorder.
+	if (!bEncoderOpenAttempted && bRecorderOpenTried.load())
 	{
 		bEncoderOpenAttempted = true;
 
@@ -465,9 +485,6 @@ void FPlayCheckRealtimeRecorder::EncodeAndDrain_RenderThread(FRHITexture* BackBu
 	}
 	if (bCanEncode && EncodeTexture.IsValid())
 	{
-		// Forced after any skip too: the first frame back from a resize would
-		// otherwise be predicted from a reference up to a second older than the last frame encoded.
-		const bool bForceKeyframe = IsKeyframeDue(EncodedFrameCount, NowSeconds, LastForcedKeyframeSeconds, FrameInterval) || bEncodeSkippedSinceLastFrame;
 		++EncodedFrameCount;
 		bEncodeSkippedSinceLastFrame = false;
 
@@ -479,29 +496,13 @@ void FPlayCheckRealtimeRecorder::EncodeAndDrain_RenderThread(FRHITexture* BackBu
 			FirstEncodedFrameWallClock = NowSeconds;
 		}
 
-		// The encoder takes the timestamp in seconds, sends the frame on at the whole milliseconds of it and hands those back
-		// on the frame's packet, which is how the packet learns the engine frame it shows and when that frame was presented.
-		const double EncodeTimestampSeconds = NowSeconds - StartSeconds;
-		if (Encoder->SendFrame(EncodeTexture, EncodeTimestampSeconds, bForceKeyframe))
+		// The recorder copies the frame now and stamps it with this time; its frame record carries the engine frame and the
+		// wall clock. It places keyframes where its fragments start.
+		if (PushToRecorder_RenderThread(EncodeTexture.GetReference(), FIntRect(0, 0, EncodeWidth, EncodeHeight), NowSeconds, GFrameCounterRenderThread, NowSeconds - StartSeconds)
+			!= UE::RealtimeRecorder::EPushFrameResult::Accepted)
 		{
-			// Only once taken: a refused forced keyframe is forced again on the next frame.
-			if (bForceKeyframe)
-			{
-				LastForcedKeyframeSeconds = NowSeconds;
-			}
-			EngineFrameByEncodeTimestampMs.Add(static_cast<uint32>(EncodeTimestampSeconds * 1000),
-				FSentFrame{ static_cast<int64>(GFrameCounterRenderThread), NowSeconds });
-		}
-		else
-		{
-			// The encoder refuses a frame here when it is closed or already has MaxFramesInFlight frames waiting (it may
-			// also drop a frame it took, later); the frame never reaches the mp4, so it is a drop like any other.
 			++EncoderDroppedFrameCount;
 		}
-
-		TArray<FPlayCheckVideoPacket> Packets;
-		Encoder->ReceivePackets(Packets);
-		QueueEncodedPackets_RenderThread(Packets);
 	}
 	else if (bSoftwareFrame)
 	{
@@ -553,44 +554,108 @@ void FPlayCheckRealtimeRecorder::EncodeAndDrain_RenderThread(FRHITexture* BackBu
 bool FPlayCheckRealtimeRecorder::OpenEncoder_RenderThread(const FIntPoint& Size, const FString& SourceDescription)
 {
 	check(IsInRenderingThread());
-	FPlayCheckVideoEncoderConfig Config;
-	Config.Width = Size.X;
-	Config.Height = Size.Y;
-	Config.Fps = Options.RecordFps;
-	Config.TargetBitrate = Options.BitrateKbps * 1000;
-	Config.MaxBitrate = Config.TargetBitrate * 3 / 2;
-
-	// Asynchronous: SendFrame() copies into a pooled resource and enqueues, returning immediately
-	// so the NVENC encode runs on the encoder's worker thread -- NOT synchronously on the present
-	// hook. Encoding the live backbuffer synchronously inside OnBackBufferReadyToPresent hangs the
-	// GPU (DXGI_ERROR_DEVICE_HUNG): the AVCodecs sync path provides no cross-queue fence (its input
-	// fence waits on value 0) so the video-encode queue reads the texture before the copy settles.
-	// The async path mirrors the GameplayMediaEncoder/PixelStreaming reference and lets the copy
-	// complete first. FPlayCheckVideoEncoder is always asynchronous, as USimpleVideoEncoder is when asked, and also
-	// bounds the frames waiting for the encoder and counts frames encoded before their copy was seen complete.
-	const bool bForceSoftware = CVarPlayCheckRealtimeForceSoftwareEncode.GetValueOnRenderThread() != 0;
-	bEncoderOpen = !bForceSoftware && Encoder->Open(Config);
+	// The session was opened on the game thread, which the encoder's open needs; the recorder copies each frame on the
+	// render thread and encodes it on its own thread once the copy's fence has signalled, so nothing is encoded here.
+	const bool bForceSoftware = bRecorderForceSoftware;
+	bEncoderOpen = !bForceSoftware && RecorderSession.IsValid();
 	if (bEncoderOpen)
 	{
 		EncodeWidth = Size.X;
 		EncodeHeight = Size.Y;
 		UE_LOGF(LogPlayCheck, Log,
-			"FPlayCheckRealtimeRecorder: NVENC H.264 encoder opened (%dx%d @ %d fps, %d kbps, %ls)",
-			EncodeWidth, EncodeHeight, Options.RecordFps, Options.BitrateKbps, *SourceDescription);
+			"FPlayCheckRealtimeRecorder: Realtime Recorder session taken up (frames %dx%d, encoded at %dx%d @ %d fps, %d kbps, %ls)",
+			EncodeWidth, EncodeHeight, RecorderEncodeSize.X, RecorderEncodeSize.Y, Options.RecordFps, Options.BitrateKbps, *SourceDescription);
 	}
-	else if (ShouldEncodeInSoftware(bForceSoftware, Encoder->HasNoHardwareBackend()))
+	else if (ShouldEncodeInSoftware(bForceSoftware, bRecorderNoHardwareEncoder))
 	{
 		// A refused session still fails a run, so clients never mix encoders silently.
-		UseSoftwareEncoder_RenderThread(Size, bForceSoftware ? TEXT("capture.RealtimeForceSoftwareEncode") : *Encoder->GetLastError(), SourceDescription);
+		UseSoftwareEncoder_RenderThread(Size, bForceSoftware ? TEXT("capture.RealtimeForceSoftwareEncode") : *RecorderOpenError, SourceDescription);
 	}
 	else
 	{
-		bEncoderOpenFailed = true;
+		// Only the recorder's Unavailable is an encoder that refused (a busy or exhausted session); any other failure, such as an
+		// output folder it could not create, fails the mp4 with its own reason.
+		bEncoderOpenFailed = RecorderOpenError.StartsWith(TEXT("[Unavailable]"));
 		UE_LOGF(LogPlayCheck, Warning,
-			"FPlayCheckRealtimeRecorder: NVENC encoder failed to open -- mp4 skipped (tag %ls)", *ActiveTag);
+			"FPlayCheckRealtimeRecorder: the Realtime Recorder session did not open (%ls) -- mp4 skipped (tag %ls)", *RecorderOpenError, *ActiveTag);
 	}
 	PublishedEncoderKind.store(bEncoderOpen ? 1 : bSoftwareEncode ? 2 : 3, std::memory_order_relaxed);
 	return bEncoderOpen;
+}
+
+void FPlayCheckRealtimeRecorder::OpenRecorderSession(const FIntPoint& Size)
+{
+	check(IsInGameThread());
+	if (bRecorderOpenTried.load())
+	{
+		return;
+	}
+	// The software encoder writes the same mp4, so a forced software run opens no session.
+	bRecorderForceSoftware = CVarPlayCheckRealtimeForceSoftwareEncode.GetValueOnGameThread() != 0;
+	if (!bRecorderForceSoftware)
+	{
+		URealtimeRecorderSubsystem* const Recorder = GEngine ? GEngine->GetEngineSubsystem<URealtimeRecorderSubsystem>() : nullptr;
+		if (Recorder == nullptr)
+		{
+			RecorderOpenError = TEXT("the Realtime Recorder subsystem is not running");
+		}
+		else
+		{
+			UE::RealtimeRecorder::FRecordingSettings Settings;
+			// Provided timestamps preserve rates above 120 fps. The nominal rate is capped by the recorder
+			// and supplies the duration when only one frame is written.
+			Settings.FrameRate = FMath::Clamp(Options.RecordFps, 1, 120);
+			Settings.VideoBitrateKbps = FMath::Clamp(Options.BitrateKbps, 500, 200000);
+			Settings.VideoCodec = UE::RealtimeRecorder::EVideoCodec::H264;
+			// Every frame pushed is one this recorder chose (its schedule, warm-up and first-frame cutoff) and timed.
+			Settings.TimingMode = UE::RealtimeRecorder::ETimingMode::Provided;
+			// Paced runs wait for the previous copy and for room in the encode queue instead of dropping frames.
+			Settings.PushWaitTimeoutSeconds = Options.bPaced ? MaxSecondsWaitingForEncoder : 0.0;
+			Settings.EncodeSize = FIntPoint(Size.X & ~1, Size.Y & ~1);
+			RecorderFeed = MakeShared<UE::RealtimeRecorder::FPushVideoProducer, ESPMode::ThreadSafe>(Settings.EncodeSize, FString::Printf(TEXT("PlayCheck %s"), *ActiveTag));
+			TArray<TSharedRef<UE::RealtimeRecorder::ISink, ESPMode::ThreadSafe>> Sinks;
+			// Fragments start on keyframes, so this keeps PlayCheck's keyframe cadence and crash-loss window of about a second of
+			// mp4 time.
+			UE::RealtimeRecorder::FMp4SinkOptions Mp4Options;
+			Mp4Options.FragmentSeconds = KeyframeIntervalSeconds;
+			Sinks.Add(UE::RealtimeRecorder::MakeMp4Sink(Mp4AbsolutePath, Mp4Options));
+			FString Error;
+			const FRealtimeRecordingHandle Handle = Recorder->StartRecording(RecorderFeed.ToSharedRef(), nullptr, MoveTemp(Sinks), Settings, Error);
+			RecorderSession = Recorder->FindRecording(Handle);
+			if (RecorderSession.IsValid())
+			{
+				RecorderEncodeSize = Settings.EncodeSize;
+			}
+			else
+			{
+				RecorderFeed.Reset();
+				RecorderOpenError = Error;
+				bRecorderNoHardwareEncoder = !UE::RealtimeRecorder::HasHardwareH264Encoder();
+				UE_LOGF(LogPlayCheck, Warning, "FPlayCheckRealtimeRecorder: the Realtime Recorder session did not open at %dx%d: %ls (tag %ls)",
+					Settings.EncodeSize.X, Settings.EncodeSize.Y, *Error, *ActiveTag);
+			}
+		}
+	}
+	bRecorderOpenTried.store(true);
+}
+
+UE::RealtimeRecorder::EPushFrameResult FPlayCheckRealtimeRecorder::PushToRecorder_RenderThread(FRHITexture* const Source, const FIntRect& Region, const double NowSeconds,
+	const uint64 EngineFrame, const double SampleSeconds, double* const OutWaitedSeconds)
+{
+	check(IsInRenderingThread());
+	if (OutWaitedSeconds != nullptr)
+	{
+		*OutWaitedSeconds = 0.0;
+	}
+	if (!RecorderFeed.IsValid() || Source == nullptr)
+	{
+		return UE::RealtimeRecorder::EPushFrameResult::NotAccepting;
+	}
+	UE::RealtimeRecorder::FFrameTiming Timing;
+	Timing.CaptureSeconds = NowSeconds;
+	Timing.EngineFrame = EngineFrame;
+	Timing.SampleSeconds = SampleSeconds;
+	return RecorderFeed->Push_RenderThread(Source, Region, Timing, OutWaitedSeconds);
 }
 
 void FPlayCheckRealtimeRecorder::UseSoftwareEncoder_RenderThread(const FIntPoint& Size, const TCHAR* const Why, const FString& SourceDescription)
@@ -630,6 +695,10 @@ void FPlayCheckRealtimeRecorder::OnViewportRendered(FViewport* const RenderedVie
 	const FIntPoint ViewportSize = RenderedViewport->GetSizeXY();
 	const FIntPoint RegionSize(ViewportSize.X & ~1, ViewportSize.Y & ~1);
 	NotedRegionSize = RegionSize;
+	if (!bRecorderOpenTried.load() && RegionSize.X >= 2 && RegionSize.Y >= 2)
+	{
+		OpenRecorderSession(RegionSize);
+	}
 	// Paced: the caller films its frames itself (FilmViewportFrame); a draw before the encoder's open was tried only opens
 	// it, so its session is warm when the first frame comes.
 	if (Options.bPaced && PublishedEncoderKind.load(std::memory_order_relaxed) != 0)
@@ -653,6 +722,10 @@ void FPlayCheckRealtimeRecorder::FilmViewportFrame(FViewport& Viewport, FPlayChe
 	const FIntPoint ViewportSize = Viewport.GetSizeXY();
 	const FIntPoint RegionSize(ViewportSize.X & ~1, ViewportSize.Y & ~1);
 	NotedRegionSize = RegionSize;
+	if (!bRecorderOpenTried.load() && RegionSize.X >= 2 && RegionSize.Y >= 2)
+	{
+		OpenRecorderSession(RegionSize);
+	}
 	++TargetDrawCount;
 	// Behind this draw's scene and canvas commands, as OnViewportRendered's; Stop flushes before the recorder goes.
 	ENQUEUE_RENDER_COMMAND(PlayCheckRecorderFilmViewportFrame)(
@@ -671,6 +744,10 @@ void FPlayCheckRealtimeRecorder::FilmPresentedFrame(FPlayCheckPacedFrame Frame)
 	{
 		LosePacedFrame(Request, TEXT("not_presented"), TEXT("its window was closed"));
 		return;
+	}
+	if (!bRecorderOpenTried.load())
+	{
+		PublishViewportRect();
 	}
 	FScopeLock Lock(&QueueCS);
 	PacedPresentRequests.Add(MoveTemp(Request));
@@ -767,54 +844,56 @@ void FPlayCheckRealtimeRecorder::FilmPacedFrame_RenderThread(const FTextureRHIRe
 	check(IsInRenderingThread());
 	++FedFrameCount;
 	PublishedFedFrameCount.store(FedFrameCount, std::memory_order_relaxed);
-	// A fragment is what a crash loses and what a seek decodes from: about a second of wall clock, and of the mp4, at most.
-	const bool bForceKeyframe = EncodedFrameCount == 0 || bEncodeSkippedSinceLastFrame || NowSeconds - LastForcedKeyframeSeconds >= KeyframeIntervalSeconds
-		|| PacedFramesSinceKeyframe >= FMath::Max(1, Options.RecordFps);
 	bEncodeSkippedSinceLastFrame = false;
 	if (bEncoderOpen)
 	{
 		++EncodedFrameCount;
+		// The recorder copies the frame now, at the caller's exact time, waiting up to MaxSecondsWaitingForEncoder when
+		// busy; Stop reconciles the frames listed filmed with the ones the mp4 holds.
 		const double EncodeTimestampSeconds = static_cast<double>(Request.Frame.TimeHns) / 1.0e7;
 		double WaitedSeconds = 0.0;
-		const bool bSent = Encoder->SendFrame(EncodeSource, EncodeTimestampSeconds, bForceKeyframe, MaxSecondsWaitingForEncoder, &WaitedSeconds);
+		const UE::RealtimeRecorder::EPushFrameResult PushResult = PushToRecorder_RenderThread(
+			EncodeSource.GetReference(),
+			FIntRect(FIntPoint::ZeroValue, EncodeSource.IsValid() ? EncodeSource->GetDesc().Extent : FIntPoint::ZeroValue),
+			NowSeconds, Request.Frame.EngineFrame, EncodeTimestampSeconds, &WaitedSeconds);
 		if (WaitedSeconds > 0.0)
 		{
 			++PacedStats.EncoderWaits;
 			PacedStats.EncoderWaitSecondsMax = FMath::Max(PacedStats.EncoderWaitSecondsMax, WaitedSeconds);
 		}
-		// Before the drain, which may already hold this frame's packet.
-		if (bSent)
-		{
-			EngineFrameByEncodeTimestampMs.Add(static_cast<uint32>(EncodeTimestampSeconds * 1000),
-				FSentFrame{ static_cast<int64>(Request.Frame.EngineFrame), NowSeconds, Request.Frame.TimeHns });
-		}
-		TArray<FPlayCheckVideoPacket> Packets;
-		Encoder->ReceivePackets(Packets);
-		QueueEncodedPackets_RenderThread(Packets);
-		if (!bSent)
+		if (PushResult != UE::RealtimeRecorder::EPushFrameResult::Accepted)
 		{
 			++EncoderDroppedFrameCount;
-			// A wait that ran out, or a frame refused behind one; any other refusal is the encoder's own failure.
-			bPacedEncoderWaitRanOut = Encoder->IsOpen() && (bPacedEncoderWaitRanOut || WaitedSeconds >= MaxSecondsWaitingForEncoder);
-			LosePacedFrame(Request, bPacedEncoderWaitRanOut ? TEXT("encoder_wait_timeout") : TEXT("no_encoder"), bPacedEncoderWaitRanOut
-				? FString::Printf(TEXT("%d frames were waiting for the encoder, which finished none in %.0f ms or since an earlier wait ran out"),
-					FPlayCheckVideoEncoder::MaxFramesInFlight, WaitedSeconds * 1000.0)
-				: Encoder->IsOpen() ? FString(TEXT("the encoder is open and took no frame: it had no texture for it")) : Encoder->GetLastError());
+			++PacedPushFailureCount;
+			bPacedEncoderWaitRanOut = PushResult == UE::RealtimeRecorder::EPushFrameResult::WaitTimedOut;
+			switch (PushResult)
+			{
+			case UE::RealtimeRecorder::EPushFrameResult::WaitTimedOut:
+				LosePacedFrame(Request, TEXT("encoder_wait_timeout"),
+					FString::Printf(TEXT("the Realtime Recorder was still busy after waiting %.0f ms (or since an earlier wait ran out)"), WaitedSeconds * 1000.0));
+				break;
+			case UE::RealtimeRecorder::EPushFrameResult::CaptureRefused:
+				LosePacedFrame(Request, TEXT("encoder_dropped"), TEXT("the Realtime Recorder's capture buffer was busy"));
+				break;
+			case UE::RealtimeRecorder::EPushFrameResult::Skipped:
+				LosePacedFrame(Request, TEXT("encoder_dropped"), TEXT("the Realtime Recorder skipped the frame (non-increasing timestamp or invalid region)"));
+				break;
+			default:
+				LosePacedFrame(Request, TEXT("no_encoder"),
+					RecorderOpenError.IsEmpty() ? FString(TEXT("no Realtime Recorder session is open, or the frame had no texture")) : RecorderOpenError);
+				break;
+			}
 			return;
 		}
 		bPacedEncoderWaitRanOut = false;
-		PacedFramesSinceKeyframe = bForceKeyframe ? 1 : PacedFramesSinceKeyframe + 1;
-		if (bForceKeyframe)
-		{
-			LastForcedKeyframeSeconds = NowSeconds;
-		}
+		PacedPushedFrames.Emplace(Request.Frame.Key, Request.Frame.EngineFrame);
 		SettlePacedFrame(Request.Frame.Key, /*bFilmed=*/true, TEXT(""), FString());
 	}
 	else if (!bSoftwareEncode || !Request.bRingReserved)
 	{
 		LosePacedFrame(Request, bSoftwareEncode ? TEXT("readback_slot") : TEXT("no_encoder"), bSoftwareEncode
 			? FString(TEXT("every readback slot was still taken after the wait, and the software encoder reads its frames back"))
-			: !SoftwareRefusedError.IsEmpty() ? SoftwareRefusedError : Encoder->GetLastError());
+			: !SoftwareRefusedError.IsEmpty() ? SoftwareRefusedError : RecorderOpenError);
 		return;
 	}
 	else
@@ -879,7 +958,6 @@ void FPlayCheckRealtimeRecorder::EncodeRenderTarget_RenderThread(FRHITexture* co
 {
 	check(IsInRenderingThread());
 	check(Options.bPaced || Request == nullptr);
-	const double FrameInterval = 1.0 / FMath::Max(1, Options.RecordFps);
 
 	const FIntPoint Extent = Source->GetDesc().Extent;
 	const FIntPoint Region(FMath::Min(RegionSize.X, Extent.X) & ~1, FMath::Min(RegionSize.Y, Extent.Y) & ~1);
@@ -903,7 +981,7 @@ void FPlayCheckRealtimeRecorder::EncodeRenderTarget_RenderThread(FRHITexture* co
 	// The encoder opens at the first frame seen, as on the present path, so the session it warms up as it opens is ready
 	// before the first kept frame rather than holding that frame and the ones after it up. The first kept frame reopens
 	// it if the size settled differently.
-	if (!bEncoderOpenAttempted)
+	if (!bEncoderOpenAttempted && bRecorderOpenTried.load())
 	{
 		bEncoderOpenAttempted = true;
 		OpenEncoder_RenderThread(Region, FString::Printf(TEXT("src_fmt=%s, the viewport's %dx%d render target"),
@@ -946,26 +1024,15 @@ void FPlayCheckRealtimeRecorder::EncodeRenderTarget_RenderThread(FRHITexture* co
 		CompositeTexture = FRHICommandListExecutor::GetImmediateCommandList().CreateTexture(CompositeDesc);
 		PublishedCompositeWidth.store(Region.X, std::memory_order_relaxed);
 		PublishedCompositeHeight.store(Region.Y, std::memory_order_relaxed);
-		if (bEncoderOpen && !Encoder->IsOpen())
-		{
-			// Its warm-up closed it (AMF does when its first frame fails to initialize it); Open closes what is left.
-			UE_LOGF(LogPlayCheck, Warning, "FPlayCheckRealtimeRecorder: the encoder closed itself while it warmed up -- opening it again (tag %ls)",
-				*ActiveTag);
-			bEncoderOpen = false;
-		}
 		if (bEncoderOpen && (EncodeWidth != Region.X || EncodeHeight != Region.Y))
 		{
-			// No frame has reached it yet. Closed here, before the reopen, so its session is free again when the reopen
-			// asks for one and nothing is left closing after Stop. Closing joins its worker, which has normally finished
-			// warming up long before the first kept frame; this happens at most once, only when the size moved meanwhile.
-			UE_LOGF(LogPlayCheck, Log, "FPlayCheckRealtimeRecorder: the render target settled at %dx%d after the encoder opened at %dx%d -- reopening it at %dx%d (tag %ls)",
-				Region.X, Region.Y, EncodeWidth, EncodeHeight, Region.X, Region.Y, *ActiveTag);
-			Encoder->Close();
-			bEncoderOpen = false;
+			// No frame has reached the session yet; it opened on the game thread and cannot reopen here, so the recorder
+			// scales the composite to the size it opened at.
+			UE_LOGF(LogPlayCheck, Log, "FPlayCheckRealtimeRecorder: the render target settled at %dx%d after the session opened for %dx%d -- the recorder scales it to %dx%d (tag %ls)",
+				Region.X, Region.Y, EncodeWidth, EncodeHeight, RecorderEncodeSize.X, RecorderEncodeSize.Y, *ActiveTag);
+			EncodeWidth = Region.X;
+			EncodeHeight = Region.Y;
 		}
-		// Opened again at the settled size, or once more after the early attempt failed: the first kept frame is where
-		// the only attempt used to be, and a session may have come free since. A failure here is final and the mp4 is
-		// skipped, so no frame goes missing from one reported ok.
 		if (bSoftwareEncode || !SoftwareRefusedError.IsEmpty())
 		{
 			// No hardware encoder appears in the meantime, and the software one opens at its first frame, so only the size
@@ -976,13 +1043,8 @@ void FPlayCheckRealtimeRecorder::EncodeRenderTarget_RenderThread(FRHITexture* co
 					GPixelFormats[Source->GetFormat()].Name, Extent.X, Extent.Y));
 			}
 		}
-		else if (!bEncoderOpen)
-		{
-			bEncoderOpenFailed = false;
-			OpenEncoder_RenderThread(Region, FString::Printf(TEXT("src_fmt=%s, the viewport's %dx%d render target"),
-				GPixelFormats[Source->GetFormat()].Name, Extent.X, Extent.Y));
-		}
 	}
+
 	const FIntPoint CompositeSize(OpenedExtentX, OpenedExtentY);
 	// Only without a fixed size (Resolution 0,0, or a resized -game window): the frame is scaled onto the composite rather
 	// than lost.
@@ -1010,30 +1072,16 @@ void FPlayCheckRealtimeRecorder::EncodeRenderTarget_RenderThread(FRHITexture* co
 
 	if (bEncoderOpen)
 	{
-		const bool bForceKeyframe = IsKeyframeDue(EncodedFrameCount, NowSeconds, LastForcedKeyframeSeconds, FrameInterval);
 		++EncodedFrameCount;
 		if (FirstEncodedFrameWallClock < 0.0)
 		{
 			FirstEncodedFrameWallClock = NowSeconds;
 		}
-		const double EncodeTimestampSeconds = NowSeconds - StartSeconds;
-		if (Encoder->SendFrame(CompositeTexture, EncodeTimestampSeconds, bForceKeyframe))
-		{
-			// Only once taken: a refused forced keyframe is forced again on the next frame.
-			if (bForceKeyframe)
-			{
-				LastForcedKeyframeSeconds = NowSeconds;
-			}
-			EngineFrameByEncodeTimestampMs.Add(static_cast<uint32>(EncodeTimestampSeconds * 1000),
-				FSentFrame{ static_cast<int64>(GFrameCounterRenderThread), NowSeconds });
-		}
-		else
+		if (PushToRecorder_RenderThread(CompositeTexture.GetReference(), FIntRect(FIntPoint::ZeroValue, CompositeSize), NowSeconds, GFrameCounterRenderThread, NowSeconds - StartSeconds)
+			!= UE::RealtimeRecorder::EPushFrameResult::Accepted)
 		{
 			++EncoderDroppedFrameCount;
 		}
-		TArray<FPlayCheckVideoPacket> Packets;
-		Encoder->ReceivePackets(Packets);
-		QueueEncodedPackets_RenderThread(Packets);
 	}
 	else if (bSoftwareEncode)
 	{
@@ -1221,83 +1269,6 @@ void FPlayCheckRealtimeRecorder::UpdateDeck(const TOptional<FPlayCheckShownDeck>
 	}
 }
 
-void FPlayCheckRealtimeRecorder::QueueEncodedPackets_RenderThread(const TArray<FPlayCheckVideoPacket>& Packets)
-{
-	FScopeLock Lock(&QueueCS);
-	for (const FPlayCheckVideoPacket& Packet : Packets)
-	{
-		if (Packet.Data.Num() <= 0)
-		{
-			continue;
-		}
-		// The encoder returns the millisecond timestamp its frame was sent with, so a packet keeps its
-		// frame's time however late it is drained. Its duration is set once the next packet is known.
-		const int64 TimestampHns = static_cast<int64>(Packet.TimestampMs) * 10000;
-		FEncodedPacket Encoded;
-		Encoded.Data = Packet.Data;
-		Encoded.TimestampHns = TimestampHns;
-		const uint32 PacketTimestampMs = Packet.TimestampMs;
-		FSentFrame SentFrame;
-		EngineFrameByEncodeTimestampMs.RemoveAndCopyValue(PacketTimestampMs, SentFrame);
-		if (SentFrame.TimeHns >= 0)
-		{
-			Encoded.TimestampHns = SentFrame.TimeHns;
-		}
-		Encoded.EngineFrame = SentFrame.EngineFrame;
-		Encoded.PresentWallClockSeconds = SentFrame.PresentWallClockSeconds;
-		// NVENC emits no B-frames, so packets come back in the order their frames went in: a frame sent before this one
-		// with no packet yet was dropped by the encoder and never gets one. Such a frame never reaches the mp4, so the
-		// frame before it, if any, lasts longer there and in its index.
-		for (TMap<uint32, FSentFrame>::TIterator EntryIterator = EngineFrameByEncodeTimestampMs.CreateIterator(); EntryIterator; ++EntryIterator)
-		{
-			if (EntryIterator.Key() < PacketTimestampMs)
-			{
-				EntryIterator.RemoveCurrent();
-				++EncoderDroppedFrameCount;
-			}
-		}
-		Encoded.Width = EncodeWidth;
-		Encoded.Height = EncodeHeight;
-		Encoded.bKeyframe = Packet.bKeyframe;
-		UE_LOGF(LogPlayCheck, VeryVerbose, "Realtime packet: pts=%lld hns bytes=%d keyframe=%d",
-			TimestampHns, Packet.Data.Num(), Encoded.bKeyframe ? 1 : 0);
-		EncodedPacketQueue.Add(MoveTemp(Encoded));
-	}
-}
-
-void FPlayCheckRealtimeRecorder::WritePacket(const FEncodedPacket& Packet)
-{
-	check(IsInGameThread());
-	check(Muxer.IsValid());
-	// The muxer times each frame by the next one's timestamp, so this is only the last frame's duration.
-	const int64 DurationHns = static_cast<int64>(1.0e7 / FMath::Max(1, Options.RecordFps));
-	++MuxedPacketCount;
-	int64 WrittenTimestampHns = Packet.TimestampHns;
-	switch (Muxer->WriteFrame(Packet.Data.GetData(), Packet.Data.Num(), Packet.TimestampHns, DurationHns, Packet.bKeyframe, &WrittenTimestampHns))
-	{
-	case EPlayCheckMp4MuxWrite::Written:
-	{
-		if (Mp4TimeOriginHns < 0)
-		{
-			Mp4TimeOriginHns = WrittenTimestampHns;
-		}
-		const int64 TimeHns = WrittenTimestampHns - Mp4TimeOriginHns;
-		if (!MuxedFrames.IsEmpty())
-		{
-			MuxedFrames.Last().DurationHns = TimeHns - MuxedFrames.Last().TimeHns;
-		}
-		MuxedFrames.Add(FPlayCheckMuxedFrame{ TimeHns, DurationHns, Packet.bKeyframe, Packet.EngineFrame, Packet.PresentWallClockSeconds });
-		break;
-	}
-	case EPlayCheckMp4MuxWrite::SkippedBeforeKeyframe:
-		++PreKeyframeMuxSkippedCount;
-		break;
-	case EPlayCheckMp4MuxWrite::Failed:
-		++FailedMuxedPacketCount;
-		break;
-	}
-}
-
 void FPlayCheckRealtimeRecorder::CopyToEncodeTexture_RenderThread(FRHITexture* Source, const FIntPoint& CaptureMin)
 {
 	check(IsInRenderingThread());
@@ -1464,59 +1435,13 @@ void FPlayCheckRealtimeRecorder::HarvestReadbacks(const bool bAtStop)
 	}
 }
 
-void FPlayCheckRealtimeRecorder::WritePendingPackets()
-{
-	check(IsInGameThread());
-
-	TArray<FEncodedPacket> Packets;
-	{
-		FScopeLock Lock(&QueueCS);
-		Packets = MoveTemp(EncodedPacketQueue);
-		EncodedPacketQueue.Reset();
-	}
-	if (Packets.Num() == 0)
-	{
-		return;
-	}
-
-	for (FEncodedPacket& Packet : Packets)
-	{
-		if (Muxer == nullptr && !bMuxerInitFailed)
-		{
-			if (Packet.Width <= 0 || Packet.Height <= 0)
-			{
-				// Can't size the container yet; skip until a dimensioned packet arrives.
-				continue;
-			}
-			Muxer = MakeUnique<FPlayCheckMp4Muxer>();
-			const bool bOk = Muxer->Initialize(
-				Mp4AbsolutePath, Packet.Width, Packet.Height, Options.RecordFps, Options.BitrateKbps * 1000);
-			if (!bOk)
-			{
-				bMuxerInitFailed = true;
-				Muxer.Reset();
-				Mp4Error = IsPlayCheckMediaFoundationAvailable()
-					? TEXT("the realtime mp4 muxer failed to initialize; FPlayCheckMp4Muxer's error is in LogPlayCheck")
-					: TEXT("Media Foundation is not installed on this machine, so the realtime mp4 could not be written");
-				UE_LOGF(LogPlayCheck, Warning,
-					"FPlayCheckRealtimeRecorder: mp4 muxer init failed -- mp4 will be skipped");
-			}
-		}
-
-		if (Muxer.IsValid())
-		{
-			WritePacket(Packet);
-		}
-	}
-}
-
 void FPlayCheckRealtimeRecorder::Pump()
 {
 	check(IsInGameThread());
-	if (!Options.bFilmRenderTarget)
+	if (bRecording && !Options.bFilmRenderTarget)
 	{
 		PublishViewportRect();
-		if (Options.bPaced && bRecording)
+		if (Options.bPaced)
 		{
 			ExpirePacedPresentRequests(/*bAll=*/false, TEXT("its window presented nothing for 30 engine frames and 5 s (minimized, hidden or not drawing)"));
 		}
@@ -1524,14 +1449,13 @@ void FPlayCheckRealtimeRecorder::Pump()
 	// Lands copies while the window or viewport is not drawing.
 	Ring->Poll();
 	HarvestReadbacks(/*bAtStop=*/false);
-	WritePendingPackets();
 }
 
 void FPlayCheckRealtimeRecorder::Stop()
 {
 	check(IsInGameThread());
-	// Once, after a Start that returned true: a failed Start creates no encoder and its owner drops it.
-	check(Encoder);
+	// Once, after a Start that returned true; a failed Start's owner drops the recorder.
+	check(bRecording && Ring.IsValid());
 
 	bRecording = false;
 	if (Options.bFilmRenderTarget)
@@ -1556,8 +1480,7 @@ void FPlayCheckRealtimeRecorder::Stop()
 			});
 	}
 
-	// Ensure the hook is gone, any in-flight hook has finished, and queued GPU copies (including the
-	// async SendFrame->CopyFrom into the encoder's pool) have been submitted before joining the worker.
+	// Finish queued pushes and remove the present hook before stopping the recorder.
 	FlushRenderingCommands();
 	if (Options.bPaced)
 	{
@@ -1565,33 +1488,22 @@ void FPlayCheckRealtimeRecorder::Stop()
 		ExpirePacedPresentRequests(/*bAll=*/true, TEXT("the recording stopped first"));
 	}
 
-	// Join the async encode worker: it drains its queued frames (encoding the tail into the NVENC
-	// packet queue; at most FPlayCheckVideoEncoder::MaxFramesInFlight) and exits, leaving the encoder
-	// open so the drain below can collect every packet.
-	Encoder->Flush();
-	EncoderFenceTimeoutCount = Encoder->GetCopyTimeoutCount();
+	// Every push ran in the flush above, and the recorder copied each frame as it was pushed. StopAndWait encodes what its
+	// queue still holds, writes the tail and finalizes the mp4 before it returns.
+	if (RecorderSession.IsValid())
+	{
+		RecorderResult = RecorderSession->StopAndWait(UE::RealtimeRecorder::EStopReason::Requested);
+		EncoderFenceTimeoutCount = static_cast<int32>(RecorderResult.Counters.FenceTimeouts);
+		RecorderFeed.Reset();
+	}
 
 	// Each copy still in flight is waited for on its own fence, at most StopReadbackWaitSeconds in all (on D3D11 until it lands);
 	// what is left is dropped and counted.
 	Ring->Stop(FPlayCheckReadbackRing::EStopMode::WaitForInFlight, StopReadbackWaitSeconds);
 
-	// Final packet drain must run on the render thread (the only ReceivePackets consumer,
-	// keeping the encoder's single-producer/single-consumer packet queue safe). The worker is now
-	// stopped, so this collects all encoded packets including the tail.
 	ENQUEUE_RENDER_COMMAND(PlayCheckRecorderFlush)(
 		[this](FRHICommandListImmediate& /*RHICmdList*/)
 		{
-			if (bEncoderOpen)
-			{
-				TArray<FPlayCheckVideoPacket> Packets;
-				Encoder->ReceivePackets(Packets);
-				QueueEncodedPackets_RenderThread(Packets);
-			}
-			// The encoder's tail is in, so a frame still waiting for its packet never gets one. Every such frame was sent
-			// after the last packet that came back, so it falls after the last frame the mp4 holds.
-			EncoderTailDroppedFrameCount = EngineFrameByEncodeTimestampMs.Num();
-			EncoderDroppedFrameCount += EncoderTailDroppedFrameCount;
-			EngineFrameByEncodeTimestampMs.Reset();
 			// Every copy from them was enqueued before this, and the RHI keeps a texture alive for the GPU work that reads it.
 			CompositeTexture.SafeRelease();
 			DeckTextureRenderThread.SafeRelease();
@@ -1603,12 +1515,7 @@ void FPlayCheckRealtimeRecorder::Stop()
 
 	// Kept for the status below: an encoder that opened and muxed nothing is a failure, not a missing encoder.
 	const bool bEncoderWasOpen = bEncoderOpen;
-	if (bEncoderOpen)
-	{
-		Encoder->Close();
-		bEncoderOpen = false;
-	}
-
+	bEncoderOpen = false;
 	// Drain everything remaining to disk / mp4 on the game thread; the software encoder's tail may wait for its worker.
 	HarvestReadbacks(/*bAtStop=*/true);
 	Pump();
@@ -1630,20 +1537,19 @@ void FPlayCheckRealtimeRecorder::Stop()
 	NoFootageCause = DescribeNoFootage(Facts);
 
 	EncodeTexture.SafeRelease();
-	Encoder.Reset();
 
 	UE_LOGF(LogPlayCheck, Log,
-		"FPlayCheckRealtimeRecorder::Stop: tag=%ls source=%ls encoder=%ls target_draws=%d rect_unresolved=%d warmup_skipped=%d fed_frames=%d encoded_frames=%d size_skipped=%d before_input_display=%d muxed_packets=%d before_keyframe=%d failed=%d encoder_dropped=%d encoder_dropped_at_end=%d encoder_fence_timeouts=%d mp4_status=%ls%ls%ls",
+		"FPlayCheckRealtimeRecorder::Stop: tag=%ls source=%ls encoder=%ls target_draws=%d rect_unresolved=%d warmup_skipped=%d fed_frames=%d encoded_frames=%d size_skipped=%d before_input_display=%d muxed_packets=%d recorder_dropped=%lld recorder_errors=%lld encoder_dropped=%d encoder_dropped_at_end=%d encoder_fence_timeouts=%d mp4_status=%ls%ls%ls",
 		*ActiveTag, Options.bFilmRenderTarget ? TEXT("render_target") : TEXT("backbuffer"), bSoftwareEncode ? TEXT("software") : bEncoderWasOpen ? TEXT("hardware") : TEXT("none"),
 		TargetDrawCount, RectUnresolvedSkipCount, WarmupSkipCount,
 		FedFrameCount, EncodedFrameCount, SizeSkippedFrameCount,
-		BeforeFirstFrameSkippedCount, MuxedPacketCount, PreKeyframeMuxSkippedCount, FailedMuxedPacketCount, EncoderDroppedFrameCount, EncoderTailDroppedFrameCount, EncoderFenceTimeoutCount, *Mp4Status,
+		BeforeFirstFrameSkippedCount, MuxedPacketCount, RecorderResult.Counters.FramesDropped, RecorderResult.Counters.EncoderErrors, EncoderDroppedFrameCount, EncoderTailDroppedFrameCount, EncoderFenceTimeoutCount, *Mp4Status,
 		Mp4Error.IsEmpty() ? TEXT("") : TEXT(" -- "), *Mp4Error);
 	if (EncoderDroppedFrameCount > 0)
 	{
 		UE_LOGF(LogPlayCheck, Warning,
-			"FPlayCheckRealtimeRecorder: the encoder refused or returned no packet for %d of the %d frames offered to it, %d of them after the last frame the mp4 holds (tag %ls) -- the mp4 lacks them all. In its mp4_frames.jsonl, when one is written, a drop between two frames shows as a gap in mp4_time_seconds and one before the first as a later first wall_clock_time; one after the last leaves no trace there, only a clip that ends sooner",
-			EncoderDroppedFrameCount, EncodedFrameCount, EncoderTailDroppedFrameCount, *ActiveTag);
+			"FPlayCheckRealtimeRecorder: the encoder refused or returned no packet for %d of the %d frames offered to it (tag %ls) -- the mp4 lacks them all. In its mp4_frames.jsonl, when one is written, a drop between two frames shows as a gap in mp4_time_seconds and one before the first as a later first wall_clock_time; one after the last leaves no trace there, only a clip that ends sooner",
+			EncoderDroppedFrameCount, EncodedFrameCount, *ActiveTag);
 	}
 }
 
@@ -1708,51 +1614,99 @@ void FPlayCheckRealtimeRecorder::FinishMp4(const bool bEncoderWasOpen)
 	{
 		FinishSoftwareMp4();
 	}
-	else if (Muxer.IsValid() && Muxer->IsInitialized())
+	else if (RecorderSession.IsValid())
 	{
-		const bool bFinalized = Muxer->Finalize();
-		// The file holds exactly the first GetFramesWritten() frames MuxedFrames lists; every other packet failed.
-		const int32 FramesInMp4 = FMath::Min(Muxer->GetFramesWritten(), MuxedFrames.Num());
-		MuxedFrames.SetNum(FramesInMp4);
-		FailedMuxedPacketCount = MuxedPacketCount - PreKeyframeMuxSkippedCount - FramesInMp4;
-		for (const FPlayCheckMuxedFrame& MuxedFrame : MuxedFrames)
+		const TArray<UE::RealtimeRecorder::FFrameRecord> RecorderFrameRecords = RecorderSession->GetFrameRecords();
+		RecorderSession.Reset();
+
+		// The mp4 holds exactly these frames, at the times and durations listed; a frame pushed and not listed was lost
+		// before the encoder (the recorder's queue or PixelCapture had no room) or refused by it.
+		const double HnsPerTick = 1.0e7 / static_cast<double>(UE::RealtimeRecorder::MediaTimescale);
+		MuxedFrames.Reset(RecorderFrameRecords.Num());
+		for (const UE::RealtimeRecorder::FFrameRecord& Record : RecorderFrameRecords)
 		{
-			LastMp4EngineFrame = FMath::Max(LastMp4EngineFrame, MuxedFrame.EngineFrame);
+			FPlayCheckMuxedFrame& Muxed = MuxedFrames.AddDefaulted_GetRef();
+			Muxed.TimeHns = FMath::RoundToInt64(static_cast<double>(Record.PresentationTime) * HnsPerTick);
+			Muxed.DurationHns = FMath::RoundToInt64(static_cast<double>(Record.Duration) * HnsPerTick);
+			Muxed.bKeyframe = Record.bKeyframe;
+			Muxed.EngineFrame = static_cast<int64>(Record.EngineFrame);
+			Muxed.PresentWallClockSeconds = Record.CaptureSeconds;
+			LastMp4EngineFrame = FMath::Max(LastMp4EngineFrame, Muxed.EngineFrame);
 		}
-		if (!bFinalized)
+		MuxedPacketCount = MuxedFrames.Num();
+		// FrameIndex is zero-based and assigned on acceptance. Refused pushes never enter the encoder queue.
+		const int32 AcceptedThroughLastPacket = RecorderFrameRecords.IsEmpty() ? 0 : RecorderFrameRecords.Last().FrameIndex + 1;
+		if (RecorderResult.Counters.FramesWritten == RecorderFrameRecords.Num())
 		{
-			const FString PartialFilename = FPaths::GetCleanFilename(Muxer->GetPartialPath());
-			if (Muxer->IsContainerComplete())
-			{
-				Mp4Error = FString::Printf(TEXT("the realtime mp4 is complete but could not be moved over %s; the whole recording is kept at %s"),
-					*FPaths::GetCleanFilename(Mp4AbsolutePath), *PartialFilename);
-			}
-			else if (MuxedFrames.IsEmpty())
-			{
-				Mp4Error = FString::Printf(TEXT("no encoded packet reached the realtime mp4 (%d of %d came before the first keyframe and %d failed to write)"),
-					PreKeyframeMuxSkippedCount, MuxedPacketCount, FailedMuxedPacketCount);
-			}
-			else if (FailedMuxedPacketCount > 0)
-			{
-				Mp4Error = FString::Printf(TEXT("%d of %d encoded packets failed to write to the realtime mp4, so it was not published; %s is kept, and is %s"),
-					FailedMuxedPacketCount, MuxedPacketCount, *PartialFilename, DescribePlayCheckMp4Contents(ReadPlayCheckMp4Contents(Muxer->GetPartialPath())));
-			}
-			else
-			{
-				Mp4Error = FString::Printf(TEXT("the realtime mp4 muxer failed to finalize the container (FPlayCheckMp4Muxer's error is in LogPlayCheck); %s is kept, and is %s"),
-					*PartialFilename, DescribePlayCheckMp4Contents(ReadPlayCheckMp4Contents(Muxer->GetPartialPath())));
-			}
-			if (!Muxer->GetPartialNote().IsEmpty())
-			{
-				Mp4Error += TEXT("; ") + Muxer->GetPartialNote();
-			}
+			EncoderTailDroppedFrameCount = static_cast<int32>(RecorderResult.Counters.FramesAccepted) - AcceptedThroughLastPacket;
+		}
+		// Frames pushed that the mp4 lacks, of which a push that found no texture was already counted.
+		const int32 LostInRecorder = FMath::Max(0, EncodedFrameCount - MuxedFrames.Num());
+		EncoderDroppedFrameCount = FMath::Max(EncoderDroppedFrameCount, LostInRecorder);
+		if (Options.bPaced)
+		{
+			// They were listed filmed when pushed; the frame index, which lists only what the mp4 holds, is what to trust.
+			// Failed pushes are already listed lost.
+			PacedRecorderLostCount = FMath::Max(0, LostInRecorder - PacedPushFailureCount);
+		}
+		if (RecorderResult.State != UE::RealtimeRecorder::ERecordingState::Finalized)
+		{
+			Mp4Error = MuxedFrames.IsEmpty()
+				? FString::Printf(TEXT("no frame reached the realtime mp4 (%d frames sent to the Realtime Recorder): %s"), EncodedFrameCount, *RecorderResult.Error)
+				: FString::Printf(TEXT("the Realtime Recorder could not finalize the realtime mp4: %s; a fragmented %s.partial may be kept"),
+					*RecorderResult.Error, *FPaths::GetCleanFilename(Mp4AbsolutePath));
+		}
+		else if (MuxedFrames.IsEmpty())
+		{
+			Mp4Error = FString::Printf(TEXT("the Realtime Recorder session opened but no frame reached the mp4 (%d frames sent to it, %d skipped because the capture region changed size)"),
+				EncodedFrameCount, SizeSkippedFrameCount);
 		}
 		else
 		{
-			if (FailedMuxedPacketCount > 0)
+			if (Options.bPaced && PacedRecorderLostCount > 0)
 			{
-				Mp4Error = FString::Printf(TEXT("%d of %d encoded packets failed to write to the mp4, so it is missing frames"),
-					FailedMuxedPacketCount, MuxedPacketCount);
+				TSet<int64> MuxedEngineFrames;
+				MuxedEngineFrames.Reserve(MuxedFrames.Num());
+				for (const FPlayCheckMuxedFrame& Muxed : MuxedFrames)
+				{
+					MuxedEngineFrames.Add(Muxed.EngineFrame);
+				}
+				TArray<FString> MissingKeys;
+				constexpr int32 MaxNamedMissing = 5;
+				int32 TotalMissingNamed = 0;
+				for (const TPair<FString, uint64>& Pushed : PacedPushedFrames)
+				{
+					if (!MuxedEngineFrames.Contains(static_cast<int64>(Pushed.Value)))
+					{
+						++TotalMissingNamed;
+						if (MissingKeys.Num() < MaxNamedMissing)
+						{
+							MissingKeys.Add(Pushed.Key);
+						}
+					}
+				}
+				FString MissingList = FString::Join(MissingKeys, TEXT(", "));
+				if (TotalMissingNamed > MaxNamedMissing)
+				{
+					MissingList += FString::Printf(TEXT(" (+%d more)"), TotalMissingNamed - MaxNamedMissing);
+				}
+				const TCHAR* Reason = TEXT("the encoder returned no packet for them");
+				if (RecorderResult.Counters.EncoderErrors > 0 && RecorderResult.Counters.FramesDropped > 0)
+				{
+					Reason = TEXT("the encoder refused frames and the Realtime Recorder dropped frames before encoding");
+				}
+				else if (RecorderResult.Counters.EncoderErrors > 0)
+				{
+					Reason = TEXT("the encoder refused them");
+				}
+				else if (RecorderResult.Counters.FramesDropped > 0)
+				{
+					Reason = TEXT("the Realtime Recorder dropped them before encoding");
+				}
+				const int32 MissingCount = TotalMissingNamed > 0 ? TotalMissingNamed : PacedRecorderLostCount;
+				Mp4Error = MissingList.IsEmpty()
+					? FString::Printf(TEXT("%d paced frame(s) were missing from the mp4 (%s)"), MissingCount, Reason)
+					: FString::Printf(TEXT("%d paced frame(s) were missing from the mp4 (%s): %s"), MissingCount, Reason, *MissingList);
 			}
 			// Notes, not failures: none costs the frames around it.
 			TArray<FString> Notes;
@@ -1760,24 +1714,12 @@ void FPlayCheckRealtimeRecorder::FinishMp4(const bool bEncoderWasOpen)
 			{
 				// The file plays, holding the last frame before the resize over the gap or ending there.
 				Notes.Add(FString::Printf(
-					TEXT("%d of %d frames were not encoded because the capture region changed size from the %dx%d NVENC opened at, so the mp4 is missing that footage"),
+					TEXT("%d of %d frames were not encoded because the capture region changed size from the %dx%d the encoder opened at, so the mp4 is missing that footage"),
 					SizeSkippedFrameCount, EncodedFrameCount + SizeSkippedFrameCount, EncodeWidth, EncodeHeight));
 			}
-			if (PreKeyframeMuxSkippedCount > 0)
+			for (const FString& Warning : RecorderResult.Warnings)
 			{
-				Notes.Add(FString::Printf(
-					TEXT("the first %d encoded packets came before any keyframe, which they need to be decoded, so the mp4 starts at the first keyframe after them"),
-					PreKeyframeMuxSkippedCount));
-			}
-			if (Muxer->GetFramesRetimed() > 0)
-			{
-				Notes.Add(FString::Printf(
-					TEXT("%d frames came no later than the frame before them and were moved 1 ms after it, as mp4_frames.jsonl lists them"),
-					Muxer->GetFramesRetimed()));
-			}
-			if (!Muxer->GetPartialNote().IsEmpty())
-			{
-				Notes.Add(Muxer->GetPartialNote());
+				Notes.Add(Warning);
 			}
 			if (!Notes.IsEmpty())
 			{
@@ -1792,11 +1734,21 @@ void FPlayCheckRealtimeRecorder::FinishMp4(const bool bEncoderWasOpen)
 				}
 			}
 		}
-		Mp4Status = Mp4Error.IsEmpty() ? TEXT("ok") : TEXT("failed");
+		if (EncodedFrameCount == 0 && SizeSkippedFrameCount == 0 && MuxedFrames.IsEmpty())
+		{
+			// Stopped before the first frame was sent, e.g. during warm-up; the recorder leaves no file then.
+			Mp4Error.Reset();
+			Mp4Status = TEXT("skipped:no_frames");
+		}
+		else
+		{
+			Mp4Status = Mp4Error.IsEmpty() ? TEXT("ok") : TEXT("failed");
+		}
 	}
-	else if (bMuxerInitFailed)
+	else if (!RecorderOpenError.IsEmpty() && !bEncoderOpenFailed && !bRecorderNoHardwareEncoder)
 	{
 		Mp4Status = TEXT("failed");
+		Mp4Error = FString::Printf(TEXT("the Realtime Recorder session did not open: %s"), *RecorderOpenError);
 	}
 	else if (!SoftwareRefusedError.IsEmpty())
 	{
@@ -1819,13 +1771,11 @@ void FPlayCheckRealtimeRecorder::FinishMp4(const bool bEncoderWasOpen)
 	{
 		Mp4Status = TEXT("skipped:no_encoder");
 	}
-	Muxer.Reset();
 
-	// StartSeconds was written on the render thread; Stop's flushes order this read after that write.
 	if (!MuxedFrames.IsEmpty())
 	{
-		// A paced frame's time is its caller's, not the wall clock's.
-		Mp4FirstSampleWallClock = Options.bPaced ? MuxedFrames[0].PresentWallClockSeconds : StartSeconds + static_cast<double>(Mp4TimeOriginHns) / 1.0e7;
+		// The first accepted frame can be lost before muxing.
+		Mp4FirstSampleWallClock = MuxedFrames[0].PresentWallClockSeconds;
 	}
 }
 
@@ -1945,34 +1895,10 @@ FString FPlayCheckRealtimeRecorder::DescribeNoFootage(const FNoFootageFacts& Fac
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
-void FPlayCheckRealtimeRecorder::MuxPacketsForTest(const FString& Mp4Path, const int32 Width, const int32 Height, const double InStartSeconds,
-	const TArray<FTestPacket>& Packets)
-{
-	check(IsInGameThread() && !bRecording && !Encoder.IsValid() && !Muxer.IsValid());
-	Mp4AbsolutePath = Mp4Path;
-	StartSeconds = InStartSeconds;
-	{
-		FScopeLock Lock(&QueueCS);
-		for (const FTestPacket& TestPacket : Packets)
-		{
-			FEncodedPacket& Packet = EncodedPacketQueue.AddDefaulted_GetRef();
-			Packet.Data = TestPacket.Data;
-			Packet.TimestampHns = TestPacket.TimestampHns;
-			Packet.EngineFrame = TestPacket.EngineFrame;
-			Packet.PresentWallClockSeconds = InStartSeconds + static_cast<double>(TestPacket.TimestampHns) / 1.0e7;
-			Packet.Width = Width;
-			Packet.Height = Height;
-			Packet.bKeyframe = TestPacket.bKeyframe;
-		}
-	}
-	EncodedFrameCount = Packets.Num();
-	WritePendingPackets();
-	FinishMp4(/*bEncoderWasOpen=*/true);
-}
 
 void FPlayCheckRealtimeRecorder::StartPacedForTest(const FString& OutputDirectory, const FString& Tag, const FPlayCheckRealtimeRecordOptions& InOptions)
 {
-	check(IsInGameThread() && !bRecording && !Encoder.IsValid());
+	check(IsInGameThread() && !bRecording && !RecorderSession.IsValid());
 	OutputDir = OutputDirectory;
 	ActiveTag = Tag;
 	Options = InOptions;
@@ -1982,7 +1908,7 @@ void FPlayCheckRealtimeRecorder::StartPacedForTest(const FString& OutputDirector
 	FPlayCheckReadbackRingConfig RingConfig;
 	RingConfig.Name = TEXT("PlayCheckRealtimeReadback");
 	Ring = FPlayCheckReadbackRing::Create(RingConfig);
-	Encoder = MakeUnique<FPlayCheckVideoEncoder>();
+	bRecorderOpenTried = true;
 	bPacedTestFeed = true;
 	bEncoderOpenAttempted = true;
 	bSoftwareEncode = true;

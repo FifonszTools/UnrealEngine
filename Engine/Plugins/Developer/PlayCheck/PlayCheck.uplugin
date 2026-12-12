@@ -66,6 +66,12 @@
 			"TargetConfigurationDenyList": [ "Shipping" ]
 		},
 		{
+			"Name": "RealtimeRecorder",
+			"Enabled": true,
+			"PlatformAllowList": [ "Win64" ],
+			"TargetConfigurationDenyList": [ "Shipping" ]
+		},
+		{
 			"Name": "EnhancedInput",
 			"Enabled": true,
 			"PlatformAllowList": [ "Win64" ],
