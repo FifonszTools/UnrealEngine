@@ -1698,28 +1698,7 @@ FZenStoreHttpClient::EndBuildPass(FCbPackage OpEntry)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(ZenStoreHttp_EndBuildPass);
 
-	check(bAllowEdit);
-
-	FLargeMemoryWriter SerializedPackage;
-	UE::Zen::OpLog::SaveCbPackage(OpEntry, SerializedPackage);
-
-	UE_LOGF(LogZenStore, Verbose, "Package size: %lld", SerializedPackage.TotalSize());
-
-	UE::Zen::FZenScopedRequestPtr Request(RequestPool.Get(), false /* bLogErrors */);
-
-	FMemoryView Payload { SerializedPackage.GetData(), (uint64)SerializedPackage.TotalSize()};
-	const double PostStartTime = FPlatformTime::Seconds();
-	if (Post(*Request, OplogNewEntryPath, Payload) && (Request->GetResponseCode() == 200 || Request->GetResponseCode() == 201))
-	{
-		return static_cast<uint64>(Payload.GetSize());
-	}
-	else
-	{
-		UE_LOGF(LogZenStore, Warning, "Oplog end FAILED: %ls", *Request->GetDetailedResultString(OplogNewEntryPath));
-		const FString PostStats = FString::Printf(TEXT(" [%.1fs incl. retries, last attempt read %lld of %lld bytes, %d attachments]"), FPlatformTime::Seconds() - PostStartTime,
-			(int64)Request->GetBytesSent(), (int64)SerializedPackage.TotalSize(), OpEntry.GetAttachments().Num());
-		return (FIoStatus)(FIoStatusBuilder(EIoErrorCode::Unknown) << TEXT("End build pass failed, NewOpLogPath='") << OplogNewEntryPath << TEXT("' ") << Request->GetDetailedResultString(OplogNewEntryPath) << PostStats);
-	}
+	return AppendOpInternal(MoveTemp(OpEntry), true);
 }
 
 bool FZenProjectStoreInfo::Load(const TCHAR* ProjectStoreFilename, FZenProjectStoreInfo& OutInfo)
