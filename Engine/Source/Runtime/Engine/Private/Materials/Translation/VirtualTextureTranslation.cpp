@@ -17,6 +17,7 @@
 #include "MaterialCacheDefinitions.h"
 #include "MaterialCache/MaterialCacheCodeGen.h"
 #include "Materials/Material.h"
+#include "Materials/MaterialExpressionUtils.h"
 #include "Materials/Translation/MaterialEmitter.h"
 #include "Materials/Translation/MaterialUniformTableData.h"
 #include "Materials/Translation/MaterialUniforms.h"
