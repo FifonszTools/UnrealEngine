@@ -34,9 +34,23 @@ const FSceneOutlinerTreeItemType FTedsOutlinerTreeItem::Type(&ISceneOutlinerTree
 
 FTedsOutlinerTreeItem::FTedsOutlinerTreeItem(const DataStorage::RowHandle& InRowHandle,
 	const TWeakPtr<const FTedsOutlinerImpl>& InTedsOutlinerImpl)
+	: FTedsOutlinerTreeItem(InRowHandle, InTedsOutlinerImpl, true)
+{
+}
+
+FTedsOutlinerTreeItem::FTedsOutlinerTreeItem(const DataStorage::RowHandle& InRowHandle,
+	const TWeakPtr<const FTedsOutlinerImpl>& InTedsOutlinerImpl, bool bReadExpansionState)
 	: ISceneOutlinerTreeItem(Type)
 	, RowHandle(InRowHandle)
 	, TedsOutlinerImpl(InTedsOutlinerImpl)
+{
+	if (bReadExpansionState)
+	{
+		ReadExpansionState();
+	}
+}
+
+void FTedsOutlinerTreeItem::ReadExpansionState()
 {
 	if (const TSharedPtr<const FTedsOutlinerImpl> TedsOutlinerImplPin = TedsOutlinerImpl.Pin())
 	{

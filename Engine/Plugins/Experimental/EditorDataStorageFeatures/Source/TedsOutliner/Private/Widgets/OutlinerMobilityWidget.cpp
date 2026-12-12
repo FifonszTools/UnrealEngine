@@ -17,16 +17,22 @@
 
 FText GetComponentMobility(const EComponentMobility::Type InMobility)
 {
+	// Built once because a LOCTEXT looks up its text key on every call, and the searcher calls this for every row.
+	static const FText MovableText = LOCTEXT("OutlinerMobilityTypeMovable", "Movable");
+	static const FText StaticText = LOCTEXT("OutlinerMobilityTypeStatic", "Static");
+	static const FText StationaryText = LOCTEXT("OutlinerMobilityTypeStationary", "Stationary");
+	static const FText UnknownText = LOCTEXT("OutlinerMobilityTypeUnknown", "<unknown>");
+
 	switch(InMobility)
 	{
 	case EComponentMobility::Movable:
-		return LOCTEXT("OutlinerMobilityTypeMovable", "Movable");
+		return MovableText;
 	case EComponentMobility::Static:
-		return LOCTEXT("OutlinerMobilityTypeStatic", "Static");
+		return StaticText;
 	case EComponentMobility::Stationary:
-		return LOCTEXT("OutlinerMobilityTypeStationary", "Stationary");
+		return StationaryText;
 	default:
-		return LOCTEXT("OutlinerMobilityTypeUnknown", "<unknown>");
+		return UnknownText;
 	}
 }
 

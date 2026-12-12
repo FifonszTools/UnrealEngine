@@ -546,14 +546,15 @@ namespace UE::Editor::DataStorage
 	{
 		if (Storage)
 		{
-			FString OutString;
-			for (const TSharedPtr<const FColumnSearcherInterface>& Searcher : ColumnSearchers )
+			// Each searcher writes into its own array slot, so no string is reserved or copied per searcher and row.
+			OutSearchStrings.Reserve(OutSearchStrings.Num() + ColumnSearchers.Num());
+			for (const TSharedPtr<const FColumnSearcherInterface>& Searcher : ColumnSearchers)
 			{
-				OutString.Reset(FName::StringBufferSize);
-				Searcher->GetSearchableString(OutString, *Storage, InRowHandle);
-				if (!OutString.IsEmpty())
+				FString& SearchString = OutSearchStrings.Emplace_GetRef();
+				Searcher->GetSearchableString(SearchString, *Storage, InRowHandle);
+				if (SearchString.IsEmpty())
 				{
-					OutSearchStrings.Add(OutString);
+					OutSearchStrings.Pop(EAllowShrinking::No);
 				}
 			}
 		}

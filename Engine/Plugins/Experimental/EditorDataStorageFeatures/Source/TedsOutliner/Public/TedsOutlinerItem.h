@@ -35,6 +35,13 @@ public:
 
 	TEDSOUTLINER_API FTedsOutlinerTreeItem(const DataStorage::RowHandle& InRowHandle, const TWeakPtr<const FTedsOutlinerImpl>& InTedsOutlinerImpl);
 
+	// Leaves the expansion state for ReadExpansionState, so callers that may discard the item don't pay for the lookup.
+	TEDSOUTLINER_API FTedsOutlinerTreeItem(const DataStorage::RowHandle& InRowHandle, const TWeakPtr<const FTedsOutlinerImpl>& InTedsOutlinerImpl,
+		bool bReadExpansionState);
+
+	// Sets the expanded flag from the outliner's expansion state bridge, if it has one.
+	TEDSOUTLINER_API void ReadExpansionState();
+
 	/* Begin ISceneOutlinerTreeItem Implementation */
 	TEDSOUTLINER_API virtual bool IsValid() const override;
 	TEDSOUTLINER_API virtual FSceneOutlinerTreeItemID GetID() const override;

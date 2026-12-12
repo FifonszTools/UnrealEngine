@@ -1175,8 +1175,12 @@ void FTedsOutlinerImpl::CreateItemsFromQuery(TArray<FSceneOutlinerTreeItemPtr>& 
 
 	for (RowHandle Row : FinalCombinedRowNode->GetRows())
 	{
-		if (FSceneOutlinerTreeItemPtr TreeItem = InMode->CreateItemFor<FTedsOutlinerTreeItem>(FTedsOutlinerTreeItem(Row, AsShared()), false))
+		// Rows the filters reject are discarded, so only the items that are kept look up their expansion state.
+		constexpr bool bReadExpansionState = false;
+		if (FSceneOutlinerTreeItemPtr TreeItem = InMode->CreateItemFor<FTedsOutlinerTreeItem>(
+			FTedsOutlinerTreeItem(Row, AsShared(), bReadExpansionState), false))
 		{
+			TreeItem->CastTo<FTedsOutlinerTreeItem>()->ReadExpansionState();
 			OutItems.Add(TreeItem);
 		}
 	}
