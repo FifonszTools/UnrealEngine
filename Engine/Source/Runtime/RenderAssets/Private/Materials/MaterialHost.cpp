@@ -15,9 +15,7 @@
 #include "RHI.h"
 #include "RHIStaticStates.h"
 #include "UObject/ObjectSaveContext.h"
-#include "UObject/RenderingObjectVersion.h"
 #include "UObject/SoftObjectPath.h"
-#include "UObject/UE5MainStreamObjectVersion.h"
 #include "UObject/UE5ReleaseStreamObjectVersion.h"
 #include "VirtualTexturing.h"
 #if WITH_EDITOR
@@ -209,16 +207,7 @@ static struct FDefaultMaterialBuildHost final : IMaterialBuildHost
 	virtual FGuid GetMaterialInterfaceLightingGuid(const UMaterialInterface&) override { return FGuid(); }
 	virtual void SetMaterialInterfaceLightingGuid(UMaterialInterface&, const FGuid&) override {}
 
-	virtual void Material_SerializeEditorOnly(UMaterial& Material, FArchive& Ar) override
-	{
-		// Only legacy loading of old MD_Volume materials needs the build host; modern saves and CDO DeclareCustomVersions serialize nothing here.
-		checkf(!Ar.IsLoading() || Material.MaterialDomain != MD_Volume || Ar.CustomVer(FRenderingObjectVersion::GUID) >= FRenderingObjectVersion::VolumeExtinctionBecomesRGB,
-			TEXT("Material_SerializeEditorOnly requires a registered IMaterialBuildHost when loading legacy volume materials"));
-	}
-	virtual void Material_PostLoadEditorOnlyPre(UMaterial&) override {}
-	virtual void Material_PostLoadEditorOnlyExpressions(UMaterial&) override {}
 	virtual bool Material_UpdateLightmassTextureTracking(UMaterial&) override { return false; }
-	virtual void Material_AppendReferencedTextureGuids(const UMaterial&, TArray<FGuid>&) override {}
 	virtual bool Material_IterateDependentFunctions(const UMaterial&, TFunctionRef<bool(UMaterialFunctionInterface*)>) override { return true; }
 	virtual void Material_AddBuildDataReferencedObjects(UMaterial&, FReferenceCollector&) override {}
 	virtual bool Material_IsFrontMaterialConnected(const UMaterial&, bool) override { return false; }
@@ -427,19 +416,6 @@ static struct FDefaultMaterialBuildHost final : IMaterialBuildHost
 	virtual bool MaterialInterface_IsTextureReferencedByProperty(UMaterialInterface&, EMaterialProperty, const UTexture*) override { return false; }
 	virtual void MaterialFunctionInterface_ForceRecompileForRendering(UMaterialFunctionInterface&, FMaterialUpdateContext&, UMaterial*) override {}
 
-	virtual void Material_SerializeEditor(UMaterial&, FArchive& Ar) override
-	{
-		// Modern saves and CDO DeclareCustomVersions serialize no additional data here; only legacy archives require the build host.
-		const bool bLegacySavedCachedData =
-			Ar.CustomVer(FUE5MainStreamObjectVersion::GUID) >= FUE5MainStreamObjectVersion::MaterialSavedCachedData &&
-			Ar.CustomVer(FUE5ReleaseStreamObjectVersion::GUID) < FUE5ReleaseStreamObjectVersion::MaterialInterfaceSavedCachedData;
-		checkf(!bLegacySavedCachedData && (!Ar.IsLoading() || Ar.UEVer() >= VER_UE4_ADD_LINEAR_COLOR_SAMPLER),
-			TEXT("Material_SerializeEditor requires a registered IMaterialBuildHost for legacy material archives"));
-	}
-	virtual void Material_PostLoadEditorPrePropagate(UMaterial&) override {}
-	virtual void Material_PostLoadEditorPostPropagate(UMaterial&) override {}
-	virtual void Material_PostLoadEditorPostCollections(UMaterial&) override {}
-	virtual void Material_UpdateCachedExpressionData(UMaterial&) override {}
 	virtual bool Material_CanEditChange(const UMaterial&, const FProperty*) override { return true; }
 	virtual void Material_PostEditChangeProperty(UMaterial&, FPropertyChangedEvent&) override {}
 	virtual bool Material_GetGroupSortPriority(const UMaterial&, const FString&, int32&) override { return false; }

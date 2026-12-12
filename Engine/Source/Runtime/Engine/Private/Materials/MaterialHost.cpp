@@ -123,11 +123,7 @@ extern void PurgeFallbackProxyDependentsImpl(const UMaterialInstance& Instance);
 extern void MarkFallbackProxyDependentDirtyImpl(UObject& Dependent);
 
 #if WITH_EDITORONLY_DATA
-extern void Material_SerializeEditorOnlyImpl(UMaterial& Material, FArchive& Ar);
-extern void Material_PostLoadEditorOnlyPreImpl(UMaterial& Material);
-extern void Material_PostLoadEditorOnlyExpressionsImpl(UMaterial& Material);
 extern bool Material_UpdateLightmassTextureTrackingImpl(UMaterial& Material);
-extern void Material_AppendReferencedTextureGuidsImpl(const UMaterial& Material, TArray<FGuid>& OutGuids);
 extern bool Material_IterateDependentFunctionsImpl(const UMaterial& Material, TFunctionRef<bool(UMaterialFunctionInterface*)> Predicate);
 extern void Material_AddBuildDataReferencedObjectsImpl(UMaterial& Material, FReferenceCollector& Collector);
 extern bool Material_IsFrontMaterialConnectedImpl(const UMaterial& Material, bool bCheckRefractionMismatch);
@@ -207,11 +203,6 @@ extern void FMaterialResource_RemoveForcedDynamicStaticSwitchesImpl(const FMater
 extern int32 MaterialInterface_CompilePropertyImpl(UMaterialInterface& Material, FMaterialCompiler* Compiler, EMaterialProperty Property, uint32 ForceCastFlags);
 extern void MaterialInterface_AnalyzeMaterialTranslationOutputImpl(UMaterialInterface& Material, FMaterialResource* MaterialResource, EShaderPlatform ShaderPlatform, bool ValidationMode, FMaterialAnalysisResult& OutResult);
 extern bool MaterialInterface_IsTextureReferencedByPropertyImpl(UMaterialInterface& Material, EMaterialProperty InProperty, const UTexture* InTexture);
-extern void Material_SerializeEditorImpl(UMaterial& Material, FArchive& Ar);
-extern void Material_PostLoadEditorPrePropagateImpl(UMaterial& Material);
-extern void Material_PostLoadEditorPostPropagateImpl(UMaterial& Material);
-extern void Material_PostLoadEditorPostCollectionsImpl(UMaterial& Material);
-extern void Material_UpdateCachedExpressionDataImpl(UMaterial& Material);
 extern bool Material_CanEditChangeImpl(const UMaterial& Material, const FProperty* InProperty);
 extern void Material_PostEditChangePropertyImpl(UMaterial& Material, FPropertyChangedEvent& PropertyChangedEvent);
 extern bool Material_GetGroupSortPriorityImpl(const UMaterial& Material, const FString& InGroupName, int32& OutSortPriority);
@@ -1211,29 +1202,9 @@ static struct FEngineMaterialBuildHost final : IMaterialBuildHost
 		Material.GetPartial<FMaterialInterfaceBuildData>().LightingGuid = Guid;
 	}
 
-	virtual void Material_SerializeEditorOnly(UMaterial& Material, FArchive& Ar) override
-	{
-		Material_SerializeEditorOnlyImpl(Material, Ar);
-	}
-
-	virtual void Material_PostLoadEditorOnlyPre(UMaterial& Material) override
-	{
-		Material_PostLoadEditorOnlyPreImpl(Material);
-	}
-
-	virtual void Material_PostLoadEditorOnlyExpressions(UMaterial& Material) override
-	{
-		Material_PostLoadEditorOnlyExpressionsImpl(Material);
-	}
-
 	virtual bool Material_UpdateLightmassTextureTracking(UMaterial& Material) override
 	{
 		return Material_UpdateLightmassTextureTrackingImpl(Material);
-	}
-
-	virtual void Material_AppendReferencedTextureGuids(const UMaterial& Material, TArray<FGuid>& OutGuids) override
-	{
-		Material_AppendReferencedTextureGuidsImpl(Material, OutGuids);
 	}
 
 	virtual bool Material_IterateDependentFunctions(const UMaterial& Material, TFunctionRef<bool(UMaterialFunctionInterface*)> Predicate) override
@@ -1762,31 +1733,6 @@ static struct FEngineMaterialBuildHost final : IMaterialBuildHost
 				CurrentMaterialInterface->ForceRecompileForRendering(EMaterialShaderPrecompileMode::None);
 			}
 		}
-	}
-
-	virtual void Material_SerializeEditor(UMaterial& Material, FArchive& Ar) override
-	{
-		Material_SerializeEditorImpl(Material, Ar);
-	}
-
-	virtual void Material_PostLoadEditorPrePropagate(UMaterial& Material) override
-	{
-		Material_PostLoadEditorPrePropagateImpl(Material);
-	}
-
-	virtual void Material_PostLoadEditorPostPropagate(UMaterial& Material) override
-	{
-		Material_PostLoadEditorPostPropagateImpl(Material);
-	}
-
-	virtual void Material_PostLoadEditorPostCollections(UMaterial& Material) override
-	{
-		Material_PostLoadEditorPostCollectionsImpl(Material);
-	}
-
-	virtual void Material_UpdateCachedExpressionData(UMaterial& Material) override
-	{
-		Material_UpdateCachedExpressionDataImpl(Material);
 	}
 
 	virtual bool Material_CanEditChange(const UMaterial& Material, const FProperty* InProperty) override

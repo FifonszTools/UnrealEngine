@@ -3,6 +3,8 @@
 
 #include "Materials/IMaterialBuildEngineHost.h"
 
+#include "Materials/Material.h"
+#include "Materials/MaterialEditorOnlyData.h"
 #include "Materials/MaterialUpdateScope.h"
 
 #if WITH_EDITOR
@@ -37,6 +39,21 @@ public:
 	virtual void RecreateExpressionGraphNode(UMaterialExpression&) override {}
 	virtual void ForcePropertyWindowRebuild(UObject&) override {}
 	virtual bool IsMaterialCacheExpressionNonUVDerived(const UMaterialExpression&, uint64&) const override { return false; }
+	virtual void ReorderMaterialAttributeInputs(UMaterial&) override {}
+	virtual void ApplyLegacyPostLoadFixups(UMaterial&, bool, bool) override {}
+	virtual void ApplyPostPropagateFixups(UMaterial&) override {}
+	virtual bool FixFeatureLevelNodesForSM6(TConstArrayView<TObjectPtr<UMaterialExpression>>) override { return false; }
+
+	// Without the material attributes nodes, only the material's own refraction input can set refraction: an expression,
+	// or a constant other than the default of 1.
+	virtual bool IsRefractionPinPluggedIn(UMaterial& Material) override
+	{
+		const UMaterialEditorOnlyData* EditorOnly = Material.GetEditorOnlyData();
+		return EditorOnly && (EditorOnly->Refraction.Expression
+			|| (EditorOnly->Refraction.UseConstant && FMath::Abs(EditorOnly->Refraction.Constant - 1.0f) >= UE_KINDA_SMALL_NUMBER));
+	}
+
+	virtual void UpdateSubstratePropertyConnectedMask(UMaterialEditorOnlyData&, FMaterialCachedExpressionData&) override {}
 };
 
 // Constant-initialized, so a host installed during another module's static initialization is kept.

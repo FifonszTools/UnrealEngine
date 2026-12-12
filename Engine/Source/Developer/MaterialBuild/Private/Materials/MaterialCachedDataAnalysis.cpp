@@ -16,6 +16,8 @@
 #include "MaterialShared.h"
 #include "Materials/IMaterialBuildEngineHost.h"
 #include "Materials/IMaterialCachedExpressionAnalysis.h"
+#include "Materials/Material.h"
+#include "Materials/MaterialEditorBuildData.h"
 #include "Materials/MaterialExpression.h"
 #include "Materials/MaterialFunctionInterface.h"
 #include "Materials/MaterialGrassDataProvider.h"
@@ -649,6 +651,25 @@ void AnalyzeMaterialCachedExpressionData(FMaterialCachedExpressionData& CachedDa
 	Builder.UpdateForExpressions(Context, Expressions, EMaterialParameterAssociation::GlobalParameter, INDEX_NONE);
 
 	Builder.DoPostAnalyzeChecks();
+}
+
+void AnalyzeMaterialGraphCachedExpressionData(FMaterialCachedExpressionData& CachedData, UMaterial& Material, const FMaterialLayersFunctions* LayersOverrides)
+{
+	FMaterialBuildData& BuildData = Material.GetPartial<FMaterialBuildData>();
+	if (!Material.bUseMaterialAttributes)
+	{
+		for (int32 PropertyIndex = 0; PropertyIndex < MP_MAX; ++PropertyIndex)
+		{
+			const EMaterialProperty Property = (EMaterialProperty)PropertyIndex;
+			const FExpressionInput* Input = BuildData.GetExpressionInputForProperty(Property);
+			if (Input && Input->IsConnected())
+			{
+				CachedData.SetPropertyConnected(Property);
+			}
+		}
+	}
+
+	AnalyzeMaterialCachedExpressionData(CachedData, BuildData.GetExpressions(), LayersOverrides);
 }
 
 void ValidateMaterialCachedExpressionData(FMaterialCachedExpressionData& CachedData, const UMaterialInterface& Material)

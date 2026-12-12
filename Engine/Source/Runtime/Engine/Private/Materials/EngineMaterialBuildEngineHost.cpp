@@ -14,6 +14,7 @@
 #include "Materials/Material.h"
 #include "Materials/MaterialAggregate.h"
 #include "Materials/MaterialBuildData.h"
+#include "Materials/MaterialBuildEngineFixups.h"
 #include "Materials/MaterialEditorBridge.h"
 #include "Materials/MaterialExpression.h"
 #include "Materials/MaterialExpressionAbsorptionMediumMaterialOutput.h"
@@ -212,6 +213,36 @@ public:
 	virtual bool IsMaterialCacheExpressionNonUVDerived(const UMaterialExpression& Expression, uint64& UVChannelsUsedMask) const override
 	{
 		return MaterialCacheIsExpressionNonUVDerived(&Expression, UVChannelsUsedMask);
+	}
+
+	virtual void ReorderMaterialAttributeInputs(UMaterial& Material) override
+	{
+		FMaterialBuildEngineFixups::ReorderMaterialAttributeInputs(Material);
+	}
+
+	virtual void ApplyLegacyPostLoadFixups(UMaterial& Material, bool bNeedsDecalFix, bool bNeedsSamplerFixup) override
+	{
+		FMaterialBuildEngineFixups::ApplyLegacyPostLoadFixups(Material, bNeedsDecalFix, bNeedsSamplerFixup);
+	}
+
+	virtual void ApplyPostPropagateFixups(UMaterial& Material) override
+	{
+		FMaterialBuildEngineFixups::ApplyPostPropagateFixups(Material);
+	}
+
+	virtual bool FixFeatureLevelNodesForSM6(TConstArrayView<TObjectPtr<UMaterialExpression>> Expressions) override
+	{
+		return UE::MaterialBuild::FixFeatureLevelNodesForSM6(Expressions);
+	}
+
+	virtual bool IsRefractionPinPluggedIn(UMaterial& Material) override
+	{
+		return FMaterialBuildEngineFixups::IsRefractionPinPluggedIn(Material, Material.GetEditorOnlyData());
+	}
+
+	virtual void UpdateSubstratePropertyConnectedMask(UMaterialEditorOnlyData& EditorOnly, FMaterialCachedExpressionData& CachedExpressionData) override
+	{
+		FMaterialBuildEngineFixups::UpdateSubstratePropertyConnectedMask(&EditorOnly, &CachedExpressionData);
 	}
 };
 

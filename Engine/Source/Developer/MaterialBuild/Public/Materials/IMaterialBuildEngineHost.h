@@ -8,6 +8,7 @@
 #include "Misc/Optional.h"
 #include "RHIShaderPlatform.h"
 #include "UObject/NameTypes.h"
+#include "UObject/ObjectPtr.h"
 
 #if WITH_EDITOR
 
@@ -16,11 +17,13 @@
 class FMaterialUpdateContext;
 class UMaterial;
 class UMaterialAggregate;
+class UMaterialEditorOnlyData;
 class UMaterialExpression;
 class UMaterialInstance;
 class UMaterialInterface;
 class UObject;
 class UPackage;
+struct FMaterialCachedExpressionData;
 struct FMaterialParameterInfo;
 enum class EMaterialParameterType : uint8;
 namespace UE::Shader { struct FValue; }
@@ -112,6 +115,32 @@ public:
 	 * whether Expression reads vertex data other than UVs.
 	 */
 	virtual bool IsMaterialCacheExpressionNonUVDerived(const UMaterialExpression& Expression, uint64& UVChannelsUsedMask) const = 0;
+
+	/**
+	 * The load fixups below need expression classes that Engine has, and do nothing without it. Each runs at most once per
+	 * material load, and only for content whose version or Substrate setting needs it.
+	 */
+
+	/** Applies the reordering of material attribute pins since the version Material was saved with to its legacy and current inputs. */
+	virtual void ReorderMaterialAttributeInputs(UMaterial& Material) = 0;
+
+	/**
+	 * Applies the version fixups that come before the material proxy of Material is updated: the input and virtual texture
+	 * output conversions, the decal conversion when bNeedsDecalFix and the texture sampler type fixup when bNeedsSamplerFixup.
+	 */
+	virtual void ApplyLegacyPostLoadFixups(UMaterial& Material, bool bNeedsDecalFix, bool bNeedsSamplerFixup) = 0;
+
+	/** Applies the fixups that come after the cached expression data of Material is built: the Substrate conversion and the volumetric cloud usage. */
+	virtual void ApplyPostPropagateFixups(UMaterial& Material) = 0;
+
+	/** Connects the SM6 input of the feature level switches among Expressions that only connect SM5. Returns whether any changed. */
+	virtual bool FixFeatureLevelNodesForSM6(TConstArrayView<TObjectPtr<UMaterialExpression>> Expressions) = 0;
+
+	/** Whether the refraction input of Material is connected, also through the material attributes nodes that feed it. */
+	virtual bool IsRefractionPinPluggedIn(UMaterial& Material) = 0;
+
+	/** Sets which Substrate properties the graph in EditorOnly connects in CachedExpressionData. Called only with Substrate enabled. */
+	virtual void UpdateSubstratePropertyConnectedMask(UMaterialEditorOnlyData& EditorOnly, FMaterialCachedExpressionData& CachedExpressionData) = 0;
 };
 
 namespace UE::MaterialBuild

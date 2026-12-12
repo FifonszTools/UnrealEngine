@@ -95,6 +95,14 @@ public:
 	virtual void RecreateExpressionGraphNode(UMaterialExpression&) override { ++NumRecreatedNodes; }
 	virtual void ForcePropertyWindowRebuild(UObject&) override { ++NumPropertyWindowRebuilds; }
 	virtual bool IsMaterialCacheExpressionNonUVDerived(const UMaterialExpression&, uint64&) const override { return false; }
+	virtual void ReorderMaterialAttributeInputs(UMaterial&) override { LoadSteps.Add(TEXT("Reorder")); }
+	virtual void ApplyLegacyPostLoadFixups(UMaterial&, bool, bool) override { LoadSteps.Add(TEXT("Legacy")); }
+	virtual void ApplyPostPropagateFixups(UMaterial&) override { LoadSteps.Add(TEXT("PostPropagate")); }
+	virtual bool FixFeatureLevelNodesForSM6(TConstArrayView<TObjectPtr<UMaterialExpression>>) override { LoadSteps.Add(TEXT("SM6")); return false; }
+	virtual bool IsRefractionPinPluggedIn(UMaterial&) override { LoadSteps.Add(TEXT("Refraction")); return false; }
+	virtual void UpdateSubstratePropertyConnectedMask(UMaterialEditorOnlyData&, FMaterialCachedExpressionData&) override { LoadSteps.Add(TEXT("Substrate")); }
+
+	TArray<FString> LoadSteps;
 
 private:
 	uint64 FakeContextStorage = 0;
@@ -115,6 +123,17 @@ TEST_CASE("MaterialBuild::EngineHost::RoutesUpdatesAndServices", "[MaterialBuild
 	CHECK_FALSE(NoHost.HasMaterialOutputExpression(*Material, EMaterialOutputExpression::ThinTranslucent));
 	CHECK_FALSE(NoHost.HasMaterialOutputExpression(*Material, EMaterialOutputExpression::AbsorptionMedium));
 	NoHost.OnMaterialAggregateCycleCleared(*NewObject<UMaterialAggregate>(GetTransientPackage()), TEXT("Attribute"));
+
+	// Refraction is set by the material's own input only: an unplugged input, or the default constant of 1, sets none.
+	UMaterialEditorOnlyData* EditorOnly = Material->GetEditorOnlyData();
+	REQUIRE(EditorOnly);
+	CHECK_FALSE(NoHost.IsRefractionPinPluggedIn(*Material));
+	EditorOnly->Refraction.UseConstant = true;
+	EditorOnly->Refraction.Constant = 1.0f;
+	CHECK_FALSE(NoHost.IsRefractionPinPluggedIn(*Material));
+	EditorOnly->Refraction.Constant = 1.33f;
+	CHECK(NoHost.IsRefractionPinPluggedIn(*Material));
+	EditorOnly->Refraction.UseConstant = false;
 	{
 		FMaterialUpdateScope Scope;
 		CHECK(Scope.GetContext() == nullptr);

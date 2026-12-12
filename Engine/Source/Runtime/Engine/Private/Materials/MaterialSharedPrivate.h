@@ -37,14 +37,6 @@ void RecompileSpecialEngineMaterialsForLateTypes();
 /** Recompiles queued materials. Game thread, once per frame. Returns the number recompiled. */
 int32 ProcessLateShaderMaterialRecompiles();
 
-namespace UE::MaterialInterface::Private
-{
-
-/** Warn that a material or material function dropped expressions on load because their class could not be found. */
-void LogDroppedMaterialExpressions(const UObject* Owner, int32 NumDropped);
-
-} // namespace UE::MaterialInterface::Private
-
 namespace UE::MaterialTranslatorUtils
 {
 	// Fixup for SceneTexture and UserSceneTexture inputs to custom HLSL. See implementation for more info.

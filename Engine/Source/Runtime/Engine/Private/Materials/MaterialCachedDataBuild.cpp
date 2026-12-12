@@ -12,9 +12,6 @@
 #include "Materials/MaterialExpressionExternalCodeBase.h"
 
 #if WITH_EDITOR
-#include "MaterialExpressionIO.h"
-#include "Materials/Material.h"
-#include "Materials/MaterialBuildData.h"
 #include "Materials/MaterialCachedDataAnalysis.h"
 #include "Materials/MaterialExternalCodeRegistry.h"
 #endif
@@ -61,21 +58,7 @@ uint64 ComputeExternalCodeReferencesHash(const FMaterialCachedExpressionData& Ca
 
 void AnalyzeMaterialCachedExpressionDataImpl(FMaterialCachedExpressionData& CachedData, UMaterial& Material, const FMaterialLayersFunctions* LayersOverrides)
 {
-	FMaterialBuildData& BuildData = Material.GetPartial<FMaterialBuildData>();
-	if (!Material.bUseMaterialAttributes)
-	{
-		for (int32 PropertyIndex = 0; PropertyIndex < MP_MAX; ++PropertyIndex)
-		{
-			const EMaterialProperty Property = (EMaterialProperty)PropertyIndex;
-			const FExpressionInput* Input = BuildData.GetExpressionInputForProperty(Property);
-			if (Input && Input->IsConnected())
-			{
-				CachedData.SetPropertyConnected(Property);
-			}
-		}
-	}
-
-	UE::MaterialBuild::AnalyzeMaterialCachedExpressionData(CachedData, BuildData.GetExpressions(), LayersOverrides);
+	UE::MaterialBuild::AnalyzeMaterialGraphCachedExpressionData(CachedData, Material, LayersOverrides);
 }
 
 void ValidateMaterialCachedExpressionDataImpl(FMaterialCachedExpressionData& CachedData, const UMaterialInterface& Material)

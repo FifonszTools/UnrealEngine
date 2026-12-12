@@ -21,6 +21,7 @@
 #include "Materials/MaterialInstance.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInstanceSupport.h"
+#include "Materials/MaterialInterfaceEditorEvents.h"
 #include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialRenderProxy.h"
 #include "Materials/MaterialSharedInternal.h"
@@ -1730,7 +1731,7 @@ void UMaterial::GetMaterialInheritanceChain(FMaterialInheritanceChain& OutChain)
 #if WITH_EDITOR
 void UMaterial::UpdateCachedExpressionData()
 {
-	UE::Materials::GetMaterialBuildHost().Material_UpdateCachedExpressionData(*this);
+	GetPartial<FMaterialInterfaceEditorEvents>().UpdateCachedExpressionData();
 }
 #endif // WITH_EDITOR
 
@@ -2427,7 +2428,7 @@ void UMaterial::Serialize(FArchive& Ar)
 	}
 
 #if WITH_EDITOR
-	UE::Materials::GetMaterialBuildHost().Material_SerializeEditor(*this, Ar);
+	GetPartial<FMaterialInterfaceEditorEvents>().SerializeEditor(Ar);
 #endif // WITH_EDITOR
 
 	static_assert(MP_MAX == 35, "New material properties must have DoMaterialAttributeReorder called on them to ensure that any future reordering of property pins is correctly applied.");
@@ -2490,7 +2491,7 @@ void UMaterial::Serialize(FArchive& Ar)
 #endif
 
 #if WITH_EDITORONLY_DATA
-	UE::Materials::GetMaterialBuildHost().Material_SerializeEditorOnly(*this, Ar);
+	GetPartial<FMaterialInterfaceEditorEvents>().SerializeEditorOnly(Ar);
 #endif // WITH_EDITORONLY_DATA
 
 	if (Ar.IsLoading() && Ar.CustomVer(FUE5MainStreamObjectVersion::GUID) < FUE5MainStreamObjectVersion::MaterialTranslucencyPass)
@@ -2570,7 +2571,7 @@ void UMaterial::PostLoad()
 	NaniteOverrideMaterial.FixupLegacySoftReference(this);
 
 #if WITH_EDITORONLY_DATA
-	UE::Materials::GetMaterialBuildHost().Material_PostLoadEditorOnlyPre(*this);
+	GetPartial<FMaterialInterfaceEditorEvents>().PostLoadEditorOnlyPre();
 #endif // WITH_EDITORONLY_DATA
 
 	if (!IsDefaultMaterial())
@@ -2591,7 +2592,7 @@ void UMaterial::PostLoad()
 	}
 
 #if WITH_EDITORONLY_DATA
-	UE::Materials::GetMaterialBuildHost().Material_PostLoadEditorOnlyExpressions(*this);
+	GetPartial<FMaterialInterfaceEditorEvents>().PostLoadEditorOnlyExpressions();
 #endif // WITH_EDITORONLY_DATA
 
 	// Fixup for legacy materials which didn't recreate the lighting guid properly on duplication
@@ -2642,7 +2643,7 @@ void UMaterial::PostLoad()
 #endif
 
 #if WITH_EDITOR
-	UE::Materials::GetMaterialBuildHost().Material_PostLoadEditorPrePropagate(*this);
+	GetPartial<FMaterialInterfaceEditorEvents>().PostLoadEditorPrePropagate();
 #else
 	if (!StateId.IsValid())
 	{
@@ -2656,7 +2657,7 @@ void UMaterial::PostLoad()
 	PropagateDataToMaterialProxy();
 
 #if WITH_EDITOR
-	UE::Materials::GetMaterialBuildHost().Material_PostLoadEditorPostPropagate(*this);
+	GetPartial<FMaterialInterfaceEditorEvents>().PostLoadEditorPostPropagate();
 #endif // WITH_EDITOR
 
 	checkf(CachedExpressionData, TEXT("Missing cached expression data for material, should have been either serialized or created during PostLoad"));
@@ -2670,7 +2671,7 @@ void UMaterial::PostLoad()
 	}
 
 #if WITH_EDITOR
-	UE::Materials::GetMaterialBuildHost().Material_PostLoadEditorPostCollections(*this);
+	GetPartial<FMaterialInterfaceEditorEvents>().PostLoadEditorPostCollections();
 #endif // WITH_EDITOR
 
 	STAT(double MaterialLoadTime = 0);
@@ -3826,7 +3827,7 @@ void UMaterial::GetLightingGuidChain(bool bIncludeTextures, TArray<FGuid>& OutGu
 	if (bIncludeTextures)
 	{
 		FinishPendingShaderMaps();
-		UE::Materials::GetMaterialBuildHost().Material_AppendReferencedTextureGuids(*this, OutGuids);
+		GetPartial<FMaterialInterfaceEditorEvents>().AppendReferencedTextureGuids(OutGuids);
 	}
 
 	OutGuids.Add(StateId);

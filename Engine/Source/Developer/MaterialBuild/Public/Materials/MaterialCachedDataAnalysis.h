@@ -10,6 +10,7 @@
 
 #define UE_API MATERIALBUILD_API
 
+class UMaterial;
 class UMaterialExpression;
 class UMaterialInterface;
 struct FMaterialCachedExpressionData;
@@ -23,6 +24,9 @@ namespace UE::MaterialBuild
 	 * sets which material properties are connected first.
 	 */
 	UE_API void AnalyzeMaterialCachedExpressionData(FMaterialCachedExpressionData& CachedData, TConstArrayView<TObjectPtr<UMaterialExpression>> Expressions, const FMaterialLayersFunctions* LayersOverrides);
+
+	/** Fills CachedData from Material's graph: the connected material properties, then the analysis of its expressions above. */
+	UE_API void AnalyzeMaterialGraphCachedExpressionData(FMaterialCachedExpressionData& CachedData, UMaterial& Material, const FMaterialLayersFunctions* LayersOverrides);
 
 	/** Checks the consistency of CachedData, and drops the include file paths that name no shader source file. Material names the material in warnings. */
 	UE_API void ValidateMaterialCachedExpressionData(FMaterialCachedExpressionData& CachedData, const UMaterialInterface& Material);

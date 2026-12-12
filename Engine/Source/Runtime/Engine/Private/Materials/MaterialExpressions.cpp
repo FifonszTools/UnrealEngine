@@ -11638,7 +11638,7 @@ void UE::Materials::Private::MaterialFunction_PostLoadEditorOnlyImpl(UMaterialFu
 
 		if (!BuildData.bAllExpressionsLoadedCorrectly)
 		{
-			UE::MaterialInterface::Private::LogDroppedMaterialExpressions(&Function, NumDropped);
+			UE::MaterialBuild::LogDroppedMaterialExpressions(&Function, NumDropped);
 
 			// Dirty this function by deterministically changing its StateId.
 			static constexpr FGuid NotAllExpressionsLoadedCorrectlyToken(TEXT("6B9D300E-ED9D-4E4A-A141-05DE059B5704"));

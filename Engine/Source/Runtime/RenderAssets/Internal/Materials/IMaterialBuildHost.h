@@ -122,11 +122,7 @@ public:
 	virtual FGuid GetMaterialInterfaceLightingGuid(const UMaterialInterface& Material) = 0;
 	virtual void SetMaterialInterfaceLightingGuid(UMaterialInterface& Material, const FGuid& Guid) = 0;
 
-	virtual void Material_SerializeEditorOnly(UMaterial& Material, FArchive& Ar) = 0;
-	virtual void Material_PostLoadEditorOnlyPre(UMaterial& Material) = 0;
-	virtual void Material_PostLoadEditorOnlyExpressions(UMaterial& Material) = 0;
 	virtual bool Material_UpdateLightmassTextureTracking(UMaterial& Material) = 0;
-	virtual void Material_AppendReferencedTextureGuids(const UMaterial& Material, TArray<FGuid>& OutGuids) = 0;
 	virtual bool Material_IterateDependentFunctions(const UMaterial& Material, TFunctionRef<bool(UMaterialFunctionInterface*)> Predicate) = 0;
 	virtual void Material_AddBuildDataReferencedObjects(UMaterial& Material, FReferenceCollector& Collector) = 0;
 	virtual bool Material_IsFrontMaterialConnected(const UMaterial& Material, bool bCheckRefractionMismatch) = 0;
@@ -334,11 +330,6 @@ public:
 	virtual bool MaterialInterface_IsTextureReferencedByProperty(UMaterialInterface& Material, EMaterialProperty InProperty, const UTexture* InTexture) = 0;
 	virtual void MaterialFunctionInterface_ForceRecompileForRendering(UMaterialFunctionInterface& Function, FMaterialUpdateContext& UpdateContext, UMaterial* InPreviewMaterial) = 0;
 
-	virtual void Material_SerializeEditor(UMaterial& Material, FArchive& Ar) = 0;
-	virtual void Material_PostLoadEditorPrePropagate(UMaterial& Material) = 0;
-	virtual void Material_PostLoadEditorPostPropagate(UMaterial& Material) = 0;
-	virtual void Material_PostLoadEditorPostCollections(UMaterial& Material) = 0;
-	virtual void Material_UpdateCachedExpressionData(UMaterial& Material) = 0;
 	virtual bool Material_CanEditChange(const UMaterial& Material, const FProperty* InProperty) = 0;
 	virtual void Material_PostEditChangeProperty(UMaterial& Material, FPropertyChangedEvent& PropertyChangedEvent) = 0;
 	virtual bool Material_GetGroupSortPriority(const UMaterial& Material, const FString& InGroupName, int32& OutSortPriority) = 0;

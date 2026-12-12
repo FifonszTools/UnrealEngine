@@ -218,6 +218,42 @@ TEST_CASE("RenderCooker::MaterialCook::A material goes from graph to cooked pack
 		CHECK_FALSE(CachedData.bHasMaterialCacheOutput);
 		CHECK_FALSE(CachedData.bMaterialCacheHasNonUVDerivedExpression);
 	}
+
+	SECTION("A material loads and builds its cached expression data without Engine")
+	{
+		// A parameter wired into base color. The load runs MaterialBuild's editor events, which rebuild the cached
+		// expression data from the loaded graph.
+		UMaterialExpressionCookTestParameter* Brightness = NewObject<UMaterialExpressionCookTestParameter>(Material, TEXT("Brightness"));
+		Brightness->ParameterName = TEXT("Brightness");
+		Brightness->DefaultValue = 3.0f;
+		Brightness->Material = Material;
+		UMaterialEditorOnlyData* EditorOnlyData = Material->GetEditorOnlyData();
+		REQUIRE(EditorOnlyData);
+		EditorOnlyData->ExpressionCollection.Expressions = { Brightness };
+		EditorOnlyData->BaseColor.Connect(0, Brightness);
+
+		UMaterial* Loaded = Fixture.SaveAndReload<UMaterial>(*Package, TEXT("M_Test"));
+		REQUIRE(Loaded);
+		UMaterialExpressionCookTestParameter* LoadedBrightness = FindObject<UMaterialExpressionCookTestParameter>(Loaded, TEXT("Brightness"));
+		REQUIRE(LoadedBrightness);
+		CHECK(LoadedBrightness->Material == Loaded);
+		const UMaterialEditorOnlyData* LoadedEditorOnlyData = Loaded->GetEditorOnlyData();
+		REQUIRE(LoadedEditorOnlyData);
+		CHECK(LoadedEditorOnlyData->BaseColor.Expression == LoadedBrightness);
+
+		const FMaterialCachedExpressionData& CachedData = Loaded->GetCachedExpressionData();
+		REQUIRE(CachedData.EditorOnlyData);
+		CHECK(LoadedEditorOnlyData->CachedExpressionData == CachedData.EditorOnlyData);
+		CHECK(CachedData.IsPropertyConnected(MP_BaseColor));
+		CHECK_FALSE(CachedData.IsPropertyConnected(MP_Normal));
+		const FMaterialCachedParameterEntry& Scalars = CachedData.GetParameterTypeEntry(EMaterialParameterType::Scalar);
+		REQUIRE(Scalars.ParameterInfoSet.Num() == 1);
+		const int32 BrightnessIndex = Scalars.ParameterInfoSet.FindId(FMaterialParameterInfo(TEXT("Brightness"))).AsInteger();
+		REQUIRE(BrightnessIndex != INDEX_NONE);
+		CHECK(CachedData.ScalarValues[BrightnessIndex] == 3.0f);
+		// The graph samples no texture.
+		CHECK(CachedData.EditorOnlyData->EditorReferencedDefaultTextures.IsEmpty());
+	}
 }
 
 } // namespace UE::Cook::Tests
