@@ -1623,7 +1623,7 @@ int32 UMaterialExpressionRuntimeVirtualTextureSample::Compile(class FMaterialCom
 	int32 Uniforms[ERuntimeVirtualTextureShaderUniform_Count];
 	for (int32 UniformIndex = 0; UniformIndex < ERuntimeVirtualTextureShaderUniform_Count; ++UniformIndex)
 	{
-		const UE::Shader::EValueType Type = URuntimeVirtualTexture::GetUniformParameterType(UniformIndex);
+		const UE::Shader::EValueType Type = MaterialExpressionUtils::GetRuntimeVirtualTextureUniformType(UniformIndex);
 		if (bIsParameter)
 		{
 			Uniforms[UniformIndex] = Compiler->VirtualTextureUniform(GetParameterName(), TextureReferenceIndex[0], UniformIndex, Type);

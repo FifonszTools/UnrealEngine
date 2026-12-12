@@ -39,11 +39,6 @@ struct FNullMaterialShaderMapAsyncLoadContext final : FMaterialShaderMapAsyncLoa
 // Safe no-op hosts for processes running without Engine / shader compilation / cooking.
 static struct FDefaultMaterialHost final : IMaterialHost
 {
-	virtual FVector4 GetRuntimeVirtualTextureUniformParameter(const URuntimeVirtualTexture&, int32) override { return FVector4::Zero(); }
-	virtual IAllocatedVirtualTexture* GetAllocatedVirtualTexture(const URuntimeVirtualTexture&) override { return nullptr; }
-	virtual bool IsRuntimeVirtualTextureLayerSRGB(const URuntimeVirtualTexture&, int32) override { return false; }
-	virtual FVirtualTextureProducerHandle GetRuntimeVirtualTextureProducerHandle(const URuntimeVirtualTexture&) override { return FVirtualTextureProducerHandle(); }
-
 	virtual void GetVirtualTexture2DLayout(const FVirtualTexture2DResource&, FVirtualTextureProducerHandle& OutProducer, uint32& OutTileSize, uint32& OutBorderSize, bool& OutSRGB, FRHISamplerState*& OutSampler) override
 	{
 		OutProducer = FVirtualTextureProducerHandle();
@@ -53,7 +48,6 @@ static struct FDefaultMaterialHost final : IMaterialHost
 		OutSampler = nullptr;
 	}
 
-	virtual URuntimeVirtualTexture* CastToRuntimeVirtualTexture(UObject*) override { return nullptr; }
 	virtual UFont* CastToFont(UObject*) override { return nullptr; }
 #if WITH_EDITORONLY_DATA
 	virtual TSoftObjectPtr<UCurveLinearColor> ToCurveLinearColorSoftPtr(const TSoftObjectPtr<UObject>& SoftPtr) override { return TSoftObjectPtr<UCurveLinearColor>(SoftPtr.ToSoftObjectPath()); }
@@ -63,7 +57,6 @@ static struct FDefaultMaterialHost final : IMaterialHost
 #endif
 
 	virtual UTexture* GetFontPageTexture(const UFont&, int32) override { return nullptr; }
-	virtual UObject* AsUObject(URuntimeVirtualTexture*) override { return nullptr; }
 
 	virtual FUintVector4 GetMaterialCacheTagUniformData(const FGuid&) override { return FUintVector4(ForceInitToZero); }
 	virtual FMaterialCacheTagBindingView GetMaterialCacheTagBindingData(const FGuid&) override { return FMaterialCacheTagBindingView(); }

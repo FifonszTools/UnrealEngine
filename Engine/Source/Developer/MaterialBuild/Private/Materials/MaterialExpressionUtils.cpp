@@ -9,6 +9,7 @@
 #include "MaterialShared.h"
 #include "RenderAssetsLogs.h"
 #include "RenderUtils.h"
+#include "Shader/ShaderTypes.h"
 #include "Textures/TextureSamplerType.h"
 #include "UObject/Class.h"
 #include "VT/RuntimeVirtualTextureEnum.h"
@@ -240,6 +241,22 @@ bool GetRuntimeVirtualTextureUnpackProperties(ERuntimeVirtualTextureMaterialType
 			return false;
 	}
 	return true;
+}
+
+UE::Shader::EValueType GetRuntimeVirtualTextureUniformType(int32 UniformIndex)
+{
+	switch (UniformIndex)
+	{
+	case ERuntimeVirtualTextureShaderUniform_WorldToUVTransform0: return UE::Shader::EValueType::Double3;
+	case ERuntimeVirtualTextureShaderUniform_WorldToUVTransform1: return UE::Shader::EValueType::Float3;
+	case ERuntimeVirtualTextureShaderUniform_WorldToUVTransform2: return UE::Shader::EValueType::Float3;
+	case ERuntimeVirtualTextureShaderUniform_WorldHeightUnpack: return UE::Shader::EValueType::Float2;
+	default:
+		break;
+	}
+
+	check(0);
+	return UE::Shader::EValueType::Float4;
 }
 
 } // MaterialExpressionUtils

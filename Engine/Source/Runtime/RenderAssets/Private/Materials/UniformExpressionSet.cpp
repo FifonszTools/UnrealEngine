@@ -29,6 +29,7 @@
 #include "SparseVolumeTexture/SparseVolumeTexture.h"
 #include "Textures/TextureResource.h"
 #include "VirtualTexturing.h"
+#include "VT/RuntimeVirtualTexture.h"
 
 template<typename TextureType>
 static TextureType* GetIndexedTexture(const FMaterial& Material, int32 TextureIndex)
@@ -159,7 +160,7 @@ void FMaterialRenderContext::GetTextureParameterValue(const FHashedMaterialParam
 {
 	if (ParameterInfo.Name.IsNone() || !MaterialRenderProxy || !MaterialRenderProxy->GetTextureValue(ParameterInfo, &OutValue, *this))
 	{
-		OutValue = UE::Materials::GetMaterialHost().CastToRuntimeVirtualTexture(Material.GetMatDefaultTextureAtIdx(TextureIndex));
+		OutValue = Cast<URuntimeVirtualTexture>(Material.GetMatDefaultTextureAtIdx(TextureIndex));
 	}
 }
 
@@ -1748,7 +1749,7 @@ void FUniformExpressionSet::FillUniformBuffer(const FMaterialRenderContext& Mate
 				GetTextureValue(ExpressionIndex, MaterialRenderContext, MaterialRenderContext.Material, Texture);
 				if (Texture != nullptr)
 				{
-					IAllocatedVirtualTexture const* AllocatedVT = UE::Materials::GetMaterialHost().GetAllocatedVirtualTexture(*Texture);
+					IAllocatedVirtualTexture const* AllocatedVT = Texture->GetAllocatedVirtualTexture();
 					if (AllocatedVT)
 					{
 						AllocatedVT->GetPackedUniform(VTPackedUniform, Parameter.VirtualTextureLayerIndex);
@@ -2415,12 +2416,11 @@ void FUniformExpressionSet::FillUniformBuffer(const FMaterialRenderContext& Mate
 				GetTextureValue(ExpressionIndex, MaterialRenderContext, MaterialRenderContext.Material, Texture);
 				if (Texture != nullptr)
 				{
-					UE::Materials::IMaterialHost& MaterialHost = UE::Materials::GetMaterialHost();
-					IAllocatedVirtualTexture const* AllocatedVT = MaterialHost.GetAllocatedVirtualTexture(*Texture);
+					IAllocatedVirtualTexture const* AllocatedVT = Texture->GetAllocatedVirtualTexture();
 					if (AllocatedVT != nullptr)
 					{
 						const int32 LayerIndex = Parameter.VirtualTextureLayerIndex;
-						FRHIShaderResourceView* PhysicalViewRHI = AllocatedVT->GetPhysicalTextureSRV(LayerIndex, MaterialHost.IsRuntimeVirtualTextureLayerSRGB(*Texture, LayerIndex));
+						FRHIShaderResourceView* PhysicalViewRHI = AllocatedVT->GetPhysicalTextureSRV(LayerIndex, Texture->IsLayerSRGB(LayerIndex));
 						if (PhysicalViewRHI != nullptr)
 						{
 							*ResourceTablePhysicalTexturePtr = PhysicalViewRHI;

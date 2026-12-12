@@ -3090,7 +3090,7 @@ MIR::FValueRef MaterialTranslation::EmitRuntimeVirtualTextureSample(FMaterialEmi
 	MIR::FValueRef Uniforms[ERuntimeVirtualTextureShaderUniform_Count];
 	for (int32 UniformIndex = 0; UniformIndex < ERuntimeVirtualTextureShaderUniform_Count; ++UniformIndex)
 	{
-		const UE::Shader::EValueType UniformType = URuntimeVirtualTexture::GetUniformParameterType(UniformIndex);
+		const UE::Shader::EValueType UniformType = MaterialExpressionUtils::GetRuntimeVirtualTextureUniformType(UniformIndex);
 		Uniforms[UniformIndex] = Em.TextureValueUniform(MIR::FType::FromShaderType(UniformType), EMaterialUniformSourceKind::RuntimeVirtualTextureUniform, MaterialTranslation::GetTextureUniformValue(TextureObjects[0]), UniformIndex);
 	}
 

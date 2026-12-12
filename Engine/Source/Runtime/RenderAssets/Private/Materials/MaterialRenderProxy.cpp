@@ -22,6 +22,7 @@
 #include "Shader/ShaderTypes.h"
 #include "Textures/TextureResource.h"
 #include "VirtualTexturing.h"
+#include "VT/RuntimeVirtualTexture.h"
 
 int32 GDeferUniformExpressionCaching = 1;
 FAutoConsoleVariableRef CVarDeferUniformExpressionCaching(
@@ -402,11 +403,11 @@ IAllocatedVirtualTexture* FMaterialRenderProxy::GetPreallocatedVTStack(const FMa
 
 	if (!bMarkedTransient)
 	{
-		UE::Materials::GetMaterialHost().AddVirtualTextureProducerDestroyedCallback(UE::Materials::GetMaterialHost().GetRuntimeVirtualTextureProducerHandle(*Texture), &OnVirtualTextureDestroyedCB, const_cast<FMaterialRenderProxy*>(this));
+		UE::Materials::GetMaterialHost().AddVirtualTextureProducerDestroyedCallback(Texture->GetProducerHandle(), &OnVirtualTextureDestroyedCB, const_cast<FMaterialRenderProxy*>(this));
 		bHasVirtualTextureCallbacks = true;
 	}
 
-	return UE::Materials::GetMaterialHost().GetAllocatedVirtualTexture(*Texture);
+	return Texture->GetAllocatedVirtualTexture();
 }
 
 IAllocatedVirtualTexture* FMaterialRenderProxy::AllocateVTStack(FRHICommandListBase& RHICmdList, const FMaterialRenderContext& Context, const FMaterialUniformView& Uniforms, const FMaterialVirtualTextureStack& VTStack) const

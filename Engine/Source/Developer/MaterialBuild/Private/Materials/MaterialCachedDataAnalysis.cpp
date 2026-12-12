@@ -16,7 +16,6 @@
 #include "MaterialShared.h"
 #include "Materials/IMaterialBuildEngineHost.h"
 #include "Materials/IMaterialCachedExpressionAnalysis.h"
-#include "Materials/IMaterialHost.h"
 #include "Materials/MaterialExpression.h"
 #include "Materials/MaterialFunctionInterface.h"
 #include "Materials/MaterialGrassDataProvider.h"
@@ -26,6 +25,7 @@
 #include "RenderAssetsLogs.h"
 #include "ShaderCompilerCore.h"
 #include "SparseVolumeTexture/SparseVolumeTexture.h"
+#include "VT/RuntimeVirtualTexture.h"
 
 namespace UE::MaterialBuild
 {
@@ -38,12 +38,6 @@ FAutoConsoleVariableRef CVarPedanticErrorChecksEnabled(
 	TEXT("r.Material.PedanticErrorChecksEnabled"),
 	GPedanticErrorChecksEnabled,
 	TEXT("Enables material compilation pedantic error checking"));
-
-// Runtime virtual textures are Engine's; without Engine no material references one.
-UObject* AsUObject(URuntimeVirtualTexture* Texture)
-{
-	return Texture ? UE::Materials::GetMaterialHost().AsUObject(Texture) : nullptr;
-}
 
 bool TryAddParameter(
 	FMaterialCachedExpressionData& CachedData,
@@ -221,7 +215,7 @@ struct FMaterialCachedExpressionDataBuilder
 			return FString::Printf(TEXT("%s(%i)"), *TSoftObjectPtr<UFont>(ParameterMeta.Value.Font.Value).ToString(), ParameterMeta.Value.Font.Page);
 
 		case EMaterialParameterType::RuntimeVirtualTexture:
-			return TSoftObjectPtr<UObject>(AsUObject(ParameterMeta.Value.RuntimeVirtualTexture)).ToString();
+			return TSoftObjectPtr<URuntimeVirtualTexture>(ParameterMeta.Value.RuntimeVirtualTexture).ToString();
 
 		case EMaterialParameterType::SparseVolumeTexture:
 			return TSoftObjectPtr<USparseVolumeTexture>(ParameterMeta.Value.SparseVolumeTexture).ToString();
@@ -277,7 +271,7 @@ struct FMaterialCachedExpressionDataBuilder
 			return Data.FontValues[InExistingParamIdx] == TSoftObjectPtr<UObject>(DuplicateParameterMeta.Value.Font.Value) && Data.FontPageValues[InExistingParamIdx] == DuplicateParameterMeta.Value.Font.Page;
 
 		case EMaterialParameterType::RuntimeVirtualTexture:
-			return Data.RuntimeVirtualTextureValues[InExistingParamIdx] == TSoftObjectPtr<UObject>(AsUObject(DuplicateParameterMeta.Value.RuntimeVirtualTexture));
+			return Data.RuntimeVirtualTextureValues[InExistingParamIdx] == TSoftObjectPtr<URuntimeVirtualTexture>(DuplicateParameterMeta.Value.RuntimeVirtualTexture);
 
 		case EMaterialParameterType::SparseVolumeTexture:
 			return Data.SparseVolumeTextureValues[InExistingParamIdx] == TSoftObjectPtr<USparseVolumeTexture>(DuplicateParameterMeta.Value.SparseVolumeTexture);
@@ -358,8 +352,8 @@ struct FMaterialCachedExpressionDataBuilder
 			break;
 
 		case EMaterialParameterType::RuntimeVirtualTexture:
-			OutReferencedTexture = AsUObject(ParameterMeta.Value.RuntimeVirtualTexture);
-			Data.RuntimeVirtualTextureValues.Insert(OutReferencedTexture, Index);
+			Data.RuntimeVirtualTextureValues.Insert(ParameterMeta.Value.RuntimeVirtualTexture, Index);
+			OutReferencedTexture = ParameterMeta.Value.RuntimeVirtualTexture;
 			break;
 
 		case EMaterialParameterType::SparseVolumeTexture:

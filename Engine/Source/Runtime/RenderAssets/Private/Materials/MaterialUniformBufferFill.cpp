@@ -21,6 +21,7 @@
 #include "SparseVolumeTexture/SparseVolumeTexture.h"
 #include "Textures/TextureResource.h"
 #include "VirtualTexturing.h"
+#include "VT/RuntimeVirtualTexture.h"
 
 namespace
 {
@@ -159,7 +160,7 @@ void FMaterialUniformBufferWriter::WriteRuntimeVirtualTextureUniform(uint32 Offs
 	check(NumComponents <= 4);
 	if (Texture)
 	{
-		const FVector4 Value = UE::Materials::GetMaterialHost().GetRuntimeVirtualTextureUniformParameter(*Texture, VectorIndex);
+		const FVector4 Value = Texture->GetUniformParameter(VectorIndex);
 		for (int32 Index = 0; Index < NumComponents; ++Index)
 		{
 			if (bDouble)
@@ -302,7 +303,7 @@ void FMaterialUniformBufferWriter::WriteVirtualTexture(uint32 Offset, const IAll
 	FRHIResource* PhysicalRHI = GBlackTextureWithSRV->ShaderResourceViewRHI;
 	FRHIResource* SamplerRHI = TStaticSamplerState<SF_Bilinear, AM_Clamp, AM_Clamp, AM_Clamp, 0, 8>::GetRHI();
 
-	if (FRHIShaderResourceView* PhysicalView = AllocatedVT && Texture ? AllocatedVT->GetPhysicalTextureSRV(LayerIndex, UE::Materials::GetMaterialHost().IsRuntimeVirtualTextureLayerSRGB(*Texture, LayerIndex)) : nullptr)
+	if (FRHIShaderResourceView* PhysicalView = AllocatedVT && Texture ? AllocatedVT->GetPhysicalTextureSRV(LayerIndex, Texture->IsLayerSRGB(LayerIndex)) : nullptr)
 	{
 		static const auto CVarVTAnisotropic = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.VT.AnisotropicFiltering"));
 		static const auto CVarVTMaxAnisotropic = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.VT.MaxAnisotropy"));
@@ -494,7 +495,7 @@ FVirtualTextureBinding ResolveVirtualTexture(const FMaterialRenderContext& Conte
 	Context.GetTextureParameterValue(Parameter.ParameterInfo, Parameter.TextureIndex, Binding.RuntimeTexture);
 	if (Binding.RuntimeTexture)
 	{
-		Binding.AllocatedVT = UE::Materials::GetMaterialHost().GetAllocatedVirtualTexture(*Binding.RuntimeTexture);
+		Binding.AllocatedVT = Binding.RuntimeTexture->GetAllocatedVirtualTexture();
 		Binding.LayerIndex = Parameter.VirtualTextureLayerIndex;
 	}
 	return Binding;

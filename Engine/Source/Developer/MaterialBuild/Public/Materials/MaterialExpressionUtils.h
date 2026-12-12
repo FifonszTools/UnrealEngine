@@ -21,6 +21,7 @@ enum class ERuntimeVirtualTextureMaterialType : uint8;
 class ITargetPlatform;
 class UFont;
 class UTexture;
+namespace UE::Shader { enum class EValueType : uint8; }
 
 // How a translator unpacks a runtime virtual texture sample into an output value.
 enum class EVirtualTextureUnpackType
@@ -82,6 +83,13 @@ UE_API TTuple<bool, UTexture*, EMaterialSamplerType, FString> GetFontPageTexture
  * when bIsVirtualTextureValid is false. Returns false for an invalid output index.
  */
 UE_API bool GetRuntimeVirtualTextureUnpackProperties(ERuntimeVirtualTextureMaterialType MaterialType, int32 OutputIndex, bool bIsVirtualTextureValid, FRuntimeVirtualTextureUnpackProperties& OutProperties);
+
+/**
+ * Returns the shader type a translator declares for runtime virtual texture uniform UniformIndex, an
+ * ERuntimeVirtualTextureShaderUniform. URuntimeVirtualTexture::GetUniformParameter fills that uniform at runtime, so the two
+ * must agree on which components each uniform uses.
+ */
+UE_API UE::Shader::EValueType GetRuntimeVirtualTextureUniformType(int32 UniformIndex);
 
 } // MaterialExpressionUtils
 

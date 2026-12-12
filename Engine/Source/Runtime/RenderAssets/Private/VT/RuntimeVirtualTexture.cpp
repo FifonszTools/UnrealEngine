@@ -8,7 +8,6 @@
 #include "Engine/TextureLODSettings.h"
 #include "RenderingAvailable.h"
 #include "RenderUtils.h"
-#include "Shader/ShaderTypes.h"
 #include "ShaderPlatformCachedIniValue.h"
 #include "UObject/AssetRegistryTagsContext.h"
 #include "UObject/UnrealType.h"
@@ -460,22 +459,6 @@ FVector4 URuntimeVirtualTexture::GetUniformParameter(int32 Index) const
 	
 	check(0);
 	return FVector4(ForceInitToZero);
-}
-
-UE::Shader::EValueType URuntimeVirtualTexture::GetUniformParameterType(int32 Index)
-{
-	switch (Index)
-	{
-	case ERuntimeVirtualTextureShaderUniform_WorldToUVTransform0: return UE::Shader::EValueType::Double3;
-	case ERuntimeVirtualTextureShaderUniform_WorldToUVTransform1: return UE::Shader::EValueType::Float3;
-	case ERuntimeVirtualTextureShaderUniform_WorldToUVTransform2: return UE::Shader::EValueType::Float3;
-	case ERuntimeVirtualTextureShaderUniform_WorldHeightUnpack: return UE::Shader::EValueType::Float2;
-	default:
-		break;
-	}
-
-	check(0);
-	return UE::Shader::EValueType::Float4;
 }
 
 EVTProducerPriority URuntimeVirtualTexture::GetPriority() const

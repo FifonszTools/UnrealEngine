@@ -43,7 +43,6 @@ class UMaterialInstance;
 class UMaterialInstanceDynamic;
 class UMaterialInterface;
 class UObject;
-class URuntimeVirtualTexture;
 class UTexture;
 class UWorld;
 
@@ -83,15 +82,9 @@ struct FMaterialCacheTagBindingView
 class IMaterialHost
 {
 public:
-	// 1. Engine-owned Render Assets (RVT, SVT, VT2D, TextureCollection, MPC, MaterialCache)
-	virtual FVector4 GetRuntimeVirtualTextureUniformParameter(const URuntimeVirtualTexture& Texture, int32 Index) = 0;
-	virtual IAllocatedVirtualTexture* GetAllocatedVirtualTexture(const URuntimeVirtualTexture& Texture) = 0;
-	virtual bool IsRuntimeVirtualTextureLayerSRGB(const URuntimeVirtualTexture& Texture, int32 LayerIndex) = 0;
-	virtual FVirtualTextureProducerHandle GetRuntimeVirtualTextureProducerHandle(const URuntimeVirtualTexture& Texture) = 0;
-
+	// 1. Engine-owned Render Assets (SVT, VT2D, TextureCollection, MPC, MaterialCache)
 	virtual void GetVirtualTexture2DLayout(const FVirtualTexture2DResource& Resource, FVirtualTextureProducerHandle& OutProducer, uint32& OutTileSize, uint32& OutBorderSize, bool& OutSRGB, FRHISamplerState*& OutSampler) = 0;
 
-	virtual URuntimeVirtualTexture* CastToRuntimeVirtualTexture(UObject* Object) = 0;
 	virtual UFont* CastToFont(UObject* Object) = 0;
 #if WITH_EDITORONLY_DATA
 	virtual TSoftObjectPtr<UCurveLinearColor> ToCurveLinearColorSoftPtr(const TSoftObjectPtr<UObject>& SoftPtr) = 0;
@@ -101,7 +94,6 @@ public:
 #endif
 
 	virtual UTexture* GetFontPageTexture(const UFont& Font, int32 Page) = 0;
-	virtual UObject* AsUObject(URuntimeVirtualTexture* Texture) = 0;
 
 	virtual FUintVector4 GetMaterialCacheTagUniformData(const FGuid& TagGuid) = 0;
 	virtual FMaterialCacheTagBindingView GetMaterialCacheTagBindingData(const FGuid& TagGuid) = 0;

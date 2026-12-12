@@ -67,7 +67,6 @@
 #include "TextureResource.h"
 #include "UnrealEngine.h"
 #include "UObject/UObjectIterator.h"
-#include "VT/RuntimeVirtualTexture.h"
 
 #if WITH_ODSC
 #include "ODSC/ODSCManager.h"
@@ -253,26 +252,6 @@ static struct FEngineMaterialHost final : IMaterialHost
 		SetMaterialHost(this);
 	}
 
-	virtual FVector4 GetRuntimeVirtualTextureUniformParameter(const URuntimeVirtualTexture& Texture, int32 Index) override
-	{
-		return Texture.GetUniformParameter(Index);
-	}
-
-	virtual IAllocatedVirtualTexture* GetAllocatedVirtualTexture(const URuntimeVirtualTexture& Texture) override
-	{
-		return Texture.GetAllocatedVirtualTexture();
-	}
-
-	virtual bool IsRuntimeVirtualTextureLayerSRGB(const URuntimeVirtualTexture& Texture, int32 LayerIndex) override
-	{
-		return Texture.IsLayerSRGB(LayerIndex);
-	}
-
-	virtual FVirtualTextureProducerHandle GetRuntimeVirtualTextureProducerHandle(const URuntimeVirtualTexture& Texture) override
-	{
-		return Texture.GetProducerHandle();
-	}
-
 	virtual void GetVirtualTexture2DLayout(const FVirtualTexture2DResource& Resource, FVirtualTextureProducerHandle& OutProducer, uint32& OutTileSize, uint32& OutBorderSize, bool& OutSRGB, FRHISamplerState*& OutSampler) override
 	{
 		OutProducer = Resource.GetProducerHandle();
@@ -280,11 +259,6 @@ static struct FEngineMaterialHost final : IMaterialHost
 		OutBorderSize = Resource.GetBorderSize();
 		OutSRGB = Resource.bSRGB;
 		OutSampler = Resource.SamplerStateRHI;
-	}
-
-	virtual URuntimeVirtualTexture* CastToRuntimeVirtualTexture(UObject* Object) override
-	{
-		return Cast<URuntimeVirtualTexture>(Object);
 	}
 
 	virtual UFont* CastToFont(UObject* Object) override
@@ -319,11 +293,6 @@ static struct FEngineMaterialHost final : IMaterialHost
 	virtual UTexture* GetFontPageTexture(const UFont& Font, int32 Page) override
 	{
 		return Font.Textures.IsValidIndex(Page) ? Font.Textures[Page].Get() : nullptr;
-	}
-
-	virtual UObject* AsUObject(URuntimeVirtualTexture* Texture) override
-	{
-		return Texture;
 	}
 
 	virtual FUintVector4 GetMaterialCacheTagUniformData(const FGuid& TagGuid) override

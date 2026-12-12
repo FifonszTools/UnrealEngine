@@ -14,6 +14,7 @@
 #include "Materials/MaterialParameterCollection.h"
 #include "SparseVolumeTexture/SparseVolumeTexture.h"
 #include "UObject/UE5MainStreamObjectVersion.h"
+#include "VT/RuntimeVirtualTexture.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialCachedData)
 
@@ -234,7 +235,7 @@ void FMaterialCachedExpressionData::FillParameterValueByIndex(EMaterialParameter
 		OutResult.Value = ParameterCollectionValues[ParameterIndex].LoadSynchronous();
 		break;
 	case EMaterialParameterType::RuntimeVirtualTexture:
-		OutResult.Value = UE::Materials::GetMaterialHost().CastToRuntimeVirtualTexture(RuntimeVirtualTextureValues[ParameterIndex].LoadSynchronous());
+		OutResult.Value = RuntimeVirtualTextureValues[ParameterIndex].LoadSynchronous();
 		break;
 	case EMaterialParameterType::SparseVolumeTexture:
 		OutResult.Value = SparseVolumeTextureValues[ParameterIndex].LoadSynchronous();

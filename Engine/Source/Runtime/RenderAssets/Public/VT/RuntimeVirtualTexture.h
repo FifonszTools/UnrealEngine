@@ -10,14 +10,13 @@
 #include "VirtualTextureEnum.h"
 #include "RuntimeVirtualTexture.generated.h"
 
-#define UE_API ENGINE_API
+#define UE_API RENDERASSETS_API
 
 enum EShaderPlatform : uint16;
-namespace UE { namespace Shader	{ enum class EValueType : uint8; } }
 namespace UE::RenderCore { struct FOnRenderingAvailableRegistration; }
 
 /** Runtime virtual texture UObject */
-UCLASS(ClassGroup = Rendering, BlueprintType, MinimalAPI)
+UCLASS(ClassGroup = Rendering, BlueprintType, MinimalAPI, ScriptPackage = Engine)
 class URuntimeVirtualTexture : public UObject
 {
 	GENERATED_UCLASS_BODY()
@@ -128,12 +127,8 @@ public:
 	bool GetClearTextures() const { return bClearTextures; }
 	/** Public getter for virtual texture using single physical space flag. */
 	bool GetSinglePhysicalSpace() const { return bSinglePhysicalSpace; }
-	/** Public getter for virtual texture using private space flag. */
-	bool GetPrivateSpace() const { return bPrivateSpace; }
 	/** Public getter for virtual texture using adaptive flag. */
 	bool GetAdaptivePageTable() const { return bAdaptive; }
-	/** Public getter for virtual texture using continuous update flag. */
-	bool GetContinuousUpdate() const { return bContinuousUpdate; }
 	/** Public getter for virtual texture removed low mips */
 	int32 GetRemoveLowMips() const { return FMath::Clamp(RemoveLowMips, 0, 5); }
 	/** Public getter for virtual texture using low quality compression flag. */
@@ -184,8 +179,6 @@ public:
 
 	/** Getter for the shader uniform parameters. */
 	UE_API FVector4 GetUniformParameter(int32 Index) const;
-	/** Getter for the shader uniform parameter type. */
-	static UE_API UE::Shader::EValueType GetUniformParameterType(int32 Index);
 
 	UE_API EVTProducerPriority GetPriority() const;
 	EVTProducerPriority GetDefaultPriority() const;
@@ -195,7 +188,7 @@ public:
 	}
 
 	/** Sets what creates the render resources and handles edits. */
-	static void SetHost(class IRuntimeVirtualTextureHost* Host);
+	static UE_API void SetHost(class IRuntimeVirtualTextureHost* Host);
 
 protected:
 	/** Initialize the render resources. This kicks off render thread work. */

@@ -363,7 +363,7 @@ public:
 	TArray<int32> FontPageValues;
 	
 	UPROPERTY()
-	TArray<TSoftObjectPtr<UObject>> RuntimeVirtualTextureValues;
+	TArray<TSoftObjectPtr<URuntimeVirtualTexture>> RuntimeVirtualTextureValues;
 
 	UPROPERTY()
 	TArray<TSoftObjectPtr<USparseVolumeTexture>> SparseVolumeTextureValues;
