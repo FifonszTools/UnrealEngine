@@ -942,9 +942,10 @@ TSharedRef<SWidget> SUnrealCanvasPanel::BuildBrowserContent()
 									Alpha = 1.0f;
 								}
 							}
-							// Same grey as the punch viewport's void, so the
-							// curtain-to-content reveal is a fade, not a color pop.
-							FLinearColor Curtain = UUnrealCanvasHolePunchBinding::PunchBackgroundColor();
+							// Fade from the same matte as the surface being revealed.
+							FLinearColor Curtain = FUnrealCanvasPunchMediaKinds::Contains(R.View)
+								? UUnrealCanvasHolePunchBinding::MediaMatteColor()
+								: UUnrealCanvasHolePunchBinding::PunchBackgroundColor();
 							Curtain.A = Alpha;
 							return Curtain;
 						})

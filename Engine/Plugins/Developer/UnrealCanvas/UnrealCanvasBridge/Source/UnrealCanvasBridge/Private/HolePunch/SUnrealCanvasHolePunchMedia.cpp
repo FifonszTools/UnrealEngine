@@ -309,13 +309,13 @@ void SUnrealCanvasHolePunchMedia::Construct(const FArguments& InArgs)
 		SNew(SOverlay)
 
 		// The punch's own background, so the letterbox around a clip whose aspect
-		// differs from the node's matches the grey the web paints under the marker.
+		// differs from the node's matches the matte the web paints under the marker.
 		// A timeline's clip has none: the clips under it show around its picture.
 		+ SOverlay::Slot()
 		[
 			SNew(SBorder)
 			.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
-			.BorderBackgroundColor(FSlateColor(UUnrealCanvasHolePunchBinding::PunchBackgroundColor()))
+			.BorderBackgroundColor(FSlateColor(UUnrealCanvasHolePunchBinding::MediaMatteColor()))
 			.Visibility_Lambda([this]() { return IsGrouped() && bHasGroupWindow ? EVisibility::Collapsed : EVisibility::HitTestInvisible; })
 		]
 

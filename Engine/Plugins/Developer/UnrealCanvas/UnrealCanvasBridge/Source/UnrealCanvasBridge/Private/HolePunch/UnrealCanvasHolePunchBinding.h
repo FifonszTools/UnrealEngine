@@ -483,6 +483,8 @@ public:
 	 *  the web DOM base under the punch — silhouettes read better than on
 	 *  black, and every layer of the transition agrees. */
 	static FLinearColor PunchBackgroundColor() { return FLinearColor(0.0435f, 0.0435f, 0.0482f); }
+	/** Match the web video matte while a canvas gesture hides the native surface. */
+	static FLinearColor MediaMatteColor() { return FLinearColor::Black; }
 
 	/** The open Unreal Canvas panel's binding, for the debug commands. A closed
 	 *  panel's binding lingers until the next GC, so "any live object" is not
