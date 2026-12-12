@@ -1672,7 +1672,7 @@ typedef enum ZydisISAExt_
  *
  * @return  The instruction category string or `ZYAN_NULL`, if an invalid category was passed.
  */
-ZYDIS_EXPORT const char* ZydisCategoryGetString(ZydisInstructionCategory category);
+ZYDIS_EXPORT const char* VerseZydisCategoryGetString(ZydisInstructionCategory category);
 
 /**
  * Returns the specified isa-set string.
@@ -1681,7 +1681,7 @@ ZYDIS_EXPORT const char* ZydisCategoryGetString(ZydisInstructionCategory categor
  *
  * @return  The isa-set string or `ZYAN_NULL`, if an invalid isa-set was passed.
  */
-ZYDIS_EXPORT const char* ZydisISASetGetString(ZydisISASet isa_set);
+ZYDIS_EXPORT const char* VerseZydisISASetGetString(ZydisISASet isa_set);
 
 /**
  * Returns the specified isa-extension string.
@@ -1690,7 +1690,7 @@ ZYDIS_EXPORT const char* ZydisISASetGetString(ZydisISASet isa_set);
  *
  * @return  The isa-extension string or `ZYAN_NULL`, if an invalid isa-extension was passed.
  */
-ZYDIS_EXPORT const char* ZydisISAExtGetString(ZydisISAExt isa_ext);
+ZYDIS_EXPORT const char* VerseZydisISAExtGetString(ZydisISAExt isa_ext);
 
 /* ============================================================================================== */
 
@@ -3691,7 +3691,7 @@ typedef enum ZydisMnemonic_
  *
  * @return  The instruction mnemonic string or `ZYAN_NULL`, if an invalid mnemonic was passed.
  */
-ZYDIS_EXPORT const char* ZydisMnemonicGetString(ZydisMnemonic mnemonic);
+ZYDIS_EXPORT const char* VerseZydisMnemonicGetString(ZydisMnemonic mnemonic);
 
 /**
  * Returns the specified instruction mnemonic as `ZydisShortString`.
@@ -3702,7 +3702,7 @@ ZYDIS_EXPORT const char* ZydisMnemonicGetString(ZydisMnemonic mnemonic);
  *
  * The `buffer` of the returned struct is guaranteed to be zero-terminated in this special case.
  */
-ZYDIS_EXPORT const ZydisShortString* ZydisMnemonicGetStringWrapped(ZydisMnemonic mnemonic);
+ZYDIS_EXPORT const ZydisShortString* VerseZydisMnemonicGetStringWrapped(ZydisMnemonic mnemonic);
 
 /**
  * @}
@@ -5038,7 +5038,7 @@ typedef struct ZydisRegisterContext_
  * @return  The register specified by the `register_class` and `id` tuple or `ZYDIS_REGISTER_NONE`,
  *          if an invalid parameter was passed.
  */
-ZYDIS_EXPORT ZydisRegister ZydisRegisterEncode(ZydisRegisterClass register_class, ZyanU8 id);
+ZYDIS_EXPORT ZydisRegister VerseZydisRegisterEncode(ZydisRegisterClass register_class, ZyanU8 id);
 
 /**
  * Returns the id of the specified register.
@@ -5047,7 +5047,7 @@ ZYDIS_EXPORT ZydisRegister ZydisRegisterEncode(ZydisRegisterClass register_class
  *
  * @return  The id of the specified register, or -1 if an invalid parameter was passed.
  */
-ZYDIS_EXPORT ZyanI8 ZydisRegisterGetId(ZydisRegister reg);
+ZYDIS_EXPORT ZyanI8 VerseZydisRegisterGetId(ZydisRegister reg);
 
 /**
  * Returns the register-class of the specified register.
@@ -5056,7 +5056,7 @@ ZYDIS_EXPORT ZyanI8 ZydisRegisterGetId(ZydisRegister reg);
  *
  * @return  The register-class of the specified register.
  */
-ZYDIS_EXPORT ZydisRegisterClass ZydisRegisterGetClass(ZydisRegister reg);
+ZYDIS_EXPORT ZydisRegisterClass VerseZydisRegisterGetClass(ZydisRegister reg);
 
 /**
  * Returns the width of the specified register.
@@ -5067,7 +5067,7 @@ ZYDIS_EXPORT ZydisRegisterClass ZydisRegisterGetClass(ZydisRegister reg);
  * @return  The width of the specified register, or `ZYDIS_REGISTER_NONE` if the register is
  *          invalid for the active machine-mode.
  */
-ZYDIS_EXPORT ZydisRegisterWidth ZydisRegisterGetWidth(ZydisMachineMode mode, ZydisRegister reg);
+ZYDIS_EXPORT ZydisRegisterWidth VerseZydisRegisterGetWidth(ZydisMachineMode mode, ZydisRegister reg);
 
 /**
  * Returns the largest enclosing register of the given register.
@@ -5078,7 +5078,7 @@ ZYDIS_EXPORT ZydisRegisterWidth ZydisRegisterGetWidth(ZydisMachineMode mode, Zyd
  * @return  The largest enclosing register of the given register, or `ZYDIS_REGISTER_NONE` if the
  *          register is invalid for the active machine-mode.
  */
-ZYDIS_EXPORT ZydisRegister ZydisRegisterGetLargestEnclosing(ZydisMachineMode mode,
+ZYDIS_EXPORT ZydisRegister VerseZydisRegisterGetLargestEnclosing(ZydisMachineMode mode,
     ZydisRegister reg);
 
 /**
@@ -5088,7 +5088,7 @@ ZYDIS_EXPORT ZydisRegister ZydisRegisterGetLargestEnclosing(ZydisMachineMode mod
  *
  * @return  The register string or `ZYAN_NULL`, if an invalid register was passed.
  */
-ZYDIS_EXPORT const char* ZydisRegisterGetString(ZydisRegister reg);
+ZYDIS_EXPORT const char* VerseZydisRegisterGetString(ZydisRegister reg);
 
 /**
  * Returns the specified register string as `ZydisShortString`.
@@ -5099,7 +5099,7 @@ ZYDIS_EXPORT const char* ZydisRegisterGetString(ZydisRegister reg);
  *
  * The `buffer` of the returned struct is guaranteed to be zero-terminated in this special case.
  */
-ZYDIS_EXPORT const ZydisShortString* ZydisRegisterGetStringWrapped(ZydisRegister reg);
+ZYDIS_EXPORT const ZydisShortString* VerseZydisRegisterGetStringWrapped(ZydisRegister reg);
 
 /* ---------------------------------------------------------------------------------------------- */
 /* Register class                                                                                 */
@@ -5113,7 +5113,7 @@ ZYDIS_EXPORT const ZydisShortString* ZydisRegisterGetStringWrapped(ZydisRegister
  *
  * @return  The width of the specified register.
  */
-ZYDIS_EXPORT ZydisRegisterWidth ZydisRegisterClassGetWidth(ZydisMachineMode mode,
+ZYDIS_EXPORT ZydisRegisterWidth VerseZydisRegisterClassGetWidth(ZydisMachineMode mode,
     ZydisRegisterClass register_class);
 
 /* ---------------------------------------------------------------------------------------------- */
@@ -5272,7 +5272,7 @@ typedef struct ZydisDecodedOperandImm_
     ZyanBool is_signed;
     /**
      * Signals, if the immediate value contains a relative offset. You can use
-     * `ZydisCalcAbsoluteAddress` to determine the absolute address value.
+     * `VerseZydisCalcAbsoluteAddress` to determine the absolute address value.
      */
     ZyanBool is_relative;
     /**
@@ -6300,7 +6300,7 @@ typedef struct ZydisDecodedInstructionRaw_
         ZyanBool is_signed;
         /**
          * Signals, if the immediate value contains a relative offset. You can use
-         * `ZydisCalcAbsoluteAddress` to determine the absolute address value.
+         * `VerseZydisCalcAbsoluteAddress` to determine the absolute address value.
          */
         ZyanBool is_relative;
         /**
@@ -6419,8 +6419,8 @@ typedef struct ZydisDecodedInstruction_
  * The decoder context is used to preserve some internal state between subsequent decode
  * operations for THE SAME instruction.
  *
- * The context is initialized by @c ZydisDecoderDecodeInstruction and required by e.g.
- * @c ZydisDecoderDecodeOperands.
+ * The context is initialized by @c VerseZydisDecoderDecodeInstruction and required by e.g.
+ * @c VerseZydisDecoderDecodeOperands.
  *
  * All fields in this struct should be considered as "private". Any changes may lead to unexpected
  * behavior.
@@ -7183,7 +7183,7 @@ typedef struct ZydisDecoder_
  *
  * @return  A zyan status code.
  */
-ZYDIS_EXPORT ZyanStatus ZydisDecoderInit(ZydisDecoder* decoder, ZydisMachineMode machine_mode,
+ZYDIS_EXPORT ZyanStatus VerseZydisDecoderInit(ZydisDecoder* decoder, ZydisMachineMode machine_mode,
     ZydisStackWidth stack_width);
 
 /**
@@ -7195,7 +7195,7 @@ ZYDIS_EXPORT ZyanStatus ZydisDecoderInit(ZydisDecoder* decoder, ZydisMachineMode
  *
  * @return  A zyan status code.
  */
-ZYDIS_EXPORT ZyanStatus ZydisDecoderEnableMode(ZydisDecoder* decoder, ZydisDecoderMode mode,
+ZYDIS_EXPORT ZyanStatus VerseZydisDecoderEnableMode(ZydisDecoder* decoder, ZydisDecoderMode mode,
     ZyanBool enabled);
 
 /**
@@ -7216,17 +7216,17 @@ ZYDIS_EXPORT ZyanStatus ZydisDecoderEnableMode(ZydisDecoder* decoder, ZydisDecod
  *
  * This is a convenience function that combines the following functions into one call:
  *
- *   - `ZydisDecoderDecodeInstruction`
- *   - `ZydisDecoderDecodeOperands`
+ *   - `VerseZydisDecoderDecodeInstruction`
+ *   - `VerseZydisDecoderDecodeOperands`
  *
- * Please refer to `ZydisDecoderDecodeInstruction` if operand decoding is not required or should
- * be done separately (`ZydisDecoderDecodeOperands`).
+ * Please refer to `VerseZydisDecoderDecodeInstruction` if operand decoding is not required or should
+ * be done separately (`VerseZydisDecoderDecodeOperands`).
  *
  * This function is not available in MINIMAL_MODE.
  *
  * @return  A zyan status code.
  */
-ZYDIS_EXPORT ZyanStatus ZydisDecoderDecodeFull(const ZydisDecoder* decoder,
+ZYDIS_EXPORT ZyanStatus VerseZydisDecoderDecodeFull(const ZydisDecoder* decoder,
     const void* buffer, ZyanUSize length, ZydisDecodedInstruction* instruction,
     ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT]);
 
@@ -7235,7 +7235,7 @@ ZYDIS_EXPORT ZyanStatus ZydisDecoderDecodeFull(const ZydisDecoder* decoder,
  *
  * @param   decoder     A pointer to the `ZydisDecoder` instance.
  * @param   context     A pointer to a decoder context struct which is required for further
- *                      decoding (e.g. operand decoding using `ZydisDecoderDecodeOperands`) or
+ *                      decoding (e.g. operand decoding using `VerseZydisDecoderDecodeOperands`) or
  *                      `ZYAN_NULL` if not needed.
  * @param   buffer      A pointer to the input buffer.
  * @param   length      The length of the input buffer. Note that this can be bigger than the
@@ -7247,7 +7247,7 @@ ZYDIS_EXPORT ZyanStatus ZydisDecoderDecodeFull(const ZydisDecoder* decoder,
  *
  * @return  A zyan status code.
  */
-ZYDIS_EXPORT ZyanStatus ZydisDecoderDecodeInstruction(const ZydisDecoder* decoder,
+ZYDIS_EXPORT ZyanStatus VerseZydisDecoderDecodeInstruction(const ZydisDecoder* decoder,
     ZydisDecoderContext* context, const void* buffer, ZyanUSize length,
     ZydisDecodedInstruction* instruction);
 
@@ -7277,7 +7277,7 @@ ZYDIS_EXPORT ZyanStatus ZydisDecoderDecodeInstruction(const ZydisDecoder* decode
  *
  * @return  A zyan status code.
  */
-ZYDIS_EXPORT ZyanStatus ZydisDecoderDecodeOperands(const ZydisDecoder* decoder,
+ZYDIS_EXPORT ZyanStatus VerseZydisDecoderDecodeOperands(const ZydisDecoder* decoder,
     const ZydisDecoderContext* context, const ZydisDecodedInstruction* instruction,
     ZydisDecodedOperand* operands, ZyanU8 operand_count);
 
@@ -7705,7 +7705,7 @@ typedef struct ZydisEncoderRequest_
  *
  * @return  A zyan status code.
  */
-ZYDIS_EXPORT ZyanStatus ZydisEncoderEncodeInstruction(const ZydisEncoderRequest *request,
+ZYDIS_EXPORT ZyanStatus VerseZydisEncoderEncodeInstruction(const ZydisEncoderRequest *request,
     void *buffer, ZyanUSize *length);
 
 /**
@@ -7723,12 +7723,12 @@ ZYDIS_EXPORT ZyanStatus ZydisEncoderEncodeInstruction(const ZydisEncoderRequest 
  *
  * @return  A zyan status code.
  */
-ZYDIS_EXPORT ZyanStatus ZydisEncoderEncodeInstructionAbsolute(ZydisEncoderRequest *request,
+ZYDIS_EXPORT ZyanStatus VerseZydisEncoderEncodeInstructionAbsolute(ZydisEncoderRequest *request,
     void *buffer, ZyanUSize *length, ZyanU64 runtime_address);
 
 /**
  * Converts decoded instruction to encoder request that can be passed to
- * `ZydisEncoderEncodeInstruction`.
+ * `VerseZydisEncoderEncodeInstruction`.
  *
  * @param   instruction     A pointer to the `ZydisDecodedInstruction` struct.
  * @param   operands        A pointer to the decoded operands.
@@ -7738,12 +7738,12 @@ ZYDIS_EXPORT ZyanStatus ZydisEncoderEncodeInstructionAbsolute(ZydisEncoderReques
  *
  * This function performs simple structure conversion and does minimal sanity checks on the
  * input. There's no guarantee that produced request will be accepted by
- * `ZydisEncoderEncodeInstruction` if malformed `ZydisDecodedInstruction` or malformed
+ * `VerseZydisEncoderEncodeInstruction` if malformed `ZydisDecodedInstruction` or malformed
  * `ZydisDecodedOperands` is passed to this function.
  *
  * @return  A zyan status code.
  */
-ZYDIS_EXPORT ZyanStatus ZydisEncoderDecodedInstructionToEncoderRequest(
+ZYDIS_EXPORT ZyanStatus VerseZydisEncoderDecodedInstructionToEncoderRequest(
     const ZydisDecodedInstruction* instruction, const ZydisDecodedOperand* operands,
     ZyanU8 operand_count, ZydisEncoderRequest* request);
 
@@ -7755,7 +7755,7 @@ ZYDIS_EXPORT ZyanStatus ZydisEncoderDecodedInstructionToEncoderRequest(
  *
  * @return  A zyan status code.
  */
-ZYDIS_EXPORT ZyanStatus ZydisEncoderNopFill(void *buffer, ZyanUSize length);
+ZYDIS_EXPORT ZyanStatus VerseZydisEncoderNopFill(void *buffer, ZyanUSize length);
 
 /** @} */
 
@@ -10330,7 +10330,7 @@ typedef struct ZydisFormatterBuffer_
  *
  * @return  A zyan status code.
  */
-ZYDIS_EXPORT ZyanStatus ZydisFormatterTokenGetValue(const ZydisFormatterToken* token,
+ZYDIS_EXPORT ZyanStatus VerseZydisFormatterTokenGetValue(const ZydisFormatterToken* token,
     ZydisTokenType* type, ZyanConstCharPointer* value);
 
 /**
@@ -10341,7 +10341,7 @@ ZYDIS_EXPORT ZyanStatus ZydisFormatterTokenGetValue(const ZydisFormatterToken* t
  *
  * @return  A zyan status code.
  */
-ZYDIS_EXPORT ZyanStatus ZydisFormatterTokenNext(ZydisFormatterTokenConst** token);
+ZYDIS_EXPORT ZyanStatus VerseZydisFormatterTokenNext(ZydisFormatterTokenConst** token);
 
 /* ---------------------------------------------------------------------------------------------- */
 /* Buffer                                                                                         */
@@ -10358,7 +10358,7 @@ ZYDIS_EXPORT ZyanStatus ZydisFormatterTokenNext(ZydisFormatterTokenConst** token
  * This function returns `ZYAN_STATUS_INVALID_OPERATION`, if the buffer does not contain at least
  * one token.
  */
-ZYDIS_EXPORT ZyanStatus ZydisFormatterBufferGetToken(const ZydisFormatterBuffer* buffer,
+ZYDIS_EXPORT ZyanStatus VerseZydisFormatterBufferGetToken(const ZydisFormatterBuffer* buffer,
     ZydisFormatterTokenConst** token);
 
 /**
@@ -10376,7 +10376,7 @@ ZYDIS_EXPORT ZyanStatus ZydisFormatterBufferGetToken(const ZydisFormatterBuffer*
  * The returned string always refers to the literal value of the current (most recently added)
  * token and will remain valid until the buffer is destroyed.
  */
-ZYDIS_EXPORT ZyanStatus ZydisFormatterBufferGetString(ZydisFormatterBuffer* buffer,
+ZYDIS_EXPORT ZyanStatus VerseZydisFormatterBufferGetString(ZydisFormatterBuffer* buffer,
     ZyanString** string);
 
 /**
@@ -10387,10 +10387,10 @@ ZYDIS_EXPORT ZyanStatus ZydisFormatterBufferGetString(ZydisFormatterBuffer* buff
  *
  * @return  A zyan status code.
  *
- * Note that the `ZyanString` instance returned by `ZydisFormatterBufferGetString` will
+ * Note that the `ZyanString` instance returned by `VerseZydisFormatterBufferGetString` will
  * automatically be updated by calling this function.
  */
-ZYDIS_EXPORT ZyanStatus ZydisFormatterBufferAppend(ZydisFormatterBuffer* buffer,
+ZYDIS_EXPORT ZyanStatus VerseZydisFormatterBufferAppend(ZydisFormatterBuffer* buffer,
     ZydisTokenType type);
 
 /**
@@ -10404,7 +10404,7 @@ ZYDIS_EXPORT ZyanStatus ZydisFormatterBufferAppend(ZydisFormatterBuffer* buffer,
  * Note that the buffer-state is saved inside the buffer itself and thus becomes invalid as soon
  * as the buffer gets overwritten or destroyed.
  */
-ZYDIS_EXPORT ZyanStatus ZydisFormatterBufferRemember(const ZydisFormatterBuffer* buffer,
+ZYDIS_EXPORT ZyanStatus VerseZydisFormatterBufferRemember(const ZydisFormatterBuffer* buffer,
     ZyanUPointer* state);
 
 /**
@@ -10418,10 +10418,10 @@ ZYDIS_EXPORT ZyanStatus ZydisFormatterBufferRemember(const ZydisFormatterBuffer*
  * All tokens added after obtaining the given `state` snapshot will be removed. This function
  * does NOT restore any string content.
  *
- * Note that the `ZyanString` instance returned by `ZydisFormatterBufferGetString` will
+ * Note that the `ZyanString` instance returned by `VerseZydisFormatterBufferGetString` will
  * automatically be updated by calling this function.
  */
-ZYDIS_EXPORT ZyanStatus ZydisFormatterBufferRestore(ZydisFormatterBuffer* buffer,
+ZYDIS_EXPORT ZyanStatus VerseZydisFormatterBufferRestore(ZydisFormatterBuffer* buffer,
     ZyanUPointer state);
 
 /* ---------------------------------------------------------------------------------------------- */
@@ -10443,8 +10443,8 @@ extern "C" {
 /* ============================================================================================== */
 
 /**
- * Use this constant as value for `runtime_address` in `ZydisFormatterFormatInstruction(Ex)`
- * or `ZydisFormatterFormatOperand(Ex)` to print relative values for all addresses.
+ * Use this constant as value for `runtime_address` in `VerseZydisFormatterFormatInstruction(Ex)`
+ * or `VerseZydisFormatterFormatOperand(Ex)` to print relative values for all addresses.
  */
 #define ZYDIS_RUNTIME_ADDRESS_NONE (ZyanU64)(-1)
 
@@ -11066,7 +11066,7 @@ typedef struct ZydisFormatterContext_
      * A pointer to user-defined data.
      *
      * This is the value that was previously passed as the `user_data` argument to
-     * @ref ZydisFormatterFormatInstruction or @ref ZydisFormatterTokenizeOperand.
+     * @ref VerseZydisFormatterFormatInstruction or @ref VerseZydisFormatterTokenizeOperand.
      */
     void* user_data;
 } ZydisFormatterContext;
@@ -11390,7 +11390,7 @@ struct ZydisFormatter_
  *
  * @return  A zyan status code.
  */
-ZYDIS_EXPORT ZyanStatus ZydisFormatterInit(ZydisFormatter* formatter, ZydisFormatterStyle style);
+ZYDIS_EXPORT ZyanStatus VerseZydisFormatterInit(ZydisFormatter* formatter, ZydisFormatterStyle style);
 
 /* ---------------------------------------------------------------------------------------------- */
 /* Setter                                                                                         */
@@ -11408,7 +11408,7 @@ ZYDIS_EXPORT ZyanStatus ZydisFormatterInit(ZydisFormatter* formatter, ZydisForma
  * This function returns `ZYAN_STATUS_INVALID_OPERATION` if a property can't be changed for the
  * current formatter-style.
  */
-ZYDIS_EXPORT ZyanStatus ZydisFormatterSetProperty(ZydisFormatter* formatter,
+ZYDIS_EXPORT ZyanStatus VerseZydisFormatterSetProperty(ZydisFormatter* formatter,
     ZydisFormatterProperty property, ZyanUPointer value);
 
 /**
@@ -11428,7 +11428,7 @@ ZYDIS_EXPORT ZyanStatus ZydisFormatterSetProperty(ZydisFormatter* formatter,
  * This function returns `ZYAN_STATUS_INVALID_OPERATION` if a function can't be replaced for the
  * current formatter-style.
  */
-ZYDIS_EXPORT ZyanStatus ZydisFormatterSetHook(ZydisFormatter* formatter,
+ZYDIS_EXPORT ZyanStatus VerseZydisFormatterSetHook(ZydisFormatter* formatter,
     ZydisFormatterFunction type, const void** callback);
 
 /* ---------------------------------------------------------------------------------------------- */
@@ -11452,7 +11452,7 @@ ZYDIS_EXPORT ZyanStatus ZydisFormatterSetHook(ZydisFormatter* formatter,
  *
  * @return  A zyan status code.
  */
-ZYDIS_EXPORT ZyanStatus ZydisFormatterFormatInstruction(const ZydisFormatter* formatter,
+ZYDIS_EXPORT ZyanStatus VerseZydisFormatterFormatInstruction(const ZydisFormatter* formatter,
     const ZydisDecodedInstruction* instruction, const ZydisDecodedOperand* operands,
     ZyanU8 operand_count, char* buffer, ZyanUSize length, ZyanU64 runtime_address,
     void* user_data);
@@ -11472,10 +11472,10 @@ ZYDIS_EXPORT ZyanStatus ZydisFormatterFormatInstruction(const ZydisFormatter* fo
  *
  * @return  A zyan status code.
  *
- * Use `ZydisFormatterFormatInstruction` or `ZydisFormatterFormatInstructionEx` to format a
+ * Use `VerseZydisFormatterFormatInstruction` or `ZydisFormatterFormatInstructionEx` to format a
  * complete instruction.
  */
-ZYDIS_EXPORT ZyanStatus ZydisFormatterFormatOperand(const ZydisFormatter* formatter,
+ZYDIS_EXPORT ZyanStatus VerseZydisFormatterFormatOperand(const ZydisFormatter* formatter,
     const ZydisDecodedInstruction* instruction, const ZydisDecodedOperand* operand,
     char* buffer, ZyanUSize length, ZyanU64 runtime_address, void* user_data);
 
@@ -11501,7 +11501,7 @@ ZYDIS_EXPORT ZyanStatus ZydisFormatterFormatOperand(const ZydisFormatter* format
  *
  * @return  A zyan status code.
  */
-ZYDIS_EXPORT ZyanStatus ZydisFormatterTokenizeInstruction(const ZydisFormatter* formatter,
+ZYDIS_EXPORT ZyanStatus VerseZydisFormatterTokenizeInstruction(const ZydisFormatter* formatter,
     const ZydisDecodedInstruction* instruction, const ZydisDecodedOperand* operands,
     ZyanU8 operand_count, void* buffer, ZyanUSize length, ZyanU64 runtime_address,
     ZydisFormatterTokenConst** token, void* user_data);
@@ -11522,9 +11522,9 @@ ZYDIS_EXPORT ZyanStatus ZydisFormatterTokenizeInstruction(const ZydisFormatter* 
  *
  * @return  A zyan status code.
  *
- * Use `ZydisFormatterTokenizeInstruction` to tokenize a complete instruction.
+ * Use `VerseZydisFormatterTokenizeInstruction` to tokenize a complete instruction.
  */
-ZYDIS_EXPORT ZyanStatus ZydisFormatterTokenizeOperand(const ZydisFormatter* formatter,
+ZYDIS_EXPORT ZyanStatus VerseZydisFormatterTokenizeOperand(const ZydisFormatter* formatter,
     const ZydisDecodedInstruction* instruction, const ZydisDecodedOperand* operand,
     void* buffer, ZyanUSize length, ZyanU64 runtime_address, ZydisFormatterTokenConst** token,
     void* user_data);
@@ -11714,7 +11714,7 @@ typedef struct ZydisInstructionSegments_
  *
  * @return  A zyan status code.
  */
-ZYDIS_EXPORT ZyanStatus ZydisGetInstructionSegments(const ZydisDecodedInstruction* instruction,
+ZYDIS_EXPORT ZyanStatus VerseZydisGetInstructionSegments(const ZydisDecodedInstruction* instruction,
         ZydisInstructionSegments* segments);
 
 /* ============================================================================================== */
@@ -11785,7 +11785,7 @@ extern "C" {
 /**
  * All commonly used information about a decoded instruction that Zydis can provide.
  *
- * This structure is filled in by calling `ZydisDisassembleIntel` or `ZydisDisassembleATT`.
+ * This structure is filled in by calling `VerseZydisDisassembleIntel` or `VerseZydisDisassembleATT`.
  */
 typedef struct ZydisDisassembledInstruction_
 {
@@ -11844,24 +11844,24 @@ typedef struct ZydisDisassembledInstruction_
  *
  * This function essentially combines the following more advanced functions into a single call:
  *
- *   - `ZydisDecoderInit`
- *   - `ZydisDecoderDecodeInstruction`
- *   - `ZydisDecoderDecodeOperands`
- *   - `ZydisFormatterInit`
- *   - `ZydisFormatterFormatInstruction`
+ *   - `VerseZydisDecoderInit`
+ *   - `VerseZydisDecoderDecodeInstruction`
+ *   - `VerseZydisDecoderDecodeOperands`
+ *   - `VerseZydisFormatterInit`
+ *   - `VerseZydisFormatterFormatInstruction`
  *
  * @return  A zyan status code.
  */
-ZYDIS_EXPORT ZyanStatus ZydisDisassembleIntel(ZydisMachineMode machine_mode,
+ZYDIS_EXPORT ZyanStatus VerseZydisDisassembleIntel(ZydisMachineMode machine_mode,
     ZyanU64 runtime_address, const void* buffer, ZyanUSize length,
     ZydisDisassembledInstruction *instruction);
 
 /**
  * Disassemble an instruction and format it to human-readable text in a single step (AT&T syntax).
  *
- * @copydetails ZydisDisassembleIntel
+ * @copydetails VerseZydisDisassembleIntel
  */
-ZYDIS_EXPORT ZyanStatus ZydisDisassembleATT(ZydisMachineMode machine_mode,
+ZYDIS_EXPORT ZyanStatus VerseZydisDisassembleATT(ZydisMachineMode machine_mode,
     ZyanU64 runtime_address, const void* buffer, ZyanUSize length,
     ZydisDisassembledInstruction *instruction);
 
@@ -11953,7 +11953,7 @@ extern "C" {
  * - `MEM` operands with absolute address (e.g. `MOV RAX, [0x12345678]`)
  *   - The displacement needs to get truncated and zero extended
  */
-ZYDIS_EXPORT ZyanStatus ZydisCalcAbsoluteAddress(const ZydisDecodedInstruction* instruction,
+ZYDIS_EXPORT ZyanStatus VerseZydisCalcAbsoluteAddress(const ZydisDecodedInstruction* instruction,
     const ZydisDecodedOperand* operand, ZyanU64 runtime_address, ZyanU64* result_address);
 
 /**
@@ -11967,13 +11967,13 @@ ZYDIS_EXPORT ZyanStatus ZydisCalcAbsoluteAddress(const ZydisDecodedInstruction* 
  *
  * @return  A zyan status code.
  *
- * This function behaves like `ZydisCalcAbsoluteAddress` but takes an additional register-context
+ * This function behaves like `VerseZydisCalcAbsoluteAddress` but takes an additional register-context
  * argument to allow calculation of addresses depending on runtime register values.
  *
  * Note that `IP/EIP/RIP` from the register-context will be ignored in favor of the passed
  * runtime-address.
  */
-ZYDIS_EXPORT ZyanStatus ZydisCalcAbsoluteAddressEx(const ZydisDecodedInstruction* instruction,
+ZYDIS_EXPORT ZyanStatus VerseZydisCalcAbsoluteAddressEx(const ZydisDecodedInstruction* instruction,
     const ZydisDecodedOperand* operand, ZyanU64 runtime_address,
     const ZydisRegisterContext* register_context, ZyanU64* result_address);
 
@@ -12088,7 +12088,7 @@ typedef enum ZydisFeature_
  * Use the macros provided in this file to extract the major, minor, patch and build part from the
  * returned version value.
  */
-ZYDIS_EXPORT ZyanU64 ZydisGetVersion(void);
+ZYDIS_EXPORT ZyanU64 VerseZydisGetVersion(void);
 
 /**
  * Checks, if the specified feature is enabled in the current zydis library instance.
@@ -12098,7 +12098,7 @@ ZYDIS_EXPORT ZyanU64 ZydisGetVersion(void);
  * @return  `ZYAN_STATUS_TRUE` if the feature is enabled, `ZYAN_STATUS_FALSE` if not. Another
  *          zyan status code, if an error occured.
  */
-ZYDIS_EXPORT ZyanStatus ZydisIsFeatureEnabled(ZydisFeature feature);
+ZYDIS_EXPORT ZyanStatus VerseZydisIsFeatureEnabled(ZydisFeature feature);
 
 /* ============================================================================================== */
 

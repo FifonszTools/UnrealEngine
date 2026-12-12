@@ -855,7 +855,7 @@ typedef struct ZydisInstructionEncodingInfo_
 /* Decoder tree                                                                                   */
 /* ---------------------------------------------------------------------------------------------- */
 
-extern const ZydisDecoderTreeNode zydis_decoder_tree_root;
+extern const ZydisDecoderTreeNode Versezydis_decoder_tree_root;
 
 /**
  * Returns the root node of the instruction tree.
@@ -864,7 +864,7 @@ extern const ZydisDecoderTreeNode zydis_decoder_tree_root;
  */
 ZYAN_INLINE const ZydisDecoderTreeNode* ZydisDecoderTreeGetRootNode(void)
 {
-    return &zydis_decoder_tree_root;
+    return &Versezydis_decoder_tree_root;
 }
 
 /**
@@ -875,7 +875,7 @@ ZYAN_INLINE const ZydisDecoderTreeNode* ZydisDecoderTreeGetRootNode(void)
  *
  * @return  The specified child node.
  */
-ZYDIS_NO_EXPORT const ZydisDecoderTreeNode* ZydisDecoderTreeGetChildNode(
+ZYDIS_NO_EXPORT const ZydisDecoderTreeNode* VerseZydisDecoderTreeGetChildNode(
     const ZydisDecoderTreeNode* parent, ZyanU16 index);
 
 /**
@@ -885,7 +885,7 @@ ZYDIS_NO_EXPORT const ZydisDecoderTreeNode* ZydisDecoderTreeGetChildNode(
  * @param   node    The instruction definition node.
  * @param   info    A pointer to the `ZydisInstructionParts` struct.
  */
-ZYDIS_NO_EXPORT void ZydisGetInstructionEncodingInfo(const ZydisDecoderTreeNode* node,
+ZYDIS_NO_EXPORT void VerseZydisGetInstructionEncodingInfo(const ZydisDecoderTreeNode* node,
     const ZydisInstructionEncodingInfo** info);
 
 /* ---------------------------------------------------------------------------------------------- */
@@ -1819,7 +1819,7 @@ typedef struct ZydisDefinitionAccessedFlags_
  * @param   definition  A pointer to the variable that receives a pointer to the instruction-
  *                      definition.
  */
-ZYDIS_NO_EXPORT void ZydisGetInstructionDefinition(ZydisInstructionEncoding encoding,
+ZYDIS_NO_EXPORT void VerseZydisGetInstructionDefinition(ZydisInstructionEncoding encoding,
     ZyanU16 id, const ZydisInstructionDefinition** definition);
 
 /* ---------------------------------------------------------------------------------------------- */
@@ -1834,7 +1834,7 @@ ZYDIS_NO_EXPORT void ZydisGetInstructionDefinition(ZydisInstructionEncoding enco
  *
  * @return  A pointer to the first operand definition of the instruction, or `ZYAN_NULL`.
  */
-ZYDIS_NO_EXPORT const ZydisOperandDefinition* ZydisGetOperandDefinitions(
+ZYDIS_NO_EXPORT const ZydisOperandDefinition* VerseZydisGetOperandDefinitions(
     const ZydisInstructionDefinition* definition);
 #endif
 
@@ -1850,7 +1850,7 @@ ZYDIS_NO_EXPORT const ZydisOperandDefinition* ZydisGetOperandDefinitions(
  * @param   type    The actual element type.
  * @param   size    The element size.
  */
-ZYDIS_NO_EXPORT void ZydisGetElementInfo(ZydisInternalElementType element, ZydisElementType* type,
+ZYDIS_NO_EXPORT void VerseZydisGetElementInfo(ZydisInternalElementType element, ZydisElementType* type,
     ZydisElementSize* size);
 #endif
 
@@ -1868,7 +1868,7 @@ ZYDIS_NO_EXPORT void ZydisGetElementInfo(ZydisInternalElementType element, Zydis
  *
  * @return  `ZYAN_TRUE`, if the instruction accesses any flags, or `ZYAN_FALSE`, if not.
  */
-ZYDIS_NO_EXPORT ZyanBool ZydisGetAccessedFlags(const ZydisInstructionDefinition* definition,
+ZYDIS_NO_EXPORT ZyanBool VerseZydisGetAccessedFlags(const ZydisInstructionDefinition* definition,
     const ZydisDefinitionAccessedFlags** flags);
 #endif
 
@@ -2824,7 +2824,7 @@ static void ZydisSetOperandSizeAndElementInfo(const ZydisDecoderContext* context
             operand->size = definition->size[context->eosz_index] * 8;
         } else
         {
-            operand->size = ZydisRegisterGetWidth(instruction->machine_mode,
+            operand->size = VerseZydisRegisterGetWidth(instruction->machine_mode,
                 operand->reg.value);
         }
         operand->element_type = ZYDIS_ELEMENT_TYPE_INT;
@@ -3028,7 +3028,7 @@ static void ZydisSetOperandSizeAndElementInfo(const ZydisDecoderContext* context
     // Element-type and -size
     if (definition->element_type && (definition->element_type != ZYDIS_IELEMENT_TYPE_VARIABLE))
     {
-        ZydisGetElementInfo(definition->element_type, &operand->element_type,
+        VerseZydisGetElementInfo(definition->element_type, &operand->element_type,
             &operand->element_size);
         if (!operand->element_size)
         {
@@ -3079,7 +3079,7 @@ static ZyanStatus ZydisDecodeOperandRegister(const ZydisDecodedInstruction* inst
         }
     } else
     {
-        operand->reg.value = ZydisRegisterEncode(register_class, register_id);
+        operand->reg.value = VerseZydisRegisterEncode(register_class, register_id);
         ZYAN_ASSERT(operand->reg.value);
         /*if (!operand->reg.value)
         {
@@ -3189,7 +3189,7 @@ static ZyanStatus ZydisDecodeOperandMemory(const ZydisDecoderContext* context,
         {
             ZYAN_ASSERT(instruction->attributes & ZYDIS_ATTRIB_HAS_SIB);
             operand->mem.index =
-                ZydisRegisterEncode(vidx_register_class ? vidx_register_class : ZYDIS_REGCLASS_GPR32,
+                VerseZydisRegisterEncode(vidx_register_class ? vidx_register_class : ZYDIS_REGCLASS_GPR32,
                     ZydisCalcRegisterId(context, instruction,
                         vidx_register_class ? ZYDIS_REG_ENCODING_VIDX : ZYDIS_REG_ENCODING_INDEX,
                         vidx_register_class ? vidx_register_class : ZYDIS_REGCLASS_GPR32));
@@ -3246,7 +3246,7 @@ static ZyanStatus ZydisDecodeOperandMemory(const ZydisDecoderContext* context,
         {
             ZYAN_ASSERT(instruction->attributes & ZYDIS_ATTRIB_HAS_SIB);
             operand->mem.index =
-                ZydisRegisterEncode(vidx_register_class ? vidx_register_class : ZYDIS_REGCLASS_GPR64,
+                VerseZydisRegisterEncode(vidx_register_class ? vidx_register_class : ZYDIS_REGCLASS_GPR64,
                     ZydisCalcRegisterId(context, instruction,
                         vidx_register_class ? ZYDIS_REG_ENCODING_VIDX : ZYDIS_REG_ENCODING_INDEX,
                         vidx_register_class ? vidx_register_class : ZYDIS_REGCLASS_GPR64));
@@ -3320,11 +3320,11 @@ static void ZydisDecodeOperandImplicitRegister(const ZydisDecoder* decoder,
             ZYDIS_REGCLASS_GPR64
         };
         operand->reg.value =
-            ZydisRegisterEncode(lookup[context->eosz_index], definition->op.reg.reg.id);
+            VerseZydisRegisterEncode(lookup[context->eosz_index], definition->op.reg.reg.id);
         break;
     }
     case ZYDIS_IMPLREG_TYPE_GPR_ASZ:
-        operand->reg.value = ZydisRegisterEncode(
+        operand->reg.value = VerseZydisRegisterEncode(
             (instruction->address_width    == 16) ? ZYDIS_REGCLASS_GPR16  :
             (instruction->address_width    == 32) ? ZYDIS_REGCLASS_GPR32  : ZYDIS_REGCLASS_GPR64,
             definition->op.reg.reg.id);
@@ -3335,7 +3335,7 @@ static void ZydisDecodeOperandImplicitRegister(const ZydisDecoder* decoder,
             (instruction->address_width    == 32) ? ZYDIS_REGISTER_EIP    : ZYDIS_REGISTER_RIP;
         break;
     case ZYDIS_IMPLREG_TYPE_GPR_SSZ:
-        operand->reg.value = ZydisRegisterEncode(
+        operand->reg.value = VerseZydisRegisterEncode(
             (decoder->stack_width == ZYDIS_STACK_WIDTH_16) ? ZYDIS_REGCLASS_GPR16 :
             (decoder->stack_width == ZYDIS_STACK_WIDTH_32) ? ZYDIS_REGCLASS_GPR32 :
                                                              ZYDIS_REGCLASS_GPR64,
@@ -3390,35 +3390,35 @@ static void ZydisDecodeOperandImplicitMemory(const ZydisDecoder* decoder,
     switch (definition->op.mem.base)
     {
     case ZYDIS_IMPLMEM_BASE_AGPR_REG:
-        operand->mem.base = ZydisRegisterEncode(lookup[context->easz_index],
+        operand->mem.base = VerseZydisRegisterEncode(lookup[context->easz_index],
             ZydisCalcRegisterId(context, instruction, ZYDIS_REG_ENCODING_REG,
                 lookup[context->easz_index]));
         break;
     case ZYDIS_IMPLMEM_BASE_AGPR_RM:
-        operand->mem.base = ZydisRegisterEncode(lookup[context->easz_index],
+        operand->mem.base = VerseZydisRegisterEncode(lookup[context->easz_index],
             ZydisCalcRegisterId(context, instruction, ZYDIS_REG_ENCODING_RM,
                 lookup[context->easz_index]));
         break;
     case ZYDIS_IMPLMEM_BASE_AAX:
-        operand->mem.base = ZydisRegisterEncode(lookup[context->easz_index], 0);
+        operand->mem.base = VerseZydisRegisterEncode(lookup[context->easz_index], 0);
         break;
     case ZYDIS_IMPLMEM_BASE_ADX:
-        operand->mem.base = ZydisRegisterEncode(lookup[context->easz_index], 2);
+        operand->mem.base = VerseZydisRegisterEncode(lookup[context->easz_index], 2);
         break;
     case ZYDIS_IMPLMEM_BASE_ABX:
-        operand->mem.base = ZydisRegisterEncode(lookup[context->easz_index], 3);
+        operand->mem.base = VerseZydisRegisterEncode(lookup[context->easz_index], 3);
         break;
     case ZYDIS_IMPLMEM_BASE_ASI:
-        operand->mem.base = ZydisRegisterEncode(lookup[context->easz_index], 6);
+        operand->mem.base = VerseZydisRegisterEncode(lookup[context->easz_index], 6);
         break;
     case ZYDIS_IMPLMEM_BASE_ADI:
-        operand->mem.base = ZydisRegisterEncode(lookup[context->easz_index], 7);
+        operand->mem.base = VerseZydisRegisterEncode(lookup[context->easz_index], 7);
         break;
     case ZYDIS_IMPLMEM_BASE_SSP:
-        operand->mem.base = ZydisRegisterEncode(lookup[decoder->stack_width], 4);
+        operand->mem.base = VerseZydisRegisterEncode(lookup[decoder->stack_width], 4);
         break;
     case ZYDIS_IMPLMEM_BASE_SBP:
-        operand->mem.base = ZydisRegisterEncode(lookup[decoder->stack_width], 5);
+        operand->mem.base = VerseZydisRegisterEncode(lookup[decoder->stack_width], 5);
         break;
     default:
         ZYAN_UNREACHABLE;
@@ -3427,7 +3427,7 @@ static void ZydisDecodeOperandImplicitMemory(const ZydisDecoder* decoder,
     if (definition->op.mem.seg)
     {
         operand->mem.segment =
-            ZydisRegisterEncode(ZYDIS_REGCLASS_SEGMENT, definition->op.mem.seg - 1);
+            VerseZydisRegisterEncode(ZYDIS_REGCLASS_SEGMENT, definition->op.mem.seg - 1);
         ZYAN_ASSERT(operand->mem.segment);
     }
 }
@@ -3446,7 +3446,7 @@ static ZyanStatus ZydisDecodeOperands(const ZydisDecoder* decoder, const ZydisDe
     ZYAN_ASSERT(operand_count <= instruction->operand_count);
 
     const ZydisInstructionDefinition* definition = context->definition;
-    const ZydisOperandDefinition* operand = ZydisGetOperandDefinitions(definition);
+    const ZydisOperandDefinition* operand = VerseZydisGetOperandDefinitions(definition);
 
     ZYAN_MEMSET(operands, 0, sizeof(ZydisDecodedOperand) * operand_count);
 
@@ -6591,7 +6591,7 @@ static ZyanStatus ZydisDecodeInstruction(ZydisDecoderState* state,
             break;
         case ZYDIS_NODETYPE_FILTER_MANDATORY_PREFIX:
             status = ZydisNodeHandlerMandatoryPrefix(state, instruction, &index);
-            temp = ZydisDecoderTreeGetChildNode(node, 0);
+            temp = VerseZydisDecoderTreeGetChildNode(node, 0);
             // TODO: Return to this point, if index == 0 contains a value and the previous path
             // TODO: was not successful
             // TODO: Restore consumed prefix
@@ -6655,12 +6655,12 @@ static ZyanStatus ZydisDecodeInstruction(ZydisDecoderState* state,
             if (node_type & ZYDIS_NODETYPE_DEFINITION_MASK)
             {
                 const ZydisInstructionDefinition* definition;
-                ZydisGetInstructionDefinition(instruction->encoding, node->value, &definition);
+                VerseZydisGetInstructionDefinition(instruction->encoding, node->value, &definition);
                 ZydisSetEffectiveOperandWidth(state->context, instruction, definition);
                 ZydisSetEffectiveAddressWidth(state->context, instruction, definition);
 
                 const ZydisInstructionEncodingInfo* info;
-                ZydisGetInstructionEncodingInfo(node, &info);
+                VerseZydisGetInstructionEncodingInfo(node, &info);
                 ZYAN_CHECK(ZydisDecodeOptionalInstructionParts(state, instruction, info));
                 ZYAN_CHECK(ZydisCheckErrorConditions(state, instruction, definition));
 
@@ -6669,18 +6669,18 @@ static ZyanStatus ZydisDecodeInstruction(ZydisDecoderState* state,
                     // Get actual 3DNOW opcode and definition
                     ZYAN_CHECK(ZydisInputNext(state, instruction, &instruction->opcode));
                     node = ZydisDecoderTreeGetRootNode();
-                    node = ZydisDecoderTreeGetChildNode(node, 0x0F);
-                    node = ZydisDecoderTreeGetChildNode(node, 0x0F);
-                    node = ZydisDecoderTreeGetChildNode(node, instruction->opcode);
+                    node = VerseZydisDecoderTreeGetChildNode(node, 0x0F);
+                    node = VerseZydisDecoderTreeGetChildNode(node, 0x0F);
+                    node = VerseZydisDecoderTreeGetChildNode(node, instruction->opcode);
                     if (node->type == ZYDIS_NODETYPE_INVALID)
                     {
                         return ZYDIS_STATUS_DECODING_ERROR;
                     }
                     ZYAN_ASSERT(node->type == ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT);
-                    node = ZydisDecoderTreeGetChildNode(
+                    node = VerseZydisDecoderTreeGetChildNode(
                         node, (instruction->raw.modrm.mod == 0x3) ? 0 : 1);
                     ZYAN_ASSERT(node->type & ZYDIS_NODETYPE_DEFINITION_MASK);
-                    ZydisGetInstructionDefinition(instruction->encoding, node->value, &definition);
+                    VerseZydisGetInstructionDefinition(instruction->encoding, node->value, &definition);
                 }
 
                 instruction->mnemonic = definition->mnemonic;
@@ -6718,7 +6718,7 @@ static ZyanStatus ZydisDecodeInstruction(ZydisDecoderState* state,
                     }
 
                     const ZydisDefinitionAccessedFlags* flags;
-                    if (ZydisGetAccessedFlags(definition, &flags))
+                    if (VerseZydisGetAccessedFlags(definition, &flags))
                     {
                         instruction->attributes |= ZYDIS_ATTRIB_CPUFLAG_ACCESS;
                     }
@@ -6733,7 +6733,7 @@ static ZyanStatus ZydisDecodeInstruction(ZydisDecoderState* state,
             ZYAN_UNREACHABLE;
         }
         ZYAN_CHECK(status);
-        node = ZydisDecoderTreeGetChildNode(node, index);
+        node = VerseZydisDecoderTreeGetChildNode(node, index);
     } while ((node_type != ZYDIS_NODETYPE_INVALID) && !(node_type & ZYDIS_NODETYPE_DEFINITION_MASK));
     return ZYAN_STATUS_SUCCESS;
 }
@@ -6744,7 +6744,7 @@ static ZyanStatus ZydisDecodeInstruction(ZydisDecoderState* state,
 /* Exported functions                                                                             */
 /* ============================================================================================== */
 
-ZyanStatus ZydisDecoderInit(ZydisDecoder* decoder, ZydisMachineMode machine_mode,
+ZyanStatus VerseZydisDecoderInit(ZydisDecoder* decoder, ZydisMachineMode machine_mode,
     ZydisStackWidth stack_width)
 {
     ZYAN_STATIC_ASSERT(ZYDIS_DECODER_MODE_MAX_VALUE <= 32);
@@ -6793,7 +6793,7 @@ ZyanStatus ZydisDecoderInit(ZydisDecoder* decoder, ZydisMachineMode machine_mode
     return ZYAN_STATUS_SUCCESS;
 }
 
-ZyanStatus ZydisDecoderEnableMode(ZydisDecoder* decoder, ZydisDecoderMode mode, ZyanBool enabled)
+ZyanStatus VerseZydisDecoderEnableMode(ZydisDecoder* decoder, ZydisDecoderMode mode, ZyanBool enabled)
 {
     if (!decoder || ((ZyanUSize)mode > ZYDIS_DECODER_MODE_MAX_VALUE))
     {
@@ -6819,7 +6819,7 @@ ZyanStatus ZydisDecoderEnableMode(ZydisDecoder* decoder, ZydisDecoderMode mode, 
     return ZYAN_STATUS_SUCCESS;
 }
 
-ZyanStatus ZydisDecoderDecodeFull(const ZydisDecoder* decoder,
+ZyanStatus VerseZydisDecoderDecodeFull(const ZydisDecoder* decoder,
     const void* buffer, ZyanUSize length, ZydisDecodedInstruction* instruction,
     ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT])
 {
@@ -6837,8 +6837,8 @@ ZyanStatus ZydisDecoderDecodeFull(const ZydisDecoder* decoder,
     }
 
     ZydisDecoderContext context;
-    ZYAN_CHECK(ZydisDecoderDecodeInstruction(decoder, &context, buffer, length, instruction));
-    ZYAN_CHECK(ZydisDecoderDecodeOperands(decoder, &context, instruction, operands,
+    ZYAN_CHECK(VerseZydisDecoderDecodeInstruction(decoder, &context, buffer, length, instruction));
+    ZYAN_CHECK(VerseZydisDecoderDecodeOperands(decoder, &context, instruction, operands,
         instruction->operand_count));
     ZYAN_MEMSET(&operands[instruction->operand_count], 0,
         (ZYDIS_MAX_OPERAND_COUNT - instruction->operand_count) * sizeof(operands[0]));
@@ -6846,7 +6846,7 @@ ZyanStatus ZydisDecoderDecodeFull(const ZydisDecoder* decoder,
     return ZYAN_STATUS_SUCCESS;
 }
 
-ZyanStatus ZydisDecoderDecodeInstruction(const ZydisDecoder* decoder, ZydisDecoderContext* context,
+ZyanStatus VerseZydisDecoderDecodeInstruction(const ZydisDecoder* decoder, ZydisDecoderContext* context,
     const void* buffer, ZyanUSize length, ZydisDecodedInstruction* instruction)
 {
     if (!decoder || !instruction || !buffer)
@@ -6887,7 +6887,7 @@ ZyanStatus ZydisDecoderDecodeInstruction(const ZydisDecoder* decoder, ZydisDecod
     return ZYAN_STATUS_SUCCESS;
 }
 
-ZyanStatus ZydisDecoderDecodeOperands(const ZydisDecoder* decoder,
+ZyanStatus VerseZydisDecoderDecodeOperands(const ZydisDecoder* decoder,
     const ZydisDecoderContext* context, const ZydisDecodedInstruction* instruction,
     ZydisDecodedOperand* operands, ZyanU8 operand_count)
 {
@@ -7011,23 +7011,23 @@ static const ZydisInstructionEncodingInfo INSTR_ENCODINGS[] =
 // Header: Generated/DecoderTables.inc
 //
 
-const ZydisDecoderTreeNode FILTERS_XOP[][13] =
+const ZydisDecoderTreeNode VerseFILTERS_XOP[][13] =
 {
     { ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x3EE), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x20), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x21), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x22), ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID }
 };
 
-const ZydisDecoderTreeNode FILTERS_VEX[][17] =
+const ZydisDecoderTreeNode VerseFILTERS_VEX[][17] =
 {
     { ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x43B), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x23), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x24), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x25), ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x26), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x27), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x28), ZYDIS_INVALID, ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x29), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x2A), ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x2B), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x2C), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x2D) },
     { ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x759), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x23), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x24), ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x26), ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x29), ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x2B), ZYDIS_INVALID, ZYDIS_INVALID }
 };
 
-const ZydisDecoderTreeNode FILTERS_EMVEX[][49] =
+const ZydisDecoderTreeNode VerseFILTERS_EMVEX[][49] =
 {
     { ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x159), ZYDIS_INVALID, ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x5), ZYDIS_INVALID, ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x6), ZYDIS_INVALID, ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x7), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x8), ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x9), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0xA), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0xB), ZYDIS_INVALID, ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0xC), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0xD), ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0xE), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0xF), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x10), ZYDIS_INVALID, ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x11), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x12), ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x13), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x14), ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x15), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x16), ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x17), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x18), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x19), ZYDIS_INVALID, ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x1A), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x1B), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x1C), ZYDIS_INVALID, ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x1D), ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x1E), ZYDIS_INVALID, ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x1F) }
 };
 
-const ZydisDecoderTreeNode FILTERS_OPCODE[][256] =
+const ZydisDecoderTreeNode VerseFILTERS_OPCODE[][256] =
 {
     { ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x0), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x1), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x2), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x3), ZYDIS_DEFINITION(0x5, 0x26), ZYDIS_DEFINITION(0x6, 0x27), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x0), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x1), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x4), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x5), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x6), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x7), ZYDIS_DEFINITION(0x5, 0x3F6), ZYDIS_DEFINITION(0x6, 0x3F7), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x2), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x1), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x141), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x142), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x143), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x144), ZYDIS_DEFINITION(0x5, 0x10), ZYDIS_DEFINITION(0x6, 0x11), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x59), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x5A), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x145), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x146), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x147), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x148), ZYDIS_DEFINITION(0x5, 0x64D), ZYDIS_DEFINITION(0x6, 0x64E), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x5B), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x5C), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x149), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x14A), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x14B), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x14C), ZYDIS_DEFINITION(0x5, 0x5C), ZYDIS_DEFINITION(0x6, 0x5D), ZYDIS_INVALID, ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x5D), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x14D), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x14E), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x14F), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x150), ZYDIS_DEFINITION(0x5, 0x6F6), ZYDIS_DEFINITION(0x6, 0x6F7), ZYDIS_INVALID, ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x5E), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x151), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x152), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x153), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x154), ZYDIS_DEFINITION(0x5, 0x77C), ZYDIS_DEFINITION(0x6, 0x77D), ZYDIS_INVALID, ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x5F), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x155), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x156), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x157), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x158), ZYDIS_DEFINITION(0x5, 0xEF), ZYDIS_DEFINITION(0x6, 0xF0), ZYDIS_INVALID, ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x60), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x61), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x62), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x63), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x64), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x65), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x66), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x67), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x68), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x69), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x6A), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x6B), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x6C), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x6D), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x6E), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x6F), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x70), ZYDIS_DEFINITION(0x0, 0x5CE), ZYDIS_DEFINITION(0x0, 0x5CE), ZYDIS_DEFINITION(0x0, 0x5CE), ZYDIS_DEFINITION(0x0, 0x5CE), ZYDIS_DEFINITION(0x0, 0x5CE), ZYDIS_DEFINITION(0x0, 0x5CE), ZYDIS_DEFINITION(0x0, 0x5CE), ZYDIS_DEFINITION(0x0, 0x5CE), ZYDIS_DEFINITION(0x0, 0x522), ZYDIS_DEFINITION(0x0, 0x522), ZYDIS_DEFINITION(0x0, 0x522), ZYDIS_DEFINITION(0x0, 0x522), ZYDIS_DEFINITION(0x0, 0x522), ZYDIS_DEFINITION(0x0, 0x522), ZYDIS_DEFINITION(0x0, 0x522), ZYDIS_DEFINITION(0x0, 0x522), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x71), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x72), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_EMVEX, 0x0), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x3DC), ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_DEFINITION(0x6, 0x5CF), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x3DD), ZYDIS_DEFINITION(0x5, 0x5D0), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x3DE), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MANDATORY_PREFIX, 0x1A5), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MANDATORY_PREFIX, 0x1A6), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MANDATORY_PREFIX, 0x1A7), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MANDATORY_PREFIX, 0x1A8), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0xAF), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0xB0), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0xB1), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0xB2), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0xB3), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0xB4), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0xB5), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0xB6), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0xB7), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0xB8), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0xB9), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0xBA), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0xBB), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0xBC), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0xBD), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0xBE), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x3DF), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x3E0), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x3E1), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x3E2), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x3E3), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x3E4), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x3E5), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x3E6), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x3E7), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x3E8), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x3E9), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x3EA), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x3EB), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x3EC), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x3ED), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_XOP, 0x0), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MANDATORY_PREFIX, 0x1A9), ZYDIS_DEFINITION(0x0, 0x76B), ZYDIS_DEFINITION(0x0, 0x76B), ZYDIS_DEFINITION(0x0, 0x76B), ZYDIS_DEFINITION(0x0, 0x76B), ZYDIS_DEFINITION(0x0, 0x76B), ZYDIS_DEFINITION(0x0, 0x76B), ZYDIS_DEFINITION(0x0, 0x76B), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPERAND_SIZE, 0xB), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPERAND_SIZE, 0xC), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0xCF), ZYDIS_DEFINITION(0x0, 0x20F), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0xD0), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0xD1), ZYDIS_DEFINITION(0x0, 0x636), ZYDIS_DEFINITION(0x0, 0x2C5), ZYDIS_DEFINITION(0x2, 0x315), ZYDIS_DEFINITION(0x2, 0x316), ZYDIS_DEFINITION(0x2, 0x317), ZYDIS_DEFINITION(0x2, 0x318), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MANDATORY_PREFIX, 0x1AA), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MANDATORY_PREFIX, 0x1AB), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MANDATORY_PREFIX, 0x1AC), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MANDATORY_PREFIX, 0x1AD), ZYDIS_DEFINITION(0x5, 0x718), ZYDIS_DEFINITION(0x6, 0x719), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MANDATORY_PREFIX, 0x1AE), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MANDATORY_PREFIX, 0x1AF), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MANDATORY_PREFIX, 0x1B0), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MANDATORY_PREFIX, 0x1B1), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MANDATORY_PREFIX, 0x1B2), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MANDATORY_PREFIX, 0x1B3), ZYDIS_DEFINITION(0x5, 0x319), ZYDIS_DEFINITION(0x5, 0x319), ZYDIS_DEFINITION(0x5, 0x319), ZYDIS_DEFINITION(0x5, 0x319), ZYDIS_DEFINITION(0x5, 0x319), ZYDIS_DEFINITION(0x5, 0x319), ZYDIS_DEFINITION(0x5, 0x319), ZYDIS_DEFINITION(0x5, 0x319), ZYDIS_DEFINITION(0x7, 0x31A), ZYDIS_DEFINITION(0x7, 0x31A), ZYDIS_DEFINITION(0x7, 0x31A), ZYDIS_DEFINITION(0x7, 0x31A), ZYDIS_DEFINITION(0x7, 0x31A), ZYDIS_DEFINITION(0x7, 0x31A), ZYDIS_DEFINITION(0x7, 0x31A), ZYDIS_DEFINITION(0x7, 0x31A), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x439), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x43A), ZYDIS_DEFINITION(0x4, 0x60A), ZYDIS_DEFINITION(0x0, 0x60B), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_VEX, 0x0), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_VEX, 0x1), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x75A), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x75B), ZYDIS_DEFINITION(0x11, 0x17C), ZYDIS_DEFINITION(0x0, 0x2CC), ZYDIS_DEFINITION(0x4, 0x60C), ZYDIS_DEFINITION(0x0, 0x60D), ZYDIS_DEFINITION(0x0, 0x259), ZYDIS_DEFINITION(0x3, 0x257), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x121), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPERAND_SIZE, 0x20), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x75C), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x75D), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x75E), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x75F), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x122), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x123), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x124), ZYDIS_DEFINITION(0x0, 0x773), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x760), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x761), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x762), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x763), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x764), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x765), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x766), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x767), ZYDIS_DEFINITION(0x8, 0x2E8), ZYDIS_DEFINITION(0x8, 0x2E7), ZYDIS_DEFINITION(0x8, 0x2E6), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x125), ZYDIS_DEFINITION(0x3, 0x23A), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPERAND_SIZE, 0x25), ZYDIS_DEFINITION(0x3, 0x404), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPERAND_SIZE, 0x26), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x126), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x127), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x128), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x129), ZYDIS_DEFINITION(0x0, 0x23D), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPERAND_SIZE, 0x27), ZYDIS_DEFINITION(0x0, 0x407), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPERAND_SIZE, 0x28), ZYDIS_INVALID, ZYDIS_DEFINITION(0x0, 0x258), ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_DEFINITION(0x0, 0x226), ZYDIS_DEFINITION(0x0, 0xC6), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x768), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x769), ZYDIS_DEFINITION(0x0, 0xBA), ZYDIS_DEFINITION(0x0, 0x6DA), ZYDIS_DEFINITION(0x0, 0xC0), ZYDIS_DEFINITION(0x0, 0x6DD), ZYDIS_DEFINITION(0x0, 0xBB), ZYDIS_DEFINITION(0x0, 0x6DB), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x76A), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x76B) },
     { ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x8), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x9), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xA), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xB), ZYDIS_INVALID, ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x1E), ZYDIS_DEFINITION(0x0, 0xC2), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x1F), ZYDIS_DEFINITION(0x0, 0x25B), ZYDIS_DEFINITION(0x0, 0x755), ZYDIS_INVALID, ZYDIS_DEFINITION(0x0, 0x730), ZYDIS_INVALID, ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xC), ZYDIS_DEFINITION(0x0, 0x1AC), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x2), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x25), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x26), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x27), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x28), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x29), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x2A), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x2B), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x2C), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x2D), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x2E), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_MPX, 0x0), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_MPX, 0x1), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x33), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x34), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x35), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x36), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x2C), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x2D), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x2E), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x2F), ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x37), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x38), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x39), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x3A), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x3B), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x3C), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x3D), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x3E), ZYDIS_DEFINITION(0x0, 0x758), ZYDIS_DEFINITION(0x0, 0x608), ZYDIS_DEFINITION(0x0, 0x5FD), ZYDIS_DEFINITION(0x0, 0x602), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x30), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x31), ZYDIS_INVALID, ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MANDATORY_PREFIX, 0x25), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x3), ZYDIS_INVALID, ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPCODE, 0x4), ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xA2), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xA3), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xA4), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xA5), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xA6), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xA7), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xA8), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xA9), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xAA), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xAB), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xAC), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xAD), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xAE), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xAF), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xB0), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xB1), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xB2), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xB3), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xB4), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xB5), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xB6), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xB7), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xB8), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xB9), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xBA), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xBB), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xBC), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xBD), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xBE), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xBF), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xC0), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xC1), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xC2), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xC3), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xC4), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xC5), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xC6), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xC7), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xC8), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xC9), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xCA), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xCB), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xCC), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xCD), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xCE), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xCF), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xD0), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xD1), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xD2), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xD3), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xD4), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xD5), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xD6), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xD7), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xD8), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MANDATORY_PREFIX, 0x12A), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xD9), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xDA), ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xDB), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xDC), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xDD), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xDE), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x42), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x43), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x44), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x45), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x46), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x47), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x48), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x49), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x4A), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x4B), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x4C), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x4D), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x4E), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x4F), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x50), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x51), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xDF), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xE0), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xE1), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xE2), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xE3), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xE4), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xE5), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xE6), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xE7), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xE8), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xE9), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xEA), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xEB), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xEC), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xED), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xEE), ZYDIS_DEFINITION(0x0, 0x5D3), ZYDIS_DEFINITION(0x0, 0x525), ZYDIS_DEFINITION(0x0, 0x118), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xEF), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xF0), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xF1), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xF2), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xF3), ZYDIS_DEFINITION(0x0, 0x5D4), ZYDIS_DEFINITION(0x0, 0x526), ZYDIS_DEFINITION(0x0, 0x630), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xF4), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xF5), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xF6), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xF7), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xF8), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xF9), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xFA), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xFB), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xFC), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xFD), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xFE), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0xFF), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x100), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x101), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x102), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x103), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x104), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x105), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x106), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x107), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x108), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x109), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x10A), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x10B), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x10C), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x10D), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x10E), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x10F), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x110), ZYDIS_DEFINITION(0x0, 0x9E), ZYDIS_DEFINITION(0x0, 0x9E), ZYDIS_DEFINITION(0x0, 0x9E), ZYDIS_DEFINITION(0x0, 0x9E), ZYDIS_DEFINITION(0x0, 0x9E), ZYDIS_DEFINITION(0x0, 0x9E), ZYDIS_DEFINITION(0x0, 0x9E), ZYDIS_DEFINITION(0x0, 0x9E), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x111), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x112), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x113), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x114), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x115), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x116), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x117), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x118), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x119), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x11A), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x11B), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x11C), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x11D), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x11E), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x11F), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x120), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x121), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x122), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x123), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x124), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x125), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x126), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x127), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x128), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x129), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x12A), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x12B), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x12C), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x12D), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x12E), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x12F), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x130), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x131), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x132), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x133), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x134), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x135), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x136), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x137), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x138), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x139), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x13A), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x13B), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x13C), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x13D), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x13E), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x13F), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_UD0_COMPAT, 0x0) },
@@ -7077,12 +7077,12 @@ const ZydisDecoderTreeNode FILTERS_OPCODE[][256] =
     { ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_VECTOR_LENGTH, 0x63B), ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID }
 };
 
-const ZydisDecoderTreeNode FILTERS_MODE[][3] =
+const ZydisDecoderTreeNode VerseFILTERS_MODE[][3] =
 {
     { ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID }
 };
 
-const ZydisDecoderTreeNode FILTERS_MODE_COMPACT[][2] =
+const ZydisDecoderTreeNode VerseFILTERS_MODE_COMPACT[][2] =
 {
     { ZYDIS_INVALID, ZYDIS_DEFINITION(0x0, 0x5CA) },
     { ZYDIS_INVALID, ZYDIS_DEFINITION(0x0, 0x51F) },
@@ -7384,7 +7384,7 @@ const ZydisDecoderTreeNode FILTERS_MODE_COMPACT[][2] =
     { ZYDIS_DEFINITION(0x8, 0x283), ZYDIS_DEFINITION(0x8, 0x284) }
 };
 
-const ZydisDecoderTreeNode FILTERS_PREFIX_GROUP1[][2] =
+const ZydisDecoderTreeNode VerseFILTERS_PREFIX_GROUP1[][2] =
 {
     { ZYDIS_DEFINITION(0x1, 0x32F), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MANDATORY_PREFIX, 0x9E) },
     { ZYDIS_DEFINITION(0x1, 0x330), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MANDATORY_PREFIX, 0xA0) },
@@ -7392,12 +7392,12 @@ const ZydisDecoderTreeNode FILTERS_PREFIX_GROUP1[][2] =
     { ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_REG, 0x25), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MANDATORY_PREFIX, 0x149) }
 };
 
-const ZydisDecoderTreeNode FILTERS_MODRM_MOD[][4] =
+const ZydisDecoderTreeNode VerseFILTERS_MODRM_MOD[][4] =
 {
     { ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID }
 };
 
-const ZydisDecoderTreeNode FILTERS_MODRM_MOD_COMPACT[][2] =
+const ZydisDecoderTreeNode VerseFILTERS_MODRM_MOD_COMPACT[][2] =
 {
     { ZYDIS_DEFINITION(0x1, 0x1E), ZYDIS_DEFINITION(0x1, 0x1F) },
     { ZYDIS_DEFINITION(0x1, 0x20), ZYDIS_DEFINITION(0x1, 0x21) },
@@ -9301,7 +9301,7 @@ const ZydisDecoderTreeNode FILTERS_MODRM_MOD_COMPACT[][2] =
     { ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_REG, 0x77), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_REG, 0x78) }
 };
 
-const ZydisDecoderTreeNode FILTERS_MODRM_REG[][8] =
+const ZydisDecoderTreeNode VerseFILTERS_MODRM_REG[][8] =
 {
     { ZYDIS_DEFINITION(0x1, 0x6CD), ZYDIS_DEFINITION(0x1, 0x6EB), ZYDIS_DEFINITION(0x1, 0x2D5), ZYDIS_DEFINITION(0x1, 0x2EC), ZYDIS_DEFINITION(0x1, 0x73C), ZYDIS_DEFINITION(0x1, 0x73E), ZYDIS_INVALID, ZYDIS_INVALID },
     { ZYDIS_DEFINITION(0x1, 0x6CE), ZYDIS_DEFINITION(0x1, 0x6EC), ZYDIS_DEFINITION(0x1, 0x2D6), ZYDIS_DEFINITION(0x1, 0x2ED), ZYDIS_DEFINITION(0x1, 0x73D), ZYDIS_DEFINITION(0x1, 0x73F), ZYDIS_INVALID, ZYDIS_INVALID },
@@ -9426,7 +9426,7 @@ const ZydisDecoderTreeNode FILTERS_MODRM_REG[][8] =
     { ZYDIS_DEFINITION(0x1, 0x244), ZYDIS_DEFINITION(0x1, 0x15E), ZYDIS_DEFINITION(0x1, 0xB4), ZYDIS_DEFINITION(0x1, 0xB5), ZYDIS_DEFINITION(0x1, 0x286), ZYDIS_DEFINITION(0x1, 0x287), ZYDIS_DEFINITION(0x1, 0x5D2), ZYDIS_INVALID }
 };
 
-const ZydisDecoderTreeNode FILTERS_MODRM_RM[][8] =
+const ZydisDecoderTreeNode VerseFILTERS_MODRM_RM[][8] =
 {
     { ZYDIS_DEFINITION(0x1, 0x74D), ZYDIS_DEFINITION(0x1, 0x745), ZYDIS_DEFINITION(0x1, 0x744), ZYDIS_DEFINITION(0x1, 0x74E), ZYDIS_DEFINITION(0x1, 0x6DC), ZYDIS_DEFINITION(0x1, 0xBF), ZYDIS_DEFINITION(0x1, 0x6CC), ZYDIS_DEFINITION(0x1, 0x25F) },
     { ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x3), ZYDIS_DEFINITION(0x1, 0x609), ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_DEFINITION(0x1, 0xC5), ZYDIS_DEFINITION(0x1, 0x603), ZYDIS_INVALID, ZYDIS_INVALID },
@@ -9502,7 +9502,7 @@ const ZydisDecoderTreeNode FILTERS_MODRM_RM[][8] =
     { ZYDIS_DEFINITION(0x1, 0x1E8), ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_INVALID }
 };
 
-const ZydisDecoderTreeNode FILTERS_MANDATORY_PREFIX[][5] =
+const ZydisDecoderTreeNode VerseFILTERS_MANDATORY_PREFIX[][5] =
 {
     { ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_REG, 0x2), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_REG, 0x3), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_REG, 0x4), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_REG, 0x5), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_REG, 0x6) },
     { ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_REG, 0x7), ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_REG, 0x8), ZYDIS_INVALID },
@@ -9942,7 +9942,7 @@ const ZydisDecoderTreeNode FILTERS_MANDATORY_PREFIX[][5] =
     { ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPERAND_SIZE, 0x1D), ZYDIS_INVALID, ZYDIS_INVALID, ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPERAND_SIZE, 0x1E), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_OPERAND_SIZE, 0x1F) }
 };
 
-const ZydisDecoderTreeNode FILTERS_OPERAND_SIZE[][3] =
+const ZydisDecoderTreeNode VerseFILTERS_OPERAND_SIZE[][3] =
 {
     { ZYDIS_DEFINITION(0x0, 0x710), ZYDIS_DEFINITION(0x0, 0x710), ZYDIS_DEFINITION(0x0, 0x70F) },
     { ZYDIS_DEFINITION(0x1, 0x35F), ZYDIS_DEFINITION(0x1, 0x35F), ZYDIS_DEFINITION(0x1, 0x35E) },
@@ -9987,7 +9987,7 @@ const ZydisDecoderTreeNode FILTERS_OPERAND_SIZE[][3] =
     { ZYDIS_DEFINITION(0x0, 0x408), ZYDIS_DEFINITION(0x0, 0x409), ZYDIS_DEFINITION(0x0, 0x409) }
 };
 
-const ZydisDecoderTreeNode FILTERS_ADDRESS_SIZE[][3] =
+const ZydisDecoderTreeNode VerseFILTERS_ADDRESS_SIZE[][3] =
 {
     { ZYDIS_INVALID, ZYDIS_DEFINITION(0x1, 0x89), ZYDIS_INVALID },
     { ZYDIS_INVALID, ZYDIS_DEFINITION(0x1, 0x8E), ZYDIS_INVALID },
@@ -10049,7 +10049,7 @@ const ZydisDecoderTreeNode FILTERS_ADDRESS_SIZE[][3] =
     { ZYDIS_DEFINITION(0x8, 0x272), ZYDIS_DEFINITION(0x8, 0x274), ZYDIS_INVALID }
 };
 
-const ZydisDecoderTreeNode FILTERS_VECTOR_LENGTH[][3] =
+const ZydisDecoderTreeNode VerseFILTERS_VECTOR_LENGTH[][3] =
 {
     { ZYDIS_DEFINITION(0x1, 0x6CF), ZYDIS_DEFINITION(0x1, 0x6D0), ZYDIS_DEFINITION(0x1, 0x6D1) },
     { ZYDIS_DEFINITION(0x1, 0x6D2), ZYDIS_DEFINITION(0x1, 0x6D3), ZYDIS_DEFINITION(0x1, 0x6D4) },
@@ -11649,7 +11649,7 @@ const ZydisDecoderTreeNode FILTERS_VECTOR_LENGTH[][3] =
     { ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_COMPACT, 0x11F), ZYDIS_INVALID, ZYDIS_INVALID }
 };
 
-const ZydisDecoderTreeNode FILTERS_REX_W[][2] =
+const ZydisDecoderTreeNode VerseFILTERS_REX_W[][2] =
 {
     { ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_CET, 0x0), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_CET, 0x1) },
     { ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODE_CET, 0x2), ZYDIS_INVALID },
@@ -13454,13 +13454,13 @@ const ZydisDecoderTreeNode FILTERS_REX_W[][2] =
     { ZYDIS_DEFINITION(0xB, 0x8B), ZYDIS_DEFINITION(0xB, 0x8C) }
 };
 
-const ZydisDecoderTreeNode FILTERS_REX_B[][2] =
+const ZydisDecoderTreeNode VerseFILTERS_REX_B[][2] =
 {
     { ZYDIS_DEFINITION(0x0, 0x3B6), ZYDIS_DEFINITION(0x0, 0x76A) }
 };
 
 #ifndef ZYDIS_DISABLE_AVX512
-const ZydisDecoderTreeNode FILTERS_EVEX_B[][2] =
+const ZydisDecoderTreeNode VerseFILTERS_EVEX_B[][2] =
 {
     { ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_VECTOR_LENGTH, 0x0), ZYDIS_INVALID },
     { ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_VECTOR_LENGTH, 0x1), ZYDIS_INVALID },
@@ -14587,7 +14587,7 @@ const ZydisDecoderTreeNode FILTERS_EVEX_B[][2] =
 #endif
 
 #ifndef ZYDIS_DISABLE_KNC
-const ZydisDecoderTreeNode FILTERS_MVEX_E[][2] =
+const ZydisDecoderTreeNode VerseFILTERS_MVEX_E[][2] =
 {
     { ZYDIS_DEFINITION(0x1, 0xC7), ZYDIS_DEFINITION(0x1, 0xC8) },
     { ZYDIS_DEFINITION(0x1, 0xB), ZYDIS_DEFINITION(0x1, 0xC) },
@@ -14711,7 +14711,7 @@ const ZydisDecoderTreeNode FILTERS_MVEX_E[][2] =
 };
 #endif
 
-const ZydisDecoderTreeNode FILTERS_MODE_AMD[][2] =
+const ZydisDecoderTreeNode VerseFILTERS_MODE_AMD[][2] =
 {
     { ZYDIS_DEFINITION(0xA, 0x2B2), ZYDIS_DEFINITION(0x9, 0x2B3) },
     { ZYDIS_DEFINITION(0xA, 0x29E), ZYDIS_DEFINITION(0x9, 0x29F) },
@@ -14733,7 +14733,7 @@ const ZydisDecoderTreeNode FILTERS_MODE_AMD[][2] =
     { ZYDIS_DEFINITION(0xA, 0x27F), ZYDIS_DEFINITION(0x9, 0x280) }
 };
 
-const ZydisDecoderTreeNode FILTERS_MODE_KNC[][2] =
+const ZydisDecoderTreeNode VerseFILTERS_MODE_KNC[][2] =
 {
     { ZYDIS_DEFINITION(0x1, 0x3E6), ZYDIS_DEFINITION(0x1, 0x3E7) },
     { ZYDIS_DEFINITION(0x1, 0x3E8), ZYDIS_DEFINITION(0x1, 0x3E9) },
@@ -14744,13 +14744,13 @@ const ZydisDecoderTreeNode FILTERS_MODE_KNC[][2] =
     { ZYDIS_DEFINITION(0x1, 0x56), ZYDIS_DEFINITION(0x1, 0x52) }
 };
 
-const ZydisDecoderTreeNode FILTERS_MODE_MPX[][2] =
+const ZydisDecoderTreeNode VerseFILTERS_MODE_MPX[][2] =
 {
     { ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x2F), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x30) },
     { ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x31), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x32) }
 };
 
-const ZydisDecoderTreeNode FILTERS_MODE_CET[][2] =
+const ZydisDecoderTreeNode VerseFILTERS_MODE_CET[][2] =
 {
     { ZYDIS_DEFINITION(0x1, 0x3E3), ZYDIS_DEFINITION(0x1, 0x606) },
     { ZYDIS_DEFINITION(0x1, 0x3E3), ZYDIS_DEFINITION(0x1, 0x607) },
@@ -14759,40 +14759,40 @@ const ZydisDecoderTreeNode FILTERS_MODE_CET[][2] =
     { ZYDIS_DEFINITION(0x1, 0x3DE), ZYDIS_DEFINITION(0x1, 0x178) }
 };
 
-const ZydisDecoderTreeNode FILTERS_MODE_LZCNT[][2] =
+const ZydisDecoderTreeNode VerseFILTERS_MODE_LZCNT[][2] =
 {
     { ZYDIS_INVALID, ZYDIS_DEFINITION(0x1, 0x2EE) },
     { ZYDIS_INVALID, ZYDIS_DEFINITION(0x1, 0x2EF) }
 };
 
-const ZydisDecoderTreeNode FILTERS_MODE_TZCNT[][2] =
+const ZydisDecoderTreeNode VerseFILTERS_MODE_TZCNT[][2] =
 {
     { ZYDIS_INVALID, ZYDIS_DEFINITION(0x1, 0x725) },
     { ZYDIS_INVALID, ZYDIS_DEFINITION(0x1, 0x726) }
 };
 
-const ZydisDecoderTreeNode FILTERS_MODE_WBNOINVD[][2] =
+const ZydisDecoderTreeNode VerseFILTERS_MODE_WBNOINVD[][2] =
 {
     { ZYDIS_INVALID, ZYDIS_INVALID }
 };
 
-const ZydisDecoderTreeNode FILTERS_MODE_CLDEMOTE[][2] =
+const ZydisDecoderTreeNode VerseFILTERS_MODE_CLDEMOTE[][2] =
 {
     { ZYDIS_DEFINITION(0x1, 0x3CE), ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MANDATORY_PREFIX, 0x14) }
 };
 
-const ZydisDecoderTreeNode FILTERS_MODE_CENTAUR[][2] =
+const ZydisDecoderTreeNode VerseFILTERS_MODE_CENTAUR[][2] =
 {
     { ZYDIS_INVALID, ZYDIS_INVALID }
 };
 
-const ZydisDecoderTreeNode FILTERS_MODE_IPREFETCH[][2] =
+const ZydisDecoderTreeNode VerseFILTERS_MODE_IPREFETCH[][2] =
 {
     { ZYDIS_DEFINITION(0x1, 0x3C2), ZYDIS_DEFINITION(0x1, 0x534) },
     { ZYDIS_DEFINITION(0x1, 0x3C3), ZYDIS_DEFINITION(0x1, 0x533) }
 };
 
-const ZydisDecoderTreeNode FILTERS_MODE_UD0_COMPAT[][2] =
+const ZydisDecoderTreeNode VerseFILTERS_MODE_UD0_COMPAT[][2] =
 {
     { ZYDIS_FILTER(ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT, 0x140), ZYDIS_DEFINITION(0x0, 0x72B) }
 };
@@ -14811,110 +14811,110 @@ const ZydisDecoderTreeNode FILTERS_MODE_UD0_COMPAT[][2] =
 /* Decoder tree                                                                                   */
 /* ---------------------------------------------------------------------------------------------- */
 
-const ZydisDecoderTreeNode zydis_decoder_tree_root = { ZYDIS_NODETYPE_FILTER_OPCODE, 0x0000 };
+const ZydisDecoderTreeNode Versezydis_decoder_tree_root = { ZYDIS_NODETYPE_FILTER_OPCODE, 0x0000 };
 
-const ZydisDecoderTreeNode* ZydisDecoderTreeGetChildNode(const ZydisDecoderTreeNode* parent,
+const ZydisDecoderTreeNode* VerseZydisDecoderTreeGetChildNode(const ZydisDecoderTreeNode* parent,
     ZyanU16 index)
 {
     switch (parent->type)
     {
     case ZYDIS_NODETYPE_FILTER_XOP:
         ZYAN_ASSERT(index <  13);
-        return &FILTERS_XOP[parent->value][index];
+        return &VerseFILTERS_XOP[parent->value][index];
     case ZYDIS_NODETYPE_FILTER_VEX:
         ZYAN_ASSERT(index <  17);
-        return &FILTERS_VEX[parent->value][index];
+        return &VerseFILTERS_VEX[parent->value][index];
     case ZYDIS_NODETYPE_FILTER_EMVEX:
         ZYAN_ASSERT(index <  49);
-        return &FILTERS_EMVEX[parent->value][index];
+        return &VerseFILTERS_EMVEX[parent->value][index];
     case ZYDIS_NODETYPE_FILTER_OPCODE:
         ZYAN_ASSERT(index < 256);
-        return &FILTERS_OPCODE[parent->value][index];
+        return &VerseFILTERS_OPCODE[parent->value][index];
     case ZYDIS_NODETYPE_FILTER_MODE:
         ZYAN_ASSERT(index <   4);
-        return &FILTERS_MODE[parent->value][index];
+        return &VerseFILTERS_MODE[parent->value][index];
     case ZYDIS_NODETYPE_FILTER_MODE_COMPACT:
         ZYAN_ASSERT(index <   3);
-        return &FILTERS_MODE_COMPACT[parent->value][index];
+        return &VerseFILTERS_MODE_COMPACT[parent->value][index];
     case ZYDIS_NODETYPE_FILTER_MODRM_MOD:
         ZYAN_ASSERT(index <   4);
-        return &FILTERS_MODRM_MOD[parent->value][index];
+        return &VerseFILTERS_MODRM_MOD[parent->value][index];
     case ZYDIS_NODETYPE_FILTER_MODRM_MOD_COMPACT:
         ZYAN_ASSERT(index <   2);
-        return &FILTERS_MODRM_MOD_COMPACT[parent->value][index];
+        return &VerseFILTERS_MODRM_MOD_COMPACT[parent->value][index];
     case ZYDIS_NODETYPE_FILTER_MODRM_REG:
         ZYAN_ASSERT(index <   8);
-        return &FILTERS_MODRM_REG[parent->value][index];
+        return &VerseFILTERS_MODRM_REG[parent->value][index];
     case ZYDIS_NODETYPE_FILTER_MODRM_RM:
         ZYAN_ASSERT(index <   8);
-        return &FILTERS_MODRM_RM[parent->value][index];
+        return &VerseFILTERS_MODRM_RM[parent->value][index];
     case ZYDIS_NODETYPE_FILTER_PREFIX_GROUP1:
         ZYAN_ASSERT(index < 2);
-        return &FILTERS_PREFIX_GROUP1[parent->value][index];
+        return &VerseFILTERS_PREFIX_GROUP1[parent->value][index];
     case ZYDIS_NODETYPE_FILTER_MANDATORY_PREFIX:
         ZYAN_ASSERT(index <   5);
-        return &FILTERS_MANDATORY_PREFIX[parent->value][index];
+        return &VerseFILTERS_MANDATORY_PREFIX[parent->value][index];
     case ZYDIS_NODETYPE_FILTER_OPERAND_SIZE:
         ZYAN_ASSERT(index <   3);
-        return &FILTERS_OPERAND_SIZE[parent->value][index];
+        return &VerseFILTERS_OPERAND_SIZE[parent->value][index];
     case ZYDIS_NODETYPE_FILTER_ADDRESS_SIZE:
         ZYAN_ASSERT(index <   3);
-        return &FILTERS_ADDRESS_SIZE[parent->value][index];
+        return &VerseFILTERS_ADDRESS_SIZE[parent->value][index];
     case ZYDIS_NODETYPE_FILTER_VECTOR_LENGTH:
         ZYAN_ASSERT(index <   3);
-        return &FILTERS_VECTOR_LENGTH[parent->value][index];
+        return &VerseFILTERS_VECTOR_LENGTH[parent->value][index];
     case ZYDIS_NODETYPE_FILTER_REX_W:
         ZYAN_ASSERT(index <   2);
-        return &FILTERS_REX_W[parent->value][index];
+        return &VerseFILTERS_REX_W[parent->value][index];
     case ZYDIS_NODETYPE_FILTER_REX_B:
         ZYAN_ASSERT(index <   2);
-        return &FILTERS_REX_B[parent->value][index];
+        return &VerseFILTERS_REX_B[parent->value][index];
 #ifndef ZYDIS_DISABLE_AVX512
     case ZYDIS_NODETYPE_FILTER_EVEX_B:
         ZYAN_ASSERT(index <   2);
-        return &FILTERS_EVEX_B[parent->value][index];
+        return &VerseFILTERS_EVEX_B[parent->value][index];
 #endif
 #ifndef ZYDIS_DISABLE_KNC
     case ZYDIS_NODETYPE_FILTER_MVEX_E:
         ZYAN_ASSERT(index <   2);
-        return &FILTERS_MVEX_E[parent->value][index];
+        return &VerseFILTERS_MVEX_E[parent->value][index];
 #endif
     case ZYDIS_NODETYPE_FILTER_MODE_AMD:
         ZYAN_ASSERT(index <   2);
-        return &FILTERS_MODE_AMD[parent->value][index];
+        return &VerseFILTERS_MODE_AMD[parent->value][index];
     case ZYDIS_NODETYPE_FILTER_MODE_KNC:
         ZYAN_ASSERT(index <   2);
-        return &FILTERS_MODE_KNC[parent->value][index];
+        return &VerseFILTERS_MODE_KNC[parent->value][index];
     case ZYDIS_NODETYPE_FILTER_MODE_MPX:
         ZYAN_ASSERT(index <   2);
-        return &FILTERS_MODE_MPX[parent->value][index];
+        return &VerseFILTERS_MODE_MPX[parent->value][index];
     case ZYDIS_NODETYPE_FILTER_MODE_CET:
         ZYAN_ASSERT(index <   2);
-        return &FILTERS_MODE_CET[parent->value][index];
+        return &VerseFILTERS_MODE_CET[parent->value][index];
     case ZYDIS_NODETYPE_FILTER_MODE_LZCNT:
         ZYAN_ASSERT(index <   2);
-        return &FILTERS_MODE_LZCNT[parent->value][index];
+        return &VerseFILTERS_MODE_LZCNT[parent->value][index];
     case ZYDIS_NODETYPE_FILTER_MODE_TZCNT:
         ZYAN_ASSERT(index <   2);
-        return &FILTERS_MODE_TZCNT[parent->value][index];
+        return &VerseFILTERS_MODE_TZCNT[parent->value][index];
     case ZYDIS_NODETYPE_FILTER_MODE_WBNOINVD:
         ZYAN_ASSERT(index <   2);
-        return &FILTERS_MODE_WBNOINVD[parent->value][index];
+        return &VerseFILTERS_MODE_WBNOINVD[parent->value][index];
     case ZYDIS_NODETYPE_FILTER_MODE_CLDEMOTE:
         ZYAN_ASSERT(index <   2);
-        return &FILTERS_MODE_CLDEMOTE[parent->value][index];
+        return &VerseFILTERS_MODE_CLDEMOTE[parent->value][index];
     case ZYDIS_NODETYPE_FILTER_MODE_IPREFETCH:
         ZYAN_ASSERT(index <   2);
-        return &FILTERS_MODE_IPREFETCH[parent->value][index];
+        return &VerseFILTERS_MODE_IPREFETCH[parent->value][index];
     case ZYDIS_NODETYPE_FILTER_MODE_UD0_COMPAT:
         ZYAN_ASSERT(index <   2);
-        return &FILTERS_MODE_UD0_COMPAT[parent->value][index];
+        return &VerseFILTERS_MODE_UD0_COMPAT[parent->value][index];
     default:
         ZYAN_UNREACHABLE;
     }
 }
 
-void ZydisGetInstructionEncodingInfo(const ZydisDecoderTreeNode* node,
+void VerseZydisGetInstructionEncodingInfo(const ZydisDecoderTreeNode* node,
     const ZydisInstructionEncodingInfo** info)
 {
     ZYAN_ASSERT(node->type & ZYDIS_NODETYPE_DEFINITION_MASK);
@@ -14997,16 +14997,16 @@ static ZyanStatus ZydisDisassemble(ZydisMachineMode machine_mode,
     }
 
     ZydisDecoder decoder;
-    ZYAN_CHECK(ZydisDecoderInit(&decoder, machine_mode, stack_width));
+    ZYAN_CHECK(VerseZydisDecoderInit(&decoder, machine_mode, stack_width));
 
     ZydisDecoderContext ctx;
-    ZYAN_CHECK(ZydisDecoderDecodeInstruction(&decoder, &ctx, buffer, length, &instruction->info));
-    ZYAN_CHECK(ZydisDecoderDecodeOperands(&decoder, &ctx, &instruction->info,
+    ZYAN_CHECK(VerseZydisDecoderDecodeInstruction(&decoder, &ctx, buffer, length, &instruction->info));
+    ZYAN_CHECK(VerseZydisDecoderDecodeOperands(&decoder, &ctx, &instruction->info,
         instruction->operands, instruction->info.operand_count));
 
     ZydisFormatter formatter;
-    ZYAN_CHECK(ZydisFormatterInit(&formatter, style));
-    ZYAN_CHECK(ZydisFormatterFormatInstruction(&formatter, &instruction->info,
+    ZYAN_CHECK(VerseZydisFormatterInit(&formatter, style));
+    ZYAN_CHECK(VerseZydisFormatterFormatInstruction(&formatter, &instruction->info,
         instruction->operands, instruction->info.operand_count_visible, instruction->text,
         sizeof(instruction->text), runtime_address, ZYAN_NULL));
 
@@ -15017,7 +15017,7 @@ static ZyanStatus ZydisDisassemble(ZydisMachineMode machine_mode,
 /* Public functions                                                                               */
 /* ============================================================================================== */
 
-ZyanStatus ZydisDisassembleIntel(ZydisMachineMode machine_mode,
+ZyanStatus VerseZydisDisassembleIntel(ZydisMachineMode machine_mode,
     ZyanU64 runtime_address, const void* buffer, ZyanUSize length,
     ZydisDisassembledInstruction *instruction)
 {
@@ -15025,7 +15025,7 @@ ZyanStatus ZydisDisassembleIntel(ZydisMachineMode machine_mode,
         ZYDIS_FORMATTER_STYLE_INTEL);
 }
 
-ZyanStatus ZydisDisassembleATT(ZydisMachineMode machine_mode,
+ZyanStatus VerseZydisDisassembleATT(ZydisMachineMode machine_mode,
     ZyanU64 runtime_address, const void* buffer, ZyanUSize length,
     ZydisDisassembledInstruction *instruction)
 {
@@ -15277,7 +15277,7 @@ typedef struct ZydisEncodableInstruction_
 
 /**
  * Contains information used by instruction size prediction algorithm inside
- * `ZydisEncoderEncodeInstructionAbsolute`.
+ * `VerseZydisEncoderEncodeInstructionAbsolute`.
  */
 typedef struct ZydisEncoderRelInfo_
 {
@@ -15310,7 +15310,7 @@ typedef struct ZydisEncoderRelInfo_
  *
  * @return  Entry count (0 if function failed).
  */
-ZyanU8 ZydisGetEncodableInstructions(ZydisMnemonic mnemonic,
+ZyanU8 VerseZydisGetEncodableInstructions(ZydisMnemonic mnemonic,
     const ZydisEncodableInstruction **instruction);
 
 /**
@@ -15321,7 +15321,7 @@ ZyanU8 ZydisGetEncodableInstructions(ZydisMnemonic mnemonic,
  * @return  Pointer to `ZydisEncoderRelInfo` structure or `ZYAN_NULL` if instruction doesn't have
  *          relative operands.
  */
-const ZydisEncoderRelInfo *ZydisGetRelInfo(ZydisMnemonic mnemonic);
+const ZydisEncoderRelInfo *VerseZydisGetRelInfo(ZydisMnemonic mnemonic);
 
 #endif /* ZYDIS_INTERNAL_ENCODERDATA_H */
 
@@ -16008,7 +16008,7 @@ static ZyanBool ZydisCheckAsz(ZydisEncoderInstructionMatch *match, ZydisRegister
 static ZyanBool ZydisIsRegisterAllowed(ZydisEncoderInstructionMatch *match, ZydisRegister reg,
     ZydisRegisterClass reg_class)
 {
-    const ZyanI8 reg_id = ZydisRegisterGetId(reg);
+    const ZyanI8 reg_id = VerseZydisRegisterGetId(reg);
     ZYAN_ASSERT(reg_id >= 0 && reg_id <= 31);
     if (match->request->machine_mode == ZYDIS_MACHINE_MODE_LONG_64)
     {
@@ -16112,8 +16112,8 @@ static ZyanBool ZydisValidateRexType(ZydisEncoderInstructionMatch *match, ZydisR
         }
         break;
     default:
-        if ((ZydisRegisterGetId(reg) > 7) ||
-            (!addressing_mode && (ZydisRegisterGetClass(reg) == ZYDIS_REGCLASS_GPR64)))
+        if ((VerseZydisRegisterGetId(reg) > 7) ||
+            (!addressing_mode && (VerseZydisRegisterGetClass(reg) == ZYDIS_REGCLASS_GPR64)))
         {
             if (match->rex_type == ZYDIS_REX_TYPE_UNKNOWN)
             {
@@ -16152,7 +16152,7 @@ static ZyanBool ZydisIsValidAddressingClass(ZydisEncoderInstructionMatch *match,
         result = !is_64;
         break;
     case ZYDIS_REGCLASS_GPR32:
-        result = is_64 || ZydisRegisterGetId(reg) < 8;
+        result = is_64 || VerseZydisRegisterGetId(reg) < 8;
         break;
     case ZYDIS_REGCLASS_GPR64:
         result = is_64;
@@ -16533,8 +16533,8 @@ static ZyanU8 ZydisGetCompDispScale(const ZydisEncoderInstructionMatch *match)
 static ZyanBool ZydisIsRegisterOperandCompatible(ZydisEncoderInstructionMatch *match,
     const ZydisEncoderOperand *user_op, const ZydisOperandDefinition *def_op)
 {
-    const ZydisRegisterClass reg_class = ZydisRegisterGetClass(user_op->reg.value);
-    const ZydisRegisterWidth reg_width = ZydisRegisterClassGetWidth(match->request->machine_mode,
+    const ZydisRegisterClass reg_class = VerseZydisRegisterGetClass(user_op->reg.value);
+    const ZydisRegisterWidth reg_width = VerseZydisRegisterClassGetWidth(match->request->machine_mode,
         reg_class);
     if (reg_width == 0)
     {
@@ -16561,7 +16561,7 @@ static ZyanBool ZydisIsRegisterOperandCompatible(ZydisEncoderInstructionMatch *m
             {
                 return ZYAN_FALSE;
             }
-            if (def_op->op.reg.reg.id != ZydisRegisterGetId(user_op->reg.value))
+            if (def_op->op.reg.reg.id != VerseZydisRegisterGetId(user_op->reg.value))
             {
                 return ZYAN_FALSE;
             }
@@ -16578,7 +16578,7 @@ static ZyanBool ZydisIsRegisterOperandCompatible(ZydisEncoderInstructionMatch *m
             {
                 return ZYAN_FALSE;
             }
-            if (def_op->op.reg.reg.id != ZydisRegisterGetId(user_op->reg.value))
+            if (def_op->op.reg.reg.id != VerseZydisRegisterGetId(user_op->reg.value))
             {
                 return ZYAN_FALSE;
             }
@@ -16792,7 +16792,7 @@ static ZyanBool ZydisIsRegisterOperandCompatible(ZydisEncoderInstructionMatch *m
         {
             1, 0, 1, 1, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0
         };
-        const ZyanI8 reg_id = ZydisRegisterGetId(user_op->reg.value);
+        const ZyanI8 reg_id = VerseZydisRegisterGetId(user_op->reg.value);
         if ((match->request->machine_mode != ZYDIS_MACHINE_MODE_LONG_64) &&
             (reg_id == 8))
         {
@@ -17140,13 +17140,13 @@ static ZyanBool ZydisIsMemoryOperandCompatible(ZydisEncoderInstructionMatch *mat
                 return ZYAN_FALSE;
             }
         }
-        const ZydisRegisterClass reg_base_class = ZydisRegisterGetClass(user_op->mem.base);
+        const ZydisRegisterClass reg_base_class = VerseZydisRegisterGetClass(user_op->mem.base);
         if ((reg_base_class == ZYDIS_REGCLASS_INVALID) &&
             (user_op->mem.base != ZYDIS_REGISTER_NONE))
         {
             return ZYAN_FALSE;
         }
-        const ZydisRegisterClass reg_index_class = ZydisRegisterGetClass(user_op->mem.index);
+        const ZydisRegisterClass reg_index_class = VerseZydisRegisterGetClass(user_op->mem.index);
         if ((reg_index_class == ZYDIS_REGCLASS_INVALID) &&
             (user_op->mem.index != ZYDIS_REGISTER_NONE))
         {
@@ -17155,7 +17155,7 @@ static ZyanBool ZydisIsMemoryOperandCompatible(ZydisEncoderInstructionMatch *mat
         if (is_vsib)
         {
             const ZyanU8 mode_width = ZydisGetMachineModeWidth(match->request->machine_mode);
-            const ZyanI8 reg_index_id = ZydisRegisterGetId(user_op->mem.index);
+            const ZyanI8 reg_index_id = VerseZydisRegisterGetId(user_op->mem.index);
             if (((match->request->machine_mode != ZYDIS_MACHINE_MODE_LONG_64) ||
                  (reg_base_class != ZYDIS_REGCLASS_GPR64)) &&
                  (reg_base_class != ZYDIS_REGCLASS_GPR32) &&
@@ -17165,7 +17165,7 @@ static ZyanBool ZydisIsMemoryOperandCompatible(ZydisEncoderInstructionMatch *mat
             }
             if ((reg_base_class == ZYDIS_REGCLASS_GPR32) &&
                 (mode_width != 64) &&
-                (ZydisRegisterGetId(user_op->mem.base) > 7))
+                (VerseZydisRegisterGetId(user_op->mem.base) > 7))
             {
                 return ZYAN_FALSE;
             }
@@ -17227,7 +17227,7 @@ static ZyanBool ZydisIsMemoryOperandCompatible(ZydisEncoderInstructionMatch *mat
             }
             else
             {
-                candidate_easz = (ZyanU8)ZydisRegisterClassGetWidth(match->request->machine_mode,
+                candidate_easz = (ZyanU8)VerseZydisRegisterClassGetWidth(match->request->machine_mode,
                     reg_base_class);
             }
         }
@@ -17239,7 +17239,7 @@ static ZyanBool ZydisIsMemoryOperandCompatible(ZydisEncoderInstructionMatch *mat
             }
             else
             {
-                candidate_easz = (ZyanU8)ZydisRegisterClassGetWidth(match->request->machine_mode,
+                candidate_easz = (ZyanU8)VerseZydisRegisterClassGetWidth(match->request->machine_mode,
                     reg_index_class);
             }
         }
@@ -17869,9 +17869,9 @@ static ZyanBool ZydisCheckConstraints(const ZydisEncoderInstructionMatch *match)
             ZYAN_ASSERT(operands[0].type == ZYDIS_OPERAND_TYPE_REGISTER);
             ZYAN_ASSERT(operands[1].type == ZYDIS_OPERAND_TYPE_MEMORY);
             ZYAN_ASSERT(operands[2].type == ZYDIS_OPERAND_TYPE_REGISTER);
-            const ZyanI8 dest = ZydisRegisterGetId(operands[0].reg.value);
-            const ZyanI8 index = ZydisRegisterGetId(operands[1].mem.index);
-            const ZyanI8 mask = ZydisRegisterGetId(operands[2].reg.value);
+            const ZyanI8 dest = VerseZydisRegisterGetId(operands[0].reg.value);
+            const ZyanI8 index = VerseZydisRegisterGetId(operands[1].mem.index);
+            const ZyanI8 mask = VerseZydisRegisterGetId(operands[2].reg.value);
             // If any pair of the index, mask, or destination registers are the same, the
             // instruction results a UD fault.
             if ((dest == index) || (dest == mask) || (index == mask))
@@ -17938,8 +17938,8 @@ static ZyanBool ZydisCheckConstraints(const ZydisEncoderInstructionMatch *match)
         ZYAN_ASSERT(match->request->operand_count == 3);
         ZYAN_ASSERT(operands[0].type == ZYDIS_OPERAND_TYPE_REGISTER);
         ZYAN_ASSERT(operands[2].type == ZYDIS_OPERAND_TYPE_MEMORY);
-        const ZyanI8 dest = ZydisRegisterGetId(operands[0].reg.value);
-        const ZyanI8 index = ZydisRegisterGetId(operands[2].mem.index);
+        const ZyanI8 dest = VerseZydisRegisterGetId(operands[0].reg.value);
+        const ZyanI8 index = VerseZydisRegisterGetId(operands[2].mem.index);
         // EVEX: The instruction will #UD fault if the destination vector zmm1 is the same as
         // index vector VINDEX.
         // MVEX: The KNC GATHER instructions forbid using the same vector register for destination
@@ -17966,7 +17966,7 @@ static ZyanBool ZydisIsDefinitionCompatible(ZydisEncoderInstructionMatch *match,
     const ZydisEncoderRequest *request)
 {
     ZYAN_ASSERT(request->operand_count == match->base_definition->operand_count_visible);
-    match->operands = ZydisGetOperandDefinitions(match->base_definition);
+    match->operands = VerseZydisGetOperandDefinitions(match->base_definition);
 
     if (!ZydisAreEvexFeaturesCompatible(match, request))
     {
@@ -18201,14 +18201,14 @@ static ZyanBool ZydisHandleSwappableDefinition(ZydisEncoderInstructionMatch *mat
 
     ZYAN_ASSERT((match->request->operand_count == 2) || (match->request->operand_count == 3));
     const ZyanU8 src_index = (match->request->operand_count == 3) ? 2 : 1;
-    const ZyanI8 dest_id = ZydisRegisterGetId(match->request->operands[0].reg.value);
-    const ZyanI8 src_id = ZydisRegisterGetId(match->request->operands[src_index].reg.value);
+    const ZyanI8 dest_id = VerseZydisRegisterGetId(match->request->operands[0].reg.value);
+    const ZyanI8 src_id = VerseZydisRegisterGetId(match->request->operands[src_index].reg.value);
     if ((dest_id <= 7) && (src_id > 7))
     {
         ++match->definition;
-        ZydisGetInstructionDefinition(match->definition->encoding,
+        VerseZydisGetInstructionDefinition(match->definition->encoding,
             match->definition->instruction_reference, &match->base_definition);
-        match->operands = ZydisGetOperandDefinitions(match->base_definition);
+        match->operands = VerseZydisGetOperandDefinitions(match->base_definition);
         return ZYAN_TRUE;
     }
 
@@ -18231,7 +18231,7 @@ static ZyanStatus ZydisFindMatchingDefinition(const ZydisEncoderRequest *request
     match->attributes = request->prefixes;
 
     const ZydisEncodableInstruction *definition = ZYAN_NULL;
-    const ZyanU8 definition_count = ZydisGetEncodableInstructions(request->mnemonic, &definition);
+    const ZyanU8 definition_count = VerseZydisGetEncodableInstructions(request->mnemonic, &definition);
     ZYAN_ASSERT(definition && definition_count);
     const ZydisWidthFlag mode_width = ZydisGetMachineModeWidth(request->machine_mode) >> 4;
     const ZyanBool is_compat =
@@ -18248,7 +18248,7 @@ static ZyanStatus ZydisFindMatchingDefinition(const ZydisEncoderRequest *request
             continue;
         }
         const ZydisInstructionDefinition *base_definition = ZYAN_NULL;
-        ZydisGetInstructionDefinition(definition->encoding, definition->instruction_reference,
+        VerseZydisGetInstructionDefinition(definition->encoding, definition->instruction_reference,
             &base_definition);
         if (!(definition->modes & mode_width))
         {
@@ -18973,9 +18973,9 @@ static void ZydisBuildRegisterOperand(const ZydisEncoderOperand *user_op,
     }
 
     ZyanU8 reg_id = 0;
-    if (ZydisRegisterGetClass(user_op->reg.value) != ZYDIS_REGCLASS_GPR8)
+    if (VerseZydisRegisterGetClass(user_op->reg.value) != ZYDIS_REGCLASS_GPR8)
     {
-        reg_id = (ZyanU8)ZydisRegisterGetId(user_op->reg.value);
+        reg_id = (ZyanU8)VerseZydisRegisterGetId(user_op->reg.value);
     }
     else
     {
@@ -19096,8 +19096,8 @@ static void ZydisBuildMemoryOperand(ZydisEncoderInstructionMatch *match,
         }
     }
 
-    const ZyanU8 reg_base_id = (ZyanU8)ZydisRegisterGetId(user_op->mem.base);
-    const ZyanU8 reg_index_id = (ZyanU8)ZydisRegisterGetId(user_op->mem.index);
+    const ZyanU8 reg_base_id = (ZyanU8)VerseZydisRegisterGetId(user_op->mem.base);
+    const ZyanU8 reg_index_id = (ZyanU8)VerseZydisRegisterGetId(user_op->mem.index);
     instruction->disp_size = match->disp_size;
     switch (instruction->disp_size)
     {
@@ -19618,7 +19618,7 @@ static ZyanStatus ZydisEncoderEncodeInstructionInternal(const ZydisEncoderReques
 /* Exported functions                                                                             */
 /* ============================================================================================== */
 
-ZYDIS_EXPORT ZyanStatus ZydisEncoderEncodeInstruction(const ZydisEncoderRequest *request,
+ZYDIS_EXPORT ZyanStatus VerseZydisEncoderEncodeInstruction(const ZydisEncoderRequest *request,
     void *buffer, ZyanUSize *length)
 {
     if (!request || !buffer || !length)
@@ -19631,7 +19631,7 @@ ZYDIS_EXPORT ZyanStatus ZydisEncoderEncodeInstruction(const ZydisEncoderRequest 
     return ZydisEncoderEncodeInstructionInternal(request, buffer, length, &instruction);
 }
 
-ZYDIS_EXPORT ZyanStatus ZydisEncoderEncodeInstructionAbsolute(ZydisEncoderRequest *request,
+ZYDIS_EXPORT ZyanStatus VerseZydisEncoderEncodeInstructionAbsolute(ZydisEncoderRequest *request,
     void *buffer, ZyanUSize *length, ZyanU64 runtime_address)
 {
     if (!request || !buffer || !length)
@@ -19640,7 +19640,7 @@ ZYDIS_EXPORT ZyanStatus ZydisEncoderEncodeInstructionAbsolute(ZydisEncoderReques
     }
     ZYAN_CHECK(ZydisEncoderCheckRequestSanity(request));
 
-    const ZydisEncoderRelInfo *rel_info = ZydisGetRelInfo(request->mnemonic);
+    const ZydisEncoderRelInfo *rel_info = VerseZydisGetRelInfo(request->mnemonic);
     ZydisEncoderOperand *op_rip_rel = ZYAN_NULL;
     ZyanBool adjusted_rel = ZYAN_FALSE;
     ZyanU64 absolute_address = 0;
@@ -19867,7 +19867,7 @@ ZYDIS_EXPORT ZyanStatus ZydisEncoderEncodeInstructionAbsolute(ZydisEncoderReques
     return ZYAN_STATUS_SUCCESS;
 }
 
-ZYDIS_EXPORT ZyanStatus ZydisEncoderDecodedInstructionToEncoderRequest(
+ZYDIS_EXPORT ZyanStatus VerseZydisEncoderDecodedInstructionToEncoderRequest(
     const ZydisDecodedInstruction *instruction, const ZydisDecodedOperand* operands,
     ZyanU8 operand_count, ZydisEncoderRequest *request)
 {
@@ -20043,7 +20043,7 @@ ZYDIS_EXPORT ZyanStatus ZydisEncoderDecodedInstructionToEncoderRequest(
     return ZYAN_STATUS_SUCCESS;
 }
 
-ZYDIS_EXPORT ZyanStatus ZydisEncoderNopFill(void *buffer, ZyanUSize length)
+ZYDIS_EXPORT ZyanStatus VerseZydisEncoderNopFill(void *buffer, ZyanUSize length)
 {
     if (!buffer)
     {
@@ -20114,7 +20114,7 @@ ZYDIS_EXPORT ZyanStatus ZydisEncoderNopFill(void *buffer, ZyanUSize length)
 // Header: Generated/EncoderTables.inc
 //
 
-const ZydisEncoderLookupEntry encoder_instruction_lookup[] =
+const ZydisEncoderLookupEntry Verseencoder_instruction_lookup[] =
 {
     { 0x0000, 0 },
     { 0x0000, 1 },
@@ -21911,7 +21911,7 @@ const ZydisEncoderLookupEntry encoder_instruction_lookup[] =
     { 0x1E80, 1 },
 };
 
-const ZydisEncodableInstruction encoder_instructions[] =
+const ZydisEncodableInstruction Verseencoder_instructions[] =
 {
     { 0x0000, 0x0000, 0x37, 0x00, ZYDIS_INSTRUCTION_ENCODING_LEGACY, ZYDIS_OPCODE_MAP_DEFAULT, ZYDIS_WIDTH_16 | ZYDIS_WIDTH_32, ZYDIS_WIDTH_16 | ZYDIS_WIDTH_32, ZYDIS_WIDTH_16 | ZYDIS_WIDTH_32 | ZYDIS_WIDTH_64, ZYDIS_MANDATORY_PREFIX_NONE, ZYAN_FALSE, ZYDIS_VECTOR_LENGTH_INVALID, ZYDIS_SIZE_HINT_NONE, ZYAN_FALSE },
     { 0x0001, 0x0019, 0xD5, 0x00, ZYDIS_INSTRUCTION_ENCODING_LEGACY, ZYDIS_OPCODE_MAP_DEFAULT, ZYDIS_WIDTH_16 | ZYDIS_WIDTH_32, ZYDIS_WIDTH_16 | ZYDIS_WIDTH_32, ZYDIS_WIDTH_16 | ZYDIS_WIDTH_32 | ZYDIS_WIDTH_64, ZYDIS_MANDATORY_PREFIX_NONE, ZYAN_FALSE, ZYDIS_VECTOR_LENGTH_INVALID, ZYDIS_SIZE_HINT_NONE, ZYAN_FALSE },
@@ -29729,7 +29729,7 @@ const ZydisEncodableInstruction encoder_instructions[] =
 // Header: Generated/GetRelInfo.inc
 //
 
-const ZydisEncoderRelInfo *ZydisGetRelInfo(ZydisMnemonic mnemonic)
+const ZydisEncoderRelInfo *VerseZydisGetRelInfo(ZydisMnemonic mnemonic)
 {
     static const ZydisEncoderRelInfo info_lookup[9] =
     {
@@ -29788,7 +29788,7 @@ const ZydisEncoderRelInfo *ZydisGetRelInfo(ZydisMnemonic mnemonic)
 }
 
 
-ZyanU8 ZydisGetEncodableInstructions(ZydisMnemonic mnemonic,
+ZyanU8 VerseZydisGetEncodableInstructions(ZydisMnemonic mnemonic,
     const ZydisEncodableInstruction **instruction)
 {
     if (mnemonic <= ZYDIS_MNEMONIC_INVALID || mnemonic > ZYDIS_MNEMONIC_MAX_VALUE)
@@ -29796,8 +29796,8 @@ ZyanU8 ZydisGetEncodableInstructions(ZydisMnemonic mnemonic,
         *instruction = ZYAN_NULL;
         return 0;
     }
-    ZydisEncoderLookupEntry lookup_entry = encoder_instruction_lookup[mnemonic];
-    *instruction = &encoder_instructions[lookup_entry.encoder_reference];
+    ZydisEncoderLookupEntry lookup_entry = Verseencoder_instruction_lookup[mnemonic];
+    *instruction = &Verseencoder_instructions[lookup_entry.encoder_reference];
     return lookup_entry.instruction_count;
 }
 
@@ -30547,7 +30547,7 @@ ZYAN_INLINE ZyanStatus ZydisStringAppendShortCase(ZyanString* destination,
  * This function will fail, if the `ZYAN_STRING_IS_IMMUTABLE` flag is set for the specified
  * `ZyanString` instance.
  */
-ZyanStatus ZydisStringAppendDecU(ZyanString* string, ZyanU64 value, ZyanU8 padding_length,
+ZyanStatus VerseZydisStringAppendDecU(ZyanString* string, ZyanU64 value, ZyanU8 padding_length,
     const ZyanStringView* prefix, const ZyanStringView* suffix);
 
 /**
@@ -30581,7 +30581,7 @@ ZYAN_INLINE ZyanStatus ZydisStringAppendDecS(ZyanString* string, ZyanI64 value,
         {
             ZYAN_CHECK(ZydisStringAppend(string, prefix));
         }
-        return ZydisStringAppendDecU(string, ZyanAbsI64(value), padding_length,
+        return VerseZydisStringAppendDecU(string, ZyanAbsI64(value), padding_length,
             (const ZyanStringView*)ZYAN_NULL, suffix);
     }
 
@@ -30590,7 +30590,7 @@ ZYAN_INLINE ZyanStatus ZydisStringAppendDecS(ZyanString* string, ZyanI64 value,
         ZYAN_ASSERT(value >= 0);
         ZYAN_CHECK(ZydisStringAppendShort(string, &str_add));
     }
-    return ZydisStringAppendDecU(string, value, padding_length, prefix, suffix);
+    return VerseZydisStringAppendDecU(string, value, padding_length, prefix, suffix);
 }
 
 /**
@@ -30613,7 +30613,7 @@ ZYAN_INLINE ZyanStatus ZydisStringAppendDecS(ZyanString* string, ZyanI64 value,
  * This function will fail, if the `ZYAN_STRING_IS_IMMUTABLE` flag is set for the specified
  * `ZyanString` instance.
  */
-ZyanStatus ZydisStringAppendHexU(ZyanString* string, ZyanU64 value, ZyanU8 padding_length,
+ZyanStatus VerseZydisStringAppendHexU(ZyanString* string, ZyanU64 value, ZyanU8 padding_length,
     ZyanBool force_leading_number, ZyanBool uppercase, const ZyanStringView* prefix,
     const ZyanStringView* suffix);
 
@@ -30653,7 +30653,7 @@ ZYAN_INLINE ZyanStatus ZydisStringAppendHexS(ZyanString* string, ZyanI64 value,
         {
             ZYAN_CHECK(ZydisStringAppend(string, prefix));
         }
-        return ZydisStringAppendHexU(string, ZyanAbsI64(value), padding_length,
+        return VerseZydisStringAppendHexU(string, ZyanAbsI64(value), padding_length,
             force_leading_number, uppercase, (const ZyanStringView*)ZYAN_NULL, suffix);
     }
 
@@ -30662,7 +30662,7 @@ ZYAN_INLINE ZyanStatus ZydisStringAppendHexS(ZyanString* string, ZyanI64 value,
         ZYAN_ASSERT(value >= 0);
         ZYAN_CHECK(ZydisStringAppendShort(string, &str_add));
     }
-    return ZydisStringAppendHexU(string, value, padding_length, force_leading_number, uppercase,
+    return VerseZydisStringAppendHexU(string, value, padding_length, force_leading_number, uppercase,
         prefix, suffix);
 }
 
@@ -30704,12 +30704,12 @@ extern "C" {
     switch (base) \
     { \
     case ZYDIS_NUMERIC_BASE_DEC: \
-        ZYAN_CHECK(ZydisStringAppendDecU(str, value, padding_length, \
+        ZYAN_CHECK(VerseZydisStringAppendDecU(str, value, padding_length, \
             (formatter)->number_format[base][0].string, \
             (formatter)->number_format[base][1].string)); \
         break; \
     case ZYDIS_NUMERIC_BASE_HEX: \
-        ZYAN_CHECK(ZydisStringAppendHexU(str, value, padding_length, force_leading_number, \
+        ZYAN_CHECK(VerseZydisStringAppendHexU(str, value, padding_length, force_leading_number, \
             (formatter)->hex_uppercase, \
             (formatter)->number_format[base][0].string, \
             (formatter)->number_format[base][1].string)); \
@@ -30754,19 +30754,19 @@ extern "C" {
 /* ---------------------------------------------------------------------------------------------- */
 
 /**
- * Invokes the `ZydisFormatterBufferAppend` routine, if tokenization is enabled for the
+ * Invokes the `VerseZydisFormatterBufferAppend` routine, if tokenization is enabled for the
  * current pass.
  *
  * @param   buffer  A pointer to the `ZydisFormatterBuffer` struct.
  * @param   type    The token type.
  *
- * Using this macro instead of direct calls to `ZydisFormatterBufferAppend` greatly improves the
+ * Using this macro instead of direct calls to `VerseZydisFormatterBufferAppend` greatly improves the
  * performance for non-tokenizing passes.
  */
 #define ZYDIS_BUFFER_APPEND_TOKEN(buffer, type) \
     if ((buffer)->is_token_list) \
     { \
-        ZYAN_CHECK(ZydisFormatterBufferAppend(buffer, type)); \
+        ZYAN_CHECK(VerseZydisFormatterBufferAppend(buffer, type)); \
     }
 
 /**
@@ -30775,7 +30775,7 @@ extern "C" {
  * @param   buffer  A pointer to the `ZydisFormatterBuffer` struct.
  * @param   state   Receives a snapshot of the buffer-state.
  *
- * Using this macro instead of direct calls to `ZydisFormatterBufferRemember` improves the
+ * Using this macro instead of direct calls to `VerseZydisFormatterBufferRemember` improves the
  * performance for non-tokenizing passes.
  */
 #define ZYDIS_BUFFER_REMEMBER(buffer, state) \
@@ -30906,7 +30906,7 @@ ZYAN_INLINE ZyanStatus ZydisFormatterBufferAppendPredefined(ZydisFormatterBuffer
  * This function always returns a size different to `0`, if the `ZYDIS_FORMATTER_PROP_FORCE_SIZE`
  * is set to `ZYAN_TRUE`.
  */
-ZyanU32 ZydisFormatterHelperGetExplicitSize(const ZydisFormatter* formatter,
+ZyanU32 VerseZydisFormatterHelperGetExplicitSize(const ZydisFormatter* formatter,
     ZydisFormatterContext* context, const ZydisDecodedOperand* operand);
 
 /* ---------------------------------------------------------------------------------------------- */
@@ -30919,39 +30919,39 @@ ZyanU32 ZydisFormatterHelperGetExplicitSize(const ZydisFormatter* formatter,
 /* Operands                                                                                       */
 /* ---------------------------------------------------------------------------------------------- */
 
-ZyanStatus ZydisFormatterBaseFormatOperandREG(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterBaseFormatOperandREG(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context);
 
-ZyanStatus ZydisFormatterBaseFormatOperandPTR(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterBaseFormatOperandPTR(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context);
 
-ZyanStatus ZydisFormatterBaseFormatOperandIMM(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterBaseFormatOperandIMM(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context);
 
 /* ---------------------------------------------------------------------------------------------- */
 /* Elemental tokens                                                                               */
 /* ---------------------------------------------------------------------------------------------- */
 
-ZyanStatus ZydisFormatterBasePrintAddressABS(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterBasePrintAddressABS(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context);
 
-ZyanStatus ZydisFormatterBasePrintAddressREL(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterBasePrintAddressREL(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context);
 
-ZyanStatus ZydisFormatterBasePrintIMM(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterBasePrintIMM(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context);
 
 /* ---------------------------------------------------------------------------------------------- */
 /* Optional tokens                                                                                */
 /* ---------------------------------------------------------------------------------------------- */
 
-ZyanStatus ZydisFormatterBasePrintSegment(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterBasePrintSegment(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context);
 
-ZyanStatus ZydisFormatterBasePrintPrefixes(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterBasePrintPrefixes(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context);
 
-ZyanStatus ZydisFormatterBasePrintDecorator(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterBasePrintDecorator(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context, ZydisDecorator decorator);
 
 /* ---------------------------------------------------------------------------------------------- */
@@ -30976,33 +30976,33 @@ extern "C" {
 /* Instruction                                                                                    */
 /* ---------------------------------------------------------------------------------------------- */
 
-ZyanStatus ZydisFormatterATTFormatInstruction(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterATTFormatInstruction(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context);
 
 /* ---------------------------------------------------------------------------------------------- */
 /* Operands                                                                                       */
 /* ---------------------------------------------------------------------------------------------- */
 
-ZyanStatus ZydisFormatterATTFormatOperandMEM(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterATTFormatOperandMEM(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context);
 
 /* ---------------------------------------------------------------------------------------------- */
 /* Elemental tokens                                                                               */
 /* ---------------------------------------------------------------------------------------------- */
 
-ZyanStatus ZydisFormatterATTPrintMnemonic(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterATTPrintMnemonic(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context);
 
-ZyanStatus ZydisFormatterATTPrintRegister(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterATTPrintRegister(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context, ZydisRegister reg);
 
-ZyanStatus ZydisFormatterATTPrintAddressABS(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterATTPrintAddressABS(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context);
 
-ZyanStatus ZydisFormatterATTPrintDISP(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterATTPrintDISP(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context);
 
-ZyanStatus ZydisFormatterATTPrintIMM(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterATTPrintIMM(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context);
 
 /* ---------------------------------------------------------------------------------------------- */
@@ -31081,23 +31081,23 @@ static const ZydisFormatter FORMATTER_ATT =
     },
     /* func_pre_instruction     */ ZYAN_NULL,
     /* func_post_instruction    */ ZYAN_NULL,
-    /* func_format_instruction  */ &ZydisFormatterATTFormatInstruction,
+    /* func_format_instruction  */ &VerseZydisFormatterATTFormatInstruction,
     /* func_pre_operand         */ ZYAN_NULL,
     /* func_post_operand        */ ZYAN_NULL,
-    /* func_format_operand_reg  */ &ZydisFormatterBaseFormatOperandREG,
-    /* func_format_operand_mem  */ &ZydisFormatterATTFormatOperandMEM,
-    /* func_format_operand_ptr  */ &ZydisFormatterBaseFormatOperandPTR,
-    /* func_format_operand_imm  */ &ZydisFormatterBaseFormatOperandIMM,
-    /* func_print_mnemonic      */ &ZydisFormatterATTPrintMnemonic,
-    /* func_print_register      */ &ZydisFormatterATTPrintRegister,
-    /* func_print_address_abs   */ &ZydisFormatterATTPrintAddressABS,
-    /* func_print_address_rel   */ &ZydisFormatterBasePrintAddressREL,
-    /* func_print_disp          */ &ZydisFormatterATTPrintDISP,
-    /* func_print_imm           */ &ZydisFormatterATTPrintIMM,
+    /* func_format_operand_reg  */ &VerseZydisFormatterBaseFormatOperandREG,
+    /* func_format_operand_mem  */ &VerseZydisFormatterATTFormatOperandMEM,
+    /* func_format_operand_ptr  */ &VerseZydisFormatterBaseFormatOperandPTR,
+    /* func_format_operand_imm  */ &VerseZydisFormatterBaseFormatOperandIMM,
+    /* func_print_mnemonic      */ &VerseZydisFormatterATTPrintMnemonic,
+    /* func_print_register      */ &VerseZydisFormatterATTPrintRegister,
+    /* func_print_address_abs   */ &VerseZydisFormatterATTPrintAddressABS,
+    /* func_print_address_rel   */ &VerseZydisFormatterBasePrintAddressREL,
+    /* func_print_disp          */ &VerseZydisFormatterATTPrintDISP,
+    /* func_print_imm           */ &VerseZydisFormatterATTPrintIMM,
     /* func_print_typecast      */ ZYAN_NULL,
-    /* func_print_segment       */ &ZydisFormatterBasePrintSegment,
-    /* func_print_prefixes      */ &ZydisFormatterBasePrintPrefixes,
-    /* func_print_decorator     */ &ZydisFormatterBasePrintDecorator
+    /* func_print_segment       */ &VerseZydisFormatterBasePrintSegment,
+    /* func_print_prefixes      */ &VerseZydisFormatterBasePrintPrefixes,
+    /* func_print_decorator     */ &VerseZydisFormatterBasePrintDecorator
 };
 
 /* ---------------------------------------------------------------------------------------------- */
@@ -31161,32 +31161,32 @@ extern "C" {
 /* Intel                                                                                          */
 /* ---------------------------------------------------------------------------------------------- */
 
-ZyanStatus ZydisFormatterIntelFormatInstruction(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterIntelFormatInstruction(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context);
 
-ZyanStatus ZydisFormatterIntelFormatOperandMEM(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterIntelFormatOperandMEM(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context);
 
-ZyanStatus ZydisFormatterIntelPrintMnemonic(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterIntelPrintMnemonic(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context);
 
-ZyanStatus ZydisFormatterIntelPrintRegister(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterIntelPrintRegister(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context, ZydisRegister reg);
 
-ZyanStatus ZydisFormatterIntelPrintDISP(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterIntelPrintDISP(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context);
 
-ZyanStatus ZydisFormatterIntelPrintTypecast(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterIntelPrintTypecast(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context);
 
 /* ---------------------------------------------------------------------------------------------- */
 /* MASM                                                                                           */
 /* ---------------------------------------------------------------------------------------------- */
 
-ZyanStatus ZydisFormatterIntelFormatInstructionMASM(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterIntelFormatInstructionMASM(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context);
 
-ZyanStatus ZydisFormatterIntelPrintAddressMASM(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterIntelPrintAddressMASM(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context);
 
 /* ---------------------------------------------------------------------------------------------- */
@@ -31265,23 +31265,23 @@ static const ZydisFormatter FORMATTER_INTEL =
     },
     /* func_pre_instruction     */ ZYAN_NULL,
     /* func_post_instruction    */ ZYAN_NULL,
-    /* func_format_instruction  */ &ZydisFormatterIntelFormatInstruction,
+    /* func_format_instruction  */ &VerseZydisFormatterIntelFormatInstruction,
     /* func_pre_operand         */ ZYAN_NULL,
     /* func_post_operand        */ ZYAN_NULL,
-    /* func_format_operand_reg  */ &ZydisFormatterBaseFormatOperandREG,
-    /* func_format_operand_mem  */ &ZydisFormatterIntelFormatOperandMEM,
-    /* func_format_operand_ptr  */ &ZydisFormatterBaseFormatOperandPTR,
-    /* func_format_operand_imm  */ &ZydisFormatterBaseFormatOperandIMM,
-    /* func_print_mnemonic      */ &ZydisFormatterIntelPrintMnemonic,
-    /* func_print_register      */ &ZydisFormatterIntelPrintRegister,
-    /* func_print_address_abs   */ &ZydisFormatterBasePrintAddressABS,
-    /* func_print_address_rel   */ &ZydisFormatterBasePrintAddressREL,
-    /* func_print_disp          */ &ZydisFormatterIntelPrintDISP,
-    /* func_print_imm           */ &ZydisFormatterBasePrintIMM,
-    /* func_print_typecast      */ &ZydisFormatterIntelPrintTypecast,
-    /* func_print_segment       */ &ZydisFormatterBasePrintSegment,
-    /* func_print_prefixes      */ &ZydisFormatterBasePrintPrefixes,
-    /* func_print_decorator     */ &ZydisFormatterBasePrintDecorator
+    /* func_format_operand_reg  */ &VerseZydisFormatterBaseFormatOperandREG,
+    /* func_format_operand_mem  */ &VerseZydisFormatterIntelFormatOperandMEM,
+    /* func_format_operand_ptr  */ &VerseZydisFormatterBaseFormatOperandPTR,
+    /* func_format_operand_imm  */ &VerseZydisFormatterBaseFormatOperandIMM,
+    /* func_print_mnemonic      */ &VerseZydisFormatterIntelPrintMnemonic,
+    /* func_print_register      */ &VerseZydisFormatterIntelPrintRegister,
+    /* func_print_address_abs   */ &VerseZydisFormatterBasePrintAddressABS,
+    /* func_print_address_rel   */ &VerseZydisFormatterBasePrintAddressREL,
+    /* func_print_disp          */ &VerseZydisFormatterIntelPrintDISP,
+    /* func_print_imm           */ &VerseZydisFormatterBasePrintIMM,
+    /* func_print_typecast      */ &VerseZydisFormatterIntelPrintTypecast,
+    /* func_print_segment       */ &VerseZydisFormatterBasePrintSegment,
+    /* func_print_prefixes      */ &VerseZydisFormatterBasePrintPrefixes,
+    /* func_print_decorator     */ &VerseZydisFormatterBasePrintDecorator
 };
 
 /* ---------------------------------------------------------------------------------------------- */
@@ -31354,23 +31354,23 @@ static const ZydisFormatter FORMATTER_INTEL_MASM =
     },
     /* func_pre_instruction     */ ZYAN_NULL,
     /* func_post_instruction    */ ZYAN_NULL,
-    /* func_format_instruction  */ &ZydisFormatterIntelFormatInstructionMASM,
+    /* func_format_instruction  */ &VerseZydisFormatterIntelFormatInstructionMASM,
     /* func_pre_operand         */ ZYAN_NULL,
     /* func_post_operand        */ ZYAN_NULL,
-    /* func_format_operand_reg  */ &ZydisFormatterBaseFormatOperandREG,
-    /* func_format_operand_mem  */ &ZydisFormatterIntelFormatOperandMEM,
-    /* func_format_operand_ptr  */ &ZydisFormatterBaseFormatOperandPTR,
-    /* func_format_operand_imm  */ &ZydisFormatterBaseFormatOperandIMM,
-    /* func_print_mnemonic      */ &ZydisFormatterIntelPrintMnemonic,
-    /* func_print_register      */ &ZydisFormatterIntelPrintRegister,
-    /* func_print_address_abs   */ &ZydisFormatterIntelPrintAddressMASM,
-    /* func_print_address_rel   */ &ZydisFormatterIntelPrintAddressMASM,
-    /* func_print_disp          */ &ZydisFormatterIntelPrintDISP,
-    /* func_print_imm           */ &ZydisFormatterBasePrintIMM,
-    /* func_print_typecast      */ &ZydisFormatterIntelPrintTypecast,
-    /* func_print_segment       */ &ZydisFormatterBasePrintSegment,
-    /* func_print_prefixes      */ &ZydisFormatterBasePrintPrefixes,
-    /* func_print_decorator     */ &ZydisFormatterBasePrintDecorator
+    /* func_format_operand_reg  */ &VerseZydisFormatterBaseFormatOperandREG,
+    /* func_format_operand_mem  */ &VerseZydisFormatterIntelFormatOperandMEM,
+    /* func_format_operand_ptr  */ &VerseZydisFormatterBaseFormatOperandPTR,
+    /* func_format_operand_imm  */ &VerseZydisFormatterBaseFormatOperandIMM,
+    /* func_print_mnemonic      */ &VerseZydisFormatterIntelPrintMnemonic,
+    /* func_print_register      */ &VerseZydisFormatterIntelPrintRegister,
+    /* func_print_address_abs   */ &VerseZydisFormatterIntelPrintAddressMASM,
+    /* func_print_address_rel   */ &VerseZydisFormatterIntelPrintAddressMASM,
+    /* func_print_disp          */ &VerseZydisFormatterIntelPrintDISP,
+    /* func_print_imm           */ &VerseZydisFormatterBasePrintIMM,
+    /* func_print_typecast      */ &VerseZydisFormatterIntelPrintTypecast,
+    /* func_print_segment       */ &VerseZydisFormatterBasePrintSegment,
+    /* func_print_prefixes      */ &VerseZydisFormatterBasePrintPrefixes,
+    /* func_print_decorator     */ &VerseZydisFormatterBasePrintDecorator
 };
 
 /* ---------------------------------------------------------------------------------------------- */
@@ -31470,7 +31470,7 @@ static void ZydisFormatterBufferInitTokenized(ZydisFormatterBuffer* buffer,
 /* Initialization                                                                                 */
 /* ---------------------------------------------------------------------------------------------- */
 
-ZyanStatus ZydisFormatterInit(ZydisFormatter* formatter, ZydisFormatterStyle style)
+ZyanStatus VerseZydisFormatterInit(ZydisFormatter* formatter, ZydisFormatterStyle style)
 {
     if (!formatter || ((ZyanUSize)style > ZYDIS_FORMATTER_STYLE_MAX_VALUE))
     {
@@ -31486,7 +31486,7 @@ ZyanStatus ZydisFormatterInit(ZydisFormatter* formatter, ZydisFormatterStyle sty
 /* Setter                                                                                         */
 /* ---------------------------------------------------------------------------------------------- */
 
-ZyanStatus ZydisFormatterSetProperty(ZydisFormatter* formatter, ZydisFormatterProperty property,
+ZyanStatus VerseZydisFormatterSetProperty(ZydisFormatter* formatter, ZydisFormatterProperty property,
     ZyanUPointer value)
 {
     if (!formatter)
@@ -31731,7 +31731,7 @@ ZyanStatus ZydisFormatterSetProperty(ZydisFormatter* formatter, ZydisFormatterPr
     return ZYAN_STATUS_SUCCESS;
 }
 
-ZyanStatus ZydisFormatterSetHook(ZydisFormatter* formatter, ZydisFormatterFunction type,
+ZyanStatus VerseZydisFormatterSetHook(ZydisFormatter* formatter, ZydisFormatterFunction type,
     const void** callback)
 {
     if (!formatter || !callback || ((ZyanUSize)type > ZYDIS_FORMATTER_FUNC_MAX_VALUE))
@@ -31805,7 +31805,7 @@ ZyanStatus ZydisFormatterSetHook(ZydisFormatter* formatter, ZydisFormatterFuncti
 /* Formatting                                                                                     */
 /* ---------------------------------------------------------------------------------------------- */
 
-ZyanStatus ZydisFormatterFormatInstruction(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterFormatInstruction(const ZydisFormatter* formatter,
     const ZydisDecodedInstruction* instruction, const ZydisDecodedOperand* operands,
     ZyanU8 operand_count, char* buffer, ZyanUSize length, ZyanU64 runtime_address, void* user_data)
 {
@@ -31841,7 +31841,7 @@ ZyanStatus ZydisFormatterFormatInstruction(const ZydisFormatter* formatter,
     return ZYAN_STATUS_SUCCESS;
 }
 
-ZyanStatus ZydisFormatterFormatOperand(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterFormatOperand(const ZydisFormatter* formatter,
     const ZydisDecodedInstruction* instruction, const ZydisDecodedOperand* operand,
     char* buffer, ZyanUSize length, ZyanU64 runtime_address, void* user_data)
 {
@@ -31898,7 +31898,7 @@ ZyanStatus ZydisFormatterFormatOperand(const ZydisFormatter* formatter,
 /* Tokenizing                                                                                     */
 /* ---------------------------------------------------------------------------------------------- */
 
-ZyanStatus ZydisFormatterTokenizeInstruction(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterTokenizeInstruction(const ZydisFormatter* formatter,
     const ZydisDecodedInstruction* instruction, const ZydisDecodedOperand* operands,
     ZyanU8 operand_count, void* buffer, ZyanUSize length, ZyanU64 runtime_address,
     ZydisFormatterTokenConst** token, void* user_data)
@@ -31945,7 +31945,7 @@ ZyanStatus ZydisFormatterTokenizeInstruction(const ZydisFormatter* formatter,
     return ZYAN_STATUS_SUCCESS;
 }
 
-ZyanStatus ZydisFormatterTokenizeOperand(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterTokenizeOperand(const ZydisFormatter* formatter,
     const ZydisDecodedInstruction* instruction, const ZydisDecodedOperand* operand,
     void* buffer, ZyanUSize length, ZyanU64 runtime_address, ZydisFormatterTokenConst** token,
     void* user_data)
@@ -32878,7 +32878,7 @@ static const ZydisShortString STR_WHITESPACE = ZYDIS_MAKE_SHORTSTRING(" ");
 /* Instruction                                                                                    */
 /* ---------------------------------------------------------------------------------------------- */
 
-ZyanStatus ZydisFormatterATTFormatInstruction(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterATTFormatInstruction(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context)
 {
     ZYAN_ASSERT(formatter);
@@ -32925,7 +32925,7 @@ ZyanStatus ZydisFormatterATTFormatInstruction(const ZydisFormatter* formatter,
             status = formatter->func_pre_operand(formatter, buffer, context);
             if (status == ZYDIS_STATUS_SKIP_TOKEN)
             {
-                ZYAN_CHECK(ZydisFormatterBufferRestore(buffer, buffer_state));
+                ZYAN_CHECK(VerseZydisFormatterBufferRestore(buffer, buffer_state));
                 continue;
             }
             if (!ZYAN_SUCCESS(status))
@@ -32953,7 +32953,7 @@ ZyanStatus ZydisFormatterATTFormatInstruction(const ZydisFormatter* formatter,
         }
         if (status == ZYDIS_STATUS_SKIP_TOKEN)
         {
-            ZYAN_CHECK(ZydisFormatterBufferRestore(buffer, buffer_state));
+            ZYAN_CHECK(VerseZydisFormatterBufferRestore(buffer, buffer_state));
             continue;
         }
         if (!ZYAN_SUCCESS(status))
@@ -32966,7 +32966,7 @@ ZyanStatus ZydisFormatterATTFormatInstruction(const ZydisFormatter* formatter,
             status = formatter->func_post_operand(formatter, buffer, context);
             if (status == ZYDIS_STATUS_SKIP_TOKEN)
             {
-                ZYAN_CHECK(ZydisFormatterBufferRestore(buffer, buffer_state));
+                ZYAN_CHECK(VerseZydisFormatterBufferRestore(buffer, buffer_state));
                 continue;
             }
             if (ZYAN_SUCCESS(status))
@@ -33035,7 +33035,7 @@ ZyanStatus ZydisFormatterATTFormatInstruction(const ZydisFormatter* formatter,
 /* Operands                                                                                       */
 /* ---------------------------------------------------------------------------------------------- */
 
-ZyanStatus ZydisFormatterATTFormatOperandMEM(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterATTFormatOperandMEM(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context)
 {
     ZYAN_ASSERT(formatter);
@@ -33093,7 +33093,7 @@ ZyanStatus ZydisFormatterATTFormatOperandMEM(const ZydisFormatter* formatter,
                 ZYDIS_BUFFER_APPEND_TOKEN(buffer, ZYDIS_TOKEN_DELIMITER);
                 ZYDIS_BUFFER_APPEND(buffer, DELIM_MEMORY);
                 ZYDIS_BUFFER_APPEND_TOKEN(buffer, ZYDIS_TOKEN_IMMEDIATE);
-                ZYAN_CHECK(ZydisStringAppendDecU(&buffer->string, context->operand->mem.scale, 0,
+                ZYAN_CHECK(VerseZydisStringAppendDecU(&buffer->string, context->operand->mem.scale, 0,
                     ZYAN_NULL, ZYAN_NULL));
             }
         }
@@ -33109,7 +33109,7 @@ ZyanStatus ZydisFormatterATTFormatOperandMEM(const ZydisFormatter* formatter,
 /* Elemental tokens                                                                               */
 /* ---------------------------------------------------------------------------------------------- */
 
-ZyanStatus ZydisFormatterATTPrintMnemonic(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterATTPrintMnemonic(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context)
 {
     ZYAN_ASSERT(formatter);
@@ -33118,7 +33118,7 @@ ZyanStatus ZydisFormatterATTPrintMnemonic(const ZydisFormatter* formatter,
     ZYAN_ASSERT(context->instruction);
     ZYAN_ASSERT(context->operands);
 
-    const ZydisShortString* mnemonic = ZydisMnemonicGetStringWrapped(
+    const ZydisShortString* mnemonic = VerseZydisMnemonicGetStringWrapped(
         context->instruction->mnemonic);
     if (!mnemonic)
     {
@@ -33143,7 +33143,7 @@ ZyanStatus ZydisFormatterATTPrintMnemonic(const ZydisFormatter* formatter,
             ((operand->mem.type == ZYDIS_MEMOP_TYPE_MEM) ||
              (operand->mem.type == ZYDIS_MEMOP_TYPE_VSIB)))
         {
-            size = ZydisFormatterHelperGetExplicitSize(formatter, context, operand);
+            size = VerseZydisFormatterHelperGetExplicitSize(formatter, context, operand);
             break;
         }
     }
@@ -33181,7 +33181,7 @@ ZyanStatus ZydisFormatterATTPrintMnemonic(const ZydisFormatter* formatter,
     return ZYAN_STATUS_SUCCESS;
 }
 
-ZyanStatus ZydisFormatterATTPrintRegister(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterATTPrintRegister(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context, ZydisRegister reg)
 {
     ZYAN_UNUSED(context);
@@ -33191,7 +33191,7 @@ ZyanStatus ZydisFormatterATTPrintRegister(const ZydisFormatter* formatter,
     ZYAN_ASSERT(context);
 
     ZYDIS_BUFFER_APPEND(buffer, REGISTER);
-    const ZydisShortString* str = ZydisRegisterGetStringWrapped(reg);
+    const ZydisShortString* str = VerseZydisRegisterGetStringWrapped(reg);
     if (!str)
     {
         return ZydisStringAppendShortCase(&buffer->string, &STR_INVALID_REG,
@@ -33200,7 +33200,7 @@ ZyanStatus ZydisFormatterATTPrintRegister(const ZydisFormatter* formatter,
     return ZydisStringAppendShortCase(&buffer->string, str, formatter->case_registers);
 }
 
-ZyanStatus ZydisFormatterATTPrintAddressABS(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterATTPrintAddressABS(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context)
 {
     ZYAN_ASSERT(formatter);
@@ -33213,10 +33213,10 @@ ZyanStatus ZydisFormatterATTPrintAddressABS(const ZydisFormatter* formatter,
         ZYDIS_BUFFER_APPEND(buffer, MUL);
     }
 
-    return ZydisFormatterBasePrintAddressABS(formatter, buffer, context);
+    return VerseZydisFormatterBasePrintAddressABS(formatter, buffer, context);
 }
 
-ZyanStatus ZydisFormatterATTPrintDISP(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterATTPrintDISP(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context)
 {
     ZYAN_ASSERT(formatter);
@@ -33244,7 +33244,7 @@ ZyanStatus ZydisFormatterATTPrintDISP(const ZydisFormatter* formatter,
     return ZYAN_STATUS_SUCCESS;
 }
 
-ZyanStatus ZydisFormatterATTPrintIMM(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterATTPrintIMM(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context)
 {
     ZYAN_ASSERT(formatter);
@@ -33252,7 +33252,7 @@ ZyanStatus ZydisFormatterATTPrintIMM(const ZydisFormatter* formatter,
     ZYAN_ASSERT(context);
 
     ZYDIS_BUFFER_APPEND(buffer, IMMEDIATE);
-    return ZydisFormatterBasePrintIMM(formatter, buffer, context);
+    return VerseZydisFormatterBasePrintIMM(formatter, buffer, context);
 }
 
 /* ---------------------------------------------------------------------------------------------- */
@@ -33339,7 +33339,7 @@ static const ZydisPredefinedToken* const TOK_PREF_REX[16] =
 /* Helper functions                                                                               */
 /* ============================================================================================== */
 
-ZyanU32 ZydisFormatterHelperGetExplicitSize(const ZydisFormatter* formatter,
+ZyanU32 VerseZydisFormatterHelperGetExplicitSize(const ZydisFormatter* formatter,
     ZydisFormatterContext* context, const ZydisDecodedOperand* operand)
 {
     ZYAN_ASSERT(formatter);
@@ -33413,7 +33413,7 @@ ZyanU32 ZydisFormatterHelperGetExplicitSize(const ZydisFormatter* formatter,
 /* Operands                                                                                       */
 /* ---------------------------------------------------------------------------------------------- */
 
-ZyanStatus ZydisFormatterBaseFormatOperandREG(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterBaseFormatOperandREG(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context)
 {
     ZYAN_ASSERT(formatter);
@@ -33423,7 +33423,7 @@ ZyanStatus ZydisFormatterBaseFormatOperandREG(const ZydisFormatter* formatter,
     return formatter->func_print_register(formatter, buffer, context, context->operand->reg.value);
 }
 
-ZyanStatus ZydisFormatterBaseFormatOperandPTR(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterBaseFormatOperandPTR(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context)
 {
     ZYAN_ASSERT(formatter);
@@ -33455,7 +33455,7 @@ ZyanStatus ZydisFormatterBaseFormatOperandPTR(const ZydisFormatter* formatter,
     return ZYAN_STATUS_SUCCESS;
 }
 
-ZyanStatus ZydisFormatterBaseFormatOperandIMM(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterBaseFormatOperandIMM(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context)
 {
     ZYAN_ASSERT(formatter);
@@ -33482,7 +33482,7 @@ ZyanStatus ZydisFormatterBaseFormatOperandIMM(const ZydisFormatter* formatter,
 /* Elemental tokens                                                                               */
 /* ---------------------------------------------------------------------------------------------- */
 
-ZyanStatus ZydisFormatterBasePrintAddressABS(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterBasePrintAddressABS(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context)
 {
     ZYAN_ASSERT(formatter);
@@ -33490,7 +33490,7 @@ ZyanStatus ZydisFormatterBasePrintAddressABS(const ZydisFormatter* formatter,
     ZYAN_ASSERT(context);
 
     ZyanU64 address;
-    ZYAN_CHECK(ZydisCalcAbsoluteAddress(context->instruction, context->operand,
+    ZYAN_CHECK(VerseZydisCalcAbsoluteAddress(context->instruction, context->operand,
         context->runtime_address, &address));
     ZyanU8 padding = (formatter->addr_padding_absolute ==
         ZYDIS_PADDING_AUTO) ? 0 : (ZyanU8)formatter->addr_padding_absolute;
@@ -33522,7 +33522,7 @@ ZyanStatus ZydisFormatterBasePrintAddressABS(const ZydisFormatter* formatter,
     return ZYAN_STATUS_SUCCESS;
 }
 
-ZyanStatus ZydisFormatterBasePrintAddressREL(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterBasePrintAddressREL(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context)
 {
     ZYAN_ASSERT(formatter);
@@ -33530,7 +33530,7 @@ ZyanStatus ZydisFormatterBasePrintAddressREL(const ZydisFormatter* formatter,
     ZYAN_ASSERT(context);
 
     ZyanU64 address;
-    ZYAN_CHECK(ZydisCalcAbsoluteAddress(context->instruction, context->operand, 0, &address));
+    ZYAN_CHECK(VerseZydisCalcAbsoluteAddress(context->instruction, context->operand, 0, &address));
 
     ZyanU8 padding = (formatter->addr_padding_relative ==
         ZYDIS_PADDING_AUTO) ? 0 : (ZyanU8)formatter->addr_padding_relative;
@@ -33575,7 +33575,7 @@ ZyanStatus ZydisFormatterBasePrintAddressREL(const ZydisFormatter* formatter,
     return ZYAN_STATUS_SUCCESS;
 }
 
-ZyanStatus ZydisFormatterBasePrintIMM(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterBasePrintIMM(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context)
 {
     ZYAN_ASSERT(formatter);
@@ -33640,7 +33640,7 @@ ZyanStatus ZydisFormatterBasePrintIMM(const ZydisFormatter* formatter,
 /* Optional tokens                                                                                */
 /* ---------------------------------------------------------------------------------------------- */
 
-ZyanStatus ZydisFormatterBasePrintSegment(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterBasePrintSegment(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context)
 {
     ZYAN_ASSERT(formatter);
@@ -33687,7 +33687,7 @@ ZyanStatus ZydisFormatterBasePrintSegment(const ZydisFormatter* formatter,
     return ZYAN_STATUS_SUCCESS;
 }
 
-ZyanStatus ZydisFormatterBasePrintPrefixes(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterBasePrintPrefixes(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context)
 {
     ZYAN_ASSERT(formatter);
@@ -33743,7 +33743,7 @@ ZyanStatus ZydisFormatterBasePrintPrefixes(const ZydisFormatter* formatter,
                         break;
                     default:
                         ZYDIS_BUFFER_APPEND_TOKEN(buffer, ZYDIS_TOKEN_PREFIX);
-                        ZYAN_CHECK(ZydisStringAppendHexU(&buffer->string, value, 0,
+                        ZYAN_CHECK(VerseZydisStringAppendHexU(&buffer->string, value, 0,
                             formatter->hex_force_leading_number, formatter->hex_uppercase,
                             ZYAN_NULL, ZYAN_NULL));
                         ZYDIS_BUFFER_APPEND_TOKEN(buffer, ZYDIS_TOKEN_WHITESPACE);
@@ -33842,7 +33842,7 @@ ZyanStatus ZydisFormatterBasePrintPrefixes(const ZydisFormatter* formatter,
     return ZYAN_STATUS_SUCCESS;
 }
 
-ZyanStatus ZydisFormatterBasePrintDecorator(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterBasePrintDecorator(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context, ZydisDecorator decorator)
 {
     ZYAN_ASSERT(formatter);
@@ -34102,7 +34102,7 @@ ZyanStatus ZydisFormatterBasePrintDecorator(const ZydisFormatter* formatter,
 /* Token                                                                                          */
 /* ---------------------------------------------------------------------------------------------- */
 
-ZyanStatus ZydisFormatterTokenGetValue(const ZydisFormatterToken* token,
+ZyanStatus VerseZydisFormatterTokenGetValue(const ZydisFormatterToken* token,
     ZydisTokenType* type, ZyanConstCharPointer* value)
 {
     if (!token || !type || !value)
@@ -34116,7 +34116,7 @@ ZyanStatus ZydisFormatterTokenGetValue(const ZydisFormatterToken* token,
     return ZYAN_STATUS_SUCCESS;
 }
 
-ZyanStatus ZydisFormatterTokenNext(ZydisFormatterTokenConst** token)
+ZyanStatus VerseZydisFormatterTokenNext(ZydisFormatterTokenConst** token)
 {
     if (!token || !*token)
     {
@@ -34137,7 +34137,7 @@ ZyanStatus ZydisFormatterTokenNext(ZydisFormatterTokenConst** token)
 /* Buffer                                                                                         */
 /* ---------------------------------------------------------------------------------------------- */
 
-ZyanStatus ZydisFormatterBufferGetToken(const ZydisFormatterBuffer* buffer,
+ZyanStatus VerseZydisFormatterBufferGetToken(const ZydisFormatterBuffer* buffer,
     ZydisFormatterTokenConst** token)
 {
     if (!buffer || !token)
@@ -34154,7 +34154,7 @@ ZyanStatus ZydisFormatterBufferGetToken(const ZydisFormatterBuffer* buffer,
     return ZYAN_STATUS_SUCCESS;
 }
 
-ZyanStatus ZydisFormatterBufferGetString(ZydisFormatterBuffer* buffer, ZyanString** string)
+ZyanStatus VerseZydisFormatterBufferGetString(ZydisFormatterBuffer* buffer, ZyanString** string)
 {
     if (!buffer || !string)
     {
@@ -34175,7 +34175,7 @@ ZyanStatus ZydisFormatterBufferGetString(ZydisFormatterBuffer* buffer, ZyanStrin
     return ZYAN_STATUS_SUCCESS;
 }
 
-ZyanStatus ZydisFormatterBufferAppend(ZydisFormatterBuffer* buffer, ZydisTokenType type)
+ZyanStatus VerseZydisFormatterBufferAppend(ZydisFormatterBuffer* buffer, ZydisTokenType type)
 {
     if (!buffer)
     {
@@ -34211,7 +34211,7 @@ ZyanStatus ZydisFormatterBufferAppend(ZydisFormatterBuffer* buffer, ZydisTokenTy
     return ZYAN_STATUS_SUCCESS;
 }
 
-ZyanStatus ZydisFormatterBufferRemember(const ZydisFormatterBuffer* buffer, ZyanUPointer* state)
+ZyanStatus VerseZydisFormatterBufferRemember(const ZydisFormatterBuffer* buffer, ZyanUPointer* state)
 {
     if (!buffer || !state)
     {
@@ -34229,7 +34229,7 @@ ZyanStatus ZydisFormatterBufferRemember(const ZydisFormatterBuffer* buffer, Zyan
     return ZYAN_STATUS_SUCCESS;
 }
 
-ZyanStatus ZydisFormatterBufferRestore(ZydisFormatterBuffer* buffer, ZyanUPointer state)
+ZyanStatus VerseZydisFormatterBufferRestore(ZydisFormatterBuffer* buffer, ZyanUPointer state)
 {
     if (!buffer)
     {
@@ -34301,7 +34301,7 @@ ZyanStatus ZydisFormatterBufferRestore(ZydisFormatterBuffer* buffer, ZyanUPointe
 /* Intel                                                                                          */
 /* ---------------------------------------------------------------------------------------------- */
 
-ZyanStatus ZydisFormatterIntelFormatInstruction(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterIntelFormatInstruction(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context)
 {
     ZYAN_ASSERT(formatter);
@@ -34346,7 +34346,7 @@ ZyanStatus ZydisFormatterIntelFormatInstruction(const ZydisFormatter* formatter,
             status = formatter->func_pre_operand(formatter, buffer, context);
             if (status == ZYDIS_STATUS_SKIP_TOKEN)
             {
-                ZYAN_CHECK(ZydisFormatterBufferRestore(buffer, buffer_state));
+                ZYAN_CHECK(VerseZydisFormatterBufferRestore(buffer, buffer_state));
                 continue;
             }
             if (!ZYAN_SUCCESS(status))
@@ -34374,7 +34374,7 @@ ZyanStatus ZydisFormatterIntelFormatInstruction(const ZydisFormatter* formatter,
         }
         if (status == ZYDIS_STATUS_SKIP_TOKEN)
         {
-            ZYAN_CHECK(ZydisFormatterBufferRestore(buffer, buffer_state));
+            ZYAN_CHECK(VerseZydisFormatterBufferRestore(buffer, buffer_state));
             continue;
         }
         if (!ZYAN_SUCCESS(status))
@@ -34387,7 +34387,7 @@ ZyanStatus ZydisFormatterIntelFormatInstruction(const ZydisFormatter* formatter,
             status = formatter->func_post_operand(formatter, buffer, context);
             if (status == ZYDIS_STATUS_SKIP_TOKEN)
             {
-                ZYAN_CHECK(ZydisFormatterBufferRestore(buffer, buffer_state));
+                ZYAN_CHECK(VerseZydisFormatterBufferRestore(buffer, buffer_state));
                 continue;
             }
             if (ZYAN_SUCCESS(status))
@@ -34452,7 +34452,7 @@ ZyanStatus ZydisFormatterIntelFormatInstruction(const ZydisFormatter* formatter,
     return ZYAN_STATUS_SUCCESS;
 }
 
-ZyanStatus ZydisFormatterIntelFormatOperandMEM(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterIntelFormatOperandMEM(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context)
 {
     ZYAN_ASSERT(formatter);
@@ -34505,7 +34505,7 @@ ZyanStatus ZydisFormatterIntelFormatOperandMEM(const ZydisFormatter* formatter,
             {
                 ZYDIS_BUFFER_APPEND(buffer, MUL);
                 ZYDIS_BUFFER_APPEND_TOKEN(buffer, ZYDIS_TOKEN_IMMEDIATE);
-                ZYAN_CHECK(ZydisStringAppendDecU(&buffer->string, context->operand->mem.scale, 0,
+                ZYAN_CHECK(VerseZydisStringAppendDecU(&buffer->string, context->operand->mem.scale, 0,
                     ZYAN_NULL, ZYAN_NULL));
             }
         }
@@ -34522,14 +34522,14 @@ ZyanStatus ZydisFormatterIntelFormatOperandMEM(const ZydisFormatter* formatter,
     return ZYAN_STATUS_SUCCESS;
 }
 
-ZyanStatus ZydisFormatterIntelPrintMnemonic(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterIntelPrintMnemonic(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context)
 {
     ZYAN_ASSERT(formatter);
     ZYAN_ASSERT(buffer);
     ZYAN_ASSERT(context);
 
-    const ZydisShortString* mnemonic = ZydisMnemonicGetStringWrapped(
+    const ZydisShortString* mnemonic = VerseZydisMnemonicGetStringWrapped(
         context->instruction->mnemonic);
     if (!mnemonic)
     {
@@ -34563,7 +34563,7 @@ ZyanStatus ZydisFormatterIntelPrintMnemonic(const ZydisFormatter* formatter,
     return ZYAN_STATUS_SUCCESS;
 }
 
-ZyanStatus ZydisFormatterIntelPrintRegister(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterIntelPrintRegister(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context, ZydisRegister reg)
 {
     ZYAN_UNUSED(context);
@@ -34572,7 +34572,7 @@ ZyanStatus ZydisFormatterIntelPrintRegister(const ZydisFormatter* formatter,
     ZYAN_ASSERT(buffer);
     ZYAN_ASSERT(context);
 
-    const ZydisShortString* str = ZydisRegisterGetStringWrapped(reg);
+    const ZydisShortString* str = VerseZydisRegisterGetStringWrapped(reg);
     if (!str)
     {
         ZYDIS_BUFFER_APPEND_CASE(buffer, INVALID_REG, formatter->case_registers);
@@ -34583,7 +34583,7 @@ ZyanStatus ZydisFormatterIntelPrintRegister(const ZydisFormatter* formatter,
     return ZydisStringAppendShortCase(&buffer->string, str, formatter->case_registers);
 }
 
-ZyanStatus ZydisFormatterIntelPrintDISP(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterIntelPrintDISP(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context)
 {
     ZYAN_ASSERT(formatter);
@@ -34626,14 +34626,14 @@ ZyanStatus ZydisFormatterIntelPrintDISP(const ZydisFormatter* formatter,
     return ZYAN_STATUS_SUCCESS;
 }
 
-ZyanStatus ZydisFormatterIntelPrintTypecast(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterIntelPrintTypecast(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context)
 {
     ZYAN_ASSERT(formatter);
     ZYAN_ASSERT(buffer);
     ZYAN_ASSERT(context);
 
-    switch (ZydisFormatterHelperGetExplicitSize(formatter, context, context->operand))
+    switch (VerseZydisFormatterHelperGetExplicitSize(formatter, context, context->operand))
     {
     case   8: ZYDIS_BUFFER_APPEND(buffer, SIZE_8_INTEL  ); break;
     case  16: ZYDIS_BUFFER_APPEND(buffer, SIZE_16_INTEL ); break;
@@ -34655,7 +34655,7 @@ ZyanStatus ZydisFormatterIntelPrintTypecast(const ZydisFormatter* formatter,
 /* MASM                                                                                           */
 /* ---------------------------------------------------------------------------------------------- */
 
-ZyanStatus ZydisFormatterIntelFormatInstructionMASM(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterIntelFormatInstructionMASM(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context)
 {
     ZYAN_ASSERT(formatter);
@@ -34667,10 +34667,10 @@ ZyanStatus ZydisFormatterIntelFormatInstructionMASM(const ZydisFormatter* format
     // memory operands
     context->runtime_address = 0;
 
-    return ZydisFormatterIntelFormatInstruction(formatter, buffer, context);
+    return VerseZydisFormatterIntelFormatInstruction(formatter, buffer, context);
 }
 
-ZyanStatus ZydisFormatterIntelPrintAddressMASM(const ZydisFormatter* formatter,
+ZyanStatus VerseZydisFormatterIntelPrintAddressMASM(const ZydisFormatter* formatter,
     ZydisFormatterBuffer* buffer, ZydisFormatterContext* context)
 {
     ZYAN_ASSERT(formatter);
@@ -34678,7 +34678,7 @@ ZyanStatus ZydisFormatterIntelPrintAddressMASM(const ZydisFormatter* formatter,
     ZYAN_ASSERT(context);
 
     ZyanU64 address;
-    ZYAN_CHECK(ZydisCalcAbsoluteAddress(context->instruction, context->operand, 0, &address));
+    ZYAN_CHECK(VerseZydisCalcAbsoluteAddress(context->instruction, context->operand, 0, &address));
 
     ZyanU8 padding = (formatter->addr_padding_relative ==
         ZYDIS_PADDING_AUTO) ? 0 : (ZyanU8)formatter->addr_padding_relative;
@@ -35194,7 +35194,7 @@ static const char* STR_ISAEXT[] =
 /* Exported functions                                                                             */
 /* ============================================================================================== */
 
-const char* ZydisCategoryGetString(ZydisInstructionCategory category)
+const char* VerseZydisCategoryGetString(ZydisInstructionCategory category)
 {
     if ((ZyanUSize)category >= ZYAN_ARRAY_LENGTH(STR_INSTRUCTIONCATEGORY))
     {
@@ -35203,7 +35203,7 @@ const char* ZydisCategoryGetString(ZydisInstructionCategory category)
     return STR_INSTRUCTIONCATEGORY[category];
 }
 
-const char* ZydisISASetGetString(ZydisISASet isa_set)
+const char* VerseZydisISASetGetString(ZydisISASet isa_set)
 {
     if ((ZyanUSize)isa_set >= ZYAN_ARRAY_LENGTH(STR_ISASET))
     {
@@ -35212,7 +35212,7 @@ const char* ZydisISASetGetString(ZydisISASet isa_set)
     return STR_ISASET[isa_set];
 }
 
-const char* ZydisISAExtGetString(ZydisISAExt isa_ext)
+const char* VerseZydisISAExtGetString(ZydisISAExt isa_ext)
 {
     if ((ZyanUSize)isa_ext >= ZYAN_ARRAY_LENGTH(STR_ISAEXT))
     {
@@ -37059,7 +37059,7 @@ static const ZydisShortString STR_MNEMONIC[] =
 /* Exported functions                                                                             */
 /* ============================================================================================== */
 
-const char* ZydisMnemonicGetString(ZydisMnemonic mnemonic)
+const char* VerseZydisMnemonicGetString(ZydisMnemonic mnemonic)
 {
     if ((ZyanUSize)mnemonic >= ZYAN_ARRAY_LENGTH(STR_MNEMONIC))
     {
@@ -37068,7 +37068,7 @@ const char* ZydisMnemonicGetString(ZydisMnemonic mnemonic)
     return (const char*)STR_MNEMONIC[mnemonic].data;
 }
 
-const ZydisShortString* ZydisMnemonicGetStringWrapped(ZydisMnemonic mnemonic)
+const ZydisShortString* VerseZydisMnemonicGetStringWrapped(ZydisMnemonic mnemonic)
 {
     if ((ZyanUSize)mnemonic >= ZYAN_ARRAY_LENGTH(STR_MNEMONIC))
     {
@@ -37771,7 +37771,7 @@ static const ZydisRegisterClassLookupItem REG_CLASS_LOOKUP[] =
 /* Register                                                                                       */
 /* ---------------------------------------------------------------------------------------------- */
 
-ZydisRegister ZydisRegisterEncode(ZydisRegisterClass register_class, ZyanU8 id)
+ZydisRegister VerseZydisRegisterEncode(ZydisRegisterClass register_class, ZyanU8 id)
 {
     if ((register_class == ZYDIS_REGCLASS_INVALID) ||
         (register_class == ZYDIS_REGCLASS_FLAGS) ||
@@ -37794,7 +37794,7 @@ ZydisRegister ZydisRegisterEncode(ZydisRegisterClass register_class, ZyanU8 id)
     return ZYDIS_REGISTER_NONE;
 }
 
-ZyanI8 ZydisRegisterGetId(ZydisRegister reg)
+ZyanI8 VerseZydisRegisterGetId(ZydisRegister reg)
 {
     if ((ZyanUSize)reg >= ZYAN_ARRAY_LENGTH(REG_LOOKUP))
     {
@@ -37804,7 +37804,7 @@ ZyanI8 ZydisRegisterGetId(ZydisRegister reg)
     return REG_LOOKUP[reg].id;
 }
 
-ZydisRegisterClass ZydisRegisterGetClass(ZydisRegister reg)
+ZydisRegisterClass VerseZydisRegisterGetClass(ZydisRegister reg)
 {
     if ((ZyanUSize)reg >= ZYAN_ARRAY_LENGTH(REG_LOOKUP))
     {
@@ -37814,7 +37814,7 @@ ZydisRegisterClass ZydisRegisterGetClass(ZydisRegister reg)
     return REG_LOOKUP[reg].class;
 }
 
-ZydisRegisterWidth ZydisRegisterGetWidth(ZydisMachineMode mode, ZydisRegister reg)
+ZydisRegisterWidth VerseZydisRegisterGetWidth(ZydisMachineMode mode, ZydisRegister reg)
 {
     if ((ZyanUSize)reg >= ZYAN_ARRAY_LENGTH(REG_LOOKUP))
     {
@@ -37826,7 +37826,7 @@ ZydisRegisterWidth ZydisRegisterGetWidth(ZydisMachineMode mode, ZydisRegister re
         : REG_LOOKUP[reg].width;
 }
 
-ZydisRegister ZydisRegisterGetLargestEnclosing(ZydisMachineMode mode, ZydisRegister reg)
+ZydisRegister VerseZydisRegisterGetLargestEnclosing(ZydisMachineMode mode, ZydisRegister reg)
 {
     if ((ZyanUSize)reg >= ZYAN_ARRAY_LENGTH(REG_LOOKUP))
     {
@@ -37936,7 +37936,7 @@ ZydisRegister ZydisRegisterGetLargestEnclosing(ZydisMachineMode mode, ZydisRegis
     }
 }
 
-const char* ZydisRegisterGetString(ZydisRegister reg)
+const char* VerseZydisRegisterGetString(ZydisRegister reg)
 {
     if ((ZyanUSize)reg >= ZYAN_ARRAY_LENGTH(STR_REGISTERS))
     {
@@ -37946,7 +37946,7 @@ const char* ZydisRegisterGetString(ZydisRegister reg)
     return STR_REGISTERS[reg].data;
 }
 
-const ZydisShortString* ZydisRegisterGetStringWrapped(ZydisRegister reg)
+const ZydisShortString* VerseZydisRegisterGetStringWrapped(ZydisRegister reg)
 {
     if ((ZyanUSize)reg >= ZYAN_ARRAY_LENGTH(STR_REGISTERS))
     {
@@ -37960,7 +37960,7 @@ const ZydisShortString* ZydisRegisterGetStringWrapped(ZydisRegister reg)
 /* Register class                                                                                 */
 /* ---------------------------------------------------------------------------------------------- */
 
-ZydisRegisterWidth ZydisRegisterClassGetWidth(ZydisMachineMode mode,
+ZydisRegisterWidth VerseZydisRegisterClassGetWidth(ZydisMachineMode mode,
     ZydisRegisterClass register_class)
 {
     if ((ZyanUSize)register_class >= ZYAN_ARRAY_LENGTH(REG_CLASS_LOOKUP))
@@ -38012,7 +38012,7 @@ ZydisRegisterWidth ZydisRegisterClassGetWidth(ZydisMachineMode mode,
 /* Exported functions                                                                             */
 /* ============================================================================================== */
 
-ZyanStatus ZydisGetInstructionSegments(const ZydisDecodedInstruction* instruction,
+ZyanStatus VerseZydisGetInstructionSegments(const ZydisDecodedInstruction* instruction,
     ZydisInstructionSegments* segments)
 {
     if (!instruction || !segments)
@@ -38212,7 +38212,7 @@ ZyanStatus ZydisGetInstructionSegments(const ZydisDecodedInstruction* instructio
 // Header: Generated/InstructionDefinitions.inc
 //
 
-const ZydisInstructionDefinitionLEGACY ISTR_DEFINITIONS_LEGACY[] =
+const ZydisInstructionDefinitionLEGACY VerseISTR_DEFINITIONS_LEGACY[] =
 {
     { ZYDIS_MNEMONIC_AAA ZYDIS_NOTMIN(3) ZYDIS_NOTMIN(0) ZYDIS_NOTMIN(0xD38), 0, 0 ZYDIS_NOTMIN(0x39), ZYAN_FALSE, ZYAN_FALSE ZYDIS_NOTMIN(ZYDIS_CATEGORY_DECIMAL) ZYDIS_NOTMIN(ZYDIS_ISA_SET_I86) ZYDIS_NOTMIN(ZYDIS_ISA_EXT_BASE) ZYDIS_NOTMIN(ZYDIS_BRANCH_TYPE_NONE) ZYDIS_NOTMIN(ZYDIS_EXCEPTION_CLASS_NONE), 0, 0 ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYAN_FALSE) ZYDIS_NOTMIN(ZYAN_FALSE), ZYAN_FALSE ZYDIS_NOTMIN(ZYAN_FALSE) ZYDIS_NOTMIN(ZYAN_FALSE) ZYDIS_NOTMIN(ZYAN_FALSE) ZYDIS_NOTMIN(ZYAN_FALSE) ZYDIS_NOTMIN(ZYAN_FALSE) ZYDIS_NOTMIN(ZYAN_FALSE) ZYDIS_NOTMIN(ZYAN_FALSE) ZYDIS_NOTMIN(ZYAN_FALSE) ZYDIS_NOTMIN(ZYAN_FALSE) },
     { ZYDIS_MNEMONIC_AAD ZYDIS_NOTMIN(4) ZYDIS_NOTMIN(1) ZYDIS_NOTMIN(0x52C), 0, 0 ZYDIS_NOTMIN(0x46), ZYAN_FALSE, ZYAN_FALSE ZYDIS_NOTMIN(ZYDIS_CATEGORY_DECIMAL) ZYDIS_NOTMIN(ZYDIS_ISA_SET_I86) ZYDIS_NOTMIN(ZYDIS_ISA_EXT_BASE) ZYDIS_NOTMIN(ZYDIS_BRANCH_TYPE_NONE) ZYDIS_NOTMIN(ZYDIS_EXCEPTION_CLASS_NONE), 0, 0 ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYAN_FALSE) ZYDIS_NOTMIN(ZYAN_FALSE), ZYAN_FALSE ZYDIS_NOTMIN(ZYAN_FALSE) ZYDIS_NOTMIN(ZYAN_FALSE) ZYDIS_NOTMIN(ZYAN_FALSE) ZYDIS_NOTMIN(ZYAN_FALSE) ZYDIS_NOTMIN(ZYAN_FALSE) ZYDIS_NOTMIN(ZYAN_FALSE) ZYDIS_NOTMIN(ZYAN_FALSE) ZYDIS_NOTMIN(ZYAN_FALSE) ZYDIS_NOTMIN(ZYAN_FALSE) },
@@ -40166,7 +40166,7 @@ const ZydisInstructionDefinitionLEGACY ISTR_DEFINITIONS_LEGACY[] =
     { ZYDIS_MNEMONIC_XTEST ZYDIS_NOTMIN(1) ZYDIS_NOTMIN(0) ZYDIS_NOTMIN(0x9), 0, 0 ZYDIS_NOTMIN(0x41), ZYAN_FALSE, ZYAN_FALSE ZYDIS_NOTMIN(ZYDIS_CATEGORY_LOGICAL) ZYDIS_NOTMIN(ZYDIS_ISA_SET_RTM) ZYDIS_NOTMIN(ZYDIS_ISA_EXT_RTM) ZYDIS_NOTMIN(ZYDIS_BRANCH_TYPE_NONE) ZYDIS_NOTMIN(ZYDIS_EXCEPTION_CLASS_NONE), 0, 0 ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYAN_FALSE) ZYDIS_NOTMIN(ZYAN_FALSE), ZYAN_FALSE ZYDIS_NOTMIN(ZYAN_FALSE) ZYDIS_NOTMIN(ZYAN_FALSE) ZYDIS_NOTMIN(ZYAN_FALSE) ZYDIS_NOTMIN(ZYAN_FALSE) ZYDIS_NOTMIN(ZYAN_FALSE) ZYDIS_NOTMIN(ZYAN_FALSE) ZYDIS_NOTMIN(ZYAN_FALSE) ZYDIS_NOTMIN(ZYAN_FALSE) ZYDIS_NOTMIN(ZYAN_FALSE) }
 };
 
-const ZydisInstructionDefinition3DNOW ISTR_DEFINITIONS_3DNOW[] =
+const ZydisInstructionDefinition3DNOW VerseISTR_DEFINITIONS_3DNOW[] =
 {
     { ZYDIS_MNEMONIC_PAVGUSB ZYDIS_NOTMIN(2) ZYDIS_NOTMIN(2) ZYDIS_NOTMIN(0xF5A), 0, 0 ZYDIS_NOTMIN(0x0), ZYAN_FALSE, ZYAN_FALSE ZYDIS_NOTMIN(ZYDIS_CATEGORY_AMD3DNOW) ZYDIS_NOTMIN(ZYDIS_ISA_SET_AMD3DNOW) ZYDIS_NOTMIN(ZYDIS_ISA_EXT_AMD3DNOW) ZYDIS_NOTMIN(ZYDIS_BRANCH_TYPE_NONE) ZYDIS_NOTMIN(ZYDIS_EXCEPTION_CLASS_NONE), ZYDIS_REGKIND_MMX, ZYDIS_REGKIND_MMX ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYAN_FALSE) },
     { ZYDIS_MNEMONIC_PAVGUSB ZYDIS_NOTMIN(2) ZYDIS_NOTMIN(2) ZYDIS_NOTMIN(0xF5D), 0, 0 ZYDIS_NOTMIN(0x0), ZYAN_FALSE, ZYAN_FALSE ZYDIS_NOTMIN(ZYDIS_CATEGORY_AMD3DNOW) ZYDIS_NOTMIN(ZYDIS_ISA_SET_AMD3DNOW) ZYDIS_NOTMIN(ZYDIS_ISA_EXT_AMD3DNOW) ZYDIS_NOTMIN(ZYDIS_BRANCH_TYPE_NONE) ZYDIS_NOTMIN(ZYDIS_EXCEPTION_CLASS_NONE), ZYDIS_REGKIND_MMX, ZYDIS_MEMOP_TYPE_MEM ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYAN_TRUE) },
@@ -40218,7 +40218,7 @@ const ZydisInstructionDefinition3DNOW ISTR_DEFINITIONS_3DNOW[] =
     { ZYDIS_MNEMONIC_PSWAPD ZYDIS_NOTMIN(2) ZYDIS_NOTMIN(2) ZYDIS_NOTMIN(0xF5D), 0, 0 ZYDIS_NOTMIN(0x0), ZYAN_FALSE, ZYAN_FALSE ZYDIS_NOTMIN(ZYDIS_CATEGORY_AMD3DNOW) ZYDIS_NOTMIN(ZYDIS_ISA_SET_AMD3DNOW) ZYDIS_NOTMIN(ZYDIS_ISA_EXT_AMD3DNOW) ZYDIS_NOTMIN(ZYDIS_BRANCH_TYPE_NONE) ZYDIS_NOTMIN(ZYDIS_EXCEPTION_CLASS_NONE), ZYDIS_REGKIND_MMX, ZYDIS_MEMOP_TYPE_MEM ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYAN_TRUE) }
 };
 
-const ZydisInstructionDefinitionXOP ISTR_DEFINITIONS_XOP[] =
+const ZydisInstructionDefinitionXOP VerseISTR_DEFINITIONS_XOP[] =
 {
     { ZYDIS_MNEMONIC_BEXTR ZYDIS_NOTMIN(4) ZYDIS_NOTMIN(3) ZYDIS_NOTMIN(0x674), 0, 0 ZYDIS_NOTMIN(0x44), ZYAN_FALSE, ZYAN_FALSE ZYDIS_NOTMIN(ZYDIS_CATEGORY_TBM) ZYDIS_NOTMIN(ZYDIS_ISA_SET_TBM) ZYDIS_NOTMIN(ZYDIS_ISA_EXT_TBM) ZYDIS_NOTMIN(ZYDIS_BRANCH_TYPE_NONE) ZYDIS_NOTMIN(ZYDIS_EXCEPTION_CLASS_NONE), ZYDIS_REGKIND_GPR, ZYDIS_REGKIND_GPR ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYAN_FALSE), 0 },
     { ZYDIS_MNEMONIC_BEXTR ZYDIS_NOTMIN(4) ZYDIS_NOTMIN(3) ZYDIS_NOTMIN(0x678), 0, 0 ZYDIS_NOTMIN(0x44), ZYAN_FALSE, ZYAN_FALSE ZYDIS_NOTMIN(ZYDIS_CATEGORY_TBM) ZYDIS_NOTMIN(ZYDIS_ISA_SET_TBM) ZYDIS_NOTMIN(ZYDIS_ISA_EXT_TBM) ZYDIS_NOTMIN(ZYDIS_BRANCH_TYPE_NONE) ZYDIS_NOTMIN(ZYDIS_EXCEPTION_CLASS_NONE), ZYDIS_REGKIND_GPR, ZYDIS_MEMOP_TYPE_MEM ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYAN_TRUE), 0 },
@@ -40398,7 +40398,7 @@ const ZydisInstructionDefinitionXOP ISTR_DEFINITIONS_XOP[] =
     { ZYDIS_MNEMONIC_VPSHLW ZYDIS_NOTMIN(3) ZYDIS_NOTMIN(3) ZYDIS_NOTMIN(0x6D8), 0, 0 ZYDIS_NOTMIN(0x0), ZYAN_FALSE, ZYAN_FALSE ZYDIS_NOTMIN(ZYDIS_CATEGORY_XOP) ZYDIS_NOTMIN(ZYDIS_ISA_SET_XOP) ZYDIS_NOTMIN(ZYDIS_ISA_EXT_XOP) ZYDIS_NOTMIN(ZYDIS_BRANCH_TYPE_NONE) ZYDIS_NOTMIN(ZYDIS_EXCEPTION_CLASS_NONE), ZYDIS_REGKIND_VR, ZYDIS_MEMOP_TYPE_MEM ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYAN_TRUE), ZYDIS_REGKIND_VR }
 };
 
-const ZydisInstructionDefinitionVEX ISTR_DEFINITIONS_VEX[] =
+const ZydisInstructionDefinitionVEX VerseISTR_DEFINITIONS_VEX[] =
 {
     { ZYDIS_MNEMONIC_ANDN ZYDIS_NOTMIN(4) ZYDIS_NOTMIN(3) ZYDIS_NOTMIN(0x70C), 0, 0 ZYDIS_NOTMIN(0x43), ZYAN_FALSE, ZYAN_FALSE ZYDIS_NOTMIN(ZYDIS_CATEGORY_BMI1) ZYDIS_NOTMIN(ZYDIS_ISA_SET_BMI1) ZYDIS_NOTMIN(ZYDIS_ISA_EXT_BMI1) ZYDIS_NOTMIN(ZYDIS_BRANCH_TYPE_NONE) ZYDIS_NOTMIN(ZYDIS_EXCEPTION_CLASS_NONE), ZYDIS_REGKIND_GPR, ZYDIS_REGKIND_GPR ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYAN_FALSE), ZYDIS_REGKIND_GPR, ZYAN_FALSE, ZYAN_FALSE, ZYAN_FALSE ZYDIS_NOTMIN(ZYDIS_VEX_STATIC_BROADCAST_NONE) },
     { ZYDIS_MNEMONIC_ANDN ZYDIS_NOTMIN(4) ZYDIS_NOTMIN(3) ZYDIS_NOTMIN(0x710), 0, 0 ZYDIS_NOTMIN(0x43), ZYAN_FALSE, ZYAN_FALSE ZYDIS_NOTMIN(ZYDIS_CATEGORY_BMI1) ZYDIS_NOTMIN(ZYDIS_ISA_SET_BMI1) ZYDIS_NOTMIN(ZYDIS_ISA_EXT_BMI1) ZYDIS_NOTMIN(ZYDIS_BRANCH_TYPE_NONE) ZYDIS_NOTMIN(ZYDIS_EXCEPTION_CLASS_NONE), ZYDIS_REGKIND_GPR, ZYDIS_REGKIND_GPR ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYAN_FALSE), ZYDIS_REGKIND_GPR, ZYAN_FALSE, ZYAN_FALSE, ZYAN_FALSE ZYDIS_NOTMIN(ZYDIS_VEX_STATIC_BROADCAST_NONE) },
@@ -42097,7 +42097,7 @@ const ZydisInstructionDefinitionVEX ISTR_DEFINITIONS_VEX[] =
 };
 
 #ifndef ZYDIS_DISABLE_AVX512
-const ZydisInstructionDefinitionEVEX ISTR_DEFINITIONS_EVEX[] =
+const ZydisInstructionDefinitionEVEX VerseISTR_DEFINITIONS_EVEX[] =
 {
     { ZYDIS_MNEMONIC_V4FMADDPS ZYDIS_NOTMIN(4) ZYDIS_NOTMIN(4) ZYDIS_NOTMIN(0x87C), 0, 0 ZYDIS_NOTMIN(0x0), ZYAN_FALSE, ZYAN_FALSE ZYDIS_NOTMIN(ZYDIS_CATEGORY_AVX512_4FMAPS) ZYDIS_NOTMIN(ZYDIS_ISA_SET_AVX512_4FMAPS_512) ZYDIS_NOTMIN(ZYDIS_ISA_EXT_AVX512EVEX) ZYDIS_NOTMIN(ZYDIS_BRANCH_TYPE_NONE) ZYDIS_NOTMIN(ZYDIS_EXCEPTION_CLASS_E2), ZYDIS_REGKIND_VR, ZYDIS_MEMOP_TYPE_MEM ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYAN_TRUE), ZYDIS_REGKIND_VR, ZYAN_FALSE, ZYAN_FALSE, ZYAN_FALSE ZYDIS_NOTMIN(ZYDIS_IVECTOR_LENGTH_DEFAULT) ZYDIS_NOTMIN(ZYDIS_TUPLETYPE_T1_4X) ZYDIS_NOTMIN(ZYDIS_IELEMENT_SIZE_32) ZYDIS_NOTMIN(ZYDIS_EVEX_FUNC_INVALID), ZYDIS_MASK_POLICY_ALLOWED, ZYAN_TRUE ZYDIS_NOTMIN(ZYDIS_MASK_OVERRIDE_DEFAULT) ZYDIS_NOTMIN(ZYDIS_EVEX_STATIC_BROADCAST_NONE) },
     { ZYDIS_MNEMONIC_V4FMADDSS ZYDIS_NOTMIN(4) ZYDIS_NOTMIN(4) ZYDIS_NOTMIN(0x880), 0, 0 ZYDIS_NOTMIN(0x0), ZYAN_FALSE, ZYAN_FALSE ZYDIS_NOTMIN(ZYDIS_CATEGORY_AVX512_4FMAPS) ZYDIS_NOTMIN(ZYDIS_ISA_SET_AVX512_4FMAPS_SCALAR) ZYDIS_NOTMIN(ZYDIS_ISA_EXT_AVX512EVEX) ZYDIS_NOTMIN(ZYDIS_BRANCH_TYPE_NONE) ZYDIS_NOTMIN(ZYDIS_EXCEPTION_CLASS_E3), ZYDIS_REGKIND_VR, ZYDIS_MEMOP_TYPE_MEM ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYAN_TRUE), ZYDIS_REGKIND_VR, ZYAN_FALSE, ZYAN_FALSE, ZYAN_FALSE ZYDIS_NOTMIN(ZYDIS_IVECTOR_LENGTH_FIXED_128) ZYDIS_NOTMIN(ZYDIS_TUPLETYPE_T1_4X) ZYDIS_NOTMIN(ZYDIS_IELEMENT_SIZE_32) ZYDIS_NOTMIN(ZYDIS_EVEX_FUNC_INVALID), ZYDIS_MASK_POLICY_ALLOWED, ZYAN_TRUE ZYDIS_NOTMIN(ZYDIS_MASK_OVERRIDE_DEFAULT) ZYDIS_NOTMIN(ZYDIS_EVEX_STATIC_BROADCAST_NONE) },
@@ -45747,7 +45747,7 @@ const ZydisInstructionDefinitionEVEX ISTR_DEFINITIONS_EVEX[] =
 #endif
 
 #ifndef ZYDIS_DISABLE_KNC
-const ZydisInstructionDefinitionMVEX ISTR_DEFINITIONS_MVEX[] =
+const ZydisInstructionDefinitionMVEX VerseISTR_DEFINITIONS_MVEX[] =
 {
     { ZYDIS_MNEMONIC_CLEVICT0 ZYDIS_NOTMIN(1) ZYDIS_NOTMIN(1) ZYDIS_NOTMIN(0x1F02), 0, 0 ZYDIS_NOTMIN(0x0), ZYAN_FALSE, ZYAN_FALSE ZYDIS_NOTMIN(ZYDIS_CATEGORY_PREFETCH) ZYDIS_NOTMIN(ZYDIS_ISA_SET_KNCE) ZYDIS_NOTMIN(ZYDIS_ISA_EXT_KNCE) ZYDIS_NOTMIN(ZYDIS_BRANCH_TYPE_NONE) ZYDIS_NOTMIN(ZYDIS_EXCEPTION_CLASS_NONE), 0, ZYDIS_MEMOP_TYPE_MEM ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYAN_TRUE), 0, ZYAN_FALSE, ZYAN_FALSE, ZYAN_FALSE, ZYDIS_MVEX_FUNC_F_64, ZYDIS_MASK_POLICY_INVALID ZYDIS_NOTMIN(ZYAN_FALSE) ZYDIS_NOTMIN(ZYDIS_MVEX_STATIC_BROADCAST_NONE) },
     { ZYDIS_MNEMONIC_CLEVICT1 ZYDIS_NOTMIN(1) ZYDIS_NOTMIN(1) ZYDIS_NOTMIN(0x1F02), 0, 0 ZYDIS_NOTMIN(0x0), ZYAN_FALSE, ZYAN_FALSE ZYDIS_NOTMIN(ZYDIS_CATEGORY_PREFETCH) ZYDIS_NOTMIN(ZYDIS_ISA_SET_KNCE) ZYDIS_NOTMIN(ZYDIS_ISA_EXT_KNCE) ZYDIS_NOTMIN(ZYDIS_BRANCH_TYPE_NONE) ZYDIS_NOTMIN(ZYDIS_EXCEPTION_CLASS_NONE), 0, ZYDIS_MEMOP_TYPE_MEM ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYDIS_RW_ACTION_NONE) ZYDIS_NOTMIN(ZYAN_TRUE), 0, ZYAN_FALSE, ZYAN_FALSE, ZYAN_FALSE, ZYDIS_MVEX_FUNC_F_64, ZYDIS_MASK_POLICY_INVALID ZYDIS_NOTMIN(ZYAN_FALSE) ZYDIS_NOTMIN(ZYDIS_MVEX_STATIC_BROADCAST_NONE) },
@@ -46174,7 +46174,7 @@ const ZydisInstructionDefinitionMVEX ISTR_DEFINITIONS_MVEX[] =
 //
 
 #ifndef ZYDIS_MINIMAL_MODE
-const ZydisOperandDefinition OPERAND_DEFINITIONS[] =
+const ZydisOperandDefinition VerseOPERAND_DEFINITIONS[] =
 {
     { ZYDIS_SEMANTIC_OPTYPE_MEM, ZYDIS_OPERAND_VISIBILITY_EXPLICIT, ZYDIS_OPERAND_ACTION_READ, { 48, 48, 48 }, ZYDIS_IELEMENT_TYPE_UINT8, { .encoding = ZYDIS_OPERAND_ENCODING_MODRM_RM }, ZYAN_FALSE, ZYAN_FALSE },
     { ZYDIS_SEMANTIC_OPTYPE_IMPLICIT_REG, ZYDIS_OPERAND_VISIBILITY_HIDDEN, ZYDIS_OPERAND_ACTION_READWRITE, { 16, 16, 16 }, ZYDIS_IELEMENT_TYPE_UINT8, { .reg = { ZYDIS_IMPLREG_TYPE_STATIC, { .reg = ZYDIS_REGISTER_XMM0 } } }, ZYAN_FALSE, ZYAN_FALSE },
@@ -54226,31 +54226,31 @@ static const ZydisDefinitionAccessedFlags ACCESSED_FLAGS[] =
 /* Instruction definition                                                                         */
 /* ---------------------------------------------------------------------------------------------- */
 
-void ZydisGetInstructionDefinition(ZydisInstructionEncoding encoding, ZyanU16 id,
+void VerseZydisGetInstructionDefinition(ZydisInstructionEncoding encoding, ZyanU16 id,
     const ZydisInstructionDefinition** definition)
 {
     switch (encoding)
     {
     case ZYDIS_INSTRUCTION_ENCODING_LEGACY:
-        *definition = (ZydisInstructionDefinition*)&ISTR_DEFINITIONS_LEGACY[id];
+        *definition = (ZydisInstructionDefinition*)&VerseISTR_DEFINITIONS_LEGACY[id];
         break;
     case ZYDIS_INSTRUCTION_ENCODING_3DNOW:
-        *definition = (ZydisInstructionDefinition*)&ISTR_DEFINITIONS_3DNOW[id];
+        *definition = (ZydisInstructionDefinition*)&VerseISTR_DEFINITIONS_3DNOW[id];
         break;
     case ZYDIS_INSTRUCTION_ENCODING_XOP:
-        *definition = (ZydisInstructionDefinition*)&ISTR_DEFINITIONS_XOP[id];
+        *definition = (ZydisInstructionDefinition*)&VerseISTR_DEFINITIONS_XOP[id];
         break;
     case ZYDIS_INSTRUCTION_ENCODING_VEX:
-        *definition = (ZydisInstructionDefinition*)&ISTR_DEFINITIONS_VEX[id];
+        *definition = (ZydisInstructionDefinition*)&VerseISTR_DEFINITIONS_VEX[id];
         break;
 #ifndef ZYDIS_DISABLE_AVX512
     case ZYDIS_INSTRUCTION_ENCODING_EVEX:
-        *definition = (ZydisInstructionDefinition*)&ISTR_DEFINITIONS_EVEX[id];
+        *definition = (ZydisInstructionDefinition*)&VerseISTR_DEFINITIONS_EVEX[id];
         break;
 #endif
 #ifndef ZYDIS_DISABLE_KNC
     case ZYDIS_INSTRUCTION_ENCODING_MVEX:
-        *definition = (ZydisInstructionDefinition*)&ISTR_DEFINITIONS_MVEX[id];
+        *definition = (ZydisInstructionDefinition*)&VerseISTR_DEFINITIONS_MVEX[id];
         break;
 #endif
     default:
@@ -54263,7 +54263,7 @@ void ZydisGetInstructionDefinition(ZydisInstructionEncoding encoding, ZyanU16 id
 /* ---------------------------------------------------------------------------------------------- */
 
 #ifndef ZYDIS_MINIMAL_MODE
-const ZydisOperandDefinition* ZydisGetOperandDefinitions(
+const ZydisOperandDefinition* VerseZydisGetOperandDefinitions(
     const ZydisInstructionDefinition* definition)
 {
     if (definition->operand_count == 0)
@@ -54271,7 +54271,7 @@ const ZydisOperandDefinition* ZydisGetOperandDefinitions(
         return ZYAN_NULL;
     }
     ZYAN_ASSERT(definition->operand_reference != 0xFFFF);
-    return &OPERAND_DEFINITIONS[definition->operand_reference];
+    return &VerseOPERAND_DEFINITIONS[definition->operand_reference];
 }
 #endif
 
@@ -54280,7 +54280,7 @@ const ZydisOperandDefinition* ZydisGetOperandDefinitions(
 /* ---------------------------------------------------------------------------------------------- */
 
 #ifndef ZYDIS_MINIMAL_MODE
-void ZydisGetElementInfo(ZydisInternalElementType element, ZydisElementType* type,
+void VerseZydisGetElementInfo(ZydisInternalElementType element, ZydisElementType* type,
     ZydisElementSize* size)
 {
     static const struct
@@ -54332,7 +54332,7 @@ void ZydisGetElementInfo(ZydisInternalElementType element, ZydisElementType* typ
 /* ---------------------------------------------------------------------------------------------- */
 
 #ifndef ZYDIS_MINIMAL_MODE
-ZyanBool ZydisGetAccessedFlags(const ZydisInstructionDefinition* definition,
+ZyanBool VerseZydisGetAccessedFlags(const ZydisInstructionDefinition* definition,
     const ZydisDefinitionAccessedFlags** flags)
 {
     ZYAN_ASSERT(definition->flags_reference < ZYAN_ARRAY_LENGTH(ACCESSED_FLAGS));
@@ -54664,7 +54664,7 @@ static ZyanStatus ZydisStringAppendHexU64(ZyanString* string, ZyanU64 value, Zya
 /* Formatting                                                                                     */
 /* ---------------------------------------------------------------------------------------------- */
 
-ZyanStatus ZydisStringAppendDecU(ZyanString* string, ZyanU64 value, ZyanU8 padding_length,
+ZyanStatus VerseZydisStringAppendDecU(ZyanString* string, ZyanU64 value, ZyanU8 padding_length,
     const ZyanStringView* prefix, const ZyanStringView* suffix)
 {
     if (prefix)
@@ -54689,7 +54689,7 @@ ZyanStatus ZydisStringAppendDecU(ZyanString* string, ZyanU64 value, ZyanU8 paddi
     return ZYAN_STATUS_SUCCESS;
 }
 
-ZyanStatus ZydisStringAppendHexU(ZyanString* string, ZyanU64 value, ZyanU8 padding_length,
+ZyanStatus VerseZydisStringAppendHexU(ZyanString* string, ZyanU64 value, ZyanU8 padding_length,
     ZyanBool force_leading_number, ZyanBool uppercase, const ZyanStringView* prefix,
     const ZyanStringView* suffix)
 {
@@ -54767,7 +54767,7 @@ ZyanStatus ZydisStringAppendHexU(ZyanString* string, ZyanU64 value, ZyanU8 paddi
 // Signed integer overflow is expected behavior in this function, for wrapping around the
 // instruction pointer on jumps right at the end of the address space.
 ZYAN_NO_SANITIZE("signed-integer-overflow")
-ZyanStatus ZydisCalcAbsoluteAddress(const ZydisDecodedInstruction* instruction,
+ZyanStatus VerseZydisCalcAbsoluteAddress(const ZydisDecodedInstruction* instruction,
     const ZydisDecodedOperand* operand, ZyanU64 runtime_address, ZyanU64* result_address)
 {
     if (!instruction || !operand || !result_address)
@@ -54850,7 +54850,7 @@ ZyanStatus ZydisCalcAbsoluteAddress(const ZydisDecodedInstruction* instruction,
     return ZYAN_STATUS_INVALID_ARGUMENT;
 }
 
-ZyanStatus ZydisCalcAbsoluteAddressEx(const ZydisDecodedInstruction* instruction,
+ZyanStatus VerseZydisCalcAbsoluteAddressEx(const ZydisDecodedInstruction* instruction,
     const ZydisDecodedOperand* operand, ZyanU64 runtime_address,
     const ZydisRegisterContext* register_context, ZyanU64* result_address)
 {
@@ -54868,7 +54868,7 @@ ZyanStatus ZydisCalcAbsoluteAddressEx(const ZydisDecodedInstruction* instruction
         (operand->mem.base == ZYDIS_REGISTER_EIP) ||
         (operand->mem.base == ZYDIS_REGISTER_RIP))
     {
-        return ZydisCalcAbsoluteAddress(instruction, operand, runtime_address, result_address);
+        return VerseZydisCalcAbsoluteAddress(instruction, operand, runtime_address, result_address);
     }
 
     ZyanU64 value = operand->mem.disp.value;
@@ -54934,12 +54934,12 @@ ZyanStatus ZydisCalcAbsoluteAddressEx(const ZydisDecodedInstruction* instruction
 /* Exported functions                                                                             */
 /* ============================================================================================== */
 
-ZyanU64 ZydisGetVersion(void)
+ZyanU64 VerseZydisGetVersion(void)
 {
     return ZYDIS_VERSION;
 }
 
-ZyanStatus ZydisIsFeatureEnabled(ZydisFeature feature)
+ZyanStatus VerseZydisIsFeatureEnabled(ZydisFeature feature)
 {
     switch (feature)
     {

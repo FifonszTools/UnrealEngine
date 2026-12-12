@@ -48,16 +48,16 @@ bool TryToDisassemble(const void* Code, size_t Size, const TCHAR* Prefix)
 	}
 
 	ZydisDecoder Decoder;
-	ZydisDecoderInit(&Decoder, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
+	VerseZydisDecoderInit(&Decoder, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
 
 	ZydisFormatter Formatter;
-	ZydisFormatterInit(&Formatter, ZYDIS_FORMATTER_STYLE_ATT);
-	ZydisFormatterSetProperty(&Formatter, ZYDIS_FORMATTER_PROP_FORCE_SIZE, ZYAN_TRUE);
-	ZydisFormatterSetProperty(&Formatter, ZYDIS_FORMATTER_PROP_HEX_UPPERCASE, ZYAN_FALSE);
-	ZydisFormatterSetProperty(&Formatter, ZYDIS_FORMATTER_PROP_ADDR_PADDING_ABSOLUTE, ZYDIS_PADDING_DISABLED);
-	ZydisFormatterSetProperty(&Formatter, ZYDIS_FORMATTER_PROP_ADDR_PADDING_RELATIVE, ZYDIS_PADDING_DISABLED);
-	ZydisFormatterSetProperty(&Formatter, ZYDIS_FORMATTER_PROP_DISP_PADDING, ZYDIS_PADDING_DISABLED);
-	ZydisFormatterSetProperty(&Formatter, ZYDIS_FORMATTER_PROP_IMM_PADDING, ZYDIS_PADDING_DISABLED);
+	VerseZydisFormatterInit(&Formatter, ZYDIS_FORMATTER_STYLE_ATT);
+	VerseZydisFormatterSetProperty(&Formatter, ZYDIS_FORMATTER_PROP_FORCE_SIZE, ZYAN_TRUE);
+	VerseZydisFormatterSetProperty(&Formatter, ZYDIS_FORMATTER_PROP_HEX_UPPERCASE, ZYAN_FALSE);
+	VerseZydisFormatterSetProperty(&Formatter, ZYDIS_FORMATTER_PROP_ADDR_PADDING_ABSOLUTE, ZYDIS_PADDING_DISABLED);
+	VerseZydisFormatterSetProperty(&Formatter, ZYDIS_FORMATTER_PROP_ADDR_PADDING_RELATIVE, ZYDIS_PADDING_DISABLED);
+	VerseZydisFormatterSetProperty(&Formatter, ZYDIS_FORMATTER_PROP_DISP_PADDING, ZYDIS_PADDING_DISABLED);
+	VerseZydisFormatterSetProperty(&Formatter, ZYDIS_FORMATTER_PROP_IMM_PADDING, ZYDIS_PADDING_DISABLED);
 
 	FAssemblyCommentRegistry& Comments = FAssemblyCommentRegistry::Get();
 
@@ -80,14 +80,14 @@ bool TryToDisassemble(const void* Code, size_t Size, const TCHAR* Prefix)
 			}
 		}
 
-		if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&Decoder, Address, Size - Offset, &Instruction, Operands)))
+		if (!ZYAN_SUCCESS(VerseZydisDecoderDecodeFull(&Decoder, Address, Size - Offset, &Instruction, Operands)))
 		{
 			UE_LOGF(LogVerseVM, Display, "%ls0x%016llx: .byte 0x%02x", Prefix, static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(Address)), *Address);
 			Offset += 1;
 			continue;
 		}
 
-		if (ZYAN_SUCCESS(ZydisFormatterFormatInstruction(&Formatter, &Instruction, Operands, Instruction.operand_count_visible, Formatted, sizeof(Formatted), static_cast<ZyanU64>(reinterpret_cast<uintptr_t>(Address)), nullptr)))
+		if (ZYAN_SUCCESS(VerseZydisFormatterFormatInstruction(&Formatter, &Instruction, Operands, Instruction.operand_count_visible, Formatted, sizeof(Formatted), static_cast<ZyanU64>(reinterpret_cast<uintptr_t>(Address)), nullptr)))
 		{
 			UE_LOGF(LogVerseVM, Display, "%ls0x%016llx: %s", Prefix, static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(Address)), Formatted);
 		}
