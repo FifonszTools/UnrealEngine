@@ -396,7 +396,7 @@ bool FZenStoreHttpClient::TryCreateOplogShard(FStringView InProjectId, FStringVi
 		{
 			// An abandoned member is frozen and retired as soon as it stops being the group base, so writing into it fails
 			// partway through a cook: it is dropped and established again below like any other previous shard of the id.
-			UE_LOGF(LogZenStore, Warning, "Zen oplog shard '%ls/%ls' was abandoned by an earlier cook and is dropped before this cook establishes it; a shard id must not be reused after its shard is abandoned",
+			UE_LOGF(LogZenStore, Display, "Zen oplog shard '%ls/%ls' was abandoned by an earlier cook and is dropped before this cook establishes it",
 				*FString(InProjectId), *FString(InShardOplogId));
 		}
 		else if (bCloneFromBase && bShardIsSelectedBase)
