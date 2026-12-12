@@ -20,12 +20,12 @@
 namespace UE::UAF::Tests::NativeFunctionLibrary
 {
 	template<typename BindableType>
-	FUAFFunctionArgument MakeArgument(FName InName, const BindableType& InBindable)
+	FUAFFunctionArgument MakeLibraryArgument(FName InName, const BindableType& InBindable)
 	{
 		return FUAFFunctionArgument(InName, TInstancedStruct<FBindableValueBase>::Make<BindableType>(InBindable));
 	}
 
-	FUAFPropertyBinding MakeNativeBinding(FName InFunctionId, TArray<FUAFFunctionArgument> InArguments)
+	FUAFPropertyBinding MakeLibraryBinding(FName InFunctionId, TArray<FUAFFunctionArgument> InArguments)
 	{
 		FUAFPropertyBinding Binding;
 		Binding.SourceType = EUAFBindingSourceType::Native;
@@ -48,10 +48,10 @@ namespace UE::UAF::Tests::NativeFunctionLibrary
 
 	// A bindable of BindableType bound to the native function InFunctionId with InArguments, whose constant is InConstant.
 	template<typename BindableType, typename ValueType>
-	BindableType MakeBound(FName InFunctionId, TArray<FUAFFunctionArgument> InArguments, const ValueType& InConstant)
+	BindableType MakeLibraryBound(FName InFunctionId, TArray<FUAFFunctionArgument> InArguments, const ValueType& InConstant)
 	{
 		BindableType Bindable(InConstant);
-		Bindable.SetBinding(MakeNativeBinding(InFunctionId, MoveTemp(InArguments)));
+		Bindable.SetBinding(MakeLibraryBinding(InFunctionId, MoveTemp(InArguments)));
 		return Bindable;
 	}
 }
@@ -65,24 +65,24 @@ TEST_CLASS(FNativeMathLibraryTests, "Animation.UAF.Functional.NativeBinding.Nati
 	{
 		using namespace UE::UAF::Tests::NativeFunctionLibrary;
 
-		const FBindableFloat Clamped = MakeBound<FBindableFloat>(TEXT("Clamp_Float"), { MakeArgument(TEXT("Value"), FBindableFloat(5.0f)),
-			MakeArgument(TEXT("Min"), FBindableFloat(0.0f)), MakeArgument(TEXT("Max"), FBindableFloat(2.0f)) }, -1.0f);
+		const FBindableFloat Clamped = MakeLibraryBound<FBindableFloat>(TEXT("Clamp_Float"), { MakeLibraryArgument(TEXT("Value"), FBindableFloat(5.0f)),
+			MakeLibraryArgument(TEXT("Min"), FBindableFloat(0.0f)), MakeLibraryArgument(TEXT("Max"), FBindableFloat(2.0f)) }, -1.0f);
 		ASSERT_THAT(IsNear(Clamped.GetValue(&Instance), 2.0f, UE_KINDA_SMALL_NUMBER));
 
-		const FBindableInt32 ClampedInt = MakeBound<FBindableInt32>(TEXT("Clamp_Int32"), { MakeArgument(TEXT("Value"), FBindableInt32(-7)),
-			MakeArgument(TEXT("Min"), FBindableInt32(0)), MakeArgument(TEXT("Max"), FBindableInt32(5)) }, -1);
+		const FBindableInt32 ClampedInt = MakeLibraryBound<FBindableInt32>(TEXT("Clamp_Int32"), { MakeLibraryArgument(TEXT("Value"), FBindableInt32(-7)),
+			MakeLibraryArgument(TEXT("Min"), FBindableInt32(0)), MakeLibraryArgument(TEXT("Max"), FBindableInt32(5)) }, -1);
 		ASSERT_THAT(AreEqual(ClampedInt.GetValue(&Instance), 0));
 
-		const FBindableFloat Wrapped = MakeBound<FBindableFloat>(TEXT("Wrap_Float"), { MakeArgument(TEXT("Value"), FBindableFloat(7.0f)),
-			MakeArgument(TEXT("Min"), FBindableFloat(0.0f)), MakeArgument(TEXT("Max"), FBindableFloat(5.0f)) }, -1.0f);
+		const FBindableFloat Wrapped = MakeLibraryBound<FBindableFloat>(TEXT("Wrap_Float"), { MakeLibraryArgument(TEXT("Value"), FBindableFloat(7.0f)),
+			MakeLibraryArgument(TEXT("Min"), FBindableFloat(0.0f)), MakeLibraryArgument(TEXT("Max"), FBindableFloat(5.0f)) }, -1.0f);
 		ASSERT_THAT(IsNear(Wrapped.GetValue(&Instance), FMath::Wrap(7.0f, 0.0f, 5.0f), UE_KINDA_SMALL_NUMBER));
 
 		// Guarded where FMath isn't: a zero divisor gives zero, and a huge angle unwinds at once.
-		const FBindableFloat Remainder = MakeBound<FBindableFloat>(TEXT("Fmod_Float"),
-			{ MakeArgument(TEXT("A"), FBindableFloat(5.0f)), MakeArgument(TEXT("B"), FBindableFloat(0.0f)) }, -1.0f);
+		const FBindableFloat Remainder = MakeLibraryBound<FBindableFloat>(TEXT("Fmod_Float"),
+			{ MakeLibraryArgument(TEXT("A"), FBindableFloat(5.0f)), MakeLibraryArgument(TEXT("B"), FBindableFloat(0.0f)) }, -1.0f);
 		ASSERT_THAT(IsNear(Remainder.GetValue(&Instance), 0.0f, UE_KINDA_SMALL_NUMBER));
-		const FBindableDouble Unwound = MakeBound<FBindableDouble>(TEXT("UnwindDegrees_Double"),
-			{ MakeArgument(TEXT("Angle"), FBindableDouble(1.0e12 + 90.0)) }, -1.0);
+		const FBindableDouble Unwound = MakeLibraryBound<FBindableDouble>(TEXT("UnwindDegrees_Double"),
+			{ MakeLibraryArgument(TEXT("Angle"), FBindableDouble(1.0e12 + 90.0)) }, -1.0);
 		ASSERT_THAT(IsNear(Unwound.GetValue(&Instance), FMath::Fmod(1.0e12 + 90.0, 360.0), 1.0e-3));
 	}
 
@@ -90,23 +90,23 @@ TEST_CLASS(FNativeMathLibraryTests, "Animation.UAF.Functional.NativeBinding.Nati
 	{
 		using namespace UE::UAF::Tests::NativeFunctionLibrary;
 
-		const FBindableDouble Dot = MakeBound<FBindableDouble>(TEXT("Dot_Vector"), { MakeArgument(TEXT("A"), FBindableVector(FVector(1.0, 2.0, 3.0))),
-			MakeArgument(TEXT("B"), FBindableVector(FVector(4.0, 5.0, 6.0))) }, -1.0);
+		const FBindableDouble Dot = MakeLibraryBound<FBindableDouble>(TEXT("Dot_Vector"), { MakeLibraryArgument(TEXT("A"), FBindableVector(FVector(1.0, 2.0, 3.0))),
+			MakeLibraryArgument(TEXT("B"), FBindableVector(FVector(4.0, 5.0, 6.0))) }, -1.0);
 		ASSERT_THAT(IsNear(Dot.GetValue(&Instance), 32.0, UE_DOUBLE_KINDA_SMALL_NUMBER));
 
-		const FBindableVector Cross = MakeBound<FBindableVector>(TEXT("Cross_Vector"),
-			{ MakeArgument(TEXT("A"), FBindableVector(FVector::XAxisVector)),
-			MakeArgument(TEXT("B"), FBindableVector(FVector::YAxisVector)) }, FVector::ZeroVector);
+		const FBindableVector Cross = MakeLibraryBound<FBindableVector>(TEXT("Cross_Vector"),
+			{ MakeLibraryArgument(TEXT("A"), FBindableVector(FVector::XAxisVector)),
+			MakeLibraryArgument(TEXT("B"), FBindableVector(FVector::YAxisVector)) }, FVector::ZeroVector);
 		ASSERT_THAT(IsTrue(Cross.GetValue(&Instance).Equals(FVector::ZAxisVector)));
 
 		// Guarded where FMath isn't: a zero target projects onto nothing, and an axis that isn't unit length is normalized.
-		const FBindableVector Projected = MakeBound<FBindableVector>(TEXT("ProjectOnTo_Vector"),
-			{ MakeArgument(TEXT("Vector"), FBindableVector(FVector::OneVector)), MakeArgument(TEXT("Target"), FBindableVector(FVector::ZeroVector)) },
+		const FBindableVector Projected = MakeLibraryBound<FBindableVector>(TEXT("ProjectOnTo_Vector"),
+			{ MakeLibraryArgument(TEXT("Vector"), FBindableVector(FVector::OneVector)), MakeLibraryArgument(TEXT("Target"), FBindableVector(FVector::ZeroVector)) },
 			FVector(-1.0));
 		ASSERT_THAT(IsTrue(Projected.GetValue(&Instance).Equals(FVector::ZeroVector)));
-		const FBindableVector Rotated = MakeBound<FBindableVector>(TEXT("RotateAngleAxis_Vector"),
-			{ MakeArgument(TEXT("Vector"), FBindableVector(FVector::XAxisVector)), MakeArgument(TEXT("AngleDegrees"), FBindableDouble(90.0)),
-				MakeArgument(TEXT("Axis"), FBindableVector(FVector(0.0, 0.0, 5.0))) }, FVector::ZeroVector);
+		const FBindableVector Rotated = MakeLibraryBound<FBindableVector>(TEXT("RotateAngleAxis_Vector"),
+			{ MakeLibraryArgument(TEXT("Vector"), FBindableVector(FVector::XAxisVector)), MakeLibraryArgument(TEXT("AngleDegrees"), FBindableDouble(90.0)),
+				MakeLibraryArgument(TEXT("Axis"), FBindableVector(FVector(0.0, 0.0, 5.0))) }, FVector::ZeroVector);
 		ASSERT_THAT(IsTrue(Rotated.GetValue(&Instance).Equals(FVector::YAxisVector, UE_KINDA_SMALL_NUMBER)));
 	}
 
@@ -115,14 +115,14 @@ TEST_CLASS(FNativeMathLibraryTests, "Animation.UAF.Functional.NativeBinding.Nati
 		using namespace UE::UAF::Tests::NativeFunctionLibrary;
 
 		const FQuat Quarter(FVector::ZAxisVector, UE_HALF_PI);
-		const FBindableQuat Slerped = MakeBound<FBindableQuat>(TEXT("Slerp_Quat"), { MakeArgument(TEXT("A"), FBindableQuat(FQuat::Identity)),
-			MakeArgument(TEXT("B"), FBindableQuat(Quarter)), MakeArgument(TEXT("Alpha"), FBindableDouble(0.5)) }, FQuat::Identity);
+		const FBindableQuat Slerped = MakeLibraryBound<FBindableQuat>(TEXT("Slerp_Quat"), { MakeLibraryArgument(TEXT("A"), FBindableQuat(FQuat::Identity)),
+			MakeLibraryArgument(TEXT("B"), FBindableQuat(Quarter)), MakeLibraryArgument(TEXT("Alpha"), FBindableDouble(0.5)) }, FQuat::Identity);
 		ASSERT_THAT(IsTrue(Slerped.GetValue(&Instance).Equals(FQuat::Slerp(FQuat::Identity, Quarter, 0.5))));
 
 		// A rotator is held by a struct bindable.
-		const FBindableVector Rotated = MakeBound<FBindableVector>(TEXT("RotateVector_Rotator"),
-			{ MakeArgument(TEXT("Rotator"), FBindableStruct(FRotator(0.0, 90.0, 0.0))),
-				MakeArgument(TEXT("Vector"), FBindableVector(FVector::XAxisVector)) },
+		const FBindableVector Rotated = MakeLibraryBound<FBindableVector>(TEXT("RotateVector_Rotator"),
+			{ MakeLibraryArgument(TEXT("Rotator"), FBindableStruct(FRotator(0.0, 90.0, 0.0))),
+				MakeLibraryArgument(TEXT("Vector"), FBindableVector(FVector::XAxisVector)) },
 			FVector::ZeroVector);
 		ASSERT_THAT(IsTrue(Rotated.GetValue(&Instance).Equals(FVector::YAxisVector, UE_KINDA_SMALL_NUMBER)));
 	}
@@ -132,8 +132,8 @@ TEST_CLASS(FNativeMathLibraryTests, "Animation.UAF.Functional.NativeBinding.Nati
 		using namespace UE::UAF::Tests::NativeFunctionLibrary;
 
 		const FTransform Transform(FQuat(FVector::ZAxisVector, UE_HALF_PI), FVector(10.0, 0.0, 0.0));
-		const FBindableVector Position = MakeBound<FBindableVector>(TEXT("TransformPosition_Transform"),
-			{ MakeArgument(TEXT("Transform"), FBindableTransform(Transform)), MakeArgument(TEXT("Position"), FBindableVector(FVector::XAxisVector)) },
+		const FBindableVector Position = MakeLibraryBound<FBindableVector>(TEXT("TransformPosition_Transform"),
+			{ MakeLibraryArgument(TEXT("Transform"), FBindableTransform(Transform)), MakeLibraryArgument(TEXT("Position"), FBindableVector(FVector::XAxisVector)) },
 			FVector::ZeroVector);
 		ASSERT_THAT(IsTrue(Position.GetValue(&Instance).Equals(Transform.TransformPosition(FVector::XAxisVector))));
 	}
@@ -142,14 +142,14 @@ TEST_CLASS(FNativeMathLibraryTests, "Animation.UAF.Functional.NativeBinding.Nati
 	{
 		using namespace UE::UAF::Tests::NativeFunctionLibrary;
 
-		const FBindableFloat Mapped = MakeBound<FBindableFloat>(TEXT("MapRangeClamped_Float"), { MakeArgument(TEXT("Value"), FBindableFloat(5.0f)),
-			MakeArgument(TEXT("InRangeA"), FBindableFloat(0.0f)), MakeArgument(TEXT("InRangeB"), FBindableFloat(10.0f)),
-			MakeArgument(TEXT("OutRangeA"), FBindableFloat(100.0f)), MakeArgument(TEXT("OutRangeB"), FBindableFloat(200.0f)) }, -1.0f);
+		const FBindableFloat Mapped = MakeLibraryBound<FBindableFloat>(TEXT("MapRangeClamped_Float"), { MakeLibraryArgument(TEXT("Value"), FBindableFloat(5.0f)),
+			MakeLibraryArgument(TEXT("InRangeA"), FBindableFloat(0.0f)), MakeLibraryArgument(TEXT("InRangeB"), FBindableFloat(10.0f)),
+			MakeLibraryArgument(TEXT("OutRangeA"), FBindableFloat(100.0f)), MakeLibraryArgument(TEXT("OutRangeB"), FBindableFloat(200.0f)) }, -1.0f);
 		ASSERT_THAT(IsNear(Mapped.GetValue(&Instance), 150.0f, UE_KINDA_SMALL_NUMBER));
 
-		const FBindableFloat Eased = MakeBound<FBindableFloat>(TEXT("EaseInOut_Float"), { MakeArgument(TEXT("A"), FBindableFloat(0.0f)),
-			MakeArgument(TEXT("B"), FBindableFloat(10.0f)), MakeArgument(TEXT("Alpha"), FBindableFloat(0.25f)),
-			MakeArgument(TEXT("Exponent"), FBindableFloat(2.0f)) },
+		const FBindableFloat Eased = MakeLibraryBound<FBindableFloat>(TEXT("EaseInOut_Float"), { MakeLibraryArgument(TEXT("A"), FBindableFloat(0.0f)),
+			MakeLibraryArgument(TEXT("B"), FBindableFloat(10.0f)), MakeLibraryArgument(TEXT("Alpha"), FBindableFloat(0.25f)),
+			MakeLibraryArgument(TEXT("Exponent"), FBindableFloat(2.0f)) },
 			-1.0f);
 		ASSERT_THAT(IsNear(Eased.GetValue(&Instance), FMath::InterpEaseInOut(0.0f, 10.0f, 0.25f, 2.0f), UE_KINDA_SMALL_NUMBER));
 	}
@@ -190,12 +190,12 @@ TEST_CLASS(FRigVMNativeFunctionTests, "Animation.UAF.Functional.NativeBinding.Ri
 
 		FBindableFloat NativeMin;
 		NativeMin.SetConstantValue(-1.0f);
-		NativeMin.SetBinding(MakeNativeBinding(TEXT("Min_Float"),
-			{ MakeArgument(TEXT("A"), FBindableFloat(3.0f)), MakeArgument(TEXT("B"), FBindableFloat(2.0f)) }));
+		NativeMin.SetBinding(MakeLibraryBinding(TEXT("Min_Float"),
+			{ MakeLibraryArgument(TEXT("A"), FBindableFloat(3.0f)), MakeLibraryArgument(TEXT("B"), FBindableFloat(2.0f)) }));
 		FBindableFloat RigVMMinBindable;
 		RigVMMinBindable.SetConstantValue(-1.0f);
-		RigVMMinBindable.SetBinding(MakeNativeBinding(RigVMId,
-			{ MakeArgument(TEXT("A"), FBindableFloat(3.0f)), MakeArgument(TEXT("B"), FBindableFloat(2.0f)) }));
+		RigVMMinBindable.SetBinding(MakeLibraryBinding(RigVMId,
+			{ MakeLibraryArgument(TEXT("A"), FBindableFloat(3.0f)), MakeLibraryArgument(TEXT("B"), FBindableFloat(2.0f)) }));
 		ASSERT_THAT(IsNear(RigVMMinBindable.GetValue(&Instance), 2.0f, UE_KINDA_SMALL_NUMBER));
 		ASSERT_THAT(IsNear(NativeMin.GetValue(&Instance), 2.0f, UE_KINDA_SMALL_NUMBER));
 
@@ -212,15 +212,15 @@ TEST_CLASS(FRigVMNativeFunctionTests, "Animation.UAF.Functional.NativeBinding.Ri
 	{
 		using namespace UE::UAF::Tests::NativeFunctionLibrary;
 
-		const FBindableFloat Remapped = MakeBound<FBindableFloat>(TEXT("RigVM_MathFloatRemap"), { MakeArgument(TEXT("Value"), FBindableFloat(15.0f)),
-			MakeArgument(TEXT("SourceMinimum"), FBindableFloat(0.0f)), MakeArgument(TEXT("SourceMaximum"), FBindableFloat(10.0f)),
-			MakeArgument(TEXT("TargetMinimum"), FBindableFloat(0.0f)), MakeArgument(TEXT("TargetMaximum"), FBindableFloat(1.0f)),
-			MakeArgument(TEXT("bClamp"), FBindableBool(true)) }, -1.0f);
+		const FBindableFloat Remapped = MakeLibraryBound<FBindableFloat>(TEXT("RigVM_MathFloatRemap"), { MakeLibraryArgument(TEXT("Value"), FBindableFloat(15.0f)),
+			MakeLibraryArgument(TEXT("SourceMinimum"), FBindableFloat(0.0f)), MakeLibraryArgument(TEXT("SourceMaximum"), FBindableFloat(10.0f)),
+			MakeLibraryArgument(TEXT("TargetMinimum"), FBindableFloat(0.0f)), MakeLibraryArgument(TEXT("TargetMaximum"), FBindableFloat(1.0f)),
+			MakeLibraryArgument(TEXT("bClamp"), FBindableBool(true)) }, -1.0f);
 		ASSERT_THAT(IsNear(Remapped.GetValue(&Instance), 1.0f, UE_KINDA_SMALL_NUMBER));
 
-		const FBindableVector Sum = MakeBound<FBindableVector>(TEXT("RigVM_MathVectorAdd"),
-			{ MakeArgument(TEXT("A"), FBindableVector(FVector(1.0, 2.0, 3.0))),
-			MakeArgument(TEXT("B"), FBindableVector(FVector(4.0, 5.0, 6.0))) }, FVector::ZeroVector);
+		const FBindableVector Sum = MakeLibraryBound<FBindableVector>(TEXT("RigVM_MathVectorAdd"),
+			{ MakeLibraryArgument(TEXT("A"), FBindableVector(FVector(1.0, 2.0, 3.0))),
+			MakeLibraryArgument(TEXT("B"), FBindableVector(FVector(4.0, 5.0, 6.0))) }, FVector::ZeroVector);
 		ASSERT_THAT(IsTrue(Sum.GetValue(&Instance).Equals(FVector(5.0, 7.0, 9.0))));
 	}
 
