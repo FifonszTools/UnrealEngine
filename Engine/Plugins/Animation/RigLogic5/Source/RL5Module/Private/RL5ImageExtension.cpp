@@ -3,11 +3,16 @@
 
 #include "RL5ImageExtension.h"
 
+#include "DNA3Asset.h"
 #include "DNA3Image.h"
 #include "DNA3Module.h"
+#include "DNA3RigLODs.h"
 #include "DNA3VendoredRevisions.h"
+#include "Engine/SkeletalMesh.h"
 #include "HAL/IConsoleManager.h"
 #include "RL5Configuration.h"
+#include "RL5MeshMapping.h"
+#include "RL5MeshNames.h"
 #include "RL5ResidencyTask.h"
 #include "RL5Result.h"
 #include "RL5RigLogic.h"
@@ -44,10 +49,22 @@ namespace UE::RL5Module::Private
 		const int64 Policy = EnumeratorValueOf(*StaticEnum<ERL5RepresentationPolicy>(), CVarRepresentationPolicy.GetValueOnGameThread());
 		return Policy == static_cast<int64>(ERL5RepresentationPolicy::Source) ? rl5::UnitRepresentation::Source : rl5::UnitRepresentation::Compiled;
 	}
+
+#if WITH_EDITOR
+	// The code a mesh's names record is made by: N2IO's and DNA3's revisions, which read the names, and the record's form.
+	static void HashMeshNamesRecordForm(FCbFieldViewIterator, UE::Cook::FCookDependencyContext& Context)
+	{
+		Context.Update(DNA3LIB_N2IO_REVISION, sizeof(DNA3LIB_N2IO_REVISION) - 1);
+		Context.Update(DNA3LIB_DNA3_REVISION, sizeof(DNA3LIB_DNA3_REVISION) - 1);
+		const uint8 Form = FRL5MeshNames::CookedForm;
+		Context.Update(&Form, sizeof(Form));
+	}
+#endif
 }
 
 #if WITH_EDITOR
 UE_COOK_DEPENDENCY_FUNCTION(HashRigLogic5Cook, FRL5ImageExtension::HashCookDependency);
+UE_COOK_DEPENDENCY_FUNCTION(HashMeshNamesRecordForm, UE::RL5Module::Private::HashMeshNamesRecordForm);
 #endif
 
 FRL5ImageExtension::FRL5ImageExtension()
@@ -135,8 +152,9 @@ FString FRL5ImageExtension::GetCookedContentRefusal(EDNA3CookedContent Kept, con
 TUniquePtr<const n2io::ImageFilter> FRL5ImageExtension::MakeCompiledRigUnits(const FDNA3LockedImage& Cooked, n2io::PersistentId Composition, const ITargetPlatform* Target) const
 {
 	check(IsInGameThread());
-	// The stated storage type is the dump's: a dump in another was refused by the dump or by the Restore check.
-	return FRL5ResidencyTask::MakeRigUnits(this, Cooked, GetDumpConfiguration(Composition, Target), rl5::UnitRepresentation::Compiled);
+	// The stated storage type is the dump's: a dump in another was refused by the dump or by the Restore check. The names'
+	// units are kept at every level, out of line: a mesh with no record that fits maps by them.
+	return FRL5ResidencyTask::MakeRigUnits(this, Cooked, GetDumpConfiguration(Composition, Target), rl5::UnitRepresentation::Compiled, true);
 }
 
 FRL5Configuration FRL5ImageExtension::GetDumpConfiguration(n2io::PersistentId Composition, const ITargetPlatform* Target)
@@ -167,6 +185,53 @@ TArray<uint8> FRL5ImageExtension::GetCookedConfiguration(const ITargetPlatform* 
 	return FRL5Configuration::OfPlatform(n2io::PersistentId(), Target).ToCookedConfiguration();
 }
 
+TArray<uint8> FRL5ImageExtension::CookMeshData(const USkeletalMesh& Mesh, const UDNA3Asset& Asset) const
+{
+	using namespace UE::RL5Module::Private;
+
+	check(IsInGameThread());
+	const TSharedPtr<const FDNA3Image> Image = Asset.GetImage();
+	if (!Image.IsValid() || Image->IsStreamed())
+	{
+		return TArray<uint8>();
+	}
+	const FDNA3LockedImage Locked = Image->TryLock();
+	if (!Locked.IsValid())
+	{
+		return TArray<uint8>();
+	}
+	const dna3::Result Gate = ValidateRigNamesHashes(Locked);
+	if (!Gate)
+	{
+		UE_LOGF(LogRL5, Log, "%ls: no names record is cooked for %ls: the units its names are read from fail the Hash gate: %hs", *Mesh.GetPathName(), *Asset.GetPathName(), dna3::statusName(Gate.status));
+		return TArray<uint8>();
+	}
+	const n2io::PersistentId Composition = Asset.GetComposition();
+	const TOptional<FRL5RecordKey> Key = RecordKeyOf(Locked, Composition);
+	if (!Key.IsSet())
+	{
+		return TArray<uint8>();
+	}
+	const TSharedRef<const FRL5MeshCapture> Capture = FRL5MeshCapture::Read(Mesh);
+	return FRL5MeshNames::Resolve(FRL5RigNames::Read(Locked, Key->NumLODs, Composition), *Capture).ToCooked(Key->RigDigest, *Capture);
+}
+
+TArray<UE::Cook::FCookDependency, TInlineAllocator<3>> FRL5ImageExtension::GetCookDependencies(const ITargetPlatform* Target, EDNA3CookOutput Output) const
+{
+	TArray<UE::Cook::FCookDependency, TInlineAllocator<3>> Dependencies;
+	if (Output == EDNA3CookOutput::MeshData)
+	{
+		Dependencies.Add(UE::Cook::FCookDependency::Function(UE_COOK_DEPENDENCY_FUNCTION_CALL(HashMeshNamesRecordForm), FCbFieldIterator()));
+		return Dependencies;
+	}
+	FCbWriter Arguments;
+	Arguments.AddString((Target != nullptr ? Target : GetTargetPlatformManagerRef().GetRunningTargetPlatform())->PlatformName());
+	Dependencies.Add(UE::Cook::FCookDependency::Function(UE_COOK_DEPENDENCY_FUNCTION_CALL(HashRigLogic5Cook), Arguments.Save()));
+	Dependencies.Add(UE::Cook::FCookDependency::ConsoleVariable(TEXT("a.RigLogic5.RepresentationPolicy"), Target, true));
+	Dependencies.Add(UE::Cook::FCookDependency::SettingsObject(GetDefault<URL5Settings>()));
+	return Dependencies;
+}
+
 void FRL5ImageExtension::HashCookDependency(FCbFieldViewIterator Args, UE::Cook::FCookDependencyContext& Context)
 {
 	const FString PlatformName(Args.AsString());
@@ -189,24 +254,13 @@ void FRL5ImageExtension::HashCookResolution(const FRL5Configuration& Dumped, con
 	Context.Update(Resolved, sizeof(Resolved));
 }
 
-TArray<UE::Cook::FCookDependency, TInlineAllocator<3>> FRL5ImageExtension::GetCookDependencies(const ITargetPlatform* Target) const
-{
-	TArray<UE::Cook::FCookDependency, TInlineAllocator<3>> Dependencies;
-	FCbWriter Arguments;
-	Arguments.AddString((Target != nullptr ? Target : GetTargetPlatformManagerRef().GetRunningTargetPlatform())->PlatformName());
-	Dependencies.Add(UE::Cook::FCookDependency::Function(UE_COOK_DEPENDENCY_FUNCTION_CALL(HashRigLogic5Cook), Arguments.Save()));
-	Dependencies.Add(UE::Cook::FCookDependency::ConsoleVariable(TEXT("a.RigLogic5.RepresentationPolicy"), Target, true));
-	Dependencies.Add(UE::Cook::FCookDependency::SettingsObject(GetDefault<URL5Settings>()));
-	return Dependencies;
-}
-
-void FRL5ImageExtension::OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext) const
+void FRL5ImageExtension::OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext, EDNA3CookOutput Output) const
 {
 	if (CookEvent != UE::Cook::ECookEvent::PlatformCookDependencies || !CookContext.IsCooking())
 	{
 		return;
 	}
-	for (UE::Cook::FCookDependency& Dependency : GetCookDependencies(CookContext.GetTargetPlatform()))
+	for (UE::Cook::FCookDependency& Dependency : GetCookDependencies(CookContext.GetTargetPlatform(), Output))
 	{
 		CookContext.AddSaveBuildDependency(MoveTemp(Dependency));
 	}

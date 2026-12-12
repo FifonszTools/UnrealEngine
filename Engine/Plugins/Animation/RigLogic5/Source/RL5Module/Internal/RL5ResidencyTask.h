@@ -62,8 +62,17 @@ public:
 		// are: the gate's and the rig's. Empty for a whole image.
 		TArray<FRL5SharedRig::FFragmentLODs> FragmentLODs;
 		TArray<FClaimedMesh> Meshes;
-		// Parallel to Meshes once the rig is made.
-		TArray<TSharedRef<const FRL5MeshMapping>> Mappings;
+		// The residency's at the launch: the image holds bytes of every unit the names are read from. False: the rig reads
+		// no names and maps a mesh by its record alone.
+		bool bImageHoldsNames = true;
+		// Set at the issue ahead of the rig's units filter (for a whole image, on the task ahead of the rig): the image's
+		// record key, each claimed mesh's record verdict (parallel to Meshes) and whether the rig reads its
+		// names. The key, where no claimed mesh carries a record, on the task ahead of the rig.
+		TOptional<FRL5RecordKey> RecordKey;
+		TArray<FRL5RecordVerdict> Records;
+		bool bReadsNames = true;
+		// Parallel to Meshes once the rig is made; null for a mesh neither a record nor the rig's names map.
+		TArray<TSharedPtr<const FRL5MeshMapping>> Mappings;
 	};
 
 	struct FTaskRecord
@@ -187,8 +196,9 @@ public:
 	bool IsBehindAFetch() const;
 	static uint64 ResidentSizeOf(const FDNA3LockedImage& Locked);
 	// The units every window of a fetch of Locked's rig under Configuration in Representation can ask, every fragment
-	// asked whole, at every LOD: what the game fetches and the cook keeps, one filter. It ends before Locked.
-	RL5MODULE_API static TUniquePtr<const n2io::ImageFilter> MakeRigUnits(const IDNA3ImageExtension* Extension, const FDNA3LockedImage& Locked, const FRL5Configuration& Configuration, rl5::UnitRepresentation Representation);
+	// asked whole, at every LOD, the pairs' where bReadsNames: what the game fetches and the cook keeps, one filter. It
+	// ends before Locked.
+	RL5MODULE_API static TUniquePtr<const n2io::ImageFilter> MakeRigUnits(const IDNA3ImageExtension* Extension, const FDNA3LockedImage& Locked, const FRL5Configuration& Configuration, rl5::UnitRepresentation Representation, bool bReadsNames);
 
 private:
 	friend struct FRL5SharedRigsTestSeam;
@@ -205,6 +215,8 @@ private:
 	static FTaskResult RunFirstUse(FTaskResult&& Result, FFirstUse&& FirstUse, const FRL5Configuration& Configuration);
 	static FTaskResult RunArrival(FTaskResult&& Result, FRL5Arrival&& Arrival, const FRL5Configuration& Configuration);
 	static FTaskResult RunUnload(FTaskResult&& Result);
+	// Arrival's ReadNames, timed and counted in Ran's record; nothing where it reads no names.
+	static void ReadArrivalNames(FTaskResult& Ran, FRL5Arrival& Arrival, const FRL5Configuration& Configuration);
 	// The locked image's holder: what the window of Handed's arrival adds to its rig's, from the rig's fragment LODs, or the
 	// window of its first use from the image under Configuration's composition; then the Fetch of it.
 	static FTaskResult IssueFetch(FTaskResult&& Handed, const FRL5Configuration& Configuration, UE::Tasks::FTaskEvent OnFetched);

@@ -122,7 +122,7 @@ inline void gatherInputs(const JointsComputeUnit& unit,
     for (std::uint32_t c = 0u; c < walked; ++c) {
         inputs[c] = controls[address(columnSlots[c], lane, stride)];
     }
-    if (group.numMergedPairs != 0u) {
+    if (group.view.numMergedPairs != 0u) {
         unit.linear.sumPairs(group, controls, nullptr, 0u, inputs, lane, stride);
     }
 }

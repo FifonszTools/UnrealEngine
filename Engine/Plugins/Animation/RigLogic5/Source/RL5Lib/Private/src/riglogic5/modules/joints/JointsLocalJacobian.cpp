@@ -30,8 +30,8 @@ Result differentiateAdded(const JointsComputeUnit& unit, const JointGroup& group
     for (std::uint32_t c = 0u; c < walked; ++c) {
         const auto column = static_cast<std::uint16_t>(c);
         unit.linear.oneLaneActive(view, dense, dense, unit.conversion, &column, 1u, scratch.ones.data(), scratch.weights.data());
-        // A merged pair's column is each of its two reads' (JointGroup).
-        for (std::uint32_t read = c, next = secondReadOf(walked, group.numMergedPairs, c); read != kNoRead;
+        // The column's weights are the derivative of each read it sums.
+        for (std::uint32_t read = c, next = secondReadOf(walked, group.view.numMergedPairs, c); read != kNoRead;
              read = next, next = kNoRead) {
             for (std::uint32_t r = 0u; r < rows; ++r) {
                 // A weight of zero is zero at every value: no entry.

@@ -39,8 +39,8 @@ enum class ERL5HolderFilter : uint8
 	Unmapped,
 };
 
-// One fragment's part of an arrival: the ids its one reserve and its one compile name, one per (chunk, unit type a
-// module of the rig is registered under), and the reservation that reserve makes and that compile reads.
+// One fragment's part of an arrival: the ids its reserve and its compile name, one per (chunk, unit type a module of the
+// rig is registered under), and the reservation its first reserve makes, every reserve fills and its compile reads.
 struct FRL5Reserving
 {
 	// The locked image's: valid while the locked image moves with the arrival.
@@ -66,15 +66,16 @@ struct FRL5Arrival
 	void NameUnits(const FDNA3LockedImage& Locked);
 	// Pass Compile's, on the task: each fragment's ids compiled in one call and amended into a new Plan.
 	void Compile(const FDNA3LockedImage& Locked);
-	// Behind Compile, on the task: the names read anew where it compiled every id; whether it read them.
+	// Behind Compile, on the task: where bReadsNames, the names read anew where it compiled every id; whether it read
+	// them.
 	bool ReadNames(const FDNA3LockedImage& Locked, n2io::PersistentId Composition);
 	// Pass Link's, and Compile's behind it, on the task: Plan linked and the holders mapped from it; refused, the
 	// arrival's units end here, its rig standing.
 	void Link();
 	// Pass Map's, on the task: the holders mapped whole from FirstLOD from the rig's own plan.
 	void Map();
-	// One reserve per fragment, each into a reservation made from Locked's Rig category; false, Result the refusal,
-	// where one is refused. At a frame end.
+	// One reserve per fragment, each into its reservation, made from Locked's Rig category where it holds none; false,
+	// Result the refusal, where one is refused. At a frame end.
 	bool Reserve(FRL5RigLogic& RigLogic, const FDNA3LockedImage& Locked);
 	// Retires every id the arrival names: takes back what it reserved and no schedule published. At a frame end.
 	void GiveUp(FRL5RigLogic& RigLogic) const;
@@ -90,6 +91,12 @@ struct FRL5Arrival
 	FRL5RigLOD EndLOD;
 	// The residency's at the launch.
 	rl5::UnitRepresentation Representation = rl5::UnitRepresentation::Source;
+	// Its fetch and its gate ask the names' units, and the pass behind them reads the names: set where the rig reads its
+	// names (FRL5SharedRig::GetNames), and for the pass Map that makes it read them.
+	bool bReadsNames = false;
+	// A reserve's picture of the rig is frozen at that reserve, so a unit naming an object a later fragment of the same
+	// arrival brought is NotResident: set where its compile was asked again once, every fragment reserved again.
+	bool bReservedAgain = false;
 	// One per fragment with units to reserve.
 	TArray<FRL5Reserving> Reservations;
 	// From pass Compile's amends to the schedule that publishes them, then what that schedule left in it.
@@ -100,7 +107,7 @@ struct FRL5Arrival
 	// The rl5::Compilation::status of the first refused entry of the compile Result holds; Ok where Result is no compile's. A compile NotResident with
 	// it not Ok waits for its module's source, which a fetch under Compiled never brings.
 	rl5::CompilationStatus CompiledStatus = rl5::CompilationStatus::Ok;
-	// Read by pass Compile; unset: the rig's.
+	// Read by pass Compile, or by pass Map where bReadsNames; unset: the rig's.
 	TOptional<FRL5RigNames> Names;
 	// The meshes whose holders the pass maps, as listed at its launch, each holder's capture, and the mapping the pass
 	// made from it, null for none: the publish swaps it for what the mesh's holder holds where that holder's capture is
@@ -108,6 +115,9 @@ struct FRL5Arrival
 	TArray<TObjectKey<const USkeletalMesh>> HolderKeys;
 	TArray<TSharedRef<const FRL5MeshCapture>> Meshes;
 	TArray<TSharedPtr<const FRL5MeshMapping>> Mappings;
+	// Each listed holder's FRL5PublishedMapping::Record, parsed by the pass where unset; the publish hands it back with
+	// the mapping.
+	TArray<TOptional<FRL5RecordVerdict>> Records;
 	template <typename FWrite>
 	void ForTestRecord([[maybe_unused]] FWrite&& Write)
 	{

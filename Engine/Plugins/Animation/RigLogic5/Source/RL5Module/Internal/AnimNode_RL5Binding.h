@@ -81,6 +81,8 @@ struct FAnimNode_RL5::FBinding
 		RigRefused,
 		// FRL5PublishedMapping::IsSkeletonInRigFrame says no.
 		SkeletonRefused,
+		// FRL5PublishedMapping::bNoNames: no names map the mesh.
+		NoNames,
 	};
 
 	// The time and number of the steps a test measures, each summed since the binding was made.

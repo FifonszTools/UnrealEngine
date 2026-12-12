@@ -184,15 +184,15 @@ void sumPairs(const JointGroup& group,
               Lane stride) {
     const std::uint32_t walked = group.view.region.columns.size;
     if (columns == nullptr) {
-        const std::uint32_t firstPair = walked - group.numMergedPairs;
-        for (std::uint32_t k = 0u; k < group.numMergedPairs; ++k) {
+        const std::uint32_t firstPair = walked - group.view.numMergedPairs;
+        for (std::uint32_t k = 0u; k < group.view.numMergedPairs; ++k) {
             inputs[firstPair + k] += controls[address(group.columnSlots[walked + k], lane, stride)];
         }
         return;
     }
     for (std::uint32_t i = 0u; i < numColumns; ++i) {
         const std::uint32_t c = columns[i];
-        const std::uint32_t second = secondReadOf(walked, group.numMergedPairs, c);
+        const std::uint32_t second = secondReadOf(walked, group.view.numMergedPairs, c);
         if (second != kNoRead) {
             inputs[c] += controls[address(group.columnSlots[second], lane, stride)];
         }

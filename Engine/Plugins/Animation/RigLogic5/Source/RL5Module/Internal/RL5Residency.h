@@ -235,12 +235,20 @@ private:
 	bool EvictUnusedLODs(const FRL5FrameEnd& FrameEnd);
 	// The rig itself dropped behind the eviction delay; whether it was. Its callers find no LOD in use.
 	bool EvictUnusedRig();
-	bool LaunchMapPass(FDNA3FetchLock&& Locked, FRL5RigLOD FirstLOD, FRL5Arrival&& Listed);
+	// Pass Map of Listed's holders, whole from FirstLOD. Behind a fetch of the names' units of the rig's window, which
+	// the pass gates and reads the names from, where the rig has read none and a listed holder's record is refused (an
+	// image that holds them, no arrival refused); that one not while bRetryWaits holds a miss off or no LOD is in use.
+	// Locked is left as it was where nothing is launched.
+	bool LaunchMapPass(FDNA3FetchLock&& Locked, FRL5RigLOD FirstLOD, FRL5Arrival&& Listed, bool bRetryWaits);
+	// Pass Map's end: Publish, but behind a names fetch that failed or a names gate that refused.
+	void OnMapPassCompleted(double NowSeconds, FTaskResult& Result);
 	void RecordTake(double NowSeconds, FTaskResult& Result);
 	void TakeFirstUse(double NowSeconds, FTaskResult& Result);
 	void OnTaskCompleted(FTaskResult& Result);
 	void OnArrivalPassCompleted(double NowSeconds, const FRL5FrameEnd& FrameEnd, FTaskResult& Result);
 	void OnGatePassCompleted(double NowSeconds, const FRL5FrameEnd& FrameEnd, FTaskResult& Result);
+	// Every fragment of the arrival reserved, then pass Compile launched; a refused reserve gives the arrival up.
+	void ReserveAndCompile(double NowSeconds, const FRL5FrameEnd& FrameEnd, FTaskResult& Result);
 	void OnLinkedPassCompleted(double NowSeconds, const FRL5FrameEnd& FrameEnd, FTaskResult& Result);
 	void GiveUpArrival(double NowSeconds, const FRL5FrameEnd& FrameEnd, FTaskResult& Result, const TCHAR* NotResidentWhy);
 	void LaunchNextPass(FRL5Arrival::EPass Pass, FTaskResult& Result);
@@ -251,6 +259,11 @@ private:
 	// one warning and one editor load errors message, naming the mesh MeshKey resolves to and the asset, none where it
 	// resolves to none. Game thread, where a mapping is taken into its holder.
 	void TakeSkeletonFrame(TObjectKey<const USkeletalMesh> MeshKey, FRL5PublishedMapping& Holder) const;
+	// Sets the holder's Record from the pass that parsed it, where it is unset, with one Log line for a record its capture
+	// carries that was refused; then judges a holder left unmapped behind a refused record under a rig that read no names:
+	// mapped by the next pass Map, which reads them, where the image holds them and no arrival is refused; else not
+	// driven, bNoNames, with one error naming the mesh and why. Game thread, where a mapping is taken into its holder.
+	void TakeRecord(TObjectKey<const USkeletalMesh> MeshKey, FRL5PublishedMapping& Holder, const TOptional<FRL5RecordVerdict>& Record);
 	// The rig's non-const face; null unless Idle with a rig standing.
 	FRL5RigLogic* GetRigLogic(const FRL5FrameEnd& FrameEnd);
 	// The meshes of the rig's holders, each with its capture.
@@ -265,6 +278,12 @@ private:
 	// Whether the refusal turned the residency to Source: false where it was not asked under Compiled, for a whole image,
 	// and for an image of compiled units only (FDNA3Image::HoldsEveryRigUnit false), whose callers refuse the work.
 	bool OnCompiledUnitRefused(rl5::UnitRepresentation AskedIn, const TCHAR* Why);
+	// The one Error of a compiled unit refused, Why naming what was refused, Then what the residency does about it. A
+	// mismatch the cooked metadata states never reaches it: the units filter keeps that module's source in the same window.
+	void LogCompiledUnitRefused(const TCHAR* Why, const TCHAR* Then) const;
+	// Its line over an image of compiled units only, where a rig made or an arrival published NumFromSource units its
+	// restores refused, compiled from the source the asset holds, of the rig's NumUnits: the rig kept.
+	void LogCompiledFromSource(uint32 NumFromSource, uint32 NumUnits) const;
 	// An empty Locked leaves the last count standing.
 	void CountResidentSize(const FDNA3LockedImage& Locked);
 
@@ -287,6 +306,9 @@ private:
 	bool bPublishWaitLogged = false;
 	// Nothing finer than the rig's first LOD is fetched again.
 	bool bArrivalRefused = false;
+	// The image holds bytes of every unit the rig's names are read from, as the last first use's launch found: every cook
+	// keeps them. False: a holder with no record it accepts is not driven.
+	bool bImageHoldsNames = true;
 	// The compiled units' Metadata check ran at the first rig made under Compiled, its refusal logged once.
 	bool bCompiledUnitsChecked = false;
 	dna3::Result ImageResult;

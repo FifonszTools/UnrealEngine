@@ -64,6 +64,10 @@ struct JointGroupSource {
     // A Linear group's `pairs` (not null), as ColumnPairs::form left them, unpaired where the values readValues reads
     // differ in a row, bit for bit, and laid in order again: each part's rows read for its paired columns alone.
     void confirmPairs(const Fragment& fragment, n2io::UnitId unit, ColumnPairs* pairs) const;
+    // A Linear group's pairs, `pairs` (not null) holding their laid order: those its columns key and confirm where pairs
+    // pay at kNarrowestLinearHeight, 0 where none do; a function of the group alone, so a group laid at any height holds
+    // the pairs and the read list every set's compile gives it, its values merging them where they pay at that height.
+    std::uint32_t pairColumns(const Fragment& fragment, n2io::UnitId unit, ColumnPairs* pairs) const;
     // `controls` and the column places in `order`, its column order[k] now column k: `readList` (not null) the call's
     // scratch, `positions` (controls.size() long) its scratch of each column's place in `order`.
     void layColumns(ConstArrayView<std::uint16_t> order, Vector<PersistentId>* readList, ArrayView<std::uint16_t> positions);

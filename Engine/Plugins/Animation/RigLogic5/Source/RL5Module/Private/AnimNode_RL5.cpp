@@ -316,7 +316,7 @@ void FAnimNode_RL5::FBinding::Bind(const UAnimInstance* AnimInstance, ERL5NameCh
 			}
 			if (!NewHolder.Mapping.IsValid())
 			{
-				NewPassThrough = EPassThrough::MappingPending;
+				NewPassThrough = NewHolder.bNoNames ? EPassThrough::NoNames : EPassThrough::MappingPending;
 			}
 			else if (!NewHolder.IsSkeletonInRigFrame())
 			{
@@ -765,6 +765,8 @@ FString FAnimNode_RL5::FBinding::DescribePassThrough(FRL5MeshLOD MeshLOD, int32 
 	case EPassThrough::SkeletonRefused:
 		return FString::Printf(TEXT("the skeleton is not in the rig's joint frame: in the reference pose more than half of the %d bones compared are turned %.3f degrees or more from their joints' neutral rotations, past the bound of %.2f"),
 			Holder.SkeletonFrame->NumComparedJoints, Holder.SkeletonFrame->ReferenceAngle, FRL5SkeletonFrame::MaxReferenceAngle);
+	case EPassThrough::NoNames:
+		return TEXT("no names map the mesh: the image holds none and the mesh no cooked names record that fits; the log's error line on the mesh says why");
 	default:
 		return TEXT("not bound yet");
 	}

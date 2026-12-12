@@ -92,9 +92,11 @@ enum class EDNA3CookedContent : uint8
 	Runtime = 0 UMETA(DisplayName = "RigLogic only"),
 	// Every unit the editor's image holds: the geometry and the names, symmetries, parts and shaders no rig reads besides.
 	Everything = 1 UMETA(DisplayName = "Everything"),
-	// The units a rig that restores its compiled units reads, and the names its morph targets go by: no source unit a
-	// compile reads. Such a rig cannot be compiled from source on the target: a refused compiled unit is a refused rig. A
-	// cook fails where the units do not restore under the instruction sets it states for the target; a machine that
+	// The units a rig that restores its compiled units reads, and the names its morph targets go by: of the source units a
+	// compile reads, those no compiled unit stands in for (the id tables among them). A compiled unit whose restore is
+	// refused compiles from the source the cook kept, the rig kept whole, in one error; one whose source it left out leaves
+	// the rig the coarser LODs that stand without it, the finer ones refused, and no rig where none does. A cook
+	// fails where the units do not restore under the instruction sets it states for the target; a machine that
 	// resolves a set not walking the cooked layout refuses the rig, where RigLogic only compiles its Joints from
 	// source: on Windows, Linux, Mac and Android an x86 machine without F16C runs a Half Float rig on Scalar, which walks
 	// no layout but its own, and a Float rig on SSE.
@@ -293,8 +295,12 @@ public:
 	// layout for the target, falling back to the image's own with one Warning where the extension refuses.
 	virtual void PreSave(FObjectPreSaveContext SaveContext) override;
 #if WITH_EDITOR
-	// Releases the platform's saved layouts of every DNA3 asset of the package; the engine calls it on the root alone.
+	// An editor's save: releases the saved layout of every DNA3 asset of the package; the engine calls it on the root
+	// alone. A cook's save releases nothing.
 	virtual void PostSaveRoot(FObjectPostSaveRootContext SaveContext) override;
+	// Releases every saved layout: the cooker calls it on every object of a package it has done saving, every target
+	// and every pass.
+	virtual void ClearAllCachedCookedPlatformData() override;
 	virtual void OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext) override;
 	// Invalid where no image is held, or a platform's MinLOD is coarser than its MaxLOD.
 	virtual EDataValidationResult IsDataValid(FDataValidationContext& Context) const override;
@@ -356,8 +362,9 @@ private:
 		// SettingsOf the save's target: a cook's Serialize writes them.
 		FDNA3AssetSettings Settings;
 	};
-	// By platform, since a second platform's PreSave may run ahead of the first's Serialize; held to PostSaveRoot.
-	// Written on the game thread outside a cook's Serialize, which reads it on a save worker.
+	// By target: a cook's save writes only what its own target's PreSave made. A cook's entry stands until the next
+	// PreSave for its target or ClearAllCachedCookedPlatformData, an editor's save's to its PostSaveRoot. Written on the
+	// game thread outside a cook's Serialize, which reads it on a save worker.
 	TMap<const ITargetPlatform*, FSavedLayout> SavedLayouts;
 	TArray<TWeakPtr<const FDNA3Image>> ReplacedImages;
 	// Written by ValidateForCook alone, read by a cook's Serialize.

@@ -120,6 +120,11 @@ const FRL5MeshMapping::FIndexedCurve& FRL5SharedRigsTestSeam::GetControlCurves(c
 	return Mapping.ControlCurves;
 }
 
+const FRL5MeshMapping::FIndexedCurve& FRL5SharedRigsTestSeam::GetMaskCurves(const FRL5MeshMapping& Mapping)
+{
+	return Mapping.MaskCurves;
+}
+
 void FRL5SharedRigsTestSeam::LetGo(const FRL5SharedRig& Rig, TSharedPtr<const FRL5MeshCapture>&& Mesh, TSharedPtr<const FRL5MeshMapping>&& Mapping)
 {
 	FRL5Residency::ReleaseOnAWorker(Rig, MoveTemp(Mesh), MoveTemp(Mapping));
@@ -224,10 +229,10 @@ bool FRL5SharedRigsTestSeam::LaunchMapPass(FRL5Residency& Residency, uint32 Firs
 	{
 		return false;
 	}
-	return Residency.LaunchMapPass(Residency.Image->TryLockToFetch(), FRL5RigLOD{FirstLOD}, Residency.ListLiveHolders(ERL5HolderFilter::Live));
+	return Residency.LaunchMapPass(Residency.Image->TryLockToFetch(), FRL5RigLOD{FirstLOD}, Residency.ListLiveHolders(ERL5HolderFilter::Live), false);
 }
 
-const FRL5RigNames& FRL5SharedRigsTestSeam::GetNames(const FRL5SharedRig& Rig)
+const FRL5RigNames* FRL5SharedRigsTestSeam::GetNames(const FRL5SharedRig& Rig)
 {
 	return Rig.GetNames();
 }

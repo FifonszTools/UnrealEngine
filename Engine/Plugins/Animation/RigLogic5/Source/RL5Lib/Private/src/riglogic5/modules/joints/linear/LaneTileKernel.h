@@ -70,15 +70,14 @@ inline Lane laneCrowdThreshold(Lane vectorWidth, std::uint32_t lod) {
 constexpr std::uint32_t kLanePanelRows = 32u;
 constexpr std::uint32_t kColumnTableRowVectors = 32u;
 
-// Whether the tile reads a group of `tileRows` through the panel: from kLanePanelRows rows, and wherever the group merges
-// pairs (JointGroup::numMergedPairs), whose sums the panel's gather forms.
+// Whether the tile reads a group of `tileRows` through the panel: from kLanePanelRows rows, and wherever the group merges pairs.
 inline bool panelled(std::uint32_t tileRows, std::uint32_t numMergedPairs) {
     return (tileRows >= kLanePanelRows) || ((tileRows != 0u) && (numMergedPairs != 0u));
 }
 
 // How a tile reads a column's lanes: at `panel + col * panelStride` once the vector pair is gathered,
 // at `pointers[col]` once the table is formed, else at `controls + indices[col] * stride`; the vector's
-// lane offset is added to the latter two, the pair's gather already starts at it. `numMergedPairs` the group's (JointGroup).
+// lane offset is added to the latter two, the pair's gather already starts at it. `numMergedPairs` the group's.
 struct ColumnReads {
     const float* controls;
     const std::uint16_t* indices;
@@ -748,7 +747,7 @@ static RL5_NOINLINE void processRows(const GroupView& jointGroup,
 }
 
 // The group's columns copied from the Control store into the panel, column c to row c, for
-// `vectors` vectors of TVec lanes from lane `base`; a merged pair's row the sum of its two reads (JointGroup).
+// `vectors` vectors of TVec lanes from lane `base`; a merged pair's row the sum of its two reads.
 template<typename TVec>
 static void gatherPanel(const GroupView& jointGroup, const ColumnReads& reads, Lane base, std::size_t vectors) {
     const std::uint32_t numCols = jointGroup.region.columns.size;
@@ -987,7 +986,7 @@ void processLanes(const GroupView& jointGroup,
 // Transform (stored outright when `exclusive`) or, composing, into the lane scratch per LaneRows, the participating lanes
 // alone, each vector by its store form. `panel` is the group's columns x `panelStride` floats the tile reads the
 // Control store through, one pair of adjacent vectors (a lone vector, the narrow vector) gathered into it at a time,
-// or null, never null where the group merges pairs (`numMergedPairs`, JointGroup's); `columnInputs` is scratch of the group's
+// or null, never null where the group merges pairs; `columnInputs` is scratch of the group's
 // columns for the column pointer table, formed without a panel where the group's rows times its vectors reach
 // kColumnTableRowVectors.
 template<class TWeights, typename TFVec, typename TNarrow>

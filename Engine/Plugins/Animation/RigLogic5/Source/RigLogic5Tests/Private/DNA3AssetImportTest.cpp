@@ -23,6 +23,7 @@
 #include "DNAAssetUserData.h"
 #include "DNACommon.h"
 #include "RL5AnimBlueprintBuilder.h"
+#include "RL5AnimNodeFixture.h"
 #include "RL5StoredAsset.h"
 #include "RL5StreamedImage.h"
 
@@ -1680,6 +1681,42 @@ bool FDNA3AssetLegacyExactLODsAreWarnedOfNotCarried::RunTest(const FString& Para
 	Release(Converted);
 	Release(Legacy);
 	return true;
+}
+
+// An editor's save of a mesh's DNA3 user data writes its tagged properties alone, byte for byte what the base class's
+// serialization writes, and declares no custom version beyond the base's: also behind a cook's PreSave that prepared a
+// record a cook's save of it writes.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDNA3AssetAnEditorSaveOfAMeshsUserDataIsItsTaggedPropertiesAlone,
+	"RigLogic5.DNA3.Asset.AnEditorSaveOfAMeshsUserDataIsItsTaggedPropertiesAlone",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FDNA3AssetAnEditorSaveOfAMeshsUserDataIsItsTaggedPropertiesAlone::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::Tests;
+
+	FAnimNodeFixture Fixture;
+	if (!Fixture.BuildMesh(*this, true, 2u))
+	{
+		return false;
+	}
+	UDNA3AssetUserData* UserData = Fixture.Mesh->GetAssetUserData<UDNA3AssetUserData>();
+	if (!TestNotNull(TEXT("the mesh's DNA3 user data"), UserData))
+	{
+		return false;
+	}
+	TArray<uint8> Cooked;
+	const bool bCooked = CookSave(*UserData, Cooked);
+	const TOptional<TSharedPtr<const TArray<uint8>>> Carried = CookedMeshDataLoadedFrom(Cooked, Fixture.Mesh.Get());
+	TestTrue(TEXT("a cook's save behind its PreSave writes a record"), bCooked && Carried.IsSet() && Carried.GetValue().IsValid());
+	TArray<uint8> Saved;
+	FMemoryWriter SavedWriter(Saved, true);
+	FObjectAndNameAsStringProxyArchive SavedArchive(SavedWriter, false);
+	UserData->Serialize(SavedArchive);
+	TArray<uint8> Tagged;
+	FMemoryWriter TaggedWriter(Tagged, true);
+	FObjectAndNameAsStringProxyArchive TaggedArchive(TaggedWriter, false);
+	UserData->UAssetUserData::Serialize(TaggedArchive);
+	return TestTrue(TEXT("the editor's save is the base class's bytes, with its custom versions"), !Saved.IsEmpty() && Saved == Tagged && !SavedArchive.IsError()
+		&& SavedWriter.GetCustomVersions().GetAllVersions().Num() == TaggedWriter.GetCustomVersions().GetAllVersions().Num());
 }
 
 #endif

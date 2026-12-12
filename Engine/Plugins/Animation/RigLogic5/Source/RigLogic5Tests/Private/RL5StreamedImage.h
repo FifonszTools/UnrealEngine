@@ -8,6 +8,7 @@
 #include "DNA3Asset.h"
 #include "DNA3AssetCustomVersion.h"
 #include "DNA3AssetImportData.h"
+#include "DNA3AssetUserData.h"
 #include "DNA3AssetTestSeam.h"
 #include "DNA3ByteSource.h"
 #include "DNA3Image.h"
@@ -15,11 +16,15 @@
 #include "AnimNode_RL5Binding.h"
 #include "DNA3ImageBulkData.h"
 #include "DNA3Module.h"
+#include "DNA3RigLODs.h"
 #include "RL5AuthoredRig.h"
+#include "RL5Configuration.h"
 #include "RL5MeshMapping.h"
+#include "RL5MeshNames.h"
 #include "RL5Module.h"
 #include "RL5Residency.h"
 #include "RL5RigLogic.h"
+#include "RL5Settings.h"
 #include "RL5SharedRig.h"
 #include "RL5SharedRigsTestSeam.h"
 #include "RL5StoredAsset.h"
@@ -31,6 +36,7 @@
 #include "Containers/ArrayView.h"
 #include "Engine/Engine.h"
 #include "Engine/EngineBaseTypes.h"
+#include "Engine/SkeletalMesh.h"
 #include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformProcess.h"
@@ -79,12 +85,13 @@ namespace UE::RL5Module::Tests
 		return Elements;
 	}
 
-	// Whether two mappings hold the same summary, control curves and tables of every LOD, element for element.
+	// Whether two mappings hold the same summary, control and mask curves and tables of every LOD, element for element.
 	inline bool SameTables(const FRL5MeshMapping& A, const FRL5MeshMapping& B)
 	{
 		const FRL5MeshMappingSummary& SummaryOfA = FRL5SharedRigsTestSeam::GetSummary(A);
 		const FRL5MeshMappingSummary& SummaryOfB = FRL5SharedRigsTestSeam::GetSummary(B);
 		if (A.GetNumLODs() != B.GetNumLODs() || ElementsOf(FRL5SharedRigsTestSeam::GetControlCurves(A)) != ElementsOf(FRL5SharedRigsTestSeam::GetControlCurves(B))
+			|| ElementsOf(FRL5SharedRigsTestSeam::GetMaskCurves(A)) != ElementsOf(FRL5SharedRigsTestSeam::GetMaskCurves(B))
 			|| A.GetSkeletonFrame().NumComparedJoints != B.GetSkeletonFrame().NumComparedJoints || A.GetSkeletonFrame().ReferenceAngle != B.GetSkeletonFrame().ReferenceAngle
 			|| SummaryOfA.Joints != SummaryOfB.Joints || SummaryOfA.MappedJoints != SummaryOfB.MappedJoints
 			|| SummaryOfA.MorphTargets != SummaryOfB.MorphTargets || SummaryOfA.MappedMorphTargets != SummaryOfB.MappedMorphTargets
@@ -117,11 +124,47 @@ namespace UE::RL5Module::Tests
 	}
 
 	// Whether Holder's mapping is, table for table, FRL5MeshMapping::Create's from the rig's own plan, the holder's
-	// capture, the rig's names and first LOD. The twin is made here, on the game thread.
+	// capture, its accepted record or else the rig's names, and the rig's first LOD. The twin is made here, on the game
+	// thread.
 	inline bool IsTheTwinOfCreate(const FRL5SharedRig& Shared, const FRL5PublishedMapping& Holder)
 	{
+		const FRL5RigNames* RigNames = FRL5SharedRigsTestSeam::GetNames(Shared);
+		const bool bByRecord = Holder.Record.IsSet() && Holder.Record->HasValue();
+		if (!Holder.Mapping.IsValid() || (!bByRecord && RigNames == nullptr))
+		{
+			return false;
+		}
+		const FRL5MeshNames Names = bByRecord ? *Holder.Record->GetValue() : FRL5MeshNames::Resolve(*RigNames, *Holder.Mesh);
+		return SameTables(*Holder.Mapping, *FRL5MeshMapping::Create(Shared.GetRigLogic(), *Shared.GetRigLogic().GetLibraryRig().plan(), Names, *Holder.Mesh, Shared.GetFirstLOD()));
+	}
+
+	// Whether Mesh's holder on Shared is mapped, table for table, as Create maps it on Shared from Resolve over the names of
+	// Whole, a whole image, read under its LOD count and Composition, from the rig's first LOD.
+	inline bool IsMappedAsResolveMapsTheWholeImage(FRL5SharedRig& Shared, const FDNA3Image& Whole, n2io::PersistentId Composition, const USkeletalMesh& Mesh)
+	{
+		const FRL5PublishedMapping Holder = Shared.GetMapping(Mesh, ERL5NameCheck::Skip);
+		const FDNA3LockedImage Locked = Whole.TryLock();
+		const FRL5RigNames Names = FRL5RigNames::Read(Locked, UE::DNA3Module::NumRigLODsOf(Locked.GetDNA(), Composition), Composition);
+		const FRL5RigLogic& RigLogic = Shared.GetRigLogic();
 		return Holder.Mapping.IsValid()
-			&& SameTables(*Holder.Mapping, *FRL5MeshMapping::Create(Shared.GetRigLogic(), *Shared.GetRigLogic().GetLibraryRig().plan(), FRL5SharedRigsTestSeam::GetNames(Shared), *Holder.Mesh, Shared.GetFirstLOD()));
+			&& SameTables(*Holder.Mapping, *FRL5MeshMapping::Create(RigLogic, *RigLogic.GetLibraryRig().plan(), FRL5MeshNames::Resolve(Names, *Holder.Mesh), *Holder.Mesh, Shared.GetFirstLOD()));
+	}
+
+	// The authored rig of two LODs at chunk 0 in a layout with no chunk stating every declared LOD: chunk 0 states LOD 0
+	// alone and chunk 1 LOD 1 alone. No unit the library publishes keeps the delta group table, so a compile of chunk 0
+	// reads that Singleton itself. Null, errors added, where the image does not pass the gates.
+	inline FAuthoredRig AuthorGapLayoutRig(FAutomationTestBase& Test)
+	{
+		FAuthoredRig Rig;
+		auto Fragment = AuthorRigFragment(Rig, 1u, 0u, 2u, 0u, TEXT(""));
+		{
+			auto Spans = Fragment->descriptor().lodSpans();
+			verify(Spans.resize(2u, n2io::Propagation::Off));
+			Spans[0] = dna3::LODRange{0u, 0u};
+			Spans[1] = dna3::LODRange{1u, 1u};
+		}
+		Rig.Image = ToImage(Test, MoveTemp(Fragment));
+		return Rig;
 	}
 
 	// NumFragments fragments of one asset, fragment F of NumLODs + F LODs with one joint at each, the last LOD's the
@@ -285,35 +328,127 @@ namespace UE::RL5Module::Tests
 		return nullptr;
 	}
 
-	// A cook's PreSave of Asset for Target, on the game thread: what a cook's Serialize for Target reads.
-	inline void PreSaveForCook(UDNA3Asset& Asset, const ITargetPlatform* Target)
+	// A cook's PreSave of Object for Target, on the game thread: what a cook's Serialize for Target reads.
+	inline void PreSaveForCook(UObject& Object, const ITargetPlatform* Target)
 	{
 		FObjectSaveContextData SaveContextData;
 		SaveContextData.TargetPlatform = Target;
-		Asset.PreSave(FObjectPreSaveContext(SaveContextData));
+		Object.PreSave(FObjectPreSaveContext(SaveContextData));
 	}
 
-	// Asset's state as a cook for Target writes it (null: the running target), behind its PreSave on the calling (game)
-	// thread; false where the save sets its archive in error.
-	inline bool CookSave(UDNA3Asset& Asset, TArray<uint8>& OutSaved, const ITargetPlatform* InTarget = nullptr)
+	// Object's state as a cook for Target writes it (null: the running target), with no PreSave ahead; false where the
+	// save sets its archive in error.
+	inline bool CookSerialize(UObject& Object, TArray<uint8>& OutSaved, const ITargetPlatform* InTarget = nullptr)
 	{
 		const ITargetPlatform* const Target = InTarget != nullptr ? InTarget : GetRunningTargetPlatform();
-		PreSaveForCook(Asset, Target);
 		FObjectSaveContextData SaveContextData;
 		SaveContextData.TargetPlatform = Target;
 		FObjectSavePackageSerializeContext SerializeContext(SaveContextData);
-		FArchiveCookContext CookContext(Asset.GetPackage(), UE::Cook::ECookType::ByTheBook, UE::Cook::ECookingDLC::No, nullptr, nullptr);
+		FArchiveCookContext CookContext(Object.GetPackage(), UE::Cook::ECookType::ByTheBook, UE::Cook::ECookingDLC::No, nullptr, nullptr);
 		FArchiveSavePackageData SavePackageData(SerializeContext, Target, &CookContext);
 		FMemoryWriter Writer(OutSaved, true);
 		FObjectAndNameAsStringProxyArchive Archive(Writer, false);
 		Archive.SetSavePackageData(&SavePackageData);
-		Asset.Serialize(Archive);
+		Object.Serialize(Archive);
 		return !Archive.IsError();
+	}
+
+	// Object's state as a cook for Target writes it (null: the running target), behind its PreSave on the calling (game)
+	// thread; false where the save sets its archive in error.
+	inline bool CookSave(UObject& Object, TArray<uint8>& OutSaved, const ITargetPlatform* InTarget = nullptr)
+	{
+		const ITargetPlatform* const Target = InTarget != nullptr ? InTarget : GetRunningTargetPlatform();
+		PreSaveForCook(Object, Target);
+		return CookSerialize(Object, OutSaved, Target);
 	}
 
 	inline bool HoldSameBytes(TConstArrayView<uint8> A, TConstArrayView<uint8> B)
 	{
 		return A.Num() == B.Num() && FMemory::Memcmp(A.GetData(), B.GetData(), A.Num()) == 0;
+	}
+
+	// The names Record holds where it is Mesh's names record of Asset's whole image under the key a game takes -
+	// RigNamesDigestOf at the library rig's LODs under the asset's composition -, written again from the parse byte for
+	// byte, and its names map the mesh at every first LOD, table for table, as Resolve over the names the image reads
+	// maps it; null otherwise.
+	inline TSharedPtr<const FRL5MeshNames> ParsedNamesRecordOf(TConstArrayView<uint8> Record, const UDNA3Asset& Asset, const USkeletalMesh& Mesh)
+	{
+		const TSharedPtr<const FDNA3Image> Image = Asset.GetImage();
+		if (!Image.IsValid() || Image->IsStreamed())
+		{
+			return nullptr;
+		}
+		const FDNA3LockedImage Locked = Image->TryLock();
+		FRL5Configuration Configuration;
+		Configuration.Composition = Asset.GetComposition();
+		const TSharedPtr<FRL5RigLogic> Rig = ValueOrNull(FRL5RigLogic::Create(Locked, Configuration));
+		if (!Rig.IsValid())
+		{
+			return nullptr;
+		}
+		const uint32 NumLODs = Rig->GetLibraryRig().lods();
+		const TOptional<uint64> RigDigest = UE::RL5Module::Private::RigNamesDigestOf(Locked, Configuration.Composition, NumLODs);
+		const TSharedRef<const FRL5MeshCapture> Capture = FRL5MeshCapture::Read(Mesh);
+		if (!RigDigest.IsSet())
+		{
+			return nullptr;
+		}
+		const FRL5RecordVerdict Verdict = FRL5MeshNames::FromCooked(Record, RigDigest.GetValue(), *Capture, NumLODs);
+		if (!Verdict.HasValue() || !HoldSameBytes(Verdict.GetValue()->ToCooked(RigDigest.GetValue(), *Capture), Record))
+		{
+			return nullptr;
+		}
+		const TSharedRef<const FRL5MeshNames>& Parsed = Verdict.GetValue();
+		const FRL5MeshNames Resolved = FRL5MeshNames::Resolve(FRL5RigNames::Read(Locked, NumLODs, Configuration.Composition), *Capture);
+		const rl5::EvaluationPlan& Plan = *Rig->GetLibraryRig().plan();
+		for (uint32 FirstLOD = 0; FirstLOD < NumLODs; ++FirstLOD)
+		{
+			if (!SameTables(*FRL5MeshMapping::Create(*Rig, Plan, *Parsed, *Capture, FRL5RigLOD{FirstLOD}), *FRL5MeshMapping::Create(*Rig, Plan, Resolved, *Capture, FRL5RigLOD{FirstLOD})))
+			{
+				return nullptr;
+			}
+		}
+		return Parsed;
+	}
+
+	// What a cooked load of Saved into a new user data under Outer hands out; unset where the load does not read Saved to
+	// its end or leaves its archive in error, set to null where it keeps no record.
+	inline TOptional<TSharedPtr<const TArray<uint8>>> CookedMeshDataLoadedFrom(TArray<uint8>& Saved, UObject* Outer)
+	{
+		UDNA3AssetUserData* Loaded = NewObject<UDNA3AssetUserData>(Outer, NAME_None, RF_Transient);
+		const bool bReadWhole = LoadInto(*Loaded, Saved, true);
+		const TSharedPtr<const TArray<uint8>> Carried = Loaded->GetCookedMeshData();
+		Loaded->MarkAsGarbage();
+		return bReadWhole ? TOptional<TSharedPtr<const TArray<uint8>>>(Carried) : TOptional<TSharedPtr<const TArray<uint8>>>();
+	}
+
+	// Mesh's DNA3 user data replaced by what a cooked load of its cook's save for the running target hands out, the names
+	// record - the export's last bytes - passed through Tamper ahead of the load and its last Cut bytes dropped, the
+	// length ahead of it rewritten to match. Whether the load read the bytes whole and the user data carries a record.
+	inline bool GiveTheMeshItsCookedRecord(USkeletalMesh& Mesh, TFunctionRef<void(TArrayView<uint8>)> Tamper, int32 Cut = 0)
+	{
+		UDNA3AssetUserData* UserData = Mesh.GetAssetUserData<UDNA3AssetUserData>();
+		if (UserData == nullptr)
+		{
+			return false;
+		}
+		TArray<uint8> Saved;
+		const TOptional<TSharedPtr<const TArray<uint8>>> Written = CookSave(*UserData, Saved) ? CookedMeshDataLoadedFrom(Saved, &Mesh) : TOptional<TSharedPtr<const TArray<uint8>>>();
+		if (!Written.IsSet() || !Written.GetValue().IsValid() || Written.GetValue()->Num() <= Cut)
+		{
+			return false;
+		}
+		const int32 RecordLength = Written.GetValue()->Num();
+		Tamper(TArrayView<uint8>(Saved.GetData() + Saved.Num() - RecordLength, RecordLength));
+		const int32 CutLength = RecordLength - Cut;
+		FMemory::Memcpy(Saved.GetData() + Saved.Num() - RecordLength - static_cast<int32>(sizeof(int32)), &CutLength, sizeof(CutLength));
+		Saved.SetNum(Saved.Num() - Cut);
+		UDNA3AssetUserData* Loaded = NewObject<UDNA3AssetUserData>(&Mesh, NAME_None, RF_Transient);
+		const bool bReadWhole = LoadInto(*Loaded, Saved, true);
+		Loaded->DNA3Asset = UserData->DNA3Asset;
+		Mesh.RemoveUserDataOfClass(UDNA3AssetUserData::StaticClass());
+		Mesh.AddAssetUserData(Loaded);
+		return bReadWhole && Loaded->GetCookedMeshData().IsValid();
 	}
 
 	// The offset of the DNA3 schema fingerprint a cooked package names behind its layout: where the latest layout and
@@ -397,6 +532,15 @@ namespace UE::RL5Module::Tests
 			: FSetByCode(TEXT("a.RigLogic5.StreamInEditor"), 1)
 		{
 		}
+	};
+
+	// URL5Settings' three pruning thresholds at 0 while in scope, the project's taken back at its end: a compile from source
+	// keeps every row whose delta is not 0.
+	struct FNoPruning
+	{
+		TGuardValue<float> Translation{GetMutableDefault<URL5Settings>()->TranslationPruningThreshold, 0.0f};
+		TGuardValue<float> Rotation{GetMutableDefault<URL5Settings>()->RotationPruningThreshold, 0.0f};
+		TGuardValue<float> Scale{GetMutableDefault<URL5Settings>()->ScalePruningThreshold, 0.0f};
 	};
 
 	// An asset stored by an editor's save, which creates the stored layout of every image as a cook's does, dropped from

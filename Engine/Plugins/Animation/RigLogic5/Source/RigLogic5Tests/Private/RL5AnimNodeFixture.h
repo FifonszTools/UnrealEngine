@@ -93,10 +93,11 @@ namespace UE::RL5Module::Tests
 			return true;
 		}
 
-		// The skeleton, the mesh and the asset alone, for an anim class that is made from the skeleton; the rig of NumLODs LODs.
-		bool BuildMesh(FAutomationTestBase& Test, bool bAttachAsset, uint32 NumLODs = 1u)
+		// The skeleton, the mesh and the asset alone, for an anim class that is made from the skeleton; the rig of NumLODs LODs,
+		// its objects stored at the unit LOD.
+		bool BuildMesh(FAutomationTestBase& Test, bool bAttachAsset, uint32 NumLODs = 1u, uint32 LOD = 0u)
 		{
-			Rig = AuthorRig(Test, NumLODs);
+			Rig = AuthorRig(Test, NumLODs, nullptr, LOD);
 			if (!Rig.Image.IsValid())
 			{
 				return false;
@@ -429,6 +430,35 @@ namespace UE::RL5Module::Tests
 					Curve != nullptr && EnumHasAnyFlags(Curve->Flags, UE::Anim::ECurveElementFlags::Material));
 				Test.TestTrue(FString::Printf(TEXT("%s: the animated map curve of rig %d has the rig's value"), What, Index), Curve != nullptr && Curve->Value == Of.AnimatedMap);
 			}
+		}
+
+		// Whether the component holds Other's bone-space pose, each bone's translation, rotation and scale bit for bit, and
+		// Other's curves, each curve's value bit for bit and its flags, no curve more or fewer; and how many curves it holds.
+		// The parts are compared by value: an FTransform's registers carry a lane that is no part of the pose.
+		bool HoldsThePoseAndCurvesOf(const FAnimNodeFixture& Other, int32& OutNumCurves) const
+		{
+			bool bSame = BoneSpace.Num() == Other.BoneSpace.Num() && BoneSpace.Num() > 0;
+			for (int32 Bone = 0; bSame && Bone < BoneSpace.Num(); ++Bone)
+			{
+				const FVector Translation = BoneSpace[Bone].GetTranslation();
+				const FVector OtherTranslation = Other.BoneSpace[Bone].GetTranslation();
+				const FQuat Rotation = BoneSpace[Bone].GetRotation();
+				const FQuat OtherRotation = Other.BoneSpace[Bone].GetRotation();
+				const FVector Scale = BoneSpace[Bone].GetScale3D();
+				const FVector OtherScale = Other.BoneSpace[Bone].GetScale3D();
+				bSame = FMemory::Memcmp(&Translation, &OtherTranslation, sizeof(FVector)) == 0 && FMemory::Memcmp(&Rotation, &OtherRotation, sizeof(FQuat)) == 0
+					&& FMemory::Memcmp(&Scale, &OtherScale, sizeof(FVector)) == 0;
+			}
+			OutNumCurves = 0;
+			Curves.ForEachElement([&Other, &bSame, &OutNumCurves](const UE::Anim::FCurveElement& Element)
+			{
+				const UE::Anim::FCurveElement* OfOther = Other.FindCurve(Element.Name);
+				bSame &= OfOther != nullptr && FMemory::Memcmp(&OfOther->Value, &Element.Value, sizeof(Element.Value)) == 0 && OfOther->Flags == Element.Flags;
+				++OutNumCurves;
+			});
+			int32 NumOtherCurves = 0;
+			Other.Curves.ForEachElement([&NumOtherCurves](const UE::Anim::FCurveElement&) { ++NumOtherCurves; });
+			return bSame && OutNumCurves == NumOtherCurves;
 		}
 
 		// The rig BuildMesh authors.

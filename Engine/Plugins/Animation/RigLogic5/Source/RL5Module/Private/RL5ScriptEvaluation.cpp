@@ -107,10 +107,11 @@ namespace UE::RL5Module::Private
 			return true;
 		}
 
+		// Names: the rig's, which EvaluateOnce found read.
 		void Read(TArray<FRL5EvaluationOutputs>& Outputs)
 		{
 			const rl5::Stats Stats = Rig.GetRigLogic().GetStats(nullptr);
-			const FRL5RigNames& Names = Rig.GetNames();
+			const FRL5RigNames& Names = *Rig.GetNames();
 			if (Stats.numTransformSlots > 0u)
 			{
 				FRL5EvaluationOutputs& Joints = Outputs.AddDefaulted_GetRef();
@@ -160,7 +161,12 @@ namespace UE::RL5Module::Private
 		{
 			return RefusedValue(EDNA3ScriptStatus::InvalidArgument, FString::Printf(TEXT("lod %u is not a LOD the rig evaluates: its %u LODs under its LOD limit"), LOD, Rig.GetRigLogic().GetLibraryRig().lods()));
 		}
-		const FRL5RigNames::FObjects& RawControls = Rig.GetNames().RawControls;
+		// A rig every holder of which maps by its cooked record has read no names to evaluate by.
+		if (Rig.GetNames() == nullptr)
+		{
+			return RefusedValue(EDNA3ScriptStatus::RigRefused, TEXT("the rig read no names: every mesh it drives maps by its cooked names record"));
+		}
+		const FRL5RigNames::FObjects& RawControls = Rig.GetNames()->RawControls;
 		TArray<n2io::PersistentId, TInlineAllocator<32>> Controls;
 		for (const FName Name : ControlNames)
 		{

@@ -6,6 +6,7 @@
 #include "DNA3AssetCustomVersion.h"
 #include "DNA3Image.h"
 #include "DNA3ImageExtension.h"
+#include "DNA3LoadArchive.h"
 #include "DNA3Module.h"
 
 #include "Algo/BinarySearch.h"
@@ -14,10 +15,7 @@
 #include "IO/IoBuffer.h"
 #include "Serialization/Archive.h"
 #include "Templates/UniquePtr.h"
-#include "UObject/Linker.h"
-#include "UObject/LinkerLoad.h"
 #include "UObject/Object.h"
-#include "UObject/ObjectResource.h"
 
 #include <dna3/DNA.h>
 #include <dna3/Filters.h>
@@ -139,87 +137,6 @@ namespace UE::DNA3Module::Private
 
 	// A range as a save writes it: its two offsets and its payload.
 	static constexpr int64 StoredRangeSize = static_cast<int64>(2 * sizeof(uint64) + sizeof(int32));
-
-	// The archive a layout loads from, and where it says the layout's bytes end at the latest. Not every
-	// archive holds a read to what it has - the cooked loader's reads on behind its export - so each read
-	// of the layout's own is asked for here first.
-	struct FLoadArchive
-	{
-		FLoadArchive(FArchive& InAr, const UObject* Owner)
-			: Ar(InAr)
-		{
-			const FLinkerLoad* Linker = Cast<FLinkerLoad>(Ar.GetLinker());
-			if (Linker == nullptr)
-			{
-				End = Ar.TotalSize();
-			}
-			// A linker hands an export of a text-format package out through an adapter that ends the
-			// process when asked for its size and whose position is no offset of the file: neither is used.
-			else if (!Linker->IsTextFormat())
-			{
-				// The asset's own export entry, by its linker index, holds the layout's reads to that export's bytes: hostile
-				// bytes are bounded here beside the linker's own machinery, on purpose.
-				if (Owner != nullptr && Owner->GetLinker() == Linker && Linker->ExportMap.IsValidIndex(Owner->GetLinkerIndex()))
-				{
-					Export = &Linker->ExportMap[Owner->GetLinkerIndex()];
-					// A damaged export map claims an export past its file.
-					const int64 FileSize = Ar.TotalSize();
-					End = FileSize >= 0 ? FMath::Min(Export->SerialOffset + Export->SerialSize, FileSize) : Export->SerialOffset + Export->SerialSize;
-				}
-				else
-				{
-					End = Ar.TotalSize();
-				}
-			}
-		}
-
-		// Whether Num more bytes are there; true where the archive does not say.
-		bool Holds(int64 Num) const
-		{
-			return End < 0 || Num <= End - Ar.Tell();
-		}
-
-		// A count, read where its bytes are there.
-		bool Read(int32& OutCount) const
-		{
-			if (!Holds(static_cast<int64>(sizeof(OutCount))))
-			{
-				return false;
-			}
-			Ar << OutCount;
-			return true;
-		}
-
-		FArchive& Ar;
-		// Owner's export where Ar is the linker of Owner's package reading it; null elsewhere.
-		const FObjectExport* Export = nullptr;
-		// A position of Ar: the export's end under that linker, the archive's elsewhere; below zero where
-		// the archive does not say what it holds.
-		int64 End = INDEX_NONE;
-	};
-
-	// The Num bytes of the inline data; false, ahead of any allocation, for a length the archive does not hold.
-	// An archive that gives fewer ends in error.
-	static bool LoadInlineData(const FLoadArchive& Archive, int32 Num, TArray<uint8>& OutInlineData)
-	{
-		if (Num < 0 || !Archive.Holds(Num))
-		{
-			return false;
-		}
-		if (Archive.End >= 0)
-		{
-			OutInlineData.Reserve(Num);
-		}
-		// Where the archive does not say what it holds, the array grows with the bytes it gives, never to a lying Num.
-		constexpr int32 Block = 1 << 16;
-		while (OutInlineData.Num() < Num && !Archive.Ar.IsError())
-		{
-			const int32 Step = FMath::Min(Block, Num - OutInlineData.Num());
-			const int32 At = OutInlineData.AddUninitialized(Step);
-			Archive.Ar.Serialize(OutInlineData.GetData() + At, Step);
-		}
-		return true;
-	}
 }
 
 UE::DNA3Module::FRigUnitTypes::FRigUnitTypes(const IDNA3ImageExtension* InExtension)
@@ -427,7 +344,7 @@ void FDNA3ImageBulkData::Serialize(FArchive& Ar, UObject* Owner, int32 Layout)
 		{
 			Fault = EndsShort;
 		}
-		else if (!LoadInlineData(Archive, NumInlineData, InlineData))
+		else if (!Archive.ReadBytes(NumInlineData, InlineData))
 		{
 			Fault = TEXT("it names inline data its archive does not hold");
 		}
@@ -495,14 +412,7 @@ void FDNA3ImageBulkData::Serialize(FArchive& Ar, UObject* Owner, int32 Layout)
 		Ranges.Empty();
 		ImageSize = 0;
 		FirstInlineRangeSize = 0;
-		if (Archive.Export != nullptr)
-		{
-			Ar.Seek(Archive.End);
-		}
-		else
-		{
-			Ar.SetError();
-		}
+		Archive.SkipToTheEnd(false);
 		return;
 	}
 	for (const FByteBulkData& Payload : Payloads)

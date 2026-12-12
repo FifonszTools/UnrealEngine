@@ -3,18 +3,18 @@
 
 #include "RL5MeshMapping.h"
 
-#include "Algo/BinarySearch.h"
-#include "Algo/Unique.h"
 #include "Animation/MorphTarget.h"
 #include "Animation/Skeleton.h"
 #include "Containers/BitArray.h"
 #include "Containers/StringConv.h"
+#include "DNA3AssetUserData.h"
 #include "DNA3Image.h"
 #include "DNA3Module.h"
 #include "Engine/SkeletalMesh.h"
 #include "Misc/AssertionMacros.h"
 #include "Misc/StringBuilder.h"
 #include "ReferenceSkeleton.h"
+#include "RL5MeshNames.h"
 #include "RL5Module.h"
 #include "RL5RigLogic.h"
 
@@ -112,12 +112,6 @@ namespace UE::RL5Module::Private
 		TOptional<std::invoke_result_t<NamesOfType&, const dna3::Fragment&, uint32>> Column;
 		uint32 ColumnUnit = 0;
 	};
-
-	// By the id's two words: PersistentId declares equality alone.
-	bool Precedes(n2io::PersistentId A, n2io::PersistentId B)
-	{
-		return A.hi < B.hi || (A.hi == B.hi && A.lo < B.lo);
-	}
 
 	// The name texts of one type's objects by id, sorted once: an id defined twice answers its first definition in the
 	// tables' order.
@@ -304,13 +298,6 @@ namespace UE::RL5Module::Private
 		}
 	};
 
-	// Id's place in Sorted, ascending by Precedes and each id once; INDEX_NONE where it is not there.
-	int32 IndexOf(TConstArrayView<n2io::PersistentId> Sorted, n2io::PersistentId Id)
-	{
-		const int32 At = Algo::LowerBound(Sorted, Id, [](n2io::PersistentId A, n2io::PersistentId B) { return Precedes(A, B); });
-		return At < Sorted.Num() && Sorted[At] == Id ? At : INDEX_NONE;
-	}
-
 	// An object's slot in a space where an object holds one; kInvalidSlot for an object the rig does not hold.
 	static rl5::Slot SlotOf(const rl5::RigLogic& Rig, rl5::Binding* Binding, rl5::AddressSpace AddressSpace, n2io::PersistentId Object, int32 NumSlots)
 	{
@@ -468,6 +455,22 @@ FRL5RigNames FRL5RigNames::Read(const FDNA3LockedImage& Locked, uint32 NumLODs, 
 	return Result;
 }
 
+TSharedPtr<const TArray<uint8>> FRL5MeshCapture::CookedNamesOf(const USkeletalMesh& Mesh)
+{
+	// The first of the class, as GetAssetUserData finds it, through the array's const face.
+	if (const TArray<UAssetUserData*>* UserData = Mesh.GetAssetUserDataArray())
+	{
+		for (const UAssetUserData* Each : *UserData)
+		{
+			if (const UDNA3AssetUserData* DNA3 = Cast<const UDNA3AssetUserData>(Each))
+			{
+				return DNA3->GetCookedMeshData();
+			}
+		}
+	}
+	return nullptr;
+}
+
 TSharedRef<const FRL5MeshCapture> FRL5MeshCapture::Read(const USkeletalMesh& Mesh)
 {
 	TSharedRef<FRL5MeshCapture> Result = MakeShared<FRL5MeshCapture>();
@@ -498,6 +501,7 @@ TSharedRef<const FRL5MeshCapture> FRL5MeshCapture::Read(const USkeletalMesh& Mes
 		Result->MorphTargets.Add(MorphTarget != nullptr ? MorphTarget->GetFName() : FName());
 	}
 	Result->MorphTargetIndices = Mesh.GetMorphTargetIndexMap();
+	Result->CookedNames = CookedNamesOf(Mesh);
 	Result->NameHash = NameHashOf(Mesh);
 	Result->ReferenceRotationHash = ReferenceRotationHashOf(Mesh);
 	return Result;
@@ -509,17 +513,15 @@ bool FRL5MeshCapture::IsCurrent(const USkeletalMesh& Mesh, ERL5NameCheck NameChe
 	return SkeletonGuid == (Skeleton != nullptr ? Skeleton->GetGuid() : FGuid())
 		&& BoneNames.Num() == Mesh.GetRefSkeleton().GetNum()
 		&& MorphTargets.Num() == Mesh.GetMorphTargets().Num()
+		&& CookedNames == CookedNamesOf(Mesh)
 		&& (NameCheck == ERL5NameCheck::Skip || (NameHash == NameHashOf(Mesh) && ReferenceRotationHash == ReferenceRotationHashOf(Mesh)));
 }
 
-// A joint is the bone of its name; a (mesh, blend shape channel) pair is the morph target "<mesh>__<channel>"; a raw
-// control or an animated map named "<object>.<attribute>" is the curve "<object>_<attribute>"; a mesh region's mask is
-// the curve "CTRL_ML_<region>". A joint without a bone, a pair without a morph target and a name of another form are
-// left out, and every slot held is below the rig's slot count of its space. Each LOD's steps are read from Plan, the
-// slots and neutral values from Rig, which a reserve assigns ahead of the link; a LOD finer than FirstLOD maps nothing.
-// It reads the rig's const face alone, beside the rig's number of the calls made on the game thread. An object is bound
-// once however many pairs name it: one bind of many ids refuses them all for one the rig does not hold, naming none.
-TSharedRef<const FRL5MeshMapping> FRL5MeshMapping::Create(const FRL5RigLogic& Rig, const rl5::EvaluationPlan& Plan, const FRL5RigNames& RigNames, const FRL5MeshCapture& Mesh, FRL5RigLOD FirstLOD, FCreateCounts* Counts)
+// Every slot held is below the rig's slot count of its space. Each LOD's steps are read from Plan, the slots and neutral
+// values from Rig, which a reserve assigns ahead of the link; a LOD finer than FirstLOD maps nothing. It reads the rig's
+// const face alone, beside the rig's number of the calls made on the game thread. An object is bound once however many
+// pairs name it: one bind of many ids refuses them all for one the rig does not hold, naming none.
+TSharedRef<const FRL5MeshMapping> FRL5MeshMapping::Create(const FRL5RigLogic& Rig, const rl5::EvaluationPlan& Plan, const FRL5MeshNames& Names, const FRL5MeshCapture& Mesh, FRL5RigLOD FirstLOD, FCreateCounts* Counts)
 {
 	using namespace UE::RL5Module::Private;
 
@@ -530,7 +532,7 @@ TSharedRef<const FRL5MeshMapping> FRL5MeshMapping::Create(const FRL5RigLogic& Ri
 	TSharedRef<FRL5MeshMapping> Result = MakeShareable(new FRL5MeshMapping());
 	const uint32 NumLODs = Rig.GetLibraryRig().lods();
 	// Names are read under the rig's number of LODs: fewer is a caller's defect, behind which the mapping maps nothing.
-	if (!ensureMsgf(static_cast<uint32>(RigNames.ActiveMeshes.Num()) >= NumLODs, TEXT("a RigLogic 5 mesh mapping was handed the names of %d LODs for a rig of %u"), RigNames.ActiveMeshes.Num(), NumLODs))
+	if (!ensureMsgf(static_cast<uint32>(Names.ActiveMeshes.Num()) >= NumLODs, TEXT("a RigLogic 5 mesh mapping was handed the names of %d LODs for a rig of %u"), Names.ActiveMeshes.Num(), NumLODs))
 	{
 		Result->LODs.SetNum(static_cast<int32>(NumLODs));
 		return Result;
@@ -550,19 +552,13 @@ TSharedRef<const FRL5MeshMapping> FRL5MeshMapping::Create(const FRL5RigLogic& Ri
 	TArray<FRL5JointMapping> Joints;
 	{
 		const TConstArrayView<float> Neutral = Rig.GetValues(rl5::AddressSpace::Transform);
-		const FRL5RigNames::FObjects& Defined = RigNames.Joints;
-		Summary.Joints = Defined.Ids.Num();
+		Summary.Joints = Names.Defined.Joints;
 		TArray<double> Angles;
-		for (int32 Index = 0; Index < Defined.Ids.Num(); ++Index)
+		for (const FRL5MeshNames::FJoint& Each : Names.Joints)
 		{
-			const n2io::PersistentId Id = Defined.Ids[Index];
+			const n2io::PersistentId Id = Each.Id;
 			const n2io::PersistentId Ids[FRL5JointMapping::NumAttributes] = {Id, Id, Id, Id, Id, Id, Id, Id, Id, Id};
-			const int32* Found = Mesh.BoneIndices.Find(Defined.Names[Index]);
-			const int32 Bone = Found != nullptr ? *Found : INDEX_NONE;
-			if (Bone == INDEX_NONE)
-			{
-				continue;
-			}
+			const int32 Bone = Each.Bone;
 			++NumBinds;
 			if (!LibraryRig.bind(Binding.get(), rl5::AddressSpace::Transform, rl5::ConstArrayView<n2io::PersistentId>(Ids, FRL5JointMapping::NumAttributes), rl5::ConstArrayView<rl5::JointAttribute>(UE::RL5Module::JointAttributes, FRL5JointMapping::NumAttributes))
 				|| Binding->slots().size() != FRL5JointMapping::NumAttributes)
@@ -582,7 +578,7 @@ TSharedRef<const FRL5MeshMapping> FRL5MeshMapping::Create(const FRL5RigLogic& Ri
 				continue;
 			}
 			Joints.Add(Joint);
-			if (!RigNames.RootJoints[Index] && Mesh.BoneParents[Bone] != INDEX_NONE)
+			if (!Each.bRoot && Mesh.BoneParents[Bone] != INDEX_NONE)
 			{
 				// The neutral as Compose and Decompose read it.
 				const rl5::Slot* S = Joint.Slots;
@@ -598,19 +594,16 @@ TSharedRef<const FRL5MeshMapping> FRL5MeshMapping::Create(const FRL5RigLogic& Ri
 	}
 
 	TArray<FMorphTargetSlot> MorphTargets;
-	TArray<n2io::PersistentId> PairMeshes;
 	{
-		const TArray<FRL5RigNames::FMeshChannel>& Pairs = RigNames.MeshChannels;
+		const TArray<FRL5MeshNames::FMorphTarget>& Pairs = Names.MorphTargets;
 		// By Pairs' index: the slot of the pair's channel, bound once a channel, the pairs taken by channel.
 		TArray<rl5::Slot> ChannelSlots;
 		{
 			TArray<int32> ByChannel;
 			ByChannel.Reserve(Pairs.Num());
-			PairMeshes.Reserve(Pairs.Num());
 			for (int32 Index = 0; Index < Pairs.Num(); ++Index)
 			{
 				ByChannel.Add(Index);
-				PairMeshes.Add(Pairs[Index].Mesh);
 			}
 			ByChannel.Sort([&Pairs](int32 A, int32 B) { return Precedes(Pairs[A].Channel, Pairs[B].Channel); });
 			ChannelSlots.SetNumUninitialized(Pairs.Num());
@@ -625,44 +618,36 @@ TSharedRef<const FRL5MeshMapping> FRL5MeshMapping::Create(const FRL5RigLogic& Ri
 				++NumBinds;
 				ChannelSlots[Index] = SlotOf(LibraryRig, Binding.get(), rl5::AddressSpace::BlendShapeWeight, Pairs[Index].Channel, NumBlendShapeSlots);
 			}
-			PairMeshes.Sort([](n2io::PersistentId A, n2io::PersistentId B) { return Precedes(A, B); });
-			PairMeshes.SetNum(Algo::Unique(PairMeshes));
 		}
+		Summary.MorphTargets = Names.Defined.Pairs;
 		TSet<FName> Curves;
 		for (int32 Index = 0; Index < Pairs.Num(); ++Index)
 		{
-			const FRL5RigNames::FMeshChannel& Pair = Pairs[Index];
-			++Summary.MorphTargets;
 			const rl5::Slot Slot = ChannelSlots[Index];
-			const int32* MorphTarget = Mesh.MorphTargetIndices.Find(Pair.MorphTarget);
-			if (Slot == rl5::kInvalidSlot || MorphTarget == nullptr || !Mesh.MorphTargets.IsValidIndex(*MorphTarget) || Mesh.MorphTargets[*MorphTarget].IsNone())
+			if (Slot == rl5::kInvalidSlot)
 			{
 				continue;
 			}
-			const FName Curve = Mesh.MorphTargets[*MorphTarget];
-			if (!Curves.Contains(Curve))
-			{
-				Curves.Add(Curve);
-				MorphTargets.Add({IndexOf(PairMeshes, Pair.Mesh), Curve, Slot});
-			}
+			const FName Curve = Mesh.MorphTargets[Pairs[Index].MorphTarget];
+			Curves.Add(Curve);
+			// Every pair of a curve is kept: which one maps it is each LOD's, by its mesh's activity there.
+			MorphTargets.Add({Pairs[Index].Mesh, Curve, Slot});
 		}
-		Summary.MappedMorphTargets = MorphTargets.Num();
+		Summary.MappedMorphTargets = Curves.Num();
 	}
 
 	TArray<FCurveSlot> AnimatedMaps;
 	{
-		const FRL5RigNames::FObjects& Defined = RigNames.AnimatedMaps;
-		Summary.AnimatedMaps = Defined.Ids.Num();
+		Summary.AnimatedMaps = Names.Defined.AnimatedMaps;
 		TSet<FName> Curves;
-		for (int32 Index = 0; Index < Defined.Ids.Num(); ++Index)
+		for (const FRL5MeshNames::FCurve& Each : Names.AnimatedMaps)
 		{
 			++NumBinds;
-			const rl5::Slot Slot = SlotOf(LibraryRig, Binding.get(), rl5::AddressSpace::AnimatedMap, Defined.Ids[Index], NumAnimatedMapSlots);
-			const FName Curve = Defined.Names[Index];
-			if (Slot != rl5::kInvalidSlot && !Curve.IsNone() && !Curves.Contains(Curve))
+			const rl5::Slot Slot = SlotOf(LibraryRig, Binding.get(), rl5::AddressSpace::AnimatedMap, Each.Id, NumAnimatedMapSlots);
+			if (Slot != rl5::kInvalidSlot && !Curves.Contains(Each.Curve))
 			{
-				Curves.Add(Curve);
-				AnimatedMaps.Add({Curve, Slot});
+				Curves.Add(Each.Curve);
+				AnimatedMaps.Add({Each.Curve, Slot});
 			}
 		}
 		Summary.MappedAnimatedMaps = AnimatedMaps.Num();
@@ -674,8 +659,8 @@ TSharedRef<const FRL5MeshMapping> FRL5MeshMapping::Create(const FRL5RigLogic& Ri
 	const FPlanSlots PlanSlots(Plan, NumLODs, Result->FirstLOD, NumControlSlots, NumTransformSlots, NumBlendShapeSlots, NumAnimatedMapSlots);
 	const TBitArray<>& OwnedControls = PlanSlots.OwnedControls;
 	const TBitArray<>& OwnedTransforms = PlanSlots.OwnedTransforms;
-	// By LOD: a bit a mesh of the pairs active at it.
-	TBitArray<> ActiveMeshes;
+	// The curves a LOD's morph targets map, each once: a sorted named-value array holds no name twice.
+	TSet<FName> MappedCurves;
 	for (uint32 LOD = Result->FirstLOD; LOD < NumLODs; ++LOD)
 	{
 		FRL5LODMapping& Mapping = Result->LODs[static_cast<int32>(LOD)];
@@ -709,20 +694,14 @@ TSharedRef<const FRL5MeshMapping> FRL5MeshMapping::Create(const FRL5RigLogic& Ri
 			}
 		}
 
-		ActiveMeshes.Init(false, PairMeshes.Num());
-		for (const n2io::PersistentId Active : RigNames.ActiveMeshes[static_cast<int32>(LOD)])
-		{
-			const int32 At = IndexOf(PairMeshes, Active);
-			if (At != INDEX_NONE)
-			{
-				ActiveMeshes[At] = true;
-			}
-		}
+		const TBitArray<>& ActiveMeshes = Names.ActiveMeshes[static_cast<int32>(LOD)];
 		const TBitArray<>& WrittenBlendShapes = Slots.WrittenBlendShapes;
+		MappedCurves.Reset();
 		for (const FMorphTargetSlot& MorphTarget : MorphTargets)
 		{
-			if (WrittenBlendShapes[MorphTarget.Slot] && ActiveMeshes[MorphTarget.Mesh])
+			if (WrittenBlendShapes[MorphTarget.Slot] && ActiveMeshes[MorphTarget.Mesh] && !MappedCurves.Contains(MorphTarget.Curve))
 			{
+				MappedCurves.Add(MorphTarget.Curve);
 				Mapping.MorphTargets.Add(MorphTarget.Curve, static_cast<int32>(MorphTarget.Slot));
 			}
 		}
@@ -740,18 +719,16 @@ TSharedRef<const FRL5MeshMapping> FRL5MeshMapping::Create(const FRL5RigLogic& Ri
 	}
 
 	{
-		const FRL5RigNames::FObjects& Defined = RigNames.RawControls;
-		Summary.Controls = Defined.Ids.Num();
+		Summary.Controls = Names.Defined.RawControls;
 		TSet<FName> Curves;
-		for (int32 Index = 0; Index < Defined.Ids.Num(); ++Index)
+		for (const FRL5MeshNames::FCurve& Each : Names.RawControls)
 		{
 			++NumBinds;
-			const rl5::Slot Slot = SlotOf(LibraryRig, Binding.get(), rl5::AddressSpace::Control, Defined.Ids[Index], NumControlSlots);
-			const FName Curve = Defined.Names[Index];
-			if (Slot != rl5::kInvalidSlot && !OwnedControls[Slot] && !Curve.IsNone() && !Curves.Contains(Curve))
+			const rl5::Slot Slot = SlotOf(LibraryRig, Binding.get(), rl5::AddressSpace::Control, Each.Id, NumControlSlots);
+			if (Slot != rl5::kInvalidSlot && !OwnedControls[Slot] && !Curves.Contains(Each.Curve))
 			{
-				Curves.Add(Curve);
-				Result->ControlCurves.Add(Curve, static_cast<int32>(Slot));
+				Curves.Add(Each.Curve);
+				Result->ControlCurves.Add(Each.Curve, static_cast<int32>(Slot));
 			}
 		}
 		SortElements(Result->ControlCurves);
@@ -759,18 +736,16 @@ TSharedRef<const FRL5MeshMapping> FRL5MeshMapping::Create(const FRL5RigLogic& Ri
 	}
 
 	{
-		const FRL5RigNames::FObjects& Defined = RigNames.MeshRegions;
-		Summary.MeshRegions = Defined.Ids.Num();
+		Summary.MeshRegions = Names.Defined.MeshRegions;
 		TSet<FName> Curves;
-		for (int32 Index = 0; Index < Defined.Ids.Num(); ++Index)
+		for (const FRL5MeshNames::FCurve& Each : Names.MeshRegions)
 		{
 			++NumBinds;
-			const rl5::Slot Slot = SlotOf(LibraryRig, Binding.get(), rl5::AddressSpace::Mask, Defined.Ids[Index], NumMaskSlots);
-			const FName Curve = Defined.Names[Index];
-			if (Slot != rl5::kInvalidSlot && !Curve.IsNone() && !Curves.Contains(Curve))
+			const rl5::Slot Slot = SlotOf(LibraryRig, Binding.get(), rl5::AddressSpace::Mask, Each.Id, NumMaskSlots);
+			if (Slot != rl5::kInvalidSlot && !Curves.Contains(Each.Curve))
 			{
-				Curves.Add(Curve);
-				Result->MaskCurves.Add(Curve, static_cast<int32>(Slot));
+				Curves.Add(Each.Curve);
+				Result->MaskCurves.Add(Each.Curve, static_cast<int32>(Slot));
 			}
 		}
 		SortElements(Result->MaskCurves);

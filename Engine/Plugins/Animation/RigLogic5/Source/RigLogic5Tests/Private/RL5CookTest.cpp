@@ -6,6 +6,7 @@
 #include "DNA3Asset.h"
 #include "DNA3AssetCustomVersion.h"
 #include "DNA3AssetTestSeam.h"
+#include "DNA3AssetUserData.h"
 #include "DNA3Image.h"
 #include "DNA3ImageExtension.h"
 #include "DNA3Module.h"
@@ -13,6 +14,7 @@
 #include "RL5AuthoredRig.h"
 #include "RL5Configuration.h"
 #include "RL5ImageExtension.h"
+#include "RL5MeshNames.h"
 #include "RL5Result.h"
 #include "RL5RigLogic.h"
 #include "RL5Settings.h"
@@ -28,20 +30,18 @@
 #include "Cooker/CookDependencyContext.h"
 #include "Cooker/CookEvents.h"
 #include "Engine/Engine.h"
+#include "Engine/SkeletalMesh.h"
 #include "Hash/Blake3.h"
 #include "HAL/IConsoleManager.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/ConfigCacheIni.h"
 #include "Misc/DataDrivenPlatformInfoRegistry.h"
 #include "Misc/DataValidation.h"
 #include "Misc/Optional.h"
 #include "Modules/ModuleManager.h"
 #include "PlatformInfo.h"
-#include "Serialization/ArchiveSavePackageData.h"
-#include "Serialization/MemoryWriter.h"
-#include "Serialization/ObjectAndNameAsStringProxyArchive.h"
-#include "UObject/ArchiveCookContext.h"
 #include "UObject/Class.h"
 #include "UObject/CookEnums.h"
 #include "UObject/ObjectSaveContext.h"
@@ -89,16 +89,7 @@ namespace UE::RL5Module::CookTests
 	// Whether a cook's Serialize of Asset for Target sets its archive in error; Saved takes what it wrote.
 	static bool CookSerializeFails(UDNA3Asset& Asset, const ITargetPlatform* Target, TArray<uint8>& Saved)
 	{
-		FObjectSaveContextData SaveContextData;
-		SaveContextData.TargetPlatform = Target;
-		FObjectSavePackageSerializeContext SerializeContext(SaveContextData);
-		FArchiveCookContext CookContext(Asset.GetPackage(), UE::Cook::ECookType::ByTheBook, UE::Cook::ECookingDLC::No, nullptr, nullptr);
-		FArchiveSavePackageData SavePackageData(SerializeContext, Target, &CookContext);
-		FMemoryWriter Writer(Saved, true);
-		FObjectAndNameAsStringProxyArchive Archive(Writer, false);
-		Archive.SetSavePackageData(&SavePackageData);
-		Asset.Serialize(Archive);
-		return Archive.IsError();
+		return !CookSerialize(Asset, Saved, Target);
 	}
 
 	static bool CookSerializeFails(UDNA3Asset& Asset, const ITargetPlatform* Target)
@@ -572,7 +563,9 @@ bool FDNA3CookACooksSerializeWritesWhatItsPreSaveMade::RunTest(const FString& Pa
 }
 
 // Two target platforms prepared in one session, the second's PreSave ahead of the first's save: each save writes the
-// layout of its own platform, and the root's PostSaveRoot for one lets that one go and keeps the other's.
+// layout of its own platform. Behind the root's PostSaveRoot for the first, a save of each again with no PreSave, as the
+// cooker's -DiffOnly and -IncrementalValidate passes save, writes the same bytes with no error; behind
+// ClearAllCachedCookedPlatformData no layout stands.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDNA3CookTwoPlatformsCookedInOneSession,
 	"RigLogic5.DNA3.Cook.TwoPlatformsCookedInOneSessionEachStoreTheirOwnLayout",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -598,10 +591,13 @@ bool FDNA3CookTwoPlatformsCookedInOneSession::RunTest(const FString& Parameters)
 	TArray<uint8> Second;
 	TestTrue(TEXT("each platform's save writes its layout"), !CookSerializeFails(*Asset, Platforms[0], First) && !CookSerializeFails(*Asset, Platforms[1], Second) && First.Num() > 0 && Second.Num() > 0);
 	PostSaveRootForCook(*Asset, Platforms[0]);
-	AddExpectedErrorPlain(Asset->GetPathName() + TEXT(": the image is not cooked: no PreSave of the cook for its target platform prepared it"), EAutomationExpectedErrorFlags::Contains, 1);
-	TestTrue(TEXT("behind the first platform's PostSaveRoot its layout is gone"), CookSerializeFails(*Asset, Platforms[0]));
+	TArray<uint8> FirstAgain;
 	TArray<uint8> SecondAgain;
-	TestTrue(TEXT("and the second's stands"), !CookSerializeFails(*Asset, Platforms[1], SecondAgain) && SecondAgain == Second);
+	TestTrue(TEXT("behind the first platform's PostSaveRoot, a save of each again with no PreSave writes the same bytes, no error"),
+		!CookSerializeFails(*Asset, Platforms[0], FirstAgain) && FirstAgain == First && !CookSerializeFails(*Asset, Platforms[1], SecondAgain) && SecondAgain == Second);
+	Asset->ClearAllCachedCookedPlatformData();
+	AddExpectedErrorPlain(Asset->GetPathName() + TEXT(": the image is not cooked: no PreSave of the cook for its target platform prepared it"), EAutomationExpectedErrorFlags::Contains, 2);
+	TestTrue(TEXT("behind ClearAllCachedCookedPlatformData neither platform's layout stands"), CookSerializeFails(*Asset, Platforms[0]) && CookSerializeFails(*Asset, Platforms[1]));
 	Asset->MarkAsGarbage();
 	return true;
 }
@@ -647,8 +643,283 @@ bool FDNA3CookTheImageExtensionDeclaresThreeDependencies::RunTest(const FString&
 		return false;
 	}
 	const FRL5ImageExtension Extension;
-	const TArray<UE::Cook::FCookDependency, TInlineAllocator<3>> Dependencies = Extension.GetCookDependencies(Running);
+	const TArray<UE::Cook::FCookDependency, TInlineAllocator<3>> Dependencies = Extension.GetCookDependencies(Running, EDNA3CookOutput::Image);
 	return TestTrue(TEXT("the image extension declares three dependencies: the console variable, the settings object and the RigLogic 5 revision"), Dependencies.Num() == 3);
+}
+
+// A cook's save of a skeletal mesh's DNA3 user data writes the names record the image extension makes of the asset's
+// whole image for the mesh, the same bytes whatever level the asset's cooked content names: the record is made from the
+// source image and the mesh alone. A cooked load hands those bytes out, the mesh's record under the key a game takes,
+// whose names map the mesh at every first LOD as Resolve maps them, every bone a joint of it. A save with no PreSave for
+// its target writes none, and a cooked load of that keeps none, reading to its end.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDNA3CookAMeshsUserDataCarriesTheNamesRecordAtEveryCookLevel,
+	"RigLogic5.DNA3.Cook.AMeshsUserDataCarriesTheNamesRecordAtEveryCookLevel",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FDNA3CookAMeshsUserDataCarriesTheNamesRecordAtEveryCookLevel::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::CookTests;
+
+	FAnimNodeFixture Fixture;
+	if (!Fixture.BuildMesh(*this, true, 2u))
+	{
+		return false;
+	}
+	UDNA3AssetUserData* UserData = Fixture.Mesh->GetAssetUserData<UDNA3AssetUserData>();
+	const ITargetPlatform* Running = TargetPlatforms().GetRunningTargetPlatform();
+	if (!TestNotNull(TEXT("the mesh's DNA3 user data"), UserData) || !TestNotNull(TEXT("the running platform's target"), Running))
+	{
+		return false;
+	}
+	TArray<uint8> Unprepared;
+	const bool bUnprepared = CookSerialize(*UserData, Unprepared, Running);
+	const TOptional<TSharedPtr<const TArray<uint8>>> NoneCarried = CookedMeshDataLoadedFrom(Unprepared, Fixture.Mesh.Get());
+	TestTrue(TEXT("a save with no PreSave for its target writes no record, and a cooked load of it keeps none, reading to its end"),
+		bUnprepared && NoneCarried.IsSet() && !NoneCarried.GetValue().IsValid());
+	TArray<uint8> Record;
+	for (const EDNA3CookedContent Level : {EDNA3CookedContent::Runtime, EDNA3CookedContent::Everything, EDNA3CookedContent::Compiled})
+	{
+		Fixture.Asset->CookedContent.Default = static_cast<int32>(Level);
+		TArray<uint8> Saved;
+		const bool bSaved = CookSave(*UserData, Saved, Running);
+		const TOptional<TSharedPtr<const TArray<uint8>>> Carried = CookedMeshDataLoadedFrom(Saved, Fixture.Mesh.Get());
+		const bool bCarried = bSaved && Carried.IsSet() && Carried.GetValue().IsValid() && !Carried.GetValue()->IsEmpty();
+		if (bCarried && Record.IsEmpty())
+		{
+			Record = *Carried.GetValue();
+		}
+		TestTrue(*FString::Printf(TEXT("%s: the cooked load hands out the record, the same bytes at every level"), *StaticEnum<EDNA3CookedContent>()->GetNameStringByValue(static_cast<int64>(Level))),
+			bCarried && *Carried.GetValue() == Record);
+	}
+	Fixture.Asset->CookedContent.Default = static_cast<int32>(EDNA3CookedContent::Runtime);
+	const TSharedPtr<const FRL5MeshNames> Parsed = ParsedNamesRecordOf(Record, *Fixture.Asset, *Fixture.Mesh);
+	if (!TestTrue(TEXT("the record is the mesh's under the key a game takes, and maps it at every first LOD as Resolve does"), Parsed.IsValid()))
+	{
+		return false;
+	}
+	const FRL5MeshNames::FJoint* Root = Parsed->Joints.FindByPredicate([](const FRL5MeshNames::FJoint& Joint)
+	{
+		return Joint.bRoot;
+	});
+	return TestTrue(TEXT("every bone is a joint of the record, the root joint on bone 0"),
+		Parsed->Joints.Num() == Fixture.Mesh->GetRefSkeleton().GetNum() && Root != nullptr && Root->Bone == 0);
+}
+
+// Two platforms in one cook: each target's PreSave prepares its own record and each target's save writes it; a second
+// PreSave for one target, its user data naming no asset then, replaces that target's record alone.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDNA3CookTwoPlatformsCookAMeshsUserDataEachWithItsOwnRecord,
+	"RigLogic5.DNA3.Cook.TwoPlatformsCookAMeshsUserDataEachWithItsOwnRecord",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FDNA3CookTwoPlatformsCookAMeshsUserDataEachWithItsOwnRecord::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::CookTests;
+
+	const TArray<ITargetPlatform*>& Platforms = TargetPlatforms().GetTargetPlatforms();
+	if (Platforms.Num() < 2)
+	{
+		AddWarning(TEXT("skipped: the editor knows fewer than two target platforms"));
+		return true;
+	}
+	FAnimNodeFixture Fixture;
+	if (!Fixture.BuildMesh(*this, true, 2u))
+	{
+		return false;
+	}
+	UDNA3AssetUserData* UserData = Fixture.Mesh->GetAssetUserData<UDNA3AssetUserData>();
+	if (!TestNotNull(TEXT("the mesh's DNA3 user data"), UserData))
+	{
+		return false;
+	}
+	PreSaveForCook(*UserData, Platforms[0]);
+	PreSaveForCook(*UserData, Platforms[1]);
+	TArray<uint8> First;
+	TArray<uint8> Second;
+	const bool bSaved = CookSerialize(*UserData, First, Platforms[0]) && CookSerialize(*UserData, Second, Platforms[1]);
+	const TOptional<TSharedPtr<const TArray<uint8>>> OfFirst = CookedMeshDataLoadedFrom(First, Fixture.Mesh.Get());
+	const TOptional<TSharedPtr<const TArray<uint8>>> OfSecond = CookedMeshDataLoadedFrom(Second, Fixture.Mesh.Get());
+	TestTrue(TEXT("each platform's save writes its record, the same bytes, the mesh's"), bSaved && OfFirst.IsSet() && OfSecond.IsSet() && OfFirst.GetValue().IsValid()
+		&& OfSecond.GetValue().IsValid() && *OfFirst.GetValue() == *OfSecond.GetValue() && ParsedNamesRecordOf(*OfFirst.GetValue(), *Fixture.Asset, *Fixture.Mesh).IsValid());
+	UserData->DNA3Asset = nullptr;
+	PreSaveForCook(*UserData, Platforms[0]);
+	UserData->DNA3Asset = Fixture.Asset.Get();
+	TArray<uint8> FirstAgain;
+	TArray<uint8> SecondAgain;
+	const bool bSavedAgain = CookSerialize(*UserData, FirstAgain, Platforms[0]) && CookSerialize(*UserData, SecondAgain, Platforms[1]);
+	const TOptional<TSharedPtr<const TArray<uint8>>> OfFirstAgain = CookedMeshDataLoadedFrom(FirstAgain, Fixture.Mesh.Get());
+	TestTrue(TEXT("behind the first platform's second PreSave, with no asset named, its save writes no record and the second's writes the same bytes as before"),
+		bSavedAgain && OfFirstAgain.IsSet() && !OfFirstAgain.GetValue().IsValid() && SecondAgain == Second);
+	return true;
+}
+
+// A cook's save of a mesh's DNA3 user data saved again for its target with no PreSave between, as the cooker's -DiffOnly
+// and -IncrementalValidate passes save, writes the same record; behind ClearAllCachedCookedPlatformData a save writes
+// none.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDNA3CookAMeshsUserDataSavedAgainWithNoPreSaveWritesTheSameRecord,
+	"RigLogic5.DNA3.Cook.AMeshsUserDataSavedAgainForItsTargetWithNoPreSaveWritesTheSameRecordUntilItsCookedDataIsCleared",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FDNA3CookAMeshsUserDataSavedAgainWithNoPreSaveWritesTheSameRecord::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::CookTests;
+
+	FAnimNodeFixture Fixture;
+	if (!Fixture.BuildMesh(*this, true, 2u))
+	{
+		return false;
+	}
+	UDNA3AssetUserData* UserData = Fixture.Mesh->GetAssetUserData<UDNA3AssetUserData>();
+	const ITargetPlatform* Running = TargetPlatforms().GetRunningTargetPlatform();
+	if (!TestNotNull(TEXT("the mesh's DNA3 user data"), UserData) || !TestNotNull(TEXT("the running platform's target"), Running))
+	{
+		return false;
+	}
+	TArray<uint8> First;
+	TArray<uint8> Again;
+	const bool bSaved = CookSave(*UserData, First, Running) && CookSerialize(*UserData, Again, Running);
+	const TOptional<TSharedPtr<const TArray<uint8>>> OfFirst = CookedMeshDataLoadedFrom(First, Fixture.Mesh.Get());
+	TestTrue(TEXT("the first save writes the record and the save behind it, with no PreSave, the same bytes"),
+		bSaved && OfFirst.IsSet() && OfFirst.GetValue().IsValid() && !OfFirst.GetValue()->IsEmpty() && Again == First);
+	UserData->ClearAllCachedCookedPlatformData();
+	TArray<uint8> Cleared;
+	const bool bSavedCleared = CookSerialize(*UserData, Cleared, Running);
+	const TOptional<TSharedPtr<const TArray<uint8>>> OfCleared = CookedMeshDataLoadedFrom(Cleared, Fixture.Mesh.Get());
+	TestTrue(TEXT("behind ClearAllCachedCookedPlatformData a save writes no record"), bSavedCleared && OfCleared.IsSet() && !OfCleared.GetValue().IsValid());
+	return true;
+}
+
+// A cooked load of a mesh's user data with no usable record keeps none, is no error and reads on to the export's end:
+// the bytes of a package cooked by a build that wrote none (the tagged properties alone), an absent record, a layout
+// byte other than 0 and 1, a layout byte of 0 with bytes behind it, a negative length, lengths short of the record and
+// past the bytes, and every cut of a written record. A user data that
+// held a record keeps none behind such a load. The layout byte a cook's save writes is the one the class schema holds.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDNA3CookACookedLoadOfUserDataWithNoUsableRecordKeepsNone,
+	"RigLogic5.DNA3.Cook.ACookedLoadOfUserDataWithNoUsableRecordKeepsNoneAndReadsToTheExportsEnd",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FDNA3CookACookedLoadOfUserDataWithNoUsableRecordKeepsNone::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::CookTests;
+
+	FAnimNodeFixture Fixture;
+	if (!Fixture.BuildMesh(*this, true, 2u))
+	{
+		return false;
+	}
+	UDNA3AssetUserData* UserData = Fixture.Mesh->GetAssetUserData<UDNA3AssetUserData>();
+	if (!TestNotNull(TEXT("the mesh's DNA3 user data"), UserData))
+	{
+		return false;
+	}
+	TArray<uint8> Saved;
+	UDNA3AssetUserData* Holder = NewObject<UDNA3AssetUserData>(Fixture.Mesh.Get(), NAME_None, RF_Transient);
+	const bool bLoaded = CookSave(*UserData, Saved) && LoadInto(*Holder, Saved, true);
+	const TSharedPtr<const TArray<uint8>> Record = Holder->GetCookedMeshData();
+	if (!TestTrue(TEXT("a cook's save writes a record a cooked load hands out"), bLoaded && Record.IsValid() && !Record->IsEmpty()))
+	{
+		return false;
+	}
+	// The layout byte, the length and the record end the export.
+	const int32 LayoutAt = Saved.Num() - 1 - static_cast<int32>(sizeof(int32)) - Record->Num();
+	const int32 LengthAt = LayoutAt + 1;
+	TestTrue(TEXT("the layout byte the save writes is the one the class schema holds, 1"), Saved[LayoutAt] == 1u);
+	const auto KeepsNone = [this, Holder, &Saved](const FString& What, TArray<uint8> Bytes)
+	{
+		TArray<uint8> Again = Saved;
+		const bool bHeld = LoadInto(*Holder, Again, true) && Holder->GetCookedMeshData().IsValid();
+		const bool bReadWhole = LoadInto(*Holder, Bytes, true);
+		TestTrue(*FString::Printf(TEXT("%s: the load reads to the export's end with no error, and the user data that held a record keeps none"), *What),
+			bHeld && bReadWhole && !Holder->GetCookedMeshData().IsValid());
+	};
+	KeepsNone(TEXT("the tagged properties alone"), SerializedState(*UserData));
+	TArray<uint8> Absent(Saved.GetData(), LayoutAt + 1);
+	Absent[LayoutAt] = 0;
+	KeepsNone(TEXT("a layout byte of 0"), Absent);
+	TArray<uint8> Zeroed = Saved;
+	Zeroed[LayoutAt] = 0;
+	KeepsNone(TEXT("a layout byte of 0 with the length and the record behind it"), Zeroed);
+	TArray<uint8> OtherLayout = Saved;
+	OtherLayout[LayoutAt] = 2;
+	KeepsNone(TEXT("a layout byte of 2"), OtherLayout);
+	for (const int32 Length : {-1, 0, Record->Num() - 1, Record->Num() + 1, MAX_int32})
+	{
+		TArray<uint8> Lying = Saved;
+		FMemory::Memcpy(Lying.GetData() + LengthAt, &Length, sizeof(Length));
+		KeepsNone(FString::Printf(TEXT("a length of %d"), Length), Lying);
+	}
+	for (int32 Cut = LayoutAt + 1; Cut < Saved.Num(); ++Cut)
+	{
+		KeepsNone(FString::Printf(TEXT("the bytes cut at %d of %d"), Cut, Saved.Num()), TArray<uint8>(Saved.GetData(), Cut));
+	}
+	Holder->MarkAsGarbage();
+	return true;
+}
+
+// A cook's PlatformCookDependencies event on a mesh's DNA3 user data declares two save build dependencies: the image
+// extension's function hashing the code the names record is made by, and the DNA3 asset's package, whose source bytes
+// the record is made from. Its twin naming no asset declares none.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDNA3CookAMeshsUserDataDeclaresTheRecordsCodeAndTheAssetsPackage,
+	"RigLogic5.DNA3.Cook.AMeshsUserDataDeclaresTheRecordsCodeAndTheAssetsPackage",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FDNA3CookAMeshsUserDataDeclaresTheRecordsCodeAndTheAssetsPackage::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::CookTests;
+
+	FAnimNodeFixture Fixture;
+	if (!Fixture.BuildMesh(*this, true, 2u))
+	{
+		return false;
+	}
+	UDNA3AssetUserData* UserData = Fixture.Mesh->GetAssetUserData<UDNA3AssetUserData>();
+	const ITargetPlatform* Running = TargetPlatforms().GetRunningTargetPlatform();
+	if (!TestNotNull(TEXT("the mesh's DNA3 user data"), UserData) || !TestNotNull(TEXT("the running platform's target"), Running))
+	{
+		return false;
+	}
+	const auto Declared = [UserData, Running]()
+	{
+		FObjectSaveContextData SaveContextData;
+		SaveContextData.TargetPlatform = Running;
+		UE::Cook::FCookEventContext CookContext(SaveContextData);
+		UserData->OnCookEvent(UE::Cook::ECookEvent::PlatformCookDependencies, CookContext);
+		const TArray<UE::Cook::FCookDependency>* Saved = SaveContextData.BuildResultDependencies.Find(UE::Cook::BuildResult::NAME_Save);
+		return Saved != nullptr ? *Saved : TArray<UE::Cook::FCookDependency>();
+	};
+	const TArray<UE::Cook::FCookDependency> Dependencies = Declared();
+	const FName AssetPackage = Fixture.Asset->GetPackage()->GetFName();
+	TestTrue(TEXT("the event declares the record's code and the asset's package, and no other"), Dependencies.Num() == 2
+		&& Dependencies.ContainsByPredicate([](const UE::Cook::FCookDependency& Each) { return Each.GetType() == UE::Cook::ECookDependency::Function && Each.GetFunctionName() == FName(TEXT("HashMeshNamesRecordForm")); })
+		&& Dependencies.ContainsByPredicate([AssetPackage](const UE::Cook::FCookDependency& Each) { return Each.GetType() == UE::Cook::ECookDependency::Package && Each.GetPackageName() == AssetPackage; }));
+	UserData->DNA3Asset = nullptr;
+	const TArray<UE::Cook::FCookDependency> OfNone = Declared();
+	UserData->DNA3Asset = Fixture.Asset.Get();
+	return TestTrue(TEXT("naming no asset, it declares none"), OfNone.IsEmpty());
+}
+
+// The user data's class schema is its base's, then the layout of its cooked form, 1, then what the editor's configuration
+// appends for the class and its bases.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDNA3CookTheUserDatasClassSchemaHoldsTheLayoutOfItsCookedForm,
+	"RigLogic5.DNA3.Cook.TheUserDatasClassSchemaHoldsTheLayoutOfItsCookedForm",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FDNA3CookTheUserDatasClassSchemaHoldsTheLayoutOfItsCookedForm::RunTest(const FString& Parameters)
+{
+	FBlake3 OfTheClass;
+	FAppendToClassSchemaContext ClassContext(&OfTheClass);
+	UDNA3AssetUserData::StaticClass()->CallAppendToClassSchema(ClassContext);
+	FBlake3 OfTheBaseAndTheLayout;
+	FAppendToClassSchemaContext BaseContext(&OfTheBaseAndTheLayout);
+	UObject::AppendToClassSchema(BaseContext);
+	const uint8 Layout = 1;
+	BaseContext.Update(&Layout, sizeof(Layout));
+	for (const UClass* Class = UDNA3AssetUserData::StaticClass(); Class != nullptr; Class = Class->GetSuperClass())
+	{
+		FString Configured;
+		if (GConfig->GetString(TEXT("AppendToClassSchema"), *Class->GetPathName(), Configured, GEditorIni))
+		{
+			Configured.TrimStartAndEndInline();
+			if (!Configured.IsEmpty())
+			{
+				BaseContext.Update(*Configured, sizeof(**Configured) * Configured.Len());
+			}
+		}
+	}
+	return TestTrue(TEXT("the class schema holds the layout of the cooked form"), OfTheClass.Finalize() == OfTheBaseAndTheLayout.Finalize());
 }
 
 // The image extension's cook dependency function, run over the arguments a cook for a target records, hashes what the
@@ -672,7 +943,7 @@ bool FRL5SettingsTheCookDependencyHashesWhatTheCookResolved::RunTest(const FStri
 	const FRL5ImageExtension Extension;
 	const auto HashFor = [&Extension](const ITargetPlatform* Target)
 	{
-		const TArray<UE::Cook::FCookDependency, TInlineAllocator<3>> Dependencies = Extension.GetCookDependencies(Target);
+		const TArray<UE::Cook::FCookDependency, TInlineAllocator<3>> Dependencies = Extension.GetCookDependencies(Target, EDNA3CookOutput::Image);
 		const UE::Cook::FCookDependency* Function = Dependencies.FindByPredicate([](const UE::Cook::FCookDependency& Each)
 		{
 			return Each.GetType() == UE::Cook::ECookDependency::Function;
@@ -810,26 +1081,30 @@ bool FDNA3CookTheCookedContentDependencyHashesTheLevelKept::RunTest(const FStrin
 	return true;
 }
 
-
 // The cooker routes NeedsCook to a native class's default object on task threads (a save under
-// Cook.AllowMultithreadedSave): the DNA3 asset's answers it there, leaving the decision as it found it, with no read of
-// the image extension, which the game thread owns.
+// Cook.AllowMultithreadedSave): the DNA3 asset's and the user data's answer it there, leaving the decision as they found
+// it, with no read of the image extension or other state the game thread owns.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDNA3CookTheNeedsCookEventOnATaskThreadReadsNoImageExtension,
 	"RigLogic5.DNA3.Cook.TheNeedsCookEventOnATaskThreadReadsNoImageExtension",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FDNA3CookTheNeedsCookEventOnATaskThreadReadsNoImageExtension::RunTest(const FString& Parameters)
 {
-	UObject* const Default = GetMutableDefault<UDNA3Asset>();
-	const bool bLeftAsFound = Async(EAsyncExecution::Thread, [Default]()
+	UObject* const Defaults[] = {GetMutableDefault<UDNA3Asset>(), GetMutableDefault<UDNA3AssetUserData>()};
+	const bool bLeftAsFound = Async(EAsyncExecution::Thread, [&Defaults]()
 	{
-		FObjectSaveContextData SaveContextData;
-		UE::Cook::FCookEventContext CookContext(SaveContextData);
-		// Decided ahead: UObject's own answer, which asks the target platform, is not reached.
-		CookContext.SetNeedsCook(UE::Cook::ENeedsCook::Yes);
-		Default->OnCookEvent(UE::Cook::ECookEvent::NeedsCook, CookContext);
-		return CookContext.GetNeedsCook() == UE::Cook::ENeedsCook::Yes;
+		bool bAll = true;
+		for (UObject* Default : Defaults)
+		{
+			FObjectSaveContextData SaveContextData;
+			UE::Cook::FCookEventContext CookContext(SaveContextData);
+			// Decided ahead: UObject's own answer, which asks the target platform, is not reached.
+			CookContext.SetNeedsCook(UE::Cook::ENeedsCook::Yes);
+			Default->OnCookEvent(UE::Cook::ECookEvent::NeedsCook, CookContext);
+			bAll = bAll && CookContext.GetNeedsCook() == UE::Cook::ENeedsCook::Yes;
+		}
+		return bAll;
 	}).Get();
-	return TestTrue(TEXT("the class default object answers NeedsCook on a task thread, the decision as it was"), bLeftAsFound);
+	return TestTrue(TEXT("each class default object answers NeedsCook on a task thread, the decision as it was"), bLeftAsFound);
 }
 
 // A console variable that overrides an enum takes an enumerator's name, its short one or its full one; empty, it overrides
@@ -1242,13 +1517,14 @@ bool FRL5CompiledUnitsACookedJointsLayoutRestoresWhereTheGamesSetWalksIt::RunTes
 	const FPerPlatformRL5JointsLayout LayoutWas = Settings->JointsLayout;
 	const FName RunningName(*Running->IniPlatformName());
 	const FSetByCode Representation(TEXT("a.RigLogic5.RepresentationPolicy"), TEXT("Compiled"));
+	const FNoPruning NoPruning;
 	enum class ERestores : uint8
 	{
 		Own,
 		Walked,
 		JointsFromSource,
 	};
-	const auto RunsUnder = [this, Rigs, Running, Settings, RunningName](const FAuthoredRig& Of, const TCHAR* Group, ERL5CookedJointsLayout Layout, ERL5InstructionSet Set,
+	const auto RunsUnder = [this, Rigs, Running, Settings, RunningName, &Tall](const FAuthoredRig& Of, const TCHAR* Group, ERL5CookedJointsLayout Layout, ERL5InstructionSet Set,
 		ERestores Restores)
 	{
 		Settings->JointsLayout = FPerPlatformRL5JointsLayout();
@@ -1302,6 +1578,11 @@ bool FRL5CompiledUnitsACookedJointsLayoutRestoresWhereTheGamesSetWalksIt::RunTes
 					&& Record.NumWalkedLayoutUnits == Stats.numWalkedLayoutUnits && Record.NumSourceFallbacks == 0u;
 				AddInfo(FString::Printf(TEXT("%s: units %u, restored %u, walked %u, refused %u, from source %u"), *What, Stats.numUnits, Stats.numRestoredUnits, Stats.numWalkedLayoutUnits,
 					Stats.numRefusedUnits, NumFromSource));
+				if (&Of == &Tall)
+				{
+					TestTrue(*FString::Printf(TEXT("%s: the rig's outputs hold the four rows the group adds"), *What),
+						HoldsTheTallLinearRowsAt(Taken.Rig->GetRigLogic(), TConstArrayView<FAuthoredRig>(&Of, 1), 0u));
+				}
 				bRuns = bCounted && bTold && bRecorded && AreTheSameAtEachLOD(EvaluatedAtEachLOD(Taken.Rig->GetRigLogic()), EvaluatedAtEachLOD(*Twin));
 			}
 		}

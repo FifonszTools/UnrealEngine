@@ -47,11 +47,13 @@ namespace UE::RL5Module::Tests
 
 	// The offset of the first 8-byte word of Image, past its header, that overwritten with ones leaves bytes
 	// the load gates take and the unit layout gate refuses as CorruptUnit: what a unit laid out under another
-	// declaration is to this build. INDEX_NONE, with an error added, when no word does.
-	inline int32 FindUnitLayoutBreakingWord(FAutomationTestBase& Test, const FDNA3Image& Image)
+	// declaration is to this build. INDEX_NONE, with an error added, when no word does. First and End (INDEX_NONE: the
+	// image's end) bound the words tried, a unit's extent.
+	inline int32 FindUnitLayoutBreakingWord(FAutomationTestBase& Test, const FDNA3Image& Image, int32 First = static_cast<int32>(sizeof(n2io::ImageHeader)), int32 End = INDEX_NONE)
 	{
 		const TConstArrayView<uint8> Bytes = Image.GetBytes();
-		for (int32 Offset = static_cast<int32>(sizeof(n2io::ImageHeader)); Offset + 8 <= Bytes.Num(); Offset += 8)
+		const int32 Last = End != INDEX_NONE ? FMath::Min(End, Bytes.Num()) : Bytes.Num();
+		for (int32 Offset = First; Offset + 8 <= Last; Offset += 8)
 		{
 			TArray<uint8> Broken(Bytes);
 			FMemory::Memset(Broken.GetData() + Offset, 0xFF, 8);
@@ -194,17 +196,24 @@ namespace UE::RL5Module::Tests
 		return State;
 	}
 
-	// A transient asset that takes Saved as a load gives an asset its state, from a package that names the running
-	// build's custom versions: a cooked package where bCooked, as a cook's save wrote Saved, whose layout is the number in
-	// its own bytes.
-	inline UDNA3Asset* LoadFrom(TArray<uint8>& Saved, bool bCooked)
+	// Object takes Saved as a load gives an object its state, from a package that names the running build's custom
+	// versions and has no linker, as the cooked loader reads an export: a cooked package where bCooked, as a cook's save
+	// wrote Saved. Whether the load read Saved to its end and left its archive in no error.
+	inline bool LoadInto(UObject& Object, TArray<uint8>& Saved, bool bCooked)
 	{
-		UDNA3Asset* Loaded = NewObject<UDNA3Asset>(GetTransientPackage(), NAME_None, RF_Transient);
 		FMemoryReader Reader(Saved, true);
 		Reader.SetCustomVersions(FCurrentCustomVersions::GetAll());
 		Reader.SetIsLoadingFromCookedPackage(bCooked);
 		FObjectAndNameAsStringProxyArchive Loading(Reader, false);
-		Loaded->Serialize(Loading);
+		Object.Serialize(Loading);
+		return !Loading.IsError() && !Reader.IsError() && Reader.Tell() == Reader.TotalSize();
+	}
+
+	// A transient asset that takes Saved as LoadInto gives it; a cooked package's layout is the number in its own bytes.
+	inline UDNA3Asset* LoadFrom(TArray<uint8>& Saved, bool bCooked)
+	{
+		UDNA3Asset* Loaded = NewObject<UDNA3Asset>(GetTransientPackage(), NAME_None, RF_Transient);
+		LoadInto(*Loaded, Saved, bCooked);
 		return Loaded;
 	}
 

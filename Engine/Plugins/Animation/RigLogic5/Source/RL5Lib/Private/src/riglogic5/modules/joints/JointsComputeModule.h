@@ -27,7 +27,7 @@ JointKernels kernelsOf(const ActiveFeatures& features, RotationType rotationType
 
 // Whether every index the kernels and formGroups form over a unit's laid groups lies in its tables as a compile under
 // `kernels` lays them or the compile of another layout they walk does: each record's lengths, type and block height such a
-// compile's, its merged pairs at most half its columns and kMaxMergedPairs, none in a Quaternion group; the groups' values, their
+// compile's, its pairs at most half its columns and kMaxMergedPairs, none in a Quaternion group; the groups' values, their
 // walked columns', contiguous at their walks' half blocks, the last ending at `valuesLength`; a Linear group's listed elements
 // each one to seven, one short of seven, its converted rows no more than its rows, at most three per rotation of the unit 65,535,
 // its write list its rows then a w and the absent elements a quad (DeclaredWrites); `rotationElements`, `columnSlots` (the

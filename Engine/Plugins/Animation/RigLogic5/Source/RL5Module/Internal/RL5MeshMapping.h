@@ -25,6 +25,7 @@
 class FDNA3LockedImage;
 class FRL5RigLogic;
 class USkeletalMesh;
+struct FRL5MeshNames;
 
 // Whether a capture's currency also compares the mesh's bone and morph target names and its reference rotations.
 enum class ERL5NameCheck : uint8
@@ -41,9 +42,9 @@ enum class ERL5ControlRange : uint8
 	Clamped,
 };
 
-// The joints, animated maps, raw controls and mesh regions a mapping resolves and the (mesh, blend shape channel)
-// pairs with their morph targets, by object id and in the order the image's tables hold them, each name formed as
-// FRL5MeshMapping looks it up, where Read runs: a mapping forms none. It holds ids and FNames alone, nothing of the
+// The joints, animated maps, raw controls and mesh regions and the (mesh, blend shape channel) pairs with their morph
+// targets that FRL5MeshNames::Resolve matches to a mesh, by object id and in the order the image's tables hold them, each
+// name formed as Resolve looks it up, where Read runs: a resolve forms none. It holds ids and FNames alone, nothing of the
 // image. A name of no form its type takes, or one an FName cannot hold, is None.
 struct FRL5RigNames
 {
@@ -166,11 +167,14 @@ struct FRL5MeshCapture
 {
 	RL5MODULE_API static TSharedRef<const FRL5MeshCapture> Read(const USkeletalMesh& Mesh);
 
-	// Whether the mesh still has the skeleton and the bone and morph target counts read here; with Compare, the same
-	// bone and morph target names in the same order and the same reference rotations as well.
+	// Whether the mesh still has the skeleton, the bone and morph target counts and the names record read here; with
+	// Compare, the same bone and morph target names in the same order and the same reference rotations as well.
 	RL5MODULE_API bool IsCurrent(const USkeletalMesh& Mesh, ERL5NameCheck NameCheck) const;
 
 	FGuid SkeletonGuid;
+	// The mesh's DNA3 user data's cooked names record (UDNA3AssetUserData::GetCookedMeshData); null where none was
+	// loaded. Its bytes are hostile: FRL5MeshNames::FromCooked alone reads them.
+	TSharedPtr<const TArray<uint8>> CookedNames;
 	// By bone index.
 	TArray<FName> BoneNames;
 	TArray<int32> BoneParents;
@@ -183,6 +187,7 @@ struct FRL5MeshCapture
 	uint32 ReferenceRotationHash = 0;
 
 private:
+	static TSharedPtr<const TArray<uint8>> CookedNamesOf(const USkeletalMesh& Mesh);
 	static uint32 NameHashOf(const USkeletalMesh& Mesh);
 	static uint32 ReferenceRotationHashOf(const USkeletalMesh& Mesh);
 };
@@ -220,17 +225,18 @@ public:
 	// A test's record of mappings made: each Create handed it adds to it.
 	struct FCreateCounts
 	{
-		// One per library bind: a joint with a bone, a distinct channel of the pairs, an animated map, a raw control, a mesh region.
+		// One per library bind: a joint with a bone, a distinct channel of the pairs with a morph target, an animated map, a
+		// raw control and a mesh region with a curve.
 		uint32 NumBinds = 0;
 		// One per LOD whose plan's steps are walked.
 		uint32 NumPlanWalks = 0;
 	};
 
-	// RigNames are those of the image Rig was created from, read with Rig's number of LODs and composition; Plan the rig's
-	// own, or one Rig linked that its next schedule swaps in. Whole from FirstLOD on. Any thread: it reads no
-	// USkeletalMesh. Names read with fewer LODs than the rig's map nothing, a defect said once. Counts (optional) is a
-	// test's record.
-	RL5MODULE_API static TSharedRef<const FRL5MeshMapping> Create(const FRL5RigLogic& Rig, const rl5::EvaluationPlan& Plan, const FRL5RigNames& RigNames, const FRL5MeshCapture& Mesh, FRL5RigLOD FirstLOD, FCreateCounts* Counts = nullptr);
+	// The one bind of a rig's names on a mesh. Names are made for Mesh, from the names of the image Rig was created from,
+	// read with Rig's number of LODs and composition; Create reads Mesh by their indices unchecked. Plan is the rig's own,
+	// or one Rig linked that its next schedule swaps in. Whole from FirstLOD on. Any thread: it reads no USkeletalMesh.
+	// Names read with fewer LODs than the rig's map nothing, a defect said once. Counts (optional) is a test's record.
+	RL5MODULE_API static TSharedRef<const FRL5MeshMapping> Create(const FRL5RigLogic& Rig, const rl5::EvaluationPlan& Plan, const FRL5MeshNames& Names, const FRL5MeshCapture& Mesh, FRL5RigLOD FirstLOD, FCreateCounts* Counts = nullptr);
 
 	RL5MODULE_API uint32 GetNumLODs() const;
 	RL5MODULE_API FRL5RigLOD GetFirstLOD() const;

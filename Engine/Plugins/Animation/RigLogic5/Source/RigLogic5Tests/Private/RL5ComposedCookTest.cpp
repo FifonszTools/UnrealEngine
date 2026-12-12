@@ -4,6 +4,7 @@
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 
 #include "DNA3Asset.h"
+#include "DNA3AssetUserData.h"
 #include "DNA3BulkByteSource.h"
 #include "DNA3Image.h"
 #include "DNA3ImageBulkData.h"
@@ -11,6 +12,8 @@
 #include "RL5AuthoredRig.h"
 #include "RL5Configuration.h"
 #include "RL5ImageExtension.h"
+#include "RL5MeshMapping.h"
+#include "RL5MeshNames.h"
 #include "RL5RigLogic.h"
 #include "RL5Settings.h"
 #include "RL5SharedRig.h"
@@ -20,6 +23,7 @@
 #include "CoreMinimal.h"
 #include "Containers/ArrayView.h"
 #include "Engine/Engine.h"
+#include "Engine/SkeletalMesh.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformMisc.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
@@ -324,6 +328,61 @@ bool FDNA3AssetAStoredLayoutOfAComposedImageIsByEachFragmentsOwnLODs::RunTest(co
 	return true;
 }
 
+// The mesh of a composed character carries one names record over every member: a cook's save of its DNA3 user data
+// writes the record a cooked load hands out, the mesh's under the key a game takes under the composition, mapping it at
+// every first LOD as Resolve does, with joints on the composing asset's bones and on the member's. The same record under
+// no composition is refused.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDNA3CookAComposedCharactersMeshCarriesOneRecordOverEveryMember,
+	"RigLogic5.DNA3.Cook.AComposedCharactersMeshCarriesOneNamesRecordOverEveryMember",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FDNA3CookAComposedCharactersMeshCarriesOneRecordOverEveryMember::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::ComposedCookTests;
+
+	const FComposedRig Whole = AuthorComposedRig(*this, FComposedRig::Composing | FComposedRig::Member);
+	if (!Whole.Image.IsValid())
+	{
+		return false;
+	}
+	FAnimNodeFixture Fixture;
+	const TCHAR* const Prefixes[] = {TEXT(""), TEXT("body_")};
+	Fixture.BuildSkeletalMesh(Prefixes);
+	if (!Fixture.BuildAsset(*this, Whole.Image, Whole.Composition, true))
+	{
+		return false;
+	}
+	UDNA3AssetUserData* UserData = Fixture.Mesh->GetAssetUserData<UDNA3AssetUserData>();
+	if (!TestNotNull(TEXT("the mesh's DNA3 user data"), UserData))
+	{
+		return false;
+	}
+	TArray<uint8> Saved;
+	const bool bSaved = CookSave(*UserData, Saved);
+	const TOptional<TSharedPtr<const TArray<uint8>>> Carried = CookedMeshDataLoadedFrom(Saved, Fixture.Mesh.Get());
+	const TSharedPtr<const FRL5MeshNames> Parsed = bSaved && Carried.IsSet() && Carried.GetValue().IsValid() ? ParsedNamesRecordOf(*Carried.GetValue(), *Fixture.Asset, *Fixture.Mesh) : nullptr;
+	if (!TestTrue(TEXT("the cooked load hands out the mesh's record under the composition, which maps it at every first LOD as Resolve does"), Parsed.IsValid()))
+	{
+		return false;
+	}
+	const bool bOnTheComposingAssetsBones = Parsed->Joints.ContainsByPredicate([](const FRL5MeshNames::FJoint& Joint)
+	{
+		return Joint.Bone >= 0 && Joint.Bone < FAuthoredRig::NumJoints;
+	});
+	const bool bOnTheMembersBones = Parsed->Joints.ContainsByPredicate([](const FRL5MeshNames::FJoint& Joint)
+	{
+		return Joint.Bone >= FAuthoredRig::NumJoints;
+	});
+	TestTrue(TEXT("its joints lie on the composing asset's bones and on the member's"), bOnTheComposingAssetsBones && bOnTheMembersBones);
+	const FDNA3LockedImage Locked = Whole.Image->TryLock();
+	const TOptional<uint64> UnderNone = UE::RL5Module::Private::RigNamesDigestOf(Locked, n2io::PersistentId(), FComposedRig::NumLODs);
+	if (!TestTrue(TEXT("the image's names are keyed under no composition"), UnderNone.IsSet()))
+	{
+		return false;
+	}
+	const FRL5RecordVerdict UnderNoComposition = FRL5MeshNames::FromCooked(*Carried.GetValue(), UnderNone.GetValue(), *FRL5MeshCapture::Read(*Fixture.Mesh), FComposedRig::NumLODs);
+	return TestTrue(TEXT("under no composition the record is refused by its rig key"), UnderNoComposition.HasError() && UnderNoComposition.GetError() == ERL5RecordRefusal::RigKey);
+}
+
 // The scratch packages a cook is pointed at, which the import commandlet cannot make: an asset holding a
 // composed character saved into the folder of the project's content RL5_TEST_COOK_SAVE names, and the same
 // asset, the first eight bytes of its stored image overwritten, into the folder of that name followed by
@@ -537,13 +596,14 @@ bool FRL5CompiledUnitsACookedComposedAssetRestoresWhereTheGamesSetWalksIt::RunTe
 	// The editor's target and the game's are of one platform: one name sets both.
 	const FName PlatformName(*Game->IniPlatformName());
 	const FSetByCode Representation(TEXT("a.RigLogic5.RepresentationPolicy"), TEXT("Compiled"));
+	const FNoPruning NoPruning;
 	enum class ERestores : uint8
 	{
 		Own,
 		Walked,
 		JointsFromSource,
 	};
-	const auto RunsUnder = [this, Rigs, Settings, PlatformName](const FComposedRig& Of, const TCHAR* Group, const ITargetPlatform* Target, bool bForAGame, ERL5CookedJointsLayout Layout,
+	const auto RunsUnder = [this, Rigs, Settings, PlatformName, &Tall](const FComposedRig& Of, const TCHAR* Group, const ITargetPlatform* Target, bool bForAGame, ERL5CookedJointsLayout Layout,
 		ERL5InstructionSet Set, ERestores Restores)
 	{
 		Settings->JointsLayout = FPerPlatformRL5JointsLayout();
@@ -611,6 +671,11 @@ bool FRL5CompiledUnitsACookedComposedAssetRestoresWhereTheGamesSetWalksIt::RunTe
 			TestTrue(*FString::Printf(TEXT("%s: the step record holds the rig's numbers and no turn to source"), *What),
 				Record.NumRestoredUnits == Stats.numRestoredUnits && Record.NumRefusedUnits == Stats.numRefusedUnits && Record.NumWalkedLayoutUnits == Stats.numWalkedLayoutUnits
 				&& Record.NumSourceFallbacks == 0u);
+			if (&Of == &Tall)
+			{
+				TestTrue(*FString::Printf(TEXT("%s: the rig's outputs hold the four rows each rig's group adds"), *What),
+					HoldsTheTallLinearRowsAt(Taken.Rig->GetRigLogic(), TConstArrayView<FAuthoredRig>(Of.Rigs, 2), 0u));
+			}
 			bool bSame = Taken.Rig->GetRigLogic().GetLibraryRig().lods() == FComposedRig::NumLODs && Uncooked->GetLibraryRig().lods() == FComposedRig::NumLODs;
 			for (uint32 LOD = 0; bSame && LOD < FComposedRig::NumLODs; ++LOD)
 			{

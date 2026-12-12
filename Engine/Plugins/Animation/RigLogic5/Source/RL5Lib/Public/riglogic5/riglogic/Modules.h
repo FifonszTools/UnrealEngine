@@ -611,11 +611,13 @@ public:
     // writes nothing and returns Ok.
     RL5API_MEMBER virtual Result dump(const ComputeUnit* unit, const Ports& ports, Fragment* fragment, n2io::UnitId unitId) const;
     // Fills `unit` from the compiled unit Ready at `context->unitId()`, copied out of it, and declares its chunks as its
-    // `compile` does, by slot; it reads no other unit, and the unit equals, byte for byte, the one `compile` fills under
-    // the Configuration the compiled unit was compiled under (of a unit `validate` states Adapted, the one `compile` fills
-    // of its source's values rounded to halves, widened). The rig asks it in place of `compile` where the fragment's
-    // compiled-metadata unit passes the Metadata check (`CompiledUnits::validate`) and `validate` states Ok,
-    // WalkedBlockLayout or Adapted of the module's listing under the rig's
+    // `compile` does, by slot; it reads no other unit, and the unit equals, byte for byte, the one `compile` of the
+    // library that dumped it fills under the Configuration the compiled unit was compiled under (of a unit `validate`
+    // states Adapted, the one `compile` fills of its source's values rounded to halves, widened): a library's compile may
+    // lay a unit otherwise at the same unit version, every unit it dumped still restoring and evaluating as it compiled,
+    // so a cook equals the running compile where both are of one library and is made again where the library changes.
+    // The rig asks it in place of `compile` where the fragment's compiled-metadata unit passes the Metadata check
+    // (`CompiledUnits::validate`) and `validate` states Ok, WalkedBlockLayout or Adapted of the module's listing under the rig's
     // Configuration; any refusal of it is followed by `compile`. A restored unit's slots are bounded to the id tables and objects
     // its compiled unit's slot lists name, where the rig reserves them, not to their writers: a slot another unit also writes is
     // refused when the plan is built, and the rig with it. The default fills nothing and returns ModuleRefused.

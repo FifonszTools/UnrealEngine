@@ -44,7 +44,8 @@ public:
 	RL5MODULE_API virtual FString ValidateCookedImage(const FDNA3Image& Cooked, n2io::PersistentId Composition, const ITargetPlatform* Target, EDNA3CookedContent Kept) const override;
 	// URL5Settings::GetCompiledOnlyRefusal for Target under Compiled; empty under any other level. Game thread.
 	RL5MODULE_API virtual FString GetCookedContentRefusal(EDNA3CookedContent Kept, const ITargetPlatform* Target) const override;
-	// FRL5ResidencyTask::MakeRigUnits of Cooked under the dump configuration, in Compiled. Game thread.
+	// FRL5ResidencyTask::MakeRigUnits of Cooked under the dump configuration, in Compiled, the names' units kept. Game
+	// thread.
 	RL5MODULE_API virtual TUniquePtr<const n2io::ImageFilter> MakeCompiledRigUnits(const FDNA3LockedImage& Cooked, n2io::PersistentId Composition, const ITargetPlatform* Target) const override;
 	// The RigLogic 5 revision, the form of the configuration a cooked package carries, the representation policy and the
 	// Configuration a cook for Target dumps by. Game thread.
@@ -55,11 +56,17 @@ public:
 	// URL5Settings::GetCookedInstructionSet names, never Any, and the floating point model, which no compiled unit's bytes
 	// depend on, at its default: neither the model nor the instruction set a game runs is in GetCookKey.
 	static RL5MODULE_API FRL5Configuration GetDumpConfiguration(n2io::PersistentId Composition, const ITargetPlatform* Target);
-	// What a cook for Target depends on: HashCookDependency over Target's platform name;
+	// The mesh's names record, FRL5MeshNames::ToCooked of Resolve over the whole image's names and the mesh's capture,
+	// keyed by RigNamesDigestOf behind ValidateRigNamesHashes; empty where Asset's image is not whole, the gate refuses
+	// (one Log line) or a curve's text is too long for a record. It reads no cook level, policy or setting.
+	RL5MODULE_API virtual TArray<uint8> CookMeshData(const USkeletalMesh& Mesh, const UDNA3Asset& Asset) const override;
+	// What a cook of Output for Target depends on. Image: HashCookDependency over Target's platform name;
 	// a.RigLogic5.RepresentationPolicy for Target and URL5Settings, which hold the policy and the per-platform values a
 	// cooked package carries or dumps by: values a project or a platform sets. A change of a carried value alone saves the
-	// package again under the same GetCookKey, its compiled units taken from the derived data cache.
-	RL5MODULE_API TArray<UE::Cook::FCookDependency, TInlineAllocator<3>> GetCookDependencies(const ITargetPlatform* Target) const;
+	// package again under the same GetCookKey, its compiled units taken from the derived data cache. MeshData: the code
+	// the record is made by, a function of N2IO's and DNA3's revisions, which read the names, and of
+	// FRL5MeshNames::CookedForm.
+	RL5MODULE_API TArray<UE::Cook::FCookDependency, TInlineAllocator<3>> GetCookDependencies(const ITargetPlatform* Target, EDNA3CookOutput Output) const;
 	// The cook dependency function: the RigLogic 5 revision the compiled units are dumped by, the form of the configuration
 	// the package carries, and HashCookResolution of what GetDumpConfiguration and FRL5Configuration::OfPlatform resolve for
 	// the target whose ITargetPlatform::PlatformName is Args' one string. An incremental cook runs it again over the
@@ -71,7 +78,7 @@ public:
 	static RL5MODULE_API void HashCookResolution(const FRL5Configuration& Dumped, const FRL5Configuration& Carried, UE::Cook::FCookDependencyContext& Context);
 	// Declares GetCookDependencies as the save's build dependencies: they change the cooked bytes the save writes, not
 	// what a load of the package reads.
-	RL5MODULE_API virtual void OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext) const override;
+	RL5MODULE_API virtual void OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext, EDNA3CookOutput Output) const override;
 #endif
 
 private:

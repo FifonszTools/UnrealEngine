@@ -1993,23 +1993,10 @@ bool FRL5ResidencyAWindowedComposedCharacterIsTheWholeOneOnTheMesh::RunTest(cons
 			const FRL5RigInstance* Evaluated = Fixture->Native()->GetRigInstance();
 			bSame &= Evaluated != nullptr && Evaluated->GetLibraryInstance().lod(0u) == LOD;
 		}
-		for (int32 Bone = 0; bSame && Bone < Windowed.BoneSpace.Num(); ++Bone)
-		{
-			const FTransform& Of = Windowed.BoneSpace[Bone];
-			const FTransform& WholeOnes = WholeOne.BoneSpace[Bone];
-			bSame &= Of.GetTranslation() == WholeOnes.GetTranslation() && Of.GetRotation() == WholeOnes.GetRotation() && Of.GetScale3D() == WholeOnes.GetScale3D();
-		}
 		int32 NumCurves = 0;
-		Windowed.Curves.ForEachElement([&WholeOne, &bSame, &NumCurves](const UE::Anim::FCurveElement& Element)
-		{
-			const UE::Anim::FCurveElement* WholeOnes = WholeOne.FindCurve(Element.Name);
-			bSame &= WholeOnes != nullptr && WholeOnes->Value == Element.Value && WholeOnes->Flags == Element.Flags;
-			++NumCurves;
-		});
-		int32 NumWholeOnesCurves = 0;
-		WholeOne.Curves.ForEachElement([&NumWholeOnesCurves](const UE::Anim::FCurveElement&) { ++NumWholeOnesCurves; });
+		bSame &= Windowed.HoldsThePoseAndCurvesOf(WholeOne, NumCurves);
 		TestTrue(*FString::Printf(TEXT("mesh LOD %u: both nodes are bound at that LOD, and every bone and every curve of the windowed character is, bit for bit, the whole one's"), LOD),
-			bSame && NumCurves == NumWholeOnesCurves);
+			bSame);
 	};
 
 	Windowed.Tick();

@@ -1,0 +1,139 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+// Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
+
+#include "DNA3AssetUserData.h"
+
+#include "DNA3Asset.h"
+#include "DNA3ImageExtension.h"
+#include "DNA3LoadArchive.h"
+#include "DNA3Module.h"
+
+#include "Engine/SkeletalMesh.h"
+#include "Serialization/Archive.h"
+#include "UObject/ObjectSaveContext.h"
+#include "UObject/Package.h"
+
+#if WITH_EDITOR
+#include "Cooker/CookDependency.h"
+#include "Cooker/CookEvents.h"
+#endif
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(DNA3AssetUserData)
+
+namespace UE::DNA3Module::Private
+{
+	// The first byte of the cooked form UDNA3AssetUserData::Serialize adds to the tagged properties, 0 for no mesh data;
+	// stepped on any change of the bytes behind it.
+	constexpr uint8 CookedMeshDataLayout = 1;
+}
+
+TSharedPtr<const TArray<uint8>> UDNA3AssetUserData::GetCookedMeshData() const
+{
+	return CookedMeshData;
+}
+
+void UDNA3AssetUserData::Serialize(FArchive& Ar)
+{
+	Super::Serialize(Ar);
+	// Every pass of a cook's save, its reference collectors too, writes the same bytes; as UDNA3Asset's cooked form.
+	const bool bCookedForm = (Ar.IsSaving() && Ar.IsCooking()) || Ar.IsLoadingFromCookedPackage();
+	if (!bCookedForm)
+	{
+		return;
+	}
+	if (Ar.IsLoading())
+	{
+		CookedMeshData.Reset();
+		if (Ar.IsError())
+		{
+			return;
+		}
+		const UE::DNA3Module::Private::FLoadArchive Archive(Ar, this);
+		uint8 Layout = 0;
+		// A package cooked by a build that wrote no such byte ends here.
+		if (!Archive.Read(Layout))
+		{
+			return;
+		}
+		int32 Num = 0;
+		TArray<uint8> Bytes;
+		// The byte, and behind CookedMeshDataLayout the record, end the export: another layout, a length the archive does
+		// not hold and bytes left behind them are of no form this build wrote, and the export is read past to its end.
+		const bool bForm = Layout == 0 || (Layout == UE::DNA3Module::Private::CookedMeshDataLayout && Archive.Read(Num) && Archive.ReadBytes(Num, Bytes));
+		if (!bForm || !Archive.IsAtTheEnd())
+		{
+			Archive.SkipToTheEnd(true);
+			return;
+		}
+		if (Layout != 0 && !Ar.IsError())
+		{
+			CookedMeshData = MakeShared<TArray<uint8>>(MoveTemp(Bytes));
+		}
+		return;
+	}
+#if WITH_EDITOR
+	// Never empty: PreSave adds none for no bytes. A saving archive reads the array, never writes it.
+	TArray<uint8>* Prepared = CookedMeshDataByTarget.Find(Ar.CookingTarget());
+#else
+	TArray<uint8>* Prepared = nullptr;
+#endif
+	uint8 Layout = Prepared != nullptr ? UE::DNA3Module::Private::CookedMeshDataLayout : 0;
+	Ar << Layout;
+	if (Prepared != nullptr)
+	{
+		Ar << *Prepared;
+	}
+}
+
+void UDNA3AssetUserData::PreSave(FObjectPreSaveContext SaveContext)
+{
+	Super::PreSave(SaveContext);
+#if WITH_EDITOR
+	const ITargetPlatform* const Target = SaveContext.GetTargetPlatform();
+	CookedMeshDataByTarget.Remove(Target);
+	const USkeletalMesh* const Mesh = Cast<USkeletalMesh>(GetOuter());
+	const IDNA3ImageExtension* const ImageExtension = FDNA3Module::Get().GetImageExtension();
+	if (!SaveContext.IsCooking() || Mesh == nullptr || DNA3Asset == nullptr || ImageExtension == nullptr)
+	{
+		return;
+	}
+	TArray<uint8> Bytes = ImageExtension->CookMeshData(*Mesh, *DNA3Asset);
+	if (!Bytes.IsEmpty())
+	{
+		CookedMeshDataByTarget.Add(Target, MoveTemp(Bytes));
+	}
+#endif
+}
+
+#if WITH_EDITOR
+void UDNA3AssetUserData::OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext)
+{
+	Super::OnCookEvent(CookEvent, CookContext);
+	if (CookEvent != UE::Cook::ECookEvent::PlatformCookDependencies || !CookContext.IsCooking() || Cast<USkeletalMesh>(GetOuter()) == nullptr || DNA3Asset == nullptr)
+	{
+		return;
+	}
+	const IDNA3ImageExtension* const ImageExtension = FDNA3Module::Get().GetImageExtension();
+	if (ImageExtension == nullptr)
+	{
+		return;
+	}
+	ImageExtension->OnCookEvent(CookEvent, CookContext, EDNA3CookOutput::MeshData);
+	CookContext.AddSaveBuildDependency(UE::Cook::FCookDependency::Package(DNA3Asset->GetPackage()->GetFName()));
+}
+
+void UDNA3AssetUserData::ClearAllCachedCookedPlatformData()
+{
+	Super::ClearAllCachedCookedPlatformData();
+	CookedMeshDataByTarget.Reset();
+}
+#endif
+
+#if WITH_EDITORONLY_DATA
+void UDNA3AssetUserData::AppendToClassSchema(FAppendToClassSchemaContext& Context)
+{
+	Super::AppendToClassSchema(Context);
+	const uint8 Layout = UE::DNA3Module::Private::CookedMeshDataLayout;
+	Context.Update(&Layout, sizeof(Layout));
+}
+#endif

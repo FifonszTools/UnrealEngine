@@ -11,6 +11,7 @@
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "RL5Configuration.h"
 #include "RL5MeshMapping.h"
+#include "RL5MeshNames.h"
 #include "RL5Module.h"
 #include "RL5RigLogic.h"
 #include "RL5StepSeconds.h"
@@ -114,23 +115,25 @@ namespace UE::RL5Module::Private
 	}
 
 	// Of what a window keeps, what an arrival into a rig holding the window Held keeps fetches: the Partitioned units Held
-	// does not keep, every Singleton's, and the units the names are read from, which FRL5Arrival::ReadNames reads anew over
-	// every LOD. The rig holds the compiled form of the chunks Held keeps, never of a Singleton's unit, and the take behind
-	// Held unloaded them: a chunk the arrival compiles reads a Singleton's (the delta group table, the GUI table), the
-	// chunk stating every declared LOD among them where the first use left it to the arrival (a member whose units lie at
-	// a chunk the first use's window does not hold). A range is answered "may be needed": what Held keeps is told unit by
-	// unit.
+	// does not keep and the units the names are read from where bReadsNames, which FRL5Arrival::ReadNames reads anew over
+	// every LOD; no Singleton. A reserve reads none, and a compile reads one only where no unit the rig published keeps
+	// what it needs of it: the library keeps what a compile reads of the Singletons in the unit of the chunk stating every
+	// declared LOD, which its create compiles at the first use whatever the window lists there, so a fragment stating no
+	// such chunk answers NotResident here, as does one edited behind what the rig kept, and that arrival is refused
+	// (FRL5Residency::GiveUpArrival). A range is answered "may be needed": what Held keeps is told unit by unit.
 	struct FArrivingUnits final : public n2io::ImageFilter
 	{
-		explicit FArrivingUnits(TUniquePtr<const n2io::ImageFilter>&& InHeld)
+		FArrivingUnits(TUniquePtr<const n2io::ImageFilter>&& InHeld, bool bInReadsNames)
 			: Held(MoveTemp(InHeld))
 			, RigNames(RigNamesUnitTypes, UE_ARRAY_COUNT(RigNamesUnitTypes))
+			, bReadsNames(bInReadsNames)
 		{
 		}
 
 		virtual bool isUnitNeeded(const n2io::UnitQuery& unit, const n2io::FilterContext* context) const override
 		{
-			return RigNames.holdsType(unit.type) || (unit.flags & n2io::flags::Partitioned) == 0u || !Held->isUnitNeeded(unit, context);
+			const bool bPartitioned = (unit.flags & n2io::flags::Partitioned) != 0u;
+			return (bReadsNames && RigNames.holdsType(unit.type)) || (bPartitioned && !Held->isUnitNeeded(unit, context));
 		}
 
 		virtual bool isUnitRangeNeeded(const n2io::UnitRangeQuery&, const n2io::FilterContext*) const override
@@ -140,21 +143,24 @@ namespace UE::RL5Module::Private
 
 		const TUniquePtr<const n2io::ImageFilter> Held;
 		const n2io::UnitTypeFilter RigNames;
+		const bool bReadsNames;
 	};
 
 	// The units a rig and its names are made from at its LODs from RigLOD to the coarsest its LOD limit evaluates:
 	// fragment by fragment, the library's rig units filter over the fragment's own LODs from its first to its last, of
-	// the units the rig is made from in Representation and the one unit type FRL5RigNames::Read reads beside them, the
-	// MeshChannels pairs'. The library's filter alone decides what a rig reads, an id table at a chunk whose set holds no
+	// the units the rig is made from in Representation and, where bReadsNames, the one unit type FRL5RigNames::Read reads
+	// beside them, the MeshChannels pairs'. The library's filter alone decides what a rig reads, an id table at a chunk whose set holds no
 	// LOD among them; the window only narrows the LODs. HeldLOD, set for an arrival into a rig whose first LOD it is:
-	// of those, the FArrivingUnits of the same window from HeldLOD. The residency fetches and gates these and no other.
-	// One filter, so one fetch brings them. Made through a locked image, on its Scratch; a fragment FragmentLODs does not
+	// of those, the FArrivingUnits of the same window from HeldLOD.
+	// bReadsNames: the rig reads its names from the image (FRL5SharedRig::GetNames), or the task reads them.
+	// The residency fetches and gates these and no other. One filter, so one fetch brings them. Made through a locked image, on its Scratch; a fragment FragmentLODs does not
 	// name is asked whole. InExtension: the image extension whose unit types are a rig's, handed by the game thread.
 	struct FRigUnits final : public n2io::ImageFilter
 	{
-		FRigUnits(const IDNA3ImageExtension* InExtension, const FDNA3LockedImage& Locked, const FRL5Configuration& Configuration, const TArray<FRL5SharedRig::FFragmentLODs>& FragmentLODs, FRL5RigLOD RigLOD, rl5::UnitRepresentation Representation, TOptional<FRL5RigLOD> HeldLOD)
-			: Arriving(HeldLOD.IsSet() ? MakeUnique<FArrivingUnits>(MakeUnique<FRigUnits>(InExtension, Locked, Configuration, FragmentLODs, HeldLOD.GetValue(), Representation, TOptional<FRL5RigLOD>())) : nullptr)
+		FRigUnits(const IDNA3ImageExtension* InExtension, const FDNA3LockedImage& Locked, const FRL5Configuration& Configuration, const TArray<FRL5SharedRig::FFragmentLODs>& FragmentLODs, FRL5RigLOD RigLOD, rl5::UnitRepresentation Representation, TOptional<FRL5RigLOD> HeldLOD, bool bInReadsNames)
+			: Arriving(HeldLOD.IsSet() ? MakeUnique<FArrivingUnits>(MakeUnique<FRigUnits>(InExtension, Locked, Configuration, FragmentLODs, HeldLOD.GetValue(), Representation, TOptional<FRL5RigLOD>(), bInReadsNames), bInReadsNames) : nullptr)
 			, RigTypes(InExtension)
+			, bReadsNames(bInReadsNames)
 		{
 			for (const dna3::Fragment* Fragment : Locked.GetDNA().fragments())
 			{
@@ -206,7 +212,7 @@ namespace UE::RL5Module::Private
 			// The library's filter keeps every unit of a type no module reads - the geometry and a converter's units among
 			// them - for its caller to narrow to the rig unit types, the cook's own rule: a type the cook left with no bytes
 			// is never asked. No unit of a fragment the image did not hold is kept, as the library's.
-			return Window != nullptr && RigTypes.Holds(Query.type) && Ask(*Windows[Window->Window], Query, Context);
+			return Window != nullptr && RigTypes.Holds(Query.type) && (bReadsNames || Query.type != UE::DNA3Module::MeshChannelsUnitType) && Ask(*Windows[Window->Window], Query, Context);
 		}
 
 		struct FFragmentWindow
@@ -223,6 +229,7 @@ namespace UE::RL5Module::Private
 		TArray<TUniquePtr<rl5::RigUnitsFilter>, TInlineAllocator<4>> Windows;
 		TArray<FFragmentWindow, TInlineAllocator<4>> Fragments;
 		const UE::DNA3Module::FRigUnitTypes RigTypes;
+		const bool bReadsNames;
 	};
 
 	// What an unload drops: every unit but the ones a streaming load holds inline, the compiled-metadata unit among them.
@@ -251,11 +258,30 @@ namespace UE::RL5Module::Private
 			Record.NumBytesFetched = Reads.NumBytes;
 		});
 	}
+
+	// Each claimed mesh's cooked record parsed under the image's key, and whether the rig reads its names: where the image
+	// holds their units, unless a mesh was claimed and every claimed mesh's record was accepted. Ahead of the first use's
+	// filter, which leaves the pairs out where the names are not read. The key is taken here only where a claimed mesh
+	// carries a record: the issue runs on the game thread outside a cooked game.
+	void ReadRecords(FRL5ResidencyTask::FFirstUse& FirstUse, const FDNA3LockedImage& Locked, n2io::PersistentId Composition)
+	{
+		if (FirstUse.Meshes.ContainsByPredicate([](const FRL5ResidencyTask::FClaimedMesh& Each) { return Each.Capture->CookedNames.IsValid(); }))
+		{
+			FirstUse.RecordKey = RecordKeyOf(Locked, Composition);
+		}
+		FirstUse.Records.Reset(FirstUse.Meshes.Num());
+		bool bEveryRecord = FirstUse.Meshes.Num() > 0;
+		for (const FRL5ResidencyTask::FClaimedMesh& Each : FirstUse.Meshes)
+		{
+			bEveryRecord &= FirstUse.Records.Add_GetRef(RecordOf(*Each.Capture, FirstUse.RecordKey)).HasValue();
+		}
+		FirstUse.bReadsNames = FirstUse.bImageHoldsNames && !bEveryRecord;
+	}
 }
 
-TUniquePtr<const n2io::ImageFilter> FRL5ResidencyTask::MakeRigUnits(const IDNA3ImageExtension* Extension, const FDNA3LockedImage& Locked, const FRL5Configuration& Configuration, rl5::UnitRepresentation Representation)
+TUniquePtr<const n2io::ImageFilter> FRL5ResidencyTask::MakeRigUnits(const IDNA3ImageExtension* Extension, const FDNA3LockedImage& Locked, const FRL5Configuration& Configuration, rl5::UnitRepresentation Representation, bool bReadsNames)
 {
-	return MakeUnique<UE::RL5Module::Private::FRigUnits>(Extension, Locked, Configuration, TArray<FRL5SharedRig::FFragmentLODs>(), FRL5RigLOD{0}, Representation, TOptional<FRL5RigLOD>());
+	return MakeUnique<UE::RL5Module::Private::FRigUnits>(Extension, Locked, Configuration, TArray<FRL5SharedRig::FFragmentLODs>(), FRL5RigLOD{0}, Representation, TOptional<FRL5RigLOD>(), bReadsNames);
 }
 
 FRL5ResidencyTask::FRL5ResidencyTask(EIssue InIssue)
@@ -396,7 +422,7 @@ FRL5ResidencyTask::FTaskResult FRL5ResidencyTask::IssueFetch(FTaskResult&& Hande
 		// A rig was made from a paired window: its fragments' LODs pair every member. What the rig holds from its first LOD
 		// on is not fetched again.
 		const uint64 FilterCycles = FPlatformTime::Cycles64();
-		const FRigUnits RigUnits(Issued.Extension, Issued.Locked, Configuration, Issued.Arrival->Rig->GetFragmentLODs(), Issued.Arrival->FirstLOD, Issued.Arrival->Representation, Issued.Arrival->EndLOD);
+		const FRigUnits RigUnits(Issued.Extension, Issued.Locked, Configuration, Issued.Arrival->Rig->GetFragmentLODs(), Issued.Arrival->FirstLOD, Issued.Arrival->Representation, Issued.Arrival->EndLOD, Issued.Arrival->bReadsNames);
 		FilterSeconds = SecondsSince(FilterCycles);
 		FetchCounted(Issued, RigUnits, MoveTemp(OnFetched));
 	}
@@ -406,7 +432,8 @@ FRL5ResidencyTask::FTaskResult FRL5ResidencyTask::IssueFetch(FTaskResult&& Hande
 		const uint64 FilterCycles = FPlatformTime::Cycles64();
 		FirstUse.FragmentLODs = FragmentLODsOf(Issued.Locked, Configuration.Composition, FirstUse.LODLimit);
 		Issued.ForTestRecord([](FTaskRecord& Record) { ++Record.NumFragmentLODsMade; });
-		const FRigUnits RigUnits(Issued.Extension, Issued.Locked, Configuration, FirstUse.FragmentLODs, FirstUse.FirstLOD, FirstUse.Representation, TOptional<FRL5RigLOD>());
+		ReadRecords(FirstUse, Issued.Locked, Configuration.Composition);
+		const FRigUnits RigUnits(Issued.Extension, Issued.Locked, Configuration, FirstUse.FragmentLODs, FirstUse.FirstLOD, FirstUse.Representation, TOptional<FRL5RigLOD>(), FirstUse.bReadsNames);
 		FilterSeconds = SecondsSince(FilterCycles);
 		FetchCounted(Issued, RigUnits, MoveTemp(OnFetched));
 	}
@@ -472,7 +499,7 @@ FRL5ResidencyTask::FTaskResult FRL5ResidencyTask::RunArrival(FTaskResult&& Resul
 	case FRL5Arrival::EPass::Gate:
 	{
 		SCOPE_CYCLE_COUNTER(STAT_RigLogic5_ResidencyArrivalGateTime);
-		const FRigUnits RigUnits(Ran.Extension, Ran.Locked, Configuration, Arrival.Rig->GetFragmentLODs(), Arrival.FirstLOD, Arrival.Representation, Arrival.EndLOD);
+		const FRigUnits RigUnits(Ran.Extension, Ran.Locked, Configuration, Arrival.Rig->GetFragmentLODs(), Arrival.FirstLOD, Arrival.Representation, Arrival.EndLOD, Arrival.bReadsNames);
 		Ran.ImageResult = Ran.Locked.Validate(dna3::ValidationTier::UnitLayout, &RigUnits);
 		if (Ran.ImageResult)
 		{
@@ -481,26 +508,43 @@ FRL5ResidencyTask::FTaskResult FRL5ResidencyTask::RunArrival(FTaskResult&& Resul
 		break;
 	}
 	case FRL5Arrival::EPass::Compile:
-	{
 		Arrival.Compile(Ran.Locked);
-		{
-			TOptional<FStepSeconds> Timed;
-			Ran.ForTestRecord([&Timed](FTaskRecord& Record) { Timed.Emplace(Record.NamesSeconds); });
-			const bool bNamesRead = Arrival.ReadNames(Ran.Locked, Configuration.Composition);
-			Ran.ForTestRecord([bNamesRead](FTaskRecord& Record) { Record.NumNamesReads += bNamesRead ? 1u : 0u; });
-		}
+		ReadArrivalNames(Ran, Arrival, Configuration);
 		Arrival.Link();
 		break;
-	}
 	case FRL5Arrival::EPass::Link:
 		Arrival.Link();
 		break;
 	case FRL5Arrival::EPass::Map:
+		// Where bReadsNames (FRL5Residency::LaunchMapPass), behind a fetch of a streamed image's names' units of the rig's
+		// window, gated as pass Gate gates an arrival's: the names read ahead of the map.
+		if (Arrival.bReadsNames && Ran.Locked.IsStreamed())
+		{
+			const FRigUnits RigUnits(Ran.Extension, Ran.Locked, Configuration, Arrival.Rig->GetFragmentLODs(), Arrival.FirstLOD, Arrival.Representation, Arrival.EndLOD, true);
+			Ran.ImageResult = Ran.Locked.Validate(dna3::ValidationTier::UnitLayout, &RigUnits);
+		}
+		if (!Ran.ImageResult)
+		{
+			break;
+		}
+		ReadArrivalNames(Ran, Arrival, Configuration);
 		Arrival.Map();
 		break;
 	}
 	Ran.Arrival = MoveTemp(Arrival);
 	return Ran;
+}
+
+void FRL5ResidencyTask::ReadArrivalNames(FTaskResult& Ran, FRL5Arrival& Arrival, const FRL5Configuration& Configuration)
+{
+	if (!Arrival.bReadsNames)
+	{
+		return;
+	}
+	TOptional<UE::RL5Module::Private::FStepSeconds> Timed;
+	Ran.ForTestRecord([&Timed](FTaskRecord& Record) { Timed.Emplace(Record.NamesSeconds); });
+	const bool bNamesRead = Arrival.ReadNames(Ran.Locked, Configuration.Composition);
+	Ran.ForTestRecord([bNamesRead](FTaskRecord& Record) { Record.NumNamesReads += bNamesRead ? 1u : 0u; });
 }
 
 FRL5ResidencyTask::FTaskResult FRL5ResidencyTask::RunFirstUse(FTaskResult&& Result, FFirstUse&& FirstUse, const FRL5Configuration& Configuration)
@@ -514,11 +558,21 @@ FRL5ResidencyTask::FTaskResult FRL5ResidencyTask::RunFirstUse(FTaskResult&& Resu
 	{
 		TOptional<FStepSeconds> Timed;
 		Ran.ForTestRecord([&Timed](FTaskRecord& Record) { Timed.Emplace(Record.UnitLayoutSeconds); });
-		const FRigUnits RigUnits(Ran.Extension, Ran.Locked, Configuration, FirstUse.FragmentLODs, FirstUse.FirstLOD, FirstUse.Representation, TOptional<FRL5RigLOD>());
+		const FRigUnits RigUnits(Ran.Extension, Ran.Locked, Configuration, FirstUse.FragmentLODs, FirstUse.FirstLOD, FirstUse.Representation, TOptional<FRL5RigLOD>(), FirstUse.bReadsNames);
 		Ran.ImageResult = Ran.Locked.Validate(dna3::ValidationTier::UnitLayout, &RigUnits);
+	}
+	else
+	{
+		// A whole image is fetched by none: its records are read here.
+		ReadRecords(FirstUse, Ran.Locked, Configuration.Composition);
 	}
 	if (Ran.ImageResult)
 	{
+		// The key a holder added later is parsed under, on the task.
+		if (!FirstUse.RecordKey.IsSet())
+		{
+			FirstUse.RecordKey = RecordKeyOf(Ran.Locked, Configuration.Composition);
+		}
 		TFunction<void(double, double)> OnTimed;
 		Ran.ForTestRecord([&OnTimed](FTaskRecord& Record)
 		{
@@ -528,8 +582,8 @@ FRL5ResidencyTask::FTaskResult FRL5ResidencyTask::RunFirstUse(FTaskResult&& Resu
 				Record.NamesSeconds += NamesSeconds;
 			};
 		});
-		TValueOrError<TSharedRef<FRL5SharedRig>, rl5::Result> Made = FRL5SharedRig::Create(Ran.Locked, Configuration, FirstUse.FirstLOD, MoveTemp(FirstUse.FragmentLODs), &FirstUse.LODLimit, MoveTemp(OnTimed));
-		Ran.ForTestRecord([&Made](FTaskRecord& Record) { Record.NumNamesReads += Made.HasValue() ? 1u : 0u; });
+		TValueOrError<TSharedRef<FRL5SharedRig>, rl5::Result> Made = FRL5SharedRig::Create(Ran.Locked, Configuration, FirstUse.FirstLOD, MoveTemp(FirstUse.FragmentLODs), &FirstUse.LODLimit, MoveTemp(OnTimed), FirstUse.bReadsNames, FirstUse.RecordKey);
+		Ran.ForTestRecord([&Made](FTaskRecord& Record) { Record.NumNamesReads += Made.HasValue() && Made.GetValue()->GetNames() != nullptr ? 1u : 0u; });
 		if (Made.HasValue())
 		{
 			Ran.Rig = Made.StealValue();
@@ -543,9 +597,16 @@ FRL5ResidencyTask::FTaskResult FRL5ResidencyTask::RunFirstUse(FTaskResult&& Resu
 	{
 		TOptional<FStepSeconds> Timed;
 		Ran.ForTestRecord([&Timed](FTaskRecord& Record) { Timed.Emplace(Record.MappingsSeconds); });
-		for (const FClaimedMesh& Each : FirstUse.Meshes)
+		const FRL5RigLogic& RigLogic = Ran.Rig->GetRigLogic();
+		const FRL5RigNames* RigNames = Ran.Rig->GetNames();
+		// A mesh with no record under a rig that read no names is mapped by none.
+		for (int32 Index = 0; Index < FirstUse.Meshes.Num(); ++Index)
 		{
-			FirstUse.Mappings.Add(FRL5MeshMapping::Create(Ran.Rig->GetRigLogic(), *Ran.Rig->GetRigLogic().GetLibraryRig().plan(), Ran.Rig->GetNames(), *Each.Capture, Ran.Rig->GetFirstLOD()));
+			const FRL5MeshCapture& Capture = *FirstUse.Meshes[Index].Capture;
+			const FRL5RecordVerdict& Record = FirstUse.Records[Index];
+			FirstUse.Mappings.Add(Record.HasValue() ? FRL5MeshMapping::Create(RigLogic, *RigLogic.GetLibraryRig().plan(), *Record.GetValue(), Capture, Ran.Rig->GetFirstLOD()).ToSharedPtr()
+				: RigNames != nullptr ? FRL5MeshMapping::Create(RigLogic, *RigLogic.GetLibraryRig().plan(), FRL5MeshNames::Resolve(*RigNames, Capture), Capture, Ran.Rig->GetFirstLOD()).ToSharedPtr()
+				: TSharedPtr<const FRL5MeshMapping>());
 		}
 	}
 	Ran.FirstUse = MoveTemp(FirstUse);

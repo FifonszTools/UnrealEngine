@@ -6,6 +6,7 @@
 #include "DNA3Image.h"
 #include "DNA3Module.h"
 #include "RL5MeshMapping.h"
+#include "RL5MeshNames.h"
 #include "RL5Module.h"
 #include "RL5Release.h"
 #include "RL5RigLogic.h"
@@ -126,7 +127,7 @@ void FRL5Arrival::Compile(const FDNA3LockedImage& Locked)
 
 bool FRL5Arrival::ReadNames(const FDNA3LockedImage& Locked, n2io::PersistentId Composition)
 {
-	if (!Result)
+	if (!bReadsNames || !Result)
 	{
 		return false;
 	}
@@ -149,6 +150,7 @@ void FRL5Arrival::Link()
 		Mappings.Empty();
 		Meshes.Empty();
 		HolderKeys.Empty();
+		Records.Empty();
 		return;
 	}
 	MapHolders(RigLogic, *Plan);
@@ -164,11 +166,23 @@ void FRL5Arrival::Map()
 
 void FRL5Arrival::MapHolders(const FRL5RigLogic& RigLogic, const rl5::EvaluationPlan& FromPlan)
 {
-	const FRL5RigNames& ReadNames = Names.IsSet() ? Names.GetValue() : Rig->GetNames();
+	using namespace UE::RL5Module::Private;
+
+	// A holder's record, else the names this pass read, else the rig's; neither: no mapping, for the residency to judge.
+	const FRL5RigNames* RigNames = Names.IsSet() ? &Names.GetValue() : Rig->GetNames();
 	Mappings.Reset();
-	for (const TSharedRef<const FRL5MeshCapture>& Mesh : Meshes)
+	for (int32 Index = 0; Index < Meshes.Num(); ++Index)
 	{
-		Mappings.Add(FRL5MeshMapping::Create(RigLogic, FromPlan, ReadNames, *Mesh, FirstLOD));
+		const FRL5MeshCapture& Mesh = *Meshes[Index];
+		TOptional<FRL5RecordVerdict>& Record = Records[Index];
+		if (!Record.IsSet())
+		{
+			Record.Emplace(RecordOf(Mesh, Rig->GetRecordKey()));
+		}
+		const FRL5RecordVerdict& Verdict = Record.GetValue();
+		Mappings.Add(Verdict.HasValue() ? FRL5MeshMapping::Create(RigLogic, FromPlan, *Verdict.GetValue(), Mesh, FirstLOD).ToSharedPtr()
+			: RigNames != nullptr ? FRL5MeshMapping::Create(RigLogic, FromPlan, FRL5MeshNames::Resolve(*RigNames, Mesh), Mesh, FirstLOD).ToSharedPtr()
+			: TSharedPtr<const FRL5MeshMapping>());
 	}
 }
 
@@ -178,7 +192,11 @@ bool FRL5Arrival::Reserve(FRL5RigLogic& RigLogic, const FDNA3LockedImage& Locked
 	check(IsInGameThread());
 	for (FRL5Reserving& Each : Reservations)
 	{
-		Each.Reservation = pma::makeScoped<rl5::Reservation>(Locked.GetMemoryResources()->Get(EDNA3MemoryCategory::Rig));
+		// Reserved again, the reservation is filled anew, which closes the opening it held: a new one would leave that open.
+		if (Each.Reservation.get() == nullptr)
+		{
+			Each.Reservation = pma::makeScoped<rl5::Reservation>(Locked.GetMemoryResources()->Get(EDNA3MemoryCategory::Rig));
+		}
 		const rl5::Result Reserved = RigLogic.Reserve(*Each.Fragment, Each.Ids, Each.Reservation.get());
 		if (!Reserved)
 		{

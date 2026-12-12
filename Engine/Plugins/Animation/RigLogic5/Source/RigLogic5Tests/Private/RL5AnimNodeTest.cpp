@@ -56,6 +56,24 @@
 // The node holds its link, its threshold and one pointer: nothing of a rig, a residency or a mapping is in its type.
 static_assert(sizeof(FAnimNode_RL5) <= sizeof(FAnimNode_Base) + sizeof(FPoseLink) + 3 * sizeof(void*), "the node's state is behind its binding");
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5AnimNodeFixtureComparesThePoseBitForBit,
+	"RigLogic5.AnimNode.TheFixturesPoseCompareTellsTwoPosesApartByTheSignOfAZero",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FRL5AnimNodeFixtureComparesThePoseBitForBit::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::Tests;
+
+	FAnimNodeFixture Of;
+	FAnimNodeFixture Other;
+	Of.BoneSpace = {FTransform::Identity};
+	Other.BoneSpace = Of.BoneSpace;
+	int32 NumCurves = 0;
+	TestTrue(TEXT("two identity poses are the same"), Other.HoldsThePoseAndCurvesOf(Of, NumCurves));
+	Other.BoneSpace[0].SetTranslation(FVector(-0.0, 0.0, 0.0));
+	TestFalse(TEXT("a translation of -0 is not the identity's +0"), Other.HoldsThePoseAndCurvesOf(Of, NumCurves));
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5AnimNodeWritesTheReferencePoseAtZeroControls,
 	"RigLogic5.RL5.AnimNode.WritesTheReferencePoseAtZeroControls",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -1097,8 +1115,9 @@ bool FRL5AnimNodeAStreamingRequestMakesTheFinerLODsRigAhead::RunTest(const FStri
 		return false;
 	}
 	TestTrue(TEXT("premise: no request, a first use at LOD 2 alone"), Spawned[0].NumFirstUses == 1u && Spawned[0].NumFetches == 1u && Spawned[0].NumReservations == 0u && Spawned[0].EvaluatedLOD == 2u);
-	TestTrue(TEXT("the request: one more fetch, the arrival of LOD 1, reserved and published"),
-		Spawned[1].NumFirstUses == 1u && Spawned[1].NumFetches == 2u && Spawned[1].NumReservations == 1u && Spawned[1].NumPublishes == 1u && Spawned[1].NumUnitsFetched > Spawned[0].NumUnitsFetched);
+	// The authored rig lists no unit at LOD 1 or 2, and an arrival asks no Singleton: the arrival of LOD 1 reads nothing.
+	TestTrue(TEXT("the request: one more fetch, the arrival of LOD 1, reading no unit, reserved and published"),
+		Spawned[1].NumFirstUses == 1u && Spawned[1].NumFetches == 2u && Spawned[1].NumReservations == 1u && Spawned[1].NumPublishes == 1u && Spawned[1].NumUnitsFetched == Spawned[0].NumUnitsFetched);
 	TestTrue(TEXT("the request's figures are its twin's told LOD 1"), SameRecord(Spawned[1], Twin[1]) && Spawned[1].FirstResidentRigLOD == 1);
 	TestEqual(TEXT("its updates at LOD 2 evaluate LOD 2 while the request stands"), Spawned[1].EvaluatedLOD, 2u);
 	TestTrue(TEXT("the first update at LOD 1 fetches, reserves and publishes nothing"), SameRecord(Spawned[2], Spawned[1]) && SameRecord(Spawned[2], Twin[2]));

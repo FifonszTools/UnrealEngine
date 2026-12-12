@@ -232,7 +232,7 @@ template<bool Gathers, JointGroupKind Type>
 FORCE_INLINE bool gathersInputs(const JointGroup& group) {
     // MSVC 14.0 counts `group` unreferenced in the instantiations where `Gathers` or `Type` folds the answer.
     RL5_UNUSED(group);
-    return Gathers || (isLinear<Type>() && (group.numMergedPairs != 0u));
+    return Gathers || (isLinear<Type>() && (group.view.numMergedPairs != 0u));
 }
 
 // One lane of one group through its one-lane kernel: the inputs gathered where the instance has several
@@ -430,12 +430,12 @@ FORCE_INLINE void evaluateTiled(const JointsComputeUnit& unit,
                       transforms,
                       laneScratch,
                       scratch.columnInputs.data(),
-                      linear::panelled(tileRows, group.numMergedPairs) ? scratch.panel.data() : nullptr,
+                      linear::panelled(tileRows, group.view.numMergedPairs) ? scratch.panel.data() : nullptr,
                       panelLanes,
                       stride,
                       lists.tiledLanes(),
                       Exclusive,
-                      group.numMergedPairs);
+                      group.view.numMergedPairs);
     if (rotations == 0u) {
         return;
     }
@@ -480,7 +480,7 @@ FORCE_INLINE void evaluateGroupOf(const JointsComputeUnit& unit,
                 return;
             }
             const auto oneLaneDirect = isLinear<Kind>() ? unit.linear.oneLaneDirect : unit.quaternion.oneLane;
-            if (!isLinear<Kind>() || (group.numMergedPairs == 0u)) {
+            if (!isLinear<Kind>() || (group.view.numMergedPairs == 0u)) {
                 oneLaneDirect(group.view, group.columnSlots, group.rowSlots, unit.conversion, controls, transforms);
                 return;
             }
@@ -596,7 +596,7 @@ RL5_NOINLINE void evaluateGroupsListed(const JointsComputeUnit& unit,
         }
         const std::uint16_t* columnIndices = group.columnSlots;
         const float* in = controls;
-        if (group.numMergedPairs != 0u) {
+        if (group.view.numMergedPairs != 0u) {
             // The listed columns' inputs alone, a merged pair's summed: the walk reads no other.
             float* inputs = inputsOf(scratch.outputs, group);
             for (std::uint32_t i = 0u; i < numColumns; ++i) {
@@ -965,36 +965,26 @@ LaidStorage layOutStorage(const Fragment& fragment,
     Vector<PersistentId> readList{memRes};
     readList.reserve(maxNumColumns);
     Vector<ColumnSpan> spans{memRes};
-    // The values are allocated once, at their laid length: a group that could pay has its columns keyed, and one whose
-    // keys pair columns enough to pay has its pairs confirmed over its parts, its laid order kept (`laidOrders`, after
-    // the merging groups' before it) for the read that lays it out.
+    // The values are allocated once, at their laid length: a group with pairs has its laid order kept (`laidOrders`,
+    // after those of the groups with pairs before it) for the read that lays it out.
     Vector<std::uint16_t> laidOrders{memRes};
     std::size_t valuesLength = 0ul;
     for (std::size_t g = 0ul; g < source->groups.size(); ++g) {
         const JointGroupSource& group = source->groups[g];
         format::CompiledJointGroup& stored = laidOut.laid[g];
-        if ((group.kind == JointGroupKind::Linear) &&
-            mergePays(stored.rows, stored.columns, std::min(stored.columns / 2u, kMaxMergedPairs), stored.blockHeight)) {
-            group.keyColumns(fragment, source->unit, ArrayView<std::uint32_t>{pairs.keys.data(), stored.columns});
-            pairs.form(stored.columns);
-            if ((pairs.numMergedPairs != 0u) &&
-                mergePays(stored.rows, stored.columns, pairs.numMergedPairs, stored.blockHeight)) {
-                group.confirmPairs(fragment, source->unit, &pairs);
-                if ((pairs.numMergedPairs != 0u) &&
-                    mergePays(stored.rows, stored.columns, pairs.numMergedPairs, stored.blockHeight)) {
-                    stored.mergedPairs = static_cast<JointTypes::SizeType>(pairs.numMergedPairs);
-                    laidOrders.insert(laidOrders.end(), pairs.order.begin(), pairs.order.begin() + stored.columns);
-                }
-            }
+        stored.mergedPairs = static_cast<JointTypes::SizeType>(group.pairColumns(fragment, source->unit, &pairs));
+        if (stored.mergedPairs != 0u) {
+            laidOrders.insert(laidOrders.end(), pairs.order.begin(), pairs.order.begin() + stored.columns);
         }
-        widest = std::max<std::size_t>(widest, std::uint32_t{stored.columns} - stored.mergedPairs);
+        const std::uint32_t walked = numWalkedColumnsOf(stored);
+        widest = std::max<std::size_t>(widest, walked);
         // A group's block starts aligned to its walk's half block, so every aligned kernel load within it stays aligned.
         const std::uint32_t halfHeight = halfHeightOf(group.kind, stored.blockHeight, kernels.quaternion);
         valuesLength = roundUp(valuesLength, static_cast<std::size_t>(halfHeight));
         stored.valuesOffset = static_cast<JointTypes::OffsetType>(valuesLength);
         valuesLength +=
             static_cast<std::size_t>(storedRowsOf(stored.rows, stored.blockHeight, padToOf(group.kind, kernels.quaternion))) *
-            (std::uint32_t{stored.columns} - stored.mergedPairs);
+            walked;
     }
     valuesLength += kernels.linear.slack();
     if (valuesLength > std::numeric_limits<std::uint32_t>::max()) {
@@ -1012,10 +1002,10 @@ LaidStorage layOutStorage(const Fragment& fragment,
         const ArrayView<float> read{rowMajor.data(), std::size_t{stored.rows} * stored.columns};
         group.readValues(fragment, source->unit, read, &spans);
         permutation.apply(ConstArrayView<std::uint16_t>{laidOut.sourceRows.data() + rowsOffsets[g], stored.rows}, read);
-        const std::uint32_t walked = std::uint32_t{stored.columns} - stored.mergedPairs;
+        const std::uint32_t walked = numWalkedColumnsOf(stored);
         if (stored.mergedPairs != 0u) {
             std::copy_n(laidOrders.begin() + static_cast<std::ptrdiff_t>(laidOffset), stored.columns, pairs.order.begin());
-            pairs.numMergedPairs = stored.mergedPairs;
+            pairs.numMergedPairs = mergedPairsOf(stored);
             pairs.reduce(read, stored.rows, stored.columns);
             laidOffset += stored.columns;
         }
@@ -1027,7 +1017,7 @@ LaidStorage layOutStorage(const Fragment& fragment,
                stored.blockHeight,
                dest);
     }
-    // A merging group's columns in their laid order; `pairs.partners` the positions' scratch, free once the values are laid.
+    // A group's columns in the laid order of its pairs; `pairs.partners` the positions' scratch, free once the values are laid.
     std::size_t ordersOffset = 0ul;
     for (std::size_t g = 0ul; g < source->groups.size(); ++g) {
         const format::CompiledJointGroup& stored = laidOut.laid[g];
@@ -1093,7 +1083,7 @@ Result declareChunks(CompileContext* context,
                                     ConstArrayView<JointAttribute>{writes.attributes});
         }
         if (declared) {
-            chunkConfig.size = std::uint32_t{stored.rows} * (std::uint32_t{stored.columns} - stored.mergedPairs);
+            chunkConfig.size = std::uint32_t{stored.rows} * numWalkedColumnsOf(stored);
             declared = ports->configure(c, chunkConfig);
         }
         if (!declared) {
@@ -1114,10 +1104,10 @@ Result declareChunks(CompileContext* context,
     return Status::Ok;
 }
 
-// The walked column read-list position `c` of a group feeds: its own, or past the walked ones the pair's it closes.
-std::uint32_t walkedColumnOf(const format::CompiledJointGroup& record, std::uint32_t c) {
-    const std::uint32_t walked = std::uint32_t{record.columns} - record.mergedPairs;
-    return (c < walked) ? c : c - record.mergedPairs;
+// The walked column read-list position `c` of a group of `walked` walked columns, its last `numMergedPairs` merged,
+// feeds: its own, or past the walked ones the pair's it closes.
+std::uint32_t walkedColumnOf(std::uint32_t walked, std::uint32_t numMergedPairs, std::uint32_t c) {
+    return (c < walked) ? c : c - numMergedPairs;
 }
 
 // Per group the offset of its words in a one-lane listing's activeBits, a bit a walked column of the Linear groups in their
@@ -1132,7 +1122,7 @@ ActiveWords activeWordsOf(ConstArrayView<format::CompiledJointGroup> laid, Memor
     for (std::size_t g = 0ul; g < laid.size(); ++g) {
         if (laid[g].type == JointGroupKind::Linear) {
             active.offsets[g] = static_cast<std::uint32_t>(active.words);
-            active.words += (std::uint32_t{laid[g].columns} - laid[g].mergedPairs + 63u) / 64u;
+            active.words += (numWalkedColumnsOf(laid[g]) + 63u) / 64u;
         }
     }
     return active;
@@ -1274,9 +1264,12 @@ void indexInputSlots(ConstArrayView<format::CompiledJointGroup> laid,
         if (stored.type != JointGroupKind::Linear) {
             continue;
         }
+        const std::uint32_t walked = numWalkedColumnsOf(stored);
+        const std::uint32_t merged = mergedPairsOf(stored);
         for (std::uint32_t c = 0u; c < stored.columns; ++c) {
             const auto fromLowest = static_cast<std::size_t>(columnSlots[g][c] - lowest);
-            bySlot[perSlotValue[fromLowest]++] = static_cast<std::uint16_t>(64u * wordsOffsets[g] + walkedColumnOf(stored, c));
+            bySlot[perSlotValue[fromLowest]++] =
+                static_cast<std::uint16_t>(64u * wordsOffsets[g] + walkedColumnOf(walked, merged, c));
         }
     }
     const std::size_t numSlots = ascending.size();
@@ -1414,13 +1407,14 @@ void formGroups(ConstArrayView<format::CompiledJointGroup> laid,
         group.view.values = halves ? static_cast<const void*>(storage.values.data<std::uint16_t>() + stored.valuesOffset)
                                    : static_cast<const void*>(storage.values.data<float>() + stored.valuesOffset);
         group.view.rotationElements = (stored.listsElements != 0u) ? storage.rotationElements.data() + elementsOffset : nullptr;
-        group.view.blockHeight = stored.blockHeight;
+        group.view.blockHeight = static_cast<std::uint8_t>(stored.blockHeight);
         group.view.region = regionOf(stored.rows,
-                                     std::uint32_t{stored.columns} - stored.mergedPairs,
+                                     numWalkedColumnsOf(stored),
                                      stored.blockHeight,
                                      halfHeightOf(stored.type, stored.blockHeight, target->quaternion));
         group.view.rotations = stored.rotations;
-        group.numMergedPairs = static_cast<std::uint8_t>(stored.mergedPairs);
+        group.view.numMergedPairs = static_cast<std::uint8_t>(mergedPairsOf(stored));
+        group.numPairs = static_cast<std::uint8_t>(stored.mergedPairs);
         group.bitsOffset = (target->activeWords != 0u) ? static_cast<JointTypes::IndexType>(wordsOffsets[g]) : 0u;
         const SlotList& columns = lists[2ul * g];
         group.columnSlots = tableIn(columns, storage.rowSlots.data() + ownedFirst);
@@ -1654,7 +1648,7 @@ bool bounded(ConstArrayView<format::CompiledJointGroup> laid,
         }
         valuesEnd =
             offset + std::uint64_t{storedRowsOf(stored.rows, stored.blockHeight, padToOf(stored.type, kernels.quaternion))} *
-                         (std::uint64_t{stored.columns} - stored.mergedPairs);
+                         std::uint64_t{numWalkedColumnsOf(stored)};
         const Slot* slots = writeSlots.data() + writesOffset;
         if (!quadsBounded(stored, elements, numAdds, quaternionRig, slots)) {
             return false;
@@ -1861,8 +1855,8 @@ LaidGroups laidGroupsOf(const JointsComputeUnit& unit, const Ports& ports, Float
         format::CompiledJointGroup record{};
         record.valuesOffset = static_cast<JointTypes::OffsetType>(offset);
         record.rows = group.view.region.rows.size;
-        record.columns = static_cast<JointTypes::SizeType>(group.view.region.columns.size + group.numMergedPairs);
-        record.mergedPairs = group.numMergedPairs;
+        record.columns = static_cast<JointTypes::SizeType>(group.view.region.columns.size + group.view.numMergedPairs);
+        record.mergedPairs = group.numPairs;
         record.rotations = group.view.rotations;
         record.blockHeight = group.view.blockHeight;
         record.type = group.kind;
@@ -1884,7 +1878,7 @@ std::size_t laidValuesLengthOf(ConstArrayView<format::CompiledJointGroup> laid, 
     const format::CompiledJointGroup& last = laid[laid.size() - 1ul];
     return std::size_t{last.valuesOffset} +
            std::size_t{storedRowsOf(last.rows, last.blockHeight, padToOf(last.type, quaternion))} *
-               (std::size_t{last.columns} - last.mergedPairs);
+               std::size_t{numWalkedColumnsOf(last)};
 }
 
 }  // namespace
@@ -2059,7 +2053,7 @@ Result declareRestoredChunks(const LaidGroups& groups,
                                     ConstArrayView<Slot>{groups.writeSlots.data() + writesOffset, writes});
         }
         if (declared) {
-            chunkConfig.size = std::uint32_t{record.rows} * (std::uint32_t{record.columns} - record.mergedPairs);
+            chunkConfig.size = std::uint32_t{record.rows} * numWalkedColumnsOf(record);
             declared = ports->configure(1u + g, chunkConfig);
         }
         columnsOffset += record.columns;
@@ -2081,9 +2075,9 @@ void formRestoredTables(const Fragment& fragment,
     target->conversion = conversionOf(descriptor.rotationSigns(), descriptor.rotationMeasure());
     std::size_t widest = 0ul;
     for (const format::CompiledJointGroup& record : groups.laid) {
-        widest = std::max(widest,
-                          std::max<std::size_t>(std::size_t{record.rows} + 4ul * record.rotations,
-                                                std::size_t{record.columns} - record.mergedPairs));
+        widest = std::max(
+            widest,
+            std::max<std::size_t>(std::size_t{record.rows} + 4ul * record.rotations, std::size_t{numWalkedColumnsOf(record)}));
     }
     numberDense(widest, target);
     packTilings(lods.end, JointKernels{target->linear, target->quaternion}, &target->tilings);

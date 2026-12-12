@@ -16,6 +16,7 @@
 class FDNA3Image;
 class FDNA3LockedImage;
 class ITargetPlatform;
+class USkeletalMesh;
 
 #if WITH_EDITOR
 // What an image extension made of a cook's image.
@@ -30,6 +31,15 @@ enum class EDNA3CookStatus : uint8
 	// The source image fails the extension's own gates, Message the refusal: the image is not cooked, its save fails
 	// with it.
 	ImageRefused,
+};
+
+// What a cook writes that an image extension's cook dependencies are declared for.
+enum class EDNA3CookOutput : uint8
+{
+	// A DNA3 asset's cooked image: CookImage's bytes, GetCookedConfiguration's.
+	Image,
+	// A skeletal mesh's cooked DNA3 user data: CookMeshData's bytes.
+	MeshData,
 };
 
 struct FDNA3CookedImage
@@ -91,10 +101,17 @@ public:
 	{
 		return TArray<uint8>();
 	}
-	// Declares what CookImage's bytes depend on - the code it dumps by, the settings and console variables it reads for
+	// What the extension makes of Asset's whole image for Mesh, which carries Asset in its DNA3 user data, that a cooked
+	// game reads beside the cooked image: the mesh's cooked package stores it, in its user data's cooked form alone; empty
+	// for nothing. The same bytes for every target. Game thread.
+	virtual TArray<uint8> CookMeshData(const USkeletalMesh& Mesh, const UDNA3Asset& Asset) const
+	{
+		return TArray<uint8>();
+	}
+	// Declares what Output's bytes depend on - the code they are made by, the settings and console variables read for
 	// the cook's target - as the package's own cook dependencies: a change of one cooks again the packages it reaches, on
 	// the platforms it reaches.
-	virtual void OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext) const
+	virtual void OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext, EDNA3CookOutput Output) const
 	{
 	}
 #endif

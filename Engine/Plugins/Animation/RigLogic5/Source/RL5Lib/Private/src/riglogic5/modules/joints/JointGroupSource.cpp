@@ -232,6 +232,24 @@ void JointGroupSource::confirmPairs(const Fragment& fragment, n2io::UnitId unit,
     }
 }
 
+std::uint32_t JointGroupSource::pairColumns(const Fragment& fragment, n2io::UnitId unit, ColumnPairs* pairs) const {
+    const std::uint32_t numRows = rows();
+    const auto columns = static_cast<std::uint32_t>(controls.size());
+    const auto pay = [numRows, columns](std::uint32_t numPairs) {
+        return (numPairs != 0u) && mergePays(numRows, columns, numPairs, kNarrowestLinearHeight);
+    };
+    if ((kind != JointGroupKind::Linear) || !pay(std::min(columns / 2u, kMaxMergedPairs))) {
+        return 0u;
+    }
+    keyColumns(fragment, unit, ArrayView<std::uint32_t>{pairs->keys.data(), columns});
+    pairs->form(columns);
+    if (!pay(pairs->numMergedPairs)) {
+        return 0u;
+    }
+    confirmPairs(fragment, unit, pairs);
+    return pay(pairs->numMergedPairs) ? pairs->numMergedPairs : 0u;
+}
+
 void JointGroupSource::layColumns(ConstArrayView<std::uint16_t> order,
                                   Vector<PersistentId>* readList,
                                   ArrayView<std::uint16_t> positions) {

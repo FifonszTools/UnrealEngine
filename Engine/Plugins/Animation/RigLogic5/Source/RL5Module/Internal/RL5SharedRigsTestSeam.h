@@ -49,6 +49,7 @@ struct RL5MODULE_API FRL5SharedRigsTestSeam
 	static FAnimNode_RL5::FBinding::FEvaluationRecord GetEvaluationRecord(const FAnimNode_RL5& Node);
 	static const FRL5MeshMappingSummary& GetSummary(const FRL5MeshMapping& Mapping);
 	static const FRL5MeshMapping::FIndexedCurve& GetControlCurves(const FRL5MeshMapping& Mapping);
+	static const FRL5MeshMapping::FIndexedCurve& GetMaskCurves(const FRL5MeshMapping& Mapping);
 	// What a node's Bind or evaluation lets go of Rig's.
 	static void LetGo(const FRL5SharedRig& Rig, TSharedPtr<const FRL5MeshCapture>&& Mesh, TSharedPtr<const FRL5MeshMapping>&& Mapping);
 	static uint32 GetBindGeneration(const FRL5Residency& Residency);
@@ -77,7 +78,7 @@ struct RL5MODULE_API FRL5SharedRigsTestSeam
 	static FRL5RigLogic* GetRigLogic(FRL5Residency& Residency, const FRL5FrameEnd& FrameEnd);
 	// Of every live holder of the rig.
 	static bool LaunchMapPass(FRL5Residency& Residency, uint32 FirstLOD);
-	static const FRL5RigNames& GetNames(const FRL5SharedRig& Rig);
+	static const FRL5RigNames* GetNames(const FRL5SharedRig& Rig);
 	// The rig's non-const face in any state of its residency: a test acting as another arrival's sync point.
 	static FRL5RigLogic& GetRigLogicOf(FRL5Residency& Residency, const FRL5FrameEnd& FrameEnd);
 	static uint32 GetNumResidencyLookups(const URL5SharedRigs& Rigs);

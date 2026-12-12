@@ -152,8 +152,7 @@ public:
 	// Empty for a streamed image.
 	DNA3MODULE_API TConstArrayView<uint8> GetBytes() const;
 	DNA3MODULE_API bool IsStreamed() const;
-	// False for a streamed image whose stored layout holds no bytes of a unit a rig reads, which no fetch brings: its rig
-	// restores every compiled unit or stands refused, never compiled from source. Any thread.
+	// False for a streamed image whose stored layout holds no bytes of a unit a rig reads, which no fetch brings. Any thread.
 	DNA3MODULE_API bool HoldsEveryRigUnit() const;
 	// Whether the reads of its last Fetch have not all landed: a task event's state, no source is advanced. Game thread.
 	DNA3MODULE_API bool HasFetchInFlight() const;

@@ -432,19 +432,34 @@ namespace UE::RL5Module::Tests
 		return Joints.ids()[0];
 	}
 
-	// Four Linear rows more behind the rows of AuthorRigFragment's one delta block at Chunk: the jaw's X and Z translations
-	// moved by the first control, the brow's X and Y by the second. Its Linear group holds seven rows, which AVX lays at 16
-	// rows; the block's own three it lays at 8.
+	// A Linear row AuthorTallLinearGroup adds: the joint, by its index in FAuthoredRig::Joints(), the attribute it moves,
+	// its deltas by control.
+	struct FTallLinearRow
+	{
+		int32 Joint;
+		dna3::JointAttribute Attribute;
+		float Deltas[FAuthoredRig::NumControls];
+	};
+
+	// The jaw's X and Z translations moved by the first control, the brow's X and Y by the second: attributes the block of
+	// AuthorRigFragment moves none of.
+	inline constexpr FTallLinearRow TallLinearRows[] = {
+		{1, dna3::JointAttribute::TranslationX, {0.75f, 0.0f}},
+		{1, dna3::JointAttribute::TranslationZ, {-0.5f, 0.0f}},
+		{2, dna3::JointAttribute::TranslationX, {0.0f, 0.375f}},
+		{2, dna3::JointAttribute::TranslationY, {0.0f, -0.625f}}};
+
+	// TallLinearRows behind the rows of AuthorRigFragment's one delta block at Chunk. Its Linear group holds seven rows,
+	// which AVX lays at 16 rows; the block's own three it lays at 8.
 	inline void AuthorTallLinearGroup(dna3::Fragment& Fragment, uint32 Chunk)
 	{
-		constexpr n2io::LengthType NumMore = 4u;
+		constexpr n2io::LengthType NumMore = static_cast<n2io::LengthType>(UE_ARRAY_COUNT(TallLinearRows));
 		constexpr n2io::LengthType NumColumns = FAuthoredRig::NumControls;
-		const n2io::PersistentId Jaw = Fragment.joints(Chunk).ids()[1];
-		const n2io::PersistentId Brow = Fragment.joints(Chunk).ids()[2];
-		const n2io::PersistentId MoreJoints[NumMore] = {Jaw, Jaw, Brow, Brow};
-		const dna3::JointAttribute MoreAttributes[NumMore] = {
-			dna3::JointAttribute::TranslationX, dna3::JointAttribute::TranslationZ, dna3::JointAttribute::TranslationX, dna3::JointAttribute::TranslationY};
-		const float MoreDeltas[NumMore][NumColumns] = {{0.75f, 0.0f}, {-0.5f, 0.0f}, {0.0f, 0.375f}, {0.0f, -0.625f}};
+		n2io::PersistentId MoreJoints[NumMore];
+		for (n2io::LengthType Row = 0; Row < NumMore; ++Row)
+		{
+			MoreJoints[Row] = Fragment.joints(Chunk).ids()[static_cast<n2io::LengthType>(TallLinearRows[Row].Joint)];
+		}
 		auto Blocks = Fragment.deltaBlocks(Chunk).blocks();
 		const n2io::LengthType Rows = Blocks[0].jointIds().length();
 		Blocks[0].jointIds().resize(Rows + NumMore);
@@ -453,20 +468,20 @@ namespace UE::RL5Module::Tests
 		for (n2io::LengthType Row = 0; Row < NumMore; ++Row)
 		{
 			Blocks[0].jointIds()[Rows + Row] = MoreJoints[Row];
-			Blocks[0].attributes()[Rows + Row] = MoreAttributes[Row];
+			Blocks[0].attributes()[Rows + Row] = TallLinearRows[Row].Attribute;
 			for (n2io::LengthType Column = 0; Column < NumColumns; ++Column)
 			{
-				Blocks[0].deltas()[(Rows + Row) * NumColumns + Column] = MoreDeltas[Row][Column];
+				Blocks[0].deltas()[(Rows + Row) * NumColumns + Column] = TallLinearRows[Row].Deltas[Column];
 			}
 		}
 	}
 
-	// The rig at LOD 0 of NumLODs: a LOD past the first holds nothing. AuthorMore (optional) adds to the
-	// rig's fragment ahead of its image.
-	inline FAuthoredRig AuthorRig(FAutomationTestBase& Test, uint32 NumLODs, TFunction<void(dna3::Fragment&)> AuthorMore = nullptr)
+	// The rig of NumLODs, its objects stored at the unit LOD: at 0, a LOD past the first holds nothing. AuthorMore
+	// (optional) adds to the rig's fragment ahead of its image.
+	inline FAuthoredRig AuthorRig(FAutomationTestBase& Test, uint32 NumLODs, TFunction<void(dna3::Fragment&)> AuthorMore = nullptr, uint32 LOD = 0u)
 	{
 		FAuthoredRig Rig;
-		auto Fragment = AuthorRigFragment(Rig, 1u, 0u, NumLODs, 0u, TEXT(""));
+		auto Fragment = AuthorRigFragment(Rig, 1u, 0u, NumLODs, LOD, TEXT(""));
 		if (AuthorMore)
 		{
 			AuthorMore(*Fragment);
@@ -652,6 +667,24 @@ namespace UE::RL5Module::Tests
 		return bSame;
 	}
 
+	// Whether Rig's outputs at LOD by the ids of each of Of's rigs hold TallLinearRows: each attribute a row moves holds a
+	// delta other than 0, none vacuous. The block of AuthorRigFragment alone leaves each of them at 0.
+	inline bool HoldsTheTallLinearRowsAt(const FRL5RigLogic& Rig, TConstArrayView<FAuthoredRig> Of, uint32 LOD)
+	{
+		bool bHolds = Of.Num() > 0;
+		for (const FAuthoredRig& Authored : Of)
+		{
+			const TArray<float> Outputs = OutputsByIdAt(Rig, Authored, LOD);
+			for (const FTallLinearRow& Row : TallLinearRows)
+			{
+				const int32 Attribute = MakeArrayView(UE::RL5Module::JointAttributes).Find(Row.Attribute);
+				const int32 At = Row.Joint * FRL5JointMapping::NumAttributes + Attribute;
+				bHolds &= Attribute != INDEX_NONE && Outputs.IsValidIndex(At) && Outputs[At] != 0.0f;
+			}
+		}
+		return bHolds;
+	}
+
 	class FObjectIds final : public dna3algo::ObjectEnumerator
 	{
 	public:
@@ -775,17 +808,21 @@ namespace UE::RL5Module::Tests
 	// character's LODs paired with other LODs of the member. Known is ToImage's. SecondMemberLODs (optional):
 	// a second composition, "second", of the same attachments, pairing the character's LODs with those. AuthorMore
 	// (optional) adds to the composing asset's fragment and to the member's, each handed the unit its objects are stored at.
+	// NumLODs, NumMemberLODs and ComposingUnit (optional): the composing asset's and the member's LOD counts in place of
+	// FComposedRig's, MemberLODs and SecondMemberLODs one LOD of the member for each of the character's NumLODs, and the
+	// composing asset's objects stored at its unit ComposingUnit.
 	inline FComposedRig AuthorComposedRig(FAutomationTestBase& Test, uint32 Assets, uint32 MemberUnit = FComposedRig::MemberUnit,
 		TConstArrayView<n2io::UnitId> MemberLODs = FComposedRig::MemberLODs, const FKnownIssue* Known = nullptr,
-		TConstArrayView<n2io::UnitId> SecondMemberLODs = TConstArrayView<n2io::UnitId>(), TFunction<void(dna3::Fragment&, uint32)> AuthorMore = nullptr)
+		TConstArrayView<n2io::UnitId> SecondMemberLODs = TConstArrayView<n2io::UnitId>(), TFunction<void(dna3::Fragment&, uint32)> AuthorMore = nullptr,
+		uint32 NumLODs = FComposedRig::NumLODs, uint32 NumMemberLODs = FComposedRig::NumMemberLODs, uint32 ComposingUnit = 0u)
 	{
 		FComposedRig Rig;
-		auto Composing = AuthorRigFragment(Rig.Rigs[0], 1u, 0u, FComposedRig::NumLODs, 0u, TEXT(""));
-		auto Member = AuthorRigFragment(Rig.Rigs[1], 2u, 0u, FComposedRig::NumMemberLODs, MemberUnit, TEXT("body_"));
+		auto Composing = AuthorRigFragment(Rig.Rigs[0], 1u, 0u, NumLODs, ComposingUnit, TEXT(""));
+		auto Member = AuthorRigFragment(Rig.Rigs[1], 2u, 0u, NumMemberLODs, MemberUnit, TEXT("body_"));
 		auto Unnamed = AuthorRigFragment(Rig.Rigs[2], 3u, 0u, 1u, 0u, TEXT("other_"));
 		if (AuthorMore)
 		{
-			AuthorMore(*Composing, 0u);
+			AuthorMore(*Composing, ComposingUnit);
 			AuthorMore(*Member, MemberUnit);
 		}
 		const n2io::PersistentId ComposingPart = AuthorRootPart(*Composing, Rig.Rigs[0]);

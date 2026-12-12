@@ -17,6 +17,7 @@
 #include "RL5Configuration.h"
 #include "RL5KeptAlive.h"
 #include "RL5MeshMapping.h"
+#include "RL5MeshNames.h"
 #include "RL5ResidencyStats.h"
 #include "RL5ScriptResult.h"
 
@@ -81,6 +82,14 @@ struct FRL5PublishedMapping
 	TSharedPtr<const FRL5MeshMapping> Mapping;
 	// Null only in a node bound to no rig.
 	TSharedPtr<const FRL5MeshCapture> Mesh;
+	// A mesh maps by its cooked record; without a usable one it maps by the image's names, where the image holds them.
+	// Mesh's record as a residency's task parsed it, set where a mapping made behind the parse is taken: unset until then;
+	// the record's names, over the whole image, good for the rig's life, or why none. Parsed once a holder.
+	TOptional<FRL5RecordVerdict> Record;
+	// No mapping can be made: the record is refused and the image does not hold every unit the names are read from (every
+	// cook keeps them; an image made otherwise may not), or the rig fetches none again. The nodes on the mesh pass the pose
+	// through; the residency logged the one error.
+	bool bNoNames = false;
 	// What the first mapping of the whole rig compared, set where that mapping is taken into the holder and never
 	// changed: a mapping whole from a coarser LOD compares a few joints, and the gate's verdict on a pair of an asset and
 	// a mesh does not turn with the LODs resident. Unset until then: the pair binds.
@@ -116,9 +125,11 @@ public:
 	// The refusal, not logged, for an image the rig refuses. FirstLOD: the finest LOD the locked image holds every unit of,
 	// and of each coarser LOD the limit evaluates, that the rig reads. FragmentLODs: every fragment of a streamed image,
 	// empty for a whole one. LODLimit: the asset's (null: every LOD), held here to the rig. OnTimed (optional) is handed,
-	// once, the seconds of the library's create and of the names' read, 0 for one not reached. A rig is made only behind
-	// the names' read.
-	static RL5MODULE_API TValueOrError<TSharedRef<FRL5SharedRig>, rl5::Result> Create(const FDNA3LockedImage& Locked, const FRL5Configuration& Configuration, FRL5RigLOD FirstLOD, TArray<FFragmentLODs>&& FragmentLODs, const FDNA3LODLimit* LODLimit = nullptr, TFunction<void(double CreateSeconds, double NamesSeconds)> OnTimed = nullptr);
+	// once, the seconds of the library's create and of the names' read, 0 for one not reached. bReadsNames: the rig reads
+	// its names from the image, behind the library's create, and anew at each arrival; else none until a holder needs
+	// them. RecordKey: the image's, what a holder's cooked record is parsed under; unset where its walk was refused, so
+	// no record is accepted.
+	static RL5MODULE_API TValueOrError<TSharedRef<FRL5SharedRig>, rl5::Result> Create(const FDNA3LockedImage& Locked, const FRL5Configuration& Configuration, FRL5RigLOD FirstLOD, TArray<FFragmentLODs>&& FragmentLODs, const FDNA3LODLimit* LODLimit = nullptr, TFunction<void(double CreateSeconds, double NamesSeconds)> OnTimed = nullptr, bool bReadsNames = true, TOptional<FRL5RecordKey> RecordKey = TOptional<FRL5RecordKey>());
 	FRL5SharedRig(const FRL5SharedRig&) = delete;
 	FRL5SharedRig& operator=(const FRL5SharedRig&) = delete;
 	FRL5SharedRig(FRL5SharedRig&&) = delete;
@@ -130,9 +141,14 @@ public:
 	RL5MODULE_API FRL5RigLOD GetFirstLOD() const;
 	// The LODs the rig evaluates, held to it; never changes.
 	RL5MODULE_API const FDNA3LODLimit& GetLODLimit() const;
-	const FRL5RigNames& GetNames() const
+	// Null while the rig has read no names: every holder maps by its cooked record.
+	const FRL5RigNames* GetNames() const
 	{
-		return Names;
+		return Names.GetPtrOrNull();
+	}
+	const TOptional<FRL5RecordKey>& GetRecordKey() const
+	{
+		return RecordKey;
 	}
 	// An arrival's window is issued from these and its pass names the units from them.
 	const TArray<FFragmentLODs>& GetFragmentLODs() const
@@ -151,7 +167,7 @@ private:
 	friend struct FRL5SharedRigsTestSeam;
 #endif
 
-	FRL5SharedRig(const TSharedRef<FRL5RigLogic>& InRig, FRL5RigNames&& InNames, uint32 InFirstLOD, const FDNA3LODLimit& InLODLimit, TArray<FFragmentLODs>&& InFragmentLODs);
+	FRL5SharedRig(const TSharedRef<FRL5RigLogic>& InRig, TOptional<FRL5RigNames>&& InNames, TOptional<FRL5RecordKey> InRecordKey, uint32 InFirstLOD, const FDNA3LODLimit& InLODLimit, TArray<FFragmentLODs>&& InFragmentLODs);
 
 	// The rig's non-const face, the residency's under a frame end.
 	FRL5RigLogic& GetRigLogic(const FRL5FrameEnd& FrameEnd);
@@ -173,7 +189,10 @@ private:
 #endif
 
 	TSharedRef<FRL5RigLogic> Rig;
-	FRL5RigNames Names;
+	// Set once read: by the first use, or by the first pass that maps a holder with no record; never unset again.
+	TOptional<FRL5RigNames> Names;
+	// Never changes.
+	TOptional<FRL5RecordKey> RecordKey;
 	uint32 FirstLOD = 0;
 	FDNA3LODLimit LODLimit;
 	// Every fragment of the image, as the task that makes the rig pairs them. Empty for a whole image, which has no

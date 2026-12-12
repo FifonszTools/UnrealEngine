@@ -199,14 +199,18 @@ public:
     // not retained: what the rig reads of it later is copied here and at reserve (the neutral joint transforms), and what a
     // unit's compile reads of the units at the chunks whose sets hold every LOD of its chunk's and of the Singleton units its
     // module keeps in its own unit there
-    // (`ComputeUnitFlags::Kept`), the Singletons' at the chunk whose set holds every LOD the fragment declares: kept data exist
-    // from the `schedule` that publishes that unit and are freed with the unit, by the plan holder, once a `schedule` left it out
-    // - a `retire` has never destroyed anything and does not, only a `schedule` moves a unit out of the rig. So the units at a
-    // chunk compiled, amended and scheduled, the Singletons with that chunk's but the Required, may be evicted under a rig whose
-    // other chunks arrive after that schedule, and the DNA destroyed under a rig that evaluates; a `reserve` or `compile` that
-    // needs a unit the rig did not keep answers NotResident - a compile's naming the refusing module's unit type, not the unit -
-    // which the host answers by reserving again, then fetching the units the call still reads: a compile reads the units at the
-    // chunks whose sets hold every LOD of its own that the rig held published when its reservation was filled. A host discards a
+    // (`ComputeUnitFlags::Kept`), the Singletons' at the chunk whose set holds every LOD the fragment declares, which this call
+    // compiles where no module lists a unit there, whatever else is loaded, and where one does once those units are: kept data
+    // exist from the `schedule` that publishes that unit and are freed with the unit, by the plan holder, once a `schedule` left
+    // it out - a `retire` has never destroyed anything and does not, only a `schedule` moves a unit out of the rig. So the units
+    // at a chunk compiled, amended and scheduled, the Singletons with that chunk's but the Required, may be evicted under a rig
+    // whose other chunks arrive after that schedule, the Singletons but the Required of a fragment stating that chunk once this
+    // call has returned over them and that chunk's listed units loaded, and the DNA destroyed under a rig that evaluates; a
+    // compile from source reads them in place of a fragment stating no chunk whose set holds every LOD it declares, and of one
+    // whose compiled form lists that chunk's id unitless for the module, neither keeping any; a `reserve` or `compile` that needs
+    // a unit the rig did not keep answers NotResident - a compile's naming the refusing module's unit type, not the unit - which
+    // the host answers by reserving again, then fetching the units the call still reads: a compile reads the units at the chunks
+    // whose sets hold every LOD of its own that the rig held published when its reservation was filled. A host discards a
     // reservation (`discard`) once the compiles over it have ended, and neither discards nor fills it again while one runs. A rig
     // created whole lays its tables rig LOD by rig LOD from the coarsest, the DNA's fragments in order inside each. The rig's
     // number of LODs is read here, once: null where no fragment on the rig's axis declares one with its descriptor loaded, as

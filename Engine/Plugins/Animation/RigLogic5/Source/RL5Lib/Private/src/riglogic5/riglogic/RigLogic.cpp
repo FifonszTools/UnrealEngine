@@ -1556,11 +1556,11 @@ struct RigLogic::Impl {
     }
 
     // One entry a chunk the stated sets name, the chunks boot compiles of the fragment `loaded` lists:
-    // at none where it states no set; a chunk holding a LOD whose set a Ready chunk's holds every LOD of; and, where no
-    // chunk holding a LOD that none covers lists a unit, every chunk holding a LOD, for what the modules keep for the
-    // others: a listed chunk no Ready one covers is left to its arrival. Outside that last rule a chunk no module lists a
-    // unit at, its set not every declared LOD, is at none: no compile there reads a unit (`reads`), so a chunk's set is
-    // compared with the Ready chunks' only where it holds no Ready unit and is listed or every declared LOD.
+    // at none where it states no set; a chunk holding a LOD whose set a Ready chunk's holds every LOD of; a chunk no module
+    // lists a unit at whose set is every declared LOD, whatever is Ready, for what the modules keep there of the Singletons;
+    // and, where no chunk holding a LOD that none covers lists a unit, every chunk holding a LOD:
+    // a listed chunk no Ready one covers is left to its arrival. Outside that last rule a chunk no module lists a unit at, its
+    // set not every declared LOD, is at none: no compile there reads a unit (`reads`).
     Vector<std::uint8_t> compiledChunksOf(const ResidentUnits& loaded) const {
         const std::uint32_t numChunks = loaded.numChunks();
         const Vector<std::uint8_t>& ready = loaded.ready();
@@ -1586,12 +1586,12 @@ struct RigLogic::Impl {
                 continue;
             }
             const bool readyAt = (chunk < ready.size()) && (ready[chunk] != 0u);
-            compiled[chunk] =
-                (readyAt || std::any_of(readyHolders.begin(),
-                                        readyHolders.end(),
-                                        [&](std::uint32_t holder) { return holdsEvery(loaded.setOf(holder), set); }))
-                    ? std::uint8_t{1u}
-                    : std::uint8_t{0u};
+            compiled[chunk] = (!listed || readyAt ||
+                               std::any_of(readyHolders.begin(),
+                                           readyHolders.end(),
+                                           [&](std::uint32_t holder) { return holdsEvery(loaded.setOf(holder), set); }))
+                                  ? std::uint8_t{1u}
+                                  : std::uint8_t{0u};
             listedUncovered = listedUncovered || ((compiled[chunk] == 0u) && listed);
         }
         if (covered && !listedUncovered) {

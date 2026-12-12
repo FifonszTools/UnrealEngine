@@ -19,9 +19,9 @@ GroupLengths widestOf(const JointsComputeUnit& unit, bool gathers, bool tiled) {
         const std::uint32_t columns = stored.view.region.columns.size;
         const std::uint32_t none = 0u;
         const std::uint32_t outputs = std::uint32_t{stored.view.region.rows.size} + 4u * std::uint32_t{stored.view.rotations};
-        const bool gathered = gathers || (stored.numMergedPairs != 0u);
+        const bool gathered = gathers || (stored.view.numMergedPairs != 0u);
         lengths.outputs = std::max(lengths.outputs, gathered ? inputsOffsetOf(stored) + columns : outputs);
-        lengths.panel = std::max(lengths.panel, linear::panelled(tileRows, stored.numMergedPairs) ? columns : none);
+        lengths.panel = std::max(lengths.panel, linear::panelled(tileRows, stored.view.numMergedPairs) ? columns : none);
         lengths.columnInputs = std::max(lengths.columnInputs, (tiled && tiles && (tileRows != 0u)) ? columns : none);
     }
     return lengths;

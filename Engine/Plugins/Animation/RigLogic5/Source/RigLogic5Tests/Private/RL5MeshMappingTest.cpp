@@ -4,6 +4,7 @@
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 
 #include "RL5MeshMapping.h"
+#include "RL5MeshNames.h"
 
 #include "DNA3Asset.h"
 #include "DNA3Image.h"
@@ -265,14 +266,14 @@ bool FRL5MeshMappingAMappingIsMadeWithNoReadOfTheImage::RunTest(const FString& P
 	}
 
 	const TSharedRef<const FRL5MeshCapture> Capture = FRL5MeshCapture::Read(*Fixture.Mesh);
-	const TSharedRef<const FRL5MeshMapping> WhileTheImageStood = FRL5MeshMapping::Create(*Rig, *Rig->GetLibraryRig().plan(), Names, *Capture, FRL5RigLOD());
+	const TSharedRef<const FRL5MeshMapping> WhileTheImageStood = FRL5MeshMapping::Create(*Rig, *Rig->GetLibraryRig().plan(), FRL5MeshNames::Resolve(Names, *Capture), *Capture, FRL5RigLOD());
 	const TWeakPtr<FDNA3Image> Image = Authored.Image;
 	Authored.Image.Reset();
 	if (!TestFalse(TEXT("the image is destroyed: the rig and the names keep none"), Image.IsValid()))
 	{
 		return false;
 	}
-	const TSharedRef<const FRL5MeshMapping> Mapping = FRL5MeshMapping::Create(*Rig, *Rig->GetLibraryRig().plan(), Names, *Capture, FRL5RigLOD());
+	const TSharedRef<const FRL5MeshMapping> Mapping = FRL5MeshMapping::Create(*Rig, *Rig->GetLibraryRig().plan(), FRL5MeshNames::Resolve(Names, *Capture), *Capture, FRL5RigLOD());
 	TestTrue(TEXT("made without the image, the mapping holds what the one made while it stood holds"), SameTables(*WhileTheImageStood, *Mapping));
 
 	const FRL5MeshMappingSummary& Summary = FRL5SharedRigsTestSeam::GetSummary(*Mapping);
@@ -310,7 +311,7 @@ bool FRL5MeshMappingAMappingIsMadeWithNoReadOfTheImage::RunTest(const FString& P
 		FRL5RigNames Added = Names;
 		Added.RawControls.Ids.Add(Names.RawControls.Ids[1]);
 		Added.RawControls.Names.Add(Names.RawControls.Names[0]);
-		const TSharedRef<const FRL5MeshMapping> OfAdded = FRL5MeshMapping::Create(*Rig, *Rig->GetLibraryRig().plan(), Added, *Capture, FRL5RigLOD());
+		const TSharedRef<const FRL5MeshMapping> OfAdded = FRL5MeshMapping::Create(*Rig, *Rig->GetLibraryRig().plan(), FRL5MeshNames::Resolve(Added, *Capture), *Capture, FRL5RigLOD());
 		TSet<int32> Slots;
 		for (const TPair<FName, int32>& Element : ElementsOf(FRL5SharedRigsTestSeam::GetControlCurves(*OfAdded)))
 		{
@@ -387,8 +388,13 @@ bool FRL5MeshMappingTheMeshRegionsAreReadByIdAndName::RunTest(const FString& Par
 	const FRL5RigNames Names = FRL5RigNames::Read(Authored.Image->TryLock(), Rig->GetLibraryRig().lods(), n2io::PersistentId());
 	TestTrue(TEXT("the mesh regions, by id and name"),
 		Names.MeshRegions.Ids == TArray<n2io::PersistentId>(RegionIds, 2) && Names.MeshRegions.Names == TArray<FName>({FName(TEXT("CTRL_ML_brow")), FName(TEXT("CTRL_ML_jaw"))}));
-	const TSharedRef<const FRL5MeshMapping> Mapping = FRL5MeshMapping::Create(*Rig, *Rig->GetLibraryRig().plan(), Names, *FRL5MeshCapture::Read(*Fixture.Mesh), FRL5RigLOD());
+	const TSharedRef<const FRL5MeshCapture> Capture = FRL5MeshCapture::Read(*Fixture.Mesh);
+	const TSharedRef<const FRL5MeshMapping> Mapping = FRL5MeshMapping::Create(*Rig, *Rig->GetLibraryRig().plan(), FRL5MeshNames::Resolve(Names, *Capture), *Capture, FRL5RigLOD());
 	TestTrue(TEXT("both regions are on curves"), FRL5SharedRigsTestSeam::GetSummary(*Mapping).MeshRegions == 2 && FRL5SharedRigsTestSeam::GetSummary(*Mapping).MappedMeshRegions == 2);
+	FRL5RigNames Renamed = Names;
+	Renamed.MeshRegions.Names[0] = FName(TEXT("CTRL_ML_other"));
+	TestFalse(TEXT("a mapping whose mesh region is on another curve does not hold the same tables"),
+		SameTables(*Mapping, *FRL5MeshMapping::Create(*Rig, *Rig->GetLibraryRig().plan(), FRL5MeshNames::Resolve(Renamed, *Capture), *Capture, FRL5RigLOD())));
 
 	// Where the library holds each region's mask weight, by the region's id.
 	const TUniquePtr<FRL5RigInstance> Instance = FRL5RigInstance::Create(*Rig, 1);
@@ -663,17 +669,17 @@ bool FRL5FrameEndTheMappingOfAMeshIsTimed::RunTest(const FString& Parameters)
 		return false;
 	}
 	const double PassSeconds = FPlatformTime::Seconds() - PassStart;
-	// FRL5MeshMapping::Create alone, the median of repeated calls: what a pass costs its worker for each holder.
+	// FRL5MeshNames::Resolve and FRL5MeshMapping::Create alone, the median of repeated calls: what a pass costs its worker for each holder.
 	const FRL5RigNames Names = FRL5RigNames::Read(On.Fixture.Rig.Image->TryLock(), On.Shared->GetRigLogic().GetLibraryRig().lods(), n2io::PersistentId());
 	TArray<double> CreateSeconds;
 	for (int32 Repetition = 0; Repetition < 21; ++Repetition)
 	{
 		const double CreateStart = FPlatformTime::Seconds();
-		FRL5MeshMapping::Create(On.Shared->GetRigLogic(), *On.Shared->GetRigLogic().GetLibraryRig().plan(), Names, *Capture, FRL5RigLOD());
+		FRL5MeshMapping::Create(On.Shared->GetRigLogic(), *On.Shared->GetRigLogic().GetLibraryRig().plan(), FRL5MeshNames::Resolve(Names, *Capture), *Capture, FRL5RigLOD());
 		CreateSeconds.Add(FPlatformTime::Seconds() - CreateStart);
 	}
 	CreateSeconds.Sort();
-	AddInfo(FString::Printf(TEXT("mesh capture on the game thread: %.1f us (%d bones); FRL5MeshMapping::Create: %.1f us median of %d; map pass launch to publish: %.1f us"),
+	AddInfo(FString::Printf(TEXT("mesh capture on the game thread: %.1f us (%d bones); FRL5MeshNames::Resolve and FRL5MeshMapping::Create: %.1f us median of %d; map pass launch to publish: %.1f us"),
 		CaptureSeconds * 1.0e6, Capture->BoneNames.Num(), CreateSeconds[CreateSeconds.Num() / 2] * 1.0e6, CreateSeconds.Num(), PassSeconds * 1.0e6));
 	TestTrue(TEXT("the pass mapped the mesh's joints"), FRL5SharedRigsTestSeam::GetSummary(*HeldMappingOf(*On.Shared, *On.Fixture.Mesh)).MappedJoints > 0);
 	return true;
@@ -1203,7 +1209,7 @@ bool FRL5MeshMappingEachObjectIsBoundOnceAndEachLODsPlanIsWalkedOnce::RunTest(co
 	const int32 NumObjects = FAuthoredRig::NumJoints + 2 + 1 + FAuthoredRig::NumControls;
 
 	FRL5MeshMapping::FCreateCounts Counts;
-	const TSharedRef<const FRL5MeshMapping> Mapping = FRL5MeshMapping::Create(*Rig, *Rig->GetLibraryRig().plan(), Names, *Capture, FRL5RigLOD(), &Counts);
+	const TSharedRef<const FRL5MeshMapping> Mapping = FRL5MeshMapping::Create(*Rig, *Rig->GetLibraryRig().plan(), FRL5MeshNames::Resolve(Names, *Capture), *Capture, FRL5RigLOD(), &Counts);
 	TestEqual(TEXT("one bind an object"), static_cast<int32>(Counts.NumBinds), NumObjects);
 	TestEqual(TEXT("one plan walk a LOD"), static_cast<int32>(Counts.NumPlanWalks), 2);
 
@@ -1213,7 +1219,7 @@ bool FRL5MeshMappingEachObjectIsBoundOnceAndEachLODsPlanIsWalkedOnce::RunTest(co
 		Repeated.MeshChannels.Append(Names.MeshChannels);
 	}
 	FRL5MeshMapping::FCreateCounts OfRepeated;
-	const TSharedRef<const FRL5MeshMapping> RepeatedMapping = FRL5MeshMapping::Create(*Rig, *Rig->GetLibraryRig().plan(), Repeated, *Capture, FRL5RigLOD(), &OfRepeated);
+	const TSharedRef<const FRL5MeshMapping> RepeatedMapping = FRL5MeshMapping::Create(*Rig, *Rig->GetLibraryRig().plan(), FRL5MeshNames::Resolve(Repeated, *Capture), *Capture, FRL5RigLOD(), &OfRepeated);
 	TestEqual(TEXT("each pair named three times: each channel is bound once still"), static_cast<int32>(OfRepeated.NumBinds), NumObjects);
 	TestEqual(TEXT("each pair named three times: one plan walk a LOD"), static_cast<int32>(OfRepeated.NumPlanWalks), 2);
 	// The repeat triples the pairs read, which SameTables compares: the morph target tables and their mapped number are compared.
@@ -1225,16 +1231,73 @@ bool FRL5MeshMappingEachObjectIsBoundOnceAndEachLODsPlanIsWalkedOnce::RunTest(co
 
 	// From the second LOD: the first is walked still, for the slots a step of any LOD writes. A record adds to itself.
 	FRL5MeshMapping::FCreateCounts FromTheSecond = Counts;
-	FRL5MeshMapping::Create(*Rig, *Rig->GetLibraryRig().plan(), Names, *Capture, FRL5RigLOD{1u}, &FromTheSecond);
+	FRL5MeshMapping::Create(*Rig, *Rig->GetLibraryRig().plan(), FRL5MeshNames::Resolve(Names, *Capture), *Capture, FRL5RigLOD{1u}, &FromTheSecond);
 	TestEqual(TEXT("from the second LOD: the binds add to the record's"), static_cast<int32>(FromTheSecond.NumBinds), 2 * NumObjects);
 	TestEqual(TEXT("from the second LOD: every LOD is walked once"), static_cast<int32>(FromTheSecond.NumPlanWalks), 4);
 
 	FRL5RigNames WithoutABone = Names;
 	WithoutABone.Joints.Names[FAuthoredRig::DriverJoint] = FName(TEXT("no_bone_of_this_name"));
 	FRL5MeshMapping::FCreateCounts OfWithoutABone;
-	const TSharedRef<const FRL5MeshMapping> WithoutABoneMapping = FRL5MeshMapping::Create(*Rig, *Rig->GetLibraryRig().plan(), WithoutABone, *Capture, FRL5RigLOD(), &OfWithoutABone);
+	const TSharedRef<const FRL5MeshMapping> WithoutABoneMapping = FRL5MeshMapping::Create(*Rig, *Rig->GetLibraryRig().plan(), FRL5MeshNames::Resolve(WithoutABone, *Capture), *Capture, FRL5RigLOD(), &OfWithoutABone);
 	TestEqual(TEXT("a joint on no bone is not bound"), static_cast<int32>(OfWithoutABone.NumBinds), NumObjects - 1);
 	TestEqual(TEXT("a joint on no bone is not mapped"), FRL5SharedRigsTestSeam::GetSummary(*WithoutABoneMapping).MappedJoints, FAuthoredRig::NumJoints - 1);
+	return true;
+}
+
+// The authored rig's names resolved on its mesh, by value: a joint is on the bone of its name and the joint that is its
+// own parent alone holds the root bit, a pair is on the morph target "<mesh>__<channel>", a raw control on its curve.
+// A joint no bone names, a pair whose morph target the mesh lacks and a raw control of no curve are left out of the
+// matches, the rest in the names' order, and counted among the objects the names define; the pairs' mesh stays.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5MeshMappingResolveMatchesEachNameToTheMesh,
+	"RigLogic5.RL5.MeshMapping.ResolveMatchesEachNameToTheMeshAndCountsThoseItLeavesOut",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FRL5MeshMappingResolveMatchesEachNameToTheMesh::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::Tests;
+
+	FAnimNodeFixture Fixture;
+	FAuthoredRig Authored = AuthorRig(*this, 2u);
+	if (!Fixture.BuildMesh(*this, false) || !Authored.Image.IsValid())
+	{
+		return false;
+	}
+	const FRL5RigNames Names = FRL5RigNames::Read(Authored.Image->TryLock(), 2u, n2io::PersistentId());
+	const TSharedRef<const FRL5MeshCapture> Capture = FRL5MeshCapture::Read(*Fixture.Mesh);
+	const FRL5MeshNames Resolved = FRL5MeshNames::Resolve(Names, *Capture);
+	if (!TestTrue(TEXT("every joint on a bone, every pair on a morph target, every raw control and the animated map on a curve"),
+		Resolved.Joints.Num() == FAuthoredRig::NumJoints && Resolved.MorphTargets.Num() == FAuthoredRig::NumControls
+		&& Resolved.RawControls.Num() == FAuthoredRig::NumControls && Resolved.AnimatedMaps.Num() == 1 && Resolved.MeshRegions.IsEmpty()))
+	{
+		return false;
+	}
+	const FRL5MeshNames::FJoint& Driver = Resolved.Joints[FAuthoredRig::DriverJoint];
+	TestTrue(TEXT("the driver joint, by id, is on the bone named driver and holds no root bit"),
+		Driver.Id == Authored.JointIds[FAuthoredRig::DriverJoint] && Capture->BoneNames.IsValidIndex(Driver.Bone) && Capture->BoneNames[Driver.Bone] == FName(TEXT("driver")) && !Driver.bRoot);
+	TestTrue(TEXT("the joint that is its own parent holds the root bit"), Resolved.Joints[0].Id == Authored.JointIds[0] && Resolved.Joints[0].bRoot);
+	const FRL5MeshNames::FMorphTarget& BrowUp = Resolved.MorphTargets[1];
+	TestTrue(TEXT("the second pair's channel is on the morph target head_lod0_mesh__browUp of the pairs' one mesh"),
+		BrowUp.Channel == Authored.ChannelIds[1] && BrowUp.Mesh == 0 && Capture->MorphTargets.IsValidIndex(BrowUp.MorphTarget) && Capture->MorphTargets[BrowUp.MorphTarget] == FAuthoredRig::MorphTargetCurves()[1]);
+	TestTrue(TEXT("the first raw control is on its curve"), Resolved.RawControls[0].Id == Authored.ControlIds[0] && Resolved.RawControls[0].Curve == FAuthoredRig::ControlCurves()[0]);
+	TestTrue(TEXT("the pairs' one mesh is active at the first LOD and not at the second"),
+		Resolved.PairMeshes == TArray<n2io::PersistentId>({Authored.MeshId}) && Resolved.ActiveMeshes.Num() == 2
+		&& Resolved.ActiveMeshes[0].Num() == 1 && Resolved.ActiveMeshes[0][0] && Resolved.ActiveMeshes[1].Num() == 1 && !Resolved.ActiveMeshes[1][0]);
+
+	FRL5RigNames Unmatched = Names;
+	Unmatched.Joints.Names[FAuthoredRig::DriverJoint] = FName(TEXT("no_bone_of_this_name"));
+	Unmatched.MeshChannels[0].MorphTarget = FName(TEXT("no_morph_target_of_this_name"));
+	Unmatched.RawControls.Names[0] = FName();
+	const FRL5MeshNames Left = FRL5MeshNames::Resolve(Unmatched, *Capture);
+	TestTrue(TEXT("every object the names define is counted, those left out included"),
+		Left.Defined.Joints == FAuthoredRig::NumJoints && Left.Defined.Pairs == FAuthoredRig::NumControls && Left.Defined.AnimatedMaps == 1
+		&& Left.Defined.RawControls == FAuthoredRig::NumControls && Left.Defined.MeshRegions == 0);
+	if (!TestTrue(TEXT("the joint, the pair and the raw control are left out, the rest in the names' order"),
+		Left.Joints.Num() == FAuthoredRig::NumJoints - 1 && Left.Joints[FAuthoredRig::DriverJoint].Id == Authored.JointIds[FAuthoredRig::TwistJoint]
+		&& Left.MorphTargets.Num() == 1 && Left.MorphTargets[0].Channel == Authored.ChannelIds[1]
+		&& Left.RawControls.Num() == 1 && Left.RawControls[0].Id == Authored.ControlIds[1]))
+	{
+		return false;
+	}
+	TestTrue(TEXT("a pair left out keeps its mesh among the pairs' meshes"), Left.PairMeshes == Resolved.PairMeshes && Left.MorphTargets[0].Mesh == 0);
 	return true;
 }
 
@@ -1289,7 +1352,8 @@ bool FRL5MeshMappingAChannelOnThreeMeshesIsBoundOnceForEachMeshsMorphTarget::Run
 	}
 
 	FRL5MeshMapping::FCreateCounts Counts;
-	const TSharedRef<const FRL5MeshMapping> Mapping = FRL5MeshMapping::Create(*Rig, *Rig->GetLibraryRig().plan(), Names, *FRL5MeshCapture::Read(*Fixture.Mesh), FRL5RigLOD(), &Counts);
+	const TSharedRef<const FRL5MeshCapture> Capture = FRL5MeshCapture::Read(*Fixture.Mesh);
+	const TSharedRef<const FRL5MeshMapping> Mapping = FRL5MeshMapping::Create(*Rig, *Rig->GetLibraryRig().plan(), FRL5MeshNames::Resolve(Names, *Capture), *Capture, FRL5RigLOD(), &Counts);
 	TestEqual(TEXT("each channel is bound once, the one on three meshes included"), static_cast<int32>(Counts.NumBinds), FAuthoredRig::NumJoints + 2 + 1 + FAuthoredRig::NumControls);
 	TestEqual(TEXT("one plan walk a LOD"), static_cast<int32>(Counts.NumPlanWalks), 2);
 	const FRL5MeshMappingSummary& Summary = FRL5SharedRigsTestSeam::GetSummary(*Mapping);
@@ -1340,6 +1404,70 @@ bool FRL5MeshMappingAChannelOnThreeMeshesIsBoundOnceForEachMeshsMorphTarget::Run
 		OnTheJaw != nullptr && static_cast<int32>(OnTheJaw->Slots[0]) == JawSlot && OnTheJaw->Written == FAuthoredRig::Joints()[1].Written);
 	const FRL5LODMapping& Second = Mapping->GetLOD(FRL5RigLOD{1u});
 	TestTrue(TEXT("the second LOD: no mesh is active, no morph target is mapped"), Second.MorphTargets.Num() == 0);
+	return true;
+}
+
+// One curve on two meshes of equal names, the first active at LOD 0 alone and listed first, the second at LOD 1 alone:
+// mapped from the record, each LOD holds the morph targets the names of its own mesh's pair alone map.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5MeshMappingACurveOnTheMeshesOfTwoLODsIsMappedAtEachFromThePairOfItsActiveMesh,
+	"RigLogic5.RL5.MeshMapping.ACurveOnTheMeshesOfTwoLODsIsMappedAtEachFromThePairOfItsActiveMesh",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FRL5MeshMappingACurveOnTheMeshesOfTwoLODsIsMappedAtEachFromThePairOfItsActiveMesh::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::Tests;
+
+	// The rig's objects at unit 1, which states LODs 0 and 1: both LODs write the channels' slots.
+	FAnimNodeFixture Fixture;
+	if (!Fixture.BuildMesh(*this, false, 2u, 1u))
+	{
+		return false;
+	}
+	const TSharedPtr<FRL5RigLogic> Rig = ValueOrNull(FRL5RigLogic::Create(Fixture.Rig.Image->TryLock(), FRL5Configuration()));
+	if (!TestTrue(TEXT("the authored rig compiles with its two LODs"), Rig.IsValid() && Rig->GetLibraryRig().lods() == 2u))
+	{
+		return false;
+	}
+	const rl5::EvaluationPlan& Plan = *Rig->GetLibraryRig().plan();
+	const TSharedRef<const FRL5MeshCapture> Capture = FRL5MeshCapture::Read(*Fixture.Mesh);
+	const FRL5MeshNames Whole = FRL5MeshNames::Resolve(FRL5RigNames::Read(Fixture.Rig.Image->TryLock(), 2u, n2io::PersistentId()), *Capture);
+	if (!TestTrue(TEXT("one pair mesh, the two pairs on it"), Whole.PairMeshes.Num() == 1 && Whole.MorphTargets.Num() == FAuthoredRig::NumControls && Whole.ActiveMeshes.Num() == 2))
+	{
+		return false;
+	}
+
+	FRL5MeshNames TwoLODs = Whole;
+	const n2io::PersistentId First = Whole.PairMeshes[0];
+	TwoLODs.PairMeshes.Add(n2io::PersistentId(First.hi, First.lo + 1u));
+	TwoLODs.ActiveMeshes[0] = TBitArray<>(false, 2);
+	TwoLODs.ActiveMeshes[0][0] = true;
+	TwoLODs.ActiveMeshes[1] = TBitArray<>(false, 2);
+	TwoLODs.ActiveMeshes[1][1] = true;
+	FRL5MeshNames::FMorphTarget OnTheOther = Whole.MorphTargets[0];
+	OnTheOther.Mesh = 1;
+	TwoLODs.MorphTargets.Add(OnTheOther);
+	++TwoLODs.Defined.Pairs;
+	FRL5MeshNames FineOnly = TwoLODs;
+	FineOnly.MorphTargets.RemoveAt(FineOnly.MorphTargets.Num() - 1);
+	FRL5MeshNames CoarseOnly = TwoLODs;
+	CoarseOnly.MorphTargets.RemoveAt(0);
+
+	constexpr uint64 RigDigest = 0x5EEDull;
+	const FRL5RecordVerdict Parsed = FRL5MeshNames::FromCooked(TwoLODs.ToCooked(RigDigest, *Capture), RigDigest, *Capture, 2u);
+	if (!TestTrue(TEXT("the record of the names of two meshes parses"), Parsed.HasValue()))
+	{
+		return false;
+	}
+	const TSharedRef<const FRL5MeshMapping> ByRecord = FRL5MeshMapping::Create(*Rig, Plan, *Parsed.GetValue(), *Capture, FRL5RigLOD{0u});
+	const TSharedRef<const FRL5MeshMapping> OfFine = FRL5MeshMapping::Create(*Rig, Plan, FineOnly, *Capture, FRL5RigLOD{0u});
+	const TSharedRef<const FRL5MeshMapping> OfCoarse = FRL5MeshMapping::Create(*Rig, Plan, CoarseOnly, *Capture, FRL5RigLOD{0u});
+	const FName Curve = Capture->MorphTargets[Whole.MorphTargets[0].MorphTarget];
+	if (!TestTrue(TEXT("the coarse pair alone maps the curve at LOD 1"), ElementsOf(OfCoarse->GetLOD(FRL5RigLOD{1u}).MorphTargets).ContainsByPredicate([Curve](const TPair<FName, int32>& Element) { return Element.Key == Curve; })))
+	{
+		return false;
+	}
+	TestTrue(TEXT("LOD 0 holds the morph targets of the fine pairs alone"), ElementsOf(ByRecord->GetLOD(FRL5RigLOD{0u}).MorphTargets) == ElementsOf(OfFine->GetLOD(FRL5RigLOD{0u}).MorphTargets));
+	TestTrue(TEXT("LOD 1 holds the morph targets of the coarse pair alone"), ElementsOf(ByRecord->GetLOD(FRL5RigLOD{1u}).MorphTargets) == ElementsOf(OfCoarse->GetLOD(FRL5RigLOD{1u}).MorphTargets));
+	TestEqual(TEXT("the curves mapped are counted once each"), FRL5SharedRigsTestSeam::GetSummary(*ByRecord).MappedMorphTargets, FAuthoredRig::NumControls);
 	return true;
 }
 

@@ -109,14 +109,23 @@ struct ScratchSlot {
 // elements no row has: over the slots a rotation's angles stand in its own quad. `rotationElements` holds per rotation
 // the elements it has rows of (bit e for x, y, z) where any rotation of the group lacks one, null where each has all
 // three; an absent element reads zero. Quad q lands at scratch `region.rows.size + 4 q` over a dense pair and at its x
-// slot over the slots (quadSlotOf).
+// slot over the slots (quadSlotOf). A Linear group's last `numMergedPairs` walked columns each stand for two columns of
+// its read list whose weights are equal: walked column c of them reads the sum of the inputs at read-list positions c
+// and secondReadOf's, the sum formed where the inputs are gathered (gatherInputs, the tile's panel). `blockHeight` is a
+// height a set lays or walks, under 256: a Linear one is a bit of blockLayoutOf's low byte, a Quaternion one as below.
 struct GroupView {
     const void* values;
     const std::uint8_t* rotationElements;
-    JointTypes::SizeType blockHeight;
+    std::uint8_t blockHeight;
+    std::uint8_t numMergedPairs;
     Region region;
     JointTypes::SizeType rotations;
 };
+
+static_assert((4u * kVectorWidths.scalar.lanes256 < 256u) && (4u * kVectorWidths.sse.lanes256 < 256u) &&
+                  (4u * kVectorWidths.avx.lanes256 < 256u) && (4u * kVectorWidths.avx512.lanes256 < 256u) &&
+                  (4u * kVectorWidths.neon.lanes256 < 256u),
+              "GroupView::blockHeight holds every set's Quaternion height");
 
 // The rig's conversion constants, once a unit: `rotationSigns` the per-axis rotation direction every conversion
 // applies, `toRadians` (pi / 180 on a degree rig, 1 on a radian one) takes a Linear group's Euler rows into their
@@ -134,10 +143,8 @@ struct JointConversion {
 // first word of a one-lane listing's activeBits (`bitsOffset`, one bit per walked column). `numQuads` is a Quaternion
 // group's alone (quadsOf reads a Linear group's off its view). A Quaternion group's rows are four per joint; `view.rotations` are
 // a Linear group's on a quaternion rig, the joints whose Euler rows convert to a quad after the kernel. Its lengths are
-// JointTypes' widths, which its compile refuses a group outgrowing; `bitsOffset` is under 1,024 where kept. A Linear group's last
-// `numMergedPairs` walked columns each stand for two columns of its read list whose weights are equal: walked column c of them
-// reads the sum of the inputs at read-list positions c and secondReadOf's, the sum formed where the inputs are gathered
-// (gatherInputs, the tile's panel).
+// JointTypes' widths, which its compile refuses a group outgrowing; `bitsOffset` is under 1,024 where kept. `numPairs` is
+// its record's mergedPairs, `view.numMergedPairs` those of them merged: all or none.
 struct JointGroup {
     GroupView view;
     const Slot* columnSlots;
@@ -146,10 +153,10 @@ struct JointGroup {
     JointTypes::SizeType numQuads;
     JointTypes::IndexType bitsOffset;
     JointGroupKind kind;
-    std::uint8_t numMergedPairs;
+    std::uint8_t numPairs;
 };
 
-// The most pairs a group merges: JointGroup's byte, which keeps the record at 56 bytes.
+// The most pairs a group has: JointGroup's byte and GroupView's.
 constexpr std::uint32_t kMaxMergedPairs = 0xFFu;
 
 constexpr std::uint32_t kNoRead = 0xFFFFFFFFu;
@@ -163,10 +170,10 @@ inline std::uint32_t secondReadOf(std::uint32_t walked, std::uint32_t numMergedP
 namespace format {
 
 // A group as its compile lays it, what formGroups forms its JointGroup from: `valuesOffset` its first value in the one
-// value array of the storage's two the storage type populates, `columns` its read list's, `mergedPairs` the pairs of
-// them a Linear group holds one column of values for (JointGroup), at most half its columns and kMaxMergedPairs, none in
-// a Quaternion group, `rotations` a Linear group's on a quaternion rig, `listsElements` 1 where the unit lists their
-// elements (GroupView::rotationElements), 0 otherwise.
+// value array of the storage's two the storage type populates, `columns` its read list's, `mergedPairs` a Linear
+// group's pairs, merged or not, at most half its columns and kMaxMergedPairs, none in a Quaternion group, its values
+// holding one column a pair where they merge at `blockHeight`, `rotations` a Linear group's on a quaternion rig,
+// `listsElements` 1 where the unit lists their elements, 0 otherwise.
 struct CompiledJointGroup {
     JointTypes::OffsetType valuesOffset;
     JointTypes::SizeType rows;
@@ -331,7 +338,7 @@ struct RowPermutation {
 constexpr std::uint16_t kNoPartner = 0xFFFFu;
 
 // A Linear group's columns paired where two hold equal weights in every row, bit for bit: `order[k]` the column its
-// compile lays at k (JointGroup), its unpaired columns first in their order, then each pair's first column, then
+// compile lays at k, its unpaired columns first in their order, then each pair's first column, then
 // each pair's second, the pairs ordered by their first column; `numMergedPairs` the pairs, at most kMaxMergedPairs. `form`
 // pairs columns of one key (JointGroupSource::keyColumns), a column of three or more pairing with the next unpaired
 // one and a column keyed 0 with none, and the group's confirmPairs unpairs those its values tell apart. `table` is
@@ -360,5 +367,28 @@ struct ColumnPairs {
 // through a panel and a several-lane pool buffer could grow. The rig's bytes always fall: a pair's second column of
 // values goes, its read stays.
 bool mergePays(std::uint32_t rows, std::uint32_t columns, std::uint32_t numMergedPairs, std::uint32_t blockHeight);
+
+// The Linear block height every instruction set lays, its narrowest: twice its 128-bit vector's lanes.
+constexpr std::uint32_t kNarrowestLinearHeight = 8u;
+
+static_assert((2u * kVectorWidths.scalar.lanes128 == kNarrowestLinearHeight) &&
+                  (2u * kVectorWidths.sse.lanes128 == kNarrowestLinearHeight) &&
+                  (2u * kVectorWidths.avx.lanes128 == kNarrowestLinearHeight) &&
+                  (2u * kVectorWidths.avx512.lanes128 == kNarrowestLinearHeight) &&
+                  (2u * kVectorWidths.neon.lanes128 == kNarrowestLinearHeight),
+              "every set lays the narrowest Linear height");
+
+// The pairs of the group `record` lays merged at its height: all where they pay there, else none; a record
+// whose height the caller has bounded.
+inline std::uint32_t mergedPairsOf(const format::CompiledJointGroup& record) {
+    return ((record.mergedPairs != 0u) && mergePays(record.rows, record.columns, record.mergedPairs, record.blockHeight))
+               ? std::uint32_t{record.mergedPairs}
+               : 0u;
+}
+
+// The columns of values the group `record` lays holds: its read list's less its merged pairs.
+inline std::uint32_t numWalkedColumnsOf(const format::CompiledJointGroup& record) {
+    return std::uint32_t{record.columns} - mergedPairsOf(record);
+}
 
 }  // namespace rl5

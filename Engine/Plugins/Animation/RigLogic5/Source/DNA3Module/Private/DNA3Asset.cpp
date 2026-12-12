@@ -1047,15 +1047,26 @@ TValueOrError<TSharedPtr<FDNA3ImageBulkData>, FString> UDNA3Asset::CreateCookedL
 void UDNA3Asset::PostSaveRoot(FObjectPostSaveRootContext SaveContext)
 {
 	Super::PostSaveRoot(SaveContext);
-	const ITargetPlatform* const Target = SaveContext.GetTargetPlatform();
-	ForEachObjectWithPackage(GetPackage(), [Target](UObject* Object)
+	// A cook's entry stands: the cooker saves a package again for the same target with no PreSave (-DiffOnly,
+	// -IncrementalValidate), and that pass writes what the first wrote.
+	if (SaveContext.IsCooking())
+	{
+		return;
+	}
+	ForEachObjectWithPackage(GetPackage(), [](UObject* Object)
 	{
 		if (UDNA3Asset* Asset = Cast<UDNA3Asset>(Object))
 		{
-			Asset->SavedLayouts.Remove(Target);
+			Asset->SavedLayouts.Remove(nullptr);
 		}
 		return true;
 	});
+}
+
+void UDNA3Asset::ClearAllCachedCookedPlatformData()
+{
+	Super::ClearAllCachedCookedPlatformData();
+	SavedLayouts.Reset();
 }
 
 void UDNA3Asset::OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext)
@@ -1074,7 +1085,7 @@ void UDNA3Asset::OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEven
 	}
 	if (const IDNA3ImageExtension* ImageExtension = FDNA3Module::Get().GetImageExtension())
 	{
-		ImageExtension->OnCookEvent(CookEvent, CookContext);
+		ImageExtension->OnCookEvent(CookEvent, CookContext, EDNA3CookOutput::Image);
 	}
 }
 #endif

@@ -71,7 +71,7 @@ namespace UE::RL5Module::Private
 	}
 }
 
-TValueOrError<TSharedRef<FRL5SharedRig>, rl5::Result> FRL5SharedRig::Create(const FDNA3LockedImage& Locked, const FRL5Configuration& Configuration, FRL5RigLOD FirstLOD, TArray<FFragmentLODs>&& FragmentLODs, const FDNA3LODLimit* LODLimit, TFunction<void(double CreateSeconds, double NamesSeconds)> OnTimed)
+TValueOrError<TSharedRef<FRL5SharedRig>, rl5::Result> FRL5SharedRig::Create(const FDNA3LockedImage& Locked, const FRL5Configuration& Configuration, FRL5RigLOD FirstLOD, TArray<FFragmentLODs>&& FragmentLODs, const FDNA3LODLimit* LODLimit, TFunction<void(double CreateSeconds, double NamesSeconds)> OnTimed, bool bReadsNames, TOptional<FRL5RecordKey> RecordKey)
 {
 	using namespace UE::RL5Module::Private;
 
@@ -107,17 +107,22 @@ TValueOrError<TSharedRef<FRL5SharedRig>, rl5::Result> FRL5SharedRig::Create(cons
 		return MakeError(rl5::Result(rl5::Status::NotResident));
 	}
 	const uint64 NamesCycles = FPlatformTime::Cycles64();
-	FRL5RigNames Names = FRL5RigNames::Read(Locked, NumLODs, Configuration.Composition);
+	TOptional<FRL5RigNames> Names;
+	if (bReadsNames)
+	{
+		Names.Emplace(FRL5RigNames::Read(Locked, NumLODs, Configuration.Composition));
+	}
 	if (OnTimed)
 	{
-		OnTimed(CreateSeconds, SecondsSince(NamesCycles));
+		OnTimed(CreateSeconds, bReadsNames ? SecondsSince(NamesCycles) : 0.0);
 	}
-	return MakeValue(TSharedRef<FRL5SharedRig>(new FRL5SharedRig(Rig, MoveTemp(Names), RigFirstLOD, Limit, MoveTemp(FragmentLODs))));
+	return MakeValue(TSharedRef<FRL5SharedRig>(new FRL5SharedRig(Rig, MoveTemp(Names), RecordKey, RigFirstLOD, Limit, MoveTemp(FragmentLODs))));
 }
 
-FRL5SharedRig::FRL5SharedRig(const TSharedRef<FRL5RigLogic>& InRig, FRL5RigNames&& InNames, uint32 InFirstLOD, const FDNA3LODLimit& InLODLimit, TArray<FFragmentLODs>&& InFragmentLODs)
+FRL5SharedRig::FRL5SharedRig(const TSharedRef<FRL5RigLogic>& InRig, TOptional<FRL5RigNames>&& InNames, TOptional<FRL5RecordKey> InRecordKey, uint32 InFirstLOD, const FDNA3LODLimit& InLODLimit, TArray<FFragmentLODs>&& InFragmentLODs)
 	: Rig(InRig)
 	, Names(MoveTemp(InNames))
+	, RecordKey(InRecordKey)
 	, FirstLOD(InFirstLOD)
 	, LODLimit(InLODLimit)
 	, FragmentLODs(MoveTemp(InFragmentLODs))
@@ -162,6 +167,8 @@ FRL5PublishedMapping& FRL5SharedRig::AddHolder(const USkeletalMesh& Mesh, const 
 	Holder.Mapping = Mapping;
 	Holder.Mesh = Capture;
 	Holder.SkeletonFrame.Reset();
+	Holder.Record.Reset();
+	Holder.bNoNames = false;
 	if (!Mapping.IsValid())
 	{
 		bHolderAddedUnmapped = true;
@@ -217,18 +224,26 @@ void URL5SharedRigs::Deinitialize()
 	FWorldDelegates::OnWorldTickStart.Remove(WorldTickStart);
 	FCoreDelegates::OnEndFrame.Remove(EndFrame);
 	FCoreUObjectDelegates::GetPostGarbageCollect().Remove(PostGarbageCollect);
-	// At exit the game thread waits for each task in flight, its reads included, and ends its result here: the game
-	// thread runs no batch's callback at exit, and a task a residency's end hands it would run at no later frame.
-	WaitForTasks();
+	// Every join ahead of the wait: a join's post-evaluation is game code, which may bind and launch a task.
 	TArray<TSharedRef<FRL5Residency>> Ending;
+	Residencies.GenerateValueArray(Ending);
+	Ending.Append(PendingRelease);
+	for (const TSharedRef<FRL5Residency>& Each : Ending)
+	{
+		Each->JoinEvaluations();
+	}
+	// At exit the game thread waits for each task in flight, its reads included, and ends its result here: the game
+	// thread runs no batch's callback at exit, and a task a residency's end hands it would run at no later frame. The
+	// residencies ended are those standing behind the joins.
+	WaitForTasks();
 	Residencies.GenerateValueArray(Ending);
 	Ending.Append(PendingRelease);
 	// An arrival's reservations are discarded under it: no world ticks at exit.
 	const TOptional<FRL5FrameEnd> FrameEnd = MakeFrameEnd();
 	for (const TSharedRef<FRL5Residency>& Each : Ending)
 	{
-		// Joined here, so the join inside the release finds no task and the arrival's result is released.
-		Each->JoinEvaluations();
+		// No evaluation is in flight behind the joins, so the join inside the release finds no task and the arrival's result
+		// is released.
 		Each->ReleaseCompletedTask(FrameEnd.GetPtrOrNull());
 	}
 	Ending.Empty();
