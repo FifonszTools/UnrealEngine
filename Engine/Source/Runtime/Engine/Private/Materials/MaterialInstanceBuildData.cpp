@@ -3,12 +3,12 @@
 
 #include "Materials/MaterialInstanceBuildData.h"
 
-#include "MaterialAsyncCacheTracker.h"
 #include "Materials/MaterialInstance.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInstanceConstantBuildData.h"
 
 #if WITH_EDITOR
+#include "MaterialAsyncCacheTracker.h"
 #include "Materials/MaterialInterfaceEditorOnlyData.h"
 #endif
 

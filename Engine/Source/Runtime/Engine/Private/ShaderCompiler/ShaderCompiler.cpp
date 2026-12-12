@@ -29,7 +29,6 @@
 #include "Logging/StructuredLog.h"
 #include "Mac/MacPlatformProperties.h"
 #include "MaterialShared.h"
-#include "MaterialAsyncCacheTracker.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialBuildData.h"
 #include "Materials/MaterialInstance.h"
@@ -79,6 +78,7 @@
 #if WITH_EDITOR
 #include "Serialization/ArchiveSavePackageDataBuffer.h"
 #include "UObject/UObjectGlobals.h"
+#include "MaterialAsyncCacheTracker.h"
 #include "DerivedDataCache.h"
 #include "DerivedDataRequestOwner.h"
 #include "ShaderCacheSandbox.h"

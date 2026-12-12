@@ -9,6 +9,8 @@
 #include "Templates/FunctionFwd.h"
 #include "Templates/SharedPointerFwd.h"
 
+#define UE_API MATERIALBUILD_API
+
 class FMaterial;
 class FMaterialCompilationOutput;
 class FMaterialShaderMapId;
@@ -20,18 +22,18 @@ namespace MaterialTranslation
 {
 
 // Whether MIR translations of Material are read from and written to the DDC. Preview and transient materials never are.
-bool IsMIRTranslationDDCAllowed(const FMaterial& Material);
+UE_API bool IsMIRTranslationDDCAllowed(const FMaterial& Material);
 
 // The DDC key a MIR translation of Material with ShaderMapId is stored under. Reuses the key the asynchronous lookup of Material
 // hashed when its inputs are unchanged since (the lookup is the one shared for ShaderMapId, the same shader parameters, no console
 // variable or other-platform config change); otherwise rebuilds it from current inputs, so a lookup started before a keyed global
 // setting changed cannot supply a stale key.
-FIoHash FindOrComputeMIRTranslationDDCKeyHash(const FMaterial& Material, const FMaterialShaderMapId& ShaderMapId);
+UE_API FIoHash FindOrComputeMIRTranslationDDCKeyHash(const FMaterial& Material, const FMaterialShaderMapId& ShaderMapId);
 
 // Reads the MIR translation stored under KeyHash, from the asynchronous lookup of Material or the active prefetch batch when they
 // looked the key up, otherwise with a blocking request. Returns true on a hit. bOutPrefetched reports whether an earlier lookup
 // served the call.
-bool GetMIRTranslationFromDDC(
+UE_API bool GetMIRTranslationFromDDC(
 	const FIoHash& KeyHash,
 	const FMaterial& Material,
 	const ITargetPlatform* TargetPlatform,
@@ -42,7 +44,7 @@ bool GetMIRTranslationFromDDC(
 	double& OutDeserializeSeconds);
 
 // Stores a MIR translation under KeyHash without waiting for the write.
-void PutMIRTranslationToDDC(
+UE_API void PutMIRTranslationToDDC(
 	const FIoHash& KeyHash,
 	const FMaterial& Material,
 	FMaterialCompilationOutput& CompilationOutput,
@@ -53,7 +55,7 @@ void PutMIRTranslationToDDC(
 // Owners are caller defined indices, typically one per UMaterial or UMaterialInstance.
 // The first NumLeadingOwners (default materials, which others fall back to) are begun and finished one at a time before the rest begin.
 // The rest begin in index order, during which FMaterial::BeginCacheShaders queues lookups, issued as one request, then finish preferring owners whose lookups have all completed.
-void CacheWithMaterialTranslationPrefetch(
+UE_API void CacheWithMaterialTranslationPrefetch(
 	int32 NumOwners,
 	int32 NumLeadingOwners,
 	TFunctionRef<void(int32 OwnerIndex)> BeginOwner, 
@@ -61,7 +63,7 @@ void CacheWithMaterialTranslationPrefetch(
 
 // Called by FMaterial::BeginCacheShaders when the resource will be translated rather than served by a registered or DDC loaded
 // shader map. Queues its translation lookup for the current owner of an active CacheWithMaterialTranslationPrefetch, if there is one.
-void QueueMaterialTranslationPrefetch(const FMaterial& Material, const FMaterialShaderMapId& ShaderMapId);
+UE_API void QueueMaterialTranslationPrefetch(const FMaterial& Material, const FMaterialShaderMapId& ShaderMapId);
 
 } // namespace MaterialTranslation
 
@@ -73,7 +75,9 @@ void QueueMaterialTranslationPrefetch(const FMaterial& Material, const FMaterial
 // Returns null, without starting anything, when the translation is not read from the DDC. Game thread only.
 TSharedPtr<FMaterialTranslationAsyncLookup> BeginMaterialTranslationAsyncLookup(const FMaterial& Material, const FMaterialShaderMapId& ShaderMapId, TUniqueFunction<void()>&& OnComplete);
 
-// Whether Lookup completed, so consuming it does not wait.
-bool IsMaterialTranslationAsyncLookupComplete(const FMaterialTranslationAsyncLookup& Lookup);
+// Whether Lookup completed, so consuming it does not wait. Exported for Engine's MaterialAsyncCacheRecoveryTests.
+UE_API bool IsMaterialTranslationAsyncLookupComplete(const FMaterialTranslationAsyncLookup& Lookup);
+
+#undef UE_API
 
 #endif // WITH_EDITOR

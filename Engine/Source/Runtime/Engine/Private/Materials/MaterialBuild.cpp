@@ -14,7 +14,6 @@
 #include "Engine/Texture.h"
 #include "HAL/FileManager.h"
 #include "Interfaces/ITargetPlatform.h"
-#include "MaterialAsyncCacheTracker.h"
 #include "MaterialCachedData.h"
 #include "MaterialDomain.h"
 #include "Materials/IMaterialBuildHost.h"
@@ -70,6 +69,7 @@
 #if WITH_EDITOR
 #include "EdGraph/EdGraphNode.h"
 #include "Logging/MessageLog.h"
+#include "MaterialAsyncCacheTracker.h"
 #include "MaterialCompiler.h"
 #include "Materials/IMaterialBuildEngineHost.h"
 #include "Materials/MaterialAttributeDefinitionMap.h"

@@ -9,7 +9,6 @@
 #include "Engine/TextureCollection.h"
 #include "HAL/LowLevelMemTracker.h"
 #include "Interfaces/ITargetPlatform.h"
-#include "MaterialAsyncCacheTracker.h"
 #include "MaterialCachedData.h"
 #include "MaterialDomain.h"
 #include "MaterialShared.h"
@@ -47,6 +46,7 @@ RENDERASSETS_API extern bool bEnableRestrictiveMaterialMode;
 #endif
 
 #if WITH_EDITOR
+#include "MaterialAsyncCacheTracker.h"
 #include "Materials/IMaterialBuildEngineHost.h"
 #include "Materials/MaterialInterfaceEditorOnlyData.h"
 #include "Materials/MaterialUpdateScope.h"

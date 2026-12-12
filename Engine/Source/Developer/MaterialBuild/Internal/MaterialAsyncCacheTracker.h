@@ -17,6 +17,8 @@
 #include "UObject/WeakObjectPtr.h"
 #include <atomic>
 
+#define UE_API MATERIALBUILD_API
+
 class FEditPropertyChain;
 class FMaterial;
 class FMaterialShaderMapId;
@@ -49,14 +51,15 @@ struct FMaterialTranslationAsyncLookup;
 class FMaterialAsyncCacheTracker
 {
 public:
-	static FMaterialAsyncCacheTracker& Get();
+	UE_API static FMaterialAsyncCacheTracker& Get();
 
 	/** While alive, lets FMaterial::BeginCacheShaders leave the caches it begins pending. Has no effect off the game thread. */
 	class FAllowPendingScope
 	{
 	public:
-		FAllowPendingScope();
-		~FAllowPendingScope();
+		// Exported for Engine's MaterialAsyncCacheRecoveryTests.
+		UE_API FAllowPendingScope();
+		UE_API ~FAllowPendingScope();
 		UE_NONCOPYABLE(FAllowPendingScope);
 
 	private:
@@ -67,8 +70,8 @@ public:
 	class FResourceCacheScope
 	{
 	public:
-		explicit FResourceCacheScope(const UMaterialInterface& InOwner);
-		~FResourceCacheScope();
+		UE_API explicit FResourceCacheScope(const UMaterialInterface& InOwner);
+		UE_API ~FResourceCacheScope();
 		UE_NONCOPYABLE(FResourceCacheScope);
 
 	private:
@@ -76,10 +79,10 @@ public:
 		bool bAddedOwner = false;
 	};
 
-	bool EnterAllowPendingScope();
-	void LeaveAllowPendingScope(bool bActive);
-	bool EnterResourceCacheScope(const UMaterialInterface& Owner);
-	void LeaveResourceCacheScope(const UMaterialInterface& Owner, bool bAddedOwner);
+	UE_API bool EnterAllowPendingScope();
+	UE_API void LeaveAllowPendingScope(bool bActive);
+	UE_API bool EnterResourceCacheScope(const UMaterialInterface& Owner);
+	UE_API void LeaveResourceCacheScope(const UMaterialInterface& Owner, bool bAddedOwner);
 
 	/**
 	 * Used by FMaterial::FinishCacheShaders around running the completion of a material.
@@ -96,8 +99,8 @@ public:
 	class FFinishScope
 	{
 	public:
-		explicit FFinishScope(const FMaterial& InMaterial);
-		~FFinishScope();
+		UE_API explicit FFinishScope(const FMaterial& InMaterial);
+		UE_API ~FFinishScope();
 		UE_NONCOPYABLE(FFinishScope);
 
 	private:
@@ -106,16 +109,16 @@ public:
 	};
 
 	/** Whether a FAllowPendingScope is alive. */
-	bool IsPendingAllowed() const;
+	UE_API bool IsPendingAllowed() const;
 
 	/**
 	 * Leaves Material pending on an asynchronous lookup of its MIR translation with ShaderMapId, which its translation consumes
 	 * once FinishCacheShaders runs. Returns false, without starting anything, when the translation is not read from the DDC.
 	 */
-	bool BeginTranslationLookup(FMaterial& Material, const FMaterialShaderMapId& ShaderMapId);
+	UE_API bool BeginTranslationLookup(FMaterial& Material, const FMaterialShaderMapId& ShaderMapId);
 
 	/** Whether Material is pending. */
-	bool IsPending(const FMaterial& Material) const;
+	UE_API bool IsPending(const FMaterial& Material) const;
 
 	/**
 	 * Whether any resource Interface renders with is pending: its own, or for an instance without a static permutation, those
@@ -123,19 +126,19 @@ public:
 	 * elsewhere. On the parallel game thread, resources being finished count as pending too: their shader maps are not installed
 	 * until their completion is done.
 	 */
-	bool HasPendingDependency(const UMaterialInterface& Interface) const;
+	UE_API bool HasPendingDependency(const UMaterialInterface& Interface) const;
 
 	/** Whether finishing Material would not block on its asynchronous work, which is the case for any resource that is not pending. */
-	bool IsAsyncWorkComplete(const FMaterial& Material) const;
+	UE_API bool IsAsyncWorkComplete(const FMaterial& Material) const;
 
 	/** Forgets Material and cancels its asynchronous work, e.g. because its compilation is cancelled or it is destroyed. */
-	void Remove(const FMaterial& Material);
+	UE_API void Remove(const FMaterial& Material);
 
 	/** Records a rejected attempt before it stops being counted. Never recaches or calls back on the active finish stack. */
-	void QueueRejectedCacheAttempt(const FMaterial& Material, UMaterialInterface* Owner, UMaterial* BaseMaterial, const FGuid& BaseMaterialId);
+	UE_API void QueueRejectedCacheAttempt(const FMaterial& Material, UMaterialInterface* Owner, UMaterial* BaseMaterial, const FGuid& BaseMaterialId);
 
-	/** The translation lookup of Material, while it is pending or being finished. */
-	FMaterialTranslationAsyncLookup* FindTranslationLookup(const FMaterial& Material) const;
+	/** The translation lookup of Material, while it is pending or being finished. Exported for Engine's MaterialAsyncCacheRecoveryTests. */
+	UE_API FMaterialTranslationAsyncLookup* FindTranslationLookup(const FMaterial& Material) const;
 
 	/** Takes the translation lookup of Material away from it, for its translation to consume. */
 	TSharedPtr<FMaterialTranslationAsyncLookup> TakeTranslationLookup(const FMaterial& Material);
@@ -144,38 +147,39 @@ public:
 	 * Defers UMaterialInterface::UpdateShaderMapDerivedData while a dependency is pending, cancelled or being recached.
 	 * Returns false, without deferring, when none of those states applies or off the game thread.
 	 */
-	bool DeferShaderMapDerivedData(UMaterialInterface& Interface);
+	UE_API bool DeferShaderMapDerivedData(UMaterialInterface& Interface);
 
 	/** Whether the shader map derived data of Interface is deferred and not updated yet. Game thread only, false elsewhere. */
-	bool IsDerivedDataDeferred(const UMaterialInterface& Interface) const;
+	UE_API bool IsDerivedDataDeferred(const UMaterialInterface& Interface) const;
 
 	/**
 	 * Finishes the pending resources Interface renders with (see HasPendingDependency), blocking on their asynchronous work, and
 	 * updates its deferred shader map derived data. See UMaterialInterface::FinishPendingShaderMaps. Outside a completion or recache,
 	 * fails a check (see CheckFinished) if anything is left, since callers read the results right after.
 	 */
-	void FinishPendingFor(const UMaterialInterface& Interface);
+	UE_API void FinishPendingFor(const UMaterialInterface& Interface);
 
 	/**
 	 * Names what keeps the shader maps Interface renders with, or its own shader map derived data, from being final: a pending,
 	 * cancelled or recaching resource, or deferred derived data. Null when they are final. Game thread only, null elsewhere.
+	 * Exported for Engine's MaterialAsyncCacheRecoveryTests.
 	 */
-	const TCHAR* FindUnfinishedState(const UMaterialInterface& Interface) const;
+	UE_API const TCHAR* FindUnfinishedState(const UMaterialInterface& Interface) const;
 
 	/** Fails a check naming Context, Interface and the state when FindUnfinishedState reports one. */
-	void CheckFinished(const UMaterialInterface& Interface, const TCHAR* Context) const;
+	UE_API void CheckFinished(const UMaterialInterface& Interface, const TCHAR* Context) const;
 
 	/**
 	 * Finishes the pending resources whose asynchronous work is done and publishes them. With a TimeSlice in seconds above zero, stops
 	 * finishing once it is used (after at least one, if any is ready) and leaves the rest for the next call.
 	 */
-	void ProcessReady(float TimeSlice = 0.0f);
+	UE_API void ProcessReady(float TimeSlice = 0.0f);
 
 	/** Finishes every pending resource, blocking on its asynchronous work, and publishes them. */
-	void FinishAll();
+	UE_API void FinishAll();
 
 	/** Cancels all asynchronous work and stops tracking. Called by the shader compiling manager on shutdown, before the DDC is torn down. */
-	void Shutdown();
+	UE_API void Shutdown();
 
 	/**
 	 * Cancels the pending resources that read Object, because it is about to change or has changed: for a material interface,
@@ -185,30 +189,30 @@ public:
 	 * or on the next ProcessReady. Game thread only. Called for every UObject::Modify and pre edit change notification, and by edits
 	 * that bypass both.
 	 */
-	void CancelForEdit(const UObject& Object);
+	UE_API void CancelForEdit(const UObject& Object);
 
 	/**
 	 * Changes on every edit CancelForEdit observes, whether or not it cancelled anything. Zero while edits are not observed (before
 	 * the first tracked resource registers the edit delegates), so an unchanged non-zero value means no notified edit happened.
 	 * Game thread only.
 	 */
-	uint64 GetEditGeneration() const;
+	UE_API uint64 GetEditGeneration() const;
 
 	/**
 	 * Caches again the owners Interface or its inheriting instances whose resources were cancelled by an edit and not cached since.
 	 * Called once an edit of Interface is done, which is only known where it ends, in its PostEditChangeProperty.
 	 */
-	void RecacheCancelledFor(const UMaterialInterface& Interface);
+	UE_API void RecacheCancelledFor(const UMaterialInterface& Interface);
 
 	/**
 	 * Validates cancelled source identities before acquiring resources or building keys. When bCanRegenerateBaseId is true,
 	 * Interface must be a base material whose BeginCacheResourceShadersForRendering will regenerate its id if this returns true.
 	 * Otherwise any required base-material renewal is performed here. Game thread only.
 	 */
-	bool PrepareForResourceCache(UMaterialInterface& Interface, bool bCanRegenerateBaseId = false);
+	UE_API bool PrepareForResourceCache(UMaterialInterface& Interface, bool bCanRegenerateBaseId = false);
 
 	/** Called after source identity validation, while a replacement scope protects the resources being cached. */
-	void NotifyResourcesCached(const UMaterialInterface& Interface);
+	UE_API void NotifyResourcesCached(const UMaterialInterface& Interface);
 
 	/**
 	 * Number of resources that are pending or being finished, plus owners of finished ones that are not published yet and owners whose
@@ -353,5 +357,7 @@ private:
 	bool bCheckCancelledOwners = false;
 	bool bShutDown = false;
 };
+
+#undef UE_API
 
 #endif // WITH_EDITOR
