@@ -348,7 +348,6 @@
 #include "Materials/MaterialExpressionSparseVolumeTextureObject.h"
 #include "Materials/MaterialExpressionSparseVolumeTextureSample.h"
 #include "Materials/MaterialExpressionIsFirstPerson.h"
-#include "Materials/MaterialExternalCodeRegistry.h"
 #include "Materials/MaterialExpressionRecordTextureStreamingInfo.h"
 #include "Materials/MaterialExpressionOperator.h"
 #include "Materials/MaterialExpressionAggregate.h"
@@ -372,6 +371,7 @@
 #include "Editor/IEditorMaterialGraphProvider.h"
 #include "MaterialCachedData.h"
 #include "Materials/IMaterialCachedExpressionAnalysis.h"
+#include "Materials/MaterialExternalCodeRegistry.h"
 #include "Materials/MaterialFunctionInterfaceUtils.h"
 #else
 #include "Materials/MaterialExpressionVertexInterpolator.h"

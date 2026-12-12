@@ -8,21 +8,24 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Materials/HLSLMaterialDerivativeAutogen.h"
+#include "Hash/xxhash.h"
+#include "MaterialDomain.h"
+#include "MaterialValueType.h"
+#include "Materials/MaterialAggregate.h"
+#include "Materials/MaterialDerivativeStatus.h"
+#include "Materials/MaterialExpressionEnums.h"
 #include "RHIDefinitions.h"
 #include "RHIFeatureLevel.h"
-#if WITH_EDITOR
-#include "Materials/MaterialAggregate.h"
-#include "Materials/MaterialExpressionEnums.h"
-#endif
 
 #include "MaterialExternalCodeRegistry.generated.h"
+
+#define UE_API MATERIALBUILD_API
 
 // Only material translation reads external code declarations, and translation runs only in editor builds, so cooked
 // games neither compile these types nor load their config.
 #if WITH_EDITOR
 
-UENUM(Flags)
+UENUM(Flags, ScriptPackage=Engine)
 enum class EMaterialShaderFrequency : uint8
 {
 	None    = 0,
@@ -33,7 +36,7 @@ enum class EMaterialShaderFrequency : uint8
 };
 ENUM_CLASS_FLAGS(EMaterialShaderFrequency);
 
-UENUM()
+UENUM(ScriptPackage=Engine)
 enum class EMaterialFeatureLevel : uint8
 {
 	ES2_REMOVED = ERHIFeatureLevel::ES2_REMOVED,
@@ -50,7 +53,7 @@ static_assert((uint8)ERHIFeatureLevel::Num == (uint8)EMaterialFeatureLevel::Num)
  * To consolidate those enums, EMaterialValueType must be made an 'enum class' but it has to be deprecated first.
  * NOTE: Remove UMETA(Hidden) markers once the respective entry is used in BaseMaterialExpressions.ini file.
  */
-UENUM(Flags)
+UENUM(Flags, ScriptPackage=Engine)
 enum class EMaterialValueTypeBridge : uint64
 {
 	Float1              = MCT_Float1,
@@ -100,7 +103,7 @@ enum class EMaterialValueTypeBridge : uint64
  * Structure to enable shader environment defines per external code declaration.
  * E.g. the external code declaration for "ParticleColor" enables the define "NEEDS_PARTICLE_COLOR" when used in the pixel stage.
  */
-USTRUCT()
+USTRUCT(ScriptPackage=Engine)
 struct FMaterialExternalCodeEnvironmentDefine
 {
 	GENERATED_BODY();
@@ -118,7 +121,7 @@ struct FMaterialExternalCodeEnvironmentDefine
 };
 
 /** Declaration of external HLSL code. Such code expressions can be emitted as part of a material translation. */
-USTRUCT()
+USTRUCT(ScriptPackage=Engine)
 struct FMaterialExternalCodeDeclaration
 {
 	GENERATED_BODY()
@@ -197,10 +200,10 @@ public:
 	}
 
 	/** Updates the input hasher state with the content of this external code declaration. */
-	void UpdateHash(FXxHash64Builder& Hasher) const;
+	UE_API void UpdateHash(FXxHash64Builder& Hasher) const;
 };
 
-UCLASS(Config=MaterialExpressions)
+UCLASS(MinimalAPI, Optional, Config=MaterialExpressions, ScriptPackage=Engine)
 class UMaterialExternalCodeCollection : public UObject
 {
 	GENERATED_BODY()
@@ -230,13 +233,13 @@ public:
 	MaterialExternalCodeRegistry(const MaterialExternalCodeRegistry&) = delete;
 	MaterialExternalCodeRegistry& operator = (const MaterialExternalCodeRegistry&) = delete;
 
-	static MaterialExternalCodeRegistry& Get();
+	UE_API static MaterialExternalCodeRegistry& Get();
 
 	/** Returns the external code declaration for the specified name. */
-	const FMaterialExternalCodeDeclaration* FindExternalCode(const FName& InExternalCodeIdentifier) const;
+	UE_API const FMaterialExternalCodeDeclaration* FindExternalCode(const FName& InExternalCodeIdentifier) const;
 
 	/** Returns the external code declaration for the specified view property. */
-	const FMaterialExposedViewPropertyMeta& GetExternalViewPropertyCode(const EMaterialExposedViewProperty InViewProperty) const;
+	UE_API const FMaterialExposedViewPropertyMeta& GetExternalViewPropertyCode(const EMaterialExposedViewProperty InViewProperty) const;
 
 private:
 	MaterialExternalCodeRegistry();
@@ -249,3 +252,5 @@ private:
 };
 
 #endif // WITH_EDITOR
+
+#undef UE_API

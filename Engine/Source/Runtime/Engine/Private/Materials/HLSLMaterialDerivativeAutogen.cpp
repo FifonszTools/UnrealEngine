@@ -3,8 +3,6 @@
 #include "HLSLMaterialDerivativeAutogen.h"
 #include "HLSLMaterialTranslator.h"
 
-#include UE_INLINE_GENERATED_CPP_BY_NAME(HLSLMaterialDerivativeAutogen)
-
 #if WITH_EDITOR
 
 static int32 GDebugGenerateAllFunctionsEnabled = 0;

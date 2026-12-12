@@ -8,14 +8,15 @@
 
 #include "MaterialCachedData.h"
 
+#include "Hash/xxhash.h"
 #include "Materials/MaterialExpressionExternalCodeBase.h"
-#include "Materials/MaterialExternalCodeRegistry.h"
 
 #if WITH_EDITOR
 #include "MaterialExpressionIO.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialBuildData.h"
 #include "Materials/MaterialCachedDataAnalysis.h"
+#include "Materials/MaterialExternalCodeRegistry.h"
 #endif
 
 namespace UE::Materials::Private

@@ -46,10 +46,10 @@
 #include "Materials/MaterialExpressionVolumetricAdvancedMaterialOutput.h"
 #include "Materials/MaterialExpressionWorldPosition.h"
 #include "Materials/MaterialExpressionFirstPersonOutput.h"
-#include "Materials/MaterialExternalCodeRegistry.h"
 #include "Materials/SubstrateMaterial.h"
 #if WITH_EDITOR
 #include "Materials/MaterialCachedDataAnalysis.h"
+#include "Materials/MaterialExternalCodeRegistry.h"
 #include "Materials/MaterialInsights.h"
 #include "Materials/MaterialShaderMapKey.h"
 #include "Materials/MaterialSourceTemplate.h"
@@ -187,13 +187,6 @@ static FAutoConsoleVariableRef CVarAnalyticDerivDebugEmitInvalidDerivTokens(
 	TEXT("r.MaterialEditor.AnalyticDeriv.DebugEmitInvalidDerivTokens"),
 	GDebugEmitInvalidDerivTokensEnabled,
 	TEXT("Debug: Emit '$' tokens to mark expressions with invalid derivatives.\n")
-);
-
-static int32 GLWCEnabled = 1;
-static FAutoConsoleVariableRef CVarLWCEnabled(
-	TEXT("r.MaterialEditor.LWCEnabled"),
-	GLWCEnabled,
-	TEXT("Enable generation of LWC values in materials. If disabled, materials will perform all operations at float-precision")
 );
 
 static bool GCullIntermediateUniformExpressions = true;
@@ -2591,7 +2584,7 @@ void FHLSLMaterialTranslator::GetMaterialEnvironment(EShaderPlatform InPlatform,
 		OutEnvironment.SetDefine(TEXT("MATERIAL_SHADINGMODEL_UNLIT"), TEXT("1"));
 	}
 
-	OutEnvironment.SetDefine(TEXT("MATERIAL_LWC_ENABLED"), GLWCEnabled ? TEXT("1") : TEXT("0"));
+	OutEnvironment.SetDefine(TEXT("MATERIAL_LWC_ENABLED"), UE::MaterialTranslatorUtils::IsLWCEnabled() ? TEXT("1") : TEXT("0"));
 	OutEnvironment.SetDefine(TEXT("WSVECTOR_IS_TILEOFFSET"), TEXT("1"));
 	OutEnvironment.SetDefine(TEXT("WSVECTOR_IS_DOUBLEFLOAT"), TEXT("0"));
 
@@ -4967,7 +4960,7 @@ int32 FHLSLMaterialTranslator::TruncateLWC(int32 Code)
 int32 FHLSLMaterialTranslator::CastToNonLWCIfDisabled(int32 Code)
 {
 	int32 Result = Code;
-	if (!GLWCEnabled)
+	if (!UE::MaterialTranslatorUtils::IsLWCEnabled())
 	{
 		const EMaterialValueType Type = GetParameterType(Code);
 		if (IsLWCType(Type))

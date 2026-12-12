@@ -5,7 +5,7 @@ using UnrealBuildTool;
 
 [SupportedPlatforms(UnrealPlatformClass.Desktop)]
 [SupportedTargetTypes(TargetType.Editor, TargetType.Program)]
-[FileSetWatch("ShaderCacheCode", "Public/**/*.h", "Public/**/*.inl", "Internal/**/*.h", "Private/*.cpp", "Private/Materials/*.h", "Private/Materials/*.cpp", "Private/MIR/*.h", "Private/MIR/*.cpp", "Private/Shader/*.cpp")]
+[FileSetWatch("ShaderCacheCode", "Public/**/*.h", "Public/**/*.inl", "Internal/**/*.h", "Private/*.cpp", "Private/Materials/*.h", "Private/Materials/*.cpp", "Private/Materials/Translation/*.h", "Private/Materials/Translation/*.cpp", "Private/MIR/*.h", "Private/MIR/*.cpp", "Private/Shader/*.cpp")]
 public class MaterialBuild : ModuleRules
 {
 	public MaterialBuild(ReadOnlyTargetRules Target) : base(Target)

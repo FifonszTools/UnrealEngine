@@ -12,10 +12,18 @@
 #include "Materials/IMaterialBuildEngineHost.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialBuildUtils.h"
+#include "Materials/MaterialExpression.h"
 #include "Misc/AsciiSet.h"
 #include "RenderUtils.h"
 #include "RHIShaderFormatDefinitions.inl"
 #include "SubstrateDefinitions.h"
+
+static int32 GLWCEnabled = 1;
+static FAutoConsoleVariableRef CVarLWCEnabled(
+	TEXT("r.MaterialEditor.LWCEnabled"),
+	GLWCEnabled,
+	TEXT("Enable generation of LWC values in materials. If disabled, materials will perform all operations at float-precision")
+);
 
 namespace UE::MaterialTranslatorUtils
 {
@@ -38,9 +46,7 @@ void GetTextureAddressForSamplerSource(const UTexture* InTexture, ESamplerSource
 
 bool IsLWCEnabled()
 {
-	static IConsoleVariable* CVarLWCIsEnabled = IConsoleManager::Get().FindConsoleVariable(TEXT("r.MaterialEditor.LWCEnabled"));
-	const bool bLWCIsEnabled = CVarLWCIsEnabled ? CVarLWCIsEnabled->GetBool() : true;
-	return bLWCIsEnabled;
+	return GLWCEnabled != 0;
 }
 
 int32 GetLWCTruncateMode()
