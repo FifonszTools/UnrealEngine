@@ -146,6 +146,7 @@ public class UnrealEd : ModuleRules
 				"RenderCooker",
 				"RenderCore",
 				"RHI",
+				"ShaderLibraryBuild",
 				"Sockets",
 				"SwarmInterface",
 				"TargetPlatform",

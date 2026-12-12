@@ -63,6 +63,7 @@
 	#include "Interfaces/ITargetPlatform.h"
 	#include "Internationalization/Regex.h"
 	#include "ShaderCodeLibrary.h"
+	#include "ShaderLibrary/IShaderLibraryCookHost.h"
 
 	// This is a version string that mimics the old versioning scheme. In case of merge conflicts with DDC versions,
 	// you MUST generate a new GUID and set this new version. If you want to bump this version, generate a new guid
@@ -1860,7 +1861,7 @@ void UNiagaraScript::Serialize(FArchive& Ar)
 		}
 	}
 
-	if (Ar.IsSaving() && Ar.IsCooking() && Ar.IsPersistent() && !Ar.IsObjectReferenceCollector() && FShaderLibraryCooker::NeedsShaderStableKeys(EShaderPlatform::SP_NumPlatforms))
+	if (Ar.IsSaving() && Ar.IsCooking() && Ar.IsPersistent() && !Ar.IsObjectReferenceCollector() && UE::ShaderLibrary::GetShaderLibraryCookHost().NeedsShaderStableKeys(EShaderPlatform::SP_NumPlatforms))
 	{
 		SaveShaderStableKeys(Ar.CookingTarget());
 	}

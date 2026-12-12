@@ -15,8 +15,8 @@
 #include "Misc/StringBuilder.h"
 #include "ProfilingDebugging/CsvProfiler.h"
 #include "ShaderCodeLibrary.h"
-#include "ShaderLibrary/ShaderLibraryCookData.h"
 #include "ShaderCore.h"
+#include "ShaderLibrary/IShaderLibraryCookHost.h"
 #include "ShaderSerialization.h"
 #include "UObject/RenderingObjectVersion.h"
 #include "VertexFactory.h"
@@ -354,7 +354,7 @@ bool FShaderMapBase::Serialize(FShaderSerializeContext& Ctx, uint64* OutCookedSh
 #if WITH_EDITOR
 		// A map without shaders, which a cook that skips material shader compilation produces, has nothing to share and the
 		// library rejects an entry with no shaders, so it is written inline.
-		bShareCode = FShaderLibraryCooker::IsShaderLibraryEnabled() && Ar.IsCooking() && !FShaderLibraryCooker::IsInlineShaderCodeForced() && !Code->ShaderHashes.IsEmpty();
+		bShareCode = UE::ShaderLibrary::GetShaderLibraryCookHost().IsShaderLibraryEnabled() && Ar.IsCooking() && !FShaderCodeLibrary::IsInlineShaderCodeForced() && !Code->ShaderHashes.IsEmpty();
 #endif // WITH_EDITOR
 		Ar << bShareCode;
 #if WITH_EDITOR
@@ -377,7 +377,7 @@ bool FShaderMapBase::Serialize(FShaderSerializeContext& Ctx, uint64* OutCookedSh
 				// Attribute the package being cooked so co-sharers of a deduplicated shadermap aren't dropped.
 				AssociatedAssets.Add(Ctx.SerializingAsset);
 			}
-			AddShaderCodeWithCapture(ShaderPlatform, Code, AssociatedAssets, Ar);
+			UE::ShaderLibrary::GetShaderLibraryCookHost().AddShaderCode(ShaderPlatform, Code, AssociatedAssets, Ar);
 		}
 		else
 #endif // WITH_EDITOR

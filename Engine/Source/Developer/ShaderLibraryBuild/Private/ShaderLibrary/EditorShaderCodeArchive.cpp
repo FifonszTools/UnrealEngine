@@ -6,7 +6,6 @@
 =============================================================================*/
 
 #include "ShaderLibrary/EditorShaderCodeArchive.h"
-#include "ShaderLibrary/ShaderLibraryCookData.h"
 
 #if WITH_EDITORONLY_DATA
 
@@ -1082,6 +1081,35 @@ bool FEditorShaderCodeArchive::AddExistingShaderCodeLibrary(FString const& Outpu
 }
 
 #if WITH_EDITOR
+void InitializeShaderLibraryMetadataReferences(FSerializedShaderArchive& Metadata)
+{
+	for (auto& Pair : Metadata.GetShaderMapAssetAssociations().ViewAssets())
+	{
+		Pair.Value.bReferencedByOplog = false;
+		Pair.Value.bReferencedByStaging = false;
+	}
+}
+
+void UpdateShaderLibraryMetadataReferences(FSerializedShaderArchive& Metadata,
+	UE::Cook::Artifact::FUpdateOplogPackagesContext& Context)
+{
+	const auto& OplogPackages = Context.GetOplogPackages();
+	for (auto& Pair : Metadata.GetShaderMapAssetAssociations().ViewAssets())
+	{
+		// Globally added maps have no package owner and remain available to both outputs.
+		if (Pair.Key.IsNone())
+		{
+			Pair.Value.bReferencedByOplog = true;
+			Pair.Value.bReferencedByStaging = true;
+		}
+		else if (const auto* Package = OplogPackages.Find(Pair.Key))
+		{
+			Pair.Value.bReferencedByOplog = true;
+			Pair.Value.bReferencedByStaging |= Package->GetReferenceType() == UE::Cook::EPackageReferenceType::Stage;
+		}
+	}
+}
+
 void FEditorShaderCodeArchive::InitializeReferenceTracking()
 {
 	InitializeShaderLibraryMetadataReferences(SerializedShaders);

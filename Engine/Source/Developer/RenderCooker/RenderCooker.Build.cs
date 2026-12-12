@@ -42,6 +42,7 @@ public class RenderCooker : ModuleRules
 			"RHI",
 			"SandboxFile",
 			"ShaderCompiling",
+			"ShaderLibraryBuild",
 			"TargetPlatform",
 			"TextureBuildUtilities",
 			"TextureCompressor",

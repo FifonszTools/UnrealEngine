@@ -30,9 +30,10 @@
 #include "Misc/Paths.h"
 #include "PackageStoreWriter.h"
 #include "Misc/ScopeExit.h"
+#include "RenderCooker/ShaderLibraryCookData.h"
+#include "RenderCooker/ShaderLibraryCooker.h"
 #include "RHIStrings.h"
 #include "ShaderCodeLibrary.h"
-#include "ShaderLibrary/ShaderLibraryCookData.h"
 #include "UObject/StrongObjectPtr.h"
 
 namespace

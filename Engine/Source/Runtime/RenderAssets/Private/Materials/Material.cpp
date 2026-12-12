@@ -38,6 +38,7 @@
 #include "RenderingThread.h"
 #include "RenderUtils.h"
 #include "ShaderCodeLibrary.h"
+#include "ShaderLibrary/IShaderLibraryCookHost.h"
 #include "ShaderPlatformQualitySettings.h"
 #include "Stats/StatsMisc.h"
 #include "Stats/StatsTrace.h"
@@ -2484,7 +2485,7 @@ void UMaterial::Serialize(FArchive& Ar)
 	}
 
 #if WITH_EDITOR
-	if (Ar.IsSaving() && Ar.IsCooking() && Ar.IsPersistent() && !Ar.IsObjectReferenceCollector() && FShaderLibraryCooker::NeedsShaderStableKeys(EShaderPlatform::SP_NumPlatforms))
+	if (Ar.IsSaving() && Ar.IsCooking() && Ar.IsPersistent() && !Ar.IsObjectReferenceCollector() && UE::ShaderLibrary::GetShaderLibraryCookHost().NeedsShaderStableKeys(EShaderPlatform::SP_NumPlatforms))
 	{
 		SaveShaderStableKeys(Ar.CookingTarget());
 	}

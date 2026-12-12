@@ -5,7 +5,7 @@
 	EditorShaderStableInfo.cpp: Implementation of FEditorShaderStableInfo
 =============================================================================*/
 
-#include "EditorShaderStableInfo.h"
+#include "ShaderLibrary/EditorShaderStableInfo.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "ShaderLibrary/ShaderCodeLibraryUtilities.h"
@@ -29,6 +29,7 @@
 #endif
 
 #if WITH_EDITOR
+#include "PipelineCacheBuildUtilities.h"
 #include "PipelineCacheUtilities.h"
 #include "UObject/Class.h"
 #include "UObject/Object.h"

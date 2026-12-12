@@ -7,7 +7,7 @@
 #include "Interfaces/ITargetPlatform.h"
 #include "Misc/AssertionMacros.h"
 #include "Misc/ConfigCacheIni.h"
-#include "PipelineCacheUtilities.h"
+#include "PipelineCacheBuildUtilities.h"
 
 class FName;
 

@@ -26,6 +26,7 @@
 #include "ProfilingDebugging/LoadTimeTracker.h"
 #include "RenderingThread.h"
 #include "ShaderCodeLibrary.h"
+#include "ShaderLibrary/IShaderLibraryCookHost.h"
 #include "ShaderSerialization.h"
 #include "Serialization/ArchiveSavePackageDataBuffer.h"
 #include "Serialization/MemoryWriter.h"
@@ -830,7 +831,7 @@ FString SaveGlobalShaderFile(EShaderPlatform Platform, FString SavePath, class I
 	}
 
 #if WITH_EDITOR
-	if (FShaderLibraryCooker::NeedsShaderStableKeys(Platform))
+	if (UE::ShaderLibrary::GetShaderLibraryCookHost().NeedsShaderStableKeys(Platform))
 	{
 		GlobalShaderMap->SaveShaderStableKeys(Platform);
 	}

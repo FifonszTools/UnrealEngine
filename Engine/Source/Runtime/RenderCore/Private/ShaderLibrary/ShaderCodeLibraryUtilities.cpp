@@ -5,7 +5,7 @@
 	ShaderCodeLibraryUtilities.cpp: Shared utility functions for the shader code library
 =============================================================================*/
 
-#include "ShaderCodeLibraryUtilities.h"
+#include "ShaderLibrary/ShaderCodeLibraryUtilities.h"
 
 #include "CoreGlobals.h"
 #include "HAL/IConsoleManager.h"

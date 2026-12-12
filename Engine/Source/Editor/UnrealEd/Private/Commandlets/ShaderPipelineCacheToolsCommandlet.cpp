@@ -36,6 +36,7 @@
 #include "Misc/ScopeExit.h"
 #include "Misc/ScopeLock.h"
 #include "Misc/SecureHash.h"
+#include "PipelineCacheBuildUtilities.h"
 #include "PipelineCacheUtilities.h"
 #include "PipelineFileCache.h"
 #include "RHI.h"

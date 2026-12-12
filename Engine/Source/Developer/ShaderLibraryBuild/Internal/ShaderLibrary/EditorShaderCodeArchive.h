@@ -23,6 +23,8 @@
 
 #if WITH_EDITORONLY_DATA
 
+#define UE_API SHADERLIBRARYBUILD_API
+
 class IShaderFormat;
 #if WITH_EDITOR
 namespace UE::Cook::Artifact { struct FUpdateOplogPackagesContext; }
@@ -85,17 +87,17 @@ class FEditorShaderCodeArchive
 
 public:
 	/** @InFormatAndPlatformName specifies the combined shader and platform format name, e.g. "SF_VULKAN_ES31_ANDROID-VULKAN_ES3_1_ANDROID". */
-	RENDERCORE_API FEditorShaderCodeArchive(FName InFormatAndPlatformName);
-	RENDERCORE_API ~FEditorShaderCodeArchive();
+	UE_API FEditorShaderCodeArchive(FName InFormatAndPlatformName);
+	UE_API ~FEditorShaderCodeArchive();
 
 	/** Returns true if the IShaderFormat interface this code archive was created with supports native shader archives. */
-	RENDERCORE_API bool SupportsShaderArchives() const;
+	UE_API bool SupportsShaderArchives() const;
 
 	/** Resets the library name and flushes all serialized shaders and their shader code. */
-	RENDERCORE_API void OpenLibrary(FString const& Name);
+	UE_API void OpenLibrary(FString const& Name);
 
 	/** Clears the library name and validates the specified library name was opened previously. */
-	RENDERCORE_API void CloseLibrary(FString const& Name);
+	UE_API void CloseLibrary(FString const& Name);
 
 	const FString& GetLibraryName() const { return LibraryName; }
 	FName GetFormatAndPlatformName() const { return FormatAndPlatformName; }
@@ -115,40 +117,40 @@ public:
 	}
 
 	/** Adds and deduplicates shader code from the specified shader map resoure to the list of serialized shaders. */
-	RENDERCORE_API int32 AddShaderCode(const FShaderMapResourceCode* Code, const FShaderMapAssetPaths& AssociatedAssets,
+	UE_API int32 AddShaderCode(const FShaderMapResourceCode* Code, const FShaderMapAssetPaths& AssociatedAssets,
 		ECookShaderLibrarySource CookSource, FShaderCodeStats* OutCodeStats = nullptr);
 
 	/** Returns true if this archive has any data that can be copied in CopyToArchiveAndClear(). */
-	RENDERCORE_API bool HasDataToCopy() const;
+	UE_API bool HasDataToCopy() const;
 
 	/** Writes the specified transfer archive and transfer code with the compact binary writer.
 	 * This is only a member function for consistency with FEditorShaderStableInfo. */
-	RENDERCORE_API void CopyToCompactBinary(FCbWriter& Writer, FSerializedShaderArchive& TransferArchive, TConstArrayView64<uint8> TransferCode);
+	UE_API void CopyToCompactBinary(FCbWriter& Writer, FSerializedShaderArchive& TransferArchive, TConstArrayView64<uint8> TransferCode);
 
 	/** Loads (LoadFromCompactBinary) and appends (AppendFromArchive) all serialized shaders from the specified compact binary field to this archive. */
-	RENDERCORE_API bool AppendFromCompactBinary(FCbFieldView Field, ECookShaderLibrarySource CookSource, FShaderCodeStats* OutCodeStats = nullptr);
+	UE_API bool AppendFromCompactBinary(FCbFieldView Field, ECookShaderLibrarySource CookSource, FShaderCodeStats* OutCodeStats = nullptr);
 
 	/** Copies all serialized shaders to the target archive and its flat shader code array.
 	 * This also flushes the shared buffer of all serialized shaders in this archive to release potentially large amounts of memory.
 	 * If output parameter bOutRanOutOfRoom is true after this call, additional serialized shaders should be copied into the next target archive. */
-	RENDERCORE_API void CopyToArchiveAndClear(FSerializedShaderArchive& TargetArchive, TArray64<uint8>& TargetFlatShaderCode,
+	UE_API void CopyToArchiveAndClear(FSerializedShaderArchive& TargetArchive, TArray64<uint8>& TargetFlatShaderCode,
 		bool& bOutRanOutOfRoom, int64 MaxShaderSize, int64 MaxShaderCount, ECookShaderLibrarySource CookSource);
 
 	/** Appends all entries of the source archive to the list of serialized shaders in this archive, including copies of the shader code. */
-	RENDERCORE_API bool AppendFromArchive(const FSerializedShaderArchive& SourceArchive, TConstArrayView64<uint8> SourceFlatShaderCode,
+	UE_API bool AppendFromArchive(const FSerializedShaderArchive& SourceArchive, TConstArrayView64<uint8> SourceFlatShaderCode,
 		ECookShaderLibrarySource CookSource, FShaderCodeStats* OutCodeStats = nullptr);
 	/** Merge already-prepared per-shader owning code buffers without a flat archive reconstruction. */
-	RENDERCORE_API bool AppendFromArchive(const FSerializedShaderArchive& SourceArchive, TConstArrayView<FSharedBuffer> SourceCode,
+	UE_API bool AppendFromArchive(const FSerializedShaderArchive& SourceArchive, TConstArrayView<FSharedBuffer> SourceCode,
 		ECookShaderLibrarySource CookSource, FShaderCodeStats* OutCodeStats = nullptr);
 
 	/** Produces another archive that contains the code only for these assets and generates a chunked name */
-	RENDERCORE_API TUniquePtr<FEditorShaderCodeArchive> CreateChunk(int32 ChunkId, const TSet<FName>& PackagesInChunk);
+	UE_API TUniquePtr<FEditorShaderCodeArchive> CreateChunk(int32 ChunkId, const TSet<FName>& PackagesInChunk);
 
 	/** Produces another archive that contains the code only for these assets and uses a custom chunk name. */
-	RENDERCORE_API TUniquePtr<FEditorShaderCodeArchive> CreateNamedChunk(const FString& ChunkName, const TSet<FName>& PackagesInChunk, FShaderMapAssetAssociations::FShaderMapFilterFunction ShouldExcludeShaderMap = nullptr);
+	UE_API TUniquePtr<FEditorShaderCodeArchive> CreateNamedChunk(const FString& ChunkName, const TSet<FName>& PackagesInChunk, FShaderMapAssetAssociations::FShaderMapFilterFunction ShouldExcludeShaderMap = nullptr);
 
 	/** Adds entries for the specified shader map from another archive with all its individual shaders and their code to this archive. */
-	RENDERCORE_API int32 AddShaderCode(int32 OtherShaderMapIndex, const FEditorShaderCodeArchive& OtherArchive, ECookShaderLibrarySource CookSource);
+	UE_API int32 AddShaderCode(int32 OtherShaderMapIndex, const FEditorShaderCodeArchive& OtherArchive, ECookShaderLibrarySource CookSource);
 
 	/** Shortcut to add shader code library from directory . */
 	FORCEINLINE void AddShaderCodeLibraryFromDirectory(const FString& BaseDir, ECookShaderLibrarySource CookSource, FShaderCodeStats* OutCodeStats = nullptr)
@@ -166,42 +168,42 @@ public:
 	 * Shader entries and all their code to *.ushaderbytecode file,
 	 * Asset-shader associations to *.assetinfo.json file,
 	 * and shader type information to *.stinfo file. */
-	RENDERCORE_API bool SaveToDisk(const FString& OutputDir, const FString& MetaOutputDir,
+	UE_API bool SaveToDisk(const FString& OutputDir, const FString& MetaOutputDir,
 		ESaveToDiskTarget Target, ESaveToDiskSortOrder SortOrder,
 		TArray<FString>* OutputFilenames = nullptr);
 
 	/** Creates a native shader library for this archive, returns the output filenames,
 	 * and deletes the shader code and pipeline files as they are no longer needed. */
-	RENDERCORE_API bool PackageNativeShaderLibrary(const FString& ShaderCodeDir, TArray<FString>* OutputFilenames = nullptr);
+	UE_API bool PackageNativeShaderLibrary(const FString& ShaderCodeDir, TArray<FString>* OutputFilenames = nullptr);
 
 	/** Prints the shader library statistics to the log. */
-	RENDERCORE_API void DumpStatsAndDebugInfo();
+	UE_API void DumpStatsAndDebugInfo();
 
 	/** Invokes the specified callback for each asset that references the specified shader type hash.
 	 * This can be slow and should only be used for debugging code or fallback conditions for assertions.
 	 * The callback must return true to continue iterating. */
-	RENDERCORE_API void ForEachAssetReferencingShaderType(uint64 InShaderTypeHash, FShaderMapAssetAssociations::FAssetFilterFunctionRef AssetReferenceCallback) const;
+	UE_API void ForEachAssetReferencingShaderType(uint64 InShaderTypeHash, FShaderMapAssetAssociations::FAssetFilterFunctionRef AssetReferenceCallback) const;
 
 #if WITH_EDITOR
 public:
 	/** Resets bReferencedByOplog and bReferencedByStaging to false for all shadermap-asset associations. */
-	void InitializeReferenceTracking();
+	UE_API void InitializeReferenceTracking();
 
 	/** Called by the cooker to report which assets are referenced in the current cook or in incrementalcook oplog. */
-	void UpdateOplogPackages(UE::Cook::Artifact::FUpdateOplogPackagesContext& Context);
+	UE_API void UpdateOplogPackages(UE::Cook::Artifact::FUpdateOplogPackagesContext& Context);
 
 	/** Called by the cooker to ask the archive to prune no-longer referenced shaders. */
-	void Prune();
+	UE_API void Prune();
 #endif // WITH_EDITOR
 
 public:
 	/** Loads all existing shader code libraries from the new meta data directory and patches their entries into this archive. */
-	RENDERCORE_API static bool CreatePatchLibrary(FName FormatName, FString const& LibraryName, TArray<FString> const& OldMetaDataDirs, FString const& NewMetaDataDir, FString const& OutDir, bool bNativeFormat);
+	UE_API static bool CreatePatchLibrary(FName FormatName, FString const& LibraryName, TArray<FString> const& OldMetaDataDirs, FString const& NewMetaDataDir, FString const& OutDir, bool bNativeFormat);
 
 #if WITH_EDITOR
-	TUniquePtr<FEditorShaderCodeArchive> CreateArchiveFromAssetsReferencedByStaging();
+	UE_API TUniquePtr<FEditorShaderCodeArchive> CreateArchiveFromAssetsReferencedByStaging();
 	TUniquePtr<FEditorShaderCodeArchive> CreateArchiveFromAssetsReferencedByOplog();
-	TUniquePtr<FEditorShaderCodeArchive> CreateArchiveFromAssetsOnlyReferencedByOplog();
+	UE_API TUniquePtr<FEditorShaderCodeArchive> CreateArchiveFromAssetsOnlyReferencedByOplog();
 #endif
 
 private:
@@ -225,7 +227,7 @@ private:
 		int32 Size;
 	};
 
-	RENDERCORE_API bool AddExistingShaderCodeLibrary(FString const& OutputDir, ECookShaderLibrarySource CookSource, FShaderCodeStats* OutCodeStats = nullptr);
+	UE_API bool AddExistingShaderCodeLibrary(FString const& OutputDir, ECookShaderLibrarySource CookSource, FShaderCodeStats* OutCodeStats = nullptr);
 	bool LoadExistingShaderCodeLibrary(FString const& MetaDataDir, ECookShaderLibrarySource CookSource);
 	int32 PrepareAddShaderCode(int32 OtherShaderMapIndex, const FSerializedShaderArchive& OtherShaders, TArray<FShaderCodeReadInfo>& ReadInfo,
 		ECookShaderLibrarySource CookSource, FShaderCodeStats* OutCodeStats = nullptr);
@@ -238,7 +240,7 @@ private:
 		VersionMismatch,
 	};
 
-	RENDERCORE_API EShaderCodeReadStatus AddShaderCodeLibraryByName(const FString& BaseDir, const FString& InLibraryName,
+	UE_API EShaderCodeReadStatus AddShaderCodeLibraryByName(const FString& BaseDir, const FString& InLibraryName,
 		ECookShaderLibrarySource CookSource, FShaderCodeStats* OutCodeStats = nullptr);
 	EShaderCodeReadStatus ReadShaderCode(FArchive& Ar, TArray<FShaderCodeReadInfo>& ReadInfo);
 	EShaderCodeReadStatus ReadShaderCodeBlock(FArchive& Ar, int64 StartOffset, const TArrayView<FShaderCodeReadInfo>& BlockReadInfo);
@@ -251,5 +253,26 @@ private:
 	void AssignFrom(FEditorShaderCodeArchive& InArchive);
 
 };
+
+/** Invokes the callback for each asset that references the shader type hash in the metadata; the callback returns true to continue. */
+UE_API void ForEachAssetReferencingShaderTypeMetadata(const FSerializedShaderArchive& Metadata,
+	uint64 ShaderTypeHash, FShaderMapAssetAssociations::FAssetFilterFunctionRef Callback);
+
+#if WITH_EDITOR
+/** Resets bReferencedByOplog and bReferencedByStaging to false for all shadermap-asset associations of the metadata. */
+UE_API void InitializeShaderLibraryMetadataReferences(FSerializedShaderArchive& Metadata);
+
+/** Marks the shadermap-asset associations of the metadata that the cook or incremental cook oplog references. */
+UE_API void UpdateShaderLibraryMetadataReferences(FSerializedShaderArchive& Metadata,
+	UE::Cook::Artifact::FUpdateOplogPackagesContext& Context);
+
+/** Previous-map insertion, shared by owning file population and metadata-only Zen population. */
+UE_API int32 MergePreviousShaderMapMetadata(FSerializedShaderArchive& Target,
+	const FSerializedShaderArchive& Source, int32 SourceMapIndex,
+	ShaderCodeArchive::ECookShaderLibrarySource CookSource,
+	TArray<TPair<int32, int32>>& OutInstalledSourceAndTargetShaders, FShaderCodeStats* OutStats);
+#endif // WITH_EDITOR
+
+#undef UE_API
 
 #endif // WITH_EDITORONLY_DATA

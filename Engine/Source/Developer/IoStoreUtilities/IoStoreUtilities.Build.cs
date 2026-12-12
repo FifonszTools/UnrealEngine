@@ -31,6 +31,7 @@ public class IoStoreUtilities : ModuleRules
 			"RenderCore",
 			"RSA",
 			"SandboxFile",
+			"ShaderLibraryBuild",
 			"Sockets",
 			"StudioTelemetry",
 			"ShaderRuntime",

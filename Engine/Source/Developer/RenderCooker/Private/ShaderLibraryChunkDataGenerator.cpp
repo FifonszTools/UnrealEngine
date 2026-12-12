@@ -4,9 +4,10 @@
 #include "ShaderLibraryChunkDataGenerator.h"
 
 #include "Cooker/CookDirector.h"
+#include "RenderCooker/ShaderLibraryCookData.h"
+#include "RenderCooker/ShaderLibraryCooker.h"
 #include "RenderCooker/ShaderLibraryCooking.h"
 #include "CookOnTheSide/CookLog.h"
-#include "ShaderLibrary/ShaderLibraryCookData.h"
 #include "DataDrivenShaderPlatformInfo.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "IPlatformFileSandboxWrapper.h"

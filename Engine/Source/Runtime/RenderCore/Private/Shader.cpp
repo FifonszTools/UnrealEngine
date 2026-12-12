@@ -18,6 +18,7 @@
 #include "Serialization/ShaderKeyGenerator.h"
 #include "ShaderCodeLibrary.h"
 #include "ShaderCore.h"
+#include "ShaderLibrary/IShaderLibraryCookHost.h"
 #include "LateShaderRegistration.h"
 #include "ShaderCompilerCore.h"
 #include "RenderUtils.h"
@@ -1077,7 +1078,7 @@ void FShader::DumpDebugInfo(const FShaderMapPointerTable& InPtrTable)
 void FShader::SaveShaderStableKeys(const FShaderMapPointerTable& InPtrTable, EShaderPlatform TargetShaderPlatform, int32 PermutationId, const FStableShaderKeyAndValue& InSaveKeyVal)
 {
 	if ((TargetShaderPlatform == EShaderPlatform::SP_NumPlatforms || GetShaderPlatform() == TargetShaderPlatform) 
-		&& FShaderLibraryCooker::NeedsShaderStableKeys(TargetShaderPlatform))
+		&& UE::ShaderLibrary::GetShaderLibraryCookHost().NeedsShaderStableKeys(TargetShaderPlatform))
 	{
 		FShaderType* ShaderType = GetType(InPtrTable);
 		FVertexFactoryType* VertexFactoryType = GetVertexFactoryType(InPtrTable);
@@ -1092,7 +1093,7 @@ void FShader::SaveShaderStableKeys(const FShaderMapPointerTable& InPtrTable, ESh
 		{
 			ShaderType->GetShaderStableKeyParts(SaveKeyVal);
 		}
-		FShaderLibraryCooker::AddShaderStableKeyValue(GetShaderPlatform(), SaveKeyVal);
+		UE::ShaderLibrary::GetShaderLibraryCookHost().AddShaderStableKeyValue(GetShaderPlatform(), SaveKeyVal);
 	}
 }
 #endif // WITH_EDITOR

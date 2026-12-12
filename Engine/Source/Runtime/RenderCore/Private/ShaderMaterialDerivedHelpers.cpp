@@ -6,13 +6,6 @@
 #include "ShaderMaterial.h"
 
 
-FShaderGlobalDefines FetchRuntimeShaderGlobalDefines(EShaderPlatform TargetPlatform)
-{
-	FShaderGlobalDefines Ret = {};
-	return Ret;
-}
-
-
 FShaderMaterialDerivedDefines RENDERCORE_API CalculateDerivedMaterialParameters(
 	const FShaderMaterialPropertyDefines& Mat,
 	const FShaderLightmapPropertyDefines& Lightmap,

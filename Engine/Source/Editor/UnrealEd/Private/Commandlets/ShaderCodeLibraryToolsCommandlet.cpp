@@ -10,7 +10,7 @@
 #include "Logging/LogCategory.h"
 #include "Logging/LogMacros.h"
 #include "Misc/ConfigCacheIni.h"
-#include "ShaderCodeLibrary.h"
+#include "RenderCooker/ShaderLibraryCooker.h"
 #include "Trace/Detail/Channel.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(ShaderCodeLibraryToolsCommandlet)

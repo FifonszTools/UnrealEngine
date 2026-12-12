@@ -11,17 +11,19 @@
 
 #if WITH_EDITOR
 
+#define UE_API SHADERLIBRARYBUILD_API
+
 /*
  * See also FEditorShaderCodeArchive.
  */
 class FEditorShaderStableInfo
 {
 public:
-	FEditorShaderStableInfo(FName InFormat);
+	UE_API FEditorShaderStableInfo(FName InFormat);
 
-	void OpenLibrary(FString const& Name);
+	UE_API void OpenLibrary(FString const& Name);
 
-	void CloseLibrary(FString const& Name);
+	UE_API void CloseLibrary(FString const& Name);
 
 	enum class EMergeRule
 	{
@@ -35,25 +37,25 @@ public:
 		OverwriteUnmodifiedWarnModified,
 	};
 
-	void AddShader(FStableShaderKeyAndValue& StableKeyValue, EMergeRule MergeRule);
+	UE_API void AddShader(FStableShaderKeyAndValue& StableKeyValue, EMergeRule MergeRule);
 
-	void AddShaderCodeLibraryFromDirectory(const FString& BaseDir, EMergeRule MergeRule);
+	UE_API void AddShaderCodeLibraryFromDirectory(const FString& BaseDir, EMergeRule MergeRule);
 
 	FORCEINLINE void FinishPopulate(FString const& OutputDir)
 	{
 		AddExistingShaderCodeLibrary(OutputDir);
 	}
 
-	bool SaveToDisk(FString const& OutputDir, FString& OutSCLCSVPath);
+	UE_API bool SaveToDisk(FString const& OutputDir, FString& OutSCLCSVPath);
 
-	bool HasDataToCopy() const;
+	UE_API bool HasDataToCopy() const;
 
-	void CopyToCompactBinary(FCbWriter& Writer);
+	UE_API void CopyToCompactBinary(FCbWriter& Writer);
 
-	bool AppendFromCompactBinary(FCbFieldView Field);
+	UE_API bool AppendFromCompactBinary(FCbFieldView Field);
 
 private:
-	void AddExistingShaderCodeLibrary(FString const& OutputDir);
+	UE_API void AddExistingShaderCodeLibrary(FString const& OutputDir);
 
 private:
 	FName FormatName;
@@ -65,5 +67,7 @@ private:
 	bool bHasCopied = false;
 
 };
+
+#undef UE_API
 
 #endif // WITH_EDITOR
