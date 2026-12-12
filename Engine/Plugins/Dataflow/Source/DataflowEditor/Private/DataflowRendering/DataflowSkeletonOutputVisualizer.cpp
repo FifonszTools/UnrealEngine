@@ -11,6 +11,7 @@
 #include "Dataflow/DataflowMesh.h"
 #include "Dataflow/DataflowRenderingViewMode.h"
 #include "Dataflow/DataflowSkeletalMeshNodes.h"
+#include "Dataflow/DataflowSkeleton.h"
 #include "Dataflow/DataflowTypePolicy.h"
 #include "Dataflow/DataflowEditorOptions.h"
 #include "DataflowRendering/DataflowSkeletonSourceRegistry.h"
@@ -30,6 +31,7 @@ UE_DATAFLOW_POLICY_DECLARE_TYPENAME(TObjectPtr<USkeletalMesh>)
 UE_DATAFLOW_POLICY_DECLARE_TYPENAME(TObjectPtr<USkeleton>)
 UE_DATAFLOW_POLICY_DECLARE_TYPENAME(TObjectPtr<UDataflowMesh>)
 UE_DATAFLOW_POLICY_DECLARE_TYPENAME(FManagedArrayCollection)
+UE_DATAFLOW_POLICY_DECLARE_TYPENAME(FDataflowSkeleton)
 
 namespace UE::Dataflow::Private
 {
@@ -39,6 +41,7 @@ namespace UE::Dataflow::Private
 		const FName SkeletonSourceName("Skeleton");
 		const FName DataflowMeshSourceName("DataflowMesh");
 		const FName GeometryCollectionSourceName("GeometryCollection");
+		const FName DataflowSkeletonSourceName("DataflowSkeleton");
 
 		template<typename T>
 		const T* ReadObjectOutput(const FDataflowOutput& Output, FContext& Context)
@@ -222,6 +225,28 @@ namespace UE::Dataflow::Private
 			return false;
 		}
 
+		const FDataflowSkeleton& ReadDataflowSkeletonOutput(const FDataflowOutput& Output, FContext& Context)
+		{
+			static const FDataflowSkeleton EmptySkeleton;
+			return Output.ReadValue<FDataflowSkeleton>(Context, EmptySkeleton);
+		}
+
+		bool HasDataflowSkeletonReferenceSkeleton(const FDataflowOutput& Output, FContext& Context)
+		{
+			return ReadDataflowSkeletonOutput(Output, Context).GetRefSkeleton().GetNum() > 0;
+		}
+
+		bool ReadDataflowSkeletonReferenceSkeleton(const FDataflowOutput& Output, FContext& Context, FReferenceSkeleton& OutReferenceSkeleton)
+		{
+			const FReferenceSkeleton& ReferenceSkeleton = ReadDataflowSkeletonOutput(Output, Context).GetRefSkeleton();
+			if (ReferenceSkeleton.GetNum() > 0)
+			{
+				OutReferenceSkeleton = ReferenceSkeleton;
+				return true;
+			}
+			return false;
+		}
+
 		const FManagedArrayCollection& ReadCollectionOutput(const FDataflowOutput& Output, FContext& Context)
 		{
 			static const FManagedArrayCollection EmptyCollection;
@@ -364,6 +389,7 @@ namespace UE::Dataflow::Private
 		Registry.Register<TObjectPtr<USkeleton>>(SkeletonSourceName, &HasSkeletonReferenceSkeleton, &ReadSkeletonReferenceSkeleton);
 		Registry.Register<TObjectPtr<UDataflowMesh>>(DataflowMeshSourceName, &HasDataflowMeshReferenceSkeleton, &ReadDataflowMeshReferenceSkeleton);
 		Registry.Register<FManagedArrayCollection>(GeometryCollectionSourceName, &HasCollectionReferenceSkeleton, &ReadCollectionReferenceSkeleton);
+		Registry.Register<FDataflowSkeleton>(DataflowSkeletonSourceName, &HasDataflowSkeletonReferenceSkeleton, &ReadDataflowSkeletonReferenceSkeleton);
 	}
 
 	void UnregisterBuiltInSkeletonSources()
@@ -373,6 +399,7 @@ namespace UE::Dataflow::Private
 		Registry.Unregister<TObjectPtr<USkeleton>>(SkeletonSourceName);
 		Registry.Unregister<TObjectPtr<UDataflowMesh>>(DataflowMeshSourceName);
 		Registry.Unregister<FManagedArrayCollection>(GeometryCollectionSourceName);
+		Registry.Unregister<FDataflowSkeleton>(DataflowSkeletonSourceName);
 	}
 
 	const FName FDataflowSkeletonOutputVisualizer::SkipVisualizationMetaData = TEXT("DataflowSkipVisualization");
