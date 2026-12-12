@@ -19,7 +19,6 @@
 #define UE_API MATERIALBUILD_API
 
 class UMaterial;
-class UTexture;
 enum class EPositionOrigin : uint8;
 
 // Utility functions shared between the old and new material translator.
@@ -28,14 +27,8 @@ namespace UE::MaterialTranslatorUtils
 	// Converts a TextureAddress enum to its corresponding string representation.
 	UE_API const TCHAR* GetVTAddressMode(TextureAddress Address);
 
-	// Determines the texture addressing mode for a texture based on its sampler source.
-	UE_API void GetTextureAddressForSamplerSource(const UTexture* InTexture, ESamplerSourceMode InSamplerSource, TextureAddress& OutStaticAddressX, TextureAddress& OutStaticAddressY, TextureAddress& OutStaticAddressZ);
-
 	// Returns true if the LWCs are enabled in the engine (r.MaterialEditor.LWCEnabled).
 	UE_API bool IsLWCEnabled();
-
-	// Returns the current LWC truncation mode.
-	UE_API int32 GetLWCTruncateMode();
 
 	// Maps a vector transform source to a common basis (e.g., world, local, tangent).
 	UE_API EMaterialCommonBasis GetMaterialCommonBasis(EMaterialVectorCoordTransformSource X);

@@ -29,6 +29,7 @@
 #include "Materials/MaterialAttributeDefinitionMap.h"
 #include "Materials/MaterialBuildData.h"
 #include "Materials/MaterialBuildExpressionTranslation.h"
+#include "Materials/MaterialBuildUtils.h"
 #include "Materials/MaterialEditorOnlyData.h"
 #include "Materials/MaterialExpressionCustomOutput.h"
 #include "Materials/MaterialExpressionFunctionInput.h"
@@ -4933,7 +4934,7 @@ int32 FHLSLMaterialTranslator::CastShadingModelToFloat(int32 Code)
 
 int32 FHLSLMaterialTranslator::TruncateLWC(int32 Code)
 {
-	const int32 LWCTruncateMode = UE::MaterialTranslatorUtils::GetLWCTruncateMode();
+	const int32 LWCTruncateMode = UE::MaterialBuild::GetLWCTruncateMode();
 	const bool bAllowLWCTruncate = LWCTruncateMode == 1 || LWCTruncateMode == 2;
 
 	if (Code == INDEX_NONE || !bAllowLWCTruncate)
@@ -7370,7 +7371,7 @@ int32 FHLSLMaterialTranslator::TextureSample(
 	TextureAddress StaticAddressX = TA_Wrap;
 	TextureAddress StaticAddressY = TA_Wrap;
 	TextureAddress StaticAddressZ = TA_Wrap;
-	GetTextureAddressForSamplerSource(Texture, SamplerSource, StaticAddressX, StaticAddressY, StaticAddressZ);
+	UE::MaterialBuild::GetTextureAddressForSamplerSource(Texture, SamplerSource, StaticAddressX, StaticAddressY, StaticAddressZ);
 
 	EMaterialValueType UVsType;
 	switch (TextureType)
@@ -9928,7 +9929,7 @@ int32 FHLSLMaterialTranslator::Sub(int32 A, int32 B)
 		const bool bTruncateToFloat = (AType == BType) && IsLWCType(AType) && IsLWCType(BType);
 		if (bTruncateToFloat)
 		{
-			const bool bAllowLWCTruncate = UE::MaterialTranslatorUtils::GetLWCTruncateMode() == 2; // Allow automatic truncate?
+			const bool bAllowLWCTruncate = UE::MaterialBuild::GetLWCTruncateMode() == 2; // Allow automatic truncate?
 			if (bAllowLWCTruncate)
 			{
 				return TruncateLWC(ResultCode);
@@ -12350,7 +12351,7 @@ int32 FHLSLMaterialTranslator::AntialiasedTextureMask(int32 Tex, int32 UV, float
 		TextureAddress StaticAddressX = TA_Wrap;
 		TextureAddress StaticAddressY = TA_Wrap;
 		TextureAddress StaticAddressZ = TA_Wrap;
-		UE::MaterialTranslatorUtils::GetTextureAddressForSamplerSource(Texture, SSM_FromTextureAsset, StaticAddressX, StaticAddressY, StaticAddressZ);
+		UE::MaterialBuild::GetTextureAddressForSamplerSource(Texture, SSM_FromTextureAsset, StaticAddressX, StaticAddressY, StaticAddressZ);
 
 		// Scalars replicate and vector3/4 truncate, all at LWC precision.
 		const int32 LWCUV = ForceCast(UV, MCT_LWCVector2, MFCF_ReplicateValue);

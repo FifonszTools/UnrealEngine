@@ -26,6 +26,7 @@
 #include "Materials/MaterialAttributeDefinitionMap.h"
 #include "Materials/MaterialAttributesAggregate.h"
 #include "Materials/MaterialBuildExpressionTranslation.h"
+#include "Materials/MaterialBuildUtils.h"
 #include "Materials/MaterialExpression.h"
 #include "Materials/MaterialExpressionAbs.h"
 #include "Materials/MaterialExpressionAbsorptionMediumMaterialOutput.h"
@@ -3758,7 +3759,7 @@ void UMaterialExpressionUIntToFloat::Build(FMaterialEmitter& Em)
 void UMaterialExpressionTruncateLWC::Build(FMaterialEmitter& Em)
 {
 	FValueRef InputValue = Em.Input(&Input);
-	int32 LWCTruncateMode = UE::MaterialTranslatorUtils::GetLWCTruncateMode();
+	int32 LWCTruncateMode = UE::MaterialBuild::GetLWCTruncateMode();
 
 	if (InputValue && (LWCTruncateMode == 1 || LWCTruncateMode == 2))
 	{

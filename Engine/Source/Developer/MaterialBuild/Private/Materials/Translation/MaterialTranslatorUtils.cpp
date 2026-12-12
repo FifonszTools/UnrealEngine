@@ -6,12 +6,10 @@
 #if WITH_EDITOR
 
 #include "DataDrivenShaderPlatformInfo.h"
-#include "Engine/Texture.h"
 #include "HAL/IConsoleManager.h"
 #include "MaterialDomain.h"
 #include "Materials/IMaterialBuildEngineHost.h"
 #include "Materials/Material.h"
-#include "Materials/MaterialBuildUtils.h"
 #include "Materials/MaterialExpression.h"
 #include "Misc/AsciiSet.h"
 #include "RenderUtils.h"
@@ -39,19 +37,9 @@ const TCHAR* GetVTAddressMode(TextureAddress Address)
 	}
 }
 
-void GetTextureAddressForSamplerSource(const UTexture* InTexture, ESamplerSourceMode InSamplerSource, TextureAddress& OutStaticAddressX, TextureAddress& OutStaticAddressY, TextureAddress& OutStaticAddressZ)
-{
-	UE::MaterialBuild::GetTextureAddressForSamplerSource(InTexture, InSamplerSource, OutStaticAddressX, OutStaticAddressY, OutStaticAddressZ);
-}
-
 bool IsLWCEnabled()
 {
 	return GLWCEnabled != 0;
-}
-
-int32 GetLWCTruncateMode()
-{
-	return UE::MaterialBuild::GetLWCTruncateMode();
 }
 
 EMaterialCommonBasis GetMaterialCommonBasis(EMaterialVectorCoordTransformSource X)

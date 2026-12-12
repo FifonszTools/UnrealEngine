@@ -17,6 +17,7 @@
 #include "MaterialCacheDefinitions.h"
 #include "MaterialCache/MaterialCacheCodeGen.h"
 #include "Materials/Material.h"
+#include "Materials/MaterialBuildUtils.h"
 #include "Materials/MaterialExpressionUtils.h"
 #include "Materials/Translation/MaterialEmitter.h"
 #include "Materials/Translation/MaterialUniformTableData.h"
@@ -1436,7 +1437,7 @@ static void ConvertVirtualTextureCoordinates(FMaterialEmitter& Em, MIR::FValueRe
 	TextureAddress AddressX = TA_Wrap;
 	TextureAddress AddressY = TA_Wrap;
 	TextureAddress AddressZ = TA_Wrap;
-	UE::MaterialTranslatorUtils::GetTextureAddressForSamplerSource(Cast<UTexture>(GetTextureObject(Texture)), SamplerSourceMode, AddressX, AddressY, AddressZ);
+	UE::MaterialBuild::GetTextureAddressForSamplerSource(Cast<UTexture>(GetTextureObject(Texture)), SamplerSourceMode, AddressX, AddressY, AddressZ);
 	TexCoord = Em.Cast(TexCoord, MIR::FType::MakeDoubleVector(2));
 	if (TexCoord.IsNotPoison())
 	{
@@ -1450,7 +1451,7 @@ static MIR::FValueRef EmitPageTable(FMaterialEmitter& Em, MIR::FValueRef Texture
 	TextureAddress AddressY = TA_Wrap;
 	TextureAddress AddressZ = TA_Wrap;
 	UTexture* TextureObject = Cast<UTexture>(GetTextureObject(Texture));
-	UE::MaterialTranslatorUtils::GetTextureAddressForSamplerSource(TextureObject, Attributes.SamplerSourceMode, AddressX, AddressY, AddressZ);
+	UE::MaterialBuild::GetTextureAddressForSamplerSource(TextureObject, Attributes.SamplerSourceMode, AddressX, AddressY, AddressZ);
 
 	float AspectRatio = 1.0f;
 	if (TextureObject)
