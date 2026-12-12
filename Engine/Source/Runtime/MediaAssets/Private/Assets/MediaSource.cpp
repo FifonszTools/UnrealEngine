@@ -5,6 +5,7 @@
 
 #include "IMediaAssetsModule.h"
 #include "MediaAssetsPrivate.h"
+#include "MediaErrorInfo.h"
 #include "MediaHelpers.h"
 #include "MediaTexture.h"
 #include "Modules/ModuleManager.h"
@@ -65,6 +66,12 @@ void UMediaSource::UnregisterSpawnFromFileExtension(const FString& Extension)
 		GetSpawnFromFileExtensionDelegates();
 
 	Delegates.Remove(Extension);
+}
+
+bool UMediaSource::Validate() const
+{
+	TArray<FMediaErrorInfo> Errors;
+	return ValidateWithErrors(Errors);
 }
 
 UMediaSource* UMediaSource::SpawnMediaSourceForString(const FString& MediaPath, UObject* Outer)

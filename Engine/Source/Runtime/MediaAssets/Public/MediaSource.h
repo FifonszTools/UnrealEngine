@@ -26,6 +26,7 @@ class IMediaSourceRendererInterface;
 class UMediaSource;
 class UTexture;
 struct FFrame;
+struct FMediaErrorInfo;
 
 /** Delegate for creating a media source from a string. */
 DECLARE_DELEGATE_RetVal_TwoParams(UMediaSource*, FMediaSourceSpawnDelegate, const FString&, UObject*);
@@ -58,12 +59,20 @@ public:
 	virtual FString GetUrl() const PURE_VIRTUAL(UMediaSource::GetUrl, return FString(););
 
 	/**
-	 * Validate the media source settings (must be implemented in child classes).
+	 * Validate the media source settings. Child classes implement the checks in ValidateWithErrors.
 	 *
 	 * @return true if validation passed, false otherwise.
 	 */
 	UFUNCTION(BlueprintCallable, Category="Media|MediaSource")
-	virtual bool Validate() const PURE_VIRTUAL(UMediaSource::Validate, return false;);
+	MEDIAASSETS_API virtual bool Validate() const final;
+
+	/**
+	 * Validate the media source settings, and say why they are not valid (must be implemented in child classes).
+	 *
+	 * @param OutErrors Receives the reasons the media source is not valid.
+	 * @return true if validation passed, false otherwise.
+	 */
+	virtual bool ValidateWithErrors(TArray<FMediaErrorInfo>& OutErrors) const PURE_VIRTUAL(UMediaSource::ValidateWithErrors, return false;);
 
 #if WITH_EDITOR
 

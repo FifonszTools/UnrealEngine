@@ -3,6 +3,7 @@
 
 #include "NDIMediaSource.h"
 
+#include "MediaErrorInfo.h"
 #include "MediaIOCorePlayerBase.h"
 #include "NDIDeviceProvider.h"
 #include "NDIMediaLog.h"
@@ -149,30 +150,23 @@ FString UNDIMediaSource::GetUrl() const
 	return FString::Printf(TEXT("ndi://%s"), *MediaConfiguration.MediaConnection.Device.DeviceName.ToString());
 }
 
-bool UNDIMediaSource::Validate() const
+bool UNDIMediaSource::ValidateWithErrors(TArray<FMediaErrorInfo>& OutErrors) const
 {
-	FString FailureReason;
-	if (bAutoDetectInput)
+	const auto Fail = [&OutErrors](EMediaErrorCode InCode, const FString& InMessage)
 	{
-		if (!MediaConfiguration.MediaConnection.IsValid())
-		{
-			UE_LOGF(LogNDIMedia, Warning, "The MediaConfiguration '%ls' is invalid.", *GetName());
-			return false;
-		}
-	}
-	else
+		UE_LOGF(LogNDIMedia, Warning, "%ls", *InMessage);
+		OutErrors.Emplace(InCode, InMessage);
+		return false;
+	};
+
+	if (bAutoDetectInput ? !MediaConfiguration.MediaConnection.IsValid() : !MediaConfiguration.IsValid())
 	{
-		if (!MediaConfiguration.IsValid())
-		{
-			UE_LOGF(LogNDIMedia, Warning, "The MediaConfiguration '%ls' is invalid.", *GetName());
-			return false;
-		}
+		return Fail(EMediaErrorCode::InvalidSettings, FString::Printf(TEXT("The MediaConfiguration '%s' is invalid."), *GetName()));
 	}
 
 	if (!bRenderJIT && EvaluationType == EMediaIOSampleEvaluationType::Latest)
 	{
-		UE_LOGF(LogNDIMedia, Warning, "The MediaSource '%ls' uses 'Latest' evaluation type which requires JIT rendering.", *GetName());
-		return false;
+		return Fail(EMediaErrorCode::InvalidSettings, FString::Printf(TEXT("The MediaSource '%s' uses 'Latest' evaluation type which requires JIT rendering."), *GetName()));
 	}
 
 	if (bFramelock)
@@ -183,15 +177,16 @@ bool UNDIMediaSource::Validate() const
 	FNDIMediaModule* NdiModule = FNDIMediaModule::Get();
 	if (!NdiModule)
 	{
-		UE_LOGF(LogNDIMedia, Error, "The MediaSource '%ls' failed to validate because the Ndi Module is not loaded.", *GetName());
+		const FString Message = FString::Printf(TEXT("The MediaSource '%s' failed to validate because the Ndi Module is not loaded."), *GetName());
+		UE_LOGF(LogNDIMedia, Error, "%ls", *Message);
+		OutErrors.Emplace(EMediaErrorCode::MissingRuntime, Message);
 		return false;
 	}
 
 	const TSharedPtr<FNDIDeviceProvider> DeviceProvider = NdiModule->GetDeviceProvider();
 	if (!DeviceProvider)
 	{
-		UE_LOGF(LogNDIMedia, Warning, "The MediaSource '%ls' failed to validate because the Ndi Device Provider is not created.", *GetName());
-		return false;
+		return Fail(EMediaErrorCode::MissingRuntime, FString::Printf(TEXT("The MediaSource '%s' failed to validate because the NDI runtime library is not loaded."), *GetName()));
 	}
 
 	const FString SourceName = UE::NDIMedia::GetFullSourceName(MediaConfiguration.MediaConnection.Device.DeviceName.ToString());
@@ -211,7 +206,7 @@ bool UNDIMediaSource::Validate() const
 	{
 		UE_LOGF(LogNDIMedia, Warning, "The MediaSource '%ls' uses the stream '%ls' that is not currently available.", *GetName(), *SourceName);
 	}
-	
+
 	return true;
 }
 

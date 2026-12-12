@@ -8,6 +8,7 @@
 #include "IBlackmagicMediaModule.h"
 #include "IMediaIOCoreModule.h"
 
+#include "MediaErrorInfo.h"
 #include "MediaIOCorePlayerBase.h"
 
 UBlackmagicMediaSource::UBlackmagicMediaSource()
@@ -106,64 +107,61 @@ FString UBlackmagicMediaSource::GetUrl() const
 	return MediaConfiguration.MediaConnection.ToUrl();
 }
 
-bool UBlackmagicMediaSource::Validate() const
+bool UBlackmagicMediaSource::ValidateWithErrors(TArray<FMediaErrorInfo>& OutErrors) const
 {
-	FString FailureReason;
+	const auto Fail = [&OutErrors](EMediaErrorCode InCode, const FString& InMessage)
+	{
+		UE_LOGF(LogBlackmagicMedia, Warning, "%ls", *InMessage);
+		OutErrors.Emplace(InCode, InMessage);
+		return false;
+	};
+
 	if (!MediaConfiguration.IsValid())
 	{
-		UE_LOGF(LogBlackmagicMedia, Warning, "The MediaConfiguration '%ls' is invalid.", *GetName());
-		return false;
+		return Fail(EMediaErrorCode::InvalidSettings, FString::Printf(TEXT("The MediaConfiguration '%s' is invalid."), *GetName()));
 	}
 
 	if (!IBlackmagicMediaModule::Get().IsInitialized())
 	{
-		UE_LOGF(LogBlackmagicMedia, Warning, "Can't validate MediaSource '%ls'. the Blackmagic library was not initialized.", *GetName());
-		return false;
+		return Fail(EMediaErrorCode::MissingRuntime, FString::Printf(TEXT("Can't validate MediaSource '%s'. the Blackmagic library was not initialized."), *GetName()));
 	}
-	
+
 	TUniquePtr<BlackmagicDesign::BlackmagicDeviceScanner> Scanner = MakeUnique<BlackmagicDesign::BlackmagicDeviceScanner>();
 	BlackmagicDesign::BlackmagicDeviceScanner::DeviceInfo DeviceInfo;
+	const FString DeviceName = MediaConfiguration.MediaConnection.Device.DeviceName.ToString();
 	if (!Scanner->GetDeviceInfo(MediaConfiguration.MediaConnection.Device.DeviceIdentifier, DeviceInfo))
 	{
-		UE_LOGF(LogBlackmagicMedia, Warning, "The MediaSource '%ls' use the device '%ls' that doesn't exist on this machine.", *GetName(), *MediaConfiguration.MediaConnection.Device.DeviceName.ToString());
-		return false;
+		return Fail(EMediaErrorCode::DeviceUnavailable, FString::Printf(TEXT("The MediaSource '%s' use the device '%s' that doesn't exist on this machine."), *GetName(), *DeviceName));
 	}
 
 	if (!DeviceInfo.bIsSupported)
 	{
-		UE_LOGF(LogBlackmagicMedia, Warning, "The MediaSource '%ls' use the device '%ls' that is not supported by the Blackmagic SDK.", *GetName(), *MediaConfiguration.MediaConnection.Device.DeviceName.ToString());
-		return false;
+		return Fail(EMediaErrorCode::DeviceUnavailable, FString::Printf(TEXT("The MediaSource '%s' use the device '%s' that is not supported by the Blackmagic SDK."), *GetName(), *DeviceName));
 	}
 
 	if (!DeviceInfo.bCanDoCapture)
 	{
-		UE_LOGF(LogBlackmagicMedia, Warning, "The MediaSource '%ls' use the device '%ls' that can't capture.", *GetName(), *MediaConfiguration.MediaConnection.Device.DeviceName.ToString());
-		return false;
+		return Fail(EMediaErrorCode::DeviceUnavailable, FString::Printf(TEXT("The MediaSource '%s' use the device '%s' that can't capture."), *GetName(), *DeviceName));
 	}
 
 	if (bUseTimeSynchronization && AutoDetectableTimecodeFormat == EMediaIOAutoDetectableTimecodeFormat::None)
 	{
-		UE_LOGF(LogBlackmagicMedia, Warning, "The MediaSource '%ls' use time synchronization but doesn't enabled the timecode.", *GetName());
-		return false;
+		return Fail(EMediaErrorCode::InvalidSettings, FString::Printf(TEXT("The MediaSource '%s' use time synchronization but doesn't enabled the timecode."), *GetName()));
 	}
-
 
 	if (EvaluationType == EMediaIOSampleEvaluationType::Timecode && (!bUseTimeSynchronization || AutoDetectableTimecodeFormat == EMediaIOAutoDetectableTimecodeFormat::None))
 	{
-		UE_LOGF(LogBlackmagicMedia, Warning, "The MediaSource '%ls' uses 'Timecode' evaluation type which requires time synchronization and timecode enabled.", *GetName());
-		return false;
+		return Fail(EMediaErrorCode::InvalidSettings, FString::Printf(TEXT("The MediaSource '%s' uses 'Timecode' evaluation type which requires time synchronization and timecode enabled."), *GetName()));
 	}
 
 	if (bFramelock && (!bRenderJIT || !bUseTimeSynchronization || AutoDetectableTimecodeFormat == EMediaIOAutoDetectableTimecodeFormat::None))
 	{
-		UE_LOGF(LogBlackmagicMedia, Warning, "The MediaSource '%ls' uses 'Framelock' which requires JIT rendering, time synchronization and timecode enabled.", *GetName());
-		return false;
+		return Fail(EMediaErrorCode::InvalidSettings, FString::Printf(TEXT("The MediaSource '%s' uses 'Framelock' which requires JIT rendering, time synchronization and timecode enabled."), *GetName()));
 	}
 
 	if (!bRenderJIT && EvaluationType == EMediaIOSampleEvaluationType::Latest)
 	{
-		UE_LOGF(LogBlackmagicMedia, Warning, "The MediaSource '%ls' uses 'Latest' evaluation type which requires JIT rendering.", *GetName());
-		return false;
+		return Fail(EMediaErrorCode::InvalidSettings, FString::Printf(TEXT("The MediaSource '%s' uses 'Latest' evaluation type which requires JIT rendering."), *GetName()));
 	}
 
 	if (bFramelock)

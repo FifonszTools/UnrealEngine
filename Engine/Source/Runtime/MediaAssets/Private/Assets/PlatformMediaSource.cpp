@@ -9,6 +9,7 @@
 #include "Modules/ModuleManager.h"
 #include "IMediaModule.h"
 #include "MediaAssetsPrivate.h"
+#include "MediaErrorInfo.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PlatformMediaSource)
 
@@ -160,13 +161,15 @@ void UPlatformMediaSource::Serialize(FArchive& Ar)
 }
 
 
-bool UPlatformMediaSource::Validate() const
+bool UPlatformMediaSource::ValidateWithErrors(TArray<FMediaErrorInfo>& OutErrors) const
 {
 	// Guard against reentrant calls.
 	static bool bIsValidating = false;
 	if (bIsValidating)
 	{
 		UE_LOGF(LogMediaAssets, Warning, "UPlatformMediaSource::Validate - Reentrant calls are not supported. Asset: %ls", *GetPathName());
+		OutErrors.Emplace(EMediaErrorCode::InvalidSettings,
+			FString::Printf(TEXT("Platform media source %s is inside another platform media source, which is not supported."), *GetPathName()));
 		return false;
 	}
 	TGuardValue<bool> ValidatingGuard(bIsValidating, true);
@@ -176,15 +179,25 @@ bool UPlatformMediaSource::Validate() const
 	{
 		UMediaSource* PlatformMediaSource = PlatformNameMediaSourcePair.Value;
 
-		if (PlatformMediaSource != nullptr && PlatformMediaSource->Validate() == false)
+		if (PlatformMediaSource != nullptr && PlatformMediaSource->ValidateWithErrors(OutErrors) == false)
 		{
 			return false;
 		}
 	}
 
-	return PlatformMediaSources.Num() > 0;
+	if (PlatformMediaSources.Num() == 0)
+	{
+		OutErrors.Emplace(EMediaErrorCode::InvalidSettings, FString::Printf(TEXT("Platform media source %s has no media source for any platform."), *GetName()));
+		return false;
+	}
+	return true;
 #else
-	return (MediaSource != nullptr) ? MediaSource->Validate() : false;
+	if (MediaSource == nullptr)
+	{
+		OutErrors.Emplace(EMediaErrorCode::InvalidSettings, FString::Printf(TEXT("Platform media source %s has no media source for this platform."), *GetName()));
+		return false;
+	}
+	return MediaSource->ValidateWithErrors(OutErrors);
 #endif
 }
 

@@ -7,6 +7,7 @@
 #include "AjaDeviceProvider.h"
 #include "AjaMediaPrivate.h"
 #include "IMediaIOCoreModule.h"
+#include "MediaErrorInfo.h"
 #include "MediaIOCorePlayerBase.h"
 
 UAjaMediaSource::UAjaMediaSource()
@@ -180,92 +181,76 @@ FString UAjaMediaSource::GetUrl() const
 	return MediaConfiguration.MediaConnection.ToUrl();
 }
 
-bool UAjaMediaSource::Validate() const
+bool UAjaMediaSource::ValidateWithErrors(TArray<FMediaErrorInfo>& OutErrors) const
 {
-	FString FailureReason;
-	if (bAutoDetectInput)
+	const auto Fail = [&OutErrors](EMediaErrorCode InCode, const FString& InMessage)
 	{
-		if (!MediaConfiguration.MediaConnection.IsValid())
-		{
-			UE_LOGF(LogAjaMedia, Warning, "The MediaConfiguration '%ls' is invalid.", *GetName());
-			return false;
-		}
-	}
-	else
+		UE_LOGF(LogAjaMedia, Warning, "%ls", *InMessage);
+		OutErrors.Emplace(InCode, InMessage);
+		return false;
+	};
+
+	if (bAutoDetectInput ? !MediaConfiguration.MediaConnection.IsValid() : !MediaConfiguration.IsValid())
 	{
-		if (!MediaConfiguration.IsValid())
-		{
-			UE_LOGF(LogAjaMedia, Warning, "The MediaConfiguration '%ls' is invalid.", *GetName());
-			return false;
-		}
+		return Fail(EMediaErrorCode::InvalidSettings, FString::Printf(TEXT("The MediaConfiguration '%s' is invalid."), *GetName()));
 	}
-	
 
 	if (!FAja::IsInitialized())
 	{
-		UE_LOGF(LogAjaMedia, Warning, "Can't validate MediaSource '%ls'. the Aja library was not initialized.", *GetName());
-		return false;
+		return Fail(EMediaErrorCode::MissingRuntime, FString::Printf(TEXT("Can't validate MediaSource '%s'. the Aja library was not initialized."), *GetName()));
 	}
 
 	if (!FAja::CanUseAJACard())
 	{
-		UE_LOGF(LogAjaMedia, Warning, "Can't validate MediaSource '%ls' because Aja card cannot be used. Are you in a Commandlet? You may override this behavior by launching with -ForceAjaUsage", *GetName());
-		return false;
+		return Fail(EMediaErrorCode::DeviceUnavailable, FString::Printf(TEXT("Can't validate MediaSource '%s' because Aja card cannot be used. Are you in a Commandlet? You may override this behavior by launching with -ForceAjaUsage"), *GetName()));
 	}
 
 	TUniquePtr<AJA::AJADeviceScanner> Scanner = MakeUnique<AJA::AJADeviceScanner>();
 	AJA::AJADeviceScanner::DeviceInfo DeviceInfo;
 	FMediaIODevice Device = MediaConfiguration.MediaConnection.Device;
+	const FString DeviceName = Device.DeviceName.ToString();
 
 	if (!Scanner->GetDeviceInfo(Device.DeviceIdentifier, DeviceInfo))
 	{
-		UE_LOGF(LogAjaMedia, Warning, "The MediaSource '%ls' use the device '%ls' that doesn't exist on this machine.", *GetName(), *MediaConfiguration.MediaConnection.Device.DeviceName.ToString());
-		return false;
+		return Fail(EMediaErrorCode::DeviceUnavailable, FString::Printf(TEXT("The MediaSource '%s' use the device '%s' that doesn't exist on this machine."), *GetName(), *DeviceName));
 	}
 
 	if (!DeviceInfo.bIsSupported)
 	{
-		UE_LOGF(LogAjaMedia, Warning, "The MediaSource '%ls' use the device '%ls' that is not supported by the AJA SDK.", *GetName(), *MediaConfiguration.MediaConnection.Device.DeviceName.ToString());
-		return false;
+		return Fail(EMediaErrorCode::DeviceUnavailable, FString::Printf(TEXT("The MediaSource '%s' use the device '%s' that is not supported by the AJA SDK."), *GetName(), *DeviceName));
 	}
 
 	if (DeviceInfo.NumSdiInput == 0 && DeviceInfo.NumHdmiInput == 0)
 	{
-		UE_LOGF(LogAjaMedia, Warning, "The MediaSource '%ls' use the device '%ls' that can't capture.", *GetName(), *MediaConfiguration.MediaConnection.Device.DeviceName.ToString());
-		return false;
+		return Fail(EMediaErrorCode::DeviceUnavailable, FString::Printf(TEXT("The MediaSource '%s' use the device '%s' that can't capture."), *GetName(), *DeviceName));
 	}
 
 	if (bCaptureAncillary && !DeviceInfo.bCanDoCustomAnc)
 	{
-		UE_LOGF(LogAjaMedia, Warning, "The MediaSource '%ls' use the device '%ls' that can't capture Ancillary data.", *GetName(), *MediaConfiguration.MediaConnection.Device.DeviceName.ToString());
-		return false;
+		return Fail(EMediaErrorCode::InvalidSettings, FString::Printf(TEXT("The MediaSource '%s' use the device '%s' that can't capture Ancillary data."), *GetName(), *DeviceName));
 	}
 
 	if (bUseTimeSynchronization && AutoDetectableTimecodeFormat == EMediaIOAutoDetectableTimecodeFormat::None)
 	{
-		UE_LOGF(LogAjaMedia, Warning, "The MediaSource '%ls' uses time synchronization but hasn't enabled the timecode.", *GetName());
-		return false;
+		return Fail(EMediaErrorCode::InvalidSettings, FString::Printf(TEXT("The MediaSource '%s' uses time synchronization but hasn't enabled the timecode."), *GetName()));
 	}
 
 	if (bCaptureVideo)
 	{
 		if (ColorFormat == EAjaMediaSourceColorFormat::YUV2_8bit && !DeviceInfo.bSupportPixelFormat8bitYCBCR)
 		{
-			UE_LOGF(LogAjaMedia, Warning, "The MediaSource '%ls' use the device '%ls' that doesn't support the 8bit YUV pixel format.", *GetName(), *MediaConfiguration.MediaConnection.Device.DeviceName.ToString());
-			return false;
+			return Fail(EMediaErrorCode::InvalidSettings, FString::Printf(TEXT("The MediaSource '%s' use the device '%s' that doesn't support the 8bit YUV pixel format."), *GetName(), *DeviceName));
 		}
 		if (ColorFormat == EAjaMediaSourceColorFormat::YUV_10bit && !DeviceInfo.bSupportPixelFormat10bitYCBCR)
 		{
-			UE_LOGF(LogAjaMedia, Warning, "The MediaSource '%ls' use the device '%ls' that doesn't support the 10bit YUV pixel format.", *GetName(), *MediaConfiguration.MediaConnection.Device.DeviceName.ToString());
-			return false;
+			return Fail(EMediaErrorCode::InvalidSettings, FString::Printf(TEXT("The MediaSource '%s' use the device '%s' that doesn't support the 10bit YUV pixel format."), *GetName(), *DeviceName));
 		}
 		const EMediaIOTransportType TransportType = MediaConfiguration.MediaConnection.TransportType;
 		if (ColorFormat == EAjaMediaSourceColorFormat::RGB_10bit_444)
 		{
 			if (TransportType == EMediaIOTransportType::HDMI)
 			{
-				UE_LOGF(LogAjaMedia, Warning, "The MediaSource '%ls' requires an SDI connection for 10-bit RGB 4:4:4.", *GetName());
-				return false;
+				return Fail(EMediaErrorCode::InvalidSettings, FString::Printf(TEXT("The MediaSource '%s' requires an SDI connection for 10-bit RGB 4:4:4."), *GetName()));
 			}
 			const bool bDualLink = TransportType == EMediaIOTransportType::DualLink;
 			const bool bQuadLink = TransportType == EMediaIOTransportType::QuadLink;
@@ -276,17 +261,13 @@ bool UAjaMediaSource::Validate() const
 			{
 				if (bDualLink)
 				{
-					UE_LOGF(LogAjaMedia, Warning, "The MediaSource '%ls' supports RGB 4:4:4 over dual link only for 1080 and 2K formats up to 30 frames per second.", *GetName());
+					return Fail(EMediaErrorCode::InvalidSettings, FString::Printf(TEXT("The MediaSource '%s' supports RGB 4:4:4 over dual link only for 1080 and 2K formats up to 30 frames per second."), *GetName()));
 				}
-				else if (bQuadLink)
+				if (bQuadLink)
 				{
-					UE_LOGF(LogAjaMedia, Warning, "The MediaSource '%ls' supports RGB 4:4:4 over quad link only for UHD/4K formats up to 30 frames per second.", *GetName());
+					return Fail(EMediaErrorCode::InvalidSettings, FString::Printf(TEXT("The MediaSource '%s' supports RGB 4:4:4 over quad link only for UHD/4K formats up to 30 frames per second."), *GetName()));
 				}
-				else
-				{
-					UE_LOGF(LogAjaMedia, Warning, "The MediaSource '%ls' supports RGB 4:4:4 on one connection only for 720p, 1080 and 2K up to 60 frames per second, and UHD/4K up to 30 frames per second.", *GetName());
-				}
-				return false;
+				return Fail(EMediaErrorCode::InvalidSettings, FString::Printf(TEXT("The MediaSource '%s' supports RGB 4:4:4 on one connection only for 720p, 1080 and 2K up to 60 frames per second, and UHD/4K up to 30 frames per second."), *GetName()));
 			}
 			// The format was validated above unless it is auto-detected, so its descriptor is read only then.
 			if (!bAutoDetectInput && !bQuadLink)
@@ -296,22 +277,19 @@ bool UAjaMediaSource::Validate() const
 					&& RGBDescriptor.FrameRateDenominator > 0 && double(RGBDescriptor.FrameRateNumerator) / double(RGBDescriptor.FrameRateDenominator) > 30.5;
 				if ((RGBDescriptor.bIs4K || b6G) && !DeviceInfo.bCanDo12GRouting)
 				{
-					UE_LOGF(LogAjaMedia, Warning, "The MediaSource '%ls' needs a card with 12G routing for UHD/4K RGB 4:4:4 on one connection (use quad link on other cards), and for 1080 and 2K above 30 frames per second.", *GetName());
-					return false;
+					return Fail(EMediaErrorCode::InvalidSettings, FString::Printf(TEXT("The MediaSource '%s' needs a card with 12G routing for UHD/4K RGB 4:4:4 on one connection (use quad link on other cards), and for 1080 and 2K above 30 frames per second."), *GetName()));
 				}
 			}
 
 			const int32 PortIndex = MediaConfiguration.MediaConnection.PortIdentifier - 1;
 			if (bDualLink && PortIndex % 2 != 0)
 			{
-				UE_LOGF(LogAjaMedia, Warning, "The MediaSource '%ls' starts a dual link on SDI %d; dual link starts on an odd-numbered SDI port (1, 3, ...).", *GetName(), PortIndex + 1);
-				return false;
+				return Fail(EMediaErrorCode::InvalidSettings, FString::Printf(TEXT("The MediaSource '%s' starts a dual link on SDI %d; dual link starts on an odd-numbered SDI port (1, 3, ...)."), *GetName(), PortIndex + 1));
 			}
 			const uint32 RequiredPorts = (bQuadLink ? 0xFu : 0x1u) << FMath::Clamp(PortIndex, 0, 28);
 			if (PortIndex < 0 || PortIndex >= 32 || (DeviceInfo.RGB444InputPortMask & RequiredPorts) != RequiredPorts)
 			{
-				UE_LOGF(LogAjaMedia, Warning, "The MediaSource '%ls' uses an SDI port that can't receive native 10-bit RGB 4:4:4 (it needs the 10-bit RGB frame buffer and a dual-link input widget).", *GetName());
-				return false;
+				return Fail(EMediaErrorCode::InvalidSettings, FString::Printf(TEXT("The MediaSource '%s' uses an SDI port that can't receive native 10-bit RGB 4:4:4 (it needs the 10-bit RGB frame buffer and a dual-link input widget)."), *GetName()));
 			}
 		}
 		else if (TransportType == EMediaIOTransportType::DualLink && !bAutoDetectInput)
@@ -320,28 +298,24 @@ bool UAjaMediaSource::Validate() const
 			const AJA::AJAVideoFormats::VideoFormatDescriptor DualLinkDescriptor = AJA::AJAVideoFormats::GetVideoFormat(MediaConfiguration.MediaMode.DeviceModeIdentifier);
 			if (DualLinkDescriptor.bIsValid && !DualLinkDescriptor.bIs372DualLink)
 			{
-				UE_LOGF(LogAjaMedia, Warning, "The MediaSource '%ls' uses dual link with a format that YUV can't receive over two links; YUV dual link needs a SMPTE 372 format (1080p50/60 Level B).", *GetName());
-				return false;
+				return Fail(EMediaErrorCode::InvalidSettings, FString::Printf(TEXT("The MediaSource '%s' uses dual link with a format that YUV can't receive over two links; YUV dual link needs a SMPTE 372 format (1080p50/60 Level B)."), *GetName()));
 			}
 		}
 	}
 
 	if (EvaluationType == EMediaIOSampleEvaluationType::Timecode && (!bUseTimeSynchronization || AutoDetectableTimecodeFormat == EMediaIOAutoDetectableTimecodeFormat::None))
 	{
-		UE_LOGF(LogAjaMedia, Warning, "The MediaSource '%ls' uses 'Timecode' evaluation type which requires time synchronization and timecode enabled.", *GetName());
-		return false;
+		return Fail(EMediaErrorCode::InvalidSettings, FString::Printf(TEXT("The MediaSource '%s' uses 'Timecode' evaluation type which requires time synchronization and timecode enabled."), *GetName()));
 	}
 
 	if (bFramelock && (!bRenderJIT || !bUseTimeSynchronization || AutoDetectableTimecodeFormat == EMediaIOAutoDetectableTimecodeFormat::None))
 	{
-		UE_LOGF(LogAjaMedia, Warning, "The MediaSource '%ls' uses 'Framelock' which requires JIT rendering, time synchronization and timecode enabled.", *GetName());
-		return false;
+		return Fail(EMediaErrorCode::InvalidSettings, FString::Printf(TEXT("The MediaSource '%s' uses 'Framelock' which requires JIT rendering, time synchronization and timecode enabled."), *GetName()));
 	}
 
 	if (!bRenderJIT && EvaluationType == EMediaIOSampleEvaluationType::Latest)
 	{
-		UE_LOGF(LogAjaMedia, Warning, "The MediaSource '%ls' uses 'Latest' evaluation type which requires JIT rendering.", *GetName());
-		return false;
+		return Fail(EMediaErrorCode::InvalidSettings, FString::Printf(TEXT("The MediaSource '%s' uses 'Latest' evaluation type which requires JIT rendering."), *GetName()));
 	}
 
 	if (bFramelock)

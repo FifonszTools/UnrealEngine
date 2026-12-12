@@ -3,6 +3,7 @@
 
 #include "RtspMediaSource.h"
 
+#include "MediaErrorInfo.h"
 #include "RtspMediaConstants.h"
 
 FString URtspMediaSource::GetUrl() const
@@ -18,19 +19,28 @@ FString URtspMediaSource::GetUrl() const
 	return Url;
 }
 
-bool URtspMediaSource::Validate() const
+bool URtspMediaSource::ValidateWithErrors(TArray<FMediaErrorInfo>& OutErrors) const
 {
 	const FString TrimmedHost = Host.TrimStartAndEnd();
 	const FString TrimmedPath = Path.TrimStartAndEnd();
-	
-	if (TrimmedHost.IsEmpty() ||
-		Port <= 0 ||
-		Port > TNumericLimits<uint16>::Max() ||
-		TrimmedPath.StartsWith(TEXT("/")))
+
+	if (TrimmedHost.IsEmpty())
 	{
+		OutErrors.Emplace(EMediaErrorCode::InvalidSettings, TEXT("No RTSP host is set."));
 		return false;
 	}
-	
+	if (Port <= 0 || Port > TNumericLimits<uint16>::Max())
+	{
+		OutErrors.Emplace(EMediaErrorCode::InvalidSettings,
+			FString::Printf(TEXT("The RTSP port %d is not between 1 and %d."), Port, TNumericLimits<uint16>::Max()));
+		return false;
+	}
+	if (TrimmedPath.StartsWith(TEXT("/")))
+	{
+		OutErrors.Emplace(EMediaErrorCode::InvalidSettings, FString::Printf(TEXT("The RTSP path '%s' starts with '/'."), *TrimmedPath));
+		return false;
+	}
+
 	return true;
 }
 

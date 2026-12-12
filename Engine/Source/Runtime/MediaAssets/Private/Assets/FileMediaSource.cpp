@@ -3,6 +3,7 @@
 
 #include "FileMediaSource.h"
 #include "MediaAssetsPrivate.h"
+#include "MediaErrorInfo.h"
 #include "MediaSourcePathValidation.h"
 #include "HAL/FileManager.h"
 #include "Misc/PackageName.h"
@@ -170,7 +171,7 @@ FString UFileMediaSource::GetUrl() const
 	return FString("file://") + GetFullPath();
 }
 
-bool UFileMediaSource::Validate() const
+bool UFileMediaSource::ValidateWithErrors(TArray<FMediaErrorInfo>& OutErrors) const
 {
 	ResolveFullPath();
 
@@ -179,7 +180,23 @@ bool UFileMediaSource::Validate() const
 		|| FilePath.IsEmpty()
 		|| !UE::MediaAssets::AreNetworkPathsAllowed() );
 
-	return FPaths::FileExists(ResolvedFullPath);
+	if (FilePath.IsEmpty())
+	{
+		OutErrors.Emplace(EMediaErrorCode::InvalidSettings, TEXT("No file path is set."));
+		return false;
+	}
+	if (ResolvedFullPath.IsEmpty())
+	{
+		OutErrors.Emplace(EMediaErrorCode::InvalidSettings,
+			FString::Printf(TEXT("'%s' is a network path, which MediaAssets.AllowNetworkPaths does not allow."), *FilePath));
+		return false;
+	}
+	if (!FPaths::FileExists(ResolvedFullPath))
+	{
+		OutErrors.Emplace(EMediaErrorCode::SourceNotFound, FString::Printf(TEXT("The file '%s' does not exist."), *ResolvedFullPath));
+		return false;
+	}
+	return true;
 }
 
 #if WITH_EDITOR

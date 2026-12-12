@@ -62,7 +62,7 @@ FString USharedMemoryMediaSource::GetUrl() const
 	return FString::Printf(TEXT("dcsm://%s"), *UniqueName);
 }
 
-bool USharedMemoryMediaSource::Validate() const
+bool USharedMemoryMediaSource::ValidateWithErrors(TArray<FMediaErrorInfo>& OutErrors) const
 {
 	return true;
 }

@@ -8,6 +8,7 @@
 #include "IImgMediaModule.h"
 #include "ImgMediaGlobalCache.h"
 #include "ImgMediaPrivate.h"
+#include "MediaErrorInfo.h"
 #include "MediaSourcePathValidation.h"
 #include "MediaPlayer.h"
 #include "Misc/Paths.h"
@@ -289,9 +290,20 @@ FString UImgMediaSource::GetUrl() const
 }
 
 
-bool UImgMediaSource::Validate() const
+bool UImgMediaSource::ValidateWithErrors(TArray<FMediaErrorInfo>& OutErrors) const
 {
-	return FPaths::DirectoryExists(GetFullPath());
+	const FString FullPath = GetFullPath();
+	if (FullPath.IsEmpty())
+	{
+		OutErrors.Emplace(EMediaErrorCode::InvalidSettings, TEXT("The image sequence path is a network path, which MediaAssets.AllowNetworkPaths does not allow."));
+		return false;
+	}
+	if (!FPaths::DirectoryExists(FullPath))
+	{
+		OutErrors.Emplace(EMediaErrorCode::SourceNotFound, FString::Printf(TEXT("The image sequence folder '%s' does not exist."), *FullPath));
+		return false;
+	}
+	return true;
 }
 
 #if WITH_EDITOR

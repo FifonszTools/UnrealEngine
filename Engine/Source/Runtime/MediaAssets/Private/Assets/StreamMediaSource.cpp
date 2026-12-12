@@ -3,6 +3,8 @@
 
 #include "StreamMediaSource.h"
 
+#include "MediaErrorInfo.h"
+
 #include UE_INLINE_GENERATED_CPP_BY_NAME(StreamMediaSource)
 
 
@@ -15,9 +17,19 @@ FString UStreamMediaSource::GetUrl() const
 }
 
 
-bool UStreamMediaSource::Validate() const
+bool UStreamMediaSource::ValidateWithErrors(TArray<FMediaErrorInfo>& OutErrors) const
 {
-	return StreamUrl.Contains(TEXT("://"));
+	if (StreamUrl.IsEmpty())
+	{
+		OutErrors.Emplace(EMediaErrorCode::InvalidSettings, TEXT("No stream URL is set."));
+		return false;
+	}
+	if (!StreamUrl.Contains(TEXT("://")))
+	{
+		OutErrors.Emplace(EMediaErrorCode::InvalidSettings, TEXT("The stream URL has no scheme, such as https://."));
+		return false;
+	}
+	return true;
 }
 
 #if WITH_EDITOR

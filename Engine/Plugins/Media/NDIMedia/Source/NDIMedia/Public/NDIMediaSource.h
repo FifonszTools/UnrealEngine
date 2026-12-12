@@ -97,7 +97,7 @@ public:
 
 	//~ Begin UMediaSource
 	NDIMEDIA_API virtual FString GetUrl() const override;
-	NDIMEDIA_API virtual bool Validate() const override;
+	NDIMEDIA_API virtual bool ValidateWithErrors(TArray<FMediaErrorInfo>& OutErrors) const override;
 	//~ End UMediaSource
 
 	//~ Begin UObject

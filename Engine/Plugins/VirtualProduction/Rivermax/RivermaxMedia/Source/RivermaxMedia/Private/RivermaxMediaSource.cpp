@@ -167,7 +167,7 @@ FString URivermaxMediaSource::GetUrl() const
 	return TEXT("rmax://");//todo support proper url
 }
 
-bool URivermaxMediaSource::Validate() const
+bool URivermaxMediaSource::ValidateWithErrors(TArray<FMediaErrorInfo>& OutErrors) const
 {
 	return true;
 }

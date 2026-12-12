@@ -76,7 +76,7 @@ public:
 	//~ UMediaSource interface
 
 	UE_API virtual FString GetUrl() const override;
-	UE_API virtual bool Validate() const override;
+	UE_API virtual bool ValidateWithErrors(TArray<FMediaErrorInfo>& OutErrors) const override;
 
 #if WITH_EDITOR
 	UE_API virtual FString GetDescriptionString() const override;

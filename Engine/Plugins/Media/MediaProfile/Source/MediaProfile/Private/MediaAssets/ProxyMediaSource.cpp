@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "MediaAssets/ProxyMediaSource.h"
+#include "MediaErrorInfo.h"
 #include "MediaProfileModule.h"
 
  
@@ -36,18 +37,24 @@ FString UProxyMediaSource::GetUrl() const
 }
 
 
-bool UProxyMediaSource::Validate() const
+bool UProxyMediaSource::ValidateWithErrors(TArray<FMediaErrorInfo>& OutErrors) const
 {
 	// Guard against reentrant calls.
 	if (bValidateGuard)
 	{
 		UE_LOGF(LogMediaProfile, Warning, "UMediaSourceProxy::Validate - Reentrant calls are not supported. Asset: %ls", *GetPathName());
+		OutErrors.Emplace(EMediaErrorCode::InvalidSettings, FString::Printf(TEXT("Proxy media source %s refers to itself."), *GetPathName()));
 		return false;
 	}
 	TGuardValue<bool> ValidatingGuard(bValidateGuard, true);
 
 	UMediaSource* CurrentProxy = GetMediaSource();
-	return (CurrentProxy != nullptr) ? CurrentProxy->Validate() : false;
+	if (CurrentProxy == nullptr)
+	{
+		OutErrors.Emplace(EMediaErrorCode::InvalidSettings, FString::Printf(TEXT("Proxy media source %s has no media source to play."), *GetName()));
+		return false;
+	}
+	return CurrentProxy->ValidateWithErrors(OutErrors);
 }
 
 #if WITH_EDITOR

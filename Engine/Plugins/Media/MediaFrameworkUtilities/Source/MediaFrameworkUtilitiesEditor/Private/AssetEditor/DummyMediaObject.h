@@ -4,6 +4,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "MediaErrorInfo.h"
 #include "MediaOutput.h"
 #include "MediaSource.h"
 
@@ -17,7 +18,11 @@ class UDummyMediaSource : public UMediaSource
 
 public:
 	virtual FString GetUrl() const override { return TEXT(""); }
-	virtual bool Validate() const override { return false; }
+	virtual bool ValidateWithErrors(TArray<FMediaErrorInfo>& OutErrors) const override
+	{
+		OutErrors.Emplace(EMediaErrorCode::InvalidSettings, TEXT("No media source is set."));
+		return false;
+	}
 	
 public:
 	/** Index of the media source in the media profile's media sources list that this dummy represents */

@@ -117,7 +117,7 @@ public:
 
 	//~ Begin UMediaSource
 	virtual FString GetUrl() const override;
-	virtual bool Validate() const override;
+	virtual bool ValidateWithErrors(TArray<FMediaErrorInfo>& OutErrors) const override;
 	//~ End UMediaSource
 
 	//~ Begin IMediaOptions

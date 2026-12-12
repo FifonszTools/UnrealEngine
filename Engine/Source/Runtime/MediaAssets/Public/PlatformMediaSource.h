@@ -54,7 +54,7 @@ public:
 	//~ UMediaSource interface
 
 	MEDIAASSETS_API virtual FString GetUrl() const override;
-	MEDIAASSETS_API virtual bool Validate() const override;
+	MEDIAASSETS_API virtual bool ValidateWithErrors(TArray<FMediaErrorInfo>& OutErrors) const override;
 
 #if WITH_EDITOR
 	virtual FString GetDescriptionString() const override;
