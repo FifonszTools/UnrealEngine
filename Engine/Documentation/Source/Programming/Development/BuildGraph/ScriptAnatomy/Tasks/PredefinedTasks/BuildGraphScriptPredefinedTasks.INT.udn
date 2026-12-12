@@ -658,6 +658,18 @@ Spawns an external executable and waits for it to complete.
 | Lease   | Boolean   | Optional | Whether to execute on lease termination                                           |
 | If      | Condition | Optional | Whether to execute this task. It is ignored if this condition evaluates to false. |
 
+### PackageBuildWorker
+
+Packages derived data build workers from their target receipts. Each package (*.worker) is written beside its receipt with the name of the receipt, and so is its descriptor (*.worker-descriptor). A worker that this machine cannot run is not packaged. Each receipt is marked with its package, so the receipts must be outputs of the node that runs this task: a node may not modify the build products of another node.
+
+|               |           |          |                                                                                                                                      |
+| ------------- | --------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| Files         | FileSpec  | Required | Target receipts (*.target) of the derived data build workers to package, including wildcards and tag names, separated by semicolons. |
+| Tool          | FileSpec  | Required | Target receipts (*.target) of the DerivedDataTool program that makes the packages. One that this machine can run is used.            |
+| Tag           | TagList   | Optional | Tag to apply to the packages and to their receipts.                                                                                  |
+| DescriptorTag | TagList   | Optional | Tag to apply to the descriptors of the packages. No descriptor is made without it.                                                   |
+| If            | Condition | Optional | Whether to execute this task. It is ignored if this condition evaluates to false.                                                    |
+
 ### PakFile
 
 Creates a PAK file from a given set of files.
