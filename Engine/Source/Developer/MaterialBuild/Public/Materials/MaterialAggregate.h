@@ -104,4 +104,7 @@ public:
 	virtual void PostLoad() override;
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 #endif // #if WITH_EDITOR
+
+	// Aggregates describe material graph values, which only editor builds compile, so cooks leave them out.
+	virtual bool IsEditorOnly() const override;
 };

@@ -14,6 +14,7 @@
 
 class FMaterialUpdateContext;
 class UMaterial;
+class UMaterialAggregate;
 class UMaterialInstance;
 class UMaterialInterface;
 class UPackage;
@@ -85,6 +86,9 @@ public:
 
 	/** Redraws the editor viewports, e.g. once materials they show have their shader maps. */
 	virtual void RedrawViewports() = 0;
+
+	/** Tells the user that an edit to the attribute AttributeName of Aggregate would have made the aggregate contain itself, so the attribute's aggregate was cleared. */
+	virtual void OnMaterialAggregateCycleCleared(const UMaterialAggregate& Aggregate, FName AttributeName) = 0;
 };
 
 namespace UE::MaterialBuild

@@ -7,8 +7,10 @@
 #include "Editor/IEditorMaterialGraphProvider.h"
 #include "EditorSupportDelegates.h"
 #include "EngineModule.h"
+#include "Framework/Notifications/NotificationManager.h"
 #include "Materials/IMaterialBuildEngineHost.h"
 #include "Materials/Material.h"
+#include "Materials/MaterialAggregate.h"
 #include "Materials/MaterialBuildData.h"
 #include "Materials/MaterialEditorBridge.h"
 #include "Materials/MaterialExpressionAbsorptionMediumMaterialOutput.h"
@@ -20,6 +22,7 @@
 #include "ObjectCacheContext.h"
 #include "RendererInterface.h"
 #include "ShaderCompiler.h"
+#include "Widgets/Notifications/SNotificationList.h"
 
 namespace UE::Materials::Private
 {
@@ -160,6 +163,20 @@ public:
 	virtual void RedrawViewports() override
 	{
 		FEditorSupportDelegates::RedrawAllViewports.Broadcast();
+	}
+
+	virtual void OnMaterialAggregateCycleCleared(const UMaterialAggregate& Aggregate, FName AttributeName) override
+	{
+		const FString Message = FString::Printf(TEXT("Setting '%s' to reference material aggregate '%s' would introduce a cyclic dependency."), *AttributeName.ToString(), *Aggregate.GetName());
+
+		FNotificationInfo Info(FText::FromString(Message));
+		Info.ExpireDuration = 2.5f;
+		Info.bFireAndForget = true;
+		// Null without a Slate application, as in commandlets.
+		if (const TSharedPtr<SNotificationItem> Notification = FSlateNotificationManager::Get().AddNotification(Info))
+		{
+			Notification->SetCompletionState(SNotificationItem::CS_Fail);
+		}
 	}
 };
 

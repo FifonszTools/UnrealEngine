@@ -7,7 +7,6 @@
 #include "EngineGlobals.h"
 #include "DataDrivenShaderPlatformInfo.h"
 #include "LandscapeUtilsPrivate.h"
-#include "Materials/MaterialAggregate.h"
 #include "Materials/MaterialAttributeDefinitionMap.h"
 #include "Materials/MaterialExpressionGraphData.h"
 #include "Materials/Translation/MaterialEmitter.h"
@@ -20,6 +19,7 @@
 #include "Editor/IEditorMaterialGraphProvider.h"
 #include "MIR/MIRTypes.h"
 #include "MaterialCompiler.h"
+#include "Materials/MaterialAggregate.h"
 #include "Materials/MaterialAttributesAggregate.h"
 #endif
 

@@ -1,18 +1,14 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-#include "Materials/MaterialAggregate.h"
-#include "Framework/Notifications/NotificationManager.h"
-#include "Widgets/Notifications/SNotificationList.h"
-#include "Materials/MaterialAttributeDefinitionMap.h"
 #include "Materials/MaterialAttributesAggregate.h"
+
+#if WITH_EDITOR
+
+#include "Materials/MaterialAttributeDefinitionMap.h"
 #include "RenderUtils.h"
 #include "SceneTypes.h"
 #include "UObject/Package.h"
-
-#include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialAggregate)
-
-#if WITH_EDITOR
 
 EMaterialValueType UE::MaterialAggregate::ToMaterialValueType(const FMaterialAggregateAttribute& Attribute)
 {
@@ -45,63 +41,6 @@ EMaterialValueType UE::MaterialAggregate::ToMaterialValueType(const FMaterialAgg
 	}
 }
 
-static bool ContainsCyclicReference(const UMaterialAggregate* Aggregate, TArray<const UMaterialAggregate*>& Stack)
-{
-	if (!Aggregate)
-	{
-		return false;
-	}
-
-	// Check if Current is already in the stack (i.e., a cycle)
-	if (Stack.Contains(Aggregate))
-	{
-		return true;
-	}
-
-	Stack.Push(Aggregate);
-
-	// Look for cycles in any attribute of this aggregate
-	for (const FMaterialAggregateAttribute& Attr : Aggregate->Attributes)
-	{
-		if (Attr.Type == EMaterialAggregateAttributeType::Aggregate && Attr.Aggregate)
-		{
-			if (ContainsCyclicReference(Attr.Aggregate, Stack))
-			{
-				return true;
-			}
-		}
-	}
-
-	Stack.Pop();
-	return false;
-}
-
-// Makes sure that all attributes with an aggregate type don't reference back to this creating a cyclic dependency.
-static void ClearCyclicDependencies(UMaterialAggregate* Aggregate, bool bDisplayNotifications)
-{
-	TArray<const UMaterialAggregate*> Stack;
-	for (FMaterialAggregateAttribute& Attr : Aggregate->Attributes)
-	{
-		Stack.Empty(Stack.Num());
-		if (Attr.Type == EMaterialAggregateAttributeType::Aggregate && ContainsCyclicReference(Aggregate, Stack))
-		{
-			if (bDisplayNotifications)
-			{
-				// Display a notification message.
-				FString Message = FString::Printf(TEXT("Setting '%s' to reference material aggregate '%s' would introduce a cyclic dependency."), *Attr.Name.ToString(), *Aggregate->GetName());
-
-				FNotificationInfo Info(FText::FromString(Message));
-				Info.ExpireDuration = 2.5f;
-				Info.bFireAndForget = true;
-				FSlateNotificationManager::Get().AddNotification(Info)->SetCompletionState(SNotificationItem::CS_Fail);
-			}
-
-			// Reset the attribute to null.
-			Attr.Aggregate = nullptr;
-		}
-	}
-}
-
 int32 UE::MaterialAggregate::FindAttributeIndexByName(const UMaterialAggregate& Aggregate, FName Name)
 {
 	// @massimo.tristano We might want to make this constant time
@@ -111,43 +50,6 @@ int32 UE::MaterialAggregate::FindAttributeIndexByName(const UMaterialAggregate& 
 	});
 }
 
-void UMaterialAggregate::PostLoad()
-{
-	ClearCyclicDependencies(this, false);
-
-	Super::PostLoad();
-}
-
-void UMaterialAggregate::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
-{
-	Super::PostEditChangeProperty(PropertyChangedEvent);
-	
-	if (!(PropertyChangedEvent.ChangeType & EPropertyChangeType::ValueSet))
-	{
-		return;
-	}
-
-	const FName PropertyName = PropertyChangedEvent.Property ? PropertyChangedEvent.Property->GetFName() : NAME_None;
-	
-	if (PropertyName == GET_MEMBER_NAME_CHECKED(FMaterialAggregateAttribute, Type))
-	{
-		for (FMaterialAggregateAttribute& Attr : Attributes)
-		{
-			if (Attr.Type != EMaterialAggregateAttributeType::Aggregate)
-			{
-				Attr.Aggregate = nullptr;
-			}
-		}
-	}
-	else if (PropertyName == GET_MEMBER_NAME_CHECKED(FMaterialAggregateAttribute, Aggregate))
-	{
-		ClearCyclicDependencies(this, true);
-	}
-}
-
-#endif // #if WITH_EDITOR
-
-#if WITH_EDITOR
 namespace MaterialAttributesAggregate
 {
 
@@ -392,5 +294,5 @@ EMaterialProperty AttributeIndexToMaterialProperty(int32 MaterialAttributeIndex)
 }
 
 } // MaterialAttributesAggregate
-#endif // #if WITH_EDITOR
 
+#endif // WITH_EDITOR

@@ -9,12 +9,18 @@
 
 #include "CoreMinimal.h"
 #include "Materials/HLSLMaterialDerivativeAutogen.h"
-#include "Materials/MaterialAggregate.h"
 #include "Materials/MaterialExpressionViewProperty.h"
 #include "RHIDefinitions.h"
 #include "RHIFeatureLevel.h"
+#if WITH_EDITOR
+#include "Materials/MaterialAggregate.h"
+#endif
 
 #include "MaterialExternalCodeRegistry.generated.h"
+
+// Only material translation reads external code declarations, and translation runs only in editor builds, so cooked
+// games neither compile these types nor load their config.
+#if WITH_EDITOR
 
 UENUM(Flags)
 enum class EMaterialShaderFrequency : uint8
@@ -241,3 +247,5 @@ private:
 	TMap<FName, const FMaterialExternalCodeDeclaration*> ExternalCodeDeclarationMap;
 
 };
+
+#endif // WITH_EDITOR

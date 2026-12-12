@@ -8,11 +8,13 @@
 
 #include "Materials/IMaterialBuildEngineHost.h"
 #include "Materials/Material.h"
+#include "Materials/MaterialAggregate.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialUpdateScope.h"
 #include "Misc/ScopeExit.h"
 #include "TestHarness.h"
 #include "UObject/Package.h"
+#include "UObject/UnrealType.h"
 
 namespace UE::MaterialBuild::Tests
 {
@@ -31,6 +33,7 @@ public:
 	int32 NumUsageChanges = 0;
 	TArray<UMaterialInterface*> Published;
 	int32 NumRedraws = 0;
+	TArray<FName> ClearedAggregateAttributes;
 
 	FMaterialUpdateContext* GetFakeContext()
 	{
@@ -76,6 +79,10 @@ public:
 	}
 	virtual void PublishToRenderState(TArrayView<UMaterialInterface*> Owners) override { Published.Append(Owners); }
 	virtual void RedrawViewports() override { ++NumRedraws; }
+	virtual void OnMaterialAggregateCycleCleared(const UMaterialAggregate&, FName AttributeName) override
+	{
+		ClearedAggregateAttributes.Add(AttributeName);
+	}
 
 private:
 	uint64 FakeContextStorage = 0;
@@ -95,6 +102,7 @@ TEST_CASE("MaterialBuild::EngineHost::RoutesUpdatesAndServices", "[MaterialBuild
 	CHECK_FALSE(NoHost.HasMaterialOutputExpression(*Material, EMaterialOutputExpression::SingleLayerWater));
 	CHECK_FALSE(NoHost.HasMaterialOutputExpression(*Material, EMaterialOutputExpression::ThinTranslucent));
 	CHECK_FALSE(NoHost.HasMaterialOutputExpression(*Material, EMaterialOutputExpression::AbsorptionMedium));
+	NoHost.OnMaterialAggregateCycleCleared(*NewObject<UMaterialAggregate>(GetTransientPackage()), TEXT("Attribute"));
 	{
 		FMaterialUpdateScope Scope;
 		CHECK(Scope.GetContext() == nullptr);
@@ -141,6 +149,17 @@ TEST_CASE("MaterialBuild::EngineHost::RoutesUpdatesAndServices", "[MaterialBuild
 	CHECK(Recording.Published == Owners);
 	GetEngineHost().RedrawViewports();
 	CHECK(Recording.NumRedraws == 1);
+
+	// An edit that makes an aggregate contain itself clears the reference and tells the host which attribute it was.
+	UMaterialAggregate* Aggregate = NewObject<UMaterialAggregate>(GetTransientPackage());
+	FMaterialAggregateAttribute& SelfReference = Aggregate->Attributes.AddDefaulted_GetRef();
+	SelfReference.Name = TEXT("Self");
+	SelfReference.Type = EMaterialAggregateAttributeType::Aggregate;
+	SelfReference.Aggregate = Aggregate;
+	FPropertyChangedEvent AggregateEdit(FMaterialAggregateAttribute::StaticStruct()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(FMaterialAggregateAttribute, Aggregate)), EPropertyChangeType::ValueSet);
+	Aggregate->PostEditChangeProperty(AggregateEdit);
+	CHECK(SelfReference.Aggregate == nullptr);
+	CHECK(Recording.ClearedAggregateAttributes == TArray<FName>({ TEXT("Self") }));
 
 	// Uninstalling puts back the host that does nothing; an update already started still ends where it began.
 	{

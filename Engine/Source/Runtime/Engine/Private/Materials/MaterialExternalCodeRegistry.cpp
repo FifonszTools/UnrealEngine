@@ -6,6 +6,7 @@
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialExternalCodeRegistry)
 
+#if WITH_EDITOR
 
 /*
  * FMaterialExternalCodeEnvironmentDefine
@@ -217,3 +218,5 @@ const FMaterialExposedViewPropertyMeta& MaterialExternalCodeRegistry::GetExterna
 
 	return PropertyMeta;
 }
+
+#endif // WITH_EDITOR

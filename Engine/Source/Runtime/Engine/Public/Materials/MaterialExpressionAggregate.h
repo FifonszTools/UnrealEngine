@@ -5,9 +5,9 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
-#include "Materials/MaterialAggregate.h"
 #if WITH_EDITOR
 #include "MaterialExpressionIO.h"
+#include "Materials/MaterialAggregate.h"
 #include "Materials/MaterialExpression.h"
 #endif
 #include "MaterialExpressionAggregate.generated.h"
