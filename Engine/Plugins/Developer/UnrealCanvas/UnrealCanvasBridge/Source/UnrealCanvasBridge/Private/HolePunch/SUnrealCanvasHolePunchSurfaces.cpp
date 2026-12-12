@@ -183,7 +183,10 @@ void SUnrealCanvasHolePunchSurfaces::AddSurfaceWidget(int32 Slot, float ZOrder)
 			[
 				SNew(SBorder)
 				.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
-				.BorderBackgroundColor(UUnrealCanvasHolePunchBinding::PunchBackgroundColor())
+				.BorderBackgroundColor_Lambda([IsMedia]() -> FSlateColor
+				{
+					return IsMedia() ? UUnrealCanvasHolePunchBinding::MediaMatteColor() : UUnrealCanvasHolePunchBinding::PunchBackgroundColor();
+				})
 				.Visibility_Lambda([Surface, IsReady]()
 				{
 					FUnrealCanvasHolePunchRect R;
