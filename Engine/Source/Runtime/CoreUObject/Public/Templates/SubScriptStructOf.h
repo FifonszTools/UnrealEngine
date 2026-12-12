@@ -133,14 +133,12 @@ public:
 	UE_REWRITE TSubScriptStructOf(const TSubScriptStructOf<U>& Other)
 		: FSubScriptStructOf(Other.Get())
 	{
-		IWYU_MARKUP_IMPLICIT_CAST(U, T);
 	}
 
 	/** Assign from another TSubScriptStructOf, only if types are compatible. */
 	template <UE::CPointerConvertibleTo<T> U>
 	UE_REWRITE TSubScriptStructOf& operator=(const TSubScriptStructOf<U>& From)
 	{
-		IWYU_MARKUP_IMPLICIT_CAST(U, T);
 		FSubScriptStructOf::operator=(From.Get());
 		return *this;
 	}

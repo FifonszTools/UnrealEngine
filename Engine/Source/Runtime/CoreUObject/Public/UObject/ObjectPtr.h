@@ -590,7 +590,6 @@ public:
 	[[nodiscard]] FORCEINLINE constexpr TObjectPtr(const TObjectPtr<U>& Other)
 		: ObjectPtr(Other.ObjectPtr)
 	{
-		IWYU_MARKUP_IMPLICIT_CAST(U, T);
 	}
 
 	template <
@@ -635,7 +634,6 @@ public:
 	>
 	FORCEINLINE TObjectPtr<T>& operator=(const TObjectPtr<U>& Other)
 	{
-		IWYU_MARKUP_IMPLICIT_CAST(U, T);
 		ObjectPtr = Other.ObjectPtr;
 		return *this;
 	}

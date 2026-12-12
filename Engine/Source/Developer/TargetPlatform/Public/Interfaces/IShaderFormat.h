@@ -4,6 +4,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Containers/ArrayView.h"
 
 /** Wildcard string used to search for shader format modules. */
 #define SHADERFORMAT_MODULE_WILDCARD TEXT("*ShaderFormat*")

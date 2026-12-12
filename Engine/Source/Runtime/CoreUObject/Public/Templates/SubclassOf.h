@@ -57,7 +57,6 @@ public:
 	[[nodiscard]] inline TSubclassOf(const TSubclassOf<OtherT>& Other)
 		: Class(Other.Class)
 	{
-		IWYU_MARKUP_IMPLICIT_CAST(OtherT, T);
 	}
 
 	/** Assign from another TSubclassOf, only if types are compatible */
@@ -67,7 +66,6 @@ public:
 	>
 	inline TSubclassOf& operator=(const TSubclassOf<OtherT>& Other)
 	{
-		IWYU_MARKUP_IMPLICIT_CAST(OtherT, T);
 		Class = Other.Class;
 		return *this;
 	}
