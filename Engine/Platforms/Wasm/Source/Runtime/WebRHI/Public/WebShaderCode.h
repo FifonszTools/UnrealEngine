@@ -7,6 +7,7 @@
 #include "Containers/Array.h"
 #include "Containers/ArrayView.h"
 #include "Containers/StringView.h"
+#include "Misc/UEOps.h"
 
 // Shader container of SF_WEBGPU_MOBILE, written by the shader format and read by WebRHI.
 // Layout: FWebShaderHeader, then the arrays and byte ranges its offsets point to. Offsets are from the start of the container.
