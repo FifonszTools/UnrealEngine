@@ -215,6 +215,8 @@ struct AUTORTFM_DISABLE VClass : VNamedType
 	{
 		None = 0,
 		PredictsCompatible = 1 << 0,
+		Persistable = 1 << 1,
+		Abstract = 1 << 2,
 	};
 
 	AUTORTFM_ENABLE EKind GetKind() const { return Kind; }
@@ -228,6 +230,8 @@ struct AUTORTFM_DISABLE VClass : VNamedType
 	bool IsPersonaConstructible() const { return EnumHasAllFlags(Flags, EFlags::PersonaConstructible); }
 	bool IsUnique() const { return EnumHasAllFlags(Flags, EFlags::Unique); }
 	bool IsEpicInternal() const { return EnumHasAllFlags(Flags, EFlags::EpicInternal); }
+	AUTORTFM_ENABLE bool IsPersistable() const { return EnumHasAllFlags(ExtraFlags, EExtraFlags::Persistable); }
+	AUTORTFM_ENABLE bool IsAbstract() const { return EnumHasAllFlags(ExtraFlags, EExtraFlags::Abstract); }
 
 	TArrayView<TWriteBarrier<VClass>> GetInherited() { return {Inherited, NumInherited}; }
 	VArchetype& GetArchetype() const { return *Archetype; }

@@ -964,6 +964,8 @@ void VClass::Prepare(FAllocationContext Context, FInitOrValidateUVerseClass& Ini
 	InitOrValidate.SetClassFlagsNoValidate(CLASS_CompiledFromBlueprint, true);
 
 	InitOrValidate.SetClassFlags(CLASS_Interface, GetKind() == VClass::EKind::Interface, TEXT("Interface"));
+	// As in BPVM, interfaces count as abstract: neither can be instantiated.
+	InitOrValidate.SetClassFlags(CLASS_Abstract, GetKind() == VClass::EKind::Interface || IsAbstract(), TEXT("Abstract"));
 	InitOrValidate.ForceVerseClassFlags(VCLASS_Concrete, EnumHasAllFlags(Flags, EFlags::Concrete));
 	InitOrValidate.ForceVerseClassFlags(VCLASS_Castable, EnumHasAllFlags(Flags, EFlags::Castable));
 	InitOrValidate.ForceVerseClassFlags(VCLASS_FinalSuper, EnumHasAllFlags(Flags, EFlags::FinalSuper));
@@ -972,6 +974,7 @@ void VClass::Prepare(FAllocationContext Context, FInitOrValidateUVerseClass& Ini
 	InitOrValidate.ForceVerseClassFlags(VCLASS_EpicInternal, EnumHasAllFlags(Flags, EFlags::EpicInternal));
 	InitOrValidate.ForceVerseClassFlags(VCLASS_Deprecated, EnumHasAllFlags(Flags, EFlags::Deprecated));
 	InitOrValidate.ForceVerseClassFlags(VCLASS_PersonaConstructible, EnumHasAllFlags(Flags, EFlags::PersonaConstructible));
+	InitOrValidate.ForceVerseClassFlags(VCLASS_Persistable, EnumHasAllFlags(ExtraFlags, EExtraFlags::Persistable));
 	InitOrValidate.ForceVerseClassFlags(VCLASS_OverridesSceneEventOnReceive, EnumHasAllFlags(Flags, EFlags::OverridesSceneEventOnReceive));
 	InitOrValidate.ForceVerseClassFlags(VCLASS_SceneEventOnReceiveClientRunnable, EnumHasAllFlags(Flags, EFlags::SceneEventOnReceiveClientRunnable));
 	InitOrValidate.ForceVerseClassFlags(VCLASS_PredictsCompatible, EnumHasAllFlags(ExtraFlags, EExtraFlags::PredictsCompatible));
@@ -1907,16 +1910,36 @@ VValue VClass::FromJSONImpl(FRunningContext Context, const FJsonValue& JsonValue
 	bool bPersistence = Format == EValueJSONFormat::Persistence;
 
 	VArchetype& ClassArchetype = GetArchetype();
-	if (bPersistence && !ClassArchetype.NextArchetype.IsUninitialized())
-	{
-		// Persistent classes may not inherit from any other class.
-		return VValue();
-	}
 
 	const TSharedPtr<FJsonObject>* JsonObject;
 	if (!JsonValue.TryGetObject(JsonObject))
 	{
 		return VValue();
+	}
+
+	if (bPersistence && !IsStruct())
+	{
+		const UClass* DeclaredClass = Cast<UClass>(GetOrCreateNativeType(Context));
+		if (!DeclaredClass)
+		{
+			return VValue();
+		}
+		const UClass* ResolvedClass = ResolvePersistentObjectClass(**JsonObject, *DeclaredClass);
+		if (!ResolvedClass)
+		{
+			return VValue();
+		}
+		if (ResolvedClass != DeclaredClass)
+		{
+			// The resolver only returns persistable subclasses, which are always `UVerseClass`es.
+			const UVerseClass* ResolvedVerseClass = CastChecked<UVerseClass>(ResolvedClass);
+			VClass* ResolvedVClass = ResolvedVerseClass->Class.Get();
+			if (!ResolvedVClass)
+			{
+				return VValue();
+			}
+			return ResolvedVClass->FromJSONImpl(Context, JsonValue, Format, Callback);
+		}
 	}
 
 	TOptional<TMap<FJsonObject::FStringType, TSharedPtr<FJsonValue>>> JsonValues;

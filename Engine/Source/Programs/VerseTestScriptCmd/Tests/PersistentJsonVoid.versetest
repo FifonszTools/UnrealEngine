@@ -59,13 +59,13 @@ assert:
 
 # Void map: empty maps.
 assert:
-    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"void_map_ref\",\"x_Contents\":[]\}"
+    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/void_map_ref\",\"x_Contents\":[]\}"
     X := Persistence.FromJson[Expected, void_map_ref]
     X.Contents.Length = 0
     Expected = Persistence.ToJson[X]
 
 assert:
-    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"nested_void_map_ref\",\"x_Contents\":[\{\"k\":\{\"\":10\},\"v\":\{\"\":[]\}\}]\}"
+    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/nested_void_map_ref\",\"x_Contents\":[\{\"k\":\{\"\":10\},\"v\":\{\"\":[]\}\}]\}"
     X := Persistence.FromJson[Expected, nested_void_map_ref]
     X.Contents[10].Length = 0
     Expected = Persistence.ToJson[X]
@@ -187,7 +187,7 @@ assert:
 
 # Logic: exact round trip of both values.
 assert:
-    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"logic_map_ref\",\"x_Contents\":[\{\"k\":\{\"\":1\},\"v\":\{\"\":true\}\},\{\"k\":\{\"\":2\},\"v\":\{\"\":false\}\}]\}"
+    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/logic_map_ref\",\"x_Contents\":[\{\"k\":\{\"\":1\},\"v\":\{\"\":true\}\},\{\"k\":\{\"\":2\},\"v\":\{\"\":false\}\}]\}"
     X := Persistence.FromJson[Expected, logic_map_ref]
     X.Contents.Length = 2
     X.Contents[1] = true
@@ -201,7 +201,7 @@ assert:
     Y.Contents[2] = false
 
 assert:
-    Expected := "\{\"$package_name\":\"/SolIdeDataSources/_Verse\",\"$class_name\":\"nested_logic_map_ref\",\"x_Contents\":[\{\"k\":\{\"\":10\},\"v\":\{\"\":[\{\"k\":\{\"\":1\},\"v\":\{\"\":false\}\},\{\"k\":\{\"\":2\},\"v\":\{\"\":true\}\}]\}\}]\}"
+    Expected := "\{\"$class_name\":\"/Verse.org/VerseTests/nested_logic_map_ref\",\"x_Contents\":[\{\"k\":\{\"\":10\},\"v\":\{\"\":[\{\"k\":\{\"\":1\},\"v\":\{\"\":false\}\},\{\"k\":\{\"\":2\},\"v\":\{\"\":true\}\}]\}\}]\}"
     X := Persistence.FromJson[Expected, nested_logic_map_ref]
     X.Contents[10][1] = false
     X.Contents[10][2] = true

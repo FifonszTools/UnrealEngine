@@ -485,11 +485,7 @@ public:
 	bool IsFinalSuper() const { return (SolClassFlags & VCLASS_FinalSuper) != VCLASS_None; }
 	bool IsCastable() const { return (SolClassFlags & VCLASS_Castable) != VCLASS_None; }
 	bool IsConstructorEpicInternal() const { return (SolClassFlags & VCLASS_EpicInternalConstructor) != VCLASS_None; }
-#if WITH_VERSE_BPVM
-	// Supporting this in the new VM is trivial, but it does not currently populate VCLASS_Persistable.
-	// Compile the accessor out there to prevent dependencies until the flag is supported.
 	bool IsPersistable() const { return (SolClassFlags & VCLASS_Persistable) != VCLASS_None; }
-#endif
 	bool IsParametric() const
 	{
 		return (SolClassFlags & VCLASS_Parametric) != VCLASS_None;

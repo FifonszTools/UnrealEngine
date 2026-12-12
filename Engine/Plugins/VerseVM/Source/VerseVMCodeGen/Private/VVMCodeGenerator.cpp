@@ -5288,6 +5288,14 @@ public:
 			{
 				EnumAddFlags(Flags, VClass::EFlags::Unique);
 			}
+			if (Class.IsPersistable())
+			{
+				EnumAddFlags(ExtraFlags, VClass::EExtraFlags::Persistable);
+			}
+			if (Class.IsAbstract())
+			{
+				EnumAddFlags(ExtraFlags, VClass::EExtraFlags::Abstract);
+			}
 
 			if (!VerseFN::UploadedAtFNVersion::RejectCaseInsensitiveOverrides(Definition._EnclosingScope.GetPackage()->_UploadedAtFNVersion))
 			{
