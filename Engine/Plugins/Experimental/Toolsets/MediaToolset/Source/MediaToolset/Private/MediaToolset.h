@@ -71,13 +71,13 @@ public:
 	UFUNCTION(meta=(AICallable, AIAccessMode="Read"), Category="MediaToolset")
 	static UToolCallAsyncResultImage* ReadImageFile(const FString& Path);
 
-	/** Reads container metadata. Windows Media Foundation is required.
+	/** Reads container metadata.
 	 * @param Path Native, Unreal virtual-content, or plugin file path.
 	 */
 	UFUNCTION(meta=(AICallable, AIAccessMode="Read"), Category="MediaToolset")
 	static UToolCallAsyncResultMediaVideoInfo* GetVideoInfo(const FString& Path);
 
-	/** Samples midpoint-spaced frames over the video's known duration. Windows only.
+	/** Samples midpoint-spaced frames over the video's known duration.
 	 * @param Path Native, Unreal virtual-content, or plugin file path.
 	 * @param MaxFrames Maximum images; runtime limit is 30.
 	 * @param MaxEdge Longest output edge in pixels, limited to 64-1568 without upscaling.
@@ -86,7 +86,7 @@ public:
 	UFUNCTION(meta=(AICallable, AIAccessMode="Read"), Category="MediaToolset")
 	static UToolCallAsyncResultImageArray* SkimVideo(const FString& Path, int32 MaxFrames = 12, int32 MaxEdge = 512);
 
-	/** Samples midpoint-spaced frames in a time range. Windows only.
+	/** Samples midpoint-spaced frames in a time range.
 	 * @param Path Native, Unreal virtual-content, or plugin file path.
 	 * @param StartSeconds Inclusive start, clamped to a known duration.
 	 * @param EndSeconds Exclusive end, clamped to a known duration.
