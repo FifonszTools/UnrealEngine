@@ -36,6 +36,9 @@ namespace SVT
 
 struct FTextureData;
 class FStreamingManager;
+#if WITH_EDITOR
+struct FSparseVolumeTextureBuilder;
+#endif
 
 struct FHeader
 {
@@ -222,23 +225,14 @@ public:
 	UE_API void Serialize(FArchive& Ar, UObject* Owner, bool bCooked);
 	// Returns true if there are streamable mip levels.
 	UE_API bool HasStreamingData() const;
-#if WITH_EDITORONLY_DATA
-	// Removes the StreamableMipLevels bulk data if it was successfully cached to DDC.
-	UE_API void DropBulkData();
-	UE_API bool HasBuildFromDDCError() const;
-	UE_API void SetHasBuildFromDDCError(bool bHasError);
-	// Fills StreamableMipLevels with data from DDC. Returns true when done.
-	UE_API bool RebuildBulkDataFromCacheAsync(const UObject* Owner, bool& bFailed);
-	// Builds all the data from SourceData. Is called by Cache().
-	UE_API bool Build(USparseVolumeTextureFrame* Owner, UE::Serialization::FEditorBulkData& SourceData);
-	// Cache the built data to/from DDC. If bLocalCachingOnly is true, the read/write queries will only use the local DDC; otherwise the remote DDC will also be used.
-	UE_API void Cache(USparseVolumeTextureFrame* Owner, UE::Serialization::FEditorBulkData& SourceData, bool bLocalCachingOnly);
-	// Sets empty default data. This is used when caching/building is canceled but some form of valid data is needed.
-	UE_API void SetDefault(EPixelFormat FormatA, EPixelFormat FormatB, const FVector4f& FallbackValueA, const FVector4f& FallbackValueB);
-#endif
 
 private:
 #if WITH_EDITORONLY_DATA
+#if WITH_EDITOR
+	// RenderCooker builds this data, caches it in the DDC and gets the streamed part back from there.
+	friend struct FSparseVolumeTextureBuilder;
+#endif
+
 	enum class EDDCRebuildState : uint8
 	{
 		Initial,
@@ -247,18 +241,10 @@ private:
 		Succeeded,
 		Failed,
 	};
-	static bool IsInitialState(EDDCRebuildState State)
-	{
-		return State == EDDCRebuildState::Initial || State == EDDCRebuildState::InitialAfterFailed;
-	}
 	TDontCopy<TPimplPtr<UE::DerivedData::FRequestOwner>> DDCRequestOwner;
 	std::atomic<EDDCRebuildState> DDCRebuildState;
 	std::atomic_int DDCRebuildNumFinishedRequests;
-	UE_API void BeginRebuildBulkDataFromCache(const UObject* Owner);
-	UE_API void EndRebuildBulkDataFromCache();
 #endif
-
-	UE_API static FTileStreamingMetaData CompressTiles(const FPageTopology& Topology, const struct FDerivedTextureData& DerivedTextureData, TArray<uint8>& OutRootBulkData, TArray64<uint8>& OutStreamingBulkData);
 };
 
 // Encapsulates RHI resources needed to render a SparseVolumeTexture.
@@ -371,6 +357,10 @@ class USparseVolumeTextureFrame : public USparseVolumeTexture
 
 	friend class UE::SVT::FStreamingManager;
 	friend class UStreamableSparseVolumeTexture;
+#if WITH_EDITOR
+	// RenderCooker builds Resources from SourceData.
+	friend struct UE::SVT::FSparseVolumeTextureBuilder;
+#endif
 
 public:
 
@@ -393,11 +383,6 @@ public:
 	UE::SVT::FResources* GetResources() { return &Resources; }
 	// Creates TextureRenderResources if they don't already exist. Returns false if they already existed.
 	UE_API bool CreateTextureRenderResources();
-
-#if WITH_EDITORONLY_DATA
-	// Caches the derived data (FResources) of this frame to/from DDC and ensures that FTextureRenderResources exists.
-	UE_API void Cache(bool bSkipDDCAndSetResourcesToDefault);
-#endif
 
 	//~ Begin UObject Interface.
 	UE_API virtual void PostLoad() override;
@@ -439,7 +424,7 @@ private:
 	FTransform Transform;
 
 #if WITH_EDITORONLY_DATA
-	// FTextureData from which the FResources data can be built with a call to FResources::Build()
+	// The FTextureData that RenderCooker builds Resources from
 	UE::Serialization::FEditorBulkData SourceData;
 #endif
 
@@ -594,9 +579,10 @@ protected:
 	UPROPERTY()
 	uint8 InitState = EInitState_Uninitialized;
 
-	// Ensures all frames have derived data (based on the source data and the current settings like TextureAddress modes etc.) cached to DDC and are ready for rendering.
-	// Disconnects this SVT from the streaming manager, calls Cache() on all frames and finally connects to FStreamingManager again.
-	UE_API void RecacheFrames();
+#if WITH_EDITOR
+	// RenderCooker caches the derived data of the frames.
+	friend struct UE::SVT::FSparseVolumeTextureBuilder;
+#endif
 
 #endif // WITH_EDITORONLY_DATA
 

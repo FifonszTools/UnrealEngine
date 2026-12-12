@@ -19,6 +19,7 @@ public class NiagaraEditor : ModuleRules
 				"DerivedDataCache",
 				"ApplicationCore",
                 "InputCore",
+				"RenderCooker",
 				"RenderCore",
 				"Json",
 				"Slate",

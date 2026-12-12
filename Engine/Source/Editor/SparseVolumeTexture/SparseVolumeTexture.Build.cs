@@ -36,6 +36,7 @@ public class SparseVolumeTexture : ModuleRules
 				"RHI",
 				"CoreUObject",
 				"InputCore",
+				"RenderCooker",
 				"Settings",
 			}
 		);

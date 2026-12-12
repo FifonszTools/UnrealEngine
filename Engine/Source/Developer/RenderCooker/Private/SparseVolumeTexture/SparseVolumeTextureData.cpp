@@ -1,10 +1,13 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-#include "SparseVolumeTexture/SparseVolumeTextureData.h"
-#include "SparseVolumeTexture/SparseVolumeTextureUtility.h"
+#include "SparseVolumeTextureDerivedData.h"
+
 #include "Async/ParallelFor.h"
 #include "Hash/CityHash.h"
+#include "RenderCooker/SparseVolumeTextureBuild.h"
+#include "SparseVolumeTexture/SparseVolumeTextureUtility.h"
+
 #include <atomic>
 
 DEFINE_LOG_CATEGORY_STATIC(LogSparseVolumeTextureData, Log, All);
@@ -41,7 +44,40 @@ namespace UE
 namespace SVT
 {
 
-bool FTextureData::Create(const ITextureDataProvider& DataProvider)
+namespace
+{
+
+// Builds into one FTextureData. Its members are references to the members of that FTextureData.
+class FTextureDataBuilder
+{
+public:
+	explicit FTextureDataBuilder(FTextureData& InTextureData)
+		: Header(InTextureData.Header)
+		, FallbackValuesQuantized(InTextureData.FallbackValuesQuantized)
+		, MipMaps(InTextureData.MipMaps)
+	{
+	}
+
+	bool Create(const ITextureDataProvider& DataProvider);
+	bool CreateFromDense(const FTextureDataCreateInfo& CreateInfo, const TArrayView64<uint8>& VoxelDataA, const TArrayView64<uint8>& VoxelDataB);
+	void CreateDefault();
+	bool BuildDerivedData(const FTextureDataAddressingInfo& AddressingInfo, int32 NumMipLevelsGlobal, bool bMoveMip0FromThis, FDerivedTextureData& OutDerivedData);
+
+private:
+	bool GenerateMipMaps(const FTextureDataAddressingInfo& AddressingInfo, int32 NumMipLevels = -1);
+	bool GenerateBorderVoxels(const FTextureDataAddressingInfo& AddressingInfo, int32 MipLevel, const TArray<FIntVector3>& PageCoords);
+
+	uint32 ReadPageTable(const FIntVector3& PageTableCoord, int32 MipLevel) const;
+	FVector4f ReadTileDataVoxel(int32 TileIndex, const FIntVector3& TileDataCoord, int32 MipLevel, int32 AttributesIdx) const;
+	FVector4f Load(const FIntVector3& VolumeCoord, int32 MipLevel, int32 AttributesIdx, const FTextureDataAddressingInfo& AddressingInfo) const;
+	void WriteTileDataVoxel(int32 TileIndex, const FIntVector3& TileDataCoord, int32 MipLevel, int32 AttributesIdx, const FVector4f& Value, int32 DstComponent = -1);
+
+	FHeader& Header;
+	TStaticArray<FVector4f, 2>& FallbackValuesQuantized;
+	TArray<FTextureData::FMipMap>& MipMaps;
+};
+
+bool FTextureDataBuilder::Create(const ITextureDataProvider& DataProvider)
 {
 	const FTextureDataCreateInfo CreateInfo = DataProvider.GetCreateInfo();
 
@@ -155,7 +191,7 @@ bool FTextureData::Create(const ITextureDataProvider& DataProvider)
 	return true;
 }
 
-bool FTextureData::CreateFromDense(const FTextureDataCreateInfo& CreateInfo, const TArrayView64<uint8>& VoxelDataA, const TArrayView64<uint8>& VoxelDataB)
+bool FTextureDataBuilder::CreateFromDense(const FTextureDataCreateInfo& CreateInfo, const TArrayView64<uint8>& VoxelDataA, const TArrayView64<uint8>& VoxelDataB)
 {	
 	Header = FHeader(CreateInfo.VirtualVolumeAABBMin, CreateInfo.VirtualVolumeAABBMax, CreateInfo.AttributesFormats[0], CreateInfo.AttributesFormats[1], CreateInfo.FallbackValues[0], CreateInfo.FallbackValues[1]);
 	if (!Header.Validate(true /*bPrintToLog*/))
@@ -315,7 +351,7 @@ bool FTextureData::CreateFromDense(const FTextureDataCreateInfo& CreateInfo, con
 	return true;
 }
 
-void FTextureData::CreateDefault()
+void FTextureDataBuilder::CreateDefault()
 {
 	// Store a single 1x1x1 mip level with the page table pointing to a (zero-valued) null tile.
 	Header = FHeader(FIntVector3::ZeroValue, FIntVector3(1, 1, 1), PF_R8, PF_Unknown, FVector4f(), FVector4f());
@@ -327,7 +363,7 @@ void FTextureData::CreateDefault()
 	MipMaps[0].NumPhysicalTiles = 0;
 }
 
-uint32 FTextureData::ReadPageTable(const FIntVector3& PageTableCoord, int32 MipLevel) const
+uint32 FTextureDataBuilder::ReadPageTable(const FIntVector3& PageTableCoord, int32 MipLevel) const
 {
 	if (!MipMaps.IsValidIndex(MipLevel))
 	{
@@ -351,7 +387,7 @@ uint32 FTextureData::ReadPageTable(const FIntVector3& PageTableCoord, int32 MipL
 	return INDEX_NONE;
 }
 
-FVector4f FTextureData::ReadTileDataVoxel(int32 TileIndex, const FIntVector3& TileDataCoord, int32 MipLevel, int32 AttributesIdx) const
+FVector4f FTextureDataBuilder::ReadTileDataVoxel(int32 TileIndex, const FIntVector3& TileDataCoord, int32 MipLevel, int32 AttributesIdx) const
 {
 	check(AttributesIdx >= 0 && AttributesIdx <= 1);
 
@@ -377,7 +413,7 @@ FVector4f FTextureData::ReadTileDataVoxel(int32 TileIndex, const FIntVector3& Ti
 	return SVT::ReadVoxel(VoxelIndex, TileData, Format);
 }
 
-FVector4f FTextureData::Load(const FIntVector3& VolumeCoord, int32 MipLevel, int32 AttributesIdx, const FTextureDataAddressingInfo& AddressingInfo) const
+FVector4f FTextureDataBuilder::Load(const FIntVector3& VolumeCoord, int32 MipLevel, int32 AttributesIdx, const FTextureDataAddressingInfo& AddressingInfo) const
 {
 	// Out of bounds VolumeCoord or MipLevel is caught by ReadPageTable() and handled by returning INDEX_NONE
 	check(AttributesIdx >= 0 && AttributesIdx <= 1);
@@ -414,7 +450,7 @@ FVector4f FTextureData::Load(const FIntVector3& VolumeCoord, int32 MipLevel, int
 	return Sample;
 }
 
-void FTextureData::WriteTileDataVoxel(int32 TileIndex, const FIntVector3& TileDataCoord, int32 MipLevel, int32 AttributesIdx, const FVector4f& Value, int32 DstComponent)
+void FTextureDataBuilder::WriteTileDataVoxel(int32 TileIndex, const FIntVector3& TileDataCoord, int32 MipLevel, int32 AttributesIdx, const FVector4f& Value, int32 DstComponent)
 {
 	check(AttributesIdx >= 0 && AttributesIdx <= 1);
 	
@@ -436,7 +472,7 @@ void FTextureData::WriteTileDataVoxel(int32 TileIndex, const FIntVector3& TileDa
 	SVT::WriteVoxel(VoxelIndex, TileData, Format, Value, DstComponent);
 }
 
-bool FTextureData::GenerateMipMaps(const FTextureDataAddressingInfo& AddressingInfo, int32 NumMipLevels)
+bool FTextureDataBuilder::GenerateMipMaps(const FTextureDataAddressingInfo& AddressingInfo, int32 NumMipLevels)
 {
 	const int32 FormatSize[] = { GPixelFormats[Header.AttributesFormats[0]].BlockBytes, GPixelFormats[Header.AttributesFormats[1]].BlockBytes };
 
@@ -574,7 +610,7 @@ bool FTextureData::GenerateMipMaps(const FTextureDataAddressingInfo& AddressingI
 	return true;
 }
 
-bool FTextureData::GenerateBorderVoxels(const FTextureDataAddressingInfo& AddressingInfo, int32 MipLevel, const TArray<FIntVector3>& PageCoords)
+bool FTextureDataBuilder::GenerateBorderVoxels(const FTextureDataAddressingInfo& AddressingInfo, int32 MipLevel, const TArray<FIntVector3>& PageCoords)
 {
 	const FIntVector3 PageTableVolumeResolution = ShiftRightAndMax(Header.PageTableVolumeResolution, MipLevel, 1);
 
@@ -607,7 +643,7 @@ bool FTextureData::GenerateBorderVoxels(const FTextureDataAddressingInfo& Addres
 	return true;
 }
 
-bool FTextureData::BuildDerivedData(const FTextureDataAddressingInfo& AddressingInfo, int32 NumMipLevelsGlobal, bool bMoveMip0FromThis, FDerivedTextureData& OutDerivedData)
+bool FTextureDataBuilder::BuildDerivedData(const FTextureDataAddressingInfo& AddressingInfo, int32 NumMipLevelsGlobal, bool bMoveMip0FromThis, FDerivedTextureData& OutDerivedData)
 {
 	FTextureData MippedTextureData{};
 	MippedTextureData.Header = Header;
@@ -686,14 +722,14 @@ bool FTextureData::BuildDerivedData(const FTextureDataAddressingInfo& Addressing
 			}
 		}
 
-		if (!MippedTextureData.GenerateBorderVoxels(AddressingInfo, 0, PageCoords))
+		if (!FTextureDataBuilder(MippedTextureData).GenerateBorderVoxels(AddressingInfo, 0, PageCoords))
 		{
 			return false;
 		}
 	}
 
 	// Generate all remaining mips. Also generates border voxels.
-	if (!MippedTextureData.GenerateMipMaps(AddressingInfo))
+	if (!FTextureDataBuilder(MippedTextureData).GenerateMipMaps(AddressingInfo))
 	{
 		return false;
 	}
@@ -702,6 +738,28 @@ bool FTextureData::BuildDerivedData(const FTextureDataAddressingInfo& Addressing
 	OutDerivedData.Build(MippedTextureData);
 
 	return true;
+}
+
+} // namespace
+
+bool CreateTextureData(FTextureData& OutTextureData, const ITextureDataProvider& DataProvider)
+{
+	return FTextureDataBuilder(OutTextureData).Create(DataProvider);
+}
+
+bool CreateTextureDataFromDense(FTextureData& OutTextureData, const FTextureDataCreateInfo& CreateInfo, const TArrayView64<uint8>& VoxelDataA, const TArrayView64<uint8>& VoxelDataB)
+{
+	return FTextureDataBuilder(OutTextureData).CreateFromDense(CreateInfo, VoxelDataA, VoxelDataB);
+}
+
+void CreateDefaultTextureData(FTextureData& OutTextureData)
+{
+	FTextureDataBuilder(OutTextureData).CreateDefault();
+}
+
+bool BuildDerivedTextureData(FTextureData& TextureData, const FTextureDataAddressingInfo& AddressingInfo, int32 NumMipLevelsGlobal, bool bMoveMip0FromSource, FDerivedTextureData& OutDerivedData)
+{
+	return FTextureDataBuilder(TextureData).BuildDerivedData(AddressingInfo, NumMipLevelsGlobal, bMoveMip0FromSource, OutDerivedData);
 }
 
 void FDerivedTextureData::Reset()

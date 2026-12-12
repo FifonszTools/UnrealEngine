@@ -6,7 +6,7 @@
 #include "SparseVolumeTextureOpenVDBUtility.h"
 #include "SparseVolumeTextureOpenVDB.h"
 #include "SparseVolumeTexture/SparseVolumeTexture.h"
-#include "SparseVolumeTexture/SparseVolumeTextureData.h"
+#include "RenderCooker/SparseVolumeTextureBuild.h"
 #include "OpenVDBGridAdapter.h"
 #include "OpenVDBImportOptions.h"
 
@@ -489,7 +489,7 @@ bool ConvertOpenVDBToSparseVolumeTexture(TArray64<uint8>& SourceFile, const FOpe
 	{
 		return false;
 	}
-	if (!OutResult.Create(DataProvider))
+	if (!UE::SVT::CreateTextureData(OutResult, DataProvider))
 	{
 		return false;
 	}

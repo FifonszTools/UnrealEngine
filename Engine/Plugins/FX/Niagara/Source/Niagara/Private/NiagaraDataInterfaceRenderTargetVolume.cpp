@@ -34,9 +34,11 @@
 #include "RenderGraphUtils.h"
 
 #include "SparseVolumeTexture/SparseVolumeTexture.h"
-#include "SparseVolumeTexture/SparseVolumeTextureData.h"
 #include "SparseVolumeTexture/ISparseVolumeTextureStreamingManager.h"
 
+#if WITH_EDITOR
+#include "RenderCooker/SparseVolumeTextureBuild.h"
+#endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraDataInterfaceRenderTargetVolume)
 
@@ -688,7 +690,7 @@ bool UNiagaraDataInterfaceRenderTargetVolume::SimCacheWriteFrame(UObject* Storag
 				SVTCreateInfo.AttributesFormats[1] = PF_Unknown;
 
 				UE::SVT::FTextureData SparseTextureData{};
-				bool Success = SparseTextureData.CreateFromDense(SVTCreateInfo, TArrayView<uint8, int64>((uint8*)TextureData.GetData(), (int64)TextureData.Num() * sizeof(TextureData[0])), TArrayView<uint8>());
+				bool Success = UE::SVT::CreateTextureDataFromDense(SparseTextureData, SVTCreateInfo, TArrayView<uint8, int64>((uint8*)TextureData.GetData(), (int64)TextureData.Num() * sizeof(TextureData[0])), TArrayView<uint8>());
 				
 				if (!Success)
 				{

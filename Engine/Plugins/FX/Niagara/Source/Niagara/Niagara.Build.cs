@@ -66,6 +66,7 @@ public class Niagara : ModuleRules
                 new string[] {
                 "TargetPlatform",
 				"EditorFramework",
+				"RenderCooker",
                 "UnrealEd",
 				"SlateCore",
 				"Slate"
