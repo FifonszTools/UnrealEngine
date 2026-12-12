@@ -1467,7 +1467,7 @@ TMap<FName, FString> UDeviceProfileManager::GatherDeviceProfileCVars(const FGath
 			if (!bSingleSectionMode && ConfigSystem->GetString(*CurrentSectionName, TEXT("BaseProfileName"), NextBaseDeviceProfileName, GDeviceProfilesIni))
 			{
 				BaseDeviceProfileName = NextBaseDeviceProfileName;
-				UE_LOGF(LogDeviceProfileManager, Log, "Going up to parent DeviceProfile [%ls]", *BaseDeviceProfileName);
+				UE_LOGF(LogDeviceProfileManager, Verbose, "Going up to parent DeviceProfile [%ls]", *BaseDeviceProfileName);
 			}
 			else
 			{
