@@ -4,8 +4,10 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Materials/MaterialExpressionCustomOutput.h"
 #include "UObject/ObjectMacros.h"
+#if WITH_EDITOR
+#include "Materials/MaterialExpressionCustomOutput.h"
+#endif
 #include "MaterialExpressionAbsorptionMediumMaterialOutput.generated.h"
 
 #if WITH_EDITOR

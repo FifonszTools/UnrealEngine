@@ -29,9 +29,9 @@
 #if WITH_EDITOR
 #include "Materials/MaterialBuildData.h"
 #include "Materials/MaterialEditorOnlyData.h"
+#include "Materials/MaterialExpressionCustomOutput.h"
 #endif
 #include "Materials/MaterialExpressionAbsorptionMediumMaterialOutput.h"
-#include "Materials/MaterialExpressionCustomOutput.h"
 #include "Materials/MaterialExpressionFunctionInput.h"
 #include "Materials/MaterialExpressionFunctionOutput.h" 
 #include "Materials/MaterialExpressionMaterialFunctionCall.h"

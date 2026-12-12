@@ -4,7 +4,9 @@
 #pragma once
 
 #include "MaterialValueType.h"
+#if WITH_EDITOR
 #include "Materials/MaterialExpressionCustomOutput.h"
+#endif
 #include "MaterialExpressionVertexInterpolator.generated.h"
 
 #define UE_API ENGINE_API

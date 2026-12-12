@@ -4,8 +4,10 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Materials/MaterialExpressionCustomOutput.h"
 #include "MaterialValueType.h"
+#if WITH_EDITOR
+#include "Materials/MaterialExpressionCustomOutput.h"
+#endif
 #include "MaterialExpressionLandscapePhysicalMaterialOutput.generated.h"
 
 #define UE_API LANDSCAPE_API

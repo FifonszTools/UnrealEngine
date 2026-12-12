@@ -82,6 +82,7 @@
 #if WITH_EDITOR
 #include "Materials/MaterialAttributesAggregate.h"
 #include "Materials/MaterialExpressionComment.h"
+#include "Materials/MaterialExpressionCustomOutput.h"
 #include "Materials/MaterialExpressionUtils.h"
 #include "Materials/MaterialFunctionEditorOnlyData.h"
 #include "Shader/ShaderValueCodegen.h"
@@ -149,7 +150,6 @@
 #include "Materials/MaterialExpressionExternalCodeBase.h"
 #include "Materials/MaterialExpressionPrimitiveData.h"
 #include "Materials/MaterialExpressionCloudLayer.h"
-#include "Materials/MaterialExpressionCustomOutput.h"
 #include "Materials/MaterialExpressionEyeAdaptation.h"
 #include "Materials/MaterialExpressionEyeAdaptationInverse.h"
 #include "Materials/MaterialExpressionFeatureLevelSwitch.h"

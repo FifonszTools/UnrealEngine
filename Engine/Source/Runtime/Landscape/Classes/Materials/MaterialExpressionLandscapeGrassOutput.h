@@ -8,9 +8,9 @@
 #include "UObject/ObjectMacros.h"
 #include "LandscapeMaterialConstants.h"
 #include "MaterialValueType.h"
-#include "Materials/MaterialExpressionCustomOutput.h"
 #if WITH_EDITOR
 #include "MaterialExpressionIO.h"
+#include "Materials/MaterialExpressionCustomOutput.h"
 #endif
 #include "MaterialExpressionLandscapeGrassOutput.generated.h"
 

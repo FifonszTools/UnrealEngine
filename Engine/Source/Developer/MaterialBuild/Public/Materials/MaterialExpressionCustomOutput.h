@@ -8,13 +8,10 @@
 #include "UObject/ObjectMacros.h"
 #include "RHIDefinitions.h"
 #include "Shader/ShaderTypes.h"
-#if WITH_EDITOR
 #include "Materials/MaterialExpression.h"
-#endif
 #include "MaterialExpressionCustomOutput.generated.h"
 
-#if WITH_EDITOR
-UCLASS(abstract,collapsecategories, hidecategories = Object, MinimalAPI)
+UCLASS(abstract, collapsecategories, hidecategories = Object, MinimalAPI, ScriptPackage = Engine)
 class UMaterialExpressionCustomOutput : public UMaterialExpression
 {
 	GENERATED_BODY()
@@ -28,6 +25,7 @@ public:
 	virtual FString GetFunctionName() const PURE_VIRTUAL(UMaterialExpressionCustomOutput::GetFunctionName, return TEXT("GetCustomOutput"););
 	virtual FString GetDisplayName() const { return GetFunctionName(); }
 
+#if WITH_EDITOR
 	// Allow custom outputs to generate their own source code
 	virtual bool HasCustomSourceOutput() { return false; }
 	virtual bool AllowMultipleCustomOutputs() { return false; }
@@ -36,8 +34,8 @@ public:
 	virtual bool NeedsPreviousFrameEvaluation() { return false; }
 
 	virtual EShaderFrequency GetShaderFrequency(uint32 OutputIndex) { return SF_Pixel; }
-};
 #endif // WITH_EDITOR
+};
 
 
 

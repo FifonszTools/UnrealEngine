@@ -7,10 +7,10 @@
 #include "Misc/Guid.h"
 #include "UObject/ObjectMacros.h"
 #include "MaterialValueType.h"
-#include "MaterialExpressionCustomOutput.h"
 #include "MaterialCache/MaterialCacheVirtualTextureTag.h"
 #if WITH_EDITOR
 #include "MaterialExpressionIO.h"
+#include "Materials/MaterialExpressionCustomOutput.h"
 #endif
 #include "MaterialExpressionMaterialCache.generated.h"
 

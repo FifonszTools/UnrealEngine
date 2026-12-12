@@ -3,11 +3,11 @@
 
 #pragma once
 
-#include "Materials/MaterialExpressionCustomOutput.h"
 #include "MaterialValueType.h"
 
 #if WITH_EDITOR
 #include "MaterialExpressionIO.h"
+#include "Materials/MaterialExpressionCustomOutput.h"
 #endif
 #include "MaterialExpressionPhysicalMaterialOutput.generated.h"
 

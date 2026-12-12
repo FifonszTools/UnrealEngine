@@ -14,6 +14,7 @@
 #include "Materials/MaterialDefaultPaths.h"
 #include "Materials/MaterialEditorOnlyData.h"
 #include "Materials/MaterialExpressionComment.h"
+#include "Materials/MaterialExpressionCustomOutput.h"
 #include "Materials/MaterialFunction.h"
 #include "Materials/MaterialFunctionEditorOnlyData.h"
 #include "Materials/MaterialInstanceDynamic.h"
@@ -90,6 +91,17 @@ TEST_CASE("RenderCooker::MaterialCook::A material goes from graph to cooked pack
 		CHECK(EditorOnlyData->GetClass()->HasAnyClassFlags(CLASS_Optional));
 		CHECK(FindObject<UScriptStruct>(nullptr, TEXT("/Script/Engine.ParameterGroupData")) == FParameterGroupData::StaticStruct());
 		CHECK(UMaterialFunctionEditorOnlyData::StaticClass()->GetPathName() == TEXT("/Script/Engine.MaterialFunctionEditorOnlyData"));
+	}
+
+	SECTION("The custom output base is MaterialBuild's, at its Engine path")
+	{
+		// The translation reads a material's custom outputs through this base; Engine's output expressions derive from it.
+		UClass* CustomOutputClass = FindObject<UClass>(nullptr, TEXT("/Script/Engine.MaterialExpressionCustomOutput"));
+		REQUIRE(CustomOutputClass == UMaterialExpressionCustomOutput::StaticClass());
+		CHECK(CustomOutputClass->HasAllClassFlags(CLASS_Abstract | CLASS_Optional));
+		UMaterialExpressionCustomOutput* Default = GetMutableDefault<UMaterialExpressionCustomOutput>();
+		CHECK(Default->GetNumOutputs() == 1);
+		CHECK(Default->GetShaderFrequency(0) == SF_Pixel);
 	}
 
 	SECTION("A material function saves and loads as an empty graph")

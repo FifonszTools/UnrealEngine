@@ -3,8 +3,10 @@
 
 #pragma once
 
-#include "Materials/MaterialExpressionCustomOutput.h"
 #include "Templates/Function.h"
+#if WITH_EDITOR
+#include "Materials/MaterialExpressionCustomOutput.h"
+#endif
 #include "MaterialTranslationTestExpressions.generated.h"
 
 class FMaterialEmitter;

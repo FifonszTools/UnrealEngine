@@ -18,7 +18,6 @@
 #include "Materials/MaterialExpressionCollectionParameter.h"
 #include "Materials/MaterialExpressionConstant.h"
 #include "Materials/MaterialExpressionConstant3Vector.h"
-#include "Materials/MaterialExpressionCustomOutput.h"
 #include "Materials/MaterialExpressionDoubleVectorParameter.h"
 #include "Materials/MaterialExpressionFontSampleParameter.h"
 #include "Materials/MaterialExpressionMakeMaterialAttributes.h"
@@ -55,6 +54,7 @@
 
 #if WITH_EDITOR
 #include "Materials/MaterialEditorOnlyData.h"
+#include "Materials/MaterialExpressionCustomOutput.h"
 #endif
 
 // Defined in MaterialExpressions.cpp.
