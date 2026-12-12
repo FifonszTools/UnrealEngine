@@ -161,7 +161,7 @@ public:
 	
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
 	{
-		return true;
+		return ThreadGroupSizeX * ThreadGroupSizeY * ThreadGroupSizeZ <= FDataDrivenShaderPlatformInfo::GetMaxComputeWorkgroupInvocations(Parameters.Platform);
 	}
 
 	static inline void ModifyCompilationEnvironment(const FGlobalShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment)

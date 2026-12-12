@@ -41,7 +41,8 @@ namespace UE::WasmPage
 	struct FState
 	{
 		bool bReady = false;
-		bool bLevelLoaded = false;
+		// A standalone MainLoop has no world and never broadcasts PostLoadMapWithWorld.
+		bool bLevelLoaded = !WITH_ENGINE;
 		bool bFirstFrameSent = false;
 		int32 QuietFrames = 0;
 		uint64 PipelinesMadeAtDraw = 0;
@@ -82,12 +83,12 @@ namespace UE::WasmPage
 			bPipelinesQuiet = PipelineStateCache::NumActivePrecacheRequests() == 0 && MadeAtDraw == S.PipelinesMadeAtDraw;
 			S.PipelinesMadeAtDraw = MadeAtDraw;
 		}
-		return bPipelinesQuiet && S.Holds.IsEmpty() && GetNumAsyncPackages() == 0 && !IsAsyncLoading();
+		return bPipelinesQuiet && S.Holds.IsEmpty() && ((!WITH_ENGINE && GetLoaderType() == ELoaderType::NotInitialized) || (GetNumAsyncPackages() == 0 && !IsAsyncLoading()));
 	}
 
 	static void UpdateProgress(FState& S)
 	{
-		const int32 Pending = GetNumAsyncPackages();
+		const int32 Pending = !WITH_ENGINE && GetLoaderType() == ELoaderType::NotInitialized ? 0 : GetNumAsyncPackages();
 		S.MostAsyncPackages = FMath::Max(S.MostAsyncPackages, Pending);
 		if (S.MostAsyncPackages == 0)
 		{
@@ -108,6 +109,13 @@ namespace UE::WasmPage
 		{
 			return;
 		}
+#if !WITH_ENGINE
+		// Early registration can see frames before successful init, or during teardown.
+		if (!GIsRunning || IsEngineExitRequested())
+		{
+			return;
+		}
+#endif
 		UpdateProgress(S);
 		if (!S.bLevelLoaded)
 		{
@@ -125,7 +133,9 @@ namespace UE::WasmPage
 		}
 	}
 
-	static FDelayedAutoRegisterHelper GRegister(EDelayedRegisterRunPhase::ObjectSystemReady, []()
+	// Standalone launches can omit the UObject registration step. Bind before the first frame in either path.
+	static constexpr EDelayedRegisterRunPhase RegisterPhase = WITH_ENGINE ? EDelayedRegisterRunPhase::ObjectSystemReady : EDelayedRegisterRunPhase::IniSystemReady;
+	static FDelayedAutoRegisterHelper GRegister(RegisterPhase, []()
 	{
 		FCoreUObjectDelegates::PostLoadMapWithWorld.AddLambda([](UWorld*)
 		{
@@ -133,10 +143,12 @@ namespace UE::WasmPage
 		});
 		FCoreDelegates::OnEndFrame.AddStatic(&OnEndFrame);
 		// The page shows its end card; 3 is the contract's crash code
+#if WITH_ENGINE
 		FCoreDelegates::OnEnginePreExit.AddLambda([]()
 		{
 			DispatchEvent("ue-exit", "code", GIsCriticalError ? 3.0 : 0.0);
 		});
+#endif
 	});
 }
 

@@ -2,9 +2,10 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "WasmInputInterface.h"
-#include "WasmCursor.h"
 #include "HAL/OutputDevices.h"
 #include "HAL/PlatformTime.h"
+#include "Misc/CoreDelegates.h"
+#include "WasmCursor.h"
 
 DECLARE_LOG_CATEGORY_EXTERN(LogWasm, Log, All);
 DEFINE_LOG_CATEGORY(LogWasm);
@@ -47,6 +48,26 @@ static double CanvasPixelsPerCssPixel()
 }
 
 
+#if !WITH_ENGINE
+static long GamepadInterval = 0;
+
+static void StopBrowserInput(void*)
+{
+	emscripten_clear_interval(GamepadInterval);
+	emscripten_set_fullscreenchange_callback(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, nullptr, EM_FALSE, nullptr);
+	emscripten_set_keydown_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, nullptr, 0, nullptr);
+	emscripten_set_keyup_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, nullptr, 0, nullptr);
+	emscripten_set_keypress_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, nullptr, 0, nullptr);
+	emscripten_set_mousedown_callback("#canvas", nullptr, 0, nullptr);
+	emscripten_set_mouseup_callback("#canvas", nullptr, 0, nullptr);
+	emscripten_set_mousemove_callback("#canvas", nullptr, 0, nullptr);
+	emscripten_set_mouseenter_callback("#canvas", nullptr, 0, nullptr);
+	emscripten_set_wheel_callback("#canvas", nullptr, 0, nullptr);
+	emscripten_set_pointerlockchange_callback(EMSCRIPTEN_EVENT_TARGET_DOCUMENT, nullptr, true, nullptr);
+	emscripten_set_click_callback("#fullscreen_request", nullptr, 0, nullptr);
+}
+#endif
+
 void FWasmInputInterface::InitializeBrowserThread(void* This)
 {
 	emscripten_set_keydown_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, This, 0, KeyCallbackBrowserThread);
@@ -61,7 +82,11 @@ void FWasmInputInterface::InitializeBrowserThread(void* This)
 	emscripten_set_wheel_callback("#canvas", This, 0, WheelCallbackBrowserThread);
 
 	// Pads can only be polled; sampling here keeps the game thread from waiting on the browser thread each frame
+#if WITH_ENGINE
 	emscripten_set_interval(SampleGamepadsBrowserThread, 8.0, nullptr);
+#else
+	GamepadInterval = emscripten_set_interval(SampleGamepadsBrowserThread, 8.0, nullptr);
+#endif
 }
 
 
@@ -135,6 +160,20 @@ FWasmInputInterface::FWasmInputInterface( const TSharedRef< FGenericApplicationM
 	em_proxying_queue* SystemQueue = emscripten_proxy_get_system_queue();
 	pthread_t MainThreadId = emscripten_main_runtime_thread_id();
 
+#if !WITH_ENGINE
+	// Unregister on the owning thread before the application and its input handler go away.
+	FCoreDelegates::OnPreExit.AddLambda([SystemQueue, MainThreadId]()
+	{
+		if (pthread_equal(pthread_self(), MainThreadId))
+		{
+			StopBrowserInput(nullptr);
+		}
+		else
+		{
+			verify(emscripten_proxy_sync(SystemQueue, MainThreadId, StopBrowserInput, nullptr));
+		}
+	});
+#endif
 	if (!emscripten_proxy_async(SystemQueue, MainThreadId, InitializeBrowserThread, this))
 	{
 		UE_LOGF(LogWasmInput, Fatal, "emscripten_proxy_async failed");

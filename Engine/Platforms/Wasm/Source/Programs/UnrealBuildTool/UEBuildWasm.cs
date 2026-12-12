@@ -207,7 +207,7 @@ namespace UnrealBuildTool
 
 		public override void AddExtraModules(ReadOnlyTargetRules target, List<string> extraModuleNames)
 		{
-			if (target.Type != TargetType.Program)
+			if (target.Type != TargetType.Program && target.bCompileAgainstEngine)
 			{
 				extraModuleNames.Add("WasmPlatformFeatures");
 				extraModuleNames.Add("AudioMixerWebAudio");

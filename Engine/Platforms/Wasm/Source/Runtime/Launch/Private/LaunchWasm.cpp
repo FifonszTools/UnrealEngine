@@ -4,8 +4,6 @@
 // thread stays free for WebGPU, input and audio. The page bridge (WasmPage) tells the page when the game is ready.
 
 #include "CoreMinimal.h"
-#include "EngineAnalytics.h"
-#include "Interfaces/IAnalyticsProvider.h"
 #include "LaunchEngineLoop.h"
 
 THIRD_PARTY_INCLUDES_START
@@ -15,24 +13,65 @@ THIRD_PARTY_INCLUDES_END
 
 #include <locale.h>
 
+#if WITH_ENGINE
+#include "EngineAnalytics.h"
+#include "Interfaces/IAnalyticsProvider.h"
+#else
+#include "LaunchLoop.h"
+#endif
+
 DEFINE_LOG_CATEGORY_STATIC(LogWasmLaunch, Log, All);
+
+extern int32 EngineInit();
+extern void EngineTick();
+extern void EngineExit();
 
 FEngineLoop GEngineLoop;
 static TCHAR GCmdLine[2048];
 
+#if !WITH_ENGINE
+// Standalone MainLoop owns the result. Notify the page only after native teardown.
+static void FinishStandalone(int32 ExitCode)
+{
+	EngineExit();
+	FEngineLoop::AppExit();
+	if (GIsCriticalError && ExitCode == 0)
+	{
+		ExitCode = 3;
+	}
+	MAIN_THREAD_ASYNC_EM_ASM({
+		window.dispatchEvent(new CustomEvent('ue-exit', { detail: { code: $0 } }));
+	}, ExitCode);
+}
+#endif
+
 static void WasmTick()
 {
 	FTaskTagScope Scope(ETaskTag::EGameThread);
-	GEngineLoop.Tick();
+#if WITH_ENGINE
+	EngineTick();
+#else
+	if (!IsEngineExitRequested() && !GLaunchLoop.GetContext().IsExitRequested())
+	{
+		EngineTick();
+	}
+	if (IsEngineExitRequested() || GLaunchLoop.GetContext().IsExitRequested())
+	{
+		emscripten_cancel_main_loop();
+		FinishStandalone(GLaunchLoop.GetContext().GetExitCode());
+	}
+#endif
 }
 
 static const char* OnBeforeUnload(int EventType, const void* Reserved, void* UserData)
 {
+#if WITH_ENGINE
 	// A closing tab does not run the engine's exit, so the analytics session ends here
 	if (FEngineAnalytics::IsAvailable())
 	{
 		FEngineAnalytics::GetProvider().EndSession();
 	}
+#endif
 	return "";   // no confirmation dialog
 }
 
@@ -43,8 +82,21 @@ static void WasmInit()
 
 	const double StartTime = FPlatformTime::Seconds();
 	// The RHI's device comes up inside PreInit: WebRHI waits on this pthread for the browser's adapter and device
+#if WITH_ENGINE
 	GEngineLoop.PreInit(0, nullptr, GCmdLine);
-	GEngineLoop.Init();
+	EngineInit();
+#else
+	int32 Result = GEngineLoop.PreInit(0, nullptr, GCmdLine);
+	if (Result == 0 && !IsEngineExitRequested() && !GLaunchLoop.GetContext().IsExitRequested())
+	{
+		Result = EngineInit();
+	}
+	if (Result || !GIsRunning || IsEngineExitRequested() || GLaunchLoop.GetContext().IsExitRequested())
+	{
+		FinishStandalone(Result ? Result : GLaunchLoop.GetContext().GetExitCode());
+		return;
+	}
+#endif
 	emscripten_set_beforeunload_callback(nullptr, &OnBeforeUnload);
 	UE_LOGF(LogWasmLaunch, Display, "Engine init took %.2f s", FPlatformTime::Seconds() - StartTime);
 
