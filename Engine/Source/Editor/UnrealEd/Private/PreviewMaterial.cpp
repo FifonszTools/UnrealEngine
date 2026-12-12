@@ -28,6 +28,7 @@
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInstanceConstantBuildData.h"
 #include "Materials/MaterialInstanceEngineData.h"
+#include "Materials/MaterialInterfaceEditorOnlyData.h"
 #include "Materials/MaterialFunctionInstance.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
 #include "Materials/MaterialExpressionVectorParameter.h"
@@ -1081,10 +1082,10 @@ void UMaterialEditorInstanceConstant::ApplySourceFunctionChanges()
 		if (HasEditedFunctionStaticParameters())
 		{
 			SourceFunction->StaticSwitchParameterValues = SourceInstance->GetStaticParameters().StaticSwitchParameters;
-			SourceFunction->StaticComponentMaskParameterValues = SourceInstance->GetEditorOnlyStaticParameters().StaticComponentMaskParameters;
+			SourceFunction->StaticComponentMaskParameterValues = SourceInstance->GetPartial<FMaterialInstanceEditorOnlyFunctions>().GetEditorOnlyStaticParameters().StaticComponentMaskParameters;
 		}
 		SyncedFunctionStaticSwitchParameters = SourceInstance->GetStaticParameters().StaticSwitchParameters;
-		SyncedFunctionStaticComponentMaskParameters = SourceInstance->GetEditorOnlyStaticParameters().StaticComponentMaskParameters;
+		SyncedFunctionStaticComponentMaskParameters = SourceInstance->GetPartial<FMaterialInstanceEditorOnlyFunctions>().GetEditorOnlyStaticParameters().StaticComponentMaskParameters;
 
 		// Also reached from undo and redo. UpdateMaterialFunction below recompiles the dependents, which bFinal changes.
 		const bool bFinalChanged = static_cast<bool>(SourceFunction->bFinal) != static_cast<bool>(bFinal);
@@ -1169,7 +1170,7 @@ void UMaterialEditorInstanceConstant::SetSourceFunction(UMaterialFunctionInstanc
 	if (SourceFunction && SourceInstance)
 	{
 		SyncedFunctionStaticSwitchParameters = SourceInstance->GetStaticParameters().StaticSwitchParameters;
-		SyncedFunctionStaticComponentMaskParameters = SourceInstance->GetEditorOnlyStaticParameters().StaticComponentMaskParameters;
+		SyncedFunctionStaticComponentMaskParameters = SourceInstance->GetPartial<FMaterialInstanceEditorOnlyFunctions>().GetEditorOnlyStaticParameters().StaticComponentMaskParameters;
 	}
 }
 
@@ -1177,7 +1178,7 @@ bool UMaterialEditorInstanceConstant::HasEditedFunctionStaticParameters() const
 {
 	return bIsFunctionPreviewMaterial && SourceInstance
 		&& (SourceInstance->GetStaticParameters().StaticSwitchParameters != SyncedFunctionStaticSwitchParameters
-			|| SourceInstance->GetEditorOnlyStaticParameters().StaticComponentMaskParameters != SyncedFunctionStaticComponentMaskParameters);
+			|| SourceInstance->GetPartial<FMaterialInstanceEditorOnlyFunctions>().GetEditorOnlyStaticParameters().StaticComponentMaskParameters != SyncedFunctionStaticComponentMaskParameters);
 }
 
 void UMaterialEditorInstanceConstant::UpdateSourceInstanceParent()

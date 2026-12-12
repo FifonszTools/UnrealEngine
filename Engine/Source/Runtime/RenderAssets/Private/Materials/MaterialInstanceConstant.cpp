@@ -8,14 +8,11 @@
 #include "Materials/MaterialInstanceConstant.h"
 #include "MaterialCachedData.h"
 #include "Materials/IMaterialBuildHost.h"
+#include "Materials/IMaterialEditorOnlyDataHost.h"
 #include "Materials/IMaterialHost.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceSupport.h"
 #include "UObject/AssetRegistryTagsContext.h"
-
-#if WITH_EDITORONLY_DATA
-#include "Materials/MaterialInterfaceEditorOnlyData.h"
-#endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialInstanceConstant)
 
@@ -151,7 +148,7 @@ void UMaterialInstanceConstant::UpdateCachedData()
 		CachedExpressionData = MoveTemp(LocalCachedExpressionData);
 		if (CachedExpressionData)
 		{
-			EditorOnlyData->CachedExpressionData = CachedExpressionData->EditorOnlyData;
+			UE::Materials::GetMaterialEditorOnlyDataHost().SetCachedExpressionData(*this, CachedExpressionData->EditorOnlyData);
 		}
 
 #if WITH_EDITOR

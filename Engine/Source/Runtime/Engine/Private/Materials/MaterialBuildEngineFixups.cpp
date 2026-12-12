@@ -40,7 +40,6 @@
 #include "Materials/MaterialInstanceEngineData.h"
 #include "Materials/MaterialInstanceUpdateParameterSet.h"
 #include "Materials/MaterialInterfaceBuildData.h"
-#include "Materials/MaterialInterfaceEditorOnlyData.h"
 #include "Materials/MaterialInterfaceEngineData.h"
 #include "RenderUtils.h"
 #include "UObject/FortniteMainBranchObjectVersion.h"
@@ -55,6 +54,7 @@
 #include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
 #include "Materials/MaterialExpressionVectorParameter.h"
+#include "Materials/MaterialInterfaceEditorOnlyData.h"
 #endif
 
 // Defined in MaterialExpressions.cpp.

@@ -397,18 +397,12 @@ class UMaterialInterface : public UObject, public IInterface_AssetUserData, publ
 	GENERATED_UCLASS_BODY()
 
 #if WITH_EDITORONLY_DATA
-protected:
 	friend class UMaterialInterfaceEditorOnlyData;
 
-	UPROPERTY(VisibleAnywhere, Instanced, Category = Material, meta = (AllowEditInlineCustomization, ShowInnerProperties))
-	TObjectPtr<UMaterialInterfaceEditorOnlyData> EditorOnlyData;
-
-	UE_API virtual const UClass* GetEditorOnlyDataClass() const;
-
 public:
-	UMaterialInterfaceEditorOnlyData* GetEditorOnlyData() { return EditorOnlyData; }
-	const UMaterialInterfaceEditorOnlyData* GetEditorOnlyData() const { return EditorOnlyData; }
-	bool IsEditorOnlyDataValid() const { return EditorOnlyData != nullptr; }
+	// The editor-only data object, which MaterialBuild's FMaterialInterfaceEditorOnly partial holds. Null without MaterialBuild.
+	UE_API UMaterialInterfaceEditorOnlyData* GetEditorOnlyData();
+	UE_API const UMaterialInterfaceEditorOnlyData* GetEditorOnlyData() const;
 #endif // WITH_EDITORONLY_DATA
 
 public:
@@ -621,7 +615,6 @@ public:
 	UE_API virtual void BeginDestroy() override;
 	UE_API virtual void FinishDestroy() override;
 	UE_API virtual bool IsReadyForFinishDestroy() override;
-	UE_API virtual void PostInitProperties() override;
 	UE_API virtual void Serialize(FArchive& Ar) override;
 	UE_API virtual void PostLoad() override;
 #if WITH_EDITORONLY_DATA

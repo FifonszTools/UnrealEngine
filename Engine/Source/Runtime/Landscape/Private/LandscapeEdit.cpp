@@ -96,6 +96,7 @@ LandscapeEdit.cpp: Landscape editing
 #include "LandscapeUtilsPrivate.h"
 #include "LandscapeSplineActor.h"
 #include "Materials/MaterialExpressionLandscapeGrassOutput.h"
+#include "Materials/MaterialInterfaceEditorOnlyData.h"
 #include "ShaderPlatformCachedIniValue.h"
 #include "DataDrivenShaderPlatformInfo.h"
 #include "Misc/TransactionObjectEvent.h"
@@ -517,7 +518,7 @@ bool ULandscapeComponent::ValidateCombinationMaterial(UMaterialInstanceConstant*
 		return false;
 	}
 
-	const TArray<FStaticTerrainLayerWeightParameter>& TerrainLayerWeightParameters = InCombinationMaterial->GetEditorOnlyStaticParameters().TerrainLayerWeightParameters;
+	const TArray<FStaticTerrainLayerWeightParameter>& TerrainLayerWeightParameters = InCombinationMaterial->GetPartial<FMaterialInstanceEditorOnlyFunctions>().GetEditorOnlyStaticParameters().TerrainLayerWeightParameters;
 	const TArray<FWeightmapLayerAllocationInfo>& ComponentWeightmapAllocations = GetWeightmapLayerAllocations();
 
 	if (TerrainLayerWeightParameters.Num() != ComponentWeightmapAllocations.Num())

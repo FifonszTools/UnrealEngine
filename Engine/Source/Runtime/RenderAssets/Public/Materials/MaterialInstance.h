@@ -355,8 +355,6 @@ class UMaterialInstance : public UMaterialInterface
 	GENERATED_UCLASS_BODY()
 
 #if WITH_EDITORONLY_DATA
-	UE_API virtual const UClass* GetEditorOnlyDataClass() const override;
-
 	UE_API UMaterialInstanceEditorOnlyData* GetEditorOnlyData();
 	UE_API const UMaterialInstanceEditorOnlyData* GetEditorOnlyData() const;
 #endif // WITH_EDITORONLY_DATA
@@ -379,10 +377,6 @@ class UMaterialInstance : public UMaterialInterface
 	/** Final instances only let their descendants change values that do not create static permutations. */
 	UPROPERTY(EditAnywhere, Category=Material)
 	bool bFinal = false;
-
-#if WITH_EDITORONLY_DATA
-	UE_API const FStaticParameterSetEditorOnlyData& GetEditorOnlyStaticParameters() const;
-#endif // WITH_EDITORONLY_DATA
 
 	/**
 	 * Gets static parameter set for this material.

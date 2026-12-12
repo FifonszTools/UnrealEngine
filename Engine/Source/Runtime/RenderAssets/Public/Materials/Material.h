@@ -150,8 +150,6 @@ class UMaterial : public UMaterialInterface
 	GENERATED_UCLASS_BODY()
 
 #if WITH_EDITORONLY_DATA
-	UE_API virtual const UClass* GetEditorOnlyDataClass() const override;
-
 	UE_API UMaterialEditorOnlyData* GetEditorOnlyData();
 	UE_API const UMaterialEditorOnlyData* GetEditorOnlyData() const;
 #endif

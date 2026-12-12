@@ -21,7 +21,6 @@
 #include "Materials/MaterialInstance.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInstanceSupport.h"
-#include "Materials/MaterialInterfaceEditorOnlyData.h"
 #include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialRenderProxy.h"
 #include "Materials/MaterialSharedInternal.h"
@@ -66,19 +65,14 @@
 #include UE_INLINE_GENERATED_CPP_BY_NAME(Material)
 
 #if WITH_EDITORONLY_DATA
-const UClass* UMaterial::GetEditorOnlyDataClass() const
-{
-	return UE::Materials::GetMaterialEditorOnlyDataHost().GetMaterialEditorOnlyDataClass();
-}
-
 UMaterialEditorOnlyData* UMaterial::GetEditorOnlyData()
 {
-	return UE::Materials::GetMaterialEditorOnlyDataHost().CastToMaterialEditorOnlyData(Super::GetEditorOnlyData());
+	return UE::Materials::GetMaterialEditorOnlyDataHost().GetMaterialEditorOnlyData(*this);
 }
 
 const UMaterialEditorOnlyData* UMaterial::GetEditorOnlyData() const
 {
-	return UE::Materials::GetMaterialEditorOnlyDataHost().CastToMaterialEditorOnlyData(const_cast<UMaterialInterfaceEditorOnlyData*>(Super::GetEditorOnlyData()));
+	return UE::Materials::GetMaterialEditorOnlyDataHost().GetMaterialEditorOnlyData(*this);
 }
 #endif // WITH_EDITORONLY_DATA
 
@@ -2750,7 +2744,10 @@ void UMaterial::UpdateShaderMapDerivedData()
 void UMaterial::DeclareConstructClasses(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass)
 {
 	Super::DeclareConstructClasses(OutConstructClasses, SpecificSubclass);
-	UE::Materials::GetMaterialEditorOnlyDataHost().DeclareMaterialConstructClasses(OutConstructClasses, SpecificSubclass);
+	if (const UClass* EditorOnlyDataClass = UE::Materials::GetMaterialEditorOnlyDataHost().GetEditorOnlyDataClass(*GetDefault<UMaterial>()))
+	{
+		OutConstructClasses.Add(FTopLevelAssetPath(EditorOnlyDataClass));
+	}
 }
 #endif
 
@@ -2929,8 +2926,7 @@ bool UMaterial::CanEditChange(const FProperty* InProperty) const
 
 bool UMaterial::Modify(bool bAlwaysMarkDirty)
 {
-	UMaterialInterfaceEditorOnlyData* EditorOnly = Super::GetEditorOnlyData();
-	if (EditorOnly)
+	if (UObject* EditorOnly = UE::Materials::GetMaterialEditorOnlyDataHost().GetEditorOnlyDataObject(*this))
 	{
 		EditorOnly->Modify(bAlwaysMarkDirty);
 	}

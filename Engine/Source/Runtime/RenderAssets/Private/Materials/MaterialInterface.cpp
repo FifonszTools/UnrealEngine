@@ -20,9 +20,9 @@
 #include "MaterialShaderQualitySettings.h"
 #include "MaterialShared.h"
 #include "Materials/IMaterialBuildHost.h"
+#include "Materials/IMaterialEditorOnlyDataHost.h"
 #include "Materials/IMaterialHost.h"
 #include "Materials/Material.h"
-#include "Materials/MaterialInterfaceEditorOnlyData.h"
 #include "Materials/MaterialRenderProxy.h"
 #include "Materials/MaterialSharedInternal.h"
 #include "Materials/MaterialTexturesSamplingCacheRefresh.h"
@@ -37,7 +37,6 @@
 #include "UObject/ArchiveCookContext.h"
 #include "UObject/AssetRegistryTagsContext.h"
 #include "UObject/ICookInfo.h"
-#include "UObject/ObjectEditorOptionalSupport.h"
 #include "UObject/ObjectKey.h"
 #include "UObject/ObjectSaveContext.h"
 #include "UObject/ObjectSaveOverride.h"
@@ -180,7 +179,7 @@ static EMaterialGetParameterValueFlags MakeParameterValueFlags(bool bOveriddenOn
 // Any other object already using that name is first renamed and moved to the transient package, and marked as garbage unless it is rooted.
 static bool SafeRenameEditorOnlyData(UMaterialInterface* MaterialInterface, const FString& EditorOnlyDataName, bool bLogMessageIfRenamed)
 {
-	UObject* EditorOnlyCurrent = MaterialInterface->GetEditorOnlyData();
+	UObject* EditorOnlyCurrent = UE::Materials::GetMaterialEditorOnlyDataHost().GetEditorOnlyDataObject(*MaterialInterface);
 	UObject* EditorOnlyWithIncorrectName = StaticFindObject(/*Class=*/ nullptr, MaterialInterface, *EditorOnlyDataName, EFindObjectFlags::ExactClass);
 	if (EditorOnlyWithIncorrectName && EditorOnlyWithIncorrectName != EditorOnlyCurrent)
 	{
@@ -190,7 +189,7 @@ static bool SafeRenameEditorOnlyData(UMaterialInterface* MaterialInterface, cons
 			UE_LOGF(LogMaterial, Display, "MaterialInterface '%ls' editor only data ('%ls') was rooted, "
 					"so it was renamed and moved to the transient package without being marked as garbage.", *MaterialInterface->GetName(), *EditorOnlyWithIncorrectName->GetName());
 		}
-		FName UniqueDummyName = MakeUniqueObjectName(GetTransientPackage(), UMaterialInterfaceEditorOnlyData::StaticClass());
+		FName UniqueDummyName = MakeUniqueObjectName(GetTransientPackage(), EditorOnlyWithIncorrectName->GetClass());
 		EditorOnlyWithIncorrectName->Rename(*UniqueDummyName.ToString(), GetTransientPackage(), REN_NonTransactional | REN_DontCreateRedirectors | REN_AllowPackageLinkerMismatch);
 		if (!bIsRooted)
 		{
@@ -218,18 +217,6 @@ static bool SafeRenameEditorOnlyData(UMaterialInterface* MaterialInterface, cons
 #endif
 
 //////////////////////////////////////////////////////////////////////////
-
-#if WITH_EDITORONLY_DATA
-
-namespace UE::MaterialInterface
-{
-	FString GetEditorOnlyDataName(const TCHAR* InMaterialName)
-	{
-		return FString::Printf(TEXT("%sEditorOnlyData"), InMaterialName);
-	}
-}
-
-#endif // WITH_EDITORONLY_DATA
 
 UMaterialInterface::UMaterialInterface() = default;
 
@@ -294,7 +281,7 @@ void UMaterialInterface::Serialize(FArchive& Ar)
 			CachedExpressionData.Reset(new FMaterialCachedExpressionData());
 			bLoadedCachedExpressionData = true;
 #if WITH_EDITORONLY_DATA
-			EditorOnlyData->CachedExpressionData = CachedExpressionData->EditorOnlyData;
+			UE::Materials::GetMaterialEditorOnlyDataHost().SetCachedExpressionData(*this, CachedExpressionData->EditorOnlyData);
 #endif
 		}
 		else
@@ -339,7 +326,10 @@ void UMaterialInterface::PostLoad()
 void UMaterialInterface::DeclareConstructClasses(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass)
 {
 	Super::DeclareConstructClasses(OutConstructClasses, SpecificSubclass);
-	OutConstructClasses.Add(FTopLevelAssetPath(UMaterialInterfaceEditorOnlyData::StaticClass()));
+	if (const UClass* EditorOnlyDataClass = UE::Materials::GetMaterialEditorOnlyDataHost().GetEditorOnlyDataClass(*GetDefault<UMaterialInterface>()))
+	{
+		OutConstructClasses.Add(FTopLevelAssetPath(EditorOnlyDataClass));
+	}
 }
 #endif
 
@@ -1029,17 +1019,6 @@ void FMaterialCachedTexturesSamplingInfo::AddReferencedObjects(FReferenceCollect
 	}
 }
 
-void UMaterialInterface::PostInitProperties()
-{
-#if WITH_EDITORONLY_DATA
-	// use the non-templated CreateEditorOnlyData because we need to use the virtual to get the class of the EOData
-	// additionally, pass in an overridden name because we have existing EOData in the wild that must load correctly
-	UObject* EOData = UE::EditorOptional::CreateEditorOptionalObject(this, GetEditorOnlyDataClass(), *UE::MaterialInterface::GetEditorOnlyDataName(*GetName()));
-	EditorOnlyData = CastChecked<UMaterialInterfaceEditorOnlyData>(EOData);
-#endif
-	Super::PostInitProperties();
-}
-
 void UMaterialInterface::PostDuplicate(bool bDuplicateForPIE)
 {
 	Super::PostDuplicate(bDuplicateForPIE);
@@ -1049,7 +1028,7 @@ void UMaterialInterface::PostDuplicate(bool bDuplicateForPIE)
 #if WITH_EDITORONLY_DATA
 	// If this MI references its editor only data, make sure it has the correct name, or the editor
 	// won't run properly when running on cooked data.
-	FString EditorOnlyDataName = UE::MaterialInterface::GetEditorOnlyDataName(*GetName());
+	FString EditorOnlyDataName = UE::Materials::GetEditorOnlyDataName(*GetName());
 	SafeRenameEditorOnlyData(this, EditorOnlyDataName, false);
 #endif // WITH_EDITORONLY_DATA
 }
@@ -2132,7 +2111,7 @@ void UMaterialInterface::PreSave(FObjectPreSaveContext ObjectSaveContext)
 
 #if WITH_EDITORONLY_DATA
 	// Make sure the EditorOnlyData is named correctly. Some MI assets have a differently named editor only data that can cause problems in the editor running on cooked data.
-	FString EditorOnlyDataName = UE::MaterialInterface::GetEditorOnlyDataName(*GetName());
+	FString EditorOnlyDataName = UE::Materials::GetEditorOnlyDataName(*GetName());
 	if (!ObjectSaveContext.IsProceduralSave())
 	{
 		SafeRenameEditorOnlyData(this, EditorOnlyDataName, true);
@@ -2356,11 +2335,14 @@ FInt32Range UMaterialInterface::BuildShaderPlatformRange(TOptional<EShaderPlatfo
 }
 
 #if WITH_EDITORONLY_DATA
-
-
-const UClass* UMaterialInterface::GetEditorOnlyDataClass() const
+UMaterialInterfaceEditorOnlyData* UMaterialInterface::GetEditorOnlyData()
 {
-	return UMaterialInterfaceEditorOnlyData::StaticClass();
+	return UE::Materials::GetMaterialEditorOnlyDataHost().GetMaterialInterfaceEditorOnlyData(*this);
+}
+
+const UMaterialInterfaceEditorOnlyData* UMaterialInterface::GetEditorOnlyData() const
+{
+	return UE::Materials::GetMaterialEditorOnlyDataHost().GetMaterialInterfaceEditorOnlyData(*this);
 }
 
 #endif // WITH_EDITORONLY_DATA
@@ -2370,9 +2352,9 @@ bool UMaterialInterface::Rename(const TCHAR* NewName, UObject* NewOuter, ERename
 	bool bRenamed = Super::Rename(NewName, NewOuter, Flags);
 #if WITH_EDITORONLY_DATA
 	// if we have EditorOnlyData, also rename it if we are changing the material's name
-	if (bRenamed && NewName && EditorOnlyData)
+	if (bRenamed && NewName && UE::Materials::GetMaterialEditorOnlyDataHost().GetEditorOnlyDataObject(*this) != nullptr)
 	{
-		FString EditorOnlyDataName = UE::MaterialInterface::GetEditorOnlyDataName(NewName);
+		FString EditorOnlyDataName = UE::Materials::GetEditorOnlyDataName(NewName);
 		bRenamed = SafeRenameEditorOnlyData(this, EditorOnlyDataName, false);
 	}
 #endif

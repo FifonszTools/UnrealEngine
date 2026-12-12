@@ -30,19 +30,14 @@ UMaterialFunction::UMaterialFunction(const FObjectInitializer& ObjectInitializer
 }
 
 #if WITH_EDITORONLY_DATA
-const UClass* UMaterialFunction::GetEditorOnlyDataClass() const
-{
-	return UE::Materials::GetMaterialEditorOnlyDataHost().GetMaterialFunctionEditorOnlyDataClass();
-}
-
 UMaterialFunctionEditorOnlyData* UMaterialFunction::GetEditorOnlyData()
 {
-	return UE::Materials::GetMaterialEditorOnlyDataHost().CastToMaterialFunctionEditorOnlyData(Super::GetEditorOnlyData());
+	return UE::Materials::GetMaterialEditorOnlyDataHost().GetMaterialFunctionEditorOnlyData(*this);
 }
 
 const UMaterialFunctionEditorOnlyData* UMaterialFunction::GetEditorOnlyData() const
 {
-	return UE::Materials::GetMaterialEditorOnlyDataHost().CastToMaterialFunctionEditorOnlyData(const_cast<UMaterialFunctionInterfaceEditorOnlyData*>(Super::GetEditorOnlyData()));
+	return UE::Materials::GetMaterialEditorOnlyDataHost().GetMaterialFunctionEditorOnlyData(*this);
 }
 #endif // WITH_EDITORONLY_DATA
 
@@ -150,7 +145,10 @@ void UMaterialFunction::PostLoad()
 void UMaterialFunction::DeclareConstructClasses(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass)
 {
 	Super::DeclareConstructClasses(OutConstructClasses, SpecificSubclass);
-	OutConstructClasses.Add(FTopLevelAssetPath(UE::Materials::GetMaterialEditorOnlyDataHost().GetMaterialFunctionEditorOnlyDataClass()));
+	if (const UClass* EditorOnlyDataClass = UE::Materials::GetMaterialEditorOnlyDataHost().GetEditorOnlyDataClass(*GetDefault<UMaterialFunction>()))
+	{
+		OutConstructClasses.Add(FTopLevelAssetPath(EditorOnlyDataClass));
+	}
 }
 
 TConstArrayView<TObjectPtr<UMaterialExpression>> UMaterialFunction::GetExpressions() const

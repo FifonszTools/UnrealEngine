@@ -48,6 +48,7 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInterfaceBuildData.h"
+#include "Materials/MaterialInterfaceEditorOnlyData.h"
 #include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialParameterCollectionInstance.h"
 #include "StaticParameterSet.h"
@@ -7442,7 +7443,7 @@ void FMaterialEditor::CreateDerivedMaterialInstancesPreviews()
 
 				// Provide a special name for landscape MIC's to improve UX, so user will be able to tell which combination is not compiling.
 				FString BaseMaterialName = Instance->Parent ? Instance->Parent->GetName() : Instance->GetName();
-				FString LayerNames = FString::JoinBy(LandscapeMaterial->GetEditorOnlyStaticParameters().TerrainLayerWeightParameters,
+				FString LayerNames = FString::JoinBy(LandscapeMaterial->GetPartial<FMaterialInstanceEditorOnlyFunctions>().GetEditorOnlyStaticParameters().TerrainLayerWeightParameters,
 					TEXT(","),
 					[](const FStaticTerrainLayerWeightParameter& x) -> FString { return x.LayerName.ToString(); });
 

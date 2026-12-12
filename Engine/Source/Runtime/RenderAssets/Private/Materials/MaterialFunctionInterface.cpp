@@ -6,57 +6,22 @@
 #include "HAL/IConsoleManager.h"
 #include "MaterialShared.h"
 #include "Materials/IMaterialBuildHost.h"
+#include "Materials/IMaterialEditorOnlyDataHost.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialCookDeterminism.h"
 #include "Materials/MaterialInterface.h"
 #include "Serialization/ObjectReader.h"
 #include "Serialization/ObjectWriter.h"
 #include "UObject/AssetRegistryTagsContext.h"
-#include "UObject/ObjectEditorOptionalSupport.h"
 #include "UObject/Package.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialFunctionInterface)
 
 ///////////////////////////////////////////////////////////////////////////////
-// UMaterialFunctionInterfaceEditorOnlyData
-///////////////////////////////////////////////////////////////////////////////
-void UMaterialFunctionInterfaceEditorOnlyData::Serialize(FArchive& Ar)
-{
-	Super::Serialize(Ar);
-
-#if WITH_EDITORONLY_DATA
-	if (!IsTemplate())
-	{
-		// If our owner material function isn't pointing to this EditorOnlyData it means this object's name
-		// doesn't match the default created object name and we need to fix our pointer into the material function interface
-		UMaterialFunctionInterface* MFInterface = CastChecked<UMaterialFunctionInterface>(GetOuter());
-		if (MFInterface->EditorOnlyData != this)
-		{
-			MFInterface->EditorOnlyData = this;
-		}
-	}
-#endif
-}
-
-///////////////////////////////////////////////////////////////////////////////
 // UMaterialFunctionInterface
 ///////////////////////////////////////////////////////////////////////////////
-namespace MaterialFunctionInterface
-{
-	FString GetEditorOnlyDataName(const TCHAR* InMaterialName)
-	{
-		return FString::Printf(TEXT("%sEditorOnlyData"), InMaterialName);
-	}
-}
-
 void UMaterialFunctionInterface::PostInitProperties()
 {
-#if WITH_EDITORONLY_DATA
-	// use the non-templated CreateEditorOnlyData because we need to use the virtual to get the class of the EOData
-	// additionally, pass in an overridden name because we have existing EOData in the wild that must load correctly
-	UObject* EOData = UE::EditorOptional::CreateEditorOptionalObject(this, GetEditorOnlyDataClass(), *MaterialFunctionInterface::GetEditorOnlyDataName(*GetName()));
-	EditorOnlyData = CastChecked<UMaterialFunctionInterfaceEditorOnlyData>(EOData);
-#endif
 	Super::PostInitProperties();
 
 	// Initialize StateId to something unique, in case this is a new function
@@ -84,13 +49,14 @@ void UMaterialFunctionInterface::PostLoad()
 	Super::PostLoad();
 
 #if WITH_EDITORONLY_DATA
+	UObject* EditorOnlyData = UE::Materials::GetMaterialEditorOnlyDataHost().GetEditorOnlyDataObject(*this);
 	if (EditorOnlyData && !GetPackage()->HasAnyPackageFlags(PKG_Cooked))
 	{
 		// Test for badly named EditorOnlyData objects
-		const FString EditorOnlyDataName = MaterialFunctionInterface::GetEditorOnlyDataName(*GetName());
+		const FString EditorOnlyDataName = UE::Materials::GetEditorOnlyDataName(*GetName());
 		if (EditorOnlyData->GetName() != EditorOnlyDataName)
 		{
-			UMaterialFunctionInterfaceEditorOnlyData* CorrectEditorOnlyDataObj = Cast<UMaterialFunctionInterfaceEditorOnlyData>(StaticFindObject(EditorOnlyData->GetClass(), EditorOnlyData->GetOuter(), *EditorOnlyDataName, EFindObjectFlags::ExactClass));
+			UObject* CorrectEditorOnlyDataObj = StaticFindObject(EditorOnlyData->GetClass(), EditorOnlyData->GetOuter(), *EditorOnlyDataName, EFindObjectFlags::ExactClass);
 			if (CorrectEditorOnlyDataObj)
 			{
 				// Copy data to correct EditorOnlyObject
@@ -99,7 +65,7 @@ void UMaterialFunctionInterface::PostLoad()
 				FObjectReader(CorrectEditorOnlyDataObj, Data);
 
 				// Point EditorOnlyData to the right object
-				EditorOnlyData = CorrectEditorOnlyDataObj;
+				UE::Materials::GetMaterialEditorOnlyDataHost().SetEditorOnlyDataObject(*this, CorrectEditorOnlyDataObj);
 			}
 		}
 	}
@@ -115,7 +81,10 @@ void UMaterialFunctionInterface::PostLoad()
 void UMaterialFunctionInterface::DeclareConstructClasses(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass)
 {
 	Super::DeclareConstructClasses(OutConstructClasses, SpecificSubclass);
-	OutConstructClasses.Add(FTopLevelAssetPath(UMaterialFunctionInterfaceEditorOnlyData::StaticClass()));
+	if (const UClass* EditorOnlyDataClass = UE::Materials::GetMaterialEditorOnlyDataHost().GetEditorOnlyDataClass(*GetDefault<UMaterialFunctionInterface>()))
+	{
+		OutConstructClasses.Add(FTopLevelAssetPath(EditorOnlyDataClass));
+	}
 }
 #endif
 
@@ -141,9 +110,10 @@ bool UMaterialFunctionInterface::Rename(const TCHAR* NewName, UObject* NewOuter,
 	bool bRenamed = Super::Rename(NewName, NewOuter, Flags);
 #if WITH_EDITORONLY_DATA
 	// if we have EditorOnlyData, also rename it if we are changing the material's name
+	UObject* EditorOnlyData = UE::Materials::GetMaterialEditorOnlyDataHost().GetEditorOnlyDataObject(*this);
 	if (bRenamed && NewName && EditorOnlyData)
 	{
-		FString EditorOnlyDataName = MaterialFunctionInterface::GetEditorOnlyDataName(NewName);
+		FString EditorOnlyDataName = UE::Materials::GetEditorOnlyDataName(NewName);
 		bRenamed = EditorOnlyData->Rename(*EditorOnlyDataName, nullptr, Flags);
 	}
 #endif
@@ -220,7 +190,7 @@ void UMaterialFunctionInterface::PostEditChangeProperty(FPropertyChangedEvent& P
 bool UMaterialFunctionInterface::Modify(bool bAlwaysMarkDirty)
 {
 	// The expression collection lives on the editor-only data, so it must be recorded for undo along with the function.
-	if (EditorOnlyData)
+	if (UObject* EditorOnlyData = UE::Materials::GetMaterialEditorOnlyDataHost().GetEditorOnlyDataObject(*this))
 	{
 		EditorOnlyData->Modify(bAlwaysMarkDirty);
 	}
@@ -366,8 +336,13 @@ bool UMaterialFunctionInterface::OverrideNamedStaticComponentMaskParameter(const
 #endif // WITH_EDITOR
 
 #if WITH_EDITORONLY_DATA
-const UClass* UMaterialFunctionInterface::GetEditorOnlyDataClass() const
+UMaterialFunctionInterfaceEditorOnlyData* UMaterialFunctionInterface::GetEditorOnlyData()
 {
-	return UMaterialFunctionInterfaceEditorOnlyData::StaticClass();
+	return UE::Materials::GetMaterialEditorOnlyDataHost().GetMaterialFunctionInterfaceEditorOnlyData(*this);
+}
+
+const UMaterialFunctionInterfaceEditorOnlyData* UMaterialFunctionInterface::GetEditorOnlyData() const
+{
+	return UE::Materials::GetMaterialEditorOnlyDataHost().GetMaterialFunctionInterfaceEditorOnlyData(*this);
 }
 #endif // WITH_EDITORONLY_DATA

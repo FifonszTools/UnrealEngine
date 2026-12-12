@@ -25,7 +25,6 @@
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInterface.h"
-#include "Materials/MaterialInterfaceEditorOnlyData.h"
 #include "Materials/MaterialParameters.h"
 #include "Materials/MaterialUpdateContext.h"
 #include "MaterialDomain.h"
@@ -39,6 +38,10 @@
 #include "Materials/MaterialInstanceConstantBuildData.h"
 #include "Widgets/Images/SImage.h"
 #include "AssetThumbnail.h"
+#endif
+
+#if WITH_EDITOR
+#include "Materials/MaterialInterfaceEditorOnlyData.h"
 #endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraRendererProperties)
@@ -151,7 +154,7 @@ void MarkAndRenameMaterialForGarbage(UMaterialInstanceConstant* MIC)
 		MIC->MarkAsGarbage();
 		MIC->Rename(nullptr, TransientPackage, RenameFlags);
 
-#if WITH_EDITORONLY_DATA
+#if WITH_EDITOR
 		if (UMaterialInterfaceEditorOnlyData* EditorOnlyData = MIC->GetEditorOnlyData())
 		{
 			EditorOnlyData->MarkAsGarbage();

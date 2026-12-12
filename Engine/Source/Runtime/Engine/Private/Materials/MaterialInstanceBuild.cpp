@@ -24,7 +24,6 @@
 #include "Materials/MaterialInstanceEngineData.h"
 #include "Materials/MaterialInstanceSupport.h"
 #include "Materials/MaterialInstanceUpdateParameterSet.h"
-#include "Materials/MaterialInterfaceEditorOnlyData.h"
 #include "Materials/MaterialSharedPrivate.h"
 #include "Misc/PathViews.h"
 #include "Misc/ScopedSlowTask.h"
@@ -49,6 +48,7 @@ RENDERASSETS_API extern bool bEnableRestrictiveMaterialMode;
 
 #if WITH_EDITOR
 #include "Materials/IMaterialBuildEngineHost.h"
+#include "Materials/MaterialInterfaceEditorOnlyData.h"
 #include "Materials/MaterialUpdateScope.h"
 #include "Materials/Translation/MaterialTranslator.h"
 #include "Misc/DataValidation.h"

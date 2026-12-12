@@ -31,8 +31,6 @@ class UMaterialFunction : public UMaterialFunctionInterface
 	GENERATED_UCLASS_BODY()
 
 #if WITH_EDITORONLY_DATA
-	virtual const UClass* GetEditorOnlyDataClass() const override;
-
 	UE_API UMaterialFunctionEditorOnlyData* GetEditorOnlyData();
 	UE_API const UMaterialFunctionEditorOnlyData* GetEditorOnlyData() const;
 #endif // WITH_EDITORONLY_DATA

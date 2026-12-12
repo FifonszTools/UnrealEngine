@@ -14,13 +14,13 @@
 #include "MaterialShared.h"
 #include "Materials/IMaterialBuildHost.h"
 #include "Materials/IMaterialCookHost.h"
+#include "Materials/IMaterialEditorOnlyDataHost.h"
 #include "Materials/IMaterialHost.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialFunctionInterface.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInstanceSupport.h"
-#include "Materials/MaterialInterfaceEditorOnlyData.h"
 #include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialRenderProxyDeferredWork.h"
 #include "Materials/MaterialRenderProxyDependencies.h"
@@ -57,19 +57,14 @@
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialInstance)
 
 #if WITH_EDITORONLY_DATA
-const UClass* UMaterialInstance::GetEditorOnlyDataClass() const
-{
-	return UMaterialInstanceEditorOnlyData::StaticClass();
-}
-
 UMaterialInstanceEditorOnlyData* UMaterialInstance::GetEditorOnlyData()
 {
-	return CastChecked<UMaterialInstanceEditorOnlyData>(Super::GetEditorOnlyData(), ECastCheckedType::NullAllowed);
+	return UE::Materials::GetMaterialEditorOnlyDataHost().GetMaterialInstanceEditorOnlyData(*this);
 }
 
 const UMaterialInstanceEditorOnlyData* UMaterialInstance::GetEditorOnlyData() const
 {
-	return CastChecked<UMaterialInstanceEditorOnlyData>(Super::GetEditorOnlyData(), ECastCheckedType::NullAllowed);
+	return UE::Materials::GetMaterialEditorOnlyDataHost().GetMaterialInstanceEditorOnlyData(*this);
 }
 #endif // WITH_EDITORONLY_DATA
 
@@ -1099,47 +1094,47 @@ void UMaterialInstance::SwapLayerParameterIndices(int32 OriginalIndex, int32 New
 {
 	if (OriginalIndex != NewIndex)
 	{
-		UMaterialInstanceEditorOnlyData* EditorOnly = GetEditorOnlyData();
+		FStaticParameterSetEditorOnlyData* EditorOnlyStaticParameters = UE::Materials::GetMaterialEditorOnlyDataHost().GetMaterialInstanceStaticParameters(*this);
 		SwapLayerParameterIndicesArray(ScalarParameterValues, OriginalIndex, NewIndex);
 		SwapLayerParameterIndicesArray(VectorParameterValues, OriginalIndex, NewIndex);
 		SwapLayerParameterIndicesArray(DoubleVectorParameterValues, OriginalIndex, NewIndex);
 		SwapLayerParameterIndicesArray(TextureParameterValues, OriginalIndex, NewIndex);
 		UE::Materials::GetMaterialHost().SwapEngineLayerParameterIndices(*this, OriginalIndex, NewIndex);
 		SwapLayerParameterIndicesArray(StaticParametersRuntime.StaticSwitchParameters, OriginalIndex, NewIndex);
-		if (EditorOnly)
+		if (EditorOnlyStaticParameters)
 		{
-			SwapLayerParameterIndicesArray(EditorOnly->StaticParameters.StaticComponentMaskParameters, OriginalIndex, NewIndex);
+			SwapLayerParameterIndicesArray(EditorOnlyStaticParameters->StaticComponentMaskParameters, OriginalIndex, NewIndex);
 		}
 	}
 }
 
 void UMaterialInstance::RemoveLayerParameterIndex(int32 Index)
 {
-	UMaterialInstanceEditorOnlyData* EditorOnly = GetEditorOnlyData();
+	FStaticParameterSetEditorOnlyData* EditorOnlyStaticParameters = UE::Materials::GetMaterialEditorOnlyDataHost().GetMaterialInstanceStaticParameters(*this);
 	RemoveLayerParameterIndicesArray(ScalarParameterValues, Index);
 	RemoveLayerParameterIndicesArray(VectorParameterValues, Index);
 	RemoveLayerParameterIndicesArray(DoubleVectorParameterValues, Index);
 	RemoveLayerParameterIndicesArray(TextureParameterValues, Index);
 	UE::Materials::GetMaterialHost().RemoveEngineLayerParameterIndex(*this, Index);
 	RemoveLayerParameterIndicesArray(StaticParametersRuntime.StaticSwitchParameters, Index);
-	if (EditorOnly)
+	if (EditorOnlyStaticParameters)
 	{
-		RemoveLayerParameterIndicesArray(EditorOnly->StaticParameters.StaticComponentMaskParameters, Index);
+		RemoveLayerParameterIndicesArray(EditorOnlyStaticParameters->StaticComponentMaskParameters, Index);
 	}
 }
 
 void UMaterialInstance::RemapLayerParameterIndices(TArray<int32> const& InRemapLayerIndices)
 {
-	UMaterialInstanceEditorOnlyData* EditorOnly = GetEditorOnlyData();
+	FStaticParameterSetEditorOnlyData* EditorOnlyStaticParameters = UE::Materials::GetMaterialEditorOnlyDataHost().GetMaterialInstanceStaticParameters(*this);
 	RemapLayerParameterIndicesArray(ScalarParameterValues, InRemapLayerIndices);
 	RemapLayerParameterIndicesArray(VectorParameterValues, InRemapLayerIndices);
 	RemapLayerParameterIndicesArray(DoubleVectorParameterValues, InRemapLayerIndices);
 	RemapLayerParameterIndicesArray(TextureParameterValues, InRemapLayerIndices);
 	UE::Materials::GetMaterialHost().RemapEngineLayerParameterIndices(*this, InRemapLayerIndices);
 	RemapLayerParameterIndicesArray(StaticParametersRuntime.StaticSwitchParameters, InRemapLayerIndices);
-	if (EditorOnly)
+	if (EditorOnlyStaticParameters)
 	{
-		RemapLayerParameterIndicesArray(EditorOnly->StaticParameters.StaticComponentMaskParameters, InRemapLayerIndices);
+		RemapLayerParameterIndicesArray(EditorOnlyStaticParameters->StaticComponentMaskParameters, InRemapLayerIndices);
 	}
 }
 #endif // WITH_EDITOR
@@ -1671,7 +1666,10 @@ bool UMaterialInstance::GetParameterOverrideValue(EMaterialParameterType Type, c
 	case EMaterialParameterType::StaticSwitch: bResult = GameThread_GetParameterValue(StaticParametersRuntime.StaticSwitchParameters, ParameterInfo, OutResult); break;
 #if WITH_EDITORONLY_DATA
 	case EMaterialParameterType::StaticComponentMask:
-		bResult = GameThread_GetParameterValue(GetEditorOnlyData()->StaticParameters.StaticComponentMaskParameters, ParameterInfo, OutResult);
+		if (const FStaticParameterSetEditorOnlyData* EditorOnlyStaticParameters = UE::Materials::GetMaterialEditorOnlyDataHost().GetMaterialInstanceStaticParameters(*this))
+		{
+			bResult = GameThread_GetParameterValue(EditorOnlyStaticParameters->StaticComponentMaskParameters, ParameterInfo, OutResult);
+		}
 		break;
 #endif // WITH_EDITORONLY_DATA
 	default: checkNoEntry(); break;
@@ -2801,9 +2799,9 @@ void UMaterialInterface::GetStaticParameterValues(FStaticParameterSet& OutStatic
 
 	if(UMaterialInstance* MaterialInstance = Cast<UMaterialInstance>(this))
 	{
-		if (UMaterialInstanceEditorOnlyData* EditorOnly = MaterialInstance->GetEditorOnlyData())
+		if (const FStaticParameterSetEditorOnlyData* EditorOnlyStaticParameters = UE::Materials::GetMaterialEditorOnlyDataHost().GetMaterialInstanceStaticParameters(*MaterialInstance))
 		{
-			OutStaticParameters.EditorOnly.TerrainLayerWeightParameters = EditorOnly->StaticParameters.TerrainLayerWeightParameters;
+			OutStaticParameters.EditorOnly.TerrainLayerWeightParameters = EditorOnlyStaticParameters->TerrainLayerWeightParameters;
 		}
 	}
 
@@ -2868,7 +2866,10 @@ void UMaterialInstance::GetAllParametersOfType(EMaterialParameterType Type, TMap
 		case EMaterialParameterType::StaticSwitch: GameThread_ApplyParameterOverrides(Instance->StaticParametersRuntime.StaticSwitchParameters, LayerIndexRemap, bSetOverride, OverridenParameters, OutParameters); break;
 #if WITH_EDITORONLY_DATA
 		case EMaterialParameterType::StaticComponentMask:
-			GameThread_ApplyParameterOverrides(Instance->GetEditorOnlyData()->StaticParameters.StaticComponentMaskParameters, LayerIndexRemap, bSetOverride, OverridenParameters, OutParameters);
+			if (const FStaticParameterSetEditorOnlyData* EditorOnlyStaticParameters = UE::Materials::GetMaterialEditorOnlyDataHost().GetMaterialInstanceStaticParameters(*Instance))
+			{
+				GameThread_ApplyParameterOverrides(EditorOnlyStaticParameters->StaticComponentMaskParameters, LayerIndexRemap, bSetOverride, OverridenParameters, OutParameters);
+			}
 			break;
 #endif // WITH_EDITORONLY_DATA
 		default: checkNoEntry();
@@ -3690,12 +3691,12 @@ bool UMaterialInstance::GetMaterialLayers(FMaterialLayersFunctions& OutLayers, T
 	{
 		OutLayers.GetRuntime() = StaticParametersRuntime.MaterialLayers;
 #if WITH_EDITORONLY_DATA
-		const UMaterialInstanceEditorOnlyData* EditorOnly = GetEditorOnlyData();
+		const FStaticParameterSetEditorOnlyData* EditorOnlyStaticParameters = UE::Materials::GetMaterialEditorOnlyDataHost().GetMaterialInstanceStaticParameters(*this);
 
 		// cooked materials can strip out material layer information
-		if (EditorOnly && EditorOnly->StaticParameters.MaterialLayers.LayerStates.Num() != 0)
+		if (EditorOnlyStaticParameters && EditorOnlyStaticParameters->MaterialLayers.LayerStates.Num() != 0)
 		{
-			OutLayers.EditorOnly = EditorOnly->StaticParameters.MaterialLayers;
+			OutLayers.EditorOnly = EditorOnlyStaticParameters->MaterialLayers;
 #if WITH_EDITOR
 			OutLayers.Validate();
 #endif
@@ -3989,11 +3990,11 @@ void UMaterialInstance::Serialize(FArchive& Ar)
 			StaticParametersRuntime.StaticSwitchParameters = LegacyId.GetStaticSwitchParameters();
 			TrimToOverriddenOnly(StaticParametersRuntime.StaticSwitchParameters);
 
-			if (IsEditorOnlyDataValid())
+			if (FStaticParameterSetEditorOnlyData* EditorOnlyStaticParameters = UE::Materials::GetMaterialEditorOnlyDataHost().GetMaterialInstanceStaticParameters(*this))
 			{
-				GetEditorOnlyData()->StaticParameters.StaticComponentMaskParameters = LegacyId.GetStaticComponentMaskParameters();
-				GetEditorOnlyData()->StaticParameters.TerrainLayerWeightParameters = LegacyId.GetTerrainLayerWeightParameters();
-				TrimToOverriddenOnly(GetEditorOnlyData()->StaticParameters.StaticComponentMaskParameters);
+				EditorOnlyStaticParameters->StaticComponentMaskParameters = LegacyId.GetStaticComponentMaskParameters();
+				EditorOnlyStaticParameters->TerrainLayerWeightParameters = LegacyId.GetTerrainLayerWeightParameters();
+				TrimToOverriddenOnly(EditorOnlyStaticParameters->StaticComponentMaskParameters);
 			}
 		}
 #endif // WITH_EDITOR
@@ -4103,10 +4104,11 @@ void UMaterialInstance::PostLoad()
 	TRACE_CPUPROFILER_EVENT_SCOPE(UMaterialInstance::PostLoad);
 
 #if WITH_EDITORONLY_DATA // fixup serialization before everything else
-	if (IsEditorOnlyDataValid() && !GetEditorOnlyData()->StaticParameters.StaticSwitchParameters_DEPRECATED.IsEmpty())
+	FStaticParameterSetEditorOnlyData* EditorOnlyStaticParameters = UE::Materials::GetMaterialEditorOnlyDataHost().GetMaterialInstanceStaticParameters(*this);
+	if (EditorOnlyStaticParameters && !EditorOnlyStaticParameters->StaticSwitchParameters_DEPRECATED.IsEmpty())
 	{
 		ensure(StaticParametersRuntime.StaticSwitchParameters.IsEmpty());
-		StaticParametersRuntime.StaticSwitchParameters = MoveTemp(GetEditorOnlyData()->StaticParameters.StaticSwitchParameters_DEPRECATED);
+		StaticParametersRuntime.StaticSwitchParameters = MoveTemp(EditorOnlyStaticParameters->StaticSwitchParameters_DEPRECATED);
 	}
 #endif
 
@@ -4407,7 +4409,10 @@ void UMaterialInstance::ValidateStaticPermutationAllowed()
 void UMaterialInstance::DeclareConstructClasses(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass)
 {
 	Super::DeclareConstructClasses(OutConstructClasses, SpecificSubclass);
-	OutConstructClasses.Add(FTopLevelAssetPath(UMaterialInstanceEditorOnlyData::StaticClass()));
+	if (const UClass* EditorOnlyDataClass = UE::Materials::GetMaterialEditorOnlyDataHost().GetEditorOnlyDataClass(*GetDefault<UMaterialInstance>()))
+	{
+		OutConstructClasses.Add(FTopLevelAssetPath(EditorOnlyDataClass));
+	}
 }
 #endif
 
@@ -4995,13 +5000,12 @@ void UMaterialInstance::ClearParameterValuesInternal(EMaterialInstanceClearParam
 #if WITH_EDITORONLY_DATA
 		// Or they come back when the instance stops having a final ancestor
 		UE::Materials::GetMaterialBuildHost().MaterialInstance_ClearFinalStash(*this);
-		UMaterialInstanceEditorOnlyData* EditorOnly = GetEditorOnlyData();
-		if (EditorOnly)
-		{
 #if WITH_EDITOR
-			EditorOnly->StaticParameters.Empty();
-#endif
+		if (FStaticParameterSetEditorOnlyData* EditorOnlyStaticParameters = UE::Materials::GetMaterialEditorOnlyDataHost().GetMaterialInstanceStaticParameters(*this))
+		{
+			EditorOnlyStaticParameters->Empty();
 		}
+#endif
 #endif // WITH_EDITORONLY_DATA
 	}
 
@@ -5031,7 +5035,6 @@ void UMaterialInstance::UpdateStaticPermutation(const FStaticParameterSet& NewPa
 
 void UMaterialInstance::SetPermutationParameters(const FStaticParameterSet& InParameters, FMaterialInstanceBasePropertyOverrides& InBasePropertyOverrides)
 {
-	UMaterialInstanceEditorOnlyData* EditorOnly = GetEditorOnlyData();
 	FStaticParameterSet NewParameters = InParameters;
 
 	TrimToOverriddenOnly(NewParameters.StaticSwitchParameters);
@@ -5042,7 +5045,10 @@ void UMaterialInstance::SetPermutationParameters(const FStaticParameterSet& InPa
 	UpdateOverridableBaseProperties();
 
 	StaticParametersRuntime = NewParameters.GetRuntime();
-	EditorOnly->StaticParameters = NewParameters.EditorOnly;
+	if (FStaticParameterSetEditorOnlyData* EditorOnlyStaticParameters = UE::Materials::GetMaterialEditorOnlyDataHost().GetMaterialInstanceStaticParameters(*this))
+	{
+		*EditorOnlyStaticParameters = NewParameters.EditorOnly;
+	}
 }
 
 void UMaterialInstance::GetReferencedTexturesAndOverrides(TSet<const UTexture*>& InOutTextures) const
@@ -5150,7 +5156,7 @@ void UMaterialInstance::PostEditUndo()
 bool UMaterialInstance::Modify(bool bAlwaysMarkDirty)
 {
 	// The editor only static parameters, layer stack included, must be recorded with the runtime ones or undo restores only half of them
-	if (UMaterialInstanceEditorOnlyData* EditorOnly = GetEditorOnlyData())
+	if (UObject* EditorOnly = UE::Materials::GetMaterialEditorOnlyDataHost().GetEditorOnlyDataObject(*this))
 	{
 		EditorOnly->Modify(bAlwaysMarkDirty);
 	}
@@ -5593,8 +5599,8 @@ bool UMaterialInstance::HasStaticParameters() const
 		return true;
 	}
 #if WITH_EDITOR
-	const UMaterialInstanceEditorOnlyData* EditorOnly = GetEditorOnlyData();
-	if (EditorOnly && !EditorOnly->StaticParameters.IsEmpty())
+	const FStaticParameterSetEditorOnlyData* EditorOnlyStaticParameters = UE::Materials::GetMaterialEditorOnlyDataHost().GetMaterialInstanceStaticParameters(*this);
+	if (EditorOnlyStaticParameters && !EditorOnlyStaticParameters->IsEmpty())
 	{
 		return true;
 	}
@@ -5607,10 +5613,9 @@ FStaticParameterSet UMaterialInstance::GetStaticParameters() const
 	FStaticParameterSet Result;
 	Result.GetRuntime() = StaticParametersRuntime;
 #if WITH_EDITORONLY_DATA
-	const UMaterialInstanceEditorOnlyData* EditorOnly = GetEditorOnlyData();
-	if (EditorOnly)
+	if (const FStaticParameterSetEditorOnlyData* EditorOnlyStaticParameters = UE::Materials::GetMaterialEditorOnlyDataHost().GetMaterialInstanceStaticParameters(*this))
 	{
-		Result.EditorOnly = EditorOnly->StaticParameters;
+		Result.EditorOnly = *EditorOnlyStaticParameters;
 	}
 #endif // WITH_EDITORONLY_DATA
 	return Result;
@@ -5664,11 +5669,6 @@ bool UMaterialInstance::TryGetUsedTexturesInCookCache(TArray<TObjectPtr<UObject>
 	return bValidCompilationOutput;
 }
 
-const FStaticParameterSetEditorOnlyData& UMaterialInstance::GetEditorOnlyStaticParameters() const
-{
-	const UMaterialInstanceEditorOnlyData* EditorOnly = GetEditorOnlyData();
-	return EditorOnly->StaticParameters;
-}
 #endif // WITH_EDITOR
 
 

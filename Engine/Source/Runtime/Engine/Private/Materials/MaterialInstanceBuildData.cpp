@@ -7,7 +7,10 @@
 #include "Materials/MaterialInstance.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInstanceConstantBuildData.h"
+
+#if WITH_EDITOR
 #include "Materials/MaterialInterfaceEditorOnlyData.h"
+#endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialInstanceBuildData)
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialInstanceConstantBuildData)
@@ -62,8 +65,8 @@ void FMaterialInstanceBuildData::SetStaticComponentMaskParameterValueEditorOnly(
 #if WITH_EDITOR
 	// Changes the shader map ids of this instance and of the instances inheriting from it, see FMaterialAsyncCacheTracker::CancelForEdit.
 	FMaterialAsyncCacheTracker::Get().CancelForEdit(Owner);
-#endif
 
+	// The editor-only data class only exists with WITH_EDITOR.
 	UMaterialInstanceEditorOnlyData* EditorOnly = Owner.GetEditorOnlyData();
 	check(EditorOnly);
 
@@ -81,6 +84,7 @@ void FMaterialInstanceBuildData::SetStaticComponentMaskParameterValueEditorOnly(
 	}
 
 	new(EditorOnly->StaticParameters.StaticComponentMaskParameters) FStaticComponentMaskParameter(ParameterInfo, Value.R, Value.G, Value.B, Value.A, true, FGuid());
+#endif
 }
 
 FMaterialInstanceParameterUpdateContext::FMaterialInstanceParameterUpdateContext(UMaterialInstance* InInstance, EMaterialInstanceClearParameterFlag InFlags)

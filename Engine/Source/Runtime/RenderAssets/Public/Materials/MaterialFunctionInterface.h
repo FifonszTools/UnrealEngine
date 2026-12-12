@@ -18,6 +18,7 @@
 
 class UMaterial;
 class UMaterialFunction;
+class UMaterialFunctionInterfaceEditorOnlyData;
 class UTexture;
 struct FPropertyChangedEvent;
 class FMaterialUpdateContext;
@@ -39,16 +40,6 @@ enum class EMaterialFunctionUsage : uint8
 
 using FMFRecursionGuard = TMaterialRecursionGuard<class UMaterialFunctionInterface>;
 
-UCLASS(Optional, MinimalAPI)
-class UMaterialFunctionInterfaceEditorOnlyData : public UObject
-{
-	GENERATED_BODY()
-public:
-	//~ Begin UObject Interface.
-	UE_API virtual void Serialize(FArchive& Ar) override;
-	//~ End UObject Interface.
-};
-
 /**
  * A Material Function is a collection of material expressions that can be reused in different materials
  */
@@ -58,17 +49,10 @@ class UMaterialFunctionInterface : public UObject
 	GENERATED_BODY()
 
 #if WITH_EDITORONLY_DATA
-protected:
-	friend class UMaterialFunctionInterfaceEditorOnlyData;
-
-	UPROPERTY()
-	TObjectPtr<UMaterialFunctionInterfaceEditorOnlyData> EditorOnlyData;
-
-	UE_API virtual const UClass* GetEditorOnlyDataClass() const;
-
 public:
-	UMaterialFunctionInterfaceEditorOnlyData* GetEditorOnlyData() { return EditorOnlyData; }
-	const UMaterialFunctionInterfaceEditorOnlyData* GetEditorOnlyData() const { return EditorOnlyData; }
+	// The editor-only data object, which MaterialBuild's FMaterialFunctionInterfaceEditorOnly partial holds. Null without MaterialBuild.
+	UE_API UMaterialFunctionInterfaceEditorOnlyData* GetEditorOnlyData();
+	UE_API const UMaterialFunctionInterfaceEditorOnlyData* GetEditorOnlyData() const;
 #endif // WITH_EDITORONLY_DATA
 
 public:

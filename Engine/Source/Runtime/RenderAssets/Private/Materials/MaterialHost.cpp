@@ -11,7 +11,6 @@
 #include "Materials/Material.h"
 #include "Materials/MaterialFunction.h"
 #include "Materials/MaterialInterface.h"
-#include "Materials/MaterialInterfaceEditorOnlyData.h"
 #include "MaterialShared.h"
 #include "RHI.h"
 #include "RHIStaticStates.h"
@@ -513,15 +512,21 @@ IMaterialBuildHost& GetMaterialBuildHost()
 #if WITH_EDITORONLY_DATA
 static struct FDefaultMaterialEditorOnlyDataHost final : IMaterialEditorOnlyDataHost
 {
-	virtual const UClass* GetMaterialEditorOnlyDataClass() override { return UMaterialInterfaceEditorOnlyData::StaticClass(); }
-	virtual UMaterialEditorOnlyData* CastToMaterialEditorOnlyData(UObject*) override { return nullptr; }
-	virtual void DeclareMaterialConstructClasses(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass*) override
-	{
-		OutConstructClasses.Add(FTopLevelAssetPath(UMaterialInterfaceEditorOnlyData::StaticClass()));
-	}
+	virtual const UClass* GetEditorOnlyDataClass(const UMaterialInterface&) override { return nullptr; }
+	virtual const UClass* GetEditorOnlyDataClass(const UMaterialFunctionInterface&) override { return nullptr; }
 
-	virtual const UClass* GetMaterialFunctionEditorOnlyDataClass() override { return UMaterialFunctionInterfaceEditorOnlyData::StaticClass(); }
-	virtual UMaterialFunctionEditorOnlyData* CastToMaterialFunctionEditorOnlyData(UMaterialFunctionInterfaceEditorOnlyData*) override { return nullptr; }
+	virtual UObject* GetEditorOnlyDataObject(const UMaterialInterface&) override { return nullptr; }
+	virtual UObject* GetEditorOnlyDataObject(const UMaterialFunctionInterface&) override { return nullptr; }
+	virtual void SetEditorOnlyDataObject(UMaterialFunctionInterface&, UObject*) override {}
+
+	virtual UMaterialInterfaceEditorOnlyData* GetMaterialInterfaceEditorOnlyData(const UMaterialInterface&) override { return nullptr; }
+	virtual UMaterialInstanceEditorOnlyData* GetMaterialInstanceEditorOnlyData(const UMaterialInstance&) override { return nullptr; }
+	virtual UMaterialEditorOnlyData* GetMaterialEditorOnlyData(const UMaterial&) override { return nullptr; }
+	virtual UMaterialFunctionInterfaceEditorOnlyData* GetMaterialFunctionInterfaceEditorOnlyData(const UMaterialFunctionInterface&) override { return nullptr; }
+	virtual UMaterialFunctionEditorOnlyData* GetMaterialFunctionEditorOnlyData(const UMaterialFunction&) override { return nullptr; }
+
+	virtual FStaticParameterSetEditorOnlyData* GetMaterialInstanceStaticParameters(const UMaterialInstance&) override { return nullptr; }
+	virtual void SetCachedExpressionData(UMaterialInterface&, const TSharedPtr<FMaterialCachedExpressionEditorOnlyData>&) override {}
 	virtual TConstArrayView<TObjectPtr<UMaterialExpression>> GetMaterialFunctionExpressions(const UMaterialFunctionEditorOnlyData&) override { return {}; }
 } GDefaultMaterialEditorOnlyDataHost;
 
@@ -535,6 +540,11 @@ void SetMaterialEditorOnlyDataHost(IMaterialEditorOnlyDataHost* Host)
 IMaterialEditorOnlyDataHost& GetMaterialEditorOnlyDataHost()
 {
 	return *GMaterialEditorOnlyDataHost;
+}
+
+FString GetEditorOnlyDataName(const TCHAR* OwnerName)
+{
+	return FString::Printf(TEXT("%sEditorOnlyData"), OwnerName);
 }
 #endif // WITH_EDITORONLY_DATA
 

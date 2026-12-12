@@ -3,16 +3,21 @@
 
 #include "Materials/IMaterialEditorOnlyDataHost.h"
 
+#include "Materials/Material.h"
 #include "Materials/MaterialEditorOnlyData.h"
+#include "Materials/MaterialFunction.h"
 #include "Materials/MaterialFunctionEditorOnlyData.h"
+#include "Materials/MaterialFunctionInterfaceEditorOnlyData.h"
+#include "Materials/MaterialInstance.h"
+#include "Materials/MaterialInterfaceEditorOnlyData.h"
 
 #if WITH_EDITOR
 
 namespace UE::Materials::Private
 {
 
-// Registers itself when MaterialBuild loads, before any module starts up, so materials and functions created after that get
-// the classes below.
+// Registers itself when MaterialBuild loads, before any module starts up, so RenderAssets reaches the editor-only data of every
+// material and function.
 static struct FMaterialEditorOnlyDataHost final : IMaterialEditorOnlyDataHost
 {
 	FMaterialEditorOnlyDataHost()
@@ -20,29 +25,68 @@ static struct FMaterialEditorOnlyDataHost final : IMaterialEditorOnlyDataHost
 		SetMaterialEditorOnlyDataHost(this);
 	}
 
-	virtual const UClass* GetMaterialEditorOnlyDataClass() override
+	virtual const UClass* GetEditorOnlyDataClass(const UMaterialInterface& Owner) override
 	{
-		return UMaterialEditorOnlyData::StaticClass();
+		return Owner.GetPartial<FMaterialInterfaceEditorOnlyFunctions>().GetEditorOnlyDataClass();
 	}
 
-	virtual UMaterialEditorOnlyData* CastToMaterialEditorOnlyData(UObject* Object) override
+	virtual const UClass* GetEditorOnlyDataClass(const UMaterialFunctionInterface& Owner) override
 	{
-		return CastChecked<UMaterialEditorOnlyData>(Object, ECastCheckedType::NullAllowed);
+		return Owner.GetPartial<FMaterialFunctionInterfaceEditorOnlyFunctions>().GetEditorOnlyDataClass();
 	}
 
-	virtual void DeclareMaterialConstructClasses(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass) override
+	virtual UObject* GetEditorOnlyDataObject(const UMaterialInterface& Owner) override
 	{
-		OutConstructClasses.Add(FTopLevelAssetPath(UMaterialEditorOnlyData::StaticClass()));
+		return Owner.GetPartial<FMaterialInterfaceEditorOnly>().EditorOnlyData;
 	}
 
-	virtual const UClass* GetMaterialFunctionEditorOnlyDataClass() override
+	virtual UObject* GetEditorOnlyDataObject(const UMaterialFunctionInterface& Owner) override
 	{
-		return UMaterialFunctionEditorOnlyData::StaticClass();
+		return Owner.GetPartial<FMaterialFunctionInterfaceEditorOnly>().EditorOnlyData;
 	}
 
-	virtual UMaterialFunctionEditorOnlyData* CastToMaterialFunctionEditorOnlyData(UMaterialFunctionInterfaceEditorOnlyData* Object) override
+	virtual void SetEditorOnlyDataObject(UMaterialFunctionInterface& Owner, UObject* EditorOnlyData) override
 	{
-		return CastChecked<UMaterialFunctionEditorOnlyData>(Object);
+		Owner.GetPartial<FMaterialFunctionInterfaceEditorOnly>().EditorOnlyData = CastChecked<UMaterialFunctionInterfaceEditorOnlyData>(EditorOnlyData, ECastCheckedType::NullAllowed);
+	}
+
+	virtual UMaterialInterfaceEditorOnlyData* GetMaterialInterfaceEditorOnlyData(const UMaterialInterface& Owner) override
+	{
+		return Owner.GetPartial<FMaterialInterfaceEditorOnly>().EditorOnlyData;
+	}
+
+	virtual UMaterialInstanceEditorOnlyData* GetMaterialInstanceEditorOnlyData(const UMaterialInstance& Owner) override
+	{
+		return CastChecked<UMaterialInstanceEditorOnlyData>(GetMaterialInterfaceEditorOnlyData(Owner), ECastCheckedType::NullAllowed);
+	}
+
+	virtual UMaterialEditorOnlyData* GetMaterialEditorOnlyData(const UMaterial& Owner) override
+	{
+		return CastChecked<UMaterialEditorOnlyData>(GetMaterialInterfaceEditorOnlyData(Owner), ECastCheckedType::NullAllowed);
+	}
+
+	virtual UMaterialFunctionInterfaceEditorOnlyData* GetMaterialFunctionInterfaceEditorOnlyData(const UMaterialFunctionInterface& Owner) override
+	{
+		return Owner.GetPartial<FMaterialFunctionInterfaceEditorOnly>().EditorOnlyData;
+	}
+
+	virtual UMaterialFunctionEditorOnlyData* GetMaterialFunctionEditorOnlyData(const UMaterialFunction& Owner) override
+	{
+		return CastChecked<UMaterialFunctionEditorOnlyData>(GetMaterialFunctionInterfaceEditorOnlyData(Owner), ECastCheckedType::NullAllowed);
+	}
+
+	virtual FStaticParameterSetEditorOnlyData* GetMaterialInstanceStaticParameters(const UMaterialInstance& Owner) override
+	{
+		UMaterialInstanceEditorOnlyData* EditorOnlyData = GetMaterialInstanceEditorOnlyData(Owner);
+		return EditorOnlyData ? &EditorOnlyData->StaticParameters : nullptr;
+	}
+
+	virtual void SetCachedExpressionData(UMaterialInterface& Owner, const TSharedPtr<FMaterialCachedExpressionEditorOnlyData>& CachedExpressionData) override
+	{
+		if (UMaterialInterfaceEditorOnlyData* EditorOnlyData = GetMaterialInterfaceEditorOnlyData(Owner))
+		{
+			EditorOnlyData->CachedExpressionData = CachedExpressionData;
+		}
 	}
 
 	virtual TConstArrayView<TObjectPtr<UMaterialExpression>> GetMaterialFunctionExpressions(const UMaterialFunctionEditorOnlyData& EditorOnlyData) override

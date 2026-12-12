@@ -2305,7 +2305,7 @@ struct FMaterialBuildAccess
 		}
 
 		Material.CachedExpressionData.Reset(LocalCachedExpressionData);
-		Material.EditorOnlyData->CachedExpressionData = LocalCachedExpressionData->EditorOnlyData;
+		Material.GetEditorOnlyData()->CachedExpressionData = LocalCachedExpressionData->EditorOnlyData;
 		Material.ReferencedDefaultTextures = Material.CachedExpressionData->EditorOnlyData->EditorReferencedDefaultTextures;
 
 		UE::Materials::GetMaterialHost().NotifyReferencedTextureChanged(&Material);

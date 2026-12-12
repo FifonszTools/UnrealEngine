@@ -49,11 +49,11 @@ TEST_CASE("RenderAssets::MaterialFunction::A function without Engine", "[RenderA
 #if WITH_EDITORONLY_DATA
 	SECTION("Editor-only data and graph queries")
 	{
-		// The base class still creates editor-only data, of the class the default host names; only Engine's subclass holds expressions.
+		// The editor-only data classes live in MaterialBuild, so without it the default host names no class and nothing is created.
 		const UMaterialFunctionInterface* AsInterface = Function;
-		REQUIRE(AsInterface->GetEditorOnlyData());
-		CHECK(AsInterface->GetEditorOnlyData()->GetClass() == UMaterialFunctionInterfaceEditorOnlyData::StaticClass());
+		CHECK(AsInterface->GetEditorOnlyData() == nullptr);
 		CHECK(Function->GetEditorOnlyData() == nullptr);
+		Function->Modify();
 
 		CHECK(Function->GetExpressions().IsEmpty());
 		CHECK_FALSE(Function->IsDependent(nullptr));

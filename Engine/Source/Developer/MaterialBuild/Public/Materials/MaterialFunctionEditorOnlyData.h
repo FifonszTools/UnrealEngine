@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Materials/MaterialFunctionInterface.h"
+#include "Materials/MaterialFunctionInterfaceEditorOnlyData.h"
 
 #if WITH_EDITOR
 #include "Materials/MaterialExpression.h"
