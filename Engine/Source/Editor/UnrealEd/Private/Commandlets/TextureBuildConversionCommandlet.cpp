@@ -28,6 +28,7 @@
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "HAL/FileManager.h"
+#include "HAL/PlatformProcess.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "Interfaces/IPluginManager.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
@@ -723,7 +724,7 @@ int32 UTextureBuildConversionCommandlet::Main(const FString& Params)
 	};
 	TArray<FString> TexturesWithCompositeAndKeyToFind;
 
-	const auto LoadTexture = [](const FString& TexturePath)
+	const auto LoadTexture = [&TargetPlatforms](const FString& TexturePath)
 	{
 		const auto Load = [&TexturePath]
 		{
@@ -742,10 +743,18 @@ int32 UTextureBuildConversionCommandlet::Main(const FString& Params)
 		}
 		if (!Texture)
 		{
-			// An asset can create textures when it compiles, as a Niagara system does for the curves of its scripts.
+			// An asset can create textures when a cook caches its platform data, as a Niagara system does for the curves of its scripts.
 			if (UObject* Asset = FindObject<UObject>(nullptr, *FSoftObjectPath(TexturePath).GetWithoutSubPath().ToString()))
 			{
-				FAssetCompilingManager::Get().FinishCompilationForObjects(MakeArrayView(&Asset, 1));
+				for (const ITargetPlatform* TargetPlatform : TargetPlatforms)
+				{
+					Asset->BeginCacheForCookedPlatformData(TargetPlatform);
+					while (!Asset->IsCachedCookedPlatformDataLoaded(TargetPlatform))
+					{
+						FAssetCompilingManager::Get().ProcessAsyncTasks();
+						FPlatformProcess::Sleep(0.01f);
+					}
+				}
 				Texture = Load();
 			}
 		}
