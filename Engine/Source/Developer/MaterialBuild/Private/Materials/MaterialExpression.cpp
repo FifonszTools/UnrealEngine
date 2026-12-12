@@ -983,6 +983,30 @@ void UE::Materials::SendPostEditChangeProperty(UObject* Object, const FName& Nam
 	Object->PostEditChangeProperty(Event);
 }
 
+bool UE::Materials::IsSameExpressionOutput(const FExpressionOutput& A, const FExpressionOutput& B)
+{
+	return A.OutputName.IsEqual(B.OutputName, ENameCase::CaseSensitive) && A.Mask == B.Mask && A.MaskR == B.MaskR && A.MaskG == B.MaskG && A.MaskB == B.MaskB && A.MaskA == B.MaskA;
+}
+
+EMaterialValueType UE::Materials::GetRealInputValueType(const FExpressionInput& Input)
+{
+	const FExpressionInput& TracedInput = Input.GetTracedInput();
+	if (TracedInput.Expression)
+	{
+		if (TracedInput.Expression->IsResultMaterialAttributes(TracedInput.OutputIndex, {}))
+		{
+			return MCT_MaterialAttributes;
+		}
+		if (TracedInput.Expression->IsResultSubstrateMaterial(TracedInput.OutputIndex, {}))
+		{
+			return MCT_Substrate;
+		}
+		return TracedInput.Expression->GetOutputValueType(TracedInput.OutputIndex);
+	}
+
+	return MCT_Unknown;
+}
+
 #endif // WITH_EDITOR
 
 #undef LOCTEXT_NAMESPACE

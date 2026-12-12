@@ -16,7 +16,6 @@
 #include "MaterialShared.h"
 #include "Stats/StatsMisc.h"
 #include "Materials/Material.h"
-#include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/MaterialFunctionInstance.h"
 #include "Materials/MaterialExpressionSingleLayerWaterMaterialOutput.h"
 #include "Materials/MaterialExpressionVolumetricAdvancedMaterialOutput.h"
@@ -40,6 +39,7 @@
 
 #if WITH_EDITOR
 #include "MaterialCompiler.h"
+#include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/MaterialExpressionSceneTexture.h"
 #include "Materials/MaterialExpressionUserSceneTexture.h"
 #include "Materials/MaterialExpressionNoise.h"

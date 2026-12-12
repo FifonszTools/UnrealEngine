@@ -17,7 +17,7 @@
 #endif
 #include "MaterialExpressionMaterialFunctionCall.generated.h"
 
-#define UE_API ENGINE_API
+#define UE_API MATERIALBUILD_API
 
 class UMaterialFunction;
 class FMaterialFunctionCompileState;
@@ -25,7 +25,7 @@ struct FPropertyChangedEvent;
 
 #if WITH_EDITOR
 /** Struct that stores information about a function input which is needed to maintain connections and implement the function call. */
-USTRUCT()
+USTRUCT(ScriptPackage=Engine)
 struct FFunctionExpressionInput
 {
 	GENERATED_USTRUCT_BODY()
@@ -54,7 +54,7 @@ struct FFunctionExpressionInput
 };
 
 /** Struct that stores information about a function output which is needed to maintain connections and implement the function call. */
-USTRUCT()
+USTRUCT(ScriptPackage=Engine)
 struct FFunctionExpressionOutput
 {
 	GENERATED_USTRUCT_BODY()
@@ -82,7 +82,7 @@ struct FFunctionExpressionOutput
 
 };
 
-UCLASS(hidecategories=object, MinimalAPI)
+UCLASS(hidecategories=object, MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpressionMaterialFunctionCall : public UMaterialExpression
 {
 	GENERATED_UCLASS_BODY()
@@ -115,16 +115,8 @@ class UMaterialExpressionMaterialFunctionCall : public UMaterialExpression
 	UE_API bool IterateDependentFunctions(TFunctionRef<bool(UMaterialFunctionInterface*)> Predicate) const;
 	UE_API void GetDependentFunctions(TArray<UMaterialFunctionInterface*>& DependentFunctions) const;
 
-	UE_API void UnlinkFunctionFromCaller(FMaterialCompiler* Compiler);
-	UE_API void LinkFunctionIntoCaller(FMaterialCompiler* Compiler);
-
-	UE_API void PushParameterOwner(FMaterialCompiler* Compiler);
-	UE_API void PopParameterOwner(FMaterialCompiler* Compiler);
-
 	//~ Begin UMaterialExpression Interface
-	UE_API virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual FBuildParams GetBuildParams() const override { return UMaterialExpression::GetBuildParams().EnableOnDemandInputRequest(); }
-	UE_API virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	UE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	UE_API virtual void AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis) override;
 	UE_DEPRECATED_OVERRIDE(5.5, "Use FExpressionInputIterator instead or GetInput() directly.")
@@ -139,8 +131,6 @@ class UMaterialExpressionMaterialFunctionCall : public UMaterialExpression
 	UE_API virtual bool DeepSearchQuery(const TCHAR* SearchQuery, bool& bOutEmbeddedViaNode) override;
 	UE_API virtual bool IsResultMaterialAttributes(int32 OutputIndex, TMaterialRecursionGuard<UMaterialExpression> RecursionGuard) override;
 	UE_API virtual bool IsResultSubstrateMaterial(int32 OutputIndex, TMaterialRecursionGuard<UMaterialExpression> RecursionGuard) override;
-	UE_API virtual void GatherSubstrateMaterialInfo(FSubstrateMaterialInfo& SubstrateMaterialInfo, int32 OutputIndex) override;
-	UE_API virtual FSubstrateOperator* SubstrateGenerateMaterialTopologyTree(struct FSubstrateTranslatorDataInterface& SubstrateTranslatorData, class UMaterialExpression* Parent, int32 OutputIndex) override;
 	UE_API virtual EMaterialValueType GetInputValueType(int32 InputIndex) override;
 	UE_API virtual EMaterialValueType GetOutputValueType(int32 OutputIndex) override;
 	//~ End UMaterialExpression Interface
@@ -176,7 +166,10 @@ class UMaterialExpressionMaterialFunctionCall : public UMaterialExpression
 		SharedCompileState = SharedState;
 	}
 
-private:	
+private:
+	// Links the function into its callers and compiles it, which needs the legacy compiler.
+	friend struct FMaterialExpressionMaterialFunctionCallTranslation;
+
 	/** Helper that fixes up expression links where possible. */
 	void FixupReferencingExpressions(
 		const TArray<FFunctionExpressionOutput>& NewOutputs,

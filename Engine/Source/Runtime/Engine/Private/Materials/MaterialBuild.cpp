@@ -23,11 +23,9 @@
 #include "Materials/MaterialBuildEngineFixups.h"
 #include "Materials/MaterialEngineData.h"
 #include "Materials/MaterialExpressionDynamicParameter.h"
-#include "Materials/MaterialExpressionFunctionOutput.h"
 #include "Materials/MaterialExpressionGraphData.h"
 #include "Materials/MaterialExpressionMakeMaterialAttributes.h"
 #include "Materials/MaterialExpressionMaterialAttributeLayers.h"
-#include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/MaterialExpressionNamedReroute.h"
 #include "Materials/MaterialExpressionQualitySwitch.h"
 #include "Materials/MaterialExpressionRuntimeVirtualTextureOutput.h"
@@ -79,6 +77,8 @@
 #include "Materials/MaterialExpressionComment.h"
 #include "Materials/MaterialExpressionCustomOutput.h"
 #include "Materials/MaterialExpressionFeatureLevelSwitch.h"
+#include "Materials/MaterialExpressionFunctionOutput.h"
+#include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/MaterialStaticSwitchBranchOverrideRegistry.h"
 #include "Materials/MaterialUpdateScope.h"
 #include "Materials/Translation/MaterialTranslator.h"
@@ -1040,15 +1040,7 @@ void UE::MaterialBuild::CompileMaterialsForRemoteRecompile(
 
 FExpressionInput* FMaterialBuildData::GetExpressionInputForProperty(EMaterialProperty InProperty)
 {
-	FMaterialInputDescription InputDescription;
-	if (GetExpressionInputDescription(InProperty, InputDescription))
-	{
-		if (!InputDescription.bHidden)
-		{
-			return InputDescription.Input;
-		}
-	}
-	return nullptr;
+	return GetOwner().GetEditorOnlyData()->GetExpressionInputForProperty(InProperty);
 }
 
 static void SetMaterialInputDescription(FColorMaterialInput& Input, bool bHidden, FMaterialInputDescription& OutDescription)
@@ -1112,6 +1104,7 @@ static void SetMaterialInputDescription(FSubstrateMaterialInput& Input, bool bHi
 	OutDescription.bHidden = bHidden;
 }
 
+// Maps the same properties as UMaterialEditorOnlyData::GetExpressionInputForProperty; a new material input goes in both.
 bool FMaterialBuildData::GetExpressionInputDescription(EMaterialProperty InProperty, FMaterialInputDescription& OutDescription)
 {
 	UMaterialEditorOnlyData* EditorOnly = GetOwner().GetEditorOnlyData();

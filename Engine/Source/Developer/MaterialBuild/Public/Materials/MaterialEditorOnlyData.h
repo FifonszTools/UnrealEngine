@@ -22,6 +22,7 @@
 #define UE_API MATERIALBUILD_API
 
 class UAssetUserData;
+enum EMaterialProperty : int;
 
 #if WITH_EDITOR
 struct FMaterialInputDescription
@@ -198,6 +199,9 @@ public:
 
 	/** Return true if the Substrate's auto-conversion applied to this material */
 	UE_API bool IsSubstrateAutoConverted() const;
+
+	/** The input that sets Property, or null when the material has no input for it. */
+	UE_API FExpressionInput* GetExpressionInputForProperty(EMaterialProperty Property);
 };
 #endif // WITH_EDITOR
 

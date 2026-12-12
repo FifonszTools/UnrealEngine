@@ -34,6 +34,8 @@ public:
 	virtual void OnMaterialAggregateCycleCleared(const UMaterialAggregate&, FName) override {}
 	virtual void OnNumericParameterDefaultChanged(UMaterialExpression&, EMaterialParameterType, FName, const UE::Shader::FValue&) override {}
 	virtual void ReconstructExpressionGraphNode(UMaterialExpression&) override {}
+	virtual void RecreateExpressionGraphNode(UMaterialExpression&) override {}
+	virtual void ForcePropertyWindowRebuild(UObject&) override {}
 	virtual bool IsMaterialCacheExpressionNonUVDerived(const UMaterialExpression&, uint64&) const override { return false; }
 };
 

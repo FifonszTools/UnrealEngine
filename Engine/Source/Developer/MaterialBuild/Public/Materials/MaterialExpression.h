@@ -893,6 +893,12 @@ namespace UE::Materials
 {
 /** Calls Object's PostEditChangeProperty as the editor does when it changes the property named Name. */
 UE_API void SendPostEditChangeProperty(UObject* Object, const FName& Name);
+
+/** Whether two outputs are the same, including the case of their names, which the editor displays. */
+UE_API bool IsSameExpressionOutput(const FExpressionOutput& A, const FExpressionOutput& B);
+
+/** The value type of what Input connects to, seen through reroutes: material attributes, Substrate data or the output's own type. */
+UE_API EMaterialValueType GetRealInputValueType(const FExpressionInput& Input);
 }
 #endif // WITH_EDITOR
 

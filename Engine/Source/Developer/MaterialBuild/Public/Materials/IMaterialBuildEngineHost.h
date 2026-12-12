@@ -19,6 +19,7 @@ class UMaterialAggregate;
 class UMaterialExpression;
 class UMaterialInstance;
 class UMaterialInterface;
+class UObject;
 class UPackage;
 struct FMaterialParameterInfo;
 enum class EMaterialParameterType : uint8;
@@ -99,6 +100,12 @@ public:
 
 	/** Rebuilds the graph node a material editor shows for Expression, if it has one, after its pins changed. */
 	virtual void ReconstructExpressionGraphNode(UMaterialExpression& Expression) = 0;
+
+	/** Recreates the graph node a material editor shows for Expression, if it has one, and relinks it, after its inputs or outputs changed. */
+	virtual void RecreateExpressionGraphNode(UMaterialExpression& Expression) = 0;
+
+	/** Rebuilds the property windows that show Object, e.g. after an edit changed which of its properties they show. */
+	virtual void ForcePropertyWindowRebuild(UObject& Object) = 0;
 
 	/**
 	 * For a material with a material cache output: adds the UV channels Expression reads to UVChannelsUsedMask, and returns

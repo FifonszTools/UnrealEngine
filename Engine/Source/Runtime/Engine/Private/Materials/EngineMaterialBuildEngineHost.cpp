@@ -196,6 +196,19 @@ public:
 		}
 	}
 
+	virtual void RecreateExpressionGraphNode(UMaterialExpression& Expression) override
+	{
+		if (UEdGraphNode* GraphNode = Expression.GetPartial<FMaterialExpressionGraphData>().GraphNode)
+		{
+			GEditorMaterialGraphProvider->RecreateAndLinkMaterialGraphNode(GraphNode);
+		}
+	}
+
+	virtual void ForcePropertyWindowRebuild(UObject& Object) override
+	{
+		FEditorSupportDelegates::ForcePropertyWindowRebuild.Broadcast(&Object);
+	}
+
 	virtual bool IsMaterialCacheExpressionNonUVDerived(const UMaterialExpression& Expression, uint64& UVChannelsUsedMask) const override
 	{
 		return MaterialCacheIsExpressionNonUVDerived(&Expression, UVChannelsUsedMask);

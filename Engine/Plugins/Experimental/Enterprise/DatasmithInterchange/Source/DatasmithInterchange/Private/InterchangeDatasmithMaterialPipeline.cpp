@@ -23,7 +23,6 @@
 #include "InterchangeMaterialInstanceNode.h"
 #include "Nodes/InterchangeUserDefinedAttribute.h"
 
-#include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/MaterialFunction.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInstanceDynamic.h"
@@ -31,6 +30,7 @@
 #include "UObject/ObjectRedirector.h"
 
 #if WITH_EDITOR
+#include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/MaterialInstanceConstantBuildData.h"
 #endif
 

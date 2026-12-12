@@ -8,13 +8,13 @@
 #include "Materials/Material.h"
 #if WITH_EDITOR
 #include "Materials/MaterialBuildData.h"
+#include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/MaterialFunctionInterfaceUtils.h"
 #endif
 #include "Materials/MaterialFunctionInterface.h"
 #include "Materials/MaterialInstance.h"
 #include "Materials/MaterialInstanceEngineData.h"
 #include "Materials/MaterialExpressionMaterialAttributeLayers.h"
-#include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Containers/Map.h"
 #include "Containers/Set.h"
 #include "Cooker/CookDependency.h"

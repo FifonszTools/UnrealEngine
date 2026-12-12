@@ -9,7 +9,12 @@
 #include "Materials/IMaterialBuildEngineHost.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialAggregate.h"
+#include "Materials/MaterialEditorOnlyData.h"
+#include "Materials/MaterialExpressionFunctionInput.h"
+#include "Materials/MaterialExpressionFunctionOutput.h"
+#include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/MaterialInstanceConstant.h"
+#include "Materials/MaterialProperty.h"
 #include "Materials/MaterialUpdateScope.h"
 #include "Misc/ScopeExit.h"
 #include "TestHarness.h"
@@ -34,6 +39,8 @@ public:
 	TArray<UMaterialInterface*> Published;
 	int32 NumRedraws = 0;
 	TArray<FName> ClearedAggregateAttributes;
+	int32 NumRecreatedNodes = 0;
+	int32 NumPropertyWindowRebuilds = 0;
 
 	FMaterialUpdateContext* GetFakeContext()
 	{
@@ -85,6 +92,8 @@ public:
 	}
 	virtual void OnNumericParameterDefaultChanged(UMaterialExpression&, EMaterialParameterType, FName, const UE::Shader::FValue&) override {}
 	virtual void ReconstructExpressionGraphNode(UMaterialExpression&) override {}
+	virtual void RecreateExpressionGraphNode(UMaterialExpression&) override { ++NumRecreatedNodes; }
+	virtual void ForcePropertyWindowRebuild(UObject&) override { ++NumPropertyWindowRebuilds; }
 	virtual bool IsMaterialCacheExpressionNonUVDerived(const UMaterialExpression&, uint64&) const override { return false; }
 
 private:
@@ -177,6 +186,55 @@ TEST_CASE("MaterialBuild::EngineHost::RoutesUpdatesAndServices", "[MaterialBuild
 		CHECK(Scope.GetContext() == nullptr);
 	}
 	CHECK(Recording.NumBegun == 3);
+}
+
+// The function call, input and output expressions live in MaterialBuild but keep their Engine paths, which saved
+// assets use. Without Engine, a material still finds the input of each property, function input names stay unique,
+// and the editor hooks reach the host.
+TEST_CASE("MaterialBuild::FunctionExpressions::PathsInputsAndHost", "[MaterialBuild][FunctionExpressions]")
+{
+	CHECK(UMaterialExpressionMaterialFunctionCall::StaticClass()->GetPathName() == TEXT("/Script/Engine.MaterialExpressionMaterialFunctionCall"));
+	CHECK(UMaterialExpressionFunctionInput::StaticClass()->GetPathName() == TEXT("/Script/Engine.MaterialExpressionFunctionInput"));
+	CHECK(UMaterialExpressionFunctionOutput::StaticClass()->GetPathName() == TEXT("/Script/Engine.MaterialExpressionFunctionOutput"));
+	CHECK(FFunctionExpressionInput::StaticStruct()->GetPathName() == TEXT("/Script/Engine.FunctionExpressionInput"));
+	CHECK(FFunctionExpressionOutput::StaticStruct()->GetPathName() == TEXT("/Script/Engine.FunctionExpressionOutput"));
+	CHECK(StaticEnum<EFunctionInputType>()->GetPathName() == TEXT("/Script/Engine.EFunctionInputType"));
+	CHECK(StaticEnum<EBlendInputRelevance>()->GetPathName() == TEXT("/Script/Engine.EBlendInputRelevance"));
+
+	UMaterial* Material = NewObject<UMaterial>(GetTransientPackage());
+	UMaterialEditorOnlyData* EditorOnlyData = Material->GetEditorOnlyData();
+	REQUIRE(EditorOnlyData);
+	CHECK(EditorOnlyData->GetExpressionInputForProperty(MP_BaseColor) == &EditorOnlyData->BaseColor);
+	CHECK(EditorOnlyData->GetExpressionInputForProperty(MP_CustomData0) == &EditorOnlyData->ClearCoat);
+	CHECK(EditorOnlyData->GetExpressionInputForProperty(MP_CustomizedUVs2) == &EditorOnlyData->CustomizedUVs[2]);
+	CHECK(EditorOnlyData->GetExpressionInputForProperty(MP_MAX) == nullptr);
+
+	UMaterialExpressionFunctionInput* FirstInput = NewObject<UMaterialExpressionFunctionInput>(Material);
+	UMaterialExpressionFunctionInput* SameNameInput = NewObject<UMaterialExpressionFunctionInput>(Material);
+	for (UMaterialExpressionFunctionInput* Input : { FirstInput, SameNameInput })
+	{
+		Input->Material = Material;
+		EditorOnlyData->ExpressionCollection.AddExpression(Input);
+	}
+	SameNameInput->ValidateName();
+	CHECK(SameNameInput->InputName == FName(TEXT("In"), 2));
+
+	FRecordingHost Recording;
+	SetEngineHost(&Recording);
+	ON_SCOPE_EXIT { SetEngineHost(nullptr); };
+
+	// Changing the called function changes the node's pins, so the node the editor shows is recreated.
+	UMaterialExpressionMaterialFunctionCall* Call = NewObject<UMaterialExpressionMaterialFunctionCall>(Material);
+	Call->Material = Material;
+	CHECK_FALSE(Call->SetMaterialFunction(nullptr));
+	CHECK(Recording.NumRecreatedNodes == 1);
+	CHECK(Recording.NumPropertyWindowRebuilds == 0);
+
+	// An edit to a function input can change which of its properties are shown, so the property windows are rebuilt.
+	FPropertyChangedEvent DescriptionEdit(UMaterialExpressionFunctionInput::StaticClass()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(UMaterialExpressionFunctionInput, Description)), EPropertyChangeType::ValueSet);
+	FirstInput->PostEditChangeProperty(DescriptionEdit);
+	CHECK(Recording.NumPropertyWindowRebuilds == 1);
+	CHECK(Recording.NumRecreatedNodes == 1);
 }
 
 } // namespace UE::MaterialBuild::Tests

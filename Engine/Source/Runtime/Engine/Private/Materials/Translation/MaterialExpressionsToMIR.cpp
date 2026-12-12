@@ -425,29 +425,30 @@ bool UMaterialExpressionError::IsResultMaterialAttributes(int32 OutputIndex, TMa
 	return Type == EMaterialExpressionErrorType::MaterialAttributes;
 }
 
-void UMaterialExpressionMaterialFunctionCall::Build(FMaterialEmitter& Em)
+void FMaterialExpressionMaterialFunctionCallTranslation::Build(FMaterialEmitter& Em)
 {
-	if (!MaterialFunction)
+	UMaterialExpressionMaterialFunctionCall& Call = GetOwner();
+	if (!Call.MaterialFunction)
 	{
 		FString Message = TEXT("Missing Material Function");
-		MaterialTranslation::AppendMissingPackageDependencies(this, Message);
+		MaterialTranslation::AppendMissingPackageDependencies(&Call, Message);
 		FValueRef MissingFunctionError = Em.Error(Message);
-		for (int32 OutputIndex = 0; OutputIndex < GetOutputs().Num(); ++OutputIndex)
+		for (int32 OutputIndex = 0; OutputIndex < Call.GetOutputs().Num(); ++OutputIndex)
 		{
 			Em.Output(OutputIndex, MissingFunctionError);
 		}
 		return;
 	}
 
-	MIR::TTemporaryArray<FMaterialSubgraphOutputMapping> OutputMappings{ FunctionOutputs.Num() };
-	for (int i = 0; i < FunctionOutputs.Num(); ++i)
+	MIR::TTemporaryArray<FMaterialSubgraphOutputMapping> OutputMappings{ Call.FunctionOutputs.Num() };
+	for (int i = 0; i < Call.FunctionOutputs.Num(); ++i)
 	{
-		OutputMappings[i].Expression  = FunctionOutputs[i].ExpressionOutput.Get();
+		OutputMappings[i].Expression  = Call.FunctionOutputs[i].ExpressionOutput.Get();
 		OutputMappings[i].OutputIndex = 0; // Note: UMaterialExpressionFunctionOutput have a single bypass expression output
 	}
 	// Pass FunctionParameterInfo so that material parameters inside layer/blend functions are scoped with
 	// {Name, LayerParameter/BlendParameter, Index}.
-	Em.Subgraph(MaterialFunction->GetFName(), FunctionInputs.Num(), OutputMappings, FunctionParameterInfo, MaterialFunction);
+	Em.Subgraph(Call.MaterialFunction->GetFName(), Call.FunctionInputs.Num(), OutputMappings, Call.FunctionParameterInfo, Call.MaterialFunction);
 }
 
 // Present in the build user data once the layers expression of the material has been built, as only one is allowed.
@@ -698,24 +699,25 @@ void UMaterialExpressionLayerStack::Build(FMaterialEmitter& Em)
 	Em.Output(0, Em.Error(RemovedError));
 }
 
-void UMaterialExpressionFunctionInput::Build(FMaterialEmitter& Em)
+void FMaterialExpressionFunctionInputTranslation::Build(FMaterialEmitter& Em)
 {
-	if (InputType == FunctionInput_Aggregate && !InputAggregate)
+	UMaterialExpressionFunctionInput& Input = GetOwner();
+	if (Input.InputType == FunctionInput_Aggregate && !Input.InputAggregate)
 	{
-		UE_MIR_ERROR(Em, TEXT("Function input '%s' is of type Aggregate but has no aggregate asset."), *InputName.ToString());
+		UE_MIR_ERROR(Em, TEXT("Function input '%s' is of type Aggregate but has no aggregate asset."), *Input.InputName.ToString());
 	}
 
 	FValueRef OutputValue{};
 
 	// Only an aggregate input passes the variant through. Compatibility mode: a primitive one does too, as it reads a
 	// MaterialAttributes value as the attribute of the slice, see FMaterialGraph::RequestInputValue.
-	const uint64 InputVariant = InputType == FunctionInput_MaterialAttributes || InputType == FunctionInput_Aggregate || Em.IsCompatibilityMode() ? Em.GetVariant() : 0;
+	const uint64 InputVariant = Input.InputType == FunctionInput_MaterialAttributes || Input.InputType == FunctionInput_Aggregate || Em.IsCompatibilityMode() ? Em.GetVariant() : 0;
 
 	// When inside the scope of a function (a function call, or a layer or blend of a layer stack), find our input index
 	// and fetch the value the scope provides.
 	if (const UMaterialFunctionInterface* SubgraphFunction = Em.GetSubgraphFunction())
 	{
-		const int32 InputIndex = Em.FindSubgraphInput(this);
+		const int32 InputIndex = Em.FindSubgraphInput(&Input);
 		if (InputIndex != INDEX_NONE)
 		{
 			// Fetch non-erroring; an unconnected input falls through to the Preview pin and then a type-appropriate default below (object types still error there).                                             
@@ -730,22 +732,22 @@ void UMaterialExpressionFunctionInput::Build(FMaterialEmitter& Em)
 		}
 		else if (!Em.IsCompatibilityMode())
 		{
-			UE_MIR_ERROR(Em, TEXT("Function input '%s' not found in call '%s'."), *InputName.ToString(), *SubgraphFunction->GetName());
+			UE_MIR_ERROR(Em, TEXT("Function input '%s' not found in call '%s'."), *Input.InputName.ToString(), *SubgraphFunction->GetName());
 		}
-		else if (!bUsePreviewValueAsDefault && !Preview.GetTracedInput().Expression)
+		else if (!Input.bUsePreviewValueAsDefault && !Input.Preview.GetTracedInput().Expression)
 		{
 			// Compatibility mode: a stale call without this input falls back to the preview, like legacy, which errors only when there is none.
-			UE_MIR_ERROR(Em, TEXT("Missing function input '%s'"), *InputName.ToString());
+			UE_MIR_ERROR(Em, TEXT("Missing function input '%s'"), *Input.InputName.ToString());
 		}
 	}
 
 	// Not inside a call or no provided value. Use the preview connection or a default constant.
 	if (!OutputValue)
 	{
-		OutputValue = Em.TryInput(&Preview, InputVariant);
+		OutputValue = Em.TryInput(&Input.Preview, InputVariant);
 
 		// Compatibility mode: like legacy, a connected Preview pin with no value gives no value, not the preview value.
-		if (Em.IsValueMissing(&Preview, OutputValue))
+		if (Em.IsValueMissing(&Input.Preview, OutputValue))
 		{
 			return;
 		}
@@ -753,10 +755,10 @@ void UMaterialExpressionFunctionInput::Build(FMaterialEmitter& Em)
 
 	// A user aggregate is never cast. The value must already be of the declared aggregate. With no value from the caller
 	// or the Preview pin, the input takes the aggregate's attribute defaults.
-	if (InputType == FunctionInput_Aggregate)
+	if (Input.InputType == FunctionInput_Aggregate)
 	{
 		FValueRef Error;
-		const MIR::FAggregate* MIRInputAggregate = Em.DeclareMaterialAggregate(InputAggregate, Error);
+		const MIR::FAggregate* MIRInputAggregate = Em.DeclareMaterialAggregate(Input.InputAggregate, Error);
 		UE_MIR_CHECK(Em, Error);
 
 		OutputValue = OutputValue ? Em.CheckIsAggregate(OutputValue, MIRInputAggregate) : Em.Aggregate(MIRInputAggregate);
@@ -768,7 +770,7 @@ void UMaterialExpressionFunctionInput::Build(FMaterialEmitter& Em)
 	// If a Value is available (either from the call or the preview input) cast it to our type.
 	if (OutputValue)
 	{
-		MIR::FType Type = Em.TypeFromMaterialValue(GetInputValueType(0));
+		MIR::FType Type = Em.TypeFromMaterialValue(Input.GetInputValueType(0));
 
 		// A MaterialAttributes input has no primitive type to widen, compatibility mode passes the value through below.
 		if (OutputValue->Type.IsDouble() && Type.IsPrimitive())
@@ -796,33 +798,33 @@ void UMaterialExpressionFunctionInput::Build(FMaterialEmitter& Em)
 	}
 	else
 	{
-		switch (InputType)
+		switch (Input.InputType)
 		{
 			case FunctionInput_Scalar:
-				OutputValue = Em.ConstantFloat(PreviewValue.X);
+				OutputValue = Em.ConstantFloat(Input.PreviewValue.X);
 				break;
 
 			case FunctionInput_Vector2:
-				OutputValue = Em.ConstantFloat2({ PreviewValue.X, PreviewValue.Y });
+				OutputValue = Em.ConstantFloat2({ Input.PreviewValue.X, Input.PreviewValue.Y });
 				break;
 
 			case FunctionInput_Vector3:
-				OutputValue = Em.ConstantFloat3({ PreviewValue.X, PreviewValue.Y, PreviewValue.Z });
+				OutputValue = Em.ConstantFloat3({ Input.PreviewValue.X, Input.PreviewValue.Y, Input.PreviewValue.Z });
 				break;
 
 			case FunctionInput_Vector4:
-				OutputValue = Em.ConstantFloat4(PreviewValue);
+				OutputValue = Em.ConstantFloat4(Input.PreviewValue);
 				break;
 
 			case FunctionInput_Bool:
 			case FunctionInput_StaticBool:
-				OutputValue = Em.ConstantBool(PreviewValue.X != 0.0f);
+				OutputValue = Em.ConstantBool(Input.PreviewValue.X != 0.0f);
 				break;
 
 			case FunctionInput_MaterialAttributes:
 			{
 				// Like legacy, the preview value goes to EmissiveColor and the other attributes take their defaults.
-				const MIR::FAttributeAssignment EmissiveColorAssignment = { *FMaterialAttributeDefinitionMap::GetAttributeName(MP_EmissiveColor), Em.ConstantFloat3({ PreviewValue.X, PreviewValue.Y, PreviewValue.Z }) };
+				const MIR::FAttributeAssignment EmissiveColorAssignment = { *FMaterialAttributeDefinitionMap::GetAttributeName(MP_EmissiveColor), Em.ConstantFloat3({ Input.PreviewValue.X, Input.PreviewValue.Y, Input.PreviewValue.Z }) };
 				OutputValue = Em.Aggregate(Em.GetMaterialAttributesAggregate(), {}, MakeArrayView(&EmissiveColorAssignment, 1));
 				break;
 			}
@@ -848,18 +850,19 @@ void UMaterialExpressionFunctionInput::Build(FMaterialEmitter& Em)
 	Em.Output(0, OutputValue);
 }
 
-void UMaterialExpressionFunctionOutput::Build(FMaterialEmitter& Em)
+void FMaterialExpressionFunctionOutputTranslation::Build(FMaterialEmitter& Em)
 {
-	MIR::FValueRef Value = Em.Input(&A);
+	UMaterialExpressionFunctionOutput& Output = GetOwner();
+	MIR::FValueRef Value = Em.Input(&Output.A);
 	if (!Value)
 	{
 		return;
 	}
 
-	if (OutputAggregate)
+	if (Output.OutputAggregate)
 	{
 		MIR::FValueRef Error;
-		const MIR::FAggregate* MIROutputAggregate = Em.DeclareMaterialAggregate(OutputAggregate, Error);
+		const MIR::FAggregate* MIROutputAggregate = Em.DeclareMaterialAggregate(Output.OutputAggregate, Error);
 		UE_MIR_CHECK(Em, Error);
 		Value = Em.CheckIsAggregate(Value, MIROutputAggregate);
 		UE_MIR_CHECK(Em, Value);

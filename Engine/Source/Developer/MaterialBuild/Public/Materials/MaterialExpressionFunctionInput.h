@@ -13,14 +13,13 @@
 #endif
 #include "MaterialExpressionFunctionInput.generated.h"
 
-#define UE_API ENGINE_API
+#define UE_API MATERIALBUILD_API
 
-class FMaterialCompiler;
 class UMaterialAggregate;
 struct FPropertyChangedEvent;
 
 /** Supported input types */
-UENUM(BlueprintType)
+UENUM(BlueprintType, ScriptPackage=Engine)
 enum EFunctionInputType : int
 {
 	FunctionInput_Scalar UMETA(DisplayName = "Scalar"),
@@ -42,7 +41,7 @@ enum EFunctionInputType : int
 #define EXPECTED_NUM_INPUT_TYPES 14
 
 /** Supported input types */
-UENUM()
+UENUM(ScriptPackage=Engine)
 enum EBlendInputRelevance : int
 {
 	/**
@@ -61,7 +60,7 @@ enum EBlendInputRelevance : int
 };
 
 #if WITH_EDITOR
-UCLASS(hidecategories=object, MinimalAPI)
+UCLASS(hidecategories=object, MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpressionFunctionInput : public UMaterialExpression
 {
 	GENERATED_UCLASS_BODY()
@@ -116,8 +115,8 @@ class UMaterialExpressionFunctionInput : public UMaterialExpression
 	* These create and delete new FExpression objects on the heap, but are public to allow creation and removal from external systems. 
 	* Use the corresponding pop and push to manage internal behaviour of EffectivePreviews within this class.
 	*/
-	FExpressionInput* AddNewEffectivePreviewDuringCompile(FExpressionInput& InEffectivePreview);
-	void RemoveLastEffectivePreviewDuringCompile();
+	UE_API FExpressionInput* AddNewEffectivePreviewDuringCompile(FExpressionInput& InEffectivePreview);
+	UE_API void RemoveLastEffectivePreviewDuringCompile();
 
 	//~ Begin UObject Interface.
 	virtual void PostLoad() override;
@@ -128,16 +127,12 @@ class UMaterialExpressionFunctionInput : public UMaterialExpression
 	//~ End UObject Interface.
 
 	//~ Begin UMaterialExpression Interface
-	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual FBuildParams GetBuildParams() const override { return UMaterialExpression::GetBuildParams().EnableOnDemandInputRequest(); }
 	virtual void GetExpressionToolTip(TArray<FString>& OutToolTip) override;
-	virtual int32 CompilePreview(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 
 
 	virtual bool IsResultSubstrateMaterial(int32 OutputIndex, TMaterialRecursionGuard<UMaterialExpression> RecursionGuard) override;
-	virtual void GatherSubstrateMaterialInfo(FSubstrateMaterialInfo& SubstrateMaterialInfo, int32 OutputIndex) override;
 	virtual FSubstrateOperator* SubstrateGenerateMaterialTopologyTree(struct FSubstrateTranslatorDataInterface& SubstrateTranslatorData, class UMaterialExpression* Parent, int32 OutputIndex) override;
 	virtual bool IsResultMaterialAttributes(int32 OutputIndex, TMaterialRecursionGuard<UMaterialExpression> RecursionGuard) override;
 	virtual EMaterialValueType GetInputValueType(int32 InputIndex) override;
@@ -158,8 +153,8 @@ class UMaterialExpressionFunctionInput : public UMaterialExpression
 	UE_API void ValidateName();
 
 private:
-	/** Helper function which compiles this expression for previewing. */
-	int32 CompilePreviewValue(FMaterialCompiler* Compiler);
+	// Compiles the input, which needs the legacy compiler and the effective preview stack.
+	friend struct FMaterialExpressionFunctionInputTranslation;
 
 	/** Stashed data between a Pre/PostEditChange event */
 	FName InputNameBackup;
@@ -168,8 +163,8 @@ private:
 	TArray<FExpressionInput*> EffectivePreviewDuringCompile;
 
 	/** Push and pop management of the effective previews should be restricted to internal functions only to avoid memory leaks. */
-	void PushEffectivePreviewDuringCompile(FExpressionInput* InEffectivePreview);
-	FExpressionInput* PopEffectivePreviewDuringCompile();
+	UE_API void PushEffectivePreviewDuringCompile(FExpressionInput* InEffectivePreview);
+	UE_API FExpressionInput* PopEffectivePreviewDuringCompile();
 };
 #endif // WITH_EDITOR
 

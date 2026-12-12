@@ -28,14 +28,15 @@
 #if WITH_EDITOR
 #include "Materials/MaterialAttributeDefinitionMap.h"
 #include "Materials/MaterialBuildData.h"
+#include "Materials/MaterialBuildExpressionTranslation.h"
 #include "Materials/MaterialEditorOnlyData.h"
 #include "Materials/MaterialExpressionCustomOutput.h"
+#include "Materials/MaterialExpressionFunctionInput.h"
+#include "Materials/MaterialExpressionFunctionOutput.h"
+#include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/MaterialExpressionUtils.h"
 #endif
 #include "Materials/MaterialExpressionAbsorptionMediumMaterialOutput.h"
-#include "Materials/MaterialExpressionFunctionInput.h"
-#include "Materials/MaterialExpressionFunctionOutput.h" 
-#include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/MaterialExpressionNoise.h"
 #include "Materials/MaterialExpressionSingleLayerWaterMaterialOutput.h"
 #include "Materials/MaterialExpressionTextureBase.h"
@@ -822,14 +823,14 @@ void FHLSLMaterialTranslator::GatherCustomVertexInterpolators(const ExpressionsA
 			if (FunctionCall->MaterialFunction)
 			{
 				FMaterialFunctionCompileState LocalState(FunctionCall);
-				FunctionCall->LinkFunctionIntoCaller(this);
+				FunctionCall->GetPartial<FMaterialExpressionMaterialFunctionCallTranslation>().LinkFunctionIntoCaller(this);
 				PushFunction(&LocalState);
 
 				GatherCustomVertexInterpolators(FunctionCall->MaterialFunction->GetExpressions());
 
 				FMaterialFunctionCompileState* CompileState = PopFunction();
 				check(CompileState->ExpressionStack.Num() == 0);
-				FunctionCall->UnlinkFunctionFromCaller(this);
+				FunctionCall->GetPartial<FMaterialExpressionMaterialFunctionCallTranslation>().UnlinkFunctionFromCaller(this);
 			}
 		}
 		else if (UMaterialExpressionMaterialAttributeLayers* LayersExpression = Cast<UMaterialExpressionMaterialAttributeLayers>(Expression))
@@ -847,14 +848,14 @@ void FHLSLMaterialTranslator::GatherCustomVertexInterpolators(const ExpressionsA
 					if (Layer && Layer->MaterialFunction)
 					{
 						FMaterialFunctionCompileState LocalState(Layer);
-						Layer->LinkFunctionIntoCaller(this);
+						Layer->GetPartial<FMaterialExpressionMaterialFunctionCallTranslation>().LinkFunctionIntoCaller(this);
 						PushFunction(&LocalState);
 						
 						GatherCustomVertexInterpolators(Layer->MaterialFunction->GetExpressions());
 
 						FMaterialFunctionCompileState* CompileState = PopFunction();
 						check(CompileState->ExpressionStack.Num() == 0);
-						Layer->UnlinkFunctionFromCaller(this);
+						Layer->GetPartial<FMaterialExpressionMaterialFunctionCallTranslation>().UnlinkFunctionFromCaller(this);
 					}
 				}
 
@@ -863,14 +864,14 @@ void FHLSLMaterialTranslator::GatherCustomVertexInterpolators(const ExpressionsA
 					if (Blend && Blend->MaterialFunction)
 					{
 						FMaterialFunctionCompileState LocalState(Blend);
-						Blend->LinkFunctionIntoCaller(this);
+						Blend->GetPartial<FMaterialExpressionMaterialFunctionCallTranslation>().LinkFunctionIntoCaller(this);
 						PushFunction(&LocalState);
 
 						GatherCustomVertexInterpolators(Blend->MaterialFunction->GetExpressions());
 
 						FMaterialFunctionCompileState* CompileState = PopFunction();
 						check(CompileState->ExpressionStack.Num() == 0);
-						Blend->UnlinkFunctionFromCaller(this);
+						Blend->GetPartial<FMaterialExpressionMaterialFunctionCallTranslation>().UnlinkFunctionFromCaller(this);
 					}
 				}
 			}
@@ -1078,14 +1079,14 @@ EMaterialExpressionVisitResult FHLSLMaterialTranslator::VisitExpressionsRecursiv
 			if (FunctionCall->MaterialFunction)
 			{
 				FMaterialFunctionCompileState LocalState(FunctionCall);
-				FunctionCall->LinkFunctionIntoCaller(this);
+				FunctionCall->GetPartial<FMaterialExpressionMaterialFunctionCallTranslation>().LinkFunctionIntoCaller(this);
 				PushFunction(&LocalState);
 
 				VisitResult = VisitExpressionsRecursive(FunctionCall->MaterialFunction->GetExpressions(), InVisitor);
 
 				FMaterialFunctionCompileState* CompileState = PopFunction();
 				check(CompileState->ExpressionStack.Num() == 0);
-				FunctionCall->UnlinkFunctionFromCaller(this);
+				FunctionCall->GetPartial<FMaterialExpressionMaterialFunctionCallTranslation>().UnlinkFunctionFromCaller(this);
 
 				if (VisitResult == MVR_STOP)
 				{
@@ -1108,14 +1109,14 @@ EMaterialExpressionVisitResult FHLSLMaterialTranslator::VisitExpressionsRecursiv
 					if (Layer && Layer->MaterialFunction)
 					{
 						FMaterialFunctionCompileState LocalState(Layer);
-						Layer->LinkFunctionIntoCaller(this);
+						Layer->GetPartial<FMaterialExpressionMaterialFunctionCallTranslation>().LinkFunctionIntoCaller(this);
 						PushFunction(&LocalState);
 
 						VisitResult = VisitExpressionsRecursive(Layer->MaterialFunction->GetExpressions(), InVisitor);
 
 						FMaterialFunctionCompileState* CompileState = PopFunction();
 						check(CompileState->ExpressionStack.Num() == 0);
-						Layer->UnlinkFunctionFromCaller(this);
+						Layer->GetPartial<FMaterialExpressionMaterialFunctionCallTranslation>().UnlinkFunctionFromCaller(this);
 
 						if (VisitResult == MVR_STOP)
 						{
@@ -1129,14 +1130,14 @@ EMaterialExpressionVisitResult FHLSLMaterialTranslator::VisitExpressionsRecursiv
 					if (Blend && Blend->MaterialFunction)
 					{
 						FMaterialFunctionCompileState LocalState(Blend);
-						Blend->LinkFunctionIntoCaller(this);
+						Blend->GetPartial<FMaterialExpressionMaterialFunctionCallTranslation>().LinkFunctionIntoCaller(this);
 						PushFunction(&LocalState);
 
 						VisitResult = VisitExpressionsRecursive(Blend->MaterialFunction->GetExpressions(), InVisitor);
 
 						FMaterialFunctionCompileState* CompileState = PopFunction();
 						check(CompileState->ExpressionStack.Num() == 0);
-						Blend->UnlinkFunctionFromCaller(this);
+						Blend->GetPartial<FMaterialExpressionMaterialFunctionCallTranslation>().UnlinkFunctionFromCaller(this);
 
 						if (VisitResult == MVR_STOP)
 						{

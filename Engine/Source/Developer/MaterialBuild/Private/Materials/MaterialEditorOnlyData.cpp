@@ -5,6 +5,7 @@
 
 #if WITH_EDITOR
 #include "Materials/MaterialAttributeDefinitions.h"
+#include "Materials/MaterialProperty.h"
 #include "RenderUtils.h"
 #endif // WITH_EDITOR
 
@@ -64,5 +65,41 @@ void UMaterialEditorOnlyData::ResetSubstrateConversionVersion()
 bool UMaterialEditorOnlyData::IsSubstrateAutoConverted() const
 {
 	return SubstrateConversionVersion > UE::MaterialEditorOnlyData::Private::GetSubstrateNoConversionVersion();
+}
+
+// Maps the same properties as Engine's FMaterialBuildData::GetExpressionInputDescription; a new material input goes in both.
+FExpressionInput* UMaterialEditorOnlyData::GetExpressionInputForProperty(EMaterialProperty Property)
+{
+	switch (Property)
+	{
+	case MP_EmissiveColor: return &EmissiveColor;
+	case MP_Opacity: return &Opacity;
+	case MP_OpacityMask: return &OpacityMask;
+	case MP_BaseColor: return &BaseColor;
+	case MP_Metallic: return &Metallic;
+	case MP_Specular: return &Specular;
+	case MP_Roughness: return &Roughness;
+	case MP_Anisotropy: return &Anisotropy;
+	case MP_Normal: return &Normal;
+	case MP_Tangent: return &Tangent;
+	case MP_WorldPositionOffset: return &WorldPositionOffset;
+	case MP_Displacement: return &Displacement;
+	case MP_SubsurfaceColor: return &SubsurfaceColor;
+	case MP_CustomData0: return &ClearCoat;
+	case MP_CustomData1: return &ClearCoatRoughness;
+	case MP_AmbientOcclusion: return &AmbientOcclusion;
+	case MP_Refraction: return &Refraction;
+	case MP_MaterialAttributes: return &MaterialAttributes;
+	case MP_PixelDepthOffset: return &PixelDepthOffset;
+	case MP_ShadingModel: return &ShadingModelFromMaterialExpression;
+	case MP_SurfaceThickness: return &SurfaceThickness;
+	case MP_FrontMaterial: return &FrontMaterial;
+	default:
+		if (Property >= MP_CustomizedUVs0 && Property <= MP_CustomizedUVs7)
+		{
+			return &CustomizedUVs[Property - MP_CustomizedUVs0];
+		}
+		return nullptr;
+	}
 }
 #endif // WITH_EDITOR
