@@ -2988,12 +2988,15 @@ public:
 	}
 };
 
+// Constant-initialized, so it is ready before any static initializer can translate.
 const FEngineTextureKindTranslator GEngineTextureKindTranslator;
 
 } // namespace
 
-// Constant-initialized, so it is set before any static initializer can translate.
-const ITextureKindTranslator* GTextureKindTranslator = &GEngineTextureKindTranslator;
+const ITextureKindTranslator& GetTextureKindTranslator()
+{
+	return GEngineTextureKindTranslator;
+}
 
 } // namespace MaterialTranslation
 

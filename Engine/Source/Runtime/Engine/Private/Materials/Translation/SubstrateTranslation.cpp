@@ -69,7 +69,7 @@ struct FSubstrateTranslation
 	// Set when the material is translated to preview one of its nodes: the output of the node previewed.
 	TOptional<FExpressionInput> PreviewInput;
 
-	// The front material EmitSubstrateFrontMaterial emitted for the default compilation context.
+	// The front material EmitFrontMaterial emitted for the default compilation context.
 	FValueRef FrontMaterial;
 
 	// Whether every compilation context uses the tree of the default one. The root node of a material authored without
@@ -159,7 +159,7 @@ void FEngineSubstrateTranslator::UpdateAnisotropy(MIR::FUserData& BuildUserData,
 /*------------------------------------------------------------------------------------------------------------------*/
 
 // Expressions emit Substrate BSDFs and operators as nodes describing them: the tree they are part of is only known once
-// the whole material is emitted. EmitSubstrateFrontMaterial emits, for each position a node takes in the tree of each
+// the whole material is emitted. EmitFrontMaterial emits, for each position a node takes in the tree of each
 // compilation context, its placed counterpart with the data of that position. Only the placed externs translate to HLSL.
 
 static void ReportUnplacedSubstrateNode(MIR::FExternAnalysisContext& Context)
@@ -191,7 +191,7 @@ struct FSubstrateDefaultSlabExtern
 		return
 			{
 				.Name = TEXTVIEW("SubstrateDefaultSlab"),
-				.Type = MaterialTranslation::GetSubstrateDataType(),
+				.Type = MaterialTranslation::GetSubstrateTranslator().GetDataType(),
 				.Flags = MIR::EExternFlags::NoDifferentials | MIR::EExternFlags::Pure,
 			};
 	}
@@ -239,7 +239,7 @@ struct FSubstrateBSDFExtern
 		return
 			{
 				.Name = TEXTVIEW("SubstrateBSDF"),
-				.Type = MaterialTranslation::GetSubstrateDataType(),
+				.Type = MaterialTranslation::GetSubstrateTranslator().GetDataType(),
 				.Flags = MIR::EExternFlags::NoDifferentials | MIR::EExternFlags::Pure,
 			};
 	}
@@ -298,7 +298,7 @@ struct FSubstratePlacedBSDFExtern
 		return
 			{
 				.Name = TEXTVIEW("SubstratePlacedBSDF"),
-				.Type = MaterialTranslation::GetSubstrateDataType(),
+				.Type = MaterialTranslation::GetSubstrateTranslator().GetDataType(),
 				.Flags = MIR::EExternFlags::NoDifferentials | MIR::EExternFlags::Pure,
 			};
 	}
@@ -380,7 +380,7 @@ struct FSubstrateOperatorExtern
 		return
 			{
 				.Name = TEXTVIEW("SubstrateOperator"),
-				.Type = MaterialTranslation::GetSubstrateDataType(),
+				.Type = MaterialTranslation::GetSubstrateTranslator().GetDataType(),
 				.Flags = MIR::EExternFlags::NoDifferentials | MIR::EExternFlags::Pure,
 			};
 	}
@@ -431,7 +431,7 @@ struct FSubstratePlacedOperatorExtern
 		return
 			{
 				.Name = TEXTVIEW("SubstratePlacedOperator"),
-				.Type = MaterialTranslation::GetSubstrateDataType(),
+				.Type = MaterialTranslation::GetSubstrateTranslator().GetDataType(),
 				.Flags = MIR::EExternFlags::NoDifferentials,
 			};
 	}
@@ -536,7 +536,7 @@ struct FSubstratePromoteExtern
 		return
 			{
 				.Name = TEXTVIEW("SubstratePromote"),
-				.Type = MaterialTranslation::GetSubstrateDataType(),
+				.Type = MaterialTranslation::GetSubstrateTranslator().GetDataType(),
 				.Flags = MIR::EExternFlags::NoDifferentials,
 			};
 	}
@@ -2205,7 +2205,7 @@ static FValueRef EmitSubstrateHiddenConversion(FMaterialEmitter& Em, FValueRef M
 	UMaterialEditorOnlyData* EditorOnlyData = Material ? Material->GetEditorOnlyData() : nullptr;
 	if (!EditorOnlyData)
 	{
-		return MaterialTranslation::EmitSubstrateDefaultSlab(Em);
+		return MaterialTranslation::GetSubstrateTranslator().EmitDefaultSlab(Em);
 	}
 
 	USubsurfaceProfile* SSSProfile = MaterialInterface->GetPartial<FMaterialInterfaceEngineData>().GetSubsurfaceProfileRoot_Internal();
@@ -2220,7 +2220,7 @@ static FValueRef EmitSubstrateHiddenConversion(FMaterialEmitter& Em, FValueRef M
 				*TranslatorData.GetWaterScatteringCoefficients(), *TranslatorData.GetWaterAbsorptionCoefficients(), *TranslatorData.GetWaterPhaseG(), *TranslatorData.GetColorScaleBehindWater(),
 				SSSProfile != nullptr, SSSProfile,
 				EditorOnlyData->ShadingModelFromMaterialExpression.IsConnected())
-			: MaterialTranslation::EmitSubstrateDefaultSlab(Em);
+			: MaterialTranslation::GetSubstrateTranslator().EmitDefaultSlab(Em);
 	}
 	if (IsSubstrateShadingModelsDomain(Domain))
 	{
@@ -2340,7 +2340,7 @@ static FValueRef OutputSubstrateFrontMaterial(FMaterialEmitter& Em, FValueRef Fr
 	else
 	{
 		// Without a front material there is no tree.
-		FrontMaterials[Substrate::SCC_Default] = FrontMaterials[Substrate::SCC_FullySimplified] = MaterialTranslation::EmitSubstrateDefaultSlab(Em);
+		FrontMaterials[Substrate::SCC_Default] = FrontMaterials[Substrate::SCC_FullySimplified] = MaterialTranslation::GetSubstrateTranslator().EmitDefaultSlab(Em);
 	}
 
 	for (int32 ContextIndex = 0; ContextIndex < Substrate::SCC_MAX; ++ContextIndex)
@@ -2414,14 +2414,14 @@ MIR::FValueRef FEngineSubstrateTranslator::EmitFrontMaterial(FMaterialEmitter& E
 		FrontMaterial = Em.TryInput(FrontMaterialInput);
 		if (!FrontMaterial)
 		{
-			FrontMaterial = MaterialTranslation::EmitSubstrateDefaultSlab(Em);
+			FrontMaterial = MaterialTranslation::GetSubstrateTranslator().EmitDefaultSlab(Em);
 		}
 		else if (FrontMaterial.IsNotPoison() && !MaterialTranslation::IsSubstrateData(FrontMaterial->Type))
 		{
 			// The expression of the node previewed can say it outputs a Substrate material while it does not, like a node
 			// setting the front material of material attributes. Its preview shows on a default slab.
 			FrontMaterial = Translation.PreviewInput.IsSet()
-				? FValueRef(MaterialTranslation::EmitSubstrateDefaultSlab(Em))
+				? FValueRef(MaterialTranslation::GetSubstrateTranslator().EmitDefaultSlab(Em))
 				: Em.Error(FrontMaterial, TEXTVIEW("FrontMaterial must receive a SubstrateData value. Connect a Substrate BSDF node to this input."));
 		}
 
@@ -2436,7 +2436,7 @@ MIR::FValueRef FEngineSubstrateTranslator::EmitFrontMaterial(FMaterialEmitter& E
 		Translation.bSingleTree = true;
 
 		// Node previews neutralize the root node, so there is nothing to convert: the material is a default slab.
-		FrontMaterial = Translation.PreviewInput.IsSet() ? FValueRef(MaterialTranslation::EmitSubstrateDefaultSlab(Em)) : EmitSubstrateHiddenConversion(Em, MaterialAttributes);
+		FrontMaterial = Translation.PreviewInput.IsSet() ? FValueRef(MaterialTranslation::GetSubstrateTranslator().EmitDefaultSlab(Em)) : EmitSubstrateHiddenConversion(Em, MaterialAttributes);
 	}
 
 	Translation.FrontMaterial = OutputSubstrateFrontMaterial(Em, FrontMaterial, SurfaceThickness);
@@ -2445,7 +2445,7 @@ MIR::FValueRef FEngineSubstrateTranslator::EmitFrontMaterial(FMaterialEmitter& E
 
 MIR::FValueRef FEngineSubstrateTranslator::EmitPreviewColor(FMaterialEmitter& Em) const
 {
-	// The tree gives a Substrate material its preview color. EmitSubstrateFrontMaterial rooted it at the node previewed,
+	// The tree gives a Substrate material its preview color. EmitFrontMaterial rooted it at the node previewed,
 	// unless the material translates without Substrate.
 	const FValueRef FrontMaterial = GetSubstrateTranslation(Em.BuildUserData()).FrontMaterial;
 	if (!FrontMaterial)
@@ -2541,7 +2541,7 @@ void FEngineSubstrateTranslator::GenerateOutputAndDefines(MIR::FModule& Module, 
 	{
 		TranslatorData.GeneratePixelMemberDeclarationHLSLCode(ModuleData.SubstrateData.PixelMembersDeclarationHLSL, GSubstrateDataType.GetSpelling());
 
-		// The front materials are evaluated through custom outputs, see EmitSubstrateFrontMaterial.
+		// The front materials are evaluated through custom outputs, see EmitFrontMaterial.
 		FString& Initializers = ModuleData.SubstrateData.PixelInputInitializerValuesHLSL;
 		Initializers.Appendf(TEXT("\tPixelMaterialInputs.FrontMaterial = Parameters.%s0;\n"), GSubstrateFrontMaterialOutputNames[Substrate::SCC_Default]);
 		Initializers.Append(TEXT("\t#if SUBSTRATE_USE_FULLYSIMPLIFIED_MATERIAL == 1\n"));

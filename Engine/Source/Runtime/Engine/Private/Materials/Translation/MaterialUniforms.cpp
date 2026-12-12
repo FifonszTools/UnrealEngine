@@ -486,7 +486,7 @@ struct FMaterialUniformTableBuilder
 	{
 		TArray<const MIR::FValue*, TInlineAllocator<VIRTUALTEXTURE_SPACE_MAXLAYERS>> Layers;
 		int32 PreallocatedStackTextureIndex = INDEX_NONE;
-		MaterialTranslation::GTextureKindTranslator->GetStackLayout(Module, Source.Id, Layers, PreallocatedStackTextureIndex);
+		MaterialTranslation::GetTextureKindTranslator().GetStackLayout(Module, Source.Id, Layers, PreallocatedStackTextureIndex);
 
 		FMaterialVirtualTextureStack Stack(PreallocatedStackTextureIndex);
 		for (int32 LayerIndex = 0; LayerIndex < Layers.Num(); ++LayerIndex)
@@ -514,7 +514,7 @@ struct FMaterialUniformTableBuilder
 		TArray<FMaterialParameterInfo> MaterialCacheFieldParameters;
 		if (TableData.IsRoot())
 		{
-			MaterialTranslation::GTextureKindTranslator->GetMaterialCacheStacks(Module, MaterialCacheTags, MaterialCacheFieldParameters);
+			MaterialTranslation::GetTextureKindTranslator().GetMaterialCacheStacks(Module, MaterialCacheTags, MaterialCacheFieldParameters);
 		}
 		for (const FGuid& Tag : MaterialCacheTags)
 		{

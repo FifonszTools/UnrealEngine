@@ -36,9 +36,6 @@ struct FMaterialCacheAttributeDecl;
 struct FMaterialCacheTagLayout;
 class UMaterialCacheVirtualTextureTag;
 enum EDBufferTextureId : int;
-enum EFieldIntegerType : int;
-enum EFieldScalarType : int;
-enum EFieldVectorType : int;
 enum EMaterialShadingModel : int;
 enum ENoiseFunction : int;
 enum EPathTracingBufferTextureId : int;
@@ -1025,12 +1022,6 @@ public:
 
 	// UV (float2) mapped to the UV of the AR passthrough camera (float2).
 	UE_API MIR::FValueRef MapARPassthroughCameraUV(MIR::FValueRef UV);
-
-	// The physics field Target at WorldPosition (absolute, float3), the pixel's if null: sampled from the field's texture
-	// if bSample, otherwise evaluated. A vector field is a float3, the others a float. Zero on mobile.
-	UE_API MIR::FValueRef PhysicsField(MIR::FValueRef WorldPosition, EFieldVectorType Target, bool bSample);
-	UE_API MIR::FValueRef PhysicsField(MIR::FValueRef WorldPosition, EFieldScalarType Target, bool bSample);
-	UE_API MIR::FValueRef PhysicsField(MIR::FValueRef WorldPosition, EFieldIntegerType Target, bool bSample);
 
 	// The offset of a SpeedTree vertex (float3), in the vertex stage: Geometry, Wind and LOD (int) are an
 	// ESpeedTreeGeometryType, an ESpeedTreeWindType and an ESpeedTreeLODType; ExtraBend (float3, world space) bends it

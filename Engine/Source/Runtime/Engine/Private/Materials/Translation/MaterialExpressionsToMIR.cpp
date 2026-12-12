@@ -10,6 +10,7 @@
 #include "Engine/SpecularProfile.h"
 #include "Engine/SubsurfaceProfile.h"
 #include "Engine/ToonProfile.h"
+#include "Field/FieldSystemTypes.h"
 #include "MaterialCachedData.h"
 #include "MaterialDomain.h"
 #include "MaterialExpressionIO.h"
@@ -17,6 +18,7 @@
 #include "Materials/Translation/DistanceFieldTranslation.h"
 #include "Materials/Translation/MaterialModuleData.h"
 #include "Materials/Translation/NoiseTranslation.h"
+#include "Materials/Translation/PhysicsFieldTranslation.h"
 #include "Materials/Translation/SceneTextureTranslation.h"
 #include "Materials/Translation/SparseVolumeTextureTranslation.h"
 #include "Materials/Translation/SubstrateTranslation.h"
@@ -826,7 +828,7 @@ void UMaterialExpressionFunctionInput::Build(FMaterialEmitter& Em)
 
 			case FunctionInput_Substrate:
 				// Legacy also sets the slab emissive to the preview value, which the default slab does not carry.
-				OutputValue = MaterialTranslation::EmitSubstrateDefaultSlab(Em);
+				OutputValue = MaterialTranslation::GetSubstrateTranslator().EmitDefaultSlab(Em);
 				break;
 
 			case FunctionInput_Texture2D:
@@ -4013,7 +4015,7 @@ static FValueRef EmitMaterialAttributeTypeDefault(FMaterialEmitter& Em, int32 At
 	const MIR::FAggregateAttribute& Attribute = Em.GetMaterialAttributesAggregate()->Attributes[AttributeIndex];
 	if (MaterialTranslation::IsSubstrateData(Attribute.Type))
 	{
-		return MaterialTranslation::EmitSubstrateDefaultSlab(Em);
+		return MaterialTranslation::GetSubstrateTranslator().EmitDefaultSlab(Em);
 	}
 	if (const MIR::FAggregate* NestedAggregate = Attribute.Type.AsAggregate())
 	{
@@ -4399,7 +4401,7 @@ static FValueRef Blend(FMaterialEmitter& Em, EMaterialExpressionBlendMode PixelA
 	else if (MaterialTranslation::IsSubstrateData(A->Type))
 	{
 		// Ignore this attribute for now. FrontMaterial should be removed from MaterialAttributes. @massimo.tristano, @charles.derousiers, @sebastien.hillaire
-		return MaterialTranslation::EmitSubstrateDefaultSlab(Em);
+		return MaterialTranslation::GetSubstrateTranslator().EmitDefaultSlab(Em);
 	}
 	else
 	{
@@ -6013,6 +6015,45 @@ void UMaterialExpressionBindlessSwitch::Build(FMaterialEmitter& Em)
 	Em.Output(0, OutputValue);
 }
 
+// Reads the physics field Target, of the type OutputType (see MaterialTranslation::EmitPhysicsField).
+static FValueRef EmitPhysicsFieldOfType(FMaterialEmitter& Em, FValueRef InWorldPosition, EFieldOutputType OutputType, int32 Target, bool bSample)
+{
+	// TODO: add physics field sampling to mobile
+	if (Em.GetFeatureLevel() == ERHIFeatureLevel::ES3_1)
+	{
+		return OutputType == Field_Output_Vector ? Em.ConstantFloat3({ 0.0f, 0.0f, 0.0f }) : Em.ConstantFloat(0.0f);
+	}
+	if (const FValueRef Error = Em.CheckFeatureLevelIsAtLeast(ERHIFeatureLevel::SM5))
+	{
+		return Error;
+	}
+
+	// LWC_TODO: LWC aware physics field
+	const FValueRef Position = Em.Cast(InWorldPosition ? InWorldPosition : Em.WorldPosition(WPT_Default), MIR::FType::MakeFloatVector(3));
+	const TCHAR* Code = OutputType == Field_Output_Vector
+		? (bSample ? TEXT("MatPhysicsField_SamplePhysicsVectorField($0, $1)") : TEXT("MatPhysicsField_EvalPhysicsVectorField($0, $1)"))
+		: OutputType == Field_Output_Scalar
+		? (bSample ? TEXT("MatPhysicsField_SamplePhysicsScalarField($0, $1)") : TEXT("MatPhysicsField_EvalPhysicsScalarField($0, $1)"))
+		: (bSample ? TEXT("MatPhysicsField_SamplePhysicsIntegerField($0, $1)") : TEXT("MatPhysicsField_EvalPhysicsIntegerField($0, $1)"));
+	const MIR::EExternSimpleType Type = OutputType == Field_Output_Vector ? MIR::EExternSimpleType::Float3 : MIR::EExternSimpleType::Float1;
+	return Em.Extern<MIR::FExternSimpleHLSL>({ Type, Code }, Position, Em.ConstantInt(Target));
+}
+
+FValueRef MaterialTranslation::EmitPhysicsField(FMaterialEmitter& Em, FValueRef WorldPosition, EFieldVectorType Target, bool bSample)
+{
+	return EmitPhysicsFieldOfType(Em, WorldPosition, Field_Output_Vector, Target, bSample);
+}
+
+FValueRef MaterialTranslation::EmitPhysicsField(FMaterialEmitter& Em, FValueRef WorldPosition, EFieldScalarType Target, bool bSample)
+{
+	return EmitPhysicsFieldOfType(Em, WorldPosition, Field_Output_Scalar, Target, bSample);
+}
+
+FValueRef MaterialTranslation::EmitPhysicsField(FMaterialEmitter& Em, FValueRef WorldPosition, EFieldIntegerType Target, bool bSample)
+{
+	return EmitPhysicsFieldOfType(Em, WorldPosition, Field_Output_Integer, Target, bSample);
+}
+
 // Position defaults to the pixel's.
 template <typename TFieldTarget>
 static FValueRef EmitProcessPhysicsField(FMaterialEmitter& Em, FExpressionInput* PositionInput, EPositionOrigin PositionOriginType, TFieldTarget Target, const bool bSampleField)
@@ -6035,7 +6076,7 @@ static FValueRef EmitProcessPhysicsField(FMaterialEmitter& Em, FExpressionInput*
 	{
 		PositionValue = MaterialTranslation::EmitTransformVector(Em, Em.WorldPosition(WPT_CameraRelative), MCB_TranslatedWorld, MCB_World, true, {}, {});
 	}
-	return Em.PhysicsField(PositionValue, Target, bSampleField);
+	return MaterialTranslation::EmitPhysicsField(Em, PositionValue, Target, bSampleField);
 }
 
 void UMaterialExpressionSamplePhysicsIntegerField::Build(FMaterialEmitter& Em)

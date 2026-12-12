@@ -3889,10 +3889,10 @@ void FMaterialIRToHLSLTranslation::Run(TMap<FString, FString>& OutShaderParamete
 	GenerateCustomOutputDeclarations(Material, Module, OutShaderParameters, MaterialAggregatesRequiringDeclaration, LWCUsageOutput);
 	GenerateCustomFunctionsHLSL(Module, OutShaderParameters, MaterialAggregatesRequiringDeclaration, LWCUsageOutput);
 	GenerateOtherTemplateStringParameters(Material, Module, OutShaderParameters, MaterialAggregatesRequiringDeclaration);
-	MaterialTranslation::GTextureKindTranslator->GenerateHLSL(Material, Module, OutShaderParameters);
+	MaterialTranslation::GetTextureKindTranslator().GenerateHLSL(Material, Module, OutShaderParameters);
 	GenerateMaterialAggregatesDeclarations(OutShaderParameters, MaterialAggregatesRequiringDeclaration);
 	GetShaderCompilerEnvironment(Material, Module, TargetPlatform, OutEnvironment);
-	MaterialTranslation::GTextureKindTranslator->ModifyCompilationEnvironment(Material, Module, OutEnvironment);
+	MaterialTranslation::GetTextureKindTranslator().ModifyCompilationEnvironment(Material, Module, OutEnvironment);
 }
 
 #undef TAB

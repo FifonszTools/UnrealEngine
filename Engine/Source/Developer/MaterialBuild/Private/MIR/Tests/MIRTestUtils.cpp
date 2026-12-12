@@ -281,6 +281,16 @@ namespace UE::MIRTests
 		return Count;
 	}
 
+	const MIR::FAggregate* GetTestAggregate()
+	{
+		static MIR::FAggregateAttribute Attributes[] = {
+			{ .Name = FName("Color"), .Type = MIR::FType::MakeFloatVector(3) },
+			{ .Name = FName("Weight"), .Type = MIR::FType::MakeFloatScalar() },
+		};
+		static const MIR::FAggregate Aggregate = MIR::FAggregate::Declare(FName("TupleTestStruct"), Attributes);
+		return &Aggregate;
+	}
+
 	bool TestDump(FAutomationTestBase& Test, const TCHAR* What, bool bHolds, const FString& Dump)
 	{
 		if (!Test.TestTrue(What, bHolds))

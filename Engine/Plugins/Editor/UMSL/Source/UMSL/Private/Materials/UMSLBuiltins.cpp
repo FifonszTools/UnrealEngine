@@ -18,6 +18,7 @@
 #include "Materials/MaterialParameterCollection.h"
 #include "Materials/Translation/DistanceFieldTranslation.h"
 #include "Materials/Translation/NoiseTranslation.h"
+#include "Materials/Translation/PhysicsFieldTranslation.h"
 #include "Materials/Translation/SceneTextureTranslation.h"
 #include "Materials/Translation/SparseVolumeTextureTranslation.h"
 #include "Materials/Translation/TransformTranslation.h"
@@ -1135,9 +1136,9 @@ FUMSLBuiltins::FUMSLBuiltins()
 			const int32 Index = Target & 0xff;
 			switch (static_cast<EFieldOutputType>(Target >> 8))
 			{
-				case Field_Output_Vector: return Em.PhysicsField(Args[1], static_cast<EFieldVectorType>(Index), bSample);
-				case Field_Output_Scalar: return Em.PhysicsField(Args[1], static_cast<EFieldScalarType>(Index), bSample);
-				default:                  return Em.PhysicsField(Args[1], static_cast<EFieldIntegerType>(Index), bSample);
+				case Field_Output_Vector: return MaterialTranslation::EmitPhysicsField(Em, Args[1], static_cast<EFieldVectorType>(Index), bSample);
+				case Field_Output_Scalar: return MaterialTranslation::EmitPhysicsField(Em, Args[1], static_cast<EFieldScalarType>(Index), bSample);
+				default:                  return MaterialTranslation::EmitPhysicsField(Em, Args[1], static_cast<EFieldIntegerType>(Index), bSample);
 			}
 		};
 	};

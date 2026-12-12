@@ -379,7 +379,7 @@ static bool EmitMaterialCacheOutputs(FTranslation& T)
 {
 	// Emissions in this step are synthesized by the translator; attribute them at root.
 	T.Graph->ResetToRootScope();
-	MaterialTranslation::GTextureKindTranslator->PostBuild(T.Emitter, *T.Module);
+	MaterialTranslation::GetTextureKindTranslator().PostBuild(T.Emitter, *T.Module);
 	return !T.Frontend.HasErrors();
 }
 
@@ -821,7 +821,7 @@ static bool EmitSetMaterialPropertyInstructions(FTranslation& T)
 
 	// The front material of a material translating with Substrate is its Substrate tree, which reads its own inputs.
 	TArray<const FExpressionInput*> SubstrateInputs;
-	MaterialTranslation::GetSubstrateFrontMaterialInputs(T.Emitter, SubstrateInputs);
+	MaterialTranslation::GetSubstrateTranslator().GetFrontMaterialInputs(T.Emitter, SubstrateInputs);
 	BuildRootInputs(T, SubstrateInputs);
 	if (T.Frontend.HasErrors())
 	{
@@ -834,7 +834,7 @@ static bool EmitSetMaterialPropertyInstructions(FTranslation& T)
 		return false;
 	}
 
-	MIR::FValue* const SubstrateFrontMaterial = MaterialTranslation::EmitSubstrateFrontMaterial(T.Emitter, MaterialAttributesValue);
+	MIR::FValue* const SubstrateFrontMaterial = MaterialTranslation::GetSubstrateTranslator().EmitFrontMaterial(T.Emitter, MaterialAttributesValue);
 
 	for (EMaterialProperty Property : MaterialAttributesAggregate::GetMaterialProperties())
 	{
@@ -908,7 +908,7 @@ static bool EmitSetMaterialPropertyInstructions(FTranslation& T)
 			{
 				if (MaterialTranslation::IsSubstrateData(PropertyValue->Type))
 				{
-					PropertyValue = MaterialTranslation::EmitSubstratePreviewColor(T.Emitter);
+					PropertyValue = MaterialTranslation::GetSubstrateTranslator().EmitPreviewColor(T.Emitter);
 				}
 
 				MIR::FValue* Zero = T.Emitter.ConstantZero(MIR::EScalarKind::Float);
@@ -1073,7 +1073,7 @@ static bool BuildMaterialModule(FTranslation& T)
 	};
 
 	InitializeBuild(T);
-	MaterialTranslation::InitializeSubstrateTranslation(T.Emitter, T.Params);
+	MaterialTranslation::GetSubstrateTranslator().Initialize(T.Emitter, T.Params);
 
 	if (!BuildMaterialExpressionsToIRGraph(T))
 	{
@@ -1243,7 +1243,7 @@ static void FinishSetupMaterialCompilationOutput(FTranslation& T, const MIR::FMo
 	const bool bPixelDepthOffsetAllowed = AllowPixelDepthOffset(T.Params.ShaderPlatform) && T.Params.bAllowPixelDepthOffset;
 	CompilationOutput.bUsesPixelDepthOffset = bPixelDepthOffsetAllowed && MaterialPropertyHasNonZeroValue(T, MP_PixelDepthOffset);
 
-	MaterialTranslation::UpdateSubstrateAnisotropy(T.BuildUserData, CompilationOutput.bUsesAnisotropy);
+	MaterialTranslation::GetSubstrateTranslator().UpdateAnisotropy(T.BuildUserData, CompilationOutput.bUsesAnisotropy);
 
 	// Check if displacement is actually used (disable if it was left at the default, out-of-range negative sentinel).
 	// An unconnected pin resolves to the negative sentinel emitted by EmitMaterialAttributeDefaultValue, while any
@@ -1302,7 +1302,7 @@ static bool CompleteMaterialData(FTranslation& T, const MIR::FModuleAnalysisResu
 	}
 
 	// Generate specific code and define.
-	MaterialTranslation::GenerateSubstrateMaterialCompilationOutputAndDefines(*T.Module, T.BuildUserData, T.Params);
+	MaterialTranslation::GetSubstrateTranslator().GenerateOutputAndDefines(*T.Module, T.BuildUserData, T.Params);
 
 	// Validate environment defines
 	ValidateEnvironmentDefines(T);
@@ -1641,7 +1641,7 @@ static bool BuildAndAnalyzeMaterialModule(FTranslation& T, FMaterialCompilationO
 	}
 
 	// Record virtual texture feedback and lookup counts from the analyzed graph.
-	MaterialTranslation::GTextureKindTranslator->PostAnalyze(*T.Module);
+	MaterialTranslation::GetTextureKindTranslator().PostAnalyze(*T.Module);
 
 	OutCompilationOutput = T.ModuleData.CompilationOutput;
 	return true;

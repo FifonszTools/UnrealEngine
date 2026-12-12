@@ -815,7 +815,7 @@ MIR::FValueRef BlendMany(
 	else if (MaterialTranslation::IsSubstrateData(InCommonType))
 	{
 		// Ignore this attribute for now. FrontMaterial should be removed from MaterialAttributes. @massimo.tristano, @charles.derousiers, @sebastien.hillaire
-		return MaterialTranslation::EmitSubstrateDefaultSlab(Em);
+		return MaterialTranslation::GetSubstrateTranslator().EmitDefaultSlab(Em);
 	}
 	else
 	{
@@ -1014,7 +1014,7 @@ void UMaterialExpressionLandscapeLayerBlend::Build(FMaterialEmitter& Em)
 		else if (MaterialTranslation::IsSubstrateData(CommonType))
 		{
 			// Ignore this attribute for now. FrontMaterial should be removed from MaterialAttributes. @massimo.tristano, @charles.derousiers, @sebastien.hillaire
-			DefaultValueRef = MaterialTranslation::EmitSubstrateDefaultSlab(Em);
+			DefaultValueRef = MaterialTranslation::GetSubstrateTranslator().EmitDefaultSlab(Em);
 		}
 		else
 		{

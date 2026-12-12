@@ -235,16 +235,8 @@ namespace UE::MIRTests
 		}
 	};
 
-	// An aggregate the tests hold in tuples, with a float3 Color and a float Weight.
-	inline const MIR::FAggregate* GetTestAggregate()
-	{
-		static MIR::FAggregateAttribute Attributes[] = {
-			{ .Name = FName("Color"), .Type = MIR::FType::MakeFloatVector(3) },
-			{ .Name = FName("Weight"), .Type = MIR::FType::MakeFloatScalar() },
-		};
-		static const MIR::FAggregate Aggregate = MIR::FAggregate::Declare(FName("TupleTestStruct"), Attributes);
-		return &Aggregate;
-	}
+	// An aggregate the tests hold in tuples, with a float3 Color and a float Weight. Defined out of line so that every module using it gets the same aggregate.
+	UE_API const MIR::FAggregate* GetTestAggregate();
 
 	// Values the tests build tuples from, derived from a dynamic float2 so they are neither constant nor uniform.
 	struct FDynamicValues

@@ -103,20 +103,19 @@ public:
 	virtual void ModifyCompilationEnvironment(const FMaterial* Material, const MIR::FModule* Module, FShaderCompilerEnvironment& OutEnvironment) const = 0;
 };
 
-// The texture kind translator of the process, Engine's. Change it during static initialization only, to one that
-// outlives every translation: translations on other threads read it without synchronization.
-extern const ITextureKindTranslator* GTextureKindTranslator;
+// Returns the texture kind translator of the process, Engine's.
+const ITextureKindTranslator& GetTextureKindTranslator();
 
 // Whether Type is a virtual texture, or a virtual texture collection. Those are user types, so other types don't call
 // the texture kind translator.
 inline bool IsTextureKindTexture(MIR::FType Type)
 {
-	return Type.IsUserType() && GTextureKindTranslator->IsTexture(Type);
+	return Type.IsUserType() && GetTextureKindTranslator().IsTexture(Type);
 }
 
 inline bool IsTextureKindCollection(MIR::FType Type)
 {
-	return Type.IsUserType() && GTextureKindTranslator->IsCollection(Type);
+	return Type.IsUserType() && GetTextureKindTranslator().IsCollection(Type);
 }
 
 } // namespace MaterialTranslation
