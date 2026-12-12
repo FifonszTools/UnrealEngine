@@ -27,6 +27,8 @@
 #include "UObject/NameTypes.h"
 #include "Templates/SharedPointer.h"
 
+#define UE_API RENDERCORE_API
+
 using FThreadSafeSharedStringPtr = TSharedPtr<FString, ESPMode::ThreadSafe>;
 using FThreadSafeSharedAnsiStringPtr = TSharedPtr<TArray<ANSICHAR>, ESPMode::ThreadSafe>;
 using FThreadSafeNameBufferPtr = TSharedPtr<TArray<TCHAR>, ESPMode::ThreadSafe>;
@@ -85,29 +87,35 @@ namespace UE::ShaderParameters
 {
 	/** Prefix of the standalone cbuffer declared for a uniform block member on UBO platforms (see UB_UNIFORM_BLOCK_DECL in Platform.ush). */
 	inline constexpr TCHAR UniformBlockCBufferPrefix[] = TEXT("UBO_");
+
+	/** Name prefixes of bindless resource and sampler index parameters, shared by the uniform buffer declaration generator and the shader parameter parser. */
+	inline constexpr TCHAR BindlessSRVPrefix[] = TEXT("BindlessSRV_");
+	inline constexpr TCHAR BindlessUAVPrefix[] = TEXT("BindlessUAV_");
+	inline constexpr TCHAR BindlessSamplerPrefix[] = TEXT("BindlessSampler_");
+	inline constexpr TCHAR DescriptorRangePrefix[] = TEXT("DescriptorRange_");
 }
 
 /** Parse the shader resource binding from the binding type used in shader code. */
-EShaderCodeResourceBindingType ParseShaderResourceBindingType(const TCHAR* ShaderType);
+UE_API EShaderCodeResourceBindingType ParseShaderResourceBindingType(const TCHAR* ShaderType);
 
 /** Simple class that registers a uniform buffer static slot in the constructor. */
 class FUniformBufferStaticSlotRegistrar
 {
 public:
-	RENDERCORE_API FUniformBufferStaticSlotRegistrar(const TCHAR* InName);
+	UE_API FUniformBufferStaticSlotRegistrar(const TCHAR* InName);
 };
 
 /** Registry for uniform buffer static slots. */
 class FUniformBufferStaticSlotRegistry
 {
 public:
-	static RENDERCORE_API FUniformBufferStaticSlotRegistry& Get();
+	static UE_API FUniformBufferStaticSlotRegistry& Get();
 
-	RENDERCORE_API void RegisterSlot(FName SlotName);
+	UE_API void RegisterSlot(FName SlotName);
 
 #if WITH_EDITOR
 	/** For late shader registration. RHI contexts size their static uniform buffer arrays from GetSlotCount() when created, so call before RHIInit. */
-	RENDERCORE_API void ReserveLateSlots(int32 NumSlots);
+	UE_API void ReserveLateSlots(int32 NumSlots);
 #endif
 
 	/** The larger of the registered slots and the reserve. */
@@ -278,7 +286,7 @@ public:
 			return ElementSize;
 		}
 
-		static RENDERCORE_API void GenerateShaderParameterType(
+		static UE_API void GenerateShaderParameterType(
 			FString& Result,
 			bool bSupportsPrecisionModifier,
 			EUniformBufferBaseType BaseType,
@@ -286,8 +294,8 @@ public:
 			uint32 NumRows,
 			uint32 NumColumns
 		);
-		RENDERCORE_API void GenerateShaderParameterType(FString& Result, bool bSupportsPrecisionModifier) const;
-		RENDERCORE_API void GenerateShaderParameterType(FString& Result, EShaderPlatform ShaderPlatform) const;
+		UE_API void GenerateShaderParameterType(FString& Result, bool bSupportsPrecisionModifier) const;
+		UE_API void GenerateShaderParameterType(FString& Result, EShaderPlatform ShaderPlatform) const;
 
 	private:
 		friend class FShaderParametersMetadata;
@@ -338,7 +346,7 @@ public:
 	 * traversal. bForceCompleteInitialization force to ignore the list for EUseCase::UniformBuffer and instead handle it like a standalone non
 	 * globally listed EUseCase::ShaderParameterStruct. This is required for the ShaderCompileWorker to deserialize them without side global effects.
 	 */
-	RENDERCORE_API FShaderParametersMetadata(
+	UE_API FShaderParametersMetadata(
 		EUseCase UseCase,
 		EUniformBufferBindingFlags InBindingFlags,
 		const TCHAR* InLayoutName,
@@ -353,12 +361,12 @@ public:
 		FRHIUniformBufferLayoutInitializer* OutLayoutInitializer = nullptr,
 		EUsageFlags InUsageFlags = EUsageFlags::None);
 
-	RENDERCORE_API virtual ~FShaderParametersMetadata();
+	UE_API virtual ~FShaderParametersMetadata();
 
-	RENDERCORE_API void GetNestedStructs(TArray<const FShaderParametersMetadata*>& OutNestedStructs) const;
+	UE_API void GetNestedStructs(TArray<const FShaderParametersMetadata*>& OutNestedStructs) const;
 
 #if WITH_EDITOR
-	RENDERCORE_API void AddResourceTableEntries(FShaderResourceTableMap& ResourceTableMap, TMap<FString, FUniformBufferEntry>& UniformBufferMap) const;
+	UE_API void AddResourceTableEntries(FShaderResourceTableMap& ResourceTableMap, TMap<FString, FUniformBufferEntry>& UniformBufferMap) const;
 #endif
 
 	const TCHAR* GetStructTypeName() const { return StructTypeName; }
@@ -421,24 +429,24 @@ public:
 #endif // WITH_EDITOR
 
 	/** Find a member for a given offset. */
-	RENDERCORE_API void FindMemberFromOffset(
+	UE_API void FindMemberFromOffset(
 		uint16 MemberOffset,
 		const FShaderParametersMetadata** OutContainingStruct,
 		const FShaderParametersMetadata::FMember** OutMember,
 		int32* ArrayElementId, FString* NamePrefix) const;
 
 	/** Returns the full C++ member name from it's byte offset in the structure. */
-	RENDERCORE_API FString GetFullMemberCodeName(uint16 MemberOffset) const;
+	UE_API FString GetFullMemberCodeName(uint16 MemberOffset) const;
 
-	static RENDERCORE_API TLinkedList<FShaderParametersMetadata*>*& GetStructList();
+	static UE_API TLinkedList<FShaderParametersMetadata*>*& GetStructList();
 	/** Speed up finding the uniform buffer by its name */
-	static RENDERCORE_API TMap<FHashedName, FShaderParametersMetadata*>& GetNameStructMap();
+	static UE_API TMap<FHashedName, FShaderParametersMetadata*>& GetNameStructMap();
 #if WITH_EDITOR
-	static RENDERCORE_API TMap<FString, FShaderParametersMetadata*>& GetStringStructMap();
+	static UE_API TMap<FString, FShaderParametersMetadata*>& GetStringStructMap();
 #endif // WITH_EDITOR
 
 	/** Initialize all the global shader parameter structs. */
-	static RENDERCORE_API void InitializeAllUniformBufferStructs();
+	static UE_API void InitializeAllUniformBufferStructs();
 
 	/** Returns a hash about the entire layout of the structure. */
 	uint32 GetLayoutHash() const
@@ -449,8 +457,8 @@ public:
 	}
 
 #if WITH_EDITOR
-	RENDERCORE_API void AppendKeyString(FUtf8StringBuilderBase& OutKeyString) const;
-	RENDERCORE_API void Append(FShaderKeyGenerator& KeyGen) const;
+	UE_API void AppendKeyString(FUtf8StringBuilderBase& OutKeyString) const;
+	UE_API void Append(FShaderKeyGenerator& KeyGen) const;
 #endif
 
 	inline const FBlake3Hash& GetLayoutSignature() const
@@ -609,10 +617,10 @@ private:
 	FBlake3Hash LayoutSignature;
 #endif
 
-	RENDERCORE_API void InitializeLayout(FRHIUniformBufferLayoutInitializer* OutLayoutInitializer = nullptr);
+	UE_API void InitializeLayout(FRHIUniformBufferLayoutInitializer* OutLayoutInitializer = nullptr);
 
 #if WITH_EDITOR
-	RENDERCORE_API void InitializeUniformBufferDeclaration();
+	UE_API void InitializeUniformBufferDeclaration();
 #endif
 };
 
@@ -648,7 +656,7 @@ namespace UE::ShaderParameterMetadata
 	 * ShaderType must stay a passed-through argument. Roughly half of all declared members carry a real
 	 * shader type and ShaderParameters.cpp emits their HLSL declarations from it.
 	 */
-	RENDERCORE_API void* AppendShaderParameterMember(
+	UE_API void* AppendShaderParameterMember(
 		TArray<FShaderParametersMetadata::FMember>* OutMembers,
 		const TCHAR* InName,
 		const TCHAR* InShaderType,
@@ -660,5 +668,7 @@ namespace UE::ShaderParameterMetadata
 	 * The members of a shader parameter structure in declaration order, from the append function of its last
 	 * member (END_SHADER_PARAMETER_STRUCT). One copy of the walk instead of one per structure.
 	 */
-	RENDERCORE_API TArray<FShaderParametersMetadata::FMember> GetShaderParameterMembers(FShaderParameterMemberFunc InLastAppendFunc);
+	UE_API TArray<FShaderParametersMetadata::FMember> GetShaderParameterMembers(FShaderParameterMemberFunc InLastAppendFunc);
 }
+
+#undef UE_API

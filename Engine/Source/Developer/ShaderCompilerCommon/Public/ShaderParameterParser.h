@@ -7,6 +7,8 @@
 #include "ShaderParameterMetadata.h"
 #include "ShaderCore.h"
 
+#define UE_API SHADERCOMPILERCOMMON_API
+
 class FShaderCompilerFlags;
 struct FShaderCompilerInput;
 struct FShaderCompilerOutput;
@@ -132,14 +134,15 @@ public:
 	};
 
 	FShaderParameterParser() = delete;
-	RENDERCORE_API FShaderParameterParser(const FPlatformConfiguration& InPlatformConfiguration);
+	UE_API FShaderParameterParser(const FPlatformConfiguration& InPlatformConfiguration);
 
-	RENDERCORE_API virtual ~FShaderParameterParser();
+	UE_API virtual ~FShaderParameterParser();
 
-	static constexpr const TCHAR* kBindlessSRVPrefix = TEXT("BindlessSRV_");
-	static constexpr const TCHAR* kBindlessUAVPrefix = TEXT("BindlessUAV_");
-	static constexpr const TCHAR* kBindlessSamplerPrefix = TEXT("BindlessSampler_");
-	static constexpr const TCHAR* kDescriptorRangePrefix = TEXT("DescriptorRange_");
+	// RenderCore's uniform buffer declaration generator writes the same prefixes, so both read them from ShaderParameterMetadata.h.
+	static constexpr const TCHAR* kBindlessSRVPrefix = UE::ShaderParameters::BindlessSRVPrefix;
+	static constexpr const TCHAR* kBindlessUAVPrefix = UE::ShaderParameters::BindlessUAVPrefix;
+	static constexpr const TCHAR* kBindlessSamplerPrefix = UE::ShaderParameters::BindlessSamplerPrefix;
+	static constexpr const TCHAR* kDescriptorRangePrefix = UE::ShaderParameters::DescriptorRangePrefix;
 
 	// Prefix used to declare arrays of samplers/resources for bindless
 	static constexpr const TCHAR* kBindlessSRVArrayPrefix = TEXT("SRVDescriptorHeap_");
@@ -147,12 +150,12 @@ public:
 	static constexpr const TCHAR* kBindlessCBVArrayPrefix = TEXT("CBVDescriptorHeap_");
 	static constexpr const TCHAR* kBindlessSamplerArrayPrefix = TEXT("SamplerDescriptorHeap_");
 
-	static RENDERCORE_API EShaderParameterType ParseAndRemoveBindlessParameterPrefix(FStringView& InName);
-	static RENDERCORE_API EShaderParameterType ParseAndRemoveBindlessParameterPrefix(FString& InName);
-	static RENDERCORE_API bool RemoveBindlessParameterPrefix(FString& InName);
-	static RENDERCORE_API FStringView GetBindlessParameterPrefix(EShaderParameterType InShaderParameterType);
+	static UE_API EShaderParameterType ParseAndRemoveBindlessParameterPrefix(FStringView& InName);
+	static UE_API EShaderParameterType ParseAndRemoveBindlessParameterPrefix(FString& InName);
+	static bool RemoveBindlessParameterPrefix(FString& InName);
+	static FStringView GetBindlessParameterPrefix(EShaderParameterType InShaderParameterType);
 
-	RENDERCORE_API bool ParseAndModify(
+	UE_API bool ParseAndModify(
 		const FShaderCompilerInput& CompilerInput,
 		TArray<FShaderCompilerError>& OutErrors,
 		FString& PreprocessedShaderSource
@@ -173,7 +176,7 @@ public:
 	}
 
 	/** Validates the shader parameter in code is compatible with the shader parameter structure. */
-	RENDERCORE_API void ValidateShaderParameterType(
+	void ValidateShaderParameterType(
 		const FShaderCompilerInput& CompilerInput,
 		FStringView ShaderBindingName,
 		int32 ReflectionOffset,
@@ -192,7 +195,7 @@ public:
 	}
 
 	/** Validates shader parameter map is compatible with the shader parameter structure. */
-	RENDERCORE_API void ValidateShaderParameterTypes(
+	UE_API void ValidateShaderParameterTypes(
 		const FShaderCompilerInput& CompilerInput,
 		bool bPlatformSupportsPrecisionModifier,
 		FShaderCompilerOutput& CompilerOutput) const;
@@ -213,37 +216,37 @@ public:
 	bool DidModifyShader() const { return bModifiedShader; }
 
 protected:
-	RENDERCORE_API EShaderParameterType ParseParameterType(FStringView InType);
+	EShaderParameterType ParseParameterType(FStringView InType);
 
 	/** Parses the preprocessed shader code */
-	RENDERCORE_API bool ParseParameters(
+	bool ParseParameters(
 		const FShaderParametersMetadata* RootParametersStructure,
 		TArray<FShaderCompilerError>& OutErrors
 	);
 
-	RENDERCORE_API void RemoveMovingParametersFromSource(
+	void RemoveMovingParametersFromSource(
 		FString& PreprocessedShaderSource
 	);
 
 	/** Converts parsed parameters into their bindless forms. */
-	RENDERCORE_API void ApplyBindlessModifications(
+	void ApplyBindlessModifications(
 		FString& PreprocessedShaderSource
 	);
 
 	/** Moves parsed parameters into the root constant buffer. */
-	RENDERCORE_API bool MoveShaderParametersToRootConstantBuffer(
+	bool MoveShaderParametersToRootConstantBuffer(
 		const FShaderParametersMetadata* RootParametersStructure,
 		EShaderFrequency ShaderFrequency,
 		FString& PreprocessedShaderSource
 	);
 
-	RENDERCORE_API void ExtractFileAndLine(int32 PragamLineoffset, int32 LineOffset, FString& OutFile, FString& OutLine) const;
+	void ExtractFileAndLine(int32 PragamLineoffset, int32 LineOffset, FString& OutFile, FString& OutLine) const;
 
 	/**
 	* Generates shader source code to declare a bindless resource or sampler (for automatic bindless conversion).
 	* May be overriden to allow custom implementations for different platforms.
 	*/
-	RENDERCORE_API virtual FString GenerateBindlessParameterDeclaration(const FParsedShaderParameter& ParsedParameter) const;
+	virtual FString GenerateBindlessParameterDeclaration(const FParsedShaderParameter& ParsedParameter) const;
 
 	const FPlatformConfiguration& PlatformConfiguration;
 
@@ -262,3 +265,5 @@ protected:
 	/** Indicates that the shader source was actually modified. */
 	bool bModifiedShader = false;
 };
+
+#undef UE_API

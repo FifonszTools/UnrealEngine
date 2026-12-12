@@ -9,7 +9,6 @@
 #include "Containers/List.h"
 #include "ShaderCore.h"
 #include "Shader.h"
-#include "ShaderParameterParser.h"
 #include "VertexFactory.h"
 #include "ShaderCodeLibrary.h"
 #include "Misc/ScopeRWLock.h"
@@ -204,20 +203,20 @@ inline const TCHAR* GetBindlessPrefix(EUniformBufferBaseType InBaseType)
 {
 	if (InBaseType == UBMT_SAMPLER)
 	{
-		return FShaderParameterParser::kBindlessSamplerPrefix;
+		return UE::ShaderParameters::BindlessSamplerPrefix;
 	}
 
 	if (InBaseType == UBMT_UAV || InBaseType == UBMT_RDG_TEXTURE_UAV || InBaseType == UBMT_RDG_BUFFER_UAV)
 	{
-		return FShaderParameterParser::kBindlessUAVPrefix;
+		return UE::ShaderParameters::BindlessUAVPrefix;
 	}
 
 	if (InBaseType == UBMT_DESCRIPTOR_RANGE)
 	{
-		return FShaderParameterParser::kDescriptorRangePrefix;
+		return UE::ShaderParameters::DescriptorRangePrefix;
 	}
 
-	return FShaderParameterParser::kBindlessSRVPrefix;
+	return UE::ShaderParameters::BindlessSRVPrefix;
 };
 
 using FTempParameterStringBuilder = TStringBuilder<256>;

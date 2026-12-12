@@ -15,13 +15,14 @@ public class ShaderCompilerCommon : ModuleRules
 			new string[] {
 				"Core",
 				"Json",
-				"RenderCore",
 				"ShaderPreprocessor",
 			}
 			);
 		PublicDependencyModuleNames.AddRange(
 			new string[] {
 				"HlslParser",
+				// ShaderParameterParser.h includes RenderCore headers.
+				"RenderCore",
 			}
 			);
 		PublicIncludePathModuleNames.AddRange(

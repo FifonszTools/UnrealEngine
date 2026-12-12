@@ -26,6 +26,8 @@
 #include "UObject/NameTypes.h"
 #include "UObject/UnrealNames.h"
 
+#define UE_API RENDERCORE_API
+
 class FArchive;
 class FShaderCommonCompileJob;
 class FShaderCompileJob;
@@ -39,7 +41,7 @@ struct FShaderCacheLoadContext;
 #endif
 
 /** Used to identify the global shader map in compile queues. */
-extern RENDERCORE_API const int32 GlobalShaderMapId;
+extern UE_API const int32 GlobalShaderMapId;
 
 /** Class that encapsulates logic to create a DDC key for the global shader map. */
 class FGlobalShaderMapId
@@ -47,14 +49,14 @@ class FGlobalShaderMapId
 public:
 
 	/** Create a global shader map Id for the given platform. */
-	RENDERCORE_API FGlobalShaderMapId(EShaderPlatform Platform, const ITargetPlatform* TargetPlatform);
+	UE_API FGlobalShaderMapId(EShaderPlatform Platform, const ITargetPlatform* TargetPlatform);
 
 	/** Append to a string that will be used as a DDC key. */
-	RENDERCORE_API void AppendKeyString(FUtf8StringBuilderBase& KeyString, const TArray<FShaderTypeDependency>& Dependencies) const;
+	UE_API void AppendKeyString(FUtf8StringBuilderBase& KeyString, const TArray<FShaderTypeDependency>& Dependencies) const;
 
 	const TMap<FString, TArray<FShaderTypeDependency>>& GetShaderFilenameToDependeciesMap() const { return ShaderFilenameToDependenciesMap; }
 
-	RENDERCORE_API bool WithEditorOnly() const;
+	UE_API bool WithEditorOnly() const;
 
 	inline EShaderPermutationFlags GetShaderPermutationFlags() const { return ::GetShaderPermutationFlags(LayoutParams); }
 
@@ -114,12 +116,12 @@ public:
 	 * @param Platform - Platform to compile for.
 	 * @param Environment - The shader compile environment that the function modifies.
 	 */
-	RENDERCORE_API void SetupCompileEnvironment(EShaderPlatform Platform, int32 PermutationId, EShaderPermutationFlags Flags, FShaderCompilerEnvironment& Environment) const;
+	UE_API void SetupCompileEnvironment(EShaderPlatform Platform, int32 PermutationId, EShaderPermutationFlags Flags, FShaderCompilerEnvironment& Environment) const;
 #endif // WITH_EDITOR
 
-	RENDERCORE_API static bool ShouldCompilePipeline(const FShaderPipelineType* ShaderPipelineType, EShaderPlatform Platform, EShaderPermutationFlags Flags);
+	UE_API static bool ShouldCompilePipeline(const FShaderPipelineType* ShaderPipelineType, EShaderPlatform Platform, EShaderPermutationFlags Flags);
 
-	RENDERCORE_API bool ForEachCompiledPermutation(EShaderPlatform Platform, EShaderPermutationFlags PermutationFlags, TFunction<bool(int32)> Function);
+	UE_API bool ForEachCompiledPermutation(EShaderPlatform Platform, EShaderPermutationFlags PermutationFlags, TFunction<bool(int32)> Function);
 };
 
 class FGlobalShaderMapContent : public FShaderMapContent
@@ -145,15 +147,15 @@ class FGlobalShaderMapSection : public TShaderMap<FGlobalShaderMapContent, FShad
 	using Super = TShaderMap<FGlobalShaderMapContent, FShaderMapPointerTable>;
 	friend class FGlobalShaderMap;
 public:
-	RENDERCORE_API static FGlobalShaderMapSection* CreateFromArchive(FArchive& Ar);
+	UE_API static FGlobalShaderMapSection* CreateFromArchive(FArchive& Ar);
 
 #if WITH_EDITOR
-	RENDERCORE_API static FGlobalShaderMapSection* CreateFromCache(FShaderCacheLoadContext& Ctx);
+	UE_API static FGlobalShaderMapSection* CreateFromCache(FShaderCacheLoadContext& Ctx);
 #endif
 
-	RENDERCORE_API bool Serialize(FShaderSerializeContext& Ctx);
-	RENDERCORE_API virtual void GetShaderList(TMap<FHashedName, TShaderRef<FShader>>& OutShaders) const override;
-	RENDERCORE_API virtual void GetShaderPipelineList(TArray<FShaderPipelineRef>& OutShaderPipelines) const override;
+	UE_API bool Serialize(FShaderSerializeContext& Ctx);
+	UE_API virtual void GetShaderList(TMap<FHashedName, TShaderRef<FShader>>& OutShaders) const override;
+	UE_API virtual void GetShaderPipelineList(TArray<FShaderPipelineRef>& OutShaderPipelines) const override;
 private:
 	inline FGlobalShaderMapSection() 
 	{ 
@@ -176,11 +178,11 @@ private:
 class FGlobalShaderMap
 {
 public:
-	RENDERCORE_API explicit FGlobalShaderMap(EShaderPlatform InPlatform);
-	RENDERCORE_API ~FGlobalShaderMap();
+	UE_API explicit FGlobalShaderMap(EShaderPlatform InPlatform);
+	UE_API ~FGlobalShaderMap();
 
-	RENDERCORE_API TShaderRef<FShader> GetShader(FShaderType* ShaderType, int32 PermutationId = 0) const;
-	RENDERCORE_API FShaderPipelineRef GetShaderPipeline(const FShaderPipelineType* PipelineType) const;
+	UE_API TShaderRef<FShader> GetShader(FShaderType* ShaderType, int32 PermutationId = 0) const;
+	UE_API FShaderPipelineRef GetShaderPipeline(const FShaderPipelineType* PipelineType) const;
 
 	template<typename ShaderType>
 	TShaderRef<ShaderType> GetShader() const
@@ -224,18 +226,18 @@ public:
 		return Platform;
 	}
 
-	RENDERCORE_API bool IsEmpty() const;
+	UE_API bool IsEmpty() const;
 
 	/** Whether the shadermap has all the shader types it needs (i.e. ones that returned ShouldCompilePermutation) */
-	RENDERCORE_API bool IsComplete(const ITargetPlatform* TargetPlatform) const;
+	UE_API bool IsComplete(const ITargetPlatform* TargetPlatform) const;
 
-	RENDERCORE_API void Empty();
-	RENDERCORE_API void ReleaseAllSections();
+	UE_API void Empty();
+	UE_API void ReleaseAllSections();
 
-	RENDERCORE_API FShader* FindOrAddShader(const FShaderType* ShaderType, int32 PermutationId, FShader* Shader);
-	RENDERCORE_API FShaderPipeline* FindOrAddShaderPipeline(const FShaderPipelineType* ShaderPipelineType, FShaderPipeline* ShaderPipeline);
+	UE_API FShader* FindOrAddShader(const FShaderType* ShaderType, int32 PermutationId, FShader* Shader);
+	UE_API FShaderPipeline* FindOrAddShaderPipeline(const FShaderPipelineType* ShaderPipelineType, FShaderPipeline* ShaderPipeline);
 
-	RENDERCORE_API void RemoveShaderTypePermutation(const FShaderType* Type, int32 PermutationId);
+	UE_API void RemoveShaderTypePermutation(const FShaderType* Type, int32 PermutationId);
 
 	UE_DEPRECATED(5.9, "Please use RemoveShaderTypePermutation.")
 	inline void RemoveShaderTypePermutaion(const FShaderType* Type, int32 PermutationId)
@@ -243,20 +245,20 @@ public:
 		RemoveShaderTypePermutation(Type, PermutationId);
 	}
 
-	RENDERCORE_API void RemoveShaderPipelineType(const FShaderPipelineType* ShaderPipelineType);
+	UE_API void RemoveShaderPipelineType(const FShaderPipelineType* ShaderPipelineType);
 
-	RENDERCORE_API void AddSection(FGlobalShaderMapSection* InSection);
-	RENDERCORE_API FGlobalShaderMapSection* FindSection(const FHashedName& HashedShaderFilename);
-	RENDERCORE_API FGlobalShaderMapSection* FindOrAddSection(const FShaderType* ShaderType);
+	UE_API void AddSection(FGlobalShaderMapSection* InSection);
+	UE_API FGlobalShaderMapSection* FindSection(const FHashedName& HashedShaderFilename);
+	UE_API FGlobalShaderMapSection* FindOrAddSection(const FShaderType* ShaderType);
 	
-	RENDERCORE_API void LoadFromGlobalArchive(FArchive& Ar);
-	RENDERCORE_API void SaveToGlobalArchive(FArchive& Ar);
+	UE_API void LoadFromGlobalArchive(FArchive& Ar);
+	UE_API void SaveToGlobalArchive(FArchive& Ar);
 
-	RENDERCORE_API void BeginCreateAllShaders();
+	UE_API void BeginCreateAllShaders();
 
 #if WITH_EDITOR
-	RENDERCORE_API void GetOutdatedTypes(TArray<const FShaderType*>& OutdatedShaderTypes, TArray<const FShaderPipelineType*>& OutdatedShaderPipelineTypes, TArray<const FVertexFactoryType*>& OutdatedFactoryTypes) const;
-	RENDERCORE_API void SaveShaderStableKeys(EShaderPlatform TargetShaderPlatform);
+	UE_API void GetOutdatedTypes(TArray<const FShaderType*>& OutdatedShaderTypes, TArray<const FShaderPipelineType*>& OutdatedShaderPipelineTypes, TArray<const FVertexFactoryType*>& OutdatedFactoryTypes) const;
+	UE_API void SaveShaderStableKeys(EShaderPlatform TargetShaderPlatform);
 #endif // WITH_EDITOR
 
 	const FGlobalShaderMapSection* GetFirstSection()
@@ -275,7 +277,7 @@ private:
 	EShaderPlatform Platform;
 };
 
-extern RENDERCORE_API FGlobalShaderMap* GGlobalShaderMap[SP_NumPlatforms];
+extern UE_API FGlobalShaderMap* GGlobalShaderMap[SP_NumPlatforms];
 
 
 /**
@@ -285,14 +287,14 @@ extern RENDERCORE_API FGlobalShaderMap* GGlobalShaderMap[SP_NumPlatforms];
  */
 class FGlobalShader : public FShader
 {
-	DECLARE_EXPORTED_TYPE_LAYOUT(FGlobalShader, RENDERCORE_API, NonVirtual);
+	DECLARE_EXPORTED_TYPE_LAYOUT(FGlobalShader, UE_API, NonVirtual);
 public:
 	using ShaderMetaType = FGlobalShaderType;
 	using FPermutationParameters = FGlobalShaderPermutationParameters;
 
 	FGlobalShader() = default;
 
-	RENDERCORE_API FGlobalShader(const ShaderMetaType::CompiledShaderInitializerType& Initializer);
+	UE_API FGlobalShader(const ShaderMetaType::CompiledShaderInitializerType& Initializer);
 	
 	template<typename TViewUniformShaderParameters>
 	inline void SetParameters(FRHIBatchedShaderParameters& BatchedParameters, FRHIUniformBuffer* ViewUniformBuffer)
@@ -312,7 +314,7 @@ public:
  */
 class FNULLPS : public FGlobalShader
 {
-	DECLARE_EXPORTED_SHADER_TYPE(FNULLPS,Global, RENDERCORE_API);
+	DECLARE_EXPORTED_SHADER_TYPE(FNULLPS,Global, UE_API);
 public:
 
 	static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
@@ -334,9 +336,9 @@ public:
  * @param bRefreshShaderMap If true, the existing global shader map will be tossed first
  * @return A reference to the global shader map.
  */
-extern RENDERCORE_API FGlobalShaderMap* GetGlobalShaderMap(EShaderPlatform Platform);
+extern UE_API FGlobalShaderMap* GetGlobalShaderMap(EShaderPlatform Platform);
 
-RENDERCORE_API void PrimeGlobalShaderSourceHashCache(EShaderPlatform Platform, const ITargetPlatform* TargetPlatform);
+UE_API void PrimeGlobalShaderSourceHashCache(EShaderPlatform Platform, const ITargetPlatform* TargetPlatform);
 
 inline void PrimeGlobalShaderSourceHashCache()
 {
@@ -451,12 +453,12 @@ ENUM_CLASS_FLAGS(ERecursiveShader)
 /*
 * Set by the platform RHI implementations to indicate which groups of global shaders will be used recursively.
 */
-extern RENDERCORE_API ERecursiveShader GRequiredRecursiveShaders;
+extern UE_API ERecursiveShader GRequiredRecursiveShaders;
 
 /*
 * Called on the render thread when the global shader map is available to force-init certain global shaders as specified by GRequiredRecursiveShaders.
 */
-extern RENDERCORE_API void CreateRecursiveShaders();
+extern UE_API void CreateRecursiveShaders();
 
 void ForceInitGlobalShaderType(FShaderType& ShaderType);
 
@@ -465,3 +467,5 @@ inline void ForceInitGlobalShaderType()
 {
 	ForceInitGlobalShaderType(TShaderType::GetStaticType());
 }
+
+#undef UE_API
