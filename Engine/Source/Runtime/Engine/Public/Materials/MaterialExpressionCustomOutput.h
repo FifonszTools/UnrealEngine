@@ -35,15 +35,7 @@ public:
 	virtual bool ShouldCompileBeforeAttributes() { return false; }
 	virtual bool NeedsPreviousFrameEvaluation() { return false; }
 
-	UE_DEPRECATED(5.6, "Use GetShaderFrequency(uint32 OutputIndex) instead")
-	virtual EShaderFrequency GetShaderFrequency() { return SF_Pixel; }
-	
-	virtual EShaderFrequency GetShaderFrequency(uint32 OutputIndex)
-	{
-		PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		return GetShaderFrequency();
-		PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	}
+	virtual EShaderFrequency GetShaderFrequency(uint32 OutputIndex) { return SF_Pixel; }
 };
 #endif // WITH_EDITOR
 
