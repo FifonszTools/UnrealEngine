@@ -904,7 +904,10 @@ int FSolarisModule::IncrementalizeProjectSource(const TSharedRef<ISolIdeSourcePr
 		const bool bIsVniPackage = SourcePackage->GetSettings()._VniDestDir.IsSet();
 		if (bIsVniPackage)
 		{
-			bNeedRebuild = SolRuntime->IsCompiled(PackageName) == Verse::EVersePackageCompiled::None;
+			// A VNI package that generates no types reports None even after it was built, so also trust a matching fingerprint from this session's build
+			const bool bIsDeployed = SolRuntime->IsCompiled(PackageName) != Verse::EVersePackageCompiled::None;
+			const bool bIsBuiltAndUnchanged = LastBuildFingerprint != uLang::FSolFingerprint::Zero && LastBuildFingerprint == CurrentFingerprint;
+			bNeedRebuild = !bIsDeployed && !bIsBuiltAndUnchanged;
 		}
 
 		// Mark already compiled packages as external so they won't get compiled again
