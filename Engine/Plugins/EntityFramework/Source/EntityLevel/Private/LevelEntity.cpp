@@ -2337,7 +2337,8 @@ verse::entity* ALevelEntity::CreatePrefabFromEntity(TNotNull<verse::entity*> Sou
 			RotationChain.AddTail(TransformProperty);
 			RotationChain.AddTail(RotationProperty);
 
-			if (FOverridableManager::Get().GetOverriddenPropertyOperation(TransComp, FPropertyChangedEvent(RotationProperty), RotationChain) == EOverriddenPropertyOperation::Replace)
+			// Any override counts: a rotation edit is recorded on its sub-properties, which reads as Modified here.
+			if (FOverridableManager::Get().GetOverriddenPropertyOperation(TransComp, FPropertyChangedEvent(RotationProperty), RotationChain) != EOverriddenPropertyOperation::None)
 			{
 				Elements |= ETransformElements::Rotation;
 			}
@@ -2362,7 +2363,13 @@ verse::entity* ALevelEntity::CreatePrefabFromEntity(TNotNull<verse::entity*> Sou
 			ScaleZChain.AddTail(UpVectorProperty);
 
 			SavedTransform = TransComp->GetGlobalFTransform();
-			FTransform PrefabTransform = SavedTransform;
+			// Parent-relative only without a transform origin: with one, the new instance does not follow its parent.
+			FTransform ParentTransform = FTransform::Identity;
+			if (!TransComp->GetOrigin().IsSet())
+			{
+				UE::SceneGraphUtil::GetParentTransform(SourceEntity, ParentTransform);
+			}
+			FTransform PrefabTransform = SavedTransform.GetRelativeTransform(ParentTransform);
 
 			// If any part of the scale is overridden, let's keep it in the prefab and reset the rest of the transform
 			if (FOverridableManager::Get().GetOverriddenPropertyOperation(TransComp, FPropertyChangedEvent(ForwardVectorProperty), ScaleXChain) == EOverriddenPropertyOperation::Replace ||
@@ -2438,8 +2445,8 @@ verse::entity* ALevelEntity::CreatePrefabFromEntity(TNotNull<verse::entity*> Sou
 		DestroyEntityInternal(SourceEntity, DestProxy, false, ReferenceCleanup, bForceDestroy);
 	}
 
-	// Not passing in Proxy nor the old entity name as we want the new one to take the name of the new prefab.
-	TNotNull<verse::entity*> NewEntity = CreateEntityInternal(Prefab->GeneratedClass.Get(), GetLevelEntity(), Elements != ETransformElements::None ? &SavedTransform : nullptr, Elements, /*Proxy*/nullptr, /*EntityName*/SourceEntityName, RF_Transactional, /*bForceExactName*/true);
+	// The instance keeps the source entity's name. No proxy is passed.
+	TNotNull<verse::entity*> NewEntity = CreateEntityInternal(Prefab->GeneratedClass.Get(), GetLevelEntity(), /*CreationTransform*/nullptr, ETransformElements::None, /*Proxy*/nullptr, /*EntityName*/SourceEntityName, RF_Transactional, /*bForceExactName*/true);
 
 	if (ParentEntity && !ParentEntity->IsRootEntity())
 	{
@@ -2448,6 +2455,15 @@ verse::entity* ALevelEntity::CreatePrefabFromEntity(TNotNull<verse::entity*> Sou
 	else
 	{
 		AddEntityInternal(NewEntity, nullptr);
+	}
+
+	// Set after adding: an entity with no parent or origin yet would store the global transform as its local one.
+	if (Elements != ETransformElements::None)
+	{
+		if (verse::transform_component* NewTransComp = UE::SceneGraphAPI::GetOrCreateComponentByType<verse::transform_component>(NewEntity))
+		{
+			UE::SceneGraphAPI::SetGlobalTransformOnComponent(NewTransComp, SavedTransform, Elements);
+		}
 	}
 
 	return NewEntity;
