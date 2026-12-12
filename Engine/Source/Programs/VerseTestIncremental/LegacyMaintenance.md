@@ -5,9 +5,17 @@ This host has two copies of mainline code that mainline keeps changing:
 | Copy | Mainline source | How it differs |
 |---|---|---|
 | `Private/Compiler/Legacy/` | `Engine/Source/Runtime/VerseCompiler/{Private,Public}/uLang/`, and `VerseProgramHostServices` for `HostServices/` | Namespace `VerseLegacy`, includes of `Compiler/Legacy/...`, no export macros. A `.cpp` is named `Legacy<Name>.cpp`; headers keep their names. |
-| `Private/TestScript/LegacyVerseTestScriptCmd.cpp` | `Engine/Source/Programs/VerseTestScriptCmd/Private/VerseTestScriptCmd.cpp` | The same, plus everything that needs code generation, the Verse runtime or the engine is inside `#if VERSE_TEST_SCRIPT_RUNTIME`, which is 0. |
+| `Private/TestScript/LegacyVerseTestScriptCmd.cpp` | `Engine/Plugins/Tests/VerseTestScript/Source/VerseTestScriptCore/Private/VerseTestScriptCore.cpp` | The same, plus everything that needs code generation, the Verse runtime or the engine is inside `#if VERSE_TEST_SCRIPT_RUNTIME`, which is 0. |
 
-State on 2026-12-04: mainline moved the runner to `Engine/Plugins/Tests/VerseTestScript/Source/VerseTestScriptCore/Private/VerseTestScriptCore.cpp` (CL 61341466). The runner copy is still from `VerseTestScriptCmd.cpp` before the move, and `GenerateLegacyTestScript.py` has not been run against the new file. The copy passes every test as it is.
+State on 2026-12-11: both copies are level with mainline at CL 61609687. The runner copy is written from `VerseTestScriptCore.cpp`, where mainline moved the runner (CL 61341466); `VerseTestScriptCmd/Private` has the program's `main` alone. `test` passes 963 files with 0 errors.
+
+A third kind of copy is not handled by either script: the code that has been converted to `VerseInc`, in `Private/Compiler/Ast/` (`AstName`, `Attributable`, `Desugarer`, `Expression`, `UnknownType`, from the mainline files of those names). After a sync, read what mainline changed in those files and carry it over by hand:
+
+```
+p4 diff2 -du <mainline file>@<old changelist> <mainline file>@<new changelist>
+```
+
+The queries follow Legacy code they do not call, mostly `SemanticAnalyzer.cpp`. Read each change to it too (`p4 filelog` and `p4 diff2` of consecutive revisions), and where a query says it is "as" the changed code, make the same change in the query. `semacompare` on SemaCorpus and `testcompare -sema` and `-idents` on the tests show a change the queries have not followed, as a line that is no longer `same`.
 
 Both go stale on a sync. The signs:
 
@@ -33,7 +41,7 @@ The two scripts in `Scripts/` bring the copies back level. Both work against the
    python Scripts/LegacySync.py integrate -c <changelist>
    ```
 
-3. Bring the runner copy up, if `VerseTestScriptCmd.cpp` changed (see "The runner copy" below).
+3. Bring the runner copy up, if `VerseTestScriptCore.cpp` changed (see "The runner copy" below).
 4. Build the host: `Engine\Build\BatchFiles\Build.bat VerseTestIncremental Win64 Development -WaitMutex`.
 5. Run the tests. All files should pass:
 
@@ -75,8 +83,8 @@ What the script does not do:
 
 `LegacyVerseTestScriptCmd.cpp` is written by the script. Do not edit it. What is hand-written is in two files next to it:
 
-- `LegacyTestScriptStandIns.inl`: stand-ins for the engine names the remaining code uses, and what the host adds to the runner: `GParseOnly`, `RecordAssert`, and the globals of the identifier dump of an assert's body, `GBodyIdentifierPlaces`, `GBodyIdentifiers`, `bGHasBodyIdentifiers` and `bGBodyHasErrors`.
-- `LegacyTestScriptHost.inl`: `RunTestScripts`, which the host's `test` and `testcompare` commands call, and the two injections of `testcompare -idents`: `CListBodyIdentifierPlaces` (an `IPreSemAnalysisInjection`, before the body is desugared) and `CListBodyIdentifiers` (an `IIntraSemAnalysisInjection`, after the last pass). They fill the globals, which the first clears at the start of each body, and `RecordAssert` moves the lines to the assert's record.
+- `LegacyTestScriptStandIns.inl`: stand-ins for the engine names the remaining code uses, among them `UE::VerseTestScript::FOptions`, what the program that hosts the mainline runner passes to it, and what the host adds to the runner: `GParseOnly`, `RecordAssert`, and the globals of the identifier dump of an assert's body, `GBodyIdentifierPlaces`, `GBodyIdentifiers`, `bGHasBodyIdentifiers` and `bGBodyHasErrors`.
+- `LegacyTestScriptHost.inl`: `RunTestScripts`, which the host's `test` and `testcompare` commands call and which points the runner's `GOptions` at a default `FOptions`, and the two injections of `testcompare -idents`: `CListBodyIdentifierPlaces` (an `IPreSemAnalysisInjection`, before the body is desugared) and `CListBodyIdentifiers` (an `IIntraSemAnalysisInjection`, after the last pass). They fill the globals, which the first clears at the start of each body, and `RecordAssert` moves the lines to the assert's record.
 
 The injections depend on two things in mainline's runner that the script does not check:
 
@@ -90,13 +98,15 @@ The script also puts four host lines into the runner (the step "What the host ad
 To bring it up to the mainline revision the workspace has:
 
 ```
-p4 integ <path>/VerseTestScriptCmd/Private/VerseTestScriptCmd.cpp#<first new revision>,#have <path>/VerseTestIncremental/Private/TestScript/LegacyVerseTestScriptCmd.cpp
+p4 integ <path>/Plugins/Tests/VerseTestScript/Source/VerseTestScriptCore/Private/VerseTestScriptCore.cpp#<first new revision>,#have <path>/VerseTestIncremental/Private/TestScript/LegacyVerseTestScriptCmd.cpp
 p4 resolve -ay
 p4 edit <path>/VerseTestIncremental/Private/TestScript/LegacyVerseTestScriptCmd.cpp
 python Scripts/GenerateLegacyTestScript.py
 ```
 
 The integrate and `resolve -ay` only record which mainline revision the copy is from; the script then writes the whole file from the mainline one.
+
+The script puts the include of `LegacyTestScriptStandIns.inl` before the `namespace VerseLegacy` it wraps the mainline code in, as the stand-ins have includes and names of other namespaces.
 
 Each step of the script finds its place by the text of a mainline line. When mainline changes such a line, the script stops and prints the line it could not find; update that step. When mainline adds code that needs the engine, the build fails in the new code: add a `switch_off` step for it, or a stand-in if the code is wanted.
 

@@ -61,7 +61,8 @@ def find_integrated_revisions():
     spec = os.path.join(LEGACY_DIR, '...')
     for command in ('integrated', 'resolved'):
         for line in p4(command, spec).splitlines():
-            match = re.match(r'^(\S+?)(?:#\d+)? - \S+ from \S+?#(?:\d+,#)?(\d+)$', line.strip())
+            # "ignored" has no "from": the mainline change is one the copy already had
+            match = re.match(r'^(\S+?)(?:#\d+)? - \S+(?: from)? \S+?#(?:\d+,#)?(\d+)$', line.strip())
             if match:
                 key = os.path.normcase(os.path.basename(match.group(1).replace('\\', '/')))
                 revisions[key] = max(revisions.get(key, 0), int(match.group(2)))

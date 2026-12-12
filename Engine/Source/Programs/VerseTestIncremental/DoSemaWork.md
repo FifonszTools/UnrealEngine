@@ -44,7 +44,7 @@ Both have one package, `Main`, so the commands differ only in the project name.
      Engine\Binaries\Win64\VerseTestIncremental.exe Minimal -run="legacybuild;semacompare Verse/Verse"
      ```
 
-     Today (2026-12-11, on SemaCorpus) that is 1581 of 1651: 5 functions whose signature is not handled, 2 data definitions whose access level is not, each with `@doc(..)`, 4 classes whose super types are not, 21 names of classes whose `has` fact is not handled or not known, and 32 members of classes whose access level is not. It compares the data definitions and functions of a module, at the top level of a snippet or in the body of a `module{..}`, the built-in definitions, the parts of each module, and the access level of a module and of a definition of every kind in one. Of a class, struct, interface and enumeration it also compares the members of its scope, the access level of each and the super types. For every other kind `sema` prints the declaration line and its access level, and nothing else under it, and of the members of a class their kinds and names; what a class has of each name it has or inherits is the fact `has <Name>`; `legacyast <package>` shows what Legacy found. "Peel order" lists what is known to be next.
+     Today (2026-12-11, on SemaCorpus) that is 1597 of 1651: 5 functions whose signature is not handled, 4 classes whose super types are not, 21 names of classes whose `has` fact is not handled or not known, and 18 members of classes whose access level is not. It compares the data definitions and functions of a module, at the top level of a snippet or in the body of a `module{..}`, the built-in definitions, the parts of each module, and the access level of a module and of a definition of every kind in one. Of a class, struct, interface and enumeration it also compares the members of its scope, the access level of each and the super types. For every other kind `sema` prints the declaration line and its access level, and nothing else under it, and of the members of a class their kinds and names; what a class has of each name it has or inherits is the fact `has <Name>`; `legacyast <package>` shows what Legacy found. "Peel order" lists what is known to be next.
    - The form has to compile: `legacybuild` on Minimal says 0 errors. Forms that are errors wait for glitches (piece 7).
 
 3. **Compare** on Minimal (section "Comparing `sema` with `legacyast`") and report the table. Say what was run and what was only read.
@@ -207,7 +207,7 @@ For `Base<public>:int = 10`.
 | 15 | Relations between types: subtype, join, meet, constrain, substitute | not started. Plan and questions for the owner: `D:/lore/types-run/inventory/relations-plan.md`. Unblocks: piece 6 (the type applied to a value), instances with bounded parameters, `weak_map` |
 | 16 | Class members: data, methods, and whether a class is castable or concrete | started: which members a class has (row 21), what a class has of a name with what it inherits, and the identifiers of the value domains of data members and of the signatures of methods in the dump (row 22). The type of a data member and the signature of a method are no query's answer: `DataDefinitionTypeQuery`, `FunctionSignatureQuery` and `TypeExpressionQuery` say not handled for a member of a class, each with a TODO, until a `semacompare` fact compares them with Legacy. Unblocks the constraints of piece 11 and `DESIGN.md` open question 2 |
 | 17 | Expressions in bodies | not started. Unblocks return types with no declaration, constructors, and the second entry of an instance. How inference is expressed is `relations-plan.md` question 1 |
-| 18 | Attribute expressions (`@doc(..)`, `@available{..}`) | not started. The 2 `access: not handled` lines of `Verse/Verse`, data with `@doc(..)`. `@available{..}` counts as no level, and a level as an `@attribute` as the specifier (row 5). The version of `@available{MinUploadedAtFNVersion := N}` is read from its syntax for the lookup (row 3) |
+| 18 | Attribute expressions (`@doc(..)`, `@available{..}`) | not started. Data with `@doc(..)` has a level: an attribute of data that is no access attribute is not read for it. `@available{..}` counts as no level, and a level as an `@attribute` as the specifier (row 5). The version of `@available{MinUploadedAtFNVersion := N}` is read from its syntax for the lookup (row 3) |
 | 19 | Choosing among several definitions: overloads, qualified names | qualified names done 2026-12-10: the qualifier filters the walk, and the walk of `ProjectTypeDependenciesQuery` follows qualified and dotted names (`DESIGN.md` 10). Overloads not started: `ResolveIdentifierQuery` says `MoreThanOne` of the two or more the package can see and the scope can access |
 | 20 | What each identifier resolves to, on both sides, so the lookup is measured | done 2026-12-10: `IdentifierDumpQuery`, `ListLegacyIdentifiers`, in `semacompare` and `testcompare -idents`. The counts of `not handled` by reason in "Baseline" are what the lookup pieces lower |
 | 21 | The scopes of classes and enumerations, their own members, super types | done 2026-12-10 for the scopes, the member lists from syntax, the super types of a class and interface, and enumerators by a dot ("Type scopes and super types" in `SemanticAnalysis.md`). Not: override links, the glitches |
@@ -230,14 +230,14 @@ and after it the line of the identifier dump (2026-12-11):
 idents: 1405 same, 0 different, 15 not handled (attribute of class 13, attribute of enumeration 1, attribute of function 1), 0 legacy only, 0 queries only
 ```
 
-A clean `semacompare Main` runs 22487 queries.
+A clean `semacompare Main` runs 22488 queries.
 
 152 of the facts are `has <Name>`, what a class has of a name, 4 of them with two definitions, and 134 are `member <Name>  access ..`, the access level of a member.
 
 `semacompare Verse/Verse` on the same project, real code that is not expected to be all `same`:
 
 ```
-1581 of 1651 Legacy facts are the same, 61 are only from the queries
+1597 of 1651 Legacy facts are the same, 45 are only from the queries
 ```
 
 ```
@@ -246,7 +246,7 @@ idents: 687 same, 0 different, 201 not handled (attribute of class 33, attribute
 
 The 16 `super type scope` are names in the members of classes whose super types are not handled, the 4 `super` lines below.
 
-The 61 are `not handled` lines: 5 `signature` (four `c() := c(tuple())` and one with an overloaded callee), 2 `access` (`PiFloat` and `SecondsSinceEpochClock`, data with `@doc(..)`), 4 `super` (a super type that is an instance of a parametric type with an overload), 18 `has` (`override` 10, `super type scope` 8) and 32 `member <Name>  access` (10 members that override one, 8 in classes whose super types are not handled, 14 data members with an `@` attribute no query analyzes, `@doc(..)` and `@validator_ignore_access_specifiers`). Of Legacy's 70 `has` facts 49 are `same`; 3 are names inherited through a super type list that is not handled, which the queries have no line for. No line may be a different value.
+The 45 are `not handled` lines: 5 `signature` (four `c() := c(tuple())` and one with an overloaded callee), 4 `super` (a super type that is an instance of a parametric type with an overload), 18 `has` (`override` 10, `super type scope` 8) and 18 `member <Name>  access` (10 members that override one, 8 in classes whose super types are not handled). Data with an `@` attribute that is no level (`@doc(..)`, `@validator_ignore_access_specifiers`) has its level. Of Legacy's 70 `has` facts 49 are `same`; 3 are names inherited through a super type list that is not handled, which the queries have no line for. No line may be a different value.
 
 `semacompare Digest`, the package that is compiled from its digest:
 
@@ -263,11 +263,13 @@ The inputs for what a package can see that the corpus cannot have (two packages 
 
 The inputs that have what the corpus cannot (a source package with a part of a module the digest defines, the forms Legacy allows only under `/Verse.org`, invalid digests) are in `D:/lore/lookup-core/scripts/piece2c`, with the lines each prints ("A package compiled from its digest" in `SemanticAnalysis.md`).
 
-`testcompare -idents` on the 949 test scripts (2026-12-11):
+`testcompare -idents` on the 963 test scripts (2026-12-11, the Legacy copy level with mainline at 61609687):
 
 ```
-idents: 13002 same, 0 different, 2372 not handled (access 5, attribute of class 941, attribute of definition 42, attribute of enumeration 44, attribute of function 383, attribute of module 21, attribute of type alias 1, attribute of var 63, definition form 363, dotted name 3, expression 237, function scope 6, more than one 11, nothing found 23, signature 171, super type 26, super type scope 31, using operand 1), 0 legacy only, 0 queries only, 1557 bodies not built
+idents: 13495 same, 0 different, 2550 not handled (access 5, attribute of class 951, attribute of definition 53, attribute of enumeration 44, attribute of function 409, attribute of module 21, attribute of type alias 1, attribute of var 63, definition form 381, dotted name 9, expression 339, function scope 6, more than one 11, nothing found 25, signature 174, super type 26, super type scope 31, using operand 1), 0 legacy only, 0 queries only, 1581 bodies not built
 ```
+
+The counts in the paragraphs below are of the 949 scripts before that level (`13002 same`, `2372 not handled`). The 14 scripts mainline added and the ones it changed moved these: attribute of class 941 to 951, of definition 42 to 53, of function 383 to 409, definition form 363 to 381, dotted name 3 to 9 (each in `Union.versetest`), expression 237 to 339, nothing found 23 to 25, signature 171 to 174, bodies not built 1557 to 1581. No line is `different`.
 
 The `attribute of ..` that are left are specifiers `DefinitionAccessLevelQuery` does not read: one that is no access attribute (`<native>`, `<abstract>`), a scoped level by name on a definition that is not data (18), one on the macro (`class<internal>`, `enum<open>`), one of a `module{..}` definition after the module's first (14 of the 21 of a module; Legacy's side is `unresolved` there), of a `union` and of `var`. Since the members of classes have their specifiers in the dump, 192 of the `attribute of function` are of methods (`<override>` 164, `<native>`, `<final>`, `<abstract>`, and 2 scoped levels by name) and 59 of the `attribute of var` of the `var` of data members.
 

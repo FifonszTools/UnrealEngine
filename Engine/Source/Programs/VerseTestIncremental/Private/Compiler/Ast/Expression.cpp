@@ -1031,6 +1031,7 @@ CExprUnionDefinition::CExprUnionDefinition(CUnion& Union, TArray<TSRef<CExpressi
         // [no semantic link] ULANG_ASSERTF(_Union.GetAstNode() == nullptr, "Expected reciprocal pairing with AST node");
         // [no semantic link] _Union.SetAstNode(this);
     }
+    SetResultType(&Union.GetProgram().GetOrCreateTypeType(Union._Negative, &Union));
 }
 
 //---------------------------------------------------------------------------------------
@@ -1049,11 +1050,6 @@ CExprUnionDefinition::~CExprUnionDefinition()
 }
 
 //---------------------------------------------------------------------------------------
-const CTypeBase* CExprUnionDefinition::GetResultType(const CSemanticProgram& Program) const
-{
-    return &_Union;
-}
-
 //---------------------------------------------------------------------------------------
 void CExprUnionDefinition::VisitImmediates(SAstVisitor& Visitor) const
 {

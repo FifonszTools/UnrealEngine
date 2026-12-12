@@ -131,7 +131,7 @@ static void RunTestScriptStatic(const TSRef<CSourceProject>& Environment,
     BuildContext._Params._Dialect = GState.Dialect;
     BuildContext._Params._bSemanticAnalysisOnly = true;
     BuildContext._Params._bVerbose = GState.bVerbose;
-    BuildContext._Params._MaxNumPersistentVars = MaxNumPersistentVars; // Tested in weak_map.versetest
+    BuildContext._Params._MaxNumPersistentVars = GState.MaxNumPersistentVars; // Tested in weak_map.versetest
     if (GParseOnly)
     {
         BuildContext._AddedInjections._PreSemAnalysisInjections.Add(TSRef<CStopBeforeSemanticAnalysis>::New());
@@ -163,6 +163,12 @@ bool RunTestScripts(const CUTF8String& EnvironmentProjectPath,
                     ::TArray<FTestScriptResult>* OutResults)
 {
     GParseOnly = bParseOnly;
+    const UE::VerseTestScript::FOptions Options;
+    GOptions = &Options;
+    ON_SCOPE_EXIT
+    {
+        GOptions = nullptr;
+    };
     GState = SState();
     GState.bVerbose = bVerbose;
     GState.bTraceTests = false;

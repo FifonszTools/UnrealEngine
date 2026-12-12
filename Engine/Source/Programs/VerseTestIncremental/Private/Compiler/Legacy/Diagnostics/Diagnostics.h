@@ -159,7 +159,8 @@ struct SDeprecatedTypeMarker
     CUTF8String QualifiedName;         ///< Telemetry identity (MakeQualifiedNameForUsageTelemetry).
     CUTF8String ImportAsPath;          ///< Reflected type path named by @import_as, which replaces the derived cooked name.
     bool bPackageAllowsNative = false; ///< The defining package allows native types (a cooked-name input).
-    bool bDiscontinued = false;        ///< The DiscontinuedAtFNVersion cutoff is reached for the defining package.
+    bool bDiscontinuedAtUploadVersion = false;  ///< The cutoff is reached at UploadedAtFNVersion. A use is an error.
+    bool bDiscontinuedAtCurrentVersion = false; ///< The cutoff is reached at CurrentFNVersion. Telemetry reports this.
 
     bool operator==(const SDeprecatedTypeMarker& Other) const
     {
@@ -168,7 +169,8 @@ struct SDeprecatedTypeMarker
             && QualifiedName == Other.QualifiedName
             && ImportAsPath == Other.ImportAsPath
             && bPackageAllowsNative == Other.bPackageAllowsNative
-            && bDiscontinued == Other.bDiscontinued;
+            && bDiscontinuedAtUploadVersion == Other.bDiscontinuedAtUploadVersion
+            && bDiscontinuedAtCurrentVersion == Other.bDiscontinuedAtCurrentVersion;
     }
 
     /// Serialize to a pipe-delimited string for real-time event broadcasting only (the build-event
@@ -178,13 +180,14 @@ struct SDeprecatedTypeMarker
     /// where '|' is likewise invalid.
     CUTF8String ToEventString() const
     {
-        return CUTF8String("%s|%s|%s|%s|%c|%c",
+        return CUTF8String("%s|%s|%s|%s|%c|%c|%c",
             PackageName.AsCString(),
             PackageRelativePath.AsCString(),
             QualifiedName.AsCString(),
             ImportAsPath.AsCString(),
             bPackageAllowsNative ? '1' : '0',
-            bDiscontinued ? '1' : '0');
+            bDiscontinuedAtUploadVersion ? '1' : '0',
+            bDiscontinuedAtCurrentVersion ? '1' : '0');
     }
 
     /// Inverse of ToEventString. Returns empty on any format mismatch - producer/consumer drift or a
@@ -193,36 +196,39 @@ struct SDeprecatedTypeMarker
     {
         const UTF8Char* const Data = Payload.Data();
         const int32_t Len = Payload.ByteLen();
-        int32_t Sep[5];
+        int32_t Sep[6];
         int32_t NumFound = 0;
         for (int32_t I = 0; I < Len; ++I)
         {
             if (Data[I] == '|')
             {
-                if (NumFound >= 5)
+                if (NumFound >= 6)
                 {
                     return {};
                 }
                 Sep[NumFound++] = I;
             }
         }
-        if (NumFound != 5)
+        if (NumFound != 6)
         {
             return {};
         }
         const CUTF8StringView AllowsNative(Data + Sep[3] + 1, Data + Sep[4]);
-        const CUTF8StringView Discontinued(Data + Sep[4] + 1, Data + Len);
-        if ((AllowsNative != "0" && AllowsNative != "1") || (Discontinued != "0" && Discontinued != "1"))
+        const CUTF8StringView DiscontinuedAtUpload(Data + Sep[4] + 1, Data + Sep[5]);
+        const CUTF8StringView DiscontinuedAtCurrent(Data + Sep[5] + 1, Data + Len);
+        const auto IsFlag = [](const CUTF8StringView& Field) { return Field == "0" || Field == "1"; };
+        if (!IsFlag(AllowsNative) || !IsFlag(DiscontinuedAtUpload) || !IsFlag(DiscontinuedAtCurrent))
         {
             return {};
         }
         SDeprecatedTypeMarker Result;
-        Result.PackageName          = CUTF8String(CUTF8StringView(Data,              Data + Sep[0]));
-        Result.PackageRelativePath  = CUTF8String(CUTF8StringView(Data + Sep[0] + 1, Data + Sep[1]));
-        Result.QualifiedName        = CUTF8String(CUTF8StringView(Data + Sep[1] + 1, Data + Sep[2]));
-        Result.ImportAsPath         = CUTF8String(CUTF8StringView(Data + Sep[2] + 1, Data + Sep[3]));
-        Result.bPackageAllowsNative = AllowsNative == "1";
-        Result.bDiscontinued        = Discontinued == "1";
+        Result.PackageName                  = CUTF8String(CUTF8StringView(Data,              Data + Sep[0]));
+        Result.PackageRelativePath          = CUTF8String(CUTF8StringView(Data + Sep[0] + 1, Data + Sep[1]));
+        Result.QualifiedName                = CUTF8String(CUTF8StringView(Data + Sep[1] + 1, Data + Sep[2]));
+        Result.ImportAsPath                 = CUTF8String(CUTF8StringView(Data + Sep[2] + 1, Data + Sep[3]));
+        Result.bPackageAllowsNative         = AllowsNative == "1";
+        Result.bDiscontinuedAtUploadVersion  = DiscontinuedAtUpload == "1";
+        Result.bDiscontinuedAtCurrentVersion = DiscontinuedAtCurrent == "1";
         return Result;
     }
 };

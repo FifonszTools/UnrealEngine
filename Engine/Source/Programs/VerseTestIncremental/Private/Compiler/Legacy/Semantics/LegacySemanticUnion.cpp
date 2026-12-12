@@ -39,14 +39,58 @@ CExprUnionVariant* CUnionVariant::GetIrNode(bool bForce) const { return static_c
 
 bool CUnionVariant::IsPersistenceCompatConstraint() const { return _Union->IsPersistable(); }
 
+void CUnionVariant::InstantiateDefinition(CScope& InstPositiveScope, CScope& InstNegativeScope, const CNormalType& InstType, const TArray<STypeVariableSubstitution>& Substitutions) const
+{
+    CUnion& InstUnion = static_cast<CUnion&>(InstPositiveScope);
+    CUnionVariant& InstVariant = InstUnion.CreateVariant(GetName(), _TagOrdinal);
+    InstVariant.SetPrototypeDefinition(static_cast<const CUnionVariant&>(*GetPrototypeDefinition()));
+
+    const CDataDefinition& Payload = *_PayloadField;
+    TSRef<CDataDefinition> InstPayload = TSRef<CDataDefinition>::New(Payload.GetName(), InstUnion);
+    if (const CTypeBase* NegativeType = Payload._NegativeType)
+    {
+        InstPayload->_NegativeType = SemanticTypeUtils::Substitute(*NegativeType, ETypePolarity::Negative, Substitutions);
+    }
+    if (const CTypeBase* PositiveType = Payload.GetType())
+    {
+        InstPayload->SetType(SemanticTypeUtils::Substitute(*PositiveType, ETypePolarity::Positive, Substitutions));
+    }
+    InstVariant._PayloadField = InstPayload;
+
+    if (_ConstructorType)
+    {
+        const CTypeBase* InstConstructorType = SemanticTypeUtils::Substitute(*_ConstructorType, ETypePolarity::Positive, Substitutions);
+        InstVariant._ConstructorType = &InstConstructorType->GetNormalType().AsChecked<CFunctionType>();
+    }
+
+    CreateNegativeDefinition(InstNegativeScope);
+}
+
+void CUnionVariant::CreateNegativeDefinition(CScope& NegativeScope) const
+{
+    CUnion& NegativeUnion = static_cast<CUnion&>(NegativeScope);
+    CUnionVariant& NegativeVariant = NegativeUnion.CreateVariant(GetName(), _TagOrdinal);
+    NegativeVariant.SetPrototypeDefinition(static_cast<const CUnionVariant&>(*GetPrototypeDefinition()));
+    NegativeVariant._PayloadField = TSRef<CDataDefinition>::New(_PayloadField->GetName(), NegativeUnion);
+}
+
 //=======================================================================================
 // CUnion
 //=======================================================================================
 
-CUnion::CUnion(const CSymbol& Name, CScope& EnclosingScope)
+CUnion::CUnion(const CSymbol& Name, CScope& EnclosingScope, CUnion* Generalized, TArray<STypeVariableSubstitution>&& TypeVariableSubstitutions)
     : CDefinition(StaticDefinitionKind, EnclosingScope, Name)
     , CLogicalScope(CScope::EKind::Union, &EnclosingScope, EnclosingScope.GetProgram())
-    , CNominalType(ETypeKind::Union, EnclosingScope.GetProgram())
+    , TParametricNominalType(ETypeKind::Union, EnclosingScope.GetProgram(), Generalized ? Generalized : this, Move(TypeVariableSubstitutions))
+{
+    _OwnedNegative = TUPtr<CUnion>::New(this);
+    _Negative = _OwnedNegative.Get();
+}
+
+CUnion::CUnion(CUnion* PositiveUnion)
+    : CDefinition(StaticDefinitionKind, PositiveUnion->_EnclosingScope, PositiveUnion->GetName())
+    , CLogicalScope(CScope::EKind::Union, PositiveUnion->GetParentScope(), PositiveUnion->GetProgram())
+    , TParametricNominalType(ETypeKind::Union, PositiveUnion->GetProgram(), PositiveUnion)
 {}
 
 CUnionVariant& CUnion::CreateVariant(const CSymbol& VariantName, int32_t TagOrdinal)
@@ -79,11 +123,11 @@ SAccessLevel CUnion::GetDefaultDefinitionAccessLevel() const { return SAccessLev
 
 CUnion::EUnionOpenness CUnion::GetOpenness() const
 {
-    const bool bHasOpen = _EffectAttributable.HasAttributeClass(GetProgram()._openClass, GetProgram());
+    const bool bHasOpen = GetEffectAttributable().HasAttributeClass(GetProgram()._openClass, GetProgram());
 
     if (bHasOpen)
     {
-        const bool bHasClosed = _EffectAttributable.HasAttributeClass(GetProgram()._closedClass, GetProgram());
+        const bool bHasClosed = GetEffectAttributable().HasAttributeClass(GetProgram()._closedClass, GetProgram());
         return bHasClosed ? EUnionOpenness::Invalid : EUnionOpenness::Open;
     }
 
@@ -123,21 +167,64 @@ EComparability CUnion::GetComparability() const
 
 bool CUnion::IsPersistable() const
 {
-    if(_EffectAttributable.HasAttributeClassHack(GetProgram()._persistableClass, GetProgram()))
-    { 
-        for (const TSRef<CUnionVariant>& Variant : _Variants)
-        {
-            const CDataDefinition* PayloadField = Variant->GetPayloadField().Get();
-            if (PayloadField && !PayloadField->GetType()->GetNormalType().IsPersistable())
-            {
-                return false;
-            }
-        }
-        return true;
-    }
-    else
+    return GetEffectAttributable().HasAttributeClassHack(GetProgram()._persistableClass, GetProgram());
+}
+
+const CNormalType& CInstantiatedUnion::CreateNormalType() const
+{
+    if (CUnion* InstUnion = _Union->Instantiate(GetPolarity(), GetSubstitutions()))
     {
-        return false;
+        return *InstUnion;
+    }
+    return *_Union;
+}
+
+static CUnion* InstantiatePositiveUnion(const CUnion& Union, const TArray<STypeVariableSubstitution>& Substitutions)
+{
+    if (Union.GetParentScope()->GetKind() != CScope::EKind::Function)
+    {
+        return nullptr;
+    }
+
+    TArray<STypeVariableSubstitution> InstTypeVariables;
+    InstTypeVariables.Reserve(Union._TypeVariableSubstitutions.Num());
+    for (const STypeVariableSubstitution& TypeVariable : Union._TypeVariableSubstitutions)
+    {
+        const CTypeBase* NegativeType = SemanticTypeUtils::Substitute(*TypeVariable._NegativeType, ETypePolarity::Negative, Substitutions);
+        const CTypeBase* PositiveType = SemanticTypeUtils::Substitute(*TypeVariable._PositiveType, ETypePolarity::Positive, Substitutions);
+        InstTypeVariables.Add({ TypeVariable._TypeVariable, NegativeType, PositiveType });
+    }
+
+    CUnion* const Generalized = Union._Generalized;
+    if (CUnion* const InstUnion = Generalized->_Instantiations.Find(CUnion::Key{ InstTypeVariables }))
+    {
+        return InstUnion;
+    }
+
+    int32_t I = Generalized->_Instantiations.AddNew(
+        Union.GetName(),
+        *Union.GetParentScope(),
+        Generalized,
+        Move(InstTypeVariables));
+    CUnion* InstUnion = Generalized->_Instantiations[I];
+
+    Union.InstantiateMembers(*InstUnion, *InstUnion->_Negative, *InstUnion, Substitutions);
+
+    return InstUnion;
+}
+
+CUnion* CUnion::Instantiate(ETypePolarity Polarity, const TArray<STypeVariableSubstitution>& Substitutions) const
+{
+    switch (Polarity)
+    {
+    case ETypePolarity::Negative:
+        if (CUnion* InstUnion = InstantiatePositiveUnion(*_Negative, Substitutions))
+        {
+            return InstUnion->_Negative;
+        }
+        return nullptr;
+    case ETypePolarity::Positive: return InstantiatePositiveUnion(*this, Substitutions);
+    default: ULANG_UNREACHABLE();
     }
 }
 

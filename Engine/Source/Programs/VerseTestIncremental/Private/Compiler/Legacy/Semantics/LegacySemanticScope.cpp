@@ -1094,6 +1094,14 @@ void CLogicalScope::SetNegativeMemberTypes(CLogicalScope& InstantiatedNegativeSc
                     TArray<CDataDefinition*>(PositiveFunction->_Signature.GetParams())),
                 PositiveFunction->GetSignatureRevision());
         }
+        else if (const CUnionVariant* PositiveVariant = (*I)->AsNullable<CUnionVariant>())
+        {
+            CUnionVariant& NegativeVariant = (*J)->AsChecked<CUnionVariant>();
+            const CDataDefinition& PositivePayload = *PositiveVariant->_PayloadField;
+            CDataDefinition& NegativePayload = *NegativeVariant._PayloadField;
+            NegativePayload._NegativeType = PositivePayload.GetType();
+            NegativePayload.SetType(PositivePayload._NegativeType);
+        }
         else
         {
             ULANG_ERRORF("Unexpected definition kind %s while setting negative type for %s",

@@ -12,10 +12,12 @@
 #include "Compiler/LegacyIdentifiers.h"
 #include "TestScript/TestScriptResult.h"
 
+#include "Containers/Array.h"
 #include "Containers/StringConv.h"
 #include "Containers/UnrealString.h"
 #include "Misc/FileHelper.h"
 #include "Misc/ScopeExit.h"
+#include "Templates/Function.h"
 #include "UObject/NameTypes.h"
 
 // Stand-ins for the engine names the code below uses.
@@ -66,6 +68,17 @@ struct ISolIdeDataSource
 {
     static constexpr const char* DefaultDataSourceName = "SolIdeDataSources";
 };
+
+namespace UE::VerseTestScript {
+// What the program that hosts the mainline runner passes to it. This host passes the defaults.
+struct FOptions
+{
+    TArray<FString> FrameworkModules;
+    TFunction<FString()> GetDefaultTestsPath;
+    bool bUseAllHostPackages = false;
+    bool bSupportsLargeAllocations = true;
+};
+} // namespace UE::VerseTestScript
 
 namespace VerseLegacy {
 using uLang::ELogVerbosity;

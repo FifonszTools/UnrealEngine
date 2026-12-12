@@ -693,6 +693,12 @@ CInstantiatedClass& CSemanticProgram::CreateInstantiatedClass(const CClass& Clas
     return *_InstantiatedClasses[I];
 }
 
+CInstantiatedUnion& CSemanticProgram::CreateInstantiatedUnion(const CUnion& Union, ETypePolarity Polarity, TArray<STypeVariableSubstitution> Arguments)
+{
+    int32_t I = _InstantiatedUnions.AddNew(*this, Union, Polarity, Move(Arguments));
+    return *_InstantiatedUnions[I];
+}
+
 CSemanticProgram::SExplicitTypeParam CSemanticProgram::CreateExplicitTypeParam(
     CFunction* Function,
     CSymbol DataName,

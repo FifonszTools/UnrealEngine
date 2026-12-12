@@ -101,12 +101,12 @@ TOptional<uint64_t> GetDeprecatedAttributeDiscontinuedAtFNVersion(
 			{
 				return {};
 			}
-			const CUTF8String& SourceText = ValueVstNode->As<VerseLegacy::Verse::Vst::IntLiteral>().GetSourceText();
+			const CUTF8StringView SourceText = ValueVstNode->As<VerseLegacy::Verse::Vst::IntLiteral>().GetSourceText();
 			// Modern (no-octal) parsing: for any non-zero literal the analyzer's SetIntValue
 			// has already run and we returned above; this fallback only sees "0" (or, if a
 			// future caller does pre-empt analysis, leading-zero numbers will not match the
 			// analyzer's choice for legacy packages - so don't rely on the fallback for that).
-			const SParsedIntegerLiteral Parsed = ParseIntegerLiteralSourceText(SourceText.AsCString(), /*bUseLegacyOctal=*/false);
+			const SParsedIntegerLiteral Parsed = ParseIntegerLiteralSourceText(SourceText, /*bUseLegacyOctal=*/false);
 			if (Parsed.bOverflowed)
 			{
 				return {};

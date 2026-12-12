@@ -28,6 +28,7 @@
 #endif
 
 #include "Compiler/Legacy/Syntax/VstNode.h"
+#include "Compiler/Legacy/Syntax/VstPrint.h"
 #include "Compiler/Legacy/Syntax/vsyntax_types.h"
 
 namespace VerseLegacy

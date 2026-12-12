@@ -884,6 +884,16 @@ const CTypeBase* SemanticTypeUtils::Substitute(const CTypeBase& Type, ETypePolar
         }
         return &Program.CreateInstantiatedClass(Class, Polarity, InstTypeVariables);
     }
+    case ETypeKind::Union:
+    {
+        const CUnion& Union = NormalType.AsChecked<CUnion>();
+        if (Union.GetParentScope()->GetKind() != CScope::EKind::Function)
+        {
+            // Only function-scoped unions can be instantiated, as for classes above.
+            return &Union;
+        }
+        return &Program.CreateInstantiatedUnion(Union, Polarity, InstTypeVariables);
+    }
     case ETypeKind::Tuple:
     {
         const CTupleType& TupleType = NormalType.AsChecked<CTupleType>();
@@ -966,7 +976,6 @@ const CTypeBase* SemanticTypeUtils::Substitute(const CTypeBase& Type, ETypePolar
     case ETypeKind::Range:
     case ETypeKind::Module:
     case ETypeKind::Enumeration:
-    case ETypeKind::Union:
     default:
         return &NormalType;
     }
@@ -1519,20 +1528,21 @@ const CFunctionType& SemanticTypeUtils::Canonicalize(const CFunctionType& Type, 
 }
 
 namespace {
-    const CClass* AsPolarityClassImpl(const CClass& Class, ETypePolarity DesiredPolarity)
+    template <typename TNominalType>
+    const TNominalType* AsPolarityNominalImpl(const TNominalType& Type, ETypePolarity DesiredPolarity)
     {
         switch (DesiredPolarity)
         {
         case ETypePolarity::Positive:
-            if (Class.IsPositiveType())
+            if (Type.IsPositiveType())
             {
                 return nullptr;
             }
-            return Class._Negative;
+            return Type._Negative;
         case ETypePolarity::Negative:
-            if (Class.IsPositiveType())
+            if (Type.IsPositiveType())
             {
-                return Class._Negative;
+                return Type._Negative;
             }
             return nullptr;
         default:
@@ -1542,7 +1552,7 @@ namespace {
 
     const CClass& AsPositiveClass(const CClass& Class)
     {
-        const CClass* NewClass = AsPolarityClassImpl(Class, ETypePolarity::Positive);
+        const CClass* NewClass = AsPolarityNominalImpl(Class, ETypePolarity::Positive);
         return NewClass? *NewClass : Class;
     }
 
@@ -1569,7 +1579,11 @@ namespace {
         const CNormalType& NormalType = Type.GetNormalType();
         if (const CClass* Class = NormalType.AsNullable<CClass>())
         {
-            return AsPolarityClassImpl(*Class, DesiredPolarity);
+            return AsPolarityNominalImpl(*Class, DesiredPolarity);
+        }
+        if (const CUnion* Union = NormalType.AsNullable<CUnion>())
+        {
+            return AsPolarityNominalImpl(*Union, DesiredPolarity);
         }
         return Transform(Type, CurrentPolarity, [&](const CTypeBase& ChildType, ETypePolarity CurrentPolarity)
         {
@@ -1618,6 +1632,34 @@ namespace {
                     InstantiatedTypeVariables2[J]._NegativeType,
                     UploadedAtFnVersion),
                 SemanticTypeUtils::Join(
+                    InstantiatedTypeVariables1[J]._PositiveType,
+                    InstantiatedTypeVariables2[J]._PositiveType,
+                    UploadedAtFnVersion));
+        }
+        return TypeVariableSubstitutions;
+    }
+
+    // The dual of `JoinTypeVariableSubstitutions`, for the meet of two instantiations of the same parametric type.
+    TArray<STypeVariableSubstitution> MeetTypeVariableSubstitutions(
+        const TArray<STypeVariableSubstitution>& TypeVariables,
+        const TArray<STypeVariableSubstitution>& InstantiatedTypeVariables1,
+        const TArray<STypeVariableSubstitution>& InstantiatedTypeVariables2,
+        const uint32_t UploadedAtFnVersion)
+    {
+        TArray<STypeVariableSubstitution> TypeVariableSubstitutions;
+        using NumType = decltype(TypeVariables.Num());
+        NumType NumInstantiatedTypeVariables = TypeVariables.Num();
+        ULANG_ASSERT(NumInstantiatedTypeVariables == InstantiatedTypeVariables1.Num());
+        ULANG_ASSERT(NumInstantiatedTypeVariables == InstantiatedTypeVariables2.Num());
+        for (NumType J = 0; J != NumInstantiatedTypeVariables; ++J)
+        {
+            TypeVariableSubstitutions.Emplace(
+                TypeVariables[J]._TypeVariable,
+                SemanticTypeUtils::Join(
+                    InstantiatedTypeVariables1[J]._NegativeType,
+                    InstantiatedTypeVariables2[J]._NegativeType,
+                    UploadedAtFnVersion),
+                SemanticTypeUtils::Meet(
                     InstantiatedTypeVariables1[J]._PositiveType,
                     InstantiatedTypeVariables2[J]._PositiveType,
                     UploadedAtFnVersion));
@@ -1884,6 +1926,33 @@ namespace {
                 {
                     return false;
                 }
+            }
+        }
+        return true;
+    }
+
+    template <typename TArg1, typename TArg2, typename TFunction>
+    bool MatchUnionUnion(
+        const CUnion& Union1, ETypePolarity Type1Polarity, TArg1&& Arg1,
+        const CUnion& Union2, ETypePolarity Type2Polarity, TArg2&& Arg2,
+        const uint32_t UploadedAtFnVersion,
+        TFunction F)
+    {
+        if (Union1._Generalized != Union2._Generalized)
+        {
+            return false;
+        }
+        const TArray<TSRef<CUnionVariant>>& Variants1 = Union1.GetVariants();
+        const TArray<TSRef<CUnionVariant>>& Variants2 = Union2.GetVariants();
+        ULANG_ASSERTF(Variants1.Num() == Variants2.Num(), "Instantiations of a union have the same variants");
+        for (int32_t Index = 0; Index != Variants1.Num(); ++Index)
+        {
+            const CTypeBase* PayloadType1 = Variants1[Index]->GetPayloadField()->GetType();
+            const CTypeBase* PayloadType2 = Variants2[Index]->GetPayloadField()->GetType();
+            if (!PayloadType1 || !PayloadType2
+                || !uLang::Invoke(F, PayloadType1, Type1Polarity, Arg1, PayloadType2, Type2Polarity, Arg2))
+            {
+                return false;
             }
         }
         return true;
@@ -2339,12 +2408,18 @@ namespace {
         }
         switch (Kind)
         {
-        case ETypeKind::Union:
         case ETypeKind::Module:
         case ETypeKind::Enumeration:
         case ETypeKind::Path:
         case ETypeKind::Range:
             return &NormalType1 == &NormalType2;
+
+        case ETypeKind::Union:
+            return MatchUnionUnion(
+                NormalType1.AsChecked<CUnion>(), Type1Polarity, uLang::ForwardArg<TArg1>(Arg1),
+                NormalType2.AsChecked<CUnion>(), Type2Polarity, uLang::ForwardArg<TArg2>(Arg2),
+                UploadedAtFnVersion,
+                F);
 
         case ETypeKind::Class:
             return MatchClassClass(
@@ -3372,6 +3447,38 @@ const CClass* JoinClasses(const CClass& Class1, const CClass& Class2, const uint
     return nullptr;
 }
 
+// Only positive unions hold type arguments; the result is negative when both unions are.
+template <typename CombineFunction>
+const CUnion* CombineUnions(const CUnion& Union1, const CUnion& Union2, CombineFunction CombineTypeVariableSubstitutions)
+{
+    const CUnion* GeneralizedUnion = Union1._Generalized;
+    if (GeneralizedUnion != Union2._Generalized)
+    {
+        return nullptr;
+    }
+    const CUnion& PositiveUnion1 = Union1.IsPositiveType() ? Union1 : *Union1._Negative;
+    const CUnion& PositiveUnion2 = Union2.IsPositiveType() ? Union2 : *Union2._Negative;
+    TArray<STypeVariableSubstitution> TypeVariableSubstitutions = CombineTypeVariableSubstitutions(
+        GeneralizedUnion->_TypeVariableSubstitutions,
+        PositiveUnion1._TypeVariableSubstitutions,
+        PositiveUnion2._TypeVariableSubstitutions);
+    const CUnion* Result = GeneralizedUnion->Instantiate(ETypePolarity::Positive, TypeVariableSubstitutions);
+    if (!Result)
+    {
+        Result = GeneralizedUnion;
+    }
+    const bool bNegative = !Union1.IsPositiveType() && !Union2.IsPositiveType();
+    return bNegative ? Result->_Negative : Result;
+}
+
+const CUnion* JoinUnions(const CUnion& Union1, const CUnion& Union2, const uint32_t UploadedAtFnVersion)
+{
+    return CombineUnions(Union1, Union2, [UploadedAtFnVersion](const auto& TypeVariables, const auto& TypeVariables1, const auto& TypeVariables2)
+    {
+        return JoinTypeVariableSubstitutions(TypeVariables, TypeVariables1, TypeVariables2, UploadedAtFnVersion);
+    });
+}
+
 const CTypeBase& JoinInt(CSemanticProgram& Program, const CIntType& IntType1, const CNormalType& Type2)
 {
     if (const CIntType* IntType2 = Type2.AsNullable<CIntType>())
@@ -3643,6 +3750,19 @@ const CTypeBase* JoinImpl(
             return &Program._anyType;
 
         case ETypeKind::Union:
+        {
+            const CUnion& Union1 = NormalType1.AsChecked<CUnion>();
+            const CUnion& Union2 = NormalType2.AsChecked<CUnion>();
+            if (const CUnion* CommonUnion = JoinUnions(Union1, Union2, UploadedAtFnVersion))
+            {
+                return CommonUnion;
+            }
+            if (Union1.GetComparability() != EComparability::Incomparable && Union2.GetComparability() != EComparability::Incomparable)
+            {
+                return &Program._comparableType;
+            }
+            return &Program._anyType;
+        }
         case ETypeKind::Enumeration:
             return &Program._comparableType;
 
@@ -3992,6 +4112,14 @@ TOptional<CTupleType::ElementArray> MeetElements(
         UploadedAtFnVersion);
 }
 
+const CUnion* MeetUnions(const CUnion& Union1, const CUnion& Union2, const uint32_t UploadedAtFnVersion)
+{
+    return CombineUnions(Union1, Union2, [UploadedAtFnVersion](const auto& TypeVariables, const auto& TypeVariables1, const auto& TypeVariables2)
+    {
+        return MeetTypeVariableSubstitutions(TypeVariables, TypeVariables1, TypeVariables2, UploadedAtFnVersion);
+    });
+}
+
 const CTypeBase& MeetInt(CSemanticProgram& Program, const CIntType& IntType1, const CNormalType& Type2)
 {
     if (const CIntType* IntType2 = Type2.AsNullable<CIntType>())
@@ -4230,10 +4358,20 @@ const CTypeBase* MeetImpl(const CTypeBase* Type1, const CTypeBase* Type2, UnaryF
         switch(CommonKind)
         {
         case ETypeKind::Module:
-        case ETypeKind::Union:
         case ETypeKind::Enumeration:
             // These types have no meet greater than false.
             return &Program._falseType;
+
+        case ETypeKind::Union:
+        {
+            const CUnion& Union1 = NormalType1.AsChecked<CUnion>();
+            const CUnion& Union2 = NormalType2.AsChecked<CUnion>();
+            if (const CUnion* CommonUnion = MeetUnions(Union1, Union2, UploadedAtFnVersion))
+            {
+                return CommonUnion;
+            }
+            return &Program._falseType;
+        }
 
         case ETypeKind::Class:
         {
@@ -4631,6 +4769,44 @@ bool IsReferenceDistinct(const CNormalType& Type1, const CReferenceType& Referen
     return true;
 }
 
+bool IsUnionDistinct(const CNormalType& Type1, const CUnion& Union2, const uint32_t UploadedAtFnVersion)
+{
+    const CUnion* Union1 = Type1.AsNullable<CUnion>();
+    if (!Union1)
+    {
+        return true;
+    }
+    if (Union1->_Generalized != Union2._Generalized)
+    {
+        return true;
+    }
+    // Two instantiations share a value if any variant's payloads overlap, e.g. `Some(1)` in `u(int)` and `u(rational)`.
+    const CUnion& PositiveUnion1 = Union1->IsPositiveType() ? *Union1 : *Union1->_Negative;
+    const CUnion& PositiveUnion2 = Union2.IsPositiveType() ? Union2 : *Union2._Negative;
+    // A recursive union reaches the same pair again through its own payloads. Values are finite, so a shared value
+    // can't depend on that path; treat it as sharing nothing.
+    if (PositiveUnion1._DistinctnessComparands.Contains(&PositiveUnion2) || PositiveUnion2._DistinctnessComparands.Contains(&PositiveUnion1))
+    {
+        return true;
+    }
+    PositiveUnion1._DistinctnessComparands.Add(&PositiveUnion2);
+    bool bDistinct = true;
+    const TArray<TSRef<CUnionVariant>>& Variants1 = PositiveUnion1.GetVariants();
+    const TArray<TSRef<CUnionVariant>>& Variants2 = PositiveUnion2.GetVariants();
+    for (int32_t Index = 0; Index != Variants1.Num(); ++Index)
+    {
+        const CTypeBase* PayloadType1 = Variants1[Index]->GetPayloadField()->GetType();
+        const CTypeBase* PayloadType2 = Variants2[Index]->GetPayloadField()->GetType();
+        if (!PayloadType1 || !PayloadType2 || !AreDomainsDistinct(PayloadType1, PayloadType2, UploadedAtFnVersion))
+        {
+            bDistinct = false;
+            break;
+        }
+    }
+    PositiveUnion1._DistinctnessComparands.Pop();
+    return bDistinct;
+}
+
 bool IsEnumerationDistinct(const CNormalType& Type1, const CEnumeration& Enumeration2)
 {
     if (Type1.IsA<CEnumeration>())
@@ -4778,6 +4954,15 @@ bool AreDomainsDistinct(const CNormalType& DomainType1, const CNormalType& Domai
     if (const CReferenceType* DomainReferenceType2 = DomainType2.AsNullable<CReferenceType>())
     {
         return IsReferenceDistinct(DomainType1, *DomainReferenceType2, UploadedAtFnVersion);
+    }
+    // Unions
+    if (const CUnion* DomainUnion1 = DomainType1.AsNullable<CUnion>())
+    {
+        return IsUnionDistinct(DomainType2, *DomainUnion1, UploadedAtFnVersion);
+    }
+    if (const CUnion* DomainUnion2 = DomainType2.AsNullable<CUnion>())
+    {
+        return IsUnionDistinct(DomainType1, *DomainUnion2, UploadedAtFnVersion);
     }
     // Enumerations
     if (const CEnumeration* DomainEnumeration1 = DomainType1.AsNullable<CEnumeration>())
@@ -5173,11 +5358,32 @@ static void VisitAllDefinitionsImpl(const CTypeBase* Type, const CAstPackage* Vi
     }
 
     case ETypeKind::Module:
-    case ETypeKind::Union:
     case ETypeKind::Enumeration:
     {
         const CNominalType& NominalType = *NormalType.AsNominalType();
         Functor(*NominalType.Definition(), NominalType.Definition()->GetName());
+        return;
+    }
+
+    case ETypeKind::Union:
+    {
+        const CUnion& Union = NormalType.AsChecked<CUnion>();
+        Functor(*Union._Generalized, Union.GetName());
+        if (&Union == Union._Generalized)
+        {
+            return;
+        }
+        if (VisitorPackage && !VerseFN::UploadedAtFNVersion::DetectInaccessibleTypeArguments(VisitorPackage->_UploadedAtFNVersion))
+        {
+            return;
+        }
+        // A negative union's type arguments live on its positive counterpart.
+        const CUnion& PositiveUnion = Union.IsPositiveType() ? Union : *Union._Negative;
+        for (auto [TypeVariable, NegativeType, PositiveType] : PositiveUnion._TypeVariableSubstitutions)
+        {
+            VisitAllDefinitionsImpl(NegativeType, VisitorPackage, Functor, VisitedTypes);
+            VisitAllDefinitionsImpl(PositiveType, VisitorPackage, Functor, VisitedTypes);
+        }
         return;
     }
 
@@ -6023,6 +6229,21 @@ void SemanticTypeUtils::FillTypeVariablePolaritiesImpl(
             Visited);
         break;
     case ETypeKind::Union:
+    {
+        const CUnion& Union = NormalType.AsChecked<CUnion>();
+        if (Union.GetParentScope()->GetKind() != CScope::EKind::Function)
+        {
+            break;
+        }
+        for (const TSRef<CUnionVariant>& Variant : Union.GetVariants())
+        {
+            if (const CTypeBase* PayloadType = Variant->GetPayloadField()->GetType())
+            {
+                FillTypeVariablePolaritiesImpl(PayloadType, Polarity, TypeVariablePolarities, Visited);
+            }
+        }
+        break;
+    }
     default:
         ULANG_UNREACHABLE();
     }

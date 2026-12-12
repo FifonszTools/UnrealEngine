@@ -3011,7 +3011,6 @@ public:
 
     virtual EAstNodeType GetNodeType() const override                    { return EAstNodeType::Definition_Union; }
     virtual CUTF8String  GetErrorDesc() const override                   { return "union definition"; }
-    UE_API virtual const CTypeBase* GetResultType(const CSemanticProgram& Program) const override;
     virtual void VisitChildren(SAstVisitor& Visitor) const override { Visitor.VisitArray("Members", _Members); }
     UE_API virtual void VisitImmediates(SAstVisitor& Visitor) const override;
     virtual bool CanBePathSegment(const TMacroSymbols& MacroSymbols) const override { return true; }

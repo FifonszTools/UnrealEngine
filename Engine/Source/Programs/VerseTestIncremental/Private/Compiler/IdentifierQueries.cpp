@@ -882,9 +882,9 @@ struct FIdentifierWalk
 			{
 				AddNotHandled(Identifier, Forced);
 			}
-			else if (Access == nullptr || !Access->Attributes.Contains(&Attribute))
+			else if (Access == nullptr || (!Access->Attributes.Contains(&Attribute) && !Access->OtherAttributes.Contains(&Attribute)))
 			{
-				// TODO: an attribute that says no access level (AnalyzeAttributes)
+				// TODO: an attribute that says no access level (AnalyzeAttributes), but of data
 				AddNotHandled(Identifier, EIdentifierNotHandled::Attribute, Kind);
 			}
 			else

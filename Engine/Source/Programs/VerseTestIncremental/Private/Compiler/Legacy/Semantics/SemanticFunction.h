@@ -147,6 +147,8 @@ public:
 
     UE_API CExprClassDefinition* GetBodyClassDefinitionIr() const;
 
+    UE_API CExprUnionDefinition* GetBodyUnionDefinitionIr() const;
+
     AUTORTFM_DISABLE CExpressionBase* GetReturnTypeIr() const { return GetIrNode()->ValueDomain(); }
 
     SemanticRevision GetRevision() const { return CMath::Max(_SignatureRevision, _BodyRevision); }

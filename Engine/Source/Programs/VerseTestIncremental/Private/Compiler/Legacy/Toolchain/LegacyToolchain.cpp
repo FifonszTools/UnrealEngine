@@ -14,6 +14,7 @@
 #include "Compiler/Legacy/SourceProject/UploadedAtFNVersion.h"
 #include "Compiler/Legacy/SourceProject/VerseVersion.h"
 #include "Compiler/Legacy/VerseLocalizationGen.h"
+#include "Compiler/Legacy/Syntax/VstPrint.h"
 #include "Compiler/Legacy/Syntax/vsyntax_types.h" // HACK_VMSWITCH
 #include "Compiler/Legacy/Semantics/QualifierUtils.h"
 
@@ -192,7 +193,7 @@ namespace Private_ToolchainImpl
 }
 
 // HACK_VMSWITCH - remove this once VerseVM is fully brought up
-void HackVerseVMFilter(const VerseLegacy::Verse::Vst::TNodeRef<VerseLegacy::Verse::Vst::Snippet>& Vst, const SBuildContext& BuildContext)
+void HackVerseVMFilter(VerseLegacy::Verse::Vst::TNodeRef<VerseLegacy::Verse::Vst::Snippet>& Vst, const SBuildContext& BuildContext)
 {
     Private_ToolchainImpl::HackVerseVMFilterInternal(Vst, BuildContext);
 }
@@ -614,20 +615,21 @@ ECompilerResult CToolchain::ParseSnippet(const VerseLegacy::Verse::Vst::TNodeRef
         (*_Params.Parser)->ProcessSnippet(OutVst, TextViewSnippet, BuildContext, VerseVersion, UploadedAtFNVersion);
         Result |= ECompilerResult::Compile_RanSyntaxPass;
 
+        Verse::Vst::TNodeRef<Verse::Vst::Snippet> SnippetRef = OutVst;
         if (!BuildContext._Diagnostics->HasErrors())
         {
             // HACK_VMSWITCH - remove this once VerseVM is fully brought up
-            const VerseLegacy::Verse::Vst::Package* SnippetPackage = OutVst->GetParentOfType<VerseLegacy::Verse::Vst::Package>();
+            const VerseLegacy::Verse::Vst::Package* SnippetPackage = SnippetRef->GetParentOfType<VerseLegacy::Verse::Vst::Package>();
             // Only filter code that is known to not be user code
             if (SnippetPackage
-                && SnippetPackage->_VerseScope != VerseLegacy::EVerseScope::PublicUser)
+                && SnippetPackage->GetVerseScope() != VerseLegacy::EVerseScope::PublicUser)
             {
-                HackVerseVMFilter(OutVst, BuildContext);
+                HackVerseVMFilter(SnippetRef, BuildContext);
             }
 
             for (const TSRef<IPostVstFilter>& VstFilter : _Params.PostVstFilters)
             {
-                VstFilter->Filter(OutVst, BuildContext);
+                VstFilter->Filter(SnippetRef, BuildContext);
             }
         }
 
@@ -643,6 +645,19 @@ ECompilerResult CToolchain::ParseSnippet(const VerseLegacy::Verse::Vst::TNodeRef
         }
     }
 
+    return Result;
+}
+
+ECompilerResult CToolchain::ParseSnippet(VerseLegacy::Verse::Vst::TNodePtr<VerseLegacy::Verse::Vst::Snippet>& OutVst,
+                                         const CUTF8StringView& SnippetPath,
+                                         const CUTF8StringView& TextViewSnippet,
+                                         const SBuildContext& BuildContext,
+                                         const uint32_t VerseVersion,
+                                         const uint32_t UploadedAtFNVersion)
+{
+    VerseLegacy::Verse::Vst::TNodeRef<VerseLegacy::Verse::Vst::Snippet> ParsedVst = VerseLegacy::Verse::Vst::TNodeRef<VerseLegacy::Verse::Vst::Snippet>::New(SnippetPath);
+    const ECompilerResult Result = ParseSnippet(ParsedVst, TextViewSnippet, BuildContext, VerseVersion, UploadedAtFNVersion);
+    OutVst = ParsedVst;
     return Result;
 }
 

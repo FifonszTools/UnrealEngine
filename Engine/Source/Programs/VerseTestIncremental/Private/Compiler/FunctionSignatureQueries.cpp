@@ -38,7 +38,8 @@
 // 17 - the generated name of a parameter with no name is tested against generated names alone
 // 18 - a method of a class, struct or interface has its signature, looked up from the function's scope in the class's, in the
 //      class of a parametric type with the function's type variables; a method with no return type is not handled
-static constexpr uint32 GFunctionSignatureAnalysisVersion = 18;
+// 19 - the named part of a parameter tuple starts after the last parameter with no name
+static constexpr uint32 GFunctionSignatureAnalysisVersion = 19;
 
 // 1 - initial version. What the query outputs is AnalyzeFunctionSignature's, whose changes are those of the version above.
 // 2 - a method of a class, struct or interface is not handled
@@ -543,9 +544,17 @@ struct FSignatureAnalysis
 			PositiveElementTypes.Types.Add(ElementType.PositiveType);
 
 			const bool bNamed = FindUnknownBound(&State, ElementType.PositiveType) == nullptr && ElementType.PositiveType.Get()->Kind == ETypeKind::Named;
-			if (bNamed && FirstNamedIndex == SubExprs.Num())
+			if (bNamed)
 			{
-				FirstNamedIndex = SubExprIndex;
+				if (FirstNamedIndex == SubExprs.Num())
+				{
+					FirstNamedIndex = SubExprIndex;
+				}
+			}
+			else
+			{
+				// A parameter with no name after a named one, which is an error: those before it are positional
+				FirstNamedIndex = SubExprs.Num();
 			}
 		}
 		OutType.NegativeType = Context.Execute(TupleTypeQuery, MoveTemp(NegativeElementTypes), FirstNamedIndex);

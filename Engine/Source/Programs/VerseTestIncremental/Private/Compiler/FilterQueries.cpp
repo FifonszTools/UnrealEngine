@@ -38,7 +38,7 @@ void FilterMemberQuery(IQueryContext& Context, TOutputHandle<FFilteredMember> Ou
 	const FParsedMember* Parsed = Member.Get();
 
 	// The member belongs to its handle, so the filter runs on a copy.
-	const VerseLegacy::Verse::Vst::TNodeRef<VerseLegacy::Verse::Vst::Snippet> Snippet = Parsed->Vst.Root->CloneNode().As<VerseLegacy::Verse::Vst::Snippet>();
+	VerseLegacy::Verse::Vst::TNodeRef<VerseLegacy::Verse::Vst::Snippet> Snippet = Parsed->Vst.Root->CloneNode().As<VerseLegacy::Verse::Vst::Snippet>();
 
 	VerseLegacy::SBuildContext BuildContext(uLang::TSRef<VerseLegacy::CDiagnostics>::New());
 	BuildContext._Params._TargetVM = Settings.bTargetVerseVM ? VerseLegacy::SBuildParams::EWhichVM::VerseVM : VerseLegacy::SBuildParams::EWhichVM::BPVM;

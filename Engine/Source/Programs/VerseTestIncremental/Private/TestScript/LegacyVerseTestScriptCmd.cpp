@@ -1,19 +1,22 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-// VerseTestScriptCmd.cpp on the Legacy compiler copy, driven by this host. Written by Scripts/GenerateLegacyTestScript.py:
+// VerseTestScriptCore.cpp on the Legacy compiler copy, driven by this host. Written by Scripts/GenerateLegacyTestScript.py:
 // change that script or the two .inl files next to this file, not this file.
 // 0 while the host has no code generation or Verse runtime: the parts that need them are switched off.
 #define VERSE_TEST_SCRIPT_RUNTIME 0
 
 #include "TestScript/LegacyVerseTestScriptCmd.h"
 
+#if VERSE_TEST_SCRIPT_RUNTIME
+#include "VerseTestScriptCore.h"
+#endif // VERSE_TEST_SCRIPT_RUNTIME
+
 #include "AutoRTFM.h"
 #if VERSE_TEST_SCRIPT_RUNTIME
 #include "AutoRTFM/AutoRTFMTestingUE.h"
 #include "AutoRTFM/AutoRTFMUE.h"
 #include "Blueprint/BlueprintExceptionInfo.h"
-#include "HostProperties.h"
 #include "ISolarisIde.h"
 #include "ISolarisModule.h"
 #include "ISolarisRuntime.h"
@@ -43,9 +46,13 @@
 #include "VersePredictsContext.h"
 #include "VerseProfilingLibrary.h" // for event delegates
 #include "VerseRuntimeType.h"
+#endif // VERSE_TEST_SCRIPT_RUNTIME
+#include "Compiler/Legacy/Syntax/VstPrint.h"
+#if VERSE_TEST_SCRIPT_RUNTIME
 #include "VerseStm.h"
-#include "VerseVM/VVMExecutionBlock.h"
+#include "VerseTask.h"
 #include "VerseVM/VVMDiagnostic.h"
+#include "VerseVM/VVMExecutionBlock.h"
 #include "VerseVM/VVMNames.h"
 #include "VerseVM/VVMNativeFunction.h"
 #include "VerseVM/VVMPackage.h"
@@ -54,6 +61,7 @@
 #include "test_vni.h"
 #endif // VERSE_TEST_SCRIPT_RUNTIME
 
+#include "Math/FloatControlRegister.h"
 #include "Math/FloatStateSaveRestore.h"
 #include "uLang/Common/Common.h"
 #include "uLang/Common/Containers/Set.h"
@@ -62,6 +70,7 @@
 #include "uLang/Common/Text/Unicode.h"
 #include "Compiler/Legacy/CompilerPasses/IPostSemanticAnalysisFilter.h"
 #include "Compiler/Legacy/CompilerPasses/IPostVstFilter.h"
+#include "Compiler/Legacy/SemanticAnalyzer/DigestGenerator.h"
 #include "Compiler/Legacy/SemanticAnalyzer/SemanticAnalyzerPass.h"
 #include "Compiler/Legacy/Semantics/AstPrinter.h"
 #include "Compiler/Legacy/Semantics/DeprecatedUsageTelemetryInjection.h"
@@ -78,12 +87,13 @@
 #include "Compiler/Legacy/Toolchain/Toolchain.h"
 
 #if VERSE_TEST_SCRIPT_RUNTIME
+#include "Assets.h" // VerseTestScriptCore.gen.ipp marshals verse::font_face_desc by value
 #include "CoroUtils.h"
 #include "VerseFunctionReport.h"
 #include "VerseNativeCVars.h"
-#include "VerseTestScriptCmd.ProfUtils.gen.h"
-#include "VerseTestScriptCmd.gen.h"
-#include "VerseTestScriptCmd.gen.ipp"
+#include "VerseTestScriptCore.ProfUtils.gen.h"
+#include "VerseTestScriptCore.gen.h"
+#include "VerseTestScriptCore.gen.ipp"
 #include "VerseTestScriptCmd.serialization_version.gen.h"
 #if WITH_VERSE_BPVM
 #include "ScriptDisassembler.h"
@@ -91,6 +101,9 @@
 #include "VerseVM/VVMVerseClass.h"
 #include "VerseVM/VVMVerseFunction.h"
 #include "UObject/UObjectIterator.h"
+#include "Serialization/CustomVersion.h"
+#include "Serialization/MemoryReader.h"
+#include "Serialization/MemoryWriter.h"
 #else // !WITH_VERSE_BPVM
 #include "ProfilingDebugging/TraceAuxiliary.h"
 #include "TestSamplingProfiler.h"
@@ -101,6 +114,7 @@
 #include "VerseVM/VVMGlobalHeapPtr.h"
 #include "VerseVM/VVMGlobalProgram.h"
 #include "VerseVM/VVMSamplingProfiler.h"
+#include "VerseVM/VVMSamplingProfilerSettings.h"
 #include "VerseVM/VVMSocketDebugger.h"
 #include "VerseVM/VVMValue.h"
 #endif // WITH_VERSE_BPVM
@@ -138,17 +152,11 @@ ULANG_THIRD_PARTY_INCLUDES_START
 #if VERSE_TEST_SCRIPT_RUNTIME
 #include "rapidjson/document.h"
 #endif // VERSE_TEST_SCRIPT_RUNTIME
-
-#if VERSE_TEST_SCRIPT_RUNTIME
-#include "MainLoopSteps.inl" // AddProgramSteps and the step tables it adds
-#endif // VERSE_TEST_SCRIPT_RUNTIME
 ULANG_THIRD_PARTY_INCLUDES_END
 
-#if VERSE_TEST_SCRIPT_RUNTIME
-IMPLEMENT_PROGRAM_MODULE(VerseTestScriptCmd, "VerseTestScriptCmd");
-#else
+#if !VERSE_TEST_SCRIPT_RUNTIME
 #include "TestScript/LegacyTestScriptStandIns.inl"
-#endif // VERSE_TEST_SCRIPT_RUNTIME
+#endif // !VERSE_TEST_SCRIPT_RUNTIME
 
 namespace VerseLegacy {
 namespace {
@@ -181,9 +189,6 @@ struct SAssert
     VerseLegacy::TArray<VerseLegacy::CUTF8String> BytecodeChecks;
 };
 
-// A literal rather than `VerseLegacy::MaxNumPersistentVarsDefault`: `weak_map.versetest` is written
-// against 4. Overridable with `--max-num-persistent-vars=N`, which `Dev.py test persistent-var-limits` uses.
-int32_t MaxNumPersistentVars = 4;
 constexpr bool bGenerateAutoRTFMBytecode = UE_AUTORTFM;
 
 #if VERSE_TEST_SCRIPT_RUNTIME
@@ -230,7 +235,7 @@ constexpr SAssertOption GAssertOptions[] = {
 };
 #endif // VERSE_TEST_SCRIPT_RUNTIME
 
-struct SState
+struct AUTORTFM_DISABLE SState
 {
     // The numbers of different types of commands that were executed.
     size_t NumAssertCommands{0};
@@ -256,6 +261,10 @@ struct SState
     // Commands that need code generation or the runtime, so were not run.
     size_t NumNotRunCommands{0};
 #endif
+
+    // A literal rather than `VerseLegacy::MaxNumPersistentVarsDefault`: `weak_map.versetest` is written
+    // against 4. Overridable with `--max-num-persistent-vars=N`, which `Dev.py test persistent-var-limits` uses.
+    int32_t MaxNumPersistentVars{4};
 
     // The number of errors that occurred.
     size_t NumErrors{0};
@@ -357,11 +366,7 @@ constexpr const char* DefaultVersePath = "/Verse.org/VerseTests";
 constexpr VerseLegacy::EVerseScope DefaultVerseScope = VerseLegacy::EVerseScope::InternalAPI;
 constexpr bool bDefaultAllowExperimental = true;
 
-// The framework (vk) modules linked into this program, whose Verse packages are only part of the
-// test environment with --framework. VerseTestScriptCmd.Build.cs owns the list.
-#if VERSE_TEST_SCRIPT_RUNTIME
-constexpr const char* FrameworkModules[] = {VERSE_TEST_FRAMEWORK_MODULES};
-#endif // VERSE_TEST_SCRIPT_RUNTIME
+const UE::VerseTestScript::FOptions* GOptions = nullptr;
 
 template <typename... ArgsType> void AlwaysLog(VerseLegacy::ELogVerbosity Verbosity, ArgsType&&... Args)
 {
@@ -467,12 +472,57 @@ FSolIdeConfig GetDefaultIdeConfig(ESolIdeFlags AdditionalFlags = ESolIdeFlags::N
 }
 #endif // VERSE_TEST_SCRIPT_RUNTIME
 
+#if WITH_VERSE_BPVM
+// Registers payloads the way a cooked client loads them. The registry keeps standalone instances and registration for the
+// compiler, loaders and tests, so it befriends this.
+class FVerseTestScriptCookedRegistry
+{
+public:
+    // Registers each payload's builder, stripped as a cook strips it, into a fresh registry. Returns whether Path is then
+    // registered and, if it is, sets whether it has epic_internal capability.
+    [[nodiscard]] static bool TryGetEpicInternalScope(
+        TConstArrayView<const UE::VersePathRegistry::UVersePathRegistryPayload*> Payloads,
+        const UE::Core::FWeakVersePath Path,
+        bool& bOutEpicInternalScope)
+    {
+        using namespace UE::VersePathRegistry;
+
+        FVersePathRegistry CookedRegistry;
+        for (const UVersePathRegistryPayload* Payload : Payloads)
+        {
+            FRegistryBuilder SavedBuilder = Payload->Builder;
+            ::TArray<uint8> Buffer;
+            FCustomVersionContainer WrittenVersions;
+            {
+                FMemoryWriter Writer(Buffer);
+                SavedBuilder.Serialize(Writer, ESerializeStripMode::StripData);
+                WrittenVersions = Writer.GetCustomVersions();
+            }
+            FRegistryBuilder LoadedBuilder;
+            FMemoryReader Reader(Buffer);
+            Reader.SetCustomVersions(WrittenVersions);
+            Reader << LoadedBuilder;
+            CookedRegistry.RegisterPackagePaths(LoadedBuilder);
+        }
+
+        FPathData PathData;
+        if (!CookedRegistry.TryGetPathData(Path, PathData))
+        {
+            return false;
+        }
+        bOutEpicInternalScope = PathData.IsEpicInternalScope();
+        return true;
+    }
+};
+#endif // WITH_VERSE_BPVM
+
 namespace VerseLegacy {
 #if VERSE_TEST_SCRIPT_RUNTIME
 AUTORTFM_DISABLE ::TOptional<TSharedRef<ISolIdeSourceProject>>
 CreateSourceProject(const TCHAR* ProjectName,
                     ISolarisModule::EBuildMode BuildMode,
-                    const FVerseProjectContainer* AdditionalPackages = nullptr);
+                    const FVerseProjectContainer* AdditionalPackages = nullptr,
+                    bool bIncrementalizeHostPackages = true);
 #endif // VERSE_TEST_SCRIPT_RUNTIME
 
 // Filter to convert the Verse dialect of VerseTestScriptCmd to Verse that can be compiled
@@ -482,7 +532,7 @@ public:
     CTestScriptVstFilter(bool bPrintVst) : _bPrintVst(bPrintVst) {}
 
     //~ Begin IPostVstFilter interface
-    virtual void Filter(const Verse::Vst::TNodeRef<Verse::Vst::Snippet>& VstSnippet,
+    virtual void Filter(Verse::Vst::TNodeRef<Verse::Vst::Snippet>& VstSnippet,
                         const SBuildContext& BuildContext) override;
     //~ End IPostVstFilter interface
 
@@ -503,7 +553,7 @@ class AUTORTFM_DISABLE CValidateLociVstFilter : public IPostVstFilter
 {
 public:
     //~ Begin IPostVstFilter interface
-    virtual void Filter(const Verse::Vst::TNodeRef<Verse::Vst::Snippet>& VstSnippet,
+    virtual void Filter(Verse::Vst::TNodeRef<Verse::Vst::Snippet>& VstSnippet,
                         const SBuildContext& BuildContext) override;
     //~ End IPostVstFilter interface
 
@@ -2570,7 +2620,7 @@ AUTORTFM_DISABLE void ProcessAssertValid(const Verse::SLocus& AssertLocus,
     // TODO: this should go all the way through linking instead of just IR generation, but doing so causes subsequent
     // compilations to fail to link against task.
     SBuildContext NestedBuildContext;
-    NestedBuildContext._Params._MaxNumPersistentVars = MaxNumPersistentVars; // Tested in weak_map.versetest
+    NestedBuildContext._Params._MaxNumPersistentVars = GState.MaxNumPersistentVars; // Tested in weak_map.versetest
     NestedBuildContext._Params._Dialect = GState.Dialect;
     if (MaybeCurrentFNVersion.IsSet())
     {
@@ -2717,7 +2767,7 @@ AUTORTFM_DISABLE void ProcessAssertAutoQualification(const Verse::SLocus& Assert
 {
     using namespace Verse::Vst;
     SBuildContext NestedBuildContext;
-    NestedBuildContext._Params._MaxNumPersistentVars = MaxNumPersistentVars; // Tested in weak_map.versetest
+    NestedBuildContext._Params._MaxNumPersistentVars = GState.MaxNumPersistentVars; // Tested in weak_map.versetest
     NestedBuildContext._Params._Dialect = GState.Dialect;
     const bool bSucceeded = CompileWithAutoQualification(
         AssertLocus, Attributes, ExpectedString, BodyClause, NestedBuildContext, EAssertValidOrInvalidStage::Ir);
@@ -2855,7 +2905,7 @@ AUTORTFM_DISABLE void ProcessAssertSemanticError(const Verse::SLocus& AssertLocu
                                                  const Verse::Vst::TNodeRef<Verse::Vst::Clause>& InvalidClause)
 {
     SBuildContext BuildContext;
-    BuildContext._Params._MaxNumPersistentVars = MaxNumPersistentVars; // Tested in weak_map.versetest
+    BuildContext._Params._MaxNumPersistentVars = GState.MaxNumPersistentVars; // Tested in weak_map.versetest
     BuildContext._Params._Dialect = GState.Dialect;
     AnalyzeAssertValidOrInvalid(
         AssertLocus, Attributes, InvalidClause, "Invalid", BuildContext, EAssertValidOrInvalidStage::SemanticAnalysis);
@@ -3070,39 +3120,16 @@ AUTORTFM_DISABLE bool ContainsIdentifier(const Verse::Vst::Node& NodeToScan, con
     return false;
 }
 
-// NOTE: (yiliang.siew) This is a clone of the enum defined in `VerseDigest.h`. There's no other reason for this other
-// than the face that `VerseDigest.h` is a private implementation detail.
-enum class EVerseDigestVariant : uint8
-{
-    PublicAndEpicInternal = 0,
-    PublicOnly = 1,
-};
-
 #if VERSE_TEST_SCRIPT_RUNTIME
 struct SExpectedDigestArguments
 {
     VerseLegacy::CUTF8String PackageName;
-    EVerseDigestVariant Variant;
+    VerseLegacy::TOptional<VerseLegacy::CUTF8String> Scope;
 };
 
 AUTORTFM_DISABLE SExpectedDigestArguments ParseExpectedDigestArguments(
     const Verse::Vst::TNodeRef<Verse::Vst::Clause> ExpectedDigestArguments, const VerseLegacy::SBuildContext& BuildContext)
 {
-    auto IsLiteralCheck = [&BuildContext,
-                           &ExpectedDigestArguments](const Verse::Vst::TNodeRef<Verse::Vst::Node> Operand) {
-        if (!Operand->IsA<Verse::Vst::Clause>() || Operand->GetChildCount() != 1)
-        {
-            ++GState.NumErrors;
-            BuildContext._Diagnostics->AppendGlitch(
-                SGlitchResult(
-                    EDiagnostic::ErrSyntax_ExpectedExpression,
-                    CUTF8String("Unsupported expression for digest variant %s. Only literals should be specified.")),
-                SGlitchLocus(ExpectedDigestArguments));
-            return false;
-        }
-        return true;
-    };
-
     SExpectedDigestArguments Result = {};
 
     for (const Verse::Vst::TNodeRef<Verse::Vst::Node>& Child : ExpectedDigestArguments->GetChildren())
@@ -3146,63 +3173,38 @@ AUTORTFM_DISABLE SExpectedDigestArguments ParseExpectedDigestArguments(
                         continue;
                     }
                 }
-            }
-            else if (LeftOperand->IsA<Verse::Vst::PrePostCall>())
-            {
-                const Verse::Vst::PrePostCall& PrePostCall = LeftOperand->As<Verse::Vst::PrePostCall>();
-                if (PrePostCall.GetChildCount() == 2 &&
-                    PrePostCall.GetChildren()[0]->GetTag<Verse::Vst::PrePostCall::Op>() ==
-                        Verse::Vst::PrePostCall::Op::Option)
+                else if (ArgumentName == "Scope")
                 {
-                    if (const Verse::Vst::Identifier* OptionalArgumentIdentifier =
-                            PrePostCall.GetRightmostChild()->AsNullable<Verse::Vst::Identifier>();
-                        OptionalArgumentIdentifier)
+                    const Verse::Vst::TNodeRef<Verse::Vst::Node> RightOperand =
+                        Child->As<Verse::Vst::Definition>().GetOperandRight();
+                    const Verse::Vst::Node* ScopeNode =
+                        RightOperand->IsA<Verse::Vst::Clause>() && RightOperand->GetChildCount() == 1
+                            ? RightOperand->GetChildren()[0].Get()
+                            : nullptr;
+                    const Verse::Vst::PathLiteral* ScopePath = ScopeNode ? ScopeNode->AsNullable<Verse::Vst::PathLiteral>() : nullptr;
+                    const Verse::Vst::StringLiteral* BlankScope = ScopeNode ? ScopeNode->AsNullable<Verse::Vst::StringLiteral>() : nullptr;
+                    if (!ScopePath && !(BlankScope && BlankScope->GetSourceText().IsEmpty()))
                     {
-                        const VerseLegacy::CUTF8String ArgumentName = OptionalArgumentIdentifier->GetSourceText();
-                        if (ArgumentName == "Variant")
-                        {
-                            const Verse::Vst::TNodeRef<Verse::Vst::Node> RightOperand =
-                                Child->As<Verse::Vst::Definition>().GetOperandRight();
-                            if (!RightOperand->IsA<Verse::Vst::Clause>() || RightOperand->GetChildCount() != 1)
-                            {
-                                ++GState.NumErrors;
-                                BuildContext._Diagnostics->AppendGlitch(
-                                    SGlitchResult(
-                                        EDiagnostic::ErrSyntax_ExpectedExpression,
-                                        CUTF8String("Unsupported expression for digest variant %s. Only literals "
-                                                    "should be specified.")),
-                                    SGlitchLocus(ExpectedDigestArguments));
-                                continue;
-                            }
-                            const Verse::Vst::Clause& VariantClause = RightOperand->As<Verse::Vst::Clause>();
-                            if (const Verse::Vst::Identifier* VariantIdentifier =
-                                    VariantClause.GetChildren()[0]->AsNullable<Verse::Vst::Identifier>();
-                                VariantIdentifier)
-                            {
-                                const VerseLegacy::CUTF8String VariantText = VariantIdentifier->GetSourceText();
-                                if (VariantText == "PublicOnly")
-                                {
-                                    Result.Variant = EVerseDigestVariant::PublicOnly;
-                                }
-                                else if (VariantText == "PublicAndEpicInternal")
-                                {
-                                    Result.Variant = EVerseDigestVariant::PublicAndEpicInternal;
-                                }
-                                else
-                                {
-                                    ++GState.NumErrors;
-                                    BuildContext._Diagnostics->AppendGlitch(
-                                        SGlitchResult(
-                                            EDiagnostic::ErrSyntax_ExpectedExpression,
-                                            CUTF8String("Invalid digest variant %s specified. Acceptable values are: "
-                                                        "`PublicOnly`/`PublicAndEpicInternal`.",
-                                                        VariantText.AsCString())),
-                                        SGlitchLocus(ExpectedDigestArguments));
-                                    continue;
-                                }
-                            }
-                        }
+                        ++GState.NumErrors;
+                        BuildContext._Diagnostics->AppendGlitch(
+                            SGlitchResult(EDiagnostic::ErrSyntax_ExpectedExpression,
+                                          CUTF8String("Unsupported expression for the digest scope. Only Verse path "
+                                                      "literals or \"\" (a blank Verse path) should be specified.")),
+                            SGlitchLocus(ExpectedDigestArguments));
+                        continue;
                     }
+                    Result.Scope = ScopePath ? CUTF8String(ScopePath->GetSourceText()) : CUTF8String();
+                }
+                else
+                {
+                    ++GState.NumErrors;
+                    BuildContext._Diagnostics->AppendGlitch(
+                        SGlitchResult(EDiagnostic::ErrSyntax_ExpectedExpression,
+                                      CUTF8String("Unsupported argument `%s`. Acceptable arguments are: "
+                                                  "`Package`/`Scope`.",
+                                                  ArgumentName.AsCString())),
+                        SGlitchLocus(ExpectedDigestArguments));
+                    continue;
                 }
             }
             else
@@ -3358,7 +3360,7 @@ AUTORTFM_DISABLE bool CompileAssertProject(FVerseProjectContainer& ProjectContai
     Settings.bPrintQualifiedCode = GState.bPrintQualifiedCode;
     Settings.bVerbose = GState.bVerbose;
     Settings.LinkSettings = SBuildParams::ELinkParam::RequireComplete;
-    Settings.MaxNumPersistentVars = MaxNumPersistentVars; // Tested in weak_map.versetest
+    Settings.MaxNumPersistentVars = GState.MaxNumPersistentVars; // Tested in weak_map.versetest
     Settings.bGenerateAutoRTFMBytecode = bGenerateAutoRTFMBytecode;
     Settings.Dialect = GState.Dialect;
     const VerseLegacy::SBuildParams BuildParams{._Dialect = Settings.Dialect,
@@ -3397,6 +3399,9 @@ struct FBuildPackagesOptions
 {
     // Simulates a cold process boot before this build dropping in-memory incremental state
     bool bSimulateProcessRestart = false;
+
+    /// Overrides `Verse.UploadedAtFNVersion` for this build, so packages without their own version compile at it
+    TOptional<int32> UploadedAtFNVersion;
 };
 
 // Reads strings from an array{"a", "b", ...} macro node's string-literal elements (order preserved)
@@ -3669,6 +3674,16 @@ struct FIncrementalScope
     explicit FIncrementalScope(TSharedRef<ISolarisIde> InIde) : Ide(MoveTemp(InIde)) {}
 };
 
+AUTORTFM_DISABLE void ReleaseIncrementalScopePackages(const FIncrementalScope& Scope)
+{
+    ::TArray<FName> PackageNames;
+    for (const FVersePackageContainer& Pkg : Scope.CumulativePackages)
+    {
+        PackageNames.Emplace(Pkg.Name);
+    }
+    ISolarisModule::Get().GetRuntime()->ReleasePackage(PackageNames);
+}
+
 // Runs the next phase for an incremental compilation test. Overlays PendingVPackages onto Scope.CumulativePackages and
 // accumulates per-package outcomes in Scope.LastOutcomes and Scope.LastProject.
 // Returns false on a hard build failure (the scope should stop).
@@ -3680,9 +3695,22 @@ AUTORTFM_DISABLE bool AdvanceIncrementalPhase(FIncrementalScope& Scope,
 {
     ISolarisModule& SolarisModule = ISolarisModule::Get();
 
+    TOptional<TGuardConsoleVariable<int32>> GuardUploadedAtFNVersion;
+    if (Options.UploadedAtFNVersion)
+    {
+        GuardUploadedAtFNVersion.Emplace(TEXT("Verse.UploadedAtFNVersion"), *Options.UploadedAtFNVersion);
+    }
+
     if (Options.bSimulateProcessRestart)
     {
-        SolarisModule.ResetIncrementalState();
+        if (GOptions->bUseAllHostPackages)
+        {
+            ReleaseIncrementalScopePackages(Scope);
+        }
+        else
+        {
+            SolarisModule.ResetIncrementalState();
+        }
     }
 
     OverlayVPackages(PendingVPackages, Scope.CumulativePackages);
@@ -3708,7 +3736,7 @@ AUTORTFM_DISABLE bool AdvanceIncrementalPhase(FIncrementalScope& Scope,
     Settings.bPrintQualifiedCode = GState.bPrintQualifiedCode;
     Settings.bVerbose = GState.bVerbose;
     Settings.LinkSettings = SBuildParams::ELinkParam::RequireComplete;
-    Settings.MaxNumPersistentVars = MaxNumPersistentVars;
+    Settings.MaxNumPersistentVars = GState.MaxNumPersistentVars;
     Settings.bGenerateAutoRTFMBytecode = bGenerateAutoRTFMBytecode;
     Settings.Dialect = GState.Dialect;
     const VerseLegacy::SBuildParams BuildParams{._Dialect = Settings.Dialect,
@@ -3718,8 +3746,10 @@ AUTORTFM_DISABLE bool AdvanceIncrementalPhase(FIncrementalScope& Scope,
 
     ::TMap<FName, ISolarisModule::EPackageIncrementalOutcome> IncrementalizeOutcomes;
 
-    TSharedRef<ISolIdeSourceProject> SourceProject = *CreateSourceProject(
-        TEXT("IncrementalCompilationProject"), ISolarisModule::EBuildMode::Incremental, &ProjectContainer);
+    TSharedRef<ISolIdeSourceProject> SourceProject = *CreateSourceProject(TEXT("IncrementalCompilationProject"),
+                                                                          ISolarisModule::EBuildMode::Incremental,
+                                                                          &ProjectContainer,
+                                                                          /*bIncrementalizeHostPackages =*/false);
     Scope.Ide->SetSourceProject(SourceProject);
 
     // Record what this phase reports, so a test can assert that a skipped package still surfaces its warnings.
@@ -4755,6 +4785,75 @@ AUTORTFM_DISABLE void CheckExpectedPathHandles(const ::TArray<FString>& Expected
         }
     }
 }
+
+// Asserts whether a cooked client gives PathStr, a compiled class or function, epic_internal capability. A cooked client
+// never compiles Verse, so it only has the capable roots its loaded payloads declare. The registry here holds only the
+// builtins payload and the payload of the definition at PathStr, stripped as a cook strips them, so the check fails when
+// that payload doesn't carry the grant itself. Drives `assert_cooked_epic_internal_scope`.
+AUTORTFM_DISABLE void CheckCookedEpicInternalScope(const FString& PathStr,
+                                  const bool bExpected,
+                                  const VerseLegacy::SBuildContext& BuildContext,
+                                  const Verse::Vst::Node& ErrorLocus)
+{
+    using namespace UE::VersePathRegistry;
+
+    auto Report = [&BuildContext, &ErrorLocus](VerseLegacy::CUTF8String Message) {
+        ++GState.NumErrors;
+        BuildContext._Diagnostics->AppendGlitch(
+            SGlitchResult(EDiagnostic::ErrToolchain_Injection, MoveTemp(Message)), SGlitchLocus(&ErrorLocus));
+    };
+    const VerseLegacy::CUTF8String PathUtf8 = FULangConversionUtils::FStringToULangStr(PathStr);
+
+    const UE::Core::FStrongVersePath Path{FWideStringView(PathStr)};
+    const UE::Core::FWeakVersePath WeakPath = Path.ToWeak();
+    const UObject* PayloadObject = nullptr;
+    for (TObjectIterator<UVerseClass> ClassIt; ClassIt && !PayloadObject; ++ClassIt)
+    {
+        if (ClassIt->GetWeakVersePath() == WeakPath)
+        {
+            PayloadObject = ClassIt->VersePathData.PathRegistryPayload;
+        }
+    }
+    for (TObjectIterator<UVerseFunction> FunctionIt; FunctionIt && !PayloadObject; ++FunctionIt)
+    {
+        if (FunctionIt->GetWeakVersePath() == WeakPath)
+        {
+            PayloadObject = FunctionIt->VersePathData.PathRegistryPayload;
+        }
+    }
+    const UVersePathRegistryPayload* Payload = Cast<UVersePathRegistryPayload>(PayloadObject);
+    if (!Payload)
+    {
+        Report(VerseLegacy::CUTF8String(
+            "`assert_cooked_epic_internal_scope`: no compiled class or function at \"%s\" has a registry payload.",
+            PathUtf8.AsCString()));
+        return;
+    }
+
+    ::TArray<const UVersePathRegistryPayload*, ::TInlineAllocator<2>> CookedPayloads;
+    const FString BuiltinsPayloadPath =
+        FString::Printf(TEXT("%s.%s"), UVersePathRegistryPayload::BuiltinsPackageName, UVersePathRegistryPayload::PayloadObjectName);
+    if (const UVersePathRegistryPayload* BuiltinsPayload = FindObject<UVersePathRegistryPayload>(nullptr, *BuiltinsPayloadPath))
+    {
+        CookedPayloads.Add(BuiltinsPayload);
+    }
+    CookedPayloads.Add(Payload);
+
+    bool bEpicInternalScope = false;
+    if (!::FVerseTestScriptCookedRegistry::TryGetEpicInternalScope(CookedPayloads, WeakPath, bEpicInternalScope))
+    {
+        Report(VerseLegacy::CUTF8String(
+            "`assert_cooked_epic_internal_scope`: \"%s\" isn't in its own cooked payload.", PathUtf8.AsCString()));
+        return;
+    }
+    if (bEpicInternalScope != bExpected)
+    {
+        Report(VerseLegacy::CUTF8String(
+            "`assert_cooked_epic_internal_scope`: \"%s\" %s epic_internal capability in a cooked client, expected otherwise.",
+            PathUtf8.AsCString(),
+            bEpicInternalScope ? "has" : "lacks"));
+    }
+}
 #endif // WITH_VERSE_BPVM
 
 VerseLegacy::CUTF8StringView StripTrailingNewlines(const VerseLegacy::CUTF8StringView Text)
@@ -5032,7 +5131,7 @@ AUTORTFM_DISABLE void ProcessAssertPersistenceSnapshotMacro(Verse::Vst::Macro& M
     //
     // Expected usage:
     //     assert_persistence_snapshot {
-    //         vpackage(P0, /A, ?Dependencies := ("Engine/VerseTestScriptCmd")):
+    //         vpackage(P0, /A, ?Dependencies := ("VerseTestScript/VerseTestScriptCore")):
     //             vmodule(UniqueName):
     //                 snippet: <using, type, optional Equal()<decides> definitions>
     //         serialized:
@@ -5043,7 +5142,7 @@ AUTORTFM_DISABLE void ProcessAssertPersistenceSnapshotMacro(Verse::Vst::Macro& M
     //         ...
     //     }
     const char* UsageMessage = "Invalid usage. Correct usage is: `assert_persistence_snapshot { "
-                               "vpackage(P0, /A, ?Dependencies := (\"Engine/VerseTestScriptCmd\")): "
+                               "vpackage(P0, /A, ?Dependencies := (\"VerseTestScript/VerseTestScriptCore\")): "
                                "vmodule(UniqueName): snippet: "
                                "using { /Verse.org/Tests/VerseTestScriptCmd } <type defs> "
                                "[Equal(...)<decides>:void = ...] "
@@ -5335,8 +5434,8 @@ AUTORTFM_DISABLE void ProcessAssertPersistenceSnapshotMacro(Verse::Vst::Macro& M
     Verse::Vst::Node::TransferChildren(SerializedBody, TargetSnippetBody->GetSharedSelf(), 0, 0);
 
     // `Persistence.ToJson` / `.FromJson` are the Verse-facing names of Persistence::ToJson
-    // and Persistence::FromJson in VerseTestScriptCmd/Private/Persistence.cpp. Reaching
-    // them is why every fixture's vpackage needs `?Dependencies := ("Engine/VerseTestScriptCmd")`.
+    // and Persistence::FromJson in VerseTestScriptCore/Private/Persistence.cpp. Reaching
+    // them is why every fixture's vpackage needs `?Dependencies := ("VerseTestScript/VerseTestScriptCore")`.
     auto MakeToJsonCall = [](const Verse::SLocus& Whence, const CUTF8StringView ArgName) {
         Verse::Vst::TNodeRef<Verse::Vst::PrePostCall> Call = Verse::Vst::TNodeRef<Verse::Vst::PrePostCall>::New(
             Verse::Vst::TNodeRef<Verse::Vst::Identifier>::New("Persistence", Whence), Whence);
@@ -6081,11 +6180,10 @@ AUTORTFM_DISABLE void ProcessAssertMacro(Verse::Vst::Macro& MacroNode,
 #if VERSE_TEST_SCRIPT_RUNTIME
             else if (MacroName == "assert_digest_generated")
             {
-                const char* UsageMessage = "Invalid usage. Correct usage is: `assert_digest_generated( "
-                                           "<input> ) { <expected output> }`.";
-                // TODO: (yiliang.siew) Extend this macro to allow validating against different variants of the
-                // digest. Afterwards, remove the special implementation-specific macro from the top-level
-                // scope.
+                const char* UsageMessage =
+                    "Invalid usage. Correct usage is: `assert_digest_generated { <vpackage>... "
+                    "expected_digest(Package := <name>) { <expected unfiltered output> } "
+                    "expected_filtered_digest(Package := <name>, Scope := <Verse path or \"\">) { <expected filtered output> } }`.";
                 TopLevelNode->RemoveFromParent(TopLevelChildIndex--);
                 ++GState.NumAssertDigestGeneratedCommands;
 
@@ -6093,11 +6191,10 @@ AUTORTFM_DISABLE void ProcessAssertMacro(Verse::Vst::Macro& MacroNode,
                  * Expected usage of this macro is:
                  * ```
                  * assert_digest_generated { vpackage(P0, /A, ?Scope := PublicUser) { snippet {
-                 * input_source_text }} expected_digest(P0, Variant := PublicOnly) { expected_output_text} ... }
+                 * input_source_text }} expected_digest(Package := P0) { expected_unfiltered_output_text }
+                 * expected_filtered_digest(Package := P0, Scope := /B) { expected_filtered_output_text } ... }
                  * ```
-                 */// Identifier and two clauses
-                // TODO: (yiliang.siew) Allow for also requesting a digest variant based on a given set of Verse
-                // paths that the current user has access to.
+                 */
 
                 // The `assert_digest_generated` macro should have just the name identifier and one argument.
                 if (MacroNode.GetChildCount() != 2)
@@ -6115,7 +6212,8 @@ AUTORTFM_DISABLE void ProcessAssertMacro(Verse::Vst::Macro& MacroNode,
                     return;
                 }
 
-                // Count the leading `vpackage` macros; everything after them must be `expected_digest` macros.
+                // Count the leading `vpackage` macros; everything after them must be `expected_digest` or
+                // `expected_filtered_digest` macros.
                 int32_t NumVPackageMacros = 0;
                 for (const Verse::Vst::TNodeRef<Verse::Vst::Node>& Child : ArgClause->GetChildren())
                 {
@@ -6241,8 +6339,10 @@ AUTORTFM_DISABLE void ProcessAssertMacro(Verse::Vst::Macro& MacroNode,
                 const VerseLegacy::TArray<Verse::Vst::TNodeRef<Verse::Vst::Node>>& ArgClauseChildren =
                     ArgClause->GetChildren();
                 bool bError = false;
+                bool bHasExpectedDigest = false;
+                bool bHasExpectedFilteredDigest = false;
                 // NOTE: (yiliang.siew) The `vpackage` clause was already transferred out above,
-                // so we can iterate over all the remaining `expected_digest` clauses here.
+                // so we can iterate over all the remaining `expected_digest`/`expected_filtered_digest` clauses here.
                 for (uint32 Index = 0; Index < NumMacros; ++Index)
                 {
                     if (bError)
@@ -6251,10 +6351,16 @@ AUTORTFM_DISABLE void ProcessAssertMacro(Verse::Vst::Macro& MacroNode,
                     }
                     const Verse::Vst::Macro* ExpectedDigestMacro =
                         ArgClauseChildren[Index]->AsNullable<Verse::Vst::Macro>();
-                    // Should have the `expected_digest` identifier, the scope argument, and the actual expected
-                    // digest text as the last argument.
-                    if (ExpectedDigestMacro->GetChildCount() != 3 ||
-                        !IsMacroIdentifier(*ExpectedDigestMacro, "expected_digest"))
+                    // Should have the `expected_digest`/`expected_filtered_digest` identifier, the arguments, and the
+                    // actual expected digest text as the last argument.
+                    if (!ExpectedDigestMacro || ExpectedDigestMacro->GetChildCount() != 3)
+                    {
+                        ReportErrorAndDetailCorrectUsage(UsageMessage, BuildContext, *ArgClauseChildren[Index]);
+                        bError = true;
+                        break;
+                    }
+                    const bool bIsFilteredDigest = IsMacroIdentifier(*ExpectedDigestMacro, "expected_filtered_digest");
+                    if (!bIsFilteredDigest && !IsMacroIdentifier(*ExpectedDigestMacro, "expected_digest"))
                     {
                         ReportErrorAndDetailCorrectUsage(UsageMessage, BuildContext, *ExpectedDigestMacro);
                         bError = true;
@@ -6264,6 +6370,14 @@ AUTORTFM_DISABLE void ProcessAssertMacro(Verse::Vst::Macro& MacroNode,
                         ExpectedDigestMacro->GetClause(0);
                     const SExpectedDigestArguments ExpectedDigestSettings =
                         ParseExpectedDigestArguments(ExpectedDigestSettingsClause, BuildContext);
+                    if (bIsFilteredDigest != ExpectedDigestSettings.Scope.IsSet())
+                    {
+                        ReportErrorAndDetailCorrectUsage(UsageMessage, BuildContext, *ExpectedDigestMacro);
+                        bError = true;
+                        break;
+                    }
+                    bHasExpectedDigest |= !bIsFilteredDigest;
+                    bHasExpectedFilteredDigest |= bIsFilteredDigest;
                     const Verse::Vst::TNodeRef<Verse::Vst::Clause>& ExpectedDigestTextClause =
                         ExpectedDigestMacro->GetClause(1);
                     const CUTF8String* CurrentSourceText = GState.PathToSource.Find(GState.CurrentSourceFilePath);
@@ -6275,35 +6389,53 @@ AUTORTFM_DISABLE void ProcessAssertMacro(Verse::Vst::Macro& MacroNode,
                                 ExpectedDigestTextClause, 0, ExpectedDigestStringResult.bBracedClause ? "; " : ""))
                             .Replace(TEXT("\r\n"), TEXT("\n")));
 
-                    ::TOptional<FVersionedDigestCode> MaybeDigest;
-                    switch (ExpectedDigestSettings.Variant)
+                    VerseLegacy::TOptional<VerseLegacy::CUTF8String> MaybeDigestText;
+                    if (bIsFilteredDigest)
                     {
-                    case EVerseDigestVariant::PublicAndEpicInternal:
-                        MaybeDigest = SolarisRuntime->GetPublicAndEpicInternalDigestCodeForPackage(
-                            FName{ExpectedDigestSettings.PackageName.AsCString()});
-                        break;
-                    case EVerseDigestVariant::PublicOnly:
-                        MaybeDigest = SolarisRuntime->GetDigestCodeForPackage(
-                            FName{ExpectedDigestSettings.PackageName.AsCString()});
-                        break;
-                    default:
-                        ULANG_UNREACHABLE();
+                        if (const VerseLegacy::CAstPackage* AstPackage =
+                                (*Program)->GetIrProject()->FindPackageByName(ExpectedDigestSettings.PackageName))
+                        {
+                            const VerseLegacy::TSRef<VerseLegacy::CDiagnostics> FilteredDigestDiagnostics =
+                                VerseLegacy::TSRef<VerseLegacy::CDiagnostics>::New();
+                            VerseLegacy::CUTF8String FilteredDigestCode;
+                            VerseLegacy::TArray<const VerseLegacy::CAstPackage*> FilteredDigestPackageDependencies;
+                            if (VerseLegacy::DigestGenerator::Generate(**Program,
+                                                                 *AstPackage,
+                                                                 VerseLegacy::DigestGenerator::EDigestGenerationMode::Filtered,
+                                                                 ExpectedDigestSettings.Scope,
+                                                                 FilteredDigestDiagnostics,
+                                                                 nullptr,
+                                                                 FilteredDigestCode,
+                                                                 FilteredDigestPackageDependencies))
+                            {
+                                MaybeDigestText = Move(FilteredDigestCode);
+                            }
+                            for (const TSRef<SGlitch>& Glitch : FilteredDigestDiagnostics->GetGlitches())
+                            {
+                                ReportGlitch(Glitch);
+                            }
+                        }
                     }
-                    if (!MaybeDigest)
+                    else if (::TOptional<FVersionedDigestCode> MaybeDigest = SolarisRuntime->GetDigestCodeForPackage(
+                                 FName{ExpectedDigestSettings.PackageName.AsCString()}))
+                    {
+                        MaybeDigestText = VerseLegacy::CUTF8String{VerseLegacy::CUTF8StringView{
+                            reinterpret_cast<const char*>(MaybeDigest->Code.GetData()),
+                            static_cast<size_t>(MaybeDigest->Code.Num())}};
+                    }
+                    if (!MaybeDigestText)
                     {
                         ++GState.NumErrors;
                         BuildContext._Diagnostics->AppendGlitch(
                             SGlitchResult(EDiagnostic::ErrSemantic_Internal,
                                           CUTF8String("`assert_digest_generated` failed to generate the "
-                                                      "requested digest variant.")),
+                                                      "requested digest.")),
                             SGlitchLocus(ExpectedDigestMacro));
                         bError = true;
                     }
                     else
                     {
-                        const VerseLegacy::CUTF8StringView DigestText{
-                            reinterpret_cast<const char*>(MaybeDigest->Code.GetData()),
-                            static_cast<size_t>(MaybeDigest->Code.Num())};
+                        const VerseLegacy::CUTF8StringView DigestText = MaybeDigestText->ToStringView();
 
                         // NOTE: (yiliang.siew) As an artifact of how the pretty printer works, it'll introduce
                         // stray newlines after the digest clause, and also introduce additional newlines in
@@ -6327,6 +6459,15 @@ AUTORTFM_DISABLE void ProcessAssertMacro(Verse::Vst::Macro& MacroNode,
                                 SGlitchLocus(ExpectedDigestMacro));
                         }
                     }
+                }
+                if (!bError && (!bHasExpectedDigest || !bHasExpectedFilteredDigest))
+                {
+                    ++GState.NumErrors;
+                    BuildContext._Diagnostics->AppendGlitch(
+                        SGlitchResult(EDiagnostic::ErrSemantic_Internal,
+                                      CUTF8String("`assert_digest_generated` requires both an `expected_digest` and an "
+                                                  "`expected_filtered_digest`.")),
+                        SGlitchLocus(&MacroNode));
                 }
                 if (bError)
                 {
@@ -6712,6 +6853,7 @@ AUTORTFM_DISABLE void ProcessAssertMacro(Verse::Vst::Macro& MacroNode,
                 //       expected_localization_info(array{"P0"}): array{ ... } # assert P0's `<localizes>` definitions
                 //       expected_string_info(array{"P0"}): array{ ... }   # assert P0's string literals
                 //       assert_package_private{"P0", "A.c.F", true}       # assert P0's A.c.F is unlinkable
+                //       assert_cooked_epic_internal_scope{"/A/C", true}   # assert /A/C's own payload grants epic_internal
                 //       expected_diagnostics := array{ "2009" }           # assert the phase's diagnostic codes
                 //       expected_statistics := array{ "classes=1" }       # assert the phase's build statistics
                 //       expected_persistent_weak_maps(array{"P0"}): array{ "/A/Mod/Global" }  # P0's persistent `var`s
@@ -6734,7 +6876,8 @@ AUTORTFM_DISABLE void ProcessAssertMacro(Verse::Vst::Macro& MacroNode,
                 // run after each `build_packages{}` that recompiled anything (see the test_package handling below).
                 const char* UsageMessage =
                     "Invalid usage. Correct usage: `incremental_compilation { <stmt>... }` where each statement is a "
-                    "`vpackage(...)` declaration, a `build_packages{}` (or `build_packages{simulate_process_restart}`) "
+                    "`vpackage(...)` declaration, a `build_packages{}` (or `build_packages{simulate_process_restart}`, "
+                    "`build_packages{UploadedAtFNVersion := <int>}`) "
                     "barrier, "
                     "`expected_rebuild_set := array{\"P0\", ...}`"
                     ", `expected_used_assets(array{\"P0\", ...}): array{\"/path\", ...}`"
@@ -6751,6 +6894,7 @@ AUTORTFM_DISABLE void ProcessAssertMacro(Verse::Vst::Macro& MacroNode,
                     ", `assert_access_specifier{\"/path\", <public|private|protected|internal|epic_internal|scoped>, "
                     "?array{\"/scope\", ...}}`"
                     ", `assert_package_private{\"P0\", \"Mod.class.Member\", <true|false>}`"
+                    ", `assert_cooked_epic_internal_scope{\"/path\", <true|false>}`"
                     ", or a `test_package(Name, ?Dependencies:=(...)): <asserts>` declaration"
                     ". Each assertion runs "
                     "against the most recent `build_packages{}`.";
@@ -6787,7 +6931,8 @@ AUTORTFM_DISABLE void ProcessAssertMacro(Verse::Vst::Macro& MacroNode,
                         ExpectPersistentWeakMapsMatchRecord,
                         ExpectPathHandles,
                         AssertAccessSpecifier,
-                        AssertPackagePrivate
+                        AssertPackagePrivate,
+                        AssertCookedEpicInternalScope
                     };
                     EKind Kind;
                     ::TArray<Verse::Vst::TNodeRef<Verse::Vst::Node>>
@@ -6802,9 +6947,12 @@ AUTORTFM_DISABLE void ProcessAssertMacro(Verse::Vst::Macro& MacroNode,
                     ::TArray<FPendingTestPackage> TestPackages; // Build: test_package declarations this phase
                     // ExpectPathHandles: the Verse paths to validate. AssertAccessSpecifier: the scope paths (when scoped)
                     ::TArray<FString> StringArgs;
-                    FString Path0;          // AssertAccessSpecifier, AssertPackagePrivate: subject path
+                    // AssertAccessSpecifier, AssertPackagePrivate, AssertCookedEpicInternalScope: subject path
+                    FString Path0;
                     FString Token;          // AssertAccessSpecifier: access level; AssertPackagePrivate: package
-                    bool bExpected = false; // AssertPackagePrivate: whether the subject should be package-private
+                    // AssertPackagePrivate: whether the subject should be package-private. AssertCookedEpicInternalScope:
+                    // whether its cooked payload should grant epic_internal capability
+                    bool bExpected = false;
                     const Verse::Vst::Node* ErrorLocus = nullptr;
                 };
                 ::TArray<FIncrementalStep> Steps;
@@ -6978,8 +7126,26 @@ AUTORTFM_DISABLE void ProcessAssertMacro(Verse::Vst::Macro& MacroNode,
                                     Step.BuildOptions.bSimulateProcessRestart = true;
                                     continue;
                                 }
+                                if (const Verse::Vst::Definition* ArgDef = Arg->AsNullable<Verse::Vst::Definition>();
+                                    ArgDef && ArgDef->GetChildCount() == 2)
+                                {
+                                    const Verse::Vst::Identifier* ArgName = ArgDef->GetOperandLeft()->AsNullable<Verse::Vst::Identifier>();
+                                    const Verse::Vst::Node* ArgValue = &*ArgDef->GetOperandRight();
+                                    if (const Verse::Vst::Clause* ArgValueClause = ArgValue->AsNullable<Verse::Vst::Clause>();
+                                        ArgValueClause && ArgValueClause->GetChildCount() == 1)
+                                    {
+                                        ArgValue = &*ArgValueClause->GetChildren()[0];
+                                    }
+                                    if (int32 UploadedAtFNVersion = 0;
+                                        ArgName && ArgName->GetSourceText() == "UploadedAtFNVersion" && ArgValue->IsA<Verse::Vst::IntLiteral>()
+                                        && ParseIntLiteral(ArgValue->As<Verse::Vst::IntLiteral>().GetStringValue(), UploadedAtFNVersion))
+                                    {
+                                        Step.BuildOptions.UploadedAtFNVersion.Emplace(UploadedAtFNVersion);
+                                        continue;
+                                    }
+                                }
                                 ReportErrorAndDetailCorrectUsage("Unknown `build_packages{...}` option; only "
-                                                                 "`simulate_process_restart` is supported.",
+                                                                 "`simulate_process_restart` and `UploadedAtFNVersion := <int>` are supported.",
                                                                  BuildContext,
                                                                  *Arg);
                                 bParseError = true;
@@ -7440,6 +7606,43 @@ AUTORTFM_DISABLE void ProcessAssertMacro(Verse::Vst::Macro& MacroNode,
                         continue;
                     }
 
+                    if (IsMacroIdentifier(*Child, "assert_cooked_epic_internal_scope"))
+                    {
+                        if (!bSawBuild)
+                        {
+                            ReportErrorAndDetailCorrectUsage(
+                                "`assert_cooked_epic_internal_scope` must follow a `build_packages{}`.", BuildContext, *Child);
+                            bParseError = true;
+                            break;
+                        }
+                        // assert_cooked_epic_internal_scope("/path", true|false)
+                        const Verse::Vst::Macro& CookedScopeMacro = Child->As<Verse::Vst::Macro>();
+                        if (CookedScopeMacro.GetChildCount() < 2 || CookedScopeMacro.GetClause(0)->GetChildCount() != 2)
+                        {
+                            ReportErrorAndDetailCorrectUsage(UsageMessage, BuildContext, *Child);
+                            bParseError = true;
+                            break;
+                        }
+                        const Verse::Vst::TNodeRef<Verse::Vst::Clause>& ArgsClause = CookedScopeMacro.GetClause(0);
+                        const Verse::Vst::TNodeRef<Verse::Vst::StringLiteral> PathLit =
+                            ArgsClause->GetChildren()[0].As<Verse::Vst::StringLiteral>();
+                        const Verse::Vst::Identifier* ExpectedId =
+                            ArgsClause->GetChildren()[1]->AsNullable<Verse::Vst::Identifier>();
+                        FIncrementalStep Step;
+                        if (!PathLit || !ExpectedId || !ParseBoolLiteral(ExpectedId->GetSourceText(), Step.bExpected))
+                        {
+                            ReportErrorAndDetailCorrectUsage(UsageMessage, BuildContext, *Child);
+                            bParseError = true;
+                            break;
+                        }
+
+                        Step.Kind = FIncrementalStep::EKind::AssertCookedEpicInternalScope;
+                        Step.ErrorLocus = &*Child;
+                        Step.Path0 = FULangConversionUtils::ULangStrToFString(PathLit->GetSourceText());
+                        Steps.Add(MoveTemp(Step));
+                        continue;
+                    }
+
                     ReportErrorAndDetailCorrectUsage(UsageMessage, BuildContext, *Child);
                     bParseError = true;
                     break;
@@ -7574,11 +7777,18 @@ AUTORTFM_DISABLE void ProcessAssertMacro(Verse::Vst::Macro& MacroNode,
                         CheckPackagePrivate(
                             Scope, Step.Token, Step.Path0, Step.bExpected, BuildContext, *Step.ErrorLocus);
                         break;
+                    case FIncrementalStep::EKind::AssertCookedEpicInternalScope:
+                        CheckCookedEpicInternalScope(Step.Path0, Step.bExpected, BuildContext, *Step.ErrorLocus);
+                        break;
                     }
                     if (bAbortScope)
                     {
                         break;
                     }
+                }
+                if (GOptions->bUseAllHostPackages)
+                {
+                    ReleaseIncrementalScopePackages(Scope);
                 }
 #else  // !WITH_VERSE_BPVM
                 TraceLog("TRACE: %s: `incremental_compilation` skipped on this build "
@@ -7716,7 +7926,7 @@ AUTORTFM_DISABLE void ProcessAssertMacro(Verse::Vst::Macro& MacroNode,
                     Settings.bPrintQualifiedCode = GState.bPrintQualifiedCode;
                     Settings.bVerbose = GState.bVerbose;
                     Settings.LinkSettings = SBuildParams::ELinkParam::RequireComplete;
-                    Settings.MaxNumPersistentVars = MaxNumPersistentVars;
+                    Settings.MaxNumPersistentVars = GState.MaxNumPersistentVars;
                     Settings.bGenerateAutoRTFMBytecode = bGenerateAutoRTFMBytecode;
                     Settings.Dialect = GState.Dialect;
                     const VerseLegacy::SBuildParams BuildParams{._Dialect = Settings.Dialect,
@@ -7804,7 +8014,7 @@ AUTORTFM_DISABLE void ProcessAssertMacro(Verse::Vst::Macro& MacroNode,
     }
 }
 
-void CTestScriptVstFilter::Filter(const Verse::Vst::TNodeRef<Verse::Vst::Snippet>& VstSnippet,
+void CTestScriptVstFilter::Filter(Verse::Vst::TNodeRef<Verse::Vst::Snippet>& VstSnippet,
                                   const SBuildContext& BuildContext)
 {
     using Verse::SLocus;
@@ -7974,7 +8184,7 @@ AUTORTFM_DISABLE void RecursiveValidateLocus(Verse::Vst::Node& Node, const SBuil
     }
 }
 
-void CValidateLociVstFilter::Filter(const Verse::Vst::TNodeRef<Verse::Vst::Snippet>& VstSnippet,
+void CValidateLociVstFilter::Filter(Verse::Vst::TNodeRef<Verse::Vst::Snippet>& VstSnippet,
                                     const SBuildContext& BuildContext)
 {
     for (const Verse::Vst::TNodeRef<Verse::Vst::Node>& Node : VstSnippet->GetChildren())
@@ -8063,7 +8273,11 @@ static bool IsTestDisabled(const CUTF8StringView& SourceFilePath)
     {
         const bool bIsPredictsTest = SourceFilePath.Contains("/Predicts") && SourceFilePath.EndsWith(".versetest");
         // nb: vvm predicts tests can only run in FrankenServer mode
+#if WITH_ENGINE
+        bRet |= bIsPredictsTest;
+#else
         bRet |= bIsPredictsTest && !Verse::Predicts::Testing::IsFrankenServer();
+#endif
     }
 #endif
 
@@ -8082,7 +8296,7 @@ static bool IsTestDisabled(const CUTF8StringView& SourceFilePath)
     }
 
     // Allocates 4 GiB.
-    bRet |= SourceFilePath.EndsWith("FORT-555213-DontSignedInt32OverflowInArrayBytes.versetest") && !FHostProperties::SupportsLargeAllocations();
+    bRet |= SourceFilePath.EndsWith("FORT-555213-DontSignedInt32OverflowInArrayBytes.versetest") && (!GOptions->bSupportsLargeAllocations || FPlatformMemory::GetConstants().TotalPhysical < (uint64(8) << 30));
 
     return bRet;
 }
@@ -8162,13 +8376,13 @@ AUTORTFM_DISABLE bool ExecuteAssertMethod(const SAssert& Assert, const CUTF8Stri
             verse::FExecutionContext BytecodeExecContext = verse::FExecutionContext::GetActiveContext();
             FVerseFunction BytecodeDefinition(BytecodeExecContext,
                                               *GState.CurrentAssert->PackageName,
-                                              FULangConversionUtils::ULangStrToFUtf8StringView(*ModuleVersePath),
-                                              FULangConversionUtils::ULangStrToFUtf8StringView(*DecoratedString));
+                                              FULangConversionUtils::ULangStrToFUtf8StringView(ModuleVersePath),
+                                              FULangConversionUtils::ULangStrToFUtf8StringView(DecoratedString));
             TVerseFunction<EVerseTrue(FDecidesContext)> BytecodeFunction(BytecodeDefinition);
 
             const FString DisassemblyText =
                 Verse::PrintProcedure(BytecodeExecContext.GetContext(),
-                                      BytecodeFunction.Function->Procedure.Get().StaticCast<Verse::VProcedure>());
+                                      BytecodeFunction.ResolveFunction(BytecodeExecContext.GetContext())->Procedure.Get().StaticCast<Verse::VProcedure>());
 
             CUTF8String CheckError;
             if (!RunBytecodeChecks(DisassemblyText, Assert.BytecodeChecks, CheckError))
@@ -8304,8 +8518,8 @@ AUTORTFM_DISABLE bool ExecuteAssertMethod(const SAssert& Assert, const CUTF8Stri
 
         FVerseFunction AssertDefinition(ExecContext,
                                         *GState.CurrentAssert->PackageName,
-                                        FULangConversionUtils::ULangStrToFUtf8StringView(*ModuleVersePath),
-                                        FULangConversionUtils::ULangStrToFUtf8StringView(*DecoratedString));
+                                        FULangConversionUtils::ULangStrToFUtf8StringView(ModuleVersePath),
+                                        FULangConversionUtils::ULangStrToFUtf8StringView(DecoratedString));
 
         TVerseFunction<EVerseTrue(FDecidesContext)> AssertFunction(AssertDefinition);
 
@@ -8481,7 +8695,7 @@ AUTORTFM_DISABLE bool ExecuteAssertMethod(const SAssert& Assert, const CUTF8Stri
 #else
                 GLog->Logf(TEXT("****** %s ******"), UTF8_TO_TCHAR(*DecoratedString));
                 FString DisassemblyText = Verse::PrintProcedure(
-                    ExecContext.GetContext(), AssertFunction.Function->Procedure.Get().StaticCast<Verse::VProcedure>());
+                    ExecContext.GetContext(), AssertFunction.ResolveFunction(ExecContext.GetContext())->Procedure.Get().StaticCast<Verse::VProcedure>());
                 GLog->Log(DisassemblyText);
 #endif // WITH_VERSE_BPVM
             }
@@ -8501,13 +8715,24 @@ AUTORTFM_DISABLE bool ExecuteAssertMethod(const SAssert& Assert, const CUTF8Stri
 // harness's own VNI package lists them as dependencies because they are link-time module
 // dependencies, not because any base Verse code uses them.
 AUTORTFM_DISABLE ::TOptional<TSharedRef<ISolIdeSourceProject>> CreateSourceProject(
-    const TCHAR* ProjectName, ISolarisModule::EBuildMode BuildMode, const FVerseProjectContainer* AdditionalPackages)
+    const TCHAR* ProjectName,
+    ISolarisModule::EBuildMode BuildMode,
+    const FVerseProjectContainer* AdditionalPackages,
+    bool bIncrementalizeHostPackages)
 {
     ::TOptional<TSharedRef<ISolIdeSourceProject>> MaybeSourceProject = ISolarisModule::Get().CreateProjectSource(
         ProjectName,
         BuildMode,
         MakeIdeDiagnostics([](const FSolDiagnostic& Diagnostic) { VerseLegacy::ReportSolDiagnostic(Diagnostic); }),
         AdditionalPackages);
+    if (MaybeSourceProject && GOptions->bUseAllHostPackages && bIncrementalizeHostPackages)
+    {
+        const VerseLegacy::SBuildParams BuildParams{._Dialect = GState.Dialect,
+                                              ._bGenerateDigests = true,
+                                              ._bGenerateCode = true,
+                                              ._bGenerateAutoRTFMBytecode = bGenerateAutoRTFMBytecode};
+        ISolarisModule::Get().IncrementalizeProjectSource(*MaybeSourceProject, BuildParams);
+    }
     if (!MaybeSourceProject || GState.bIncludeFramework)
     {
         return MaybeSourceProject;
@@ -8516,9 +8741,9 @@ AUTORTFM_DISABLE ::TOptional<TSharedRef<ISolIdeSourceProject>> CreateSourceProje
 
     // Package names are "MountPointName/CppModuleName"; match on the trailing module component.
     const auto IsFrameworkPackageName = [](const VerseLegacy::CUTF8StringView& Name) {
-        for (const char* Module : FrameworkModules)
+        for (const FString& Module : GOptions->FrameworkModules)
         {
-            const VerseLegacy::CUTF8String Suffix("/%s", Module);
+            const VerseLegacy::CUTF8String Suffix("/%s", static_cast<const char*>(TCHAR_TO_UTF8(*Module)));
             if (Name.EndsWith(Suffix.ToStringView()))
             {
                 return true;
@@ -8600,7 +8825,7 @@ CreateAmalgamatedDigestPackages(const VerseLegacy::TSRef<VerseLegacy::CSourcePro
     const int32_t VRIsToAmalgamateNum = VRIsToAmalgamate.Num();
     VerseLegacy::TArray<VerseLegacy::TSRef<VerseLegacy::CSourcePackage>> PackagesAmalgamated;
     PackagesAmalgamated.Reserve(VRIsToAmalgamateNum);
-    VerseLegacy::TMap<VerseLegacy::CUTF8String, VerseLegacy::CUTF8String> ObsoletePackageNames;
+    VerseLegacy::TMap<VerseLegacy::CUTF8String, VerseLegacy::CUTF8String> HiddenPackageNames;
     VerseLegacy::CUTF8String AmalgamatedDigestText;
     // Store a map of package names that have been amalgamated to the name of the new package that contains them.
     VerseLegacy::TMap<VerseLegacy::CUTF8String, VerseLegacy::CUTF8String> MapOfPackagesAmalgamated;
@@ -8609,19 +8834,18 @@ CreateAmalgamatedDigestPackages(const VerseLegacy::TSRef<VerseLegacy::CSourcePro
         bool bFoundAnyPackagesToAmalgamate = false;
         for (uint32_t VerseVersion = Verse::Version::Minimum; VerseVersion <= Verse::Version::Maximum; ++VerseVersion)
         {
-            const VerseLegacy::DigestUtils::EDigestWriteFlags WriteFlags =
-                VerseLegacy::DigestUtils::EDigestWriteFlags::WriteDigests |
-                VerseLegacy::DigestUtils::EDigestWriteFlags::AmalgamateDigests;
-
+            VerseLegacy::TArray<VerseLegacy::CUTF8String> AmalgamatedDependencyPackages;
             const int32_t NumPackagesAmalgamated = VerseLegacy::DigestUtils::AmalgamateDigestsUnderRoot(
                 SourceProject,
+                nullptr,
+                {},
                 VRI.RootVRI,
                 VerseVersion,
-                WriteFlags,
                 /* bAmalgamatePackagesWithSource */ true, // Because source code _is_ available
-                ObsoletePackageNames,
+                HiddenPackageNames,
                 AmalgamatedDigestText,
                 PackagesAmalgamated,
+                AmalgamatedDependencyPackages,
                 *Filesystem.Get());
             if (!NumPackagesAmalgamated)
             {
@@ -8638,14 +8862,10 @@ CreateAmalgamatedDigestPackages(const VerseLegacy::TSRef<VerseLegacy::CSourcePro
                 "", // No directory needed since this package is in-memory only; the amalgamated digest is not written
                     // to disk
                 VRI.RootVRI,
-                WriteFlags,
                 VRI.DigestBaseName,
-                PackagesAmalgamated);
+                AmalgamatedDependencyPackages);
 
             // Construct the `CSourcePackage` that will hold our newly-amalgamated digest.
-            const VerseLegacy::TSRef<VerseLegacy::CSourceDataSnippet> NewDigestSnippet =
-                VerseLegacy::TSRef<VerseLegacy::CSourceDataSnippet>::New("" /* In-memory only, so no path */,
-                                                             Move(AmalgamatedDigestText));
             const VerseLegacy::TSRef<VerseLegacy::CSourceModule> NewDigestModule = VerseLegacy::TSRef<VerseLegacy::CSourceModule>::New(
                 VerseLegacy::CUTF8String("%s_DigestModule", VRI.DigestBaseName.AsCString()));
             // Amalgamated digests by definition have no dependencies; they're just "header files".
@@ -8657,10 +8877,6 @@ CreateAmalgamatedDigestPackages(const VerseLegacy::TSRef<VerseLegacy::CSourcePro
                     OutNewDigestPackageRef._FilePath.IsSet() ? *OutNewDigestPackageRef._FilePath : "",
                     NewDigestPackageSettings);
             NewDigestPackage->_RootModule = NewDigestModule;
-            // Need to semantically analyze this as a public digest since otherwise the dependencies will trip up the
-            // semantic analyzer.
-            NewDigestPackage->_PublicDigest.Emplace(
-                VerseLegacy::CSourcePackage::SVersionedDigest{NewDigestSnippet, VerseVersion, {}});
             ProjectWithAmalgamatedPackage->_Packages.Add({NewDigestPackage, true});
         }
 
@@ -9099,7 +9315,7 @@ AUTORTFM_DISABLE void RunTestScript(const CUTF8String& SourceFilePath, const boo
 
         TSharedRef<ISolIdeDataSource> TestScript = SolarisIde->AddDataSource(SourceFilePath);
         FSolIdeBuildSettings Settings;
-        Settings.MaxNumPersistentVars = MaxNumPersistentVars; // Tested in weak_map.versetest
+        Settings.MaxNumPersistentVars = GState.MaxNumPersistentVars; // Tested in weak_map.versetest
         Settings.bGenerateAutoRTFMBytecode = bGenerateAutoRTFMBytecode;
         Settings.Dialect = GState.Dialect;
         if (!SolarisIde->BuildAll(Settings, MakeDefaultLoggingIdeDiagnostics()))
@@ -9127,7 +9343,7 @@ AUTORTFM_DISABLE void RunTestScript(const CUTF8String& SourceFilePath, const boo
         Settings.bPrintQualifiedCode = GState.bPrintQualifiedCode;
         Settings.bVerbose = GState.bVerbose;
         Settings.LinkSettings = SBuildParams::ELinkParam::RequireComplete;
-        Settings.MaxNumPersistentVars = MaxNumPersistentVars; // Tested in weak_map.versetest
+        Settings.MaxNumPersistentVars = GState.MaxNumPersistentVars; // Tested in weak_map.versetest
         Settings.bGenerateAutoRTFMBytecode = bGenerateAutoRTFMBytecode;
         Settings.Dialect = GState.Dialect;
 #if WITH_VERSE_VM
@@ -9251,963 +9467,929 @@ AUTORTFM_DISABLE TArray<CUTF8String> EnumerateTestScripts(const CUTF8String& Fil
 } // namespace VerseLegacy
 #if VERSE_TEST_SCRIPT_RUNTIME
 
-// IOS, and platforms that set VERSETESTSCRIPTCMD_PLATFORM_MAIN=1, supply main() and run this on their own thread.
-#ifndef VERSETESTSCRIPTCMD_PLATFORM_MAIN
-#define VERSETESTSCRIPTCMD_PLATFORM_MAIN 0
-#endif
-#if VERSETESTSCRIPTCMD_PLATFORM_MAIN && PLATFORM_COMPILER_HAS_TCHAR_WMAIN
-#error "VERSETESTSCRIPTCMD_PLATFORM_MAIN renames main(), not wmain()"
-#endif
-#if PLATFORM_IOS || VERSETESTSCRIPTCMD_PLATFORM_MAIN
-#define main VerseTestScriptCmdMain
-#endif
-AUTORTFM_DISABLE INT32_MAIN_INT32_ARGC_TCHAR_ARGV()
-#if PLATFORM_IOS || VERSETESTSCRIPTCMD_PLATFORM_MAIN
-#undef main
-#endif
+AUTORTFM_DISABLE static void RunVerseTestScriptCmd(int32 ArgC, TCHAR* ArgV[])
 {
-    // Some platforms read the command line on thread creation, which PrintCallstackOnCrash does before PreInit.
-    FCommandLine::Set(TEXT(""));
-
-    // Causes FApp:IsUnattended()=true, which prevents the crash reporter from popping up a dialog.
-    GIsAutomationTesting = true;
-
-    AutoRTFM::Testing::PrintCallstackOnCrash(/* 30 min timeout */ 60 * 30);
-
-    // The command line step sets the real one.
-    FCommandLine::Reset();
-
-#if WITH_EDITORONLY_DATA
-    GIsEditor = true;
-#else
-    // Without editor-only data, new objects get fast-path unique names with very large numbers; tests such as
-    // ToDiagnostic check the desktop names.
-    GFastPathUniqueNameGeneration = false;
+#if PLATFORM_SUPPORTS_VECTOR_CONTROL_REGISTERS
+    const uint32 SavedFloatControlRegister = VectorGetControlRegister();
+    ON_SCOPE_EXIT { VectorSetControlRegister(SavedFloatControlRegister); };
 #endif
+    Verse::CVarForceCompileFramework->Set(false);
+    Verse::CVarPredictsEnabled->Set(true);
 
-    // Skip startup work this program never uses: the AssetRegistry file system scan, and the editor preview platforms, whose
-    // config hierarchies are otherwise loaded on every run.
-#if WITH_EDITORONLY_DATA
-    const TCHAR* UECommandLine = TEXT("-NOCONSOLE -AssetGatherAll=0 -NoPreviewPlatforms");
-#else
-    // Verse types created after init are referenced by objects in the disregard-for-GC pool, which cooked platforms enable.
-    const TCHAR* UECommandLine = TEXT("-NOCONSOLE -AssetGatherAll=0 -NoPreviewPlatforms -ini:Engine:[/Script/Engine.GarbageCollectionSettings]:gc.MaxObjectsNotConsideredByGC=0");
-#endif
+    // Initialize the garbage collector. (Otherwise, if no active test uses garbage collection,
+    // `CollectGarbage` can potentially fail.)
+    FGCObject::StaticInit();
+    verse::CoroUtils::Initialize();
 
-    using namespace UE::MainLoop;
-    FContext LoopContext(FCommandLine::BuildFromArgV(nullptr, ArgC, ArgV, UECommandLine));
-    FLoop Loop(LoopContext);
-    AddProgramSteps(Loop, { Steps::PluginsPostConfigInit, Steps::EnginePreExit, Steps::EarlyModuleUnload });
-    if (!Loop.Init())
+    // Loading the Solaris module initializes the uLang system params for UE integration.
+    ISolarisModule& SolarisModule = ISolarisModule::Get();
+
+    VerseLegacy::CUTF8String WorkingDirectory(StringCast<char>(FPlatformMisc::LaunchDir()).Get());
+
+
+    // uLang parses UTF-8 arguments.
+    TArray<TUniquePtr<FTCHARToUTF8>> Utf8Args;
+    TArray<char*> Utf8ArgV;
+    for (int32 Arg = 0; Arg < ArgC; ++Arg)
     {
-        fprintf(stderr, "Failed to initialize the engine (PreInit failed).\n"); // uLang not initialized yet here
-        ++GState.NumErrors;
+        Utf8ArgV.Add(const_cast<char*>(reinterpret_cast<const char*>(Utf8Args.Add_GetRef(MakeUnique<FTCHARToUTF8>(ArgV[Arg]))->Get())));
     }
-    else
+    VerseLegacy::CommandLine::Reset();
+    VerseLegacy::CommandLine::Init(ArgC, Utf8ArgV.GetData());
+
+    const VerseLegacy::SCommandLine& CmdLine = VerseLegacy::CommandLine::Get();
+
+    GState.bIncludeFramework = CmdLine._Switches.Contains("-framework");
+    GState.bIncludeFramework |= GOptions->bUseAllHostPackages;
+    if (GState.bIncludeFramework)
     {
-#if PLATFORM_ANDROID && !USE_ANDROID_JNI
-        // Without JNI the Android config rules never arrive, so the "requested too early" ensure is a false positive. Take it here,
-        // on the program's first rules read, rather than in whichever test first starts the heartbeat; any other ensure still counts.
+        IVersePrintModule::Get().RegisterPrintHandler(&GTestPrintHandler);
+
+        // Nothing in this program requests the framework modules, so they must be started explicitly:
+        // several register their attribute handlers from StartupModule.
+        for (const FString& Module : GOptions->FrameworkModules)
         {
-            FEnsureScope ConfigRulesEnsureScope([](const FEnsureHandlerArgs& Args)
-            {
-                return Args.Expression && FCStringAnsi::Strcmp(Args.Expression, "bConfigRulesReady") == 0;
-            });
-            FThreadHeartBeat::Get();
+            FModuleManager::LoadModuleChecked<IModuleInterface>(FName(*Module));
         }
-#endif
-        Verse::CVarForceCompileFramework->Set(false);
-        Verse::CVarPredictsEnabled->Set(true);
-
-        // Initialize the garbage collector. (Otherwise, if no active test uses garbage collection,
-        // `CollectGarbage` can potentially fail.)
-        FGCObject::StaticInit();
-        verse::CoroUtils::Initialize();
-
-        // Loading the Solaris module initializes the uLang system params for UE integration.
-        ISolarisModule& SolarisModule = ISolarisModule::Get();
-
-        VerseLegacy::CUTF8String WorkingDirectory(StringCast<char>(FPlatformMisc::LaunchDir()).Get());
-
-        // uLang parses UTF-8 arguments.
-        TArray<TUniquePtr<FTCHARToUTF8>> Utf8Args;
-        TArray<char*> Utf8ArgV;
-        for (int32 Arg = 0; Arg < ArgC; ++Arg)
-        {
-            Utf8ArgV.Add(const_cast<char*>(reinterpret_cast<const char*>(Utf8Args.Add_GetRef(MakeUnique<FTCHARToUTF8>(ArgV[Arg]))->Get())));
-        }
-        VerseLegacy::CommandLine::Init(ArgC, Utf8ArgV.GetData());
-
-        const VerseLegacy::SCommandLine& CmdLine = VerseLegacy::CommandLine::Get();
-
-        GState.bIncludeFramework = CmdLine._Switches.Contains("-framework");
-        if (GState.bIncludeFramework)
-        {
-            IVersePrintModule::Get().RegisterPrintHandler(&GTestPrintHandler);
-
-            // Nothing in this program requests the framework modules, so they must be started explicitly:
-            // several register their attribute handlers from StartupModule.
-            for (const char* Module : FrameworkModules)
-            {
-                FModuleManager::LoadModuleChecked<IModuleInterface>(FName(Module));
-            }
-        }
+    }
 
 #if WITH_VERSE_VM
-        Verse::CVarEnableVerseUnions->Set(true, ECVF_SetByCommandline);
+    Verse::CVarEnableVerseUnions->Set(true, ECVF_SetByCommandline);
+    Verse::CVarEnableReactiveProgramming->Set(true, ECVF_SetByCommandline);
 #endif
         Verse::CVarEnableMapRemoval->Set(true, ECVF_SetByCommandline);
 
-        static constexpr char AutoRTFMRuntimeText[] = "-autortfm-runtime=";
-        const VerseLegacy::CUTF8String* AutoRTFMRuntimeOption = CmdLine._Switches.FindByPredicate(
-            [](const VerseLegacy::CUTF8String& Switch) { return Switch.ToStringView().StartsWith(AutoRTFMRuntimeText); });
-        if (AutoRTFMRuntimeOption)
-        {
-            const VerseLegacy::CUTF8String AutoRTFMRuntimeValue = **AutoRTFMRuntimeOption + (sizeof(AutoRTFMRuntimeText) - 1);
+    static constexpr char AutoRTFMRuntimeText[] = "-autortfm-runtime=";
+    const VerseLegacy::CUTF8String* AutoRTFMRuntimeOption = CmdLine._Switches.FindByPredicate(
+        [](const VerseLegacy::CUTF8String& Switch) { return Switch.ToStringView().StartsWith(AutoRTFMRuntimeText); });
+    if (AutoRTFMRuntimeOption)
+    {
+        const VerseLegacy::CUTF8String AutoRTFMRuntimeValue = **AutoRTFMRuntimeOption + (sizeof(AutoRTFMRuntimeText) - 1);
 
-            if (AutoRTFMRuntimeValue == "disabled")
-            {
-                AutoRTFM::ForTheRuntime::SetAutoRTFMRuntime(
-                    AutoRTFM::ForTheRuntime::EAutoRTFMEnabledState::AutoRTFM_ForcedDisabled);
-            }
-            else if (AutoRTFMRuntimeValue == "everywhere")
-            {
-                AutoRTFM::ForTheRuntime::SetAutoRTFMRuntime(
-                    AutoRTFM::ForTheRuntime::EAutoRTFMEnabledState::AutoRTFM_Enabled);
-            }
-            else
-            {
-                ULANG_LOGF(Error, "Unknown value for option '%s'\n", AutoRTFMRuntimeOption->AsCString());
-            }
+        if (AutoRTFMRuntimeValue == "disabled")
+        {
+            AutoRTFM::ForTheRuntime::SetAutoRTFMRuntime(
+                AutoRTFM::ForTheRuntime::EAutoRTFMEnabledState::AutoRTFM_ForcedDisabled);
         }
-        else
+        else if (AutoRTFMRuntimeValue == "everywhere")
         {
             AutoRTFM::ForTheRuntime::SetAutoRTFMRuntime(
                 AutoRTFM::ForTheRuntime::EAutoRTFMEnabledState::AutoRTFM_Enabled);
         }
-
-        // We tell AutoRTFM not to raise ensures on abort-by-language (because we are going to test we hit those
-        // code-paths!).
-        AutoRTFM::ForTheRuntime::SetEnsureOnInternalAbort(false);
-        AutoRTFM::ForTheRuntime::SetInternalAbortAction(
-            AutoRTFM::ForTheRuntime::EAutoRTFMInternalAbortActionState::Abort);
-
-        static constexpr char AutoRTFMRetryText[] = "-autortfm-retry=";
-        const VerseLegacy::CUTF8String* AutoRTFMRetryOption = CmdLine._Switches.FindByPredicate(
-            [](const VerseLegacy::CUTF8String& Switch) { return Switch.ToStringView().StartsWith(AutoRTFMRetryText); });
-        if (AutoRTFMRetryOption)
-        {
-            const VerseLegacy::CUTF8String AutoRTFMRetryValue = **AutoRTFMRetryOption + (sizeof(AutoRTFMRetryText) - 1);
-
-            if (AutoRTFMRetryValue == "disabled")
-            {
-                AutoRTFM::ForTheRuntime::SetRetryTransaction(
-                    AutoRTFM::ForTheRuntime::EAutoRTFMRetryTransactionState::NoRetry);
-            }
-            else if (AutoRTFMRetryValue == "nonnested")
-            {
-                AutoRTFM::ForTheRuntime::SetRetryTransaction(
-                    AutoRTFM::ForTheRuntime::EAutoRTFMRetryTransactionState::RetryNonNested);
-            }
-            else if (AutoRTFMRetryValue == "nestedtoo")
-            {
-                AutoRTFM::ForTheRuntime::SetRetryTransaction(
-                    AutoRTFM::ForTheRuntime::EAutoRTFMRetryTransactionState::RetryNestedToo);
-            }
-            else
-            {
-                ULANG_LOGF(Error, "Unknown value for option '%s'\n", AutoRTFMRetryOption->AsCString());
-            }
-        }
         else
         {
-            // By default, do not retry transactions.
+            ULANG_LOGF(Error, "Unknown value for option '%s'\n", AutoRTFMRuntimeOption->AsCString());
+        }
+    }
+    else
+    {
+        AutoRTFM::ForTheRuntime::SetAutoRTFMRuntime(
+            AutoRTFM::ForTheRuntime::EAutoRTFMEnabledState::AutoRTFM_Enabled);
+    }
+
+    // We tell AutoRTFM not to raise ensures on abort-by-language (because we are going to test we hit those
+    // code-paths!).
+    AutoRTFM::ForTheRuntime::SetEnsureOnInternalAbort(false);
+    AutoRTFM::ForTheRuntime::SetInternalAbortAction(
+        AutoRTFM::ForTheRuntime::EAutoRTFMInternalAbortActionState::Abort);
+
+    static constexpr char AutoRTFMRetryText[] = "-autortfm-retry=";
+    const VerseLegacy::CUTF8String* AutoRTFMRetryOption = CmdLine._Switches.FindByPredicate(
+        [](const VerseLegacy::CUTF8String& Switch) { return Switch.ToStringView().StartsWith(AutoRTFMRetryText); });
+    if (AutoRTFMRetryOption)
+    {
+        const VerseLegacy::CUTF8String AutoRTFMRetryValue = **AutoRTFMRetryOption + (sizeof(AutoRTFMRetryText) - 1);
+
+        if (AutoRTFMRetryValue == "disabled")
+        {
             AutoRTFM::ForTheRuntime::SetRetryTransaction(
                 AutoRTFM::ForTheRuntime::EAutoRTFMRetryTransactionState::NoRetry);
         }
-
-#if AUTORTFM_SANITIZER
+        else if (AutoRTFMRetryValue == "nonnested")
         {
-            bool const bRecordWriteCallstacks =
-                CmdLine._Switches.Contains("-autortfm-sanitizer-record-closed-write-callstacks");
-            AutoRTFM::Sanitizer::SetRecordClosedWriteCallstacks(bRecordWriteCallstacks);
+            AutoRTFM::ForTheRuntime::SetRetryTransaction(
+                AutoRTFM::ForTheRuntime::EAutoRTFMRetryTransactionState::RetryNonNested);
         }
-        if (CmdLine._Switches.Contains("-autortfm-sanitizer-warn"))
+        else if (AutoRTFMRetryValue == "nestedtoo")
         {
-            AutoRTFM::Sanitizer::SetMode(AutoRTFM::Sanitizer::EMode::Warn);
-        }
-#endif
-
-        bool bRunTests = true;
-#if !WITH_VERSE_BPVM
-        Verse::SocketDebugger::FDebuggerScope DebuggerScope;
-        static constexpr char DebuggerPskText[] = "-debugger-psk=";
-        const VerseLegacy::CUTF8String* DebuggerPskOption = CmdLine._Switches.FindByPredicate(
-            [](const VerseLegacy::CUTF8String& Switch) { return Switch.ToStringView().StartsWith(DebuggerPskText); });
-        if (CmdLine._Switches.Contains("-wait-for-debugger"))
-        {
-            if (DebuggerPskOption)
-            {
-                // Accept the debug adapter over TLS, as a remote debugging session would, to test that path.
-                TOptional<TArray<uint8>> PreSharedKey = HexToBytes(**DebuggerPskOption + (sizeof(DebuggerPskText) - 1));
-                if (PreSharedKey && !PreSharedKey->IsEmpty())
-                {
-                    DebuggerScope = Verse::SocketDebugger::ListenTls(*PreSharedKey);
-                }
-                else
-                {
-                    ULANG_LOGF(Error, "--debugger-psk: expected a non-empty, even number of hex digits\n");
-                }
-            }
-            else
-            {
-                DebuggerScope = Verse::SocketDebugger::Listen();
-            }
-            if (DebuggerScope)
-            {
-                // No cells are on the stack yet, so it can be declared empty while waiting without heap access.
-                Verse::FRunningContext RunningContext = Verse::FRunningContextPromise{};
-                Verse::FIOContext IOContext = RunningContext.RelinquishAccessForManualStackScanning();
-                IOContext.SetIsInManuallyEmptyStack(true);
-                ON_SCOPE_EXIT
-                {
-                    IOContext.SetIsInManuallyEmptyStack(false);
-                    IOContext.AcquireAccessForManualStackScanning();
-                };
-                DebuggerScope.WaitForAttach(IOContext);
-            }
-            else
-            {
-                ULANG_LOGF(Error, "--wait-for-debugger: no debugger connection could be accepted\n");
-                ++GState.NumErrors;
-                bRunTests = false;
-            }
-        }
-        else if (DebuggerPskOption)
-        {
-            ULANG_LOGF(Error, "--debugger-psk requires --wait-for-debugger\n");
-            ++GState.NumErrors;
-            bRunTests = false;
-        }
-        else if (CmdLine._Switches.Contains("-enable-debugger"))
-        {
-            DebuggerScope = Verse::SocketDebugger::Listen();
-        }
-#endif
-        // Disable computation limits by default. They are enabled per assert that requires them via options.
-        VerseComputationLimitControl::SetComputationLimits(false);
-
-        GState.bQualifyIdentifiers = CmdLine._Switches.Contains("-qualify-identifiers") ||
-                                     Verse::CVarAutoQualifyBeforeCompile.GetValueOnAnyThread();
-        GState.bPrintQualifiedCode = CmdLine._Switches.Contains("-print-qualified-code") ||
-                                     Verse::CVarLogAutoQualifiedCode.GetValueOnAnyThread();
-        GState.bPrintPersistenceSnapshot = CmdLine._Switches.Contains("-print-persistence-snapshot");
-
-        // One or two dashes: `CommandLine::Init` strips exactly one. Matched without the `=` so the
-        // space-separated spelling reaches the diagnostic below. Mirrors the language server.
-        static constexpr char MaxNumPersistentVarsText[] = "-max-num-persistent-vars";
-        static constexpr char MaxNumPersistentVarsTextShort[] = "max-num-persistent-vars";
-        // Last occurrence wins, as a shell does: Dev.py generates the command line.
-        const int32_t MaxNumPersistentVarsIndex =
-            CmdLine._Switches.FindLastByPredicate([](const VerseLegacy::CUTF8String& Switch) {
-                const VerseLegacy::CUTF8StringView View = Switch.ToStringView();
-                const bool bLong = View.StartsWith(MaxNumPersistentVarsText);
-                if (!bLong && !View.StartsWith(MaxNumPersistentVarsTextShort))
-                {
-                    return false;
-                }
-                // Reject a longer switch that merely starts the same way.
-                const char* Rest =
-                    *Switch + (bLong ? sizeof(MaxNumPersistentVarsText) : sizeof(MaxNumPersistentVarsTextShort)) - 1;
-                return *Rest == '=' || *Rest == '\0';
-            });
-        if (MaxNumPersistentVarsIndex != VerseLegacy::IndexNone)
-        {
-            const VerseLegacy::CUTF8String& Option = CmdLine._Switches[MaxNumPersistentVarsIndex];
-            const VerseLegacy::CUTF8StringView OptionView = Option.ToStringView();
-            const size_t PrefixLen = OptionView.StartsWith(MaxNumPersistentVarsText)
-                                         ? sizeof(MaxNumPersistentVarsText) - 1
-                                         : sizeof(MaxNumPersistentVarsTextShort) - 1;
-            const char* ValueStart = *Option + PrefixLen;
-            if (*ValueStart != '=')
-            {
-                // `CommandLine::Init` files a following `6` as a token, not part of the switch.
-                AlwaysLog(VerseLegacy::ELogVerbosity::Error,
-                          "`--max-num-persistent-vars` needs its value attached, as "
-                          "`--max-num-persistent-vars=N`.");
-                ++GState.NumErrors;
-            }
-            else
-            {
-                const VerseLegacy::CUTF8String ValueText = ValueStart + 1;
-                int32_t Value = 0;
-                // `ParseIntLiteral` accepts the empty string as 0, so a bare `=` would otherwise
-                // mean "no persistent vars at all".
-                if (!ValueText.IsEmpty() && VerseLegacy::ParseIntLiteral(ValueText, Value))
-                {
-                    MaxNumPersistentVars = Value;
-                }
-                else
-                {
-                    AlwaysLog(VerseLegacy::ELogVerbosity::Error,
-                              "`--max-num-persistent-vars=` expects a 32-bit integer, got '%s'.",
-                              ValueText.AsCString());
-                    ++GState.NumErrors;
-                }
-            }
-        }
-
-        // NOTE: (yiliang.siew) We want to to be able to debug this functionality, but not spam Crash Reporter every
-        // single time someone runs `VerseTestScriptCmd`.
-        IConsoleVariable* ReportVerseRuntimeErrorsCVar =
-            IConsoleManager::Get().FindConsoleVariable(TEXT("Verse.Diagnostics.ReportVerseRuntimeErrors"));
-        ULANG_ASSERTF(
-            ReportVerseRuntimeErrorsCVar,
-            "`Verse.Diagnostics.ReportVerseRuntimeErrorsCVar` console variable not found. Did its name change?");
-        if (ReportVerseRuntimeErrorsCVar)
-        {
-            ReportVerseRuntimeErrorsCVar->Set(
-                static_cast<int32>(ISolarisModule::EReportVerseRuntimeErrors::GenerateCrashReportOnly));
-        }
-
-        // Making sure the root module scope feature is tested even when the feature is disabled by default.
-        IConsoleVariable* UseRootModuleScopesCVar =
-            IConsoleManager::Get().FindConsoleVariable(TEXT("Verse.UseRootModuleScopes"));
-        ULANG_ASSERTF(UseRootModuleScopesCVar,
-                      "`Verse.UseRootModuleScopes` console variable not found. Did its name change?");
-        if (UseRootModuleScopesCVar)
-        {
-            UseRootModuleScopesCVar->Set(true);
-        }
-
-        // TODO: (yiliang.siew) This is a HACK because `vpackage` macros are not usable with `assert`s right now.
-        // in `DebugStackTrace.versetest`, the code is `epic_internal`, which normally would mean that no debug data
-        // would be generated for it, but we need to make an exception since the test relies on that debug data being
-        // available. Also, this is currently wrapped with the BPVM check since currently debug data only exists in the
-        // Solaris codegenerator.
-#if WITH_VERSE_BPVM
-        IConsoleVariable* AlwaysGenerateVerseDebugDataCVar =
-            IConsoleManager::Get().FindConsoleVariable(TEXT("Verse.Diagnostics.AlwaysGenerateVerseDebugData"));
-        ULANG_ASSERTF(AlwaysGenerateVerseDebugDataCVar,
-                      "`Verse.Diagnostics.AlwaysGenerateVerseDebugData` console variable not found. Did its "
-                      "name change?");
-        if (AlwaysGenerateVerseDebugDataCVar)
-        {
-            AlwaysGenerateVerseDebugDataCVar->Set(1);
-        }
-
-        // Enabling IDOs to be created for newly created objects (e.g., spawned) will cause warnings to be emitted
-        // for the objects with NULL properties used in the DataMemberValidation tests. This is because IDOs will
-        // be serialized from those Verse objects and the serialization system will emit warnings about NULL serialized
-        // values on non-nullable properties.
-        IConsoleVariable* EnableIDOsForSpawnedObjectsCVar =
-            IConsoleManager::Get().FindConsoleVariable(TEXT("IDO.EnableOnSpawnedObjects"));
-
-        if (EnableIDOsForSpawnedObjectsCVar)
-        {
-            EnableIDOsForSpawnedObjectsCVar->Set(0);
-        }
-#endif // WITH_VERSE_BPVM
-       // Register the Verse compilation pipeline hooks used by VerseTestScriptCmd.
-        const bool bPrintVst = VerseLegacy::CommandLine::Get()._Switches.Contains("-print-vst");
-        VerseLegacy::TModularFeatureRegHandle<VerseLegacy::CTestScriptVstFilter> TestScriptVstFilterRegistration(bPrintVst);
-        VerseLegacy::TModularFeatureRegHandle<VerseLegacy::CValidateLociVstFilter> ValidateLociVstFilterRegistration;
-        VerseLegacy::TModularFeatureRegHandle<VerseLegacy::CValidateExpressionTypesFilter>
-            ValidateExpressionTypesFilterRegistration;
-
-        const bool bPrintAst = VerseLegacy::CommandLine::Get()._Switches.Contains("-print-ast");
-        VerseLegacy::TModularFeatureRegHandle<VerseLegacy::CPrintAstFilter> PrintAstFilterRegistration(bPrintAst);
-
-        VerseLegacy::TModularFeatureRegHandle<VerseLegacy::CStopAfterSemanticAnalysis> StopAfterSemanticAnalysisFilterRegistration;
-
-        // assert_valid tests inspect HasUseOfDeprecatedDefinition()/HasUseOfDiscontinuedDefinition()
-        // in the build context, so this injection must run for every test compile. (@experimental
-        // uses are recorded inline by SemanticAnalyzer and don't need the injection registered.)
-        VerseLegacy::TModularFeatureRegHandle<VerseLegacy::CDeprecatedUsageTelemetryInjection> DeprecatedUsageTelemetryRegistration;
-
-        const bool bPrintIr = VerseLegacy::CommandLine::Get()._Switches.Contains("-print-ir");
-        VerseLegacy::TModularFeatureRegHandle<VerseLegacy::CPrintIrFilter> PrintIrFilterRegistration(bPrintIr);
-
-        // Register VerseTestScriptCmd's BPVM exception handler.
-        FBlueprintCoreDelegates::OnScriptException.AddStatic(&VerseLegacy::OnScriptException);
-
-        const bool bPrintDisassembly = VerseLegacy::CommandLine::Get()._Switches.Contains("-print-disassembly");
-        const bool bTestDisassembly =
-            VerseLegacy::CommandLine::Get()._Switches.Contains("-test-disassembly") || bPrintDisassembly;
-
-        const bool bDebugFunctionReport = VerseLegacy::CommandLine::Get()._Switches.Contains("-debug-function-report");
-        IConsoleManager::Get().FindConsoleVariable(TEXT("Verse.LogEpicAPICalls"))->Set(bDebugFunctionReport);
-#if WITH_SOL_DISASSEMBLY && WITH_VERSE_BPVM
-        if (bPrintDisassembly && bTestDisassembly)
-        {
-            ULANG_LOGF(Warning,
-                       "Both `--test-disassembly` and `--print-disassembly` were specified; defaulting to "
-                       "`--print-disassembly`.");
-        }
-        IConsoleVariable* EnablePrintDisasmVar =
-            IConsoleManager::Get().FindConsoleVariable(TEXT("sol.EnablePrintDisassembly"));
-        ensureMsgf(EnablePrintDisasmVar,
-                   TEXT("sol.EnablePrintDisassembly console variable not found. Did its name change?"));
-        if (bPrintDisassembly)
-        {
-            if (EnablePrintDisasmVar && (EnablePrintDisasmVar->GetFlags() & ECVF_SetByMask) == ECVF_SetByConstructor)
-            {
-                EnablePrintDisasmVar->Set(static_cast<int32>(EPrintDisassemblyBehaviour::Stdout));
-            }
-        }
-        else if (bTestDisassembly)
-        {
-            // Enable disassembly on compilation
-            // Not restored to previous state when done with tests to keep this simple
-            if (EnablePrintDisasmVar && (EnablePrintDisasmVar->GetFlags() & ECVF_SetByMask) == ECVF_SetByConstructor)
-            {
-                // This mimics legacy behaviour where we still output to the VS debug output window.
-                EnablePrintDisasmVar->Set(static_cast<int32>(EPrintDisassemblyBehaviour::DebugPrintOnly));
-            }
-        }
-
-#else
-        if (bTestDisassembly || bPrintDisassembly)
-        {
-            ULANG_LOGF(Error,
-                       "`--test-disassembly` or `--print-disassembly` was specified, but this executable was not "
-                       "compiled with `WITH_SOL_DISASSEMBLY` and `WITH_VERSE_BPVM`. Please check the compilation "
-                       "settings and try again.");
-        }
-#endif
-
-        { // <predicts> franken-test setup
-            auto&& FindOptionValue = [&](VerseLegacy::CUTF8String OptionName) -> FString {
-                const VerseLegacy::CUTF8String* FoundOption = VerseLegacy::CommandLine::Get()._Switches.FindByPredicate(
-                    [&](const VerseLegacy::CUTF8String& Switch) { return Switch.ToStringView().StartsWith(OptionName); });
-                if (!FoundOption)
-                {
-                    return {};
-                }
-
-                const VerseLegacy::CUTF8String Value = **FoundOption + OptionName.ByteLen();
-                return FULangConversionUtils::ULangStrToFString(Value);
-            };
-
-            if (FString ServerPath = FindOptionValue("-predicts-frankenserver="); !ServerPath.IsEmpty())
-            {
-                Verse::Predicts::Testing::FrankenSetup(/* bClient = */ false, ServerPath);
-            }
-            else if (FString ClientPath = FindOptionValue("-predicts-frankenclient="); !ClientPath.IsEmpty())
-            {
-                Verse::Predicts::Testing::FrankenSetup(/* bClient = */ true, ClientPath);
-            }
-        }
-
-#if !WITH_VERSE_BPVM
-        if (VerseLegacy::CommandLine::Get()._Switches.Contains("-dump-bytecode"))
-        {
-            Verse::CVarDumpBytecode->Set(true);
-        }
-        if (VerseLegacy::CommandLine::Get()._Switches.Contains("-trace"))
-        {
-            Verse::CVarTrace->Set(true);
-        }
-        if (VerseLegacy::CommandLine::Get()._Switches.Contains("-single-step"))
-        {
-            Verse::CVarTraceSingleStep->Set(true);
-        }
-        static constexpr char TraceFuncListText[] = "-func-list=";
-        const VerseLegacy::CUTF8String* TraceFuncListOption = VerseLegacy::CommandLine::Get()._Switches.FindByPredicate(
-            [](const VerseLegacy::CUTF8String& Switch) { return Switch.ToStringView().StartsWith(TraceFuncListText); });
-        if (TraceFuncListOption)
-        {
-            VerseLegacy::CUTF8String FuncList = **TraceFuncListOption + (sizeof(TraceFuncListText) - 1);
-            Verse::CVarTraceFuncList->Set(*FULangConversionUtils::ULangStrToFString(FuncList));
-        }
-        if (VerseLegacy::CommandLine::Get()._Switches.Contains("-skip-module-top-level-trace"))
-        {
-            Verse::CVarTraceSkipModuleTopLevel->Set(true);
-        }
-        // `-sample` collects samples; `-sample=<path>` additionally writes a kept `.utrace` to that path.
-        static constexpr char SampleText[] = "-sample=";
-        const VerseLegacy::CUTF8String* SampleOption = VerseLegacy::CommandLine::Get()._Switches.FindByPredicate(
-            [](const VerseLegacy::CUTF8String& Switch) { return Switch.ToStringView().StartsWith(SampleText); });
-        const bool bSample = SampleOption || VerseLegacy::CommandLine::Get()._Switches.Contains("-sample");
-        if (SampleOption)
-        {
-            VerseLegacy::CUTF8String SamplePath = **SampleOption + (sizeof(SampleText) - 1);
-            GState.SampleTraceFile =
-                FPaths::ConvertRelativePathToFull(*FULangConversionUtils::ULangStrToFString(SamplePath));
-        }
-
-        // `-test-profiler` layers trace verification on top of `-sample`. When used without an explicit
-        // `-sample=<path>`, it traces to a temp file so it can be verified.
-        const bool bTestSamplingProfiler = VerseLegacy::CommandLine::Get()._Switches.Contains("-test-profiler");
-        if (bTestSamplingProfiler && GState.SampleTraceFile.IsEmpty())
-        {
-            GState.SampleTraceFile = FPaths::ConvertRelativePathToFull(
-                FPaths::CreateTempFilename(*FPaths::ProjectSavedDir(), TEXT("SamplingProfilerTest_"), TEXT(".utrace")));
-        }
-
-        GState.bSampleEnabled = bSample || bTestSamplingProfiler;
-        if (GState.bSampleEnabled && !Verse::GetSamplingProfiler())
-        {
-            Verse::SetSamplingProfiler(new Verse::FSamplingProfiler());
-        }
-        if (VerseLegacy::CommandLine::Get()._Switches.Contains("-enable-bytecode-regalloc"))
-        {
-            Verse::CVarBytecodeRegisterAllocation->Set(Verse::BytecodeRegisterAllocation::AllocateRegisters);
-        }
-        if (VerseLegacy::CommandLine::Get()._Switches.Contains("-disable-bytecode-regalloc"))
-        {
-            Verse::CVarBytecodeRegisterAllocation->Set(Verse::BytecodeRegisterAllocation::SetLiveRanges);
-        }
-        if (VerseLegacy::CommandLine::Get()._Switches.Contains("-disable-liveness-analysis"))
-        {
-            Verse::CVarBytecodeRegisterAllocation->Set(Verse::BytecodeRegisterAllocation::Off);
-        }
-        static constexpr char UObjectProbablityText[] = "-uobject-probability=";
-        const VerseLegacy::CUTF8String* UObjectProbablityOption = VerseLegacy::CommandLine::Get()._Switches.FindByPredicate(
-            [](const VerseLegacy::CUTF8String& Switch) { return Switch.ToStringView().StartsWith(UObjectProbablityText); });
-        if (UObjectProbablityOption)
-        {
-            float UObjectProbablity =
-                TCString<ANSICHAR>::Atof(**UObjectProbablityOption + (sizeof(UObjectProbablityText) - 1));
-            Verse::CVarUObjectProbability->Set(UObjectProbablity);
-        }
-        if (VerseLegacy::CommandLine::Get()._Switches.Contains("-uobject-leniency"))
-        {
-            Verse::CVarUObjectLeniency->Set(true);
-        }
-#endif
-
-        SolarisModule.AllowDebugging(true);
-
-        bool bUseFingerprints = CmdLine._Switches.Contains("-fingerprints") ||
-                                Verse::CVarUseIncrementalBuildFingerprints.GetValueOnAnyThread();
-
-        bool bUseFingerprintsDebugging = CmdLine._Switches.Contains("-fingerprints-debugging");
-        // The dependency re-check rebuilds the library and every test script a second time, so only variants that ask for it
-        // pay for it; BPVM builds fingerprint by default, which would otherwise put every BPVM variant through it.
-        const bool bTestFingerprints = CmdLine._Switches.Contains("-test-fingerprints");
-        if (bTestFingerprints)
-        {
-            bUseFingerprints = true;
-        }
-        if ((bUseFingerprints || bUseFingerprintsDebugging))
-        {
-            Verse::CVarUseIncrementalBuildFingerprints.AsVariable()->Set((int32)bUseFingerprints +
-                                                                         (int32)bUseFingerprintsDebugging);
+            AutoRTFM::ForTheRuntime::SetRetryTransaction(
+                AutoRTFM::ForTheRuntime::EAutoRTFMRetryTransactionState::RetryNestedToo);
         }
         else
         {
-            Verse::CVarUseIncrementalBuildFingerprints.AsVariable()->Set(0);
+            ULANG_LOGF(Error, "Unknown value for option '%s'\n", AutoRTFMRetryOption->AsCString());
         }
+    }
+    else
+    {
+        // By default, do not retry transactions.
+        AutoRTFM::ForTheRuntime::SetRetryTransaction(
+            AutoRTFM::ForTheRuntime::EAutoRTFMRetryTransactionState::NoRetry);
+    }
 
-        GState.bTraceTests = CmdLine._Switches.Contains("-trace-tests");
-
-        GState.bVerbose = CmdLine._Switches.Contains("v") || CmdLine._Switches.Contains("-verbose");
-
-        // This is to test what happens when the compiler or runtime are invoked in a FP environment
-        // with problematic settings.
-        UE::SetProblematicFloatingPointStateForTesting();
-
-        GState.bAmalgamateDigests = CmdLine._Switches.Contains("-amalgamate-digests");
-        GState.bStopAfterSemanticAnalysis = false;
-
-        FDelegateHandle VerseProfileEventDelegateHandle;
-        if (GState.bVerbose)
-        {
-            // Output profile events to the console
-            VerseProfileEventDelegateHandle =
-                FVerseProfilingDelegates::OnEndProfilingEvent.AddStatic(VerseLegacy::ReportVerseProfileEvents);
-        }
-
-        // Link profile events to the profile support utils
-        verse::ProfUtils::Register();
-
-        ISolarisModule::EReportVerseRuntimeErrors ReportRuntimeErrors =
-            CmdLine._Switches.Contains("-report-runtime-errors") ? ISolarisModule::EReportVerseRuntimeErrors::Always
-                                                                 : ISolarisModule::EReportVerseRuntimeErrors::Never;
-        Verse::CVarReportVerseRuntimeErrors->Set(static_cast<int32>(ReportRuntimeErrors));
-
-        FDelegateHandle VerseRuntimeErrorDelegateHandle =
-            FVerseRuntimeErrorDelegates::OnVerseRuntimeError.AddStatic(VerseLegacy::HandleVerseRuntimeError);
-
-        GState.bUpdateLocalizationReferenceFiles = CmdLine._Switches.Contains("-update-localization-reference-files");
-
-        const bool bLoop = CmdLine._Switches.Contains("-loop");
-
-        if (CmdLine._Switches.Contains("-enable-bp-verse"))
-        {
-            GState.Dialect = VerseLegacy::EVerseDialect::BPVerse;
-        }
-
-        // Call GetDiagnosticFromReferenceCode to make sure the glitch reference code->EDiagnostic map validation is
-        // being hit by our tests.
-        VerseLegacy::GetDiagnosticFromReferenceCode(VerseLegacy::GetDiagnosticInfo(VerseLegacy::EDiagnostic::Ok).ReferenceCode);
-        if (CmdLine._Switches.Contains("-help"))
-        {
-            AlwaysLog("Usage: VerseTestScriptCmd"
-                      " [--verbose|-v]"
-                      " [--help|-h]"
-                      " [--disable-fingerprints]"
-                      " [--fingerprints]"
-                      " [--fingerprints-debugging]"
-                      " [--test-fingerprints]"
-                      " [--print-vst]"
-                      " [--print-ast]"
-                      " [--print-ir]"
-#if WITH_VERSE_BPVM
-                      " [--print-disassembly]"
-                      " [--test-disassembly]"
-                      " [--debug-function-report]"
-#else
-                      " [--wait-for-debugger [--debugger-psk=<hex>]|--enable-debugger]"
-                      " [--dump-bytecode]"
-                      " [--trace]"
-                      "   [--single-step]"
-                      "   [--func-list=\"Func1,Func2,...]\""
-                      "   [--skip-module-top-level-trace]"
-                      " [--sample[=<path-to-utrace>]]"
-                      " [--[enable|disable]-bytecode-regalloc]"
-                      " [--uobject-probability=<value_from_0_to_1>]"
-                      " [--uobject-leniency]"
-#endif
-                      " [--trace-tests]"
-                      " [--autortfm-runtime=(disabled|failure|everywhere)]"
-                      " [--framework]"
-                      " [--amalgamate-digests]"
-                      " [--enable-bp-verse]"
-
-                      " [--qualify-identifiers]"
-                      " [--print-qualified-code]"
-                      " [--print-persistence-snapshot]"
-
-                      " [--max-num-persistent-vars=N]"
-                      " [--report-runtime-errors]"
-                      " [--update-localization-reference-files]"
-#if UE_AUTORTFM
-                      " [--run-disabled-tests]"
-#endif
 #if AUTORTFM_SANITIZER
-                      " [--autortfm-sanitizer-record-closed-write-callstacks]"
-                      " [--autortfm-sanitizer-warn]"
+    {
+        bool const bRecordWriteCallstacks =
+            CmdLine._Switches.Contains("-autortfm-sanitizer-record-closed-write-callstacks");
+        AutoRTFM::Sanitizer::SetRecordClosedWriteCallstacks(bRecordWriteCallstacks);
+    }
+    if (CmdLine._Switches.Contains("-autortfm-sanitizer-warn"))
+    {
+        AutoRTFM::Sanitizer::SetMode(AutoRTFM::Sanitizer::EMode::Warn);
+    }
 #endif
-                      " [--verbose|-v]"
-                      " [--loop]"
-                      " [--help]"
-                      " <versetest_path>*\n\n"
-                      "Options:\n\n"
 
-                      "--verbose: Enables detailed logging output while the tests are running.\n\n"
-                      "--help: Shows this message.\n\n"
-
-                      "--test-disassembly: Enables disassembly of functions as they are generated. Helps to check if "
-                      "bytecode being generated is possibly malformed.\n\n"
-                      "--print-disassembly: Same as `test-disassembly`, but also outputs the disassembly information "
-                      "to `stdout`. Implies `--test-disassembly`. WARNING: This can result in really long output!\n\n"
-                      "--framework : Makes the framework packages visible to the tests.\n\n"
-                      "--amalgamate-digests : Enables amalgamation of digests generated and tries to compile it, along "
-                      "with writing the output to `stdout`.\n\n"
-                      "--enable-bp-verse : Compiles every test build with the BPVerse dialect.\n\n"
-                      "--test-fingerprints : Checks that plugin and asset dependencies survive an incremental rebuild "
-                      "after the project build and after each test script. Implies fingerprints-on.\n\n"
-                      "--qualify-identifiers : Enables automatically qualifying all un-qualified identifiers and "
-                      "running the tests against those sources to verify.\n\n"
-                      "--print-qualified-code : Only used together with `--qualify-identifiers`, in which case it "
-                      "prints the qualified code.\n\n"
-                      "--print-persistence-snapshot : Makes every `assert_persistence_snapshot` block also print "
-                      "how this build encodes its `expected`, between @@PERSISTENCE_SNAPSHOT_BEGIN <vmodule> and "
-                      "@@PERSISTENCE_SNAPSHOT_END markers. Used by `Dev.py test persistence-capture "
-                      "--capture-fn-version <N>` to record a new per-release snapshot. The "
-                      "`deserialized` asserts still run; the `encodes` check is skipped.\n\n"
-                      "--max-num-persistent-vars=N : Maximum number of persistent `var`s a `Source` package may "
-                      "declare, defaulting to 4 for this tool. `Dev.py test persistent-var-limits` runs each file "
-                      "under `NegativeTests/PersistentVarLimits` at the limit its header names; running them by "
-                      "hand at the default will not reproduce what they assert.\n\n"
-                      "--report-runtime-errors : If specified, each Verse runtime errors will generate a XML file that "
-                      "is compatible with `CrashReportClient`.\n\n"
-#if AUTORTFM_SANITIZER
-                      "--autortfm-sanitizer-record-closed-write-callstacks : Capture the callstacks for writes "
-                      "performed in the closed. Aids in debugging of sanitizer failures.\n"
-                      "--autortfm-sanitizer-warn : Warn instead of erroring and aborting on first sanitizer failure.\n"
-#endif
-            );
-            ++GState.NumErrors;
-        }
-        else if (bRunTests)
+    bool bRunTests = true;
+#if !WITH_VERSE_BPVM
+    Verse::SocketDebugger::FDebuggerScope DebuggerScope;
+    static constexpr char DebuggerPskText[] = "-debugger-psk=";
+    const VerseLegacy::CUTF8String* DebuggerPskOption = CmdLine._Switches.FindByPredicate(
+        [](const VerseLegacy::CUTF8String& Switch) { return Switch.ToStringView().StartsWith(DebuggerPskText); });
+    if (CmdLine._Switches.Contains("-wait-for-debugger"))
+    {
+        if (DebuggerPskOption)
         {
-            VerboseLog("*** VerseTestScriptCmd fingerprints=%s, fingerprints-debugging=%s, "
-                       "test-fingerprints=%s, print-disassembly=%s, print-vst=%s, "
-                       "trace=%s, amalgamate-digests=%s, qualify-identifiers=%s, dialect=%s ***",
-                       bUseFingerprints ? "YES" : "NO",
-                       bUseFingerprintsDebugging ? "YES" : "NO",
-                       bTestFingerprints ? "YES" : "NO",
-                       bPrintDisassembly ? "YES" : "NO",
-                       bPrintVst ? "YES" : "NO",
-                       GState.bTraceTests ? "YES" : "NO",
-                       GState.bAmalgamateDigests ? "YES" : "NO",
-                       GState.bQualifyIdentifiers ? "YES" : "NO",
-                       VerseLegacy::ToString(GState.Dialect));
-
-            // Build a list of source files from the paths on the command-line by expanding directories.
-
-            VerseLegacy::TArray<VerseLegacy::CUTF8String> SourceFilePaths;
-
-            if (CmdLine._Tokens.Num() > 0)
+            // Accept the debug adapter over TLS, as a remote debugging session would, to test that path.
+            TOptional<TArray<uint8>> PreSharedKey = HexToBytes(**DebuggerPskOption + (sizeof(DebuggerPskText) - 1));
+            if (PreSharedKey && !PreSharedKey->IsEmpty())
             {
-                for (const VerseLegacy::CUTF8String& Token : CmdLine._Tokens)
-                {
-                    VerseLegacy::CUTF8String NormalizedPath = VerseLegacy::FilePathUtils::NormalizePath(Token);
-                    SourceFilePaths.Append(EnumerateTestScripts(NormalizedPath));
-                }
+                DebuggerScope = Verse::SocketDebugger::ListenTls(*PreSharedKey);
             }
             else
             {
-                // Add the default test folder path relative to the executable.
-                VerseLegacy::CUTF8String ExePath(TCHAR_TO_UTF8(FPlatformProcess::ExecutablePath()));
-                const bool bFoundExePath = ExePath.IsFilled();
-                ULANG_ASSERTF(bFoundExePath, "current executable path could not be found to add tests relative to it");
-
-                ExePath = VerseLegacy::FilePathUtils::GetDirectory(ExePath);
-                ExePath = VerseLegacy::FilePathUtils::CombinePaths(ExePath, "../../Source/Programs/VerseTestScriptCmd/Tests");
-
-                VerseLegacy::CUTF8String NormalizedPath = VerseLegacy::FilePathUtils::NormalizePath(ExePath);
-                SourceFilePaths.Append(EnumerateTestScripts(NormalizedPath));
+                ULANG_LOGF(Error, "--debugger-psk: expected a non-empty, even number of hex digits\n");
             }
-#if WITH_VERSE_VM
-            if (GState.bSampleEnabled)
+        }
+        else
+        {
+            DebuggerScope = Verse::SocketDebugger::Listen();
+        }
+        if (DebuggerScope)
+        {
+            // No cells are on the stack yet, so it can be declared empty while waiting without heap access.
+            Verse::FRunningContext RunningContext = Verse::FRunningContextPromise{};
+            Verse::FIOContext IOContext = RunningContext.RelinquishAccessForManualStackScanning();
+            IOContext.SetIsInManuallyEmptyStack(true);
+            ON_SCOPE_EXIT
             {
-                // `-test-profiler` must read back a deterministic file, so force a file trace even if an
-                // Insights auto-connection already grabbed the session.
-                if (bTestSamplingProfiler && FTraceAuxiliary::IsConnected())
-                {
-                    FTraceAuxiliary::Stop();
-                }
+                IOContext.SetIsInManuallyEmptyStack(false);
+                IOContext.AcquireAccessForManualStackScanning();
+            };
+            DebuggerScope.WaitForAttach(IOContext);
+        }
+        else
+        {
+            ULANG_LOGF(Error, "--wait-for-debugger: no debugger connection could be accepted\n");
+            ++GState.NumErrors;
+            bRunTests = false;
+        }
+    }
+    else if (DebuggerPskOption)
+    {
+        ULANG_LOGF(Error, "--debugger-psk requires --wait-for-debugger\n");
+        ++GState.NumErrors;
+        bRunTests = false;
+    }
+    else if (CmdLine._Switches.Contains("-enable-debugger"))
+    {
+        DebuggerScope = Verse::SocketDebugger::Listen();
+    }
+#endif
+    // Disable computation limits by default. They are enabled per assert that requires them via options.
+    int32 SavedMaximumLoopIterations = INT32_MAX;
+    FBlueprintCoreDelegates::SwapScriptMaximumLoopIterations(SavedMaximumLoopIterations);
+    ON_SCOPE_EXIT { FBlueprintCoreDelegates::SetScriptMaximumLoopIterations(SavedMaximumLoopIterations); };
+    VerseComputationLimitControl::SetComputationLimits(false);
 
-                // Trace Verse only: disable any auto-connected/default channels first, then enable Verse.
-                FTraceAuxiliary::DisableChannels();
-                if (FTraceAuxiliary::IsConnected())
-                {
-                    FTraceAuxiliary::EnableChannels(TEXT("Verse"));
-                }
-                else if (!GState.SampleTraceFile.IsEmpty())
-                {
-                    GState.bSampleTraceToFile = FTraceAuxiliary::Start(
-                        FTraceAuxiliary::EConnectionType::File, *GState.SampleTraceFile, TEXT("Verse"));
-                }
+    GState.bQualifyIdentifiers = CmdLine._Switches.Contains("-qualify-identifiers") ||
+                                 Verse::CVarAutoQualifyBeforeCompile.GetValueOnAnyThread();
+    GState.bPrintQualifiedCode = CmdLine._Switches.Contains("-print-qualified-code") ||
+                                 Verse::CVarLogAutoQualifiedCode.GetValueOnAnyThread();
+    GState.bPrintPersistenceSnapshot = CmdLine._Switches.Contains("-print-persistence-snapshot");
+
+    // One or two dashes: `CommandLine::Init` strips exactly one. Matched without the `=` so the
+    // space-separated spelling reaches the diagnostic below. Mirrors the language server.
+    static constexpr char MaxNumPersistentVarsText[] = "-max-num-persistent-vars";
+    static constexpr char MaxNumPersistentVarsTextShort[] = "max-num-persistent-vars";
+    // Last occurrence wins, as a shell does: Dev.py generates the command line.
+    const int32_t MaxNumPersistentVarsIndex =
+        CmdLine._Switches.FindLastByPredicate([](const VerseLegacy::CUTF8String& Switch) {
+            const VerseLegacy::CUTF8StringView View = Switch.ToStringView();
+            const bool bLong = View.StartsWith(MaxNumPersistentVarsText);
+            if (!bLong && !View.StartsWith(MaxNumPersistentVarsTextShort))
+            {
+                return false;
             }
+            // Reject a longer switch that merely starts the same way.
+            const char* Rest =
+                *Switch + (bLong ? sizeof(MaxNumPersistentVarsText) : sizeof(MaxNumPersistentVarsTextShort)) - 1;
+            return *Rest == '=' || *Rest == '\0';
+        });
+    if (MaxNumPersistentVarsIndex != VerseLegacy::IndexNone)
+    {
+        const VerseLegacy::CUTF8String& Option = CmdLine._Switches[MaxNumPersistentVarsIndex];
+        const VerseLegacy::CUTF8StringView OptionView = Option.ToStringView();
+        const size_t PrefixLen = OptionView.StartsWith(MaxNumPersistentVarsText)
+                                     ? sizeof(MaxNumPersistentVarsText) - 1
+                                     : sizeof(MaxNumPersistentVarsTextShort) - 1;
+        const char* ValueStart = *Option + PrefixLen;
+        if (*ValueStart != '=')
+        {
+            // `CommandLine::Init` files a following `6` as a token, not part of the switch.
+            AlwaysLog(VerseLegacy::ELogVerbosity::Error,
+                      "`--max-num-persistent-vars` needs its value attached, as "
+                      "`--max-num-persistent-vars=N`.");
+            ++GState.NumErrors;
+        }
+        else
+        {
+            const VerseLegacy::CUTF8String ValueText = ValueStart + 1;
+            int32_t Value = 0;
+            // `ParseIntLiteral` accepts the empty string as 0, so a bare `=` would otherwise
+            // mean "no persistent vars at all".
+            if (!ValueText.IsEmpty() && VerseLegacy::ParseIntLiteral(ValueText, Value))
+            {
+                GState.MaxNumPersistentVars = Value;
+            }
+            else
+            {
+                AlwaysLog(VerseLegacy::ELogVerbosity::Error,
+                          "`--max-num-persistent-vars=` expects a 32-bit integer, got '%s'.",
+                          ValueText.AsCString());
+                ++GState.NumErrors;
+            }
+        }
+    }
+
+    // NOTE: (yiliang.siew) We want to to be able to debug this functionality, but not spam Crash Reporter every
+    // single time someone runs `VerseTestScriptCmd`.
+    IConsoleVariable* ReportVerseRuntimeErrorsCVar =
+        IConsoleManager::Get().FindConsoleVariable(TEXT("Verse.Diagnostics.ReportVerseRuntimeErrors"));
+    ULANG_ASSERTF(
+        ReportVerseRuntimeErrorsCVar,
+        "`Verse.Diagnostics.ReportVerseRuntimeErrorsCVar` console variable not found. Did its name change?");
+    if (ReportVerseRuntimeErrorsCVar)
+    {
+        ReportVerseRuntimeErrorsCVar->Set(
+            static_cast<int32>(ISolarisModule::EReportVerseRuntimeErrors::GenerateCrashReportOnly));
+    }
+
+    // Making sure the root module scope feature is tested even when the feature is disabled by default.
+    IConsoleVariable* UseRootModuleScopesCVar =
+        IConsoleManager::Get().FindConsoleVariable(TEXT("Verse.UseRootModuleScopes"));
+    ULANG_ASSERTF(UseRootModuleScopesCVar,
+                  "`Verse.UseRootModuleScopes` console variable not found. Did its name change?");
+    if (UseRootModuleScopesCVar)
+    {
+        UseRootModuleScopesCVar->Set(true);
+    }
+
+    // TODO: (yiliang.siew) This is a HACK because `vpackage` macros are not usable with `assert`s right now.
+    // in `DebugStackTrace.versetest`, the code is `epic_internal`, which normally would mean that no debug data
+    // would be generated for it, but we need to make an exception since the test relies on that debug data being
+    // available. Also, this is currently wrapped with the BPVM check since currently debug data only exists in the
+    // Solaris codegenerator.
+#if WITH_VERSE_BPVM
+    IConsoleVariable* AlwaysGenerateVerseDebugDataCVar =
+        IConsoleManager::Get().FindConsoleVariable(TEXT("Verse.Diagnostics.AlwaysGenerateVerseDebugData"));
+    ULANG_ASSERTF(AlwaysGenerateVerseDebugDataCVar,
+                  "`Verse.Diagnostics.AlwaysGenerateVerseDebugData` console variable not found. Did its "
+                  "name change?");
+    if (AlwaysGenerateVerseDebugDataCVar)
+    {
+        AlwaysGenerateVerseDebugDataCVar->Set(1);
+    }
+
+    // Enabling IDOs to be created for newly created objects (e.g., spawned) will cause warnings to be emitted
+    // for the objects with NULL properties used in the DataMemberValidation tests. This is because IDOs will
+    // be serialized from those Verse objects and the serialization system will emit warnings about NULL serialized
+    // values on non-nullable properties.
+    IConsoleVariable* EnableIDOsForSpawnedObjectsCVar =
+        IConsoleManager::Get().FindConsoleVariable(TEXT("IDO.EnableOnSpawnedObjects"));
+
+    if (EnableIDOsForSpawnedObjectsCVar)
+    {
+        EnableIDOsForSpawnedObjectsCVar->Set(0);
+    }
+#endif // WITH_VERSE_BPVM
+   // Register the Verse compilation pipeline hooks used by VerseTestScriptCmd.
+    const bool bPrintVst = VerseLegacy::CommandLine::Get()._Switches.Contains("-print-vst");
+    VerseLegacy::TModularFeatureRegHandle<VerseLegacy::CTestScriptVstFilter> TestScriptVstFilterRegistration(bPrintVst);
+    VerseLegacy::TModularFeatureRegHandle<VerseLegacy::CValidateLociVstFilter> ValidateLociVstFilterRegistration;
+    VerseLegacy::TModularFeatureRegHandle<VerseLegacy::CValidateExpressionTypesFilter>
+        ValidateExpressionTypesFilterRegistration;
+
+    const bool bPrintAst = VerseLegacy::CommandLine::Get()._Switches.Contains("-print-ast");
+    VerseLegacy::TModularFeatureRegHandle<VerseLegacy::CPrintAstFilter> PrintAstFilterRegistration(bPrintAst);
+
+    VerseLegacy::TModularFeatureRegHandle<VerseLegacy::CStopAfterSemanticAnalysis> StopAfterSemanticAnalysisFilterRegistration;
+
+    // assert_valid tests inspect HasUseOfDeprecatedDefinition()/HasUseOfDiscontinuedDefinition()
+    // in the build context, so this injection must run for every test compile. (@experimental
+    // uses are recorded inline by SemanticAnalyzer and don't need the injection registered.)
+    VerseLegacy::TModularFeatureRegHandle<VerseLegacy::CDeprecatedUsageTelemetryInjection> DeprecatedUsageTelemetryRegistration;
+
+    const bool bPrintIr = VerseLegacy::CommandLine::Get()._Switches.Contains("-print-ir");
+    VerseLegacy::TModularFeatureRegHandle<VerseLegacy::CPrintIrFilter> PrintIrFilterRegistration(bPrintIr);
+
+    // Register VerseTestScriptCmd's BPVM exception handler.
+    const FDelegateHandle ScriptExceptionHandle =
+        FBlueprintCoreDelegates::OnScriptException.AddStatic(&VerseLegacy::OnScriptException);
+
+    const bool bPrintDisassembly = VerseLegacy::CommandLine::Get()._Switches.Contains("-print-disassembly");
+    const bool bTestDisassembly =
+        VerseLegacy::CommandLine::Get()._Switches.Contains("-test-disassembly") || bPrintDisassembly;
+
+    const bool bDebugFunctionReport = VerseLegacy::CommandLine::Get()._Switches.Contains("-debug-function-report");
+    IConsoleManager::Get().FindConsoleVariable(TEXT("Verse.LogEpicAPICalls"))->Set(bDebugFunctionReport);
+#if WITH_SOL_DISASSEMBLY && WITH_VERSE_BPVM
+    if (bPrintDisassembly && bTestDisassembly)
+    {
+        ULANG_LOGF(Warning,
+                   "Both `--test-disassembly` and `--print-disassembly` were specified; defaulting to "
+                   "`--print-disassembly`.");
+    }
+    IConsoleVariable* EnablePrintDisasmVar =
+        IConsoleManager::Get().FindConsoleVariable(TEXT("sol.EnablePrintDisassembly"));
+    ensureMsgf(EnablePrintDisasmVar,
+               TEXT("sol.EnablePrintDisassembly console variable not found. Did its name change?"));
+    if (bPrintDisassembly)
+    {
+        if (EnablePrintDisasmVar && (EnablePrintDisasmVar->GetFlags() & ECVF_SetByMask) == ECVF_SetByConstructor)
+        {
+            EnablePrintDisasmVar->Set(static_cast<int32>(EPrintDisassemblyBehaviour::Stdout));
+        }
+    }
+    else if (bTestDisassembly)
+    {
+        // Enable disassembly on compilation
+        // Not restored to previous state when done with tests to keep this simple
+        if (EnablePrintDisasmVar && (EnablePrintDisasmVar->GetFlags() & ECVF_SetByMask) == ECVF_SetByConstructor)
+        {
+            // This mimics legacy behaviour where we still output to the VS debug output window.
+            EnablePrintDisasmVar->Set(static_cast<int32>(EPrintDisassemblyBehaviour::DebugPrintOnly));
+        }
+    }
+
+#else
+    if (bTestDisassembly || bPrintDisassembly)
+    {
+        ULANG_LOGF(Error,
+                   "`--test-disassembly` or `--print-disassembly` was specified, but this executable was not "
+                   "compiled with `WITH_SOL_DISASSEMBLY` and `WITH_VERSE_BPVM`. Please check the compilation "
+                   "settings and try again.");
+    }
 #endif
 
-            FAutoScopedDurationTimer Timer;
-            do
+#if !WITH_ENGINE
+    { // <predicts> franken-test setup
+        auto&& FindOptionValue = [&](VerseLegacy::CUTF8String OptionName) -> FString {
+            const VerseLegacy::CUTF8String* FoundOption = VerseLegacy::CommandLine::Get()._Switches.FindByPredicate(
+                [&](const VerseLegacy::CUTF8String& Switch) { return Switch.ToStringView().StartsWith(OptionName); });
+            if (!FoundOption)
             {
-                if (SourceFilePaths.IsFilled())
+                return {};
+            }
+
+            const VerseLegacy::CUTF8String Value = **FoundOption + OptionName.ByteLen();
+            return FULangConversionUtils::ULangStrToFString(Value);
+        };
+
+        if (FString ServerPath = FindOptionValue("-predicts-frankenserver="); !ServerPath.IsEmpty())
+        {
+            Verse::Predicts::Testing::FrankenSetup(/* bClient = */ false, ServerPath);
+        }
+        else if (FString ClientPath = FindOptionValue("-predicts-frankenclient="); !ClientPath.IsEmpty())
+        {
+            Verse::Predicts::Testing::FrankenSetup(/* bClient = */ true, ClientPath);
+        }
+    }
+#endif
+
+#if !WITH_VERSE_BPVM
+    if (VerseLegacy::CommandLine::Get()._Switches.Contains("-dump-bytecode"))
+    {
+        Verse::CVarDumpBytecode->Set(true);
+    }
+    if (VerseLegacy::CommandLine::Get()._Switches.Contains("-trace"))
+    {
+        Verse::CVarTrace->Set(true);
+    }
+    if (VerseLegacy::CommandLine::Get()._Switches.Contains("-single-step"))
+    {
+        Verse::CVarTraceSingleStep->Set(true);
+    }
+    static constexpr char TraceFuncListText[] = "-func-list=";
+    const VerseLegacy::CUTF8String* TraceFuncListOption = VerseLegacy::CommandLine::Get()._Switches.FindByPredicate(
+        [](const VerseLegacy::CUTF8String& Switch) { return Switch.ToStringView().StartsWith(TraceFuncListText); });
+    if (TraceFuncListOption)
+    {
+        VerseLegacy::CUTF8String FuncList = **TraceFuncListOption + (sizeof(TraceFuncListText) - 1);
+        Verse::CVarTraceFuncList->Set(*FULangConversionUtils::ULangStrToFString(FuncList));
+    }
+    if (VerseLegacy::CommandLine::Get()._Switches.Contains("-skip-module-top-level-trace"))
+    {
+        Verse::CVarTraceSkipModuleTopLevel->Set(true);
+    }
+    // `-sample` collects samples; `-sample=<path>` additionally writes a kept `.utrace` to that path.
+    static constexpr char SampleText[] = "-sample=";
+    const VerseLegacy::CUTF8String* SampleOption = VerseLegacy::CommandLine::Get()._Switches.FindByPredicate(
+        [](const VerseLegacy::CUTF8String& Switch) { return Switch.ToStringView().StartsWith(SampleText); });
+    const bool bSample = SampleOption || VerseLegacy::CommandLine::Get()._Switches.Contains("-sample");
+    if (SampleOption)
+    {
+        VerseLegacy::CUTF8String SamplePath = **SampleOption + (sizeof(SampleText) - 1);
+        GState.SampleTraceFile =
+            FPaths::ConvertRelativePathToFull(*FULangConversionUtils::ULangStrToFString(SamplePath));
+    }
+
+    // `-test-profiler` layers trace verification on top of `-sample`. When used without an explicit
+    // `-sample=<path>`, it traces to a temp file so it can be verified.
+    const bool bTestSamplingProfiler = VerseLegacy::CommandLine::Get()._Switches.Contains("-test-profiler");
+    if (bTestSamplingProfiler && GState.SampleTraceFile.IsEmpty())
+    {
+        GState.SampleTraceFile = FPaths::ConvertRelativePathToFull(
+            FPaths::CreateTempFilename(*FPaths::ProjectSavedDir(), TEXT("SamplingProfilerTest_"), TEXT(".utrace")));
+    }
+
+    // `-sample-interval-us=<N>` sets the sampler's mean interval and `-sample-precise` makes it spin to each deadline,
+    // also where verse.SamplingProfiler.AllowPreciseTiming is off by default (Linux).
+    static constexpr char SampleIntervalText[] = "-sample-interval-us=";
+    const VerseLegacy::CUTF8String* SampleIntervalOption = VerseLegacy::CommandLine::Get()._Switches.FindByPredicate(
+        [](const VerseLegacy::CUTF8String& Switch) { return Switch.ToStringView().StartsWith(SampleIntervalText); });
+    const bool bSamplePrecise = VerseLegacy::CommandLine::Get()._Switches.Contains("-sample-precise");
+    if (SampleIntervalOption || bSamplePrecise)
+    {
+        Verse::FSamplingProfilerSettings SamplerSettings = Verse::GetEffectiveSamplingProfilerSettings();
+        if (SampleIntervalOption)
+        {
+            SamplerSettings.IntervalMicroseconds = uint32(FMath::Max(
+                TCString<ANSICHAR>::Atoi(**SampleIntervalOption + (sizeof(SampleIntervalText) - 1)), 0));
+        }
+        if (bSamplePrecise)
+        {
+            Verse::CVarSamplingProfilerAllowPreciseTiming->Set(true, ECVF_SetByCode);
+        }
+        SamplerSettings.bPreciseTiming = bSamplePrecise;
+        Verse::SetSamplingProfilerSettings(SamplerSettings);
+    }
+
+    GState.bSampleEnabled = bSample || bTestSamplingProfiler;
+    if (GState.bSampleEnabled && !Verse::GetSamplingProfiler())
+    {
+        Verse::SetSamplingProfiler(new Verse::FSamplingProfiler());
+    }
+    if (VerseLegacy::CommandLine::Get()._Switches.Contains("-enable-bytecode-regalloc"))
+    {
+        Verse::CVarBytecodeRegisterAllocation->Set(Verse::BytecodeRegisterAllocation::AllocateRegisters);
+    }
+    if (VerseLegacy::CommandLine::Get()._Switches.Contains("-disable-bytecode-regalloc"))
+    {
+        Verse::CVarBytecodeRegisterAllocation->Set(Verse::BytecodeRegisterAllocation::SetLiveRanges);
+    }
+    if (VerseLegacy::CommandLine::Get()._Switches.Contains("-disable-liveness-analysis"))
+    {
+        Verse::CVarBytecodeRegisterAllocation->Set(Verse::BytecodeRegisterAllocation::Off);
+    }
+    static constexpr char UObjectProbablityText[] = "-uobject-probability=";
+    const VerseLegacy::CUTF8String* UObjectProbablityOption = VerseLegacy::CommandLine::Get()._Switches.FindByPredicate(
+        [](const VerseLegacy::CUTF8String& Switch) { return Switch.ToStringView().StartsWith(UObjectProbablityText); });
+    if (UObjectProbablityOption)
+    {
+        float UObjectProbablity =
+            TCString<ANSICHAR>::Atof(**UObjectProbablityOption + (sizeof(UObjectProbablityText) - 1));
+        Verse::CVarUObjectProbability->Set(UObjectProbablity);
+    }
+    if (VerseLegacy::CommandLine::Get()._Switches.Contains("-uobject-leniency"))
+    {
+        Verse::CVarUObjectLeniency->Set(true);
+    }
+#endif
+
+    const bool bWasDebuggingAllowed = SolarisModule.IsDebuggingAllowed();
+    SolarisModule.AllowDebugging(true);
+    ON_SCOPE_EXIT { SolarisModule.AllowDebugging(bWasDebuggingAllowed); };
+
+    bool bUseFingerprints = CmdLine._Switches.Contains("-fingerprints") ||
+                            Verse::CVarUseIncrementalBuildFingerprints.GetValueOnAnyThread();
+
+    bool bUseFingerprintsDebugging = CmdLine._Switches.Contains("-fingerprints-debugging");
+    // The dependency re-check rebuilds the library and every test script a second time, so only variants that ask for it
+    // pay for it; BPVM builds fingerprint by default, which would otherwise put every BPVM variant through it.
+    const bool bTestFingerprints = CmdLine._Switches.Contains("-test-fingerprints");
+    if (bTestFingerprints)
+    {
+        bUseFingerprints = true;
+    }
+    if ((bUseFingerprints || bUseFingerprintsDebugging))
+    {
+        Verse::CVarUseIncrementalBuildFingerprints.AsVariable()->Set((int32)bUseFingerprints +
+                                                                     (int32)bUseFingerprintsDebugging);
+    }
+    else
+    {
+        Verse::CVarUseIncrementalBuildFingerprints.AsVariable()->Set(0);
+    }
+
+    GState.bTraceTests = CmdLine._Switches.Contains("-trace-tests");
+
+    GState.bVerbose = CmdLine._Switches.Contains("v") || CmdLine._Switches.Contains("-verbose");
+
+    // This is to test what happens when the compiler or runtime are invoked in a FP environment
+    // with problematic settings.
+    UE::SetProblematicFloatingPointStateForTesting();
+
+    GState.bAmalgamateDigests = CmdLine._Switches.Contains("-amalgamate-digests");
+    GState.bStopAfterSemanticAnalysis = false;
+
+    FDelegateHandle VerseProfileEventDelegateHandle;
+    if (GState.bVerbose)
+    {
+        // Output profile events to the console
+        VerseProfileEventDelegateHandle =
+            FVerseProfilingDelegates::OnEndProfilingEvent.AddStatic(VerseLegacy::ReportVerseProfileEvents);
+    }
+
+    // Link profile events to the profile support utils
+    verse::ProfUtils::Register();
+
+    ISolarisModule::EReportVerseRuntimeErrors ReportRuntimeErrors =
+        CmdLine._Switches.Contains("-report-runtime-errors") ? ISolarisModule::EReportVerseRuntimeErrors::Always
+                                                             : ISolarisModule::EReportVerseRuntimeErrors::Never;
+    Verse::CVarReportVerseRuntimeErrors->Set(static_cast<int32>(ReportRuntimeErrors));
+
+    FDelegateHandle VerseRuntimeErrorDelegateHandle =
+        FVerseRuntimeErrorDelegates::OnVerseRuntimeError.AddStatic(VerseLegacy::HandleVerseRuntimeError);
+
+    GState.bUpdateLocalizationReferenceFiles = CmdLine._Switches.Contains("-update-localization-reference-files");
+
+    const bool bLoop = CmdLine._Switches.Contains("-loop");
+
+    if (CmdLine._Switches.Contains("-enable-bp-verse"))
+    {
+        GState.Dialect = VerseLegacy::EVerseDialect::BPVerse;
+    }
+
+    // Call GetDiagnosticFromReferenceCode to make sure the glitch reference code->EDiagnostic map validation is
+    // being hit by our tests.
+    VerseLegacy::GetDiagnosticFromReferenceCode(VerseLegacy::GetDiagnosticInfo(VerseLegacy::EDiagnostic::Ok).ReferenceCode);
+    if (CmdLine._Switches.Contains("-help"))
+    {
+        AlwaysLog("Usage: VerseTestScriptCmd"
+                  " [--verbose|-v]"
+                  " [--help|-h]"
+                  " [--disable-fingerprints]"
+                  " [--fingerprints]"
+                  " [--fingerprints-debugging]"
+                  " [--test-fingerprints]"
+                  " [--print-vst]"
+                  " [--print-ast]"
+                  " [--print-ir]"
+#if WITH_VERSE_BPVM
+                  " [--print-disassembly]"
+                  " [--test-disassembly]"
+                  " [--debug-function-report]"
+#else
+                  " [--wait-for-debugger [--debugger-psk=<hex>]|--enable-debugger]"
+                  " [--dump-bytecode]"
+                  " [--trace]"
+                  "   [--single-step]"
+                  "   [--func-list=\"Func1,Func2,...]\""
+                  "   [--skip-module-top-level-trace]"
+                  " [--sample[=<path-to-utrace>]]"
+                  "   [--sample-interval-us=<100..2000>]"
+                  "   [--sample-precise]"
+                  " [--[enable|disable]-bytecode-regalloc]"
+                  " [--uobject-probability=<value_from_0_to_1>]"
+                  " [--uobject-leniency]"
+#endif
+                  " [--trace-tests]"
+                  " [--autortfm-runtime=(disabled|failure|everywhere)]"
+                  " [--framework]"
+                  " [--amalgamate-digests]"
+                  " [--enable-bp-verse]"
+
+                  " [--qualify-identifiers]"
+                  " [--print-qualified-code]"
+                  " [--print-persistence-snapshot]"
+
+                  " [--max-num-persistent-vars=N]"
+                  " [--report-runtime-errors]"
+                  " [--update-localization-reference-files]"
+#if UE_AUTORTFM
+                  " [--run-disabled-tests]"
+#endif
+#if AUTORTFM_SANITIZER
+                  " [--autortfm-sanitizer-record-closed-write-callstacks]"
+                  " [--autortfm-sanitizer-warn]"
+#endif
+                  " [--verbose|-v]"
+                  " [--loop]"
+                  " [--help]"
+                  " <versetest_path>*\n\n"
+                  "Options:\n\n"
+
+                  "--verbose: Enables detailed logging output while the tests are running.\n\n"
+                  "--help: Shows this message.\n\n"
+
+                  "--test-disassembly: Enables disassembly of functions as they are generated. Helps to check if "
+                  "bytecode being generated is possibly malformed.\n\n"
+                  "--print-disassembly: Same as `test-disassembly`, but also outputs the disassembly information "
+                  "to `stdout`. Implies `--test-disassembly`. WARNING: This can result in really long output!\n\n"
+                  "--framework : Makes the framework packages visible to the tests.\n\n"
+                  "--amalgamate-digests : Enables amalgamation of digests generated and tries to compile it, along "
+                  "with writing the output to `stdout`.\n\n"
+                  "--enable-bp-verse : Compiles every test build with the BPVerse dialect.\n\n"
+                  "--test-fingerprints : Checks that plugin and asset dependencies survive an incremental rebuild "
+                  "after the project build and after each test script. Implies fingerprints-on.\n\n"
+                  "--qualify-identifiers : Enables automatically qualifying all un-qualified identifiers and "
+                  "running the tests against those sources to verify.\n\n"
+                  "--print-qualified-code : Only used together with `--qualify-identifiers`, in which case it "
+                  "prints the qualified code.\n\n"
+                  "--print-persistence-snapshot : Makes every `assert_persistence_snapshot` block also print "
+                  "how this build encodes its `expected`, between @@PERSISTENCE_SNAPSHOT_BEGIN <vmodule> and "
+                  "@@PERSISTENCE_SNAPSHOT_END markers. Used by `Dev.py test persistence-capture "
+                  "--capture-fn-version <N>` to record a new per-release snapshot. The "
+                  "`deserialized` asserts still run; the `encodes` check is skipped.\n\n"
+                  "--max-num-persistent-vars=N : Maximum number of persistent `var`s a `Source` package may "
+                  "declare, defaulting to 4 for this tool. `Dev.py test persistent-var-limits` runs each file "
+                  "under `NegativeTests/PersistentVarLimits` at the limit its header names; running them by "
+                  "hand at the default will not reproduce what they assert.\n\n"
+                  "--report-runtime-errors : If specified, each Verse runtime errors will generate a XML file that "
+                  "is compatible with `CrashReportClient`.\n\n"
+#if AUTORTFM_SANITIZER
+                  "--autortfm-sanitizer-record-closed-write-callstacks : Capture the callstacks for writes "
+                  "performed in the closed. Aids in debugging of sanitizer failures.\n"
+                  "--autortfm-sanitizer-warn : Warn instead of erroring and aborting on first sanitizer failure.\n"
+#endif
+        );
+        ++GState.NumErrors;
+    }
+    else if (bRunTests)
+    {
+        VerboseLog("*** VerseTestScriptCmd fingerprints=%s, fingerprints-debugging=%s, "
+                   "test-fingerprints=%s, print-disassembly=%s, print-vst=%s, "
+                   "trace=%s, amalgamate-digests=%s, qualify-identifiers=%s, dialect=%s ***",
+                   bUseFingerprints ? "YES" : "NO",
+                   bUseFingerprintsDebugging ? "YES" : "NO",
+                   bTestFingerprints ? "YES" : "NO",
+                   bPrintDisassembly ? "YES" : "NO",
+                   bPrintVst ? "YES" : "NO",
+                   GState.bTraceTests ? "YES" : "NO",
+                   GState.bAmalgamateDigests ? "YES" : "NO",
+                   GState.bQualifyIdentifiers ? "YES" : "NO",
+                   VerseLegacy::ToString(GState.Dialect));
+
+        // Build a list of source files from the paths on the command-line by expanding directories.
+
+        VerseLegacy::TArray<VerseLegacy::CUTF8String> SourceFilePaths;
+
+        if (CmdLine._Tokens.Num() > 0)
+        {
+            for (const VerseLegacy::CUTF8String& Token : CmdLine._Tokens)
+            {
+                VerseLegacy::CUTF8String NormalizedPath = VerseLegacy::FilePathUtils::NormalizePath(Token);
+                SourceFilePaths.Append(EnumerateTestScripts(NormalizedPath));
+            }
+        }
+        else if (!GOptions->GetDefaultTestsPath)
+        {
+            AlwaysLog("No test paths were given and this host has no default tests folder.");
+            ++GState.NumErrors;
+        }
+        else
+        {
+            VerseLegacy::CUTF8String ExePath(TCHAR_TO_UTF8(*GOptions->GetDefaultTestsPath()));
+
+            VerseLegacy::CUTF8String NormalizedPath = VerseLegacy::FilePathUtils::NormalizePath(ExePath);
+            SourceFilePaths.Append(EnumerateTestScripts(NormalizedPath));
+        }
+#if WITH_VERSE_VM
+        if (GState.bSampleEnabled)
+        {
+            // `-test-profiler` must read back a deterministic file, so force a file trace even if an
+            // Insights auto-connection already grabbed the session.
+            if (bTestSamplingProfiler && FTraceAuxiliary::IsConnected())
+            {
+                FTraceAuxiliary::Stop();
+            }
+
+            // Trace Verse only: disable any auto-connected/default channels first, then enable Verse.
+            FTraceAuxiliary::DisableChannels();
+            if (FTraceAuxiliary::IsConnected())
+            {
+                FTraceAuxiliary::EnableChannels(TEXT("Verse"));
+            }
+            else if (!GState.SampleTraceFile.IsEmpty())
+            {
+                GState.bSampleTraceToFile = FTraceAuxiliary::Start(
+                    FTraceAuxiliary::EConnectionType::File, *GState.SampleTraceFile, TEXT("Verse"));
+            }
+        }
+#endif
+
+        FAutoScopedDurationTimer Timer;
+        do
+        {
+            if (SourceFilePaths.IsFilled())
+            {
+                // Generate the source project
+                GState.MaybeSourceProject =
+                    VerseLegacy::CreateSourceProject(TEXT("VerseTestScriptCmd"),
+                                               ISolarisModule::EBuildMode::Incremental);
+
+                if (GState.MaybeSourceProject)
                 {
-                    // Generate the source project
-                    GState.MaybeSourceProject =
-                        VerseLegacy::CreateSourceProject(TEXT("VerseTestScriptCmd"),
-                                                   ISolarisModule::EBuildMode::Incremental);
+                    // Compile the source project and generate digests for it
+                    TSharedRef<ISolarisIde> SolarisIde =
+                        ISolarisModule::Get().MakeDevEnvironment(GetDefaultIdeConfig());
+                    SolarisIde->SetSourceProject(*GState.MaybeSourceProject);
 
-                    if (GState.MaybeSourceProject)
+                    FSolIdeBuildSettings BuildSettings{.bGenerateDigests = true,
+                                                       .bGenerateCode = true,
+                                                       .bQualifyIdentifiers = GState.bQualifyIdentifiers,
+                                                       .bPrintQualifiedCode = GState.bPrintQualifiedCode,
+                                                       .bVerbose = GState.bVerbose};
+                    BuildSettings.bGenerateAutoRTFMBytecode = bGenerateAutoRTFMBytecode;
+                    BuildSettings.Dialect = GState.Dialect;
+                    VerseLegacy::SBuildParams BuildParams{._Dialect = BuildSettings.Dialect,
+                                                    ._bGenerateDigests = BuildSettings.bGenerateDigests,
+                                                    ._bGenerateCode = BuildSettings.bGenerateCode,
+                                                    ._bGenerateAutoRTFMBytecode =
+                                                        BuildSettings.bGenerateAutoRTFMBytecode};
+                    const TSharedRef<ISolarisIdeDiagnostics> Diagnostics = MakeIdeDiagnostics(
+                        [](const FSolDiagnostic& Diagnostic) { VerseLegacy::ReportSolDiagnostic(Diagnostic); });
+
+                    if (SolarisIde->BuildAll(BuildSettings, Diagnostics))
                     {
-                        // Compile the source project and generate digests for it
-                        TSharedRef<ISolarisIde> SolarisIde =
-                            ISolarisModule::Get().MakeDevEnvironment(GetDefaultIdeConfig());
-                        SolarisIde->SetSourceProject(*GState.MaybeSourceProject);
+                        IVerseModule::Get(); // To run VerseModule::StartupModule(). TODO: this is hacky.
 
-                        FSolIdeBuildSettings BuildSettings{.bGenerateDigests = true,
-                                                           .bGenerateCode = true,
-                                                           .bQualifyIdentifiers = GState.bQualifyIdentifiers,
-                                                           .bPrintQualifiedCode = GState.bPrintQualifiedCode,
-                                                           .bVerbose = GState.bVerbose};
-                        BuildSettings.bGenerateAutoRTFMBytecode = bGenerateAutoRTFMBytecode;
-                        BuildSettings.Dialect = GState.Dialect;
-                        VerseLegacy::SBuildParams BuildParams{._Dialect = BuildSettings.Dialect,
-                                                        ._bGenerateDigests = BuildSettings.bGenerateDigests,
-                                                        ._bGenerateCode = BuildSettings.bGenerateCode,
-                                                        ._bGenerateAutoRTFMBytecode =
-                                                            BuildSettings.bGenerateAutoRTFMBytecode};
-                        const TSharedRef<ISolarisIdeDiagnostics> Diagnostics = MakeIdeDiagnostics(
-                            [](const FSolDiagnostic& Diagnostic) { VerseLegacy::ReportSolDiagnostic(Diagnostic); });
-
-                        if (SolarisIde->BuildAll(BuildSettings, Diagnostics))
+                        if (bTestFingerprints)
                         {
-                            IVerseModule::Get(); // To run VerseModule::StartupModule(). TODO: this is hacky.
-
-                            if (bTestFingerprints)
-                            {
-                                TestIncrementalDependencies(
-                                    SolarisIde, *GState.MaybeSourceProject, BuildParams, BuildSettings, {});
-                            }
-                            else
-                            {
-                                ISolarisModule::Get().IncrementalizeProjectSource(*GState.MaybeSourceProject,
-                                                                                  BuildParams);
-                            }
-                            // Run all the test scripts.
-                            for (const VerseLegacy::CUTF8String& SourceFilePath : SourceFilePaths)
-                            {
-                                if (VerseLegacy::FilePathUtils::IsPathRelative(SourceFilePath))
-                                {
-                                    VerseLegacy::CUTF8String AbsoluteSourceFilePath = VerseLegacy::FilePathUtils::NormalizePath(
-                                        VerseLegacy::FilePathUtils::ConvertRelativePathToFull(SourceFilePath,
-                                                                                        WorkingDirectory));
-                                    VerseLegacy::RunTestScript(AbsoluteSourceFilePath, bTestFingerprints);
-                                }
-                                else
-                                {
-                                    VerseLegacy::RunTestScript(SourceFilePath, bTestFingerprints);
-                                }
-                            }
+                            TestIncrementalDependencies(
+                                SolarisIde, *GState.MaybeSourceProject, BuildParams, BuildSettings, {});
                         }
                         else
                         {
-                            ++GState.NumErrors;
-                            ReportError(VerseLegacy::STextRange{}, "Failed to build Verse library source project");
+                            ISolarisModule::Get().IncrementalizeProjectSource(*GState.MaybeSourceProject,
+                                                                              BuildParams);
+                        }
+                        // Run all the test scripts.
+                        for (const VerseLegacy::CUTF8String& SourceFilePath : SourceFilePaths)
+                        {
+                            if (VerseLegacy::FilePathUtils::IsPathRelative(SourceFilePath))
+                            {
+                                VerseLegacy::CUTF8String AbsoluteSourceFilePath = VerseLegacy::FilePathUtils::NormalizePath(
+                                    VerseLegacy::FilePathUtils::ConvertRelativePathToFull(SourceFilePath,
+                                                                                    WorkingDirectory));
+                                VerseLegacy::RunTestScript(AbsoluteSourceFilePath, bTestFingerprints);
+                            }
+                            else
+                            {
+                                VerseLegacy::RunTestScript(SourceFilePath, bTestFingerprints);
+                            }
                         }
                     }
                     else
                     {
-                        // We assume that GetProjectSource() above will report error messages if anything goes wrong
                         ++GState.NumErrors;
-                        ReportError(VerseLegacy::STextRange{}, "Missing Verse library source project");
+                        ReportError(VerseLegacy::STextRange{}, "Failed to build Verse library source project");
                     }
                 }
                 else
                 {
-                    AlwaysLog(VerseLegacy::ELogVerbosity::Error, "error: No source files found!");
+                    // We assume that GetProjectSource() above will report error messages if anything goes wrong
                     ++GState.NumErrors;
+                    ReportError(VerseLegacy::STextRange{}, "Missing Verse library source project");
                 }
-            } while (bLoop);
-            Timer.Stop();
-
-            if (!GState.NumErrors)
-            {
-                VerboseLog("*** Testing completed with no errors. ***");
             }
             else
             {
-                AlwaysLog("*** Testing completed with %zu errors. ***", GState.NumErrors);
+                AlwaysLog(VerseLegacy::ELogVerbosity::Error, "error: No source files found!");
+                ++GState.NumErrors;
             }
+        } while (bLoop);
+        Timer.Stop();
 
-            if (GState.NumAstNodesWithoutType > 0)
+        if (!GState.NumErrors)
+        {
+            VerboseLog("*** Testing completed with no errors. ***");
+        }
+        else
+        {
+            AlwaysLog("*** Testing completed with %zu errors. ***", GState.NumErrors);
+        }
+
+        if (GState.NumAstNodesWithoutType > 0)
+        {
+            AlwaysLog("*** %zu nodes with invalid GetResultType(). ***", GState.NumAstNodesWithoutType);
+        }
+
+        VerboseLog("Processed commands:\n"
+                   "  %zu assert\n"
+                   "  %zu assert_valid\n"
+                   "  %zu assert_valid_syntax\n"
+                   "  %zu assert_runtime_error\n"
+                   "  %zu assert_syntax_error\n"
+                   "  %zu assert_semantic_error\n"
+                   "  %zu assert_ir_error\n"
+                   "  %zu assert_link_error\n"
+                   "  %zu assert_link_valid\n"
+                   "  %zu assert_roundtrip\n"
+                   "  %zu assert_digest_generated\n"
+                   "  %zu assert_used_assets\n"
+                   "  %zu assert_persistence_snapshot\n"
+                   "  %zu assert_bytecode\n"
+                   "  %zu incremental_compilation\n"
+                   "  %zu assert_fingerprint_determinism\n"
+                   "  %zu assert_success_or_runtime_error\n"
+                   "  %zu packages had their digests amalgamated\n"
+                   "  from %d files in %.2fs.",
+                   GState.NumAssertCommands,
+                   GState.NumAssertValidCommands,
+                   GState.NumAssertValidSyntaxCommands,
+                   GState.NumAssertRuntimeErrorCommands,
+                   GState.NumAssertSyntaxErrorCommands,
+                   GState.NumAssertSemanticErrorCommands,
+                   GState.NumAssertIrErrorCommands,
+                   GState.NumAssertLinkErrorCommands,
+                   GState.NumAssertLinkValidCommands,
+                   GState.NumAssertRoundtripCommands,
+                   GState.NumAssertDigestGeneratedCommands,
+                   GState.NumAssertUsedAssetsCommands,
+                   GState.NumAssertPersistenceSnapshotCommands,
+                   GState.NumAssertBytecodeCommands,
+                   GState.NumIncrementalCompilationCommands,
+                   GState.NumAssertFingerprintDeterminismCommands,
+                   GState.NumAssertOrRuntimeError,
+                   GState.NumAmalgamated,
+                   SourceFilePaths.Num(),
+                   Timer.GetTime());
+        if (!GState.bVerbose && GState.NumErrors == 0)
+        {
+            const bool DidRunAnyAsserts =
+                (GState.NumAssertCommands + GState.NumAssertValidCommands + GState.NumAssertValidSyntaxCommands +
+                 GState.NumAssertRuntimeErrorCommands + GState.NumAssertSyntaxErrorCommands +
+                 GState.NumAssertSemanticErrorCommands + GState.NumAssertIrErrorCommands +
+                 GState.NumAssertLinkErrorCommands + GState.NumAssertLinkValidCommands +
+                 GState.NumAssertRoundtripCommands + GState.NumAssertDigestGeneratedCommands +
+                 GState.NumAssertUsedAssetsCommands + GState.NumAssertPersistenceSnapshotCommands +
+                 GState.NumAssertBytecodeCommands + GState.NumIncrementalCompilationCommands +
+                 GState.NumAssertFingerprintDeterminismCommands +
+                 GState.NumAssertOrRuntimeError) > 0;
+            if (!DidRunAnyAsserts)
             {
-                AlwaysLog("*** %zu nodes with invalid GetResultType(). ***", GState.NumAstNodesWithoutType);
-            }
-
-            FVerseRuntimeErrorDelegates::OnVerseRuntimeError.Remove(VerseRuntimeErrorDelegateHandle);
-
-            if (VerseProfileEventDelegateHandle.IsValid())
-            {
-                FVerseProfilingDelegates::OnEndProfilingEvent.Remove(VerseProfileEventDelegateHandle);
-                VerseProfileEventDelegateHandle.Reset();
-            }
-
-            verse::ProfUtils::Unregister();
-
-            VerboseLog("Processed commands:\n"
-                       "  %zu assert\n"
-                       "  %zu assert_valid\n"
-                       "  %zu assert_valid_syntax\n"
-                       "  %zu assert_runtime_error\n"
-                       "  %zu assert_syntax_error\n"
-                       "  %zu assert_semantic_error\n"
-                       "  %zu assert_ir_error\n"
-                       "  %zu assert_link_error\n"
-                       "  %zu assert_link_valid\n"
-                       "  %zu assert_roundtrip\n"
-                       "  %zu assert_digest_generated\n"
-                       "  %zu assert_used_assets\n"
-                       "  %zu assert_persistence_snapshot\n"
-                       "  %zu assert_bytecode\n"
-                       "  %zu incremental_compilation\n"
-                       "  %zu assert_fingerprint_determinism\n"
-                       "  %zu assert_success_or_runtime_error\n"
-                       "  %zu packages had their digests amalgamated\n"
-                       "  from %d files in %.2fs.",
-                       GState.NumAssertCommands,
-                       GState.NumAssertValidCommands,
-                       GState.NumAssertValidSyntaxCommands,
-                       GState.NumAssertRuntimeErrorCommands,
-                       GState.NumAssertSyntaxErrorCommands,
-                       GState.NumAssertSemanticErrorCommands,
-                       GState.NumAssertIrErrorCommands,
-                       GState.NumAssertLinkErrorCommands,
-                       GState.NumAssertLinkValidCommands,
-                       GState.NumAssertRoundtripCommands,
-                       GState.NumAssertDigestGeneratedCommands,
-                       GState.NumAssertUsedAssetsCommands,
-                       GState.NumAssertPersistenceSnapshotCommands,
-                       GState.NumAssertBytecodeCommands,
-                       GState.NumIncrementalCompilationCommands,
-                       GState.NumAssertFingerprintDeterminismCommands,
-                       GState.NumAssertOrRuntimeError,
-                       GState.NumAmalgamated,
-                       SourceFilePaths.Num(),
-                       Timer.GetTime());
-            if (!GState.bVerbose && GState.NumErrors == 0)
-            {
-                const bool DidRunAnyAsserts =
-                    (GState.NumAssertCommands + GState.NumAssertValidCommands + GState.NumAssertValidSyntaxCommands +
-                     GState.NumAssertRuntimeErrorCommands + GState.NumAssertSyntaxErrorCommands +
-                     GState.NumAssertSemanticErrorCommands + GState.NumAssertIrErrorCommands +
-                     GState.NumAssertLinkErrorCommands + GState.NumAssertLinkValidCommands +
-                     GState.NumAssertRoundtripCommands + GState.NumAssertDigestGeneratedCommands +
-                     GState.NumAssertUsedAssetsCommands + GState.NumAssertPersistenceSnapshotCommands +
-                     GState.NumAssertBytecodeCommands + GState.NumIncrementalCompilationCommands +
-                     GState.NumAssertFingerprintDeterminismCommands +
-                     GState.NumAssertOrRuntimeError) > 0;
-                if (!DidRunAnyAsserts)
-                {
-                    AlwaysLog("*** Warning: test had zero asserts in it ***");
-                }
-            }
-            if (bDebugFunctionReport)
-            {
-                AlwaysLog("%s",
-                          FULangConversionUtils::FStringToULangStr(
-                              FVerseFunctionReport::GetRuntime().GetReadableFunctionReport())
-                              .AsCString());
+                AlwaysLog("*** Warning: test had zero asserts in it ***");
             }
         }
+        if (bDebugFunctionReport)
+        {
+            AlwaysLog("%s",
+                      FULangConversionUtils::FStringToULangStr(
+                          FVerseFunctionReport::GetRuntime().GetReadableFunctionReport())
+                          .AsCString());
+        }
+    }
 #if !WITH_VERSE_BPVM
-        if (Verse::FSamplingProfiler* SamplingProfiler = Verse::GetSamplingProfiler())
-        {
-            SamplingProfiler->Stop();
-        }
-        if (GState.bSampleTraceToFile)
-        {
-            FEventRef TraceClosedEvent(EEventMode::ManualReset);
-            FTraceAuxiliary::OnClosed.AddLambda([&TraceClosedEvent]() { TraceClosedEvent->Trigger(); });
-            FTraceAuxiliary::Stop();
-            TraceClosedEvent->Wait();
-            AlwaysLog("Wrote sampling profiler trace to %s", StringCast<char>(*GState.SampleTraceFile).Get());
-            if (bTestSamplingProfiler)
-            {
-                GState.NumErrors += FSamplingProfilerTestRunner::VerifySamplingProfilerTrace(GState.SampleTraceFile);
-            }
-        }
-#endif
-    }
-
-    // Shut the engine down gracefully.
-    RequestEngineExit(TEXT("VerseTestScriptCmd completed."));
-    Loop.Exit();
-
-    GState.NumErrors += FDebug::GetNumEnsureFailures();
-
-    const int ExitCode = GState.NumErrors != 0;
-    if (FParse::Param(FCommandLine::Get(), TEXT("PrintExitCode")))
+    if (Verse::FSamplingProfiler* SamplingProfiler = Verse::GetSamplingProfiler())
     {
-        // For launchers that don't report the program's exit code.
-        fflush(stderr);
-        printf("\nVerseTestScriptCmd exited with code %d\n", ExitCode);
-        fflush(stdout);
+        SamplingProfiler->Stop();
     }
-    return ExitCode;
+    if (GState.bSampleTraceToFile)
+    {
+        FEventRef TraceClosedEvent(EEventMode::ManualReset);
+        const FDelegateHandle TraceClosedHandle =
+            FTraceAuxiliary::OnClosed.AddLambda([&TraceClosedEvent]() { TraceClosedEvent->Trigger(); });
+        FTraceAuxiliary::Stop();
+        TraceClosedEvent->Wait();
+        FTraceAuxiliary::OnClosed.Remove(TraceClosedHandle);
+        AlwaysLog("Wrote sampling profiler trace to %s", StringCast<char>(*GState.SampleTraceFile).Get());
+        if (bTestSamplingProfiler)
+        {
+            GState.NumErrors += FSamplingProfilerTestRunner::VerifySamplingProfilerTrace(GState.SampleTraceFile);
+        }
+    }
+#endif
+
+    FVerseRuntimeErrorDelegates::OnVerseRuntimeError.Remove(VerseRuntimeErrorDelegateHandle);
+    if (VerseProfileEventDelegateHandle.IsValid())
+    {
+        FVerseProfilingDelegates::OnEndProfilingEvent.Remove(VerseProfileEventDelegateHandle);
+    }
+    verse::ProfUtils::Unregister();
+    if (GState.bIncludeFramework)
+    {
+        IVersePrintModule::Get().UnregisterPrintHandler(&GTestPrintHandler);
+    }
+    FBlueprintCoreDelegates::OnScriptException.Remove(ScriptExceptionHandle);
+    VerseLegacy::CommandLine::Reset();
 }
 
+#if IS_MONOLITHIC
 namespace verse::Verse {
 VERSE_API TIfNoRuntimeError<bool> CanCallerAccessEpicInternal(verse::FExecutionContext Context);
 }
+#endif
 
 namespace verse {
 namespace VerseTestScriptCmd {
@@ -10309,7 +10491,13 @@ bool TestCanCallerAccessEpicInternalFromNative()
 {
     // Invoke through the <native_callable> stub so the call dispatches through the VM (pushing the shim
     // frame), matching the stack shape of a Verse caller.
+#if IS_MONOLITHIC
     return verse::Verse::CanCallerAccessEpicInternal(verse::FExecutionContext::GetActiveContext()).GetValue();
+#else
+    RAISE_VERSE_RUNTIME_ERROR_FORMAT(::Verse::ERuntimeDiagnostic::ErrRuntime_NativeInternal,
+        TEXT("`TestCanCallerAccessEpicInternalFromNative` needs the Verse module linked into this binary."));
+    return false;
+#endif
 }
 
 FVerseResult NextTick(TVerseCall<void> Call)
@@ -10426,4 +10614,19 @@ int64 TestConvergesConstructorFunction(int64 X) { return X; }
 
 } // namespace VerseTestScriptCmd
 } // namespace verse
+
+namespace UE::VerseTestScript
+{
+AUTORTFM_DISABLE size_t Run(int32 ArgC, TCHAR* ArgV[], const FOptions& Options)
+{
+    TGuardValue<const FOptions*> OptionsGuard(GOptions, &Options);
+    RunVerseTestScriptCmd(ArgC, ArgV);
+    const size_t NumErrors = GState.NumErrors;
+    GState.~SState();
+    new (&GState) SState();
+    return NumErrors;
+}
+} // namespace UE::VerseTestScript
+
+IMPLEMENT_MODULE(FDefaultModuleImpl, VerseTestScriptCore)
 #endif // VERSE_TEST_SCRIPT_RUNTIME

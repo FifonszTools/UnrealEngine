@@ -97,7 +97,7 @@ ZmaUse<public> := module:
         ZmaUsePrivateData:?zma_private_data = false
         ZmaUseMethod(X:zma_internal_method, Y:zma_private_data):?zma_private_method = false
 
-        # The attribute of a member is looked up from the scope the class is in, where the inherited member of its name is not found
+        # A specifier that names a scoped level sets the level only where the class's scope has that one definition of the name. The class inherits a member of this name, so the member is internal. The name itself is looked up from the scope the class is in.
         ZmaAttributed<zma_level>:int = 0
 
     # Public members of a class that is not accessible, inherited through one that is

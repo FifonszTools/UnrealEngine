@@ -37,8 +37,7 @@ TOptional<uint64_t> GetIntegerDefinitionValue(const CExprNumber& NumberExpr)
     // Source-text fallback for the IntValue==0 case. Shares the Verse-literal parsing rules
     // with SemanticAnalyzer's AnalyzeNumberLiteral so the value here matches what the analyzer
     // would produce for the same literal. See ParseIntegerLiteralSourceText for details.
-    const CUTF8String& String = VstNode->As<VerseLegacy::Verse::Vst::IntLiteral>().GetSourceText();
-    const SParsedIntegerLiteral Parsed = ParseIntegerLiteralSourceText(String.AsCString(), /*bUseLegacyOctal=*/false);
+    const SParsedIntegerLiteral Parsed = ParseIntegerLiteralSourceText(VstNode->As<VerseLegacy::Verse::Vst::IntLiteral>().GetSourceText(), /*bUseLegacyOctal=*/false);
     if (Parsed.bOverflowed)
     {
         return {};

@@ -75,30 +75,26 @@ CClass::CClass(
     CClass* Generalized,
     TArray<STypeVariableSubstitution>&& TypeVariableSubstitutions)
     : CDefinition(CDefinition::EKind::Class, EnclosingScope, Name)
-    , CNominalType(StaticTypeKind, EnclosingScope.GetProgram())
+    , TParametricNominalType(StaticTypeKind, EnclosingScope.GetProgram(), Generalized ? Generalized : this, Move(TypeVariableSubstitutions))
     , CLogicalScope(CScope::EKind::Class, &EnclosingScope, EnclosingScope.GetProgram())
     , _ClassKind(ClassKind)
     , _Superclass(Superclass)
     , _SuperInterfaces(Move(SuperInterfaces))
     , _ConstructorEffects(ConstructorEffects)
-    , _Generalized(Generalized ? Generalized : this)
-    , _TypeVariableSubstitutions(Move(TypeVariableSubstitutions))
-    , _OwnedNegative(TUPtr<CClass>::New(this))
-    , _Negative(_OwnedNegative.Get())
 {
     ULANG_ASSERTF(!_Superclass || IsClass(), "Only classes may have a superclass");
+    _OwnedNegative = TUPtr<CClass>::New(this);
+    _Negative = _OwnedNegative.Get();
 }
 
 CClass::CClass(CClass* PositiveClass)
     : CDefinition(CDefinition::EKind::Class, PositiveClass->_EnclosingScope, PositiveClass->GetName())
-    , CNominalType(StaticTypeKind, PositiveClass->GetProgram())
+    , TParametricNominalType(StaticTypeKind, PositiveClass->GetProgram(), PositiveClass)
     , CLogicalScope(CScope::EKind::Class, PositiveClass->GetParentScope(), PositiveClass->GetProgram())
     , _ClassKind(PositiveClass->_ClassKind)
     , _Superclass(PositiveClass->_Superclass ? PositiveClass->_Superclass->_Negative : nullptr)
     , _SuperInterfaces(GetNegativeInterfaces(PositiveClass->_SuperInterfaces))
     , _ConstructorEffects(PositiveClass->_ConstructorEffects)
-    , _Generalized(PositiveClass->_Generalized)
-    , _Negative(PositiveClass)
 {
 }
 
@@ -742,6 +738,13 @@ bool CClass::CanBePredictsVarDataType(const CDataDefinition& DataDefinition) con
         return true;
     }
 
+    // A struct that contains itself is rejected with ErrSemantic_StructContainsItself. Stop here, rather than recursing forever.
+    if (_bPredictsVarDataTypeInProgress)
+    {
+        return true;
+    }
+    TGuardValue<bool> InProgressGuard(_bPredictsVarDataTypeInProgress, true);
+
     // Only the <predicts> members of a struct are replicated, so only their types matter.
     for (const CDataDefinition* DataMember : GetDefinitionsOfKind<CDataDefinition>())
     {
@@ -787,6 +790,13 @@ EComparability CClass::GetComparability(CVisitSet& VisitSet) const
         case EImportAsMode::NA:
             break;
         }
+
+        // A struct that contains itself is rejected with ErrSemantic_StructContainsItself. Stop here, rather than recursing forever.
+        if (_bComparabilityInProgress)
+        {
+            return EComparability::ComparableAndHashable;
+        }
+        TGuardValue<bool> InProgressGuard(_bComparabilityInProgress, true);
 
         // Otherwise, if a struct has only comparable fields, it is considered to be comparable.
         bool bAllDataMembersAreHashable = true;

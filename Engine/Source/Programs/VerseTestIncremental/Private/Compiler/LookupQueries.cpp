@@ -55,7 +55,9 @@ static constexpr uint32 GResolveIdentifierQueryVersion = 6;
 // 6 - `super` and `Self` are not looked up: `super` is the super class of the class around a function, `Self` no definition
 // 7 - a lookup from inside a class made for a user package finds the members of a class of another package that `@available`
 //     does not gate out; a member of a class and an enumerator are in their type, which is a definition around them
-static constexpr uint32 GIdentifierLookupVersion = 7;
+// 8 - of two or more definitions a name on the right of a dot has, those that are not accessible from the scope are dropped
+//     if one is accessible, unless the caller names a function that looks its names up another way
+static constexpr uint32 GIdentifierLookupVersion = 8;
 
 // The qualifiers and names the legacy compiler takes before any lookup
 struct FBuiltInQualifiers
@@ -89,6 +91,9 @@ void AddIdentifierLookup(FQueryRegistration& Registration)
 		.AddData(MakeBuiltInQualifiers());
 	AddTypeDeclarationWords(Registration);
 	AddModulePathResolution(Registration);
+
+	// For the filter of a name on the right of a dot
+	AddAccessibility(Registration);
 }
 
 static void RegisterLookupQueries(IQuerySession& Session)
@@ -1086,14 +1091,42 @@ static FIdentifierLookup LookupMember(IQueryContext& Context, const TQueryHandle
 		return Lookup;
 	}
 
-	// As CModule::FindInstanceMember (Prog.cpp:52-59), for the scope's package (_Context._Package, LSA:14471-14475), and
-	// CEnumeration::FindTypeMember, which takes no package. More than one is not filtered by the package, and not by
-	// IsAccessibleFrom (LSA:14440-14447, 14534-14537).
-	// TODO: of a name that is called, the extension methods of the name too (LSA:14519-14524): extension methods
+	// As CModule::FindInstanceMember (Prog.cpp:52-59), for the scope's package (_Context._Package), and
+	// CEnumeration::FindTypeMember, which takes no package. More than one is not filtered by the package.
+	// TODO: of a name that is called, the extension methods of the name too: extension methods
 	const uLang::CUTF8String Name(Identifier._Symbol.GetText());
-	const TArray<TQueryHandle<FDefinition>> Definitions = !Enumeration.Identity.IsZero()
+	TArray<TQueryHandle<FDefinition>> Definitions = !Enumeration.Identity.IsZero()
 		? FindEnumerationDefinitions(Context, Qualifier.IsUnspecified() ? TQueryHandle<FDesugaredProject>() : GetProject(Scope), Enumeration, Name, Qualifier, TQueryHandle<FDesugaredPackage>())
 		: FindModuleDefinitions(Context, Module, Name, Qualifier, Scope.Get()->Package);
+
+	// As the filter of the context branch of AnalyzeIdentifier (LSA:14602-14617): of two or more, those that are not accessible
+	// are dropped, unless none is. The legacy compiler has it once the level of every definition is set
+	// (Deferred_ValidateAttributes); here it reads the level that is written, wherever the name is. A specifier and the operand
+	// of a `using` look their names up their own way, and are left with more than one.
+	// TODO: Identifier._bAllowUnrestrictedAccess, which keeps every definition: the names the compiler generates
+	if (Definitions.Num() > 1 && LookupNameFunction == &LookupName)
+	{
+		const TQueryHandle<FDesugaredProject> Project = GetProject(Scope);
+		TArray<TQueryHandle<FDefinition>> AccessibleDefinitions;
+		for (const TQueryHandle<FDefinition>& Definition : Definitions)
+		{
+			const EAccessible Accessible = IsAccessibleFrom(Context, Project, Definition, Scope);
+			if (Accessible == EAccessible::NotHandled)
+			{
+				Lookup.Kind = EIdentifierLookupKind::Access;
+				return Lookup;
+			}
+			if (Accessible == EAccessible::Yes)
+			{
+				AccessibleDefinitions.Add(Definition);
+			}
+		}
+		if (AccessibleDefinitions.Num() > 0)
+		{
+			Definitions = MoveTemp(AccessibleDefinitions);
+		}
+	}
+
 	if (Definitions.Num() == 1)
 	{
 		Lookup.Resolved.Kind = EResolvedKind::Definition;

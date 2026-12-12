@@ -25,6 +25,7 @@
 #include "Compiler/Legacy/SourceProject/VerseScope.h"
 #include "Compiler/Legacy/SourceProject/VerseVersion.h"
 #include "Compiler/Legacy/Syntax/VstNode.h"
+#include "Compiler/Legacy/Syntax/VstPrint.h"
 #include "Compiler/Legacy/Syntax/vsyntax_types.h"
 
 #include <cstdlib>

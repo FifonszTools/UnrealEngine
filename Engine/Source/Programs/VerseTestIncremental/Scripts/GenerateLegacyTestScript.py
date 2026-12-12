@@ -1,7 +1,7 @@
 # Copyright Epic Games, Inc. All Rights Reserved.
 # Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-"""Writes Private/TestScript/LegacyVerseTestScriptCmd.cpp from the mainline VerseTestScriptCmd.cpp.
+"""Writes Private/TestScript/LegacyVerseTestScriptCmd.cpp from the mainline VerseTestScriptCore.cpp.
 
     python GenerateLegacyTestScript.py
 
@@ -17,7 +17,7 @@ import os
 import sys
 
 HOST_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SOURCE_PATH = os.path.join(os.path.dirname(HOST_DIR), 'VerseTestScriptCmd', 'Private', 'VerseTestScriptCmd.cpp')
+SOURCE_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HOST_DIR))), 'Plugins', 'Tests', 'VerseTestScript', 'Source', 'VerseTestScriptCore', 'Private', 'VerseTestScriptCore.cpp')
 OUTPUT_PATH = os.path.join(HOST_DIR, 'Private', 'TestScript', 'LegacyVerseTestScriptCmd.cpp')
 RUNTIME = 'VERSE_TEST_SCRIPT_RUNTIME'
 
@@ -73,27 +73,27 @@ def block_end(index):
 
 
 # --- Includes of the engine and the runtime
-switch_off(find('#include "AutoRTFM/AutoRTFMTestingUE.h"'), find('#include "test_vni.h"'))
-switch_off(find('#include "CoroUtils.h"'), find('#include "IVersePrintModule.h"'))
+index = find('#include "VerseTestScriptCore.h"')
+switch_off(index, index)
+# The printer of the Vst is the one include of the compiler among those of the engine.
+vst_print = find('#include "uLang/Syntax/VstPrint.h"')
+switch_off(find('#include "AutoRTFM/AutoRTFMTestingUE.h"'), vst_print - 1)
+switch_off(vst_print + 1, find('#include "test_vni.h"'))
+switch_off(find('#include "Assets.h"'), find('#include "IVersePrintModule.h"'))
 third_party = find('ULANG_THIRD_PARTY_INCLUDES_START')
 for include in ['Tests/CaptureWarningContext.h', 'Tests/EnsureScope.h', 'UObject/Script.h', 'UObject/Stack.h', 'rapidjson/document.h']:
     index = find('#include "%s"' % include, third_party)
     switch_off(index, index)
-index = find('#include "MainLoopSteps.inl"')
-switch_off(index, index)
 
-# The stand-ins for the engine names the remaining code uses go where the program module was declared.
-index = find('IMPLEMENT_PROGRAM_MODULE')
-switch_off(index, index, ['#include "TestScript/LegacyTestScriptStandIns.inl"'])
-
-# --- The anonymous namespace goes inside VerseLegacy, so that the names of the compiler copy resolve
+# --- The anonymous namespace goes inside VerseLegacy, so that the names of the compiler copy resolve.
+# The stand-ins for the engine names the remaining code uses go before it.
 index = find('namespace {', exact=True)
-L[index] = 'namespace VerseLegacy {\nnamespace {'
+L[index] = '#if !' + RUNTIME + '\n#include "TestScript/LegacyTestScriptStandIns.inl"\n#endif // !' + RUNTIME + '\n\nnamespace VerseLegacy {\nnamespace {'
 index = find('} // namespace', index, exact=True)
 L[index] = '} // namespace\n} // namespace VerseLegacy'
 
 # Runtime diagnostics and the limiters an assert can name; the stand-ins file has what replaces them.
-switch_off(find('struct SRuntimeErrorInfo'), find('struct SState') - 2)
+switch_off(find('struct SRuntimeErrorInfo'), find('struct AUTORTFM_DISABLE SState') - 2)
 
 index = find('    size_t NumAmalgamated{0};')
 insert_after(index, ['#if !' + RUNTIME,
@@ -105,8 +105,6 @@ for text in ['    ::TOptional<SRuntimeErrorInfo> LastRuntimeError;',
              '    FTickQueue TickQueue = {};']:
     index = find(text, exact=True)
     switch_off(index, index)
-index = find('constexpr const char* FrameworkModules[]')
-switch_off(index, index)
 switch_off(find('struct FTestPrintHandler'), find('static FTestPrintHandler GTestPrintHandler;'))
 first = find('FSolIdeConfig GetDefaultIdeConfig')
 switch_off(first, block_end(first))
@@ -221,9 +219,10 @@ for directory in COPIED_INCLUDE_DIRS:
 text = text.replace('uLang::', 'VerseLegacy::').replace('namespace uLang', 'namespace VerseLegacy')
 
 copyright_line = '// Copyright Epic Games, Inc. All Rights Reserved.\n'
-expect(text.startswith(copyright_line), 'the file starts with the copyright line')
+expect(text.startswith(copyright_line + '// Use of this file is governed by '), 'the file starts with the two copyright lines')
+copyright_line = text[:text.index('\n', len(copyright_line)) + 1]
 text = (copyright_line + '\n'
-        '// VerseTestScriptCmd.cpp on the Legacy compiler copy, driven by this host. Written by Scripts/GenerateLegacyTestScript.py:\n'
+        '// VerseTestScriptCore.cpp on the Legacy compiler copy, driven by this host. Written by Scripts/GenerateLegacyTestScript.py:\n'
         '// change that script or the two .inl files next to this file, not this file.\n'
         '// 0 while the host has no code generation or Verse runtime: the parts that need them are switched off.\n'
         '#define ' + RUNTIME + ' 0\n\n'

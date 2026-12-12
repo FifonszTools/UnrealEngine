@@ -40,7 +40,9 @@
 //      scope the class is in; not handled of a member whose name a super type has too
 // 16 - the upload versions the level reads are data of the query
 // 17 - a specifier that is the name of a built-in access class, and `available{..}`, means that class and is not looked up
-static constexpr uint32 GDefinitionAccessLevelQueryVersion = 17;
+// 18 - of data the level is of the attributes SeparateAccessAttributes takes, as of any other kind: a name is one where the
+//      scope the data is in has that one definition of it, a scoped level
+static constexpr uint32 GDefinitionAccessLevelQueryVersion = 18;
 
 // 1 - initial version
 // 2 - names are looked up from the scope the definition is written in
@@ -547,12 +549,26 @@ static bool IsAccessSpecifierName(const FBuiltInTable& Table, const VerseInc::CE
 	return FindAccessSpecifierClass(Table, Expression) != nullptr;
 }
 
-// As SeparateAccessAttributes of the legacy compiler (LSA:8202-8264): adds the access attributes among those of Attributed.
+static FIdentifierLookup LookupDataSpecifierName(IQueryContext& Context, const TQueryHandle<FScope>& Scope, const uLang::CUTF8String& Name, const FQualifier& Qualifier);
+
+// As SeparateAccessAttributes of the legacy compiler (LSA:8307-8369): adds the access attributes among those of Attributed.
 // Scope is the scope the definition is in. With bNoLookup a name that is not one of the built-in access classes is not
-// handled: whether it is an access attribute takes a lookup.
-static void SeparateAccessAttributes(IQueryContext& Context, const TQueryHandle<FScope>& Scope, const VerseInc::CExpressionBase& Attributed, bool bNoLookup, FAccessAttributes& OutAttributes)
+// handled: whether it is an access attribute takes a lookup. bData: of data, which the legacy compiler separates once every
+// definition and `using` is made (Deferred_DataAccessSpecifiers).
+static void SeparateAccessAttributes(IQueryContext& Context, const TQueryHandle<FScope>& Scope, const VerseInc::CExpressionBase& Attributed, bool bNoLookup, bool bData, FAccessAttributes& OutAttributes)
 {
 	const FBuiltInTable& Table = *Context.Execute(BuiltInTableQuery).Get();
+
+	// Whether Attribute is an access attribute is not known. Of data its name is looked up the same way if it is or not.
+	const auto SetNotHandled = [&OutAttributes, bData](const VerseInc::SAttribute& Attribute)
+	{
+		OutAttributes.bNotHandled = true;
+		if (bData)
+		{
+			OutAttributes.OtherAttributes.Add(&Attribute);
+		}
+	};
+
 	for (const VerseInc::SAttribute& Attribute : Attributed._Attributes)
 	{
 		bool bIsAccessSpecifierType = IsAccessSpecifierName(Table, *Attribute._Expression);
@@ -561,25 +577,37 @@ static void SeparateAccessAttributes(IQueryContext& Context, const TQueryHandle<
 			const VerseInc::CExprIdentifierUnresolved& Identifier = static_cast<const VerseInc::CExprIdentifierUnresolved&>(*Attribute._Expression);
 			if (bNoLookup)
 			{
-				OutAttributes.bNotHandled = true;
+				SetNotHandled(Attribute);
 				continue;
 			}
-			if (Identifier.Context())
+			if (Identifier.Context() && !bData)
 			{
-				// TODO: a dotted name. The legacy compiler takes it by its name alone, looked up from the scope (LSA:8237), and then
-				// analyzes the whole of it as a member of what is on its left.
-				OutAttributes.bNotHandled = true;
+				// TODO: a dotted name. The legacy compiler takes it by its name alone, looked up from the scope (LSA:8342), and then
+				// analyzes the whole of it as a member of what is on its left. Of data that is what is done below.
+				SetNotHandled(Attribute);
 				continue;
 			}
 
 			FQualifier Qualifier;
-			if (Identifier.Qualifier())
+			if (Identifier.Qualifier() && bData)
+			{
+				// As any qualifier (AnalyzeQualifier, LSA:8339). None where it is an error: the name is then looked up with no
+				// qualifier.
+				const FAnalyzedQualifier Analyzed = AnalyzeQualifier(Context, Scope, *Identifier.Qualifier(), &LookupDataSpecifierName);
+				if (Analyzed.Kind != EIdentifierLookupKind::Scope)
+				{
+					SetNotHandled(Attribute);
+					continue;
+				}
+				Qualifier = Analyzed.Qualifier;
+			}
+			else if (Identifier.Qualifier())
 			{
 				if (Identifier.Qualifier()->GetNodeType() != VerseInc::EAstNodeType::Literal_Path)
 				{
 					// TODO: a qualifier that is a name, which the legacy compiler analyzes when it first comes to the definition
 					// (AnalyzeQualifier, LSA:8232-8235): with the `using`s and the definitions made earlier in its order of work
-					OutAttributes.bNotHandled = true;
+					SetNotHandled(Attribute);
 					continue;
 				}
 
@@ -588,7 +616,7 @@ static void SeparateAccessAttributes(IQueryContext& Context, const TQueryHandle<
 				const FAnalyzedQualifier Analyzed = AnalyzeQualifier(Context, Scope, *Identifier.Qualifier(), &LookupNameWithNoAccessFilter);
 				if (Analyzed.Kind != EIdentifierLookupKind::Scope)
 				{
-					OutAttributes.bNotHandled = true;
+					SetNotHandled(Attribute);
 					continue;
 				}
 				Qualifier = Analyzed.Qualifier;
@@ -597,21 +625,31 @@ static void SeparateAccessAttributes(IQueryContext& Context, const TQueryHandle<
 			const uLang::CUTF8String Name(Identifier._Symbol.GetText());
 			if (GetResolveDefinitionKind(Context, Scope, Name, Qualifier) != EIdentifierLookupKind::Scope)
 			{
-				OutAttributes.bNotHandled = true;
+				SetNotHandled(Attribute);
 				continue;
 			}
 
-			// As CScope::ResolveDefinition for the scope's package (_Context._Package), with no filter by package (LSA:8237)
+			// As CScope::ResolveDefinition for the scope's package (_Context._Package), with no filter by package or access (LSA:8342)
 			const FResolvedDefinitions& Definitions = *Context.Execute(ResolveDefinitionQuery, Scope, Name, Qualifier, Scope.Get()->Package).Get();
-			if (Definitions.Definitions.ContainsByPredicate([&Context](const TQueryHandle<FDefinition>& Candidate) { return IsScopedLevelDefinition(Context, *Candidate.Get()); }))
+			if (bData)
+			{
+				// The one definition of the name, a scoped level or one of the listed classes (LSA:8347-8358). With none or more
+				// than one, as where a class the data is in inherits a member of the name, it is no access attribute.
+				if (Definitions.Definitions.Num() == 1)
+				{
+					const FDefinition& Resolved = *Definitions.Definitions[0].Get();
+					bIsAccessSpecifierType = IsScopedLevelDefinition(Context, Resolved) || (IsBuiltIn(Resolved) && IsAccessSpecifierClass(Table, Resolved.BuiltIn));
+				}
+			}
+			else if (Definitions.Definitions.ContainsByPredicate([&Context](const TQueryHandle<FDefinition>& Candidate) { return IsScopedLevelDefinition(Context, *Candidate.Get()); }))
 			{
 				// TODO: a scoped level of the source (LSA:8237-8252). The legacy compiler takes the name only if its lookup, made
 				// when it first comes to the definition, gives that one definition: with no `using`, and with the definitions
 				// made earlier in its order of work.
-				OutAttributes.bNotHandled = true;
+				SetNotHandled(Attribute);
 				continue;
 			}
-			if (Definitions.Definitions.Num() == 1)
+			else if (Definitions.Definitions.Num() == 1)
 			{
 				// One of the listed classes
 				const FDefinition& Resolved = *Definitions.Definitions[0].Get();
@@ -623,14 +661,18 @@ static void SeparateAccessAttributes(IQueryContext& Context, const TQueryHandle<
 		{
 			OutAttributes.Attributes.Add(&Attribute);
 		}
+		else if (bData)
+		{
+			OutAttributes.OtherAttributes.Add(&Attribute);
+		}
 	}
 }
 
 // How a name of a specifier of a data definition is looked up. The legacy compiler analyzes these after the level of every
-// definition of another kind is set (Deferred_Attributes), so the lookup is that of any use: LookupName. Its access filter asks
+// definition of another kind is set (Deferred_DataAccessSpecifiers), so the lookup is that of any use: LookupName. Its access filter asks
 // for the level of each of two or more definitions, and the level of a data definition among them is what such a lookup is part
 // of: the lookup is then not handled, and no level is asked for.
-static FIdentifierLookup LookupDataSpecifierName(IQueryContext& Context, const TQueryHandle<FScope>& Scope, const uLang::CUTF8String& Name, const FQualifier& Qualifier)
+FIdentifierLookup LookupDataSpecifierName(IQueryContext& Context, const TQueryHandle<FScope>& Scope, const uLang::CUTF8String& Name, const FQualifier& Qualifier)
 {
 	FIdentifierLookup Lookup;
 	Lookup.Kind = GetNameLookupKind(Context, Scope, Name, Qualifier);
@@ -650,7 +692,7 @@ static FIdentifierLookup LookupDataSpecifierName(IQueryContext& Context, const T
 			if (IsSourceMember(*Definition.Get()) && GetDefinitionKind(Context, *Definition.Get(), Kind) && Kind == EDefinitionKind::Data)
 			{
 				// TODO: the level the legacy compiler has of that data definition when it analyzes this one: the default of its
-				// scope until its own Deferred_Attributes task has run, in the order of its work
+				// scope until its own Deferred_DataAccessSpecifiers task has run, in the order of its work
 				Lookup.Kind = EIdentifierLookupKind::Access;
 				return Lookup;
 			}
@@ -736,16 +778,12 @@ FAccessAttributes GetAccessAttributes(IQueryContext& Context, const TQueryHandle
 	switch (Kind)
 	{
 	case EDefinitionKind::Data:
-		// Every attribute of the name, then of the definition, with no separation (AnalyzeNameAndDefAttributes, LSA:21834-21840)
+		// As the Deferred_DataAccessSpecifiers task of AnalyzeDataDefinition (LSA:22044-22059): the access attributes of the
+		// name, then of the definition. Any other attribute sets no level.
 		// TODO: the attributes of `var` say who can write it (CDataDefinition::SetVarAccessLevel)
 		Result.LookupNameFunction = &LookupDataSpecifierName;
-		for (const VerseInc::CExpressionBase* Attributed : {static_cast<const VerseInc::CExpressionBase*>(Name), Node})
-		{
-			for (const VerseInc::SAttribute& Attribute : Attributed->_Attributes)
-			{
-				Result.Attributes.Add(&Attribute);
-			}
-		}
+		SeparateAccessAttributes(Context, Declaration.Scope, *Name, bNoLookup, true, Result);
+		SeparateAccessAttributes(Context, Declaration.Scope, *Node, bNoLookup, true, Result);
 		break;
 
 	case EDefinitionKind::Module:
@@ -765,18 +803,18 @@ FAccessAttributes GetAccessAttributes(IQueryContext& Context, const TQueryHandle
 		{
 			return Result;
 		}
-		SeparateAccessAttributes(Context, Declaration.Scope, *Name, bNoLookup, Result);
-		SeparateAccessAttributes(Context, Declaration.Scope, *Node, bNoLookup, Result);
+		SeparateAccessAttributes(Context, Declaration.Scope, *Name, bNoLookup, false, Result);
+		SeparateAccessAttributes(Context, Declaration.Scope, *Node, bNoLookup, false, Result);
 		break;
 	}
 
 	case EDefinitionKind::Class:
 		// A class, struct or interface (LSA:5490-5521), or a scoped level, which has those of its name alone (LSA:8275-8292)
 		// TODO: the effect attributes of `class<..>` say who can construct it (_ConstructorAccessLevel)
-		SeparateAccessAttributes(Context, Declaration.Scope, *Name, bNoLookup, Result);
+		SeparateAccessAttributes(Context, Declaration.Scope, *Name, bNoLookup, false, Result);
 		if (!IsScopedLevelDefinition(Context, Declaration))
 		{
-			SeparateAccessAttributes(Context, Declaration.Scope, *Node, bNoLookup, Result);
+			SeparateAccessAttributes(Context, Declaration.Scope, *Node, bNoLookup, false, Result);
 		}
 		break;
 
@@ -785,8 +823,8 @@ FAccessAttributes GetAccessAttributes(IQueryContext& Context, const TQueryHandle
 	case EDefinitionKind::TypeAlias:
 	case EDefinitionKind::ModuleAlias:
 		// LSA:10018-10038, 6952-6975, 22468-22486, 22603-22621
-		SeparateAccessAttributes(Context, Declaration.Scope, *Name, bNoLookup, Result);
-		SeparateAccessAttributes(Context, Declaration.Scope, *Node, bNoLookup, Result);
+		SeparateAccessAttributes(Context, Declaration.Scope, *Name, bNoLookup, false, Result);
+		SeparateAccessAttributes(Context, Declaration.Scope, *Node, bNoLookup, false, Result);
 		break;
 
 	default:

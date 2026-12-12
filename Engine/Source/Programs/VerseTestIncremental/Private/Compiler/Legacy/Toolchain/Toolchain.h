@@ -95,7 +95,7 @@ namespace VerseLegacy
 
     // HACK_VMSWITCH - remove this once VerseVM is fully brought up
     // Rewrites the snippet in place. Reads _TargetVM, _bUObjectLeniency and _bQualifyIdentifiers.
-    void HackVerseVMFilter(const VerseLegacy::Verse::Vst::TNodeRef<VerseLegacy::Verse::Vst::Snippet>& Vst, const SBuildContext& BuildContext);
+    void HackVerseVMFilter(VerseLegacy::Verse::Vst::TNodeRef<VerseLegacy::Verse::Vst::Snippet>& InOutSnippet, const SBuildContext& BuildContext);
 
     enum class ECompilerResult : uint32_t
     {
@@ -171,6 +171,13 @@ namespace VerseLegacy
                                      const SBuildContext& BuildContext,
                                      const uint32_t VerseVersion = VerseLegacy::Verse::Version::Default,
                                      const uint32_t UploadedAtFNVersion = VerseLegacy::VerseFN::UploadedAtFNVersion::Latest);
+
+        UE_API ECompilerResult ParseSnippet(Verse::Vst::TNodePtr<Verse::Vst::Snippet>& OutVst,
+                                     const CUTF8StringView& SnippetPath,
+                                     const CUTF8StringView& TextViewSnippet,
+                                     const SBuildContext& BuildContext,
+                                     const uint32_t VerseVersion = Verse::Version::Default,
+                                     const uint32_t UploadedAtFNVersion = VerseFN::UploadedAtFNVersion::Latest);
 
         /**
          * Run SemanticAnalyzeVst and AssembleProgram on an Vst.

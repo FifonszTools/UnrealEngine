@@ -68,8 +68,12 @@ struct SAttribute;
 // The attributes of a definition that DefinitionAccessLevelQuery reads
 struct FAccessAttributes
 {
-	// The name's, then the definition's. Data: every attribute. Any other kind: those SeparateAccessAttributes takes.
+	// The name's, then the definition's: those SeparateAccessAttributes takes
 	TArray<const VerseInc::SAttribute*> Attributes;
+
+	// Data: its other attributes, those not known to be access attributes among them. Their names are looked up from the
+	// same scope the same way.
+	TArray<const VerseInc::SAttribute*> OtherAttributes;
 
 	// Where their names are looked up from, as AnalyzeAttributes: of a member of a class the scope the class is in
 	TQueryHandle<FScope> Scope;

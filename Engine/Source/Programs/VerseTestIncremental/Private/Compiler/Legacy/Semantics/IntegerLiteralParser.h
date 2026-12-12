@@ -5,6 +5,7 @@
 #include "Compiler/Legacy/VerseLegacyPrelude.h"
 
 #include "uLang/Common/Common.h"
+#include "uLang/Common/Text/UTF8StringView.h"
 #include <cstdint>
 
 namespace VerseLegacy
@@ -35,10 +36,10 @@ namespace VerseLegacy
 	/// during Deferred_ValidateAttributes, before the literal has been formally analyzed)
 	/// agree with the analyzer on what the source text means.
 	///
-	/// @param SourceText      null-terminated source string from Vst::IntLiteral::GetSourceText()
+	/// @param SourceText      source text from Vst::IntLiteral::GetSourceText() (a view; it need not be null-terminated)
 	/// @param bUseLegacyOctal pass true when the enclosing package's _EffectiveVerseVersion
 	///                        is below VerseLegacy::Verse::Version::NoOctalLiterals; false otherwise.
 	SParsedIntegerLiteral ParseIntegerLiteralSourceText(
-		const char* SourceText,
+		const CUTF8StringView& SourceText,
 		bool bUseLegacyOctal);
 }

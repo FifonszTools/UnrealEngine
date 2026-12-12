@@ -81,6 +81,18 @@ CExprClassDefinition* CFunction::GetBodyClassDefinitionIr() const
     return nullptr;
 }
 
+CExprUnionDefinition* CFunction::GetBodyUnionDefinitionIr() const
+{
+    if (CExpressionBase* BodyIr = GetBodyIr())
+    {
+        if (BodyIr->GetNodeType() == EAstNodeType::Definition_Union)
+        {
+            return static_cast<CExprUnionDefinition*>(BodyIr);
+        }
+    }
+    return nullptr;
+}
+
 TOptional<const CClass*> CFunction::GetMaybeClassScope() const
 {
     TOptional<const CClass*> MaybeClass;

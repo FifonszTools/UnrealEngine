@@ -6,9 +6,12 @@
 #include "Compiler/Legacy/VerseLegacyPrelude.h"
 
 #include "uLang/Common/Common.h"
+#include "uLang/Common/Containers/UniquePointer.h"
+#include "uLang/Common/Containers/UniquePointerSet.h"
 #include "Compiler/Legacy/Semantics/Attributable.h"
 #include "Compiler/Legacy/Semantics/Definition.h"
 #include "Compiler/Legacy/Semantics/MemberOrigin.h"
+#include "Compiler/Legacy/Semantics/ParametricNominalType.h"
 #include "Compiler/Legacy/Semantics/SemanticScope.h"
 #include "Compiler/Legacy/Semantics/SemanticTypes.h"
 #include "Compiler/Legacy/Semantics/SmallDefinitionArray.h"
@@ -49,6 +52,9 @@ public:
     UE_API CExprUnionVariant* GetAstNode() const;
     UE_API void SetIrNode(CExprUnionVariant* AstNode);
     UE_API CExprUnionVariant* GetIrNode(bool bForce = false) const;
+    UE_API virtual void InstantiateDefinition(CScope& InstPositiveScope, CScope& InstNegativeScope, const CNormalType& InstType, const TArray<STypeVariableSubstitution>& Substitutions) const override;
+    UE_API virtual void CreateNegativeDefinition(CScope& NegativeScope) const override;
+    void SetPrototypeDefinition(const CUnionVariant& PrototypeDefinition) { CDefinition::SetPrototypeDefinition(PrototypeDefinition); }
     UE_API virtual bool IsPersistenceCompatConstraint() const override;
     virtual bool IsEntitlementCompatConstraint() const override { return false; }
 };
@@ -56,7 +62,7 @@ public:
 /**
  * Discriminated union type.
  **/
-class CUnion : public CDefinition, public CLogicalScope, public CNominalType
+class CUnion : public CDefinition, public CLogicalScope, public TParametricNominalType<CUnion>
 {
 public:
     static const ETypeKind StaticTypeKind = ETypeKind::Union;
@@ -64,7 +70,10 @@ public:
 
     CAttributable _EffectAttributable;
 
-    UE_API CUnion(const CSymbol& Name, CScope& EnclosingScope);
+    // Construct a positive union. Automatically creates the negative-polarity counterpart.
+    UE_API CUnion(const CSymbol& Name, CScope& EnclosingScope, CUnion* Generalized = nullptr, TArray<STypeVariableSubstitution>&& TypeVariableSubstitutions = {});
+    // Construct a negative union from a positive union.
+    UE_API explicit CUnion(CUnion* PositiveUnion);
 
     UE_API CUnionVariant& CreateVariant(const CSymbol& VariantName, int32_t TagOrdinal);
     const TArray<TSRef<CUnionVariant>>& GetVariants() const { return _Variants; }
@@ -81,8 +90,14 @@ public:
     virtual bool IsPersistenceCompatConstraint() const override { return IsPersistable(); }
     virtual bool IsEntitlementCompatConstraint() const override { return false; }
 
+    // Attributes on the union macro, like "union<open>" (accessed via the generalized type).
+    const CAttributable& GetEffectAttributable() const { return _Generalized->_EffectAttributable; }
+    // Instantiate this type at the given polarity.
+    UE_API CUnion* Instantiate(ETypePolarity Polarity, const TArray<STypeVariableSubstitution>& Substitutions) const;
+
     // CScope / CLogicalScope.
     virtual CSymbol GetScopeName() const override { return GetName(); }
+    virtual CScope* GetNegativeScope() const override { return _Negative; }
     virtual const CTypeBase* ScopeAsType() const override { return this; }
     virtual const CDefinition* ScopeAsDefinition() const override { return this; }
     virtual const CLogicalScope* DefinitionAsLogicalScopeNullable() const override { return this; }
@@ -95,7 +110,7 @@ public:
     virtual bool IsPersistable() const override;
     virtual bool CanBeCustomAccessorDataType() const override { return true; }
     virtual bool CanBePredictsVarDataType(const CDataDefinition& DataDefinition) const override { return false; }
-    virtual const CDefinition* Definition() const override { return this; }
+    virtual const CDefinition* Definition() const override { return _Generalized; }
 
     bool IsOpen() const { return GetOpenness() == EUnionOpenness::Open; }
     bool IsClosed() const { return GetOpenness() == EUnionOpenness::Closed; }
@@ -109,11 +124,29 @@ public:
 
     UE_API EUnionOpenness GetOpenness() const;
 
+    // Unions this one is being compared with by `AreDomainsDistinct` further up the stack, to stop recursive unions.
+    mutable TArray<const CUnion*> _DistinctnessComparands;
+
 private:
     mutable bool bIsComparing = false;
     TArray<TSRef<CUnionVariant>> _Variants;
     TMap<CSymbol, CUnionVariant*> _VariantsByName;
 
+};
+
+class CInstantiatedUnion : public CInstantiatedType
+{
+public:
+    CInstantiatedUnion(CSemanticProgram& Program, const CUnion& Union, ETypePolarity Polarity, TArray<STypeVariableSubstitution> Arguments)
+        : CInstantiatedType(Program, Polarity, Move(Arguments))
+        , _Union(&Union)
+    {
+    }
+    virtual bool CanBeCustomAccessorDataType() const override { return true; }
+protected:
+    UE_API virtual const CNormalType& CreateNormalType() const override;
+private:
+    const CUnion* _Union;
 };
 
 }

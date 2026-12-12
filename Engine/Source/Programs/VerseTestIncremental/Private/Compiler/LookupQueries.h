@@ -277,10 +277,11 @@ FAnalyzedQualifier AnalyzeQualifier(IQueryContext& Context, const TQueryHandle<F
 // with them. As AnalyzeIdentifier of the legacy compiler: a qualifier is analyzed as a use in Scope and filters the lookup, and
 // a name with a context is looked up in what the context is alone: the members of a module, the enumerators of an
 // enumeration. Nothing is found where the qualifier or the context is an error. LookupNameFunction looks up each name of it
-// that has no context: the caller's, where its position has a rule of its own. A query that calls it registers with
-// AddIdentifierLookup.
+// that has no context: the caller's, where its position has a rule of its own. With LookupName, of two or more definitions
+// the context has of the name those that are not accessible from Scope are dropped, if one is accessible. A query that calls
+// it registers with AddIdentifierLookup.
 FIdentifierLookup LookupIdentifier(IQueryContext& Context, const TQueryHandle<FScope>& Scope, const VerseInc::CExprIdentifierUnresolved& Identifier, FLookupNameFunction LookupNameFunction = &LookupName);
 
-// Adds the version and the data of LookupIdentifier, and those of what it calls: AddTypeDeclarationWords and
-// AddModulePathResolution, which such a query does not add again
+// Adds the version and the data of LookupIdentifier, and those of what it calls: AddTypeDeclarationWords,
+// AddModulePathResolution and AddAccessibility, which such a query does not add again
 void AddIdentifierLookup(FQueryRegistration& Registration);

@@ -207,6 +207,12 @@ template<typename NodeType> using TNodeRef = TNodePtrG<NodeType, false, uLang::C
 /// Nullable shared pointer to a Vst node. May be null -- check before dereferencing.
 template<typename NodeType> using TNodePtr = TNodePtrG<NodeType, true, uLang::CHeapRawAllocator>;
 
+template<typename NodeType, bool AllowNull, typename AllocatorType, typename... AllocatorArgsType>
+inline uint32_t GetTypeHash(const TNodePtrG<NodeType, AllowNull, AllocatorType, AllocatorArgsType...>& Ptr)
+{
+    return uLang::GetTypeHash(static_cast<const void*>(Ptr.Get()));
+}
+
 }
 }    // namespace VerseLegacy::Verse
 
@@ -387,6 +393,9 @@ namespace Vst
         bool IsA() const { return GetElementType() == TNodeType::StaticType; }
 
         int GetChildCount() const { return _Children.Num(); }
+        const TNodeRef<Node>& GetChild(int32_t Index) const { return _Children[Index]; }
+        int32_t GetAllChildCount() const { return _Children.Num(); }
+        const TNodeRef<Node>& GetAllChild(int32_t Index) const { return _Children[Index]; }
         NodeType GetElementType() const { return _Type; }
         int32_t GetElementTypeInt() const { return static_cast<int32_t>(GetElementType()); }
         template<typename OpType>
@@ -525,6 +534,7 @@ namespace Vst
         Node* AccessParent() { return _Parent; }
         TNodeRef<Node> GetSharedSelf() { return TNodeRef<Node>::MakeSharedFromThis(this); }
         TNodeRef<Node> GetSharedSelf() const { return TNodeRef<Node>::MakeSharedFromThis(this); }
+        TNodeRef<Node> ToRef() const { return GetSharedSelf(); }
         const Node* GetParent() const { return _Parent; }
         void SetParentInternal(TNodeRef<Node> InParent) { DropParent(GetSharedSelf()); _Parent = InParent; }
         bool HasParent() const
@@ -1078,6 +1088,10 @@ namespace Vst
         Clause::EForm GetForm() const { return _Form; }
         void SetForm(Clause::EForm Form) { _Form = Form; }
 
+        CUTF8StringView GetPath() const { return _Path; }
+        uint64_t GetVersion() const { return _SnippetVersion; }
+        bool IsScript() const { return _bScript; }
+
         TNodeRef<Node> CloneNode() const override;
         void CloneNodeFields(Snippet* DestNode) const;
 
@@ -1109,6 +1123,9 @@ namespace Vst
         TNodeRef<Node> CloneNode() const override;
         void CloneNodeFields(Module* DestNode) const;
 
+        CUTF8StringView GetName() const { return _Name; }
+        CUTF8StringView GetFilePath() const { return _FilePath; }
+
         // The name of this module
         CUTF8String _Name;
 
@@ -1126,6 +1143,26 @@ namespace Vst
 
         Package(const CUTF8StringView Name, const CUTF8StringView PublicName) : Node(StaticType), _Name(Name), _PublicName(PublicName), _DependencyPackages()
         {}
+
+        CUTF8StringView GetName() const { return _Name; }
+        CUTF8StringView GetPublicName() const { return _PublicName; }
+        CUTF8StringView GetDirPath() const { return _DirPath; }
+        CUTF8StringView GetFilePath() const { return _FilePath; }
+        CUTF8StringView GetVersePath() const { return _VersePath; }
+        uLang::TOptional<CUTF8StringView> GetVniDestDir() const { return _VniDestDir ? uLang::TOptional<CUTF8StringView>(*_VniDestDir) : uLang::TOptional<CUTF8StringView>(); }
+        const LArray<CUTF8String>& GetDependencyPackages() const { return _DependencyPackages; }
+        const LArray<CUTF8String>& GetAdditionalScopedAccessPaths() const { return _AdditionalScopedAccessPaths; }
+        const LArray<CUTF8String>& GetRootModuleScopes() const { return _RootModuleScopes; }
+        VerseLegacy::EPackageRole GetRole() const { return _Role; }
+        EVerseScope GetVerseScope() const { return _VerseScope; }
+        VerseLegacy::EVerseDialect GetDialect() const { return _Dialect; }
+        VerseLegacy::EAssetAccessSpecifier GetDefaultAssetAccessSpecifier() const { return _DefaultAssetAccessSpecifier; }
+        uLang::TOptional<uint32_t> GetVerseVersion() const { return _VerseVersion; }
+        uint32_t GetUploadedAtFNVersion() const { return _UploadedAtFNVersion; }
+        bool IsTreatModulesAsImplicit() const { return _bTreatModulesAsImplicit; }
+        bool IsAllowExperimental() const { return _bAllowExperimental; }
+        bool IsEnableAssetRedirectorReflection() const { return _bEnableAssetRedirectorReflection; }
+        bool IsEnableVNI() const { return _bEnableVNI; }
 
         // The unique name of this package.
         CUTF8String _Name;
@@ -1201,6 +1238,9 @@ namespace Vst
     {
         static const Vst::NodeType StaticType = NodeType::Project;
         Project(const CUTF8StringView& Name) : Node(StaticType), _Name(Name) {}
+
+        CUTF8StringView GetName() const { return _Name; }
+        CUTF8StringView GetFilePath() const { return _FilePath; }
 
         // The name of this project
         CUTF8String _Name;
@@ -2406,6 +2446,22 @@ namespace Vst
      */
     void PopulatePrePostfixAux(const TNodeRef<Node>& InNode, NodeArray& OutPrefixAux, NodeArray& OutPostfixAux);
 
+    inline TNodePtr<Node> ParentOf(const Node& InNode)
+    {
+        return InNode.GetParent() ? TNodePtr<Node>(InNode.GetParent()->GetSharedSelf()) : TNodePtr<Node>();
+    }
+
+    inline TNodePtr<Node> ParentOf(const Node* InNode)
+    {
+        return (InNode && InNode->GetParent()) ? TNodePtr<Node>(InNode->GetParent()->GetSharedSelf()) : TNodePtr<Node>();
+    }
+
+    template<typename T, bool bAllowNull, typename Allocator>
+    inline TNodePtr<Node> ParentOf(const TNodePtrG<T, bAllowNull, Allocator>& InNode)
+    {
+        return InNode ? ParentOf(*InNode) : TNodePtr<Node>();
+    }
+
     // Verify all Vst::Node::StaticType are valid
 #define VISIT_VSTNODE(NodeName, RequiredChildren, SupportsManyChildren, Precedence, ChildDeletionBehavior, IsCAtom, DefaultAuxPlacement) static_assert(NodeName::StaticType == NodeType::NodeName, #NodeName "::StaticType must be Vst::NodeType::" #NodeName);
     VERSE_ENUM_VSTNODES(VISIT_VSTNODE)
@@ -2423,56 +2479,10 @@ struct SPathToNode
     // @sree @nicka This should be a UID into a Map of Snippets, or something. Anything but a ptr.
 };
 
-/**
- * Appends the text code version of this syntax snippet as compilable source. 
- * @param Source string to append to
- * @see VstSnippetAsCodeSourceChain(), VstSnippetAsCodeSource(), VstAsCodeSourceAppend()
- **/
-void VstPrintAppend(const Vst::TNodeRef<Vst::Node>& VstNode, CUTF8StringBuilder& Source);
-inline CUTF8String PrintVst(const Vst::TNodeRef<Vst::Node>& VstNode)
-{
-    CUTF8StringBuilder Source; VstPrintAppend(VstNode, Source); return Source.MoveToString();
-}
-
-/**
- * Appends the text code version of this syntax snippet as closely as possible to how it
- * was originally authored and if it was not authored in text originally (such as added
- * via a VPL) then in as human readable canonical form as possible.
- *
- * @param Source string to append to
- * @see VstSnippetAsCodeSourceChain(), VstSnippetAsCodeSource(), VstAsCodeSourceAppend()
- **/
-void VstAsCodeSourceAppendWithIndent(const Vst::TNodeRef<Vst::Node>& VstNode, CUTF8StringBuilder& Source);
-void VstAsCodeSourceAppend(const Vst::TNodeRef<Vst::Node>& VstNode, CUTF8StringBuilder& Source);
-void VstAsCodeSourceAppend(const Vst::TNodeRef<Vst::PrePostCall>& VstNode, CUTF8StringBuilder& OutSource, int32_t FirstChildIndex, int32_t LastChildIndex);
-void VstAsCodeSourceAppend(const Vst::TNodeRef<Vst::Clause>& VstClause, CUTF8StringBuilder& OutSource, int32_t InitialIndent, CUTF8String const& Separator);
-
-inline CUTF8String PrettyPrintVstWithIndent(const Vst::TNodeRef<Vst::Node>& VstNode)
-{
-    CUTF8StringBuilder Source; VstAsCodeSourceAppendWithIndent(VstNode, Source); return Source.MoveToString();
-}
-
-inline CUTF8String PrettyPrintVst(const Vst::TNodeRef<Vst::Node>& VstNode)
-{
-    CUTF8StringBuilder Source; VstAsCodeSourceAppend(VstNode, Source); return Source.MoveToString();
-}
-
-inline CUTF8String PrettyPrintVst(const Vst::TNodeRef<Vst::PrePostCall>& VstNode, int32_t FirstChildIndex, int32_t LastChildIndex)
-{
-    CUTF8StringBuilder Source; VstAsCodeSourceAppend(VstNode, Source, FirstChildIndex, LastChildIndex); return Source.MoveToString();
-}
-
-inline CUTF8String PrettyPrintClause(const Vst::TNodeRef<Vst::Clause>& VstClause, int32_t InitialIndent, CUTF8String const& Separator)
-{
-    CUTF8StringBuilder OutSource;
-    VstAsCodeSourceAppend(VstClause, OutSource, InitialIndent, Separator);
-    return OutSource.MoveToString();
-}
-
 bool GeneratePathToNode(const Vst::TNodeRef<Vst::Node>& Node, const Vst::TNodeRef<Vst::Snippet>& VstSnippet, SPathToNode& PathToNode);
 Vst::TNodePtr<Vst::Node> GetNodeFromPath(const Vst::TNodeRef<Vst::Snippet>& VstSnippet, const SPathToNode& Path, bool bReturnParent=false);
 
-/** 
+/**
  * Gets the signed distance between a locus and a row/column text position. The closest distance to the locus range is used.
  * 
  * @param A 			The locus range to compare.

@@ -24,7 +24,8 @@
 // 4 - a class or enum macro whose clauses ValidateMacroForm rejects is not handled
 // 5 - what a type alias names is analyzed in the scope the alias is written in
 // 6 - which definition a member is comes from GetDefinitionKind
-static constexpr uint32 GDeclaredTypeQueryVersion = 6;
+// 7 - a type alias whose value is a definition is not handled from the upload version that makes it an error
+static constexpr uint32 GDeclaredTypeQueryVersion = 7;
 
 // 1 - initial version
 // 2 - names are looked up from the scope each definition is written in
@@ -59,10 +60,13 @@ struct FTypeDeclarationWords
 
 	// `module`
 	uLang::CUTF8String ModuleMacro;
-};
-NESS_REFLECT_STRUCT(, FTypeDeclarationWords, void, ClassMacros, EnumMacro, TypeMacro, ScopedMacro, ModuleMacro);
 
-// From the reserved symbols of the legacy compiler
+	// The upload version from which a definition as the value of a type alias is an error
+	uint32 NoDefinitionAsAliasValueVersion = 0;
+};
+NESS_REFLECT_STRUCT(, FTypeDeclarationWords, void, ClassMacros, EnumMacro, TypeMacro, ScopedMacro, ModuleMacro, NoDefinitionAsAliasValueVersion);
+
+// From the reserved symbols and the upload version tests (UploadedAtFNVersion.h) of the legacy compiler
 static FTypeDeclarationWords MakeTypeDeclarationWords()
 {
 	using namespace VerseLegacy;
@@ -76,6 +80,9 @@ static FTypeDeclarationWords MakeTypeDeclarationWords()
 	Words.TypeMacro = uLang::CUTF8String(GetReservedSymbol(EReservedSymbol::Type));
 	Words.ScopedMacro = uLang::CUTF8String(GetReservedSymbol(EReservedSymbol::Scoped));
 	Words.ModuleMacro = uLang::CUTF8String(GetReservedSymbol(EReservedSymbol::Module));
+
+	// DisallowDefinitionAsTypeAliasValue
+	Words.NoDefinitionAsAliasValueVersion = 4500;
 
 	return Words;
 }
@@ -217,6 +224,14 @@ static bool GetDefinitionKind(const FDefinition& Declaration, const FTypeDeclara
 	const VerseInc::CExprMacroCall* MacroCall = GetTypeMacroCall(Declaration);
 	if (MacroCall == nullptr || VerseInc::IsPlainIdentifier(*MacroCall->Name(), Words.TypeMacro))
 	{
+		if (Definition.Value() && Definition.Value()->GetNodeType() == VerseInc::EAstNodeType::Definition
+			&& GetUploadedAtFNVersion(*Declaration.Scope.Get()) >= Words.NoDefinitionAsAliasValueVersion)
+		{
+			// TODO: ErrSemantic_Unsupported, "The value of a type alias can't be a definition.", as `s := r := struct{}`
+			// (AnalyzeTypeAlias), which makes no definition: a lookup finds the member, the legacy compiler nothing
+			return false;
+		}
+
 		// AnalyzeTypeAlias makes the alias before what it names is analyzed
 		OutKind = EDefinitionKind::TypeAlias;
 		return true;

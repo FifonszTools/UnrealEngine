@@ -11,6 +11,7 @@
 #include "uLang/Common/Containers/UniquePointerSet.h"
 #include "Compiler/Legacy/Semantics/Definition.h"
 #include "Compiler/Legacy/Semantics/Effects.h"
+#include "Compiler/Legacy/Semantics/ParametricNominalType.h"
 #include "Compiler/Legacy/Semantics/Attributable.h"
 #include "Compiler/Legacy/Semantics/SemanticTypes.h"
 #include "Compiler/Legacy/Semantics/SemanticScope.h"
@@ -33,7 +34,7 @@ class CVisitSet;
 /**
  *  Unified representation of a class, interface, or struct; distinguished by _ClassKind.
  **/
-class CClass : public CDefinition, public CNominalType, public CLogicalScope
+class CClass : public CDefinition, public TParametricNominalType<CClass>, public CLogicalScope
 {
 public:
     static const ETypeKind StaticTypeKind = ETypeKind::Class;
@@ -81,43 +82,6 @@ public:
     // We don't hold a shared reference to this because the Ir tree has to be
     // destroyed before the AST.
     TArray<CExprCodeBlock*> _IrBlockClauses;
-
-    CClass* _Generalized{this};
-
-    TArray<STypeVariableSubstitution> _TypeVariableSubstitutions;
-
-    struct Key final
-    {
-        const TArray<STypeVariableSubstitution>& _TypeVariableSubstitutions;
-
-        friend bool operator==(const Key& Left, const Key& Right)
-        {
-            return
-                Left._TypeVariableSubstitutions == Right._TypeVariableSubstitutions;
-        }
-
-        friend bool operator!=(const Key& Left, const Key& Right)
-        {
-            return
-                Left._TypeVariableSubstitutions != Right._TypeVariableSubstitutions;
-        }
-
-        friend bool operator<(const Key& Left, const Key& Right)
-        {
-            return Left._TypeVariableSubstitutions < Right._TypeVariableSubstitutions;
-        }
-    };
-
-    operator Key() const
-    {
-        return { _TypeVariableSubstitutions };
-    }
-
-    TURefSet<CClass, CClass::Key> _Instantiations;
-
-    TUPtr<CClass> _OwnedNegative;
-
-    CClass* _Negative{nullptr};
 
     // Specific versions that this class's direct super-types are available for as defined by
     // @available attributes on the super-type expression.
@@ -346,13 +310,6 @@ public:
 
     const CAttributable& GetEffectAttributable() const { return _Generalized->_EffectAttributable; }
 
-    bool IsParametric() const
-    {
-        return !!(IsPositiveType() ? _TypeVariableSubstitutions : _Negative->_TypeVariableSubstitutions).Num();
-    }
-
-    bool IsPositiveType() const { return !!_OwnedNegative; }
-
     const CClass* GetSuperClass() const { return _Superclass; }
 
     UE_API bool IsPersonaConstructible() const;
@@ -411,6 +368,12 @@ private:
 
     mutable bool _bPersistenceCompatConstraint{false};
     mutable bool _bEntitlementCompatConstraint{false};
+
+    // Set while GetComparability or CanBePredictsVarDataType visits the data members of this struct, so that a
+    // struct that contains itself, such as `s := struct{ A:[]s }`, is visited once. Such a struct is rejected, but these
+    // can be called before the error is reported.
+    mutable bool _bComparabilityInProgress{false};
+    mutable bool _bPredictsVarDataTypeInProgress{false};
 };
 
 class CInstantiatedClass : public CInstantiatedType
