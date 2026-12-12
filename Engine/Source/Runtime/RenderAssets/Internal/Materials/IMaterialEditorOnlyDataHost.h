@@ -4,7 +4,9 @@
 #pragma once
 
 #include "Containers/Array.h"
+#include "Containers/ArrayView.h"
 #include "CoreTypes.h"
+#include "UObject/ObjectPtr.h"
 #include "UObject/TopLevelAssetPath.h"
 
 #define UE_API RENDERASSETS_API
@@ -13,6 +15,7 @@
 
 class UClass;
 class UMaterialEditorOnlyData;
+class UMaterialExpression;
 class UMaterialFunctionEditorOnlyData;
 class UMaterialFunctionInterfaceEditorOnlyData;
 class UObject;
@@ -21,9 +24,10 @@ namespace UE::Materials
 {
 
 /**
- * The editor-only data classes of UMaterial and UMaterialFunction, which live in MaterialBuild.
+ * The editor-only data classes of UMaterial and UMaterialFunction, which live in MaterialBuild, and the members of those classes
+ * that RenderAssets reads.
  * MaterialBuild registers this host when it loads, in targets with WITH_EDITOR, where those classes exist. Without it, materials
- * and functions create the RenderAssets base classes and their typed GetEditorOnlyData() returns null.
+ * and functions create the RenderAssets base classes, their typed GetEditorOnlyData() returns null and functions have no expressions.
  */
 class IMaterialEditorOnlyDataHost
 {
@@ -34,6 +38,7 @@ public:
 
 	virtual const UClass* GetMaterialFunctionEditorOnlyDataClass() = 0;
 	virtual UMaterialFunctionEditorOnlyData* CastToMaterialFunctionEditorOnlyData(UMaterialFunctionInterfaceEditorOnlyData* Object) = 0;
+	virtual TConstArrayView<TObjectPtr<UMaterialExpression>> GetMaterialFunctionExpressions(const UMaterialFunctionEditorOnlyData& EditorOnlyData) = 0;
 
 protected:
 	~IMaterialEditorOnlyDataHost() = default;

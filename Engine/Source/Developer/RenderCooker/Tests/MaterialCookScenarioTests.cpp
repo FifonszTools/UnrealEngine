@@ -163,6 +163,12 @@ TEST_CASE("RenderCooker::MaterialCook::A material goes from graph to cooked pack
 		REQUIRE(LoadedEditorOnlyData);
 		CHECK(LoadedEditorOnlyData->ExpressionCollection.Expressions == TArray<TObjectPtr<UMaterialExpression>>{ LoadedSource, LoadedTarget });
 		CHECK(LoadedEditorOnlyData->ExpressionCollection.EditorComments == TArray<TObjectPtr<UMaterialExpressionComment>>{ LoadedComment });
+
+		// The function lists the same expressions through the editor-only data host, which MaterialBuild installs without Engine.
+		const TConstArrayView<TObjectPtr<UMaterialExpression>> LoadedExpressions = Loaded->GetExpressions();
+		REQUIRE(LoadedExpressions.Num() == 2);
+		CHECK(LoadedExpressions[0] == LoadedSource);
+		CHECK(LoadedExpressions[1] == LoadedTarget);
 	}
 }
 

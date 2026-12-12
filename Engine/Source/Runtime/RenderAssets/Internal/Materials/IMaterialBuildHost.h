@@ -17,7 +17,6 @@
 #include "Templates/Function.h"
 #include "Templates/RefCounting.h"
 #include "Templates/SharedPointer.h"
-#include "UObject/ObjectPtr.h"
 #include "UObject/SoftObjectPtr.h"
 #include "UObject/TopLevelAssetPath.h"
 
@@ -139,7 +138,6 @@ public:
 	// UMaterialFunction editor-only data; its concrete expression types are in Engine and MaterialBuild.
 	virtual void MaterialFunction_PreSaveEditorOnly(UMaterialFunction& Function) = 0;
 	virtual void MaterialFunction_PostLoadEditorOnly(UMaterialFunction& Function) = 0;
-	virtual TConstArrayView<TObjectPtr<UMaterialExpression>> MaterialFunction_GetExpressions(const UMaterialFunction& Function) = 0;
 	virtual bool MaterialFunction_IsDependent(UMaterialFunction& Function, UMaterialFunctionInterface* OtherFunction) = 0;
 	virtual bool MaterialFunction_IterateDependentFunctions(const UMaterialFunction& Function, TFunctionRef<bool(UMaterialFunctionInterface*)> Predicate) = 0;
 	virtual void MaterialFunctionLayerBlend_PostLoadEditorOnly(UMaterialFunctionMaterialLayerBlend& Blend) = 0;

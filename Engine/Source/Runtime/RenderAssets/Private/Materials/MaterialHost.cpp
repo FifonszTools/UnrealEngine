@@ -241,7 +241,6 @@ static struct FDefaultMaterialBuildHost final : IMaterialBuildHost
 
 	virtual void MaterialFunction_PreSaveEditorOnly(UMaterialFunction&) override {}
 	virtual void MaterialFunction_PostLoadEditorOnly(UMaterialFunction&) override {}
-	virtual TConstArrayView<TObjectPtr<UMaterialExpression>> MaterialFunction_GetExpressions(const UMaterialFunction&) override { return {}; }
 	virtual bool MaterialFunction_IsDependent(UMaterialFunction& Function, UMaterialFunctionInterface* OtherFunction) override { return OtherFunction == &Function; }
 	virtual bool MaterialFunction_IterateDependentFunctions(const UMaterialFunction&, TFunctionRef<bool(UMaterialFunctionInterface*)>) override { return true; }
 	virtual void MaterialFunctionLayerBlend_PostLoadEditorOnly(UMaterialFunctionMaterialLayerBlend&) override {}
@@ -531,6 +530,7 @@ static struct FDefaultMaterialEditorOnlyDataHost final : IMaterialEditorOnlyData
 
 	virtual const UClass* GetMaterialFunctionEditorOnlyDataClass() override { return UMaterialFunctionInterfaceEditorOnlyData::StaticClass(); }
 	virtual UMaterialFunctionEditorOnlyData* CastToMaterialFunctionEditorOnlyData(UMaterialFunctionInterfaceEditorOnlyData*) override { return nullptr; }
+	virtual TConstArrayView<TObjectPtr<UMaterialExpression>> GetMaterialFunctionExpressions(const UMaterialFunctionEditorOnlyData&) override { return {}; }
 } GDefaultMaterialEditorOnlyDataHost;
 
 static IMaterialEditorOnlyDataHost* GMaterialEditorOnlyDataHost = &GDefaultMaterialEditorOnlyDataHost;

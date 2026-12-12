@@ -12231,11 +12231,6 @@ void UE::Materials::Private::MaterialFunction_PostLoadEditorOnlyImpl(UMaterialFu
 #endif // #if WITH_EDITOR
 }
 
-TConstArrayView<TObjectPtr<UMaterialExpression>> UE::Materials::Private::MaterialFunction_GetExpressionsImpl(const UMaterialFunction& Function)
-{
-	return Function.GetEditorOnlyData()->ExpressionCollection.Expressions;
-}
-
 #if WITH_EDITOR
 TConstArrayView<TObjectPtr<UMaterialExpressionComment>> FMaterialFunctionBuildData::GetEditorComments() const
 {

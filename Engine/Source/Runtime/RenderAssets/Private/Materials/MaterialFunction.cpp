@@ -18,8 +18,8 @@
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialFunction)
 
-// The editor-only data class lives in MaterialBuild, behind the editor-only data host. Every body that reads the expression graph
-// lives in Engine, behind the material build host.
+// The editor-only data class lives in MaterialBuild, behind the editor-only data host, which also lists the expressions. The other
+// bodies that read the expression graph live in Engine, behind the material build host.
 
 UMaterialFunction::UMaterialFunction(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
@@ -155,7 +155,8 @@ void UMaterialFunction::DeclareConstructClasses(TArray<FTopLevelAssetPath>& OutC
 
 TConstArrayView<TObjectPtr<UMaterialExpression>> UMaterialFunction::GetExpressions() const
 {
-	return UE::Materials::GetMaterialBuildHost().MaterialFunction_GetExpressions(*this);
+	const UMaterialFunctionEditorOnlyData* FunctionEditorOnlyData = GetEditorOnlyData();
+	return FunctionEditorOnlyData ? UE::Materials::GetMaterialEditorOnlyDataHost().GetMaterialFunctionExpressions(*FunctionEditorOnlyData) : TConstArrayView<TObjectPtr<UMaterialExpression>>();
 }
 #endif // WITH_EDITORONLY_DATA
 

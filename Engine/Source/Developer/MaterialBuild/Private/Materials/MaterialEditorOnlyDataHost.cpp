@@ -44,6 +44,11 @@ static struct FMaterialEditorOnlyDataHost final : IMaterialEditorOnlyDataHost
 	{
 		return CastChecked<UMaterialFunctionEditorOnlyData>(Object);
 	}
+
+	virtual TConstArrayView<TObjectPtr<UMaterialExpression>> GetMaterialFunctionExpressions(const UMaterialFunctionEditorOnlyData& EditorOnlyData) override
+	{
+		return EditorOnlyData.ExpressionCollection.Expressions;
+	}
 } GMaterialEditorOnlyDataHost;
 
 } // namespace UE::Materials::Private

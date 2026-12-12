@@ -4,13 +4,10 @@
 #pragma once
 
 #include "Containers/Array.h"
-#include "Containers/ArrayView.h"
 #include "Templates/Function.h"
-#include "UObject/ObjectPtr.h"
 
 class FArchive;
 class FMaterialCompiler;
-class UMaterialExpression;
 class UMaterialFunction;
 class UMaterialFunctionInterface;
 class UMaterialFunctionMaterialLayerBlend;
@@ -26,7 +23,6 @@ namespace UE::Materials::Private
 #if WITH_EDITORONLY_DATA
 	void MaterialFunction_PreSaveEditorOnlyImpl(UMaterialFunction& Function);
 	void MaterialFunction_PostLoadEditorOnlyImpl(UMaterialFunction& Function);
-	TConstArrayView<TObjectPtr<UMaterialExpression>> MaterialFunction_GetExpressionsImpl(const UMaterialFunction& Function);
 	bool MaterialFunction_IsDependentImpl(UMaterialFunction& Function, UMaterialFunctionInterface* OtherFunction);
 	bool MaterialFunction_IterateDependentFunctionsImpl(const UMaterialFunction& Function, TFunctionRef<bool(UMaterialFunctionInterface*)> Predicate);
 	void MaterialFunctionLayerBlend_PostLoadEditorOnlyImpl(UMaterialFunctionMaterialLayerBlend& Blend);

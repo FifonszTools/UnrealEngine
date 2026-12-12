@@ -1303,7 +1303,6 @@ static struct FEngineMaterialBuildHost final : IMaterialBuildHost
 
 	virtual void MaterialFunction_PreSaveEditorOnly(UMaterialFunction& Function) override { MaterialFunction_PreSaveEditorOnlyImpl(Function); }
 	virtual void MaterialFunction_PostLoadEditorOnly(UMaterialFunction& Function) override { MaterialFunction_PostLoadEditorOnlyImpl(Function); }
-	virtual TConstArrayView<TObjectPtr<UMaterialExpression>> MaterialFunction_GetExpressions(const UMaterialFunction& Function) override { return MaterialFunction_GetExpressionsImpl(Function); }
 	virtual bool MaterialFunction_IsDependent(UMaterialFunction& Function, UMaterialFunctionInterface* OtherFunction) override { return MaterialFunction_IsDependentImpl(Function, OtherFunction); }
 	virtual bool MaterialFunction_IterateDependentFunctions(const UMaterialFunction& Function, TFunctionRef<bool(UMaterialFunctionInterface*)> Predicate) override { return MaterialFunction_IterateDependentFunctionsImpl(Function, Predicate); }
 	virtual void MaterialFunctionLayerBlend_PostLoadEditorOnly(UMaterialFunctionMaterialLayerBlend& Blend) override { MaterialFunctionLayerBlend_PostLoadEditorOnlyImpl(Blend); }
