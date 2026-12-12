@@ -7,6 +7,7 @@
 #include "Algo/AnyOf.h"
 #include "Algo/Count.h"
 #include "Algo/Sort.h"
+#include "AssetCompilingManager.h"
 #include "AssetRegistry/AssetData.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "AssetRegistry/PackageReader.h"
@@ -28,6 +29,7 @@
 #include "GameFramework/Actor.h"
 #include "HAL/FileManager.h"
 #include "Interfaces/ITargetPlatform.h"
+#include "Interfaces/IPluginManager.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
 #include "LandscapeComponent.h"
 #include "LevelInstance/LevelInstanceInterface.h"
@@ -721,6 +723,35 @@ int32 UTextureBuildConversionCommandlet::Main(const FString& Params)
 	};
 	TArray<FString> TexturesWithCompositeAndKeyToFind;
 
+	const auto LoadTexture = [](const FString& TexturePath)
+	{
+		const auto Load = [&TexturePath]
+		{
+			return LoadObject<UTexture>(nullptr, *TexturePath, nullptr, LOAD_NoWarn | LOAD_Quiet);
+		};
+		UTexture* Texture = Load();
+		if (!Texture)
+		{
+			// A cook mounts the plugins that game features leave installed and not mounted.
+			const FString PluginName(FPathViews::GetMountPointNameFromPath(TexturePath));
+			if (const TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindPlugin(PluginName);
+				Plugin && !Plugin->IsMounted() && IPluginManager::Get().MountExplicitlyLoadedPlugin(PluginName))
+			{
+				Texture = Load();
+			}
+		}
+		if (!Texture)
+		{
+			// An asset can create textures when it compiles, as a Niagara system does for the curves of its scripts.
+			if (UObject* Asset = FindObject<UObject>(nullptr, *FSoftObjectPath(TexturePath).GetWithoutSubPath().ToString()))
+			{
+				FAssetCompilingManager::Get().FinishCompilationForObjects(MakeArrayView(&Asset, 1));
+				Texture = Load();
+			}
+		}
+		return Texture;
+	};
+
 	constexpr int32 TexturesPerBatch = 64;
 	constexpr int32 BatchesPerProgressLog = 16;
 	TArray<UTexture*> BatchTextures;
@@ -733,7 +764,7 @@ int32 UTextureBuildConversionCommandlet::Main(const FString& Params)
 		for (const FString& TexturePath : TexturesToProcess.Mid(BatchIndex * TexturesPerBatch, TexturesPerBatch))
 		{
 			++NextTexture;
-			if (UTexture* Texture = LoadObject<UTexture>(nullptr, *TexturePath, nullptr, LOAD_NoWarn | LOAD_Quiet))
+			if (UTexture* Texture = LoadTexture(TexturePath))
 			{
 				BatchTextures.Add(Texture);
 				BatchTexturePaths.Add(TexturePath);
