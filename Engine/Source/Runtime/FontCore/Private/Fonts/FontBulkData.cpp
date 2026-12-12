@@ -2,13 +2,16 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "Fonts/FontBulkData.h"
+
+#if WITH_EDITORONLY_DATA
 #include "Fonts/FontCoreGlobals.h"
 #include "HAL/FileManager.h"
 #include "Misc/ScopeLock.h"
+#endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(FontBulkData)
 
-#include <limits>
+#if WITH_EDITORONLY_DATA
 
 // The total amount of memory we are using to store raw font bytes in bulk data
 DECLARE_MEMORY_STAT(TEXT("Font BulkData Memory"), STAT_SlateBulkFontDataMemory, STATGROUP_FontMemory);
@@ -119,4 +122,6 @@ void UFontBulkData::Serialize(FArchive& Ar)
 	}
 #endif
 }
+
+#endif // WITH_EDITORONLY_DATA
 

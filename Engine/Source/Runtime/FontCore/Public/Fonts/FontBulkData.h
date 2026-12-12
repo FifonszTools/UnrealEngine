@@ -6,9 +6,20 @@
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
 #include "UObject/Object.h"
+
+#if WITH_EDITORONLY_DATA
 #include "Serialization/BulkData.h"
+#endif
+
 #include "FontBulkData.generated.h"
 
+#if WITH_EDITORONLY_DATA
+
+/**
+ * Font data of packages saved before font face assets (FEditorObjectVersion::AddedFontFaceAssets). Only FFontData's editor-only
+ * BulkDataPtr_DEPRECATED refers to it, and cooked FFontData doesn't serialize that, so cooked data never holds one. UFont::PostLoad
+ * upgrades runtime fonts that have one to a font face asset.
+ */
 UCLASS(MinimalAPI, ScriptPackage=SlateCore)
 class UFontBulkData : public UObject
 {
@@ -43,3 +54,5 @@ private:
 	/** Critical section to prevent concurrent access when locking the internal bulk data */
 	mutable FCriticalSection CriticalSection;
 };
+
+#endif // WITH_EDITORONLY_DATA

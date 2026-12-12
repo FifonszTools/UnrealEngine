@@ -910,16 +910,22 @@ TEST_CASE("FontCore::ScriptPackage::TypesKeepSlateCorePath", "[FontCore][ScriptP
 	CHECK(FindObject<UScriptStruct>(nullptr, TEXT("/Script/SlateCore.FontData")) == FFontData::StaticStruct());
 	CHECK(FindObject<UEnum>(nullptr, TEXT("/Script/SlateCore.EFontHinting")) == StaticEnum<EFontHinting>());
 	CHECK(FindObject<UEnum>(nullptr, TEXT("/Script/SlateCore.EFontRasterizationMode")) == StaticEnum<EFontRasterizationMode>());
-	CHECK(FindObject<UClass>(nullptr, TEXT("/Script/SlateCore.FontBulkData")) == UFontBulkData::StaticClass());
 	CHECK(FindObject<UClass>(nullptr, TEXT("/Script/SlateCore.FontFaceInterface")) == UFontFaceInterface::StaticClass());
 
 	CHECK(FindObject<UScriptStruct>(nullptr, TEXT("/Script/FontCore.SlateFontInfo")) == nullptr);
-	CHECK(FindObject<UClass>(nullptr, TEXT("/Script/FontCore.FontBulkData")) == nullptr);
 
-	UPackage* Package = UFontBulkData::StaticClass()->GetOutermost();
+	UPackage* Package = FFontData::StaticStruct()->GetOutermost();
 	CHECK(Package->GetFName() == FName(TEXT("/Script/SlateCore")));
 	CHECK(Package->HasAnyPackageFlags(PKG_CompiledIn));
+
+#if WITH_EDITORONLY_DATA
+	// UFontBulkData only exists with editor-only data, to load font packages saved before font face assets
+	CHECK(FindObject<UClass>(nullptr, TEXT("/Script/SlateCore.FontBulkData")) == UFontBulkData::StaticClass());
+	CHECK(FindObject<UClass>(nullptr, TEXT("/Script/FontCore.FontBulkData")) == nullptr);
 	CHECK(LoadObject<UClass>(nullptr, TEXT("/Script/SlateCore.FontBulkData")) == UFontBulkData::StaticClass());
+#else
+	CHECK(FindObject<UClass>(nullptr, TEXT("/Script/SlateCore.FontBulkData")) == nullptr);
+#endif
 }
 
 } // namespace UE::FontCore::Tests
