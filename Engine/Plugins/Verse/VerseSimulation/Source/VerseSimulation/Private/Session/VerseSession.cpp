@@ -9,12 +9,21 @@
 #include "VerseSimulationLogging.h"
 
 #include "Async/TransactionallySafeMutex.h"
+#include "CoreGlobals.h"
 
 namespace verse {
-static TNonNullPtr<session> CreateSession()
+TNonNullPtr<session> session::Create()
 {
 	TNonNullPtr<session> Result = NewObject<session>();
 	Result->AddToRoot();
+
+	// Commandlets never call SetEnvironment, so creator Verse they run (eg block code during a cook) sees Live.
+	if (IsRunningCommandlet())
+	{
+		Result->Environment = Esession_environment::Live;
+		Result->bHasReceivedEnvironment = true;
+	}
+
 	return Result;
 }
 
@@ -30,7 +39,7 @@ TNonNullPtr<session> Simulation::GetSession()
 
 	if (UNLIKELY(nullptr == Session))
 	{
-		Session = CreateSession();
+		Session = session::Create();
 	}
 
 	return Session.Get();

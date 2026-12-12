@@ -6,6 +6,7 @@
 #include "Misc/Optional.h"
 #include "Simulation.session.gen.h"
 #include "Simulation.session_environment.gen.h"
+#include "Templates/NonNullPointer.h"
 
 namespace verse {
 class session : public UObject
@@ -13,6 +14,10 @@ class session : public UObject
 	SESSION_BODY();
 
 public:
+	/** Creates the process-wide session; called once by Simulation::GetSession. */
+	static TNonNullPtr<session> Create();
+
+	/** Set by the game server once the session type is known. Commandlets are set to Live when the session is created, so cooked content is built against Live. */
 	VERSESIMULATION_API static void SetEnvironment(Esession_environment InEnvironment);
 	Esession_environment GetEnvironment() const;
 
