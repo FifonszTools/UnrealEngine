@@ -414,36 +414,28 @@ void BasicEyeAdaptationSetupPS(
 
 groupshared float2 SubRectValueWeight[TGSIZE*TGSIZE];
 
-float2 Reduce(uint GIndex, float2 Value)
+float2 Reduce(uint GIndex, float2 Value, bool bReusingLDS)
 {
+	if (bReusingLDS)
+	{
+		// Finish reading the previous result before reusing LDS.
+		GroupMemoryBarrierWithGroupSync();
+	}
+
 	// Store in LDS
 	SubRectValueWeight[GIndex] = Value;
 	GroupMemoryBarrierWithGroupSync();
 
-	// Merge the ValueWeight from all threads
-	SubRectValueWeight[GIndex] = SubRectValueWeight[GIndex] + SubRectValueWeight[GIndex ^ 1];
-	GroupMemoryBarrierWithGroupSync();
+	// Merge the ValueWeight from all threads. Read both values before any wave overwrites them.
+	UNROLL
+	for (uint PartnerOffset = 1; PartnerOffset < TGSIZE * TGSIZE; PartnerOffset <<= 1)
+	{
+		const float2 Sum = SubRectValueWeight[GIndex] + SubRectValueWeight[GIndex ^ PartnerOffset];
+		GroupMemoryBarrierWithGroupSync();
 
-	SubRectValueWeight[GIndex] = SubRectValueWeight[GIndex] + SubRectValueWeight[GIndex ^ 2];
-	GroupMemoryBarrierWithGroupSync();
-
-	SubRectValueWeight[GIndex] = SubRectValueWeight[GIndex] + SubRectValueWeight[GIndex ^ 4];
-	GroupMemoryBarrierWithGroupSync();
-
-	SubRectValueWeight[GIndex] = SubRectValueWeight[GIndex] + SubRectValueWeight[GIndex ^ 8];
-	GroupMemoryBarrierWithGroupSync();
-
-	SubRectValueWeight[GIndex] = SubRectValueWeight[GIndex] + SubRectValueWeight[GIndex ^ 16];
-	GroupMemoryBarrierWithGroupSync();
-
-	SubRectValueWeight[GIndex] = SubRectValueWeight[GIndex] + SubRectValueWeight[GIndex ^ 32];
-	GroupMemoryBarrierWithGroupSync();
-
-	SubRectValueWeight[GIndex] = SubRectValueWeight[GIndex] + SubRectValueWeight[GIndex ^ 64];
-	GroupMemoryBarrierWithGroupSync();
-
-	SubRectValueWeight[GIndex] = SubRectValueWeight[GIndex] + SubRectValueWeight[GIndex ^ 128];
-	GroupMemoryBarrierWithGroupSync();
+		SubRectValueWeight[GIndex] = Sum;
+		GroupMemoryBarrierWithGroupSync();
+	}
 
 	return SubRectValueWeight[0];
 }
@@ -464,7 +456,7 @@ void BasicEyeAdaptationCS(uint GIndex : SV_GroupIndex, uint2 GTId : SV_GroupThre
 
 	const float2 LogLumAveWithWeight = ComputeWeightedTextureAverageAlphaSubRegion(ColorTexture, SubRectMin, SubRectMax, Color_ViewportMin, Color_ViewportMax);
 
-	const float2 ReducedLogLumAveWithWeight = Reduce(GIndex, LogLumAveWithWeight);
+	const float2 ReducedLogLumAveWithWeight = Reduce(GIndex, LogLumAveWithWeight, /*bReusingLDS*/ false);
 
 	float LogLumAve = ReducedLogLumAveWithWeight.x / ReducedLogLumAveWithWeight.y;
 
@@ -492,7 +484,7 @@ void BasicEyeAdaptationCS(uint GIndex : SV_GroupIndex, uint2 GTId : SV_GroupThre
 
 	const float2 LogLocalExposureSumWithCount = float2(LogLocalExposure, 1.0f) * LogLumSumWithCount.y;
 
-	const float2 ReducedLogLocalExposureSumWithCount = Reduce(GIndex, LogLocalExposureSumWithCount);
+	const float2 ReducedLogLocalExposureSumWithCount = Reduce(GIndex, LogLocalExposureSumWithCount, /*bReusingLDS*/ true);
 
 	const float AverageLocalExposure = exp2(ReducedLogLocalExposureSumWithCount.x / ReducedLogLocalExposureSumWithCount.y);
 #else

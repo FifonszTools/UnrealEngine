@@ -1351,6 +1351,8 @@ FRDGBufferRef AddBasicEyeAdaptationPass(
 	// The owner of the adaptation buffer handles updates -- other views just read the results
 	if (bUpdateAdaptationBuffer)
 	{
+		RDG_EVENT_SCOPE(GraphBuilder, "BasicEyeAdaptation");
+
 		View.UpdateEyeAdaptationLastExposureFromBuffer();
 		View.SwapEyeAdaptationBuffers();
 
@@ -1379,7 +1381,10 @@ FRDGBufferRef AddBasicEyeAdaptationPass(
 			PassParameters,
 			FIntVector(1, 1, 1));
 
-		View.EnqueueEyeAdaptationExposureBufferReadback(GraphBuilder);
+		{
+			RDG_EVENT_SCOPE(GraphBuilder, "EyeAdaptationReadback");
+			View.EnqueueEyeAdaptationExposureBufferReadback(GraphBuilder);
+		}
 	}
 	else
 	{
