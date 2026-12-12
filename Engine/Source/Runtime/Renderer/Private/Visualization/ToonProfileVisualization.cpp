@@ -9,11 +9,11 @@
 
 #include "CanvasTypes.h"
 #include "Engine/Engine.h"
-#include "Engine/ToonProfile.h"
 #include "PostProcess/DisplayComposite.h"
 #include "RenderBroker.h"
 #include "RenderGraphBuilder.h"
 #include "RenderUtils.h"
+#include "Rendering/ToonProfileAtlas.h"
 #include "SceneRendering.h"
 
 #define LOCTEXT_NAMESPACE "ToonProfileVisualization"

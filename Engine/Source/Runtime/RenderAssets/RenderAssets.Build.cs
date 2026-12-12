@@ -22,6 +22,7 @@ public class RenderAssets : ModuleRules
 		PublicDependencyModuleNames.AddRange([
 			"Core",
 			"CoreUObject",
+			"Curves",
 			"FontCore",
 			"RHI",
 			"RenderCore",
@@ -30,7 +31,6 @@ public class RenderAssets : ModuleRules
 		]);
 
 		PrivateDependencyModuleNames.AddRange([
-			"Curves",
 			"Json",
 			"TraceLog",
 		]);

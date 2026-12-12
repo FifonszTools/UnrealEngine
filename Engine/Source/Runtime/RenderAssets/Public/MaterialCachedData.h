@@ -369,7 +369,7 @@ public:
 	TArray<TSoftObjectPtr<USparseVolumeTexture>> SparseVolumeTextureValues;
 
 	UPROPERTY()
-	TArray<TSoftObjectPtr<UObject>> ToonProfileValues;
+	TArray<TSoftObjectPtr<UToonProfile>> ToonProfileValues;
 
 	UPROPERTY()
 	TArray<TSoftObjectPtr<UMaterialCacheField>> MaterialCacheFieldValues;

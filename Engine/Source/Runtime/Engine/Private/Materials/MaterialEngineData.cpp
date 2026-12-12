@@ -29,6 +29,7 @@
 #include "MaterialShared.h"
 #include "PhysicalMaterials/PhysicalMaterial.h"
 #include "PhysicalMaterials/PhysicalMaterialMask.h"
+#include "Rendering/ToonProfileAtlas.h"
 #include "SceneManagement.h"
 #include "SceneView.h"
 #include "SparseVolumeTexture/SparseVolumeTexture.h"

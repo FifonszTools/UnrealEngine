@@ -4,7 +4,7 @@
 #include "Engine/ToonProfile.h"
 
 #include "HAL/IConsoleManager.h"
-#include "Rendering/ToonProfileAtlas.h"
+#include "ToonProfileHost.h"
 #include "UObject/UnrealType.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(ToonProfile)
@@ -76,6 +76,14 @@ FToonProfileStruct::FToonProfileStruct()
 	AddPointToFloatCurve(ShadowHatchingPatternDistributionRamp, 1.00, 1.0);
 }
 
+bool FToonProfileStruct::IsShadowColorSupported() const
+{
+	// Read-only cvar, so it can be cached.
+	static const IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Substrate.Experimental.ToonUnifiedDiffuse"));
+	static const bool bUnifiedDiffuse = CVar && CVar->GetInt() > 0;
+	return !bDiffuseRampIncludeShadow && !bUnifiedDiffuse;
+}
+
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 // UToonProfile
 
@@ -86,7 +94,7 @@ UToonProfile::UToonProfile(const FObjectInitializer& ObjectInitializer)
 
 void UToonProfile::BeginDestroy()
 {
-	ToonProfile::OnProfileDestroyed(*this);
+	UE::RenderAssets::GetToonProfileHost().OnProfileDestroyed(*this);
 
 #if WITH_EDITOR
 	RemoveCurveDelegateHandle();
@@ -131,7 +139,7 @@ void UToonProfile::UpdateCurveDelegateHandle()
 			CurveBinding.OnUpdateCurveDelegateHandle = Curve->OnUpdateCurve.AddWeakLambda(this,
 				[this](UCurveBase* Curve, EPropertyChangeType::Type ChangeType)
 				{
-					ToonProfile::OnProfileChanged(*this);
+					UE::RenderAssets::GetToonProfileHost().OnProfileChanged(*this);
 				}
 			);
 		}
@@ -148,7 +156,7 @@ void UToonProfile::PostEditChangeProperty(struct FPropertyChangedEvent& Property
 {
 	Super::PostEditChangeProperty(PropertyChangedEvent);
 
-	ToonProfile::OnProfileChanged(*this);
+	UE::RenderAssets::GetToonProfileHost().OnProfileChanged(*this);
 
 	// We also need to register events when an external curve is updated.
 	if(PropertyChangedEvent.GetMemberPropertyName() == GET_MEMBER_NAME_STRING_CHECKED(UToonProfile, Settings)
@@ -183,7 +191,7 @@ bool UToonProfile::CanEditChange(const FProperty* InProperty) const
 
 	if (PropertyName == GET_MEMBER_NAME_STRING_CHECKED(FToonProfileStruct, ShadowColor))
 	{
-		return ToonProfile::IsShadowColorSupported(Settings);
+		return Settings.IsShadowColorSupported();
 	}
 
 	if (PropertyName == GET_MEMBER_NAME_STRING_CHECKED(FToonProfileStruct, SpecularIndirectReflectionCubemapTextureMode)

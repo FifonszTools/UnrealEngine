@@ -323,7 +323,7 @@ struct FMaterialCachedExpressionDataBuilder
 			return Data.SparseVolumeTextureValues[InExistingParamIdx] == TSoftObjectPtr<USparseVolumeTexture>(DuplicateParameterMeta.Value.SparseVolumeTexture);
 
 		case EMaterialParameterType::ToonProfile:
-			return Data.ToonProfileValues[InExistingParamIdx] == TSoftObjectPtr<UObject>(DuplicateParameterMeta.Value.ToonProfile);
+			return Data.ToonProfileValues[InExistingParamIdx] == TSoftObjectPtr<UToonProfile>(DuplicateParameterMeta.Value.ToonProfile);
 
 		case EMaterialParameterType::MaterialCacheField:
 			return Data.MaterialCacheFieldValues[InExistingParamIdx] == TSoftObjectPtr<UMaterialCacheField>(DuplicateParameterMeta.Value.MaterialCacheField);

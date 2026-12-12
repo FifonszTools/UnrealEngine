@@ -5,6 +5,7 @@
 
 #include "Engine/Texture.h"
 #include "Engine/TextureCollection.h"
+#include "Engine/ToonProfile.h"
 #include "MaterialCache/MaterialCacheField.h"
 #include "MaterialQualityLevel.h"
 #include "Materials/IMaterialBuildHost.h"
@@ -239,7 +240,7 @@ void FMaterialCachedExpressionData::FillParameterValueByIndex(EMaterialParameter
 		OutResult.Value = SparseVolumeTextureValues[ParameterIndex].LoadSynchronous();
 		break;
 	case EMaterialParameterType::ToonProfile:
-		OutResult.Value = UE::Materials::GetMaterialHost().CastToToonProfile(ToonProfileValues[ParameterIndex].LoadSynchronous());
+		OutResult.Value = ToonProfileValues[ParameterIndex].LoadSynchronous();
 		break;
 	case EMaterialParameterType::MaterialCacheField:
 		OutResult.Value = MaterialCacheFieldValues[ParameterIndex].LoadSynchronous();

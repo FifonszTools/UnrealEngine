@@ -4,6 +4,7 @@
 #include "Rendering/ToonProfileAtlas.h"
 
 #include "DataDrivenShaderPlatformInfo.h"
+#include "Engine/IToonProfileHost.h"
 #include "Engine/Texture2D.h"
 #include "Engine/TextureCube.h"
 #include "Engine/ToonProfile.h"
@@ -16,6 +17,7 @@
 #include "RenderGraphResources.h"
 #include "Rendering/BurleyNormalizedSSS.h"
 #include "Rendering/Texture2DResource.h"
+#include "Rendering/ToonProfileAtlasNotifications.h"
 #include "RenderingThread.h"
 #include "RenderTargetPool.h"
 #include "ShaderCompilerCore.h"
@@ -46,14 +48,6 @@ static TAutoConsoleVariable<int32> CVarToonProfileForceUpdate(
 static uint32 GetToonProfileResolution()
 {
 	return FMath::Max(64, CVarToonProfileResolution.GetValueOnRenderThread());
-}
-
-static bool IsExperimentalToonUnifiedDiffuseEnabled()
-{
-	// Read-only cvar, so it can be cached.
-	static const IConsoleVariable* CVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Substrate.Experimental.ToonUnifiedDiffuse"));
-	static const bool bEnabled = CVar && CVar->GetInt() > 0;
-	return bEnabled;
 }
 
 static bool ForceUpdateToonProfile()
@@ -527,7 +521,7 @@ IPooledRenderTarget* FToonProfileTextureManager::GetAtlasTexture(FRDGBuilder& Gr
 			PassParameters->ToonProfileShadowExtinctionCoefficientInInvCentimeter = Data.GetShadowExtinctionCoefficientInInvCentimeter();
 			PassParameters->ShadowHatchingPatternSize = Data.ShadowHatchingPatternSize;
 			PassParameters->ShadowHatchingPatternStrength = bHasShadowHatchingPatternTexture ? Data.ShadowHatchingPatternStrength : 0.0f;
-			PassParameters->ShadowColor = ToonProfile::IsShadowColorSupported(Data) ? Data.ShadowColor : FLinearColor::Black;
+			PassParameters->ShadowColor = Data.IsShadowColorSupported() ? Data.ShadowColor : FLinearColor::Black;
 
 			PassParameters->DiffuseIndirectScale = Data.DiffuseIndirectScale;
 			PassParameters->SpecularIndirectScale = Data.SpecularIndirectScale;
@@ -708,12 +702,6 @@ namespace ToonProfile
 		});
 	}
 
-	bool IsShadowColorSupported(const FToonProfileStruct& Settings)
-	{
-		// The shadow color is not supported when the diffuse ramp includes the shadow, or with the unified diffuse ramp evaluation (shadowed lights carry no weight there).
-		return !Settings.bDiffuseRampIncludeShadow && !IsExperimentalToonUnifiedDiffuseEnabled();
-	}
-
 	float GetToonProfileId(const UToonProfile* In)
 	{
 		return GToonProfileType.GetProfileId(In);
@@ -757,3 +745,36 @@ namespace ToonProfile
 	}
 
 } // namespace ToonProfile
+
+namespace UE::Engine::Private
+{
+
+/** Gives UToonProfile in RenderAssets the atlas, so that profile edits (editor only) and destruction update their slices. */
+static class FEngineToonProfileHost final : public UE::RenderAssets::IToonProfileHost
+{
+public:
+	FEngineToonProfileHost()
+	{
+		UE::RenderAssets::SetToonProfileHost(this);
+	}
+
+	// RenderAssets can outlive Engine, so it falls back to its default host when Engine unloads
+	~FEngineToonProfileHost()
+	{
+		UE::RenderAssets::SetToonProfileHost(nullptr);
+	}
+
+#if WITH_EDITOR
+	virtual void OnProfileChanged(const UToonProfile& Profile) override
+	{
+		ToonProfile::OnProfileChanged(Profile);
+	}
+#endif
+
+	virtual void OnProfileDestroyed(const UToonProfile& Profile) override
+	{
+		ToonProfile::OnProfileDestroyed(Profile);
+	}
+} GEngineToonProfileHost;
+
+} // namespace UE::Engine::Private

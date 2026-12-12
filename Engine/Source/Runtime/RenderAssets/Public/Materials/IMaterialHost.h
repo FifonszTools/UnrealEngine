@@ -45,7 +45,6 @@ class UMaterialInterface;
 class UObject;
 class URuntimeVirtualTexture;
 class UTexture;
-class UToonProfile;
 class UWorld;
 
 enum class EMaterialInstanceClearParameterFlag;
@@ -93,7 +92,6 @@ public:
 	virtual void GetVirtualTexture2DLayout(const FVirtualTexture2DResource& Resource, FVirtualTextureProducerHandle& OutProducer, uint32& OutTileSize, uint32& OutBorderSize, bool& OutSRGB, FRHISamplerState*& OutSampler) = 0;
 
 	virtual URuntimeVirtualTexture* CastToRuntimeVirtualTexture(UObject* Object) = 0;
-	virtual UToonProfile* CastToToonProfile(UObject* Object) = 0;
 	virtual UFont* CastToFont(UObject* Object) = 0;
 #if WITH_EDITORONLY_DATA
 	virtual TSoftObjectPtr<UCurveLinearColor> ToCurveLinearColorSoftPtr(const TSoftObjectPtr<UObject>& SoftPtr) = 0;

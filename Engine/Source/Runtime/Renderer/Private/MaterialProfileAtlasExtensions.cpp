@@ -4,7 +4,7 @@
 #include "RendererModuleExtensions.h"
 #include "Engine/SpecularProfile.h"
 #include "Engine/SubsurfaceProfile.h"
-#include "Engine/ToonProfile.h"
+#include "Rendering/ToonProfileAtlas.h"
 
 /**
  * Drive the Engine-owned material profile atlases. Profile changes reach the atlases through render commands enqueued

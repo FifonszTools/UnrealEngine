@@ -6,23 +6,16 @@
 #include "UObject/ObjectMacros.h"
 #include "UObject/Object.h"
 #include "Misc/Guid.h"
-#include "RenderResource.h"
 #include "Curves/CurveLinearColor.h"
 #include "Curves/CurveFloat.h"
 #include "ToonProfile.generated.h"
 
-#define MAX_TOON_PROFILE_COUNT 256
+#define UE_API RENDERASSETS_API
 
 class UTexture;
 class UTexture2D;
-class FRDGBuilder;
-class FTextureReference;
 
-struct IPooledRenderTarget;
-
-namespace UE::Materials { class FMaterialProfileType; }
-
-UENUM()
+UENUM(ScriptPackage=Engine)
 enum class EToonProfileSpecularIndirectReflectionCubemapTextureMode : uint8
 {
 	World,
@@ -30,7 +23,7 @@ enum class EToonProfileSpecularIndirectReflectionCubemapTextureMode : uint8
 };
 
 // Struct with all the settings we want in UToonProfile, separate to make it easer to pass this data around in the engine.
-USTRUCT(BlueprintType)
+USTRUCT(BlueprintType, ScriptPackage=Engine)
 struct FToonProfileStruct
 {
 	GENERATED_USTRUCT_BODY()
@@ -178,7 +171,7 @@ struct FToonProfileStruct
 	UPROPERTY(Category = "Experimental", EditAnywhere, meta = (DisplayName = "Diffuse Ramp Includes Shadow"))
 	uint8 bDiffuseRampIncludeShadow : 1;
 
-	FToonProfileStruct();
+	UE_API FToonProfileStruct();
 
 	void Invalidate()
 	{
@@ -190,13 +183,19 @@ struct FToonProfileStruct
 		// Convert from 1/m to 1/cm
 		return ShadowExtinctionCoefficient * (1.0f / 100.0f);
 	}
+
+	/**
+	 * Whether ShadowColor is rendered. It is treated as black when the diffuse ramp includes the shadow or
+	 * r.Substrate.Experimental.ToonUnifiedDiffuse is on (shadowed lights carry no weight there), so the editor greys it out then.
+	 */
+	UE_API bool IsShadowColorSupported() const;
 };
 
 /**
  * Toon profile asset, can be specified at a material. 
  * Don't change at runtime. All properties in here are per material.
  */
-UCLASS(autoexpandcategories = ToonProfile, MinimalAPI, meta = (DevelopmentStatus = "Experimental"))
+UCLASS(autoexpandcategories = ToonProfile, MinimalAPI, ScriptPackage=Engine, meta = (DevelopmentStatus = "Experimental"))
 class UToonProfile : public UObject
 {
 	GENERATED_UCLASS_BODY()
@@ -233,37 +232,4 @@ class UToonProfile : public UObject
 #endif
 };
 
-namespace ToonProfile
-{
-// Atlas - Initializes or updates the contents of the toon profile texture.
-ENGINE_API void UpdateToonProfileTextureAtlas(FRDGBuilder& GraphBuilder, EShaderPlatform ShaderPlatform);
-
-// Atlas - Returns the toon profile texture if it exists, or null.
-ENGINE_API FRHITexture* GetToonProfileTextureAtlas();
-
-// Atlas - Returns the toon profile texture if it exists, or black.
-ENGINE_API FRHITexture* GetToonProfileTextureAtlasWithFallback();
-
-// Profile - Initializes or updates the contents of the toon profile texture.
-ENGINE_API int32 AddOrUpdateProfile(const UToonProfile* InProfile, const FGuid& InGuid, const FToonProfileStruct InSettings);
-
-// Profile - Returns the toon profile ID for a given toon Profile object in [0, 255]
-ENGINE_API float GetToonProfileId(const UToonProfile* In);
-
-struct FToonProfileAtlasVisualizationData
-{
-	struct FToonProfileAtlasEntry
-	{
-		FString AssetName;
-		uint32 SliceIndex;
-		/** The slice isn't rendered with the entry's current profile, settings and texture resolutions yet. It is when the atlas is next updated. */
-		bool bStale = false;
-	};
-	TArray<FToonProfileAtlasEntry> ToonProfileEntries;
-	TRefCountPtr<IPooledRenderTarget> ToonProfileAtlasTexture;
-	uint32 ToonProfileCountUpdateThisFrame = 0;
-};
-ENGINE_API FToonProfileAtlasVisualizationData GetToonProfileAtlasVisualizationData();
-
-const UE::Materials::FMaterialProfileType* GetMaterialProfileType();
-}
+#undef UE_API

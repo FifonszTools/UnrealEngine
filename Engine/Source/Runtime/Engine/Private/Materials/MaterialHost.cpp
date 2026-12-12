@@ -56,6 +56,7 @@
 #include "PSOPrecacheMaterial.h"
 #include "PSOPrecacheSettings.h"
 #include "RendererInterface.h"
+#include "Rendering/ToonProfileAtlas.h"
 #include "RenderingThread.h"
 #include "SceneManagement.h"
 #include "SceneProxies/DecalSceneProxy.h"
@@ -284,11 +285,6 @@ static struct FEngineMaterialHost final : IMaterialHost
 	virtual URuntimeVirtualTexture* CastToRuntimeVirtualTexture(UObject* Object) override
 	{
 		return Cast<URuntimeVirtualTexture>(Object);
-	}
-
-	virtual UToonProfile* CastToToonProfile(UObject* Object) override
-	{
-		return Cast<UToonProfile>(Object);
 	}
 
 	virtual UFont* CastToFont(UObject* Object) override

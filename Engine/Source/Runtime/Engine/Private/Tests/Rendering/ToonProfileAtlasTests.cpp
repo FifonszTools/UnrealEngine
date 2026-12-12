@@ -8,6 +8,7 @@
 #include "Engine/ToonProfile.h"
 #include "HAL/IConsoleManager.h"
 #include "Rendering/ToonProfileAtlas.h"
+#include "Rendering/ToonProfileAtlasNotifications.h"
 #include "RendererInterface.h"
 #include "RenderingThread.h"
 #include "UObject/Package.h"
@@ -47,9 +48,10 @@ static FAtlasView ReadAtlas(const UToonProfile* Profile)
 
 } // namespace UE::ToonProfileAtlasTests
 
-// A toon profile's class code reaches the atlas only through ToonProfile::OnProfileChanged and OnProfileDestroyed. This checks
-// that a profile the material host added keeps its slice when it changes, that a change to a profile the atlas doesn't hold
-// allocates nothing, that the atlas and the editor share the shadow color support rule, and that destroying a profile frees its slice.
+// A toon profile's class code reaches the atlas only through Engine's toon profile host, which calls ToonProfile::OnProfileChanged
+// and OnProfileDestroyed. This checks that a profile the material host added keeps its slice when it changes, that a change to a
+// profile the atlas doesn't hold allocates nothing, that the atlas and the editor share the shadow color support rule, and that
+// destroying a profile frees its slice.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FToonProfileAtlasLifecycleTest, "System.Engine.Rendering.ToonProfileAtlas.Lifecycle",
 	EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
 bool FToonProfileAtlasLifecycleTest::RunTest(const FString& Parameters)
@@ -76,9 +78,16 @@ bool FToonProfileAtlasLifecycleTest::RunTest(const FString& Parameters)
 	}
 	TestEqual(TEXT("Added: slice name"), Added.AssetName, Profile->GetName());
 
+	// An edit reaches the atlas through the profile's class code and Engine's toon profile host.
 	Profile->Settings.DiffuseRampOffsetStrength = 0.5f;
+#if WITH_EDITOR
+	FPropertyChangedEvent ChangedEvent(nullptr);
+	Profile->PostEditChangeProperty(ChangedEvent);
+	Unused->PostEditChangeProperty(ChangedEvent);
+#else
 	ToonProfile::OnProfileChanged(*Profile);
 	ToonProfile::OnProfileChanged(*Unused);
+#endif
 	const FAtlasView Changed = ReadAtlas(Profile);
 	TestEqual(TEXT("Changed: same slice"), Changed.Slot, Added.Slot);
 	TestEqual(TEXT("Changed: no slice for a profile the atlas doesn't hold"), Changed.NumEntries, Added.NumEntries);
@@ -89,9 +98,9 @@ bool FToonProfileAtlasLifecycleTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Shadow color: default black"), Unused->Settings.ShadowColor, FLinearColor::Black);
 	const IConsoleVariable* UnifiedDiffuse = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Substrate.Experimental.ToonUnifiedDiffuse"));
 	const bool bUnifiedDiffuse = UnifiedDiffuse && UnifiedDiffuse->GetInt() > 0;
-	TestEqual(TEXT("Shadow color: supported by default unless unified diffuse is on"), ToonProfile::IsShadowColorSupported(Unused->Settings), !bUnifiedDiffuse);
+	TestEqual(TEXT("Shadow color: supported by default unless unified diffuse is on"), Unused->Settings.IsShadowColorSupported(), !bUnifiedDiffuse);
 	Unused->Settings.bDiffuseRampIncludeShadow = 1;
-	TestFalse(TEXT("Shadow color: not supported when the diffuse ramp includes the shadow"), ToonProfile::IsShadowColorSupported(Unused->Settings));
+	TestFalse(TEXT("Shadow color: not supported when the diffuse ramp includes the shadow"), Unused->Settings.IsShadowColorSupported());
 #if WITH_EDITOR
 	const FProperty* ShadowColorProperty = FToonProfileStruct::StaticStruct()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(FToonProfileStruct, ShadowColor));
 	if (TestNotNull(TEXT("Shadow color: property"), ShadowColorProperty))

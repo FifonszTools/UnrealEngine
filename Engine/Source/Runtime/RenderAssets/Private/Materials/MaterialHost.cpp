@@ -54,7 +54,6 @@ static struct FDefaultMaterialHost final : IMaterialHost
 	}
 
 	virtual URuntimeVirtualTexture* CastToRuntimeVirtualTexture(UObject*) override { return nullptr; }
-	virtual UToonProfile* CastToToonProfile(UObject*) override { return nullptr; }
 	virtual UFont* CastToFont(UObject*) override { return nullptr; }
 #if WITH_EDITORONLY_DATA
 	virtual TSoftObjectPtr<UCurveLinearColor> ToCurveLinearColorSoftPtr(const TSoftObjectPtr<UObject>& SoftPtr) override { return TSoftObjectPtr<UCurveLinearColor>(SoftPtr.ToSoftObjectPath()); }

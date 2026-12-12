@@ -63,7 +63,6 @@
 #include "Engine/Texture2D.h"
 #include "Engine/TextureDefines.h"
 #include "Engine/TextureLODSettings.h"
-#include "Engine/ToonProfile.h"
 #include "Engine/VolumeTexture.h"
 #include "Engine/World.h"
 #include "EnvironmentComponentsFlags.h"
@@ -171,6 +170,7 @@
 #include "Rendering/NaniteResources.h"
 #include "Rendering/NaniteStreamingManager.h"
 #include "Rendering/SkyAtmosphereCommonData.h"
+#include "Rendering/ToonProfileAtlas.h"
 #if WITH_EDITOR
 #include "Rendering/StaticLightingSystemInterface.h"
 #endif
