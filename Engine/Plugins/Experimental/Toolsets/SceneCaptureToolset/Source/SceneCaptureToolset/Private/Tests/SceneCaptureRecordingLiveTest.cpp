@@ -3,7 +3,7 @@
 
 #include "Misc/AutomationTest.h"
 
-#if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
+#if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR && WITH_SCENECAPTURE_REALTIME_RECORDER
 
 #include "Containers/Ticker.h"
 #include "Editor.h"
@@ -22,10 +22,9 @@
 #include "ImageCore.h"
 #include "ImageUtils.h"
 #include "Math/Color.h"
-#include "MediaToolsetVideo/FfmpegVideoBackends.h"
-#include "MediaToolsetVideo/VideoFileWriter.h"
 #include "MediaToolsetVideo/VideoFrameReader.h"
-#include "MediaToolsetVideo/VideoRecording.h"
+#include "RealtimeRecorderSubsystem.h"
+#include "RecorderVideoProducer.h"
 #include "Misc/App.h"
 #include "Misc/Base64.h"
 #include "Misc/Guid.h"
@@ -69,37 +68,19 @@ namespace
 		TArray<TWeakPtr<SWidget>> Attached;
 		int32 AttachCount = 0;
 		int32 DetachCount = 0;
-		/** The TimeSeconds of every RequestFrame, and of every frame collected, in recording time. */
-		TArray<double> RequestedTimes;
-		TArray<double> CollectedTimes;
-		/** The source's test counters, refreshed on every request and at Stop. */
+		/** The source's test counters, refreshed on every tick and at Stop. */
 		SceneCaptureRecording::FFrameSourceTestCounters Counters;
-		/** Counters.CaptureRequests when the source first found the viewport in no window, or -1 before that. */
-		int32 CapturesAtFirstHiddenSkip = -1;
-		/** RequestFrame calls in which the source both found the viewport in no window and asked it for a frame. */
-		int32 CapturesInHiddenCalls = 0;
-		/** The TimeSeconds of every RequestFrame in which the source found nothing presenting the viewport. */
-		TArray<double> HiddenRequestTimes;
+		/** Recorder ticks in which the source found nothing presenting the viewport. */
+		int32 HiddenTicks = 0;
 	};
 
-	/** Frames that show capture is running from where the viewport is now; any is proof, a few rule out a straggler. */
+	/** Ticks with the viewport shown that prove capture runs from where it is now; a few rule out a straggler. */
 	constexpr int32 FramesToShowCapture = 3;
 
-	/** Frames waited for in a window the viewport moved to, enough that a rebuild per frame would stand out. */
+	/** Ticks waited for in a window the viewport moved to. */
 	constexpr int32 SteadyFramesAfterMove = 10;
 
-	/** How many of Log's collected frames were requested after TimeSeconds. */
-	int32 CountCollectedAfter(const FSourceLog& Log, double TimeSeconds)
-	{
-		int32 Count = 0;
-		for (const double Time : Log.CollectedTimes)
-		{
-			Count += Time > TimeSeconds ? 1 : 0;
-		}
-		return Count;
-	}
-
-	/** The real viewport source, logging its calls so a test can find the widgets the indicator attached and the frames that arrived. */
+	/** The real viewport source, logging its calls so a test can find the widgets the indicator attached and what it saw. */
 	class FLoggingSource final : public SceneCaptureRecording::IRecordingFrameSource
 	{
 	public:
@@ -119,28 +100,17 @@ namespace
 			return Inner->IsAlive();
 		}
 
-		virtual void RequestFrame(double TimeSeconds) override
+		virtual TSharedRef<UE::RealtimeRecorder::IVideoProducer, ESPMode::ThreadSafe> GetProducer() override
 		{
-			Log->RequestedTimes.Add(TimeSeconds);
-			const SceneCaptureRecording::FFrameSourceTestCounters Before = Inner->GetCountersForTesting();
-			Inner->RequestFrame(TimeSeconds);
-			Log->Counters = Inner->GetCountersForTesting();
-			if (Log->Counters.HiddenSkips > Before.HiddenSkips)
-			{
-				Log->HiddenRequestTimes.Add(TimeSeconds);
-				if (Log->CapturesAtFirstHiddenSkip < 0)
-				{
-					Log->CapturesAtFirstHiddenSkip = Before.CaptureRequests;
-				}
-				Log->CapturesInHiddenCalls += Log->Counters.CaptureRequests - Before.CaptureRequests;
-			}
+			return Inner->GetProducer();
 		}
 
-		virtual void CollectFrames(TArray<SceneCaptureRecording::FRecordedFrame>& OutFrames) override
+		virtual void Tick() override
 		{
-			const int32 FirstNew = OutFrames.Num();
-			Inner->CollectFrames(OutFrames);
-			LogCollected(OutFrames, FirstNew);
+			const SceneCaptureRecording::FFrameSourceTestCounters Before = Inner->GetCountersForTesting();
+			Inner->Tick();
+			Log->Counters = Inner->GetCountersForTesting();
+			Log->HiddenTicks += Log->Counters.HiddenSkips - Before.HiddenSkips;
 		}
 
 		virtual void CollectWarnings(TArray<FString>& OutWarnings) override
@@ -148,11 +118,9 @@ namespace
 			Inner->CollectWarnings(OutWarnings);
 		}
 
-		virtual void Stop(TArray<SceneCaptureRecording::FRecordedFrame>& OutFrames) override
+		virtual void Stop() override
 		{
-			const int32 FirstNew = OutFrames.Num();
-			Inner->Stop(OutFrames);
-			LogCollected(OutFrames, FirstNew);
+			Inner->Stop();
 			Log->Counters = Inner->GetCountersForTesting();
 		}
 
@@ -185,18 +153,9 @@ namespace
 		}
 
 	private:
-		void LogCollected(const TArray<SceneCaptureRecording::FRecordedFrame>& Frames, int32 FirstNew)
-		{
-			for (int32 Index = FirstNew; Index < Frames.Num(); ++Index)
-			{
-				Log->CollectedTimes.Add(Frames[Index].TimeSeconds);
-			}
-		}
-
 		TUniquePtr<SceneCaptureRecording::IRecordingFrameSource> Inner;
 		TSharedRef<FSourceLog> Log;
 	};
-
 	TArray<TSharedRef<SWindow>> FindRecordingWindows()
 	{
 		TArray<TSharedRef<SWindow>> Found;
@@ -459,15 +418,10 @@ BEGIN_DEFINE_SPEC(FSceneCaptureRecordingLiveSpec, "AIAssistant.Toolsets.SceneCap
 		return Options;
 	}
 
-	/**
-	 * Records the PIE viewport for 2 s with whatever backend is selected and checks the file: its length, its frames,
-	 * the indicator border at its edge, and the PIE world in the result. With bExpectConstantRateFile, also that the
-	 * file holds a frame for every tick of the ffmpeg writer's 60 fps output over its duration, however fast the
-	 * viewport presented. Ends PIE, then calls Done.
-	 */
-	void RecordPIEViewportAndCheck(bool bExpectConstantRateFile, const FDoneDelegate& Done)
+	/** Check the video-only PIE recording, including the indicator and world identity. */
+	void RecordPIEViewportAndCheck(const FDoneDelegate& Done)
 	{
-		StartPIE([this, bExpectConstantRateFile, Done]()
+		StartPIE([this, Done]()
 		{
 			FSceneCaptureRecordingOptions Options;
 			Options.Source = ESceneCaptureRecordingSource::GameViewport;
@@ -479,19 +433,14 @@ BEGIN_DEFINE_SPEC(FSceneCaptureRecordingLiveSpec, "AIAssistant.Toolsets.SceneCap
 			WaitUntil(TEXT("RecordViewport to complete"), [this]()
 			{
 				return Result->bIsComplete;
-			}, [this, bExpectConstantRateFile, Done]()
+			}, [this, Done]()
 			{
 				if (const TUniquePtr<UE::MediaToolsetVideo::IVideoFrameReader> Reader = OpenResultVideo())
 				{
 					const UE::MediaToolsetVideo::FVideoFileInfo& Info = Reader->GetInfo();
 					TestTrue(FString::Printf(TEXT("Duration %.3f s is in [1.5, 2.6]"), Info.DurationSeconds), Info.DurationSeconds >= 1.5 && Info.DurationSeconds <= 2.6);
 					TestTrue(FString::Printf(TEXT("FrameCount %lld is at least 10"), Info.FrameCount), Info.FrameCount >= 10);
-					if (bExpectConstantRateFile)
-					{
-						const double ConstantRateFrames = Info.DurationSeconds * 60.0;
-						TestTrue(FString::Printf(TEXT("The file's %lld frames are 60 fps over its %.3f s, %.1f, so the constant-rate ffmpeg writer made it"), Info.FrameCount, Info.DurationSeconds, ConstantRateFrames),
-							FMath::Abs(static_cast<double>(Info.FrameCount) - ConstantRateFrames) <= 2.0);
-					}
+					TestFalse(TEXT("Viewport recordings are video-only by default"), Info.bHasAudio);
 
 					FImage Frame;
 					double ActualTime = 0.0;
@@ -680,10 +629,14 @@ BEGIN_DEFINE_SPEC(FSceneCaptureRecordingLiveSpec, "AIAssistant.Toolsets.SceneCap
 			OutSkipReason = TEXT("Skipped: these tests need a rendering editor with Slate; run UnrealEditor.exe without -nullrhi.");
 			return false;
 		}
-		FString UnsupportedError;
-		if (!UE::MediaToolsetVideo::FVideoRecording::IsSupported(UnsupportedError))
+		if (!GEngine || !GEngine->GetEngineSubsystem<URealtimeRecorderSubsystem>())
 		{
-			OutSkipReason = FString::Printf(TEXT("Skipped: this platform cannot record video. %s"), *UnsupportedError);
+			OutSkipReason = TEXT("Skipped: the Realtime Recorder subsystem, which records viewports, is not running.");
+			return false;
+		}
+		if (!UE::MediaToolsetVideo::IVideoFrameReader::Create().IsValid())
+		{
+			OutSkipReason = TEXT("Skipped: no video frame reader is available on this platform to inspect recorded MP4s.");
 			return false;
 		}
 		return true;
@@ -836,39 +789,40 @@ void FSceneCaptureRecordingLiveSpec::Define()
 			Done.Execute();
 			return;
 		}
-		RecordPIEViewportAndCheck(false, Done);
+		RecordPIEViewportAndCheck(Done);
 	});
 
-	LatentIt(TEXT("RecordsPIEViewportWithFfmpegBackend"), FTimespan::FromSeconds(300.0), [this](const FDoneDelegate& Done)
+	LatentIt(TEXT("RecordsRenderedPIEViewportWithAudio"), FTimespan::FromSeconds(300.0), [this](const FDoneDelegate& Done)
 	{
 		if (!bLive)
 		{
 			Done.Execute();
 			return;
 		}
-		FString UnavailableReason;
-		if (!UE::MediaToolsetVideo::IsFfmpegWriterAvailable(UnavailableReason) || !UE::MediaToolsetVideo::IsFfmpegReaderAvailable(UnavailableReason))
+		StartPIE([this, Done]()
 		{
-			AddInfo(FString::Printf(TEXT("Skipped: the ffmpeg video backends are unavailable. %s"), *UnavailableReason));
-			Done.Execute();
-			return;
-		}
-		// Restored in LatentAfterEach, so a failure here cannot leave later tests on ffmpeg.
-		IConsoleVariable* const BackendVariable = IConsoleManager::Get().FindConsoleVariable(TEXT("r.MediaToolsetVideo.Backend"));
-		if (!TestNotNull(TEXT("r.MediaToolsetVideo.Backend exists"), BackendVariable))
-		{
-			Done.Execute();
-			return;
-		}
-		SavedVideoBackend = BackendVariable->GetString();
-		BackendVariable->Set(TEXT("ffmpeg"), ECVF_SetByCode);
-		FString Error;
-		if (!TestTrue(FString::Printf(TEXT("Recording is supported on the ffmpeg backend (error: '%s')"), *Error), UE::MediaToolsetVideo::IVideoFileWriter::IsSupported(Error)))
-		{
-			Done.Execute();
-			return;
-		}
-		RecordPIEViewportAndCheck(true, Done);
+			FSceneCaptureRecordingOptions Options;
+			Options.World = GEditor->PlayWorld;
+			Options.CapturePoint = ESceneCaptureRecordingCapturePoint::Rendered;
+			Options.bCaptureAudio = true;
+			Options.MaxResolution = 640;
+			Result.Reset(USceneCaptureToolset::RecordViewport(Options, 2.0f));
+			WaitUntil(TEXT("rendered recording with audio to complete"), [this]()
+			{
+				return Result->bIsComplete;
+			}, [this, Done]()
+			{
+				if (const TUniquePtr<UE::MediaToolsetVideo::IVideoFrameReader> Reader = OpenResultVideo())
+				{
+					TestTrue(TEXT("MP4 has an audio track"), Reader->GetInfo().bHasAudio);
+					TestTrue(TEXT("The rendered viewport produced multiple frames"), Result->Value.FrameCount > 1);
+				}
+				EndPIE([Done]()
+				{
+					Done.Execute();
+				}, Done);
+			}, Done);
+		}, Done);
 	});
 
 	LatentIt(TEXT("PIEEndGivesViewportClosed"), FTimespan::FromSeconds(300.0), [this](const FDoneDelegate& Done)
@@ -1177,9 +1131,9 @@ void FSceneCaptureRecordingLiveSpec::Define()
 				return;
 			}
 
-			WaitUntil(TEXT("the first frames from the cube editor's own window"), [Log]()
+			WaitUntil(TEXT("ticks with the cube editor shown in its own window"), [Log]()
 			{
-				return CountCollectedAfter(*Log, -1.0) >= FramesToShowCapture;
+				return Log->Counters.ShownTicks >= SteadyFramesAfterMove;
 			}, [this, Done, Log, WeakCubeTab, WeakCubeWidget, WeakStartWindow]()
 			{
 				const TSharedPtr<SDockTab> CubeTab = WeakCubeTab.Pin();
@@ -1188,7 +1142,6 @@ void FSceneCaptureRecordingLiveSpec::Define()
 					Done.Execute();
 					return;
 				}
-				const int32 BuildsBeforeMove = Log->Counters.GrabberBuilds;
 				MovedTab = CubeTab;
 				MovedContent = CubeTab->GetContent();
 				CubeTab->SetContent(SNullWidget::NullWidget);
@@ -1199,70 +1152,42 @@ void FSceneCaptureRecordingLiveSpec::Define()
 						MovedContent.ToSharedRef()
 					];
 				FSlateApplication::Get().AddWindow(MoveWindow.ToSharedRef());
-
-				// Once the source has rebuilt against the new window, frames requested after that come from it. Enough of
-				// them are waited for that rebuilding on every request, the regression, would show in the build count.
-				const TSharedRef<double> RebuiltAt = MakeShared<double>(TNumericLimits<double>::Max());
-				const TSharedRef<int32> BuildsAtRebuild = MakeShared<int32>(0);
-				WaitUntil(TEXT("steady frames from the window the viewport moved to"), [Log, BuildsBeforeMove, RebuiltAt, BuildsAtRebuild]()
+				const int32 ShownBeforeMove = Log->Counters.ShownTicks;
+				WaitUntil(TEXT("ticks with the viewport shown in the window it moved to"), [this, Log, ShownBeforeMove, WeakCubeWidget]()
 				{
-					if (*RebuiltAt == TNumericLimits<double>::Max() && Log->Counters.GrabberBuilds > BuildsBeforeMove && Log->RequestedTimes.Num() > 0)
-					{
-						*RebuiltAt = Log->RequestedTimes.Last();
-						*BuildsAtRebuild = Log->Counters.GrabberBuilds;
-					}
-					return CountCollectedAfter(*Log, *RebuiltAt) >= SteadyFramesAfterMove;
-				}, [this, Done, Log, WeakCubeWidget, WeakStartWindow, RebuiltAt, BuildsAtRebuild]()
-				{
-					// The new window's first layout passes may resize the viewport once or twice; one build per frame is the bug.
-					const int32 SteadyBuilds = Log->Counters.GrabberBuilds - *BuildsAtRebuild;
-					TestTrue(FString::Printf(TEXT("At most 2 grabber builds over %d frames in the new window (got %d)"), SteadyFramesAfterMove, SteadyBuilds), SteadyBuilds <= 2);
 					const TSharedPtr<SEditorViewport> PinnedCubeWidget = WeakCubeWidget.Pin();
-					TestTrue(TEXT("The cube editor's viewport is now in the new window"),
-						PinnedCubeWidget && FSlateApplication::Get().FindWidgetWindow(PinnedCubeWidget.ToSharedRef()) == MoveWindow);
+					return PinnedCubeWidget && FSlateApplication::Get().FindWidgetWindow(PinnedCubeWidget.ToSharedRef()) == MoveWindow
+						&& Log->Counters.ShownTicks >= ShownBeforeMove + SteadyFramesAfterMove;
+				}, [this, Done, Log, WeakStartWindow]()
+				{
 					TestTrue(TEXT("The window the viewport left survives"), WeakStartWindow.IsValid());
 					TestTrue(TEXT("Recording continues after the move to a new window"), IsRecording());
-					AddInfo(FString::Printf(TEXT("Rebuilt against the new window by %.2f s"), *RebuiltAt));
-					const int32 BuildsBeforeGap = Log->Counters.GrabberBuilds;
 					const int32 SkipsBeforeGap = Log->Counters.HiddenSkips;
 					MoveWindow->SetContent(SNullWidget::NullWidget);
-
 					WaitUntil(TEXT("the source to see the viewport in no window"), [Log, SkipsBeforeGap]()
 					{
 						return Log->Counters.HiddenSkips > SkipsBeforeGap;
-					}, [this, Done, Log, BuildsBeforeGap]()
+					}, [this, Done, Log]()
 					{
 						TestTrue(TEXT("Recording continues while the viewport is in no window"), IsRecording());
-						TestEqual(TEXT("No grabber is built while the viewport is in no window"), Log->Counters.GrabberBuilds, BuildsBeforeGap);
-						const int32 BuildsBeforeDock = Log->Counters.GrabberBuilds;
 						RestoreMovedContent();
-
-						const TSharedRef<double> RedockedAt = MakeShared<double>(TNumericLimits<double>::Max());
-						WaitUntil(TEXT("frames after docking back"), [Log, BuildsBeforeDock, RedockedAt]()
+						const int32 ShownBeforeDock = Log->Counters.ShownTicks;
+						WaitUntil(TEXT("ticks after docking back"), [Log, ShownBeforeDock]()
 						{
-							if (*RedockedAt == TNumericLimits<double>::Max() && Log->Counters.GrabberBuilds > BuildsBeforeDock && Log->RequestedTimes.Num() > 0)
-							{
-								*RedockedAt = Log->RequestedTimes.Last();
-							}
-							return CountCollectedAfter(*Log, *RedockedAt) >= FramesToShowCapture;
-						}, [this, Done, Log, RedockedAt]()
+							return Log->Counters.ShownTicks >= ShownBeforeDock + FramesToShowCapture;
+						}, [this, Done, Log]()
 						{
 							TestTrue(TEXT("Recording continues after docking back, with the window it moved to closed"), IsRecording());
-							StopRecording(RecordingId, [this, Done, Log, RedockedAt]()
+							StopRecording(RecordingId, [this, Done, Log]()
 							{
 								TestEqual(TEXT("StopReason"), Result->Value.StopReason, ESceneCaptureRecordingStopReason::Requested);
 								OpenResultVideo();
-								const int32 Requested = Log->RequestedTimes.Num();
-								AddInfo(FString::Printf(TEXT("Re-docked by %.2f s; %d requests, %d captures, %d frames collected, %d hidden skips, %d grabber builds"),
-									*RedockedAt, Requested, Log->Counters.CaptureRequests, Log->CollectedTimes.Num(), Log->Counters.HiddenSkips, Log->Counters.GrabberBuilds));
+								AddInfo(FString::Printf(TEXT("%d shown ticks, %d hidden ticks, %d frames"), Log->Counters.ShownTicks, Log->Counters.HiddenSkips, Result->Value.FrameCount));
 								const int32 MoveWarnings = Result->Value.Warnings.FilterByPredicate([](const FString& Warning)
 								{
 									return Warning == TEXT("The viewport moved to another window while recording.");
 								}).Num();
 								TestEqual(TEXT("One window-move warning"), MoveWarnings, 1);
-								// One build at Start, one per window and a few for layout settling in each.
-								TestTrue(FString::Printf(TEXT("Grabber builds %d are bounded: at least 3 and at most 8, over %d requests"), Log->Counters.GrabberBuilds, Requested),
-									Log->Counters.GrabberBuilds >= 3 && Log->Counters.GrabberBuilds <= 8);
 								Done.Execute();
 							}, Done);
 						}, Done);
@@ -1273,8 +1198,7 @@ void FSceneCaptureRecordingLiveSpec::Define()
 	});
 
 	// A tab switched to the background leaves its content in no window, which is hiding, not closing: the recording runs
-	// on with a gap. Taking the cube editor's tab content out of its tab stands in for that. The viewport is shown again
-	// as soon as the source has handled it being hidden, since how long it stays hidden does not matter.
+	// on with a gap. Taking the cube editor's tab content out of its tab stands in for that.
 	LatentIt(TEXT("KeepsRecordingWhileViewportHidden"), FTimespan::FromSeconds(180.0), [this](const FDoneDelegate& Done)
 	{
 		if (!bLive)
@@ -1294,7 +1218,6 @@ void FSceneCaptureRecordingLiveSpec::Define()
 			const TWeakPtr<SEditorViewport> WeakCubeWidget = SceneCaptureRecording::FindEditorViewportForTesting(Cube.ViewportId);
 			const TSharedRef<FSourceLog> Log = MakeShared<FSourceLog>();
 			InstallLoggingHooks(Log);
-			// Every tick asks for a frame, so the tick right after the detach is sure to.
 			FSceneCaptureRecordingOptions Options = MakeViewportIdOptions(Cube.ViewportId);
 			Options.FrameRate = 0.f;
 			if (!StartRecording(Options))
@@ -1303,9 +1226,9 @@ void FSceneCaptureRecordingLiveSpec::Define()
 				return;
 			}
 
-			WaitUntil(TEXT("the first frames from the cube editor"), [Log]()
+			WaitUntil(TEXT("ticks with the cube editor shown"), [Log]()
 			{
-				return CountCollectedAfter(*Log, -1.0) >= FramesToShowCapture;
+				return Log->Counters.ShownTicks >= FramesToShowCapture;
 			}, [this, Done, Log, WeakCubeTab, WeakCubeWidget]()
 			{
 				const TSharedPtr<SDockTab> CubeTab = WeakCubeTab.Pin();
@@ -1320,58 +1243,38 @@ void FSceneCaptureRecordingLiveSpec::Define()
 				const TSharedPtr<SEditorViewport> PinnedCubeWidget = WeakCubeWidget.Pin();
 				TestTrue(TEXT("The cube editor's viewport is alive and in no window"),
 					PinnedCubeWidget && !FSlateApplication::Get().FindWidgetWindow(PinnedCubeWidget.ToSharedRef()).IsValid());
-				// Within the detach's own tick, before Slate has laid anything out again or the cached window is rechecked.
+				// Within the detach's own tick, before Slate has laid anything out again.
 				const SceneCaptureRecording::FFrameSourceTestCounters BeforeSameTick = Log->Counters;
-				const int32 RequestsBeforeSameTick = Log->RequestedTimes.Num();
 				Recorder().TickForTesting();
-				TestTrue(TEXT("The tick after the detach asked the source for a frame"), Log->RequestedTimes.Num() > RequestsBeforeSameTick);
-				TestTrue(TEXT("That request found the viewport hidden"), Log->Counters.HiddenSkips > BeforeSameTick.HiddenSkips);
-				TestEqual(TEXT("That request asked the viewport for no frame"), Log->Counters.CaptureRequests, BeforeSameTick.CaptureRequests);
-
-				WaitUntil(TEXT("the source to see the viewport hidden"), [Log]()
+				TestTrue(TEXT("The tick after the detach found the viewport hidden"), Log->Counters.HiddenSkips > BeforeSameTick.HiddenSkips);
+				const int32 HiddenAtRestore = Log->Counters.HiddenSkips;
+				RestoreMovedContent();
+				WaitUntil(TEXT("ticks after the viewport is shown again"), [Log, BeforeSameTick]()
 				{
-					return Log->Counters.HiddenSkips > 0;
-				}, [this, Done, Log]()
+					return Log->Counters.ShownTicks >= BeforeSameTick.ShownTicks + FramesToShowCapture;
+				}, [this, Done, Log, HiddenAtRestore]()
 				{
-					TestTrue(TEXT("Recording is still active once the hidden viewport has been handled"), IsRecording());
-					const int32 CapturesAtRestore = Log->Counters.CaptureRequests;
-					TestEqual(TEXT("No frame was asked of the viewport between its being seen hidden and the restore"), CapturesAtRestore, Log->CapturesAtFirstHiddenSkip);
-					TestEqual(TEXT("No RequestFrame call both found the viewport hidden and asked for a frame"), Log->CapturesInHiddenCalls, 0);
-					const double HiddenSeenAt = Log->RequestedTimes.Num() > 0 ? Log->RequestedTimes.Last() : 0.0;
-					const int32 CollectedWhileHidden = Log->CollectedTimes.Num();
-					RestoreMovedContent();
-
-					WaitUntil(TEXT("frames after the viewport is shown again"), [Log, CollectedWhileHidden]()
+					TestTrue(TEXT("Recording is still active after the viewport is shown again"), IsRecording());
+					StopRecording(RecordingId, [this, Done, Log, HiddenAtRestore]()
 					{
-						return Log->CollectedTimes.Num() > CollectedWhileHidden;
-					}, [this, Done, Log, CapturesAtRestore, HiddenSeenAt]()
-					{
-						TestTrue(TEXT("Recording is still active after the viewport is shown again"), IsRecording());
-						StopRecording(RecordingId, [this, Done, Log, CapturesAtRestore, HiddenSeenAt]()
+						TestEqual(TEXT("StopReason"), Result->Value.StopReason, ESceneCaptureRecordingStopReason::Requested);
+						OpenResultVideo();
+						AddInfo(FString::Printf(TEXT("%d hidden ticks at restore, %d shown ticks, %d frames"), HiddenAtRestore, Log->Counters.ShownTicks, Result->Value.FrameCount));
+						const int32 HiddenWarnings = Result->Value.Warnings.FilterByPredicate([](const FString& Warning)
 						{
-							TestEqual(TEXT("StopReason"), Result->Value.StopReason, ESceneCaptureRecordingStopReason::Requested);
-							OpenResultVideo();
-							AddInfo(FString::Printf(TEXT("Hidden seen at %.2f s; %d requests, %d captures, %d hidden skips, %d frames collected, %d grabber builds"),
-								HiddenSeenAt, Log->RequestedTimes.Num(), Log->Counters.CaptureRequests, Log->Counters.HiddenSkips, Log->CollectedTimes.Num(), Log->Counters.GrabberBuilds));
-							TestTrue(TEXT("Frames were asked of the viewport again once it was shown"), Log->Counters.CaptureRequests > CapturesAtRestore);
-							TestTrue(FString::Printf(TEXT("Frames arrive after the viewport is shown again (%d after %.2f s)"), CountCollectedAfter(*Log, HiddenSeenAt), HiddenSeenAt),
-								CountCollectedAfter(*Log, HiddenSeenAt) > 0);
-							const int32 HiddenWarnings = Result->Value.Warnings.FilterByPredicate([](const FString& Warning)
-							{
-								return Warning == TEXT("The viewport was hidden for part of the recording, so the video has a gap.");
-							}).Num();
-							TestEqual(TEXT("One hidden-gap warning"), HiddenWarnings, 1);
-							Done.Execute();
-						}, Done);
+							return Warning == TEXT("The viewport was hidden for part of the recording, so the video has a gap.");
+						}).Num();
+						TestEqual(TEXT("One hidden-gap warning"), HiddenWarnings, 1);
+						Done.Execute();
 					}, Done);
 				}, Done);
 			}, Done);
 		}, Done);
 	});
 
-	// A minimized window keeps the viewport's widget tree and geometry, but Slate does not present it. Nothing may be
-	// asked of the viewport meanwhile, and frames after the restore must carry their own times, not ones from the gap.
-	// The cube editor's content goes into a test window first, so minimizing it leaves the main window alone.
+	// A minimized window keeps the viewport's widget tree and geometry, but Slate does not present it, so the present
+	// hook delivers nothing and the video has a gap. The cube editor's content goes into a test window first, so
+	// minimizing it leaves the main window alone.
 	LatentIt(TEXT("MinimizedWindowLeavesGapAndResumesFresh"), FTimespan::FromSeconds(240.0), [this](const FDoneDelegate& Done)
 	{
 		if (!bLive)
@@ -1416,46 +1319,32 @@ void FSceneCaptureRecordingLiveSpec::Define()
 					Done.Execute();
 					return;
 				}
-				WaitUntil(TEXT("the first frames from the test window"), [Log]()
+				WaitUntil(TEXT("ticks with the test window shown"), [Log]()
 				{
-					return CountCollectedAfter(*Log, -1.0) >= FramesToShowCapture;
+					return Log->Counters.ShownTicks >= FramesToShowCapture;
 				}, [this, Done, Log]()
 				{
 					TestEqual(TEXT("Nothing was hidden before the minimize"), Log->Counters.HiddenSkips, 0);
-					const int32 BuildsBeforeMinimize = Log->Counters.GrabberBuilds;
 					MoveWindow->Minimize();
-					// Enough hidden requests that a grabber still running would have queued timestamps for them.
-					constexpr int32 HiddenRequestsToWaitFor = 10;
-					WaitUntil(TEXT("requests while the window is minimized"), [this, Log]()
+					constexpr int32 HiddenTicksToWaitFor = 10;
+					WaitUntil(TEXT("ticks while the window is minimized"), [this, Log]()
 					{
-						return MoveWindow->IsWindowMinimized() && Log->HiddenRequestTimes.Num() >= HiddenRequestsToWaitFor;
-					}, [this, Done, Log, BuildsBeforeMinimize]()
+						return MoveWindow->IsWindowMinimized() && Log->Counters.HiddenSkips >= HiddenTicksToWaitFor;
+					}, [this, Done, Log]()
 					{
 						TestTrue(TEXT("Recording continues while the window is minimized"), IsRecording());
-						TestEqual(TEXT("No frame was asked of the viewport once its window was minimized"), Log->CapturesInHiddenCalls, 0);
-						const int32 CapturesWhileMinimized = Log->Counters.CaptureRequests;
-						TestEqual(TEXT("No frame was asked of the viewport from the first minimized request on"), CapturesWhileMinimized, Log->CapturesAtFirstHiddenSkip);
-						const double GapStart = Log->HiddenRequestTimes[0];
+						const int32 ShownBeforeRestore = Log->Counters.ShownTicks;
 						MoveWindow->Restore();
-						WaitUntil(TEXT("frames after the restore"), [Log]()
+						WaitUntil(TEXT("ticks after the restore"), [Log, ShownBeforeRestore]()
 						{
-							return CountCollectedAfter(*Log, Log->HiddenRequestTimes.Last()) >= FramesToShowCapture;
-						}, [this, Done, Log, BuildsBeforeMinimize, GapStart]()
+							return Log->Counters.ShownTicks >= ShownBeforeRestore + FramesToShowCapture;
+						}, [this, Done, Log]()
 						{
-							const double GapEnd = Log->HiddenRequestTimes.Last();
-							int32 FramesInGap = 0;
-							for (const double Time : Log->CollectedTimes)
-							{
-								FramesInGap += Time >= GapStart && Time <= GapEnd ? 1 : 0;
-							}
-							AddInfo(FString::Printf(TEXT("Minimized from %.2f s to %.2f s; %d hidden requests, %d frames collected, %d grabber builds"),
-								GapStart, GapEnd, Log->HiddenRequestTimes.Num(), Log->CollectedTimes.Num(), Log->Counters.GrabberBuilds));
-							TestEqual(TEXT("No collected frame carries a time from while the window was minimized"), FramesInGap, 0);
-							TestTrue(TEXT("The grabber was rebuilt for the restore"), Log->Counters.GrabberBuilds > BuildsBeforeMinimize);
-							StopRecording(RecordingId, [this, Done]()
+							StopRecording(RecordingId, [this, Done, Log]()
 							{
 								TestEqual(TEXT("StopReason"), Result->Value.StopReason, ESceneCaptureRecordingStopReason::Requested);
 								OpenResultVideo();
+								AddInfo(FString::Printf(TEXT("%d hidden ticks, %d shown ticks, %d frames"), Log->Counters.HiddenSkips, Log->Counters.ShownTicks, Result->Value.FrameCount));
 								const int32 HiddenWarnings = Result->Value.Warnings.FilterByPredicate([](const FString& Warning)
 								{
 									return Warning == TEXT("The viewport was hidden for part of the recording, so the video has a gap.");
@@ -1475,19 +1364,29 @@ void FSceneCaptureRecordingLiveSpec::Define()
 		}, Done);
 	});
 
-	It(TEXT("SkipsWhereVideoCannotBeRecorded"), [this]()
+	It(TEXT("ReportsWhenNoEncoderCanOpen"), [this]()
 	{
-		UE::MediaToolsetVideo::FVideoRecording::SetUnsupportedErrorForTesting(TEXT("fake platform without a video writer"));
-		FString SkipReason;
-		const bool bCanRecord = CanRecordLive(SkipReason);
-		UE::MediaToolsetVideo::FVideoRecording::SetUnsupportedErrorForTesting(FString());
-		TestFalse(TEXT("No live recording without a writer"), bCanRecord);
-		if (bLive)
+		if (!bLive)
 		{
-			TestTrue(FString::Printf(TEXT("The reason '%s' carries the writer's error"), *SkipReason), SkipReason.Contains(TEXT("fake platform without a video writer")));
+			return;
 		}
+		IConsoleVariable* const ForceUnavailable = IConsoleManager::Get().FindConsoleVariable(TEXT("RealtimeRecorder.Debug.ForceEncoderUnavailable"));
+		if (!TestNotNull(TEXT("RealtimeRecorder.Debug.ForceEncoderUnavailable exists"), ForceUnavailable))
+		{
+			return;
+		}
+		const int32 Previous = ForceUnavailable->GetInt();
+		ForceUnavailable->SetWithCurrentPriority(1);
+		FSceneCaptureRecordingOptions Options;
+		Options.Source = ESceneCaptureRecordingSource::EditorViewport;
+		FSceneCaptureRecordingStatus Status;
+		FString Error;
+		const bool bStarted = Recorder().Start(Options, 1.0, Status, Error);
+		ForceUnavailable->SetWithCurrentPriority(Previous);
+		TestFalse(TEXT("No recording starts without an encoder"), bStarted);
+		TestTrue(FString::Printf(TEXT("The reason '%s' carries the recorder's Unavailable error"), *Error), Error.Contains(TEXT("[Unavailable]")) && Error.Contains(TEXT("ForceEncoderUnavailable")));
+		TestEqual(TEXT("No indicator window is left"), FindRecordingWindows().Num(), 0);
 	});
-
 	LatentIt(TEXT("LastInteractedIsMarkedButNotRecordedByDefault"), FTimespan::FromSeconds(180.0), [this](const FDoneDelegate& Done)
 	{
 		if (!bLive)

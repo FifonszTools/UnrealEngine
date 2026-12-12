@@ -5,6 +5,10 @@
 #include "ShowFlags/VisualizeShowFlags.h"
 #include "ShowFlags/PostProcessShowFlags.h"
 
+#if WITH_SCENECAPTURE_REALTIME_RECORDER
+#include "RealtimeRecorderSubsystem.h"
+#endif
+
 #include "BufferVisualizationData.h"
 #include "Blueprint/BlueprintExceptionInfo.h"
 #include "Camera/CameraTypes.h"
@@ -1110,24 +1114,30 @@ void UE::SceneCaptureToolset::ValidateSfgVisualizeFlagNames()
 TArray<FSceneCaptureWorldInfo> USceneCaptureToolset::ListWorlds()
 {
 	TArray<FSceneCaptureWorldInfo> Result;
+#if WITH_SCENECAPTURE_REALTIME_RECORDER
+	// The Realtime Recorder owns world discovery for every capture tool when available; fall back to GEngine otherwise.
+	if (const URealtimeRecorderSubsystem* const Recorder = GEngine ? GEngine->GetEngineSubsystem<URealtimeRecorderSubsystem>() : nullptr)
+	{
+		for (const FRealtimeRecorderWorldInfo& Listed : Recorder->ListWorlds())
+		{
+			if (IsExposedWorldType(Listed.WorldType))
+			{
+				Result.Add(MakeWorldInfo(Listed.World));
+			}
+		}
+		return Result;
+	}
+#endif
 	if (!GEngine)
 	{
 		return Result;
 	}
-
-	for (const FWorldContext& Ctx : GEngine->GetWorldContexts())
+	for (const FWorldContext& Context : GEngine->GetWorldContexts())
 	{
-		if (!IsExposedWorldType(Ctx.WorldType))
+		if (IsExposedWorldType(Context.WorldType) && Context.World())
 		{
-			continue;
+			Result.Add(MakeWorldInfo(Context.World()));
 		}
-
-		if (!Ctx.World())
-		{
-			continue;
-		}
-
-		Result.Add(MakeWorldInfo(Ctx.World()));
 	}
 	return Result;
 }

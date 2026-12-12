@@ -29,13 +29,9 @@ namespace UE::SceneCaptureToolset::Recording
 	};
 
 	/**
-	 * Starts following which editor viewport the user last interacted with, by watching Slate focus changes; the
-	 * engine records this only for level viewports. Costs one delegate and a weak pointer. StartupModule; game thread.
+	 * One entry per editor viewport with a live widget and scene viewport, from URealtimeRecorderEditorSubsystem, which
+	 * owns the ids for every capture tool. Game thread.
 	 */
-	void StartTrackingEditorViewportInteraction();
-	void StopTrackingEditorViewportInteraction();
-
-	/** One entry per editor viewport with a live widget and scene viewport, assigning ids as needed. Game thread. */
 	TArray<FSceneCaptureEditorViewport> ListEditorViewports();
 
 	/**

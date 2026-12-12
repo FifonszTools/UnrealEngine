@@ -31,6 +31,13 @@
 		{
 			"Name": "MediaToolset",
 			"Enabled": true
+		},
+		{
+			"Name": "RealtimeRecorder",
+			"Enabled": true,
+			"PlatformAllowList": [ "Win64", "Linux", "Mac", "Android", "IOS" ],
+			"TargetDenyList": [ "Server" ],
+			"TargetConfigurationDenyList": [ "Shipping" ]
 		}
 	]
 }

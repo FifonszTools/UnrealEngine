@@ -134,7 +134,8 @@ namespace UE::SceneCaptureToolset::Recording
 		IFileManager::Get().Delete(*GetPartialRecordingOwnerPath(RecordingPath), false, true, true);
 	}
 
-	FRetentionOutcome PruneRecordings(const FString& Directory, int64 BudgetBytes, const FString& KeptFile)
+	FRetentionOutcome PruneRecordings(const FString& Directory, int64 BudgetBytes, const FString& KeptFile,
+		TConstArrayView<FString> AdditionalKeptFiles)
 	{
 		FRetentionOutcome Outcome;
 		IFileManager& FileManager = IFileManager::Get();
@@ -164,13 +165,29 @@ namespace UE::SceneCaptureToolset::Recording
 			}
 		}
 
+		auto IsProtected = [&KeptFile, AdditionalKeptFiles](const FString& Path)
+		{
+			if (FPaths::IsSamePath(Path, KeptFile))
+			{
+				return true;
+			}
+			for (const FString& Extra : AdditionalKeptFiles)
+			{
+				if (FPaths::IsSamePath(Path, Extra))
+				{
+					return true;
+				}
+			}
+			return false;
+		};
+
 		for (const FRecordingFile& File : Files)
 		{
 			if (Outcome.TotalBytesAfter <= BudgetBytes)
 			{
 				break;
 			}
-			if (FPaths::IsSamePath(File.Path, KeptFile))
+			if (IsProtected(File.Path))
 			{
 				continue;
 			}

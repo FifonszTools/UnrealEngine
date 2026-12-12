@@ -64,6 +64,8 @@ bool FSceneCaptureEditorToolCatalogTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("RecordViewport_Advertised"), Schema.Contains(TEXT("SceneCaptureToolset.SceneCaptureToolset.RecordViewport")));
 	TestTrue(TEXT("ListRecordings_Advertised"), Schema.Contains(TEXT("SceneCaptureToolset.SceneCaptureToolset.ListViewportRecordings")));
 	TestTrue(TEXT("ListEditorViewports_Advertised"), Schema.Contains(TEXT("SceneCaptureToolset.SceneCaptureToolset.ListEditorViewports")));
+	TestFalse(TEXT("RealtimeRecorder_NotRegistered"), UToolsetRegistry::IsToolsetRegistered(TEXT("RealtimeRecorder.RealtimeRecorderSubsystem")));
+	TestFalse(TEXT("RealtimeRecorderEditor_NotRegistered"), UToolsetRegistry::IsToolsetRegistered(TEXT("RealtimeRecorderEditor.RealtimeRecorderEditorSubsystem")));
 	return true;
 }
 

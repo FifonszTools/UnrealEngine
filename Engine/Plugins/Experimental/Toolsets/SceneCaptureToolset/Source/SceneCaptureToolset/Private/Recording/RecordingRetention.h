@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Containers/Array.h"
+#include "Containers/ArrayView.h"
 #include "Containers/UnrealString.h"
 #include "CoreTypes.h"
 
@@ -19,10 +20,11 @@ namespace UE::SceneCaptureToolset::Recording
 
 	/**
 	 * Deletes Viewport_*.mp4 files in Directory, oldest first by modification time with ties broken by
-	 * name, until their total is at most BudgetBytes. KeptFile is never deleted and is counted in the
-	 * total. Other files, and *.partial, are never counted or touched.
+	 * name, until their total is at most BudgetBytes. KeptFile (and any AdditionalKeptFiles) are never
+	 * deleted and are counted in the total. Other files, and *.partial, are never counted or touched.
 	 */
-	FRetentionOutcome PruneRecordings(const FString& Directory, int64 BudgetBytes, const FString& KeptFile);
+	FRetentionOutcome PruneRecordings(const FString& Directory, int64 BudgetBytes, const FString& KeptFile,
+		TConstArrayView<FString> AdditionalKeptFiles = {});
 
 	/** The process writing a partial recording, identified so that a reused process id does not match it. */
 	struct FPartialRecordingOwner

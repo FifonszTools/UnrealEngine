@@ -16,6 +16,7 @@
 
 #include "SceneCaptureRecordingTypes.generated.h"
 
+class USoundSubmix;
 class UWorld;
 
 /** Which viewport a recording captures. */
@@ -26,6 +27,16 @@ enum class ESceneCaptureRecordingSource : uint8
 	GameViewport,
 	/** An editor viewport as the user sees it, including editor overlays. Editor builds only. */
 	EditorViewport,
+};
+
+/** Where the viewport frames are captured. */
+UENUM()
+enum class ESceneCaptureRecordingCapturePoint : uint8
+{
+	/** The viewport as composited by Slate, including UI drawn over it. */
+	Presented,
+	/** The Game or PIE viewport's render target before Slate overlays. The viewport must still be drawing. */
+	Rendered,
 };
 
 /** What hosts an editor viewport. */
@@ -118,11 +129,23 @@ struct FSceneCaptureRecordingOptions
 	UPROPERTY(EditAnywhere, Category = "SceneCaptureToolset")
 	FGuid ViewportId;
 
+	/** Presented captures the composited viewport. Rendered is available for GameViewport. */
+	UPROPERTY(EditAnywhere, Category = "SceneCaptureToolset")
+	ESceneCaptureRecordingCapturePoint CapturePoint = ESceneCaptureRecordingCapturePoint::Presented;
+
+	/** Include the Game or PIE world's audio, or the editor's audio for EditorViewport. */
+	UPROPERTY(EditAnywhere, Category = "SceneCaptureToolset")
+	bool bCaptureAudio = false;
+
+	/** Optional submix to record when bCaptureAudio is true. Unset records the audio device's main mix. */
+	UPROPERTY(EditAnywhere, Category = "SceneCaptureToolset")
+	TObjectPtr<USoundSubmix> AudioSubmix;
+
 	/** Longest output edge in pixels. Frames keep their aspect and are never upscaled. */
 	UPROPERTY(EditAnywhere, Category = "SceneCaptureToolset")
 	int32 MaxResolution = 1280;
 
-	/** Frames per second to capture. 0 captures every frame the viewport presents. */
+	/** Target fps (0 = uncapped for video-only, or up to 120 with audio; positive rates with audio round up to 1..120). */
 	UPROPERTY(EditAnywhere, Category = "SceneCaptureToolset")
 	float FrameRate = 15.f;
 

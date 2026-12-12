@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "Misc/Guid.h"
+
 #include "Containers/UnrealString.h"
 #include "CoreTypes.h"
 #include "Math/Vector2D.h"
@@ -27,8 +29,8 @@ namespace UE::SceneCaptureToolset::Recording
 	class FRecordingIndicator
 	{
 	public:
-		/** Source must outlive this indicator. */
-		explicit FRecordingIndicator(IRecordingFrameSource& Source);
+		/** Source must outlive this indicator. Its Stop and Cancel controls act on RecordingId only. */
+		FRecordingIndicator(IRecordingFrameSource& Source, const FGuid& RecordingId);
 		~FRecordingIndicator();
 
 		FRecordingIndicator(const FRecordingIndicator&) = delete;
@@ -42,6 +44,7 @@ namespace UE::SceneCaptureToolset::Recording
 		FVector2D GetInitialWindowPosition() const;
 
 		IRecordingFrameSource& Source;
+		const FGuid RecordingId;
 		TSharedPtr<SWidget> Border;
 		/** The Game build's controls, attached over the viewport. Null in the editor, which uses Window. */
 		TSharedPtr<SWidget> OverlayControls;

@@ -31,14 +31,26 @@ public class SceneCaptureToolset : ModuleRules
 				"ImageWrapper",
 				"ImageCore",
 				"CinematicCamera",
+				// FMediaRequestTracker for the recordings' lifecycle; the tests also read recordings back with its video reader.
 				"MediaToolsetVideo",
-				"MovieSceneCapture",
 				"RHI",
 				"Renderer",
 				"Slate",
 				"SlateCore",
 			}
 		);
+
+		// Viewport recording runs on the Realtime Recorder, which is built only where its plugin's allow lists permit (never in
+		// Shipping); elsewhere the recording tools refuse with a reason, and capture works as before.
+		bool bWithRealtimeRecorder = Target.Type != TargetType.Server && Target.Configuration != UnrealTargetConfiguration.Shipping
+			&& (Target.Platform == UnrealTargetPlatform.Win64
+			|| Target.Platform == UnrealTargetPlatform.Linux || Target.Platform == UnrealTargetPlatform.Mac
+			|| Target.Platform == UnrealTargetPlatform.Android || Target.Platform == UnrealTargetPlatform.IOS);
+		if (bWithRealtimeRecorder)
+		{
+			PrivateDependencyModuleNames.Add("RealtimeRecorder");
+		}
+		PrivateDefinitions.Add("WITH_SCENECAPTURE_REALTIME_RECORDER=" + (bWithRealtimeRecorder ? "1" : "0"));
 
 		if (Target.bBuildEditor)
 		{
@@ -47,6 +59,8 @@ public class SceneCaptureToolset : ModuleRules
 				{
 					"EditorViewport",
 					"LevelEditor",
+					// Owns editor viewport discovery, shared with the Realtime Recorder and RenderResourceCapture.
+					"RealtimeRecorderEditor",
 					"UnrealEd",
 				}
 			);

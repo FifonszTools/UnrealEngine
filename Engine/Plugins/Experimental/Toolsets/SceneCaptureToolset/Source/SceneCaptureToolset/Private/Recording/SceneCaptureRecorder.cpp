@@ -4,19 +4,30 @@
 #include "Recording/SceneCaptureRecorder.h"
 
 #include "CoreGlobals.h"
-#include "Misc/CoreDelegates.h"
+#include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformMisc.h"
 #include "HAL/PlatformTime.h"
 #include "Math/UnrealMathUtility.h"
-#include "MediaToolsetVideo/VideoRecording.h"
+#include "Misc/CoreDelegates.h"
 #include "Misc/DateTime.h"
 #include "Misc/Guid.h"
 #include "Misc/Paths.h"
+#if WITH_SCENECAPTURE_REALTIME_RECORDER
+#include "RealtimeRecorderSubsystem.h"
+#include "RealtimeRecording.h"
+#endif
 #include "Recording/RecordingIndicator.h"
 #include "Recording/RecordingRetention.h"
+#if WITH_SCENECAPTURE_REALTIME_RECORDER
+#include "RecorderAudioProducer.h"
+#include "RecorderSink.h"
+#include "RecorderVideoEncoder.h"
+#include "RecorderVideoProducer.h"
+#include "Sound/SoundSubmix.h"
+#endif
 #include "SceneCaptureToolset.h"
 #include "SceneCaptureToolsetLog.h"
 #include "UObject/StrongObjectPtr.h"
@@ -25,8 +36,6 @@
 #include "Editor.h"
 #include "Editor/EditorEngine.h"
 #endif
-
-#include <atomic>
 
 namespace
 {
@@ -37,25 +46,29 @@ namespace
 		TEXT("The newest recording is always kept, so it alone can exceed the budget."));
 	TAutoConsoleVariable<int32> CVarRecordingMinFreeDiskMB(TEXT("r.SceneCaptureToolset.RecordingMinFreeDiskMB"), 1024,
 		TEXT("A viewport recording stops, keeping what it captured, when free disk space on its volume falls below this many MB."));
+	TAutoConsoleVariable<int32> CVarRecordingBitrateKbps(TEXT("r.SceneCaptureToolset.RecordingBitrateKbps"), 12000,
+		TEXT("Target H.264 bitrate of viewport recordings, in kilobits per second."));
 
+#if WITH_SCENECAPTURE_REALTIME_RECORDER
 	constexpr int64 BytesPerMB = 1024 * 1024;
-	constexpr double DiskCheckIntervalSeconds = 1.0;
-	/** With FrameRate 0, NominalFrameRate only sizes the last frame's duration; timestamps carry the real spacing. */
-	constexpr float EveryFrameNominalFrameRate = 60.f;
-	/** Writers reject far lower nominal rates; a slower FrameRate still spaces frames by its real timestamps. */
-	constexpr float MinNominalFrameRate = 1.f;
+	/** With FrameRate 0 and no audio, the nominal rate only sizes the last frame's duration. */
+	constexpr int32 EveryFrameNominalFrameRate = 60;
+	/** The Realtime Recorder's range for a recording's nominal frame rate. */
+	constexpr int32 MinNominalFrameRate = 1;
+	constexpr int32 MaxNominalFrameRate = 120;
 
 	const TCHAR* const CanceledByUserError = TEXT("The user canceled this recording and it was discarded. Ask the user before recording again.");
-	const TCHAR* const ZeroFramesError = TEXT("The viewport presented no frames while recording; nothing was saved.");
+	const TCHAR* const ZeroFramesError = TEXT("The viewport produced no frames while recording; nothing was saved.");
 	const TCHAR* const ShutdownError = TEXT("The editor shut down before the recording could be saved.");
 
-	/**
-	 * The writer's nominal rate for Options: its FrameRate floored at MinNominalFrameRate, or a stand-in when it
-	 * captures every presented frame. It also sizes the last frame's duration in the result, so the two agree.
-	 */
-	float GetNominalFrameRate(const FSceneCaptureRecordingOptions& Options)
+	/** The recorder's nominal rate for Options, which also sizes the last frame's duration in the result. */
+	int32 GetNominalFrameRate(const FSceneCaptureRecordingOptions& Options)
 	{
-		return Options.FrameRate > 0.f ? FMath::Max(Options.FrameRate, MinNominalFrameRate) : EveryFrameNominalFrameRate;
+		if (Options.FrameRate == 0.f)
+		{
+			return Options.bCaptureAudio ? MaxNominalFrameRate : EveryFrameNominalFrameRate;
+		}
+		return FMath::CeilToInt32(FMath::Clamp(Options.FrameRate, static_cast<float>(MinNominalFrameRate), static_cast<float>(MaxNominalFrameRate)));
 	}
 
 	FString ToVirtualPath(const FString& FilesystemPath)
@@ -72,6 +85,7 @@ namespace
 		}
 		return FilesystemPath;
 	}
+#endif // WITH_SCENECAPTURE_REALTIME_RECORDER
 
 	TOptional<FSceneCaptureWorldInfo> FindWorldInfo(const UWorld* World)
 	{
@@ -115,23 +129,134 @@ namespace
 		return Hooks;
 	}
 
-	/** Free bytes when they are below the floor; unset when above it or unknown. */
-	TOptional<uint64> GetFreeBytesBelowFloor(const UE::SceneCaptureToolset::Recording::FRecorderHooks& Hooks, const FString& Directory)
+#if WITH_SCENECAPTURE_REALTIME_RECORDER
+	uint64 GetFreeDiskFloorBytes()
 	{
-		const TOptional<uint64> FreeBytes = Hooks.FreeDiskBytes(Directory);
-		const uint64 FloorBytes = static_cast<uint64>(FMath::Max(0, CVarRecordingMinFreeDiskMB.GetValueOnGameThread())) * BytesPerMB;
-		if (FreeBytes.IsSet() && FreeBytes.GetValue() < FloorBytes)
-		{
-			return FreeBytes;
-		}
-		return {};
+		return static_cast<uint64>(FMath::Max(0, CVarRecordingMinFreeDiskMB.GetValueOnGameThread())) * BytesPerMB;
 	}
+
+	ESceneCaptureRecordingStopReason ToToolsetStopReason(UE::RealtimeRecorder::EStopReason Reason, ESceneCaptureRecordingStopReason LimitReason)
+	{
+		using UE::RealtimeRecorder::EStopReason;
+		switch (Reason)
+		{
+		case EStopReason::DurationLimit: return LimitReason;
+		case EStopReason::ViewportClosed: return ESceneCaptureRecordingStopReason::ViewportClosed;
+		case EStopReason::DiskSpace: return ESceneCaptureRecordingStopReason::DiskSpace;
+		case EStopReason::Error: return ESceneCaptureRecordingStopReason::Error;
+		default: return ESceneCaptureRecordingStopReason::Requested;
+		}
+	}
+
+	UE::RealtimeRecorder::EStopReason ToRecorderStopReason(ESceneCaptureRecordingStopReason Reason)
+	{
+		using UE::RealtimeRecorder::EStopReason;
+		switch (Reason)
+		{
+		case ESceneCaptureRecordingStopReason::DurationLimit: return EStopReason::DurationLimit;
+		case ESceneCaptureRecordingStopReason::ViewportClosed: return EStopReason::ViewportClosed;
+		case ESceneCaptureRecordingStopReason::DiskSpace: return EStopReason::DiskSpace;
+		case ESceneCaptureRecordingStopReason::Error: return EStopReason::Error;
+		default: return EStopReason::Requested;
+		}
+	}
+
+	/** Passes on frames at most every Interval seconds of capture time, each stamped with its capture time. Render thread. */
+	class FPacingReceiver final : public UE::RealtimeRecorder::IVideoFrameReceiver
+	{
+	public:
+		FPacingReceiver(const TSharedRef<UE::RealtimeRecorder::IVideoFrameReceiver, ESPMode::ThreadSafe>& InDownstream, double InInterval)
+			: Downstream(InDownstream)
+			, Interval(InInterval)
+		{
+		}
+
+		virtual void OnSourceFrame_RenderThread(FRHITexture* Source, const FIntRect& Region, const UE::RealtimeRecorder::FFrameTiming& Timing) override
+		{
+			if (Interval > 0.0)
+			{
+				// A quarter interval of slack, so a viewport presenting at exactly the requested rate keeps every frame.
+				if (bHaveFrame && Timing.CaptureSeconds + 0.25 * Interval < NextDueSeconds)
+				{
+					return;
+				}
+				// No burst of catch-up frames after a hitch.
+				NextDueSeconds = bHaveFrame ? FMath::Max(NextDueSeconds + Interval, Timing.CaptureSeconds + 0.5 * Interval) : Timing.CaptureSeconds + Interval;
+			}
+			if (bHaveFrame && Timing.CaptureSeconds <= LastCaptureSeconds)
+			{
+				return;
+			}
+			bHaveFrame = true;
+			LastCaptureSeconds = Timing.CaptureSeconds;
+			if (const TSharedPtr<UE::RealtimeRecorder::IVideoFrameReceiver, ESPMode::ThreadSafe> Pinned = Downstream.Pin())
+			{
+				UE::RealtimeRecorder::FFrameTiming Paced = Timing;
+				Paced.SampleSeconds = Timing.CaptureSeconds;
+				Pinned->OnSourceFrame_RenderThread(Source, Region, Paced);
+			}
+		}
+
+	private:
+		TWeakPtr<UE::RealtimeRecorder::IVideoFrameReceiver, ESPMode::ThreadSafe> Downstream;
+		const double Interval;
+		double NextDueSeconds = 0.0;
+		double LastCaptureSeconds = 0.0;
+		bool bHaveFrame = false;
+	};
+
+	/**
+	 * A viewport producer recorded at the toolset's FrameRate, which can be fractional or below 1 fps, or 0 for every
+	 * source frame: the recording takes the frames it is given with ETimingMode::Provided.
+	 */
+	class FPacedProducer final : public UE::RealtimeRecorder::IVideoProducer
+	{
+	public:
+		FPacedProducer(const TSharedRef<UE::RealtimeRecorder::IVideoProducer, ESPMode::ThreadSafe>& InInner, float FrameRate)
+			: Inner(InInner)
+			, Interval(FrameRate > 0.f ? 1.0 / FrameRate : 0.0)
+		{
+		}
+
+		virtual bool Start(const TSharedRef<UE::RealtimeRecorder::IVideoFrameReceiver, ESPMode::ThreadSafe>& Receiver, FString& OutError) override
+		{
+			Pacing = MakeShared<FPacingReceiver, ESPMode::ThreadSafe>(Receiver, Interval);
+			return Inner->Start(Pacing.ToSharedRef(), OutError);
+		}
+
+		virtual void Stop() override
+		{
+			Inner->Stop();
+		}
+
+		virtual FIntPoint GetSourceSize() const override
+		{
+			return Inner->GetSourceSize();
+		}
+
+		virtual bool IsSourceAlive() const override
+		{
+			return Inner->IsSourceAlive();
+		}
+
+		virtual FString GetDescription() const override
+		{
+			return Inner->GetDescription();
+		}
+
+	private:
+		TSharedRef<UE::RealtimeRecorder::IVideoProducer, ESPMode::ThreadSafe> Inner;
+		TSharedPtr<FPacingReceiver, ESPMode::ThreadSafe> Pacing;
+		const double Interval;
+	};
+#endif // WITH_SCENECAPTURE_REALTIME_RECORDER
 }
 
 namespace UE::SceneCaptureToolset::Recording
 {
-	/** The active recording: drives its frame source each tick, feeds FVideoRecording, and settles waiters once. */
-	class FViewportRecordingRequest final : public UE::MediaToolsetVideo::FMediaRequest
+#if WITH_SCENECAPTURE_REALTIME_RECORDER
+	/** One active recording: watches for the toolset's own stop conditions each tick and settles waiters once. */
+	class FViewportRecordingRequest final : public UE::MediaToolsetVideo::FMediaRequest, public TSharedFromThis<FViewportRecordingRequest>
 	{
 	public:
 		struct FParams
@@ -143,30 +268,27 @@ namespace UE::SceneCaptureToolset::Recording
 			TUniquePtr<IRecordingFrameSource> Source;
 			FIntPoint OutputSize = FIntPoint::ZeroValue;
 			FString FilesystemPath;
-			double LimitSeconds = 0.0;
 			ESceneCaptureRecordingStopReason LimitReason = ESceneCaptureRecordingStopReason::DurationLimit;
 			TArray<FString> Warnings;
 		};
 
-		FViewportRecordingRequest(FSceneCaptureRecorder& InOwner, FParams&& Params, const TSharedRef<UE::MediaToolsetVideo::FVideoRecording, ESPMode::ThreadSafe>& InRecording)
+		FViewportRecordingRequest(FSceneCaptureRecorder& InOwner, FParams&& Params, const TSharedRef<UE::RealtimeRecorder::FRealtimeRecording, ESPMode::ThreadSafe>& InRecording)
 			: Owner(InOwner)
 			, RecordingId(MoveTemp(Params.RecordingId))
-			, Options(MoveTemp(Params.Options))
-			, World(Options.World)
+			, SourceKind(Params.Options.Source)
+			, World(Params.Options.World)
 			, WorldInfo(MoveTemp(Params.WorldInfo))
 			, Hooks(MoveTemp(Params.Hooks))
 			, Source(MoveTemp(Params.Source))
 			, OutputSize(Params.OutputSize)
 			, FilesystemPath(MoveTemp(Params.FilesystemPath))
-			, LimitSeconds(Params.LimitSeconds)
 			, LimitReason(Params.LimitReason)
 			, Warnings(MoveTemp(Params.Warnings))
 			, Recording(InRecording)
 			, ViewportName(Source->GetViewportName())
 			, StartTime(Hooks.Now())
 		{
-			// Held weakly instead: a strong pointer outside the GC graph would dangle once PIE tears its world down.
-			Options.World = nullptr;
+			// Keep only the weak world reference after PIE tears down.
 			if (WorldInfo.IsSet())
 			{
 				WorldInfo->World = nullptr;
@@ -182,7 +304,7 @@ namespace UE::SceneCaptureToolset::Recording
 		{
 			FSceneCaptureRecordingStatus Status;
 			Status.RecordingId = RecordingId;
-			Status.Source = Options.Source;
+			Status.Source = SourceKind;
 			Status.ViewportName = ViewportName;
 			Status.bActive = bCapturing;
 			Status.bFinalizing = !bCapturing && !bSettled;
@@ -218,21 +340,20 @@ namespace UE::SceneCaptureToolset::Recording
 			bUserCancel = true;
 		}
 
-#if WITH_DEV_AUTOMATION_TESTS
-		TOptional<UE::MediaToolsetVideo::EVideoRecordingState> GetEncoderStateForTesting() const
+		UE::RealtimeRecorder::ERecordingState GetRecorderState() const
 		{
-			if (!Recording)
-			{
-				return {};
-			}
-			return Recording->GetProgress().State;
+			return Recording ? Recording->GetState() : UE::RealtimeRecorder::ERecordingState::Discarded;
 		}
-#endif
+
+		const IRecordingFrameSource* GetSource() const
+		{
+			return Source.Get();
+		}
 
 		/** Shows the human that this recording is live, until it settles. */
 		void ShowIndicator()
 		{
-			Indicator = MakeUnique<FRecordingIndicator>(*Source);
+			Indicator = MakeUnique<FRecordingIndicator>(*Source, RecordingId);
 			Indicator->Update(GetStatus(), 0.f);
 		}
 
@@ -244,7 +365,7 @@ namespace UE::SceneCaptureToolset::Recording
 				return false;
 			}
 			AdvanceCapture();
-			if (!Recording->TryJoin())
+			if (!FinishedResult.IsSet())
 			{
 				UpdateIndicator();
 				return true;
@@ -253,11 +374,8 @@ namespace UE::SceneCaptureToolset::Recording
 			return false;
 		}
 
-		/**
-		 * Ends capture now, keeping what it captured, while rendering is still alive. The encoder finishes later,
-		 * so the module's shutdown only joins and finalizes it and never reaches the frame source's rendering work.
-		 */
-		void StopCaptureForEngineExit()
+		/** Finalizes now, keeping what was captured, while rendering is still alive. */
+		void FinishForEngineExit()
 		{
 			check(IsInGameThread());
 			if (bSettled)
@@ -265,23 +383,25 @@ namespace UE::SceneCaptureToolset::Recording
 				return;
 			}
 			RequestStop(ESceneCaptureRecordingStopReason::Requested);
-			AdvanceCapture();
+			const bool bDiscard = bUserCancel;
+			StopCapture();
 			// Its window and overlays are Slate's, which is gone by the time the module shuts down.
 			Indicator.Reset();
+			FinishedResult = bDiscard ? Recording->DiscardAndWait() : Recording->StopAndWait(ToRecorderStopReason(PendingStop.GetValue()));
+			Settle();
 		}
 
 		/**
-		 * FMediaRequestTracker calls this on the game thread only, so it may touch game-thread state. A completion
-		 * listener that shuts the recorder down reaches it after Settle, while the tracker still lists this request.
+		 * FMediaRequestTracker calls this on the game thread only. A completion listener that shuts the recorder down
+		 * reaches it after Settle, while the tracker still lists this request.
 		 */
 		virtual void Cancel() override
 		{
-			if (bSettled || !Recording)
+			if (bSettled)
 			{
 				return;
 			}
 			RequestStop(ESceneCaptureRecordingStopReason::Requested);
-			Recording->RequestStop();
 		}
 
 		virtual void Drain() override
@@ -292,45 +412,55 @@ namespace UE::SceneCaptureToolset::Recording
 				return;
 			}
 			bDrained = true;
-			Recording->Discard();
-			StopCapture(Hooks.Now() - StartTime, nullptr);
-			Recording->Join();
+			StopCapture();
+			FinishedResult = Recording->DiscardAndWait();
 			Settle();
 		}
 
 	private:
 		void UpdateIndicator()
 		{
-			if (!Indicator)
+			if (!Indicator || !Recording)
 			{
 				return;
 			}
-			const UE::MediaToolsetVideo::FVideoRecordingProgress Progress = Recording->GetProgress();
-			const float FinalizeFraction = Progress.FramesAccepted > 0 ? static_cast<float>(Progress.FramesWritten) / Progress.FramesAccepted : 0.f;
+			const UE::RealtimeRecorder::FRecordingProgress Progress = Recording->GetProgress();
+			const float FinalizeFraction = Progress.Counters.FramesAccepted > 0
+				? static_cast<float>(Progress.Counters.FramesWritten) / Progress.Counters.FramesAccepted : 0.f;
 			Indicator->Update(GetStatus(), FinalizeFraction);
 		}
 
-		/** Applies a pending user cancel or runs one capture step; does nothing once capture has stopped. */
-		void AdvanceCapture()
+		/** The recording's completion lands here, on the game thread; the next tick settles. */
+		UE::RealtimeRecorder::FRealtimeRecording::FOnFinished MakeOnFinished()
 		{
-			const double Now = Hooks.Now() - StartTime;
-			if (bUserCancel)
+			return [WeakThis = AsWeak()](const UE::RealtimeRecorder::FRecordingResult& Result)
 			{
-				// Wins while finalizing too: the recording is the user's to refuse until its outcome is delivered.
-				Recording->Discard();
-				StopCapture(Now, nullptr);
-			}
-			else if (bCapturing)
-			{
-				TickCapture(Now);
-			}
+				if (const TSharedPtr<FViewportRecordingRequest> This = WeakThis.Pin())
+				{
+					This->FinishedResult = Result;
+				}
+			};
 		}
 
-		void TickCapture(double Now)
+		void AdvanceCapture()
 		{
+			if (bUserCancel && !bDiscardRequested)
+			{
+				// Wins while finalizing too: the recording is the user's to refuse until its outcome is delivered.
+				bDiscardRequested = true;
+				StopCapture();
+				Recording->Discard(MakeOnFinished());
+				return;
+			}
+			if (!bCapturing)
+			{
+				return;
+			}
+			Source->Tick();
+			Source->CollectWarnings(Warnings);
 			if (!PendingStop.IsSet())
 			{
-				UToolCallAsyncResultSceneCaptureRecording* Call = CallResult.Get();
+				UToolCallAsyncResultSceneCaptureRecording* const Call = CallResult.Get();
 				if (Call && UE::MediaToolsetVideo::CanTouchResultObject() && Call->IsCanceled())
 				{
 					PendingStop = ESceneCaptureRecordingStopReason::Requested;
@@ -340,106 +470,94 @@ namespace UE::SceneCaptureToolset::Recording
 			{
 				PendingStop = ESceneCaptureRecordingStopReason::ViewportClosed;
 			}
-			if (!PendingStop.IsSet() && Now >= LimitSeconds)
+			// The recorder ends recordings on its own at the duration limit, when the viewport closes and when disk runs low.
+			const UE::RealtimeRecorder::FRecordingProgress Progress = Recording->GetProgress();
+			const bool bRecorderStopped = Progress.State != UE::RealtimeRecorder::ERecordingState::Opening
+				&& Progress.State != UE::RealtimeRecorder::ERecordingState::Recording;
+			if (bRecorderStopped && !PendingStop.IsSet())
 			{
-				PendingStop = LimitReason;
-			}
-			if (!PendingStop.IsSet() && Now - LastDiskCheckSeconds >= DiskCheckIntervalSeconds)
-			{
-				LastDiskCheckSeconds = Now;
-				if (GetFreeBytesBelowFloor(Hooks, FPaths::GetPath(FilesystemPath)).IsSet())
-				{
-					PendingStop = ESceneCaptureRecordingStopReason::DiskSpace;
-				}
-			}
-			if (!PendingStop.IsSet() && (Options.FrameRate <= 0.f || Now >= NextFrameSeconds))
-			{
-				Source->RequestFrame(Now);
-				if (Options.FrameRate > 0.f)
-				{
-					const double Interval = 1.0 / Options.FrameRate;
-					// No burst of catch-up requests after a hitch.
-					NextFrameSeconds = FMath::Max(NextFrameSeconds + Interval, Now + Interval * 0.5);
-				}
-			}
-
-			TArray<FRecordedFrame> Frames;
-			Source->CollectFrames(Frames);
-			if (PendingStop.IsSet())
-			{
-				StopCapture(Now, &Frames);
-			}
-			Source->CollectWarnings(Warnings);
-			for (FRecordedFrame& Frame : Frames)
-			{
-				Recording->EnqueueFrame(MoveTemp(Frame.Pixels), Frame.TimeSeconds);
+				PendingStop = ToToolsetStopReason(Progress.StopReason, LimitReason);
 			}
 			if (PendingStop.IsSet())
 			{
-				Recording->RequestStop();
+				StopCapture();
+				// After an auto-stop this only adds the callback; the recorder keeps its own reason.
+				Recording->Stop(ToRecorderStopReason(PendingStop.GetValue()), MakeOnFinished());
 			}
 		}
 
-		/** Stops the source once. Its outstanding frames go to OutFrames, or are thrown away when that is null. */
-		void StopCapture(double Now, TArray<FRecordedFrame>* OutFrames)
+		void StopCapture()
 		{
 			if (!bCapturing)
 			{
 				return;
 			}
 			bCapturing = false;
-			StoppedElapsedSeconds = Now;
-			TArray<FRecordedFrame> Discarded;
-			Source->Stop(OutFrames ? *OutFrames : Discarded);
+			StoppedElapsedSeconds = Hooks.Now() - StartTime;
+			Source->CollectWarnings(Warnings);
+			Source->Stop();
 		}
 
 		/** Builds the outcome, hands it to the recorder, then completes every waiter exactly once. */
 		void Settle()
 		{
 			check(!bSettled);
+			check(FinishedResult.IsSet());
 			bSettled = true;
 			bCapturing = false;
-			// The worker has been joined, so no .partial remains for the sidecar to vouch for.
+			// The recording has finished writing; a .partial it left is deleted below or kept as the outcome reports.
 			DeletePartialRecordingOwner(FilesystemPath);
-			UE::MediaToolsetVideo::FVideoRecordingProgress Progress = Recording->GetProgress();
+			const UE::RealtimeRecorder::FRecordingResult& Outcome = FinishedResult.GetValue();
 
 			FSceneCaptureRecorder::FFinishedRecording Finished;
 			Finished.WorldObject = World;
 			FSceneCaptureRecordingStatus& Status = Finished.Status;
 			Status.RecordingId = RecordingId;
-			Status.Source = Options.Source;
+			Status.Source = SourceKind;
 			Status.ViewportName = ViewportName;
 			Status.Width = OutputSize.X;
 			Status.Height = OutputSize.Y;
 			Status.ElapsedSeconds = StoppedElapsedSeconds;
 			Status.StopReason = ESceneCaptureRecordingStopReason::Error;
 
-			// A user Cancel that arrived after the worker finalized still wins until the outcome is delivered.
-			if (bUserCancel && Progress.State == UE::MediaToolsetVideo::EVideoRecordingState::Finalized)
+			UE::RealtimeRecorder::ERecordingState State = Outcome.State;
+			FString KeptFileError;
+			const bool bLeftFile = State == UE::RealtimeRecorder::ERecordingState::Finalized || State == UE::RealtimeRecorder::ERecordingState::Failed;
+			const bool bZeroFrames = bLeftFile && Outcome.Counters.FramesWritten == 0;
+			const bool bDeletePartial = bUserCancel || bZeroFrames;
+			// A Cancel that arrived after the recorder had begun finalizing still wins until the outcome is delivered, even
+			// over a finalize that failed and left its .partial; a 0-frame file is also cleaned up, while a failed finalize
+			// that already wrote frames keeps its recoverable .partial.
+			if (bDeletePartial || State == UE::RealtimeRecorder::ERecordingState::Failed)
 			{
-				Recording->DiscardFinalized();
-				Progress = Recording->GetProgress();
+				const FString PartialPath = FilesystemPath + TEXT(".partial");
+				if (!IFileManager::Get().Delete(*FilesystemPath, false, true, true) && IFileManager::Get().FileExists(*FilesystemPath))
+				{
+					KeptFileError = FString::Printf(TEXT("The file %s could not be deleted and is still on disk."), *FilesystemPath);
+				}
+				if (bDeletePartial && !IFileManager::Get().Delete(*PartialPath, false, true, true) && IFileManager::Get().FileExists(*PartialPath))
+				{
+					KeptFileError = FString::Printf(TEXT("The file %s could not be deleted and is still on disk."), *PartialPath);
+				}
+				State = bUserCancel ? UE::RealtimeRecorder::ERecordingState::Discarded : UE::RealtimeRecorder::ERecordingState::Failed;
 			}
 
-			switch (Progress.State)
+			switch (State)
 			{
-			case UE::MediaToolsetVideo::EVideoRecordingState::Finalized:
-				Status.Result = BuildResult(Progress);
+			case UE::RealtimeRecorder::ERecordingState::Finalized:
+				Status.Result = BuildResult(Outcome);
 				Status.StopReason = Status.Result->StopReason;
 				break;
-			case UE::MediaToolsetVideo::EVideoRecordingState::Discarded:
-				// A discard can come from the user's Cancel or from a shutdown that gave up waiting, and either
-				// can land while the file is finalizing.
+			case UE::RealtimeRecorder::ERecordingState::Discarded:
 				if (bUserCancel && !bDrained)
 				{
 					Status.StopReason = ESceneCaptureRecordingStopReason::CanceledByUser;
 				}
-				if (Progress.bFinalizedFileKept)
+				if (!KeptFileError.IsEmpty())
 				{
-					// The finalized file outlived the discard, so the outcome must say where it still is.
 					Status.Error = Status.StopReason == ESceneCaptureRecordingStopReason::CanceledByUser
-						? FString::Printf(TEXT("The user canceled this recording, but it was not discarded. %s Ask the user before recording again."), *Progress.Error)
-						: Progress.Error;
+						? FString::Printf(TEXT("The user canceled this recording, but it was not discarded. %s Ask the user before recording again."), *KeptFileError)
+						: KeptFileError;
 				}
 				else if (bDrained)
 				{
@@ -454,18 +572,26 @@ namespace UE::SceneCaptureToolset::Recording
 					Status.Error = TEXT("The recording was discarded before it was saved.");
 				}
 				break;
-			case UE::MediaToolsetVideo::EVideoRecordingState::Failed:
-				// The writer's own no-frames text is replaced with one that names the viewport; any other error,
-				// such as a failed open or a failed first write, is the real cause and is reported as it is.
-				if (Progress.Error.IsEmpty() || Progress.Error == UE::MediaToolsetVideo::VideoRecordingNoFramesError)
+			case UE::RealtimeRecorder::ERecordingState::Failed:
+			{
+				// A recording with no frames and no encoder error names the viewport; any other error is the cause.
+				const bool bNoFramesOutcome = Outcome.Counters.FramesWritten == 0 && Outcome.Counters.EncoderErrors == 0
+					&& (Outcome.Error.IsEmpty() || Outcome.Error.Contains(TEXT("no frame was encoded")));
+				if (bNoFramesOutcome)
 				{
-					Status.Error = ZeroFramesError;
+					Status.Error = KeptFileError.IsEmpty() ? FString(ZeroFramesError) : KeptFileError;
 				}
 				else
 				{
-					Status.Error = Progress.Error;
+					Status.Error = FString::Printf(TEXT("The recording could not be saved: %s"), *Outcome.Error);
+					const FString PartialPath = FilesystemPath + TEXT(".partial");
+					if (IFileManager::Get().FileExists(*PartialPath))
+					{
+						Status.Error += FString::Printf(TEXT(" A partial recording was kept at %s."), *PartialPath);
+					}
 				}
 				break;
+			}
 			default:
 				checkNoEntry();
 				Status.Error = TEXT("The recording ended before its file settled.");
@@ -481,7 +607,7 @@ namespace UE::SceneCaptureToolset::Recording
 
 			// Stored before any waiter completes, so a listener that calls Stop or List sees the outcome. Copied,
 			// since a listener may also reset the recorder's storage.
-			const FSceneCaptureRecorder::FFinishedRecording Outcome = Finished;
+			const FSceneCaptureRecorder::FFinishedRecording Stored = Finished;
 			Owner.OnRecordingSettled(*this, MoveTemp(Finished));
 			if (!UE::MediaToolsetVideo::CanTouchResultObject())
 			{
@@ -489,44 +615,53 @@ namespace UE::SceneCaptureToolset::Recording
 			}
 			for (const TStrongObjectPtr<UToolCallAsyncResultSceneCaptureRecording>& Waiter : SettledWaiters)
 			{
-				FSceneCaptureRecorder::CompleteFromFinished(Outcome, Waiter.Get());
+				FSceneCaptureRecorder::CompleteFromFinished(Stored, Waiter.Get());
 			}
 		}
 
-		FSceneCaptureRecordingResult BuildResult(const UE::MediaToolsetVideo::FVideoRecordingProgress& Progress)
+		FSceneCaptureRecordingResult BuildResult(const UE::RealtimeRecorder::FRecordingResult& Outcome)
 		{
 			FSceneCaptureRecordingResult Result;
 			Result.RecordingId = RecordingId;
 			Result.FilePath = ToVirtualPath(FilesystemPath);
 			Result.FilesystemPath = FilesystemPath;
 			Result.ViewportName = ViewportName;
-			const FIntPoint Dimensions = Progress.Dimensions.X > 0 ? Progress.Dimensions : OutputSize;
+			const FIntPoint Dimensions = Outcome.EncodeSize.X > 0 ? Outcome.EncodeSize : OutputSize;
 			Result.Width = Dimensions.X;
 			Result.Height = Dimensions.Y;
-			Result.FrameCount = Progress.FramesWritten;
-			Result.DroppedFrameCount = Progress.FramesDropped;
-			// The time the writer cut from long gaps is in the recording's timeline but not in the file's.
-			Result.DurationSeconds = FMath::Max(0.0, Progress.LastFrameTimeSeconds + 1.0 / GetNominalFrameRate(Options) - Progress.ShortenedSeconds);
-			Result.AchievedFrameRate = Result.DurationSeconds > 0.0 ? Progress.FramesWritten / Result.DurationSeconds : 0.0;
-			Result.StopReason = PendingStop.Get(ESceneCaptureRecordingStopReason::Requested);
+			Result.FrameCount = static_cast<int32>(Outcome.Counters.FramesWritten);
+			Result.DroppedFrameCount = static_cast<int32>(Outcome.Counters.FramesDropped);
+			Result.DurationSeconds = FMath::Max(0.0, Outcome.DurationSeconds);
+			Result.AchievedFrameRate = Result.DurationSeconds > 0.0 ? Result.FrameCount / Result.DurationSeconds : 0.0;
+			const ESceneCaptureRecordingStopReason OutcomeReason = ToToolsetStopReason(Outcome.StopReason, LimitReason);
+			const bool bOutcomeAutoStopped = Outcome.StopReason != UE::RealtimeRecorder::EStopReason::None
+				&& Outcome.StopReason != UE::RealtimeRecorder::EStopReason::Requested;
+			Result.StopReason = bOutcomeAutoStopped ? OutcomeReason : PendingStop.Get(OutcomeReason);
 			Result.World = WorldInfo;
 			Result.Warnings = MoveTemp(Warnings);
-			Result.Warnings.Append(Progress.Warnings);
-
-			if (!Progress.Error.IsEmpty())
+			Result.Warnings.Append(Outcome.Warnings);
+			if (Result.DroppedFrameCount > 0)
 			{
-				Result.StopReason = ESceneCaptureRecordingStopReason::Error;
-				Result.Warnings.Add(FString::Printf(TEXT("Encoding stopped after %d frame(s), which were saved: %s"), Progress.FramesWritten, *Progress.Error));
+				Result.Warnings.Add(FString::Printf(TEXT("%d frame(s) were dropped because encoding fell behind; lower MaxResolution or FrameRate."),
+					Result.DroppedFrameCount));
 			}
-			if (Progress.FramesDropped > 0)
+			if (Outcome.Counters.EncoderErrors > 0)
 			{
-				Result.Warnings.Add(FString::Printf(TEXT("%d frame(s) were dropped because encoding fell behind the r.MediaToolsetVideo.RecordingQueueBudgetMB queue budget; lower MaxResolution or FrameRate, or raise the budget."),
-					Progress.FramesDropped));
+				Result.DroppedFrameCount += static_cast<int32>(Outcome.Counters.EncoderErrors);
+				Result.Warnings.Add(FString::Printf(TEXT("The encoder refused %lld frame(s), which are missing from the file."), Outcome.Counters.EncoderErrors));
 			}
 
-			// On the game thread rather than the encoder's worker, so FVideoRecording stays unaware of this naming.
 			const int32 BudgetMB = FMath::Max(0, CVarRecordingsDiskBudgetMB.GetValueOnGameThread());
-			const FRetentionOutcome Retention = PruneRecordings(FPaths::GetPath(FilesystemPath), static_cast<int64>(BudgetMB) * BytesPerMB, FilesystemPath);
+			TArray<FString> ProtectedPaths;
+			ProtectedPaths.Reserve(Owner.ActiveRequests.Num());
+			for (const TSharedPtr<FViewportRecordingRequest>& Active : Owner.ActiveRequests)
+			{
+				if (Active.IsValid() && Active.Get() != this)
+				{
+					ProtectedPaths.Add(Active->FilesystemPath);
+				}
+			}
+			const FRetentionOutcome Retention = PruneRecordings(FPaths::GetPath(FilesystemPath), static_cast<int64>(BudgetMB) * BytesPerMB, FilesystemPath, ProtectedPaths);
 			for (const FString& Deleted : Retention.DeletedFiles)
 			{
 				Result.Warnings.Add(FString::Printf(TEXT("Deleted older recording %s to stay under r.SceneCaptureToolset.RecordingsDiskBudgetMB."), *ToVirtualPath(Deleted)));
@@ -540,8 +675,7 @@ namespace UE::SceneCaptureToolset::Recording
 
 		FSceneCaptureRecorder& Owner;
 		const FGuid RecordingId;
-		/** World is cleared; see World. */
-		FSceneCaptureRecordingOptions Options;
+		const ESceneCaptureRecordingSource SourceKind;
 		const TWeakObjectPtr<UWorld> World;
 		TOptional<FSceneCaptureWorldInfo> WorldInfo;
 		const FRecorderHooks Hooks;
@@ -550,29 +684,27 @@ namespace UE::SceneCaptureToolset::Recording
 		TUniquePtr<FRecordingIndicator> Indicator;
 		const FIntPoint OutputSize;
 		const FString FilesystemPath;
-		const double LimitSeconds;
 		const ESceneCaptureRecordingStopReason LimitReason;
 		TArray<FString> Warnings;
-		TSharedPtr<UE::MediaToolsetVideo::FVideoRecording, ESPMode::ThreadSafe> Recording;
+		TSharedPtr<UE::RealtimeRecorder::FRealtimeRecording, ESPMode::ThreadSafe> Recording;
 		/** Read from Source at Start, since Source is destroyed before the outcome is built. */
 		const FString ViewportName;
 
 		const double StartTime;
-		double NextFrameSeconds = 0.0;
-		double LastDiskCheckSeconds = 0.0;
 		double StoppedElapsedSeconds = 0.0;
 
 		TArray<TStrongObjectPtr<UToolCallAsyncResultSceneCaptureRecording>> Waiters;
 		TWeakObjectPtr<UToolCallAsyncResultSceneCaptureRecording> CallResult;
+		TOptional<UE::RealtimeRecorder::FRecordingResult> FinishedResult;
 
-		/** Atomic because the indicator's Cancel may one day be driven from outside the game thread. */
-		std::atomic<bool> bUserCancel{false};
+		bool bUserCancel = false;
 		TOptional<ESceneCaptureRecordingStopReason> PendingStop;
 		bool bCapturing = true;
+		bool bDiscardRequested = false;
 		bool bSettled = false;
 		bool bDrained = false;
 	};
-
+#endif // WITH_SCENECAPTURE_REALTIME_RECORDER
 	FString MakeRecordingFileName(const FDateTime& Time, const FGuid& RecordingId)
 	{
 		return FString::Printf(TEXT("Viewport_%s_%s.mp4"), *Time.ToString(TEXT("%Y%m%d-%H%M%S")), *RecordingId.ToString(EGuidFormats::Base36Encoded));
@@ -593,27 +725,34 @@ namespace UE::SceneCaptureToolset::Recording
 	{
 		SweepStalePartialRecordings(GetHooks().RecordingsDirectory);
 		Tracker.Initialize();
+#if WITH_SCENECAPTURE_REALTIME_RECORDER
 		EnginePreExitHandle = FCoreDelegates::OnEnginePreExit.AddRaw(this, &FSceneCaptureRecorder::HandleEnginePreExit);
+#endif // WITH_SCENECAPTURE_REALTIME_RECORDER
 	}
 
 	void FSceneCaptureRecorder::Shutdown()
 	{
+#if WITH_SCENECAPTURE_REALTIME_RECORDER
 		FCoreDelegates::OnEnginePreExit.Remove(EnginePreExitHandle);
 		EnginePreExitHandle.Reset();
-		// Finalizes the active recording within the tracker's timeout, or discards it past that.
+#endif // WITH_SCENECAPTURE_REALTIME_RECORDER
+		// Finalizes active recordings within the tracker's timeout, or discards them past that.
 		Tracker.Shutdown();
-		ActiveRequest.Reset();
+#if WITH_SCENECAPTURE_REALTIME_RECORDER
+		ActiveRequests.Reset();
 		RemoveCPUThrottlingOptOut();
+#endif // WITH_SCENECAPTURE_REALTIME_RECORDER
 	}
 
+#if WITH_SCENECAPTURE_REALTIME_RECORDER
 	void FSceneCaptureRecorder::HandleEnginePreExit()
 	{
-		// ShutdownModule runs after the render thread and RHI are gone, too late for the frame grabber.
-		if (const TSharedPtr<FViewportRecordingRequest> Request = ActiveRequest)
+		// Module shutdown runs after the render thread and RHI are gone, too late to finish a GPU recording.
+		const TArray<TSharedPtr<FViewportRecordingRequest>> Requests = ActiveRequests;
+		for (const TSharedPtr<FViewportRecordingRequest>& Request : Requests)
 		{
-			Request->StopCaptureForEngineExit();
+			Request->FinishForEngineExit();
 		}
-		// Removed while GEditor still exists; the encoder finishing at shutdown needs no frames drawn.
 		RemoveCPUThrottlingOptOut();
 	}
 
@@ -649,6 +788,7 @@ namespace UE::SceneCaptureToolset::Recording
 		CPUThrottlingOptOutHandle.Reset();
 #endif
 	}
+#endif // WITH_SCENECAPTURE_REALTIME_RECORDER
 
 	FRecorderHooks FSceneCaptureRecorder::GetHooks() const
 	{
@@ -681,23 +821,43 @@ namespace UE::SceneCaptureToolset::Recording
 		return Hooks;
 	}
 
+#if WITH_SCENECAPTURE_REALTIME_RECORDER
+	TSharedPtr<FViewportRecordingRequest> FSceneCaptureRecorder::FindActive(const FGuid& RecordingId) const
+	{
+		const TSharedPtr<FViewportRecordingRequest>* Found = ActiveRequests.FindByPredicate([&RecordingId](const TSharedPtr<FViewportRecordingRequest>& Request)
+		{
+			return Request->GetRecordingId() == RecordingId;
+		});
+		return Found ? *Found : nullptr;
+	}
+#endif // WITH_SCENECAPTURE_REALTIME_RECORDER
+
 	bool FSceneCaptureRecorder::Start(const FSceneCaptureRecordingOptions& Options, TOptional<double> RequestedDurationSeconds, FSceneCaptureRecordingStatus& OutStatus, FString& OutError)
 	{
 		check(IsInGameThread());
 		OutStatus = FSceneCaptureRecordingStatus();
 
-		if (ActiveRequest)
-		{
-			OutError = FString::Printf(TEXT("Recording %s is already active; stop it with StopViewportRecording before starting another."),
-				*ActiveRequest->GetRecordingId().ToString(EGuidFormats::DigitsWithHyphens));
-			return false;
-		}
 		if (!Tracker.IsAcceptingRequests())
 		{
 			OutError = TEXT("Viewport recording is unavailable while the SceneCaptureToolset module is not running.");
 			return false;
 		}
+#if !WITH_SCENECAPTURE_REALTIME_RECORDER
+		OutError = TEXT("Viewport recording needs the Realtime Recorder, which this target does not build.");
+		return false;
+#else
+		URealtimeRecorderSubsystem* const RecorderSubsystem = GEngine ? GEngine->GetEngineSubsystem<URealtimeRecorderSubsystem>() : nullptr;
+		if (!RecorderSubsystem)
+		{
+			OutError = TEXT("Viewport recording needs the Realtime Recorder engine subsystem, which is not running.");
+			return false;
+		}
 
+		if (Options.CapturePoint == ESceneCaptureRecordingCapturePoint::Rendered && Options.Source != ESceneCaptureRecordingSource::GameViewport)
+		{
+			OutError = TEXT("CapturePoint Rendered requires a GameViewport source. Use Presented for an editor viewport.");
+			return false;
+		}
 		if (Options.MaxResolution <= 0)
 		{
 			OutError = FString::Printf(TEXT("MaxResolution must be greater than zero; got %d."), Options.MaxResolution);
@@ -705,7 +865,7 @@ namespace UE::SceneCaptureToolset::Recording
 		}
 		if (!FMath::IsFinite(Options.FrameRate) || Options.FrameRate < 0.f)
 		{
-			OutError = FString::Printf(TEXT("FrameRate must be a finite number, zero or greater; got %g. Use 0 to capture every frame the viewport presents."),
+			OutError = FString::Printf(TEXT("FrameRate must be a finite number, zero or greater; got %g. Use 0 for the highest available capture rate."),
 				Options.FrameRate);
 			return false;
 		}
@@ -728,26 +888,23 @@ namespace UE::SceneCaptureToolset::Recording
 		TArray<FString> Warnings;
 		const double MaxSeconds = FMath::Max(0.f, CVarMaxRecordingSeconds.GetValueOnGameThread());
 		double LimitSeconds = RequestedLimit;
-		if (RequestedLimit > MaxSeconds)
+		if (MaxSeconds > 0.0 && RequestedLimit > MaxSeconds)
 		{
 			LimitSeconds = MaxSeconds;
 			Warnings.Add(FString::Printf(TEXT("%s %g clamped to %g by r.SceneCaptureToolset.MaxRecordingSeconds."), DurationField, RequestedLimit, MaxSeconds));
 		}
+		if (Options.bCaptureAudio && Options.FrameRate > static_cast<float>(MaxNominalFrameRate))
+		{
+			Warnings.Add(FString::Printf(TEXT("FrameRate %g exceeds the %d fps limit for recordings with audio and was clamped."), Options.FrameRate, MaxNominalFrameRate));
+		}
 
 		FRecorderHooks Hooks = GetHooks();
 		IFileManager::Get().MakeDirectory(*Hooks.RecordingsDirectory, true);
-		if (const TOptional<uint64> FreeBytes = GetFreeBytesBelowFloor(Hooks, Hooks.RecordingsDirectory))
+		const TOptional<uint64> FreeBytes = Hooks.FreeDiskBytes(Hooks.RecordingsDirectory);
+		if (FreeBytes.IsSet() && FreeBytes.GetValue() < GetFreeDiskFloorBytes())
 		{
 			OutError = FString::Printf(TEXT("Free disk space on the volume holding %s is %llu MB, below the r.SceneCaptureToolset.RecordingMinFreeDiskMB floor of %d MB. Free some space before recording."),
 				*Hooks.RecordingsDirectory, static_cast<unsigned long long>(FreeBytes.GetValue() / BytesPerMB), CVarRecordingMinFreeDiskMB.GetValueOnGameThread());
-			return false;
-		}
-
-		// Before the source, so a platform that cannot encode never shows the indicator or starts capturing.
-		FString UnsupportedError;
-		if (!UE::MediaToolsetVideo::FVideoRecording::IsSupported(UnsupportedError))
-		{
-			OutError = UnsupportedError;
 			return false;
 		}
 
@@ -774,31 +931,80 @@ namespace UE::SceneCaptureToolset::Recording
 		{
 			Params.WorldInfo = Hooks.FindWorldInfo(Options.World);
 		}
-		const bool bShowIndicator = Hooks.bShowIndicator;
-		Params.Hooks = MoveTemp(Hooks);
-		Params.Source = MoveTemp(Source);
-		Params.OutputSize = OutputSize;
-		Params.LimitSeconds = LimitSeconds;
 		Params.LimitReason = RequestedDurationSeconds.IsSet() ? ESceneCaptureRecordingStopReason::Requested : ESceneCaptureRecordingStopReason::DurationLimit;
 		Params.Warnings = MoveTemp(Warnings);
 
-		UE::MediaToolsetVideo::FVideoRecordingSettings Settings;
-		Settings.FilesystemPath = Params.FilesystemPath;
-		Settings.Dimensions = OutputSize;
-		Settings.NominalFrameRate = GetNominalFrameRate(Options);
-		Settings.QueueBudgetBytes = 0;
+		UE::RealtimeRecorder::FRecordingSettings Settings;
+		Settings.FrameRate = GetNominalFrameRate(Options);
+		Settings.VideoBitrateKbps = FMath::Clamp(CVarRecordingBitrateKbps.GetValueOnGameThread(), 500, 200000);
+		Settings.VideoCodec = UE::RealtimeRecorder::EVideoCodec::H264;
+		// Only video-only rates outside the recorder's integer range need custom pacing.
+		Settings.TimingMode = !Options.bCaptureAudio && Options.FrameRate != Settings.FrameRate
+			? UE::RealtimeRecorder::ETimingMode::Provided : UE::RealtimeRecorder::ETimingMode::WallClock;
+		Settings.EncodeSize = OutputSize;
+		Settings.MaxDurationSeconds = LimitSeconds;
+		Settings.MinFreeDiskBytes = GetFreeDiskFloorBytes();
 
-		// Before the worker creates the .partial, so another editor's startup sweep never sees it unowned.
+		// Before the sink creates the .partial, so another editor's startup sweep never sees it unowned.
 		if (!WritePartialRecordingOwner(Params.FilesystemPath, GetCurrentPartialRecordingOwner()))
 		{
 			UE_LOGF(LogSceneCaptureToolset, Warning, "Could not write %ls; another editor may treat the recording as abandoned once it is 10 minutes old.",
 				*GetPartialRecordingOwnerPath(Params.FilesystemPath));
 		}
 
-		const TSharedRef<FViewportRecordingRequest> Request = MakeShared<FViewportRecordingRequest>(*this, MoveTemp(Params),
-			UE::MediaToolsetVideo::FVideoRecording::Start(Tracker, Settings));
+		UE::RealtimeRecorder::EVideoEncoderOpenFailure EncoderFailure = UE::RealtimeRecorder::EVideoEncoderOpenFailure::None;
+		const auto StartWith = [RecorderSubsystem, &Source, &Options, &Params, &Settings, &EncoderFailure](FString& OutRecorderError)
+		{
+			TSharedRef<UE::RealtimeRecorder::IVideoProducer, ESPMode::ThreadSafe> Producer = Source->GetProducer();
+			TSharedPtr<UE::RealtimeRecorder::IAudioProducer, ESPMode::ThreadSafe> AudioProducer;
+			if (Options.bCaptureAudio)
+			{
+				UWorld* AudioWorld = Options.Source == ESceneCaptureRecordingSource::GameViewport ? Options.World.Get() : nullptr;
+				AudioProducer = UE::RealtimeRecorder::MakeSubmixAudioProducer(AudioWorld, Options.AudioSubmix.Get());
+			}
+			else if (Settings.TimingMode == UE::RealtimeRecorder::ETimingMode::Provided)
+			{
+				Producer = MakeShared<FPacedProducer, ESPMode::ThreadSafe>(Producer, Options.FrameRate);
+			}
+			TArray<TSharedRef<UE::RealtimeRecorder::ISink, ESPMode::ThreadSafe>> Sinks;
+			Sinks.Add(UE::RealtimeRecorder::MakeMp4Sink(Params.FilesystemPath));
+			const FRealtimeRecordingHandle Handle = RecorderSubsystem->StartRecording(Producer, AudioProducer, MoveTemp(Sinks), Settings, OutRecorderError, &EncoderFailure);
+			return RecorderSubsystem->FindRecording(Handle);
+		};
+		FString RecorderError;
+		TSharedPtr<UE::RealtimeRecorder::FRealtimeRecording, ESPMode::ThreadSafe> Recording = StartWith(RecorderError);
+		// Only for want of a hardware H.264 session; other failures (shutting down, no thread, bad settings) would fail VP9 too.
+		if (!Recording.IsValid() && EncoderFailure == UE::RealtimeRecorder::EVideoEncoderOpenFailure::NoHardwareH264)
+		{
+			// Without a free hardware H.264 session (no hardware encoder, or one session at a time where sessions share a
+			// context, as on Linux), the toolset still records, as its ffmpeg H.264 backend used to: VP9 on the CPU, same file.
+			const FString HardwareError = MoveTemp(RecorderError);
+			Settings.VideoCodec = UE::RealtimeRecorder::EVideoCodec::VP9;
+			Recording = StartWith(RecorderError);
+			if (Recording.IsValid())
+			{
+				Params.Warnings.Add(FString::Printf(TEXT("No hardware H.264 encoder session was available (%s); this recording is VP9, encoded on the CPU, and may drop frames at large sizes."),
+					*HardwareError));
+			}
+			else
+			{
+				RecorderError = FString::Printf(TEXT("%s; the VP9 CPU fallback did not start either: %s"), *HardwareError, *RecorderError);
+			}
+		}
+		if (!Recording.IsValid())
+		{
+			DeletePartialRecordingOwner(Params.FilesystemPath);
+			OutError = FString::Printf(TEXT("Viewport recording could not start: %s"), *RecorderError);
+			return false;
+		}
+		Params.Hooks = MoveTemp(Hooks);
+		const bool bShowIndicator = Params.Hooks.bShowIndicator;
+		Params.Source = MoveTemp(Source);
+		Params.OutputSize = OutputSize;
+
+		const TSharedRef<FViewportRecordingRequest> Request = MakeShared<FViewportRecordingRequest>(*this, MoveTemp(Params), Recording.ToSharedRef());
 		Tracker.AddRequest(Request);
-		ActiveRequest = Request;
+		ActiveRequests.Add(Request);
 		AddCPUThrottlingOptOut();
 		if (bShowIndicator)
 		{
@@ -806,6 +1012,7 @@ namespace UE::SceneCaptureToolset::Recording
 		}
 		OutStatus = Request->GetStatus();
 		return true;
+#endif // WITH_SCENECAPTURE_REALTIME_RECORDER
 	}
 
 	void FSceneCaptureRecorder::Stop(const FGuid& RecordingId, UToolCallAsyncResultSceneCaptureRecording* Result)
@@ -815,10 +1022,11 @@ namespace UE::SceneCaptureToolset::Recording
 		{
 			return;
 		}
-		if (ActiveRequest && ActiveRequest->GetRecordingId() == RecordingId)
+#if WITH_SCENECAPTURE_REALTIME_RECORDER
+		if (const TSharedPtr<FViewportRecordingRequest> Active = FindActive(RecordingId))
 		{
-			ActiveRequest->AddWaiter(Result);
-			ActiveRequest->RequestStop(ESceneCaptureRecordingStopReason::Requested);
+			Active->AddWaiter(Result);
+			Active->RequestStop(ESceneCaptureRecordingStopReason::Requested);
 			return;
 		}
 		for (const FFinishedRecording& Finished : FinishedRecordings)
@@ -829,6 +1037,7 @@ namespace UE::SceneCaptureToolset::Recording
 				return;
 			}
 		}
+#endif // WITH_SCENECAPTURE_REALTIME_RECORDER
 		Result->SetError(FString::Printf(TEXT("No viewport recording has the id '%s'. ListViewportRecordings lists this session's recordings and their ids."),
 			*RecordingId.ToString(EGuidFormats::DigitsWithHyphens)));
 	}
@@ -847,50 +1056,78 @@ namespace UE::SceneCaptureToolset::Recording
 			Result->SetError(FString::Printf(TEXT("RecordViewport: %s"), *Error));
 			return;
 		}
-		ActiveRequest->AddWaiter(Result);
-		ActiveRequest->WatchCallCancellation(Result);
+#if WITH_SCENECAPTURE_REALTIME_RECORDER
+		const TSharedPtr<FViewportRecordingRequest> Active = FindActive(Status.RecordingId);
+		Active->AddWaiter(Result);
+		Active->WatchCallCancellation(Result);
+#endif // WITH_SCENECAPTURE_REALTIME_RECORDER
 	}
 
 	TArray<FSceneCaptureRecordingStatus> FSceneCaptureRecorder::List() const
 	{
 		check(IsInGameThread());
 		TArray<FSceneCaptureRecordingStatus> Statuses;
-		Statuses.Reserve(FinishedRecordings.Num() + 1);
+#if WITH_SCENECAPTURE_REALTIME_RECORDER
+		Statuses.Reserve(FinishedRecordings.Num() + ActiveRequests.Num());
 		for (const FFinishedRecording& Finished : FinishedRecordings)
 		{
 			Statuses.Add(ResolveStatus(Finished));
 		}
-		if (ActiveRequest)
+		for (const TSharedPtr<FViewportRecordingRequest>& Active : ActiveRequests)
 		{
-			Statuses.Add(ActiveRequest->GetStatus());
+			Statuses.Add(Active->GetStatus());
 		}
+#endif // WITH_SCENECAPTURE_REALTIME_RECORDER
 		return Statuses;
 	}
 
+	void FSceneCaptureRecorder::StopFromUser(const FGuid& RecordingId)
+	{
+		check(IsInGameThread());
+#if WITH_SCENECAPTURE_REALTIME_RECORDER
+		if (const TSharedPtr<FViewportRecordingRequest> Active = FindActive(RecordingId))
+		{
+			Active->RequestStop(ESceneCaptureRecordingStopReason::Requested);
+		}
+#endif // WITH_SCENECAPTURE_REALTIME_RECORDER
+	}
+
+	void FSceneCaptureRecorder::CancelFromUser(const FGuid& RecordingId)
+	{
+		check(IsInGameThread());
+#if WITH_SCENECAPTURE_REALTIME_RECORDER
+		if (const TSharedPtr<FViewportRecordingRequest> Active = FindActive(RecordingId))
+		{
+			Active->CancelByUser();
+		}
+#endif // WITH_SCENECAPTURE_REALTIME_RECORDER
+	}
+
+#if WITH_SCENECAPTURE_REALTIME_RECORDER
 	void FSceneCaptureRecorder::StopFromUser()
 	{
 		check(IsInGameThread());
-		if (ActiveRequest)
+		for (const TSharedPtr<FViewportRecordingRequest>& Active : ActiveRequests)
 		{
-			ActiveRequest->RequestStop(ESceneCaptureRecordingStopReason::Requested);
+			Active->RequestStop(ESceneCaptureRecordingStopReason::Requested);
 		}
 	}
 
 	void FSceneCaptureRecorder::CancelFromUser()
 	{
 		check(IsInGameThread());
-		if (ActiveRequest)
+		for (const TSharedPtr<FViewportRecordingRequest>& Active : ActiveRequests)
 		{
-			ActiveRequest->CancelByUser();
+			Active->CancelByUser();
 		}
 	}
 
 	TOptional<FSceneCaptureRecordingStatus> FSceneCaptureRecorder::GetActiveStatus() const
 	{
 		check(IsInGameThread());
-		if (ActiveRequest)
+		if (!ActiveRequests.IsEmpty())
 		{
-			return ActiveRequest->GetStatus();
+			return ActiveRequests.Last()->GetStatus();
 		}
 		return {};
 	}
@@ -898,9 +1135,12 @@ namespace UE::SceneCaptureToolset::Recording
 	void FSceneCaptureRecorder::OnRecordingSettled(const FViewportRecordingRequest& Request, FFinishedRecording&& Finished)
 	{
 		FinishedRecordings.Add(MoveTemp(Finished));
-		if (ActiveRequest.Get() == &Request)
+		ActiveRequests.RemoveAll([&Request](const TSharedPtr<FViewportRecordingRequest>& Active)
 		{
-			ActiveRequest.Reset();
+			return Active.Get() == &Request;
+		});
+		if (ActiveRequests.IsEmpty())
+		{
 			RemoveCPUThrottlingOptOut();
 		}
 	}
@@ -940,8 +1180,9 @@ namespace UE::SceneCaptureToolset::Recording
 	void FSceneCaptureRecorder::ResetForTesting()
 	{
 		check(IsInGameThread());
-		// Held so the request outlives the settle that unlists it.
-		if (const TSharedPtr<FViewportRecordingRequest> Request = ActiveRequest)
+		// Held so each request outlives the settle that unlists it.
+		const TArray<TSharedPtr<FViewportRecordingRequest>> Requests = ActiveRequests;
+		for (const TSharedPtr<FViewportRecordingRequest>& Request : Requests)
 		{
 			Request->Drain();
 		}
@@ -967,23 +1208,38 @@ namespace UE::SceneCaptureToolset::Recording
 #endif
 	}
 
-	TOptional<UE::MediaToolsetVideo::EVideoRecordingState> FSceneCaptureRecorder::GetActiveEncoderStateForTesting() const
+	TOptional<UE::RealtimeRecorder::ERecordingState> FSceneCaptureRecorder::GetActiveRecorderStateForTesting() const
 	{
 		check(IsInGameThread());
-		if (ActiveRequest)
+		if (!ActiveRequests.IsEmpty())
 		{
-			return ActiveRequest->GetEncoderStateForTesting();
+			return ActiveRequests.Last()->GetRecorderState();
 		}
 		return {};
+	}
+
+	TArray<const IRecordingFrameSource*> FSceneCaptureRecorder::GetActiveSourcesForTesting() const
+	{
+		TArray<const IRecordingFrameSource*> Sources;
+		for (const TSharedPtr<FViewportRecordingRequest>& Active : ActiveRequests)
+		{
+			if (const IRecordingFrameSource* const Source = Active->GetSource())
+			{
+				Sources.Add(Source);
+			}
+		}
+		return Sources;
 	}
 
 	void FSceneCaptureRecorder::TickForTesting()
 	{
 		check(IsInGameThread());
-		if (const TSharedPtr<FViewportRecordingRequest> Request = ActiveRequest)
+		const TArray<TSharedPtr<FViewportRecordingRequest>> Requests = ActiveRequests;
+		for (const TSharedPtr<FViewportRecordingRequest>& Request : Requests)
 		{
 			Request->Tick();
 		}
 	}
 #endif
+#endif // WITH_SCENECAPTURE_REALTIME_RECORDER
 }

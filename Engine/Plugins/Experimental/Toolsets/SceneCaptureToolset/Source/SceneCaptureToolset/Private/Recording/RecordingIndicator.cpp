@@ -83,8 +83,9 @@ namespace UE::SceneCaptureToolset::Recording
 		};
 	}
 
-	FRecordingIndicator::FRecordingIndicator(IRecordingFrameSource& InSource)
+	FRecordingIndicator::FRecordingIndicator(IRecordingFrameSource& InSource, const FGuid& InRecordingId)
 		: Source(InSource)
+		, RecordingId(InRecordingId)
 	{
 		Border = SNew(SOverlay)
 			.Visibility(EVisibility::HitTestInvisible)
@@ -102,7 +103,7 @@ namespace UE::SceneCaptureToolset::Recording
 		}
 		if (GIsEditor && !IsRunningCommandlet())
 		{
-			// A separate top-level window, which the frame grabber leaves out of the recording wherever it is dragged.
+			// A separate top-level window, outside the viewport region the recording crops, wherever it is dragged.
 			Window = SNew(SWindow)
 				.Title(LOCTEXT("RecordingWindowTitle", "Viewport recording"))
 				.SizingRule(ESizingRule::Autosized)
@@ -207,9 +208,9 @@ namespace UE::SceneCaptureToolset::Recording
 				SAssignNew(StopButton, SButton)
 				.Text(LOCTEXT("RecordingStop", "Stop"))
 				.ToolTipText(LOCTEXT("RecordingStopTip", "Stop recording and keep the video"))
-				.OnClicked_Lambda([]()
+				.OnClicked_Lambda([Id = RecordingId]()
 				{
-					FSceneCaptureRecorder::Get().StopFromUser();
+					FSceneCaptureRecorder::Get().StopFromUser(Id);
 					return FReply::Handled();
 				})
 			]
@@ -220,9 +221,9 @@ namespace UE::SceneCaptureToolset::Recording
 				SNew(SButton)
 				.Text(LOCTEXT("RecordingCancel", "Cancel"))
 				.ToolTipText(LOCTEXT("RecordingCancelTip", "Stop recording and discard the video"))
-				.OnClicked_Lambda([]()
+				.OnClicked_Lambda([Id = RecordingId]()
 				{
-					FSceneCaptureRecorder::Get().CancelFromUser();
+					FSceneCaptureRecorder::Get().CancelFromUser(Id);
 					return FReply::Handled();
 				})
 			];

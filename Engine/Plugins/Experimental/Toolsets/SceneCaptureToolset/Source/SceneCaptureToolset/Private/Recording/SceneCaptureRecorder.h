@@ -20,9 +20,9 @@ class UToolCallAsyncResultSceneCaptureRecording;
 class UWorld;
 struct FDateTime;
 
-namespace UE::MediaToolsetVideo
+namespace UE::RealtimeRecorder
 {
-	enum class EVideoRecordingState : uint8;
+	enum class ERecordingState : uint8;
 }
 
 namespace UE::SceneCaptureToolset::Recording
@@ -35,9 +35,9 @@ namespace UE::SceneCaptureToolset::Recording
 	/** What the recorder reaches outside itself for, so tests can stand in for each. */
 	struct FRecorderHooks
 	{
-		/** Defaults to FPlatformTime::Seconds. */
+		/** Defaults to FPlatformTime::Seconds; times the status' ElapsedSeconds. */
 		TFunction<double()> Now;
-		/** Defaults to FPlatformMisc::GetDiskTotalAndFreeSpace. Unset means unknown, which never stops a recording. */
+		/** Defaults to FPlatformMisc::GetDiskTotalAndFreeSpace; checked at Start. Unset means unknown, which never refuses. */
 		TFunction<TOptional<uint64>(const FString& Directory)> FreeDiskBytes;
 		/** Defaults to CreateViewportFrameSource. */
 		TFunction<TUniquePtr<IRecordingFrameSource>(const FSceneCaptureRecordingOptions&, FIntPoint&, FString&)> CreateSource;
@@ -49,7 +49,11 @@ namespace UE::SceneCaptureToolset::Recording
 		bool bShowIndicator = true;
 	};
 
-	/** Runs this module's one active viewport recording and remembers the session's finished ones. Game thread only. */
+	/**
+	 * The toolset's viewport recordings, each a URealtimeRecorderSubsystem recording with its own encoder session, plus
+	 * what only the toolset owns: its tool contract and file placement, the on-screen indicator and the user's Cancel,
+	 * retention of old files, and the session's finished results. Game thread only.
+	 */
 	class FSceneCaptureRecorder
 	{
 	public:
@@ -57,7 +61,7 @@ namespace UE::SceneCaptureToolset::Recording
 
 		/** StartupModule: initializes the module's FMediaRequestTracker. */
 		void Initialize();
-		/** ShutdownModule: shuts the tracker down, which finalizes the active recording or, past its timeout, discards it. */
+		/** ShutdownModule: shuts the tracker down, which finalizes active recordings or, past its timeout, discards them. */
 		void Shutdown();
 
 		/** Validates and starts. Returns false with OutError (a complete, agent-facing sentence) on failure. */
@@ -68,32 +72,43 @@ namespace UE::SceneCaptureToolset::Recording
 		void Record(const FSceneCaptureRecordingOptions& Options, float DurationSeconds, UToolCallAsyncResultSceneCaptureRecording* Result);
 		TArray<FSceneCaptureRecordingStatus> List() const;
 
-		/** The human's controls. No-ops when nothing is active. */
+		/** The human's controls on one recording's indicator. No-ops for an id that is not active. */
+		void StopFromUser(const FGuid& RecordingId);
+		void CancelFromUser(const FGuid& RecordingId);
+
+#if WITH_SCENECAPTURE_REALTIME_RECORDER
+		/** The human's controls applied to every active recording. */
 		void StopFromUser();
 		void CancelFromUser();
 
-		/** The active recording's progress, for the indicator; unset when idle. */
+		/** The status of the most recently started active recording; unset when idle. */
 		TOptional<FSceneCaptureRecordingStatus> GetActiveStatus() const;
+#endif
 
 		/** The hooks the next Start will use. */
 		FRecorderHooks GetHooks() const;
 
-#if WITH_DEV_AUTOMATION_TESTS
+#if WITH_DEV_AUTOMATION_TESTS && WITH_SCENECAPTURE_REALTIME_RECORDER
 		/** Unset restores the defaults. */
 		void SetHooksForTesting(TOptional<FRecorderHooks> Hooks);
-		/** Discards any active recording, joins it and forgets stored results; ids keep counting. */
+		/** Discards every active recording, waits for them and forgets stored results. */
 		void ResetForTesting();
-		/** Runs one tick of the active recording synchronously, so tests need not wait on FTSTicker. */
+		/** Runs one tick of each active recording synchronously, so tests need not wait on FTSTicker. */
 		void TickForTesting();
 		/** Runs what FCoreDelegates::OnEnginePreExit runs, without broadcasting the engine-wide delegate. */
 		void HandleEnginePreExitForTesting();
 		/** Whether the recorder's entry is in GEditor's ShouldDisableCPUThrottlingDelegates. False outside the editor. */
 		bool IsCPUThrottlingOptOutRegisteredForTesting() const;
-		/** The active recording's encoder state, or unset when idle. */
-		TOptional<UE::MediaToolsetVideo::EVideoRecordingState> GetActiveEncoderStateForTesting() const;
+		/** The most recently started active recording's Realtime Recorder state, or unset when idle. */
+		TOptional<UE::RealtimeRecorder::ERecordingState> GetActiveRecorderStateForTesting() const;
+		/** The active recordings' frame sources, for counters. */
+		TArray<const IRecordingFrameSource*> GetActiveSourcesForTesting() const;
 #endif
 
 	private:
+		FSceneCaptureRecorder();
+
+#if WITH_SCENECAPTURE_REALTIME_RECORDER
 		friend class FViewportRecordingRequest;
 
 		/** A recording that has settled, kept for the rest of the session. */
@@ -104,17 +119,17 @@ namespace UE::SceneCaptureToolset::Recording
 			TWeakObjectPtr<UWorld> WorldObject;
 		};
 
-		FSceneCaptureRecorder();
-
-		/** Stops the active recording's capture while rendering is still alive; the encoder finishes at shutdown. */
+		/** Finalizes the active recordings while rendering is still alive, so module shutdown has nothing left to do. */
 		void HandleEnginePreExit();
 
-		/** Called by the active request once, as it settles. */
+		/** Called by an active request once, as it settles. */
 		void OnRecordingSettled(const FViewportRecordingRequest& Request, FFinishedRecording&& Finished);
+
+		TSharedPtr<FViewportRecordingRequest> FindActive(const FGuid& RecordingId) const;
 
 		/**
 		 * A backgrounded editor with "Use less CPU when in background" throttles to a few frames a second and forces
-		 * every editor viewport non-realtime, so a recording opts out for as long as it is capturing or finalizing.
+		 * every editor viewport non-realtime, so recordings opt out for as long as any is capturing or finalizing.
 		 * Both are no-ops outside the editor, and removing is a no-op when nothing was added.
 		 */
 		void AddCPUThrottlingOptOut();
@@ -124,12 +139,15 @@ namespace UE::SceneCaptureToolset::Recording
 		static void CompleteFromFinished(const FFinishedRecording& Finished, UToolCallAsyncResultSceneCaptureRecording* Result);
 		static FSceneCaptureRecordingStatus ResolveStatus(const FFinishedRecording& Finished);
 
-		UE::MediaToolsetVideo::FMediaRequestTracker Tracker;
-		TOptional<FRecorderHooks> HooksOverride;
-		TSharedPtr<FViewportRecordingRequest> ActiveRequest;
+		/** In start order. */
+		TArray<TSharedPtr<FViewportRecordingRequest>> ActiveRequests;
 		TArray<FFinishedRecording> FinishedRecordings;
 		FDelegateHandle EnginePreExitHandle;
 		/** Identifies the recorder's entry in GEditor's ShouldDisableCPUThrottlingDelegates while it is registered. */
 		FDelegateHandle CPUThrottlingOptOutHandle;
+#endif // WITH_SCENECAPTURE_REALTIME_RECORDER
+
+		UE::MediaToolsetVideo::FMediaRequestTracker Tracker;
+		TOptional<FRecorderHooks> HooksOverride;
 	};
 }

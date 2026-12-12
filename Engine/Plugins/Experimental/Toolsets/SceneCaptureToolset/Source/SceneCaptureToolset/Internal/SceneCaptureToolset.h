@@ -518,8 +518,8 @@ public:
 
 	/**
 	 * Starts recording a viewport to an MP4 as the user sees it and returns at once; StopViewportRecording finishes
-	 * it. One recording runs at a time, and it also ends on its own at MaxDurationSeconds or when the viewport goes
-	 * away. The red border at the frame edges is the recording indicator, not scene content.
+	 * it. Several viewports can record at once; a recording also ends on its own at MaxDurationSeconds or when the
+	 * viewport goes away. The red border at the frame edges is the recording indicator, not scene content.
 	 *
 	 * @param Options  What to record and how.
 	 * @return The recording's id and output size.
@@ -545,7 +545,7 @@ public:
 	UFUNCTION(meta = (AIRuntimeCallable, AIAccessMode = "Execute"), Category = "SceneCaptureToolset")
 	static SCENECAPTURETOOLSET_API UToolCallAsyncResultSceneCaptureRecording* RecordViewport(const FSceneCaptureRecordingOptions& Options, float DurationSeconds);
 
-	/** Lists this session's viewport recordings, including the active one. */
+	/** Lists this session's viewport recordings, including active ones. */
 	UFUNCTION(meta = (AIRuntimeCallable, AIAccessMode = "Read"), Category = "SceneCaptureToolset")
 	static SCENECAPTURETOOLSET_API TArray<FSceneCaptureRecordingStatus> ListViewportRecordings();
 
