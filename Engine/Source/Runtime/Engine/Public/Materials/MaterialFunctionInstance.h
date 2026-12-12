@@ -11,6 +11,8 @@
 #include "StaticParameterSet.h"
 #include "MaterialFunctionInstance.generated.h"
 
+#define UE_API ENGINE_API
+
 /**
  * A material function instance defines parameter overrides for a parent material function.
  */
@@ -19,7 +21,7 @@ class UMaterialFunctionInstance : public UMaterialFunctionInterface
 {
 	GENERATED_UCLASS_BODY()
 
-	ENGINE_API void SetParent(UMaterialFunctionInterface* NewParent);
+	UE_API void SetParent(UMaterialFunctionInterface* NewParent);
 
 	virtual EMaterialFunctionUsage GetMaterialFunctionUsage() override;
 
@@ -98,23 +100,23 @@ class UMaterialFunctionInstance : public UMaterialFunctionInterface
 #endif // WITH_EDITORONLY_DATA
 
 	/** Returns true if this instance stores a static switch or static component mask entry with bOverride set. */
-	ENGINE_API bool HasStaticPermutationOverrides() const;
+	UE_API bool HasStaticPermutationOverrides() const;
 
 #if WITH_EDITOR
-	ENGINE_API void UpdateParameterSet();
-	ENGINE_API void OverrideMaterialInstanceParameterValues(class UMaterialInstance* Instance);
+	UE_API void UpdateParameterSet();
+	UE_API void OverrideMaterialInstanceParameterValues(class UMaterialInstance* Instance);
 
 	/** Returns this instance if it is final, else its nearest final function instance ancestor, else null. */
-	ENGINE_API UMaterialFunctionInstance const* FindFinalInstance() const;
+	UE_API UMaterialFunctionInstance const* FindFinalInstance() const;
 
 	/** Returns true if this instance or any function instance in its parent chain is final. */
-	ENGINE_API bool IsFinalOrHasFinalAncestor() const;
+	UE_API bool IsFinalOrHasFinalAncestor() const;
 
 	/** Returns the nearest final function instance strictly above this instance, else null. */
-	ENGINE_API UMaterialFunctionInstance const* FindFinalAncestor() const;
+	UE_API UMaterialFunctionInstance const* FindFinalAncestor() const;
 
 	/** Returns false when a function instance in the parent chain is final, so this instance may not override static parameters. */
-	ENGINE_API bool IsStaticPermutationAllowed() const;
+	UE_API bool IsStaticPermutationAllowed() const;
 
 	/**
 	 * Keeps the rule that an instance below a final ancestor stores no static switch or component mask override, so every reader
@@ -125,25 +127,25 @@ class UMaterialFunctionInstance : public UMaterialFunctionInterface
 	 * when bFinal changes. Changes stored data only, the caller recompiles. Does not dirty the package, the result is the same
 	 * every time the instance loads. Returns true if anything changed.
 	 */
-	ENGINE_API bool EnforceFinal();
+	UE_API bool EnforceFinal();
 
 	/**
 	 * Calls EnforceFinal on every loaded function instance below this one, after its bFinal or parent changed. Returns true
 	 * if any changed. The caller recompiles.
 	 */
-	ENGINE_API bool EnforceFinalOnDescendants();
+	UE_API bool EnforceFinalOnDescendants();
 
 	/** Returns true if static overrides of this instance are stashed for a final ancestor, see EnforceFinal. */
-	ENGINE_API bool HasStashedStaticPermutationOverrides() const;
+	UE_API bool HasStashedStaticPermutationOverrides() const;
 
 	/** Returns true if a static switch or component mask override of the parameter InParameterName is stashed for a final ancestor. */
-	ENGINE_API bool IsStaticParameterStashedForFinal(FName InParameterName) const;
+	UE_API bool IsStaticParameterStashedForFinal(FName InParameterName) const;
 
 	/**
 	 * Discards the static overrides stashed for a final ancestor, so they do not come back if the instance stops having one.
 	 * Returns false if there were none. Materials using it compile the same code.
 	 */
-	ENGINE_API bool ClearStashedStaticPermutationOverrides();
+	UE_API bool ClearStashedStaticPermutationOverrides();
 #endif // WITH_EDITOR
 
 	//~ Begin UMaterialFunctionInterface interface
@@ -167,8 +169,8 @@ class UMaterialFunctionInstance : public UMaterialFunctionInterface
 #if WITH_EDITORONLY_DATA
 	virtual void Serialize(FArchive& Ar) override;
 	virtual bool IsDependent(UMaterialFunctionInterface* OtherFunction) override;
-	ENGINE_API virtual bool IterateDependentFunctions(TFunctionRef<bool(UMaterialFunctionInterface*)> Predicate) const override;
-	ENGINE_API virtual void GetDependentFunctions(TArray<UMaterialFunctionInterface*>& DependentFunctions) const override;
+	UE_API virtual bool IterateDependentFunctions(TFunctionRef<bool(UMaterialFunctionInterface*)> Predicate) const override;
+	UE_API virtual void GetDependentFunctions(TArray<UMaterialFunctionInterface*>& DependentFunctions) const override;
 #endif
 
 #if WITH_EDITOR
@@ -179,8 +181,8 @@ class UMaterialFunctionInstance : public UMaterialFunctionInterface
 
 	virtual UMaterialFunction* GetBaseFunction(FMFRecursionGuard RecursionGuard = FMFRecursionGuard()) override;
 	virtual const UMaterialFunction* GetBaseFunction(FMFRecursionGuard RecursionGuard = FMFRecursionGuard()) const override;
-	ENGINE_API virtual UMaterialFunctionInterface* GetBaseFunctionInterface() override;
-	ENGINE_API virtual const UMaterialFunctionInterface* GetBaseFunctionInterface() const override;
+	UE_API virtual UMaterialFunctionInterface* GetBaseFunctionInterface() override;
+	UE_API virtual const UMaterialFunctionInterface* GetBaseFunctionInterface() const override;
 
 #if WITH_EDITOR
 	virtual bool GetParameterOverrideValue(EMaterialParameterType Type, const FName& ParameterName, FMaterialParameterMetadata& OutValue, FMFRecursionGuard RecursionGuard = FMFRecursionGuard()) const override;
@@ -193,3 +195,5 @@ protected:
 	TObjectPtr<class UMaterialInstanceConstant> PreviewMaterial;
 #endif // WITH_EDITORONLY_DATA
 };
+
+#undef UE_API

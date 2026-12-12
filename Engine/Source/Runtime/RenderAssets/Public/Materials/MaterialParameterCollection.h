@@ -103,20 +103,6 @@ public:
 
 	UPROPERTY(EditAnywhere, Category=Material, Meta = (TitleProperty = "ParameterName"))
 	TArray<FCollectionVectorParameter> VectorParameters;
-	
-#if WITH_EDITOR
-	/** Set the default value of a scalar parameter on the Material Parameter Collection asset itself by struct **/
-	UE_API bool SetScalarParameterDefaultValueByInfo(FCollectionScalarParameter ScalarParameter);
-
-	/** Set the default value of a scalar parameter on the Material Parameter Collection asset itself by name **/
-	UE_API bool SetScalarParameterDefaultValue(FName ParameterName, const float Value);
-
-	/** Set the default value of a vector parameter on the Material Parameter Collection asset itself by struct **/
-	UE_API bool SetVectorParameterDefaultValueByInfo(FCollectionVectorParameter VectorParameter);
-
-	/** Set the default value of a vector parameter on the Material Parameter Collection asset itself by name **/
-	UE_API bool SetVectorParameterDefaultValue(FName ParameterName, const FLinearColor& Value);
-#endif // WITH_EDITOR
 
 	/** Get the index in the ScalarParameters array of the parameter matching the input parameter name, returns -1 if not found **/
 	UE_API int32 GetScalarParameterIndexByName(FName ParameterName) const;

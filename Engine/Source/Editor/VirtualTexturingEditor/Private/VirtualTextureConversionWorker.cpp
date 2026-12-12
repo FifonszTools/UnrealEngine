@@ -428,7 +428,11 @@ void FVirtualTextureConversionWorker::FindAllTexturesAndMaterials_Iteration(TSet
 		for (const FMaterialParameterInfo &Parameter : FunctionParametersToVtIze.FindOrAdd(Func))
 		{
 			UTexture *Tex = nullptr;
-			If->OverrideNamedTextureParameter(Parameter, Tex);
+			FMaterialParameterMetadata Override;
+			if (If->GetParameterOverrideValue(EMaterialParameterType::Texture, Parameter.Name, Override))
+			{
+				Tex = Override.Value.Texture;
+			}
 			UTexture2D *Tex2D = Cast<UTexture2D>(Tex);
 			if (Tex2D && !Tex2D->VirtualTextureStreaming)
 			{
