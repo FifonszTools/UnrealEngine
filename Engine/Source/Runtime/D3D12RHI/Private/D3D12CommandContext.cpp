@@ -600,7 +600,7 @@ void FD3D12ContextCommon::NextPhase()
 
 void FD3D12ContextCommon::NewPayload()
 {
-	FD3D12Payload* Payload = new FD3D12Payload(Device->GetQueue(QueueType));
+	FD3D12Payload* Payload = Device->GetQueue(QueueType).AcquirePayload();
 	IF_RENDER_TRACING_ENABLED(RenderTracing::D3D12::AddPayload(this, Payload));
 	Payloads.Add(Payload);
 }

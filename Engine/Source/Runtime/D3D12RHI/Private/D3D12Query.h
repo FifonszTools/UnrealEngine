@@ -210,6 +210,10 @@ private:
 	private:
 		TArray<FD3D12QueryHeapSegment> Segments;
 		FD3D12QueryHeapSegment* CurrentSegment = nullptr;
+
+		// Number of queries allocated in the previous batch. Used to presize the locations array of new segments,
+		// since consecutive command lists on the same context tend to allocate similar numbers of queries.
+		uint32 LastBatchNumQueries = 0;
 	};
 
 	FAllocator Timestamp;

@@ -76,6 +76,14 @@ static FAutoConsoleVariableRef CVarD3D12SubmissionMaxExecuteBatchSizeAsync(
 	TEXT("The valid range is 1 to INT_MAX inclusive. Values less than 1 will be clamped to 1"),
 	ECVF_RenderThreadSafe);
 
+static int32 GD3D12SubmissionPoolPayloads = 1;
+static FAutoConsoleVariableRef CVarD3D12SubmissionPoolPayloads(
+	TEXT("r.D3D12.Submission.PoolPayloads"),
+	GD3D12SubmissionPoolPayloads,
+	TEXT("When enabled, completed submission payloads are reset and recycled per queue instead of being deleted, ")
+	TEXT("which avoids reallocating the payload and its arrays for every batch of command lists."),
+	ECVF_RenderThreadSafe);
+
 static HRESULT GGPUD3DResult{};
 static std::atomic<int> GGPUCrashDetected = false;
 
@@ -198,7 +206,7 @@ void FD3D12DynamicRHI::InitializeSubmissionPipe()
 
 		ForEachQueue([&](FD3D12Queue& Queue)
 		{
-			FD3D12Payload* Payload = Payloads.Emplace_GetRef(new FD3D12Payload(Queue));
+			FD3D12Payload* Payload = Payloads.Emplace_GetRef(Queue.AcquirePayload());
 			Payload->Timing = CurrentTimingPerQueue.CreateNew(Queue);
 
 			ProfilerQueues.Add(Queue.GetProfilerQueue());
@@ -1505,7 +1513,7 @@ FD3D12DynamicRHI::FProcessResult FD3D12DynamicRHI::ProcessInterruptQueue()
 
 			// GPU resources the payload is holding a reference to will be cleaned up here.
 			// E.g. command list allocators, which get recycled on the parent device.
-			delete Payload;
+			CurrentQueue.ReleasePayload(Payload);
 		}
 
 		CheckForDeviceRemoved(CurrentQueue);
@@ -1533,6 +1541,91 @@ FD3D12PayloadBase::~FD3D12PayloadBase()
 	for (FD3D12CommandAllocator* Allocator : AllocatorsToRelease)
 	{
 		Queue.Device->ReleaseCommandAllocator(Allocator);
+	}
+}
+
+void FD3D12PayloadBase::ResetForReuse()
+{
+	for (FD3D12CommandAllocator* Allocator : AllocatorsToRelease)
+	{
+		Queue.Device->ReleaseCommandAllocator(Allocator);
+	}
+	AllocatorsToRelease.Reset();
+
+	SyncPointsToWait.Reset();
+	SyncPointsToWait.Index = 0;
+	QueueFencesToWait.Reset();
+	ManualFencesToWait.Reset();
+	ManualFencesToWait.Index = 0;
+
+	ReservedResourcesToCommit.Reset();
+
+	bAlwaysSignal = false;
+	bSubmitted = false;
+
+	PreExecuteCallback = nullptr;
+
+	CommandListsToExecute.Reset();
+
+	ManualFencesToSignal.Reset();
+	SyncPointsToSignal.Reset();
+	CompletionFenceValue = 0;
+
+#if UE_TASK_TIMING_ENABLE
+	GPUNodes.Reset();
+	SubmissionNode = nullptr;
+	CompletionNode = nullptr;
+	HeldAwaits.Reset();
+	FlipRequest.Reset();
+	SubmitCycles = 0;
+	ExecuteBatch = 0;
+	bIssuedOpaqueQueueWork = false;
+	bClosesTimingFrame = false;
+#endif
+
+	SubmissionEvent = nullptr;
+	SubmissionTime.Reset();
+	Timing.Reset();
+
+	QuerySegments.Reset();
+
+#if WITH_RHI_BREADCRUMBS
+	BreadcrumbRange = {};
+	BreadcrumbAllocators.Reset();
+#endif
+
+	// The interrupt thread normally moves the events out. Destroy any that remain so they are not replayed on reuse.
+	if (!EventStream.IsEmpty())
+	{
+		UE::RHI::GPUProfiler::FEventStream Discard(MoveTemp(EventStream));
+	}
+	EndFrameEvent.Reset();
+}
+
+FD3D12Payload* FD3D12Queue::AcquirePayload()
+{
+	if (FD3D12Payload* Payload = ObjectPool.Payloads.Pop())
+	{
+		// Recycled payloads are reported as newly created so render tracing sees a fresh payload.
+		IF_RENDER_TRACING_ENABLED(RenderTracing::D3D12::PayloadCreated(Payload, *this));
+		return Payload;
+	}
+
+	return new FD3D12Payload(*this);
+}
+
+void FD3D12Queue::ReleasePayload(FD3D12Payload* Payload)
+{
+	check(&Payload->Queue == this);
+
+	if (GD3D12SubmissionPoolPayloads)
+	{
+		Payload->ResetForReuse();
+		ObjectPool.Payloads.Push(Payload);
+	}
+	else
+	{
+		delete Payload;
 	}
 }
 

@@ -15,7 +15,6 @@
 #include "Async/Fundamental/Task.h"
 #include "Async/ParallelFor.h"
 #include "Containers/ArrayView.h"
-#include "Containers/ChunkedArray.h"
 #include "Containers/SetUtilities.h"
 #include "Containers/SparseSet.h"
 #include "ContentStreaming.h"
@@ -1534,8 +1533,8 @@ namespace RayTracing
 
 			struct FGatherRelevantPrimitivesContext
 			{
-				TChunkedArray<SceneData::FPrimitiveId> StaticPrimitives;
-				TChunkedArray<int32> DynamicPrimitives;
+				TArray<SceneData::FPrimitiveId, SceneRenderingAllocator> StaticPrimitives;
+				TArray<int32, SceneRenderingAllocator> DynamicPrimitives;
 
 				RayTracing::FGeometryGroupReferenceMask ReferencedGeometryGroups;
 			};
@@ -1589,12 +1588,12 @@ namespace RayTracing
 
 					if (GRayTracingDynamicInstances)
 					{
-						Context.DynamicPrimitives.AddElement(ScenePrimitiveId.Index);
+						Context.DynamicPrimitives.Add(ScenePrimitiveId.Index);
 					}
 				}
 				else
 				{
-					Context.StaticPrimitives.AddElement(ScenePrimitiveId);
+					Context.StaticPrimitives.Add(ScenePrimitiveId);
 				}
 			};
 
@@ -1652,8 +1651,8 @@ namespace RayTracing
 
 				for (auto& Context : Contexts)
 				{
-					Context.StaticPrimitives.CopyToLinearArray(TaskData.StaticPrimitivesIndices);
-					Context.DynamicPrimitives.CopyToLinearArray(TaskData.DynamicPrimitivesIndices);
+					TaskData.StaticPrimitivesIndices.Append(Context.StaticPrimitives);
+					TaskData.DynamicPrimitivesIndices.Append(Context.DynamicPrimitives);
 
 					TaskData.ReferencedGeometryGroups.Append(Context.ReferencedGeometryGroups);
 				}
@@ -1669,9 +1668,9 @@ namespace RayTracing
 
 		struct FRelevantStaticPrimitivesContext
 		{
-			TChunkedArray<FRelevantPrimitive> StaticPrimitives;
-			TChunkedArray<FRelevantCachedPrimitive> CachedStaticPrimitives;
-			TChunkedArray<const FPrimitiveSceneInfo*> VisibleNaniteRayTracingPrimitives;
+			TArray<FRelevantPrimitive, SceneRenderingAllocator> StaticPrimitives;
+			TArray<FRelevantCachedPrimitive, SceneRenderingAllocator> CachedStaticPrimitives;
+			TArray<const FPrimitiveSceneInfo*, SceneRenderingAllocator> VisibleNaniteRayTracingPrimitives;
 
 			int32 NumCachedStaticVisibleShaderBindings = 0;
 
@@ -1711,7 +1710,7 @@ namespace RayTracing
 
 				if (bUsingNaniteRayTracing)
 				{
-					Context.VisibleNaniteRayTracingPrimitives.AddElement(SceneInfo);
+					Context.VisibleNaniteRayTracingPrimitives.Add(SceneInfo);
 				}
 
 				int8 LODIndex = 0;
@@ -1784,7 +1783,7 @@ namespace RayTracing
 
 						if (RTInstanceData.RayTracingInstanceIndexMain != UINT32_MAX)
 						{
-							FRelevantCachedPrimitive* RelevantPrimitive = new (Context.CachedStaticPrimitives) FRelevantCachedPrimitive();
+							FRelevantCachedPrimitive* RelevantPrimitive = &Context.CachedStaticPrimitives.Emplace_GetRef();
 							RelevantPrimitive->CachedShaderBindingData = RTInstanceData.CachedShaderBindingDataBase;
 							RelevantPrimitive->ShaderBindingDataId = RTInstanceData.InstanceContributionToHitGroupIndexBase;
 							RelevantPrimitive->RayTracingInstanceIndex = RTInstanceData.RayTracingInstanceIndexMain;
@@ -1803,7 +1802,7 @@ namespace RayTracing
 
 						if (RTInstanceData.RayTracingInstanceIndexDecal != UINT32_MAX && !bExcludeDecals)
 						{
-							FRelevantCachedPrimitive* RelevantPrimitive = new (Context.CachedStaticPrimitives) FRelevantCachedPrimitive();
+							FRelevantCachedPrimitive* RelevantPrimitive = &Context.CachedStaticPrimitives.Emplace_GetRef();
 							RelevantPrimitive->CachedShaderBindingData = RTInstanceData.CachedShaderBindingDataDecal;
 							RelevantPrimitive->ShaderBindingDataId = RTInstanceData.InstanceContributionToHitGroupIndexDecal;
 							RelevantPrimitive->RayTracingInstanceIndex = RTInstanceData.RayTracingInstanceIndexDecal;
@@ -1895,7 +1894,7 @@ namespace RayTracing
 
 						Context.LightingChannelAndMask &= PrimitiveRayTracingData.LightingChannelMask;
 
-						FRelevantPrimitive* RelevantPrimitive = new (Context.StaticPrimitives) FRelevantPrimitive();
+						FRelevantPrimitive* RelevantPrimitive = &Context.StaticPrimitives.Emplace_GetRef();
 						RelevantPrimitive->ScenePrimitiveId = ScenePrimitiveId;
 						RelevantPrimitive->RayTracingGeometry = RTInstanceData.RayTracingGeometry;
 						RelevantPrimitive->CachedMeshCommandFlags = RTInstanceData.CachedMeshCommandFlags;
@@ -1933,14 +1932,14 @@ namespace RayTracing
 			{
 				FRelevantStaticPrimitivesContext& Context = Contexts[ContextIndex];
 
-				Context.StaticPrimitives.CopyToLinearArray(TaskData.StaticPrimitives);
-				Context.CachedStaticPrimitives.CopyToLinearArray(TaskData.CachedStaticPrimitives);
+				TaskData.StaticPrimitives.Append(Context.StaticPrimitives);
+				TaskData.CachedStaticPrimitives.Append(Context.CachedStaticPrimitives);
 
 				TaskData.NumCachedStaticVisibleShaderBindings += Context.NumCachedStaticVisibleShaderBindings;
 
 				TaskData.LightingChannelAndMask &= Context.LightingChannelAndMask;
 
-				Context.VisibleNaniteRayTracingPrimitives.CopyToLinearArray(TaskData.VisibleNaniteRayTracingPrimitives);
+				TaskData.VisibleNaniteRayTracingPrimitives.Append(Context.VisibleNaniteRayTracingPrimitives);
 
 #if DO_CHECK
 				TaskData.ReferencedGeometryGroupsToCheck.Add(Context.ReferencedGeometryGroupsToCheck);
@@ -2700,7 +2699,6 @@ namespace RayTracing
 }
 
 static_assert(std::is_trivially_destructible_v<RayTracing::FRelevantPrimitive>, "FRelevantPrimitive must be trivially destructible");
-template <> struct TIsPODType<RayTracing::FRelevantPrimitive> { enum { Value = true }; }; // Necessary to use TChunkedArray::CopyToLinearArray
 
 #endif //RHI_RAYTRACING
  //RHI_RAYTRACING

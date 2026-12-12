@@ -478,6 +478,7 @@ void FD3D12Queue::CleanupResources()
 	ObjectPool.Contexts.CleanupResources();
 	ObjectPool.Allocators.CleanupResources();
 	ObjectPool.Lists.CleanupResources();
+	ObjectPool.Payloads.CleanupResources();
 }
 
 void FD3D12Device::CleanupResources()
@@ -611,7 +612,7 @@ void FD3D12Device::BlockUntilIdle()
 	{
 		FD3D12SyncPointRef SyncPoint = FD3D12SyncPoint::Create(ED3D12SyncPointType::GPUAndCPU, UE_D3D12_STATIC_FNAME("BlockUntilGPUIdle"));
 
-		FD3D12Payload* Payload = new FD3D12Payload(GetQueue((ED3D12QueueType)QueueTypeIndex));
+		FD3D12Payload* Payload = GetQueue((ED3D12QueueType)QueueTypeIndex).AcquirePayload();
 		Payload->SyncPointsToSignal.Add(SyncPoint);
 		Payload->bAlwaysSignal = true;
 

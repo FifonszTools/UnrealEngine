@@ -122,13 +122,20 @@ public:
 
 	FD3D12Payload* PayloadToSubmit  = nullptr;
 
-	// A pool of reusable command list/allocator/context objects
+	// A pool of reusable command list/allocator/context/payload objects
 	struct
 	{
 		TD3D12ObjectPool<FD3D12ContextCommon   > Contexts;
 		TD3D12ObjectPool<FD3D12CommandAllocator> Allocators;
 		TD3D12ObjectPool<FD3D12CommandList     > Lists;
+		TD3D12ObjectPool<FD3D12Payload         > Payloads;
 	} ObjectPool;
+
+	// Returns an empty payload for this queue, recycled from the pool when possible. Callable from any thread.
+	FD3D12Payload* AcquirePayload();
+
+	// Resets a completed payload and returns it to the pool, or deletes it when pooling is disabled (r.D3D12.Submission.PoolPayloads).
+	void ReleasePayload(FD3D12Payload* Payload);
 
 	// The active timing struct on this queue. Updated / accessed by the interrupt thread.
 	FD3D12Timing* Timing = nullptr;

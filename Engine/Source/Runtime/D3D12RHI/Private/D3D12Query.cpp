@@ -210,6 +210,8 @@ FD3D12QueryLocation FD3D12QueryAllocator::FAllocator::Allocate(ED3D12QueryType T
 	{
 		CurrentSegment = &Segments.Emplace_GetRef(Device->ObtainQueryHeap(QueueType, QueryType));
 		check(CurrentSegment->Heap);
+
+		CurrentSegment->Locations.Reserve(FMath::Min(LastBatchNumQueries, CurrentSegment->Heap->NumQueries));
 	}
 
 	return CurrentSegment->Locations.Emplace_GetRef(
@@ -230,6 +232,12 @@ TArray<FD3D12QueryHeapSegment> FD3D12QueryAllocator::FAllocator::CloseAndReset()
 	TArray<FD3D12QueryHeapSegment> Result = MoveTemp(Segments);
 	CurrentSegment = nullptr;
 
+	LastBatchNumQueries = 0;
+	for (FD3D12QueryHeapSegment const& Segment : Result)
+	{
+		LastBatchNumQueries += Segment.Locations.Num();
+	}
+
 	FD3D12QueryHeapSegment& LastSegment = Result.Last();
 	if (!LastSegment.Range.IsFull(LastSegment.Heap))
 	{
@@ -237,6 +245,7 @@ TArray<FD3D12QueryHeapSegment> FD3D12QueryAllocator::FAllocator::CloseAndReset()
 		CurrentSegment = &Segments.Emplace_GetRef(LastSegment.Heap);
 		CurrentSegment->Range.Start = LastSegment.Range.End;
 		CurrentSegment->Range.End   = LastSegment.Range.End;
+		CurrentSegment->Locations.Reserve(FMath::Min(LastBatchNumQueries, CurrentSegment->Heap->NumQueries - CurrentSegment->Range.Start));
 	}
 
 	return Result;
@@ -351,7 +360,16 @@ void FD3D12ContextCommon::ResolveQueries(TArray<FD3D12QueryHeapSegment> Segments
 			}
 		}
 
-		GetPayload(EPhase::Execute)->QuerySegments.Append(MoveTemp(Segments));
+		TArray<FD3D12QueryHeapSegment>& PayloadSegments = GetPayload(EPhase::Execute)->QuerySegments;
+		if (PayloadSegments.IsEmpty())
+		{
+			// Take ownership of the allocation rather than appending into a fresh one.
+			PayloadSegments = MoveTemp(Segments);
+		}
+		else
+		{
+			PayloadSegments.Append(MoveTemp(Segments));
+		}
 	}
 }
 

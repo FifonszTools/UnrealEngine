@@ -240,6 +240,8 @@ struct FD3D12FlipRequest
 #endif
 
 // A single unit of work (specific to a single GPU node and queue type) to be processed by the submission thread.
+// Payloads are recycled through FD3D12Queue::AcquirePayload / ReleasePayload, so every member added here
+// (or in a platform's derived FD3D12Payload) must also be reset in ResetForReuse().
 struct FD3D12PayloadBase : public FD3D12PayloadBaseFixLayout
 {
 	// Used to signal FD3D12ManualFence instances on the submission thread.
@@ -353,6 +355,10 @@ struct FD3D12PayloadBase : public FD3D12PayloadBaseFixLayout
 	TOptional<UE::RHI::GPUProfiler::FEvent::FFrameBoundary> EndFrameEvent;
 
 	virtual ~FD3D12PayloadBase();
+
+	// Releases everything the payload references and returns it to its default state,
+	// keeping array allocations so the payload can be reused without reallocating.
+	virtual void ResetForReuse();
 
 	virtual void PreExecute();
 

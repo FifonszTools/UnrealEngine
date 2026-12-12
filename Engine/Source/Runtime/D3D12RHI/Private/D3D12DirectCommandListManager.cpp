@@ -186,7 +186,7 @@ void FD3D12ManualFence::AdvanceBOP()
 
 	for (auto& [Queue, Fence] : Fences)
 	{
-		FD3D12Payload* Payload = new FD3D12Payload(*Queue);
+		FD3D12Payload* Payload = Queue->AcquirePayload();
 		Payload->ManualFencesToSignal.Emplace(Fence.GetReference(), NextValue, nullptr);
 
 		Payloads.Add(Payload);

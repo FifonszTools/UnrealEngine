@@ -378,7 +378,7 @@ void FD3D12DynamicRHI::EnqueueEndOfPipeTask(TUniqueFunction<void()> TaskFunc, TU
 
 	ForEachQueue([&](FD3D12Queue& Queue)
 	{
-		FD3D12Payload* Payload = new FD3D12Payload(Queue);
+		FD3D12Payload* Payload = Queue.AcquirePayload();
 
 		FD3D12SyncPointRef SyncPoint = FD3D12SyncPoint::Create(ED3D12SyncPointType::GPUAndCPU, GetD3DCommandQueueTypeFName(Queue.QueueType));
 		Payload->SyncPointsToSignal.Emplace(SyncPoint);
@@ -1294,7 +1294,7 @@ void FD3D12DynamicRHI::RHIRunOnQueue(ED3D12RHIRunOnQueueType QueueType, TFunctio
 	FGraphEventRef SubmissionEvent;
 
 	TArray<FD3D12Payload*> Payloads;
-	FD3D12Payload* Payload = new FD3D12Payload(GetRHIDevice(0)->GetQueue((QueueType == ED3D12RHIRunOnQueueType::Graphics) ? ED3D12QueueType::Direct : ED3D12QueueType::Copy));
+	FD3D12Payload* Payload = GetRHIDevice(0)->GetQueue((QueueType == ED3D12RHIRunOnQueueType::Graphics) ? ED3D12QueueType::Direct : ED3D12QueueType::Copy).AcquirePayload();
 	Payloads.Add(Payload);
 
 	Payload->PreExecuteCallback = MoveTemp(CodeToRun);
