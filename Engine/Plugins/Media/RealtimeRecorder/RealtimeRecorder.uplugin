@@ -1,0 +1,89 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "0.1",
+	"FriendlyName": "Realtime Recorder",
+	"Description": "Records game viewports and render targets to fragmented MP4 in real time with optional audio.",
+	"Category": "Media",
+	"CreatedBy": "Epic Games, Inc.",
+	"CreatedByURL": "https://epicgames.com",
+	"EnabledByDefault": false,
+	"CanContainContent": false,
+	"IsExperimentalVersion": true,
+	"Installed": false,
+	"Modules": [
+		{
+			"Name": "RealtimeRecorder",
+			"Type": "Runtime",
+			"LoadingPhase": "Default",
+			"PlatformAllowList": [ "Win64", "Linux", "Mac", "Android", "IOS" ],
+			"TargetDenyList": [ "Server" ],
+			"TargetConfigurationDenyList": [ "Shipping" ]
+		},
+		{
+			"Name": "RealtimeRecorderEditor",
+			"Type": "Editor",
+			"LoadingPhase": "Default",
+			"PlatformAllowList": [ "Win64", "Linux", "Mac" ]
+		}
+	],
+	"Plugins": [
+		{
+			"Name": "AVCodecsCore",
+			"Enabled": true,
+			"TargetConfigurationDenyList": [ "Shipping" ]
+		},
+		{
+			"Name": "PixelCapture",
+			"Enabled": true,
+			"TargetConfigurationDenyList": [ "Shipping" ]
+		},
+		{
+			"Name": "MP4Utilities",
+			"Enabled": true,
+			"TargetConfigurationDenyList": [ "Shipping" ]
+		},
+		{
+			"Name": "NVCodecs",
+			"Enabled": true,
+			"PlatformAllowList": [ "Win64", "Linux" ],
+			"TargetConfigurationDenyList": [ "Shipping" ]
+		},
+		{
+			"Name": "AMFCodecs",
+			"Enabled": true,
+			"PlatformAllowList": [ "Win64" ],
+			"TargetConfigurationDenyList": [ "Shipping" ]
+		},
+		{
+			"Name": "VTCodecs",
+			"Enabled": true,
+			"PlatformAllowList": [ "Mac", "IOS" ],
+			"TargetConfigurationDenyList": [ "Shipping" ]
+		},
+		{
+			"Name": "WMFCodecs",
+			"Enabled": true,
+			"PlatformAllowList": [ "Win64" ],
+			"TargetConfigurationDenyList": [ "Shipping" ]
+		},
+		{
+			"Name": "LibVpxCodecs",
+			"Enabled": true,
+			"TargetConfigurationDenyList": [ "Shipping" ]
+		},
+		{
+			"Name": "OpusCodecs",
+			"Enabled": true,
+			"PlatformAllowList": [ "Win64", "Linux", "Mac", "Android", "IOS" ],
+			"TargetConfigurationDenyList": [ "Shipping" ]
+		}
+	],
+	"SupportedTargetPlatforms": [
+		"Win64",
+		"Linux",
+		"Mac",
+		"Android",
+		"IOS"
+	]
+}
