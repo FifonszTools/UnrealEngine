@@ -9,10 +9,6 @@
 #include "Materials/MaterialAttributesAggregate.h"
 #include "Materials/MaterialExpression.h"
 #include "Materials/MaterialExpressionCustomOutput.h"
-#include "Materials/MaterialExpressionIf.h"
-#include "Materials/MaterialExpressionMakeMaterialAttributes.h"
-#include "Materials/MaterialExpressionSetMaterialAttributes.h"
-#include "Materials/MaterialExpressionVertexInterpolator.h"
 #include "MaterialExpressionIO.h"
 #include "MaterialShared.h"
 #include "MIR/MIREmitter.h"
@@ -178,9 +174,9 @@ static bool ReadsMaterialAttributesAsPrimitive(FInputReader Reader, const FExpre
 		}
 	}
 
-	// The If comparison operands (A, B) also accept MaterialAttributes, but compare them as primitives whatever the If
-	// outputs.
-	if (Reader.Expression->IsA<UMaterialExpressionIf>() && Reader.InputIndex <= 1)
+	// Operand inputs, such as the If comparison operands (A, B), also accept MaterialAttributes, but read them as
+	// primitives whatever the expression outputs.
+	if (Reader.InputIndex < Reader.Expression->GetBuildParams().NumPrimitiveOperandInputs)
 	{
 		return true;
 	}
@@ -228,12 +224,15 @@ static ESplitPerAttribute TrySplitPerAttribute(FMaterialGraph& Graph)
 			continue;
 		}
 		UMaterialExpression* Expression = Build.Key.Expression;
-		if (Expression->IsA<UMaterialExpressionMakeMaterialAttributes>() || Expression->IsA<UMaterialExpressionSetMaterialAttributes>())
+		if (Expression->GetBuildParams().bHasAttributePins)
 		{
 			bFoundAttributePin = true;
 			break;
 		}
-		if (Expression->IsA<UMaterialExpressionCustomOutput>() && !Expression->IsA<UMaterialExpressionVertexInterpolator>())
+		// A custom output generating its own source (the vertex interpolator) passes its input on like any other
+		// expression, so only the others end the walk.
+		UMaterialExpressionCustomOutput* CustomOutput = Cast<UMaterialExpressionCustomOutput>(Expression);
+		if (CustomOutput && !CustomOutput->HasCustomSourceOutput())
 		{
 			bReadByCustomOutput = true;
 			break;

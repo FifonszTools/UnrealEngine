@@ -378,7 +378,7 @@ class UMaterialExpression : public UObject
 
 	UE_API bool IsUsingNewHLSLGenerator() const;
 
-	/** Parameters that control how the MIR builder drives this expression's Build(). */
+	/** Parameters that control how the MIR builder builds this expression and treats its inputs. */
 	struct FBuildParams
 	{
 		/**
@@ -389,11 +389,30 @@ class UMaterialExpression : public UObject
 		 */
 		bool bOnDemandInputRequest = false;
 
+		/**
+		 * When true, some inputs are pins of single material attributes (Make MaterialAttributes, and Set MaterialAttributes
+		 * after its first input). In compatibility mode, splitting per attribute a MaterialAttributes value read as a
+		 * primitive stops at this expression, whichever of its inputs the read comes through.
+		 */
+		bool bHasAttributePins = false;
+
+		/**
+		 * The number of leading inputs that read a MaterialAttributes value as a primitive, whatever the expression
+		 * outputs. The If comparison operands (A, B) accept MaterialAttributes but compare them as primitives.
+		 */
+		uint8 NumPrimitiveOperandInputs = 0;
+
 		/** Opt this expression into on-demand input resolution. */
 		FBuildParams& EnableOnDemandInputRequest() { bOnDemandInputRequest = true; return *this; }
+
+		/** Declare that some inputs are pins of single material attributes. */
+		FBuildParams& EnableAttributePins() { bHasAttributePins = true; return *this; }
+
+		/** Make the first InNumInputs inputs read MaterialAttributes values as primitives. */
+		FBuildParams& SetNumPrimitiveOperandInputs(uint8 InNumInputs) { NumPrimitiveOperandInputs = InNumInputs; return *this; }
 	};
 
-	/** Returns the parameters that control how the MIR builder builds this expression. */
+	/** Returns the parameters that control how the MIR builder builds this expression and treats its inputs. */
 	UE_API virtual FBuildParams GetBuildParams() const;
 
 	/**

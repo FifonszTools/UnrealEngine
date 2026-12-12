@@ -29,7 +29,6 @@
 #endif
 #include "Materials/MaterialExpression.h"
 #include "Materials/MaterialExpressionCustomOutput.h"
-#include "Materials/MaterialExpressionVertexInterpolator.h"
 #include "Materials/MaterialInsights.h"
 #include "Materials/MaterialInterface.h"
 #include "Materials/MaterialSourceTemplate.h"
@@ -281,10 +280,12 @@ static void PushRootExpressionDependencies(FTranslation& T)
 	// Push the custom output expressions to the dependency queue too.
 	// Note: unfortunately the vertex interpolator expression derives from custom output (even if it isn't a custom output)
 	// 	     as an artifact of the old translator. We're only interested in actual custom outputs, as vertex interpolators are
-	//       handled differently. When the old translator is removed, make UMaterialExpressionVertexInterpolator a simple UMaterialExpression.
+	//       handled differently. They are the only custom outputs generating their own source, which is how the old
+	//       translator skips them too. When the old translator is removed, make UMaterialExpressionVertexInterpolator a
+	//       simple UMaterialExpression.
 	for (UMaterialExpressionCustomOutput* Expression : T.Params.CustomOutputExpressions)
 	{
-		if (!Cast<UMaterialExpressionVertexInterpolator>(Expression))
+		if (!Expression->HasCustomSourceOutput())
 		{
 			T.Graph->QueueExpression(Expression);
 		}
