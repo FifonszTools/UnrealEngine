@@ -32,6 +32,8 @@ public:
 	virtual void PublishToRenderState(TArrayView<UMaterialInterface*>) override {}
 	virtual void RedrawViewports() override {}
 	virtual void OnMaterialAggregateCycleCleared(const UMaterialAggregate&, FName) override {}
+	virtual void OnNumericParameterDefaultChanged(UMaterialExpression&, EMaterialParameterType, FName, const UE::Shader::FValue&) override {}
+	virtual void ReconstructExpressionGraphNode(UMaterialExpression&) override {}
 };
 
 // Constant-initialized, so a host installed during another module's static initialization is kept.

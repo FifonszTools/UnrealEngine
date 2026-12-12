@@ -5,15 +5,14 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
-#if WITH_EDITOR
 #include "Materials/MaterialExpressionParameter.h"
-#endif // WITH_EDITOR
 #include "MaterialExpressionVectorParameter.generated.h"
+
+#define UE_API MATERIALBUILD_API
 
 struct FPropertyChangedEvent;
 
-#if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
+UCLASS(collapsecategories, hidecategories=Object, MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpressionVectorParameter : public UMaterialExpressionParameter
 {
 	GENERATED_UCLASS_BODY()
@@ -31,9 +30,8 @@ class UMaterialExpressionVectorParameter : public UMaterialExpressionParameter
 	FParameterChannelNames ChannelNames;
 
 	//~ Begin UMaterialExpression Interface
-	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
-	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
+#if WITH_EDITOR
+	UE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual bool GetParameterValue(FMaterialParameterMetadata& OutMeta) const override
 	{
 		OutMeta.Value = DefaultValue;
@@ -62,24 +60,31 @@ class UMaterialExpressionVectorParameter : public UMaterialExpressionParameter
 		}
 		return false;
 	}
+#endif
 	//~ End UMaterialExpression Interface
 
-	virtual bool SetParameterValue(FName InParameterName, FLinearColor InValue, EMaterialExpressionSetParameterValueFlags Flags = EMaterialExpressionSetParameterValueFlags::None);
+#if WITH_EDITOR
+	UE_API virtual bool SetParameterValue(FName InParameterName, FLinearColor InValue, EMaterialExpressionSetParameterValueFlags Flags = EMaterialExpressionSetParameterValueFlags::None);
 
-	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;	
+	UE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;	
 
+	UE_API virtual void ValidateParameterName(const bool bAllowDuplicateName) override;
+	UE_API virtual bool HasClassAndNameCollision(UMaterialExpression* OtherExpression) const override;
+#endif
+
+#if WITH_EDITORONLY_DATA
+	/** Names the R, G, B and A outputs after ChannelNames, using the channel letter where a name is empty. */
 	void ApplyChannelNames();
-
-	virtual void ValidateParameterName(const bool bAllowDuplicateName) override;
-	virtual bool HasClassAndNameCollision(UMaterialExpression* OtherExpression) const override;
+#endif
 
 	virtual bool IsUsedAsChannelMask() const {return false;}
 
+#if WITH_EDITOR
 	FParameterChannelNames GetVectorChannelNames() const
 	{
 		return ChannelNames;
 	}
+#endif
 };
-#endif // WITH_EDITOR
 
-
+#undef UE_API

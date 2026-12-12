@@ -11,6 +11,7 @@
 #include "Materials/IMaterialBuildHost.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialCookDeterminism.h"
+#include "Materials/MaterialExpressionTranslation.h"
 #include "Materials/MaterialFunction.h"
 #include "Materials/MaterialFunctionInterface.h"
 #include "Materials/SubstrateTranslatorDataInterface.h"
@@ -244,11 +245,12 @@ FString UMaterialExpression::GetAssetPathName() const
 
 int32 UMaterialExpression::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	if (GetClass()->HasMetaData("NewMaterialTranslator"))
-	{
-		UE::Materials::GetMaterialBuildHost().MaterialCompiler_Error(*Compiler, *FString::Printf(TEXT("Unsupported expression '%s'."), *GetName()));
-	}
-	return INDEX_NONE;
+	return GetPartial<FMaterialExpressionTranslation>().Compile(Compiler, OutputIndex);
+}
+
+int32 UMaterialExpression::CompilePreview(class FMaterialCompiler* Compiler, int32 OutputIndex)
+{
+	return GetPartial<FMaterialExpressionTranslation>().CompilePreview(Compiler, OutputIndex);
 }
 
 UMaterialExpression::FBuildParams UMaterialExpression::GetBuildParams() const
@@ -258,7 +260,40 @@ UMaterialExpression::FBuildParams UMaterialExpression::GetBuildParams() const
 
 void UMaterialExpression::Build(FMaterialEmitter& Emitter)
 {
-	UE::Materials::GetMaterialBuildHost().MaterialExpression_BuildUnsupported(*this, Emitter);
+	GetPartial<FMaterialExpressionTranslation>().Build(Emitter);
+}
+
+FMaterialExpressionTranslation::~FMaterialExpressionTranslation() = default;
+
+int32 FMaterialExpressionTranslation::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
+{
+	const UMaterialExpression& Expression = GetOwner();
+	if (Expression.GetClass()->HasMetaData("NewMaterialTranslator"))
+	{
+		UE::Materials::GetMaterialBuildHost().MaterialCompiler_Error(*Compiler, *FString::Printf(TEXT("Unsupported expression '%s'."), *Expression.GetName()));
+	}
+	return INDEX_NONE;
+}
+
+void FMaterialExpressionTranslation::Build(FMaterialEmitter& Emitter)
+{
+	UE::Materials::GetMaterialBuildHost().MaterialExpression_BuildUnsupported(GetOwner(), Emitter);
+}
+
+int32 FMaterialExpressionTranslation::CompilePreview(FMaterialCompiler* Compiler, int32 OutputIndex)
+{
+	return GetOwner().Compile(Compiler, OutputIndex);
+}
+
+void FMaterialExpressionTranslation::GatherSubstrateMaterialInfo(FSubstrateMaterialInfo& SubstrateMaterialInfo, int32 OutputIndex)
+{
+}
+
+FSubstrateOperator* FMaterialExpressionTranslation::SubstrateGenerateMaterialTopologyTree(FSubstrateTranslatorDataInterface& SubstrateTranslatorData, UMaterialExpression* Parent, int32 OutputIndex)
+{
+	const UMaterialExpression& Expression = GetOwner();
+	SubstrateTranslatorData.Errorf(FString::Printf(TEXT("%s nodes type does not support generating/processing/flowing Substrate data.\nPlease reach out to your development team for implementation, if it is supported and can be implemented."), *Expression.GetClass()->GetName()));
+	return nullptr;
 }
 
 EMaterialValueType UMaterialExpression::GetCompositeOutput(int32 OutputIndex)
@@ -925,10 +960,14 @@ FSubstrateOperator* UMaterialExpression::SubstrateGenerateMaterialTopologyTree(c
 	return UE::Materials::GetMaterialBuildHost().MaterialExpression_SubstrateTopologyFromCompiler(*this, *Compiler, Parent, OutputIndex);
 }
 
+void UMaterialExpression::GatherSubstrateMaterialInfo(FSubstrateMaterialInfo& SubstrateMaterialInfo, int32 OutputIndex)
+{
+	GetPartial<FMaterialExpressionTranslation>().GatherSubstrateMaterialInfo(SubstrateMaterialInfo, OutputIndex);
+}
+
 FSubstrateOperator* UMaterialExpression::SubstrateGenerateMaterialTopologyTree(struct FSubstrateTranslatorDataInterface& SubstrateTranslatorData, class UMaterialExpression* Parent, int32 OutputIndex)
 {
-	SubstrateTranslatorData.Errorf(FString::Printf(TEXT("%s nodes type does not support generating/processing/flowing Substrate data.\nPlease reach out to your development team for implementation, if it is supported and can be implemented."), *GetClass()->GetName()));
-	return nullptr;
+	return GetPartial<FMaterialExpressionTranslation>().SubstrateGenerateMaterialTopologyTree(SubstrateTranslatorData, Parent, OutputIndex);
 }
 
 bool UMaterialExpression::IsAllowedIn(const UObject* MaterialOrFunction) const
@@ -936,6 +975,14 @@ bool UMaterialExpression::IsAllowedIn(const UObject* MaterialOrFunction) const
 	// Custom HLSL expressions are not allowed for client generated materials in certain UE editor configuration
 	return UE::Materials::GetMaterialBuildHost().IsExpressionClassPermitted(*GetClass());
 }
+
+void UE::Materials::SendPostEditChangeProperty(UObject* Object, const FName& Name)
+{
+	FProperty* Property = FindFProperty<FProperty>(Object->GetClass(), Name);
+	FPropertyChangedEvent Event(Property);
+	Object->PostEditChangeProperty(Event);
+}
+
 #endif // WITH_EDITOR
 
 #undef LOCTEXT_NAMESPACE

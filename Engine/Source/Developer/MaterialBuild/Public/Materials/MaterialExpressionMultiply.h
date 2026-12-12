@@ -6,14 +6,11 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
-#if WITH_EDITOR
 #include "MaterialExpressionIO.h"
 #include "Materials/MaterialExpression.h"
-#endif // WITH_EDITOR
 #include "MaterialExpressionMultiply.generated.h"
 
-#if WITH_EDITOR
-UCLASS(MinimalAPI)
+UCLASS(MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpressionMultiply : public UMaterialExpression
 {
 	GENERATED_BODY()
@@ -36,13 +33,9 @@ public:
 
 
 	//~ Begin UMaterialExpression Interface
-	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
+#if WITH_EDITOR
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual FText GetKeywords() const override {return FText::FromString(TEXT("*"));}
+#endif // WITH_EDITOR
 	//~ End UMaterialExpression Interface
 };
-#endif // WITH_EDITOR
-
-
-

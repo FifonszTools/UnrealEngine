@@ -8,15 +8,15 @@
 #include "UObject/ObjectMacros.h"
 #include "Misc/Guid.h"
 #include "Materials/MaterialParameters.h"
-#if WITH_EDITOR
 #include "Materials/MaterialExpression.h"
-#endif // WITH_EDITOR
 #include "MaterialExpressionParameter.generated.h"
 
+#define UE_API MATERIALBUILD_API
+
+class UMaterial;
 struct FMaterialParameterInfo;
 
-#if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
+UCLASS(collapsecategories, hidecategories=Object, MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpressionParameter : public UMaterialExpression
 {
 	GENERATED_UCLASS_BODY()
@@ -40,16 +40,18 @@ class UMaterialExpressionParameter : public UMaterialExpression
 	static FName ParameterDefaultName;
 
 
+#if WITH_EDITOR
+
 	//~ Begin UMaterialExpression Interface
-	virtual bool MatchesSearchQuery( const TCHAR* SearchQuery ) override;
+	UE_API virtual bool MatchesSearchQuery( const TCHAR* SearchQuery ) override;
 	virtual bool CanRenameNode() const override { return true; }
-	virtual FString GetEditableName() const override;
-	virtual void SetEditableName(const FString& NewName) override;
+	UE_API virtual FString GetEditableName() const override;
+	UE_API virtual void SetEditableName(const FString& NewName) override;
 
 	virtual bool HasAParameterName() const override { return true; }
 	virtual FName GetParameterName() const override { return ParameterName; }
 	virtual void SetParameterName(const FName& Name) override { ParameterName = Name; }
-	virtual void ValidateParameterName(const bool bAllowDuplicateName) override;
+	UE_API virtual void ValidateParameterName(const bool bAllowDuplicateName) override;
 
 	virtual bool GetParameterValue(FMaterialParameterMetadata& OutMeta) const override
 	{
@@ -65,11 +67,23 @@ class UMaterialExpressionParameter : public UMaterialExpression
 		// UMaterialExpressionParameter is not allowed, but subclasses of UMaterialExpressionParameter are allowed.
 		return GetClass() != UMaterialExpressionParameter::StaticClass();
 	}
+#endif
 	//~ End UMaterialExpression Interface
 
+#if WITH_EDITORONLY_DATA
 	virtual FGuid& GetParameterExpressionId() override
 	{
 		return ExpressionGUID;
 	}
+#endif // WITH_EDITORONLY_DATA
 };
+
+#if WITH_EDITOR
+/**
+ * Gives ExpressionToValidate a parameter name no other parameter of OwningMaterial has, unless the expression rules allow
+ * the duplicate. With bAllowDuplicateName, an expression of the same class that already has the name gives it its value.
+ */
+UE_API void ValidateParameterNameInternal(UMaterialExpression* ExpressionToValidate, UMaterial* OwningMaterial, const bool bAllowDuplicateName);
 #endif // WITH_EDITOR
+
+#undef UE_API

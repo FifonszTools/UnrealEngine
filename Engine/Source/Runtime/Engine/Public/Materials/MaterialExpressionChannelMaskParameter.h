@@ -7,7 +7,9 @@
 #include "UObject/ObjectMacros.h"
 #include "MaterialValueType.h"
 #include "Materials/MaterialExpressionChannelMaskParameterColor.h"
+#if WITH_EDITOR
 #include "Materials/MaterialExpressionVectorParameter.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionChannelMaskParameter.generated.h"
 
 #if WITH_EDITOR

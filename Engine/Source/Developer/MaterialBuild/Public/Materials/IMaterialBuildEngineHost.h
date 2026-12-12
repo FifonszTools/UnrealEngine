@@ -7,6 +7,7 @@
 #include "Containers/ArrayView.h"
 #include "Misc/Optional.h"
 #include "RHIShaderPlatform.h"
+#include "UObject/NameTypes.h"
 
 #if WITH_EDITOR
 
@@ -15,10 +16,13 @@
 class FMaterialUpdateContext;
 class UMaterial;
 class UMaterialAggregate;
+class UMaterialExpression;
 class UMaterialInstance;
 class UMaterialInterface;
 class UPackage;
 struct FMaterialParameterInfo;
+enum class EMaterialParameterType : uint8;
+namespace UE::Shader { struct FValue; }
 
 /** Output expressions whose presence in a material's graph the material build checks through the host. */
 enum class EMaterialOutputExpression : uint8
@@ -89,6 +93,12 @@ public:
 
 	/** Tells the user that an edit to the attribute AttributeName of Aggregate would have made the aggregate contain itself, so the attribute's aggregate was cleared. */
 	virtual void OnMaterialAggregateCycleCleared(const UMaterialAggregate& Aggregate, FName AttributeName) = 0;
+
+	/** Tells the editor that Expression changed the default value of its numeric parameter ParameterName to Value. */
+	virtual void OnNumericParameterDefaultChanged(UMaterialExpression& Expression, EMaterialParameterType Type, FName ParameterName, const UE::Shader::FValue& Value) = 0;
+
+	/** Rebuilds the graph node a material editor shows for Expression, if it has one, after its pins changed. */
+	virtual void ReconstructExpressionGraphNode(UMaterialExpression& Expression) = 0;
 };
 
 namespace UE::MaterialBuild

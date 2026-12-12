@@ -4,12 +4,12 @@
 #include "Tests/MaterialExpressionEditorFunctionsTestTypes.h"
 
 #include "MaterialShared.h"
-#include "Materials/MaterialExpressionConstant.h"
 #include "Misc/AutomationTest.h"
 #include "UObject/Package.h"
 #include "UObject/UnrealType.h"
 
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
+#include "Materials/MaterialExpressionConstant.h"
 
 /**
  * Every material expression has the default editor functions, which show its ShowAsInputPin properties as pins, and an

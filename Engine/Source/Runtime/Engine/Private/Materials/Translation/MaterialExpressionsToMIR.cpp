@@ -25,6 +25,7 @@
 #include "Materials/Translation/TransformTranslation.h"
 #include "Materials/MaterialAttributeDefinitionMap.h"
 #include "Materials/MaterialAttributesAggregate.h"
+#include "Materials/MaterialBuildExpressionTranslation.h"
 #include "Materials/MaterialExpression.h"
 #include "Materials/MaterialExpressionAbs.h"
 #include "Materials/MaterialExpressionAbsorptionMediumMaterialOutput.h"
@@ -876,9 +877,9 @@ void UMaterialExpressionFunctionOutput::Build(FMaterialEmitter& Em)
 	Em.Output(0, Value);
 }
 
-void UMaterialExpressionConstant::Build(FMaterialEmitter& Em)
+void FMaterialExpressionConstantTranslation::Build(FMaterialEmitter& Em)
 {
-	FValueRef Value = Em.ConstantFloat(R);
+	FValueRef Value = Em.ConstantFloat(GetOwner().R);
 	Em.Output(0, Value);
 }
 
@@ -892,8 +893,9 @@ void UMaterialExpressionConstant2Vector::Build(FMaterialEmitter& Em)
 	}
 }
 
-void UMaterialExpressionConstant3Vector::Build(FMaterialEmitter& Em)
+void FMaterialExpressionConstant3VectorTranslation::Build(FMaterialEmitter& Em)
 {
+	const FLinearColor& Constant = GetOwner().Constant;
 	FValueRef Value = Em.ConstantFloat3({ Constant.R, Constant.G, Constant.B });
 	Em.Output(0, Value);
 	for (int i = 0; i < 3; ++i)
@@ -953,14 +955,14 @@ static FValueRef BuildParameterValue(FMaterialEmitter& Em, UMaterialExpression* 
 	return Em.Parameter(Expr->GetParameterName(), Metadata, ExpressionOptions);
 }
 
-void UMaterialExpressionScalarParameter::Build(FMaterialEmitter& Em)
+void FMaterialExpressionScalarParameterTranslation::Build(FMaterialEmitter& Em)
 {
-	Em.Output(0, BuildParameterValue(Em, this));
+	Em.Output(0, BuildParameterValue(Em, &GetOwner()));
 }
 
-void UMaterialExpressionVectorParameter::Build(FMaterialEmitter& Em)
+void FMaterialExpressionVectorParameterTranslation::Build(FMaterialEmitter& Em)
 {
-	FValueRef Value = BuildParameterValue(Em, this);
+	FValueRef Value = BuildParameterValue(Em, &GetOwner());
 	Em.Output(0, Em.Swizzle(Value, MIR::FSwizzleMask::XYZ()));
 	Em.Output(1, Em.Subscript(Value, 0));
 	Em.Output(2, Em.Subscript(Value, 1));
@@ -1677,9 +1679,10 @@ void UMaterialExpressionSubtract::Build(FMaterialEmitter& Em)
 	BuildBinaryOperatorWithDefaults(Em, MIR::BO_Subtract, &A, ConstA, &B, ConstB);
 }
 
-void UMaterialExpressionMultiply::Build(FMaterialEmitter& Em)
+void FMaterialExpressionMultiplyTranslation::Build(FMaterialEmitter& Em)
 {
-	BuildBinaryOperatorWithDefaults(Em, MIR::BO_Multiply, &A, ConstA, &B, ConstB);
+	const UMaterialExpressionMultiply& Multiply = GetOwner();
+	BuildBinaryOperatorWithDefaults(Em, MIR::BO_Multiply, &Multiply.A, Multiply.ConstA, &Multiply.B, Multiply.ConstB);
 }
 
 void UMaterialExpressionDivide::Build(FMaterialEmitter& Em)

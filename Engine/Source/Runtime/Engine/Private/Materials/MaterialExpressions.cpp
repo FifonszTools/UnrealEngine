@@ -81,9 +81,16 @@
 #include "ShaderPlatformConfig.h"
 #if WITH_EDITOR
 #include "Materials/MaterialAttributesAggregate.h"
+#include "Materials/MaterialBuildExpressionTranslation.h"
 #include "Materials/MaterialExpressionComment.h"
+#include "Materials/MaterialExpressionConstant.h"
+#include "Materials/MaterialExpressionConstant3Vector.h"
 #include "Materials/MaterialExpressionCustomOutput.h"
+#include "Materials/MaterialExpressionMultiply.h"
+#include "Materials/MaterialExpressionParameter.h"
+#include "Materials/MaterialExpressionScalarParameter.h"
 #include "Materials/MaterialExpressionUtils.h"
+#include "Materials/MaterialExpressionVectorParameter.h"
 #include "Materials/MaterialFunctionEditorOnlyData.h"
 #include "Shader/ShaderValueCodegen.h"
 #endif
@@ -120,9 +127,7 @@
 #include "Materials/MaterialExpressionColorRamp.h"
 #include "Materials/MaterialExpressionComposite.h"
 #include "Materials/MaterialExpressionComponentMask.h"
-#include "Materials/MaterialExpressionConstant.h"
 #include "Materials/MaterialExpressionConstant2Vector.h"
-#include "Materials/MaterialExpressionConstant3Vector.h"
 #include "Materials/MaterialExpressionConstant4Vector.h"
 #include "Materials/MaterialExpressionConstantBiasScale.h"
 #include "Materials/MaterialExpressionConvert.h"
@@ -197,7 +202,6 @@
 #include "Materials/MaterialExpressionMaterialProxyReplace.h"
 #include "Materials/MaterialExpressionMin.h"
 #include "Materials/MaterialExpressionModulo.h"
-#include "Materials/MaterialExpressionMultiply.h"
 #include "Materials/MaterialExpressionNaniteReplace.h"
 #include "Materials/MaterialExpressionMaterialCache.h"
 #include "Materials/MaterialExpressionMaterialCacheFieldParameter.h"
@@ -211,14 +215,12 @@
 #include "Materials/MaterialExpressionBounds.h"
 #include "Materials/MaterialExpressionOneMinus.h"
 #include "Materials/MaterialExpressionPanner.h"
-#include "Materials/MaterialExpressionParameter.h"
 #include "Materials/MaterialExpressionPinBase.h"
 #include "Materials/MaterialExpressionPreSkinnedLocalBounds.h"
 #include "Materials/MaterialExpressionPreviousFrameSwitch.h"
 #include "Materials/MaterialExpressionRerouteBase.h"
 #include "Materials/MaterialExpressionReroute.h"
 #include "Materials/MaterialExpressionNamedReroute.h"
-#include "Materials/MaterialExpressionScalarParameter.h"
 #include "Materials/MaterialExpressionSetMaterialAttributes.h"
 #include "Materials/MaterialExpressionShadowReplace.h"
 #include "Materials/MaterialExpressionSign.h"
@@ -226,7 +228,6 @@
 #include "Materials/MaterialExpressionStaticSwitchParameter.h"
 #include "Materials/MaterialExpressionStaticComponentMaskParameter.h"
 #include "Materials/MaterialExpressionSubsurfaceMediumMaterialOutput.h"
-#include "Materials/MaterialExpressionVectorParameter.h"
 #include "Materials/MaterialExpressionDoubleVectorParameter.h"
 #include "Materials/MaterialExpressionParticleColor.h"
 #include "Materials/MaterialExpressionParticleDirection.h"
@@ -403,83 +404,6 @@ static const TCHAR* CPD_UI_ErrorMessage = TEXT("Custom Primitive Data can't be u
 static void ThrowSubstrateUnsupportedSwitchNodeError(struct FSubstrateTranslatorDataInterface& SubstrateTranslatorData, const FString& NodeClassName)
 {
 	SubstrateTranslatorData.Errorf(FString::Printf(TEXT("%s nodes do not support flowing Substrate data.\nThis is because the Substrate tree representing material topology must be known at translation time.\nBut this node uses branching with usage known at compilation time using #define or at runtime using dynamic branching."), *NodeClassName));
-}
-
-void ValidateParameterNameInternal(class UMaterialExpression* ExpressionToValidate, class UMaterial* OwningMaterial, const bool bAllowDuplicateName)
-{
-	if (OwningMaterial != nullptr)
-	{
-		int32 NameIndex = 1;
-		bool bFoundValidName = false;
-		FName PotentialName;
-
-		// Find an available unique name
-		while (!bFoundValidName)
-		{
-			PotentialName = ExpressionToValidate->GetParameterName();
-
-			// Parameters cannot be named Name_None, use the default name instead
-			if (PotentialName == NAME_None)
-			{
-				PotentialName = UMaterialExpressionParameter::ParameterDefaultName;
-			}
-
-			if (!bAllowDuplicateName)
-			{
-				if (NameIndex != 1)
-				{
-					PotentialName.SetNumber(NameIndex);
-				}
-
-				bFoundValidName = true;
-
-				for (const UMaterialExpression* Expression : OwningMaterial->GetPartial<FMaterialBuildData>().GetExpressions())
-				{
-					if (Expression != nullptr && Expression->HasAParameterName())
-					{
-						// Validate that the new name doesn't violate the expression's rules (by default, same name as another of the same class)
-						if (Expression != ExpressionToValidate && Expression->GetParameterName() == PotentialName && Expression->HasClassAndNameCollision(ExpressionToValidate))
-						{
-							bFoundValidName = false;
-							break;
-						}
-					}
-				}
-
-				++NameIndex;
-			}
-			else
-			{
-				bFoundValidName = true;
-			}
-		}
-
-		if (bAllowDuplicateName)
-		{
-			// Check for any matching values
-			for (UMaterialExpression* Expression : OwningMaterial->GetPartial<FMaterialBuildData>().GetExpressions())
-			{
-				if (Expression != nullptr && Expression->HasAParameterName())
-				{
-					// Name are unique per class type
-					if (Expression != ExpressionToValidate && Expression->GetParameterName() == PotentialName && Expression->GetClass() == ExpressionToValidate->GetClass())
-					{
-						FMaterialParameterMetadata Meta;
-						if (OwningMaterial->GetParameterValue(Expression->GetParameterType(), PotentialName, Meta))
-						{
-							const EMaterialExpressionSetParameterValueFlags Flags =
-								EMaterialExpressionSetParameterValueFlags::SendPostEditChangeProperty |
-								EMaterialExpressionSetParameterValueFlags::NoUpdateExpressionGuid;
-							verify(ExpressionToValidate->SetParameterValue(PotentialName, Meta, Flags));
-						}
-						break;
-					}
-				}
-			}
-		}
-
-		ExpressionToValidate->SetParameterName(PotentialName);
-	}
 }
 
 /**
@@ -1870,13 +1794,7 @@ UMaterialExpressionRuntimeVirtualTextureSampleParameter::UMaterialExpressionRunt
 	bIsParameterExpression = true;
 }
 
-template<typename T>
-static void SendPostEditChangeProperty(T* Object, const FName& Name)
-{
-	FProperty* Property = FindFProperty<FProperty>(T::StaticClass(), Name);
-	FPropertyChangedEvent Event(Property);
-	Object->PostEditChangeProperty(Event);
-}
+using UE::Materials::SendPostEditChangeProperty;
 
 bool UMaterialExpressionRuntimeVirtualTextureSampleParameter::SetParameterValue(FName InParameterName, URuntimeVirtualTexture* InValue, EMaterialExpressionSetParameterValueFlags Flags)
 {
@@ -2882,20 +2800,17 @@ void UMaterialExpressionAdd::GetCaption(TArray<FString>& OutCaptions) const
 //	UMaterialExpressionMultiply
 //
 #if WITH_EDITOR
-int32 UMaterialExpressionMultiply::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionMultiplyTranslation::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
+	UMaterialExpressionMultiply& Multiply = GetOwner();
 	// if the input is hooked up, use it, otherwise use the internal constant
-	int32 Arg1 = A.GetTracedInput().Expression ? A.Compile(Compiler) : Compiler->Constant(ConstA);
+	int32 Arg1 = Multiply.A.GetTracedInput().Expression ? Multiply.A.Compile(Compiler) : Compiler->Constant(Multiply.ConstA);
 	// if the input is hooked up, use it, otherwise use the internal constant
-	int32 Arg2 = B.GetTracedInput().Expression ? B.Compile(Compiler) : Compiler->Constant(ConstB);
+	int32 Arg2 = Multiply.B.GetTracedInput().Expression ? Multiply.B.Compile(Compiler) : Compiler->Constant(Multiply.ConstB);
 
 	return Compiler->Mul(Arg1, Arg2);
 }
 
-void UMaterialExpressionMultiply::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Multiply"));
-}
 #endif // WITH_EDITOR
 
 #if WITH_EDITOR
@@ -3199,29 +3114,9 @@ FString UMaterialExpressionGenericConstant::GetDescription() const
 	return Result;
 }
 
-UMaterialExpressionConstant::UMaterialExpressionConstant(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
+int32 FMaterialExpressionConstantTranslation::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	bCollapsed = true;
-}
-
-int32 UMaterialExpressionConstant::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{
-	return Compiler->Constant(R);
-}
-
-void UMaterialExpressionConstant::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(FString::Printf( TEXT("%.4g"), R ));
-}
-
-FString UMaterialExpressionConstant::GetDescription() const
-{
-	FString Result = FString(*GetClass()->GetName()).Mid(FCString::Strlen(TEXT("MaterialExpression")));
-	Result += TEXT(" (");
-	Result += Super::GetDescription();
-	Result += TEXT(")");
-	return Result;
+	return Compiler->Constant(GetOwner().R);
 }
 
 UMaterialExpressionConstant2Vector::UMaterialExpressionConstant2Vector(const FObjectInitializer& ObjectInitializer)
@@ -3256,35 +3151,10 @@ FString UMaterialExpressionConstant2Vector::GetDescription() const
 	return Result;
 }
 
-UMaterialExpressionConstant3Vector::UMaterialExpressionConstant3Vector(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
+int32 FMaterialExpressionConstant3VectorTranslation::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	bCollapsed = false;
-
-	Outputs.Reset();
-	Outputs.Add(FExpressionOutput(TEXT(""), 1, 1, 1, 1, 0));
-	Outputs.Add(FExpressionOutput(TEXT(""), 1, 1, 0, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT(""), 1, 0, 1, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT(""), 1, 0, 0, 1, 0));
-}
-
-int32 UMaterialExpressionConstant3Vector::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{
+	const FLinearColor& Constant = GetOwner().Constant;
 	return Compiler->Constant3(Constant.R,Constant.G,Constant.B);
-}
-
-void UMaterialExpressionConstant3Vector::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(FString::Printf( TEXT("%.3g,%.3g,%.3g"), Constant.R, Constant.G, Constant.B ));
-}
-
-FString UMaterialExpressionConstant3Vector::GetDescription() const
-{
-	FString Result = FString(*GetClass()->GetName()).Mid(FCString::Strlen(TEXT("MaterialExpression")));
-	Result += TEXT(" (");
-	Result += Super::GetDescription();
-	Result += TEXT(")");
-	return Result;
 }
 
 UMaterialExpressionConstant4Vector::UMaterialExpressionConstant4Vector(const FObjectInitializer& ObjectInitializer)
@@ -6619,223 +6489,24 @@ int32 UMaterialExpressionDesaturation::Compile(class FMaterialCompiler* Compiler
 }
 
 //
-//	UMaterialExpressionParameter
-//
-FName UMaterialExpressionParameter::ParameterDefaultName = TEXT("Param");
-
-UMaterialExpressionParameter::UMaterialExpressionParameter(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
-{
-	// Structure to hold one-time initialization
-	struct FConstructorStatics
-	{
-		FName ParameterName;
-		FConstructorStatics()
-			: ParameterName(UMaterialExpressionParameter::ParameterDefaultName)
-		{
-		}
-	};
-	static FConstructorStatics ConstructorStatics;
-
-	bIsParameterExpression = true;
-	ParameterName = ConstructorStatics.ParameterName;
-
-	bCollapsed = false;
-}
-
-bool UMaterialExpressionParameter::MatchesSearchQuery( const TCHAR* SearchQuery )
-{
-	if( ParameterName.ToString().Contains(SearchQuery) )
-	{
-		return true;
-	}
-
-	return Super::MatchesSearchQuery(SearchQuery);
-}
-
-
-
-FString UMaterialExpressionParameter::GetEditableName() const
-{
-	return ParameterName.ToString();
-}
-
-void UMaterialExpressionParameter::SetEditableName(const FString& NewName)
-{
-	ParameterName = *NewName;
-}
-
-void UMaterialExpressionParameter::ValidateParameterName(const bool bAllowDuplicateName)
-{
-	ValidateParameterNameInternal(this, Material, bAllowDuplicateName);
-}
-
-//
 //	UMaterialExpressionVectorParameter
 //
-UMaterialExpressionVectorParameter::UMaterialExpressionVectorParameter(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
+int32 FMaterialExpressionVectorParameterTranslation::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	Outputs.Reset();
-	Outputs.Add(FExpressionOutput(TEXT("RGB"), 1, 1, 1, 1, 0));
-	Outputs.Add(FExpressionOutput(TEXT("R"), 1, 1, 0, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT("G"), 1, 0, 1, 0, 0));
-	Outputs.Add(FExpressionOutput(TEXT("B"), 1, 0, 0, 1, 0));
-	Outputs.Add(FExpressionOutput(TEXT("A"), 1, 0, 0, 0, 1));
-	Outputs.Add(FExpressionOutput(TEXT("RGBA"), 1, 1, 1, 1, 1));
-	ApplyChannelNames();
-
-	bShowOutputNameOnPin = true;
-}
-
-int32 UMaterialExpressionVectorParameter::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{
-	if (bUseCustomPrimitiveData)
+	UMaterialExpressionVectorParameter& Parameter = GetOwner();
+	if (Parameter.bUseCustomPrimitiveData)
 	{
-		if (Material && Material->MaterialDomain == MD_UI)
+		if (Parameter.Material && Parameter.Material->MaterialDomain == MD_UI)
 		{
-			return UE::Materials::CompilerError(*this, Compiler, CPD_UI_ErrorMessage);
+			return UE::Materials::CompilerError(Parameter, Compiler, CPD_UI_ErrorMessage);
 		}
 
-		return Compiler->CustomPrimitiveData(PrimitiveDataIndex, MCT_Float4);
+		return Compiler->CustomPrimitiveData(Parameter.PrimitiveDataIndex, MCT_Float4);
 	}
 	else
 	{
-		return Compiler->VectorParameter(ParameterName,DefaultValue);
+		return Compiler->VectorParameter(Parameter.ParameterName,Parameter.DefaultValue);
 	}
-}
-
-void UMaterialExpressionVectorParameter::GetCaption(TArray<FString>& OutCaptions) const
-{
-	if (bUseCustomPrimitiveData)
-	{
-		FString IndexString = FString::Printf(TEXT("Index %d"), PrimitiveDataIndex);
-
-		// Add info about remaining 3 components
-		for (int i = 1; i < 4; i++)
-		{
-			// Append index if it's valid, otherwise append N/A
-			if(PrimitiveDataIndex+i < FCustomPrimitiveData::NumCustomPrimitiveDataFloats)
-			{
-				IndexString.Append(FString::Printf(TEXT(", %d"), PrimitiveDataIndex+i));
-			}
-			else
-			{
-				IndexString.Append(FString::Printf(TEXT(", N/A")));
-			}
-		}
-
-		OutCaptions.Add(IndexString); 
-		OutCaptions.Add(FString::Printf(TEXT("Custom Primitive Data"))); 
-	}
-	else
-	{
-		OutCaptions.Add(FString::Printf(
-			 TEXT("Param (%.3g,%.3g,%.3g,%.3g)"),
-			 DefaultValue.R,
-			 DefaultValue.G,
-			 DefaultValue.B,
-			 DefaultValue.A ));
-	}
-
-	OutCaptions.Add(FString::Printf(TEXT("'%s'"), *ParameterName.ToString())); 
-}
-
-bool UMaterialExpressionVectorParameter::SetParameterValue(FName InParameterName, FLinearColor InValue, EMaterialExpressionSetParameterValueFlags Flags)
-{
-	if (InParameterName == ParameterName)
-	{
-		if (DefaultValue != InValue)
-		{
-			DefaultValue = InValue;
-			if (EnumHasAnyFlags(Flags, EMaterialExpressionSetParameterValueFlags::SendPostEditChangeProperty))
-			{
-				SendPostEditChangeProperty(this, GET_MEMBER_NAME_STRING_CHECKED(ThisClass, DefaultValue));
-			}
-		}
-		return true;
-	}
-	return false;
-}
-
-void UMaterialExpressionVectorParameter::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
-{
-	const FName PropertyName = PropertyChangedEvent.GetMemberPropertyName();
-
-	if (PropertyName == GET_MEMBER_NAME_STRING_CHECKED(ThisClass, DefaultValue))
-	{
-		// Callback into the editor
-		FEditorSupportDelegates::NumericParameterDefaultChanged.Broadcast(this, EMaterialParameterType::Vector, ParameterName, DefaultValue);
-	}
-	else if (PropertyName == GET_MEMBER_NAME_STRING_CHECKED(ThisClass, PrimitiveDataIndex))
-	{
-		// Clamp value
-		const int32 PrimDataIndex = PrimitiveDataIndex;
-		PrimitiveDataIndex = (uint8)FMath::Clamp(PrimDataIndex, 0, FCustomPrimitiveData::NumCustomPrimitiveDataFloats-1);
-	}
-	else if (PropertyName == GET_MEMBER_NAME_STRING_CHECKED(ThisClass, ChannelNames)
-		&& !IsUsedAsChannelMask())
-	{
-		ApplyChannelNames();
-
-		if (UEdGraphNode* GraphNode = GetPartial<FMaterialExpressionGraphData>().GraphNode)
-		{
-			GraphNode->ReconstructNode();
-		}
-	}
-
-	Super::PostEditChangeProperty(PropertyChangedEvent);
-}
-
-void UMaterialExpressionVectorParameter::ApplyChannelNames()
-{
-	Outputs[1].OutputName = !ChannelNames.R.IsEmpty() ? FName(*ChannelNames.R.ToString()) : TEXT("R");
-	Outputs[2].OutputName = !ChannelNames.G.IsEmpty() ? FName(*ChannelNames.G.ToString()) : TEXT("G");
-	Outputs[3].OutputName = !ChannelNames.B.IsEmpty() ? FName(*ChannelNames.B.ToString()) : TEXT("B");
-	Outputs[4].OutputName = !ChannelNames.A.IsEmpty() ? FName(*ChannelNames.A.ToString()) : TEXT("A");
-}
-
-
-void UMaterialExpressionVectorParameter::ValidateParameterName(const bool bAllowDuplicateName)
-{
-	bool bOverrideDuplicateBehavior = false;
-	TConstArrayView<TObjectPtr<UMaterialExpression>> Expressions;
-	if (Material)
-	{
-		Expressions = Material->GetPartial<FMaterialBuildData>().GetExpressions();
-	}
-	else if (Function)
-	{
-		Expressions = Function->GetExpressions();
-	}
-
-	for (UMaterialExpression* Expression : Expressions)
-	{
-		if (Expression != nullptr && Expression->HasAParameterName())
-		{
-			UMaterialExpressionVectorParameter* VectorExpression = Cast<UMaterialExpressionVectorParameter>(Expression);
-			if (VectorExpression
-				&& GetParameterName() == VectorExpression->GetParameterName()
-				&& IsUsedAsChannelMask() != VectorExpression->IsUsedAsChannelMask())
-			{
-				bOverrideDuplicateBehavior = true;
-				break;
-			}
-		}
-	}
-	Super::ValidateParameterName(bOverrideDuplicateBehavior ? false : bAllowDuplicateName);
-}
-
-bool UMaterialExpressionVectorParameter::HasClassAndNameCollision(UMaterialExpression* OtherExpression) const
-{
-	UMaterialExpressionVectorParameter* VectorExpression = Cast<UMaterialExpressionVectorParameter>(OtherExpression);
-	if (VectorExpression
-		&& GetParameterName() == VectorExpression->GetParameterName()
-		&& IsUsedAsChannelMask() != VectorExpression->IsUsedAsChannelMask())
-	{
-		return true;
-	}
-	return Super::HasClassAndNameCollision(OtherExpression);
 }
 
 //
@@ -7066,170 +6737,22 @@ void UMaterialExpressionChannelMaskParameter::GetExpressionToolTip(TArray<FStrin
 //
 //	UMaterialExpressionScalarParameter
 //
-UMaterialExpressionScalarParameter::UMaterialExpressionScalarParameter(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
+int32 FMaterialExpressionScalarParameterTranslation::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	bCollapsed = true;
-}
-
-int32 UMaterialExpressionScalarParameter::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
-{
-	if (bUseCustomPrimitiveData)
+	UMaterialExpressionScalarParameter& Parameter = GetOwner();
+	if (Parameter.bUseCustomPrimitiveData)
 	{
-		if (Material && Material->MaterialDomain == MD_UI)
+		if (Parameter.Material && Parameter.Material->MaterialDomain == MD_UI)
 		{
-			return UE::Materials::CompilerError(*this, Compiler, CPD_UI_ErrorMessage);
+			return UE::Materials::CompilerError(Parameter, Compiler, CPD_UI_ErrorMessage);
 		}
 
-		return Compiler->CustomPrimitiveData(PrimitiveDataIndex, MCT_Float);
+		return Compiler->CustomPrimitiveData(Parameter.PrimitiveDataIndex, MCT_Float);
 	}
 	else
 	{
-		return Compiler->ScalarParameter(ParameterName,DefaultValue);
+		return Compiler->ScalarParameter(Parameter.ParameterName,Parameter.DefaultValue);
 	}
-}
-
-void UMaterialExpressionScalarParameter::GetCaption(TArray<FString>& OutCaptions) const
-{
-	if (bUseCustomPrimitiveData)
-	{
-		OutCaptions.Add(FString::Printf(TEXT("Index %d"), PrimitiveDataIndex)); 
-		OutCaptions.Add(FString::Printf(TEXT("Custom Primitive Data"))); 
-	}
-	else
-	{
-		OutCaptions.Add(FString::Printf(
-			 TEXT("Param (%.4g)"),
-			DefaultValue )); 
-	}
-	 OutCaptions.Add(FString::Printf(TEXT("'%s'"), *ParameterName.ToString())); 
-}
-
-bool UMaterialExpressionScalarParameter::GetParameterValue(FMaterialParameterMetadata& OutMeta) const
-{
-	OutMeta.Value = DefaultValue;
-	OutMeta.PrimitiveDataIndex = INDEX_NONE;
-	OutMeta.ScalarMin = 0.f;
-	OutMeta.ScalarMin = 0.f;
-	OutMeta.ScalarEnumeration = nullptr;
-	OutMeta.ScalarEnumerationIndex = INDEX_NONE;
-
-	if (bUseCustomPrimitiveData)
-	{
-		OutMeta.PrimitiveDataIndex = PrimitiveDataIndex;
-	}
-	else
-	{
-		if (ControlType == EMaterialScalarParameterControlType::Numeric && SliderMax > SliderMin)
-		{
-			OutMeta.ScalarMin = SliderMin;
-			OutMeta.ScalarMax = SliderMax;
-		}
-		else if (ControlType == EMaterialScalarParameterControlType::Enumeration)
-		{
-			OutMeta.ScalarEnumeration = Enumeration;
-		}
-		else if (ControlType == EMaterialScalarParameterControlType::EnumerationIndex)
-		{
-			OutMeta.ScalarEnumerationIndex = EnumerationIndex;
-		}
-	}
-
-	return Super::GetParameterValue(OutMeta);
-}
-
-bool UMaterialExpressionScalarParameter::SetParameterValue(const FName& Name, const FMaterialParameterMetadata& Meta, EMaterialExpressionSetParameterValueFlags Flags)
-{
-	if (Meta.Value.Type == EMaterialParameterType::Scalar)
-	{
-		if (SetParameterValue(Name, Meta.Value.AsScalar(), Flags))
-		{
-			if (EnumHasAnyFlags(Flags, EMaterialExpressionSetParameterValueFlags::AssignGroupAndSortPriority))
-			{
-				Group = Meta.Group;
-				SortPriority = Meta.SortPriority;
-			}
-			return true;
-		}
-	}
-	return false;
-}
-
-bool UMaterialExpressionScalarParameter::SetParameterValue(FName InParameterName, float InValue, EMaterialExpressionSetParameterValueFlags Flags)
-{
-	if (InParameterName == ParameterName)
-	{
-		if (DefaultValue != InValue)
-		{
-			DefaultValue = InValue;
-			if (EnumHasAnyFlags(Flags, EMaterialExpressionSetParameterValueFlags::SendPostEditChangeProperty))
-			{
-				SendPostEditChangeProperty(this, GET_MEMBER_NAME_STRING_CHECKED(ThisClass, DefaultValue));
-			}
-		}
-		return true;
-	}
-	return false;
-}
-
-void UMaterialExpressionScalarParameter::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
-{
-	const FName PropertyName = PropertyChangedEvent.GetMemberPropertyName();
-
-	if (PropertyName == GET_MEMBER_NAME_STRING_CHECKED(ThisClass, DefaultValue))
-	{
-		// Callback into the editor
-		FEditorSupportDelegates::NumericParameterDefaultChanged.Broadcast(this, EMaterialParameterType::Scalar, ParameterName, DefaultValue);
-	}
-	else if (PropertyName == GET_MEMBER_NAME_STRING_CHECKED(ThisClass, PrimitiveDataIndex))
-	{
-		// Clamp value
-		const int32 PrimDataIndex = PrimitiveDataIndex;
-		PrimitiveDataIndex = (uint8)FMath::Clamp(PrimDataIndex, 0, FCustomPrimitiveData::NumCustomPrimitiveDataFloats-1);
-	}
-	Super::PostEditChangeProperty(PropertyChangedEvent);
-}
-
-void UMaterialExpressionScalarParameter::ValidateParameterName(const bool bAllowDuplicateName)
-{
-	bool bOverrideDuplicateBehavior = false;
-	TConstArrayView<TObjectPtr<UMaterialExpression>> Expressions;
-	if (Material)
-	{
-		Expressions = Material->GetPartial<FMaterialBuildData>().GetExpressions();
-	}
-	else if (Function)
-	{
-		Expressions = Function->GetExpressions();
-	}
-
-	for (UMaterialExpression* Expression : Expressions)
-	{
-		if (Expression != nullptr && Expression->HasAParameterName())
-		{
-			UMaterialExpressionScalarParameter* ScalarExpression = Cast<UMaterialExpressionScalarParameter>(Expression);
-			if (ScalarExpression 
-				&& GetParameterName() == ScalarExpression->GetParameterName() 
-				&& IsUsedAsAtlasPosition() != ScalarExpression->IsUsedAsAtlasPosition())
-			{
-				bOverrideDuplicateBehavior = true;
-				break;
-			}
-		}
-	}
-	Super::ValidateParameterName(bOverrideDuplicateBehavior ? false : bAllowDuplicateName);
-}
-
-bool UMaterialExpressionScalarParameter::HasClassAndNameCollision(UMaterialExpression* OtherExpression) const
-{
-	UMaterialExpressionScalarParameter* ScalarExpression = Cast<UMaterialExpressionScalarParameter>(OtherExpression);
-	if (ScalarExpression
-		&& GetParameterName() == ScalarExpression->GetParameterName()
-		&& IsUsedAsAtlasPosition() != ScalarExpression->IsUsedAsAtlasPosition())
-	{
-		return true;
-	}
-	return Super::HasClassAndNameCollision(OtherExpression);
 }
 #endif
 

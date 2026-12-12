@@ -4,14 +4,12 @@
 
 #pragma once
 
-#if WITH_EDITOR
 #include "Materials/MaterialExpressionParameter.h"
-#endif // WITH_EDITOR
 #include "MaterialExpressionScalarParameter.generated.h"
 
-class IMaterialEnumerationProvider;
+#define UE_API MATERIALBUILD_API
 
-UENUM(BlueprintType)
+UENUM(BlueprintType, ScriptPackage=Engine)
 enum class EMaterialScalarParameterControlType : uint8
 {
 	/** Use the default numeric entry. */
@@ -22,8 +20,7 @@ enum class EMaterialScalarParameterControlType : uint8
 	EnumerationIndex,
 };
 
-#if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
+UCLASS(collapsecategories, hidecategories=Object, MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpressionScalarParameter : public UMaterialExpressionParameter
 {
 	GENERATED_UCLASS_BODY()
@@ -63,23 +60,24 @@ class UMaterialExpressionScalarParameter : public UMaterialExpressionParameter
 	UPROPERTY(EditAnywhere, Category = CustomPrimitiveData, meta = (ClampMin = "0", EditCondition = "bUseCustomPrimitiveData"))
 	uint8 PrimitiveDataIndex = 0;
 
+#if WITH_EDITOR
 	//~ Begin UObject Interface
-	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+	UE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 	//~ End UObject Interface
 
 	//~ Begin UMaterialExpression Interface
-	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
-	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
-	virtual bool GetParameterValue(FMaterialParameterMetadata& OutMeta) const override;
-	virtual bool SetParameterValue(const FName& Name, const FMaterialParameterMetadata& Meta, EMaterialExpressionSetParameterValueFlags Flags) override;
-	virtual bool HasClassAndNameCollision(UMaterialExpression* OtherExpression) const override;
-	virtual void ValidateParameterName(const bool bAllowDuplicateName) override;
+	UE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
+	UE_API virtual bool GetParameterValue(FMaterialParameterMetadata& OutMeta) const override;
+	UE_API virtual bool SetParameterValue(const FName& Name, const FMaterialParameterMetadata& Meta, EMaterialExpressionSetParameterValueFlags Flags) override;
+	UE_API virtual bool HasClassAndNameCollision(UMaterialExpression* OtherExpression) const override;
+	UE_API virtual void ValidateParameterName(const bool bAllowDuplicateName) override;
 	//~ End UMaterialExpression Interface
 
 	bool SetParameterValue(FName InParameterName, float InValue, EMaterialExpressionSetParameterValueFlags Flags = EMaterialExpressionSetParameterValueFlags::None);
+#endif
 	
 	/** Used to override behavior in derived curve atlas parameter types. */
 	virtual bool IsUsedAsAtlasPosition() const { return false; }
 };
-#endif // WITH_EDITOR
+
+#undef UE_API

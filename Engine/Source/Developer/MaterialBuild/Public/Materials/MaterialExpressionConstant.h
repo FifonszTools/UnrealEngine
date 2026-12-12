@@ -6,13 +6,10 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
-#if WITH_EDITOR
 #include "Materials/MaterialExpression.h"
-#endif // WITH_EDITOR
 #include "MaterialExpressionConstant.generated.h"
 
-#if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
+UCLASS(collapsecategories, hidecategories=Object, MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpressionConstant : public UMaterialExpression
 {
 	GENERATED_UCLASS_BODY()
@@ -22,14 +19,10 @@ class UMaterialExpressionConstant : public UMaterialExpression
 
 
 	//~ Begin UMaterialExpression Interface
-	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
+#if WITH_EDITOR
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual FString GetDescription() const override;
+#endif // WITH_EDITOR
 
 	//~ End UMaterialExpression Interface
 };
-#endif // WITH_EDITOR
-
-
-

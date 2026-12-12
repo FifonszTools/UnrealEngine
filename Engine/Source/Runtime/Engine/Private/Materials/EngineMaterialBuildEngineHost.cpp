@@ -3,6 +3,7 @@
 
 #if WITH_EDITOR
 
+#include "EdGraph/EdGraphNode.h"
 #include "Editor/IEditorEngineProvider.h"
 #include "Editor/IEditorMaterialGraphProvider.h"
 #include "EditorSupportDelegates.h"
@@ -13,7 +14,9 @@
 #include "Materials/MaterialAggregate.h"
 #include "Materials/MaterialBuildData.h"
 #include "Materials/MaterialEditorBridge.h"
+#include "Materials/MaterialExpression.h"
 #include "Materials/MaterialExpressionAbsorptionMediumMaterialOutput.h"
+#include "Materials/MaterialExpressionGraphData.h"
 #include "Materials/MaterialExpressionSingleLayerWaterMaterialOutput.h"
 #include "Materials/MaterialExpressionThinTranslucentMaterialOutput.h"
 #include "Materials/MaterialInstance.h"
@@ -176,6 +179,19 @@ public:
 		if (const TSharedPtr<SNotificationItem> Notification = FSlateNotificationManager::Get().AddNotification(Info))
 		{
 			Notification->SetCompletionState(SNotificationItem::CS_Fail);
+		}
+	}
+
+	virtual void OnNumericParameterDefaultChanged(UMaterialExpression& Expression, EMaterialParameterType Type, FName ParameterName, const UE::Shader::FValue& Value) override
+	{
+		FEditorSupportDelegates::NumericParameterDefaultChanged.Broadcast(&Expression, Type, ParameterName, Value);
+	}
+
+	virtual void ReconstructExpressionGraphNode(UMaterialExpression& Expression) override
+	{
+		if (UEdGraphNode* GraphNode = Expression.GetPartial<FMaterialExpressionGraphData>().GraphNode)
+		{
+			GraphNode->ReconstructNode();
 		}
 	}
 };

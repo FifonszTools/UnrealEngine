@@ -374,7 +374,7 @@ class UMaterialExpression : public UObject
 	 * @return	Index to the new FMaterialCompiler::CodeChunk entry for this expression
 	 */	
 	UE_API virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex);
-	virtual int32 CompilePreview(class FMaterialCompiler* Compiler, int32 OutputIndex) { return Compile(Compiler, OutputIndex); }
+	UE_API virtual int32 CompilePreview(class FMaterialCompiler* Compiler, int32 OutputIndex);
 
 	UE_API bool IsUsingNewHLSLGenerator() const;
 
@@ -580,7 +580,7 @@ class UMaterialExpression : public UObject
 	/**
 	 * Recursively parse nodes outputing Substrate material in order to gather all the possible shading models used in a material graph output a Substrate material.
 	 */
-	virtual void GatherSubstrateMaterialInfo(FSubstrateMaterialInfo& SubstrateMaterialInfo, int32 OutputIndex) { }
+	UE_API virtual void GatherSubstrateMaterialInfo(FSubstrateMaterialInfo& SubstrateMaterialInfo, int32 OutputIndex);
 
 	UE_DEPRECATED(5.8, "Please use SubstrateGenerateMaterialTopologyTree taking the FSubstrateTranslatorDataInterface parameter.")
 	UE_API virtual FSubstrateOperator* SubstrateGenerateMaterialTopologyTree(class FMaterialCompiler* Compiler, class UMaterialExpression* Parent, int32 OutputIndex);
@@ -887,5 +887,13 @@ extern UE_API void GetMaterialValueTypeDescriptions(const EMaterialValueType Mat
 UE_DEPRECATED(5.8, "Use the CanConnectMaterialValueTypes(EMaterialValueType, EMaterialValueType) overload instead")
 extern UE_API bool CanConnectMaterialValueTypes(const uint32 InputType, const uint32 OutputType);
 extern UE_API bool CanConnectMaterialValueTypes(const EMaterialValueType InputType, const EMaterialValueType OutputType);
+
+#if WITH_EDITOR
+namespace UE::Materials
+{
+/** Calls Object's PostEditChangeProperty as the editor does when it changes the property named Name. */
+UE_API void SendPostEditChangeProperty(UObject* Object, const FName& Name);
+}
+#endif // WITH_EDITOR
 
 #undef UE_API

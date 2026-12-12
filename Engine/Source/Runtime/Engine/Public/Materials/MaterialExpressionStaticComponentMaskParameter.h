@@ -6,9 +6,9 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
-#include "Materials/MaterialExpressionParameter.h"
 #if WITH_EDITOR
 #include "MaterialExpressionIO.h"
+#include "Materials/MaterialExpressionParameter.h"
 #endif // WITH_EDITOR
 #include "MaterialExpressionStaticComponentMaskParameter.generated.h"
 

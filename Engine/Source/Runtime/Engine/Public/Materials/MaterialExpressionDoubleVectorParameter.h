@@ -5,7 +5,9 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
+#if WITH_EDITOR
 #include "Materials/MaterialExpressionParameter.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionDoubleVectorParameter.generated.h"
 
 struct FPropertyChangedEvent;

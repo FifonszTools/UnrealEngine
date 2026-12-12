@@ -6,7 +6,9 @@
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
 #include "MaterialValueType.h"
+#if WITH_EDITOR
 #include "Materials/MaterialExpressionScalarParameter.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionCurveAtlasRowParameter.generated.h"
 
 #if WITH_EDITOR

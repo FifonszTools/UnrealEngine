@@ -21,6 +21,7 @@
 #include "SubstrateMaterial.h"
 #include "SubstrateTranslatorCommon.h"
 #include "Materials/MaterialEditorOnlyData.h"
+#include "Materials/MaterialExpressionParameter.h"
 #if WITH_EDITORONLY_DATA
 #include "Materials/MaterialBuildData.h"
 #endif
@@ -2794,8 +2795,6 @@ void UMaterialExpressionSubstrateToonProfileParameter::SetEditableName(const FSt
 {
 	ParameterName = *NewName;
 }
-
-extern void ValidateParameterNameInternal(class UMaterialExpression* ExpressionToValidate, class UMaterial* OwningMaterial, const bool bAllowDuplicateName);
 
 void UMaterialExpressionSubstrateToonProfileParameter::ValidateParameterName(const bool bAllowDuplicateName)
 {
