@@ -25,6 +25,7 @@ public class MaterialBuild : ModuleRules
 		]);
 
 		PrivateDependencyModuleNames.AddRange([
+			"AssetRegistry",
 			"DerivedDataCache",
 			"TargetPlatform",
 		]);

@@ -33,6 +33,7 @@
 #include "Misc/ScopeExit.h"
 #include "RHIShaderPlatform.h"
 #include "StaticParameterSet.h"
+#include "UObject/CoreRedirects.h"
 #include "UObject/Linker.h"
 #include "UObject/Package.h"
 #include "UObject/SavePackage.h"
@@ -518,6 +519,20 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialStaticSwitchForceDynamicRegistryTest,
 bool FMaterialStaticSwitchForceDynamicRegistryTest::RunTest(const FString& Parameters)
 {
 	using namespace MaterialStaticSwitchForceDynamicTests;
+
+	// BaseCoreRedirects.ini maps the /Script/Engine paths that older saved registries name to these types.
+	const auto Redirected = [](ECoreRedirectFlags Type, const TCHAR* OldPath)
+	{
+		return FCoreRedirects::GetRedirectedName(Type, FCoreRedirectObjectName(OldPath)).ToString();
+	};
+	UTEST_EQUAL(TEXT("The old registry class path redirects"), Redirected(ECoreRedirectFlags::Type_Class, TEXT("/Script/Engine.MaterialStaticSwitchBranchOverrideRegistry")),
+		UMaterialStaticSwitchBranchOverrideRegistry::StaticClass()->GetPathName());
+	UTEST_EQUAL(TEXT("The old override struct path redirects"), Redirected(ECoreRedirectFlags::Type_Struct, TEXT("/Script/Engine.MaterialStaticSwitchBranchOverride")),
+		FMaterialStaticSwitchBranchOverride::StaticStruct()->GetPathName());
+	UTEST_EQUAL(TEXT("The old override set struct path redirects"), Redirected(ECoreRedirectFlags::Type_Struct, TEXT("/Script/Engine.MaterialStaticSwitchBranchOverrideSet")),
+		FMaterialStaticSwitchBranchOverrideSet::StaticStruct()->GetPathName());
+	UTEST_EQUAL(TEXT("The old override enum path redirects"), Redirected(ECoreRedirectFlags::Type_Enum, TEXT("/Script/Engine.EMaterialStaticSwitchBranchOverride")),
+		StaticEnum<EMaterialStaticSwitchBranchOverride>()->GetPathName());
 
 	const FTestMaterial TestMaterial = CreateTestMaterial(true);
 	UMaterial& Material = *TestMaterial.Material;

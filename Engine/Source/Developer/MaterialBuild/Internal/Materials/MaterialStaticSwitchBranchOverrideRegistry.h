@@ -12,7 +12,7 @@
 
 #include "MaterialStaticSwitchBranchOverrideRegistry.generated.h"
 
-#define UE_API ENGINE_API
+#define UE_API MATERIALBUILD_API
 
 class UMaterial;
 
@@ -67,6 +67,7 @@ struct FMaterialStaticSwitchBranchOverrideSet
 /**
  * Static switch branch overrides for every base material in a project, kept in one asset separate from the materials.
  * The registry is the asset named by [MaterialStaticSwitchBranchOverrides] RegistryPath in the engine config. Editor only: cooked shader maps already reflect the overrides.
+ * Older saved registries name /Script/Engine paths for these types; BaseCoreRedirects.ini maps them here.
  */
 UCLASS(MinimalAPI, HideDropdown, NotBlueprintable)
 class UMaterialStaticSwitchBranchOverrideRegistry : public UObject

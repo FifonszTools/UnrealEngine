@@ -27,7 +27,6 @@
 
 #define UE_API ENGINE_API
 
-enum class EMaterialStaticSwitchBranchOverride : uint8;
 enum class EMaterialTranslateValidationFlags : uint32;
 enum EMaterialShadingModel : int;
 enum EShaderPlatform : uint16;
@@ -54,6 +53,11 @@ struct FMaterialInputDescription;
 struct FMaterialParameterMetadata;
 struct FPropertyChangedEvent;
 struct FStaticParameterSet;
+
+// EMaterialStaticSwitchBranchOverride is declared in MaterialBuild, which only editor builds have
+#if WITH_EDITOR
+enum class EMaterialStaticSwitchBranchOverride : uint8;
+#endif // WITH_EDITOR
 
 namespace UE::MaterialBuild
 {
