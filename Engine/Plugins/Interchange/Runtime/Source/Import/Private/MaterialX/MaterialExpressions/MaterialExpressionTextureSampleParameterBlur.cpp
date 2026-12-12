@@ -4,21 +4,25 @@
 #include "MaterialX/MaterialExpressions/MaterialExpressionTextureSampleParameterBlur.h"
 
 #include "Engine/Texture.h"
+
+#if WITH_EDITOR
+#include "MaterialCompiler.h"
 #include "Materials/MaterialExpressionAdd.h"
 #include "Materials/MaterialExpressionConstant.h"
 #include "Materials/MaterialExpressionConstant2Vector.h"
 #include "Materials/MaterialExpressionCustom.h"
 #include "Materials/MaterialExpressionEditorFunctions.h"
 #include "Materials/MaterialExpressionMultiply.h"
-#include "Materials/Translation/MaterialEmitter.h"
 #include "Materials/MaterialExpressionTextureCoordinate.h"
 #include "Materials/MaterialExpressionUtils.h"
-#include "MaterialCompiler.h"
+#include "Materials/Translation/MaterialEmitter.h"
+#endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialExpressionTextureSampleParameterBlur)
 
 #define LOCTEXT_NAMESPACE "MaterialExpressionMaterialXTextureSampleBlur"
 
+#if WITH_EDITOR
 namespace Gauss
 {
 	namespace
@@ -103,8 +107,6 @@ UMaterialExpressionMaterialXTextureSampleParameterBlur::UMaterialExpressionMater
 	MenuCategories.Add(ConstructorStatics.NAME_MaterialX);
 #endif
 }
-
-#if WITH_EDITOR
 
 /**
  * The function is defined in MaterialExpressions.cpp, easier to declare it extern it here rather than redefining it.

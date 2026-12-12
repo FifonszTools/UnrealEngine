@@ -38,6 +38,7 @@ class UMaterialExpressionSetMaterialAttributes : public UMaterialExpression
 	virtual FBuildParams GetBuildParams() const override { return UMaterialExpression::GetBuildParams().EnableOnDemandInputRequest(); }
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
+	virtual void AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis) override;
 	UE_DEPRECATED_OVERRIDE(5.5, "Use FExpressionInputIterator instead or GetInput() directly.")
 	virtual TArrayView<FExpressionInput*> GetInputsView()override;
 	virtual FExpressionInput* GetInput(int32 InputIndex)override;

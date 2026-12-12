@@ -2,13 +2,17 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "MaterialExpressionLuminance.h"
+
+#if WITH_EDITOR
 #include "MaterialCompiler.h"
 #include "Materials/Translation/MaterialEmitter.h"
+#endif // WITH_EDITOR
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialExpressionLuminance)
 
 #define LOCTEXT_NAMESPACE "MaterialExpressionMaterialXLuminance"
 
+#if WITH_EDITOR
 UMaterialExpressionMaterialXLuminance::UMaterialExpressionMaterialXLuminance(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer),
 	LuminanceFactors(0.2722287f, 0.6740818f, 0.0536895f),
@@ -29,7 +33,6 @@ UMaterialExpressionMaterialXLuminance::UMaterialExpressionMaterialXLuminance(con
 #endif
 }
 
-#if WITH_EDITOR
 int32 UMaterialExpressionMaterialXLuminance::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	if(!Input.GetTracedInput().Expression)
@@ -91,6 +94,6 @@ void UMaterialExpressionMaterialXLuminance::PostEditChangeProperty(FPropertyChan
 	Super::PostEditChangeProperty(PropertyChangedEvent);
 }
 
-#endif
+#endif // WITH_EDITOR
 
 #undef LOCTEXT_NAMESPACE 

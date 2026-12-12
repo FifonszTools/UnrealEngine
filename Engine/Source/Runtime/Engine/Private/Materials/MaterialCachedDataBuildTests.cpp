@@ -1,0 +1,69 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+// Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
+
+#if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
+
+#include "MaterialCachedData.h"
+#include "Materials/IMaterialBuildHost.h"
+#include "Materials/Material.h"
+#include "Materials/MaterialBuildData.h"
+#include "Materials/MaterialExpressionAdd.h"
+#include "Materials/MaterialExpressionDynamicParameter.h"
+#include "Materials/MaterialExpressionOutlineLerp.h"
+#include "Materials/MaterialExpressionPerInstanceRandom.h"
+#include "Materials/MaterialExpressionUserSceneTexture.h"
+#include "Materials/MaterialExpressionWorldPosition.h"
+#include "Misc/AutomationTest.h"
+#include "UObject/Package.h"
+
+// The analysis of a material's graph lets each expression's class add what it tells about the material through
+// UMaterialExpression::AnalyzeCachedData. A subclass that overrides it keeps what its base class adds, and an expression
+// whose class adds nothing only goes through the analysis every expression gets.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialCachedDataAnalysisClassOverridesTest,
+	"System.Engine.Materials.CachedDataAnalysis.ClassOverrides",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMaterialCachedDataAnalysisClassOverridesTest::RunTest(const FString& Parameters)
+{
+	UMaterial* Material = NewObject<UMaterial>(GetTransientPackage(), NAME_None, RF_Transient);
+	FMaterialExpressionCollection& Collection = Material->GetPartial<FMaterialBuildData>().GetExpressionCollection();
+
+	// External code base class and its subclass's own flag
+	UMaterialExpressionPerInstanceRandom* PerInstanceRandom = NewObject<UMaterialExpressionPerInstanceRandom>(Material, NAME_None, RF_Transient);
+	Collection.AddExpression(PerInstanceRandom);
+
+	UMaterialExpressionUserSceneTexture* UserSceneTexture = NewObject<UMaterialExpressionUserSceneTexture>(Material, NAME_None, RF_Transient);
+	UserSceneTexture->UserSceneTexture = FName("CachedDataAnalysisInput");
+	Collection.AddExpression(UserSceneTexture);
+
+	UMaterialExpressionDynamicParameter* DynamicParameter = NewObject<UMaterialExpressionDynamicParameter>(Material, NAME_None, RF_Transient);
+	DynamicParameter->ParamNames = { TEXT("First"), TEXT("Second") };
+	Collection.AddExpression(DynamicParameter);
+
+	Collection.AddExpression(NewObject<UMaterialExpressionWorldPosition>(Material, NAME_None, RF_Transient));
+
+	// Adds parameters of its own through the analysis
+	UMaterialExpressionOutlineLerp* OutlineLerp = NewObject<UMaterialExpressionOutlineLerp>(Material, NAME_None, RF_Transient);
+	OutlineLerp->MaterialExpressionGuid = FGuid::NewGuid();
+	Collection.AddExpression(OutlineLerp);
+
+	// A class with no override
+	Collection.AddExpression(NewObject<UMaterialExpressionAdd>(Material, NAME_None, RF_Transient));
+
+	FMaterialCachedExpressionData Data;
+	UE::Materials::GetMaterialBuildHost().AnalyzeMaterialCachedExpressionData(Data, *Material, nullptr);
+
+	UTEST_TRUE(TEXT("Per Instance Random sets its flag"), Data.bHasPerInstanceRandom);
+	UTEST_TRUE(TEXT("Per Instance Random keeps its external code base's record of its class"), Data.EditorOnlyData->ReferencedExternalCodeExpressionClasses.Contains(UMaterialExpressionPerInstanceRandom::StaticClass()));
+	UTEST_EQUAL(TEXT("Only the external code expression's class is recorded"), Data.EditorOnlyData->ReferencedExternalCodeExpressionClasses.Num(), 1);
+	UTEST_TRUE(TEXT("User Scene Texture lists its input"), Data.EditorOnlyData->UserSceneTextureInputs.Contains(FName("CachedDataAnalysisInput")));
+	UTEST_EQUAL(TEXT("Dynamic Parameter lists its names"), Data.DynamicParameterNames, TArray<FName>({ FName("First"), FName("Second") }));
+	UTEST_TRUE(TEXT("World Position sets its flag"), Data.bHasWorldPosition);
+	UTEST_FALSE(TEXT("No expression reads the scene color"), Data.bHasSceneColor);
+
+	const FMemoryImageMaterialParameterInfo LineScaleMaxInfo{ FMaterialParameterInfo(UMaterialExpressionOutlineLerp::GetLineScaleMaxParameterName()) };
+	UTEST_TRUE(TEXT("Outline Lerp adds its parameters"), Data.FindParameterIndex(EMaterialParameterType::Scalar, LineScaleMaxInfo) != INDEX_NONE);
+	return true;
+}
+
+#endif // WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR

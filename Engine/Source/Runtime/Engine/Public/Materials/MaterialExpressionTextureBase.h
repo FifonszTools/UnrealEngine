@@ -78,7 +78,7 @@ public:
 	 */
 	UE_API void AutoSetSampleType();
 
-	UE_DEPRECATED(5.8, "Use MaterialExpressionUtils::GetSamplerTypeForTexture instead.")
+	UE_DEPRECATED(5.8, "Use UE::Textures::GetSamplerTypeForTexture in Textures/TextureSamplerType.h instead.")
 	static UE_API EMaterialSamplerType GetSamplerTypeForTexture(const UTexture* Texture, bool ForceNoVT = false);
 
 	UE_DEPRECATED(5.8, "Use MaterialExpressionUtils::VerifySamplerType instead.")

@@ -22,6 +22,7 @@
 #include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialParameters.h"
 #include "SparseVolumeTexture/SparseVolumeTexture.h"
+#include "Textures/TextureSamplerType.h"
 #include "VT/RuntimeVirtualTexture.h"
 
 #if WITH_EDITOR
@@ -508,7 +509,7 @@ static bool SetParameterValueFromMetadata(FParameter& Parameter, const FMaterial
 			// A new texture sets the sampler type, like it does on a texture parameter expression.
 			if (Value.Texture && Parameter.ObjectValue != Value.Texture)
 			{
-				Parameter.SamplerType = MaterialExpressionUtils::GetSamplerTypeForTexture(Value.Texture);
+				Parameter.SamplerType = UE::Textures::GetSamplerTypeForTexture(Value.Texture);
 			}
 			Parameter.ObjectValue = Value.Texture;
 			return true;
@@ -1119,7 +1120,7 @@ FMaterialExpressionUMSLParameter UMaterialExpressionUMSL::CompleteParameter(cons
 	FString SamplerError;
 	if (Texture && !MaterialExpressionUtils::VerifySamplerType(GMaxRHIShaderPlatform, nullptr, Texture, Completed.SamplerType, SamplerError))
 	{
-		Completed.SamplerType = MaterialExpressionUtils::GetSamplerTypeForTexture(Texture);
+		Completed.SamplerType = UE::Textures::GetSamplerTypeForTexture(Texture);
 	}
 	return Completed;
 }
@@ -1307,7 +1308,7 @@ uint64 UMaterialExpressionUMSL::GetTexturesForceMaterialRecompileHash() const
 	bool bHashed = false;
 	for (UObject* Object : GetReferencedTextures())
 	{
-		if (const uint64 TextureHash = MaterialExpressionUtils::GetTextureCompileRelevantStateHash(Cast<UTexture>(Object)))
+		if (const uint64 TextureHash = UE::Textures::GetTextureCompileRelevantStateHash(Cast<UTexture>(Object)))
 		{
 			Builder.Update(&TextureHash, sizeof(TextureHash));
 			bHashed = true;

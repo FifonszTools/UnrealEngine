@@ -11,6 +11,8 @@
 #include "Materials/MaterialExpression.h"
 #include "MaterialExpressionCustom.generated.h"
 
+#define UE_API ENGINE_API
+
 struct FPropertyChangedEvent;
 
 UENUM()
@@ -121,7 +123,7 @@ class UMaterialExpressionCustom : public UMaterialExpression
 	//~ Begin UObject Interface.
 #if WITH_EDITOR
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
-	ENGINE_API void RebuildOutputs();
+	UE_API void RebuildOutputs();
 #endif // WITH_EDITOR
 	virtual void Serialize(FStructuredArchive::FRecord Record) override;
 	//~ End UObject Interface.
@@ -132,6 +134,7 @@ class UMaterialExpressionCustom : public UMaterialExpression
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual int32 CompilePreview(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
+	virtual void AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis) override;
 	virtual FText GetCreationName() const override { return FText::FromString(TEXT("Custom")); }
 	UE_DEPRECATED_OVERRIDE(5.5, "Use FExpressionInputIterator instead or GetInput() directly.")
 	virtual TArrayView<FExpressionInput*> GetInputsView() override;
@@ -147,9 +150,8 @@ class UMaterialExpressionCustom : public UMaterialExpression
 	 * Returns true if this expression may conditionally discard pixels using clip() or discard.
 	 * The string search is conservative so ContainsClipInstruction lets the material author override if necessary.
 	 */
-	ENGINE_API bool HasPixelDiscard() const;
+	UE_API bool HasPixelDiscard() const;
 #endif // WITH_EDITOR
 };
 
-
-
+#undef UE_API

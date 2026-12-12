@@ -24,6 +24,9 @@
 
 class UMaterialExpressionMaterialFunctionCall;
 
+// Declared in MaterialBuild, which only editor builds have
+enum class EVirtualTextureUnpackType;
+
 /** Function specific compiler state. */
 class FMaterialFunctionCompileState
 {

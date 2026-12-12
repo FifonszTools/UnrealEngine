@@ -6,6 +6,7 @@
 #include "Materials/MaterialFunctionBuildData.h"
 #include "Materials/MaterialInstanceConstantBuildData.h"
 #include "Materials/MaterialInterfaceEngineData.h"
+#include "Textures/TextureSamplerType.h"
 #include "Widgets/Text/STextBlock.h"
 #include "EngineGlobals.h"
 #include "Engine/Texture.h"
@@ -74,7 +75,6 @@
 #include "Materials/MaterialFunctionMaterialLayer.h"
 #include "Materials/MaterialFunctionMaterialLayerBlend.h"
 #include "Materials/MaterialInstanceBasePropertyOverrides.h"
-#include "Materials/MaterialExpressionUtils.h"
 #include "Materials/MaterialUpdateContext.h"
 #include "VT/RuntimeVirtualTexture.h"
 #include "SparseVolumeTexture/SparseVolumeTexture.h"
@@ -1488,7 +1488,7 @@ void FMaterialInstanceEditor::RefreshOnScreenTextureWarnings()
 						MaterialEditorInstance->SourceInstance->GetTextureParameterValue(TextureParameterValue->ParameterInfo, Texture);
 						if (Texture)
 						{
-							EMaterialSamplerType SamplerType = MaterialExpressionUtils::GetSamplerTypeForTexture(Texture);
+							EMaterialSamplerType SamplerType = UE::Textures::GetSamplerTypeForTexture(Texture);
 							UMaterialExpressionTextureSampleParameter* Expression = nullptr;
 
 							TObjectPtr<UMaterialExpression>* MapExpressions = MaterialGuids.Find(TextureParameterValue->ExpressionId);

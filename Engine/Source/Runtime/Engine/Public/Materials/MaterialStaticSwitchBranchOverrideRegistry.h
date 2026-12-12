@@ -12,8 +12,9 @@
 
 #include "MaterialStaticSwitchBranchOverrideRegistry.generated.h"
 
+#define UE_API ENGINE_API
+
 class UMaterial;
-class UMaterialExpressionStaticBoolParameter;
 
 /** Override for how MIR translates a static bool parameter. */
 UENUM()
@@ -88,13 +89,13 @@ public:
 	 * Returns the configured registry, or null when none is configured or the asset does not exist. The game thread
 	 * resolves the configured path on first use; other threads only see a registry the game thread already resolved.
 	 */
-	static ENGINE_API UMaterialStaticSwitchBranchOverrideRegistry* Get();
+	static UE_API UMaterialStaticSwitchBranchOverrideRegistry* Get();
 
 	/**
 	 * Returns the configured registry, creating it in memory at the configured path when no asset exists there.
 	 * The caller saves a created package. Returns null when no valid path is configured. Game thread only.
 	 */
-	static ENGINE_API UMaterialStaticSwitchBranchOverrideRegistry* GetOrCreate();
+	static UE_API UMaterialStaticSwitchBranchOverrideRegistry* GetOrCreate();
 
 	/**
 	 * Resolves the configured path again and switches to the registry it names, including one that appeared at an unchanged
@@ -102,40 +103,40 @@ public:
 	 * when a config layer change reloads the registry's config section; call it after setting the path any other way.
 	 * Game thread only.
 	 */
-	static ENGINE_API void RefreshFromConfig();
+	static UE_API void RefreshFromConfig();
 
 	/**
 	 * Returns true while a registry is loaded or any material has transient overrides. When it returns false no material
 	 * has overrides, so callers can skip work that only overrides need. Safe on any thread.
 	 */
-	static ENGINE_API bool MayHaveOverrides();
+	static UE_API bool MayHaveOverrides();
 
 	/**
 	 * Calls Reader with the overrides that apply to a base material: its transient overrides when it has any, otherwise
 	 * the entries stored in the configured registry, otherwise an empty view. Reader runs under the registry's read lock
 	 * and must not call back into the registry. Safe on any thread.
 	 */
-	static ENGINE_API void ReadOverrides(const UMaterial& Material, TFunctionRef<void(TConstArrayView<FMaterialStaticSwitchBranchOverride>)> Reader);
+	static UE_API void ReadOverrides(const UMaterial& Material, TFunctionRef<void(TConstArrayView<FMaterialStaticSwitchBranchOverride>)> Reader);
 
 	/**
-	 * Returns the override that applies to an expression's parameter name on a shader platform name, including entries
+	 * Returns the override that applies to a static switch parameter name on a shader platform name, including entries
 	 * for every shader platform, or Inherit when none does. Safe on any thread.
 	 */
-	static ENGINE_API EMaterialStaticSwitchBranchOverride GetOverride(const UMaterial& Material, const UMaterialExpressionStaticBoolParameter& Expression, FName ShaderPlatform);
+	static UE_API EMaterialStaticSwitchBranchOverride GetOverride(const UMaterial& Material, FName ParameterName, FName ShaderPlatform);
 
 	/**
 	 * Sets in-memory overrides for a material, e.g. for transient duplicates and tests. They take precedence over stored
 	 * entries until cleared; an empty array clears them. Callers recompile the material when needed and clear the
 	 * overrides before the material is destroyed. Game thread only.
 	 */
-	static ENGINE_API void SetTransientOverrides(const UMaterial& Material, TArray<FMaterialStaticSwitchBranchOverride> Overrides);
-	static ENGINE_API void ClearTransientOverrides(const UMaterial& Material);
+	static UE_API void SetTransientOverrides(const UMaterial& Material, TArray<FMaterialStaticSwitchBranchOverride> Overrides);
+	static UE_API void ClearTransientOverrides(const UMaterial& Material);
 
 	/**
-	 * Sets or clears the entry for an expression's parameter name on a shader platform name; Inherit removes it.
+	 * Sets or clears the entry for a static switch parameter name on a shader platform name; Inherit removes it.
 	 * Returns true if the registry changed. Game thread only.
 	 */
-	ENGINE_API bool SetOverride(const UMaterial& Material, const UMaterialExpressionStaticBoolParameter& Expression, FName ShaderPlatform, EMaterialStaticSwitchBranchOverride Override);
+	UE_API bool SetOverride(const UMaterial& Material, FName ParameterName, FName ShaderPlatform, EMaterialStaticSwitchBranchOverride Override);
 #endif // WITH_EDITOR
 
 private:
@@ -144,3 +145,5 @@ private:
 	TArray<FMaterialStaticSwitchBranchOverrideSet> MaterialOverrides;
 #endif // WITH_EDITORONLY_DATA
 };
+
+#undef UE_API

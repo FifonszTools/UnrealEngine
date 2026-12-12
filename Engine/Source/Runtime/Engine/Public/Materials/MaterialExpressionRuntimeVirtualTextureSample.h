@@ -5,11 +5,11 @@
 
 #include "CoreMinimal.h"
 #include "Engine/EngineTypes.h"
-#include "Materials/MaterialExpressionUtils.h"
 #include "UObject/ObjectMacros.h"
 #include "VT/RuntimeVirtualTexture.h"
 #if WITH_EDITOR
 #include "Materials/MaterialExpression.h"
+#include "Materials/MaterialExpressionUtils.h"
 #endif // WITH_EDITOR
 #include "MaterialExpressionRuntimeVirtualTextureSample.generated.h"
 

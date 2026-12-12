@@ -14,7 +14,6 @@
 #include "Containers/Set.h"
 #include "MaterialShared.h"
 #include "Materials/Material.h"
-#include "Materials/MaterialExpressionStaticBoolParameter.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/CoreDelegates.h"
 #include "Misc/PackageName.h"
@@ -222,9 +221,8 @@ void UMaterialStaticSwitchBranchOverrideRegistry::ReadOverrides(const UMaterial&
 		: TConstArrayView<FMaterialStaticSwitchBranchOverride>());
 }
 
-EMaterialStaticSwitchBranchOverride UMaterialStaticSwitchBranchOverrideRegistry::GetOverride(const UMaterial& Material, const UMaterialExpressionStaticBoolParameter& Expression, FName ShaderPlatform)
+EMaterialStaticSwitchBranchOverride UMaterialStaticSwitchBranchOverrideRegistry::GetOverride(const UMaterial& Material, FName ParameterName, FName ShaderPlatform)
 {
-	const FName ParameterName = Expression.GetParameterName();
 	bool bForcedDynamic = false;
 	ReadOverrides(Material,
 		[ParameterName, ShaderPlatform, &bForcedDynamic](TConstArrayView<FMaterialStaticSwitchBranchOverride> Overrides)
@@ -265,13 +263,12 @@ void UMaterialStaticSwitchBranchOverrideRegistry::ClearTransientOverrides(const 
 	UpdateMayHaveOverrides();
 }
 
-bool UMaterialStaticSwitchBranchOverrideRegistry::SetOverride(const UMaterial& Material, const UMaterialExpressionStaticBoolParameter& Expression, FName ShaderPlatform, EMaterialStaticSwitchBranchOverride Override)
+bool UMaterialStaticSwitchBranchOverrideRegistry::SetOverride(const UMaterial& Material, FName ParameterName, FName ShaderPlatform, EMaterialStaticSwitchBranchOverride Override)
 {
 	using namespace MaterialStaticSwitchBranchOverrideRegistry;
 	check(IsInGameThread());
 
 	const FTopLevelAssetPath MaterialPath(&Material);
-	const FName ParameterName = Expression.GetParameterName();
 	{
 		FReadScopeLock ReadLock(Lock);
 		const int32 SetIndex = FindSetIndex(MaterialOverrides, MaterialPath);

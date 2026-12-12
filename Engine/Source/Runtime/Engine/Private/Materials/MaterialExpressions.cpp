@@ -11,6 +11,7 @@
 #include "Field/FieldSystemTypes.h"
 #include "Materials/MaterialExpressionEditorFunctions.h"
 #include "Misc/MessageDialog.h"
+#include "Textures/TextureSamplerType.h"
 #include "UObject/AssetRegistryTagsContext.h"
 #include "UObject/LinkerLoad.h"
 #include "UObject/FortniteMainBranchObjectVersion.h"
@@ -58,7 +59,6 @@
 #include "Materials/MaterialInstanceSupport.h"
 #include "Materials/MaterialLayerSignature.h"
 #include "Materials/MaterialParameterCollection.h"
-#include "Materials/MaterialExpressionUtils.h"
 #include "Materials/Translation/Utility.h"
 #include "Materials/Translation/MaterialEmitter.h"
 #include "Engine/TextureCube.h"
@@ -82,6 +82,7 @@
 #include "ShaderPlatformConfig.h"
 #if WITH_EDITOR
 #include "Materials/MaterialAttributesAggregate.h"
+#include "Materials/MaterialExpressionUtils.h"
 #include "Shader/ShaderValueCodegen.h"
 #endif
 
@@ -368,6 +369,8 @@
 #include "EdGraph/EdGraphSchema.h"
 #include "Editor/IEditorMiscProvider.h"
 #include "Editor/IEditorMaterialGraphProvider.h"
+#include "MaterialCachedData.h"
+#include "Materials/IMaterialCachedExpressionAnalysis.h"
 #include "Materials/MaterialFunctionInterfaceUtils.h"
 #else
 #include "Materials/MaterialExpressionVertexInterpolator.h"
@@ -790,7 +793,7 @@ void UMaterialExpressionTextureBase::GetTexturesForceMaterialRecompile(TArray<UT
 
 uint64 UMaterialExpressionTextureBase::GetTexturesForceMaterialRecompileHash() const
 {
-	return MaterialExpressionUtils::GetTextureCompileRelevantStateHash(Texture);
+	return UE::Textures::GetTextureCompileRelevantStateHash(Texture);
 }
 
 FString UMaterialExpressionTextureBase::GetDescription() const
@@ -834,13 +837,13 @@ void UMaterialExpressionTextureBase::AutoSetSampleType()
 {
 	if (Texture)
 	{
-		SamplerType = MaterialExpressionUtils::GetSamplerTypeForTexture(Texture);
+		SamplerType = UE::Textures::GetSamplerTypeForTexture(Texture);
 	}
 }
 
 EMaterialSamplerType UMaterialExpressionTextureBase::GetSamplerTypeForTexture(const UTexture* Texture, bool ForceNoVT)
 {
-	return MaterialExpressionUtils::GetSamplerTypeForTexture(Texture, ForceNoVT);
+	return UE::Textures::GetSamplerTypeForTexture(Texture, ForceNoVT);
 }
 
 UObject* UMaterialExpressionTextureBase::GetReferencedTexture() const
@@ -1394,6 +1397,11 @@ int32 UMaterialExpressionRuntimeVirtualTextureOutput::Compile(class FMaterialCom
 void UMaterialExpressionRuntimeVirtualTextureOutput::GetCaption(TArray<FString>& OutCaptions) const
 {
 	OutCaptions.Add(FString("Runtime Virtual Texture Output"));
+}
+
+void UMaterialExpressionRuntimeVirtualTextureOutput::AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis)
+{
+	Analysis.GetData().bHasRuntimeVirtualTextureOutput = true;
 }
 
 int32 UMaterialExpressionRuntimeVirtualTextureOutput::GetNumOutputs() const
@@ -2074,6 +2082,11 @@ int32 UMaterialExpressionExternalCodeBase::Compile(class FMaterialCompiler* Comp
 	return Compiler->ExternalCode(*ExternalCode);
 }
 
+void UMaterialExpressionExternalCodeBase::AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis)
+{
+	Analysis.GetData().EditorOnlyData->ReferencedExternalCodeExpressionClasses.AddUnique(GetClass());
+}
+
 #endif
 
 #if WITH_EDITOR
@@ -2081,6 +2094,12 @@ int32 UMaterialExpressionExternalCodeBase::Compile(class FMaterialCompiler* Comp
 void UMaterialExpressionMeshPaintTextureObject::GetCaption(TArray<FString>& OutCaptions) const
 {
 	OutCaptions.Add(TEXT("Mesh Paint Texture Object"));
+}
+
+void UMaterialExpressionMeshPaintTextureObject::AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis)
+{
+	Super::AnalyzeCachedData(Analysis);
+	Analysis.GetData().bHasMeshPaintTexture = true;
 }
 
 void UMaterialExpressionMeshPaintTextureObject::GetExpressionToolTip(TArray<FString>& OutToolTip)
@@ -2297,7 +2316,6 @@ int32 UMaterialExpressionTextureObjectParameter::CompilePreview(class FMaterialC
 	// Preview the texture object by actually sampling it
 	return CompileTextureSample(Compiler, Texture, Compiler->TextureCoordinate(0, false, false), SamplerType, ParameterName);
 }
-#endif // WITH_EDITOR
 
 //
 //  UMaterialExpressionTextureObject
@@ -2326,7 +2344,6 @@ UMaterialExpressionTextureObject::UMaterialExpressionTextureObject(const FObject
 #endif // WITH_EDITORONLY_DATA
 }
 
-#if WITH_EDITOR
 void UMaterialExpressionTextureObject::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
 {
 	Super::PostEditChangeProperty( PropertyChangedEvent );
@@ -2369,7 +2386,7 @@ int32 UMaterialExpressionTextureObject::CompilePreview(class FMaterialCompiler* 
 		return UE::Materials::CompilerError(*this, Compiler, TEXT("Requires valid texture"));
 	}
 
-	return CompileTextureSample(Compiler, Texture, Compiler->TextureCoordinate(0, false, false), MaterialExpressionUtils::GetSamplerTypeForTexture( Texture ));
+	return CompileTextureSample(Compiler, Texture, Compiler->TextureCoordinate(0, false, false), UE::Textures::GetSamplerTypeForTexture( Texture ));
 }
 
 EMaterialValueType UMaterialExpressionTextureObject::GetOutputValueType(int32 OutputIndex)
@@ -3303,7 +3320,6 @@ FString UMaterialExpressionConstant3Vector::GetDescription() const
 	Result += TEXT(")");
 	return Result;
 }
-#endif // WITH_EDITOR
 
 UMaterialExpressionConstant4Vector::UMaterialExpressionConstant4Vector(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
@@ -3322,7 +3338,6 @@ UMaterialExpressionConstant4Vector::UMaterialExpressionConstant4Vector(const FOb
 #endif
 }
 
-#if WITH_EDITOR
 int32 UMaterialExpressionConstant4Vector::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	return Compiler->Constant4(Constant.R,Constant.G,Constant.B,Constant.A);
@@ -4348,6 +4363,46 @@ void UMaterialExpressionMakeMaterialAttributes::GetCaption(TArray<FString>& OutC
 	OutCaptions.Add(TEXT("MakeMaterialAttributes"));
 }
 
+void UMaterialExpressionMakeMaterialAttributes::AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis)
+{
+	FMaterialCachedExpressionData& Data = Analysis.GetData();
+	auto SetMatAttributeConditionally = [&Data](EMaterialProperty InMaterialProperty, bool InIsConnected)
+	{
+		if (InIsConnected)
+		{
+			Data.SetPropertyConnected(InMaterialProperty);
+		}
+	};
+
+	SetMatAttributeConditionally(EMaterialProperty::MP_BaseColor, BaseColor.IsConnected());
+	SetMatAttributeConditionally(EMaterialProperty::MP_Metallic, Metallic.IsConnected());
+	SetMatAttributeConditionally(EMaterialProperty::MP_Specular, Specular.IsConnected());
+	SetMatAttributeConditionally(EMaterialProperty::MP_Roughness, Roughness.IsConnected());
+	SetMatAttributeConditionally(EMaterialProperty::MP_Anisotropy, Anisotropy.IsConnected());
+	SetMatAttributeConditionally(EMaterialProperty::MP_EmissiveColor, EmissiveColor.IsConnected());
+	SetMatAttributeConditionally(EMaterialProperty::MP_Opacity, Opacity.IsConnected());
+	SetMatAttributeConditionally(EMaterialProperty::MP_OpacityMask, OpacityMask.IsConnected());
+	SetMatAttributeConditionally(EMaterialProperty::MP_Normal, Normal.IsConnected());
+	SetMatAttributeConditionally(EMaterialProperty::MP_Tangent, Tangent.IsConnected());
+	SetMatAttributeConditionally(EMaterialProperty::MP_WorldPositionOffset, WorldPositionOffset.IsConnected());
+	SetMatAttributeConditionally(EMaterialProperty::MP_SubsurfaceColor, SubsurfaceColor.IsConnected());
+	SetMatAttributeConditionally(EMaterialProperty::MP_CustomData0, ClearCoat.IsConnected());
+	SetMatAttributeConditionally(EMaterialProperty::MP_CustomData1, ClearCoatRoughness.IsConnected());
+	SetMatAttributeConditionally(EMaterialProperty::MP_AmbientOcclusion, AmbientOcclusion.IsConnected());
+	SetMatAttributeConditionally(EMaterialProperty::MP_Refraction, Refraction.IsConnected());
+	SetMatAttributeConditionally(EMaterialProperty::MP_CustomizedUVs0, CustomizedUVs[0].IsConnected());
+	SetMatAttributeConditionally(EMaterialProperty::MP_CustomizedUVs1, CustomizedUVs[1].IsConnected());
+	SetMatAttributeConditionally(EMaterialProperty::MP_CustomizedUVs2, CustomizedUVs[2].IsConnected());
+	SetMatAttributeConditionally(EMaterialProperty::MP_CustomizedUVs3, CustomizedUVs[3].IsConnected());
+	SetMatAttributeConditionally(EMaterialProperty::MP_CustomizedUVs4, CustomizedUVs[4].IsConnected());
+	SetMatAttributeConditionally(EMaterialProperty::MP_CustomizedUVs5, CustomizedUVs[5].IsConnected());
+	SetMatAttributeConditionally(EMaterialProperty::MP_CustomizedUVs6, CustomizedUVs[6].IsConnected());
+	SetMatAttributeConditionally(EMaterialProperty::MP_CustomizedUVs7, CustomizedUVs[7].IsConnected());
+	SetMatAttributeConditionally(EMaterialProperty::MP_PixelDepthOffset, PixelDepthOffset.IsConnected());
+	SetMatAttributeConditionally(EMaterialProperty::MP_ShadingModel, ShadingModel.IsConnected());
+	SetMatAttributeConditionally(EMaterialProperty::MP_Displacement, Displacement.IsConnected());
+}
+
 EMaterialValueType UMaterialExpressionMakeMaterialAttributes::GetInputValueType(int32 InputIndex)
 {
 	if (GetInputName(InputIndex).IsEqual("ShadingModel"))
@@ -5129,6 +5184,38 @@ int32 UMaterialExpressionSetMaterialAttributes::Compile(class FMaterialCompiler*
 void UMaterialExpressionSetMaterialAttributes::GetCaption(TArray<FString>& OutCaptions) const
 {
 	OutCaptions.Add(TEXT("SetMaterialAttributes"));
+}
+
+void UMaterialExpressionSetMaterialAttributes::AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis)
+{
+	static const FGuid FirstPersonInterpolationAlphaGuid = FMaterialAttributeDefinitionMap::GetCustomAttributeID(TEXT("FirstPersonInterpolationAlpha"));
+	static const FGuid TemporalResponsivenessGuid = FMaterialAttributeDefinitionMap::GetCustomAttributeID(TEXT("TemporalResponsiveness"));
+	static const FGuid MotionVectorWorldOffsetGuid = FMaterialAttributeDefinitionMap::GetCustomAttributeID(TEXT("MotionVectorWorldOffset"));
+
+	FMaterialCachedExpressionData& Data = Analysis.GetData();
+	for (int32 PinIndex = 0; PinIndex < AttributeSetTypes.Num(); ++PinIndex)
+	{
+		// For this material attribute pin do we have something connected?
+		const FGuid& Guid = AttributeSetTypes[PinIndex];
+		const FExpressionInput& AttributeInput = Inputs[PinIndex + 1];
+		const EMaterialProperty MaterialProperty = FMaterialAttributeDefinitionMap::GetProperty(Guid);
+		if (AttributeInput.Expression)
+		{
+			Data.SetPropertyConnected(MaterialProperty);
+			if (Guid == FirstPersonInterpolationAlphaGuid)
+			{
+				Data.bHasFirstPersonOutput = true;
+			}
+			else if (Guid == TemporalResponsivenessGuid)
+			{
+				Data.bUsesTemporalResponsiveness = true;
+			}
+			else if (Guid == MotionVectorWorldOffsetGuid)
+			{
+				Data.bUsesMotionVectorWorldOffset = true;
+			}
+		}
+	}
 }
 
 TArrayView<FExpressionInput*> UMaterialExpressionSetMaterialAttributes::GetInputsView()
@@ -6108,6 +6195,26 @@ int32 UMaterialExpressionMaterialAttributeLayers::Compile(FMaterialCompiler* Com
 void UMaterialExpressionMaterialAttributeLayers::GetCaption(TArray<FString>& OutCaptions) const
 {
 	OutCaptions.Add(TEXT("Material Attribute Layers"));
+}
+
+void UMaterialExpressionMaterialAttributeLayers::AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis)
+{
+	checkf(Analysis.GetAssociation() == GlobalParameter, TEXT("UMaterialExpressionMaterialAttributeLayers can't be nested"));
+	FMaterialCachedExpressionData& Data = Analysis.GetData();
+	// Only a single layers expression is allowed/expected...creating additional layer expression will cause a compile error
+	if (!Data.bHasMaterialLayers)
+	{
+		const FMaterialLayersFunctions* LayerOverrides = Analysis.GetLayerOverrides();
+		const FMaterialLayersFunctions& Layers = LayerOverrides ? *LayerOverrides : DefaultLayers;
+		Analysis.AnalyzeLayerFunctions(Layers);
+
+		// TODO(?) - Layers for MIs are currently duplicated here and in FStaticParameterSet
+		Data.bHasMaterialLayers = true;
+		Data.MaterialLayers = Layers.GetRuntime();
+		Data.EditorOnlyData->MaterialLayers = Layers.EditorOnly;
+		FMaterialLayersFunctions::Validate(Data.MaterialLayers, Data.EditorOnlyData->MaterialLayers);
+		RebuildLayerGraph(false);
+	}
 }
 
 void UMaterialExpressionMaterialAttributeLayers::GetExpressionToolTip(TArray<FString>& OutToolTip) 
@@ -7734,6 +7841,27 @@ void UMaterialExpressionQualitySwitch::GetCaption(TArray<FString>& OutCaptions) 
 	OutCaptions.Add(FString("Quality Switch"));
 }
 
+void UMaterialExpressionQualitySwitch::AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis)
+{
+	FMaterialCachedExpressionData& Data = Analysis.GetData();
+	const FExpressionInput DefaultInput = Default.GetTracedInput();
+
+	for (int32 InputIndex = 0; InputIndex < EMaterialQualityLevel::Num; InputIndex++)
+	{
+		if (Inputs[InputIndex].IsConnected())
+		{
+			// We can ignore quality levels that are defined the same way as 'Default'
+			// This avoids compiling a separate explicit quality level resource, that will end up exactly the same as the default resource
+			const FExpressionInput Input = Inputs[InputIndex].GetTracedInput();
+			if (Input.Expression != DefaultInput.Expression ||
+				Input.OutputIndex != DefaultInput.OutputIndex)
+			{
+				Data.QualityLevelsUsed[InputIndex] = true;
+			}
+		}
+	}
+}
+
 FName UMaterialExpressionQualitySwitch::GetInputName(int32 InputIndex) const
 {
 	if (InputIndex == 0)
@@ -8800,6 +8928,16 @@ void UMaterialExpressionDynamicParameter::GetCaption(TArray<FString>& OutCaption
 	OutCaptions.Add(TEXT("Dynamic Parameter"));
 }
 
+void UMaterialExpressionDynamicParameter::AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis)
+{
+	FMaterialCachedExpressionData& Data = Analysis.GetData();
+	Data.DynamicParameterNames.Empty(ParamNames.Num());
+	for (const FString& Name : ParamNames)
+	{
+		Data.DynamicParameterNames.Add(*Name);
+	}
+}
+
 bool UMaterialExpressionDynamicParameter::MatchesSearchQuery( const TCHAR* SearchQuery )
 {
 	for( int32 Index=0;Index<ParamNames.Num();Index++ )
@@ -9374,6 +9512,14 @@ void UMaterialExpressionUserSceneTexture::GetCaption(TArray<FString>& OutCaption
 	OutCaptions.Add(FString("UserSceneTexture:") + UserSceneTexture.ToString());
 }
 
+void UMaterialExpressionUserSceneTexture::AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis)
+{
+	if (!UserSceneTexture.IsNone())
+	{
+		Analysis.GetData().EditorOnlyData->UserSceneTextureInputs.Add(UserSceneTexture);
+	}
+}
+
 ///////////////////////////////////////////////////////////////////////////////
 // UMaterialExpressionSceneColor
 ///////////////////////////////////////////////////////////////////////////////
@@ -9434,6 +9580,11 @@ int32 UMaterialExpressionSceneColor::Compile(class FMaterialCompiler* Compiler, 
 void UMaterialExpressionSceneColor::GetCaption(TArray<FString>& OutCaptions) const
 {
 	OutCaptions.Add(TEXT("Scene Color"));
+}
+
+void UMaterialExpressionSceneColor::AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis)
+{
+	Analysis.GetData().bHasSceneColor = true;
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -10545,7 +10696,7 @@ int32 UMaterialExpressionFontSample::Compile(class FMaterialCompiler* Compiler, 
 
 TTuple<bool, UTexture*, EMaterialSamplerType, FString> UMaterialExpressionFontSample::ValidateAndGetTextureSampler(EShaderPlatform ShaderPlatform, const ITargetPlatform* TargetPlatform)
 {
-	return MaterialExpressionUtils::GetFontPageTexture(Font, FontTexturePage, ShaderPlatform, TargetPlatform);
+	return MaterialExpressionUtils::GetFontPageTexture(Font, FontTexturePage, GEngine ? GEngine->DefaultTexture.Get() : nullptr, ShaderPlatform, TargetPlatform);
 }
 
 int32 UMaterialExpressionFontSample::GetWidth() const
@@ -10790,6 +10941,11 @@ void UMaterialExpressionWorldPosition::GetCaption(TArray<FString>& OutCaptions) 
 			break;
 		}
 	}
+}
+
+void UMaterialExpressionWorldPosition::AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis)
+{
+	Analysis.GetData().bHasWorldPosition = true;
 }
 #endif // WITH_EDITOR
 
@@ -11162,6 +11318,11 @@ void UMaterialExpressionActorPositionWS::GetCaption(TArray<FString>& OutCaptions
 		}
 	}
 }
+
+void UMaterialExpressionActorPositionWS::AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis)
+{
+	Analysis.GetData().bHasWorldPosition = true;
+}
 #endif // WITH_EDITOR
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -11339,6 +11500,26 @@ void UMaterialExpressionCustom::GetCaption(TArray<FString>& OutCaptions) const
 	OutCaptions.Add(Description);
 }
 
+void UMaterialExpressionCustom::AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis)
+{
+	// A custom HLSL node with a MaterialAttributes output can write any attribute and its code
+	// cannot be analyzed here, so conservatively treat every property as connected.
+	bool bOutputsMaterialAttributes = (OutputType == CMOT_MaterialAttributes);
+	for (int32 Idx = 0; !bOutputsMaterialAttributes && Idx < AdditionalOutputs.Num(); ++Idx)
+	{
+		const FCustomOutput& CustomOutput = AdditionalOutputs[Idx];
+		bOutputsMaterialAttributes |= (CustomOutput.OutputType == CMOT_MaterialAttributes);
+	}
+
+	if (bOutputsMaterialAttributes)
+	{
+		FMaterialCachedExpressionData& Data = Analysis.GetData();
+		for (int32 PropertyIndex = 0; PropertyIndex < MP_MAX; ++PropertyIndex)
+		{
+			Data.SetPropertyConnected((EMaterialProperty)PropertyIndex);
+		}
+	}
+}
 
 TArrayView<FExpressionInput*> UMaterialExpressionCustom::GetInputsView()
 {
@@ -13576,6 +13757,18 @@ void UMaterialExpressionMaterialFunctionCall::GetCaption(TArray<FString>& OutCap
 	}
 }
 
+void UMaterialExpressionMaterialFunctionCall::AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis)
+{
+	if (Analysis.ShouldUpdateFunctionExpressions())
+	{
+		Analysis.AnalyzeFunction(MaterialFunction);
+
+		// Update the function call node, so it can relink inputs and outputs as needed
+		// Update even if MaterialFunctionNode->MaterialFunction is NULL, because we need to remove the invalid inputs in that case
+		UpdateFromFunctionResource();
+	}
+}
+
 TArrayView<FExpressionInput*> UMaterialExpressionMaterialFunctionCall::GetInputsView()
 {
 	CachedInputs.Empty();
@@ -15055,6 +15248,17 @@ void UMaterialExpressionCollectionParameter::GetCaption(TArray<FString>& OutCapt
 	}
 }
 
+void UMaterialExpressionCollectionParameter::AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis)
+{
+	if (Collection)
+	{
+		FMaterialParameterCollectionInfo NewInfo;
+		NewInfo.ParameterCollection = Collection;
+		NewInfo.StateId = Collection->StateId;
+		Analysis.GetData().ParameterCollectionInfos.AddUnique(NewInfo);
+	}
+}
+
 bool UMaterialExpressionCollectionParameter::GetParameterValue(FMaterialParameterMetadata& OutMeta) const
 {
 	OutMeta.Value = FMaterialParameterValue(Collection.Get());
@@ -15306,6 +15510,17 @@ void UMaterialExpressionCollectionTransform::GetCaption(TArray<FString>& OutCapt
 	else
 	{
 		OutCaptions.Add(TEXT("Unspecified"));
+	}
+}
+
+void UMaterialExpressionCollectionTransform::AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis)
+{
+	if (Collection)
+	{
+		FMaterialParameterCollectionInfo NewInfo;
+		NewInfo.ParameterCollection = Collection;
+		NewInfo.StateId = Collection->StateId;
+		Analysis.GetData().ParameterCollectionInfos.AddUnique(NewInfo);
 	}
 }
 
@@ -16831,6 +17046,23 @@ void UMaterialExpressionMaterialCache::GetCaption(TArray<FString>& OutCaptions) 
 	OutCaptions.Add(TEXT("Material Cache Value"));
 }
 
+void UMaterialExpressionMaterialCache::AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis)
+{
+	FMaterialCachedExpressionData& Data = Analysis.GetData();
+	Data.MaterialCacheTags.Add(Tag);
+
+	// Any cache usage allows for sampling
+	Data.bSamplesMaterialCache = true;
+
+	// Sample expressions do not output cache data
+	Data.bHasMaterialCacheOutput |= !IsSample();
+
+	if (IsSample() && BindMode == EMaterialCacheFieldBindMode::Auto)
+	{
+		Data.bAutoBindsMaterialCacheField = true;
+	}
+}
+
 void UMaterialExpressionMaterialCache::GetExpressionToolTip(TArray<FString>& OutToolTip)
 {
 	ConvertToMultilineToolTip(TEXT("Evaluate an expression in cache-space, subsequent (base pass, shadow, etc.) fetches are a virtual sample"), 40, OutToolTip);
@@ -17657,6 +17889,12 @@ void UMaterialExpressionPerInstanceRandom::GetCaption(TArray<FString>& OutCaptio
 {
 	OutCaptions.Add(TEXT("PerInstanceRandom"));
 }
+
+void UMaterialExpressionPerInstanceRandom::AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis)
+{
+	Super::AnalyzeCachedData(Analysis);
+	Analysis.GetData().bHasPerInstanceRandom = true;
+}
 #endif // WITH_EDITOR
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -17688,6 +17926,12 @@ void UMaterialExpressionPerInstanceCustomData::GetCaption(TArray<FString>& OutCa
 {
 	OutCaptions.Add(FString::Printf(TEXT("PerInstanceCustomData[%d]"), DataIndex));
 }
+
+void UMaterialExpressionPerInstanceCustomData::AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis)
+{
+	Super::AnalyzeCachedData(Analysis);
+	Analysis.GetData().bHasPerInstanceCustomData = true;
+}
 #endif // WITH_EDITOR
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -17704,6 +17948,12 @@ int32 UMaterialExpressionPerInstanceCustomData3Vector::Compile(class FMaterialCo
 void UMaterialExpressionPerInstanceCustomData3Vector::GetCaption(TArray<FString>& OutCaptions) const
 {
 	OutCaptions.Add(FString::Printf(TEXT("PerInstanceCustomData[%d, %d, %d]"), DataIndex, DataIndex + 1, DataIndex + 2));
+}
+
+void UMaterialExpressionPerInstanceCustomData3Vector::AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis)
+{
+	Super::AnalyzeCachedData(Analysis);
+	Analysis.GetData().bHasPerInstanceCustomData = true;
 }
 
 #endif // WITH_EDITOR
@@ -18563,6 +18813,11 @@ int32 UMaterialExpressionVertexInterpolator::CompileInput(class FMaterialCompile
 void UMaterialExpressionVertexInterpolator::GetCaption(TArray<FString>& OutCaptions) const
 {
 	OutCaptions.Add(FString("VertexInterpolator"));
+}
+
+void UMaterialExpressionVertexInterpolator::AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis)
+{
+	Analysis.GetData().bHasVertexInterpolator = true;
 }
 
 FExpressionInput* UMaterialExpressionVertexInterpolator::GetInput(int32 InputIndex)
@@ -20863,6 +21118,11 @@ void UMaterialExpressionFirstPersonOutput::GetCaption(TArray<FString>& OutCaptio
 	OutCaptions.Add(FString("First Person Output"));
 }
 
+void UMaterialExpressionFirstPersonOutput::AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis)
+{
+	Analysis.GetData().bHasFirstPersonOutput = true;
+}
+
 int32 UMaterialExpressionFirstPersonOutput::GetNumOutputs() const
 {
 	return 1;
@@ -21828,6 +22088,14 @@ void UMaterialExpressionTemporalResponsivenessOutput::GetCaption(TArray<FString>
 	OutCaptions.Add(FString("Temporal Responsiveness"));
 }
 
+void UMaterialExpressionTemporalResponsivenessOutput::AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis)
+{
+	if (Input.IsConnected())
+	{
+		Analysis.GetData().bUsesTemporalResponsiveness = true;
+	}
+}
+
 EMaterialValueType UMaterialExpressionTemporalResponsivenessOutput::GetInputValueType(int32 InputIndex)
 {
 	if (InputIndex == 0)
@@ -21997,6 +22265,25 @@ void UMaterialExpressionOutlineLerp::GetCaption(TArray<FString>& OutCaptions) co
 	OutCaptions.Add(TEXT("Outline Lerp"));
 }
 
+void UMaterialExpressionOutlineLerp::AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis)
+{
+	const TPair<FName, FMaterialParameterValue> OutlineLerpParameters[] = {
+		{ GetLuminanceFactorsParameterName(), FMaterialParameterValue(LuminanceFactors) },
+		{ GetDesaturationFractionParameterName(), FMaterialParameterValue(DesaturationFraction) },
+		{ GetLineScaleMaxParameterName(), FMaterialParameterValue(LineScaleMax) },
+		{ GetFocusFadeRadiusParameterName(), FMaterialParameterValue(FocusFadeRadius) },
+	};
+	for (int32 Index = 0; Index < int32(UE_ARRAY_COUNT(OutlineLerpParameters)); Index++)
+	{
+		FMaterialParameterMetadata OutlineLerpMeta;
+		OutlineLerpMeta.Value = OutlineLerpParameters[Index].Value;
+		OutlineLerpMeta.Group = TEXT("Outline Lerp");
+		OutlineLerpMeta.ExpressionGuid = MaterialExpressionGuid;
+		OutlineLerpMeta.ExpressionGuid.D += Index;
+		Analysis.AddParameter(FMaterialParameterInfo(OutlineLerpParameters[Index].Key, Analysis.GetAssociation(), Analysis.GetParameterIndex()), OutlineLerpMeta, *this);
+	}
+}
+
 void UMaterialExpressionOutlineLerp::GetExpressionToolTip(TArray<FString>& OutToolTip)
 {
 	ConvertToMultilineToolTip(TEXT("Blends the scene color with its outline-tinted version: Max(lerp(Line Scale * Desaturate(Scene Color), Scene Color, Outline), 0). With a temporal upscaler that supports it (TSR), the outline is accumulated separately from the color and recombined after upscaling, removing line flicker. Replaces Lerp + Max; must drive Emissive Color directly."), 40, OutToolTip);
@@ -22037,6 +22324,14 @@ int32 UMaterialExpressionMotionVectorWorldOffsetOutput::Compile(class FMaterialC
 void UMaterialExpressionMotionVectorWorldOffsetOutput::GetCaption(TArray<FString>& OutCaptions) const
 {
 	OutCaptions.Add(FString("Motion Vector World Offset (Per-Pixel)"));
+}
+
+void UMaterialExpressionMotionVectorWorldOffsetOutput::AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis)
+{
+	if (Input.IsConnected())
+	{
+		Analysis.GetData().bUsesMotionVectorWorldOffset = true;
+	}
 }
 
 EMaterialValueType UMaterialExpressionMotionVectorWorldOffsetOutput::GetInputValueType(int32 InputIndex)

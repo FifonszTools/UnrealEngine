@@ -17,6 +17,7 @@
 
 #define UE_API ENGINE_API
 
+class IMaterialCachedExpressionAnalysis;
 class UMaterial;
 class UTexture;
 class UTextureCollection;
@@ -593,6 +594,13 @@ class UMaterialExpression : public UObject
 
 	virtual void GetLandscapeLayerNames(TArray<FName>& OutLayers) const {}
 	virtual void GetIncludeFilePaths(TSet<FString>& OutIncludeFilePaths) const {}
+
+	/**
+	 * Adds to the material's cached expression data what the expression's class tells about the material, e.g. that it
+	 * has a given output, after the analysis has added the expression's parameters and textures. An expression that uses
+	 * material functions or layers analyzes their expressions through Analysis.
+	 */
+	UE_API virtual void AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis);
 
 	/**
 	 * Called after a node copy, once the Material and Function properties are set correctly and that all new expressions are added to Material->Expressions

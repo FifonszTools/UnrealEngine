@@ -21,6 +21,7 @@ enum class EMAterialXTextureSampleBlurKernel
 	Kernel7 UMETA(DisplayName = "7x7"),
 };
 
+#if WITH_EDITOR
 UCLASS(MinimalAPI, collapsecategories, hidecategories = Object, meta = (Private))
 class UMaterialExpressionMaterialXTextureSampleParameterBlur: public UMaterialExpressionTextureSampleParameter2D
 {
@@ -43,16 +44,13 @@ class UMaterialExpressionMaterialXTextureSampleParameterBlur: public UMaterialEx
 	EMaterialXTextureSampleBlurFilter Filter = EMaterialXTextureSampleBlurFilter::Gaussian;
 
 	//~ Begin UMaterialExpressionMaterialX Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
-#endif
 	//~ End UMaterialExpressionMaterialX Interface
 
 private:
 
-#if WITH_EDITOR
 	const float* GetKernel(int32& FilterWidth) const;
-#endif
 };
+#endif // WITH_EDITOR

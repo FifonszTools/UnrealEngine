@@ -3,56 +3,18 @@
 
 #include "Materials/MaterialExpressionUtils.h"
 
-#include "Containers/EnumAsByte.h"
-#include "Hash/xxhash.h"
-#include "MaterialDomain.h"
-#include "Engine/Engine.h"
 #include "Engine/Font.h"
 #include "Engine/Texture.h"
 #include "Engine/Texture2D.h"
-#include "Interfaces/ITargetPlatform.h"
 #include "MaterialShared.h"
+#include "RenderAssetsLogs.h"
+#include "RenderUtils.h"
+#include "Textures/TextureSamplerType.h"
+#include "UObject/Class.h"
 #include "VT/RuntimeVirtualTextureEnum.h"
 
 namespace MaterialExpressionUtils
 {
-
-EMaterialSamplerType GetSamplerTypeForTexture( const UTexture* Texture, bool ForceNoVT)
-{
-	if (!Texture)
-	{
-		return SAMPLERTYPE_Color;
-	}
-
-	if (Texture->GetMaterialType() == MCT_TextureExternal)
-	{
-		return SAMPLERTYPE_External;
-	}
-	else if (Texture->LODGroup == TEXTUREGROUP_8BitData || Texture->LODGroup == TEXTUREGROUP_16BitData)
-	{
-		return SAMPLERTYPE_Data;
-	}
-			
-	const bool bVirtual = ForceNoVT ? false : Texture->GetMaterialType() == MCT_TextureVirtual;
-
-	switch (Texture->CompressionSettings)
-	{
-		case TC_Normalmap:
-			return bVirtual ? SAMPLERTYPE_VirtualNormal : SAMPLERTYPE_Normal;
-		case TC_Grayscale:
-			return Texture->SRGB	? (bVirtual ?  SAMPLERTYPE_VirtualGrayscale : SAMPLERTYPE_Grayscale)
-									: (bVirtual ? SAMPLERTYPE_VirtualLinearGrayscale : SAMPLERTYPE_LinearGrayscale);
-		case TC_Alpha:
-			return bVirtual ?  SAMPLERTYPE_VirtualAlpha : SAMPLERTYPE_Alpha;
-		case TC_Masks:
-			return bVirtual ?  SAMPLERTYPE_VirtualMasks : SAMPLERTYPE_Masks;
-		case TC_DistanceFieldFont:
-			return SAMPLERTYPE_DistanceFieldFont;
-		default:
-			return Texture->SRGB	? (bVirtual ? SAMPLERTYPE_VirtualColor : SAMPLERTYPE_Color) 
-									: (bVirtual ? SAMPLERTYPE_VirtualLinearColor : SAMPLERTYPE_LinearColor);
-	}
-}
 
 bool VerifySamplerType(const FString& TexturePathName, EMaterialSamplerType CorrectSamplerType, bool bSRGB, EMaterialSamplerType SamplerType, FString& OutErrorMessage)
 {
@@ -91,11 +53,11 @@ bool VerifySamplerType(EShaderPlatform ShaderPlatform, const ITargetPlatform* Ta
 		return true;
 	}
 
-	EMaterialSamplerType CorrectSamplerType = GetSamplerTypeForTexture(Texture);
+	EMaterialSamplerType CorrectSamplerType = UE::Textures::GetSamplerTypeForTexture(Texture);
 	bool bIsVirtualTextured = IsVirtualSamplerType(SamplerType);
 	if (bIsVirtualTextured && !UseVirtualTexturing(ShaderPlatform))
 	{
-		SamplerType = GetSamplerTypeForTexture(Texture, !bIsVirtualTextured);
+		SamplerType = UE::Textures::GetSamplerTypeForTexture(Texture, !bIsVirtualTextured);
 	}
 
 	// Textures whose SRGB flag is updated at runtime (e.g. UMediaTexture driven by the
@@ -121,15 +83,18 @@ bool VerifySamplerType(EShaderPlatform ShaderPlatform, const ITargetPlatform* Ta
 	return VerifySamplerType(Texture->GetPathName(), CorrectSamplerType, Texture->SRGB, SamplerType, OutErrorMessage);
 }
 
-TTuple<bool, UTexture*, EMaterialSamplerType, FString> GetFontPageTexture(const UFont* Font, int32 Page, EShaderPlatform ShaderPlatform, const ITargetPlatform* TargetPlatform)
+TTuple<bool, UTexture*, EMaterialSamplerType, FString> GetFontPageTexture(const UFont* Font, int32 Page, UTexture* DefaultTexture, EShaderPlatform ShaderPlatform, const ITargetPlatform* TargetPlatform)
 {
 	UTexture* Texture = Font->Textures[Page];
 	if (!Texture)
 	{
 		UE_LOGF(LogMaterial, Log, "Invalid font texture. Using default texture");
-		Texture = GEngine->DefaultTexture;
+		Texture = DefaultTexture;
 	}
-	check(Texture);
+	if (!Texture)
+	{
+		return { false, nullptr, SAMPLERTYPE_MAX, FString::Printf(TEXT("Font page %d has no texture and there is no default texture"), Page) };
+	}
 
 	EMaterialSamplerType ExpectedSamplerType;
 	if (Texture->CompressionSettings == TC_DistanceFieldFont)
@@ -275,25 +240,6 @@ bool GetRuntimeVirtualTextureUnpackProperties(ERuntimeVirtualTextureMaterialType
 			return false;
 	}
 	return true;
-}
-
-uint64 GetTextureCompileRelevantStateHash(const UTexture* Texture)
-{
-	if (!Texture)
-	{
-		return 0;
-	}
-
-	// MaterialType covers the texture dimension/class and whether it is virtual (MCT_TextureVirtual).
-	// The derived sampler type covers SRGB, CompressionSettings and LODGroup - everything the
-	// translator bakes into the generated sampling code.
-	const EMaterialValueType MaterialType = Texture->GetMaterialType();
-	const EMaterialSamplerType SamplerType = GetSamplerTypeForTexture(Texture);
-
-	FXxHash64Builder Builder;
-	Builder.Update(&MaterialType, sizeof(MaterialType));
-	Builder.Update(&SamplerType, sizeof(SamplerType));
-	return Builder.Finalize().Hash;
 }
 
 } // MaterialExpressionUtils

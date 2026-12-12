@@ -283,7 +283,7 @@ static bool ContainsForceDynamicOverride(TConstArrayView<FMaterialStaticSwitchBr
 EMaterialStaticSwitchBranchOverride FMaterialBuildData::GetStaticSwitchBranchOverride(const UMaterialExpressionStaticBoolParameter* Expression, FName ShaderPlatform) const
 {
 	return Expression
-		? UMaterialStaticSwitchBranchOverrideRegistry::GetOverride(GetOwner(), *Expression, ShaderPlatform)
+		? UMaterialStaticSwitchBranchOverrideRegistry::GetOverride(GetOwner(), Expression->GetParameterName(), ShaderPlatform)
 		: EMaterialStaticSwitchBranchOverride::Inherit;
 }
 
@@ -336,7 +336,7 @@ bool FMaterialBuildData::SetStaticSwitchBranchOverride(UMaterialExpressionStatic
 	UMaterialStaticSwitchBranchOverrideRegistry* Registry = Override == EMaterialStaticSwitchBranchOverride::Inherit
 		? UMaterialStaticSwitchBranchOverrideRegistry::Get()
 		: UMaterialStaticSwitchBranchOverrideRegistry::GetOrCreate();
-	return Registry && Registry->SetOverride(GetOwner(), *Expression, ShaderPlatform, Override);
+	return Registry && Registry->SetOverride(GetOwner(), Expression->GetParameterName(), ShaderPlatform, Override);
 }
 
 bool FMaterialBuildData::SetStaticComponentMaskParameterValueEditorOnly(FName ParameterName, bool R, bool G, bool B, bool A, FGuid InExpressionGuid)

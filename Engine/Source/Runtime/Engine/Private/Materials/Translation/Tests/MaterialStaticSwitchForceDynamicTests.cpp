@@ -556,8 +556,8 @@ bool FMaterialStaticSwitchForceDynamicRegistryTest::RunTest(const FString& Param
 	UTEST_NOT_NULL(TEXT("GetOrCreate creates the registry at the configured path"), Registry);
 	UTEST_TRUE(TEXT("The created registry is the configured registry"), UMaterialStaticSwitchBranchOverrideRegistry::Get() == Registry);
 
-	UTEST_TRUE(TEXT("Storing Force Dynamic changes the registry"), Registry->SetOverride(Material, *Switch, ShaderPlatform, EMaterialStaticSwitchBranchOverride::ForceDynamic));
-	UTEST_FALSE(TEXT("Storing the same override again changes nothing"), Registry->SetOverride(Material, *Switch, ShaderPlatform, EMaterialStaticSwitchBranchOverride::ForceDynamic));
+	UTEST_TRUE(TEXT("Storing Force Dynamic changes the registry"), Registry->SetOverride(Material, Switch->GetParameterName(), ShaderPlatform, EMaterialStaticSwitchBranchOverride::ForceDynamic));
+	UTEST_FALSE(TEXT("Storing the same override again changes nothing"), Registry->SetOverride(Material, Switch->GetParameterName(), ShaderPlatform, EMaterialStaticSwitchBranchOverride::ForceDynamic));
 	UTEST_FALSE(TEXT("A stored Force Dynamic removes the switch from the shader map id"), ContainsTestSwitch(BuildShaderMapId(Material).GetStaticSwitchParameters()));
 
 	// Transient overrides replace the stored entries as a whole.
@@ -605,15 +605,15 @@ bool FMaterialStaticSwitchForceDynamicRegistryTest::RunTest(const FString& Param
 	// The function's switch has its own GUID, and the entry it sets still applies to the material's switch with that name.
 	const FFunctionSwitch FunctionSwitch = CreateFunctionSwitch();
 	UTEST_TRUE(TEXT("Storing Force Dynamic from a function's switch changes the registry"),
-		Registry->SetOverride(Material, *FunctionSwitch.Switch, ShaderPlatform, EMaterialStaticSwitchBranchOverride::ForceDynamic));
+		Registry->SetOverride(Material, FunctionSwitch.Switch->GetParameterName(), ShaderPlatform, EMaterialStaticSwitchBranchOverride::ForceDynamic));
 	UTEST_FALSE(TEXT("An entry set from a function's switch removes the material's switch with that name from the shader map id"),
 		ContainsTestSwitch(BuildShaderMapId(Material).GetStaticSwitchParameters()));
 	UTEST_FALSE(TEXT("The material's switch with the same name already has that entry"),
-		Registry->SetOverride(Material, *Switch, ShaderPlatform, EMaterialStaticSwitchBranchOverride::ForceDynamic));
+		Registry->SetOverride(Material, Switch->GetParameterName(), ShaderPlatform, EMaterialStaticSwitchBranchOverride::ForceDynamic));
 	UTEST_TRUE(TEXT("The entry is reported for the material's switch"),
 		Material.GetPartial<FMaterialBuildData>().GetStaticSwitchBranchOverride(Switch, ShaderPlatform) == EMaterialStaticSwitchBranchOverride::ForceDynamic);
 	UTEST_TRUE(TEXT("Clearing from the material's switch removes the shared entry"),
-		Registry->SetOverride(Material, *Switch, ShaderPlatform, EMaterialStaticSwitchBranchOverride::Inherit));
+		Registry->SetOverride(Material, Switch->GetParameterName(), ShaderPlatform, EMaterialStaticSwitchBranchOverride::Inherit));
 	UTEST_TRUE(TEXT("Removing the shared entry restores the baseline shader map id"), BuildShaderMapId(Material) == BaselineId);
 
 	return true;

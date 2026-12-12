@@ -7,11 +7,11 @@
 #include "Drawing/MeshWireframeComponent.h"
 #include "Engine/Texture2D.h"
 #include "Materials/Material.h"
+#include "Textures/TextureSamplerType.h"
 #include "ToolSetupUtil.h"
 #include "Async/Async.h"
 #include "UVEditorUXSettings.h"
 #include "UDIMUtilities.h"
-#include "Materials/MaterialExpressionUtils.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(UVEditorBackgroundPreview)
 
@@ -102,7 +102,7 @@ void UUVEditorBackgroundPreview::UpdateBackground()
 					BackgroundMaterial = UMaterialInstanceDynamic::Create(VirtualTextureMaterial, this);
 				}
 
-				EMaterialSamplerType SamplerRequiredForTexture = MaterialExpressionUtils::GetSamplerTypeForTexture(Settings->SourceTexture.Get());
+				EMaterialSamplerType SamplerRequiredForTexture = UE::Textures::GetSamplerTypeForTexture(Settings->SourceTexture.Get());
 
 				switch (SamplerRequiredForTexture)
 				{

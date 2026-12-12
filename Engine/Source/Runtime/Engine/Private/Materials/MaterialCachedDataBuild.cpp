@@ -19,39 +19,16 @@
 #include "MaterialExpressionIO.h"
 #include "MaterialShared.h"
 #include "Materials/Material.h"
-#include "Materials/MaterialAttributeDefinitionMap.h"
 #include "Materials/MaterialExpression.h"
-#include "Materials/MaterialExpressionActorPositionWS.h"
-#include "Materials/MaterialExpressionCollectionParameter.h"
-#include "Materials/MaterialExpressionCollectionTransform.h"
-#include "Materials/MaterialExpressionCustom.h"
-#include "Materials/MaterialExpressionDynamicParameter.h"
+#include "Materials/MaterialExpressionExternalCodeBase.h"
 #include "Materials/MaterialExpressionFeatureLevelSwitch.h"
-#include "Materials/MaterialExpressionFirstPersonOutput.h"
 #include "Materials/MaterialExpressionFunctionInput.h"
 #include "Materials/MaterialExpressionFunctionOutput.h"
-#include "Materials/MaterialExpressionMakeMaterialAttributes.h"
-#include "Materials/MaterialExpressionMaterialAttributeLayers.h"
-#include "Materials/MaterialExpressionMaterialCache.h"
-#include "Materials/MaterialExpressionMaterialFunctionCall.h"
-#include "Materials/MaterialExpressionMeshPaintTextureObject.h"
-#include "Materials/MaterialExpressionMotionVectorWorldOffsetOutput.h"
 #include "Materials/MaterialExpressionNamedReroute.h"
-#include "Materials/MaterialExpressionOutlineLerp.h"
-#include "Materials/MaterialExpressionPerInstanceCustomData.h"
-#include "Materials/MaterialExpressionPerInstanceRandom.h"
-#include "Materials/MaterialExpressionQualitySwitch.h"
-#include "Materials/MaterialExpressionRuntimeVirtualTextureOutput.h"
-#include "Materials/MaterialExpressionSceneColor.h"
-#include "Materials/MaterialExpressionSetMaterialAttributes.h"
 #include "Materials/MaterialExpressionShadingPathSwitch.h"
 #include "Materials/MaterialExpressionStaticBool.h"
 #include "Materials/MaterialExpressionStaticSwitch.h"
 #include "Materials/MaterialExpressionStaticSwitchParameter.h"
-#include "Materials/MaterialExpressionTemporalResponsivenessOutput.h"
-#include "Materials/MaterialExpressionUserSceneTexture.h"
-#include "Materials/MaterialExpressionVertexInterpolator.h"
-#include "Materials/MaterialExpressionWorldPosition.h"
 #include "Materials/MaterialExternalCodeRegistry.h"
 #include "Materials/MaterialFunctionInterface.h"
 #include "Materials/MaterialGrassDataProvider.h"
@@ -61,6 +38,7 @@
 #include "VT/RuntimeVirtualTexture.h"
 
 #if WITH_EDITOR
+#include "Materials/IMaterialCachedExpressionAnalysis.h"
 #include "Materials/MaterialBuildData.h"
 #endif
 
@@ -193,6 +171,67 @@ struct FMaterialCachedExpressionDataBuilder
 		: Data(InData)
 	{
 	}
+
+	/** The analysis of one array of expressions, as each expression's AnalyzeCachedData sees it. */
+	struct FExpressionAnalysis final : public IMaterialCachedExpressionAnalysis
+	{
+		FMaterialCachedExpressionDataBuilder& Builder;
+		const FMaterialCachedExpressionContext& Context;
+		EMaterialParameterAssociation Association;
+		int32 ParameterIndex;
+
+		FExpressionAnalysis(FMaterialCachedExpressionDataBuilder& InBuilder, const FMaterialCachedExpressionContext& InContext, EMaterialParameterAssociation InAssociation, int32 InParameterIndex)
+			: Builder(InBuilder)
+			, Context(InContext)
+			, Association(InAssociation)
+			, ParameterIndex(InParameterIndex)
+		{
+		}
+
+		virtual FMaterialCachedExpressionData& GetData() override
+		{
+			return Builder.Data;
+		}
+
+		virtual EMaterialParameterAssociation GetAssociation() const override
+		{
+			return Association;
+		}
+
+		virtual int32 GetParameterIndex() const override
+		{
+			return ParameterIndex;
+		}
+
+		virtual void AddParameter(const FMaterialParameterInfo& ParameterInfo, const FMaterialParameterMetadata& ParameterMeta, UMaterialExpression& Source) override
+		{
+			// The texture such a parameter references isn't added to the referenced textures: the analysis gathers the
+			// expression's textures before AnalyzeCachedData runs.
+			UObject* ReferencedTexture = nullptr;
+			UTextureCollection* ReferencedTextureCollection = nullptr;
+			Builder.AddParameter(ParameterInfo, ParameterMeta, Source.GetAssetPathName(), ReferencedTexture, ReferencedTextureCollection, &Source);
+		}
+
+		virtual void AnalyzeFunction(UMaterialFunctionInterface* Function) override
+		{
+			Builder.UpdateForFunction(Context, Function, GlobalParameter, INDEX_NONE);
+		}
+
+		virtual void AnalyzeLayerFunctions(const FMaterialLayersFunctions& LayerFunctions) override
+		{
+			Builder.UpdateForLayerFunctions(Context, LayerFunctions);
+		}
+
+		virtual const FMaterialLayersFunctions* GetLayerOverrides() const override
+		{
+			return Context.LayerOverrides;
+		}
+
+		virtual bool ShouldUpdateFunctionExpressions() const override
+		{
+			return Context.bUpdateFunctionExpressions;
+		}
+	};
 
 	FString GetParameterValueAsText(const FMaterialParameterMetadata& ParameterMeta)
 	{
@@ -468,9 +507,6 @@ struct FMaterialCachedExpressionDataBuilder
 	void UpdateForExpressions(const FMaterialCachedExpressionContext& Context, TConstArrayView<TObjectPtr<UMaterialExpression>> Expressions, EMaterialParameterAssociation Association, int32 ParameterIndex)
 	{
 		check(Data.EditorOnlyData);
-		static const FGuid FirstPersonInterpolationAlphaGuid = FMaterialAttributeDefinitionMap::GetCustomAttributeID(TEXT("FirstPersonInterpolationAlpha"));
-		static const FGuid TemporalResponsivenessGuid = FMaterialAttributeDefinitionMap::GetCustomAttributeID(TEXT("TemporalResponsiveness"));
-		static const FGuid MotionVectorWorldOffsetGuid = FMaterialAttributeDefinitionMap::GetCustomAttributeID(TEXT("MotionVectorWorldOffset"));
 
 		// Enabled specific quality levels based on material quality level closure count difference as compared to ignoring per material quality level constraints.
 		// See r.Substrate.MaterialQualityLevelsClosuresPerPixel.
@@ -489,6 +525,8 @@ struct FMaterialCachedExpressionDataBuilder
 		// Landscape grass-output expressions are harvested through this provider so the Engine module does
 		// not reference the Landscape-owned expression/grass-type classes. Null when Landscape is not loaded.
 		IMaterialGrassDataProvider* GrassProvider = GetMaterialGrassDataProvider();
+
+		FExpressionAnalysis Analysis(*this, Context, Association, ParameterIndex);
 
 		for (UMaterialExpression* Expression : Expressions)
 		{
@@ -590,271 +628,13 @@ struct FMaterialCachedExpressionDataBuilder
 
 			Expression->GetIncludeFilePaths(Data.EditorOnlyData->ExpressionIncludeFilePaths);
 
-			if (UMaterialExpressionUserSceneTexture* ExpressionUserSceneTexture = Cast<UMaterialExpressionUserSceneTexture>(Expression))
-			{
-				if (!ExpressionUserSceneTexture->UserSceneTexture.IsNone())
-				{
-					Data.EditorOnlyData->UserSceneTextureInputs.Add(ExpressionUserSceneTexture->UserSceneTexture);
-				}
-			}
-
-			if (UMaterialExpressionExternalCodeBase* ExternalCodeExpression = Cast<UMaterialExpressionExternalCodeBase>(Expression))
-			{
-				Data.EditorOnlyData->ReferencedExternalCodeExpressionClasses.AddUnique(Expression->GetClass());
-			}
-
 			if (GrassProvider)
 			{
 				GrassProvider->GatherGrassTypes(Expression, Data);
 			}
 
-			if (UMaterialExpressionCollectionParameter* ExpressionCollectionParameter = Cast<UMaterialExpressionCollectionParameter>(Expression))
-			{
-				UMaterialParameterCollection* Collection = ExpressionCollectionParameter->Collection;
-				if (Collection)
-				{
-					FMaterialParameterCollectionInfo NewInfo;
-					NewInfo.ParameterCollection = Collection;
-					NewInfo.StateId = Collection->StateId;
-					Data.ParameterCollectionInfos.AddUnique(NewInfo);
-				}
-			}
-			else if (UMaterialExpressionCollectionTransform* ExpressionCollectionTransform = Cast<UMaterialExpressionCollectionTransform>(Expression))
-			{
-				UMaterialParameterCollection* Collection = ExpressionCollectionTransform->Collection;
-				if (Collection)
-				{
-					FMaterialParameterCollectionInfo NewInfo;
-					NewInfo.ParameterCollection = Collection;
-					NewInfo.StateId = Collection->StateId;
-					Data.ParameterCollectionInfos.AddUnique(NewInfo);
-				}
-			}
-			else if (UMaterialExpressionDynamicParameter* ExpressionDynamicParameter = Cast<UMaterialExpressionDynamicParameter>(Expression))
-			{
-				Data.DynamicParameterNames.Empty(ExpressionDynamicParameter->ParamNames.Num());
-				for (const FString& Name : ExpressionDynamicParameter->ParamNames)
-				{
-					Data.DynamicParameterNames.Add(*Name);
-				}
-			}
-			else if (UMaterialExpressionQualitySwitch* QualitySwitchNode = Cast<UMaterialExpressionQualitySwitch>(Expression))
-			{
-				const FExpressionInput DefaultInput = QualitySwitchNode->Default.GetTracedInput();
-
-				for (int32 InputIndex = 0; InputIndex < EMaterialQualityLevel::Num; InputIndex++)
-				{
-					if (QualitySwitchNode->Inputs[InputIndex].IsConnected())
-					{
-						// We can ignore quality levels that are defined the same way as 'Default'
-						// This avoids compiling a separate explicit quality level resource, that will end up exactly the same as the default resource
-						const FExpressionInput Input = QualitySwitchNode->Inputs[InputIndex].GetTracedInput();
-						if (Input.Expression != DefaultInput.Expression ||
-							Input.OutputIndex != DefaultInput.OutputIndex)
-						{
-							Data.QualityLevelsUsed[InputIndex] = true;
-						}
-					}
-				}
-			}
-			else if (Expression->IsA(UMaterialExpressionRuntimeVirtualTextureOutput::StaticClass()))
-			{
-				Data.bHasRuntimeVirtualTextureOutput = true;
-			}
-			else if (Expression->IsA(UMaterialExpressionFirstPersonOutput::StaticClass()))
-			{
-				Data.bHasFirstPersonOutput = true;
-			}
-			else if (UMaterialExpressionTemporalResponsivenessOutput* TemporalResponsivenessOutputNode = Cast<UMaterialExpressionTemporalResponsivenessOutput>(Expression))
-			{
-				if (TemporalResponsivenessOutputNode->Input.IsConnected())
-				{
-					Data.bUsesTemporalResponsiveness = true;
-				}
-			}
-			else if (UMaterialExpressionMotionVectorWorldOffsetOutput* MotionVectorWorldOffsetOutputNode = Cast<UMaterialExpressionMotionVectorWorldOffsetOutput>(Expression))
-			{
-				if (MotionVectorWorldOffsetOutputNode->Input.IsConnected())
-				{
-					Data.bUsesMotionVectorWorldOffset = true;
-				}
-			}
-			else if (UMaterialExpressionMaterialCache* ExpressionCache = Cast<UMaterialExpressionMaterialCache>(Expression))
-			{
-				Data.MaterialCacheTags.Add(ExpressionCache->Tag);
-
-				// Any cache usage allows for sampling
-				Data.bSamplesMaterialCache = true;
-
-				// Sample expressions do not output cache data
-				Data.bHasMaterialCacheOutput |= !ExpressionCache->IsSample();
-
-				if (ExpressionCache->IsSample() && ExpressionCache->BindMode == EMaterialCacheFieldBindMode::Auto)
-				{
-					Data.bAutoBindsMaterialCacheField = true;
-				}
-			}
-			else if (Expression->IsA(UMaterialExpressionSceneColor::StaticClass()))
-			{
-				Data.bHasSceneColor = true;
-			}
-			else if (Expression->IsA(UMaterialExpressionPerInstanceRandom::StaticClass()))
-			{
-				Data.bHasPerInstanceRandom = true;
-			}
-			else if (Expression->IsA(UMaterialExpressionPerInstanceCustomData::StaticClass()))
-			{
-				Data.bHasPerInstanceCustomData = true;
-			}
-			else if (Expression->IsA(UMaterialExpressionPerInstanceCustomData3Vector::StaticClass()))
-			{
-				Data.bHasPerInstanceCustomData = true;
-			}
-			else if (Expression->IsA(UMaterialExpressionVertexInterpolator::StaticClass()))
-			{
-				Data.bHasVertexInterpolator = true;
-			}
-			else if (Expression->IsA(UMaterialExpressionMeshPaintTextureObject::StaticClass()))
-			{
-				Data.bHasMeshPaintTexture = true;
-			}
-			else if (Expression->IsA(UMaterialExpressionWorldPosition::StaticClass()))
-			{
-				Data.bHasWorldPosition = true;
-			}
-			else if (Expression->IsA(UMaterialExpressionActorPositionWS::StaticClass()))
-			{
-				Data.bHasWorldPosition = true;
-			}
-			else if (UMaterialExpressionOutlineLerp* OutlineLerp = Cast<UMaterialExpressionOutlineLerp>(Expression))
-			{
-				const TPair<FName, FMaterialParameterValue> OutlineLerpParameters[] = {
-					{ UMaterialExpressionOutlineLerp::GetLuminanceFactorsParameterName(), FMaterialParameterValue(OutlineLerp->LuminanceFactors) },
-					{ UMaterialExpressionOutlineLerp::GetDesaturationFractionParameterName(), FMaterialParameterValue(OutlineLerp->DesaturationFraction) },
-					{ UMaterialExpressionOutlineLerp::GetLineScaleMaxParameterName(), FMaterialParameterValue(OutlineLerp->LineScaleMax) },
-					{ UMaterialExpressionOutlineLerp::GetFocusFadeRadiusParameterName(), FMaterialParameterValue(OutlineLerp->FocusFadeRadius) },
-				};
-				for (int32 Index = 0; Index < int32(UE_ARRAY_COUNT(OutlineLerpParameters)); Index++)
-				{
-					FMaterialParameterMetadata OutlineLerpMeta;
-					OutlineLerpMeta.Value = OutlineLerpParameters[Index].Value;
-					OutlineLerpMeta.Group = TEXT("Outline Lerp");
-					OutlineLerpMeta.ExpressionGuid = OutlineLerp->MaterialExpressionGuid;
-					OutlineLerpMeta.ExpressionGuid.D += Index;
-					AddParameter(FMaterialParameterInfo(OutlineLerpParameters[Index].Key, Association, ParameterIndex), OutlineLerpMeta, Expression->GetAssetPathName(), ReferencedTexture, ReferencedTextureCollection, Expression);
-				}
-			}
-			else if (UMaterialExpressionMaterialAttributeLayers* LayersExpression = Cast<UMaterialExpressionMaterialAttributeLayers>(Expression))
-			{
-				checkf(Association == GlobalParameter, TEXT("UMaterialExpressionMaterialAttributeLayers can't be nested"));
-				// Only a single layers expression is allowed/expected...creating additional layer expression will cause a compile error
-				if (!Data.bHasMaterialLayers)
-				{
-					const FMaterialLayersFunctions& Layers = Context.LayerOverrides ? *Context.LayerOverrides : LayersExpression->DefaultLayers;
-					UpdateForLayerFunctions(Context, Layers);
-
-					// TODO(?) - Layers for MIs are currently duplicated here and in FStaticParameterSet
-					Data.bHasMaterialLayers = true;
-					Data.MaterialLayers = Layers.GetRuntime();
-					Data.EditorOnlyData->MaterialLayers = Layers.EditorOnly;
-					FMaterialLayersFunctions::Validate(Data.MaterialLayers, Data.EditorOnlyData->MaterialLayers);
-					LayersExpression->RebuildLayerGraph(false);
-				}
-			}
-			else if (UMaterialExpressionMaterialFunctionCall* FunctionCall = Cast<UMaterialExpressionMaterialFunctionCall>(Expression))
-			{
-				if (Context.bUpdateFunctionExpressions)
-				{
-					UpdateForFunction(Context, FunctionCall->MaterialFunction, GlobalParameter, -1);
-
-					// Update the function call node, so it can relink inputs and outputs as needed
-					// Update even if MaterialFunctionNode->MaterialFunction is NULL, because we need to remove the invalid inputs in that case
-					FunctionCall->UpdateFromFunctionResource();
-				}
-			}
-			else if (UMaterialExpressionSetMaterialAttributes* SetMatAttributes = Cast<UMaterialExpressionSetMaterialAttributes>(Expression))
-			{
-				for (int32 PinIndex = 0; PinIndex < SetMatAttributes->AttributeSetTypes.Num(); ++PinIndex)
-				{
-					// For this material attribute pin do we have something connected?
-					const FGuid& Guid = SetMatAttributes->AttributeSetTypes[PinIndex];
-					const FExpressionInput& AttributeInput = SetMatAttributes->Inputs[PinIndex + 1];
-					const EMaterialProperty MaterialProperty = FMaterialAttributeDefinitionMap::GetProperty(Guid);
-					if (AttributeInput.Expression)
-					{
-						Data.SetPropertyConnected(MaterialProperty);
-						if (Guid == FirstPersonInterpolationAlphaGuid)
-						{
-							Data.bHasFirstPersonOutput = true;
-						}
-						else if (Guid == TemporalResponsivenessGuid)
-						{
-							Data.bUsesTemporalResponsiveness = true;
-						}
-						else if (Guid == MotionVectorWorldOffsetGuid)
-						{
-							Data.bUsesMotionVectorWorldOffset = true;
-						}
-					}
-				}
-			}
-			else if (UMaterialExpressionMakeMaterialAttributes* MakeMatAttributes = Cast<UMaterialExpressionMakeMaterialAttributes>(Expression))
-			{
-				auto SetMatAttributeConditionally = [&](EMaterialProperty InMaterialProperty, bool InIsConnected)
-				{
-					if (InIsConnected)
-					{
-						Data.SetPropertyConnected(InMaterialProperty);
-					}
-				};
-
-				SetMatAttributeConditionally(EMaterialProperty::MP_BaseColor, MakeMatAttributes->BaseColor.IsConnected());
-				SetMatAttributeConditionally(EMaterialProperty::MP_Metallic, MakeMatAttributes->Metallic.IsConnected());
-				SetMatAttributeConditionally(EMaterialProperty::MP_Specular, MakeMatAttributes->Specular.IsConnected());
-				SetMatAttributeConditionally(EMaterialProperty::MP_Roughness, MakeMatAttributes->Roughness.IsConnected());
-				SetMatAttributeConditionally(EMaterialProperty::MP_Anisotropy, MakeMatAttributes->Anisotropy.IsConnected());
-				SetMatAttributeConditionally(EMaterialProperty::MP_EmissiveColor, MakeMatAttributes->EmissiveColor.IsConnected());
-				SetMatAttributeConditionally(EMaterialProperty::MP_Opacity, MakeMatAttributes->Opacity.IsConnected());
-				SetMatAttributeConditionally(EMaterialProperty::MP_OpacityMask, MakeMatAttributes->OpacityMask.IsConnected());
-				SetMatAttributeConditionally(EMaterialProperty::MP_Normal, MakeMatAttributes->Normal.IsConnected());
-				SetMatAttributeConditionally(EMaterialProperty::MP_Tangent, MakeMatAttributes->Tangent.IsConnected());
-				SetMatAttributeConditionally(EMaterialProperty::MP_WorldPositionOffset, MakeMatAttributes->WorldPositionOffset.IsConnected());
-				SetMatAttributeConditionally(EMaterialProperty::MP_SubsurfaceColor, MakeMatAttributes->SubsurfaceColor.IsConnected());
-				SetMatAttributeConditionally(EMaterialProperty::MP_CustomData0, MakeMatAttributes->ClearCoat.IsConnected());
-				SetMatAttributeConditionally(EMaterialProperty::MP_CustomData1, MakeMatAttributes->ClearCoatRoughness.IsConnected());
-				SetMatAttributeConditionally(EMaterialProperty::MP_AmbientOcclusion, MakeMatAttributes->AmbientOcclusion.IsConnected());
-				SetMatAttributeConditionally(EMaterialProperty::MP_Refraction, MakeMatAttributes->Refraction.IsConnected());
-				SetMatAttributeConditionally(EMaterialProperty::MP_CustomizedUVs0, MakeMatAttributes->CustomizedUVs[0].IsConnected());
-				SetMatAttributeConditionally(EMaterialProperty::MP_CustomizedUVs1, MakeMatAttributes->CustomizedUVs[1].IsConnected());
-				SetMatAttributeConditionally(EMaterialProperty::MP_CustomizedUVs2, MakeMatAttributes->CustomizedUVs[2].IsConnected());
-				SetMatAttributeConditionally(EMaterialProperty::MP_CustomizedUVs3, MakeMatAttributes->CustomizedUVs[3].IsConnected());
-				SetMatAttributeConditionally(EMaterialProperty::MP_CustomizedUVs4, MakeMatAttributes->CustomizedUVs[4].IsConnected());
-				SetMatAttributeConditionally(EMaterialProperty::MP_CustomizedUVs5, MakeMatAttributes->CustomizedUVs[5].IsConnected());
-				SetMatAttributeConditionally(EMaterialProperty::MP_CustomizedUVs6, MakeMatAttributes->CustomizedUVs[6].IsConnected());
-				SetMatAttributeConditionally(EMaterialProperty::MP_CustomizedUVs7, MakeMatAttributes->CustomizedUVs[7].IsConnected());
-				SetMatAttributeConditionally(EMaterialProperty::MP_PixelDepthOffset, MakeMatAttributes->PixelDepthOffset.IsConnected());
-				SetMatAttributeConditionally(EMaterialProperty::MP_ShadingModel, MakeMatAttributes->ShadingModel.IsConnected());
-				SetMatAttributeConditionally(EMaterialProperty::MP_Displacement, MakeMatAttributes->Displacement.IsConnected());
-			}
-			else if (UMaterialExpressionCustom* CustomExpression = Cast<UMaterialExpressionCustom>(Expression))
-			{
-				// A custom HLSL node with a MaterialAttributes output can write any attribute and its code
-				// cannot be analyzed here, so conservatively treat every property as connected.
-				bool bOutputsMaterialAttributes = (CustomExpression->OutputType == CMOT_MaterialAttributes);
-				for (int32 Idx = 0; !bOutputsMaterialAttributes && Idx < CustomExpression->AdditionalOutputs.Num(); ++Idx)
-				{
-					const FCustomOutput& CustomOutput = CustomExpression->AdditionalOutputs[Idx];
-					bOutputsMaterialAttributes |= (CustomOutput.OutputType == CMOT_MaterialAttributes);
-				}
-
-				if (bOutputsMaterialAttributes)
-				{
-					for (int32 PropertyIndex = 0; PropertyIndex < MP_MAX; ++PropertyIndex)
-					{
-						Data.SetPropertyConnected((EMaterialProperty)PropertyIndex);
-					}
-				}
-			}
+			// What the expression's class tells about the material, e.g. that it has a given output.
+			Expression->AnalyzeCachedData(Analysis);
 		}
 
 		if (Data.bHasMaterialCacheOutput)

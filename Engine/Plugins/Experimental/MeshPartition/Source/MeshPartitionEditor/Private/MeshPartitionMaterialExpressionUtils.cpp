@@ -11,7 +11,7 @@
 #include "Materials/MaterialExpressionCustom.h"
 #include "MIR/MIRExtern.h"
 #include "Materials/Translation/MaterialEmitter.h"
-#include "Materials/MaterialExpressionUtils.h"
+#include "Textures/TextureSamplerType.h"
 #include "UObject/ConstructorHelpers.h"
 
 #include "MeshPartitionDefinition.h"
@@ -70,7 +70,7 @@ void UMaterialExpressionMeshPartitionResource::Build(FMaterialEmitter& Em)
 		UE_MIR_ERROR(Em, TEXT("Missing MeshPartition Texture."));
 	}
 
-	Em.Output(0, Em.TextureUniform(ChannelTextureParameterName, TextureToUse, MaterialExpressionUtils::GetSamplerTypeForTexture(TextureToUse)));
+	Em.Output(0, Em.TextureUniform(ChannelTextureParameterName, TextureToUse, UE::Textures::GetSamplerTypeForTexture(TextureToUse)));
 }
 
 void UMaterialExpressionMeshPartitionResource::GetCaption(TArray<FString>& OutCaptions) const

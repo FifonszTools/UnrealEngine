@@ -7,6 +7,8 @@
 
 #include "MaterialExpressionExternalCodeBase.generated.h"
 
+#define UE_API ENGINE_API
+
 UCLASS(abstract, hidecategories=Object, MinimalAPI)
 class UMaterialExpressionExternalCodeBase : public UMaterialExpression
 {
@@ -22,9 +24,12 @@ public:
 
 	//~ Begin UMaterialExpression Interface
 #if WITH_EDITOR
-	ENGINE_API virtual void Build(FMaterialEmitter& Emitter) override;
-	ENGINE_API virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
+	UE_API virtual void Build(FMaterialEmitter& Emitter) override;
+	UE_API virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
+	UE_API virtual void AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis) override;
 #endif
 	//~ End UMaterialExpression Interface
 
 };
+
+#undef UE_API

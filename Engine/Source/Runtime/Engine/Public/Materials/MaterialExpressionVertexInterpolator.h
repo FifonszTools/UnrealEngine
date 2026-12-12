@@ -7,6 +7,8 @@
 #include "Materials/MaterialExpressionCustomOutput.h"
 #include "MaterialExpressionVertexInterpolator.generated.h"
 
+#define UE_API ENGINE_API
+
 UCLASS(MinimalAPI)
 class UMaterialExpressionVertexInterpolator : public UMaterialExpressionCustomOutput
 {
@@ -18,8 +20,9 @@ class UMaterialExpressionVertexInterpolator : public UMaterialExpressionCustomOu
 #if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
-	ENGINE_API int32 CompileInput(class FMaterialCompiler* Compiler, int32 AssignedInterpolatorIndex);
+	UE_API int32 CompileInput(class FMaterialCompiler* Compiler, int32 AssignedInterpolatorIndex);
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
+	virtual void AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis) override;
 	virtual EMaterialValueType GetInputValueType(int32 InputIndex) override;
 	virtual EMaterialValueType GetOutputValueType(int32 OutputIndex) override;
 	virtual bool HasCustomSourceOutput() override { return true; }
@@ -42,5 +45,4 @@ class UMaterialExpressionVertexInterpolator : public UMaterialExpressionCustomOu
 #endif
 };
 
-
-
+#undef UE_API

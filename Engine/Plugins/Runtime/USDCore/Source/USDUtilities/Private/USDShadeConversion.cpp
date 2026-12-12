@@ -35,13 +35,13 @@
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInstanceDynamic.h"
-#include "Materials/MaterialExpressionUtils.h"
 #include "MaterialShared.h"
 #include "Math/TransformCalculus2D.h"
 #include "Misc/FileHelper.h"
 #include "Modules/ModuleManager.h"
 #include "RenderUtils.h"
 #include "TextureResource.h"
+#include "Textures/TextureSamplerType.h"
 
 #if WITH_EDITOR
 #include "Factories/TextureFactory.h"
@@ -1108,7 +1108,7 @@ namespace UE::UsdShadeConversion::Private
 				UMaterialEditingLibrary::CreateMaterialExpression(&Material, UMaterialExpressionTextureSample::StaticClass())
 			);
 			Expression->Texture = TextureValue.Texture;
-			Expression->SamplerType = MaterialExpressionUtils::GetSamplerTypeForTexture(TextureValue.Texture);
+			Expression->SamplerType = UE::Textures::GetSamplerTypeForTexture(TextureValue.Texture);
 
 			return Expression;
 		}

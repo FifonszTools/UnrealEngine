@@ -732,6 +732,10 @@ bool UMaterialExpression::GetInnerParameter(const FGuid& Guid, FName* OutName, F
 	return true;
 }
 
+void UMaterialExpression::AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis)
+{
+}
+
 bool UMaterialExpression::MatchesSearchQuery( const TCHAR* SearchQuery )
 {
 	if (FCString::Stristr(SearchQuery, TEXT("NAME=")) != nullptr)

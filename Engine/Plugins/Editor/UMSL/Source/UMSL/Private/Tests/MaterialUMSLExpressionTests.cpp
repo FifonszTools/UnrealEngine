@@ -15,10 +15,10 @@
 #include "Materials/MaterialExpressionConstant3Vector.h"
 #include "Materials/MaterialExpressionUMSL.h"
 #include "Materials/MaterialExpressionTextureSampleParameter.h"
-#include "Materials/MaterialExpressionUtils.h"
 #include "Materials/MaterialExpressionVectorParameter.h"
 #include "Materials/Translation/MaterialTranslationTesting.h"
 #include "Materials/UMSLCompiler.h"
+#include "Textures/TextureSamplerType.h"
 #include "UObject/Package.h"
 #include "UObject/StrongObjectPtr.h"
 
@@ -177,7 +177,7 @@ bool FMaterialUMSLParametersTest::RunTest(const FString& Parameters)
 	// A parameter is completed the same whatever it replaces: a sampler type that doesn't suit the texture is replaced by
 	// the one of the texture.
 	{
-		const EMaterialSamplerType SuitedSamplerType = MaterialExpressionUtils::GetSamplerTypeForTexture(GEngine->DefaultTexture);
+		const EMaterialSamplerType SuitedSamplerType = UE::Textures::GetSamplerTypeForTexture(GEngine->DefaultTexture);
 		const EMaterialSamplerType OtherSamplerType = SuitedSamplerType == SAMPLERTYPE_Normal ? SAMPLERTYPE_Color : SAMPLERTYPE_Normal;
 		FParameter Texture = MakeParameter(TEXT("Texture"), EParameterType::Texture2D);
 		Texture.ObjectValue = GEngine->DefaultTexture;

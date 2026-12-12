@@ -12,8 +12,8 @@
 #include "Materials/MaterialBuildData.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
 #include "Materials/MaterialExpressionUMSL.h"
-#include "Materials/MaterialExpressionUtils.h"
 #include "Materials/Translation/MaterialTranslationTesting.h"
+#include "Textures/TextureSamplerType.h"
 #include "UObject/StrongObjectPtr.h"
 
 // Tests of the edits of UMSL expressions (see UMaterialUMSLEditingLibrary), on an expression of a material no
@@ -149,7 +149,7 @@ bool FMaterialUMSLEditingLibraryTest::RunTest(const FString& Parameters)
 
 	// A texture parameter takes a sampler type that suits its texture.
 	{
-		const EMaterialSamplerType SuitedSamplerType = MaterialExpressionUtils::GetSamplerTypeForTexture(GEngine->DefaultTexture);
+		const EMaterialSamplerType SuitedSamplerType = UE::Textures::GetSamplerTypeForTexture(GEngine->DefaultTexture);
 		FParameter Paint = MakeParameter(TEXT("Paint"), EParameterType::Texture2D);
 		Paint.ObjectValue = GEngine->DefaultTexture;
 		Paint.SamplerType = SuitedSamplerType == SAMPLERTYPE_Normal ? SAMPLERTYPE_Color : SAMPLERTYPE_Normal;

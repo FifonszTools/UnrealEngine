@@ -32,6 +32,7 @@
 #include "ColorManagement/ColorSpace.h"
 #include "Field/FieldSystemTypes.h"
 #include "Materials/Translation/TransformTranslation.h"
+#include "Engine/Engine.h"
 #include "Engine/Font.h"
 #include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialShaderMapKey.h"
@@ -2732,7 +2733,7 @@ MIR::FValueRef FMaterialEmitter::FontTextureUniform(FName Name, UFont* Font, int
 		return Errorf(TEXT("Invalid font page %d. Max allowed is %d"), Page, Font->Textures.Num());
 	}
 
-	auto [bSuccess, Texture, SamplerType, ErrorOutput] = MaterialExpressionUtils::GetFontPageTexture(Font, Page, GetShaderPlatform(), GetTargetPlatform());
+	auto [bSuccess, Texture, SamplerType, ErrorOutput] = MaterialExpressionUtils::GetFontPageTexture(Font, Page, GEngine ? GEngine->DefaultTexture.Get() : nullptr, GetShaderPlatform(), GetTargetPlatform());
 	if (!bSuccess)
 	{
 		return Errorf(TEXT("%s"), *ErrorOutput);

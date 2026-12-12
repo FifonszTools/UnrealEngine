@@ -23,7 +23,6 @@
 #include "Materials/MaterialExpressionTextureProperty.h"
 #include "Materials/MaterialExpressionTextureSample.h"
 #include "Materials/MaterialExpressionTextureSampleParameter2D.h"
-#include "Materials/MaterialExpressionUtils.h"
 #include "Materials/MaterialExpressionVectorParameter.h"
 #include "Materials/MaterialFunction.h"
 #include "Materials/MaterialFunctionInstance.h"
@@ -31,6 +30,7 @@
 #include "Materials/MaterialEditorOnlyData.h"
 #include "MIR/MIRValues.h"
 #include "RenderUtils.h"
+#include "Textures/TextureSamplerType.h"
 #include "UObject/Package.h"
 #include "UObject/StrongObjectPtr.h"
 #include "UObject/UObjectGlobals.h"
@@ -116,7 +116,7 @@ bool FMaterialTranslationGivenTextureSamplerTypeTest::RunTest(const FString& Par
 
 	UTexture2D* Texture = LoadObject<UTexture2D>(nullptr, TEXT("/Engine/EngineMaterials/DefaultNormal.DefaultNormal"));
 	UTEST_NOT_NULL(TEXT("The engine normal map loads"), Texture);
-	const EMaterialSamplerType SamplerType = MaterialExpressionUtils::GetSamplerTypeForTexture(Texture);
+	const EMaterialSamplerType SamplerType = UE::Textures::GetSamplerTypeForTexture(Texture);
 	UTEST_TRUE(TEXT("The texture is not read as a color"), SamplerType != SAMPLERTYPE_Color);
 
 	for (const EMaterialTranslatorProfile Profile : { EMaterialTranslatorProfile::Compatibility, EMaterialTranslatorProfile::Standard })

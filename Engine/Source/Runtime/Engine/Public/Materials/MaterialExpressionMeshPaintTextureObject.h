@@ -17,6 +17,7 @@ class UMaterialExpressionMeshPaintTextureObject : public UMaterialExpressionExte
 	//~ Begin UMaterialExpression Interface
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
+	virtual void AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis) override;
 	virtual void GetExpressionToolTip(TArray<FString>& OutToolTip) override;
 	virtual EMaterialValueType GetOutputValueType(int32 OutputIndex) override;
 	//~ End UMaterialExpression Interface

@@ -10,8 +10,12 @@
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
 #include "Misc/Guid.h"
+#if WITH_EDITOR
 #include "Materials/MaterialExpression.h"
+#endif // WITH_EDITOR
 #include "MaterialExpressionCollectionParameter.generated.h"
+
+#define UE_API ENGINE_API
 
 struct FPropertyChangedEvent;
 
@@ -57,13 +61,14 @@ class UMaterialExpressionCollectionParameter : public UMaterialExpression
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
+	virtual void AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis) override;
 
 	virtual bool HasAParameterName() const override { return true; }
 	virtual FName GetParameterName() const override { return ParameterName; }
 	virtual void SetParameterName(const FName& Name) override { ParameterName = Name; }
 
-	ENGINE_API virtual bool GetParameterValue(FMaterialParameterMetadata& OutMeta) const override;
-	ENGINE_API virtual bool SetParameterValue(const FName& Name, const FMaterialParameterMetadata& Meta, EMaterialExpressionSetParameterValueFlags Flags = EMaterialExpressionSetParameterValueFlags::None) override;
+	UE_API virtual bool GetParameterValue(FMaterialParameterMetadata& OutMeta) const override;
+	UE_API virtual bool SetParameterValue(const FName& Name, const FMaterialParameterMetadata& Meta, EMaterialExpressionSetParameterValueFlags Flags = EMaterialExpressionSetParameterValueFlags::None) override;
 
 	virtual void ValidateParameterName(const bool bAllowDuplicateName) override {};
 
@@ -74,5 +79,4 @@ class UMaterialExpressionCollectionParameter : public UMaterialExpression
 };
 #endif // WITH_EDITOR
 
-
-
+#undef UE_API

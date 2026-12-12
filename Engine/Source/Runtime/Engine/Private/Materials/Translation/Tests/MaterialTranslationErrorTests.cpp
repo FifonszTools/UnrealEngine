@@ -13,13 +13,13 @@
 #include "Materials/MaterialExpressionConstant.h"
 #include "Materials/MaterialExpressionTextureObject.h"
 #include "Materials/MaterialExpressionTextureSample.h"
-#include "Materials/MaterialExpressionUtils.h"
 #include "MIR/MIREmitter.h"
 #include "MIR/MIRValues.h"
 #include "Materials/MaterialEditorOnlyData.h"
 #include "Materials/MaterialBuildData.h"
 #include "Materials/Translation/MaterialEmitter.h"
 #include "Misc/ScopeExit.h"
+#include "Textures/TextureSamplerType.h"
 
 // How the errors of a translation are attributed to the expressions and inputs they come from. The material editor
 // prefixes them with "(Node <Class>)" and shows them on that expression.
@@ -119,7 +119,7 @@ bool FMaterialTranslationOwnSamplerTypeErrorTest::RunTest(const FString& Paramet
 	using namespace UE::MaterialTranslationErrorTests;
 
 	UTexture2D* Texture = GEngine->DefaultTexture;
-	const EMaterialSamplerType RightSamplerType = MaterialExpressionUtils::GetSamplerTypeForTexture(Texture);
+	const EMaterialSamplerType RightSamplerType = UE::Textures::GetSamplerTypeForTexture(Texture);
 	const EMaterialSamplerType WrongSamplerType = RightSamplerType == SAMPLERTYPE_LinearColor ? SAMPLERTYPE_Color : SAMPLERTYPE_LinearColor;
 
 	struct FCase
