@@ -225,7 +225,7 @@ TArray<int32> FObjData::GetUVIndicesUsedByGroup(const FGroupData& GroupData) con
 		{
 			for (const FVertexData& VertexData : FaceData.Vertices)
 			{
-				if (ensure(UVs.IsValidIndex(VertexData.UVIndex)))
+				if (UVs.IsValidIndex(VertexData.UVIndex))
 				{
 					UVIndexSet.Add(VertexData.UVIndex);
 				}
