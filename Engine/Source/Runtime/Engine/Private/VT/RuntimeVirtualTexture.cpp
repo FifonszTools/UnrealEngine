@@ -521,11 +521,6 @@ void URuntimeVirtualTexture::Initialize(IVirtualTexture* InProducer, FVTProducer
 	InitResource(InProducer, InProducerDesc);
 }
 
-void URuntimeVirtualTexture::Initialize(IVirtualTexture* InProducer, FVTProducerDescription const& InProducerDesc, FTransform const& InVolumeToWorld, FBox const& InWorldBounds)
-{
-	Initialize(InProducer, InProducerDesc, InVolumeToWorld, InWorldBounds, {});
-}
-
 void URuntimeVirtualTexture::Release()
 {
 	OnReInitDelegate = {};

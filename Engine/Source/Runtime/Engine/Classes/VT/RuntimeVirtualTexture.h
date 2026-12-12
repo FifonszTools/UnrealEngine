@@ -10,6 +10,8 @@
 #include "VirtualTextureEnum.h"
 #include "RuntimeVirtualTexture.generated.h"
 
+#define UE_API ENGINE_API
+
 enum EShaderPlatform : uint16;
 namespace UE { namespace Shader	{ enum class EValueType : uint8; } }
 namespace UE::RenderCore { struct FOnRenderingAvailableRegistration; }
@@ -19,7 +21,7 @@ UCLASS(ClassGroup = Rendering, BlueprintType, MinimalAPI)
 class URuntimeVirtualTexture : public UObject
 {
 	GENERATED_UCLASS_BODY()
-	ENGINE_API ~URuntimeVirtualTexture();
+	~URuntimeVirtualTexture();
 
 	friend class FRuntimeVirtualTextureDetailsCustomization;
 
@@ -104,7 +106,7 @@ public:
 	UFUNCTION(BlueprintGetter)
 	int32 GetTileCount() const { return GetClampedTileCount(TileCount, bAdaptive); }
 	static int32 GetClampedTileCount(int32 InTileCount, bool InAdaptive) { return 1 << FMath::Clamp(InTileCount, 0, GetMaxTileCountLog2(InAdaptive)); }
-	static ENGINE_API int32 GetMaxTileCountLog2(bool InAdaptive);
+	static UE_API int32 GetMaxTileCountLog2(bool InAdaptive);
 	/** Public getter for virtual texture tile size */
 	UFUNCTION(BlueprintGetter)
 	int32 GetTileSize() const { return GetClampedTileSize(TileSize); }
@@ -118,7 +120,7 @@ public:
 	int32 GetSize() const { return GetTileCount() * GetTileSize(); }
 	/** Public getter for virtual texture page table size. This is only different from GetTileCount() when using an adaptive page table.  */
 	UFUNCTION(BlueprintPure, Category = Size)
-	ENGINE_API int32 GetPageTableSize() const;
+	UE_API int32 GetPageTableSize() const;
 
 	/** Get if this virtual texture uses compressed texture formats. */
 	bool GetCompressTextures() const { return bCompressTextures; }
@@ -149,18 +151,18 @@ public:
 	};
 
 	/** Get virtual texture description based on the properties of this object and the passed in volume transform. */
-	ENGINE_API void GetProducerDescription(FVTProducerDescription& OutDesc, FInitSettings const& InitSettings, FTransform const& VolumeToWorld) const;
+	UE_API void GetProducerDescription(FVTProducerDescription& OutDesc, FInitSettings const& InitSettings, FTransform const& VolumeToWorld) const;
 
 	/** Returns number of texture layers in the virtual texture */
-	ENGINE_API int32 GetLayerCount() const;
+	UE_API int32 GetLayerCount() const;
 	/** Returns number of texture layers in the virtual texture of a given material type */
-	static ENGINE_API int32 GetLayerCount(ERuntimeVirtualTextureMaterialType InMaterialType);
+	static UE_API int32 GetLayerCount(ERuntimeVirtualTextureMaterialType InMaterialType);
 	/** Returns the texture format for the virtual texture layer */
-	ENGINE_API EPixelFormat GetLayerFormat(int32 LayerIndex) const;
+	UE_API EPixelFormat GetLayerFormat(int32 LayerIndex) const;
 	/** Return true if the virtual texture layer should be sampled as sRGB */
-	ENGINE_API bool IsLayerSRGB(int32 LayerIndex) const;
+	UE_API bool IsLayerSRGB(int32 LayerIndex) const;
 	/** Return true if the virtual texture layer should be sampled as YCoCg */
-	ENGINE_API bool IsLayerYCoCg(int32 LayerIndex) const;
+	UE_API bool IsLayerYCoCg(int32 LayerIndex) const;
 
 	/**
 	 * Declare a delegate funtion signiture for a function that is registered in Initialize() to be called if we call Initialize() without calling Release().
@@ -170,25 +172,23 @@ public:
 	DECLARE_DELEGATE(FOnReInitDelegate);
 
 	/** (Re)Initialize this object. Call this whenever we modify the producer or transform. */
-	ENGINE_API void Initialize(IVirtualTexture* InProducer, FVTProducerDescription const& InProducerDesc, FTransform const& InVolumeToWorld, FBox const& InWorldBounds, FOnReInitDelegate InDelegate);
-	UE_DEPRECATED(5.6, "Use the version that takes a FOnReInitDelegate instead.")
-	ENGINE_API void Initialize(IVirtualTexture* InProducer, FVTProducerDescription const& InProducerDesc, FTransform const& InVolumeToWorld, FBox const& InWorldBounds);
+	UE_API void Initialize(IVirtualTexture* InProducer, FVTProducerDescription const& InProducerDesc, FTransform const& InVolumeToWorld, FBox const& InWorldBounds, FOnReInitDelegate InDelegate);
 
 	/** Release the resources for this object This will need to be called if our producer becomes stale and we aren't doing a full reinit with a new producer. */
-	ENGINE_API void Release();
+	UE_API void Release();
 
 	/** Getter for the associated virtual texture producer. Call on render thread only. */
-	ENGINE_API FVirtualTextureProducerHandle GetProducerHandle() const;
+	UE_API FVirtualTextureProducerHandle GetProducerHandle() const;
 	/** Getter for the associated virtual texture allocation. Call on render thread only. */
-	ENGINE_API IAllocatedVirtualTexture* GetAllocatedVirtualTexture() const;
+	UE_API IAllocatedVirtualTexture* GetAllocatedVirtualTexture() const;
 
 	/** Getter for the shader uniform parameters. */
-	ENGINE_API FVector4 GetUniformParameter(int32 Index) const;
+	UE_API FVector4 GetUniformParameter(int32 Index) const;
 	/** Getter for the shader uniform parameter type. */
-	static ENGINE_API UE::Shader::EValueType GetUniformParameterType(int32 Index);
+	static UE_API UE::Shader::EValueType GetUniformParameterType(int32 Index);
 
-	ENGINE_API EVTProducerPriority GetPriority() const;
-	ENGINE_API EVTProducerPriority GetDefaultPriority() const;
+	UE_API EVTProducerPriority GetPriority() const;
+	EVTProducerPriority GetDefaultPriority() const;
 	bool GetUseCustomPriority() const
 	{
 		return bUseCustomPriority;
@@ -199,16 +199,16 @@ public:
 
 protected:
 	/** Initialize the render resources. This kicks off render thread work. */
-	ENGINE_API void InitResource(IVirtualTexture* InProducer, FVTProducerDescription const& InProducerDesc);
+	void InitResource(IVirtualTexture* InProducer, FVTProducerDescription const& InProducerDesc);
 	/** Initialize the render resources with a null producer. This kicks off render thread work. */
-	ENGINE_API void InitNullResource();
+	void InitNullResource();
 
 	//~ Begin UObject Interface.
-	ENGINE_API virtual void GetAssetRegistryTags(FAssetRegistryTagsContext Context) const override;
-	ENGINE_API virtual void PostLoad() override;
+	virtual void GetAssetRegistryTags(FAssetRegistryTagsContext Context) const override;
+	virtual void PostLoad() override;
 #if WITH_EDITOR
-	ENGINE_API virtual void GetAssetRegistryTagMetadata(TMap<FName, FAssetRegistryTagMetadata>& OutMetadata) const override;
-	ENGINE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+	virtual void GetAssetRegistryTagMetadata(TMap<FName, FAssetRegistryTagMetadata>& OutMetadata) const override;
+	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 #endif
 	//~ End UObject Interface.
 
@@ -234,6 +234,8 @@ private:
 namespace RuntimeVirtualTexture
 {
 	/** Get if the material type is supported. Individual material types can be disabled in project settings to reduce shader permutations. */
-	ENGINE_API bool IsMaterialTypeSupported(ERuntimeVirtualTextureMaterialType MaterialType);
-	ENGINE_API bool IsMaterialTypeSupported(ERuntimeVirtualTextureMaterialType MaterialType, EShaderPlatform InPlatform);
+	UE_API bool IsMaterialTypeSupported(ERuntimeVirtualTextureMaterialType MaterialType);
+	UE_API bool IsMaterialTypeSupported(ERuntimeVirtualTextureMaterialType MaterialType, EShaderPlatform InPlatform);
 }
+
+#undef UE_API
