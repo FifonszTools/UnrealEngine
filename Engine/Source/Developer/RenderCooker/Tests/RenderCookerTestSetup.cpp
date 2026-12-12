@@ -12,6 +12,7 @@
 #include "Misc/FileHelper.h"
 #include "Misc/Optional.h"
 #include "Misc/Paths.h"
+#include "RenderCooker/ShaderCookStepIds.h"
 #include "ShaderCore.h"
 #include "TestRunner.h"
 
@@ -40,8 +41,8 @@ static void MapTestShaders(MainLoop::FContext&)
 static MainLoop::FAutoStep GMapTestShaders({
 	.Id = "RenderCookerTests.MapTestShaders",
 	.Function = MapTestShaders,
-	.After = { MainLoop::Steps::ShaderSourceDirectories },
-	.Before = { MainLoop::Steps::ShaderHashCache },
+	.After = { Steps::ShaderSourceDirectories },
+	.Before = { Steps::ShaderHashCache },
 }, nullptr);
 
 } // namespace UE::Cook::Tests

@@ -6,7 +6,6 @@
 =============================================================================*/
 
 #include "Curves/CurveLinearColor.h"
-#include "Math/Float16Color.h"
 #include "UObject/ReleaseObjectVersion.h"
 #include "Logging/MessageLog.h"
 
@@ -210,38 +209,6 @@ bool UCurveLinearColor::IsValidCurve( FRichCurveEditInfo CurveInfo )
 		CurveInfo.CurveToEdit == &FloatCurves[2] ||
 		CurveInfo.CurveToEdit == &FloatCurves[3];
 }
-
-#if WITH_EDITOR
-
-void UCurveLinearColor::PostEditChangeProperty(struct FPropertyChangedEvent& PropertyChangedEvent)
-{
-	Super::PostEditChangeProperty(PropertyChangedEvent);
-}
-
-void UCurveLinearColor::PushToSourceData(TArrayView<FFloat16Color> &SrcData, int32 Start, int32 Width)
-{
-	check( Width > 1 );
-	for (int32 x = 0; x < Width; x++)
-	{
-		SrcData[Start + x] = GetLinearColorValue(x * (1.f / (Width-1)) );
-	}
-}
-
-void UCurveLinearColor::PushUnadjustedToSourceData(TArrayView<FFloat16Color>& SrcData, int32 Start, int32 Width)
-{
-	check( Width > 1 );
-	for (int32 x = 0; x < Width; x++)
-	{
-		SrcData[Start + x] = GetUnadjustedLinearColorValue(x * (1.f / (Width-1)) );
-	}
-}
-
-void UCurveLinearColor::OnCurveChanged(const TArray<FRichCurveEditInfo>& ChangedCurveEditInfos)
-{
-	// Broadcasts OnUpdateCurve to whatever draws from this curve, such as color atlases
-	Super::OnCurveChanged(ChangedCurveEditInfos);
-}
-#endif
 
 void UCurveLinearColor::PostLoad()
 {
