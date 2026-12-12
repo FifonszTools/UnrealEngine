@@ -562,7 +562,27 @@ public:
 		: Allocator(InAllocator)
 		, PageSize(InPageSize)
 	{
+	}
 
+	// A copy would share the pages of its source and destroy the items a second time.
+	TPagedArray(const TPagedArray&) = delete;
+	TPagedArray& operator=(const TPagedArray&) = delete;
+
+	// Takes over the pages of the other array and leaves it empty.
+	TPagedArray(TPagedArray&& Other)
+		: Allocator(Other.Allocator)
+		, PagesArray(MoveTemp(Other.PagesArray))
+		, PageSize(Other.PageSize)
+		, TotalItemCount(Other.TotalItemCount)
+	{
+		if (PagesArray.Num() > 0)
+		{
+			FirstPage = PagesArray.GetData();
+			LastPage = &PagesArray.Last();
+		}
+		Other.FirstPage = nullptr;
+		Other.LastPage = nullptr;
+		Other.TotalItemCount = 0;
 	}
 
 	~TPagedArray()
@@ -774,8 +794,7 @@ template<typename ItemType, typename PageType>
 FInt32Interval GetElementRangeOverlappingGivenRange(const TPagedArray<ItemType, PageType>& PagedArray,
 	double StartTime, double EndTime,
 	TFunctionRef<double(const ItemType&)> ItemStartProjection,
-	TFunctionRef<double(const ItemType&)> ItemEndProjection
-	)
+	TFunctionRef<double(const ItemType&)> ItemEndProjection)
 {
 	FInt32Interval Result = { -1, -1 };
 	check(EndTime >= StartTime);
@@ -816,7 +835,7 @@ FInt32Interval GetElementRangeOverlappingGivenRange(const TPagedArray<ItemType, 
 		check(Index >= 0);
 		// Index may point past the end of the page, but the first item in the next page could be valid
 		// as long as we're not in the last page
-		if (Index >= Page.Count && StartPageIndex + 1 == NumPages )
+		if (Index >= Page.Count && StartPageIndex + 1 == NumPages)
 		{
 			return Result;
 		}

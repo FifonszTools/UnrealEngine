@@ -83,7 +83,7 @@ const FFrame* FFrameProvider::GetFrame(ETraceFrameType FrameType, uint64 Index) 
 {
 	Session.ReadAccessCheck();
 
-	TPagedArray<FFrame> FramesOfType = Frames[FrameType];
+	const TPagedArray<FFrame>& FramesOfType = Frames[FrameType];
 	if (Index < FramesOfType.Num())
 	{
 		return &FramesOfType[Index];

@@ -29,6 +29,8 @@ public:
 	{
 	}
 
+	TIntervalTimeline(TIntervalTimeline&&) = default;
+
 	virtual ~TIntervalTimeline() = default;
 	virtual uint64 GetModCount() const override { return ModCount; }
 	virtual uint64 GetEventCount() const override { return Events.Num(); }

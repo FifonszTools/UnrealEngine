@@ -80,9 +80,6 @@ private:
 		FTagSampleData(ILinearAllocator& Allocator)
 			: Values(Allocator, 65536)
 		{}
-		FTagSampleData(const FTagSampleData& Other)
-			: Values(Other.Values)
-		{}
 	};
 
 	struct FTrackerData

@@ -168,7 +168,7 @@ public:
 
 	/** */
 	using FWidgetUpdateStepsTimeline = TraceServices::TIntervalTimeline<Message::FWidgetUpdateStep>;
-	const FWidgetUpdateStepsTimeline GetWidgetUpdateStepsTimeline() const
+	const FWidgetUpdateStepsTimeline& GetWidgetUpdateStepsTimeline() const
 	{
 		Session.ReadAccessCheck();
 		return WidgetPaintTimelines;

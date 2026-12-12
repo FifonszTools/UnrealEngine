@@ -88,6 +88,8 @@ public:
 		}
 	}
 
+	TMonotonicTimeline(TMonotonicTimeline&&) = default;
+
 	virtual ~TMonotonicTimeline() = default;
 
 	virtual void AppendBeginEvent(double StartTime, const EventType& Event) override
