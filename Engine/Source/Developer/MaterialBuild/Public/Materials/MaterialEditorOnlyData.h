@@ -19,128 +19,9 @@
 
 #include "MaterialEditorOnlyData.generated.h"
 
-#define UE_API ENGINE_API
+#define UE_API MATERIALBUILD_API
 
 class UAssetUserData;
-// The generated code of the input structs below names UMaterialExpression in every target, also where its header isn't included.
-class UMaterialExpression;
-
-// Material input structs.
-//@warning: manually mirrored in MaterialExpressionIO.h
-#if !CPP      //noexport struct
-USTRUCT(noexport)
-struct FMaterialInput
-{
-	/** Material expression that this input is connected to, or NULL if not connected. */
-	UPROPERTY()
-	TObjectPtr<class UMaterialExpression> Expression;
-
-	/** Index into Expression's outputs array that this input is connected to. */
-	UPROPERTY()
-	int32 OutputIndex;
-
-	/** 
-	 * Optional name of the input.  
-	 * Note that this is the only member which is not derived from the output currently connected. 
-	 */
-	UPROPERTY()
-	FName InputName;
-
-	UPROPERTY()
-	int32 Mask;
-
-	UPROPERTY()
-	int32 MaskR;
-
-	UPROPERTY()
-	int32 MaskG;
-
-	UPROPERTY()
-	int32 MaskB;
-
-	UPROPERTY()
-	int32 MaskA;
-};
-#endif
-
-#if !CPP      //noexport struct
-USTRUCT(noexport)
-struct FColorMaterialInput : public FMaterialInput
-{
-	UPROPERTY()
-	uint32 UseConstant : 1;
-
-	UPROPERTY()
-	FLinearColor Constant;
-
-	FColorMaterialInput() :
-		UseConstant(0) {}
-};
-#endif
-
-#if !CPP      //noexport struct
-USTRUCT(noexport)
-struct FScalarMaterialInput : public FMaterialInput
-{
-	UPROPERTY()
-	uint32 UseConstant : 1;
-
-	UPROPERTY()
-	float Constant;
-
-	FScalarMaterialInput() :
-		UseConstant(0) {}
-};
-#endif
-
-#if !CPP      //noexport struct
-USTRUCT(noexport)
-struct FShadingModelMaterialInput : public FMaterialInput
-{
-	// No support for constant
-};
-#endif
-
-#if !CPP      //noexport struct
-USTRUCT(noexport)
-struct FSubstrateMaterialInput : public FMaterialInput
-{
-	// No support for constant
-};
-#endif
-
-#if !CPP      //noexport struct
-USTRUCT(noexport)
-struct FVectorMaterialInput : public FMaterialInput
-{
-	UPROPERTY()
-	uint32 UseConstant : 1;
-
-	UPROPERTY()
-	FVector3f Constant;
-
-	FVectorMaterialInput:
-		UseConstant(0) {}
-};
-#endif
-
-#if !CPP      //noexport struct
-USTRUCT(noexport)
-struct FVector2MaterialInput : public FMaterialInput
-{
-	UPROPERTY()
-	uint32 UseConstant : 1;
-
-	UPROPERTY()
-	float ConstantX=0.0f;
-
-	UPROPERTY()
-	float ConstantY=0.0f;
-
-	FVector2MaterialInput:
-		UseConstant(0) {}
-};
-#endif
 
 #if WITH_EDITOR
 struct FMaterialInputDescription
@@ -151,9 +32,8 @@ struct FMaterialInputDescription
 	bool bUseConstant = false;
 	bool bHidden = false;
 };
-#endif // WITH_EDITOR
 
-USTRUCT()
+USTRUCT(ScriptPackage=Engine)
 struct FParameterGroupData
 {
 	GENERATED_USTRUCT_BODY()
@@ -199,8 +79,7 @@ struct FParameterGroupData
 };
 
 // The material graph. Optional, so cooked games never load it, and it exists only in editor targets.
-#if WITH_EDITOR
-UCLASS(MinimalAPI, Optional)
+UCLASS(MinimalAPI, Optional, ScriptPackage=Engine)
 class UMaterialEditorOnlyData : public UMaterialInterfaceEditorOnlyData
 {
 	GENERATED_BODY()

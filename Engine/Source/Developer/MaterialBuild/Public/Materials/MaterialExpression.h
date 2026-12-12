@@ -15,7 +15,7 @@
 
 #include "MaterialExpression.generated.h"
 
-#define UE_API ENGINE_API
+#define UE_API MATERIALBUILD_API
 
 class IMaterialCachedExpressionAnalysis;
 class UMaterial;
@@ -44,9 +44,10 @@ namespace MIR
 
 struct FSubstrateTranslatorDataInterface;
 
-//@warning: FExpressionInput is mirrored in MaterialShared.h and manually "subclassed" in Material.h (FMaterialInput)
+// Reflection mirrors of the structs in MaterialExpressionIO.h: UHT reads these, the compiler reads those. ScriptPackage=Engine
+// puts them in /Script/Engine, where saved data expects them.
 #if !CPP      //noexport struct
-USTRUCT(noexport)
+USTRUCT(noexport, ScriptPackage=Engine)
 struct FExpressionInput
 {
 	/** UMaterial expression that this input is connected to, or NULL if not connected. */
@@ -81,7 +82,7 @@ struct FExpressionInput
 	int32 MaskA;
 };
 
-USTRUCT(noexport)
+USTRUCT(noexport, ScriptPackage=Engine)
 struct FMaterialAttributesInput : public FExpressionInput
 {
 	UPROPERTY(transient)
@@ -92,7 +93,7 @@ struct FMaterialAttributesInput : public FExpressionInput
 
 #if !CPP      //noexport struct
 /** Struct that represents an expression's output. */
-USTRUCT(noexport)
+USTRUCT(noexport, ScriptPackage=Engine)
 struct FExpressionOutput
 {
 	UPROPERTY()
@@ -115,6 +116,122 @@ struct FExpressionOutput
 };
 #endif
 
+// Material input structs; the C++ types are in MaterialExpressionIO.h
+#if !CPP      //noexport struct
+USTRUCT(noexport, ScriptPackage=Engine)
+struct FMaterialInput
+{
+	/** Material expression that this input is connected to, or NULL if not connected. */
+	UPROPERTY()
+	TObjectPtr<class UMaterialExpression> Expression;
+
+	/** Index into Expression's outputs array that this input is connected to. */
+	UPROPERTY()
+	int32 OutputIndex;
+
+	/** 
+	 * Optional name of the input.  
+	 * Note that this is the only member which is not derived from the output currently connected. 
+	 */
+	UPROPERTY()
+	FName InputName;
+
+	UPROPERTY()
+	int32 Mask;
+
+	UPROPERTY()
+	int32 MaskR;
+
+	UPROPERTY()
+	int32 MaskG;
+
+	UPROPERTY()
+	int32 MaskB;
+
+	UPROPERTY()
+	int32 MaskA;
+};
+#endif
+
+#if !CPP      //noexport struct
+USTRUCT(noexport, ScriptPackage=Engine)
+struct FColorMaterialInput : public FMaterialInput
+{
+	UPROPERTY()
+	uint32 UseConstant : 1;
+
+	UPROPERTY()
+	FLinearColor Constant;
+
+	FColorMaterialInput() :
+		UseConstant(0) {}
+};
+#endif
+
+#if !CPP      //noexport struct
+USTRUCT(noexport, ScriptPackage=Engine)
+struct FScalarMaterialInput : public FMaterialInput
+{
+	UPROPERTY()
+	uint32 UseConstant : 1;
+
+	UPROPERTY()
+	float Constant;
+
+	FScalarMaterialInput() :
+		UseConstant(0) {}
+};
+#endif
+
+#if !CPP      //noexport struct
+USTRUCT(noexport, ScriptPackage=Engine)
+struct FShadingModelMaterialInput : public FMaterialInput
+{
+	// No support for constant
+};
+#endif
+
+#if !CPP      //noexport struct
+USTRUCT(noexport, ScriptPackage=Engine)
+struct FSubstrateMaterialInput : public FMaterialInput
+{
+	// No support for constant
+};
+#endif
+
+#if !CPP      //noexport struct
+USTRUCT(noexport, ScriptPackage=Engine)
+struct FVectorMaterialInput : public FMaterialInput
+{
+	UPROPERTY()
+	uint32 UseConstant : 1;
+
+	UPROPERTY()
+	FVector3f Constant;
+
+	FVectorMaterialInput() :
+		UseConstant(0) {}
+};
+#endif
+
+#if !CPP      //noexport struct
+USTRUCT(noexport, ScriptPackage=Engine)
+struct FVector2MaterialInput : public FMaterialInput
+{
+	UPROPERTY()
+	uint32 UseConstant : 1;
+
+	UPROPERTY()
+	float ConstantX=0.0f;
+
+	UPROPERTY()
+	float ConstantY=0.0f;
+
+	FVector2MaterialInput() :
+		UseConstant(0) {}
+};
+#endif
+
 enum class EMaterialExpressionSetParameterValueFlags : uint32
 {
 	None = 0u,
@@ -124,7 +241,7 @@ enum class EMaterialExpressionSetParameterValueFlags : uint32
 };
 ENUM_CLASS_FLAGS(EMaterialExpressionSetParameterValueFlags);
 
-UENUM(BlueprintType)
+UENUM(BlueprintType, ScriptPackage=Engine)
 enum class EMaterialExpressionPrecision : uint8
 {
 	Default UMETA(DisplayName = "Default"),
@@ -132,7 +249,7 @@ enum class EMaterialExpressionPrecision : uint8
 	Half UMETA(DisplayName = "Half precision")
 };
 
-UCLASS(abstract, Optional, BlueprintType, Config=MaterialExpressions, hidecategories=Object, MinimalAPI, Partial)
+UCLASS(abstract, Optional, BlueprintType, Config=MaterialExpressions, hidecategories=Object, MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpression : public UObject
 {
 	GENERATED_UCLASS_BODY()
@@ -458,7 +575,7 @@ class UMaterialExpression : public UObject
 	/**
 	 * Returns specific EMaterialValueType when the result is MaterialAttributes or Substrate Material, MCT_Unknown otherwise
 	 */
-	EMaterialValueType GetCompositeOutput(int32 OutputIndex);
+	UE_API EMaterialValueType GetCompositeOutput(int32 OutputIndex);
 
 	/**
 	 * Recursively parse nodes outputing Substrate material in order to gather all the possible shading models used in a material graph output a Substrate material.
@@ -637,7 +754,7 @@ protected:
 };
 
 /** Specifies what reference point should be used */
-UENUM()
+UENUM(ScriptPackage=Engine)
 enum class EPositionOrigin : uint8
 {
 	/** Absolute world position, i.e. relative to (0,0,0) */
@@ -770,11 +887,5 @@ extern UE_API void GetMaterialValueTypeDescriptions(const EMaterialValueType Mat
 UE_DEPRECATED(5.8, "Use the CanConnectMaterialValueTypes(EMaterialValueType, EMaterialValueType) overload instead")
 extern UE_API bool CanConnectMaterialValueTypes(const uint32 InputType, const uint32 OutputType);
 extern UE_API bool CanConnectMaterialValueTypes(const EMaterialValueType InputType, const EMaterialValueType OutputType);
-
-#if WITH_EDITOR
-/** Returns whether the given expression class is allowed. */
-UE_DEPRECATED(5.8, "Should call UMaterialExpression::IsAllowedIn on the Class' DefaultObject")
-extern UE_API bool IsAllowedExpressionType(const UClass* Class, const bool bMaterialFunction);
-#endif // WITH_EDITOR
 
 #undef UE_API

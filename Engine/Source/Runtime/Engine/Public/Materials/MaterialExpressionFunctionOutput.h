@@ -7,8 +7,10 @@
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
 #include "Misc/Guid.h"
+#if WITH_EDITOR
 #include "MaterialExpressionIO.h"
 #include "Materials/MaterialExpression.h"
+#endif
 #include "MaterialExpressionFunctionOutput.generated.h"
 
 #define UE_API ENGINE_API
@@ -16,6 +18,7 @@
 class UMaterialAggregate;
 struct FPropertyChangedEvent;
 
+#if WITH_EDITOR
 UCLASS(hidecategories=object, MinimalAPI)
 class UMaterialExpressionFunctionOutput : public UMaterialExpression
 {
@@ -53,15 +56,12 @@ class UMaterialExpressionFunctionOutput : public UMaterialExpression
 	//~ Begin UObject Interface.
 	virtual void PostLoad() override;
 	virtual void PostDuplicate(bool bDuplicateForPIE) override;
-#if WITH_EDITOR
 	virtual void PostEditImport() override;
 	virtual void PreEditChange(FProperty* PropertyAboutToChange) override;
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
-#endif // WITH_EDITOR
 	//~ End UObject Interface.
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual FBuildParams GetBuildParams() const override { return UMaterialExpression::GetBuildParams().EnableOnDemandInputRequest(); }
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
@@ -79,23 +79,19 @@ class UMaterialExpressionFunctionOutput : public UMaterialExpression
 	virtual void GatherSubstrateMaterialInfo(FSubstrateMaterialInfo& SubstrateMaterialInfo, int32 OutputIndex) override;
 	virtual FSubstrateOperator* SubstrateGenerateMaterialTopologyTree(struct FSubstrateTranslatorDataInterface& SubstrateTranslatorData, class UMaterialExpression* Parent, int32 OutputIndex) override;
 	virtual bool IsAllowedIn(const UObject* MaterialOrFunction) const override;
-#endif // WITH_EDITOR
 	//~ End UMaterialExpression Interface
 
 
 	/** Generate the Id for this input. */
 	UE_API void ConditionallyGenerateId(bool bForce);
 
-#if WITH_EDITOR
 	/** Validate OutputName.  Must be called after OutputName is changed to prevent duplicate outputs. */
 	UE_API void ValidateName();
-#endif // WITH_EDITOR
 
 private:
-#if WITH_EDITOR
 	/** Stashed data between a Pre/PostEditChange event */
 	FName OutputNameBackup;
-#endif // WITH_EDITOR
 };
+#endif // WITH_EDITOR
 
 #undef UE_API

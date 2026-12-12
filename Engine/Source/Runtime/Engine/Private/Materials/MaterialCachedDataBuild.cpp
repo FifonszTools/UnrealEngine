@@ -16,10 +16,8 @@
 #include "Logging/LogScopedVerbosityOverride.h"
 #include "MaterialCache/MaterialCacheField.h"
 #include "MaterialCache/MaterialCacheMaterial.h"
-#include "MaterialExpressionIO.h"
 #include "MaterialShared.h"
 #include "Materials/Material.h"
-#include "Materials/MaterialExpression.h"
 #include "Materials/MaterialExpressionExternalCodeBase.h"
 #include "Materials/MaterialExpressionFeatureLevelSwitch.h"
 #include "Materials/MaterialExpressionFunctionInput.h"
@@ -38,8 +36,10 @@
 #include "VT/RuntimeVirtualTexture.h"
 
 #if WITH_EDITOR
+#include "MaterialExpressionIO.h"
 #include "Materials/IMaterialCachedExpressionAnalysis.h"
 #include "Materials/MaterialBuildData.h"
+#include "Materials/MaterialExpression.h"
 #endif
 
 namespace UE::Materials::Private
@@ -58,6 +58,7 @@ uint64 ComputeExternalCodeReferencesHash(const FMaterialCachedExpressionData& Ca
 		{
 			continue;
 		}
+#if WITH_EDITOR
 		if (const UObject* DefaultExternalCodeExpression = ExternalCodeExpressionClass->GetDefaultObject())
 		{
 			const UMaterialExpressionExternalCodeBase* ExternalCodeExpressionBase = CastChecked<UMaterialExpressionExternalCodeBase>(DefaultExternalCodeExpression);
@@ -69,10 +70,11 @@ uint64 ComputeExternalCodeReferencesHash(const FMaterialCachedExpressionData& Ca
 				}
 			}
 		}
+#endif // WITH_EDITOR
 	}
 	return Hasher.Finalize().Hash;
 #else
-	// Only editor shader map ids use the hash, and only editor-only data names the classes. Matches the default build host.
+	// Only editor shader map ids use the hash, and only editor-only data names the classes, so there is nothing to hash.
 	(void)CachedData;
 	return 0;
 #endif // WITH_EDITORONLY_DATA

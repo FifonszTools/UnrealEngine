@@ -7,9 +7,11 @@
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
 #include "Misc/Guid.h"
-#include "MaterialExpressionIO.h"
 #include "MaterialValueType.h"
+#if WITH_EDITOR
+#include "MaterialExpressionIO.h"
 #include "Materials/MaterialExpression.h"
+#endif
 #include "MaterialExpressionLandscapeLayerSwitch.generated.h"
 
 #define UE_API LANDSCAPE_API

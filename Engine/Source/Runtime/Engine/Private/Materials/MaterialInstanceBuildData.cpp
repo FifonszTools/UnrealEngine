@@ -4,10 +4,10 @@
 #include "Materials/MaterialInstanceBuildData.h"
 
 #include "MaterialAsyncCacheTracker.h"
-#include "Materials/MaterialEditorOnlyData.h"
 #include "Materials/MaterialInstance.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInstanceConstantBuildData.h"
+#include "Materials/MaterialInterfaceEditorOnlyData.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialInstanceBuildData)
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialInstanceConstantBuildData)

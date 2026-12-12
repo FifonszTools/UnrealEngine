@@ -7,8 +7,10 @@
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
 #include "Misc/Guid.h"
+#if WITH_EDITOR
 #include "MaterialExpressionIO.h"
 #include "Materials/MaterialExpression.h"
+#endif
 #include "MaterialExpressionFunctionInput.generated.h"
 
 #define UE_API ENGINE_API
@@ -58,6 +60,7 @@ enum EBlendInputRelevance : int
 	ReadOnly UMETA(DisplayName = "Read Only")
 };
 
+#if WITH_EDITOR
 UCLASS(hidecategories=object, MinimalAPI)
 class UMaterialExpressionFunctionInput : public UMaterialExpression
 {
@@ -109,27 +112,22 @@ class UMaterialExpressionFunctionInput : public UMaterialExpression
 	UPROPERTY(EditAnywhere, Category = MaterialExpressionFunctionInput, meta = (DisplayName = "Layer Input Role"))
 	TEnumAsByte<enum EBlendInputRelevance> BlendInputRelevance = EBlendInputRelevance::General;
 
-#if WITH_EDITOR
 	/** 
 	* These create and delete new FExpression objects on the heap, but are public to allow creation and removal from external systems. 
 	* Use the corresponding pop and push to manage internal behaviour of EffectivePreviews within this class.
 	*/
 	FExpressionInput* AddNewEffectivePreviewDuringCompile(FExpressionInput& InEffectivePreview);
 	void RemoveLastEffectivePreviewDuringCompile();
-#endif
 
 	//~ Begin UObject Interface.
 	virtual void PostLoad() override;
 	virtual void PostDuplicate(bool bDuplicateForPIE) override;
-#if WITH_EDITOR
 	virtual void PostEditImport() override;
 	virtual void PreEditChange(FProperty* PropertyAboutToChange) override;
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
-#endif // WITH_EDITOR
 	//~ End UObject Interface.
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual FBuildParams GetBuildParams() const override { return UMaterialExpression::GetBuildParams().EnableOnDemandInputRequest(); }
 	virtual void GetExpressionToolTip(TArray<FString>& OutToolTip) override;
@@ -145,7 +143,6 @@ class UMaterialExpressionFunctionInput : public UMaterialExpression
 	virtual EMaterialValueType GetInputValueType(int32 InputIndex) override;
 	virtual EMaterialValueType GetOutputValueType(int32 OutputIndex) override;
 	virtual bool IsAllowedIn(const UObject* MaterialOrFunction) const override;
-#endif // WITH_EDITOR
 	//~ End UMaterialExpression Interface
 
 	/** Generate the Id for this input. */
@@ -157,13 +154,10 @@ class UMaterialExpressionFunctionInput : public UMaterialExpression
 	UE_API static FString GetInputTypeDisplayName(EFunctionInputType InputType);
 	UE_API static EMaterialValueType GetMaterialTypeFromInputType(EFunctionInputType InputType);
 	UE_API static EFunctionInputType GetInputTypeFromMaterialType(EMaterialValueType MaterialType);
-#if WITH_EDITOR
 	/** Validate InputName.  Must be called after InputName is changed to prevent duplicate inputs. */
 	UE_API void ValidateName();
-#endif // WITH_EDITOR
 
 private:
-#if WITH_EDITOR
 	/** Helper function which compiles this expression for previewing. */
 	int32 CompilePreviewValue(FMaterialCompiler* Compiler);
 
@@ -176,7 +170,7 @@ private:
 	/** Push and pop management of the effective previews should be restricted to internal functions only to avoid memory leaks. */
 	void PushEffectivePreviewDuringCompile(FExpressionInput* InEffectivePreview);
 	FExpressionInput* PopEffectivePreviewDuringCompile();
-#endif // WITH_EDITOR
 };
+#endif // WITH_EDITOR
 
 #undef UE_API

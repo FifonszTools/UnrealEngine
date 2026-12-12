@@ -5,7 +5,11 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
+
+#if WITH_EDITOR
 #include "Materials/MaterialExpression.h"
+#endif
+
 #include "ExternalTextureMaterialExpression.generated.h"
 
 UENUM()
@@ -15,10 +19,10 @@ enum EARKitTextureType : int
 	TextureCbCr,
 };
 
+#if WITH_EDITOR
 /**
 * Implements a node sampling from the ARKit Passthrough external textures.
 */
-#if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories = Object, Deprecated)
 class UDEPRECATED_MaterialExpressionARKitPassthroughCamera : public UMaterialExpression
 {
@@ -34,12 +38,10 @@ class UDEPRECATED_MaterialExpressionARKitPassthroughCamera : public UMaterialExp
 	UPROPERTY(EditAnywhere, Category = UMaterialExpressionARKitPassthroughCamera)
 	TEnumAsByte<enum EARKitTextureType> TextureType;
 
-#if WITH_EDITOR
 	//~ UMaterialExpression
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual int32 CompilePreview(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	//~ UMaterialExpression
-#endif // WITH_EDITOR
 };
 #endif // WITH_EDITOR

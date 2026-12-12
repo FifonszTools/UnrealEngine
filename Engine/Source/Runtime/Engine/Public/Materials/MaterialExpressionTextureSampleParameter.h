@@ -10,9 +10,12 @@
 #include "Materials/MaterialExpressionTextureSample.h"
 #include "MaterialExpressionTextureSampleParameter.generated.h"
 
+#define UE_API ENGINE_API
+
 class UTexture;
 struct FMaterialParameterInfo;
 
+#if WITH_EDITOR
 UCLASS(collapsecategories, abstract, hidecategories=Object, MinimalAPI)
 class UMaterialExpressionTextureSampleParameter : public UMaterialExpressionTextureSample
 {
@@ -34,19 +37,18 @@ class UMaterialExpressionTextureSampleParameter : public UMaterialExpressionText
 	int32 SortPriority = 32;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
-	ENGINE_API virtual void Build(FMaterialEmitter& Emitter) override;
-	ENGINE_API virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
-	ENGINE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
-	ENGINE_API virtual bool MatchesSearchQuery(const TCHAR* SearchQuery) override;
+	UE_API virtual void Build(FMaterialEmitter& Emitter) override;
+	UE_API virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
+	UE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
+	UE_API virtual bool MatchesSearchQuery(const TCHAR* SearchQuery) override;
 	virtual bool CanRenameNode() const override { return true; }
-	ENGINE_API virtual FString GetEditableName() const override;
-	ENGINE_API virtual void SetEditableName(const FString& NewName) override;
+	UE_API virtual FString GetEditableName() const override;
+	UE_API virtual void SetEditableName(const FString& NewName) override;
 
 	virtual bool HasAParameterName() const override { return true; }
 	virtual FName GetParameterName() const override { return ParameterName; }
 	virtual void SetParameterName(const FName& Name) override { ParameterName = Name; }
-	ENGINE_API virtual void ValidateParameterName(const bool bAllowDuplicateName) override;
+	UE_API virtual void ValidateParameterName(const bool bAllowDuplicateName) override;
 	virtual bool GetParameterValue(FMaterialParameterMetadata& OutMeta) const override
 	{
 		OutMeta.Value = Texture;
@@ -73,11 +75,9 @@ class UMaterialExpressionTextureSampleParameter : public UMaterialExpressionText
 		}
 		return false;
 	}
-#endif
 	//~ End UMaterialExpression Interface
 
-#if WITH_EDITOR
-	ENGINE_API bool SetParameterValue(FName InParameterName, UTexture* InValue, EMaterialExpressionSetParameterValueFlags Flags = EMaterialExpressionSetParameterValueFlags::None);
+	UE_API bool SetParameterValue(FName InParameterName, UTexture* InValue, EMaterialExpressionSetParameterValueFlags Flags = EMaterialExpressionSetParameterValueFlags::None);
 
 	/**
 	 * Return true if the texture is a movie texture
@@ -86,18 +86,18 @@ class UMaterialExpressionTextureSampleParameter : public UMaterialExpressionText
 	 * @param	OutMessage - if texture isn't valid, gives a description of the problem
 	 * @return	true/false
 	 */	
-	ENGINE_API virtual bool TextureIsValid(UTexture* InTexture, FString& OutMessage);
+	UE_API virtual bool TextureIsValid(UTexture* InTexture, FString& OutMessage);
 
 	/**
 	 *	Sets the default texture if none is set
 	 */
-	ENGINE_API virtual void SetDefaultTexture();
-#endif // WITH_EDITOR
+	UE_API virtual void SetDefaultTexture();
 
-#if WITH_EDITORONLY_DATA
 	virtual FGuid& GetParameterExpressionId() override
 	{
 		return ExpressionGUID;
 	}
-#endif // WITH_EDITORONLY_DATA
 };
+#endif // WITH_EDITOR
+
+#undef UE_API

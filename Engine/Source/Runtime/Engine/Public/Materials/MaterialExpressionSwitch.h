@@ -6,9 +6,11 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
+#include "MaterialValueType.h"
+#if WITH_EDITOR
 #include "MaterialExpressionIO.h"
 #include "Materials/MaterialExpression.h"
-#include "MaterialValueType.h"
+#endif
 #include "MaterialExpressionSwitch.generated.h"
 
 struct FPropertyChangedEvent;
@@ -23,6 +25,7 @@ enum ESwitchMaterialOutputType : int
 	TMMOT_MAX,
 };
 
+#if WITH_EDITOR
 USTRUCT()
 struct FSwitchCustomInput
 {
@@ -35,7 +38,6 @@ struct FSwitchCustomInput
 	FExpressionInput Input;
 };
 
-#if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
 class UMaterialExpressionSwitch : public UMaterialExpression
 {

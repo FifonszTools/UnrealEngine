@@ -6,9 +6,12 @@
 #include "Materials/MaterialExpressionRerouteBase.h"
 #include "MaterialExpressionNamedReroute.generated.h"
 
+#define UE_API ENGINE_API
+
 class UMaterialExpressionNamedRerouteDeclaration;
 class UMaterialExpressionNamedRerouteUsage;
 
+#if WITH_EDITOR
 UCLASS(abstract, MinimalAPI)
 class UMaterialExpressionNamedRerouteBase : public UMaterialExpressionRerouteBase
 {
@@ -29,7 +32,7 @@ protected:
 	 * @param	VariableGuid	The GUID of the variable to find
 	 * @return	null if not found
 	 */
-	ENGINE_API UMaterialExpressionNamedRerouteDeclaration* FindDeclarationInMaterial(const FGuid& VariableGuid) const;
+	UE_API UMaterialExpressionNamedRerouteDeclaration* FindDeclarationInMaterial(const FGuid& VariableGuid) const;
 };
 
 UCLASS(collapsecategories, hidecategories=Object, DisplayName = "Named Reroute Declaration", MinimalAPI)
@@ -54,37 +57,33 @@ public:
 	FGuid VariableGuid;
 
 	//~ Begin UObject Interface
-	ENGINE_API virtual void PostInitProperties() override;
-	ENGINE_API virtual void PostLoad() override;
-	ENGINE_API virtual void PostDuplicate(bool bDuplicateForPIE) override;
-#if WITH_EDITOR
-	ENGINE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
-#endif // WITH_EDITOR
+	UE_API virtual void PostInitProperties() override;
+	UE_API virtual void PostLoad() override;
+	UE_API virtual void PostDuplicate(bool bDuplicateForPIE) override;
+	UE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 	//~ End UObject Interface
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
-	ENGINE_API virtual void Build(FMaterialEmitter& Emitter) override;
+	UE_API virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual FBuildParams GetBuildParams() const override { return UMaterialExpression::GetBuildParams().EnableOnDemandInputRequest(); }
-	ENGINE_API virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
-	ENGINE_API virtual int32 CompilePreview(FMaterialCompiler* Compiler, int32 OutputIndex) override;
-	ENGINE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
+	UE_API virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
+	UE_API virtual int32 CompilePreview(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+	UE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 
-	ENGINE_API virtual FText GetCreationDescription() const override;
-	ENGINE_API virtual FText GetCreationName() const override;
+	UE_API virtual FText GetCreationDescription() const override;
+	UE_API virtual FText GetCreationName() const override;
 	
-	ENGINE_API virtual bool MatchesSearchQuery(const TCHAR* SearchQuery) override;
-	ENGINE_API virtual bool CanRenameNode() const override;
-	ENGINE_API virtual FString GetEditableName() const override;
-	ENGINE_API virtual void SetEditableName(const FString& NewName) override;
+	UE_API virtual bool MatchesSearchQuery(const TCHAR* SearchQuery) override;
+	UE_API virtual bool CanRenameNode() const override;
+	UE_API virtual FString GetEditableName() const override;
+	UE_API virtual void SetEditableName(const FString& NewName) override;
 
-	ENGINE_API virtual void PostCopyNode(const TArray<UMaterialExpression*>& CopiedExpressions) override;
-#endif // WITH_EDITOR
+	UE_API virtual void PostCopyNode(const TArray<UMaterialExpression*>& CopiedExpressions) override;
 	//~ End UMaterialExpression Interface
 
 protected:
 	//~ Begin UMaterialExpressionRerouteBase Interface
-	ENGINE_API virtual bool GetRerouteInput(FExpressionInput& OutInput) const override;
+	UE_API virtual bool GetRerouteInput(FExpressionInput& OutInput) const override;
 	//~ End UMaterialExpressionRerouteBase Interface
 
 private:
@@ -115,30 +114,28 @@ public:
 	 * @param	InDeclaration	The declaration to link to. Must not be null.
 	 * @note	Does not touch the graph node; callers that own one must refresh it themselves.
 	 */
-	ENGINE_API void SetDeclaration(UMaterialExpressionNamedRerouteDeclaration* InDeclaration);
+	UE_API void SetDeclaration(UMaterialExpressionNamedRerouteDeclaration* InDeclaration);
 
 	// Check that the declaration isn't deleted
 	bool IsDeclarationValid() const;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
-	ENGINE_API virtual void Build(FMaterialEmitter& Emitter) override;
+	UE_API virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual FBuildParams GetBuildParams() const override { return UMaterialExpression::GetBuildParams().EnableOnDemandInputRequest(); }
-	ENGINE_API virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
-	ENGINE_API virtual int32 CompilePreview(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+	UE_API virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
+	UE_API virtual int32 CompilePreview(FMaterialCompiler* Compiler, int32 OutputIndex) override;
 
-	ENGINE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
-	ENGINE_API virtual EMaterialValueType GetOutputValueType(int32 OutputIndex) override;
+	UE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
+	UE_API virtual EMaterialValueType GetOutputValueType(int32 OutputIndex) override;
 	
-	ENGINE_API virtual bool MatchesSearchQuery(const TCHAR* SearchQuery) override;
+	UE_API virtual bool MatchesSearchQuery(const TCHAR* SearchQuery) override;
 	
-	ENGINE_API virtual void PostCopyNode(const TArray<UMaterialExpression*>& CopiedExpressions) override;
-#endif // WITH_EDITOR
+	UE_API virtual void PostCopyNode(const TArray<UMaterialExpression*>& CopiedExpressions) override;
 	//~ End UMaterialExpression Interface
 
 protected:
 	//~ Begin UMaterialExpressionRerouteBase Interface
-	ENGINE_API virtual bool GetRerouteInput(FExpressionInput& OutInput) const override;
+	UE_API virtual bool GetRerouteInput(FExpressionInput& OutInput) const override;
 	//~ End UMaterialExpressionRerouteBase Interface
 };
 
@@ -155,3 +152,6 @@ inline UMaterialExpressionNamedRerouteDeclaration* UMaterialExpressionNamedRerou
 	}
 	return nullptr;
 }
+#endif // WITH_EDITOR
+
+#undef UE_API

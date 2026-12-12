@@ -5,9 +5,11 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
+#include "Materials/MaterialAggregate.h"
+#if WITH_EDITOR
 #include "MaterialExpressionIO.h"
 #include "Materials/MaterialExpression.h"
-#include "Materials/MaterialAggregate.h"
+#endif
 #include "MaterialExpressionAggregate.generated.h"
 
 UENUM()
@@ -17,6 +19,7 @@ enum class EMaterialExpressionMakeAggregateKind
 	UserDefined
 };
 
+#if WITH_EDITOR
 USTRUCT(MinimalAPI)
 struct FMaterialExpressionAggregateEntry
 {
@@ -29,7 +32,6 @@ struct FMaterialExpressionAggregateEntry
 	FExpressionInput Input;
 };
 
-#if WITH_EDITOR
 UCLASS(MinimalAPI, meta=(NewMaterialTranslator))
 class UMaterialExpressionAggregate : public UMaterialExpression
 {
@@ -53,7 +55,6 @@ public:
 
 	UMaterialExpressionAggregate(const FObjectInitializer& ObjectInitializer);
 
-#if WITH_EDITOR
 	// Returns the aggregate currently bound to this expression.
 	const UMaterialAggregate* GetAggregate() const;
 
@@ -75,10 +76,8 @@ public:
 	virtual void 				PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 	virtual void 				Build(FMaterialEmitter& Emitter) override;
 	//~ End UMaterialExpression Interface
-#endif // WITH_EDITOR
 
 private:
-#if WITH_EDITOR
 	// Used to store the state of the expression before a change was made.
 	struct FPrevEditData
 	{
@@ -88,6 +87,5 @@ private:
 	};
 
 	FPrevEditData PreEditData;
-#endif // WITH_EDITOR
 };
 #endif // WITH_EDITOR

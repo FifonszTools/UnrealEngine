@@ -4,10 +4,13 @@
 #pragma once
 
 #include "Materials/MaterialDefinitions.h"
-#include "Materials/MaterialExpression.h"
-#include "Materials/MaterialExpressionCollection.h"
 #include "Materials/MaterialFunction.h"
 #include "Misc/Optional.h"
+
+#if WITH_EDITOR
+#include "Materials/MaterialExpression.h"
+#include "Materials/MaterialExpressionCollection.h"
+#endif
 
 #include "MaterialFunctionBuildData.generated.h"
 
@@ -41,12 +44,12 @@ struct FMaterialFunctionBuildData
 		return bPreviewShadingModelOverridden ? TOptional<EMaterialShadingModel>(PreviewShadingModel.GetValue()) : TOptional<EMaterialShadingModel>();
 	}
 
+#if WITH_EDITOR
 	UE_API TConstArrayView<TObjectPtr<UMaterialExpressionComment>> GetEditorComments() const;
 	UE_API const FMaterialExpressionCollection& GetExpressionCollection() const;
 	UE_API FMaterialExpressionCollection& GetExpressionCollection();
 	UE_API void AssignExpressionCollection(const FMaterialExpressionCollection& InCollection);
 
-#if WITH_EDITOR
 	UE_API void UpdateDependentFunctionCandidates();
 
 	UE_API bool SetParameterValueEditorOnly(const FName& ParameterName, const FMaterialParameterMetadata& Meta);

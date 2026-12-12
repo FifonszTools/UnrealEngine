@@ -15,6 +15,7 @@
 #include "MaterialDomain.h"
 #include "Materials/IMaterialBuildHost.h"
 #include "Materials/IMaterialCookHost.h"
+#include "Materials/IMaterialEditorOnlyDataHost.h"
 #include "Materials/IMaterialHost.h"
 #include "Materials/MaterialDefaultPaths.h"
 #include "Materials/MaterialInstance.h"
@@ -67,17 +68,17 @@
 #if WITH_EDITORONLY_DATA
 const UClass* UMaterial::GetEditorOnlyDataClass() const
 {
-	return UE::Materials::GetMaterialBuildHost().GetMaterialEditorOnlyDataClass();
+	return UE::Materials::GetMaterialEditorOnlyDataHost().GetMaterialEditorOnlyDataClass();
 }
 
 UMaterialEditorOnlyData* UMaterial::GetEditorOnlyData()
 {
-	return UE::Materials::GetMaterialBuildHost().CastToMaterialEditorOnlyData(Super::GetEditorOnlyData());
+	return UE::Materials::GetMaterialEditorOnlyDataHost().CastToMaterialEditorOnlyData(Super::GetEditorOnlyData());
 }
 
 const UMaterialEditorOnlyData* UMaterial::GetEditorOnlyData() const
 {
-	return UE::Materials::GetMaterialBuildHost().CastToMaterialEditorOnlyData(const_cast<UMaterialInterfaceEditorOnlyData*>(Super::GetEditorOnlyData()));
+	return UE::Materials::GetMaterialEditorOnlyDataHost().CastToMaterialEditorOnlyData(const_cast<UMaterialInterfaceEditorOnlyData*>(Super::GetEditorOnlyData()));
 }
 #endif // WITH_EDITORONLY_DATA
 
@@ -2749,7 +2750,7 @@ void UMaterial::UpdateShaderMapDerivedData()
 void UMaterial::DeclareConstructClasses(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass)
 {
 	Super::DeclareConstructClasses(OutConstructClasses, SpecificSubclass);
-	UE::Materials::GetMaterialBuildHost().DeclareMaterialConstructClasses(OutConstructClasses, SpecificSubclass);
+	UE::Materials::GetMaterialEditorOnlyDataHost().DeclareMaterialConstructClasses(OutConstructClasses, SpecificSubclass);
 }
 #endif
 

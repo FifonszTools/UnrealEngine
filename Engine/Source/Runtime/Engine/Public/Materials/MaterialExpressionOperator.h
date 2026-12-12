@@ -6,8 +6,10 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
+#if WITH_EDITOR
 #include "MaterialExpressionIO.h"
 #include "Materials/MaterialExpression.h"
+#endif
 #include "MaterialExpressionOperator.generated.h"
 
 UENUM()
@@ -95,6 +97,7 @@ enum class EMaterialExpressionOperatorKind
 	Smoothstep,
 };
 
+#if WITH_EDITOR
 USTRUCT()
 struct FMaterialExpressionOperatorInput
 {
@@ -112,7 +115,6 @@ struct FMaterialExpressionOperatorInput
 	}
 };
  
-#if WITH_EDITOR
 UCLASS(MinimalAPI, meta=(NewMaterialTranslator))
 class UMaterialExpressionOperator : public UMaterialExpression
 {

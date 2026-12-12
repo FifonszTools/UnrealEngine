@@ -3,16 +3,19 @@
 
 #pragma once
 
-#include "Materials/MaterialExpression.h"
 #include "Materials/MaterialExpressionEditorFunctions.h"
 
+#if WITH_EDITOR
+#include "Materials/MaterialExpression.h"
+#endif
 #include "MaterialExpressionEditorFunctionsTestTypes.generated.h"
 
 #if WITH_TESTS
+#if WITH_EDITOR
 
 /**
  * An expression class that overrides the editor functions, the way an expression in another module would. Abstract and
- * private, so the material editor neither lists nor creates it; tests read its default object. Test builds only.
+ * private, so the material editor neither lists nor creates it; tests read its default object. Editor test builds only.
  */
 UCLASS(Abstract, Partial, meta=(Private))
 class UMaterialExpressionEditorFunctionsTestExpression : public UMaterialExpression
@@ -20,7 +23,6 @@ class UMaterialExpressionEditorFunctionsTestExpression : public UMaterialExpress
 	GENERATED_BODY()
 };
 
-#if WITH_EDITOR
 /** Constructed in place of FMaterialExpressionEditorFunctions in UMaterialExpressionEditorFunctionsTestExpression. */
 UPARTIAL(UMaterialExpressionEditorFunctionsTestExpression)
 struct FMaterialExpressionEditorFunctionsTestOverride : public FMaterialExpressionEditorFunctions

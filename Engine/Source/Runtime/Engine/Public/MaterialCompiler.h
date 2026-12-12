@@ -20,8 +20,15 @@
 #include "Materials/MaterialExpressionTextureProperty.h"
 #include "Materials/MaterialExpressionViewProperty.h"
 #include "Materials/MaterialExpressionRuntimeVirtualTextureSample.h"
-#include "Materials/SubstrateTranslatorDataInterface.h"
 
+#if WITH_EDITOR
+#include "Materials/SubstrateTranslatorDataInterface.h"
+#endif
+
+#define UE_API ENGINE_API
+
+// The compiler interface names expression types that exist only in editor builds, in MaterialBuild.
+#if WITH_EDITOR
 class UMaterialExpressionMaterialFunctionCall;
 
 // Declared in MaterialBuild, which only editor builds have
@@ -200,7 +207,7 @@ public:
 	virtual EShaderFrequency GetCurrentShaderFrequency() const = 0;
 	//
 	virtual int32 Error(const TCHAR* Text) = 0;
-	ENGINE_API int32 Errorf(const TCHAR* Format,...);
+	UE_API int32 Errorf(const TCHAR* Format,...);
 	virtual void AppendExpressionError(UMaterialExpression* Expression, const TCHAR* Text) = 0;
 
 	virtual int32 CallExpression(FMaterialExpressionKey ExpressionKey,FMaterialCompiler* InCompiler) = 0;
@@ -281,8 +288,8 @@ public:
 
 	virtual int32 NumericParameter(EMaterialParameterType ParameterType, FName ParameterName, const UE::Shader::FValue& DefaultValue) = 0;
 
-	ENGINE_API int32 ScalarParameter(FName ParameterName, float DefaultValue);
-	ENGINE_API int32 VectorParameter(FName ParameterName, const FLinearColor& DefaultValue);
+	UE_API int32 ScalarParameter(FName ParameterName, float DefaultValue);
+	UE_API int32 VectorParameter(FName ParameterName, const FLinearColor& DefaultValue);
 
 	virtual int32 Constant(float X) = 0;
 	virtual int32 Constant2(float X,float Y) = 0;
@@ -568,9 +575,7 @@ public:
 
 	virtual int32 VertexInterpolator(uint32 InterpolatorIndex) = 0;
 
-#if WITH_EDITOR
 	virtual int32 MaterialBakingWorldPosition() = 0;
-#endif
 
 	virtual int32 Add(int32 A,int32 B) = 0;
 	virtual int32 Sub(int32 A,int32 B) = 0;
@@ -1866,3 +1871,7 @@ private:
 	FMaterialCompiler*	Compiler;
 	FGuid				AttributeID;
 };
+
+#endif // WITH_EDITOR
+
+#undef UE_API

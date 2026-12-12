@@ -10,7 +10,7 @@
 #include "UObject/NameTypes.h"
 #include "UObject/StructOpsTypeTraits.h"
 
-#define UE_API ENGINE_API
+#define UE_API MATERIALBUILD_API
 
 struct FExpressionOutput;
 
@@ -24,7 +24,7 @@ struct FValue;
 //	FExpressionInput
 //
 
-//@warning: FExpressionInput is mirrored in MaterialExpression.h and manually "subclassed" in Material.h (FMaterialInput)
+//@warning: FExpressionInput is mirrored in Materials/MaterialExpression.h for reflection, and FMaterialInput below extends it
 struct FExpressionInput
 {
 	/** 
@@ -97,7 +97,7 @@ struct FExpressionInput
 	}
 
 	/** Returns the connected output index if this input is connected to one, INDEX_NONE otherwise. */
-	int32 GetConnectedOutputIndex() const;
+	UE_API int32 GetConnectedOutputIndex() const;
 
 	/** Returns the connected expression output if this input is connected to one,	nullptr otherwise. */
 	FExpressionOutput* GetConnectedOutput() const;

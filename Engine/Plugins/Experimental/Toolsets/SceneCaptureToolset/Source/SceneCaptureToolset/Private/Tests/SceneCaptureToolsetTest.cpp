@@ -42,7 +42,6 @@
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialBuildData.h"
-#include "Materials/MaterialEditorOnlyData.h"
 #include "Materials/MaterialInterface.h"
 #include "Math/Color.h"
 #include "Math/IntPoint.h"
@@ -73,6 +72,7 @@
 #include "ShowFlags/VisualizeShowFlags.h"
 
 #if WITH_EDITOR
+#include "Materials/MaterialEditorOnlyData.h"
 #include "Materials/MaterialExpressionConstant3Vector.h"
 #endif
 

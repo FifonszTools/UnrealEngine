@@ -5,9 +5,12 @@
 #include "Materials/MaterialParameters.h"
 #include "MaterialDomain.h"
 #include "MaterialShared.h"
-#include "MaterialCompiler.h"
 #include "Materials/Material.h"
+
+#if WITH_EDITOR
+#include "MaterialCompiler.h"
 #include "Materials/MaterialEditorOnlyData.h"
+#endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialExpressionMaterialSample)
 

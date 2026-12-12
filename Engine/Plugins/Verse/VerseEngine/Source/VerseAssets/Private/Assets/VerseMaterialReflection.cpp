@@ -14,7 +14,6 @@
 #include "MaterialCachedData.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
-#include "Materials/MaterialEditorOnlyData.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialLayersFunctions.h"
@@ -38,6 +37,10 @@
 #include "VerseInteropTypes.h"
 
 #include "VerseAssetReflectionInteropData.h"
+
+#if WITH_EDITOR
+#include "Materials/MaterialEditorOnlyData.h"
+#endif
 
 namespace verse
 {

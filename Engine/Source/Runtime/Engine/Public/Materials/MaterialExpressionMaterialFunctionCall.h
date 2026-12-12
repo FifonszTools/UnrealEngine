@@ -10,9 +10,11 @@
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
 #include "Misc/Guid.h"
-#include "MaterialExpressionIO.h"
 #include "Materials/MaterialParameters.h"
+#if WITH_EDITOR
+#include "MaterialExpressionIO.h"
 #include "Materials/MaterialExpression.h"
+#endif
 #include "MaterialExpressionMaterialFunctionCall.generated.h"
 
 #define UE_API ENGINE_API
@@ -21,6 +23,7 @@ class UMaterialFunction;
 class FMaterialFunctionCompileState;
 struct FPropertyChangedEvent;
 
+#if WITH_EDITOR
 /** Struct that stores information about a function input which is needed to maintain connections and implement the function call. */
 USTRUCT()
 struct FFunctionExpressionInput
@@ -104,28 +107,21 @@ class UMaterialExpressionMaterialFunctionCall : public UMaterialExpression
 	struct FMaterialParameterInfo FunctionParameterInfo;
 
 	//~ Begin UObject Interface.
-#if WITH_EDITOR
 	UE_API virtual void PreEditChange(FProperty* PropertyAboutToChange) override;
 	UE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
-#endif // WITH_EDITOR
 	UE_API virtual void PostLoad() override;
 	//~ End UObject Interface.
 
-#if WITH_EDITORONLY_DATA
 	UE_API bool IterateDependentFunctions(TFunctionRef<bool(UMaterialFunctionInterface*)> Predicate) const;
 	UE_API void GetDependentFunctions(TArray<UMaterialFunctionInterface*>& DependentFunctions) const;
-#endif
 
-#if WITH_EDITOR
 	UE_API void UnlinkFunctionFromCaller(FMaterialCompiler* Compiler);
 	UE_API void LinkFunctionIntoCaller(FMaterialCompiler* Compiler);
 
 	UE_API void PushParameterOwner(FMaterialCompiler* Compiler);
 	UE_API void PopParameterOwner(FMaterialCompiler* Compiler);
-#endif
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	UE_API virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual FBuildParams GetBuildParams() const override { return UMaterialExpression::GetBuildParams().EnableOnDemandInputRequest(); }
 	UE_API virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
@@ -194,7 +190,7 @@ private:
 
 	/** Stashed data between a Pre/PostEditChange event */
 	UMaterialFunctionInterface* SavedMaterialFunction = nullptr;
-#endif // WITH_EDITOR
 };
+#endif // WITH_EDITOR
 
 #undef UE_API

@@ -4,6 +4,7 @@
 #include "Materials/IMaterialHost.h"
 #include "Materials/IMaterialBuildHost.h"
 #include "Materials/IMaterialCookHost.h"
+#include "Materials/IMaterialEditorOnlyDataHost.h"
 
 #include "MaterialCacheDefinitions.h"
 #include "MaterialDomain.h"
@@ -217,13 +218,6 @@ static struct FDefaultMaterialBuildHost final : IMaterialBuildHost
 	virtual FGuid GetMaterialInterfaceLightingGuid(const UMaterialInterface&) override { return FGuid(); }
 	virtual void SetMaterialInterfaceLightingGuid(UMaterialInterface&, const FGuid&) override {}
 
-	virtual const UClass* GetMaterialEditorOnlyDataClass() override { return UMaterialInterfaceEditorOnlyData::StaticClass(); }
-	virtual UMaterialEditorOnlyData* CastToMaterialEditorOnlyData(UObject*) override { return nullptr; }
-	virtual void DeclareMaterialConstructClasses(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass*) override
-	{
-		OutConstructClasses.Add(FTopLevelAssetPath(UMaterialInterfaceEditorOnlyData::StaticClass()));
-	}
-
 	virtual void Material_SerializeEditorOnly(UMaterial& Material, FArchive& Ar) override
 	{
 		// Only legacy loading of old MD_Volume materials needs the build host; modern saves and CDO DeclareCustomVersions serialize nothing here.
@@ -245,8 +239,6 @@ static struct FDefaultMaterialBuildHost final : IMaterialBuildHost
 	}
 	virtual void MaterialInstance_ClearFinalStash(UMaterialInstance&) override {}
 
-	virtual const UClass* GetMaterialFunctionEditorOnlyDataClass() override { return UMaterialFunctionInterfaceEditorOnlyData::StaticClass(); }
-	virtual UMaterialFunctionEditorOnlyData* CastToMaterialFunctionEditorOnlyData(UMaterialFunctionInterfaceEditorOnlyData*) override { return nullptr; }
 	virtual void MaterialFunction_PreSaveEditorOnly(UMaterialFunction&) override {}
 	virtual void MaterialFunction_PostLoadEditorOnly(UMaterialFunction&) override {}
 	virtual TConstArrayView<TObjectPtr<UMaterialExpression>> MaterialFunction_GetExpressions(const UMaterialFunction&) override { return {}; }
@@ -526,6 +518,33 @@ IMaterialBuildHost& GetMaterialBuildHost()
 {
 	return *GMaterialBuildHost;
 }
+
+#if WITH_EDITORONLY_DATA
+static struct FDefaultMaterialEditorOnlyDataHost final : IMaterialEditorOnlyDataHost
+{
+	virtual const UClass* GetMaterialEditorOnlyDataClass() override { return UMaterialInterfaceEditorOnlyData::StaticClass(); }
+	virtual UMaterialEditorOnlyData* CastToMaterialEditorOnlyData(UObject*) override { return nullptr; }
+	virtual void DeclareMaterialConstructClasses(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass*) override
+	{
+		OutConstructClasses.Add(FTopLevelAssetPath(UMaterialInterfaceEditorOnlyData::StaticClass()));
+	}
+
+	virtual const UClass* GetMaterialFunctionEditorOnlyDataClass() override { return UMaterialFunctionInterfaceEditorOnlyData::StaticClass(); }
+	virtual UMaterialFunctionEditorOnlyData* CastToMaterialFunctionEditorOnlyData(UMaterialFunctionInterfaceEditorOnlyData*) override { return nullptr; }
+} GDefaultMaterialEditorOnlyDataHost;
+
+static IMaterialEditorOnlyDataHost* GMaterialEditorOnlyDataHost = &GDefaultMaterialEditorOnlyDataHost;
+
+void SetMaterialEditorOnlyDataHost(IMaterialEditorOnlyDataHost* Host)
+{
+	GMaterialEditorOnlyDataHost = Host ? Host : &GDefaultMaterialEditorOnlyDataHost;
+}
+
+IMaterialEditorOnlyDataHost& GetMaterialEditorOnlyDataHost()
+{
+	return *GMaterialEditorOnlyDataHost;
+}
+#endif // WITH_EDITORONLY_DATA
 
 #if WITH_EDITOR
 static struct FDefaultMaterialCookHost final : IMaterialCookHost

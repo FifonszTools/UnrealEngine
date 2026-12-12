@@ -16,16 +16,13 @@
 #include "Interfaces/ITargetPlatform.h"
 #include "MaterialAsyncCacheTracker.h"
 #include "MaterialCachedData.h"
-#include "MaterialCompiler.h"
 #include "MaterialDomain.h"
 #include "Materials/IMaterialBuildHost.h"
 #include "Materials/IMaterialHost.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialAttributeDefinitionMap.h"
 #include "Materials/MaterialBuildEngineFixups.h"
-#include "Materials/MaterialEditorOnlyData.h"
 #include "Materials/MaterialEngineData.h"
-#include "Materials/MaterialExpressionComment.h"
 #include "Materials/MaterialExpressionCustomOutput.h"
 #include "Materials/MaterialExpressionDynamicParameter.h"
 #include "Materials/MaterialExpressionFunctionOutput.h"
@@ -77,7 +74,10 @@
 #if WITH_EDITOR
 #include "EdGraph/EdGraphNode.h"
 #include "Logging/MessageLog.h"
+#include "MaterialCompiler.h"
 #include "Materials/IMaterialBuildEngineHost.h"
+#include "Materials/MaterialEditorOnlyData.h"
+#include "Materials/MaterialExpressionComment.h"
 #include "Materials/MaterialExpressionFeatureLevelSwitch.h"
 #include "Materials/MaterialStaticSwitchBranchOverrideRegistry.h"
 #include "Materials/MaterialUpdateScope.h"
@@ -1901,15 +1901,13 @@ struct FMaterialBuildAccess
 	DoMaterialAttributeReorder(&EditorOnly->FrontMaterial, UEVer, RenderObjVer, UE5MainVer);
 	DoMaterialAttributeReorder(&EditorOnly->SurfaceThickness, UEVer, RenderObjVer, UE5MainVer);
 	DoMaterialAttributeReorder(&EditorOnly->Displacement, UEVer, RenderObjVer, UE5MainVer);
-#endif // WITH_EDITOR
 
-	if (BuildData.ParameterGroupData_DEPRECATED.Num() > 0)
+	if (LegacyData.ParameterGroupData_DEPRECATED.Num() > 0)
 	{
 		ensure(EditorOnly->ParameterGroupData.Num() == 0);
-		EditorOnly->ParameterGroupData = MoveTemp(BuildData.ParameterGroupData_DEPRECATED);
+		EditorOnly->ParameterGroupData = MoveTemp(LegacyData.ParameterGroupData_DEPRECATED);
 	}
 
-#if WITH_EDITOR
 	if (LegacyData.Expressions_DEPRECATED.Num() > 0)
 	{
 		ensure(EditorOnly->ExpressionCollection.Expressions.Num() == 0);
@@ -2558,21 +2556,6 @@ struct FMaterialBuildAccess
 };
 
 #if WITH_EDITORONLY_DATA
-const UClass* GetMaterialEditorOnlyDataClassImpl()
-{
-	return UMaterialEditorOnlyData::StaticClass();
-}
-
-UMaterialEditorOnlyData* CastToMaterialEditorOnlyDataImpl(UObject* Object)
-{
-	return CastChecked<UMaterialEditorOnlyData>(Object, ECastCheckedType::NullAllowed);
-}
-
-void DeclareMaterialConstructClassesImpl(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass)
-{
-	OutConstructClasses.Add(FTopLevelAssetPath(UMaterialEditorOnlyData::StaticClass()));
-}
-
 #if WITH_EDITOR
 void FMaterialResource_GatherCustomOutputExpressionsImpl(const FMaterialResource& Resource, TArray<UMaterialExpressionCustomOutput*>& OutCustomOutputs)
 {

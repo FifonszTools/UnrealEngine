@@ -10,8 +10,10 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
-#include "Materials/MaterialExpression.h"
 #include "Materials/MaterialExpressionExternalCodeBase.h"
+#if WITH_EDITOR
+#include "Materials/MaterialExpression.h"
+#endif
 #include "MaterialExpressionLightmapUVs.generated.h"
 
 #if WITH_EDITOR

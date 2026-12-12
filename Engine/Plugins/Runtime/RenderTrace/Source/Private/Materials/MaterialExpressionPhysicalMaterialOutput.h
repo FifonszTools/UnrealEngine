@@ -3,10 +3,12 @@
 
 #pragma once
 
-#include "MaterialExpressionIO.h"
 #include "Materials/MaterialExpressionCustomOutput.h"
 #include "MaterialValueType.h"
 
+#if WITH_EDITOR
+#include "MaterialExpressionIO.h"
+#endif
 #include "MaterialExpressionPhysicalMaterialOutput.generated.h"
 
 #define UE_API RENDERTRACE_API

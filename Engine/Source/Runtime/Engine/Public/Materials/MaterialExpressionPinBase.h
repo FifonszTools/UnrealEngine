@@ -5,10 +5,12 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
-#include "Materials/MaterialExpression.h"
 #include "Materials/MaterialExpressionReroute.h"
 #include "EdGraph/EdGraphNode.h"
 
+#if WITH_EDITOR
+#include "Materials/MaterialExpression.h"
+#endif
 #include "MaterialExpressionPinBase.generated.h"
 
 /**
@@ -30,6 +32,7 @@
  *
  */
 
+#if WITH_EDITOR
 USTRUCT()
 struct FCompositeReroute
 {
@@ -67,7 +70,6 @@ class UMaterialExpressionPinBase : public UMaterialExpression
 	UPROPERTY()
 	TEnumAsByte<EEdGraphPinDirection> PinDirection;
 
-#if WITH_EDITOR
 	/** Helper function to clear all reroutes. */
 	virtual void DeleteReroutePins();
 
@@ -90,10 +92,8 @@ class UMaterialExpressionPinBase : public UMaterialExpression
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 
 	virtual bool IsAllowedIn(const UObject* MaterialOrFunction) const override { return false; }
-#endif // WITH_EDITOR
 	//~ End UMaterialExpression Interface
 
-#if WITH_EDITOR
 	//~ Begin UObject Interface.
 	virtual bool Modify(bool bAlwaysMarkDirty = true) override;
 	//~ End UObject Interface.
@@ -103,8 +103,8 @@ private:
 	/** Used to remove reroute expressions from the material after we remove them. */
 	TArray<UMaterialExpressionReroute*> PreEditRereouteExpresions;
 
-#endif // WITH_EDITOR
 };
+#endif // WITH_EDITOR
 
 
 

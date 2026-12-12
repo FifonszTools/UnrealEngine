@@ -2400,7 +2400,7 @@ void UInterchangeMaterialFunctionFactory::SetupObject_GameThread(const FSetupObj
 		return;
 	}
 
-#if WITH_EDITORONLY_DATA
+#if WITH_EDITOR
 	if (ensure(Arguments.ImportedObject && Arguments.SourceData))
 	{
 		UMaterialFunction* ImportedMaterialFunction = CastChecked<UMaterialFunction>(Arguments.ImportedObject);

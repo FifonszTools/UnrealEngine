@@ -3,13 +3,16 @@
 
 #pragma once
 
+#if WITH_EDITOR
 #include "Materials/MaterialExpression.h"
+#endif
 #include "MaterialExpressionRerouteBase.generated.h"
 
 #define UE_API ENGINE_API
 
 class FMaterialExpressionKey;
 
+#if WITH_EDITOR
 UCLASS(abstract, MinimalAPI)
 class UMaterialExpressionRerouteBase : public UMaterialExpression
 {
@@ -28,14 +31,12 @@ public:
 	UE_API FExpressionInput TraceInputsToRealInput() const;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	UE_API virtual EMaterialValueType GetInputValueType(int32 InputIndex) override;
 	UE_API virtual EMaterialValueType GetOutputValueType(int32 OutputIndex) override;
 	UE_API virtual bool IsResultMaterialAttributes(int32 OutputIndex, TMaterialRecursionGuard<UMaterialExpression> RecursionGuard) override;
 	UE_API virtual bool IsResultSubstrateMaterial(int32 OutputIndex, TMaterialRecursionGuard<UMaterialExpression> RecursionGuard) override;
 	UE_API void GatherSubstrateMaterialInfo(FSubstrateMaterialInfo& SubstrateMaterialInfo, int32 OutputIndex) override;
 	UE_API FSubstrateOperator* SubstrateGenerateMaterialTopologyTree(struct FSubstrateTranslatorDataInterface& SubstrateTranslatorData, class UMaterialExpression* Parent, int32 OutputIndex) override;
-#endif
 	//~ End UMaterialExpression Interface
 
 protected:
@@ -47,11 +48,10 @@ protected:
 	 virtual bool GetRerouteInput(FExpressionInput& OutInput) const { return false; }
 
 private:
-#if WITH_EDITOR
 	/** Resolve the reroute target expression with loop-detection guards. Returns nullptr if unconnected or a cycle is detected. */
 	UMaterialExpression* ResolveRerouteTarget(int32 OutputIndex, int32& OutRealOutputIndex);
-#endif
 	FExpressionInput TraceInputsToRealExpressionInternal(TSet<FMaterialExpressionKey>& VisitedExpressions) const;
 };
+#endif // WITH_EDITOR
 
 #undef UE_API

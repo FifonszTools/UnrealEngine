@@ -4,10 +4,12 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Materials/MaterialExpression.h"
 #include "UObject/ObjectMacros.h"
 #include "Materials/MaterialParameters.h"
 
+#if WITH_EDITOR
+#include "Materials/MaterialExpression.h"
+#endif
 #include "MaterialExpressionSparseVolumeTextureBase.generated.h"
 
 #define UE_API ENGINE_API
@@ -15,6 +17,7 @@
 class USparseVolumeTexture;
 struct FMaterialParameterMetadata;
 
+#if WITH_EDITOR
 UCLASS(abstract, hidecategories = Object, MinimalAPI)
 class UMaterialExpressionSparseVolumeTextureBase : public UMaterialExpression
 {
@@ -27,11 +30,10 @@ public:
 	TObjectPtr<USparseVolumeTexture> SparseVolumeTexture;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	UE_API virtual UObject* GetReferencedTexture() const override;
 	virtual bool CanReferenceTexture() const override { return true; }
-#endif // WITH_EDITOR
 	//~ End UMaterialExpression Interface
 };
+#endif // WITH_EDITOR
 
 #undef UE_API

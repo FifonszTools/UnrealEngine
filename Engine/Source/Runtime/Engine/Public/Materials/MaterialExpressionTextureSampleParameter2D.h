@@ -9,25 +9,29 @@
 #include "Materials/MaterialExpressionTextureSampleParameter.h"
 #include "MaterialExpressionTextureSampleParameter2D.generated.h"
 
+#define UE_API ENGINE_API
+
 class UTexture;
 
+#if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
 class UMaterialExpressionTextureSampleParameter2D : public UMaterialExpressionTextureSampleParameter
 {
 	GENERATED_UCLASS_BODY()
 
-#if WITH_EDITOR
 	//~ Begin UMaterialExpression Interface
-	ENGINE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
+	UE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	//~ End UMaterialExpression Interface
 	
 	//~ Begin UMaterialExpressionTextureSampleParameter Interface
-	ENGINE_API virtual bool TextureIsValid(UTexture* InTexture, FString& OutMessage) override;
-	ENGINE_API virtual void SetDefaultTexture() override;
+	UE_API virtual bool TextureIsValid(UTexture* InTexture, FString& OutMessage) override;
+	UE_API virtual void SetDefaultTexture() override;
 	//~ End UMaterialExpressionTextureSampleParameter Interface
 
 	//~ Begin UMaterialExpressionTextureBase Interface
-	ENGINE_API virtual bool IsAllowedTextureAsset(const FAssetData& AssetData) const override;
+	UE_API virtual bool IsAllowedTextureAsset(const FAssetData& AssetData) const override;
 	//~ End UMaterialExpressionTextureBase Interface
-#endif // WITH_EDITOR
 };
+#endif // WITH_EDITOR
+
+#undef UE_API

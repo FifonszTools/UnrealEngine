@@ -12,7 +12,6 @@
 #include "Materials/Material.h"
 #include "Materials/MaterialAttributeDefinitionMap.h"
 #include "Materials/MaterialBuildData.h"
-#include "Materials/MaterialEditorOnlyData.h"
 #include "Materials/MaterialEngineData.h"
 #include "Materials/MaterialExpressionClearCoatNormalCustomOutput.h"
 #include "Materials/MaterialExpressionCloudLayer.h"
@@ -53,6 +52,10 @@
 #include "RenderUtils.h"
 #include "UObject/FortniteMainBranchObjectVersion.h"
 #include "UObject/UE5MainStreamObjectVersion.h"
+
+#if WITH_EDITOR
+#include "Materials/MaterialEditorOnlyData.h"
+#endif
 
 // Defined in MaterialExpressions.cpp.
 bool IsPreviewUnlitMaterial(const UMaterial* InMaterial);

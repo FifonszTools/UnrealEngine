@@ -7,6 +7,7 @@
 #include "Internationalization/Text.h"
 #include "MaterialShared.h"
 #include "Materials/IMaterialBuildHost.h"
+#include "Materials/IMaterialEditorOnlyDataHost.h"
 #include "Materials/MaterialFunctionMaterialLayer.h"
 #include "Materials/MaterialFunctionMaterialLayerBlend.h"
 #include "UObject/AssetRegistryTagsContext.h"
@@ -17,7 +18,8 @@
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialFunction)
 
-// The editor-only data class and every body that reads the expression graph live in Engine, behind the material build host.
+// The editor-only data class lives in MaterialBuild, behind the editor-only data host. Every body that reads the expression graph
+// lives in Engine, behind the material build host.
 
 UMaterialFunction::UMaterialFunction(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
@@ -30,17 +32,17 @@ UMaterialFunction::UMaterialFunction(const FObjectInitializer& ObjectInitializer
 #if WITH_EDITORONLY_DATA
 const UClass* UMaterialFunction::GetEditorOnlyDataClass() const
 {
-	return UE::Materials::GetMaterialBuildHost().GetMaterialFunctionEditorOnlyDataClass();
+	return UE::Materials::GetMaterialEditorOnlyDataHost().GetMaterialFunctionEditorOnlyDataClass();
 }
 
 UMaterialFunctionEditorOnlyData* UMaterialFunction::GetEditorOnlyData()
 {
-	return UE::Materials::GetMaterialBuildHost().CastToMaterialFunctionEditorOnlyData(Super::GetEditorOnlyData());
+	return UE::Materials::GetMaterialEditorOnlyDataHost().CastToMaterialFunctionEditorOnlyData(Super::GetEditorOnlyData());
 }
 
 const UMaterialFunctionEditorOnlyData* UMaterialFunction::GetEditorOnlyData() const
 {
-	return UE::Materials::GetMaterialBuildHost().CastToMaterialFunctionEditorOnlyData(const_cast<UMaterialFunctionInterfaceEditorOnlyData*>(Super::GetEditorOnlyData()));
+	return UE::Materials::GetMaterialEditorOnlyDataHost().CastToMaterialFunctionEditorOnlyData(const_cast<UMaterialFunctionInterfaceEditorOnlyData*>(Super::GetEditorOnlyData()));
 }
 #endif // WITH_EDITORONLY_DATA
 
@@ -148,7 +150,7 @@ void UMaterialFunction::PostLoad()
 void UMaterialFunction::DeclareConstructClasses(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass)
 {
 	Super::DeclareConstructClasses(OutConstructClasses, SpecificSubclass);
-	OutConstructClasses.Add(FTopLevelAssetPath(UE::Materials::GetMaterialBuildHost().GetMaterialFunctionEditorOnlyDataClass()));
+	OutConstructClasses.Add(FTopLevelAssetPath(UE::Materials::GetMaterialEditorOnlyDataHost().GetMaterialFunctionEditorOnlyDataClass()));
 }
 
 TConstArrayView<TObjectPtr<UMaterialExpression>> UMaterialFunction::GetExpressions() const

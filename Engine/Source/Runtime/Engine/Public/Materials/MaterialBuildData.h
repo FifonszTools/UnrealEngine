@@ -16,11 +16,9 @@
 #include "Templates/Function.h"
 #include "Templates/RefCounting.h"
 
-#if WITH_EDITORONLY_DATA
-#include "Materials/MaterialEditorOnlyData.h"
-#endif
 #if WITH_EDITOR
 #include "MaterialExpressionIO.h"
+#include "Materials/MaterialEditorOnlyData.h"
 #endif
 
 #include "MaterialBuildData.generated.h"
@@ -51,6 +49,7 @@ class UToonProfile;
 struct FMaterialExpressionCollection;
 struct FMaterialInputDescription;
 struct FMaterialParameterMetadata;
+struct FParameterGroupData;
 struct FPropertyChangedEvent;
 struct FStaticParameterSet;
 
@@ -482,9 +481,6 @@ struct FMaterialBuildData
 	UPROPERTY()
 	TArray<FGuid> ReferencedTextureGuids;
 
-	UPROPERTY(meta = (DeprecatedProperty, DeprecationMessage = "GetEditorOnlyData().ParameterGroupData"))
-	TArray<FParameterGroupData> ParameterGroupData_DEPRECATED;
-
 private:
 #if WITH_EDITOR
 	/** Helper function to find an expression by GUID taking into account UMaterialExpressionMaterialFunctionCall. */
@@ -497,7 +493,7 @@ private:
 #if WITH_EDITOR
 
 /**
- * Inputs and expressions of UMaterial saved before they moved to UMaterialEditorOnlyData. PostLoad moves them there. Their types
+ * Inputs, expressions and parameter groups of UMaterial saved before they moved to UMaterialEditorOnlyData. PostLoad moves them there. Their types
  * exist only with the editor, so builds without it skip this data when they load an old material.
  */
 UPARTIAL(UMaterial)
@@ -513,6 +509,9 @@ struct FMaterialLegacyBuildData
 
 	// WITH_EDITOR implies it. UHT reads it to keep the properties editor-only, so cooking doesn't save them with the material
 #if WITH_EDITORONLY_DATA
+	UPROPERTY(meta = (DeprecatedProperty, DeprecationMessage = "GetEditorOnlyData().ParameterGroupData"))
+	TArray<FParameterGroupData> ParameterGroupData_DEPRECATED;
+
 	UPROPERTY()
 	TArray<TObjectPtr<class UMaterialExpressionComment>> EditorComments_DEPRECATED;
 

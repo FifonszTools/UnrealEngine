@@ -8,10 +8,14 @@
 #if WITH_LOW_LEVEL_TESTS && WITH_EDITOR
 
 #include "MaterialCookFixture.h"
+#include "MaterialExpressionCookTestTypes.h"
 #include "Materials/IMaterialCookHost.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialDefaultPaths.h"
+#include "Materials/MaterialEditorOnlyData.h"
+#include "Materials/MaterialExpressionComment.h"
 #include "Materials/MaterialFunction.h"
+#include "Materials/MaterialFunctionEditorOnlyData.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "MaterialShared.h"
 #include "Serialization/MemoryReader.h"
@@ -77,9 +81,20 @@ TEST_CASE("RenderCooker::MaterialCook::A material goes from graph to cooked pack
 		Host.Material_ClearAllCachedCookedPlatformData(*Material);
 	}
 
+	SECTION("The editor-only data of materials and functions is MaterialBuild's, at its Engine paths")
+	{
+		UMaterialEditorOnlyData* EditorOnlyData = Material->GetEditorOnlyData();
+		REQUIRE(EditorOnlyData);
+		CHECK(EditorOnlyData->GetOuter() == Material);
+		CHECK(EditorOnlyData->GetClass()->GetPathName() == TEXT("/Script/Engine.MaterialEditorOnlyData"));
+		CHECK(EditorOnlyData->GetClass()->HasAnyClassFlags(CLASS_Optional));
+		CHECK(FindObject<UScriptStruct>(nullptr, TEXT("/Script/Engine.ParameterGroupData")) == FParameterGroupData::StaticStruct());
+		CHECK(UMaterialFunctionEditorOnlyData::StaticClass()->GetPathName() == TEXT("/Script/Engine.MaterialFunctionEditorOnlyData"));
+	}
+
 	SECTION("A material function saves and loads as an empty graph")
 	{
-		// Only Engine reads expressions so far, so the function has none, and its own properties make the round trip.
+		// A function without expressions: its own properties make the round trip.
 		UPackage* FunctionPackage = Fixture.NewPackage(TEXT("MF_Test"));
 		UMaterialFunction* Function = Fixture.NewAsset<UMaterialFunction>(*FunctionPackage, TEXT("MF_Test"));
 		Function->UserExposedCaption = TEXT("Cube shade");
@@ -94,6 +109,60 @@ TEST_CASE("RenderCooker::MaterialCook::A material goes from graph to cooked pack
 		CHECK(Loaded->LibraryCategoriesText[0].ToString() == TEXT("Layer1"));
 		CHECK(Loaded->GetExpressions().IsEmpty());
 		CHECK(Loaded->GetBaseFunction() == Loaded);
+	}
+
+	SECTION("A material function's expressions save and load without Engine")
+	{
+		// MaterialBuild has the expression base and its IO structs at their /Script/Engine paths
+		UClass* ExpressionClass = FindObject<UClass>(nullptr, TEXT("/Script/Engine.MaterialExpression"));
+		REQUIRE(ExpressionClass == UMaterialExpression::StaticClass());
+		CHECK(ExpressionClass->HasAnyClassFlags(CLASS_Optional));
+		CHECK(FindObject<UScriptStruct>(nullptr, TEXT("/Script/Engine.ExpressionInput")) != nullptr);
+		CHECK(UMaterialExpressionCookTestExpression::StaticClass()->GetPathName() == TEXT("/Script/Engine.MaterialExpressionCookTestExpression"));
+
+		// The function's editor-only data lists the expressions; they are also found by name to check the list after the load.
+		// Function is left unset: PostLoad sets it from the outer.
+		UPackage* FunctionPackage = Fixture.NewPackage(TEXT("MF_Expressions"));
+		UMaterialFunction* Function = Fixture.NewAsset<UMaterialFunction>(*FunctionPackage, TEXT("MF_Expressions"));
+		UMaterialExpressionCookTestExpression* Source = NewObject<UMaterialExpressionCookTestExpression>(Function, TEXT("Source"));
+		UMaterialExpressionCookTestExpression* Target = NewObject<UMaterialExpressionCookTestExpression>(Function, TEXT("Target"));
+		UMaterialExpressionComment* Comment = NewObject<UMaterialExpressionComment>(Function, TEXT("Comment"));
+		Target->A.Connect(0, Source);
+		Target->A.SetMask(1, 1, 0, 1, 0);
+		Target->Desc = TEXT("Shade");
+		Target->Precision = EMaterialExpressionPrecision::Half;
+		const FGuid TargetGuid = Target->MaterialExpressionGuid = FGuid::NewGuid();
+		Comment->Text = TEXT("Cube faces");
+		UMaterialFunctionEditorOnlyData* EditorOnlyData = Function->GetEditorOnlyData();
+		REQUIRE(EditorOnlyData);
+		EditorOnlyData->ExpressionCollection.Expressions = { Source, Target };
+		EditorOnlyData->ExpressionCollection.EditorComments = { Comment };
+
+		UMaterialFunction* Loaded = Fixture.SaveAndReload<UMaterialFunction>(*FunctionPackage, TEXT("MF_Expressions"));
+		REQUIRE(Loaded);
+		UMaterialExpressionCookTestExpression* LoadedSource = FindObject<UMaterialExpressionCookTestExpression>(Loaded, TEXT("Source"));
+		UMaterialExpressionCookTestExpression* LoadedTarget = FindObject<UMaterialExpressionCookTestExpression>(Loaded, TEXT("Target"));
+		UMaterialExpressionComment* LoadedComment = FindObject<UMaterialExpressionComment>(Loaded, TEXT("Comment"));
+		REQUIRE(LoadedSource);
+		REQUIRE(LoadedTarget);
+		REQUIRE(LoadedComment);
+		CHECK(LoadedTarget->A.Expression == LoadedSource);
+		CHECK(LoadedTarget->A.OutputIndex == 0);
+		CHECK(LoadedTarget->A.Mask == 1);
+		CHECK(LoadedTarget->A.MaskR == 1);
+		CHECK(LoadedTarget->A.MaskG == 0);
+		CHECK(LoadedTarget->A.MaskB == 1);
+		CHECK(LoadedTarget->A.MaskA == 0);
+		CHECK(LoadedTarget->B.Expression == nullptr);
+		CHECK(LoadedTarget->Desc == TEXT("Shade"));
+		CHECK(LoadedTarget->Precision == EMaterialExpressionPrecision::Half);
+		CHECK(LoadedTarget->MaterialExpressionGuid == TargetGuid);
+		CHECK(LoadedTarget->Function == Loaded);
+		CHECK(LoadedComment->Text == TEXT("Cube faces"));
+		const UMaterialFunctionEditorOnlyData* LoadedEditorOnlyData = Loaded->GetEditorOnlyData();
+		REQUIRE(LoadedEditorOnlyData);
+		CHECK(LoadedEditorOnlyData->ExpressionCollection.Expressions == TArray<TObjectPtr<UMaterialExpression>>{ LoadedSource, LoadedTarget });
+		CHECK(LoadedEditorOnlyData->ExpressionCollection.EditorComments == TArray<TObjectPtr<UMaterialExpressionComment>>{ LoadedComment });
 	}
 }
 

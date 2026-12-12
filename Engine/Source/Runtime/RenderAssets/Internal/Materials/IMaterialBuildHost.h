@@ -52,11 +52,9 @@ class FVertexFactoryType;
 class ITargetPlatform;
 class UClass;
 class UMaterial;
-class UMaterialEditorOnlyData;
 class UMaterialExpression;
 class UMaterialExpressionCustomOutput;
 class UMaterialFunction;
-class UMaterialFunctionEditorOnlyData;
 class UMaterialFunctionInterface;
 class UMaterialFunctionInterfaceEditorOnlyData;
 class UMaterialFunctionMaterialLayerBlend;
@@ -125,10 +123,6 @@ public:
 	virtual FGuid GetMaterialInterfaceLightingGuid(const UMaterialInterface& Material) = 0;
 	virtual void SetMaterialInterfaceLightingGuid(UMaterialInterface& Material, const FGuid& Guid) = 0;
 
-	virtual const UClass* GetMaterialEditorOnlyDataClass() = 0;
-	virtual UMaterialEditorOnlyData* CastToMaterialEditorOnlyData(UObject* Object) = 0;
-	virtual void DeclareMaterialConstructClasses(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass) = 0;
-
 	virtual void Material_SerializeEditorOnly(UMaterial& Material, FArchive& Ar) = 0;
 	virtual void Material_PostLoadEditorOnlyPre(UMaterial& Material) = 0;
 	virtual void Material_PostLoadEditorOnlyExpressions(UMaterial& Material) = 0;
@@ -142,9 +136,7 @@ public:
 	virtual void MaterialInstance_SerializeLegacyOverrideFlag(UMaterialInstance& Instance, FArchive& Ar) = 0;
 	virtual void MaterialInstance_ClearFinalStash(UMaterialInstance& Instance) = 0;
 
-	// UMaterialFunction editor-only data; its expressions are Engine types.
-	virtual const UClass* GetMaterialFunctionEditorOnlyDataClass() = 0;
-	virtual UMaterialFunctionEditorOnlyData* CastToMaterialFunctionEditorOnlyData(UMaterialFunctionInterfaceEditorOnlyData* Object) = 0;
+	// UMaterialFunction editor-only data; its concrete expression types are in Engine and MaterialBuild.
 	virtual void MaterialFunction_PreSaveEditorOnly(UMaterialFunction& Function) = 0;
 	virtual void MaterialFunction_PostLoadEditorOnly(UMaterialFunction& Function) = 0;
 	virtual TConstArrayView<TObjectPtr<UMaterialExpression>> MaterialFunction_GetExpressions(const UMaterialFunction& Function) = 0;

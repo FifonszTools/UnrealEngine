@@ -5,9 +5,11 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
+#include "Materials/MaterialLayersFunctions.h"
+#if WITH_EDITOR
 #include "MaterialExpressionIO.h"
 #include "Materials/MaterialExpression.h"
-#include "Materials/MaterialLayersFunctions.h"
+#endif
 #include "MaterialExpressionMaterialAttributeLayers.generated.h"
 
 #define UE_API ENGINE_API
@@ -34,6 +36,7 @@ constexpr int8 AcceptableNumLayerMAInputs = 1;
 constexpr int8 AcceptableNumBlendMAInputs = 2;
 constexpr int8 AcceptableNumLayerBlendMAOutputs = 1;
 
+#if WITH_EDITOR
 UCLASS(hidecategories=Object, MinimalAPI)
 class UMaterialExpressionMaterialAttributeLayers : public UMaterialExpression
 {
@@ -56,7 +59,6 @@ class UMaterialExpressionMaterialAttributeLayers : public UMaterialExpression
 	UPROPERTY(EditAnywhere, Category = Layers)
 	TObjectPtr<UMaterialAggregate> ReadOnlyAggregate;
 
-#if WITH_EDITOR
 	UE_API UE::MaterialLayers::FLayerSignature GetSignature() const;
 	/** True when the ReadOnly pin is declared and connected. A connection left on a pin whose aggregate was cleared does not count. */
 	bool IsReadOnlyInputActive() const;
@@ -65,7 +67,6 @@ class UMaterialExpressionMaterialAttributeLayers : public UMaterialExpression
 	 * Callers treat null as "no constraint" on the layer and blend functions.
 	 */
 	UE_API static UMaterialExpressionMaterialAttributeLayers* FindInMaterial(UMaterialInterface const* InMaterial);
-#endif
 
 	const TArray<UMaterialFunctionInterface*>& GetLayers() const
 	{
@@ -77,7 +78,6 @@ class UMaterialExpressionMaterialAttributeLayers : public UMaterialExpression
 		return ParamLayers ? ParamLayers->Blends : DefaultLayers.Blends;
 	}
 
-#if WITH_EDITOR
 	const TArray<FText>& GetLayerNames() const
 	{
 		return ParamLayers ? ParamLayers->EditorOnly.LayerNames : DefaultLayers.EditorOnly.LayerNames;
@@ -102,7 +102,6 @@ class UMaterialExpressionMaterialAttributeLayers : public UMaterialExpression
 	{
 		return ParamLayers ? ParamLayers->EditorOnly.LayerStates : DefaultLayers.EditorOnly.LayerStates;
 	}
-#endif // WITH_EDITOR
 
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UMaterialExpressionMaterialFunctionCall>> LayerCallers;
@@ -124,18 +123,13 @@ class UMaterialExpressionMaterialAttributeLayers : public UMaterialExpression
 
 	//~ Begin UObject Interface
 	virtual void PostLoad() override;
-#if WITH_EDITOR
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
-#endif
 	//~ Begin UObject Interface
 
-#if WITH_EDITOR
 	UE_API void OverrideLayerGraph(const FMaterialLayersFunctions* OverrideLayers);
 
 	void RebuildLayerGraph(bool bReportErrors);
-#endif // WITH_EDITOR
 
-#if WITH_EDITOR
 	static void LogError(FMaterialCompiler* Compiler, const TCHAR* Format, ...);
 	bool ValidateLayerConfiguration(FMaterialCompiler* Compiler, bool bReportErrors);
 	// Structural validation against an explicit layers stack, without consulting the cached ParamLayers/DefaultLayers.
@@ -153,17 +147,13 @@ class UMaterialExpressionMaterialAttributeLayers : public UMaterialExpression
 
 	// Same, for the function inputs of a blend function (UMaterialFunctionInterface::GetInputsAndOutputs).
 	static FBlendCallerMAInputs ResolveBlendCallerMAInputs(TArrayView<FFunctionExpressionInput> BlendFunctionInputs);
-#endif // WITH_EDITOR
 
-#if WITH_EDITORONLY_DATA
 	bool IterateDependentFunctions(TFunctionRef<bool(UMaterialFunctionInterface*)> Predicate) const;
 	void GetDependentFunctions(TArray<UMaterialFunctionInterface*>& DependentFunctions) const;
-#endif
 
 	UMaterialFunctionInterface* GetParameterAssociatedFunction(const FHashedMaterialParameterInfo& ParameterInfo) const;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void Build(FMaterialEmitter& Em) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
@@ -178,7 +168,6 @@ class UMaterialExpressionMaterialAttributeLayers : public UMaterialExpression
 	virtual EMaterialValueType GetOutputValueType(int32 OutputIndex) override;
 	virtual bool IsResultMaterialAttributes(int32 OutputIndex, TMaterialRecursionGuard<UMaterialExpression> RecursionGuard) override;
 	virtual bool IsResultSubstrateMaterial(int32 OutputIndex, TMaterialRecursionGuard<UMaterialExpression> RecursionGuard) override {return false;}
-#endif
 	//~ End UMaterialExpression Interface
 
 protected:
@@ -197,12 +186,9 @@ struct FMaterialLayerInput : public FExpressionInput
 
 	FMaterialLayerInput();
 
-#if WITH_EDITOR
 	FString GetInputName() const;
-#endif
 };
 
-#if WITH_EDITOR
 /**
  * The experimental Layer Stack expression has been removed. This shell only exists so materials that still contain it
  * load with their layers, filter sets and connections intact, and fail translation with an error asking for a

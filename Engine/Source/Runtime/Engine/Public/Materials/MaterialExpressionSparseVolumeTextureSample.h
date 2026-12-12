@@ -4,17 +4,22 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Materials/MaterialExpression.h"
 #include "UObject/ObjectMacros.h"
 #include "Materials/MaterialParameters.h"
 #include "Materials/MaterialExpressionSparseVolumeTextureBase.h"
 
+#if WITH_EDITOR
+#include "Materials/MaterialExpression.h"
+#endif
 #include "MaterialExpressionSparseVolumeTextureSample.generated.h"
+
+#define UE_API ENGINE_API
 
 class USparseVolumeTexture;
 enum ETextureMipValueMode : int;
 struct FMaterialParameterMetadata;
 
+#if WITH_EDITOR
 /** Material expression for sampling from a runtime virtual texture. */
 UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
 class UMaterialExpressionSparseVolumeTextureSample : public UMaterialExpressionSparseVolumeTextureBase
@@ -59,21 +64,19 @@ class UMaterialExpressionSparseVolumeTextureSample : public UMaterialExpressionS
 
 protected:
 
-#if WITH_EDITOR
-	ENGINE_API virtual bool CanEditChange(const FProperty* InProperty) const override;
-	ENGINE_API virtual void PostLoad() override;
+	UE_API virtual bool CanEditChange(const FProperty* InProperty) const override;
+	UE_API virtual void PostLoad() override;
 	UE_DEPRECATED_OVERRIDE(5.5, "Use FExpressionInputIterator instead or GetInput() directly.")
-	ENGINE_API virtual TArrayView<FExpressionInput*> GetInputsView() override;
-	ENGINE_API virtual FExpressionInput* GetInput(int32 InputIndex) override;
-	ENGINE_API virtual FName GetInputName(int32 InputIndex) const override;
-	ENGINE_API virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
-	ENGINE_API virtual void Build(FMaterialEmitter& Em) override;
-	ENGINE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
-	ENGINE_API virtual EMaterialValueType GetOutputValueType(int32 OutputIndex) override;
-	ENGINE_API virtual EMaterialValueType GetInputValueType(int32 InputIndex) override;
+	UE_API virtual TArrayView<FExpressionInput*> GetInputsView() override;
+	UE_API virtual FExpressionInput* GetInput(int32 InputIndex) override;
+	UE_API virtual FName GetInputName(int32 InputIndex) const override;
+	UE_API virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
+	UE_API virtual void Build(FMaterialEmitter& Em) override;
+	UE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
+	UE_API virtual EMaterialValueType GetOutputValueType(int32 OutputIndex) override;
+	UE_API virtual EMaterialValueType GetInputValueType(int32 InputIndex) override;
 public:
-	ENGINE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
-#endif
+	UE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 	//~ End UMaterialExpression Interface
 };
 
@@ -99,13 +102,10 @@ class UMaterialExpressionSparseVolumeTextureSampleParameter : public UMaterialEx
 	UPROPERTY(EditAnywhere, Category = MaterialParameter)
 	int32 SortPriority = 32;
 
-#if WITH_EDITOR
 	/** If this is the named parameter from this material expression, then set its value. */
 	bool SetParameterValue(FName InParameterName, USparseVolumeTexture* InValue, EMaterialExpressionSetParameterValueFlags Flags = EMaterialExpressionSetParameterValueFlags::None);
-#endif
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual bool CanRenameNode() const override { return true; }
 	virtual void SetEditableName(const FString& NewName) override { ParameterName = *NewName; }
 	virtual FString GetEditableName() const override { return ParameterName.ToString(); }
@@ -118,9 +118,9 @@ class UMaterialExpressionSparseVolumeTextureSampleParameter : public UMaterialEx
 	virtual bool GetParameterValue(FMaterialParameterMetadata& OutMeta) const override;
 	virtual bool SetParameterValue(const FName& Name, const FMaterialParameterMetadata& Meta, EMaterialExpressionSetParameterValueFlags Flags) override;
 	virtual void Build(FMaterialEmitter& Em) override;
-#endif
-#if WITH_EDITORONLY_DATA
 	virtual FGuid& GetParameterExpressionId() override { return ExpressionGUID; }
-#endif // WITH_EDITORONLY_DATA
 	//~ End UMaterialExpression Interface
 };
+#endif // WITH_EDITOR
+
+#undef UE_API

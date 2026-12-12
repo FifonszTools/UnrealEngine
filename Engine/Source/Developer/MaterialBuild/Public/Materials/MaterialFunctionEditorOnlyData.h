@@ -12,14 +12,12 @@
 
 #include "MaterialFunctionEditorOnlyData.generated.h"
 
-#define UE_API ENGINE_API
-
 class FObjectPreSaveContext;
 
 // Optional, so cooked games never load it, and it exists only in editor targets.
 #if WITH_EDITOR
 /** Editor-only data of a UMaterialFunction: the expressions and comments of its graph. */
-UCLASS(MinimalAPI, Optional)
+UCLASS(MinimalAPI, Optional, ScriptPackage=Engine)
 class UMaterialFunctionEditorOnlyData : public UMaterialFunctionInterfaceEditorOnlyData
 {
 	GENERATED_BODY()
@@ -29,9 +27,7 @@ public:
 	FMaterialExpressionCollection ExpressionCollection;
 
 	//~ Begin UObject Interface.
-	UE_API virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
+	virtual void PreSave(FObjectPreSaveContext ObjectSaveContext) override;
 	//~ End UObject Interface.
 };
 #endif // WITH_EDITOR
-
-#undef UE_API

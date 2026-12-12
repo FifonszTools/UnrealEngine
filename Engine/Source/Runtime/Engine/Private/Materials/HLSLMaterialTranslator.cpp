@@ -24,11 +24,11 @@
 #include "Engine/RendererSettings.h"
 #include "DataDrivenShaderPlatformInfo.h"
 #include "Materials/Material.h"
-#include "Materials/MaterialEditorOnlyData.h"
 #include "Materials/MaterialExpressionInputLoop.h"
 #include "Materials/MaterialInterfaceEngineData.h"
 #if WITH_EDITOR
 #include "Materials/MaterialBuildData.h"
+#include "Materials/MaterialEditorOnlyData.h"
 #endif
 #include "Materials/MaterialExpressionAbsorptionMediumMaterialOutput.h"
 #include "Materials/MaterialExpressionCustomOutput.h"

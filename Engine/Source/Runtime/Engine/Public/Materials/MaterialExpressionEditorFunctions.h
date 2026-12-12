@@ -3,9 +3,11 @@
 
 #pragma once
 
-#include "Materials/MaterialExpression.h"
 #include "UObject/ObjectMacros.h"
 
+#if WITH_EDITOR
+#include "Materials/MaterialExpression.h"
+#endif
 #include "MaterialExpressionEditorFunctions.generated.h"
 
 #define UE_API ENGINE_API

@@ -6,9 +6,11 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
-#include "MaterialExpressionIO.h"
 #include "MaterialValueType.h"
+#if WITH_EDITOR
+#include "MaterialExpressionIO.h"
 #include "Materials/MaterialExpression.h"
+#endif
 #include "MaterialExpressionCustom.generated.h"
 
 #define UE_API ENGINE_API
@@ -26,6 +28,7 @@ enum ECustomMaterialOutputType : int
 	CMOT_MAX,
 };
 
+#if WITH_EDITOR
 USTRUCT()
 struct FCustomInput
 {
@@ -121,14 +124,11 @@ class UMaterialExpressionCustom : public UMaterialExpression
 	bool ShowCode;
 
 	//~ Begin UObject Interface.
-#if WITH_EDITOR
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 	UE_API void RebuildOutputs();
-#endif // WITH_EDITOR
 	virtual void Serialize(FStructuredArchive::FRecord Record) override;
 	//~ End UObject Interface.
 	
-#if WITH_EDITOR
 	//~ Begin UMaterialExpression Interface
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
@@ -151,7 +151,7 @@ class UMaterialExpressionCustom : public UMaterialExpression
 	 * The string search is conservative so ContainsClipInstruction lets the material author override if necessary.
 	 */
 	UE_API bool HasPixelDiscard() const;
-#endif // WITH_EDITOR
 };
+#endif // WITH_EDITOR
 
 #undef UE_API

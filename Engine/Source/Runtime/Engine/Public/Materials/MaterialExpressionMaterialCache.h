@@ -6,10 +6,12 @@
 #include "CoreMinimal.h"
 #include "Misc/Guid.h"
 #include "UObject/ObjectMacros.h"
-#include "MaterialExpressionIO.h"
 #include "MaterialValueType.h"
 #include "MaterialExpressionCustomOutput.h"
 #include "MaterialCache/MaterialCacheVirtualTextureTag.h"
+#if WITH_EDITOR
+#include "MaterialExpressionIO.h"
+#endif
 #include "MaterialExpressionMaterialCache.generated.h"
 
 #define UE_API ENGINE_API
@@ -55,6 +57,7 @@ enum class EMaterialCacheFieldBindMode : uint8
 	Global,
 };
 
+#if WITH_EDITOR
 USTRUCT()
 struct FMaterialExpressionMaterialCacheAttribute
 {
@@ -73,7 +76,6 @@ struct FMaterialExpressionMaterialCacheAttribute
 	FExpressionInput Input;
 };
 
-#if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories = Object, MinimalAPI, meta = (DisplayName = "MaterialCache"))
 class UMaterialExpressionMaterialCache : public UMaterialExpressionCustomOutput
 {

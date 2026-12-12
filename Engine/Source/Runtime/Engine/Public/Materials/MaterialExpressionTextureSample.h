@@ -6,10 +6,14 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
-#include "MaterialExpressionIO.h"
 #include "Materials/MaterialParameters.h"
 #include "Materials/MaterialExpressionTextureBase.h"
+#if WITH_EDITOR
+#include "MaterialExpressionIO.h"
+#endif
 #include "MaterialExpressionTextureSample.generated.h"
+
+#define UE_API ENGINE_API
 
 struct FPropertyChangedEvent;
 enum ETextureMipValueMode : int;
@@ -27,6 +31,7 @@ enum ETextureGatherMode : int
 	TGM_MAX,
 };
 
+#if WITH_EDITOR
 UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
 class UMaterialExpressionTextureSample : public UMaterialExpressionTextureBase
 {
@@ -88,9 +93,6 @@ protected:
 	// Inherited parameter expressions can hide unused input pin
 	uint8 bShowTextureInputPin : 1;
 
-#if WITH_EDITOR
-#endif
-
 public:
 
 	/** only used if Coordinates is not hooked up */
@@ -102,40 +104,37 @@ public:
 	int32 ConstMipValue;
 
 	//~ Begin UObject Interface
-#if WITH_EDITOR
-	ENGINE_API virtual bool CanEditChange(const FProperty* InProperty) const override;
-	ENGINE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
-	ENGINE_API virtual void PostLoad() override;
+	UE_API virtual bool CanEditChange(const FProperty* InProperty) const override;
+	UE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+	UE_API virtual void PostLoad() override;
 
-	ENGINE_API void ApplyChannelNames();
+	UE_API void ApplyChannelNames();
 	FParameterChannelNames GetTextureChannelNames() const
 	{
 		return ChannelNames;
 	}
-#endif // WITH_EDITOR
 	//~ End UObject Interface
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
-	ENGINE_API virtual void Build(FMaterialEmitter& Emitter) override;
+	UE_API virtual void Build(FMaterialEmitter& Emitter) override;
 	UE_DEPRECATED_OVERRIDE(5.5, "Use FExpressionInputIterator instead or GetInput() directly.")
-	ENGINE_API virtual TArrayView<FExpressionInput*> GetInputsView() override;
-	ENGINE_API virtual FExpressionInput* GetInput(int32 InputIndex) override;
-	ENGINE_API virtual FName GetInputName(int32 InputIndex) const override;
-	ENGINE_API virtual int32 GetWidth() const override;
-	ENGINE_API virtual void GetConnectorToolTip(int32 InputIndex, int32 OutputIndex, TArray<FString>& OutToolTip) override;
+	UE_API virtual TArrayView<FExpressionInput*> GetInputsView() override;
+	UE_API virtual FExpressionInput* GetInput(int32 InputIndex) override;
+	UE_API virtual FName GetInputName(int32 InputIndex) const override;
+	UE_API virtual int32 GetWidth() const override;
+	UE_API virtual void GetConnectorToolTip(int32 InputIndex, int32 OutputIndex, TArray<FString>& OutToolTip) override;
 	virtual int32 GetLabelPadding() override { return 8; }
-	ENGINE_API virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
-	ENGINE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
-	ENGINE_API virtual EMaterialValueType GetInputValueType(int32 InputIndex) override;
+	UE_API virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
+	UE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
+	UE_API virtual EMaterialValueType GetInputValueType(int32 InputIndex) override;
 	virtual bool CanIgnoreOutputIndex() override { return true; }
-	#endif // WITH_EDITOR
 	//~ End UMaterialExpression Interface
 
-	ENGINE_API void UpdateTextureResource(class UTexture* InTexture);
+	UE_API void UpdateTextureResource(class UTexture* InTexture);
 	
-#if WITH_EDITOR
-	ENGINE_API int32 CompileMipValue0(class FMaterialCompiler* Compiler);
-	ENGINE_API int32 CompileMipValue1(class FMaterialCompiler* Compiler);
-#endif // WITH_EDITOR
+	UE_API int32 CompileMipValue0(class FMaterialCompiler* Compiler);
+	UE_API int32 CompileMipValue1(class FMaterialCompiler* Compiler);
 };
+#endif // WITH_EDITOR
+
+#undef UE_API

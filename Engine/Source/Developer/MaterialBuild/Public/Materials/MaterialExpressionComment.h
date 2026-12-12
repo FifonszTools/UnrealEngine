@@ -11,7 +11,7 @@
 
 struct FPropertyChangedEvent;
 
-UCLASS(MinimalAPI)
+UCLASS(MinimalAPI, ScriptPackage=Engine)
 class UMaterialExpressionComment : public UMaterialExpression
 {
 	GENERATED_BODY()

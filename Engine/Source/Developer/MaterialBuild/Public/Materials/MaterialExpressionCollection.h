@@ -9,13 +9,13 @@
 
 #include "MaterialExpressionCollection.generated.h"
 
-#define UE_API ENGINE_API
+#define UE_API MATERIALBUILD_API
 
 class UMaterialExpression;
 class UMaterialExpressionComment;
 
 /** The expressions and comments of a material or material function graph, as the material editor shows them. */
-USTRUCT()
+USTRUCT(ScriptPackage=Engine)
 struct FMaterialExpressionCollection
 {
 	GENERATED_BODY()

@@ -123,9 +123,6 @@ extern void PurgeFallbackProxyDependentsImpl(const UMaterialInstance& Instance);
 extern void MarkFallbackProxyDependentDirtyImpl(UObject& Dependent);
 
 #if WITH_EDITORONLY_DATA
-extern const UClass* GetMaterialEditorOnlyDataClassImpl();
-extern UMaterialEditorOnlyData* CastToMaterialEditorOnlyDataImpl(UObject* Object);
-extern void DeclareMaterialConstructClassesImpl(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass);
 extern void Material_SerializeEditorOnlyImpl(UMaterial& Material, FArchive& Ar);
 extern void Material_PostLoadEditorOnlyPreImpl(UMaterial& Material);
 extern void Material_PostLoadEditorOnlyExpressionsImpl(UMaterial& Material);
@@ -1249,21 +1246,6 @@ static struct FEngineMaterialBuildHost final : IMaterialBuildHost
 		Material.GetPartial<FMaterialInterfaceBuildData>().LightingGuid = Guid;
 	}
 
-	virtual const UClass* GetMaterialEditorOnlyDataClass() override
-	{
-		return GetMaterialEditorOnlyDataClassImpl();
-	}
-
-	virtual UMaterialEditorOnlyData* CastToMaterialEditorOnlyData(UObject* Object) override
-	{
-		return CastToMaterialEditorOnlyDataImpl(Object);
-	}
-
-	virtual void DeclareMaterialConstructClasses(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass) override
-	{
-		DeclareMaterialConstructClassesImpl(OutConstructClasses, SpecificSubclass);
-	}
-
 	virtual void Material_SerializeEditorOnly(UMaterial& Material, FArchive& Ar) override
 	{
 		Material_SerializeEditorOnlyImpl(Material, Ar);
@@ -1319,8 +1301,6 @@ static struct FEngineMaterialBuildHost final : IMaterialBuildHost
 		MaterialInstance_ClearFinalStashImpl(Instance);
 	}
 
-	virtual const UClass* GetMaterialFunctionEditorOnlyDataClass() override { return UMaterialFunctionEditorOnlyData::StaticClass(); }
-	virtual UMaterialFunctionEditorOnlyData* CastToMaterialFunctionEditorOnlyData(UMaterialFunctionInterfaceEditorOnlyData* Object) override { return CastChecked<UMaterialFunctionEditorOnlyData>(Object); }
 	virtual void MaterialFunction_PreSaveEditorOnly(UMaterialFunction& Function) override { MaterialFunction_PreSaveEditorOnlyImpl(Function); }
 	virtual void MaterialFunction_PostLoadEditorOnly(UMaterialFunction& Function) override { MaterialFunction_PostLoadEditorOnlyImpl(Function); }
 	virtual TConstArrayView<TObjectPtr<UMaterialExpression>> MaterialFunction_GetExpressions(const UMaterialFunction& Function) override { return MaterialFunction_GetExpressionsImpl(Function); }

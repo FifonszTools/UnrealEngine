@@ -3,12 +3,15 @@
 
 #pragma once
 
+#if WITH_EDITOR
 #include "Materials/MaterialExpression.h"
+#endif
 
 #include "MaterialExpressionExternalCodeBase.generated.h"
 
 #define UE_API ENGINE_API
 
+#if WITH_EDITOR
 UCLASS(abstract, hidecategories=Object, MinimalAPI)
 class UMaterialExpressionExternalCodeBase : public UMaterialExpression
 {
@@ -23,13 +26,12 @@ public:
 	TArray<FName> ExternalCodeIdentifiers;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	UE_API virtual void Build(FMaterialEmitter& Emitter) override;
 	UE_API virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	UE_API virtual void AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis) override;
-#endif
 	//~ End UMaterialExpression Interface
 
 };
+#endif // WITH_EDITOR
 
 #undef UE_API

@@ -3,13 +3,18 @@
 
 #pragma once
 
-#include "Materials/MaterialExpression.h"
-
-#include "UObject/ObjectMacros.h"
-#include "MaterialExpressionIO.h"
+#include "Internationalization/Internationalization.h"
+#include "Internationalization/Text.h"
 #include "MaterialValueType.h"
+#include "UObject/ObjectMacros.h"
 
+#if WITH_EDITOR
+#include "MaterialExpressionIO.h"
+#include "Materials/MaterialExpression.h"
+#endif
 #include "MaterialExpressionConvert.generated.h"
+
+#define UE_API ENGINE_API
 
 class UEdGraphPin;
 
@@ -63,6 +68,7 @@ namespace MaterialExpressionConvertType
 	}
 }
 
+#if WITH_EDITOR
 USTRUCT()
 struct FMaterialExpressionConvertInput
 {
@@ -122,7 +128,6 @@ struct FMaterialExpressionConvertMapping
 	int32 OutputComponentIndex = 0;
 };
 
-#if WITH_EDITOR
 UCLASS(MinimalAPI)
 class UMaterialExpressionConvert : public UMaterialExpression
 {
@@ -144,14 +149,11 @@ public:
 	UMaterialExpressionConvert(const FObjectInitializer& ObjectInitializer);
 
 	//~Begin UObject Interface
-	#if WITH_EDITOR
-	ENGINE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
-	ENGINE_API virtual void PostEditChangeChainProperty(struct FPropertyChangedChainEvent& PropertyChangedEvent) override;
-	#endif // WITH_EDITOR
+	UE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+	UE_API virtual void PostEditChangeChainProperty(struct FPropertyChangedChainEvent& PropertyChangedEvent) override;
 	//~End UObject Interface
 
 	//~ Begin UMaterialExpression Interface
-	#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
@@ -167,14 +169,13 @@ public:
 	virtual bool CanDeletePin(EEdGraphPinDirection PinDirection, int32 PinIndex) const override;
 	virtual void DeletePin(EEdGraphPinDirection PinDirection, int32 PinIndex) override;
 	virtual void RegisterAdditionalMenuActions(FGraphActionMenuBuilder& ActionMenuBuilder, const FText& CategoryName) override;
-	#endif //WITH_EDITOR
 	//~ End UMaterialExpression Interface
 private:
-	#if WITH_EDITOR
 	void RecreateOutputs();
 	bool IsValidComponentIndex(int32 InComponentIndex, EMaterialExpressionConvertType InType) const;
-	#endif //WITH_EDITOR
 };
 #endif // WITH_EDITOR
 
 #undef LOCTEXT_NAMESPACE
+
+#undef UE_API

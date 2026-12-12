@@ -9,17 +9,13 @@
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialExpressionRerouteBase)
 
+#if WITH_EDITOR
 UMaterialExpression* UMaterialExpressionRerouteBase::TraceInputsToRealExpression(int32& OutputIndex) const
 {
-#if WITH_EDITORONLY_DATA
 	TSet<FMaterialExpressionKey> VisitedExpressions;
 	FExpressionInput RealInput = TraceInputsToRealExpressionInternal(VisitedExpressions);
 	OutputIndex = RealInput.OutputIndex;
 	return RealInput.Expression;
-#else
-	OutputIndex = 0;
-	return nullptr;
-#endif
 }
 
 FExpressionInput UMaterialExpressionRerouteBase::TraceInputsToRealInput() const
@@ -31,7 +27,6 @@ FExpressionInput UMaterialExpressionRerouteBase::TraceInputsToRealInput() const
 
 FExpressionInput UMaterialExpressionRerouteBase::TraceInputsToRealExpressionInternal(TSet<FMaterialExpressionKey>& VisitedExpressions) const
 {
-#if WITH_EDITORONLY_DATA
 	FExpressionInput Input;
 	if (GetRerouteInput(Input))
 	{
@@ -63,12 +58,10 @@ FExpressionInput UMaterialExpressionRerouteBase::TraceInputsToRealExpressionInte
 			}
 		}
 	}
-#endif // WITH_EDITORONLY_DATA
 	// We went to nowhere, so bail out.
 	return FExpressionInput();
 }
 
-#if WITH_EDITOR
 EMaterialValueType UMaterialExpressionRerouteBase::GetInputValueType(int32 InputIndex)
 {
 	FExpressionInput Input;

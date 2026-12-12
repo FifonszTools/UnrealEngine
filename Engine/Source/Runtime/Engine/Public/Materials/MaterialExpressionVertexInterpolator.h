@@ -9,6 +9,7 @@
 
 #define UE_API ENGINE_API
 
+#if WITH_EDITOR
 UCLASS(MinimalAPI)
 class UMaterialExpressionVertexInterpolator : public UMaterialExpressionCustomOutput
 {
@@ -17,7 +18,6 @@ class UMaterialExpressionVertexInterpolator : public UMaterialExpressionCustomOu
 	UPROPERTY(meta = (RequiredInput = "true"))
 	FExpressionInput Input;
 
-#if WITH_EDITOR
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	UE_API int32 CompileInput(class FMaterialCompiler* Compiler, int32 AssignedInterpolatorIndex);
@@ -30,19 +30,16 @@ class UMaterialExpressionVertexInterpolator : public UMaterialExpressionCustomOu
 	virtual FExpressionInput* GetInput(int32 InputIndex) override;
 	virtual FName GetInputName(int32 InputIndex) const override { return TEXT("VS"); }
 
-#endif
-
 	virtual FString GetFunctionName() const override { return TEXT("VertexInterpolator"); }
 
 	int32				InterpolatorIndex;
 	EMaterialValueType	InterpolatedType;
 	int32				InterpolatorOffset;
 
-#if WITH_EDITOR
 	// Errors encountered during pre-translation to be appended if the interpolator is actually in-use
 	TArray<TObjectPtr<UMaterialExpression>> CompileErrorExpressions;
 	TArray<FString> CompileErrors;	
-#endif
 };
+#endif // WITH_EDITOR
 
 #undef UE_API

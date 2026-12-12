@@ -6,11 +6,14 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
-#include "Materials/MaterialExpression.h"
 #include "RHIDefinitions.h"
 #include "Shader/ShaderTypes.h"
+#if WITH_EDITOR
+#include "Materials/MaterialExpression.h"
+#endif
 #include "MaterialExpressionCustomOutput.generated.h"
 
+#if WITH_EDITOR
 UCLASS(abstract,collapsecategories, hidecategories = Object, MinimalAPI)
 class UMaterialExpressionCustomOutput : public UMaterialExpression
 {
@@ -25,7 +28,6 @@ public:
 	virtual FString GetFunctionName() const PURE_VIRTUAL(UMaterialExpressionCustomOutput::GetFunctionName, return TEXT("GetCustomOutput"););
 	virtual FString GetDisplayName() const { return GetFunctionName(); }
 
-#if WITH_EDITOR
 	// Allow custom outputs to generate their own source code
 	virtual bool HasCustomSourceOutput() { return false; }
 	virtual bool AllowMultipleCustomOutputs() { return false; }
@@ -42,8 +44,8 @@ public:
 		return GetShaderFrequency();
 		PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
-#endif
 };
+#endif // WITH_EDITOR
 
 
 

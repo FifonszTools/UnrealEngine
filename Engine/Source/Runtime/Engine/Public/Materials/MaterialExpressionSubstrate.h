@@ -5,11 +5,15 @@
 
 #include "CoreMinimal.h"
 #include "Engine/EngineTypes.h"
-#include "MaterialCompiler.h"
-#include "Materials/MaterialExpression.h"
 #include "Rendering/SubstrateMaterialShared.h"
 #include "SubstrateDefinitions.h"
+#if WITH_EDITOR
+#include "MaterialCompiler.h"
+#include "Materials/MaterialExpression.h"
+#endif
 #include "MaterialExpressionSubstrate.generated.h"
+
+#define UE_API ENGINE_API
 
 class FMaterialCompiler;
 struct FSubstrateMaterialComplexity;
@@ -39,15 +43,14 @@ extern int32 CompileSubstrateBlendFunction(FMaterialCompiler* Compiler, const in
 ///////////////////////////////////////////////////////////////////////////////
 // BSDF nodes
 
+#if WITH_EDITOR
 // UMaterialExpressionSubstrateBSDF can only be used for Substrate nodes ouputing SubstrateData that would need a preview,
 UCLASS(MinimalAPI, collapsecategories, hidecategories = Object, Abstract, DisplayName = "Substrate Expression")
 class UMaterialExpressionSubstrateBSDF : public UMaterialExpression
 {
 	GENERATED_UCLASS_BODY()
 
-#if WITH_EDITOR
 	virtual int32 CompilePreview(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
-#endif
 
 	float DielectricSpecularToF0(float SpecularIn)
 	{
@@ -56,7 +59,6 @@ class UMaterialExpressionSubstrateBSDF : public UMaterialExpression
 };
 
 
-#if WITH_EDITOR
 UCLASS(MinimalAPI, collapsecategories, hidecategories = Object, DisplayName = "Substrate Shading Models")
 class UMaterialExpressionSubstrateShadingModels : public UMaterialExpressionSubstrateBSDF
 {
@@ -197,7 +199,6 @@ class UMaterialExpressionSubstrateShadingModels : public UMaterialExpressionSubs
 	TObjectPtr<class USubsurfaceProfile> SubsurfaceProfile;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual FExpressionInput* GetInput(int32 InputIndex) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void Build(FMaterialEmitter& Emitter) override;
@@ -254,10 +255,8 @@ class UMaterialExpressionSubstrateShadingModels : public UMaterialExpressionSubs
 		FExpressionInput& ClearCoatNormal, FExpressionInput& CustomTangent,
 		const bool bHasSSS, USubsurfaceProfile* SSSProfile,
 		const class UMaterialEditorOnlyData* EditorOnlyData = nullptr /*Used to provide default values from the root node pins*/);
-#endif
 	//~ End UMaterialExpression Interface
 };
-#endif // WITH_EDITOR
 
 UCLASS(MinimalAPI, collapsecategories, hidecategories = Object, DisplayName = "Substrate Slab")
 class UMaterialExpressionSubstrateSlabBSDF : public UMaterialExpressionSubstrateBSDF
@@ -394,7 +393,6 @@ class UMaterialExpressionSubstrateSlabBSDF : public UMaterialExpressionSubstrate
 	TEnumAsByte<enum EMaterialSubSurfaceType> SubSurfaceType = MSS_None;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
@@ -420,11 +418,9 @@ class UMaterialExpressionSubstrateSlabBSDF : public UMaterialExpressionSubstrate
 	bool HasSpecularProfile() const;
 
 	FSubstrateMaterialComplexity GetHighestComplexity() const;
-#endif
 	//~ End UMaterialExpression Interface
 };
 
-#if WITH_EDITOR
 UCLASS(MinimalAPI, collapsecategories, hidecategories = Object, DisplayName = "Substrate Simple Clear Coat")
 class UMaterialExpressionSubstrateSimpleClearCoatBSDF : public UMaterialExpressionSubstrateBSDF
 {
@@ -479,7 +475,6 @@ class UMaterialExpressionSubstrateSimpleClearCoatBSDF : public UMaterialExpressi
 	FExpressionInput BottomNormal;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
@@ -490,7 +485,6 @@ class UMaterialExpressionSubstrateSimpleClearCoatBSDF : public UMaterialExpressi
 	virtual FSubstrateOperator* SubstrateGenerateMaterialTopologyTree(struct FSubstrateTranslatorDataInterface& SubstrateTranslatorData, class UMaterialExpression* Parent, int32 OutputIndex) override;
 	virtual FName GetInputName(int32 InputIndex) const override;
 	virtual void GetExpressionToolTip(TArray<FString>& OutToolTip) override;
-#endif
 	//~ End UMaterialExpression Interface
 };
 
@@ -528,7 +522,6 @@ class UMaterialExpressionSubstrateVolumetricFogCloudBSDF : public UMaterialExpre
 	uint32 bEmissiveOnly : 1;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
@@ -558,7 +551,6 @@ class UMaterialExpressionSubstrateVolumetricFogCloudBSDF : public UMaterialExpre
 		FExpressionInput& Albedo, FExpressionInput& Extinction, FExpressionInput& EmissiveColor, FExpressionInput& AmbientOcclusion,
 		bool bEmissiveOnly,
 		const class UMaterialEditorOnlyData* EditorOnlyData = nullptr /*Used to provide default values from the root node pins*/);
-#endif
 	//~ End UMaterialExpression Interface
 };
 
@@ -586,7 +578,6 @@ class UMaterialExpressionSubstrateUnlitBSDF : public UMaterialExpressionSubstrat
 	FExpressionInput Normal;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
@@ -595,7 +586,6 @@ class UMaterialExpressionSubstrateUnlitBSDF : public UMaterialExpressionSubstrat
 	virtual bool IsResultSubstrateMaterial(int32 OutputIndex, TMaterialRecursionGuard<UMaterialExpression> RecursionGuard) override;
 	virtual void GatherSubstrateMaterialInfo(FSubstrateMaterialInfo& SubstrateMaterialInfo, int32 OutputIndex) override;
 	virtual FSubstrateOperator* SubstrateGenerateMaterialTopologyTree(struct FSubstrateTranslatorDataInterface& SubstrateTranslatorData, class UMaterialExpression* Parent, int32 OutputIndex) override;
-#endif
 	//~ End UMaterialExpression Interface
 };
 
@@ -647,7 +637,6 @@ class UMaterialExpressionSubstrateHairBSDF : public UMaterialExpressionSubstrate
 	FExpressionInput EmissiveColor;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
@@ -656,7 +645,6 @@ class UMaterialExpressionSubstrateHairBSDF : public UMaterialExpressionSubstrate
 	virtual bool IsResultSubstrateMaterial(int32 OutputIndex, TMaterialRecursionGuard<UMaterialExpression> RecursionGuard) override;
 	virtual void GatherSubstrateMaterialInfo(FSubstrateMaterialInfo& SubstrateMaterialInfo, int32 OutputIndex) override;
 	virtual FSubstrateOperator* SubstrateGenerateMaterialTopologyTree(struct FSubstrateTranslatorDataInterface& SubstrateTranslatorData, class UMaterialExpression* Parent, int32 OutputIndex) override;
-#endif
 	//~ End UMaterialExpression Interface
 };
 
@@ -718,7 +706,6 @@ class UMaterialExpressionSubstrateEyeBSDF : public UMaterialExpressionSubstrateB
 	TObjectPtr<class USubsurfaceProfile> SubsurfaceProfile;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
@@ -727,7 +714,6 @@ class UMaterialExpressionSubstrateEyeBSDF : public UMaterialExpressionSubstrateB
 	virtual bool IsResultSubstrateMaterial(int32 OutputIndex, TMaterialRecursionGuard<UMaterialExpression> RecursionGuard) override;
 	virtual void GatherSubstrateMaterialInfo(FSubstrateMaterialInfo& SubstrateMaterialInfo, int32 OutputIndex) override;
 	virtual FSubstrateOperator* SubstrateGenerateMaterialTopologyTree(struct FSubstrateTranslatorDataInterface& SubstrateTranslatorData, class UMaterialExpression* Parent, int32 OutputIndex) override;
-#endif
 	//~ End UMaterialExpression Interface
 };
 
@@ -803,7 +789,6 @@ class UMaterialExpressionSubstrateSingleLayerWaterBSDF : public UMaterialExpress
 	FExpressionInput ColorScaleBehindWater;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
@@ -812,7 +797,6 @@ class UMaterialExpressionSubstrateSingleLayerWaterBSDF : public UMaterialExpress
 	virtual bool IsResultSubstrateMaterial(int32 OutputIndex, TMaterialRecursionGuard<UMaterialExpression> RecursionGuard) override;
 	virtual void GatherSubstrateMaterialInfo(FSubstrateMaterialInfo& SubstrateMaterialInfo, int32 OutputIndex) override;
 	virtual FSubstrateOperator* SubstrateGenerateMaterialTopologyTree(struct FSubstrateTranslatorDataInterface& SubstrateTranslatorData, class UMaterialExpression* Parent, int32 OutputIndex) override;
-#endif
 	//~ End UMaterialExpression Interface
 };
 
@@ -828,7 +812,6 @@ class UMaterialExpressionSubstrateLightFunction : public UMaterialExpressionSubs
 	FExpressionInput Color;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
@@ -852,7 +835,6 @@ class UMaterialExpressionSubstrateLightFunction : public UMaterialExpressionSubs
 	static MIR::FValueRef BuildCommon(FMaterialEmitter& Em,
 		FExpressionInput& Color,
 		const UMaterialEditorOnlyData* EditorOnlyData = nullptr);
-#endif
 	//~ End UMaterialExpression Interface
 };
 
@@ -922,7 +904,6 @@ class UMaterialExpressionSubstrateToonBSDF : public UMaterialExpressionSubstrate
 	FExpressionInput ToonProfile;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
@@ -931,7 +912,6 @@ class UMaterialExpressionSubstrateToonBSDF : public UMaterialExpressionSubstrate
 	virtual bool IsResultSubstrateMaterial(int32 OutputIndex, TMaterialRecursionGuard<UMaterialExpression> RecursionGuard) override;
 	virtual void GatherSubstrateMaterialInfo(FSubstrateMaterialInfo& SubstrateMaterialInfo, int32 OutputIndex) override;
 	virtual FSubstrateOperator* SubstrateGenerateMaterialTopologyTree(struct FSubstrateTranslatorDataInterface& SubstrateTranslatorData, class UMaterialExpression* Parent, int32 OutputIndex) override;
-#endif
 	//~ End UMaterialExpression Interface
 };
 
@@ -1030,7 +1010,6 @@ class UMaterialExpressionSubstrateVolumetric6AxisBSDF : public UMaterialExpressi
 	FExpressionInput EmissiveColor;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
@@ -1039,7 +1018,6 @@ class UMaterialExpressionSubstrateVolumetric6AxisBSDF : public UMaterialExpressi
 	virtual bool IsResultSubstrateMaterial(int32 OutputIndex, TMaterialRecursionGuard<UMaterialExpression> RecursionGuard) override;
 	virtual void GatherSubstrateMaterialInfo(FSubstrateMaterialInfo& SubstrateMaterialInfo, int32 OutputIndex) override;
 	virtual FSubstrateOperator* SubstrateGenerateMaterialTopologyTree(struct FSubstrateTranslatorDataInterface& SubstrateTranslatorData, class UMaterialExpression* Parent, int32 OutputIndex) override;
-#endif
 	//~ End UMaterialExpression Interface
 };
 
@@ -1061,7 +1039,6 @@ class UMaterialExpressionSubstratePostProcess : public UMaterialExpressionSubstr
 	FExpressionInput Opacity;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
@@ -1085,7 +1062,6 @@ class UMaterialExpressionSubstratePostProcess : public UMaterialExpressionSubstr
 	static MIR::FValueRef BuildCommon(FMaterialEmitter& Em,
 		FExpressionInput& Color, FExpressionInput& Opacity,
 		const UMaterialEditorOnlyData* EditorOnlyData = nullptr);
-#endif
 	//~ End UMaterialExpression Interface
 };
 
@@ -1107,7 +1083,6 @@ class UMaterialExpressionSubstrateUI : public UMaterialExpressionSubstrateBSDF
 	FExpressionInput Opacity;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
@@ -1131,7 +1106,6 @@ class UMaterialExpressionSubstrateUI : public UMaterialExpressionSubstrateBSDF
 	static MIR::FValueRef BuildCommon(FMaterialEmitter& Em,
 		FExpressionInput& Color, FExpressionInput& Opacity,
 		const UMaterialEditorOnlyData* EditorOnlyData = nullptr);
-#endif
 	//~ End UMaterialExpression Interface
 };
 
@@ -1153,7 +1127,6 @@ class UMaterialExpressionSubstrateConvertToDecal : public UMaterialExpressionSub
 	FExpressionInput Coverage;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
@@ -1162,7 +1135,6 @@ class UMaterialExpressionSubstrateConvertToDecal : public UMaterialExpressionSub
 	virtual bool IsResultSubstrateMaterial(int32 OutputIndex, TMaterialRecursionGuard<UMaterialExpression> RecursionGuard) override;
 	virtual void GatherSubstrateMaterialInfo(FSubstrateMaterialInfo& SubstrateMaterialInfo, int32 OutputIndex) override;
 	virtual FSubstrateOperator* SubstrateGenerateMaterialTopologyTree(struct FSubstrateTranslatorDataInterface& SubstrateTranslatorData, class UMaterialExpression* Parent, int32 OutputIndex) override;
-#endif
 	//~ End UMaterialExpression Interface
 };
 
@@ -1206,12 +1178,11 @@ class UMaterialExpressionSubstrateConvertMaterialAttributes : public UMaterialEx
 	TEnumAsByte<enum EMaterialShadingModel> ShadingModelOverride = MSM_DefaultLit;
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	virtual FExpressionInput* GetInput(int32 InputIndex) override;
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void Build(FMaterialEmitter& Emitter) override;
-	ENGINE_API static int32 CompileDefaultSlab(class FMaterialCompiler* Compiler, int32 EmissiveOverride);
-	ENGINE_API static int32 CompileDefaultSlab(class FMaterialCompiler* Compiler, FVector3f EmissiveOverride = FVector3f::Zero());
+	UE_API static int32 CompileDefaultSlab(class FMaterialCompiler* Compiler, int32 EmissiveOverride);
+	UE_API static int32 CompileDefaultSlab(class FMaterialCompiler* Compiler, FVector3f EmissiveOverride = FVector3f::Zero());
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual EMaterialValueType GetOutputValueType(int32 OutputIndex) override;
 	virtual EMaterialValueType GetInputValueType(int32 InputIndex) override;
@@ -1247,7 +1218,6 @@ class UMaterialExpressionSubstrateConvertMaterialAttributes : public UMaterialEx
 		FExpressionInput& WaterScatteringCoefficients, FExpressionInput& WaterAbsorptionCoefficients, FExpressionInput& WaterPhaseG, FExpressionInput& ColorScaleBehindWater,
 		const bool bHasSSS, USubsurfaceProfile* SSSProfile,
 		const bool bShadingModelFromExpression);
-#endif // WITH_EDITOR
 	//~ End UMaterialExpression Interface
 };
 #endif // WITH_EDITOR
@@ -1700,9 +1670,9 @@ class UMaterialExpressionSubstrateToonProfileParameter : public UMaterialExpress
 	virtual FName GetParameterName() const override { return ParameterName; }
 	virtual void SetParameterName(const FName& Name) override { ParameterName = Name; }
 	virtual bool CanRenameNode() const override { return false; } // The name is only settable from detail panel.
-	ENGINE_API virtual FString GetEditableName() const override;
-	ENGINE_API virtual void SetEditableName(const FString& NewName) override;
-	ENGINE_API virtual void ValidateParameterName(const bool bAllowDuplicateName) override;
+	UE_API virtual FString GetEditableName() const override;
+	UE_API virtual void SetEditableName(const FString& NewName) override;
+	UE_API virtual void ValidateParameterName(const bool bAllowDuplicateName) override;
 	virtual FGuid& GetParameterExpressionId() override { return ExpressionGUID; }
 	virtual bool GetParameterValue(FMaterialParameterMetadata& OutMeta) const override
 	{
@@ -1777,3 +1747,5 @@ class UMaterialExpressionSubstrateSelectToonProfile : public UMaterialExpression
 	//~ End UMaterialExpression Interface
 };
 #endif // WITH_EDITOR
+
+#undef UE_API

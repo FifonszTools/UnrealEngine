@@ -15,9 +15,9 @@
 #include "Engine/SubsurfaceProfile.h"
 #include "Engine/SpecularProfile.h"
 #include "Engine/ToonProfile.h"
-#include "MaterialExpressionIO.h"
 
 #if WITH_EDITOR
+#include "MaterialExpressionIO.h"
 #include "SubstrateMaterial.h"
 #include "SubstrateTranslatorCommon.h"
 #include "Materials/MaterialEditorOnlyData.h"
@@ -791,15 +791,12 @@ bool UMaterialExpressionSubstrateShadingModels::HasAnisotropy() const
 	return Anisotropy.IsConnected();
 }
 
-#endif // WITH_EDITOR
-
 
 UMaterialExpressionSubstrateBSDF::UMaterialExpressionSubstrateBSDF(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
 }
 
-#if WITH_EDITOR
 int32 UMaterialExpressionSubstrateBSDF::CompilePreview(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	// Compile the SubstrateData output.
@@ -808,7 +805,6 @@ int32 UMaterialExpressionSubstrateBSDF::CompilePreview(class FMaterialCompiler* 
 	int32 PreviewCodeChunk = Compiler->SubstrateCompilePreview(SubstrateDataCodeChunk);
 	return PreviewCodeChunk;
 }
-#endif
 
 UMaterialExpressionSubstrateSlabBSDF::UMaterialExpressionSubstrateSlabBSDF(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
@@ -821,15 +817,12 @@ UMaterialExpressionSubstrateSlabBSDF::UMaterialExpressionSubstrateSlabBSDF(const
 		FConstructorStatics() : NAME_Substrate(LOCTEXT("Substrate BSDFs", "Substrate BSDFs")) { }
 	};
 	static FConstructorStatics ConstructorStatics;
-#if WITH_EDITORONLY_DATA
 	MenuCategories.Add(ConstructorStatics.NAME_Substrate);
-#endif
 
 	// Sanity check
 	static_assert(MSS_MAX == SSS_TYPE_COUNT);
 }
 
-#if WITH_EDITOR
 int32 UMaterialExpressionSubstrateSlabBSDF::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	FGuid PathUniqueId = Compiler->SubstrateTreeStackGetPathUniqueId();

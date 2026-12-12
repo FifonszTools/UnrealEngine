@@ -10,7 +10,9 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
+#if WITH_EDITOR
 #include "Materials/MaterialExpression.h"
+#endif
 #include "MaterialExpressionTextureBase.generated.h"
 
 #define UE_API ENGINE_API
@@ -21,6 +23,7 @@ struct FPropertyChangedEvent;
 enum EMaterialSamplerType : int;
 enum EShaderPlatform : uint16;
 
+#if WITH_EDITOR
 UCLASS(abstract, hidecategories=Object, MinimalAPI)
 class UMaterialExpressionTextureBase : public UMaterialExpression 
 {
@@ -39,20 +42,15 @@ public:
 	uint8 IsDefaultMeshpaintTexture:1 = false;
 	
 	//~ Begin UObject Interface
-#if WITH_EDITOR
 	UE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
-#endif // WITH_EDITOR
 	//~ End UObject Interface
 
 	//~ Begin UMaterialExpression Interface
-#if WITH_EDITOR
 	UE_API virtual FString GetDescription() const override;
 	UE_API virtual bool MatchesSearchQuery(const TCHAR* SearchQuery) override;
 	UE_API virtual FText GetPreviewOverlayText() const override;
-#endif
 	//~ End UMaterialExpression Interface
 
-#if WITH_EDITOR
 	/** 
 	 * Callback to get any texture reference this expression emits.
 	 * This is used to link the compiled uniform expressions with their default texture values. 
@@ -86,7 +84,7 @@ public:
 
 	UE_DEPRECATED(5.8, "Use MaterialExpressionUtils::VerifySamplerType instead.")
 	static UE_API bool VerifySamplerType(EShaderPlatform ShaderPlatform,const ITargetPlatform* TargetPlatform,const UTexture* Texture,EMaterialSamplerType SamplerType,FString& OutErrorMessage);
-#endif // WITH_EDITOR
 };
+#endif // WITH_EDITOR
 
 #undef UE_API
