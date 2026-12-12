@@ -927,14 +927,13 @@ public:
 			return;
 		}
 
-		const TSharedRef<ILoreSourceControlBranchHistoryController> BranchHistoryController = LoreSourceControlBranchHistoryController::Get();
-		if (!BranchHistoryController->IsRestoreAsLatestAllowed())
+		if (!LoreSourceControlHandlers::CanRestoreAsLatest())
 		{
 			UE_LOGF(LogLoreBranchExplorer, Warning, "Could not restore revision '%ls' as latest: restore is not allowed right now.", *InRevisionId);
 			return;
 		}
 
-		BranchHistoryController->RestoreAsLatest(CurrentRepositoryRoot);
+		LoreSourceControlHandlers::RestoreAsLatest(CurrentRepositoryRoot);
 	}
 
 	virtual FLoreSourceControlAvailable& OnProviderAvailable() override

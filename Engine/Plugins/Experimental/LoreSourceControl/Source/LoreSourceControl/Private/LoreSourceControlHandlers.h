@@ -29,6 +29,13 @@ namespace LoreSourceControlHandlers
 
 	bool CanUnarchiveBranch(const FString& InRepositoryRoot, const FString& InTargetBranchId, FText* OutErrorMessage = nullptr);
 	bool UnarchiveBranch(const FString& InRepositoryRoot, const FString& InTargetBranchId);
+	/** Asks the server, as the branch cache can lag behind an archive made elsewhere; a failed request reads as not archived */
+	bool IsBranchRemotelyArchived(const FString& InRepositoryRoot, const FString& InBranchId);
+
+	/** Blocked while the active editor modes don't allow auto-saving */
+	bool CanRestoreAsLatest();
+	/** Promotes the revision the repository's local branch is synced to as its latest, once the user confirms and describes it; returns false when cancelled or failed */
+	bool RestoreAsLatest(const FString& InRepositoryRoot);
 
 	void DisplaySourceControlOperationNotification(const FText& Message, SNotificationItem::ECompletionState CompletionState);
 

@@ -4,7 +4,6 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "ILoreSourceControlBranchHistoryController.h"
 #include "Layout/Visibility.h"
 #include "Input/Reply.h"
 #include "Widgets/DeclarativeSyntaxSupport.h"
@@ -16,6 +15,10 @@
 #include "Widgets/Input/SMultiLineEditableTextBox.h"
 
 #define UE_API LORESOURCECONTROLSLATE_API
+
+class SButton;
+class SWindow;
+struct FLoreBranchExplorerRevisionData;
 
 namespace ERestoreAsLatestResults
 {
@@ -29,14 +32,15 @@ namespace ERestoreAsLatestResults
 class SLoreRestoreAsLatestWidget : public SCompoundWidget
 {
 public:
-	SLATE_BEGIN_ARGS(SLoreRestoreAsLatestWidget)	{}
+	SLATE_BEGIN_ARGS(SLoreRestoreAsLatestWidget)
+		: _RevisionNumber(0)
+	{}
 
 		SLATE_ARGUMENT(TSharedPtr<SWindow>, ParentWindow)
-		SLATE_ARGUMENT(TSharedPtr<ILoreSourceControlBranchHistoryController>, Controller);
-		SLATE_ARGUMENT(TArray<TSharedPtr<FLoreSourceControlBranchHistoryData>>, Items)
-
-		/** Repository being restored, which the listed revisions belong to. */
-		SLATE_ARGUMENT(FString, RepositoryRoot)
+		/** The revisions promoting sets aside, newest first */
+		SLATE_ARGUMENT(TArray<TSharedPtr<FLoreBranchExplorerRevisionData>>, Items)
+		/** The revision being promoted */
+		SLATE_ARGUMENT(uint64, RevisionNumber)
 
 	SLATE_END_ARGS()
 
@@ -53,7 +57,7 @@ public:
 
 private:
 	/** Callback to generate ListBoxRows */
-	UE_API TSharedRef<ITableRow> OnGenerateRowForList(TSharedPtr<FLoreSourceControlBranchHistoryData> InItem, const TSharedRef<STableViewBase>& OwnerTable);
+	UE_API TSharedRef<ITableRow> OnGenerateRowForList(TSharedPtr<FLoreBranchExplorerRevisionData> InItem, const TSharedRef<STableViewBase>& OwnerTable);
 
 	/** Called when the Restore as Latest button is clicked */
 	UE_API FReply RestoreClicked();
@@ -69,8 +73,6 @@ private:
 	UE_API virtual FReply OnKeyDown(const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent) override;
 	//~ End SWidget Interface
 
-	TSharedPtr<ILoreSourceControlBranchHistoryController> Controller;
-
 	/** Closing the window without using either button has to read as a cancellation, never as consent to promote */
 	ERestoreAsLatestResults::Type DialogResult = ERestoreAsLatestResults::RESTOREASLATEST_CANCEL;
 
@@ -78,13 +80,10 @@ private:
 	TWeakPtr<SWindow> ParentFrame;
 
 	/** The objects to display in the List View */
-	TArray<TSharedPtr<FLoreSourceControlBranchHistoryData>> Items;
-
-	/** Repository the listed revisions belong to */
-	FString RepositoryRoot;
+	TArray<TSharedPtr<FLoreBranchExplorerRevisionData>> Items;
 
 	/** ListBox for displaying snapshots */
-	TSharedPtr<SListView<TSharedPtr<FLoreSourceControlBranchHistoryData>>> ListView;
+	TSharedPtr<SListView<TSharedPtr<FLoreBranchExplorerRevisionData>>> ListView;
 
 	/** Description Text Box */
 	TSharedPtr<SMultiLineEditableTextBox> MultiLineTextBox;

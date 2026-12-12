@@ -2,8 +2,10 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "SLoreRestoreAsLatest.h"
+#include "ILoreSourceControlBranchExplorerController.h"
 #include "ISourceControlModule.h"
-#include "SLoreSourceControlBranchHistoryListRow.h"
+#include "ISourceControlProvider.h"
+#include "SAvatar.h"
 #include "Brushes/SlateDynamicImageBrush.h"
 #include "Styling/AppStyle.h"
 #include "Styling/StyleColors.h"
@@ -14,17 +16,108 @@
 #include "Widgets/Input/SHyperlink.h"
 #include "Widgets/Text/SRichTextBlock.h"
 #include "Widgets/Views/SListView.h"
+#include "Widgets/Views/SHeaderRow.h"
+#include "Widgets/Images/SImage.h"
+#include "Widgets/Layout/SBox.h"
+#include "Widgets/SNullWidget.h"
+#include "Widgets/Text/STextBlock.h"
 #include "Framework/Application/SlateApplication.h"
 #include "SPrimaryButton.h"
 
 #define LOCTEXT_NAMESPACE "SLoreSourceControlConflict"
 
+namespace RestoreAsLatestDefs
+{
+	const FName ColumnID_Number("No.");
+	const FName ColumnID_Details("Details");
+}
+
+/** A revision promoting sets aside, drawn as a collapsed Branch History row */
+class SLoreRestoreAsLatestRow : public SMultiColumnTableRow<TSharedPtr<FLoreBranchExplorerRevisionData>>
+{
+public:
+	SLATE_BEGIN_ARGS(SLoreRestoreAsLatestRow) {}
+		SLATE_ARGUMENT(TSharedPtr<FLoreBranchExplorerRevisionData>, Item)
+	SLATE_END_ARGS()
+
+	void Construct(const FArguments& InArgs, const TSharedRef<STableViewBase>& InOwnerTableView)
+	{
+		Item = InArgs._Item;
+
+		SMultiColumnTableRow<TSharedPtr<FLoreBranchExplorerRevisionData>>::Construct(FSuperRowType::FArguments(), InOwnerTableView);
+	}
+
+	virtual TSharedRef<SWidget> GenerateWidgetForColumn(const FName& InColumnName) override
+	{
+		if (InColumnName == RestoreAsLatestDefs::ColumnID_Number)
+		{
+			return SNew(SBox)
+				.MinDesiredHeight(26.f)
+				.VAlign(VAlign_Center)
+				.Padding(32.f, 2.f, 0.f, 2.f)
+				[
+					SNew(STextBlock)
+					.Text(FText::AsNumber(Item->Number, &FNumberFormattingOptions::DefaultNoGrouping()))
+				];
+		}
+
+		if (InColumnName == RestoreAsLatestDefs::ColumnID_Details)
+		{
+			const FText CreatorName = FText::FromString(Item->CreatedBy.DisplayName);
+			FString Message = Item->Message;
+			Message.ReplaceInline(TEXT("\r\n"), TEXT(" "));
+			Message.ReplaceInline(TEXT("\n"), TEXT(" "));
+
+			return SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				.Padding(12.f, 2.f, 4.f, 2.f)
+				[
+					SNew(SAvatar)
+					.Identifier(Item->CreatedBy.Id.Replace(TEXT("-"), TEXT("")))
+					.Description(Item->CreatedBy.DisplayName)
+					.ToolTipText(CreatorName)
+				]
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				.Padding(4.f, 2.f)
+				[
+					SNew(STextBlock)
+					.Text(CreatorName)
+					.Font(FAppStyle::Get().GetFontStyle("NormalFontBold"))
+					.ToolTipText(FText::Format(LOCTEXT("UserId", "Id: {0}"), FText::FromString(Item->CreatedBy.Id)))
+				]
+				+ SHorizontalBox::Slot()
+				.FillWidth(1.f)
+				.VAlign(VAlign_Center)
+				.Padding(4.f, 2.f, 0.f, 2.f)
+				[
+					SNew(STextBlock)
+					.Text(FText::FromString(MoveTemp(Message)))
+					.ToolTipText(FText::FromString(Item->Message))
+					.OverflowPolicy(ETextOverflowPolicy::Ellipsis)
+				];
+		}
+
+		return SNullWidget::NullWidget;
+	}
+
+	// The list only reads; Single selection is kept for the hover highlight
+	virtual FReply OnMouseButtonDown(const FGeometry& InGeometry, const FPointerEvent& InMouseEvent) override
+	{
+		return FReply::Handled();
+	}
+
+private:
+	TSharedPtr<FLoreBranchExplorerRevisionData> Item;
+};
+
 void SLoreRestoreAsLatestWidget::Construct(const FArguments& InArgs)
 {
 	ParentFrame = InArgs._ParentWindow;
-	Controller = InArgs._Controller;
 	Items = InArgs._Items;
-	RepositoryRoot = InArgs._RepositoryRoot;
 
 	FText Message = LOCTEXT("DialogText", "All changes in the following revisions will be set aside. They will be accessible only through the Branch History.\r\n\r\n"
 	"Other team members will need to sync to the new latest revision, and they may lose work in progress. Consider coordinating with your team before you continue.");
@@ -34,7 +127,7 @@ void SLoreRestoreAsLatestWidget::Construct(const FArguments& InArgs)
 	.Style(&FAppStyle::Get().GetWidgetStyle<FHeaderRowStyle>("TableView.Header"));
 
 	ListViewHeaderRow->AddColumn(
-		SHeaderRow::Column(SLoreSourceControlBranchHistoryWidgetDefs::ColumnID_SequenceLabel)
+		SHeaderRow::Column(RestoreAsLatestDefs::ColumnID_Number)
 		.DefaultLabel(LOCTEXT("ColumnLabel_Sequence", "No."))
 		.FixedWidth(85.f)
 		.HeaderContentPadding(FMargin(32.0f, 0.0f, 0.0f, 0.0f))
@@ -42,7 +135,7 @@ void SLoreRestoreAsLatestWidget::Construct(const FArguments& InArgs)
 	);
 
 	ListViewHeaderRow->AddColumn(
-		SHeaderRow::Column(SLoreSourceControlBranchHistoryWidgetDefs::ColumnID_DetailsLabel)
+		SHeaderRow::Column(RestoreAsLatestDefs::ColumnID_Details)
 		.DefaultLabel(LOCTEXT("ColumnLabel_Details", "Details"))
 	);
 
@@ -122,7 +215,7 @@ void SLoreRestoreAsLatestWidget::Construct(const FArguments& InArgs)
 				.FillHeight(1.f)
 				.Padding(0.f)
 				[
-					SAssignNew(ListView, SListView<TSharedPtr<FLoreSourceControlBranchHistoryData>>)
+					SAssignNew(ListView, SListView<TSharedPtr<FLoreBranchExplorerRevisionData>>)
 					.ListItemsSource(&Items)
 					.OnGenerateRow(this, &SLoreRestoreAsLatestWidget::OnGenerateRowForList)
 					.HeaderRow(ListViewHeaderRow)
@@ -167,7 +260,7 @@ void SLoreRestoreAsLatestWidget::Construct(const FArguments& InArgs)
 		.WidthOverride(520.f)
 		[
 			SAssignNew(MultiLineTextBox, SMultiLineEditableTextBox)
-			.Text(FText::Format(LOCTEXT("DescriptionHintText", "[Restored Revision {0} as latest] "), Controller->GetLocalSnapshotSequence(RepositoryRoot)))
+			.Text(FText::Format(LOCTEXT("DescriptionHintText", "[Restored Revision {0} as latest] "), InArgs._RevisionNumber))
 		]
 	];
 	
@@ -207,15 +300,10 @@ void SLoreRestoreAsLatestWidget::ModalTick(float InDeltaTime)
 	}
 }
 
-TSharedRef<ITableRow> SLoreRestoreAsLatestWidget::OnGenerateRowForList(TSharedPtr<FLoreSourceControlBranchHistoryData> InItem, const TSharedRef<STableViewBase>& OwnerTable)
+TSharedRef<ITableRow> SLoreRestoreAsLatestWidget::OnGenerateRowForList(TSharedPtr<FLoreBranchExplorerRevisionData> InItem, const TSharedRef<STableViewBase>& OwnerTable)
 {
-	TSharedRef<ITableRow> Row = SNew(SLoreSourceControlBranchHistoryListRow, OwnerTable)
-		.Controller(Controller)
-		.Item(InItem)
-		.PreviewMode(true)
-		.RepositoryRootOverride(RepositoryRoot);
-
-	return Row;
+	return SNew(SLoreRestoreAsLatestRow, OwnerTable)
+		.Item(InItem);
 }
 
 FReply SLoreRestoreAsLatestWidget::RestoreClicked()

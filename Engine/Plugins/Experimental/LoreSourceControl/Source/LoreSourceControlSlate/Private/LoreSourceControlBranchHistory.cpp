@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "LoreSourceControlBranchHistory.h"
+#include "ILoreSourceControlBranchExplorerController.h"
 #include "Containers/Ticker.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Input/Reply.h"
@@ -646,17 +647,28 @@ public:
 		NewWindow->SetTitle(FText::FromString("Restore revision as Latest"));
 
 		const uint64 LocalSnapshotSequence = GetLocalSnapshotSequence(InRepositoryRoot);
-		TArray<TSharedPtr<FLoreSourceControlBranchHistoryData>> FilteredSnapshots = Snapshots.FilterByPredicate([LocalSnapshotSequence](TSharedPtr<FLoreSourceControlBranchHistoryData> Element)
+		TArray<TSharedPtr<FLoreBranchExplorerRevisionData>> RevisionsToSkip;
+		for (const TSharedPtr<FLoreSourceControlBranchHistoryData>& Snapshot : Snapshots)
+		{
+			if (Snapshot->Sequence > LocalSnapshotSequence)
 			{
-				return Element->Sequence > LocalSnapshotSequence;
-			});
+				TSharedPtr<FLoreBranchExplorerRevisionData> Revision = MakeShared<FLoreBranchExplorerRevisionData>();
+				Revision->Id = Snapshot->Id;
+				Revision->BranchId = Snapshot->BranchId;
+				Revision->Message = Snapshot->Message;
+				Revision->CreatedBy.Id = Snapshot->CreatedBy.Id;
+				Revision->CreatedBy.DisplayName = Snapshot->CreatedBy.DisplayName;
+				Revision->CreatedAt = Snapshot->CreatedAt;
+				Revision->Number = static_cast<int64>(Snapshot->Sequence);
+				RevisionsToSkip.Add(MoveTemp(Revision));
+			}
+		}
 
 		TSharedRef<SLoreRestoreAsLatestWidget> RestoreAsLatestWidget =
 			SNew(SLoreRestoreAsLatestWidget)
 			.ParentWindow(NewWindow)
-			.Controller(LoreSourceControlBranchHistoryDummyController::Get())
-			.Items(FilteredSnapshots)
-			.RepositoryRoot(InRepositoryRoot);
+			.Items(RevisionsToSkip)
+			.RevisionNumber(LocalSnapshotSequence);
 
 		NewWindow->SetContent(
 			RestoreAsLatestWidget

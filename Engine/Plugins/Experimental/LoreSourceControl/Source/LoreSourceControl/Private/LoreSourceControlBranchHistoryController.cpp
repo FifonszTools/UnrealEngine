@@ -50,7 +50,6 @@
 #include "LevelEditorActions.h"
 #include "Dialogs/Dialogs.h"
 #include "Dialog/SMessageDialog.h"
-#include "SLoreRestoreAsLatest.h"
 #include "EditorModeManager.h"
 #include "FileHelpers.h"
 #include "Settings/EditorLoadingSavingSettings.h"
@@ -82,26 +81,6 @@ static bool IsCompatible(const FString& InCompatibilityVersion)
 	}
 
 	return FLoreSourceControlModule::Get().OnVersionCompatible().Execute(InCompatibilityVersion);
-}
-
-/** Returns whether the given branch is remotely archived */
-static bool IsBranchRemotelyArchived(const FString& InRepositoryRoot, const FString& InBranchId)
-{
-	if (InRepositoryRoot.IsEmpty() || InBranchId.IsEmpty())
-	{
-		return false;
-	}
-
-	TSharedRef<FBranchInfo> Operation = ISourceControlOperation::Create<FBranchInfo>();
-	Operation->SetBranch(InBranchId);
-
-	if (FLoreSourceControlModule::Get().GetProvider().Execute(Operation, TArray<FString>{ InRepositoryRoot }) != ECommandResult::Succeeded)
-	{
-		// BranchInfo failure should not block check-in.
-		return false;
-	}
-
-	return Operation->GetBranchInfo().FindRef(ELoreBranchInfoKeys::DeletedRemote).ToBool();
 }
 
 static bool IsPersonalBranch(const FString& InRepositoryRoot, const FString& InBranch)
@@ -315,7 +294,7 @@ static bool HasBranchesToUnarchive(TArray<TPair<FString, FString>>& OutBranchesT
 		const FString RepositoryRoot = LoreSourceControlUtils::FindRepositoryRoot(ProjectDirectory);
 		const FString LocalBranchId = Helpers::GetLocalBranchId(RepositoryRoot);
 
-		if (IsBranchRemotelyArchived(RepositoryRoot, LocalBranchId))
+		if (LoreSourceControlHandlers::IsBranchRemotelyArchived(RepositoryRoot, LocalBranchId))
 		{
 			OutBranchesToUnarchive.AddUnique(TPair<FString, FString>(RepositoryRoot, LocalBranchId));
 		}
@@ -904,85 +883,7 @@ public:
 
 	virtual FReply RestoreAsLatest(const FString& InRepositoryRoot) override
 	{
-		TArray<TPair<FString, FString>> BranchesToUnarchive;
-		if (Helpers::HasBranchesToUnarchive(BranchesToUnarchive))
-		{
-			TPair<FString, FString>* EntryPtr = Algo::FindByPredicate(BranchesToUnarchive,
-				[&InRepositoryRoot](const TPair<FString, FString>& Entry)
-				{
-					return InRepositoryRoot == Entry.Key;
-				}
-			);
-
-			if (EntryPtr != nullptr)
-			{
-				if (!ShowUnarchiveOnRestoreAsLatestDialog(InRepositoryRoot))
-				{
-					return FReply::Handled(); // User cancelled.
-				}
-
-				if (!LoreSourceControlHandlers::UnarchiveBranch(EntryPtr->Key, EntryPtr->Value))
-				{
-					return FReply::Handled(); // Unarchive failed; UnarchiveBranch already surfaced a notification.
-				}
-			}
-		}
-
-		TArray<TSharedPtr<FLoreSourceControlBranchHistoryData>> RevisionsToSkip;
-		if (!FetchRevisionsToSkip(InRepositoryRoot, RevisionsToSkip))
-		{
-			// Promoting without showing which revisions get skipped would hide the consequence, so stop instead.
-			LoreSourceControlHandlers::DisplaySourceControlOperationNotification(
-				LOCTEXT("RevisionsToSkipError", "Could not complete Restore as Latest because the revision list could not be retrieved. See the log for further information."), SNotificationItem::CS_Fail
-			);
-			return FReply::Handled();
-		}
-
-		FString Description;
-		if (!ShowRestoreAsLatestDialog(InRepositoryRoot, RevisionsToSkip, Description))
-		{
-			return FReply::Handled();
-		}
-
-		ISourceControlProvider& SourceControlProvider = FLoreSourceControlModule::Get().GetProvider();
-		if (SourceControlProvider.IsAvailable())
-		{
-			TSharedRef<FRestore> PromoteOperation = ISourceControlOperation::Create<FRestore>();
-			PromoteOperation->SetDescription(MoveTemp(Description));
-
-			if (SourceControlProvider.Execute(PromoteOperation, TArray<FString>{ InRepositoryRoot }) != ECommandResult::Succeeded)
-			{
-				const bool bCanPromptUser = LoreSourceControlUtils::CanPromptUser();
-				if (bCanPromptUser)
-				{
-					const bool bPromoteFailedConflict = PromoteOperation->GetResultInfo().Tags.Contains(TEXT("HttpStatusCode.Conflict"));
-					const bool bPromoteFailedNotAtLatest = PromoteOperation->GetResultInfo().Tags.Contains(TEXT("HttpStatusCode.NotAtLatest"));
-
-					if (bPromoteFailedConflict)
-					{
-						FSourceControlWindows::FCheckedOutSetupInfo SetupInfo;
-						SetupInfo.TitleText = LOCTEXT("ErrorPromoting", "Restore as Latest failed");
-						SetupInfo.MessageText = LOCTEXT("LockedByOtherUserError", "Could not complete Restore as Latest because some of the affected files are locked by other users.\r\nAsk your team members to release their locks and try again.");
-						SetupInfo.CloseText = LOCTEXT("Ok", "Ok");
-
-						FSourceControlWindows::PromptForCheckedOut(/*bUseSourceControlStateCache*/true, PromoteOperation->GetCheckedOut(), SetupInfo);
-					}
-					else if (bPromoteFailedNotAtLatest)
-					{
-						LoreSourceControlHandlers::DisplaySourceControlOperationNotification(
-							LOCTEXT("SnapshotStaleError", "Could not complete Restore as Latest because the latest known revision provided is no longer the most recent.\r\nPlease try again."), SNotificationItem::CS_Fail
-						);
-					}
-					else
-					{
-						LoreSourceControlHandlers::DisplaySourceControlOperationNotification(
-							LOCTEXT("GenericError", "Could not complete Restore as Latest. See the log for further information."), SNotificationItem::CS_Fail
-						);
-					}
-				}
-			}
-		}
-
+		LoreSourceControlHandlers::RestoreAsLatest(InRepositoryRoot);
 		return FReply::Handled();
 	}
 
@@ -1008,43 +909,6 @@ public:
 	}
 
 private:
-
-	bool ShowRestoreAsLatestDialog(const FString& InRepositoryRoot, const TArray<TSharedPtr<FLoreSourceControlBranchHistoryData>>& InRevisionsToSkip, FString& OutDescription)
-	{
-		const uint64 RevisionNumber = LoreSourceControlCached::GetRevisionNumber(LoreSourceControlCached::GetLocalRevisionId(InRepositoryRoot));
-
-		if (LoreSourceControlUtils::CanPromptUser())
-		{
-			TSharedRef<SWindow> NewWindow = SNew(SWindow)
-				.SizingRule(ESizingRule::Autosized)
-				.SupportsMaximize(false)
-				.SupportsMinimize(false);
-
-			TSharedRef<SLoreRestoreAsLatestWidget> RestoreAsLatestWidget =
-				SNew(SLoreRestoreAsLatestWidget)
-				.ParentWindow(NewWindow)
-				.Controller(LoreSourceControlBranchHistoryController::Get())
-				.Items(InRevisionsToSkip)
-				.RepositoryRoot(InRepositoryRoot);
-
-			NewWindow->SetTitle(FText::Format(LOCTEXT("WindowTitle", "Restore revision {0} as Latest"), RevisionNumber));
-			NewWindow->SetContent(
-				RestoreAsLatestWidget
-			);
-
-			FSlateApplication::Get().AddModalWindow(NewWindow, NULL);
-
-			OutDescription = RestoreAsLatestWidget->GetDescription().ToString();
-
-			return RestoreAsLatestWidget->GetResult() == ERestoreAsLatestResults::RESTOREASLATEST_OK;
-		}
-		else
-		{
-			OutDescription = FText::Format(LOCTEXT("RestoreAsLatestDefaultDescription", "Restore revision {0} as Latest"), RevisionNumber).ToString();
-			return true;
-		}
-	}
-
 
 	bool ShowUnarchiveOnCheckInDialog(const TArray<TPair<FString, FString>>& InBranchesToUnarchive)
 	{
@@ -1084,38 +948,6 @@ private:
 			return UnarchiveOnCheckInDialog->ShowModal(Unarchive_Cancel) == Unarchive_Continue;
 		}
 
-		return true;
-	}
-
-	bool ShowUnarchiveOnRestoreAsLatestDialog(const FString& InRepositoryRoot)
-	{
-		if (LoreSourceControlUtils::CanPromptUser())
-		{
-			enum { Unarchive_Continue = 0, Unarchive_Cancel = 1 };
-
-			const FString LocalBranchName = Helpers::GetLocalBranchName(InRepositoryRoot);
-
-			const FText UnarchiveOnRestoreAsLatestTitle = LOCTEXT("UnarchiveOnRestoreAsLatestTitle", "Target Branch is Archived");
-			const FText UnarchiveOnRestoreAsLatestMessage = FText::Format(LOCTEXT("UnarchiveOnRestoreAsLatestMessage",
-				"The branch '{0}' is currently archived on the server.\n\n"
-				"To restore a revision as the latest, the branch must first be restored. "
-				"If you continue, the branch will be restored before restoring the revision.\n\n"
-				"Do you want to restore the branch and continue?"),
-				FText::FromString(LocalBranchName));
-
-			const TSharedRef<SMessageDialog> UnarchiveOnRestoreAsLatestDialog = SNew(SMessageDialog)
-				.Title(UnarchiveOnRestoreAsLatestTitle)
-				.Message(UnarchiveOnRestoreAsLatestMessage)
-				.Icon(FAppStyle::GetBrush("Icons.WarningWithColor.Large"))
-				.Buttons({
-					SMessageDialog::FButton(LOCTEXT("UnarchiveOnRestoreAsLatestDialog_ContinueText", "Restore and Continue"))
-					.SetPrimary(true),
-					SMessageDialog::FButton(LOCTEXT("UnarchiveOnRestoreAsLatestDialog_CancelText", "Cancel"))
-					});
-
-			return UnarchiveOnRestoreAsLatestDialog->ShowModal(Unarchive_Cancel) == Unarchive_Continue;
-		}
-		
 		return true;
 	}
 
@@ -1615,55 +1447,6 @@ public:
 		return DateFilters.Num();
 	}
 
-	bool FetchRevisionsToSkip(const FString& InRepositoryRoot, TArray<TSharedPtr<FLoreSourceControlBranchHistoryData>>& OutSnapshots)
-	{
-		OutSnapshots.Reset();
-
-		if (InRepositoryRoot == InspectingProjectRepositoryRoot)
-		{
-			const uint64 RevisionNumber = LoreSourceControlCached::GetRevisionNumber(LoreSourceControlCached::GetLocalRevisionId(InRepositoryRoot));
-			OutSnapshots.Append(
-				Snapshots.FilterByPredicate([RevisionNumber](const TSharedPtr<FLoreSourceControlBranchHistoryData>& Element)
-				{
-					return Element->Sequence > RevisionNumber;
-				})
-			);
-			return true;
-		}
-		else
-		{
-			// Synchronously retrieves the revisions restoring InRepositoryRoot would skip
-			const FString BranchId = Helpers::GetLocalBranchId(InRepositoryRoot);
-			const uint64 RevisionNumber = LoreSourceControlCached::GetRevisionNumber(LoreSourceControlCached::GetLocalRevisionId(InRepositoryRoot));
-			const uint64 RevisionNumberRemote = LoreSourceControlCached::GetRevisionNumber(Helpers::GetBranchRemoteHead(InRepositoryRoot, BranchId));
-			if (RevisionNumberRemote <= RevisionNumber)
-			{
-				return true;
-			}
-
-			const int32 PaginationLimit = static_cast<int32>(RevisionNumberRemote - RevisionNumber);
-
-			// Sequence numbers jump whenever a check-in merges a personal branch, so the range is only an upper bound
-			// on how many revisions it holds. Asking for the whole of it in one request overshoots, never falls short.
-			TSharedRef<FGetSubmittedChangelists> Operation = ISourceControlOperation::Create<FGetSubmittedChangelists>();
-			Operation->SetBranch(BranchId);
-			Operation->SetPaginationLimit(PaginationLimit);
-			if (FLoreSourceControlModule::Get().GetProvider().Execute(Operation, TArray<FString>{ InRepositoryRoot }) != ECommandResult::Succeeded)
-			{
-				return false;
-			}
-
-			Helpers::BuildBranchHistoryData(Operation->GetSubmittedChangelists(), BranchId, Helpers::GetLocalBranchPoint(InRepositoryRoot), /*InNumSkippedChangelists=*/0, OutSnapshots);
-
-			OutSnapshots.RemoveAll([RevisionNumber](const TSharedPtr<FLoreSourceControlBranchHistoryData>& Element)
-				{
-					return Element->Sequence <= RevisionNumber;
-				});
-
-			return true;
-		}
-	}
-
 	/** Returns the cached assets for a snapshot of a repository, or null when they have not been retrieved. */
 	const TArray<TSharedPtr<FLoreSourceControlSnapshotAssetsData>>* FindAssetsForSnapshot(const FString& InRepositoryRoot, const FString& InRevision) const
 	{
@@ -2048,7 +1831,7 @@ public:
 
 	virtual bool IsRestoreAsLatestAllowed() override
 	{
-		return GLevelEditorModeTools().CanAutoSave();
+		return LoreSourceControlHandlers::CanRestoreAsLatest();
 	}
 
 public:
