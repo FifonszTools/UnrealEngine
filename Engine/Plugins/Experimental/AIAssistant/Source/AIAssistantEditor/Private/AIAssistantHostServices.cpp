@@ -494,7 +494,6 @@ namespace UE::AIAssistant
 		};
 		HostServices.GetDroppedAssets = GetDroppedAssets;
 		HostServices.RevealAsset = RevealAsset;
-		HostServices.bOpensPropertyLinks = true;
 		const TSharedRef<FEditorHostSignIn> HostSignIn = MakeShared<FEditorHostSignIn>();
 		HostServices.HostSignIn = HostSignIn;
 		HostServices.HostAccessToken = MakeShared<FEditorHostAccessToken>(HostSignIn);

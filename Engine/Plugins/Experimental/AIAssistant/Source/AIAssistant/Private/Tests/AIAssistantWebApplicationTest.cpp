@@ -9438,27 +9438,6 @@ void FAIAssistantToolCallToolsetSpec::Define()
 				WebApplicationWithTracker.WebApplication->GetAgentEnvironmentForTest(true)->Descriptor.Capabilities.bHostAccessToken);
 		});
 
-		It(TEXT("reports the property links capability for a host that opens them"), [this]
-		{
-			FWebHostServices HostServices;
-			HostServices.RevealAsset = [](const FString&) {};
-			HostServices.bOpensPropertyLinks = true;
-			FWebApplicationWithTracker WebApplicationWithTracker(*this, FString(), MoveTemp(HostServices));
-			TestTrue(
-				TEXT("PropertyLinks"),
-				WebApplicationWithTracker.WebApplication->GetAgentEnvironmentForTest(true)->Descriptor.Capabilities.bPropertyLinks);
-		});
-
-		It(TEXT("reports no property links capability for a host that reveals assets without them"), [this]
-		{
-			FWebHostServices HostServices;
-			HostServices.RevealAsset = [](const FString&) {};
-			FWebApplicationWithTracker WebApplicationWithTracker(*this, FString(), MoveTemp(HostServices));
-			TestFalse(
-				TEXT("PropertyLinks"),
-				WebApplicationWithTracker.WebApplication->GetAgentEnvironmentForTest(true)->Descriptor.Capabilities.bPropertyLinks);
-		});
-
 		It(TEXT("resends the environment with the host access token capability when the host's sign-in appears"), [this]
 		{
 			TSharedRef<FFakeHostSignIn> HostSignIn = MakeShared<FFakeHostSignIn>();

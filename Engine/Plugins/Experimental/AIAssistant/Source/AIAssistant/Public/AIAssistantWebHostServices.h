@@ -57,8 +57,6 @@ namespace UE::AIAssistant
 		TFunction<void()> PrepareSuccessfulToolCompletion;
 		TFunction<TOptional<TArray<FAssistantAssetRef>>(const FDragDropEvent&)> GetDroppedAssets;
 		TFunction<void(const FString&)> RevealAsset;
-		// Whether RevealAsset opens an asset link's ?property= query on the property, which the page then tells agents.
-		bool bOpensPropertyLinks = false;
 		// Optional factory for the page's agent process host. An unset factory disables the binding.
 		TFunction<TUniquePtr<FAgentProcessHost>()> CreateAgentProcessHost;
 		// Describes the host's MCP server for agents, or returns unset when no server is running.

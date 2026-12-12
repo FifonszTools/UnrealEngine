@@ -37,13 +37,10 @@ namespace UE::AIAssistant
 		bool bAgenticAssistant = true;
 		// The host attaches its access token to the assistant service's requests.
 		bool bHostAccessToken = false;
-		// The host opens an asset link's ?property= query on the property.
-		bool bPropertyLinks = false;
 
 		BEGIN_JSON_SERIALIZER
 			JSON_SERIALIZE("agenticAssistant", bAgenticAssistant);
 			JSON_SERIALIZE("hostAccessToken", bHostAccessToken);
-			JSON_SERIALIZE("propertyLinks", bPropertyLinks);
 		END_JSON_SERIALIZER
 	};
 
