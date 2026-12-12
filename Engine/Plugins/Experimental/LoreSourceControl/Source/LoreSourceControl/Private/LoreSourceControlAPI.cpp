@@ -2901,6 +2901,55 @@ bool RunHeadStatus(
 	return true;
 }
 
+// Queries the branch and the staged changes of the whole workspace in parallel, to refill the change caches.
+bool RunChangeStatus(
+	const FString& InRepositoryRoot,
+	TArray<FString>& OutMessages,
+	TArray<FString>& OutWarnings,
+	TArray<FString>& OutErrors)
+{
+	TArray<FString> BranchMessages, BranchWarnings, BranchErrors;
+	TArray<FString> StagedMessages, StagedWarnings, StagedErrors;
+
+	TArray<UE::Tasks::TTask<bool>> Tasks;
+
+	UE::Tasks::TTask<bool> BranchTask = UE::Tasks::Launch(
+		UE_SOURCE_LOCATION,
+		[&InRepositoryRoot, &BranchMessages, &BranchWarnings, &BranchErrors]()
+		{
+			return LoreSourceControlAPI::RunBranchStatusLite(InRepositoryRoot, BranchMessages, BranchWarnings, BranchErrors);
+		},
+		LowLevelTasks::ETaskPriority::Normal
+	);
+	Tasks.Add(BranchTask);
+
+	UE::Tasks::TTask<bool> StagedTask = UE::Tasks::Launch(
+		UE_SOURCE_LOCATION,
+		[&InRepositoryRoot, &StagedMessages, &StagedWarnings, &StagedErrors]()
+		{
+			return LoreSourceControlAPI::RunRepositoryStatusStaged(InRepositoryRoot, StagedMessages, StagedWarnings, StagedErrors);
+		},
+		LowLevelTasks::ETaskPriority::Normal
+	);
+	Tasks.Add(StagedTask);
+
+	UE::Tasks::Wait(Tasks);
+
+	const bool bHasBranchStatus = BranchTask.GetResult();
+
+	OutMessages.Append(MoveTemp(BranchMessages));
+	OutWarnings.Append(MoveTemp(BranchWarnings));
+	OutErrors.Append(MoveTemp(BranchErrors));
+
+	const bool bHasStagedStatus = StagedTask.GetResult();
+
+	OutMessages.Append(MoveTemp(StagedMessages));
+	OutWarnings.Append(MoveTemp(StagedWarnings));
+	OutErrors.Append(MoveTemp(StagedErrors));
+
+	return bHasBranchStatus && bHasStagedStatus;
+}
+
 } // namespace LoreSourceControlHelpers
 
 namespace LoreSourceControlAPI
@@ -4693,8 +4742,7 @@ bool RunBranchMergeStart(
 		LoreSourceControlCached::Lock.Unlock();
 	}
 
-	RunBranchStatusLite(InRepositoryRoot, OutMessages, OutWarnings, OutErrors);
-	RunRepositoryStatusStaged(InRepositoryRoot, OutMessages, OutWarnings, OutErrors);
+	LoreSourceControlHelpers::RunChangeStatus(InRepositoryRoot, OutMessages, OutWarnings, OutErrors);
 
 	OutFiles.Append(Files);
 	
@@ -7944,8 +7992,7 @@ bool RunRevisionRestore(
 		}
 	}
 
-	RunBranchStatusLite(InRepositoryRoot, OutMessages, OutWarnings, OutErrors);
-	RunRepositoryStatusStaged(InRepositoryRoot, OutMessages, OutWarnings, OutErrors);
+	LoreSourceControlHelpers::RunChangeStatus(InRepositoryRoot, OutMessages, OutWarnings, OutErrors);
 	return true;
 }
 
@@ -8058,8 +8105,7 @@ bool RunRevisionSynchronize(
 		OutSyncedRevisionId = RevisionId;
 	}
 
-	RunBranchStatusLite(InRepositoryRoot, OutMessages, OutWarnings, OutErrors);
-	RunRepositoryStatusStaged(InRepositoryRoot, OutMessages, OutWarnings, OutErrors);
+	LoreSourceControlHelpers::RunChangeStatus(InRepositoryRoot, OutMessages, OutWarnings, OutErrors);
 	return true;
 }
 
