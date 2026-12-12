@@ -101,7 +101,7 @@ BEGIN_DEFINE_SPEC(FRealtimeRecorderSpec, "System.Media.RealtimeRecorder",
 		SavedDebugCVars.Reset();
 	}
 
-	void ExpectError(UAsyncResultRealtimeRecording* Result, const TCHAR* Code)
+	void ExpectError(UAsyncResultRealtimeRecording* Result, const TCHAR* Code, const TCHAR* ExpectedDetail = nullptr)
 	{
 		if (!TestNotNull(TEXT("result"), Result))
 		{
@@ -109,6 +109,10 @@ BEGIN_DEFINE_SPEC(FRealtimeRecorderSpec, "System.Media.RealtimeRecorder",
 		}
 		TestTrue(TEXT("completed at once"), Result->bIsComplete);
 		TestTrue(FString::Printf(TEXT("error '%s' starts with %s"), *Result->Error, Code), Result->Error.StartsWith(Code));
+		if (ExpectedDetail)
+		{
+			TestTrue(FString::Printf(TEXT("error '%s' contains %s"), *Result->Error, ExpectedDetail), Result->Error.Contains(ExpectedDetail));
+		}
 	}
 
 	FRealtimeRecordingRequest MakeRenderTargetRequest(const FString& FileName)
@@ -280,9 +284,7 @@ void FRealtimeRecorderSpec::Define()
 			SetDebugCVar(TEXT("RealtimeRecorder.Debug.ForceEncoderUnavailable"), 1);
 			FRealtimeRecordingRequest Request = MakeRenderTargetRequest(TEXT("noencoder.mp4"));
 			Request.MaxDurationSeconds = 1.0;
-			UAsyncResultRealtimeRecording* const Result = Recorder->Record(Request);
-			ExpectError(Result, TEXT("[Unavailable]"));
-			TestTrue(TEXT("failed open counted in the message"), Result && Result->Error.Contains(TEXT("ForceEncoderUnavailable")));
+			ExpectError(Recorder->Record(Request), TEXT("[Unavailable]"), TEXT("ForceEncoderUnavailable"));
 		});
 	});
 
@@ -476,9 +478,7 @@ void FRealtimeRecorderSpec::Define()
 			}
 			FRealtimeRecordingRequest Second = MakeRenderTargetRequest(TEXT("shared_context_second.mp4"));
 			Second.MaxDurationSeconds = 1.0;
-			UAsyncResultRealtimeRecording* const Refused = Recorder->Record(Second);
-			ExpectError(Refused, TEXT("[Unavailable]"));
-			TestTrue(FString::Printf(TEXT("names the limit (%s)"), Refused ? *Refused->Error : TEXT("")), Refused && Refused->Error.Contains(TEXT("MaxSharedContextHardwareSessions")));
+			ExpectError(Recorder->Record(Second), TEXT("[Unavailable]"), TEXT("MaxSharedContextHardwareSessions"));
 
 			// After the first has recorded a moment it stops; its session is released before its result is delivered, so a
 			// recording started on that result opens at once.
