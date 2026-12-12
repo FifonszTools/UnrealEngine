@@ -1958,7 +1958,7 @@ struct FMaterialSharedBuildAccess
 
 	static bool Resource_CheckInValidStateForCompilation(const FMaterialResource& Resource, FMaterialCompiler* Compiler)
 	{
-		return Resource.Material && Resource.Material->GetPartial<FMaterialBuildData>().CheckInValidStateForCompilation(Compiler);
+		return Resource.Material && Resource.Material->GetPartial<FMaterialBuildEngineData>().CheckInValidStateForCompilation(Compiler);
 	}
 };
 

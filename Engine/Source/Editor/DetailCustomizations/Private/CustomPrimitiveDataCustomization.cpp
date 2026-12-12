@@ -664,7 +664,7 @@ void FCustomPrimitiveDataCustomization::OnNavigate(TWeakObjectPtr<UMaterialInter
 {
 	UMaterial* Material = MaterialInterface.IsValid() ? MaterialInterface->GetMaterial() : NULL;
 	
-	if (UMaterialExpression* Expression = Material ? Material->GetPartial<FMaterialBuildData>().FindExpressionByGUID<UMaterialExpression>(ExpressionID) : NULL)
+	if (UMaterialExpression* Expression = Material ? Material->GetPartial<FMaterialBuildEngineData>().FindExpressionByGUID<UMaterialExpression>(ExpressionID) : NULL)
 	{
 		// FindExpression is recursive, so we need to ensure we open the correct asset
 		UObject* Asset = Expression->GetOutermostObject();

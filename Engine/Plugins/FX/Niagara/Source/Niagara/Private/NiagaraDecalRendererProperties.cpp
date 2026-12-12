@@ -354,7 +354,7 @@ void UNiagaraDecalRendererProperties::GetRendererFeedback(const FVersionedNiagar
 		if (const UMaterial* BaseMaterial = MaterialInterface->GetMaterial())
 		{
 			TArray<UMaterialExpression*> Expressions;
-			BaseMaterial->GetPartial<FMaterialBuildData>().GetAllExpressionsInMaterialAndFunctionsOfType<UMaterialExpression>(Expressions);
+			BaseMaterial->GetPartial<FMaterialBuildEngineData>().GetAllExpressionsInMaterialAndFunctionsOfType<UMaterialExpression>(Expressions);
 
 			TArray<FText> UnsupportedNodeNames;
 			for (const TPair<const UClass*, FText>& UnsupportedExpression : NiagaraDecalRendererPropertiesLocal::GetUnsupportedDecalMaterialExpressions())

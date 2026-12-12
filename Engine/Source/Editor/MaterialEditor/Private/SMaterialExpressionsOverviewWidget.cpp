@@ -126,7 +126,7 @@ void SMaterialExpressionsOverviewPanel::Refresh()
 
 	TMap<FString, int32> SamplerPairs;
 	TArray<UMaterialExpressionTextureSample*> TextureSamples;
-	MaterialEditorInstance->PreviewMaterial->GetPartial<FMaterialBuildData>().GetAllExpressionsInMaterialAndFunctionsOfType<UMaterialExpressionTextureSample>(TextureSamples);
+	MaterialEditorInstance->PreviewMaterial->GetPartial<FMaterialBuildEngineData>().GetAllExpressionsInMaterialAndFunctionsOfType<UMaterialExpressionTextureSample>(TextureSamples);
 
 	for (const UMaterialExpressionTextureSample* Expr : TextureSamples)
 	{
@@ -171,7 +171,7 @@ void SMaterialExpressionsOverviewPanel::OnMouseButtonClick(const TSharedPtr<FSha
 	}
 
 	TArray<UMaterialExpressionTextureSample*> TextureSamples;
-	MaterialEditorInstance->PreviewMaterial->GetPartial<FMaterialBuildData>().GetAllExpressionsInMaterialAndFunctionsOfType<UMaterialExpressionTextureSample>(TextureSamples);
+	MaterialEditorInstance->PreviewMaterial->GetPartial<FMaterialBuildEngineData>().GetAllExpressionsInMaterialAndFunctionsOfType<UMaterialExpressionTextureSample>(TextureSamples);
 
 	UObject* SelectedObject = nullptr;
 	for (UMaterialExpressionTextureSample* Expr : TextureSamples)

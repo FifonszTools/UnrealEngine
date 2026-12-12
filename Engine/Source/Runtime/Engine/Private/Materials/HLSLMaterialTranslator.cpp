@@ -988,7 +988,7 @@ uint64 FHLSLMaterialTranslator::CompileMaterialAttributesCustomOutputs(uint64 Cu
 
 	// Get all expressions in the input chain of the MaterialAttributes output and create a bitmask of all connected attributes, including custom outputs.
 	TArray<UMaterialExpression*> InputExpressions;
-	BaseMaterial->GetPartial<FMaterialBuildData>().GetExpressionsInPropertyChain(MP_MaterialAttributes, InputExpressions, &StaticParameters, ERHIFeatureLevel::Num, EMaterialQualityLevel::Num, ERHIShadingPath::Num, true /*bInRecurseIntoMaterialFunctions*/);
+	BaseMaterial->GetPartial<FMaterialBuildEngineData>().GetExpressionsInPropertyChain(MP_MaterialAttributes, InputExpressions, &StaticParameters, ERHIFeatureLevel::Num, EMaterialQualityLevel::Num, ERHIShadingPath::Num, true /*bInRecurseIntoMaterialFunctions*/);
 	const uint64 AttributesBitmask = FMaterialAttributeDefinitionMap::GetConnectedMaterialAttributesBitmask(InputExpressions);
 
 	// Get a list of all custom output attribute definitions.
@@ -1169,7 +1169,7 @@ EMaterialExpressionVisitResult FHLSLMaterialTranslator::VisitExpressionsForPrope
 	if (MatIf)
 	{
 		TArray<UMaterialExpression*> InputExpressions;
-		MatIf->GetMaterial()->GetPartial<FMaterialBuildData>().GetExpressionsInPropertyChain(InProperty, InputExpressions, &StaticParameters);
+		MatIf->GetMaterial()->GetPartial<FMaterialBuildEngineData>().GetExpressionsInPropertyChain(InProperty, InputExpressions, &StaticParameters);
 		return VisitExpressionsRecursive(InputExpressions, InVisitor);
 	}
 	return MVR_STOP;

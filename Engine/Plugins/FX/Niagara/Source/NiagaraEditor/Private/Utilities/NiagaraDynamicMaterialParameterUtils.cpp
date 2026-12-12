@@ -137,7 +137,7 @@ TOptional<float> NiagaraDynamicMaterialParameterUtils::GetDynamicParameterDefaul
 		}
 
 		TArray<UMaterialExpression*> Expressions;
-		Material->GetPartial<FMaterialBuildData>().GetAllExpressionsInMaterialAndFunctionsOfType<UMaterialExpression>(Expressions);
+		Material->GetPartial<FMaterialBuildEngineData>().GetAllExpressionsInMaterialAndFunctionsOfType<UMaterialExpression>(Expressions);
 		for (UMaterialExpression* Expression : Expressions)
 		{
 			const UMaterialExpressionDynamicParameter* DynamicParameterExpression = Cast<UMaterialExpressionDynamicParameter>(Expression);

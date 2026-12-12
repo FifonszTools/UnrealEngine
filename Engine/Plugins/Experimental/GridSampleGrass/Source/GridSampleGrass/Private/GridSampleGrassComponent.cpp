@@ -1205,7 +1205,7 @@ bool UsesSharedGrassAtlasSampler(UMaterialInterface* Material)
 	}
 
 	TArray<UMaterialExpressionTextureSample*> TextureSamples;
-	BaseMaterial->GetPartial<FMaterialBuildData>().GetAllExpressionsInMaterialAndFunctionsOfType<UMaterialExpressionTextureSample>(TextureSamples);
+	BaseMaterial->GetPartial<FMaterialBuildEngineData>().GetAllExpressionsInMaterialAndFunctionsOfType<UMaterialExpressionTextureSample>(TextureSamples);
 	for (const UMaterialExpressionTextureSample* TextureSample : TextureSamples)
 	{
 		if (TextureSample && GridSampleGrassDataValidationTextureSampleUsesAtlasParameter(TextureSample) && TextureSample->SamplerSource != SSM_FromTextureAsset)

@@ -53,7 +53,7 @@ static bool IsEdited(const UMaterialExpressionUMSL* Expression, const IMaterialE
 		Graph = OuterGraph;
 	}
 	const UMaterial* Material = Cast<UMaterial>(Editor.GetMaterialInterface());
-	return Material && Material->GetPartial<FMaterialBuildData>().MaterialGraph == Graph;
+	return Material && Material->GetPartial<FMaterialGraphData>().MaterialGraph == Graph;
 }
 
 static bool CloseCodeTabsOfRemovedExpressions(float DeltaTime)

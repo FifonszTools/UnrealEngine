@@ -1798,7 +1798,7 @@ bool FMaterialUMSLExpressionParametersTest::RunTest(const FString& Parameters)
 	// The expression holding a switch is found from the GUID of the switch, like a static bool parameter expression, and the
 	// labels are in its metadata.
 	const FGuid SwitchGuid = Find(TEXT("Switch")).ExpressionGuid;
-	UTEST_TRUE(TEXT("A parameter is found from its GUID"), M.Material->GetPartial<FMaterialBuildData>().FindExpressionByGUID<UMaterialExpression>(SwitchGuid) == UMSL && Find(TEXT("Switch")).TrueLabel == TEXT("On"));
+	UTEST_TRUE(TEXT("A parameter is found from its GUID"), M.Material->GetPartial<FMaterialBuildEngineData>().FindExpressionByGUID<UMaterialExpression>(SwitchGuid) == UMSL && Find(TEXT("Switch")).TrueLabel == TEXT("On"));
 
 	// Like a parameter expression, a parameter keeps its GUID when renamed, which material instances find their values of
 	// it by.

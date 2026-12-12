@@ -776,7 +776,7 @@ void UNiagaraSpriteRendererProperties::UpdateCutoutTexture()
 	for (const EMaterialProperty MaterialProperty : {MP_OpacityMask, MP_Opacity})
 	{
 		TArray<UMaterialExpression*> MaterialExpressions;
-		Material->GetMaterial()->GetPartial<FMaterialBuildData>().GetExpressionsInPropertyChain(MaterialProperty, MaterialExpressions, nullptr);
+		Material->GetMaterial()->GetPartial<FMaterialBuildEngineData>().GetExpressionsInPropertyChain(MaterialProperty, MaterialExpressions, nullptr);
 		for (UMaterialExpression* MaterialExpression : MaterialExpressions)
 		{
 			UMaterialExpressionTextureSample* TextureExpression = MaterialExpression ? Cast<UMaterialExpressionTextureSample>(MaterialExpression) : nullptr;

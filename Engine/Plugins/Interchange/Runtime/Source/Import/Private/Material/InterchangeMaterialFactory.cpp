@@ -397,7 +397,7 @@ namespace UE::Interchange::MaterialFactory::Internal
 					{
 						MaterialExpression->Modify();
 						Material->GetPartial<FMaterialBuildData>().GetExpressionCollection().RemoveExpression(MaterialExpression);
-						Material->GetPartial<FMaterialBuildData>().RemoveExpressionParameter(MaterialExpression);
+						Material->GetPartial<FMaterialBuildEngineData>().RemoveExpressionParameter(MaterialExpression);
 						// Make sure the deleted expression is caught by gc
 						MaterialExpression->MarkAsGarbage();
 					}

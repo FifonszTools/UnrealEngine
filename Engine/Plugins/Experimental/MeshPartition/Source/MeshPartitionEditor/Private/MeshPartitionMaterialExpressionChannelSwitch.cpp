@@ -154,7 +154,7 @@ void UMaterialExpressionMeshPartitionChannelSwitch::PostEditChangeProperty(FProp
 	// The parameter name is derived from the channel: keep the material's parameter name lookup in sync
 	if (PropertyChangedEvent.GetMemberPropertyName() == GET_MEMBER_NAME_CHECKED(UMaterialExpressionMeshPartitionChannelSwitch, Channel) && Material)
 	{
-		Material->GetPartial<FMaterialBuildData>().UpdateExpressionParameterName(this);
+		Material->GetPartial<FMaterialBuildEngineData>().UpdateExpressionParameterName(this);
 	}
 
 	Super::PostEditChangeProperty(PropertyChangedEvent);

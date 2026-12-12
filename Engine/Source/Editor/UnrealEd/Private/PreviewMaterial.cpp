@@ -472,7 +472,7 @@ void UMaterialEditorPreviewParameters::CopyToSourceInstance(const bool bForceSta
 					FMaterialParameterMetadata EditorValue;
 					if (Parameter->GetValue(EditorValue))
 					{
-						PreviewMaterial->GetPartial<FMaterialBuildData>().SetParameterValueEditorOnly(Parameter->ParameterInfo.Name, EditorValue);
+						PreviewMaterial->GetPartial<FMaterialBuildEngineData>().SetParameterValueEditorOnly(Parameter->ParameterInfo.Name, EditorValue);
 					}
 					else if (UDEditorMaterialLayersParameterValue* LayersParameter = Cast<UDEditorMaterialLayersParameterValue>(Parameter))
 					{

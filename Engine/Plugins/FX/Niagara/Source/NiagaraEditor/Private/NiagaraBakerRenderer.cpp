@@ -886,12 +886,12 @@ void FNiagaraBakerRenderer::RenderSparseVolumeTexture(UTextureRenderTarget2D* Re
 		DuplicateMat->ClearFlags(RF_Standalone);
 
 		FGuid ExprGuid;
-		DuplicateMat->GetPartial<FMaterialBuildData>().SetStaticComponentMaskParameterValueEditorOnly("Temperature Mask", false, true, false, false, ExprGuid);
+		DuplicateMat->GetPartial<FMaterialBuildEngineData>().SetStaticComponentMaskParameterValueEditorOnly("Temperature Mask", false, true, false, false, ExprGuid);
 
 		FGuid SwitchGuid;
-		DuplicateMat->GetPartial<FMaterialBuildData>().SetStaticSwitchParameterValueEditorOnly("Temperature (Attributes B)", false, SwitchGuid);
+		DuplicateMat->GetPartial<FMaterialBuildEngineData>().SetStaticSwitchParameterValueEditorOnly("Temperature (Attributes B)", false, SwitchGuid);
 
-		DuplicateMat->GetPartial<FMaterialBuildData>().SetSparseVolumeTextureParameterValueEditorOnly("SparseVolumeTexture", SVT);
+		DuplicateMat->GetPartial<FMaterialBuildEngineData>().SetSparseVolumeTextureParameterValueEditorOnly("SparseVolumeTexture", SVT);
 
 		SVTPreviewComponent->OverrideMaterials.Add(DuplicateMat);
 
@@ -911,7 +911,7 @@ void FNiagaraBakerRenderer::RenderSparseVolumeTexture(UTextureRenderTarget2D* Re
 	
 	if (OldSVT != SVT)
 	{
-		SVTPreviewComponent->OverrideMaterials[0]->GetMaterial()->GetPartial<FMaterialBuildData>().SetSparseVolumeTextureParameterValueEditorOnly("SparseVolumeTexture", SVT);
+		SVTPreviewComponent->OverrideMaterials[0]->GetMaterial()->GetPartial<FMaterialBuildEngineData>().SetSparseVolumeTextureParameterValueEditorOnly("SparseVolumeTexture", SVT);
 	}
 	
 	int32 NumFrames = SVT->GetNumFrames();

@@ -277,7 +277,7 @@ namespace UE::CharacterTextureUpdatePerf
 			return nullptr;
 		}
 		TArray<UMaterialExpressionTextureSampleParameter*> Expressions;
-		Base->GetPartial<FMaterialBuildData>().GetAllExpressionsInMaterialAndFunctionsOfType(Expressions);
+		Base->GetPartial<FMaterialBuildEngineData>().GetAllExpressionsInMaterialAndFunctionsOfType(Expressions);
 		for (UMaterialExpressionTextureSampleParameter* Expression : Expressions)
 		{
 			if (Expression && Expression->ParameterName == InName)

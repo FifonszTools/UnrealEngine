@@ -603,7 +603,7 @@ void SSwitchDetailPanel::CountBranchExpressions(
 		TSet<FExpressionInput*> ProcessedInputs;
 		TSet<UMaterialExpression*> ReachableExpressions;
 
-		OwnerMaterial->GetPartial<FMaterialBuildData>().RecursiveGetExpressionChain(
+		OwnerMaterial->GetPartial<FMaterialBuildEngineData>().RecursiveGetExpressionChain(
 			Input.Expression,
 			ProcessedInputs,
 			ReachableExpressions,
@@ -702,7 +702,7 @@ bool SSwitchDetailPanel::FindBranchExpressions(UMaterialExpression*& OutTrueExpr
 	}
 
 	TArray<UMaterialExpressionStaticSwitchParameter*> SPs;
-	Mat->GetPartial<FMaterialBuildData>().GetAllExpressionsInMaterialAndFunctionsOfType(SPs);
+	Mat->GetPartial<FMaterialBuildEngineData>().GetAllExpressionsInMaterialAndFunctionsOfType(SPs);
 
 	for (UMaterialExpressionStaticSwitchParameter* Expr : SPs)
 	{
@@ -715,7 +715,7 @@ bool SSwitchDetailPanel::FindBranchExpressions(UMaterialExpression*& OutTrueExpr
 	}
 
 	TArray<UMaterialExpressionStaticSwitch*> SSs;
-	Mat->GetPartial<FMaterialBuildData>().GetAllExpressionsInMaterialAndFunctionsOfType(SSs);
+	Mat->GetPartial<FMaterialBuildEngineData>().GetAllExpressionsInMaterialAndFunctionsOfType(SSs);
 	for (auto* Sw : SSs)
 	{
 		if (Sw && TraceToStaticBoolParameterName(Sw->Value) == SwitchName)

@@ -150,6 +150,16 @@ TArray<TObjectPtr<UMaterialExpression>> FMaterialBuildData::GetAllExpressions() 
 
 	return Expressions;
 }
+
+FMaterialBuildData& FMaterialBuildEngineData::GetBuildData()
+{
+	return GetOwner().GetPartial<FMaterialBuildData>();
+}
+
+const FMaterialBuildData& FMaterialBuildEngineData::GetBuildData() const
+{
+	return GetOwner().GetPartial<FMaterialBuildData>();
+}
 #endif
 
 #if WITH_EDITOR
@@ -173,10 +183,10 @@ void FMaterialBuildData::AssignExpressionCollection(const FMaterialExpressionCol
 	GetOwner().GetEditorOnlyData()->ExpressionCollection = InCollection;
 }
 
-bool FMaterialBuildData::SetParameterValueEditorOnly(const FName& ParameterName, const FMaterialParameterMetadata& Meta)
+bool FMaterialBuildEngineData::SetParameterValueEditorOnly(const FName& ParameterName, const FMaterialParameterMetadata& Meta)
 {
 	bool bResult = false;
-	for (UMaterialExpression* Expression : GetExpressions())
+	for (UMaterialExpression* Expression : GetBuildData().GetExpressions())
 	{
 		if (Expression && Expression->SetParameterValue(ParameterName, Meta, EMaterialExpressionSetParameterValueFlags::SendPostEditChangeProperty))
 		{
@@ -207,63 +217,63 @@ bool FMaterialBuildData::SetParameterValueEditorOnly(const FName& ParameterName,
 	return bResult;
 }
 
-bool FMaterialBuildData::SetVectorParameterValueEditorOnly(FName ParameterName, FLinearColor InValue)
+bool FMaterialBuildEngineData::SetVectorParameterValueEditorOnly(FName ParameterName, FLinearColor InValue)
 {
 	FMaterialParameterMetadata Meta;
 	Meta.Value = InValue;
 	return SetParameterValueEditorOnly(ParameterName, Meta);
 }
 
-bool FMaterialBuildData::SetScalarParameterValueEditorOnly(FName ParameterName, float InValue)
+bool FMaterialBuildEngineData::SetScalarParameterValueEditorOnly(FName ParameterName, float InValue)
 {
 	FMaterialParameterMetadata Meta;
 	Meta.Value = InValue;
 	return SetParameterValueEditorOnly(ParameterName, Meta);
 }
 
-bool FMaterialBuildData::SetTextureParameterValueEditorOnly(FName ParameterName, UTexture* InValue)
+bool FMaterialBuildEngineData::SetTextureParameterValueEditorOnly(FName ParameterName, UTexture* InValue)
 {
 	FMaterialParameterMetadata Meta;
 	Meta.Value = InValue;
 	return SetParameterValueEditorOnly(ParameterName, Meta);
 }
 
-bool FMaterialBuildData::SetTextureCollectionParameterValueEditorOnly(FName ParameterName, UTextureCollection* InValue)
+bool FMaterialBuildEngineData::SetTextureCollectionParameterValueEditorOnly(FName ParameterName, UTextureCollection* InValue)
 {
 	FMaterialParameterMetadata Meta;
 	Meta.Value = InValue;
 	return SetParameterValueEditorOnly(ParameterName, Meta);
 }
 
-bool FMaterialBuildData::SetRuntimeVirtualTextureParameterValueEditorOnly(FName ParameterName, URuntimeVirtualTexture* InValue)
+bool FMaterialBuildEngineData::SetRuntimeVirtualTextureParameterValueEditorOnly(FName ParameterName, URuntimeVirtualTexture* InValue)
 {
 	FMaterialParameterMetadata Meta;
 	Meta.Value = InValue;
 	return SetParameterValueEditorOnly(ParameterName, Meta);
 }
 
-bool FMaterialBuildData::SetSparseVolumeTextureParameterValueEditorOnly(FName ParameterName, USparseVolumeTexture* InValue)
+bool FMaterialBuildEngineData::SetSparseVolumeTextureParameterValueEditorOnly(FName ParameterName, USparseVolumeTexture* InValue)
 {
 	FMaterialParameterMetadata Meta;
 	Meta.Value = InValue;
 	return SetParameterValueEditorOnly(ParameterName, Meta);
 }
 
-bool FMaterialBuildData::SetToonProfileParameterValueEditorOnly(FName ParameterName, UToonProfile* InValue)
+bool FMaterialBuildEngineData::SetToonProfileParameterValueEditorOnly(FName ParameterName, UToonProfile* InValue)
 {
 	FMaterialParameterMetadata Meta;
 	Meta.Value = InValue;
 	return SetParameterValueEditorOnly(ParameterName, Meta);
 }
 
-bool FMaterialBuildData::SetFontParameterValueEditorOnly(FName ParameterName, UFont* InFontValue, int32 InFontPage)
+bool FMaterialBuildEngineData::SetFontParameterValueEditorOnly(FName ParameterName, UFont* InFontValue, int32 InFontPage)
 {
 	FMaterialParameterMetadata Meta;
 	Meta.Value = FMaterialParameterValue(InFontValue, InFontPage);
 	return SetParameterValueEditorOnly(ParameterName, Meta);
 }
 
-bool FMaterialBuildData::SetStaticSwitchParameterValueEditorOnly(FName ParameterName, bool InValue, FGuid InExpressionGuid)
+bool FMaterialBuildEngineData::SetStaticSwitchParameterValueEditorOnly(FName ParameterName, bool InValue, FGuid InExpressionGuid)
 {
 	FMaterialParameterMetadata Meta;
 	Meta.Value = InValue;
@@ -280,7 +290,7 @@ static bool ContainsForceDynamicOverride(TConstArrayView<FMaterialStaticSwitchBr
 		});
 }
 
-EMaterialStaticSwitchBranchOverride FMaterialBuildData::GetStaticSwitchBranchOverride(const UMaterialExpressionStaticBoolParameter* Expression, FName ShaderPlatform) const
+EMaterialStaticSwitchBranchOverride FMaterialBuildEngineData::GetStaticSwitchBranchOverride(const UMaterialExpressionStaticBoolParameter* Expression, FName ShaderPlatform) const
 {
 	return Expression
 		? UMaterialStaticSwitchBranchOverrideRegistry::GetOverride(GetOwner(), Expression->GetParameterName(), ShaderPlatform)
@@ -326,7 +336,7 @@ void UE::MaterialBuild::RestoreForcedDynamicStaticSwitches(FMaterialShaderMapId&
 	}
 }
 
-bool FMaterialBuildData::SetStaticSwitchBranchOverride(UMaterialExpressionStaticBoolParameter* Expression, FName ShaderPlatform, EMaterialStaticSwitchBranchOverride Override)
+bool FMaterialBuildEngineData::SetStaticSwitchBranchOverride(UMaterialExpressionStaticBoolParameter* Expression, FName ShaderPlatform, EMaterialStaticSwitchBranchOverride Override)
 {
 	if (!Expression)
 	{
@@ -339,7 +349,7 @@ bool FMaterialBuildData::SetStaticSwitchBranchOverride(UMaterialExpressionStatic
 	return Registry && Registry->SetOverride(GetOwner(), Expression->GetParameterName(), ShaderPlatform, Override);
 }
 
-bool FMaterialBuildData::SetStaticComponentMaskParameterValueEditorOnly(FName ParameterName, bool R, bool G, bool B, bool A, FGuid InExpressionGuid)
+bool FMaterialBuildEngineData::SetStaticComponentMaskParameterValueEditorOnly(FName ParameterName, bool R, bool G, bool B, bool A, FGuid InExpressionGuid)
 {
 	FMaterialParameterMetadata Meta;
 	Meta.Value = FMaterialParameterValue(R, G, B, A);
@@ -403,9 +413,9 @@ void BuildExpressionParametersGuidsMapRecursive(TConstArrayView<TObjectPtr<UMate
 	}
 }
 
-void FMaterialBuildData::BuildExpressionParametersGuidsMap(TMap<FGuid, TObjectPtr<UMaterialExpression>>& OutExpressionMap)
+void FMaterialBuildEngineData::BuildExpressionParametersGuidsMap(TMap<FGuid, TObjectPtr<UMaterialExpression>>& OutExpressionMap)
 {
-	BuildExpressionParametersGuidsMapRecursive(GetExpressions(), OutExpressionMap);
+	BuildExpressionParametersGuidsMapRecursive(GetBuildData().GetExpressions(), OutExpressionMap);
 }
 
 UMaterialFunctionInterface* UE::MaterialBuild::GetExpressionFunctionPointer(const UMaterialExpression* Expression)
@@ -453,9 +463,9 @@ static bool ForEachExpressionInFunction(UMaterialFunctionInterface* MaterialFunc
 	return true;
 }
 
-bool FMaterialBuildData::ForEachExpressionInMaterialAndFunctions(TFunctionRef<bool(UMaterialExpression*)> Predicate) const
+bool FMaterialBuildEngineData::ForEachExpressionInMaterialAndFunctions(TFunctionRef<bool(UMaterialExpression*)> Predicate) const
 {
-	for (UMaterialExpression* Expression : GetExpressions())
+	for (UMaterialExpression* Expression : GetBuildData().GetExpressions())
 	{
 		if (!Predicate(Expression))
 		{
@@ -547,9 +557,9 @@ static UMaterialExpression* FindExpressionByGUIDRecursiveInternal(const FGuid& I
 	return nullptr;
 }
 
-UMaterialExpression* FMaterialBuildData::FindExpressionByGUIDInternal(const FGuid& InGUID, const UClass* ExpectedClass)
+UMaterialExpression* FMaterialBuildEngineData::FindExpressionByGUIDInternal(const FGuid& InGUID, const UClass* ExpectedClass)
 {
-	return FindExpressionByGUIDRecursiveInternal(InGUID, GetExpressions(), ExpectedClass);
+	return FindExpressionByGUIDRecursiveInternal(InGUID, GetBuildData().GetExpressions(), ExpectedClass);
 }
 
 static void UpdateTransientExpressionData(UMaterial& Material)
@@ -694,7 +704,7 @@ const FParameterGroupData* FMaterialBuildData::GetSortingGroup(const FString& In
 
 #if WITH_EDITOR
 
-bool FMaterialBuildData::UserRequestsConvertMaterialToSubstrateMaterial()
+bool FMaterialBuildEngineData::UserRequestsConvertMaterialToSubstrateMaterial()
 {
 	UMaterial& Owner = GetOwner();
 	bool bUpdated = false;
@@ -790,7 +800,7 @@ static bool GetExpressionParameterName(const UMaterialExpression* Expression, FN
 	return bRet;
 }
 
-bool FMaterialBuildData::AddExpressionParameter(UMaterialExpression* Expression)
+bool FMaterialBuildEngineData::AddExpressionParameter(UMaterialExpression* Expression)
 {
 	if (!Expression)
 	{
@@ -799,7 +809,7 @@ bool FMaterialBuildData::AddExpressionParameter(UMaterialExpression* Expression)
 
 	if (Expression->HasAParameterName())
 	{
-		EditorParameters.FindOrAdd(Expression->GetParameterName()).Add(Expression);
+		GetBuildData().EditorParameters.FindOrAdd(Expression->GetParameterName()).Add(Expression);
 		return true;
 	}
 
@@ -808,17 +818,17 @@ bool FMaterialBuildData::AddExpressionParameter(UMaterialExpression* Expression)
 	Expression->GetInnerParameters(InnerParameters);
 	for (const TPair<FName, FMaterialParameterMetadata>& InnerParameter : InnerParameters)
 	{
-		EditorParameters.FindOrAdd(InnerParameter.Key).AddUnique(Expression);
+		GetBuildData().EditorParameters.FindOrAdd(InnerParameter.Key).AddUnique(Expression);
 	}
 	return !InnerParameters.IsEmpty();
 }
 
-bool FMaterialBuildData::RemoveExpressionParameter(UMaterialExpression* Expression)
+bool FMaterialBuildEngineData::RemoveExpressionParameter(UMaterialExpression* Expression)
 {
 	if (Expression && Expression->HasAParameterName())
 	{
 		const FName ParameterName = Expression->GetParameterName();
-		TArray<UMaterialExpression*>* ExpressionList = EditorParameters.Find(ParameterName);
+		TArray<UMaterialExpression*>* ExpressionList = GetBuildData().EditorParameters.Find(ParameterName);
 		if (ExpressionList)
 		{
 			return ExpressionList->Remove(Expression) > 0;
@@ -828,7 +838,7 @@ bool FMaterialBuildData::RemoveExpressionParameter(UMaterialExpression* Expressi
 
 	// Listed under the parameters it held inside, which may have been renamed since.
 	bool bRemoved = false;
-	for (TPair<FName, TArray<UMaterialExpression*>>& ExpressionList : EditorParameters)
+	for (TPair<FName, TArray<UMaterialExpression*>>& ExpressionList : GetBuildData().EditorParameters)
 	{
 		bRemoved |= ExpressionList.Value.Remove(Expression) > 0;
 	}
@@ -850,21 +860,21 @@ bool UE::MaterialBuild::IsDynamicParameter(const UMaterialExpression* Expression
 	return false;
 }
 
-void FMaterialBuildData::BuildEditorParameterList()
+void FMaterialBuildEngineData::BuildEditorParameterList()
 {
-	EditorParameters.Empty();
-	for (UMaterialExpression* Expression : GetExpressions())
+	GetBuildData().EditorParameters.Empty();
+	for (UMaterialExpression* Expression : GetBuildData().GetExpressions())
 	{
 		AddExpressionParameter(Expression);
 	}
 }
 
-bool FMaterialBuildData::HasDuplicateParameters(const UMaterialExpression* Expression)
+bool FMaterialBuildEngineData::HasDuplicateParameters(const UMaterialExpression* Expression)
 {
 	FName ExpressionName;
 	if (GetExpressionParameterName(Expression, ExpressionName))
 	{
-		const TArray<UMaterialExpression*>* ExpressionList = EditorParameters.Find(ExpressionName);
+		const TArray<UMaterialExpression*>* ExpressionList = GetBuildData().EditorParameters.Find(ExpressionName);
 		if (ExpressionList)
 		{
 			const EMaterialParameterType ParameterType = Expression->GetParameterType();
@@ -881,12 +891,12 @@ bool FMaterialBuildData::HasDuplicateParameters(const UMaterialExpression* Expre
 	return false;
 }
 
-bool FMaterialBuildData::HasDuplicateDynamicParameters(const UMaterialExpression* InExpression)
+bool FMaterialBuildEngineData::HasDuplicateDynamicParameters(const UMaterialExpression* InExpression)
 {
 	const UMaterialExpressionDynamicParameter* DynParam = Cast<UMaterialExpressionDynamicParameter>(InExpression);
 	if (DynParam)
 	{
-		for (UMaterialExpression* Expression : GetExpressions())
+		for (UMaterialExpression* Expression : GetBuildData().GetExpressions())
 		{
 			UMaterialExpressionDynamicParameter* CheckDynParam = Cast<UMaterialExpressionDynamicParameter>(Expression);
 			if (CheckDynParam != InExpression)
@@ -898,12 +908,12 @@ bool FMaterialBuildData::HasDuplicateDynamicParameters(const UMaterialExpression
 	return false;
 }
 
-void FMaterialBuildData::UpdateExpressionDynamicParameters(const UMaterialExpression* InExpression)
+void FMaterialBuildEngineData::UpdateExpressionDynamicParameters(const UMaterialExpression* InExpression)
 {
 	const UMaterialExpressionDynamicParameter* DynParam = Cast<UMaterialExpressionDynamicParameter>(InExpression);
 	if (DynParam)
 	{
-		for (UMaterialExpression* Expression : GetExpressions())
+		for (UMaterialExpression* Expression : GetBuildData().GetExpressions())
 		{
 			UMaterialExpressionDynamicParameter* CheckParam = Cast<UMaterialExpressionDynamicParameter>(Expression);
 			if (CheckParam && CheckParam->CopyDynamicParameterProperties(DynParam))
@@ -914,7 +924,7 @@ void FMaterialBuildData::UpdateExpressionDynamicParameters(const UMaterialExpres
 	}
 }
 
-void FMaterialBuildData::PropagateExpressionParameterChanges(const UMaterialExpression* Parameter)
+void FMaterialBuildEngineData::PropagateExpressionParameterChanges(const UMaterialExpression* Parameter)
 {
 	FMaterialParameterMetadata Meta;
 	if (Parameter->GetParameterValue(Meta))
@@ -923,9 +933,9 @@ void FMaterialBuildData::PropagateExpressionParameterChanges(const UMaterialExpr
 	}
 }
 
-void FMaterialBuildData::PropagateExpressionParameterChanges(const FName& ParameterName, const FMaterialParameterMetadata& Meta)
+void FMaterialBuildEngineData::PropagateExpressionParameterChanges(const FName& ParameterName, const FMaterialParameterMetadata& Meta)
 {
-	TArray<UMaterialExpression*>* ExpressionList = EditorParameters.Find(ParameterName);
+	TArray<UMaterialExpression*>* ExpressionList = GetBuildData().EditorParameters.Find(ParameterName);
 	if (ExpressionList && ExpressionList->Num() > 1)
 	{
 		for (UMaterialExpression* Expression : *ExpressionList)
@@ -947,15 +957,15 @@ void FMaterialBuildData::PropagateExpressionParameterChanges(const FName& Parame
 	}
 }
 
-void FMaterialBuildData::UpdateExpressionParameterName(UMaterialExpression* Expression)
+void FMaterialBuildEngineData::UpdateExpressionParameterName(UMaterialExpression* Expression)
 {
-	for (TMap<FName, TArray<UMaterialExpression*>>::TIterator Iter(EditorParameters); Iter; ++Iter)
+	for (TMap<FName, TArray<UMaterialExpression*>>::TIterator Iter(GetBuildData().EditorParameters); Iter; ++Iter)
 	{
 		if (Iter.Value().Remove(Expression) > 0)
 		{
 			if (Iter.Value().Num() == 0)
 			{
-				EditorParameters.Remove(Iter.Key());
+				GetBuildData().EditorParameters.Remove(Iter.Key());
 			}
 
 			AddExpressionParameter(Expression);
@@ -965,7 +975,7 @@ void FMaterialBuildData::UpdateExpressionParameterName(UMaterialExpression* Expr
 }
 
 
-void FMaterialBuildData::RebuildShadingModelField()
+void FMaterialBuildEngineData::RebuildShadingModelField()
 {
 	UE::Materials::Private::FMaterialBuildEngineFixups::RebuildShadingModelField(GetOwner());
 }
@@ -1142,9 +1152,9 @@ bool FMaterialBuildData::GetExpressionInputDescription(EMaterialProperty InPrope
 	}
 }
 
-void FMaterialBuildData::GetAllFunctionOutputExpressions(TArray<class UMaterialExpressionFunctionOutput*>& OutFunctionOutputs) const
+void FMaterialBuildEngineData::GetAllFunctionOutputExpressions(TArray<class UMaterialExpressionFunctionOutput*>& OutFunctionOutputs) const
 {
-	for (UMaterialExpression* Expression : GetExpressions())
+	for (UMaterialExpression* Expression : GetBuildData().GetExpressions())
 	{
 		UMaterialExpressionFunctionOutput* FunctionOutput = Cast<UMaterialExpressionFunctionOutput>(Expression);
 		if (FunctionOutput)
@@ -1154,9 +1164,9 @@ void FMaterialBuildData::GetAllFunctionOutputExpressions(TArray<class UMaterialE
 	}
 }
 
-void FMaterialBuildData::GetAllCustomOutputExpressions(TArray<class UMaterialExpressionCustomOutput*>& OutCustomOutputs) const
+void FMaterialBuildEngineData::GetAllCustomOutputExpressions(TArray<class UMaterialExpressionCustomOutput*>& OutCustomOutputs) const
 {
-	for (UMaterialExpression* Expression : GetExpressions())
+	for (UMaterialExpression* Expression : GetBuildData().GetExpressions())
 	{
 		UMaterialExpressionCustomOutput* CustomOutput = Cast<UMaterialExpressionCustomOutput>(Expression);
 		if (CustomOutput)
@@ -1166,9 +1176,9 @@ void FMaterialBuildData::GetAllCustomOutputExpressions(TArray<class UMaterialExp
 	}
 }
 
-void FMaterialBuildData::GetAllExpressionsForCustomInterpolators(TArray<class UMaterialExpression*>& OutExpressions) const
+void FMaterialBuildEngineData::GetAllExpressionsForCustomInterpolators(TArray<class UMaterialExpression*>& OutExpressions) const
 {
-	for (UMaterialExpression* Expression : GetExpressions())
+	for (UMaterialExpression* Expression : GetBuildData().GetExpressions())
 	{
 		if (Expression &&
 			(Expression->IsA(UMaterialExpressionVertexInterpolator::StaticClass()) ||
@@ -1183,14 +1193,14 @@ void FMaterialBuildData::GetAllExpressionsForCustomInterpolators(TArray<class UM
 #endif // WITH_EDITOR
 
 #if WITH_EDITORONLY_DATA
-bool FMaterialBuildData::SupportsShadingModelOverride() const
+bool FMaterialBuildEngineData::SupportsShadingModelOverride() const
 {
 	// If the material contains a Substrate's SubstrateShadingModels node, then we can support shading model override.
 	// That is when SubstrateShadingModels nodes are used. And only if hidden conversion is not enabled, otherwise we always display it.
 	bool Out = true;
 	if (Substrate::IsSubstrateEnabled() && !Substrate::IsHiddenMaterialAssetConversionEnabled())
 	{
-		for (UMaterialExpression* Expression : GetExpressions())
+		for (UMaterialExpression* Expression : GetBuildData().GetExpressions())
 		{		
 			if (UMaterialExpressionSubstrateShadingModels* ShadingModelNode = Cast<UMaterialExpressionSubstrateShadingModels>(Expression))
 			{
@@ -1204,7 +1214,7 @@ bool FMaterialBuildData::SupportsShadingModelOverride() const
 #endif // WITH_EDITORONLY_DATA
 
 #if WITH_EDITOR
-bool FMaterialBuildData::GetAllReferencedExpressions(TArray<UMaterialExpression*>& OutExpressions, struct FStaticParameterSet* InStaticParameterSet,
+bool FMaterialBuildEngineData::GetAllReferencedExpressions(TArray<UMaterialExpression*>& OutExpressions, struct FStaticParameterSet* InStaticParameterSet,
 	ERHIFeatureLevel::Type InFeatureLevel, EMaterialQualityLevel::Type InQuality, ERHIShadingPath::Type InShadingPath, const bool bInRecurseIntoMaterialFunctions, TSet<UClass*>* InMobileCustomOutputExpressionTypesToQuery)
 {
 	using namespace MaterialBuildImpl;
@@ -1302,13 +1312,13 @@ bool FMaterialBuildData::GetAllReferencedExpressions(TArray<UMaterialExpression*
 }
 
 
-bool FMaterialBuildData::GetExpressionsInPropertyChain(EMaterialProperty InProperty, 
+bool FMaterialBuildEngineData::GetExpressionsInPropertyChain(EMaterialProperty InProperty, 
 	TArray<UMaterialExpression*>& OutExpressions, struct FStaticParameterSet* InStaticParameterSet,
 	ERHIFeatureLevel::Type InFeatureLevel, EMaterialQualityLevel::Type InQuality, ERHIShadingPath::Type InShadingPath, const bool bInRecurseIntoMaterialFunctions)
 {
 	TSet<UMaterialExpression*> TmpExpressions;
 	OutExpressions.Empty();
-	FExpressionInput* StartingExpression = GetExpressionInputForProperty(InProperty);
+	FExpressionInput* StartingExpression = GetBuildData().GetExpressionInputForProperty(InProperty);
 
 	if (StartingExpression == NULL)
 	{
@@ -1334,7 +1344,7 @@ bool FMaterialBuildData::GetExpressionsInPropertyChain(EMaterialProperty InPrope
 	return true;
 }
 
-bool FMaterialBuildData::RecursiveGetExpressionChain(
+bool FMaterialBuildEngineData::RecursiveGetExpressionChain(
 	UMaterialExpression* InExpression, TSet<FExpressionInput*>& InOutProcessedInputs, 
 	TSet<UMaterialExpression*>& OutExpressions, struct FStaticParameterSet* InStaticParameterSet,
 	ERHIFeatureLevel::Type InFeatureLevel, EMaterialQualityLevel::Type InQuality, ERHIShadingPath::Type InShadingPath, EShaderFrequency InShaderFrequency, EMaterialProperty InProperty, const bool bInRecurseIntoMaterialFunctions)
@@ -1628,7 +1638,7 @@ bool FMaterialBuildData::RecursiveGetExpressionChain(
 #endif // WITH_EDITOR
 
 #if WITH_EDITOR
-bool FMaterialBuildData::CheckInValidStateForCompilation(class FMaterialCompiler* Compiler) const
+bool FMaterialBuildEngineData::CheckInValidStateForCompilation(class FMaterialCompiler* Compiler) const
 {
 	const UMaterial& Owner = GetOwner();
 	bool bSuccess = true;
@@ -1788,12 +1798,12 @@ struct FMaterialBuildAccess
 #if WITH_EDITOR
 	static void GatherCustomOutputExpressions(const FMaterialResource& Resource, TArray<UMaterialExpressionCustomOutput*>& OutCustomOutputs)
 	{
-		Resource.Material->GetPartial<FMaterialBuildData>().GetAllCustomOutputExpressions(OutCustomOutputs);
+		Resource.Material->GetPartial<FMaterialBuildEngineData>().GetAllCustomOutputExpressions(OutCustomOutputs);
 	}
 
 	static void GatherExpressionsForCustomInterpolators(const FMaterialResource& Resource, TArray<UMaterialExpression*>& OutExpressions)
 	{
-		Resource.Material->GetPartial<FMaterialBuildData>().GetAllExpressionsForCustomInterpolators(OutExpressions);
+		Resource.Material->GetPartial<FMaterialBuildEngineData>().GetAllExpressionsForCustomInterpolators(OutExpressions);
 	}
 #endif // WITH_EDITOR
 
@@ -2301,7 +2311,7 @@ struct FMaterialBuildAccess
 		UE::Materials::GetMaterialHost().NotifyReferencedTextureChanged(&Material);
 	}
 
-	static void PostEditChangePropertyInternal(UMaterial& Material, FPropertyChangedEvent& PropertyChangedEvent, FMaterialBuildData::EPostEditChangeEffectOnShaders EffectOnShaders)
+	static void PostEditChangePropertyInternal(UMaterial& Material, FPropertyChangedEvent& PropertyChangedEvent, FMaterialBuildEngineData::EPostEditChangeEffectOnShaders EffectOnShaders)
 	{
 	// Native callers can skip PreEditChange. Record cancellation before callbacks can read modified source; preserve duplicate handling below.
 	if (PropertyChangedEvent.ChangeType != EPropertyChangeType::Duplicate)
@@ -2380,7 +2390,7 @@ struct FMaterialBuildAccess
 		Material.UpdateCachedExpressionData();
 
 		// When redirecting an object pointer, we trust that the DDC hash will detect the change and that we don't need to force a recompile.
-		const bool bRegenerateId = PropertyChangedEvent.ChangeType != EPropertyChangeType::Redirected && EffectOnShaders != FMaterialBuildData::EPostEditChangeEffectOnShaders::DoesNotInvalidate;
+		const bool bRegenerateId = PropertyChangedEvent.ChangeType != EPropertyChangeType::Redirected && EffectOnShaders != FMaterialBuildEngineData::EPostEditChangeEffectOnShaders::DoesNotInvalidate;
 		Material.CacheResourceShadersForRendering(bRegenerateId, EMaterialShaderPrecompileMode::None);
 
 		// Ensure that the ReferencedTextureGuids array is up to date.
@@ -2410,7 +2420,7 @@ struct FMaterialBuildAccess
 
 	// many property changes can require rebuild of graph so always mark as changed
 	// not interested in PostEditChange calls though as the graph may have instigated it
-	if (PropertyThatChanged && Material.GetPartial<FMaterialBuildData>().MaterialGraph)
+	if (PropertyThatChanged && Material.GetPartial<FMaterialGraphData>().MaterialGraph)
 	{
 		UE::MaterialBuild::GetEngineHost().RebuildMaterialGraph(Material);
 	}
@@ -2631,7 +2641,7 @@ void Material_AppendReferencedTextureGuidsImpl(const UMaterial& Material, TArray
 
 void Material_AddBuildDataReferencedObjectsImpl(UMaterial& Material, FReferenceCollector& Collector)
 {
-	Collector.AddReferencedObject(Material.GetPartial<FMaterialBuildData>().MaterialGraph, &Material);
+	Collector.AddReferencedObject(Material.GetPartial<FMaterialGraphData>().MaterialGraph, &Material);
 }
 
 bool Material_IsFrontMaterialConnectedImpl(const UMaterial& Material, bool bCheckRefractionMismatch)
@@ -2780,7 +2790,7 @@ bool Material_CanEditChangeImpl(const UMaterial& Material, const FProperty* InPr
 
 void Material_PostEditChangePropertyImpl(UMaterial& Material, FPropertyChangedEvent& PropertyChangedEvent)
 {
-	FMaterialBuildAccess::PostEditChangePropertyInternal(Material, PropertyChangedEvent, FMaterialBuildData::EPostEditChangeEffectOnShaders::Default);
+	FMaterialBuildAccess::PostEditChangePropertyInternal(Material, PropertyChangedEvent, FMaterialBuildEngineData::EPostEditChangeEffectOnShaders::Default);
 }
 
 bool Material_GetGroupSortPriorityImpl(const UMaterial& Material, const FString& InGroupName, int32& OutSortPriority)
@@ -2804,7 +2814,7 @@ bool Material_GetGroupSortPriorityImpl(const UMaterial& Material, const FString&
 bool Material_GetTexturesInPropertyChainImpl(UMaterial& Material, EMaterialProperty InProperty, TArray<UTexture*>& OutTextures, TArray<FName>* OutTextureParamNames, FStaticParameterSet* InStaticParameterSet, ERHIFeatureLevel::Type InFeatureLevel, EMaterialQualityLevel::Type InQuality)
 {
 	TArray<UMaterialExpression*> ChainExpressions;
-	if (Material.GetPartial<FMaterialBuildData>().GetExpressionsInPropertyChain(InProperty, ChainExpressions, InStaticParameterSet, InFeatureLevel, InQuality) == true)
+	if (Material.GetPartial<FMaterialBuildEngineData>().GetExpressionsInPropertyChain(InProperty, ChainExpressions, InStaticParameterSet, InFeatureLevel, InQuality) == true)
 	{
 		// Extract the texture and texture parameter expressions...
 		for (int32 ExpressionIdx = 0; ExpressionIdx < ChainExpressions.Num(); ExpressionIdx++)
@@ -3073,14 +3083,14 @@ void Material_PreSaveEditorImpl(UMaterial& Material, FObjectPreSaveContext Objec
 
 void Material_RebuildShadingModelFieldImpl(UMaterial& Material)
 {
-	Material.GetPartial<FMaterialBuildData>().RebuildShadingModelField();
+	Material.GetPartial<FMaterialBuildEngineData>().RebuildShadingModelField();
 }
 #endif // WITH_EDITOR
 
 } // namespace UE::Materials::Private
 
 #if WITH_EDITOR
-void FMaterialBuildData::PostEditChangePropertyInternal(FPropertyChangedEvent& PropertyChangedEvent, EPostEditChangeEffectOnShaders EffectOnShaders)
+void FMaterialBuildEngineData::PostEditChangePropertyInternal(FPropertyChangedEvent& PropertyChangedEvent, EPostEditChangeEffectOnShaders EffectOnShaders)
 {
 	UE::Materials::Private::FMaterialBuildAccess::PostEditChangePropertyInternal(GetOwner(), PropertyChangedEvent, EffectOnShaders);
 }

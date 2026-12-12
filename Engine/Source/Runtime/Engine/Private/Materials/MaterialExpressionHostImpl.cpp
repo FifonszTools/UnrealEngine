@@ -297,7 +297,7 @@ static void SyncGraphNodePins(UMaterialExpression& Expression, const FProperty& 
 
 			// Fetch all nodes in the material that refer to a parameter.
 			TArray<UMaterialExpressionParameter*> ParameterExpressions;
-			Expression.Material->GetPartial<FMaterialBuildData>().GetAllExpressionsInMaterialAndFunctionsOfType<UMaterialExpressionParameter>(ParameterExpressions);
+			Expression.Material->GetPartial<FMaterialBuildEngineData>().GetAllExpressionsInMaterialAndFunctionsOfType<UMaterialExpressionParameter>(ParameterExpressions);
 
 			for (UMaterialExpressionParameter* ExpressionParameter : ParameterExpressions)
 			{
@@ -319,7 +319,7 @@ static void SyncGraphNodePins(UMaterialExpression& Expression, const FProperty& 
 			// Note: since this could create a transaction, avoid creating a secondary nested transition.
 			if (!GIsTransacting)
 			{
-				Expression.Material->GetPartial<FMaterialBuildData>().PropagateExpressionParameterChanges(&Expression);
+				Expression.Material->GetPartial<FMaterialBuildEngineData>().PropagateExpressionParameterChanges(&Expression);
 			}
 		}
 	}

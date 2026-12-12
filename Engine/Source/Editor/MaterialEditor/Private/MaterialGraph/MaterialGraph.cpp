@@ -222,7 +222,7 @@ UMaterialGraphNode_Base* FindGraphNodeForObject(const UObject* Object)
 	}
 	else if (const UMaterial* Material = Cast<UMaterial>(Object))
 	{
-		const UMaterialGraph* MaterialGraph = Material->GetPartial<FMaterialBuildData>().MaterialGraph;
+		const UMaterialGraph* MaterialGraph = Material->GetPartial<FMaterialGraphData>().MaterialGraph;
 		if (MaterialGraph)
 		{
 			return MaterialGraph->RootNode;
@@ -323,7 +323,7 @@ void UMaterialGraph::RebuildGraphInternal(const TMap<UMaterialExpression*, TArra
 	if (!MaterialFunction && !SubgraphExpression)
 	{
 		// This needs to be done before building the new material inputs to guarantee that the shading model field is up to date
-		Material->GetPartial<FMaterialBuildData>().RebuildShadingModelField();
+		Material->GetPartial<FMaterialBuildEngineData>().RebuildShadingModelField();
 
 		// Initialize the material input list.
 		MaterialInputs.Add(FMaterialInputInfo(FMaterialAttributeDefinitionMap::GetDisplayNameForMaterial(MP_BaseColor, Material), MP_BaseColor, LOCTEXT("BaseColorToolTip", "Defines the overall color of the Material. Each channel is automatically clamped between 0 and 1")));

@@ -242,7 +242,7 @@ bool UGenerateStaticMeshLODProcess::Initialize(UStaticMesh* StaticMeshIn, FProgr
 			UMaterial* Material = Materials[mi].MaterialInterface->GetMaterial();
 
 			// go over the nodes in the material graph looking for texture samples
-			const UMaterialGraph* MatGraph = Material->GetPartial<FMaterialBuildData>().MaterialGraph;
+			const UMaterialGraph* MatGraph = Material->GetPartial<FMaterialGraphData>().MaterialGraph;
 
 			if (MatGraph == nullptr)	// create a material graph from the material if necessary
 			{

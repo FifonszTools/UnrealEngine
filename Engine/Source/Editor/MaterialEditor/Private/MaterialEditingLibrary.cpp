@@ -877,7 +877,7 @@ void UMaterialEditingLibrary::DeleteMaterialExpression(UMaterial* Material, UMat
 			}
 		}
 
-		Material->GetPartial<FMaterialBuildData>().RemoveExpressionParameter(Expression);
+		Material->GetPartial<FMaterialBuildEngineData>().RemoveExpressionParameter(Expression);
 
 		Material->GetPartial<FMaterialBuildData>().GetExpressionCollection().RemoveExpression(Expression);
 
@@ -954,7 +954,7 @@ UMaterialExpression* UMaterialEditingLibrary::DuplicateMaterialExpression(UMater
 
 		if (Material)
 		{
-			Material->GetPartial<FMaterialBuildData>().AddExpressionParameter(NewExpression);
+			Material->GetPartial<FMaterialBuildEngineData>().AddExpressionParameter(NewExpression);
 		}
 
 		NewExpression->MarkPackageDirty();
@@ -1093,7 +1093,7 @@ UMaterialExpression* UMaterialEditingLibrary::CreateMaterialExpressionEx(UMateri
 
 		if (Material)
 		{
-			Material->GetPartial<FMaterialBuildData>().AddExpressionParameter(NewExpression);
+			Material->GetPartial<FMaterialBuildEngineData>().AddExpressionParameter(NewExpression);
 		}
 
 		if (bAllowMarkingPackageDirty)
@@ -1671,7 +1671,7 @@ void UMaterialEditingLibrary::SetMaterialRootNodePosition(UMaterial* Material, i
 			WorkingBuildData.EditorX = X;
 			WorkingBuildData.EditorY = Y;
 
-			UMaterialGraph* WorkingGraph = WorkingBuildData.MaterialGraph;
+			UMaterialGraph* WorkingGraph = WorkingMaterial->GetPartial<FMaterialGraphData>().MaterialGraph;
 			if (WorkingGraph && WorkingGraph->RootNode)
 			{
 				WorkingGraph->RootNode->Modify();
@@ -2482,7 +2482,7 @@ static bool GetParameterSource(UMaterialInterface* Material, const TArray<FMater
 		if (Info[Index].Name == ParameterName)
 		{
 			UMaterial* BaseMaterial = Material->GetBaseMaterial();
-			UMaterialExpression* Expression = BaseMaterial->GetPartial<FMaterialBuildData>().FindExpressionByGUID<UMaterialExpression>(Guids[Index]);
+			UMaterialExpression* Expression = BaseMaterial->GetPartial<FMaterialBuildEngineData>().FindExpressionByGUID<UMaterialExpression>(Guids[Index]);
 			if (Expression)
 			{
 				bResult = true;

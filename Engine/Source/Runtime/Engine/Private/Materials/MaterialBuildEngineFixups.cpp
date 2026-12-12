@@ -70,7 +70,7 @@ void FMaterialBuildEngineFixups::UpdateUsedWithVolumetricCloud(UMaterial& Materi
 	const int32 UE5MainVer = Material.GetLinkerCustomVersion(FUE5MainStreamObjectVersion::GUID);
 	if (Material.MaterialDomain == MD_Volume && UE5MainVer < FUE5MainStreamObjectVersion::MaterialHasIsUsedWithVolumetricCloudFlag)
 	{
-		FMaterialBuildData& BuildData = Material.GetPartial<FMaterialBuildData>();
+		FMaterialBuildEngineData& BuildData = Material.GetPartial<FMaterialBuildEngineData>();
 		PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		Material.bUsedWithVolumetricCloud = BuildData.HasAnyExpressionsInMaterialAndFunctionsOfType<UMaterialExpressionCloudSampleAttribute>()
 			|| BuildData.HasAnyExpressionsInMaterialAndFunctionsOfType<UMaterialExpressionVolumetricAdvancedMaterialOutput>()
@@ -214,7 +214,7 @@ static void ConvertSlabExpressionGlintDensity(UMaterial* InMaterial)
 	if (EditorOnly && EditorOnly->SubstrateVersion < 0 && EditorOnly->FrontMaterial.IsConnected())
 	{
 		TArray<UMaterialExpressionSubstrateSlabBSDF*> SlabExpressions;
-		InMaterial->GetPartial<FMaterialBuildData>().GetAllExpressionsInMaterialAndFunctionsOfType<UMaterialExpressionSubstrateSlabBSDF>(SlabExpressions);
+		InMaterial->GetPartial<FMaterialBuildEngineData>().GetAllExpressionsInMaterialAndFunctionsOfType<UMaterialExpressionSubstrateSlabBSDF>(SlabExpressions);
 		for (UMaterialExpressionSubstrateSlabBSDF* SlabExpression : SlabExpressions)
 		{
 			if (SlabExpression->GlintValue.IsConnected())
@@ -264,7 +264,7 @@ bool FMaterialBuildEngineFixups::IsMaterialAlreadyConvertedToSubstrate(const UMa
 {
 	return
 		InEditorOnly->FrontMaterial.IsConnected() ||
-		InMaterial->GetPartial<FMaterialBuildData>().HasAnyExpressionsInMaterialAndFunctionsOfType<UMaterialExpressionSubstrateBSDF>();
+		InMaterial->GetPartial<FMaterialBuildEngineData>().HasAnyExpressionsInMaterialAndFunctionsOfType<UMaterialExpressionSubstrateBSDF>();
 }
 
 bool FMaterialBuildEngineFixups::ShouldAllowSubstrateReset(const UMaterialEditorOnlyData* EditorOnly)
@@ -746,7 +746,7 @@ bool FMaterialBuildEngineFixups::ConvertToSubstrate(UMaterial& Material, bool bA
 		{
 			bCustomNodesGathered = true;
 			TArray<class UMaterialExpressionCustomOutput*> CustomOutputExpressions;
-			BuildData.GetAllCustomOutputExpressions(CustomOutputExpressions);
+			Material.GetPartial<FMaterialBuildEngineData>().GetAllCustomOutputExpressions(CustomOutputExpressions);
 			for (UMaterialExpressionCustomOutput* Expression : CustomOutputExpressions)
 			{
 				// Gather custom output for thin translucency
@@ -801,7 +801,7 @@ bool FMaterialBuildEngineFixups::ConvertToSubstrate(UMaterial& Material, bool bA
 		UMaterialExpressionSubstrateShadingModels* ConvertNode = nullptr;
 		// Connect all the legacy pin into the conversion node
 		{
-			const bool bHasAnySubstrateNodes = BuildData.HasAnyExpressionsInMaterialAndFunctionsOfType<UMaterialExpressionSubstrateBSDF>();
+			const bool bHasAnySubstrateNodes = Material.GetPartial<FMaterialBuildEngineData>().HasAnyExpressionsInMaterialAndFunctionsOfType<UMaterialExpressionSubstrateBSDF>();
 			if (Material.bUseMaterialAttributes && EditorOnly->MaterialAttributes.Expression && !EditorOnly->FrontMaterial.IsConnected() && !EditorOnly->MaterialAttributes.Expression->IsResultSubstrateMaterial(EditorOnly->MaterialAttributes.OutputIndex, {}) && !bHasAnySubstrateNodes) // M_Rifle cause issues there
 			{
 				UMaterialExpressionSubstrateConvertMaterialAttributes* ConvertAttributeNode = NewObject<UMaterialExpressionSubstrateConvertMaterialAttributes>(&Material);
@@ -1432,7 +1432,7 @@ void FMaterialBuildEngineFixups::RebuildShadingModelField(UMaterial& Owner)
 
 			{
 				TArray<UMaterialExpressionShadingModel*> ShadingModelExpressions;
-				Owner.GetPartial<FMaterialBuildData>().GetAllExpressionsInMaterialAndFunctionsOfType(ShadingModelExpressions);
+				Owner.GetPartial<FMaterialBuildEngineData>().GetAllExpressionsInMaterialAndFunctionsOfType(ShadingModelExpressions);
 
 				for (UMaterialExpressionShadingModel* MatExpr : ShadingModelExpressions)
 				{
@@ -1501,7 +1501,7 @@ void FMaterialBuildEngineFixups::RebuildShadingModelField(UMaterial& Owner)
 				Owner.MaterialDomain = EMaterialDomain::MD_Volume;
 				// Volumetric shading model do support Unlit as an EmissiveOnly mode, on top of the lit mode.
 				TArray<UMaterialExpressionSubstrateVolumetricFogCloudBSDF*> ShadingModelExpressions;
-				Owner.GetPartial<FMaterialBuildData>().GetAllExpressionsInMaterialAndFunctionsOfType(ShadingModelExpressions);
+				Owner.GetPartial<FMaterialBuildEngineData>().GetAllExpressionsInMaterialAndFunctionsOfType(ShadingModelExpressions);
 				if (ShadingModelExpressions.Num() > 0)
 				{
 					// We can only keep a single shading model due to an assert in UMaterialInstance::UpdateOverridableBaseProperties which want a single shading model for non material attribute workflow.
@@ -1621,7 +1621,7 @@ void FMaterialBuildEngineFixups::RebuildShadingModelField(UMaterial& Owner)
 	else if (Owner.ShadingModel == MSM_FromMaterialExpression)
 	{
 		TArray<UMaterialExpressionShadingModel*> ShadingModelExpressions;
-		Owner.GetPartial<FMaterialBuildData>().GetAllExpressionsInMaterialAndFunctionsOfType(ShadingModelExpressions);
+		Owner.GetPartial<FMaterialBuildEngineData>().GetAllExpressionsInMaterialAndFunctionsOfType(ShadingModelExpressions);
 
 		Owner.ShadingModel = MSM_FromMaterialExpression;
 
@@ -1902,7 +1902,7 @@ bool FMaterialBuildEngineFixups::IsRefractionPinPluggedIn(UMaterial& Material, c
 		// It however do not check if the node is really connected to the graph so it can be over conservative.
 
 		TArray<UMaterialExpressionMakeMaterialAttributes*> MakeAttributeExpressions;
-		Material.GetPartial<FMaterialBuildData>().GetAllExpressionsInMaterialAndFunctionsOfType<UMaterialExpressionMakeMaterialAttributes>(MakeAttributeExpressions);
+		Material.GetPartial<FMaterialBuildEngineData>().GetAllExpressionsInMaterialAndFunctionsOfType<UMaterialExpressionMakeMaterialAttributes>(MakeAttributeExpressions);
 		for (UMaterialExpressionMakeMaterialAttributes* MakeAttributeExpression : MakeAttributeExpressions)
 		{
 			if (MakeAttributeExpression && MakeAttributeExpression->Refraction.Expression)
@@ -1912,7 +1912,7 @@ bool FMaterialBuildEngineFixups::IsRefractionPinPluggedIn(UMaterial& Material, c
 		}
 
 		TArray<UMaterialExpressionSetMaterialAttributes*> SetMaterialAttributesExpressions;
-		Material.GetPartial<FMaterialBuildData>().GetAllExpressionsInMaterialAndFunctionsOfType<UMaterialExpressionSetMaterialAttributes>(SetMaterialAttributesExpressions);
+		Material.GetPartial<FMaterialBuildEngineData>().GetAllExpressionsInMaterialAndFunctionsOfType<UMaterialExpressionSetMaterialAttributes>(SetMaterialAttributesExpressions);
 		for (UMaterialExpressionSetMaterialAttributes* SetMaterialAttributesExpression : SetMaterialAttributesExpressions)
 		{
 			for (int32 InputIndex = 0; InputIndex < SetMaterialAttributesExpression->Inputs.Num(); InputIndex++)

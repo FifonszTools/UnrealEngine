@@ -176,7 +176,7 @@ public:
 	{
 		if(Expression.IsValid() && Expression->Material)
 		{
-			Expression->Material->GetPartial<FMaterialBuildData>().GetAllExpressionsForCustomInterpolators(OutExpressions);
+			Expression->Material->GetPartial<FMaterialBuildEngineData>().GetAllExpressionsForCustomInterpolators(OutExpressions);
 		}
 	}
 

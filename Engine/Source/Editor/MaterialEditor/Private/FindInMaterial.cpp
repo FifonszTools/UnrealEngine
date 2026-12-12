@@ -612,7 +612,7 @@ void SFindInMaterial::MatchTokens(const TArray<FString> &Tokens)
 {
 	RootSearchResult.Reset();
 
-	UEdGraph* Graph = MaterialEditorPtr.Pin()->Material->GetPartial<FMaterialBuildData>().MaterialGraph;
+	UEdGraph* Graph = MaterialEditorPtr.Pin()->Material->GetPartial<FMaterialGraphData>().MaterialGraph;
 	MatchTokensInGraph(Graph, Tokens);
 }
 

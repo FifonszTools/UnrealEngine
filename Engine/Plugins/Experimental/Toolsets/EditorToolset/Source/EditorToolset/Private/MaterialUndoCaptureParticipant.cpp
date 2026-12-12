@@ -28,7 +28,7 @@ namespace UE::EditorToolset
 				continue;
 			}
 			const UMaterial* Material = Cast<UMaterial>(Current);
-			if (Material && Material->GetPartial<FMaterialBuildData>().MaterialGraph)
+			if (Material && Material->GetPartial<FMaterialGraphData>().MaterialGraph)
 			{
 				return true;
 			}

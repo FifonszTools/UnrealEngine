@@ -1472,7 +1472,7 @@ void FMaterialInstanceEditor::RefreshOnScreenTextureWarnings()
 			check(MaterialTypeEnum);
 
 			TMap<FGuid, TObjectPtr<UMaterialExpression>> MaterialGuids;
-			BaseMaterial->GetPartial<FMaterialBuildData>().BuildExpressionParametersGuidsMap(MaterialGuids);
+			BaseMaterial->GetPartial<FMaterialBuildEngineData>().BuildExpressionParametersGuidsMap(MaterialGuids);
 
 			const int32 GroupCount = MaterialEditorInstance->ParameterGroups.Num();
 			for (int32 GroupIndex = 0; GroupIndex < GroupCount; ++GroupIndex)

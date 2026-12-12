@@ -183,7 +183,7 @@ MaterialExpressionType* CreateMaterialExpression(UMaterialInterface* InMaterial,
 	}
 	if (AsMaterial)
 	{
-		AsMaterial->GetPartial<FMaterialBuildData>().AddExpressionParameter(Expression);
+		AsMaterial->GetPartial<FMaterialBuildEngineData>().AddExpressionParameter(Expression);
 	}
 
 	Expression->MarkPackageDirty();
@@ -268,7 +268,7 @@ UMaterialInterface* UTG_Expression_MaterialFunction::CreateMaterialReference()
 	UMaterialExpressionMaterialFunctionCall* ExpMFC = CreateMaterialExpression<UMaterialExpressionMaterialFunctionCall>(RefMaterial);
 	ExpMFC->SetMaterialFunction(MaterialFunction);
 	ExpMFC->UpdateFromFunctionResource();
-	RefMaterial->GetPartial<FMaterialBuildData>().AddExpressionParameter(ExpMFC);
+	RefMaterial->GetPartial<FMaterialBuildEngineData>().AddExpressionParameter(ExpMFC);
 
 	// Now collect the inputs and outputs info from the function
 	TArray<struct FFunctionExpressionInput> FunctionInputs;

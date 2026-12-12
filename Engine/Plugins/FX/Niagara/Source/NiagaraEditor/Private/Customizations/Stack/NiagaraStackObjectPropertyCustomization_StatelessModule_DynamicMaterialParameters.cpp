@@ -154,7 +154,7 @@ FText FNiagaraStackObjectPropertyCustomization_StatelessModule_DynamicMaterialPa
 		}
 		
 		TArray<UMaterialExpression*> Expressions;
-		Material->GetPartial<FMaterialBuildData>().GetAllExpressionsInMaterialAndFunctionsOfType<UMaterialExpression>(Expressions);
+		Material->GetPartial<FMaterialBuildEngineData>().GetAllExpressionsInMaterialAndFunctionsOfType<UMaterialExpression>(Expressions);
 		for (UMaterialExpression* Expression : Expressions)
 		{
 			for (FExpressionInputIterator It{ Expression}; It; ++It)

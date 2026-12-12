@@ -146,7 +146,7 @@ void UMaterialGraphNode::PostEditChangeProperty(FPropertyChangedEvent& PropertyC
 				{
 					MaterialExpression->Desc = NodeComment;
 					MaterialExpression->bCommentBubbleVisible = !NodeComment.IsEmpty();
-					MaterialExpression->Material->GetPartial<FMaterialBuildData>().PropagateExpressionParameterChanges(MaterialExpression);
+					MaterialExpression->Material->GetPartial<FMaterialBuildEngineData>().PropagateExpressionParameterChanges(MaterialExpression);
 				}
 			}
 		}
@@ -361,7 +361,7 @@ FLinearColor UMaterialGraphNode::GetNodeTitleColor() const
 	}
 	else if (UE::MaterialBuild::IsParameter(MaterialExpression))
 	{
-		if (Material->GetPartial<FMaterialBuildData>().HasDuplicateParameters(MaterialExpression))
+		if (Material->GetPartial<FMaterialBuildEngineData>().HasDuplicateParameters(MaterialExpression))
 		{
 			return FColor( 0, 255, 255 );
 		}
@@ -372,7 +372,7 @@ FLinearColor UMaterialGraphNode::GetNodeTitleColor() const
 	}
 	else if (UE::MaterialBuild::IsDynamicParameter(MaterialExpression))
 	{
-		if (Material->GetPartial<FMaterialBuildData>().HasDuplicateDynamicParameters(MaterialExpression))
+		if (Material->GetPartial<FMaterialBuildEngineData>().HasDuplicateDynamicParameters(MaterialExpression))
 		{
 			return FColor( 0, 255, 255 );
 		}
@@ -1165,7 +1165,7 @@ void UMaterialGraphNode::OnUpdateCommentText( const FString& NewComment )
 		{
 			MaterialExpression->Desc = NewComment;
 			MaterialExpression->bCommentBubbleVisible = !NewComment.IsEmpty();
-			MaterialExpression->Material->GetPartial<FMaterialBuildData>().PropagateExpressionParameterChanges(MaterialExpression);
+			MaterialExpression->Material->GetPartial<FMaterialBuildEngineData>().PropagateExpressionParameterChanges(MaterialExpression);
 		}
 		MaterialDirtyDelegate.ExecuteIfBound();
 	}
@@ -1236,7 +1236,7 @@ void UMaterialGraphNode::SetParameterName(const FString& NewName)
 	MaterialExpression->SetEditableName(NewName);
 
 	//@TODO: Push into the SetEditableName interface
-	CastChecked<UMaterialGraph>(GetGraph())->Material->GetPartial<FMaterialBuildData>().UpdateExpressionParameterName(MaterialExpression);
+	CastChecked<UMaterialGraph>(GetGraph())->Material->GetPartial<FMaterialBuildEngineData>().UpdateExpressionParameterName(MaterialExpression);
 }
 
 bool UMaterialGraphNode::UsesBoolColour(UMaterialExpression* Expression)

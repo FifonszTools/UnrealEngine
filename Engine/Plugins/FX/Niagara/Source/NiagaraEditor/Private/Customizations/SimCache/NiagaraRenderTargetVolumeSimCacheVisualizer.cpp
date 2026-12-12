@@ -301,7 +301,7 @@ void SNiagaraVolumeTextureViewport::Construct(const FArguments&, TSharedPtr<FNia
 
 	FGuid ExprGuid;
 	FGuid SwitchGuid;
-	FMaterialBuildData& DuplicateMatBuildData = DuplicateMat->GetPartial<FMaterialBuildData>();
+	FMaterialBuildEngineData& DuplicateMatBuildData = DuplicateMat->GetPartial<FMaterialBuildEngineData>();
 	DuplicateMatBuildData.SetStaticComponentMaskParameterValueEditorOnly("Temperature Mask", false, true, false, false, ExprGuid);
 	DuplicateMatBuildData.SetStaticSwitchParameterValueEditorOnly("Temperature (Attributes B)", false, SwitchGuid);
 	DuplicateMatBuildData.SetScalarParameterValueEditorOnly("Density Scale", DensityScale);
@@ -373,7 +373,7 @@ void SNiagaraVolumeTextureViewport::SetTemperatureMask(ENiagaraRenderTargetVolum
 		{
 			UMaterial *DuplicateMat = DuplicateObject<UMaterial>(CurrentMat, PreviewComponent.Get());
 			FGuid ExprGuid;
-			DuplicateMat->GetPartial<FMaterialBuildData>().SetStaticComponentMaskParameterValueEditorOnly("Temperature Mask",
+			DuplicateMat->GetPartial<FMaterialBuildEngineData>().SetStaticComponentMaskParameterValueEditorOnly("Temperature Mask",
 				NewMask == ENiagaraRenderTargetVolumeVisualizerMask::R,
 				NewMask == ENiagaraRenderTargetVolumeVisualizerMask::G,
 				NewMask == ENiagaraRenderTargetVolumeVisualizerMask::B,

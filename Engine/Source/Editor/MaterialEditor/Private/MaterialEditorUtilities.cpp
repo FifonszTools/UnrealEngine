@@ -415,7 +415,7 @@ void FMaterialEditorUtilities::GetVisibleMaterialParameters(const UMaterial* Mat
 	}
 
 	TArray<UMaterialExpressionCustomOutput*> CustomOutputExpressions;
-	Material->GetPartial<FMaterialBuildData>().GetAllCustomOutputExpressions(CustomOutputExpressions);
+	Material->GetPartial<FMaterialBuildEngineData>().GetAllCustomOutputExpressions(CustomOutputExpressions);
 	for (UMaterialExpressionCustomOutput* Expression : CustomOutputExpressions)
 	{
 		// A vertex interpolator only contributes if its output is consumed by the pixel graph
@@ -428,7 +428,7 @@ void FMaterialEditorUtilities::GetVisibleMaterialParameters(const UMaterial* Mat
 	}
 
 	TArray<UMaterialExpressionFunctionOutput*> FunctionOutputExpressions;
-	Material->GetPartial<FMaterialBuildData>().GetAllFunctionOutputExpressions(FunctionOutputExpressions);
+	Material->GetPartial<FMaterialBuildEngineData>().GetAllFunctionOutputExpressions(FunctionOutputExpressions);
 	for (UMaterialExpressionFunctionOutput* Expression : FunctionOutputExpressions)
 	{
 		GetVisibleMaterialParametersFromExpression(FMaterialExpressionKey(Expression, 0), MaterialInstance, VisibleExpressions, FunctionStack);
@@ -656,7 +656,7 @@ void FMaterialEditorUtilities::InitExpressions(UMaterial* Material)
 		}
 	}
 
-	Material->GetPartial<FMaterialBuildData>().BuildEditorParameterList();
+	Material->GetPartial<FMaterialBuildEngineData>().BuildEditorParameterList();
 
 	// Propagate RF_Transactional to all referenced material expressions.
 	Material->SetFlags( RF_Transactional );

@@ -79,7 +79,7 @@ static struct FEngineSparseVolumeTextureHost final : UE::SVT::ISparseVolumeTextu
 			FPropertyChangedEvent EmptyPropertyUpdateStruct(nullptr);
 			for (TSet<UMaterial*>::TConstIterator It(BaseMaterialsThatUseThisTexture); It; ++It)
 			{
-				(*It)->GetPartial<FMaterialBuildData>().PostEditChangePropertyInternal(EmptyPropertyUpdateStruct, FMaterialBuildData::EPostEditChangeEffectOnShaders::DoesNotInvalidate);
+				(*It)->GetPartial<FMaterialBuildEngineData>().PostEditChangePropertyInternal(EmptyPropertyUpdateStruct, FMaterialBuildEngineData::EPostEditChangeEffectOnShaders::DoesNotInvalidate);
 			}
 		}
 	}

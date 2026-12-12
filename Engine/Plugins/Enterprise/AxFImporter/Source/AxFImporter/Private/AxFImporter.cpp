@@ -367,7 +367,7 @@ public:
 			}
 			if (Material->IsA<UMaterial>())
 			{
-				Material->GetPartial<FMaterialBuildData>().AddExpressionParameter(Expression);
+				Material->GetPartial<FMaterialBuildEngineData>().AddExpressionParameter(Expression);
 			}
 
 			Expression->MarkPackageDirty();

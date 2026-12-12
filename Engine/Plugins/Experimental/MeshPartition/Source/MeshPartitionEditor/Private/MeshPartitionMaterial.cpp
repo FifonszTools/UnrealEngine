@@ -53,7 +53,7 @@ MaterialExpressionType* NewExpression(UMaterial* InMaterial)
 		Expression->ValidateParameterName(false);
 	}
 
-	InMaterial->GetPartial<FMaterialBuildData>().AddExpressionParameter(Expression);
+	InMaterial->GetPartial<FMaterialBuildEngineData>().AddExpressionParameter(Expression);
 
 	Expression->MarkPackageDirty();
 

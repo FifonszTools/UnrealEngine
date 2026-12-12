@@ -737,7 +737,7 @@ void UBakeRenderCaptureTool::CreateAssets(UWorld* SourceWorld)
 				if (ensure(NewMaterial->GetStaticSwitchParameterValue(SwitchName, bUnusedValue, SwitchGuid)))
 				{
 					const bool bUseTexture = Texture.bIsFallbackTexture == false;
-					FMaterialBuildData& NewMaterialBuildData = NewMaterial->GetPartial<FMaterialBuildData>();
+					FMaterialBuildEngineData& NewMaterialBuildData = NewMaterial->GetPartial<FMaterialBuildEngineData>();
 					ensure(NewMaterialBuildData.SetStaticSwitchParameterValueEditorOnly(SwitchName, bUseTexture, SwitchGuid));
 
 					// To eliminate soft references to the textures used by the UMaterialExpressionTextureSampleParameter2D

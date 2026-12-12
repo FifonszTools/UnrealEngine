@@ -134,12 +134,12 @@ static void SetParameters(UMaterialExpressionUMSL* Expression, TArray<FParameter
 
 	if (UMaterial* Material = Expression->Material)
 	{
-		Material->GetPartial<FMaterialBuildData>().UpdateExpressionParameterName(Expression);
+		Material->GetPartial<FMaterialBuildEngineData>().UpdateExpressionParameterName(Expression);
 		TArray<TPair<FName, FMaterialParameterMetadata>> InnerParameters;
 		Expression->GetInnerParameters(InnerParameters);
 		if (const TPair<FName, FMaterialParameterMetadata>* EditedParameter = InnerParameters.FindByPredicate([Edited](const TPair<FName, FMaterialParameterMetadata>& Candidate) { return !Edited.IsNone() && Candidate.Key == Edited; }))
 		{
-			Material->GetPartial<FMaterialBuildData>().PropagateExpressionParameterChanges(EditedParameter->Key, EditedParameter->Value);
+			Material->GetPartial<FMaterialBuildEngineData>().PropagateExpressionParameterChanges(EditedParameter->Key, EditedParameter->Value);
 		}
 	}
 	NotifyEdited(Expression, GET_MEMBER_NAME_CHECKED(UMaterialExpressionUMSL, Parameters));

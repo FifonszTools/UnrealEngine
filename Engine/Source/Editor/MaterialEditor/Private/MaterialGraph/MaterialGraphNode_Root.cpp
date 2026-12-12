@@ -112,7 +112,7 @@ void UMaterialGraphNode_Root::GetNodeContextMenuActions(UToolMenu* Menu, UGraphN
 			{
 				if (RootNode && RootNode->Material)
 				{
-					RootNode->Material->GetPartial<FMaterialBuildData>().UserRequestsConvertMaterialToSubstrateMaterial();
+					RootNode->Material->GetPartial<FMaterialBuildEngineData>().UserRequestsConvertMaterialToSubstrateMaterial();
 				}
 				return FReply::Handled();
 			});

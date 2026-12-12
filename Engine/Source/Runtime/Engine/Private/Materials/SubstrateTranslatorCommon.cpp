@@ -1827,7 +1827,7 @@ int32 FSubstrateTranslatorData::InitializeMaterial(const FMaterialShadingModelFi
 			TArray<class UMaterialExpressionCustomOutput*> CustomOutputExpressions;
 			if (BaseMaterial)
 			{
-				BaseMaterial->GetPartial<FMaterialBuildData>().GetAllCustomOutputExpressions(CustomOutputExpressions);
+				BaseMaterial->GetPartial<FMaterialBuildEngineData>().GetAllCustomOutputExpressions(CustomOutputExpressions);
 			}
 
 			for (UMaterialExpressionCustomOutput* Expression : CustomOutputExpressions)

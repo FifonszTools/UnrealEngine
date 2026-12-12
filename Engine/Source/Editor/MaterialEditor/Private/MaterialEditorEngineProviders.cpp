@@ -104,7 +104,7 @@ public:
 
 	virtual void RelinkMaterialGraphForMaterial(UMaterial* Material) const override
 	{
-		UMaterialGraph* MaterialGraph = Material->GetPartial<FMaterialBuildData>().MaterialGraph;
+		UMaterialGraph* MaterialGraph = Material->GetPartial<FMaterialGraphData>().MaterialGraph;
 		MaterialGraph->Modify();
 		MaterialGraph->LinkGraphNodesFromMaterial();
 		MaterialGraph->LinkMaterialExpressionsFromGraph();
@@ -112,7 +112,7 @@ public:
 
 	virtual void ModifyMaterialGraph(UMaterial* Material) const override
 	{
-		if (UMaterialGraph* MaterialGraph = Material->GetPartial<FMaterialBuildData>().MaterialGraph)
+		if (UMaterialGraph* MaterialGraph = Material->GetPartial<FMaterialGraphData>().MaterialGraph)
 		{
 			MaterialGraph->Modify();
 		}
@@ -120,7 +120,7 @@ public:
 
 	virtual void RebuildMaterialGraph(UMaterial* Material) const override
 	{
-		if (UMaterialGraph* MaterialGraph = Material->GetPartial<FMaterialBuildData>().MaterialGraph)
+		if (UMaterialGraph* MaterialGraph = Material->GetPartial<FMaterialGraphData>().MaterialGraph)
 		{
 			MaterialGraph->RebuildGraph();
 		}
@@ -128,7 +128,7 @@ public:
 
 	virtual void MarkMaterialGraphPackageDirty(UMaterial* Material) const override
 	{
-		if (UMaterialGraph* MaterialGraph = Material->GetPartial<FMaterialBuildData>().MaterialGraph)
+		if (UMaterialGraph* MaterialGraph = Material->GetPartial<FMaterialGraphData>().MaterialGraph)
 		{
 			MaterialGraph->MarkPackageDirty();
 		}

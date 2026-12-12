@@ -61,7 +61,7 @@ public:
 				{
 					if constexpr (std::is_same_v<MaterialType, UMaterial>)
 					{
-						DestMaterial.template GetPartial<FMaterialBuildData>().SetScalarParameterValueEditorOnly(Param.Name, Value);
+						DestMaterial.template GetPartial<FMaterialBuildEngineData>().SetScalarParameterValueEditorOnly(Param.Name, Value);
 					}
 					else
 					{
@@ -84,7 +84,7 @@ public:
 				{
 					if constexpr (std::is_same_v<MaterialType, UMaterial>)
 					{
-						DestMaterial.template GetPartial<FMaterialBuildData>().SetVectorParameterValueEditorOnly(Param.Name, Value);
+						DestMaterial.template GetPartial<FMaterialBuildEngineData>().SetVectorParameterValueEditorOnly(Param.Name, Value);
 					}
 					else
 					{
@@ -108,7 +108,7 @@ public:
 					// For some reason UMaterialInstance::SetStaticSwitchParameterValueEditorOnly signature is different than UMaterial::SetStaticSwitchParameterValueEditorOnly
 					if constexpr (std::is_same_v<MaterialType, UMaterial>)
 					{
-						DestMaterial.template GetPartial<FMaterialBuildData>().SetStaticSwitchParameterValueEditorOnly(StaticSwitchParameterInfoArray[ParametersArrayIndex].Name, Value, ExpressionsGuid);
+						DestMaterial.template GetPartial<FMaterialBuildEngineData>().SetStaticSwitchParameterValueEditorOnly(StaticSwitchParameterInfoArray[ParametersArrayIndex].Name, Value, ExpressionsGuid);
 					}
 					else if constexpr (std::is_same_v<MaterialType, UMaterialInstanceConstant>)
 					{
@@ -135,7 +135,7 @@ public:
 				{
 					if constexpr (std::is_same_v<MaterialType, UMaterial>)
 					{
-						DestMaterial.template GetPartial<FMaterialBuildData>().SetTextureParameterValueEditorOnly(OutParameterInfo[It.Key].Name, It.Value);
+						DestMaterial.template GetPartial<FMaterialBuildEngineData>().SetTextureParameterValueEditorOnly(OutParameterInfo[It.Key].Name, It.Value);
 					}
 					else
 					{

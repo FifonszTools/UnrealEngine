@@ -128,7 +128,7 @@ public:
 
 	virtual bool HasMaterialOutputExpression(const UMaterial& Material, EMaterialOutputExpression Output) const override
 	{
-		const FMaterialBuildData& BuildData = Material.GetPartial<FMaterialBuildData>();
+		const FMaterialBuildEngineData& BuildData = Material.GetPartial<FMaterialBuildEngineData>();
 		switch (Output)
 		{
 		case EMaterialOutputExpression::SingleLayerWater:

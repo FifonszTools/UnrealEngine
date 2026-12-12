@@ -104,7 +104,7 @@ namespace UE::ToolsetRegistry
 			{
 				return;
 			}
-			UMaterialGraph* WorkingGraph = WorkingMaterial->GetPartial<FMaterialBuildData>().MaterialGraph;
+			UMaterialGraph* WorkingGraph = WorkingMaterial->GetPartial<FMaterialGraphData>().MaterialGraph;
 			if (!TestTrue(TEXT("WorkingGraphValid"), IsValid(WorkingGraph)))
 			{
 				return;

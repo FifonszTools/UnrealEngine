@@ -161,7 +161,7 @@ FName UCONodeSkeletalMeshSection::GetPinName(const EMaterialParameterType Type, 
 
 int32 UCONodeSkeletalMeshSection::GetExpressionTextureCoordinate(UMaterial* Material, const FGuid& ImageId)
 {
-	if (const UMaterialExpressionTextureSample* TextureSample = Material->GetPartial<FMaterialBuildData>().FindExpressionByGUID<UMaterialExpressionTextureSample>(ImageId))
+	if (const UMaterialExpressionTextureSample* TextureSample = Material->GetPartial<FMaterialBuildEngineData>().FindExpressionByGUID<UMaterialExpressionTextureSample>(ImageId))
 	{
 		if (!TextureSample->Coordinates.Expression)
 		{

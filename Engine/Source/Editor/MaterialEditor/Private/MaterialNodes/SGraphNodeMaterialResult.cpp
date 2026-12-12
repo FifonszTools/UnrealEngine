@@ -95,7 +95,7 @@ void SGraphNodeMaterialResult::MoveTo(const FVector2f& NewPosition, FNodeSet& No
 	MaterialBuildData.EditorX = RootNode->NodePosX;
 	MaterialBuildData.EditorY = RootNode->NodePosY;
 	RootNode->Material->MarkPackageDirty();
-	MaterialBuildData.MaterialGraph->MaterialDirtyDelegate.ExecuteIfBound();
+	RootNode->Material->GetPartial<FMaterialGraphData>().MaterialGraph->MaterialDirtyDelegate.ExecuteIfBound();
 }
 
 

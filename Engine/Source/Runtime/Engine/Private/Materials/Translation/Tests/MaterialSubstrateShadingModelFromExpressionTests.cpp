@@ -83,7 +83,7 @@ namespace MaterialSubstrateShadingModelFromExpressionTests
 
 		// Rebuild what an edit of the graph rebuilds: the cached expression data and the shading models.
 		Material->UpdateCachedExpressionData();
-		Material->GetPartial<FMaterialBuildData>().RebuildShadingModelField();
+		Material->GetPartial<FMaterialBuildEngineData>().RebuildShadingModelField();
 		return Material;
 	}
 

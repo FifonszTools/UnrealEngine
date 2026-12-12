@@ -142,7 +142,7 @@ namespace UE::MaterialSubstrateTreeTests
 	{
 		Material.GetEditorOnlyData()->FrontMaterial.Connect(0, FrontMaterial);
 		Material.UpdateCachedExpressionData();
-		Material.GetPartial<FMaterialBuildData>().RebuildShadingModelField();
+		Material.GetPartial<FMaterialBuildEngineData>().RebuildShadingModelField();
 
 		FFrontMaterialTranslation Result;
 		FTranslation Translation;
@@ -385,7 +385,7 @@ bool FMaterialSubstrateTreeMetallicCorrectionTwoBSDFsTest::RunTest(const FString
 
 		Material->GetEditorOnlyData()->FrontMaterial.Connect(0, AddMetallicCorrection(*Material, Add, 1.0f));
 		Material->UpdateCachedExpressionData();
-		Material->GetPartial<FMaterialBuildData>().RebuildShadingModelField();
+		Material->GetPartial<FMaterialBuildEngineData>().RebuildShadingModelField();
 
 		FTranslation Translation;
 		const bool bTranslated = Translation.Translate(*Material);
@@ -427,7 +427,7 @@ bool FMaterialSubstrateTreeNodePreviewTest::RunTest(const FString& Parameters)
 		QualitySwitchWithDefaultOnly->Default.Connect(0, Slab);
 
 		Material->UpdateCachedExpressionData();
-		Material->GetPartial<FMaterialBuildData>().RebuildShadingModelField();
+		Material->GetPartial<FMaterialBuildEngineData>().RebuildShadingModelField();
 
 		UMaterialExpression* const PreviewedNodes[] = { Slab, Switch, SwitchWithOneInput, QualitySwitchWithDefaultOnly };
 		for (int32 NodeIndex = 0; NodeIndex < UE_ARRAY_COUNT(PreviewedNodes); ++NodeIndex)
@@ -469,7 +469,7 @@ bool FMaterialSubstrateTreeNodePreviewTest::RunTest(const FString& Parameters)
 		SetAttributes->AttributeSetTypes.Add(FMaterialAttributeDefinitionMap::GetID(MP_FrontMaterial));
 		SetAttributes->Inputs.AddDefaulted_GetRef().Connect(0, AddSlab(*Material, FLinearColor::Red));
 		Material->UpdateCachedExpressionData();
-		Material->GetPartial<FMaterialBuildData>().RebuildShadingModelField();
+		Material->GetPartial<FMaterialBuildEngineData>().RebuildShadingModelField();
 
 		FTranslation Translation;
 		Translation.PreviewExpression = SetAttributes;

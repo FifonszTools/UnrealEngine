@@ -983,7 +983,7 @@ public:
 	{
 		if (Material)
 		{
-			Material->GetPartial<FMaterialBuildData>().GetAllExpressionsForCustomInterpolators(OutExpressions);
+			Material->GetPartial<FMaterialBuildEngineData>().GetAllExpressionsForCustomInterpolators(OutExpressions);
 		}
 	}
 
@@ -997,7 +997,7 @@ public:
 
 	virtual bool CheckInValidStateForCompilation(class FMaterialCompiler* Compiler) const override
 	{
-		return Material && Material->GetPartial<FMaterialBuildData>().CheckInValidStateForCompilation(Compiler);
+		return Material && Material->GetPartial<FMaterialBuildEngineData>().CheckInValidStateForCompilation(Compiler);
 	}
 
 private:

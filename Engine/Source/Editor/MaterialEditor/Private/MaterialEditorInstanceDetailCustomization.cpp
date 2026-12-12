@@ -1479,7 +1479,7 @@ EVisibility FMaterialInstanceParameterDetails::IsOverriddenAndVisibleShadingMode
 	if (bShouldBeVisible && Substrate::IsSubstrateEnabled())
 	{
 		const UMaterial* ParentMaterial = MaterialEditorInstance->Parent ? MaterialEditorInstance->Parent->GetMaterial() : nullptr;
-		bShouldBeVisible = ParentMaterial ? ParentMaterial->GetPartial<FMaterialBuildData>().SupportsShadingModelOverride() : false;
+		bShouldBeVisible = ParentMaterial ? ParentMaterial->GetPartial<FMaterialBuildEngineData>().SupportsShadingModelOverride() : false;
 	}
 	return bShouldBeVisible ? EVisibility::Visible : EVisibility::Collapsed;
 }

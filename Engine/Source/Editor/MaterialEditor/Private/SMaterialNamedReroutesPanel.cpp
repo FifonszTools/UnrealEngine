@@ -109,12 +109,12 @@ void SMaterialNamedReroutesPanel::CollectAllActions(FGraphActionListBuilderBase&
 	}
 
 	UMaterial* Material = MaterialEditor->Material;
-	if (!Material || !Material->GetPartial<FMaterialBuildData>().MaterialGraph)
+	if (!Material || !Material->GetPartial<FMaterialGraphData>().MaterialGraph)
 	{
 		return;
 	}
 
-	UMaterialGraphSchema::GetNamedRerouteActionsForGraph(OutAllActions, Material->GetPartial<FMaterialBuildData>().MaterialGraph);
+	UMaterialGraphSchema::GetNamedRerouteActionsForGraph(OutAllActions, Material->GetPartial<FMaterialGraphData>().MaterialGraph);
 }
 
 void SMaterialNamedReroutesPanel::OnActionDoubleClicked(const TArray<TSharedPtr<FEdGraphSchemaAction>>& InActions)

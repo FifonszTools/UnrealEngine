@@ -202,7 +202,7 @@ namespace CascadeNiagaraUtilsPrivate
 				continue;
 			}
 			TArray<UMaterialExpressionDynamicParameter*> Expressions;
-			BaseMaterial->GetPartial<FMaterialBuildData>().GetAllExpressionsInMaterialAndFunctionsOfType<UMaterialExpressionDynamicParameter>(Expressions);
+			BaseMaterial->GetPartial<FMaterialBuildEngineData>().GetAllExpressionsInMaterialAndFunctionsOfType<UMaterialExpressionDynamicParameter>(Expressions);
 			for (const UMaterialExpressionDynamicParameter* Expression : Expressions)
 			{
 				if (Expression->ParameterIndex == 0 && Expression->DefaultValue != CascadeValue)

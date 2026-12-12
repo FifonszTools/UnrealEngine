@@ -131,7 +131,8 @@ namespace UE::MaterialBuild
 #if WITH_EDITORONLY_DATA
 
 /**
- * Editor-only graph, UI layout and tracking data for UMaterial. The legacy inputs are in FMaterialLegacyBuildData.
+ * Editor-only UI layout, parameter and tracking data for UMaterial. The legacy inputs are in FMaterialLegacyBuildData, the
+ * editor graph is in FMaterialGraphData and the members that need Engine are in FMaterialBuildEngineData.
  */
 UPARTIAL(UMaterial)
 struct FMaterialBuildData
@@ -144,13 +145,9 @@ struct FMaterialBuildData
 		, EditorPitch(0)
 		, EditorYaw(0)
 		, bCanMaskedBeAssumedOpaqueWasSet(false)
-		, MaterialGraph(nullptr)
 		, bSavedCachedExpressionData_DEPRECATED(false)
 	{
 	}
-
-	/** Return true if the material supports shading model override. */
-	UE_API bool SupportsShadingModelOverride() const;
 
 	/** Try to get an existing sorting group with the given name. Nullptr if none is found. */
 	UE_API const FParameterGroupData* GetSortingGroup(const FString& InGroupName);
@@ -176,6 +173,112 @@ struct FMaterialBuildData
 			}
 		}
 	}
+
+#if WITH_EDITOR
+	UE_API TConstArrayView<TObjectPtr<UMaterialExpressionComment>> GetEditorComments() const;
+	UE_API const FMaterialExpressionCollection& GetExpressionCollection() const;
+	UE_API FMaterialExpressionCollection& GetExpressionCollection();
+	UE_API void AssignExpressionCollection(const FMaterialExpressionCollection& InCollection);
+
+	/**
+	*	Get the expression input for the given property
+	*
+	*	@param	InProperty				The material property chain to inspect, such as MP_BaseColor.
+	*
+	*	@return	FExpressionInput*		A pointer to the expression input of the property specified, 
+	*									or NULL if an invalid property was requested (some properties have been removed from UI, those return NULL).
+	*/
+	UE_API FExpressionInput* GetExpressionInputForProperty(EMaterialProperty InProperty);
+
+	UE_API bool GetExpressionInputDescription(EMaterialProperty InProperty, FMaterialInputDescription& OutDescription);
+
+	/** Get collection of shader tags from this material's expressions. */
+	UE_API void GetShaderTags(TArray<FName>& OutShaderTags) const;
+
+	/** Get user flags on the material that influence translation validation errors. */
+	UE_API EMaterialTranslateValidationFlags GetMaterialTranslateValidationFlags() const;
+
+	/**
+	 * Like IsPropertyActive(), but should be used in context of editor.
+	 * For example, there is an optimization that transforms masked materials into opaque materials in certain situations. If this optimization is active,
+	 * the opacity mask input will no longer be active normally (since blend mode will be reported as opaque),
+	 * but we still want to be able to connect this input from within the material editor.
+	 */
+	UE_API bool IsPropertyActiveInEditor(EMaterialProperty InProperty) const;
+
+	/** Returns true if this material recompiles on edits to InTexture, and the state of its textures may have changed since its shaders were last cached for rendering. */
+	UE_API bool NeedsRecompileForTextureEdit(UTexture const* InTexture) const;
+
+	/** Recompute the ddc cache key and reload the material in case the key is not the same. It will also make sure lightmass texture reference are up to date. */
+	UE_API void UpdateMaterialShaderCacheAndTextureReferences();
+
+	/** Returns true if the override registry forces a static switch parameter of this material dynamic on a shader platform. Safe on any thread. */
+	UE_API bool IsStaticSwitchForcedDynamic(FName ParameterName, EShaderPlatform ShaderPlatform) const;
+
+	/**
+	 * Removes the static switch parameters the override registry forces dynamic for this material on a shader platform.
+	 * Applied only to static parameters that build the shader map id of a MIR translation; MIR translates a switch in the
+	 * static parameter set but absent from that id as a dynamic branch.
+	 */
+	UE_API void RemoveForcedDynamicStaticSwitches(FStaticParameterSet& InOutParameters, EShaderPlatform ShaderPlatform) const;
+#endif // WITH_EDITOR
+
+	/** Used to detect duplicate parameters. Does not contain parameters in referenced functions! */
+	TMap<FName, TArray<UMaterialExpression*>> EditorParameters;
+
+	UPROPERTY(EditAnywhere, Category = Material, AssetRegistrySearchable)
+	FString Description;
+
+	/** These are the shading models present in this material. Note that all these shading models might not be used in all feature levels and quality levels. */
+	UPROPERTY(VisibleAnywhere, Transient, Category=Material)
+	FString UsedShadingModels;
+
+	UPROPERTY()
+	int32 EditorX;
+
+	UPROPERTY()
+	int32 EditorY;
+
+	UPROPERTY()
+	int32 EditorPitch;
+
+	UPROPERTY()
+	int32 EditorYaw;
+
+	/** Whether bCanMaskedBeAssumedOpaque was set when this material was loaded. Drives details panel visibility of that flag only. */
+	UPROPERTY(transient)
+	uint8 bCanMaskedBeAssumedOpaqueWasSet : 1;
+
+	UPROPERTY()
+	bool bSavedCachedExpressionData_DEPRECATED;
+
+	UPROPERTY()
+	TArray<FGuid> ReferencedTextureGuids;
+};
+
+/**
+ * The material editor's graph for UMaterial. It is editor UI state, kept apart from the build data in FMaterialBuildData.
+ */
+UPARTIAL(UMaterial)
+struct FMaterialGraphData
+{
+	GENERATED_BODY()
+
+	/** EdGraph based representation of the Material. Not a UPROPERTY: UMaterial reports it to GC through Material_AddBuildDataReferencedObjects. */
+	TObjectPtr<UMaterialGraph> MaterialGraph = nullptr;
+};
+
+/**
+ * The UMaterial build members that need Engine: the expression subclasses, the legacy compiler, Substrate and the parameter
+ * bookkeeping. The state they work on is in FMaterialBuildData.
+ */
+UPARTIAL(UMaterial)
+struct FMaterialBuildEngineData
+{
+	GENERATED_BODY()
+
+	/** Return true if the material supports shading model override. */
+	UE_API bool SupportsShadingModelOverride() const;
 
 #if WITH_EDITOR
 	/** Builds a map with Guids as keys and Expressions as values. */
@@ -234,11 +337,6 @@ struct FMaterialBuildData
 	UE_API void GetAllCustomOutputExpressions(TArray<class UMaterialExpressionCustomOutput*>& OutCustomOutputs) const;
 	UE_API void GetAllExpressionsForCustomInterpolators(TArray<class UMaterialExpression*>& OutExpressions) const;
 
-	UE_API TConstArrayView<TObjectPtr<UMaterialExpressionComment>> GetEditorComments() const;
-	UE_API const FMaterialExpressionCollection& GetExpressionCollection() const;
-	UE_API FMaterialExpressionCollection& GetExpressionCollection();
-	UE_API void AssignExpressionCollection(const FMaterialExpressionCollection& InCollection);
-
 	/**
 	 * Checks that no pre-compilation errors have been detected and if so it reports them using specified compiler.
 	 * @return whether no errors occurred.
@@ -247,18 +345,6 @@ struct FMaterialBuildData
 
 	/** Collect all material expressions fomr this material and all its functions and figure out which possible shading models exist in this material */
 	UE_API void RebuildShadingModelField();
-
-	/**
-	*	Get the expression input for the given property
-	*
-	*	@param	InProperty				The material property chain to inspect, such as MP_BaseColor.
-	*
-	*	@return	FExpressionInput*		A pointer to the expression input of the property specified, 
-	*									or NULL if an invalid property was requested (some properties have been removed from UI, those return NULL).
-	*/
-	UE_API FExpressionInput* GetExpressionInputForProperty(EMaterialProperty InProperty);
-
-	UE_API bool GetExpressionInputDescription(EMaterialProperty InProperty, FMaterialInputDescription& OutDescription);
 
 	/**
 	 *	Get all referenced expressions (returns the chains for all properties).
@@ -317,12 +403,6 @@ struct FMaterialBuildData
 		EMaterialProperty InProperty = MP_MAX,
 		const bool bInRecurseIntoMaterialFunctions = false);
 
-	/** Get collection of shader tags from this material's expressions. */
-	UE_API void GetShaderTags(TArray<FName>& OutShaderTags) const;
-
-	/** Get user flags on the material that influence translation validation errors. */
-	UE_API EMaterialTranslateValidationFlags GetMaterialTranslateValidationFlags() const;
-
 	UE_API bool UserRequestsConvertMaterialToSubstrateMaterial();
 
 	enum class EPostEditChangeEffectOnShaders
@@ -338,34 +418,10 @@ struct FMaterialBuildData
 	void PostEditChangePropertyInternal(FPropertyChangedEvent& PropertyChangedEvent, EPostEditChangeEffectOnShaders EffectOnShaders);
 
 	/**
-	 * Like IsPropertyActive(), but should be used in context of editor.
-	 * For example, there is an optimization that transforms masked materials into opaque materials in certain situations. If this optimization is active,
-	 * the opacity mask input will no longer be active normally (since blend mode will be reported as opaque),
-	 * but we still want to be able to connect this input from within the material editor.
-	 */
-	UE_API bool IsPropertyActiveInEditor(EMaterialProperty InProperty) const;
-
-	/** Returns true if this material recompiles on edits to InTexture, and the state of its textures may have changed since its shaders were last cached for rendering. */
-	UE_API bool NeedsRecompileForTextureEdit(UTexture const* InTexture) const;
-
-	/** Recompute the ddc cache key and reload the material in case the key is not the same. It will also make sure lightmass texture reference are up to date. */
-	UE_API void UpdateMaterialShaderCacheAndTextureReferences();
-
-	/**
 	 * Returns the override that UMaterialStaticSwitchBranchOverrideRegistry applies to a static bool expression of this
 	 * material on a shader platform name, or Inherit when none does.
 	 */
 	UE_API EMaterialStaticSwitchBranchOverride GetStaticSwitchBranchOverride(const UMaterialExpressionStaticBoolParameter* Expression, FName ShaderPlatform) const;
-
-	/** Returns true if the override registry forces a static switch parameter of this material dynamic on a shader platform. Safe on any thread. */
-	UE_API bool IsStaticSwitchForcedDynamic(FName ParameterName, EShaderPlatform ShaderPlatform) const;
-
-	/**
-	 * Removes the static switch parameters the override registry forces dynamic for this material on a shader platform.
-	 * Applied only to static parameters that build the shader map id of a MIR translation; MIR translates a switch in the
-	 * static parameter set but absent from that id as a dynamic branch.
-	 */
-	UE_API void RemoveForcedDynamicStaticSwitches(FStaticParameterSet& InOutParameters, EShaderPlatform ShaderPlatform) const;
 
 	/**
 	 * Sets or clears the override registry's entry for a static bool expression of this material on a shader platform
@@ -446,42 +502,11 @@ struct FMaterialBuildData
 	UE_API void UpdateExpressionDynamicParameters(const UMaterialExpression* Expression);
 #endif // WITH_EDITOR
 
-	/** Used to detect duplicate parameters. Does not contain parameters in referenced functions! */
-	TMap<FName, TArray<UMaterialExpression*>> EditorParameters;
-
-	UPROPERTY(EditAnywhere, Category = Material, AssetRegistrySearchable)
-	FString Description;
-
-	/** These are the shading models present in this material. Note that all these shading models might not be used in all feature levels and quality levels. */
-	UPROPERTY(VisibleAnywhere, Transient, Category=Material)
-	FString UsedShadingModels;
-
-	UPROPERTY()
-	int32 EditorX;
-
-	UPROPERTY()
-	int32 EditorY;
-
-	UPROPERTY()
-	int32 EditorPitch;
-
-	UPROPERTY()
-	int32 EditorYaw;
-
-	/** Whether bCanMaskedBeAssumedOpaque was set when this material was loaded. Drives details panel visibility of that flag only. */
-	UPROPERTY(transient)
-	uint8 bCanMaskedBeAssumedOpaqueWasSet : 1;
-
-	/** EdGraph based representation of the Material */
-	TObjectPtr<class UMaterialGraph> MaterialGraph;
-
-	UPROPERTY()
-	bool bSavedCachedExpressionData_DEPRECATED;
-
-	UPROPERTY()
-	TArray<FGuid> ReferencedTextureGuids;
-
 private:
+	/** The owner's FMaterialBuildData, which holds the state these members work on. */
+	FMaterialBuildData& GetBuildData();
+	const FMaterialBuildData& GetBuildData() const;
+
 #if WITH_EDITOR
 	/** Helper function to find an expression by GUID taking into account UMaterialExpressionMaterialFunctionCall. */
 	UE_API UMaterialExpression* FindExpressionByGUIDInternal(const FGuid& InGUID, const UClass* ExpectedClass = nullptr);

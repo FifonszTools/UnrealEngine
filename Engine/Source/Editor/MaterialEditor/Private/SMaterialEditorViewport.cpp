@@ -557,7 +557,7 @@ static void GetUserSceneTextureInputs(UMaterialInterface* Material, TSet<FName>&
 		// Get inputs from base material.  TMap key stores input, value stores instance override if present.
 		TMap<FName, FName> NewInputs;
 		TArray<const UMaterialExpressionUserSceneTexture*> UserSceneTextureExpressions;
-		BaseMaterial->GetPartial<FMaterialBuildData>().GetAllExpressionsInMaterialAndFunctionsOfType(UserSceneTextureExpressions);
+		BaseMaterial->GetPartial<FMaterialBuildEngineData>().GetAllExpressionsInMaterialAndFunctionsOfType(UserSceneTextureExpressions);
 
 		for (const UMaterialExpressionUserSceneTexture* UserSceneTextureExpression : UserSceneTextureExpressions)
 		{

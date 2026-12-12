@@ -65,7 +65,7 @@ namespace MaterialEditorPromotionTestUtils
 			NewTextureSampleExpression->SamplerType = EMaterialSamplerType::SAMPLERTYPE_Normal;
 			UE_LOGF(LogEditorMaterialEditorPromotionTests, Display, "Assigned the normal map texture to the new node");
 			UMaterial* EditorMaterial = Cast<UMaterial>(CurrentMaterialEditor->GetMaterialInterface());
-			UMaterialGraph* MaterialGraph = EditorMaterial->GetPartial<FMaterialBuildData>().MaterialGraph;
+			UMaterialGraph* MaterialGraph = EditorMaterial->GetPartial<FMaterialGraphData>().MaterialGraph;
 			EditorMaterial->GetEditorOnlyData()->Normal.Connect(0, NewTextureSampleExpression);
 			UE_LOGF(LogEditorMaterialEditorPromotionTests, Display, "Connected the new node to the normal pin");
 			MaterialGraph->LinkGraphNodesFromMaterial();

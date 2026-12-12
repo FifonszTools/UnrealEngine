@@ -126,7 +126,7 @@ void UMaterialGraphNode_Composite::OnRenameNode(const FString& NewName)
 	MaterialExpression->MarkPackageDirty();
 	MaterialExpression->ValidateParameterName();
 
-	CastChecked<UMaterialGraph>(GetGraph())->Material->GetPartial<FMaterialBuildData>().UpdateExpressionParameterName(MaterialExpression);
+	CastChecked<UMaterialGraph>(GetGraph())->Material->GetPartial<FMaterialBuildEngineData>().UpdateExpressionParameterName(MaterialExpression);
 	MaterialDirtyDelegate.ExecuteIfBound();
 }
 
