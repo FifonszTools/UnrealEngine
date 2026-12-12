@@ -33,7 +33,7 @@
 
 /**
  * @file
- * Master include file. Includes everything else.
+ * Main include file. Includes everything else.
  */
 
 #ifndef ZYDIS_H

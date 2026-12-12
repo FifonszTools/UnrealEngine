@@ -67,6 +67,7 @@
 #pragma clang diagnostic ignored "-Wsign-compare"
 #endif
 
+#include "ZydisVersePrefix.h"
 #include "Zydis.h.inc"
 
 #ifdef __clang__
