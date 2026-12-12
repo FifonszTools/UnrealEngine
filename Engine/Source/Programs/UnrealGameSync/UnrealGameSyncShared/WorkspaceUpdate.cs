@@ -615,6 +615,8 @@ namespace UnrealGameSync
 			public long NumBytesSynced;
 			public int NumFilesReused;
 			public long NumBytesReused;
+			public int NumFilesAdopted; // Of the reused files, those that already held the right bytes and were only flagged synced
+			public long NumBytesAdopted;
 			public PreviewStats Preview = new PreviewStats();
 			public FilterChangeStats? FilterChange;
 			public bool UsedFastSync;
@@ -1985,6 +1987,7 @@ namespace UnrealGameSync
 														return await inlineGetSyncRecords(false, counter);
 													}
 
+													logger.LogWarning("The preview of {SyncPath} failed: {Error}", syncPath, response.Error);
 													return (WorkspaceUpdateResult.FailedToSync, $"Couldn't enumerate changes matching {syncPath}.");
 												}
 												if (response.Info != null)
@@ -2043,6 +2046,7 @@ namespace UnrealGameSync
 											{
 												if (!response.Succeeded)
 												{
+													logger.LogWarning("Listing the open files failed: {Error}", response.Error);
 													return (WorkspaceUpdateResult.FailedToSync, $"Couldn't enumerate changes matching {syncPath}.");
 												}
 
@@ -2147,9 +2151,14 @@ namespace UnrealGameSync
 													// (see UgsTelemetry.SendEvent), so this is purely for that, not for the printed total.
 													using (TelemetryStopwatch crossBranchStopwatch = new TelemetryStopwatch("Workspace_Sync_CrossBranchCache", project.TelemetryProjectIdentifier))
 													{
+														// The cache works on connections of its own, and this one would otherwise sit idle until the next sync path's
+														// preview, long enough on a stream switch for the server or proxy to close it (see KeepAliveAsync)
+														using CancellationTokenSource keepAliveCts = new CancellationTokenSource();
+														Task<bool> keepAlive = CrossBranchFileCache.KeepAliveAsync(perforce, CrossBranchFileCache.KeepAliveInterval, CrossBranchFileCache.KeepAliveCommandTimeout, logger, keepAliveCts.Token, cancellationToken);
+														bool connectionUsable = true;
 														try
 														{
-															await crossBranchSession.ResolveCandidatesAsync(perforce, project, crossBranchCandidates, locallyResolvedRelativePaths, OnCrossBranchInstalling, logger, ReportCrossBranchProgress, crossBranchNumThreads, cancellationToken);
+															await crossBranchSession.ResolveCandidatesAsync(perforce, project, crossBranchCandidates, (Context.Usersettings?.CrossBranchCacheFolderLookup ?? true) ? Context.ChangeNumber : 0, locallyResolvedRelativePaths, OnCrossBranchInstalling, logger, ReportCrossBranchProgress, crossBranchNumThreads, cancellationToken);
 															crossBranchStopwatch.Stop("Success");
 														}
 														catch (PerforceException ex)
@@ -2162,6 +2171,18 @@ namespace UnrealGameSync
 															// normal transfer below, same as any other cache miss.
 															crossBranchStopwatch.Stop("Failed");
 															logger.LogWarning(ex, "Cross-branch cache resolution failed with a Perforce error; falling back to a normal sync for any files not already reused.");
+														}
+														finally
+														{
+															// Waited for, so that a command it has in progress finishes before the sync uses the connection again
+															await keepAliveCts.CancelAsync();
+															connectionUsable = await keepAlive;
+														}
+														if (!connectionUsable)
+														{
+															// The keep-alive cancelled a command that took too long, which can drop this connection without later commands
+															// reporting it: a preview on it could list nothing, and the sync would pass for a success
+															return (WorkspaceUpdateResult.FailedToSync, "The Perforce connection stopped responding while files were reused from other branches. Sync again.");
 														}
 													}
 												}
@@ -2357,6 +2378,8 @@ namespace UnrealGameSync
 							{
 								summary.NumFilesReused = crossBranchSession.ResolvedCount;
 								summary.NumBytesReused = crossBranchSession.ResolvedBytes;
+								summary.NumFilesAdopted = crossBranchSession.AdoptedCount;
+								summary.NumBytesAdopted = crossBranchSession.AdoptedBytes;
 							}
 
 							// File transfer succeeded. Restore the previous changelist so that if a post-sync
@@ -2874,6 +2897,8 @@ namespace UnrealGameSync
 						{
 							numFilesReused = summary.NumFilesReused = crossBranchSession.ResolvedCount;
 							numBytesReused = summary.NumBytesReused = crossBranchSession.ResolvedBytes;
+							summary.NumFilesAdopted = crossBranchSession.AdoptedCount;
+							summary.NumBytesAdopted = crossBranchSession.AdoptedBytes;
 						}
 						logger.LogInformation("");
 					}
@@ -4197,27 +4222,32 @@ namespace UnrealGameSync
 						return (WorkspaceUpdateResult.FilesToClobber, $"Cancelled sync after checking files to clobber ({numNewFilesToClobber} new files).", null);
 					}
 				}
+				// One command for all of them, at the revision this batch syncs to (see GetClobberSyncSpec)
 				string? revisionSuffix = GetCommonRevisionSuffix(syncCommands);
-				foreach (string tamperedFile in tamperedFiles)
+				List<string> clobberSpecs = tamperedFiles.Where(x => (context.Options & WorkspaceUpdateOptions.Clobber) != 0 || context.ClobberFiles[x]).Select(x => GetClobberSyncSpec(x, revisionSuffix)).ToList();
+				if (clobberSpecs.Count > 0)
 				{
-					bool shouldClobber = (context.Options & WorkspaceUpdateOptions.Clobber) != 0 || context.ClobberFiles[tamperedFile];
-					if (shouldClobber)
+					// Each file is tracked as its response arrives, so the files the command synced are tracked even when it fails partway, and
+					// an error is reported once it has ended. An informational response counts as succeeded but carries no record.
+					PerforceResponse<SyncRecord>? clobberError = null;
+					await foreach (PerforceResponse<SyncRecord> response in perforce.TrySyncAsync(SyncOptions.Force, -1, 0, -1, -1, -1, -1, clobberSpecs, cancellationToken))
 					{
-						string clobberSpec = GetClobberSyncSpec(tamperedFile, revisionSuffix);
-						List<PerforceResponse<SyncRecord>> response = await perforce.TrySyncAsync(SyncOptions.Force, -1, 0, -1, -1, -1, -1, clobberSpec, cancellationToken).ToListAsync(cancellationToken);
-						if (!response.Succeeded())
+						if (response.Info != null)
 						{
-							return (WorkspaceUpdateResult.FailedToSync, $"Couldn't sync {tamperedFile}.", response.ToString());
+							continue;
 						}
-
-						// Report the clobbered file like any other synced file, so it counts towards progress, the summary and SyncedFiles
-						foreach (PerforceResponse<SyncRecord> record in response)
+						if (response.Succeeded)
 						{
-							if (record.Info == null && record.Succeeded)
-							{
-								syncOutput(record.Data);
-							}
+							syncOutput(response.Data);
 						}
+						else
+						{
+							clobberError ??= response;
+						}
+					}
+					if (clobberError != null)
+					{
+						return (WorkspaceUpdateResult.FailedToSync, $"Couldn't sync files to clobber ({clobberError}).", clobberError.ToString());
 					}
 				}
 			}
@@ -4411,7 +4441,8 @@ namespace UnrealGameSync
 				}
 			}
 			
-			if (d.NumFilesSynced > 0)
+			// Reused and kept files are shown even when they are all the sync did
+			if (d.NumFilesSynced > 0 || d.NumFilesReused > 0)
 			{
 				TimeSpan transferTime = StepTime("Sync Files Transfer");
 				Header("Syncing files", transferTime);
@@ -4425,7 +4456,10 @@ namespace UnrealGameSync
 				if (actions == null || (actions.Downloaded == 0 && actions.Deleted == 0 && actions.Replaced == 0))
 				{
 					// No sync records were seen
-					Row(null, "files", Files(d.NumFilesSynced));
+					if (d.NumFilesSynced > 0)
+					{
+						Row(null, "files", Files(d.NumFilesSynced));
+					}
 				}
 				else if (replacedFiles && serverFilesSent < 0)
 				{
@@ -4446,18 +4480,23 @@ namespace UnrealGameSync
 				{
 					Row(null, "deleted", Files(actions.Deleted));
 				}
-				if (d.NumFilesReused > 0)
+				if (d.NumFilesReused - d.NumFilesAdopted > 0)
 				{
-					Row(null, "reused", $"{Files(d.NumFilesReused)}  {Size(d.NumBytesReused)} (copied from other local branches)");
+					Row(null, "reused", $"{Files(d.NumFilesReused - d.NumFilesAdopted)}  {Size(d.NumBytesReused - d.NumBytesAdopted)} (copied from other local branches)");
+				}
+				if (d.NumFilesAdopted > 0)
+				{
+					Row(null, "kept", $"{Files(d.NumFilesAdopted)}  {Size(d.NumBytesAdopted)} (already held the right bytes)");
 				}
 				if (showNetwork)
 				{
 					Row(null, "network", $"{Size(transferBytes)}{Rate(transferBytes, transferTime)}");
 				}
-				if (!replacedFiles)
+				if (!replacedFiles && d.NumFilesSynced > 0)
 				{
 					// Files are usually sent compressed, so more can land on disk than came over the network. After a stream switch the size of the
-					// replaced files that were downloaded isn't known, so no disk figure is shown rather than one that leaves them out.
+					// replaced files that were downloaded isn't known, so no disk figure is shown rather than one that leaves them out. Nor is
+					// one shown when Perforce synced nothing: the rows above give what reused and kept files wrote.
 					Row(null, "disk", $"{Size(d.NumBytesSynced)} written{Rate(d.NumBytesSynced, transferTime)}");
 				}
 			}
@@ -4593,9 +4632,13 @@ namespace UnrealGameSync
 					parts.Add($"{replaced - replacedSent:N0} unchanged");
 				}
 			}
-			if (d.NumFilesReused > 0)
+			if (d.NumFilesReused - d.NumFilesAdopted > 0)
 			{
-				parts.Add($"{d.NumFilesReused:N0} copied from other local branches");
+				parts.Add($"{d.NumFilesReused - d.NumFilesAdopted:N0} copied from other local branches");
+			}
+			if (d.NumFilesAdopted > 0)
+			{
+				parts.Add($"{d.NumFilesAdopted:N0} already up to date on disk");
 			}
 			if (actions != null && actions.Deleted > 0)
 			{

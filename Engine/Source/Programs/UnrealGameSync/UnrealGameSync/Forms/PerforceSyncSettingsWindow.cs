@@ -68,6 +68,8 @@ namespace UnrealGameSync
 			decimal minFileSizeKB = Math.Round(_settings.CrossBranchCacheMinFileSize / 1024m, MidpointRounding.AwayFromZero);
 			numericUpDownCrossBranchCacheMinFileSizeKB.Value = Math.Clamp(minFileSizeKB, numericUpDownCrossBranchCacheMinFileSizeKB.Minimum, numericUpDownCrossBranchCacheMinFileSizeKB.Maximum);
 			textBoxCrossBranchCacheExtraRoots.Lines = _settings.CrossBranchCacheExtraRoots.ToArray();
+			CrossBranchCacheAdoptExistingCheckBox.Checked = _settings.CrossBranchCacheAdoptExisting;
+			CrossBranchCacheIncludeTextCheckBox.Checked = _settings.CrossBranchCacheIncludeText;
 		}
 
 		private void OkButton_Click(object sender, EventArgs e)
@@ -84,6 +86,8 @@ namespace UnrealGameSync
 			_settings.CrossBranchCacheMinFileSize = (int)numericUpDownCrossBranchCacheMinFileSizeKB.Value * 1024;
 			_settings.CrossBranchCacheExtraRoots.Clear();
 			_settings.CrossBranchCacheExtraRoots.AddRange(textBoxCrossBranchCacheExtraRoots.Lines.Select(x => x.Trim()).Where(x => x.Length > 0));
+			_settings.CrossBranchCacheAdoptExisting = CrossBranchCacheAdoptExistingCheckBox.Checked;
+			_settings.CrossBranchCacheIncludeText = CrossBranchCacheIncludeTextCheckBox.Checked;
 
 			_settings.Save(_logger);
 
@@ -136,6 +140,8 @@ namespace UnrealGameSync
 			CrossBranchCacheEnabledCheckBox.Checked = false;
 			numericUpDownCrossBranchCacheMinFileSizeKB.Value = UserSettings.DefaultCrossBranchCacheMinFileSize / 1024;
 			textBoxCrossBranchCacheExtraRoots.Clear();
+			CrossBranchCacheAdoptExistingCheckBox.Checked = false;
+			CrossBranchCacheIncludeTextCheckBox.Checked = false;
 		}
 	}
 }

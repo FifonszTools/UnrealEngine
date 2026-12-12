@@ -3,10 +3,13 @@
 
 using System;
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading.Tasks;
 using EpicGames.Core;
 
 namespace UnrealGameSync
@@ -28,7 +31,8 @@ namespace UnrealGameSync
 		public ulong DepotFileHash { get; }
 
 		/// <summary>
-		/// The Perforce type modifiers of <see cref="Revision"/> (a FileTypeModifiers value), or -1 if unknown
+		/// The Perforce type modifiers of <see cref="Revision"/> (a FileTypeModifiers value, with the top bit set for a text revision, see
+		/// CrossBranchFileCache.TextRevision), or -1 if unknown
 		/// </summary>
 		public int TypeModifiers { get; }
 
@@ -329,6 +333,11 @@ namespace UnrealGameSync
 		}
 
 		/// <summary>
+		/// Number of files recorded
+		/// </summary>
+		public int Count => _entriesByPath.Count;
+
+		/// <summary>
 		/// Removes entries whose on-disk file no longer exists, or whose size no longer matches
 		/// what was recorded (e.g. deleted, moved, or overwritten by something outside this
 		/// cache's knowledge). Intended to be called after an explicit full-rescan (see
@@ -338,31 +347,60 @@ namespace UnrealGameSync
 		/// instead, which is only cheap enough to justify when a full scan is already underway.
 		/// Returns the number of entries removed.
 		/// </summary>
-		public int PruneMissingOrChanged()
+		public int PruneMissingOrChanged() => PruneMissingOrChanged(1);
+
+		/// <summary>
+		/// As <see cref="PruneMissingOrChanged()"/>, checking up to <paramref name="threads"/> files at once
+		/// </summary>
+		public int PruneMissingOrChanged(int threads) => PruneMissingOrChanged(threads, null);
+
+		/// <summary>
+		/// As <see cref="PruneMissingOrChanged(int)"/>. An entry that <paramref name="mayBeLonger"/> picks out, such as a text file, recorded
+		/// with the depot's size (LF line endings) and longer on disk where the client writes CRLF, is only stale if its file is missing or
+		/// shorter than recorded.
+		/// </summary>
+		public int PruneMissingOrChanged(int threads, Func<FileHashCacheEntry, bool>? mayBeLonger)
 		{
-			List<FileHashCacheEntry> stale = new List<FileHashCacheEntry>();
-			foreach (FileHashCacheEntry entry in _entriesByPath.Values)
+			FileHashCacheEntry[] entries = _entriesByPath.Values.ToArray();
+			if (entries.Length == 0)
 			{
-				try
+				// Partitioner.Create rejects an empty range
+				return 0;
+			}
+			List<FileHashCacheEntry> stale = new List<FileHashCacheEntry>();
+			// Each check waits on the disk for the file's metadata, so a whole workspace takes minutes on one thread. Ranges of
+			// neighbouring entries keep each thread in its own folders.
+			Parallel.ForEach(Partitioner.Create(0, entries.Length, 1024), new ParallelOptions { MaxDegreeOfParallelism = Math.Max(threads, 1) }, range =>
+			{
+				List<FileHashCacheEntry> staleInRange = new List<FileHashCacheEntry>();
+				for (int idx = range.Item1; idx < range.Item2; idx++)
 				{
-					FileInfo info = FileReference.Combine(RootDir, entry.RelativePath).ToFileInfo();
-					if (!info.Exists || info.Length != entry.Length)
+					FileHashCacheEntry entry = entries[idx];
+					try
 					{
-						stale.Add(entry);
+						FileInfo info = FileReference.Combine(RootDir, entry.RelativePath).ToFileInfo();
+						if (!info.Exists || ((mayBeLonger != null && mayBeLonger(entry)) ? info.Length < entry.Length : info.Length != entry.Length))
+						{
+							staleInRange.Add(entry);
+						}
+					}
+					catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
+					{
+						// Same in-place-corruption case as GetCandidatesForDigest (including
+						// NotSupportedException for a stray ':' -- see the comment there): a RelativePath
+						// that parsed out of Load() without error can still contain a character
+						// Path.GetFullPath rejects (e.g. a null byte from bit rot). Since a full rescan is
+						// exactly the situation this method exists for, treat an entry that can't even be
+						// resolved to a path as stale too, rather than letting it crash the rescan that would otherwise
+						// have cleaned it up.
+						staleInRange.Add(entry);
 					}
 				}
-				catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
+				lock (stale)
 				{
-					// Same in-place-corruption case as GetCandidatesForDigest (including
-					// NotSupportedException for a stray ':' -- see the comment there): a RelativePath
-					// that parsed out of Load() without error can still contain a character
-					// Path.GetFullPath rejects (e.g. a null byte from bit rot). Since a full rescan is
-					// exactly the situation this method exists for, treat an entry that can't even be
-					// resolved to a path as stale too, rather than letting it crash the rescan that would otherwise
-					// have cleaned it up.
-					stale.Add(entry);
+					stale.AddRange(staleInRange);
 				}
-			}
+			});
 
 			foreach (FileHashCacheEntry entry in stale)
 			{

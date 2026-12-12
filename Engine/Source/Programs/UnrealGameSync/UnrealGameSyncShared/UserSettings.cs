@@ -855,6 +855,26 @@ namespace UnrealGameSync
 		public int CrossBranchCacheMinFileSize { get; set; } = DefaultCrossBranchCacheMinFileSize;
 		public List<string> CrossBranchCacheExtraRoots { get; init; } = new List<string>();
 
+		// With the cache on: a file that already holds the revision being synced (most of a workspace after a stream
+		// switch) is only flagged synced, without copying or downloading it. Off by default.
+		public bool CrossBranchCacheAdoptExisting { get; set; }
+
+		// With the cache on: text files without keyword expansion are reused too, checked against their digest with
+		// this client's line endings. Off by default. Most source files are below the default minimum size, so this
+		// pays off with a lower CrossBranchCacheMinFileSize.
+		public bool CrossBranchCacheIncludeText { get; set; }
+
+		// Candidates looked up per Perforce round trip
+		public int CrossBranchCacheBatchSize { get; set; } = CrossBranchSyncSession.DefaultBatchSize;
+
+		// Files checked, copied or linked at once; 0 (the default) is half the logical processors, up to 16
+		// (see CrossBranchFileCache.GetDefaultFileThreads)
+		public int CrossBranchCacheFileThreads { get; set; }
+
+		// Look digests up a whole depot folder at a time where a folder has several candidates, which is far faster than
+		// per-file lookups. On by default; off looks every file up on its own, as before.
+		public bool CrossBranchCacheFolderLookup { get; set; } = true;
+
 		private List<UserSelectedProjectSettings> ReadProjectList(string settingName, string legacySettingName)
 		{
 			List<UserSelectedProjectSettings> projects = new List<UserSelectedProjectSettings>();
@@ -973,6 +993,11 @@ namespace UnrealGameSync
 			CrossBranchCacheMinFileSize = Math.Max(1, _configFile.GetValue("CrossBranchCache.MinFileSize", DefaultCrossBranchCacheMinFileSize));
 			CrossBranchCacheExtraRoots.Clear();
 			CrossBranchCacheExtraRoots.AddRange(_configFile.GetValues("CrossBranchCache.ExtraRoots", Array.Empty<string>()));
+			CrossBranchCacheAdoptExisting = _configFile.GetValue("CrossBranchCache.AdoptExisting", false);
+			CrossBranchCacheIncludeText = _configFile.GetValue("CrossBranchCache.IncludeText", false);
+			CrossBranchCacheFolderLookup = _configFile.GetValue("CrossBranchCache.FolderLookup", true);
+			CrossBranchCacheBatchSize = Math.Clamp(_configFile.GetValue("CrossBranchCache.BatchSize", CrossBranchSyncSession.DefaultBatchSize), 1, 10000);
+			CrossBranchCacheFileThreads = Math.Clamp(_configFile.GetValue("CrossBranchCache.FileThreads", 0), 0, 64);
 
 			string themeName = _configFile.GetValue("General.Theme", ApplicationTheme.DefaultThemeId);
 			Theme = ApplicationTheme.LoadThemeFromConfig(themeName, _configFile);
@@ -1536,6 +1561,20 @@ namespace UnrealGameSync
 			crossBranchCacheSection.Clear();
 			crossBranchCacheSection.SetValue("Enabled", CrossBranchCacheEnabled);
 			crossBranchCacheSection.SetValue("MinFileSize", CrossBranchCacheMinFileSize);
+			crossBranchCacheSection.SetValue("AdoptExisting", CrossBranchCacheAdoptExisting);
+			crossBranchCacheSection.SetValue("IncludeText", CrossBranchCacheIncludeText);
+			if (!CrossBranchCacheFolderLookup)
+			{
+				crossBranchCacheSection.SetValue("FolderLookup", false);
+			}
+			if (CrossBranchCacheBatchSize != CrossBranchSyncSession.DefaultBatchSize)
+			{
+				crossBranchCacheSection.SetValue("BatchSize", CrossBranchCacheBatchSize);
+			}
+			if (CrossBranchCacheFileThreads != 0)
+			{
+				crossBranchCacheSection.SetValue("FileThreads", CrossBranchCacheFileThreads);
+			}
 			if (CrossBranchCacheExtraRoots.Count > 0)
 			{
 				crossBranchCacheSection.SetValues("ExtraRoots", CrossBranchCacheExtraRoots.ToArray());

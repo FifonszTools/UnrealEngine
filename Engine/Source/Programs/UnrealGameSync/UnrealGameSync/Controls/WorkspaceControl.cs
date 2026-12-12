@@ -1514,6 +1514,13 @@ namespace UnrealGameSync
 			}
 
 			context.Options |= WorkspaceUpdateContext.GetOptionsFromConfig(_settings.Global, _workspaceSettings);
+			// Writable files are then clobbered by the batch that finds them, rather than the sync being cancelled and started
+			// again for each batch that finds new ones. The CLI's -Clobber does the same. Not in Lore mode: Lore clobbers in place for
+			// only a few rounds of local changes in one sync and then fails it, where each of the GUI's restarts gets rounds of its own.
+			if (_settings.Global.AlwaysClobberFiles && !LoreWorkspace.IsLoreMode(_workspaceSettings))
+			{
+				context.Options |= WorkspaceUpdateOptions.Clobber;
+			}
 			PauseBackgroundLoreWork();
 
 			_updateCallback = callback;
@@ -9053,11 +9060,12 @@ namespace UnrealGameSync
 			}
 
 			int minFileSize = _settings.CrossBranchCacheMinFileSize;
+			bool includeText = _settings.CrossBranchCacheIncludeText;
 			ProjectInfo project = _workspace.Project;
 
 			async Task<int> ExecuteAsync(IPerforceConnection perforce, CancellationToken cancellationToken)
 			{
-				return await CrossBranchFileCache.BackfillAsync(perforce, project, minFileSize, _logger, null, cancellationToken);
+				return await CrossBranchFileCache.BackfillAsync(perforce, project, minFileSize, includeText, _logger, null, cancellationToken);
 			}
 
 			ModalTask<int>? task = PerforceModalTask.Execute(this, "Priming Cross-Branch Cache", "Scanning workspace files already synced by this branch...", _perforceSettings, ExecuteAsync, _logger);
