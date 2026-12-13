@@ -172,7 +172,7 @@ void UGroomAsset::ClearAllCachedCookedPlatformData()
 	{
 		if (FGroomAssetRenderData* SMRenderData = GetRenderData())
 		{
-			SMRenderData->GetResources()->DropBulkData();
+			Nanite::DropBulkData(*SMRenderData->GetResources());
 		}
 	}
 

@@ -449,7 +449,7 @@ void FNaniteBuildAsyncCacheTask::EndCache(UE::DerivedData::FCacheGetValueRespons
 			{
 				FSharedBuffer RecordData = Value.GetData().Decompress();
 				FMemoryReaderView Ar(RecordData, /*bIsPersistent*/ true);
-				Data->ResourcesPtr->Serialize(Ar, DisplacedMesh, /*bCooked*/ false);
+				Nanite::SerializeResources(Ar, *Data->ResourcesPtr, DisplacedMesh, /*bCooked*/ false);
 
 				FStaticMeshSectionArray SMSections;
 				Ar << SMSections;
@@ -496,7 +496,7 @@ void FNaniteBuildAsyncCacheTask::EndCache(UE::DerivedData::FCacheGetValueRespons
 
 				TArray64<uint8> RecordData;
 				FMemoryWriter64 Ar(RecordData, /*bIsPersistent*/ true);
-				Data->ResourcesPtr->Serialize(Ar, DisplacedMesh, /*bCooked*/ false);
+				Nanite::SerializeResources(Ar, *Data->ResourcesPtr, DisplacedMesh, /*bCooked*/ false);
 
 				FStaticMeshSectionArray SMSections = Nanite::BuildStaticMeshSections(Data->MeshSections);
 				Ar << SMSections;
@@ -887,7 +887,7 @@ void UNaniteDisplacedMesh::Serialize(FArchive& Ar)
 					CookedData = &EmptyData;
 				}
 
-				CookedData->ResourcesPtr->Serialize(Ar, this, /*bCooked*/ true);
+				Nanite::SerializeResources(Ar, *CookedData->ResourcesPtr, this, /*bCooked*/ true);
 
 				FStaticMeshSectionArray SMSections;
 				SMSections = Nanite::BuildStaticMeshSections(CookedData->MeshSections);
@@ -904,7 +904,7 @@ void UNaniteDisplacedMesh::Serialize(FArchive& Ar)
 	#endif
 		{
 			InitNaniteResources(Data.ResourcesPtr);
-			Data.ResourcesPtr->Serialize(Ar, this, /*bCooked*/ true);
+			Nanite::SerializeResources(Ar, *Data.ResourcesPtr, this, /*bCooked*/ true);
 
 			FStaticMeshSectionArray SMSections;
 			Ar << SMSections;
@@ -981,7 +981,7 @@ void UNaniteDisplacedMesh::InitResources()
 
 	if (!bIsInitialized)
 	{
-		Data.ResourcesPtr->InitResources(this);
+		Nanite::InitResources(*Data.ResourcesPtr, this);
 		bIsInitialized = true;
 	}
 }
@@ -993,7 +993,7 @@ void UNaniteDisplacedMesh::ReleaseResources()
 		return;
 	}
 
-	if (Data.ResourcesPtr->ReleaseResources())
+	if (Nanite::ReleaseResources(*Data.ResourcesPtr))
 	{
 		// Make sure the renderer is done processing the command,
 		// and done using the Nanite resources before we overwrite the data.

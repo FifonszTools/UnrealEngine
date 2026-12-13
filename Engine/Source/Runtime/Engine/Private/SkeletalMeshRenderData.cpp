@@ -1119,7 +1119,7 @@ void FSkeletalMeshRenderData::Serialize(FArchive& Ar, USkinnedAsset* Owner)
 	}
 
 	check(NaniteResourcesPtr.IsValid());
-	NaniteResourcesPtr->Serialize(Ar, Owner, false /* bCooked */);
+	Nanite::SerializeResources(Ar, *NaniteResourcesPtr, Owner, false /* bCooked */);
 
 #if WITH_EDITOR
 	if (Ar.IsSaving())
@@ -1186,7 +1186,7 @@ void FSkeletalMeshRenderData::InitResources(bool bNeedsVertexColors, USkinnedAss
 		}
 
 		check(NaniteResourcesPtr.IsValid());
-		NaniteResourcesPtr->InitResources(Owner);
+		Nanite::InitResources(*NaniteResourcesPtr, Owner);
 
 		ENQUEUE_RENDER_COMMAND(CmdSetSkeletalMeshReadyForStreaming)(UE::RenderCommandPipe::SkeletalMesh,
 			[this, Owner]
@@ -1221,7 +1221,7 @@ void FSkeletalMeshRenderData::ReleaseResources()
 #endif
 
 		check(NaniteResourcesPtr.IsValid());
-		NaniteResourcesPtr->ReleaseResources();
+		Nanite::ReleaseResources(*NaniteResourcesPtr);
 
 		bInitialized = false;
 	}

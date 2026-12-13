@@ -4573,7 +4573,7 @@ void FStaticMeshRenderData::Cache(const ITargetPlatform* TargetPlatform, UStatic
 		FSharedBuffer NaniteBuildInfoBuffer;
 		FIoHash NaniteStreamingDataHash;
 
-		bool bTryLoadingFromDDC = !NaniteResources.HasBuildFromDDCError();
+		bool bTryLoadingFromDDC = !NaniteData->EditorData.HasBuildFromDDCError();
 		if (bTryLoadingFromDDC)
 		{
 			TRACE_CPUPROFILER_EVENT_SCOPE(GetDDC);
@@ -4682,7 +4682,7 @@ void FStaticMeshRenderData::Cache(const ITargetPlatform* TargetPlatform, UStatic
 			if (bUsesNaniteBuild)
 			{
 				FMemoryReaderView ResourcesAr(NaniteResourcesBuffer.GetView(), /*bIsPersistent=*/ true);
-				NaniteResources.Serialize(ResourcesAr, Owner, /*bCooked=*/ false);
+				Nanite::SerializeResources(ResourcesAr, NaniteResources, Owner, /*bCooked=*/ false);
 
 				const FCbObject NaniteBuildInfoObject(NaniteBuildInfoBuffer);
 				NaniteData->EstimatedNaniteTotalCompressedSize = NaniteBuildInfoObject["EstimatedTotalCompressedSize"].AsUInt64();
@@ -4707,8 +4707,8 @@ void FStaticMeshRenderData::Cache(const ITargetPlatform* TargetPlatform, UStatic
 			check(NaniteResources.StreamablePages.GetBulkDataSize() == 0);
 			if (NaniteResources.ResourceFlags & NANITE_RESOURCE_FLAG_STREAMING_DATA_IN_DDC)
 			{
-				NaniteResources.DDCKey = FCacheKeyProxy(NaniteMeshKey);
-				NaniteResources.DDCRawHash = NaniteStreamingDataHash;
+				NaniteData->EditorData.DDCKey = FCacheKeyProxy(NaniteMeshKey);
+				NaniteData->EditorData.DDCRawHash = NaniteStreamingDataHash;
 			}
 
 			// Load the non-inlined LODs' render buffers. In per-LOD framing each lives in its own
@@ -5055,7 +5055,7 @@ void FStaticMeshRenderData::Cache(const ITargetPlatform* TargetPlatform, UStatic
 
 				if (bSavedToDDC)
 				{
-					NaniteData->Resources.SetHasBuildFromDDCError(false);
+					NaniteData->EditorData.SetHasBuildFromDDCError(false);
 
 					// Streaming pages were committed to the NaniteMesh record by the builder;
 					// outside of cooks, drop them from memory now that they can be streamed.
@@ -5063,7 +5063,7 @@ void FStaticMeshRenderData::Cache(const ITargetPlatform* TargetPlatform, UStatic
 					// was set by a successful record put.
 					if (!IsRunningCookCommandlet())
 					{
-						NaniteData->Resources.DropBulkData();
+						Nanite::DropBulkData(NaniteData->Resources);
 					}
 
 					if (!MeshDataBuffer.IsNull() && !bDiscardedEmptyLOD0)
@@ -7255,14 +7255,14 @@ void UStaticMesh::ClearCachedCookedPlatformData(const ITargetPlatform* TargetPla
 		// When running the cook commandlet multiple platforms might share the same FStaticMeshRenderData,
 		// so we defer the dropping to ClearAllCachedCookedPlatformData.
 		FStaticMeshRenderData& PlatformRenderData = GetPlatformStaticMeshRenderData(this, TargetPlatform);
-		PlatformRenderData.GetNaniteResources()->DropBulkData();
+		Nanite::DropBulkData(*PlatformRenderData.GetNaniteResources());
 	}
 }
 
 void UStaticMesh::ClearAllCachedCookedPlatformData()
 {
 	GetRenderData()->NextCachedRenderData.Reset();
-	GetRenderData()->GetNaniteResources()->DropBulkData();
+	Nanite::DropBulkData(*GetRenderData()->GetNaniteResources());
 	GetRenderData()->NumCacheAttempts = 0;
 }
 
@@ -7286,7 +7286,8 @@ bool UStaticMesh::IsCachedCookedPlatformDataLoaded(const ITargetPlatform* Target
 	FStaticMeshRenderData& PlatformRenderData = GetPlatformStaticMeshRenderData(this, TargetPlatform);
 
 	bool bFailed = false;
-	if (!PlatformRenderData.GetNaniteResources()->RebuildBulkDataFromCacheAsync(this, bFailed))
+	FStaticMeshNaniteData& PlatformNaniteData = *PlatformRenderData.NaniteData;
+	if (!PlatformNaniteData.EditorData.RebuildBulkDataFromCacheAsync(PlatformNaniteData.Resources, this, bFailed))
 	{
 		return false;
 	}
@@ -7315,7 +7316,7 @@ bool UStaticMesh::IsCachedCookedPlatformDataLoaded(const ITargetPlatform* Target
 		PlatformRenderData.CopyCacheRetryData(CopyData);
 		if (PlatformRenderData.NaniteData.IsValid())
 		{
-			PlatformRenderData.GetNaniteResources()->SetHasBuildFromDDCError(true);
+			PlatformRenderData.NaniteData->EditorData.SetHasBuildFromDDCError(true);
 		}
 		PlatformRenderData.Cache(TargetPlatform, this, TargetPlatform->GetStaticMeshLODSettings());
 		return false;

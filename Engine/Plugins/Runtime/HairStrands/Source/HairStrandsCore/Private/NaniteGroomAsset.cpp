@@ -57,7 +57,7 @@ namespace Nanite
 void FGroomAssetRenderData::InitResources(ERHIFeatureLevel::Type InFeatureLevel, UGroomAsset* Owner)
 {
 	check(NaniteResourcesPtr.IsValid());
-	NaniteResourcesPtr->InitResources(Owner);
+	Nanite::InitResources(*NaniteResourcesPtr, Owner);
 	bIsInitialized = true;
 }
 
@@ -66,7 +66,7 @@ void FGroomAssetRenderData::ReleaseResources()
 	if (bIsInitialized)
 	{
 		check(NaniteResourcesPtr.IsValid());
-		NaniteResourcesPtr->ReleaseResources();
+		Nanite::ReleaseResources(*NaniteResourcesPtr);
 		bIsInitialized = false;
 	}
 }
@@ -133,7 +133,7 @@ bool FGroomAssetRenderData::IsValid() const
 void FGroomAssetRenderData::Serialize(FArchive& Ar, UObject* Owner, bool bCooked)
 {
 	check(NaniteResourcesPtr.IsValid());
-	NaniteResourcesPtr->Serialize(Ar, Owner, bCooked);
+	Nanite::SerializeResources(Ar, *NaniteResourcesPtr, Owner, bCooked);
 	Ar << GuideData;
 }
 

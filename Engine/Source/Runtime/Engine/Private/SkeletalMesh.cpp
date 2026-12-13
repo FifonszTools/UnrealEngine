@@ -6845,7 +6845,7 @@ void USkeletalMesh::ClearAllCachedCookedPlatformData()
 {
 	LLM_SCOPE(ELLMTag::SkeletalMesh);
 	GetResourceForRendering()->NextCachedRenderData.Reset();
-	GetResourceForRendering()->NaniteResourcesPtr->DropBulkData();
+	Nanite::DropBulkData(*GetResourceForRendering()->NaniteResourcesPtr);
 	
 	if (FApp::CanEverRender())
 	{

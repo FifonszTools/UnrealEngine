@@ -774,7 +774,7 @@ void FGeometryCollectionRenderData::Serialize(FArchive& Ar, UGeometryCollection&
 			}
 		}
 
-		NaniteResourcesPtr->Serialize(Ar, &Owner, true);
+		Nanite::SerializeResources(Ar, *NaniteResourcesPtr, &Owner, true);
 	}
 	else if (Ar.IsLoading())
 	{
@@ -851,7 +851,7 @@ void FGeometryCollectionRenderData::InitResources(UGeometryCollection const& Own
 
 	if (bHasNaniteData)
 	{
-		NaniteResourcesPtr->InitResources(&Owner);
+		Nanite::InitResources(*NaniteResourcesPtr, &Owner);
 	}
 
 	bIsInitialized = true;
@@ -889,7 +889,7 @@ void FGeometryCollectionRenderData::ReleaseResources()
 
 	if (bHasNaniteData)
 	{
-		NaniteResourcesPtr->ReleaseResources();
+		Nanite::ReleaseResources(*NaniteResourcesPtr);
 	}
 
 	bIsInitialized = false;

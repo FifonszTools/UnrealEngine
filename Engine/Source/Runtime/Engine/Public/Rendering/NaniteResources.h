@@ -23,6 +23,8 @@
 
 #include "MeshComponentDebugRenderingDefines.h"
 
+#define UE_API ENGINE_API
+
 /** Whether Nanite::FSceneProxy should store data and enable codepaths needed for debug rendering. */
 #if PLATFORM_WINDOWS
 #define NANITE_ENABLE_DEBUG_RENDERING ENABLE_MESH_COMPONENT_DEBUG_RENDERING
@@ -35,7 +37,9 @@ DECLARE_STATS_GROUP( TEXT("Nanite"), STATGROUP_Nanite, STATCAT_Advanced );
 DECLARE_GPU_STAT_NAMED_EXTERN(NaniteStreaming, TEXT("Nanite Streaming"));
 DECLARE_GPU_STAT_NAMED_EXTERN(NaniteReadback, TEXT("Nanite Readback"));
 
-LLM_DECLARE_TAG_API(Nanite, ENGINE_API);
+LLM_DECLARE_TAG_API(Nanite, UE_API);
+
+namespace UE::DerivedData { struct FCacheKeyProxy; }
 
 struct FMeshNaniteSettings;
 class FNaniteVertexFactory;
@@ -345,13 +349,13 @@ public:
 	using Super::Super;
 };
 
-ENGINE_API FMeshDataSectionArray BuildMeshSections(const FStaticMeshSectionArray& InSections);
-ENGINE_API FStaticMeshSectionArray BuildStaticMeshSections(const FMeshDataSectionArray& InSections);
+UE_API FMeshDataSectionArray BuildMeshSections(const FStaticMeshSectionArray& InSections);
+UE_API FStaticMeshSectionArray BuildStaticMeshSections(const FMeshDataSectionArray& InSections);
 
 #if WITH_EDITOR
 
-ENGINE_API FMeshDataSectionArray BuildMeshSections(const TConstArrayView<const FSkelMeshSection> InSections);
-ENGINE_API FSkelMeshSectionArray BuildSkeletalMeshSections(const FMeshDataSectionArray& InSections);
+UE_API FMeshDataSectionArray BuildMeshSections(const TConstArrayView<const FSkelMeshSection> InSections);
+UE_API FSkelMeshSectionArray BuildSkeletalMeshSections(const FMeshDataSectionArray& InSections);
 
 #endif // WITH_EDITOR
 
@@ -425,6 +429,29 @@ struct FNaniteMeshDataStats
 	bool IsEmpty() const { return Root.NumClusters == 0 && Streaming.NumClusters == 0; }
 };
 
+/** Registers the resources with the streaming manager on the render thread. Resources without pages, or on a platform without Nanite, are skipped. */
+UE_API void InitResources(FResources& Resources, const UObject* Owner);
+
+#if WITH_EDITOR
+/**
+ * Same as InitResources(Resources, Owner) for resources whose streaming pages are in the derived data cache
+ * (NANITE_RESOURCE_FLAG_STREAMING_DATA_IN_DDC): the streaming manager fetches them with this key and raw hash.
+ * It keeps a copy, so the key and hash must be final before this call; resources whose cache state changes register again.
+ */
+void InitResources(FResources& Resources, const UObject* Owner, const UE::DerivedData::FCacheKeyProxy& DDCKey, const FIoHash& DDCRawHash);
+#endif
+
+/** Unregisters the resources from the streaming manager on the render thread. Returns false when InitResources skipped them. */
+UE_API bool ReleaseResources(FResources& Resources);
+
+/** Serializes the resources, reading the cook setting that sends streamable pages to the optional payload. */
+UE_API void SerializeResources(FArchive& Ar, FResources& Resources, UObject* Owner, bool bCooked);
+
+#if WITH_EDITOR
+/** Frees the streaming pages of resources that can fetch them again from the derived data cache. */
+UE_API void DropBulkData(FResources& Resources);
+#endif
+
 class FVertexFactoryResource : public FRenderResource
 {
 public:
@@ -448,3 +475,5 @@ template <>
 struct TIsContiguousContainer<Nanite::FMeshDataSectionArray> : TIsContiguousContainer<TArray<Nanite::FMeshDataSection, TInlineAllocator<1>>>
 {
 };
+
+#undef UE_API

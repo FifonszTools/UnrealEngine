@@ -10,6 +10,12 @@
 #include "UnifiedBuffer.h"
 #include "SpanAllocator.h"
 
+#if WITH_EDITOR
+#include "DerivedDataCacheKeyProxy.h"
+#endif
+
+#define UE_API ENGINE_API
+
 namespace UE
 {
 	namespace DerivedData
@@ -64,6 +70,16 @@ struct FStreamingRequest
 	}
 };
 
+#if WITH_EDITOR
+/** What the editor knows about registered resources besides the resources themselves: their name for logs, and where their streaming pages are in the derived data cache. */
+struct FResourceEditorInfo
+{
+	FString								Name;
+	UE::DerivedData::FCacheKeyProxy		DDCKey;
+	FIoHash								DDCRawHash;
+};
+#endif
+
 /*
  * Streaming manager for Nanite.
  */
@@ -76,21 +92,27 @@ public:
 	virtual void ReleaseRHI() override;
 
 	void	Add(FResources* Resources);
+#if WITH_EDITOR
+	/** Add, then keeps the editor info of the resources until they are removed. */
+	void	Add(FResources* Resources, FResourceEditorInfo&& EditorInfo);
+	/** Editor info of registered resources, or null when they were added without it. */
+	const FResourceEditorInfo* FindResourceEditorInfo(const FResources& Resources) const;
+#endif
 	void	Remove(FResources* Resources);
 
-	ENGINE_API void BeginAsyncUpdate(FRDGBuilder& GraphBuilder);			// Should be called at least once per frame. Must be called before any Nanite rendering when new meshes are added.
-	ENGINE_API void EndAsyncUpdate(FRDGBuilder& GraphBuilder);				// Must be called after BeginAsyncUpdate and before any Nanite rendering.
-	ENGINE_API bool IsAsyncUpdateInProgress();
-	ENGINE_API bool IsSafeForRendering() const;
+	UE_API void BeginAsyncUpdate(FRDGBuilder& GraphBuilder);			// Should be called at least once per frame. Must be called before any Nanite rendering when new meshes are added.
+	UE_API void EndAsyncUpdate(FRDGBuilder& GraphBuilder);				// Must be called after BeginAsyncUpdate and before any Nanite rendering.
+	UE_API bool IsAsyncUpdateInProgress();
+	UE_API bool IsSafeForRendering() const;
 
 	UE_DEPRECATED(5.7, "SubmitFrameStreamingRequests should no longer be called.")
-	ENGINE_API void	SubmitFrameStreamingRequests(FRDGBuilder& GraphBuilder);
+	UE_API void	SubmitFrameStreamingRequests(FRDGBuilder& GraphBuilder);
 
-	ENGINE_API FRDGBuffer* GetStreamingRequestsBuffer(FRDGBuilder& GraphBuilder) const;
-	ENGINE_API FRDGBufferSRV* GetHierarchySRV(FRDGBuilder& GraphBuilder) const;
-	ENGINE_API FRDGBufferSRV* GetClusterPageDataSRV(FRDGBuilder& GraphBuilder) const;
+	UE_API FRDGBuffer* GetStreamingRequestsBuffer(FRDGBuilder& GraphBuilder) const;
+	UE_API FRDGBufferSRV* GetHierarchySRV(FRDGBuilder& GraphBuilder) const;
+	UE_API FRDGBufferSRV* GetClusterPageDataSRV(FRDGBuilder& GraphBuilder) const;
 
-	ENGINE_API uint32 GetStreamingRequestsBufferVersion() const;
+	UE_API uint32 GetStreamingRequestsBufferVersion() const;
 	
 	float GetQualityScaleFactor() const
 	{
@@ -134,7 +156,7 @@ public:
 	};
 
 	// Key = RuntimeResourceID. Resources removed since their bounds changed are skipped.
-	UE_INTERNAL ENGINE_API TMap<uint32, FRayTracingCutClusterBounds> GetAndClearModifiedMaxRayTracingCutClusters();
+	UE_INTERNAL UE_API TMap<uint32, FRayTracingCutClusterBounds> GetAndClearModifiedMaxRayTracingCutClusters();
 
 	UE_INTERNAL void GetAndClearModifiedPages(TSet<FPageInfo>& OutInstalledPages, TSet<FPageInfo>& OutUninstalledPages)
 	{
@@ -147,16 +169,16 @@ public:
 		return NumRequestedClustersRayTracing;
 	}
 
-	ENGINE_API void	PrefetchResource(const FResources* Resource, uint32 NumFramesUntilRender);
-	ENGINE_API void RequestNanitePages(TArray<uint32>&& InRequestStream);
+	UE_API void	PrefetchResource(const FResources* Resource, uint32 NumFramesUntilRender);
+	UE_API void RequestNanitePages(TArray<uint32>&& InRequestStream);
 
 	// Free CLAS for up to MaxPagesToReclaim resident pages no longer referenced by ray tracing (least-recently referenced first).
-	UE_INTERNAL ENGINE_API uint32 ReclaimRayTracingClas(FRDGBuilder& GraphBuilder, uint32 MaxPagesToReclaim);
+	UE_INTERNAL UE_API uint32 ReclaimRayTracingClas(FRDGBuilder& GraphBuilder, uint32 MaxPagesToReclaim);
 
-	UE_INTERNAL ENGINE_API void ProcessModifiedClasStatus(FRDGBuilder& GraphBuilder, TConstArrayView<uint32> ResidentGPUPageIndices);
-	UE_INTERNAL ENGINE_API void UninstallAllClas(FRDGBuilder& GraphBuilder);
+	UE_INTERNAL UE_API void ProcessModifiedClasStatus(FRDGBuilder& GraphBuilder, TConstArrayView<uint32> ResidentGPUPageIndices);
+	UE_INTERNAL UE_API void UninstallAllClas(FRDGBuilder& GraphBuilder);
 
-	UE_INTERNAL ENGINE_API bool IsRayTracingClasDemandDriven() const;
+	UE_INTERNAL UE_API bool IsRayTracingClasDemandDriven() const;
 
 	// Whether ProcessModifiedClasStatus needs to run even without newly resident pages.
 	UE_INTERNAL bool HasDelayedRayTracingPageInstalls() const
@@ -170,13 +192,13 @@ public:
 
 #if DO_CHECK
 	// RTInstalledNumClusters is indexed by GPU page index (root pages at MaxStreamingPages + RootPageIndex); MAX_uint32 marks pages not owned by the ray tracing manager.
-	UE_INTERNAL ENGINE_API void VerifyRayTracingClasState(TConstArrayView<uint32> RTInstalledNumClusters, int32 VerificationLevel);
+	UE_INTERNAL UE_API void VerifyRayTracingClasState(TConstArrayView<uint32> RTInstalledNumClusters, int32 VerificationLevel);
 #endif
 
 #if WITH_EDITOR
-	ENGINE_API uint64		GetRequestRecordBuffer(TMap<uint64, uint32>& OutRequestData);
-	ENGINE_API void			SetRequestRecordBuffer(uint64 Handle);
-	ENGINE_API static void	PackRequestsToStream(TMap<uint64, uint32> const& InPageIdAndPriorities, TArray<uint32>& OutRequestStream);
+	UE_API uint64		GetRequestRecordBuffer(TMap<uint64, uint32>& OutRequestData);
+	UE_API void			SetRequestRecordBuffer(uint64 Handle);
+	UE_API static void	PackRequestsToStream(TMap<uint64, uint32> const& InPageIdAndPriorities, TArray<uint32>& OutRequestStream);
 #endif
 
 private:
@@ -445,6 +467,8 @@ private:
 
 	uint64								PageRequestRecordHandle = (uint64)-1;
 	TMap<FPageKey, uint32>				PageRequestRecordMap;
+
+	TMap<uint32, FResourceEditorInfo>	ResourceEditorInfos;				// Key = RuntimeResourceID of a registered resource.
 #endif
 	TArray<uint32>						PendingExplicitRequests;
 	TArray<FResourcePrefetch>			PendingResourcePrefetches;
@@ -528,6 +552,8 @@ private:
 #endif
 };
 
-extern ENGINE_API TGlobalResource< FStreamingManager > GStreamingManager;
+extern UE_API TGlobalResource< FStreamingManager > GStreamingManager;
 
 } // namespace Nanite
+
+#undef UE_API

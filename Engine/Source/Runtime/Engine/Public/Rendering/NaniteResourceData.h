@@ -4,22 +4,14 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "IO/IoHash.h"
 #include "Matrix3x4.h"
 #include "NaniteDefinitions.h"
 #include "Serialization/BulkData.h"
-#include "Templates/DontCopy.h"
 #include "Templates/PimplPtr.h"
 
-#include <atomic>
-
-#if WITH_EDITOR
-#include "DerivedDataCacheKeyProxy.h"
-#endif
+#define UE_API ENGINE_API
 
 struct FResourceSizeEx;
-
-namespace UE::DerivedData { class FRequestOwner; }
 
 namespace Nanite
 {
@@ -163,69 +155,13 @@ struct FResources
 	uint32	NumAssemblyTransforms	= 0;
 	uint32	PersistentHash			= NANITE_INVALID_PERSISTENT_HASH;
 
-#if WITH_EDITOR
-	FString							ResourceName;
 	/**
-	 * Cache key (bucket + hash) of the record holding this resource's streaming pages under the
-	 * "NaniteStreamingData" value; assigned by the owning asset's cache code. Carrying the full
-	 * key lets different asset types store their Nanite data in their own buckets while sharing
-	 * the streaming manager's chunk-fetch path.
+	 * Serializes the derived data. bCookStreamablePagesAsOptional is only read when saving cooked data: the streamable
+	 * pages then go to the optional payload. When cooking for a platform that doesn't support Nanite, empty resources are
+	 * written instead.
 	 */
-	UE::DerivedData::FCacheKeyProxy	DDCKey;
-	FIoHash							DDCRawHash;
-private:
-	TDontCopy<TPimplPtr<UE::DerivedData::FRequestOwner>> DDCRequestOwner;
-
-	enum class EDDCRebuildState : uint8
-	{
-		Initial,
-		InitialAfterFailed,
-		Pending,
-		Succeeded,
-		Failed,
-	};
-	static bool IsInitialState(EDDCRebuildState State)
-	{
-		return State == EDDCRebuildState::Initial || State == EDDCRebuildState::InitialAfterFailed;
-	}
-
-	struct FDDCRebuildState
-	{
-		std::atomic<EDDCRebuildState> State = EDDCRebuildState::Initial;
-
-		FDDCRebuildState() = default;
-		FDDCRebuildState(const FDDCRebuildState&) {}
-		FDDCRebuildState& operator=(const FDDCRebuildState&) { check(IsInitialState(EDDCRebuildState::Initial)); return *this; }
-	};
-
-	FDDCRebuildState		DDCRebuildState;
-
-	/** Begins an async rebuild of the bulk data from the cache. Must be paired with EndRebuildBulkDataFromCache. */
-	ENGINE_API void BeginRebuildBulkDataFromCache(const UObject* Owner);
-	/** Ends an async rebuild of the bulk data from the cache. May block if poll has not returned true. */
-	ENGINE_API void EndRebuildBulkDataFromCache();
-public:
-	ENGINE_API void DropBulkData();
-
-	UE_DEPRECATED(5.1, "Use RebuildBulkDataFromCacheAsync instead.")
-	ENGINE_API void RebuildBulkDataFromDDC(const UObject* Owner);
-
-	ENGINE_API bool HasBuildFromDDCError() const;
-	ENGINE_API void SetHasBuildFromDDCError(bool bHasError);
-
-	/** Requests (or polls) an async operation that rebuilds the streaming bulk data from the cache.
-		If a rebuild is already in progress, the call will just poll the pending operation.
-		If true is returned, the operation is complete and it is safe to access the streaming data.
-		If false is returned, the operation has not yet completed.
-		The operation can fail, which is indicated by the value of bFailed. */
-	ENGINE_API bool RebuildBulkDataFromCacheAsync(const UObject* Owner, bool& bFailed);
-#endif
-
-	ENGINE_API void InitResources(const UObject* Owner);
-	ENGINE_API bool ReleaseResources();
-
-	ENGINE_API void Serialize(FArchive& Ar, UObject* Owner, bool bCooked);
-	ENGINE_API bool HasStreamingData() const;
+	UE_API void Serialize(FArchive& Ar, UObject* Owner, bool bCooked, bool bCookStreamablePagesAsOptional);
+	UE_API bool HasStreamingData() const;
 
 	void GetResourceSizeEx(FResourceSizeEx& CumulativeResourceSize) const;
 	bool IsRootPage(uint32 PageIndex) const { return PageIndex < NumRootPages; }
@@ -245,10 +181,10 @@ public:
 	}
 
 	/** Assembly part a cluster belongs to, or INDEX_NONE for base mesh clusters. Always INDEX_NONE without an assembly part layout. */
-	ENGINE_API int32 GetAssemblyPartIndex(uint32 PageIndex, uint32 ClusterIndex) const;
+	UE_API int32 GetAssemblyPartIndex(uint32 PageIndex, uint32 ClusterIndex) const;
 
 	/** Assembly part instanced by an assembly transform. Requires an assembly part layout. */
-	ENGINE_API uint32 GetAssemblyPartIndexForTransform(uint32 AssemblyTransformIndex) const;
+	UE_API uint32 GetAssemblyPartIndexForTransform(uint32 AssemblyTransformIndex) const;
 
 	/** Performs a truth check for all pages in a page range, potentially using the lookup when the key denotes multiple page
 		ranges (range of ranges). NOTE: Iteration is terminated if `Func` returns false. */
@@ -256,10 +192,10 @@ public:
 	bool TrueForAllPages(FPageRangeKey PageRangeKey, const TFunc& Func, bool bStreamingPagesOnly = false) const;
 	template<typename TFunc>
 	void ForEachPage(FPageRangeKey PageRangeKey, const TFunc& Func, bool bStreamingPagesOnly = false) const;
-	ENGINE_API bool IsValidPageRangeKey(FPageRangeKey PageRangeKey) const;
+	UE_API bool IsValidPageRangeKey(FPageRangeKey PageRangeKey) const;
 
 private:
-	ENGINE_API void SerializeInternal(FArchive& Ar, UObject* Owner, bool bCooked);
+	void SerializeInternal(FArchive& Ar, UObject* Owner, bool bCooked, bool bCookStreamablePagesAsOptional);
 };
 
 template<typename TFunc>
@@ -312,11 +248,13 @@ void FResources::ForEachPage(FPageRangeKey PageRangeKey, const TFunc& Func, bool
 
 } // namespace Nanite
 
-ENGINE_API void ClearNaniteResources(TPimplPtr<Nanite::FResources>& InResources);
-ENGINE_API void InitNaniteResources(TPimplPtr<Nanite::FResources>& InResources, bool bRecreate = false);
+UE_API void ClearNaniteResources(TPimplPtr<Nanite::FResources>& InResources);
+UE_API void InitNaniteResources(TPimplPtr<Nanite::FResources>& InResources, bool bRecreate = false);
 
-ENGINE_API uint64 GetNaniteResourcesSize(const TPimplPtr<Nanite::FResources>& InResources);
-ENGINE_API void GetNaniteResourcesSizeEx(const TPimplPtr<Nanite::FResources>& InResources, FResourceSizeEx& CumulativeResourceSize);
+UE_API uint64 GetNaniteResourcesSize(const TPimplPtr<Nanite::FResources>& InResources);
+UE_API void GetNaniteResourcesSizeEx(const TPimplPtr<Nanite::FResources>& InResources, FResourceSizeEx& CumulativeResourceSize);
 
-ENGINE_API uint64 GetNaniteResourcesSize(const Nanite::FResources& InResources);
-ENGINE_API void GetNaniteResourcesSizeEx(const Nanite::FResources& InResources, FResourceSizeEx& CumulativeResourceSize);
+UE_API uint64 GetNaniteResourcesSize(const Nanite::FResources& InResources);
+UE_API void GetNaniteResourcesSizeEx(const Nanite::FResources& InResources, FResourceSizeEx& CumulativeResourceSize);
+
+#undef UE_API

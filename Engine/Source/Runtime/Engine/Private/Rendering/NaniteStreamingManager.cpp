@@ -880,6 +880,23 @@ void FStreamingManager::Add( FResources* Resources )
 	}
 }
 
+#if WITH_EDITOR
+void FStreamingManager::Add(FResources* Resources, FResourceEditorInfo&& EditorInfo)
+{
+	const bool bWasRegistered = Resources->RuntimeResourceID != INDEX_NONE;
+	Add(Resources);
+	if (!bWasRegistered && Resources->RuntimeResourceID != INDEX_NONE)
+	{
+		ResourceEditorInfos.Add(Resources->RuntimeResourceID, MoveTemp(EditorInfo));
+	}
+}
+
+const FResourceEditorInfo* FStreamingManager::FindResourceEditorInfo(const FResources& Resources) const
+{
+	return ResourceEditorInfos.Find(Resources.RuntimeResourceID);
+}
+#endif
+
 void FStreamingManager::Remove( FResources* Resources )
 {
 	SCOPE_CYCLE_COUNTER(STAT_NaniteStreaming_RemoveResource);
@@ -967,6 +984,9 @@ void FStreamingManager::Remove( FResources* Resources )
 
 		VirtualPageAllocator.Free(VirtualPageRangeStart, NumResourcePages);
 
+#if WITH_EDITOR
+		ResourceEditorInfos.Remove(Resources->RuntimeResourceID);
+#endif
 		Resources->RuntimeResourceID = INDEX_NONE;
 
 		check(Resources->PersistentHash != NANITE_INVALID_PERSISTENT_HASH);
@@ -1192,10 +1212,12 @@ static uint32 GPUPageIndexToGPUOffset(uint32 MaxStreamingPages, uint32 PageIndex
 static const TCHAR* GetNaniteResourceName(const FResources& Resources)
 {
 #if WITH_EDITOR
-	return *Resources.ResourceName;
-#else
-	return TEXT("Unknown");
+	if (const FResourceEditorInfo* EditorInfo = GStreamingManager.FindResourceEditorInfo(Resources))
+	{
+		return *EditorInfo->Name;
+	}
 #endif
+	return TEXT("Unknown");
 }
 
 static bool VerifyFixupChunk(const FFixupChunk& FixupChunk, const FResources& Resources, bool bFatal)
@@ -3226,7 +3248,7 @@ uint32 FStreamingManager::DetermineReadyOrSkippedPages(uint32& TotalPageSize)
 					FResources* Resources = GetResources(PendingPage.InstallKey.RuntimeResourceID);
 					if (Resources)
 					{
-						UE_LOGF(LogNaniteStreaming, Log, "Nanite DDC retry succeeded for '%ls' (Page %d) after %d attempts.", *Resources->ResourceName, PendingPage.InstallKey.PageIndex, PendingPage.RetryCount);
+						UE_LOGF(LogNaniteStreaming, Log, "Nanite DDC retry succeeded for '%ls' (Page %d) after %d attempts.", GetNaniteResourceName(*Resources), PendingPage.InstallKey.PageIndex, PendingPage.RetryCount);
 					}
 				}
 			}
@@ -3245,12 +3267,12 @@ uint32 FStreamingManager::DetermineReadyOrSkippedPages(uint32& TotalPageSize)
 					
 					if(PendingPage.RetryCount == 1)	// Only warn on first retry to prevent spam
 					{
-						UE_LOGF(LogNaniteStreaming, Log, "Nanite DDC request failed for '%ls' (Page %d).", *Resources->ResourceName, PendingPage.InstallKey.PageIndex);
+						UE_LOGF(LogNaniteStreaming, Log, "Nanite DDC request failed for '%ls' (Page %d).", GetNaniteResourceName(*Resources), PendingPage.InstallKey.PageIndex);
 					}
 					
 					if (GNaniteStreamingNumRetries < 0 || PendingPage.RetryCount <= (uint32)GNaniteStreamingNumRetries)
 					{
-						UE_LOGF(LogNaniteStreaming, Log, "Retrying Nanite DDC request for '%ls' (Page %d).", *Resources->ResourceName, PendingPage.InstallKey.PageIndex);
+						UE_LOGF(LogNaniteStreaming, Log, "Retrying Nanite DDC request for '%ls' (Page %d).", GetNaniteResourceName(*Resources), PendingPage.InstallKey.PageIndex);
 
 						const FPageStreamingState& PageStreamingState = Resources->PageStreamingStates[PendingPage.InstallKey.PageIndex];
 						FCacheGetChunkRequest Request = BuildDDCRequest(*Resources, PageStreamingState, PendingPageIndex);
@@ -3259,7 +3281,7 @@ uint32 FStreamingManager::DetermineReadyOrSkippedPages(uint32& TotalPageSize)
 					}
 					else
 					{
-						UE_LOGF(LogNaniteStreaming, Warning, "Too many Nanite DDC retries for '%ls' (Page %d). Giving up and marking resource invalid.", *Resources->ResourceName, PendingPage.InstallKey.PageIndex);
+						UE_LOGF(LogNaniteStreaming, Warning, "Too many Nanite DDC retries for '%ls' (Page %d). Giving up and marking resource invalid.", GetNaniteResourceName(*Resources), PendingPage.InstallKey.PageIndex);
 						RootPageInfos[Resources->RootPageIndex].bInvalidResource = true;
 						// Skip page. Just keep State as DDC_Failed as bInvalidResource overrides State.
 					}
@@ -4535,16 +4557,17 @@ void FStreamingManager::RecordGPURequests()
 
 FCacheGetChunkRequest FStreamingManager::BuildDDCRequest(const FResources& Resources, const FPageStreamingState& PageStreamingState, const uint32 PendingPageIndex)
 {
-	const FCacheKey& Key = *Resources.DDCKey.AsCacheKey();
+	const FResourceEditorInfo& EditorInfo = ResourceEditorInfos.FindChecked(Resources.RuntimeResourceID);
+	const FCacheKey& Key = *EditorInfo.DDCKey.AsCacheKey();
 	check(!Key.Hash.IsZero());
-	check(!Resources.DDCRawHash.IsZero());
+	check(!EditorInfo.DDCRawHash.IsZero());
 
 	FCacheGetChunkRequest Request;
 	Request.Id			= NaniteValueId;
 	Request.Key			= Key;
 	Request.RawOffset	= PageStreamingState.BulkOffset;
 	Request.RawSize		= PageStreamingState.BulkSize;
-	Request.RawHash		= Resources.DDCRawHash;
+	Request.RawHash		= EditorInfo.DDCRawHash;
 	Request.UserData	= PendingPageIndex;
 	return Request;
 }

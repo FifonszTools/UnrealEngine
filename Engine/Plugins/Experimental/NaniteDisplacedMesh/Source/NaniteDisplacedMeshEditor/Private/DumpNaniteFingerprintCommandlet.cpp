@@ -33,6 +33,7 @@
 #include "Rendering/NaniteResources.h"
 #include "RenderUtils.h"
 #include "Serialization/MemoryWriter.h"
+#include "StaticMeshNaniteData.h"
 #include "StaticMeshResources.h"
 #include "UObject/Package.h"
 #include "UObject/UObjectHash.h"
@@ -97,6 +98,8 @@ namespace UE::NaniteDisplacedMesh::Private::DumpFingerprint
 	struct FFingerprintInputs
 	{
 		Nanite::FResources* Resources = nullptr;
+		// Cache identity of the streaming pages. Static meshes only; displaced meshes inline their pages.
+		const FStaticMeshNaniteEditorData* NaniteEditorData = nullptr;
 
 		// Stored in the form that actually hits the DDC: FMeshDataSectionArray is converted
 		// to FStaticMeshSectionArray at PutValue time for displaced meshes; static meshes are
@@ -439,7 +442,7 @@ namespace UE::NaniteDisplacedMesh::Private::DumpFingerprint
 	// Serialize FResources alone (the Nanite-portion DDC blob, comparable across asset types).
 	// Salt-invariant by construction: FResources::Serialize writes only built content
 	// (ResourceFlags, RootData, PageStreamingStates, geometry metadata; streaming pages live in the
-	// DDC and aren't inlined here). It does NOT serialize the DDCKey / DDCRawHash fields the
+	// DDC and aren't inlined here). It does NOT see the DDCKey / DDCRawHash fields the
 	// diagnostic salt perturbs, so identical builder output hashes identically across salted
 	// iterations. (The printed ddc_key_hash / ddc_raw_hash below read those fields directly and DO
 	// vary, which is why they're suppressed from the text — but that never reaches this CRC.)
@@ -447,7 +450,7 @@ namespace UE::NaniteDisplacedMesh::Private::DumpFingerprint
 	{
 		TArray64<uint8> Buffer;
 		FMemoryWriter64 Ar(Buffer, /*bIsPersistent=*/ true);
-		Res.Serialize(Ar, Owner, /*bCooked=*/ false);
+		Nanite::SerializeResources(Ar, Res, Owner, /*bCooked=*/ false);
 		OutBytes = Buffer.Num();
 		OutCrc = OutBytes > 0 ? FCrc::MemCrc32(Buffer.GetData(), static_cast<int32>(Buffer.Num())) : 0;
 	}
@@ -464,7 +467,7 @@ namespace UE::NaniteDisplacedMesh::Private::DumpFingerprint
 	{
 		TArray64<uint8> Buffer;
 		FMemoryWriter64 Ar(Buffer, /*bIsPersistent=*/ true);
-		Res.Serialize(Ar, DisplacedMesh, /*bCooked=*/ false);
+		Nanite::SerializeResources(Ar, Res, DisplacedMesh, /*bCooked=*/ false);
 		FStaticMeshSectionArray SMSections = Nanite::BuildStaticMeshSections(MeshSections);
 		Ar << SMSections;
 		OutBytes = Buffer.Num();
@@ -519,14 +522,14 @@ namespace UE::NaniteDisplacedMesh::Private::DumpFingerprint
 		Out.Appendf(TEXT("nanite_payload_bytes         = %lld\n"), (long long)Inputs.NanitePayloadBytes);
 
 		// Static mesh splits streaming bulk data into a separate "NaniteStreamingData" DDC
-		// value and stores its key/hash on FResources to re-fetch it later. Displaced mesh
+		// value and stores its key/hash in FStaticMeshNaniteEditorData to re-fetch it later. Displaced mesh
 		// uses a single-value layout where streaming data is inlined into the payload, so
 		// no separate cache identifier exists and the hashes are not populated.
 		// The diagnostic salt perturbs the DDC key per iteration to force builds, which
 		// means ddc_key_hash / ddc_raw_hash and the literal key strings would otherwise
 		// vary across iterations even when the built data is identical. Suppress and
 		// strip them when salt is active so fingerprints stay comparable. This is a
-		// text-only concern: the fields are read directly from FResources here, but they
+		// text-only concern: the fields are read directly from the editor data here, but they
 		// are not serialized, so the payload CRCs above stay salt-invariant either way.
 		const bool bDiagnosticSaltActive = !UStaticMesh::GetDiagnosticDDCKeySalt().IsEmpty()
 			|| !UNaniteDisplacedMesh::GetDiagnosticDDCKeySalt().IsEmpty();
@@ -540,10 +543,10 @@ namespace UE::NaniteDisplacedMesh::Private::DumpFingerprint
 				Out.Append(TEXT("ddc_key_hash                 = (suppressed: diagnostic salt active)\n"));
 				Out.Append(TEXT("ddc_raw_hash                 = (suppressed: diagnostic salt active)\n"));
 			}
-			else
+			else if (Inputs.NaniteEditorData)
 			{
-				Out.Appendf(TEXT("ddc_key_hash                 = %ls\n"), *LexToString(Res.DDCKey.AsCacheKey()->Hash));
-				Out.Appendf(TEXT("ddc_raw_hash                 = %ls\n"), *LexToString(Res.DDCRawHash));
+				Out.Appendf(TEXT("ddc_key_hash                 = %ls\n"), *LexToString(Inputs.NaniteEditorData->DDCKey.AsCacheKey()->Hash));
+				Out.Appendf(TEXT("ddc_raw_hash                 = %ls\n"), *LexToString(Inputs.NaniteEditorData->DDCRawHash));
 			}
 		}
 		Out.Append(TEXT("\n"));
@@ -1036,6 +1039,7 @@ namespace UE::NaniteDisplacedMesh::Private::DumpFingerprint
 			}
 
 			OutInputs.Resources = RenderData->GetNaniteResources();
+			OutInputs.NaniteEditorData = &RenderData->NaniteData->EditorData;
 			OutInputs.Sections = RenderData->LODResources[0].Sections;
 			OutInputs.AssetTypeName = TEXT("StaticMesh");
 			OutInputs.StaticMeshDerivedDataKey = RenderData->DerivedDataKey;

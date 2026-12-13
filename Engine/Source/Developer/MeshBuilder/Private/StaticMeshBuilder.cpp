@@ -836,19 +836,17 @@ static bool TryFetchNaniteMeshCacheRecord(
 		// mutating the output Resources - the rebuild path needs a fresh FResources. Commit only on success.
 		Nanite::FResources Resources;
 		FMemoryReaderView Ar(ResourcesBuffer.GetView(), /*bIsPersistent=*/ true);
-		Resources.Serialize(Ar, Context.StaticMesh, /*bCooked=*/ false);
+		Nanite::SerializeResources(Ar, Resources, Context.StaticMesh, /*bCooked=*/ false);
 
-		if (Resources.ResourceFlags & NANITE_RESOURCE_FLAG_STREAMING_DATA_IN_DDC)
+		const bool bStreamingDataInDDC = (Resources.ResourceFlags & NANITE_RESOURCE_FLAG_STREAMING_DATA_IN_DDC) != 0;
+		if (bStreamingDataInDDC && StreamingRawHash.IsZero())
 		{
-			if (StreamingRawHash.IsZero())
-			{
-				return false;
-			}
-			Resources.DDCKey = FCacheKeyProxy(CacheKey);
-			Resources.DDCRawHash = StreamingRawHash;
+			return false;
 		}
 
 		NaniteData.Resources = MoveTemp(Resources);
+		NaniteData.EditorData.DDCKey = bStreamingDataInDDC ? FCacheKeyProxy(CacheKey) : FCacheKeyProxy();
+		NaniteData.EditorData.DDCRawHash = bStreamingDataInDDC ? StreamingRawHash : FIoHash();
 	}
 
 #if WITH_EDITORONLY_DATA
@@ -947,14 +945,14 @@ static void PutNaniteMeshCacheRecord(
 			EstimatedStreamingCompressedSize = uint64(StreamingValue.GetData().GetCompressedSize() * DDCSizeToEstimateFactor);
 
 			NaniteResources.ResourceFlags |= NANITE_RESOURCE_FLAG_STREAMING_DATA_IN_DDC;
-			NaniteResources.DDCKey = FCacheKeyProxy(CacheKey);
-			NaniteResources.DDCRawHash = StreamingValue.GetRawHash();
+			NaniteData.EditorData.DDCKey = FCacheKeyProxy(CacheKey);
+			NaniteData.EditorData.DDCRawHash = StreamingValue.GetRawHash();
 		}
 
 		// NOTE: Serialized after the streaming flag and hashes are set, so a fetched record
 		// arrives with the flag already in place.
 		FLargeMemoryWriter Ar(0, /*bIsPersistent=*/ true);
-		NaniteResources.Serialize(Ar, Context.StaticMesh, /*bCooked=*/ false);
+		Nanite::SerializeResources(Ar, NaniteResources, Context.StaticMesh, /*bCooked=*/ false);
 		FValue ResourcesValue = FValue::Compress(FSharedBuffer::MakeView(Ar.GetData(), Ar.TotalSize()));
 		RecordBuilder.AddValue(UE::StaticMesh::GetNaniteResourcesValueId(), ResourcesValue);
 		EstimatedResourcesCompressedSize = uint64(ResourcesValue.GetData().GetCompressedSize() * DDCSizeToEstimateFactor);
@@ -1031,8 +1029,8 @@ static void PutNaniteMeshCacheRecord(
 	if (!bSavedToCache && (NaniteResources.ResourceFlags & NANITE_RESOURCE_FLAG_STREAMING_DATA_IN_DDC))
 	{
 		NaniteResources.ResourceFlags &= ~NANITE_RESOURCE_FLAG_STREAMING_DATA_IN_DDC;
-		NaniteResources.DDCKey = FCacheKeyProxy();
-		NaniteResources.DDCRawHash = FIoHash::Zero;
+		NaniteData.EditorData.DDCKey = FCacheKeyProxy();
+		NaniteData.EditorData.DDCRawHash = FIoHash::Zero;
 	}
 }
 
@@ -1069,7 +1067,7 @@ static bool BuildNanite(
 	// (HasBuildFromDDCError) disables the probe so the rebuild genuinely re-puts fresh bytes.
 	UE::DerivedData::FCacheKey CacheKey;
 	const bool bUseCacheRecord = CVarNaniteMeshCacheRecord.GetValueOnAnyThread()
-		&& !NaniteResources.HasBuildFromDDCError()
+		&& !NaniteData.EditorData.HasBuildFromDDCError()
 		&& UE::StaticMesh::TryMakeNaniteMeshCacheKey(Context.TargetPlatform, Context.StaticMesh, CacheKey);
 
 	if (bUseCacheRecord

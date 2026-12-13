@@ -63,8 +63,6 @@
 #include "MeshComponentDebugRendering.h"
 
 #if WITH_EDITOR
-#include "DerivedDataCache.h"
-#include "DerivedDataRequestOwner.h"
 #include "Rendering/StaticLightingSystemInterface.h"
 #endif
 
@@ -356,41 +354,6 @@ bool ShouldCookStreamablePagesAsOptional(const ITargetPlatform* TargetPlatform)
 
 static_assert(sizeof(FPackedCluster) == NANITE_NUM_PACKED_CLUSTER_FLOAT4S * 16, "NANITE_NUM_PACKED_CLUSTER_FLOAT4S out of sync with sizeof(FPackedCluster)");
 
-FArchive& operator<<(FArchive& Ar, FPackedHierarchyNode& Node)
-{
-	for (uint32 i = 0; i < NANITE_MAX_BVH_NODE_FANOUT; i++)
-	{
-		Ar << Node.LODBounds[ i ];
-		Ar << Node.Misc0[ i ].BoxBoundsCenter;
-		Ar << Node.Misc0[ i ].MinLODError_MaxParentLODError;
-		Ar << Node.Misc1[ i ].BoxBoundsExtent;
-		Ar << Node.Misc1[ i ].ChildStartReference;
-		Ar << Node.Misc2[ i ].ResourcePageRangeKey;
-		Ar << Node.Misc2[ i ].GroupPartSize_AssemblyPartIndex;
-		Ar << Node.Misc2[ i ].NumBones_BoneIndicesOffset;
-	}
-	
-	return Ar;
-}
-
-FArchive& operator<<( FArchive& Ar, FPageStreamingState& PageStreamingState )
-{
-	Ar << PageStreamingState.BulkOffset;
-	Ar << PageStreamingState.BulkSize;
-	Ar << PageStreamingState.PageSize;
-	Ar << PageStreamingState.DependenciesStart;
-	Ar << PageStreamingState.DependenciesNum;
-	Ar << PageStreamingState.MaxHierarchyDepth;
-	Ar << PageStreamingState.Flags;
-	return Ar;
-}
-
-FArchive& operator<<( FArchive& Ar, FPageRangeKey& PageRangeKey )
-{
-	Ar << PageRangeKey.Value;
-	return Ar;
-}
-
 FResourcePrimitiveInfo::FResourcePrimitiveInfo(const FResources& Resources) :
 	ResourceID(Resources.RuntimeResourceID),
 	HierarchyOffset(Resources.HierarchyOffset),
@@ -399,36 +362,8 @@ FResourcePrimitiveInfo::FResourcePrimitiveInfo(const FResources& Resources) :
 {
 }
 
-void FResources::InitResources(const UObject* Owner)
-{
-	// TODO: Should remove bulk data from built data if platform cannot run Nanite in any capacity
-	if (!DoesPlatformSupportNanite(GMaxRHIShaderPlatform))
-	{
-		return;
-	}
-
-	if (PageStreamingStates.Num() == 0)
-	{
-		// Skip resources that have their render data stripped
-		return;
-	}
-	
-	// Root pages should be available here. If they aren't, this resource has probably already been initialized and added to the streamer. Investigate!
-	check(RootData.Num() > 0);
-	PersistentHash = FMath::Max(FCrc::StrCrc32<TCHAR>(*Owner->GetName()), 1u);
-#if WITH_EDITOR
-	ResourceName = Owner->GetPathName();
-#endif
-	
-	ENQUEUE_RENDER_COMMAND(InitNaniteResources)(
-		[this](FRHICommandListImmediate& RHICmdList)
-		{
-			GStreamingManager.Add(this);
-		}
-	);
-}
-
-bool FResources::ReleaseResources()
+/** Checks that the resources can be registered with the streaming manager and sets their persistent hash. */
+static bool PrepareInitResources(FResources& Resources, const UObject* Owner)
 {
 	// TODO: Should remove bulk data from built data if platform cannot run Nanite in any capacity
 	if (!DoesPlatformSupportNanite(GMaxRHIShaderPlatform))
@@ -436,262 +371,95 @@ bool FResources::ReleaseResources()
 		return false;
 	}
 
-	if (PageStreamingStates.Num() == 0)
+	if (Resources.PageStreamingStates.Num() == 0)
+	{
+		// Skip resources that have their render data stripped
+		return false;
+	}
+
+	// Root pages should be available here. If they aren't, this resource has probably already been initialized and added to the streamer. Investigate!
+	check(Resources.RootData.Num() > 0);
+	Resources.PersistentHash = FMath::Max(FCrc::StrCrc32<TCHAR>(*Owner->GetName()), 1u);
+	return true;
+}
+
+void InitResources(FResources& Resources, const UObject* Owner)
+{
+#if WITH_EDITOR
+	InitResources(Resources, Owner, UE::DerivedData::FCacheKeyProxy(), FIoHash::Zero);
+#else
+	if (PrepareInitResources(Resources, Owner))
+	{
+		ENQUEUE_RENDER_COMMAND(InitNaniteResources)(
+			[ResourcesPtr = &Resources](FRHICommandListImmediate& RHICmdList)
+			{
+				GStreamingManager.Add(ResourcesPtr);
+			}
+		);
+	}
+#endif
+}
+
+#if WITH_EDITOR
+void InitResources(FResources& Resources, const UObject* Owner, const UE::DerivedData::FCacheKeyProxy& DDCKey, const FIoHash& DDCRawHash)
+{
+	if (PrepareInitResources(Resources, Owner))
+	{
+		ENQUEUE_RENDER_COMMAND(InitNaniteResources)(
+			[ResourcesPtr = &Resources, EditorInfo = FResourceEditorInfo{ Owner->GetPathName(), DDCKey, DDCRawHash }](FRHICommandListImmediate& RHICmdList) mutable
+			{
+				GStreamingManager.Add(ResourcesPtr, MoveTemp(EditorInfo));
+			}
+		);
+	}
+}
+#endif
+
+bool ReleaseResources(FResources& Resources)
+{
+	// TODO: Should remove bulk data from built data if platform cannot run Nanite in any capacity
+	if (!DoesPlatformSupportNanite(GMaxRHIShaderPlatform))
+	{
+		return false;
+	}
+
+	if (Resources.PageStreamingStates.Num() == 0)
 	{
 		return false;
 	}
 
 	ENQUEUE_RENDER_COMMAND(ReleaseNaniteResources)(
-		[this]( FRHICommandListImmediate& RHICmdList)
+		[ResourcesPtr = &Resources](FRHICommandListImmediate& RHICmdList)
 		{
-			GStreamingManager.Remove(this);
+			GStreamingManager.Remove(ResourcesPtr);
 		}
 	);
 	return true;
 }
 
-void FResources::Serialize(FArchive& Ar, UObject* Owner, bool bCooked)
+void SerializeResources(FArchive& Ar, FResources& Resources, UObject* Owner, bool bCooked)
 {
 	LLM_SCOPE_BYTAG(Nanite);
 
-	// Note: this is all derived data, native versioning is not needed, but be sure to bump NANITE_DERIVEDDATA_VER when modifying!
-	// The exception is data gated by a resource flag (see NANITE_RESOURCE_FLAG_HAS_ASSEMBLY_PART_LAYOUT): data without the flag keeps its layout,
-	// so only assets that can produce the new data need a new DDC key.
-	FStripDataFlags StripFlags( Ar, 0 );
-	if( !StripFlags.IsAudioVisualDataStripped() )
-	{
-		const ITargetPlatform* CookingTarget = (Ar.IsSaving() && bCooked) ? Ar.CookingTarget() : nullptr;
-		if (PageStreamingStates.Num() > 0 && CookingTarget != nullptr && !DoesTargetPlatformSupportNanite(CookingTarget))
-		{
-			// Cook out the Nanite resources for platforms that don't support it.
-			FResources Dummy;
-			Dummy.SerializeInternal(Ar, Owner, bCooked);
-		}
-		else
-		{
-			SerializeInternal(Ar, Owner, bCooked);
-		}
-	}
-}
-
-void FResources::SerializeInternal(FArchive& Ar, UObject* Owner, bool bCooked)
-{
-	uint32 StoredResourceFlags;
-	if (Ar.IsSaving() && bCooked)
-	{
-		// Disable DDC store when saving out a cooked build
-		StoredResourceFlags = ResourceFlags & ~NANITE_RESOURCE_FLAG_STREAMING_DATA_IN_DDC;
-		Ar << StoredResourceFlags;
-	}
-	else
-	{
-		Ar << ResourceFlags;
-		StoredResourceFlags = ResourceFlags;
-	}
-		
-	if (StoredResourceFlags & NANITE_RESOURCE_FLAG_STREAMING_DATA_IN_DDC)
-	{
-#if !WITH_EDITOR
-		checkf(false, TEXT("DDC streaming should only happen in editor"));
+#if WITH_EDITOR
+	const bool bCookStreamablePagesAsOptional = bCooked && Ar.IsSaving() && ShouldCookStreamablePagesAsOptional(Ar.CookingTarget());
+#else
+	const bool bCookStreamablePagesAsOptional = false;
 #endif
-	}
-	else
-	{
-		check(Ar.IsObjectReferenceCollector() || !HasStreamingData() || StreamablePages.GetBulkDataSize() > 0);
-
-	#if WITH_EDITOR
-		const bool bOptional = bCooked && Ar.IsSaving() && ShouldCookStreamablePagesAsOptional(Ar.CookingTarget());
-		const uint32 OriginalBulkDataFlags = StreamablePages.GetBulkDataFlags();
-		if (bOptional)
-		{
-			StreamablePages.SetBulkDataFlags(BULKDATA_OptionalPayload);
-		}
-
-	#endif
-		
-#if UE_ENABLE_BULKDATA_PAYLOAD_TAGGING
-		FBulkDataMetaDataScope TaggedMetaData(Ar);
-		if (TaggedMetaData.IsActive())
-		{
-			TaggedMetaData.SetCallback([](TArray<FBulkDataMetaDataScope::FMetaData>& MetaData)
-				{
-					MetaData.Emplace(TEXT("Nanite"), TEXT("true"));
-				});
-		}
-#endif //UE_ENABLE_BULKDATA_PAYLOAD_TAGGING
-
-		StreamablePages.Serialize(Ar, Owner, 0);
-
-	#if WITH_EDITOR
-
-		if (bOptional)
-		{
-			StreamablePages.ResetBulkDataFlags(OriginalBulkDataFlags);
-		}
-	#endif
-	}
-
-	Ar << RootData;
-	Ar << PageStreamingStates;
-	Ar << HierarchyNodes;
-	Ar << HierarchyRootOffsets;
-	Ar << PageDependencies;
-	Ar << AssemblyTransforms;
-	Ar << AssemblyBoneAttachmentData;
-	Ar << BoneIndices;
-	Ar << PageRangeLookup;
-	Ar << MeshBounds;
-	Ar << NumRootPages;
-	Ar << PositionPrecision;
-	Ar << NormalPrecision;
-	Ar << NumInputTriangles;
-	Ar << NumInputVertices;
-	Ar << NumClusters;
-	Ar << VoxelMaterialsMask;
-	Ar << NumInputCurves;
-
-	if (StoredResourceFlags & NANITE_RESOURCE_FLAG_HAS_ASSEMBLY_PART_LAYOUT)
-	{
-		Ar << AssemblyPartFirstClusters;
-		Ar << AssemblyPartFirstTransforms;
-	}
-	else if (Ar.IsLoading())
-	{
-		AssemblyPartFirstClusters.Reset();
-		AssemblyPartFirstTransforms.Reset();
-	}
+	Resources.Serialize(Ar, Owner, bCooked, bCookStreamablePagesAsOptional);
 }
 
 #if WITH_EDITOR
-void FResources::DropBulkData()
+void DropBulkData(FResources& Resources)
 {
-	if (!HasStreamingData())
+	if (!Resources.HasStreamingData())
 	{
 		return;
 	}
 
-	if(ResourceFlags & NANITE_RESOURCE_FLAG_STREAMING_DATA_IN_DDC)
+	if (Resources.ResourceFlags & NANITE_RESOURCE_FLAG_STREAMING_DATA_IN_DDC)
 	{
-		StreamablePages.RemoveBulkData();
-	}
-}
-
-bool FResources::HasBuildFromDDCError() const
-{
-	return DDCRebuildState.State.load() == EDDCRebuildState::InitialAfterFailed;
-}
-
-void FResources::SetHasBuildFromDDCError(bool bHasError)
-{
-	if (bHasError)
-	{
-		EDDCRebuildState ExpectedState = EDDCRebuildState::Initial;
-		DDCRebuildState.State.compare_exchange_strong(ExpectedState, EDDCRebuildState::InitialAfterFailed);
-	}
-	else
-	{
-		EDDCRebuildState ExpectedState = EDDCRebuildState::InitialAfterFailed;
-		DDCRebuildState.State.compare_exchange_strong(ExpectedState, EDDCRebuildState::Initial);
-	}
-}
-
-void FResources::RebuildBulkDataFromDDC(const UObject* Owner)
-{
-	BeginRebuildBulkDataFromCache(Owner);
-	EndRebuildBulkDataFromCache();
-}
-
-void FResources::BeginRebuildBulkDataFromCache(const UObject* Owner)
-{
-	check(IsInitialState(DDCRebuildState.State.load()));
-	if (!HasStreamingData() || (ResourceFlags & NANITE_RESOURCE_FLAG_STREAMING_DATA_IN_DDC) == 0u)
-	{
-		return;
-	}
-
-	using namespace UE::DerivedData;
-
-	const FCacheKey& Key = *DDCKey.AsCacheKey();
-	check(!Key.Hash.IsZero());
-
-	FCacheGetChunkRequest Request;
-	Request.Name = Owner->GetPathName();
-	Request.Id = FValueId::FromName("NaniteStreamingData");
-	Request.Key = Key;
-	Request.RawHash = DDCRawHash;
-	check(!DDCRawHash.IsZero());
-
-	FSharedBuffer SharedBuffer;
-	*DDCRequestOwner = MakePimpl<FRequestOwner>(EPriority::Normal);
-	DDCRebuildState.State.store(EDDCRebuildState::Pending);
-
-	GetCache().GetChunks(MakeArrayView(&Request, 1), **DDCRequestOwner,
-		[this](FCacheGetChunkResponse&& Response)
-		{
-			if (Response.Status == EStatus::Ok)
-			{
-				StreamablePages.Lock(LOCK_READ_WRITE);
-				uint8* Ptr = (uint8*)StreamablePages.Realloc(Response.RawData.GetSize());
-				FMemory::Memcpy(Ptr, Response.RawData.GetData(), Response.RawData.GetSize());
-				StreamablePages.Unlock();
-				StreamablePages.SetBulkDataFlags(BULKDATA_Force_NOT_InlinePayload);
-				DDCRebuildState.State.store(EDDCRebuildState::Succeeded);
-			}
-			else
-			{
-				DDCRebuildState.State.store(EDDCRebuildState::Failed);
-			}
-		});
-}
-
-void FResources::EndRebuildBulkDataFromCache()
-{
-	if (*DDCRequestOwner)
-	{
-		(*DDCRequestOwner)->Wait();
-		(*DDCRequestOwner).Reset();
-	}
-	EDDCRebuildState NewState = DDCRebuildState.State.load() != EDDCRebuildState::Failed ?
-		EDDCRebuildState::Initial : EDDCRebuildState::InitialAfterFailed;
-	DDCRebuildState.State.store(NewState);
-}
-
-bool FResources::RebuildBulkDataFromCacheAsync(const UObject* Owner, bool& bFailed)
-{
-	bFailed = false;
-
-	if (!HasStreamingData() || (ResourceFlags & NANITE_RESOURCE_FLAG_STREAMING_DATA_IN_DDC) == 0u)
-	{
-		return true;
-	}
-
-	if (IsInitialState(DDCRebuildState.State.load()))
-	{
-		if (StreamablePages.IsBulkDataLoaded())
-		{
-			return true;
-		}
-
-		// Handle Initial state first so we can transition directly to Succeeded/Failed if the data was immediately available from the cache.
-		check(!(*DDCRequestOwner).IsValid());
-		BeginRebuildBulkDataFromCache(Owner);
-	}
-
-	switch (DDCRebuildState.State.load())
-	{
-	case EDDCRebuildState::Pending:
-		return false;
-	case EDDCRebuildState::Succeeded:
-		check(StreamablePages.GetBulkDataSize() > 0);
-		EndRebuildBulkDataFromCache();
-		return true;
-	case EDDCRebuildState::Failed:
-		bFailed = true;
-		EndRebuildBulkDataFromCache();
-		return true;
-	default:
-		check(false);
-		return true;
+		Resources.StreamablePages.RemoveBulkData();
 	}
 }
 #endif

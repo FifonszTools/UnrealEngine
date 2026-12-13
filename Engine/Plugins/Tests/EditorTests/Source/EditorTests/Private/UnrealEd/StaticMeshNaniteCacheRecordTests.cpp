@@ -11,9 +11,11 @@
 #include "Interfaces/ITargetPlatformManagerModule.h"
 #include "MaterialDomain.h"
 #include "Materials/Material.h"
+#include "MeshDescription.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 #include "Rendering/NaniteResources.h"
+#include "StaticMeshAttributes.h"
 #include "StaticMeshCompiler.h"
 #include "StaticMeshDescription.h"
 #include "StaticMeshNaniteData.h"
@@ -59,6 +61,85 @@ UStaticMesh* CreateTestStaticMesh(bool bNaniteEnabled)
 	StaticMesh->CommitMeshDescription(0, Params);
 
 	return StaticMesh;
+}
+
+/** A Nanite-enabled flat grid of NumQuadsPerSide^2 quads, dense enough that the build has streaming pages beyond its root pages. */
+UStaticMesh* CreateTestGridStaticMesh(int32 NumQuadsPerSide)
+{
+	const FName MaterialSlotName(TEXT("TestMaterialSlot"));
+
+	FMeshDescription MeshDescription;
+	FStaticMeshAttributes Attributes(MeshDescription);
+	Attributes.Register();
+	const FPolygonGroupID PolygonGroupID = MeshDescription.CreatePolygonGroup();
+	Attributes.GetPolygonGroupMaterialSlotNames()[PolygonGroupID] = MaterialSlotName;
+
+	const int32 NumVerticesPerSide = NumQuadsPerSide + 1;
+	TVertexAttributesRef<FVector3f> Positions = Attributes.GetVertexPositions();
+	TArray<FVertexID> Vertices;
+	Vertices.Reserve(NumVerticesPerSide * NumVerticesPerSide);
+	for (int32 Y = 0; Y < NumVerticesPerSide; ++Y)
+	{
+		for (int32 X = 0; X < NumVerticesPerSide; ++X)
+		{
+			const FVertexID VertexID = MeshDescription.CreateVertex();
+			Positions[VertexID] = FVector3f(float(X), float(Y), 0.0f);
+			Vertices.Add(VertexID);
+		}
+	}
+
+	for (int32 Y = 0; Y < NumQuadsPerSide; ++Y)
+	{
+		for (int32 X = 0; X < NumQuadsPerSide; ++X)
+		{
+			const int32 Corner = Y * NumVerticesPerSide + X;
+			const FVertexID Quad[4] = { Vertices[Corner], Vertices[Corner + 1], Vertices[Corner + NumVerticesPerSide + 1], Vertices[Corner + NumVerticesPerSide] };
+			const int32 QuadTriangles[2][3] = { { 0, 1, 2 }, { 0, 2, 3 } };
+			for (const int32 (&Triangle)[3] : QuadTriangles)
+			{
+				const FVertexInstanceID TriangleInstances[3] = {
+					MeshDescription.CreateVertexInstance(Quad[Triangle[0]]),
+					MeshDescription.CreateVertexInstance(Quad[Triangle[1]]),
+					MeshDescription.CreateVertexInstance(Quad[Triangle[2]]) };
+				MeshDescription.CreateTriangle(PolygonGroupID, TriangleInstances);
+			}
+		}
+	}
+
+	UStaticMesh* StaticMesh = NewObject<UStaticMesh>(GetTransientPackage(), NAME_None, RF_Transient);
+	StaticMesh->GetStaticMaterials().Add(FStaticMaterial(UMaterial::GetDefaultMaterial(MD_Surface), MaterialSlotName, MaterialSlotName));
+	StaticMesh->GetNaniteSettings().bEnabled = true;
+	StaticMesh->SetNumSourceModels(1);
+	*StaticMesh->CreateMeshDescription(0) = MoveTemp(MeshDescription);
+
+	UStaticMesh::FCommitMeshDescriptionParams Params;
+	Params.bUseHashAsGuid = true;
+	Params.bMarkPackageDirty = false;
+	StaticMesh->CommitMeshDescription(0, Params);
+
+	return StaticMesh;
+}
+
+/**
+ * Checks the cache identity the streaming manager uses to fetch the streaming pages: the NaniteMesh record key and a raw hash
+ * when the pages are kept in the cache, both empty otherwise. Returns the raw hash.
+ */
+FIoHash TestStreamingCacheIdentity(FAutomationTestBase& Test, const TCHAR* What, const FStaticMeshRenderData& RenderData, const UE::DerivedData::FCacheKey& NaniteMeshKey)
+{
+	const FStaticMeshNaniteEditorData& EditorData = RenderData.NaniteData->EditorData;
+	const UE::DerivedData::FCacheKey& Key = *EditorData.DDCKey.AsCacheKey();
+	if (RenderData.NaniteData->Resources.ResourceFlags & NANITE_RESOURCE_FLAG_STREAMING_DATA_IN_DDC)
+	{
+		Test.AddInfo(FString::Printf(TEXT("%s: streaming pages are in the cache"), What));
+		Test.TestTrue(FString::Printf(TEXT("%s: pages in the cache use the NaniteMesh record key"), What), Key == NaniteMeshKey);
+		Test.TestFalse(FString::Printf(TEXT("%s: pages in the cache have a raw hash"), What), EditorData.DDCRawHash.IsZero());
+	}
+	else
+	{
+		Test.TestTrue(FString::Printf(TEXT("%s: resident pages have no cache key"), What), Key.Hash.IsZero());
+		Test.TestTrue(FString::Printf(TEXT("%s: resident pages have no raw hash"), What), EditorData.DDCRawHash.IsZero());
+	}
+	return EditorData.DDCRawHash;
 }
 
 void BuildAndWait(UStaticMesh* StaticMesh)
@@ -107,6 +188,7 @@ bool FStaticMeshNaniteCacheRecordTest::RunTest(const FString& Parameters)
 	const FBoxSphereBounds3f FirstMeshBounds = FirstResources->MeshBounds;
 	const int32 FirstLOD0Triangles = StaticMesh->GetRenderData()->LODResources[0].GetNumTriangles();
 	const FString FirstDerivedDataKey = StaticMesh->GetRenderData()->DerivedDataKey;
+	const FIoHash FirstStreamingRawHash = TestStreamingCacheIdentity(*this, TEXT("First build"), *StaticMesh->GetRenderData(), NaniteMeshKey);
 
 	// The record must exist in the cache under the computed key.
 	{
@@ -133,6 +215,8 @@ bool FStaticMeshNaniteCacheRecordTest::RunTest(const FString& Parameters)
 		UTEST_EQUAL(TEXT("Page count is identical after a record hit"), SecondResources->PageStreamingStates.Num(), FirstNumPages);
 		UTEST_TRUE(TEXT("Mesh bounds are identical after a record hit"), SecondResources->MeshBounds.Origin.Equals(FirstMeshBounds.Origin) && SecondResources->MeshBounds.SphereRadius == FirstMeshBounds.SphereRadius);
 		UTEST_EQUAL(TEXT("LOD0 fallback triangle count is identical after a record hit"), StaticMesh->GetRenderData()->LODResources[0].GetNumTriangles(), FirstLOD0Triangles);
+		const FIoHash SecondStreamingRawHash = TestStreamingCacheIdentity(*this, TEXT("Record hit"), *StaticMesh->GetRenderData(), NaniteMeshKey);
+		UTEST_EQUAL(TEXT("A record hit has the raw hash of the stored pages"), SecondStreamingRawHash, FirstStreamingRawHash);
 	}
 
 	// Decoupling: a generated LOD with reduction settings changes the monolithic key but must
@@ -160,6 +244,25 @@ bool FStaticMeshNaniteCacheRecordTest::RunTest(const FString& Parameters)
 		FCacheKey KeyAfterNaniteChange;
 		UTEST_TRUE(TEXT("NaniteMesh key computes after a Nanite settings change"), UE::StaticMesh::TryMakeNaniteMeshCacheKey(RunningPlatform, StaticMesh, KeyAfterNaniteChange));
 		UTEST_FALSE(TEXT("NaniteMesh key changes with Nanite settings"), KeyAfterNaniteChange == NaniteMeshKey);
+	}
+
+	// Streaming pages in the cache: the build stores them in the record, and both the build and a record hit hand the
+	// streaming manager the record key and the raw hash of the pages.
+	{
+		UStaticMesh* GridMesh = CreateTestGridStaticMesh(/*NumQuadsPerSide=*/ 160);
+		GridMesh->BuildCacheAutomationTestGuid = FGuid::NewGuid();
+		BuildAndWait(GridMesh);
+		UTEST_TRUE(TEXT("Grid build produced Nanite data"), GridMesh->GetRenderData()->HasValidNaniteData());
+		UTEST_TRUE(TEXT("Grid build keeps its streaming pages in the cache"),
+			(GridMesh->GetRenderData()->GetNaniteResources()->ResourceFlags & NANITE_RESOURCE_FLAG_STREAMING_DATA_IN_DDC) != 0);
+
+		FCacheKey GridKey;
+		UTEST_TRUE(TEXT("Grid mesh has a NaniteMesh cache key"), UE::StaticMesh::TryMakeNaniteMeshCacheKey(RunningPlatform, GridMesh, GridKey));
+		const FIoHash BuiltRawHash = TestStreamingCacheIdentity(*this, TEXT("Grid build"), *GridMesh->GetRenderData(), GridKey);
+
+		BuildAndWait(GridMesh);
+		const FIoHash HitRawHash = TestStreamingCacheIdentity(*this, TEXT("Grid record hit"), *GridMesh->GetRenderData(), GridKey);
+		UTEST_EQUAL(TEXT("A grid record hit has the raw hash of the stored pages"), HitRawHash, BuiltRawHash);
 	}
 
 	// Negative: a mesh that does not use the Nanite build has no record key.

@@ -585,7 +585,7 @@ static void CalculateCompressedNaniteDiskSize(FResources& Resources, int32& OutU
 {
 	TArray<uint8> Data;
 	FMemoryWriter Ar(Data, true);
-	Resources.Serialize(Ar, nullptr, true);
+	Resources.Serialize(Ar, nullptr, /*bCooked=*/ true, /*bCookStreamablePagesAsOptional=*/ false);
 	OutUncompressedSize = Data.Num();
 
 	TArray<uint8> CompressedData;
@@ -1111,7 +1111,7 @@ bool FBuilderModule::BuildInternal(
 	{
 		TArray<uint8> SerializedData;
 		FMemoryWriter Ar(SerializedData, true);
-		Resources->Serialize(Ar, nullptr, true);
+		Resources->Serialize(Ar, nullptr, /*bCooked=*/ true, /*bCookStreamablePagesAsOptional=*/ false);
 		OutStats->SerializedDiskBytes = (uint64)SerializedData.Num();
 
 		TArray<uint8> CompressedData;
