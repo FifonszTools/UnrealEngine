@@ -110,6 +110,16 @@ namespace MetasoundNodeTestsPrivate
 		return InNode;
 	}
 
+	// Selects a configurable math node's operand pairing: "DataType" for the primary operand and Out, "OperandDataType" for
+	// the additional operands. A like-typed pairing names the same type twice, and Audio by Float is Audio then Float. The
+	// Operands count is pinned to one, the shape every per-type math registration had, rather than left to the class default.
+	inline FNodeUnderTest WithPairing(FNodeUnderTest InNode, const FName& InPrimaryDataTypeName, const FName& InOperandDataTypeName)
+	{
+		FNodeUnderTest Node = WithVariant(WithVariant(MoveTemp(InNode), "DataType", InPrimaryDataTypeName), "OperandDataType", InOperandDataTypeName);
+		Node.SubInterfaceCounts.Add(TEXT("Operands"), 1);
+		return Node;
+	}
+
 	// Sets one property on a custom configuration type.
 	inline FNodeUnderTest WithConfigurationProperty(FNodeUnderTest InNode, const FName& InPropertyName, const FString& InValue)
 	{
@@ -249,22 +259,37 @@ namespace MetasoundNodeTestsPrivate
 				// Math nodes are version 1.1, namespace "UE", primary input "PrimaryOperand", output "Out". The int32 fuzz range
 				// is bounded (see TTestTypeFuzzValue<int32>) so these binary ops cannot overflow or divide by zero. Audio variants
 				// pin "PrimaryOperand" to the sine and fuzz the additional operand.
-				{ TEXT("AddFloat"),       AtVersion({ "UE", "Add", "Float" },       1, 1), AtVersion({ "UE", "Add", "Float" },       1, 1), 0.f, EEquivalenceInput::Fuzz },
-				{ TEXT("AddTime"),        AtVersion({ "UE", "Add", "Time" },        1, 1), AtVersion({ "UE", "Add", "Time" },        1, 1), 0.f, EEquivalenceInput::Fuzz },
-				{ TEXT("AddInt32"),       AtVersion({ "UE", "Add", "Int32" },       1, 1), AtVersion({ "UE", "Add", "Int32" },       1, 1), 0.f, EEquivalenceInput::Fuzz },
-				{ TEXT("AddAudio"),       AtVersion({ "UE", "Add", "Audio" },       1, 1), AtVersion({ "UE", "Add", "Audio" },       1, 1), 0.f, EEquivalenceInput::GeneratedSine, TEXT("PrimaryOperand") },
+				// Add, Subtract, Multiply and Divide collapsed onto nodes whose DataType and OperandDataType variants pick the
+				// operand pairing, so each row selects the pair its old class variant named. Add's Audio by Float pins the float as
+				// well: a fuzzed float is at least 1e14 in magnitude, which swallows every sample of the sine and leaves a constant
+				// output that cannot tell a dropped or inverted primary operand from a correct one.
+				{ TEXT("AddFloat"),       AtVersion({ "UE", "Add", "Float" },          1, 1), WithPairing(AtHighestVersion({ "UE", "Add", "" }), "Float", "Float"), 0.f, EEquivalenceInput::Fuzz },
+				{ TEXT("AddTime"),        AtVersion({ "UE", "Add", "Time" },           1, 1), WithPairing(AtHighestVersion({ "UE", "Add", "" }), "Time",  "Time"),  0.f, EEquivalenceInput::Fuzz },
+				{ TEXT("AddInt32"),       AtVersion({ "UE", "Add", "Int32" },          1, 1), WithPairing(AtHighestVersion({ "UE", "Add", "" }), "Int32", "Int32"), 0.f, EEquivalenceInput::Fuzz },
+				{ TEXT("AddAudio"),       AtVersion({ "UE", "Add", "Audio" },          1, 1), WithPairing(AtHighestVersion({ "UE", "Add", "" }), "Audio", "Audio"), 0.f, EEquivalenceInput::GeneratedSine, TEXT("PrimaryOperand") },
+				{ TEXT("AddAudioFloat"),  AtVersion({ "UE", "Add", "Audio by Float" }, 1, 1), WithPairing(AtHighestVersion({ "UE", "Add", "" }), "Audio", "Float"), 0.f, EEquivalenceInput::GeneratedSine, TEXT("PrimaryOperand"), {}, { { TEXT("AdditionalOperands"), Metasound::FLiteral{ 0.25f } } } },
 
-				{ TEXT("SubtractFloat"),  AtVersion({ "UE", "Subtract", "Float" },  1, 1), AtVersion({ "UE", "Subtract", "Float" },  1, 1), 0.f, EEquivalenceInput::Fuzz },
-				{ TEXT("SubtractTime"),   AtVersion({ "UE", "Subtract", "Time" },   1, 1), AtVersion({ "UE", "Subtract", "Time" },   1, 1), 0.f, EEquivalenceInput::Fuzz },
-				{ TEXT("SubtractInt32"),  AtVersion({ "UE", "Subtract", "Int32" },  1, 1), AtVersion({ "UE", "Subtract", "Int32" },  1, 1), 0.f, EEquivalenceInput::Fuzz },
-				{ TEXT("SubtractAudio"),  AtVersion({ "UE", "Subtract", "Audio" },  1, 1), AtVersion({ "UE", "Subtract", "Audio" },  1, 1), 0.f, EEquivalenceInput::GeneratedSine, TEXT("PrimaryOperand") },
+				{ TEXT("SubtractFloat"),  AtVersion({ "UE", "Subtract", "Float" }, 1, 1), WithPairing(AtHighestVersion({ "UE", "Subtract", "" }), "Float", "Float"), 0.f, EEquivalenceInput::Fuzz },
+				{ TEXT("SubtractTime"),   AtVersion({ "UE", "Subtract", "Time" },  1, 1), WithPairing(AtHighestVersion({ "UE", "Subtract", "" }), "Time",  "Time"),  0.f, EEquivalenceInput::Fuzz },
+				{ TEXT("SubtractInt32"),  AtVersion({ "UE", "Subtract", "Int32" }, 1, 1), WithPairing(AtHighestVersion({ "UE", "Subtract", "" }), "Int32", "Int32"), 0.f, EEquivalenceInput::Fuzz },
+				{ TEXT("SubtractAudio"),  AtVersion({ "UE", "Subtract", "Audio" }, 1, 1), WithPairing(AtHighestVersion({ "UE", "Subtract", "" }), "Audio", "Audio"), 0.f, EEquivalenceInput::GeneratedSine, TEXT("PrimaryOperand") },
 
-				{ TEXT("MultiplyFloat"),  AtVersion({ "UE", "Multiply", "Float" },  1, 1), AtVersion({ "UE", "Multiply", "Float" },  1, 1), 0.f, EEquivalenceInput::Fuzz },
-				{ TEXT("MultiplyInt32"),  AtVersion({ "UE", "Multiply", "Int32" },  1, 1), AtVersion({ "UE", "Multiply", "Int32" },  1, 1), 0.f, EEquivalenceInput::Fuzz },
-				{ TEXT("MultiplyAudio"),  AtVersion({ "UE", "Multiply", "Audio" },  1, 1), AtVersion({ "UE", "Multiply", "Audio" },  1, 1), 0.f, EEquivalenceInput::GeneratedSine, TEXT("PrimaryOperand") },
+				// Multiply has no like-typed Time pairing, so its Time registration is Time by Float. Audio by Float stays fuzzed:
+				// a gain scales the sine rather than swallowing it, so every sample still carries the primary operand.
+				{ TEXT("MultiplyFloat"),      AtVersion({ "UE", "Multiply", "Float" },          1, 1), WithPairing(AtHighestVersion({ "UE", "Multiply", "" }), "Float", "Float"), 0.f, EEquivalenceInput::Fuzz },
+				{ TEXT("MultiplyInt32"),      AtVersion({ "UE", "Multiply", "Int32" },          1, 1), WithPairing(AtHighestVersion({ "UE", "Multiply", "" }), "Int32", "Int32"), 0.f, EEquivalenceInput::Fuzz },
+				{ TEXT("MultiplyAudio"),      AtVersion({ "UE", "Multiply", "Audio" },          1, 1), WithPairing(AtHighestVersion({ "UE", "Multiply", "" }), "Audio", "Audio"), 0.f, EEquivalenceInput::GeneratedSine, TEXT("PrimaryOperand") },
+				{ TEXT("MultiplyAudioFloat"), AtVersion({ "UE", "Multiply", "Audio by Float" }, 1, 1), WithPairing(AtHighestVersion({ "UE", "Multiply", "" }), "Audio", "Float"), 0.f, EEquivalenceInput::GeneratedSine, TEXT("PrimaryOperand") },
+				{ TEXT("MultiplyTimeFloat"),  AtVersion({ "UE", "Multiply", "Time by Float" },  1, 1), WithPairing(AtHighestVersion({ "UE", "Multiply", "" }), "Time",  "Float"), 0.f, EEquivalenceInput::Fuzz },
 
-				{ TEXT("DivideFloat"),    AtVersion({ "UE", "Divide", "Float" },    1, 1), AtVersion({ "UE", "Divide", "Float" },    1, 1), 0.f, EEquivalenceInput::Fuzz },
-				{ TEXT("DivideInt32"),    AtVersion({ "UE", "Divide", "Int32" },    1, 1), AtVersion({ "UE", "Divide", "Int32" },    1, 1), 0.f, EEquivalenceInput::Fuzz },
+				// Divide has no like-typed Time pairing, so its Time registration is Time by Float. The fuzz never produces a zero
+				// divisor, so the ByZero rows pin one: both nodes must then pass the dividend through rather than divide.
+				{ TEXT("DivideFloat"),           AtVersion({ "UE", "Divide", "Float" },         1, 1), WithPairing(AtHighestVersion({ "UE", "Divide", "" }), "Float", "Float"), 0.f, EEquivalenceInput::Fuzz },
+				{ TEXT("DivideInt32"),           AtVersion({ "UE", "Divide", "Int32" },         1, 1), WithPairing(AtHighestVersion({ "UE", "Divide", "" }), "Int32", "Int32"), 0.f, EEquivalenceInput::Fuzz },
+				{ TEXT("DivideTimeFloat"),       AtVersion({ "UE", "Divide", "Time by Float" }, 1, 1), WithPairing(AtHighestVersion({ "UE", "Divide", "" }), "Time",  "Float"), 0.f, EEquivalenceInput::Fuzz },
+				{ TEXT("DivideFloatByZero"),     AtVersion({ "UE", "Divide", "Float" },         1, 1), WithPairing(AtHighestVersion({ "UE", "Divide", "" }), "Float", "Float"), 0.f, EEquivalenceInput::Fuzz, TEXT("Input"), {}, { { TEXT("AdditionalOperands"), Metasound::FLiteral{ 0.0f } } } },
+				{ TEXT("DivideInt32ByZero"),     AtVersion({ "UE", "Divide", "Int32" },         1, 1), WithPairing(AtHighestVersion({ "UE", "Divide", "" }), "Int32", "Int32"), 0.f, EEquivalenceInput::Fuzz, TEXT("Input"), {}, { { TEXT("AdditionalOperands"), Metasound::FLiteral{ 0 } } } },
+				{ TEXT("DivideTimeFloatByZero"), AtVersion({ "UE", "Divide", "Time by Float" }, 1, 1), WithPairing(AtHighestVersion({ "UE", "Divide", "" }), "Time",  "Float"), 0.f, EEquivalenceInput::Fuzz, TEXT("Input"), {}, { { TEXT("AdditionalOperands"), Metasound::FLiteral{ 0.0f } } } },
 
 				{ TEXT("ModuloInt32"),    AtVersion({ "UE", "Modulo", "Int32" },    1, 1), AtVersion({ "UE", "Modulo", "Int32" },    1, 1), 0.f, EEquivalenceInput::Fuzz },
 

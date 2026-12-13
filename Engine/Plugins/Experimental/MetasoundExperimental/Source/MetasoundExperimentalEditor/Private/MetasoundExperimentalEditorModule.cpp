@@ -4,6 +4,8 @@
 #include "AssetDefinitions/AssetDefinition_CatSoundWaveContainer.h"
 #include "HAL/IConsoleManager.h"
 #include "IMetaSoundGraphPanelPinFactory.h"
+#include "MetasoundConfigurableMathNodeDetailsCustomization.h"
+#include "MetasoundConfigurableMathNodeOptions.h"
 #include "MetasoundEditorModule.h"
 #include "MetasoundExampleNodeConfiguration.h"
 #include "MetasoundExampleNodeDetailsCustomization.h"
@@ -72,6 +74,16 @@ void FMetasoundExperimentalEditorModule::StartupModule()
 		{
 			return MakeShareable(new FGranularNodeConfigurationCustomization(InStructProperty, InNode));
 		});
+	for (const UScriptStruct* Struct : Metasound::Experimental::ConfigurableMathNodeOptions::GetConfigurationStructs())
+	{
+		MetasoundEditorModule.RegisterCustomNodeConfigurationDetailsCustomization(
+			Struct->GetFName(),
+			[](TSharedPtr<IPropertyHandle> InStructProperty, TWeakObjectPtr<UMetasoundEditorGraphNode> InNode)
+			{
+				return MakeShareable(new FConfigurableMathNodeConfigurationCustomization(InStructProperty, InNode));
+			});
+	}
+
 	TSharedRef<IMetaSoundGraphPanelPinFactory> PinFactory = MetasoundEditorModule.GetGraphPanelPinFactory();
 	PinFactory->RegisterPin("Enum:CurveFunction", FGraphPinParams { .PinCategory = "Int32" });
 
@@ -98,6 +110,10 @@ void FMetasoundExperimentalEditorModule::ShutdownModule()
 		MetasoundEditorModule.UnregisterGraphNodeVisualization(MetasoundExperimentalEditorModulePrivate::GetWidgetExampleNodeClassName());
 		MetasoundEditorModule.UnregisterCustomNodeConfigurationDetailsCustomization(FMetaSoundMappingFunctionNodeConfiguration::StaticStruct()->GetFName());
 		MetasoundEditorModule.UnregisterCustomNodeConfigurationDetailsCustomization(FMetaSoundGranulatorNodeConfiguration::StaticStruct()->GetFName());
+		for (const UScriptStruct* Struct : Metasound::Experimental::ConfigurableMathNodeOptions::GetConfigurationStructs())
+		{
+			MetasoundEditorModule.UnregisterCustomNodeConfigurationDetailsCustomization(Struct->GetFName());
+		}
 		TSharedRef<IMetaSoundGraphPanelPinFactory> PinFactory = MetasoundEditorModule.GetGraphPanelPinFactory();
 		PinFactory->UnregisterPin("Enum:CurveFunction");
 		PinFactory->UnregisterPin("CatExperimental::SoundWaveContainerAsset");

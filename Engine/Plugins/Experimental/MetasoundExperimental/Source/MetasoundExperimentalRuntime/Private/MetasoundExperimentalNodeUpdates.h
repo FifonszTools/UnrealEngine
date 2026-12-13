@@ -32,6 +32,11 @@ namespace Metasound::Experimental
 	{
 		const TArray<DynamicInterface::FNodeUpdateSpec>& GetNodeUpdateSpecs();
 	}
+	
+	namespace ConfigurableAddNode
+	{
+		const TArray<DynamicInterface::FNodeUpdateSpec>& GetNodeUpdateSpecs();
+	}
 
 	namespace ConfigurableADEnvelopeNode
 	{
@@ -53,6 +58,11 @@ namespace Metasound::Experimental
 		const TArray<NodeUpdate::FNodeUpdateSpec>& GetNodeUpdateSpecs();
 	}
 	namespace ConfigurableDelayNode
+	{
+		const TArray<DynamicInterface::FNodeUpdateSpec>& GetNodeUpdateSpecs();
+	}
+
+	namespace ConfigurableDivideNode
 	{
 		const TArray<DynamicInterface::FNodeUpdateSpec>& GetNodeUpdateSpecs();
 	}
@@ -82,6 +92,11 @@ namespace Metasound::Experimental
 		const TArray<DynamicInterface::FNodeUpdateSpec>& GetNodeUpdateSpecs();
 	}
 
+	namespace ConfigurableMultiplyNode
+	{
+		const TArray<DynamicInterface::FNodeUpdateSpec>& GetNodeUpdateSpecs();
+	}
+
 	namespace ConfigurablePerlinNoiseNode
 	{
 		const TArray<DynamicInterface::FNodeUpdateSpec>& GetNodeUpdateSpecs();
@@ -95,6 +110,11 @@ namespace Metasound::Experimental
 	namespace ConfigurableRandomNode
 	{
 		const TArray<NodeUpdate::FNodeUpdateSpec>& GetNodeUpdateSpecs();
+	}
+
+	namespace ConfigurableSubtractNode
+	{
+		const TArray<DynamicInterface::FNodeUpdateSpec>& GetNodeUpdateSpecs();
 	}
 
 	namespace ConfigurableTriggerAccumulatorNode

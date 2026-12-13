@@ -7,6 +7,7 @@
 #include "AudioTest/AudioTestPerf.h"
 #include "AudioTest/AudioTestSignalGenerators.h"
 #include "DSP/AlignedBuffer.h"
+#include "DSP/FloatArrayMath.h"
 #include "MetasoundDataReference.h"
 #include "MetasoundFrontendGraph.h"
 #include "MetasoundNodeDocumentTestUtils.h"
@@ -700,6 +701,125 @@ bool FMetasoundTriggerAccumulatorSequenceTest::RunTest(const FString&)
 	// Sub-interface instance naming: the first instance keeps the bare name, the rest are _1 upwards.
 	const FName NewInputNames[NumInputs] = { TEXT("In"), TEXT("In_1"), TEXT("In_2") };
 	TriggerAccumulatorLatchesAndAutoResets(*this, *NewNode, NewInputNames, TEXT("Trigger Accumulate (configurable, 3 inputs)"));
+
+	return true;
+}
+
+namespace MetasoundNodeTestsPrivate
+{
+	namespace SpecificDspInternal
+	{
+		// Multiply (Audio by Float) ramps across each block from the previous block's gain to the current one. Drives InNode with a
+		// unity input through a steady block, a block with a changed gain and a block after it, so the output is the gain itself.
+		// FMetasoundMultiplyByFloatRampTest runs it on the old registration and on the configurable replacement.
+		bool MultiplyByFloatRampsBetweenGains(FAutomationTestBase& InTest, const Metasound::INode& InNode, const TCHAR* InLabel)
+		{
+			using namespace Metasound;
+
+			constexpr float FirstGain = 0.25f;
+			constexpr float SecondGain = 1.5f;
+
+			const FOperatorSettings& Settings = GetTestOperatorSettings();
+			const int32 NumFrames = Settings.GetNumFramesPerBlock();
+
+			Audio::FAlignedFloatBuffer Signal;
+			Signal.Init(1.0f, NumFrames);
+
+			TDataWriteReference<float> Gain = TDataWriteReference<float>::CreateNew(FirstGain);
+
+			FPreparedOperator Op = PrepareOperator(InTest, InNode, Settings, EInputFuzzMode::Default,
+				[&Signal, &Gain](FInputVertexInterfaceData& InInputData, const FOperatorSettings& InSettings)
+				{
+					if (!BindAudioSignal(Signal, InInputData, InSettings, TEXT("PrimaryOperand")))
+					{
+						return false;
+					}
+
+					InInputData.BindReadVertex(TEXT("AdditionalOperands"), Gain);
+
+					return InInputData.IsVertexBound(TEXT("AdditionalOperands"));
+				});
+
+			if (!Op.IsValid())
+			{
+				// PrepareOperator already logged the failure.
+				return false;
+			}
+
+			const TOptional<FAudioBufferReadRef> Output = TryGetAudioOutput(InTest, Op, TEXT("Out"));
+			if (!Output.IsSet())
+			{
+				return false;
+			}
+
+			// The first block starts its ramp at the gain it already has, so a fresh node does not fade in.
+			RunNode(Op, 1);
+			if (!AudioOutputIsConstant(InTest, (*Output)->GetView(), FirstGain, *FString::Printf(TEXT("%s: first block at a steady gain"), InLabel)))
+			{
+				return false;
+			}
+
+			// A changed gain fades across the block along the ramp the DSP library produces for the same endpoints.
+			*Gain = SecondGain;
+			RunNode(Op, 1);
+
+			Audio::FAlignedFloatBuffer Expected;
+			Expected.Init(1.0f, NumFrames);
+			Audio::ArrayFade(Expected, FirstGain, SecondGain);
+
+			const TArrayView<const float> RampView = (*Output)->GetView();
+			Audio::FAlignedFloatBuffer Ramp;
+			Ramp.Append(RampView.GetData(), RampView.Num());
+			if (!InTest.TestTrue(*FString::Printf(TEXT("%s: the block after a gain change ramps from the old gain to the new one"), InLabel),
+				AudioTest::BuffersAreNearlyEqual(Ramp, Expected, 0.f)))
+			{
+				return false;
+			}
+
+			// With the gain held, the ramp has settled.
+			RunNode(Op, 1);
+
+			return AudioOutputIsConstant(InTest, (*Output)->GetView(), SecondGain, *FString::Printf(TEXT("%s: the block after the ramp holds the new gain"), InLabel));
+		}
+	}
+}
+
+// The equivalence sweep holds every input fixed for the whole run, so the ramp there is flat and a replacement that applied
+// the new gain outright would still pass it. Checked on the old registration and on the configurable Multiply at the Audio by
+// Float pairing.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMetasoundMultiplyByFloatRampTest, "Audio.Metasound.Nodes.DSPTests.MultiplyByFloatRamp", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FMetasoundMultiplyByFloatRampTest::RunTest(const FString&)
+{
+	using namespace Metasound;
+	using namespace MetasoundNodeTestsPrivate;
+	using namespace MetasoundNodeTestsPrivate::SpecificDspInternal;
+
+	TUniquePtr<INode> OldNode = CreateNativeNode(*this, AtVersion(FNodeClassName{ "UE", "Multiply", "Audio by Float" }, 1, 1));
+	if (!OldNode.IsValid())
+	{
+		// CreateNativeNode already logged the failure.
+		return false;
+	}
+
+	MultiplyByFloatRampsBetweenGains(*this, *OldNode, TEXT("Multiply (Audio by Float)"));
+
+	const FNodeUnderTest NewNodeUnderTest = WithPairing(AtHighestVersion(FNodeClassName{ "UE", "Multiply", "" }), "Audio", "Float");
+
+	// Skipped rather than failed, since a project need not have the plugin carrying the replacement.
+	if (!IsNodeClassRegistered(NewNodeUnderTest))
+	{
+		AddWarning(TEXT("Nothing is registered for the configurable Multiply, so only the old registration was checked. Check that the MetaSoundExperimental plugin is loaded."));
+
+		return true;
+	}
+
+	TUniquePtr<INode> NewNode = CreateNativeNode(*this, NewNodeUnderTest);
+	if (!NewNode.IsValid())
+	{
+		return false;
+	}
+
+	MultiplyByFloatRampsBetweenGains(*this, *NewNode, TEXT("Multiply (configurable, Audio by Float)"));
 
 	return true;
 }

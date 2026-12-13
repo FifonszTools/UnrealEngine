@@ -39,6 +39,7 @@ public class MetasoundExperimentalEditor : ModuleRules
 				"CoreUObject",
 				"EditorFramework",
 				"Engine",
+				"InputCore",
 				"MetasoundExperimentalRuntime",
 				"MetasoundExperimentalEngineRuntime",
 				"PropertyEditor",
