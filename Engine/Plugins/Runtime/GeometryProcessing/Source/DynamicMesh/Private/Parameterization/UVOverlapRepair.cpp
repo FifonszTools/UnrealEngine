@@ -155,9 +155,14 @@ namespace UVOverlapRepairLocals
 		{
 			const FIndex3i& Elements = Layout.TriangleElements[TID];
 			const FVector2d Corners[3] = { FVector2d(Layout.ElementUVs[Elements.A]), FVector2d(Layout.ElementUVs[Elements.B]), FVector2d(Layout.ElementUVs[Elements.C]) };
-			Bounds.Contain(Corners[0]);
-			Bounds.Contain(Corners[1]);
-			Bounds.Contain(Corners[2]);
+			for (const FVector2d& Corner : Corners)
+			{
+				// Leave non-finite corners out of the bounds. ContainsNaN is also true for infinity.
+				if (!Corner.ContainsNaN())
+				{
+					Bounds.Contain(Corner);
+				}
+			}
 			if (!OutPartitionSize)
 			{
 				continue;
@@ -963,7 +968,10 @@ namespace UVOverlapRepairLocals
 				Sub.CornerPositions[3 * Idx + SubIdx] = Island.CornerPositions[3 * LocalIdx + SubIdx];
 				const int32 NeighborIdx = Island.Neighbors[LocalIdx][SubIdx];
 				Sub.Neighbors[Idx][SubIdx] = NeighborIdx != INDEX_NONE ? SubIndices[NeighborIdx] : INDEX_NONE;
-				SubBounds.Contain(Sub.CornerUVs[3 * Idx + SubIdx]);
+				if (!Sub.CornerUVs[3 * Idx + SubIdx].ContainsNaN())
+				{
+					SubBounds.Contain(Sub.CornerUVs[3 * Idx + SubIdx]);
+				}
 			}
 		}
 		const FIslandGrid SubGrid = MakeSubGrid(Grid, SubBounds);

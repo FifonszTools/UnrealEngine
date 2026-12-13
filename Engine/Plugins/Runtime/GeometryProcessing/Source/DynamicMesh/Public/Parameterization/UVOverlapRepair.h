@@ -27,8 +27,8 @@ void RasterizeTriangleCellCenters(const FVector2d& A, const FVector2d& B, const 
 {
 	FVector2d Corners[3] = { A, B, C };
 	const double Area = FVector2d::CrossProduct(Corners[1] - Corners[0], Corners[2] - Corners[0]);
-	// Also rejects NaN corners
-	if (!(FMath::Abs(Area) > 0.0))
+	// Skip a triangle with no area or a non-finite corner
+	if (Area == 0.0 || !FMath::IsFinite(Area))
 	{
 		return;
 	}
