@@ -87,9 +87,4 @@ namespace UE::MediaToolset::Tests
 		}
 		return Test.TestTrue(TEXT("Async result completed"), Result->bIsComplete);
 	}
-
-	/** Authored 256x144 H.264: five seconds at 5 fps, red/green/blue/yellow/white bands. */
-	TArray<uint8> GetFiveColorVideo();
-	TArray<uint8> GetVideoWithAudio();
-	TArray<uint8> GetCorruptVideo();
 }

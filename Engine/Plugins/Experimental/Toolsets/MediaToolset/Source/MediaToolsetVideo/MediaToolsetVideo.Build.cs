@@ -17,7 +17,7 @@ public class MediaToolsetVideo : ModuleRules
 			"CoreUObject",
 			"ImageCore",
 		});
-		// Public so that consumers compiling against the reader and writer headers see the same gate
+		// Public so that consumers compiling against the reader header see the same gate
 		// the implementation was built with. Win64 is the only platform the Media Foundation code is
 		// validated on.
 		bool bWithMediaFoundation = Target.Platform == UnrealTargetPlatform.Win64;

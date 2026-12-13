@@ -5,12 +5,17 @@
 
 #include "Containers/UnrealString.h"
 #include "CoreTypes.h"
-#include "MediaToolsetVideo/VideoFileWriter.h"
 #include "MediaToolsetVideo/VideoFrameReader.h"
 #include "Templates/UniquePtr.h"
 
 namespace UE::MediaToolsetVideo
 {
+	enum class EVideoBackend : uint8
+	{
+		MediaFoundation,
+		Ffmpeg,
+	};
+
 	/** The backend's name as r.MediaToolsetVideo.Backend spells it. */
 	const TCHAR* LexToString(EVideoBackend Backend);
 
@@ -20,19 +25,7 @@ namespace UE::MediaToolsetVideo
 	 */
 	bool GetSelectedVideoBackend(EVideoBackend& OutBackend, FString& OutError);
 
-	/**
-	 * Game thread. Settles which writer a recording started now creates: the selected backend, and for ffmpeg its
-	 * resolved executable. False with OutError when r.MediaToolsetVideo.Backend names no backend.
-	 */
-	bool SelectVideoWriter(FVideoWriterSelection& OutSelection, FString& OutError);
-
-	/** Any thread. The writer Selection names, or nullptr with OutError saying why that backend has none here. */
-	TUniquePtr<IVideoFileWriter> CreateVideoFileWriter(const FVideoWriterSelection& Selection, FString& OutError);
-
 #if MEDIATOOLSET_WITH_MEDIA_FOUNDATION
-	/** The Media Foundation writer, whatever r.MediaToolsetVideo.Backend says. */
-	TUniquePtr<IVideoFileWriter> CreateMediaFoundationVideoFileWriter();
-
 	/** The Media Foundation reader, whatever r.MediaToolsetVideo.Backend says. */
 	TUniquePtr<IVideoFrameReader> CreateMediaFoundationVideoFrameReader();
 #endif

@@ -9,6 +9,7 @@
 #include "MediaTestUtils.h"
 #include "MediaToolset.h"
 #include "MediaToolsetInternal.h"
+#include "MediaToolsetVideo/VideoTestFixtures.h"
 #include "Misc/Base64.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Guid.h"

@@ -7,7 +7,6 @@
 #include "Containers/ArrayView.h"
 #include "Containers/UnrealString.h"
 #include "CoreTypes.h"
-#include "Async/Future.h"
 #include "Containers/Map.h"
 #include "GenericPlatform/GenericPlatformFile.h"
 #include "HAL/CriticalSection.h"
@@ -16,8 +15,6 @@
 #include "Templates/Function.h"
 
 #if PLATFORM_DESKTOP
-
-class FEvent;
 
 namespace UE::MediaToolsetVideo::Ffmpeg
 {
@@ -87,11 +84,7 @@ namespace UE::MediaToolsetVideo::Ffmpeg
 	int32 GetProbeCountForTesting();
 #endif
 
-	/**
-	 * A child process with its stdin, stdout and stderr each on a separate pipe. Used from one thread at a time,
-	 * apart from Abort and the watchdog thread that runs while stdin is being written, which only ever end the child
-	 * and cancel the write.
-	 */
+	/** A single-threaded child process with separate stdout and stderr pipes. */
 	class FFfmpegProcess
 	{
 	public:
@@ -104,33 +97,6 @@ namespace UE::MediaToolsetVideo::Ffmpeg
 
 		/** Starts ExecutablePath with Arguments, each quoted as needed. False with OutError if it cannot start. */
 		bool Launch(const FString& ExecutablePath, TConstArrayView<FString> Arguments, FString& OutError);
-
-		/**
-		 * Kills the child from the watchdog thread when one stdin write makes no progress for Seconds, so a hung
-		 * child fails WriteStdIn rather than blocking it forever. 0 or less disables it. Call before writing.
-		 */
-		void SetStallTimeout(double Seconds)
-		{
-			StallTimeoutSeconds = Seconds;
-		}
-
-		/**
-		 * Writes all of Data to the child's stdin, blocking while the pipe is full. That block is the
-		 * backpressure a producer relies on. Fails once the child has exited or closed its stdin, or when the
-		 * stall watchdog kills it.
-		 */
-		bool WriteStdIn(TConstArrayView<uint8> Data, FString& OutError);
-
-		/** Closes the child's stdin, which it reads as end of input. */
-		void CloseStdIn();
-
-		/**
-		 * Any thread, including while the owner is blocked in WriteStdIn. Ends the child at once and makes the write
-		 * in flight, and every later one, fail. On Windows the write is also cancelled outright, since killing the
-		 * child does not break the pipe while another process holds an inherited copy of its read end. The owner
-		 * still reaps and destroys the process.
-		 */
-		void Abort();
 
 		/**
 		 * Reads exactly OutData.Num() bytes from the child's stdout, polling ShouldAbort while it waits. Fails if
@@ -146,7 +112,7 @@ namespace UE::MediaToolsetVideo::Ffmpeg
 
 		/**
 		 * Forcibly ends the child if it is running, without letting it finish its output, and waits for it to be
-		 * gone. Only for abandoning work; a child meant to finish gets CloseStdIn and WaitForExit.
+		 * gone. Only for abandoning work; a child meant to finish gets WaitForExit.
 		 */
 		void Kill();
 
@@ -179,21 +145,8 @@ namespace UE::MediaToolsetVideo::Ffmpeg
 		/** Ends the child at once without reaping it: TerminateProcess on Windows, SIGKILL elsewhere. */
 		void ForceKillChild();
 
-		void StartWatchdog();
-		void StopWatchdog();
-		void RunWatchdog();
-
-		/** With WatchdogLock held. Cancels a stdin write in flight where the platform can; Windows only. */
-		void CancelWriteInFlight();
-
-#if PLATFORM_WINDOWS
-		/** With WatchdogLock held. Keeps a handle to the thread about to write, which CancelWriteInFlight needs. */
-		void RememberWritingThread();
-#endif
-
 		FProcHandle ProcessHandle;
 		uint32 ProcessId = 0;
-		void* StdInWrite = nullptr;
 		void* StdOutRead = nullptr;
 		void* StdErrRead = nullptr;
 		TArray<uint8> CapturedStdOut;
@@ -203,44 +156,6 @@ namespace UE::MediaToolsetVideo::Ffmpeg
 		TArray<uint8> PendingStdOut;
 		bool bExited = false;
 		int32 ExitCode = 0;
-
-		double StallTimeoutSeconds = 0.0;
-
-		/**
-		 * Guards the fields below, and bExited's writes, so that the watchdog and Abort kill only a child that has
-		 * not been reaped, whose process id is therefore still the child's.
-		 */
-		FCriticalSection WatchdogLock;
-
-		/** When the write in flight began, or 0 when none is. */
-		double WriteStartedSeconds = 0.0;
-		bool bWatchdogStopping = false;
-		bool bKilledByWatchdog = false;
-		bool bAbortRequested = false;
-		FEvent* WatchdogWakeEvent = nullptr;
-		TFuture<void> Watchdog;
-
-#if PLATFORM_WINDOWS
-		/** The thread that last wrote to stdin, opened for CancelSynchronousIo. */
-		void* WritingThread = nullptr;
-		uint32 WritingThreadId = 0;
-#endif
-
-#if WITH_DEV_AUTOMATION_TESTS
-	public:
-		/**
-		 * Hands this process's copy of the child's stdin read end to Handler at Launch, which then owns it and must
-		 * close it with FPlatformProcess::ClosePipe. While it stays open, killing the child does not break the pipe,
-		 * as when an unrelated process inherited a copy, and the test can see what is waiting in the pipe.
-		 */
-		void SetChildStdInReadHandlerForTesting(TFunction<void(void* ChildStdInRead)> Handler)
-		{
-			ChildStdInReadHandlerForTesting = MoveTemp(Handler);
-		}
-
-	private:
-		TFunction<void(void* ChildStdInRead)> ChildStdInReadHandlerForTesting;
-#endif
 	};
 
 	/** Runs a process to completion, capturing its stdout and stderr. False with OutError if it cannot start or times out. */

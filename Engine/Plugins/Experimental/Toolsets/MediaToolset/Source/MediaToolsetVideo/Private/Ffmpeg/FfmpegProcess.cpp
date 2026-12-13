@@ -5,16 +5,12 @@
 
 #if PLATFORM_DESKTOP
 
-#include "Async/Async.h"
-#include "HAL/Event.h"
 #include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformMisc.h"
 #include "HAL/PlatformTime.h"
 #include "HAL/UnrealMemory.h"
-#include "Logging/LogMacros.h"
 #include "Math/UnrealMathUtility.h"
-#include "MediaToolsetVideoLog.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeLock.h"
 #include "StringCVarSnapshot.h"
@@ -25,10 +21,6 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <unistd.h>
-#endif
-
-#if PLATFORM_WINDOWS
-#include "Windows/WindowsHWrapper.h"
 #endif
 
 /** Read through this, since video readers resolve ffmpeg on worker threads. */
@@ -49,16 +41,8 @@ namespace UE::MediaToolsetVideo::Ffmpeg
 {
 namespace
 {
-	/** Between stderr drains while writing, so a child that logs heavily cannot fill that pipe and stall. */
-	constexpr int32 StdInChunkBytes = 1 << 20;
-
 	/** For -version, which answers at once. */
 	constexpr double ToolCheckTimeoutSeconds = 30.0;
-
-	/** How often the watchdog re-cancels a write after an abort, covering one that began just as the abort landed. */
-	constexpr uint32 AbortRetryMilliseconds = 5;
-
-	const TCHAR* const AbandonedWriteError = TEXT("The write was abandoned.");
 
 	/** Probes recorded by every FFfmpegProbeCache; read only by tests. */
 	std::atomic<int32> FfmpegProbeCount{0};
@@ -130,14 +114,7 @@ namespace
 	}
 
 #if PLATFORM_UNIX
-	/**
-	 * Unix pipes are created inheritable, and posix_spawn passes every inheritable descriptor to every child,
-	 * including children other threads start meanwhile. A stray copy of either stdin end keeps that pipe open: of
-	 * the write end, past CloseStdIn, so ffmpeg never sees end of input; of the read end, past ffmpeg's death, so a
-	 * write blocked on a full pipe is never released. CreateProc hands ffmpeg its ends with
-	 * posix_spawn_file_actions_adddup2, and a duplicated descriptor never carries FD_CLOEXEC, so marking the child's
-	 * ends too still gives ffmpeg its stdin, stdout and stderr.
-	 */
+	// Prevent other processes from inheriting open pipes. CreateProc duplicates the child ends before exec.
 	void MarkFfmpegPipeCloseOnExec(void* Pipe)
 	{
 		const int Descriptor = static_cast<FPipeHandle*>(Pipe)->GetHandle();
@@ -291,18 +268,11 @@ bool CanLaunchFfmpegTool(const FString& ExecutablePath, FString& OutError)
 FFfmpegProcess::~FFfmpegProcess()
 {
 	Kill();
-	StopWatchdog();
 	ClosePipes();
 	if (ProcessHandle.IsValid())
 	{
 		FPlatformProcess::CloseProc(ProcessHandle);
 	}
-#if PLATFORM_WINDOWS
-	if (WritingThread)
-	{
-		::CloseHandle(WritingThread);
-	}
-#endif
 }
 
 bool FFfmpegProcess::Launch(const FString& ExecutablePath, TConstArrayView<FString> Arguments, FString& OutError)
@@ -332,6 +302,7 @@ bool FFfmpegProcess::Launch(const FString& ExecutablePath, TConstArrayView<FStri
 
 	// The child's ends are inheritable and ours are not, which only matters on Windows; see MarkFfmpegPipeCloseOnExec.
 	void* StdInRead = nullptr;
+	void* StdInWrite = nullptr;
 	void* StdOutWrite = nullptr;
 	void* StdErrWrite = nullptr;
 	const bool bPipesCreated = FPlatformProcess::CreatePipe(StdInRead, StdInWrite, true)
@@ -349,16 +320,8 @@ bool FFfmpegProcess::Launch(const FString& ExecutablePath, TConstArrayView<FStri
 		ProcessHandle = FPlatformProcess::CreateProc(*ExecutablePath, *Parameters, true, true, true, &ProcessId, 0, nullptr, StdOutWrite, StdInRead, StdErrWrite);
 	}
 
-#if WITH_DEV_AUTOMATION_TESTS
-	if (ChildStdInReadHandlerForTesting && ProcessHandle.IsValid())
-	{
-		ChildStdInReadHandlerForTesting(StdInRead);
-		StdInRead = nullptr;
-	}
-#endif
-	// The child holds its own copies now. Ours would keep each pipe open after the child exits, so reads
-	// would never reach end of file and writes would never see the pipe break.
-	FPlatformProcess::ClosePipe(StdInRead, nullptr);
+	// Readers supply no input. Close both local ends so the child sees EOF immediately.
+	FPlatformProcess::ClosePipe(StdInRead, StdInWrite);
 	FPlatformProcess::ClosePipe(nullptr, StdOutWrite);
 	FPlatformProcess::ClosePipe(nullptr, StdErrWrite);
 
@@ -376,83 +339,10 @@ bool FFfmpegProcess::Launch(const FString& ExecutablePath, TConstArrayView<FStri
 
 void FFfmpegProcess::ClosePipes()
 {
-	FPlatformProcess::ClosePipe(nullptr, StdInWrite);
 	FPlatformProcess::ClosePipe(StdOutRead, nullptr);
 	FPlatformProcess::ClosePipe(StdErrRead, nullptr);
-	StdInWrite = nullptr;
 	StdOutRead = nullptr;
 	StdErrRead = nullptr;
-}
-
-bool FFfmpegProcess::WriteStdIn(TConstArrayView<uint8> Data, FString& OutError)
-{
-	if (!StdInWrite)
-	{
-		OutError = TEXT("The process's input is closed.");
-		return false;
-	}
-	// Whatever the stall timeout, since on Windows the watchdog is also what finishes an abort.
-	StartWatchdog();
-	const auto DescribeFailure = [this]()
-	{
-		FScopeLock Lock(&WatchdogLock);
-		if (bAbortRequested)
-		{
-			return FString(AbandonedWriteError);
-		}
-		return bKilledByWatchdog
-			? FString::Printf(TEXT("The process accepted no input for %.0f seconds and was stopped."), StallTimeoutSeconds)
-			: FString(TEXT("The process stopped reading its input."));
-	};
-	int32 Offset = 0;
-	while (Offset < Data.Num())
-	{
-		DrainStdErr();
-		const int32 ChunkBytes = FMath::Min(StdInChunkBytes, Data.Num() - Offset);
-		int32 BytesWritten = 0;
-		bool bAborted = false;
-		{
-			FScopeLock Lock(&WatchdogLock);
-			bAborted = bAbortRequested;
-			if (!bAborted)
-			{
-#if PLATFORM_WINDOWS
-				RememberWritingThread();
-#endif
-				WriteStartedSeconds = FPlatformTime::Seconds();
-			}
-		}
-		if (bAborted)
-		{
-			OutError = AbandonedWriteError;
-			return false;
-		}
-		const bool bWritten = FPlatformProcess::WritePipe(StdInWrite, Data.GetData() + Offset, ChunkBytes, &BytesWritten);
-		{
-			FScopeLock Lock(&WatchdogLock);
-			WriteStartedSeconds = 0.0;
-		}
-		// Unix reports a short write, as after a signal, as a failure carrying the count that did go through.
-		if (BytesWritten <= 0 || BytesWritten > ChunkBytes)
-		{
-			OutError = DescribeFailure();
-			return false;
-		}
-		Offset += BytesWritten;
-		if (!bWritten && BytesWritten == ChunkBytes)
-		{
-			OutError = DescribeFailure();
-			return false;
-		}
-	}
-	return true;
-}
-
-void FFfmpegProcess::CloseStdIn()
-{
-	StopWatchdog();
-	FPlatformProcess::ClosePipe(nullptr, StdInWrite);
-	StdInWrite = nullptr;
 }
 
 bool FFfmpegProcess::ReadStdOut(TArrayView<uint8> OutData, double TimeoutSeconds, TFunctionRef<bool()> ShouldAbort, bool& bOutAborted, FString& OutError)
@@ -540,9 +430,6 @@ bool FFfmpegProcess::IsRunning()
 	{
 		return false;
 	}
-	// Held across the check, which reaps an exited child on Unix, so Abort and the watchdog see bExited before the
-	// process id can be reused.
-	FScopeLock Lock(&WatchdogLock);
 	if (FPlatformProcess::IsProcRunning(ProcessHandle))
 	{
 		return true;
@@ -581,7 +468,6 @@ bool FFfmpegProcess::WaitForExit(double TimeoutSeconds, int32& OutReturnCode)
 
 void FFfmpegProcess::Kill()
 {
-	StopWatchdog();
 	if (!IsRunning())
 	{
 		return;
@@ -591,62 +477,10 @@ void FFfmpegProcess::Kill()
 	DrainStdErr();
 	// Closed first, so a child blocked on one of these pipes leaves that call even before it is killed.
 	ClosePipes();
-	{
-		FScopeLock Lock(&WatchdogLock);
-		ForceKillChild();
-		// Before the wait below reaps the child, so nothing signals its process id afterwards.
-		bExited = true;
-	}
+	ForceKillChild();
+	bExited = true;
 	FPlatformProcess::WaitForProc(ProcessHandle);
 }
-
-void FFfmpegProcess::Abort()
-{
-	FScopeLock Lock(&WatchdogLock);
-	bAbortRequested = true;
-	if (ProcessHandle.IsValid() && !bExited)
-	{
-		ForceKillChild();
-	}
-	CancelWriteInFlight();
-	if (WatchdogWakeEvent)
-	{
-		WatchdogWakeEvent->Trigger();
-	}
-}
-
-void FFfmpegProcess::CancelWriteInFlight()
-{
-#if PLATFORM_WINDOWS
-	// Fails harmlessly when the thread has not entered the write yet; the watchdog retries until the write ends.
-	if (WriteStartedSeconds > 0.0 && WritingThread)
-	{
-		::CancelSynchronousIo(WritingThread);
-	}
-#endif
-}
-
-#if PLATFORM_WINDOWS
-void FFfmpegProcess::RememberWritingThread()
-{
-	const uint32 ThreadId = ::GetCurrentThreadId();
-	// Not retried for the same thread after a failure, which would log once per chunk.
-	if (WritingThreadId == ThreadId)
-	{
-		return;
-	}
-	if (WritingThread)
-	{
-		::CloseHandle(WritingThread);
-	}
-	WritingThread = ::OpenThread(THREAD_TERMINATE, 0, ThreadId);
-	WritingThreadId = ThreadId;
-	if (!WritingThread)
-	{
-		UE_LOGF(LogMediaToolsetVideo, Warning, "Could not open the writing thread for cancellation (error %u), so an abort cannot cancel a write blocked on a pipe another process holds open.", static_cast<uint32>(::GetLastError()));
-	}
-}
-#endif
 
 void FFfmpegProcess::ForceKillChild()
 {
@@ -656,78 +490,6 @@ void FFfmpegProcess::ForceKillChild()
 #else
 	FPlatformProcess::TerminateProc(ProcessHandle, false);
 #endif
-}
-
-void FFfmpegProcess::StartWatchdog()
-{
-	if (WatchdogWakeEvent)
-	{
-		return;
-	}
-	FEvent* WakeEvent = FPlatformProcess::GetSynchEventFromPool(false);
-	{
-		FScopeLock Lock(&WatchdogLock);
-		WatchdogWakeEvent = WakeEvent;
-		bWatchdogStopping = false;
-	}
-	Watchdog = Async(EAsyncExecution::Thread, [this]()
-	{
-		RunWatchdog();
-	});
-}
-
-void FFfmpegProcess::StopWatchdog()
-{
-	if (!WatchdogWakeEvent)
-	{
-		return;
-	}
-	{
-		FScopeLock Lock(&WatchdogLock);
-		bWatchdogStopping = true;
-	}
-	WatchdogWakeEvent->Trigger();
-	Watchdog.Wait();
-	Watchdog = TFuture<void>();
-	FEvent* WakeEvent = nullptr;
-	{
-		// Cleared under the lock, so an Abort on another thread never triggers an event already back in the pool.
-		FScopeLock Lock(&WatchdogLock);
-		WakeEvent = WatchdogWakeEvent;
-		WatchdogWakeEvent = nullptr;
-	}
-	FPlatformProcess::ReturnSynchEventToPool(WakeEvent);
-}
-
-void FFfmpegProcess::RunWatchdog()
-{
-	const uint32 PollMilliseconds = StallTimeoutSeconds > 0.0
-		? static_cast<uint32>(FMath::Clamp(StallTimeoutSeconds * 250.0, 50.0, 1000.0))
-		: 1000;
-	bool bAborting = false;
-	for (;;)
-	{
-		WatchdogWakeEvent->Wait(bAborting ? AbortRetryMilliseconds : PollMilliseconds);
-		FScopeLock Lock(&WatchdogLock);
-		if (bWatchdogStopping)
-		{
-			return;
-		}
-		// Killing ffmpeg does not end a write whose pipe another process also holds, so after a stall kill the
-		// write is cancelled until it ends, as after an abort.
-		bAborting = bAbortRequested || bKilledByWatchdog;
-		if (bAborting)
-		{
-			CancelWriteInFlight();
-			continue;
-		}
-		if (StallTimeoutSeconds > 0.0 && !bKilledByWatchdog && !bExited && WriteStartedSeconds > 0.0
-			&& FPlatformTime::Seconds() - WriteStartedSeconds > StallTimeoutSeconds)
-		{
-			bKilledByWatchdog = true;
-			ForceKillChild();
-		}
-	}
 }
 
 FString FFfmpegProcess::GetStdErrText()
@@ -744,7 +506,6 @@ bool RunProcess(const FString& ExecutablePath, TConstArrayView<FString> Argument
 	{
 		return false;
 	}
-	Process.CloseStdIn();
 	if (!Process.WaitForExit(TimeoutSeconds, OutReturnCode))
 	{
 		Process.Kill();

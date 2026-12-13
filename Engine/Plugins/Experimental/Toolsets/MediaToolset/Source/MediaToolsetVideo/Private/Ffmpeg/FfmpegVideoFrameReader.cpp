@@ -400,7 +400,6 @@ bool FFfmpegVideoFrameReader::ReadFrameAt(double InTimeSeconds, FImage& OutImage
 	{
 		OnProcessLaunched(Process.GetProcessId());
 	}
-	Process.CloseStdIn();
 
 	FImage Frame(Info.Dimensions.X, Info.Dimensions.Y, ERawImageFormat::BGRA8, EGammaSpace::sRGB);
 	bool bAborted = false;

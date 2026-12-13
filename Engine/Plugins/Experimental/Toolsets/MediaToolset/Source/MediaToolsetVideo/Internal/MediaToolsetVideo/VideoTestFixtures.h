@@ -1,13 +1,17 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-#include "MediaTestUtils.h"
+#pragma once
+
+#include "Containers/Array.h"
+#include "Containers/UnrealString.h"
 
 #include "Misc/Base64.h"
 
 namespace UE::MediaToolset::Tests
 {
-	TArray<uint8> GetFiveColorVideo()
+	/** 256x144 H.264, five seconds at 5 fps, red/green/blue/yellow/white bands. */
+	inline TArray<uint8> GetFiveColorVideo()
 	{
 		const FString Encoded =
 			TEXT("AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAAIZnJlZQAABPZtZGF0AAACnAYF//+Y")
@@ -59,7 +63,7 @@ namespace UE::MediaToolset::Tests
 		return Bytes;
 	}
 
-	TArray<uint8> GetVideoWithAudio()
+	inline TArray<uint8> GetVideoWithAudio()
 	{
 		const FString Encoded =
 			TEXT("AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAAIZnJlZQAAF8ltZGF0AAACnAYF//+Y")
@@ -215,7 +219,7 @@ namespace UE::MediaToolset::Tests
 		return Bytes;
 	}
 
-	TArray<uint8> GetCorruptVideo()
+	inline TArray<uint8> GetCorruptVideo()
 	{
 		const FString Encoded =
 			TEXT("AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAAIZnJlZQAABPZtZGF0AAACnAYF//+Y")
