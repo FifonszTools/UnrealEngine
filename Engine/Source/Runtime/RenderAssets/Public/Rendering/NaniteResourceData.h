@@ -9,7 +9,7 @@
 #include "Serialization/BulkData.h"
 #include "Templates/PimplPtr.h"
 
-#define UE_API ENGINE_API
+#define UE_API RENDERASSETS_API
 
 struct FResourceSizeEx;
 
