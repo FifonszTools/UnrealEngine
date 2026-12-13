@@ -27,15 +27,17 @@ public:
 	FShaderRuntimeMaterializerDXIL();
 	virtual ~FShaderRuntimeMaterializerDXIL() override;
 
-	/** IShaderRuntimeMaterializer */
-	virtual FShaderRuntimeCanonicalTable* CreateCanonicalTable() override;
-	virtual void Discard(FShaderRuntimeCanonicalTable* Table) override;
-	virtual bool Materialize(const TConstArrayView<uint8>& ShaderCode, FShaderRuntimeCanonicalTable* Table, const FShaderRuntimeMaterializationInfo& Info, TArray<uint8>& Out) override;
-	virtual bool SkipColumnShader(FShaderColumnCursors& Cursors, FShaderColumnGroupState& State) override;
-	virtual bool BuildColumnShader(FShaderColumnCursors& Cursors, FShaderColumnGroupState& State, FShaderRuntimeCanonicalTable* Table, const FShaderRuntimeMaterializationInfo& Info, TArray<uint8>& Out) override;
-	virtual void Serialize(FShaderRuntimeCanonicalTable* Table, FArchive& Ar) override;
-	virtual void Dump(FShaderRuntimeCanonicalTable* Table, bool bVerbose) override;
-	virtual void Dump(bool bVerbose) override;
+	/**
+	 * IShaderRuntimeMaterializer
+	 */
+	UE_API virtual FShaderRuntimeCanonicalTable* CreateCanonicalTable() override;
+	UE_API virtual void Discard(FShaderRuntimeCanonicalTable* Table) override;
+	UE_API virtual bool Materialize(const TConstArrayView<uint8>& ShaderCode, FShaderRuntimeCanonicalTable* Table, const FShaderRuntimeMaterializationInfo& Info, TArray<uint8>& Out) override;
+	UE_API virtual bool SkipColumnShader(FShaderColumnCursors& Cursors, FShaderColumnGroupState& State) override;
+	UE_API virtual bool BuildColumnShader(FShaderColumnCursors& Cursors, FShaderColumnGroupState& State, FShaderRuntimeCanonicalTable* Table, const FShaderRuntimeMaterializationInfo& Info, TArray<uint8>& Out) override;
+	UE_API virtual void Serialize(FShaderRuntimeCanonicalTable* Table, FArchive& Ar) override;
+	UE_API virtual void Dump(FShaderRuntimeCanonicalTable* Table, bool bVerbose) override;
+	UE_API virtual void Dump(bool bVerbose) override;
 
 public:
 	struct FStructuralIdentityHash
