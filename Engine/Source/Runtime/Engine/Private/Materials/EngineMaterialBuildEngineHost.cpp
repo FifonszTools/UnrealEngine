@@ -220,9 +220,14 @@ public:
 		FMaterialBuildEngineFixups::ReorderMaterialAttributeInputs(Material);
 	}
 
-	virtual void ApplyLegacyPostLoadFixups(UMaterial& Material, bool bNeedsDecalFix, bool bNeedsSamplerFixup) override
+	virtual void ApplyLegacyPostLoadFixups(UMaterial& Material, bool bNeedsDecalFix) override
 	{
-		FMaterialBuildEngineFixups::ApplyLegacyPostLoadFixups(Material, bNeedsDecalFix, bNeedsSamplerFixup);
+		FMaterialBuildEngineFixups::ApplyLegacyPostLoadFixups(Material, bNeedsDecalFix);
+	}
+
+	virtual void FixTextureSamplerTypes(TConstArrayView<TObjectPtr<UMaterialExpression>> Expressions) override
+	{
+		FMaterialBuildEngineFixups::FixTextureSamplerTypes(Expressions);
 	}
 
 	virtual void ApplyPostPropagateFixups(UMaterial& Material) override

@@ -14,6 +14,10 @@
 #include "Materials/MaterialInstanceSupport.h"
 #include "UObject/AssetRegistryTagsContext.h"
 
+#if WITH_EDITOR
+#include "Materials/MaterialInterfaceEditorEvents.h"
+#endif
+
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialInstanceConstant)
 
 UMaterialInstanceConstant::UMaterialInstanceConstant(const FObjectInitializer& ObjectInitializer)
@@ -140,7 +144,7 @@ void UMaterialInstanceConstant::UpdateCachedData()
 			LocalStaticParameters.GetMaterialLayers(MaterialLayers);
 
 			LocalCachedExpressionData.Reset(new FMaterialCachedExpressionData());
-			LocalCachedExpressionData->AnalyzeMaterial(*BaseMaterial, &MaterialLayers);
+			BaseMaterial->GetPartial<FMaterialInterfaceEditorEvents>().AnalyzeCachedExpressionData(*LocalCachedExpressionData, &MaterialLayers);
 
 			ReferencedDefaultTextures = LocalCachedExpressionData->EditorOnlyData->EditorReferencedDefaultTextures;
 		}

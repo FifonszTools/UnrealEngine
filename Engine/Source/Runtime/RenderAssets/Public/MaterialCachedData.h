@@ -226,12 +226,6 @@ struct FMaterialCachedExpressionData
 
 	UE_API FMaterialCachedExpressionData();
 
-#if WITH_EDITOR
-	UE_API void AnalyzeMaterial(UMaterial& Material, const FMaterialLayersFunctions* LayersOverrides = nullptr);
-
-	UE_API void Validate(const UMaterialInterface& Material);
-#endif // WITH_EDITOR
-
 #if WITH_EDITORONLY_DATA
 	inline FMaterialCachedParameterEntry& GetParameterTypeEntry(EMaterialParameterType Type)
 	{

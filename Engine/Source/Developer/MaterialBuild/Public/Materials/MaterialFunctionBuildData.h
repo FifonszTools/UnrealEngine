@@ -14,13 +14,14 @@
 
 #include "MaterialFunctionBuildData.generated.h"
 
-#define UE_API ENGINE_API
+#define UE_API MATERIALBUILD_API
 
 class UMaterial;
 class UMaterialExpression;
 class UMaterialExpressionComment;
 class UMaterialExpressionMaterialFunctionCall;
 class UMaterialGraph;
+struct FMaterialParameterMetadata;
 
 #if WITH_EDITORONLY_DATA
 

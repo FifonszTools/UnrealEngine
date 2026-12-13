@@ -12,13 +12,17 @@
 #define UE_API RENDERASSETS_API
 
 class FArchive;
+struct FMaterialCachedExpressionData;
+struct FMaterialLayersFunctions;
 
 #if WITH_EDITORONLY_DATA
 /**
- * The editor build steps that UMaterial::Serialize and UMaterial::PostLoad run between their own steps. A partial PostLoad
- * runs after the owner's whole PostLoad, too late for these, so the owner calls them where they belong.
+ * The editor build steps that UMaterial::Serialize and UMaterial::PostLoad run between their own steps, and the analysis
+ * and check of cached expression data. A partial PostLoad runs after the owner's whole PostLoad, too late for these, so
+ * the owner calls them where they belong.
  * These defaults leave a material without its editor build: no cached expression data is built when it loads.
- * MaterialBuild overrides them in a partial of UMaterial that derives from this one.
+ * MaterialBuild overrides them in a partial of UMaterial that derives from this one, and overrides the check for material
+ * instances in a partial of UMaterialInstance.
  */
 UPARTIAL(UMaterialInterface)
 struct FMaterialInterfaceEditorEvents
@@ -53,6 +57,15 @@ struct FMaterialInterfaceEditorEvents
 
 	/** Builds the cached expression data from the expressions, unless it was loaded. */
 	virtual void UpdateCachedExpressionData() {}
+
+	/**
+	 * Fills CachedData from the graph of the owner, a material, with LayersOverrides in place of the layers its graph names.
+	 * Material instances that override the layers call it on their base material.
+	 */
+	virtual void AnalyzeCachedExpressionData(FMaterialCachedExpressionData& CachedData, const FMaterialLayersFunctions* LayersOverrides) {}
+
+	/** Checks CachedData of the owner before it is saved, and drops the include file paths that name no shader source file. */
+	virtual void ValidateCachedExpressionData(FMaterialCachedExpressionData& CachedData) {}
 
 	/** Appends the lighting guids of the textures the material used when its shaders were last cached. */
 	virtual void AppendReferencedTextureGuids(TArray<FGuid>& OutGuids) const {}

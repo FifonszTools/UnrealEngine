@@ -126,9 +126,15 @@ public:
 
 	/**
 	 * Applies the version fixups that come before the material proxy of Material is updated: the input and virtual texture
-	 * output conversions, the decal conversion when bNeedsDecalFix and the texture sampler type fixup when bNeedsSamplerFixup.
+	 * output conversions, and the decal conversion when bNeedsDecalFix.
 	 */
-	virtual void ApplyLegacyPostLoadFixups(UMaterial& Material, bool bNeedsDecalFix, bool bNeedsSamplerFixup) = 0;
+	virtual void ApplyLegacyPostLoadFixups(UMaterial& Material, bool bNeedsDecalFix) = 0;
+
+	/**
+	 * Sets the sampler type of the texture expressions among Expressions from their texture's compression settings, for
+	 * materials and functions saved before the linear color sampler types.
+	 */
+	virtual void FixTextureSamplerTypes(TConstArrayView<TObjectPtr<UMaterialExpression>> Expressions) = 0;
 
 	/** Applies the fixups that come after the cached expression data of Material is built: the Substrate conversion and the volumetric cloud usage. */
 	virtual void ApplyPostPropagateFixups(UMaterial& Material) = 0;

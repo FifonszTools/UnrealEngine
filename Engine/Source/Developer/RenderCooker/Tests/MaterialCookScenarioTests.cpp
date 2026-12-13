@@ -19,10 +19,13 @@
 #include "Materials/MaterialExpressionCustomOutput.h"
 #include "Materials/MaterialFunction.h"
 #include "Materials/MaterialFunctionEditorOnlyData.h"
+#include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterfaceEditorEvents.h"
 #include "MaterialShared.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
+#include "ShaderCompilerCore.h"
 #include "TestHarness.h"
 #include "UObject/Package.h"
 
@@ -253,6 +256,45 @@ TEST_CASE("RenderCooker::MaterialCook::A material goes from graph to cooked pack
 		CHECK(CachedData.ScalarValues[BrightnessIndex] == 3.0f);
 		// The graph samples no texture.
 		CHECK(CachedData.EditorOnlyData->EditorReferencedDefaultTextures.IsEmpty());
+	}
+
+	SECTION("A material and its instance build and check cached expression data without Engine")
+	{
+		// An instance that overrides the layers analyzes its base material's graph, here with no layers to override.
+		UMaterialExpressionCookTestParameter* Brightness = NewObject<UMaterialExpressionCookTestParameter>(Material, TEXT("Brightness"));
+		Brightness->ParameterName = TEXT("Brightness");
+		Brightness->DefaultValue = 4.0f;
+		UMaterialEditorOnlyData* EditorOnlyData = Material->GetEditorOnlyData();
+		REQUIRE(EditorOnlyData);
+		EditorOnlyData->ExpressionCollection.Expressions = { Brightness };
+		EditorOnlyData->BaseColor.Connect(0, Brightness);
+
+		FMaterialCachedExpressionData CachedData;
+		REQUIRE(CachedData.EditorOnlyData);
+		Material->GetPartial<FMaterialInterfaceEditorEvents>().AnalyzeCachedExpressionData(CachedData, nullptr);
+		CHECK(CachedData.IsPropertyConnected(MP_BaseColor));
+		const FMaterialCachedParameterEntry& Scalars = CachedData.GetParameterTypeEntry(EMaterialParameterType::Scalar);
+		REQUIRE(Scalars.ParameterInfoSet.Num() == 1);
+		const int32 BrightnessIndex = Scalars.ParameterInfoSet.FindId(FMaterialParameterInfo(TEXT("Brightness"))).AsInteger();
+		REQUIRE(BrightnessIndex != INDEX_NONE);
+		CHECK(CachedData.ScalarValues[BrightnessIndex] == 4.0f);
+
+		// The cook checks the cached data of materials and instances before saving it. Where shaders can compile, the check
+		// drops the include paths that name no shader source file; it sorts the rest. The defaults would leave them as added.
+		UMaterialInstanceConstant* Instance = Fixture.NewAsset<UMaterialInstanceConstant>(*Fixture.NewPackage(TEXT("MI_Test")), TEXT("MI_Test"));
+		REQUIRE(Instance);
+		Instance->Parent = Material;
+		const FString Existing = TEXT("/Engine/Public/Platform.ush");
+		const FString Missing = TEXT("/Engine/Private/CookTestMissing.ush");
+		const bool bDropsMissing = !FPlatformProperties::RequiresCookedData() && AllowShaderCompiling();
+		const TArray<FString> Expected = bDropsMissing ? TArray<FString>{ Existing } : TArray<FString>{ Missing, Existing };
+		for (UMaterialInterface* Owner : TArray<UMaterialInterface*>{ Material, Instance })
+		{
+			TSet<FString>& IncludePaths = CachedData.EditorOnlyData->ExpressionIncludeFilePaths;
+			IncludePaths = { Existing, Missing };
+			Owner->GetPartial<FMaterialInterfaceEditorEvents>().ValidateCachedExpressionData(CachedData);
+			CHECK(IncludePaths.Array() == Expected);
+		}
 	}
 }
 

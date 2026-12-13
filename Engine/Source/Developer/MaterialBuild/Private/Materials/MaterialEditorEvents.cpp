@@ -317,12 +317,12 @@ void FMaterialEditorEvents::PostLoadEditorPrePropagate()
 	{
 		GMaterialsThatNeedDecalFix.Clear(&Material);
 	}
-	const bool bNeedsSamplerFixup = GMaterialsThatNeedSamplerFixup.Get(&Material);
-	if (bNeedsSamplerFixup)
+	UE::MaterialBuild::GetEngineHost().ApplyLegacyPostLoadFixups(Material, bNeedsDecalFix);
+	if (GMaterialsThatNeedSamplerFixup.Get(&Material))
 	{
 		GMaterialsThatNeedSamplerFixup.Clear(&Material);
+		UE::MaterialBuild::GetEngineHost().FixTextureSamplerTypes(BuildData.GetExpressions());
 	}
-	UE::MaterialBuild::GetEngineHost().ApplyLegacyPostLoadFixups(Material, bNeedsDecalFix, bNeedsSamplerFixup);
 
 	// Capture whether this material arrived with the legacy assume opaque flag set. The virtual texture output conversion above
 	// can set it, and the sampler fixup doesn't read it.
@@ -474,6 +474,16 @@ void FMaterialEditorEvents::UpdateCachedExpressionData()
 	Material.ReferencedDefaultTextures = Material.CachedExpressionData->EditorOnlyData->EditorReferencedDefaultTextures;
 
 	UE::Materials::GetMaterialHost().NotifyReferencedTextureChanged(&Material);
+}
+
+void FMaterialEditorEvents::AnalyzeCachedExpressionData(FMaterialCachedExpressionData& CachedData, const FMaterialLayersFunctions* LayersOverrides)
+{
+	UE::MaterialBuild::AnalyzeMaterialGraphCachedExpressionData(CachedData, GetOwner(), LayersOverrides);
+}
+
+void FMaterialEditorEvents::ValidateCachedExpressionData(FMaterialCachedExpressionData& CachedData)
+{
+	UE::MaterialBuild::ValidateMaterialCachedExpressionData(CachedData, GetOwner());
 }
 
 void FMaterialEditorEvents::AppendReferencedTextureGuids(TArray<FGuid>& OutGuids) const

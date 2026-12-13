@@ -26,6 +26,8 @@ struct FMaterialEditorEvents : public FMaterialInterfaceEditorEvents
 	virtual void PostLoadEditorPostPropagate() override;
 	virtual void PostLoadEditorPostCollections() override;
 	virtual void UpdateCachedExpressionData() override;
+	virtual void AnalyzeCachedExpressionData(FMaterialCachedExpressionData& CachedData, const FMaterialLayersFunctions* LayersOverrides) override;
+	virtual void ValidateCachedExpressionData(FMaterialCachedExpressionData& CachedData) override;
 	virtual void AppendReferencedTextureGuids(TArray<FGuid>& OutGuids) const override;
 };
 #endif // WITH_EDITOR

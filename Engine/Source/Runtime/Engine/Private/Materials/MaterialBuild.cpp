@@ -1499,45 +1499,13 @@ struct FMaterialBuildAccess
 	}
 
 	// See IMaterialBuildEngineHost::ApplyLegacyPostLoadFixups.
-	static void ApplyLegacyPostLoadFixups(UMaterial& Material, bool bNeedsDecalFix, bool bNeedsSamplerFixup)
+	static void ApplyLegacyPostLoadFixups(UMaterial& Material, bool bNeedsDecalFix)
 	{
 		FMaterialBuildEngineFixups::BackwardsCompatibilityInputConversion(Material);
 		FMaterialBuildEngineFixups::BackwardsCompatibilityVirtualTextureOutputConversion(Material);
 		if (bNeedsDecalFix)
 		{
 			FMaterialBuildEngineFixups::BackwardsCompatibilityDecalConversion(Material);
-		}
-
-		if (bNeedsSamplerFixup)
-		{
-			for (UMaterialExpression* Expression : Material.GetPartial<FMaterialBuildData>().GetExpressions())
-			{
-				UMaterialExpressionTextureBase* TextureExpression = Cast<UMaterialExpressionTextureBase>(Expression);
-				if (TextureExpression && TextureExpression->Texture)
-				{
-					switch (TextureExpression->Texture->CompressionSettings)
-					{
-					case TC_Normalmap:
-						TextureExpression->SamplerType = SAMPLERTYPE_Normal;
-						break;
-
-					case TC_Grayscale:
-						TextureExpression->SamplerType = TextureExpression->Texture->SRGB ? SAMPLERTYPE_Grayscale : SAMPLERTYPE_LinearGrayscale;
-						break;
-
-					case TC_Masks:
-						TextureExpression->SamplerType = SAMPLERTYPE_Masks;
-						break;
-
-					case TC_Alpha:
-						TextureExpression->SamplerType = SAMPLERTYPE_Alpha;
-						break;
-					default:
-						TextureExpression->SamplerType = TextureExpression->Texture->SRGB ? SAMPLERTYPE_Color : SAMPLERTYPE_LinearColor;
-						break;
-					}
-				}
-			}
 		}
 	}
 
@@ -1816,14 +1784,46 @@ void FMaterialBuildEngineFixups::ReorderMaterialAttributeInputs(UMaterial& Mater
 	FMaterialBuildAccess::ReorderMaterialAttributeInputs(Material);
 }
 
-void FMaterialBuildEngineFixups::ApplyLegacyPostLoadFixups(UMaterial& Material, bool bNeedsDecalFix, bool bNeedsSamplerFixup)
+void FMaterialBuildEngineFixups::ApplyLegacyPostLoadFixups(UMaterial& Material, bool bNeedsDecalFix)
 {
-	FMaterialBuildAccess::ApplyLegacyPostLoadFixups(Material, bNeedsDecalFix, bNeedsSamplerFixup);
+	FMaterialBuildAccess::ApplyLegacyPostLoadFixups(Material, bNeedsDecalFix);
 }
 
 void FMaterialBuildEngineFixups::ApplyPostPropagateFixups(UMaterial& Material)
 {
 	FMaterialBuildAccess::ApplyPostPropagateFixups(Material);
+}
+
+void FMaterialBuildEngineFixups::FixTextureSamplerTypes(TConstArrayView<TObjectPtr<UMaterialExpression>> Expressions)
+{
+	for (UMaterialExpression* Expression : Expressions)
+	{
+		UMaterialExpressionTextureBase* TextureExpression = Cast<UMaterialExpressionTextureBase>(Expression);
+		if (TextureExpression && TextureExpression->Texture)
+		{
+			switch (TextureExpression->Texture->CompressionSettings)
+			{
+			case TC_Normalmap:
+				TextureExpression->SamplerType = SAMPLERTYPE_Normal;
+				break;
+
+			case TC_Grayscale:
+				TextureExpression->SamplerType = TextureExpression->Texture->SRGB ? SAMPLERTYPE_Grayscale : SAMPLERTYPE_LinearGrayscale;
+				break;
+
+			case TC_Masks:
+				TextureExpression->SamplerType = SAMPLERTYPE_Masks;
+				break;
+
+			case TC_Alpha:
+				TextureExpression->SamplerType = SAMPLERTYPE_Alpha;
+				break;
+			default:
+				TextureExpression->SamplerType = TextureExpression->Texture->SRGB ? SAMPLERTYPE_Color : SAMPLERTYPE_LinearColor;
+				break;
+			}
+		}
+	}
 }
 #endif // WITH_EDITOR
 

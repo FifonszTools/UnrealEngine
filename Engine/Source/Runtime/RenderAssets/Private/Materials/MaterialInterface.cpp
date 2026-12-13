@@ -47,6 +47,7 @@
 
 #if WITH_EDITOR
 #include "Materials/IMaterialCookHost.h"
+#include "Materials/MaterialInterfaceEditorEvents.h"
 #include "Misc/AssetAccessRestrictions.h"
 #include "Misc/PackageName.h"
 #endif
@@ -287,7 +288,7 @@ void UMaterialInterface::Serialize(FArchive& Ar)
 		else
 		{
 #if WITH_EDITOR
-			CachedExpressionData->Validate(*this);
+			GetPartial<FMaterialInterfaceEditorEvents>().ValidateCachedExpressionData(*CachedExpressionData);
 #endif
 		}
 

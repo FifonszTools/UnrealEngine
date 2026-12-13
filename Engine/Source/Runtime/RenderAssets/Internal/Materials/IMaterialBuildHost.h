@@ -56,7 +56,6 @@ class UMaterialExpressionCustomOutput;
 class UMaterialFunction;
 class UMaterialFunctionInterface;
 class UMaterialFunctionInterfaceEditorOnlyData;
-class UMaterialFunctionMaterialLayerBlend;
 class UMaterialInstance;
 class UMaterialInstanceConstant;
 class UMaterialInterface;
@@ -74,13 +73,11 @@ namespace EMaterialQualityLevel { enum Type : uint8; }
 struct FAppendToClassSchemaContext;
 struct FConservativeShaderParameters;
 struct FExpressionInput;
-struct FFunctionExpressionInput;
 struct FFunctionExpressionOutput;
 struct FMaterialAnalysisResult;
 struct FMaterialAttributesInput;
 struct FMaterialCachedExpressionData;
 struct FMaterialInstanceBasePropertyOverrides;
-struct FMaterialLayersFunctions;
 struct FMaterialParameterInfo;
 struct FMaterialResourceForCooking;
 struct FMaterialShaderParameters;
@@ -130,13 +127,6 @@ public:
 	virtual bool MaterialInstance_ConsumeLegacySavedCachedDataFlag(UMaterialInstance& Instance) = 0;
 	virtual void MaterialInstance_SerializeLegacyOverrideFlag(UMaterialInstance& Instance, FArchive& Ar) = 0;
 	virtual void MaterialInstance_ClearFinalStash(UMaterialInstance& Instance) = 0;
-
-	// UMaterialFunction editor-only data; its concrete expression types are in Engine and MaterialBuild.
-	virtual void MaterialFunction_PreSaveEditorOnly(UMaterialFunction& Function) = 0;
-	virtual void MaterialFunction_PostLoadEditorOnly(UMaterialFunction& Function) = 0;
-	virtual bool MaterialFunction_IsDependent(UMaterialFunction& Function, UMaterialFunctionInterface* OtherFunction) = 0;
-	virtual bool MaterialFunction_IterateDependentFunctions(const UMaterialFunction& Function, TFunctionRef<bool(UMaterialFunctionInterface*)> Predicate) = 0;
-	virtual void MaterialFunctionLayerBlend_PostLoadEditorOnly(UMaterialFunctionMaterialLayerBlend& Blend) = 0;
 #endif // WITH_EDITORONLY_DATA
 
 #if WITH_EDITOR
@@ -153,24 +143,12 @@ public:
 	 */
 	virtual void MaterialExpression_ReorderMaterialAttributeInputs(UMaterialExpression& Expression, const FPackageFileVersion& UEVer, int32 RenderObjVer, int32 UE5MainVer) = 0;
 
-	// Cached expression data analysis
-	virtual void AnalyzeMaterialCachedExpressionData(FMaterialCachedExpressionData& CachedData, UMaterial& Material, const FMaterialLayersFunctions* LayersOverrides) = 0;
-	virtual void ValidateMaterialCachedExpressionData(FMaterialCachedExpressionData& CachedData, const UMaterialInterface& Material) = 0;
-
-	// UMaterialFunction graph and compile hooks
-	virtual void MaterialFunction_SerializeEditor(UMaterialFunction& Function, FArchive& Ar) = 0;
+	// UMaterialFunction hooks that need Engine: the preview material, the editor's graph and the legacy compile. MaterialBuild's
+	// FMaterialFunctionEditorEvents reads the rest of the function's graph.
 	virtual void MaterialFunction_PostEditChangeProperty(UMaterialFunction& Function, FPropertyChangedEvent& PropertyChangedEvent) = 0;
-	virtual void MaterialFunction_UpdateDependentFunctionCandidates(UMaterialFunction& Function) = 0;
-	virtual void MaterialFunction_RefreshCallNodesForCook(UMaterialFunction& Function) = 0;
 	virtual UMaterialInterface* MaterialFunction_GetPreviewMaterial(UMaterialFunction& Function) = 0;
-	virtual void MaterialFunction_UpdateInputOutputTypes(UMaterialFunction& Function) = 0;
-	virtual void MaterialFunction_UpdateFromFunctionResource(UMaterialFunction& Function) = 0;
-	virtual void MaterialFunction_GetInputsAndOutputs(const UMaterialFunction& Function, TArray<FFunctionExpressionInput>& OutInputs, TArray<FFunctionExpressionOutput>& OutOutputs) = 0;
 	virtual bool MaterialFunction_ValidateFunctionUsage(UMaterialFunction& Function, FMaterialCompiler* Compiler, const FFunctionExpressionOutput& Output) = 0;
 	virtual int32 MaterialFunction_Compile(UMaterialFunction& Function, FMaterialCompiler* Compiler, const FFunctionExpressionOutput& Output) = 0;
-	virtual void MaterialFunction_LinkIntoCaller(UMaterialFunction& Function, const TArray<FFunctionExpressionInput>& CallerInputs) = 0;
-	virtual void MaterialFunction_UnlinkFromCaller(UMaterialFunction& Function) = 0;
-	virtual bool MaterialFunction_HasFlippedCoordinates(const UMaterialFunction& Function) = 0;
 
 	// Mesh material shader compilation
 	virtual void BeginCompileMeshMaterialShader(

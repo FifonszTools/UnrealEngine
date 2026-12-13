@@ -2,8 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 /*=============================================================================
-	MaterialCachedDataBuild.cpp: External code hashing for FMaterialCachedExpressionData,
-	and Engine's side of the analysis that MaterialBuild runs on a material's graph.
+	MaterialCachedDataBuild.cpp: External code hashing for FMaterialCachedExpressionData.
 =============================================================================*/
 
 #include "MaterialCachedData.h"
@@ -12,7 +11,6 @@
 #include "Materials/MaterialExpressionExternalCodeBase.h"
 
 #if WITH_EDITOR
-#include "Materials/MaterialCachedDataAnalysis.h"
 #include "Materials/MaterialExternalCodeRegistry.h"
 #endif
 
@@ -53,19 +51,5 @@ uint64 ComputeExternalCodeReferencesHash(const FMaterialCachedExpressionData& Ca
 	return 0;
 #endif // WITH_EDITORONLY_DATA
 }
-
-#if WITH_EDITOR
-
-void AnalyzeMaterialCachedExpressionDataImpl(FMaterialCachedExpressionData& CachedData, UMaterial& Material, const FMaterialLayersFunctions* LayersOverrides)
-{
-	UE::MaterialBuild::AnalyzeMaterialGraphCachedExpressionData(CachedData, Material, LayersOverrides);
-}
-
-void ValidateMaterialCachedExpressionDataImpl(FMaterialCachedExpressionData& CachedData, const UMaterialInterface& Material)
-{
-	UE::MaterialBuild::ValidateMaterialCachedExpressionData(CachedData, Material);
-}
-
-#endif // WITH_EDITOR
 
 } // namespace UE::Materials::Private

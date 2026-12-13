@@ -4,9 +4,9 @@
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 
 #include "MaterialCachedData.h"
-#include "Materials/IMaterialBuildHost.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialBuildData.h"
+#include "Materials/MaterialCachedDataAnalysis.h"
 #include "Materials/MaterialExpressionAdd.h"
 #include "Materials/MaterialExpressionDynamicParameter.h"
 #include "Materials/MaterialExpressionOutlineLerp.h"
@@ -51,7 +51,7 @@ bool FMaterialCachedDataAnalysisClassOverridesTest::RunTest(const FString& Param
 	Collection.AddExpression(NewObject<UMaterialExpressionAdd>(Material, NAME_None, RF_Transient));
 
 	FMaterialCachedExpressionData Data;
-	UE::Materials::GetMaterialBuildHost().AnalyzeMaterialCachedExpressionData(Data, *Material, nullptr);
+	UE::MaterialBuild::AnalyzeMaterialGraphCachedExpressionData(Data, *Material, nullptr);
 
 	UTEST_TRUE(TEXT("Per Instance Random sets its flag"), Data.bHasPerInstanceRandom);
 	UTEST_TRUE(TEXT("Per Instance Random keeps its external code base's record of its class"), Data.EditorOnlyData->ReferencedExternalCodeExpressionClasses.Contains(UMaterialExpressionPerInstanceRandom::StaticClass()));

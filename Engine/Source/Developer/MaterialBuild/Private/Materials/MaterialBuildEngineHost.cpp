@@ -40,7 +40,8 @@ public:
 	virtual void ForcePropertyWindowRebuild(UObject&) override {}
 	virtual bool IsMaterialCacheExpressionNonUVDerived(const UMaterialExpression&, uint64&) const override { return false; }
 	virtual void ReorderMaterialAttributeInputs(UMaterial&) override {}
-	virtual void ApplyLegacyPostLoadFixups(UMaterial&, bool, bool) override {}
+	virtual void ApplyLegacyPostLoadFixups(UMaterial&, bool) override {}
+	virtual void FixTextureSamplerTypes(TConstArrayView<TObjectPtr<UMaterialExpression>>) override {}
 	virtual void ApplyPostPropagateFixups(UMaterial&) override {}
 	virtual bool FixFeatureLevelNodesForSM6(TConstArrayView<TObjectPtr<UMaterialExpression>>) override { return false; }
 

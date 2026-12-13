@@ -118,18 +118,6 @@ uint64 FMaterialCachedExpressionData::GetExternalCodeReferencesHash() const
 	return UE::Materials::GetMaterialBuildHost().GetExternalCodeReferencesHash(*this);
 }
 
-#if WITH_EDITOR
-void FMaterialCachedExpressionData::AnalyzeMaterial(UMaterial& Material, const FMaterialLayersFunctions* LayersOverrides)
-{
-	UE::Materials::GetMaterialBuildHost().AnalyzeMaterialCachedExpressionData(*this, Material, LayersOverrides);
-}
-
-void FMaterialCachedExpressionData::Validate(const UMaterialInterface& Material)
-{
-	UE::Materials::GetMaterialBuildHost().ValidateMaterialCachedExpressionData(*this, Material);
-}
-#endif // WITH_EDITOR
-
 int32 FMaterialCachedExpressionData::FindParameterIndex(EMaterialParameterType Type, const FMemoryImageMaterialParameterInfo& ParameterInfo) const
 {
 	const FMaterialCachedParameterEntry& Entry = GetParameterTypeEntry(Type);

@@ -74,7 +74,6 @@
 
 #if WITH_EDITORONLY_DATA
 #include "EditorFramework/AssetImportData.h"
-#include "Materials/MaterialFunctionBuildData.h"
 #include "Materials/MaterialFunctionEditorOnlyData.h"
 #include "Materials/MaterialInterfaceBuildData.h"
 #endif
@@ -144,8 +143,6 @@ extern void SwapEngineLayerParameterIndicesImpl(UMaterialInstance& Instance, int
 extern void RemoveEngineLayerParameterIndexImpl(UMaterialInstance& Instance, int32 Index);
 extern void RemapEngineLayerParameterIndicesImpl(UMaterialInstance& Instance, TArrayView<const int32> InRemapLayerIndices);
 extern void FixupLegacyFontParameterNamesImpl(UMaterialInstance& Instance);
-extern void AnalyzeMaterialCachedExpressionDataImpl(FMaterialCachedExpressionData& CachedData, UMaterial& Material, const FMaterialLayersFunctions* LayersOverrides);
-extern void ValidateMaterialCachedExpressionDataImpl(FMaterialCachedExpressionData& CachedData, const UMaterialInterface& Material);
 extern void BeginCompileMeshMaterialShaderImpl(const FMeshMaterialShaderType& ShaderType, EShaderCompileJobPriority Priority, uint32 ShaderMapJobId, int32 PermutationId, EShaderPlatform Platform, EShaderPermutationFlags PermutationFlags, const FMaterial* Material, const FMaterialCompilationOutput& CompilationOutput, FSharedShaderCompilerEnvironment* MaterialEnvironment, const FVertexFactoryType* VertexFactoryType, TArray<TRefCountPtr<FShaderCommonCompileJob>>& NewJobs, const FString& DebugGroupName, const TCHAR* DebugDescription, const TCHAR* DebugExtension);
 extern void BeginCompileMeshMaterialShaderPipelineImpl(EShaderCompileJobPriority Priority, uint32 ShaderMapJobId, int32 PermutationId, EShaderPlatform Platform, EShaderPermutationFlags PermutationFlags, const FMaterial* Material, const FMaterialCompilationOutput& CompilationOutput, FSharedShaderCompilerEnvironment* MaterialEnvironment, const FVertexFactoryType* VertexFactoryType, const FShaderPipelineType* ShaderPipeline, TArray<TRefCountPtr<FShaderCommonCompileJob>>& NewJobs, const FString& DebugGroupName, const TCHAR* DebugDescription, const TCHAR* DebugExtension);
 extern FShader* FinishCompileMeshMaterialShaderImpl(const FMeshMaterialShaderType& ShaderType, const FMaterialUniformView& Uniforms, uint64 MaterialShaderMapHash, const FShaderCompileJob& CurrentJob, const FShaderPipelineType* ShaderPipelineType, const FString& InDebugDescription);
@@ -1236,12 +1233,6 @@ static struct FEngineMaterialBuildHost final : IMaterialBuildHost
 	{
 		MaterialInstance_ClearFinalStashImpl(Instance);
 	}
-
-	virtual void MaterialFunction_PreSaveEditorOnly(UMaterialFunction& Function) override { MaterialFunction_PreSaveEditorOnlyImpl(Function); }
-	virtual void MaterialFunction_PostLoadEditorOnly(UMaterialFunction& Function) override { MaterialFunction_PostLoadEditorOnlyImpl(Function); }
-	virtual bool MaterialFunction_IsDependent(UMaterialFunction& Function, UMaterialFunctionInterface* OtherFunction) override { return MaterialFunction_IsDependentImpl(Function, OtherFunction); }
-	virtual bool MaterialFunction_IterateDependentFunctions(const UMaterialFunction& Function, TFunctionRef<bool(UMaterialFunctionInterface*)> Predicate) override { return MaterialFunction_IterateDependentFunctionsImpl(Function, Predicate); }
-	virtual void MaterialFunctionLayerBlend_PostLoadEditorOnly(UMaterialFunctionMaterialLayerBlend& Blend) override { MaterialFunctionLayerBlend_PostLoadEditorOnlyImpl(Blend); }
 #endif
 #if WITH_EDITOR
 	virtual void FMaterialResource_GatherCustomOutputExpressions(const FMaterialResource& Resource, TArray<UMaterialExpressionCustomOutput*>& OutCustomOutputs) override
@@ -1271,29 +1262,10 @@ static struct FEngineMaterialBuildHost final : IMaterialBuildHost
 
 	virtual void MaterialExpression_ReorderMaterialAttributeInputs(UMaterialExpression& Expression, const FPackageFileVersion& UEVer, int32 RenderObjVer, int32 UE5MainVer) override { MaterialExpression_ReorderMaterialAttributeInputsImpl(Expression, UEVer, RenderObjVer, UE5MainVer); }
 
-	virtual void AnalyzeMaterialCachedExpressionData(FMaterialCachedExpressionData& CachedData, UMaterial& Material, const FMaterialLayersFunctions* LayersOverrides) override
-	{
-		AnalyzeMaterialCachedExpressionDataImpl(CachedData, Material, LayersOverrides);
-	}
-
-	virtual void ValidateMaterialCachedExpressionData(FMaterialCachedExpressionData& CachedData, const UMaterialInterface& Material) override
-	{
-		ValidateMaterialCachedExpressionDataImpl(CachedData, Material);
-	}
-
-	virtual void MaterialFunction_SerializeEditor(UMaterialFunction& Function, FArchive& Ar) override { MaterialFunction_SerializeEditorImpl(Function, Ar); }
 	virtual void MaterialFunction_PostEditChangeProperty(UMaterialFunction& Function, FPropertyChangedEvent& PropertyChangedEvent) override { MaterialFunction_PostEditChangePropertyImpl(Function, PropertyChangedEvent); }
-	virtual void MaterialFunction_UpdateDependentFunctionCandidates(UMaterialFunction& Function) override { Function.GetPartial<FMaterialFunctionBuildData>().UpdateDependentFunctionCandidates(); }
-	virtual void MaterialFunction_RefreshCallNodesForCook(UMaterialFunction& Function) override { MaterialFunction_RefreshCallNodesForCookImpl(Function); }
 	virtual UMaterialInterface* MaterialFunction_GetPreviewMaterial(UMaterialFunction& Function) override { return MaterialFunction_GetPreviewMaterialImpl(Function); }
-	virtual void MaterialFunction_UpdateInputOutputTypes(UMaterialFunction& Function) override { MaterialFunction_UpdateInputOutputTypesImpl(Function); }
-	virtual void MaterialFunction_UpdateFromFunctionResource(UMaterialFunction& Function) override { MaterialFunction_UpdateFromFunctionResourceImpl(Function); }
-	virtual void MaterialFunction_GetInputsAndOutputs(const UMaterialFunction& Function, TArray<FFunctionExpressionInput>& OutInputs, TArray<FFunctionExpressionOutput>& OutOutputs) override { MaterialFunction_GetInputsAndOutputsImpl(Function, OutInputs, OutOutputs); }
 	virtual bool MaterialFunction_ValidateFunctionUsage(UMaterialFunction& Function, FMaterialCompiler* Compiler, const FFunctionExpressionOutput& Output) override { return MaterialFunction_ValidateFunctionUsageImpl(Function, Compiler, Output); }
 	virtual int32 MaterialFunction_Compile(UMaterialFunction& Function, FMaterialCompiler* Compiler, const FFunctionExpressionOutput& Output) override { return MaterialFunction_CompileImpl(Function, Compiler, Output); }
-	virtual void MaterialFunction_LinkIntoCaller(UMaterialFunction& Function, const TArray<FFunctionExpressionInput>& CallerInputs) override { MaterialFunction_LinkIntoCallerImpl(Function, CallerInputs); }
-	virtual void MaterialFunction_UnlinkFromCaller(UMaterialFunction& Function) override { MaterialFunction_UnlinkFromCallerImpl(Function); }
-	virtual bool MaterialFunction_HasFlippedCoordinates(const UMaterialFunction& Function) override { return MaterialFunction_HasFlippedCoordinatesImpl(Function); }
 
 	virtual void BeginCompileMeshMaterialShader(const FMeshMaterialShaderType& ShaderType, EShaderCompileJobPriority Priority, uint32 ShaderMapJobId, int32 PermutationId, EShaderPlatform Platform, EShaderPermutationFlags PermutationFlags, const FMaterial* Material, const FMaterialCompilationOutput& CompilationOutput, FSharedShaderCompilerEnvironment* MaterialEnvironment, const FVertexFactoryType* VertexFactoryType, TArray<TRefCountPtr<FShaderCommonCompileJob>>& NewJobs, const FString& DebugGroupName, const TCHAR* DebugDescription, const TCHAR* DebugExtension) override
 	{

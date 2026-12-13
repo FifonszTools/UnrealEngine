@@ -8,6 +8,7 @@
 #include "MaterialShared.h"
 #include "Materials/IMaterialBuildHost.h"
 #include "Materials/IMaterialEditorOnlyDataHost.h"
+#include "Materials/MaterialFunctionInterfaceEditorEvents.h"
 #include "Materials/MaterialFunctionMaterialLayer.h"
 #include "Materials/MaterialFunctionMaterialLayerBlend.h"
 #include "UObject/AssetRegistryTagsContext.h"
@@ -18,8 +19,9 @@
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialFunction)
 
-// The editor-only data class lives in MaterialBuild, behind the editor-only data host, which also lists the expressions. The other
-// bodies that read the expression graph live in Engine, behind the material build host.
+// The editor-only data class lives in MaterialBuild, behind the editor-only data host, which also lists the expressions. MaterialBuild
+// also overrides FMaterialFunctionInterfaceEditorEvents, which reads the expression graph. The preview material and the legacy
+// translator's compile and validation live in Engine, behind the material build host.
 
 UMaterialFunction::UMaterialFunction(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
@@ -60,7 +62,7 @@ UMaterialInterface* UMaterialFunction::GetPreviewMaterial()
 
 void UMaterialFunction::UpdateInputOutputTypes()
 {
-	UE::Materials::GetMaterialBuildHost().MaterialFunction_UpdateInputOutputTypes(*this);
+	GetPartial<FMaterialFunctionInterfaceEditorEvents>().UpdateInputOutputTypes();
 }
 
 void UMaterialFunction::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
@@ -72,7 +74,7 @@ void UMaterialFunction::PostEditChangeProperty(FPropertyChangedEvent& PropertyCh
 void UMaterialFunction::ForceRecompileForRendering(FMaterialUpdateContext& UpdateContext, UMaterial* InPreviewMaterial)
 {
 	UpdateInputOutputTypes();
-	UE::Materials::GetMaterialBuildHost().MaterialFunction_UpdateDependentFunctionCandidates(*this);
+	GetPartial<FMaterialFunctionInterfaceEditorEvents>().UpdateDependentFunctionCandidates();
 
 	Super::ForceRecompileForRendering(UpdateContext, InPreviewMaterial);
 }
@@ -81,7 +83,7 @@ void UMaterialFunction::ForceRecompileForRendering(FMaterialUpdateContext& Updat
 void UMaterialFunction::PreSave(FObjectPreSaveContext ObjectSaveContext)
 {
 #if WITH_EDITORONLY_DATA
-	UE::Materials::GetMaterialBuildHost().MaterialFunction_PreSaveEditorOnly(*this);
+	GetPartial<FMaterialFunctionInterfaceEditorEvents>().PreSaveEditorOnly();
 #endif
 
 	UMaterialFunctionInterface::PreSave(ObjectSaveContext);
@@ -94,7 +96,7 @@ void UMaterialFunction::Serialize(FArchive& Ar)
 	Ar.UsingCustomVersion(FFortniteMainBranchObjectVersion::GUID);
 
 #if WITH_EDITOR
-	UE::Materials::GetMaterialBuildHost().MaterialFunction_SerializeEditor(*this, Ar);
+	GetPartial<FMaterialFunctionInterfaceEditorEvents>().SerializeEditor(Ar);
 
 	if (Ar.UEVer() < VER_UE4_LIBRARY_CATEGORIES_AS_FTEXT)
 	{
@@ -137,7 +139,7 @@ void UMaterialFunction::PostLoad()
 	}
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
-	UE::Materials::GetMaterialBuildHost().MaterialFunction_PostLoadEditorOnly(*this);
+	GetPartial<FMaterialFunctionInterfaceEditorEvents>().PostLoadEditorOnly();
 #endif // WITH_EDITORONLY_DATA
 }
 
@@ -161,12 +163,12 @@ TConstArrayView<TObjectPtr<UMaterialExpression>> UMaterialFunction::GetExpressio
 #if WITH_EDITOR
 void UMaterialFunction::UpdateFromFunctionResource()
 {
-	UE::Materials::GetMaterialBuildHost().MaterialFunction_UpdateFromFunctionResource(*this);
+	GetPartial<FMaterialFunctionInterfaceEditorEvents>().UpdateFromFunctionResource();
 }
 
 void UMaterialFunction::GetInputsAndOutputs(TArray<FFunctionExpressionInput>& OutInputs, TArray<FFunctionExpressionOutput>& OutOutputs) const
 {
-	UE::Materials::GetMaterialBuildHost().MaterialFunction_GetInputsAndOutputs(*this, OutInputs, OutOutputs);
+	GetPartial<FMaterialFunctionInterfaceEditorEvents>().GetInputsAndOutputs(OutInputs, OutOutputs);
 }
 
 void UMaterialFunction::BeginCacheForCookedPlatformData(const ITargetPlatform* TargetPlatform)
@@ -180,7 +182,7 @@ void UMaterialFunction::BeginCacheForCookedPlatformData(const ITargetPlatform* T
 
 	// Call nodes are otherwise only refreshed when a material using this function loads or builds its cached data, so the saved call
 	// inputs/outputs would depend on what the cook loaded first. Only this package's stale nodes are written, before it saves.
-	UE::Materials::GetMaterialBuildHost().MaterialFunction_RefreshCallNodesForCook(*this);
+	GetPartial<FMaterialFunctionInterfaceEditorEvents>().RefreshCallNodesForCook();
 }
 #endif // WITH_EDITOR
 
@@ -201,19 +203,19 @@ int32 UMaterialFunction::Compile(FMaterialCompiler* Compiler, const FFunctionExp
 
 void UMaterialFunction::LinkIntoCaller(const TArray<FFunctionExpressionInput>& CallerInputs)
 {
-	UE::Materials::GetMaterialBuildHost().MaterialFunction_LinkIntoCaller(*this, CallerInputs);
+	GetPartial<FMaterialFunctionInterfaceEditorEvents>().LinkIntoCaller(CallerInputs);
 }
 
 void UMaterialFunction::UnlinkFromCaller()
 {
-	UE::Materials::GetMaterialBuildHost().MaterialFunction_UnlinkFromCaller(*this);
+	GetPartial<FMaterialFunctionInterfaceEditorEvents>().UnlinkFromCaller();
 }
 #endif // WITH_EDITOR
 
 #if WITH_EDITORONLY_DATA
 bool UMaterialFunction::IsDependent(UMaterialFunctionInterface* OtherFunction)
 {
-	return UE::Materials::GetMaterialBuildHost().MaterialFunction_IsDependent(*this, OtherFunction);
+	return GetPartial<FMaterialFunctionInterfaceEditorEvents>().IsDependent(OtherFunction);
 }
 
 bool UMaterialFunction::IterateDependentFunctions(TFunctionRef<bool(UMaterialFunctionInterface*)> Predicate) const
@@ -223,7 +225,7 @@ bool UMaterialFunction::IterateDependentFunctions(TFunctionRef<bool(UMaterialFun
 	{
 		return false;
 	}
-	return UE::Materials::GetMaterialBuildHost().MaterialFunction_IterateDependentFunctions(*this, Predicate);
+	return GetPartial<FMaterialFunctionInterfaceEditorEvents>().IterateDependentFunctions(Predicate);
 #else
 	return true;
 #endif
@@ -242,7 +244,7 @@ void UMaterialFunction::GetDependentFunctions(TArray<UMaterialFunctionInterface*
 #if WITH_EDITOR
 bool UMaterialFunction::HasFlippedCoordinates() const
 {
-	return UE::Materials::GetMaterialBuildHost().MaterialFunction_HasFlippedCoordinates(*this);
+	return GetPartial<FMaterialFunctionInterfaceEditorEvents>().HasFlippedCoordinates();
 }
 
 bool UMaterialFunction::IsUsingNewHLSLGenerator() const
@@ -255,6 +257,6 @@ void UMaterialFunctionMaterialLayerBlend::PostLoad()
 {
 	Super::PostLoad();
 #if WITH_EDITORONLY_DATA
-	UE::Materials::GetMaterialBuildHost().MaterialFunctionLayerBlend_PostLoadEditorOnly(*this);
+	GetPartial<FMaterialFunctionInterfaceEditorEvents>().PostLoadLegacyBlendInputs();
 #endif
 }

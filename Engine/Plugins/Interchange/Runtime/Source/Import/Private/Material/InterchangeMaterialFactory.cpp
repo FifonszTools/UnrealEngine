@@ -17,7 +17,6 @@
 #include "InterchangeTextureNode.h"
 #include "InterchangeTranslatorBase.h"
 #include "Materials/Material.h"
-#include "Materials/MaterialFunctionBuildData.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInstanceDynamicEngineData.h"
@@ -59,6 +58,7 @@
 #include "Materials/MaterialExpressionTextureSample.h"
 #include "Materials/MaterialExpressionThinTranslucentMaterialOutput.h"
 #include "Materials/MaterialExpressionVectorParameter.h"
+#include "Materials/MaterialFunctionBuildData.h"
 #endif //WITH_EDITOR
 
 #define LOCTEXT_NAMESPACE "InterchangeMaterialFactory"
