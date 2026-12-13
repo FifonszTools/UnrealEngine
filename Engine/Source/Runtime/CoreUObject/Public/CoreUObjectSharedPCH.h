@@ -12,6 +12,7 @@
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/CoreDelegates.h"
 #include "ProfilingDebugging/CsvProfiler.h"
+#include "Serialization/JsonWriter.h"
 #include "Misc/MemStack.h"
 #include "Misc/FrameRate.h"
 #include "Misc/EnumRange.h"
