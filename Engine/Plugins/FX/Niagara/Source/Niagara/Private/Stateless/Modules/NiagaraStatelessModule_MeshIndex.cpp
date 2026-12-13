@@ -5,7 +5,7 @@
 #include "Stateless/NiagaraStatelessParticleSimContext.h"
 
 #include "Interfaces/ITargetPlatform.h"
-#include "WeightedRandomSampler.h"
+#include "Math/WeightedRandomSampler.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraStatelessModule_MeshIndex)
 

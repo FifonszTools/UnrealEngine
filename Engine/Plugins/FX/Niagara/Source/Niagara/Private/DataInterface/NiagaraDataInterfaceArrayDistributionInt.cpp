@@ -8,9 +8,9 @@
 #include "NiagaraFunctionLibrary.h"
 #include "NiagaraShaderParametersBuilder.h"
 
+#include "Math/WeightedRandomSampler.h"
 #include "Misc/ScopeRWLock.h"
 #include "RenderGraphBuilder.h"
-#include "WeightedRandomSampler.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraDataInterfaceArrayDistributionInt)
 

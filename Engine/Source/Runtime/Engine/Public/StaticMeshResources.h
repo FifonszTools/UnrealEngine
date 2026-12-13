@@ -37,7 +37,7 @@
 #include "RenderTransform.h"
 #include "Templates/UniquePtr.h"
 #include "Serialization/BulkData.h"
-#include "WeightedRandomSampler.h"
+#include "Math/WeightedRandomSampler.h"
 #include "UObject/PerPlatformProperties.h"
 #include "RayTracingGeometry.h"
 #if WITH_EDITORONLY_DATA

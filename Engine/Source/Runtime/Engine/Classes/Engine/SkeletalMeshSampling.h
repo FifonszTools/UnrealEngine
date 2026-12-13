@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include "WeightedRandomSampler.h"
+#include "Math/WeightedRandomSampler.h"
 
 #include "SkeletalMeshSampling.generated.h"
 

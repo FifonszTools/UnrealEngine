@@ -27,12 +27,14 @@ GetEntryIndex takes two random floating values. This does not generate randoms f
 #include "Serialization/MemoryImage.h"
 #include "Serialization/MemoryLayout.h"
 
+#define UE_API CORE_API
+
 struct FWeightedRandomSampler
 {
 	DECLARE_TYPE_LAYOUT(FWeightedRandomSampler, Abstract);
 public:
-	ENGINE_API FWeightedRandomSampler();
-	ENGINE_API virtual ~FWeightedRandomSampler();
+	UE_API FWeightedRandomSampler();
+	UE_API virtual ~FWeightedRandomSampler();
 
 	/**
 	Takes two random values (0...1) and returns the corresponding element index.
@@ -50,9 +52,9 @@ public:
 
 	inline float GetTotalWeight()const { return TotalWeight; }
 
-	ENGINE_API virtual void Initialize();
+	UE_API virtual void Initialize();
 
-	ENGINE_API virtual void Serialize(FArchive& Ar);
+	UE_API virtual void Serialize(FArchive& Ar);
 
 	int32 GetNumEntries() const { return Prob.Num(); }
 
@@ -68,3 +70,5 @@ protected:
 	LAYOUT_FIELD(TMemoryImageArray<int32>, Alias);
 	LAYOUT_FIELD(float, TotalWeight);
 };
+
+#undef UE_API

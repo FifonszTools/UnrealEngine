@@ -6,11 +6,11 @@
 #include "Containers/Array.h"
 #include "Engine/SkeletalMesh.h"
 #include "Experimental/NiagaraMeshUvMappingHandle.h"
+#include "Math/WeightedRandomSampler.h"
 #include "NiagaraDataInterfaceMeshCommon.h"
 #include "NiagaraParameterStore.h"
 #include "Rendering/SkeletalMeshRenderData.h"
 #include "Templates/UniquePtr.h"
-#include "WeightedRandomSampler.h"
 
 #include "NiagaraDataInterfaceSkeletalMesh.generated.h"
 

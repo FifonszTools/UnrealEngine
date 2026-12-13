@@ -1,8 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-#include "WeightedRandomSampler.h"
-#include "Misc/DelayedAutoRegister.h"
+#include "Math/WeightedRandomSampler.h"
 
 IMPLEMENT_ABSTRACT_TYPE_LAYOUT(FWeightedRandomSampler);
 
@@ -30,7 +29,7 @@ void FWeightedRandomSampler::Initialize()
 	Alias.SetNumUninitialized(NumElements);
 
 	//Normalize weights and rescale to 0...NumElements.
-	float Scale = TotalWeight ? (NumElements / TotalWeight) : 0.0f;
+	float Scale = TotalWeight != 0.0f ? (float(NumElements) / TotalWeight) : 0.0f;
 	for (int32 i = NumElements - 1; i >= 0; --i)
 	{
 		P[i] *= Scale;

@@ -5,6 +5,7 @@
 
 #include "CoreMinimal.h"
 #include "Containers/IndirectArray.h"
+#include "Math/WeightedRandomSampler.h"
 #include "RawIndexBuffer.h"
 #include "RayTracingGeometry.h"
 #include "RenderResource.h"
@@ -12,7 +13,6 @@
 #include "StaticMeshSection.h"
 #include "StaticMeshVertexBuffers.h"
 #include "Templates/RefCounting.h"
-#include "WeightedRandomSampler.h"
 
 #define UE_API ENGINE_API
 
