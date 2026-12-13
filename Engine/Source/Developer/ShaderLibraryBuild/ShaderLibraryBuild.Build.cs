@@ -21,6 +21,12 @@ public class ShaderLibraryBuild : ModuleRules
 
 		PrivateDependencyModuleNames.AddRange([
 			"Json",
+		]);
+
+		// Only the TargetPlatform interfaces are used, reached through Core's GetTargetPlatformManagerRef. A link dependency
+		// would make programs that build target platforms (UnrealPak, DumpShaderMetadataToCSV) link every platform's
+		// target platform modules, including restricted platforms that a NotForLicensees program may not reference.
+		PrivateIncludePathModuleNames.AddRange([
 			"TargetPlatform",
 		]);
 

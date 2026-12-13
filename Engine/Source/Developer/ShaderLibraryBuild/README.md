@@ -17,7 +17,7 @@ Cooked games must not carry build code. The module supports only Editor and Prog
 - IoStoreUtilities: staging, which UnrealPak uses.
 
 ## Dependencies
-Only downward: Core, CoreUObject, RenderCore, RHI and ShaderRuntime (public), and Json, TargetPlatform and the GPUReshapeUE third-party library (private). Never cooker or editor modules.
+Only downward: Core, CoreUObject, RenderCore, RHI and ShaderRuntime (public), and Json and the GPUReshapeUE third-party library (private). TargetPlatform is an include path only: its interfaces are reached through Core's GetTargetPlatformManagerRef, and a link dependency would pull every platform's target platform modules into programs that force-build them. Never cooker or editor modules.
 
 ## What is in it
 - `FEditorShaderCodeArchive` (`ShaderLibrary/EditorShaderCodeArchive.h`): collects shader code and shader maps during a cook and writes the shader code archive.
