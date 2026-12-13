@@ -10,7 +10,9 @@
 #include "GlobalShaderMapCompiling.h"
 #include "HAL/IConsoleManager.h"
 #include "Logging/StructuredLog.h"
+#include "MaterialShaderMapBuildPrivate.h"
 #include "MaterialShared.h"
+#include "Materials/MaterialShaderMapBuild.h"
 #include "Misc/CoreMisc.h"
 #include "Misc/PackageAccessTracking.h"
 #include "Misc/PackageAccessTrackingOps.h"
@@ -145,7 +147,7 @@ void FMaterialShaderCompileJobManager::ProcessCompiledShaderMaps(
 				int32 JobIndex = 0;
 				if (FinishedJobs.Num() > 0)
 				{
-					CompilingShaderMap->ProcessCompilationResults(FinishedJobs, JobIndex, TimeBudget);
+					UE::MaterialBuild::ProcessShaderMapCompilationResults(*CompilingShaderMap, FinishedJobs, JobIndex, TimeBudget);
 					{
 						FScopeLock Lock(&CompileQueueSection);
 						for (int32 i = 0; i < JobIndex; ++i)
@@ -316,7 +318,7 @@ void FMaterialShaderCompileJobManager::ProcessCompiledShaderMaps(
 					MaterialDependencies.RemoveAt(MaterialIndex);
 					if (MaterialDependencies.Num() == 0 && CompilingShaderMap->CompilingMaterialNumExternalDependencies == 0)
 					{
-						CompilingShaderMap->ReleaseCompilingId();
+						UE::MaterialBuild::ReleaseShaderMapCompilingId(*CompilingShaderMap);
 					}
 					MaterialsToReleaseCompilingId.Add(Material);
 				}
@@ -340,11 +342,11 @@ void FMaterialShaderCompileJobManager::ProcessCompiledShaderMaps(
 					ShaderMapToUseForRendering->bCompilationFinalized = true;
 					if (ShaderMapToUseForRendering->bIsPersistent)
 					{
-						ShaderMapToUseForRendering->SaveToDerivedDataCache(FConservativeShaderParameters(SingleMaterial));
+						UE::MaterialBuild::SaveShaderMapToDDC(*ShaderMapToUseForRendering, FConservativeShaderParameters(SingleMaterial));
 					}
 				}
 
-				CompilingShaderMap->ReleaseCompilingId();
+				UE::MaterialBuild::ReleaseShaderMapCompilingId(*CompilingShaderMap);
 			}
 
 			if (TimeBudget < 0)

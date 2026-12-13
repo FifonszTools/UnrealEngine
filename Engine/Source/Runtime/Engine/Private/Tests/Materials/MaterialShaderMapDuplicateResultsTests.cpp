@@ -12,6 +12,7 @@
 #include "Materials/Material.h"
 #include "Materials/MaterialEditorOnlyData.h"
 #include "Materials/MaterialExpressionConstant3Vector.h"
+#include "Materials/MaterialShaderMapBuild.h"
 #include "RenderingThread.h"
 #include "Shader.h"
 #include "ShaderCompiler.h"
@@ -77,7 +78,7 @@ namespace MaterialShaderMapDuplicateResultsTests
 		float TimeBudget = TNumericLimits<float>::Max();
 		while (JobIndex < Jobs.Num())
 		{
-			ShaderMap.ProcessCompilationResults(Jobs, JobIndex, TimeBudget);
+			UE::MaterialBuild::ProcessShaderMapCompilationResults(ShaderMap, Jobs, JobIndex, TimeBudget);
 		}
 	}
 

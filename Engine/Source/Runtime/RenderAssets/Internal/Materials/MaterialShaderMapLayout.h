@@ -78,7 +78,7 @@ public:
 UE_API const FMaterialShaderMapLayout& AcquireMaterialShaderMapLayout(EShaderPlatform Platform, EShaderPermutationFlags Flags, const FMaterialShaderParameters& MaterialParameters);
 
 /**
- * Visits every shader of Layout that FMaterialShaderMap::SubmitCompileJobs compiles for Material: the shaders and
+ * Visits every shader of Layout that UE::MaterialBuild::SubmitShaderMapCompileJobs compiles for Material: the shaders and
  * pipelines Material caches, each pipeline stage with its pipeline, and each standalone shader unless a pipeline that
  * optimizes unused outputs replaces it.
  */

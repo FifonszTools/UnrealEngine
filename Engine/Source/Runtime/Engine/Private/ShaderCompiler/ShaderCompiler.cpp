@@ -79,6 +79,7 @@
 #include "Serialization/ArchiveSavePackageDataBuffer.h"
 #include "UObject/UObjectGlobals.h"
 #include "MaterialAsyncCacheTracker.h"
+#include "Materials/MaterialShaderMapBuild.h"
 #include "DerivedDataCache.h"
 #include "DerivedDataRequestOwner.h"
 #include "ShaderCacheSandbox.h"
@@ -885,7 +886,7 @@ void GetOutdatedShaderTypes(TArray<const FShaderType*>& OutdatedShaderTypes, TAr
 		}
 	}
 
-	FMaterialShaderMap::GetAllOutdatedTypes(OutdatedShaderTypes, OutdatedShaderPipelineTypes, OutdatedFactoryTypes);
+	UE::MaterialBuild::GetAllOutdatedShaderMapTypes(OutdatedShaderTypes, OutdatedShaderPipelineTypes, OutdatedFactoryTypes);
 
 	for (int32 TypeIndex = 0; TypeIndex < OutdatedShaderTypes.Num(); TypeIndex++)
 	{

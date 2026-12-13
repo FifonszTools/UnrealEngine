@@ -136,19 +136,6 @@ public:
 		const TCHAR* DebugDescription,
 		const TCHAR* DebugExtension
 		);
-
-	/**
-	 * Either creates a new instance of this type or returns an equivalent existing shader.
-	 * @param Material - The material to link the shader with.
-	 * @param CurrentJob - Compile job that was enqueued by BeginCompileShader.
-	 */
-	UE_API FShader* FinishCompileShader(
-		const FMaterialUniformView& Uniforms,
-		uint64 MaterialShaderMapHash,
-		const FShaderCompileJob& CurrentJob,
-		const FShaderPipelineType* ShaderPipeline,
-		const FString& InDebugDescription
-		) const;
 #endif // WITH_EDITOR
 
 	/**

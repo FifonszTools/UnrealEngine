@@ -22,8 +22,6 @@
 
 #define UE_API RENDERASSETS_API
 
-struct FMaterialShaderMapAsyncLoadContext;
-
 class FArchive;
 class FDataValidationContext;
 class FMaterial;
@@ -31,23 +29,13 @@ class FMaterialCompilationOutput;
 class FMaterialCompiler;
 class FMaterialEmitter;
 class FMaterialResource;
-class FMaterialShaderMap;
 class FMaterialShaderMapId;
-class FMaterialShaderType;
-class FMaterialUniformView;
 class FMaterialUpdateContext;
-class FMeshMaterialShaderType;
 class FObjectPreSaveContext;
 class FProperty;
 class FReferenceCollector;
-class FShader;
-class FShaderCommonCompileJob;
-class FShaderCompileJob;
 class FShaderParametersMetadata;
-class FShaderPipelineType;
-class FShaderType;
 class FTransactionObjectEvent;
-class FVertexFactoryType;
 class ITargetPlatform;
 class UClass;
 class UMaterial;
@@ -65,13 +53,10 @@ class UTexture;
 enum class EDataValidationResult : uint8;
 enum class EMaterialShaderPrecompileMode;
 enum class EMaterialTranslateValidationFlags : uint32;
-enum class EShaderCompileJobPriority : uint8;
-enum class EShaderPermutationFlags : uint32;
 enum EMaterialProperty : int;
 namespace EMaterialQualityLevel { enum Type : uint8; }
 
 struct FAppendToClassSchemaContext;
-struct FConservativeShaderParameters;
 struct FExpressionInput;
 struct FFunctionExpressionOutput;
 struct FMaterialAnalysisResult;
@@ -150,105 +135,6 @@ public:
 	virtual bool MaterialFunction_ValidateFunctionUsage(UMaterialFunction& Function, FMaterialCompiler* Compiler, const FFunctionExpressionOutput& Output) = 0;
 	virtual int32 MaterialFunction_Compile(UMaterialFunction& Function, FMaterialCompiler* Compiler, const FFunctionExpressionOutput& Output) = 0;
 
-	// Mesh material shader compilation
-	virtual void BeginCompileMeshMaterialShader(
-		const FMeshMaterialShaderType& ShaderType,
-		EShaderCompileJobPriority Priority,
-		uint32 ShaderMapJobId,
-		int32 PermutationId,
-		EShaderPlatform Platform,
-		EShaderPermutationFlags PermutationFlags,
-		const FMaterial* Material,
-		const FMaterialCompilationOutput& CompilationOutput,
-		FSharedShaderCompilerEnvironment* MaterialEnvironment,
-		const FVertexFactoryType* VertexFactoryType,
-		TArray<TRefCountPtr<FShaderCommonCompileJob>>& NewJobs,
-		const FString& DebugGroupName,
-		const TCHAR* DebugDescription,
-		const TCHAR* DebugExtension) = 0;
-
-	virtual void BeginCompileMeshMaterialShaderPipeline(
-		EShaderCompileJobPriority Priority,
-		uint32 ShaderMapJobId,
-		int32 PermutationId,
-		EShaderPlatform Platform,
-		EShaderPermutationFlags PermutationFlags,
-		const FMaterial* Material,
-		const FMaterialCompilationOutput& CompilationOutput,
-		FSharedShaderCompilerEnvironment* MaterialEnvironment,
-		const FVertexFactoryType* VertexFactoryType,
-		const FShaderPipelineType* ShaderPipeline,
-		TArray<TRefCountPtr<FShaderCommonCompileJob>>& NewJobs,
-		const FString& DebugGroupName,
-		const TCHAR* DebugDescription,
-		const TCHAR* DebugExtension) = 0;
-
-	virtual FShader* FinishCompileMeshMaterialShader(
-		const FMeshMaterialShaderType& ShaderType,
-		const FMaterialUniformView& Uniforms,
-		uint64 MaterialShaderMapHash,
-		const FShaderCompileJob& CurrentJob,
-		const FShaderPipelineType* ShaderPipelineType,
-		const FString& InDebugDescription) = 0;
-
-	// Material shader compilation (FMaterialShaderType)
-	virtual void BeginCompileMaterialShader(
-		const FMaterialShaderType& ShaderType,
-		EShaderCompileJobPriority Priority,
-		uint32 ShaderMapJobId,
-		int32 PermutationId,
-		const FMaterial* Material,
-		const FMaterialCompilationOutput& CompilationOutput,
-		FSharedShaderCompilerEnvironment* MaterialEnvironment,
-		EShaderPlatform Platform,
-		EShaderPermutationFlags PermutationFlags,
-		TArray<TRefCountPtr<FShaderCommonCompileJob>>& NewJobs,
-		const FString& DebugGroupName,
-		const TCHAR* DebugDescription,
-		const TCHAR* DebugExtension) = 0;
-
-	virtual void BeginCompileMaterialShaderPipeline(
-		EShaderCompileJobPriority Priority,
-		uint32 ShaderMapJobId,
-		EShaderPlatform Platform,
-		EShaderPermutationFlags PermutationFlags,
-		const FMaterial* Material,
-		const FMaterialCompilationOutput& CompilationOutput,
-		FSharedShaderCompilerEnvironment* MaterialEnvironment,
-		const FShaderPipelineType* ShaderPipeline,
-		TArray<TRefCountPtr<FShaderCommonCompileJob>>& NewJobs,
-		const FString& DebugGroupName,
-		const TCHAR* DebugDescription,
-		const TCHAR* DebugExtension) = 0;
-
-	virtual FShader* FinishCompileMaterialShader(
-		const FMaterialShaderType& ShaderType,
-		const FMaterialUniformView& Uniforms,
-		uint64 MaterialShaderMapHash,
-		const FShaderCompileJob& CurrentJob,
-		const FShaderPipelineType* ShaderPipelineType,
-		const FString& InDebugDescription) = 0;
-
-	// FMaterialShaderMapId & FMaterialShaderMap build/DDC hooks
-	virtual void AppendShaderMapIdKeyString(const FMaterialShaderMapId& ShaderMapId, FUtf8StringBuilderBase& KeyString, bool bIncludeSourceAndMaterialState, bool bIncludeKeyStringShaderDependencies) = 0;
-	virtual bool IsDeserializingMaterialShaderMapOnCompletion() = 0;
-	virtual FRWLock* GetDeserializingMaterialShaderMapsLock() = 0;
-	virtual void GetAllOutdatedShaderMapTypes(TArray<const FShaderType*>& OutdatedShaderTypes, TArray<const FShaderPipelineType*>& OutdatedShaderPipelineTypes, TArray<const FVertexFactoryType*>& OutdatedFactoryTypes) = 0;
-	virtual void LoadShaderMapFromDDC(const FMaterial* Material, const FMaterialShaderMapId& ShaderMapId, EShaderPlatform InPlatform, const ITargetPlatform* TargetPlatform, TRefCountPtr<FMaterialShaderMap>& InOutShaderMap, FString& OutDDCKeyDesc) = 0;
-	virtual TSharedRef<FMaterialShaderMapAsyncLoadContext> BeginLoadShaderMapFromDDC(const FMaterial* Material, const FMaterialShaderMapId& ShaderMapId, EShaderPlatform InPlatform, const ITargetPlatform* TargetPlatform, TRefCountPtr<FMaterialShaderMap>& InShaderMap, FString& OutDDCKeyDesc) = 0;
-	virtual void SaveShaderMapToDDC(FMaterialShaderMap& ShaderMap, const FConservativeShaderParameters& ShaderParameters) = 0;
-	virtual FMaterialShaderMap* FindCompilingShaderMap(uint32 CompilingId) = 0;
-	virtual uint32 AcquireShaderMapCompilingId(FMaterialShaderMap& ShaderMap, const TRefCountPtr<FSharedShaderCompilerEnvironment>& InMaterialEnvironment) = 0;
-	virtual void ReleaseShaderMapCompilingId(FMaterialShaderMap& ShaderMap) = 0;
-	virtual void AddShaderMapCompilingDependency(FMaterialShaderMap& ShaderMap, FMaterial* Material) = 0;
-	virtual void RemoveShaderMapCompilingDependency(FMaterialShaderMap& ShaderMap, FMaterial* Material) = 0;
-	virtual void CheckReleaseShaderMapCompilingId(FMaterialShaderMap& ShaderMap) = 0;
-	virtual int32 SubmitShaderMapCompileJobs(const FMaterialShaderMap& ShaderMap, uint32 CompilingShaderMapId, const FMaterial* Material, const TRefCountPtr<FSharedShaderCompilerEnvironment>& MaterialEnvironment, EShaderCompileJobPriority InPriority) = 0;
-	virtual void CompileShaderMap(FMaterialShaderMap& ShaderMap, FMaterial* Material, const FMaterialShaderMapId& InShaderMapId, const TRefCountPtr<FSharedShaderCompilerEnvironment>& MaterialEnvironment, const FMaterialCompilationOutput& InMaterialCompilationOutput, EShaderPlatform InPlatform, EMaterialShaderPrecompileMode PrecompileMode) = 0;
-	virtual FShader* ProcessShaderMapCompilationResultsForSingleJob(FMaterialShaderMap& ShaderMap, FShaderCompileJob* SingleJob, const FShaderPipelineType* ShaderPipeline, uint64 MaterialShaderMapHash) = 0;
-	virtual void AppendShaderMapCompileStateDebugInfo(const FMaterialShaderMap& ShaderMap, FStringBuilderBase& OutDebugInfo) = 0;
-	virtual void ProcessShaderMapCompilationResults(FMaterialShaderMap& ShaderMap, const TArray<TRefCountPtr<FShaderCommonCompileJob>>& InCompilationResults, int32& InOutJobIndex, float& TimeBudget) = 0;
-
 	// FMaterial & FMaterialResource bodies that need Engine code: the translation dispatcher, the HLSL material translator,
 	// the preshader debug printer or UMaterial's Engine build data. The cache and compile path is on IMaterialCompileHost.
 	virtual bool FMaterial_Translate(FMaterial& Material, const FMaterialShaderMapId& InShaderMapId, const FStaticParameterSet& InStaticParameters, const ITargetPlatform* InTargetPlatform, FMaterialCompilationOutput& OutCompilationOutput, TRefCountPtr<FSharedShaderCompilerEnvironment>& OutMaterialEnvironment) = 0;
@@ -259,7 +145,6 @@ public:
 	virtual bool FMaterialResource_CheckInValidStateForCompilation(const FMaterialResource& Resource, FMaterialCompiler* Compiler) = 0;
 	virtual int32 FMaterialResource_CompilePropertyAndSetMaterialProperty(const FMaterialResource& Resource, EMaterialProperty Property, FMaterialCompiler* Compiler, EShaderFrequency OverrideShaderFrequency, bool bUsePreviousFrameTime) = 0;
 	virtual int32 FMaterialResource_CompileCustomAttribute(const FMaterialResource& Resource, const FGuid& AttributeID, FMaterialCompiler* Compiler) = 0;
-	virtual void FMaterialResource_RemoveForcedDynamicStaticSwitches(const FMaterialResource& Resource, FStaticParameterSet& CompositedStaticParameters, EShaderPlatform Platform) = 0;
 
 	// FMaterialAsyncCacheTracker hooks
 	virtual void AsyncCache_FinishPendingFor(const UMaterialInterface& Interface) = 0;
@@ -292,7 +177,6 @@ public:
 	virtual int32 Material_CompilePropertyEx(UMaterial& Material, FMaterialCompiler* Compiler, const FGuid& AttributeID) = 0;
 	virtual bool Material_ShouldForcePlanePreview(UMaterial& Material) = 0;
 	virtual bool Material_SetMaterialUsageEditor(UMaterial& Material, int32 Usage) = 0;
-	virtual uint64 Material_GetForceRecompileTextureIdsHash(const UMaterial& Material) = 0;
 	virtual void Material_AllMaterialsCacheResourceShadersForRendering(bool bUpdateProgressDialog, bool bCacheAllRemainingShaders) = 0;
 	virtual void Material_PreSaveEditor(UMaterial& Material, FObjectPreSaveContext ObjectSaveContext) = 0;
 	virtual void Material_RebuildShadingModelField(UMaterial& Material) = 0;

@@ -212,7 +212,7 @@ void FMaterialResource::BuildShaderMapIdOverride(const FBuildShaderMapIdArgs& Ar
 		MaterialInstance->GetStaticParameterValues(CompositedStaticParameters);
 		if (OutId.bUsingNewHLSLGenerator)
 		{
-			UE::Materials::GetMaterialBuildHost().FMaterialResource_RemoveForcedDynamicStaticSwitches(*this, CompositedStaticParameters, Args.Platform);
+			Material->GetPartial<FMaterialInterfaceEditorEvents>().RemoveForcedDynamicStaticSwitches(CompositedStaticParameters, Args.Platform);
 		}
 		OutId.UpdateFromParameterSet(CompositedStaticParameters);
 	}
@@ -222,7 +222,7 @@ void FMaterialResource::BuildShaderMapIdOverride(const FBuildShaderMapIdArgs& Ar
 		Material->GetStaticParameterValues(CompositedStaticParameters);
 		if (OutId.bUsingNewHLSLGenerator)
 		{
-			UE::Materials::GetMaterialBuildHost().FMaterialResource_RemoveForcedDynamicStaticSwitches(*this, CompositedStaticParameters, Args.Platform);
+			Material->GetPartial<FMaterialInterfaceEditorEvents>().RemoveForcedDynamicStaticSwitches(CompositedStaticParameters, Args.Platform);
 		}
 		OutId.UpdateFromParameterSet(CompositedStaticParameters);
 	}
@@ -1872,7 +1872,7 @@ static FAutoConsoleVariable GCompileMaterialsForShaderFormatCVar(
 #if WITH_EDITOR
 uint64 UMaterial::GetForceRecompileTextureIdsHash() const
 {
-	return UE::Materials::GetMaterialBuildHost().Material_GetForceRecompileTextureIdsHash(*this);
+	return GetPartial<FMaterialInterfaceEditorEvents>().GetForceRecompileTextureIdsHash();
 }
 #endif // WITH_EDITOR
 

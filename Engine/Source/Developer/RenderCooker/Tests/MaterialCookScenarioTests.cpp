@@ -7,6 +7,7 @@
 
 #if WITH_LOW_LEVEL_TESTS && WITH_EDITOR
 
+#include "HAL/IConsoleManager.h"
 #include "MaterialCachedData.h"
 #include "MaterialCookFixture.h"
 #include "MaterialExpressionCookTestTypes.h"
@@ -22,7 +23,9 @@
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterfaceEditorEvents.h"
+#include "Materials/MaterialStaticSwitchBranchOverrideRegistry.h"
 #include "MaterialShared.h"
+#include "Misc/ScopeExit.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "ShaderCompilerCore.h"
@@ -295,6 +298,63 @@ TEST_CASE("RenderCooker::MaterialCook::A material goes from graph to cooked pack
 			Owner->GetPartial<FMaterialInterfaceEditorEvents>().ValidateCachedExpressionData(CachedData);
 			CHECK(IncludePaths.Array() == Expected);
 		}
+	}
+
+	SECTION("A material's shader map id carries its build data without Engine")
+	{
+		// A texture stand-in and a static switch parameter. The load builds the cached expression data, which lists the
+		// switch among the material's static parameters. Only the MIR translator lets an override make a switch dynamic.
+		UMaterialExpressionCookTestTextureState* TextureState = NewObject<UMaterialExpressionCookTestTextureState>(Material, TEXT("TextureState"));
+		TextureState->TextureStateHash = 0x1234;
+		UMaterialExpressionCookTestStaticSwitch* Switch = NewObject<UMaterialExpressionCookTestStaticSwitch>(Material, TEXT("Switch"));
+		Switch->ParameterName = TEXT("Switch");
+		UMaterialEditorOnlyData* EditorOnlyData = Material->GetEditorOnlyData();
+		REQUIRE(EditorOnlyData);
+		EditorOnlyData->ExpressionCollection.Expressions = { TextureState, Switch };
+		EditorOnlyData->BaseColor.Connect(0, TextureState);
+		EditorOnlyData->EmissiveColor.Connect(0, Switch);
+		Material->bMaterialTranslatorProfileOverridden = true;
+		Material->MaterialTranslatorProfile = EMaterialTranslatorProfile::Standard;
+
+		UMaterial* Loaded = Fixture.SaveAndReload<UMaterial>(*Package, TEXT("M_Test"));
+		REQUIRE(Loaded);
+		UMaterialExpressionCookTestTextureState* LoadedTextureState = FindObject<UMaterialExpressionCookTestTextureState>(Loaded, TEXT("TextureState"));
+		REQUIRE(LoadedTextureState);
+		CHECK(LoadedTextureState->TextureStateHash == 0x1234);
+
+		// The id of the material's own resource, without the inputs every material shares.
+		FMaterialResource Resource;
+		Resource.SetMaterial(Loaded, nullptr, SP_PCD3D_SM6);
+		auto BuildId = [&Resource]()
+		{
+			FMaterialShaderMapId Id;
+			Resource.BuildShaderMapId(Id, nullptr, EMaterialKeyInclude((uint32)EMaterialKeyInclude::SourceAndMaterialState | (uint32)EMaterialKeyInclude::UObjectData));
+			return Id;
+		};
+		auto HasSwitch = [](const FMaterialShaderMapId& Id)
+		{
+			return Id.GetStaticSwitchParameters().ContainsByPredicate([](const FStaticSwitchParameter& Parameter) { return Parameter.ParameterInfo.Name == TEXT("Switch"); });
+		};
+
+		// The texture state of the expressions goes into the id only while r.Material.TextureStateInShaderMapHash is on (its
+		// default); the read-only setting comes from startup configuration.
+		IConsoleVariable* TextureStateCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Material.TextureStateInShaderMapHash"));
+		REQUIRE(TextureStateCVar);
+		const uint64 ExpectedTextureStateHash = TextureStateCVar->GetBool() ? 0x1234 : 0;
+		const FMaterialShaderMapId WithTextureState = BuildId();
+		LoadedTextureState->TextureStateHash = 0;
+		const FMaterialShaderMapId WithoutTextureState = BuildId();
+		CHECK(WithTextureState.TextureReferencesHash - WithoutTextureState.TextureReferencesHash == ExpectedTextureStateHash);
+
+		// The switch is a static parameter of the id until an override makes it dynamic on every platform.
+		CHECK(WithTextureState.bUsingNewHLSLGenerator);
+		CHECK(HasSwitch(WithTextureState));
+		FMaterialStaticSwitchBranchOverride ForceDynamic;
+		ForceDynamic.ParameterName = TEXT("Switch");
+		ForceDynamic.Override = EMaterialStaticSwitchBranchOverride::ForceDynamic;
+		UMaterialStaticSwitchBranchOverrideRegistry::SetTransientOverrides(*Loaded, { ForceDynamic });
+		ON_SCOPE_EXIT { UMaterialStaticSwitchBranchOverrideRegistry::ClearTransientOverrides(*Loaded); };
+		CHECK_FALSE(HasSwitch(BuildId()));
 	}
 }
 

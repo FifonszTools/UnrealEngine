@@ -9,8 +9,9 @@
 
 #include "MeshMaterialShaderType.h"
 
-#include "MaterialShared.h"
 #include "GlobalBeginCompileShader.h"
+#include "MaterialShaderMapBuildPrivate.h"
+#include "MaterialShared.h"
 #include "ShaderCompileJobManager.h"
 #include "ShaderDiagnostics.h"
 #include "VertexFactory.h"
@@ -18,7 +19,7 @@
 // defined in MaterialShaderMapBuild.cpp
 void UpdateMaterialShaderCompilingStats(const FMaterial* Material);
 
-namespace UE::Materials::Private
+namespace UE::MaterialBuild
 {
 
 static void PrepareMeshMaterialShaderCompileJob(
@@ -100,7 +101,7 @@ static inline FString GetJobName(const FShaderCompileJob* SingleJob, const FShad
 	return String;
 }
 
-MATERIALBUILD_API void BeginCompileMeshMaterialShaderImpl(
+void BeginCompileMeshMaterialShader(
 	const FMeshMaterialShaderType& ShaderType,
 	EShaderCompileJobPriority Priority,
 	uint32 ShaderMapJobId,
@@ -124,7 +125,7 @@ MATERIALBUILD_API void BeginCompileMeshMaterialShaderImpl(
 	}
 }
 
-MATERIALBUILD_API void BeginCompileMeshMaterialShaderPipelineImpl(
+void BeginCompileMeshMaterialShaderPipeline(
 	EShaderCompileJobPriority Priority,
 	uint32 ShaderMapJobId,
 	int32 PermutationId,
@@ -155,7 +156,7 @@ MATERIALBUILD_API void BeginCompileMeshMaterialShaderPipelineImpl(
 	}
 }
 
-MATERIALBUILD_API FShader* FinishCompileMeshMaterialShaderImpl(
+FShader* FinishCompileMeshMaterialShader(
 	const FMeshMaterialShaderType& ShaderType,
 	const FMaterialUniformView& Uniforms,
 	uint64 MaterialShaderMapHash,
@@ -178,6 +179,6 @@ MATERIALBUILD_API FShader* FinishCompileMeshMaterialShaderImpl(
 	return Shader;
 }
 
-} // namespace UE::Materials::Private
+} // namespace UE::MaterialBuild
 
 #endif // WITH_EDITOR

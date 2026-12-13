@@ -1484,11 +1484,6 @@ struct FMaterialBuildAccess
 		return Resource.Material->CompilePropertyEx(Compiler, AttributeID);
 	}
 
-	static void RemoveForcedDynamicStaticSwitches(const FMaterialResource& Resource, FStaticParameterSet& CompositedStaticParameters, EShaderPlatform Platform)
-	{
-		Resource.Material->GetPartial<FMaterialBuildData>().RemoveForcedDynamicStaticSwitches(CompositedStaticParameters, Platform);
-	}
-
 	// See IMaterialBuildEngineHost::ApplyLegacyPostLoadFixups.
 	static void ApplyLegacyPostLoadFixups(UMaterial& Material, bool bNeedsDecalFix)
 	{
@@ -1932,11 +1927,6 @@ int32 FMaterialResource_CompileCustomAttributeImpl(const FMaterialResource& Reso
 	return FMaterialBuildAccess::CompileCustomAttribute(Resource, AttributeID, Compiler);
 }
 
-void FMaterialResource_RemoveForcedDynamicStaticSwitchesImpl(const FMaterialResource& Resource, FStaticParameterSet& CompositedStaticParameters, EShaderPlatform Platform)
-{
-	FMaterialBuildAccess::RemoveForcedDynamicStaticSwitches(Resource, CompositedStaticParameters, Platform);
-}
-
 bool Material_CanEditChangeImpl(const UMaterial& Material, const FProperty* InProperty)
 {
 	return FMaterialBuildEngineFixups::CanEditChange(Material, InProperty);
@@ -2196,11 +2186,6 @@ bool Material_ShouldForcePlanePreviewImpl(UMaterial& Material)
 bool Material_SetMaterialUsageEditorImpl(UMaterial& Material, int32 Usage)
 {
 	return FMaterialBuildAccess::SetMaterialUsageEditor(Material, Usage);
-}
-
-uint64 Material_GetForceRecompileTextureIdsHashImpl(const UMaterial& Material)
-{
-	return Material.GetPartial<FMaterialBuildData>().GetForceRecompileTextureIdsHash();
 }
 
 void Material_AllMaterialsCacheResourceShadersForRenderingImpl(bool bUpdateProgressDialog, bool bCacheAllRemainingShaders)

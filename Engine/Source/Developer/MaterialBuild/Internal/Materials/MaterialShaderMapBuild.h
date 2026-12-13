@@ -3,20 +3,28 @@
 
 #pragma once
 
+#include "Containers/Array.h"
 #include "Containers/ArrayView.h"
 #include "CoreTypes.h"
 #include "HAL/CriticalSection.h"
 #include "Materials/MaterialSharedInternal.h"
 #include "RHIShaderPlatform.h"
+#include "Templates/RefCounting.h"
 
 #if WITH_EDITOR
 
 #define UE_API MATERIALBUILD_API
 
 class FMaterial;
+class FMaterialShaderMap;
+class FShaderCommonCompileJob;
+class FShaderPipelineType;
+class FShaderType;
+class FVertexFactoryType;
 namespace UE::Cook { class FCookEventContext; }
 struct FAppendToClassSchemaContext;
 struct FMaterialResourceForCooking;
+struct FSharedShaderCompilerEnvironment;
 
 /** Returns true if the current thread is deserializing a material shader map on its DDC completion callback. */
 UE_API bool IsDeserializingMaterialShaderMapOnCompletion();
@@ -38,6 +46,23 @@ extern UE_API bool GAllowSkipAlphaComputationForMaterialBlend;
 
 /** Blocks until all in-flight async material shader-map DDC key validations complete, asserting on any mismatch. */
 UE_API void WaitForPendingMaterialShaderMapDDCKeyValidations();
+
+namespace UE::MaterialBuild
+{
+
+/**
+ * Gives ShaderMap a compiling id, unique among the shader maps compiling, under which it can be found while it compiles.
+ * Returns its id, the one it already has if it has one.
+ */
+UE_API uint32 AcquireShaderMapCompilingId(FMaterialShaderMap& ShaderMap, const TRefCountPtr<FSharedShaderCompilerEnvironment>& MaterialEnvironment);
+
+/** Sorts the compiled jobs of InCompilationResults, from InOutJobIndex on, into ShaderMap and its mesh shader maps, until TimeBudget runs out. */
+UE_API void ProcessShaderMapCompilationResults(FMaterialShaderMap& ShaderMap, const TArray<TRefCountPtr<FShaderCommonCompileJob>>& InCompilationResults, int32& InOutJobIndex, float& TimeBudget);
+
+/** Gets the outdated types of all loaded material shader maps. */
+UE_API void GetAllOutdatedShaderMapTypes(TArray<const FShaderType*>& OutdatedShaderTypes, TArray<const FShaderPipelineType*>& OutdatedShaderPipelineTypes, TArray<const FVertexFactoryType*>& OutdatedFactoryTypes);
+
+} // namespace UE::MaterialBuild
 
 namespace UE::MaterialInterface::Private
 {

@@ -37,7 +37,7 @@ UE_API TArray<FDebugShaderTypeInfo> GetShadersUsingCompilationParameters_GameThr
 /**
  * Visits every shader the shader map of the material for the platform and quality level holds, without compiling it:
  * each material shader (null vertex factory type), each mesh material shader, and each stage of each shader pipeline
- * (non-null pipeline type), with its permutation id, filtered as FMaterialShaderMap::SubmitCompileJobs filters them.
+ * (non-null pipeline type), with its permutation id, filtered as UE::MaterialBuild::SubmitShaderMapCompileJobs filters them.
  * InTargetPlatform selects the layout the cook builds for that platform (no editor-only shaders); null is the editor's
  * own. InQualityLevel EMaterialQualityLevel::Num is the quality-less resource.
  * The layout depends on the material's translation. InCompiledShaderMap, a compile of that shader map, supplies it;

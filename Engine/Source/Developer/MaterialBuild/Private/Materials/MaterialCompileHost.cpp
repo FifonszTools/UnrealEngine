@@ -37,6 +37,7 @@
 #include "MaterialAsyncCacheTracker.h"
 #include "MaterialCacheAttemptValidation.h"
 #include "MaterialKeyGeneratorContext.h"
+#include "MaterialShaderMapBuildPrivate.h"
 #include "Materials/MaterialShaderMapBuild.h"
 #include "Materials/MaterialShaderMapKey.h"
 #include "Materials/Translation/MaterialTranslatorDDC.h"
@@ -331,7 +332,7 @@ static struct FMaterialSharedBuildAccess final : IMaterialCompileHost
 
 			Material.GameThreadCompilingShaderMapId = CompilingShaderMapId;
 			check(Material.GameThreadCompilingShaderMapId != 0u);
-			InMaterialShaderMap->AddCompilingDependency(&Material);
+			UE::MaterialBuild::AddShaderMapCompilingDependency(*InMaterialShaderMap, &Material);
 
 			Material.GameThreadPendingCompilerEnvironment = InMaterialShaderMap->GetPendingCompilerEnvironment();
 			Material.GameThreadShaderMapSubmittedPriority = EShaderCompileJobPriority::None;
@@ -355,7 +356,7 @@ static struct FMaterialSharedBuildAccess final : IMaterialCompileHost
 			FMaterialShaderMap* PrevShaderMap = FMaterialShaderMap::FindCompilingShaderMap(Material.GameThreadCompilingShaderMapId);
 			if (PrevShaderMap)
 			{
-				PrevShaderMap->RemoveCompilingDependency(&Material);
+				UE::MaterialBuild::RemoveShaderMapCompilingDependency(*PrevShaderMap, &Material);
 			}
 			Material.GameThreadCompilingShaderMapId = 0u;
 			bReleased = true;
@@ -815,7 +816,7 @@ static struct FMaterialSharedBuildAccess final : IMaterialCompileHost
 					if (bSkipCompilationOnPostLoad == false || Material.IsRequiredComplete())
 					{
 						TRefCountPtr<FMaterialShaderMap> LoadedShaderMap;
-						Attempt->Pending = FMaterialShaderMap::BeginLoadFromDerivedDataCache(&Material, ShaderMapId, Material.GetShaderPlatform(), TargetPlatform, LoadedShaderMap, DDCKeyHash);
+						Attempt->Pending = UE::MaterialBuild::BeginLoadShaderMapFromDDC(&Material, ShaderMapId, Material.GetShaderPlatform(), TargetPlatform, LoadedShaderMap, DDCKeyHash);
 					}
 				}
 
@@ -851,7 +852,7 @@ static struct FMaterialSharedBuildAccess final : IMaterialCompileHost
 		}
 
 		// In editor, we split the function in half with the remaining to be called as part of the
-		// FinishCacheShaders once the DDC call initiated in BeginLoadFromDerivedDataCache above has finished.
+		// FinishCacheShaders once the DDC call initiated in BeginLoadShaderMapFromDDC above has finished.
 		FMaterial* MaterialPtr = &Material;
 		Attempt->Completion = [MaterialPtr, ShaderMapId, DDCKeyHash, bBeginFoundCompiling, PrecompileMode, TargetPlatform, CompletionCallback = MoveTemp(CompletionCallback)](TSharedPtr<FMaterialShaderMap::FAsyncLoadContext> Pending)
 		{
@@ -1351,7 +1352,7 @@ static struct FMaterialSharedBuildAccess final : IMaterialCompileHost
 				}
 			}
 
-			// These jobs bypass FMaterialShaderMap::SubmitCompileJobs, which normally reports debug paths, so also report them here.
+			// These jobs bypass UE::MaterialBuild::SubmitShaderMapCompileJobs, which normally reports debug paths, so also report them here.
 			UE::MaterialDebug::ReportShaderDebugInfoPath(Material, Material.GetShaderPlatform());
 
 			GShaderCompileJobManager->SubmitJobs(CompileJobs, Material.GetBaseMaterialPathName(), Material.GameThreadShaderMap->GetDebugDescription());
@@ -1447,7 +1448,7 @@ static struct FMaterialSharedBuildAccess final : IMaterialCompileHost
 				// No support for background async compile
 				PrecompileMode = EMaterialShaderPrecompileMode::Synchronous;
 			}
-			NewShaderMap->Compile(&Material, ShaderMapId, MaterialEnvironment, NewCompilationOutput, Material.GetShaderPlatform(), PrecompileMode);
+			UE::MaterialBuild::CompileShaderMap(*NewShaderMap, &Material, ShaderMapId, MaterialEnvironment, NewCompilationOutput, Material.GetShaderPlatform(), PrecompileMode);
 
 			// early in the startup we can save some time by compiling all special/default materials asynchronously, even if normally they are synchronous
 			if (PrecompileMode == EMaterialShaderPrecompileMode::Synchronous && !PoolSpecialMaterialsCompileJobs())
@@ -1470,7 +1471,7 @@ static struct FMaterialSharedBuildAccess final : IMaterialCompileHost
 				Material.ReleaseGameThreadCompilingShaderMap();
 				Material.ReleaseRenderThreadCompilingShaderMap();
 
-				NewShaderMap->ReleaseCompilingId();
+				UE::MaterialBuild::ReleaseShaderMapCompilingId(*NewShaderMap);
 				check(NewShaderMap->GetCompilingId() == 0u);
 
 				// Tell the map it was successful even though we didn't compile shaders into.
@@ -1514,7 +1515,7 @@ static struct FMaterialSharedBuildAccess final : IMaterialCompileHost
 				check(Material.GameThreadPendingCompilerEnvironment.IsValid());
 
 				Material.GameThreadShaderMapSubmittedPriority = Priority;
-				Material.GameThreadShaderMap->SubmitCompileJobs(Material.GameThreadCompilingShaderMapId, &Material, Material.GameThreadPendingCompilerEnvironment, Priority);
+				UE::MaterialBuild::SubmitShaderMapCompileJobs(*Material.GameThreadShaderMap, Material.GameThreadCompilingShaderMapId, &Material, Material.GameThreadPendingCompilerEnvironment, Priority);
 			}
 		}
 	}
@@ -1532,7 +1533,7 @@ static struct FMaterialSharedBuildAccess final : IMaterialCompileHost
 			if (SubmittedPriority == EShaderCompileJobPriority::None || Priority > SubmittedPriority)
 			{
 				Material.RenderingThreadShaderMapSubmittedPriority = (int8)Priority;
-				Material.RenderingThreadShaderMap->SubmitCompileJobs(Material.RenderingThreadCompilingShaderMapId, &Material, Material.RenderingThreadPendingCompilerEnvironment, Priority);
+				UE::MaterialBuild::SubmitShaderMapCompileJobs(*Material.RenderingThreadShaderMap, Material.RenderingThreadCompilingShaderMapId, &Material, Material.RenderingThreadPendingCompilerEnvironment, Priority);
 			}
 		}
 	}
@@ -1614,7 +1615,7 @@ static struct FMaterialSharedBuildAccess final : IMaterialCompileHost
 			FMaterialShaderMap* CompilingShaderMap = FMaterialShaderMap::FindCompilingShaderMap(Material.GetGameThreadCompilingShaderMapId());
 			if (CompilingShaderMap)
 			{
-				CompilingShaderMap->AppendCompileStateDebugInfo(OutDebugInfo);
+				UE::MaterialBuild::AppendShaderMapCompileStateDebugInfo(*CompilingShaderMap, OutDebugInfo);
 			}
 		}
 		else
@@ -1629,9 +1630,111 @@ static struct FMaterialSharedBuildAccess final : IMaterialCompileHost
 		TArray<TRefCountPtr<FShaderCommonCompileJob>>& CompileJobs,
 		const FMaterialShaderMap& ShaderMap) override
 	{
-		// These jobs bypass FMaterialShaderMap::SubmitCompileJobs, which normally reports debug paths, so also report them here.
+		// These jobs bypass UE::MaterialBuild::SubmitShaderMapCompileJobs, which normally reports debug paths, so also report them here.
 		UE::MaterialDebug::ReportShaderDebugInfoPath(Material, Material.GetShaderPlatform());
 		GShaderCompileJobManager->SubmitJobs(CompileJobs, Material.GetBaseMaterialPathName(), ShaderMap.GetDebugDescription());
+	}
+
+	virtual bool IsShaderCompilationSkipped() override
+	{
+		return IsMaterialShaderCompilationSkipped();
+	}
+
+	virtual FMaterialShaderMap* FindCompilingShaderMap(uint32 CompilingId) override
+	{
+		return UE::MaterialBuild::FindCompilingShaderMap(CompilingId);
+	}
+
+	virtual void CheckReleaseShaderMapCompilingId(FMaterialShaderMap& ShaderMap) override
+	{
+		UE::MaterialBuild::CheckReleaseShaderMapCompilingId(ShaderMap);
+	}
+
+	virtual bool IsDeserializingMaterialShaderMapOnCompletion() override
+	{
+		return ::IsDeserializingMaterialShaderMapOnCompletion();
+	}
+
+	virtual FRWLock* GetDeserializingMaterialShaderMapsLock() override
+	{
+#if ALLOW_SHADERMAP_DEBUG_DATA
+		return &::GetDeserializingMaterialShaderMapsLock();
+#else
+		return nullptr;
+#endif
+	}
+
+	virtual void BeginCompileMaterialShader(
+		const FMaterialShaderType& ShaderType,
+		EShaderCompileJobPriority Priority,
+		uint32 ShaderMapJobId,
+		int32 PermutationId,
+		const FMaterial* Material,
+		const FMaterialCompilationOutput& CompilationOutput,
+		FSharedShaderCompilerEnvironment* MaterialEnvironment,
+		EShaderPlatform Platform,
+		EShaderPermutationFlags PermutationFlags,
+		TArray<TRefCountPtr<FShaderCommonCompileJob>>& NewJobs,
+		const FString& DebugGroupName,
+		const TCHAR* DebugDescription,
+		const TCHAR* DebugExtension) override
+	{
+		UE::MaterialBuild::BeginCompileMaterialShader(ShaderType, Priority, ShaderMapJobId, PermutationId, Material, CompilationOutput, MaterialEnvironment, Platform, PermutationFlags, NewJobs, DebugGroupName, DebugDescription, DebugExtension);
+	}
+
+	virtual void BeginCompileMaterialShaderPipeline(
+		EShaderCompileJobPriority Priority,
+		uint32 ShaderMapJobId,
+		EShaderPlatform Platform,
+		EShaderPermutationFlags PermutationFlags,
+		const FMaterial* Material,
+		const FMaterialCompilationOutput& CompilationOutput,
+		FSharedShaderCompilerEnvironment* MaterialEnvironment,
+		const FShaderPipelineType* ShaderPipeline,
+		TArray<TRefCountPtr<FShaderCommonCompileJob>>& NewJobs,
+		const FString& DebugGroupName,
+		const TCHAR* DebugDescription,
+		const TCHAR* DebugExtension) override
+	{
+		UE::MaterialBuild::BeginCompileMaterialShaderPipeline(Priority, ShaderMapJobId, Platform, PermutationFlags, Material, CompilationOutput, MaterialEnvironment, ShaderPipeline, NewJobs, DebugGroupName, DebugDescription, DebugExtension);
+	}
+
+	virtual void BeginCompileMeshMaterialShader(
+		const FMeshMaterialShaderType& ShaderType,
+		EShaderCompileJobPriority Priority,
+		uint32 ShaderMapJobId,
+		int32 PermutationId,
+		EShaderPlatform Platform,
+		EShaderPermutationFlags PermutationFlags,
+		const FMaterial* Material,
+		const FMaterialCompilationOutput& CompilationOutput,
+		FSharedShaderCompilerEnvironment* MaterialEnvironment,
+		const FVertexFactoryType* VertexFactoryType,
+		TArray<TRefCountPtr<FShaderCommonCompileJob>>& NewJobs,
+		const FString& DebugGroupName,
+		const TCHAR* DebugDescription,
+		const TCHAR* DebugExtension) override
+	{
+		UE::MaterialBuild::BeginCompileMeshMaterialShader(ShaderType, Priority, ShaderMapJobId, PermutationId, Platform, PermutationFlags, Material, CompilationOutput, MaterialEnvironment, VertexFactoryType, NewJobs, DebugGroupName, DebugDescription, DebugExtension);
+	}
+
+	virtual void BeginCompileMeshMaterialShaderPipeline(
+		EShaderCompileJobPriority Priority,
+		uint32 ShaderMapJobId,
+		int32 PermutationId,
+		EShaderPlatform Platform,
+		EShaderPermutationFlags PermutationFlags,
+		const FMaterial* Material,
+		const FMaterialCompilationOutput& CompilationOutput,
+		FSharedShaderCompilerEnvironment* MaterialEnvironment,
+		const FVertexFactoryType* VertexFactoryType,
+		const FShaderPipelineType* ShaderPipeline,
+		TArray<TRefCountPtr<FShaderCommonCompileJob>>& NewJobs,
+		const FString& DebugGroupName,
+		const TCHAR* DebugDescription,
+		const TCHAR* DebugExtension) override
+	{
+		UE::MaterialBuild::BeginCompileMeshMaterialShaderPipeline(Priority, ShaderMapJobId, PermutationId, Platform, PermutationFlags, Material, CompilationOutput, MaterialEnvironment, VertexFactoryType, ShaderPipeline, NewJobs, DebugGroupName, DebugDescription, DebugExtension);
 	}
 } GMaterialCompileHost;
 

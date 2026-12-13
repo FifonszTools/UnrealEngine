@@ -16,6 +16,7 @@
 #include "MaterialDomain.h"
 #include "MaterialQualityLevel.h"
 #include "MaterialShaderCompileTimesPrivate.h"
+#include "MaterialShaderMapBuildPrivate.h"
 #include "Materials/MaterialShaderMapLayout.h"
 #include "MaterialShared.h"
 #include "Materials/Material.h"
@@ -1451,7 +1452,7 @@ struct FMaterialShaderMapBuildAccess
 		const int32 NumRemoved = ShaderMap.CompilingMaterialDependencies.RemoveSingle(Material);
 		check(NumRemoved == 1);
 		checkSlow(!ShaderMap.CompilingMaterialDependencies.Contains(Material));
-		ShaderMap.CheckReleaseCompilingId();
+		CheckReleaseCompilingId(ShaderMap);
 	}
 
 	static void CheckReleaseCompilingId(FMaterialShaderMap& ShaderMap)
@@ -1461,7 +1462,7 @@ struct FMaterialShaderMapBuildAccess
 			const TArray<int32> CompilingIdsToCancel = { (int32)ShaderMap.CompilingId };
 			GShaderCompileJobManager->CancelCompilation(ShaderMap.GetFriendlyName(), CompilingIdsToCancel);
 
-			ShaderMap.ReleaseCompilingId();
+			ReleaseCompilingId(ShaderMap);
 		}
 	}
 
@@ -1792,7 +1793,7 @@ struct FMaterialShaderMapBuildAccess
 		check(!Material->bContainsInlineShaders);
 
 		// Assign a unique identifier so that shaders from this shader map can be associated with it after a deferred compile
-		ShaderMap.AcquireCompilingId(MaterialEnvironment);
+		AcquireCompilingId(ShaderMap, MaterialEnvironment);
 
 		FMaterialShaderMapContent* NewContent = new FMaterialShaderMapContent(InPlatform);
 		NewContent->MaterialCompilationOutput = InMaterialCompilationOutput;
@@ -1920,9 +1921,9 @@ struct FMaterialShaderMapBuildAccess
 			// "always being compiled" mode. If we find out that we submitted 0 jobs, consider compilation finished.
 			// Note that the shader map can be shared between FMaterials. Here we assume that they all will filter the shader types the same
 			// (and have no good way to check this).
-			if (ShaderMap.SubmitCompileJobs(ShaderMap.CompilingId, Material, MaterialEnvironment, CompilePriority) == 0)
+			if (SubmitCompileJobs(ShaderMap, ShaderMap.CompilingId, Material, MaterialEnvironment, CompilePriority) == 0)
 			{
-				ShaderMap.RemoveCompilingDependency(Material);
+				RemoveCompilingDependency(ShaderMap, Material);
 				if (ShaderMap.CompilingId == 0u)
 				{
 					ShaderMap.bCompilationFinalized = true;
@@ -1932,7 +1933,7 @@ struct FMaterialShaderMapBuildAccess
 
 					if (ShaderMap.bIsPersistent)
 					{
-						ShaderMap.SaveToDerivedDataCache(FConservativeShaderParameters(Material));
+						SaveToDerivedDataCache(ShaderMap, FConservativeShaderParameters(Material));
 					}
 				}
 			}
@@ -1980,7 +1981,7 @@ struct FMaterialShaderMapBuildAccess
 			check(MeshShaderMap);
 			const FMeshMaterialShaderType* MeshMaterialShaderType = CurrentJob.Key.ShaderType->GetMeshMaterialShaderType();
 			check(MeshMaterialShaderType);
-			Shader = MeshMaterialShaderType->FinishCompileShader(Uniforms, MaterialShaderMapHash, CurrentJob, ShaderPipeline, ShaderMap.GetFriendlyName());
+			Shader = UE::MaterialBuild::FinishCompileMeshMaterialShader(*MeshMaterialShaderType, Uniforms, MaterialShaderMapHash, CurrentJob, ShaderPipeline, ShaderMap.GetFriendlyName());
 			check(Shader);
 			if (!ShaderPipeline)
 			{
@@ -1992,7 +1993,7 @@ struct FMaterialShaderMapBuildAccess
 		{
 			const FMaterialShaderType* MaterialShaderType = CurrentJob.Key.ShaderType->GetMaterialShaderType();
 			check(MaterialShaderType);
-			Shader = MaterialShaderType->FinishCompileShader(Uniforms, MaterialShaderMapHash, CurrentJob, ShaderPipeline, ShaderMap.GetFriendlyName());
+			Shader = UE::MaterialBuild::FinishCompileMaterialShader(*MaterialShaderType, Uniforms, MaterialShaderMapHash, CurrentJob, ShaderPipeline, ShaderMap.GetFriendlyName());
 
 			check(Shader);
 			if (!ShaderPipeline)
@@ -2067,7 +2068,7 @@ struct FMaterialShaderMapBuildAccess
 			FShaderCompileJob* SingleJob = BaseJob->GetSingleShaderJob();
 			if (SingleJob)
 			{
-				FShader* Shader = ShaderMap.ProcessCompilationResultsForSingleJob(SingleJob, nullptr, MaterialShaderMapHash);
+				FShader* Shader = ProcessCompilationResultsForSingleJob(ShaderMap, SingleJob, nullptr, MaterialShaderMapHash);
 				UE::MaterialShaderCompileTimes::RecordJob(ShaderMap.CompilingId, *SingleJob, nullptr);
 				for (const auto& Pair : SingleJob->SharingPipelines)
 				{
@@ -2116,7 +2117,7 @@ struct FMaterialShaderMapBuildAccess
 				for (int32 Index = 0; Index < CurrentJob.StageJobs.Num(); ++Index)
 				{
 					SingleJob = CurrentJob.StageJobs[Index]->GetSingleShaderJob();
-					FShader* Shader = ShaderMap.ProcessCompilationResultsForSingleJob(SingleJob, PipelineJob->Key.ShaderPipeline, MaterialShaderMapHash);
+					FShader* Shader = ProcessCompilationResultsForSingleJob(ShaderMap, SingleJob, PipelineJob->Key.ShaderPipeline, MaterialShaderMapHash);
 					UE::MaterialShaderCompileTimes::RecordJob(ShaderMap.CompilingId, *SingleJob, PipelineJob->Key.ShaderPipeline);
 					Shader = ShaderPipeline->FindOrAddShader(Shader, SingleJob->Key.PermutationId);
 					AddShaderCode(*ShaderMap.GetResourceCode(), *SingleJob, *Shader, ShaderMap.GetFriendlyName());
@@ -2133,19 +2134,14 @@ struct FMaterialShaderMapBuildAccess
 	}
 };
 
-MATERIALBUILD_API void AppendShaderMapIdKeyStringImpl(
-	const FMaterialShaderMapId& ShaderMapId,
-	FUtf8StringBuilderBase& KeyString,
-	bool bIncludeSourceAndMaterialState,
-	bool bIncludeKeyStringShaderDependencies)
-{
-	FMaterialKeyGeneratorContext Context(KeyString, EShaderPlatform::SP_NumPlatforms);
-	Context.SetFlags(EMaterialKeyInclude::SourceAndMaterialState, bIncludeSourceAndMaterialState);
-	Context.SetFlags(EMaterialKeyInclude::ShaderDependencies, bIncludeKeyStringShaderDependencies);
-	RecordAndEmitMaterialShaderMapId(Context, const_cast<FMaterialShaderMapId&>(ShaderMapId));
-}
+} // namespace UE::Materials::Private
 
-MATERIALBUILD_API void BeginCompileMaterialShaderImpl(
+namespace UE::MaterialBuild
+{
+
+using UE::Materials::Private::FMaterialShaderMapBuildAccess;
+
+void BeginCompileMaterialShader(
 	const FMaterialShaderType& ShaderType,
 	EShaderCompileJobPriority Priority,
 	uint32 ShaderMapJobId,
@@ -2168,7 +2164,7 @@ MATERIALBUILD_API void BeginCompileMaterialShaderImpl(
 	}
 }
 
-MATERIALBUILD_API void BeginCompileMaterialShaderPipelineImpl(
+void BeginCompileMaterialShaderPipeline(
 	EShaderCompileJobPriority Priority,
 	uint32 ShaderMapJobId,
 	EShaderPlatform Platform,
@@ -2197,7 +2193,7 @@ MATERIALBUILD_API void BeginCompileMaterialShaderPipelineImpl(
 	}
 }
 
-MATERIALBUILD_API FShader* FinishCompileMaterialShaderImpl(
+FShader* FinishCompileMaterialShader(
 	const FMaterialShaderType& ShaderType,
 	const FMaterialUniformView& Uniforms,
 	uint64 MaterialShaderMapHash,
@@ -2219,7 +2215,7 @@ MATERIALBUILD_API FShader* FinishCompileMaterialShaderImpl(
 	return Shader;
 }
 
-MATERIALBUILD_API void GetAllOutdatedShaderMapTypesImpl(
+void GetAllOutdatedShaderMapTypes(
 	TArray<const FShaderType*>& OutdatedShaderTypes,
 	TArray<const FShaderPipelineType*>& OutdatedShaderPipelineTypes,
 	TArray<const FVertexFactoryType*>& OutdatedFactoryTypes)
@@ -2227,18 +2223,7 @@ MATERIALBUILD_API void GetAllOutdatedShaderMapTypesImpl(
 	FMaterialShaderMapBuildAccess::GetAllOutdatedTypes(OutdatedShaderTypes, OutdatedShaderPipelineTypes, OutdatedFactoryTypes);
 }
 
-MATERIALBUILD_API void LoadShaderMapFromDDCImpl(
-	const FMaterial* Material,
-	const FMaterialShaderMapId& ShaderMapId,
-	EShaderPlatform InPlatform,
-	const ITargetPlatform* TargetPlatform,
-	TRefCountPtr<FMaterialShaderMap>& InOutShaderMap,
-	FString& OutDDCKeyDesc)
-{
-	InOutShaderMap = FMaterialShaderMap::BeginLoadFromDerivedDataCache(Material, ShaderMapId, InPlatform, TargetPlatform, InOutShaderMap, OutDDCKeyDesc)->Get();
-}
-
-MATERIALBUILD_API TSharedRef<FMaterialShaderMapAsyncLoadContext> BeginLoadShaderMapFromDDCImpl(
+TSharedRef<FMaterialShaderMapAsyncLoadContext> BeginLoadShaderMapFromDDC(
 	const FMaterial* Material,
 	const FMaterialShaderMapId& ShaderMapId,
 	EShaderPlatform InPlatform,
@@ -2344,43 +2329,43 @@ MATERIALBUILD_API TSharedRef<FMaterialShaderMapAsyncLoadContext> BeginLoadShader
 	return Result;
 }
 
-MATERIALBUILD_API void SaveShaderMapToDDCImpl(FMaterialShaderMap& ShaderMap, const FConservativeShaderParameters& ShaderParameters)
+void SaveShaderMapToDDC(FMaterialShaderMap& ShaderMap, const FConservativeShaderParameters& ShaderParameters)
 {
 	FMaterialShaderMapBuildAccess::SaveToDerivedDataCache(ShaderMap, ShaderParameters);
 }
 
-MATERIALBUILD_API FMaterialShaderMap* FindCompilingShaderMapImpl(uint32 CompilingId)
+FMaterialShaderMap* FindCompilingShaderMap(uint32 CompilingId)
 {
 	FReadScopeLock Locker(GCompilingShaderMapLock);
 	return GetCompilingShaderMapLookup().FindRef(CompilingId);
 }
 
-MATERIALBUILD_API uint32 AcquireShaderMapCompilingIdImpl(FMaterialShaderMap& ShaderMap, const TRefCountPtr<FSharedShaderCompilerEnvironment>& InMaterialEnvironment)
+uint32 AcquireShaderMapCompilingId(FMaterialShaderMap& ShaderMap, const TRefCountPtr<FSharedShaderCompilerEnvironment>& MaterialEnvironment)
 {
-	return FMaterialShaderMapBuildAccess::AcquireCompilingId(ShaderMap, InMaterialEnvironment);
+	return FMaterialShaderMapBuildAccess::AcquireCompilingId(ShaderMap, MaterialEnvironment);
 }
 
-MATERIALBUILD_API void ReleaseShaderMapCompilingIdImpl(FMaterialShaderMap& ShaderMap)
+void ReleaseShaderMapCompilingId(FMaterialShaderMap& ShaderMap)
 {
 	FMaterialShaderMapBuildAccess::ReleaseCompilingId(ShaderMap);
 }
 
-MATERIALBUILD_API void AddShaderMapCompilingDependencyImpl(FMaterialShaderMap& ShaderMap, FMaterial* Material)
+void AddShaderMapCompilingDependency(FMaterialShaderMap& ShaderMap, FMaterial* Material)
 {
 	FMaterialShaderMapBuildAccess::AddCompilingDependency(ShaderMap, Material);
 }
 
-MATERIALBUILD_API void RemoveShaderMapCompilingDependencyImpl(FMaterialShaderMap& ShaderMap, FMaterial* Material)
+void RemoveShaderMapCompilingDependency(FMaterialShaderMap& ShaderMap, FMaterial* Material)
 {
 	FMaterialShaderMapBuildAccess::RemoveCompilingDependency(ShaderMap, Material);
 }
 
-MATERIALBUILD_API void CheckReleaseShaderMapCompilingIdImpl(FMaterialShaderMap& ShaderMap)
+void CheckReleaseShaderMapCompilingId(FMaterialShaderMap& ShaderMap)
 {
 	FMaterialShaderMapBuildAccess::CheckReleaseCompilingId(ShaderMap);
 }
 
-MATERIALBUILD_API int32 SubmitShaderMapCompileJobsImpl(
+int32 SubmitShaderMapCompileJobs(
 	const FMaterialShaderMap& ShaderMap,
 	uint32 CompilingShaderMapId,
 	const FMaterial* Material,
@@ -2390,7 +2375,7 @@ MATERIALBUILD_API int32 SubmitShaderMapCompileJobsImpl(
 	return FMaterialShaderMapBuildAccess::SubmitCompileJobs(ShaderMap, CompilingShaderMapId, Material, MaterialEnvironment, InPriority);
 }
 
-MATERIALBUILD_API void CompileShaderMapImpl(
+void CompileShaderMap(
 	FMaterialShaderMap& ShaderMap,
 	FMaterial* Material,
 	const FMaterialShaderMapId& InShaderMapId,
@@ -2402,21 +2387,12 @@ MATERIALBUILD_API void CompileShaderMapImpl(
 	FMaterialShaderMapBuildAccess::Compile(ShaderMap, Material, InShaderMapId, MaterialEnvironment, InMaterialCompilationOutput, InPlatform, PrecompileMode);
 }
 
-MATERIALBUILD_API FShader* ProcessShaderMapCompilationResultsForSingleJobImpl(
-	FMaterialShaderMap& ShaderMap,
-	FShaderCompileJob* SingleJob,
-	const FShaderPipelineType* ShaderPipeline,
-	uint64 MaterialShaderMapHash)
-{
-	return FMaterialShaderMapBuildAccess::ProcessCompilationResultsForSingleJob(ShaderMap, SingleJob, ShaderPipeline, MaterialShaderMapHash);
-}
-
-MATERIALBUILD_API void AppendShaderMapCompileStateDebugInfoImpl(const FMaterialShaderMap& ShaderMap, FStringBuilderBase& OutDebugInfo)
+void AppendShaderMapCompileStateDebugInfo(const FMaterialShaderMap& ShaderMap, FStringBuilderBase& OutDebugInfo)
 {
 	FMaterialShaderMapBuildAccess::AppendCompileStateDebugInfo(ShaderMap, OutDebugInfo);
 }
 
-MATERIALBUILD_API void ProcessShaderMapCompilationResultsImpl(
+void ProcessShaderMapCompilationResults(
 	FMaterialShaderMap& ShaderMap,
 	const TArray<TRefCountPtr<FShaderCommonCompileJob>>& InCompilationResults,
 	int32& InOutJobIndex,
@@ -2425,6 +2401,6 @@ MATERIALBUILD_API void ProcessShaderMapCompilationResultsImpl(
 	FMaterialShaderMapBuildAccess::ProcessCompilationResults(ShaderMap, InCompilationResults, InOutJobIndex, TimeBudget);
 }
 
-} // namespace UE::Materials::Private
+} // namespace UE::MaterialBuild
 
 #endif // WITH_EDITOR

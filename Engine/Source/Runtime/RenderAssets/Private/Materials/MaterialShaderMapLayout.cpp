@@ -49,7 +49,7 @@ void ForEachShaderInMaterialShaderMapLayout(
 	const FMaterialShaderMapId& ShaderMapId,
 	TFunctionRef<void(const FVertexFactoryType* VertexFactoryType, const FShaderType* ShaderType, const FShaderPipelineType* PipelineType, int32 PermutationId)> Visitor)
 {
-	// The same conditions as FMaterialShaderMap::SubmitCompileJobs, so that the visited shaders are the ones a compile puts in the map.
+	// The same conditions as UE::MaterialBuild::SubmitShaderMapCompileJobs, so that the visited shaders are the ones a compile puts in the map.
 	// A layout only holds pipelines when the platform compiles them (ShouldCompileShaderPipelines).
 	auto VisitLayout = [&Material, &Visitor, &ShaderMapId, Platform](const FShaderMapLayout& ShaderMapLayout, const FVertexFactoryType* VertexFactoryType)
 	{

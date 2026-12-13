@@ -1862,9 +1862,6 @@ public:
 	/** Updates the Id's static parameter set data. Reset the override parameters for deterministic serialization *and* comparison */
 	UE_API void UpdateFromParameterSet(const FStaticParameterSet& StaticParameters);
 
-	/** Appends string representations of this Id to a key string. */
-	UE_API void AppendKeyString(FUtf8StringBuilderBase& KeyString, bool bIncludeSourceAndMaterialState = true,
-		bool bIncludeKeyStringShaderDependencies = true) const;
 	UE_API void AppendStaticParameters(FShaderKeyGenerator& KeyGen) const;
 
 	const TArray<FStaticSwitchParameter> &GetStaticSwitchParameters() const 					{ return StaticSwitchParameters; }
@@ -1981,7 +1978,7 @@ private:
 
 #if WITH_EDITOR
 class FMaterialShaderMap;
-/** A context returned by FMaterialShaderMap::BeginLoadFromDerivedDataCache that can be queried to know the state of the async request. */
+/** A context returned by UE::MaterialBuild::BeginLoadShaderMapFromDDC that can be queried to know the state of the async request. */
 struct FMaterialShaderMapAsyncLoadContext
 {
 	virtual ~FMaterialShaderMapAsyncLoadContext() = default;
@@ -2009,25 +2006,8 @@ public:
 #if WITH_EDITOR
 	UE_API static FMaterialShaderMap* FindCompilingShaderMap(uint32 CompilingId);
 
-	/** Gets outdated types from all loaded material shader maps */
-	UE_API static void GetAllOutdatedTypes(TArray<const FShaderType*>& OutdatedShaderTypes, TArray<const FShaderPipelineType*>& OutdatedShaderPipelineTypes, TArray<const FVertexFactoryType*>& OutdatedFactoryTypes);
-
-	/** 
-	 * Attempts to load the shader map for the given material from the Derived Data Cache.
-	 * If InOutShaderMap is valid, attempts to load the individual missing shaders instead.
-	 * Returns (via OutDDCKeyDesc parameter) a helpful string to debug the DDC key and parameters
-	 */
-	UE_API static void LoadFromDerivedDataCache(const FMaterial* Material, const FMaterialShaderMapId& ShaderMapId, EShaderPlatform Platform, const ITargetPlatform* TargetPlatform, TRefCountPtr<FMaterialShaderMap>& InOutShaderMap, FString& OutDDCKeyDesc);
-
-	/** A context returned by BeginLoadFromDerivedDataCache that can be queried to know the state of the async request. */
+	/** A context returned by MaterialBuild's BeginLoadShaderMapFromDDC that can be queried to know the state of the async request. */
 	using FAsyncLoadContext = FMaterialShaderMapAsyncLoadContext;
-
-	/**
-	 * Begin an attempts to load the shader map for the given material from the Derived Data Cache.
-	 * If InOutShaderMap is valid, attempts to load the individual missing shaders instead.
-	 * Returns (via OutDDCKeyDesc parameter) a helpful string to debug the DDC key and parameters
-	 */
-	UE_API static TSharedRef<FAsyncLoadContext> BeginLoadFromDerivedDataCache(const FMaterial* Material, const FMaterialShaderMapId& ShaderMapId, EShaderPlatform Platform, const ITargetPlatform* TargetPlatform, TRefCountPtr<FMaterialShaderMap>& InOutShaderMap, FString& OutDDCKeyDesc);
 #endif
 
 	UE_API FMaterialShaderMap();
@@ -2056,31 +2036,6 @@ public:
 	uint32 GetMaxNumInstructionsForShader(FShaderType* ShaderType) const { return GetContent()->GetMaxNumInstructionsForShader(*this, ShaderType); }
 
 #if WITH_EDITOR
-
-	/** Submits compile jobs for this shadermap, returns number of jobs submitted. */
-	UE_API int32 SubmitCompileJobs(uint32 CompilingShaderMapId,
-		const FMaterial* Material,
-		const TRefCountPtr<FSharedShaderCompilerEnvironment>& MaterialEnvironment,
-		EShaderCompileJobPriority Priority) const;
-
-	/**
-	 * Compiles the shaders for a material and caches them in this shader map.
-	 * @param Material - The material to compile shaders for.
-	 * @param ShaderMapId - the set of static parameters to compile for
-	 * @param Platform - The platform to compile to
-	 */
-	UE_API void Compile(
-		FMaterial* Material,
-		const FMaterialShaderMapId& ShaderMapId, 
-		const TRefCountPtr<FSharedShaderCompilerEnvironment>& MaterialEnvironment,
-		const FMaterialCompilationOutput& InMaterialCompilationOutput,
-		EShaderPlatform Platform,
-		EMaterialShaderPrecompileMode PrecompileMode
-		);
-
-	/** Sorts the incoming compiled jobs into the appropriate mesh shader maps */
-	UE_API void ProcessCompilationResults(const TArray<TRefCountPtr<FShaderCommonCompileJob>>& ICompilationResults, int32& InOutJobIndex, float& TimeBudget);
-
 	/**
 	 * Imports into this compiling map the shaders and pipelines that it lacks from Source, a frozen map of the same material, e.g. cooked, so that it
 	 * doesn't compile them: Source's resource keeps their code.
@@ -2137,11 +2092,6 @@ public:
 	/** Serializes the shader map. */
 	UE_API bool Serialize(FShaderSerializeContext& Ctx);
 
-#if WITH_EDITOR
-	/** Saves this shader map to the derived data cache. */
-	UE_API void SaveToDerivedDataCache(const FConservativeShaderParameters& ShaderParameters);
-#endif
-
 	/** Serializes a shader map to an archive (used with recompiling shaders for a remote console) */
 	UE_API static void SaveForRemoteRecompile(FArchive& Ar, const TMap<FString, TArray<TRefCountPtr<FMaterialShaderMap> > >& CompiledShaderMaps);
 	UE_API static void LoadForRemoteRecompile(FArchive& Ar, EShaderPlatform ShaderPlatform, TArray<UMaterialInterface*>& OutLoadedMaterials);
@@ -2163,8 +2113,6 @@ public:
 	const FShaderHash& GetShaderContentHash() const { return GetContent()->ShaderContentHash; }
 
 #if WITH_EDITOR
-	UE_API uint32 AcquireCompilingId(const TRefCountPtr<FSharedShaderCompilerEnvironment>& InMaterialEnvironment);
-	UE_API void ReleaseCompilingId();
 	uint32 GetCompilingId() const { return CompilingId; }
 	const TRefCountPtr<FSharedShaderCompilerEnvironment>& GetPendingCompilerEnvironment() const { return PendingCompilerEnvironment; }
 #endif // WITH_EDITOR
@@ -2173,8 +2121,6 @@ public:
 	bool CompiledSuccessfully() const { return bCompiledSuccessfully; }
 #if WITH_EDITOR
 	void SetCompiledSuccessfully(bool bSuccess) { bCompiledSuccessfully = bSuccess; }
-	UE_API void AddCompilingDependency(FMaterial* Material);
-	UE_API void RemoveCompilingDependency(FMaterial* Material);
 #endif // WITH_EDITOR
 
 #if WITH_ODSC
@@ -2295,8 +2241,6 @@ public:
 
 #if WITH_EDITOR
 	UE_API void InitializeForODSC(EShaderPlatform TargetShaderPlatform, const FMaterialCompilationOutput& NewCompilationOutput);
-
-	UE_API void AppendCompileStateDebugInfo(FStringBuilderBase& OutDebugInfo) const;
 #endif
 
 protected:
@@ -2378,8 +2322,6 @@ private:
 #if WITH_EDITOR
 	/** Indicates whether the shader map was compiled to feed the Material Editor's Platform Stats panel. */
 	uint32 bIsFromMaterialStats : 1;
-
-	UE_API FShader* ProcessCompilationResultsForSingleJob(class FShaderCompileJob* SingleJob, const FShaderPipelineType* ShaderPipeline, uint64 MaterialShaderMapHash);
 #endif
 
 #if WITH_EDITOR && ALLOW_SHADERMAP_DEBUG_DATA

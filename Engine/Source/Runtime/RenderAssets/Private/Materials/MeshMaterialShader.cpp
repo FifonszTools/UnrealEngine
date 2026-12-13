@@ -7,7 +7,7 @@
 
 #include "MeshMaterialShaderType.h"
 
-#include "Materials/IMaterialBuildHost.h"
+#include "Materials/IMaterialCompileHost.h"
 #include "MaterialShared.h"
 #include "VertexFactory.h"
 
@@ -28,7 +28,7 @@ void FMeshMaterialShaderType::BeginCompileShader(
 	const TCHAR* DebugDescription,
 	const TCHAR* DebugExtension) const
 {
-	UE::Materials::GetMaterialBuildHost().BeginCompileMeshMaterialShader(
+	UE::Materials::GetMaterialCompileHost().BeginCompileMeshMaterialShader(
 		*this, Priority, ShaderMapJobId, PermutationId, Platform, PermutationFlags,
 		Material, CompilationOutput, MaterialEnvironment, VertexFactoryType, NewJobs,
 		DebugGroupName, DebugDescription, DebugExtension);
@@ -50,21 +50,10 @@ void FMeshMaterialShaderType::BeginCompileShaderPipeline(
 	const TCHAR* DebugDescription,
 	const TCHAR* DebugExtension)
 {
-	UE::Materials::GetMaterialBuildHost().BeginCompileMeshMaterialShaderPipeline(
+	UE::Materials::GetMaterialCompileHost().BeginCompileMeshMaterialShaderPipeline(
 		Priority, ShaderMapJobId, PermutationId, Platform, PermutationFlags,
 		Material, CompilationOutput, MaterialEnvironment, VertexFactoryType, ShaderPipeline, NewJobs,
 		DebugGroupName, DebugDescription, DebugExtension);
-}
-
-FShader* FMeshMaterialShaderType::FinishCompileShader(
-	const FMaterialUniformView& Uniforms,
-	uint64 MaterialShaderMapHash,
-	const FShaderCompileJob& CurrentJob,
-	const FShaderPipelineType* ShaderPipelineType,
-	const FString& InDebugDescription) const
-{
-	return UE::Materials::GetMaterialBuildHost().FinishCompileMeshMaterialShader(
-		*this, Uniforms, MaterialShaderMapHash, CurrentJob, ShaderPipelineType, InDebugDescription);
 }
 
 #endif // WITH_EDITOR

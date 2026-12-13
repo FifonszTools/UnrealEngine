@@ -185,4 +185,47 @@ public:
 #endif // WITH_EDITOR
 };
 
+// Stands in for a texture sample: the hash of its texture's compile-relevant state goes into the material's shader map id.
+UCLASS(ScriptPackage=Engine, meta=(Private))
+class UMaterialExpressionCookTestTextureState : public UMaterialExpression
+{
+	GENERATED_BODY()
+
+public:
+	UPROPERTY()
+	uint64 TextureStateHash = 0;
+
+#if WITH_EDITOR
+	virtual uint64 GetTexturesForceMaterialRecompileHash() const override
+	{
+		return TextureStateHash;
+	}
+#endif // WITH_EDITOR
+};
+
+// A static switch parameter, which the material's shader map id lists unless an override makes it dynamic.
+UCLASS(ScriptPackage=Engine, meta=(Private))
+class UMaterialExpressionCookTestStaticSwitch : public UMaterialExpression
+{
+	GENERATED_BODY()
+
+public:
+	UPROPERTY()
+	FName ParameterName;
+
+#if WITH_EDITOR
+	virtual FName GetParameterName() const override
+	{
+		return ParameterName;
+	}
+
+	virtual bool GetParameterValue(FMaterialParameterMetadata& OutMeta) const override
+	{
+		OutMeta.Value = true;
+		OutMeta.ExpressionGuid = MaterialExpressionGuid;
+		return true;
+	}
+#endif // WITH_EDITOR
+};
+
 #endif // WITH_TESTS

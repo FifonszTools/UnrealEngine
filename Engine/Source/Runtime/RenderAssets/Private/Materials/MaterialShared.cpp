@@ -1020,7 +1020,7 @@ void FMaterial::SerializeInlineShaderMap(FArchive& Ar, const FName& SerializingA
 			FinishCompilation();
 
 			// A cook that skips material shader compilation leaves an empty shader map behind.
-			const bool bCookEmptyShaderMap = UE::Materials::GetMaterialBuildHost().IsShaderCompilationSkipped() && !IsRequiredComplete();
+			const bool bCookEmptyShaderMap = UE::Materials::GetMaterialCompileHost().IsShaderCompilationSkipped() && !IsRequiredComplete();
 			bool bValid = GameThreadShaderMap != nullptr && GameThreadShaderMap->CompiledSuccessfully() && (GameThreadShaderMap->GetShaderNum() > 0 || bCookEmptyShaderMap);
 			
 			Ar << bValid;

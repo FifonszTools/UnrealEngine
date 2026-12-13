@@ -6,6 +6,7 @@
 #include "Containers/Array.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/Guid.h"
+#include "RHIShaderPlatform.h"
 
 #include "MaterialInterfaceEditorEvents.generated.h"
 
@@ -14,6 +15,7 @@
 class FArchive;
 struct FMaterialCachedExpressionData;
 struct FMaterialLayersFunctions;
+struct FStaticParameterSet;
 
 #if WITH_EDITORONLY_DATA
 /**
@@ -69,6 +71,18 @@ struct FMaterialInterfaceEditorEvents
 
 	/** Appends the lighting guids of the textures the material used when its shaders were last cached. */
 	virtual void AppendReferencedTextureGuids(TArray<FGuid>& OutGuids) const {}
+
+	/**
+	 * The hash of the compile-relevant state of the textures the owner, a material, references, which goes into its shader
+	 * map ids so they change when that state does. The default is 0: no texture state goes into the ids.
+	 */
+	virtual uint64 GetForceRecompileTextureIdsHash() const { return 0; }
+
+	/**
+	 * Removes from InOutParameters the static switches of the owner, a material, that are forced to be dynamic for
+	 * ShaderPlatform, before they go into a shader map id the new HLSL generator translates. The default removes none.
+	 */
+	virtual void RemoveForcedDynamicStaticSwitches(FStaticParameterSet& InOutParameters, EShaderPlatform ShaderPlatform) const {}
 };
 #endif // WITH_EDITORONLY_DATA
 

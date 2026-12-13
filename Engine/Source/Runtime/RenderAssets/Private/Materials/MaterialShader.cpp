@@ -5,7 +5,7 @@
 
 #include "DataDrivenShaderPlatformInfo.h"
 #include "MaterialDomain.h"
-#include "Materials/IMaterialBuildHost.h"
+#include "Materials/IMaterialCompileHost.h"
 #include "Materials/IMaterialHost.h"
 #include "Materials/MaterialShaderMapLayout.h"
 #include "MaterialShared.h"
@@ -1136,7 +1136,7 @@ FMaterialShaderMap::FMaterialShaderMap() :
 {
 #if WITH_EDITOR
 	// The DDC completion threads also construct shader maps to deserialize them (see FMaterialShaderMapAsyncLoadContext).
-	checkSlow(IsInGameThread() || IsAsyncLoading() || UE::Materials::GetMaterialBuildHost().IsDeserializingMaterialShaderMapOnCompletion());
+	checkSlow(IsInGameThread() || IsAsyncLoading() || UE::Materials::GetMaterialCompileHost().IsDeserializingMaterialShaderMapOnCompletion());
 #else
 	checkSlow(IsInGameThread() || IsAsyncLoading());
 #endif
@@ -1388,7 +1388,7 @@ void DumpMaterialStats(EShaderPlatform Platform)
 
 	// Look at in-memory shader use.
 #if WITH_EDITOR
-	FRWLock* DeserializingLockPtr = UE::Materials::GetMaterialBuildHost().GetDeserializingMaterialShaderMapsLock();
+	FRWLock* DeserializingLockPtr = UE::Materials::GetMaterialCompileHost().GetDeserializingMaterialShaderMapsLock();
 	TOptional<FWriteScopeLock> DeserializingLock;
 	if (DeserializingLockPtr)
 	{
@@ -1640,11 +1640,6 @@ void FMaterialShaderMapId::AppendStaticParameters(FShaderKeyGenerator& KeyGen) c
 	}
 }
 
-void FMaterialShaderMapId::AppendKeyString(FUtf8StringBuilderBase& KeyString, bool bIncludeSourceAndMaterialState, bool bIncludeKeyStringShaderDependencies) const
-{
-	UE::Materials::GetMaterialBuildHost().AppendShaderMapIdKeyString(*this, KeyString, bIncludeSourceAndMaterialState, bIncludeKeyStringShaderDependencies);
-}
-
 void FMaterialShaderMapId::SetShaderDependencies(const TArray<FShaderType*>& ShaderTypes, const TArray<const FShaderPipelineType*>& ShaderPipelineTypes, const TArray<FVertexFactoryType*>& VFTypes, EShaderPlatform ShaderPlatform)
 {
 	if (!FPlatformProperties::RequiresCookedData() && AllowShaderCompiling())
@@ -1693,7 +1688,7 @@ void FMaterialShaderType::BeginCompileShader(
 	const TCHAR* DebugDescription,
 	const TCHAR* DebugExtension) const
 {
-	UE::Materials::GetMaterialBuildHost().BeginCompileMaterialShader(
+	UE::Materials::GetMaterialCompileHost().BeginCompileMaterialShader(
 		*this, Priority, ShaderMapJobId, PermutationId, Material, CompilationOutput, MaterialEnvironment,
 		Platform, PermutationFlags, NewJobs, DebugGroupName, DebugDescription, DebugExtension);
 }
@@ -1712,20 +1707,9 @@ void FMaterialShaderType::BeginCompileShaderPipeline(
 	const TCHAR* DebugDescription,
 	const TCHAR* DebugExtension)
 {
-	UE::Materials::GetMaterialBuildHost().BeginCompileMaterialShaderPipeline(
+	UE::Materials::GetMaterialCompileHost().BeginCompileMaterialShaderPipeline(
 		Priority, ShaderMapJobId, Platform, PermutationFlags, Material, CompilationOutput, MaterialEnvironment,
 		ShaderPipeline, NewJobs, DebugGroupName, DebugDescription, DebugExtension);
-}
-
-FShader* FMaterialShaderType::FinishCompileShader(
-	const FMaterialUniformView& Uniforms,
-	uint64 MaterialShaderMapHash,
-	const FShaderCompileJob& CurrentJob,
-	const FShaderPipelineType* ShaderPipelineType,
-	const FString& InDebugDescription) const
-{
-	return UE::Materials::GetMaterialBuildHost().FinishCompileMaterialShader(
-		*this, Uniforms, MaterialShaderMapHash, CurrentJob, ShaderPipelineType, InDebugDescription);
 }
 
 void FMaterialShaderType::SetupCompileEnvironment(
@@ -1742,74 +1726,14 @@ void FMaterialShaderType::SetupCompileEnvironment(
 	ModifyCompilationEnvironment(FMaterialShaderPermutationParameters(Platform, MaterialParameters, PermutationId, PermutationFlags), Environment);
 }
 
-void FMaterialShaderMap::GetAllOutdatedTypes(TArray<const FShaderType*>& OutdatedShaderTypes, TArray<const FShaderPipelineType*>& OutdatedShaderPipelineTypes, TArray<const FVertexFactoryType*>& OutdatedFactoryTypes)
-{
-	UE::Materials::GetMaterialBuildHost().GetAllOutdatedShaderMapTypes(OutdatedShaderTypes, OutdatedShaderPipelineTypes, OutdatedFactoryTypes);
-}
-
-void FMaterialShaderMap::LoadFromDerivedDataCache(const FMaterial* Material, const FMaterialShaderMapId& ShaderMapId, EShaderPlatform InPlatform, const ITargetPlatform* TargetPlatform, TRefCountPtr<FMaterialShaderMap>& InOutShaderMap, FString& OutDDCKeyDesc)
-{
-	UE::Materials::GetMaterialBuildHost().LoadShaderMapFromDDC(Material, ShaderMapId, InPlatform, TargetPlatform, InOutShaderMap, OutDDCKeyDesc);
-}
-
-TSharedRef<FMaterialShaderMap::FAsyncLoadContext> FMaterialShaderMap::BeginLoadFromDerivedDataCache(const FMaterial* Material, const FMaterialShaderMapId& ShaderMapId, EShaderPlatform InPlatform, const ITargetPlatform* TargetPlatform, TRefCountPtr<FMaterialShaderMap>& InShaderMap, FString& OutDDCKeyDesc)
-{
-	return UE::Materials::GetMaterialBuildHost().BeginLoadShaderMapFromDDC(Material, ShaderMapId, InPlatform, TargetPlatform, InShaderMap, OutDDCKeyDesc);
-}
-
-void FMaterialShaderMap::SaveToDerivedDataCache(const FConservativeShaderParameters& ShaderParameters)
-{
-	UE::Materials::GetMaterialBuildHost().SaveShaderMapToDDC(*this, ShaderParameters);
-}
-
 FMaterialShaderMap* FMaterialShaderMap::FindCompilingShaderMap(uint32 CompilingId)
 {
-	return UE::Materials::GetMaterialBuildHost().FindCompilingShaderMap(CompilingId);
-}
-
-uint32 FMaterialShaderMap::AcquireCompilingId(const TRefCountPtr<FSharedShaderCompilerEnvironment>& InMaterialEnvironment)
-{
-	return UE::Materials::GetMaterialBuildHost().AcquireShaderMapCompilingId(*this, InMaterialEnvironment);
-}
-
-void FMaterialShaderMap::ReleaseCompilingId()
-{
-	UE::Materials::GetMaterialBuildHost().ReleaseShaderMapCompilingId(*this);
-}
-
-void FMaterialShaderMap::AddCompilingDependency(FMaterial* Material)
-{
-	UE::Materials::GetMaterialBuildHost().AddShaderMapCompilingDependency(*this, Material);
-}
-
-void FMaterialShaderMap::RemoveCompilingDependency(FMaterial* Material)
-{
-	UE::Materials::GetMaterialBuildHost().RemoveShaderMapCompilingDependency(*this, Material);
+	return UE::Materials::GetMaterialCompileHost().FindCompilingShaderMap(CompilingId);
 }
 
 void FMaterialShaderMap::CheckReleaseCompilingId()
 {
-	UE::Materials::GetMaterialBuildHost().CheckReleaseShaderMapCompilingId(*this);
-}
-
-int32 FMaterialShaderMap::SubmitCompileJobs(
-	uint32 CompilingShaderMapId,
-	const FMaterial* Material,
-	const TRefCountPtr<FSharedShaderCompilerEnvironment>& MaterialEnvironment,
-	EShaderCompileJobPriority InPriority) const
-{
-	return UE::Materials::GetMaterialBuildHost().SubmitShaderMapCompileJobs(*this, CompilingShaderMapId, Material, MaterialEnvironment, InPriority);
-}
-
-void FMaterialShaderMap::Compile(
-	FMaterial* Material,
-	const FMaterialShaderMapId& InShaderMapId,
-	const TRefCountPtr<FSharedShaderCompilerEnvironment>& MaterialEnvironment,
-	const FMaterialCompilationOutput& InMaterialCompilationOutput,
-	EShaderPlatform InPlatform,
-	EMaterialShaderPrecompileMode PrecompileMode)
-{
-	UE::Materials::GetMaterialBuildHost().CompileShaderMap(*this, Material, InShaderMapId, MaterialEnvironment, InMaterialCompilationOutput, InPlatform, PrecompileMode);
+	UE::Materials::GetMaterialCompileHost().CheckReleaseShaderMapCompilingId(*this);
 }
 
 static FHashedName GetPreprocessedSourceKey(const FVertexFactoryType* VertexFactoryType, const FShaderType* ShaderType, int32 PermutationId)
@@ -1822,21 +1746,6 @@ static FHashedName GetPreprocessedSourceKey(const FVertexFactoryType* VertexFact
 	{
 		return FHashedName(FString::Printf(TEXT("%s/%d"), ShaderType->GetName(), PermutationId));
 	}
-}
-
-FShader* FMaterialShaderMap::ProcessCompilationResultsForSingleJob(FShaderCompileJob* SingleJob, const FShaderPipelineType* ShaderPipeline, uint64 MaterialShaderMapHash)
-{
-	return UE::Materials::GetMaterialBuildHost().ProcessShaderMapCompilationResultsForSingleJob(*this, SingleJob, ShaderPipeline, MaterialShaderMapHash);
-}
-
-void FMaterialShaderMap::AppendCompileStateDebugInfo(FStringBuilderBase& OutDebugInfo) const
-{
-	UE::Materials::GetMaterialBuildHost().AppendShaderMapCompileStateDebugInfo(*this, OutDebugInfo);
-}
-
-void FMaterialShaderMap::ProcessCompilationResults(const TArray<TRefCountPtr<FShaderCommonCompileJob>>& InCompilationResults, int32& InOutJobIndex, float& TimeBudget)
-{
-	UE::Materials::GetMaterialBuildHost().ProcessShaderMapCompilationResults(*this, InCompilationResults, InOutJobIndex, TimeBudget);
 }
 
 const FMemoryImageString* FMaterialShaderMap::GetShaderSource(const FVertexFactoryType* VertexFactoryType, const FShaderType* ShaderType, int32 PermutationId) const
