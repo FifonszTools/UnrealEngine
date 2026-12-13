@@ -71,7 +71,7 @@ public class RenderCooker : ModuleRules
 	// The tests cook in the process Tests/RenderCookerTestSetup.cpp starts, with the shader and texture formats it builds for
 	public override void PrepareModuleForImplicitTests(TestModuleRules TestModule)
 	{
-		TestModule.PrivateDependencyModuleNames.AddRange(["ApplicationCore", "ShaderFormatD3D", "ShaderPreprocessor", "TextureFormatUncompressed", "WindowsTargetPlatform"]);
+		TestModule.PrivateDependencyModuleNames.AddRange(["ApplicationCore", "ShaderFormatD3D", "ShaderPreprocessor", "ShaderRuntime", "TextureFormatUncompressed", "WindowsTargetPlatform"]);
 
 		// The font build tests run the build inside AutoRTFM transactions
 		TestModule.AutoRTFM.DefaultMode = AutoRTFMMode.Enabled;
