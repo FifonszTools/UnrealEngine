@@ -13,6 +13,8 @@
 #include "MIR/MIREmitter.h"
 #include "VirtualTexturingFwd.h"
 
+#define UE_API MATERIALBUILD_API
+
 class FMaterial;
 class FMaterialEmitter;
 class UObject;
@@ -103,8 +105,16 @@ public:
 	virtual void ModifyCompilationEnvironment(const FMaterial* Material, const MIR::FModule* Module, FShaderCompilerEnvironment& OutEnvironment) const = 0;
 };
 
-// Returns the texture kind translator of the process, Engine's.
-const ITextureKindTranslator& GetTextureKindTranslator();
+// Returns the installed texture kind translator, or the default one, which knows no texture kinds.
+UE_API const ITextureKindTranslator& GetTextureKindTranslator();
+
+// Installs Translator; null puts back the default. Engine installs its translator during its static initialization,
+// before any material translates; reads don't synchronize with installs.
+UE_API void SetTextureKindTranslator(const ITextureKindTranslator* Translator);
+
+// Whether the default Substrate or texture kind translator stands in for a missing one, as in a process without Engine.
+// Such translations can differ from those with the installed translators, so they are cached under their own DDC keys.
+bool IsUsingDefaultTranslators();
 
 // Whether Type is a virtual texture, or a virtual texture collection. Those are user types, so other types don't call
 // the texture kind translator.
@@ -119,5 +129,7 @@ inline bool IsTextureKindCollection(MIR::FType Type)
 }
 
 } // namespace MaterialTranslation
+
+#undef UE_API
 
 #endif // WITH_EDITOR

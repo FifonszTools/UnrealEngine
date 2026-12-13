@@ -227,15 +227,6 @@ EMaterialStaticSwitchBranchOverride FMaterialBuildEngineData::GetStaticSwitchBra
 		: EMaterialStaticSwitchBranchOverride::Inherit;
 }
 
-void UE::MaterialBuild::RestoreForcedDynamicStaticSwitches(FMaterialShaderMapId& InOutId, const FStaticParameterSet& UnfilteredParameters)
-{
-	// The id's switches are the unfiltered switches minus the forced-dynamic ones, so equal counts mean none was removed.
-	if (InOutId.GetStaticSwitchParameters().Num() != UnfilteredParameters.StaticSwitchParameters.Num())
-	{
-		InOutId.UpdateFromParameterSet(UnfilteredParameters);
-	}
-}
-
 bool FMaterialBuildEngineData::SetStaticSwitchBranchOverride(UMaterialExpressionStaticBoolParameter* Expression, FName ShaderPlatform, EMaterialStaticSwitchBranchOverride Override)
 {
 	if (!Expression)

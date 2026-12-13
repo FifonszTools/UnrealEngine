@@ -9,6 +9,8 @@
 #include "Containers/UnrealString.h"
 #include "MIR/MIRCommon.h"
 
+#define UE_API MATERIALBUILD_API
+
 class FMaterial;
 class FMaterialCompilationOutput;
 class ITargetPlatform;
@@ -40,7 +42,10 @@ struct FMaterialIRToHLSLTranslation
 
 	// Executes the translation process, filling the material shader template parameters in OutShaderParameters and configuring OutEnvironment for shader compilation.
 	// After this call, interpolate the MaterialTemplate shader with the list of parameters to get the final HLSL shader.
-	void Run(TMap<FString, FString>& OutShaderParameters, FShaderCompilerEnvironment& OutEnvironment);
+	// Exported for Engine's material translation test harness.
+	UE_API void Run(TMap<FString, FString>& OutShaderParameters, FShaderCompilerEnvironment& OutEnvironment);
 };
+
+#undef UE_API
 
 #endif // #if WITH_EDITOR

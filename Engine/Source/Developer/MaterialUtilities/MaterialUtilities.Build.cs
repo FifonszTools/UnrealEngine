@@ -14,6 +14,7 @@ public class MaterialUtilities : ModuleRules
 				"CoreUObject",
 				"EditorFramework",
 				"Engine",
+				"MaterialBuild",
 				"RenderCore",
                 "Renderer",
                 "RHI",

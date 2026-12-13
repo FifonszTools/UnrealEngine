@@ -27,8 +27,8 @@ struct FSubstrateMaterialInfo;
 struct FSubstrateOperator;
 struct FSubstrateTranslatorDataInterface;
 
-// The translation of MaterialBuild's expression classes, which needs the legacy compiler and the material IR emitter; both are
-// Engine's. The Compile bodies are in MaterialExpressions.cpp and the Build bodies in MaterialExpressionsToMIR.cpp.
+// The legacy translation of MaterialBuild's expression classes, which needs Engine's legacy compiler. The bodies are in
+// MaterialExpressions.cpp.
 
 #if WITH_EDITOR
 
@@ -38,7 +38,6 @@ struct FMaterialExpressionConstantTranslation : public FMaterialExpressionTransl
 	GENERATED_BODY()
 
 	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
-	virtual void Build(FMaterialEmitter& Emitter) override;
 };
 
 UPARTIAL(UMaterialExpressionConstant3Vector)
@@ -47,7 +46,6 @@ struct FMaterialExpressionConstant3VectorTranslation : public FMaterialExpressio
 	GENERATED_BODY()
 
 	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
-	virtual void Build(FMaterialEmitter& Emitter) override;
 };
 
 UPARTIAL(UMaterialExpressionFunctionInput)
@@ -56,7 +54,6 @@ struct FMaterialExpressionFunctionInputTranslation : public FMaterialExpressionT
 	GENERATED_BODY()
 
 	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
-	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 CompilePreview(FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GatherSubstrateMaterialInfo(FSubstrateMaterialInfo& SubstrateMaterialInfo, int32 OutputIndex) override;
 
@@ -71,7 +68,6 @@ struct FMaterialExpressionFunctionOutputTranslation : public FMaterialExpression
 	GENERATED_BODY()
 
 	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
-	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual int32 CompilePreview(FMaterialCompiler* Compiler, int32 OutputIndex) override;
 };
 
@@ -81,7 +77,6 @@ struct FMaterialExpressionMaterialFunctionCallTranslation : public FMaterialExpr
 	GENERATED_BODY()
 
 	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
-	virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual void GatherSubstrateMaterialInfo(FSubstrateMaterialInfo& SubstrateMaterialInfo, int32 OutputIndex) override;
 	virtual FSubstrateOperator* SubstrateGenerateMaterialTopologyTree(FSubstrateTranslatorDataInterface& SubstrateTranslatorData, UMaterialExpression* Parent, int32 OutputIndex) override;
 
@@ -103,7 +98,6 @@ struct FMaterialExpressionMultiplyTranslation : public FMaterialExpressionTransl
 	GENERATED_BODY()
 
 	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
-	virtual void Build(FMaterialEmitter& Emitter) override;
 };
 
 UPARTIAL(UMaterialExpressionNamedRerouteDeclaration)
@@ -113,7 +107,6 @@ struct FMaterialExpressionNamedRerouteDeclarationTranslation : public FMaterialE
 
 	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual int32 CompilePreview(FMaterialCompiler* Compiler, int32 OutputIndex) override;
-	virtual void Build(FMaterialEmitter& Emitter) override;
 };
 
 UPARTIAL(UMaterialExpressionNamedRerouteUsage)
@@ -123,7 +116,6 @@ struct FMaterialExpressionNamedRerouteUsageTranslation : public FMaterialExpress
 
 	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual int32 CompilePreview(FMaterialCompiler* Compiler, int32 OutputIndex) override;
-	virtual void Build(FMaterialEmitter& Emitter) override;
 };
 
 UPARTIAL(UMaterialExpressionReroute)
@@ -133,7 +125,6 @@ struct FMaterialExpressionRerouteTranslation : public FMaterialExpressionTransla
 
 	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual int32 CompilePreview(FMaterialCompiler* Compiler, int32 OutputIndex) override;
-	virtual void Build(FMaterialEmitter& Emitter) override;
 };
 
 UPARTIAL(UMaterialExpressionScalarParameter)
@@ -142,7 +133,6 @@ struct FMaterialExpressionScalarParameterTranslation : public FMaterialExpressio
 	GENERATED_BODY()
 
 	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
-	virtual void Build(FMaterialEmitter& Emitter) override;
 };
 
 UPARTIAL(UMaterialExpressionVectorParameter)
@@ -151,7 +141,6 @@ struct FMaterialExpressionVectorParameterTranslation : public FMaterialExpressio
 	GENERATED_BODY()
 
 	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
-	virtual void Build(FMaterialEmitter& Emitter) override;
 };
 
 #endif // WITH_EDITOR

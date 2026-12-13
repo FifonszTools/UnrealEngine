@@ -3,7 +3,7 @@
 
 // The parameters of a material translation and the entry points of the MIR translator. The dispatcher in
 // MaterialTranslator.h chooses between the MIR and the legacy translator; this header holds only what the MIR
-// translator itself needs, so it can move together with that translator.
+// translator itself needs.
 
 #pragma once
 
@@ -14,6 +14,8 @@
 #include "RHIFeatureLevel.h"
 #include "Templates/RefCounting.h"
 #include "UObject/ObjectPtr.h"
+
+#define UE_API MATERIALBUILD_API
 
 class FMaterial;
 class FMaterialCompilationOutput;
@@ -74,12 +76,14 @@ namespace MaterialTranslation
 
 // Builds the MIR module for the given material. Returns true on success.
 // On failure, any non-null Out* arrays in Params are populated with error details.
-bool TranslateMaterialToMIR(const FTranslateMaterialParams& Params, MIR::FModule& OutModule, FMaterialCompilationOutput& OutCompilationOutput);
+UE_API bool TranslateMaterialToMIR(const FTranslateMaterialParams& Params, MIR::FModule& OutModule, FMaterialCompilationOutput& OutCompilationOutput);
 
 } // namespace MaterialTranslation
 
 // Translates the material to MIR and lowers the module to HLSL, through the translation DDC unless
 // Params.bForceDisableTranslationDDC is set. bOutWasCacheHit tells whether the DDC served the result.
 bool TranslateMaterialToHLSL_MIR(const FTranslateMaterialParams& Params, FMaterialCompilationOutput& OutCompilationOutput, TRefCountPtr<FSharedShaderCompilerEnvironment>& OutMaterialEnvironment, bool& bOutWasCacheHit);
+
+#undef UE_API
 
 #endif // WITH_EDITOR

@@ -30,7 +30,7 @@ enum EMaterialShadingModel : int;
 enum EMaterialUsage : int;
 enum class EPositionOrigin : uint8;
 
-#define UE_API ENGINE_API
+#define UE_API MATERIALBUILD_API
 
 // The expression Build checkpoint. Returns when the emitter has an unresolved input dependency
 // (the build is deferred and re-run once the dependency resolves), or when any of the given
@@ -264,10 +264,10 @@ public:
 		FExternFromInlineDecl(const FExternInlineDeclaration* Decl) : Decl{ Decl } {}
 
 		// Implementation of the CExternDefinition concept.
-		MIR::FExternInfo GetInfo() const;
-		void Analyze(MIR::FExternAnalysisContext& Context);
-		void AnalyzeInStage(MIR::FExternAnalysisContext& Context, MIR::EStage Stage);
-		void ToHLSL(MIR::FExternPrinterHLSL& Printer) const;
+		UE_API MIR::FExternInfo GetInfo() const;
+		UE_API void Analyze(MIR::FExternAnalysisContext& Context);
+		UE_API void AnalyzeInStage(MIR::FExternAnalysisContext& Context, MIR::EStage Stage);
+		UE_API void ToHLSL(MIR::FExternPrinterHLSL& Printer) const;
 	};
 
 	// Emits into the given empty module, built for Frontend.
@@ -411,8 +411,8 @@ public:
 
 	// Registers the current expression as the subgraph Declaration describes, with the scopes nested in it. Unlike the
 	// overloads above, the inputs of the scopes are the ones Declaration lists, not the input pins of the expression.
-	// For the expressions of this module: the declaration is not a public type.
-	void Subgraph(const FMaterialSubgraphDeclaration& Declaration);
+	// For Engine's layer expressions, which see the declaration through this module's internal headers; it is not a public type.
+	UE_API void Subgraph(const FMaterialSubgraphDeclaration& Declaration);
 
 	// Returns the parameter info based on the nearest enclosing subgraph that has
 	// a non-global association, or a default GlobalParameter info if none is active.

@@ -23,10 +23,8 @@
 #include "Materials/MaterialAggregate.h"
 #include "Materials/MaterialAttributeDefinitions.h"
 #include "Materials/MaterialAttributesAggregate.h"
+#include "Materials/MaterialEditorBuildData.h"
 #include "Materials/MaterialEditorOnlyData.h"
-#if WITH_EDITOR
-#include "Materials/MaterialBuildData.h"
-#endif
 #include "Materials/MaterialExpression.h"
 #include "Materials/MaterialExpressionCustomOutput.h"
 #include "Materials/MaterialInsights.h"
@@ -99,6 +97,22 @@ static FMaterialModuleParams MakeMaterialModuleParams(const FTranslateMaterialPa
 	};
 	Material->GatherCustomOutputExpressions(ModuleParams.CustomOutputExpressions);
 	return ModuleParams;
+}
+
+bool CanInitializeEmitter(FTranslation& T)
+{
+	if (!MaterialTranslation::GetSubstrateTranslator().GetDataType().IsPoison())
+	{
+		return true;
+	}
+
+	// With Substrate enabled, MaterialAttributes holds the Substrate data, which needs the Substrate translator.
+	if (Substrate::IsSubstrateEnabled())
+	{
+		T.Frontend.AddError(nullptr, TEXT("Substrate is not available: no Substrate translator is installed."));
+		return false;
+	}
+	return true;
 }
 
 // Sets up the module, the emitter and the builder auxiliary data, everything the expression graph traversal needs.
@@ -1060,6 +1074,11 @@ static bool BuildMaterialModule(FTranslation& T)
 	// The layers expression builds the layer and blend functions without function call expressions of its own, so the
 	// call expressions nested in those functions are refreshed here.
 	MaterialTranslation::UpdateMaterialLayerFunctions(T.Params);
+
+	if (!CanInitializeEmitter(T))
+	{
+		return false;
+	}
 
 	T.Emitter.Initialize(T.Params, T.BuildUserData);
 

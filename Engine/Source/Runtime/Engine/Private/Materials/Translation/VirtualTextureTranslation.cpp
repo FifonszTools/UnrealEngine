@@ -2,7 +2,6 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "Materials/Translation/VirtualTextureTranslation.h"
-#include "Materials/Translation/MaterialModuleData.h"
 
 #if WITH_EDITORONLY_DATA
 #include "RenderCooker/TextureBuildData.h"
@@ -20,6 +19,7 @@
 #include "Materials/MaterialBuildUtils.h"
 #include "Materials/MaterialExpressionUtils.h"
 #include "Materials/Translation/MaterialEmitter.h"
+#include "Materials/Translation/MaterialModuleData.h"
 #include "Materials/Translation/MaterialUniformTableData.h"
 #include "Materials/Translation/MaterialUniforms.h"
 #include "Materials/Translation/ITextureKindTranslator.h"
@@ -2912,6 +2912,11 @@ namespace
 class FEngineTextureKindTranslator final : public ITextureKindTranslator
 {
 public:
+	FEngineTextureKindTranslator()
+	{
+		SetTextureKindTranslator(this);
+	}
+
 	virtual MIR::FType GetType(EMaterialValueType Type) const override
 	{
 		switch (Type)
@@ -2990,15 +2995,10 @@ public:
 	}
 };
 
-// Constant-initialized, so it is ready before any static initializer can translate.
+// Installed during Engine's static initialization, before any material translates.
 const FEngineTextureKindTranslator GEngineTextureKindTranslator;
 
 } // namespace
-
-const ITextureKindTranslator& GetTextureKindTranslator()
-{
-	return GEngineTextureKindTranslator;
-}
 
 } // namespace MaterialTranslation
 

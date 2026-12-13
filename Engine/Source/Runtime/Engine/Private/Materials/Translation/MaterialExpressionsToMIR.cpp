@@ -25,7 +25,6 @@
 #include "Materials/Translation/TransformTranslation.h"
 #include "Materials/MaterialAttributeDefinitionMap.h"
 #include "Materials/MaterialAttributesAggregate.h"
-#include "Materials/MaterialBuildExpressionTranslation.h"
 #include "Materials/MaterialBuildUtils.h"
 #include "Materials/MaterialExpression.h"
 #include "Materials/MaterialExpressionAbs.h"
@@ -63,9 +62,7 @@
 #include "Materials/MaterialExpressionCollectionTransform.h"
 #include "Materials/MaterialExpressionColorRamp.h"
 #include "Materials/MaterialExpressionComponentMask.h"
-#include "Materials/MaterialExpressionConstant.h"
 #include "Materials/MaterialExpressionConstant2Vector.h"
-#include "Materials/MaterialExpressionConstant3Vector.h"
 #include "Materials/MaterialExpressionConstant4Vector.h"
 #include "Materials/MaterialExpressionConstantBiasScale.h"
 #include "Materials/MaterialExpressionConvert.h"
@@ -143,8 +140,6 @@
 #include "Materials/MaterialExpressionMeshPaintTextureReplace.h"
 #include "Materials/MaterialExpressionMin.h"
 #include "Materials/MaterialExpressionModulo.h"
-#include "Materials/MaterialExpressionMultiply.h"
-#include "Materials/MaterialExpressionNamedReroute.h"
 #include "Materials/MaterialExpressionNaniteReplace.h"
 #include "Materials/MaterialExpressionNoise.h"
 #include "Materials/MaterialExpressionNormalize.h"
@@ -193,8 +188,6 @@
 #include "Materials/MaterialExpressionReflectionCapturePassSwitch.h"
 #include "Materials/MaterialExpressionReflectionVectorWS.h"
 #include "Materials/MaterialExpressionRequiredSamplersSwitch.h"
-#include "Materials/MaterialExpressionReroute.h"
-#include "Materials/MaterialExpressionRerouteBase.h"
 #include "Materials/MaterialExpressionRgbToHsv.h"
 #include "Materials/MaterialExpressionRotateAboutAxis.h"
 #include "Materials/MaterialExpressionRotator.h"
@@ -204,7 +197,6 @@
 #include "Materials/MaterialExpressionRuntimeVirtualTextureSample.h"
 #include "Materials/MaterialExpressionRuntimeVirtualTextureSampleParameter.h"
 #include "Materials/MaterialExpressionSaturate.h"
-#include "Materials/MaterialExpressionScalarParameter.h"
 #include "Materials/MaterialExpressionSceneColor.h"
 #include "Materials/MaterialExpressionSceneDepth.h"
 #include "Materials/MaterialExpressionSceneDepthWithoutWater.h"
@@ -264,7 +256,6 @@
 #include "Materials/MaterialExpressionUserSceneTexture.h"
 #include "Materials/MaterialExpressionUtils.h"
 #include "Materials/MaterialExpressionVectorNoise.h"
-#include "Materials/MaterialExpressionVectorParameter.h"
 #include "Materials/MaterialExpressionVertexColor.h"
 #include "Materials/MaterialExpressionVertexInterpolator.h"
 #include "Materials/MaterialExpressionVertexNormalWS.h"
@@ -313,6 +304,8 @@
 #include "PostProcess/PostProcessMaterialInputs.h"
 
 using FValueRef = MIR::FValueRef;
+using MaterialTranslation::BuildBinaryOperatorWithDefaults;
+using MaterialTranslation::BuildParameterValue;
 
 /* Material builtin values emission */
 
@@ -424,32 +417,6 @@ EMaterialValueType UMaterialExpressionError::GetOutputValueType(int32 OutputInde
 bool UMaterialExpressionError::IsResultMaterialAttributes(int32 OutputIndex, TMaterialRecursionGuard<UMaterialExpression> RecursionGuard)
 {
 	return Type == EMaterialExpressionErrorType::MaterialAttributes;
-}
-
-void FMaterialExpressionMaterialFunctionCallTranslation::Build(FMaterialEmitter& Em)
-{
-	UMaterialExpressionMaterialFunctionCall& Call = GetOwner();
-	if (!Call.MaterialFunction)
-	{
-		FString Message = TEXT("Missing Material Function");
-		MaterialTranslation::AppendMissingPackageDependencies(&Call, Message);
-		FValueRef MissingFunctionError = Em.Error(Message);
-		for (int32 OutputIndex = 0; OutputIndex < Call.GetOutputs().Num(); ++OutputIndex)
-		{
-			Em.Output(OutputIndex, MissingFunctionError);
-		}
-		return;
-	}
-
-	MIR::TTemporaryArray<FMaterialSubgraphOutputMapping> OutputMappings{ Call.FunctionOutputs.Num() };
-	for (int i = 0; i < Call.FunctionOutputs.Num(); ++i)
-	{
-		OutputMappings[i].Expression  = Call.FunctionOutputs[i].ExpressionOutput.Get();
-		OutputMappings[i].OutputIndex = 0; // Note: UMaterialExpressionFunctionOutput have a single bypass expression output
-	}
-	// Pass FunctionParameterInfo so that material parameters inside layer/blend functions are scoped with
-	// {Name, LayerParameter/BlendParameter, Index}.
-	Em.Subgraph(Call.MaterialFunction->GetFName(), Call.FunctionInputs.Num(), OutputMappings, Call.FunctionParameterInfo, Call.MaterialFunction);
 }
 
 // Present in the build user data once the layers expression of the material has been built, as only one is allowed.
@@ -700,209 +667,11 @@ void UMaterialExpressionLayerStack::Build(FMaterialEmitter& Em)
 	Em.Output(0, Em.Error(RemovedError));
 }
 
-void FMaterialExpressionFunctionInputTranslation::Build(FMaterialEmitter& Em)
-{
-	UMaterialExpressionFunctionInput& Input = GetOwner();
-	if (Input.InputType == FunctionInput_Aggregate && !Input.InputAggregate)
-	{
-		UE_MIR_ERROR(Em, TEXT("Function input '%s' is of type Aggregate but has no aggregate asset."), *Input.InputName.ToString());
-	}
-
-	FValueRef OutputValue{};
-
-	// Only an aggregate input passes the variant through. Compatibility mode: a primitive one does too, as it reads a
-	// MaterialAttributes value as the attribute of the slice, see FMaterialGraph::RequestInputValue.
-	const uint64 InputVariant = Input.InputType == FunctionInput_MaterialAttributes || Input.InputType == FunctionInput_Aggregate || Em.IsCompatibilityMode() ? Em.GetVariant() : 0;
-
-	// When inside the scope of a function (a function call, or a layer or blend of a layer stack), find our input index
-	// and fetch the value the scope provides.
-	if (const UMaterialFunctionInterface* SubgraphFunction = Em.GetSubgraphFunction())
-	{
-		const int32 InputIndex = Em.FindSubgraphInput(&Input);
-		if (InputIndex != INDEX_NONE)
-		{
-			// Fetch non-erroring; an unconnected input falls through to the Preview pin and then a type-appropriate default below (object types still error there).                                             
-			OutputValue = Em.TrySubgraphInput(InputIndex, InputVariant);
-			UE_MIR_CHECK(Em, OutputValue);
-
-			// Compatibility mode: like legacy, a connected caller pin with no value gives no value, not the preview.
-			if (!OutputValue && Em.IsCompatibilityMode() && Em.IsSubgraphInputConnected(InputIndex))
-			{
-				return;
-			}
-		}
-		else if (!Em.IsCompatibilityMode())
-		{
-			UE_MIR_ERROR(Em, TEXT("Function input '%s' not found in call '%s'."), *Input.InputName.ToString(), *SubgraphFunction->GetName());
-		}
-		else if (!Input.bUsePreviewValueAsDefault && !Input.Preview.GetTracedInput().Expression)
-		{
-			// Compatibility mode: a stale call without this input falls back to the preview, like legacy, which errors only when there is none.
-			UE_MIR_ERROR(Em, TEXT("Missing function input '%s'"), *Input.InputName.ToString());
-		}
-	}
-
-	// Not inside a call or no provided value. Use the preview connection or a default constant.
-	if (!OutputValue)
-	{
-		OutputValue = Em.TryInput(&Input.Preview, InputVariant);
-
-		// Compatibility mode: like legacy, a connected Preview pin with no value gives no value, not the preview value.
-		if (Em.IsValueMissing(&Input.Preview, OutputValue))
-		{
-			return;
-		}
-	}
-
-	// A user aggregate is never cast. The value must already be of the declared aggregate. With no value from the caller
-	// or the Preview pin, the input takes the aggregate's attribute defaults.
-	if (Input.InputType == FunctionInput_Aggregate)
-	{
-		FValueRef Error;
-		const MIR::FAggregate* MIRInputAggregate = Em.DeclareMaterialAggregate(Input.InputAggregate, Error);
-		UE_MIR_CHECK(Em, Error);
-
-		OutputValue = OutputValue ? Em.CheckIsAggregate(OutputValue, MIRInputAggregate) : Em.Aggregate(MIRInputAggregate);
-		UE_MIR_CHECK(Em, OutputValue);
-		Em.Output(0, OutputValue);
-		return;
-	}
-
-	// If a Value is available (either from the call or the preview input) cast it to our type.
-	if (OutputValue)
-	{
-		MIR::FType Type = Em.TypeFromMaterialValue(Input.GetInputValueType(0));
-
-		// A MaterialAttributes input has no primitive type to widen, compatibility mode passes the value through below.
-		if (OutputValue->Type.IsDouble() && Type.IsPrimitive())
-		{
-			// Preserve LWC scalar kind when the input value is LWC.
-			Type = Type.GetPrimitive().ToScalarKind(MIR::EScalarKind::Double);
-		}
-
-		// Compatibility mode: mirror legacy ValidCast() polymorphic scalar behavior. 
-		// Legacy translator types most scalar-producing expressions as MCT_Float (the bitmask of Float1|2|3|4), 
-		// so ValidCast to MCT_FloatN is a no-op and the scalar stays scalar through the function body. 
-		// The MIR strict cast MIR splats scalar -> vectorN instead.
-		// The different behavior can lead to downstream differences, and cause errors for MIR on legacy materials.
-		const bool bSkipPolymorphicScalarCast = Em.IsCompatibilityMode() && OutputValue->Type.IsScalar() && Type.IsPrimitive() && Type.GetPrimitive().NumColumns > 1;
-
-		// Compatibility mode: legacy ValidCast permits any source type to flow into a MaterialAttributes socket as a pass-through.
-		// In strict mode we error and require explicit type matching for function inputs. 
-		const bool bSkipMaterialAttributesCast = Em.IsCompatibilityMode() && Em.IsMaterialAttributes(Type) && !Em.IsMaterialAttributes(OutputValue->Type);
-		const bool bSkipVirtualTextureCast = MaterialTranslation::IsVirtualTextureType(OutputValue->Type) && Type == MIR::FType::MakeTexture2D();
-
-		if (!bSkipMaterialAttributesCast && !bSkipPolymorphicScalarCast && !bSkipVirtualTextureCast)
-		{
-			OutputValue = Em.Cast(OutputValue, Type);
-		}
-	}
-	else
-	{
-		switch (Input.InputType)
-		{
-			case FunctionInput_Scalar:
-				OutputValue = Em.ConstantFloat(Input.PreviewValue.X);
-				break;
-
-			case FunctionInput_Vector2:
-				OutputValue = Em.ConstantFloat2({ Input.PreviewValue.X, Input.PreviewValue.Y });
-				break;
-
-			case FunctionInput_Vector3:
-				OutputValue = Em.ConstantFloat3({ Input.PreviewValue.X, Input.PreviewValue.Y, Input.PreviewValue.Z });
-				break;
-
-			case FunctionInput_Vector4:
-				OutputValue = Em.ConstantFloat4(Input.PreviewValue);
-				break;
-
-			case FunctionInput_Bool:
-			case FunctionInput_StaticBool:
-				OutputValue = Em.ConstantBool(Input.PreviewValue.X != 0.0f);
-				break;
-
-			case FunctionInput_MaterialAttributes:
-			{
-				// Like legacy, the preview value goes to EmissiveColor and the other attributes take their defaults.
-				const MIR::FAttributeAssignment EmissiveColorAssignment = { *FMaterialAttributeDefinitionMap::GetAttributeName(MP_EmissiveColor), Em.ConstantFloat3({ Input.PreviewValue.X, Input.PreviewValue.Y, Input.PreviewValue.Z }) };
-				OutputValue = Em.Aggregate(Em.GetMaterialAttributesAggregate(), {}, MakeArrayView(&EmissiveColorAssignment, 1));
-				break;
-			}
-
-			case FunctionInput_Substrate:
-				// Legacy also sets the slab emissive to the preview value, which the default slab does not carry.
-				OutputValue = MaterialTranslation::GetSubstrateTranslator().EmitDefaultSlab(Em);
-				break;
-
-			case FunctionInput_Texture2D:
-			case FunctionInput_TextureCube:
-			case FunctionInput_Texture2DArray:
-			case FunctionInput_VolumeTexture:
-			case FunctionInput_TextureExternal:
-				UE_MIR_ERROR(Em, TEXT("Function input of object type requires preview input to be provided."));
-				break;
-
-			default:
-				UE_MIR_UNREACHABLE();
-		}
-	}
-
-	Em.Output(0, OutputValue);
-}
-
-void FMaterialExpressionFunctionOutputTranslation::Build(FMaterialEmitter& Em)
-{
-	UMaterialExpressionFunctionOutput& Output = GetOwner();
-	MIR::FValueRef Value = Em.Input(&Output.A);
-	if (!Value)
-	{
-		return;
-	}
-
-	if (Output.OutputAggregate)
-	{
-		MIR::FValueRef Error;
-		const MIR::FAggregate* MIROutputAggregate = Em.DeclareMaterialAggregate(Output.OutputAggregate, Error);
-		UE_MIR_CHECK(Em, Error);
-		Value = Em.CheckIsAggregate(Value, MIROutputAggregate);
-		UE_MIR_CHECK(Em, Value);
-	}
-
-	// Precision markup for a function's output is authored on the MaterialFunctionCall node in the parent material,
-	// which passes it to the scope it declares. Add a precision cast if present, so precision changes will only
-	// affect the given instance of the material function output, and not all usages.
-	const MIR::EPrecisionFlags CallPrecision = Em.GetSubgraphOutputPrecision();
-	if (CallPrecision != MIR::EPrecisionFlags::None && !Value->IsConstant() && !Value->HasFlags(MIR::EValueFlags::Uniform))
-	{
-		Value = Em.PrecisionCast(Value, CallPrecision);
-	}
-
-	Em.Output(0, Value);
-}
-
-void FMaterialExpressionConstantTranslation::Build(FMaterialEmitter& Em)
-{
-	FValueRef Value = Em.ConstantFloat(GetOwner().R);
-	Em.Output(0, Value);
-}
-
 void UMaterialExpressionConstant2Vector::Build(FMaterialEmitter& Em)
 {
 	FValueRef Value = Em.ConstantFloat2({ R, G });
 	Em.Output(0, Value);
 	for (int i = 0; i < 2; ++i)
-	{
-		Em.Output(i + 1, Em.Subscript(Value, i));
-	}
-}
-
-void FMaterialExpressionConstant3VectorTranslation::Build(FMaterialEmitter& Em)
-{
-	const FLinearColor& Constant = GetOwner().Constant;
-	FValueRef Value = Em.ConstantFloat3({ Constant.R, Constant.G, Constant.B });
-	Em.Output(0, Value);
-	for (int i = 0; i < 3; ++i)
 	{
 		Em.Output(i + 1, Em.Subscript(Value, i));
 	}
@@ -944,35 +713,6 @@ static MIR::FValueRef GetMaterialExpressionParameterMetadata(FMaterialEmitter& E
 
 	Em.ApplyParameterOverrides(Expr->GetParameterName(), OutMetadata);
 	return {};
-}
-
-static FValueRef BuildParameterValue(FMaterialEmitter& Em, UMaterialExpression* Expr, const FMaterialEmitter::FParameterParams& Options = {})
-{
-	FMaterialParameterMetadata Metadata;
-	if (!Expr->GetParameterValue(Metadata))
-	{
-		return Em.Errorf(TEXT("Could not get parameter value from expression '%s'."), *Expr->GetName());
-	}
-
-	FMaterialEmitter::FParameterParams ExpressionOptions = Options;
-	ExpressionOptions.SourceExpression = Expr;
-	return Em.Parameter(Expr->GetParameterName(), Metadata, ExpressionOptions);
-}
-
-void FMaterialExpressionScalarParameterTranslation::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, BuildParameterValue(Em, &GetOwner()));
-}
-
-void FMaterialExpressionVectorParameterTranslation::Build(FMaterialEmitter& Em)
-{
-	FValueRef Value = BuildParameterValue(Em, &GetOwner());
-	Em.Output(0, Em.Swizzle(Value, MIR::FSwizzleMask::XYZ()));
-	Em.Output(1, Em.Subscript(Value, 0));
-	Em.Output(2, Em.Subscript(Value, 1));
-	Em.Output(3, Em.Subscript(Value, 2));
-	Em.Output(4, Em.Subscript(Value, 3));
-	Em.Output(5, Value);
 }
 
 void UMaterialExpressionDoubleVectorParameter::Build(FMaterialEmitter& Em)
@@ -1666,13 +1406,6 @@ void UMaterialExpressionFmod::Build(FMaterialEmitter& Em)
 	Em.Output(0, Em.Fmod(Em.Input(&A), Em.Input(&B)));
 }
 
-static void BuildBinaryOperatorWithDefaults(FMaterialEmitter& Em, MIR::EOperator Op, const FExpressionInput* A, float ConstA, const FExpressionInput* B, float ConstB)
-{
-	FValueRef AVal = Em.InputDefaultFloat(A, ConstA);
-	FValueRef BVal = Em.InputDefaultFloat(B, ConstB);
-	Em.Output(0, Em.Operator(Op, AVal, BVal));
-}
-
 void UMaterialExpressionAdd::Build(FMaterialEmitter& Em)
 { 
 	BuildBinaryOperatorWithDefaults(Em, MIR::BO_Add, &A, ConstA, &B, ConstB);
@@ -1681,12 +1414,6 @@ void UMaterialExpressionAdd::Build(FMaterialEmitter& Em)
 void UMaterialExpressionSubtract::Build(FMaterialEmitter& Em)
 {
 	BuildBinaryOperatorWithDefaults(Em, MIR::BO_Subtract, &A, ConstA, &B, ConstB);
-}
-
-void FMaterialExpressionMultiplyTranslation::Build(FMaterialEmitter& Em)
-{
-	const UMaterialExpressionMultiply& Multiply = GetOwner();
-	BuildBinaryOperatorWithDefaults(Em, MIR::BO_Multiply, &Multiply.A, Multiply.ConstA, &Multiply.B, Multiply.ConstB);
 }
 
 void UMaterialExpressionDivide::Build(FMaterialEmitter& Em)
@@ -3274,46 +3001,6 @@ void UMaterialExpressionTransformPosition::Build(FMaterialEmitter& Em)
 
 	constexpr bool bIsPositionTransform = true;
 	BuildTransformVector(Em, &Input, TransformSourceBasis, TransformDestBasis, bIsPositionTransform, PeriodicWorldTileSizeValue, FirstPersonInterpolationAlphaValue);
-}
-
-void FMaterialExpressionRerouteTranslation::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.TryInput(&GetOwner().Input));
-}
-
-void FMaterialExpressionNamedRerouteDeclarationTranslation::Build(FMaterialEmitter& Em)
-{
-	Em.Output(0, Em.TryInput(&GetOwner().Input));
-}
-
-void FMaterialExpressionNamedRerouteUsageTranslation::Build(FMaterialEmitter& Em)
-{
-	const UMaterialExpressionNamedRerouteUsage& Usage = GetOwner();
-	if (!Usage.IsDeclarationValid())
-	{
-		// Legacy silently treats a broken named reroute usage as a disconnected input.
-		// Mirror that here and emit nothing so that downstream Inputs fall back to their pin defaults.
-		if (Em.IsCompatibilityMode())
-		{
-			return;
-		}
-		UE_MIR_ERROR(Em, TEXT("Named reroute expression does not have a valid declaration."));
-	}
-
-	MIR::FValueRef Value = Em.TryInput(&Usage.Declaration->Input);
-
-	// Named reroute can have precision defined on either the Declaration or the Usage.  If set on both,
-	// the Usage takes precedence.  The "Output" call below will handle precision on the Usage if present,
-	// so we only need to consider precision on the Declaration (when Usage precision isn't set).
-	if (Value.IsValid() && !Value->HasFlags(MIR::EValueFlags::Uniform) && (Usage.Precision == EMaterialExpressionPrecision::Default) && (Usage.Declaration->Precision != EMaterialExpressionPrecision::Default))
-	{
-		const MIR::EPrecisionFlags PrecisionMarkup =
-			Usage.Declaration->Precision == EMaterialExpressionPrecision::Full ? MIR::EPrecisionFlags::FullRequested : MIR::EPrecisionFlags::HalfRequested;
-
-		Value = Em.PrecisionCast(Value, PrecisionMarkup);
-	}
-
-	Em.Output(0, Value);
 }
 
 void UMaterialExpressionClamp::Build(FMaterialEmitter& Em)

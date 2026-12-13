@@ -20,6 +20,8 @@
 
 #include "MaterialLayerTranslation.generated.h"
 
+#define UE_API MATERIALBUILD_API
+
 class FMaterialEmitter;
 class ITargetPlatform;
 class UMaterialExpression;
@@ -90,16 +92,19 @@ namespace MaterialTranslation
 // Translates a layer on its own against a trivial root material.
 // The result only depends on the layer and the translation target, not on the material the layer ends up in.
 // Returns whether the translation succeeded, on failure any non-null Out* array in InParams is populated with error details.
-bool TranslateMaterialLayer(FTranslateMaterialLayerParams const& InParams, FMaterialLayerTranslation& OutTranslation);
+// Exported for Engine's layer translation tests.
+UE_API bool TranslateMaterialLayer(FTranslateMaterialLayerParams const& InParams, FMaterialLayerTranslation& OutTranslation);
 
 // Begins the body of a material layer, the compute stage graph function "InName(int Slot, InParameters...)".
 // The uniforms emitted until EndMaterialLayer go to the uniform table of the layer, and their reads print as dynamic
 // layer accessor calls on Slot. Layers do not nest and cannot declare graph functions. Returns null after reporting an error.
-MIR::FFunction* BeginMaterialLayer(FMaterialEmitter& InOutEm, FStringView InName, MIR::FType InReturnType, TConstArrayView<MIR::FFunctionParameter> InParameters = {});
+UE_API MIR::FFunction* BeginMaterialLayer(FMaterialEmitter& InOutEm, FStringView InName, MIR::FType InReturnType, TConstArrayView<MIR::FFunctionParameter> InParameters = {});
 
 // Ends the layer InLayer, returning InReturnValue when it is set and not poison. Returns whether the body returned.
-bool EndMaterialLayer(FMaterialEmitter& InOutEm, MIR::FFunction* InLayer, MIR::FValueRef InReturnValue);
+UE_API bool EndMaterialLayer(FMaterialEmitter& InOutEm, MIR::FFunction* InLayer, MIR::FValueRef InReturnValue);
 
 } // namespace MaterialTranslation
 
 #endif // WITH_EDITOR
+
+#undef UE_API

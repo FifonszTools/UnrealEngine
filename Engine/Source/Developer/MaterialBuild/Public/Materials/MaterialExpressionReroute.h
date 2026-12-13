@@ -25,6 +25,7 @@ public:
 
 	UE_API virtual FText GetCreationDescription() const override;
 	UE_API virtual FText GetCreationName() const override;
+	UE_API virtual void Build(FMaterialEmitter& Emitter) override;
 	//~ End UMaterialExpression Interface
 
 protected:

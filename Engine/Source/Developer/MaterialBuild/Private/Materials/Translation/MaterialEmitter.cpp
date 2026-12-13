@@ -25,14 +25,14 @@
 #include "MIR/MIRValues.h"
 #include "MIR/MIRExtern.h"
 #include "Materials/Translation/Utility.h"
+#include "Materials/IMaterialBuildEngineHost.h"
 #include "Materials/Material.h"
-#include "Materials/MaterialBuildData.h"
+#include "Materials/MaterialEditorBuildData.h"
 #include "Materials/MaterialInterface.h"
 #include "Materials/MaterialExpressionReroute.h"
 #include "Materials/MaterialExpressionNamedReroute.h"
 #include "ColorManagement/ColorSpace.h"
 #include "Materials/Translation/TransformTranslation.h"
-#include "Engine/Engine.h"
 #include "Engine/Font.h"
 #include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialShaderMapKey.h"
@@ -1736,7 +1736,16 @@ static MIR::FType GetAggregateAttributeType(FMaterialEmitter& Em, const UMateria
 		case EMaterialAggregateAttributeType::Float3: return MIR::FType::MakeFloatVector(3);
 		case EMaterialAggregateAttributeType::Float4: return MIR::FType::MakeFloatVector(4);
 		case EMaterialAggregateAttributeType::MaterialAttributes: return Em.GetMaterialAttributesType();
-		case EMaterialAggregateAttributeType::SubstrateData: return MaterialTranslation::GetSubstrateTranslator().GetDataType();
+		case EMaterialAggregateAttributeType::SubstrateData:
+		{
+			// The default Substrate translator, as in a process without Engine, has no Substrate data type.
+			const MIR::FType Type = MaterialTranslation::GetSubstrateTranslator().GetDataType();
+			if (Type.IsPoison())
+			{
+				OutError = Em.Errorf(TEXT("Material aggregate '%s' attribute '%s' holds Substrate data, but Substrate is not available: no Substrate translator is installed."), *Aggregate->GetName(), *Attribute.Name.ToString());
+			}
+			return Type;
+		}
 		case EMaterialAggregateAttributeType::Aggregate:
 		{
 			if (!Attribute.Aggregate)
@@ -2731,7 +2740,7 @@ MIR::FValueRef FMaterialEmitter::FontTextureUniform(FName Name, UFont* Font, int
 		return Errorf(TEXT("Invalid font page %d. Max allowed is %d"), Page, Font->Textures.Num());
 	}
 
-	auto [bSuccess, Texture, SamplerType, ErrorOutput] = MaterialExpressionUtils::GetFontPageTexture(Font, Page, GEngine ? GEngine->DefaultTexture.Get() : nullptr, GetShaderPlatform(), GetTargetPlatform());
+	auto [bSuccess, Texture, SamplerType, ErrorOutput] = MaterialExpressionUtils::GetFontPageTexture(Font, Page, UE::MaterialBuild::GetEngineHost().GetDefaultTexture(), GetShaderPlatform(), GetTargetPlatform());
 	if (!bSuccess)
 	{
 		return Errorf(TEXT("%s"), *ErrorOutput);

@@ -9,10 +9,10 @@
 #include "LandscapeMaterialConstants.h"
 #include "LandscapeUtilsPrivate.h"
 #include "Materials/Material.h"
-#include "Materials/Translation/MaterialEmitter.h"
 #if WITH_EDITOR
 #include "MIR/MIRTypes.h"
 #include "MaterialCompiler.h"
+#include "Materials/Translation/MaterialEmitter.h"
 #endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialExpressionLandscapeVisibilityMask)

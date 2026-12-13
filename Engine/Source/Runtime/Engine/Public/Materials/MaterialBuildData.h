@@ -66,12 +66,6 @@ namespace UE::MaterialBuild
 		TMap<FString, TArray<TRefCountPtr<FMaterialShaderMap>>>& OutShaderMaps);
 
 	/**
-	 * Puts back the static switches RemoveForcedDynamicStaticSwitches removed from a shader map id. Call it on an id
-	 * copied from a MIR translation before translating with the legacy translator, which reads every switch as static.
-	 */
-	UE_API void RestoreForcedDynamicStaticSwitches(FMaterialShaderMapId& InOutId, const FStaticParameterSet& UnfilteredParameters);
-
-	/**
 	 * Connects the specified output of the expression to the passed material for previewing.
 	 * @param ShadingModelOverride When set, it is used for every output type except Substrate material, whose BSDF defines the shading model.
 	 *  When unset, scalar/vector outputs preview Unlit and Material Attributes outputs preview Default Lit.

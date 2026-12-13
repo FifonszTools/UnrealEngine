@@ -22,6 +22,8 @@
 #include "Templates/UniquePtr.h"
 #include "UObject/NameTypes.h"
 
+#define UE_API MATERIALBUILD_API
+
 class FMaterialShaderMapId;
 class ITargetPlatform;
 class UMaterialExpression;
@@ -104,7 +106,7 @@ struct FMaterialModuleParams
 	FMaterialInsights* TargetInsights{};
 
 	// Returns the shading models of ShadingModels the target platform compiles, unlit for a node preview.
-	FMaterialShadingModelField GetPlatformShadingModels() const;
+	UE_API FMaterialShadingModelField GetPlatformShadingModels() const;
 };
 
 // The entry points of a material module, declared by the material graph builder.
@@ -139,10 +141,10 @@ struct FMaterialEntryPoints
 struct FMaterialModuleData
 {
 	// Returns the material data of Module, creating it the first time it is requested.
-	static FMaterialModuleData& Get(MIR::FModule& Module);
+	UE_API static FMaterialModuleData& Get(MIR::FModule& Module);
 
 	// Returns the material data of Module, which must have been created already.
-	static const FMaterialModuleData& Get(const MIR::FModule& Module);
+	UE_API static const FMaterialModuleData& Get(const MIR::FModule& Module);
 
 	// Creates the root table data, which registers into the uniform table of CompilationOutput.
 	FMaterialModuleData();
@@ -234,7 +236,7 @@ struct FMaterialModuleData
 	MIR::FValue* PropertyValues[MP_MaterialAttributes] = {};
 
 	// Returns true if the given property has a non default value.  Similar to FHLSLMaterialTranslator::IsMaterialPropertyUsed.
-	bool IsMaterialPropertyUsed(EMaterialProperty Property) const;
+	UE_API bool IsMaterialPropertyUsed(EMaterialProperty Property) const;
 
 	// Returns whether the roughness is the constant one, which the shaders have a fast path for.
 	bool IsFullyRough() const;
@@ -252,8 +254,8 @@ struct FMaterialModuleData
 	TIndirectArray<FMaterialUniformTableData> const& GetAllUniformTableData() const { return AllUniformTableData; }
 
 	// Returns the table data of the material's root uniforms.
-	FMaterialUniformTableData& GetRootUniformTableData();
-	FMaterialUniformTableData const& GetRootUniformTableData() const;
+	UE_API FMaterialUniformTableData& GetRootUniformTableData();
+	UE_API FMaterialUniformTableData const& GetRootUniformTableData() const;
 
 	// Returns the table data of the given MIR uniform table, which must have one.
 	FMaterialUniformTableData& GetUniformTableData(MIR::FUniformTableId InTable);
@@ -262,16 +264,16 @@ struct FMaterialModuleData
 	// Adds InTableData for the uniforms of the graph function InFunction of InOutModule, declared on the new MIR uniform
 	// table InTable, and returns it. Sets the table of the entry point of InFunction, and the uniforms emitted until
 	// EndFunctionUniformTableData register in InTableData. No other function may be bound.
-	FMaterialUniformTableData& BeginFunctionUniformTableData(MIR::FModule& InOutModule, MIR::FFunctionGraph const& InFunction, TUniquePtr<FMaterialUniformTableData> InTableData, MIR::FUniformTableId InTable);
+	UE_API FMaterialUniformTableData& BeginFunctionUniformTableData(MIR::FModule& InOutModule, MIR::FFunctionGraph const& InFunction, TUniquePtr<FMaterialUniformTableData> InTableData, MIR::FUniformTableId InTable);
 
 	// Ends the binding of InFunction, which must be the bound function. The uniforms emitted next register in the root.
-	void EndFunctionUniformTableData(MIR::FModule const& InModule, MIR::FFunctionGraph const& InFunction);
+	UE_API void EndFunctionUniformTableData(MIR::FModule const& InModule, MIR::FFunctionGraph const& InFunction);
 
 	// Returns the table data the uniforms emitted now register in: the one of the bound function, else the root.
 	FMaterialUniformTableData& GetActiveUniformTableData() { return AllUniformTableData[ActiveUniformTableDataIndex]; }
 
 	// Returns the table data that declared the uniform value InUniform, null if none did.
-	FMaterialUniformTableData const* FindUniformTableData(MIR::FValue const* InUniform) const;
+	UE_API FMaterialUniformTableData const* FindUniformTableData(MIR::FValue const* InUniform) const;
 
 	// Returns the source of InUniform in whichever table data declared it, null if none did.
 	FMaterialUniformSource const* FindUniformSource(MIR::FValue const* InUniform) const;
@@ -283,5 +285,7 @@ private:
 	// The index of the table data the uniforms emitted now register in, see GetActiveUniformTableData().
 	int32 ActiveUniformTableDataIndex = 0;
 };
+
+#undef UE_API
 
 #endif // WITH_EDITOR

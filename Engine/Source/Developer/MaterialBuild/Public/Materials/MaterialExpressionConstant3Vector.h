@@ -25,5 +25,6 @@ public:
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual FString GetDescription() const override;
 	virtual EMaterialValueType GetOutputValueType(int32 OutputIndex) override {return MCT_Float3;}
+	virtual void Build(FMaterialEmitter& Emitter) override;
 #endif // WITH_EDITOR
 };

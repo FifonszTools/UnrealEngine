@@ -23,16 +23,14 @@ static TAutoConsoleVariable<int32> CVarEnforceLegacySupport(
 
 #include "MaterialCachedData.h"
 #include "MaterialShared.h"
+#include "Materials/IMaterialBuildEngineHost.h"
 #include "Materials/Material.h"
-#include "Materials/MaterialBuildData.h"
 #include "Materials/MaterialFunctionInterface.h"
 #include "Materials/MaterialInstance.h"
 #include "Materials/MaterialInterface.h"
+#include "Materials/MaterialShaderMapKey.h"
 #include "Materials/Translation/MaterialTranslatorDDC.h"
 #include "UObject/Package.h"
-
-// Defined in MaterialTranslator_Legacy.cpp. TranslateMaterialToHLSL_MIR is declared in MaterialTranslateParams.h.
-bool TranslateMaterialToHLSL_Legacy(const FTranslateMaterialParams& Params, FMaterialCompilationOutput& OutCompilationOutput, TRefCountPtr<FSharedShaderCompilerEnvironment>& OutMaterialEnvironment, bool& bOutWasCacheHit);
 
 static TAutoConsoleVariable<float> CVarMaterialTranslationTimeDisplayThreshold(
 	TEXT("r.Material.TranslationTimeDisplayThreshold"),
@@ -155,7 +153,7 @@ static bool RunLegacyCompatibilityValidation(FTranslateMaterialParams const& Par
 	bool bDiscardedCacheHit = false;
 
 	double const ValidationStartTime = FPlatformTime::Seconds();
-	bool const bLegacyAccepted = TranslateMaterialToHLSL_Legacy(LegacyParams, DiscardedOutput, DiscardedEnvironment, bDiscardedCacheHit);
+	bool const bLegacyAccepted = UE::MaterialBuild::GetEngineHost().TranslateMaterialToHLSLLegacy(LegacyParams, DiscardedOutput, DiscardedEnvironment, bDiscardedCacheHit);
 	double const ValidationTime = FPlatformTime::Seconds() - ValidationStartTime;
 
 	// The sampler estimates are verbose logged to help when calibrating r.Material.Translator.MIRSamplerEstimateBias.
@@ -213,7 +211,7 @@ bool MaterialTranslation::TranslateMaterialToHLSL(const FTranslateMaterialParams
 	bool bWasCacheHit = false;
 	const bool bResult = bUseNew
 		? TranslateMaterialToHLSL_MIR(Params, OutCompilationOutput, OutMaterialEnvironment, bWasCacheHit)
-		: TranslateMaterialToHLSL_Legacy(Params, OutCompilationOutput, OutMaterialEnvironment, bWasCacheHit);
+		: UE::MaterialBuild::GetEngineHost().TranslateMaterialToHLSLLegacy(Params, OutCompilationOutput, OutMaterialEnvironment, bWasCacheHit);
 
 	const double TranslationTime = FPlatformTime::Seconds() - TranslateStartTime;
 

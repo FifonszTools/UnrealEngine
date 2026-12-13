@@ -100,6 +100,11 @@ inline bool IsMaterialPropertyCustomizedUV(EMaterialProperty Property)
 	return Property >= MP_CustomizedUVs0 && Property <= MP_LastCustomizedUVs;
 }
 
+// Returns whether the emitter can be initialized; reports an error when it can't. With Substrate enabled, the
+// MaterialAttributes aggregate holds the Substrate data type, which only an installed Substrate translator has; the
+// default one, as in a process without Engine, has none.
+bool CanInitializeEmitter(FTranslation& T);
+
 // Sets up the module, the emitter and the builder auxiliary data, everything the expression graph traversal needs.
 // T.Graph must have been created.
 void InitializeBuild(FTranslation& T);

@@ -1,7 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-// The reroute and named reroute expression classes. Their translation is in Engine, in overrides of
+// The reroute and named reroute expression classes. Their legacy translation is in Engine, in overrides of
 // FMaterialExpressionTranslation.
 
 #include "Materials/MaterialExpressionReroute.h"
@@ -14,6 +14,7 @@
 #include "Materials/MaterialCookDeterminism.h"
 #include "Materials/MaterialEditorBuildData.h"
 #include "Materials/MaterialFunction.h"
+#include "Materials/Translation/MaterialEmitter.h"
 #include "UObject/Package.h"
 #endif // WITH_EDITOR
 
@@ -49,6 +50,11 @@ FText UMaterialExpressionReroute::GetCreationDescription() const
 FText UMaterialExpressionReroute::GetCreationName() const
 {
 	return LOCTEXT("RerouteNodeCreationName", "Add Reroute Node...");
+}
+
+void UMaterialExpressionReroute::Build(FMaterialEmitter& Em)
+{
+	Em.Output(0, Em.TryInput(&Input));
 }
 
 bool UMaterialExpressionReroute::GetRerouteInput(FExpressionInput& OutInput) const
@@ -116,6 +122,11 @@ FText UMaterialExpressionNamedRerouteDeclaration::GetCreationDescription() const
 FText UMaterialExpressionNamedRerouteDeclaration::GetCreationName() const
 {
 	return LOCTEXT("NamedRerouteDeclCreationName", "Add Named Reroute Declaration Node...");
+}
+
+void UMaterialExpressionNamedRerouteDeclaration::Build(FMaterialEmitter& Em)
+{
+	Em.Output(0, Em.TryInput(&Input));
 }
 
 bool UMaterialExpressionNamedRerouteDeclaration::MatchesSearchQuery(const TCHAR* SearchQuery)
@@ -253,6 +264,35 @@ void UMaterialExpressionNamedRerouteUsage::SetDeclaration(UMaterialExpressionNam
 {
 	Declaration = InDeclaration;
 	DeclarationGuid = InDeclaration->VariableGuid;
+}
+
+void UMaterialExpressionNamedRerouteUsage::Build(FMaterialEmitter& Em)
+{
+	if (!IsDeclarationValid())
+	{
+		// Legacy silently treats a broken named reroute usage as a disconnected input.
+		// Mirror that here and emit nothing so that downstream Inputs fall back to their pin defaults.
+		if (Em.IsCompatibilityMode())
+		{
+			return;
+		}
+		UE_MIR_ERROR(Em, TEXT("Named reroute expression does not have a valid declaration."));
+	}
+
+	MIR::FValueRef Value = Em.TryInput(&Declaration->Input);
+
+	// Named reroute can have precision defined on either the Declaration or the Usage.  If set on both,
+	// the Usage takes precedence.  The "Output" call below will handle precision on the Usage if present,
+	// so we only need to consider precision on the Declaration (when Usage precision isn't set).
+	if (Value.IsValid() && !Value->HasFlags(MIR::EValueFlags::Uniform) && (Precision == EMaterialExpressionPrecision::Default) && (Declaration->Precision != EMaterialExpressionPrecision::Default))
+	{
+		const MIR::EPrecisionFlags PrecisionMarkup =
+			Declaration->Precision == EMaterialExpressionPrecision::Full ? MIR::EPrecisionFlags::FullRequested : MIR::EPrecisionFlags::HalfRequested;
+
+		Value = Em.PrecisionCast(Value, PrecisionMarkup);
+	}
+
+	Em.Output(0, Value);
 }
 
 void UMaterialExpressionNamedRerouteUsage::GetCaption(TArray<FString>& OutCaptions) const

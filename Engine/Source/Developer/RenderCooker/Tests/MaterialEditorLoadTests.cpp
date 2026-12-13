@@ -96,6 +96,11 @@ public:
 		return Inner.IsMaterialCacheExpressionNonUVDerived(Expression, UVChannelsUsedMask);
 	}
 	virtual bool IsMaterialFunctionBoundary(const UMaterialExpression& Expression) const override { return Inner.IsMaterialFunctionBoundary(Expression); }
+	virtual UTexture* GetDefaultTexture() const override { return Inner.GetDefaultTexture(); }
+	virtual bool TranslateMaterialToHLSLLegacy(const FTranslateMaterialParams& Params, FMaterialCompilationOutput& OutCompilationOutput, TRefCountPtr<FSharedShaderCompilerEnvironment>& OutMaterialEnvironment, bool& bOutWasCacheHit) override
+	{
+		return Inner.TranslateMaterialToHLSLLegacy(Params, OutCompilationOutput, OutMaterialEnvironment, bOutWasCacheHit);
+	}
 	virtual void ReorderMaterialAttributeInputs(UMaterial& Material) override
 	{
 		Steps.Add(TEXT("ReorderMaterialAttributeInputs"));

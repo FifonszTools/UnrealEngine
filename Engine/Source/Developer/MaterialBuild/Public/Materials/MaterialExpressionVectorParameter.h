@@ -70,6 +70,7 @@ class UMaterialExpressionVectorParameter : public UMaterialExpressionParameter
 
 	UE_API virtual void ValidateParameterName(const bool bAllowDuplicateName) override;
 	UE_API virtual bool HasClassAndNameCollision(UMaterialExpression* OtherExpression) const override;
+	UE_API virtual void Build(FMaterialEmitter& Emitter) override;
 #endif
 
 #if WITH_EDITORONLY_DATA

@@ -7,6 +7,7 @@
 #include "Containers/ArrayView.h"
 #include "Misc/Optional.h"
 #include "RHIShaderPlatform.h"
+#include "Templates/RefCounting.h"
 #include "UObject/NameTypes.h"
 #include "UObject/ObjectPtr.h"
 
@@ -14,6 +15,7 @@
 
 #define UE_API MATERIALBUILD_API
 
+class FMaterialCompilationOutput;
 class FMaterialUpdateContext;
 class UMaterial;
 class UMaterialAggregate;
@@ -23,8 +25,11 @@ class UMaterialInstance;
 class UMaterialInterface;
 class UObject;
 class UPackage;
+class UTexture;
 struct FMaterialCachedExpressionData;
 struct FMaterialParameterInfo;
+struct FSharedShaderCompilerEnvironment;
+struct FTranslateMaterialParams;
 enum class EMaterialParameterType : uint8;
 namespace UE::Shader { struct FValue; }
 
@@ -118,6 +123,16 @@ public:
 
 	/** Whether Expression calls into a material function or layer stack, whose inputs are strongly typed, so input loop checks don't walk into it. */
 	virtual bool IsMaterialFunctionBoundary(const UMaterialExpression& Expression) const = 0;
+
+	/** The texture that stands in for one that can't be used, such as a font page with no texture. Null without Engine. */
+	virtual UTexture* GetDefaultTexture() const = 0;
+
+	/**
+	 * Translates the material of Params to HLSL with the legacy translator, which stays in Engine, for the material translation
+	 * dispatcher. bOutWasCacheHit tells whether the derived data cache served the result. Without Engine there is no legacy
+	 * translator: the translation reports an error on the material and fails.
+	 */
+	virtual bool TranslateMaterialToHLSLLegacy(const FTranslateMaterialParams& Params, FMaterialCompilationOutput& OutCompilationOutput, TRefCountPtr<FSharedShaderCompilerEnvironment>& OutMaterialEnvironment, bool& bOutWasCacheHit) = 0;
 
 	/**
 	 * The load fixups below need expression classes that Engine has, and do nothing without it. Each runs at most once per

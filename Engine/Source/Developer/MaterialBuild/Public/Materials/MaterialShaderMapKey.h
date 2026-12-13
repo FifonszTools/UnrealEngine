@@ -15,6 +15,7 @@
 class FMaterialKeyGeneratorContext;
 class FMaterialShaderMapId;
 struct FConservativeShaderParameters;
+struct FStaticParameterSet;
 
 /** Creates the derived data cache key string of a material shader map. */
 extern UE_API FUtf8String GetMaterialShaderMapKeyString(
@@ -39,6 +40,16 @@ void RecordOrEmitMaterialShaderMapKey(
 UE_API void RecordAndEmitMaterialShaderMapId(
 	FMaterialKeyGeneratorContext& Context,
 	FMaterialShaderMapId& ShaderMapId);
+
+namespace UE::MaterialBuild
+{
+	/**
+	 * Puts back the static switches FMaterialBuildData::RemoveForcedDynamicStaticSwitches removed from a shader map id. Call
+	 * it on an id copied from a MIR translation before translating with the legacy translator, which reads every switch as
+	 * static.
+	 */
+	UE_API void RestoreForcedDynamicStaticSwitches(FMaterialShaderMapId& InOutId, const FStaticParameterSet& UnfilteredParameters);
+}
 
 /**
  * Version of the MIR translation, part of the shader map key when MIR translates. Bump it when changing anything that

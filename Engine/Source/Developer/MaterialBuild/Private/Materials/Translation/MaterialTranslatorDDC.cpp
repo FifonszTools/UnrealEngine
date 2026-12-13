@@ -17,6 +17,7 @@
 #include "MaterialShaderType.h"
 #include "Materials/MaterialInterface.h"
 #include "Materials/MaterialShaderMapKey.h"
+#include "Materials/Translation/ITextureKindTranslator.h"
 #include "Misc/Optional.h"
 #include "Misc/ScopeLock.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
@@ -63,6 +64,12 @@ static FIoHash ComputeMIRTranslationDDCKeyHash(const FMaterialShaderMapId& Shade
 	MirKeyBuilder << GetMaterialShaderMapKeyString(ShaderMapId, ShaderParameters, ShaderPlatform, false);
 	MirKeyBuilder << UTF8TEXTVIEW("_MIR_");
 	GMaterialIRTranslationDDCVersion.AppendString(MirKeyBuilder, EGuidFormats::Digits);
+	// Translations with a default translator can produce different results, so they get their own keys. Keys of
+	// translations with the installed translators have no suffix.
+	if (MaterialTranslation::IsUsingDefaultTranslators())
+	{
+		MirKeyBuilder << UTF8TEXTVIEW("_DefaultTranslators");
+	}
 	return FIoHash::HashBuffer(MakeMemoryView(MirKeyBuilder));
 }
 

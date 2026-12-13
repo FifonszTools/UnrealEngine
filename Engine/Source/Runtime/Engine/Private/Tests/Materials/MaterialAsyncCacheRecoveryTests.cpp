@@ -35,6 +35,7 @@
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialParameters.h"
+#include "Materials/MaterialShaderMapKey.h"
 #include "Materials/MaterialSourceTemplate.h"
 #include "Materials/MaterialUpdateContext.h"
 #include "Materials/Translation/MaterialTranslator.h"
@@ -43,6 +44,7 @@
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "Misc/ScopeExit.h"
+#include "Misc/StringBuilder.h"
 #include "RenderUtils.h"
 #include "RHIFeatureLevel.h"
 #include "RHIShaderPlatform.h"
@@ -971,6 +973,32 @@ bool FMaterialAsyncCacheTranslationKeyReuseTest::RunTest(const FString& Paramete
 
 	Tracker.FinishPendingFor(*Material);
 	UTEST_FALSE(TEXT("The translation finished the resource"), Tracker.IsPending(*Resource));
+	return true;
+}
+
+// With Engine's Substrate and texture kind translators installed, the MIR DDC key is the shader map key, the MIR suffix
+// and the MIR translation version, with nothing added: only translations with the default translators get their own keys.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialTranslationKeyWithEngineTranslatorsTest,
+	"System.Engine.Materials.AsyncCacheRecovery.TranslationKeyWithEngineTranslators",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FMaterialTranslationKeyWithEngineTranslatorsTest::RunTest(const FString& Parameters)
+{
+	using namespace MaterialAsyncCacheRecoveryTests;
+
+	TStrongObjectPtr<UMaterial> Material(CreateMirMaterial());
+	FMaterialResource Resource;
+	Resource.SetMaterial(Material.Get(), nullptr, GMaxRHIShaderPlatform, EMaterialQualityLevel::High);
+	FMaterialShaderMapId ShaderMapId;
+	Resource.BuildShaderMapId(ShaderMapId, nullptr);
+	ShaderMapId.bUsingNewHLSLGenerator = true;
+
+	TUtf8StringBuilder<2048> ExpectedKey;
+	ExpectedKey << GetMaterialShaderMapKeyString(ShaderMapId, FConservativeShaderParameters(&Resource), GMaxRHIShaderPlatform, false);
+	ExpectedKey << UTF8TEXTVIEW("_MIR_");
+	GMaterialIRTranslationDDCVersion.AppendString(ExpectedKey, EGuidFormats::Digits);
+
+	UTEST_TRUE(TEXT("The key has nothing added for default translators"),
+		MaterialTranslation::FindOrComputeMIRTranslationDDCKeyHash(Resource, ShaderMapId) == FIoHash::HashBuffer(MakeMemoryView(ExpectedKey)));
 	return true;
 }
 

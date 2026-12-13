@@ -1,9 +1,9 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-#include "Materials/Translation/SubstrateTranslation.h"
-
 #if WITH_EDITOR
+
+#include "Materials/Translation/SubstrateTranslation.h"
 
 #include "Engine/SpecularProfile.h"
 #include "Engine/SubsurfaceProfile.h"
@@ -86,6 +86,11 @@ static FSubstrateTranslation& GetSubstrateTranslation(MIR::FUserData& BuildUserD
 class FEngineSubstrateTranslator final : public MaterialTranslation::ISubstrateTranslator
 {
 public:
+	FEngineSubstrateTranslator()
+	{
+		MaterialTranslation::SetSubstrateTranslator(this);
+	}
+
 	virtual MIR::FType GetDataType() const override;
 	virtual bool IsData(const MIR::FType& Type) const override;
 	virtual MIR::FValueRef EmitDefaultSlab(MIR::FEmitter& Em) const override;
@@ -98,13 +103,8 @@ public:
 	virtual void SetShadingModelOverriddenToDefaultLit(FMaterialEmitter& Em) const override;
 };
 
-// Constant-initialized, so it is ready before any static initializer can translate.
+// Installed during Engine's static initialization, before any material translates.
 static const FEngineSubstrateTranslator GEngineSubstrateTranslator;
-
-const MaterialTranslation::ISubstrateTranslator& MaterialTranslation::GetSubstrateTranslator()
-{
-	return GEngineSubstrateTranslator;
-}
 
 MIR::FType FEngineSubstrateTranslator::GetDataType() const
 {

@@ -56,8 +56,6 @@
 #include "Materials/MaterialInstanceSupport.h"
 #include "Materials/MaterialLayerSignature.h"
 #include "Materials/MaterialParameterCollection.h"
-#include "Materials/Translation/Utility.h"
-#include "Materials/Translation/MaterialEmitter.h"
 #include "Engine/TextureCube.h"
 #include "Engine/Texture2DArray.h"
 #include "Engine/TextureCubeArray.h"
@@ -97,6 +95,8 @@
 #include "Materials/MaterialExpressionUtils.h"
 #include "Materials/MaterialExpressionVectorParameter.h"
 #include "Materials/MaterialFunctionEditorOnlyData.h"
+#include "Materials/Translation/MaterialEmitter.h"
+#include "Materials/Translation/Utility.h"
 #include "Shader/ShaderValueCodegen.h"
 #endif
 

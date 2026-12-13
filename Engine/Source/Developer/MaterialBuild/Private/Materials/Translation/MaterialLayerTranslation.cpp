@@ -373,6 +373,11 @@ static bool BuildLayerModule(FTranslation& T, UMaterialFunctionInterface& InLaye
 {
 	OutLayerBody = nullptr;
 
+	if (!CanInitializeEmitter(T))
+	{
+		return false;
+	}
+
 	T.Emitter.Initialize(T.Params, T.BuildUserData);
 
 	FMemMark MemMark { FMemStack::Get() };

@@ -76,6 +76,7 @@ class UMaterialExpressionFunctionOutput : public UMaterialExpression
 	UE_API virtual void GatherSubstrateMaterialInfo(FSubstrateMaterialInfo& SubstrateMaterialInfo, int32 OutputIndex) override;
 	UE_API virtual FSubstrateOperator* SubstrateGenerateMaterialTopologyTree(struct FSubstrateTranslatorDataInterface& SubstrateTranslatorData, class UMaterialExpression* Parent, int32 OutputIndex) override;
 	UE_API virtual bool IsAllowedIn(const UObject* MaterialOrFunction) const override;
+	UE_API virtual void Build(FMaterialEmitter& Emitter) override;
 	//~ End UMaterialExpression Interface
 
 

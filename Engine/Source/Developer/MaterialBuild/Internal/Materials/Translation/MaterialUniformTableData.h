@@ -13,6 +13,8 @@
 #include "MIR/MIRUniforms.h"
 #include "Templates/UniquePtr.h"
 
+#define UE_API MATERIALBUILD_API
+
 class FMaterialUniformTable;
 class UObject;
 class UTextureCollection;
@@ -57,9 +59,10 @@ public:
 	FMaterialUniformTableData(FMaterialModuleData& InModuleData, FMaterialUniformTable& InUniformTable);
 
 	// The uniforms register into a table the table data owns.
-	explicit FMaterialUniformTableData(FMaterialModuleData& InModuleData);
+	// Exported, with the destructor, only for Engine's uniform table data tests, which build table data on their own.
+	UE_API explicit FMaterialUniformTableData(FMaterialModuleData& InModuleData);
 
-	virtual ~FMaterialUniformTableData();
+	UE_API virtual ~FMaterialUniformTableData();
 	UE_NONCOPYABLE(FMaterialUniformTableData);
 
 	// The index of the table data in its module data, see FMaterialModuleData::GetAllUniformTableData(). INDEX_NONE until
@@ -99,14 +102,14 @@ public:
 	TOptional<FMaterialReferencedTextures> OwnedReferencedTextures;
 
 	// Returns the index of a texture in the texture index space, INDEX_NONE if it is not in it.
-	int32 FindTextureIndex(UObject* InTexture) const;
+	UE_API int32 FindTextureIndex(UObject* InTexture) const;
 
 	// Returns the index of a texture collection in the texture index space, INDEX_NONE if it is not in it.
 	int32 FindTextureCollectionIndex(UTextureCollection* InTextureCollection) const;
 
 	// Returns the index a texture uniform binds its texture with. Same as FindTextureIndex, except that with
 	// OwnedReferencedTextures set a texture it does not hold yet is appended. Called when the uniforms are registered.
-	int32 ResolveTextureIndex(UObject* InTexture);
+	UE_API int32 ResolveTextureIndex(UObject* InTexture);
 
 	// Returns the index a texture collection uniform binds its collection with, see ResolveTextureIndex.
 	int32 ResolveTextureCollectionIndex(UTextureCollection* InTextureCollection);
@@ -136,7 +139,7 @@ public:
 	virtual TCHAR const* GetShaderIncludePath() const { return nullptr; }
 
 	// Returns the read of a resource AppendResourceHLSL prints, to stream into an extern printer, which gives the stage.
-	FMaterialTableResourceRead Resource(const EMaterialTableResource InResource, const int32 InIndex) const;
+	UE_API FMaterialTableResourceRead Resource(const EMaterialTableResource InResource, const int32 InIndex) const;
 
 	// The number of virtual texture feedback requests the code reading the table makes. Set by the virtual texture post analysis.
 	int32 NumVirtualTextureFeedbackRequests = 0;
@@ -154,8 +157,8 @@ private:
 
 // The table data of the extern being analyzed or printed: the one of the uniform table of the entry point analyzing or
 // printing it, which it declares its uniforms in and whose resources it prints.
-FMaterialUniformTableData& GetMaterialUniformTableData(MIR::FExternAnalysisContext& InContext);
-FMaterialUniformTableData const& GetMaterialUniformTableData(MIR::FExternPrinterHLSL const& InPrinter);
+UE_API FMaterialUniformTableData& GetMaterialUniformTableData(MIR::FExternAnalysisContext& InContext);
+UE_API FMaterialUniformTableData const& GetMaterialUniformTableData(MIR::FExternPrinterHLSL const& InPrinter);
 
 // A resource of a uniform table, see FMaterialUniformTableData::Resource(). It refers to the table data, so it is
 // streamed in the statement that makes it.
@@ -167,6 +170,8 @@ struct FMaterialTableResourceRead
 };
 
 // Prints the resource InRead reads, the way its table data spells it in the stage of the printer.
-MIR::FExternPrinterHLSL& operator<<(MIR::FExternPrinterHLSL& Printer, FMaterialTableResourceRead const& InRead);
+UE_API MIR::FExternPrinterHLSL& operator<<(MIR::FExternPrinterHLSL& Printer, FMaterialTableResourceRead const& InRead);
+
+#undef UE_API
 
 #endif // WITH_EDITOR

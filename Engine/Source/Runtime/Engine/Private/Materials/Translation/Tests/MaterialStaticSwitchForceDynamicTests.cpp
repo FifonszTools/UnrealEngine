@@ -27,6 +27,7 @@
 #include "Materials/MaterialInstance.h"
 #include "Materials/MaterialInstanceBuildData.h"
 #include "Materials/MaterialInstanceConstant.h"
+#include "Materials/MaterialShaderMapKey.h"
 #include "Materials/MaterialStaticSwitchBranchOverrideRegistry.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/PackageName.h"
@@ -467,6 +468,14 @@ bool FMaterialStaticSwitchForceDynamicTranslationTest::RunTest(const FString& Pa
 	UTEST_FALSE(TEXT("The static translation generates HLSL"), StaticSource.IsEmpty());
 	UTEST_FALSE(TEXT("The forced translation generates HLSL"), ForcedSource.IsEmpty());
 	UTEST_TRUE(TEXT("The forced HLSL has more if statements than the static HLSL"), CountIfStatements(ForcedSource) > CountIfStatements(StaticSource));
+
+	// A legacy material goes through the same dispatcher, which hands it to Engine's legacy translator through the
+	// MaterialBuild engine host.
+	const FTestMaterial LegacyMaterial = CreateTestMaterial(false);
+	const FMaterialShaderMapId LegacyId = BuildShaderMapId(*LegacyMaterial.Material);
+	UTEST_FALSE(TEXT("The legacy material's id selects the legacy translator"), LegacyId.bUsingNewHLSLGenerator);
+	const FString LegacySource = TranslateMaterialSource(*this, *LegacyMaterial.Material, GetResourceStaticParameterSet(*LegacyMaterial.Material), LegacyId);
+	UTEST_FALSE(TEXT("The legacy translation generates HLSL"), LegacySource.IsEmpty());
 
 	return true;
 }

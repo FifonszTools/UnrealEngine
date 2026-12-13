@@ -12,6 +12,8 @@
 #include "MIR/MIRTypes.h"
 #include "MIR/MIRUniforms.h"
 
+#define UE_API MATERIALBUILD_API
+
 class FMaterialFrontend;
 class UObject;
 
@@ -111,20 +113,20 @@ namespace MaterialTranslation
 
 // Returns the uniform holding what the renderer packs for a source, which the extern being analyzed reads. The first
 // extern reading it declares it.
-MIR::FPrimitiveUniformId ReadPackedUniform(MIR::FExternAnalysisContext& Context, EMaterialUniformSourceKind Kind, const MIR::FValue* Owner, int32 Id = 0, int32 Element = 0);
+UE_API MIR::FPrimitiveUniformId ReadPackedUniform(MIR::FExternAnalysisContext& Context, EMaterialUniformSourceKind Kind, const MIR::FValue* Owner, int32 Id = 0, int32 Element = 0);
 
 // Returns the uniform an extern declared for what the renderer packs for a source, in the table data of the extern InPrinter prints.
-MIR::FPrimitiveUniformId GetPackedUniform(MIR::FExternPrinterHLSL const& InPrinter, EMaterialUniformSourceKind Kind, const MIR::FValue* Owner, int32 Id = 0, int32 Element = 0);
+UE_API MIR::FPrimitiveUniformId GetPackedUniform(MIR::FExternPrinterHLSL const& InPrinter, EMaterialUniformSourceKind Kind, const MIR::FValue* Owner, int32 Id = 0, int32 Element = 0);
 
 // Returns the uniform of the textures of the stack with the given id, which the extern being analyzed reads. The first
 // extern reading it declares it.
-MIR::FTextureUniformId ReadTextureUniform(MIR::FExternAnalysisContext& Context, MIR::FType Type, EMaterialUniformSourceKind Kind, int32 Id);
+UE_API MIR::FTextureUniformId ReadTextureUniform(MIR::FExternAnalysisContext& Context, MIR::FType Type, EMaterialUniformSourceKind Kind, int32 Id);
 
 // Returns the index of the row the uniform table of the extern InPrinter prints has for the textures of the stack with the given id.
-int32 GetTextureRow(MIR::FExternPrinterHLSL const& InPrinter, MIR::FType Type, EMaterialUniformSourceKind Kind, int32 Id);
+UE_API int32 GetTextureRow(MIR::FExternPrinterHLSL const& InPrinter, MIR::FType Type, EMaterialUniformSourceKind Kind, int32 Id);
 
 // Returns the index of the row the uniform table of a texture uniform value has for its texture.
-int32 GetTextureRow(const MIR::FModule& Module, const MIR::FValue* TextureUniform);
+UE_API int32 GetTextureRow(const MIR::FModule& Module, const MIR::FValue* TextureUniform);
 
 // Records where the uniforms of each uniform table of an analyzed module are in its buffer and what provides the value
 // of each in its material uniform table, along with its preshader.
@@ -136,5 +138,7 @@ void RegisterMaterialUniforms(MIR::FModule& Module, const MIR::FModuleAnalysisRe
 void RegisterMaterialParameterCollections(MIR::FModule& Module);
 
 } // namespace MaterialTranslation
+
+#undef UE_API
 
 #endif // WITH_EDITOR

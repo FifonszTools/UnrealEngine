@@ -8,8 +8,6 @@
 #include "DataDrivenShaderPlatformInfo.h"
 #include "LandscapeUtilsPrivate.h"
 #include "Materials/MaterialExpressionGraphData.h"
-#include "Materials/Translation/MaterialEmitter.h"
-#include "Materials/Translation/SubstrateTranslation.h"
 #include "Materials/MaterialExpressionShadingModel.h"
 #include "UObject/ObjectSaveContext.h"
 #include "UObject/PropertyPortFlags.h"
@@ -21,6 +19,8 @@
 #include "Materials/MaterialAggregate.h"
 #include "Materials/MaterialAttributeDefinitionMap.h"
 #include "Materials/MaterialAttributesAggregate.h"
+#include "Materials/Translation/MaterialEmitter.h"
+#include "Materials/Translation/SubstrateTranslation.h"
 #endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialExpressionLandscapeLayerBlend)

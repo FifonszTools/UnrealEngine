@@ -71,6 +71,7 @@ class UMaterialExpressionScalarParameter : public UMaterialExpressionParameter
 	UE_API virtual bool SetParameterValue(const FName& Name, const FMaterialParameterMetadata& Meta, EMaterialExpressionSetParameterValueFlags Flags) override;
 	UE_API virtual bool HasClassAndNameCollision(UMaterialExpression* OtherExpression) const override;
 	UE_API virtual void ValidateParameterName(const bool bAllowDuplicateName) override;
+	UE_API virtual void Build(FMaterialEmitter& Emitter) override;
 	//~ End UMaterialExpression Interface
 
 	bool SetParameterValue(FName InParameterName, float InValue, EMaterialExpressionSetParameterValueFlags Flags = EMaterialExpressionSetParameterValueFlags::None);

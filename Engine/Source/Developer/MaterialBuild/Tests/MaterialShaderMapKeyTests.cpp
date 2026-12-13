@@ -8,6 +8,7 @@
 #include "Materials/MaterialShaderMapKey.h"
 #include "Serialization/CompactBinary.h"
 #include "Serialization/CompactBinaryWriter.h"
+#include "StaticParameterSet.h"
 #include "TestHarness.h"
 
 #include <string>
@@ -106,6 +107,34 @@ TEST_CASE("MaterialBuild::MaterialShaderMapKey::RecordedKeyRoundTrips", "[Materi
 	CHECK(LoadedId.bUsingNewHLSLGenerator);
 	CHECK(LoadedParameters.BlendMode == BLEND_Masked);
 	CHECK(LoadedParameters.bIsTwoSided);
+}
+
+TEST_CASE("MaterialBuild::MaterialShaderMapKey::RestoreForcedDynamicStaticSwitches", "[MaterialBuild][MaterialShaderMapKey]")
+{
+	FStaticParameterSet Unfiltered;
+	Unfiltered.StaticSwitchParameters.Emplace(FMaterialParameterInfo(TEXT("Switch")), true, true, FGuid(1, 2, 3, 4));
+
+	SECTION("An id that lost a forced-dynamic switch gets it back")
+	{
+		FMaterialShaderMapId ShaderMapId;
+		REQUIRE(ShaderMapId.GetStaticSwitchParameters().IsEmpty());
+		RestoreForcedDynamicStaticSwitches(ShaderMapId, Unfiltered);
+		REQUIRE(ShaderMapId.GetStaticSwitchParameters().Num() == 1);
+		CHECK(ShaderMapId.GetStaticSwitchParameters()[0].ParameterInfo.Name == TEXT("Switch"));
+		CHECK(ShaderMapId.GetStaticSwitchParameters()[0].Value);
+	}
+
+	SECTION("An id with every switch is left as it is")
+	{
+		// The id's switch differs in value from the unfiltered one, so an update would show.
+		FStaticParameterSet IdParameters;
+		IdParameters.StaticSwitchParameters.Emplace(FMaterialParameterInfo(TEXT("Switch")), false, true, FGuid(1, 2, 3, 4));
+		FMaterialShaderMapId ShaderMapId;
+		ShaderMapId.UpdateFromParameterSet(IdParameters);
+		RestoreForcedDynamicStaticSwitches(ShaderMapId, Unfiltered);
+		REQUIRE(ShaderMapId.GetStaticSwitchParameters().Num() == 1);
+		CHECK_FALSE(ShaderMapId.GetStaticSwitchParameters()[0].Value);
+	}
 }
 
 } // namespace UE::MaterialBuild::Tests

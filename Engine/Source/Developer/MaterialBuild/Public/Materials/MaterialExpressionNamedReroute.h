@@ -74,6 +74,7 @@ public:
 	UE_API virtual bool CanRenameNode() const override;
 	UE_API virtual FString GetEditableName() const override;
 	UE_API virtual void SetEditableName(const FString& NewName) override;
+	UE_API virtual void Build(FMaterialEmitter& Emitter) override;
 
 	UE_API virtual void PostCopyNode(const TArray<UMaterialExpression*>& CopiedExpressions) override;
 	//~ End UMaterialExpression Interface
@@ -121,7 +122,8 @@ public:
 
 	UE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	UE_API virtual EMaterialValueType GetOutputValueType(int32 OutputIndex) override;
-	
+	UE_API virtual void Build(FMaterialEmitter& Emitter) override;
+
 	UE_API virtual bool MatchesSearchQuery(const TCHAR* SearchQuery) override;
 	
 	UE_API virtual void PostCopyNode(const TArray<UMaterialExpression*>& CopiedExpressions) override;

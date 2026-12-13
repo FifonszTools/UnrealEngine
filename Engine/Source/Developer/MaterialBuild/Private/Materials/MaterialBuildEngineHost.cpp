@@ -8,7 +8,9 @@
 #include "Materials/MaterialUpdateScope.h"
 
 #if WITH_EDITOR
+#include "MaterialShared.h"
 #include "Materials/MaterialExpressionMaterialFunctionCall.h"
+#include "Materials/Translation/MaterialTranslateParams.h"
 
 namespace UE::MaterialBuild
 {
@@ -43,6 +45,21 @@ public:
 
 	// Without Engine there are no attribute layer expressions, so only function calls are boundaries.
 	virtual bool IsMaterialFunctionBoundary(const UMaterialExpression& Expression) const override { return Expression.IsA<UMaterialExpressionMaterialFunctionCall>(); }
+
+	virtual UTexture* GetDefaultTexture() const override { return nullptr; }
+
+	// Like the legacy translator, reports the error on the material, and in Params' error list when it has its own.
+	virtual bool TranslateMaterialToHLSLLegacy(const FTranslateMaterialParams& Params, FMaterialCompilationOutput&, TRefCountPtr<FSharedShaderCompilerEnvironment>&, bool& bOutWasCacheHit) override
+	{
+		static const FString Error = TEXT("The legacy material translator is not available: the material must use the MIR translator.");
+		Params.Material->GetCompileErrorsMutable().Add(Error);
+		if (Params.OutCompileErrors && Params.OutCompileErrors != &Params.Material->GetCompileErrorsMutable())
+		{
+			Params.OutCompileErrors->Add(Error);
+		}
+		bOutWasCacheHit = false;
+		return false;
+	}
 
 	virtual void ReorderMaterialAttributeInputs(UMaterial&) override {}
 	virtual void ApplyLegacyPostLoadFixups(UMaterial&, bool) override {}

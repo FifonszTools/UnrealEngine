@@ -9,7 +9,7 @@
 #include "Containers/ContainersFwd.h"
 #include "MIR/MIREmitter.h"
 
-#define UE_API ENGINE_API
+#define UE_API MATERIALBUILD_API
 
 class FMaterialEmitter;
 struct FExpressionInput;
@@ -27,7 +27,7 @@ namespace MaterialTranslation
 {
 
 // The Substrate translation, which the material translator and expressions call through GetSubstrateTranslator so that
-// they don't depend on its code. Engine implements it.
+// they don't depend on its code. Engine implements it and installs it with SetSubstrateTranslator.
 class ISubstrateTranslator
 {
 public:
@@ -80,9 +80,12 @@ public:
 	virtual void SetShadingModelOverriddenToDefaultLit(FMaterialEmitter& Em) const = 0;
 };
 
-// Returns the Substrate translator of the process, Engine's. Exported for the modules that translate Substrate
-// expressions (Landscape).
+// Returns the installed Substrate translator, or the default one, which translates every material without Substrate.
 UE_API const ISubstrateTranslator& GetSubstrateTranslator();
+
+// Installs Translator; null puts back the default. Engine installs its translator during its static initialization,
+// before any material translates; reads don't synchronize with installs.
+UE_API void SetSubstrateTranslator(const ISubstrateTranslator* Translator);
 
 // Returns whether Type is the type of a Substrate material. That is a user type, so other types don't call the translator.
 inline bool IsSubstrateData(const MIR::FType& Type) { return Type.IsUserType() && GetSubstrateTranslator().IsData(Type); }

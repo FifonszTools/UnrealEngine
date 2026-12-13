@@ -1,7 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-// The parameter expression classes the cooker of a game without Engine loads. Their translation is in Engine, in overrides of
+// The parameter expression classes the cooker of a game without Engine loads. Their legacy translation is in Engine, in overrides of
 // FMaterialExpressionTranslation.
 
 #include "Materials/MaterialExpressionParameter.h"
@@ -13,6 +13,8 @@
 #include "Materials/Material.h"
 #include "Materials/MaterialEditorOnlyData.h"
 #include "Materials/MaterialFunction.h"
+#include "Materials/Translation/MaterialEmitter.h"
+#include "Materials/Translation/Utility.h"
 #include "PrimitiveUniformShaderConstants.h"
 #include "Shader/ShaderTypes.h"
 #endif // WITH_EDITOR
@@ -179,6 +181,17 @@ void UMaterialExpressionParameter::ValidateParameterName(const bool bAllowDuplic
 	ValidateParameterNameInternal(this, Material, bAllowDuplicateName);
 }
 
+void UMaterialExpressionVectorParameter::Build(FMaterialEmitter& Em)
+{
+	MIR::FValueRef Value = MaterialTranslation::BuildParameterValue(Em, this);
+	Em.Output(0, Em.Swizzle(Value, MIR::FSwizzleMask::XYZ()));
+	Em.Output(1, Em.Subscript(Value, 0));
+	Em.Output(2, Em.Subscript(Value, 1));
+	Em.Output(3, Em.Subscript(Value, 2));
+	Em.Output(4, Em.Subscript(Value, 3));
+	Em.Output(5, Value);
+}
+
 void UMaterialExpressionVectorParameter::GetCaption(TArray<FString>& OutCaptions) const
 {
 	if (bUseCustomPrimitiveData)
@@ -298,6 +311,11 @@ bool UMaterialExpressionVectorParameter::HasClassAndNameCollision(UMaterialExpre
 		return true;
 	}
 	return Super::HasClassAndNameCollision(OtherExpression);
+}
+
+void UMaterialExpressionScalarParameter::Build(FMaterialEmitter& Em)
+{
+	Em.Output(0, MaterialTranslation::BuildParameterValue(Em, this));
 }
 
 void UMaterialExpressionScalarParameter::GetCaption(TArray<FString>& OutCaptions) const

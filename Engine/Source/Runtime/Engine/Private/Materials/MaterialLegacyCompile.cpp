@@ -14,11 +14,12 @@
 #include "Materials/MaterialAttributeDefinitionMap.h"
 #include "Materials/MaterialBuildData.h"
 #include "Materials/MaterialInterface.h"
-#include "Materials/Translation/MaterialTranslator.h"
 #include "RenderUtils.h"
 
 #if WITH_EDITOR
 #include "Materials/MaterialInsights.h"
+#include "Materials/MaterialShaderMapKey.h"
+#include "Materials/Translation/MaterialTranslator.h"
 #include "Shader/Preshader2Build.h"
 #include "Shader/PreshaderDebug.h"
 #include "Shader/PreshaderEvaluate.h"

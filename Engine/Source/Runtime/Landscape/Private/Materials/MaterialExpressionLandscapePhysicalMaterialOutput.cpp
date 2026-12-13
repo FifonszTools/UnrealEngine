@@ -8,7 +8,6 @@
 #include "EngineGlobals.h"
 #include "Materials/MaterialExpressionEditorFunctions.h"
 #include "Materials/MaterialExpressionGraphData.h"
-#include "Materials/Translation/MaterialEmitter.h"
 #if WITH_EDITOR
 #include "MIR/MIRTypes.h"
 #endif
@@ -17,6 +16,7 @@
 #if WITH_EDITOR
 #include "Editor/IEditorMaterialGraphProvider.h"
 #include "MaterialCompiler.h"
+#include "Materials/Translation/MaterialEmitter.h"
 #endif // WITH_EDITOR
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialExpressionLandscapePhysicalMaterialOutput)

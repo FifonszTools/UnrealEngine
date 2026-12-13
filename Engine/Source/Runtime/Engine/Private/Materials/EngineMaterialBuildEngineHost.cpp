@@ -7,9 +7,13 @@
 #include "Editor/IEditorEngineProvider.h"
 #include "Editor/IEditorMaterialGraphProvider.h"
 #include "EditorSupportDelegates.h"
+#include "Engine/Engine.h"
 #include "EngineModule.h"
 #include "Framework/Notifications/NotificationManager.h"
 #include "MaterialCache/MaterialCacheMaterial.h"
+#include "MaterialShaderType.h"
+#include "MaterialShared.h"
+#include "Materials/HLSLMaterialTranslator.h"
 #include "Materials/IMaterialBuildEngineHost.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialAggregate.h"
@@ -25,7 +29,10 @@
 #include "Materials/MaterialExpressionThinTranslucentMaterialOutput.h"
 #include "Materials/MaterialInstance.h"
 #include "Materials/MaterialRenderProxy.h"
+#include "Materials/MaterialShaderMapKey.h"
+#include "Materials/MaterialSharedBuild.h"
 #include "Materials/MaterialUpdateContext.h"
+#include "Materials/Translation/MaterialTranslateParams.h"
 #include "ObjectCacheContext.h"
 #include "RendererInterface.h"
 #include "ShaderCompiler.h"
@@ -220,6 +227,53 @@ public:
 	virtual bool IsMaterialFunctionBoundary(const UMaterialExpression& Expression) const override
 	{
 		return Expression.IsA<UMaterialExpressionMaterialFunctionCall>() || Expression.IsA<UMaterialExpressionMaterialAttributeLayers>();
+	}
+
+	virtual UTexture* GetDefaultTexture() const override
+	{
+		return GEngine ? GEngine->DefaultTexture.Get() : nullptr;
+	}
+
+	// FHLSLMaterialTranslator is single-use: after Translate() returns RetryWithoutDDC, a fresh instance is placement-newed
+	// on the same storage to avoid a heap allocation.
+	virtual bool TranslateMaterialToHLSLLegacy(const FTranslateMaterialParams& Params, FMaterialCompilationOutput& OutCompilationOutput, TRefCountPtr<FSharedShaderCompilerEnvironment>& OutMaterialEnvironment, bool& bOutWasCacheHit) override
+	{
+		const FMaterialShaderMapId& ShaderMapId = *Params.ShaderMapId;
+		FUtf8String DDCKeyString = GetMaterialShaderMapKeyString(ShaderMapId, FConservativeShaderParameters(Params.Material), Params.Material->GetShaderPlatform(), false);
+		// The DDC key does not encode validation mode and validation mode translation forces DDC off.
+		const bool bDisableDDC = Params.bForceDisableTranslationDDC || Params.bValidationMode;
+
+		FHLSLMaterialTranslator Translator(Params.Material, OutCompilationOutput, *Params.StaticParameters, Params.Material->GetShaderPlatform(), Params.Material->GetQualityLevel(), ShaderMapId.FeatureLevel, Params.TargetPlatform, &ShaderMapId.SubstrateCompilationConfig, DDCKeyString);
+		Translator.EnableValidationMode(Params.bValidationMode);
+		EHLSLMaterialTranslatorResult Result = Translator.Translate(bDisableDDC);
+
+		if (Result == EHLSLMaterialTranslatorResult::RetryWithoutDDC)
+		{
+			OutCompilationOutput = {};
+			Translator.~FHLSLMaterialTranslator();
+			new (&Translator) FHLSLMaterialTranslator(Params.Material, OutCompilationOutput, *Params.StaticParameters, Params.Material->GetShaderPlatform(), Params.Material->GetQualityLevel(), ShaderMapId.FeatureLevel, Params.TargetPlatform, &ShaderMapId.SubstrateCompilationConfig, DDCKeyString);
+			Translator.EnableValidationMode(Params.bValidationMode);
+			Result = Translator.Translate(true);
+		}
+
+		// Reflects the attempt that produced the results: a RetryWithoutDDC re-run forces DDC off, so this is false whenever
+		// the material was translated.
+		bOutWasCacheHit = Translator.WasResultRetrievedFromDDC();
+
+		if (Result != EHLSLMaterialTranslatorResult::Success)
+		{
+			return false;
+		}
+
+		OutMaterialEnvironment = new FSharedShaderCompilerEnvironment(Params.Material->GetDebugGroupName());
+		OutMaterialEnvironment->TargetPlatform = Params.TargetPlatform;
+		Translator.GetMaterialEnvironment(Params.Material->GetShaderPlatform(), *OutMaterialEnvironment);
+
+		// Register under the virtual path that .usf shaders #include; the exact path is hardcoded in the base shader files.
+		FString MaterialShaderCode = Translator.GetMaterialShaderCode();
+		OutMaterialEnvironment->IncludeVirtualPathToContentsMap.Add(TEXT("/Engine/Generated/Material.ush"), MoveTemp(MaterialShaderCode));
+
+		return true;
 	}
 
 	virtual void ReorderMaterialAttributeInputs(UMaterial& Material) override

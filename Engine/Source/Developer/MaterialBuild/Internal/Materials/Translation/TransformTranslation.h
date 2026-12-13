@@ -12,7 +12,7 @@
 #include "MIR/MIREmitter.h"
 #include "MIR/MIRValues.h"
 
-#define UE_API ENGINE_API
+#define UE_API MATERIALBUILD_API
 
 class FMaterialEmitter;
 

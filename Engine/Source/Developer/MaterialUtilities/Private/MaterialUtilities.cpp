@@ -23,6 +23,7 @@
 #include "Materials/MaterialExpressionConstant4Vector.h"
 #include "Materials/MaterialExpressionMultiply.h"
 #include "Materials/MaterialRenderProxy.h"
+#include "Materials/MaterialShaderMapKey.h"
 #include "Materials/MaterialStaticSwitchBranchOverrideRegistry.h"
 #include "Engine/TextureCube.h"
 #include "Engine/Texture2DArray.h"

@@ -360,6 +360,15 @@ FUtf8String GetMaterialShaderMapKeyString(const FMaterialShaderMapId& ShaderMapI
 	return FUtf8String(ShaderMapKeyBuilder);
 }
 
+void UE::MaterialBuild::RestoreForcedDynamicStaticSwitches(FMaterialShaderMapId& InOutId, const FStaticParameterSet& UnfilteredParameters)
+{
+	// The id's switches are the unfiltered switches minus the forced-dynamic ones, so equal counts mean none was removed.
+	if (InOutId.GetStaticSwitchParameters().Num() != UnfilteredParameters.StaticSwitchParameters.Num())
+	{
+		InOutId.UpdateFromParameterSet(UnfilteredParameters);
+	}
+}
+
 void RecordOrEmitMaterialShaderMapKey(FMaterialKeyGeneratorContext& Context,
 	const FMaterialShaderMapId& ShaderMapId, const FConservativeShaderParameters& ShaderParameters)
 {

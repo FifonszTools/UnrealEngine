@@ -116,6 +116,26 @@ MIR::EPrecisionFlags MaterialTranslation::GetPrecisionFlags(EMaterialExpressionP
 	}
 }
 
+MIR::FValueRef MaterialTranslation::BuildParameterValue(FMaterialEmitter& Em, UMaterialExpression* Expr, const FMaterialEmitter::FParameterParams& Options)
+{
+	FMaterialParameterMetadata Metadata;
+	if (!Expr->GetParameterValue(Metadata))
+	{
+		return Em.Errorf(TEXT("Could not get parameter value from expression '%s'."), *Expr->GetName());
+	}
+
+	FMaterialEmitter::FParameterParams ExpressionOptions = Options;
+	ExpressionOptions.SourceExpression = Expr;
+	return Em.Parameter(Expr->GetParameterName(), Metadata, ExpressionOptions);
+}
+
+void MaterialTranslation::BuildBinaryOperatorWithDefaults(FMaterialEmitter& Em, MIR::EOperator Op, const FExpressionInput* A, float ConstA, const FExpressionInput* B, float ConstB)
+{
+	MIR::FValueRef AVal = Em.InputDefaultFloat(A, ConstA);
+	MIR::FValueRef BVal = Em.InputDefaultFloat(B, ConstB);
+	Em.Output(0, Em.Operator(Op, AVal, BVal));
+}
+
 ERHIFeatureLevel::Type MaterialTranslation::GetFeatureLevelToCompile(EShaderPlatform ShaderPlatform, ERHIFeatureLevel::Type FeatureLevel)
 {
 	// Preview platforms use their parent's material logic.
