@@ -18,9 +18,21 @@
 // [NullLogoutPending] marks the cases to change together when FAuthNull::Logout is implemented (sets NotLoggedIn,
 // unregisters the account, broadcasts OnLoginStatusChanged); no JIRA id yet. Then: delete the Null pin case, drop the Null
 // branch of the invalid-account-id case, and remove [.] from the hidden Logout case. The pin fails as soon as Logout works.
+// Both Logout cases that need a harness login also SKIP on auto-login lanes (IsAutoLoginOnlyLane) until GetLoginPipeline's auto-login branch logs in; that is independent of FAuthNull::Logout.
 
 namespace AuthLogoutTestsPrivate
 {
+	// Login category is auto-login only (UseAutoLogin, not UseImplicitLogin): no harness login until GetLoginPipeline's
+	// auto-login branch logs in (FAuthAutoLoginStep todo in OnlineCatchHelper.cpp).
+	static bool IsAutoLoginOnlyLane(const FString& LoginCredentialCategory)
+	{
+		bool bUseAutoLogin = false;
+		bool bUseImplicitLogin = false;
+		GConfig->GetBool(*LoginCredentialCategory, TEXT("UseAutoLogin"), bUseAutoLogin, GEngineIni);
+		GConfig->GetBool(*LoginCredentialCategory, TEXT("UseImplicitLogin"), bUseImplicitLogin, GEngineIni);
+		return bUseAutoLogin && !bUseImplicitLogin;
+	}
+
 	// Errors a service with an explicit Logout may return for an account that isn't logged in (invalid or unregistered id).
 	static bool IsNotLoggedInLogoutError(const UE::Online::FOnlineError& Error)
 	{
@@ -162,6 +174,12 @@ ONLINE_TEST_CASE("Connecting a new platform user on Null fires OnLoginStatusChan
 
 AUTH_LOGOUT_TEST_CASE("Logout with an invalid account id returns an error and leaves the logged-in user alone", "[NullLogoutPending]")
 {
+	// Auto-login lanes: GetLoginPipeline adds no login step and never assigns AccountId (the auto-login branch in OnlineCatchHelper.cpp GetLoginPipeline is a todo, FAuthAutoLoginStep), so the final IsLoggedIn(AccountId) check has no user; the platform's own sign-in status events can also arrive while the case runs. Remove this SKIP when that branch logs in.
+	if (AuthLogoutTestsPrivate::IsAutoLoginOnlyLane(GetLoginCredentialCategory()))
+	{
+		SKIP("Auto-login lanes: GetLoginPipeline does not log in yet");
+	}
+
 	FAccountId AccountId;
 	const FAccountId InvalidAccountId; // Default-constructed: invalid, no local user has it.
 	TOptional<UE::Online::FOnlineError> LogoutError;
@@ -222,19 +240,18 @@ AUTH_LOGOUT_TEST_CASE("Logout with an invalid account id returns an error and le
 
 // Hidden until FAuthNull implements Logout ([NullLogoutPending], see top); the Null pin case above fails when it does.
 // Un-hiding also turns it on for every other service: they need a Logout that succeeds, broadcasts NotLoggedIn once and
-// unregisters the user. Auto-login lanes are skipped (the harness has no auto-login step yet).
+// unregisters the user. Auto-login lanes are skipped until GetLoginPipeline's auto-login branch logs in (FAuthAutoLoginStep todo in OnlineCatchHelper.cpp).
 // This case logs the user out itself, so it does the harness teardown without the FAuthLogoutStep (which would CHECK the
 // user is still logged in): on explicit-login lanes it logs out the external-auth source, then destroys the instance.
 AUTH_LOGOUT_TEST_CASE("Logout succeeds, fires OnLoginStatusChanged once with NotLoggedIn and removes the local user", "[NullLogoutPending][.]")
 {
-	bool bUseAutoLogin = false;
-	bool bUseImplicitLogin = false;
-	GConfig->GetBool(*GetLoginCredentialCategory(), TEXT("UseAutoLogin"), bUseAutoLogin, GEngineIni);
-	GConfig->GetBool(*GetLoginCredentialCategory(), TEXT("UseImplicitLogin"), bUseImplicitLogin, GEngineIni);
-	if (bUseAutoLogin && !bUseImplicitLogin)
+	if (AuthLogoutTestsPrivate::IsAutoLoginOnlyLane(GetLoginCredentialCategory()))
 	{
 		SKIP("Auto-login lanes: GetLoginPipeline does not log in yet");
 	}
+	bool bUseImplicitLogin = false;
+	// Explicit login = !UseImplicitLogin; not the same as !IsAutoLoginOnlyLane (implicit-only lanes have no external-auth teardown).
+	GConfig->GetBool(*GetLoginCredentialCategory(), TEXT("UseImplicitLogin"), bUseImplicitLogin, GEngineIni);
 	const bool bExplicitLogin = !bUseImplicitLogin;
 	const EOnlineServices ExternalAuthSourceServicesType = bExplicitLogin ? GetExternalAuthSourceServicesType() : EOnlineServices::None;
 
