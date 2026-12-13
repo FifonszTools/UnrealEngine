@@ -3,24 +3,40 @@
 
 #pragma once
 
+#include "Containers/StringConv.h"
 #include "Containers/UnrealString.h"
 #include "HAL/IConsoleManager.h"
-#include "Misc/Optional.h"
 #include "Templates/UnrealTemplate.h"
 #include "TestHarness.h"
+#include "UObject/NameTypes.h"
 
+#include <atomic>
+#include <string>
 #include <type_traits>
 
+namespace UE::OSSTestsCore::Private
+{
+	/** A tag per instance, so nested instances on one variable each unset only their own value. */
+	inline FName MakeAutoRestoreConsoleVariableTag()
+	{
+		static std::atomic<int32> Counter = 0;
+		return FName(TEXT("TAutoRestoreConsoleVariable"), ++Counter);
+	}
+}
+
 /**
- * Sets a console variable and restores its original value and set-by priority on destruction or explicit Reset, so a variable
- * left at its default still reads as SetByConstructor afterwards.
- * Sets and restores at SetBy. A set below the variable's current priority is ignored, so pass ECVF_SetByConsole when a value a
- * developer typed into the console must not override the test's.
- * Setting a variable that is not registered fails the test, rather than leaving it to run against its current value.
+ * Sets a console variable at ECVF_SetByTemp until destruction or an explicit Reset. Reset unsets only this instance's value, so
+ * the variable goes back to the value and set-by priority the rest of its history gives it: a variable left at its default reads
+ * as SetByConstructor again, and a value set at a lower priority in the meantime (code, hotfix, ini) applies afterwards.
+ * SetByConsole is the only priority above SetByTemp, so a value set from the console wins over this one and is kept after Reset.
+ * Constructing with a value for a variable that is not registered fails the test immediately.
  */
-template<typename T, EConsoleVariableFlags SetBy = ECVF_SetByCode>
+template<typename T>
 class TAutoRestoreConsoleVariable
 {
+	static_assert(std::is_same_v<T, bool> || std::is_same_v<T, int32> || std::is_same_v<T, float> || std::is_same_v<T, FString>,
+		"TAutoRestoreConsoleVariable supports bool, int32, float and FString");
+
 public:
 	UE_NONCOPYABLE(TAutoRestoreConsoleVariable);
 
@@ -33,6 +49,7 @@ public:
 	TAutoRestoreConsoleVariable(const TCHAR* InVarName, const T& InValue)
 		: VarName(InVarName)
 	{
+		REQUIRE_MESSAGE(GetNotRegisteredMessage(), FindVariable() != nullptr);
 		SetValue(InValue);
 	}
 
@@ -43,78 +60,47 @@ public:
 
 	void Reset()
 	{
-		if (InitialValue.IsSet())
+		if (bIsSet)
 		{
 			if (IConsoleVariable* Variable = FindVariable())
 			{
-				WriteValue(*Variable, InitialValue.GetValue());
-				Variable->SetFlags(static_cast<EConsoleVariableFlags>((Variable->GetFlags() & ~ECVF_SetByMask) | InitialSetBy));
+				Variable->Unset(ECVF_SetByTemp, Tag);
 			}
-			InitialValue.Reset();
+			bIsSet = false;
 		}
 	}
 
-	/** Writes NewValue; the first call records the value and priority to restore. */
+	/** Replaces this instance's value; other instances and other priorities keep theirs. */
 	void SetValue(const T& NewValue)
 	{
-		if (IConsoleVariable* Variable = FindVariable())
+		IConsoleVariable* Variable = FindVariable();
+		CHECK_MESSAGE(GetNotRegisteredMessage(), Variable != nullptr);
+		if (Variable)
 		{
-			if (!InitialValue.IsSet())
+			if constexpr (std::is_same_v<T, FString>)
 			{
-				InitialSetBy = static_cast<EConsoleVariableFlags>(Variable->GetFlags() & ECVF_SetByMask);
-				InitialValue.Emplace(ReadValue(*Variable));
+				Variable->Set(*NewValue, ECVF_SetByTemp, Tag);
 			}
-			WriteValue(*Variable, NewValue);
+			else
+			{
+				Variable->Set(NewValue, ECVF_SetByTemp, Tag);
+			}
+			bIsSet = true;
 		}
 	}
 
 private:
 	IConsoleVariable* FindVariable() const
 	{
-		IConsoleVariable* Variable = IConsoleManager::Get().FindConsoleVariable(VarName, false);
-		// CHECK, not REQUIRE: Reset runs from the destructor, where throwing would terminate the run
-		CHECK_MESSAGE(TCHAR_TO_ANSI(*FString::Printf(TEXT("Console variable %s is not registered"), VarName)), Variable != nullptr);
-		return Variable;
+		return IConsoleManager::Get().FindConsoleVariable(VarName, false);
 	}
 
-	static T ReadValue(const IConsoleVariable& Variable)
+	std::string GetNotRegisteredMessage() const
 	{
-		if constexpr (std::is_same_v<T, FString>)
-		{
-			// GetString formats a float with %g, which keeps six significant digits; %.9g round-trips every float.
-			return Variable.IsVariableFloat() ? FString::Printf(TEXT("%.9g"), Variable.GetFloat()) : Variable.GetString();
-		}
-		else if constexpr (std::is_same_v<T, bool>)
-		{
-			return Variable.GetBool();
-		}
-		else if constexpr (std::is_same_v<T, int32>)
-		{
-			return Variable.GetInt();
-		}
-		else if constexpr (std::is_same_v<T, float>)
-		{
-			return Variable.GetFloat();
-		}
-		else
-		{
-			static_assert(sizeof(T) == 0, "TAutoRestoreConsoleVariable: unsupported type");
-		}
+		return TCHAR_TO_ANSI(*FString::Printf(TEXT("Console variable %s is not registered"), VarName));
 	}
 
-	static void WriteValue(IConsoleVariable& Variable, const T& NewValue)
-	{
-		if constexpr (std::is_same_v<T, FString>)
-		{
-			Variable.Set(*NewValue, SetBy);
-		}
-		else
-		{
-			Variable.Set(NewValue, SetBy);
-		}
-	}
-
-	TOptional<T> InitialValue;
-	EConsoleVariableFlags InitialSetBy = ECVF_SetByConstructor;
+	FName Tag = UE::OSSTestsCore::Private::MakeAutoRestoreConsoleVariableTag();
 	const TCHAR* VarName;
+	bool bIsSet = false;
 };
