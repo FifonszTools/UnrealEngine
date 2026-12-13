@@ -21,6 +21,7 @@
 #include "TedsVersePathRegistry.h"
 #include "VerseFields/VerseFieldsAPI.h"
 #include "VersePathKinds.h"
+#include "VerseContentSource.h"
 #include "VerseSyntax.h"
 #include "VerseVM/VVMVerseClass.h"
 
@@ -102,6 +103,11 @@ UE::Editor::DataStorage::RowHandle VerseContentBrowser::FindFieldAssetRow(
 		}
 	});
 	return AssetRow;
+}
+
+FName VerseContentBrowser::GetContentSourceName()
+{
+	return FVerseContentSource::ContentSourceName;
 }
 
 FAssetData VerseContentBrowser::FindVerseAssetData(
