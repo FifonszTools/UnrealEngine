@@ -3,7 +3,11 @@
 
 #include "DeviceProfileEditorModule.h"
 
+#include "CoreGlobals.h"
 #include "Delegates/Delegate.h"
+#include "DeviceProfileSaving.h"
+#include "DeviceProfiles/DeviceProfile.h"
+#include "DeviceProfiles/DeviceProfileManager.h"
 #include "Framework/Docking/TabManager.h"
 #include "Internationalization/Internationalization.h"
 #include "Modules/ModuleManager.h"
@@ -29,11 +33,20 @@ void FDeviceProfileEditorModule::StartupModule()
 		.SetDisplayName( NSLOCTEXT("DeviceProfileEditor", "DeviceProfileEditorTitle", "Device Profiles") )
 		.SetIcon(FSlateIcon(FAppStyle::GetAppStyleSetName(), "DeviceDetails.Tabs.ProfileEditor"))
 		.SetGroup( WorkspaceMenu::GetMenuStructure().GetDeveloperToolsPlatformsCategory() );
+
+	// The editor loads this module at startup, before any profile can be edited, so the copies hold the profiles as
+	// loaded from config. Commandlets never save profiles.
+	if (GIsEditor && !IsRunningCommandlet())
+	{
+		ProfileBackups = UE::DeviceProfileEditor::CreateProfileBackups(UDeviceProfileManager::Get());
+	}
 }
 
 
 void FDeviceProfileEditorModule::ShutdownModule()
 {
+	ProfileBackups.Empty();
+
 	FGlobalTabmanager::Get()->UnregisterNomadTabSpawner(DeviceProfileEditorName);
 }
 

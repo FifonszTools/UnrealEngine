@@ -118,13 +118,6 @@ public:
 	UE_API TArray<FString> GetLoadableProfileNames(FName OptionalPlatformName = FName()) const;
 
 	/**
-	 * Delete a profile.
-	 *
-	 * @param Profile - The profile to delete.
-	 */
-	UE_API void DeleteProfile( UDeviceProfile* Profile );
-
-	/**
 	 * Find a profile based on the name.
 	 *
 	 * @param ProfileName - The profile name to find.
@@ -218,16 +211,6 @@ public:
 	 * @return The delegate.
 	 */
 	UE_API FOnReapplyDeviceProfiles& OnReapplyDeviceProfiles();
-
-	/**
-	 * Returns the config files for all loaded device profiles, this will include platform-specific ones 
-	 */
-	UE_API void GetProfileConfigFiles(OUT TArray<FString>& OutConfigFiles);
-
-	/**
-	 * Save the device profiles.
-	 */
-	UE_API void SaveProfiles(bool bSaveToDefaults = false);
 
 	/**
 	 * Get the selected device profile
@@ -405,12 +388,6 @@ private:
 	*/
 	UE_API void HandleDeviceProfileOverrideChange();
 
-	/** Sees if two profiles are considered identical for saving */
-	UE_API bool AreProfilesTheSame(UDeviceProfile* Profile1, UDeviceProfile* Profile2) const;
-
-	/** Sees if the texture settings are the same between two profiles */
-	UE_API bool AreTextureGroupsTheSame(UDeviceProfile* Profile1, UDeviceProfile* Profile2) const;
-
 	/**
 	 * Perform the processing of ini sections, going up to parents, etc. Depending on runtime vs editor processing of another platform,
 	 * the Mode will control how the settings are handled
@@ -445,10 +422,6 @@ public:
 	TArray< TObjectPtr<UDeviceProfile> > Profiles;
 
 private:
-	// Cached copy of profiles at load
-	UPROPERTY()
-	TArray< TObjectPtr<UDeviceProfile> > BackupProfiles;
-
 	// Holds a delegate to be invoked profiles are updated.
 	FOnDeviceProfileManagerUpdated ManagerUpdatedDelegate;
 
@@ -473,9 +446,6 @@ private:
 	// Static (process-global, like PushedSettings) so the static SetDeviceProfileCVars/RestorePushedState can
 	// record and read it without forcing early singleton creation via Get().
 	static UE_API TArray<TTuple<FName, FString>> ActiveDeviceProfileChain;
-
-	// Add to profile to get load time backup
-	static UE_API FString BackupSuffix;
 
 	// Original values of all the CVars modified by the DP.
 	// Used to undo the DP before applying new state.

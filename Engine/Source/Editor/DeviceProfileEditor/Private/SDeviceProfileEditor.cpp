@@ -7,6 +7,7 @@
 #include "Containers/UnrealString.h"
 #include "Delegates/Delegate.h"
 #include "DeviceProfileConsoleVariableColumn.h"
+#include "DeviceProfileSaving.h"
 #include "DeviceProfileTextureLODSettingsColumn.h"
 #include "DeviceProfiles/DeviceProfile.h"
 #include "DeviceProfiles/DeviceProfileManager.h"
@@ -148,7 +149,7 @@ SDeviceProfileSourceControl::~SDeviceProfileSourceControl()
 
 FReply SDeviceProfileSourceControl::HandleSaveDefaultsButtonPressed()
 {
-	UDeviceProfileManager::Get().SaveProfiles(true);
+	UE::DeviceProfileEditor::SaveProfiles(UDeviceProfileManager::Get(), true);
 
 	return FReply::Handled();
 }
@@ -188,10 +189,7 @@ void SDeviceProfileSourceControl::Construct(const FArguments& InArgs)
 	LastDefaultConfigCheckOutTime = 0.0;
 	bIsDefaultConfigCheckOutNeeded = true;
 
-	TArray<FString> AllConfigFiles;
-	UDeviceProfileManager::Get().GetProfileConfigFiles(AllConfigFiles);
-
-	for (const FString& Path : AllConfigFiles)
+	for (const FString& Path : UE::DeviceProfileEditor::GetProfileConfigFiles(UDeviceProfileManager::Get()))
 	{
 		AbsoluteConfigFilePaths.Add(FPaths::ConvertRelativePathToFull(Path));
 	}
@@ -388,7 +386,7 @@ SDeviceProfileEditor::~SDeviceProfileEditor()
 {
 	if( DeviceProfileManager.IsValid() )
 	{
-		DeviceProfileManager->SaveProfiles();
+		UE::DeviceProfileEditor::SaveProfiles(*DeviceProfileManager, false);
 	}
 
 	if (TabManager.IsValid())

@@ -3,12 +3,15 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Containers/Array.h"
 #include "Modules/ModuleInterface.h"
 #include "SlateFwd.h"
 #include "Templates/SharedPointer.h"
+#include "UObject/StrongObjectPtr.h"
 
 class FSpawnTabArgs;
 class SDockTab;
+class UDeviceProfile;
 
 /**
  * Device Profile Editor module
@@ -29,4 +32,8 @@ public:
 	 * Create the slate UI for the Device Profile Editor
 	 */
 	static TSharedRef<SDockTab> SpawnDeviceProfileEditorTab( const FSpawnTabArgs& SpawnTabArgs );
+
+private:
+	/** Copies of the device profiles as loaded from config, which saving to defaults compares against. Empty in commandlets. */
+	TArray<TStrongObjectPtr<UDeviceProfile>> ProfileBackups;
 };

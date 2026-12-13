@@ -82,7 +82,6 @@ static TAutoConsoleVariable<int32> CVarDeviceProfileApplyMode(
 TMap<FString, FString> UDeviceProfileManager::DeviceProfileScalabilityCVars;
 TMap<FString, FString> UDeviceProfileManager::PreviewDeviceProfileScalabilityCVars;
 
-FString UDeviceProfileManager::BackupSuffix = TEXT("_Backup");
 TMap<FString, FPushedCVarSetting> UDeviceProfileManager::PushedSettings;
 TArray<FSelectedFragmentProperties> UDeviceProfileManager::PlatformFragmentsSelected;
 TArray<TTuple<FName, FString>> UDeviceProfileManager::ActiveDeviceProfileChain;
@@ -2225,12 +2224,6 @@ TArray<FString> UDeviceProfileManager::GetLoadableProfileNames(FName OptionalPla
 }
 
 
-void UDeviceProfileManager::DeleteProfile( UDeviceProfile* Profile )
-{
-	Profiles.Remove( Profile );
-}
-
-
 UDeviceProfile* UDeviceProfileManager::FindProfile(const FString& ProfileName, bool bCreateProfileOnFail, FName OptionalPlatformName)
 {
 	UDeviceProfile* FoundProfile = nullptr;
@@ -2273,23 +2266,6 @@ FWillReapplyDeviceProfiles& UDeviceProfileManager::WillReapplyDeviceProfiles()
 FOnReapplyDeviceProfiles& UDeviceProfileManager::OnReapplyDeviceProfiles()
 {
 	return PostReapplyDeviceProfilesDelegate;
-}
-
-void UDeviceProfileManager::GetProfileConfigFiles(OUT TArray<FString>& OutConfigFiles)
-{
-	TSet<FString> SetOfPaths;
-
-	// Make sure generic platform is first
-	const FString RelativeConfigFilePath = FString::Printf(TEXT("%sDefault%ss.ini"), *FPaths::SourceConfigDir(), *UDeviceProfile::StaticClass()->GetName());
-	SetOfPaths.Add(RelativeConfigFilePath);
-
-	for (int32 DeviceProfileIndex = 0; DeviceProfileIndex < Profiles.Num(); ++DeviceProfileIndex)
-	{
-		UDeviceProfile* CurrentProfile = CastChecked<UDeviceProfile>(Profiles[DeviceProfileIndex]);
-		SetOfPaths.Add(CurrentProfile->GetDefaultConfigFilename());
-	}
-	
-	OutConfigFiles = SetOfPaths.Array();
 }
 
 void UDeviceProfileManager::LoadProfiles()
@@ -2389,19 +2365,6 @@ void UDeviceProfileManager::LoadProfiles()
 				}
 			}
 #endif
-
-			// Make backup copies to allow proper saving from the the interactive profile editor
-			if (GIsEditor && !IsRunningCommandlet())
-			{
-				TRACE_CPUPROFILER_EVENT_SCOPE(CreateBackupProfiles);
-				BackupProfiles.Reset();
-				for (UDeviceProfile* DeviceProfile : Profiles)
-				{
-					FString DuplicateName = DeviceProfile->GetName() + BackupSuffix;
-					UDeviceProfile* BackupProfile = DuplicateObject<UDeviceProfile>(DeviceProfile, DeviceProfile->GetOuter(), FName(*DuplicateName));
-					BackupProfiles.Add(BackupProfile);
-				}
-			}
 		}
 #endif
 
@@ -2409,52 +2372,6 @@ void UDeviceProfileManager::LoadProfiles()
 	}
 }
 
-
-void UDeviceProfileManager::SaveProfiles(bool bSaveToDefaults)
-{
-	if( !HasAnyFlags( RF_ClassDefaultObject ) )
-	{
-		if(bSaveToDefaults)
-		{
-			for (int32 DeviceProfileIndex = 0; DeviceProfileIndex < Profiles.Num(); ++DeviceProfileIndex)
-			{
-				UDeviceProfile* CurrentProfile = CastChecked<UDeviceProfile>(Profiles[DeviceProfileIndex]);
-				FString BackupName = CurrentProfile->GetName() + BackupSuffix;
-				UDeviceProfile* BackupProfile = FindObject<UDeviceProfile>(GetTransientPackage(), *BackupName);
-
-				// Don't save if it hasn't changed
-				if (!AreProfilesTheSame(CurrentProfile, BackupProfile))
-				{
-					// Strip out runtime inherited texture groups before save
-					UDeviceProfile* ParentProfile = CurrentProfile->GetParentProfile(true);
-					if (ParentProfile && CurrentProfile->TextureLODGroups.Num() == ParentProfile->TextureLODGroups.Num())
-					{
-						// Remove any that are the same, these are saved as a keyed array so the rest will inherit
-						for (int32 i = CurrentProfile->TextureLODGroups.Num() - 1; i >= 0; i--)
-						{
-							if (CurrentProfile->TextureLODGroups[i] == ParentProfile->TextureLODGroups[i])
-							{
-								CurrentProfile->TextureLODGroups.RemoveAt(i);
-							}
-						}
-					}
-					
-					CurrentProfile->TryUpdateDefaultConfigFile();
-
-					// Recreate texture groups
-					CurrentProfile->ValidateProfile();
-				}
-			}
-		}
-		else
-		{
-			// We do not want to save local changes to profiles as this is not how any other editor works and it confuses the user
-			// For changes to save you need to hit the save to defaults button in the device profile editor
-		}
-
-		ManagerUpdatedDelegate.Broadcast();
-	}
-}
 
 #if ALLOW_OTHER_PLATFORM_CONFIG
 void UDeviceProfileManager::SetPreviewDeviceProfile(UDeviceProfile* DeviceProfile, FName PreviewModeTag, TArray<FSelectedFragmentProperties>* OutSelectedFragments)
@@ -2735,70 +2652,6 @@ void UDeviceProfileManager::HandleDeviceProfileOverrideChange()
 			SetOverrideDeviceProfile(NewActiveProfile);
 		}
 	}
-}
-
-bool UDeviceProfileManager::AreProfilesTheSame(UDeviceProfile* Profile1, UDeviceProfile* Profile2) const
-{
-	if (!AreTextureGroupsTheSame(Profile1, Profile2))
-	{
-		// This does null check
-		return false;
-	}
-
-	if (!Profile1->DeviceType.Equals(Profile2->DeviceType, ESearchCase::CaseSensitive))
-	{
-		return false;
-	}
-
-	if (!Profile1->BaseProfileName.Equals(Profile2->BaseProfileName, ESearchCase::CaseSensitive))
-	{
-		return false;
-	}
-
-
-	if (Profile1->CVars != Profile2->CVars)
-	{
-		return false;
-	}
-
-	if (Profile1->MatchingRules != Profile2->MatchingRules)
-	{
-		return false;
-	}
-
-	if (Profile1->ImportFragmentSelectors != Profile2->ImportFragmentSelectors)
-	{
-		return false;
-	}
-
-	return true;
-}
-
-bool UDeviceProfileManager::AreTextureGroupsTheSame(UDeviceProfile* Profile1, UDeviceProfile* Profile2) const
-{
-	if (!Profile1 || !Profile2)
-	{
-		return false;
-	}
-
-	// If our groups are identical say yes
-	if (Profile1->TextureLODGroups == Profile2->TextureLODGroups)
-	{
-		return true;
-	}
-
-	UDeviceProfile* Parent1 = Profile1->GetParentProfile(true);
-	UDeviceProfile* Parent2 = Profile2->GetParentProfile(true);
-
-	// Also if both profiles inherit groups with no changes, count them as the same
-	if (Parent1 && Parent2 &&
-		Profile1->TextureLODGroups == Parent1->TextureLODGroups &&
-		Profile2->TextureLODGroups == Parent2->TextureLODGroups)
-	{
-		return true;
-	}
-
-	return false;
 }
 
 #if ALLOW_OTHER_PLATFORM_CONFIG && WITH_EDITOR
