@@ -16,6 +16,12 @@ public class RealtimeRecorder : ModuleRules
 			"RHI",
 		});
 
+		if (Target.Platform == UnrealTargetPlatform.Win64)
+		{
+			PrivateIncludePathModuleNames.Add("D3D11RHI");
+			AddEngineThirdPartyPrivateStaticDependencies(Target, "DX11");
+		}
+
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
 			"AudioMixer",
@@ -28,6 +34,7 @@ public class RealtimeRecorder : ModuleRules
 			"Renderer",
 			"Slate",
 			"SlateCore",
+			"WebRTC", // libyuv for BGRA readback.
 		});
 	}
 }

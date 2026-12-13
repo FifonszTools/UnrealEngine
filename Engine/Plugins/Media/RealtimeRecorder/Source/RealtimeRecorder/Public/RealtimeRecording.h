@@ -23,8 +23,8 @@
 
 #define UE_API REALTIMERECORDER_API
 
+class FRHIGPUTextureReadback;
 class FEvent;
-class FPixelCaptureCapturer;
 class FPixelCaptureOutputFrameRHI;
 class FRunnableThread;
 class IPixelCaptureOutputFrame;
@@ -44,7 +44,7 @@ namespace UE::RealtimeRecorder
 		EVideoCodec VideoCodec = EVideoCodec::H264;
 		/** Whether frames are paced by wall clock or stamped with producer-provided sample times. */
 		ETimingMode TimingMode = ETimingMode::WallClock;
-		/** Seconds to wait for a copy slot and encode-queue space with ETimingMode::Provided; 0 drops without waiting. After a timeout, fail fast until a slot is available again. */
+		/** Seconds to wait for a hardware copy slot or CPU readback and encode-queue space with ETimingMode::Provided; 0 drops without waiting. After a timeout, fail fast until a slot is available again. */
 		double PushWaitTimeoutSeconds = 0.0;
 		/** Fixed video size, rounded down to even dimensions. Zero uses the initial producer size. Aspect changes add black bars. */
 		FIntPoint EncodeSize = FIntPoint::ZeroValue;
@@ -62,10 +62,14 @@ namespace UE::RealtimeRecorder
 		uint64 MinFreeDiskBytes = 0;
 		/** Maximum frame index entries to retain. Zero disables the index. Video continues if the index overflows. */
 		int32 MaxFrameRecords = 1 << 20;
+#if WITH_DEV_AUTOMATION_TESTS
+		/** Session-local stall injection. Tests release it before draining the encoder. */
+		TSharedPtr<std::atomic<int32>> TestEncodeDelayMs;
+#endif
 	};
 
 	/**
-	 * One recording: a producer's frames -> crop and scale to the encode size -> PixelCapture -> encoder -> sinks.
+	 * One recording: a producer's frames -> crop and scale to the encode size -> readback or GPU copy -> encoder -> sinks.
 	 *
 	 * Create, Stop and Discard are called on the game thread. The recording owns an encode thread; frames are copied on
 	 * the render thread and handed over when their GPU copy has completed.
@@ -127,6 +131,9 @@ namespace UE::RealtimeRecorder
 		/** Complete frame index in order, or empty if disabled or MaxFrameRecords was exceeded. */
 		UE_API TArray<FFrameRecord> GetFrameRecords() const;
 
+		/** Actual encoder codec, including a forced CPU override. */
+		EVideoCodec GetVideoCodec() const { return VideoCodec; }
+
 		/** Returns the immutable settings this recording was created with. */
 		const FRecordingSettings& GetSettings() const { return Settings; }
 
@@ -164,13 +171,15 @@ namespace UE::RealtimeRecorder
 
 		EPushFrameResult OnSourceFrame_RenderThread(FRHITexture* Source, const FIntRect& Region, const FFrameTiming& Timing, double* OutWaitedSeconds = nullptr);
 		bool IsFrameDue_RenderThread(double NowSeconds);
-		void OnCaptureComplete();
+		void PumpCpuReadbacks_RenderThread();
+		EPushFrameResult ReserveCpuReadback_RenderThread(double* OutWaitedSeconds);
 		void DeliverVideoPackets();
 		void ProcessFrame(FQueuedFrame& Frame);
 		bool Tick(float DeltaTime);
 		void BeginStop(EStopReason Reason, bool bKeepOutput, FOnFinished OnFinished);
 		FRecordingResult SnapshotResultLocked() const;
 		FRecordingResult WaitForResult();
+		void DrainAndFinish_RenderThread(double Deadline);
 		void FinishOnBackgroundThread();
 		/** Stops the encode thread and waits for it up to a timeout; false (thread left running) when it does not return. */
 		bool JoinEncodeThread();
@@ -191,14 +200,23 @@ namespace UE::RealtimeRecorder
 		TSharedPtr<IVideoEncoder, ESPMode::ThreadSafe> Encoder;
 		FIntPoint EncodeSize = FIntPoint::ZeroValue;
 		FString VideoBackend;
+		EVideoCodec VideoCodec = EVideoCodec::H264;
 		FTSTicker::FDelegateHandle TickerHandle;
 		std::atomic<double> StartSeconds{ -1.0 };
 		double NextDiskCheckSeconds = 0.0;
 
-		// RHI video encoders use a FIFO pool of copy slots; CPU encoders use PixelCapture.
 		bool bUseRhiCopyPool = false;
-		TSharedPtr<FPixelCaptureCapturer> CpuCapturer;
-		uint64 LastCaptureId = 0;
+
+		// Each in-flight staging copy reserves one encode queue entry, including during stop.
+		struct FCpuReadback
+		{
+			TUniquePtr<FRHIGPUTextureReadback> Copy;
+			FFrameRecord Record;
+		};
+		static constexpr int32 NumCpuSlots = 3;
+		FCpuReadback CpuSlots[NumCpuSlots];
+		int32 CpuHead = 0;
+		int32 CpuPending = 0;
 
 		// Render thread.
 		double NextFrameDueSeconds = 0.0;
@@ -211,10 +229,9 @@ namespace UE::RealtimeRecorder
 		bool bPushWaitRanOut = false;
 		std::atomic<bool> bAudioQueueOverflow{ false };
 
-		std::atomic<int32> CapturesInFlight{ 0 };
 		std::atomic<bool> bAcceptingFrames{ false };
 
-		// Render thread and capture completion threads hand frames to the encode thread through this queue.
+		// The render thread hands frames to the encode thread through this queue.
 		FCriticalSection QueueLock;
 		TArray<FQueuedFrame> EncodeQueue;
 		TArray<TSharedPtr<FRhiCopySlot>> FreeRhiSlots;

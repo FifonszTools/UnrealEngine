@@ -224,13 +224,17 @@ namespace UE::RealtimeRecorder
 		int64 FramesEncoded = 0;
 		/** Frames written to output sinks. */
 		int64 FramesWritten = 0;
-		/** Frames lost before the encoder: refused or overwritten in PixelCapture, or refused by a full encode queue. */
+		/** Frames lost before encoding because capture capacity ran out or a GPU copy or conversion failed. */
 		int64 FramesDropped = 0;
+		/** CPU staging pressure, separate from waiting for the encoder. */
+		int32 ReadbackWaits = 0;
+		double LongestReadbackWaitSeconds = 0.0;
+		int32 ReadbackDropped = 0;
 		/** Pushed frames dropped because PushWaitTimeoutSeconds ran out waiting for the pipeline. */
 		int64 PushWaitTimeouts = 0;
 		/** Frame slots that passed while the producer delivered nothing, because it ran slower than the frame rate. */
 		int64 LateSlots = 0;
-		/** Frames whose GPU copy took longer than a second to signal its fence. */
+		/** GPU copies that exceeded the fence wait or final drain deadline. */
 		int64 FenceTimeouts = 0;
 		/** Video encoder backends that failed to open before one succeeded. */
 		int64 FailedEncoderOpens = 0;

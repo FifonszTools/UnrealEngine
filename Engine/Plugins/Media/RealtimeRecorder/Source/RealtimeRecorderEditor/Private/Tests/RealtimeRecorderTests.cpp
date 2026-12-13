@@ -561,7 +561,7 @@ void FRealtimeRecorderSpec::Define()
 
 	Describe(TEXT("ProvidedTiming"), [this]()
 	{
-		It(TEXT("rejects PushWaitTimeoutSeconds with WallClock or CPU encoding"), [this]()
+		It(TEXT("rejects paced waits with WallClock and accepts them with provided VP9 timestamps"), [this]()
 		{
 			TSharedRef<UE::RealtimeRecorder::FPushVideoProducer, ESPMode::ThreadSafe> PushProducer =
 				MakeShared<UE::RealtimeRecorder::FPushVideoProducer, ESPMode::ThreadSafe>(FIntPoint(320, 240), TEXT("TestPushProducer"));
@@ -579,39 +579,45 @@ void FRealtimeRecorderSpec::Define()
 			CpuSinkSettings.VideoCodec = UE::RealtimeRecorder::EVideoCodec::VP9;
 			CpuSinkSettings.TimingMode = UE::RealtimeRecorder::ETimingMode::Provided;
 			CpuSinkSettings.PushWaitTimeoutSeconds = 1.0;
-			TestFalse(TEXT("rejected with CPU encoder"), UE::RealtimeRecorder::FRealtimeRecording::Create(
-				PushProducer, { UE::RealtimeRecorder::MakeMp4Sink(Path) }, CpuSinkSettings, Error).IsValid());
-			TestTrue(FString::Printf(TEXT("BadRequest error (%s)"), *Error), Error.StartsWith(TEXT("[BadRequest]")));
+			auto Recording = UE::RealtimeRecorder::FRealtimeRecording::Create(
+				PushProducer, { UE::RealtimeRecorder::MakeMp4Sink(Path) }, CpuSinkSettings, Error);
+			if (TestTrue(FString::Printf(TEXT("paced VP9 opens (%s)"), *Error), Recording.IsValid()))
+			{
+				Recording->DiscardAndWait();
+			}
 		});
 
-		LatentIt(TEXT("delivers every pushed frame in order without drops when the encoder stalls"), FTimespan::FromSeconds(LatentTimeoutSeconds), [this](const FDoneDelegate& Done)
+		using UE::RealtimeRecorder::EVideoCodec;
+		enum class EBurst { Stalled, Realtime, StopWhilePaced };
+		auto TestPushBurst = [this](EVideoCodec Codec, EBurst Burst, const FDoneDelegate& Done)
 		{
-			if (!UE::RealtimeRecorder::HasHardwareH264Encoder())
+			if (Codec == EVideoCodec::H264 && !UE::RealtimeRecorder::HasHardwareH264Encoder())
 			{
 				AddInfo(TEXT("Skipping ProvidedTiming lossless wait test: requires an RHI video encoder."));
 				Done.Execute();
 				return;
 			}
 
-			static constexpr int32 NumFrames = 16;
+			const int32 NumFrames = Burst == EBurst::Stalled ? 16 : 3;
 			static constexpr uint64 BaseEngineFrame = 1000;
 			static constexpr int32 StallMs = 60;
-			const FString Path = FPaths::ConvertRelativePathToFull(Recorder->GetFileDirectory() / TestDirectory / TEXT("provided_stalled.mp4"));
+			const FString Path = FPaths::ConvertRelativePathToFull(Recorder->GetFileDirectory() / TestDirectory /
+				(Codec == EVideoCodec::VP9 ? TEXT("provided_vp9_stalled.mp4") : TEXT("provided_stalled.mp4")));
 			IFileManager::Get().Delete(*Path, false, true, true);
 
 			UE::RealtimeRecorder::FRecordingSettings Settings;
 			Settings.FrameRate = 30;
 			Settings.TimingMode = UE::RealtimeRecorder::ETimingMode::Provided;
-			Settings.PushWaitTimeoutSeconds = 5.0;
+			Settings.PushWaitTimeoutSeconds = Burst == EBurst::Realtime ? 0.0 : 5.0;
 			Settings.EncodeSize = FIntPoint(320, 240);
-			Settings.VideoCodec = UE::RealtimeRecorder::EVideoCodec::H264;
+			Settings.VideoCodec = Codec;
 
 			TSharedRef<UE::RealtimeRecorder::FPushVideoProducer, ESPMode::ThreadSafe> PushProducer =
 				MakeShared<UE::RealtimeRecorder::FPushVideoProducer, ESPMode::ThreadSafe>(FIntPoint(320, 240), TEXT("TestPushProducer"));
 			TArray<TSharedRef<UE::RealtimeRecorder::ISink, ESPMode::ThreadSafe>> Sinks;
 			Sinks.Add(UE::RealtimeRecorder::MakeMp4Sink(Path));
 
-			SetDebugCVar(TEXT("RealtimeRecorder.Debug.EncodeStallMs"), StallMs);
+			Settings.TestEncodeDelayMs = MakeShared<std::atomic<int32>>(StallMs);
 
 			FString Error;
 			const TSharedPtr<UE::RealtimeRecorder::FRealtimeRecording, ESPMode::ThreadSafe> Recording =
@@ -662,10 +668,12 @@ void FRealtimeRecorderSpec::Define()
 					});
 			}
 
-			FlushRenderingCommands();
+			// Short bursts deliberately queue Stop immediately behind pushes, before flushing.
+			if (Burst == EBurst::Stalled)
+			{
+				FlushRenderingCommands();
+			}
 			const UE::RealtimeRecorder::FRecordingResult Result = Recording->StopAndWait(UE::RealtimeRecorder::EStopReason::Requested);
-			SetDebugCVar(TEXT("RealtimeRecorder.Debug.EncodeStallMs"), 0);
-
 			TestEqual(TEXT("state"), Result.State, UE::RealtimeRecorder::ERecordingState::Finalized);
 			TestTrue(FString::Printf(TEXT("no error (%s)"), *Result.Error), Result.Error.IsEmpty());
 			TestEqual(TEXT("all pushes accepted"), State->AcceptedCount, NumFrames);
@@ -673,13 +681,21 @@ void FRealtimeRecorderSpec::Define()
 			TestEqual(TEXT("FramesDropped"), Result.Counters.FramesDropped, static_cast<int64>(0));
 			TestEqual(TEXT("PushWaitTimeouts"), Result.Counters.PushWaitTimeouts, static_cast<int64>(0));
 			TestEqual(TEXT("FramesWritten"), Result.Counters.FramesWritten, static_cast<int64>(NumFrames));
-			TestTrue(FString::Printf(TEXT("encode-queue backpressure waited (max %.3f s, total %.3f s)"), State->MaxWaitedSeconds, State->TotalWaitedSeconds),
-				State->MaxWaitedSeconds >= 0.04);
+			if (Burst == EBurst::Stalled)
+			{
+				TestTrue(FString::Printf(TEXT("encode-queue backpressure waited (max %.3f s, total %.3f s)"), State->MaxWaitedSeconds, State->TotalWaitedSeconds),
+					State->MaxWaitedSeconds >= 0.04);
+			}
+			else
+			{
+				TestEqual(TEXT("no wait with available staging slots"), State->TotalWaitedSeconds, 0.0);
+			}
 
 			const TArray<UE::RealtimeRecorder::FFrameRecord> Records = Recording->GetFrameRecords();
 			TestEqual(TEXT("frame record count"), Records.Num(), NumFrames);
 			for (int32 Index = 0; Index < Records.Num(); ++Index)
 			{
+				TestEqual(TEXT("contiguous frame index"), Records[Index].FrameIndex, Index);
 				TestEqual(FString::Printf(TEXT("frame %d engine frame"), Index), Records[Index].EngineFrame, BaseEngineFrame + static_cast<uint64>(Index));
 				if (Index > 0)
 				{
@@ -690,6 +706,26 @@ void FRealtimeRecorderSpec::Define()
 			TestTrue(TEXT("mp4 is non-empty"), IFileManager::Get().FileSize(*Path) > 0);
 			IFileManager::Get().Delete(*Path, false, true, true);
 			Done.Execute();
+		};
+
+		LatentIt(TEXT("delivers every pushed frame in order without drops when the encoder stalls"), FTimespan::FromSeconds(LatentTimeoutSeconds), [TestPushBurst](const FDoneDelegate& Done)
+		{
+			TestPushBurst(EVideoCodec::H264, EBurst::Stalled, Done);
+		});
+
+		LatentIt(TEXT("drains pipelined VP9 readbacks in order when the encoder stalls"), FTimespan::FromSeconds(LatentTimeoutSeconds), [TestPushBurst](const FDoneDelegate& Done)
+		{
+			TestPushBurst(EVideoCodec::VP9, EBurst::Stalled, Done);
+		});
+
+		LatentIt(TEXT("accepts three realtime VP9 frames back to back and drains on stop"), FTimespan::FromSeconds(LatentTimeoutSeconds), [TestPushBurst](const FDoneDelegate& Done)
+		{
+			TestPushBurst(EVideoCodec::VP9, EBurst::Realtime, Done);
+		});
+
+		LatentIt(TEXT("drains paced VP9 pushes queued before stop"), FTimespan::FromSeconds(LatentTimeoutSeconds), [TestPushBurst](const FDoneDelegate& Done)
+		{
+			TestPushBurst(EVideoCodec::VP9, EBurst::StopWhilePaced, Done);
 		});
 	});
 

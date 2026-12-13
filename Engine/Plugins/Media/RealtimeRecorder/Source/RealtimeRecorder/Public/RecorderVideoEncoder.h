@@ -15,7 +15,7 @@ class IPixelCaptureOutputFrame;
 
 namespace UE::RealtimeRecorder
 {
-	/** The pixel layout an encoder takes its frames in; the recording converts to it with PixelCapture. */
+	/** The pixel layout the recording supplies to the encoder. */
 	enum class EEncoderInput : uint8
 	{
 		/** An 8-bit BGRA RHI texture, encoded on the GPU. */

@@ -16,8 +16,10 @@
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
 #include "Misc/ScopeLock.h"
-#include "PixelCaptureCapturerRHIToI420CPU.h"
-#include "PixelCaptureInputFrameRHI.h"
+#include "PixelCaptureOutputFrameI420.h"
+#include "PixelCaptureBufferI420.h"
+#include "RHIGPUReadback.h"
+#include "libyuv/convert.h"
 #include "PixelCaptureOutputFrameRHI.h"
 #include "PixelFormat.h"
 #include "RealtimeRecorderLog.h"
@@ -28,6 +30,10 @@
 #include "ScreenPass.h"
 #include "Tasks/Task.h"
 #include "UnrealClient.h"
+
+#if PLATFORM_WINDOWS
+#include "ID3D11DynamicRHI.h"
+#endif
 
 namespace UE::RealtimeRecorder
 {
@@ -54,12 +60,21 @@ namespace UE::RealtimeRecorder
 			0,
 			TEXT("Holds the encode thread this many milliseconds before each frame, as a driver call that does not return would, to test that stopping stays bounded."));
 
-		class FFrameUserData : public FPixelCaptureUserData
+		// D3D11 polls outstanding queries on submission, with DONOTFLUSH. Kick the driver on
+		// the RHI thread and keep submitting while blocked, without an unbounded fence wait.
+		void SubmitCpuCopies(FRHICommandListImmediate& RHICmdList)
 		{
-		public:
-			FFrameRecord Record;
-			double SubmitSeconds = 0.0;
-		};
+#if PLATFORM_WINDOWS
+			if (IsRHID3D11())
+			{
+				RHICmdList.EnqueueLambda([](FRHICommandListImmediate&)
+				{
+					GetID3D11DynamicRHI()->RHIGetDeviceContext()->Flush();
+				});
+			}
+#endif
+			RHICmdList.ImmediateFlush(EImmediateFlushType::DispatchToRHIThread, ERHISubmitFlags::SubmitToGPU);
+		}
 
 		void FlushD3D11PendingFences(FRHICommandListImmediate& RHICmdList)
 		{
@@ -274,6 +289,7 @@ namespace UE::RealtimeRecorder
 			return false;
 		}
 		VideoBackend = Encoder->GetBackendName();
+		VideoCodec = Encoder->GetCodec();
 
 		const bool bWantsAudio = AudioProducer.IsValid() && Sinks.ContainsByPredicate([](const TSharedRef<ISink, ESPMode::ThreadSafe>& Sink) { return Sink->WantsEncodedAudio(); });
 		if (bWantsAudio)
@@ -294,21 +310,8 @@ namespace UE::RealtimeRecorder
 		}
 
 		bUseRhiCopyPool = Encoder->GetInput() == EEncoderInput::RHITexture;
-		if (!bUseRhiCopyPool)
-		{
-			if (Settings.PushWaitTimeoutSeconds > 0.0)
-			{
-				OutError = TEXT("[BadRequest] PushWaitTimeoutSeconds requires an RHI video encoder");
-				return false;
-			}
-			FPixelCaptureCapturerConfig CapturerConfig;
-			CapturerConfig.OutputResolution = EncodeSize;
-			CpuCapturer = FPixelCaptureCapturerRHIToI420CPU::Create(CapturerConfig);
-			CpuCapturer->OnComplete.AddSP(this, &FRealtimeRecording::OnCaptureComplete);
-		}
-
 		FVideoStreamInfo VideoInfo;
-		VideoInfo.Codec = Encoder->GetCodec();
+		VideoInfo.Codec = VideoCodec;
 		VideoInfo.Size = EncodeSize;
 		VideoInfo.FrameRate = Settings.FrameRate;
 		VideoInfo.Backend = VideoBackend;
@@ -416,7 +419,7 @@ namespace UE::RealtimeRecorder
 			State = ERecordingState::Recording;
 		}
 		UE_LOGF(LogRealtimeRecorder, Log, "Recording %ls at %dx%d, %d fps, %ls, encoder %ls, into %d sink(s)", *Producer->GetDescription(), EncodeSize.X, EncodeSize.Y,
-			Settings.FrameRate, LexToString(Settings.VideoCodec), *VideoBackend, Sinks.Num());
+			Settings.FrameRate, LexToString(VideoCodec), *VideoBackend, Sinks.Num());
 		return true;
 	}
 
@@ -476,6 +479,17 @@ namespace UE::RealtimeRecorder
 		if (GetState() != ERecordingState::Recording)
 		{
 			return true;
+		}
+		// A sparse push producer may go idle after a single frame.
+		if (!bUseRhiCopyPool)
+		{
+			ENQUEUE_RENDER_COMMAND(RealtimeRecorderPump)([This = AsShared()](FRHICommandListImmediate&)
+			{
+				if (This->bAcceptingFrames.load())
+				{
+					This->PumpCpuReadbacks_RenderThread();
+				}
+			});
 		}
 		EStopReason Reason = EStopReason::None;
 		if (bAudioQueueOverflow.load())
@@ -564,6 +578,111 @@ namespace UE::RealtimeRecorder
 			NextFrameDueSeconds = NowSeconds + Interval;
 		}
 		return true;
+	}
+
+	// Complete copies in submission order. Only the render thread produces video, so the queue
+	// space reserved at submission cannot be taken while the GPU is writing a slot.
+	void FRealtimeRecording::PumpCpuReadbacks_RenderThread()
+	{
+		while (CpuPending > 0 && CpuSlots[CpuHead].Copy->IsReady())
+		{
+			FCpuReadback& Slot = CpuSlots[CpuHead];
+			CpuHead = (CpuHead + 1) % NumCpuSlots;
+			--CpuPending;
+
+			const TSharedRef<FPixelCaptureBufferI420> Buffer = MakeShared<FPixelCaptureBufferI420>(EncodeSize.X, EncodeSize.Y);
+			int32 Pitch = 0;
+			const uint8* Pixels = static_cast<const uint8*>(Slot.Copy->Lock(Pitch));
+			const bool bConverted = Pixels && Pitch >= EncodeSize.X && libyuv::ARGBToI420(Pixels, Pitch * 4,
+				Buffer->GetMutableDataY(), Buffer->GetStrideY(), Buffer->GetMutableDataU(), Buffer->GetStrideUV(),
+				Buffer->GetMutableDataV(), Buffer->GetStrideUV(), EncodeSize.X, EncodeSize.Y) == 0;
+			if (Pixels)
+			{
+				Slot.Copy->Unlock();
+			}
+			if (!bConverted)
+			{
+				FScopeLock Lock(&StateLock);
+				++Counters.FramesDropped;
+				++Counters.ReadbackDropped;
+				continue;
+			}
+			{
+				FScopeLock Lock(&QueueLock);
+				FQueuedFrame& Queued = EncodeQueue.AddDefaulted_GetRef();
+				Queued.Frame = MakeShared<FPixelCaptureOutputFrameI420>(Buffer);
+				Queued.Record = Slot.Record;
+			}
+			WorkAvailable->Trigger();
+		}
+	}
+
+	EPushFrameResult FRealtimeRecording::ReserveCpuReadback_RenderThread(double* OutWaitedSeconds)
+	{
+		const double Start = FPlatformTime::Seconds();
+		double ReadbackWait = 0.0;
+		ON_SCOPE_EXIT
+		{
+			if (ReadbackWait > 0.0)
+			{
+				FScopeLock Lock(&StateLock);
+				++Counters.ReadbackWaits;
+				Counters.LongestReadbackWaitSeconds = FMath::Max(Counters.LongestReadbackWaitSeconds, ReadbackWait);
+			}
+		};
+		for (;;)
+		{
+			PumpCpuReadbacks_RenderThread();
+			if (CpuPending < NumCpuSlots)
+			{
+				FScopeLock Lock(&QueueLock);
+				if (EncodeQueue.Num() + CpuPending < Private::MaxQueuedFrames)
+				{
+					bPushWaitRanOut = false;
+					return EPushFrameResult::Accepted;
+				}
+			}
+			// Stop is ordered behind earlier pushes. Honor those that fit, but never
+			// hold up the stop command waiting for capacity.
+			if (bStopping.load())
+			{
+				return EPushFrameResult::NotAccepting;
+			}
+			if (Settings.PushWaitTimeoutSeconds == 0.0)
+			{
+				FScopeLock Lock(&StateLock);
+				++Counters.FramesDropped;
+				Counters.ReadbackDropped += CpuPending == NumCpuSlots ? 1 : 0;
+				return EPushFrameResult::CaptureRefused;
+			}
+			const double Remaining = Settings.PushWaitTimeoutSeconds - (FPlatformTime::Seconds() - Start);
+			if (bPushWaitRanOut || Remaining <= 0.0)
+			{
+				bPushWaitRanOut = true;
+				FScopeLock Lock(&StateLock);
+				++Counters.PushWaitTimeouts;
+				Counters.ReadbackDropped += CpuPending == NumCpuSlots ? 1 : 0;
+				return EPushFrameResult::WaitTimedOut;
+			}
+			if (CpuPending == NumCpuSlots)
+			{
+				const double WaitStart = FPlatformTime::Seconds();
+				if (ReadbackWait == 0.0 || RHIGetInterfaceType() == ERHIInterfaceType::D3D11)
+				{
+					Private::SubmitCpuCopies(FRHICommandListImmediate::Get());
+				}
+				FPlatformProcess::SleepNoStats(0.0005f);
+				ReadbackWait += FPlatformTime::Seconds() - WaitStart;
+			}
+			else
+			{
+				QueueSpaceAvailable->Wait(static_cast<uint32>(FMath::Clamp(Remaining * 1000.0, 1.0, 20.0)));
+			}
+			if (OutWaitedSeconds)
+			{
+				*OutWaitedSeconds = FPlatformTime::Seconds() - Start;
+			}
+		}
 	}
 
 	EPushFrameResult FRealtimeRecording::OnSourceFrame_RenderThread(FRHITexture* Source, const FIntRect& Region, const FFrameTiming& Timing, double* OutWaitedSeconds)
@@ -685,6 +804,14 @@ namespace UE::RealtimeRecorder
 				return EPushFrameResult::CaptureRefused;
 			}
 		}
+		else
+		{
+			const EPushFrameResult PushResult = ReserveCpuReadback_RenderThread(OutWaitedSeconds);
+			if (PushResult != EPushFrameResult::Accepted)
+			{
+				return PushResult;
+			}
+		}
 
 		if (LastRegionSize != FIntPoint::ZeroValue && RegionSize != LastRegionSize)
 		{
@@ -697,32 +824,12 @@ namespace UE::RealtimeRecorder
 		}
 		LastRegionSize = RegionSize;
 
-		const double SampleSeconds = Settings.TimingMode == ETimingMode::WallClock ? Timing.CaptureSeconds : Timing.SampleSeconds;
-		if (!bHasSampleTime)
-		{
-			const FRHITextureDesc& SourceDesc = Source->GetDesc();
-			UE_LOGF(LogRealtimeRecorder, Log, "First frame from %ls: %dx%d %ls%ls, region %dx%d at (%d, %d)", *Producer->GetDescription(),
-				SourceDesc.Extent.X, SourceDesc.Extent.Y, GPixelFormats[SourceDesc.Format].Name,
-				EnumHasAnyFlags(SourceDesc.Flags, ETextureCreateFlags::SRGB) ? TEXT(" sRGB") : TEXT(""), RegionSize.X, RegionSize.Y, Region.Min.X, Region.Min.Y);
-			FirstSampleSeconds = SampleSeconds;
-			bHasSampleTime = true;
-			TimelineZeroSeconds.store(SampleSeconds);
-		}
-		LastSampleSeconds = SampleSeconds;
-
-		FFrameRecord Record;
-		Record.FrameIndex = NextFrameIndex++;
-		Record.EngineFrame = Timing.EngineFrame;
-		Record.CaptureSeconds = Timing.CaptureSeconds;
-		Record.SampleSeconds = SampleSeconds;
-		Record.PresentationTime = FMath::RoundToInt64((SampleSeconds - FirstSampleSeconds) * MediaTimescale);
-
 		FRHICommandListImmediate& RHICmdList = FRHICommandListImmediate::Get();
 		TRefCountPtr<IPooledRenderTarget> CroppedTarget;
 		{
 			// One pass crops the region and converts whatever the source holds (A2B10G10R10 back buffers included) to BGRA8.
 			// When the source is sRGB or float (sampled as linear), mark CroppedTexture SRGB so the ROP gamma-encodes back to sRGB;
-			// PixelCapture's same-format CopyTexture then copies the sRGB bytes raw into its non-sRGB encode/readback texture.
+			// The same-format texture copy then copies the sRGB bytes raw into its non-sRGB encode/readback texture.
 			const FRHITextureDesc& SourceDesc = Source->GetDesc();
 			const bool bLinearSource = Timing.bSourceIsLinear || SourceDesc.Format == PF_FloatRGBA || EnumHasAnyFlags(SourceDesc.Flags, ETextureCreateFlags::SRGB);
 			const ETextureCreateFlags CroppedFlags = TexCreate_RenderTargetable | TexCreate_ShaderResource | (bLinearSource ? TexCreate_SRGB : TexCreate_None);
@@ -753,6 +860,25 @@ namespace UE::RealtimeRecorder
 			GraphBuilder.QueueTextureExtraction(CroppedTexture, &CroppedTarget);
 			GraphBuilder.Execute();
 		}
+		const double SampleSeconds = Settings.TimingMode == ETimingMode::WallClock ? Timing.CaptureSeconds : Timing.SampleSeconds;
+		if (!bHasSampleTime)
+		{
+			const FRHITextureDesc& SourceDesc = Source->GetDesc();
+			UE_LOGF(LogRealtimeRecorder, Log, "First frame from %ls: %dx%d %ls%ls, region %dx%d at (%d, %d)", *Producer->GetDescription(),
+				SourceDesc.Extent.X, SourceDesc.Extent.Y, GPixelFormats[SourceDesc.Format].Name,
+				EnumHasAnyFlags(SourceDesc.Flags, ETextureCreateFlags::SRGB) ? TEXT(" sRGB") : TEXT(""), RegionSize.X, RegionSize.Y, Region.Min.X, Region.Min.Y);
+			FirstSampleSeconds = SampleSeconds;
+			bHasSampleTime = true;
+			TimelineZeroSeconds.store(SampleSeconds);
+		}
+		LastSampleSeconds = SampleSeconds;
+
+		FFrameRecord Record;
+		Record.FrameIndex = NextFrameIndex++;
+		Record.EngineFrame = Timing.EngineFrame;
+		Record.CaptureSeconds = Timing.CaptureSeconds;
+		Record.SampleSeconds = SampleSeconds;
+		Record.PresentationTime = FMath::RoundToInt64((SampleSeconds - FirstSampleSeconds) * MediaTimescale);
 
 		{
 			FScopeLock Lock(&StateLock);
@@ -790,82 +916,18 @@ namespace UE::RealtimeRecorder
 		}
 		else
 		{
-			TSharedPtr<Private::FFrameUserData> UserData = MakeShared<Private::FFrameUserData>();
-			UserData->Record = Record;
-			UserData->SubmitSeconds = SubmitSeconds;
-			// Increment before Capture() so an immediate completion cannot decrement past zero.
-			CapturesInFlight.fetch_add(1);
+			FCpuReadback& Slot = CpuSlots[(CpuHead + CpuPending) % NumCpuSlots];
+			if (!Slot.Copy)
 			{
-				const FPixelCaptureInputFrameRHI InputFrame(CroppedTarget->GetRHI(), UserData);
-				CpuCapturer->Capture(InputFrame);
+				Slot.Copy = MakeUnique<FRHIGPUTextureReadback>(TEXT("RealtimeRecorderCpu"));
 			}
-			// PixelCapture copies the frame's metadata into an output buffer only when it accepts the frame; a refused
-			// frame (every buffer busy) never completes, so it is undone and counted here instead of being waited for.
-			if (UserData.GetSharedReferenceCount() <= 1)
-			{
-				CapturesInFlight.fetch_sub(1);
-				FScopeLock Lock(&StateLock);
-				++Counters.FramesDropped;
-				return EPushFrameResult::CaptureRefused;
-			}
+			Slot.Record = Record;
+			FRHITexture* Texture = CroppedTarget->GetRHI();
+			RHICmdList.Transition(FRHITransitionInfo(Texture, ERHIAccess::Unknown, ERHIAccess::CopySrc));
+			Slot.Copy->EnqueueCopy(RHICmdList, Texture);
+			++CpuPending;
 		}
 		return EPushFrameResult::Accepted;
-	}
-
-	void FRealtimeRecording::OnCaptureComplete()
-	{
-		const TSharedPtr<IPixelCaptureOutputFrame> Output = CpuCapturer->ReadOutput();
-		FScopeLock QueueGuard(&QueueLock);
-		if (CapturesInFlight.load() == 0)
-		{
-			// Finalization already counted this readback as dropped.
-			return;
-		}
-		ON_SCOPE_EXIT
-		{
-			CapturesInFlight.fetch_sub(1);
-		};
-		if (!Output.IsValid())
-		{
-			return;
-		}
-		const Private::FFrameUserData* const UserData = static_cast<const Private::FFrameUserData*>(Output->Metadata.UserData.Get());
-		if (UserData == nullptr)
-		{
-			return;
-		}
-		const bool bFenceTimedOut = FPlatformTime::Seconds() - UserData->SubmitSeconds > Private::FenceTimeoutSeconds;
-
-		// PixelCapture keeps only its newest finished frame; an Id that does not follow the last one is a lost frame.
-		const uint64 FrameId = Output->Metadata.Id;
-		int64 Lost = 0;
-		if (FrameId <= LastCaptureId)
-		{
-			// Late out-of-order completion (already counted when the gap opened) or duplicate callback.
-			Lost = 0;
-		}
-		else
-		{
-			Lost = LastCaptureId != 0 ? static_cast<int64>(FrameId - LastCaptureId - 1) : 0;
-			LastCaptureId = FrameId;
-			if (EncodeQueue.Num() < Private::MaxQueuedFrames)
-			{
-				FQueuedFrame& Queued = EncodeQueue.AddDefaulted_GetRef();
-				Queued.Frame = Output;
-				Queued.Record = UserData->Record;
-				WorkAvailable->Trigger();
-			}
-			else
-			{
-				Lost += 1;
-			}
-		}
-		if (Lost > 0 || bFenceTimedOut)
-		{
-			FScopeLock StateGuard(&StateLock);
-			Counters.FramesDropped += Lost;
-			Counters.FenceTimeouts += bFenceTimedOut ? 1 : 0;
-		}
 	}
 
 	uint32 FRealtimeRecording::Run()
@@ -947,6 +1009,7 @@ namespace UE::RealtimeRecorder
 				}
 				else
 				{
+					QueueSpaceAvailable->Trigger();
 					ProcessFrame(Frame);
 				}
 			}
@@ -1038,7 +1101,14 @@ namespace UE::RealtimeRecorder
 			}
 		}
 		PacketScratch.Reset();
-		if (const int32 StallMs = Private::CVarEncodeStallMs.GetValueOnAnyThread(); StallMs > 0)
+		int32 StallMs = Private::CVarEncodeStallMs.GetValueOnAnyThread();
+#if WITH_DEV_AUTOMATION_TESTS
+		if (Settings.TestEncodeDelayMs)
+		{
+			StallMs = Settings.TestEncodeDelayMs->load();
+		}
+#endif
+		if (StallMs > 0)
 		{
 			FPlatformProcess::SleepNoStats(static_cast<float>(StallMs) / 1000.0f);
 		}
@@ -1321,35 +1391,67 @@ namespace UE::RealtimeRecorder
 			[This = AsShared()](FRHICommandListImmediate& RHICmdList)
 			{
 				This->bAcceptingFrames.store(false);
-				if (RHIGetInterfaceType() == ERHIInterfaceType::D3D11 && (This->bUseRhiCopyPool || This->CapturesInFlight.load() > 0))
+				if (RHIGetInterfaceType() == ERHIInterfaceType::D3D11 && This->bUseRhiCopyPool)
 				{
 					Private::FlushD3D11PendingFences(RHICmdList);
 				}
-				UE::Tasks::Launch(UE_SOURCE_LOCATION, [This]() { This->FinishOnBackgroundThread(); });
+				if (This->CpuPending > 0)
+				{
+					Private::SubmitCpuCopies(RHICmdList);
+				}
+				This->DrainAndFinish_RenderThread(FPlatformTime::Seconds() + Private::CaptureDrainTimeoutSeconds);
 			});
+	}
+
+	void FRealtimeRecording::DrainAndFinish_RenderThread(double Deadline)
+	{
+		check(IsInRenderingThread());
+		while (CpuPending > 0)
+		{
+			PumpCpuReadbacks_RenderThread();
+			if (CpuPending == 0)
+			{
+				break;
+			}
+			if (FPlatformTime::Seconds() >= Deadline)
+			{
+				FScopeLock Lock(&StateLock);
+				Counters.FramesDropped += CpuPending;
+				Counters.FenceTimeouts += CpuPending;
+				Counters.ReadbackDropped += CpuPending;
+				break;
+			}
+			if (RHIGetInterfaceType() == ERHIInterfaceType::D3D11)
+			{
+				Private::SubmitCpuCopies(FRHICommandListImmediate::Get());
+			}
+
+			// Only one retry owns the drain. Keep the original deadline and let rendering continue
+			// between polls, even when StopAndWait has blocked the game thread.
+			if (GIsThreadedRendering)
+			{
+				UE::Tasks::Launch(UE_SOURCE_LOCATION, [This = AsShared(), Deadline]()
+				{
+					FPlatformProcess::SleepNoStats(0.001f);
+					ENQUEUE_RENDER_COMMAND(RealtimeRecorderRetryDrain)([This, Deadline](FRHICommandListImmediate&)
+					{
+						This->DrainAndFinish_RenderThread(Deadline);
+					});
+				});
+				return;
+			}
+			// With no render thread, a queued retry would need the game thread we may be blocking.
+			FPlatformProcess::SleepNoStats(0.0005f);
+		}
+		UE::Tasks::Launch(UE_SOURCE_LOCATION, [This = AsShared()]() { This->FinishOnBackgroundThread(); });
 	}
 
 	void FRealtimeRecording::FinishOnBackgroundThread()
 	{
-		const double DrainStart = FPlatformTime::Seconds();
-		while (CapturesInFlight.load() > 0 && FPlatformTime::Seconds() - DrainStart < Private::CaptureDrainTimeoutSeconds)
-		{
-			FPlatformProcess::SleepNoStats(0.001f);
-		}
 		if (AudioPipeline.IsValid())
 		{
 			// Its last packets reach the encode thread's queue before that thread drains and stops.
 			AudioPipeline->StopAndFlush();
-		}
-		int32 PendingCaptures;
-		{
-			FScopeLock QueueGuard(&QueueLock);
-			PendingCaptures = CapturesInFlight.exchange(0);
-		}
-		if (PendingCaptures > 0)
-		{
-			FScopeLock StateGuard(&StateLock);
-			Counters.FramesDropped += PendingCaptures;
 		}
 		const bool bEncodeThreadJoined = JoinEncodeThread();
 		if (bEncodeThreadJoined && Encoder.IsValid())
