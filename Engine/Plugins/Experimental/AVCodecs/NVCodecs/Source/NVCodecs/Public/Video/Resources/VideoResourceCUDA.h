@@ -46,6 +46,15 @@ private:
 public:
 	inline CUarray GetRaw() const { return Raw; }
 
+	/** Returns the number of bytes in one row of the array. NV12 and P010 use R8 and G16 arrays that are 1.5x as tall. Returns 0 for formats that these arrays cannot hold. */
+	UE_API uint32 GetRowBytes() const;
+
+	/**
+	 * Makes Stream wait on the GPU until the fence of this resource reaches its value. Does nothing if the resource has no
+	 * fence. Call this before Stream uses the array. A null Stream is the CUDA default stream, which the synchronous copies use.
+	 */
+	UE_API FAVResult WaitForFence(CUstream Stream) const;
+
 	UE_API FVideoResourceCUDA(TSharedRef<FAVDevice> const& Device, CUarray Raw, FAVLayout const& Layout, FVideoDescriptor const& Descriptor);
 	UE_API FVideoResourceCUDA(TSharedRef<FAVDevice> const& Device, CUDA_EXTERNAL_MEMORY_HANDLE_DESC const& ExternalResourceDesc, CUDA_EXTERNAL_SEMAPHORE_HANDLE_DESC const& ExternalFenceDesc, FAVLayout const& Layout, FVideoDescriptor const& Descriptor, uint64 FenceValue = 0);
 	UE_API FVideoResourceCUDA(TSharedRef<FAVDevice> const& Device, CUDA_EXTERNAL_MEMORY_HANDLE_DESC const& ExternalResourceDesc, CUDA_EXTERNAL_SEMAPHORE_HANDLE_DESC const& ExternalFenceDesc, TSharedRef<FVideoResource> const& ExternalResource, uint64 FenceValue = 0);
@@ -70,7 +79,7 @@ private:
 		CopyParams.srcPitch = SourcePitch;
 		CopyParams.dstMemoryType = CU_MEMORYTYPE_ARRAY;
 		CopyParams.dstArray = Raw;
-		CopyParams.WidthInBytes = GetRawDescriptor().Width * (GetDescriptor().Format == EVideoFormat::P010 ? 2 : 1);
+		CopyParams.WidthInBytes = GetRowBytes();
 		CopyParams.Height = GetRawDescriptor().Height;
 
 		return CopyParams;
@@ -84,7 +93,7 @@ private:
 		CopyParams.dstMemoryType = CU_MEMORYTYPE_DEVICE;
 		CopyParams.dstDevice = Target;
 		CopyParams.dstPitch = TargetPitch;
-		CopyParams.WidthInBytes = GetRawDescriptor().Width * (GetDescriptor().Format == EVideoFormat::P010 ? 2 : 1);
+		CopyParams.WidthInBytes = GetRowBytes();
 		CopyParams.Height = GetRawDescriptor().Height;
 
 		return CopyParams;

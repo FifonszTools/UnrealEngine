@@ -109,15 +109,7 @@ FVideoResourceCUDA::~FVideoResourceCUDA()
 {
 	FCUDAContextScope const ContextGuard(GetContext()->Raw);
 
-	if (MaxMipArray != nullptr)
-	{
-		CUresult const Result = FCUDAModule::CUDA().cuArrayDestroy(MaxMipArray);
-		if (Result != CUDA_SUCCESS)
-		{
-			FAVResult::Log(EAVResult::ErrorUnmapping, TEXT("Failed to destroy array"), TEXT("CUDA"), Result);
-		}
-	}
-
+	// Do not destroy MaxMipArray. It is a level of MipArray, and cuMipmappedArrayDestroy releases it.
 	if (MipArray != nullptr)
 	{
 		CUresult const Result = FCUDAModule::CUDA().cuMipmappedArrayDestroy(MipArray);
@@ -146,6 +138,43 @@ FVideoResourceCUDA::~FVideoResourceCUDA()
 	}
 }
 
+uint32 FVideoResourceCUDA::GetRowBytes() const
+{
+	FVideoDescriptor const& RawDescriptor = GetRawDescriptor();
+	switch (RawDescriptor.Format)
+	{
+	case EVideoFormat::BGRA:
+		return RawDescriptor.Width * 4;
+	case EVideoFormat::R8:
+		return RawDescriptor.Width;
+	case EVideoFormat::G16:
+		return RawDescriptor.Width * 2;
+	default:
+		return 0;
+	}
+}
+
+FAVResult FVideoResourceCUDA::WaitForFence(CUstream Stream) const
+{
+	if (ExternalSemaphore == nullptr)
+	{
+		return EAVResult::Success;
+	}
+
+	FCUDAContextScope const ContextGuard(GetContext()->Raw);
+
+	CUDA_EXTERNAL_SEMAPHORE_WAIT_PARAMS WaitParams = {};
+	WaitParams.params.fence.value = SemaphoreValue;
+
+	CUresult const Result = FCUDAModule::CUDA().cuWaitExternalSemaphoresAsync(&ExternalSemaphore, &WaitParams, 1, Stream);
+	if (Result != CUDA_SUCCESS)
+	{
+		return FAVResult(EAVResult::Error, TEXT("Failed to wait for external fence"), TEXT("CUDA"), Result);
+	}
+
+	return EAVResult::Success;
+}
+
 FAVResult FVideoResourceCUDA::Validate() const
 {
 	if (Raw == nullptr)
@@ -162,6 +191,11 @@ FAVResult FVideoResourceCUDA::ReadData(TArray64<uint8>& OutData) const
 
 	OutData.SetNumUninitialized(GetDescriptor().GetSizeInBytes());
 
+	if (FAVResult const WaitResult = WaitForFence(nullptr); WaitResult.IsNotSuccess())
+	{
+		return WaitResult;
+	}
+
 	// Copy the texture
 	{
 		CUDA_MEMCPY2D CopyParams = {};
@@ -169,7 +203,7 @@ FAVResult FVideoResourceCUDA::ReadData(TArray64<uint8>& OutData) const
 		CopyParams.srcArray = Raw;
 		CopyParams.dstMemoryType = CU_MEMORYTYPE_HOST;
 		CopyParams.dstHost = OutData.GetData();
-		CopyParams.WidthInBytes = GetRawDescriptor().Width * (GetDescriptor().Format == EVideoFormat::P010 ? 2 : 1);
+		CopyParams.WidthInBytes = GetRowBytes();
 		CopyParams.Height = GetRawDescriptor().Height;
 
 		CUresult const Result = FCUDAModule::CUDA().cuMemcpy2D(&CopyParams);
@@ -185,6 +219,11 @@ FAVResult FVideoResourceCUDA::ReadData(TArray64<uint8>& OutData) const
 FAVResult FVideoResourceCUDA::CopyFrom(CUdeviceptr Source, uint32 MapPitch)
 {
 	FCUDAContextScope const ContextGuard(GetContext()->Raw);
+
+	if (FAVResult const WaitResult = WaitForFence(nullptr); WaitResult.IsNotSuccess())
+	{
+		return WaitResult;
+	}
 
 	{
 		CUDA_MEMCPY2D CopyParams = CreateCopyFromParams(Source, MapPitch);
@@ -206,6 +245,13 @@ FAVResult FVideoResourceCUDA::CopyFromAsync(CUdeviceptr Source, uint32 MapPitch)
 	// TODO (aidan.possemiers) CUDA Module should be responsible for handing out streams and managing them
 	CUstream cuStream;
 	FCUDAModule::CUDA().cuStreamCreate(&cuStream, CU_STREAM_DEFAULT);
+
+	if (FAVResult const WaitResult = WaitForFence(cuStream); WaitResult.IsNotSuccess())
+	{
+		FCUDAModule::CUDA().cuStreamDestroy(cuStream);
+
+		return WaitResult;
+	}
 
 	{
 		CUDA_MEMCPY2D CopyParams = CreateCopyFromParams(Source, MapPitch);
@@ -242,6 +288,11 @@ FAVResult FVideoResourceCUDA::CopyTo(CUdeviceptr Target, uint32 MapPitch)
 {
 	FCUDAContextScope const ContextGuard(GetContext()->Raw);
 
+	if (FAVResult const WaitResult = WaitForFence(nullptr); WaitResult.IsNotSuccess())
+	{
+		return WaitResult;
+	}
+
 	{
 		CUDA_MEMCPY2D CopyParams = CreateCopyToParams(Target, MapPitch);
 
@@ -262,6 +313,13 @@ FAVResult FVideoResourceCUDA::CopyToAsync(CUdeviceptr Target, uint32 MapPitch)
 	// TODO (aidan.possemiers) CUDA Module should be responsible for handing out streams and managing them
 	CUstream cuStream;
 	FCUDAModule::CUDA().cuStreamCreate(&cuStream, CU_STREAM_DEFAULT);
+
+	if (FAVResult const WaitResult = WaitForFence(cuStream); WaitResult.IsNotSuccess())
+	{
+		FCUDAModule::CUDA().cuStreamDestroy(cuStream);
+
+		return WaitResult;
+	}
 
 	{
 		CUDA_MEMCPY2D CopyParams = CreateCopyToParams(Target, MapPitch);

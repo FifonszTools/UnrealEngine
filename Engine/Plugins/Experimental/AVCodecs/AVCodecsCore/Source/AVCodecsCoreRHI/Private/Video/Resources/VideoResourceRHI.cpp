@@ -278,17 +278,6 @@ FVideoResourceRHI::FVideoResourceRHI(TSharedRef<FAVDevice> const& Device, FRawDa
 	: TVideoResource(Device, GetLayoutFrom(Device, Raw.Texture), OverrideDescriptor)
 	, Raw(Raw)
 {
-#if AVCODECS_USE_D3D
-	if (RHIGetInterfaceType() == ERHIInterfaceType::D3D12)
-	{
-		// Create a fence if we did not pass one in
-		if (!this->Raw.Fence.IsValid())
-		{
-			Device->GetContext<FVideoContextD3D12>()->Device->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(this->Raw.Fence.GetInitReference()));
-		}
-	}
-#endif
-
 }
 
 FVideoResourceRHI::FVideoResourceRHI(TSharedRef<FAVDevice> const& Device, FRawData const& Raw)
@@ -604,7 +593,7 @@ DLLEXPORT FAVResult FAVExtension::TransformResource(TSharedPtr<FVideoResourceD3D
 					nullptr, 
 					InResource->GetRaw().Fence, 
 					nullptr, 
-					0
+					InResource->GetRaw().FenceValue
 				},
 				InResource->GetLayout(),
 				InResource->GetDescriptor()));

@@ -175,9 +175,17 @@ FAVResult FVideoEncoderNVENCD3D12::SendFrame(TSharedPtr<FVideoResourceD3D12> con
 				return AVResult;
 			}
 
-			InputResource.inputFencePoint.pFence = InputFence.GetReference();
+			if (Resource->GetFence().IsValid())
+			{
+				InputResource.inputFencePoint.pFence = Resource->GetFence().GetReference();
+				InputResource.inputFencePoint.waitValue = Resource->GetFenceValue();
+			}
+			else
+			{
+				InputResource.inputFencePoint.pFence = InputFence.GetReference();
+				InputResource.inputFencePoint.waitValue = InputFenceVal;
+			}
 			InputResource.pInputBuffer = InputMapResource.mappedResource;
-			InputResource.inputFencePoint.waitValue = InputFenceVal;
 			InputResource.inputFencePoint.bWait = true;
 		}
 

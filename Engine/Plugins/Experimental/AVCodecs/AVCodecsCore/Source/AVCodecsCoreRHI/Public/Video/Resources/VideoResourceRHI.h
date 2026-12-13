@@ -25,6 +25,10 @@ public:
 	struct FRawData
 	{
 		FTextureRHIRef Texture;
+		/**
+		 * Optional. On D3D12, encoders wait until Fence reaches FenceValue before they read Texture. Without a fence, the GPU
+		 * must already have finished writing Texture. The CUDA path imports the fence, so create it with D3D12_FENCE_FLAG_SHARED.
+		 */
 #if AVCODECS_USE_D3D
 		TRefCountPtr<ID3D12Fence> Fence; // TODO replace with an RHI fence and convert in a transform function
 #else 
