@@ -164,45 +164,198 @@ PRESENCE_TEST_CASE("Ensure BatchQueryPresence's bListenToChanges mod fires the e
 	RunToCompletion();
 }
 
-// CreatePresenceStruct tests
-PRESENCE_TEST_CASE("Verify that CreatePresenceStruct creates new presence struct and stores it in the given variable shortname")
+// Presence types
+// Pure-function cases (Presence.h free functions and FUserPresence); no login, pipeline or services. They do not depend on
+// the service, so they run on Null only to run once per run. Pins current LexToString / LexFromString / ToLocText
+// behaviour; open question for the plugin owner. Update these cases if it changes.
+// Never pass an unknown name to LexFromString or an out-of-range value to LexToString: both hit checkNoEntry() (Presence.cpp) and end the run.
+
+// Update this case when FUserPresence gains a member.
+PRESENCE_TEST_CASE("Verify a default-constructed FUserPresence has an invalid account id, Unknown enums and empty strings and properties", "[presencetypes]")
 {
-	// TODO
+	if (GetServiceType() != UE::Online::EOnlineServices::Null)
+	{
+		SKIP("Null only: pure struct-default check, service independent; run once per run");
+	}
+
+	const FUserPresence Presence;
+
+	// Positive control: a non-zero Null handle is a valid id, so the IsValid() check below can tell the two apart.
+	CHECK(FAccountId(UE::Online::EOnlineServices::Null, 1).IsValid());
+	CHECK_FALSE(Presence.AccountId.IsValid());
+	CHECK(Presence.Status == EUserPresenceStatus::Unknown);
+	CHECK(Presence.Joinability == EUserPresenceJoinability::Unknown);
+	CHECK(Presence.GameStatus == EUserPresenceGameStatus::Unknown);
+	CHECK(Presence.PlatformType == EOnlinePlatformType::Unknown);
+	CHECK(Presence.StatusString.IsEmpty());
+	CHECK(Presence.RichPresenceString.IsEmpty());
+	CHECK(Presence.Properties.Num() == 0);
 }
 
-PRESENCE_TEST_CASE("Verify that CreatePresenceStruct creates new presence struct with correct UserId")
+PRESENCE_TEST_CASE("Verify LexToString gives the exact EUserPresenceStatus names and LexFromString round-trips each value", "[presencetypes]")
 {
-	// TODO
+	if (GetServiceType() != UE::Online::EOnlineServices::Null)
+	{
+		SKIP("Null only: pure LexToString / LexFromString check, service independent; run once per run");
+	}
+
+	struct FEntry { EUserPresenceStatus Value; const TCHAR* Name; };
+	const FEntry Entries[] =
+	{
+		{ EUserPresenceStatus::Offline,      TEXT("Offline") },
+		{ EUserPresenceStatus::Online,       TEXT("Online") },
+		{ EUserPresenceStatus::Away,         TEXT("Away") },
+		{ EUserPresenceStatus::ExtendedAway, TEXT("ExtendedAway") },
+		{ EUserPresenceStatus::DoNotDisturb, TEXT("DoNotDisturb") },
+		{ EUserPresenceStatus::Unknown,      TEXT("Unknown") },
+	};
+	static_assert(UE_ARRAY_COUNT(Entries) == static_cast<SIZE_T>(EUserPresenceStatus::Unknown) + 1, "Add new EUserPresenceStatus values to this table");
+
+	for (const FEntry& Entry : Entries)
+	{
+		const FString Expected(Entry.Name);
+		const FString Actual(LexToString(Entry.Value));
+		CAPTURE(Expected, Actual);
+		CHECK(Actual.Equals(Expected, ESearchCase::CaseSensitive));
+
+		// Start from a different value so the round-trip check can fail.
+		EUserPresenceStatus RoundTrip = Entry.Value == EUserPresenceStatus::Unknown ? EUserPresenceStatus::Offline : EUserPresenceStatus::Unknown;
+		LexFromString(RoundTrip, LexToString(Entry.Value));
+		CHECK(RoundTrip == Entry.Value);
+	}
 }
 
-PRESENCE_TEST_CASE("Verify that CreatePresenceStruct creates new presence struct with correct Status")
+PRESENCE_TEST_CASE("Verify LexToString gives the exact EUserPresenceJoinability names and LexFromString round-trips each value", "[presencetypes]")
 {
-	// TODO
+	if (GetServiceType() != UE::Online::EOnlineServices::Null)
+	{
+		SKIP("Null only: pure LexToString / LexFromString check, service independent; run once per run");
+	}
+
+	struct FEntry { EUserPresenceJoinability Value; const TCHAR* Name; };
+	const FEntry Entries[] =
+	{
+		{ EUserPresenceJoinability::Public,      TEXT("Public") },
+		{ EUserPresenceJoinability::FriendsOnly, TEXT("FriendsOnly") },
+		{ EUserPresenceJoinability::InviteOnly,  TEXT("InviteOnly") },
+		{ EUserPresenceJoinability::Private,     TEXT("Private") },
+		{ EUserPresenceJoinability::Unknown,     TEXT("Unknown") },
+	};
+	static_assert(UE_ARRAY_COUNT(Entries) == static_cast<SIZE_T>(EUserPresenceJoinability::Unknown) + 1, "Add new EUserPresenceJoinability values to this table");
+
+	for (const FEntry& Entry : Entries)
+	{
+		const FString Expected(Entry.Name);
+		const FString Actual(LexToString(Entry.Value));
+		CAPTURE(Expected, Actual);
+		CHECK(Actual.Equals(Expected, ESearchCase::CaseSensitive));
+
+		// Start from a different value so the round-trip check can fail.
+		EUserPresenceJoinability RoundTrip = Entry.Value == EUserPresenceJoinability::Unknown ? EUserPresenceJoinability::Public : EUserPresenceJoinability::Unknown;
+		LexFromString(RoundTrip, LexToString(Entry.Value));
+		CHECK(RoundTrip == Entry.Value);
+	}
 }
 
-PRESENCE_TEST_CASE("Verify that CreatePresenceStruct creates new presence struct with correct Joinability")
+PRESENCE_TEST_CASE("Verify LexToString gives the exact EUserPresenceGameStatus names and LexFromString round-trips each value", "[presencetypes]")
 {
-	// TODO
+	if (GetServiceType() != UE::Online::EOnlineServices::Null)
+	{
+		SKIP("Null only: pure LexToString / LexFromString check, service independent; run once per run");
+	}
+
+	struct FEntry { EUserPresenceGameStatus Value; const TCHAR* Name; };
+	const FEntry Entries[] =
+	{
+		{ EUserPresenceGameStatus::PlayingThisGame,  TEXT("PlayingThisGame") },
+		{ EUserPresenceGameStatus::PlayingOtherGame, TEXT("PlayingOtherGame") },
+		{ EUserPresenceGameStatus::Unknown,          TEXT("Unknown") },
+	};
+	static_assert(UE_ARRAY_COUNT(Entries) == static_cast<SIZE_T>(EUserPresenceGameStatus::Unknown) + 1, "Add new EUserPresenceGameStatus values to this table");
+
+	for (const FEntry& Entry : Entries)
+	{
+		const FString Expected(Entry.Name);
+		const FString Actual(LexToString(Entry.Value));
+		CAPTURE(Expected, Actual);
+		CHECK(Actual.Equals(Expected, ESearchCase::CaseSensitive));
+
+		// Start from a different value so the round-trip check can fail.
+		EUserPresenceGameStatus RoundTrip = Entry.Value == EUserPresenceGameStatus::Unknown ? EUserPresenceGameStatus::PlayingThisGame : EUserPresenceGameStatus::Unknown;
+		LexFromString(RoundTrip, LexToString(Entry.Value));
+		CHECK(RoundTrip == Entry.Value);
+	}
 }
 
-PRESENCE_TEST_CASE("Verify that CreatePresenceStruct creates new presence struct with correct GameStatus")
+// Pins current behaviour: LexFromString compares names with FCString::Stricmp (Presence.cpp). Update this case if it changes.
+PRESENCE_TEST_CASE("Verify LexFromString matches presence enum names case-insensitively", "[presencetypes]")
 {
-	// TODO
+	if (GetServiceType() != UE::Online::EOnlineServices::Null)
+	{
+		SKIP("Null only: pure LexFromString check, service independent; run once per run");
+	}
+
+	// Every parse starts from Unknown, which differs from the expected value, so each check can fail.
+	for (const TCHAR* Name : { TEXT("DoNotDisturb"), TEXT("donotdisturb"), TEXT("DONOTDISTURB") })
+	{
+		CAPTURE(FString(Name));
+		EUserPresenceStatus Status = EUserPresenceStatus::Unknown;
+		LexFromString(Status, Name);
+		CHECK(Status == EUserPresenceStatus::DoNotDisturb);
+	}
+
+	for (const TCHAR* Name : { TEXT("FriendsOnly"), TEXT("friendsonly"), TEXT("FRIENDSONLY") })
+	{
+		CAPTURE(FString(Name));
+		EUserPresenceJoinability Joinability = EUserPresenceJoinability::Unknown;
+		LexFromString(Joinability, Name);
+		CHECK(Joinability == EUserPresenceJoinability::FriendsOnly);
+	}
+
+	for (const TCHAR* Name : { TEXT("PlayingOtherGame"), TEXT("playingothergame"), TEXT("PLAYINGOTHERGAME") })
+	{
+		CAPTURE(FString(Name));
+		EUserPresenceGameStatus GameStatus = EUserPresenceGameStatus::Unknown;
+		LexFromString(GameStatus, Name);
+		CHECK(GameStatus == EUserPresenceGameStatus::PlayingOtherGame);
+	}
 }
 
-PRESENCE_TEST_CASE("Verify that CreatePresenceStruct creates new presence struct with correct StatusString")
+// Pins current behaviour: ToLocText(ExtendedAway) returns the Away text (Presence.cpp, "falls through to return away text").
+// Update this case if it changes.
+PRESENCE_TEST_CASE("Verify ToLocText gives ExtendedAway the Away text and distinct non-empty texts for the other statuses", "[presencetypes]")
 {
-	// TODO
-}
+	if (GetServiceType() != UE::Online::EOnlineServices::Null)
+	{
+		SKIP("Null only: pure ToLocText check, service independent; run once per run");
+	}
 
-PRESENCE_TEST_CASE("Verify that CreatePresenceStruct creates new presence struct with correct RichPresenceString")
-{
-	// TODO
-}
+	const FString AwayText = ToLocText(EUserPresenceStatus::Away).ToString();
+	const FString ExtendedAwayText = ToLocText(EUserPresenceStatus::ExtendedAway).ToString();
+	CAPTURE(AwayText, ExtendedAwayText);
+	CHECK(ExtendedAwayText.Equals(AwayText, ESearchCase::CaseSensitive));
 
-PRESENCE_TEST_CASE("Verify that CreatePresenceStruct creates new presence struct with correct Properties")
-{
-	// TODO
+	// Positive control for the equality above: the five other statuses give five different non-empty texts.
+	const FString Texts[] =
+	{
+		ToLocText(EUserPresenceStatus::Online).ToString(),
+		ToLocText(EUserPresenceStatus::Offline).ToString(),
+		AwayText,
+		ToLocText(EUserPresenceStatus::DoNotDisturb).ToString(),
+		ToLocText(EUserPresenceStatus::Unknown).ToString(),
+	};
+	static_assert(UE_ARRAY_COUNT(Texts) == static_cast<SIZE_T>(EUserPresenceStatus::Unknown), "Add new EUserPresenceStatus values to this table (it lists every status except ExtendedAway, which is pinned equal to Away above)");
+	const int32 NumTexts = static_cast<int32>(UE_ARRAY_COUNT(Texts));
+	for (int32 Index = 0; Index < NumTexts; ++Index)
+	{
+		CAPTURE(Index, Texts[Index]);
+		CHECK_FALSE(Texts[Index].IsEmpty());
+		for (int32 OtherIndex = Index + 1; OtherIndex < NumTexts; ++OtherIndex)
+		{
+			CAPTURE(OtherIndex, Texts[OtherIndex]);
+			CHECK_FALSE(Texts[Index].Equals(Texts[OtherIndex], ESearchCase::CaseSensitive));
+		}
+	}
 }
 
 // Returns the presence for AccountId in a batch query result, or nullptr if it is not there.
@@ -894,15 +1047,4 @@ PRESENCE_TEST_CASE("Verify PartialUpdatePresence ignores a nonexistent key liste
 		.EmplaceStep<FComparePresencesHelper>(QueriedPresence, GetPresenceWithMultipleProperties(AccountIdA));
 
 	RunToCompletion();
-}
-
-// AddEventDebugListener
-PRESENCE_TEST_CASE("Verify that AddEventDebugListener causes the local user's log to display when a Friend calls UpdatePresence")
-{
-	// TODO
-}
-
-PRESENCE_TEST_CASE("Verify that after AddEventDebugListener is called, if a Friend unfriends the local user, their UpdatePresence calls do not appear in the local user's log")
-{
-	// TODO
 }
