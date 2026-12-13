@@ -228,16 +228,6 @@ void InitNaniteResources(TPimplPtr<Nanite::FResources>& InResources, bool bRecre
 	}
 }
 
-uint64 GetNaniteResourcesSize(const TPimplPtr<Nanite::FResources>& InResources)
-{
-	if (InResources.IsValid())
-	{
-		return GetNaniteResourcesSize(*InResources);
-	}
-
-	return 0;
-}
-
 uint64 GetNaniteResourcesSize(const Nanite::FResources& InResources)
 {
 	uint64 ResourcesSize = 0;

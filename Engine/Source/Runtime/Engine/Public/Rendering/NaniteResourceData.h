@@ -184,7 +184,7 @@ struct FResources
 	UE_API int32 GetAssemblyPartIndex(uint32 PageIndex, uint32 ClusterIndex) const;
 
 	/** Assembly part instanced by an assembly transform. Requires an assembly part layout. */
-	UE_API uint32 GetAssemblyPartIndexForTransform(uint32 AssemblyTransformIndex) const;
+	uint32 GetAssemblyPartIndexForTransform(uint32 AssemblyTransformIndex) const;
 
 	/** Performs a truth check for all pages in a page range, potentially using the lookup when the key denotes multiple page
 		ranges (range of ranges). NOTE: Iteration is terminated if `Func` returns false. */
@@ -251,7 +251,6 @@ void FResources::ForEachPage(FPageRangeKey PageRangeKey, const TFunc& Func, bool
 UE_API void ClearNaniteResources(TPimplPtr<Nanite::FResources>& InResources);
 UE_API void InitNaniteResources(TPimplPtr<Nanite::FResources>& InResources, bool bRecreate = false);
 
-UE_API uint64 GetNaniteResourcesSize(const TPimplPtr<Nanite::FResources>& InResources);
 UE_API void GetNaniteResourcesSizeEx(const TPimplPtr<Nanite::FResources>& InResources, FResourceSizeEx& CumulativeResourceSize);
 
 UE_API uint64 GetNaniteResourcesSize(const Nanite::FResources& InResources);
