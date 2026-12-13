@@ -96,6 +96,10 @@ INT32_MAIN_INT32_ARGC_TCHAR_ARGV()
 
 	// Set before init: modules decide what they start from it.
 	PRIVATE_GIsRunningCookCommandlet = true;
+	// A cooker never renders, as FApp::CanEverRender documents. Without Engine IsRunningCommandlet() is false, so the null
+	// RHI request is what makes CanEverRender() false; loads then skip render resources, such as UMaterial::PostLoad caching
+	// shaders for a shader platform that no RHI set. CanEverRenderOrProduceRenderData() stays true.
+	FApp::SetNullRHIRequested(true);
 
 	FContext Context(ArgC, ArgV);
 	int32 MultiprocessId = 0;
