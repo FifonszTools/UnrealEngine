@@ -915,7 +915,8 @@ void FStaticMeshLODResources::Serialize(FArchive& Ar, UObject* Owner, int32 Inde
 #if WITH_EDITORONLY_DATA
 	if ((!Ar.IsCooking() && !Ar.IsFilterEditorOnly()) || (Ar.IsCooking() && Ar.CookingTarget()->HasEditorOnlyData()))
 	{
-		Ar << WedgeMap;
+		check(Params.EditorData);
+		Ar << Params.EditorData->WedgeMap;
 	}
 #endif // #if WITH_EDITORONLY_DATA
 
@@ -994,6 +995,8 @@ void FStaticMeshLODResources::Serialize(FArchive& Ar, UObject* Owner, int32 Inde
 				bIsOptionalLOD = bIsBelowMinLOD;
 				const uint32 BulkDataFlags = (bDiscardBulkData ? 0 : BULKDATA_Force_NOT_InlinePayload)
 					| (bIsOptionalLOD ? BULKDATA_OptionalPayload : 0);
+				check(Params.EditorData);
+				FByteBulkData& BulkData = Params.EditorData->BulkData;
 				const uint32 OldBulkDataFlags = BulkData.GetBulkDataFlags();
 				BulkData.ClearBulkDataFlags(0xffffffffu);
 				BulkData.SetBulkDataFlags(BulkDataFlags);
@@ -2464,6 +2467,9 @@ void FStaticMeshRenderData::FreeLODResources()
 		LODResourcesArray[LODIndex] = nullptr;
 	}
 	LODResources.Empty();
+#if WITH_EDITORONLY_DATA
+	LODEditorData.Empty();
+#endif
 }
 
 int32 FStaticMeshRenderData::GetNumNonStreamingLODs() const
@@ -2651,14 +2657,23 @@ void FStaticMeshRenderData::Serialize(FArchive& Ar, UStaticMesh* Owner, bool bCo
 		if (Ar.IsLoading())
 		{
 			LODResources.Empty(NumLODs);
+#if WITH_EDITORONLY_DATA
+			LODEditorData.Empty(NumLODs);
+#endif
 			for (int32 LODIndex = 0; LODIndex < NumLODs; ++LODIndex)
 			{
 				LODResources.Add(new FStaticMeshLODResources);
+#if WITH_EDITORONLY_DATA
+				LODEditorData.Add(new FStaticMeshLODEditorData);
+#endif
 			}
 		}
 		for (int32 LODIndex = 0; LODIndex < NumLODs; ++LODIndex)
 		{
-			const FStaticMeshLODSerializeParams LODParams = UE::StaticMesh::Private::MakeLODSerializeParams(Ar, Owner, LODIndex);
+			FStaticMeshLODSerializeParams LODParams = UE::StaticMesh::Private::MakeLODSerializeParams(Ar, Owner, LODIndex);
+#if WITH_EDITORONLY_DATA
+			LODParams.EditorData = &LODEditorData[LODIndex];
+#endif
 			LODResources[LODIndex].Serialize(Ar, Owner, LODIndex, LODParams);
 		}
 	}
@@ -3026,10 +3041,17 @@ void FStaticMeshRenderData::AllocateLODResources(int32 NumLODs)
 	check(LODResources.Num() == 0);
 	LODResources.Reserve(NumLODs);
 	LODVertexFactories.Reserve(NumLODs);
+#if WITH_EDITORONLY_DATA
+	check(LODEditorData.Num() == 0);
+	LODEditorData.Reserve(NumLODs);
+#endif
 	while (LODResources.Num() < NumLODs)
 	{
 		LODResources.Add(new FStaticMeshLODResources);
 		new (LODVertexFactories) FStaticMeshVertexFactories(GetRuntimeSwitchedFeatureLevel());
+#if WITH_EDITORONLY_DATA
+		LODEditorData.Add(new FStaticMeshLODEditorData);
+#endif
 	}
 }
 
@@ -4705,10 +4727,10 @@ void FStaticMeshRenderData::Cache(const ITargetPlatform* TargetPlatform, UStatic
 					{
 						break;
 					}
-					LODResources[LODIdx].DerivedDataKey = BuildStaticMeshLODDerivedDataKey(KeySuffix, LODIdx);
+					LODEditorData[LODIdx].DerivedDataKey = BuildStaticMeshLODDerivedDataKey(KeySuffix, LODIdx);
 					FCacheGetRequest& LODRequest = LODRequests.AddDefaulted_GetRef();
 					LODRequest.Name = Owner->GetPathName();
-					LODRequest.Key = UE::StaticMesh::MakeStaticMeshLODCacheKey(LODResources[LODIdx].DerivedDataKey);
+					LODRequest.Key = UE::StaticMesh::MakeStaticMeshLODCacheKey(LODEditorData[LODIdx].DerivedDataKey);
 					LODRequest.Policy = ECachePolicy::Default | ECachePolicy::KeepAlive;
 					LODRequest.UserData = (uint64)NonInlinedLODs.Num();
 					NonInlinedLODs.Add(LODIdx);
@@ -4760,7 +4782,7 @@ void FStaticMeshRenderData::Cache(const ITargetPlatform* TargetPlatform, UStatic
 					{
 						break;
 					}
-					LODResource.DerivedDataKey = BuildStaticMeshLODDerivedDataKey(KeySuffix, LODIdx);
+					LODEditorData[LODIdx].DerivedDataKey = BuildStaticMeshLODDerivedDataKey(KeySuffix, LODIdx);
 					typename FStaticMeshLODResources::FStaticMeshBuffersSize DummyBuffersSize;
 					LODResource.SerializeBuffers(Ar, Owner->bAllowCPUAccess, Owner->GetFName(), 0, DummyBuffersSize);
 					typename FStaticMeshLODResources::FStaticMeshBuffersSize LODBuffersSize;
@@ -4938,7 +4960,8 @@ void FStaticMeshRenderData::Cache(const ITargetPlatform* TargetPlatform, UStatic
 				{
 					break;
 				}
-				LODResource.DerivedDataKey = BuildStaticMeshLODDerivedDataKey(KeySuffix, LODIdx);
+				FString& LODDerivedDataKey = LODEditorData[LODIdx].DerivedDataKey;
+				LODDerivedDataKey = BuildStaticMeshLODDerivedDataKey(KeySuffix, LODIdx);
 
 				if (bPerLODRecords)
 				{
@@ -4951,7 +4974,7 @@ void FStaticMeshRenderData::Cache(const ITargetPlatform* TargetPlatform, UStatic
 					if (!bSuppressLODRecordPut)
 					{
 						UE::StaticMesh::PutStaticMeshLODCacheRecord(LODRecordPutOwner, FSharedString(Owner->GetPathName()),
-							LODResource.DerivedDataKey,
+							LODDerivedDataKey,
 							FSharedBuffer::MakeView(LODAr.GetData(), LODAr.TotalSize()),
 							LODBuffersSize.SerializedBuffersSize, LODBuffersSize.DepthOnlyIBSize, LODBuffersSize.ReversedIBsSize);
 					}
@@ -5463,11 +5486,11 @@ void UStaticMesh::InitResources()
 	if (GetRenderData() && CachedSRRState.bSupportsStreaming && !GetOutermost()->bIsCookedForEditor)
 	{
 		const int32 NumLODs = GetNumLODs();
+		const FStaticMeshRenderData* MeshRenderData = GetRenderData();
 
 		for (int32 LODIdx = 0; LODIdx < NumLODs; ++LODIdx)
 		{
-			const FStaticMeshLODResources& LODResource = GetRenderData()->LODResources[LODIdx];
-			check(LODResource.bBuffersInlined || !LODResource.DerivedDataKey.IsEmpty());
+			check(MeshRenderData->LODResources[LODIdx].bBuffersInlined || !MeshRenderData->LODEditorData[LODIdx].DerivedDataKey.IsEmpty());
 		}
 	}
 #endif

@@ -1610,7 +1610,7 @@ bool FStaticMeshBuilder::Build(FStaticMeshRenderData& StaticMeshRenderData, cons
 		TArray<int32> RemapVerts; //Because we will remove MeshVertex that are redundant, we need a remap
 									//Render data Wedge map is only set for LOD 0???
 
-		TArray<int32>& WedgeMap = StaticMeshLOD.WedgeMap;
+		TArray<int32>& WedgeMap = StaticMeshRenderData.LODEditorData[LodIndex].WedgeMap;
 		WedgeMap.Reset();
 
 		// Prepare the PerSectionIndices array so we can optimize the index buffer for the GPU

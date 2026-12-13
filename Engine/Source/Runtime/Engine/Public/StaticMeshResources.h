@@ -62,6 +62,7 @@ struct FStaticMaterial;
 
 
 
+struct FStaticMeshLODEditorData;
 struct FStaticMeshLODResources;
 
 /** Creates distribution for uniformly sampling a mesh section. */
@@ -165,6 +166,11 @@ struct FStaticMeshLODSerializeParams
 	int32 MaxNumOptionalLODs = 0;
 	int32 OptionalLODIdx = 0;
 #endif
+
+#if WITH_EDITORONLY_DATA
+	/** The LOD's editor-only data: its wedge map is serialized with the LOD, and the cook writes streamed buffers through its bulk data. */
+	FStaticMeshLODEditorData* EditorData = nullptr;
+#endif
 };
 
 /** What the owning mesh decided for initializing one LOD's render resources. */
@@ -250,15 +256,6 @@ public:
 
 #if STATS
 	uint32 StaticMeshIndexMemory;
-#endif
-
-#if WITH_EDITOR
-	FByteBulkData BulkData;
-
-	FString DerivedDataKey;
-
-	/** Map of wedge index to vertex index. Each LOD need one*/
-	TArray<int32> WedgeMap;
 #endif
 
 	FStaticMeshVertexBuffers VertexBuffers;
@@ -564,6 +561,21 @@ struct FStaticMeshRayTracingProxy
 	void Serialize(FArchive& Ar, UObject* Owner, FStaticMeshRenderData* RenderData, bool bCooked);
 };
 
+#if WITH_EDITORONLY_DATA
+/** Editor-only data for one static mesh LOD. It lives beside FStaticMeshLODResources so the LOD resources hold only what a cooked game renders. */
+struct FStaticMeshLODEditorData
+{
+	/** Scratch bulk data that the cook writes the LOD's buffers through. */
+	FByteBulkData BulkData;
+
+	/** Derived data key of the LOD when it is cached on its own. */
+	FString DerivedDataKey;
+
+	/** Map of wedge index to vertex index. */
+	TArray<int32> WedgeMap;
+};
+#endif
+
 /**
  * FStaticMeshRenderData - All data needed to render a static mesh.
  */
@@ -581,6 +593,11 @@ public:
 	 */
 	FStaticMeshLODResourcesArray LODResources;
 	FStaticMeshVertexFactoriesArray LODVertexFactories;
+
+#if WITH_EDITORONLY_DATA
+	/** Editor-only data per LOD, always the same size as LODResources. Indirect so each LOD's bulk data keeps its address. */
+	TIndirectArray<FStaticMeshLODEditorData> LODEditorData;
+#endif
 
 	/** Screen size to switch LODs */
 	FPerPlatformFloat ScreenSize[MAX_STATIC_MESH_LODS];

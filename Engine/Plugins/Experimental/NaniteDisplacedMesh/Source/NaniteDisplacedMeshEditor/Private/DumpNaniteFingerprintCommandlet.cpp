@@ -1047,10 +1047,10 @@ namespace UE::NaniteDisplacedMesh::Private::DumpFingerprint
 			OutInputs.bHaveRayTracingProxySettings = true;
 			OutInputs.RayTracingProxySettings = StaticMesh->GetRayTracingProxySettings();
 			OutInputs.RayTracingProxy = RenderData->RayTracingProxy;
-			OutInputs.LODDerivedDataKeys.Reserve(RenderData->LODResources.Num());
-			for (const FStaticMeshLODResources& LOD : RenderData->LODResources)
+			OutInputs.LODDerivedDataKeys.Reserve(RenderData->LODEditorData.Num());
+			for (const FStaticMeshLODEditorData& LODEditorData : RenderData->LODEditorData)
 			{
-				OutInputs.LODDerivedDataKeys.Add(LOD.DerivedDataKey);
+				OutInputs.LODDerivedDataKeys.Add(LODEditorData.DerivedDataKey);
 			}
 
 			if (OutInputs.Resources)

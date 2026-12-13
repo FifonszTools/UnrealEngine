@@ -54,6 +54,8 @@ public class EditorTests : ModuleRules
 			"MeshDescription",
 			"StaticMeshDescription",
 			"MeshBuilder",
+			"MeshPaint",
+			"MeshUtilities",
 			"RawMesh",
 			"AutomationController",
 			"Blutility",

@@ -62,7 +62,8 @@ namespace UE::MeshPaintingCore
 		}
 
 		// Use the wedge map if it is available as it is lossless.
-		if (RenderModel.WedgeMap.Num() > 0 && ColorVertexBuffer.GetNumVertices() == RenderModel.GetNumVertices() && RenderModel.WedgeMap.Num() == MeshDescription->VertexInstances().Num())
+		const TArray<int32>& WedgeMap = RenderData.LODEditorData[LODIndex].WedgeMap;
+		if (WedgeMap.Num() > 0 && ColorVertexBuffer.GetNumVertices() == RenderModel.GetNumVertices() && WedgeMap.Num() == MeshDescription->VertexInstances().Num())
 		{
 			FStaticMeshAttributes Attributes(*MeshDescription);
 			TVertexInstanceAttributesRef<FVector4f> Colors = Attributes.GetVertexInstanceColors();
@@ -71,7 +72,7 @@ namespace UE::MeshPaintingCore
 			for (const FVertexInstanceID VertexInstanceID : MeshDescription->VertexInstances().GetElementIDs())
 			{
 				FLinearColor WedgeColor = FLinearColor::White;
-				int32 Index = RenderModel.WedgeMap[VertexInstanceIndex];
+				int32 Index = WedgeMap[VertexInstanceIndex];
 				if (Index != INDEX_NONE)
 				{
 					WedgeColor = FLinearColor(ColorVertexBuffer.VertexColor(Index));
