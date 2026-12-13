@@ -51,6 +51,12 @@ struct FFriendsBlockPlayerStep : public FTestPipeline::FStep
 			bool Result = OnlineFriendsPtr->BlockPlayer(UserNum, *UserId->Get());
 
 			CHECK(Result == true);
+			if (!Result)
+			{
+				// The call returned false: unbind the completion delegate now (it may still be fired later) and end the step.
+				OnlineFriendsPtr->ClearOnBlockedPlayerCompleteDelegate_Handle(UserNum, OnBlockedPlayerCompleteDelegateHandle);
+				State = EState::Done;
+			}
 			break;
 		}
 		case EState::BlockPlayerCalled:

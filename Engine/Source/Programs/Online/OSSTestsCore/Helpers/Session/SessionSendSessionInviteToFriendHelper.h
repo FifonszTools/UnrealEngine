@@ -42,7 +42,6 @@ struct FSessionSendSessionInviteToFriendStep : public FTestPipeline::FStep
 		}
 		case EState::SendSessionInviteToFriendCall:
 		{
-			State = EState::SendSessionInviteToFriendCalled;
 			bool Result = false;
 			if (bUseOverload)
 			{
@@ -53,8 +52,9 @@ struct FSessionSendSessionInviteToFriendStep : public FTestPipeline::FStep
 				Result = OnlineSessionPtr->SendSessionInviteToFriend(*LocalUserId->Get(), SessionName, *FriendId->Get());
 			}
 			
-			/*the Result should be true, but at the moment it function returns false anyway. Jira task: OI-4260*/
-			REQUIRE(Result == true);
+			CHECK(Result == true);
+			// The session interface has no delegate for a sent invite, so the step ends after the call.
+			State = EState::ClearDelegates;
 			break;
 		}
 		case EState::SendSessionInviteToFriendCalled:

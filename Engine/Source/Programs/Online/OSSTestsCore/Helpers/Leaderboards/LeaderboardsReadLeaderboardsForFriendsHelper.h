@@ -47,6 +47,12 @@ struct FLeaderboardsReadLeaderboardsForFriendsStep : public FTestPipeline::FStep
 
 			bool Result = OnlineLeaderboardsPtr->ReadLeaderboardsForFriends(LocalUserNum, ReadObject);
 			CHECK(Result == true);
+			if (!Result)
+			{
+				// The call returned false: unbind the completion delegate now (it may still be fired later) and end the step.
+				OnlineLeaderboardsPtr->ClearOnLeaderboardReadCompleteDelegate_Handle(OnReadCompleteDelegateHandle);
+				State = EState::Done;
+			}
 
 			break;
 		}
