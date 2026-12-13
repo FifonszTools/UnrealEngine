@@ -23,6 +23,11 @@
 
 #include "MainLoopShaderSteps.inl"
 
+#if WITH_EDITOR
+#include "MaterialShared.h"
+#include "Materials/MaterialShaderCompileJobManager.h"
+#endif
+
 namespace UE::Cook
 {
 
@@ -78,10 +83,26 @@ static void InitShaderTypesStep(MainLoop::FContext&)
 	FDelayedAutoRegisterHelper::RunAndClearDelayedAutoRegisterDelegates(EDelayedRegisterRunPhase::ShaderTypesReady);
 }
 
-// The manager is GShaderCompileJobManager while it lives.
+#if WITH_EDITOR
+/** Finalizes the global shaders and the material shader maps of the cook, and gives each finished material shader map to its material. */
+class FCookMaterialShaderCompileJobManager final : public FMaterialShaderCompileJobManager
+{
+	virtual void OnMaterialShaderMapsUpdated(TMap<TRefCountPtr<FMaterial>, TRefCountPtr<FMaterialShaderMap>>& MaterialsToUpdate) override
+	{
+		ApplyMaterialShaderMaps(MaterialsToUpdate, 0);
+	}
+};
+#endif
+
+// The manager is GShaderCompileJobManager while it lives. With editor code it also finalizes material shader maps; the
+// global manager finalizes only the global shader map and drops the results of other shader maps.
 static void CreateShaderCompileJobManagerStep(MainLoop::FContext&)
 {
+#if WITH_EDITOR
+	new FCookMaterialShaderCompileJobManager();
+#else
 	new FGlobalShaderCompileJobManager();
+#endif
 }
 
 // The manager stops its threads while the task graph is still up.

@@ -8,14 +8,18 @@
 #include "Cooker/CookDirector.h"
 #include "Cooker/DefaultCookHost.h"
 #include "Cooker/IShaderRecompileRequest.h"
+#include "DerivedDataCache.h"
+#include "GlobalShaderMapCompiling.h"
 #include "HAL/FileManager.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "Interfaces/ITargetPlatformManagerModule.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "RHIStrings.h"
 #include "RenderCooker/IShaderCookHost.h"
 #include "RenderCooker/ShaderLibraryCooking.h"
 #include "RenderCookerTestShaders.h"
+#include "ShaderCompileJobManager.h"
 #include "Templates/UnrealTemplate.h"
 #include "TestHarness.h"
 
@@ -297,6 +301,45 @@ TEST_CASE("RenderCooker::ShaderCook::EachServerHasItsOwnShaderCooker", "[RenderC
 	CHECK(&FShaderCooker::Get(First).Cooker == &First);
 	CHECK(&FShaderCooker::Get(Second).Cooker == &Second);
 }
+
+#if WITH_EDITOR
+TEST_CASE("RenderCooker::ShaderCook::ReleasesResultsNoMaterialWaitsFor", "[RenderCooker]")
+{
+	// The cook's manager releases the jobs of a shader map id that no material is compiling, as it does the global
+	// shader map's.
+	REQUIRE(GShaderCompileJobManager);
+	// The derived data cache asserts unless it is created on the game thread; submitting jobs can first reach it on a worker thread.
+	UE::DerivedData::GetCache();
+	REQUIRE(GetTestTargetPlatform());
+	const TArray<FName> Formats = GetTestShaderFormats();
+	REQUIRE(!Formats.IsEmpty());
+	const EShaderPlatform Platform = ShaderFormatToLegacyShaderPlatform(Formats[0]);
+
+	// Compiled global shaders go into the platform's global shader map, which the cook creates first.
+	CompileGlobalShaderMap(Platform, GetTestTargetPlatform(), false);
+	GShaderCompileJobManager->FinishCompilation(nullptr, { GlobalShaderMapId });
+
+	TArray<FShaderCommonCompileJobPtr> Jobs;
+	FGlobalShaderTypeCompiler::BeginCompileShader(&FRenderCookerTestVS::GetStaticType(), 0, Platform, EShaderPermutationFlags::None, Jobs);
+	REQUIRE(Jobs.Num() == 1);
+	const FShaderCompileJob* GlobalJob = Jobs[0]->GetSingleShaderJob();
+	REQUIRE(GlobalJob);
+
+	// The copy has the global job's input, so the job cache may answer it with the global job's output.
+	const int32 UnknownId = 0x7FFF0001;
+	REQUIRE(!GShaderCompileJobManager->IsCompilingShaderMap(UnknownId));
+	FShaderCompileJob* UnknownJob = GShaderCompileJobManager->PrepareShaderCompileJob(UnknownId, GlobalJob->Key, EShaderCompileJobPriority::Normal);
+	REQUIRE(UnknownJob);
+	UnknownJob->Input = GlobalJob->Input;
+	Jobs.Add(FShaderCommonCompileJobPtr(UnknownJob));
+
+	GShaderCompileJobManager->SubmitJobs(Jobs, FString());
+	GShaderCompileJobManager->FinishCompilation(TEXT("ReleasesResultsNoMaterialWaitsFor"), { GlobalShaderMapId, UnknownId });
+
+	CHECK((Jobs[0]->GetStatus() == EShaderCompileJobStatus::Released));
+	CHECK((Jobs[1]->GetStatus() == EShaderCompileJobStatus::Released));
+}
+#endif // WITH_EDITOR
 
 } // namespace UE::Cook::Tests
 
