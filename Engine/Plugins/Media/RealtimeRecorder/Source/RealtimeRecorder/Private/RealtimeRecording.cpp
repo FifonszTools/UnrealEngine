@@ -41,9 +41,10 @@ namespace UE::RealtimeRecorder
 	{
 		constexpr int32 MaxQueuedFrames = 8;
 		constexpr double CaptureDrainTimeoutSeconds = 2.0;
-		/** A healthy encoder drains its queue (at most MaxQueuedFrames per capturer) well within this. */
+		/** Paced CPU encoding can renew this wait on progress, up to the absolute join limit. */
 		constexpr double EncodeThreadJoinTimeoutSeconds = 5.0;
-		/** Above the drain (2 s), encode-thread join (5 s), muxer finish (10 s) and encoder teardown (3 s) together, so only a stop that is itself stuck hits it. */
+		constexpr double MaxPacedCpuJoinSeconds = 10.0;
+		/** Above the drain (2 s), encode-thread join (up to 10 s), muxer finish (10 s) and encoder teardown (3 s) together. */
 		constexpr double StopWaitTimeoutSeconds = 30.0;
 		/** How long a finish waits for the encoder's teardown before delivering the result without it. */
 		constexpr double EncoderTeardownWaitSeconds = 3.0;
@@ -1262,8 +1263,33 @@ namespace UE::RealtimeRecorder
 		// would hold this stop, and a shutdown waiting on it, forever.
 		Stop();
 		const double JoinStart = FPlatformTime::Seconds();
-		while (EncodeThreadHandOff.load() != static_cast<int32>(EEncodeThreadHandOff::Exited) && FPlatformTime::Seconds() - JoinStart < Private::EncodeThreadJoinTimeoutSeconds)
+		const bool bPacedCpu = !bUseRhiCopyPool && Settings.PushWaitTimeoutSeconds > 0.0;
+		const auto GetFramesWritten = [this]()
 		{
+			FScopeLock Lock(&StateLock);
+			return Counters.FramesWritten;
+		};
+		int64 LastWritten = bPacedCpu ? GetFramesWritten() : 0;
+		double LastProgress = JoinStart;
+		while (EncodeThreadHandOff.load() != static_cast<int32>(EEncodeThreadHandOff::Exited))
+		{
+			const double Now = FPlatformTime::Seconds();
+			// Only completed video packets buy more time. A discard restores the original deadline.
+			const bool bAllowExtension = bPacedCpu && bKeepOutputOnFinish.load();
+			if (bAllowExtension)
+			{
+				const int64 Written = GetFramesWritten();
+				if (Written > LastWritten)
+				{
+					LastWritten = Written;
+					LastProgress = Now;
+				}
+			}
+			const double WaitStart = bAllowExtension ? LastProgress : JoinStart;
+			if (Now - WaitStart >= Private::EncodeThreadJoinTimeoutSeconds || Now - JoinStart >= Private::MaxPacedCpuJoinSeconds)
+			{
+				break;
+			}
 			FPlatformProcess::SleepNoStats(0.001f);
 		}
 		// The thread still runs in this object and its encoder if the exchange below wins; set up before it, so the thread sees
@@ -1283,7 +1309,7 @@ namespace UE::RealtimeRecorder
 		}
 		EncodeThread = nullptr;
 		AddWarning(FString::Printf(TEXT("The encoder did not return within %.0f s; the recording finalizes with the frames encoded so far, and the encode thread is left to return on its own."),
-			Private::EncodeThreadJoinTimeoutSeconds));
+			FPlatformTime::Seconds() - JoinStart));
 		return false;
 	}
 

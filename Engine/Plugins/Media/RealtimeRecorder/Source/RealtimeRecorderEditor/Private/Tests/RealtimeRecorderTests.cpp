@@ -588,7 +588,7 @@ void FRealtimeRecorderSpec::Define()
 		});
 
 		using UE::RealtimeRecorder::EVideoCodec;
-		enum class EBurst { Stalled, Realtime, StopWhilePaced };
+		enum class EBurst { Stalled, Realtime, StopWhilePaced, SlowDrain };
 		auto TestPushBurst = [this](EVideoCodec Codec, EBurst Burst, const FDoneDelegate& Done)
 		{
 			if (Codec == EVideoCodec::H264 && !UE::RealtimeRecorder::HasHardwareH264Encoder())
@@ -600,7 +600,8 @@ void FRealtimeRecorderSpec::Define()
 
 			const int32 NumFrames = Burst == EBurst::Stalled ? 16 : 3;
 			static constexpr uint64 BaseEngineFrame = 1000;
-			static constexpr int32 StallMs = 60;
+			// Three frames at two seconds each exceed the old five-second join limit while making progress.
+			const int32 StallMs = Burst == EBurst::SlowDrain ? 2000 : 60;
 			const FString Path = FPaths::ConvertRelativePathToFull(Recorder->GetFileDirectory() / TestDirectory /
 				(Codec == EVideoCodec::VP9 ? TEXT("provided_vp9_stalled.mp4") : TEXT("provided_stalled.mp4")));
 			IFileManager::Get().Delete(*Path, false, true, true);
@@ -716,6 +717,11 @@ void FRealtimeRecorderSpec::Define()
 		LatentIt(TEXT("drains pipelined VP9 readbacks in order when the encoder stalls"), FTimespan::FromSeconds(LatentTimeoutSeconds), [TestPushBurst](const FDoneDelegate& Done)
 		{
 			TestPushBurst(EVideoCodec::VP9, EBurst::Stalled, Done);
+		});
+
+		LatentIt(TEXT("keeps paced VP9 frames when a slow drain makes progress"), FTimespan::FromSeconds(LatentTimeoutSeconds), [TestPushBurst](const FDoneDelegate& Done)
+		{
+			TestPushBurst(EVideoCodec::VP9, EBurst::SlowDrain, Done);
 		});
 
 		LatentIt(TEXT("accepts three realtime VP9 frames back to back and drains on stop"), FTimespan::FromSeconds(LatentTimeoutSeconds), [TestPushBurst](const FDoneDelegate& Done)
