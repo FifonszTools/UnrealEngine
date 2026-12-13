@@ -49,6 +49,8 @@
 #include "StaticMeshLODGroup.h"
 #include "StaticMeshSection.h"
 
+#define UE_API ENGINE_API
+
 class FDistanceFieldVolumeData;
 class FStaticMeshRenderData;
 class UBodySetup;
@@ -65,9 +67,9 @@ struct FStaticMeshLODResources;
 /** Creates distribution for uniformly sampling a mesh section. */
 struct FStaticMeshSectionAreaWeightedTriangleSampler : FWeightedRandomSampler
 {
-	ENGINE_API FStaticMeshSectionAreaWeightedTriangleSampler();
-	ENGINE_API void Init(FStaticMeshLODResources* InOwner, int32 InSectionIdx);
-	ENGINE_API virtual float GetWeights(TArray<float>& OutWeights) override;
+	UE_API FStaticMeshSectionAreaWeightedTriangleSampler();
+	UE_API void Init(FStaticMeshLODResources* InOwner, int32 InSectionIdx);
+	UE_API virtual float GetWeights(TArray<float>& OutWeights) override;
 
 protected:
 
@@ -77,12 +79,12 @@ protected:
 
 struct FStaticMeshAreaWeightedSectionSampler : FWeightedRandomSampler
 {
-	ENGINE_API FStaticMeshAreaWeightedSectionSampler();
-	ENGINE_API void Init(const FStaticMeshLODResources* InOwner);
+	UE_API FStaticMeshAreaWeightedSectionSampler();
+	UE_API void Init(const FStaticMeshLODResources* InOwner);
 
 protected:
 
-	ENGINE_API virtual float GetWeights(TArray<float>& OutWeights)override;
+	UE_API virtual float GetWeights(TArray<float>& OutWeights)override;
 
 	TRefCountPtr<const FStaticMeshLODResources> Owner;
 };
@@ -94,14 +96,14 @@ class FStaticMeshSectionAreaWeightedTriangleSamplerBuffer : public FRenderResour
 {
 public:
 
-	ENGINE_API FStaticMeshSectionAreaWeightedTriangleSamplerBuffer();
-	ENGINE_API ~FStaticMeshSectionAreaWeightedTriangleSamplerBuffer();
+	UE_API FStaticMeshSectionAreaWeightedTriangleSamplerBuffer();
+	UE_API ~FStaticMeshSectionAreaWeightedTriangleSamplerBuffer();
 
 	void Init(FStaticMeshSectionAreaWeightedTriangleSamplerArray* SamplerToUpload) { Samplers = SamplerToUpload; }
 
 	// FRenderResource interface.
-	ENGINE_API virtual void InitRHI(FRHICommandListBase& RHICmdList) override;
-	ENGINE_API virtual void ReleaseRHI() override;
+	UE_API virtual void InitRHI(FRHICommandListBase& RHICmdList) override;
+	UE_API virtual void ReleaseRHI() override;
 	virtual FString GetFriendlyName() const override { return TEXT("FStaticMeshSectionAreaWeightedTriangleSamplerBuffer"); }
 
 	const FBufferRHIRef& GetBufferRHI() const { return BufferSectionTriangleRHI; }
@@ -277,9 +279,9 @@ public:
 	FStaticMeshSectionAreaWeightedTriangleSamplerBuffer AreaWeightedSectionSamplersBuffer;
 	
 	/** Default constructor. Add a reference if not stored with a TRefCountPtr */
-	ENGINE_API FStaticMeshLODResources(bool bAddRef = true);
+	UE_API FStaticMeshLODResources(bool bAddRef = true);
 
-	ENGINE_API ~FStaticMeshLODResources();
+	UE_API ~FStaticMeshLODResources();
 
 	template <typename TBatcher>
 	void ReleaseRHIForStreaming(TBatcher& Batcher)
@@ -310,7 +312,7 @@ public:
 
 	static uint8 GenerateClassStripFlags(bool bStripMinLodData, bool bStripRayTracingResources);
 
-	ENGINE_API void GetResourceSizeEx(FResourceSizeEx& CumulativeResourceSize) const;
+	UE_API void GetResourceSizeEx(FResourceSizeEx& CumulativeResourceSize) const;
 
 #if RHI_RAYTRACING
 	void SetupRayTracingGeometryInitializer(FRayTracingGeometryInitializer& Initializer, const FDebugName& DebugName, const FName& OwnerName) const;
@@ -320,12 +322,12 @@ public:
 	SIZE_T GetCPUAccessMemoryOverhead() const;
 
 	/** Return the triangle count of this LOD. */
-	ENGINE_API int32 GetNumTriangles() const;
+	UE_API int32 GetNumTriangles() const;
 
 	/** Return the number of vertices in this LOD. */
-	ENGINE_API int32 GetNumVertices() const;
+	UE_API int32 GetNumVertices() const;
 
-	ENGINE_API int32 GetNumTexCoords() const;
+	UE_API int32 GetNumTexCoords() const;
 
 private:
 	enum EClassDataStripFlag : uint8
@@ -419,7 +421,7 @@ struct FStaticMeshVertexFactories
 		check(InFeatureLevel < ERHIFeatureLevel::Num);
 	}
 
-	ENGINE_API ~FStaticMeshVertexFactories();
+	UE_API ~FStaticMeshVertexFactories();
 
 	/** The vertex factory used when rendering this mesh. */
 	FLocalVertexFactory VertexFactory;
@@ -445,7 +447,7 @@ struct FStaticMeshVertexFactories
 	* @param	InParentMesh					Parent static mesh
 	* @param	bInOverrideColorVertexBuffer	If true, make a vertex factory ready for per-instance colors
 	*/
-	ENGINE_API void InitVertexFactory(const FStaticMeshVertexBuffers& VertexBuffers, FLocalVertexFactory& InOutVertexFactory, uint32 LODIndex, const UStaticMesh* InParentMesh, bool bInOverrideColorVertexBuffer);
+	UE_API void InitVertexFactory(const FStaticMeshVertexBuffers& VertexBuffers, FLocalVertexFactory& InOutVertexFactory, uint32 LODIndex, const UStaticMesh* InParentMesh, bool bInOverrideColorVertexBuffer);
 
 	UE_DEPRECATED(5.5, "Provide FStaticMeshVertexBuffers instead of FStaticMeshLODResources")
 	void InitVertexFactory(const FStaticMeshLODResources& LodResources, FLocalVertexFactory& InOutVertexFactory, uint32 LODIndex, const UStaticMesh* InParentMesh, bool bInOverrideColorVertexBuffer)
@@ -454,7 +456,7 @@ struct FStaticMeshVertexFactories
 	}
 
 	/** Initializes all rendering resources. */
-	ENGINE_API void InitResources(const FStaticMeshVertexBuffers& VertexBuffers, uint32 LODIndex, const UStaticMesh* Parent);
+	UE_API void InitResources(const FStaticMeshVertexBuffers& VertexBuffers, uint32 LODIndex, const UStaticMesh* Parent);
 
 	UE_DEPRECATED(5.5, "Provide FStaticMeshVertexBuffers instead of FStaticMeshLODResources")
 	void InitResources(const FStaticMeshLODResources& LodResources, uint32 LODIndex, const UStaticMesh* Parent)
@@ -463,7 +465,7 @@ struct FStaticMeshVertexFactories
 	}
 
 	/** Releases all rendering resources. */
-	ENGINE_API void ReleaseResources();
+	UE_API void ReleaseResources();
 };
 
 using FStaticMeshLODResourcesArray = TIndirectArray<FStaticMeshLODResources>;
@@ -477,7 +479,7 @@ struct FStaticMeshSectionOpacityMicromapLink
 	uint32 IndexBufferOffset = 0;
 	uint32 BaseLocation = InvalidBaseLocation;
 
-	ENGINE_API friend FArchive& operator<<(FArchive& Ar, FStaticMeshSectionOpacityMicromapLink& SectionLink);
+	UE_API friend FArchive& operator<<(FArchive& Ar, FStaticMeshSectionOpacityMicromapLink& SectionLink);
 };
 
 using FStaticMeshSectionOpacityMicromapLinkArray = TArray<FStaticMeshSectionOpacityMicromapLink>;
@@ -510,7 +512,7 @@ struct FStaticMeshRayTracingProxyLOD : public FRayTracingStreamableAsset
 
 	bool bOfflineBVHMetadataApplied : 1 = false;
 
-	ENGINE_API virtual ~FStaticMeshRayTracingProxyLOD();
+	UE_API virtual ~FStaticMeshRayTracingProxyLOD();
 
 	void InitResources(UStaticMesh* Owner, int32 LODIndex, FStaticMeshRenderData* RenderData);
 	void ReleaseResources();
@@ -529,16 +531,16 @@ struct FStaticMeshRayTracingProxyLOD : public FRayTracingStreamableAsset
 #endif // RHI_RAYTRACING
 
 	// FRayTracingStreamableAsset
-	ENGINE_API virtual uint32 GetRequestSize() const override;
-	ENGINE_API virtual uint32 GetRequestSizeBVH() const override;
-	ENGINE_API virtual uint32 GetRequestSizeBuffers() const override;
-	ENGINE_API virtual bool AreBuffersStreamedIn() const override;
-	ENGINE_API virtual bool IsBVHStreamedIn() const override;
-	ENGINE_API virtual void IssueRequest(FBulkDataBatchRequest& Request, FIoBuffer& RequestBuffer, EAsyncIOPriorityAndFlags Priority, bool bBuffersOnly = false) override;
-	ENGINE_API virtual void InitWithStreamedData(FRHICommandListBase& RHICmdList, FMemoryView StreamedData, bool bBuffersOnly = false) override;
-	ENGINE_API virtual void ReleaseForStreaming(FRHIResourceReplaceBatcher& Batcher) override;
-	ENGINE_API virtual void ReleaseBVHForStreaming(FRHIResourceReplaceBatcher& Batcher) override;
-	ENGINE_API virtual void ReleaseBuffersForStreaming(FRHIResourceReplaceBatcher& Batcher) override;
+	UE_API virtual uint32 GetRequestSize() const override;
+	UE_API virtual uint32 GetRequestSizeBVH() const override;
+	UE_API virtual uint32 GetRequestSizeBuffers() const override;
+	UE_API virtual bool AreBuffersStreamedIn() const override;
+	UE_API virtual bool IsBVHStreamedIn() const override;
+	UE_API virtual void IssueRequest(FBulkDataBatchRequest& Request, FIoBuffer& RequestBuffer, EAsyncIOPriorityAndFlags Priority, bool bBuffersOnly = false) override;
+	UE_API virtual void InitWithStreamedData(FRHICommandListBase& RHICmdList, FMemoryView StreamedData, bool bBuffersOnly = false) override;
+	UE_API virtual void ReleaseForStreaming(FRHIResourceReplaceBatcher& Batcher) override;
+	UE_API virtual void ReleaseBVHForStreaming(FRHIResourceReplaceBatcher& Batcher) override;
+	UE_API virtual void ReleaseBuffersForStreaming(FRHIResourceReplaceBatcher& Batcher) override;
 };
 
 using FStaticMeshRayTracingProxyLODArray = TIndirectArray<FStaticMeshRayTracingProxyLOD>;
@@ -570,8 +572,8 @@ class FStaticMeshRenderData
 public:
 
 	/** Default constructor. */
-	ENGINE_API FStaticMeshRenderData();
-	ENGINE_API ~FStaticMeshRenderData();
+	UE_API FStaticMeshRenderData();
+	UE_API ~FStaticMeshRenderData();
 
 	/**
 	 * Per-LOD resources. For compatibility reasons, the FStaticMeshLODResources array are not referenced through TRefCountPtr.
@@ -592,8 +594,8 @@ public:
 	TUniquePtr<class FStaticMeshNaniteData> NaniteData;
 
 	/** Convenience access to the Nanite resource data within NaniteData. */
-	ENGINE_API Nanite::FResources* GetNaniteResources();
-	ENGINE_API const Nanite::FResources* GetNaniteResources() const;
+	UE_API Nanite::FResources* GetNaniteResources();
+	UE_API const Nanite::FResources* GetNaniteResources() const;
 
 	/** Ray tracing representation of this mesh, null if not present.  */
 	FStaticMeshRayTracingProxy* RayTracingProxy = nullptr;
@@ -610,9 +612,9 @@ public:
 		return bIsInitialized;
 	}
 
-	ENGINE_API bool HasValidNaniteData() const;
+	UE_API bool HasValidNaniteData() const;
 
-	ENGINE_API bool HasNaniteFallbackMesh(EShaderPlatform ShaderPlatform) const;
+	UE_API bool HasNaniteFallbackMesh(EShaderPlatform ShaderPlatform) const;
 
 	/** True if LODs share static lighting data. */
 	bool bLODsShareStaticLighting;
@@ -670,12 +672,12 @@ public:
 	 * Cache derived renderable data for the static mesh with the provided
 	 * level of detail settings.
 	 */
-	ENGINE_API void Cache(const ITargetPlatform* TargetPlatform, UStaticMesh* Owner, const FStaticMeshLODSettings& LODSettings);
+	UE_API void Cache(const ITargetPlatform* TargetPlatform, UStaticMesh* Owner, const FStaticMeshLODSettings& LODSettings);
 	/**
 	 * Copies data from an earlier FStaticMeshRenderData for the same platform which should persist across
 	 * retries; the persistent data is used to track repeated failures and error exit.
 	 */
-	ENGINE_API void CopyCacheRetryData(FStaticMeshRenderData& Other);
+	UE_API void CopyCacheRetryData(FStaticMeshRenderData& Other);
 #endif // #if WITH_EDITORONLY_DATA
 
 	/** Count the number of LODs that are inlined and not streamable. Starting from the last LOD and stopping at the first non inlined LOD. */
@@ -684,7 +686,7 @@ public:
 	int32 GetNumNonOptionalLODs() const;
 
 	/** Serialization. */
-	ENGINE_API void Serialize(FArchive& Ar, UStaticMesh* Owner, bool bCooked);
+	UE_API void Serialize(FArchive& Ar, UStaticMesh* Owner, bool bCooked);
 
 	/** Serialize mesh build data which is inlined. */
 	void SerializeInlineDataRepresentations(FArchive& Ar, UStaticMesh* Owner);
@@ -693,31 +695,31 @@ public:
 	void InitResources(ERHIFeatureLevel::Type InFeatureLevel, UStaticMesh* Owner);
 
 	/** Releases the render resources. */
-	ENGINE_API void ReleaseResources();
+	UE_API void ReleaseResources();
 
 	/** Compute the size of this resource. */
-	ENGINE_API void GetResourceSizeEx(FResourceSizeEx& CumulativeResourceSize) const;
+	UE_API void GetResourceSizeEx(FResourceSizeEx& CumulativeResourceSize) const;
 
 	/** Get the estimated memory overhead of buffers marked as NeedsCPUAccess. */
-	ENGINE_API SIZE_T GetCPUAccessMemoryOverhead() const;
+	UE_API SIZE_T GetCPUAccessMemoryOverhead() const;
 
 	/** Allocate LOD resources. */
-	ENGINE_API void AllocateLODResources(int32 NumLODs);
+	UE_API void AllocateLODResources(int32 NumLODs);
 
 	/** Update LOD-SECTION uv densities. */
 	void ComputeUVDensities(UStaticMesh* Mesh);
 
 	void BuildAreaWeighedSamplingData();
 
-	ENGINE_API void InitializeRayTracingRepresentationFromRenderingLODs();
+	UE_API void InitializeRayTracingRepresentationFromRenderingLODs();
 
 #if WITH_EDITOR
 	/** Resolve all per-section settings. */
-	ENGINE_API void ResolveSectionInfo(UStaticMesh* Owner);
+	UE_API void ResolveSectionInfo(UStaticMesh* Owner);
 #endif // #if WITH_EDITORONLY_DATA
 
 	/** Return first valid LOD index starting at MinLODIdx. */
-	ENGINE_API int32 GetFirstValidLODIdx(int32 MinLODIdx) const;
+	UE_API int32 GetFirstValidLODIdx(int32 MinLODIdx) const;
 
 	/** Return the current first LODIdx that can be used. */
 	inline int32 GetCurrentFirstLODIdx(int32 MinLODIdx) const
@@ -756,10 +758,10 @@ class FStaticMeshComponentRecreateRenderStateContext
 public:
 
 	/** Initialization constructor. */
-	ENGINE_API FStaticMeshComponentRecreateRenderStateContext(UStaticMesh* InStaticMesh, bool InUnbuildLighting = true, bool InRefreshBounds = false);
+	UE_API FStaticMeshComponentRecreateRenderStateContext(UStaticMesh* InStaticMesh, bool InUnbuildLighting = true, bool InRefreshBounds = false);
 
 	/** Initialization constructor. */
-	ENGINE_API FStaticMeshComponentRecreateRenderStateContext(const TArray<UStaticMesh*>& InStaticMeshes, bool InUnbuildLighting = true, bool InRefreshBounds = false);
+	UE_API FStaticMeshComponentRecreateRenderStateContext(const TArray<UStaticMesh*>& InStaticMeshes, bool InUnbuildLighting = true, bool InRefreshBounds = false);
 
 	/**
 	 * Get all static mesh components that are using the provided static mesh.
@@ -767,10 +769,10 @@ public:
 	 * @return An reference to an array of static mesh components that are using this mesh.
 	 * @note Will only work using the static meshes provided at construction.
 	 */
-	ENGINE_API const TArray<UStaticMeshComponent*>& GetComponentsUsingMesh(UStaticMesh* StaticMesh) const;
+	UE_API const TArray<UStaticMeshComponent*>& GetComponentsUsingMesh(UStaticMesh* StaticMesh) const;
 
 	/** Destructor: recreates render state for all components that had their render states destroyed in the constructor. */
-	ENGINE_API ~FStaticMeshComponentRecreateRenderStateContext();
+	UE_API ~FStaticMeshComponentRecreateRenderStateContext();
 
 private:
 	struct FData
@@ -808,16 +810,16 @@ public:
 	/**
 	  * Initialization constructor.  Note that it's OK to pass things that aren't static meshes.  This class will filter those out.
 	  */
-	ENGINE_API FStaticMeshComponentBulkReregisterContext(FSceneInterface* InScene, TArrayView<UActorComponent*> InComponents, EBulkReregister ReregisterType = EBulkReregister::Component);
-	ENGINE_API ~FStaticMeshComponentBulkReregisterContext();
+	UE_API FStaticMeshComponentBulkReregisterContext(FSceneInterface* InScene, TArrayView<UActorComponent*> InComponents, EBulkReregister ReregisterType = EBulkReregister::Component);
+	UE_API ~FStaticMeshComponentBulkReregisterContext();
 
-	ENGINE_API void AddSimpleConstructionScript(USimpleConstructionScript* SCS);
+	UE_API void AddSimpleConstructionScript(USimpleConstructionScript* SCS);
 
 	/** Removes any static mesh components that have had their proxy created after the context is created*/
 	void SanitizeMeshComponents();
 private:
 	/** Called by USCS_Node (child of USimpleConstructionScript) to track re-created components */
-	ENGINE_API void AddConstructedComponent(USceneComponent* SceneComp);
+	UE_API void AddConstructedComponent(USceneComponent* SceneComp);
 	friend class USCS_Node;
 
 	FSceneInterface* Scene;
@@ -1499,7 +1501,7 @@ private:
  * @param OptionalVertexBuffer - [optional] Vertex buffer containing vertex normals for the new mesh.
  * @param OutOverrideColors - Will contain vertex colors for the new mesh.
  */
-ENGINE_API void RemapPaintedVertexColors(
+UE_API void RemapPaintedVertexColors(
 	const TArray<FPaintedVertex>& InPaintedVertices,
 	const FColorVertexBuffer* InOverrideColors,
 	const FPositionVertexBuffer& OldPositions,
@@ -1509,3 +1511,5 @@ ENGINE_API void RemapPaintedVertexColors(
 	TArray<FColor>& OutOverrideColors
 	);
 #endif // #if WITH_EDITOR
+
+#undef UE_API
