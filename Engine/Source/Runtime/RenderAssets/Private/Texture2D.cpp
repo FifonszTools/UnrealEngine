@@ -24,8 +24,6 @@
 #include "RenderingThread.h"
 #include "Streaming/Texture2DStreamOut_AsyncReallocate.h"
 #include "Streaming/Texture2DStreamOut_Virtual.h"
-#include "Streaming/Texture2DStreamIn_DDC_AsyncCreate.h"
-#include "Streaming/Texture2DStreamIn_DDC_AsyncReallocate.h"
 #include "Streaming/Texture2DStreamIn_DerivedData.h"
 #include "Streaming/Texture2DStreamIn_IO_AsyncCreate.h"
 #include "Streaming/Texture2DStreamIn_IO_AsyncReallocate.h"
@@ -101,9 +99,23 @@ static FAutoConsoleVariableRef CVarUseGenericStreamingPath(
 	TEXT("Control when to use the mip data provider implementation: (default=0)\n")
 	TEXT("0 to use it when there is a custom asset override.\n")
 	TEXT("1 to always use it.\n")
-	TEXT("2 to never use it."),
+	TEXT("2 to never use it.\n")
+	TEXT("Uncooked editor textures always use it; with 2 they get no custom asset overrides."),
 	ECVF_Default
 );
+
+/** Uncooked editor textures have no bulk data to stream from; their mips come from the derived data cache mip data provider. */
+static bool IsUncookedEditorTexture(const UTexture2D& Texture)
+{
+#if WITH_EDITOR
+	if (FPlatformProperties::HasEditorOnlyData())
+	{
+		const UPackage* Package = Texture.GetOutermost();
+		return !Package->bIsCookedForEditor && !Package->HasAnyPackageFlags(PKG_Cooked);
+	}
+#endif
+	return false;
+}
 
 static int32 MobileReduceLoadedMips(int32 NumTotalMips)
 {
@@ -1303,8 +1315,8 @@ bool UTexture2D::StreamIn(int32 NewMipCount, bool bHighPrio)
 	if (!HasPendingInitOrStreaming() && CachedSRRState.StreamIn(NewMipCount) && ensure(Texture2DResource))
 	{
 		FTextureMipDataProvider* CustomMipDataProvider = AllocateCustomMipDataProvider();
-		
-		if (!CustomMipDataProvider && GUseGenericStreamingPath != 1)
+
+		if (!CustomMipDataProvider && GUseGenericStreamingPath != 1 && !IsUncookedEditorTexture(*this))
 		{
 			const auto HasDerivedData = [](UTexture2D* Texture) -> bool
 			{
@@ -1316,20 +1328,6 @@ bool UTexture2D::StreamIn(int32 NewMipCount, bool bHighPrio)
 				return false;
 			};
 
-	#if WITH_EDITOR
-			if (FPlatformProperties::HasEditorOnlyData() && !GetOutermost()->bIsCookedForEditor && !GetOutermost()->HasAnyPackageFlags(PKG_Cooked))
-			{
-				if (GRHISupportsAsyncTextureCreation)
-				{
-					PendingUpdate = new FTexture2DStreamIn_DDC_AsyncCreate(this);
-				}
-				else
-				{
-					PendingUpdate = new FTexture2DStreamIn_DDC_AsyncReallocate(this);
-				}
-			}
-			else
-	#endif
 			if (HasDerivedData(this))
 			{
 #if PLATFORM_SUPPORTS_VIRTUAL_TEXTURES
@@ -1551,7 +1549,7 @@ FTextureMipDataProvider* UTexture2D::AllocateCustomMipDataProvider()
 FTextureMipDataProvider* UTexture2D::AllocateDefaultMipDataProvider(bool bHighPrio)
 {
 #if WITH_EDITOR
-	if (FPlatformProperties::HasEditorOnlyData() && !GetOutermost()->bIsCookedForEditor && !GetOutermost()->HasAnyPackageFlags(PKG_Cooked))
+	if (IsUncookedEditorTexture(*this))
 	{
 		if (FTextureMipDataProvider* MipDataProvider = GTextureBuildHost->CreateDerivedDataCacheMipDataProvider(*this))
 		{
