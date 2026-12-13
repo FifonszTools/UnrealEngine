@@ -2799,6 +2799,121 @@ public:
         }
     }
 
+    // Saved data names the object's class, and loading requires that class to still derive from the field's
+    // declared class and to be constructible. So the direct superclass of a published `persistable` class is
+    // frozen, and a published concrete class can't become abstract.
+    void AnalyzePersistableClassCompatConstraints(const CClass& Class, const CClass& CompatConstraintClass, EPackageRole CompatConstraintRole)
+    {
+        if (const CClass* CompatSuperclass = CompatConstraintClass._Superclass)
+        {
+            // A published superclass with no corresponding definition is reported as missing elsewhere.
+            const CDefinition* ExpectedSuperclassDefinition = CompatSuperclass->Definition()->GetConstrainedDefinition();
+            const CClass* ExpectedSuperclass = ExpectedSuperclassDefinition ? ExpectedSuperclassDefinition->AsNullable<CClass>() : nullptr;
+            if (ExpectedSuperclass && ExpectedSuperclass != Class._Superclass)
+            {
+                AppendGlitch(
+                    *Class.GetAstNode(),
+                    GetCompatRequirementValueDiagnostic(CompatConstraintRole),
+                    CUTF8String(
+                        "The published definition of `persistable` class `%s` inherits directly from `%s`, so this definition must too. "
+                        "The superclass of a published `persistable` class can't be changed or removed.",
+                        Class.AsNameCString(),
+                        ExpectedSuperclass->AsCode().AsCString()));
+            }
+        }
+        else if (Class._Superclass)
+        {
+            AppendGlitch(
+                *Class.GetAstNode(),
+                GetCompatRequirementValueDiagnostic(CompatConstraintRole),
+                CUTF8String(
+                    "The published definition of `persistable` class `%s` has no superclass, so this definition can't have one. "
+                    "A superclass can't be added to a published `persistable` class.",
+                    Class.AsNameCString()));
+        }
+
+        if (Class.IsAbstract() && !CompatConstraintClass.IsAbstract())
+        {
+            AppendGlitch(
+                *Class.GetAstNode(),
+                GetCompatRequirementValueDiagnostic(CompatConstraintRole),
+                CUTF8String(
+                    "This definition of `persistable` class `%s` is abstract, but the published definition is not. "
+                    "Saved instances of a published `persistable` class must still be constructible.",
+                    Class.AsNameCString()));
+        }
+    }
+
+    // An override is the same saved field as the one it overrides. A published override is checked against its own
+    // published type, but a new one has no published counterpart, so compare it against the field the published class
+    // inherited. Saved instances hold values of that type, so a new override may change only the default value.
+    void AnalyzePersistableClassNewOverrideCompatConstraints(const CClass& Class, const CClass& CompatConstraintClass, EPackageRole CompatConstraintRole)
+    {
+        TSet<const CDefinition*> ConstrainedDefinitions;
+        for (const CDefinition* CompatConstraintDefinition : CompatConstraintClass.GetDefinitions())
+        {
+            if (const CDefinition* Definition = CompatConstraintDefinition->GetConstrainedDefinition())
+            {
+                ConstrainedDefinitions.Insert(Definition);
+            }
+        }
+        for (const CDataDefinition* DataMember : Class.GetDefinitionsOfKind<CDataDefinition>())
+        {
+            if (ConstrainedDefinitions.Contains(DataMember) || !DataMember->GetOverriddenDefinition())
+            {
+                continue;
+            }
+            // Field names are unique across a `persistable` class's superclasses, so the published field is the first
+            // data member with this name in the published class or its published superclasses.
+            const CDataDefinition* PublishedField = nullptr;
+            for (const CClass* CompatClass = CompatConstraintClass._Superclass; CompatClass && !PublishedField; CompatClass = CompatClass->_Superclass)
+            {
+                for (const CDefinition* Definition : CompatClass->CLogicalScope::FindDefinitions(DataMember->GetName(), EMemberOrigin::Original))
+                {
+                    if (const CDataDefinition* CompatDataMember = Definition->AsNullable<CDataDefinition>())
+                    {
+                        PublishedField = CompatDataMember;
+                        break;
+                    }
+                }
+            }
+            if (!PublishedField)
+            {
+                continue;
+            }
+            const CTypeBase* Type = DataMember->GetType();
+            const CTypeBase* PublishedType = PublishedField->GetType();
+            if (!Type || !PublishedType || IsCompatibleOrUnknownType(Type, PublishedType, ETypeCompatibility::InstanceData))
+            {
+                continue;
+            }
+            // Saved values of a field retyped from a /UnrealEngine.com `vector3` to a /Verse.org `vector3` are migrated on load
+            // (see AnalyzeCompatConstraintsForVectorMigration), so a new override may take the retyped type. The override must
+            // match the field it overrides, so that field was retyped as well and already carries the migration warning.
+            if (CompatConstraintRole != EPackageRole::GeneralCompatConstraint)
+            {
+                uint32_t NumSubstituted = 0;
+                const CTypeBase* MigratedType = SubstituteVerseVector3ForUnrealEngineVector3(PublishedType, NumSubstituted);
+                if (NumSubstituted != 0 && IsCompatibleOrUnknownType(Type, MigratedType, ETypeCompatibility::InstanceData))
+                {
+                    continue;
+                }
+            }
+            AppendGlitch(
+                *DataMember->GetAstNode(),
+                GetCompatRequirementTypeDiagnostic(CompatConstraintRole),
+                CUTF8String(
+                    "This override changes the type of saved field `%s` of published `persistable` class `%s` from `%s` to `%s`. "
+                    "Saved instances of `%s` hold values of `%s`, so a new override may change only the default value.",
+                    DataMember->AsNameCString(),
+                    Class.AsNameCString(),
+                    PublishedType->GetNormalType().AsCode().AsCString(),
+                    Type->GetNormalType().AsCode().AsCString(),
+                    Class.AsNameCString(),
+                    PublishedType->GetNormalType().AsCode().AsCString()));
+        }
+    }
+
     void AnalyzeCompatConstraints(const CClass& Class, const CClass& CompatConstraintClass)
     {
         const bool bIsInterface = Class.IsInterface();
@@ -2842,6 +2957,33 @@ public:
                     *Class.GetAstNode(),
                     GetCompatRequirementValueDiagnostic(CompatConstraintRole),
                     "This definition is a class, but the published definition is a struct. Classes are not backward compatible with structs.");
+            }
+
+            if ((CompatConstraintRole == EPackageRole::PersistenceCompatConstraint || CompatConstraintRole == EPackageRole::PersistenceSoftCompatConstraint)
+                && !Class.IsStruct()
+                && !CompatConstraintClass.IsStruct()
+                && CompatConstraintClass.IsPersistable())
+            {
+                if (!Class.IsPersistable())
+                {
+                    // Only a published subclass needs this: no field is declared with its type, so nothing else
+                    // notices that the saves fields of its superclasses hold can no longer be loaded as it.
+                    if (CompatConstraintClass._Superclass)
+                    {
+                        AppendGlitch(
+                            *Class.GetAstNode(),
+                            GetCompatRequirementValueDiagnostic(CompatConstraintRole),
+                            CUTF8String(
+                                "The published definition of `%s` is a `persistable` subclass, so this definition must be `persistable` too. "
+                                "Saved instances of it may be held by fields of its superclasses.",
+                                Class.AsNameCString()));
+                    }
+                }
+                else
+                {
+                    AnalyzePersistableClassNewOverrideCompatConstraints(Class, CompatConstraintClass, CompatConstraintRole);
+                    AnalyzePersistableClassCompatConstraints(Class, CompatConstraintClass, CompatConstraintRole);
+                }
             }
 
             if (CompatConstraintRole == EPackageRole::GeneralCompatConstraint)
@@ -5792,14 +5934,32 @@ private:
 
     void ValidatePersistableClass(const CClass& Class, const CAstNode& AstNode)
     {
-        if (Class._Superclass)
+        if (const CClass* Superclass = Class._Superclass)
         {
-            AppendGlitch(
-                AstNode,
-                EDiagnostic::ErrSemantic_PersistableClassMustNotInherit,
-                CUTF8String(
-                    "`persistable` class `%s` must not have a superclass.",
-                    Class.AsNameCString()));
+            if (!Superclass->IsPersistable())
+            {
+                AppendGlitch(
+                    AstNode,
+                    EDiagnostic::ErrSemantic_PersistableClassMustNotInherit,
+                    CUTF8String(
+                        "Superclass `%s` of `persistable` class `%s` must be `persistable`.",
+                        Superclass->AsNameCString(),
+                        Class.AsNameCString()));
+            }
+            else
+            {
+                if (Superclass->GetPackage() != Class.GetPackage())
+                {
+                    AppendGlitch(
+                        AstNode,
+                        EDiagnostic::ErrSemantic_PersistableClassSuperclassInOtherPackage,
+                        CUTF8String(
+                            "Superclass `%s` of `persistable` class `%s` must be in the same package.",
+                            Superclass->AsNameCString(),
+                            Class.AsNameCString()));
+                }
+                ValidatePersistableClassFieldNames(Class);
+            }
         }
         if (VerseFN::UploadedAtFNVersion::PersistableClassesMustNotImplementInterfaces(_Context._Package->_UploadedAtFNVersion) && !Class._SuperInterfaces.IsEmpty())
         {
@@ -5817,17 +5977,51 @@ private:
                 EDiagnostic::ErrSemantic_Unimplemented,
                 "`persistable` parametric classes are not supported.");
         }
-        if (!Class.GetEffectAttributable().HasAttributeClass(_Program->_finalClass, *_Program))
-        {
-            AppendGlitch(
-                AstNode,
-                EDiagnostic::ErrSemantic_PersistableClassMustBeFinal);
-        }
         if (Class.GetEffectAttributable().HasAttributeClass(_Program->_uniqueClass, *_Program))
         {
             AppendGlitch(
                 AstNode,
                 EDiagnostic::ErrSemantic_PersistableClassMustNotBeUnique);
+        }
+    }
+
+    // Persistent JSON keys fields by unqualified name, without the defining class, so two distinct fields in
+    // one inheritance chain must not share a name. An `<override>` of an inherited field is the same field.
+    void ValidatePersistableClassFieldNames(const CClass& Class)
+    {
+        for (const CDataDefinition* DataMember : Class.GetDefinitionsOfKind<CDataDefinition>())
+        {
+            if (DataMember->GetOverriddenDefinition())
+            {
+                continue;
+            }
+            // Compare the unqualified names of every ancestor field, ignoring qualifiers and `@available` visibility,
+            // because that's how saves key fields. Shadowing (3532) and `@available` override linking currently
+            // rule out a collision, so this only guards the save format if those rules change.
+            const CClass* CollidingAncestor = nullptr;
+            for (const CClass* Ancestor = Class._Superclass; Ancestor && !CollidingAncestor; Ancestor = Ancestor->_Superclass)
+            {
+                for (const CDataDefinition* AncestorMember : Ancestor->GetDefinitionsOfKind<CDataDefinition>())
+                {
+                    if (AncestorMember->GetName() == DataMember->GetName())
+                    {
+                        CollidingAncestor = Ancestor;
+                        break;
+                    }
+                }
+            }
+            if (CollidingAncestor)
+            {
+                AppendGlitch(
+                    *DataMember->GetAstNode(),
+                    EDiagnostic::ErrSemantic_PersistableClassFieldNameCollision,
+                    CUTF8String(
+                        "Data member `%s` of `persistable` class `%s` has the same name as a data member of its superclass `%s`. "
+                        "Fields of `persistable` classes are saved by name, so names must be unique across the inheritance chain.",
+                        DataMember->AsNameCString(),
+                        Class.AsNameCString(),
+                        CollidingAncestor->AsNameCString()));
+            }
         }
     }
 
@@ -6608,6 +6802,18 @@ private:
                         Class->MarkPersistenceCompatConstraint();
                         ValidatePersistableClass(*Class, *DefinitionAst);
                         ValidatePersistableClassDataMemberTypes(*Class);
+                    }
+                    else if (Class->_Superclass
+                        && Class->_Superclass->IsPersistable())
+                    {
+                        // A field of the superclass's type may hold this class, so it must be saved and loaded too.
+                        AppendGlitch(
+                            *DefinitionAst,
+                            EDiagnostic::ErrSemantic_PersistableClassSubclassMustBePersistable,
+                            CUTF8String(
+                                "Class `%s` must be `persistable` because its superclass `%s` is `persistable`.",
+                                Class->AsNameCString(),
+                                Class->_Superclass->AsNameCString()));
                     }
 
                     const CClass* SuperClass = Class->_Superclass;
