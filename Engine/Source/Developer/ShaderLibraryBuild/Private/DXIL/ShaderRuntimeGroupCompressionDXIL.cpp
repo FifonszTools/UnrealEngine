@@ -1,16 +1,32 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-#include "D3D/ShaderRuntimeGroupCompressionDXIL.h"
-#include "DXBCShaderFormatHelper.h"
-#include "ShaderRuntimeCommon.h"
-#include "GPUReshape/DXILPhysicalBlockScan.h"
+#include "ShaderLibrary/DXIL/ShaderRuntimeGroupCompressionDXIL.h"
+
+#include "D3D/DXBCShaderFormatHelper.h"
 #include "GPUReshape/DXBC/DXBCPhysicalBlockScan.h"
+#include "GPUReshape/DXILPhysicalBlockScan.h"
 #include "GPUReshape/LibCommon/ArenaAllocator.h"
 #include "GPUReshape/LLVM/LLVMBlockMetadata.h"
-#include "ShaderRuntimeClusteringDXIL.h"
+#include "HAL/IConsoleManager.h"
+#include "ShaderRuntimeCommon.h"
+
 #include <algorithm>
 #include <list>
+
+static TAutoConsoleVariable<bool> CVarShaderRuntimeGroupCompressionEnabled(
+	TEXT("r.ShaderRuntime.GroupCompression.Enabled"),
+	false,
+	TEXT("If true, enables runtime group compression for reduced shader sizes")
+);
+
+bool FShaderRuntimeGroupCompressionDXIL::IsEnabled()
+{
+	return CVarShaderRuntimeGroupCompressionEnabled->GetBool();
+}
+
+namespace UE::IoStore::ShaderGroupCompressionDXIL
+{
 
 /**
  * Whole Bit-Code Compression
@@ -1158,8 +1174,12 @@ static bool WriteBackGroup(FShaderRuntimeGroup& Group, std::list<FRuntimeGroupCo
 	return true;
 }
 
+} // namespace UE::IoStore::ShaderGroupCompressionDXIL
+
 bool FShaderRuntimeGroupCompressionDXIL::CompressInPlace(FShaderRuntimeGroup& Group, const FShaderRuntimeGroupCompressionInfo& Info)
 {
+	using namespace UE::IoStore::ShaderGroupCompressionDXIL;
+
 	constexpr uint32 AbbreviationWidth = 5;
 
 	FBitcodeArenaMark Mark(FBitcodeArena::Get());

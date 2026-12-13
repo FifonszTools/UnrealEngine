@@ -4,9 +4,11 @@
 #include "ShaderLibraryMaterialization.h"
 
 #include "Async/ParallelFor.h"
-#include "IShaderRuntimeGroupCompression.h"
 #include "IShaderRuntimeMaterializer.h"
 #include "IoStoreUtilitiesCore.h"
+#include "ShaderLibrary/DXIL/ShaderColumnLayoutDXIL.h"
+#include "ShaderLibrary/DXIL/ShaderMaterializerBuilderDXIL.h"
+#include "ShaderLibrary/DXIL/ShaderRuntimeGroupCompressionDXIL.h"
 #include "ShaderLibraryArchiveBuffer.h"
 #include "ShaderRuntimeColumnGroup.h"
 #include "ShaderRuntimeCommon.h"
@@ -57,7 +59,6 @@ TArray<uint8> DecompressGroupedShaders(
 }
 
 void CompressShaderGroupRuntimes(
-	IShaderRuntimeGroupCompression* GroupCompression,
 	FIoStoreShaderCodeArchiveHeader& IoStoreLibraryHeader,
 	FIoStoreShaderGroupEntry& Group,
 	FShaderRuntimeRuntimeGroupCompressionStats& Stats,
@@ -121,7 +122,7 @@ void CompressShaderGroupRuntimes(
 	
 	// Compress all shaders in-place
 	FShaderRuntimeGroup GroupInfo{ Entries };
-	GroupCompression->CompressInPlace(GroupInfo, CompressInfo);
+	FShaderRuntimeGroupCompressionDXIL::CompressInPlace(GroupInfo, CompressInfo);
 
 	// Flatten the output
 	UncompressedGroupMemory.Reset();
@@ -140,7 +141,7 @@ void CompressShaderGroupRuntimes(
 }
 
 void ClusterShaderGroup(
-	IShaderRuntimeMaterializer* Materializer,
+	IShaderMaterializerBuilderDXIL* Builder,
 	FShaderRuntimeCanonicalTable* CanonicalTable,
 	FIoStoreShaderCodeArchiveHeader& IoStoreLibraryHeader,
 	FIoStoreShaderGroupEntry& Group,
@@ -176,7 +177,7 @@ void ClusterShaderGroup(
 		Info.bDestByteAlignedRecords = IsShaderRuntimeByteAlignmentEnabled();
 
 		const TConstArrayView<uint8> Source(UncompressedGroupMemory.GetData() + Offset, Size);
-		if (Materializer->Cluster(Source, CanonicalTable, Info, Shaders[IdxShader]))
+		if (Builder->Cluster(Source, CanonicalTable, Info, Shaders[IdxShader]))
 		{
 			bAnyClustered = true;
 		}
@@ -244,7 +245,7 @@ void LayoutShaderGroupColumns(
 
 	// A group the layout declines ships as it is
 	TArray<uint8> Columns;
-	if (!FShaderColumnGroup::Layout(Shaders, *Materializer, Info, Columns))
+	if (!FShaderColumnLayoutDXIL::LayoutGroup(Shaders, Info.bSourceByteAlignedRecords, Columns))
 	{
 		Stats.ColumnGroupsDeclined++;
 		return;
@@ -284,7 +285,7 @@ void LayoutShaderGroupColumns(
 }
 
 bool PrecomputeShaderGroupContainerHashes(
-	IShaderRuntimeMaterializer* Materializer,
+	IShaderMaterializerBuilderDXIL* Builder,
 	FShaderRuntimeCanonicalTable* CanonicalTable,
 	const FIoStoreShaderCodeArchiveHeader& IoStoreLibraryHeader,
 	const FIoStoreShaderGroupEntry& Group,
@@ -315,7 +316,7 @@ bool PrecomputeShaderGroupContainerHashes(
 		Info.Frequency = static_cast<EShaderFrequency>(Entry.Frequency);
 
 		// Precompute in place
-		if (!Materializer->PrecomputeContainerHash(TArrayView<uint8>(UncompressedGroupMemory.GetData() + Offset, Size), CanonicalTable, Info))
+		if (!Builder->PrecomputeContainerHash(TArrayView<uint8>(UncompressedGroupMemory.GetData() + Offset, Size), CanonicalTable, Info))
 		{
 			UE_LOGF(LogIoStore, Error, "Failed to precompute the container hash of shader %d (hash %ls, frequency %d)", ShaderIndex, *IoStoreLibraryHeader.ShaderHashes[ShaderIndex].ToString(), static_cast<int32>(Entry.Frequency));
 			bAnyFailed = true;
@@ -381,6 +382,7 @@ TArray<uint8> CompressShaderGroupWithDictionary(
 
 void DematerializeArchiveShaders(
 	IShaderRuntimeMaterializer* Materializer,
+	IShaderMaterializerBuilderDXIL* Builder,
 	FShaderRuntimeCanonicalTable* CanonicalTable,
 	const FSerializedShaderArchiveBuffer& SourceSerializedShaders,
 	FSerializedShaderArchiveBuffer& DestSerializedShaders)
@@ -419,7 +421,7 @@ void DematerializeArchiveShaders(
 			Info.Frequency = SourceSerializedShaders.ShaderEntries[ShaderIndex].GetFrequency();
 
 			// Dematerialize against the table
-			Materializer->Dematerialize(
+			Builder->Dematerialize(
 				DecompressedShader, 
 				CanonicalTable, Info,
 				DematerializedShaders[ShaderIndex]
@@ -455,7 +457,7 @@ void DematerializeArchiveShaders(
 }
 
 void DematerializeSurveyArchive(
-	IShaderRuntimeMaterializer* Materializer,
+	IShaderMaterializerBuilderDXIL* Builder,
 	const FSerializedShaderArchiveBuffer& Archive,
 	TArrayView<FShaderRuntimeCanonicalTable*> WorkerTables,
 	int32 NumWorkers)
@@ -486,14 +488,14 @@ void DematerializeSurveyArchive(
 			
 			// Just throw away the dematerialization data, this is just a survey
 			TArray<uint8> DematData;
-			Materializer->Dematerialize(Uncompressed, Table, SurveyInfo, DematData);
+			Builder->Dematerialize(Uncompressed, Table, SurveyInfo, DematData);
 		}
 	});
 }
 
 
 void SurveyClusterShapesArchive(
-	IShaderRuntimeMaterializer* Materializer,
+	IShaderMaterializerBuilderDXIL* Builder,
 	FShaderRuntimeCanonicalTable* CommittedTable,
 	const FSerializedShaderArchiveBuffer& Archive,
 	TArrayView<FShaderRuntimeCanonicalTable*> WorkerTables,
@@ -521,7 +523,7 @@ void SurveyClusterShapesArchive(
 			Info.Frequency = Archive.ShaderEntries[ShaderIndex].GetFrequency();
 			Info.bDestByteAlignedRecords = IsShaderRuntimeByteAlignmentEnabled();
 
-			Materializer->SurveyShapes(Uncompressed, CommittedTable, Worker, Info);
+			Builder->SurveyShapes(Uncompressed, CommittedTable, Worker, Info);
 		}
 	});
 }
@@ -557,14 +559,14 @@ static void LayoutDictionarySample(
 		HashInfo.bSourceByteAlignedRecords = IsShaderRuntimeByteAlignmentEnabled();
 
 		TArray<uint8> Dematerialized;
-		Context.Materializer->Dematerialize(Stock, Context.CanonicalTable, DematerializeInfo, Dematerialized);
+		Context.Builder->Dematerialize(Stock, Context.CanonicalTable, DematerializeInfo, Dematerialized);
 
-		if (!Context.Materializer->Cluster(Dematerialized, Context.CanonicalTable, ClusterInfo, Payloads[i]))
+		if (!Context.Builder->Cluster(Dematerialized, Context.CanonicalTable, ClusterInfo, Payloads[i]))
 		{
 			Payloads[i] = MoveTemp(Dematerialized);
 		}
 
-		Context.Materializer->PrecomputeContainerHash(Payloads[i], Context.CanonicalTable, HashInfo);
+		Context.Builder->PrecomputeContainerHash(Payloads[i], Context.CanonicalTable, HashInfo);
 	}
 
 	// Columns when the groups ship as columns, else shader after shader
@@ -580,7 +582,7 @@ static void LayoutDictionarySample(
 
 		FShaderRuntimeMaterializationInfo Info;
 		Info.bSourceByteAlignedRecords = IsShaderRuntimeByteAlignmentEnabled();
-		if (FShaderColumnGroup::Layout(Shaders, *Context.Materializer, Info, OutSample))
+		if (FShaderColumnLayoutDXIL::LayoutGroup(Shaders, Info.bSourceByteAlignedRecords, OutSample))
 		{
 			return;
 		}

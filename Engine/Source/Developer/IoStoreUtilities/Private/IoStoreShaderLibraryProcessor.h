@@ -19,6 +19,7 @@
 struct FShaderLibraryNameInfo;
 struct FShaderRuntimeCanonicalTable;
 class IShaderRuntimeMaterializer;
+class IShaderMaterializerBuilderDXIL;
 class IIoStoreWriter;
 struct FIoStoreShaderCodeArchiveHeader;
 #if WITH_EDITORONLY_DATA
@@ -92,6 +93,9 @@ struct FShaderAssociationInfo
 struct FSharedMaterializationContext
 {
 	IShaderRuntimeMaterializer* Materializer = nullptr;
+
+	/** Build-time half of the materializer, writes what Materializer reads back */
+	TUniquePtr<IShaderMaterializerBuilderDXIL> Builder;
 	
 	/** The canonical table used for dematerialization, may be frozen */
 	FShaderRuntimeCanonicalTable* CanonicalTable = nullptr;

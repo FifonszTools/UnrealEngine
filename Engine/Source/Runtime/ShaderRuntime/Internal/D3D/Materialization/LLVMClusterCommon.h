@@ -31,6 +31,20 @@ inline constexpr uint8 GClusterCacheNodeNone = 0xFF;
 inline constexpr int32 GClusterCacheTableGrow = 256;
 inline constexpr uint32 GClusterBlobRecordId = 60;
 inline constexpr uint32 GClusterHeaderVBRWidth = 6;
+inline constexpr uint64 GClusterHeaderFlagClustered = 1ull;
+inline constexpr uint32 GClusterHeaderWidthShift = 8;
+inline constexpr uint64 GClusterHeaderWidthMask = 0xFF;
+inline constexpr uint32 GClusterCodePrevSlotEnd = 0x08;
+inline constexpr uint32 GClusterCodeCacheBase = 0xC0;
+inline constexpr uint32 GClusterCodeFarFirst = 0xFD;
+inline constexpr uint32 GClusterCodeFarIndex = 0xFE;
+inline constexpr uint32 GClusterRankDirectBase = 0x40;
+inline constexpr uint32 GClusterRankTwoByteBase = 0x80;
+inline constexpr uint32 GClusterRankThreeByteBase = 0xC0;
+inline constexpr uint32 GClusterRankThreeByteMask = 0x2F;
+inline constexpr uint32 GClusterRankDirectRange = 64;
+inline constexpr uint32 GClusterRankTwoByteRange = 16384;
+inline constexpr uint32 GClusterInstructionFlagBits = 2;
 
 enum class EClusterOperandKind : uint8
 {
@@ -59,122 +73,6 @@ struct FClusterExpandContext
 
 	/** Materialization context answering runtime typed calls, null when the record flags are exact */
 	FModuleMaterializationContext* Materialization = nullptr;
-};
-
-struct FClusterInstruction
-{
-	bool HasValue() const
-	{
-		return (Flags & GClusterInstructionHasValue) != 0;
-	}
-
-	bool IsTerminator() const
-	{
-		return (Flags & GClusterInstructionTerminator) != 0;
-	}
-
-	/** Record index within the block */
-	int32 RecordIndex = INDEX_NONE;
-
-	/** Record id */
-	uint32 Id = 0;
-
-	/** Function local values allocated before this instruction */
-	uint32 ValuesBefore = 0;
-
-	/** Estimated encoded bits */
-	uint32 Bits = 0;
-
-	/** First packed operand in the function operand list */
-	int32 OperandOffset = 0;
-
-	/** Packed operands */
-	int32 OperandCount = 0;
-
-	/** First runtime reference in the function reference list */
-	int32 RuntimeOffset = 0;
-
-	/** Runtime references */
-	int32 RuntimeCount = 0;
-
-	/** Value and terminator flags */
-	uint32 Flags = 0;
-
-	/** Whether the record is a phi */
-	bool bPhi = false;
-};
-
-struct FClusterFunction
-{
-	bool Collect(const LLVMBlock& Block, const FClusterNumbering& Numbering, bool bByteAlignedRecords);
-
-	/** Instructions in block order */
-	TArray<FClusterInstruction> Instructions;
-
-	/** Packed operands of all instructions, kind in the low bits */
-	TArray<uint64> Operands;
-
-	/** Runtime references of all instructions as function local value keys */
-	TArray<int64> RuntimeLocals;
-
-	/** Function local values produced */
-	uint32 LocalValues = 0;
-};
-
-struct FClusterWindow
-{
-	void Reset(const FClusterFunction& InFunction, int32 InStart);
-
-	bool Extend();
-
-	uint64 Hash() const;
-
-	int64 SavedBytes() const;
-
-	/** Function being windowed */
-	const FClusterFunction* Function = nullptr;
-
-	/** First instruction */
-	int32 Start = 0;
-
-	/** Instructions covered */
-	int32 Length = 0;
-
-	/** Estimated encoded bits covered */
-	uint32 Bits = 0;
-
-	/** Values produced so far */
-	uint32 Produced = 0;
-
-	/** Template bytes, the census key */
-	TArray<uint8, TInlineAllocator<256>> Key;
-
-	/** External value keys in port order */
-	TArray<int64, TInlineAllocator<32>> ExternalLocals;
-};
-
-struct FClusterTile
-{
-	/** First instruction */
-	int32 Start = 0;
-
-	/** Instructions covered */
-	int32 Length = 0;
-
-	/** Shape rank */
-	uint32 Rank = 0;
-
-	/** External value keys in port order */
-	TArray<int64, TInlineAllocator<16>> Locals;
-};
-
-struct FClusterValueHome
-{
-	/** Item defining the value */
-	int32 Item = INDEX_NONE;
-
-	/** Output port within the item */
-	uint32 Port = 0;
 };
 
 struct FClusterFarList

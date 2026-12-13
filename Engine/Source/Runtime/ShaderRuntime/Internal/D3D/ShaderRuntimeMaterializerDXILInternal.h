@@ -11,10 +11,40 @@
 #include "GPUReshape/LLVM/LLVMBlock.h"
 #include "GPUReshape/LibCommon/ArenaAllocator.h"
 #include "GPUReshape/LibCommon/LinearBlockAllocator.h"
-#include "ShaderRuntimeModulePermutingDXIL.h"
+
+struct FPermuteSidecar;
+struct FPermuteInstruction;
 
 /** Unique identifier for the canonical header record */
 static constexpr uint32 CanonicalGenericHeaderRecordId = 318372;
+
+/** Standard DXIL Triple */
+constexpr const char* LLVMDXILTargetTriple = "dxil-ms-dx";
+
+/** Metadata record operand self-reference */
+static constexpr uint32 MetadataRecordSelfReference = UINT32_MAX;
+
+/** Intermediate non-canonical bit allocation */
+static constexpr uint32 ValueRecordNonCanonicalBit = 1u << 31;
+
+/** Unique identifiers for canonical header records */
+static constexpr uint32 CanonicalKindHeaderRecordId    = 318373;
+static constexpr uint32 CanonicalKindListRecordId      = 318374;
+
+/** Separates kind names inside a kind list symbol */
+static constexpr ANSICHAR KindListSeparator = '\n';
+
+/** Operand canonical flag, set on operands that reference a canonical record */
+static constexpr uint64_t OperandCanonicalBit = 1ull << 63;
+static constexpr uint64_t OperandCanonicalMask = ~OperandCanonicalBit;
+
+/** To differentiate between inline symbols, we append a VBR6-friendly terminator */
+static constexpr uint32 SymbolInlineTerminator = 1;
+
+/** Materialization size hint word: output units high, arena units low */
+inline constexpr SIZE_T GMaterializationHintUnitBytes = 64 * 1024;
+inline constexpr uint32 GMaterializationHintOutputShift = 16;
+inline constexpr uint32 GMaterializationHintUnitMask = 0xFFFF;
 
 enum class EMaterializationValueType
 {

@@ -3,7 +3,8 @@
 
 using UnrealBuildTool;
 
-// Builds the shader library archives and stable shader key files during a cook. The runtime reader is in RenderCore.
+// Builds the shader library archives and stable shader key files during a cook, and the DXIL materialization tables
+// during staging. The runtime readers are in RenderCore and ShaderRuntime.
 [SupportedPlatforms(UnrealPlatformClass.Desktop)]
 [SupportedTargetTypes(TargetType.Editor, TargetType.Program)]
 public class ShaderLibraryBuild : ModuleRules
@@ -15,11 +16,15 @@ public class ShaderLibraryBuild : ModuleRules
 			"CoreUObject",
 			"RenderCore",
 			"RHI",
+			"ShaderRuntime",
 		]);
 
 		PrivateDependencyModuleNames.AddRange([
 			"Json",
 			"TargetPlatform",
 		]);
+
+		// The DXIL materializer build, clustering and group compression read and write the bitcode with GPU Reshape
+		AddEngineThirdPartyPrivateStaticDependencies(Target, "GPUReshapeUE");
 	}
 }

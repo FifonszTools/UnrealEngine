@@ -4,12 +4,17 @@
 #include "IoStoreShaderLibraryProcessor.h"
 
 #include "Async/ParallelFor.h"
+#include "HAL/IConsoleManager.h"
 #include "IO/IoStore.h"
 #include "IoStoreUtilitiesCore.h"
-#include "Misc/FileHelper.h"
+#include "IoStoreWriter.h"
+#include "IShaderRuntime.h"
+#include "IShaderRuntimeMaterializer.h"
 #include "Misc/ChunkDependencyInfo.h"
 #include "Misc/ConfigCacheIni.h"
+#include "Misc/FileHelper.h"
 #include "Policies/CondensedJsonPrintPolicy.h"
+#include "RHIStrings.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
@@ -17,28 +22,31 @@
 #include "Serialization/LargeMemoryWriter.h"
 #include "Serialization/MemoryReader.h"
 #include "ShaderCodeArchive.h"
+#include "ShaderCodeLibrary.h"
 #include "ShaderCompilerCore.h"
-#include "IoStoreWriter.h"
-#include "IShaderRuntime.h"
-#include "IShaderRuntimeMaterializer.h"
-#include "ShaderRuntimeRegistry.h"
-#include "ShaderRuntimeCommon.h"
-#include "IShaderRuntimeGroupCompression.h"
-#include "HAL/IConsoleManager.h"
-#include "RHIStrings.h"
+#include "ShaderGroupDictionary.h"
+#include "ShaderLibrary/DXIL/ShaderColumnLayoutDXIL.h"
+#include "ShaderLibrary/DXIL/ShaderMaterializerBuilderDXIL.h"
+#include "ShaderLibrary/DXIL/ShaderRuntimeGroupCompressionDXIL.h"
 #include "ShaderLibrary/EditorShaderCodeArchive.h"
 #include "ShaderLibrary/ShaderCodeArchiveInternal.h"
-#include "ShaderCodeLibrary.h"
-#include "ShaderGroupDictionary.h"
+#include "ShaderLibrary/ShaderMaterializationTableRegistry.h"
 #include "ShaderLibraryArchiveBuffer.h"
 #include "ShaderLibraryMaterialization.h"
-#include "ShaderLibrary/ShaderMaterializationTableRegistry.h"
+#include "ShaderRuntimeCommon.h"
+#include "ShaderRuntimeRegistry.h"
 
 #define IOSTORE_CPU_SCOPE(NAME) TRACE_CPUPROFILER_EVENT_SCOPE(IoStore##NAME);
 #define IOSTORE_CPU_SCOPE_DATA(NAME, DATA) TRACE_CPUPROFILER_EVENT_SCOPE(IoStore##NAME);
 
 namespace UE::IoStore::Private
 {
+
+static TAutoConsoleVariable<bool> CVarShaderRuntimeMaterializationEnabled(
+	TEXT("r.ShaderRuntime.Materialization.Enabled"),
+	false,
+	TEXT("If true, enables de-materialization of io-store shaders for reduced shader sizes")
+);
 
 static TAutoConsoleVariable<bool> CVarShaderLibraryPakChunkOverride(
 	TEXT("r.ShaderCodeLibrary.PakChunkOverride"),
@@ -621,14 +629,14 @@ bool FIoStoreShaderLibraryProcessor::ConvertToIoStoreShaderLibrary(FContainerTar
 		UE_LOGF(LogIoStore, Display, "Dematerializing %d shaders for '%ls'", NumShaders, *LibraryNameInfo.GetLibraryName());
 		
 		// Demat against shipping table (frozen or local)
-		DematerializeArchiveShaders(Ctx->Materializer, Ctx->CanonicalTable, SourceSerializedShaders, SerializedShaders);
+		DematerializeArchiveShaders(Ctx->Materializer, Ctx->Builder.Get(), Ctx->CanonicalTable, SourceSerializedShaders, SerializedShaders);
 		const int64 ShippingSize = SerializedShaders.GetTotalShaderCodeSize();
 		
 		// If using frozen table, also demat against local for comparison
 		if (Ctx->bUsingFrozenTable && Ctx->LocalCanonicalTable)
 		{
 			FSerializedShaderArchiveBuffer LocalDemat;
-			DematerializeArchiveShaders(Ctx->Materializer, Ctx->LocalCanonicalTable, SourceSerializedShaders, LocalDemat);
+			DematerializeArchiveShaders(Ctx->Materializer, Ctx->Builder.Get(), Ctx->LocalCanonicalTable, SourceSerializedShaders, LocalDemat);
 			const int64 LocalSize = LocalDemat.GetTotalShaderCodeSize();
 			
 			const float FrozenRatio = OriginalSize > 0 ? 100.0f * static_cast<float>(ShippingSize) / OriginalSize : 100.0f;
@@ -692,22 +700,16 @@ bool FIoStoreShaderLibraryProcessor::ConvertToIoStoreShaderLibrary(FContainerTar
 	// This is the same value that will be assigned to TargetFile.ChunkId after the ParallelFor.
 	const FIoChunkId LibraryChunkId = ShaderCodeArchive::GetShaderCodeArchiveChunkId(LibraryNameInfo.ChunkName, FName(LibraryNameInfo.GetFormatAndPlatformName()));
 
-	// Runtime compression is optional, and only materialization undoes it
-	IShaderRuntimeGroupCompression* RuntimeGroupCompression = nullptr;
-	if (Ctx && IsShaderRuntimeGroupCompressionEnabled())
+	// Runtime compression is optional, and only materialization undoes it. A materialization context means the
+	// D3D shader runtime, whose shaders are DXIL.
+	const bool bRuntimeGroupCompression = Ctx && FShaderRuntimeGroupCompressionDXIL::IsEnabled();
+	if (bRuntimeGroupCompression)
 	{
-		const EShaderPlatform ShaderPlatform = ShaderFormatToLegacyShaderPlatform(LibraryNameInfo.ShaderFormatName);
-		if (IShaderRuntime* ShaderRuntime = FShaderRuntimeRegistry::Get().GetRuntime(ShaderPlatform))
-		{
-			if ((RuntimeGroupCompression = ShaderRuntime->GetGroupCompression()))
-			{
-				UE_LOGF(LogIoStore, Display, "Shader runtime group compression enabled");
-			}
-		}
+		UE_LOGF(LogIoStore, Display, "Shader runtime group compression enabled");
 	}
 	
 	// Column groups need the exact layout
-	const bool bColumnGroups = Ctx != nullptr && IsShaderRuntimeBitExactEnabled() && IsShaderRuntimeColumnGroupsEnabled();
+	const bool bColumnGroups = Ctx != nullptr && IsShaderRuntimeBitExactEnabled() && FShaderColumnLayoutDXIL::IsEnabled();
 
 	// Dematerialized groups compress against the shared dictionary when there is one
 	const TArray<uint8>* Dictionary = Ctx != nullptr && !Ctx->Dictionary.IsEmpty() ? &Ctx->Dictionary : nullptr;
@@ -717,7 +719,7 @@ bool FIoStoreShaderLibraryProcessor::ConvertToIoStoreShaderLibrary(FContainerTar
 	std::atomic<bool> bAnyContainerHashFailed{false};
 
 	ParallelFor(CodeIoChunks.Num(),
-		[this, &IoStoreLibraryHeader, RuntimeGroupCompression, &SerializedShaders, &RuntimeStats, bCompressShaderGroup, &LibraryChunkId, Ctx, bColumnGroups, Dictionary, &bAnyContainerHashFailed](int32 GroupIndex)
+		[this, &IoStoreLibraryHeader, bRuntimeGroupCompression, &SerializedShaders, &RuntimeStats, bCompressShaderGroup, &LibraryChunkId, Ctx, bColumnGroups, Dictionary, &bAnyContainerHashFailed](int32 GroupIndex)
 		{
 			FIoStoreShaderGroupEntry& Group = IoStoreLibraryHeader.ShaderGroupEntries[GroupIndex];
 
@@ -726,19 +728,19 @@ bool FIoStoreShaderLibraryProcessor::ConvertToIoStoreShaderLibrary(FContainerTar
 			TArray<uint8> UncompressedGroupMemory = DecompressGroupedShaders(IoStoreLibraryHeader, Group, SerializedShaders, SmallestShaderInGroupByOrdinal);
 		
 			// If supported, compress shader runtimes
-			if (RuntimeGroupCompression)
+			if (bRuntimeGroupCompression)
 			{
-				CompressShaderGroupRuntimes(RuntimeGroupCompression, IoStoreLibraryHeader, Group, RuntimeStats, UncompressedGroupMemory);
+				CompressShaderGroupRuntimes(IoStoreLibraryHeader, Group, RuntimeStats, UncompressedGroupMemory);
 			}
 
 			// Clustering follows RGC so the expanded records can take the group's abbreviations
 			if (Ctx != nullptr)
 			{
-				ClusterShaderGroup(Ctx->Materializer, Ctx->CanonicalTable, IoStoreLibraryHeader, Group, RuntimeStats, UncompressedGroupMemory);
+				ClusterShaderGroup(Ctx->Builder.Get(), Ctx->CanonicalTable, IoStoreLibraryHeader, Group, RuntimeStats, UncompressedGroupMemory);
 			}
 
 			// Precompute the container hashes, after RGC and clustering to stay compliant
-			if (Ctx != nullptr && !PrecomputeShaderGroupContainerHashes(Ctx->Materializer, Ctx->CanonicalTable, IoStoreLibraryHeader, Group, UncompressedGroupMemory))
+			if (Ctx != nullptr && !PrecomputeShaderGroupContainerHashes(Ctx->Builder.Get(), Ctx->CanonicalTable, IoStoreLibraryHeader, Group, UncompressedGroupMemory))
 			{
 				bAnyContainerHashFailed = true;
 			}
@@ -798,7 +800,7 @@ bool FIoStoreShaderLibraryProcessor::ConvertToIoStoreShaderLibrary(FContainerTar
 	);
 	
 	// Debug stats
-	if (RuntimeGroupCompression)
+	if (bRuntimeGroupCompression)
 	{
 		UE_LOGF(
 			LogIoStore, Display,
@@ -1390,7 +1392,7 @@ static bool GetPackagedProjectNameAndTargetFormats(TConstArrayView<TUniquePtr<FC
 void FIoStoreShaderLibraryProcessor::BuildSharedMaterializationCanonicalTables(FContainerTargetFileIterator& TargetFileIterator, const FString& CookedDir, const FString& OutputDir)
 {
 	// Early out
-	if (!IsShaderRuntimeMaterializationEnabled() || GetShaderLibraryDematerializationConfig().Mode == EShaderLibrarySelection::None)
+	if (!CVarShaderRuntimeMaterializationEnabled.GetValueOnAnyThread() || GetShaderLibraryDematerializationConfig().Mode == EShaderLibrarySelection::None)
 	{
 		return;
 	}
@@ -1429,6 +1431,9 @@ void FIoStoreShaderLibraryProcessor::BuildSharedMaterializationCanonicalTables(F
 			continue;
 		}
 
+		TUniquePtr<IShaderMaterializerBuilderDXIL> OwnedBuilder = IShaderMaterializerBuilderDXIL::Create(*Materializer);
+		IShaderMaterializerBuilderDXIL* Builder = OwnedBuilder.Get();
+
 		UE_LOGF(LogIoStore, Display, "Surveying all archives for platform %d with %d workers", static_cast<int32>(Platform), NumWorkers);
 		
 		TArray<FShaderRuntimeCanonicalTable*> WorkerTables;
@@ -1466,7 +1471,7 @@ void FIoStoreShaderLibraryProcessor::BuildSharedMaterializationCanonicalTables(F
 			if (TUniquePtr<FSerializedShaderArchiveBuffer> const* Assigned = AllAssignedSerializedShaders.Find(&TargetFile))
 			{
 				UE_LOGF(LogIoStore, Display, "  Surveying pre-assigned '%ls': %d shaders", *TargetFile.NormalizedSourcePath, (*Assigned)->ShaderEntries.Num());
-				DematerializeSurveyArchive(Materializer, **Assigned, WorkerTables, NumWorkers);
+				DematerializeSurveyArchive(Builder, **Assigned, WorkerTables, NumWorkers);
 				return;
 			}
 #endif
@@ -1477,29 +1482,30 @@ void FIoStoreShaderLibraryProcessor::BuildSharedMaterializationCanonicalTables(F
 			if (LoadSerializedShaders(TargetFile, SerializedShaders, false, &FileNameInfo))
 			{
 				UE_LOGF(LogIoStore, Display, "  Surveying '%ls': %d shaders", *TargetFile.NormalizedSourcePath, SerializedShaders.ShaderEntries.Num());
-				DematerializeSurveyArchive(Materializer, SerializedShaders, WorkerTables, NumWorkers);
+				DematerializeSurveyArchive(Builder, SerializedShaders, WorkerTables, NumWorkers);
 			}
 		});
 
 		// Merge the worker tables
 		FShaderRuntimeCanonicalTable* SurveyTable = Materializer->CreateCanonicalTable();
-		Materializer->Merge(SurveyTable, WorkerTables);
+		Builder->Merge(SurveyTable, WorkerTables);
 
 		// Prune the merged table to the budget at hand
 		FShaderRuntimeCanonicalTable* CanonicalTable = Materializer->CreateCanonicalTable();
-		Materializer->Prune(CanonicalTable, SurveyTable);
-		Materializer->Commit(CanonicalTable);
+		Builder->Prune(CanonicalTable, SurveyTable);
+		Builder->Commit(CanonicalTable);
 		
 		// Cleanup
-		Materializer->Discard(SurveyTable);
+		Builder->Discard(SurveyTable);
 		for (FShaderRuntimeCanonicalTable* Table : WorkerTables)
 		{
-			Materializer->Discard(Table);
+			Builder->Discard(Table);
 		}
 		
 		// Setup context
 		FSharedMaterializationContext& Context = SharedCanonicalTables.Add(Platform);
 		Context.Materializer = Materializer;
+		Context.Builder = MoveTemp(OwnedBuilder);
 		Context.LocalCanonicalTable = CanonicalTable;
 		
 		// Try to load a frozen canonical table
@@ -1531,8 +1537,8 @@ void FIoStoreShaderLibraryProcessor::BuildSharedMaterializationCanonicalTables(F
 				}
 				else
 				{
-					Materializer->BuildDematerializationTree(FrozenTable);
-					Materializer->Commit(FrozenTable);
+					Builder->BuildDematerializationTree(FrozenTable);
+					Builder->Commit(FrozenTable);
 
 					Context.CanonicalTable = FrozenTable;
 					Context.bUsingFrozenTable = true;
@@ -1550,7 +1556,7 @@ void FIoStoreShaderLibraryProcessor::BuildSharedMaterializationCanonicalTables(F
 		}
 
 		// Shape census against the shipping table, two strided sample passes, unless it already carries shapes
-		if (IsShaderRuntimeClusteringEnabled() && !Materializer->HasShapeTable(Context.CanonicalTable))
+		if (IShaderMaterializerBuilderDXIL::IsClusteringEnabled() && !Builder->HasShapeTable(Context.CanonicalTable))
 		{
 			int32 ArchiveCount = 0;
 			TargetFileIterator.ForEachTargetFile([&](FContainerTargetFile& TargetFile)
@@ -1589,7 +1595,7 @@ void FIoStoreShaderLibraryProcessor::BuildSharedMaterializationCanonicalTables(F
 #if WITH_EDITORONLY_DATA
 					if (TUniquePtr<FSerializedShaderArchiveBuffer> const* Assigned = AllAssignedSerializedShaders.Find(&TargetFile))
 					{
-						SurveyClusterShapesArchive(Materializer, Context.CanonicalTable, **Assigned, ShapeWorkers, NumWorkers);
+						SurveyClusterShapesArchive(Builder, Context.CanonicalTable, **Assigned, ShapeWorkers, NumWorkers);
 						return;
 					}
 #endif
@@ -1598,7 +1604,7 @@ void FIoStoreShaderLibraryProcessor::BuildSharedMaterializationCanonicalTables(F
 					FSerializedShaderArchiveBuffer SerializedShaders;
 					if (LoadSerializedShaders(TargetFile, SerializedShaders, false, &FileNameInfo))
 					{
-						SurveyClusterShapesArchive(Materializer, Context.CanonicalTable, SerializedShaders, ShapeWorkers, NumWorkers);
+						SurveyClusterShapesArchive(Builder, Context.CanonicalTable, SerializedShaders, ShapeWorkers, NumWorkers);
 					}
 				});
 
@@ -1609,22 +1615,22 @@ void FIoStoreShaderLibraryProcessor::BuildSharedMaterializationCanonicalTables(F
 			{
 				for (FShaderRuntimeCanonicalTable* Worker : ShapeWorkers)
 				{
-					Materializer->Discard(Worker);
+					Builder->Discard(Worker);
 				}
 			};
 
 			// Pass one counts the windows, Prune selects the shapes
 			SurveyPass("Train Pass");
 			FShaderRuntimeCanonicalTable* CensusTable = Materializer->CreateCanonicalTable();
-			Materializer->Merge(CensusTable, ShapeWorkers);
-			Materializer->Prune(Context.CanonicalTable, CensusTable);
-			Materializer->Discard(CensusTable);
+			Builder->Merge(CensusTable, ShapeWorkers);
+			Builder->Prune(Context.CanonicalTable, CensusTable);
+			Builder->Discard(CensusTable);
 			DiscardWorkers();
 
 			// Pass two tiles with the selected shapes and learns the predictors, Commit seals the section
 			SurveyPass("Predictor Pass");
-			Materializer->Merge(Context.CanonicalTable, ShapeWorkers);
-			Materializer->Commit(Context.CanonicalTable);
+			Builder->Merge(Context.CanonicalTable, ShapeWorkers);
+			Builder->Commit(Context.CanonicalTable);
 			DiscardWorkers();
 		}
 
@@ -1633,7 +1639,7 @@ void FIoStoreShaderLibraryProcessor::BuildSharedMaterializationCanonicalTables(F
 		if (DictionaryBytes > 0 && !Context.bUsingFrozenTable)
 		{
 			const double TrainStart = FPlatformTime::Seconds();
-			const bool bColumnGroups = IsShaderRuntimeBitExactEnabled() && IsShaderRuntimeColumnGroupsEnabled();
+			const bool bColumnGroups = IsShaderRuntimeBitExactEnabled() && FShaderColumnLayoutDXIL::IsEnabled();
 			const int64 TrainBytes = FMath::Max<int64>(1, static_cast<int64>(CVarShaderLibraryDictionaryTrain.GetValueOnAnyThread()) * 1024 * 1024);
 
 			// The engine groups of every archive, their counts share out the training budget
@@ -2276,13 +2282,13 @@ void FIoStoreShaderLibraryProcessor::ProcessShaderLibraries(const FIoStoreArgume
 		// Discard local table (if separate from shipping table)
 		if (Ctx.LocalCanonicalTable && Ctx.LocalCanonicalTable != Ctx.CanonicalTable)
 		{
-			Ctx.Materializer->Discard(Ctx.LocalCanonicalTable);
+			Ctx.Builder->Discard(Ctx.LocalCanonicalTable);
 			Ctx.LocalCanonicalTable = nullptr;
 		}
 		// Discard shipping table (frozen or local)
 		if (Ctx.CanonicalTable)
 		{
-			Ctx.Materializer->Discard(Ctx.CanonicalTable);
+			Ctx.Builder->Discard(Ctx.CanonicalTable);
 			Ctx.CanonicalTable = nullptr;
 		}
 	}

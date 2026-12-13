@@ -10,8 +10,6 @@
 
 #include <atomic>
 
-class IShaderRuntimeGroupCompression;
-
 namespace UE::IoStore::Private
 {
 
@@ -33,14 +31,13 @@ TArray<uint8> DecompressGroupedShaders(
 	int32& OutSmallestShaderInGroupByOrdinal);
 
 void CompressShaderGroupRuntimes(
-	IShaderRuntimeGroupCompression* GroupCompression,
 	FIoStoreShaderCodeArchiveHeader& IoStoreLibraryHeader,
 	FIoStoreShaderGroupEntry& Group,
 	FShaderRuntimeRuntimeGroupCompressionStats& Stats,
 	TArray<uint8>& UncompressedGroupMemory);
 
 void ClusterShaderGroup(
-	IShaderRuntimeMaterializer* Materializer,
+	IShaderMaterializerBuilderDXIL* Builder,
 	FShaderRuntimeCanonicalTable* CanonicalTable,
 	FIoStoreShaderCodeArchiveHeader& IoStoreLibraryHeader,
 	FIoStoreShaderGroupEntry& Group,
@@ -56,7 +53,7 @@ void LayoutShaderGroupColumns(
 	TArray<uint8>& UncompressedGroupMemory);
 
 bool PrecomputeShaderGroupContainerHashes(
-	IShaderRuntimeMaterializer* Materializer,
+	IShaderMaterializerBuilderDXIL* Builder,
 	FShaderRuntimeCanonicalTable* CanonicalTable,
 	const FIoStoreShaderCodeArchiveHeader& IoStoreLibraryHeader,
 	const FIoStoreShaderGroupEntry& Group,
@@ -75,18 +72,19 @@ TArray<uint8> CompressShaderGroupWithDictionary(
 
 void DematerializeArchiveShaders(
 	IShaderRuntimeMaterializer* Materializer,
+	IShaderMaterializerBuilderDXIL* Builder,
 	FShaderRuntimeCanonicalTable* CanonicalTable,
 	const FSerializedShaderArchiveBuffer& SourceSerializedShaders,
 	FSerializedShaderArchiveBuffer& DestSerializedShaders);
 
 void DematerializeSurveyArchive(
-	IShaderRuntimeMaterializer* Materializer,
+	IShaderMaterializerBuilderDXIL* Builder,
 	const FSerializedShaderArchiveBuffer& Archive,
 	TArrayView<FShaderRuntimeCanonicalTable*> WorkerTables,
 	int32 NumWorkers);
 
 void SurveyClusterShapesArchive(
-	IShaderRuntimeMaterializer* Materializer,
+	IShaderMaterializerBuilderDXIL* Builder,
 	FShaderRuntimeCanonicalTable* CommittedTable,
 	const FSerializedShaderArchiveBuffer& Archive,
 	TArrayView<FShaderRuntimeCanonicalTable*> WorkerTables,

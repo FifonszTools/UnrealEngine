@@ -4,7 +4,6 @@
 #pragma once
 
 #include "IShaderRuntime.h"
-#include "ShaderRuntimeGroupCompressionDXIL.h"
 #include "D3D/ShaderRuntimeMaterializerDXIL.h"
 
 class FShaderRuntimeD3D final : public IShaderRuntime
@@ -20,12 +19,6 @@ public:
 		return &Materializer;
 	}
 
-	virtual IShaderRuntimeGroupCompression* GetGroupCompression() override
-	{
-		return &GroupCompression;
-	}
-
 private:
 	FShaderRuntimeMaterializerDXIL Materializer;
-	FShaderRuntimeGroupCompressionDXIL GroupCompression;
 };

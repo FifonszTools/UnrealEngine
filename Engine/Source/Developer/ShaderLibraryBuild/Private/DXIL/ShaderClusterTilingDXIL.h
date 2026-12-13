@@ -4,8 +4,9 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "LLVMClusterCommon.h"
-#include "LLVMClusterTable.h"
+#include "D3D/Materialization/LLVMClusterCommon.h"
+#include "D3D/Materialization/LLVMClusterTable.h"
+#include "ShaderClusteringBuilderDXIL.h"
 
 struct FClusterIgnoreTemplate
 {

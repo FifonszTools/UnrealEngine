@@ -5,11 +5,11 @@
 
 #include "CoreMinimal.h"
 
-SHADERRUNTIME_API DECLARE_LOG_CATEGORY_EXTERN(LogShaderRuntime, Log, All)
+#define UE_API SHADERRUNTIME_API
 
-SHADERRUNTIME_API bool IsShaderRuntimeMaterializationEnabled();
-SHADERRUNTIME_API bool IsShaderRuntimeGroupCompressionEnabled();
-SHADERRUNTIME_API bool IsShaderRuntimeByteAlignmentEnabled();
-SHADERRUNTIME_API bool IsShaderRuntimeBitExactEnabled();
-SHADERRUNTIME_API bool IsShaderRuntimeColumnGroupsEnabled();
-SHADERRUNTIME_API bool IsShaderRuntimeClusteringEnabled();
+UE_API DECLARE_LOG_CATEGORY_EXTERN(LogShaderRuntime, Log, All)
+
+UE_API bool IsShaderRuntimeByteAlignmentEnabled();
+UE_API bool IsShaderRuntimeBitExactEnabled();
+
+#undef UE_API

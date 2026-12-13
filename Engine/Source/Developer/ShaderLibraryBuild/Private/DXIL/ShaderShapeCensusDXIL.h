@@ -3,36 +3,10 @@
 
 #pragma once
 
-#include "ShaderRuntimeMaterializerDXILInternal.h"
-#include "Materialization/LLVMClusterCommon.h"
-#include "Materialization/LLVMClusterTable.h"
-#include "Materialization/LLVMClusterTiling.h"
+#include "D3D/Materialization/LLVMClusterCommon.h"
+#include "D3D/Materialization/LLVMClusterTable.h"
+#include "D3D/ShaderRuntimeMaterializerDXILInternal.h"
 #include "GPUReshape/DXBC/DXBCPhysicalBlockScan.h"
-#include "GPUReshape/LibCommon/ArenaAllocator.h"
-
-class FShaderRuntimeClusteringDXIL
-{
-public:
-	static bool IsClustered(const LLVMBlock& Block);
-
-	static bool ClusterFunctionBlock(LLVMBlock& Block, const FLLVMClusterTable& Table, const FClusterNumbering& Numbering, bool bByteAlignedRecords);
-
-	static bool ExpandFunctionBlock(LLVMBlock& Block, const FLLVMClusterTable& Table, const FClusterExpandContext& Expand);
-
-	static bool VerifyFunctionBlock(const TArray<LLVMRecord, TArenaAllocator<>>& OriginalRecords, const TArray<LLVMBlockElement, TArenaAllocator<>>& OriginalElements, const LLVMBlock& Clustered, const FLLVMClusterTable& Table, uint32 TypeBias);
-
-	static void DedupeParts(DXBCPhysicalBlockScan& Scan, const FLLVMClusterTable& Table);
-
-	static void RestoreParts(DXBCPhysicalBlockScan& Scan, const FLLVMClusterTable& Table);
-
-	static uint32 EstimateRecordBits(const LLVMBlock& Block, const LLVMRecord& Record);
-
-	static bool IsInstructionRecord(uint32 Id);
-
-	static uint64 HashPart(const DXBCPhysicalBlock& Block);
-};
-
-#if WITH_EDITORONLY_DATA
 
 struct FClusterCensusShape
 {
@@ -64,6 +38,7 @@ struct FClusterCensusPart
 	TArray<uint8> Bytes;
 };
 
+/** Shape and container part statistics gathered over a sample of shaders, from which a cluster table is selected */
 struct FLLVMClusterCensus
 {
 	/** Template hash -> occurrence stats */
@@ -104,11 +79,9 @@ public:
 
 	static void Merge(FLLVMClusterCensus& Dest, const FLLVMClusterCensus& Source);
 
-	static void Select(FLLVMClusterTable& Dest, const FLLVMClusterCensus& Source, int64 ShapeBudgetBytes, int64 PartsBudgetBytes, float MinGain);
+	/** Select shapes and parts of Source into Dest under budget, DestCensus starts over with the selection figures */
+	static void Select(FLLVMClusterTable& Dest, FLLVMClusterCensus& DestCensus, const FLLVMClusterCensus& Source, int64 ShapeBudgetBytes, int64 PartsBudgetBytes, float MinGain);
 
-	static void Commit(FLLVMClusterTable& Table, int64 ShapeBudgetBytes);
-
-	static void Describe(const FLLVMClusterTable& Table, FStringBuilderBase& Builder);
+	/** Seal a selected table, Census supplies the shape templates of the tiling pass and may be null */
+	static void Commit(FLLVMClusterTable& Table, const FLLVMClusterCensus* Census, int64 ShapeBudgetBytes);
 };
-
-#endif // WITH_EDITORONLY_DATA

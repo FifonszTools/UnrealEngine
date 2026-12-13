@@ -10,6 +10,33 @@
 struct FBitcodeArena;
 struct LLVMBlockMetadata;
 
+inline constexpr uint32 GColumnChecksumBytes = 16;
+
+inline uint64 ColumnKey(EColumnKind Kind, uint32 BlockId, uint32 RecordId, uint32 Slot)
+{
+	return (static_cast<uint64>(Kind) << GColumnKeyKindShift) | (static_cast<uint64>(BlockId & 0xFF) << GColumnKeyBlockShift) | (static_cast<uint64>(RecordId) << GColumnKeyRecordShift) | Slot;
+}
+
+inline EColumnKind OpsKind(uint32 BlockId)
+{
+	switch (static_cast<LLVMReservedBlock>(BlockId))
+	{
+		case LLVMReservedBlock::Module:
+			return EColumnKind::OpsModule;
+		case LLVMReservedBlock::Type:
+			return EColumnKind::OpsType;
+		case LLVMReservedBlock::Constants:
+			return EColumnKind::OpsConstants;
+		case LLVMReservedBlock::Metadata:
+		case LLVMReservedBlock::MetadataAttachment:
+			return EColumnKind::OpsMetadata;
+		case LLVMReservedBlock::Function:
+			return EColumnKind::OpsFunction;
+		default:
+			return EColumnKind::OpsOther;
+	}
+}
+
 class FColumnDecoderDXIL
 {
 public:
@@ -60,7 +87,5 @@ private:
 class FShaderRuntimeColumnsDXIL
 {
 public:
-	static bool LayoutShader(const FShaderRuntimeGroupShader& Shader, bool bByteAlignedRecords, FShaderColumnWriter& Writer);
-
 	static FColumnFormatCache& FormatCache(FShaderColumnGroupState& State, const FShaderColumnCursors& Cursors);
 };

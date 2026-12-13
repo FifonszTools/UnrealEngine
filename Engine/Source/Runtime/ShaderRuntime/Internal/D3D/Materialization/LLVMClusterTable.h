@@ -6,9 +6,6 @@
 #include "CoreMinimal.h"
 #include "Containers/BitArray.h"
 #include "Serialization/Archive.h"
-#include "Templates/UniquePtr.h"
-
-struct FLLVMClusterCensus;
 
 inline constexpr int32 GLLVMClusterSlotModeCount = 8;
 
@@ -78,6 +75,8 @@ struct FLLVMClusterPart
 	uint32 Length = 0;
 };
 
+#define UE_API SHADERRUNTIME_API
+
 struct FLLVMClusterTable
 {
 	FLLVMClusterTable();
@@ -111,9 +110,9 @@ struct FLLVMClusterTable
 		return Ar;
 	}
 
-	void Reset();
+	UE_API void Reset();
 
-	int32 FindPart(uint64 Hash) const;
+	UE_API int32 FindPart(uint64 Hash) const;
 
 	/** Shapes ordered by rank */
 	TArray<FLLVMClusterShape> Shapes;
@@ -136,14 +135,11 @@ struct FLLVMClusterTable
 	/** Template hash -> rank */
 	TMap<uint64, uint32> RankOfHash;
 
-#if WITH_EDITORONLY_DATA
-	/** Census state gathered before commit */
-	TUniquePtr<FLLVMClusterCensus> Census;
-#endif
-
 	/** Whether shapes and parts have been selected under budget */
 	bool bSelected = false;
 
 	/** Whether the section is sealed for encoding */
 	bool bCommitted = false;
 };
+
+#undef UE_API

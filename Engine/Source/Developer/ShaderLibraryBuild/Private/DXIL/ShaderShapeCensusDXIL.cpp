@@ -1,9 +1,12 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-#include "ShaderRuntimeClusteringDXIL.h"
-#include "ShaderRuntimeCommon.h"
+#include "ShaderShapeCensusDXIL.h"
+#include "D3D/ShaderRuntimeClusteringDXIL.h"
 #include "Hash/xxhash.h"
+#include "ShaderClusteringBuilderDXIL.h"
+#include "ShaderClusterTilingDXIL.h"
+#include "ShaderRuntimeCommon.h"
 
 #if WITH_EDITORONLY_DATA
 
@@ -199,7 +202,7 @@ void FShaderRuntimeShapeCensusDXIL::SurveyParts(DXBCPhysicalBlockScan& Scan, FLL
 		}
 
 		// Non DXIL parts of some size
-		FClusterCensusPart& Part = Worker.Parts.FindOrAdd(FShaderRuntimeClusteringDXIL::HashPart(Block));
+		FClusterCensusPart& Part = Worker.Parts.FindOrAdd(FShaderClusteringBuilderDXIL::HashPart(Block));
 		Part.Count++;
 
 		// Bytes kept on first sight
@@ -290,7 +293,7 @@ static bool PartHashLess(const FCensusPartCandidate& A, const FCensusPartCandida
 	return A.Hash < B.Hash;
 }
 
-void FShaderRuntimeShapeCensusDXIL::Select(FLLVMClusterTable& Dest, const FLLVMClusterCensus& Source, int64 ShapeBudgetBytes, int64 PartsBudgetBytes, float MinGain)
+void FShaderRuntimeShapeCensusDXIL::Select(FLLVMClusterTable& Dest, FLLVMClusterCensus& DestCensus, const FLLVMClusterCensus& Source, int64 ShapeBudgetBytes, int64 PartsBudgetBytes, float MinGain)
 {
 	constexpr uint32 ReservedSuccessors = 5;
 	constexpr uint32 SuccessorReserveBytes = GCensusSuccessorCountBytes + ReservedSuccessors * GCensusSuccessorRankBytes;
@@ -421,11 +424,11 @@ void FShaderRuntimeShapeCensusDXIL::Select(FLLVMClusterTable& Dest, const FLLVMC
 	}
 
 	// Selection figures kept for the commit time report
-	Dest.Census = MakeUnique<FLLVMClusterCensus>();
-	Dest.Census->ShapeSavings.Reserve(Admitted.Num());
+	DestCensus = FLLVMClusterCensus();
+	DestCensus.ShapeSavings.Reserve(Admitted.Num());
 	for (const FCensusShapeCandidate& Candidate : Admitted)
 	{
-		Dest.Census->ShapeSavings.Add(Candidate.Saved);
+		DestCensus.ShapeSavings.Add(Candidate.Saved);
 	}
 
 	Dest.bSelected = true;
@@ -478,7 +481,7 @@ static bool SucceedsMore(const FCensusSuccessor& A, const FCensusSuccessor& B)
 	return A.Count != B.Count ? A.Count > B.Count : A.Rank < B.Rank;
 }
 
-void FShaderRuntimeShapeCensusDXIL::Commit(FLLVMClusterTable& Table, int64 ShapeBudgetBytes)
+void FShaderRuntimeShapeCensusDXIL::Commit(FLLVMClusterTable& Table, const FLLVMClusterCensus* Census, int64 ShapeBudgetBytes)
 {
 	constexpr int32 MaxSuccessors = 64;
 	constexpr uint32 MaxSuccessorRank = MAX_uint16;
@@ -491,7 +494,6 @@ void FShaderRuntimeShapeCensusDXIL::Commit(FLLVMClusterTable& Table, int64 Shape
 	}
 
 	// Without a tiling pass there are no templates
-	const FLLVMClusterCensus* Census = Table.Census.Get();
 	if (!Census || Census->Templates.IsEmpty())
 	{
 		UE_LOGF(LogShaderRuntime, Warning, "Committing shape table without a tiling pass, no shape is usable");
@@ -629,7 +631,6 @@ void FShaderRuntimeShapeCensusDXIL::Commit(FLLVMClusterTable& Table, int64 Shape
 	}
 
 	// Seal
-	Table.Census.Reset();
 	Table.bCommitted = true;
 
 	// Report
@@ -647,21 +648,6 @@ void FShaderRuntimeShapeCensusDXIL::Commit(FLLVMClusterTable& Table, int64 Shape
 		"Shape table committed: %d shapes (%d usable), %dKB templates, %dKB entries with slot modes (%d predicted slots), %dKB successor ranks (%d lists kept, %d trimmed to fit), %lldKB resident of %lldKB budget, %d parts (%dKB)",
 		Table.Shapes.Num(), UsableShapes, Table.Templates.Num() / GCensusKilobyte, EntryBytes / GCensusKilobyte, PredictedSlots,
 		SuccessorBytes / GCensusKilobyte, ListsKept, TrimmedLists, ResidentBytes / GCensusKilobyte, ShapeBudgetBytes / GCensusKilobyte, Table.Parts.Num(), Table.PartBytes.Num() / GCensusKilobyte
-	);
-}
-
-void FShaderRuntimeShapeCensusDXIL::Describe(const FLLVMClusterTable& Table, FStringBuilderBase& Builder)
-{
-	int32 UsableShapes = 0;
-	for (const FLLVMClusterShape& Shape : Table.Shapes)
-	{
-		UsableShapes += Shape.TemplateLength > 0;
-	}
-
-	Builder << FString::Printf(
-		TEXT("\tCluster Shape Table: %d shapes (%d usable), %db templates, %db entries, %db successor ranks, %d parts (%db), %s\n"),
-		Table.Shapes.Num(), UsableShapes, Table.Templates.Num(), Table.Shapes.Num() * static_cast<int32>(GCensusShapeEntryBytes), Table.Successors.Num() * static_cast<int32>(GCensusSuccessorRankBytes),
-		Table.Parts.Num(), Table.PartBytes.Num(), Table.bCommitted ? TEXT("committed") : (Table.bSelected ? TEXT("selected") : TEXT("empty"))
 	);
 }
 

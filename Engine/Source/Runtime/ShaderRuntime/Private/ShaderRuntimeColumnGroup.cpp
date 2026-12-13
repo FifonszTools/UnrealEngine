@@ -38,92 +38,6 @@ private:
 	TArray<FShaderColumnCursor, TInlineAllocator<GShaderColumnInlineCursors>> Storage;
 };
 
-int32 FShaderColumnWriter::ColumnIndex(uint64 Key)
-{
-	if (const int32* Existing = Index.Find(Key))
-	{
-		return *Existing;
-	}
-
-	Index.Add(Key, Data.Num());
-	Keys.Add(Key);
-	Last.Add(0);
-	Data.AddDefaulted();
-
-	return Data.Num() - 1;
-}
-
-TArray<uint8>& FShaderColumnWriter::Column(uint64 Key)
-{
-	return Data[ColumnIndex(Key)];
-}
-
-void FShaderColumnWriter::Value(uint64 Key, uint64 InValue)
-{
-	ShaderColumnWriteVarUInt(Column(Key), InValue);
-}
-
-void FShaderColumnWriter::Delta(uint64 Key, uint64 InValue)
-{
-	const int32 Column = ColumnIndex(Key);
-	const int64 Difference = static_cast<int64>(InValue - Last[Column]);
-	Last[Column] = InValue;
-	ShaderColumnWriteVarUInt(Data[Column], ShaderColumnZigZagEncode(Difference));
-}
-
-void FShaderColumnWriter::Bytes(uint64 Key, const void* Ptr, int64 Count)
-{
-	Column(Key).Append(static_cast<const uint8*>(Ptr), static_cast<int32>(Count));
-}
-
-void FShaderColumnWriter::BeginShader()
-{
-	for (uint64& Value : Last)
-	{
-		Value = 0;
-	}
-}
-
-void FShaderColumnWriter::Finish(int32 ShaderCount, TArray<uint8>& Out) const
-{
-	TArray<int32> Order;
-	Order.SetNumUninitialized(Keys.Num());
-	for (int32 i = 0; i < Keys.Num(); i++)
-	{
-		Order[i] = i;
-	}
-
-	Order.Sort([this](int32 A, int32 B) { return Keys[A] < Keys[B]; });
-
-	int64 Total = 0;
-	for (const TArray<uint8>& Column : Data)
-	{
-		Total += Column.Num();
-	}
-
-	Out.Reserve(Out.Num() + static_cast<int32>(Total) + Keys.Num() * (sizeof(uint64) + sizeof(uint32)));
-
-	// Header and directory
-	Out.Append(reinterpret_cast<const uint8*>(&GShaderColumnGroupMagic), sizeof(GShaderColumnGroupMagic));
-	Out.Append(reinterpret_cast<const uint8*>(&GShaderColumnGroupVersion), sizeof(GShaderColumnGroupVersion));
-	ShaderColumnWriteVarUInt(Out, static_cast<uint64>(ShaderCount));
-	ShaderColumnWriteVarUInt(Out, static_cast<uint64>(Keys.Num()));
-
-	uint64 PreviousKey = 0;
-	for (int32 Column : Order)
-	{
-		ShaderColumnWriteVarUInt(Out, Keys[Column] - PreviousKey);
-		ShaderColumnWriteVarUInt(Out, static_cast<uint64>(Data[Column].Num()));
-		PreviousKey = Keys[Column];
-	}
-
-	// Columns in key order
-	for (int32 Column : Order)
-	{
-		Out.Append(Data[Column]);
-	}
-}
-
 int32 FShaderColumnCursors::FindColumn(uint64 Key) const
 {
 	int32 Low = 0;
@@ -425,24 +339,6 @@ bool FShaderColumnGroupReader::Open(TConstArrayView<uint8> Group, int32 ShaderIn
 	}
 
 	return Walk(ShaderIndex, Materializer);
-}
-
-bool FShaderColumnGroup::Layout(TConstArrayView<FShaderRuntimeGroupShader> Shaders, IShaderRuntimeMaterializer& Materializer, const FShaderRuntimeMaterializationInfo& Info, TArray<uint8>& Out)
-{
-	FShaderColumnWriter Writer;
-	for (int32 i = 0; i < Shaders.Num(); i++)
-	{
-		// Delta columns restart at every shader, a cursor needs no value state
-		Writer.BeginShader();
-		if (!Materializer.LayoutColumnShader(Shaders[i], Info, Writer))
-		{
-			return false;
-		}
-	}
-
-	Writer.Finish(Shaders.Num(), Out);
-
-	return true;
 }
 
 bool FShaderColumnGroup::Index(TConstArrayView<uint8> Group, FShaderColumnGroupState& State, IShaderRuntimeMaterializer& Materializer)
