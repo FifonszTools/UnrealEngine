@@ -63,8 +63,10 @@ namespace UE::RealtimeRecorder
 		/** Maximum frame index entries to retain. Zero disables the index. Video continues if the index overflows. */
 		int32 MaxFrameRecords = 1 << 20;
 #if WITH_DEV_AUTOMATION_TESTS
-		/** Session-local stall injection. Tests release it before draining the encoder. */
+		/** Session-local stall injection per encoded frame. */
 		TSharedPtr<std::atomic<int32>> TestEncodeDelayMs;
+		/** Elapsed join time at the last decision to keep waiting for the encoder. */
+		TSharedPtr<std::atomic<double>> TestEncodeJoinWaitSeconds;
 #endif
 	};
 

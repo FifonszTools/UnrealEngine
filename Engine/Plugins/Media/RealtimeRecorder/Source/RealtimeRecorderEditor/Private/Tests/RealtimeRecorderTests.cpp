@@ -600,8 +600,8 @@ void FRealtimeRecorderSpec::Define()
 
 			const int32 NumFrames = Burst == EBurst::Stalled ? 16 : 3;
 			static constexpr uint64 BaseEngineFrame = 1000;
-			// Three frames at two seconds each exceed the old five-second join limit while making progress.
-			const int32 StallMs = Burst == EBurst::SlowDrain ? 2000 : 60;
+			// Leave more than five seconds of work even if encoding overlaps the two-second readback drain.
+			const int32 StallMs = Burst == EBurst::SlowDrain ? 2500 : 60;
 			const FString Path = FPaths::ConvertRelativePathToFull(Recorder->GetFileDirectory() / TestDirectory /
 				(Codec == EVideoCodec::VP9 ? TEXT("provided_vp9_stalled.mp4") : TEXT("provided_stalled.mp4")));
 			IFileManager::Get().Delete(*Path, false, true, true);
@@ -619,6 +619,10 @@ void FRealtimeRecorderSpec::Define()
 			Sinks.Add(UE::RealtimeRecorder::MakeMp4Sink(Path));
 
 			Settings.TestEncodeDelayMs = MakeShared<std::atomic<int32>>(StallMs);
+			if (Burst == EBurst::SlowDrain)
+			{
+				Settings.TestEncodeJoinWaitSeconds = MakeShared<std::atomic<double>>(0.0);
+			}
 
 			FString Error;
 			const TSharedPtr<UE::RealtimeRecorder::FRealtimeRecording, ESPMode::ThreadSafe> Recording =
@@ -678,6 +682,11 @@ void FRealtimeRecorderSpec::Define()
 			TestEqual(TEXT("state"), Result.State, UE::RealtimeRecorder::ERecordingState::Finalized);
 			TestTrue(FString::Printf(TEXT("no error (%s)"), *Result.Error), Result.Error.IsEmpty());
 			TestEqual(TEXT("all pushes accepted"), State->AcceptedCount, NumFrames);
+			if (Burst == EBurst::SlowDrain)
+			{
+				const double JoinSeconds = Settings.TestEncodeJoinWaitSeconds->load();
+				TestTrue(FString::Printf(TEXT("encoder join kept waiting beyond five seconds (%.3f s)"), JoinSeconds), JoinSeconds > 5.0);
+			}
 			TestEqual(TEXT("FramesAccepted"), Result.Counters.FramesAccepted, static_cast<int64>(NumFrames));
 			TestEqual(TEXT("FramesDropped"), Result.Counters.FramesDropped, static_cast<int64>(0));
 			TestEqual(TEXT("PushWaitTimeouts"), Result.Counters.PushWaitTimeouts, static_cast<int64>(0));

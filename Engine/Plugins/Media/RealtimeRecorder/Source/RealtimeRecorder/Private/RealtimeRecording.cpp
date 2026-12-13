@@ -1261,8 +1261,6 @@ namespace UE::RealtimeRecorder
 		}
 		// FRunnableThread::Kill(true) has no timeout, and an encoder call that never returns (a GPU fault in the driver)
 		// would hold this stop, and a shutdown waiting on it, forever.
-		Stop();
-		const double JoinStart = FPlatformTime::Seconds();
 		const bool bPacedCpu = !bUseRhiCopyPool && Settings.PushWaitTimeoutSeconds > 0.0;
 		const auto GetFramesWritten = [this]()
 		{
@@ -1270,26 +1268,31 @@ namespace UE::RealtimeRecorder
 			return Counters.FramesWritten;
 		};
 		int64 LastWritten = bPacedCpu ? GetFramesWritten() : 0;
+		Stop();
+		const double JoinStart = FPlatformTime::Seconds();
 		double LastProgress = JoinStart;
 		while (EncodeThreadHandOff.load() != static_cast<int32>(EEncodeThreadHandOff::Exited))
 		{
-			const double Now = FPlatformTime::Seconds();
-			// Only completed video packets buy more time. A discard restores the original deadline.
 			const bool bAllowExtension = bPacedCpu && bKeepOutputOnFinish.load();
-			if (bAllowExtension)
+			const int64 Written = bAllowExtension ? GetFramesWritten() : 0;
+			// A packet can be written while we wait for StateLock. Timestamp the observation after the read.
+			const double Now = FPlatformTime::Seconds();
+			if (Written > LastWritten)
 			{
-				const int64 Written = GetFramesWritten();
-				if (Written > LastWritten)
-				{
-					LastWritten = Written;
-					LastProgress = Now;
-				}
+				LastWritten = Written;
+				LastProgress = Now;
 			}
 			const double WaitStart = bAllowExtension ? LastProgress : JoinStart;
 			if (Now - WaitStart >= Private::EncodeThreadJoinTimeoutSeconds || Now - JoinStart >= Private::MaxPacedCpuJoinSeconds)
 			{
 				break;
 			}
+#if WITH_DEV_AUTOMATION_TESTS
+			if (Settings.TestEncodeJoinWaitSeconds)
+			{
+				Settings.TestEncodeJoinWaitSeconds->store(Now - JoinStart);
+			}
+#endif
 			FPlatformProcess::SleepNoStats(0.001f);
 		}
 		// The thread still runs in this object and its encoder if the exchange below wins; set up before it, so the thread sees
