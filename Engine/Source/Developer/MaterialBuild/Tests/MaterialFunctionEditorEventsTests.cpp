@@ -86,8 +86,11 @@ TEST_CASE("MaterialBuild::FunctionEditorEvents::InputsOutputsAndCallPins", "[Mat
 	CHECK(Outputs[0].ExpressionOutputId == Output->Id);
 	CHECK(Outputs[0].Output.OutputName == FName(TEXT("Result")));
 
+	// The material editor offers the function for a pin through these masks: inputs for an output pin, outputs for an input pin.
 	Function->UpdateInputOutputTypes();
-	CHECK(Function->CombinedInputTypes != 0);
+	CHECK(Function->CombinedInputTypes == (ScaleInput->GetInputValueType(0) | ValueInput->GetInputValueType(0)));
+	CHECK(Function->CombinedOutputTypes == Output->GetOutputValueType(0));
+	CHECK(Function->CombinedOutputTypes != 0);
 
 	// A call takes its pins from the function, keeps the links to an output whose name changed and breaks the links to an output
 	// that was removed.
@@ -195,8 +198,14 @@ TEST_CASE("MaterialBuild::FunctionEditorEvents::LoadFixups", "[MaterialBuild][Fu
 	LegacyData.FunctionExpressions_DEPRECATED.Add(LegacyCall);
 	LegacyData.FunctionExpressions_DEPRECATED.Add(LegacyOutput);
 
+	// A type mask saved before the function it reaches changed is replaced on load.
+	Function->CombinedOutputTypes = MCT_StaticBool;
+
 	Function->SetFlags(RF_NeedPostLoad);
 	Function->ConditionalPostLoad();
+
+	CHECK(Function->CombinedOutputTypes == LegacyOutput->GetOutputValueType(0));
+	CHECK(Function->CombinedOutputTypes != MCT_StaticBool);
 
 	CHECK(LegacyData.FunctionExpressions_DEPRECATED.IsEmpty());
 	const TConstArrayView<TObjectPtr<UMaterialExpression>> Expressions = Function->GetExpressions();

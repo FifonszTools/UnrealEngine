@@ -104,10 +104,9 @@ void FMaterialFunctionEditorEvents::PostLoadEditorOnly()
 
 	FMaterialFunctionBuildData& BuildData = Function.GetPartial<FMaterialFunctionBuildData>();
 
-	if (Function.CombinedOutputTypes == 0)
-	{
-		Function.UpdateInputOutputTypes();
-	}
+	// Recomputed on every load, not only when unset: an output can pass on the type of a called function, which may have
+	// changed since this function was saved.
+	Function.UpdateInputOutputTypes();
 	BuildData.UpdateDependentFunctionCandidates();
 
 	BuildData.bAllExpressionsLoadedCorrectly = true;
@@ -255,8 +254,7 @@ void FMaterialFunctionEditorEvents::UpdateInputOutputTypes()
 		}
 		else if (UMaterialExpressionFunctionOutput* OutputExpression = Cast<UMaterialExpressionFunctionOutput>(CurrentExpression))
 		{
-			// Output types are combined into CombinedInputTypes, so CombinedOutputTypes stays zero and PostLoad recomputes both on every load
-			Function.CombinedInputTypes |= OutputExpression->GetOutputValueType(0);
+			Function.CombinedOutputTypes |= OutputExpression->GetOutputValueType(0);
 		}
 	}
 }
