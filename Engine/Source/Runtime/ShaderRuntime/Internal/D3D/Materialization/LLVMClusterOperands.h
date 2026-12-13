@@ -3,6 +3,9 @@
 
 #pragma once
 
+// GPU Reshape and the D3D runtime headers are only on the include path for Desktop platforms
+#if WITH_SHADER_RUNTIME_D3D
+
 #include "CoreMinimal.h"
 #include "LLVMClusterCommon.h"
 #include "D3D/Materialization/LLVMTableHandler.h"
@@ -153,3 +156,5 @@ inline void ClassifyOperands(const LLVMRecord& Record, TArray<EClusterOperandCla
 		FClusterClassifyAbsolute{ &Classes }
 	);
 }
+
+#endif // WITH_SHADER_RUNTIME_D3D

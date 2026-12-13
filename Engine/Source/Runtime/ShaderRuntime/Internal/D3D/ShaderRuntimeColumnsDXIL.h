@@ -3,6 +3,9 @@
 
 #pragma once
 
+// GPU Reshape and the D3D runtime headers are only on the include path for Desktop platforms
+#if WITH_SHADER_RUNTIME_D3D
+
 #include "Columns/ColumnFormat.h"
 #include "GPUReshape/DXBC/DXBCPhysicalBlockScan.h"
 #include "GPUReshape/DXILPhysicalBlockScan.h"
@@ -89,3 +92,5 @@ class FShaderRuntimeColumnsDXIL
 public:
 	static FColumnFormatCache& FormatCache(FShaderColumnGroupState& State, const FShaderColumnCursors& Cursors);
 };
+
+#endif // WITH_SHADER_RUNTIME_D3D

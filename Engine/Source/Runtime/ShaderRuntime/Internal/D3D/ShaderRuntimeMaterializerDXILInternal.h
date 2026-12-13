@@ -3,6 +3,9 @@
 
 #pragma once
 
+// GPU Reshape and the D3D runtime headers are only on the include path for Desktop platforms
+#if WITH_SHADER_RUNTIME_D3D
+
 #include "D3D/ShaderRuntimeMaterializerDXIL.h"
 #include "D3D/Materialization/LLVMTableHandler.h"
 #include "D3D/Materialization/LLVMUtils.h"
@@ -226,3 +229,5 @@ namespace Indexing
 		return Index - Context.ValueHeads.CanonicalBias;
 	}
 }
+
+#endif // WITH_SHADER_RUNTIME_D3D

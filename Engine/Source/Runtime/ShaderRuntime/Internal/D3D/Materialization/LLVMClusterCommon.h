@@ -3,6 +3,9 @@
 
 #pragma once
 
+// GPU Reshape and the D3D runtime headers are only on the include path for Desktop platforms
+#if WITH_SHADER_RUNTIME_D3D
+
 #include "CoreMinimal.h"
 #include "Serialization/VarInt.h"
 #include "GPUReshape/LibCommon/ArenaAllocator.h"
@@ -327,3 +330,4 @@ inline uint64 ClusterReadVarUInt(const uint8*& Ptr)
 	return Value;
 }
 
+#endif // WITH_SHADER_RUNTIME_D3D

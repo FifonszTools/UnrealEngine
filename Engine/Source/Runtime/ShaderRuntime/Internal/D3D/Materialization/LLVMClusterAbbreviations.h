@@ -3,6 +3,9 @@
 
 #pragma once
 
+// GPU Reshape and the D3D runtime headers are only on the include path for Desktop platforms
+#if WITH_SHADER_RUNTIME_D3D
+
 #include "CoreMinimal.h"
 #include "Algo/StableSort.h"
 #include "LLVMClusterCommon.h"
@@ -359,3 +362,5 @@ inline void AssignAbbreviation(const LLVMBlock& Block, LLVMRecord& Record, const
 		Record.abbreviation.abbreviationId = static_cast<uint32>(Pick);
 	}
 }
+
+#endif // WITH_SHADER_RUNTIME_D3D
