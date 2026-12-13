@@ -5,63 +5,12 @@
 
 #include "Engine/Texture.h"
 #include "RenderAssetsLogs.h"
-#include "Misc/Compression.h"
 #include "Misc/SecureHash.h"
 
 #if WITH_EDITOR
 #include "DerivedDataCache.h"
 #include "DerivedDataRequestOwner.h"
 #endif
-
-#if WITH_EDITOR
-
-void FVirtualTextureTileOffsetData::Init(uint32 InWidth, uint32 InHeight)
-{
-	Width = FMath::Max(InWidth, 1u);
-	Height = FMath::Max(InHeight, 1u);
-
-	const uint32 SizePadded = FMath::RoundUpToPowerOfTwo(FMath::Max(Width, Height));
-	MaxAddress = SizePadded * SizePadded;
-
-	Addresses.Empty();
-	Offsets.Empty();
-	TileStates.Empty(MaxAddress);
-	TileStates.Add(false, MaxAddress);
-}
-
-void FVirtualTextureTileOffsetData::AddTile(uint32 InAddress)
-{
-	TileStates[InAddress] = true;
-}
-
-void FVirtualTextureTileOffsetData::Finalize()
-{
-	uint32 Offset = 0;
-	uint32 StartAddress = 0;
-	bool bCurrentState = TileStates[0];
-
-	Addresses.Add(StartAddress);
-	Offsets.Add(bCurrentState ? Offset : ~0u);
-
-	for (uint32 Address = 1; Address < MaxAddress; ++Address)
-	{
-		const bool bState = TileStates[Address];
-		if (bState != bCurrentState)
-		{
-			Offset += bCurrentState ? Address - StartAddress : 0;
-
-			StartAddress = Address;
-			bCurrentState = bState;
-
-			Addresses.Add(StartAddress);
-			Offsets.Add(bCurrentState ? Offset : ~0u);
-		}
-	}
-
-	TileStates.Empty();
-}
-
-#endif // WITH_EDITOR
 
 uint32 FVirtualTextureTileOffsetData::GetTileOffset(uint32 InAddress) const
 {
@@ -422,125 +371,6 @@ void FVirtualTextureBuiltData::Serialize(FArchive& Ar, UObject* Owner, int32 Fir
 
 		SerialzeChunkId++;
 	}
-}
-
-struct FBulkDataLockedScope
-{
-	~FBulkDataLockedScope()
-	{
-		if (BulkData)
-		{
-			BulkData->Unlock();
-		}
-	}
-
-	const FByteBulkData* BulkData = nullptr;
-};
-
-bool FVirtualTextureBuiltData::ValidateData(FStringView const& InDDCDebugContext, bool bValidateCompression) const
-{
-	TRACE_CPUPROFILER_EVENT_SCOPE(FVirtualTextureBuiltData::ValidateCompression);
-
-	const uint32 TilePixelSize = GetPhysicalTileSize();
-	TArray<uint8> UncompressedResult;
-	FSharedBuffer ChunkDataDDC;
-
-	const FString TextureName(InDDCDebugContext);
-
-	bool bResult = true;
-	for (int32 ChunkIndex = 0; bResult && ChunkIndex < Chunks.Num(); ++ChunkIndex)
-	{
-		const FVirtualTextureDataChunk& Chunk = Chunks[ChunkIndex];
-		FBulkDataLockedScope BulkDataLockedScope;
-
-		const void* ChunkData = nullptr;
-		int64 ChunkDataSize = 0;
-		if (Chunk.BulkData.GetBulkDataSize() > 0)
-		{
-			ChunkDataSize = Chunk.BulkData.GetBulkDataSize();
-			ChunkData = Chunk.BulkData.LockReadOnly();
-			BulkDataLockedScope.BulkData = &Chunk.BulkData;
-		}
-#if WITH_EDITOR
-		else
-		{
-			ChunkDataDDC.Reset();
-			using namespace UE::DerivedData;
-			FRequestOwner BlockingOwner(EPriority::Blocking);
-			GetCache().GetValue({{{InDDCDebugContext}, ConvertLegacyCacheKey(Chunk.DerivedDataKey)}}, BlockingOwner, [&ChunkDataDDC](FCacheGetValueResponse&& Response)
-			{
-				ChunkDataDDC = Response.Value.GetData().Decompress();
-			});
-			BlockingOwner.Wait();
-
-			if (ChunkDataDDC.IsNull())
-			{
-				UE_LOGF(LogTexture, Log, "Virtual Texture %ls failed to retrieve DDC data (%ls) for chunk %d", *TextureName, *Chunk.DerivedDataKey, ChunkIndex);
-				bResult = false;
-				break;
-			}
-
-			ChunkData = ChunkDataDDC.GetData();
-			ChunkDataSize = ChunkDataDDC.GetSize();
-		}
-#endif // WITH_EDITOR
-
-		if (!ChunkData || ChunkDataSize < sizeof(FVirtualTextureChunkHeader))
-		{
-			UE_LOGF(LogTexture, Error, "Virtual Texture %ls has invalid size %lld for chunk %d", *TextureName, ChunkDataSize, ChunkIndex);
-			bResult = false;
-			break;
-		}
-
-		FSHAHash Hash;
-		FSHA1::HashBuffer(ChunkData, ChunkDataSize, Hash.Hash);
-		if (Hash != Chunk.BulkDataHash)
-		{
-			UE_LOGF(LogTexture, Error, "Virtual Texture %ls has invalid hash for chunk %d", *TextureName, ChunkIndex);
-			bResult = false;
-			break;
-		}
-
-		if (bValidateCompression && IsLegacyData())
-		{
-			uint32 TileIndex = TileIndexPerChunk[ChunkIndex];
-			while (bResult && TileIndex < TileIndexPerChunk[ChunkIndex + 1])
-			{
-				for (uint32 LayerIndex = 0u; LayerIndex < GetNumLayers(); ++LayerIndex)
-				{
-					const EVirtualTextureCodec VTCodec = Chunk.CodecType[LayerIndex];
-					const EPixelFormat LayerFormat = LayerTypes[LayerIndex];
-					const uint32 TileWidthInBlocks = FMath::DivideAndRoundUp(TilePixelSize, (uint32)GPixelFormats[LayerFormat].BlockSizeX);
-					const uint32 TileHeightInBlocks = FMath::DivideAndRoundUp(TilePixelSize, (uint32)GPixelFormats[LayerFormat].BlockSizeY);
-					const uint32 PackedStride = TileWidthInBlocks * GPixelFormats[LayerFormat].BlockBytes;
-					const size_t PackedOutputSize = PackedStride * TileHeightInBlocks;
-
-					if (VTCodec == EVirtualTextureCodec::ZippedGPU_DEPRECATED)
-					{
-						const uint32 TileOffset = GetTileOffset_Legacy(ChunkIndex, TileIndex);
-						const uint32 NextTileOffset = GetTileOffset_Legacy(ChunkIndex, TileIndex + 1);
-						check(NextTileOffset >= TileOffset);
-						if (NextTileOffset > TileOffset)
-						{
-							const uint32 CompressedTileSize = NextTileOffset - TileOffset;
-
-							UncompressedResult.SetNumUninitialized(PackedOutputSize, EAllowShrinking::No);
-							const bool bUncompressResult = FCompression::UncompressMemory(NAME_Zlib, UncompressedResult.GetData(), PackedOutputSize, static_cast<const uint8*>(ChunkData) + TileOffset, CompressedTileSize);
-							if (!bUncompressResult)
-							{
-								UE_LOGF(LogTexture, Error, "Virtual Texture %ls failed to validate compression for chunk %d", *TextureName, ChunkIndex);
-								bResult = false;
-								break;
-							}
-						}
-					}
-					++TileIndex;
-				}
-			}
-		}
-	}
-
-	return bResult;
 }
 
 #if WITH_EDITORONLY_DATA

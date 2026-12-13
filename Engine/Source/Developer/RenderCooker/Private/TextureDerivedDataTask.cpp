@@ -27,6 +27,7 @@
 #include "ImageCoreUtils.h"
 #include "Interfaces/ITextureFormat.h"
 #include "RenderCooker/ITextureCookHost.h"
+#include "RenderCooker/VirtualTextureBuiltDataBuild.h"
 #include "Serialization/BulkDataRegistry.h"
 #include "Serialization/MemoryReader.h"
 #include "TextureBuildUtilities.h"
@@ -1042,7 +1043,7 @@ static void DDC1_BuildTexture(
 		bool bCompressionValid = true;
 		if (CVarVTValidateCompressionOnSave.GetValueOnAnyThread())
 		{
-			bCompressionValid = DerivedData->VTData->ValidateData(TexturePathName, true);
+			bCompressionValid = UE::VirtualTexture::ValidateBuiltData(*DerivedData->VTData, TexturePathName, true);
 		}
 
 		if (ensureMsgf(bCompressionValid, TEXT("Corrupt Virtual Texture compression for %s, can't store to DDC"), *TexturePathName))
@@ -1700,7 +1701,7 @@ static void DDC1_FetchAndFillDerivedData(
 		if (bSucceeded && bForVirtualTextureStreamingBuild && CVarVTValidateCompressionOnLoad.GetValueOnAnyThread())
 		{
 			check(DerivedData->VTData);
-			bSucceeded = DerivedData->VTData->ValidateData(TexturePathName, false);
+			bSucceeded = UE::VirtualTexture::ValidateBuiltData(*DerivedData->VTData, TexturePathName, false);
 			if (!bSucceeded)
 			{
 				UE_LOGF(LogTexture, Display, "Texture %ls has invalid cached VT data. The texture will be rebuilt.", *TexturePathName);

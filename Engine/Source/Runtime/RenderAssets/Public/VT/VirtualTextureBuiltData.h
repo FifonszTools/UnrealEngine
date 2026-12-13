@@ -92,15 +92,6 @@ struct FVirtualTextureDataChunk
  */
 struct FVirtualTextureTileOffsetData
 {
-#if WITH_EDITOR
-	/* Call at start of building the data before any calls to AddTile(). The entire area is initialized as empty. */
-	UE_API void Init(uint32 InWidth, uint32 InHeight);
-	/* Call to mark a tile as non-empty. */
-	UE_API void AddTile(uint32 InAddress);
-	/* Call after all calls to AddTile() to build the final blocks and offsets. */
-	UE_API void Finalize();
-#endif // WITH_EDITOR
-
 	/** Call at runtime to get the final tile offset in the chunk. */
 	UE_API uint32 GetTileOffset(uint32 InAddress) const;
 
@@ -123,11 +114,6 @@ struct FVirtualTextureTileOffsetData
 	TArray<uint32> Addresses;
 	/** Offset for each block in Addresses. An empty block is marked with ~0u. */
 	TArray<uint32> Offsets;
-	
-#if WITH_EDITOR
-	/** Tile state scratch buffer. Created in Init() and destroyed in Finalize(). */
-	TBitArray<> TileStates;
-#endif
 };
 
 
@@ -228,16 +214,14 @@ struct FVirtualTextureBuiltData
 	/** Return the byte offset of a tile within a chunk. Returns ~0u if the tile doesn't exist. */
 	UE_API uint32 GetTileOffset(uint32 vLevel, uint32 vAddress, uint32 LayerIndex) const;
 
-	/**
-	* Validates the VT data
-	* If bValidateCompression is true, attempts to decompress every VT tile, to verify data is valid. This will be very slow
-	*/
-	UE_API bool ValidateData(FStringView const& InDDCDebugContext, bool bValidateCompression) const;
+	/** Returns true if tiles are located through TileOffsetInChunk (the per-tile table) rather than TileOffsetData. */
+	UE_API bool IsLegacyData() const;
+
+	/** Return the byte offset of a tile within a chunk of legacy data. A TileIndex past the end of the chunk returns the chunk size. */
+	UE_API uint32 GetTileOffset_Legacy(uint32 ChunkIndex, uint32 TileIndex) const;
 
 private:
-	bool IsLegacyData() const;
 	uint32 GetTileIndex_Legacy(uint8 vLevel, uint32 vAddress) const;
-	uint32 GetTileOffset_Legacy(uint32 ChunkIndex, uint32 TileIndex) const;
 };
 
 #undef UE_API

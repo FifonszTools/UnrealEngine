@@ -5,6 +5,7 @@
 
 #include "VirtualTextureDataBuilder.h"
 #include "RenderCooker/TextureSource.h"
+#include "RenderCooker/VirtualTextureBuiltDataBuild.h"
 #include "IImageWrapperModule.h"
 #include "Modules/ModuleManager.h"
 #include "Modules/ModuleManager.h"
@@ -580,8 +581,7 @@ bool FVirtualTextureDataBuilder::BuildChunks()
 		MipHeightInTiles = FMath::DivideAndRoundUp(DerivedInfo.SizeY, TileSize);
 		for (uint32 Mip = 0; Mip < OutData.NumMips; ++Mip)
 		{
-			FVirtualTextureTileOffsetData& OffsetData = OutData.TileOffsetData.AddDefaulted_GetRef();
-			OffsetData.Init(MipWidthInTiles, MipHeightInTiles);
+			UE::VirtualTexture::FTileOffsetDataBuilder OffsetData(MipWidthInTiles, MipHeightInTiles);
 
 			OutData.ChunkIndexPerMip.Add(OutData.Chunks.Num());
 			OutData.TileIndexPerMip.Add(TileIndex);
@@ -618,7 +618,7 @@ bool FVirtualTextureDataBuilder::BuildChunks()
 				TileIndex += NumLayers;
 			}
 
-			OffsetData.Finalize();
+			OffsetData.Finalize(OutData.TileOffsetData.AddDefaulted_GetRef());
 
 			if (!bInFinalChunk && TilesInChunk.Num() >= (int32)MinTilesPerChunk)
 			{
