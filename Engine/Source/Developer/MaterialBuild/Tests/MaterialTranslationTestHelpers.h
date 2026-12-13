@@ -61,6 +61,8 @@ struct FTranslation
 	TArray<FString> Errors;
 	// The generated Material.ush, empty when the translation failed.
 	FString MaterialSource;
+	// The parameters the material exposes to its instances, with their default values. The generated HLSL reads them by slot.
+	FMaterialUniformTable UniformTable;
 
 	bool HasError(const TCHAR* Text) const
 	{
@@ -117,6 +119,7 @@ inline FTranslation Translate(UMaterial& Material)
 	FMaterialCompilationOutput CompilationOutput;
 	TRefCountPtr<FSharedShaderCompilerEnvironment> MaterialEnvironment;
 	Result.bSucceeded = MaterialTranslation::TranslateMaterialToHLSL(Params, CompilationOutput, MaterialEnvironment);
+	Result.UniformTable = CompilationOutput.UniformTable;
 	for (const FString& Error : Resource.GetCompileErrors())
 	{
 		Result.Errors.AddUnique(Error);
