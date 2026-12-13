@@ -1295,45 +1295,6 @@ FUniformExpressionSet::FVTPackedStackAndLayerIndex FUniformExpressionSet::GetVTS
 	return FVTPackedStackAndLayerIndex(0xffff, 0xffff);
 }
 
-int32 FUniformExpressionSet::FindOrAddTextureParameter(EMaterialTextureParameterType Type, const FMaterialTextureParameterInfo& Info)
-{
-	for (int32 i = 0; i < UniformTextureParameters[(int32)Type].Num(); ++i)
-	{
-		if (UniformTextureParameters[(int32)Type][i] == Info)
-		{
-			return i;
-		}
-	}
-
-	return UniformTextureParameters[(int32)Type].Add(Info);
-}
-
-int32 FUniformExpressionSet::FindOrAddTextureCollectionParameter(const FMaterialTextureCollectionParameterInfo& Info)
-{
-	for (int32 Index = 0; Index < UniformTextureCollectionParameters.Num(); Index++)
-	{
-		if (UniformTextureCollectionParameters[Index] == Info)
-		{
-			return Index;
-		}
-	}
-
-	return UniformTextureCollectionParameters.Add(Info);
-}
-
-int32 FUniformExpressionSet::FindOrAddExternalTextureParameter(const FMaterialExternalTextureParameterInfo& Info)
-{
-	for (int32 i = 0; i < UniformExternalTextureParameters.Num(); ++i)
-	{
-		if (UniformExternalTextureParameters[i] == Info)
-		{
-			return i;
-		}
-	}
-
-	return UniformExternalTextureParameters.Add(Info);
-}
-
 int32 FUniformExpressionSet::FindOrAddNumericParameter(EMaterialParameterType Type, const FMaterialParameterInfo& ParameterInfo, uint32 DefaultValueOffset)
 {
 	for (int32 i = 0; i < UniformNumericParameters.Num(); ++i)
@@ -1359,58 +1320,6 @@ uint32 FUniformExpressionSet::AddDefaultParameterValue(const UE::Shader::FValue&
 	UE::Shader::FMemoryImageValue DefaultValueMemory = Value.AsMemoryImage();
 	DefaultValues.Append(DefaultValueMemory.Bytes, DefaultValueMemory.Size);
 	return Offset;
-}
-
-void FUniformExpressionSet::AddNumericParameterEvaluation(uint32 ParameterIndex, uint32 BufferOffset, uint32 ComponentCount)
-{
-	check(ParameterIndex <= UINT16_MAX);
-	check(BufferOffset <= UINT16_MAX);
-	check(ComponentCount <= 4);
-	UniformParameterEvaluations.Add({
-		.ParameterIndex = (uint16)ParameterIndex,
-		.BufferOffset = (uint16)BufferOffset,
-		.ComponentCount = (uint16)ComponentCount
-	});
-}
-
-void FUniformExpressionSet::FixupNumericParameterEvaluations(TConstArrayView<uint16> Remap, TConstArrayView<uint8> UniformComponentCounts)
-{
-	for (FMaterialUniformParameterEvaluation& Evaluation : UniformParameterEvaluations)
-	{
-		// Override component count if provided
-		uint16 ComponentCount = UniformComponentCounts.Num() ? UniformComponentCounts[Evaluation.BufferOffset] : 0;
-		if (ComponentCount)
-		{
-			Evaluation.ComponentCount = ComponentCount;
-		}
-
-		// Then remap BufferOffset
-		Evaluation.BufferOffset = Remap[Evaluation.BufferOffset];
-	}
-}
-
-uint32 FUniformExpressionSet::AllocateFromUniformBuffer(uint32 NumOfFloat4s)
-{
-	uint32 Temp = UniformPreshaderBufferSize;
-	UniformPreshaderBufferSize += NumOfFloat4s;
-	return Temp;
-}
-
-int32 FUniformExpressionSet::AddVTStack(int32 InPreallocatedStackTextureIndex)
-{
-	return VTStacks.Add(FMaterialVirtualTextureStack(InPreallocatedStackTextureIndex));
-}
-
-int32 FUniformExpressionSet::AddVTLayer(int32 StackIndex, int32 TextureIndex)
-{
-	const int32 VTLayerIndex = VTStacks[StackIndex].AddLayer();
-	VTStacks[StackIndex].SetLayer(VTLayerIndex, TextureIndex);
-	return VTLayerIndex;
-}
-
-void FUniformExpressionSet::SetVTLayer(int32 StackIndex, int32 VTLayerIndex, int32 TextureIndex)
-{
-	VTStacks[StackIndex].SetLayer(VTLayerIndex, TextureIndex);
 }
 
 void FUniformExpressionSet::WriteUniformPreshaderEntry(uint32 BufferOffset, UE::Shader::EValueType EntryType, const TFunction<void(UE::Shader::FPreshaderData&)>& EntryGenerator)

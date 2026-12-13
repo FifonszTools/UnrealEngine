@@ -539,9 +539,6 @@ public:
 * Represents the evaluation of a material parameter directly to a word offset in the preshader uniform buffer.
 * A UniformParameterEvaluation avoids the overhead of executing an entire preshader when all it does is 
 * evaluate a parameter with a single instruction, and is also used to efficiently preload parameters.
-* 
-* Note that during material translation, BufferOffset may contain a unique "register" index, which is later
-* fixed up to the buffer offset by a call to FixupNumericParameterEvaluations.
 */
 class FMaterialUniformParameterEvaluation
 {
@@ -864,24 +861,8 @@ public:
 	UE_API void GetGameThreadTextureCollectionValue(int32 Index, const UMaterialInterface* MaterialInterface, const FMaterial& Material, UTextureCollection*& OutValue) const;
 	UE_API void GetTextureCollectionValue(int32 Index, const FMaterialRenderContext& Context, const FMaterial& Material, const UTextureCollection*& OutValue) const;
 
-	UE_API int32 FindOrAddTextureParameter(EMaterialTextureParameterType Type, const FMaterialTextureParameterInfo& Info);
-	UE_API int32 FindOrAddTextureCollectionParameter(const FMaterialTextureCollectionParameterInfo& Info);
-	UE_API int32 FindOrAddExternalTextureParameter(const FMaterialExternalTextureParameterInfo& Info);
 	UE_API int32 FindOrAddNumericParameter(EMaterialParameterType Type, const FMaterialParameterInfo& ParameterInfo, uint32 DefaultValueOffset);
 	UE_API uint32 AddDefaultParameterValue(const UE::Shader::FValue& Value);
-	
-	/// Adds a new direct parameter evaluation for parameter with specified index (returned by FindOrAddNumericParameter)
-	/// BufferOffset is the location in the uniform buffer in which to evaluate the parameter (in multiple of float components).
-	UE_API void AddNumericParameterEvaluation(uint32 ParameterIndex, uint32 BufferOffset, uint32 ComponentCount);
-	
-	// Fixes up numeric parameter evaluation indices to offsets in the output buffer, using the given remapping table.
-	// Also, optionally fixes up component counts.
-	UE_API void FixupNumericParameterEvaluations(TConstArrayView<uint16> Remap, TConstArrayView<uint8> UniformComponentCount);
-
-	/// Allocates the specified number of float4s in the uniform buffer and returns the index
-	/// of the first newly allocated float4 in the buffer.
-	/// Note: multiply returned value by sizeof(float4) to know the byte offset in the buffer.
-	UE_API uint32 AllocateFromUniformBuffer(uint32 NumOfFloat4s);
 
 	// Returns size of uniform preshader buffer in float4s.
 	uint32 GetUniformBufferSize() const { return UniformPreshaderBufferSize; }
@@ -919,9 +900,6 @@ public:
 
 	TConstArrayView<FMaterialVirtualTextureStack> GetVTStacks() const { return VTStacks; }
 	const FMaterialVirtualTextureStack& GetVTStack(int32 Index) const { return VTStacks[Index]; }
-	UE_API int32 AddVTStack(int32 InPreallocatedStackTextureIndex);
-	UE_API int32 AddVTLayer(int32 StackIndex, int32 TextureIndex);
-	UE_API void SetVTLayer(int32 StackIndex, int32 VTLayerIndex, int32 TextureIndex);
 
 	/// Writes a new uniform preshader entry.
 	/// @param BufferOffset Specifies the location in the preshader buffer where the result of the preshader instruction will be written to. See FMaterialUniformPreshaderHeader::BufferOffset.
