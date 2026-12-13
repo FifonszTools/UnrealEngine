@@ -6,8 +6,10 @@
 #include "MaterialKeyGeneratorContext.h"
 #include "MaterialShared.h"
 #include "Materials/MaterialShaderMapKey.h"
+#include "RHIStrings.h"
 #include "Serialization/CompactBinary.h"
 #include "Serialization/CompactBinaryWriter.h"
+#include "ShaderFormatRegistry.h"
 #include "StaticParameterSet.h"
 #include "TestHarness.h"
 
@@ -38,6 +40,13 @@ TEST_CASE("MaterialBuild::MaterialShaderMapKey::KeyStringIsStable", "[MaterialBu
 	// It also holds what the test process loads: the engine config and console variables, the D3D shader format version
 	// and the hash of the material template and its includes. A failure after editing those shaders is expected; a failure
 	// with no change at all points at a local config or console variable override. The strings are Win64 captures.
+	// Looking up the version of a shader format the process does not have is fatal. MaterialBuildTests links
+	// ShaderFormatD3D, but a test target built as a program, such as UnrealEditorTests, links no shader format modules.
+	if (!UE::ShaderFormats::Find(LegacyShaderPlatformToShaderFormat(SP_PCD3D_SM6)))
+	{
+		SKIP("The D3D shader format is not linked into this test target; MaterialBuildTests runs this test");
+	}
+
 	FMaterialShaderMapId ShaderMapId;
 	ShaderMapId.LayoutParams.InitializeForCurrent();
 	const FConservativeShaderParameters ShaderParameters;
