@@ -5,6 +5,8 @@
 
 #include "CoreMinimal.h"
 
+#define UE_API FONTCORE_API
+
 // Forward declaration of MSDFgen types
 namespace SlateMsdfgen
 {
@@ -83,6 +85,12 @@ public:
 	/** If winding data is available and the provided MSDFgen Shape is compatible, its contours will be reversed based on this data. Otherwise, false is returned. */
 	bool UpdateWindings(SlateMsdfgen::FShape& InOutMsdfgenShape) const;
 
+	/** The glyph's FLAG_ bits. */
+	uint8 GetFlags() const { return Flags; }
+
+	/** The number of contours the glyph has; zero when the glyph has no preprocessed data. */
+	int32 GetContourCount() const { return ContourCount; }
+
 private:
 	/** A bitfield of glyph flags (see the FLAG_ constants above) */
 	uint8 Flags;
@@ -148,8 +156,9 @@ public:
 	 * The view is only valid until this FPreprocessedFontGeometry object is modified.
 	 * If the glyph is not present in the preprocessed data, a valid object will be returned,
 	 * indicating no preprocessing is required.
+	 * Exported for the RenderCooker tests, which read back the geometry the font build writes.
 	 */
-	FPreprocessedGlyphGeometryView ViewGlyph(const int32 GlyphIndex) const;
+	UE_API FPreprocessedGlyphGeometryView ViewGlyph(const int32 GlyphIndex) const;
 
 	/** Returns the object's total allocated size */
 	SIZE_T GetAllocatedSize() const;
@@ -199,3 +208,5 @@ private:
 
 } // namespace FontCore
 } // namespace UE
+
+#undef UE_API
