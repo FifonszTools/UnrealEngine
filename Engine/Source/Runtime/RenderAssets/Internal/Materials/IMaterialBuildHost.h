@@ -367,12 +367,6 @@ public:
 	virtual bool IsExpressionClassPermitted(const UClass& Class) = 0;
 
 	/**
-	 * If Expression is a reroute, sets OutInput to the first input upstream of it that isn't connected to a reroute and
-	 * returns true. Returns false for any other expression.
-	 */
-	virtual bool MaterialExpression_TraceReroute(const UMaterialExpression& Expression, FExpressionInput& OutInput) = 0;
-
-	/**
 	 * The edit-time part of UMaterialExpression::PostEditChangeProperty, after the owning material or function has been
 	 * told to recompile: updates the graph node pins that show the changed property, validates a changed parameter name,
 	 * shows a changed Desc as the comment bubble, and flags the node's preview for an update.

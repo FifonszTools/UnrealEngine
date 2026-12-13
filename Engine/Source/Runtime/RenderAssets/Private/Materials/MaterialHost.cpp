@@ -449,7 +449,6 @@ static struct FDefaultMaterialBuildHost final : IMaterialBuildHost
 	virtual int32 ExpressionInput_Compile(FExpressionInput&, FMaterialCompiler&) override { return INDEX_NONE; }
 	virtual int32 MaterialInput_CompileWithDefault(FMaterialAttributesInput&, FMaterialCompiler&, const FGuid&) override { return INDEX_NONE; }
 	virtual bool IsExpressionClassPermitted(const UClass&) override { return true; }
-	virtual bool MaterialExpression_TraceReroute(const UMaterialExpression&, FExpressionInput&) override { return false; }
 	virtual void MaterialExpression_PostEditChangeProperty(UMaterialExpression&, FPropertyChangedEvent&) override {}
 	virtual bool MaterialExpression_GetGraphNodeTitle(const UMaterialExpression&, FString&) override { return false; }
 #endif // WITH_EDITOR

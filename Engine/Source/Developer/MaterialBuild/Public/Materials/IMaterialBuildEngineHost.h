@@ -116,6 +116,9 @@ public:
 	 */
 	virtual bool IsMaterialCacheExpressionNonUVDerived(const UMaterialExpression& Expression, uint64& UVChannelsUsedMask) const = 0;
 
+	/** Whether Expression calls into a material function or layer stack, whose inputs are strongly typed, so input loop checks don't walk into it. */
+	virtual bool IsMaterialFunctionBoundary(const UMaterialExpression& Expression) const = 0;
+
 	/**
 	 * The load fixups below need expression classes that Engine has, and do nothing without it. Each runs at most once per
 	 * material load, and only for content whose version or Substrate setting needs it.

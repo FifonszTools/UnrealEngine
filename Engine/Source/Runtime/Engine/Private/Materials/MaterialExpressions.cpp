@@ -89,7 +89,10 @@
 #include "Materials/MaterialExpressionFunctionOutput.h"
 #include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/MaterialExpressionMultiply.h"
+#include "Materials/MaterialExpressionNamedReroute.h"
 #include "Materials/MaterialExpressionParameter.h"
+#include "Materials/MaterialExpressionReroute.h"
+#include "Materials/MaterialExpressionRerouteBase.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
 #include "Materials/MaterialExpressionUtils.h"
 #include "Materials/MaterialExpressionVectorParameter.h"
@@ -218,9 +221,6 @@
 #include "Materials/MaterialExpressionPinBase.h"
 #include "Materials/MaterialExpressionPreSkinnedLocalBounds.h"
 #include "Materials/MaterialExpressionPreviousFrameSwitch.h"
-#include "Materials/MaterialExpressionRerouteBase.h"
-#include "Materials/MaterialExpressionReroute.h"
-#include "Materials/MaterialExpressionNamedReroute.h"
 #include "Materials/MaterialExpressionSetMaterialAttributes.h"
 #include "Materials/MaterialExpressionShadowReplace.h"
 #include "Materials/MaterialExpressionSign.h"
@@ -13527,290 +13527,63 @@ void UMaterialExpressionObjectOrientation::GetCaption(TArray<FString>& OutCaptio
 
 
 #if WITH_EDITOR
-int32 UMaterialExpressionReroute::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionRerouteTranslation::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
+	UMaterialExpressionReroute& Reroute = GetOwner();
 	// Because we don't want to generate *any* additional instructions, we just forward this request
 	// to the node that this input is connected to. If it isn't connected, then the compile will return INDEX_NONE.
-	int32 Result = Input.Compile(Compiler);
+	int32 Result = Reroute.Input.Compile(Compiler);
 	return Result;
 }
 
-int32 UMaterialExpressionReroute::CompilePreview(FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionRerouteTranslation::CompilePreview(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
+	UMaterialExpressionReroute& Reroute = GetOwner();
 	int32 ResultCodeChunk = Compile(Compiler, OutputIndex);
 
-	if (Input.Expression && Input.Expression->IsResultSubstrateMaterial(Input.OutputIndex, {}))
+	if (Reroute.Input.Expression && Reroute.Input.Expression->IsResultSubstrateMaterial(Reroute.Input.OutputIndex, {}))
 	{
 		ResultCodeChunk = Compiler->SubstrateCompilePreview(ResultCodeChunk);
 	}
 	return ResultCodeChunk;
 }
 
-void UMaterialExpressionReroute::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(TEXT("Reroute Node (reroutes wires)"));
-}
-
-
-FText UMaterialExpressionReroute::GetCreationDescription() const 
-{
-	return LOCTEXT("RerouteNodeCreationDesc", "This node looks like a single pin and can be used to tidy up your graph by adding a movable control point to the connection spline.");
-}
-
-FText UMaterialExpressionReroute::GetCreationName() const
-{
-	return LOCTEXT("RerouteNodeCreationName", "Add Reroute Node...");
-}
-
-bool UMaterialExpressionReroute::GetRerouteInput(FExpressionInput& OutInput) const
-{
-	OutInput = Input;
-	return true;
-}
-
-UMaterialExpressionNamedRerouteDeclaration* UMaterialExpressionNamedRerouteBase::FindDeclarationInMaterial(const FGuid& VariableGuid) const
-{
-	UMaterialExpressionNamedRerouteDeclaration* Declaration = nullptr;
-	if (Material)
-	{
-		Declaration = FindDeclarationInArray(VariableGuid, Material->GetPartial<FMaterialBuildData>().GetExpressions());
-	}
-	else if (Function) // Material should always be valid, but just in case also check Function
-	{
-		Declaration = FindDeclarationInArray(VariableGuid, Function->GetExpressions());
-	}
-	return Declaration;
-}
-
-UMaterialExpressionNamedRerouteDeclaration::UMaterialExpressionNamedRerouteDeclaration(const FObjectInitializer& ObjectInitializer)
-	: Super(ObjectInitializer)
-{
-	NodeColor = CookDeterminism::MakeRandomColor(GetPathName(), CookDeterminism::ESeed::RerouteColor);
-	Name = TEXT("Name");
-}
-
-void UMaterialExpressionNamedRerouteDeclaration::PostInitProperties()
-{
-	Super::PostInitProperties();
-	// Init the GUID
-	UpdateVariableGuid(false, false);
-}
-
-void UMaterialExpressionNamedRerouteDeclaration::PostLoad()
-{
-	Super::PostLoad();
-	// Init the GUID
-	UpdateVariableGuid(false, false);
-}
-
-void UMaterialExpressionNamedRerouteDeclaration::PostDuplicate(bool bDuplicateForPIE)
-{
-	Super::PostDuplicate(bDuplicateForPIE);
-
-	// We do not force a guid regen here because this function is used when the Material Editor makes a copy of a material to edit.
-	// If we forced a GUID regen, it would cause all of the guids for a material to change every time a material was edited.
-	UpdateVariableGuid(false, true);
-}
-
-void UMaterialExpressionNamedRerouteDeclaration::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
-{
-	Super::PostEditChangeProperty(PropertyChangedEvent);
-
-	if (PropertyChangedEvent.GetMemberPropertyName() == GET_MEMBER_NAME_CHECKED(ThisClass, Name))
-	{
-		MakeNameUnique();
-	}
-}
-
-int32 UMaterialExpressionNamedRerouteDeclaration::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionNamedRerouteDeclarationTranslation::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
 	// Just forward to the input
-	return Input.Compile(Compiler);
+	return GetOwner().Input.Compile(Compiler);
 }
 
-int32 UMaterialExpressionNamedRerouteDeclaration::CompilePreview(FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionNamedRerouteDeclarationTranslation::CompilePreview(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
+	UMaterialExpressionNamedRerouteDeclaration& Declaration = GetOwner();
 	int32 ResultCodeChunk = Compile(Compiler, OutputIndex);
 
-	if (Input.Expression && Input.Expression->IsResultSubstrateMaterial(Input.OutputIndex, {}))
+	if (Declaration.Input.Expression && Declaration.Input.Expression->IsResultSubstrateMaterial(Declaration.Input.OutputIndex, {}))
 	{
 		ResultCodeChunk = Compiler->SubstrateCompilePreview(ResultCodeChunk);
 	}
 	return ResultCodeChunk;
 }
 
-void UMaterialExpressionNamedRerouteDeclaration::GetCaption(TArray<FString>& OutCaptions) const
+int32 FMaterialExpressionNamedRerouteUsageTranslation::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
-	OutCaptions.Add(Name.ToString());
-}
-
-
-FText UMaterialExpressionNamedRerouteDeclaration::GetCreationDescription() const 
-{
-	return LOCTEXT("NamedRerouteDeclCreationDesc", "Captures the value of an input, may be used at multiple other points in the graph without requiring connecting wires, allows tiding up of complex graphs");
-}
-
-FText UMaterialExpressionNamedRerouteDeclaration::GetCreationName() const
-{
-	return LOCTEXT("NamedRerouteDeclCreationName", "Add Named Reroute Declaration Node...");
-}
-
-bool UMaterialExpressionNamedRerouteDeclaration::MatchesSearchQuery(const TCHAR* SearchQuery)
-{
-	if (Name.ToString().Contains(SearchQuery))
-	{
-		return true;
-	}
-
-	return Super::MatchesSearchQuery(SearchQuery);
-}
-
-bool UMaterialExpressionNamedRerouteDeclaration::CanRenameNode() const
-{
-	return true;
-}
-
-FString UMaterialExpressionNamedRerouteDeclaration::GetEditableName() const
-{
-	return Name.ToString();
-}
-
-void UMaterialExpressionNamedRerouteDeclaration::SetEditableName(const FString& NewName)
-{
-	Name = *NewName;
-	MakeNameUnique();
-
-	// Refresh usage names
-	if (Material || Function)
-	{
-		auto Expressions = Material ? Material->GetPartial<FMaterialBuildData>().GetExpressions() : Function->GetExpressions();
-		for (UMaterialExpression* Expression : Expressions)
-		{
-			auto* Usage = Cast<UMaterialExpressionNamedRerouteUsage>(Expression);
-			if (Usage && Usage->Declaration == this && Usage->GetPartial<FMaterialExpressionGraphData>().GraphNode)
-			{
-				Usage->GetPartial<FMaterialExpressionGraphData>().GraphNode->ReconstructNode();
-			}
-		}
-	}
-}
-
-void UMaterialExpressionNamedRerouteDeclaration::PostCopyNode(const TArray<UMaterialExpression*>& CopiedExpressions)
-{
-	Super::PostCopyNode(CopiedExpressions);
-
-	// Only force regeneration of Guid if there's already a variable with the same one
-	if (FindDeclarationInMaterial(VariableGuid))
-	{
-		// Update Guid, and update the copied usages accordingly
-		FGuid OldGuid = VariableGuid;
-		UpdateVariableGuid(true, true);
-		for (UMaterialExpression* Expression : CopiedExpressions)
-		{
-			auto* Usage = Cast<UMaterialExpressionNamedRerouteUsage>(Expression);
-			if (Usage && Usage->DeclarationGuid == OldGuid)
-			{
-				Usage->SetDeclaration(this);
-			}
-		}
-
-		// Find a new name
-		MakeNameUnique();
-	}
-	else
-	{
-		// If there's no existing variable with this GUID, only create it if needed
-		UpdateVariableGuid(false, true);
-	}
-}
-
-bool UMaterialExpressionNamedRerouteDeclaration::GetRerouteInput(FExpressionInput& OutInput) const
-{
-	OutInput = Input;
-	return true;
-}
-
-void UMaterialExpressionNamedRerouteDeclaration::UpdateVariableGuid(bool bForceGeneration, bool bAllowMarkingPackageDirty)
-{
-	// If we are in the editor, and we don't have a valid GUID yet, generate one.
-	if (GIsEditor && !IsRunningGame() && !GetPackage()->HasAnyPackageFlags(PKG_PlayInEditor) && !IsTemplate())
-	{
-		if (bForceGeneration || !VariableGuid.IsValid())
-		{
-			VariableGuid = CookDeterminism::NewGuid(GetPathName(), CookDeterminism::ESeed::RerouteVariable);
-
-			if (bAllowMarkingPackageDirty)
-			{
-				MarkPackageDirty();
-			}
-		}
-	}
-}
-
-void UMaterialExpressionNamedRerouteDeclaration::MakeNameUnique()
-{
-	if (Material || Function)
-	{
-		auto Expressions = Material ? Material->GetPartial<FMaterialBuildData>().GetExpressions() : Function->GetExpressions();
-
-		int32 NameIndex = 1;
-		bool bResultNameIndexValid = true;
-		FName PotentialName;
-
-		// Find an available unique name
-		do
-		{
-			PotentialName = Name;
-			if (NameIndex != 1)
-			{
-				PotentialName.SetNumber(NameIndex);
-			}
-
-			bResultNameIndexValid = true;
-			for (UMaterialExpression* Expression : Expressions)
-			{
-				auto* OtherDeclaration = Cast<UMaterialExpressionNamedRerouteDeclaration>(Expression);
-				if (OtherDeclaration && OtherDeclaration != this && OtherDeclaration->Name == PotentialName)
-				{
-					bResultNameIndexValid = false;
-					break;
-				}
-			}
-
-			NameIndex++;
-		} while (!bResultNameIndexValid);
-
-		Name = PotentialName;
-	}
-}
-
-bool UMaterialExpressionNamedRerouteUsage::IsDeclarationValid() const
-{
-	// Deleted expressions are marked as pending kill (see FMaterialEditor::DeleteNodes)
-	return IsValid(Declaration);
-}
-
-void UMaterialExpressionNamedRerouteUsage::SetDeclaration(UMaterialExpressionNamedRerouteDeclaration* InDeclaration)
-{
-	Declaration = InDeclaration;
-	DeclarationGuid = InDeclaration->VariableGuid;
-}
-
-int32 UMaterialExpressionNamedRerouteUsage::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
-{
-	if (!IsDeclarationValid())
+	UMaterialExpressionNamedRerouteUsage& Usage = GetOwner();
+	if (!Usage.IsDeclarationValid())
 	{
 		return Compiler->Errorf(TEXT("Invalid named reroute variable"));
 	}
-	return Declaration->Compile(Compiler, OutputIndex);
+	return Usage.Declaration->Compile(Compiler, OutputIndex);
 }
-int32 UMaterialExpressionNamedRerouteUsage::CompilePreview(FMaterialCompiler* Compiler, int32 OutputIndex)
+
+int32 FMaterialExpressionNamedRerouteUsageTranslation::CompilePreview(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
+	UMaterialExpressionNamedRerouteUsage& Usage = GetOwner();
 	int32 ResultCodeChunk = Compile(Compiler, OutputIndex);
 
-	if (IsDeclarationValid())
+	if (Usage.IsDeclarationValid())
 	{
-		FExpressionInput Input = Declaration->TraceInputsToRealInput();
+		FExpressionInput Input = Usage.Declaration->TraceInputsToRealInput();
 		if (Input.Expression && Input.Expression->IsResultSubstrateMaterial(Input.OutputIndex, {}))
 		{
 			ResultCodeChunk = Compiler->SubstrateCompilePreview(ResultCodeChunk);
@@ -13818,68 +13591,6 @@ int32 UMaterialExpressionNamedRerouteUsage::CompilePreview(FMaterialCompiler* Co
 	}
 
 	return ResultCodeChunk;
-}
-
-void UMaterialExpressionNamedRerouteUsage::GetCaption(TArray<FString>& OutCaptions) const
-{
-	OutCaptions.Add(IsDeclarationValid() ? Declaration->Name.ToString() : TEXT("Invalid named reroute"));
-}
-
-EMaterialValueType UMaterialExpressionNamedRerouteUsage::GetOutputValueType(int32 OutputIndex)
-{
-	if (IsDeclarationValid())
-	{
-		return Declaration->GetInputValueType(OutputIndex);
-	}
-	else
-	{
-		return Super::GetOutputValueType(OutputIndex);
-	}
-}
-
-bool UMaterialExpressionNamedRerouteUsage::MatchesSearchQuery(const TCHAR* SearchQuery)
-{
-	if (IsDeclarationValid())
-	{
-		return Declaration->MatchesSearchQuery(SearchQuery);
-	}
-	return Super::MatchesSearchQuery(SearchQuery);
-}
-
-void UMaterialExpressionNamedRerouteUsage::PostCopyNode(const TArray<UMaterialExpression*>& CopiedExpressions)
-{
-	Super::PostCopyNode(CopiedExpressions);
-
-	// First try to find the declaration in the copied expressions
-	Declaration = FindDeclarationInArray(DeclarationGuid, CopiedExpressions);
-	if (!Declaration)
-	{
-		// If unsuccessful, try to find it in the whole material
-		Declaration = FindDeclarationInMaterial(DeclarationGuid);
-	}
-
-	// Keep GUID in sync. In case this is pasted by itself into another graph, we don't want this node to connect up to a previously connected declaration. 
-	if (Declaration)
-	{
-		DeclarationGuid = Declaration->VariableGuid;
-	}
-
-	// Save that Declaration change
-	MarkPackageDirty();
-}
-
-bool UMaterialExpressionNamedRerouteUsage::GetRerouteInput(FExpressionInput& OutInput) const
-{
-	if (IsDeclarationValid())
-	{
-		// Forward to the declaration input
-		OutInput = Declaration->Input;
-		return true;
-	}
-	else
-	{
-		return false;
-	}
 }
 
 int32 UMaterialExpressionRotateAboutAxis::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)

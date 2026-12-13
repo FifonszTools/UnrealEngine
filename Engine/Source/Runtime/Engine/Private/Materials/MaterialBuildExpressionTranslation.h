@@ -12,6 +12,8 @@
 #include "Materials/MaterialExpressionFunctionOutput.h"
 #include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/MaterialExpressionMultiply.h"
+#include "Materials/MaterialExpressionNamedReroute.h"
+#include "Materials/MaterialExpressionReroute.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
 #include "Materials/MaterialExpressionTranslation.h"
 #include "Materials/MaterialExpressionVectorParameter.h"
@@ -101,6 +103,36 @@ struct FMaterialExpressionMultiplyTranslation : public FMaterialExpressionTransl
 	GENERATED_BODY()
 
 	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+	virtual void Build(FMaterialEmitter& Emitter) override;
+};
+
+UPARTIAL(UMaterialExpressionNamedRerouteDeclaration)
+struct FMaterialExpressionNamedRerouteDeclarationTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+	virtual int32 CompilePreview(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+	virtual void Build(FMaterialEmitter& Emitter) override;
+};
+
+UPARTIAL(UMaterialExpressionNamedRerouteUsage)
+struct FMaterialExpressionNamedRerouteUsageTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+	virtual int32 CompilePreview(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+	virtual void Build(FMaterialEmitter& Emitter) override;
+};
+
+UPARTIAL(UMaterialExpressionReroute)
+struct FMaterialExpressionRerouteTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+	virtual int32 CompilePreview(FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void Build(FMaterialEmitter& Emitter) override;
 };
 

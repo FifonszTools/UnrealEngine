@@ -8,12 +8,10 @@
 #endif
 #include "MaterialExpressionRerouteBase.generated.h"
 
-#define UE_API ENGINE_API
-
-class FMaterialExpressionKey;
+#define UE_API MATERIALBUILD_API
 
 #if WITH_EDITOR
-UCLASS(abstract, MinimalAPI)
+UCLASS(abstract, MinimalAPI, ScriptPackage = Engine)
 class UMaterialExpressionRerouteBase : public UMaterialExpression
 {
 	GENERATED_BODY()
@@ -50,7 +48,7 @@ protected:
 private:
 	/** Resolve the reroute target expression with loop-detection guards. Returns nullptr if unconnected or a cycle is detected. */
 	UMaterialExpression* ResolveRerouteTarget(int32 OutputIndex, int32& OutRealOutputIndex);
-	FExpressionInput TraceInputsToRealExpressionInternal(TSet<FMaterialExpressionKey>& VisitedExpressions) const;
+	FExpressionInput TraceInputsToRealExpressionInternal(TSet<const UMaterialExpressionRerouteBase*>& VisitedReroutes) const;
 };
 #endif // WITH_EDITOR
 

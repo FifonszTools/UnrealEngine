@@ -5,10 +5,10 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
-#include "Materials/MaterialExpressionReroute.h"
 #include "Materials/MaterialExpressionPinBase.h"
 #if WITH_EDITOR
 #include "Materials/MaterialExpression.h"
+#include "Materials/MaterialExpressionReroute.h"
 #endif
 #include "MaterialExpressionComposite.generated.h"
 

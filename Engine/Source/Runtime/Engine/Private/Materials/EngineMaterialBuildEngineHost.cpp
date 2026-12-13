@@ -19,6 +19,8 @@
 #include "Materials/MaterialExpression.h"
 #include "Materials/MaterialExpressionAbsorptionMediumMaterialOutput.h"
 #include "Materials/MaterialExpressionGraphData.h"
+#include "Materials/MaterialExpressionMaterialAttributeLayers.h"
+#include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/MaterialExpressionSingleLayerWaterMaterialOutput.h"
 #include "Materials/MaterialExpressionThinTranslucentMaterialOutput.h"
 #include "Materials/MaterialInstance.h"
@@ -213,6 +215,11 @@ public:
 	virtual bool IsMaterialCacheExpressionNonUVDerived(const UMaterialExpression& Expression, uint64& UVChannelsUsedMask) const override
 	{
 		return MaterialCacheIsExpressionNonUVDerived(&Expression, UVChannelsUsedMask);
+	}
+
+	virtual bool IsMaterialFunctionBoundary(const UMaterialExpression& Expression) const override
+	{
+		return Expression.IsA<UMaterialExpressionMaterialFunctionCall>() || Expression.IsA<UMaterialExpressionMaterialAttributeLayers>();
 	}
 
 	virtual void ReorderMaterialAttributeInputs(UMaterial& Material) override

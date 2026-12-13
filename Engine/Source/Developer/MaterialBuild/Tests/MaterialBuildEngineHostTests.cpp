@@ -95,6 +95,7 @@ public:
 	virtual void RecreateExpressionGraphNode(UMaterialExpression&) override { ++NumRecreatedNodes; }
 	virtual void ForcePropertyWindowRebuild(UObject&) override { ++NumPropertyWindowRebuilds; }
 	virtual bool IsMaterialCacheExpressionNonUVDerived(const UMaterialExpression&, uint64&) const override { return false; }
+	virtual bool IsMaterialFunctionBoundary(const UMaterialExpression& Expression) const override { return Expression.IsA<UMaterialExpressionMaterialFunctionCall>(); }
 	virtual void ReorderMaterialAttributeInputs(UMaterial&) override { LoadSteps.Add(TEXT("Reorder")); }
 	virtual void ApplyLegacyPostLoadFixups(UMaterial&, bool) override { LoadSteps.Add(TEXT("Legacy")); }
 	virtual void FixTextureSamplerTypes(TConstArrayView<TObjectPtr<UMaterialExpression>>) override { LoadSteps.Add(TEXT("Sampler")); }

@@ -13,6 +13,10 @@
 #include "UObject/FortniteMainBranchObjectVersion.h"
 #include "UObject/FrameworkObjectVersion.h"
 
+#if WITH_EDITOR
+#include "Materials/MaterialExpressionRerouteBase.h"
+#endif
+
 UE_IMPLEMENT_STRUCT("/Script/Engine", ExpressionInput);
 UE_IMPLEMENT_STRUCT("/Script/Engine", ColorMaterialInput);
 UE_IMPLEMENT_STRUCT("/Script/Engine", ScalarMaterialInput);
@@ -39,10 +43,9 @@ void FExpressionInput::Connect(int32 InOutputIndex, class UMaterialExpression* I
 
 FExpressionInput FExpressionInput::GetTracedInput() const
 {
-	FExpressionInput TracedInput;
-	if (Expression != nullptr && UE::Materials::GetMaterialBuildHost().MaterialExpression_TraceReroute(*Expression, TracedInput))
+	if (const UMaterialExpressionRerouteBase* Reroute = Cast<UMaterialExpressionRerouteBase>(Expression))
 	{
-		return TracedInput;
+		return Reroute->TraceInputsToRealInput();
 	}
 	return *this;
 }

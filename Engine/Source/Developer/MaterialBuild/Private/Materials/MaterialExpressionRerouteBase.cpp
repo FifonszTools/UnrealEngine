@@ -5,27 +5,26 @@
 
 #include "MaterialShared.h"
 #include "Materials/MaterialExpressionInputLoop.h"
-#include "Materials/MaterialExpressionKey.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MaterialExpressionRerouteBase)
 
 #if WITH_EDITOR
 UMaterialExpression* UMaterialExpressionRerouteBase::TraceInputsToRealExpression(int32& OutputIndex) const
 {
-	TSet<FMaterialExpressionKey> VisitedExpressions;
-	FExpressionInput RealInput = TraceInputsToRealExpressionInternal(VisitedExpressions);
+	TSet<const UMaterialExpressionRerouteBase*> VisitedReroutes;
+	FExpressionInput RealInput = TraceInputsToRealExpressionInternal(VisitedReroutes);
 	OutputIndex = RealInput.OutputIndex;
 	return RealInput.Expression;
 }
 
 FExpressionInput UMaterialExpressionRerouteBase::TraceInputsToRealInput() const
 {
-	TSet<FMaterialExpressionKey> VisitedExpressions;
-	FExpressionInput RealInput = TraceInputsToRealExpressionInternal(VisitedExpressions);
+	TSet<const UMaterialExpressionRerouteBase*> VisitedReroutes;
+	FExpressionInput RealInput = TraceInputsToRealExpressionInternal(VisitedReroutes);
 	return RealInput;
 }
 
-FExpressionInput UMaterialExpressionRerouteBase::TraceInputsToRealExpressionInternal(TSet<FMaterialExpressionKey>& VisitedExpressions) const
+FExpressionInput UMaterialExpressionRerouteBase::TraceInputsToRealExpressionInternal(TSet<const UMaterialExpressionRerouteBase*>& VisitedReroutes) const
 {
 	FExpressionInput Input;
 	if (GetRerouteInput(Input))
@@ -37,17 +36,17 @@ FExpressionInput UMaterialExpressionRerouteBase::TraceInputsToRealExpressionInte
 			UMaterialExpressionRerouteBase* RerouteInput = Cast<UMaterialExpressionRerouteBase>(Input.Expression);
 			if (RerouteInput != nullptr)
 			{
-				FMaterialExpressionKey InputExpressionKey(Input.Expression, Input.OutputIndex);
-				// prevent recurring visits to expressions we've already checked
-				if (VisitedExpressions.Contains(InputExpressionKey))
+				// prevent recurring visits to reroutes we've already checked. A reroute has one output, so the reroute alone
+				// identifies the visit.
+				if (VisitedReroutes.Contains(RerouteInput))
 				{
 					// We have a loop! This should result in not finding the value!
 					return FExpressionInput();
 				}
 				else
 				{
-					VisitedExpressions.Add(InputExpressionKey);
-					FExpressionInput OutputExpressionInput = RerouteInput->TraceInputsToRealExpressionInternal(VisitedExpressions);
+					VisitedReroutes.Add(RerouteInput);
+					FExpressionInput OutputExpressionInput = RerouteInput->TraceInputsToRealExpressionInternal(VisitedReroutes);
 					return OutputExpressionInput;
 				}
 			}

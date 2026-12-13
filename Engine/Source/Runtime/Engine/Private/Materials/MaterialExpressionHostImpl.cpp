@@ -24,7 +24,6 @@
 #include "Materials/MaterialExpressionEditorFunctions.h"
 #include "Materials/MaterialExpressionGraphData.h"
 #include "Materials/MaterialExpressionParameter.h"
-#include "Materials/MaterialExpressionRerouteBase.h"
 #include "Materials/MaterialSharedPrivate.h"
 #include "Materials/Translation/MaterialEmitter.h"
 #endif // WITH_EDITOR
@@ -250,16 +249,6 @@ int32 MaterialInput_CompileWithDefaultImpl(FMaterialAttributesInput& Input, FMat
 bool IsExpressionClassPermittedImpl(const UClass& Class)
 {
 	return ::IsExpressionClassPermitted(&Class);
-}
-
-bool MaterialExpression_TraceRerouteImpl(const UMaterialExpression& Expression, FExpressionInput& OutInput)
-{
-	if (const UMaterialExpressionRerouteBase* Reroute = Cast<UMaterialExpressionRerouteBase>(&Expression))
-	{
-		OutInput = Reroute->TraceInputsToRealInput();
-		return true;
-	}
-	return false;
 }
 
 /**

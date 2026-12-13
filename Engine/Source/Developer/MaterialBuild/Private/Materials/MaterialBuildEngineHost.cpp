@@ -8,6 +8,7 @@
 #include "Materials/MaterialUpdateScope.h"
 
 #if WITH_EDITOR
+#include "Materials/MaterialExpressionMaterialFunctionCall.h"
 
 namespace UE::MaterialBuild
 {
@@ -39,6 +40,10 @@ public:
 	virtual void RecreateExpressionGraphNode(UMaterialExpression&) override {}
 	virtual void ForcePropertyWindowRebuild(UObject&) override {}
 	virtual bool IsMaterialCacheExpressionNonUVDerived(const UMaterialExpression&, uint64&) const override { return false; }
+
+	// Without Engine there are no attribute layer expressions, so only function calls are boundaries.
+	virtual bool IsMaterialFunctionBoundary(const UMaterialExpression& Expression) const override { return Expression.IsA<UMaterialExpressionMaterialFunctionCall>(); }
+
 	virtual void ReorderMaterialAttributeInputs(UMaterial&) override {}
 	virtual void ApplyLegacyPostLoadFixups(UMaterial&, bool) override {}
 	virtual void FixTextureSamplerTypes(TConstArrayView<TObjectPtr<UMaterialExpression>>) override {}

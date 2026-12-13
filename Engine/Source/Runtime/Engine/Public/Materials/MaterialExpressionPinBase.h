@@ -5,11 +5,11 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
-#include "Materials/MaterialExpressionReroute.h"
 #include "EdGraph/EdGraphNode.h"
 
 #if WITH_EDITOR
 #include "Materials/MaterialExpression.h"
+#include "Materials/MaterialExpressionReroute.h"
 #endif
 #include "MaterialExpressionPinBase.generated.h"
 

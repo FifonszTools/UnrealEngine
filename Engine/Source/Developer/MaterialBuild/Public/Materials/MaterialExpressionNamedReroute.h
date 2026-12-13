@@ -6,13 +6,13 @@
 #include "Materials/MaterialExpressionRerouteBase.h"
 #include "MaterialExpressionNamedReroute.generated.h"
 
-#define UE_API ENGINE_API
+#define UE_API MATERIALBUILD_API
 
 class UMaterialExpressionNamedRerouteDeclaration;
 class UMaterialExpressionNamedRerouteUsage;
 
 #if WITH_EDITOR
-UCLASS(abstract, MinimalAPI)
+UCLASS(abstract, MinimalAPI, ScriptPackage = Engine)
 class UMaterialExpressionNamedRerouteBase : public UMaterialExpressionRerouteBase
 {
 	GENERATED_BODY()
@@ -35,7 +35,7 @@ protected:
 	UE_API UMaterialExpressionNamedRerouteDeclaration* FindDeclarationInMaterial(const FGuid& VariableGuid) const;
 };
 
-UCLASS(collapsecategories, hidecategories=Object, DisplayName = "Named Reroute Declaration", MinimalAPI)
+UCLASS(collapsecategories, hidecategories=Object, DisplayName = "Named Reroute Declaration", MinimalAPI, Partial, ScriptPackage = Engine)
 class UMaterialExpressionNamedRerouteDeclaration : public UMaterialExpressionNamedRerouteBase
 {
 	GENERATED_UCLASS_BODY()
@@ -64,10 +64,7 @@ public:
 	//~ End UObject Interface
 
 	//~ Begin UMaterialExpression Interface
-	UE_API virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual FBuildParams GetBuildParams() const override { return UMaterialExpression::GetBuildParams().EnableOnDemandInputRequest(); }
-	UE_API virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
-	UE_API virtual int32 CompilePreview(FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	UE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 
 	UE_API virtual FText GetCreationDescription() const override;
@@ -95,7 +92,7 @@ private:
 	void MakeNameUnique();
 };
 
-UCLASS(collapsecategories, hidecategories=Object, DisplayName = "Named Reroute Usage", MinimalAPI)
+UCLASS(collapsecategories, hidecategories=Object, DisplayName = "Named Reroute Usage", MinimalAPI, Partial, ScriptPackage = Engine)
 class UMaterialExpressionNamedRerouteUsage : public UMaterialExpressionNamedRerouteBase
 {
 	GENERATED_BODY()
@@ -117,13 +114,10 @@ public:
 	UE_API void SetDeclaration(UMaterialExpressionNamedRerouteDeclaration* InDeclaration);
 
 	// Check that the declaration isn't deleted
-	bool IsDeclarationValid() const;
+	UE_API bool IsDeclarationValid() const;
 
 	//~ Begin UMaterialExpression Interface
-	UE_API virtual void Build(FMaterialEmitter& Emitter) override;
 	virtual FBuildParams GetBuildParams() const override { return UMaterialExpression::GetBuildParams().EnableOnDemandInputRequest(); }
-	UE_API virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
-	UE_API virtual int32 CompilePreview(FMaterialCompiler* Compiler, int32 OutputIndex) override;
 
 	UE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	UE_API virtual EMaterialValueType GetOutputValueType(int32 OutputIndex) override;

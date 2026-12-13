@@ -23,7 +23,6 @@
 #include "Engine/RendererSettings.h"
 #include "DataDrivenShaderPlatformInfo.h"
 #include "Materials/Material.h"
-#include "Materials/MaterialExpressionInputLoop.h"
 #include "Materials/MaterialInterfaceEngineData.h"
 #if WITH_EDITOR
 #include "Materials/MaterialAttributeDefinitionMap.h"
@@ -34,6 +33,7 @@
 #include "Materials/MaterialExpressionCustomOutput.h"
 #include "Materials/MaterialExpressionFunctionInput.h"
 #include "Materials/MaterialExpressionFunctionOutput.h"
+#include "Materials/MaterialExpressionInputLoop.h"
 #include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/MaterialExpressionUtils.h"
 #endif

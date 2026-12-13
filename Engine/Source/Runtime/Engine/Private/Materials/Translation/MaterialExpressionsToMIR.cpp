@@ -3276,19 +3276,20 @@ void UMaterialExpressionTransformPosition::Build(FMaterialEmitter& Em)
 	BuildTransformVector(Em, &Input, TransformSourceBasis, TransformDestBasis, bIsPositionTransform, PeriodicWorldTileSizeValue, FirstPersonInterpolationAlphaValue);
 }
 
-void UMaterialExpressionReroute::Build(FMaterialEmitter& Em)
+void FMaterialExpressionRerouteTranslation::Build(FMaterialEmitter& Em)
 {
-	Em.Output(0, Em.TryInput(&Input));
+	Em.Output(0, Em.TryInput(&GetOwner().Input));
 }
 
-void UMaterialExpressionNamedRerouteDeclaration::Build(FMaterialEmitter& Em)
+void FMaterialExpressionNamedRerouteDeclarationTranslation::Build(FMaterialEmitter& Em)
 {
-	Em.Output(0, Em.TryInput(&Input));
+	Em.Output(0, Em.TryInput(&GetOwner().Input));
 }
 
-void UMaterialExpressionNamedRerouteUsage::Build(FMaterialEmitter& Em)
+void FMaterialExpressionNamedRerouteUsageTranslation::Build(FMaterialEmitter& Em)
 {
-	if (!IsDeclarationValid())
+	const UMaterialExpressionNamedRerouteUsage& Usage = GetOwner();
+	if (!Usage.IsDeclarationValid())
 	{
 		// Legacy silently treats a broken named reroute usage as a disconnected input.
 		// Mirror that here and emit nothing so that downstream Inputs fall back to their pin defaults.
@@ -3299,15 +3300,15 @@ void UMaterialExpressionNamedRerouteUsage::Build(FMaterialEmitter& Em)
 		UE_MIR_ERROR(Em, TEXT("Named reroute expression does not have a valid declaration."));
 	}
 
-	MIR::FValueRef Value = Em.TryInput(&Declaration->Input);
+	MIR::FValueRef Value = Em.TryInput(&Usage.Declaration->Input);
 
 	// Named reroute can have precision defined on either the Declaration or the Usage.  If set on both,
 	// the Usage takes precedence.  The "Output" call below will handle precision on the Usage if present,
 	// so we only need to consider precision on the Declaration (when Usage precision isn't set).
-	if (Value.IsValid() && !Value->HasFlags(MIR::EValueFlags::Uniform) && (Precision == EMaterialExpressionPrecision::Default) && (Declaration->Precision != EMaterialExpressionPrecision::Default))
+	if (Value.IsValid() && !Value->HasFlags(MIR::EValueFlags::Uniform) && (Usage.Precision == EMaterialExpressionPrecision::Default) && (Usage.Declaration->Precision != EMaterialExpressionPrecision::Default))
 	{
 		const MIR::EPrecisionFlags PrecisionMarkup =
-			Declaration->Precision == EMaterialExpressionPrecision::Full ? MIR::EPrecisionFlags::FullRequested : MIR::EPrecisionFlags::HalfRequested;
+			Usage.Declaration->Precision == EMaterialExpressionPrecision::Full ? MIR::EPrecisionFlags::FullRequested : MIR::EPrecisionFlags::HalfRequested;
 
 		Value = Em.PrecisionCast(Value, PrecisionMarkup);
 	}

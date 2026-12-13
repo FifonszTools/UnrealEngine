@@ -1878,7 +1878,6 @@ static struct FEngineMaterialBuildHost final : IMaterialBuildHost
 	virtual int32 ExpressionInput_Compile(FExpressionInput& Input, FMaterialCompiler& Compiler) override { return ExpressionInput_CompileImpl(Input, Compiler); }
 	virtual int32 MaterialInput_CompileWithDefault(FMaterialAttributesInput& Input, FMaterialCompiler& Compiler, const FGuid& AttributeID) override { return MaterialInput_CompileWithDefaultImpl(Input, Compiler, AttributeID); }
 	virtual bool IsExpressionClassPermitted(const UClass& Class) override { return IsExpressionClassPermittedImpl(Class); }
-	virtual bool MaterialExpression_TraceReroute(const UMaterialExpression& Expression, FExpressionInput& OutInput) override { return MaterialExpression_TraceRerouteImpl(Expression, OutInput); }
 	virtual void MaterialExpression_PostEditChangeProperty(UMaterialExpression& Expression, FPropertyChangedEvent& PropertyChangedEvent) override { MaterialExpression_PostEditChangePropertyImpl(Expression, PropertyChangedEvent); }
 	virtual bool MaterialExpression_GetGraphNodeTitle(const UMaterialExpression& Expression, FString& OutTitle) override { return MaterialExpression_GetGraphNodeTitleImpl(Expression, OutTitle); }
 #endif
