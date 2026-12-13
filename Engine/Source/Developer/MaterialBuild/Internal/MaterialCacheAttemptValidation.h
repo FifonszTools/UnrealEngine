@@ -14,6 +14,8 @@
 #include "MaterialShared.h"
 #endif
 
+#define UE_API MATERIALBUILD_API
+
 class FMaterial;
 class FMaterialShaderMapId;
 class UMaterial;
@@ -30,10 +32,11 @@ class UMaterialInterface;
 class FMaterialCacheAttemptValidation
 {
 public:
-	FMaterialCacheAttemptValidation(const FMaterial& Material, const FMaterialShaderMapId& ShaderMapId);
-	~FMaterialCacheAttemptValidation();
+	// Exported for Engine's material cache tests only; the cache path itself runs in this module.
+	UE_API FMaterialCacheAttemptValidation(const FMaterial& Material, const FMaterialShaderMapId& ShaderMapId);
+	UE_API ~FMaterialCacheAttemptValidation();
 
-	bool IsValid(const FMaterial& Material, FString& OutReason) const;
+	UE_API bool IsValid(const FMaterial& Material, FString& OutReason) const;
 
 	UMaterialInterface* GetOwner() const;
 	UMaterial* GetBaseMaterial() const;
@@ -66,3 +69,5 @@ struct FMaterialCacheAttempt
 	bool bRejected = false;
 };
 #endif
+
+#undef UE_API

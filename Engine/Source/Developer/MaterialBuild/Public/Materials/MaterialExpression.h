@@ -19,9 +19,12 @@
 
 class IMaterialCachedExpressionAnalysis;
 class UMaterial;
+class UMaterialFunctionInterface;
+class UMaterialParameterCollection;
 class UTexture;
 class UTextureCollection;
 struct FGraphActionMenuBuilder;
+struct FMaterialLayersFunctionsRuntimeData;
 struct FPropertyChangedEvent;
 struct FMaterialParameterMetadata;
 struct FMaterialShadingModelField;
@@ -449,6 +452,22 @@ class UMaterialExpression : public UObject
 	 * Returns a hash of ONLY the texture dependent state that would produce different Shader/ShaderMap output.
 	 */
 	virtual uint64 GetTexturesForceMaterialRecompileHash() const { return 0; }
+
+	/** An asset or layer stack a material's pending shader cache attempt depends on through this expression; all null when none. */
+	struct FCacheAttemptDependency
+	{
+		/** The function this expression calls. */
+		UMaterialFunctionInterface* Function = nullptr;
+
+		/** The parameter collection this expression reads. */
+		UMaterialParameterCollection* Collection = nullptr;
+
+		/** The layers of a material layers expression, which a material instance's static layer parameters can replace. */
+		const FMaterialLayersFunctionsRuntimeData* DefaultLayers = nullptr;
+	};
+
+	/** Returns what a material's pending shader cache attempt depends on through this expression, so editing it rejects the attempt. */
+	virtual FCacheAttemptDependency GetCacheAttemptDependency() const { return {}; }
 
 	/** 
 	 * To get any texture references this expression emits.

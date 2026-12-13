@@ -5,7 +5,6 @@
 
 #include "MaterialShared.h"
 #include "Materials/Material.h"
-#include "Materials/MaterialBuildData.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "UObject/WeakObjectPtrTemplates.h"
 
@@ -13,14 +12,12 @@
 #include "Hash/xxhash.h"
 #include "HAL/IConsoleManager.h"
 #include "MaterialCachedData.h"
-#include "UObject/UnrealType.h"
-#include "Materials/MaterialExpressionCollectionParameter.h"
-#include "Materials/MaterialExpressionCollectionTransform.h"
-#include "Materials/MaterialExpressionMaterialAttributeLayers.h"
-#include "Materials/MaterialExpressionMaterialFunctionCall.h"
-#include "Materials/MaterialFunctionInstance.h"
+#include "Materials/MaterialEditorBuildData.h"
+#include "Materials/MaterialExpression.h"
+#include "Materials/MaterialFunctionInterface.h"
 #include "Materials/MaterialInstance.h"
 #include "Materials/MaterialParameterCollection.h"
+#include "UObject/UnrealType.h"
 
 static TAutoConsoleVariable<bool> CVarAsyncCacheValidationRecordReferences(
 	TEXT("r.Material.AsyncCacheValidation.RecordReferences"),
@@ -275,19 +272,19 @@ struct FMaterialCacheAttemptValidation::FState
 		{
 			return;
 		}
-		// Follow the live Parent of an instance, not the cached Base used by GetExpressions.
-		const UMaterialFunctionInstance* Instance = Cast<UMaterialFunctionInstance>(Function);
-		UMaterialFunctionInterface* Parent = Instance ? Instance->Parent.Get() : nullptr;
+		// Follow the live parent of an instance, not the cached base used by GetExpressions.
+		UMaterialFunctionInterface* Parent = nullptr;
+		const bool bIsInstance = Function->GetParentFunction(Parent);
 		AddUnordered(Function, Function->StateId, Parent);
 		if (bRecordReferences)
 		{
 			Functions.Add(Function, Function->StateId);
-			if (Instance)
+			if (bIsInstance)
 			{
 				FunctionParents.Add(Function, Parent);
 			}
 		}
-		if (Instance)
+		if (bIsInstance)
 		{
 			AddFunction(Parent, false);
 		}
@@ -324,22 +321,18 @@ struct FMaterialCacheAttemptValidation::FState
 				continue;
 			}
 			UObject* Reference = nullptr;
-			if (const UMaterialExpressionMaterialFunctionCall* Call = Cast<UMaterialExpressionMaterialFunctionCall>(Expression))
+			const UMaterialExpression::FCacheAttemptDependency Dependency = Expression->GetCacheAttemptDependency();
+			if (Dependency.Function)
 			{
-				Reference = Call->MaterialFunction;
-				AddFunction(Call->MaterialFunction, true);
+				Reference = Dependency.Function;
+				AddFunction(Dependency.Function, true);
 			}
-			else if (const UMaterialExpressionCollectionParameter* Parameter = Cast<UMaterialExpressionCollectionParameter>(Expression))
+			else if (Dependency.Collection)
 			{
-				Reference = Parameter->Collection;
-				AddCollection(Parameter->Collection, true);
+				Reference = Dependency.Collection;
+				AddCollection(Dependency.Collection, true);
 			}
-			else if (const UMaterialExpressionCollectionTransform* Transform = Cast<UMaterialExpressionCollectionTransform>(Expression))
-			{
-				Reference = Transform->Collection;
-				AddCollection(Transform->Collection, true);
-			}
-			else if (const UMaterialExpressionMaterialAttributeLayers* Layers = Cast<UMaterialExpressionMaterialAttributeLayers>(Expression))
+			else if (Dependency.DefaultLayers)
 			{
 				// Cached expression data keys only the first layers node; more of them are a compile error, not extra dependencies.
 				if (!bCapturedMaterialLayers)
@@ -347,7 +340,7 @@ struct FMaterialCacheAttemptValidation::FState
 					bCapturedMaterialLayers = true;
 					const FMaterialLayersFunctionsRuntimeData& LiveLayers = bUseStaticLayers && StaticParameters.bHasMaterialLayers
 						? StaticParameters.MaterialLayers
-						: static_cast<const FMaterialLayersFunctionsRuntimeData&>(Layers->DefaultLayers);
+						: *Dependency.DefaultLayers;
 					AddLayers(LiveLayers);
 				}
 			}

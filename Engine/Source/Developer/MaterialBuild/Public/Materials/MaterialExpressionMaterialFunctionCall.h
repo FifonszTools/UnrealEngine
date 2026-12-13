@@ -119,6 +119,7 @@ class UMaterialExpressionMaterialFunctionCall : public UMaterialExpression
 	virtual FBuildParams GetBuildParams() const override { return UMaterialExpression::GetBuildParams().EnableOnDemandInputRequest(); }
 	UE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	UE_API virtual void AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis) override;
+	virtual FCacheAttemptDependency GetCacheAttemptDependency() const override { return { .Function = MaterialFunction.Get() }; }
 	UE_DEPRECATED_OVERRIDE(5.5, "Use FExpressionInputIterator instead or GetInput() directly.")
 	UE_API virtual TArrayView<FExpressionInput*> GetInputsView() override;
 	UE_API virtual FExpressionInput* GetInput(int32 InputIndex) override;

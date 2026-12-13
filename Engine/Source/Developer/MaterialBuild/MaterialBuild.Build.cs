@@ -35,6 +35,7 @@ public class MaterialBuild : ModuleRules
 			"AssetRegistry",
 			"Curves",
 			"DerivedDataCache",
+			"MaterialShaderQualitySettings",
 			"RenderScene",
 			"TargetPlatform",
 		]);

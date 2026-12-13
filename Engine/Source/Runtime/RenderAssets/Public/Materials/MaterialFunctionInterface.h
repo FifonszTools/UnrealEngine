@@ -130,6 +130,12 @@ public:
 	virtual void GetDependentFunctions(TArray<UMaterialFunctionInterface*>& DependentFunctions) const
 		PURE_VIRTUAL(UMaterialFunctionInterface::GetDependentFunctions,);
 
+	/**
+	 * Returns whether this is a function instance. If it is, OutParent is the function it derives from as edited, which can be
+	 * null, rather than the cached base function.
+	 */
+	virtual bool GetParentFunction(UMaterialFunctionInterface*& OutParent) const { return false; }
+
 	/** Returns If returns an empty string, use the default class name for the material function. Otherwise, the string will be the name shown when the function is exposed to users in the material graph as a node, or from the contextual menu when searching for nodes. */
 	virtual FString GetUserExposedCaption() const { return TEXT(""); }
 #endif // WITH_EDITORONLY_DATA

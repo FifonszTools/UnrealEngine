@@ -171,6 +171,7 @@ class UMaterialFunctionInstance : public UMaterialFunctionInterface
 	virtual bool IsDependent(UMaterialFunctionInterface* OtherFunction) override;
 	UE_API virtual bool IterateDependentFunctions(TFunctionRef<bool(UMaterialFunctionInterface*)> Predicate) const override;
 	UE_API virtual void GetDependentFunctions(TArray<UMaterialFunctionInterface*>& DependentFunctions) const override;
+	virtual bool GetParentFunction(UMaterialFunctionInterface*& OutParent) const override { OutParent = Parent; return true; }
 #endif
 
 #if WITH_EDITOR

@@ -14,6 +14,7 @@
 #include "MaterialCachedData.h"
 #include "MaterialDomain.h"
 #include "Materials/IMaterialBuildHost.h"
+#include "Materials/IMaterialCompileHost.h"
 #include "Materials/IMaterialHost.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInstance.h"
@@ -2057,7 +2058,7 @@ bool FMaterialResource::CheckInValidStateForCompilation(FMaterialCompiler* Compi
 
 void FMaterial::AppendCompileStateDebugInfo(FStringBuilderBase& OutDebugInfo) const
 {
-	UE::Materials::GetMaterialBuildHost().FMaterial_AppendCompileStateDebugInfo(*this, OutDebugInfo);
+	UE::Materials::GetMaterialCompileHost().AppendCompileStateDebugInfo(*this, OutDebugInfo);
 }
 
 #endif
@@ -2129,7 +2130,7 @@ bool FMaterial::PrepareDestroy_GameThread()
 	UE::Materials::GetMaterialHost().ReleasePSOPrecacheData(TmpPrecachedPSORequestIDs);
 
 #if WITH_EDITOR
-	UE::Materials::GetMaterialBuildHost().FMaterial_PrepareDestroy_GameThread(*this);
+	UE::Materials::GetMaterialCompileHost().PrepareDestroy_GameThread(*this);
 
 	const bool bReleasedCompilingId = ReleaseGameThreadCompilingShaderMap();
 
@@ -2265,7 +2266,7 @@ bool FMaterial::CacheShaders(const FMaterialShaderMapId & ShaderMapId, EShaderPl
 #if WITH_EDITOR
 void FMaterial::BeginCacheShaders(const FMaterialShaderMapId& ShaderMapId, EMaterialShaderPrecompileMode PrecompileMode, const ITargetPlatform* TargetPlatform, TUniqueFunction<void (bool bSuccess)>&& CompletionCallback)
 {
-	UE::Materials::GetMaterialBuildHost().FMaterial_BeginCacheShaders(*this, ShaderMapId, PrecompileMode, TargetPlatform, MoveTemp(CompletionCallback));
+	UE::Materials::GetMaterialCompileHost().BeginCacheShaders(*this, ShaderMapId, PrecompileMode, TargetPlatform, MoveTemp(CompletionCallback));
 }
 #else
 bool FMaterial::CacheShaders(const FMaterialShaderMapId& ShaderMapId, EMaterialShaderPrecompileMode PrecompileMode, const ITargetPlatform* TargetPlatform)
@@ -2900,7 +2901,7 @@ bool FMaterial::TryGetShaders(const FMaterialShaderTypes& InTypes, const FVertex
 	if (CompileJobs.Num() > 0)
 	{
 		TRACE_COUNTER_ADD(Shaders_OnDemandShaderRequests, CompileJobs.Num());
-		UE::Materials::GetMaterialBuildHost().FMaterial_SubmitOnDemandCompileJobs(*this, CompileJobs, *ShaderMap);
+		UE::Materials::GetMaterialCompileHost().SubmitOnDemandCompileJobs(*this, CompileJobs, *ShaderMap);
 	}
 #endif
 
@@ -3802,32 +3803,32 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 #if WITH_EDITOR
 void FMaterial::AddShaderMapIDsWithUnfinishedCompilation(TArray<int32>& ShaderMapIds)
 {
-	UE::Materials::GetMaterialBuildHost().FMaterial_AddShaderMapIDsWithUnfinishedCompilation(*this, ShaderMapIds);
+	UE::Materials::GetMaterialCompileHost().AddShaderMapIDsWithUnfinishedCompilation(*this, ShaderMapIds);
 }
 
 bool FMaterial::IsCompilationFinished() const
 {
-	return UE::Materials::GetMaterialBuildHost().FMaterial_IsCompilationFinished(*this);
+	return UE::Materials::GetMaterialCompileHost().IsCompilationFinished(*this);
 }
 
 void FMaterial::CancelSupersededPendingCache()
 {
-	UE::Materials::GetMaterialBuildHost().FMaterial_CancelSupersededPendingCache(*this);
+	UE::Materials::GetMaterialCompileHost().CancelSupersededPendingCache(*this);
 }
 
 void FMaterial::CancelCompilation()
 {
-	UE::Materials::GetMaterialBuildHost().FMaterial_CancelCompilation(*this);
+	UE::Materials::GetMaterialCompileHost().CancelCompilation(*this);
 }
 
 void FMaterial::FinishCompilation()
 {
-	UE::Materials::GetMaterialBuildHost().FMaterial_FinishCompilation(*this);
+	UE::Materials::GetMaterialCompileHost().FinishCompilation(*this);
 }
 
 void FMaterial::FinishCompilation(const TCHAR* MaterialName, const TArray<FMaterial*>& MaterialsToCompile)
 {
-	UE::Materials::GetMaterialBuildHost().FMaterial_FinishCompilationBatch(MaterialName, MaterialsToCompile);
+	UE::Materials::GetMaterialCompileHost().FinishCompilationBatch(MaterialName, MaterialsToCompile);
 }
 
 bool FMaterial::IsUsingNewHLSLGenerator() const
@@ -3864,17 +3865,17 @@ void FMaterial::SetGameThreadShaderMapForStats(FMaterialShaderMap* InMaterialSha
 
 void FMaterial::SetCompilingShaderMap(FMaterialShaderMap* InMaterialShaderMap)
 {
-	UE::Materials::GetMaterialBuildHost().FMaterial_SetCompilingShaderMap(*this, InMaterialShaderMap);
+	UE::Materials::GetMaterialCompileHost().SetCompilingShaderMap(*this, InMaterialShaderMap);
 }
 
 bool FMaterial::ReleaseGameThreadCompilingShaderMap()
 {
-	return UE::Materials::GetMaterialBuildHost().FMaterial_ReleaseGameThreadCompilingShaderMap(*this);
+	return UE::Materials::GetMaterialCompileHost().ReleaseGameThreadCompilingShaderMap(*this);
 }
 
 bool FMaterial::TryMakeCookedShaderMapCompilable(FString& OutFailureReason)
 {
-	return UE::Materials::GetMaterialBuildHost().FMaterial_TryMakeCookedShaderMapCompilable(*this, OutFailureReason);
+	return UE::Materials::GetMaterialCompileHost().TryMakeCookedShaderMapCompilable(*this, OutFailureReason);
 }
 
 void FMaterial::SetupMaterialEnvironment(
@@ -3882,7 +3883,7 @@ void FMaterial::SetupMaterialEnvironment(
 	const FMaterialUniformView& InUniforms,
 	FShaderCompilerEnvironment& OutEnvironment) const
 {
-	UE::Materials::GetMaterialBuildHost().FMaterial_SetupMaterialEnvironment(*this, InUniformBufferStructs, InUniforms, OutEnvironment);
+	UE::Materials::GetMaterialCompileHost().SetupMaterialEnvironment(*this, InUniformBufferStructs, InUniforms, OutEnvironment);
 }
 
 // Deprecated in 5.7
@@ -3893,7 +3894,7 @@ FString FMaterial::GetUniqueAssetName(EShaderPlatform Platform, const FMaterialS
 
 FString FMaterial::GetUniqueAssetName(const FMaterialShaderMapId& ShaderMapId) const
 {
-	return UE::Materials::GetMaterialBuildHost().FMaterial_GetUniqueAssetName(*this, ShaderMapId);
+	return UE::Materials::GetMaterialCompileHost().GetUniqueAssetName(*this, ShaderMapId);
 }
 
 // Deprecated in 5.7
@@ -3920,12 +3921,12 @@ bool FMaterial::IsCachingShaders() const
 
 bool FMaterial::ValidateCacheAttempt() const
 {
-	return UE::Materials::GetMaterialBuildHost().FMaterial_ValidateCacheAttempt(*this);
+	return UE::Materials::GetMaterialCompileHost().ValidateCacheAttempt(*this);
 }
 
 bool FMaterial::FinishCacheShaders() const
 {
-	return UE::Materials::GetMaterialBuildHost().FMaterial_FinishCacheShaders(*this);
+	return UE::Materials::GetMaterialCompileHost().FinishCacheShaders(*this);
 }
 
 // Deprecated in 5.7
@@ -3949,7 +3950,7 @@ void FMaterial::CacheGivenTypes(EShaderPlatform Platform, const TArray<const FVe
 
 void FMaterial::CacheGivenTypes(const TArray<const FVertexFactoryType*>& VFTypes, const TArray<const FShaderPipelineType*>& PipelineTypes, const TArray<const FShaderType*>& ShaderTypes)
 {
-	UE::Materials::GetMaterialBuildHost().FMaterial_CacheGivenTypes(*this, VFTypes, PipelineTypes, ShaderTypes);
+	UE::Materials::GetMaterialCompileHost().CacheGivenTypes(*this, VFTypes, PipelineTypes, ShaderTypes);
 }
 
 bool FMaterial::Translate(const FMaterialShaderMapId& InShaderMapId, const FStaticParameterSet& InStaticParameters, const ITargetPlatform* InTargetPlatform, FMaterialCompilationOutput& OutCompilationOutput, TRefCountPtr<FSharedShaderCompilerEnvironment>& OutMaterialEnvironment)
@@ -3963,17 +3964,17 @@ bool FMaterial::BeginCompileShaderMap(
 	EMaterialShaderPrecompileMode PrecompileMode,
 	const ITargetPlatform* TargetPlatform)
 {
-	return UE::Materials::GetMaterialBuildHost().FMaterial_BeginCompileShaderMap(*this, ShaderMapId, StaticParameterSet, PrecompileMode, TargetPlatform);
+	return UE::Materials::GetMaterialCompileHost().BeginCompileShaderMap(*this, ShaderMapId, StaticParameterSet, PrecompileMode, TargetPlatform);
 }
 
 void FMaterial::SubmitCompileJobs_GameThread(EShaderCompileJobPriority Priority)
 {
-	UE::Materials::GetMaterialBuildHost().FMaterial_SubmitCompileJobs_GameThread(*this, Priority);
+	UE::Materials::GetMaterialCompileHost().SubmitCompileJobs_GameThread(*this, Priority);
 }
 
 void FMaterial::SubmitCompileJobs_RenderThread(EShaderCompileJobPriority Priority) const
 {
-	UE::Materials::GetMaterialBuildHost().FMaterial_SubmitCompileJobs_RenderThread(*this, Priority);
+	UE::Materials::GetMaterialCompileHost().SubmitCompileJobs_RenderThread(*this, Priority);
 }
 
 int32 FMaterialResource::GetSamplerUsage() const
@@ -4036,12 +4037,12 @@ void FMaterialResource::GetEstimatedPrecisionUsage(uint32& OutHalfComponents, ui
 
 uint64 FMaterial::GetReferencedTexturesHash() const
 {
-	return UE::Materials::GetMaterialBuildHost().FMaterial_GetReferencedTexturesHash(*this);
+	return UE::Materials::GetMaterialCompileHost().GetReferencedTexturesHash(*this);
 }
 
 uint64 FMaterial::GetExpressionIncludesHash() const
 {
-	return UE::Materials::GetMaterialBuildHost().FMaterial_GetExpressionIncludesHash(*this);
+	return UE::Materials::GetMaterialCompileHost().GetExpressionIncludesHash(*this);
 }
 
 uint64 FMaterial::GetExternalCodeReferencesHash() const
@@ -4083,7 +4084,7 @@ void FMaterial::GetPreshaderStats(FPreshaderStats& OutStats) const
 #if WITH_EDITOR
 void FMaterial::UpdateEditorLoadedMaterialResources(EShaderPlatform InShaderPlatform)
 {
-	UE::Materials::GetMaterialBuildHost().FMaterial_UpdateEditorLoadedMaterialResources(InShaderPlatform);
+	UE::Materials::GetMaterialCompileHost().UpdateEditorLoadedMaterialResources(InShaderPlatform);
 }
 
 void FMaterial::GetShaderTypesForLayout(EShaderPlatform Platform, const FShaderMapLayout& Layout, FVertexFactoryType* VertexFactory, TArray<FDebugShaderTypeInfo>& OutShaderInfo) const

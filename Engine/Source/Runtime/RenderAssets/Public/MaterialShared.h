@@ -119,6 +119,7 @@ namespace UE::Cook
 namespace UE::Materials::Private
 {
 	struct FMaterialBuildAccess;
+	struct FMaterialLegacyCompileAccess;
 	struct FMaterialShaderMapBuildAccess;
 	struct FMaterialSharedBuildAccess;
 }
@@ -959,6 +960,7 @@ protected:
 	friend class UMaterialInstance;
 	friend struct MIR::FDebugDumpIRState;
 	friend struct UE::Materials::Private::FMaterialBuildAccess;
+	friend struct UE::Materials::Private::FMaterialLegacyCompileAccess;
 	friend struct UE::Materials::Private::FMaterialSharedBuildAccess;
 
 	LAYOUT_FIELD(TMemoryImageArray<FMaterialUniformParameterEvaluation>, UniformParameterEvaluations);
@@ -3633,6 +3635,7 @@ private:
 	friend class FMaterialHLSLErrorHandler;
 	friend class UE::Cook::FODSCClientData;
 	friend struct UE::Materials::Private::FMaterialBuildAccess;
+	friend struct UE::Materials::Private::FMaterialLegacyCompileAccess;
 	friend struct UE::Materials::Private::FMaterialSharedBuildAccess;
 	friend struct UE::Materials::Private::FMaterialShaderMapBuildAccess;
 };
@@ -3916,6 +3919,7 @@ protected:
 	UE_API virtual FString GetDebugName() const override;
 
 	friend struct UE::Materials::Private::FMaterialBuildAccess;
+	friend struct UE::Materials::Private::FMaterialLegacyCompileAccess;
 	friend struct UE::Materials::Private::FMaterialSharedBuildAccess;
 };
 

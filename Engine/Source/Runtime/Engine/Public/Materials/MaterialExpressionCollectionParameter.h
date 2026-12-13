@@ -62,6 +62,7 @@ class UMaterialExpressionCollectionParameter : public UMaterialExpression
 	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual void AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis) override;
+	virtual FCacheAttemptDependency GetCacheAttemptDependency() const override { return { .Collection = Collection.Get() }; }
 
 	virtual bool HasAParameterName() const override { return true; }
 	virtual FName GetParameterName() const override { return ParameterName; }

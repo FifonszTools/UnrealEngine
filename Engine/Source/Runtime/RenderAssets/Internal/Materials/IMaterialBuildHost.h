@@ -249,34 +249,11 @@ public:
 	virtual void AppendShaderMapCompileStateDebugInfo(const FMaterialShaderMap& ShaderMap, FStringBuilderBase& OutDebugInfo) = 0;
 	virtual void ProcessShaderMapCompilationResults(FMaterialShaderMap& ShaderMap, const TArray<TRefCountPtr<FShaderCommonCompileJob>>& InCompilationResults, int32& InOutJobIndex, float& TimeBudget) = 0;
 
-	// FMaterial & FMaterialResource build/DDC hooks
-	virtual void FMaterial_AddShaderMapIDsWithUnfinishedCompilation(FMaterial& Material, TArray<int32>& ShaderMapIds) = 0;
-	virtual bool FMaterial_IsCompilationFinished(const FMaterial& Material) = 0;
-	virtual void FMaterial_CancelSupersededPendingCache(FMaterial& Material) = 0;
-	virtual void FMaterial_CancelCompilation(FMaterial& Material) = 0;
-	virtual void FMaterial_FinishCompilation(FMaterial& Material) = 0;
-	virtual void FMaterial_FinishCompilationBatch(const TCHAR* MaterialName, const TArray<FMaterial*>& MaterialsToCompile) = 0;
-	virtual void FMaterial_SetCompilingShaderMap(FMaterial& Material, FMaterialShaderMap* InMaterialShaderMap) = 0;
-	virtual bool FMaterial_ReleaseGameThreadCompilingShaderMap(FMaterial& Material) = 0;
-	virtual bool FMaterial_TryMakeCookedShaderMapCompilable(FMaterial& Material, FString& OutFailureReason) = 0;
-	virtual void FMaterial_SetupMaterialEnvironment(const FMaterial& Material, TConstArrayView<FShaderParametersMetadata*> InUniformBufferStructs, const FMaterialUniformView& InUniforms, FShaderCompilerEnvironment& OutEnvironment) = 0;
-	virtual FString FMaterial_GetUniqueAssetName(const FMaterial& Material, const FMaterialShaderMapId& ShaderMapId) = 0;
-	virtual void FMaterial_BeginCacheShaders(FMaterial& Material, const FMaterialShaderMapId& ShaderMapId, EMaterialShaderPrecompileMode PrecompileMode, const ITargetPlatform* TargetPlatform, TUniqueFunction<void(bool bSuccess)>&& CompletionCallback) = 0;
-	virtual bool FMaterial_ValidateCacheAttempt(const FMaterial& Material) = 0;
-	virtual bool FMaterial_FinishCacheShaders(const FMaterial& Material) = 0;
-	virtual void FMaterial_CacheGivenTypes(FMaterial& Material, const TArray<const FVertexFactoryType*>& VFTypes, const TArray<const FShaderPipelineType*>& PipelineTypes, const TArray<const FShaderType*>& ShaderTypes) = 0;
+	// FMaterial & FMaterialResource bodies that need Engine code: the translation dispatcher, the HLSL material translator,
+	// the preshader debug printer or UMaterial's Engine build data. The cache and compile path is on IMaterialCompileHost.
 	virtual bool FMaterial_Translate(FMaterial& Material, const FMaterialShaderMapId& InShaderMapId, const FStaticParameterSet& InStaticParameters, const ITargetPlatform* InTargetPlatform, FMaterialCompilationOutput& OutCompilationOutput, TRefCountPtr<FSharedShaderCompilerEnvironment>& OutMaterialEnvironment) = 0;
-	virtual bool FMaterial_BeginCompileShaderMap(FMaterial& Material, const FMaterialShaderMapId& ShaderMapId, const FStaticParameterSet& StaticParameterSet, EMaterialShaderPrecompileMode PrecompileMode, const ITargetPlatform* TargetPlatform) = 0;
-	virtual void FMaterial_SubmitCompileJobs_GameThread(FMaterial& Material, EShaderCompileJobPriority Priority) = 0;
-	virtual void FMaterial_SubmitCompileJobs_RenderThread(const FMaterial& Material, EShaderCompileJobPriority Priority) = 0;
-	virtual uint64 FMaterial_GetReferencedTexturesHash(const FMaterial& Material) = 0;
-	virtual uint64 FMaterial_GetExpressionIncludesHash(const FMaterial& Material) = 0;
 	virtual bool FMaterial_GetMaterialExpressionSource(FMaterial& Material, FString& OutSource) = 0;
 	virtual void FMaterial_GetPreshaderStats(const FMaterial& Material, FPreshaderStats& OutStats) = 0;
-	virtual void FMaterial_UpdateEditorLoadedMaterialResources(EShaderPlatform InShaderPlatform) = 0;
-	virtual void FMaterial_PrepareDestroy_GameThread(FMaterial& Material) = 0;
-	virtual void FMaterial_AppendCompileStateDebugInfo(const FMaterial& Material, FStringBuilderBase& OutDebugInfo) = 0;
-	virtual void FMaterial_SubmitOnDemandCompileJobs(const FMaterial& Material, TArray<TRefCountPtr<FShaderCommonCompileJob>>& CompileJobs, const FMaterialShaderMap& ShaderMap) = 0;
 
 	virtual EMaterialTranslateValidationFlags FMaterialResource_GetMaterialTranslateValidationFlags(const FMaterialResource& Resource) = 0;
 	virtual bool FMaterialResource_CheckInValidStateForCompilation(const FMaterialResource& Resource, FMaterialCompiler* Compiler) = 0;

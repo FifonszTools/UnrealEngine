@@ -158,6 +158,7 @@ class UMaterialExpressionMaterialAttributeLayers : public UMaterialExpression
 	virtual void Build(FMaterialEmitter& Em) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual void AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis) override;
+	virtual FCacheAttemptDependency GetCacheAttemptDependency() const override { return { .DefaultLayers = &DefaultLayers }; }
 	virtual void GetExpressionToolTip(TArray<FString>& OutToolTip) override;
 	virtual FName GetInputName(int32 InputIndex) const override;
 	virtual FExpressionInput* GetInput(int32 InputIndex) override;
