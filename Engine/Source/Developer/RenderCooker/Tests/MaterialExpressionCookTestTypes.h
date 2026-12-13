@@ -3,9 +3,12 @@
 
 #pragma once
 
+#include "Engine/TextureCollection.h"
 #include "MaterialCachedData.h"
 #include "Materials/IMaterialCachedExpressionAnalysis.h"
 #include "Materials/MaterialExpression.h"
+#include "Materials/MaterialFunctionInterface.h"
+#include "Materials/MaterialLayersFunctions.h"
 #include "Materials/MaterialParameters.h"
 
 #include "MaterialExpressionCookTestTypes.generated.h"
@@ -91,6 +94,93 @@ public:
 		FMaterialParameterMetadata Meta;
 		Meta.Value = 1.5f;
 		Analysis.AddParameter(FMaterialParameterInfo(TEXT("Declared"), Analysis.GetAssociation(), Analysis.GetParameterIndex()), Meta, *this);
+	}
+#endif // WITH_EDITOR
+};
+
+// An expression that tells the analysis of the cached expression data everything an expression can: shader tags, an
+// equivalent expression, inner parameters of any kind, landscape layer names, an include file, the texture collection or
+// textures it reads, a called function and the layer overrides.
+UCLASS(ScriptPackage=Engine, meta=(Private))
+class UMaterialExpressionCookTestAnalysisProbe : public UMaterialExpression
+{
+	GENERATED_BODY()
+
+public:
+	UPROPERTY()
+	TArray<TObjectPtr<UMaterialExpression>> Equivalent;
+
+	UPROPERTY()
+	TObjectPtr<UMaterialFunctionInterface> CalledFunction;
+
+	UPROPERTY()
+	TObjectPtr<UTextureCollection> ReadTextureCollection;
+
+	UPROPERTY()
+	TArray<TObjectPtr<UObject>> ReadTextures;
+
+	// Analyzes the analysis's layer overrides, as a material attribute layers expression does.
+	UPROPERTY()
+	bool bAnalyzeLayerOverrides = false;
+
+	// Not reflected, so the test keeps the objects these name alive.
+	TArray<TPair<FName, FMaterialParameterMetadata>> InnerParameters;
+
+#if WITH_EDITOR
+	virtual void GetShaderTags(TArray<FName>& ShaderTagsOut) override
+	{
+		ShaderTagsOut.Add(TEXT("ProbeTag"));
+	}
+
+	virtual TConstArrayView<TObjectPtr<UMaterialExpression>> GetEquivalentExpressions() const override
+	{
+		return Equivalent;
+	}
+
+	virtual void GetInnerParameters(TArray<TPair<FName, FMaterialParameterMetadata>>& OutParameters) const override
+	{
+		OutParameters.Append(InnerParameters);
+	}
+
+	virtual UTextureCollection* GetReferencedTextureCollection() const override
+	{
+		return ReadTextureCollection;
+	}
+
+	virtual bool CanReferenceTexture() const override
+	{
+		return !ReadTextures.IsEmpty();
+	}
+
+	virtual ReferencedTextureArray GetReferencedTextures() const override
+	{
+		ReferencedTextureArray Textures;
+		for (UObject* ReadTexture : ReadTextures)
+		{
+			Textures.Add(ReadTexture);
+		}
+		return Textures;
+	}
+
+	virtual void GetLandscapeLayerNames(TArray<FName>& OutLayers) const override
+	{
+		OutLayers.AddUnique(TEXT("ProbeLayer"));
+	}
+
+	virtual void GetIncludeFilePaths(TSet<FString>& OutIncludeFilePaths) const override
+	{
+		OutIncludeFilePaths.Add(TEXT("/Engine/Private/MaterialCachedDataAnalysisTestsMissing.ush"));
+	}
+
+	virtual void AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis) override
+	{
+		Super::AnalyzeCachedData(Analysis);
+		Analysis.AnalyzeFunction(CalledFunction);
+		const FMaterialLayersFunctions* LayerOverrides = bAnalyzeLayerOverrides ? Analysis.GetLayerOverrides() : nullptr;
+		if (LayerOverrides)
+		{
+			Analysis.AnalyzeLayerFunctions(*LayerOverrides);
+		}
 	}
 #endif // WITH_EDITOR
 };
