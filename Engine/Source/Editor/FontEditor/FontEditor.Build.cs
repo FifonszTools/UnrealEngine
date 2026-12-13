@@ -23,6 +23,7 @@ public class FontEditor : ModuleRules
 				"EditorFramework",
 				"Engine",
                 "InputCore",
+				"RenderCooker",
 				"RenderCore",
 				"Slate",
 				"SlateCore",

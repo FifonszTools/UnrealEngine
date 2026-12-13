@@ -38,7 +38,7 @@ struct FFontFacePlatformRasterizationOverrides
  * A font face asset contains the raw payload data for a source TTF/OTF file as used by FreeType.
  * During cook this asset type generates a ".ufont" file containing the raw payload data (unless loaded "Inline").
  */
-UCLASS(hidecategories=Object, autoexpandcategories=FontFace, MinimalAPI, BlueprintType, ScriptPackage=Engine)
+UCLASS(hidecategories=Object, autoexpandcategories=FontFace, MinimalAPI, BlueprintType, Partial, ScriptPackage=Engine)
 class UFontFace : public UObject, public IFontFaceInterface
 {
 	GENERATED_BODY()
@@ -57,10 +57,6 @@ public:
 	virtual void GetAssetRegistryTags(FAssetRegistryTagsContext Context) const override;
 #endif // WITH_EDITOR
 	//~ End UObject Interface
-
-#if WITH_EDITORONLY_DATA
-	UE_API void CacheSubFaces();
-#endif // WITH_EDITORONLY_DATA
 
 	//~ Begin IFontFaceInterface Interface
 #if WITH_EDITORONLY_DATA
@@ -131,7 +127,7 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = FontFace, AdvancedDisplay, meta = (ClampMin = "0", ClampMax = "100", ForceUnits = "%"))
 	int32 StrikeBrushHeightPercentage;
 
-	/** The data associated with the font face. This should always be filled in providing the source filename is valid. CacheSubFaces should be called after manually changing this property. */
+	/** The data associated with the font face. This should always be filled in providing the source filename is valid. Call FFontFaceBuildData::CacheSubFaces (RenderCooker) after changing it. */
 	FFontFaceDataRef FontFaceData;
 
 #if WITH_EDITORONLY_DATA

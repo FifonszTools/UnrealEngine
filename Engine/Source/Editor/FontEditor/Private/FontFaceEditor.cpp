@@ -17,6 +17,7 @@
 #include "Framework/Application/SlateApplication.h"
 #include "Modules/ModuleManager.h"
 #include "PropertyEditorModule.h"
+#include "RenderCooker/FontFaceBuildData.h"
 #include "Styling/AppStyle.h"
 #include "Subsystems/ImportSubsystem.h"
 #include "Textures/SlateIcon.h"
@@ -638,7 +639,7 @@ void FFontFaceEditor::UpdatePreviewFonts()
 	if (IsFontFaceDistanceFieldEnabled())
 	{
 		// This ensures that font geometry is preprocessed before cloning the face, otherwise it would be needlessly redone for each copy.
-		FontFace->CacheSubFaces();
+		FontFace->GetPartial<FFontFaceBuildData>().CacheSubFaces();
 		PreviewFaces.SetNum((int32)EPreviewRow::Count, EAllowShrinking::No);
 		PreviewFonts.SetNum((int32)EPreviewRow::Count, EAllowShrinking::No);
 		ClonePreviewFontFace(PreviewFaces[(int32)EPreviewRow::Reference], EFontRasterizationMode::Bitmap);

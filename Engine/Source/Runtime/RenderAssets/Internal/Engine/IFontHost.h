@@ -46,6 +46,9 @@ protected:
 /** Sets the font host of the process; null restores the default host. Call at startup, before fonts load. The host must outlive font usage. */
 UE_API void SetFontHost(IFontHost* Host);
 
+/** The font host of the process: the one set with SetFontHost(), or the default host. */
+UE_API IFontHost& GetFontHost();
+
 } // namespace UE::RenderAssets
 
 #undef UE_API

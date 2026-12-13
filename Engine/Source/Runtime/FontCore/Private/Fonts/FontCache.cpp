@@ -24,7 +24,6 @@
 #include "Fonts/FontCoreCsv.h"
 #include "Fonts/IFontCoreHost.h"
 #include "Fonts/FontSdfGenerator.h"
-#include "Fonts/FontGeometryPreprocessing.h"
 #include "Fonts/FontMemoryTags.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(FontCache)
@@ -1893,17 +1892,6 @@ const TSet<FName>& FFontCache::GetFontAttributes( const FFontData& InFontData ) 
 	return CompositeFontCache->GetFontAttributes(InFontData);
 }
 
-TArray<FString> FFontCache::GetAvailableFontSubFaces(FFontFaceDataConstRef InMemory) const
-{
-	// FreeType runs in the open, and AutoRTFM::Open hands the names to the closed as a closed copy
-	return AutoRTFM::Open([this, &InMemory]() { return FFreeTypeFace::GetAvailableSubFaces(FTLibrary.Get(), InMemory); });
-}
-
-TArray<FString> FFontCache::GetAvailableFontSubFaces(const FString& InFilename) const
-{
-	return AutoRTFM::Open([this, &InFilename]() { return FFreeTypeFace::GetAvailableSubFaces(FTLibrary.Get(), InFilename); });
-}
-
 void FFontCache::RequestFlushCache(const FString& FlushReason)
 {
 	if (!bFlushRequested)
@@ -2367,54 +2355,6 @@ SIZE_T FFontCache::GetFontDataAssetResidentMemory(const UObject* FontDataAsset) 
 {
 	return CompositeFontCache->GetFontDataAssetResidentMemory(FontDataAsset);
 }
-
-#if WITH_EDITOR && WITH_FREETYPE
-namespace UE::FontCore::FontCache::Private
-{
-	/** The preprocessed geometries of a font face, as the open FreeType code hands them to the closed */
-	struct FPreprocessedFontGeometries
-	{
-		TArray<UE::FontCore::FPreprocessedFontGeometry> Geometries;
-
-#if UE_AUTORTFM
-		/** Copied into the closed, so that an abort frees the copy that the closed code stores */
-		static constexpr AutoRTFM::EReturnFromOpenMode AutoRTFMReturnFromOpenMode = AutoRTFM::EReturnFromOpenMode::CopyConstructInClosed;
-#endif
-	};
-}
-
-bool FFontCache::EnsurePreprocessedFontGeometry(FFontFaceDataRef FontFaceData)
-{
-	if (!IsSdfTextFeatureEnabled() || !FontFaceData->GetPreprocessedFontGeometries().IsEmpty() || !FontFaceData->HasData())
-	{
-		return false;
-	}
-	using UE::FontCore::FontCache::Private::FPreprocessedFontGeometries;
-	FPreprocessedFontGeometries Result = AutoRTFM::Open([this, &FontFaceData]()
-	{
-		const TArray<FString> SubFaces = FFreeTypeFace::GetAvailableSubFaces(FTLibrary.Get(), FontFaceData);
-		// The geometries are looked up by FreeType face index, but GetAvailableSubFaces skips sub-faces that fail to open,
-		// so take the face count from FreeType itself: a broken sub-face then keeps an empty entry instead of shifting the later ones.
-		int32 NumFaces = SubFaces.Num();
-		FPreprocessedFontGeometries OpenResult;
-		TArray<UE::FontCore::FPreprocessedFontGeometry>& PreprocessedFontGeometries = OpenResult.Geometries;
-		PreprocessedFontGeometries.SetNum(NumFaces);
-		for (int32 SubFaceIndex = 0; SubFaceIndex < NumFaces; ++SubFaceIndex)
-		{
-			const FFreeTypeFace FreeTypeFace(FTLibrary.Get(), FontFaceData, SubFaceIndex, EFontLayoutMethod::Metrics);
-			if (FreeTypeFace.GetFace() && FreeTypeFace.GetFace()->num_faces > NumFaces)
-			{
-				NumFaces = int32(FreeTypeFace.GetFace()->num_faces);
-				PreprocessedFontGeometries.SetNum(NumFaces);
-			}
-			UE::FontCore::PreprocessFontGeometry(PreprocessedFontGeometries[SubFaceIndex], FreeTypeFace.GetFace());
-		}
-		return OpenResult;
-	});
-	FontFaceData->SetPreprocessedFontGeometries(MoveTemp(Result.Geometries));
-	return true;
-}
-#endif
 
 int32 FFontCache::ConvertCombinedAtlasIndexToAllFontTexturesIndex(const int32 InCombinedIndex) const
 {

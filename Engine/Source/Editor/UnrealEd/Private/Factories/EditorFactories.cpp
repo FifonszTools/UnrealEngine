@@ -238,6 +238,7 @@
 #include "Engine/AssetUserData.h"
 #include "Animation/BlendSpace1D.h"
 #include "Engine/FontFace.h"
+#include "RenderCooker/FontFaceBuildData.h"
 #include "Components/AudioComponent.h"
 #include "AI/Navigation/NavCollisionBase.h"
 #include "Animation/BlendSpace.h"
@@ -5358,7 +5359,7 @@ UObject* UFontFileImportFactory::FactoryCreateBinary(UClass* InClass, UObject* I
 		int32 BufferSize = IntCastChecked<int32>(InBufferEnd - InBuffer);
 		FontData.Append(InBuffer, BufferSize);
 		FontFace->FontFaceData->SetData(MoveTemp(FontData));
-		FontFace->CacheSubFaces();
+		FontFace->GetPartial<FFontFaceBuildData>().CacheSubFaces();
 	}
 
 	EditorFactoriesInternal::GetEditorSubsystem<UImportSubsystem>()->BroadcastAssetPostImport(this, FontFace);

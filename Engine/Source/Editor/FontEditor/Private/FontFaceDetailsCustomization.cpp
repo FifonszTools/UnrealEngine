@@ -25,6 +25,7 @@
 #include "Misc/Optional.h"
 #include "Misc/Paths.h"
 #include "PropertyHandle.h"
+#include "RenderCooker/FontFaceBuildData.h"
 #include "Rendering/SlateRenderer.h"
 #include "ScopedTransaction.h"
 #include "SlotBase.h"
@@ -267,7 +268,7 @@ void FFontFaceDetailsCustomization::OnFontPathPicked(const FString& InNewFontFil
 			FontFace->Modify();
 			FontFace->SourceFilename = InNewFontFilename;
 			FontFace->FontFaceData = FFontFaceData::MakeFontFaceData(MoveTemp(FontData)); // Make a new instance as the existing one may be being used by the font cache
-			FontFace->CacheSubFaces();
+			FontFace->GetPartial<FFontFaceBuildData>().CacheSubFaces();
 			FontFace->PostEditChange();
 		}
 	}

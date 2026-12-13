@@ -24,18 +24,6 @@ UE_TRACE_CHANNEL_EXTERN(SlateFontAtlasChannel);
 #include "TargetConditionals.h"
 #endif
 
-// Only enable Skia-dependent features of MSDFgen for Editor build
-#if WITH_EDITOR
-#define MSDFGEN_USE_SKIA
-// Include Windows.h before Skia so that its unnecessary defines are cleaned up and Skia's include will be ignored
-#if PLATFORM_WINDOWS
-#include "Windows/WindowsHWrapper.h"
-#endif
-#include "ThirdParty/skia/skia-simplify.h"
-// Including source file directly, as seen in dlmalloc third-party dependency
-#include "ThirdParty/skia/skia-simplify.cpp"
-#endif // WITH_EDITOR
-
 #define MSDFGEN_PARENT_NAMESPACE SlateMsdfgen
 #if !WITH_FREETYPE
 #define MSDFGEN_NO_FREETYPE

@@ -50,6 +50,16 @@ public class RenderCooker : ModuleRules
 			"Zen",
 		]);
 
+		// The font build fills FontCore's font face data, which RenderCooker links against directly, and opens the fonts with FreeType
+		if (Target.bBuildWithEditorOnlyData)
+		{
+			PrivateDependencyModuleNames.Add("FontCore");
+			if (Target.bCompileFreeType)
+			{
+				AddEngineThirdPartyPrivateStaticDependencies(Target, "FreeType2");
+			}
+		}
+
 		PrivateIncludePathModuleNames.Add("ImageWrapper");
 		DynamicallyLoadedModuleNames.Add("ImageWrapper");
 
@@ -62,5 +72,8 @@ public class RenderCooker : ModuleRules
 	public override void PrepareModuleForImplicitTests(TestModuleRules TestModule)
 	{
 		TestModule.PrivateDependencyModuleNames.AddRange(["ApplicationCore", "ShaderFormatD3D", "ShaderPreprocessor", "TextureFormatUncompressed", "WindowsTargetPlatform"]);
+
+		// The font build tests run the build inside AutoRTFM transactions
+		TestModule.AutoRTFM.DefaultMode = AutoRTFMMode.Enabled;
 	}
 }

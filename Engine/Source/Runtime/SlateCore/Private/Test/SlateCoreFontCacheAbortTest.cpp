@@ -2,15 +2,10 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "AutoRTFM.h"
-#include "Application/SlateApplicationBase.h"
 #include "Containers/Map.h"
-#include "Fonts/CompositeFont.h"
 #include "Fonts/FontCache.h"
 #include "Fonts/FontCacheUtils.h"
 #include "Misc/AutomationTest.h"
-#include "Misc/FileHelper.h"
-#include "Misc/Paths.h"
-#include "Rendering/SlateRenderer.h"
 #include "Templates/SharedPointer.h"
 #include "Templates/UniquePtr.h"
 
@@ -258,63 +253,5 @@ void FSlateCoreFontCacheAbortSpec::Define()
 		TestFalse(TEXT("The owner is gone, and the handler leaves it alone"), WeakOwner.IsValid());
 	});
 }
-
-#if WITH_EDITOR && WITH_FREETYPE
-/**
- * FFontFaceData::SetData resets the preprocessed geometries in the closed. When EnsurePreprocessedFontGeometry builds them
- * again in the same transaction and it aborts, the font face data has to get its geometries from before the transaction back.
- */
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSlateCorePreprocessedGeometryInTransactionTest, "Slate.Core.Fonts.PreprocessedGeometryInTransaction", EAutomationTestFlags::EngineFilter | EAutomationTestFlags_ApplicationContextMask)
-bool FSlateCorePreprocessedGeometryInTransactionTest::RunTest(const FString& Parameters)
-{
-#if UE_AUTORTFM
-	const bool bRuntimeEnabled = AutoRTFM::ForTheRuntime::IsAutoRTFMRuntimeEnabled();
-#else
-	const bool bRuntimeEnabled = false;
-#endif
-	if (!bRuntimeEnabled)
-	{
-		AddInfo(TEXT("Skipped: the AutoRTFM runtime is disabled, so nothing runs inside a transaction."));
-		return true;
-	}
-	FSlateRenderer* const Renderer = FSlateApplicationBase::IsInitialized() ? FSlateApplicationBase::Get().GetRenderer() : nullptr;
-	if (!Renderer || !IsSlateSdfTextFeatureEnabled())
-	{
-		AddInfo(TEXT("Skipped: there is no font cache, or signed distance field text is disabled, so nothing is preprocessed."));
-		return true;
-	}
-	TArray<uint8> FontFile;
-	if (!FFileHelper::LoadFileToArray(FontFile, *(FPaths::EngineContentDir() / TEXT("Slate/Fonts/Roboto-Regular.ttf"))))
-	{
-		AddInfo(TEXT("Skipped: the Roboto font file isn't available."));
-		return true;
-	}
-	FSlateFontCache& FontCache = *Renderer->GetFontCache();
-	const FFontFaceDataRef FontFaceData = FFontFaceData::MakeFontFaceData(CopyTemp(FontFile));
-	TestTrue(TEXT("The geometries are built outside a transaction"), FontCache.EnsurePreprocessedFontGeometry(FontFaceData));
-	const UE::FontCore::FPreprocessedFontGeometry* const GeometriesBefore = FontFaceData->GetPreprocessedFontGeometries().GetData();
-	const int32 NumBefore = FontFaceData->GetPreprocessedFontGeometries().Num();
-	const SIZE_T SizeBefore = FontFaceData->GetAllocatedSize();
-	TestTrue(TEXT("The font has geometries"), NumBefore > 0);
-
-	bool bBuiltInTransaction = false;
-	const AutoRTFM::ETransactionResult Result = AutoRTFM::Transact([&FontCache, &FontFaceData, &FontFile, &bBuiltInTransaction]()
-	{
-		FontFaceData->SetData(CopyTemp(FontFile));
-		const bool bBuilt = FontCache.EnsurePreprocessedFontGeometry(FontFaceData);
-		UE_AUTORTFM_OPEN
-		{
-			bBuiltInTransaction = bBuilt;
-		};
-		AutoRTFM::AbortTransaction();
-	});
-	TestTrue(TEXT("The transaction aborts"), Result == AutoRTFM::ETransactionResult::AbortedByRequest);
-	TestTrue(TEXT("The geometries are built again in the transaction"), bBuiltInTransaction);
-	TestTrue(TEXT("The abort gives the geometries from before the transaction back"), FontFaceData->GetPreprocessedFontGeometries().GetData() == GeometriesBefore);
-	TestEqual(TEXT("The abort gives the number of geometries back"), FontFaceData->GetPreprocessedFontGeometries().Num(), NumBefore);
-	TestEqual(TEXT("The abort gives the allocated size back"), FontFaceData->GetAllocatedSize(), SizeBefore);
-	return true;
-}
-#endif // WITH_EDITOR && WITH_FREETYPE
 
 #endif // WITH_DEV_AUTOMATION_TESTS

@@ -89,8 +89,10 @@ public:
 	/** Set from an existing block of font data */
 	UE_API void SetData(TArray<uint8>&& InData);
 	
-	/** Set the preprocessed font geometry data per sub-face for the given font data */
-	void SetPreprocessedFontGeometries(TArray<UE::FontCore::FPreprocessedFontGeometry>&& InPreprocessedFontGeometries);
+#if WITH_EDITOR
+	/** Set the preprocessed font geometry data per sub-face for the given font data. The font build in RenderCooker computes it. */
+	UE_API void SetPreprocessedFontGeometries(TArray<UE::FontCore::FPreprocessedFontGeometry>&& InPreprocessedFontGeometries);
+#endif
 
 	/** @return The data set on this instance */
 	const TArray<uint8>& GetData() const

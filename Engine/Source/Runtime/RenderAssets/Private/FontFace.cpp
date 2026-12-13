@@ -3,7 +3,8 @@
 
 #include "Engine/FontFace.h"
 #include "Engine/Font.h"
-#include "FontHost.h"
+#include "Engine/IFontBuildHost.h"
+#include "Engine/IFontHost.h"
 #include "Fonts/FontCache.h"
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
@@ -116,7 +117,7 @@ void UFontFace::Serialize(FArchive& Ar)
 		// when the serialization comes from the loader, which could run on any thread.
 		if (!HasAnyFlags(RF_NeedPostLoad))
 		{
-			CacheSubFaces();
+			UE::RenderAssets::GetFontBuildHost().CacheSubFaces(*this);
 		}
 #endif // WITH_EDITORONLY_DATA
 	}
@@ -159,7 +160,7 @@ void UFontFace::PostLoad()
 	Super::PostLoad();
 
 #if WITH_EDITORONLY_DATA
-	CacheSubFaces();
+	UE::RenderAssets::GetFontBuildHost().CacheSubFaces(*this);
 #endif // WITH_EDITORONLY_DATA
 
 	UpdateDeviceRasterizationSettings();
@@ -220,7 +221,7 @@ void UFontFace::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEve
 	UpdateDeviceRasterizationSettings();
 
 #if WITH_EDITORONLY_DATA
-	CacheSubFaces();
+	UE::RenderAssets::GetFontBuildHost().CacheSubFaces(*this);
 #endif // WITH_EDITORONLY_DATA
 
 	UE::RenderAssets::GetFontHost().FlushRendererFontCache(TEXT("UFontFace::PostEditChangeProperty"));
@@ -231,7 +232,7 @@ void UFontFace::PostEditUndo()
 	Super::PostEditUndo();
 
 #if WITH_EDITORONLY_DATA
-	CacheSubFaces();
+	UE::RenderAssets::GetFontBuildHost().CacheSubFaces(*this);
 #endif // WITH_EDITORONLY_DATA
 
 	UE::RenderAssets::GetFontHost().FlushRendererFontCache(TEXT("UFontFace::PostEditUndo"));
@@ -278,22 +279,6 @@ void UFontFace::CookAdditionalFilesOverride(const TCHAR* PackageFilename, const 
 #endif // WITH_EDITOR
 
 #if WITH_EDITORONLY_DATA
-void UFontFace::CacheSubFaces()
-{
-	if (TSharedPtr<FFontCache> FontCache = UE::RenderAssets::GetFontHost().GetRendererFontCache())
-	{
-		SubFaces = FontCache->GetAvailableFontSubFaces(FontFaceData);
-#if WITH_EDITOR && WITH_FREETYPE
-		if (bEnableDistanceFieldRendering && UE::RenderAssets::GetFontHost().IsDistanceFieldFontRasterizationEnabled() && IsSdfTextFeatureEnabled())
-		{
-			FontCache->EnsurePreprocessedFontGeometry(FontFaceData);
-		}
-#endif
-	}
-}
-#endif // WITH_EDITORONLY_DATA
-
-#if WITH_EDITORONLY_DATA
 void UFontFace::InitializeFromBulkData(const FString& InFilename, const EFontHinting InHinting, const void* InBulkDataPtr, const int32 InBulkDataSizeBytes)
 {
 	check(InBulkDataPtr && InBulkDataSizeBytes > 0 && !FontFaceData->HasData());
@@ -306,7 +291,7 @@ void UFontFace::InitializeFromBulkData(const FString& InFilename, const EFontHin
 	FontData.Append(static_cast<const uint8*>(InBulkDataPtr), InBulkDataSizeBytes);
 	FontFaceData->SetData(MoveTemp(FontData));
 
-	CacheSubFaces();
+	UE::RenderAssets::GetFontBuildHost().CacheSubFaces(*this);
 }
 #endif // WITH_EDITORONLY_DATA
 

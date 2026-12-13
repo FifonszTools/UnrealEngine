@@ -42,12 +42,14 @@ void FFontFaceData::SetData(TArray<uint8>&& InData)
 	TrackMemoryUsage();
 }
 
+#if WITH_EDITOR
 void FFontFaceData::SetPreprocessedFontGeometries(TArray<UE::FontCore::FPreprocessedFontGeometry>&& InPreprocessedFontGeometries)
 {
 	UntrackMemoryUsage();
 	PreprocessedFontGeometries = MoveTemp(InPreprocessedFontGeometries);
 	TrackMemoryUsage();
 }
+#endif
 
 SIZE_T FFontFaceData::GetAllocatedSize() const
 {

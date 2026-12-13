@@ -354,14 +354,6 @@ public:
 	void FailAsyncLoad();
 	void CompleteAsyncLoad(const FFreeTypeLibrary* InFTLibrary, FFontFaceDataConstRef InMemory, const int32 InFaceIndex);
 
-	/**
-	 * Get the available sub-face data from the given font.
-	 * Typically there will only be one face unless this is a TTC/OTC font.
-	 * The index of the returned entry can be passed as InFaceIndex to the FFreeTypeFace constructor.
-	 */
-	static TArray<FString> GetAvailableSubFaces(const FFreeTypeLibrary* InFTLibrary, FFontFaceDataConstRef InMemory);
-	static TArray<FString> GetAvailableSubFaces(const FFreeTypeLibrary* InFTLibrary, const FString& InFilename);
-
 private:
 
 #if WITH_FREETYPE

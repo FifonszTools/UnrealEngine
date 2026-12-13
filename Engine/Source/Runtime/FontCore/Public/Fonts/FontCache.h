@@ -1029,14 +1029,6 @@ public:
 	AUTORTFM_OPEN UE_API const TSet<FName>& GetFontAttributes( const FFontData& InFontData ) const;
 
 	/**
-	 * Get the available sub-face data from the given font.
-	 * Typically there will only be one face unless this is a TTC/OTC font.
-	 * The index of the returned entry can be passed as InFaceIndex to the FFreeTypeFace constructor.
-	 */
-	UE_API TArray<FString> GetAvailableFontSubFaces(FFontFaceDataConstRef InMemory) const;
-	UE_API TArray<FString> GetAvailableFontSubFaces(const FString& InFilename) const;
-
-	/**
 	 * Issues a request to clear all cached data from the cache.
 	 * Open: the request only sets a flag that the next flush reads, and an abort that keeps it costs one flush at most.
 	 */
@@ -1051,15 +1043,6 @@ public:
 	 * Gets the allocated font face data for a font data asset
 	 */
 	AUTORTFM_OPEN UE_API SIZE_T GetFontDataAssetResidentMemory(const UObject* FontDataAsset) const;
-
-#if WITH_EDITOR && WITH_FREETYPE
-	/**
-	 * Builds the preprocessed geometries of the font face data if it has none yet.
-	 * Closed, unlike the cache methods: FFontFaceData::SetData resets the geometries in the closed, so they are only written
-	 * in the closed too, and only FreeType runs in the open.
-	 */
-	UE_API bool EnsurePreprocessedFontGeometry(FFontFaceDataRef FontFaceData);
-#endif
 
 private:
 	// Non-copyable
