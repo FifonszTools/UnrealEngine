@@ -645,6 +645,16 @@ public:
 		return ReplayHelper.ActiveReplayName;
 	}
 
+	/**
+	 * Gets the game specific entries from the header of the replay being played.
+	 * These are the entries that FNetworkReplayDelegates::OnWriteGameSpecificDemoHeader handlers added when the replay was recorded.
+	 * Note, this is only valid during playback.
+	 */
+	TConstArrayView<FString> GetPlaybackGameSpecificData() const
+	{
+		return ReplayHelper.PlaybackDemoHeader.GameSpecificData;
+	}
+
 	uint32 GetPlaybackDemoChangelist() const { return ReplayHelper.PlaybackDemoHeader.EngineVersion.GetChangelist(); }
 
 	UE_DEPRECATED(5.2, "Will be removed in favor of custom versions, use GetPlaybackReplayVersion instead")
