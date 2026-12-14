@@ -21,6 +21,7 @@
 #include "Materials/MaterialInstance.h"
 #include "Materials/MaterialInterfaceCookData.h"
 #include "Materials/MaterialParameterCollection.h"
+#include "Materials/MaterialShaderMapBuild.h"
 #include "MaterialShared.h"
 #include "Misc/App.h"
 #include "Misc/OutputDeviceArchiveWrapper.h"
@@ -220,7 +221,7 @@ struct FMaterialInstanceCookAccess
 			const ITargetPlatform* TargetPlatform = CookContext.GetTargetPlatform();
 			check(TargetPlatform);
 			TArray<FMaterialResourceForCooking>* Resources = Instance.GetPartial<FMaterialInterfaceCookData>().CachedMaterialResourcesForCooking.Find(TargetPlatform);
-			GetMaterialBuildHost().RecordMaterialDependenciesForCook(CookContext,
+			UE::MaterialInterface::Private::RecordMaterialDependenciesForCook(CookContext,
 				Resources ? *Resources : TArray<FMaterialResourceForCooking>());
 
 			UMaterialInterface* EffectiveParent = Instance.Parent ? Instance.Parent.Get() : UMaterial::GetDefaultMaterial(MD_Surface);
@@ -339,7 +340,7 @@ static struct FMaterialCookHost final : IMaterialCookHost
 
 	virtual void HashMaterialStaticClassDependenciesForCook(FAppendToClassSchemaContext& Context) override
 	{
-		GetMaterialBuildHost().HashMaterialStaticClassDependenciesForCook(Context);
+		UE::MaterialInterface::Private::HashMaterialStaticClassDependenciesForCook(Context);
 	}
 
 	virtual void GetCookedCacheMaterialResources(const UMaterialInterface& Material, TArray<const FMaterialResource*, TInlineAllocator<4>>& OutResources) override
@@ -450,7 +451,7 @@ static struct FMaterialCookHost final : IMaterialCookHost
 			check(TargetPlatform);
 
 			TArray<FMaterialResourceForCooking>* Resources = Material.GetPartial<FMaterialInterfaceCookData>().CachedMaterialResourcesForCooking.Find(TargetPlatform);
-			GetMaterialBuildHost().RecordMaterialDependenciesForCook(CookContext,
+			UE::MaterialInterface::Private::RecordMaterialDependenciesForCook(CookContext,
 				Resources ? *Resources : TArray<FMaterialResourceForCooking>());
 
 			// Functions (nested ones included) and collections feed the shader map and parameter GUIDs; declare them, since

@@ -7,7 +7,10 @@
 
 #if WITH_LOW_LEVEL_TESTS && WITH_EDITOR
 
+#include "Cooker/CookDependency.h"
+#include "Cooker/CookEvents.h"
 #include "HAL/IConsoleManager.h"
+#include "Hash/Blake3.h"
 #include "MaterialCachedData.h"
 #include "MaterialCookFixture.h"
 #include "MaterialExpressionCookTestTypes.h"
@@ -23,13 +26,16 @@
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterfaceEditorEvents.h"
+#include "Materials/MaterialShaderMapBuild.h"
 #include "Materials/MaterialStaticSwitchBranchOverrideRegistry.h"
 #include "MaterialShared.h"
 #include "Misc/ScopeExit.h"
+#include "RenderCookerTestShaders.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "ShaderCompilerCore.h"
 #include "TestHarness.h"
+#include "UObject/ObjectSaveContext.h"
 #include "UObject/Package.h"
 
 namespace UE::Cook::Tests
@@ -355,6 +361,49 @@ TEST_CASE("RenderCooker::MaterialCook::A material goes from graph to cooked pack
 		UMaterialStaticSwitchBranchOverrideRegistry::SetTransientOverrides(*Loaded, { ForceDynamic });
 		ON_SCOPE_EXIT { UMaterialStaticSwitchBranchOverrideRegistry::ClearTransientOverrides(*Loaded); };
 		CHECK_FALSE(HasSwitch(BuildId()));
+	}
+
+	SECTION("The cook records a material's cook dependencies without Engine")
+	{
+		UE::Materials::IMaterialCookHost& Host = UE::Materials::GetMaterialCookHost();
+		const ITargetPlatform* TargetPlatform = GetTestTargetPlatform();
+		REQUIRE(TargetPlatform);
+
+		// A material and its instance each depend on their shader map keys, through MaterialBuild's hash function, also
+		// before they have cooked resources.
+		auto HasShaderMapKeyDependency = [](const FObjectSaveContextData& SaveContext)
+		{
+			const TArray<FCookDependency>* LoadDependencies = SaveContext.BuildResultDependencies.Find(BuildResult::NAME_Load);
+			return LoadDependencies && LoadDependencies->ContainsByPredicate([](const FCookDependency& Dependency)
+			{
+				return Dependency.GetFunctionName() == TEXT("HashMaterialDependenciesForCook");
+			});
+		};
+		UMaterialInstanceConstant* Instance = Fixture.NewAsset<UMaterialInstanceConstant>(*Fixture.NewPackage(TEXT("MI_Dependencies")), TEXT("MI_Dependencies"));
+		REQUIRE(Instance);
+		Instance->Parent = Material;
+
+		FObjectSaveContextData MaterialSaveContext(Package, TargetPlatform, TEXT(""), SAVE_None);
+		FCookEventContext MaterialCookContext(MaterialSaveContext);
+		Host.Material_OnCookEvent(*Material, ECookEvent::PlatformCookDependencies, MaterialCookContext);
+		CHECK(HasShaderMapKeyDependency(MaterialSaveContext));
+
+		FObjectSaveContextData InstanceSaveContext(Instance->GetPackage(), TargetPlatform, TEXT(""), SAVE_None);
+		FCookEventContext InstanceCookContext(InstanceSaveContext);
+		Host.MaterialInstance_OnCookEvent(*Instance, ECookEvent::PlatformCookDependencies, InstanceCookContext);
+		CHECK(HasShaderMapKeyDependency(InstanceSaveContext));
+
+		// The class schema of every material takes MaterialBuild's class-wide cook dependencies.
+		auto HashClassSchema = [](TFunctionRef<void(FAppendToClassSchemaContext&)> Append)
+		{
+			FBlake3 Hasher;
+			FAppendToClassSchemaContext Context(&Hasher);
+			Append(Context);
+			return Hasher.Finalize();
+		};
+		const FBlake3Hash HostHash = HashClassSchema([&Host](FAppendToClassSchemaContext& Context) { Host.HashMaterialStaticClassDependenciesForCook(Context); });
+		CHECK(HostHash == HashClassSchema([](FAppendToClassSchemaContext& Context) { UE::MaterialInterface::Private::HashMaterialStaticClassDependenciesForCook(Context); }));
+		CHECK(HostHash != HashClassSchema([](FAppendToClassSchemaContext&) {}));
 	}
 }
 
