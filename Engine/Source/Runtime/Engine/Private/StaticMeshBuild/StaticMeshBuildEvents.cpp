@@ -16,6 +16,8 @@
 
 #if WITH_EDITOR
 #include "Async/Async.h"
+#include "Components/ActorComponent.h"
+#include "Components/ComponentInterfaces.h"
 #include "Cooker/CookDependency.h"
 #include "Editor/IEditorMeshBuilderProvider.h"
 #include "IMeshReductionManagerModule.h"
@@ -27,6 +29,7 @@
 #include "Misc/ScopedSlowTask.h"
 #include "ObjectCacheContext.h"
 #include "RenderingThread.h"
+#include "StaticMeshBuild/StaticMeshDerivedDataKey.h"
 #include "StaticMeshCompiler.h"
 #endif // WITH_EDITOR
 
@@ -636,6 +639,193 @@ void FStaticMeshBuildEvents::FinishBuild(const TArray<IStaticMeshComponent*>& In
 	// Listeners are not build inputs of the package in scope.
 	UE_COOK_DISABLE_PACKAGE_ACCESS_TRACKING_SCOPED();
 	Mesh.PostMeshBuild.Broadcast(&Mesh);
+}
+
+void FStaticMeshBuildEvents::PostInitProperties()
+{
+	if (GetOwner().HasAnyFlags(RF_ClassDefaultObject))
+	{
+		// Ensure modules are loaded and statics are initialized on the main thread before usage in other threads
+		GetStaticMeshDerivedDataVersion();
+		FString NaniteBuilderVersion;
+		GetEditorMeshBuilderProvider()->AppendToDDCKey(nullptr, NaniteBuilderVersion, EMeshBuilderDDCKeyFlags::NaniteBuildVersion);
+	}
+}
+
+void FStaticMeshBuildEvents::PreEditChange(FProperty* PropertyAboutToChange)
+{
+	UStaticMesh& Mesh = GetOwner();
+
+	// Stall for compilation of this mesh and any other mesh that might be reading from it concurrently
+	FStaticMeshCompilingManager::FFinishCompilationOptions FinishCompilationOptions;
+	FinishCompilationOptions.bIncludeDependentMeshes = true;
+	FStaticMeshCompilingManager::Get().FinishCompilation({ &Mesh }, FinishCompilationOptions);
+
+	// We need to cancel these builds manually since they rely on PostGC reachability analysis to delete invalid tasks themselves.
+	// If the mesh is invalidated and the async task executes before GC we may attempt to build with invalid data.
+	// PostEditChange will enqueue builds for each of these again so it's okay to cancel them completely here.
+	if (GDistanceFieldAsyncQueue)
+	{
+		GDistanceFieldAsyncQueue->CancelBuild(&Mesh);
+	}
+	if (GCardRepresentationAsyncQueue)
+	{
+		GCardRepresentationAsyncQueue->CancelBuild(&Mesh);
+	}
+
+	// Release the static mesh's resources.
+	Mesh.ReleaseResources();
+
+	// Invalidate the render data for any components using this static mesh. This is essentially the same work done by the
+	// FStaticMeshComponentRecreateRenderStateContext constructor, but we don't want to re-create the render state immediately.
+	TSet<FSceneInterface*> Scenes;
+	FObjectCacheContextScope ObjectCacheScope;
+	for (IStaticMeshComponent* Component : ObjectCacheScope.GetContext().GetStaticMeshComponents(&Mesh))
+	{
+		IPrimitiveComponent* PrimComponent = Component->GetPrimitiveComponentInterface();
+
+		if (PrimComponent->IsRenderStateCreated())
+		{
+			PrimComponent->DestroyRenderState();
+			Scenes.Add(PrimComponent->GetScene());
+		}
+	}
+
+	UpdateAllPrimitiveSceneInfosForScenes(MoveTemp(Scenes));
+
+	// Flush the resource release commands to the rendering thread to ensure that the edit change doesn't occur while a resource is still
+	// allocated, and potentially accessing the UStaticMesh.
+	Mesh.ReleaseResourcesFence.Wait();
+}
+
+void FStaticMeshBuildEvents::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
+{
+	UStaticMesh& Mesh = GetOwner();
+
+	FProperty* PropertyThatChanged = PropertyChangedEvent.Property;
+	const FName PropertyName = PropertyThatChanged ? PropertyThatChanged->GetFName() : NAME_None;
+
+	if (PropertyName == UStaticMesh::GetLODGroupMemberName())
+	{
+		// Force an update of LOD group settings
+
+		// Don't rebuild inside here.  We're doing that below.
+		constexpr bool bRebuild = false;
+		Mesh.SetLODGroup(Mesh.GetLODGroup(), bRebuild);
+	}
+#if WITH_EDITORONLY_DATA
+	if (PropertyName == GET_MEMBER_NAME_CHECKED(UStaticMesh, ComplexCollisionMesh) && Mesh.ComplexCollisionMesh != &Mesh)
+	{
+		if (Mesh.GetBodySetup())
+		{
+			Mesh.GetBodySetup()->InvalidatePhysicsData();
+			Mesh.GetBodySetup()->CreatePhysicsMeshes();
+		}
+	}
+
+	if (PropertyName == GET_MEMBER_NAME_CHECKED(UStaticMesh, bSupportPhysicalMaterialMasks))
+	{
+		if (Mesh.GetBodySetup())
+		{
+			Mesh.GetBodySetup()->bSupportUVsAndFaceRemap = Mesh.bSupportPhysicalMaterialMasks;
+			Mesh.GetBodySetup()->InvalidatePhysicsData();
+			Mesh.GetBodySetup()->CreatePhysicsMeshes();
+		}
+	}
+#endif
+
+	if (PropertyName == UStaticMesh::GetLightMapResolutionName())
+	{
+		Mesh.SetLightMapResolution(FMath::Max(Mesh.GetLightMapResolution(), 0));
+	}
+
+	if (PropertyChangedEvent.MemberProperty
+		&& (PropertyChangedEvent.MemberProperty->GetFName() == UStaticMesh::GetPositiveBoundsExtensionName() ||
+			PropertyChangedEvent.MemberProperty->GetFName() == UStaticMesh::GetNegativeBoundsExtensionName()))
+	{
+		// Update the extended bounds
+		Mesh.CalculateExtendedBounds();
+	}
+
+	if (!Mesh.GetAutoComputeLODScreenSize()
+		&& Mesh.GetRenderData()
+		&& PropertyName == UStaticMesh::GetAutoComputeLODScreenSizeMemberName())
+	{
+		for (int32 LODIndex = 1; LODIndex < Mesh.GetNumSourceModels(); ++LODIndex)
+		{
+			Mesh.GetSourceModel(LODIndex).ScreenSize = Mesh.GetRenderData()->ScreenSize[LODIndex];
+		}
+	}
+
+	if (PropertyName == UStaticMesh::GetNaniteSettingsMemberName())
+	{
+		Mesh.CheckForMissingShaderModels();
+
+		if (Mesh.GetNaniteSettings().bEnabled)
+		{
+			// If Nanite was enabled we can no longer do fast build
+			Mesh.bDoFastBuild = false;
+		}
+	}
+
+	UStaticMesh::FBuildParameters BuildParameters;
+	BuildParameters.bInSilent = true;
+	BuildParameters.bInRebuildUVChannelData = true;
+	BuildParameters.bInEnforceLightmapRestrictions = true;
+	Mesh.Build(BuildParameters);
+
+	if (PropertyName == GET_MEMBER_NAME_CHECKED(UStaticMesh, bHasNavigationData)
+		|| PropertyName == UStaticMesh::GetBodySetupName())
+	{
+		// Build called above will result in creation, update or destruction
+		// of NavCollision. We need to let related StaticMeshComponents know
+		Mesh.BroadcastNavCollisionChange();
+	}
+}
+
+bool FStaticMeshBuildEvents::IsReadyForFinishDestroy()
+{
+	UStaticMesh& Mesh = GetOwner();
+
+	// We're being garbage collected and might still have async tasks pending
+	if (!Mesh.TryCancelAsyncTasks())
+	{
+		return false;
+	}
+
+	// No async build writes the build data anymore. Drop it before the render data is freed with the mesh, since it may be
+	// loading Nanite streaming pages into it.
+	ResetRunningRenderDataBuildData();
+
+	if (Mesh.GetRenderData())
+	{
+		if (GDistanceFieldAsyncQueue)
+		{
+			GDistanceFieldAsyncQueue->CancelBuild(&Mesh);
+		}
+
+		if (GCardRepresentationAsyncQueue)
+		{
+			GCardRepresentationAsyncQueue->CancelBuild(&Mesh);
+		}
+	}
+
+	return true;
+}
+
+void FStaticMeshBuildEvents::AppendToClassSchema(FAppendToClassSchemaContext& Context)
+{
+	// Adding this invalidates static mesh cook data when render data serialization changes
+	const FString& StaticMeshVersion = GetStaticMeshDerivedDataVersion();
+	Context.Update(*StaticMeshVersion, StaticMeshVersion.Len() * sizeof(**StaticMeshVersion));
+
+	// Also let changes to Nanite builder version invalidate cook data, as it can invalidate a subset of meshes
+	FString NaniteBuilderVersion;
+	GetEditorMeshBuilderProvider()->AppendToDDCKey(nullptr, NaniteBuilderVersion, EMeshBuilderDDCKeyFlags::NaniteBuildVersion);
+	Context.Update(*NaniteBuilderVersion, NaniteBuilderVersion.Len() * sizeof(**NaniteBuilderVersion));
+
+	AppendMeshCardConstantsToClassSchema(Context);
+	AppendDistanceFieldConstantsToClassSchema(Context);
 }
 
 #undef LOCTEXT_NAMESPACE

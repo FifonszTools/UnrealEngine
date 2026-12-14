@@ -4,6 +4,7 @@
 #include "StaticMeshEngineData.h"
 
 #include "AI/Navigation/NavCollisionBase.h"
+#include "DistanceFieldAtlas.h"
 #include "Engine/CollisionProfile.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "PhysicsEngine/PhysicsSettings.h"
@@ -24,6 +25,59 @@
 #endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(StaticMeshEngineData)
+
+void FStaticMeshEngineData::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
+{
+	const UStaticMesh& Mesh = GetOwner();
+	UBodySetup* MeshBodySetup = Mesh.GetBodySetup();
+
+	int32 NumCollisionPrims = 0;
+	FName DefaultCollisionName = NAME_None;
+	FString ComplexityString;
+#if WITH_EDITORONLY_DATA
+	uint64 PhysicsSize = 0;
+#endif
+	if (MeshBodySetup != nullptr)
+	{
+		NumCollisionPrims = MeshBodySetup->AggGeom.GetElementCount();
+		DefaultCollisionName = MeshBodySetup->DefaultInstance.GetCollisionProfileName();
+		ComplexityString = LexToString((ECollisionTraceFlag)MeshBodySetup->GetCollisionTraceFlag());
+
+#if WITH_EDITORONLY_DATA
+		FResourceSizeEx EstimatedSize(EResourceSizeMode::EstimatedTotal);
+		MeshBodySetup->GetResourceSizeEx(EstimatedSize);
+		PhysicsSize = EstimatedSize.GetTotalMemoryBytes();
+#endif
+	}
+
+	int32 DistanceFieldSize = 0;
+	const FStaticMeshRenderData* RenderData = Mesh.GetRenderData();
+	if (RenderData && RenderData->LODResources.Num() > 0 && RenderData->LODResources[0].DistanceFieldData != nullptr)
+	{
+		const FDistanceFieldVolumeData& VolumeData = *RenderData->LODResources[0].DistanceFieldData;
+
+		DistanceFieldSize += VolumeData.GetResourceSizeBytes();
+		DistanceFieldSize += VolumeData.StreamableMips.GetBulkDataSize();
+	}
+
+	uint64 EstimatedCompressedSize = 0;
+	uint64 EstimatedNaniteCompressedSize = 0;
+#if WITH_EDITOR
+	const FStaticMeshBuildEvents& BuildEvents = Mesh.GetPartial<FStaticMeshBuildEvents>();
+	EstimatedCompressedSize = (int32)BuildEvents.GetEstimatedCompressedSize();
+	EstimatedNaniteCompressedSize = (int32)BuildEvents.GetEstimatedNaniteCompressedSize();
+#endif
+
+	Context.AddTag(UObject::FAssetRegistryTag("CollisionPrims", FString::FromInt(NumCollisionPrims), UObject::FAssetRegistryTag::TT_Numerical));
+	Context.AddTag(UObject::FAssetRegistryTag("DefaultCollision", DefaultCollisionName.ToString(), UObject::FAssetRegistryTag::TT_Alphabetical));
+	Context.AddTag(UObject::FAssetRegistryTag("CollisionComplexity", ComplexityString, UObject::FAssetRegistryTag::TT_Alphabetical));
+	Context.AddTag(UObject::FAssetRegistryTag("DistanceFieldSize", FString::FromInt(DistanceFieldSize), UObject::FAssetRegistryTag::TT_Numerical, UObject::FAssetRegistryTag::TD_Memory));
+	Context.AddTag(UObject::FAssetRegistryTag("EstTotalCompressedSize", FString::Printf(TEXT("%llu"), EstimatedCompressedSize), UObject::FAssetRegistryTag::TT_Numerical, UObject::FAssetRegistryTag::TD_Memory));
+	Context.AddTag(UObject::FAssetRegistryTag("EstNaniteCompressedSize", FString::Printf(TEXT("%llu"), EstimatedNaniteCompressedSize), UObject::FAssetRegistryTag::TT_Numerical, UObject::FAssetRegistryTag::TD_Memory));
+#if WITH_EDITORONLY_DATA
+	Context.AddTag(UObject::FAssetRegistryTag("PhysicsSize", FString::Printf(TEXT("%llu"), PhysicsSize), UObject::FAssetRegistryTag::TT_Numerical, UObject::FAssetRegistryTag::TD_Memory));
+#endif
+}
 
 void FStaticMeshEngineData::Serialize(FArchive& Ar)
 {

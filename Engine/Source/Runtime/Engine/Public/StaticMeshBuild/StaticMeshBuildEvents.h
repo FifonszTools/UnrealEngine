@@ -84,6 +84,10 @@ struct FStaticMeshPlatformRenderData
  * the Engine work that comes around the render data: the collision and navigation data, the render resources, the lighting
  * guid and the components that use the mesh. UStaticMesh keeps its build functions and forwards each one here.
  *
+ * UStaticMesh's editor functions forward here through UE::CoreUObject::Partials: PreEditChange, PostEditChangeProperty,
+ * IsReadyForFinishDestroy, the cooked platform data functions and AppendToClassSchema. PostInitProperties is called after the
+ * owner's.
+ *
  * It also holds the build data of the owner's running render data and the render data cached for cook platforms. Both belong
  * to the running render data they were made with: UStaticMesh::SetRenderData drops them before it replaces it.
  */
@@ -91,6 +95,28 @@ UPARTIAL(UStaticMesh)
 struct FStaticMeshBuildEvents
 {
 	GENERATED_BODY()
+
+	/** On the class default object, loads the modules and initializes the statics of the derived data key on the game thread, before other threads use them. */
+	void PostInitProperties();
+
+	/**
+	 * Before an edit: stalls for the async build of the owner and of the meshes reading from it, cancels its distance field and
+	 * mesh card builds, releases its render resources and destroys the render state of the components that use it. The owner
+	 * calls this before Super's Modify records the mesh.
+	 */
+	void PreEditChange(FProperty* PropertyAboutToChange);
+
+	/** After an edit: applies the changed setting to the owner and its collision, rebuilds the owner and tells its components when the navigation collision changed. */
+	void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent);
+
+	/**
+	 * Cancels the async build of the owner and drops the build data before the render data is freed with the mesh, since the
+	 * Nanite build data may be loading streaming pages into it. Returns false while an async build can't be canceled yet.
+	 */
+	bool IsReadyForFinishDestroy();
+
+	/** Adds the render data version, the Nanite builder version and the mesh card and distance field constants, which invalidate cooked static meshes when they change. */
+	static void AppendToClassSchema(FAppendToClassSchemaContext& Context);
 
 	/**
 	 * Builds the render data of the meshes that can be built, asynchronously where the compiling manager allows it.

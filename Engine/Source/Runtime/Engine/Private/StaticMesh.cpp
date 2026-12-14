@@ -2868,15 +2868,6 @@ void UStaticMesh::PostInitProperties()
 		SetAssetImportData(NewObject<UAssetImportData>(this, TEXT("AssetImportData")));
 	}
 #endif
-#if WITH_EDITOR
-	if (HasAnyFlags(RF_ClassDefaultObject))
-	{
-		// Ensure modules are loaded and statics are initialized on the main thread before usage in other threads
-		GetStaticMeshDerivedDataVersion();
-		FString NaniteBuilderVersion;
-		GetEditorMeshBuilderProvider()->AppendToDDCKey(nullptr, NaniteBuilderVersion, EMeshBuilderDDCKeyFlags::NaniteBuildVersion);
-	}
-#endif
 
 	Super::PostInitProperties();
 }
@@ -3351,61 +3342,16 @@ void UStaticMesh::PreEditChange(FProperty* PropertyAboutToChange)
 		return;
 	}
 
-	// Stall for compilation of this mesh and any other mesh that might be reading from it concurrently
-	FStaticMeshCompilingManager::FFinishCompilationOptions FinishCompilationOptions;
-	FinishCompilationOptions.bIncludeDependentMeshes = true;
-	FStaticMeshCompilingManager::Get().FinishCompilation({ this }, FinishCompilationOptions);
-
-	// We need to cancel these builds manually since they rely on PostGC reachability analysis to delete invalid tasks themselves.
-	// If the mesh is invalidated and the async task executes before GC we may attempt to build with invalid data.
-	// PostEditChange will enqueue builds for each of these again so it's okay to cancel them completely here.
-	// #todo: this should be modified to use the FAssetCompilationManager::Get().FinishAllCompilationForObjects function in 5.2
-	{
-		if (GDistanceFieldAsyncQueue)
-		{
-			GDistanceFieldAsyncQueue->CancelBuild(this);
-		}
-		if (GCardRepresentationAsyncQueue)
-		{
-			GCardRepresentationAsyncQueue->CancelBuild(this);
-		}
-	}
-
+	// The partials stall for the async build before Super's Modify records the mesh
+	UE::CoreUObject::Partials::PreEditChange(*StaticClass(), *this, PropertyAboutToChange);
 
 	Super::PreEditChange(PropertyAboutToChange);
-
-	// Release the static mesh's resources.
-	ReleaseResources();
-
-	// Invalidate the render data for any components using this static mesh. This is essentially the same work done by the
-	// FStaticMeshComponentRecreateRenderStateContext constructor, but we don't want to re-create the render state immediately.
-	TSet<FSceneInterface*> Scenes;
-	FObjectCacheContextScope ObjectCacheScope;
-	for (IStaticMeshComponent* Component : ObjectCacheScope.GetContext().GetStaticMeshComponents(this))
-	{
-		IPrimitiveComponent* PrimComponent = Component->GetPrimitiveComponentInterface();
-
-		if (PrimComponent->IsRenderStateCreated())
-		{
-			PrimComponent->DestroyRenderState();
-			Scenes.Add(PrimComponent->GetScene());
-		}
-	}
-
-	UpdateAllPrimitiveSceneInfosForScenes(MoveTemp(Scenes));
-
-	// Flush the resource release commands to the rendering thread to ensure that the edit change doesn't occur while a resource is still
-	// allocated, and potentially accessing the UStaticMesh.
-	ReleaseResourcesFence.Wait();
 }
 
 void UStaticMesh::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UStaticMesh::PostEditChangeProperty);
 
-	FProperty* PropertyThatChanged = PropertyChangedEvent.Property;
-	const FName PropertyName = PropertyThatChanged ? PropertyThatChanged->GetFName() : NAME_None;
-	
 	if (bIsInPostEditChange)
 	{
 		//Ignore re-entrant PostEditChange calls
@@ -3413,83 +3359,9 @@ void UStaticMesh::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedE
 	}
 	TGuardValue<bool> PostEditChangeGuard(bIsInPostEditChange, true);
 
-	if (PropertyName == UStaticMesh::GetLODGroupMemberName())
-	{
-		// Force an update of LOD group settings
+	// The partials apply the change and rebuild the mesh
+	UE::CoreUObject::Partials::PostEditChangeProperty(*StaticClass(), *this, PropertyChangedEvent);
 
-		// Don't rebuild inside here.  We're doing that below.
-		constexpr bool bRebuild = false;
-		SetLODGroup(GetLODGroup(), bRebuild);
-	}
-#if WITH_EDITORONLY_DATA
-	if (PropertyName == GET_MEMBER_NAME_CHECKED(UStaticMesh, ComplexCollisionMesh) && ComplexCollisionMesh != this)
-	{
-		if (GetBodySetup())
-		{
-			GetBodySetup()->InvalidatePhysicsData();
-			GetBodySetup()->CreatePhysicsMeshes();
-		}
-	}
-
-	if (PropertyName == GET_MEMBER_NAME_CHECKED(UStaticMesh, bSupportPhysicalMaterialMasks))
-	{
-		if (GetBodySetup())
-		{
-			GetBodySetup()->bSupportUVsAndFaceRemap = bSupportPhysicalMaterialMasks;
-			GetBodySetup()->InvalidatePhysicsData();
-			GetBodySetup()->CreatePhysicsMeshes();
-		}
-	}
-#endif
-
-	if (PropertyName == GetLightMapResolutionName())
-	{
-		SetLightMapResolution(FMath::Max(GetLightMapResolution(), 0));
-	}
-
-	if (PropertyChangedEvent.MemberProperty 
-		&& (PropertyChangedEvent.MemberProperty->GetFName() == UStaticMesh::GetPositiveBoundsExtensionName() || 
-			PropertyChangedEvent.MemberProperty->GetFName() == UStaticMesh::GetNegativeBoundsExtensionName()))
-	{
-		// Update the extended bounds
-		CalculateExtendedBounds();
-	}
-
-	if (!GetAutoComputeLODScreenSize()
-		&& GetRenderData()
-		&& PropertyName == UStaticMesh::GetAutoComputeLODScreenSizeMemberName())
-	{
-		for (int32 LODIndex = 1; LODIndex < GetNumSourceModels(); ++LODIndex)
-		{
-			GetSourceModel(LODIndex).ScreenSize = GetRenderData()->ScreenSize[LODIndex];
-		}
-	}
-
-	if (PropertyName == UStaticMesh::GetNaniteSettingsMemberName())
-	{
-		CheckForMissingShaderModels();
-
-		if (GetNaniteSettings().bEnabled)
-		{
-			// If Nanite was enabled we can no longer do fast build
-			bDoFastBuild = false;
-		}
-	}
-
-	UStaticMesh::FBuildParameters BuildParameters;
-	BuildParameters.bInSilent = true;
-	BuildParameters.bInRebuildUVChannelData = true;
-	BuildParameters.bInEnforceLightmapRestrictions = true;
-	Build(BuildParameters);
-
-	if (PropertyName == GET_MEMBER_NAME_CHECKED(UStaticMesh, bHasNavigationData)
-		|| PropertyName == UStaticMesh::GetBodySetupName())
-	{
-		// Build called above will result in creation, update or destruction 
-		// of NavCollision. We need to let related StaticMeshComponents know
-		BroadcastNavCollisionChange();
-	}
-	
 	for (UAssetUserData* Datum : AssetUserData)
 	{
 		if (Datum != nullptr)
@@ -4176,30 +4048,11 @@ void UStaticMesh::BeginDestroy()
 
 bool UStaticMesh::IsReadyForFinishDestroy()
 {
-#if WITH_EDITOR
-	// We're being garbage collected and might still have async tasks pending
-	if (!TryCancelAsyncTasks())
+	// The partials cancel the async build and drop its data before the render data is freed with the mesh
+	if (!UE::CoreUObject::Partials::IsReadyForFinishDestroy(*StaticClass(), *this))
 	{
 		return false;
 	}
-
-	// No async build writes the build data anymore. Drop it before the render data is freed with the mesh, since it may be
-	// loading Nanite streaming pages into it.
-	GetPartial<FStaticMeshBuildEvents>().ResetRunningRenderDataBuildData();
-
-	if (GetRenderData())
-	{
-		if (GDistanceFieldAsyncQueue)
-		{
-			GDistanceFieldAsyncQueue->CancelBuild(this);
-		}
-
-		if (GCardRepresentationAsyncQueue)
-		{
-			GCardRepresentationAsyncQueue->CancelBuild(this);
-		}
-	}
-#endif
 
 	// Tick base class to make progress on the streaming before calling HasPendingInitOrStreaming().
 	if (!Super::IsReadyForFinishDestroy())
@@ -4266,9 +4119,6 @@ void UStaticMesh::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
 	int32 NumVertices = 0;
 	int32 NumUVChannels = 0;
 	int32 NumLODs = 0;
-#if WITH_EDITORONLY_DATA
-	uint64 PhysicsSize = 0;
-#endif
 
 	if (GetRenderData() && GetRenderData()->LODResources.Num() > 0)
 	{
@@ -4281,18 +4131,6 @@ void UStaticMesh::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
 
 	int32 NumSectionsWithCollision = GetNumSectionsWithCollision();
 
-	int32 NumCollisionPrims = 0;
-	if (GetBodySetup() != nullptr)
-	{
-		NumCollisionPrims = GetBodySetup()->AggGeom.GetElementCount();
-
-#if WITH_EDITORONLY_DATA
-		FResourceSizeEx EstimatedSize(EResourceSizeMode::EstimatedTotal);
-		GetBodySetup()->GetResourceSizeEx(EstimatedSize);
-		PhysicsSize = EstimatedSize.GetTotalMemoryBytes();
-#endif
-	}
-
 	FBoxSphereBounds Bounds(ForceInit);
 	if (GetRenderData())
 	{
@@ -4300,38 +4138,8 @@ void UStaticMesh::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
 	}
 	const FString ApproxSizeStr = AxisDisplayInfo::FormatSpatialExtent(Bounds.BoxExtent * 2.0f);
 
-	// Get name of default collision profile
-	FName DefaultCollisionName = NAME_None;
-	if(GetBodySetup() != nullptr)
-	{
-		DefaultCollisionName = GetBodySetup()->DefaultInstance.GetCollisionProfileName();
-	}
-
-	FString ComplexityString;
-	if (GetBodySetup() != nullptr)
-	{
-		ComplexityString = LexToString((ECollisionTraceFlag)GetBodySetup()->GetCollisionTraceFlag());
-	}
-
 	int32 NumNaniteTriangles = GetNumNaniteTriangles();
 	int32 NumNaniteVertices = GetNumNaniteVertices();
-
-	int32 DistanceFieldSize = 0;
-
-	if (GetRenderData() && GetRenderData()->LODResources.Num() > 0 && GetRenderData()->LODResources[0].DistanceFieldData != nullptr)
-	{
-		const FDistanceFieldVolumeData& VolumeData = *(GetRenderData()->LODResources[0].DistanceFieldData);
-
-		DistanceFieldSize += VolumeData.GetResourceSizeBytes();
-		DistanceFieldSize += VolumeData.StreamableMips.GetBulkDataSize();
-	}
-
-	uint64 EstimatedCompressedSize = 0;
-	uint64 EstimatedNaniteCompressedSize = 0;
-#if WITH_EDITOR
-	EstimatedCompressedSize = (int32)GetPartial<FStaticMeshBuildEvents>().GetEstimatedCompressedSize();
-	EstimatedNaniteCompressedSize = (int32)GetPartial<FStaticMeshBuildEvents>().GetEstimatedNaniteCompressedSize();
-#endif
 
 	Context.AddTag(FAssetRegistryTag("NaniteTriangles", FString::FromInt(NumNaniteTriangles), FAssetRegistryTag::TT_Numerical));
 	Context.AddTag(FAssetRegistryTag("NaniteVertices", FString::FromInt(NumNaniteVertices), FAssetRegistryTag::TT_Numerical));
@@ -4341,25 +4149,21 @@ void UStaticMesh::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
 	Context.AddTag(FAssetRegistryTag("Materials", FString::FromInt(GetStaticMaterials().Num()), FAssetRegistryTag::TT_Numerical) );
 	Context.AddTag(FAssetRegistryTag(GetStaticMaterialsName(), ExportStaticMaterialsInfo(), FAssetRegistryTag::TT_Numerical));
 	Context.AddTag(FAssetRegistryTag("ApproxSize", ApproxSizeStr, FAssetRegistryTag::TT_Dimensional) );
-	Context.AddTag(FAssetRegistryTag("CollisionPrims", FString::FromInt(NumCollisionPrims), FAssetRegistryTag::TT_Numerical));
 	Context.AddTag(FAssetRegistryTag("LODs", FString::FromInt(NumLODs), FAssetRegistryTag::TT_Numerical));
 	Context.AddTag(FAssetRegistryTag("MinLOD", GetMinLOD().ToString(), FAssetRegistryTag::TT_Alphabetical));
 	Context.AddTag(FAssetRegistryTag("QualityLevelMinLOD", GetQualityLevelMinLOD().ToString(), FAssetRegistryTag::TT_Alphabetical));
 	Context.AddTag(FAssetRegistryTag("SectionsWithCollision", FString::FromInt(NumSectionsWithCollision), FAssetRegistryTag::TT_Numerical));
-	Context.AddTag(FAssetRegistryTag("DefaultCollision", DefaultCollisionName.ToString(), FAssetRegistryTag::TT_Alphabetical));
-	Context.AddTag(FAssetRegistryTag("CollisionComplexity", ComplexityString, FAssetRegistryTag::TT_Alphabetical));
-	Context.AddTag(FAssetRegistryTag("DistanceFieldSize", FString::FromInt(DistanceFieldSize), FAssetRegistryTag::TT_Numerical, FAssetRegistryTag::TD_Memory));
-	Context.AddTag(FAssetRegistryTag("EstTotalCompressedSize", FString::Printf(TEXT("%llu"), EstimatedCompressedSize), FAssetRegistryTag::TT_Numerical, FAssetRegistryTag::TD_Memory));
-	Context.AddTag(FAssetRegistryTag("EstNaniteCompressedSize", FString::Printf(TEXT("%llu"), EstimatedNaniteCompressedSize), FAssetRegistryTag::TT_Numerical, FAssetRegistryTag::TD_Memory));
-	
+
 #if WITH_EDITORONLY_DATA
 	Context.AddTag(FAssetRegistryTag("HasHiResMesh", IsHiResMeshDescriptionValid() ? TEXT("True") : TEXT("False"), FAssetRegistryTag::TT_Alphabetical));
-	Context.AddTag(FAssetRegistryTag("PhysicsSize", FString::Printf(TEXT("%llu"), PhysicsSize), FAssetRegistryTag::TT_Numerical, FAssetRegistryTag::TD_Memory));
 #endif
 
 #if WITH_EDITOR	
 	Context.AddTag(FAssetRegistryTag("BuildRequiredMemoryEstimate", FString::Printf(TEXT("%llu"), GetBuildRequiredMemoryEstimate()), FAssetRegistryTag::TT_Numerical, FAssetRegistryTag::TD_Memory));
 #endif
+
+	// The partials add the collision, distance field and compressed size tags
+	UE::CoreUObject::Partials::GetAssetRegistryTags(*StaticClass(), *this, Context);
 
 #if WITH_EDITORONLY_DATA
 	// Allow asset user data to output tags
@@ -4646,12 +4450,12 @@ void UStaticMesh::WillNeverCacheCookedPlatformDataAgain()
 
 void UStaticMesh::ClearCachedCookedPlatformData(const ITargetPlatform* TargetPlatform)
 {
-	GetPartial<FStaticMeshBuildEvents>().ClearCachedCookedPlatformData(TargetPlatform);
+	UE::CoreUObject::Partials::ClearCachedCookedPlatformData(*StaticClass(), *this, TargetPlatform);
 }
 
 void UStaticMesh::ClearAllCachedCookedPlatformData()
 {
-	GetPartial<FStaticMeshBuildEvents>().ClearAllCachedCookedPlatformData();
+	UE::CoreUObject::Partials::ClearAllCachedCookedPlatformData(*StaticClass(), *this);
 }
 
 void UStaticMesh::BeginCacheForCookedPlatformData(const ITargetPlatform* TargetPlatform)
@@ -4660,7 +4464,7 @@ void UStaticMesh::BeginCacheForCookedPlatformData(const ITargetPlatform* TargetP
 
 bool UStaticMesh::IsCachedCookedPlatformDataLoaded(const ITargetPlatform* TargetPlatform)
 {
-	return GetPartial<FStaticMeshBuildEvents>().IsCachedCookedPlatformDataLoaded(TargetPlatform);
+	return UE::CoreUObject::Partials::IsCachedCookedPlatformDataLoaded(*StaticClass(), *this, TargetPlatform);
 }
 
 #if WITH_EDITORONLY_DATA
@@ -5621,18 +5425,7 @@ void UStaticMesh::DeclareConstructClasses(TArray<FTopLevelAssetPath>& OutConstru
 void UStaticMesh::AppendToClassSchema(FAppendToClassSchemaContext& Context)
 {
 	Super::AppendToClassSchema(Context);
-
-	// Adding this invalidates static mesh cook data when render data serialization changes
-	const FString& StaticMeshVersion = GetStaticMeshDerivedDataVersion();
-	Context.Update(*StaticMeshVersion, StaticMeshVersion.Len() * sizeof(**StaticMeshVersion));
-	
-	// Also let changes to Nanite builder version invalidate cook data, as it can invalidate a subset of meshes
-	FString NaniteBuilderVersion;
-	GetEditorMeshBuilderProvider()->AppendToDDCKey(nullptr, NaniteBuilderVersion, EMeshBuilderDDCKeyFlags::NaniteBuildVersion);
-	Context.Update(*NaniteBuilderVersion, NaniteBuilderVersion.Len() * sizeof(**NaniteBuilderVersion));
-
-	AppendMeshCardConstantsToClassSchema(Context);
-	AppendDistanceFieldConstantsToClassSchema(Context);
+	UE::CoreUObject::Partials::AppendToClassSchema(*StaticClass(), Context);
 }
 #endif
 

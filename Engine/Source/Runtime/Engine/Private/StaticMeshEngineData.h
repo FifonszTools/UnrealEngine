@@ -40,6 +40,13 @@ struct FStaticMeshEngineData : public IInterface_CollisionDataProvider
 
 	void Serialize(FArchive& Ar);
 
+	/**
+	 * Adds the collision tags (CollisionPrims, DefaultCollision, CollisionComplexity and, with editor-only data, PhysicsSize), the
+	 * distance field size and the estimated compressed sizes, which are 0 outside the editor. UStaticMesh::GetAssetRegistryTags
+	 * forwards here only when the mesh isn't compiling.
+	 */
+	void GetAssetRegistryTags(FAssetRegistryTagsContext Context) const;
+
 	//~ Begin Interface_CollisionDataProvider Interface
 	virtual bool GetPhysicsTriMeshData(struct FTriMeshCollisionData* CollisionData, bool InUseAllTriData) override;
 	virtual bool ContainsPhysicsTriMeshData(bool InUseAllTriData) const override;

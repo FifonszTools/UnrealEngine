@@ -48,6 +48,7 @@ public class EditorTests : ModuleRules
 			"AudioEditor",
 			"AnimGraph",
 			"AnimGraphRuntime",
+			"PhysicsCore",
 			"PhysicsUtilities",
 			"MeshMergeUtilities",
 			"MaterialBaking",
