@@ -211,6 +211,7 @@ public:
 	bool					HasPendingDefaultBinds() const { return NumPendingDefaultBinds.load(std::memory_order_acquire) > 0; }
 	void					OnTypeRegistered(const UField* Field);
 	void					OnTypeUnregistered(const UField* Field);
+	void					QueueDefaultBind(FIndexedStruct Bound);
 
 protected:
 	void					OnNewCompiledInTypes();
@@ -218,8 +219,6 @@ protected:
 
 private:
 	void					OnNewEnums(TConstArrayView<const UEnum*> NewEnums);
-	void					OnNewStructs(TConstArrayView<const UStruct*> NewStruct);
-	void					QueueDefaultBind(FIndexedStruct Bound);
 	static void				DropField(const UField* Field);
 	void					UpdateNumPending();
 
@@ -373,7 +372,7 @@ void FNessBindingCapture::SchemaBindPendingDataDefinedTypes()
 	}
 
 	OnNewEnums(NewEnums);
-	OnNewStructs(NewStructs);
+	BindStructs(NewStructs);
 }
 
 bool FNessBindingCapture::HasPendingDataDefinedTypes() const
@@ -386,15 +385,6 @@ void FNessBindingCapture::OnNewEnums(TConstArrayView<const UEnum*> NewEnums)
 	DeclareNewEnums(NewEnums);
 }
 
-void FNessBindingCapture::OnNewStructs(TConstArrayView<const UStruct*> NewStructs)
-{
-	TArray<FIndexedStruct> BoundStructs;
-	BindStructSchemas(NewStructs, BoundStructs);
-	for (FIndexedStruct BoundStruct : BoundStructs)
-	{
-		QueueDefaultBind(BoundStruct);
-	}
-}
 
 void FNessBindingCapture::QueueDefaultBind(FIndexedStruct Bound)
 {
@@ -462,7 +452,7 @@ void FNessBindingCapture::OnNewCompiledInTypes()
 	});
 
 	OnNewEnums(NewEnums);
-	OnNewStructs(NewStructs);
+	BindStructs(NewStructs);
 }
 
 void FNessBindingCapture::BindStaticRegistrations()
@@ -610,7 +600,10 @@ struct FNessBindingScope
 		GUE.Defaults.BindStatic(GIds.Properties.VerseDynamicProperty, &DefaultProperty);
 		GUE.Defaults.BindStatic(GIds.Properties.VerseClassProperty, &DefaultVerseClassProperty);
 		GUE.Defaults.BindStatic(GIds.Properties.ReferenceProperty, &DefaultProperty);
+	}
 
+	void BindCompiledIn()
+	{
 		OnNewCompiledInTypes();
 		BindStaticRegistrations();
 	}
@@ -778,6 +771,17 @@ bool HasPendingDataDefinedTypes()
 	return BindingScopePtr && BindingScopePtr->HasPendingDataDefinedTypes();
 }
 
+void QueueDefaultBinds(TConstArrayView<FIndexedStruct> Bound)
+{
+	if (BindingScopePtr)
+	{
+		for (FIndexedStruct Struct : Bound)
+		{
+			BindingScopePtr->QueueDefaultBind(Struct);
+		}
+	}
+}
+
 bool HasPendingDefaultBinds()
 {
 	return BindingScopePtr && BindingScopePtr->HasPendingDefaultBinds();
@@ -805,6 +809,7 @@ void BindUObjectModuleOnceImpl()
 	{
 		check(IsInGameThread() && !IsAsyncLoadingMultithreaded());
 		BindingScopePtr = MakeUnique<FNessBindingScope>();
+		BindingScopePtr->BindCompiledIn();
 	});
 }
 

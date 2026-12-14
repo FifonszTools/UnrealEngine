@@ -386,6 +386,13 @@ void FPackageBatchLoader::CacheParametricPropertySchemas(TConstArrayView<FStruct
 
 void FPackageBatchLoader::LoadAndBindPropertyBags()
 {
+	if (PropertyBagViews.IsEmpty())
+	{
+		return;
+	}
+
+	TArray<const UStruct*> Bags;
+	Bags.Reserve(PropertyBagViews.Num());
 	LoadState.PropertyBags.Reserve(PropertyBagViews.Num());
 	for (const FStructView& PropertyBagView : PropertyBagViews)
 	{
@@ -395,14 +402,11 @@ void FPackageBatchLoader::LoadAndBindPropertyBags()
 
 		const UPropertyBag* PropertyBag = UPropertyBag::GetOrCreateFromDescs(Meta.Descs);
 		LoadState.PropertyBags.Add(PropertyBag);
-
-		const FBindId BindId = GIds.Indexer.IndexBindId(IndexType(PropertyBag));
-		if (!GUE.Schemas.FindStruct(BindId))
-		{
-			BindStruct(BindId, PropertyBag);
-			GetUObjectLoadStats().NumBoundMetaSchemas.fetch_add(1, std::memory_order_relaxed);
-		}
+		Bags.Add(PropertyBag);
 	}
+
+	const int32 NumBound = BindStructs(Bags);
+	GetUObjectLoadStats().NumBoundMetaSchemas.fetch_add(NumBound, std::memory_order_relaxed);
 }
 
 bool FPackageBatchLoader::ShouldLoadProperties(int32 ObjectIndex) const

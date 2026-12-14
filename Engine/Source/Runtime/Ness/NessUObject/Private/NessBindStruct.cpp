@@ -943,11 +943,12 @@ FBindId BindStruct(const UStruct* Struct)
 	return Id;
 }
 
-void BindStructs(TConstArrayView<const UStruct*> Structs)
+int32 BindStructs(TConstArrayView<const UStruct*> Structs)
 {
 	TArray<FIndexedStruct> Bound;
 	BindStructSchemas(Structs, Bound);
-	BindStructDefaults(Bound);
+	QueueDefaultBinds(Bound);
+	return Bound.Num();
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////

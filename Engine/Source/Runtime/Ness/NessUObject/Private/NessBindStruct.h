@@ -29,7 +29,7 @@ struct FIndexedStruct
 };
 
 FBindId			BindStruct(const UStruct* Struct);
-void			BindStructs(TConstArrayView<const UStruct*> Structs);
+int32			BindStructs(TConstArrayView<const UStruct*> Structs);
 // Binds the schemas of NewStructs and of the data-defined types they reach, first dropping any other type holding their name's id
 // @pre All input structs must have the same IsNative() value.
 // @param OutBoundStructs appends only the structs it bound, leaving their defaults to the caller
@@ -48,6 +48,7 @@ void			SchemaBindPendingDataDefinedTypes();
 bool			HasPendingDataDefinedTypes();
 uint32			GetSchemaBindGeneration();
 void			NoteSchemaBound();
+void			QueueDefaultBinds(TConstArrayView<FIndexedStruct> Bound);
 void			DispatchDefaultBinds();
 bool			HasPendingDefaultBinds();
 
