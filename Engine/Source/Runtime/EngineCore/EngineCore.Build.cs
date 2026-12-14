@@ -14,10 +14,13 @@ public class EngineCore : ModuleRules
 		PublicDependencyModuleNames.AddRange([
 			"Core",
 			"CoreUObject",
-			"RHI",
-			"RenderCore",
 		]);
 
+		// Only for the EShaderPlatform type (RHIShaderPlatform.h, included by Scalability.cpp and the editor-only
+		// IDeviceProfileSelectorModule.h): EngineCore sits below RHI and links nothing of it
+		PublicIncludePathModuleNames.Add("RHI");
+
+		// Scalability::BenchmarkQualityLevels reads FSynthBenchmarkResults (GenericPlatformSurvey.h)
 		PrivateDependencyModuleNames.Add("ApplicationCore");
 
 		PrivateIncludePathModuleNames.AddRange(["TargetPlatform", "SynthBenchmark"]);

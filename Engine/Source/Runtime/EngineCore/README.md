@@ -24,7 +24,11 @@ Engine.
   EngineCore needs down to it. The global shader cache loader is there.
 - Editor UI.
 
-Dependencies: Core, CoreUObject, RHI and RenderCore (public), ApplicationCore (private). RenderAssets depends on EngineCore, never the other way round. The TargetPlatform and
+Dependencies: Core and CoreUObject (public), ApplicationCore (private, for the synthetic benchmark
+results that `Scalability::BenchmarkQualityLevels` reads). EngineCore sits below RHI and RenderCore: it
+links neither, and RHI is a public include path only for the `EShaderPlatform` type (`RHIShaderPlatform.h`).
+Anything that needs more goes into EngineRuntime and is passed in. RenderAssets depends on
+EngineCore, never the other way round. The TargetPlatform and
 SynthBenchmark include paths and the SynthBenchmark dynamic load are existing exceptions, not a
 pattern to follow.
 
