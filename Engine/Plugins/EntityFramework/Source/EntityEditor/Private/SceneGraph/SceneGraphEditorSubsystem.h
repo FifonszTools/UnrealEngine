@@ -157,6 +157,8 @@ public:
 	 *        Required to create inside a prefab, which has no level to fall back on.
 	 * @param bWorldSpace False reads Transform as relative to ParentEntity instead, or to the entity's origin
 	 *        when its transform component has one.
+	 * @param bTransient True creates a temporary entity, such as a preview or a helper, that is never saved and does not mark
+	 *        the level as modified. Refused inside a prefab. Required under a transient parent.
 	 * @return The created entity.
 	 */
 	UFUNCTION(meta = (AICallable, PythonCallable, AIAccessMode = "Write"))
@@ -165,7 +167,8 @@ public:
 		const FTransform& Transform,
 		const FString& Name = TEXT(""),
 		UBaseEntity* ParentEntity = nullptr,
-		bool bWorldSpace = true);
+		bool bWorldSpace = true,
+		bool bTransient = false);
 
 	/**
 	 * Attach a component to a Verse entity.
@@ -272,7 +275,7 @@ public:
 	 * @param Entity The entity to move. Engine-owned roots, a prefab's own root, and entities
 	 *        inherited from a prefab instance are refused.
 	 * @param NewParent The entity to move it under; omit for its own hierarchy's root: the level
-	 *        root, or the prefab root inside a prefab.
+	 *        root, or the prefab root inside a prefab. A transient parent takes only a transient entity.
 	 * @return The moved entity.
 	 */
 	UFUNCTION(meta = (AICallable, PythonCallable, AIAccessMode = "Write"))

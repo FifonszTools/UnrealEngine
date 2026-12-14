@@ -942,6 +942,103 @@ void FSceneGraphEditorSubsystemEntitySpec::Define()
 			TestTrue(TEXT("The moved world transform is the local one under the parent"), MovedWorldAfter.Equals(MovedLocalTransform * ParentTransform));
 		});
 
+		It(TEXT("Creates and deletes a transient entity without dirtying the level"), [this]()
+		{
+			ULevel* Level = GetEditorPersistentLevel();
+			if (Level == nullptr)
+			{
+				AddError(TEXT("The editor world has no persistent level"));
+				return;
+			}
+			UPackage* LevelPackage = Level->GetPackage();
+			const bool bLevelWasDirty = LevelPackage->IsDirty();
+			LevelPackage->SetDirtyFlag(false);
+			ON_SCOPE_EXIT { LevelPackage->SetDirtyFlag(bLevelWasDirty); };
+
+			FSceneGraphEntityInfo Created;
+			RaisedErrors->CaptureErrorsIn([this, &Created]()
+			{
+				Created = Subsystem->CreateEntity(
+					verse::entity::StaticClass(), FTransform::Identity, TEXT("ToolsetTransient"), nullptr, /*bWorldSpace=*/ true, /*bTransient=*/ true);
+			});
+			ExpectNoException();
+			UBaseEntity* Entity = Created.Entity;
+			if (Entity == nullptr)
+			{
+				AddError(TEXT("The transient entity was not created"));
+				return;
+			}
+			TestTrue(TEXT("The entity is transient"), Entity->HasAnyFlags(RF_Transient));
+			TestNull(TEXT("The entity has no package of its own"), Entity->GetExternalPackage());
+			TestFalse(TEXT("The level is clean after the create"), LevelPackage->IsDirty());
+
+			DeleteScratchEntity(Entity);
+			ExpectNoException();
+			TestFalse(TEXT("The level is clean after the delete"), LevelPackage->IsDirty());
+		});
+
+		It(TEXT("Raises on a saved entity under a transient parent, and deletes a transient one without dirtying a saved parent"), [this]()
+		{
+			UBaseEntity* SavedParent = CreateScratchEntity();
+			ON_SCOPE_EXIT { DeleteScratchEntity(SavedParent); };
+			ExpectNoException();
+			if (SavedParent == nullptr)
+			{
+				AddError(TEXT("The saved parent was not created"));
+				return;
+			}
+			// The parent's own package is an external file where the level stores entities that way, the level's otherwise.
+			UPackage* ParentPackage = SavedParent->GetPackage();
+			const bool bParentPackageWasDirty = ParentPackage->IsDirty();
+			ParentPackage->SetDirtyFlag(false);
+			ON_SCOPE_EXIT { ParentPackage->SetDirtyFlag(bParentPackageWasDirty); };
+
+			FSceneGraphEntityInfo TransientChild;
+			FSceneGraphEntityInfo Grandchild;
+			RaisedErrors->CaptureErrorsIn([this, &TransientChild, &Grandchild, SavedParent]()
+			{
+				TransientChild = Subsystem->CreateEntity(
+					verse::entity::StaticClass(), FTransform::Identity, TEXT("ToolsetTransientChild"), SavedParent, /*bWorldSpace=*/ true, /*bTransient=*/ true);
+				Grandchild = Subsystem->CreateEntity(
+					verse::entity::StaticClass(), FTransform::Identity, TEXT("ToolsetTransientGrandchild"), TransientChild.Entity, /*bWorldSpace=*/ true, /*bTransient=*/ true);
+			});
+			ExpectNoException();
+			UBaseEntity* TransientChildEntity = TransientChild.Entity;
+			if (TransientChildEntity == nullptr || Grandchild.Entity == nullptr)
+			{
+				AddError(TEXT("The transient child or its own child was not created"));
+				return;
+			}
+			TestFalse(TEXT("The saved parent's package is clean after the creates"), ParentPackage->IsDirty());
+
+			ExpectRaise(TEXT("Cannot create a saved entity under"), [this, TransientChildEntity]()
+			{
+				Subsystem->CreateEntity(verse::entity::StaticClass(), FTransform::Identity, TEXT("ToolsetSavedGrandchild"), TransientChildEntity);
+			});
+
+			DeleteScratchEntity(TransientChildEntity);
+			ExpectNoException();
+			TestFalse(TEXT("The saved parent's package is clean after the delete"), ParentPackage->IsDirty());
+		});
+
+		It(TEXT("Raises on a transient entity inside a prefab"), [this]()
+		{
+			UEntityPrefab* Prefab = nullptr;
+			UBaseEntity* Root = CreateScratchPrefab(Prefab);
+			ON_SCOPE_EXIT { DeleteScratchPrefab(Prefab); };
+			if (Root == nullptr)
+			{
+				AddError(TEXT("The scratch prefab was not created"));
+				return;
+			}
+
+			ExpectRaise(TEXT("A transient entity cannot be created inside a prefab"), [this, Root]()
+			{
+				Subsystem->CreateEntity(
+					verse::entity::StaticClass(), FTransform::Identity, TEXT("ToolsetTransient"), Root, /*bWorldSpace=*/ true, /*bTransient=*/ true);
+			});
+		});
+
 		It(TEXT("Makes a legal Verse identifier from a requested name that is not one"), [this]()
 		{
 			FSceneGraphEntityInfo Created;
@@ -1738,6 +1835,52 @@ void FSceneGraphEditorSubsystemEntitySpec::Define()
 			{
 				Subsystem->ReparentEntity(LevelEntityActor->GetLevelEntity(), Scratch);
 			});
+		});
+
+		It(TEXT("Raises on a saved entity moved under a transient parent, and moves a transient one"), [this]()
+		{
+			UBaseEntity* Saved = CreateScratchEntity();
+			ON_SCOPE_EXIT { DeleteScratchEntity(Saved); };
+			FSceneGraphEntityInfo TransientParent;
+			FSceneGraphEntityInfo TransientMoved;
+			RaisedErrors->CaptureErrorsIn([this, &TransientParent, &TransientMoved]()
+			{
+				TransientParent = Subsystem->CreateEntity(
+					verse::entity::StaticClass(), FTransform::Identity, TEXT("ToolsetTransientParent"), nullptr, /*bWorldSpace=*/ true, /*bTransient=*/ true);
+				TransientMoved = Subsystem->CreateEntity(
+					verse::entity::StaticClass(), FTransform::Identity, TEXT("ToolsetTransientMoved"), nullptr, /*bWorldSpace=*/ true, /*bTransient=*/ true);
+			});
+			UBaseEntity* TransientParentEntity = TransientParent.Entity;
+			UBaseEntity* TransientMovedEntity = TransientMoved.Entity;
+			ON_SCOPE_EXIT
+			{
+				DeleteScratchEntity(TransientMovedEntity);
+				DeleteScratchEntity(TransientParentEntity);
+			};
+			ExpectNoException();
+			if (Saved == nullptr || TransientParentEntity == nullptr || TransientMovedEntity == nullptr)
+			{
+				AddError(TEXT("The saved entity or a transient entity was not created"));
+				return;
+			}
+
+			ExpectRaise(TEXT("Cannot move a saved entity"), [this, Saved, TransientParentEntity]()
+			{
+				Subsystem->ReparentEntity(Saved, TransientParentEntity);
+			});
+
+			RaisedErrors->CaptureErrorsIn([this, TransientMovedEntity, TransientParentEntity]()
+			{
+				Subsystem->ReparentEntity(TransientMovedEntity, TransientParentEntity);
+			});
+			ExpectNoException();
+			const verse::entity* MovedVerseEntity = Cast<verse::entity>(TransientMovedEntity);
+			if (MovedVerseEntity == nullptr)
+			{
+				AddError(TEXT("The moved entity is not a Verse entity"));
+				return;
+			}
+			TestTrue(TEXT("The transient entity is under the transient parent"), MovedVerseEntity->GetParentNative() == TransientParentEntity);
 		});
 	});
 

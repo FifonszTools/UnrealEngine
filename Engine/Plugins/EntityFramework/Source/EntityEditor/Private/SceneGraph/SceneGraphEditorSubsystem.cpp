@@ -330,7 +330,8 @@ FSceneGraphEntityInfo USceneGraphEditorSubsystem::CreateEntity(
 	const FTransform& Transform,
 	const FString& Name,
 	UBaseEntity* ParentEntity,
-	bool bWorldSpace)
+	bool bWorldSpace,
+	bool bTransient)
 {
 	using namespace UE::SceneGraphScripting;
 
@@ -358,6 +359,17 @@ FSceneGraphEntityInfo USceneGraphEditorSubsystem::CreateEntity(
 		{
 			UKismetSystemLibrary::RaiseScriptError(FString::Printf(
 				TEXT("Cannot create entity under '%s': %s"), *Parent->GetPathName(), *Error.ToString()));
+			return Out;
+		}
+		if (bTransient && IsVersePrefabTemplate(Parent))
+		{
+			UKismetSystemLibrary::RaiseScriptError(TEXT("A transient entity cannot be created inside a prefab."));
+			return Out;
+		}
+		if (!bTransient && Parent->HasAnyFlags(RF_Transient))
+		{
+			// A transient parent is never saved, and neither is anything under it.
+			UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("Cannot create a saved entity under '%s' (transient): Set bTransient=true"), *Parent->GetPathName()));
 			return Out;
 		}
 	}
@@ -409,7 +421,9 @@ FSceneGraphEntityInfo USceneGraphEditorSubsystem::CreateEntity(
 	const FTransform InitialTransform = (Parent && bWorldSpace)
 		? Transform.GetRelativeTransform(UE::SceneGraphAPI::GetGlobalFTransform(TNotNull<const verse::entity*>(Parent)))
 		: Transform;
-	Params.SetInitialTransform(InitialTransform).SetEntityName(FName(*Name));
+	Params.SetInitialTransform(InitialTransform)
+		  .SetEntityName(FName(*Name))
+		  .SetEntityFlags(bTransient ? RF_Transient : RF_NoFlags);
 
 	// SceneGraphUtil::CreateEntity returns a guaranteed-non-null handle; carry the TNotNull through.
 	const TNotNull<verse::entity*> NewEntity = UE::SceneGraphUtil::CreateEntity(Params);
@@ -881,6 +895,12 @@ FSceneGraphEntityInfo USceneGraphEditorSubsystem::ReparentEntity(UBaseEntity* En
 		UKismetSystemLibrary::RaiseScriptError(FString::Printf(
 			TEXT("Cannot move '%s' under '%s': %s"),
 			*VerseEntity->GetPathName(), *Target->GetPathName(), *Error.ToString()));
+		return Out;
+	}
+	if (!VerseEntity->HasAnyFlags(RF_Transient) && Target->HasAnyFlags(RF_Transient))
+	{
+		// A transient parent is never saved, and neither is anything under it.
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("Cannot move a saved entity '%s' under '%s' (transient): it would never be saved."), *VerseEntity->GetPathName(), *Target->GetPathName()));
 		return Out;
 	}
 

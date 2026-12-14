@@ -57,7 +57,7 @@ Every write transacts and participates in undo, except `CreatePrefab`, `CreatePr
 
 | Tool | Effect and refusals |
 | --- | --- |
-| `CreateEntity` | Creates an entity of a class the editor offers at a world transform, at the persistent level root or under a parent. A parent is required inside a prefab, where the transform is relative to the prefab root and the name is a prefix. `bWorldSpace=false` reads the transform as relative to the parent, or to the entity's origin when its transform component has one. |
+| `CreateEntity` | Creates an entity of a class the editor offers at a world transform, at the persistent level root or under a parent. A parent is required inside a prefab, where the transform is relative to the prefab root and the name is a prefix. |
 | `AddComponent` | Attaches a component class the editor offers. One component per type; raises when one already exists. |
 | `DeleteEntity` | Destroys the entity with its children and components. Engine-owned roots, a prefab's own root and entities inherited from a prefab instance are refused. |
 | `RemoveComponent` | Removes the component of the given class from the entity. |
