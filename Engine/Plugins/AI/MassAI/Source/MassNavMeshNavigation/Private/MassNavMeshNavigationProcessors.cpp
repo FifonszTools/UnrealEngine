@@ -47,7 +47,6 @@ void UMassNavMeshPathFollowProcessor::ConfigureQueries(const TSharedRef<FMassEnt
 	EntityQuery_Conditional.AddRequirement<FMassTransformHeightAboveFeetFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
 
 	// @todo: validate LOD and variable ticking
-	EntityQuery_Conditional.AddRequirement<FMassSimulationLODFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
 	EntityQuery_Conditional.AddRequirement<FMassSimulationVariableTickFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
 }
 

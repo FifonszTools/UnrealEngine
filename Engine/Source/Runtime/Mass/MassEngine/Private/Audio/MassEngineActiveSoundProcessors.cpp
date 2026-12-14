@@ -110,8 +110,8 @@ UMassActiveSoundCreateProcessor::UMassActiveSoundCreateProcessor(const FObjectIn
 
 void UMassActiveSoundCreateProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)
 {
-	EntityQuery.AddRequirement<FMassActiveSoundFragment>(EMassFragmentAccess::ReadOnly);
-	EntityQuery.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadOnly);
+	EntityQuery.AddRequirement<FMassActiveSoundFragment>(EMassFragmentAccess::None);
+	EntityQuery.AddRequirement<FTransformFragment>(EMassFragmentAccess::None);
 	EntityQuery.AddTagRequirement<FMassActiveSoundCreatedTag>(EMassFragmentPresence::None);
 }
 
@@ -377,7 +377,7 @@ UMassActiveSoundDestroyStateProcessor::UMassActiveSoundDestroyStateProcessor()
 
 void UMassActiveSoundDestroyStateProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)
 {
-	EntityQuery.AddRequirement<FMassActiveSoundStateFragment>(EMassFragmentAccess::ReadOnly);
+	EntityQuery.AddRequirement<FMassActiveSoundStateFragment>(EMassFragmentAccess::None);
 }
 
 void UMassActiveSoundDestroyStateProcessor::Execute(FMassEntityManager& EntityManager, FMassExecutionContext& ExecutionContext)
