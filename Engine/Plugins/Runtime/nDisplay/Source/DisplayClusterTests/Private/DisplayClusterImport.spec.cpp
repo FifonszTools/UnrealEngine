@@ -12,10 +12,13 @@
 #include "DisplayClusterConfiguratorFactory.h"
 #include "DisplayClusterRootActor.h"
 #include "IDisplayClusterConfiguration.h"
+#include "Render/DisplayDevice/Components/DisplayClusterDisplayDeviceBaseComponent.h"
 
 #include "AssetImportTask.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetToolsModule.h"
+#include "Engine/SCS_Node.h"
+#include "Engine/SimpleConstructionScript.h"
 #include "HAL/FileManager.h"
 #include "IAssetTools.h"
 #include "Kismet2/KismetEditorUtilities.h"
@@ -114,6 +117,42 @@ void FDisplayClusterImportSpec::Define()
 		}
 	});
 
+	It("should copy the config's components under the native root, without the stage's built-in ones", [this]()
+	{
+		UAssetImportTask* Task = Import(ConfigFile, TEXT("ComponentImport"), NewObject<UDisplayClusterConfiguratorFactory>());
+		if (!Task || !TestEqual(TEXT("Imported objects"), Task->GetObjects().Num(), 1))
+		{
+			return;
+		}
+
+		UDisplayClusterBlueprint* Blueprint = Cast<UDisplayClusterBlueprint>(Task->GetObjects()[0]);
+		USimpleConstructionScript* SCS = Blueprint ? Blueprint->SimpleConstructionScript.Get() : nullptr;
+		if (!TestNotNull(TEXT("The import has a construction script"), SCS) || SCS == nullptr)
+		{
+			return;
+		}
+
+		// The stage's BasicDisplayDevice is native, so the import must not add a copy of it
+		for (const USCS_Node* Node : SCS->GetAllNodes())
+		{
+			const UClass* ComponentClass = Node ? Node->ComponentClass.Get() : nullptr;
+			TestFalse(FString::Printf(TEXT("%s is not a copied display device"), Node ? *Node->GetVariableName().ToString() : TEXT("A null node")),
+				ComponentClass != nullptr && ComponentClass->IsChildOf<UDisplayClusterDisplayDeviceBaseComponent>());
+		}
+
+		if (const USCS_Node* PlaceholderRoot = SCS->GetDefaultSceneRootNode())
+		{
+			TestEqual(TEXT("Nothing is parented to the placeholder root"), PlaceholderRoot->GetChildNodes().Num(), 0);
+		}
+
+		const USCS_Node* ScreenNode = SCS->FindSCSNode(TEXT("nDisplayScreen"));
+		if (TestNotNull(TEXT("The config's screen is imported"), ScreenNode) && ScreenNode != nullptr)
+		{
+			TestTrue(TEXT("The screen is a root node"), SCS->GetRootNodes().Contains(ScreenNode));
+			TestTrue(TEXT("The screen is parented to the native root"), ScreenNode->bIsParentComponentNative);
+		}
+	});
+
 	It("should import a config file with no factory set, through DisplayClusterConfiguratorFactory", [this]()
 	{
 		TestTrue(TEXT("The reimport factory ranks below the import factory"),
@@ -148,6 +187,7 @@ void FDisplayClusterImportSpec::Define()
 		AddExpectedError(TEXT("Couldn't deserialize json file"), EAutomationExpectedErrorFlags::Contains, 1);
 		AddExpectedError(TEXT("No parser implemented for file"), EAutomationExpectedErrorFlags::Contains, 1);
 		AddExpectedMessage(TEXT("Failed to import"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+		AddExpectedMessage(TEXT("JsonObjectStringToUStruct - Unable to parse"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
 
 		if (UAssetImportTask* Task = Import(InvalidFile, TEXT("InvalidFileImport"), NewObject<UDisplayClusterConfiguratorFactory>()))
 		{
