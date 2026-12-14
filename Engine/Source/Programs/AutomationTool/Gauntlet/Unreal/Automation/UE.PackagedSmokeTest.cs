@@ -157,6 +157,14 @@ namespace UE
 				// The engine ends the run itself after this many seconds of ticking. It reads SECONDS= as a substring match, so no other
 				// argument on this command line may end in "seconds=".
 				Config.RequireRole(UnrealTargetRole.Client).CommandLineParams.Add("seconds", GetTimedExitSeconds(Config));
+
+				// After the alive window the client idles, logging nothing, until the -seconds= timer ends it, so the log-silence
+				// check must not call that tail a hang. Real hangs still fail on the boot and exit deadlines. A threshold of 0 (off)
+				// is left alone.
+				if (Config.LogSilenceWarningThreshold > 0)
+				{
+					Config.LogSilenceWarningThreshold = Math.Max(Config.LogSilenceWarningThreshold, GetTimedExitSeconds(Config) + Config.ExitGraceSeconds);
+				}
 			}
 
 			return Config;
