@@ -51,7 +51,7 @@ bool FMetaHumanCoreTest::RunTest(const FString& InTestCommand)
 		// This can be used to make sure we don't depend on assets that will not be available with the Marketplace build of the plugin
 
 		// This is the latest 6.0.0 release CL
-		FEngineVersionBase EngineVersionPluginTargets = FEngineVersionBase(6, 0, 0, 60160882); // TODO this is not a product version of UE 6.0.0 yet as still in 
+		FEngineVersionBase EngineVersionPluginTargets = FEngineVersionBase(6, 0, 0, 61484895); // TODO this is not a product version of UE 6.0.0 yet as still in 
 
 		for (const FAssetData& AssetData : AssetDataList)
 		{
