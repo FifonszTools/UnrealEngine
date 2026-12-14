@@ -223,8 +223,9 @@ class FIoStoreShaderLibraryProcessor
 	TMap<const FContainerTargetSpec*, TSet<FName>> AdditionalAssignmentPackages;
 
 	// With IAD shader assignment allowed: shadermaps an on-demand container shares with resident containers outside its
-	// dependency chain are assigned to the lowest common ancestor of all of them (the base for a split pair's children),
-	// so every sharer deduplicates against a container that is mounted whenever one of them is in use. Keyed by destination.
+	// dependency chain, or with other on-demand containers, are assigned to the lowest common ancestor of all of them
+	// (the base for a split pair's children), so every sharer deduplicates against a container that is mounted
+	// whenever one of them is in use. Keyed by destination.
 	struct FIADSplitPromotion
 	{
 		TSet<FName> IADPackages;
