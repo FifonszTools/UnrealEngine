@@ -9,25 +9,38 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
-#include "Engine/TextureLODSettings.h"
 #include "DeviceProfiles/DeviceProfileMatching.h"
 #include "DeviceProfile.generated.h"
 
 #define UE_API ENGINECORE_API
 
 struct FPropertyChangedEvent;
+class UDeviceProfile;
+
+/** What made a device profile broadcast OnConfigLoaded */
+enum class EDeviceProfileConfigLoad : uint8
+{
+	/** ValidateProfile: the profile was just created, or its settings were changed in memory (the editor saved them) */
+	Validated,
+	/** ReloadConfig: the profile's section was read again */
+	Reloaded,
+};
 
 DECLARE_DELEGATE(FOnCVarsUpdated);
+DECLARE_MULTICAST_DELEGATE_TwoParams(FOnDeviceProfileConfigLoaded, UDeviceProfile&, EDeviceProfileConfigLoad);
+DECLARE_MULTICAST_DELEGATE_TwoParams(FOnDeviceProfileDump, const UDeviceProfile&, FOutputDevice&);
+#if ALLOW_OTHER_PLATFORM_CONFIG
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnDeviceProfilePreviewRedirectChanged, const UDeviceProfile&);
+#endif
 
-
+/**
+ * A device profile: the cvars and matching rules of a device type, read from the [<Name> DeviceProfile] sections of
+ * DeviceProfiles.ini. Settings of other systems kept in the same sections (the texture LOD groups of RenderAssets)
+ * live in objects of those systems, which read the profile's section and follow OnConfigLoaded.
+ */
 UCLASS(config=DeviceProfiles, perObjectConfig, MinimalAPI)
-class UDeviceProfile : public UTextureLODSettings
+class UDeviceProfile : public UObject
 {
-	/** do NOT cast to UTextureLODSettings !
-	use GetTextureLODSettings() instead !
-	@todo CBTLDP : remove the public inheritance, hold TextureLODSettings as member instead?
-	**/
-
 	GENERATED_UCLASS_BODY()
 
 	/** The type of this profile, I.e. IOS, Windows, PS4 etc */
@@ -57,13 +70,29 @@ class UDeviceProfile : public UTextureLODSettings
 
 public:
 
-	/* Need to add missing entries in TextureLODGroups to match enum TextureGroup when the device profile is reloaded*/
-	virtual void PostReloadConfig(class FProperty* PropertyThatWasLoaded) override
-	{
-		Super::PostReloadConfig(PropertyThatWasLoaded);
+	/** Lets the systems with settings in this profile's section reload them too, unless one property was reloaded */
+	UE_API virtual void PostReloadConfig(class FProperty* PropertyThatWasLoaded) override;
 
-		ValidateTextureLODGroups();
-	}
+	/**
+	 * Broadcast on the game thread after a profile's config is loaded and validated (when it is created) and after it is
+	 * reloaded. Systems that keep settings in the profile's section load theirs then: when Reloaded, or the first time
+	 * they see the profile. When Validated, settings they already hold may have been changed in memory, and are kept.
+	 */
+	static UE_API FOnDeviceProfileConfigLoaded& OnConfigLoaded();
+
+	/**
+	 * Broadcast by the dpdump console command, so systems with settings in a profile's section print theirs. dpdump also
+	 * runs in cooked non-shipping games.
+	 */
+	static UE_API FOnDeviceProfileDump& OnDump();
+
+#if ALLOW_OTHER_PLATFORM_CONFIG
+	/**
+	 * Broadcast on the game thread when SetPreviewProfileRedirect changes a profile's redirect, before any other
+	 * notification of the preview, so systems that cache the active profile's settings can refresh them first.
+	 */
+	static UE_API FOnDeviceProfilePreviewRedirectChanged& OnPreviewProfileRedirectChanged();
+#endif
 
 	/** The collection of CVars which is set from this profile */
 	UPROPERTY(EditAnywhere, config, Category=ConsoleVariables)
@@ -107,19 +136,12 @@ public:
 
 	bool IsVisibleForAssets()const { return bIsVisibleForAssets; }
 public:
-	/** 
-	 * Access to the device profiles Texture LOD Settings
-	 */
-	UE_API UTextureLODSettings* GetTextureLODSettings() const;
-
 	/**
 	 * Returns the parent device profile, optionally including the default object
 	 */
 	UE_API UDeviceProfile* GetParentProfile(bool bIncludeDefaultObject = false) const;
-	
+
 private:
-	// Make sure our TextureLODGroups array is sorted correctly and complete
-	UE_API void ValidateTextureLODGroups();
 	/** Delegate object fired when there has been any changes to the console variables */
 	FOnCVarsUpdated CVarsUpdatedDelegate;
 
@@ -204,11 +226,12 @@ public:
 	UE_API void SetPreviewMemorySizeBucket(EPlatformMemorySizeBucket PreviewMemorySizeBucketIn);
 	UE_API EPlatformMemorySizeBucket GetPreviewMemorySizeBucket() const;
 	
-	UE_API void SetPreviewTextureGroupRedirect(const UTextureLODSettings* InPreviewTextureGroupRedirect);
+	/** While another profile is previewed, the profile whose per-profile settings (texture LOD groups) this one uses */
+	UE_API void SetPreviewProfileRedirect(const UDeviceProfile* InPreviewProfileRedirect);
 
-	const UTextureLODSettings* GetPreviewTextureGroupRedirect() const
+	const UDeviceProfile* GetPreviewProfileRedirect() const
 	{
-		return PreviewTextureGroupRedirect;
+		return PreviewProfileRedirect;
 	}
 
 private:
@@ -225,7 +248,7 @@ private:
 	/** The EPlatformMemorySizeBucket to use when processing the device profile for previewing. */
 	EPlatformMemorySizeBucket PreviewMemorySizeBucket = EPlatformMemorySizeBucket::Default;
 	
-	UTextureLODSettings const * PreviewTextureGroupRedirect = nullptr;  // @todo CBTLDP : why is this a member here and not a static or global ?
+	const UDeviceProfile* PreviewProfileRedirect = nullptr;
 
 #endif
 };

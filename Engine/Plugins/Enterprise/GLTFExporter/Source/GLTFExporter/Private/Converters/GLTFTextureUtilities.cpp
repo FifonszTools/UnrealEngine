@@ -9,6 +9,7 @@
 #include "TextureCompiler.h"
 #include "Engine/Texture2D.h"
 #include "Engine/TextureCube.h"
+#include "Engine/TextureLODSettings.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "Engine/TextureRenderTargetCube.h"
 #include "DeviceProfiles/DeviceProfile.h"
@@ -73,7 +74,7 @@ bool FGLTFTextureUtilities::IsHDR(const UTexture* Texture)
 
 TextureFilter FGLTFTextureUtilities::GetDefaultFilter(TextureGroup LODGroup)
 {
-	const UTextureLODSettings* TextureLODSettings = UDeviceProfileManager::Get().GetActiveProfile()->GetTextureLODSettings();
+	const UTextureLODSettings* TextureLODSettings = UTextureLODSettings::GetActive();
 	const ETextureSamplerFilter Filter = TextureLODSettings->GetTextureLODGroup(LODGroup).Filter;
 
 	switch (Filter)

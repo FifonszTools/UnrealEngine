@@ -6,6 +6,7 @@
 #include "DeviceProfiles/DeviceProfile.h"
 #include "DeviceProfiles/DeviceProfileManager.h"
 #include "Engine/Texture2D.h"
+#include "Engine/TextureLODSettings.h"
 #include "Engine/TextureLODSettingsForTexture.h"
 #include "EngineLogs.h"
 #include "EngineModule.h"
@@ -43,7 +44,7 @@ FVirtualTexture2DResource::FVirtualTexture2DResource(const UTexture2D* InOwner, 
 	PackageName = InOwner->GetOutermost()->GetFName();
 	FullNameHash = GetTypeHash(InOwner->GetName().ToLower());
 
-	UTextureLODSettings* TextureLODSettings = UDeviceProfileManager::Get().GetActiveProfile()->GetTextureLODSettings();
+	UTextureLODSettings* TextureLODSettings = UTextureLODSettings::GetActive();
 	Filter = (ESamplerFilter)UE::TextureLODSettings::GetSamplerFilter(*TextureLODSettings, InOwner);
 	AddressU = InOwner->AddressX == TA_Wrap ? AM_Wrap : (InOwner->AddressX == TA_Clamp ? AM_Clamp : AM_Mirror);
 	AddressV = InOwner->AddressY == TA_Wrap ? AM_Wrap : (InOwner->AddressY == TA_Clamp ? AM_Clamp : AM_Mirror);

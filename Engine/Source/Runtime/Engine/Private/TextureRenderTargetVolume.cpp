@@ -11,6 +11,7 @@
 #include "UnrealEngine.h"
 #include "DeviceProfiles/DeviceProfile.h"
 #include "DeviceProfiles/DeviceProfileManager.h"
+#include "Engine/TextureLODSettings.h"
 #include "Engine/TextureLODSettingsForTexture.h"
 #include "Engine/VolumeTexture.h"
 #include "HAL/LowLevelMemStats.h"
@@ -278,7 +279,7 @@ void FTextureRenderTargetVolumeResource::InitRHI(FRHICommandListBase& RHICmdList
 	// Create the sampler state RHI resource.
 	FSamplerStateInitializerRHI SamplerStateInitializer
 	(
-		(ESamplerFilter)UE::TextureLODSettings::GetSamplerFilter(*UDeviceProfileManager::Get().GetActiveProfile()->GetTextureLODSettings(), Owner),
+		(ESamplerFilter)UE::TextureLODSettings::GetSamplerFilter(*UTextureLODSettings::GetActive(), Owner),
 		AM_Clamp,
 		AM_Clamp,
 		AM_Clamp

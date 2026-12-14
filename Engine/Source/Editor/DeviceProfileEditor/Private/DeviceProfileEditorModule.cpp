@@ -8,6 +8,7 @@
 #include "DeviceProfileSaving.h"
 #include "DeviceProfiles/DeviceProfile.h"
 #include "DeviceProfiles/DeviceProfileManager.h"
+#include "Engine/TextureLODSettings.h"
 #include "Framework/Docking/TabManager.h"
 #include "Internationalization/Internationalization.h"
 #include "Modules/ModuleManager.h"
@@ -38,13 +39,14 @@ void FDeviceProfileEditorModule::StartupModule()
 	// loaded from config. Commandlets never save profiles.
 	if (GIsEditor && !IsRunningCommandlet())
 	{
-		ProfileBackups = UE::DeviceProfileEditor::CreateProfileBackups(UDeviceProfileManager::Get());
+		ProfileBackups = UE::DeviceProfileEditor::CreateProfileBackups(UDeviceProfileManager::Get(), TextureLODSettingsBackups);
 	}
 }
 
 
 void FDeviceProfileEditorModule::ShutdownModule()
 {
+	TextureLODSettingsBackups.Empty();
 	ProfileBackups.Empty();
 
 	FGlobalTabmanager::Get()->UnregisterNomadTabSpawner(DeviceProfileEditorName);

@@ -26,6 +26,7 @@
 #include "DeviceProfiles/DeviceProfile.h"
 #include "DeviceProfiles/DeviceProfileManager.h"
 #include "Engine/Texture2DArray.h"
+#include "Engine/TextureLODSettings.h"
 #include "Engine/TextureStreamingTypes.h"
 #include "Engine/VolumeTexture.h"
 #include "Interfaces/ITargetPlatform.h"
@@ -1014,7 +1015,7 @@ static struct FEngineTextureCookHost final : UE::Cook::ITextureCookHost
 
 	virtual const UTextureLODSettings& GetLODSettings(const ITargetPlatform& TargetPlatform) override
 	{
-		return *UDeviceProfileManager::Get().FindProfile(TargetPlatform.CookingDeviceProfileName())->GetTextureLODSettings();
+		return *UTextureLODSettings::GetForDeviceProfile(*UDeviceProfileManager::Get().FindProfile(TargetPlatform.CookingDeviceProfileName()));
 	}
 
 	virtual bool SupportsStreaming(ETextureClass TextureClass) override

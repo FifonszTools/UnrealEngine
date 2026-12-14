@@ -29,7 +29,7 @@ struct FTextureLODGroup;
 class FTextureLODGroupLayout : public IDetailCustomNodeBuilder, public TSharedFromThis < FTextureLODGroupLayout >
 {
 public:
-	FTextureLODGroupLayout(const class UDeviceProfile* InDeviceProfile, TextureGroup GroupId);
+	FTextureLODGroupLayout(class UTextureLODSettings& InTextureLODSettings, TextureGroup GroupId);
 	virtual ~FTextureLODGroupLayout();
 private:
 	/** Begin IDetailCustomNodeBuilder Interface*/
@@ -142,12 +142,6 @@ private:
 	/** A handle to the detail view builder */
 	IDetailLayoutBuilder* DetailBuilder;
 
-	/** Access to the Parent Property */
-	TSharedPtr<IPropertyHandle> TextureLODSettingsPropertyNameHandle;
-
-	/** Access to the LOD Groups array */
-	TSharedPtr<IPropertyHandleArray> LODGroupsArrayHandle;
-
-	/** A reference to the object we are showing these properties for */
-	class UDeviceProfile* DeviceProfile;
+	/** The texture LOD settings of the device profile we are showing, or null when there are none to show */
+	class UTextureLODSettings* TextureLODSettings = nullptr;
 };

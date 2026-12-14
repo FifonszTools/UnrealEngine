@@ -5,6 +5,7 @@
 
 #include "DeviceProfiles/DeviceProfileManager.h"
 #include "DeviceProfiles/DeviceProfile.h"
+#include "Engine/TextureLODSettings.h"
 #include "Engine/TextureLODSettingsForTexture.h"
 #include "BinkMediaPlayer.h"
 #include "RenderingThread.h"
@@ -59,7 +60,7 @@ void FBinkMediaTextureResource::InitRHI(FRHICommandListBase& RHICmdListBase)
 
 	// Create the sampler state RHI resource.
 	FSamplerStateInitializerRHI SamplerStateInitializer(
-		(ESamplerFilter)UE::TextureLODSettings::GetSamplerFilter(*UDeviceProfileManager::Get().GetActiveProfile()->GetTextureLODSettings(), Owner),
+		(ESamplerFilter)UE::TextureLODSettings::GetSamplerFilter(*UTextureLODSettings::GetActive(), Owner),
 		Owner->AddressX == TA_Wrap ? AM_Wrap : (Owner->AddressX == TA_Clamp ? AM_Clamp : AM_Mirror),
 		Owner->AddressY == TA_Wrap ? AM_Wrap : (Owner->AddressY == TA_Clamp ? AM_Clamp : AM_Mirror),
 		AM_Wrap

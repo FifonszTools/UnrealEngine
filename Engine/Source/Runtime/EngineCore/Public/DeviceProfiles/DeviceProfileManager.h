@@ -521,13 +521,12 @@ private:
 
 #if !WITH_ENGINE
 class ITargetPlatformSettings;
-class UTextureLODSettings;
 
 namespace UE::DeviceProfiles
 {
-// The texture groups of the platform's cooking device profile, or null if it has none. Target platforms hold them only
-// WITH_ENGINE, so without Engine the device profiles keep them.
-UE_API const UTextureLODSettings* FindTargetPlatformLODSettings(const ITargetPlatformSettings& Settings);
+// The platform's cooking device profile, or null if it has none. Target platforms are given their texture groups only
+// WITH_ENGINE, so without Engine the device profiles keep the profile of each platform.
+UE_API const UDeviceProfile* FindTargetPlatformCookingProfile(const ITargetPlatformSettings& Settings);
 }
 #endif
 

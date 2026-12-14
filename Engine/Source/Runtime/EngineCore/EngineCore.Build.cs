@@ -16,7 +16,6 @@ public class EngineCore : ModuleRules
 			"CoreUObject",
 			"RHI",
 			"RenderCore",
-			"RenderAssets",
 		]);
 
 		PrivateDependencyModuleNames.Add("ApplicationCore");

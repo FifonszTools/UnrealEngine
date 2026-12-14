@@ -48,31 +48,36 @@ class UObject;
 FDeviceProfileTextureLODSettingsDetails::FDeviceProfileTextureLODSettingsDetails(IDetailLayoutBuilder* InDetailBuilder)
 	: DetailBuilder(InDetailBuilder)
 {
-	TextureLODSettingsPropertyNameHandle = DetailBuilder->GetProperty("TextureLODGroups", UTextureLODSettings::StaticClass());
-	LODGroupsArrayHandle = TextureLODSettingsPropertyNameHandle->AsArray();
-
-	TArray<UObject*> OuterObjects;
-	TextureLODSettingsPropertyNameHandle->GetOuterObjects(OuterObjects);
-	if (OuterObjects.Num() == 1)
+	// The groups are in the texture LOD settings the profile holds, not in a property of the profile
+	TArray<TWeakObjectPtr<UObject>> Objects;
+	DetailBuilder->GetObjectsBeingCustomized(Objects);
+	if (Objects.Num() == 1)
 	{
-		DeviceProfile = CastChecked<UDeviceProfile>(OuterObjects[0]);
+		if (UDeviceProfile* DeviceProfile = Cast<UDeviceProfile>(Objects[0].Get()))
+		{
+			TextureLODSettings = UTextureLODSettings::FindInDeviceProfile(*DeviceProfile);
+		}
 	}
 }
 
 
 void FDeviceProfileTextureLODSettingsDetails::CreateTextureGroupEntryRow(int32 GroupId, IDetailCategoryBuilder& DetailCategoryBuilder)
 {
-	TSharedRef<IPropertyHandle> LODGroupElementHandle = LODGroupsArrayHandle->GetElement(GroupId);
-
-	DetailCategoryBuilder.AddCustomBuilder(MakeShareable(new FTextureLODGroupLayout(DeviceProfile, (TextureGroup)GroupId)));
+	DetailCategoryBuilder.AddCustomBuilder(MakeShareable(new FTextureLODGroupLayout(*TextureLODSettings, (TextureGroup)GroupId)));
 }
 
 
 void FDeviceProfileTextureLODSettingsDetails::CreateTextureLODSettingsPropertyView()
 {
-	DetailBuilder->HideProperty(TextureLODSettingsPropertyNameHandle);
+	if (!TextureLODSettings)
+	{
+		return;
+	}
 
 	IDetailCategoryBuilder& TextureLODSettingsDetailCategory = DetailBuilder->EditCategory("Texture LOD Settings");
+
+	// Shown with the profile's properties when the profile was the settings
+	TextureLODSettingsDetailCategory.AddExternalObjectProperty({ TextureLODSettings }, GET_MEMBER_NAME_CHECKED(UTextureLODSettings, TextureGroupOptionalQualityLevel));
 
 #define SETUPLODGROUP(GroupId) CreateTextureGroupEntryRow(GroupId, TextureLODSettingsDetailCategory);
 	FOREACH_ENUM_TEXTUREGROUP(SETUPLODGROUP)
@@ -83,9 +88,9 @@ void FDeviceProfileTextureLODSettingsDetails::CreateTextureLODSettingsPropertyVi
 ////////////////////////////////////////////////
 // FTextureLODGroupLayout
 
-FTextureLODGroupLayout::FTextureLODGroupLayout(const UDeviceProfile* InDeviceProfile, TextureGroup InGroupId)
+FTextureLODGroupLayout::FTextureLODGroupLayout(UTextureLODSettings& InTextureLODSettings, TextureGroup InGroupId)
 {
-	LodGroup = &InDeviceProfile->GetTextureLODSettings()->GetTextureLODGroup(InGroupId);
+	LodGroup = &InTextureLODSettings.GetTextureLODGroup(InGroupId);
 
 #define POPULATE_MIPGENSETTINGS(MipGenSettingsId) AddToAvailableMipGenSettings(MipGenSettingsId);
 	FOREACH_ENUM_TEXTUREMIPGENSETTINGS(POPULATE_MIPGENSETTINGS)

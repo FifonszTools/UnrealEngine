@@ -6,6 +6,7 @@
 #include "Async/Async.h"
 #include "DeviceProfiles/DeviceProfile.h"
 #include "DeviceProfiles/DeviceProfileManager.h"
+#include "Engine/TextureLODSettings.h"
 #include "Engine/TextureLODSettingsForTexture.h"
 #include "RenderUtils.h"
 #include "TextureResource.h"
@@ -43,7 +44,7 @@ namespace UE::PixelStreaming2
 			if (PinnedMediaTexture.IsValid())
 			{
 				FSamplerStateInitializerRHI SamplerStateInitializer(
-					(ESamplerFilter)UE::TextureLODSettings::GetSamplerFilter(*UDeviceProfileManager::Get().GetActiveProfile()->GetTextureLODSettings(), PinnedMediaTexture.Get()),
+					(ESamplerFilter)UE::TextureLODSettings::GetSamplerFilter(*UTextureLODSettings::GetActive(), PinnedMediaTexture.Get()),
 					AM_Border, AM_Border, AM_Wrap);
 				SamplerStateRHI = RHICreateSamplerState(SamplerStateInitializer);
 			}

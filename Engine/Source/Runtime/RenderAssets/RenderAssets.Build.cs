@@ -23,6 +23,7 @@ public class RenderAssets : ModuleRules
 			"Core",
 			"CoreUObject",
 			"Curves",
+			"EngineCore",
 			"FontCore",
 			"RHI",
 			"RenderCore",

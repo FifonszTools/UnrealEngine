@@ -16,13 +16,15 @@ FPerQualityLevelProperties.h: Property types that can be overridden on a quality
 
 #include "PerQualityLevelProperties.generated.h"
 
+#define UE_API ENGINECORE_API
+
 #if WITH_EDITOR
 class UObject;
 typedef TSet<int32> FSupportedQualityLevelArray;
 #endif
 
 
-UENUM(BlueprintType)
+UENUM(BlueprintType, ScriptPackage=Engine)
 enum class EPerQualityLevels : uint8
 {
 	Low,
@@ -45,10 +47,10 @@ namespace QualityLevelProperty
 		Num
 	};
 
-	ENGINE_API FName QualityLevelToFName(int32 QL);
-	ENGINE_API int32 FNameToQualityLevel(FName QL);
+	UE_API FName QualityLevelToFName(int32 QL);
+	UE_API int32 FNameToQualityLevel(FName QL);
 	template<typename _ValueType>
-	ENGINE_API TMap<int32, _ValueType> ConvertQualityLevelData(const TMap<EPerQualityLevels, _ValueType>& Data);
+	UE_API TMap<int32, _ValueType> ConvertQualityLevelData(const TMap<EPerQualityLevels, _ValueType>& Data);
 	template<typename _ValueType>
 	UE_DEPRECATED(5.5, "Use ConvertQualityLevelData.")
 	TMap<int32, _ValueType> ConvertQualtiyLevelData(const TMap<EPerQualityLevels, _ValueType>& Data)
@@ -56,7 +58,7 @@ namespace QualityLevelProperty
 		return ConvertQualityLevelData(Data);
 	}
 	template<typename _ValueType>
-	ENGINE_API TMap<EPerQualityLevels, _ValueType> ConvertQualityLevelData(const TMap<int32, _ValueType>& Data);
+	UE_API TMap<EPerQualityLevels, _ValueType> ConvertQualityLevelData(const TMap<int32, _ValueType>& Data);
 	template<typename _ValueType>
 	UE_DEPRECATED(5.5, "Use ConvertQualityLevelData.")
 	TMap<EPerQualityLevels, _ValueType> ConvertQualtiyLevelData(const TMap<int32, _ValueType>& Data)
@@ -72,8 +74,8 @@ namespace QualityLevelProperty
 	};
 
 #if WITH_EDITOR
-	ENGINE_API TArray<FName> GetEnginePlatformsForPlatformOrGroupName(const FString& InPlatformName);
-	ENGINE_API FSupportedQualityLevelArray PerPlatformOverrideMapping(FString& InPlatformName, UObject* RequestingAsset = nullptr);
+	TArray<FName> GetEnginePlatformsForPlatformOrGroupName(const FString& InPlatformName);
+	UE_API FSupportedQualityLevelArray PerPlatformOverrideMapping(FString& InPlatformName, UObject* RequestingAsset = nullptr);
 #endif
 };
 
@@ -210,8 +212,8 @@ private:
 	friend FArchive& operator<<(FArchive& Ar, FPerQualityLevelProperty& Property) { Property.StreamArchive(Ar); return Ar; } 
 	friend void operator<<(FStructuredArchive::FSlot Slot, FPerQualityLevelProperty& Property) { Property.StreamStructuredArchive(Slot); }
 
-	ENGINE_API void StreamArchive(FArchive& Ar);
-	ENGINE_API void StreamStructuredArchive(FStructuredArchive::FSlot Slot);
+	UE_API void StreamArchive(FArchive& Ar);
+	UE_API void StreamStructuredArchive(FStructuredArchive::FSlot Slot);
 
 #if WITH_EDITOR
 	/** 
@@ -226,7 +228,7 @@ private:
 
 };
 
-USTRUCT(BlueprintType)
+USTRUCT(BlueprintType, ScriptPackage=Engine)
 struct FPerQualityLevelInt 
 #if CPP
 	:	public FPerQualityLevelProperty<FPerQualityLevelInt, int32, NAME_IntProperty>
@@ -250,7 +252,7 @@ struct FPerQualityLevelInt
 		Default = InDefaultValue;
 	}
 
-	ENGINE_API FString ToString() const;
+	UE_API FString ToString() const;
 	int32 MaxType() const { return MAX_int32; }
 };
 
@@ -267,7 +269,7 @@ struct TStructOpsTypeTraits<FPerQualityLevelInt>
 	static constexpr EPropertyObjectReferenceType WithSerializerObjectReferences = EPropertyObjectReferenceType::None;
 };
 
-USTRUCT(BlueprintType)
+USTRUCT(BlueprintType, ScriptPackage=Engine)
 struct FPerQualityLevelFloat
 #if CPP
 	:	public FPerQualityLevelProperty<FPerQualityLevelFloat, float, NAME_FloatProperty>
@@ -291,7 +293,7 @@ struct FPerQualityLevelFloat
 		Default = InDefaultValue;
 	}
 
-	ENGINE_API FString ToString() const;
+	UE_API FString ToString() const;
 	float MaxType() const { return UE_MAX_FLT; }
 };
 
@@ -308,3 +310,4 @@ struct TStructOpsTypeTraits<FPerQualityLevelFloat>
 	static constexpr EPropertyObjectReferenceType WithSerializerObjectReferences = EPropertyObjectReferenceType::None;
 };
 
+#undef UE_API

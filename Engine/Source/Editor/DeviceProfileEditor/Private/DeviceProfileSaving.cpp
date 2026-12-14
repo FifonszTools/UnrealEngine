@@ -6,10 +6,16 @@
 #include "Containers/Set.h"
 #include "DeviceProfiles/DeviceProfile.h"
 #include "DeviceProfiles/DeviceProfileManager.h"
+#include "Engine/TextureLODSettings.h"
+#include "HAL/FileManager.h"
+#include "Misc/ConfigCacheIni.h"
+#include "Misc/ConfigContext.h"
 #include "Misc/Paths.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "UObject/Package.h"
 #include "UObject/UObjectGlobals.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogDeviceProfileSaving, Log, All);
 
 namespace UE::DeviceProfileEditor
 {
@@ -27,19 +33,29 @@ bool AreTextureGroupsTheSame(UDeviceProfile* Profile1, UDeviceProfile* Profile2)
 		return false;
 	}
 
+	const UTextureLODSettings* Settings1 = UTextureLODSettings::FindInDeviceProfile(*Profile1);
+	const UTextureLODSettings* Settings2 = UTextureLODSettings::FindInDeviceProfile(*Profile2);
+	if (!Settings1 || !Settings2)
+	{
+		// Neither has groups to save
+		return Settings1 == Settings2;
+	}
+
 	// If our groups are identical say yes
-	if (Profile1->TextureLODGroups == Profile2->TextureLODGroups)
+	if (Settings1->TextureLODGroups == Settings2->TextureLODGroups)
 	{
 		return true;
 	}
 
 	UDeviceProfile* Parent1 = Profile1->GetParentProfile(true);
 	UDeviceProfile* Parent2 = Profile2->GetParentProfile(true);
+	const UTextureLODSettings* ParentSettings1 = Parent1 ? UTextureLODSettings::FindInDeviceProfile(*Parent1) : nullptr;
+	const UTextureLODSettings* ParentSettings2 = Parent2 ? UTextureLODSettings::FindInDeviceProfile(*Parent2) : nullptr;
 
 	// Also if both profiles inherit groups with no changes, count them as the same
-	if (Parent1 && Parent2 &&
-		Profile1->TextureLODGroups == Parent1->TextureLODGroups &&
-		Profile2->TextureLODGroups == Parent2->TextureLODGroups)
+	if (ParentSettings1 && ParentSettings2 &&
+		Settings1->TextureLODGroups == ParentSettings1->TextureLODGroups &&
+		Settings2->TextureLODGroups == ParentSettings2->TextureLODGroups)
 	{
 		return true;
 	}
@@ -86,7 +102,8 @@ bool AreProfilesTheSame(UDeviceProfile* Profile1, UDeviceProfile* Profile2)
 
 } // namespace Private
 
-TArray<TStrongObjectPtr<UDeviceProfile>> CreateProfileBackups(const UDeviceProfileManager& Manager)
+TArray<TStrongObjectPtr<UDeviceProfile>> CreateProfileBackups(const UDeviceProfileManager& Manager,
+	TArray<TStrongObjectPtr<UTextureLODSettings>>& OutTextureLODSettingsBackups)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(CreateBackupProfiles);
 
@@ -104,6 +121,29 @@ TArray<TStrongObjectPtr<UDeviceProfile>> CreateProfileBackups(const UDeviceProfi
 			Backup = DuplicateObject<UDeviceProfile>(DeviceProfile, DeviceProfile->GetOuter(), FName(*DuplicateName));
 		}
 		Backups.Emplace(Backup);
+
+		// The settings' copy goes inside the profile's copy, named after it, where FindInDeviceProfile looks for it.
+		// Duplicating the profile copied its inners too, so the copy is there under the profile's own name.
+		UTextureLODSettings* SettingsBackup = UTextureLODSettings::FindInDeviceProfile(*Backup);
+		if (!SettingsBackup)
+		{
+			SettingsBackup = FindObjectFast<UTextureLODSettings>(Backup, DeviceProfile->GetFName());
+			if (SettingsBackup)
+			{
+				SettingsBackup->Rename(*Backup->GetName(), nullptr, REN_DontCreateRedirectors | REN_NonTransactional);
+			}
+		}
+		if (!SettingsBackup)
+		{
+			if (const UTextureLODSettings* Settings = UTextureLODSettings::FindInDeviceProfile(*DeviceProfile))
+			{
+				SettingsBackup = DuplicateObject<UTextureLODSettings>(Settings, Backup, Backup->GetFName());
+			}
+		}
+		if (SettingsBackup)
+		{
+			OutTextureLODSettingsBackups.Emplace(SettingsBackup);
+		}
 	}
 	return Backups;
 }
@@ -123,21 +163,26 @@ void SaveProfiles(UDeviceProfileManager& Manager, bool bSaveToDefaults)
 				// Don't save if it hasn't changed
 				if (!Private::AreProfilesTheSame(CurrentProfile, BackupProfile))
 				{
-					// Strip out runtime inherited texture groups before save
-					UDeviceProfile* ParentProfile = CurrentProfile->GetParentProfile(true);
-					if (ParentProfile && CurrentProfile->TextureLODGroups.Num() == ParentProfile->TextureLODGroups.Num())
+					if (UTextureLODSettings* Settings = UTextureLODSettings::FindInDeviceProfile(*CurrentProfile))
 					{
-						// Remove any that are the same, these are saved as a keyed array so the rest will inherit
-						for (int32 i = CurrentProfile->TextureLODGroups.Num() - 1; i >= 0; i--)
+						// Strip out runtime inherited texture groups before save
+						UDeviceProfile* ParentProfile = CurrentProfile->GetParentProfile(true);
+						const UTextureLODSettings* ParentSettings = ParentProfile ? UTextureLODSettings::FindInDeviceProfile(*ParentProfile) : nullptr;
+						if (ParentSettings && Settings->TextureLODGroups.Num() == ParentSettings->TextureLODGroups.Num())
 						{
-							if (CurrentProfile->TextureLODGroups[i] == ParentProfile->TextureLODGroups[i])
+							// Remove any that are the same, these are saved as a keyed array so the rest will inherit
+							for (int32 i = Settings->TextureLODGroups.Num() - 1; i >= 0; i--)
 							{
-								CurrentProfile->TextureLODGroups.RemoveAt(i);
+								if (Settings->TextureLODGroups[i] == ParentSettings->TextureLODGroups[i])
+								{
+									Settings->TextureLODGroups.RemoveAt(i);
+								}
 							}
 						}
 					}
 
-					CurrentProfile->TryUpdateDefaultConfigFile();
+					// The profile and its texture LOD settings share its section
+					SaveProfileSection(*CurrentProfile, CurrentProfile->GetDefaultConfigFilename());
 
 					// Recreate texture groups
 					CurrentProfile->ValidateProfile();
@@ -152,6 +197,47 @@ void SaveProfiles(UDeviceProfileManager& Manager, bool bSaveToDefaults)
 
 		Manager.OnManagerUpdated().Broadcast();
 	}
+}
+
+bool SaveProfileSection(UDeviceProfile& Profile, const FString& ConfigIniName, bool bUpdateGConfig)
+{
+	if (FPaths::FileExists(ConfigIniName) && IFileManager::Get().IsReadOnly(*ConfigIniName))
+	{
+		UE_LOGF(LogDeviceProfileSaving, Warning, "Ini File '%ls' is read-only and cannot be written to", *ConfigIniName);
+		return false;
+	}
+
+	// Both objects save into one sandbox file, whose sections then replace those on disk, as UpdateSingleSectionOfConfigFile does
+	FConfigCacheIni Config(EConfigCacheType::Temporary);
+	FConfigFile& NewFile = Config.Add(ConfigIniName, FConfigFile());
+	Profile.SaveConfig(CPF_Config, *ConfigIniName, &Config);
+	if (UTextureLODSettings* Settings = UTextureLODSettings::FindInDeviceProfile(Profile))
+	{
+		Settings->SaveConfig(CPF_Config, *ConfigIniName, &Config);
+	}
+
+	// A profile saving for another platform diffs against that platform's hierarchy, and leaves GConfig alone
+	const TCHAR* OverridePlatform = Profile.GetConfigOverridePlatform();
+	if (OverridePlatform && (!*OverridePlatform || FCString::Stricmp(OverridePlatform, ANSI_TO_TCHAR(FPlatformProperties::IniPlatformName())) == 0))
+	{
+		OverridePlatform = nullptr;
+	}
+	bUpdateGConfig = bUpdateGConfig && !OverridePlatform;
+
+	const FString ConfigName = UDeviceProfile::StaticClass()->ClassConfigName.ToString();
+	if (bUpdateGConfig)
+	{
+		// The reload below replaces GConfig's copy with the files on disk, so pending writes go to disk first
+		GConfig->Flush(false, *ConfigName);
+	}
+	NewFile.UpdateSections(*ConfigIniName, *ConfigName, OverridePlatform);
+	if (bUpdateGConfig)
+	{
+		FConfigContext Context = FConfigContext::ForceReloadIntoGConfig();
+		Context.bWriteDestIni = false;
+		Context.Load(*ConfigName);
+	}
+	return true;
 }
 
 TArray<FString> GetProfileConfigFiles(const UDeviceProfileManager& Manager)

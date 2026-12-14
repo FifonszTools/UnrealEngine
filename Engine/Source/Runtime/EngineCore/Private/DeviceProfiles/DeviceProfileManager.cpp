@@ -93,16 +93,16 @@ UDeviceProfileManager* UDeviceProfileManager::DeviceProfileManagerSingleton = nu
 FDelayedAutoRegisterHelper GDPManagerSingletonHelper(EDelayedRegisterRunPhase::ObjectSystemReady, [] { UDeviceProfileManager::Get(); });
 
 #if WITH_EDITOR && !WITH_ENGINE
-// Target platforms only hold their texture groups WITH_ENGINE, so LoadProfiles keeps them here
-static TMap<const ITargetPlatformSettings*, const UTextureLODSettings*> GTargetPlatformLODSettings;
+// Target platforms are only given their texture groups WITH_ENGINE, so LoadProfiles keeps their cooking profiles here
+static TMap<const ITargetPlatformSettings*, const UDeviceProfile*> GTargetPlatformCookingProfiles;
 #endif
 
 #if !WITH_ENGINE
-const UTextureLODSettings* UE::DeviceProfiles::FindTargetPlatformLODSettings(const ITargetPlatformSettings& Settings)
+const UDeviceProfile* UE::DeviceProfiles::FindTargetPlatformCookingProfile(const ITargetPlatformSettings& Settings)
 {
 #if WITH_EDITOR
 	UDeviceProfileManager::Get();
-	return GTargetPlatformLODSettings.FindRef(&Settings);
+	return GTargetPlatformCookingProfiles.FindRef(&Settings);
 #else
 	return nullptr;
 #endif
@@ -2126,7 +2126,14 @@ UDeviceProfile* UDeviceProfileManager::CreateProfile(const FString& ProfileName,
 			// if the config needs to come from a platform, set it now, then reload the config
 			DeviceProfile->ConfigPlatform = ConfigPlatform;
 			DeviceProfile->LoadConfig();
-			
+		}
+
+		// Validate while ConfigPlatform is still set: listeners of OnConfigLoaded (such as the texture LOD settings)
+		// load their own config from the profile's section, and need the profile's platform hierarchy to do so.
+		DeviceProfile->ValidateProfile();
+
+		if (ConfigPlatform != nullptr)
+		{
 			// when we don't need to save to PlatformDP.ini, we want to save to Project/Config/DefaultDP.ini, otherwise
 			// we want to save to Project/Platforms/Plat/Config/PlatDP.ini, so we keep the COnfigPlatform
 			// around for saving, so it will route to the correct .ini file to save (once it's loaded, the function
@@ -2136,9 +2143,6 @@ UDeviceProfile* UDeviceProfileManager::CreateProfile(const FString& ProfileName,
 				DeviceProfile->ConfigPlatform = TEXT("");
 			}
 		}
-
-		// make sure the DP has all the LODGroups it needs
-		DeviceProfile->ValidateProfile();
 
 		// if the config didn't specify a DeviceType, use the passed in one
 		if (DeviceProfile->DeviceType.IsEmpty())
@@ -2325,7 +2329,8 @@ void UDeviceProfileManager::LoadProfiles()
 #if WITH_EDITOR
 		if (!FPlatformProperties::RequiresCookedData())
 		{
-			// Register Texture LOD settings with each Target Platform
+			// Each target platform cooks with its cooking device profile. WITH_ENGINE, Engine gives the platforms that
+			// profile's texture groups when the profile's settings are loaded (FTextureLODSettingsTargetPlatforms).
 #if WITH_ENGINE
 			const TArray<ITargetPlatform*>& TargetPlatforms = GetTargetPlatformManagerRef().GetTargetPlatforms();
 #else // A program may have no target platforms
@@ -2336,21 +2341,16 @@ void UDeviceProfileManager::LoadProfiles()
 			{
 				ITargetPlatform* Platform = TargetPlatforms[PlatformIndex];
 
-				// Set TextureLODSettings
 				UDeviceProfile * DP = FindProfile(Platform->CookingDeviceProfileName(), false);
 				checkf(DP, TEXT("No Device Profile found for %s"), *Platform->CookingDeviceProfileName());
 
 #if ALLOW_OTHER_PLATFORM_CONFIG
 				// disable redirect if we are using this for cooking.
-				DP->SetPreviewTextureGroupRedirect(nullptr);
+				DP->SetPreviewProfileRedirect(nullptr);
 #endif
 
-				const UTextureLODSettings* TextureLODSettingsObj = DP->GetTextureLODSettings();
-
-#if WITH_ENGINE
-				Platform->RegisterTextureLODSettings(TextureLODSettingsObj);
-#else
-				GTargetPlatformLODSettings.Add(Platform, TextureLODSettingsObj);
+#if !WITH_ENGINE
+				GTargetPlatformCookingProfiles.Add(Platform, DP);
 #endif
 			}
 #if !WITH_ENGINE // A target platform wraps a settings object that is also asked directly
@@ -2360,7 +2360,7 @@ void UDeviceProfileManager::LoadProfiles()
 				{
 					if (const UDeviceProfile* DP = FindProfile(Controls->CookingDeviceProfileName(), false))
 					{
-						GTargetPlatformLODSettings.Add(Controls->GetTargetPlatformSettings(), DP->GetTextureLODSettings());
+						GTargetPlatformCookingProfiles.Add(Controls->GetTargetPlatformSettings(), DP);
 					}
 				}
 			}
@@ -2401,7 +2401,7 @@ void UDeviceProfileManager::SetPreviewDeviceProfileInternal(UDeviceProfile* Devi
 	PreviewDeviceProfile = DeviceProfile;
 	ActivePreviewModeTag = PreviewModeTag;
 
-	ActiveDeviceProfile->SetPreviewTextureGroupRedirect(PreviewDeviceProfile);
+	ActiveDeviceProfile->SetPreviewProfileRedirect(PreviewDeviceProfile);
 
 #if WITH_EDITOR
 	{
@@ -2415,7 +2415,7 @@ void UDeviceProfileManager::SetPreviewDeviceProfileInternal(UDeviceProfile* Devi
 		// but if not then they must be kept in sync
 		if ( CDP != ActiveDeviceProfile )
 		{
-			CDP->SetPreviewTextureGroupRedirect(PreviewDeviceProfile);
+			CDP->SetPreviewProfileRedirect(PreviewDeviceProfile);
 		}
 	}
 #endif
@@ -2464,7 +2464,7 @@ void UDeviceProfileManager::RestorePreviewDeviceProfileInternal(FName PreviewMod
 	PreviewDeviceProfile = nullptr;
 	ActivePreviewModeTag = NAME_None;
 
-	ActiveDeviceProfile->SetPreviewTextureGroupRedirect(nullptr);
+	ActiveDeviceProfile->SetPreviewProfileRedirect(nullptr);
 
 #if WITH_EDITOR
 	{
@@ -2478,7 +2478,7 @@ void UDeviceProfileManager::RestorePreviewDeviceProfileInternal(FName PreviewMod
 		// but if not then they must be kept in sync
 		if ( CDP != ActiveDeviceProfile )
 		{
-			CDP->SetPreviewTextureGroupRedirect(nullptr);
+			CDP->SetPreviewProfileRedirect(nullptr);
 		}
 	}
 #endif
@@ -2770,14 +2770,10 @@ void UDeviceProfileManager::SetActiveDeviceProfile( UDeviceProfile* DeviceProfil
 	for (int32 Idx = 0; Idx < Profiles.Num(); ++Idx)
 	{
 		UDeviceProfile* Profile = Cast<UDeviceProfile>(Profiles[Idx]);
-		const void* TextureLODGroupsAddr = Profile ? Profile->TextureLODGroups.GetData() : nullptr;
-		const int32 NumTextureLODGroups = Profile ? Profile->TextureLODGroups.Num() : 0;
-		UE_LOGF(LogDeviceProfileManager, Verbose, "\t[%p][%p %d] %ls, ", Profile, TextureLODGroupsAddr, NumTextureLODGroups, Profile ? *Profile->GetName() : TEXT("None"));
+		UE_LOGF(LogDeviceProfileManager, Verbose, "\t[%p] %ls, ", Profile, Profile ? *Profile->GetName() : TEXT("None"));
 	}
 
-	const void* TextureLODGroupsAddr = ActiveDeviceProfile ? ActiveDeviceProfile->TextureLODGroups.GetData() : nullptr;
-	const int32 NumTextureLODGroups = ActiveDeviceProfile ? ActiveDeviceProfile->TextureLODGroups.Num() : 0;
-	UE_LOGF(LogDeviceProfileManager, Log, "Active device profile: [%p][%p %d] %ls", ActiveDeviceProfile, TextureLODGroupsAddr, NumTextureLODGroups, ActiveDeviceProfile ? *ActiveDeviceProfile->GetName() : TEXT("None"));
+	UE_LOGF(LogDeviceProfileManager, Log, "Active device profile: [%p] %ls", ActiveDeviceProfile, ActiveDeviceProfile ? *ActiveDeviceProfile->GetName() : TEXT("None"));
 
 	CSV_METADATA(TEXT("DeviceProfile"), *GetActiveDeviceProfileName());
 
@@ -2898,15 +2894,7 @@ protected:
 					Ar.Logf(TEXT("%s = %s"), *Pair.Key, *Pair.Value);
 				}
 
-				// log out the LODGroups fully
-				FArrayProperty* LODGroupsProperty = FindFProperty<FArrayProperty>(UDeviceProfile::StaticClass(), GET_MEMBER_NAME_CHECKED(UTextureLODSettings, TextureLODGroups));
-				FScriptArrayHelper_InContainer ArrayHelper(LODGroupsProperty, DeviceProfile);
-				for (int32 Index = 0; Index < ArrayHelper.Num(); Index++)
-				{
-					FString	Buffer;
-					LODGroupsProperty->Inner->ExportTextItem_Direct(Buffer, ArrayHelper.GetRawPtr(Index), ArrayHelper.GetRawPtr(Index), DeviceProfile, 0);
-					Ar.Logf(TEXT("LODGroup[%d]=%s"), Index, *Buffer);
-				}
+				UDeviceProfile::OnDump().Broadcast(*DeviceProfile, Ar);
 			}
 		}
 		else if (FParse::Command(&Cmd, TEXT("dpdumppreview")))
@@ -2963,15 +2951,7 @@ protected:
 				Ar.Logf(TEXT("All cvars found for deviceprofile %s"), Cmd);
 				Ar.Logf(TEXT("  CVARS CURRENTLY DISABLED DUE TO ALLOW_OTHER_PLATFORM_CONFIG"), Cmd);
 
-				// log out the LODGroups fully
-				FArrayProperty* LODGroupsProperty = FindFProperty<FArrayProperty>(UDeviceProfile::StaticClass(), GET_MEMBER_NAME_CHECKED(UTextureLODSettings, TextureLODGroups));
-				FScriptArrayHelper_InContainer ArrayHelper(LODGroupsProperty, DeviceProfile);
-				for (int32 Index = 0; Index < ArrayHelper.Num(); Index++)
-				{
-					FString	Buffer;
-					LODGroupsProperty->Inner->ExportTextItem_Direct(Buffer, ArrayHelper.GetRawPtr(Index), ArrayHelper.GetRawPtr(Index), DeviceProfile, 0);
-					Ar.Logf(TEXT("LODGroup[%d]=%s"), Index, *Buffer);
-				}
+				UDeviceProfile::OnDump().Broadcast(*DeviceProfile, Ar);
 			}
 		}
 #endif

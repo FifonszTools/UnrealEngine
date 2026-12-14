@@ -27,6 +27,7 @@
 #include "Materials/MaterialStaticSwitchBranchOverrideRegistry.h"
 #include "Engine/TextureCube.h"
 #include "Engine/Texture2DArray.h"
+#include "Engine/TextureLODSettings.h"
 #include "Engine/TextureLODSettingsForTexture.h"
 #include "SceneView.h"
 #include "SceneViewExtension.h"
@@ -952,7 +953,7 @@ public:
 FIntPoint FMaterialUtilities::FindMaxTextureSize(UMaterialInterface* InMaterialInterface, FIntPoint MinimumSize)
 {
 	// static lod settings so that we only initialize them once
-	UTextureLODSettings* GameTextureLODSettings = UDeviceProfileManager::Get().GetActiveProfile()->GetTextureLODSettings();
+	UTextureLODSettings* GameTextureLODSettings = UTextureLODSettings::GetActive();
 
 	TArray<UTexture*> MaterialTextures;
 

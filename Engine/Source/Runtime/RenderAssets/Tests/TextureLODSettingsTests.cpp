@@ -3,6 +3,7 @@
 
 #if WITH_LOW_LEVEL_TESTS
 
+#include "DeviceProfiles/DeviceProfile.h"
 #include "Engine/Texture2D.h"
 #include "Engine/TextureLODSettings.h"
 #include "Engine/TextureLODSettingsForTexture.h"
@@ -312,6 +313,90 @@ TEST_CASE("RenderAssets::TextureLODSettings::A texture's mip load options are it
 
 	Texture.Texture->MipLoadOptions = ETextureMipLoadOptions::AllMips;
 	CHECK(UE::TextureLODSettings::GetMipLoadOptions(*Fixture.Settings, Texture.Texture.Get()) == ETextureMipLoadOptions::AllMips);
+}
+
+// Catches: groups a profile's section leaves out not taken from the parent, groups left out of order, or the group ids
+// not matching their index, which every lookup by group relies on.
+TEST_CASE("RenderAssets::TextureLODSettings::Validating takes the missing groups from the parent, in group order", "[RenderAssets][TextureLODSettings]")
+{
+	TStrongObjectPtr<UTextureLODSettings> Parent(NewObject<UTextureLODSettings>(GetTransientPackage(), NAME_None, RF_Transient));
+	Parent->ValidateTextureLODGroups(nullptr);
+	Parent->GetTextureLODGroup(TEXTUREGROUP_World).MaxLODSize = 123;
+	Parent->GetTextureLODGroup(TEXTUREGROUP_UI).MaxLODSize = 77;
+
+	// The section lists UI before World, and leaves World out
+	TStrongObjectPtr<UTextureLODSettings> Child(NewObject<UTextureLODSettings>(GetTransientPackage(), NAME_None, RF_Transient));
+	FTextureLODGroup& ChildUI = Child->TextureLODGroups.AddDefaulted_GetRef();
+	ChildUI.Group = TEXTUREGROUP_UI;
+	ChildUI.MaxLODSize = 64;
+	FTextureLODGroup& ChildCharacter = Child->TextureLODGroups.AddDefaulted_GetRef();
+	ChildCharacter.Group = TEXTUREGROUP_Character;
+	ChildCharacter.MaxLODSize = 32;
+	Child->ValidateTextureLODGroups(Parent.Get());
+
+	REQUIRE(Child->TextureLODGroups.Num() == TEXTUREGROUP_MAX);
+	for (int32 GroupId = 0; GroupId < TEXTUREGROUP_MAX; ++GroupId)
+	{
+		CHECK(Child->TextureLODGroups[GroupId].Group == GroupId);
+	}
+	CHECK(Child->GetTextureLODGroup(TEXTUREGROUP_World).MaxLODSize == 123);
+	CHECK(Child->GetTextureLODGroup(TEXTUREGROUP_UI).MaxLODSize == 64);
+	CHECK(Child->GetTextureLODGroup(TEXTUREGROUP_Character).MaxLODSize == 32);
+}
+
+// Catches: a profile without a parent (GlobalDefaults) left with missing groups, which lookups by group index would read past.
+TEST_CASE("RenderAssets::TextureLODSettings::Validating without a parent fills in default groups", "[RenderAssets][TextureLODSettings]")
+{
+	TStrongObjectPtr<UTextureLODSettings> Settings(NewObject<UTextureLODSettings>(GetTransientPackage(), NAME_None, RF_Transient));
+	FTextureLODGroup& World = Settings->TextureLODGroups.AddDefaulted_GetRef();
+	World.Group = TEXTUREGROUP_World;
+	World.MaxLODSize = 123;
+	Settings->ValidateTextureLODGroups(nullptr);
+
+	REQUIRE(Settings->TextureLODGroups.Num() == TEXTUREGROUP_MAX);
+	CHECK(Settings->GetTextureLODGroup(TEXTUREGROUP_World).MaxLODSize == 123);
+	CHECK(Settings->GetTextureLODGroup(TEXTUREGROUP_UI).MaxLODSize == FTextureLODGroup().MaxLODSize);
+}
+
+// Catches: a profile that doesn't set the optional quality level not taking its parent's, or one that does losing its own.
+TEST_CASE("RenderAssets::TextureLODSettings::Validating takes the optional quality level from the parent when unset", "[RenderAssets][TextureLODSettings]")
+{
+	TStrongObjectPtr<UTextureLODSettings> Parent(NewObject<UTextureLODSettings>(GetTransientPackage(), NAME_None, RF_Transient));
+	Parent->TextureGroupOptionalQualityLevel = 2;
+	Parent->ValidateTextureLODGroups(nullptr);
+
+	TStrongObjectPtr<UTextureLODSettings> Unset(NewObject<UTextureLODSettings>(GetTransientPackage(), NAME_None, RF_Transient));
+	CHECK(Unset->TextureGroupOptionalQualityLevel == -1);
+	Unset->ValidateTextureLODGroups(Parent.Get());
+	CHECK(Unset->TextureGroupOptionalQualityLevel == 2);
+
+	TStrongObjectPtr<UTextureLODSettings> Set(NewObject<UTextureLODSettings>(GetTransientPackage(), NAME_None, RF_Transient));
+	Set->TextureGroupOptionalQualityLevel = 1;
+	Set->ValidateTextureLODGroups(Parent.Get());
+	CHECK(Set->TextureGroupOptionalQualityLevel == 1);
+}
+
+// Catches: a profile's settings reading or saving another section than the profile's own [<Name> DeviceProfile], where
+// DeviceProfiles.ini keeps the profile's texture groups next to its cvars, or not being found in the profile.
+TEST_CASE("RenderAssets::TextureLODSettings::A device profile's settings use the profile's config section", "[RenderAssets][TextureLODSettings]")
+{
+	TStrongObjectPtr<UDeviceProfile> Profile(NewObject<UDeviceProfile>(GetTransientPackage(), TEXT("TextureLODSettingsTestProfile"), RF_Transient));
+	TStrongObjectPtr<UTextureLODSettings> Settings(NewObject<UTextureLODSettings>(Profile.Get(), Profile->GetFName(), RF_Transient));
+
+	FString Section;
+	Settings->OverridePerObjectConfigSection(Section);
+	CHECK(Section == TEXT("TextureLODSettingsTestProfile DeviceProfile"));
+	CHECK(Settings->GetDeviceProfile() == Profile.Get());
+#if WITH_EDITOR
+	CHECK(UTextureLODSettings::FindInDeviceProfile(*Profile) == Settings.Get());
+#endif
+
+	// Settings that belong to no profile keep the section they were given
+	TStrongObjectPtr<UTextureLODSettings> Loose(NewObject<UTextureLODSettings>(GetTransientPackage(), NAME_None, RF_Transient));
+	FString LooseSection = TEXT("Unchanged");
+	Loose->OverridePerObjectConfigSection(LooseSection);
+	CHECK(LooseSection == TEXT("Unchanged"));
+	CHECK(Loose->GetDeviceProfile() == nullptr);
 }
 
 } // namespace UE::RenderAssets::Tests

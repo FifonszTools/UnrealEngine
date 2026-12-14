@@ -13,6 +13,7 @@
 #include "Engine/Texture2D.h"
 #include "DeviceProfiles/DeviceProfile.h"
 #include "DeviceProfiles/DeviceProfileManager.h"
+#include "Engine/TextureLODSettings.h"
 #include "Engine/TextureLODSettingsForTexture.h"
 #include "EngineLogs.h"
 #include "GenerateMips.h"
@@ -543,7 +544,7 @@ void FTextureRenderTarget2DResource::InitRHI(FRHICommandListBase& RHICmdList)
 	}
 
 	// Create the sampler state RHI resource.
-	const UTextureLODSettings* TextureLODSettings = UDeviceProfileManager::Get().GetActiveProfile()->GetTextureLODSettings();
+	const UTextureLODSettings* TextureLODSettings = UTextureLODSettings::GetActive();
 	FSamplerStateInitializerRHI SamplerStateInitializer
 	(
 		(ESamplerFilter)UE::TextureLODSettings::GetSamplerFilter(*TextureLODSettings, Owner),

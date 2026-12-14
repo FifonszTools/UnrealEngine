@@ -212,7 +212,7 @@ FRenderAssetStreamingManager::FRenderAssetStreamingManager()
 	for ( int32 LODGroup=0; LODGroup < TEXTUREGROUP_MAX; ++LODGroup )
 	{
 		const TextureGroup TextureLODGroup = (TextureGroup)LODGroup;
-		const FTextureLODGroup& TexGroup = UDeviceProfileManager::Get().GetActiveProfile()->GetTextureLODSettings()->GetTextureLODGroup(TextureLODGroup);
+		const FTextureLODGroup& TexGroup = UTextureLODSettings::GetActive()->GetTextureLODGroup(TextureLODGroup);
 		NumStreamedMips_Texture[LODGroup] = TexGroup.NumStreamedMips;
 		// For compatibility reason, Character groups are always loaded with higher priority
 		Settings.HighPriorityLoad_Texture[LODGroup] = TexGroup.HighPriorityLoad || TextureLODGroup == TEXTUREGROUP_Character || TextureLODGroup == TEXTUREGROUP_CharacterSpecular || TextureLODGroup == TEXTUREGROUP_CharacterNormalMap;
@@ -3050,7 +3050,7 @@ bool FRenderAssetStreamingManager::HandleNumStreamedMipsCommand( const TCHAR* Cm
 	int32 NumMips = ( NumMipsString.Len() > 0 ) ? FCString::Atoi(*NumMipsString) : MAX_int32;
 	if ((LODGroupType == TEXT("") || LODGroupType == TEXT("Texture")) && LODGroup >= 0 && LODGroup < TEXTUREGROUP_MAX)
 	{
-		FTextureLODGroup& TexGroup = UDeviceProfileManager::Get().GetActiveProfile()->GetTextureLODSettings()->GetTextureLODGroup(TextureGroup(LODGroup));
+		FTextureLODGroup& TexGroup = UTextureLODSettings::GetActive()->GetTextureLODGroup(TextureGroup(LODGroup));
 		if ( NumMips >= -1 && NumMips <= MAX_TEXTURE_MIP_COUNT )
 		{
 			TexGroup.NumStreamedMips = NumMips;
@@ -3540,7 +3540,7 @@ bool FRenderAssetStreamingManager::HandleInvestigateRenderAssetCommand(const TCH
 						}
 
 						// LOD group Bias : see UTextureLODSettings::CalculateLODBias(), included in CachedCombinedLODBias
-						const FTextureLODGroup& LODGroupInfo = UDeviceProfileManager::Get().GetActiveProfile()->GetTextureLODSettings()->TextureLODGroups[StreamingRenderAsset.LODGroup];
+						const FTextureLODGroup& LODGroupInfo = UTextureLODSettings::GetActive()->TextureLODGroups[StreamingRenderAsset.LODGroup];
 						const bool bIsVirtualTexture = Texture && Texture->IsCurrentlyVirtualTextured();
 						const int32 GroupLODBias = bIsVirtualTexture ? LODGroupInfo.LODBias_VT : LODGroupInfo.LODBias;
 						if (GroupLODBias)

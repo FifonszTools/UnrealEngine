@@ -9,6 +9,7 @@
 #include "DeviceProfiles/DeviceProfile.h"
 #include "DeviceProfiles/DeviceProfileManager.h"
 #include "Engine/TextureCube.h"
+#include "Engine/TextureLODSettings.h"
 #include "Engine/TextureLODSettingsForTexture.h"
 #include "EngineUtils.h"
 #include "EngineLogs.h"
@@ -176,7 +177,7 @@ public:
 		// Create the sampler state RHI resource.
 		FSamplerStateInitializerRHI SamplerStateInitializer
 		(
-			(ESamplerFilter)UE::TextureLODSettings::GetSamplerFilter(*UDeviceProfileManager::Get().GetActiveProfile()->GetTextureLODSettings(), Owner),
+			(ESamplerFilter)UE::TextureLODSettings::GetSamplerFilter(*UTextureLODSettings::GetActive(), Owner),
 			AM_Clamp,
 			AM_Clamp,
 			AM_Clamp

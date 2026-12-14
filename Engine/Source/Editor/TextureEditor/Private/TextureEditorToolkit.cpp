@@ -24,6 +24,7 @@
 #include "Engine/TextureCube.h"
 #include "Engine/Texture2DArray.h"
 #include "Engine/TextureCubeArray.h"
+#include "Engine/TextureLODSettings.h"
 #include "Engine/VolumeTexture.h"
 #include "RenderCooker/TextureEncodingSettings.h"
 #include "Engine/TextureRenderTarget.h"
@@ -770,7 +771,7 @@ void FTextureEditorToolkit::PopulateQuickInfo( )
 											}
 
 											const UTextureLODSettings* LODSettings = 
-												UDeviceProfileManager::Get().FindProfile(TargetPlatform->CookingDeviceProfileName())->GetTextureLODSettings();
+												UTextureLODSettings::GetForDeviceProfile(*UDeviceProfileManager::Get().FindProfile(TargetPlatform->CookingDeviceProfileName()));
 											int32 FirstMipToSerialize = LODSettings->CalculateLODBias(
 												TextureDescription.TopMipSizeX, TextureDescription.TopMipSizeY, Texture->GetMinTextureSize(), Texture->GetMaxTextureSize(),
 												Texture->LODGroup, Texture->LODBias, 0, Texture->GetPartial<FTextureBuildData>().MipGenSettings, false, Texture->IsStreamable());

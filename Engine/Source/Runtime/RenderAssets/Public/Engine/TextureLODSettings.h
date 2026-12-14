@@ -13,6 +13,7 @@
 #define UE_API RENDERASSETS_API
 
 enum class EVTProducerPriority : uint8;
+class UDeviceProfile;
 
 /** LOD settings for a single texture group. */
 USTRUCT()
@@ -156,6 +157,10 @@ struct FTextureLODGroup
 /**
  * Structure containing all information related to an LOD group and providing helper functions to calculate
  * the LOD bias of a given group.
+ *
+ * Each device profile has one, created by RenderAssets inside the profile (the profile is its outer) when the profile's
+ * config is loaded. It reads the profile's [<Name> DeviceProfile] section of DeviceProfiles.ini, from the profile's
+ * platform, and takes the groups the section leaves out from the parent profile's settings.
  */
 UCLASS(config=DeviceProfiles, perObjectConfig, MinimalAPI)
 class UTextureLODSettings : public UObject
@@ -163,6 +168,51 @@ class UTextureLODSettings : public UObject
 	GENERATED_UCLASS_BODY()
 
 public:
+	/**
+	 * The texture LOD settings of a device profile. While the profile previews another profile, the settings of the
+	 * previewed one. Null if the profile's config hasn't been loaded. A map lookup: per texture, use GetActive.
+	 */
+	static UE_API UTextureLODSettings* GetForDeviceProfile(const UDeviceProfile& Profile);
+
+#if WITH_EDITOR
+	/**
+	 * The texture LOD settings the device profile itself holds, ignoring a preview redirect: the ones to edit or save
+	 * for the profile. Null if the profile holds none. Settings made for a copy of a profile are found if they are named
+	 * after the copy, inside it.
+	 */
+	static UE_API UTextureLODSettings* FindInDeviceProfile(const UDeviceProfile& Profile);
+#endif
+
+	/**
+	 * The texture LOD settings of the active device profile, as GetForDeviceProfile. A cached pointer. On the game thread
+	 * it creates the device profile manager if there is none yet; on another thread it is null until the manager exists.
+	 */
+	static UE_API UTextureLODSettings* GetActive();
+
+#if WITH_EDITOR
+	DECLARE_MULTICAST_DELEGATE_OneParam(FOnDeviceProfileSettingsLoaded, const UDeviceProfile&);
+
+	/**
+	 * Broadcast on the game thread after a device profile's texture LOD settings are loaded or validated, so
+	 * GetForDeviceProfile finds them. Profiles loaded before RenderAssets followed the profiles are broadcast as
+	 * RenderAssets catches up with them.
+	 */
+	static UE_API FOnDeviceProfileSettingsLoaded& OnDeviceProfileSettingsLoaded();
+#endif
+
+	/** The device profile whose section these settings read, or null for settings that belong to no profile */
+	UE_API const UDeviceProfile* GetDeviceProfile() const;
+
+	//~ Begin UObject Interface.
+	UE_API virtual void OverridePerObjectConfigSection(FString& SectionName) override;
+	UE_API virtual const TCHAR* GetConfigOverridePlatform() const override;
+	//~ End UObject Interface.
+
+	/**
+	 * Sorts TextureLODGroups by group and adds the groups that are missing: the parent's, or the defaults when there is
+	 * no parent. Takes TextureGroupOptionalQualityLevel from the parent when it is -1.
+	 */
+	UE_API void ValidateTextureLODGroups(const UTextureLODSettings* Parent);
 
 	/**
 	 * Calculates and returns the LOD bias based on the information provided.

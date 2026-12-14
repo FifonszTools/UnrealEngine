@@ -71,24 +71,43 @@ void UDeviceProfile::GatherParentCVarInformationRecursively(OUT TMap<FString, FS
 
 
 #if ALLOW_OTHER_PLATFORM_CONFIG
-void UDeviceProfile::SetPreviewTextureGroupRedirect(const UTextureLODSettings* InPreviewTextureGroupRedirect)
+void UDeviceProfile::SetPreviewProfileRedirect(const UDeviceProfile* InPreviewProfileRedirect)
 {
-	PreviewTextureGroupRedirect = InPreviewTextureGroupRedirect;
+	if (PreviewProfileRedirect != InPreviewProfileRedirect)
+	{
+		PreviewProfileRedirect = InPreviewProfileRedirect;
+		OnPreviewProfileRedirectChanged().Broadcast(*this);
+	}
+}
+
+FOnDeviceProfilePreviewRedirectChanged& UDeviceProfile::OnPreviewProfileRedirectChanged()
+{
+	static FOnDeviceProfilePreviewRedirectChanged Delegate;
+	return Delegate;
 }
 #endif
 
-UTextureLODSettings* UDeviceProfile::GetTextureLODSettings() const
+FOnDeviceProfileDump& UDeviceProfile::OnDump()
 {
-	const UTextureLODSettings * Ret = this; // inheritance
-	
-#if ALLOW_OTHER_PLATFORM_CONFIG
-	if ( PreviewTextureGroupRedirect )
-	{
-		Ret = PreviewTextureGroupRedirect;
-	}
-#endif
+	static FOnDeviceProfileDump Delegate;
+	return Delegate;
+}
 
-	return const_cast<UTextureLODSettings *>(Ret);
+FOnDeviceProfileConfigLoaded& UDeviceProfile::OnConfigLoaded()
+{
+	static FOnDeviceProfileConfigLoaded Delegate;
+	return Delegate;
+}
+
+void UDeviceProfile::PostReloadConfig(FProperty* PropertyThatWasLoaded)
+{
+	Super::PostReloadConfig(PropertyThatWasLoaded);
+
+	// A reload of one of the profile's own properties leaves the other systems' settings as they are
+	if (!HasAnyFlags(RF_ClassDefaultObject) && PropertyThatWasLoaded == nullptr)
+	{
+		OnConfigLoaded().Broadcast(*this, EDeviceProfileConfigLoad::Reloaded);
+	}
 }
 
 UDeviceProfile* UDeviceProfile::GetParentProfile(bool bIncludeDefaultObject) const
@@ -125,48 +144,7 @@ void UDeviceProfile::BeginDestroy()
 
 void UDeviceProfile::ValidateProfile()
 {
-	ValidateTextureLODGroups();
-}
-
-void UDeviceProfile::ValidateTextureLODGroups()
-{
-	// Ensure the Texture LOD Groups are in order of TextureGroup Enum
-	TextureLODGroups.Sort([]
-		(const FTextureLODGroup& Lhs, const FTextureLODGroup& Rhs)
-		{
-			return (int32)Lhs.Group < (int32)Rhs.Group;
-		}
-	);
-
-	// Make sure every Texture Group has an entry, any that aren't specified for this profile should use it's parents values, or the defaults.
-	UDeviceProfile* ParentProfile = GetParentProfile(true);
-
-	for (int32 GroupId = 0; GroupId < (int32)TEXTUREGROUP_MAX; ++GroupId)
-	{
-		if (TextureLODGroups.Num() < (GroupId + 1) || TextureLODGroups[GroupId].Group > GroupId)
-		{
-			if (ParentProfile && (ParentProfile->TextureLODGroups.Num() > GroupId))
-			{
-				TextureLODGroups.Insert(ParentProfile->TextureLODGroups[GroupId], GroupId);
-			}
-			else
-			{
-				TextureLODGroups.Insert(FTextureLODGroup(), GroupId);
-			}
-
-			TextureLODGroups[GroupId].Group = (TextureGroup)GroupId;
-		}
-	}
-
-#define SETUPLODGROUP(GroupId) SetupLODGroup(GroupId);
-	FOREACH_ENUM_TEXTUREGROUP(SETUPLODGROUP)
-#undef SETUPLODGROUP
-
-	// Propagate value from parent if the property isn't set.
-	if (ParentProfile && (TextureGroupOptionalQualityLevel == -1))
-	{
-		TextureGroupOptionalQualityLevel = ParentProfile->TextureGroupOptionalQualityLevel;
-	}
+	OnConfigLoaded().Broadcast(*this, EDeviceProfileConfigLoad::Validated);
 }
 
 #if WITH_EDITOR
@@ -182,7 +160,9 @@ void UDeviceProfile::PostEditChangeProperty( FPropertyChangedEvent& PropertyChan
 {
 	Super::PostEditChangeProperty( PropertyChangedEvent );
 
-	if( PropertyChangedEvent.Property->GetFName() == TEXT("BaseProfileName") )
+	// No property when the whole profile changed, as ReloadConfig reports in the editor
+	const FName PropertyName = PropertyChangedEvent.GetPropertyName();
+	if( PropertyName == TEXT("BaseProfileName") )
 	{
 		FString NewParentName = *PropertyChangedEvent.Property->ContainerPtrToValuePtr<FString>( this );
 
@@ -250,7 +230,7 @@ void UDeviceProfile::PostEditChangeProperty( FPropertyChangedEvent& PropertyChan
 		}
 		HandleCVarsChanged();
 	}
-	else if(PropertyChangedEvent.Property->GetFName() == TEXT("CVars"))
+	else if(PropertyName == TEXT("CVars"))
 	{
 		HandleCVarsChanged();
 	}

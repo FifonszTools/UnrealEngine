@@ -2,9 +2,15 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "Engine/TextureLODSettings.h"
+#include "DeviceProfiles/DeviceProfile.h"
+#include "DeviceProfiles/DeviceProfileManager.h"
 #include "HAL/IConsoleManager.h"
 #include "ImageCoreUtils.h"
+#include "Misc/DelayedAutoRegister.h"
+#include "Misc/ScopeRWLock.h"
+#include "RenderAssetsLogs.h"
 #include "VirtualTextureEnum.h"
+#include <atomic>
 
 #if ALLOW_OTHER_PLATFORM_CONFIG
 #include "UObject/UObjectIterator.h"
@@ -184,6 +190,263 @@ void FTextureLODGroup::ComputeMaxSizesForQualityLevels(int32 OutMaxSizes[4]) con
 UTextureLODSettings::UTextureLODSettings(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
+}
+
+/**
+ * The texture LOD settings of every device profile whose config is loaded, and the active profile's, cached for
+ * GetActive. Device profiles are rooted and never released, and so are their settings: the keys stay valid, and the
+ * cook can name the settings as a SettingsObject dependency, which must be rooted.
+ */
+class FDeviceProfileTextureLODSettings final
+{
+public:
+	static FDeviceProfileTextureLODSettings& Get()
+	{
+		static FDeviceProfileTextureLODSettings Instance;
+		return Instance;
+	}
+
+	/** Follows the device profiles from before the object system is ready */
+	void Bind()
+	{
+		check(IsInGameThread());
+		UDeviceProfile::OnConfigLoaded().AddRaw(this, &FDeviceProfileTextureLODSettings::Load);
+		UDeviceProfile::OnDump().AddRaw(this, &FDeviceProfileTextureLODSettings::Dump);
+#if ALLOW_OTHER_PLATFORM_CONFIG
+		// A redirect is set before the preview's cvar sinks run, which may read GetActive
+		UDeviceProfile::OnPreviewProfileRedirectChanged().AddLambda([this](const UDeviceProfile&) { UpdateActive(); });
+#endif
+		// Normally no manager yet: Load binds to it when it creates its first profile. A host that loaded this module
+		// late catches up here, reading each profile's settings with the ConfigPlatform it kept.
+		TryBindManager();
+	}
+
+	/** Once the manager exists: follows its active and preview profiles and loads the profiles it already has */
+	void TryBindManager()
+	{
+		UDeviceProfileManager* Manager = UDeviceProfileManager::DeviceProfileManagerSingleton;
+		if (bManagerBound || !Manager)
+		{
+			return;
+		}
+		bManagerBound = true;
+		Manager->OnManagerUpdated().AddRaw(this, &FDeviceProfileTextureLODSettings::UpdateActive);
+		Manager->OnActiveDeviceProfileChanged().AddRaw(this, &FDeviceProfileTextureLODSettings::UpdateActive);
+#if ALLOW_OTHER_PLATFORM_CONFIG
+		Manager->OnPreviewDeviceProfileChanged().AddRaw(this, &FDeviceProfileTextureLODSettings::UpdateActive);
+#endif
+		int32 NumLate = 0;
+		for (UDeviceProfile* Profile : Manager->Profiles)
+		{
+			if (Profile && !Find(*Profile))
+			{
+				Load(*Profile, EDeviceProfileConfigLoad::Validated);
+				++NumLate;
+			}
+		}
+		if (NumLate)
+		{
+			UE_LOGF(LogTexture, Display, "Texture LOD settings of %d device profiles created before RenderAssets followed them were loaded late, from the host's config for non-confidential platforms", NumLate);
+		}
+		UpdateActive();
+	}
+
+	UTextureLODSettings* Find(const UDeviceProfile& Profile) const
+	{
+		FReadScopeLock Lock(SettingsLock);
+		UTextureLODSettings* const* Found = Settings.Find(&Profile);
+		return Found ? *Found : nullptr;
+	}
+
+	UTextureLODSettings* GetActive()
+	{
+		UTextureLODSettings* Result = Active.load(std::memory_order_acquire);
+		if (!Result && IsInGameThread())
+		{
+			// As the profile's settings did before, an early caller creates the manager, which loads the profiles
+			UDeviceProfileManager::Get();
+			TryBindManager();
+			UpdateActive();
+			Result = Active.load(std::memory_order_acquire);
+		}
+		return Result;
+	}
+
+	/**
+	 * Loads the profile's settings, the first time and when the profile was reloaded: its section, then the groups it
+	 * takes from the parent. When the profile was only validated, settings it has keep their groups in memory.
+	 */
+	void Load(UDeviceProfile& Profile, EDeviceProfileConfigLoad Reason)
+	{
+		check(IsInGameThread());
+		TryBindManager();
+
+		const UTextureLODSettings* ParentSettings = nullptr;
+		const UDeviceProfile* Parent = Profile.GetParentProfile(true);
+		if (Parent && Parent != &Profile)
+		{
+			ParentSettings = Find(*Parent);
+			if (!ParentSettings)
+			{
+				// A profile loaded before RenderAssets followed the profiles: its parent is loaded first, as when creating
+				Load(*const_cast<UDeviceProfile*>(Parent), EDeviceProfileConfigLoad::Validated);
+				ParentSettings = Find(*Parent);
+			}
+		}
+
+		UTextureLODSettings* ProfileSettings = Find(Profile);
+		bool bLoadConfig = Reason == EDeviceProfileConfigLoad::Reloaded;
+		if (!ProfileSettings)
+		{
+			// The config overrides find the profile through the outer
+			ProfileSettings = NewObject<UTextureLODSettings>(&Profile, Profile.GetFName());
+			ProfileSettings->AddToRoot();
+			FWriteScopeLock Lock(SettingsLock);
+			Settings.Add(&Profile, ProfileSettings);
+			bLoadConfig = true;
+		}
+		if (bLoadConfig)
+		{
+			// With the flags the profile's ReloadConfig used for these properties when the profile held them
+			ProfileSettings->LoadConfig(nullptr, nullptr, Reason == EDeviceProfileConfigLoad::Reloaded ? UE::LCPF_ReadParentSections : UE::LCPF_None);
+		}
+		ProfileSettings->ValidateTextureLODGroups(ParentSettings);
+		UpdateActive();
+#if WITH_EDITOR
+		UTextureLODSettings::OnDeviceProfileSettingsLoaded().Broadcast(Profile);
+#endif
+	}
+
+	void UpdateActive()
+	{
+		UTextureLODSettings* NewActive = nullptr;
+		if (UDeviceProfileManager* Manager = UDeviceProfileManager::DeviceProfileManagerSingleton)
+		{
+			if (const UDeviceProfile* ActiveProfile = Manager->GetActiveProfile())
+			{
+				NewActive = UTextureLODSettings::GetForDeviceProfile(*ActiveProfile);
+			}
+		}
+		Active.store(NewActive, std::memory_order_release);
+	}
+
+	/** Prints the profile's own texture groups for dpdump, which cooked non-shipping games run too */
+	void Dump(const UDeviceProfile& Profile, FOutputDevice& Ar) const
+	{
+		const UTextureLODSettings* ProfileSettings = Find(Profile);
+		if (!ProfileSettings)
+		{
+			return;
+		}
+		for (int32 Index = 0; Index < ProfileSettings->TextureLODGroups.Num(); Index++)
+		{
+			FString Buffer;
+			FTextureLODGroup::StaticStruct()->ExportText(Buffer, &ProfileSettings->TextureLODGroups[Index], &ProfileSettings->TextureLODGroups[Index], nullptr, PPF_None, nullptr);
+			Ar.Logf(TEXT("LODGroup[%d]=%s"), Index, *Buffer);
+		}
+	}
+
+private:
+	/** Written on the game thread only, under the lock; read from any thread (cook workers) under it */
+	mutable FRWLock SettingsLock;
+	TMap<const UDeviceProfile*, UTextureLODSettings*> Settings;
+	std::atomic<UTextureLODSettings*> Active = nullptr;
+	bool bManagerBound = false;
+};
+
+// Before any UObject exists, so before the manager creates a profile: Load must see each profile while the manager's
+// CreateProfile still has its ConfigPlatform set, or a non-confidential platform's settings would read the host's
+// hierarchy. Bind needs no UObject.
+static FDelayedAutoRegisterHelper GDeviceProfileTextureLODSettingsHelper(EDelayedRegisterRunPhase::PreObjectSystemReady,
+	[] { FDeviceProfileTextureLODSettings::Get().Bind(); });
+
+UTextureLODSettings* UTextureLODSettings::GetForDeviceProfile(const UDeviceProfile& Profile)
+{
+	const UDeviceProfile* SettingsProfile = &Profile;
+#if ALLOW_OTHER_PLATFORM_CONFIG
+	if (const UDeviceProfile* Redirect = Profile.GetPreviewProfileRedirect())
+	{
+		SettingsProfile = Redirect;
+	}
+#endif
+	return FDeviceProfileTextureLODSettings::Get().Find(*SettingsProfile);
+}
+
+UTextureLODSettings* UTextureLODSettings::GetActive()
+{
+	return FDeviceProfileTextureLODSettings::Get().GetActive();
+}
+
+#if WITH_EDITOR
+UTextureLODSettings* UTextureLODSettings::FindInDeviceProfile(const UDeviceProfile& Profile)
+{
+	// Load names the settings after their profile, inside it
+	return FindObjectFast<UTextureLODSettings>(const_cast<UDeviceProfile*>(&Profile), Profile.GetFName());
+}
+
+UTextureLODSettings::FOnDeviceProfileSettingsLoaded& UTextureLODSettings::OnDeviceProfileSettingsLoaded()
+{
+	static FOnDeviceProfileSettingsLoaded Delegate;
+	return Delegate;
+}
+#endif
+
+const UDeviceProfile* UTextureLODSettings::GetDeviceProfile() const
+{
+	return Cast<UDeviceProfile>(GetOuter());
+}
+
+void UTextureLODSettings::OverridePerObjectConfigSection(FString& SectionName)
+{
+	if (const UDeviceProfile* Profile = GetDeviceProfile())
+	{
+		SectionName = Profile->GetName() + TEXT(" ") + UDeviceProfile::StaticClass()->GetName();
+	}
+}
+
+const TCHAR* UTextureLODSettings::GetConfigOverridePlatform() const
+{
+	const UDeviceProfile* Profile = GetDeviceProfile();
+	return Profile ? Profile->GetConfigOverridePlatform() : Super::GetConfigOverridePlatform();
+}
+
+void UTextureLODSettings::ValidateTextureLODGroups(const UTextureLODSettings* Parent)
+{
+	// Ensure the Texture LOD Groups are in order of TextureGroup Enum
+	TextureLODGroups.Sort([]
+		(const FTextureLODGroup& Lhs, const FTextureLODGroup& Rhs)
+		{
+			return (int32)Lhs.Group < (int32)Rhs.Group;
+		}
+	);
+
+	// Make sure every Texture Group has an entry, any that aren't specified for this profile should use it's parents values, or the defaults.
+	for (int32 GroupId = 0; GroupId < (int32)TEXTUREGROUP_MAX; ++GroupId)
+	{
+		if (TextureLODGroups.Num() < (GroupId + 1) || TextureLODGroups[GroupId].Group > GroupId)
+		{
+			if (Parent && (Parent->TextureLODGroups.Num() > GroupId))
+			{
+				TextureLODGroups.Insert(Parent->TextureLODGroups[GroupId], GroupId);
+			}
+			else
+			{
+				TextureLODGroups.Insert(FTextureLODGroup(), GroupId);
+			}
+
+			TextureLODGroups[GroupId].Group = (TextureGroup)GroupId;
+		}
+	}
+
+#define SETUPLODGROUP(GroupId) SetupLODGroup(GroupId);
+	FOREACH_ENUM_TEXTUREGROUP(SETUPLODGROUP)
+#undef SETUPLODGROUP
+
+	// Propagate value from parent if the property isn't set.
+	if (Parent && (TextureGroupOptionalQualityLevel == -1))
+	{
+		TextureGroupOptionalQualityLevel = Parent->TextureGroupOptionalQualityLevel;
+	}
 }
 
 /**

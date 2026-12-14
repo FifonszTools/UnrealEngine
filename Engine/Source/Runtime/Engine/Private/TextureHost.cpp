@@ -7,6 +7,7 @@
 #include "DeviceProfiles/DeviceProfile.h"
 #include "DeviceProfiles/DeviceProfileManager.h"
 #include "Engine/Texture2D.h"
+#include "Engine/TextureLODSettings.h"
 #include "Engine/VolumeTexture.h"
 #include "EngineModule.h"
 #include "Materials/MaterialUpdateContext.h"
@@ -49,7 +50,7 @@ static struct FEngineTextureHost final : ITextureHost
 
 	virtual const UTextureLODSettings* GetActiveLODSettings() override
 	{
-		return UDeviceProfileManager::Get().GetActiveProfile()->GetTextureLODSettings();
+		return UTextureLODSettings::GetActive();
 	}
 
 	virtual bool IsStreamingEnabled() override

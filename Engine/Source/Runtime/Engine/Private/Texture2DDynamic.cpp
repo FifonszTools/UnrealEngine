@@ -11,6 +11,7 @@
 #include "TextureResource.h"
 #include "DeviceProfiles/DeviceProfile.h"
 #include "DeviceProfiles/DeviceProfileManager.h"
+#include "Engine/TextureLODSettings.h"
 #include "Engine/TextureLODSettingsForTexture.h"
 
 #if WITH_EDITORONLY_DATA
@@ -48,7 +49,7 @@ void FTexture2DDynamicResource::InitRHI(FRHICommandListBase& RHICmdList)
 	ESamplerAddressMode SamplerAddressMode = Owner->SamplerAddressMode;
 	FSamplerStateInitializerRHI SamplerStateInitializer
 	(
-		(ESamplerFilter)UE::TextureLODSettings::GetSamplerFilter(*UDeviceProfileManager::Get().GetActiveProfile()->GetTextureLODSettings(), Owner),
+		(ESamplerFilter)UE::TextureLODSettings::GetSamplerFilter(*UTextureLODSettings::GetActive(), Owner),
 		SamplerAddressMode,
 		SamplerAddressMode,
 		SamplerAddressMode

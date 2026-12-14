@@ -290,6 +290,7 @@
 #include "Engine/EngineCustomTimeStep.h"
 #include "Engine/TimecodeProvider.h"
 #include "TargetReceipt.h"
+#include "TextureLODSettingsTargetPlatforms.h"
 
 #include "IAudioEditorProvider.h"
 #include "Settings/HomeScreenCommon.h"
@@ -6946,27 +6947,9 @@ static void PreviewPlatformChangePre()
 extern ENGINE_API bool GDisableAutomaticTextureMaterialUpdateDependencies;
 static void PreviewPlatformChangePost()
 {
-	// scope for RegisterTextureLODSettings ; @todo CBTLDP : remove when possible
-	{
-		// Need to update the cached TextureLODSettings in TargetPlatform with RegisterTextureLODSettings
-
-		UDeviceProfile * ADP = UDeviceProfileManager::Get().GetActiveProfile();
-		const UTextureLODSettings * TLS_ADP = ADP->GetTextureLODSettings();
-
-		ITargetPlatformManagerModule* TPM = GetTargetPlatformManager();
-		ITargetPlatform* TargetPlatform = TPM->GetRunningTargetPlatform();
-		
-		UDeviceProfile * CDP = UDeviceProfileManager::Get().FindProfile(TargetPlatform->CookingDeviceProfileName());
-		UTextureLODSettings * TLS_CDP = CDP->GetTextureLODSettings();
-
-		// typically ADP == CDP , but not always
-		// when different, TextureLOD should come from CDP
-		// if PreviewPlatform is enabled, then BOTH ADP and CDP should return the override
-
-		TargetPlatform->RegisterTextureLODSettings(TLS_CDP);
-
-		// after Register, TP->GetTextureLODSettings is equal to the CDP way
-	}
+	// The running platform's cooking profile now uses the previewed profile's texture LOD settings (or its own again):
+	// update the settings the target platforms cache
+	FTextureLODSettingsTargetPlatforms::Register();
 
 	for (TObjectIterator<UWorld> It; It; ++It)
 	{

@@ -9,6 +9,7 @@
 #include "Interfaces/ITargetPlatform.h"
 
 #if !WITH_ENGINE
+#include "DeviceProfiles/DeviceProfile.h"
 #include "DeviceProfiles/DeviceProfileManager.h"
 #endif
 
@@ -20,7 +21,8 @@ const UTextureLODSettings& GetLODSettings(const ITargetPlatformSettings& Setting
 #if WITH_ENGINE
 	return Settings.GetTextureLODSettings();
 #else
-	const UTextureLODSettings* Result = UE::DeviceProfiles::FindTargetPlatformLODSettings(Settings);
+	const UDeviceProfile* Profile = UE::DeviceProfiles::FindTargetPlatformCookingProfile(Settings);
+	const UTextureLODSettings* Result = Profile ? UTextureLODSettings::GetForDeviceProfile(*Profile) : nullptr;
 	checkf(Result, TEXT("No texture groups for %s in the device profiles."), *Settings.IniPlatformName());
 	return *Result;
 #endif

@@ -8,7 +8,6 @@
 #include "Delegates/Delegate.h"
 #include "DeviceProfileConsoleVariableColumn.h"
 #include "DeviceProfileSaving.h"
-#include "DeviceProfileTextureLODSettingsColumn.h"
 #include "DeviceProfiles/DeviceProfile.h"
 #include "DeviceProfiles/DeviceProfileManager.h"
 #include "Fonts/SlateFontInfo.h"
@@ -592,14 +591,12 @@ TSharedRef< SWidget > SDeviceProfileEditor::SetupPropertyEditor()
 	// Bind our action to open a single editor when requested from the property table
 	CVarsColumn->OnEditCVarsRequest().BindRaw(this, &SDeviceProfileEditor::HandleDeviceProfileViewAlone);
 
-	// Adapt the TextureLODSettings column as a button to open a single editor which will allow better control of the Texture Groups
-	TSharedRef<FDeviceProfileTextureLODSettingsColumn> TextureLODSettingsColumn = MakeShareable(new FDeviceProfileTextureLODSettingsColumn());
-	TextureLODSettingsColumn->OnEditTextureLODSettingsRequest().BindRaw(this, &SDeviceProfileEditor::HandleDeviceProfileViewAlone);
+	// Texture groups are not a property of the profile (RenderAssets keeps them), so they have no column: the single
+	// editor the CVars button opens edits them
 
 	// Add our Custom Rows to the table
 	TArray<TSharedRef<IPropertyTableCustomColumn>> CustomColumns;
 	CustomColumns.Add(CVarsColumn);
-	CustomColumns.Add(TextureLODSettingsColumn);
 
 	return PropertyEditorModule.CreatePropertyTableWidget(PropertyTable.ToSharedRef(), CustomColumns);
 }

@@ -6,6 +6,7 @@
 #include "ShowFlags/PrimitiveShowFlags.h"
 #include "DeviceProfiles/DeviceProfile.h"
 #include "DeviceProfiles/DeviceProfileManager.h"
+#include "Engine/TextureLODSettings.h"
 #include "EngineModule.h"
 #include "MaterialShared.h"
 #include "PrimitiveSceneProxy.h"
@@ -1149,7 +1150,7 @@ void FSharedSamplerState::InitRHI(FRHICommandListBase&)
 {
 	const float MipMapBias = UTexture2D::GetGlobalMipMapLODBias();
 
-	const UTextureLODSettings* TextureLODSettings = UDeviceProfileManager::Get().GetActiveProfile()->GetTextureLODSettings();
+	const UTextureLODSettings* TextureLODSettings = UTextureLODSettings::GetActive();
 	FSamplerStateInitializerRHI SamplerStateInitializer
 	(
 	(ESamplerFilter)TextureLODSettings->GetSamplerFilter(TEXTUREGROUP_World),

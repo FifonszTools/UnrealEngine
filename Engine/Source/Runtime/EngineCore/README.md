@@ -1,16 +1,22 @@
 # EngineCore
 
 Low-level engine features that both rendering and other code need. EngineCore sits above Core and
-CoreUObject, so UCLASS and USTRUCT are allowed, and below RenderScene, Renderer and Engine. It
-still depends on RenderAssets for now; see Dependencies.
+CoreUObject, so UCLASS and USTRUCT are allowed, and below RenderAssets, RenderScene, Renderer and
+Engine.
 
 ## What belongs here
-- Scalability settings, device profiles and their matching.
+- Scalability settings, device profiles and their matching. A device profile holds only its own
+  settings (cvars, matching rules). Other systems that keep settings in a profile's
+  `[<Name> DeviceProfile]` section own objects that read that section, and follow
+  `UDeviceProfile::OnConfigLoaded`: texture LOD groups are RenderAssets' `UTextureLODSettings`.
+- Per-quality-level properties (`PerQualityLevelProperties.h`), which keep their /Script/Engine
+  paths the same way.
 - Cached config reads for cooks (`Misc/CachedConfigReads.h`).
 - The global shader cache loader, world size defines.
 
 ## What does not belong here
-- Anything that needs RenderAssets, Engine, editor or Developer modules.
+- Anything that needs RenderAssets, Engine, editor or Developer modules, including texture types:
+  texture LOD settings and texture enums stay in RenderAssets.
 - Rendering code: shaders, passes and proxies go in RenderCore, RenderScene or Renderer.
 - Asset types: they go in RenderAssets.
 - The runtime loop and the wiring that updates game, render and IO each frame: that is the job of
@@ -18,10 +24,9 @@ still depends on RenderAssets for now; see Dependencies.
   Engine.
 - Editor UI.
 
-Dependencies: Core, CoreUObject, RHI and RenderCore (public), ApplicationCore (private). The
-public RenderAssets dependency is there until the texture LOD settings move here; then it turns
-around, and RenderAssets depends on EngineCore. The TargetPlatform and SynthBenchmark include paths
-and the SynthBenchmark dynamic load are existing exceptions, not a pattern to follow.
+Dependencies: Core, CoreUObject, RHI and RenderCore (public), ApplicationCore (private). RenderAssets depends on EngineCore, never the other way round. The TargetPlatform and
+SynthBenchmark include paths and the SynthBenchmark dynamic load are existing exceptions, not a
+pattern to follow.
 
 ## Where does my code go?
 | Code | Module |
@@ -42,3 +47,5 @@ and the SynthBenchmark dynamic load are existing exceptions, not a pattern to fo
   (`RunUBT EngineCore Win64 Development -Mode=Test`) and run without Engine: Tests/EngineCoreTestSetup.cpp
   starts Core and CoreUObject through MainLoop. That target builds
   without WITH_EDITOR, so editor-only code such as the cached config reads keeps automation tests.
+- A reflected type moved here from another module keeps its old /Script path with ScriptPackage,
+  so saved assets and config sections still find it.

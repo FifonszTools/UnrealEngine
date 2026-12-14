@@ -164,9 +164,9 @@ TConstArrayView<FTextureLODGroup> GetTextureLODGroups()
 {
 	if (UDeviceProfileManager::DeviceProfileManagerSingleton)
 	{
-		if (UDeviceProfile* Profile = UDeviceProfileManager::DeviceProfileManagerSingleton->GetActiveProfile())
+		if (UDeviceProfileManager::DeviceProfileManagerSingleton->GetActiveProfile())
 		{
-			return Profile->GetTextureLODSettings()->TextureLODGroups;
+			return UTextureLODSettings::GetActive()->TextureLODGroups;
 		}
 	}
 	return {};

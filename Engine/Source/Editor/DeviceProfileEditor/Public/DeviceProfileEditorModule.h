@@ -12,6 +12,7 @@
 class FSpawnTabArgs;
 class SDockTab;
 class UDeviceProfile;
+class UTextureLODSettings;
 
 /**
  * Device Profile Editor module
@@ -36,4 +37,7 @@ public:
 private:
 	/** Copies of the device profiles as loaded from config, which saving to defaults compares against. Empty in commandlets. */
 	TArray<TStrongObjectPtr<UDeviceProfile>> ProfileBackups;
+
+	/** Copies of the profiles' texture LOD settings as loaded from config, each inside its profile's copy. */
+	TArray<TStrongObjectPtr<UTextureLODSettings>> TextureLODSettingsBackups;
 };
