@@ -3024,7 +3024,7 @@ FString FPropertyNode::GetDefaultValueAsString(bool bUseDisplayName)
 				continue;
 			}
 			const UStruct* Struct = StructData->GetStruct();
-			if (!StructData)
+			if (!Struct)
 			{
 				continue;
 			}
