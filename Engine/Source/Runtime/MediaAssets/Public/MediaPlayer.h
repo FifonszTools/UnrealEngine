@@ -95,6 +95,84 @@ enum class EMediaTimeRangeBPType : uint8
 };
 
 
+/**
+ * Blueprint usable enum of EMediaSyncTimeOp
+ */
+UENUM(BlueprintType)
+enum class EMediaSyncTimeBPOp : uint8
+{
+	/** Engage synchronized playback. If already engaged this starts it over. */
+	Start = (uint8)EMediaSyncTimeOp::Start,
+
+	/** Re-anchor the synchronization to the given times. */
+	Update = (uint8)EMediaSyncTimeOp::Update,
+
+	/** Leave synchronized playback seamlessly at the current position. The times are ignored. */
+	Stop = (uint8)EMediaSyncTimeOp::Stop
+};
+
+
+/**
+ * Blueprint usable version of FMediaSyncParams
+ */
+USTRUCT(BlueprintType)
+struct FMediaSyncBPParams
+{
+	GENERATED_BODY()
+
+	/** Static only synchronizes once while dynamic (bAsStatic = false) attempts to keep synchronization during playout. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Media|MediaPlayer")
+	bool bAsStatic = false;
+
+	/** Minimum gradual time adjustment rate. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Media|MediaPlayer")
+	float MinRate = 0.9f;
+
+	/** Maximum gradual time adjustment rate. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Media|MediaPlayer")
+	float MaxRate = 1.1f;
+
+	/** Seconds added to the target of a seek to make up for the time the seek takes. Not applied near the start of the playback range or when it would go past its end. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Media|MediaPlayer")
+	float SeekLead = 0.5f;
+
+	/** Seconds after the start of the playback range below which a seek gets no lead, so that starting playback shows the beginning. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Media|MediaPlayer")
+	float LateJoinThreshold = 2.0f;
+
+	/** Difference in seconds between the target and the play position above which a seek is performed. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Media|MediaPlayer")
+	float ReseekLimit = 4.0f;
+
+	/** Difference in seconds below which playback is considered in sync. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Media|MediaPlayer")
+	float Deadband = 0.12f;
+};
+
+
+/**
+ * Blueprint usable enum of EMediaSyncPlaybackState
+ */
+UENUM(BlueprintType)
+enum class EMediaSyncPlaybackBPState : uint8
+{
+	/** Synchronized playback is not engaged. */
+	Inactive = (uint8)EMediaSyncPlaybackState::Inactive,
+
+	/** The synchronized event has not started yet. Nothing is being played. */
+	WaitingForStart = (uint8)EMediaSyncPlaybackState::WaitingForStart,
+
+	/** Synchronized playback is engaged but not in sync. */
+	Synchronizing = (uint8)EMediaSyncPlaybackState::Synchronizing,
+
+	/** Playback is in sync. */
+	InSync = (uint8)EMediaSyncPlaybackState::InSync,
+
+	/** The synchronized event has ended. */
+	Ended = (uint8)EMediaSyncPlaybackState::Ended
+};
+
+
 UCLASS(BlueprintType, hidecategories = (Object), MinimalAPI)
 class UMediaTimeStampInfo
 	: public UObject
@@ -1189,6 +1267,41 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category="Media|MediaPlayer")
 	MEDIAASSETS_API bool SetPlaybackTimeRange(FFloatInterval InTimeRange);
+
+	/**
+	 * Check whether the player supports synchronized playback.
+	 * The state may change depending on the opened media and the currently selected tracks.
+	 *
+	 * @return true if synchronized playback is supported, false otherwise.
+	 * @see SetSyncTime, GetSyncPlaybackState
+	 */
+	UFUNCTION(BlueprintCallable, Category="Media|MediaPlayer")
+	MEDIAASSETS_API bool SupportsSyncPlayback() const;
+
+	/**
+	 * Sets, updates or stops synchronized playback, in which playback tries to gradually match a specified time.
+	 * The time to match is the difference between InCurrent and InStart. It is expected for the media timeline to start at zero.
+	 * This is not necessarily frame accurate and how a media player's implementation achieves synchronization is player specific.
+	 * Has an effect only if SupportsSyncPlayback() returns true.
+	 * A seek or a change of the playback rate to anything other than 0 or 1 may cancel synchronized playback.
+	 *
+	 * @param InStart The time at which the event began.
+	 * @param InCurrent The current time, on the same timeline as InStart.
+	 * @param InOp The operation to perform.
+	 * @param InParams Parameters used by `Start`, ignored otherwise. If not connected the defaults are used.
+	 * @return true if successful, false otherwise.
+	 * @see SupportsSyncPlayback, GetSyncPlaybackState
+	 */
+	UFUNCTION(BlueprintCallable, Category="Media|MediaPlayer", meta=(AutoCreateRefTerm="InParams"))
+	MEDIAASSETS_API bool SetSyncTime(FTimespan InStart, FTimespan InCurrent, EMediaSyncTimeBPOp InOp, const FMediaSyncBPParams& InParams);
+
+	/**
+	 * Returns the current state of synchronized playback.
+	 *
+	 * @see SupportsSyncPlayback, SetSyncTime
+	 */
+	UFUNCTION(BlueprintCallable, Category="Media|MediaPlayer")
+	MEDIAASSETS_API EMediaSyncPlaybackBPState GetSyncPlaybackState() const;
 
 	/**
 	 * Clean up before this object is destroyed. Normally you would not need to call this,

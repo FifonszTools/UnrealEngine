@@ -341,6 +341,13 @@ bool FMediaPlayerFacade::SupportsPlaybackTimeRange() const
 }
 
 
+bool FMediaPlayerFacade::SupportsSyncPlayback() const
+{
+	TSharedPtr<IMediaPlayer, ESPMode::ThreadSafe> CurrentPlayer(Player);
+	return CurrentPlayer.IsValid() ? CurrentPlayer->GetControls().CanControl(EMediaControl::SyncPlayback) : false;
+}
+
+
 void FMediaPlayerFacade::Close()
 {
 	SCOPE_CYCLE_COUNTER(STAT_MediaUtils_FacadeClose);
@@ -1889,6 +1896,34 @@ bool FMediaPlayerFacade::SetPlaybackTimeRange(const TRange<FTimespan>& InTimeRan
 	return CurrentPlayer.IsValid() ? CurrentPlayer->GetControls().SetPlaybackTimeRange(InTimeRange) : false;
 }
 
+bool FMediaPlayerFacade::SetSyncTime(const FTimespan& InStart, const FTimespan& InCurrent, EMediaSyncTimeOp InOp, const FMediaSyncParams* InParams)
+{
+	TSharedPtr<IMediaPlayer, ESPMode::ThreadSafe> CurrentPlayer(Player);
+	// Only a start must not interleave with ExecuteNextSeek(), as it clears the deferred seek.
+	TOptional<FScopeLock> NextSeekScopeLock;
+	if (InOp == EMediaSyncTimeOp::Start)
+	{
+		NextSeekScopeLock.Emplace(&NextSeekLock);
+	}
+	if (!CurrentPlayer.IsValid() || !CurrentPlayer->GetControls().SetSyncTime(InStart, InCurrent, InOp, InParams))
+	{
+		return false;
+	}
+	if (InOp == EMediaSyncTimeOp::Start)
+	{
+		// A deferred scrub would move playback away from the sync target.
+		FScopeLock Lock(&TimeValueLock);
+		NextSeekTime.Reset();
+	}
+	return true;
+}
+
+EMediaSyncPlaybackState FMediaPlayerFacade::GetSyncPlaybackState() const
+{
+	TSharedPtr<IMediaPlayer, ESPMode::ThreadSafe> CurrentPlayer(Player);
+	return CurrentPlayer.IsValid() ? CurrentPlayer->GetControls().GetSyncPlaybackState() : EMediaSyncPlaybackState::Inactive;
+}
+
 
 void FMediaPlayerFacade::SetLastAudioRenderedSampleTime(FTimespan SampleTime)
 {
@@ -2943,6 +2978,7 @@ void FMediaPlayerFacade::UpdateSeekStatus(const FMediaTimeStamp* pCheckTimeStamp
 
 void FMediaPlayerFacade::ExecuteNextSeek()
 {
+	FScopeLock NextSeekScopeLock(&NextSeekLock);
 	TimeValueLock.Lock();
 	auto nst = NextSeekTime;
 	TimeValueLock.Unlock();

@@ -50,7 +50,10 @@ enum class EMediaCacheState;
 enum class EMediaThreads;
 enum class EMediaTrackType;
 enum class EMediaTimeRangeType;
+enum class EMediaSyncTimeOp;
+enum class EMediaSyncPlaybackState;
 
+struct FMediaSyncParams;
 struct FMediaAudioTrackFormat;
 struct FMediaPlaybackInfoSection;
 struct FMediaPlayerPlaybackStats;
@@ -194,6 +197,15 @@ public:
 	 * @see GetPlaybackTimeRange, SetPlaybackTimeRange
 	 */
 	MEDIAUTILS_API bool SupportsPlaybackTimeRange() const;
+
+	/**
+	 * Check whether the player supports synchronized playback.
+	 * The state may change depending on the opened media and the currently selected tracks.
+	 *
+	 * @return true if synchronized playback is supported, false otherwise.
+	 * @see SetSyncTime, GetSyncPlaybackState
+	 */
+	MEDIAUTILS_API bool SupportsSyncPlayback() const;
 
 	/**
 	 * Close the currently open media, if any.
@@ -772,6 +784,29 @@ public:
 	MEDIAUTILS_API bool SetPlaybackTimeRange(const TRange<FTimespan>& InTimeRange);
 
 	/**
+	 * Sets, updates or stops synchronized playback, in which playback tries to gradually match a specified time.
+	 * The time to match is the difference between InCurrent and InStart. It is expected for the media timeline to start at zero.
+	 * This is not necessarily frame accurate.
+	 * Has an effect only if SupportsSyncPlayback() returns true.
+	 * A seek or a change of the playback rate to anything other than 0 or 1 may cancel synchronized playback.
+	 *
+	 * @param InStart The time at which the event began.
+	 * @param InCurrent The current time, on the same timeline as InStart.
+	 * @param InOp The operation to perform.
+	 * @param InParams Parameters used by `Start`, ignored otherwise. If null the defaults are used.
+	 * @return true if successful, false otherwise.
+	 * @see SupportsSyncPlayback, GetSyncPlaybackState
+	 */
+	MEDIAUTILS_API bool SetSyncTime(const FTimespan& InStart, const FTimespan& InCurrent, EMediaSyncTimeOp InOp, const FMediaSyncParams* InParams = nullptr);
+
+	/**
+	 * Returns the current state of synchronized playback.
+	 *
+	 * @see SupportsSyncPlayback, SetSyncTime
+	 */
+	MEDIAUTILS_API EMediaSyncPlaybackState GetSyncPlaybackState() const;
+
+	/**
 	 * Changes the media's native volume.
 	 *
 	 * @param Rate The volume to set.
@@ -1155,6 +1190,9 @@ private:
 
 	/** CS to make last time values below thread safe */
 	mutable FCriticalSection TimeValueLock;
+
+	/** Serializes executing a deferred seek with starting synchronized playback. */
+	FCriticalSection NextSeekLock;
 
 	/** Time of last audio sample played. */
 	FMediaTimeStampSample LastAudioRenderedSampleTime;

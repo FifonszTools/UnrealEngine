@@ -1048,6 +1048,35 @@ bool UMediaPlayer::SetPlaybackTimeRange(FFloatInterval InTimeRange)
 	return SetPlaybackTimeRange(TRange<FTimespan>(FTimespan::FromSeconds(InTimeRange.Min), FTimespan::FromSeconds(InTimeRange.Max)));
 }
 
+bool UMediaPlayer::SupportsSyncPlayback() const
+{
+	return PlayerFacade.IsValid() ? PlayerFacade->SupportsSyncPlayback() : false;
+}
+
+bool UMediaPlayer::SetSyncTime(FTimespan InStart, FTimespan InCurrent, EMediaSyncTimeBPOp InOp, const FMediaSyncBPParams& InParams)
+{
+	UE_LOGF(LogMediaAssets, Verbose, "%ls.SetSyncTime Start=%ls Current=%ls Op=%d", *GetFName().ToString(),
+		*InStart.ToString(TEXT("%h:%m:%s.%t")), *InCurrent.ToString(TEXT("%h:%m:%s.%t")), (int32)InOp);
+	if (!PlayerFacade.IsValid())
+	{
+		return false;
+	}
+	FMediaSyncParams Params;
+	Params.bAsStatic = InParams.bAsStatic;
+	Params.MinRate = InParams.MinRate;
+	Params.MaxRate = InParams.MaxRate;
+	Params.SeekLead = InParams.SeekLead;
+	Params.LateJoinThreshold = InParams.LateJoinThreshold;
+	Params.ReseekLimit = InParams.ReseekLimit;
+	Params.Deadband = InParams.Deadband;
+	return PlayerFacade->SetSyncTime(InStart, InCurrent, static_cast<EMediaSyncTimeOp>(InOp), &Params);
+}
+
+EMediaSyncPlaybackBPState UMediaPlayer::GetSyncPlaybackState() const
+{
+	return PlayerFacade.IsValid() ? static_cast<EMediaSyncPlaybackBPState>(PlayerFacade->GetSyncPlaybackState()) : EMediaSyncPlaybackBPState::Inactive;
+}
+
 
 #if WITH_EDITOR
 

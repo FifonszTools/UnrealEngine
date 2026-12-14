@@ -31,7 +31,10 @@ enum class EMediaControl
 	Seek,
 
 	/** Playback of a range. */
-	PlaybackRange
+	PlaybackRange,
+
+	/** Playback that tries to gradually match a specified time. */
+	SyncPlayback
 };
 
 
@@ -121,6 +124,66 @@ enum class EMediaTimeRangeType
 
 	/** Current time range of the media, set by media internal means or through API calls. */
 	Current
+};
+
+
+/**
+ * Parameters for synchronized playback, passed to SetSyncTime() when starting it.
+ */
+struct FMediaSyncParams
+{
+	// Static only synchronizes once while dynamic (bAsStatic = false) attempts to keep synchronization during playout.
+	bool bAsStatic { false };
+	// Minimum gradual time adjustment rate.
+	float MinRate { 0.9f };
+	// Maximum gradual time adjustment rate.
+	float MaxRate { 1.1f };
+	// Seconds added to the target of a seek to make up for the time the seek takes. Not applied near the start of the playback range or when it would go past its end.
+	float SeekLead { 0.5f };
+	// Seconds after the start of the playback range below which a seek gets no lead, so that starting playback shows the beginning.
+	float LateJoinThreshold { 2.0f };
+	// Difference in seconds between the target and the play position above which a seek is performed.
+	float ReseekLimit { 4.0f };
+	// Difference in seconds below which playback is considered in sync.
+	float Deadband { 0.12f };
+};
+
+
+/**
+ * Operation to perform with SetSyncTime().
+ */
+enum class EMediaSyncTimeOp
+{
+	/** Engage synchronized playback. If already engaged this starts it over. */
+	Start,
+
+	/** Re-anchor the synchronization to the given times. */
+	Update,
+
+	/** Leave synchronized playback at the current position. The times are ignored. */
+	Stop
+};
+
+
+/**
+ * State of synchronized playback.
+ */
+enum class EMediaSyncPlaybackState
+{
+	/** Synchronized playback is not engaged. */
+	Inactive,
+
+	/** The synchronized event has not started yet. Nothing is being played. */
+	WaitingForStart,
+
+	/** Synchronized playback is engaged but not in sync. */
+	Synchronizing,
+
+	/** Playback is in sync. */
+	InSync,
+
+	/** The synchronized event has ended. */
+	Ended
 };
 
 
@@ -329,6 +392,31 @@ public:
 	virtual bool SetPlaybackTimeRange(const TRange<FTimespan>& InTimeRange)
 	{
 		return false;
+	}
+
+	/**
+	 * Sets, updates or stops synchronized playback, in which playback tries to gradually match a specified time.
+	 * The time to match is the difference between InCurrent and InStart. It is expected for the media timeline to start at zero.
+	 * This is not necessarily frame accurate and how a media player's implementation achieves synchronization is player specific.
+	 * Has an effect only if CanControl(EMediaControl::SyncPlayback) returns true.
+	 *
+	 * @param InStart The time at which the event began.
+	 * @param InCurrent The current time, on the same timeline as InStart.
+	 * @param InOp The operation to perform.
+	 * @param InParams Parameters used by `Start`, ignored otherwise. If null the defaults are used.
+	 * @return true on success, false otherwise.
+	 */
+	virtual bool SetSyncTime(const FTimespan& InStart, const FTimespan& InCurrent, EMediaSyncTimeOp InOp, const FMediaSyncParams* InParams = nullptr)
+	{
+		return false;
+	}
+
+	/**
+	 * Returns the current state of synchronized playback.
+	 */
+	virtual EMediaSyncPlaybackState GetSyncPlaybackState() const
+	{
+		return EMediaSyncPlaybackState::Inactive;
 	}
 
 public:
