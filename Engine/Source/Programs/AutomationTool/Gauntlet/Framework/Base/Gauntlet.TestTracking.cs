@@ -225,9 +225,9 @@ namespace Gauntlet
 
 
 			/// <summary>
-			/// The current running phase. Use Start to identify the running phase
+			/// The current running phase, or null once it has ended. Use Start to identify the running phase
 			/// </summary>
-			public Phase? Current => _current;
+			public Phase? Current => _current is { Outcome: TestPhaseOutcome.Unknown } CurrentPhase ? CurrentPhase : null;
 
 			/// <summary>
 			/// Raised after a queued phase is marked as running, by Start, Advance or the phase's own Start. Handlers can be called from any thread.

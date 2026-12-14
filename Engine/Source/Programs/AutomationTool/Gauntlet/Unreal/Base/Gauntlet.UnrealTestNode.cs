@@ -1259,6 +1259,7 @@ namespace Gauntlet
 			LastLogActivityTime = DateTime.MinValue;
 			bLogSilenceWarningIssued = false;
 			Phases.Clear();
+			_TestNodeEvents.Clear();
 
 			Reporter.Instance.UpdateReferences(Phases, SetUnrealTestResult, this);
 
