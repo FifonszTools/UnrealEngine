@@ -340,27 +340,39 @@ void AMassSpawner::DoSpawning()
 	
 	auto GenerateSpawningPoints = [this, TotalSpawnCount, TotalProportion]()
 	{
+		// a generator can call OnSpawnDataGenerationFinished from within Generate, and that spawns only once every generator is marked done
+		// so the generators that will not be asked to generate are marked before the first Generate call
+		struct FPendingGeneration
+		{
+			int32 GeneratorIndex = INDEX_NONE;
+			int32 SpawnCount = 0;
+		};
+		TArray<FPendingGeneration, TInlineAllocator<8>> PendingGenerations;
+
 		int32 SpawnCountRemaining = TotalSpawnCount;
 		float ProportionRemaining = TotalProportion;
-		for (FMassSpawnDataGenerator& Generator : SpawnDataGenerators)
+		for (int32 GeneratorIndex = 0; GeneratorIndex < SpawnDataGenerators.Num(); ++GeneratorIndex)
 		{
-			if (Generator.Proportion == 0.0f || ProportionRemaining <= 0.0f)
+			FMassSpawnDataGenerator& Generator = SpawnDataGenerators[GeneratorIndex];
+			if (Generator.GeneratorInstance == nullptr || Generator.Proportion == 0.0f || ProportionRemaining <= 0.0f)
 			{
-				// If there's nothing to spawn, mark the generator done as OnSpawnDataGenerationFinished() will wait for all generators to complete before the actual spawning.
 				Generator.bDataGenerated = true;
 				continue;
 			}
 
-			if (Generator.GeneratorInstance)
-			{
-				const float ProportionRatio = FMath::Min(Generator.Proportion / ProportionRemaining, 1.0f);
-				const int32 SpawnCount = FMath::CeilToInt(static_cast<float>(SpawnCountRemaining) * ProportionRatio);
-				
-				FFinishedGeneratingSpawnDataSignature Delegate = FFinishedGeneratingSpawnDataSignature::CreateUObject(this, &AMassSpawner::OnSpawnDataGenerationFinished, &Generator);
-				Generator.GeneratorInstance->Generate(*this, EntityTypes, SpawnCount, Delegate);
-				SpawnCountRemaining -= SpawnCount;
-				ProportionRemaining -= Generator.Proportion;
-			}
+			const float ProportionRatio = FMath::Min(Generator.Proportion / ProportionRemaining, 1.0f);
+			const int32 SpawnCount = FMath::CeilToInt(static_cast<float>(SpawnCountRemaining) * ProportionRatio);
+			PendingGenerations.Add({ GeneratorIndex, SpawnCount });
+			SpawnCountRemaining -= SpawnCount;
+			ProportionRemaining -= Generator.Proportion;
+		}
+
+		for (const FPendingGeneration& PendingGeneration : PendingGenerations)
+		{
+			FMassSpawnDataGenerator& Generator = SpawnDataGenerators[PendingGeneration.GeneratorIndex];
+			FFinishedGeneratingSpawnDataSignature Delegate
+				= FFinishedGeneratingSpawnDataSignature::CreateUObject(this, &AMassSpawner::OnSpawnDataGenerationFinished, &Generator);
+			Generator.GeneratorInstance->Generate(*this, EntityTypes, PendingGeneration.SpawnCount, Delegate);
 		}
 	};
 	
