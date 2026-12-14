@@ -37,8 +37,8 @@
 //				{
 //					// "ParentValueAddress" is pointer to a value of the type defined in "ParentProperty".
 //					FMyStruct& Value = *reinterpret_cast<FMyStruct*>(ParentValueAddress);
-//					// The return value should match the ExpectedType. The expected type should be the same as the GetBaseStructure() returned by this provider.
-//					return (Value.GetScriptStruct() == ExpectedType) ? Value.GetMemory() : nullptr;
+//					// The expected type should be the same as the GetBaseStructure() returned by this provider.
+//					return (Value.GetScriptStruct() && Value.GetScriptStruct()->IsChildOf(ExpectedType)) ? Value.GetMemory() : nullptr;
 //				}
 //				return nullptr;
 //			}
@@ -69,6 +69,8 @@ public:
 	
 	/**
 	 * Returns instances to edit. Each provided struct should be compatible with ExpectedType.
+	 * Compatible means the instance's struct is ExpectedBaseStructure or derives from it (IsChildOf). Leave out any other instance, or, if IsPropertyIndirection() returns true, return null for it so each instance stays paired with its owning object.
+	 * The property editor reads ExpectedBaseStructure's properties from every returned instance, even when the instances are of different derived types.
 	 * @param OutInstances returned instances
 	 * @param ExpectedBaseStructure the base type of struct that is expected to be returned (see the documentation above about ExpectedType) 
 	 */

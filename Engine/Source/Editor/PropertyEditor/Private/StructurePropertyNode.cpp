@@ -6,6 +6,21 @@
 #include "ItemPropertyNode.h"
 #include "PropertyEditorHelpers.h"
 
+namespace UE::PropertyEditor::Private::StructurePropertyNode
+{
+	bool EnsureDerivesFromExpectedBase(const UStruct* Struct, const UStruct* ExpectedBaseStruct)
+	{
+		if (!ExpectedBaseStruct || !Struct)
+		{
+			return false;
+		}
+
+		return ensureMsgf(Struct->IsChildOf(ExpectedBaseStruct),
+			TEXT("Structure data provider returned an instance of '%s', which doesn't derive from the expected base structure '%s'."),
+			*GetNameSafe(Struct), *GetNameSafe(ExpectedBaseStruct));
+	}
+}
+
 void FStructurePropertyNode::InitChildNodes()
 {
 	InternalInitChildNodes(FName());
@@ -91,13 +106,16 @@ bool FStructurePropertyNode::GetReadAddressUncached(const FPropertyNode& InPrope
 		return false;
 	}
 
+	const UStruct* ExpectedBaseStruct = WeakCachedBaseStruct.Get();
 	TArray<TSharedPtr<FStructOnScope>> Instances;
-	StructProvider->GetInstances(Instances, WeakCachedBaseStruct.Get());
+	StructProvider->GetInstances(Instances, ExpectedBaseStruct);
 	bool bHasData = false;
 
 	for (TSharedPtr<FStructOnScope>& Instance : Instances)
 	{
-		uint8* ReadAddress = Instance.IsValid() ? Instance->GetStructMemory() : nullptr;
+		uint8* ReadAddress = (Instance.IsValid() && UE::PropertyEditor::Private::StructurePropertyNode::EnsureDerivesFromExpectedBase(Instance->GetStruct(), ExpectedBaseStruct))
+			? Instance->GetStructMemory()
+			: nullptr;
 		if (ReadAddress)
 		{
 			OutAddresses.Add(nullptr, InPropertyNode.GetValueBaseAddress(ReadAddress, InPropertyNode.HasNodeFlags(EPropertyNodeFlags::IsSparseClassData) != 0, /*bIsStruct=*/true), /*bIsStruct=*/true);
@@ -135,75 +153,66 @@ bool FStructurePropertyNode::GetReadAddressUncached(const FPropertyNode& InPrope
 
 	bool bAllTheSame = true;
 
+	const UStruct* ExpectedBaseStruct = WeakCachedBaseStruct.Get();
 	TArray<TSharedPtr<FStructOnScope>> Instances;
-	StructProvider->GetInstances(Instances, WeakCachedBaseStruct.Get());
-	
+	StructProvider->GetInstances(Instances, ExpectedBaseStruct);
+
 	if (Instances.IsEmpty())
 	{
 		return false;
 	}
 
+	auto DerivesFromExpectedBase = [ExpectedBaseStruct](const UStruct* Struct)
+	{
+		return UE::PropertyEditor::Private::StructurePropertyNode::EnsureDerivesFromExpectedBase(Struct, ExpectedBaseStruct);
+	};
+
 	if (bComparePropertyContents || bObjectForceCompare)
 	{
 		const bool bIsSparse = InPropertyNode.HasNodeFlags(EPropertyNodeFlags::IsSparseClassData) != 0;
 		const uint8* BaseAddress = nullptr;
-		const UStruct* BaseStruct = nullptr;
 
 		for (TSharedPtr<FStructOnScope>& Instance : Instances)
 		{
-			if (Instance.IsValid())
+			if (Instance.IsValid() && Instance->GetStruct())
 			{
-				if (const UStruct* Struct = Instance->GetStruct())
+				if (!DerivesFromExpectedBase(Instance->GetStruct()))
 				{
-					if (const uint8* ReadAddress = InPropertyNode.GetValueBaseAddress(Instance->GetStructMemory(), bIsSparse, /*bIsStruct=*/true))
+					bAllTheSame = false;
+					break;
+				}
+
+				if (const uint8* ReadAddress = InPropertyNode.GetValueBaseAddress(Instance->GetStructMemory(), bIsSparse, /*bIsStruct=*/true))
+				{
+					if (!BaseAddress)
 					{
-						if (!BaseAddress)
-						{
-							BaseAddress = ReadAddress;
-							BaseStruct = Struct;
-						}
-						else
-						{
-							if (BaseStruct != Struct)
-							{
-								bAllTheSame = false;
-								break;
-							}
-							if (!InItemProperty->Identical(BaseAddress, ReadAddress))
-							{
-								bAllTheSame = false;
-								break;
-							}
-						}
+						BaseAddress = ReadAddress;
+					}
+					else if (!InItemProperty->Identical(BaseAddress, ReadAddress))
+					{
+						bAllTheSame = false;
+						break;
 					}
 				}
 			}
 		}
 
 		// If none of the instances have data, treat it as if the instance data was empty.
-		if (!BaseStruct)
+		if (!BaseAddress)
 		{
 			bAllTheSame = false;
 		}
 	}
 	else
 	{
-		// Check that all are valid or invalid.
-		const UStruct* BaseStruct = Instances[0].IsValid() ? Instances[0]->GetStruct() : nullptr;
-		for (int32 Index = 1; Index < Instances.Num(); Index++)
+		for (TSharedPtr<FStructOnScope>& Instance : Instances)
 		{
-			const UStruct* Struct = Instances[Index].IsValid() ? Instances[Index]->GetStruct() : nullptr;
-			if (BaseStruct != Struct)
+			const UStruct* Struct = Instance.IsValid() ? Instance->GetStruct() : nullptr;
+			if (!DerivesFromExpectedBase(Struct))
 			{
 				bAllTheSame = false;
 				break;
 			}
-		}
-		
-		// If none of the instances have data, treat it as if the instance data was empty.
-		if (!BaseStruct)
-		{
-			bAllTheSame = false;
 		}
 	}
 
@@ -211,7 +220,7 @@ bool FStructurePropertyNode::GetReadAddressUncached(const FPropertyNode& InPrope
 	{
 		for (TSharedPtr<FStructOnScope>& Instance : Instances)
 		{
-			uint8* ReadAddress = Instance.IsValid() ? Instance->GetStructMemory() : nullptr;
+			uint8* ReadAddress = (Instance.IsValid() && DerivesFromExpectedBase(Instance->GetStruct())) ? Instance->GetStructMemory() : nullptr;
 			if (ReadAddress)
 			{
 				OutAddresses->Add(nullptr, InPropertyNode.GetValueBaseAddress(ReadAddress, InPropertyNode.HasNodeFlags(EPropertyNodeFlags::IsSparseClassData) != 0, /*bIsStruct=*/true), /*bIsStruct=*/true);
@@ -260,7 +269,8 @@ uint8* FStructurePropertyNode::GetValueBaseAddress(uint8* StartAddress, bool bIs
 		TArray<TSharedPtr<FStructOnScope>> Instances;
 		StructProvider->GetInstances(Instances, WeakCachedBaseStruct.Get());
 		ensureMsgf(Instances.Num() <= 1, TEXT("Expecting max one instance on standalone structure provider."));
-		if (Instances.Num() == 1 && Instances[0].IsValid())
+		if (Instances.Num() == 1 && Instances[0].IsValid()
+			&& UE::PropertyEditor::Private::StructurePropertyNode::EnsureDerivesFromExpectedBase(Instances[0]->GetStruct(), WeakCachedBaseStruct.Get()))
 		{
 			return Instances[0]->GetStructMemory();
 		}

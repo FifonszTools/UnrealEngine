@@ -9,6 +9,11 @@
 #include "IStructureDataProvider.h"
 #include "ObjectPropertyNode.h"
 
+namespace UE::PropertyEditor::Private::StructurePropertyNode
+{
+	bool EnsureDerivesFromExpectedBase(const UStruct* Struct, const UStruct* ExpectedBaseStruct);
+}
+
 //-----------------------------------------------------------------------------
 //	FStructPropertyNode - Used for the root and various sub-nodes
 //-----------------------------------------------------------------------------
@@ -139,7 +144,7 @@ public:
 							StructNode->StructProvider->GetInstances(Instances, StructNode->WeakCachedBaseStruct.Get());
 							for (int32 Index = 0, ObjectCount = Instances.Num(); Index < ObjectCount; ++Index)
 							{
-								UPackage* Package = Instances[Index]->GetPackage();
+								UPackage* Package = Instances[Index].IsValid() ? Instances[Index]->GetPackage() : nullptr;
 								OutPackages.Add(Package);
 							}
 						}
@@ -255,8 +260,10 @@ public:
 		if (StructProvider)
 		{
 			TArray<TSharedPtr<FStructOnScope>> Instances;
-			StructProvider->GetInstances(Instances, WeakCachedBaseStruct.Get());
-			if (Instances.IsValidIndex(Index) && Instances[Index].IsValid())
+			const UStruct* ExpectedBaseStruct = WeakCachedBaseStruct.Get();
+			StructProvider->GetInstances(Instances, ExpectedBaseStruct);
+			if (Instances.IsValidIndex(Index) && Instances[Index].IsValid()
+				&& UE::PropertyEditor::Private::StructurePropertyNode::EnsureDerivesFromExpectedBase(Instances[Index]->GetStruct(), ExpectedBaseStruct))
 			{
 				return Instances[Index]->GetStructMemory();
 			}
