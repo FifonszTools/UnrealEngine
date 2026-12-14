@@ -48,16 +48,22 @@ void FTextureLODSettingsTargetPlatforms::RegisterProfile(const UDeviceProfile& P
 	}
 }
 
+// Before the object system is ready, as RenderAssets binds to the profiles, so the platforms get every profile's settings
+// as they load: a texture that loads early creates the manager, and asks its platform's settings right after.
+// RenderAssets loads a profile's settings when the manager creates the profile, or, for profiles created before it
+// followed them, when it catches up.
+static FDelayedAutoRegisterHelper GTextureLODSettingsTargetPlatformsBindHelper(EDelayedRegisterRunPhase::PreObjectSystemReady, []
+{
+	if (!FPlatformProperties::RequiresCookedData())
+	{
+		UTextureLODSettings::OnDeviceProfileSettingsLoaded().AddStatic(&FTextureLODSettingsTargetPlatforms::RegisterProfile);
+	}
+});
+
+// A host that loaded this module after the manager loaded the profiles catches up
 static FDelayedAutoRegisterHelper GTextureLODSettingsTargetPlatformsHelper(EDelayedRegisterRunPhase::ObjectSystemReady, []
 {
-	if (FPlatformProperties::RequiresCookedData())
-	{
-		return;
-	}
-	// RenderAssets loads a profile's settings when the manager creates the profile, or, for profiles created before it
-	// followed them, when it catches up; either may come before or after this
-	UTextureLODSettings::OnDeviceProfileSettingsLoaded().AddStatic(&FTextureLODSettingsTargetPlatforms::RegisterProfile);
-	if (UDeviceProfileManager::DeviceProfileManagerSingleton)
+	if (!FPlatformProperties::RequiresCookedData() && UDeviceProfileManager::DeviceProfileManagerSingleton)
 	{
 		FTextureLODSettingsTargetPlatforms::Register();
 	}

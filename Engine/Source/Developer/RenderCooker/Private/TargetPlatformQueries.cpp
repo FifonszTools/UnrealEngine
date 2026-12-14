@@ -4,13 +4,13 @@
 #include "TargetPlatformQueries.h"
 
 #include "CoreTypes.h"
+#include "DeviceProfiles/DeviceProfileManager.h"
 #include "Engine/Texture.h"
 #include "Engine/TextureLODSettings.h"
 #include "Interfaces/ITargetPlatform.h"
 
 #if !WITH_ENGINE
 #include "DeviceProfiles/DeviceProfile.h"
-#include "DeviceProfiles/DeviceProfileManager.h"
 #endif
 
 namespace UE::TargetPlatformQueries
@@ -19,6 +19,9 @@ namespace UE::TargetPlatformQueries
 const UTextureLODSettings& GetLODSettings(const ITargetPlatformSettings& Settings)
 {
 #if WITH_ENGINE
+	// A texture can load before anything else created the manager. Creating it loads the profiles' texture groups, and
+	// Engine gives each target platform its cooking profile's as they load.
+	UDeviceProfileManager::Get();
 	return Settings.GetTextureLODSettings();
 #else
 	const UDeviceProfile* Profile = UE::DeviceProfiles::FindTargetPlatformCookingProfile(Settings);
