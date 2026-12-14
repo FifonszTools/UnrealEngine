@@ -205,6 +205,28 @@ enum class ENiagaraSystemPlaybackTypeMode : uint8
 	Continuous,
 };
 
+/** What a one shot system does for a viewer who first sees it after it started, such as a player who joins or comes into range late. */
+UENUM()
+enum class ENiagaraSystemLateStartMode : uint8
+{
+	/** The viewer does not see the effect. */
+	Never,
+	/** The effect plays from the beginning, as long as it started recently enough. */
+	Restart,
+	/** The effect plays and is advanced in a single step by the time that was missed, as long as it started recently enough. Forces, collisions and events are not accurate over a large step. */
+	CatchUp,
+};
+
+/** How much of the delta time asked for a manually advanced tick may move a system on by. */
+UENUM(BlueprintType)
+enum class ENiagaraAdvanceSimulationMode : uint8
+{
+	/** Each tick is clamped to the system's maximum delta time. */
+	ClampedDeltaTime,
+	/** Each tick advances by the whole delta time, and a system that has not spawned yet is spawned first so that none of it is lost. Forces, collisions and events are not accurate over a large step. */
+	UnclampedDeltaTime,
+};
+
 /** Defines modes for updating the component's age. */
 UENUM()
 enum class ENiagaraAgeUpdateMode : uint8

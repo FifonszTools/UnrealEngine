@@ -249,6 +249,9 @@ public:
 
 	NIAGARA_API bool IsComplete() const;
 
+	/** Whether an activation was put off because the system was not ready to run. It is tried again on a later tick, or dropped by a deactivate. */
+	bool IsAwaitingActivation() const { return bAwaitingActivationDueToNotReady; }
+
 private:
 	//Internal versions that can be called from the scalability code.
 	//These will behave as expected but will keep the component registered with the scalability manager.
@@ -717,9 +720,12 @@ public:
 	UFUNCTION(BlueprintCallable, Category = Niagara, meta = (DisplayName = "Set Rendering Enabled"))
 	NIAGARA_API void SetRenderingEnabled(bool bInRenderingEnabled);
 
-	/** Advances this system's simulation by the specified number of ticks and delta time. */
-	UFUNCTION(BlueprintCallable, Category = Niagara)
-	NIAGARA_API void AdvanceSimulation(int32 TickCount, float TickDeltaSeconds);
+	/**
+	 * Advances this system's simulation by the specified number of ticks and delta time.
+	 * Unclamped Delta Time is meant for catching up an effect a viewer saw late in a single tick, see ENiagaraSystemLateStartMode::CatchUp.
+	 */
+	UFUNCTION(BlueprintCallable, Category = Niagara, meta = (AdvancedDisplay = "Mode"))
+	NIAGARA_API void AdvanceSimulation(int32 TickCount, float TickDeltaSeconds, ENiagaraAdvanceSimulationMode Mode = ENiagaraAdvanceSimulationMode::ClampedDeltaTime);
 
 	/** Advances this system's simulation by the specified time in seconds and delta time. Advancement is done in whole ticks of TickDeltaSeconds so actual simulated time will be the nearest lower multiple of TickDeltaSeconds. */
 	UFUNCTION(BlueprintCallable, Category = Niagara)

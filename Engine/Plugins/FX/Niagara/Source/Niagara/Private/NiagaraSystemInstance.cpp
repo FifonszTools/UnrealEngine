@@ -1064,7 +1064,7 @@ const FNiagaraParameterCollectionResolver FNiagaraSystemInstance::CreateParamete
 	return FNiagaraParameterCollectionResolver(Cast<UNiagaraComponent>(GetAttachComponent()), System, World);
 }
 
-void FNiagaraSystemInstance::AdvanceSimulation(int32 TickCountToSimulate, float TickDeltaSeconds)
+void FNiagaraSystemInstance::AdvanceSimulation(int32 TickCountToSimulate, float TickDeltaSeconds, ENiagaraAdvanceSimulationMode Mode)
 {
 	if (TickCountToSimulate > 0 && !IsPaused())
 	{
@@ -1079,11 +1079,39 @@ void FNiagaraSystemInstance::AdvanceSimulation(int32 TickCountToSimulate, float 
 		bool bWasSolo = bSolo;
 		SetSolo(true);
 
+		const bool bUnclamped = Mode == ENiagaraAdvanceSimulationMode::UnclampedDeltaTime;
+		if (bUnclamped && IsPendingSpawn())
+		{
+			// The tick a system spawns in runs its scripts with next to no delta time, whatever is asked for.
+			// Spawning it on its own first lets the ticks that follow move it on by the whole of their delta.
+			ManualTick(UE_KINDA_SMALL_NUMBER, nullptr);
+			if (IsComplete())
+			{
+				SetSolo(bWasSolo);
+				return;
+			}
+			// A tick can reinitialize the instance, which puts it back in the solo mode it was created with.
+			SetSolo(true);
+		}
+
 		for (int32 TickIdx = 0; TickIdx < TickCountToSimulate; ++TickIdx)
 		{
+			// A tick can complete the system, which releases its simulation.
+			TSharedPtr<FNiagaraSystemSimulation, ESPMode::ThreadSafe> TickSimulation = GetSystemSimulation();
+			if (IsComplete() || !TickSimulation.IsValid())
+			{
+				break;
+			}
+
+			// Set for this tick alone and put back after it, so that an advance made from inside the tick keeps its own mode.
+			const bool bWasIgnoringMaxDeltaTime = TickSimulation->GetIgnoreMaxDeltaTime();
+			TickSimulation->SetIgnoreMaxDeltaTime(bUnclamped);
+
 			//Cannot do multiple tick off the game thread here without additional work. So we pass in null for the completion event which will force GT execution.
 			//If this becomes a perf problem I can add a new path for the tick code to handle multiple ticks.
 			ManualTick(TickDeltaSeconds, nullptr);
+
+			TickSimulation->SetIgnoreMaxDeltaTime(bWasIgnoringMaxDeltaTime);
 		}
 		SetSolo(bWasSolo);
 	}

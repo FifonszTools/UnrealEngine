@@ -917,11 +917,11 @@ void UNiagaraComponent::SetRenderingEnabled(bool bInRenderingEnabled)
 	bRenderingEnabled = bInRenderingEnabled;
 }
 
-void UNiagaraComponent::AdvanceSimulation(int32 TickCount, float TickDeltaSeconds)
+void UNiagaraComponent::AdvanceSimulation(int32 TickCount, float TickDeltaSeconds, ENiagaraAdvanceSimulationMode Mode)
 {
 	if (SystemInstanceController.IsValid() && TickDeltaSeconds > SMALL_NUMBER)
 	{
-		SystemInstanceController->AdvanceSimulation(TickCount, TickDeltaSeconds);
+		SystemInstanceController->AdvanceSimulation(TickCount, TickDeltaSeconds, Mode);
 	}
 }
 

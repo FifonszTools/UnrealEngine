@@ -97,6 +97,21 @@ struct FNiagaraSystemStateData
 #endif
 };
 
+/**
+ * What can be worked out from a system asset about how it plays back.
+ * Unlike the system state data this is resolved for every system, whether or not it runs the system state fast path.
+ */
+struct FNiagaraSystemPlaybackInfo
+{
+	ENiagaraSystemPlaybackType PlaybackType = ENiagaraSystemPlaybackType::Undefined;
+
+	/** Seconds from activation until the last emitter has stopped spawning. Only set for a one shot whose inputs could be read. */
+	TOptional<float> SpawnDuration;
+
+	/** Seconds from activation until the system completes. Only set for a one shot whose inputs could be read. */
+	TOptional<float> TotalDuration;
+};
+
 USTRUCT()
 struct FNiagaraEmitterStateData
 {

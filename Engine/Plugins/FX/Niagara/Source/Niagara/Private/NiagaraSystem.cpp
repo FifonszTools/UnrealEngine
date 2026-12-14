@@ -38,6 +38,7 @@
 #include "NiagaraShared.h"
 #include "NiagaraSimulationStageBase.h"
 #include "NiagaraStats.h"
+#include "NiagaraSystemEmitterState.h"
 #include "NiagaraSystemStaticBuffers.h"
 #include "NiagaraTrace.h"
 #include "NiagaraTypes.h"
@@ -1627,7 +1628,9 @@ void UNiagaraSystem::PostEditChangeProperty(struct FPropertyChangedEvent& Proper
 		{
 			ResolveWarmupTickCount();
 		}
-		else if (PropertyChangedEvent.Property->GetFName() == GET_MEMBER_NAME_CHECKED(UNiagaraSystem, PlaybackTypeMode))
+		else if (PropertyChangedEvent.Property->GetFName() == GET_MEMBER_NAME_CHECKED(UNiagaraSystem, PlaybackTypeMode)
+			|| PropertyChangedEvent.Property->GetFName() == GET_MEMBER_NAME_CHECKED(UNiagaraSystem, bOverridePlaybackDuration)
+			|| PropertyChangedEvent.Property->GetFName() == GET_MEMBER_NAME_CHECKED(UNiagaraSystem, PlaybackDurationOverride))
 		{
 			ResolvePlaybackType();
 		}
@@ -4627,11 +4630,28 @@ void UNiagaraSystem::SetPlaybackTypeMode(ENiagaraSystemPlaybackTypeMode InPlayba
 	PlaybackTypeMode = InPlaybackTypeMode;
 	ResolvePlaybackType();
 }
+
+void UNiagaraSystem::SetPlaybackDurationOverride(TOptional<float> InPlaybackDurationOverride)
+{
+	bOverridePlaybackDuration = InPlaybackDurationOverride.IsSet();
+	if (InPlaybackDurationOverride.IsSet())
+	{
+		PlaybackDurationOverride = FMath::Max(InPlaybackDurationOverride.GetValue(), 0.0f);
+	}
+	ResolvePlaybackType();
+}
 #endif
 
 void UNiagaraSystem::ResolvePlaybackType()
 {
 #if WITH_EDITORONLY_DATA
+	FNiagaraSystemPlaybackInfo PlaybackInfo;
+	if (PlaybackTypeMode != ENiagaraSystemPlaybackTypeMode::Continuous)
+	{
+		INiagaraModule& NiagaraModule = FModuleManager::GetModuleChecked<INiagaraModule>("Niagara");
+		PlaybackInfo = NiagaraModule.GetEditorOnlyDataUtilities().GetSystemPlaybackInfo(*this);
+	}
+
 	switch (PlaybackTypeMode)
 	{
 		case ENiagaraSystemPlaybackTypeMode::OneShot:
@@ -4641,10 +4661,19 @@ void UNiagaraSystem::ResolvePlaybackType()
 			ResolvedPlaybackType = ENiagaraSystemPlaybackType::Continuous;
 			break;
 		default:
-		{
-			INiagaraModule& NiagaraModule = FModuleManager::GetModuleChecked<INiagaraModule>("Niagara");
-			ResolvedPlaybackType = NiagaraModule.GetEditorOnlyDataUtilities().GetSystemPlaybackType(*this);
+			ResolvedPlaybackType = PlaybackInfo.PlaybackType;
 			break;
+	}
+
+	ResolvedSpawnDuration = -1.0f;
+	ResolvedDuration = -1.0f;
+	if (ResolvedPlaybackType == ENiagaraSystemPlaybackType::OneShot)
+	{
+		ResolvedDuration = bOverridePlaybackDuration ? PlaybackDurationOverride : PlaybackInfo.TotalDuration.Get(-1.0f);
+		if (PlaybackInfo.SpawnDuration.IsSet())
+		{
+			// An estimate shorter than the detected spawn phase wins, the author knows something the graph does not show.
+			ResolvedSpawnDuration = ResolvedDuration >= 0.0f ? FMath::Min(PlaybackInfo.SpawnDuration.GetValue(), ResolvedDuration) : PlaybackInfo.SpawnDuration.GetValue();
 		}
 	}
 #endif //WITH_EDITORONLY_DATA

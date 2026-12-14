@@ -147,6 +147,38 @@ void UNiagaraStackSystemPropertiesItem::RefreshChildrenInternal(const TArray<UNi
 					MakeSetModeFix(ENiagaraSystemPlaybackTypeMode::Auto, LOCTEXT("FixPlaybackTypeSetAuto", "Set Playback Type to Auto")));
 			}
 		}
+
+		const bool bWantsLateStart = SystemPtr->GetPlaybackType() == ENiagaraSystemPlaybackType::OneShot && SystemPtr->GetLateStartMode() != ENiagaraSystemLateStartMode::Never;
+		if (bWantsLateStart && !SystemPtr->GetPlaybackDuration().IsSet())
+		{
+			const FText CausesText = PlaybackTypeResult.DurationIssues.Num() > 0
+				? FText::FromString(FString::Join(PlaybackTypeResult.DurationIssues, TEXT("\n")))
+				: LOCTEXT("LateStartDurationNotOneShot", "The system was not detected as One Shot, so its duration is not worked out.");
+			const FText FixDescription = LOCTEXT("FixLateStartSetNever", "Set Late Start Mode to Never");
+			// Late start is on by default, so this is a note on every one shot without a duration and not a mistake someone made.
+			NewIssues.Emplace(
+				EStackIssueSeverity::Info,
+				LOCTEXT("LateStartDurationUnknownSummary", "This system cannot start late."),
+				FText::Format(LOCTEXT("LateStartDurationUnknownText", "How long this system runs could not be worked out, so a viewer who missed its start does not see it. To let it start late, change what prevents the duration being worked out:\n{0}"), CausesText),
+				GetStackEditorDataKey(),
+				true,
+				FStackIssueFix(
+					FixDescription,
+					FStackIssueFixDelegate::CreateLambda(
+						[WeakSysViewModel, FixDescription]()
+						{
+							if (TSharedPtr<FNiagaraSystemViewModel> Pinned = WeakSysViewModel.Pin())
+							{
+								FScopedTransaction ScopedTransaction(FixDescription);
+								Pinned->GetSystem().Modify();
+								Pinned->GetSystem().SetLateStartMode(ENiagaraSystemLateStartMode::Never);
+								Pinned->RefreshAll();
+							}
+						}
+					)
+				)
+			);
+		}
 	}
 	//Check emitters don't have a max delta time that exceeds the warmup delta time.
 	if (System->NeedsWarmup())

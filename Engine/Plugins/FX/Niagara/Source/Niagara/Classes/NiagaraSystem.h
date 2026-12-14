@@ -946,9 +946,24 @@ public:
 	/** Whether the system ends by itself. Undefined until the system has been resolved. */
 	ENiagaraSystemPlaybackType GetPlaybackType() const { return ResolvedPlaybackType; }
 
+	/** What a one shot system does for a viewer who first sees it after it started. Whoever shows the system to that viewer applies this, the system does not act on it by itself. */
+	ENiagaraSystemLateStartMode GetLateStartMode() const { return LateStartMode; }
+
+	/** Seconds from activation until the last emitter of a one shot system has stopped spawning. Unset when it could not be worked out from the system. */
+	TOptional<float> GetPlaybackSpawnDuration() const { return ResolvedSpawnDuration >= 0.0f ? TOptional<float>(ResolvedSpawnDuration) : TOptional<float>(); }
+
+	/** Seconds from activation until a one shot system completes. Unset when it could not be worked out from the system and no estimate was given. */
+	TOptional<float> GetPlaybackDuration() const { return ResolvedDuration >= 0.0f ? TOptional<float>(ResolvedDuration) : TOptional<float>(); }
+
 #if WITH_EDITORONLY_DATA
 	ENiagaraSystemPlaybackTypeMode GetPlaybackTypeMode() const { return PlaybackTypeMode; }
 	NIAGARA_API void SetPlaybackTypeMode(ENiagaraSystemPlaybackTypeMode InPlaybackTypeMode);
+
+	/** The author's estimate of how long the system runs, used in place of the duration worked out from the system. Unset when there is none. */
+	TOptional<float> GetPlaybackDurationOverride() const { return bOverridePlaybackDuration ? TOptional<float>(PlaybackDurationOverride) : TOptional<float>(); }
+	NIAGARA_API void SetPlaybackDurationOverride(TOptional<float> InPlaybackDurationOverride);
+
+	void SetLateStartMode(ENiagaraSystemLateStartMode InLateStartMode) { LateStartMode = InLateStartMode; }
 #endif
 
 private:
@@ -1003,13 +1018,35 @@ protected:
 	TObjectPtr<UNiagaraEffectType> EffectType;
 
 #if WITH_EDITORONLY_DATA
-	UPROPERTY(EditAnywhere, Category = "System", meta = (SegmentedDisplay))
+	UPROPERTY(EditAnywhere, Category = "Playback", meta = (SkipSystemResetOnChange = "true", SegmentedDisplay))
 	ENiagaraSystemPlaybackTypeMode PlaybackTypeMode = ENiagaraSystemPlaybackTypeMode::Auto;
 #endif
 
 	/** The playback type worked out from the system and its emitters. Undefined means it could not be worked out, set the playback type explicitly. */
-	UPROPERTY(VisibleAnywhere, Category = "System", meta = (EditCondition = "PlaybackTypeMode == ENiagaraSystemPlaybackTypeMode::Auto", EditConditionHides))
+	UPROPERTY(VisibleAnywhere, Category = "Playback", meta = (SegmentedDisplay, EditCondition = "PlaybackTypeMode == ENiagaraSystemPlaybackTypeMode::Auto", EditConditionHides))
 	ENiagaraSystemPlaybackType ResolvedPlaybackType = ENiagaraSystemPlaybackType::Undefined;
+
+	/** What this system does for a viewer who first sees it after it started, such as a player who joins or comes into range late. */
+	UPROPERTY(EditAnywhere, Category = "Playback", meta = (SkipSystemResetOnChange = "true", SegmentedDisplay, EditCondition = "ResolvedPlaybackType != ENiagaraSystemPlaybackType::Continuous", EditConditionHides))
+	ENiagaraSystemLateStartMode LateStartMode = ENiagaraSystemLateStartMode::CatchUp;
+
+#if WITH_EDITORONLY_DATA
+	// The estimate is not shown in the editor, so that it can still change shape without content depending on it.
+	UPROPERTY()
+	bool bOverridePlaybackDuration = false;
+
+	/** An estimate of how long the system runs, used in place of the duration worked out from the system. */
+	UPROPERTY()
+	float PlaybackDurationOverride = 1.0f;
+#endif
+
+	/** Seconds from activation until the last emitter has stopped spawning, as worked out from the system. Negative when it could not be worked out. */
+	UPROPERTY(VisibleAnywhere, AdvancedDisplay, Category = "Playback", meta = (EditCondition = "ResolvedPlaybackType == ENiagaraSystemPlaybackType::OneShot && LateStartMode != ENiagaraSystemLateStartMode::Never", EditConditionHides, Units = "s"))
+	float ResolvedSpawnDuration = -1.0f;
+
+	/** Seconds from activation until the system completes, as worked out from the system or given as an estimate. Negative when it is not known. */
+	UPROPERTY(VisibleAnywhere, AdvancedDisplay, Category = "Playback", meta = (EditCondition = "ResolvedPlaybackType == ENiagaraSystemPlaybackType::OneShot && LateStartMode != ENiagaraSystemLateStartMode::Never", EditConditionHides, Units = "s"))
+	float ResolvedDuration = -1.0f;
 
 	/** Controls whether we should override the Effect Type value for bAllowCullingForLocalPlayers. */
 	UPROPERTY(EditAnywhere, Category = "Scalability", meta = (InlineEditConditionToggle, EditCondition = bOverrideScalabilitySettings))

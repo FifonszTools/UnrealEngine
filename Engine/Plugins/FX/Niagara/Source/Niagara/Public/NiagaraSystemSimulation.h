@@ -311,6 +311,10 @@ public:
 
 	bool GetIsSolo() const { return bIsSolo; }
 
+	/** Lets a tick advance by its whole delta time instead of clamping it to the system's maximum, for catching a solo instance up in one step. */
+	void SetIgnoreMaxDeltaTime(bool bInIgnoreMaxDeltaTime) { bIgnoreMaxDeltaTime = bInIgnoreMaxDeltaTime; }
+	bool GetIgnoreMaxDeltaTime() const { return bIgnoreMaxDeltaTime; }
+
 	FNiagaraScriptExecutionContextBase* GetSpawnExecutionContext() { return SpawnExecContext.Get(); }
 	FNiagaraScriptExecutionContextBase* GetUpdateExecutionContext() { return UpdateExecContext.Get(); }
 
@@ -436,6 +440,7 @@ protected:
 	void InitParameterDataSetBindings(FNiagaraSystemInstance* SystemInst);
 
 	TOptional<float> MaxDeltaTime;
+	bool bIgnoreMaxDeltaTime = false;
 
 	/** Event to track the system simulation async tick is complete. */
 	FGraphEventRef ConcurrentTickGraphEvent;

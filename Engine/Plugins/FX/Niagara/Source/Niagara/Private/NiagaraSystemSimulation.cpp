@@ -1119,7 +1119,7 @@ float FNiagaraSystemSimulation::GetInstanceDeltaSeconds(const FNiagaraSystemInst
 {
 	// Solo instances have already had any dilation applied by their component tick
 	float InstanceDeltaSeconds = bIsSolo ? UnclampedDeltaSeconds : UnclampedDeltaSeconds * Instance->GetCustomTimeDilation();
-	if (MaxDeltaTime.IsSet() && !System->HasFixedTickDelta())
+	if (MaxDeltaTime.IsSet() && !bIgnoreMaxDeltaTime && !System->HasFixedTickDelta())
 	{
 		InstanceDeltaSeconds = FMath::Clamp(InstanceDeltaSeconds, 0.0f, MaxDeltaTime.GetValue());
 	}
@@ -1170,7 +1170,7 @@ void FNiagaraSystemSimulation::Tick_GameThread_Internal(float DeltaSeconds, cons
 	check(GetSystemInstances(ENiagaraSystemInstanceState::Paused).Num() == PausedDataSet.GetCurrentDataChecked().GetNumInstances());
 
 	const float UnclampedDeltaSeconds = DeltaSeconds;
-	if (MaxDeltaTime.IsSet() && !System->HasFixedTickDelta())
+	if (MaxDeltaTime.IsSet() && !bIgnoreMaxDeltaTime && !System->HasFixedTickDelta())
 	{
 		DeltaSeconds = FMath::Clamp(DeltaSeconds, 0.0f, MaxDeltaTime.GetValue());
 
@@ -1428,7 +1428,7 @@ void FNiagaraSystemSimulation::Spawn_GameThread(float DeltaSeconds, bool bPostAc
 		DeltaSeconds = System->GetFixedTickDeltaTime();
 	}
 	const float UnclampedDeltaSeconds = DeltaSeconds;
-	if (MaxDeltaTime.IsSet() && !System->HasFixedTickDelta())
+	if (MaxDeltaTime.IsSet() && !bIgnoreMaxDeltaTime && !System->HasFixedTickDelta())
 	{
 		DeltaSeconds = FMath::Clamp(DeltaSeconds, 0.0f, MaxDeltaTime.GetValue());
 	}

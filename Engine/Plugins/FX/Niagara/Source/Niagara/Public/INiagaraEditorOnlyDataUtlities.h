@@ -11,8 +11,8 @@ class UNiagaraEditorParametersAdapterBase;
 class UNiagaraMessageDataBase;
 class UNiagaraScriptSourceBase;
 class UNiagaraSystem;
+struct FNiagaraSystemPlaybackInfo;
 struct FNiagaraSystemStateData;
-enum class ENiagaraSystemPlaybackType : uint8;
 
 /** Defines utility methods for creating editor only data which is stored on runtime objects. */
 class INiagaraEditorOnlyDataUtilities
@@ -36,7 +36,7 @@ public:
 
 	virtual TOptional<FNiagaraSystemStateData> GetSystemStateData(const UNiagaraSystem& System) const = 0;
 
-	virtual ENiagaraSystemPlaybackType GetSystemPlaybackType(const UNiagaraSystem& System) const = 0;
+	virtual FNiagaraSystemPlaybackInfo GetSystemPlaybackInfo(const UNiagaraSystem& System) const = 0;
 
 	virtual bool GetResetSimulationOnParameterChange() const = 0;
 	

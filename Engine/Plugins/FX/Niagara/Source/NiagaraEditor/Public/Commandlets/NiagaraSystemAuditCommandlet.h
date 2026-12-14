@@ -52,6 +52,22 @@ class UNiagaraSystemAuditCommandlet : public UCommandlet
 	/** When set, audit data interfaces for hard references to assets that are often misconfigured (e.g. a Skeletal Mesh DI with the Default Mesh set) */
 	bool bFindDataInterfaceHardReferences = false;
 
+	/** When set, capture the playback type and one shot durations resolved for each system, and why a duration could not be resolved. */
+	bool bCapturePlaybackInfo = false;
+	TSet<FString> NiagaraSystemsPlaybackInfo;
+	struct FPlaybackDurationIssueUsage
+	{
+		int32			SystemCount = 0;
+		FString			ExampleSystem;
+	};
+	TMap<FString, FPlaybackDurationIssueUsage> NiagaraPlaybackDurationIssues;
+
+	/** When set, play every Nth one shot with resolved durations and capture when it actually stopped spawning, lost its last particle and completed. */
+	bool bSimulatePlayback = false;
+	int32 SimulatePlaybackStride = 1;
+	/** Written as the audit runs so the rows survive a system that takes the process down. */
+	TUniquePtr<FArchive> NiagaraPlaybackSimulation;
+
 	/** Detailed renderer information. */
 	bool bRendererDetailed = false;
 	TSet<FString> NiagaraRibbonRenderers;

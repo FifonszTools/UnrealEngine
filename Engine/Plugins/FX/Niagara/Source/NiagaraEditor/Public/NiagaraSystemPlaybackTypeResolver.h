@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "Misc/Optional.h"
 #include "NiagaraCommon.h"
 
 class UNiagaraSystem;
@@ -93,6 +94,18 @@ struct FNiagaraPlaybackTypeEmitterResult
 	FString LoopBehavior;
 	FString LoopDurationMode;
 	FString LifeCycleMode;
+
+	/** Seconds from activation until the emitter has stopped spawning, unset when it could not be worked out. */
+	TOptional<float> SpawnEnd;
+
+	/** Seconds from activation until the emitter has stopped and its particles are gone, unset when it could not be worked out. */
+	TOptional<float> End;
+
+	/** The longest one of the emitter's particles lives, unset when it could not be worked out or is not what ends a particle. */
+	TOptional<float> MaxParticleLifetime;
+
+	/** The emitter's particles are removed as soon as it goes inactive, rather than living out their lifetime. */
+	bool bKillsParticlesWhenInactive = false;
 };
 
 /** The result of resolving a system's playback type. */
@@ -107,6 +120,15 @@ struct FNiagaraPlaybackTypeResult
 
 	/** One entry per enabled emitter, in emitter handle order. */
 	TArray<FNiagaraPlaybackTypeEmitterResult> Emitters;
+
+	/** Seconds from activation until the last emitter has stopped spawning. Only set for a one shot, and only when every input it depends on is a constant. An upper bound. */
+	TOptional<float> SpawnDuration;
+
+	/** Seconds from activation until the system completes. Only set for a one shot, and only when every input it depends on is a constant. An upper bound. */
+	TOptional<float> TotalDuration;
+
+	/** Why a duration of a one shot is unset, one line per cause. */
+	TArray<FString> DurationIssues;
 
 	bool HasReason(ENiagaraPlaybackTypeReasonCode Code) const
 	{
@@ -125,6 +147,10 @@ namespace FNiagaraSystemPlaybackTypeResolver
 	 * - A module outside /Niagara that writes the alive attribute is trusted to kill its particles, which is wrong for modules that keep some particles alive on purpose.
 	 * - Custom HLSL is matched as text, a write through anything other than an assignment to the full attribute name is missed.
 	 * - The result is only as fresh as the last load or compile. A cook that does not load the system, such as an iterative cook of an unchanged package, keeps the value it had.
+	 * Known limits of the durations:
+	 * - They are read from the stock Emitter State, System State, Spawn Burst Instantaneous and Initialize Particle modules and from lightweight emitters. A float input counts when it is a constant or the stock Uniform Ranged Float.
+	 * - An emitter that spawns from events, or that has another module writing the particle lifetime, has no duration.
+	 * - Particles killed early, by collision or a kill volume for example, make the system shorter than the total duration.
 	 */
 	NIAGARAEDITOR_API FNiagaraPlaybackTypeResult Resolve(const UNiagaraSystem& System);
 }

@@ -458,8 +458,9 @@ public:
 	/** 
 	Manually advances this system's simulation by the specified number of ticks and tick delta. 
 	To be advanced in this way a system must be in solo mode or moved into solo mode which will add additional overhead.
+	A system with a fixed tick delta steps by that delta whatever the mode, up to the substep limit.
 	*/
-	NIAGARA_API void AdvanceSimulation(int32 TickCountToSimulate, float TickDeltaSeconds);
+	NIAGARA_API void AdvanceSimulation(int32 TickCountToSimulate, float TickDeltaSeconds, ENiagaraAdvanceSimulationMode Mode = ENiagaraAdvanceSimulationMode::ClampedDeltaTime);
 
 #if NIAGARA_SYSTEM_CAPTURE
 	/** Request that this simulation capture a frame. Cannot capture if disabled or already completed.*/

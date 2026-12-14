@@ -408,9 +408,14 @@ class FNiagaraEditorOnlyDataUtilities : public INiagaraEditorOnlyDataUtilities
 		return FNiagaraSystemStateDataResolver::TryResolve(System);
 	}
 
-	virtual ENiagaraSystemPlaybackType GetSystemPlaybackType(const UNiagaraSystem& System) const override
+	virtual FNiagaraSystemPlaybackInfo GetSystemPlaybackInfo(const UNiagaraSystem& System) const override
 	{
-		return FNiagaraSystemPlaybackTypeResolver::Resolve(System).PlaybackType;
+		const FNiagaraPlaybackTypeResult Result = FNiagaraSystemPlaybackTypeResolver::Resolve(System);
+		FNiagaraSystemPlaybackInfo PlaybackInfo;
+		PlaybackInfo.PlaybackType = Result.PlaybackType;
+		PlaybackInfo.SpawnDuration = Result.SpawnDuration;
+		PlaybackInfo.TotalDuration = Result.TotalDuration;
+		return PlaybackInfo;
 	}
 
 	virtual bool GetResetSimulationOnParameterChange() const override

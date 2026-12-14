@@ -5,6 +5,7 @@
 #include "DeviceProfiles/DeviceProfile.h"
 #include "DeviceProfiles/DeviceProfileManager.h"
 #include "HAL/FileManager.h"
+#include "HAL/IConsoleManager.h"
 #include "HAL/PlatformFileManager.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
@@ -20,9 +21,17 @@
 #include "FileHelpers.h"
 
 #include "ViewModels/NiagaraSystemViewModel.h"
+#include "Misc/App.h"
+#include "NiagaraComponent.h"
+#include "NiagaraComponentSettings.h"
+#include "NiagaraEmitterInstance.h"
 #include "NiagaraSettings.h"
 #include "NiagaraSystem.h"
 #include "NiagaraSystemImpl.h"
+#include "NiagaraSystemInstance.h"
+#include "NiagaraSystemInstanceController.h"
+#include "NiagaraSystemPlaybackTypeResolver.h"
+#include "PreviewScene.h"
 #include "NiagaraDataInterfaceSkeletalMesh.h"
 #include "NiagaraSimulationStageBase.h"
 #include "NiagaraRendererProperties.h"
@@ -47,6 +56,199 @@ namespace NiagaraSystemAuditCommandletLocal
 				OutReferences.Add(FString::Printf(TEXT("%s.DefaultMesh=%s"), *SkeletalMeshDI->GetClass()->GetName(), *SkeletalMeshDI->DefaultMesh->GetPathName()));
 			}
 		}
+	}
+
+	// Adds a row for the system, and counts each reason a one shot has no duration once per system with the emitter name removed so the same cause groups across systems.
+	FNiagaraPlaybackTypeResult CapturePlaybackInfo(const UNiagaraSystem& NiagaraSystem, TSet<FString>& OutSystemRows, TMap<FString, UNiagaraSystemAuditCommandlet::FPlaybackDurationIssueUsage>& OutIssueUsage)
+	{
+		FNiagaraPlaybackTypeResult Result = FNiagaraSystemPlaybackTypeResolver::Resolve(NiagaraSystem);
+		const FString SystemPath = NiagaraSystem.GetPathName();
+
+		TSet<FString> SystemIssues;
+		for (const FString& DurationIssue : Result.DurationIssues)
+		{
+			FString Issue = DurationIssue;
+			for (const FNiagaraPlaybackTypeEmitterResult& EmitterResult : Result.Emitters)
+			{
+				const FString EmitterPrefix = EmitterResult.EmitterName.ToString() + TEXT(": ");
+				if (Issue.StartsWith(EmitterPrefix, ESearchCase::CaseSensitive))
+				{
+					Issue.RightChopInline(EmitterPrefix.Len());
+					break;
+				}
+			}
+			Issue.ReplaceCharInline(TEXT('"'), TEXT('\''));
+			SystemIssues.Add(MoveTemp(Issue));
+		}
+		for (const FString& Issue : SystemIssues)
+		{
+			UNiagaraSystemAuditCommandlet::FPlaybackDurationIssueUsage& IssueUsage = OutIssueUsage.FindOrAdd(Issue);
+			if (IssueUsage.SystemCount++ == 0)
+			{
+				IssueUsage.ExampleSystem = SystemPath;
+			}
+		}
+
+		OutSystemRows.Add(FString::Printf(
+			TEXT("%s,%s,%s,%s,%s,\"%s\""),
+			*SystemPath,
+			*StaticEnum<ENiagaraSystemPlaybackType>()->GetNameStringByValue(int64(Result.PlaybackType)),
+			LexToString(Result.PrimaryCode),
+			Result.SpawnDuration.IsSet() ? *FString::SanitizeFloat(Result.SpawnDuration.GetValue()) : TEXT(""),
+			Result.TotalDuration.IsSet() ? *FString::SanitizeFloat(Result.TotalDuration.GetValue()) : TEXT(""),
+			*FString::Join(SystemIssues, TEXT(" | "))
+		));
+		return Result;
+	}
+
+	// Plays the system in the preview world with its default parameters, and writes when it last spawned, when its last particle died and when it completed next to the resolved durations.
+	void SimulatePlayback(UNiagaraSystem& NiagaraSystem, FPreviewScene& PreviewScene, const FNiagaraPlaybackTypeResult& Result, FArchive& Output)
+	{
+		const float SpawnDuration = Result.SpawnDuration.GetValue();
+		const float TotalDuration = Result.TotalDuration.GetValue();
+		const float TickDeltaSeconds = 1.0f / 30.0f;
+		// Only far enough past the resolved duration to tell a late finish from one that never comes.
+		const float MaxSimulatedSeconds = TotalDuration + FMath::Max(2.0f, TotalDuration * 0.5f);
+		// A system can advance by less than was asked for each tick, when it clamps the delta time or ticks at a fixed rate.
+		const int32 MaxTickCount = FMath::CeilToInt32(MaxSimulatedSeconds / TickDeltaSeconds) * 4;
+
+		UNiagaraComponent* Component = NewObject<UNiagaraComponent>(GetTransientPackage(), NAME_None, RF_Transient);
+		Component->SetAllowScalability(false);
+		Component->SetAsset(&NiagaraSystem);
+		Component->SetForceSolo(true);
+		Component->SetAutoDestroy(false);
+		Component->SetRenderingEnabled(false);
+		Component->bWaitForCompilationOnActivate = true;
+		PreviewScene.AddComponent(Component, FTransform::Identity);
+		Component->Activate(true);
+
+		// An activation that waits, for example on PSO precaching, is taken up again by the component tick.
+		const int32 MaxActivationTicks = 200;
+		for (int32 TickIndex = 0; TickIndex < MaxActivationTicks && !Component->GetSystemInstanceController().IsValid() && Component->IsPSOPrecaching(); ++TickIndex)
+		{
+			FlushRenderingCommands();
+			FPlatformProcess::Sleep(0.01f);
+			Component->TickComponent(0.0f, ELevelTick::LEVELTICK_All, nullptr);
+		}
+
+		TOptional<float> SpawnEnd;
+		TOptional<float> ParticleEnd;
+		TOptional<float> CompleteTime;
+		TMap<FName, float> EmitterParticleEnds;
+		const TCHAR* Note = TEXT("");
+		if (!Component->GetSystemInstanceController().IsValid() || Component->IsComplete())
+		{
+			Note =
+				!FNiagaraComponentSettings::IsSystemAllowedToRun(&NiagaraSystem) ? TEXT("Not activated: system is not allowed to run") :
+				!NiagaraSystem.IsReadyToRun() ? TEXT("Not activated: system is not ready to run") :
+				!Component->IsWorldReadyToRun() ? TEXT("Not activated: world is not ready to run") :
+				Component->IsPSOPrecaching() ? TEXT("Not activated: PSOs are still precaching") :
+				!NiagaraSystem.IsAllowedByScalability() ? TEXT("Not activated: culled by scalability") :
+				!Component->GetSystemInstanceController().IsValid() ? TEXT("Not activated: no system instance") :
+				TEXT("Not activated: completed on activation");
+		}
+		else
+		{
+			// A warmed up system starts part way through its life, with the particles it spawned on the way.
+			float Age = Component->GetSystemInstanceController()->GetAge();
+			int32 PreviousSpawnedParticles = 0;
+			for (const FNiagaraEmitterInstanceRef& EmitterInstance : Component->GetSystemInstanceController()->GetSystemInstance_Unsafe()->GetEmitters())
+			{
+				PreviousSpawnedParticles += EmitterInstance->GetTotalSpawnedParticles();
+			}
+			for (int32 TickIndex = 0; TickIndex < MaxTickCount && Age < MaxSimulatedSeconds && !CompleteTime.IsSet(); ++TickIndex)
+			{
+				Component->AdvanceSimulation(1, TickDeltaSeconds);
+
+				// Completing can release the instance, so it is looked up again after every tick.
+				FNiagaraSystemInstanceControllerPtr Controller = Component->GetSystemInstanceController();
+				FNiagaraSystemInstance* SystemInstance = Controller.IsValid() ? Controller->GetSystemInstance_Unsafe() : nullptr;
+				Age = SystemInstance != nullptr ? SystemInstance->GetAge() : Age + TickDeltaSeconds;
+				if (SystemInstance != nullptr)
+				{
+					SystemInstance->WaitForConcurrentTickAndFinalize();
+
+					int32 NumParticles = 0;
+					int32 SpawnedParticles = 0;
+					for (const FNiagaraEmitterInstanceRef& EmitterInstance : SystemInstance->GetEmitters())
+					{
+						const int32 EmitterNumParticles = EmitterInstance->GetNumParticles();
+						if (EmitterNumParticles > 0)
+						{
+							EmitterParticleEnds.Add(FName(*EmitterInstance->GetEmitterHandle().GetUniqueInstanceName()), Age);
+						}
+						NumParticles += EmitterNumParticles;
+						SpawnedParticles += EmitterInstance->GetTotalSpawnedParticles();
+					}
+					if (SpawnedParticles > PreviousSpawnedParticles)
+					{
+						SpawnEnd = Age;
+						PreviousSpawnedParticles = SpawnedParticles;
+					}
+					if (NumParticles > 0)
+					{
+						ParticleEnd = Age;
+					}
+				}
+				if (SystemInstance == nullptr || Component->IsComplete())
+				{
+					CompleteTime = Age;
+				}
+			}
+			if (!CompleteTime.IsSet())
+			{
+				Note = TEXT("Did not complete");
+			}
+		}
+
+		PreviewScene.RemoveComponent(Component);
+		Component->DestroyComponent();
+
+		// Which emitters still had particles after the system was resolved to be over, and what each was resolved as.
+		TArray<FString> LateEmitters;
+		for (const FNiagaraPlaybackTypeEmitterResult& EmitterResult : Result.Emitters)
+		{
+			const float* EmitterParticleEnd = EmitterParticleEnds.Find(EmitterResult.EmitterName);
+			if (EmitterParticleEnd != nullptr && *EmitterParticleEnd > TotalDuration + TickDeltaSeconds)
+			{
+				LateEmitters.Add(FString::Printf(
+					TEXT("%s %s resolved %s simulated %s spawn %s loop %s mode %s lifetime %s %s"),
+					*EmitterResult.EmitterName.ToString(),
+					LexToString(EmitterResult.Code),
+					EmitterResult.End.IsSet() ? *FString::SanitizeFloat(EmitterResult.End.GetValue()) : TEXT("unset"),
+					*FString::SanitizeFloat(*EmitterParticleEnd),
+					EmitterResult.SpawnEnd.IsSet() ? *FString::SanitizeFloat(EmitterResult.SpawnEnd.GetValue()) : TEXT("unset"),
+					EmitterResult.LoopBehavior.IsEmpty() ? TEXT("none") : *EmitterResult.LoopBehavior.Replace(TEXT(" "), TEXT("")),
+					EmitterResult.LifeCycleMode.IsEmpty() ? TEXT("none") : *EmitterResult.LifeCycleMode.Replace(TEXT(" "), TEXT("")),
+					EmitterResult.MaxParticleLifetime.IsSet() ? *FString::SanitizeFloat(EmitterResult.MaxParticleLifetime.GetValue()) : TEXT("unset"),
+					EmitterResult.bKillsParticlesWhenInactive ? TEXT("kills") : TEXT("keeps")));
+			}
+		}
+		if (LateEmitters.Num() > 0)
+		{
+			// The reasons the system as a whole was classified with, which say how the system state ends it.
+			for (const FNiagaraPlaybackTypeReason& Reason : Result.Reasons)
+			{
+				if (Reason.EmitterName.IsNone())
+				{
+					LateEmitters.Add(FString::Printf(TEXT("system %s"), LexToString(Reason.Code)));
+				}
+			}
+		}
+
+		Output.Logf(
+			TEXT("%s,%s,%s,%s,%s,%s,%s,%s,%s"),
+			*NiagaraSystem.GetPathName(),
+			*FString::SanitizeFloat(SpawnDuration),
+			*FString::SanitizeFloat(TotalDuration),
+			SpawnEnd.IsSet() ? *FString::SanitizeFloat(SpawnEnd.GetValue()) : TEXT(""),
+			ParticleEnd.IsSet() ? *FString::SanitizeFloat(ParticleEnd.GetValue()) : TEXT(""),
+			CompleteTime.IsSet() ? *FString::SanitizeFloat(CompleteTime.GetValue()) : TEXT(""),
+			NiagaraSystem.HasAnyGPUEmitters() ? TEXT("GPU") : TEXT(""),
+			Note,
+			*FString::Join(LateEmitters, TEXT(" | "))
+		);
+		Output.Flush();
 	}
 
 	void RunValidation(FArchive* Output, UNiagaraSystem* NiagaraSystem)
@@ -88,6 +290,20 @@ UNiagaraSystemAuditCommandlet::UNiagaraSystemAuditCommandlet(const FObjectInitia
 	: Super(ObjectInitializer)
 {
 }
+
+static FAutoConsoleCommand GNiagaraSystemAuditCommand(
+	TEXT("fx.Niagara.SystemAudit"),
+	TEXT("Runs the Niagara system audit inside the editor, taking the same arguments as the NiagaraSystemAudit commandlet. Audits that simulate systems, such as -SimulatePlayback, only work this way."),
+	FConsoleCommandWithArgsDelegate::CreateLambda(
+		[](const TArray<FString>& Args)
+		{
+			UNiagaraSystemAuditCommandlet* Commandlet = NewObject<UNiagaraSystemAuditCommandlet>();
+			Commandlet->AddToRoot();
+			Commandlet->Main(FString::Join(Args, TEXT(" ")));
+			Commandlet->RemoveFromRoot();
+		}
+	)
+);
 
 int32 UNiagaraSystemAuditCommandlet::Main(const FString& Params)
 {
@@ -174,6 +390,30 @@ int32 UNiagaraSystemAuditCommandlet::Main(const FString& Params)
 	// Example: -run=NiagaraSystemAuditCommandlet -FindDataInterfaceHardReferences
 	bFindDataInterfaceHardReferences = FParse::Param(*Params, TEXT("FindDataInterfaceHardReferences"));
 
+	// Capture what playback type each system resolves to, and for one shots the durations or why they could not be resolved
+	// Example: -run=NiagaraSystemAuditCommandlet -CapturePlaybackInfo
+	bCapturePlaybackInfo = FParse::Param(*Params, TEXT("CapturePlaybackInfo"));
+
+	// Play the one shots that resolved a duration to see whether they finish within it, optionally only every Nth one
+	// Example: -ExecCmds="fx.Niagara.SystemAudit -CapturePlaybackInfo -SimulatePlayback -SimulatePlaybackStride=8"
+	bSimulatePlayback = bCapturePlaybackInfo && FParse::Param(*Params, TEXT("SimulatePlayback"));
+	FParse::Value(*Params, TEXT("SimulatePlaybackStride="), SimulatePlaybackStride);
+	SimulatePlaybackStride = FMath::Max(SimulatePlaybackStride, 1);
+	if (bSimulatePlayback && (IsRunningCommandlet() || !FApp::CanEverRender()))
+	{
+		// A world gets no FX system in a commandlet, so no system can activate there.
+		UE_LOGF(LogNiagaraSystemAuditCommandlet, Warning, "SimulatePlayback is ignored, Niagara systems only run inside the editor with rendering. Run the audit with the fx.Niagara.SystemAudit console command instead.");
+		bSimulatePlayback = false;
+	}
+	if (bSimulatePlayback)
+	{
+		NiagaraPlaybackSimulation.Reset(GetOutputFile(TEXT("NiagaraSystemsPlaybackSimulation")));
+		if (NiagaraPlaybackSimulation.IsValid())
+		{
+			NiagaraPlaybackSimulation->Logf(TEXT("System,Spawn Duration,Total Duration,Simulated Spawn End,Simulated Particle End,Simulated Complete,GPU,Note,Late Emitters"));
+		}
+	}
+
 	// Validation enabled?
 	bool bRunValidation = false;
 	FParse::Bool(*Params, TEXT("RunValidation="), bRunValidation);
@@ -213,11 +453,16 @@ int32 UNiagaraSystemAuditCommandlet::Main(const FString& Params)
 				IncludeOnlyPackages.Add(FName(Entry));
 			}
 		}
+		else
+		{
+			UE_LOGF(LogNiagaraSystemAuditCommandlet, Warning, "IncludeOnlyPackages file '%ls' was not found, every system will be audited", *IncludeOnlyPackagesFileName);
+		}
 	}
 
 	ProcessNiagaraSystems();
 	DumpResults();
 	NiagaraValidationIssues.Reset();
+	NiagaraPlaybackSimulation.Reset();
 
 	return 0;
 }
@@ -260,9 +505,12 @@ bool UNiagaraSystemAuditCommandlet::ProcessNiagaraSystems()
 	FString LastPackageName = TEXT("");
 	UPackage* CurrentPackage = nullptr;
 
-	const bool bColledGarbage = NiagaraValidationIssues.IsValid();
+	const bool bColledGarbage = NiagaraValidationIssues.IsValid() || bCapturePlaybackInfo;
 	const int32 CollectGarbageFrequency = 256;
 	int32 CollectGarabageCounter = 0;
+
+	TUniquePtr<FPreviewScene> PlaybackPreviewScene;
+	int32 NumPlaybackSimulationCandidates = 0;
 
 	for (const FAssetData& AssetIt : AssetList)
 	{
@@ -573,6 +821,19 @@ bool UNiagaraSystemAuditCommandlet::ProcessNiagaraSystems()
 			NiagaraSystemsWithDataInterfaceHardReferences.Add(FString::Printf(TEXT("%s,%s"), *NiagaraSystem->GetPathName(), *FString::Join(SystemDataInterfaceHardReferences, TEXT(" "))));
 		}
 
+		if (bCapturePlaybackInfo)
+		{
+			const FNiagaraPlaybackTypeResult PlaybackResult = CapturePlaybackInfo(*NiagaraSystem, NiagaraSystemsPlaybackInfo, NiagaraPlaybackDurationIssues);
+			if (NiagaraPlaybackSimulation.IsValid() && PlaybackResult.SpawnDuration.IsSet() && PlaybackResult.TotalDuration.IsSet() && (NumPlaybackSimulationCandidates++ % SimulatePlaybackStride) == 0)
+			{
+				if (!PlaybackPreviewScene.IsValid())
+				{
+					PlaybackPreviewScene = MakeUnique<FPreviewScene>(FPreviewScene::ConstructionValues());
+				}
+				SimulatePlayback(*NiagaraSystem, *PlaybackPreviewScene, PlaybackResult, *NiagaraPlaybackSimulation);
+			}
+		}
+
 		// Run validation last as it will potentially modify the asset
 		if (NiagaraValidationIssues.IsValid())
 		{
@@ -581,8 +842,12 @@ bool UNiagaraSystemAuditCommandlet::ProcessNiagaraSystems()
 
 		if (bColledGarbage && (++CollectGarabageCounter >= CollectGarbageFrequency) )
 		{
+			UE_LOGF(LogNiagaraSystemAuditCommandlet, Display, "Processed %d of %d Niagara systems", int32(&AssetIt - AssetList.GetData()) + 1, AssetList.Num());
 			CollectGarabageCounter = 0;
 			::CollectGarbage(RF_NoFlags);
+			// The collection may have taken the package with it.
+			LastPackageName.Reset();
+			CurrentPackage = nullptr;
 		}
 	}
 
@@ -656,9 +921,26 @@ void UNiagaraSystemAuditCommandlet::DumpResults()
 		}
 	}
 
+	if (bCapturePlaybackInfo)
+	{
+		DumpSimpleSet(NiagaraSystemsPlaybackInfo, TEXT("NiagaraSystemsPlaybackInfo"), TEXT("System,Playback Type,Reason,Spawn Duration,Total Duration,Duration Issues"));
+
+		if (FArchive* OutputStream = GetOutputFile(TEXT("NiagaraPlaybackDurationIssues")))
+		{
+			NiagaraPlaybackDurationIssues.ValueSort([](const FPlaybackDurationIssueUsage& Lhs, const FPlaybackDurationIssueUsage& Rhs) { return Lhs.SystemCount > Rhs.SystemCount; });
+			OutputStream->Logf(TEXT("System Count,Example System,Issue"));
+			for (const TPair<FString, FPlaybackDurationIssueUsage>& IssueUsage : NiagaraPlaybackDurationIssues)
+			{
+				OutputStream->Logf(TEXT("%d,%s,\"%s\""), IssueUsage.Value.SystemCount, *IssueUsage.Value.ExampleSystem, *IssueUsage.Key);
+			}
+			OutputStream->Close();
+			delete OutputStream;
+		}
+	}
+
 	if (bRendererDetailed)
 	{
-		DumpSimpleSet(NiagaraRibbonRenderers, TEXT("NiagaraRibbonRenderers"), TEXT("Name,TessellationMode,GPU"));
+		DumpSimpleSet(NiagaraRibbonRenderers,TEXT("NiagaraRibbonRenderers"), TEXT("Name,TessellationMode,GPU"));
 	}
 }
 
