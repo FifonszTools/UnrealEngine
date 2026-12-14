@@ -156,6 +156,17 @@ namespace verse
 		}
 	}
 
+	void player_input::AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector)
+	{
+		Super::AddReferencedObjects(InThis, Collector);
+
+		player_input* This = static_cast<player_input*>(InThis);
+		for (TPair<TObjectKey<const UInputAction>, TObjectPtr<verse::input_action>>& Pair : This->SynthesizedVerseActions)
+		{
+			Collector.AddReferencedObject(Pair.Value, This);
+		}
+	}
+
 	input_events* player_input::FindOrCreateInputEvents_Client(uint32 Serial)
 	{
 		if (const TWeakObjectPtr<input_events>* Existing = ClientInputEventsBySerial.Find(Serial))
@@ -424,6 +435,15 @@ namespace verse
 
 	void player_input::ReleaseSceneGraphAssetsUnder(FStringView MountedAssetPath)
 	{
+		for (TMap<TObjectKey<const UInputAction>, TObjectPtr<verse::input_action>>::TIterator It = SynthesizedVerseActions.CreateIterator(); It; ++It)
+		{
+			const UInputAction* NativeAction = It.Key().ResolveObjectPtr();
+			if (!NativeAction || UVerseReplicatedInputDataComponent::IsAssetUnderMountedPath(NativeAction, MountedAssetPath))
+			{
+				It.RemoveCurrent();
+			}
+		}
+
 		// As a reset does, scoped to the released mappings: cancelling one of these handles afterwards does nothing.
 		// ReleaseAssetsUnder already dropped the holds on released contexts; a handle released only for its
 		// input_mapping gives its hold back here, since nothing can cancel it any more.
@@ -645,6 +665,17 @@ namespace verse
 			{
 				continue;
 			}
+			// A client in the same process (PIE) holds replicated copies of this server's wrappers.
+			// Those can't be referenced from server state, so only candidates of no world or of this one qualify.
+			if (const UWorld* CandidateWorld = Candidate->GetWorld(); CandidateWorld && CandidateWorld != GetWorld())
+			{
+				continue;
+			}
+			// Another player's synthesized input_action lives only as long as that player's component holds it.
+			if (const UVerseReplicatedInputDataComponent* CandidateOwner = Candidate->GetTypedOuter<UVerseReplicatedInputDataComponent>(); CandidateOwner && CandidateOwner != this)
+			{
+				continue;
+			}
 			const TSoftObjectPtr<UObject>& CandidatePath = Candidate->GetSoftObjectPtr();
 			if (CandidatePath.Get() == NativeAction)
 			{
@@ -669,13 +700,22 @@ namespace verse
 		// it, and only the mapping asset exists on the Verse side. Build an asset reference from the
 		// native path so the event still arrives; its Action will not compare equal to the digest
 		// constants.
-		TNonNullPtr<verse::asset> Asset = verse::Assets::MakeAsset(
-			verse::subtype<verse::asset>(verse::input_action::StaticClass()),
-			FStringToVerseString(NativeAction->GetPathName()));
-
-		verse::input_action* Synthesized = Cast<verse::input_action>(Asset.Get());
+		//
+		// No digest declares this action, so clients only get the wrapper once the server replicates it.
+		// Creating it in this component's content scope outers it in the server world,
+		// which InitializeNetworkReplication needs to find the replication subsystem.
+		verse::input_action* Synthesized = nullptr;
+		{
+			UContentScopeRepository::FScopeGuard ScopeGuard(UEntityVerseEngineSubsystem::Get()->GetContentScopeRepository(), this);
+			TNonNullPtr<verse::asset> Asset = verse::Assets::MakeAsset(
+				verse::subtype<verse::asset>(verse::input_action::StaticClass()),
+				FStringToVerseString(NativeAction->GetPathName()));
+			Synthesized = Cast<verse::input_action>(Asset.Get());
+		}
 		if (Synthesized)
 		{
+			Synthesized->InitializeNetworkReplication();
+			SynthesizedVerseActions.Add(NativeAction, Synthesized);
 			VerseActionCache.Add(NativeAction, Synthesized);
 		}
 		return Synthesized;

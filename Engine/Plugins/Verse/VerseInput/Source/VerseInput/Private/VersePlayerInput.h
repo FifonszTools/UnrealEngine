@@ -95,6 +95,8 @@ namespace verse
 		virtual UVerseInputEventsBase* FindCurrentInputEvents(const UInputAction* InputAction) override;
 		virtual void ForEachUsableClientInputEvents(TFunctionRef<void(const UVerseInputEventsBase&)> Visit) const override;
 
+		static void AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector);
+
 		TPtr<Einput_method> PreferredInputMethod;
 		TPtr<verse::available_input_devices> AvailableInputDevices;
 		TPtr<bool> SupportsPortrait;
@@ -156,6 +158,10 @@ namespace verse
 		// Cache for ResolveVerseInputAction. GetInputEvents fills it too, since it holds both objects.
 		// Weak: the garbage collector does not see this map, so a collected asset must read as empty.
 		TMap<TObjectKey<const UInputAction>, TWeakObjectPtr<verse::input_action>> VerseActionCache;
+
+		// Server: the input_actions ResolveVerseInputAction made for actions no Verse code names, reported to the garbage collector
+		// by AddReferencedObjects. Held so Event.Action keeps its identity, and clients their replicated copy, when Verse keeps no reference.
+		TMap<TObjectKey<const UInputAction>, TObjectPtr<verse::input_action>> SynthesizedVerseActions;
 
 		// Server: the serial of the input_events GetInputEvents made last.
 		uint32 LastInputEventsSerial = 0;
