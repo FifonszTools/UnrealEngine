@@ -208,7 +208,7 @@ bool FGaussianSplatEditorToolkit::PromptToApplyPendingChanges(const FText& Messa
 {
 	UGaussianSplatEditorEdMode* SplatMode = GetSplatMode();
 	const int64 NumPending = SplatMode ? SplatMode->GetNumPendingChanges() : 0;
-	if (NumPending == 0 || FApp::IsUnattended() || GIsRunningUnattendedScript)
+	if (NumPending == 0 || FApp::IsUnattended() || UE::IsRunningUnattendedScript())
 	{
 		return true;
 	}

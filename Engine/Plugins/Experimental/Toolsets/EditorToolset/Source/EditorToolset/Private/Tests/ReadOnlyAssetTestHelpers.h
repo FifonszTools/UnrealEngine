@@ -15,7 +15,6 @@
 #include "Misc/Guid.h"
 #include "Misc/NamePermissionList.h"
 #include "ObjectTools.h"
-#include "Templates/UnrealTemplate.h"
 #include "UObject/Class.h"
 #include "UObject/EnumProperty.h"
 #include "UObject/FieldIterator.h"
@@ -66,7 +65,7 @@ namespace UE::EditorToolset::Testing
 			}
 			if (!LiveAssets.IsEmpty())
 			{
-				TGuardValue<bool> UnattendedScriptGuard(GIsRunningUnattendedScript, true);
+				UE::FUnattendedScriptScope UnattendedScriptGuard;
 				::ObjectTools::ForceDeleteObjects(LiveAssets, /*ShowConfirmation=*/false);
 			}
 

@@ -584,7 +584,7 @@ bool UDNA3AssetFactory::IsInteractiveImport() const
 	{
 		return AutomatedImportData == nullptr && (AssetImportTask == nullptr || !AssetImportTask->bAutomated);
 	}
-	return !IsAutomatedImport() && !FApp::IsUnattended() && !IsRunningCommandlet() && !GIsRunningUnattendedScript &&
+	return !IsAutomatedImport() && !FApp::IsUnattended() && !IsRunningCommandlet() && !UE::IsRunningUnattendedScript() &&
 		FSlateApplication::IsInitialized() && FSlateApplication::Get().CanAddModalWindow();
 }
 

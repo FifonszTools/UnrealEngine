@@ -62,7 +62,7 @@ namespace UE::DaySequence::Tests
 
 	UWorld* NewMap()
 	{
-		TGuardValue<bool> UnattendedScriptGuard(GIsRunningUnattendedScript, true);
+		UE::FUnattendedScriptScope UnattendedScriptGuard;
 		return GEditor->NewMap(/*bIsPartitionedWorld=*/false);
 	}
 
