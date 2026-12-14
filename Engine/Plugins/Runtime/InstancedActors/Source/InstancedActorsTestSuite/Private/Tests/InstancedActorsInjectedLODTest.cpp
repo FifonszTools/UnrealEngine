@@ -26,7 +26,7 @@ void FInstancedActorsInjectedLODTest::GetTests(TArray<FString>& OutBeautifiedNam
 {
 	for (const TCHAR* Name : { TEXT("Detailed"), TEXT("NonHydratingDetailed"), TEXT("Low"), TEXT("Off"),
 		TEXT("CoalescedAppends"), TEXT("TransitionWithAppend"), TEXT("DestroyedSuffix"), TEXT("Restart"),
-		TEXT("ClientLow"), TEXT("RemoveAllInjected"), TEXT("CookedCounterIndependence") })
+		TEXT("ClientLow"), TEXT("RemoveAllInjected"), TEXT("CookedCounterIndependence"), TEXT("FreedViewerSlot") })
 	{
 		OutBeautifiedNames.Add(Name);
 		OutTestCommands.Add(Name);
@@ -36,6 +36,9 @@ void FInstancedActorsInjectedLODTest::GetTests(TArray<FString>& OutBeautifiedNam
 bool FInstancedActorsInjectedLODTest::RunTest(const FString& Parameters)
 {
 	const bool bCookedCounterIndependence = Parameters == TEXT("CookedCounterIndependence");
+	// a viewer slot that UMassLODSubsystem has freed sits at the world's origin, so this case puts the instances there
+	const bool bFreedViewerSlot = Parameters == TEXT("FreedViewerSlot");
+	const FVector ManagerLocation = bFreedViewerSlot ? FVector::ZeroVector : FVector(10000, 0, 0);
 	FTestConsoleVariable EnableAdds(TEXT("IA.EnableExperimentalInstanceInjection"));
 	EnableAdds.Set(bCookedCounterIndependence ? TEXT("0") : TEXT("1"));
 	FTestConsoleVariable DeferSpawning(TEXT("IA.DeferSpawnEntities"));
@@ -57,7 +60,7 @@ bool FInstancedActorsInjectedLODTest::RunTest(const FString& Parameters)
 	UWorld* World = TestWorld.GetWorld();
 	auto* Manager = World->SpawnActor<AInstancedActorsInjectedTestManager>();
 	if (!TestNotNull(TEXT("The manager exists"), Manager)) { return false; }
-	Manager->SetActorLocation(FVector(10000, 0, 0));
+	Manager->SetActorLocation(ManagerLocation);
 	UInstancedActorsData& Cooked = Manager->GetOrCreateActorInstanceData(bCookedCounterIndependence ? AInstancedActorsInjectedTestMeshActor::StaticClass() : AActor::StaticClass(), FInstancedActorsTagSet(), false);
 	Cooked.AddInstance(FTransform::Identity, false);
 	Cooked.SetupLoadedInstances();
@@ -128,13 +131,21 @@ bool FInstancedActorsInjectedLODTest::RunTest(const FString& Parameters)
 	{
 		ExpectedLOD = EInstancedActorsBulkLOD::Low;
 	}
-	if (Parameters == TEXT("Off")) { ExpectedLOD = EInstancedActorsBulkLOD::Off; }
+	if (Parameters == TEXT("Off") || bFreedViewerSlot) { ExpectedLOD = EInstancedActorsBulkLOD::Off; }
 	auto PlaceViewer = [&](EInstancedActorsBulkLOD LOD)
 	{
 		const float Offset = LOD == EInstancedActorsBulkLOD::Detailed ? 500.0f : LOD == EInstancedActorsBulkLOD::Medium ? 1500.0f : LOD == EInstancedActorsBulkLOD::Low ? 2500.0f : 5500.0f;
-		Viewer->SetActorLocation(FVector(10000 + Offset, 0, 0));
+		Viewer->SetActorLocation(ManagerLocation + FVector(Offset, 0, 0));
 	};
 	PlaceViewer(ExpectedLOD);
+	AStaticMeshActor* NearViewer = nullptr;
+	if (bFreedViewerSlot)
+	{
+		NearViewer = World->SpawnActor<AStaticMeshActor>();
+		NearViewer->GetStaticMeshComponent()->SetMobility(EComponentMobility::Movable);
+		NearViewer->SetActorLocation(ManagerLocation + FVector(500.0f, 0, 0));
+		LODSubsystem->RegisterActorViewer(*NearViewer);
+	}
 	LODSubsystem->RegisterActorViewer(*Viewer);
 
 	TArray<TStrongObjectPtr<UMassProcessor>> Processors;
@@ -227,6 +238,16 @@ bool FInstancedActorsInjectedLODTest::RunTest(const FString& Parameters)
 		return !HasAnyErrors();
 	}
 
+	if (bFreedViewerSlot)
+	{
+		// a viewer gets its slot when the viewers are synchronized, and can only be unregistered after that
+		++GFrameCounter;
+		LODSubsystem->GetSynchronizedViewers();
+		LODSubsystem->UnregisterActorViewer(*NearViewer);
+		++GFrameCounter;
+		const bool bHasFreedSlot = LODSubsystem->GetSynchronizedViewers().ContainsByPredicate([](const FViewerInfo& ViewerInfo) { return !ViewerInfo.Handle.IsValid(); });
+		TestTrue(TEXT("The unregistered viewer leaves a freed slot behind"), bHasFreedSlot);
+	}
 	TickLOD();
 	CheckRepresentation(ExpectedLOD == EInstancedActorsBulkLOD::Off ? 0 : 1, false);
 	if (HasAnyErrors()) { return false; }
