@@ -129,6 +129,7 @@ namespace UE::WebTests::SslTests
 
 static const TCHAR* const MockStatusOkPath = TEXT("/webtests/httptests/mock_status/200/");
 static const TCHAR* const EchoPath = TEXT("/webtests/websocketstests/echo/");
+static const TCHAR* const CloseOnReceiveMessagePath = TEXT("/webtests/websocketstests/close_on_receive_message/");
 
 /** Skips the running test when the server info is unavailable */
 inline void RequireSslTestEnv()
@@ -441,8 +442,12 @@ class FSslWebSocketFixture : public FExpectedLogs
 public:
 	enum class EExpectation : uint8
 	{
-		/** Connects, echoes one message and closes */
+		/** Connects, has every message echoed back in the order sent and closes */
 		EchoRoundTrip,
+		/** Connects, sends one message and is closed by the server as a normal closure */
+		ClosedByServer,
+		/** Connects and is still open when the fixture shuts the module down */
+		OpenAtShutdown,
 		/** Never connects and reports a connection error */
 		ConnectionError,
 		/** Never connects; reporting either a connection error or a close is accepted */
@@ -500,8 +505,25 @@ public:
 			switch (Expectation)
 			{
 			case EExpectation::EchoRoundTrip:
+			{
+				INFO("echoes received: " << NumEchoesReceived << ", length of the message which was not the next echo: " << UnexpectedMessageLength);
 				CHECK(bConnected);
-				CHECK(bEchoReceived);
+				CHECK(NumEchoesReceived == MessagesToEcho.Num());
+				CHECK_FALSE(bUnexpectedMessage);
+				CHECK_FALSE(bConnectionError);
+				break;
+			}
+			case EExpectation::ClosedByServer:
+				CHECK(bConnected);
+				CHECK(bClosed);
+				// An answer makes this fixture close the connection, which would look the same from here on
+				CHECK_FALSE(bUnexpectedMessage);
+				CHECK(ClosedStatusCode == NormalClosureStatusCode);
+				CHECK_FALSE(bConnectionError);
+				break;
+			case EExpectation::OpenAtShutdown:
+				CHECK(bConnected);
+				CHECK_FALSE(bClosed);
 				CHECK_FALSE(bConnectionError);
 				break;
 			case EExpectation::ConnectionError:
@@ -540,9 +562,9 @@ public:
 		LogSsl.SetVerbosity(OldSslVerbosity);
 	}
 
-	FString ScenarioUrl(EScenario Scenario) const
+	FString ScenarioUrl(EScenario Scenario, const TCHAR* Path = UE::WebTests::SslTests::EchoPath) const
 	{
-		return Settings.WssUrlBase(GetSslTestEnv().GetPort(Scenario)) + UE::WebTests::SslTests::EchoPath;
+		return Settings.WssUrlBase(GetSslTestEnv().GetPort(Scenario)) + Path;
 	}
 
 	/**
@@ -579,7 +601,28 @@ public:
 	/** Connects, sends one message and expects it echoed back */
 	void ExpectEcho(const FString& InUrl)
 	{
+		ExpectEchoes(InUrl, { FString(TEXT("hi ssl websockets tests")) });
+	}
+
+	/** Connects, sends every message at once and expects each echoed back whole, in the order sent */
+	void ExpectEchoes(const FString& InUrl, TArray<FString>&& Messages)
+	{
+		MessagesToEcho = MoveTemp(Messages);
 		Start(InUrl, EExpectation::EchoRoundTrip);
+	}
+
+	/** Connects to a path where the server closes the connection once it receives a message, and expects a normal closure */
+	void ExpectClosedByServer(const FString& InUrl)
+	{
+		Start(InUrl, EExpectation::ClosedByServer);
+	}
+
+	/** Connects and leaves the connection open for the module shutdown of the fixture teardown */
+	void ExpectOpenAtShutdown(const FString& InUrl)
+	{
+		// libwebsockets warns about the connection the shutdown cancels, depending on timing
+		ExpectConnectionFailureLogs();
+		Start(InUrl, EExpectation::OpenAtShutdown);
 	}
 
 	/** Expects the connection to fail with a connection error and never connect */
@@ -615,28 +658,48 @@ private:
 		WebSocket->OnConnected().AddLambda([this]()
 		{
 			bConnected = true;
-			if (Expectation == EExpectation::EchoRoundTrip)
+			switch (Expectation)
 			{
-				WebSocket->Send(EchoMessage);
-			}
-			else
-			{
+			case EExpectation::EchoRoundTrip:
+				for (const FString& Message : MessagesToEcho)
+				{
+					WebSocket->Send(Message);
+				}
+				break;
+			case EExpectation::ClosedByServer:
+				WebSocket->Send(TEXT("close me"));
+				break;
+			case EExpectation::OpenAtShutdown:
+				RequestQuit();
+				break;
+			default:
 				WebSocket->Close();
+				break;
 			}
 		});
 
 		WebSocket->OnMessage().AddLambda([this](const FString& Message)
 		{
-			if (Message == EchoMessage)
+			if (MessagesToEcho.IsValidIndex(NumEchoesReceived) && Message == MessagesToEcho[NumEchoesReceived])
 			{
-				bEchoReceived = true;
+				++NumEchoesReceived;
+				if (NumEchoesReceived == MessagesToEcho.Num())
+				{
+					WebSocket->Close();
+				}
+			}
+			else if (!bUnexpectedMessage)
+			{
+				bUnexpectedMessage = true;
+				UnexpectedMessageLength = Message.Len();
 				WebSocket->Close();
 			}
 		});
 
-		WebSocket->OnClosed().AddLambda([this](int32 /*StatusCode*/, const FString& /*Reason*/, bool /*bWasClean*/)
+		WebSocket->OnClosed().AddLambda([this](int32 StatusCode, const FString& /*Reason*/, bool /*bWasClean*/)
 		{
 			bClosed = true;
+			ClosedStatusCode = StatusCode;
 			RequestQuit();
 		});
 
@@ -650,18 +713,22 @@ private:
 		WebSocket->Connect();
 	}
 
-	const FString EchoMessage = TEXT("hi ssl websockets tests");
+	static constexpr int32 NormalClosureStatusCode = 1000;
 
 	FWebTestTickRunner TickRunner;
 	FWebSocketsModule* WebSocketsModule = nullptr;
 	TSharedPtr<IWebSocket> WebSocket;
 	FTSTicker::FDelegateHandle DeadlineHandle;
 	TArray<FString> PinnedDomains;
+	TArray<FString> MessagesToEcho;
 	FString Url;
 	FString ConnectionErrorMessage;
 	EExpectation Expectation = EExpectation::EchoRoundTrip;
 	bool bConnected = false;
-	bool bEchoReceived = false;
+	int32 NumEchoesReceived = 0;
+	int32 UnexpectedMessageLength = 0;
+	int32 ClosedStatusCode = 0;
+	bool bUnexpectedMessage = false;
 	bool bClosed = false;
 	bool bConnectionError = false;
 	bool bTimedOut = false;
@@ -677,6 +744,38 @@ using namespace UE::WebTests::SslTests;
 // ------------------------------------------------------------------------------------------------
 // Http
 // ------------------------------------------------------------------------------------------------
+
+/** A message which crosses a TLS port in several records, as a record carries up to 16 KB. */
+static constexpr int32 LongMessageBytes = 48 * 1024;
+
+static FString MakeLongMessage()
+{
+	FString Message;
+	Message.Reserve(LongMessageBytes);
+	for (int32 Index = 0; Index < LongMessageBytes; ++Index)
+	{
+		Message.AppendChar(static_cast<TCHAR>(TEXT('a') + Index % 26));
+	}
+	return Message;
+}
+
+/**
+ * As long as MakeLongMessage(), of characters which take 2, 3 and 4 bytes on the wire. The one-byte character in front
+ * shifts them, so that the pieces a receiver gets the message in end inside characters of each length.
+ */
+static FString MakeLongMultiByteMessage()
+{
+	// U+00E9, U+20AC and U+1F600 as UTF-8
+	const FUTF8ToTCHAR Characters("\xC3\xA9" "\xE2\x82\xAC" "\xF0\x9F\x98\x80");
+	constexpr int32 BytesPerRepeat = 2 + 3 + 4;
+	FString Message;
+	Message.AppendChar(TEXT('a'));
+	for (int32 Index = 0; Index < LongMessageBytes / BytesPerRepeat; ++Index)
+	{
+		Message.Append(Characters.Get(), Characters.Length());
+	}
+	return Message;
+}
 
 TEST_CASE("SSL test root is loaded and peer verification is enabled", HTTP_TAG SSL_TAG)
 {
@@ -1183,6 +1282,80 @@ TEST_CASE("WebSockets wss connects over TLS 1.3", WEBSOCKETS_TAG SSL_TAG)
 	WebSockets.ExpectEcho(WebSockets.ScenarioUrl(EScenario::Tls13Only));
 }
 
+TEST_CASE("WebSockets wss connects over TLS 1.2", WEBSOCKETS_TAG SSL_TAG)
+{
+	RequireScenario(EScenario::Tls12Only);
+	RequireWssTrustsTestRoot();
+
+	FSslWebSocketFixture WebSockets;
+	WebSockets.ExpectEcho(WebSockets.ScenarioUrl(EScenario::Tls12Only));
+}
+
+TEST_CASE("WebSockets wss echoes several messages in order on one connection", WEBSOCKETS_TAG SSL_TAG)
+{
+	RequireScenario(EScenario::Valid);
+	RequireWssTrustsTestRoot();
+
+	TArray<FString> Messages;
+	for (int32 Index = 0; Index < 20; ++Index)
+	{
+		Messages.Add(FString::Printf(TEXT("wss message %d"), Index));
+	}
+
+	FSslWebSocketFixture WebSockets;
+	WebSockets.ExpectEchoes(WebSockets.ScenarioUrl(EScenario::Valid), MoveTemp(Messages));
+}
+
+TEST_CASE("WebSockets wss echoes a message larger than one TLS record", WEBSOCKETS_TAG SSL_TAG)
+{
+	RequireScenario(EScenario::Valid);
+	RequireWssTrustsTestRoot();
+
+	// A TLS record carries up to 16 KB, so the message crosses the TLS port in several records each way
+	FSslWebSocketFixture WebSockets;
+	WebSockets.ExpectEchoes(WebSockets.ScenarioUrl(EScenario::Valid), { MakeLongMessage() });
+}
+
+TEST_CASE("WebSockets wss echoes a large message of characters which take several bytes", WEBSOCKETS_TAG SSL_TAG)
+{
+	RequireScenario(EScenario::Valid);
+	RequireWssTrustsTestRoot();
+
+	FSslWebSocketFixture WebSockets;
+	WebSockets.ExpectEchoes(WebSockets.ScenarioUrl(EScenario::Valid), { MakeLongMultiByteMessage() });
+}
+
+TEST_CASE("WebSockets wss can be closed by server", WEBSOCKETS_TAG SSL_TAG)
+{
+	RequireScenario(EScenario::Valid);
+	RequireWssTrustsTestRoot();
+
+	FSslWebSocketFixture WebSockets;
+	WebSockets.ExpectClosedByServer(WebSockets.ScenarioUrl(EScenario::Valid, CloseOnReceiveMessagePath));
+}
+
+TEST_CASE("WebSockets module can shut down while a wss connection is open", WEBSOCKETS_TAG SSL_TAG)
+{
+	RequireScenario(EScenario::Valid);
+	RequireWssTrustsTestRoot();
+
+	FSslWebSocketFixture WebSockets;
+	WebSockets.ExpectOpenAtShutdown(WebSockets.ScenarioUrl(EScenario::Valid));
+}
+
+// Both requests run through the same TLS port at once, each on the TLS setup of its own module
+TEST_CASE("WebSockets wss and https request to the same port succeed together", WEBSOCKETS_TAG HTTP_TAG SSL_TAG)
+{
+	RequireScenario(EScenario::Valid);
+	RequireHttpTrustsTestRoot();
+	RequireWssTrustsTestRoot();
+
+	FSslHttpFixture Http;
+	FSslWebSocketFixture WebSockets;
+	Http.ExpectSequentialSuccess(Http.ScenarioUrl(EScenario::Valid), 5);
+	WebSockets.ExpectEcho(WebSockets.ScenarioUrl(EScenario::Valid));
+}
+
 // The libwebsockets backend does not always report a failed handshake on this port: it can keep the connection
 // pending until the deadline instead, and a connection left pending that way can disturb the cases after it. The
 // case is hidden and kept out of the [WebSockets] and [SSL] runs: run it with "[SslDiagnostics]".
@@ -1232,6 +1405,72 @@ TEST_CASE("WebSockets wss to plain ws port fails", "[.][SslDiagnostics][!mayfail
 
 	FSslWebSocketFixture WebSockets;
 	WebSockets.ExpectConnectionError(WebSockets.Settings.WssUrlBase(WebSockets.Settings.WebServerWsPort) + EchoPath);
+}
+
+/**
+ * Skips the running test unless the server provides a port where its WebSocket server terminates TLS itself, fails it
+ * when that port cannot be reached, and returns the port. The other wss cases reach the WebSocket server through the
+ * scenario proxy.
+ */
+static uint32 RequireDirectWssPort()
+{
+	RequireSslTestEnv();
+
+	const FWebTestSettings Settings;
+	if (Settings.WebServerIp != TEXT("127.0.0.1"))
+	{
+		SKIP("Runs only against a local server, -web_server_ip=127.0.0.1");
+	}
+
+	// A server built before the port existed, or one that could not start it, reports none.
+	const uint32 Port = GetSslTestEnv().DirectWssPort;
+	if (Port == 0)
+	{
+		SKIP("SSL test server does not provide its direct wss port");
+	}
+
+	FString ProbeError;
+	if (!IsTcpPortReachable(Settings.WebServerIp, Port, ProbeError))
+	{
+		FAIL("The direct wss port " << Port << " the server reports cannot be reached: " << TCHAR_TO_UTF8(*ProbeError));
+	}
+	return Port;
+}
+
+TEST_CASE("WebSockets wss to the port where the websocket server terminates TLS itself echoes messages", WEBSOCKETS_TAG SSL_TAG)
+{
+	const uint32 Port = RequireDirectWssPort();
+	RequireWssTrustsTestRoot();
+
+	// The long message crosses the port in several TLS records each way
+	FSslWebSocketFixture WebSockets;
+	WebSockets.ExpectEchoes(WebSockets.Settings.WssUrlBase(Port) + EchoPath, { FString(TEXT("first")), MakeLongMessage(), FString(TEXT("last")) });
+}
+
+TEST_CASE("WebSockets wss to the port where the websocket server terminates TLS itself echoes a large message of characters which take several bytes", WEBSOCKETS_TAG SSL_TAG)
+{
+	const uint32 Port = RequireDirectWssPort();
+	RequireWssTrustsTestRoot();
+
+	FSslWebSocketFixture WebSockets;
+	WebSockets.ExpectEchoes(WebSockets.Settings.WssUrlBase(Port) + EchoPath, { MakeLongMultiByteMessage() });
+}
+
+TEST_CASE("WebSockets wss to the port where the websocket server terminates TLS itself can be closed by server", WEBSOCKETS_TAG SSL_TAG)
+{
+	const uint32 Port = RequireDirectWssPort();
+	RequireWssTrustsTestRoot();
+
+	FSslWebSocketFixture WebSockets;
+	WebSockets.ExpectClosedByServer(WebSockets.Settings.WssUrlBase(Port) + CloseOnReceiveMessagePath);
+}
+
+TEST_CASE("WebSockets ws to the port where the websocket server terminates TLS itself fails", WEBSOCKETS_TAG SSL_TAG)
+{
+	const uint32 Port = RequireDirectWssPort();
+
+	FSslWebSocketFixture WebSockets;
+	WebSockets.ExpectNeverConnects(FString::Printf(TEXT("ws://%s:%u%s"), *WebSockets.Settings.UrlHost(), Port, EchoPath));
 }
 
 TEST_CASE("WebSockets ws to wss port fails", WEBSOCKETS_TAG SSL_TAG)

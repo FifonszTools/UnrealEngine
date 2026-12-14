@@ -9,7 +9,10 @@
 #include "HAL/RunnableThread.h"
 #include "IPAddress.h"
 #include "Misc/Paths.h"
+#include "Dom/JsonObject.h"
 #include "Policies/CondensedJsonPrintPolicy.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
 #include "Sockets.h"
 #include "SocketSubsystem.h"
@@ -84,6 +87,12 @@ namespace UE::WebTestsServer::Private
 	/** Offset from the base port, and key in /webtests/ssltests/info, of the port whose TLS the HTTP server terminates. */
 	constexpr int32 DirectHttpsPortOffset = ScenarioCount;
 	static const TCHAR* const DirectHttpsPortName = TEXT("direct_https");
+
+	/** Same, of the port whose TLS the WebSocket server terminates. */
+	constexpr int32 DirectWssPortOffset = DirectHttpsPortOffset + 1;
+	static const TCHAR* const DirectWssPortName = TEXT("direct_wss");
+
+	constexpr int32 LastPortOffset = DirectWssPortOffset;
 
 	/** Byte FIFO that consumes from the front without moving the remaining bytes on every call. */
 	class FByteQueue
@@ -916,7 +925,7 @@ namespace UE::WebTestsServer::Private
 		return Socket;
 	}
 
-	static FString BuildInfoJson(const FWebTestsTlsPki& Pki, const uint32 (&Ports)[ScenarioCount], uint32 DirectHttpsPort)
+	static FString BuildInfoJson(const FWebTestsTlsPki& Pki, const uint32 (&Ports)[ScenarioCount], uint32 DirectHttpsPort, uint32 DirectWssPort)
 	{
 		FString Json;
 		TSharedRef<TJsonWriter<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>> Writer = TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Json);
@@ -937,6 +946,7 @@ namespace UE::WebTestsServer::Private
 			Writer->WriteValue(ScenarioDescriptions[ScenarioIndex].Name, static_cast<int32>(Ports[ScenarioIndex]));
 		}
 		Writer->WriteValue(DirectHttpsPortName, static_cast<int32>(DirectHttpsPort));
+		Writer->WriteValue(DirectWssPortName, static_cast<int32>(DirectWssPort));
 		Writer->WriteObjectEnd();
 
 		Writer->WriteArrayStart(TEXT("san"));
@@ -954,10 +964,40 @@ namespace UE::WebTestsServer::Private
 	static TUniquePtr<FTlsProxyThread> GTlsProxy;
 	static FRunnableThread* GTlsProxyThread = nullptr;
 	static FString GSslTestInfoJson;
-	static FString GSslTestInfoJsonWithoutDirectHttpsPort;
 	static FString GSslTestRootPem;
 	static TSharedPtr<ISslServerContext> GDirectHttpsContext;
 	static uint32 GDirectHttpsPort = 0;
+	static TSharedPtr<ISslServerContext> GDirectWssContext;
+	static uint32 GDirectWssPort = 0;
+
+	/** Reports a port of GSslTestInfoJson as 0, which tells the tests the server does not provide it. */
+	static void ReportPortAsUnavailable(const TCHAR* PortName)
+	{
+		TSharedPtr<FJsonObject> Info;
+		const TSharedPtr<FJsonObject>* Ports = nullptr;
+		if (!FJsonSerializer::Deserialize(TJsonReaderFactory<TCHAR>::Create(GSslTestInfoJson), Info) || !Info.IsValid() || !Info->TryGetObjectField(TEXT("ports"), Ports))
+		{
+			UE_LOGF(LogWebTestsTlsProxy, Error, "Could not report port %ls as unavailable: the TLS test info could not be read", PortName);
+			return;
+		}
+		(*Ports)->SetNumberField(PortName, 0);
+
+		FString Json;
+		if (!FJsonSerializer::Serialize(Info.ToSharedRef(), TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Json)))
+		{
+			UE_LOGF(LogWebTestsTlsProxy, Error, "Could not report port %ls as unavailable: the TLS test info could not be written", PortName);
+			return;
+		}
+		GSslTestInfoJson = MoveTemp(Json);
+	}
+
+	static void ResetDirectPorts()
+	{
+		GDirectHttpsContext.Reset();
+		GDirectHttpsPort = 0;
+		GDirectWssContext.Reset();
+		GDirectWssPort = 0;
+	}
 }
 
 bool StartTlsProxies(const FWebTestsTlsSettings& Settings, uint32 HttpBackendPort, uint32 WsBackendPort)
@@ -970,9 +1010,9 @@ bool StartTlsProxies(const FWebTestsTlsSettings& Settings, uint32 HttpBackendPor
 		return true;
 	}
 
-	if (Settings.BasePort == 0 || Settings.BasePort > 65535 - DirectHttpsPortOffset)
+	if (Settings.BasePort == 0 || Settings.BasePort > 65535 - LastPortOffset)
 	{
-		UE_LOGF(LogWebTestsTlsProxy, Error, "-ssl_base_port=%u leaves no room for the %d TLS ports", Settings.BasePort, DirectHttpsPortOffset + 1);
+		UE_LOGF(LogWebTestsTlsProxy, Error, "-ssl_base_port=%u leaves no room for the %d TLS ports", Settings.BasePort, LastPortOffset + 1);
 		return false;
 	}
 
@@ -1061,8 +1101,10 @@ bool StartTlsProxies(const FWebTestsTlsSettings& Settings, uint32 HttpBackendPor
 	GDirectHttpsContext = CreateServerContext(DirectHttpsPortName, Pki.ValidLeaf, &Pki.Intermediate, ESslServerProtocol::TLSv1_2, ESslServerProtocol::TLSv1_3, TEXT("http/1.1"));
 	GDirectHttpsPort = GDirectHttpsContext.IsValid() ? Settings.BasePort + DirectHttpsPortOffset : 0;
 
-	GSslTestInfoJson = BuildInfoJson(Pki, Ports, GDirectHttpsPort);
-	GSslTestInfoJsonWithoutDirectHttpsPort = BuildInfoJson(Pki, Ports, 0);
+	GDirectWssContext = CreateServerContext(DirectWssPortName, Pki.ValidLeaf, &Pki.Intermediate, ESslServerProtocol::TLSv1_2, ESslServerProtocol::TLSv1_3);
+	GDirectWssPort = GDirectWssContext.IsValid() ? Settings.BasePort + DirectWssPortOffset : 0;
+
+	GSslTestInfoJson = BuildInfoJson(Pki, Ports, GDirectHttpsPort, GDirectWssPort);
 	GSslTestRootPem = Pki.RootPem;
 
 	// The contexts hold their own references to the certificates and keys, so Pki can go out of scope.
@@ -1073,10 +1115,8 @@ bool StartTlsProxies(const FWebTestsTlsSettings& Settings, uint32 HttpBackendPor
 		UE_LOGF(LogWebTestsTlsProxy, Error, "Failed to start the TLS proxy thread");
 		GTlsProxy.Reset();
 		GSslTestInfoJson.Empty();
-		GSslTestInfoJsonWithoutDirectHttpsPort.Empty();
 		GSslTestRootPem.Empty();
-		GDirectHttpsContext.Reset();
-		GDirectHttpsPort = 0;
+		ResetDirectPorts();
 		return false;
 	}
 
@@ -1098,19 +1138,34 @@ void StopTlsProxies()
 	}
 	GTlsProxy.Reset();
 	GSslTestInfoJson.Empty();
-	GSslTestInfoJsonWithoutDirectHttpsPort.Empty();
 	GSslTestRootPem.Empty();
-	GDirectHttpsContext.Reset();
-	GDirectHttpsPort = 0;
+	ResetDirectPorts();
 }
 
 void WithdrawDirectHttpsPort()
 {
 	using namespace UE::WebTestsServer::Private;
 
-	GSslTestInfoJson = GSslTestInfoJsonWithoutDirectHttpsPort;
+	ReportPortAsUnavailable(DirectHttpsPortName);
 	GDirectHttpsContext.Reset();
 	GDirectHttpsPort = 0;
+}
+
+TSharedPtr<ISslServerContext> GetDirectWssContext(uint32& OutPort)
+{
+	using namespace UE::WebTestsServer::Private;
+
+	OutPort = GDirectWssPort;
+	return GDirectWssContext;
+}
+
+void WithdrawDirectWssPort()
+{
+	using namespace UE::WebTestsServer::Private;
+
+	ReportPortAsUnavailable(DirectWssPortName);
+	GDirectWssContext.Reset();
+	GDirectWssPort = 0;
 }
 
 TSharedPtr<ISslServerContext> GetDirectHttpsContext(uint32& OutPort)

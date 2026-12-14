@@ -206,6 +206,13 @@ namespace HttpServerTlsTestHelpers
 		{
 			return MakeUnique<FStandInTlsChannel>();
 		}
+
+		UE_INTERNAL_OVERRIDE
+		virtual bool ConfigureNativeServerContext(void* NativeContext, FString& OutError) const override
+		{
+			OutError = TEXT("the stand-in has no TLS settings");
+			return false;
+		}
 	};
 
 	/** What a client received from the server, split the way FStandInTlsChannel sends it. */

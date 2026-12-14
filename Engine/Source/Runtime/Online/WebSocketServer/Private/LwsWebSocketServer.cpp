@@ -5,11 +5,23 @@
 
 #if WITH_WEBSOCKETSERVER
 
+#include "HAL/IConsoleManager.h"
 #include "HAL/RunnableThread.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/PlatformTime.h"
 #include "Misc/ScopeLock.h"
+#include "SslServer.h"
 #include "WebSocketServerModule.h"
+
+static TAutoConsoleVariable<int32> CVarWebSocketServerMaxMessageSizeBytes(
+	TEXT("WebSocketServer.MaxMessageSizeBytes"),
+	16 * 1024 * 1024,
+	TEXT("The largest message, in bytes, a WebSocket server accepts from a client. A connection which sends a larger one is closed with status 1009."));
+
+static TAutoConsoleVariable<int32> CVarWebSocketServerMaxBufferedMessageBytes(
+	TEXT("WebSocketServer.MaxBufferedMessageBytes"),
+	64 * 1024 * 1024,
+	TEXT("The most bytes a WebSocket server keeps, over all connections of a port, of messages it has not received whole. A connection whose message would pass it is closed with status 1008."));
 
 // ─────────────────────────────────────────────────────────────────────────────
 // FLwsWebSocketServer
@@ -66,13 +78,21 @@ bool FLwsWebSocketServer::StartListening()
 	              |  LWS_SERVER_OPTION_VALIDATE_UTF8
 	              |  LWS_SERVER_OPTION_DISABLE_IPV6;  // Bind IPv4 only (0.0.0.0), not IPv6
 
+	if (TlsContext.IsValid())
+	{
+		// lws then creates a TLS context for the port, hands it over in LWS_CALLBACK_OPENSSL_LOAD_EXTRA_SERVER_VERIFY_CERTS
+		// below, and accepts only TLS on the port.
+		Info.options |= LWS_SERVER_OPTION_CREATE_VHOST_SSL_CTX;
+	}
+
 	// Silence most lws noise; only show errors/warnings
 	lws_set_log_level(LLL_ERR | LLL_WARN, nullptr);
 
+	BufferedReceiveBytes = 0;
 	LwsContext = lws_create_context(&Info);
 	if (!LwsContext)
 	{
-		UE_LOGF(LogWebSocketServer, Error, "FLwsWebSocketServer: Failed to create lws context on port %u", Port);
+		UE_LOGF(LogWebSocketServer, Error, "FLwsWebSocketServer: Failed to create lws context on port %u%s", Port, TlsContext.IsValid() ? " (TLS)" : "");
 		return false;
 	}
 
@@ -288,6 +308,23 @@ int FLwsWebSocketServer::StaticLwsCallback(lws* Wsi, lws_callback_reasons Reason
 		return 0;
 	}
 
+	// Sent once while the lws context is created, on the thread which starts the server. Handled before the session
+	// data is read because UserData is the TLS context lws created for the port here, not session data. Failing fails
+	// the creation, so a port meant for TLS is never served without it.
+	if (Reason == LWS_CALLBACK_OPENSSL_LOAD_EXTRA_SERVER_VERIFY_CERTS)
+	{
+		if (Self->TlsContext.IsValid())
+		{
+			FString Error;
+			if (!Self->TlsContext->ConfigureNativeServerContext(UserData, Error))
+			{
+				UE_LOGF(LogWebSocketServer, Error, "FLwsWebSocketServer: Failed to set up TLS on port %u: %ls", Self->Port, *Error);
+				return 1;
+			}
+		}
+		return 0;
+	}
+
 	// Per-session data holds FLwsWebSocketClientConnection* (after ESTABLISHED)
 	FLwsWebSocketClientConnection* Conn = nullptr;
 	if (UserData)
@@ -319,11 +356,46 @@ int FLwsWebSocketServer::StaticLwsCallback(lws* Wsi, lws_callback_reasons Reason
 
 	case LWS_CALLBACK_RECEIVE:
 	{
-		if (Data && Length > 0)
+		if (Conn)
 		{
-			FUTF8ToTCHAR Convert(reinterpret_cast<const ANSICHAR*>(Data), static_cast<int32>(Length));
-			FString Message = FString::ConstructFromPtrSize(Convert.Get(), Convert.Length());
-			Self->LwsThread_OnReceive(Wsi, Message);
+			// lws hands a message over in pieces, a frame larger than its read buffer as well as one sent in several frames
+			const ELwsMessagePiece PieceKind = lws_is_final_fragment(Wsi) && lws_remaining_packet_payload(Wsi) == 0 ? ELwsMessagePiece::Last : ELwsMessagePiece::NotLast;
+			const int32 MaxMessageBytes = FMath::Max(CVarWebSocketServerMaxMessageSizeBytes.GetValueOnAnyThread(), 1);
+
+			// Many connections which each stay under the message limit and never finish their message would otherwise
+			// keep as much as they like together, so what the other connections hold counts against this one. Not for
+			// the last piece of a message: it frees what the message held, and closing a connection for it would let
+			// the connections which fill the limit shut out every client that sends whole messages.
+			const int32 BufferedBytesBefore = Conn->LwsThreadGetBufferedReceiveBytes();
+			const int64 MaxBufferedBytes = FMath::Max(CVarWebSocketServerMaxBufferedMessageBytes.GetValueOnAnyThread(), 1);
+			const int64 BytesLeftForPort = FMath::Max<int64>(MaxBufferedBytes - (Self->BufferedReceiveBytes - BufferedBytesBefore), 0);
+			const bool bLimitedByPort = PieceKind == ELwsMessagePiece::NotLast && BytesLeftForPort < MaxMessageBytes;
+
+			FString Message;
+			const ELwsReceiveResult ReceiveResult = Conn->LwsThreadAppendReceived(MakeConstArrayView(static_cast<const uint8*>(Data), static_cast<int32>(Length)), PieceKind, bLimitedByPort ? static_cast<int32>(BytesLeftForPort) : MaxMessageBytes, Message);
+			Self->BufferedReceiveBytes += Conn->LwsThreadGetBufferedReceiveBytes() - BufferedBytesBefore;
+			switch (ReceiveResult)
+			{
+			case ELwsReceiveResult::Complete:
+				Self->LwsThread_OnReceive(Wsi, Message);
+				break;
+
+			case ELwsReceiveResult::TooLarge:
+				if (bLimitedByPort)
+				{
+					UE_LOGF(LogWebSocketServer, Warning, "FLwsWebSocketServer: Closing a connection on port %u whose message would make the messages being received pass WebSocketServer.MaxBufferedMessageBytes (%lld)", Self->Port, MaxBufferedBytes);
+					lws_close_reason(Wsi, LWS_CLOSE_STATUS_POLICY_VIOLATION, nullptr, 0);
+				}
+				else
+				{
+					UE_LOGF(LogWebSocketServer, Warning, "FLwsWebSocketServer: Closing a connection on port %u whose message is larger than WebSocketServer.MaxMessageSizeBytes (%d)", Self->Port, MaxMessageBytes);
+					lws_close_reason(Wsi, LWS_CLOSE_STATUS_MESSAGE_TOO_LARGE, nullptr, 0);
+				}
+				return -1;
+
+			case ELwsReceiveResult::Incomplete:
+				break;
+			}
 		}
 		break;
 	}
@@ -358,6 +430,7 @@ int FLwsWebSocketServer::StaticLwsCallback(lws* Wsi, lws_callback_reasons Reason
 		UE_LOGF(LogWebSocketServer, Display, "WS CLOSED/WSI_DESTROY: Reason=%d Conn=%p", (int)Reason, Conn);
 		if (Conn)
 		{
+			Self->BufferedReceiveBytes -= Conn->LwsThreadGetBufferedReceiveBytes();
 			Conn->LwsThreadOnClosed();
 			Self->LwsThread_OnClosed(Wsi);
 			// Clear per-session pointer so we don't double-fire

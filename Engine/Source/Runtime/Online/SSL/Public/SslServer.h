@@ -72,6 +72,17 @@ public:
 	UE_INTERNAL virtual TUniquePtr<ISslServerChannel> CreateChannel() const = 0;
 
 	/**
+	 * Gives the certificate chain, private key and protocol settings of this context to the TLS context of a server
+	 * library which performs TLS itself. For the servers of the engine built on such a library.
+	 * The application protocols (ALPN) of the options are not applied: the library negotiates its own.
+	 *
+	 * @param NativeContext The TLS context of the library, an SSL_CTX of the OpenSSL this module is built with.
+	 * @param OutError      Set to the reason when false is returned.
+	 * @return false on failure. NativeContext can then be partly configured and must not serve connections.
+	 */
+	UE_INTERNAL virtual bool ConfigureNativeServerContext(void* NativeContext, FString& OutError) const = 0;
+
+	/**
 	 * Creates a context from PEM data.
 	 *
 	 * @param Options             Protocol settings.

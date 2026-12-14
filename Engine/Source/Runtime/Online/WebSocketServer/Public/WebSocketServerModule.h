@@ -10,7 +10,9 @@
 #include "Templates/SharedPointer.h"
 #include "IWebSocketServer.h"
 
-DECLARE_LOG_CATEGORY_EXTERN(LogWebSocketServer, Log, All);
+class ISslServerContext;
+
+WEBSOCKETSERVER_API DECLARE_LOG_CATEGORY_EXTERN(LogWebSocketServer, Log, All);
 
 /**
  * Module that manages WebSocket servers.
@@ -18,6 +20,8 @@ DECLARE_LOG_CATEGORY_EXTERN(LogWebSocketServer, Log, All);
  *   TSharedPtr<IWebSocketServer> Server = FWebSocketServerModule::Get().GetWebSocketServer(8001);
  *   Server->OnMessage([](TSharedRef<IWebSocketClientConnection> C, const FString& M){ C->SendText(M); });
  *   FWebSocketServerModule::Get().StartAllServers();
+ *
+ * To serve wss:// on a port, call SetServerTlsContext for it before GetWebSocketServer.
  */
 class FWebSocketServerModule
 	: public IModuleInterface
@@ -28,22 +32,39 @@ public:
 	virtual ~FWebSocketServerModule();
 
 	/** Returns true if the module is loaded and ready. */
-	static bool IsAvailable();
+	WEBSOCKETSERVER_API static bool IsAvailable();
 
 	/** Singleton access. Loads the module if needed. */
-	static FWebSocketServerModule& Get();
+	WEBSOCKETSERVER_API static FWebSocketServerModule& Get();
 
 	/**
 	 * Returns (or creates) an IWebSocketServer for the given port.
 	 * Bind handlers before calling StartAllServers().
 	 */
-	TSharedPtr<IWebSocketServer> GetWebSocketServer(uint32 Port);
+	WEBSOCKETSERVER_API TSharedPtr<IWebSocketServer> GetWebSocketServer(uint32 Port);
+
+	/**
+	 * Serves a port over TLS (wss://) instead of plain ws://, with the certificate and protocol settings of a context
+	 * created with ISslServerContext::Create. Every connection has to complete a TLS handshake before the WebSocket
+	 * handshake, so a plain ws:// client cannot connect to the port.
+	 *
+	 * A server reads the setting each time it starts listening. Set it before the first GetWebSocketServer call for the
+	 * port to never serve the port in plaintext: after StartAllServers, that call starts the server right away. For a
+	 * server which is already listening, stop it and start it again. The setting stays with the port.
+	 *
+	 * If the TLS settings cannot be applied, the server does not start listening. It never falls back to plaintext.
+	 * The ALPN protocols of the context are not used. Game thread only.
+	 *
+	 * @param Port        The port of the server
+	 * @param TlsContext  The certificate and protocol settings. nullptr returns the port to plain ws://.
+	 */
+	WEBSOCKETSERVER_API void SetServerTlsContext(uint32 Port, const TSharedPtr<ISslServerContext>& TlsContext);
 
 	/** Start all servers (idempotent). */
-	void StartAllServers();
+	WEBSOCKETSERVER_API void StartAllServers();
 
 	/** Stop all servers. */
-	void StopAllServers();
+	WEBSOCKETSERVER_API void StopAllServers();
 
 	// IModuleInterface
 	virtual void StartupModule() override;
@@ -56,5 +77,6 @@ private:
 	static FWebSocketServerModule* Singleton;
 
 	TMap<uint32, TSharedPtr<IWebSocketServer>> Servers;
+	TMap<uint32, TSharedPtr<ISslServerContext>> TlsContexts;
 	bool bServersEnabled = false;
 };

@@ -19,8 +19,9 @@ class ISslServerContext;
  * Only the TLS handshake differs between ports. A connection is forwarded once its handshake completes, so a
  * client that correctly rejects a certificate never reaches the HTTP or WebSocket server.
  *
- * One more port, the one after the last scenario port (direct_https), is not forwarded: the HTTP server terminates its TLS itself, with the
- * certificate of the valid scenario. It serves https:// only.
+ * Two more ports follow the last scenario port and are not forwarded, both with the certificate of the valid scenario:
+ * direct_https, where the HTTP server terminates TLS itself and which serves https:// only, and then direct_wss,
+ * where the WebSocket server terminates TLS itself and which serves wss:// only.
  */
 struct FWebTestsTlsSettings
 {
@@ -48,6 +49,12 @@ TSharedPtr<ISslServerContext> GetDirectHttpsContext(uint32& OutPort);
  * port, which the tests would otherwise reach instead. Call from the game thread, before the plain ports are ticked.
  */
 void WithdrawDirectHttpsPort();
+
+/** Same as GetDirectHttpsContext, for the direct_wss port. */
+TSharedPtr<ISslServerContext> GetDirectWssContext(uint32& OutPort);
+
+/** Same as WithdrawDirectHttpsPort, for the direct_wss port. */
+void WithdrawDirectWssPort();
 
 /** Stops the proxy thread and closes every TLS port and connection. */
 void StopTlsProxies();

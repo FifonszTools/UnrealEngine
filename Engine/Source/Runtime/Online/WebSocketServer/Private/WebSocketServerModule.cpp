@@ -31,6 +31,7 @@ void FWebSocketServerModule::ShutdownModule()
 {
 	StopAllServers();
 	Servers.Empty();
+	TlsContexts.Empty();
 	Singleton = nullptr;
 }
 
@@ -59,7 +60,8 @@ TSharedPtr<IWebSocketServer> FWebSocketServerModule::GetWebSocketServer(uint32 P
 	}
 
 #if WITH_WEBSOCKETSERVER
-	TSharedPtr<IWebSocketServer> NewServer = MakeShared<FLwsWebSocketServer>(Port);
+	TSharedRef<FLwsWebSocketServer> NewServer = MakeShared<FLwsWebSocketServer>(Port);
+	NewServer->SetTlsContext(TlsContexts.FindRef(Port));
 
 	if (bServersEnabled)
 	{
@@ -71,6 +73,27 @@ TSharedPtr<IWebSocketServer> FWebSocketServerModule::GetWebSocketServer(uint32 P
 #else
 	UE_LOGF(LogWebSocketServer, Warning, "WebSocketServer is not supported on this platform.");
 	return nullptr;
+#endif
+}
+
+void FWebSocketServerModule::SetServerTlsContext(uint32 Port, const TSharedPtr<ISslServerContext>& TlsContext)
+{
+	check(IsInGameThread());
+	if (TlsContext.IsValid())
+	{
+		TlsContexts.Add(Port, TlsContext);
+	}
+	else
+	{
+		TlsContexts.Remove(Port);
+	}
+
+#if WITH_WEBSOCKETSERVER
+	if (const TSharedPtr<IWebSocketServer>* Server = Servers.Find(Port))
+	{
+		// Every server of this module is one of these.
+		StaticCastSharedPtr<FLwsWebSocketServer>(*Server)->SetTlsContext(TlsContext);
+	}
 #endif
 }
 

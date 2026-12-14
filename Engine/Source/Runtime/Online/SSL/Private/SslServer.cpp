@@ -113,14 +113,20 @@ namespace UE::Ssl::Private
 		bool Init(const FSslServerContextOptions& Options, TConstArrayView<uint8> CertificateChainPem, TConstArrayView<uint8> PrivateKeyPem, FString& OutError);
 
 		virtual TUniquePtr<ISslServerChannel> CreateChannel() const override;
+		virtual bool ConfigureNativeServerContext(void* NativeContext, FString& OutError) const override;
 
 	private:
+		/** The settings every TLS context of this server shares, whoever drives its sessions. */
+		static bool ApplyProtocolSettings(SSL_CTX* Ctx, const FSslServerContextOptions& Options, FString& OutError);
+
 		bool EncodeAlpnProtocols(const TArray<FString>& Protocols, FString& OutError);
 		bool LoadCertificateChain(TConstArrayView<uint8> CertificateChainPem, FString& OutError);
 		bool LoadPrivateKey(TConstArrayView<uint8> PrivateKeyPem, FString& OutError);
 		bool HasUsableCipherSuite() const;
 
 		FSslCtxPtr Context;
+
+		FSslServerContextOptions ContextOptions;
 
 		/** The accepted application protocols in the ALPN wire format. The select callback of Context points at it. */
 		TArray<uint8> AlpnWireProtocols;
@@ -375,15 +381,43 @@ namespace UE::Ssl::Private
 			return false;
 		}
 		SSL_CTX* const Ctx = Context.Get();
-
-		// RFC 9325 sections 3.5 and 3.6: no renegotiation, no compression.
-		SSL_CTX_set_options(Ctx, SSL_OP_NO_COMPRESSION | SSL_OP_NO_RENEGOTIATION | SSL_OP_CIPHER_SERVER_PREFERENCE);
+		ContextOptions = Options;
 
 		// NO_AUTO_CHAIN: only the configured chain is sent, never one OpenSSL builds by itself.
 		// The write modes let a caller retry WritePlaintext from a buffer that moved since the last attempt.
 		// RELEASE_BUFFERS: an idle keep-alive session does not hold its record buffers.
 		SSL_CTX_set_mode(Ctx, SSL_MODE_NO_AUTO_CHAIN | SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER | SSL_MODE_RELEASE_BUFFERS);
 		SSL_CTX_set_verify(Ctx, SSL_VERIFY_NONE, nullptr);
+
+		if (!ApplyProtocolSettings(Ctx, Options, OutError))
+		{
+			return false;
+		}
+
+		if (!LoadCertificateChain(CertificateChainPem, OutError) || !LoadPrivateKey(PrivateKeyPem, OutError))
+		{
+			return false;
+		}
+
+		if (!AlpnWireProtocols.IsEmpty())
+		{
+			SSL_CTX_set_alpn_select_cb(Ctx, &SelectAlpnProtocol, &AlpnWireProtocols);
+		}
+
+		// A library built without some protocol versions accepts the version range above but has no cipher suite
+		// left to negotiate with, and would fail every handshake.
+		if (!HasUsableCipherSuite())
+		{
+			OutError = TEXT("no cipher suite is available for the configured protocol versions");
+			return false;
+		}
+		return true;
+	}
+
+	bool FOpenSslServerContext::ApplyProtocolSettings(SSL_CTX* Ctx, const FSslServerContextOptions& Options, FString& OutError)
+	{
+		// RFC 9325 sections 3.5 and 3.6: no renegotiation, no compression.
+		SSL_CTX_set_options(Ctx, SSL_OP_NO_COMPRESSION | SSL_OP_NO_RENEGOTIATION | SSL_OP_CIPHER_SERVER_PREFERENCE);
 
 		if (Options.bAllowSessionResumption)
 		{
@@ -420,23 +454,52 @@ namespace UE::Ssl::Private
 			OutError = FString::Printf(TEXT("the protocol versions are not available: %s"), *ConsumeErrorQueue());
 			return false;
 		}
+		return true;
+	}
 
-		if (!LoadCertificateChain(CertificateChainPem, OutError) || !LoadPrivateKey(PrivateKeyPem, OutError))
+	bool FOpenSslServerContext::ConfigureNativeServerContext(void* NativeContext, FString& OutError) const
+	{
+		SSL_CTX* const Target = static_cast<SSL_CTX*>(NativeContext);
+		if (Target == nullptr)
 		{
+			OutError = TEXT("there is no TLS context to configure");
 			return false;
 		}
 
-		if (!AlpnWireProtocols.IsEmpty())
+		ERR_clear_error();
+		if (!ApplyProtocolSettings(Target, ContextOptions, OutError))
 		{
-			SSL_CTX_set_alpn_select_cb(Ctx, &SelectAlpnProtocol, &AlpnWireProtocols);
+			return false;
+		}
+		// The write modes are left to the library, which does its own writes.
+		SSL_CTX_set_mode(Target, SSL_MODE_NO_AUTO_CHAIN);
+
+		// The certificates and the key are reference counted, so Target shares them with Context.
+		X509* const ServerCertificate = SSL_CTX_get0_certificate(Context.Get());
+		EVP_PKEY* const PrivateKey = SSL_CTX_get0_privatekey(Context.Get());
+		if (ServerCertificate == nullptr || PrivateKey == nullptr
+			|| SSL_CTX_use_certificate(Target, ServerCertificate) != 1
+			|| SSL_CTX_use_PrivateKey(Target, PrivateKey) != 1
+			|| SSL_CTX_check_private_key(Target) != 1)
+		{
+			OutError = FString::Printf(TEXT("failed to set the server certificate and private key: %s"), *ConsumeErrorQueue());
+			return false;
 		}
 
-		// A library built without some protocol versions accepts the version range above but has no cipher suite
-		// left to negotiate with, and would fail every handshake.
-		if (!HasUsableCipherSuite())
+		STACK_OF(X509)* ChainCertificates = nullptr;
+		if (SSL_CTX_get0_chain_certs(Context.Get(), &ChainCertificates) != 1)
 		{
-			OutError = TEXT("no cipher suite is available for the configured protocol versions");
+			OutError = FString::Printf(TEXT("failed to read the certificate chain: %s"), *ConsumeErrorQueue());
 			return false;
+		}
+		SSL_CTX_clear_chain_certs(Target);
+		for (int ChainIndex = 0; ChainIndex < sk_X509_num(ChainCertificates); ++ChainIndex)
+		{
+			if (SSL_CTX_add1_chain_cert(Target, sk_X509_value(ChainCertificates, ChainIndex)) != 1)
+			{
+				OutError = FString::Printf(TEXT("failed to add a certificate to the chain: %s"), *ConsumeErrorQueue());
+				return false;
+			}
 		}
 		return true;
 	}

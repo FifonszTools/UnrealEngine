@@ -53,6 +53,17 @@ public class WebTests : TestModuleRules
 				"Json"
 			});
 
+		// The same platforms as WebSocketServer.Build.cs builds the server for. Elsewhere the module is left out of the
+		// test program rather than compiled as an empty one.
+		bool bWithWebSocketServer = Target.Platform == UnrealTargetPlatform.Win64
+			|| Target.Platform == UnrealTargetPlatform.Mac
+			|| Target.IsInPlatformGroup(UnrealPlatformGroup.Unix);
+		if (bWithWebSocketServer)
+		{
+			PrivateDependencyModuleNames.Add("WebSocketServer");
+		}
+		PrivateDefinitions.Add("WEBTESTS_WITH_WEBSOCKETSERVER=" + (bWithWebSocketServer ? "1" : "0"));
+
 		// The libwebsockets client sets no minimum TLS version, so whether a wss server offering only TLS 1.0/1.1
 		// is rejected depends on the defaults of the OpenSSL it links; OpenSSL 3 refuses those versions.
 		PrivateDefinitions.Add("WEBTESTS_SSL_OPENSSL3=" + (OpenSSL.TargetUsesOpenSSL3(Target) ? "1" : "0"));

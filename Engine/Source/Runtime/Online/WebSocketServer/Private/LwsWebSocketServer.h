@@ -12,6 +12,8 @@
 #include "HAL/ThreadSafeCounter.h"
 #include "Containers/Queue.h"
 
+class ISslServerContext;
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Server — owns the lws_context and service thread
 // ─────────────────────────────────────────────────────────────────────────────
@@ -32,6 +34,9 @@ public:
 	virtual void OnConnected(FWsConnectedHandler Handler) override    { ConnectedHandler    = MoveTemp(Handler); }
 	virtual void OnMessage(FWsMessageHandler Handler) override        { MessageHandler      = MoveTemp(Handler); }
 	virtual void OnDisconnected(FWsDisconnectedHandler Handler) override { DisconnectedHandler = MoveTemp(Handler); }
+
+	// The TLS settings the server uses the next time it starts listening, nullptr for plain ws://
+	void SetTlsContext(const TSharedPtr<ISslServerContext>& InTlsContext) { TlsContext = InTlsContext; }
 
 	// Called from lws thread (via StaticLwsCallback) to enqueue game-thread events
 	void LwsThread_OnEstablished(lws* Wsi, const FString& Path);
@@ -60,6 +65,9 @@ private:
 	FThreadSafeCounter  ExitRequest;
 	bool                bListening  = false;
 
+	// Game thread only. lws asks for it while StartListening creates the lws context.
+	TSharedPtr<ISslServerContext> TlsContext;
+
 	lws_protocols       LwsProtocol[4]; // catch-all ("") + "websocket" + "xmpp" + zero terminator
 
 	// Game-thread event queues (MPSC: many lws connections → one game thread)
@@ -81,6 +89,9 @@ private:
 
 	// Map from lws* → shared connection ptr, protected by a lock.
 	// Allows lws thread to enqueue message/disconnect events with a valid shared ptr.
+	// What the connections together keep of messages whose last piece has not arrived, lws thread only
+	int64 BufferedReceiveBytes = 0;
+
 	FCriticalSection                                             ActiveConnectionsLock;
 	TMap<lws*, TSharedPtr<FLwsWebSocketClientConnection>>       ActiveConnections;
 };

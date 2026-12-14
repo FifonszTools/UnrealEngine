@@ -23,9 +23,9 @@ namespace LowLevelTests
 		private static readonly int[] WebServerPorts = { 8000, 8001 };
 
 		// The TLS test ports of the server: one per scenario from its default -ssl_base_port=8443 and then the direct
-		// https port, see WebTestsServer/Private/WebTestsTlsProxy.h. A device that reaches the server on its own loopback
-		// needs them forwarded too.
-		private static readonly int[] TlsTestPorts = { 8443, 8444, 8445, 8446, 8447, 8448, 8449, 8450, 8451, 8452, 8453 };
+		// https and wss ports, see WebTestsServer/Private/WebTestsTlsProxy.h. A device that reaches the server on its own
+		// loopback needs them forwarded too.
+		private static readonly int[] TlsTestPorts = { 8443, 8444, 8445, 8446, 8447, 8448, 8449, 8450, 8451, 8452, 8453, 8454 };
 
 		private static IEnumerable<int> PortsToForward => WebServerPorts.Concat(TlsTestPorts);
 

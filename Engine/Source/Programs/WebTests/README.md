@@ -40,6 +40,7 @@ The `[SSL]` cases in Private/TestSsl.cpp check TLS certificate validation of the
 ## Server side
 WebTestsServer generates a test root CA on first start and keeps it under its Saved dir (Saved/WebTestsServer/Certs/, or -ssl_ca_dir=<dir>); it is never checked in. Intermediate and leaf certificates are generated on every start, with IP and DNS subject alternative names for every local adapter address, 127.0.0.1, ::1 and localhost.
 Each scenario has its own TLS port, starting at -ssl_base_port= (default 8443): valid, wrong_host, expired, not_yet_valid, self_signed, untrusted_ca, missing_intermediate, tls12_only, tls13_only, legacy_tls. Each port serves both https:// and wss://.
+Two more ports follow them, with the certificate of the valid scenario and without the proxy the scenario ports go through: direct_https (default 8453), where the HTTP server terminates TLS itself, and direct_wss (default 8454), where the WebSocket server does.
 	-ssl_san=<a,b,...>   Extra subject alternative names; pass the address the device uses, e.g. the --web_server_ip value, when it is not a local adapter address (NAT, VPN)
 	-ssl_disable         Do not start the TLS ports
 If another process already listens on one of the ports, that scenario is published as port 0 and its cases skip (every case when it is the valid port); pick a free range with -ssl_base_port=.

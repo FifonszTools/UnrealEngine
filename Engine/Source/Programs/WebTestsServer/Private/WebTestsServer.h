@@ -27,6 +27,9 @@ class ISslServerContext;
 bool StartHttpsServer(uint32 Port, const TSharedPtr<ISslServerContext>& TlsContext);
 void StartWebSocketServer(uint32 Port);
 
+/** Serves the paths of StartWebSocketServer on a second port, over TLS that the WebSocket server terminates itself. Returns false if the port could not be started. */
+bool StartWssServer(uint32 Port, const TSharedPtr<ISslServerContext>& TlsContext);
+
 class IWebSocketClientConnection;
 
 // XMPP over WebSocket endpoint for the XMPP client tests, see WebTestsXmppServer.cpp

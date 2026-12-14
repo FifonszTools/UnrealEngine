@@ -141,6 +141,20 @@ int32 RunWebTestsServer(int32 ArgC, TCHAR** ArgV)
 		}
 	}
 
+	uint32 DirectWssPort = 0;
+	if (const TSharedPtr<ISslServerContext> DirectWssContext = GetDirectWssContext(DirectWssPort))
+	{
+		if (DirectWssPort == HttpPort || DirectWssPort == WebSocketPort)
+		{
+			UE_LOGF(LogWebTestsServer, Error, "The direct wss port %u is also a plain port, so it is not served. Pass another -ssl_base_port=", DirectWssPort);
+			WithdrawDirectWssPort();
+		}
+		else if (!StartWssServer(DirectWssPort, DirectWssContext))
+		{
+			WithdrawDirectWssPort();
+		}
+	}
+
 	const float TickInterval = 1.0f / 60.0f;
 	double LastTickTime = FPlatformTime::Seconds();
 	while (!IsEngineExitRequested())

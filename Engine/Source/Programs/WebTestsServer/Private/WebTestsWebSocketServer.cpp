@@ -7,10 +7,8 @@
 #include "IWebSocketServer.h"
 #include "WebSocketServerModule.h"
 
-void StartWebSocketServer(uint32 Port)
+static void BindWebSocketHandlers(const TSharedRef<IWebSocketServer>& WsServer)
 {
-	TSharedPtr<IWebSocketServer> WsServer = FWebSocketServerModule::Get().GetWebSocketServer(Port);
-
 	WsServer->OnConnected([](TSharedRef<IWebSocketClientConnection> Conn)
 	{
 		UE_LOGF(LogWebSocketServer, Display, "WS  CONNECT  %ls", *Conn->GetPath());
@@ -48,7 +46,29 @@ void StartWebSocketServer(uint32 Port)
 			HandleXmppDisconnected(Conn);
 		}
 	});
+}
+
+void StartWebSocketServer(uint32 Port)
+{
+	BindWebSocketHandlers(FWebSocketServerModule::Get().GetWebSocketServer(Port).ToSharedRef());
 
 	FWebSocketServerModule::Get().StartAllServers();
 	UE_LOGF(LogWebSocketServer, Display, "WebSocket server listening on ws://0.0.0.0:%d/", Port);
+}
+
+bool StartWssServer(uint32 Port, const TSharedPtr<ISslServerContext>& TlsContext)
+{
+	// Before the server exists: once the servers are started, getting a new one starts it right away.
+	FWebSocketServerModule::Get().SetServerTlsContext(Port, TlsContext);
+
+	const TSharedRef<IWebSocketServer> WssServer = FWebSocketServerModule::Get().GetWebSocketServer(Port).ToSharedRef();
+	BindWebSocketHandlers(WssServer);
+	if (!WssServer->IsListening() && !WssServer->StartListening())
+	{
+		UE_LOGF(LogWebSocketServer, Error, "Failed to start the WebSocket server on TLS port %u", Port);
+		return false;
+	}
+
+	UE_LOGF(LogWebSocketServer, Display, "WebSocket server listening on wss://0.0.0.0:%u/", Port);
+	return true;
 }

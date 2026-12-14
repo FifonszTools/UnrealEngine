@@ -92,8 +92,42 @@ bool FLwsWebSocketClientConnection::LwsThreadFlushAndCheckClose()
 	return false;
 }
 
+ELwsReceiveResult FLwsWebSocketClientConnection::LwsThreadAppendReceived(TConstArrayView<uint8> Piece, ELwsMessagePiece PieceKind, int32 MaxMessageBytes, FString& OutMessage)
+{
+	// A peer decides how long a message is and whether it ever ends, so what is kept of it has to be bounded.
+	if (static_cast<int64>(ReceivedPieces.Num()) + Piece.Num() > MaxMessageBytes)
+	{
+		ReceivedPieces.Empty();
+		return ELwsReceiveResult::TooLarge;
+	}
+	ReceivedPieces.Append(Piece);
+
+	if (PieceKind != ELwsMessagePiece::Last || ReceivedPieces.IsEmpty())
+	{
+		return ELwsReceiveResult::Incomplete;
+	}
+
+	FUTF8ToTCHAR Convert(reinterpret_cast<const ANSICHAR*>(ReceivedPieces.GetData()), ReceivedPieces.Num());
+	OutMessage = FString::ConstructFromPtrSize(Convert.Get(), Convert.Length());
+
+	// The memory of an unusually large message is not kept for the rest of the connection.
+	constexpr int32 MaxRetainedBytes = 64 * 1024;
+	if (ReceivedPieces.Max() > MaxRetainedBytes)
+	{
+		ReceivedPieces.Empty();
+	}
+	else
+	{
+		ReceivedPieces.Reset();
+	}
+	return ELwsReceiveResult::Complete;
+}
+
 void FLwsWebSocketClientConnection::LwsThreadOnClosed()
 {
+	// The connection object can be held long after the connection closed
+	ReceivedPieces.Empty();
+
 	FScopeLock Lock(&WsiLock);
 	Wsi = nullptr;
 }

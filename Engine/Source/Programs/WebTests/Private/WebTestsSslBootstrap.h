@@ -99,6 +99,9 @@ struct FSslTestEnv
 
 	/** The port where the server's HTTP server terminates TLS itself with the valid chain, or 0 when the server does not serve it */
 	uint32 DirectHttpsPort = 0;
+
+	/** The port where the server's WebSocket server terminates TLS itself with the valid chain, or 0 when the server does not serve it */
+	uint32 DirectWssPort = 0;
 };
 
 /**
