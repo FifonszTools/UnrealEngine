@@ -7,6 +7,7 @@
 #include "AESGCMFaultHandler.h"
 #include "IPlatformCrypto.h"
 #include "Containers/StaticArray.h"
+#include "Serialization/BitWriter.h"
 
 struct FBitWriter;
 struct FEncryptionData;
@@ -68,8 +69,31 @@ private:
 	// IV used for encryption
 	TStaticArray<uint8, IVSizeInBytes> OutIV;
 
+	// Last full IV received from the remote side. Compact packets only carry the low bits of its counter.
+	TStaticArray<uint8, IVSizeInBytes> InIV;
+
+	// IV counter of the newest authenticated packet from the remote side
+	uint64 InCounter = 0;
+
+	// Packets encrypted with the current key. Decides when the compact layout sends the full IV again.
+	uint64 OutPacketCount = 0;
+
+	// Platform time (seconds) when SetEncryptionData installed the current key.
+	double KeySetTimeSeconds = 0.0;
+
+	// Reused for building compact packets, to avoid an allocation per packet
+	FBitWriter CompactPacket;
+
+	// Number of IV counter bits in compact packets, or 0 when the compact layout is off (net.AESGCM.CompactHeader)
+	int32 CompactCounterBits = 0;
+
 	bool bEncryptionEnabled = false;
 	bool bHasReceivedEncryptedPacket = false;
+	bool bHasInIV = false;
+
+	void IncomingCompact(FIncomingPacketRef PacketRef);
+	void OutgoingCompact(FBitWriter& Packet);
+	uint64 IncrementOutCounter();
 
 	/** Fault handler for AESGCM-specific errors, that may trigger NetConnection Close */
 	FAESGCMFaultHandler AESGCMFaultHandler;

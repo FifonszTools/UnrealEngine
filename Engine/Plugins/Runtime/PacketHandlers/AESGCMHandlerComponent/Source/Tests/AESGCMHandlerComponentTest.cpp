@@ -273,6 +273,531 @@ public:
 		REQUIRE(FMemory::Memcmp(OutCipherText, TestCipherText, sizeof(TestCipherText)) == 0);
 	}
 
+	// Compact layout: a sender and a receiver component with the same key
+	struct FCompactPair
+	{
+		TUniquePtr<FAESGCMHandlerComponent> Sender;
+		TUniquePtr<FAESGCMHandlerComponent> Receiver;
+
+		FCompactPair(int32 CounterBits, bool bExpireInitialTimeWindow = true)
+		{
+			Sender = MakeUnique<FAESGCMHandlerComponent>();
+			Receiver = MakeUnique<FAESGCMHandlerComponent>();
+			Sender->CompactCounterBits = CounterBits;
+			Receiver->CompactCounterBits = CounterBits;
+
+			REQUIRE(Sender->GetReservedPacketBits() == 7 + 2 + 8 * (sizeof(TestIV) + sizeof(TestAuthTag)));
+
+			TArray<uint8> Key{ TestKey, sizeof(TestKey) };
+			FEncryptionData EncryptionData = { Key };
+			Sender->SetEncryptionData(EncryptionData);
+			Receiver->SetEncryptionData(EncryptionData);
+			if (bExpireInitialTimeWindow)
+			{
+				Sender->KeySetTimeSeconds = 0.0;
+				Receiver->KeySetTimeSeconds = 0.0;
+			}
+			Sender->EnableEncryption();
+			Receiver->EnableEncryption();
+		}
+
+		// Packet number Index sends PayloadBytes bytes of TestPlainText. Payloads stay at most 300 bytes.
+		static const uint8* Payload(int32 Index)
+		{
+			return TestPlainText + Index % (static_cast<int32>(sizeof(TestPlainText)) - 300);
+		}
+
+		FBitWriter Send(int32 Index, int32 PayloadBytes)
+		{
+			FBitWriter Packet{ 8 * MAX_PACKET_SIZE, false };
+			FMemory::Memcpy(Packet.GetData(), Payload(Index), PayloadBytes);
+			Packet.SetNumBits(8 * PayloadBytes);
+
+			FOutPacketTraits Traits;
+			Sender->Outgoing(Packet, Traits);
+			CHECK(!Packet.IsError());
+			return Packet;
+		}
+
+		// Returns true if the packet decrypted to the expected payload, false if it was ignored or wrong. Errors also fail the test.
+		// Uses CHECK, because REQUIRE can only be used in functions without a return value.
+		bool Receive(const FBitWriter& Packet, int32 Index, int32 PayloadBytes)
+		{
+			TArray<uint8> Bytes(Packet.GetData(), static_cast<int32>(Packet.GetNumBytes()));
+			FBitReader Reader{ Bytes.GetData(), Packet.GetNumBits() };
+			TSharedPtr<const FInternetAddr> Address;
+			FInPacketTraits Traits;
+			FIncomingPacketRef PacketRef = { Reader, Address, Traits };
+
+			Receiver->Incoming(PacketRef);
+
+			CHECK(!Reader.IsError());
+			if (Reader.IsError() || Reader.GetNumBits() == 0)
+			{
+				return false;
+			}
+
+			const bool bMatches = Reader.GetPosBits() == 0 && Reader.GetNumBytes() == PayloadBytes
+				&& FMemory::Memcmp(Reader.GetData(), Payload(Index), PayloadBytes) == 0;
+			CHECK(bMatches);
+			return bMatches;
+		}
+	};
+
+	static int32 PayloadSize(int32 Index)
+	{
+		return 1 + (Index * 37) % 300;
+	}
+
+	static int64 ExpectedBits(int32 CounterBits, bool bFullIV, int32 PayloadBytes)
+	{
+		return 2 + (bFullIV ? 8 * sizeof(TestIV) : CounterBits) + 8 * sizeof(TestAuthTag) + 8 * PayloadBytes;
+	}
+
+	// In order delivery: the first packets carry the full IV, then only the counter bits, plus a full IV every quarter window
+	static void CompactRoundTripTest(int32 CounterBits)
+	{
+		FCompactPair Pair(CounterBits);
+		const int32 FullIVInterval = 1 << (CounterBits - 2);
+
+		for (int32 i = 0; i < 3 * FullIVInterval; i++)
+		{
+			const int32 Size = PayloadSize(i);
+			const int32 PacketNumber = i + 1;
+			const bool bFullIV = PacketNumber <= 32 || PacketNumber % FullIVInterval == 0;
+
+			FBitWriter Packet = Pair.Send(i, Size);
+			REQUIRE(Packet.GetNumBits() == ExpectedBits(CounterBits, bFullIV, Size));
+			REQUIRE(Pair.Receive(Packet, i, Size));
+		}
+	}
+
+	// Losing all initial full IVs: compact packets are ignored until the next periodic full IV
+	static void CompactLostFullIVTest()
+	{
+		const int32 CounterBits = 10;
+		FCompactPair Pair(CounterBits);
+		const int32 FullIVInterval = 1 << (CounterBits - 2);
+
+		for (int32 i = 0; i < 3 * FullIVInterval; i++)
+		{
+			const int32 Size = PayloadSize(i);
+			FBitWriter Packet = Pair.Send(i, Size);
+			const int32 PacketNumber = i + 1;
+
+			if (PacketNumber <= 32)
+			{
+				continue;
+			}
+
+			const bool bReceived = Pair.Receive(Packet, i, Size);
+			REQUIRE(bReceived == (PacketNumber >= FullIVInterval));
+		}
+	}
+
+	// Reordering within half a window, and gaps of more than half a window
+	static void CompactReorderAndGapTest()
+	{
+		const int32 CounterBits = 10;
+		FCompactPair Pair(CounterBits);
+		const int32 HalfWindow = 1 << (CounterBits - 1);
+
+		// Deliver the first full IV packets in order
+		int32 Index = 0;
+		for (; Index < 32; Index++)
+		{
+			REQUIRE(Pair.Receive(Pair.Send(Index, PayloadSize(Index)), Index, PayloadSize(Index)));
+		}
+
+		// Blocks of 20 packets delivered in reverse order
+		for (int32 Block = 0; Block < 4; Block++)
+		{
+			TArray<FBitWriter> Packets;
+			for (int32 i = 0; i < 20; i++)
+			{
+				Packets.Add(Pair.Send(Index + i, PayloadSize(Index + i)));
+			}
+			for (int32 i = 19; i >= 0; i--)
+			{
+				REQUIRE(Pair.Receive(Packets[i], Index + i, PayloadSize(Index + i)));
+			}
+			Index += 20;
+		}
+
+		// Lose more than half a window of packets in a row, avoiding the periodic full IVs
+		while ((Index + 1) % HalfWindow != 1)
+		{
+			REQUIRE(Pair.Receive(Pair.Send(Index, PayloadSize(Index)), Index, PayloadSize(Index)));
+			Index++;
+		}
+		// The periodic full IV in this gap is lost too, so the next compact packet depends on the neighboring window retry
+		for (int32 i = 0; i < HalfWindow + HalfWindow / 2; i++)
+		{
+			Pair.Send(Index, PayloadSize(Index));
+			Index++;
+		}
+		const int32 Size = PayloadSize(Index);
+		FBitWriter AfterGap = Pair.Send(Index, Size);
+		REQUIRE(AfterGap.GetNumBits() == ExpectedBits(CounterBits, false, Size));
+		REQUIRE(Pair.Receive(AfterGap, Index, Size));
+	}
+
+	// The counter wraps from 2^64-1 to 0
+	static void CompactCounterWrapTest()
+	{
+		const int32 CounterBits = 11;
+		FCompactPair Pair(CounterBits);
+
+		// Next packet uses counter 2^64 - 40, so the counter wraps after the initial full IV packets
+		FPlatformMemory::WriteUnaligned(Pair.Sender->OutIV.GetData() + 1, INTEL_ORDER64(~uint64(0) - 40));
+
+		for (int32 i = 0; i < 100; i++)
+		{
+			REQUIRE(Pair.Receive(Pair.Send(i, PayloadSize(i)), i, PayloadSize(i)));
+		}
+	}
+
+	// A modified compact packet fails authentication and does not change the receiver state
+	static void CompactTamperTest()
+	{
+		const int32 CounterBits = 11;
+		FCompactPair Pair(CounterBits);
+
+		int32 Index = 0;
+		for (; Index < 40; Index++)
+		{
+			REQUIRE(Pair.Receive(Pair.Send(Index, PayloadSize(Index)), Index, PayloadSize(Index)));
+		}
+
+		const uint64 CounterBefore = Pair.Receiver->InCounter;
+		FBitWriter Packet = Pair.Send(Index, 100);
+		Packet.GetData()[Packet.GetNumBytes() - 1] ^= 0x01;
+
+		TArray<uint8> Bytes(Packet.GetData(), static_cast<int32>(Packet.GetNumBytes()));
+		FBitReader Reader{ Bytes.GetData(), Packet.GetNumBits() };
+		TSharedPtr<const FInternetAddr> Address;
+		FInPacketTraits Traits;
+		FIncomingPacketRef PacketRef = { Reader, Address, Traits };
+		Pair.Receiver->Incoming(PacketRef);
+
+		REQUIRE(Reader.IsError());
+		REQUIRE(Traits.ExtendedError.IsValid());
+		REQUIRE(Traits.ExtendedError->HasChainResult(EAESGCMNetResult::AESDecryptionFailed));
+		REQUIRE(Pair.Receiver->InCounter == CounterBefore);
+
+		Index++;
+		REQUIRE(Pair.Receive(Pair.Send(Index, PayloadSize(Index)), Index, PayloadSize(Index)));
+	}
+
+	// A packet that uses the whole budget left by GetReservedPacketBits, with a bit count that is not a whole number of bytes,
+	// still fits into MAX_PACKET_SIZE after the plaintext is padded to whole bytes, also when it carries the full IV
+	static void CompactNearLimitTest()
+	{
+		FCompactPair Pair(11);
+		const int64 PlainTextBits = 8 * MAX_PACKET_SIZE - Pair.Sender->GetReservedPacketBits();
+		REQUIRE(PlainTextBits % 8 != 0);
+
+		for (int32 i = 0; i < 40; i++)
+		{
+			FBitWriter Packet{ 8 * MAX_PACKET_SIZE, false };
+			FMemory::Memcpy(Packet.GetData(), TestPlainText, sizeof(TestPlainText));
+			Packet.SetNumBits(PlainTextBits);
+
+			FOutPacketTraits Traits;
+			Pair.Sender->Outgoing(Packet, Traits);
+			REQUIRE(!Packet.IsError());
+			REQUIRE(Packet.GetNumBits() <= 8 * MAX_PACKET_SIZE);
+		}
+	}
+
+	// Unencrypted packets carry a single flag bit before the payload bits
+	static void CompactUnencryptedTest()
+	{
+		FCompactPair Pair(11);
+		Pair.Sender->DisableEncryption();
+		Pair.Receiver->DisableEncryption();
+
+		FBitWriter Packet{ 8 * MAX_PACKET_SIZE, false };
+		FMemory::Memcpy(Packet.GetData(), TestPlainText, 4);
+		Packet.SetNumBits(29);
+
+		FOutPacketTraits OutTraits;
+		Pair.Sender->Outgoing(Packet, OutTraits);
+		REQUIRE(Packet.GetNumBits() == 30);
+
+		TArray<uint8> Bytes(Packet.GetData(), static_cast<int32>(Packet.GetNumBytes()));
+		FBitReader Reader{ Bytes.GetData(), Packet.GetNumBits() };
+		TSharedPtr<const FInternetAddr> Address;
+		FInPacketTraits Traits;
+		FIncomingPacketRef PacketRef = { Reader, Address, Traits };
+		Pair.Receiver->Incoming(PacketRef);
+
+		REQUIRE(!Reader.IsError());
+		REQUIRE(Reader.GetPosBits() == 1);
+		uint8 Payload[4] = { 0 };
+		Reader.SerializeBits(Payload, 29);
+		REQUIRE(FMemory::Memcmp(Payload, TestPlainText, 3) == 0);
+		REQUIRE((Payload[3] & 0x1F) == (TestPlainText[3] & 0x1F));
+	}
+
+	static void FeedAndExpectError(FAESGCMHandlerComponent& Target, const FBitWriter& Packet, EAESGCMNetResult ExpectedError)
+	{
+		TArray<uint8> Bytes(Packet.GetData(), static_cast<int32>(Packet.GetNumBytes()));
+		FBitReader Reader{ Bytes.GetData(), Packet.GetNumBits() };
+		TSharedPtr<const FInternetAddr> Address;
+		FInPacketTraits Traits;
+		FIncomingPacketRef PacketRef = { Reader, Address, Traits };
+		Target.Incoming(PacketRef);
+
+		REQUIRE(Reader.IsError());
+		REQUIRE(Traits.ExtendedError.IsValid());
+		REQUIRE(Traits.ExtendedError->HasChainResult(ExpectedError));
+	}
+
+	// Reflected full-IV packet from this side must not poison the receiver base before or after the peer establishes its base
+	static void CompactReflectionAttackTest()
+	{
+		FCompactPair Pair(11);
+
+		// Capture Sender's own first full-IV packet and reflect it back into Sender BEFORE Sender receives anything from Receiver
+		FBitWriter ReflectedBefore = Pair.Send(0, 64);
+		FeedAndExpectError(*Pair.Sender, ReflectedBefore, EAESGCMNetResult::AESDecryptionFailed);
+		REQUIRE(!Pair.Sender->bHasInIV);
+
+		// Receiver sends genuine packets to Sender (establishing Receiver's base on Sender)
+		auto SendFromReceiver = [&Pair](int32 Index, int32 Size)
+		{
+			FBitWriter Packet{ 8 * MAX_PACKET_SIZE, false };
+			FMemory::Memcpy(Packet.GetData(), FCompactPair::Payload(Index), Size);
+			Packet.SetNumBits(8 * Size);
+			FOutPacketTraits Traits;
+			Pair.Receiver->Outgoing(Packet, Traits);
+			CHECK(!Packet.IsError());
+			return Packet;
+		};
+		auto ReceiveOnSender = [&Pair](const FBitWriter& Packet, int32 Index, int32 Size)
+		{
+			TArray<uint8> Bytes(Packet.GetData(), static_cast<int32>(Packet.GetNumBytes()));
+			FBitReader Reader{ Bytes.GetData(), Packet.GetNumBits() };
+			TSharedPtr<const FInternetAddr> Address;
+			FInPacketTraits Traits;
+			FIncomingPacketRef PacketRef = { Reader, Address, Traits };
+			Pair.Sender->Incoming(PacketRef);
+			CHECK(!Reader.IsError());
+			return !Reader.IsError() && Reader.GetNumBytes() == Size && FMemory::Memcmp(Reader.GetData(), FCompactPair::Payload(Index), Size) == 0;
+		};
+
+		for (int32 i = 0; i < 40; ++i)
+		{
+			REQUIRE(ReceiveOnSender(SendFromReceiver(i, PayloadSize(i)), i, PayloadSize(i)));
+		}
+		REQUIRE(Pair.Sender->bHasInIV);
+		const TStaticArray<uint8, FAESGCMHandlerComponent::IVSizeInBytes> LockedIV = Pair.Sender->InIV;
+		const uint64 LockedCounter = Pair.Sender->InCounter;
+
+		// Reflect both a full-IV packet and a compact-IV packet from Sender back into Sender AFTER Receiver's base is locked
+		FBitWriter ReflectedFullAfter = Pair.Send(1, 64);
+		FeedAndExpectError(*Pair.Sender, ReflectedFullAfter, EAESGCMNetResult::AESDecryptionFailed);
+		for (int32 i = 2; i < 34; ++i)
+		{
+			Pair.Send(i, 64);
+		}
+		FBitWriter ReflectedCompactAfter = Pair.Send(34, 64);
+		REQUIRE(ReflectedCompactAfter.GetNumBits() == ExpectedBits(11, false, 64));
+		FeedAndExpectError(*Pair.Sender, ReflectedCompactAfter, EAESGCMNetResult::AESDecryptionFailed);
+
+		// Sender's locked peer base and counter remain intact, and Receiver's next compact packet still decrypts
+		REQUIRE(FMemory::Memcmp(Pair.Sender->InIV.GetData(), LockedIV.GetData(), LockedIV.Num()) == 0);
+		REQUIRE(Pair.Sender->InCounter == LockedCounter);
+		FBitWriter NextFromReceiver = SendFromReceiver(40, 80);
+		REQUIRE(NextFromReceiver.GetNumBits() == ExpectedBits(11, false, 80));
+		REQUIRE(ReceiveOnSender(NextFromReceiver, 40, 80));
+	}
+
+	// Once a peer's base is locked, any different IV base is rejected until SetEncryptionData rotates the key
+	static void CompactBaseLockAndKeyRotationTest()
+	{
+		FCompactPair Pair(11);
+		for (int32 i = 0; i < 35; ++i)
+		{
+			REQUIRE(Pair.Receive(Pair.Send(i, 48), i, 48));
+		}
+
+		// A third component with the same key has an independent random IV base
+		FAESGCMHandlerComponent ThirdPeer;
+		ThirdPeer.CompactCounterBits = 11;
+		TArray<uint8> Key{ TestKey, sizeof(TestKey) };
+		FEncryptionData EncryptionData = { Key };
+		ThirdPeer.SetEncryptionData(EncryptionData);
+		ThirdPeer.EnableEncryption();
+
+		FBitWriter ThirdPacket{ 8 * MAX_PACKET_SIZE, false };
+		FMemory::Memcpy(ThirdPacket.GetData(), FCompactPair::Payload(0), 48);
+		ThirdPacket.SetNumBits(8 * 48);
+		FOutPacketTraits OutTraits;
+		ThirdPeer.Outgoing(ThirdPacket, OutTraits);
+		REQUIRE(!ThirdPacket.IsError());
+
+		FeedAndExpectError(*Pair.Receiver, ThirdPacket, EAESGCMNetResult::AESDecryptionFailed);
+		// Original peer's compact packets continue to decrypt cleanly
+		REQUIRE(Pair.Receive(Pair.Send(35, 48), 35, 48));
+
+		// Rotating the key via SetEncryptionData unlocks the base so a fresh peer base is accepted
+		Pair.Receiver->SetEncryptionData(EncryptionData);
+		Pair.Receiver->EnableEncryption();
+		REQUIRE(!Pair.Receiver->bHasInIV);
+
+		TArray<uint8> Bytes(ThirdPacket.GetData(), static_cast<int32>(ThirdPacket.GetNumBytes()));
+		FBitReader Reader{ Bytes.GetData(), ThirdPacket.GetNumBits() };
+		TSharedPtr<const FInternetAddr> Address;
+		FInPacketTraits Traits;
+		FIncomingPacketRef PacketRef = { Reader, Address, Traits };
+		Pair.Receiver->Incoming(PacketRef);
+		REQUIRE(!Reader.IsError());
+		REQUIRE(Pair.Receiver->bHasInIV);
+		REQUIRE(Reader.GetNumBytes() == 48);
+	}
+
+	// Initial time window continues sending full IVs past 32 packets so a peer that sets its key late recovers on the next packet
+	static void CompactInitialTimeWindowTest()
+	{
+		FCompactPair Pair(11, /*bExpireInitialTimeWindow=*/false);
+
+		// Send 40 packets (>32) right after SetEncryptionData while Receiver has not received any yet
+		for (int32 i = 0; i < 40; ++i)
+		{
+			FBitWriter Packet = Pair.Send(i, 64);
+			REQUIRE(Packet.GetNumBits() == ExpectedBits(11, true, 64));
+		}
+
+		// Packet 41 still carries a full IV, so Receiver decrypts it immediately as its very first packet
+		FBitWriter Packet41 = Pair.Send(40, 64);
+		REQUIRE(Packet41.GetNumBits() == ExpectedBits(11, true, 64));
+		REQUIRE(Pair.Receive(Packet41, 40, 64));
+
+		// Once the initial time window expires, the next packet switches to compact IV
+		Pair.Sender->KeySetTimeSeconds = 0.0;
+		FBitWriter Packet42 = Pair.Send(41, 64);
+		REQUIRE(Packet42.GetNumBits() == ExpectedBits(11, false, 64));
+		REQUIRE(Pair.Receive(Packet42, 41, 64));
+	}
+
+	// Stack-allocated FBitWriter passed to Outgoing can be destroyed before the next Outgoing call without dangling ActiveFPLB
+	static void CompactStackWriterLifetimeTest()
+	{
+		FCompactPair Pair(11);
+		for (int32 i = 0; i < 40; ++i)
+		{
+			TArray<uint8> WireBytes;
+			int64 WireBits = 0;
+			{
+				FBitWriter StackPacket{ 8 * MAX_PACKET_SIZE, false };
+				const int32 Size = PayloadSize(i);
+				FMemory::Memcpy(StackPacket.GetData(), FCompactPair::Payload(i), Size);
+				StackPacket.SetNumBits(8 * Size);
+				FOutPacketTraits OutTraits;
+				Pair.Sender->Outgoing(StackPacket, OutTraits);
+				REQUIRE(!StackPacket.IsError());
+				WireBits = StackPacket.GetNumBits();
+				WireBytes.Append(StackPacket.GetData(), static_cast<int32>(StackPacket.GetNumBytes()));
+			}
+			// StackPacket is now destroyed; next iteration will Reset() CompactPacket moved from it
+			FBitReader Reader{ WireBytes.GetData(), WireBits };
+			TSharedPtr<const FInternetAddr> Address;
+			FInPacketTraits Traits;
+			FIncomingPacketRef PacketRef = { Reader, Address, Traits };
+			Pair.Receiver->Incoming(PacketRef);
+			REQUIRE(!Reader.IsError());
+			REQUIRE(Reader.GetNumBytes() == PayloadSize(i));
+		}
+	}
+
+	// Truncated/malformed compact packets return specific errors, and unencrypted packets are rejected once encrypted traffic arrives
+	static void CompactMalformedAndUnencryptedRejectionTest()
+	{
+		FCompactPair Pair(11);
+
+		// 1-bit packet (encrypted flag only, no compact/full bit)
+		{
+			uint8 Data[1] = { 0x01 };
+			FBitReader Reader{ Data, 1 };
+			TSharedPtr<const FInternetAddr> Address;
+			FInPacketTraits Traits;
+			FIncomingPacketRef PacketRef = { Reader, Address, Traits };
+			Pair.Receiver->Incoming(PacketRef);
+			REQUIRE(Reader.IsError());
+			REQUIRE(Traits.ExtendedError.IsValid());
+			REQUIRE(Traits.ExtendedError->HasChainResult(EAESGCMNetResult::AESMissingIV));
+		}
+
+		// Truncated full IV (< 2 + 96 bits)
+		{
+			uint8 Data[4] = { 0x01, 0, 0, 0 }; // bit0=1 (encrypted), bit1=0 (full IV)
+			FBitReader Reader{ Data, 16 };
+			TSharedPtr<const FInternetAddr> Address;
+			FInPacketTraits Traits;
+			FIncomingPacketRef PacketRef = { Reader, Address, Traits };
+			Pair.Receiver->Incoming(PacketRef);
+			REQUIRE(Reader.IsError());
+			REQUIRE(Traits.ExtendedError.IsValid());
+			REQUIRE(Traits.ExtendedError->HasChainResult(EAESGCMNetResult::AESMissingIV));
+		}
+
+		// Establish peer IV base, then test truncated compact IV, missing auth tag, non-byte-aligned payload, and unencrypted downgrade rejection
+		REQUIRE(Pair.Receive(Pair.Send(0, 32), 0, 32));
+
+		// Truncated compact IV (< 2 + 11 bits)
+		{
+			uint8 Data[2] = { 0x03, 0 }; // bit0=1, bit1=1 (compact IV)
+			FBitReader Reader{ Data, 8 };
+			TSharedPtr<const FInternetAddr> Address;
+			FInPacketTraits Traits;
+			FIncomingPacketRef PacketRef = { Reader, Address, Traits };
+			Pair.Receiver->Incoming(PacketRef);
+			REQUIRE(Reader.IsError());
+			REQUIRE(Traits.ExtendedError.IsValid());
+			REQUIRE(Traits.ExtendedError->HasChainResult(EAESGCMNetResult::AESMissingIV));
+		}
+
+		// Missing auth tag on compact packet (2 + 11 bits IV, < 128 bits tag left)
+		{
+			uint8 Data[8] = { 0x03, 0, 0, 0, 0, 0, 0, 0 }; // bit0=1, bit1=1 (compact IV)
+			FBitReader Reader{ Data, 2 + 11 + 64 };
+			TSharedPtr<const FInternetAddr> Address;
+			FInPacketTraits Traits;
+			FIncomingPacketRef PacketRef = { Reader, Address, Traits };
+			Pair.Receiver->Incoming(PacketRef);
+			REQUIRE(Reader.IsError());
+			REQUIRE(Traits.ExtendedError.IsValid());
+			REQUIRE(Traits.ExtendedError->HasChainResult(EAESGCMNetResult::AESMissingAuthTag));
+		}
+
+		// Zero-length or non-byte-aligned ciphertext
+		{
+			uint8 Data[32] = { 0x03 };
+			FBitReader Reader{ Data, 2 + 11 + 128 + 3 };
+			TSharedPtr<const FInternetAddr> Address;
+			FInPacketTraits Traits;
+			FIncomingPacketRef PacketRef = { Reader, Address, Traits };
+			Pair.Receiver->Incoming(PacketRef);
+			REQUIRE(Reader.IsError());
+			REQUIRE(Traits.ExtendedError.IsValid());
+			REQUIRE(Traits.ExtendedError->HasChainResult(EAESGCMNetResult::AESMissingPayload));
+		}
+
+		// Unencrypted packet after receiving an authenticated compact encrypted packet must be rejected
+		{
+			uint8 Data[8] = { 0x00, 0xAA, 0xBB, 0xCC }; // bit0=0 (unencrypted)
+			FBitReader Reader{ Data, 32 };
+			TSharedPtr<const FInternetAddr> Address;
+			FInPacketTraits Traits;
+			FIncomingPacketRef PacketRef = { Reader, Address, Traits };
+			Pair.Receiver->Incoming(PacketRef);
+			REQUIRE(Reader.IsError());
+			REQUIRE(Traits.ExtendedError.IsValid());
+			REQUIRE(Traits.ExtendedError->HasChainResult(EAESGCMNetResult::AESDecryptionFailed));
+		}
+	}
 };
 
 TEST_CASE_NAMED(AESGCMHandlerComponentTest, "Plugins::PacketHandlers::AESGCMHandlerComponent", "[Core][EngineFilter]")
@@ -284,6 +809,23 @@ TEST_CASE_NAMED(AESGCMHandlerComponentTest, "Plugins::PacketHandlers::AESGCMHand
 
 	Tests.IncomingTest();
 	Tests.OutgoingTest();
+}
+
+TEST_CASE_NAMED(AESGCMCompactLayoutTest, "Plugins::PacketHandlers::AESGCMHandlerComponent::CompactLayout", "[Core][EngineFilter]")
+{
+	FAESGCMHandlerComponentTests::CompactRoundTripTest(10);
+	FAESGCMHandlerComponentTests::CompactRoundTripTest(11);
+	FAESGCMHandlerComponentTests::CompactLostFullIVTest();
+	FAESGCMHandlerComponentTests::CompactReorderAndGapTest();
+	FAESGCMHandlerComponentTests::CompactCounterWrapTest();
+	FAESGCMHandlerComponentTests::CompactTamperTest();
+	FAESGCMHandlerComponentTests::CompactNearLimitTest();
+	FAESGCMHandlerComponentTests::CompactUnencryptedTest();
+	FAESGCMHandlerComponentTests::CompactReflectionAttackTest();
+	FAESGCMHandlerComponentTests::CompactBaseLockAndKeyRotationTest();
+	FAESGCMHandlerComponentTests::CompactInitialTimeWindowTest();
+	FAESGCMHandlerComponentTests::CompactStackWriterLifetimeTest();
+	FAESGCMHandlerComponentTests::CompactMalformedAndUnencryptedRejectionTest();
 }
 
 TEST_CASE_NAMED(AESGCMUnencryptedRejectionTest, "Plugins::PacketHandlers::AESGCMHandlerComponent::UnencryptedRejection", "[Core][EngineFilter]")

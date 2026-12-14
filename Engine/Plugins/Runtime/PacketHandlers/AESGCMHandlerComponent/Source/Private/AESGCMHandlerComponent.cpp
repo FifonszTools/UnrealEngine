@@ -3,8 +3,10 @@
 
 #include "AESGCMHandlerComponent.h"
 #include "HAL/ConsoleManager.h"
-
+#include "HAL/PlatformTime.h"
 #include "PlatformCryptoTypes.h"
+
+#include <atomic>
 
 IMPLEMENT_MODULE( FAESGCMHandlerComponentModule, AESGCMHandlerComponent )
 
@@ -12,6 +14,42 @@ const int32 FAESGCMHandlerComponent::KeySizeInBytes;
 const int32 FAESGCMHandlerComponent::BlockSizeInBytes;
 const int32 FAESGCMHandlerComponent::IVSizeInBytes;
 const int32 FAESGCMHandlerComponent::AuthTagSizeInBytes;
+
+namespace UE::AESGCMHandlerComponent::Private
+{
+	constexpr int32 MinCompactCounterBits = 10;
+	constexpr int32 MaxCompactCounterBits = 24;
+
+	static TAutoConsoleVariable<bool> CVarCompactHeader(TEXT("net.AESGCM.CompactHeader"), false,
+		TEXT("If true, packets use the compact layout: a 1-bit encryption flag instead of a byte, and only the low bits of the IV counter ")
+		TEXT("once the remote side can know the full IV. Both sides of a connection must use the same value. Read-only after startup."),
+		ECVF_ReadOnly);
+
+	static TAutoConsoleVariable<int32> CVarCompactCounterBits(TEXT("net.AESGCM.CompactCounterBits"), 11,
+		TEXT("Number of IV counter bits in compact packets (10 to 24). The receiver tolerates loss and reordering of up to 1.5 * 2^bits packets. ")
+		TEXT("Both sides of a connection must use the same value. Read-only after startup."),
+		ECVF_ReadOnly);
+
+	// Initial packet count and duration after a new key during which every packet carries the full IV
+	constexpr uint64 InitialFullIVPackets = 32;
+	constexpr double InitialFullIVSeconds = 5.0;
+
+	// The counter is stored in IV bytes [1,9]
+	uint64 ReadCounter(const TStaticArray<uint8, FAESGCMHandlerComponent::IVSizeInBytes>& IV)
+	{
+		return INTEL_ORDER64(FPlatformMemory::ReadUnaligned<uint64>(IV.GetData() + 1));
+	}
+
+	void WriteCounter(TStaticArray<uint8, FAESGCMHandlerComponent::IVSizeInBytes>& IV, uint64 Counter)
+	{
+		FPlatformMemory::WriteUnaligned(IV.GetData() + 1, INTEL_ORDER64(Counter));
+	}
+
+	bool HasSameBase(const TStaticArray<uint8, FAESGCMHandlerComponent::IVSizeInBytes>& A, const TStaticArray<uint8, FAESGCMHandlerComponent::IVSizeInBytes>& B)
+	{
+		return A[0] == B[0] && FMemory::Memcmp(A.GetData() + 9, B.GetData() + 9, FAESGCMHandlerComponent::IVSizeInBytes - 9) == 0;
+	}
+}
 
 TSharedPtr<HandlerComponent> FAESGCMHandlerComponentModule::CreateComponentInstance(FString& Options)
 {
@@ -23,6 +61,21 @@ FAESGCMHandlerComponent::FAESGCMHandlerComponent()
 	: FEncryptionComponent(FName(TEXT("AESGCMHandlerComponent")))
 {
 	EncryptionContext = IPlatformCrypto::Get().CreateContext();
+
+	using namespace UE::AESGCMHandlerComponent::Private;
+	if (CVarCompactHeader.GetValueOnAnyThread())
+	{
+		CompactCounterBits = FMath::Clamp(CVarCompactCounterBits.GetValueOnAnyThread(), MinCompactCounterBits, MaxCompactCounterBits);
+		static std::atomic<bool> bLoggedCompactLayout{ false };
+		if (!bLoggedCompactLayout.exchange(true, std::memory_order_relaxed))
+		{
+			UE_LOGF(PacketHandlerLog, Log, "AESGCMHandlerComponent: compact packet layout enabled (CompactCounterBits=%d).", CompactCounterBits);
+		}
+		else
+		{
+			UE_LOGF(PacketHandlerLog, Verbose, "AESGCMHandlerComponent: compact packet layout enabled (CompactCounterBits=%d).", CompactCounterBits);
+		}
+	}
 }
 
 void FAESGCMHandlerComponent::SetEncryptionData(const FEncryptionData& EncryptionData)
@@ -47,6 +100,11 @@ void FAESGCMHandlerComponent::SetEncryptionData(const FEncryptionData& Encryptio
 		}
 	}
 	while (OutIV[0] == 0);
+
+	OutPacketCount = 0;
+	KeySetTimeSeconds = FPlatformTime::Seconds();
+	InCounter = 0;
+	bHasInIV = false;
 	
 	// Dummy IV and AuthTag values, Decrytor/Encryptor will be reset with actual values before each use
 	uint8 DummyIV[IVSizeInBytes] = { 0 };
@@ -102,6 +160,23 @@ bool FAESGCMHandlerComponent::IsValid() const
 // Any further packet handler is expected to encode their bit-length explicitly if they operate on non-byte aligned packet sizes
 // In typical use case there will be OodleNetworkHandler that is byte aligned and it encodes uncompressed length
 
+// Compact layout (net.AESGCM.CompactHeader), bit aligned:
+// [1] [0] [iv:12] [auth:16] [ciphertext:N]    full IV, sent during the initial packet/time window with a key and then every 2^(bits-2) packets
+// [1] [1] [counter:bits] [auth:16] [ciphertext:N]    low bits of the IV counter, the rest comes from the peer's locked full IV
+// [0] [plaintext:N]
+// The IVs are the same as in the default layout, only fewer of their bytes are sent.
+
+uint64 FAESGCMHandlerComponent::IncrementOutCounter()
+{
+	// This place does not need completely new random value every time, just a unique value for each packet.
+	// Incrementing IV bytes as 64-bit integer with wrap-around is enough for this use case.
+	// Byte [0] stays unchanged, as the default layout uses it as the non-zero indication that the packet is encrypted.
+	using namespace UE::AESGCMHandlerComponent::Private;
+	const uint64 Counter = ReadCounter(OutIV) + 1;
+	WriteCounter(OutIV, Counter);
+	return Counter;
+}
+
 void FAESGCMHandlerComponent::Incoming(FIncomingPacketRef PacketRef)
 {
 	using namespace UE::Net;
@@ -116,6 +191,12 @@ void FAESGCMHandlerComponent::Incoming(FIncomingPacketRef PacketRef)
 	// Handle this packet
 	if (IsValid() && PacketBytes > 0)
 	{
+		if (CompactCounterBits > 0)
+		{
+			IncomingCompact(PacketRef);
+			return;
+		}
+
 		uint8* PacketData = Packet.GetData();
 
 		// If first byte is nonzero, then payload is encrypted
@@ -224,23 +305,18 @@ void FAESGCMHandlerComponent::Outgoing(FBitWriter& Packet, FOutPacketTraits& Tra
 	// Handle this packet
 	if (IsValid() && Packet.GetNumBytes() > 0)
 	{
-		if (bEncryptionEnabled)
+		if (CompactCounterBits > 0)
+		{
+			OutgoingCompact(Packet);
+		}
+		else if (bEncryptionEnabled)
 		{
 			UE_LOGF(PacketHandlerLog, VeryVerbose, "AESGCM packet handler sending %lld bits before encryption.", Packet.GetNumBits());
 
 			TStaticArray<uint8, AuthTagSizeInBytes> AuthTag;
 			TArrayView<uint8> Payload { Packet.GetData(), static_cast<int32>(Packet.GetNumBytes()) };
 
-			// Prepare new IV for encryption
-			{
-				// Use 64-bit counter in bytes [1,9], leave byte [0] unchanged as that is non-zero indication that packet is encrypted
-				uint8* CounterLocation = OutIV.GetData() + 1;
-
-				// This place does not need completely new random value every time, just a unique value for each packet.
-				// Incrementing IV bytes as 64-bit integer with wrap-around is enough for this use case.
-				uint64 Counter = INTEL_ORDER64(FPlatformMemory::ReadUnaligned<uint64>(CounterLocation));
-				FPlatformMemory::WriteUnaligned(CounterLocation, INTEL_ORDER64(Counter + 1));
-			}
+			IncrementOutCounter();
 
 			TArrayView<uint8> PlainText = { Packet.GetData(), static_cast<int32>(Packet.GetNumBytes()) };
 			uint8 CipherText[MAX_PACKET_SIZE];
@@ -300,6 +376,291 @@ void FAESGCMHandlerComponent::Outgoing(FBitWriter& Packet, FOutPacketTraits& Tra
 			}
 		}
 	}
+}
+
+void FAESGCMHandlerComponent::IncomingCompact(FIncomingPacketRef PacketRef)
+{
+	using namespace UE::Net;
+	using namespace UE::AESGCMHandlerComponent::Private;
+
+	FBitReader& Packet = PacketRef.Packet;
+	FInPacketTraits& Traits = PacketRef.Traits;
+
+	if (Packet.GetBitsLeft() < 1)
+	{
+		return;
+	}
+
+	if (Packet.ReadBit() == 0)
+	{
+		// Once encryption is enabled and an authenticated encrypted packet has been received, reject unencrypted packets.
+		if (bEncryptionEnabled && bHasReceivedEncryptedPacket)
+		{
+			UE_LOGF(PacketHandlerLog, Verbose, "FAESGCMHandlerComponent::Incoming: received unencrypted packet after encryption was enabled.");
+
+			Packet.SetError();
+			AddToChainResultPtr(Traits.ExtendedError, EAESGCMNetResult::AESDecryptionFailed);
+		}
+
+		// Rest of bits contains unencrypted data
+		return;
+	}
+
+	// If the key hasn't been set yet, we can't decrypt, so ignore this packet. We don't set an error in this case because it may just be an out-of-order packet.
+	if (!Decryptor.IsValid())
+	{
+		UE_LOGF(PacketHandlerLog, Log, "FAESGCMHandlerComponent::Incoming: received encrypted packet before key was set, ignoring.");
+		Packet.SetData(nullptr, 0);
+		return;
+	}
+
+	if (Packet.GetBitsLeft() < 1)
+	{
+		UE_LOGF(PacketHandlerLog, Log, "FAESGCMHandlerComponent::Incoming: missing IV");
+
+		Packet.SetError();
+		AddToChainResultPtr(Traits.ExtendedError, EAESGCMNetResult::AESMissingIV);
+
+		return;
+	}
+
+	const bool bCompactIV = Packet.ReadBit() != 0;
+	TStaticArray<uint8, IVSizeInBytes> IV;
+	uint64 Counter = 0;
+
+	if (bCompactIV)
+	{
+		// Without a full IV for this key, treat the packet like a lost one. The sender repeats the full IV.
+		if (!bHasInIV)
+		{
+			UE_LOGF(PacketHandlerLog, Verbose, "FAESGCMHandlerComponent::Incoming: received compact IV before a full IV, ignoring.");
+			Packet.SetData(nullptr, 0);
+			return;
+		}
+
+		if (Packet.GetBitsLeft() < CompactCounterBits)
+		{
+			UE_LOGF(PacketHandlerLog, Log, "FAESGCMHandlerComponent::Incoming: missing IV");
+
+			Packet.SetError();
+			AddToChainResultPtr(Traits.ExtendedError, EAESGCMNetResult::AESMissingIV);
+
+			return;
+		}
+
+		uint64 LowBits = 0;
+		Packet.SerializeBits(&LowBits, CompactCounterBits);
+		LowBits = INTEL_ORDER64(LowBits);
+
+		// Choose the counter with these low bits that is closest to the newest authenticated one
+		const uint64 Window = uint64(1) << CompactCounterBits;
+		const uint64 Expected = InCounter + 1;
+		const uint64 Delta = (LowBits - Expected) & (Window - 1);
+		Counter = Delta < Window / 2 ? Expected + Delta : Expected + Delta - Window;
+
+		IV = InIV;
+		WriteCounter(IV, Counter);
+	}
+	else
+	{
+		if (Packet.GetBitsLeft() < 8 * IVSizeInBytes)
+		{
+			UE_LOGF(PacketHandlerLog, Log, "FAESGCMHandlerComponent::Incoming: missing IV");
+
+			Packet.SetError();
+			AddToChainResultPtr(Traits.ExtendedError, EAESGCMNetResult::AESMissingIV);
+
+			return;
+		}
+
+		Packet.Serialize(IV.GetData(), IVSizeInBytes);
+		Counter = ReadCounter(IV);
+	}
+
+	if (Packet.IsError())
+	{
+		UE_LOGF(PacketHandlerLog, Log, "FAESGCMHandlerComponent::Incoming: missing IV");
+
+		Packet.SetError();
+		AddToChainResultPtr(Traits.ExtendedError, EAESGCMNetResult::AESMissingIV);
+
+		return;
+	}
+
+	if (!bCompactIV)
+	{
+		// Reject reflected packets carrying our own outgoing IV base, and keep the peer's first authenticated base until SetEncryptionData runs again.
+		if (HasSameBase(IV, OutIV) || (bHasInIV && !HasSameBase(IV, InIV)))
+		{
+			UE_LOGF(PacketHandlerLog, Verbose, "FAESGCMHandlerComponent::Incoming: rejected full IV with unexpected base.");
+			Packet.SetError();
+			AddToChainResultPtr(Traits.ExtendedError, EAESGCMNetResult::AESDecryptionFailed);
+			return;
+		}
+	}
+
+	const int64 BitsLeft = Packet.GetBitsLeft();
+	if (BitsLeft < 8 * AuthTagSizeInBytes)
+	{
+		UE_LOGF(PacketHandlerLog, Log, "FAESGCMHandlerComponent::Incoming: missing auth tag");
+
+		Packet.SetError();
+		AddToChainResultPtr(Traits.ExtendedError, EAESGCMNetResult::AESMissingAuthTag);
+
+		return;
+	}
+
+	// The ciphertext is whole bytes, and the packet handler removed the termination bit
+	const int64 CipherTextBits = BitsLeft - 8 * AuthTagSizeInBytes;
+	if (CipherTextBits == 0 || CipherTextBits % 8 != 0 || CipherTextBits > 8 * MAX_PACKET_SIZE)
+	{
+		UE_LOGF(PacketHandlerLog, Log, "FAESGCMHandlerComponent::Incoming: missing ciphertext");
+
+		Packet.SetError();
+		AddToChainResultPtr(Traits.ExtendedError, EAESGCMNetResult::AESMissingPayload);
+
+		return;
+	}
+
+	TStaticArray<uint8, AuthTagSizeInBytes> AuthTag;
+	Packet.Serialize(AuthTag.GetData(), AuthTagSizeInBytes);
+
+	const int32 CipherTextBytes = static_cast<int32>(CipherTextBits / 8);
+	uint8 CipherTextData[MAX_PACKET_SIZE];
+	Packet.Serialize(CipherTextData, CipherTextBytes);
+	const TArrayView<const uint8> CipherText(CipherTextData, CipherTextBytes);
+
+	UE_LOGF(PacketHandlerLog, VeryVerbose, "AESGCM packet handler received %d bytes before decryption.", CipherTextBytes);
+	uint8 PlainText[MAX_PACKET_SIZE];
+
+	EPlatformCryptoResult DecryptResult = Decrypt(PlainText, CipherText, IV, AuthTag);
+
+	// After a gap of more than half a window, the counter is in a neighboring window
+	if (DecryptResult == EPlatformCryptoResult::Failure && bCompactIV)
+	{
+		const uint64 Window = uint64(1) << CompactCounterBits;
+		for (const uint64 Candidate : { Counter + Window, Counter - Window })
+		{
+			WriteCounter(IV, Candidate);
+			DecryptResult = Decrypt(PlainText, CipherText, IV, AuthTag);
+			if (DecryptResult == EPlatformCryptoResult::Success)
+			{
+				Counter = Candidate;
+				break;
+			}
+		}
+	}
+
+	if (DecryptResult == EPlatformCryptoResult::Failure)
+	{
+		UE_LOGF(PacketHandlerLog, Log, "FAESGCMHandlerComponent::Incoming: failed to decrypt packet.");
+
+		Packet.SetError();
+		AddToChainResultPtr(Traits.ExtendedError, EAESGCMNetResult::AESDecryptionFailed);
+
+		return;
+	}
+
+	// Only authenticated IVs update the state, so forged packets cannot move it.
+	// The peer's IV base is locked on the first authenticated full IV until SetEncryptionData runs again.
+	if (!bHasInIV || static_cast<int64>(Counter - InCounter) > 0)
+	{
+		InIV = IV;
+		InCounter = Counter;
+		bHasInIV = true;
+	}
+
+	if (bEncryptionEnabled)
+	{
+		bHasReceivedEncryptedPacket = true;
+	}
+
+	Packet.SetData(PlainText, CipherText.Num() * 8);
+}
+
+void FAESGCMHandlerComponent::OutgoingCompact(FBitWriter& Packet)
+{
+	using namespace UE::AESGCMHandlerComponent::Private;
+
+	// Reuse memory from previous OutgoingCompact call via move semantics (FBitWriter has a self-referencing ActiveFPLB pointer so bitwise Swap is unsafe)
+	FBitWriter NewPacket = MoveTemp(CompactPacket);
+	const int64 MaxBits = GetReservedPacketBits() + Packet.GetNumBytes() * 8;
+	if (NewPacket.GetMaxBits() < MaxBits)
+	{
+		// Allocate max MAX_PACKET_SIZE bytes, just like PacketHandler does, so packet memory can be reused later
+		NewPacket = FBitWriter(FMath::Max<int64>(MaxBits, MAX_PACKET_SIZE * 8));
+	}
+	else
+	{
+		NewPacket.Reset();
+	}
+
+	if (bEncryptionEnabled)
+	{
+		UE_LOGF(PacketHandlerLog, VeryVerbose, "AESGCM packet handler sending %lld bits before encryption.", Packet.GetNumBits());
+
+		const uint64 Counter = IncrementOutCounter();
+		++OutPacketCount;
+
+		// The remote side needs a full IV before it can read compact ones. Sending it during the initial packet/time window
+		// covers peers that install the key late, and repeating every quarter window speeds recovery after extreme loss.
+		const uint64 FullIVInterval = uint64(1) << (CompactCounterBits - 2);
+		const bool bInInitialWindow = OutPacketCount <= InitialFullIVPackets || (FPlatformTime::Seconds() - KeySetTimeSeconds) < InitialFullIVSeconds;
+		const bool bSendFullIV = bInInitialWindow || (OutPacketCount % FullIVInterval) == 0;
+
+		TStaticArray<uint8, AuthTagSizeInBytes> AuthTag;
+		const TArrayView<const uint8> PlainText = { Packet.GetData(), static_cast<int32>(Packet.GetNumBytes()) };
+		if (PlainText.Num() > MAX_PACKET_SIZE)
+		{
+			UE_LOGF(PacketHandlerLog, Log, "FAESGCMHandlerComponent::Outgoing: plaintext exceeds MAX_PACKET_SIZE (%d > %d).", PlainText.Num(), MAX_PACKET_SIZE);
+			CompactPacket = MoveTemp(NewPacket);
+			Packet.SetOverflowed(Packet.GetNumBits());
+			return;
+		}
+		uint8 CipherText[MAX_PACKET_SIZE];
+
+		if (Encrypt(CipherText, PlainText, OutIV, AuthTag) == EPlatformCryptoResult::Failure)
+		{
+			UE_LOGF(PacketHandlerLog, Log, "FAESGCMHandlerComponent::Outgoing: failed to encrypt packet.");
+			CompactPacket = MoveTemp(NewPacket);
+			Packet.SetError();
+			return;
+		}
+
+		NewPacket.WriteBit(1);
+		NewPacket.WriteBit(bSendFullIV ? 0 : 1);
+
+		if (bSendFullIV)
+		{
+			NewPacket.Serialize(OutIV.GetData(), IVSizeInBytes);
+		}
+		else
+		{
+			uint64 LowBits = INTEL_ORDER64(Counter & ((uint64(1) << CompactCounterBits) - 1));
+			NewPacket.SerializeBits(&LowBits, CompactCounterBits);
+		}
+
+		NewPacket.Serialize(AuthTag.GetData(), AuthTagSizeInBytes);
+		NewPacket.Serialize(CipherText, PlainText.Num());
+	}
+	else
+	{
+		NewPacket.WriteBit(0);
+		NewPacket.SerializeBits(Packet.GetData(), Packet.GetNumBits());
+	}
+
+	if (NewPacket.IsError())
+	{
+		CompactPacket = MoveTemp(NewPacket);
+		Packet.SetOverflowed(Packet.GetNumBits());
+		return;
+	}
+
+	// Remember bit writer memory of old packet via move assignment, so it can be reused next time
+	CompactPacket = MoveTemp(Packet);
+	Packet = MoveTemp(NewPacket);
+
+	UE_LOGF(PacketHandlerLog, VeryVerbose, "  AESGCM packet handler sending %" INT64_FMT " bits after encryption.", Packet.GetNumBits());
 }
 
 EPlatformCryptoResult FAESGCMHandlerComponent::Decrypt(TArrayView<uint8> OutPlaintext, const TArrayView<const uint8> InCiphertext, const TArrayView<const uint8> IV, const TArrayView<const uint8> AuthTag)
@@ -393,6 +754,13 @@ EPlatformCryptoResult FAESGCMHandlerComponent::Encrypt(TArrayView<uint8> OutCiph
 
 int32 FAESGCMHandlerComponent::GetReservedPacketBits() const
 {
+	// The compact layout is bit aligned. Its worst case is the full IV packet: padding of the plaintext up to the next whole byte,
+	// two flag bits, and the IV and AuthTag.
+	if (CompactCounterBits > 0)
+	{
+		return 7 + 2 + (IVSizeInBytes + AuthTagSizeInBytes) * 8;
+	}
+
 	// Worst case includes padding up to the next whole byte and the IV and AuthTag
 	// For unencrypted packets it is padding plus an extra one byte, which is smaller
 	return 7 + (IVSizeInBytes + AuthTagSizeInBytes) * 8;
@@ -404,6 +772,8 @@ void FAESGCMHandlerComponent::CountBytes(FArchive& Ar) const
 
 	const SIZE_T SizeOfThis = sizeof(*this) - sizeof(FEncryptionComponent);
 	Ar.CountBytes(SizeOfThis, SizeOfThis);
+
+	CompactPacket.CountMemory(Ar);
 
 	/*
 	Note, as of now, EncryptionContext is just typedef'd, but none of the base
