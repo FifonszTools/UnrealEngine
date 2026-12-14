@@ -30,6 +30,7 @@ import { ScheduledShelf, ScheduledShelfOutcome, ScheduledShelves } from "./sched
 import { buildMergeDescription, mergeDescriptionEdge } from "./merge-description";
 import { resolveOwnCl } from "./resolve-own-cl";
 import { checkMergedJson, mergedJsonFiles } from "./json-merge-check";
+import { mergeConflictsByStructure, StructuredMergeOps } from "./structured-merge";
 import { binaryConflicts, cleanBinaryMerges, conflictRecord, copiedAsPlanned, copyCandidates, CopyRecord, describeEntries, DigestRecord, digestPaths, PreviewRecord } from "./copy-binaries";
 
 const FAILED_CHANGELIST_PAUSE_TIMEOUT_SECONDS = 5 * 60
@@ -1642,6 +1643,168 @@ class EdgeBotImpl extends PerforceStatefulBot {
 		}
 	}
 
+	private structuredMergeOps(pending: PendingChange): StructuredMergeOps {
+		const workspace = pending.change.targetWorkspace
+		return {
+			bases: files => this.p4.resolveBases(workspace, pending.newCl, files),
+			types: async files => {
+				const types = new Map<string, { headType: string, type: string, depotFile: string }>()
+				for (const record of await this.p4.fstat(workspace, files, {quiet: true})) {
+					if (record.clientFile) {
+						types.set(record.clientFile, { headType: record.headType, type: record.type, depotFile: record.depotFile })
+					}
+				}
+				return types
+			},
+			print: path => this.p4.printBytesFromWorkspace(workspace, path),
+			acceptMerged: files => this.p4.resolveFiles(workspace, pending.newCl, '-af', files),
+			edit: async files => { await this.p4.edit(workspace, pending.newCl, files, undefined, true) }
+		}
+	}
+
+	// which files were merged by structure, in the merge's description (the change submits regardless)
+	private async noteStructuredMerge(pending: PendingChange, depotFiles: string[]) {
+		const root = this.targetBranch.rootPath.replace(/\.\.\.$/, '')
+		const line = `#ROBOMERGE-CONFLICT merged by key: ${depotFiles.map(file => file.startsWith(root) ? file.slice(root.length) : file).join(', ')}`
+		try {
+			const current = await this.p4.describe(pending.newCl)
+			const description = current && current.description ? current.description : ''
+			await this.p4.editDescription(pending.change.targetWorkspace, pending.newCl,
+				description.endsWith('\n') ? `${description}${line}\n` : `${description}\n${line}\n`)
+		}
+		catch (err) {
+			this.edgeBotLogger.warn(sanitizeError(`Could not note the structured merge in CL ${pending.newCl}'s description: ${err}`))
+		}
+	}
+
+	// A merge with nothing left to resolve: skipped if unchanged, through the submit-phase filter and approval, then
+	// submitted. Returns how it went, or the failure to report.
+	private async submitResolvedMerge(pending: PendingChange, submitRetries: number, edgeServerAddress: string | undefined): Promise<EdgeIntegrationDetails | Failure> {
+		if (this.options.integrationMethod === IntegrationMethod.SKIP_IF_UNCHANGED) {
+			const opened = await this.p4.opened(pending.change.targetWorkspace, pending.newCl)
+
+			let foundDiff = opened.some(x => x.action !== 'edit' && x.action !== 'integrate')
+			if (!foundDiff) {
+				// batched, and every command stops before an error comes back, as the caller reverts this CL on error:
+				// a file diff -sr doesn't list as unchanged has a diff, then a filetype change counts as one
+				const depotFiles = opened.map(x => x.depotFile)
+				foundDiff = await this.p4.countUnchanged(pending.change.targetWorkspace, depotFiles) < depotFiles.length
+				if (!foundDiff) {
+					const fstats = await this.p4.fstat(pending.change.targetWorkspace, depotFiles, {quiet: true})
+					// a file fstat couldn't answer for counts as a diff
+					foundDiff = fstats.length < depotFiles.length || fstats.some((fstat: any) => fstat.headType != fstat.type)
+				}
+			}
+			
+			if (!foundDiff) {
+				// SkipIntegration reverts the CL's open files before deleting it.
+				return await this.SkipIntegration(
+					pending,
+					edgeServerAddress,
+					`Skipping ${pending.change.cl} as all files are unchanged.`
+				)
+			}
+		}
+
+		const submitFilter = await this.evaluateSubmitPhaseFilter(pending, this.p4, this.p4)
+		if (submitFilter) {
+			switch (submitFilter.result) {
+				case 'allow':
+					pending.action.flags.add('#filter_approved#')
+					break
+				case 'approve':
+					// leave flags untouched; the approval gate below handles it
+					break
+				case 'block':
+					pending.action.flags.add('#filter_blocked#')
+					if (submitFilter.message) {
+						pending.action.flags.add(`#filter_reason_${submitFilter.message}`)
+					}
+					break
+				case 'skip':
+					return await this.SkipIntegration(pending, edgeServerAddress,
+						submitFilter.message || `Skipping ${pending.change.cl}: filtered by ${this.options.changelistFilter!.name}`)
+			}
+		}
+
+		if (this.options.approval && !pending.action.flags.has('#filter_approved#') && !pending.action.flags.has('#approval_bypassed#')) {
+			const approval = this.options.approval
+
+			// shelve
+			await this.shelveChangelist(pending, {forApproval: true})
+
+			// still notify as a 'failure' to trigger normal blockage mechanism
+			const failure: Failure = { kind: 'Approval required', description: approval.description }
+
+			if (pending.change.userRequest || approval.block === false) {
+				this.sourceNode.reportApprovalRequired(approval, pending) 
+			}
+			else {
+				// pause this bot
+				this.block(this.createEdgeBlockageInfo(failure, pending))
+				this.sourceNode.findOrCreateBlockage(failure, pending,
+					`Integration of CL#${pending.change.cl} to ${pending.action.branch.name} needs approval: ${approval.description}`,
+					{
+						settings: approval,
+						shelfCl: pending.newCl
+					});
+			}
+			return new EdgeIntegrationDetails('shelved', pending.newCl)
+		}
+		else if (pending.action.flags.has('#filter_blocked#')) {
+
+			const blockedMessage = [...pending.action.flags].filter(flag => flag.startsWith('#filter_reason_')).map(flag => flag.slice('#filter_reason_'.length))?.[0]
+									|| "Blocked by filter" 
+
+			// still notify as a 'failure' to trigger normal blockage mechanism
+			return { kind: 'Blocked', description: blockedMessage, details: blockedMessage }
+		}
+		else {
+			// Backout-stomp restore pre-pass: rewrite each stomped file back to
+			// its pre-stomp content before submit. See applyBackoutStompRestore
+			// for the failed/redundant outcomes handled below. Not over a resolver's
+			// shelf: its content is the resolution.
+			const restorePass = pending.change.resolverShelf ? { outcome: 'proceed' as const }
+				: await applyBackoutStompRestore(this.backoutRestoreParams(pending))
+			if (restorePass.outcome === 'redundant') {
+				return await this.SkipIntegration(pending, edgeServerAddress,
+					`Backout of CL ${pending.change.source_cl} already restored on ${this.targetBranch.name}; skipping redundant re-integration`)
+			}
+			if (restorePass.outcome === 'failed') {
+				// CL may be half-rewritten; revert now so handlePostIntegrationFailure
+				// doesn't shelve partial content on a userRequest reconsider.
+				try {
+					await this.p4.revertAndDelete(coercePerforceWorkspace(pending.change.targetWorkspace)!.name, pending.newCl, edgeServerAddress)
+				}
+				catch (revertErr) {
+					this.edgeBotLogger.printException(revertErr, `Backout restore: revertAndDelete failed after 'failed' outcome on CL ${pending.newCl}`)
+				}
+				pending.newCl = -1
+				return {
+					kind: 'Commit failure',
+					description: `Backout-stomp restore failed: ${restorePass.error.message}`,
+					details: restorePass.error.stack
+				}
+			}
+			else {
+				// no conflicts, try to submit
+				const result = await this.submitChangelist(pending, submitRetries)
+				if (result.result !== 'error' || result.failureHandled) {
+					return result
+				}
+
+				let details: string | undefined
+				const match = result.message.match(/.*STDERR:([^]*)STDOUT:/)
+				if (match)
+				{
+					details = match[1].trim()
+				}
+
+				return { kind: 'Commit failure', description: result.message, details, commitError: details }
+			}
+		}
+	}
+
 	/**
 	 * Perform a resolve of the change described by pending
 	 * @param {PendingChange} pending Pending change to resolve and submit
@@ -1805,138 +1968,48 @@ class EdgeBotImpl extends PerforceStatefulBot {
 					details: restorePass.error.stack
 				}
 			}
-		}
-		else
-		{
-			if (this.options.integrationMethod === IntegrationMethod.SKIP_IF_UNCHANGED) {
-				const opened = await this.p4.opened(pending.change.targetWorkspace, pending.newCl)
-
-				let foundDiff = opened.some(x => x.action !== 'edit' && x.action !== 'integrate')
-				if (!foundDiff) {
-					// batched, and every command stops before an error comes back, as the caller reverts this CL on error:
-					// a file diff -sr doesn't list as unchanged has a diff, then a filetype change counts as one
-					const depotFiles = opened.map(x => x.depotFile)
-					foundDiff = await this.p4.countUnchanged(pending.change.targetWorkspace, depotFiles) < depotFiles.length
-					if (!foundDiff) {
-						const fstats = await this.p4.fstat(pending.change.targetWorkspace, depotFiles, {quiet: true})
-						// a file fstat couldn't answer for counts as a diff
-						foundDiff = fstats.length < depotFiles.length || fstats.some((fstat: any) => fstat.headType != fstat.type)
+			// Conflicts only in .ini and descriptor files where each side changed different settings: merged by
+			// structure, then on as a clean merge. Not over a shelf, a stomp, a JSON merge found broken, or conflicts
+			// p4's output didn't fully list.
+			else if (!scheduled && !jsonConflicts && !pending.change.resolverShelf && !pending.change.forceStompChanges
+				&& !result.getHasUnknownConflicts() && !result.getRefusals() && !result.getParsingError()
+				&& !edgeServerAddress && !pending.structuredMergeApplied && !RoboArgs.disableStructuredMerge) {
+				const merged = await mergeConflictsByStructure(result.getConflicts(), this.structuredMergeOps(pending))
+				if (merged.outcome === 'merged') {
+					pending.structuredMergeApplied = true
+					this.edgeBotLogger.info(`CL ${pending.change.cl} to ${this.targetBranch.name}: ${merged.depotFiles.length} conflicted file(s) merged by structure`)
+					await this.noteStructuredMerge(pending, merged.depotFiles)
+					const outcome = await this.submitResolvedMerge(pending, submitRetries, edgeServerAddress)
+					if (outcome instanceof EdgeIntegrationDetails) {
+						return outcome
 					}
+					failure = outcome
 				}
-				
-				if (!foundDiff) {
-					// SkipIntegration reverts the CL's open files before deleting it.
-					return await this.SkipIntegration(
-						pending,
-						edgeServerAddress,
-						`Skipping ${pending.change.cl} as all files are unchanged.`
-					)
-				}
-			}
-
-			const submitFilter = await this.evaluateSubmitPhaseFilter(pending, this.p4, this.p4)
-			if (submitFilter) {
-				switch (submitFilter.result) {
-					case 'allow':
-						pending.action.flags.add('#filter_approved#')
-						break
-					case 'approve':
-						// leave flags untouched; the approval gate below handles it
-						break
-					case 'block':
-						pending.action.flags.add('#filter_blocked#')
-						if (submitFilter.message) {
-							pending.action.flags.add(`#filter_reason_${submitFilter.message}`)
-						}
-						break
-					case 'skip':
-						return await this.SkipIntegration(pending, edgeServerAddress,
-							submitFilter.message || `Skipping ${pending.change.cl}: filtered by ${this.options.changelistFilter!.name}`)
-				}
-			}
-
-			if (this.options.approval && !pending.action.flags.has('#filter_approved#') && !pending.action.flags.has('#approval_bypassed#')) {
-				const approval = this.options.approval
-
-				// shelve
-				await this.shelveChangelist(pending, {forApproval: true})
-	
-				// still notify as a 'failure' to trigger normal blockage mechanism
-				failure = { kind: 'Approval required', description: approval.description }
-	
-				if (pending.change.userRequest || approval.block === false) {
-					this.sourceNode.reportApprovalRequired(approval, pending) 
-				}
-				else {
-					// pause this bot
-					this.block(this.createEdgeBlockageInfo(failure, pending))
-					this.sourceNode.findOrCreateBlockage(failure, pending,
-						`Integration of CL#${pending.change.cl} to ${pending.action.branch.name} needs approval: ${approval.description}`,
-						{
-							settings: approval,
-							shelfCl: pending.newCl
-						});
-				}
-				return new EdgeIntegrationDetails('shelved', pending.newCl)
-			}
-			else if (pending.action.flags.has('#filter_blocked#')) {
-
-				const blockedMessage = [...pending.action.flags].filter(flag => flag.startsWith('#filter_reason_')).map(flag => flag.slice('#filter_reason_'.length))?.[0]
-										|| "Blocked by filter" 
-
-				// still notify as a 'failure' to trigger normal blockage mechanism
-				failure = { kind: 'Blocked', description: blockedMessage, details: blockedMessage }
-			}
-			else {
-				// Backout-stomp restore pre-pass: rewrite each stomped file back to
-				// its pre-stomp content before submit. See applyBackoutStompRestore
-				// for the failed/redundant outcomes handled below. Not over a resolver's
-				// shelf: its content is the resolution.
-				const restorePass = pending.change.resolverShelf ? { outcome: 'proceed' as const }
-					: await applyBackoutStompRestore(this.backoutRestoreParams(pending))
-				if (restorePass.outcome === 'redundant') {
-					return await this.SkipIntegration(pending, edgeServerAddress,
-						`Backout of CL ${pending.change.source_cl} already restored on ${this.targetBranch.name}; skipping redundant re-integration`)
-				}
-				if (restorePass.outcome === 'failed') {
-					// CL may be half-rewritten; revert now so handlePostIntegrationFailure
-					// doesn't shelve partial content on a userRequest reconsider.
+				else if (merged.outcome === 'failed') {
+					// part way through writing the merge: block on the conflict as it was, with nothing shelved
+					this.edgeBotLogger.printException(merged.error, `Structured merge failed part way for CL ${pending.newCl}; reverting`)
 					try {
-						await this.p4.revertAndDelete(coercePerforceWorkspace(pending.change.targetWorkspace)!.name, pending.newCl, edgeServerAddress)
+						await this.p4.revertAndDelete(coercePerforceWorkspace(pending.change.targetWorkspace)!.name, pending.newCl)
 					}
 					catch (revertErr) {
-						this.edgeBotLogger.printException(revertErr, `Backout restore: revertAndDelete failed after 'failed' outcome on CL ${pending.newCl}`)
+						this.edgeBotLogger.printException(revertErr, `Structured merge: revertAndDelete failed on CL ${pending.newCl}`)
 					}
 					pending.newCl = -1
-					failure = {
-						kind: 'Commit failure',
-						description: `Backout-stomp restore failed: ${restorePass.error.message}`,
-						details: restorePass.error.stack
-					}
-				}
-				else {
-					// no conflicts, try to submit
-					const result = await this.submitChangelist(pending, submitRetries)
-					if (result.result !== 'error' || result.failureHandled) {
-						return result
-					}
-
-					let details: string | undefined
-					const match = result.message.match(/.*STDERR:([^]*)STDOUT:/)
-					if (match)
-					{
-						details = match[1].trim()
-					}
-
-					failure = { kind: 'Commit failure', description: result.message, details, commitError: details }
 				}
 			}
+		}
+		else {
+			const outcome = await this.submitResolvedMerge(pending, submitRetries, edgeServerAddress)
+			if (outcome instanceof EdgeIntegrationDetails) {
+				return outcome
+			}
+			failure = outcome
 		}
 
 		// A surviving merge conflict is about to notify. If the edge's submit-phase filter
 		// (e.g. all-or-nothing) will still reject this change once the conflict is cleared,
 		// annotate the failure now so the human doesn't resolve/stomp only to hit the filter.
-		if (failure && failure.kind === 'Merge conflict') {
+		if (failure && failure.kind === 'Merge conflict' && pending.newCl > 0) {
 			await this.annotatePartialMergeConflict(failure, pending)
 		}
 

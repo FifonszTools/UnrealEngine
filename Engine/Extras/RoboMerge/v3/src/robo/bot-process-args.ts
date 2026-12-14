@@ -240,6 +240,13 @@ export const BOT_PROCESS_ARGS: {[param: string]: Arg<any>} = {
 		dflt: false
 	},
 
+	disableStructuredMerge: {
+		match: /^(-disableStructuredMerge)$/,
+		parse: str => str === "false" ? false : true,
+		env: 'ROBO_DISABLE_STRUCTURED_MERGE',
+		dflt: false
+	},
+
 	autoUnlockExclusiveCheckouts: {
 		match: /^(-autoUnlockExclusiveCheckouts)$/,
 		parse: str => str === "false" ? false : true,

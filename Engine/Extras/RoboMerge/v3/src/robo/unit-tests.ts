@@ -41,6 +41,7 @@ import { runTests as resolveOwnCl_runTests } from './resolve-own-cl-tests';
 import { runTests as resolvingChange_runTests } from './resolving-change-tests';
 import { runTests as copyBinaries_runTests } from './copy-binaries-tests';
 import { runTests as jsonMergeCheck_runTests } from './json-merge-check-tests';
+import { runTests as structuredMerge_runTests } from './structured-merge-tests';
 import { runTests as queryProcess_runTests } from './query-process-tests';
 import { runTests as projection_runTests } from './projection-tests';
 
@@ -86,6 +87,7 @@ const tests = [
 	resolvingChange_runTests,
 	copyBinaries_runTests,
 	jsonMergeCheck_runTests,
+	structuredMerge_runTests,
 	queryProcess_runTests,
 	projection_runTests
 ]

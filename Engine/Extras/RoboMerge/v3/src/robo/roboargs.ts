@@ -168,4 +168,8 @@ export class RoboArgs {
 	static get disableJsonMergeCheck() {
 		return !!this.effective('disableJsonMergeCheck', this._args.disableJsonMergeCheck)
 	}
+
+	static get disableStructuredMerge() {
+		return !!this.effective('disableStructuredMerge', this._args.disableStructuredMerge)
+	}
 }

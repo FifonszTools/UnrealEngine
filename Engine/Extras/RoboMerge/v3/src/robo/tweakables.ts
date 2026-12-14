@@ -181,6 +181,11 @@ export const TWEAKABLES: Tweakable[] = [
 		'By default, when Perforce merges a .json, .uproject or .uplugin file without a conflict, RoboMerge checks the result and blocks the merge as a conflict if it isn\'t valid JSON or repeats a key, or (.uproject and .uplugin only) lists a plugin or module twice or has one with no Name, where neither side\'s version does. Turn ON to submit such merges unchecked, as before.',
 		'ROBO_DISABLE_JSON_MERGE_CHECK'),
 	boolTweakable(
+		'disableStructuredMerge',
+		'Disable structured merge',
+		'By default, when a merge\'s only conflicts are in plain text .ini, .uproject or .uplugin files, RoboMerge merges them by section and key (an .ini) or by JSON key and Name (a descriptor), and submits the merge if every file merges with no change made on both sides. Turn ON to block on such conflicts, as before.',
+		'ROBO_DISABLE_STRUCTURED_MERGE'),
+	boolTweakable(
 		'autoUnlockExclusiveCheckouts',
 		'Auto-unlock exclusive checkouts',
 		'Default for bots, nodes and edges that don\'t set autoUnlockExclusiveCheckouts in the branchmap. When on, a merge blocked by exclusive checkouts posts its blockage as usual, then RoboMerge reverts the locking files and retries the merge straight away.',

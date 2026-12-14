@@ -278,6 +278,9 @@ export interface PendingChange {
 	backoutRestoreApplied?: boolean
 	backoutRestoreFileCount?: number
 
+	// the conflicts were merged by structure: a submit retry that conflicts again blocks
+	structuredMergeApplied?: boolean
+
 	// Binaries left out of the merge because some conflict (see copy-binaries.ts), until a stomp copies them in
 	leftOutBinaries?: LeftOutBinaries
 }

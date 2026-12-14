@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 import { execFile, ExecFileOptions } from 'child_process';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 // should really separate out RM-specific operations, but no real gain at the moment
 import { capAlertText, isUserAKnownBot, isUserSlackGroup, postToRobomergeAlerts } from '../robo/notifications';
@@ -2779,6 +2780,40 @@ export class PerforceContext {
 	// A revision's content, for a path in the workspace's syntax as well as a depot path
 	async printFromWorkspace(roboWorkspace: RoboWorkspace, path: string, edgeServerAddress?: string) {
 		return this._execP4(roboWorkspace, ['print', '-q', path], { quiet: true, serverAddress: edgeServerAddress })
+	}
+
+	// A revision's bytes as the workspace would write them (its line endings): print's output is read as text
+	async printBytesFromWorkspace(roboWorkspace: RoboWorkspace, depotPath: string): Promise<Buffer> {
+		const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'robomerge-print-'))
+		try {
+			const file = path.join(dir, 'file')
+			await this._execP4(roboWorkspace, ['print', '-q', '-o', file, depotPath], { quiet: true })
+			return await fs.promises.readFile(file)
+		}
+		finally {
+			await fs.promises.rm(dir, { recursive: true, force: true })
+		}
+	}
+
+	// The revision each file's resolve merges from, as file#rev by client file (resolve -N -o)
+	async resolveBases(roboWorkspace: RoboWorkspace, changelist: number, clientFiles: string[]): Promise<Map<string, string>> {
+		const bases = new Map<string, string>()
+		for (const chunk of chunkByArgLength(clientFiles)) {
+			const rows = await this._execP4Ztag(roboWorkspace, ['resolve', '-N', '-o', `-c${changelist}`, ...chunk], {resolve: true, quiet: true})
+			for (const row of rows) {
+				if (row && row.clientFile && row.baseFile && /^\d+$/.test(row.baseRev)) {
+					bases.set(row.clientFile, `${row.baseFile}#${row.baseRev}`)
+				}
+			}
+		}
+		return bases
+	}
+
+	// Resolve some of a changelist's files, by client file, with a flag such as -af
+	async resolveFiles(roboWorkspace: RoboWorkspace, changelist: number, flag: string, clientFiles: string[]) {
+		for (const chunk of chunkByArgLength(clientFiles)) {
+			await this._execP4(roboWorkspace, ['resolve', flag, `-c${changelist}`, ...chunk], {quiet: true})
+		}
 	}
 
 	private _sanitizeDescription(description: string) {

@@ -115,6 +115,7 @@ import { SyntaxErrorSkipOwnBranch } from './tests/syntax-error-skip-own-branch'
 import { StompMoveOfTargetDelete } from './tests/stomp-move-of-target-delete'
 import { ShelveUnresolvedTypeChange } from './tests/shelve-unresolved-type-change'
 import { DescriptorMergeCheckDuplicate, DescriptorMergeCheckGoodMerge, DescriptorMergeCheckInherited, JsonMergeCheckRepeatedKey } from './tests/json-merge-check'
+import { StructuredMergeDescriptor, StructuredMergeIni, StructuredMergeSameKey } from './tests/structured-merge'
 
 
 const P4_USERS: [string, string][] = [
@@ -465,7 +466,10 @@ async function go() {
 		new DescriptorMergeCheckDuplicate(p4),
 		new DescriptorMergeCheckGoodMerge(p4),
 		new DescriptorMergeCheckInherited(p4),
-		new JsonMergeCheckRepeatedKey(p4)
+		new JsonMergeCheckRepeatedKey(p4),
+		new StructuredMergeIni(p4),
+		new StructuredMergeDescriptor(p4),
+		new StructuredMergeSameKey(p4)
 	]
 
 	const TARGET_TEST_DEFS: [string[], string | null][] = [
