@@ -8,14 +8,22 @@
 #include "Math/MathFwd.h"
 #include "Misc/EnumClassFlags.h"
 
+#define UE_API ENGINE_API
+
 // NoOfflineRayTracingData is inverted on purpose: omitting it always appends the offline-BVH key suffix
 // (never a silent DDC-key collision), so only the caller that knows no BVH is cooked drops it. Declared
 // outside WITH_EDITORONLY_DATA so IMeshBuilderModule.h can name it.
+// StaticMeshBuildVersion and NaniteBuildVersion each append only that builder version, the same on every
+// platform, and ignore the other flags: they let a key that can't load the builder modules include them.
 enum class EMeshBuilderDDCKeyFlags : uint8
 {
 	None                    = 0,
 	Skeletal                = 1 << 0,
 	NoOfflineRayTracingData = 1 << 1,
+	// The static mesh utilities version: its own version, the static mesh reduction version and the triangle order suffix.
+	StaticMeshBuildVersion  = 1 << 2,
+	// The Nanite builder version.
+	NaniteBuildVersion      = 1 << 3,
 };
 ENUM_CLASS_FLAGS(EMeshBuilderDDCKeyFlags);
 
@@ -70,13 +78,15 @@ public:
 	virtual void PostBuildSkeletalMesh(const ITargetPlatform* TargetPlatform, FSkeletalMeshRenderData* SkeletalMeshRenderData, USkinnedAsset* SkinnedAsset) = 0;
 };
 
-ENGINE_API void SetEditorMeshBuilderProvider(IEditorMeshBuilderProvider* InProvider);
+UE_API void SetEditorMeshBuilderProvider(IEditorMeshBuilderProvider* InProvider);
 
 /**
  * Never returns null on editor/cook paths: loads the MeshBuilder module (which registers the
  * provider in StartupModule) if no provider is set yet — same deterministic on-demand loading as
  * the old direct FModuleManager::LoadModuleChecked<IMeshBuilderModule> call sites.
  */
-ENGINE_API IEditorMeshBuilderProvider* GetEditorMeshBuilderProvider();
+UE_API IEditorMeshBuilderProvider* GetEditorMeshBuilderProvider();
 
 #endif // WITH_EDITORONLY_DATA
+
+#undef UE_API

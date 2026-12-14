@@ -59,7 +59,7 @@ void PutStaticMeshLODCacheRecord(
 
 	const FCacheKey CacheKey = MakeStaticMeshLODCacheKey(LODDerivedDataKey);
 
-	// The buffer sizes are descriptive only: the consumer (FStaticMeshRenderData::Cache) recovers
+	// The buffer sizes are descriptive only: the consumer (UE::StaticMesh::CacheRenderData) recovers
 	// FStaticMeshBuffersSize directly from SerializeBuffers, never from this record. Carry them as
 	// record metadata (excluded from content addressing, determinism checks, and value payload
 	// bytes; not relied upon to read back), not as a value.

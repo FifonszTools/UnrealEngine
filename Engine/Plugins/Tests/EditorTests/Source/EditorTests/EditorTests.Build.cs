@@ -65,5 +65,8 @@ public class EditorTests : ModuleRules
 			"TargetPlatform",
 			"EditorStyle"
 		]);
+
+		// The static mesh build tests compare a key against the Nanite builder version.
+		PrivateIncludePathModuleNames.Add("NaniteBuilder");
 	}
 }

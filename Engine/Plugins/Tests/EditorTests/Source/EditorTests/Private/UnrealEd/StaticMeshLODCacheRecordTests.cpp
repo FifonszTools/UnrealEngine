@@ -17,7 +17,7 @@
  * Verifies the per-LOD render-buffer cache record machinery (bucket "StaticMeshLOD"): key
  * determinism, that a produced record is fetchable and its compressed buffer payload round-trips
  * byte-identically, and that the metadata carries the buffer sizes. (The end-to-end production of
- * these records by FStaticMeshRenderData::Cache only occurs for cook target platforms that enable
+ * these records by UE::StaticMesh::CacheRenderData only occurs for cook target platforms that enable
  * LOD streaming — the editor running platform always inlines LODs — so that path is validated by
  * cooking rather than this in-editor automation test.)
  */

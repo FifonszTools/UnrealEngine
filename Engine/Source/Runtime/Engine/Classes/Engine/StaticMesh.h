@@ -30,8 +30,12 @@
 
 #include "StaticMesh.generated.h"
 
+#define UE_API ENGINE_API
+
 class FSpeedTreeWind;
 class FStaticMeshLODGroup;
+class FStaticMeshLODSettings;
+class FStaticMeshRenderData;
 class UAssetUserData;
 class UMaterialInterface;
 class UNavCollisionBase;
@@ -414,25 +418,25 @@ struct FMeshSectionInfoMap
 	void Serialize(FArchive& Ar);
 
 	/** Clears all entries in the map resetting everything to default. */
-	ENGINE_API void Clear();
+	UE_API void Clear();
 
 	/** Get the number of section for a LOD. */
-	ENGINE_API int32 GetSectionNumber(int32 LODIndex) const;
+	UE_API int32 GetSectionNumber(int32 LODIndex) const;
 
 	/** Return true if the section exist, false otherwise. */
-	ENGINE_API bool IsValidSection(int32 LODIndex, int32 SectionIndex) const;
+	UE_API bool IsValidSection(int32 LODIndex, int32 SectionIndex) const;
 
 	/** Gets per-section settings for the specified LOD + section. */
-	ENGINE_API FMeshSectionInfo Get(int32 LODIndex, int32 SectionIndex) const;
+	UE_API FMeshSectionInfo Get(int32 LODIndex, int32 SectionIndex) const;
 
 	/** Sets per-section settings for the specified LOD + section. */
-	ENGINE_API void Set(int32 LODIndex, int32 SectionIndex, FMeshSectionInfo Info);
+	UE_API void Set(int32 LODIndex, int32 SectionIndex, FMeshSectionInfo Info);
 
 	/** Resets per-section settings for the specified LOD + section to defaults. */
-	ENGINE_API void Remove(int32 LODIndex, int32 SectionIndex);
+	UE_API void Remove(int32 LODIndex, int32 SectionIndex);
 
 	/** Copies per-section settings from the specified section info map. */
-	ENGINE_API void CopyFrom(const FMeshSectionInfoMap& Other);
+	UE_API void CopyFrom(const FMeshSectionInfoMap& Other);
 
 	/** Returns true if any section of the specified LOD has collision enabled. */
 	bool AnySectionHasCollision(int32 LodIndex) const;
@@ -508,9 +512,9 @@ struct FStaticMaterial
 {
 	GENERATED_USTRUCT_BODY()
 
-	ENGINE_API FStaticMaterial();
+	UE_API FStaticMaterial();
 
-	ENGINE_API FStaticMaterial(class UMaterialInterface* InMaterialInterface
+	UE_API FStaticMaterial(class UMaterialInterface* InMaterialInterface
 		, FName InMaterialSlotName = NAME_None
 #if WITH_EDITORONLY_DATA
 		, FName InImportedMaterialSlotName = NAME_None
@@ -520,9 +524,9 @@ struct FStaticMaterial
 
 	friend FArchive& operator<<(FArchive& Ar, FStaticMaterial& Elem);
 
-	ENGINE_API friend bool operator==(const FStaticMaterial& LHS, const FStaticMaterial& RHS);
-	ENGINE_API friend bool operator==(const FStaticMaterial& LHS, const UMaterialInterface& RHS);
-	ENGINE_API friend bool operator==(const UMaterialInterface& LHS, const FStaticMaterial& RHS);
+	UE_API friend bool operator==(const FStaticMaterial& LHS, const FStaticMaterial& RHS);
+	UE_API friend bool operator==(const FStaticMaterial& LHS, const UMaterialInterface& RHS);
+	UE_API friend bool operator==(const UMaterialInterface& LHS, const FStaticMaterial& RHS);
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = StaticMesh)
 	TObjectPtr<class UMaterialInterface> MaterialInterface;
@@ -632,7 +636,7 @@ class UStaticMesh : public UStreamableRenderAsset, public IInterface_CollisionDa
 	DECLARE_MULTICAST_DELEGATE(FOnMeshChanged);
 #endif
 public:
-	ENGINE_API ~UStaticMesh();
+	UE_API ~UStaticMesh();
 
 private:
 
@@ -642,7 +646,7 @@ private:
 
 	void AcquireAsyncProperty(EStaticMeshAsyncProperties AsyncProperties = EStaticMeshAsyncProperties::All);
 	void ReleaseAsyncProperty(EStaticMeshAsyncProperties AsyncProperties = EStaticMeshAsyncProperties::All);
-	ENGINE_API void WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties AsyncProperties) const;
+	UE_API void WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties AsyncProperties) const;
 #else
 	inline void AcquireAsyncProperty(EStaticMeshAsyncProperties AsyncProperties = EStaticMeshAsyncProperties::All) {};
 	inline void ReleaseAsyncProperty(EStaticMeshAsyncProperties AsyncProperties = EStaticMeshAsyncProperties::All) {};
@@ -656,15 +660,15 @@ private:
 public:
 #if WITH_EDITOR
 	bool IsCompiling() const override { return AsyncTask != nullptr || LockedProperties.load(std::memory_order_relaxed) != 0; }
-	ENGINE_API bool HasAnyDependenciesCompiling() const;
+	UE_API bool HasAnyDependenciesCompiling() const;
 #else
 	inline bool IsCompiling() const override { return false; }
 	bool HasAnyDependenciesCompiling() const { return false; }
 #endif
 	
-	ENGINE_API FStaticMeshRenderData* GetRenderData();
-	ENGINE_API const FStaticMeshRenderData* GetRenderData() const;
-	ENGINE_API void SetRenderData(TUniquePtr<class FStaticMeshRenderData>&& InRenderData);
+	UE_API FStaticMeshRenderData* GetRenderData();
+	UE_API const FStaticMeshRenderData* GetRenderData() const;
+	UE_API void SetRenderData(TUniquePtr<class FStaticMeshRenderData>&& InRenderData);
 
 	void RequestUpdateCachedRenderState() const;
 
@@ -980,14 +984,14 @@ public:
 	}
 
 	/*Choose either PerPlatform or PerQuality override. Note: Enable PerQuality override in the Project Settings/ General Settings/ UseStaticMeshMinLODPerQualityLevels*/
-	ENGINE_API int32 GetMinLODIdx(bool bForceLowestLODIdx = false) const;
-	ENGINE_API int32 GetDefaultMinLOD() const;
-	ENGINE_API void SetMinLODIdx(int32 InMinLOD);
+	UE_API int32 GetMinLODIdx(bool bForceLowestLODIdx = false) const;
+	UE_API int32 GetDefaultMinLOD() const;
+	UE_API void SetMinLODIdx(int32 InMinLOD);
 	
 	/** Computes the LOD Screen Size based on the LODIndex while keeping it within tolerance from the previous LODScreenSize*/
-	ENGINE_API static float ComputeLODScreenSize(int32 LODIndex, float PreviousLODScreenSize = -1.0f);
+	UE_API static float ComputeLODScreenSize(int32 LODIndex, float PreviousLODScreenSize = -1.0f);
 	
-	ENGINE_API static void OnLodStrippingQualityLevelChanged(IConsoleVariable* Variable);
+	UE_API static void OnLodStrippingQualityLevelChanged(IConsoleVariable* Variable);
 
 	/** Minimum LOD to use for rendering.  This is the default setting for the mesh and can be overridden by component settings. */
 	UE_DEPRECATED(4.27, "Please do not access this member directly; use UStaticMesh::GetMinLOD() or UStaticMesh::SetMinLOD().")
@@ -1067,42 +1071,42 @@ public:
 	 * Returns true if this SM should have Nanite built for it.
 	 * This also includes the result of IsNaniteForceEnabled().
 	 */
-	ENGINE_API bool IsNaniteEnabled() const;
+	UE_API bool IsNaniteEnabled() const;
 
 	/**
 	 * Returns true if this SM should always have Nanite data built.
 	 * This forces the SM to be Nanite even if the flag in the editor is set to false.
 	 */
-	ENGINE_API bool IsNaniteForceEnabled() const;
+	UE_API bool IsNaniteForceEnabled() const;
 
 	/**
 	 * Returns true if this SM is comprised of instanced copies of other SMs for at least
 	 * part of its own internal structure.
 	 **/
-	ENGINE_API bool IsNaniteAssembly() const;
+	UE_API bool IsNaniteAssembly() const;
 
 	/**
 	 * Returns whether or not Nanite Assembly reference meshes are adequately cached for build (always true for non-assemblies).
 	 */
-	ENGINE_API bool HasCachedNaniteAssemblyReferences() const;
+	UE_API bool HasCachedNaniteAssemblyReferences() const;
 
 	/**
 	 * Retrieves the cached array of static meshes referenced by the Nanite Assembly data.
 	 * NOTE: This array is only meant to contain anything during static mesh build.
 	 */
-	ENGINE_API const TArray<TObjectPtr<UStaticMesh>>& GetCachedNaniteAssemblyReferences() const;
+	UE_API const TArray<TObjectPtr<UStaticMesh>>& GetCachedNaniteAssemblyReferences() const;
 
 	/**
 	 * Caches the static meshes referenced by the Nanite Assembly data for the mesh to be used for build. Must
 	 * be called on the game thread before any asynchronous building. You should only need to call this externally
 	 * if caching render data manually (as opposed to using CacheDerivedData on the game thread or async mesh build).
 	 */
-	ENGINE_API void RecacheNaniteAssemblyReferences(bool bWaitForAsyncCompile = true);
+	UE_API void RecacheNaniteAssemblyReferences(bool bWaitForAsyncCompile = true);
 
 	/**
 	 * Removes references previously cached using RecacheNaniteAssemblyReferences(). Must be called from the game thread.
 	 */
-	ENGINE_API void ClearCachedNaniteAssemblyReferences();
+	UE_API void ClearCachedNaniteAssemblyReferences();
 #endif
 
 	// TODO: Temp/deprecated hack - Do not call
@@ -1118,8 +1122,8 @@ private:
 
 	TArray<FStaticMaterialMinimalInfo> StaticMaterialsInfoCache;
 	mutable FTransactionallySafeCriticalSection MaterialsInfoCriticalSection;
-	ENGINE_API void UpdateStaticMaterialsInfoCache(const TArray<FStaticMaterial>& InMaterials);
-	ENGINE_API const FString ExportStaticMaterialsInfo() const;
+	UE_API void UpdateStaticMaterialsInfoCache(const TArray<FStaticMaterial>& InMaterials);
+	UE_API const FString ExportStaticMaterialsInfo() const;
 
 #if WITH_EDITORONLY_DATA
 	UPROPERTY(Transient)
@@ -1143,7 +1147,7 @@ public:
 		return StaticMaterialsInfoCache;
 	}
 
-	ENGINE_API static const TArray<FStaticMaterialMinimalInfo> ImportStaticMaterialsInfo(const FString& InData);
+	UE_API static const TArray<FStaticMaterialMinimalInfo> ImportStaticMaterialsInfo(const FString& InData);
 
 	TArray<FStaticMaterial>& GetStaticMaterials()
 	{
@@ -1253,7 +1257,7 @@ public:
 	EStaticMeshPaintSupport StaticMeshPaintSupport;
 
 	/** Whether to support per instance texture color mesh painting on components using this mesh. */
-	ENGINE_API bool CanMeshPaintTextureColors() const;
+	UE_API bool CanMeshPaintTextureColors() const;
 
 	/** The default coordinate index to use when texture color painting on this mesh. */
 	UPROPERTY(EditAnywhere, AdvancedDisplay, Category = StaticMesh, meta = (UIMin = "0", UIMax = "3"))
@@ -1521,7 +1525,7 @@ public:
 	 * @return true if the guid was recomputed; false if it was left unchanged because render data (and its
 	 *         DerivedDataKey) is not available yet.
 	 */
-	ENGINE_API bool ComputeDeterministicLightingGuid();
+	UE_API bool ComputeDeterministicLightingGuid();
 #endif // WITH_EDITOR
 
 	/**
@@ -1632,6 +1636,7 @@ protected:
 
 	friend class FStaticMeshCompilingManager;
 	friend class FStaticMeshAsyncBuildWorker;
+	friend struct FStaticMeshBuildEvents;
 	friend struct FStaticMeshUpdateContext;
 	friend class FStaticMeshUpdate;
 
@@ -1648,14 +1653,14 @@ public:
 	 * Registers the mesh attributes required by the mesh description for a static mesh.
 	 */
 	UE_DEPRECATED(4.24, "Please use FStaticMeshAttributes::Register to do this.")
-	ENGINE_API static void RegisterMeshAttributes( FMeshDescription& MeshDescription );
+	UE_API static void RegisterMeshAttributes( FMeshDescription& MeshDescription );
 
 #if WITH_EDITORONLY_DATA
 	/*
 	 * Return the MeshDescription associate to the LODIndex. The mesh description can be created on the fly if it was null
 	 * and there is a FRawMesh data for this LODIndex.
 	 */
-	ENGINE_API FMeshDescription* GetMeshDescription(int32 LodIndex) const;
+	UE_API FMeshDescription* GetMeshDescription(int32 LodIndex) const;
 
 	/* 
 	 * Clone the MeshDescription associated to the LODIndex.
@@ -1663,11 +1668,11 @@ public:
 	 * This will make a copy of any pending mesh description that hasn't been committed or will deserialize
 	 * from the bulkdata or rawmesh directly if no current working copy exists.
 	 */
-	ENGINE_API bool CloneMeshDescription(int32 LodIndex, FMeshDescription& OutMeshDescription) const;
+	UE_API bool CloneMeshDescription(int32 LodIndex, FMeshDescription& OutMeshDescription) const;
 
-	ENGINE_API bool IsMeshDescriptionValid(int32 LodIndex) const;
-	ENGINE_API FMeshDescription* CreateMeshDescription(int32 LodIndex);
-	ENGINE_API FMeshDescription* CreateMeshDescription(int32 LodIndex, FMeshDescription MeshDescription);
+	UE_API bool IsMeshDescriptionValid(int32 LodIndex) const;
+	UE_API FMeshDescription* CreateMeshDescription(int32 LodIndex);
+	UE_API FMeshDescription* CreateMeshDescription(int32 LodIndex, FMeshDescription MeshDescription);
 
 	/** Structure that defines parameters passed into the commit mesh description function */
 	struct FCommitMeshDescriptionParams
@@ -1695,42 +1700,42 @@ public:
 	 * @param	LodIndex	Index of the StaticMesh LOD.
 	 * @param	Params		Different options to use when committing mesh description
 	 */
-	ENGINE_API void CommitMeshDescription(int32 LodIndex, const FCommitMeshDescriptionParams& Params = FCommitMeshDescriptionParams());
+	UE_API void CommitMeshDescription(int32 LodIndex, const FCommitMeshDescriptionParams& Params = FCommitMeshDescriptionParams());
 
 	/**
 	 * Clears the cached mesh description for the given LOD.
 	 * Note that this does not empty the bulk data.
 	 */
-	ENGINE_API void ClearMeshDescription(int32 LodIndex);
+	UE_API void ClearMeshDescription(int32 LodIndex);
 
 	/**
 	 * Clears cached mesh descriptions for all LODs.
 	 */
-	ENGINE_API void ClearMeshDescriptions();
+	UE_API void ClearMeshDescriptions();
 
-	ENGINE_API bool LoadHiResMeshDescription(FMeshDescription& OutMeshDescription) const;
-	ENGINE_API bool CloneHiResMeshDescription(FMeshDescription& OutMeshDescription) const;
-	ENGINE_API FMeshDescription* CreateHiResMeshDescription();
-	ENGINE_API FMeshDescription* CreateHiResMeshDescription(FMeshDescription MeshDescription);
-	ENGINE_API FMeshDescription* GetHiResMeshDescription() const;
-	ENGINE_API bool IsHiResMeshDescriptionValid() const;
-	ENGINE_API void CommitHiResMeshDescription(const FCommitMeshDescriptionParams& Params = FCommitMeshDescriptionParams());
-	ENGINE_API void ClearHiResMeshDescription();
+	UE_API bool LoadHiResMeshDescription(FMeshDescription& OutMeshDescription) const;
+	UE_API bool CloneHiResMeshDescription(FMeshDescription& OutMeshDescription) const;
+	UE_API FMeshDescription* CreateHiResMeshDescription();
+	UE_API FMeshDescription* CreateHiResMeshDescription(FMeshDescription MeshDescription);
+	UE_API FMeshDescription* GetHiResMeshDescription() const;
+	UE_API bool IsHiResMeshDescriptionValid() const;
+	UE_API void CommitHiResMeshDescription(const FCommitMeshDescriptionParams& Params = FCommitMeshDescriptionParams());
+	UE_API void ClearHiResMeshDescription();
 
 	/**
 	 * Performs a Modify on the StaticMeshDescription object pertaining to the given LODIndex
 	 */
-	ENGINE_API bool ModifyMeshDescription(int32 LodIndex, bool bAlwaysMarkDirty = true);
+	UE_API bool ModifyMeshDescription(int32 LodIndex, bool bAlwaysMarkDirty = true);
 
 	/**
 	 * Performs a Modify on StaticMeshDescription objects for all LODs
 	 */
-	ENGINE_API bool ModifyAllMeshDescriptions(bool bAlwaysMarkDirty = true);
+	UE_API bool ModifyAllMeshDescriptions(bool bAlwaysMarkDirty = true);
 
 	/**
 	 * Performs a Modify on the hi-res StaticMeshDescription
 	 */
-	ENGINE_API bool ModifyHiResMeshDescription(bool bAlwaysMarkDirty = true);
+	UE_API bool ModifyHiResMeshDescription(bool bAlwaysMarkDirty = true);
 
 
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
@@ -1802,7 +1807,7 @@ public:
 	 * @param	LODIndex			Index of the StaticMesh LOD.
 	 * @return true if a UV channel was added.
 	 */
-	ENGINE_API bool AddUVChannel(int32 LODIndex);
+	UE_API bool AddUVChannel(int32 LODIndex);
 
 	/**
 	 * Inserts an empty UV channel at the specified channel index on the given LOD of a StaticMesh.
@@ -1810,7 +1815,7 @@ public:
 	 * @param	UVChannelIndex		Index where to insert the UV channel.
 	 * @return true if a UV channel was added.
 	 */
-	ENGINE_API bool InsertUVChannel(int32 LODIndex, int32 UVChannelIndex);
+	UE_API bool InsertUVChannel(int32 LODIndex, int32 UVChannelIndex);
 
 	/**
 	 * Removes the UV channel at the specified channel index on the given LOD of a StaticMesh.
@@ -1818,7 +1823,7 @@ public:
 	 * @param	UVChannelIndex		Index where to remove the UV channel.
 	 * @return true if the UV channel was removed.
 	 */
-	ENGINE_API bool RemoveUVChannel(int32 LODIndex, int32 UVChannelIndex);
+	UE_API bool RemoveUVChannel(int32 LODIndex, int32 UVChannelIndex);
 
 	/**
 	 * Sets the texture coordinates at the specified UV channel index on the given LOD of a StaticMesh.
@@ -1827,7 +1832,7 @@ public:
 	 * @param	TexCoords			The texture coordinates to set on the UV channel.
 	 * @return true if the UV channel could be set.
 	 */
-	ENGINE_API bool SetUVChannel(int32 LODIndex, int32 UVChannelIndex, const TMap<FVertexInstanceID, FVector2D>& TexCoords);
+	UE_API bool SetUVChannel(int32 LODIndex, int32 UVChannelIndex, const TMap<FVertexInstanceID, FVector2D>& TexCoords);
 
 	/**
 	 * Sets the texture coordinates at the specified UV channel index on the given LOD of a StaticMesh.
@@ -1836,21 +1841,21 @@ public:
 	 * @param	TexCoords			The texture coordinates to set on the UV channel.
 	 * @return true if the UV channel could be set.
 	 */
-	ENGINE_API bool SetUVChannel(int32 LODIndex, int32 UVChannelIndex, const TMap<FVertexInstanceID, FVector2f>& TexCoords);
+	UE_API bool SetUVChannel(int32 LODIndex, int32 UVChannelIndex, const TMap<FVertexInstanceID, FVector2f>& TexCoords);
 
 #endif
 
 	/** Create an empty StaticMeshDescription object, to describe a static mesh at runtime */
 	UFUNCTION(BlueprintCallable, Category="StaticMesh")
-	static ENGINE_API UStaticMeshDescription* CreateStaticMeshDescription(UObject* Outer = nullptr);
+	static UE_API UStaticMeshDescription* CreateStaticMeshDescription(UObject* Outer = nullptr);
 
 	/** Builds static mesh LODs from the array of StaticMeshDescriptions passed in */
 	UFUNCTION(BlueprintCallable, Category="StaticMesh")
-	ENGINE_API void BuildFromStaticMeshDescriptions(const TArray<UStaticMeshDescription*>& StaticMeshDescriptions, bool bBuildSimpleCollision = false, bool bFastBuild = true);
+	UE_API void BuildFromStaticMeshDescriptions(const TArray<UStaticMeshDescription*>& StaticMeshDescriptions, bool bBuildSimpleCollision = false, bool bFastBuild = true);
 
 	/** Return a new StaticMeshDescription referencing the MeshDescription of the given LOD */
 	UFUNCTION(BlueprintCallable, Category="StaticMesh")
-	ENGINE_API UStaticMeshDescription* GetStaticMeshDescription(int32 LODIndex);
+	UE_API UStaticMeshDescription* GetStaticMeshDescription(int32 LODIndex);
 
 	struct FBuildMeshDescriptionsLODParams
 	{
@@ -1919,20 +1924,20 @@ public:
 	/**
 	 * Builds static mesh render buffers from a list of MeshDescriptions, one per LOD.
 	 */
-	ENGINE_API bool BuildFromMeshDescriptions(const TArray<const FMeshDescription*>& MeshDescriptions, const FBuildMeshDescriptionsParams& Params = FBuildMeshDescriptionsParams());
+	UE_API bool BuildFromMeshDescriptions(const TArray<const FMeshDescription*>& MeshDescriptions, const FBuildMeshDescriptionsParams& Params = FBuildMeshDescriptionsParams());
 	
 	/** Builds a LOD resource from a MeshDescription */
-	ENGINE_API void BuildFromMeshDescription(const FMeshDescription& MeshDescription, FStaticMeshLODResources& LODResources);
+	UE_API void BuildFromMeshDescription(const FMeshDescription& MeshDescription, FStaticMeshLODResources& LODResources);
 
 	/** Exports static mesh LOD render data to a MeshDescription */
-	ENGINE_API void ExportStaticMeshLOD(const FStaticMeshLODResources& InLODResources, FMeshDescription& OutMeshDescription) const;
+	UE_API void ExportStaticMeshLOD(const FStaticMeshLODResources& InLODResources, FMeshDescription& OutMeshDescription) const;
 
 	/**
 	 * Returns the number of UV channels for the given LOD of a StaticMesh.
 	 * @param	LODIndex			Index of the StaticMesh LOD.
 	 * @return the number of UV channels.
 	 */
-	ENGINE_API int32 GetNumUVChannels(int32 LODIndex) const;
+	UE_API int32 GetNumUVChannels(int32 LODIndex) const;
 
 	/** Pre-build navigation collision */
 private:
@@ -1941,31 +1946,31 @@ private:
 	TObjectPtr<UNavCollisionBase> NavCollision;
 
 public:
-	ENGINE_API void SetNavCollision(UNavCollisionBase*);
-	ENGINE_API UNavCollisionBase* GetNavCollision() const;
-	ENGINE_API FBox GetNavigationBounds(const FTransform& LocalToWorld) const;
-	ENGINE_API bool IsNavigationRelevant() const;
+	UE_API void SetNavCollision(UNavCollisionBase*);
+	UE_API UNavCollisionBase* GetNavCollision() const;
+	UE_API FBox GetNavigationBounds(const FTransform& LocalToWorld) const;
+	UE_API bool IsNavigationRelevant() const;
 
 	/**
 	 * Default constructor
 	 */
-	ENGINE_API UStaticMesh(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
+	UE_API UStaticMesh(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
 
 	//~ Begin UObject Interface.
 #if WITH_EDITOR
-	ENGINE_API virtual void PreEditChange(FProperty* PropertyAboutToChange) override;
-	ENGINE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
-	ENGINE_API virtual void PostEditUndo() override;
-	ENGINE_API virtual EDataValidationResult IsDataValid(class FDataValidationContext& Context) const override;
-	ENGINE_API virtual void GetAssetRegistryTagMetadata(TMap<FName, FAssetRegistryTagMetadata>& OutMetadata) const override;
+	UE_API virtual void PreEditChange(FProperty* PropertyAboutToChange) override;
+	UE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+	UE_API virtual void PostEditUndo() override;
+	UE_API virtual EDataValidationResult IsDataValid(class FDataValidationContext& Context) const override;
+	UE_API virtual void GetAssetRegistryTagMetadata(TMap<FName, FAssetRegistryTagMetadata>& OutMetadata) const override;
 	
-	ENGINE_API virtual void WillNeverCacheCookedPlatformDataAgain() override;
-	ENGINE_API virtual void ClearCachedCookedPlatformData(const ITargetPlatform* TargetPlatform) override;
-	ENGINE_API virtual void ClearAllCachedCookedPlatformData() override;
-	ENGINE_API virtual void BeginCacheForCookedPlatformData(const ITargetPlatform* TargetPlatform) override;
-	ENGINE_API virtual bool IsCachedCookedPlatformDataLoaded(const ITargetPlatform* TargetPlatform) override;
-	ENGINE_API void SetLODGroup(FName NewGroup, bool bRebuildImmediately = true, bool bAllowModify = true);
-	ENGINE_API void BroadcastNavCollisionChange();
+	UE_API virtual void WillNeverCacheCookedPlatformDataAgain() override;
+	UE_API virtual void ClearCachedCookedPlatformData(const ITargetPlatform* TargetPlatform) override;
+	UE_API virtual void ClearAllCachedCookedPlatformData() override;
+	UE_API virtual void BeginCacheForCookedPlatformData(const ITargetPlatform* TargetPlatform) override;
+	UE_API virtual bool IsCachedCookedPlatformDataLoaded(const ITargetPlatform* TargetPlatform) override;
+	UE_API void SetLODGroup(FName NewGroup, bool bRebuildImmediately = true, bool bAllowModify = true);
+	UE_API void BroadcastNavCollisionChange();
 
 	FOnExtendedBoundsChanged& GetOnExtendedBoundsChanged() { return OnExtendedBoundsChanged; }
 	FOnMeshChanged& GetOnMeshChanged() { return OnMeshChanged; }
@@ -1977,39 +1982,39 @@ public:
 	 * @Param LodIndex - The lod index we want to add or modify.
 	 * @Param SourceDataFilename - The source filename thta need to set into the LOD to allow re-import.
 	 */
-	ENGINE_API bool SetCustomLOD(const UStaticMesh* SourceStaticMesh, int32 LodIndex, const FString& SourceDataFilename);
+	UE_API bool SetCustomLOD(const UStaticMesh* SourceStaticMesh, int32 LodIndex, const FString& SourceDataFilename);
 
 	/*
 	 * Static function that remove any trailing unused material.
 	 *
 	 * @Param StaticMesh - The static mesh we want to remove the trailing materials.
 	 */
-	ENGINE_API static void RemoveUnusedMaterialSlots(UStaticMesh* StaticMesh);
+	UE_API static void RemoveUnusedMaterialSlots(UStaticMesh* StaticMesh);
 
 	//SourceModels API
-	ENGINE_API FStaticMeshSourceModel& AddSourceModel();
+	UE_API FStaticMeshSourceModel& AddSourceModel();
 
 	UFUNCTION(BlueprintCallable, Category="StaticMesh")
-	ENGINE_API void SetNumSourceModels(int32 Num);
+	UE_API void SetNumSourceModels(int32 Num);
 
-	ENGINE_API void RemoveSourceModel(int32 Index);
-	ENGINE_API const TArray<FStaticMeshSourceModel>& GetSourceModels() const;
-	ENGINE_API FStaticMeshSourceModel& GetSourceModel(int32 Index);
-	ENGINE_API const FStaticMeshSourceModel& GetSourceModel(int32 Index) const;
-	ENGINE_API int32 GetNumSourceModels() const;
-	ENGINE_API bool IsSourceModelValid(int32 Index) const;
-	ENGINE_API TArray<FStaticMeshSourceModel>&& MoveSourceModels();
-	ENGINE_API void SetSourceModels(TArray<FStaticMeshSourceModel>&& SourceModels);
+	UE_API void RemoveSourceModel(int32 Index);
+	UE_API const TArray<FStaticMeshSourceModel>& GetSourceModels() const;
+	UE_API FStaticMeshSourceModel& GetSourceModel(int32 Index);
+	UE_API const FStaticMeshSourceModel& GetSourceModel(int32 Index) const;
+	UE_API int32 GetNumSourceModels() const;
+	UE_API bool IsSourceModelValid(int32 Index) const;
+	UE_API TArray<FStaticMeshSourceModel>&& MoveSourceModels();
+	UE_API void SetSourceModels(TArray<FStaticMeshSourceModel>&& SourceModels);
 
-	ENGINE_API FStaticMeshSourceModel& GetHiResSourceModel();
-	ENGINE_API const FStaticMeshSourceModel& GetHiResSourceModel() const;
-	ENGINE_API FStaticMeshSourceModel&& MoveHiResSourceModel();
-	ENGINE_API void SetHiResSourceModel(FStaticMeshSourceModel&& SourceModel);
+	UE_API FStaticMeshSourceModel& GetHiResSourceModel();
+	UE_API const FStaticMeshSourceModel& GetHiResSourceModel() const;
+	UE_API FStaticMeshSourceModel&& MoveHiResSourceModel();
+	UE_API void SetHiResSourceModel(FStaticMeshSourceModel&& SourceModel);
 
-	ENGINE_API FMeshSectionInfoMap& GetSectionInfoMap();
-	ENGINE_API const FMeshSectionInfoMap& GetSectionInfoMap() const;
-	ENGINE_API FMeshSectionInfoMap& GetOriginalSectionInfoMap();
-	ENGINE_API const FMeshSectionInfoMap& GetOriginalSectionInfoMap() const;
+	UE_API FMeshSectionInfoMap& GetSectionInfoMap();
+	UE_API const FMeshSectionInfoMap& GetSectionInfoMap() const;
+	UE_API FMeshSectionInfoMap& GetOriginalSectionInfoMap();
+	UE_API const FMeshSectionInfoMap& GetOriginalSectionInfoMap() const;
 
 #if WITH_EDITOR
 	/**
@@ -2020,28 +2025,28 @@ public:
 	 * be present. Called during PostLoad; exposed for testing the render-data-independence of the
 	 * derivation.
 	 */
-	ENGINE_API void RebuildSectionInfoMap();
+	UE_API void RebuildSectionInfoMap();
 #endif
 
-	ENGINE_API bool IsAsyncTaskComplete() const;
+	UE_API bool IsAsyncTaskComplete() const;
 	
 	/** Try to cancel any pending async tasks.
 	 *  Returns true if there is no more async tasks pending, false otherwise.
 	 */
-	ENGINE_API bool TryCancelAsyncTasks();
+	UE_API bool TryCancelAsyncTasks();
 
 	TUniquePtr<FStaticMeshAsyncBuildTask> AsyncTask;
 #endif // WITH_EDITOR
 
-	ENGINE_API virtual void Serialize(FArchive& Ar) override;
-	ENGINE_API virtual void PostInitProperties() override;
-	ENGINE_API virtual void PostLoad() override;
+	UE_API virtual void Serialize(FArchive& Ar) override;
+	UE_API virtual void PostInitProperties() override;
+	UE_API virtual void PostLoad() override;
 #if WITH_EDITORONLY_DATA
-	ENGINE_API static void DeclareConstructClasses(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass);
-	ENGINE_API static void AppendToClassSchema(FAppendToClassSchemaContext& Context);
+	UE_API static void DeclareConstructClasses(TArray<FTopLevelAssetPath>& OutConstructClasses, const UClass* SpecificSubclass);
+	UE_API static void AppendToClassSchema(FAppendToClassSchemaContext& Context);
 #endif
 #if WITH_EDITOR
-	ENGINE_API virtual void OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext) override;
+	UE_API virtual void OnCookEvent(UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext) override;
 
 	/**
 	 * Whether static meshes cooked for the given platform keep their ray tracing data. Use this instead of
@@ -2050,32 +2055,32 @@ public:
 	 * and would record the config dependency non-deterministically. The setting is instead recorded for every
 	 * static mesh as an explicit cook dependency in OnCookEvent.
 	 */
-	ENGINE_API static bool DoesTargetPlatformUseRayTracing(const class ITargetPlatform* TargetPlatform);
+	UE_API static bool DoesTargetPlatformUseRayTracing(const class ITargetPlatform* TargetPlatform);
 #endif
-	ENGINE_API virtual bool IsPostLoadThreadSafe() const override;
-	ENGINE_API virtual void BeginDestroy() override;
-	ENGINE_API virtual bool IsReadyForFinishDestroy() override;
-	ENGINE_API virtual void GetAssetRegistryTags(FAssetRegistryTagsContext Context) const override;
-	ENGINE_API virtual FString GetDesc() override;
-	ENGINE_API virtual void GetResourceSizeEx(FResourceSizeEx& CumulativeResourceSize) override;
-	ENGINE_API virtual bool CanBeClusterRoot() const override;
+	UE_API virtual bool IsPostLoadThreadSafe() const override;
+	UE_API virtual void BeginDestroy() override;
+	UE_API virtual bool IsReadyForFinishDestroy() override;
+	UE_API virtual void GetAssetRegistryTags(FAssetRegistryTagsContext Context) const override;
+	UE_API virtual FString GetDesc() override;
+	UE_API virtual void GetResourceSizeEx(FResourceSizeEx& CumulativeResourceSize) override;
+	UE_API virtual bool CanBeClusterRoot() const override;
 	//~ End UObject Interface.
 
 	//~ Begin UStreamableRenderAsset Interface
-	ENGINE_API virtual int32 CalcCumulativeLODSize(int32 NumLODs) const final override;
-	ENGINE_API virtual FIoFilenameHash GetMipIoFilenameHash(const int32 MipIndex) const final override;
-	ENGINE_API virtual bool DoesMipDataExist(const int32 MipIndex) const final override;
-	ENGINE_API virtual bool HasPendingRenderResourceInitialization() const final override;
-	ENGINE_API virtual bool StreamOut(int32 NewMipCount) final override;
-	ENGINE_API virtual bool StreamIn(int32 NewMipCount, bool bHighPrio) final override;
-	ENGINE_API virtual EStreamableRenderAssetType GetRenderAssetType() const final override;
+	UE_API virtual int32 CalcCumulativeLODSize(int32 NumLODs) const final override;
+	UE_API virtual FIoFilenameHash GetMipIoFilenameHash(const int32 MipIndex) const final override;
+	UE_API virtual bool DoesMipDataExist(const int32 MipIndex) const final override;
+	UE_API virtual bool HasPendingRenderResourceInitialization() const final override;
+	UE_API virtual bool StreamOut(int32 NewMipCount) final override;
+	UE_API virtual bool StreamIn(int32 NewMipCount, bool bHighPrio) final override;
+	UE_API virtual EStreamableRenderAssetType GetRenderAssetType() const final override;
 	//~ End UStreamableRenderAsset Interface
 
 	/**
 	* Cancels any pending static mesh streaming actions if possible.
 	* Returns when no more async loading requests are in flight.
 	*/
-	ENGINE_API static void CancelAllPendingStreamingActions();
+	UE_API static void CancelAllPendingStreamingActions();
 
 	/**
 	 * Contains all the parameters required to build the mesh.
@@ -2132,7 +2137,7 @@ public:
 	 * @param		bInSilent	If true will not popup a progress dialog.
 	 * @param [out]	OutErrors	If provided, will contain the errors that occurred during this process. This will prevent async static mesh compilation because OutErrors could get out of scope.
 	 */
-	ENGINE_API void Build(bool bInSilent, TArray<FText>* OutErrors = nullptr);
+	UE_API void Build(bool bInSilent, TArray<FText>* OutErrors = nullptr);
 
 	/**
 	 * Rebuilds renderable data for a batch of static meshes.
@@ -2141,13 +2146,13 @@ public:
 	 * @param		InProgressCallback	If provided, will be used to abort task and report progress to higher level functions (should return true to continue, false to abort).
 	 * @param [out]	OutErrors			If provided, will contain the errors that occurred during this process. This will prevent async static mesh compilation because OutErrors could get out of scope.
 	 */
-	ENGINE_API static void BatchBuild(const TArray<UStaticMesh*>& InStaticMeshes, bool bInSilent, TFunction<bool(UStaticMesh*)> InProgressCallback = nullptr, TArray<FText>* OutErrors = nullptr);
+	UE_API static void BatchBuild(const TArray<UStaticMesh*>& InStaticMeshes, bool bInSilent, TFunction<bool(UStaticMesh*)> InProgressCallback = nullptr, TArray<FText>* OutErrors = nullptr);
 
 	/**
 	 * Rebuilds renderable data for this static mesh, automatically made async if enabled.
 	 * @param		BuildParameters	  Contains all the information required to build the mesh.
 	 */
-	ENGINE_API void Build(const FBuildParameters& BuildParameters = FBuildParameters());
+	UE_API void Build(const FBuildParameters& BuildParameters = FBuildParameters());
 
 	/**
 	 * Rebuilds renderable data for a batch of static meshes.
@@ -2155,24 +2160,24 @@ public:
 	 * @param		BuildParameters	    Contains all the parameters required to build the mesh.
 	 * @param		InProgressCallback	If provided, will be used to abort task and report progress to higher level functions (should return true to continue, false to abort).
 	 */
-	ENGINE_API static void BatchBuild(const TArray<UStaticMesh*>& InStaticMeshes, const FBuildParameters& BuildParameters = FBuildParameters(), TFunction<bool(UStaticMesh*)> InProgressCallback = nullptr);
+	UE_API static void BatchBuild(const TArray<UStaticMesh*>& InStaticMeshes, const FBuildParameters& BuildParameters = FBuildParameters(), TFunction<bool(UStaticMesh*)> InProgressCallback = nullptr);
 
 	/**
 	 * Initialize the static mesh's render resources.
 	 */
-	ENGINE_API virtual void InitResources();
+	UE_API virtual void InitResources();
 
 	/**
 	 * Releases the static mesh's render resources.
 	 */
-	ENGINE_API virtual void ReleaseResources();
+	UE_API virtual void ReleaseResources();
 
 	/**
 	 * Update missing material UV channel data used for texture streaming. 
 	 *
 	 * @param bRebuildAll		If true, rebuild everything and not only missing data.
 	 */
-	ENGINE_API void UpdateUVChannelData(bool bRebuildAll);
+	UE_API void UpdateUVChannelData(bool bRebuildAll);
 
 	/**
 	 * Returns the material bounding box. Computed from all lod-section using the material index.
@@ -2182,7 +2187,7 @@ public:
 	 *
 	 * @return false if some parameters are invalid
 	 */
-	ENGINE_API FBox GetMaterialBox(int32 MaterialIndex, const FTransform& Transform) const;
+	UE_API FBox GetMaterialBox(int32 MaterialIndex, const FTransform& Transform) const;
 
 	/**
 	 * Returns the UV channel data for a given material index. Used by the texture streamer.
@@ -2191,59 +2196,59 @@ public:
 	 * @param MaterialIndex		the material index for which to get the data for.
 	 * @return the data, or null if none exists.
 	 */
-	ENGINE_API const FMeshUVChannelInfo* GetUVChannelData(int32 MaterialIndex) const;
+	UE_API const FMeshUVChannelInfo* GetUVChannelData(int32 MaterialIndex) const;
 
 	/**
 	 * Returns the number of vertices for the specified LOD.
 	 */
 	UFUNCTION(BlueprintPure, Category = StaticMesh)
-	ENGINE_API int32 GetNumVertices(int32 LODIndex) const;
+	UE_API int32 GetNumVertices(int32 LODIndex) const;
 
 	/**
 	 * Returns the number of triangles in the render data for the specified LOD.
 	 */
 	UFUNCTION(BlueprintPure, Category = StaticMesh)
-	ENGINE_API int32 GetNumTriangles(int32 LODIndex) const;
+	UE_API int32 GetNumTriangles(int32 LODIndex) const;
 
 	/**
 	 * Returns the number of tex coords for the specified LOD.
 	 */
 	UFUNCTION(BlueprintPure, Category = StaticMesh)
-	ENGINE_API int32 GetNumTexCoords(int32 LODIndex) const;
+	UE_API int32 GetNumTexCoords(int32 LODIndex) const;
 
 	/**
 	 * Returns the number of vertices of the Nanite representation of this mesh.
 	 */
 	UFUNCTION(BlueprintPure, Category = StaticMesh)
-	ENGINE_API int32 GetNumNaniteVertices() const;
+	UE_API int32 GetNumNaniteVertices() const;
 
 	/**
 	 * Returns the number of triangles of the Nanite representation of this mesh.
 	 */
 	UFUNCTION(BlueprintPure, Category = StaticMesh)
-	ENGINE_API int32 GetNumNaniteTriangles() const;
+	UE_API int32 GetNumNaniteTriangles() const;
 
 	/**
 	 * Returns the number of LODs used by the mesh.
 	 */
 	UFUNCTION(BlueprintPure, Category = "StaticMesh", meta=(ScriptName="GetNumLods"))
-	ENGINE_API int32 GetNumLODs() const;
+	UE_API int32 GetNumLODs() const;
 
 	/**
 	 * Returns true if the mesh has data that can be rendered.
 	 */
-	ENGINE_API bool HasValidRenderData(bool bCheckLODForVerts = true, int32 LODIndex = INDEX_NONE) const;
+	UE_API bool HasValidRenderData(bool bCheckLODForVerts = true, int32 LODIndex = INDEX_NONE) const;
 
 	/**
 	 * Returns true if the mesh has valid Nanite render data.
 	 */
 	UFUNCTION(BlueprintPure, Category = StaticMesh)
-	ENGINE_API bool HasValidNaniteData() const;
+	UE_API bool HasValidNaniteData() const;
 
 	/**
 	 * Returns true if the mesh has Nanite fallback on a specific shader platform.
 	 */
-	ENGINE_API bool HasNaniteFallbackMesh(EShaderPlatform ShaderPlatform) const;
+	UE_API bool HasNaniteFallbackMesh(EShaderPlatform ShaderPlatform) const;
 
 	/**
 	 * Returns the number of bounds of the mesh.
@@ -2251,15 +2256,15 @@ public:
 	 * @return	The bounding box represented as box origin with extents and also a sphere that encapsulates that box
 	 */
 	UFUNCTION( BlueprintPure, Category="StaticMesh" )
-	ENGINE_API FBoxSphereBounds GetBounds() const;
+	UE_API FBoxSphereBounds GetBounds() const;
 
 	/** Returns the bounding box, in local space including bounds extension(s), of the StaticMesh asset */
 	UFUNCTION(BlueprintPure, Category="StaticMesh")
-	ENGINE_API FBox GetBoundingBox() const;
+	UE_API FBox GetBoundingBox() const;
 
 	/** Returns number of Sections that this StaticMesh has, in the supplied LOD (LOD 0 is the highest) */
 	UFUNCTION(BlueprintPure, Category = "StaticMesh")
-	ENGINE_API int32 GetNumSections(int32 InLOD) const;
+	UE_API int32 GetNumSections(int32 InLOD) const;
 
 	/**
 	 * Gets a Material given a Material Index and an LOD number
@@ -2267,13 +2272,13 @@ public:
 	 * @return Requested material
 	 */
 	UFUNCTION(BlueprintPure, Category = "StaticMesh")
-	ENGINE_API UMaterialInterface* GetMaterial(int32 MaterialIndex) const;
+	UE_API UMaterialInterface* GetMaterial(int32 MaterialIndex) const;
 
 	/**
 	 * Adds a new material and return its slot name
 	 */
 	UFUNCTION(BlueprintCallable, Category = "StaticMesh")
-	ENGINE_API FName AddMaterial(UMaterialInterface* Material);
+	UE_API FName AddMaterial(UMaterialInterface* Material);
 
 	/**
 	 * Gets a Material index given a slot name
@@ -2281,18 +2286,18 @@ public:
 	 * @return Requested material
 	 */
 	UFUNCTION(BlueprintPure, Category = "StaticMesh")
-	ENGINE_API int32 GetMaterialIndex(FName MaterialSlotName) const;
+	UE_API int32 GetMaterialIndex(FName MaterialSlotName) const;
 
-	ENGINE_API int32 GetMaterialIndexFromImportedMaterialSlotName(FName ImportedMaterialSlotName) const;
+	UE_API int32 GetMaterialIndexFromImportedMaterialSlotName(FName ImportedMaterialSlotName) const;
 
 
-	ENGINE_API void GetUsedMaterials(TArray<UMaterialInterface*>& OutMaterials, TFunctionRef<UMaterialInterface*(int32)> OverrideMaterial) const;
+	UE_API void GetUsedMaterials(TArray<UMaterialInterface*>& OutMaterials, TFunctionRef<UMaterialInterface*(int32)> OverrideMaterial) const;
 
 	/**
 	 * Returns the render data to use for exporting the specified LOD. This method should always
 	 * be called when exporting a static mesh.
 	 */
-	ENGINE_API const FStaticMeshLODResources& GetLODForExport(int32 LODIndex) const;
+	UE_API const FStaticMeshLODResources& GetLODForExport(int32 LODIndex) const;
 
 	/**
 	 * Static: Processes the specified static mesh for light map UV problems
@@ -2303,13 +2308,13 @@ public:
 	 * @param	InOutAssetsWithValidUVSets		Array of assets that we found with valid UV sets
 	 * @param	bInVerbose						If true, log the items as they are found
 	 */
-	ENGINE_API static void CheckLightMapUVs( UStaticMesh* InStaticMesh, TArray< FString >& InOutAssetsWithMissingUVSets, TArray< FString >& InOutAssetsWithBadUVSets, TArray< FString >& InOutAssetsWithValidUVSets, bool bInVerbose = true );
+	UE_API static void CheckLightMapUVs( UStaticMesh* InStaticMesh, TArray< FString >& InOutAssetsWithMissingUVSets, TArray< FString >& InOutAssetsWithBadUVSets, TArray< FString >& InOutAssetsWithValidUVSets, bool bInVerbose = true );
 
 	//~ Begin Interface_CollisionDataProvider Interface
-	ENGINE_API virtual bool GetPhysicsTriMeshData(struct FTriMeshCollisionData* CollisionData, bool InUseAllTriData) override;
-	ENGINE_API virtual bool ContainsPhysicsTriMeshData(bool InUseAllTriData) const override;
-	ENGINE_API virtual bool PollAsyncPhysicsTriMeshData(bool InUseAllTriData) const override;
-	ENGINE_API virtual bool GetTriMeshSizeEstimates(struct FTriMeshCollisionDataEstimates& OutTriMeshEstimates, bool bInUseAllTriData) const override;
+	UE_API virtual bool GetPhysicsTriMeshData(struct FTriMeshCollisionData* CollisionData, bool InUseAllTriData) override;
+	UE_API virtual bool ContainsPhysicsTriMeshData(bool InUseAllTriData) const override;
+	UE_API virtual bool PollAsyncPhysicsTriMeshData(bool InUseAllTriData) const override;
+	UE_API virtual bool GetTriMeshSizeEstimates(struct FTriMeshCollisionDataEstimates& OutTriMeshEstimates, bool bInUseAllTriData) const override;
 
 private:
 	bool GetPhysicsTriMeshDataCheckComplex(struct FTriMeshCollisionData* CollisionData, bool bInUseAllTriData, bool bInCheckComplexCollisionMesh);
@@ -2323,63 +2328,63 @@ public:
 	{
 		return true;
 	}
-	ENGINE_API virtual void GetMeshId(FString& OutMeshId) override;
+	UE_API virtual void GetMeshId(FString& OutMeshId) override;
 	//~ End Interface_CollisionDataProvider Interface
 
 	/** Return the number of sections of the StaticMesh with collision enabled */
 	int32 GetNumSectionsWithCollision() const;
 
 	//~ Begin IInterface_AssetUserData Interface
-	ENGINE_API virtual void AddAssetUserData(UAssetUserData* InUserData) override;
-	ENGINE_API virtual void RemoveUserDataOfClass(TSubclassOf<UAssetUserData> InUserDataClass) override;
-	ENGINE_API virtual UAssetUserData* GetAssetUserDataOfClass(TSubclassOf<UAssetUserData> InUserDataClass) override;
-	ENGINE_API virtual const TArray<UAssetUserData*>* GetAssetUserDataArray() const override;
+	UE_API virtual void AddAssetUserData(UAssetUserData* InUserData) override;
+	UE_API virtual void RemoveUserDataOfClass(TSubclassOf<UAssetUserData> InUserDataClass) override;
+	UE_API virtual UAssetUserData* GetAssetUserDataOfClass(TSubclassOf<UAssetUserData> InUserDataClass) override;
+	UE_API virtual const TArray<UAssetUserData*>* GetAssetUserDataArray() const override;
 	//~ End IInterface_AssetUserData Interface
 
 
 	/**
 	 * Create BodySetup for this staticmesh if it doesn't have one
 	 */
-	ENGINE_API void CreateBodySetup();
+	UE_API void CreateBodySetup();
 
 	/**
 	 * Calculates navigation collision for caching
 	 */
-	ENGINE_API void CreateNavCollision(const bool bIsUpdate = false);
+	UE_API void CreateNavCollision(const bool bIsUpdate = false);
 
 	/**
 	 * Delete current NavCollision and create a new one if needed
 	 */
-	ENGINE_API void RecreateNavCollision();
+	UE_API void RecreateNavCollision();
 
 	/** Configures this SM as bHasNavigationData = false and clears stored NavCollision */
-	ENGINE_API void MarkAsNotHavingNavigationData();
+	UE_API void MarkAsNotHavingNavigationData();
 
 
 	/**
 	 *	Add a socket object in this StaticMesh.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "StaticMesh")
-	ENGINE_API void AddSocket(UStaticMeshSocket* Socket);
+	UE_API void AddSocket(UStaticMeshSocket* Socket);
 
 	/**
 	 *	Find a socket object in this StaticMesh by name.
 	 *	Entering NAME_None will return NULL. If there are multiple sockets with the same name, will return the first one.
 	 */
 	UFUNCTION(BlueprintPure, Category = "StaticMesh")
-	ENGINE_API class UStaticMeshSocket* FindSocket(FName InSocketName) const;
+	UE_API class UStaticMeshSocket* FindSocket(FName InSocketName) const;
 
 	/**
 	 *	Remove a socket object in this StaticMesh by providing it's pointer. Use FindSocket() if needed.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "StaticMesh")
-	ENGINE_API void RemoveSocket(UStaticMeshSocket* Socket);
+	UE_API void RemoveSocket(UStaticMeshSocket* Socket);
 
 	/**
 	 * Returns a list of sockets with the provided tag.
 	 */
 	UFUNCTION(BlueprintPure, Category = "StaticMesh")
-	ENGINE_API TArray<UStaticMeshSocket*> GetSocketsByTag(const FString& InSocketTag) const;
+	UE_API TArray<UStaticMeshSocket*> GetSocketsByTag(const FString& InSocketTag) const;
 
 	/**
 	 * Returns vertex color data by position.
@@ -2387,7 +2392,7 @@ public:
 	 *
 	 *	@param	VertexColorData		(out)A map of vertex position data and its color. The method fills this map.
 	 */
-	ENGINE_API void GetVertexColorData(TMap<FVector3f, FColor>& VertexColorData);
+	UE_API void GetVertexColorData(TMap<FVector3f, FColor>& VertexColorData);
 
 	/**
 	 * Sets vertex color data by position.
@@ -2396,16 +2401,16 @@ public:
 	 *
 	 *	@param	VertexColorData		A map of vertex position data and color.
 	 */
-	ENGINE_API void SetVertexColorData(const TMap<FVector3f, FColor>& VertexColorData);
+	UE_API void SetVertexColorData(const TMap<FVector3f, FColor>& VertexColorData);
 
 	/** Removes all vertex colors from this mesh and rebuilds it (Editor only */
-	ENGINE_API void RemoveVertexColors();
+	UE_API void RemoveVertexColors();
 
 	/** Make sure the Lightmap UV point on a valid UVChannel */
-	ENGINE_API void EnforceLightmapRestrictions(bool bUseRenderData = true);
+	UE_API void EnforceLightmapRestrictions(bool bUseRenderData = true);
 
 	/** Calculates the extended bounds */
-	ENGINE_API void CalculateExtendedBounds();
+	UE_API void CalculateExtendedBounds();
 
 	inline bool AreRenderingResourcesInitialized() const { return bRenderingResourcesInitialized; }
 
@@ -2418,24 +2423,24 @@ public:
 	 * Sets a Material given a Material Index
 	 */
 	UFUNCTION(BlueprintCallable, Category = "StaticMesh")
-	ENGINE_API void SetMaterial(int32 MaterialIndex, UMaterialInterface* NewMaterial);
+	UE_API void SetMaterial(int32 MaterialIndex, UMaterialInterface* NewMaterial);
 
 	/**
 	 * Returns true if LODs of this static mesh may share texture lightmaps.
 	 */
-	ENGINE_API bool CanLODsShareStaticLighting() const;
+	UE_API bool CanLODsShareStaticLighting() const;
 
 	/**
 	 * Retrieves the names of all LOD groups.
 	 */
-	ENGINE_API static void GetLODGroups(TArray<FName>& OutLODGroups);
+	UE_API static void GetLODGroups(TArray<FName>& OutLODGroups);
 
 	/**
 	 * Retrieves the localized display names of all LOD groups.
 	 */
-	ENGINE_API static void GetLODGroupsDisplayNames(TArray<FText>& OutLODGroupsDisplayNames);
+	UE_API static void GetLODGroupsDisplayNames(TArray<FText>& OutLODGroupsDisplayNames);
 
-	ENGINE_API void GenerateLodsInPackage();
+	UE_API void GenerateLodsInPackage();
 
 	/** Get multicast delegate broadcast prior to mesh building */
 	FOnPreMeshBuild& OnPreMeshBuild() { return PreMeshBuild; }
@@ -2445,16 +2450,16 @@ public:
 	
 
 	/* Return true if the reduction settings are setup to reduce a LOD*/
-	ENGINE_API bool IsReductionActive(int32 LODIndex) const;
+	UE_API bool IsReductionActive(int32 LODIndex) const;
 
 	/* Get a copy of the reduction settings for a specified LOD index. */
-	ENGINE_API struct FMeshReductionSettings GetReductionSettings(int32 LODIndex) const;
+	UE_API struct FMeshReductionSettings GetReductionSettings(int32 LODIndex) const;
 
 	/** Get whether this mesh should use LOD streaming for the given platform. */
 	bool GetEnableLODStreaming(const class ITargetPlatform* TargetPlatform) const;
 
 	/* Get a static mesh render data for requested platform. */
-	static ENGINE_API FStaticMeshRenderData& GetPlatformStaticMeshRenderData(UStaticMesh* Mesh, const ITargetPlatform* Platform);
+	static UE_API FStaticMeshRenderData& GetPlatformStaticMeshRenderData(UStaticMesh* Mesh, const ITargetPlatform* Platform);
 
 	/** Set a per-process salt that is appended to BuildStaticMeshDerivedDataKeySuffix to
 	 *  force the DDC key to differ between otherwise-identical builds. Used by
@@ -2462,8 +2467,8 @@ public:
 	 *  and re-runs the builder rather than returning cached bytes. Pass empty to clear.
 	 *  Diagnostic use only — pollutes the DDC with salt-keyed entries that will never be
 	 *  re-read; pair with -DDC=Cold to keep the local cache clean. */
-	static ENGINE_API void SetDiagnosticDDCKeySalt(FStringView Salt);
-	static ENGINE_API FString GetDiagnosticDDCKeySalt();
+	static UE_API void SetDiagnosticDDCKeySalt(FStringView Salt);
+	static UE_API FString GetDiagnosticDDCKeySalt();
 
 private:
 	/**
@@ -2517,27 +2522,27 @@ public:
 	/**
 	 * Caches derived renderable data.
 	 */
-	ENGINE_API void CacheDerivedData();
+	UE_API void CacheDerivedData();
 
 #if WITH_EDITOR
 	/**
 	 * Commits the outputs of a static mesh build back onto this asset. This is the single
 	 * sanctioned place where built results may mutate the asset; it must run before the built
-	 * render data is serialized to the derived data cache (FStaticMeshRenderData::Cache) so the
+	 * render data is serialized to the derived data cache (UE::StaticMesh::CacheRenderData) so the
 	 * cached payload observes the same section info the next key computation will.
 	 */
-	ENGINE_API void ApplyBuildOutputs(const FStaticMeshBuildOutputs& BuildOutputs);
+	UE_API void ApplyBuildOutputs(const FStaticMeshBuildOutputs& BuildOutputs);
 #endif
 
 	/**
 	 * Get an estimate of the peak amount of memory required to build this mesh.
 	 */
-	ENGINE_API int64 GetBuildRequiredMemoryEstimate() const;
+	UE_API int64 GetBuildRequiredMemoryEstimate() const;
 
 	/**
 	 * Caches derived renderable for cooked platforms currently active.
 	 */
-	ENGINE_API void PrepareDerivedDataForActiveTargetPlatforms();
+	UE_API void PrepareDerivedDataForActiveTargetPlatforms();
 
 private:
 	// Filled at CommitDescription time and reused during build
@@ -2631,6 +2636,26 @@ struct FStaticMeshBuildParameters
 namespace UE::Private::StaticMesh
 {
 #if WITH_EDITOR
-	ENGINE_API FString BuildStaticMeshDerivedDataKey(const ITargetPlatform* TargetPlatform, UStaticMesh* Mesh, const FStaticMeshLODGroup& LODGroup);
+	UE_API FString BuildStaticMeshDerivedDataKey(const ITargetPlatform* TargetPlatform, UStaticMesh* Mesh, const FStaticMeshLODGroup& LODGroup);
 #endif
 }
+
+namespace UE::StaticMesh
+{
+#if WITH_EDITOR
+	/**
+	 * Caches the render data of a static mesh for the target platform through the derived data cache, building it
+	 * when the cache has no usable entry, then starts the owner's distance field and mesh card builds for it.
+	 * RenderData is filled in place and is expected to be empty. Nothing is started when the caching is cancelled
+	 * or fails, or when the owner is a Nanite landscape.
+	 *
+	 * @param RenderData The render data to fill; it is either the owner's own render data or the render data of a cook platform.
+	 * @param TargetPlatform The platform to build the render data for.
+	 * @param Owner The static mesh the render data belongs to.
+	 * @param LODSettings The LOD settings of the platform, used to resolve the owner's LOD group.
+	 */
+	UE_API void CacheRenderData(FStaticMeshRenderData& RenderData, const ITargetPlatform* TargetPlatform, UStaticMesh* Owner, const FStaticMeshLODSettings& LODSettings);
+#endif
+}
+
+#undef UE_API

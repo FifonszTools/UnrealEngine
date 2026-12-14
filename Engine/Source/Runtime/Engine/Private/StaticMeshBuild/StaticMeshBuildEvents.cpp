@@ -1,0 +1,643 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+// Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
+
+#include "StaticMeshBuild/StaticMeshBuildEvents.h"
+
+#include "AI/Navigation/NavCollisionBase.h"
+#include "DistanceFieldAtlas.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshSourceData.h"
+#include "EngineLogs.h"
+#include "MeshCardBuild.h"
+#include "MeshDescription.h"
+#include "PhysicsEngine/BodySetup.h"
+#include "SceneInterface.h"
+#include "StaticMeshResources.h"
+
+#if WITH_EDITOR
+#include "Async/Async.h"
+#include "Cooker/CookDependency.h"
+#include "Editor/IEditorMeshBuilderProvider.h"
+#include "IMeshReductionManagerModule.h"
+#include "Interfaces/ITargetPlatform.h"
+#include "Interfaces/ITargetPlatformManagerModule.h"
+#include "MeshUtilities.h"
+#include "MeshUtilitiesCommon.h"
+#include "Misc/PackageAccessTracking.h"
+#include "Misc/ScopedSlowTask.h"
+#include "ObjectCacheContext.h"
+#include "RenderingThread.h"
+#include "StaticMeshCompiler.h"
+#endif // WITH_EDITOR
+
+#include UE_INLINE_GENERATED_CPP_BY_NAME(StaticMeshBuildEvents)
+
+#if WITH_EDITOR
+
+// Uses the StaticMeshEditor namespace so the build messages keep their existing localization keys.
+#define LOCTEXT_NAMESPACE "StaticMeshEditor"
+
+namespace UE::StaticMesh::Private
+{
+	/**
+	 * Check the render data for the provided mesh and return true if the mesh
+	 * contains degenerate tangent bases.
+	 */
+	static bool HasBadNTB(UStaticMesh* Mesh, bool &bZeroNormals, bool &bZeroTangents, bool &bZeroBinormals)
+	{
+		bZeroTangents = false;
+		bZeroNormals = false;
+		bZeroBinormals = false;
+		bool bBadTangents = false;
+		if (Mesh && Mesh->GetRenderData())
+		{
+			int32 NumLODs = Mesh->GetNumLODs();
+			for (int32 LODIndex = 0; LODIndex < NumLODs; ++LODIndex)
+			{
+				FStaticMeshLODResources& LOD = Mesh->GetRenderData()->LODResources[LODIndex];
+				int32 NumVerts = LOD.VertexBuffers.PositionVertexBuffer.GetNumVertices();
+				for (int32 VertIndex = 0; VertIndex < NumVerts; ++VertIndex)
+				{
+					const FVector3f TangentX = LOD.VertexBuffers.StaticMeshVertexBuffer.VertexTangentX(VertIndex);
+					const FVector3f TangentY = LOD.VertexBuffers.StaticMeshVertexBuffer.VertexTangentY(VertIndex);
+					const FVector3f TangentZ = LOD.VertexBuffers.StaticMeshVertexBuffer.VertexTangentZ(VertIndex);
+
+					if (TangentX.IsNearlyZero(UE_KINDA_SMALL_NUMBER))
+					{
+						bZeroTangents = true;
+					}
+					if (TangentY.IsNearlyZero(UE_KINDA_SMALL_NUMBER))
+					{
+						bZeroBinormals = true;
+					}
+					if (TangentZ.IsNearlyZero(UE_KINDA_SMALL_NUMBER))
+					{
+						bZeroNormals = true;
+					}
+					if ((TangentX - TangentZ).IsNearlyZero(1.0f / 255.0f))
+					{
+						bBadTangents = true;
+					}
+				}
+			}
+		}
+		return bBadTangents;
+	}
+
+	static TAutoConsoleVariable<int32> CVarStaticMeshDisableThreadedBuild(
+		TEXT("r.StaticMesh.DisableThreadedBuild"),
+		0,
+		TEXT("Activate to force static mesh building from a single thread.\n"),
+		ECVF_Default);
+}
+
+void FStaticMeshBuildEvents::BatchBuild(const TArray<UStaticMesh*>& InStaticMeshes, const UStaticMesh::FBuildParameters& BuildParameters, TFunction<bool(UStaticMesh*)> InProgressCallback)
+{
+	check(IsInGameThread());
+	TRACE_CPUPROFILER_EVENT_SCOPE(UStaticMesh::BatchBuild);
+
+	FObjectCacheContextScope ObjectCacheScope;
+
+	TSet<UStaticMesh*> StaticMeshesToProcess;
+	StaticMeshesToProcess.Reserve(InStaticMeshes.Num());
+
+	bool bIsFinishCompilationRequired = false;
+	for (UStaticMesh* StaticMesh : InStaticMeshes)
+	{
+		if (StaticMesh && StaticMesh->CanBuild())
+		{
+			bIsFinishCompilationRequired |= StaticMesh->IsCompiling();
+			StaticMeshesToProcess.Add(StaticMesh);
+		}
+	}
+
+	if (StaticMeshesToProcess.Num())
+	{
+		if (bIsFinishCompilationRequired)
+		{
+			FStaticMeshCompilingManager::Get().FinishCompilation(StaticMeshesToProcess.Array());
+		}
+
+		// Make sure the target platform is properly initialized before accessing it from multiple threads
+		ITargetPlatformManagerModule& TargetPlatformManager = GetTargetPlatformManagerRef();
+		ITargetPlatform* RunningPlatform = TargetPlatformManager.GetRunningTargetPlatform();
+		check(RunningPlatform);
+
+		// Ensure those modules are loaded on the main thread - we'll need them in async tasks
+		FModuleManager::Get().LoadModuleChecked<IMeshUtilities>(TEXT("MeshUtilities"));
+		FModuleManager::Get().LoadModuleChecked<IMeshReductionManagerModule>(TEXT("MeshReductionInterface"));
+		IEditorMeshBuilderProvider* MeshBuilderProvider = GetEditorMeshBuilderProvider();
+		MeshBuilderProvider->LoadForPlatform(nullptr);
+		for (const ITargetPlatform* TargetPlatform : TargetPlatformManager.GetActiveTargetPlatforms())
+		{
+			MeshBuilderProvider->LoadForPlatform(TargetPlatform);
+		}
+
+		if (GDistanceFieldAsyncQueue)
+		{
+			GDistanceFieldAsyncQueue->CancelBuilds(StaticMeshesToProcess);
+		}
+
+		if (GCardRepresentationAsyncQueue)
+		{
+			GCardRepresentationAsyncQueue->CancelBuilds(StaticMeshesToProcess);
+		}
+
+		TMap<UStaticMesh*, TArray<IStaticMeshComponent*>> StaticMeshComponents;
+		StaticMeshComponents.Reserve(InStaticMeshes.Num());
+
+		TSet<FSceneInterface*> Scenes;
+
+		for (UStaticMesh* StaticMesh : InStaticMeshes)
+		{
+			if (StaticMesh)
+			{
+				StaticMeshComponents.Add(StaticMesh);
+
+				for (IStaticMeshComponent* Component : ObjectCacheScope.GetContext().GetStaticMeshComponents(StaticMesh))
+				{
+					Component->PreStaticMeshCompilation();
+
+					IPrimitiveComponent* PrimitiveComponent = Component->GetPrimitiveComponentInterface();
+
+					// Detach all instances of those static meshes from the scene.
+					if (PrimitiveComponent->IsRenderStateCreated())
+					{
+						PrimitiveComponent->DestroyRenderState();
+						Scenes.Add(PrimitiveComponent->GetScene());
+					}
+
+					if (PrimitiveComponent->IsRegistered())
+					{
+						StaticMeshComponents[StaticMesh].Add(Component);
+					}
+				}
+			}
+		}
+
+		// Only flush rendering commands if necessary
+		if (Scenes.Num())
+		{
+			UpdateAllPrimitiveSceneInfosForScenes(MoveTemp(Scenes));
+
+			// Flush the rendering commands generated by the detachments.
+			// The static mesh scene proxies reference the UStaticMesh, and this ensures that they are cleaned up before the UStaticMesh changes.
+			FlushRenderingCommands();
+		}
+
+		auto FinalizeStaticMesh =
+			[&Scenes, &StaticMeshComponents](UStaticMesh* StaticMesh)
+			{
+				if (TArray<IStaticMeshComponent*>* MeshComponents = StaticMeshComponents.Find(StaticMesh))
+				{
+					for (IStaticMeshComponent* Component : *MeshComponents)
+					{
+						IPrimitiveComponent* PrimitiveComponent = Component->GetPrimitiveComponentInterface();
+
+						if (PrimitiveComponent->IsRegistered() && !PrimitiveComponent->IsRenderStateCreated() && PrimitiveComponent->ShouldCreateRenderState())
+						{
+							PrimitiveComponent->CreateRenderState(nullptr);
+							Scenes.Add(PrimitiveComponent->GetScene());
+						}
+					}
+				}
+			};
+
+		auto LaunchAsyncBuild =
+			[BuildParameters](UStaticMesh* StaticMesh)
+			{
+				// Only launch async compile if errors are not required
+				if (BuildParameters.OutErrors == nullptr && FStaticMeshCompilingManager::Get().IsAsyncCompilationAllowed(StaticMesh))
+				{
+					AutoRTFM::UnreachableIfClosed("#jira SOL-10005 - Can't start async compilation within a transaction");
+					const int64 BuildRequiredMemory = StaticMesh->GetBuildRequiredMemoryEstimate();
+					TUniquePtr<FStaticMeshBuildContext> Context = MakeUnique<FStaticMeshBuildContext>(BuildParameters);
+					StaticMesh->BeginBuildInternal(Context.Get());
+
+					FQueuedThreadPool* StaticMeshThreadPool = FStaticMeshCompilingManager::Get().GetThreadPool();
+					EQueuedWorkPriority BasePriority = FStaticMeshCompilingManager::Get().GetBasePriority(StaticMesh);
+					check(StaticMesh->AsyncTask == nullptr);
+					StaticMesh->AsyncTask = MakeUnique<FStaticMeshAsyncBuildTask>(StaticMesh, MoveTemp(Context));
+					if (!StaticMesh->HasAnyDependenciesCompiling())
+					{
+						StaticMesh->AsyncTask->StartBackgroundTask(StaticMeshThreadPool, BasePriority, EQueuedWorkFlags::DoNotRunInsideBusyWait, BuildRequiredMemory, TEXT("StaticMesh"));
+					}
+
+					if (StaticMesh->IsNaniteAssembly())
+					{
+						// This static mesh has other static mesh dependencies that the compiler must keep track of
+						FStaticMeshCompilingManager::Get().AddStaticMeshesWithDependencies({ StaticMesh });
+					}
+					else
+					{
+						FStaticMeshCompilingManager::Get().AddStaticMeshes({ StaticMesh });
+					}
+					return true;
+				}
+
+				return false;
+			};
+
+		if (StaticMeshesToProcess.Num() > 1 && UE::StaticMesh::Private::CVarStaticMeshDisableThreadedBuild.GetValueOnAnyThread() == 0)
+		{
+			FCriticalSection OutErrorsLock;
+
+			struct FStaticMeshTask
+			{
+				UStaticMesh*  StaticMesh;
+				TFuture<bool> Future;
+
+				FStaticMeshTask(UStaticMesh* InStaticMesh, TFuture<bool>&& InFuture)
+					: StaticMesh(InStaticMesh)
+					, Future(MoveTemp(InFuture))
+				{
+				}
+			};
+
+			// Start async tasks to build the static meshes in parallel
+			TArray<FStaticMeshTask> AsyncTasks;
+			AsyncTasks.Reserve(StaticMeshesToProcess.Num());
+			std::atomic<bool> bCancelled(false);
+
+			for (UStaticMesh* StaticMesh : StaticMeshesToProcess)
+			{
+				// Preferably launch as an async build, if it fails, fallback on the old behavior
+				const bool bAsyncBuildSucceeded = LaunchAsyncBuild(StaticMesh);
+				if (!bAsyncBuildSucceeded)
+				{
+					StaticMesh->BeginBuildInternal();
+
+					AsyncTasks.Emplace(
+						StaticMesh,
+						Async(
+							EAsyncExecution::LargeThreadPool,
+							[StaticMesh, BuildParameters, &OutErrorsLock, &bCancelled]()
+							{
+								if (bCancelled.load(std::memory_order_relaxed))
+								{
+									return false;
+								}
+
+								TArray<FText> Errors;
+								const bool bHasRenderDataChanged = StaticMesh->ExecuteBuildInternal(BuildParameters);
+								if (BuildParameters.OutErrors)
+								{
+									FScopeLock ScopeLock(&OutErrorsLock);
+									BuildParameters.OutErrors->Append(Errors);
+								}
+
+								return bHasRenderDataChanged;
+							}
+						)
+					);
+				}
+			}
+
+			for (FStaticMeshTask& Task : AsyncTasks)
+			{
+				if (InProgressCallback && !InProgressCallback(Task.StaticMesh))
+				{
+					bCancelled = true;
+				}
+
+				// Wait the result of the async task
+				const bool bHasRenderDataChanged = Task.Future.Get();
+
+				Task.StaticMesh->FinishBuildInternal(StaticMeshComponents.FindChecked(Task.StaticMesh), bHasRenderDataChanged);
+				FinalizeStaticMesh(Task.StaticMesh);
+			}
+		}
+		else
+		{
+			for (UStaticMesh* StaticMesh : StaticMeshesToProcess)
+			{
+				// Preferably launch as an async build, if it fails, fallback on the old behavior
+				const bool bAsyncBuildSucceeded = LaunchAsyncBuild(StaticMesh);
+				if (!bAsyncBuildSucceeded)
+				{
+					if (InProgressCallback && !InProgressCallback(StaticMesh))
+					{
+						break;
+					}
+
+					StaticMesh->BeginBuildInternal();
+
+					const bool bHasRenderDataChanged = StaticMesh->ExecuteBuildInternal(BuildParameters);
+
+					StaticMesh->FinishBuildInternal(StaticMeshComponents.FindChecked(StaticMesh), bHasRenderDataChanged);
+					FinalizeStaticMesh(StaticMesh);
+				}
+			}
+		}
+
+		if (Scenes.Num())
+		{
+			UpdateAllPrimitiveSceneInfosForScenes(MoveTemp(Scenes));
+		}
+	}
+}
+
+void FStaticMeshBuildEvents::BeginBuild(FStaticMeshBuildContext* Context)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(UStaticMesh::PreBuildInternal);
+	UStaticMesh& Mesh = GetOwner();
+	check(Mesh.AsyncTask == nullptr);
+
+	Mesh.PreMeshBuild.Broadcast(&Mesh);
+
+	// Regenerating UVs for lightmaps, use the latest version. The lightmap UV version feeds the
+	// derived data key, so set it here on the game thread before the build starts rather than on
+	// the build worker: no key input may change once CacheDerivedData has begun.
+	Mesh.SetLightmapUVVersion((int32)ELightmapUVVersion::Latest);
+
+	if (!Mesh.HasCachedNaniteAssemblyReferences())
+	{
+		Mesh.RecacheNaniteAssemblyReferences(false);
+	}
+
+	// Ensure we have a bodysetup.
+	Mesh.CreateBodySetup();
+	check(Mesh.GetBodySetup() != nullptr);
+
+	// Make sure the object is created on the game-thread before going async
+	if (Mesh.bHasNavigationData && Mesh.GetBodySetup() != nullptr)
+	{
+		if (Mesh.GetNavCollision() == nullptr)
+		{
+			Mesh.SetNavCollision(UNavCollisionBase::ConstructNew(Mesh));
+		}
+	}
+
+	// Release the static mesh's resources.
+	Mesh.ReleaseResources();
+
+	// Flush the resource release commands to the rendering thread to ensure that the build doesn't occur while a resource is still
+	// allocated, and potentially accessing the UStaticMesh.
+	Mesh.ReleaseResourcesFence.Wait();
+
+	// Having a context means we're running async
+	if (Context)
+	{
+		// Lock all the async properties that could be modified during async build
+		Mesh.AcquireAsyncProperty();
+
+		// Ensure that anything we perform here doesn't cause stalls
+		FStaticMeshAsyncBuildScope AsyncBuildScope(&Mesh);
+
+		// Extended bounds are super important to avoid many stalls since a lot of different
+		// systems rely on mesh bounds. If mesh description is available and doesn't require being
+		// loaded, compute bounds right now so we can unlock the property before going async.
+		if (Mesh.IsNaniteAssembly())
+		{
+			Mesh.CachedMeshDescriptionBounds.Reset(); // Nanite Assembly bounds must come from Nanite build
+		}
+		else if (Mesh.IsSourceModelValid(0) && Mesh.GetSourceModel(0).GetCachedMeshDescription() != nullptr)
+		{
+			Mesh.CachedMeshDescriptionBounds = Mesh.GetSourceModel(0).GetCachedMeshDescription()->GetBounds();
+		}
+
+		// CommitMeshDescription will also fill out CachedMeshDescriptionBounds
+		// so the bounds might be available even if ClearMeshDescriptions has been called.
+		if (Mesh.CachedMeshDescriptionBounds.IsSet())
+		{
+			Mesh.CalculateExtendedBounds();
+			Context->bShouldComputeExtendedBounds = false;
+
+			// Release the property now that it contains valid values to avoid game-thread stalls while we do the rest async
+			Mesh.ReleaseAsyncProperty(EStaticMeshAsyncProperties::ExtendedBounds);
+		}
+		else
+		{
+			Context->bShouldComputeExtendedBounds = true;
+		}
+	}
+}
+
+bool FStaticMeshBuildEvents::ExecuteBuild(const UStaticMesh::FBuildParameters& BuildParameters)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(UStaticMesh::ExecuteBuildInternal);
+	UStaticMesh& Mesh = GetOwner();
+
+#if WITH_EDITORONLY_DATA
+	check(Mesh.EditableMesh_DEPRECATED == nullptr);
+#endif
+
+	FFormatNamedArguments Args;
+	Args.Add( TEXT("Path"), FText::FromString( Mesh.GetPathName() ) );
+	const FText StatusUpdate = FText::Format( LOCTEXT("BeginStaticMeshBuildingTask", "({Path}) Building"), Args );
+	FScopedSlowTask StaticMeshBuildingSlowTask(1, StatusUpdate);
+	StaticMeshBuildingSlowTask.EnterProgressFrame(1);
+
+	// Remember the derived data key of our current render data if any.
+	FString ExistingDerivedDataKey = Mesh.GetRenderData() ? Mesh.GetRenderData()->DerivedDataKey : TEXT("");
+
+	// Free existing render data and recache.
+	Mesh.CacheDerivedData();
+
+	if (UE::Tasks::FCancellationTokenScope::IsCurrentWorkCanceled())
+	{
+		return false;
+	}
+
+	Mesh.PrepareDerivedDataForActiveTargetPlatforms();
+
+	if (UE::Tasks::FCancellationTokenScope::IsCurrentWorkCanceled())
+	{
+		return false;
+	}
+
+	if (BuildParameters.bInEnforceLightmapRestrictions)
+	{
+		Mesh.EnforceLightmapRestrictions();
+	}
+
+	if (BuildParameters.bInRebuildUVChannelData)
+	{
+		Mesh.UpdateUVChannelData(true);
+	}
+
+	// InitResources will send commands to other threads that will
+	// use our RenderData, we must mark it as ready to be used since
+	// we're not going to modify it anymore
+	Mesh.ReleaseAsyncProperty(EStaticMeshAsyncProperties::RenderData);
+
+	// UpdateUVChannelData above was the last StaticMaterials writer in the async build; release it early
+	// so game-thread readers such as UStaticMesh::GetMaterial don't force a full FinishCompilation.
+	Mesh.ReleaseAsyncProperty(EStaticMeshAsyncProperties::StaticMaterials);
+
+	if( Mesh.GetNumSourceModels() )
+	{
+		// Rescale simple collision if the user changed the mesh build scale
+		Mesh.GetBodySetup()->RescaleSimpleCollision( Mesh.GetSourceModel(0).BuildSettings.BuildScale3D );
+	}
+
+	// Invalidate physics data if this has changed.
+	// TODO_STATICMESH: Not necessary any longer?
+	Mesh.GetBodySetup()->InvalidatePhysicsData();
+	Mesh.GetBodySetup()->CreatePhysicsMeshes();
+
+	// Update nav collision
+	Mesh.CreateNavCollision(/*bIsUpdate=*/true);
+
+	// Compare the derived data keys to see if renderable mesh data has actually changed.
+	check(Mesh.GetRenderData());
+	bool bHasRenderDataChanged = Mesh.GetRenderData()->DerivedDataKey != ExistingDerivedDataKey;
+
+	if (bHasRenderDataChanged)
+	{
+		// Warn the user if the new mesh has degenerate tangent bases.
+		bool bZeroNormals, bZeroTangents, bZeroBinormals;
+		if (UE::StaticMesh::Private::HasBadNTB(&Mesh, bZeroNormals, bZeroTangents, bZeroBinormals))
+		{
+			//Issue the tangent message in case tangent are zero
+			if (bZeroTangents || bZeroBinormals)
+			{
+				const FStaticMeshSourceModel& SourceModelLOD0 = Mesh.GetSourceModel(0);
+				bool bIsUsingMikktSpace = SourceModelLOD0.BuildSettings.bUseMikkTSpace && (SourceModelLOD0.BuildSettings.bRecomputeTangents || SourceModelLOD0.BuildSettings.bRecomputeNormals);
+				// Only suggest Recompute Tangents if the import hasn't already tried it
+				FFormatNamedArguments Arguments;
+				Arguments.Add(TEXT("Meshname"), FText::FromString(Mesh.GetName()));
+				Arguments.Add(TEXT("Options"), SourceModelLOD0.BuildSettings.bRecomputeTangents ? FText::GetEmpty() : LOCTEXT("MeshRecomputeTangents", "Consider enabling Recompute Tangents in the mesh's Build Settings."));
+				Arguments.Add(TEXT("MikkTSpace"), bIsUsingMikktSpace ? LOCTEXT("MeshUseMikkTSpace", "MikkTSpace relies on tangent bases and may result in mesh corruption, consider disabling this option.") : FText::GetEmpty());
+				const FText WarningMsg = FText::Format(LOCTEXT("MeshHasDegenerateTangents", "{Meshname} has degenerate tangent bases which will result in incorrect shading. {Options} {MikkTSpace}"), Arguments);
+				//Automation and unattended log display instead of warning for tangents
+				if (FApp::IsUnattended())
+				{
+					UE_LOGF(LogStaticMesh, Display, "%ls", *WarningMsg.ToString());
+				}
+				else
+				{
+					UE_LOGF(LogStaticMesh, Warning, "%ls", *WarningMsg.ToString());
+				}
+
+				if (!BuildParameters.bInSilent && BuildParameters.OutErrors)
+				{
+					BuildParameters.OutErrors->Add(WarningMsg);
+				}
+			}
+		}
+
+		FText ToleranceArgument = FText::FromString(TEXT("1E-4"));
+		if (bZeroNormals)
+		{
+			FFormatNamedArguments Arguments;
+			Arguments.Add(TEXT("Meshname"), FText::FromString(Mesh.GetName()));
+			Arguments.Add(TEXT("Tolerance"), ToleranceArgument);
+			const FText WarningMsg = FText::Format(LOCTEXT("MeshHasSomeZeroNormals", "{Meshname} has some nearly zero normals which can create some issues. (Tolerance of {Tolerance})"), Arguments);
+			//Automation and unattended log display instead of warning for normals
+			if (FApp::IsUnattended())
+			{
+				UE_LOGF(LogStaticMesh, Display, "%ls", *WarningMsg.ToString());
+			}
+			else
+			{
+				UE_LOGF(LogStaticMesh, Warning, "%ls", *WarningMsg.ToString());
+			}
+			if (!BuildParameters.bInSilent && BuildParameters.OutErrors)
+			{
+				BuildParameters.OutErrors->Add(WarningMsg);
+			}
+		}
+
+		if (bZeroTangents)
+		{
+			FFormatNamedArguments Arguments;
+			Arguments.Add(TEXT("Meshname"), FText::FromString(Mesh.GetName()));
+			Arguments.Add(TEXT("Tolerance"), ToleranceArgument);
+			const FText WarningMsg = FText::Format(LOCTEXT("MeshHasSomeZeroTangents", "{Meshname} has some nearly zero tangents which can create some issues. (Tolerance of {Tolerance})"), Arguments);
+			//Automation and unattended log display instead of warning for tangents
+			if (FApp::IsUnattended())
+			{
+				UE_LOGF(LogStaticMesh, Display, "%ls", *WarningMsg.ToString());
+			}
+			else
+			{
+				UE_LOGF(LogStaticMesh, Warning, "%ls", *WarningMsg.ToString());
+			}
+
+			if (!BuildParameters.bInSilent && BuildParameters.OutErrors)
+			{
+				BuildParameters.OutErrors->Add(WarningMsg);
+			}
+		}
+
+		if (bZeroBinormals)
+		{
+			FFormatNamedArguments Arguments;
+			Arguments.Add(TEXT("Meshname"), FText::FromString(Mesh.GetName()));
+			Arguments.Add(TEXT("Tolerance"), ToleranceArgument);
+			const FText WarningMsg = FText::Format(LOCTEXT("MeshHasSomeZeroBiNormals", "{Meshname} has some nearly zero bi-normals which can create some issues. (Tolerance of {Tolerance})"), Arguments);
+			//Automation and unattended log display instead of warning for tangents
+			if (FApp::IsUnattended())
+			{
+				UE_LOGF(LogStaticMesh, Display, "%ls", *WarningMsg.ToString());
+			}
+			else
+			{
+				UE_LOGF(LogStaticMesh, Warning, "%ls", *WarningMsg.ToString());
+			}
+
+			if (!BuildParameters.bInSilent && BuildParameters.OutErrors)
+			{
+				BuildParameters.OutErrors->Add(WarningMsg);
+			}
+		}
+
+		ensureMsgf(Mesh.ComputeDeterministicLightingGuid(),
+			TEXT("ComputeDeterministicLightingGuid failed for %s immediately after render data build (missing RenderData or empty DerivedDataKey); LightingGuid may be stale/non-deterministic."),
+			*Mesh.GetPathName());
+	}
+	else
+	{
+		// Render data was a cache hit (no geometry rebuild), but a change that feeds the lighting guid yet not the
+		// derived data key - LightMapResolution, LightMapCoordinateIndex, or a section's Cast Shadow flag - may
+		// still have occurred. Recompute here, on the build path where the render data is already in hand, so that
+		// callers (PostEditChangeProperty, PostDuplicate) do not have to recompute it themselves and force a
+		// blocking wait on the async build to keep the guid current (which hangs the editor during interactive edits).
+		Mesh.ComputeDeterministicLightingGuid();
+	}
+
+	return bHasRenderDataChanged;
+}
+
+void FStaticMeshBuildEvents::FinishBuild(const TArray<IStaticMeshComponent*>& InAffectedComponents, bool bHasRenderDataChanged, bool bShouldComputeExtendedBounds)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(UStaticMesh::PostBuildInternal);
+	UStaticMesh& Mesh = GetOwner();
+
+	// Note: meshes can be built during automated importing.  We should not create resources in that case
+	// as they will never be released when this object is deleted
+	if (FApp::CanEverRender())
+	{
+		// Reinitialize the static mesh's resources.
+		Mesh.InitResources();
+	}
+
+	{
+		// Refreshing the asset's users is not a build input of the package in scope.
+		UE_COOK_DISABLE_PACKAGE_ACCESS_TRACKING_SCOPED();
+		for (IStaticMeshComponent* Component : InAffectedComponents)
+		{
+			Component->OnMeshRebuild(bHasRenderDataChanged);
+		}
+	}
+
+	// If extended bounds were already calculated in the PreBuild step and are unlocked,
+	// we will only validate here to avoid modifying the value while another thread could read it.
+	if (bShouldComputeExtendedBounds)
+	{
+		// Calculate extended bounds
+		Mesh.CalculateExtendedBounds();
+	}
+
+	// Async build is finished, we can unlock everything now.
+	Mesh.ReleaseAsyncProperty();
+
+	// Listeners are not build inputs of the package in scope.
+	UE_COOK_DISABLE_PACKAGE_ACCESS_TRACKING_SCOPED();
+	Mesh.PostMeshBuild.Broadcast(&Mesh);
+}
+
+#undef LOCTEXT_NAMESPACE
+
+#endif // WITH_EDITOR

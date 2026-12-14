@@ -330,11 +330,6 @@ public:
 	void SyncUVChannelData(const TArray<FStaticMaterial>& ObjectData);
 
 	/**
-	 * Cache derived renderable data for the static mesh with the provided
-	 * level of detail settings.
-	 */
-	UE_API void Cache(const ITargetPlatform* TargetPlatform, UStaticMesh* Owner, const FStaticMeshLODSettings& LODSettings);
-	/**
 	 * Copies data from an earlier FStaticMeshRenderData for the same platform which should persist across
 	 * retries; the persistent data is used to track repeated failures and error exit.
 	 */
@@ -400,6 +395,10 @@ public:
 	}
 
 private:
+#if WITH_EDITOR
+	friend bool UE::StaticMesh::Private::CacheRenderDataBuild(FStaticMeshRenderData&, const ITargetPlatform*, UStaticMesh*, const FStaticMeshLODSettings&);
+#endif
+
 	void FreeLODResources();
 
 #if WITH_EDITORONLY_DATA

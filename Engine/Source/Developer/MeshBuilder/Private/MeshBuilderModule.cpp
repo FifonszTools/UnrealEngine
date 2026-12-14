@@ -11,6 +11,8 @@
 #include "SkeletalMeshBuilder.h"
 #include "Engine/SkeletalMesh.h"
 #include "Logging/LogMacros.h"
+#include "MeshUtilities.h"
+#include "NaniteBuilder.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogMeshBuilderModule, Display, All);
 
@@ -26,6 +28,17 @@ public:
 
 	virtual void AppendToDDCKey(const ITargetPlatform* TargetPlatform, FString& DDCKey, EMeshBuilderDDCKeyFlags Flags) override
 	{
+		// The builder versions are the same for every platform, so they don't go to the platform's builder module.
+		if (EnumHasAnyFlags(Flags, EMeshBuilderDDCKeyFlags::StaticMeshBuildVersion))
+		{
+			DDCKey += FModuleManager::LoadModuleChecked<IMeshUtilities>(TEXT("MeshUtilities")).GetVersionString();
+			return;
+		}
+		if (EnumHasAnyFlags(Flags, EMeshBuilderDDCKeyFlags::NaniteBuildVersion))
+		{
+			DDCKey += Nanite::IBuilderModule::Get().GetVersionString();
+			return;
+		}
 		Get(TargetPlatform).AppendToDDCKey(DDCKey, Flags);
 	}
 

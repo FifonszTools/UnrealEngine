@@ -19,7 +19,7 @@
  * same source data twice must produce the same derived data key and leave the section info maps
  * in the same state. Guards against the build pipeline mutating derived data key inputs mid-build
  * (see FStaticMeshBuildOutputs / UStaticMesh::ApplyBuildOutputs and the indeterminism detector in
- * FStaticMeshRenderData::Cache).
+ * UE::StaticMesh::CacheRenderData).
  */
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStaticMeshBuildDeterminismTest, "Editor.Meshes.StaticMesh.BuildDeterminism", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 

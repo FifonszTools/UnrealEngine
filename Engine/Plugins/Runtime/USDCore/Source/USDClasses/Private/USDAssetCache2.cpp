@@ -542,7 +542,7 @@ namespace UE::AssetCache::Private
 				ITargetPlatformManagerModule& TargetPlatformManager = GetTargetPlatformManagerRef();
 				ITargetPlatform* RunningPlatform = TargetPlatformManager.GetRunningTargetPlatform();
 				const FStaticMeshLODSettings& LODSettings = RunningPlatform->GetStaticMeshLODSettings();
-				StaticMesh->GetRenderData()->Cache(RunningPlatform, StaticMesh, LODSettings);
+				UE::StaticMesh::CacheRenderData(*StaticMesh->GetRenderData(), RunningPlatform, StaticMesh, LODSettings);
 				StaticMesh->InitResources();
 			}
 		}

@@ -1871,7 +1871,7 @@ bool FStaticMeshBuilder::Build(FStaticMeshRenderData& StaticMeshRenderData, cons
 		return false;
 	}
 
-	// Hand the accumulated asset-facing outputs to the caller; FStaticMeshRenderData::Cache
+	// Hand the accumulated asset-facing outputs to the caller; UE::StaticMesh::CacheRenderData
 	// commits them via UStaticMesh::ApplyBuildOutputs before serializing to the derived data cache.
 	StaticMeshRenderData.BuildOutputs = MakeUnique<FStaticMeshBuildOutputs>(MoveTemp(BuildOutputs));
 
