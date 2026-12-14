@@ -71,10 +71,9 @@ public:
 	class FShaderLibraryInstance* LibraryInstance;
 	FIoChunkPinsHandle ChunkPins;
 	int32 ShaderMapIndex;
-	/** A release was approved by TryRemoveResource (guarded by the library's ResourceLock). A resurrection
-	    lets the reference count hit zero more than once, so a second release attempt for the same object can
-	    exist - it must not be approved again. */
-	bool bReleaseClaimed = false;
+	/** Claimed once with exchange by TryRemoveResource (under ResourceLock) or by TryRelease when unbound.
+	    A resurrection lets refs hit zero more than once, so only one release attempt may win. */
+	std::atomic<bool> bReleaseClaimed{ false };
 
 private:
 	static constexpr int32 NumPreloadMaskBitsPerWord = 32;
@@ -105,4 +104,8 @@ private:
 	 * caller learns whether it was the one to take (or give up) the reference.
 	 */
 	TUniquePtr<std::atomic<uint32>[]> PreloadRequestedMask;
+
+	/** Copied at creation, because GetShaderMapHash is called without a use guard (FMaterialShaderMap::Serialize after LoadResource),
+	    when DetachFromShaderLibrary may already have cleared LibraryInstance. A move keeps the same hash. */
+	const FShaderHash ShaderMapHash;
 };

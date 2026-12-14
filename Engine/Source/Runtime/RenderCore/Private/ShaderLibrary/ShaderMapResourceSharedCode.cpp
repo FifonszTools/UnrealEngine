@@ -25,6 +25,7 @@ FShaderMapResource_SharedCode::FShaderMapResource_SharedCode(FShaderLibraryInsta
 	, ShaderMapIndex(InShaderMapIndex)
 	// MakeUnique value-initializes, so every word starts with all bits clear.
 	, PreloadRequestedMask(MakeUnique<std::atomic<uint32>[]>(GetNumPreloadMaskWords()))
+	, ShaderMapHash(InLibraryInstance->Library->GetShaderMapHash(InShaderMapIndex))
 {
 	if (UE::ShaderLibrary::Private::GShaderMapResourceRef)
 	{
@@ -103,7 +104,7 @@ uint32 FShaderMapResource_SharedCode::GetShaderSizeBytes(int32 ShaderIndex) cons
 
 FShaderHash FShaderMapResource_SharedCode::GetShaderMapHash() const
 {
-	return LibraryInstance->Library->GetShaderMapHash(ShaderMapIndex);
+	return ShaderMapHash;
 }
 
 bool FShaderMapResource_SharedCode::IsResolved() const
@@ -423,9 +424,8 @@ void FShaderMapResource_SharedCode::ReleaseRHIShadersFromLibrary()
 
 	// Reported unconditionally: a resource that loses its library without clearing its claims leaks the underlying
 	// preload references, so this must fire on that path too rather than being skipped along with the release loop.
-	// Only the shadermap index is printed, not the hash: LibraryInstance may already be gone on this path.
 	// The claims are dropped afterwards so that ReleaseResource, and any repeated release, do not report them again.
-	if (UNLIKELY(!ensureMsgf(!HasAnyPreloadRequested(), TEXT("Shader map released with outstanding preload ownership (Index=%d, Owner='%s')"), ShaderMapIndex, *GetOwnerName().ToString())))
+	if (UNLIKELY(!ensureMsgf(!HasAnyPreloadRequested(), TEXT("Shader map released with outstanding preload ownership (ShaderMapHash='%s', Index=%d, Owner='%s')"), *LexToString(ShaderMapHash), ShaderMapIndex, *GetOwnerName().ToString())))
 	{
 		ClearAllPreloadRequested();
 	}
@@ -439,11 +439,10 @@ void FShaderMapResource_SharedCode::ReleaseRHI()
 
 	if (GetNumRefs() > 0)
 	{
-		// Only print the shadermap index, not the hash since we cannot access it from the library anymore
 		ensureMsgf(false, TEXT("FShaderMapResource_SharedCode::ReleaseRHI is still referenced (Refcount=%d, Owner='%s')"), GetNumRefs(), *GetOwnerName().ToString());
 		UE_LOGF(LogShaderLibrary, Warning, "FShaderMapResource_SharedCode::ReleaseRHI is still referenced (Refcount=%d, ShaderMapHash='%ls', ShaderMapIndex=%d, Library='%ls', Owner='%ls')"
 			, GetNumRefs()
-			, LibraryInstance ? *LexToString(GetShaderMapHash()) : TEXT("<Null>")
+			, *LexToString(GetShaderMapHash())
 			, ShaderMapIndex
 			, LibraryInstance ? *LibraryInstance->Library->GetName() : TEXT("<Null>")
 			, *GetOwnerName().ToString()
@@ -475,13 +474,13 @@ void FShaderMapResource_SharedCode::DetachFromShaderLibrary()
 
 bool FShaderMapResource_SharedCode::TryRelease()
 {
-	if (LibraryInstance)
+	if (FShaderLibraryInstance* LocalLibraryInstance = LibraryInstance)
 	{
 		// False when this release lost a race (resurrection, or an already-approved racing release) - see
 		// FShaderLibraryInstance::TryRemoveResource for the contract.
-		return LibraryInstance->TryRemoveResource(this);
+		return LocalLibraryInstance->TryRemoveResource(this);
 	}
-	return true;
+	return GetNumRefs() == 0 && !bReleaseClaimed.exchange(true);
 }
 
 FString FShaderMapResource_SharedCode::GetFriendlyName() const

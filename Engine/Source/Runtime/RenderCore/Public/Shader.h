@@ -557,7 +557,7 @@ public:
 	/** Returns the sort key for a shader, derived from its output hash. */
 	inline uint32 GetSortKey(int32 ShaderIndex) const
 	{
-		check(IsValidShaderIndex(ShaderIndex));
+		check(SortKeys && IsValidShaderIndex(ShaderIndex));
 		return SortKeys[ShaderIndex];
 	}
 
@@ -571,7 +571,7 @@ protected:
 #if RHI_RAYTRACING
 		Size += RayTracingLibraryIndices.GetAllocatedSize();
 #endif
-		Size += SortKeys.GetAllocatedSize();
+		Size += SortKeys ? NumRHIShaders * sizeof(uint32) : 0;
 
 		return Size;
 	}
@@ -643,7 +643,7 @@ private:
 	std::atomic<int32> NumRefs;
 	
 	/** Shader Draw sort keys derived from shader hashes, computed at construction time. */
-	TArray<uint32> SortKeys;
+	TUniquePtr<uint32[]> SortKeys;
 };
 
 class FShaderMapResourceCode : public FRefCountedObject

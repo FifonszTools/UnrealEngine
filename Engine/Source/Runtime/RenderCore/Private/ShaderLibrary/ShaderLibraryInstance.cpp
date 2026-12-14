@@ -204,7 +204,7 @@ void FShaderLibraryInstance::ReleaseOrMoveShaderMapResources()
 		{
 			// Hold a reference across the move so the count cannot reach zero while the resource is between libraries; a holder
 			// that releases meanwhile only decrements, and the final release happens when this reference drops, after the move.
-			// Taken under the lock that guards the release claim: a resource whose release is already claimed is condemned, not moved.
+			// Taken under ResourceLock, which a bound resource's release claim needs: a resource whose release is already claimed is condemned, not moved.
 			TRefCountPtr<FShaderMapResource_SharedCode> MovedResource;
 			{
 				FRWScopeLock Locker(ResourceLock, SLT_Write);
@@ -534,25 +534,20 @@ bool FShaderLibraryInstance::TryRemoveResource(FShaderMapResource_SharedCode* Re
 
 	if (!bForceRemoval)
 	{
-		// Both checks are only conclusive under the write lock, which excludes the read-locked handouts
-		// (GetResource / AddResource's existing-resource path).
-		if (Resource->bReleaseClaimed)
-		{
-			// Another release attempt was already approved. Possible because a resurrection lets the count
-			// hit zero more than once: this thread decremented to zero, then a full resurrect-and-release
-			// cycle completed on another thread before this thread reached the lock.
-			return false;
-		}
+		// Refcount check is only conclusive under the write lock, which excludes the handouts under ResourceLock
+		// (GetResource / AddResource / PreloadPackageShaderMap).
 		if (Resource->GetNumRefs() > 0)
 		{
 			// Resurrected: a lookup re-referenced the resource after the caller's decrement-to-zero.
 			// The new holder owns the eventual release.
 			return false;
 		}
-		// Claiming makes this the only release attempt ever approved for this object. The transfer path
-		// (bForceRemoval) must not claim: its return value is ignored and the resource's real release is
-		// still owed. No handout can follow the claim - the slot is cleared below or already re-occupied.
-		Resource->bReleaseClaimed = true;
+		// Single atomic claim (bForceRemoval must not claim: its return value is ignored and the real
+		// release is still owed). No handout can follow - the slot is cleared below or already re-occupied.
+		if (Resource->bReleaseClaimed.exchange(true))
+		{
+			return false;
+		}
 	}
 
 	const int32 ShaderMapIndex = Resource->ShaderMapIndex;
