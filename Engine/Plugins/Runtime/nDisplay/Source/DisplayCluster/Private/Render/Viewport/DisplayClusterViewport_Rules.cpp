@@ -716,6 +716,12 @@ bool FDisplayClusterViewport::ShouldFreezeRender() const
 
 bool FDisplayClusterViewport::ShouldUseViewStates() const
 {
+	// A frozen viewport is not rendered, so it needs no ViewState.
+	if (RenderSettings.bFreezeRendering)
+	{
+		return false;
+	}
+
 	// RenderMode rules
 	switch (Configuration->GetRenderFrameSettings().RenderMode)
 	{
