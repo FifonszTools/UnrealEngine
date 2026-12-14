@@ -3445,7 +3445,7 @@ bool FPerforceDownloadFileWorker::Execute(FPerforceSourceControlCommand& InComma
 		}
 		else
 		{
-			// Downloading the files directly to a target directory
+			bool bAllFilesDownloaded = InCommand.Files.Num() > 0;
 			for (const FString& TargetFilePath : InCommand.Files)
 			{
 				// First we will stream to a temp file before moving it to the final location if the download was successful.
@@ -3496,10 +3496,14 @@ bool FPerforceDownloadFileWorker::Execute(FPerforceSourceControlCommand& InComma
 					}
 				}
 
+				bAllFilesDownloaded &= InCommand.bCommandSuccessful;
+
 				// Keep the already allocated memory for future files to prevent reallocation
 				Parameters.Reset();
 				Records.Reset();
 			}
+
+			InCommand.bCommandSuccessful = bAllFilesDownloaded;
 		}
 	}
 	return InCommand.bCommandSuccessful;
