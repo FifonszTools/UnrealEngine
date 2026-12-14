@@ -101,8 +101,38 @@ static bool IsCookedOffsetTableEnabled(const FSaveContext& SaveContext)
 
 static bool IsOffsetTableWritten(const FSaveContext& SaveContext)
 {
-	return !SaveContext.IsTextFormat() && (SaveContext.GetPackageWriter() == nullptr || IsCookedOffsetTableEnabled(SaveContext));
+	return !SaveContext.IsTextFormat() && (SaveContext.GetPackageWriter() == nullptr || IsCookedOffsetTableEnabled(SaveContext) || SaveContext.IsWritingPackageFileLayout());
 }
+
+namespace
+{
+
+/**
+ * Reports positions as offsets in the package file for data a PackageWriter stores outside the linker archive.
+ * Tell returns the referenced file offset plus what was written through this proxy, so a package offset table
+ * span opened on it follows the file offset even when nothing is written to the inner archive.
+ */
+class FArchiveAtFileOffset final : public FArchiveProxy
+{
+public:
+	FArchiveAtFileOffset(FArchive& InInnerArchive, const int64& InFileOffset)
+	: FArchiveProxy(InInnerArchive)
+	, FileOffset(InFileOffset)
+	, InnerStart(InInnerArchive.Tell())
+	{
+	}
+
+	virtual int64 Tell() override
+	{
+		return FileOffset + InnerArchive.Tell() - InnerStart;
+	}
+
+private:
+	const int64& FileOffset;
+	int64 InnerStart;
+};
+
+} // namespace
 
 bool UPackage::SavePackage(UPackage* InOuter, UObject* InAsset, const TCHAR* Filename, const FSavePackageArgs& SaveArgs)
 {
@@ -3523,8 +3553,7 @@ ESavePackageResult UpdatePackageHeader(FStructuredArchive::FRecord& StructuredAr
 	return ReturnSuccessOrCancel();
 }
 
-static bool TryCalculateSavedHashAndWriteItBackToMemoryWriter(FLargeMemoryWriter* Writer,
-	FPackageFileSummary& Summary, FStringView PackageDebugName, FIoHash& OutSavedHash)
+static FIoHash CalculateSavedHash(FLargeMemoryWriter& Writer, const FPackageFileSummary& Summary)
 {
 #if WITH_EDITORONLY_DATA
 	// We only hash the Header+Exports archive up to PayloadTocOffset. The package trailer is written after that point,
@@ -3538,28 +3567,36 @@ static bool TryCalculateSavedHashAndWriteItBackToMemoryWriter(FLargeMemoryWriter
 	// Our SaveHash does not include data in the separate .ubulk file created when cooking; this is okay for the same
 	// reason as the packagetrailer: the hash of the bytes of the bulk data are included in the bulkdata structs that
 	// we do serialize.
-	int64 HashEnd = Summary.PayloadTocOffset > 0 ? Summary.PayloadTocOffset : Writer->TotalSize();
+	int64 HashEnd = Summary.PayloadTocOffset > 0 ? Summary.PayloadTocOffset : Writer.TotalSize();
 
-	OutSavedHash = FIoHash::HashBuffer(Writer->GetData(), HashEnd);
-	Summary.SetSavedHash(OutSavedHash);
+	return FIoHash::HashBuffer(Writer.GetData(), HashEnd);
+#else
+	return FIoHash::Zero;
+#endif
+}
+
+static bool TryWriteSavedHashBackToMemoryWriter(FLargeMemoryWriter& Writer, FPackageFileSummary& Summary,
+	FStringView PackageDebugName, FIoHash SavedHash)
+{
+#if WITH_EDITORONLY_DATA
+	Summary.SetSavedHash(SavedHash);
 
 	int64 SavedHashOffset = Summary.GetSavedHashRelativeOffset();
 	if (SavedHashOffset < 0
-		|| SavedHashOffset + static_cast<int64>(sizeof(FIoHash)) > Writer->TotalSize())
+		|| SavedHashOffset + static_cast<int64>(sizeof(FIoHash)) > Writer.TotalSize())
 	{
 		UE_LOGF(LogSavePackage, Error,
 			"Error writing PackageSaveHash for '%.*ls': GetSavedHashRelativeOffset out of range: %" INT64_FMT " not in (0, %" INT64_FMT ").",
-			PackageDebugName.Len(), PackageDebugName.GetData(), SavedHashOffset, Writer->TotalSize());
+			PackageDebugName.Len(), PackageDebugName.GetData(), SavedHashOffset, Writer.TotalSize());
 		return false;
 	}
 
-	int64 SavedWriteOffset = Writer->Tell();
-	Writer->Seek(SavedHashOffset);
-	*Writer << OutSavedHash;
-	Writer->Seek(SavedWriteOffset);
+	int64 SavedWriteOffset = Writer.Tell();
+	Writer.Seek(SavedHashOffset);
+	Writer << SavedHash;
+	Writer.Seek(SavedWriteOffset);
 	return true;
 #else
-	OutSavedHash = FIoHash::Zero;
 	return true;
 #endif
 }
@@ -3570,7 +3607,7 @@ static bool TryCalculateSavedHashAndWriteItBackToFile(const FString& Filename,
 #if WITH_EDITORONLY_DATA
 	bool bWroteSavedHash = false;
 
-	// See comment on PayloadTocOffset in TryCalculateSavedHashAndWriteItBackToMemoryWriter.
+	// See comment on PayloadTocOffset in CalculateSavedHash.
 
 	int64 HashEnd = Summary.PayloadTocOffset > 0 ? Summary.PayloadTocOffset : -1;
 	if (!UE::SavePackageUtilities::TryHashFile(Filename, OutSavedHash, 0 /* RangeStart */, HashEnd))
@@ -3633,8 +3670,10 @@ ESavePackageResult FinalizeFile(FStructuredArchive::FRecord& StructuredArchiveRo
 	if (PackageWriter)
 	{
 		FLargeMemoryWriter* Writer = static_cast<FLargeMemoryWriter*>(Linker->Saver);
-		if (!TryCalculateSavedHashAndWriteItBackToMemoryWriter(Writer, Linker->Summary,
-			SaveContext.GetFilename(), SavedHash))
+		SavedHash = SaveContext.IsWritingPackageFileLayout()
+			? PackageWriter->HashPackageFileUpToTrailer(MakeMemoryView(Writer->GetData(), Writer->TotalSize()))
+			: CalculateSavedHash(*Writer, Linker->Summary);
+		if (!TryWriteSavedHashBackToMemoryWriter(*Writer, Linker->Summary, SaveContext.GetFilename(), SavedHash))
 		{
 			return ESavePackageResult::Error;
 		}
@@ -3668,8 +3707,8 @@ ESavePackageResult FinalizeFile(FStructuredArchive::FRecord& StructuredArchiveRo
 		if (SaveContext.IsSaveToMemory())
 		{
 			FLargeMemoryWriter* Writer = static_cast<FLargeMemoryWriter*>(Linker->Saver);
-			if (!TryCalculateSavedHashAndWriteItBackToMemoryWriter(Writer, Linker->Summary,
-				SaveContext.GetFilename(), SavedHash))
+			SavedHash = CalculateSavedHash(*Writer, Linker->Summary);
+			if (!TryWriteSavedHashBackToMemoryWriter(*Writer, Linker->Summary, SaveContext.GetFilename(), SavedHash))
 			{
 				return ESavePackageResult::Error;
 			}
@@ -4117,7 +4156,12 @@ AUTORTFM_DISABLE ESavePackageResult SaveHarvestedRealms(FSaveContext& SaveContex
 	// Write bulk data
 	{
 		SlowTask.EnterProgressFrame();
-		FPackageOffsetTableBuilder::FSpanScope SpotSpan = OffsetTable.Open(KnownSpotNames::Bulk, *(SaveContext.GetLinker()));
+		TOptional<FArchiveAtFileOffset> BulkDataAtFileOffset;
+		if (SaveContext.IsWritingPackageFileLayout())
+		{
+			BulkDataAtFileOffset.Emplace(*SaveContext.GetLinker(), VirtualExportsFileOffset);
+		}
+		FPackageOffsetTableBuilder::FSpanScope SpotSpan = OffsetTable.Open(KnownSpotNames::Bulk, BulkDataAtFileOffset ? static_cast<FArchive&>(*BulkDataAtFileOffset) : *(SaveContext.GetLinker()));
 
 		SaveContext.Result = WriteBulkData(SaveContext, VirtualExportsFileOffset);
 		if (SaveContext.Result != ESavePackageResult::Success)
@@ -4135,9 +4179,24 @@ AUTORTFM_DISABLE ESavePackageResult SaveHarvestedRealms(FSaveContext& SaveContex
 	}
 
 	// Under a PackageWriter the bulk data and additional files are not in the linker, so a cooked package's overflow block
-	// directly follows its exports and runtime sections
+	// directly follows its exports and runtime sections. A PackageWriter that asks for the package file layout
+	// receives the overflow block as a segment placed after the bulk data and additional files, as in a save to a file
 	int64 OffsetTableOverflowSize = 0;
-	if (IsOffsetTableWritten(SaveContext))
+	if (SaveContext.IsWritingPackageFileLayout())
+	{
+		FLargeMemoryWriter OverflowArchive;
+		{
+			FArchiveAtFileOffset OverflowAtFileOffset(OverflowArchive, VirtualExportsFileOffset);
+			OffsetTable.WriteOverflow(OverflowAtFileOffset);
+		}
+		if (const int64 OverflowSize = OverflowArchive.TotalSize(); OverflowSize > 0)
+		{
+			VirtualExportsFileOffset += OverflowSize;
+			IPackageWriter::FLinkerAdditionalDataInfo OverflowInfo{ SaveContext.GetPackage()->GetFName() };
+			PackageWriter->WriteLinkerAdditionalData(OverflowInfo, FIoBuffer(FIoBuffer::AssumeOwnership, OverflowArchive.ReleaseOwnership(), OverflowSize), TArray<FFileRegion>());
+		}
+	}
+	else if (IsOffsetTableWritten(SaveContext))
 	{
 		FLinkerSave* Linker = SaveContext.GetLinker();
 		int64 Pos = Linker->Tell();

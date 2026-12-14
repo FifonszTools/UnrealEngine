@@ -1249,6 +1249,11 @@ public:
 		return PackageWriter;
 	}
 
+	bool IsWritingPackageFileLayout() const
+	{
+		return PackageWriter && !IsCooking() && SaveArgs.SavePackageContext->PackageWriterCapabilities.bWritePackageFileLayout;
+	}
+
 	bool HasExternalImportValidations() const
 	{
 		return SaveArgs.SavePackageContext ? SaveArgs.SavePackageContext->GetExternalImportValidations().Num() > 0 : false;

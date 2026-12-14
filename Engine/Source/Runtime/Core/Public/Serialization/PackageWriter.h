@@ -12,6 +12,7 @@
 #include "IO/IoHash.h"
 #include "IO/IoStatus.h"
 #include "Memory/CompositeBuffer.h"
+#include "Memory/MemoryView.h"
 #include "Misc/AssertionMacros.h"
 #include "Misc/DateTime.h"
 #include "Misc/EnumClassFlags.h"
@@ -112,6 +113,16 @@ public:
 		 * places the payloads and the bulkdata lookup table after the export data.
 		 */
 		bool bInlineBulkDataSection = false;
+
+		/**
+		 * Whether a save that is not a cook gives this PackageWriter the layout of a save to a file, so that the
+		 * linker archive followed by the segments, in the order they are written, the footer and the package trailer
+		 * are the bytes of the package file. When true: the package offset table is written after the summary, its
+		 * bulk data span and its overflow block use offsets in that file, the overflow block is passed to
+		 * WriteLinkerAdditionalData after the linker additional data, and the saved hash is the result of
+		 * HashPackageFileUpToTrailer. Ignored by cook saves.
+		 */
+		bool bWritePackageFileLayout = false;
 	};
 
 	/** Return capabilities/settings this PackageWriter has/requires 
@@ -247,6 +258,16 @@ public:
 	virtual int64 GetExportsFooterSize()
 	{
 		return 0;
+	}
+
+	/**
+	 * Called only when bWritePackageFileLayout is set. Returns the hash of the package file up to the package
+	 * trailer: LinkerArchive, which has its saved hash zeroed, then the segments received so far and the footer.
+	 */
+	virtual FIoHash HashPackageFileUpToTrailer(FMemoryView LinkerArchive)
+	{
+		checkf(false, TEXT("A PackageWriter that sets bWritePackageFileLayout must implement HashPackageFileUpToTrailer"));
+		return FIoHash();
 	}
 
 	struct FPackageTrailerInfo

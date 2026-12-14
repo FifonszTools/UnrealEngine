@@ -1999,7 +1999,7 @@ namespace Private
 	{
 #if WITH_OFFSET_TABLE
 		static const IConsoleVariable* TableCVar = IConsoleManager::Get().FindConsoleVariable(TEXT("save.PackageOffsetTableEnabled"));
-		return TableCVar && TableCVar->GetBool() && !SaveContext.IsTextFormat() && SaveContext.GetPackageWriter() == nullptr;
+		return TableCVar && TableCVar->GetBool() && !SaveContext.IsTextFormat() && (SaveContext.GetPackageWriter() == nullptr || SaveContext.IsWritingPackageFileLayout());
 #else
 		return false;
 #endif
