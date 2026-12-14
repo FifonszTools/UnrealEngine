@@ -32,6 +32,7 @@
 #include "UObject/UE5ReleaseStreamObjectVersion.h"
 #include "UObject/FortniteMainBranchObjectVersion.h"
 #include "UObject/UObjectAnnotation.h"
+#include "UObject/UObjectPartials.h"
 #include "UObject/ICookInfo.h"
 #include "EngineUtils.h"
 #include "Engine/AssetUserData.h"
@@ -5237,118 +5238,18 @@ void UStaticMesh::Serialize(FArchive& Ar)
 	}
 #endif // #if WITH_EDITORONLY_DATA
 
-	UBodySetup* LocalBodySetup = GetBodySetup();
-	Ar << LocalBodySetup;
-	SetBodySetup(LocalBodySetup);
-
-	if (Ar.UEVer() >= VER_UE4_STATIC_MESH_STORE_NAV_COLLISION)
-	{
-		UNavCollisionBase* LocalNavCollision = GetNavCollision();
-		Ar << LocalNavCollision;
-		SetNavCollision(LocalNavCollision);
-
-#if WITH_EDITOR
-		if ((GetBodySetup() != nullptr) &&
-			bHasNavigationData && 
-			(GetNavCollision() == nullptr))
-		{
-			if (Ar.IsPersistent() && Ar.IsLoading() && (Ar.GetDebugSerializationFlags() & DSF_EnableCookerWarnings))
-			{
-				UE_LOGF(LogStaticMesh, Warning, "Serialized NavCollision but it was null (%ls) NavCollision will be created dynamicaly at cook time.  Please resave package %ls.", *GetName(), *GetOutermost()->GetPathName());
-			}
-		}
-#endif
-	}
-#if WITH_EDITOR
-	else if (bHasNavigationData && GetBodySetup() && (Ar.GetDebugSerializationFlags() & DSF_EnableCookerWarnings))
-	{
-		UE_LOGF(LogStaticMesh, Warning, "This StaticMeshes (%ls) NavCollision will be created dynamicaly at cook time.  Please resave %ls.", *GetName(), *GetOutermost()->GetPathName())
-	}
-#endif
-
-	if(Ar.IsLoading() && Ar.CustomVer(FFrameworkObjectVersion::GUID) < FFrameworkObjectVersion::UseBodySetupCollisionProfile && GetBodySetup())
-	{
-		GetBodySetup()->DefaultInstance.SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
-	}
-
+	// The Engine part of the stream, from the collision data to the source models, is serialized by its Engine partial
+	// (FStaticMeshEngineData). In the editor it takes the strip flags from the owner, which shows that it ran: a stream saved
+	// without that part couldn't be loaded.
 #if WITH_EDITORONLY_DATA
-	if( !StripFlags.IsEditorDataStripped() && Ar.IsLoading() )
-	{
-		if ( Ar.UEVer() < VER_UE4_DEPRECATED_STATIC_MESH_THUMBNAIL_PROPERTIES_REMOVED )
-		{
-			FRotator DummyThumbnailAngle;
-			float DummyThumbnailDistance;
-			Ar << DummyThumbnailAngle;
-			Ar << DummyThumbnailDistance;
-		}
-
-		if (Ar.CustomVer(FRenderingObjectVersion::GUID) < FRenderingObjectVersion::DeprecatedHighResSourceMesh)
-		{
-			FString Deprecated_HighResSourceMeshName;
-			uint32 Deprecated_HighResSourceMeshCRC;
-
-			Ar << Deprecated_HighResSourceMeshName;
-			Ar << Deprecated_HighResSourceMeshCRC;
-		}
-	}
-#endif // #if WITH_EDITORONLY_DATA
-
-	if( Ar.IsCountingMemory() )
-	{
-		// Include collision as part of memory used
-		if (GetBodySetup())
-		{
-			GetBodySetup()->Serialize( Ar );
-		}
-
-		if ( GetNavCollision() )
-		{
-			GetNavCollision()->Serialize( Ar );
-		}
-
-		//TODO: Count these members when calculating memory used
-		//Ar << ReleaseResourcesFence;
-	}
-
-	FGuid LocalLightingGuid = GetLightingGuid();
-	Ar << LocalLightingGuid;
-	SetLightingGuid(LocalLightingGuid);
-	Ar << Sockets;
-
-#if WITH_EDITOR
-	if (!StripFlags.IsEditorDataStripped())
-	{
-		const bool bIsSavingPackage = Ar.GetSavePackageData() != nullptr && !Ar.IsCooking();
-		for (int32 i = 0; i < GetNumSourceModels(); ++i)
-		{
-			FStaticMeshSourceModel& SrcModel = GetSourceModel(i);
-
-			// A null or garbage bulk data object is not exported, so the mesh would be saved without its mesh description and fail to
-			// build when it is next loaded. Catch it here, in the session that produced the bad state.
-			ensureMsgf(!bIsSavingPackage || IsValid(SrcModel.StaticMeshDescriptionBulkData),
-				TEXT("Saving %s with invalid mesh description bulk data for LOD %d"), *GetPathName(), i);
-
-			SrcModel.SerializeBulkData(Ar, this);
-
-			// Automatically detect assets saved before CL 16135278 which changed F16 to RTNE
-			//	set them to bUseBackwardsCompatibleF16TruncUVs	
-			if ( Ar.IsLoading() && Ar.CustomVer(FUE5MainStreamObjectVersion::GUID) < FUE5MainStreamObjectVersion::DirLightsAreAtmosphereLightsByDefault)
-			{
-				SrcModel.BuildSettings.bUseBackwardsCompatibleF16TruncUVs = true;
-			}
-		}
-
-		if (Ar.CustomVer(FEditorObjectVersion::GUID) < FEditorObjectVersion::UPropertryForMeshSection)
-		{
-			GetSectionInfoMap().Serialize(Ar);
-		}
-
-		// Need to set a flag rather than do conversion in place as RenderData is not
-		// created until postload and it is needed for bounding information
-		SetRequiresLODDistanceConversion(Ar.UEVer() < VER_UE4_STATIC_MESH_SCREEN_SIZE_LODS);
-		SetRequiresLODScreenSizeConversion(Ar.CustomVer(FFrameworkObjectVersion::GUID) < FFrameworkObjectVersion::LODsUseResolutionIndependentScreenSize);
-	}
-#endif // #if WITH_EDITOR
+	const FStripDataFlags* OuterSerializeStripFlags = SerializeStripFlags;
+	SerializeStripFlags = &StripFlags;
+#endif
+	UE::CoreUObject::Partials::Serialize(*StaticClass(), *this, Ar);
+#if WITH_EDITORONLY_DATA
+	ensureMsgf(SerializeStripFlags == nullptr, TEXT("%s: the Engine partial of UStaticMesh didn't serialize its part of the stream"), *GetPathName());
+	SerializeStripFlags = OuterSerializeStripFlags;
+#endif
 
 	// Inline the derived data for cooked builds. Never include render data when
 	// counting memory as it is included by GetResourceSize.

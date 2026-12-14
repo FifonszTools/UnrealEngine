@@ -38,6 +38,7 @@ class FStaticMeshLODGroup;
 class FStaticMeshLODSettings;
 class FStaticMeshRenderData;
 struct FStaticMeshVertexFactoryInitParams;
+class FStripDataFlags;
 class UAssetUserData;
 class UMaterialInterface;
 class UNavCollisionBase;
@@ -1602,10 +1603,19 @@ protected:
 	friend class FStaticMeshCompilingManager;
 	friend class FStaticMeshAsyncBuildWorker;
 	friend struct FStaticMeshBuildEvents;
+	friend struct FStaticMeshEngineData;
 	friend struct FStaticMeshUpdateContext;
 	friend class FStaticMeshUpdate;
 	friend class FStaticMeshRenderData;
 	friend struct FStaticMeshRayTracingProxy;
+
+#if WITH_EDITORONLY_DATA
+	/**
+	 * The strip flags of the stream that Serialize reads or writes, for FStaticMeshEngineData::Serialize. Only set while Serialize runs;
+	 * the partial clears it when it takes them, so Serialize can tell that it ran.
+	 */
+	const FStripDataFlags* SerializeStripFlags = nullptr;
+#endif
 
 private:
 	/** The values this mesh's vertex factories are set up with, read when its render data inits them. The mesh must not be null. */
