@@ -11,13 +11,17 @@
 #include "Containers/Set.h"
 #include "Engine/AssetManager.h"
 #include "FuelPythonSupport.h"
+#include "HAL/IConsoleManager.h"
 #include "HAL/PlatformTime.h"
 #include "Interfaces/IPluginManager.h"
 #include "IPythonScriptPlugin.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/ConfigContext.h"
+#include "Misc/ConfigUtilities.h"
+#include "Misc/CommandLine.h"
 #include "Misc/CoreDelegates.h"
 #include "Misc/PackageName.h"
+#include "Misc/Parse.h"
 #include "Misc/ScopeExit.h"
 #include "ModuleDescriptor.h"
 #include "Modules/ModuleManager.h"
@@ -225,6 +229,135 @@ namespace UE::Fuel::OnDemandModules
 		}
 	}
 
+	// The section FSystemSettings reads for the game or the editor, honouring its -SystemSettings= override.
+	static FString GetSystemSettingsSectionName(bool bEditor)
+	{
+		const FString Prefix = TEXT("SystemSettings");
+		FString OverrideName;
+		if (FParse::Value(FCommandLine::Get(), TEXT("-SystemSettings="), OverrideName))
+		{
+			return OverrideName.StartsWith(Prefix) ? Prefix + OverrideName.RightChop(Prefix.Len()) : Prefix + OverrideName;
+		}
+		return bEditor ? TEXT("SystemSettingsEditor") : Prefix;
+	}
+
+	// True when setting Value at SetBy would leave Variable as it is. Set runs the change callbacks even then, and a
+	// callback can copy the ini value over a setting edited since boot.
+	static bool IsConsoleVariableAlreadySet(const IConsoleVariable& Variable, const TCHAR* Value, EConsoleVariableFlags SetBy)
+	{
+		const uint32 CurrentSetBy = (uint32)Variable.GetFlags() & ECVF_SetByMask;
+		if (CurrentSetBy != (uint32)SetBy)
+		{
+			// A higher priority refuses the value; a lower one is raised by it
+			return CurrentSetBy > (uint32)SetBy;
+		}
+		if (Variable.IsVariableFloat())
+		{
+			return Variable.GetFloat() == FCString::Atof(Value);
+		}
+		if (Variable.IsVariableInt() || Variable.IsVariableBool())
+		{
+			return Variable.GetInt() == FCString::Atoi(Value);
+		}
+		return Variable.GetString() == Value;
+	}
+
+	// Sets a console variable from an ini value as boot does. A value for a console variable nobody has registered yet
+	// is held by a placeholder; a second placeholder for the same name takes the first one's value when it replaces it,
+	// so the new value is set again on the placeholder that is returned.
+	static void SetConsoleVariableFromIni(const FString& Ini, const TCHAR* Key, const FString& Value, EConsoleVariableFlags SetBy)
+	{
+		const TCHAR* const IniValue = UE::ConfigUtilities::ConvertValueFromHumanFriendlyValue(*Value);
+		if (IConsoleObject* Object = IConsoleManager::Get().FindConsoleObject(Key, /*bTrackFrequentCalls*/ false))
+		{
+			const IConsoleVariable* Variable = Object->AsVariable();
+			if (Variable && IsConsoleVariableAlreadySet(*Variable, IniValue, SetBy))
+			{
+				return;
+			}
+			UE::ConfigUtilities::OnSetCVarFromIniEntry(*Ini, Key, IniValue, SetBy);
+		}
+		else if (IConsoleVariable* HeldValue = IConsoleManager::Get().RegisterConsoleVariable(Key, IniValue, TEXT("IAmNoRealVariable"),
+			(uint32)ECVF_Unregistered | (uint32)ECVF_CreatedFromIni | (uint32)SetBy))
+		{
+			HeldValue->Set(IniValue, SetBy);
+		}
+	}
+
+	// Boot reads these sections into console variables once, after the plugins it mounts have merged their configs
+	// (FuelStartup: ApplyRenderingSettings, then LoadConsoleVariablesFromINI). A plugin merged later gets them read again
+	// here, in boot's order and at its priorities, from the first one the merge changed onwards, so that a later section
+	// still wins where it did at boot. A console variable its module registers afterwards picks the value up then.
+	// Settings that are cached when rendering starts keep their cached values, as for any later change to them.
+	static void ApplyStartupConsoleVariables(const FConfigModificationTracker& ChangeTracker)
+	{
+		struct FStartupSection
+		{
+			FString Section;
+			const FString* Ini;
+			EConsoleVariableFlags SetBy;
+			// FSystemSettings reads a BasedOn section first, and the key itself is not a console variable.
+			bool bFollowBasedOn;
+		};
+		const FStartupSection StartupSections[] =
+		{
+			{ GetSystemSettingsSectionName(false), &GEngineIni, ECVF_SetBySystemSettingsIni, true },
+			{ GetSystemSettingsSectionName(true), &GEngineIni, ECVF_SetBySystemSettingsIni, true },
+			{ TEXT("/Script/Engine.RendererSettings"), &GEngineIni, ECVF_SetByProjectSetting, false },
+			{ TEXT("/Script/Engine.RendererOverrideSettings"), &GEngineIni, ECVF_SetByProjectSetting, false },
+			{ TEXT("ConsoleVariables"), &GEngineIni, ECVF_SetBySystemSettingsIni, false },
+			{ TEXT("ConsoleVariables"), &GEditorIni, ECVF_SetBySystemSettingsIni, false },
+		};
+
+		bool bReplaying = false;
+		for (const FStartupSection& StartupSection : StartupSections)
+		{
+			// Parents first, as FSystemSettingsData::LoadFromIni reads them
+			TArray<FString, TInlineAllocator<4>> SectionChain;
+			FString Section = StartupSection.Section;
+			while (!Section.IsEmpty() && !SectionChain.Contains(Section))
+			{
+				SectionChain.Insert(Section, 0);
+				FString BasedOn;
+				if (!StartupSection.bFollowBasedOn || !GConfig->GetString(*Section, TEXT("BasedOn"), BasedOn, *StartupSection.Ini))
+				{
+					break;
+				}
+				Section = MoveTemp(BasedOn);
+			}
+
+			if (!bReplaying)
+			{
+				const TSet<FString>* ModifiedSections = ChangeTracker.ModifiedSectionsPerBranch.Find(FName(**StartupSection.Ini));
+				bReplaying = ModifiedSections && SectionChain.ContainsByPredicate([ModifiedSections](const FString& ChainSection)
+				{
+					return ModifiedSections->Contains(ChainSection);
+				});
+			}
+			if (!bReplaying)
+			{
+				continue;
+			}
+			for (const FString& ChainSection : SectionChain)
+			{
+				GConfig->ForEachValueInSection(*ChainSection, *StartupSection.Ini, [&StartupSection](FName Key, const FString& Value)
+				{
+					if (StartupSection.bFollowBasedOn && Key == TEXT("BasedOn"))
+					{
+						return;
+					}
+					TStringBuilder<128> KeyString;
+					Key.ToString(KeyString);
+					SetConsoleVariableFromIni(*StartupSection.Ini, *KeyString, Value, StartupSection.SetBy);
+				});
+			}
+		}
+		if (bReplaying)
+		{
+			IConsoleManager::Get().CallAllConsoleVariableSinks();
+		}
+	}
+
 	// Merge the config files of the plugin that owns a module into the config branches, as boot does when it mounts an
 	// enabled plugin (FPluginManager::ProcessEnabledPlugins), which the curated boot skips. The module's classes read
 	// them when their defaults are made (ShellMesh binds its material expressions to shader code in the plugin's
@@ -242,10 +375,13 @@ namespace UE::Fuel::OnDemandModules
 			return;
 		}
 		const FName PluginName(*OwnerPlugin->GetName());
-		if (GPluginsWithUnmergedConfigs.Remove(PluginName) > 0)
+		if (GPluginsWithUnmergedConfigs.Remove(PluginName) == 0)
 		{
-			FConfigCacheIni::AddPluginToAllBranches(PluginName);
+			return;
 		}
+		FConfigModificationTracker ChangeTracker;
+		FConfigCacheIni::AddPluginToAllBranches(PluginName, &ChangeTracker);
+		ApplyStartupConsoleVariables(ChangeTracker);
 	}
 
 	// Plugin's runtime and uncooked-only modules that boot would start in this configuration, in the order boot starts
