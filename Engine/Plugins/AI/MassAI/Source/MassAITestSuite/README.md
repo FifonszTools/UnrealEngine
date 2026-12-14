@@ -2,12 +2,12 @@
 name: MassAITestSuite
 purpose: 'Test host for MassAI-layer automation tests (behavior, navigation, AI replication, smart objects), built on the AITestSuite instant-test harness.'
 status: experimental
-status_remark: 'one test file so far: MassNavMeshPathTest.cpp, the System.Mass.Navigation.NavMesh tests'
+status_remark: 'the System.Mass.Navigation.NavMesh tests and the System.Mass.SmartObjects.ZoneAnnotations tests'
 ---
 
 ## Usage Notes
 
-- This is a test host with no runtime surface beyond the boilerplate `IMassAITestSuiteModule`; no consumer should depend on it. Its only tests so far are the 34 `System.Mass.Navigation.NavMesh.*` instant tests in `Private/MassNavMeshPathTest.cpp`, which cover the short path and corridor helpers of `MassNavMeshNavigation`; behavior, AI replication and smart objects have none yet. The module exists so MassAI-layer coverage can link the MassAI runtime modules without pushing those dependencies onto the lower `MassEntityTestSuite`/`MassGameplayTestSuite`.
+- This is a test host with no runtime surface beyond the boilerplate `IMassAITestSuiteModule`; no consumer should depend on it. Its tests so far are the `System.Mass.Navigation.NavMesh.*` instant tests of `MassNavMeshNavigation` and the `System.Mass.SmartObjects.ZoneAnnotations.*` instant tests of `USmartObjectZoneAnnotations`; behavior and AI replication have none yet. The module exists so MassAI-layer coverage can link the MassAI runtime modules without pushing those dependencies onto the lower `MassEntityTestSuite`/`MassGameplayTestSuite`.
 - Tests here use the `AITestSuite` harness (`IMPLEMENT_AI_INSTANT_TEST` / `FAITestBase` via `AITestsCommon.h`), matching the sibling `MassGameplayTestSuite`, not the Catch2/LLT harness some other Mass test modules use.
 
 ## Testing
