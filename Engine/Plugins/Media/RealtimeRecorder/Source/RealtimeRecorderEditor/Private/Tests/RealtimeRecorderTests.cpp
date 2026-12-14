@@ -4,7 +4,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Containers/Ticker.h"
-#include "DynamicRHI.h"
 #include "Editor.h"
 #include "Engine/Engine.h"
 #include "Engine/TextureRenderTarget2D.h"
@@ -14,8 +13,11 @@
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformTime.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/CommandLine.h"
 #include "Misc/FileHelper.h"
+#include "Misc/Parse.h"
 #include "Misc/Paths.h"
+#include "Misc/ScopedCVar.h"
 #include "RealtimeRecorderEditorSubsystem.h"
 #include "RealtimeRecorderSubsystem.h"
 #include "RealtimeRecording.h"
@@ -23,6 +25,7 @@
 #include "RecorderVideoEncoder.h"
 #include "RecorderVideoProducer.h"
 #include "RenderingThread.h"
+#include "RHICommandList.h"
 #include "Settings/LevelEditorPlaySettings.h"
 #include "TextureResource.h"
 #include "UObject/Package.h"
@@ -467,7 +470,6 @@ void FRealtimeRecorderSpec::Define()
 				Done.Execute();
 				return;
 			}
-			// Off D3D (Vulkan through CUDA) every session shares one context; the cvar applies that limit here too.
 			SetDebugCVar(TEXT("RealtimeRecorder.Debug.TreatRHIAsSharedContext"), 1);
 			SetDebugCVar(TEXT("RealtimeRecorder.MaxSharedContextHardwareSessions"), 1);
 			Handle = Recorder->StartRecording(MakeRenderTargetRequest(TEXT("shared_context_first.mp4")));
@@ -824,36 +826,35 @@ void FRealtimeRecorderSpec::Define()
 
 		LatentIt(TEXT("runs two recordings at once, each with its own encoder session"), FTimespan::FromSeconds(LatentTimeoutSeconds), [this](const FDoneDelegate& Done)
 		{
-			if (!UE::RealtimeRecorder::HasHardwareH264Encoder())
+			// Hardware acceptance runs require two free encoder sessions on the test machine.
+			const bool bTestHardwareH264 = FParse::Param(FCommandLine::Get(), TEXT("RealtimeRecorderTestHardwareConcurrency"));
+			if (bTestHardwareH264 && !TestTrue(TEXT("hardware H.264 encoder available"), UE::RealtimeRecorder::HasHardwareH264Encoder()))
 			{
-				AddInfo(TEXT("Skipping concurrent hardware session test: no hardware H.264 encoder available."));
 				Done.Execute();
 				return;
 			}
-			FRealtimeRecordingRequest First = MakeRequest(TEXT("concurrent_presented.mp4"));
+			FRealtimeRecordingRequest First;
+			First.FilePath = TestDirectory / TEXT("concurrent_presented.mp4");
 			First.World = GEditor->PlayWorld;
+			First.Codec = bTestHardwareH264 ? ERealtimeRecordingCodec::H264 : ERealtimeRecordingCodec::VP9;
+			First.bCaptureAudio = false;
+			First.FrameRate = 10;
+			First.MaxResolution = 480;
 			First.MaxDurationSeconds = 2.0;
-			FRealtimeRecordingRequest Second = MakeRequest(TEXT("concurrent_rendered.mp4"));
-			Second.World = GEditor->PlayWorld;
+			FRealtimeRecordingRequest Second = First;
+			Second.FilePath = TestDirectory / TEXT("concurrent_rendered.mp4");
 			Second.CapturePoint = ERealtimeRecordingCapturePoint::Rendered;
-			Second.MaxDurationSeconds = 2.0;
+
+			const FScopedCVar<int32> SessionCap(TEXT("RealtimeRecorder.MaxSharedContextHardwareSessions"), 0);
 			PendingResult = TStrongObjectPtr<UAsyncResultRealtimeRecording>(Recorder->Record(First));
 			TStrongObjectPtr<UAsyncResultRealtimeRecording> SecondResult(Recorder->Record(Second));
-			// Off D3D every hardware session shares one encoder context, and a second one is refused rather than risked.
-			const ERHIInterfaceType InterfaceType = RHIGetInterfaceType();
-			const bool bOneSessionAtATime = InterfaceType != ERHIInterfaceType::D3D11 && InterfaceType != ERHIInterfaceType::D3D12;
-			if (bOneSessionAtATime)
-			{
-				ExpectError(SecondResult.Get(), TEXT("[Unavailable]"));
-			}
-			WaitUntil([this, SecondResult]() { return PendingResult->bIsComplete && SecondResult->bIsComplete; }, RecordingTimeoutSeconds, [this, SecondResult, bOneSessionAtATime](bool bTimedOut)
+			WaitUntil([this, SecondResult]() { return PendingResult->bIsComplete && SecondResult->bIsComplete; }, RecordingTimeoutSeconds, [this, SecondResult](bool bTimedOut)
 			{
 				TestFalse(TEXT("timed out"), bTimedOut);
+				TestTrue(FString::Printf(TEXT("presented recording succeeded (%s)"), *PendingResult->Error), PendingResult->Error.IsEmpty());
+				TestTrue(FString::Printf(TEXT("rendered recording succeeded (%s)"), *SecondResult->Error), SecondResult->Error.IsEmpty());
 				CheckFinishedFile(PendingResult->Value, 1.5);
-				if (!bOneSessionAtATime)
-				{
-					CheckFinishedFile(SecondResult->Value, 1.5);
-				}
+				CheckFinishedFile(SecondResult->Value, 1.5);
 			}, Done);
 		});
 

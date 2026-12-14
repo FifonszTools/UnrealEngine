@@ -21,7 +21,6 @@ public class RealtimeRecorderEditor : ModuleRules
 			"AsyncFunctionResult",
 			"EditorViewport",
 			"LevelEditor",
-			// The automation tests read which RHI runs, since hardware session limits differ per RHI.
 			"RHI",
 			"Slate",
 			"SlateCore",

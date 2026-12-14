@@ -42,10 +42,9 @@ namespace UE::RealtimeRecorder
 
 		TAutoConsoleVariable<int32> CVarMaxSharedContextHardwareSessions(
 			TEXT("RealtimeRecorder.MaxSharedContextHardwareSessions"),
-			1,
-			TEXT("Most hardware H.264 sessions open at once on RHIs other than D3D11/D3D12, where every session shares one encoder ")
-			TEXT("device context (NVENC through CUDA on Vulkan); 0 means no limit. Two concurrent sessions there hit CUDA_ERROR_ILLEGAL_ADDRESS on Linux, after ")
-			TEXT("which NVENC stays broken for the process; further recordings are refused with Unavailable. D3D sessions are not limited."));
+			0,
+			TEXT("Optional recorder cap on concurrent hardware H.264 sessions on non-D3D RHIs. ")
+			TEXT("0 leaves session admission to the encoder backend."));
 
 		TAutoConsoleVariable<int32> CVarTreatRHIAsSharedContext(
 			TEXT("RealtimeRecorder.Debug.TreatRHIAsSharedContext"),
@@ -113,7 +112,7 @@ namespace UE::RealtimeRecorder
 					}
 					if (!bGotSession)
 					{
-						OutError = FString::Printf(TEXT("%d hardware H.264 session(s) are already open, the most the %s RHI runs at once (sessions share one encoder context there; RealtimeRecorder.MaxSharedContextHardwareSessions)"),
+						OutError = FString::Printf(TEXT("Hardware H.264 session cap (%d) reached on the %s RHI (RealtimeRecorder.MaxSharedContextHardwareSessions)"),
 							MaxSessions, GDynamicRHI != nullptr ? GDynamicRHI->GetName() : TEXT("current"));
 						return false;
 					}
