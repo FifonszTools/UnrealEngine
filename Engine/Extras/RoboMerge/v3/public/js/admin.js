@@ -823,7 +823,177 @@ async function liftCallerTimeout(user, agent) {
 		});
 }
 
+// Agent allowlist: the write actions each user's agents may take (see src/robo/agent-allowlist.ts)
+const allowlist = {
+	entries: [],
+	actions: [],
+	// the row being edited: {user, actions: Set, isNew}, kept across a re-render
+	draft: null
+};
+
+function renderAllowlist(data) {
+	if (data) {
+		allowlist.entries = data.entries || [];
+		allowlist.actions = data.actions || [];
+		// a change's answer comes from the bot process, which doesn't say; only the list's GET does
+		if (data.enabled !== undefined) {
+			$('#allowlistDisabled').toggle(!data.enabled);
+		}
+	}
+	const $body = $('#allowlistBody').empty();
+	const draft = allowlist.draft;
+	// users with no entry of their own
+	const $defaults = $('<tr>').addClass('text-muted');
+	$('<td>').append($('<em>').text('everyone else')).appendTo($defaults);
+	$('<td>').text(defaultActions().join(', ')).appendTo($defaults);
+	$('<td colspan="3">').text('the defaults').appendTo($defaults);
+	$body.append($defaults);
+	allowlist.entries.forEach(e => {
+		if (draft && !draft.isNew && draft.user.toLowerCase() === e.user.toLowerCase()) {
+			$body.append(allowlistEditor());
+			return;
+		}
+		const $row = $('<tr>');
+		$('<td>').text(e.user).appendTo($row);
+		$('<td>').text(e.actions.length ? e.actions.join(', ') : '(none)').toggleClass('text-muted', !e.actions.length).appendTo($row);
+		$('<td>').text(e.by).appendTo($row);
+		$('<td>').text(new Date(e.at).toLocaleString()).appendTo($row);
+		$('<td>').css('white-space', 'nowrap').append(
+			$('<button>').addClass('btn btn-sm btn-secondary').css('margin-right', '0.5em').text('Edit')
+				.on('click', () => {
+					// an action the server no longer offers has no checkbox, so it is dropped on save
+					const known = new Set(allowlist.actions.map(a => a.action));
+					allowlist.draft = { user: e.user, actions: new Set(e.actions.filter(a => known.has(a))), isNew: false };
+					renderAllowlist();
+				}),
+			$('<button>').addClass('btn btn-sm btn-outline-danger').text('Reset to defaults')
+				.on('click', () => resetAllowlistUser(e.user))
+		).appendTo($row);
+		$body.append($row);
+	});
+	if (draft && draft.isNew) {
+		$body.append(allowlistEditor());
+	}
+	else if (!draft) {
+		$('<tr>').append($('<td colspan="5">').append($('<button>').addClass('btn btn-sm btn-outline-primary').text('Add user...')
+			.on('click', () => {
+				allowlist.draft = { user: '', actions: new Set(defaultActions()), isNew: true };
+				renderAllowlist();
+				$('#allowlistBody input[type="text"]').first().focus();
+			}))).appendTo($body);
+	}
+}
+
+// A row with a checkbox per action, grouped as the server lists them
+function allowlistEditor() {
+	const draft = allowlist.draft;
+	const $cell = $('<td colspan="5">');
+	if (draft.isNew) {
+		$('<div>').addClass('form-inline').css('margin-bottom', '0.5em').append(
+			$('<label>').css('margin-right', '0.5em').text('User'),
+			$('<input type="text">').addClass('form-control form-control-sm').css('margin-right', '0.5em').attr('placeholder', 'e.g. jane.doe').val(draft.user)
+				.on('input', function () { draft.user = $(this).val(); }),
+			$('<small>').addClass('text-muted').text('the name whoami shows for the agent')
+		).appendTo($cell);
+	}
+	else {
+		$('<strong>').text(draft.user).appendTo($('<div>').css('margin-bottom', '0.5em').appendTo($cell));
+	}
+	// ticks or unticks these actions and redraws
+	const tickOnly = (actions, on) => {
+		actions.forEach(a => on ? draft.actions.add(a.action) : draft.actions.delete(a.action));
+		renderAllowlist();
+	};
+	const smallButton = (text, onClick) => $('<button>').addClass('btn btn-sm btn-link').css('padding', '0 0.4em').text(text).on('click', onClick);
+	$('<div>').css('margin-bottom', '0.5em').append(
+		$('<span>').addClass('text-muted').text('Everything:'),
+		smallButton('All', () => tickOnly(allowlist.actions, true)),
+		smallButton('None', () => tickOnly(allowlist.actions, false)),
+		smallButton('Defaults', () => {
+			draft.actions = new Set(defaultActions());
+			renderAllowlist();
+		})
+	).appendTo($cell);
+	const groups = new Map();
+	allowlist.actions.forEach(a => {
+		if (!groups.has(a.group)) groups.set(a.group, []);
+		groups.get(a.group).push(a);
+	});
+	groups.forEach((actions, group) => {
+		const $group = $('<div>').css('margin-bottom', '0.5em').appendTo($cell);
+		$('<div>').append(
+			$('<span>').addClass('text-muted').text(group),
+			smallButton('All', () => tickOnly(actions, true)),
+			smallButton('None', () => tickOnly(actions, false))
+		).appendTo($group);
+		actions.forEach(a => {
+			const $box = $('<input type="checkbox">').css('margin-right', '0.3em').prop('checked', draft.actions.has(a.action))
+				.on('change', function () {
+					if ($(this).prop('checked')) draft.actions.add(a.action);
+					else draft.actions.delete(a.action);
+				});
+			const $label = $('<label>').css('margin-right', '1.2em').attr('title', a.description).append($box, document.createTextNode(a.action.replace(/^(node|edge)_op:/, '')));
+			if (a.privileged) {
+				$('<span>').addClass('badge badge-warning').css('margin-left', '0.3em').attr('title', 'also needs the privileged tag').text('privileged').appendTo($label);
+			}
+			if (a.byDefault) {
+				$('<span>').addClass('badge badge-secondary').css('margin-left', '0.3em').text('default').appendTo($label);
+			}
+			$label.appendTo($group);
+		});
+	});
+	$('<button>').addClass('btn btn-sm btn-primary').css('margin-right', '0.5em').text('Save')
+		.on('click', () => {
+			const user = draft.user.trim();
+			if (!user) {
+				showAdminMessage('Give a user.', true);
+				return;
+			}
+			if (draft.isNew && allowlist.entries.some(e => e.user.toLowerCase() === user.toLowerCase())) {
+				showAdminMessage(user + ' is already listed: use Edit on their row.', true);
+				return;
+			}
+			setAllowlist(user, [...draft.actions], () => allowlist.draft = null);
+		})
+		.appendTo($cell);
+	$('<button>').addClass('btn btn-sm btn-secondary').text('Cancel')
+		.on('click', () => {
+			allowlist.draft = null;
+			renderAllowlist();
+		})
+		.appendTo($cell);
+	return $('<tr>').append($cell);
+}
+
+function loadAllowlist() {
+	$.get('/api/admin/agent-allowlist')
+		.done(data => renderAllowlist(data))
+		.fail(xhr => showAdminMessage('Failed to load the agent allowlist: ' + (xhr.responseText || xhr.statusText), true));
+}
+
+const defaultActions = () => allowlist.actions.filter(a => a.byDefault).map(a => a.action);
+
+// actions null resets the user to the defaults
+function setAllowlist(user, actions, done) {
+	const params = actions === null ? { user, reset: 'true' } : { user, actions: actions.join(',') };
+	$.post('/api/admin/agent-allowlist?' + $.param(params))
+		.done(data => {
+			showAdminMessage(actions === null ? user + "'s agents are back to the defaults." : 'Saved the allowed actions for ' + user + '.', false);
+			done();
+			renderAllowlist(data && data.data);
+		})
+		.fail(xhr => showAdminMessage('Could not change the allowlist for ' + user + ': ' + (xhr.responseText || xhr.statusText), true));
+}
+
+async function resetAllowlistUser(user) {
+	if (!await confirmAsync('Give ' + user + "'s agents the default actions instead of their own list?", {okLabel: 'Reset'})) {
+		return;
+	}
+	setAllowlist(user, null, () => {});
+}
+
 $(function() {
+	loadAllowlist();
 	loadTweakables();
 	loadBackoutLog();
 	loadCollisionLog();

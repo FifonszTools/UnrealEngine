@@ -20,6 +20,34 @@
 	// against the in-memory fixture, so the panel can be evaluated without a
 	// live server. Anything not matched falls through to a real request.
 	(function () {
+		const defaultOps = ['pause', 'unpause', 'retry', 'acknowledge', 'unacknowledge'];
+		const ops = (prefix, group, names) => names.map(n => ({ action: prefix + ':' + n, group, description: n, byDefault: defaultOps.includes(n) || undefined }));
+		window.__mockAgentAllowlist = {
+			actions: [
+				...ops('node_op', 'Node operations', ['pause', 'unpause', 'retry', 'reconsider', 'acknowledge', 'unacknowledge']),
+				...ops('edge_op', 'Edge operations', ['pause', 'unpause', 'retry', 'reconsider', 'acknowledge', 'unacknowledge', 'skip',
+					'set_last_cl', 'set_gate_cl', 'set_temp_gate', 'remove_temp_gate', 'bypassgatewindow']),
+				{ action: 'execute_stomp', group: 'Conflicts', description: 'stomp a conflict' },
+				{ action: 'execute_unlock', group: 'Conflicts', description: 'unlock exclusive checkouts' },
+				{ action: 'create_shelf', group: 'Conflicts', description: 'shelve a conflict', byDefault: true },
+				{ action: 'approve', group: 'Conflicts', description: 'approve and submit' },
+				{ action: 'submit_shelf', group: 'Shelves', description: 'submit a shelf for a blockage' },
+				{ action: 'submit_shelf_as', group: 'Shelves', description: 'submit a shelf as another user', privileged: true },
+				{ action: 'schedule_shelves', group: 'Shelves', description: 'schedule shelves', privileged: true },
+				{ action: 'unschedule_shelves', group: 'Shelves', description: 'unschedule shelves', privileged: true },
+				{ action: 'execute_backout', group: 'Backout', description: 'back out a changelist' },
+				{ action: 'start_bots', group: 'Control', description: 'start the bot process after an emergency stop' },
+				{ action: 'stop_bots', group: 'Control', description: 'emergency stop of the bot process' },
+				{ action: 'restart_bot', group: 'Control', description: 'restart one bot' },
+				{ action: 'set_verbose', group: 'Control', description: 'turn verbose logging on or off' }
+			],
+			entries: [
+				{ user: 'resolver.svc', actions: ['edge_op:acknowledge', 'edge_op:reconsider', 'submit_shelf', 'schedule_shelves', 'unschedule_shelves'],
+					by: 'mock.admin', at: new Date(Date.now() - 3 * 24 * 3600 * 1000).toISOString() },
+				{ user: 'arcade', actions: ['execute_backout'], by: 'mock.admin', at: new Date(Date.now() - 3600 * 1000).toISOString() },
+				{ user: 'jane.doe', actions: [], by: 'mock.admin', at: new Date(Date.now() - 600 * 1000).toISOString() }
+			]
+		};
 		const origAjax = $.ajax.bind($);
 		$.ajax = function (settings) {
 			if (typeof settings === 'string') settings = { url: settings };
@@ -69,6 +97,24 @@
 				return reply({ statusCode: 200, message: 'OK', data: list });
 			}
 
+			// Agent allowlist, as src/robo/agent-allowlist.ts: GET lists, POST ?user=&actions=a,b sets, POST ?user=&reset=true removes
+			const allowMatch = url.match(/^\/api\/admin\/agent-allowlist(?:\?(.*))?$/);
+			if (allowMatch) {
+				const state = window.__mockAgentAllowlist;
+				if ((settings.type || settings.method || 'GET').toUpperCase() !== 'GET') {
+					const q = new URLSearchParams(allowMatch[1] || '');
+					const user = (q.get('user') || '').trim();
+					if (!user) return $.Deferred().reject({ status: 400, statusText: '400', responseText: 'A user is needed' }).promise();
+					const wanted = (q.get('actions') || '').split(',').filter(Boolean);
+					state.entries = state.entries.filter(e => e.user.toLowerCase() !== user.toLowerCase());
+					if (q.get('reset') !== 'true') {
+						state.entries.push({ user, actions: state.actions.map(a => a.action).filter(a => wanted.includes(a)), by: 'mock.admin', at: new Date().toISOString() });
+					}
+					return reply({ statusCode: 200, message: 'OK', data: state });
+				}
+				return reply(state);
+			}
+
 			// POST /api/admin/tweakables/<key>?value=<v> -- mutate the fixture so
 			// the drift badge and value update live, mirroring the real handler
 			// (which returns the fresh view wrapped in { data }).
@@ -99,7 +145,7 @@
 
 <div class="mock-banner">
 	<strong>MOCK &middot; /admin</strong>
-	<span>&mdash; preview of the admin page (tweakables, diagnostics, caller activity) with canned data. Changes here only affect this page.</span>
+	<span>&mdash; preview of the admin page (tweakables, diagnostics, caller activity, agent allowlist) with canned data. Changes here only affect this page.</span>
 	<a href="/mocks/">dashboard</a>
 	<a href="/mocks/approve.html">approve</a>
 	<a href="/mocks/allbots.html">allbots</a>
@@ -119,6 +165,7 @@
 		<li class="nav-item"><a class="nav-link active" id="tweakables-tab" data-toggle="tab" href="#tweakablesPane" role="tab" aria-controls="tweakablesPane" aria-selected="true">Tweakables</a></li>
 		<li class="nav-item"><a class="nav-link" id="diagnostics-tab" data-toggle="tab" href="#diagnosticsPane" role="tab" aria-controls="diagnosticsPane" aria-selected="false">Diagnostics</a></li>
 		<li class="nav-item"><a class="nav-link" id="callers-tab" data-toggle="tab" href="#callersPane" role="tab" aria-controls="callersPane" aria-selected="false">Caller activity</a></li>
+		<li class="nav-item"><a class="nav-link" id="allowlist-tab" data-toggle="tab" href="#allowlistPane" role="tab" aria-controls="allowlistPane" aria-selected="false">Agent allowlist</a></li>
 	</ul>
 
 	<div class="tab-content">
@@ -259,6 +306,29 @@
 	<table class="table" id="callerStatsTable">
 		<thead id="callerStatsHead"></thead>
 		<tbody id="callerStatsBody"></tbody>
+	</table>
+	</div>
+
+	<div class="tab-pane" id="allowlistPane" role="tabpanel" aria-labelledby="allowlist-tab">
+	<div id="allowlistDisabled" class="alert alert-warning" style="display: none;">The allowlist is turned off on this
+	instance (ROBO_AGENT_ALLOWLIST), so no one is limited. Changes here are kept and apply once it is turned on.</div>
+	<p>The write actions independent agents may take. An independent agent is an identity in any group ldap.cfg.json marks
+	<code>"agent": true</code> (the agent read, write and privileged groups), whatever other groups it is in. Everyone
+	else is never limited. An agent with no row here gets the defaults; one with a row gets exactly
+	what is ticked on it. It is refused any other write action, over MCP and the REST routes alike, and its MCP tool
+	list says which actions are allowed. Reading is never limited. Actions marked <span class="badge badge-warning">privileged</span> also need the privileged tag, which this
+	list does not give; so do silent operations and a reconsider's shelf in someone else's workspace. Kept across restarts.</p>
+	<table class="table table-sm">
+		<thead>
+			<tr>
+				<th>User</th>
+				<th>Allowed actions</th>
+				<th>Set by</th>
+				<th>Set at</th>
+				<th></th>
+			</tr>
+		</thead>
+		<tbody id="allowlistBody"></tbody>
 	</table>
 	</div>
 	</div>

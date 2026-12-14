@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
+import { actionForTool } from './agent-allowlist'
 import { dispatchTool, MCPContext } from './mcp-dispatch'
 import { clampMode, MCPMode, READ_ONLY_CALLER_MESSAGE, writesAllowed } from './mcp-mode'
 import { findTool, MCP_TOOLS, MCPTool } from './mcp-tools'
@@ -62,6 +63,32 @@ function toolsForMode(mode: MCPMode): MCPTool[] {
 	return MCP_TOOLS.filter(t => t.annotations.readOnlyHint || writesAllowed(mode))
 }
 
+// A write tool as an allowlisted agent sees it: an operation enum holds only its allowed operations, and a tool
+// with nothing allowed says so up front.
+function forAllowlist(tool: MCPTool, ctx: MCPContext): MCPTool {
+	const allowed = ctx.allowedActions
+	if (!allowed || tool.annotations.readOnlyHint) {
+		return tool
+	}
+	const notAllowed = `NOT ALLOWLISTED: a RoboMerge admin has not allowlisted this for ${ctx.user}'s agents, so calls are refused.\n\n`
+	const operation = tool.inputSchema.properties.operation
+	if (!operation || !operation.enum) {
+		return allowed.has(actionForTool(tool.name, undefined)) ? tool : {...tool, description: notAllowed + tool.description}
+	}
+	const ops = operation.enum.filter((op: string) => allowed.has(actionForTool(tool.name, op)))
+	if (ops.length === 0) {
+		return {...tool, description: notAllowed + tool.description}
+	}
+	if (ops.length === operation.enum.length) {
+		return tool
+	}
+	return {
+		...tool,
+		description: `ALLOWLISTED OPERATIONS for ${ctx.user}'s agents: ${ops.join(', ')}. Any other operation is refused.\n\n${tool.description}`,
+		inputSchema: {...tool.inputSchema, properties: {...tool.inputSchema.properties, operation: {...operation, enum: ops}}}
+	}
+}
+
 export async function serveMcpRequest(
 	mode: MCPMode, contentType: string, body: string, ctx: MCPContext): Promise<MCPRouteResult> {
 	if (mode === 'off') {
@@ -106,12 +133,12 @@ export async function handleJsonRpc(body: string, ctx: MCPContext, mode: MCPMode
 
 		case 'tools/list':
 			return result(request.id, {
-				tools: toolsForMode(callerMode).map(t => ({
+				tools: toolsForMode(callerMode).map(t => forAllowlist({
 					name: t.name,
 					description: t.description,
 					inputSchema: t.inputSchema,
 					annotations: t.annotations
-				}))
+				}, ctx))
 			})
 
 		case 'tools/call': {

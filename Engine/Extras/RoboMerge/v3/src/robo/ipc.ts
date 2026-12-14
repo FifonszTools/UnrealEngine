@@ -26,6 +26,7 @@ import { getPreview } from './preview'
 import * as p4util from '../common/p4util';
 import { applyTweakable, getTweakableView } from './tweakables';
 import { CallerTimeoutRequest, callerTimeouts, describeTarget } from './caller-timeouts';
+import { AGENT_ACTIONS, agentAllowlist } from './agent-allowlist';
 import { getBackoutRestoreLog } from './backout-restore-log';
 import { getIntegrationCollisionLog } from './integration-collision-log';
 import { ADMIN_TAG, listLogSources, listP4Tasks, planLogQuery, viewerRedactor } from './log-access';
@@ -123,6 +124,8 @@ export class IPC {
 			case 'getCallerTimeouts': return this.getCallerTimeouts()
 			case 'setCallerTimeout': return this.setCallerTimeout(msg.args![0] as CallerTimeoutRequest, msg.args![1] as string)
 			case 'liftCallerTimeout': return this.liftCallerTimeout(msg.args![0] as string, msg.args![1] as string, msg.args![2] as string)
+			case 'getAgentAllowlist': return this.getAgentAllowlist()
+			case 'setAgentAllowlist': return this.setAgentAllowlist(msg.args![0], msg.args![1], msg.args![2] as string)
 
 			case 'doNodeOp': return this.doOperation(
 				msg.args![0] as string,
@@ -343,6 +346,23 @@ export class IPC {
 		this.ipcLogger.info(`Caller timeout lifted by ${who}`)
 		this.postToAdminChannel(`:white_check_mark: *${who}* lifted the timeout on ${describeTarget(lifted, true)}`)
 		return this.getCallerTimeouts()
+	}
+
+	private getAgentAllowlist(): OperationReturnType {
+		if (!agentAllowlist.loaded) {
+			return {statusCode: 503, message: 'The agent allowlist has not loaded yet'}
+		}
+		return {...OPERATION_SUCCESS, data: {entries: agentAllowlist.list(), actions: AGENT_ACTIONS}}
+	}
+
+	// Admin only (the web layer checks)
+	private async setAgentAllowlist(user: unknown, actions: unknown, who: string): Promise<OperationReturnType> {
+		const result = await agentAllowlist.set(user, actions, who)
+		if (result && 'statusCode' in result) {
+			return result
+		}
+		this.ipcLogger.info(`Agent allowlist changed by ${who}`)
+		return this.getAgentAllowlist()
 	}
 
 	private postToAdminChannel(message: string) {

@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 import { ContextualLogger } from '../common/logger'
+import { actionForTool, notAllowedMessage } from './agent-allowlist'
 import { OperationReturnType } from './ipc'
 import { EDGE_OP_REQUIRES, findTool, MCPTool, NODE_OP_REQUIRES, SILENT_EDGE_OPS, SILENT_NODE_OPS } from './mcp-tools'
 import { Status } from './status'
@@ -18,6 +19,8 @@ export interface MCPContext {
 	readOnly?: boolean
 	// The tags write tools carry, when they differ from tags (see Session.writeTags).
 	writeTags?: Set<string>
+	// The write actions an independent agent is allowlisted for; undefined for everyone else
+	allowedActions?: Set<string>
 	p4Users?: string[]
 	knownKeys?: string[]
 	sendMessage: (msg: string, args?: any[], tool?: string) => PromiseLike<OperationReturnType | null | undefined> | OperationReturnType | null | undefined
@@ -154,6 +157,13 @@ export async function dispatchTool(
 		return badRequest(argError)
 	}
 
+	if (!tool.annotations.readOnlyHint && ctx.allowedActions) {
+		const action = actionForTool(name, args.operation)
+		if (!ctx.allowedActions.has(action)) {
+			return {statusCode: 403, message: notAllowedMessage(ctx.user, action)}
+		}
+	}
+
 	switch (name) {
 		case 'get_branches': {
 			// The bot process caches the write tags for Slack actions, as for the web's getBranches.
@@ -225,6 +235,7 @@ export async function dispatchTool(
 					displayName: ctx.displayName,
 					tags: [...ctx.tags],
 					readOnly: ctx.readOnly === true,
+					...(ctx.allowedActions ? {allowedWriteActions: [...ctx.allowedActions]} : {}),
 					knownKeys: ctx.knownKeys
 				}
 			}

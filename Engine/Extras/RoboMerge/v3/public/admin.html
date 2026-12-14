@@ -75,6 +75,7 @@
 		<li class="nav-item"><a class="nav-link active" id="tweakables-tab" data-toggle="tab" href="#tweakablesPane" role="tab" aria-controls="tweakablesPane" aria-selected="true">Tweakables</a></li>
 		<li class="nav-item"><a class="nav-link" id="diagnostics-tab" data-toggle="tab" href="#diagnosticsPane" role="tab" aria-controls="diagnosticsPane" aria-selected="false">Diagnostics</a></li>
 		<li class="nav-item"><a class="nav-link" id="callers-tab" data-toggle="tab" href="#callersPane" role="tab" aria-controls="callersPane" aria-selected="false">Caller activity</a></li>
+		<li class="nav-item"><a class="nav-link" id="allowlist-tab" data-toggle="tab" href="#allowlistPane" role="tab" aria-controls="allowlistPane" aria-selected="false">Agent allowlist</a></li>
 	</ul>
 
 	<div class="tab-content">
@@ -215,6 +216,29 @@
 	<table class="table" id="callerStatsTable">
 		<thead id="callerStatsHead"></thead>
 		<tbody id="callerStatsBody"></tbody>
+	</table>
+	</div>
+
+	<div class="tab-pane" id="allowlistPane" role="tabpanel" aria-labelledby="allowlist-tab">
+	<div id="allowlistDisabled" class="alert alert-warning" style="display: none;">The allowlist is turned off on this
+	instance (ROBO_AGENT_ALLOWLIST), so no one is limited. Changes here are kept and apply once it is turned on.</div>
+	<p>The write actions independent agents may take. An independent agent is an identity in any group ldap.cfg.json marks
+	<code>"agent": true</code> (the agent read, write and privileged groups), whatever other groups it is in. Everyone
+	else is never limited. An agent with no row here gets the defaults; one with a row gets exactly
+	what is ticked on it. It is refused any other write action, over MCP and the REST routes alike, and its MCP tool
+	list says which actions are allowed. Reading is never limited. Actions marked <span class="badge badge-warning">privileged</span> also need the privileged tag, which this
+	list does not give; so do silent operations and a reconsider's shelf in someone else's workspace. Kept across restarts.</p>
+	<table class="table table-sm">
+		<thead>
+			<tr>
+				<th>User</th>
+				<th>Allowed actions</th>
+				<th>Set by</th>
+				<th>Set at</th>
+				<th></th>
+			</tr>
+		</thead>
+		<tbody id="allowlistBody"></tbody>
 	</table>
 	</div>
 	</div>

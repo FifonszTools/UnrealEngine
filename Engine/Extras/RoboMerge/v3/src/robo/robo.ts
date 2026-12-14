@@ -18,6 +18,7 @@ import { addBranchGraph, Graph, GraphAPI } from './graph';
 import { AutoBranchUpdater } from './autobranchupdater';
 import { Branch } from './branch-interfaces';
 import { callerTimeouts, fileBackend, mongoBackend } from './caller-timeouts';
+import * as allowlistStore from './agent-allowlist';
 import { Gate } from './gate';
 import { GraphBot } from './graphbot';
 import { IPC, Message } from './ipc';
@@ -467,6 +468,18 @@ async function loadCallerTimeouts(logger: ContextualLogger) {
 	}
 }
 
+// Tried again every minute until it works; until then agents' writes are refused
+async function loadAgentAllowlist(logger: ContextualLogger) {
+	try {
+		await allowlistStore.agentAllowlist.load(RoboArgs.useMongo ? allowlistStore.mongoBackend()
+			: allowlistStore.fileBackend(path.join(args.persistenceDir, 'agent-allowlist.json')))
+	}
+	catch (err) {
+		logger.printException(err, 'Could not load the agent allowlist, so agents can make no writes; trying again in a minute')
+		setTimeout(() => loadAgentAllowlist(logger), 60 * 1000)
+	}
+}
+
 async function main(logger: ContextualLogger) {
 	while (true) {
 		try {
@@ -488,6 +501,7 @@ async function main(logger: ContextualLogger) {
 	publishQuerySettings()
 
 	await loadCallerTimeouts(logger)
+	await loadAgentAllowlist(logger)
 
 	await init(logger);
 
