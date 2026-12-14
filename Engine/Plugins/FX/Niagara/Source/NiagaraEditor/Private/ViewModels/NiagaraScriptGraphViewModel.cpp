@@ -10,6 +10,9 @@
 #include "NiagaraEditorUtilities.h"
 #include "NiagaraGraph.h"
 #include "NiagaraNodeInput.h"
+#include "NiagaraNodeParameterMapGet.h"
+#include "EdGraphSchema_Niagara.h"
+#include "INiagaraEditorTypeUtilities.h"
 
 #include "Framework/Commands/GenericCommands.h"
 #include "Framework/Notifications/NotificationManager.h"
@@ -462,6 +465,37 @@ void FNiagaraScriptGraphViewModel::PasteNodes()
 	// fixup pasted nodes includes adding the propagated static switch values to the graph. Since we already added these above, they won't have an effect.
 	// but since this is needed elsewhere, we keep it in there
 	FNiagaraEditorUtilities::FixUpPastedNodes(Graph, PastedNodes);
+
+	// A pasted Map Get brings the default its pin had where it was copied, which can differ from the default this graph already has for the variable.
+	const UEdGraphSchema_Niagara* NiagaraSchema = GetDefault<UEdGraphSchema_Niagara>();
+	for (UEdGraphNode* PastedNode : PastedNodes)
+	{
+		UNiagaraNodeParameterMapGet* MapGetNode = Cast<UNiagaraNodeParameterMapGet>(PastedNode);
+		if (MapGetNode == nullptr)
+		{
+			continue;
+		}
+		FPinCollectorArray OutputPins;
+		MapGetNode->GetOutputPins(OutputPins);
+		for (UEdGraphPin* OutputPin : OutputPins)
+		{
+			UEdGraphPin* DefaultPin = MapGetNode->GetDefaultPin(OutputPin);
+			if (DefaultPin == nullptr || DefaultPin->LinkedTo.Num() > 0 || OutputPin->PinType.PinSubCategory != UNiagaraNodeParameterMapBase::ParameterPinSubCategory)
+			{
+				continue;
+			}
+			const UNiagaraScriptVariable* PastedScriptVariable = NiagaraGraph->GetScriptVariable(NiagaraSchema->PinToNiagaraVariable(OutputPin));
+			if (PastedScriptVariable == nullptr || PastedScriptVariable->DefaultMode != ENiagaraDefaultMode::Value || !PastedScriptVariable->Variable.IsDataAllocated())
+			{
+				continue;
+			}
+			TSharedPtr<INiagaraEditorTypeUtilities, ESPMode::ThreadSafe> TypeUtilities = FNiagaraEditorModule::Get().GetTypeUtilities(PastedScriptVariable->Variable.GetType());
+			if (TypeUtilities.IsValid() && TypeUtilities->CanHandlePinDefaults())
+			{
+				DefaultPin->DefaultValue = TypeUtilities->GetPinDefaultStringFromValue(PastedScriptVariable->Variable);
+			}
+		}
+	}
 
 	OnNodesPastedDelegate.Broadcast(PastedNodes);
 

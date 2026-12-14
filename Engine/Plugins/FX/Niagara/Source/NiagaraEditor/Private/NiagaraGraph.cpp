@@ -44,6 +44,7 @@
 #include "UObject/SavePackage.h"
 #include "UObject/UObjectGlobals.h"
 #include "ViewModels/NiagaraScriptViewModel.h"
+#include "ViewModels/Stack/NiagaraStackGraphUtilities.h"
 #include "DataHierarchyViewModelBase.h"
 #include "ViewModels/HierarchyEditor/NiagaraScriptParametersHierarchyViewModel.h"
 #include "ShaderCompilerCore.h"
@@ -76,6 +77,13 @@ static FAutoConsoleVariableRef CVarNiagaraUseGraphHash(
 
 namespace NiagaraGraphImpl
 {
+
+/** A module input the stack stores a value for. That value is copied from a single default pin when it is first needed, so all of the input's default pins have to agree. */
+bool IsInputWithStoredStackValue(const FNiagaraVariable& Variable)
+{
+	const FNiagaraTypeDefinition& Type = Variable.GetType();
+	return Type.IsValid() && !Type.IsStatic() && Variable.IsInNameSpace(FNiagaraConstants::ModuleNamespaceString) && FNiagaraStackGraphUtilities::IsRapidIterationType(Type);
+}
 
 void FindReferencedVariables(const UNiagaraGraph* Graph, TConstArrayView<UNiagaraNode*> Nodes, TSet<FNiagaraVariable>& ReferencedVariables)
 {
@@ -1160,6 +1168,8 @@ void UNiagaraGraph::ValidateDefaultPins()
 	if (!VariableToScriptVariable.IsEmpty())
 	{
 		TArray<UNiagaraNodeParameterMapGet*> TraversedMapGetNodes;
+		// Only a module or dynamic input is called by the stack. A function's reads of the calling module's inputs compile their own default pin.
+		bool bIsCalledByStack = false;
 
 		{
 			TArray<UNiagaraNodeOutput*> OutputNodes;
@@ -1168,6 +1178,7 @@ void UNiagaraGraph::ValidateDefaultPins()
 			TArray<UNiagaraNode*> NodesTraversed;
 			for (UNiagaraNodeOutput* OutputNode : OutputNodes)
 			{
+				bIsCalledByStack |= OutputNode->GetUsage() == ENiagaraScriptUsage::Module || OutputNode->GetUsage() == ENiagaraScriptUsage::DynamicInput;
 				NodesTraversed.Reset();
 				BuildTraversal(NodesTraversed, OutputNode);
 
@@ -1181,6 +1192,7 @@ void UNiagaraGraph::ValidateDefaultPins()
 			}
 		}
 
+		TOptional<TArray<UNiagaraNodeParameterMapGet*>> UntraversedMapGetNodes;
 		for (const FScriptVariableMap::ElementType& MetaData : VariableToScriptVariable)
 		{
 			const FNiagaraVariable& Variable = MetaData.Key;
@@ -1198,30 +1210,52 @@ void UNiagaraGraph::ValidateDefaultPins()
 
 			// Determine if the values set in the graph (which are used for the compilation) are consistent and if necessary update the metadata value
 			FPinCollectorArray DefaultPins;
+			// Unlinked default pins of a stack input on Map Get nodes that are not wired to an output yet. They supply the stack's value once they are wired, so they have to agree too.
+			FPinCollectorArray UnwiredDefaultPins;
+			const bool bIsStackInput = bIsCalledByStack && NiagaraGraphImpl::IsInputWithStoredStackValue(Variable);
 
 			{
-				for (UNiagaraNodeParameterMapGet* MapGetNode : TraversedMapGetNodes)
+				auto AddDefaultPins = [&Variable](TConstArrayView<UNiagaraNodeParameterMapGet*> MapGetNodes, bool bUnlinkedOnly, FPinCollectorArray& OutPins)
 				{
-					FPinCollectorArray OutputPins;
-					MapGetNode->GetOutputPins(OutputPins);
-					for (UEdGraphPin* OutputPin : OutputPins)
+					for (UNiagaraNodeParameterMapGet* MapGetNode : MapGetNodes)
 					{
-						if (Variable.GetName() != OutputPin->PinName || OutputPin->PinType.PinSubCategory != UNiagaraNodeParameterMapBase::ParameterPinSubCategory)
+						FPinCollectorArray OutputPins;
+						MapGetNode->GetOutputPins(OutputPins);
+						for (UEdGraphPin* OutputPin : OutputPins)
 						{
-							continue;
-						}
-						if (UEdGraphPin* Pin = MapGetNode->GetDefaultPin(OutputPin))
-						{
-							check(Pin->Direction == EEdGraphPinDirection::EGPD_Input);
-							DefaultPins.AddUnique(Pin);
+							if (Variable.GetName() != OutputPin->PinName || OutputPin->PinType.PinSubCategory != UNiagaraNodeParameterMapBase::ParameterPinSubCategory)
+							{
+								continue;
+							}
+							if (UEdGraphPin* Pin = MapGetNode->GetDefaultPin(OutputPin))
+							{
+								check(Pin->Direction == EEdGraphPinDirection::EGPD_Input);
+								if (!bUnlinkedOnly || Pin->LinkedTo.Num() == 0)
+								{
+									OutPins.AddUnique(Pin);
+								}
+							}
 						}
 					}
+				};
+				AddDefaultPins(TraversedMapGetNodes, /*bUnlinkedOnly*/ false, DefaultPins);
+
+				if (bIsStackInput)
+				{
+					if (!UntraversedMapGetNodes.IsSet())
+					{
+						UntraversedMapGetNodes.Emplace();
+						GetNodesOfClass(*UntraversedMapGetNodes);
+						UntraversedMapGetNodes->RemoveAll([&TraversedMapGetNodes](const UNiagaraNodeParameterMapGet* MapGetNode) { return TraversedMapGetNodes.Contains(MapGetNode); });
+					}
+					AddDefaultPins(*UntraversedMapGetNodes, /*bUnlinkedOnly*/ true, UnwiredDefaultPins);
 				}
 			}
 			bool IsCustom = false;
 			bool IsConsistent = true;
 			bool DefaultInitialized = false;
 			FNiagaraVariable DefaultData;
+			TArray<FString, TInlineAllocator<4>> DefaultValueStrings;
 			auto TypeUtilityValue = EditorModule.GetTypeUtilities(Variable.GetType());
 			for (UEdGraphPin* Pin : DefaultPins)
 			{
@@ -1233,6 +1267,7 @@ void UNiagaraGraph::ValidateDefaultPins()
 				{
 					FNiagaraVariable ComparisonData = Variable;
 					TypeUtilityValue->SetValueFromPinDefaultString(Pin->DefaultValue, ComparisonData);
+					DefaultValueStrings.AddUnique(Pin->DefaultValue);
 					if (!DefaultInitialized)
 					{
 						DefaultData = ComparisonData;
@@ -1245,10 +1280,88 @@ void UNiagaraGraph::ValidateDefaultPins()
 				}
 			}
 
+			if (!IsCustom && bIsStackInput && (!IsConsistent || !UnwiredDefaultPins.IsEmpty()) && TypeUtilityValue && TypeUtilityValue->CanHandlePinDefaults())
+			{
+				// The stack copies its value from a single pin, so every pin has to hold one default: the one the wired pins agree on, else the parameter panel's when a pin already holds it.
+				// Only wired pins keep the panel's default in step, so it is not trusted when no pin backs it up.
+				TOptional<FNiagaraVariable> AgreedDefault;
+				if (DefaultInitialized && IsConsistent)
+				{
+					AgreedDefault = DefaultData;
+				}
+				else if (ScriptVariable->Variable.IsDataAllocated())
+				{
+					FNiagaraVariable MetaDataPinData = Variable;
+					TypeUtilityValue->SetValueFromPinDefaultString(TypeUtilityValue->GetPinDefaultStringFromValue(ScriptVariable->Variable), MetaDataPinData);
+					auto HoldsMetaDataDefault = [&Variable, &TypeUtilityValue, &MetaDataPinData](const UEdGraphPin* Pin)
+					{
+						if (Pin->bHidden || Pin->LinkedTo.Num() > 0)
+						{
+							return false;
+						}
+						FNiagaraVariable PinData = Variable;
+						TypeUtilityValue->SetValueFromPinDefaultString(Pin->DefaultValue, PinData);
+						return PinData.HoldsSameData(MetaDataPinData);
+					};
+					if (DefaultPins.ContainsByPredicate(HoldsMetaDataDefault) || UnwiredDefaultPins.ContainsByPredicate(HoldsMetaDataDefault))
+					{
+						AgreedDefault = ScriptVariable->Variable;
+					}
+				}
+
+				if (AgreedDefault.IsSet())
+				{
+					// Pins are compared with the default as a pin would hold it, since the pin text keeps fewer digits than the value.
+					const FString AgreedDefaultString = TypeUtilityValue->GetPinDefaultStringFromValue(*AgreedDefault);
+					FNiagaraVariable AgreedPinData = Variable;
+					TypeUtilityValue->SetValueFromPinDefaultString(AgreedDefaultString, AgreedPinData);
+
+					bool bChangedAPin = false;
+					auto ApplyAgreedDefault = [&](TConstArrayView<UEdGraphPin*> Pins)
+					{
+						for (UEdGraphPin* Pin : Pins)
+						{
+							if (Pin->bHidden)
+							{
+								continue;
+							}
+							FNiagaraVariable PinData = Variable;
+							TypeUtilityValue->SetValueFromPinDefaultString(Pin->DefaultValue, PinData);
+							if (!PinData.HoldsSameData(AgreedPinData))
+							{
+								DefaultValueStrings.AddUnique(Pin->DefaultValue);
+								Pin->DefaultValue = AgreedDefaultString;
+								bChangedAPin = true;
+							}
+						}
+					};
+					if (!IsConsistent)
+					{
+						ApplyAgreedDefault(DefaultPins);
+					}
+					ApplyAgreedDefault(UnwiredDefaultPins);
+
+					if (bChangedAPin)
+					{
+						UE_LOGF(LogNiagaraEditor, Log, "Niagara graph %ls: The input '%ls' had different default values in the graph ('%ls'). All of them now use '%ls'.",
+							*GetFullName(), *Variable.GetName().ToString(), *FString::Join(DefaultValueStrings, TEXT("', '")), *AgreedDefaultString);
+					}
+
+					DefaultPins.Append(UnwiredDefaultPins);
+					if (!IsConsistent)
+					{
+						DefaultData = *AgreedDefault;
+						DefaultInitialized = true;
+						IsConsistent = true;
+					}
+				}
+			}
+
 			if (!IsCustom && !IsConsistent)
 			{
-				UE_LOGF(LogNiagaraEditor, Log, "Niagara graph %ls: The default value declaration for the variable '%ls' is not consistent between the graph and the metadata.\n  Either change the default mode to 'custom' or check the input pins in the parameter map get node in the graph.",
-					*GetFullName(), *Variable.GetName().ToString());
+				const FString MetaDataDefault = ScriptVariable->Variable.IsDataAllocated() && TypeUtilityValue->CanHandlePinDefaults() ? TypeUtilityValue->GetPinDefaultStringFromValue(ScriptVariable->Variable) : FString();
+				UE_LOGF(LogNiagaraEditor, Log, "Niagara graph %ls: The default value declaration for the variable '%ls' is not consistent between the graph and the metadata.\n  Either change the default mode to 'custom' or check the input pins in the parameter map get node in the graph.\n  Graph defaults: '%ls'. Metadata default: '%ls'.",
+					*GetFullName(), *Variable.GetName().ToString(), *FString::Join(DefaultValueStrings, TEXT("', '")), *MetaDataDefault);
 				continue;
 			}
 			if (IsCustom)
