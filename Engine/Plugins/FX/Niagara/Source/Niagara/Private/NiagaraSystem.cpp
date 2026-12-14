@@ -2989,6 +2989,8 @@ void UNiagaraSystem::InitScriptCompiledData()
 	UNiagaraScriptRuntimeCompiledDataEditorReference* OldScriptRuntimeCompiledData = ScriptRuntimeCompiledDataForEditor;
 	if (OldScriptRuntimeCompiledData != nullptr)
 	{
+		// Replaced below, so nothing saved references it.
+		OldScriptRuntimeCompiledData->SetFlags(RF_Transient);
 		TArray<FNiagaraScriptDataKey> ScriptsInUse;
 		for (TPair<FNiagaraScriptDataKey, TSharedPtr<FNiagaraScriptRuntimeData>>& ScriptKeyRuntimeDataPair : ScriptRuntimeDataMap)
 		{
@@ -3089,6 +3091,12 @@ void UNiagaraSystem::InvalidateScriptRuntimeData()
 
 void UNiagaraSystem::PreSaveScriptRuntimeData(FObjectPreSaveContext ObjectSaveContext)
 {
+	// Undo can restore a replaced compiled data reference that was marked transient.
+	if (ScriptRuntimeCompiledDataForEditor != nullptr)
+	{
+		ScriptRuntimeCompiledDataForEditor->ClearFlags(RF_Transient);
+	}
+
 	const ITargetPlatform* TargetPlatform = ObjectSaveContext.GetTargetPlatform();
 	ForEachScriptWithOwningContext([this, &ObjectSaveContext, &TargetPlatform](const UNiagaraSystem* OwningSystem, const FNiagaraEmitterHandle* OwningEmitterHandle, UNiagaraScript* Script)
 	{

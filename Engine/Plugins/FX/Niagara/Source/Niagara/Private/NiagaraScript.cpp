@@ -1630,7 +1630,9 @@ void UNiagaraScript::InvalidateAndEmptyDefaultDataInterfaces(int32 SlackCount, E
 
 			FName NewName(InvalidatedName.ToView());
 
+			// Nothing saved references an invalidated data interface.
 			DataInterface->ClearFlags(RF_Public);
+			DataInterface->SetFlags(RF_Transient);
 			while (!DataInterface->Rename(*NewName.ToString(), nullptr, (RenameFlags | REN_Test)))
 			{
 				NewName.SetNumber(NewName.GetNumber() + 1);
@@ -1728,6 +1730,15 @@ void UNiagaraScript::PreSave(FObjectPreSaveContext ObjectSaveContext)
 	}
 
 	ResolveParameterCollectionReferences();
+
+	// Undo can restore data interfaces that invalidation marked transient.
+	for (FNiagaraScriptDataInterfaceInfo& DataInterfaceInfo : CachedDefaultDataInterfaces)
+	{
+		if (DataInterfaceInfo.DataInterface != nullptr)
+		{
+			DataInterfaceInfo.DataInterface->ClearFlags(RF_Transient);
+		}
+	}
 #endif
 }
 
