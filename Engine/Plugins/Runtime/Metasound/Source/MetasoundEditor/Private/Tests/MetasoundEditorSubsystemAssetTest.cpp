@@ -44,6 +44,7 @@
 #include "MetasoundSettings.h"
 #include "MetasoundSource.h"
 #include "MetasoundUObjectRegistry.h"
+#include "Misc/CoreDelegates.h"
 #include "Misc/Guid.h"
 #include "Misc/NamePermissionList.h"
 #include "Misc/Optional.h"
@@ -1392,6 +1393,39 @@ void FMetaSoundEditorSubsystemAssetSpec::Define()
 		{
 			UMetaSoundPatch* Transient = NewObject<UMetaSoundPatch>(GetTransientPackage());
 			ExpectRaise(TEXT("is not an asset"), [Transient]() { UMetaSoundEditorSubsystem::GetGraphInputs(Transient); });
+		});
+	});
+
+	Describe(TEXT("InitAsset"), [this]()
+	{
+		It(TEXT("ensures and returns on an object that isn't a MetaSound"), [this]()
+		{
+			const TStrongObjectPtr<USoundWave> Wave(NewObject<USoundWave>(GetTransientPackage()));
+			const FString Expected = FString::Printf(TEXT("InitAsset: '%s' is not a MetaSound"), *Wave->GetPathName());
+			AddExpectedErrorPlain(Expected, EAutomationExpectedErrorFlags::Contains, -1);
+			AddExpectedError(TEXT("Ensure condition failed"), EAutomationExpectedErrorFlags::Contains, -1);
+			AddExpectedError(TEXT("Handled ensure"), EAutomationExpectedErrorFlags::Contains, -1);
+			AddExpectedError(TEXT("Stack"), EAutomationExpectedErrorFlags::Contains, -1);
+			AddExpectedError(TEXT("\\[Callstack\\]"), EAutomationExpectedErrorFlags::Contains, -1);
+			AddExpectedError(TEXT("^$"), EAutomationExpectedErrorFlags::Contains, -1);
+
+			int32 NumEnsures = 0;
+			const FDelegateHandle EnsureHandle = FCoreDelegates::OnEnsureFailed.AddLambda(
+				[&NumEnsures, &Expected](const ANSICHAR*, const ANSICHAR*, int32, const TCHAR* Msg, const TCHAR*)
+				{
+					if (FCString::Strstr(Msg, *Expected))
+					{
+						++NumEnsures;
+					}
+				});
+			ON_SCOPE_EXIT
+			{
+				FCoreDelegates::OnEnsureFailed.Remove(EnsureHandle);
+			};
+
+			GEditor->GetEditorSubsystem<UMetaSoundEditorSubsystem>()->InitAsset(*Wave, UMetaSoundEditorSubsystem::FInitAssetArgs { });
+
+			TestEqual(TEXT("One ensure names the wave"), NumEnsures, 1);
 		});
 	});
 

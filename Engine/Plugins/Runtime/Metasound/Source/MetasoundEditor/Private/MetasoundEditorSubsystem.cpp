@@ -460,6 +460,12 @@ void UMetaSoundEditorSubsystem::InitAsset(UObject& InNewMetaSound, UMetaSoundEdi
 	using namespace Metasound::Editor;
 	using namespace Metasound::Frontend;
 
+	if (!ensureMsgf(InNewMetaSound.GetClass()->ImplementsInterface(UMetaSoundDocumentInterface::StaticClass()),
+		TEXT("InitAsset: '%s' is not a MetaSound. It must implement IMetaSoundDocumentInterface."), *InNewMetaSound.GetPathName()))
+	{
+		return;
+	}
+
 	{
 		TScriptInterface<IMetaSoundDocumentInterface> DocInterface = &InNewMetaSound;
 
