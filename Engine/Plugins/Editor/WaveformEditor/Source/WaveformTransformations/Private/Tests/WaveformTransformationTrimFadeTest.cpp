@@ -5,6 +5,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Sound/SoundWaveProcedural.h"
 #include "UObject/UnrealType.h"
 #include "WaveformTransformationFade.h"
 #include "WaveformTransformationTrimFade.h"
@@ -68,6 +69,32 @@ void FWaveformTransformationTrimFadeSpec::Define()
 			const FTransformationFadeFunctionData& Region = Trim->GetFadeRegion();
 			TestTrue(TEXT("Fade-in fits the trim"), Region.FadeIn->Duration <= 0.1f);
 			TestTrue(TEXT("Fade-out fits the trim"), Region.FadeOut->Duration <= 0.1f);
+		});
+	});
+
+	Describe(TEXT("Loading a sound wave with a TrimFade saved before the fade functions existed"), [this]()
+	{
+		It(TEXT("migrates the fades before the wave builds its DDC key"), [this]()
+		{
+			constexpr float SavedFadeDuration = 0.05f;
+
+			USoundWaveProcedural* Wave = NewObject<USoundWaveProcedural>();
+			Trim = NewObject<UWaveformTransformationTrimFade>(Wave);
+			PRAGMA_DISABLE_DEPRECATION_WARNINGS
+			Trim->StartFadeTime = SavedFadeDuration;
+			Trim->EndFadeTime = SavedFadeDuration;
+			PRAGMA_ENABLE_DEPRECATION_WARNINGS
+			Wave->Transformations.Add(Trim);
+
+			// The loader can PostLoad the wave before the TrimFade it owns.
+			Trim->SetFlags(RF_NeedPostLoad);
+			Wave->SetFlags(RF_NeedPostLoad);
+			Wave->ConditionalPostLoad();
+
+			TestFalse(TEXT("TrimFade was post-loaded by the wave"), Trim->HasAnyFlags(RF_NeedPostLoad));
+			const FTransformationFadeFunctionData& Region = Trim->GetFadeRegion();
+			TestEqual(TEXT("Fade-in duration"), Region.FadeIn->Duration, SavedFadeDuration);
+			TestEqual(TEXT("Fade-out duration"), Region.FadeOut->Duration, SavedFadeDuration);
 		});
 	});
 }

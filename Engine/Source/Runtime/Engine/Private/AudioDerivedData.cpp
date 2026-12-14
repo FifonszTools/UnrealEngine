@@ -2772,7 +2772,7 @@ void USoundWave::FinishCachePlatformData()
 		const FPlatformAudioCookOverrides* CompressionOverrides = GetCookOverridesForRunningPlatform();
 		GetStreamedAudioDerivedDataKey(*this, AudioFormat,CompressionOverrides, GetRunningPlatform(), DerivedDataKey);
 
-		UE_CLOGF(GetWorkingSoundWaveData()->RunningPlatformData.DerivedDataKey != DerivedDataKey, LogAudio, Warning, "Audio was cooked with the DDC key %ls but should've had the DDC key %ls. the cook overrides/codec used may be incorrect.", *GetWorkingSoundWaveData()->RunningPlatformData.DerivedDataKey, *DerivedDataKey);
+		UE_CLOGF(GetWorkingSoundWaveData()->RunningPlatformData.DerivedDataKey != DerivedDataKey, LogAudio, Warning, "Audio for '%ls' was cooked with the DDC key %ls but should've had the DDC key %ls. the cook overrides/codec used may be incorrect.", *GetPathName(), *GetWorkingSoundWaveData()->RunningPlatformData.DerivedDataKey, *DerivedDataKey);
 	}
 #endif
 }
