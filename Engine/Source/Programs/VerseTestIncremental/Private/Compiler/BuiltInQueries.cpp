@@ -31,7 +31,17 @@
 // 15 - `deprecated.Message` has the alias type of `string`; `Inf`, `NaN` and a data member of a class have their negative type; an attribute says whether it is a specifier
 // 16 - an entry has the FDefinition handles a lookup of its name finds: the definition's, or that of each function of the name
 // 17 - the table names the handles of `available` and the two `expose_to_web_data_sync_service` classes
-static constexpr uint32 GBuiltInTableQueryVersion = 17;
+// 18 - the table names the handles of the classes the specifier facts are told by: `abstract`, `final`, `unique` and others
+// 19 - the table names the alias type of `string`
+// 20 - the table names the handles of `deprecated`, `experimental` and the type aliases `true` and `false`
+// 21 - the table names the handles of `attribscope_name`, `attribscope_attribute`, `getter_attribute` and `setter_attribute`
+// 22 - the table names the handle of `localizes`, with the handles of 21
+// 23 - the table names the handle of `override`
+// 24 - the table names the handles of every `attribscope_` class in one struct, and those of `native_callable` and of `varies`
+// 25 - the table names the handle of `predicts_extern`
+// 26 - the table names the handle of `intrinsic`
+// 27 - the table names the handle of `attribute`
+static constexpr uint32 GBuiltInTableQueryVersion = 27;
 
 // What BuiltInTableQuery makes a handle for
 struct FBuiltInDefinitionKey
@@ -1210,23 +1220,79 @@ void BuiltInTableQuery(IQueryContext& Context, TOutputHandle<FBuiltInTable> OutH
 	}
 	checkf(MadeHandles.Num() == Table.Entries.Num(), TEXT("The built-in table made a handle for a definition it does not have"));
 
-	const auto FindClass = [&Table](const uLang::CUTF8String& ModulePath, const char* Name)
+	const auto FindDefinition = [&Table](const uLang::CUTF8String& ModulePath, const char* Name)
 	{
 		const FBuiltInEntry* Entry = Table.Entries.FindByPredicate([&ModulePath, Name](const FBuiltInEntry& Listed) { return Listed.ModulePath == ModulePath && Listed.Name == Name; });
 		checkf(Entry, TEXT("The built-in table has no %hs"), Name);
 		return Entry->Definition;
 	};
-	Table.PublicClass = FindClass(VersePath, "public");
-	Table.ProtectedClass = FindClass(VersePath, "protected");
-	Table.PrivateClass = FindClass(VersePath, "private");
-	Table.InternalClass = FindClass(VersePath, "internal");
-	Table.ScopedClass = FindClass(VersePath, "scoped");
-	Table.EpicInternalClass = FindClass(VersePath, "epic_internal");
-	Table.AvailableClass = FindClass(NativePath, "available");
-	Table.ExposeToWebDataSyncServiceReadsClass = FindClass(VersePath, "expose_to_web_data_sync_service_reads");
-	Table.ExposeToWebDataSyncServiceWritesClass = FindClass(VersePath, "expose_to_web_data_sync_service_writes");
+	Table.PublicClass = FindDefinition(VersePath, "public");
+	Table.ProtectedClass = FindDefinition(VersePath, "protected");
+	Table.PrivateClass = FindDefinition(VersePath, "private");
+	Table.InternalClass = FindDefinition(VersePath, "internal");
+	Table.ScopedClass = FindDefinition(VersePath, "scoped");
+	Table.EpicInternalClass = FindDefinition(VersePath, "epic_internal");
+	Table.AvailableClass = FindDefinition(NativePath, "available");
+	Table.ExposeToWebDataSyncServiceReadsClass = FindDefinition(VersePath, "expose_to_web_data_sync_service_reads");
+	Table.ExposeToWebDataSyncServiceWritesClass = FindDefinition(VersePath, "expose_to_web_data_sync_service_writes");
+	Table.AbstractClass = FindDefinition(VersePath, "abstract");
+	Table.ClosedClass = FindDefinition(VersePath, "closed");
+	Table.ConcreteClass = FindDefinition(VersePath, "concrete");
+	Table.ConstructorClass = FindDefinition(VersePath, "constructor");
+	Table.FinalClass = FindDefinition(VersePath, "final");
+	Table.NativeClass = FindDefinition(VersePath, "native");
+	Table.OpenClass = FindDefinition(VersePath, "open");
+	Table.PersistableClass = FindDefinition(VersePath, "persistable");
+	Table.PredictsCompatibleClass = FindDefinition(VersePath, "predicts_compatible");
+	Table.UniqueClass = FindDefinition(VersePath, "unique");
+	Table.OverrideClass = FindDefinition(VersePath, "override");
+	Table.DeprecatedClass = FindDefinition(VersePath, "deprecated");
+	Table.ExperimentalClass = FindDefinition(VersePath, "experimental");
+	Table.AttributeClasses.AttributeClass = FindDefinition(VersePath, "attribute");
+	Table.AttributeClasses.GetterClass = FindDefinition(VersePath, "getter_attribute");
+	Table.AttributeClasses.SetterClass = FindDefinition(VersePath, "setter_attribute");
+	Table.AttributeClasses.PredictsExternClass = FindDefinition(VersePath, "predicts_extern");
+	Table.AttributeClasses.IntrinsicClass = FindDefinition(VersePath, "intrinsic");
+	Table.AttributeClasses.NativeCallClass = FindDefinition(VersePath, "native_callable");
+	Table.AttributeClasses.VariesClassDeprecated = FindDefinition(VersePath, "varies");
+	FBuiltInAttributeScopes& Scopes = Table.AttributeClasses.Scopes;
+	Scopes.Name = FindDefinition(VersePath, "attribscope_name");
+	Scopes.Attribute = FindDefinition(VersePath, "attribscope_attribute");
+	Scopes.Specifier = FindDefinition(VersePath, "attribscope_specifier");
+	Scopes.Module = FindDefinition(VersePath, "attribscope_module");
+	Scopes.Class = FindDefinition(VersePath, "attribscope_class");
+	Scopes.Struct = FindDefinition(VersePath, "attribscope_struct");
+	Scopes.Data = FindDefinition(VersePath, "attribscope_data");
+	Scopes.Function = FindDefinition(VersePath, "attribscope_function");
+	Scopes.Enum = FindDefinition(VersePath, "attribscope_enum");
+	Scopes.Union = FindDefinition(VersePath, "attribscope_union");
+	Scopes.Enumerator = FindDefinition(VersePath, "attribscope_enumerator");
+	Scopes.AttributeClass = FindDefinition(VersePath, "attribscope_attribclass");
+	Scopes.Interface = FindDefinition(VersePath, "attribscope_interface");
+	Scopes.Identifier = FindDefinition(VersePath, "attribscope_identifier");
+	Scopes.Expression = FindDefinition(VersePath, "attribscope_expression");
+	Scopes.ClassMacro = FindDefinition(VersePath, "attribscope_classmacro");
+	Scopes.StructMacro = FindDefinition(VersePath, "attribscope_structmacro");
+	Scopes.InterfaceMacro = FindDefinition(VersePath, "attribscope_interfacemacro");
+	Scopes.EnumMacro = FindDefinition(VersePath, "attribscope_enummacro");
+	Scopes.Var = FindDefinition(VersePath, "attribscope_var");
+	Scopes.Effect = FindDefinition(VersePath, "attribscope_effect");
+	Scopes.TypeDefinition = FindDefinition(VersePath, "attribscope_typedefinition");
+	Scopes.ScopedDefinition = FindDefinition(VersePath, "attribscope_scopeddefinition");
+	Scopes.SuperType = FindDefinition(VersePath, "attribscope_supertype");
+	Table.LocalizesClass = FindDefinition(VersePath, "localizes");
+	Table.TrueAlias = FindDefinition(VersePath, "true");
+	Table.FalseAlias = FindDefinition(VersePath, "false");
+	Table.StringAliasType = StringAliasType;
 
 	OutHandle.Finalize(MoveTemp(Table));
+}
+
+TQueryHandle<FDefinition> FindLookupDefinition(const FBuiltInTable& Table, const TQueryHandle<FBuiltInDefinition>& Class)
+{
+	const FBuiltInEntry* Entry = Table.Entries.FindByPredicate([&Class](const FBuiltInEntry& Listed) { return Listed.Definition == Class; });
+	checkf(Entry != nullptr && Entry->LookupDefinitions.Num() == 1, TEXT("The built-in table has no such class"));
+	return Entry->LookupDefinitions[0];
 }
 
 bool FindAccessLevel(const FBuiltInTable& Table, const TQueryHandle<FBuiltInDefinition>& Definition, EAccessLevel& OutLevel)
@@ -1258,9 +1324,10 @@ static const FEffectDescriptor& FindEffectDescriptorChecked(const FBuiltInTable&
 	return *Descriptor;
 }
 
-TOptional<FEffectSet> ConvertEffectClassesToEffectSet(const FBuiltInTable& Table, TConstArrayView<TQueryHandle<FBuiltInDefinition>> EffectClasses, const FEffectSet& DefaultEffectSet)
+TOptional<FEffectSet> ConvertEffectClassesToEffectSet(const FBuiltInTable& Table, TConstArrayView<TQueryHandle<FBuiltInDefinition>> EffectClasses, const FEffectSet& DefaultEffectSet,
+	FConvertEffectClassesError* OutError)
 {
-	// TODO: the table of the version the package was uploaded at (GetEffectDescriptorTableForVersion); which pairs may not be used together (OutError)
+	// TODO: the table of the version the package was uploaded at (GetEffectDescriptorTableForVersion)
 
 	// Check that all these effect classes can coexist
 	bool bFoundError = false;
@@ -1269,7 +1336,15 @@ TOptional<FEffectSet> ConvertEffectClassesToEffectSet(const FBuiltInTable& Table
 		const FEffectDescriptor& OuterDescriptor = FindEffectDescriptorChecked(Table, EffectClasses[I]);
 		for (int32 J = I + 1; J < EffectClasses.Num(); ++J)
 		{
-			bFoundError = bFoundError || OuterDescriptor.MutualExclusions.Contains(EffectClasses[J]);
+			if (OuterDescriptor.MutualExclusions.Contains(EffectClasses[J]))
+			{
+				if (OutError != nullptr && !bFoundError)
+				{
+					OutError->First = EffectClasses[I];
+					OutError->Second = EffectClasses[J];
+				}
+				bFoundError = true;
+			}
 		}
 	}
 
@@ -1290,6 +1365,10 @@ TOptional<FEffectSet> ConvertEffectClassesToEffectSet(const FBuiltInTable& Table
 
 	Result |= AddedEffects;
 
+	if (bFoundError && OutError != nullptr)
+	{
+		OutError->ResultSet = Result;
+	}
 	return bFoundError ? TOptional<FEffectSet>() : TOptional<FEffectSet>(Result);
 }
 

@@ -11,6 +11,8 @@
 
 #include "uLang/Common/Text/UTF8String.h"
 
+// LSA: Legacy/SemanticAnalyzer/LegacySemanticAnalyzer.cpp
+
 struct FDefinition;
 
 // What one package gives a module: a directory, a segment of its Verse path, or a `module{..}` definition. As CModulePart.
@@ -46,8 +48,19 @@ struct FModuleParts
 
 	// Names of the next module of a Verse path and of directory modules in it, sorted. Not those of `module{..}` definitions.
 	TArray<uLang::CUTF8String> Submodules;
+
+	// False where the order of the parts of `module{..}` definitions is not known to be the legacy compiler's
+	bool bDefinitionOrderKnown = true;
 };
-NESS_REFLECT_STRUCT(, FModuleParts, void, Project, Path, Parts, Submodules);
+NESS_REFLECT_STRUCT(, FModuleParts, void, Project, Path, Parts, Submodules, bDefinitionOrderKnown);
+
+// Whether Part, a part of Module, is of a directory that is not its package's root: what AnalyzeFileModule makes
+bool IsDirectoryPart(const FModuleParts& Module, const FModulePart& Part);
+
+// As Module->GetAstNode() of a module that `module{..}` definitions give parts (LSA:5200-5204): the part of its first
+// explicit definition, with none that of its last definition, and null with no definition. False, not handled, where the
+// order of the definitions is not known.
+bool GetModuleNodePart(const FModuleParts& Module, const FModulePart*& OutPart);
 
 struct FProjectModules
 {
@@ -101,3 +114,7 @@ uLang::CUTF8String GetParentModulePath(const uLang::CUTF8String& Path);
 
 // The path of the module named Name in the module at ParentPath
 uLang::CUTF8String GetSubmodulePath(const uLang::CUTF8String& ParentPath, const uLang::CUTF8String& Name);
+
+// Whether the module of Package at Path, or one around it, has a submodule before one of its snippets, as a body of a test
+// script can (FDesugaredModule::SubmodulePlaces). The legacy compiler comes to a module's snippets and submodules as written.
+bool HasSubmoduleBeforeSnippet(const FDesugaredPackage& Package, const uLang::CUTF8String& Path);

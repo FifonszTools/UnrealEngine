@@ -652,7 +652,7 @@ public:
     bool _bFloatOutOfRange = false;
 
     virtual EAstNodeType GetNodeType() const override   { return EAstNodeType::Literal_Number; }
-    virtual CUTF8String  GetErrorDesc() const override  { return "number literal"; }
+    virtual CUTF8String  GetErrorDesc() const override  { return _bIsFloat ? "float literal" : "integer literal"; }
 };
 
 

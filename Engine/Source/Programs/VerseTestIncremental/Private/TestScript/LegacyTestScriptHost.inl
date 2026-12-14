@@ -14,8 +14,106 @@ public:
     }
 };
 
+// The packages AnalyzeAssertValidOrInvalid and ProcessTopLevelModules make of the body of an assert: the body's own, then
+// one per `vpackage`. None of a project that is not an assert's.
+static ::TArray<Verse::Vst::Package*> GetBodyPackages(Verse::Vst::Project& VstProject)
+{
+    ::TArray<Verse::Vst::Package*> Packages;
+    for (const Verse::Vst::TNodeRef<Verse::Vst::Node>& Child : VstProject.AccessChildren())
+    {
+        if (!Child->IsA<Verse::Vst::Package>())
+        {
+            continue;
+        }
+        Verse::Vst::Package& Package = Child->As<Verse::Vst::Package>();
+        if (!Packages.IsEmpty() || Package._Name == "InvalidPackage" || Package._Name == "ValidPackage")
+        {
+            Packages.Add(&Package);
+        }
+    }
+    return Packages;
+}
+
+// The number of a snippet ProcessSnippetMacro or ProcessScriptMacro named: of `Snippet12` with the prefix `Snippet`, 12
+static bool GetSnippetNumber(const CUTF8String& Path, const char* Prefix, int32& OutNumber)
+{
+    const int32 PrefixLength = FCStringAnsi::Strlen(Prefix);
+    if (FCStringAnsi::Strncmp(Path.AsCString(), Prefix, PrefixLength) != 0 || Path.ByteLen() == PrefixLength)
+    {
+        return false;
+    }
+    for (int32 Index = PrefixLength; Index < Path.ByteLen(); ++Index)
+    {
+        if (!FChar::IsDigit(Path.AsCString()[Index]))
+        {
+            return false;
+        }
+    }
+    OutNumber = FCStringAnsi::Atoi(Path.AsCString() + PrefixLength);
+    return true;
+}
+
+// The `snippet` macro Snippet is made of states its name (`?Name:="Snippet1"`): the text of the macro before what is in it
+// has the name as a string. One the runner numbered has no name there, or an empty one.
+static bool IsNamedByMacro(const Verse::Vst::Snippet& Snippet)
+{
+    const CUTF8String* Source = GState.PathToSource.Find(GState.CurrentSourceFilePath);
+    if (Source == nullptr || !Snippet.Whence().IsValid())
+    {
+        return false;
+    }
+    const STextPosition End = Snippet.GetChildCount() != 0 ? Snippet.GetChildren()[0]->Whence().GetBegin() : Snippet.Whence().GetEnd();
+    const CUTF8StringView MacroHead = TextRangeToStringView(Source->ToStringView(), STextRange(Snippet.Whence().GetBegin(), End));
+    return MacroHead.Contains(CUTF8String("\"%s\"", Snippet._Path.AsCString()));
+}
+
+static void ListNumberedSnippets(Verse::Vst::Node& PackageOrModule, const char* Prefix, ::TArray<::TPair<int32, Verse::Vst::Snippet*>>& OutSnippets)
+{
+    for (const Verse::Vst::TNodeRef<Verse::Vst::Node>& Child : PackageOrModule.AccessChildren())
+    {
+        int32 Number = 0;
+        if (Child->IsA<Verse::Vst::Module>())
+        {
+            ListNumberedSnippets(*Child, Prefix, OutSnippets);
+        }
+        else if (Child->IsA<Verse::Vst::Snippet>() && GetSnippetNumber(Child->As<Verse::Vst::Snippet>()._Path, Prefix, Number)
+                 && !IsNamedByMacro(Child->As<Verse::Vst::Snippet>()))
+        {
+            OutSnippets.Emplace(Number, &Child->As<Verse::Vst::Snippet>());
+        }
+    }
+}
+
+// Names the snippets of the body of an assert that have no name of their own by their order in the body, as the queries do:
+// the runner counts those of the whole run, which a query of one body cannot know.
+class CNameBodySnippets : public IPreSemAnalysisInjection
+{
+public:
+    static void NameSnippets(Verse::Vst::Project& VstProject)
+    {
+        for (const char* Prefix : {"Snippet", "Script"})
+        {
+            ::TArray<::TPair<int32, Verse::Vst::Snippet*>> Snippets;
+            for (Verse::Vst::Package* Package : GetBodyPackages(VstProject))
+            {
+                ListNumberedSnippets(*Package, Prefix, Snippets);
+            }
+            Snippets.Sort([](const ::TPair<int32, Verse::Vst::Snippet*>& A, const ::TPair<int32, Verse::Vst::Snippet*>& B) { return A.Key < B.Key; });
+            for (int32 Index = 0; Index < Snippets.Num(); ++Index)
+            {
+                Snippets[Index].Value->_Path = CUTF8String("%s%d", Prefix, Index + 1);
+            }
+        }
+    }
+
+    virtual bool Ingest(const Verse::Vst::TNodeRef<Verse::Vst::Project>& VstProject, const SProgramContext&, const SBuildContext&) override
+    {
+        NameSnippets(*VstProject);
+        return false;
+    }
+};
+
 // Lists the places of the identifier dump of the body of an assert, before the body is desugared.
-// The body is the package AnalyzeAssertValidOrInvalid makes.
 class CListBodyIdentifierPlaces : public IPreSemAnalysisInjection
 {
 public:
@@ -27,8 +125,14 @@ public:
         bGHasBodyIdentifiers = false;
         bGBodyHasErrors = false;
 
-        ListLegacyIdentifierPlaces(*VstProject, "InvalidPackage", BuildContext._Params._Dialect, GBodyIdentifierPlaces);
-        ListLegacyIdentifierPlaces(*VstProject, "ValidPackage", BuildContext._Params._Dialect, GBodyIdentifierPlaces);
+        // The places name the snippets they are in
+        CNameBodySnippets::NameSnippets(*VstProject);
+        for (const Verse::Vst::Package* Package : GetBodyPackages(*VstProject))
+        {
+            SBodyPackagePlaces& Places = GBodyIdentifierPlaces.AddDefaulted_GetRef();
+            Places.Package = Package;
+            ListLegacyIdentifierPlaces(*Package, BuildContext._Params._Dialect, Places.Places);
+        }
         return false;
     }
 };
@@ -39,29 +143,35 @@ class CListBodyIdentifiers : public IIntraSemAnalysisInjection
 public:
     virtual bool Ingest(const SIntraSemInjectArgs& Args, const SProgramContext&, const SBuildContext& BuildContext) override
     {
-        if (Args._InjectionPass != ESemanticPass::SemanticPass__MaxValid)
+        if (Args._InjectionPass != ESemanticPass::SemanticPass__MaxValid || GBodyIdentifierPlaces.IsEmpty())
         {
             return false;
         }
 
+        // Each package of the body, by the Vst it is made of: two can have one name
         const CSemanticProgram& Program = *Args._Program;
-        const CAstPackage* Package = Program._AstProject->FindPackageByName("InvalidPackage");
-        if (Package == nullptr)
+        GBodyIdentifiers.Reset();
+        for (const CAstCompilationUnit* CompilationUnit : Program._AstProject->OrderedCompilationUnits())
         {
-            Package = Program._AstProject->FindPackageByName("ValidPackage");
-        }
-        if (Package != nullptr)
-        {
-            ::TArray<FLegacySnippetIdentifiers> Snippets;
-            ListLegacyIdentifiers(Program, *Package, GBodyIdentifierPlaces, Snippets);
-            GBodyIdentifiers.Reset();
-            for (FLegacySnippetIdentifiers& Snippet : Snippets)
+            for (const CAstPackage* Package : CompilationUnit->Packages())
             {
-                GBodyIdentifiers.Append(::MoveTemp(Snippet.Lines));
+                const SBodyPackagePlaces* Places = GBodyIdentifierPlaces.FindByPredicate(
+                    [Package](const SBodyPackagePlaces& Other) { return Other.Package == Package->GetMappedVstNode(); });
+                if (Places == nullptr)
+                {
+                    continue;
+                }
+
+                ::TArray<FLegacySnippetIdentifiers> Snippets;
+                ListLegacyIdentifiers(Program, *Package, Places->Places, Snippets);
+                for (FLegacySnippetIdentifiers& Snippet : Snippets)
+                {
+                    GBodyIdentifiers.Append(::MoveTemp(Snippet.Lines));
+                }
             }
-            bGHasBodyIdentifiers = true;
-            bGBodyHasErrors = BuildContext._Diagnostics->HasErrors();
         }
+        bGHasBodyIdentifiers = true;
+        bGBodyHasErrors = BuildContext._Diagnostics->HasErrors();
         return false;
     }
 
@@ -227,8 +337,14 @@ bool RunTestScripts(const CUTF8String& EnvironmentProjectPath,
     TModularFeatureRegHandle<CValidateLociVstFilter> ValidateLociVstFilterRegistration;
     TModularFeatureRegHandle<CValidateExpressionTypesFilter> ValidateExpressionTypesFilterRegistration;
     TModularFeatureRegHandle<CDeprecatedUsageTelemetryInjection> DeprecatedUsageTelemetryRegistration;
+    ::TOptional<TModularFeatureRegHandle<CNameBodySnippets>> NameBodySnippetsRegistration;
     ::TOptional<TModularFeatureRegHandle<CListBodyIdentifierPlaces>> ListBodyIdentifierPlacesRegistration;
     ::TOptional<TModularFeatureRegHandle<CListBodyIdentifiers>> ListBodyIdentifiersRegistration;
+    if (OutResults != nullptr)
+    {
+        // What is compared with the queries names its snippet
+        NameBodySnippetsRegistration.Emplace();
+    }
     if (bIdentifiers)
     {
         ListBodyIdentifierPlacesRegistration.Emplace();

@@ -12,9 +12,12 @@
 #include "QueryEngine/QueryContext.h"
 
 #include "Containers/Array.h"
+#include "Containers/ArrayView.h"
 #include "HAL/Platform.h"
 
 #include "uLang/Common/Text/UTF8String.h"
+
+// LSA: Legacy/SemanticAnalyzer/LegacySemanticAnalyzer.cpp
 
 // The scopes of classes and enumerations: their own members, and the super types of a class.
 // A class, a struct or an interface is one kind of scope, as CClass of the legacy compiler. A type is known by its definition's
@@ -43,8 +46,15 @@ NESS_REFLECT_STRUCT(, FTypeMembers, void, Members);
 // The definitions of the scope of Type, the definition of a class, struct, interface or enumeration: the data definitions and
 // functions of a class's body, and the enumerators of an enumeration. As AnalyzeMemberDefinitions and AnalyzeMacroCall_Enum of
 // the legacy compiler make them: from the syntax of the body alone. None of a definition that makes no such type.
-// Not the members a class inherits.
+// Not the members a class inherits. Its glitch list has what the legacy compiler reports of a member of a class's body that
+// is no definition (ReportMemberThatIsNoDefinition), of a type, a `module{..}` and an `import` there, which are none of
+// the class (AnalyzeTypeDefinition, AnalyzeImport), and of an extension field, which is no member.
 void TypeMembersQuery(IQueryContext& Context, TOutputHandle<FTypeMembers> OutHandle, TQueryHandle<FDefinition> Type);
+
+// Whether the default value of DataMember, a data member of a class, holds a definition that is a member of the class to
+// the legacy compiler and that TypeMembersQuery does not list: one of a package uploaded before such a definition is the
+// value's own (ScopeDefinitionsToDefaultInitializers, LSA:21950). None of a member of a built-in class.
+bool HasMemberDefinitionInValue(const FDefinition& DataMember);
 
 // Those of Name. Its content changes only when what the type has of that name does.
 void TypeMemberQuery(IQueryContext& Context, TOutputHandle<FTypeMembers> OutHandle, TQueryHandle<FDefinition> Type, uLang::CUTF8String Name);
@@ -69,7 +79,7 @@ enum class ESuperTypesKind : uint8
 	// A struct, whose super types are never analyzed, or a definition the legacy compiler makes no class of
 	NoClass,
 
-	// An expression that is not handled or is no type, a built-in super class, or a function whose signature is not handled
+	// An expression that is not handled or is no type, or a function whose signature is not handled
 	NotHandled,
 
 	// A class or an interface, with the super types it has
@@ -96,7 +106,44 @@ NESS_REFLECT_STRUCT(, FSuperTypes, void, Kind, SuperClass, SuperInterfaces);
 // class the super class of a class, and anything else no super type. The clause of a struct is never analyzed.
 // It asks for the type of each class it names and not for that class's super types, so a ring of classes ends here.
 // The first `@available` attribute of an expression that says a version says from which the class has that super type.
+// Its glitch list has what the analysis of the expressions reports and the errors of the list as written: a struct that has
+// super types, a super type that is no class or interface, a second super class and an interface that is written twice.
 void SuperTypesQuery(IQueryContext& Context, TOutputHandle<FSuperTypes> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Class);
+
+// As CClass::SClassAtVersion of the legacy compiler
+struct FClassAtVersion
+{
+	// The definition of the class: of an instance of a parametric type its function's, whatever the arguments
+	TQueryHandle<FDefinition> Class;
+
+	// The least upload version from which a user package has the class through the super types, 0 for every version
+	uint64 AvailableAtVersion = 0;
+};
+NESS_REFLECT_STRUCT(, FClassAtVersion, void, Class, AvailableAtVersion);
+
+// As CClass::SInheritanceClosure of the legacy compiler
+struct FInheritanceClosure
+{
+	// The class, then each class and interface it inherits, once, by version: the class alone where one of them is bCyclic
+	TArray<FClassAtVersion> OriginalAndInherited;
+
+	// The class inherits from itself
+	bool bCyclic = false;
+
+	// The class may inherit more: a super type list on the walk is not handled, or a class on it inherits from itself
+	bool bNotHandled = false;
+};
+NESS_REFLECT_STRUCT(, FInheritanceClosure, void, OriginalAndInherited, bCyclic, bNotHandled);
+
+// What Class, the definition of a class, struct or interface of Project, or the function's of a parametric type, inherits
+// from. As CClass::GetOrComputeInheritanceClosure of the legacy compiler (LegacySemanticClass.cpp:111-184) over the super
+// types as SuperTypesQuery has them: through the super class and the super interfaces of each class, with the upload
+// version from which a user package has each. An instance of a parametric class is here as its class.
+// Its glitch list has ErrSemantic_InterfaceOrClassInheritsFromItself of a class that inherits from itself.
+void InheritanceClosureQuery(IQueryContext& Context, TOutputHandle<FInheritanceClosure> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Class);
+
+// As CClass::GetInheritanceClosureAtVersion: the classes of Closure a package of that upload version has
+TConstArrayView<FClassAtVersion> GetInheritanceClosureAtVersion(const FInheritanceClosure& Closure, uint64 UploadedAtFNVersion);
 
 // A definition a class has of a name, its own or one it inherits
 struct FClassDefinition
@@ -113,7 +160,7 @@ enum class EClassDefinitionsKind : uint8
 	// The definitions are those the legacy compiler finds
 	Found,
 
-	// A super type list on the walk is not handled: what the class inherits is not known
+	// A super type list on the walk is not handled, or a class that has the name comes after one that inherits from itself
 	SuperType,
 
 	// A member of the name is one TypeMembersQuery does not handle
@@ -128,7 +175,7 @@ struct FClassDefinitions
 {
 	EClassDefinitionsKind Kind = EClassDefinitionsKind::Found;
 
-	// In the order of the walk. Of Override with nothing dropped, which is what no lookup has. None of SuperType and Member.
+	// In the order of the walk. Of Override with nothing dropped, which is what no lookup finds. None of SuperType and Member.
 	TArray<FClassDefinition> Definitions;
 };
 NESS_REFLECT_STRUCT(, FClassDefinitions, void, Kind, Definitions);
@@ -137,30 +184,43 @@ NESS_REFLECT_STRUCT(, FClassDefinitions, void, Kind, Definitions);
 // its own definitions, then those it inherits. As CClass::FindDefinitions and CClass::FindInstanceMember of the legacy compiler
 // with no qualifier: the super class chain, then the interfaces of the class, each depth first, then those of its super class,
 // and so on up the chain. A class is entered once, and an instance of a parametric class is its class.
-// The legacy compiler drops a definition that one found before it overrides. No query has override links, so where the name is
-// in two classes of which one inherits from the other the kind is Override.
+// The legacy compiler drops a definition that one found before it overrides. Nothing is dropped here, as the override links
+// read this walk (OverrideLinksQuery): where the name is in two classes of which one inherits from the other the kind is
+// Override, and a reader drops by the links.
 // ContextVersion is what GetSuperTypeContextVersion says of the package the lookup is made for: the walk goes through the
 // super types that are available at it.
 void ClassDefinitionsQuery(IQueryContext& Context, TOutputHandle<FClassDefinitions> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Class, uLang::CUTF8String Name,
 	uint64 ContextVersion);
 
+// The answer of IsSubtypeOf, and of a relation between types (TypeRelations.h)
 enum class ESubtype : uint8
 {
 	No,
 	Yes,
 
-	// A super type list on the way is not handled, or the classes are in a ring
+	// Of IsSubtypeOf: what the class inherits is not known (InheritanceClosureQuery). Of a relation between types: what its
+	// FTypeRelationContext says.
 	NotHandled,
 };
 
 // Whether Class is SuperType or inherits from it, each the definition of a class or interface of Project, or the function's of
 // a parametric type. As CClass::IsSubtypeOf of the legacy compiler at the end of a compile: SuperType is in the closure of
-// Class over the super class and the super interfaces of each class, whatever version a super type is available at. The walk
-// goes through an instance of a parametric class to what the class inherits from, and the instance is no class a member is
-// found in: a class is no subtype of the class of a parametric type but itself.
+// Class (InheritanceClosureQuery), whatever version a super type is available at. The closure goes through an instance of a
+// parametric class to what the class inherits from, and the instance is no class a member is found in: a class is no
+// subtype of the class of a parametric type but itself.
 ESubtype IsSubtypeOf(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Class, const TQueryHandle<FDefinition>& SuperType);
+
+// Whether a class Class inherits from that is the class of a parametric type, which it then inherits as an instance, is
+// SuperType or inherits from it: what Class has of SuperType may be through an instance.
+bool InheritsThroughInstance(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Class, const TQueryHandle<FDefinition>& SuperType);
 
 // Where the super types of Class are analyzed: the scope the class is in, for the class of a parametric type the function's
 // with its type variables, which OutFunction then has. False if SuperTypesQuery analyzes none: no class or interface, or a
 // function that is no parametric type a query handles. SuperTypesQuery and the identifier dump both ask this.
 bool GetSuperTypeScope(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Class, FFunctionState& OutFunction, FTypeExpressionScope& OutScope);
+
+// What SuperTypeAst, an expression of the super types of a class, denotes in Scope, the scope GetSuperTypeScope gives: as
+// AnalyzeTypeExpression, and of an identifier that means a built-in class the type type of that class. A query that calls
+// it registers with AddTypeExpressionAnalysis, which has the access levels.
+void AnalyzeSuperTypeExpression(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FTypeExpressionScope& Scope, const VerseInc::CExpressionBase& SuperTypeAst,
+	FTypeExpression& OutSuperType);

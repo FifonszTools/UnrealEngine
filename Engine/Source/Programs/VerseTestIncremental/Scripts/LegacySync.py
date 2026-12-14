@@ -1,7 +1,7 @@
 # Copyright Epic Games, Inc. All Rights Reserved.
 # Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-"""Keeps the Legacy compiler copy level with the mainline compiler. See LegacyMaintenance.md.
+"""Keeps the Legacy compiler copy level with the mainline compiler.
 
     python LegacySync.py report               what each Legacy file is behind by
     python LegacySync.py integrate [-c CL]    integrate what is behind and resolve

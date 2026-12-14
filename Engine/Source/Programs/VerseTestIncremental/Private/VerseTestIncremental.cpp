@@ -7,10 +7,12 @@
 #include "Compiler/AvailableQueries.h"
 #include "Compiler/BuildQueries.h"
 #include "Compiler/BuiltInQueries.h"
+#include "Compiler/ConcreteQueries.h"
 #include "Compiler/DataDefinitionQueries.h"
 #include "Compiler/DeclarationQueries.h"
 #include "Compiler/DefinitionTypeQueries.h"
 #include "Compiler/DesugarQueries.h"
+#include "Compiler/DigestQueries.h"
 #include "Compiler/FilterQueries.h"
 #include "Compiler/FunctionSignatureQueries.h"
 #include "Compiler/GlitchQueries.h"
@@ -18,12 +20,17 @@
 #include "Compiler/IdentifierQueries.h"
 #include "Compiler/LegacyBuild.h"
 #include "Compiler/LookupQueries.h"
+#include "Compiler/OverrideLinkQueries.h"
 #include "Compiler/ParseQueries.h"
 #include "Compiler/ProjectQueries.h"
 #include "Compiler/ScopeQueries.h"
+#include "Compiler/SpecifierQueries.h"
+#include "Compiler/TypeDeclarationQueries.h"
 #include "Compiler/TypeExpressionQueries.h"
 #include "Compiler/TypeQueries.h"
+#include "Compiler/TypeRelations.h"
 #include "Compiler/TypeScopeQueries.h"
+#include "Compiler/UsingQueries.h"
 #include "NessCtti.h"
 #include "QueryEngine/FileQueries.h"
 #include "QueryEngine/QueryArguments.h"
@@ -64,6 +71,7 @@
 #include "uLang/Common/Text/UTF8String.h"
 #include "uLang/HostServices/CmdLineUtils.h"
 #include "uLang/HostServices/CoreHelpers.h" // for DefaultAssertHandler()
+#include "Compiler/Legacy/Diagnostics/Glitch.h"
 #include "Compiler/Legacy/HostServices/FileSystem.h"
 #include "Compiler/Legacy/Parser/ParserPass.h"
 #include "Compiler/Legacy/SemanticAnalyzer/SemanticAnalyzerPass.h"
@@ -105,6 +113,64 @@ struct FTypeText
 	uLang::CUTF8String Text;
 };
 NESS_REFLECT_STRUCT(, FTypeText, void, Text);
+
+// The relations of two types as `semacompare` lists them: each "yes", "no" or "not handled: <what>"
+struct FTypeRelationsText
+{
+	uLang::CUTF8String Subtype;
+	uLang::CUTF8String Supertype;
+	uLang::CUTF8String Equivalent;
+	uLang::CUTF8String Matches;
+
+	// The two types have two instances of one parametric type with other arguments at one place (HasInstancePair)
+	bool bInstancePair = false;
+};
+NESS_REFLECT_STRUCT(, FTypeRelationsText, void, Subtype, Supertype, Equivalent, Matches, bInstancePair);
+
+// The join of the positive types and the meet of the negative types of two definitions as `semacompare` lists them: each the
+// dump of the type or "not handled: <what>"
+struct FTypeJoinMeetText
+{
+	uLang::CUTF8String Join;
+	uLang::CUTF8String Meet;
+
+	// As FTypeRelationsText::bInstancePair
+	bool bInstancePair = false;
+};
+NESS_REFLECT_STRUCT(, FTypeJoinMeetText, void, Join, Meet, bInstancePair);
+// What a member of a class overrides, as `sema` prints it
+struct FMemberOverridesText
+{
+	// As GetOverriddenDefinition
+	EOverrideLinkKind Kind = EOverrideLinkKind::None;
+
+	// The definition it overrides, as GetDefinitionText. Empty unless Overrides.
+	uLang::CUTF8String Overridden;
+};
+NESS_REFLECT_STRUCT(, FMemberOverridesText, void, Kind, Overridden);
+
+// Whether a lookup finds what a class has of a name, as `sema` prints it
+struct FClassLookupKindText
+{
+	// As GetClassOverrideLookupKind
+	EIdentifierLookupKind Kind = EIdentifierLookupKind::Scope;
+};
+NESS_REFLECT_STRUCT(, FClassLookupKindText, void, Kind);
+
+// What the compiler makes of a member of the source, as `sema` prints it
+struct FDefinitionKindText
+{
+	// As GetDefinitionKind: false where the kind is not stated
+	bool bHasKind = false;
+	EDefinitionKind Kind = EDefinitionKind::Data;
+
+	// As ClassKindAsCString where GetClassMacroCall gives a macro: "class", "struct" or "interface". Else empty.
+	uLang::CUTF8String ClassKind;
+
+	// A definition of a scoped level, as `x := scoped{..}`
+	bool bScopedLevel = false;
+};
+NESS_REFLECT_STRUCT(, FDefinitionKindText, void, bHasKind, Kind, ClassKind, bScopedLevel);
 
 static bool ReadLine(FString& OutLine)
 {
@@ -378,7 +444,7 @@ public:
 
 	bool HasFailure() const
 	{
-		if (bDesugarFailed || bTestFailed || bLegacyBuildFailed)
+		if (bDesugarFailed || bTestFailed || bLegacyBuildFailed || bSemaCompareFailed)
 		{
 			return true;
 		}
@@ -522,7 +588,9 @@ private:
 
 	// Semantic analysis through the queries, of one package: what each snippet declares, the type of each data definition
 	// and what its names resolve to, and the members of each module.
-	void Sema(const FString& PackageName)
+	// bCompare: with the relations between types, which only `semacompare` asks and which are then counted with the rest.
+	// Then the digest of the package, which `semacompare` prints line by line next to Legacy's.
+	void Sema(const FString& PackageName, bool bCompare = false)
 	{
 		if (ProjectFilePath.IsEmpty())
 		{
@@ -533,6 +601,9 @@ private:
 		SemaFacts.Reset();
 		SemaIdentifiers.Reset();
 		TypedDataDefinitions.Reset();
+		RelatedData.Reset();
+		RelatedFunctions.Reset();
+		SemaRelations.Reset();
 		SemaModulePaths.Reset();
 		SemaPartsPaths.Reset();
 
@@ -564,6 +635,23 @@ private:
 
 		PrintModuleDeclarations(ProjectHandle, *Package, Package->Get()->Settings.Get()->Settings._VersePath, Package->Get()->RootModule);
 		PrintBuiltInModules(ProjectHandle, *Package);
+		if (bCompare)
+		{
+			AddTypeRelationFacts(ProjectHandle, Package->Get()->UploadedAtFNVersion, RelatedData);
+			AddTypeRelationFacts(ProjectHandle, Package->Get()->UploadedAtFNVersion, RelatedFunctions);
+			AddTypeJoinMeetFacts(ProjectHandle, Package->Get()->UploadedAtFNVersion, RelatedData);
+			AddTypeJoinMeetFacts(ProjectHandle, Package->Get()->UploadedAtFNVersion, RelatedFunctions);
+			AddTypeDistinctFacts(ProjectHandle, Package->Get()->UploadedAtFNVersion, RelatedData, false);
+			AddTypeDistinctFacts(ProjectHandle, Package->Get()->UploadedAtFNVersion, RelatedFunctions, true);
+		}
+
+		const TQueryHandle<FPackageDigest> DigestHandle = QuerySession.RequestQuery(&PackageDigestQuery, ProjectHandle, *Package);
+		SemaDigest = DigestHandle.Get()->Text;
+		UE_LOGF(LogVerseTestIncremental, Display, "  %ls  digest of %ls, unfiltered", *LexToString(DigestHandle.GetContentHash()).Left(8), *PackageName);
+		if (!bCompare)
+		{
+			PrintDigestText(SemaDigest);
+		}
 		PrintFileSystemCounters(FileSystem->GetCounters() - FileSystemBefore);
 		PrintQueryCounters(QuerySession.GetQueryCounters() - QueriesBefore);
 	}
@@ -724,7 +812,7 @@ private:
 
 	// The parts of a module, once for each module, in their order: the package of each, and of the part of a `module{..}`
 	// definition where the macro is. As the Legacy side of `semacompare` has it (ListModulePartsFacts).
-	void PrintModuleParts(const TQueryHandle<FModuleParts>& PartsHandle, const char* Indent)
+	void PrintModuleParts(const TQueryHandle<FModuleParts>& PartsHandle, const TQueryHandle<FDesugaredPackage>& PackageHandle, const char* Indent)
 	{
 		const FModuleParts& Parts = *PartsHandle.Get();
 		if (SemaPartsPaths.Contains(Parts.Path))
@@ -766,6 +854,73 @@ private:
 		const uLang::CUTF8String AccessText = uLang::CUTF8String("module %s", GetAccessLevelText(*AccessHandle.Get()).AsCString());
 		UE_LOGF(LogVerseTestIncremental, Display, "%s%ls  %s", Indent, *LexToString(AccessHandle.GetContentHash()).Left(8), AccessText.AsCString());
 		AddSemaFact(Place, AccessText);
+
+		PrintModuleMemberKinds(PartsHandle, PackageHandle, Place, Indent);
+	}
+
+	// "module members  class c, data X, function F, module M": the definitions of a module that are of the package, each by
+	// its kind and name, as the Legacy side of `semacompare` has them (ListModuleMembersFact): sorted by name, then kind.
+	// With the content hash of the module's members.
+	void PrintModuleMemberKinds(const TQueryHandle<FModuleParts>& PartsHandle, const TQueryHandle<FDesugaredPackage>& PackageHandle, const FSemaFact& Place, const char* Indent)
+	{
+		// Copied: a request can run queries
+		const TQueryHandle<FDesugaredProject> ProjectHandle = PartsHandle.Get()->Project;
+		const uLang::CUTF8String Path = PartsHandle.Get()->Path;
+		const TQueryHandle<FModuleMembers> MembersHandle = QuerySession.RequestQuery(&ModuleMembersQuery, PartsHandle);
+		const TArray<FModuleMember> Members = MembersHandle.Get()->Members;
+
+		struct FMemberKind
+		{
+			uLang::CUTF8String Name;
+			const char* Kind = nullptr;
+		};
+		TArray<FMemberKind> Kinds;
+		bool bHandled = true;
+		for (const FModuleMember& Member : Members)
+		{
+			// The module of the name is one definition, however many parts it has: of the package if it has a part of it
+			if (Member.bSubmodule || Member.bModuleDefinition)
+			{
+				const TQueryHandle<FModuleParts> SubmoduleHandle = QuerySession.RequestQuery(&ModulePartsQuery, ProjectHandle, GetSubmodulePath(Path, Member.Name));
+				if (SubmoduleHandle.Get()->Parts.ContainsByPredicate([&PackageHandle](const FModulePart& Part) { return Part.Package == PackageHandle; }))
+				{
+					Kinds.Add({ Member.Name, ToString(EDefinitionKind::Module) });
+				}
+			}
+
+			for (const TQueryHandle<FDefinition>& DeclarationHandle : Member.Declarations)
+			{
+				if (DeclarationHandle.Get()->Scope.Get()->Package != PackageHandle)
+				{
+					continue;
+				}
+
+				// Copied: a request can run queries
+				const FDefinitionKindText Kind = *QuerySession.RequestQuery(&FSession::DefinitionKindTextQuery, DeclarationHandle).Get();
+				if (!Kind.bHasKind)
+				{
+					bHandled = false;
+				}
+				else if (Kind.Kind != EDefinitionKind::Module)
+				{
+					Kinds.Add({ Member.Name, ToString(Kind.Kind) });
+				}
+			}
+		}
+		Kinds.StableSort([](const FMemberKind& A, const FMemberKind& B)
+		{
+			const int32 NameOrder = FCStringAnsi::Strcmp(A.Name.AsCString(), B.Name.AsCString());
+			return NameOrder != 0 ? NameOrder < 0 : FCStringAnsi::Strcmp(A.Kind, B.Kind) < 0;
+		});
+
+		uLang::CUTF8StringBuilder Text;
+		Text.Append(bHandled ? "module members" : "module members: not handled");
+		for (int32 Index = 0; bHandled && Index < Kinds.Num(); ++Index)
+		{
+			Text.AppendFormat("%s%s %s", Index == 0 ? "  " : ", ", Kinds[Index].Kind, Kinds[Index].Name.AsCString());
+		}
+		UE_LOGF(LogVerseTestIncremental, Display, "%s%ls  %s", Indent, *LexToString(MembersHandle.GetContentHash()).Left(8), Text.AsCString());
+		AddSemaFact(Place, Text.MoveToString());
 	}
 
 	// The package's snippets of the module at Path, then the members of the whole module, then the same for its submodules
@@ -790,7 +945,7 @@ private:
 		{
 			const TQueryHandle<FModuleMembers> MembersHandle = QuerySession.RequestQuery(&ModuleMembersQuery, PartsHandle);
 			UE_LOGF(LogVerseTestIncremental, Display, "  %ls  module %s, %d parts", *LexToString(MembersHandle.GetContentHash()).Left(8), Path.AsCString(), PartsHandle.Get()->Parts.Num());
-			PrintModuleParts(PartsHandle, "    ");
+			PrintModuleParts(PartsHandle, PackageHandle, "    ");
 			for (const FModuleMember& Member : MembersHandle.Get()->Members)
 			{
 				Names.Add(Member.Name);
@@ -935,9 +1090,186 @@ private:
 
 		for (const FTypedDataDefinition& Typed : TypedDataDefinitions)
 		{
+			if (IsUnknownType(Typed.PositiveType) || IsUnknownType(Typed.NegativeType))
+			{
+				// TODO: a type made of the unknown type, which a definition before this one whose type is not handled may have too
+				AddSemaFact(Typed.Place, "type identity: not handled");
+				continue;
+			}
 			const FTypedDataDefinition* FirstPositive = TypedDataDefinitions.FindByPredicate([&Typed](const FTypedDataDefinition& Other) { return Other.PositiveType == Typed.PositiveType; });
 			const FTypedDataDefinition* FirstNegative = TypedDataDefinitions.FindByPredicate([&Typed](const FTypedDataDefinition& Other) { return Other.NegativeType == Typed.NegativeType; });
 			AddSemaFact(Typed.Place, uLang::CUTF8String("type identity %s  negative %s", FirstPositive->QualifiedName.AsCString(), FirstNegative->QualifiedName.AsCString()));
+		}
+	}
+
+	// A data definition or function of a snippet or of the body of a `module{..}` that `sema` printed, with its type where a
+	// query has it. No member of a class: the legacy side lists none.
+	struct FRelatedDefinition
+	{
+		FSemaFact Place;
+		uLang::CUTF8String QualifiedName;
+
+		// Null where the type or the signature is not handled
+		TQueryHandle<FType> PositiveType;
+		TQueryHandle<FType> NegativeType;
+
+		// A function that declares no return type: the legacy compiler's return types of it are flow types
+		bool bFlowReturnType = false;
+	};
+	TArray<FRelatedDefinition> RelatedData;
+	TArray<FRelatedDefinition> RelatedFunctions;
+
+	// A relation the queries answered
+	struct FQueriesRelationFact : FTypeRelationFact
+	{
+		// As FTypeRelationsText::bInstancePair, of the two types related
+		bool bInstancePair = false;
+	};
+
+	// The relations `semacompare` asked, which it tallies apart from the facts
+	TArray<FQueriesRelationFact> SemaRelations;
+
+	void AddRelationFact(const FRelatedDefinition& First, const FRelatedDefinition& Next, const char* Relation, const uLang::CUTF8String& Answer, bool bInstancePair)
+	{
+		FQueriesRelationFact& Fact = SemaRelations.AddDefaulted_GetRef();
+		Fact.Path = First.Place.Path;
+		Fact.Row = First.Place.Row;
+		Fact.Column = First.Place.Column;
+		Fact.Relation = uLang::CUTF8String("%s %s", Relation, Next.QualifiedName.AsCString());
+		Fact.Answer = Answer;
+		Fact.bInstancePair = bInstancePair;
+	}
+
+	// The relations of the type of each definition with that of the next one of its snippet, in the order they are written: one
+	// fact per relation, at the first of the two, and one line for the pair, with the content hash of the query
+	void AddTypeRelationFacts(const TQueryHandle<FDesugaredProject>& ProjectHandle, uint32 UploadedAtFNVersion, TArray<FRelatedDefinition>& Definitions)
+	{
+		Definitions.StableSort([](const FRelatedDefinition& A, const FRelatedDefinition& B)
+		{
+			if (A.Place.Path != B.Place.Path)
+			{
+				return A.Place.Path < B.Place.Path;
+			}
+			if (A.Place.Row != B.Place.Row)
+			{
+				return A.Place.Row < B.Place.Row;
+			}
+			return A.Place.Column < B.Place.Column;
+		});
+
+		for (int32 Index = 0; Index + 1 < Definitions.Num(); ++Index)
+		{
+			const FRelatedDefinition& First = Definitions[Index];
+			const FRelatedDefinition& Next = Definitions[Index + 1];
+			if (First.Place.Path != Next.Place.Path)
+			{
+				continue;
+			}
+
+			FTypeRelationsText Text;
+			FString Hash(TEXT("--------"));
+			if (First.PositiveType.IsNullOrEmpty() || Next.PositiveType.IsNullOrEmpty())
+			{
+				// The type or the signature of one of the two is not handled
+				Text.Subtype = "not handled: type of a definition";
+				Text.Supertype = Text.Subtype;
+				Text.Equivalent = Text.Subtype;
+				Text.Matches = Text.Subtype;
+			}
+			else
+			{
+				const TQueryHandle<FTypeRelationsText> TextHandle =
+					QuerySession.RequestQuery(&FSession::TypeRelationsTextQuery, ProjectHandle, UploadedAtFNVersion, First.PositiveType, Next.PositiveType, Next.NegativeType);
+				Hash = LexToString(TextHandle.GetContentHash()).Left(8);
+				Text = *TextHandle.Get();
+			}
+			UE_LOGF(LogVerseTestIncremental, Display, "  %ls  relations %s %s: subtype %s, supertype %s, equivalent %s, matches %s%s", *Hash, First.QualifiedName.AsCString(),
+				Next.QualifiedName.AsCString(), Text.Subtype.AsCString(), Text.Supertype.AsCString(), Text.Equivalent.AsCString(), Text.Matches.AsCString(),
+				Text.bInstancePair ? ", instance pair" : "");
+
+			AddRelationFact(First, Next, "subtype", Text.Subtype, Text.bInstancePair);
+			AddRelationFact(First, Next, "supertype", Text.Supertype, Text.bInstancePair);
+			AddRelationFact(First, Next, "equivalent", Text.Equivalent, Text.bInstancePair);
+			AddRelationFact(First, Next, "matches", Text.Matches, Text.bInstancePair);
+		}
+	}
+
+	// The join of the positive type and the meet of the negative type of each definition with that of the next one of its
+	// snippet, as AddTypeRelationFacts has the relations, which has sorted Definitions
+	void AddTypeJoinMeetFacts(const TQueryHandle<FDesugaredProject>& ProjectHandle, uint32 UploadedAtFNVersion, const TArray<FRelatedDefinition>& Definitions)
+	{
+		for (int32 Index = 0; Index + 1 < Definitions.Num(); ++Index)
+		{
+			const FRelatedDefinition& First = Definitions[Index];
+			const FRelatedDefinition& Next = Definitions[Index + 1];
+			if (First.Place.Path != Next.Place.Path)
+			{
+				continue;
+			}
+
+			FTypeJoinMeetText Text;
+			FString Hash(TEXT("--------"));
+			if (First.PositiveType.IsNullOrEmpty() || Next.PositiveType.IsNullOrEmpty())
+			{
+				// The type or the signature of one of the two is not handled
+				Text.Join = "not handled: type of a definition";
+				Text.Meet = Text.Join;
+			}
+			else if (First.bFlowReturnType || Next.bFlowReturnType)
+			{
+				// TODO: the legacy compiler merges the other type into the flow type (MergeChild, LegacySemanticTypes.cpp:4185-4207),
+				// which is not the join or meet of its child, all a type handle has: flow types
+				Text.Join = "not handled: return type that is a flow type";
+				Text.Meet = Text.Join;
+			}
+			else
+			{
+				const TQueryHandle<FTypeJoinMeetText> TextHandle = QuerySession.RequestQuery(&FSession::TypeJoinMeetTextQuery, ProjectHandle, UploadedAtFNVersion, First.PositiveType,
+					Next.PositiveType, First.NegativeType, Next.NegativeType);
+				Hash = LexToString(TextHandle.GetContentHash()).Left(8);
+				Text = *TextHandle.Get();
+			}
+			UE_LOGF(LogVerseTestIncremental, Display, "  %ls  join %s %s: %s, meet %s%s", *Hash, First.QualifiedName.AsCString(), Next.QualifiedName.AsCString(),
+				Text.Join.AsCString(), Text.Meet.AsCString(), Text.bInstancePair ? ", instance pair" : "");
+
+			AddRelationFact(First, Next, "join", Text.Join, Text.bInstancePair);
+			AddRelationFact(First, Next, "meet", Text.Meet, Text.bInstancePair);
+		}
+	}
+
+	// Whether the type of each definition and that of the next one of its snippet share no value: `distinct` of the types of
+	// two data definitions, `params distinct` of the parameter types of two functions. Definitions are in the order
+	// AddTypeRelationFacts left them.
+	void AddTypeDistinctFacts(const TQueryHandle<FDesugaredProject>& ProjectHandle, uint32 UploadedAtFNVersion, const TArray<FRelatedDefinition>& Definitions, bool bFunctions)
+	{
+		const char* Relation = bFunctions ? "params distinct" : "distinct";
+		for (int32 Index = 0; Index + 1 < Definitions.Num(); ++Index)
+		{
+			const FRelatedDefinition& First = Definitions[Index];
+			const FRelatedDefinition& Next = Definitions[Index + 1];
+			if (First.Place.Path != Next.Place.Path)
+			{
+				continue;
+			}
+
+			uLang::CUTF8String Answer("not handled: type of a definition");
+			FString Hash(TEXT("--------"));
+			if (!First.PositiveType.IsNullOrEmpty() && !Next.PositiveType.IsNullOrEmpty())
+			{
+				TQueryHandle<FType> Type1 = First.PositiveType;
+				TQueryHandle<FType> Type2 = Next.PositiveType;
+				if (bFunctions)
+				{
+					Type1 = Type1.Get()->As<FFunctionType>()->ParamsType;
+					Type2 = Type2.Get()->As<FFunctionType>()->ParamsType;
+				}
+				const TQueryHandle<FTypeText> TextHandle = QuerySession.RequestQuery(&FSession::TypeDistinctTextQuery, ProjectHandle, UploadedAtFNVersion, Type1, Type2);
+				Hash = LexToString(TextHandle.GetContentHash()).Left(8);
+				Answer = TextHandle.Get()->Text;
+			}
+			UE_LOGF(LogVerseTestIncremental, Display, "  %ls  %s %s %s: %s", *Hash, Relation, First.QualifiedName.AsCString(), Next.QualifiedName.AsCString(), Answer.AsCString());
+
+			AddRelationFact(First, Next, Relation, Answer, false);
 		}
 	}
 
@@ -971,7 +1303,7 @@ private:
 		FIdentifierLine Line;
 	};
 
-	// How the identifier lines of the two sides compare
+	// How the identifier lines of the two sides compare, or the relations between types
 	struct FIdentifierTotals
 	{
 		int32 NumSame = 0;
@@ -979,29 +1311,48 @@ private:
 		int32 NumLegacyOnly = 0;
 		int32 NumQueriesOnly = 0;
 
+		// Of the same relations, those that are the same once each flow type of the legacy side is its child
+		int32 NumSameButFlowType = 0;
+
+		// Of the same expression lines, those where the legacy side has an instantiated type, printed as the type it stands for
+		int32 NumSameButInstantiatedType = 0;
+
+		using FReasons = TArray<TPair<uLang::CUTF8String, int32>>;
+
 		// The lines the queries do not handle, by reason
 		int32 NumNotHandled = 0;
-		TArray<TPair<uLang::CUTF8String, int32>> NotHandled;
+		FReasons NotHandled;
 
-		void AddNotHandled(const uLang::CUTF8String& Reason)
+		// The lines where the queries have another answer than the legacy compiler by a rule they do not share, by reason
+		int32 NumExpected = 0;
+		FReasons Expected;
+
+		static void AddReason(FReasons& Reasons, const uLang::CUTF8String& Reason)
 		{
-			++NumNotHandled;
-			TPair<uLang::CUTF8String, int32>* Count = NotHandled.FindByPredicate([&Reason](const TPair<uLang::CUTF8String, int32>& Other) { return Other.Key == Reason; });
+			TPair<uLang::CUTF8String, int32>* Count = Reasons.FindByPredicate([&Reason](const TPair<uLang::CUTF8String, int32>& Other) { return Other.Key == Reason; });
 			if (Count == nullptr)
 			{
-				Count = &NotHandled.Emplace_GetRef(Reason, 0);
+				Count = &Reasons.Emplace_GetRef(Reason, 0);
 			}
 			++Count->Value;
 		}
 
-		// "12 same, 0 different, 3 not handled (qualifier 1, super type 2), 0 legacy only, 0 queries only"
-		uLang::CUTF8String ToText() const
+		void AddNotHandled(const uLang::CUTF8String& Reason)
 		{
-			TArray<TPair<uLang::CUTF8String, int32>> Reasons = NotHandled;
-			Reasons.Sort([](const TPair<uLang::CUTF8String, int32>& A, const TPair<uLang::CUTF8String, int32>& B) { return A.Key < B.Key; });
+			++NumNotHandled;
+			AddReason(NotHandled, Reason);
+		}
 
-			uLang::CUTF8StringBuilder Text;
-			Text.AppendFormat("%d same, %d different, %d not handled", NumSame, NumDifferent, NumNotHandled);
+		void AddExpected(const uLang::CUTF8String& Reason)
+		{
+			++NumExpected;
+			AddReason(Expected, Reason);
+		}
+
+		// " (qualifier 1, super type 2)", empty of no reason
+		static void AppendReasons(uLang::CUTF8StringBuilder& Text, FReasons Reasons)
+		{
+			Reasons.Sort([](const TPair<uLang::CUTF8String, int32>& A, const TPair<uLang::CUTF8String, int32>& B) { return A.Key < B.Key; });
 			const char* Separator = " (";
 			for (const TPair<uLang::CUTF8String, int32>& Reason : Reasons)
 			{
@@ -1009,10 +1360,64 @@ private:
 				Separator = ", ";
 			}
 			Text.Append(Reasons.IsEmpty() ? "" : ")");
+		}
+
+		// "12 same, 0 different, 3 not handled (qualifier 1, super type 2), 0 legacy only, 0 queries only", with bExpected
+		// ", 2 expected (flags of an instance's argument 2)", of the relations ", 1 same but for a flow type of Legacy", and of
+		// the expressions ", 1 same but for an instantiated type of Legacy"
+		uLang::CUTF8String ToText(bool bExpected, bool bRelations = false, bool bExpressions = false) const
+		{
+			uLang::CUTF8StringBuilder Text;
+			Text.AppendFormat("%d same, %d different, %d not handled", NumSame, NumDifferent, NumNotHandled);
+			AppendReasons(Text, NotHandled);
 			Text.AppendFormat(", %d legacy only, %d queries only", NumLegacyOnly, NumQueriesOnly);
+			if (bExpected)
+			{
+				Text.AppendFormat(", %d expected", NumExpected);
+				AppendReasons(Text, Expected);
+			}
+			if (bRelations)
+			{
+				Text.AppendFormat(", %d same but for a flow type of Legacy", NumSameButFlowType);
+			}
+			if (bExpressions)
+			{
+				Text.AppendFormat(", %d same but for an instantiated type of Legacy", NumSameButInstantiatedType);
+			}
 			return Text.MoveToString();
 		}
 	};
+
+	// Text, of the legacy side, with each "Flow(positive, T, castable, concrete)" replaced by its T: the queries have no
+	// flow type, and a type that the legacy compiler has one for is its child
+	static uLang::CUTF8String RemoveFlowTypes(const uLang::CUTF8String& Text)
+	{
+		FString Result(UTF8_TO_TCHAR(Text.AsCString()));
+		for (;;)
+		{
+			// The last one has no other in it
+			const int32 Positive = Result.Find(TEXT("Flow(positive, "), ESearchCase::CaseSensitive, ESearchDir::FromEnd);
+			const int32 Negative = Result.Find(TEXT("Flow(negative, "), ESearchCase::CaseSensitive, ESearchDir::FromEnd);
+			const int32 Start = FMath::Max(Positive, Negative);
+			if (Start == INDEX_NONE)
+			{
+				break;
+			}
+
+			const int32 ChildStart = Start + FCString::Strlen(TEXT("Flow(positive, "));
+			int32 End = ChildStart;
+			for (int32 Depth = 0; End < Result.Len() && (Result[End] != TEXT(')') || Depth > 0); ++End)
+			{
+				Depth += Result[End] == TEXT('(') ? 1 : Result[End] == TEXT(')') ? -1 : 0;
+			}
+
+			FString Child = Result.Mid(ChildStart, End - ChildStart);
+			Child.RemoveFromEnd(TEXT(", concrete"), ESearchCase::CaseSensitive);
+			Child.RemoveFromEnd(TEXT(", castable"), ESearchCase::CaseSensitive);
+			Result = Result.Left(Start) + Child + Result.Mid(End + 1);
+		}
+		return ToUtf8String(Result);
+	}
 
 	static bool IsIdentifierBefore(const FPlacedIdentifier& A, const FPlacedIdentifier& B)
 	{
@@ -1024,14 +1429,28 @@ private:
 		{
 			return A.Line.Row < B.Line.Row;
 		}
-		return A.Line.Column < B.Line.Column;
+		if (A.Line.Column != B.Line.Column)
+		{
+			return A.Line.Column < B.Line.Column;
+		}
+		if (A.Line.Kind != B.Line.Kind)
+		{
+			return A.Line.Kind < B.Line.Kind;
+		}
+		return A.Line.Text < B.Line.Text;
 	}
 
-	// The identifier lines of the two sides joined by where they are, each given to Print with what it is: `same`, `different`,
-	// `not handled`, `legacy only` or `queries only`, and with what it resolves to on each side, empty of a side with no line.
-	static void CompareIdentifiers(TArray<FPlacedIdentifier>& Legacy, TArray<FPlacedIdentifier>& Queries, bool bLegacyHasErrors, FIdentifierTotals& Totals,
+	// The lines of the identifier dump of the two sides joined by where they are, their kind and their text, each given to Print
+	// with what it is: `same`, `different`, `not handled`, `legacy only` or `queries only`, and with what it resolves to on each
+	// side, empty of a side with no line. Identifiers: the tally of the identifier lines. Expressions: that of the expression lines.
+	static void CompareIdentifiers(TArray<FPlacedIdentifier>& Legacy, TArray<FPlacedIdentifier>& Queries, bool bLegacyHasErrors, FIdentifierTotals& Identifiers, FIdentifierTotals& Expressions,
 		TFunctionRef<void(const char* Outcome, const FPlacedIdentifier& Identifier, const uLang::CUTF8String& LegacyResolution, const uLang::CUTF8String& QueriesResolution)> Print)
 	{
+		const auto GetTotals = [&Identifiers, &Expressions](const FIdentifierLine& Line) -> FIdentifierTotals&
+		{
+			return Line.Kind == EIdentifierLineKind::Expression ? Expressions : Identifiers;
+		};
+
 		Legacy.StableSort(&IsIdentifierBefore);
 		Queries.StableSort(&IsIdentifierBefore);
 
@@ -1043,7 +1462,7 @@ private:
 			const bool bHasQueries = QueriesIndex < Queries.Num();
 			if (bHasLegacy && (!bHasQueries || IsIdentifierBefore(Legacy[LegacyIndex], Queries[QueriesIndex])))
 			{
-				++Totals.NumLegacyOnly;
+				++GetTotals(Legacy[LegacyIndex].Line).NumLegacyOnly;
 				Print("legacy only", Legacy[LegacyIndex], Legacy[LegacyIndex].Line.Resolution, uLang::CUTF8String());
 				++LegacyIndex;
 				continue;
@@ -1053,13 +1472,13 @@ private:
 				const FIdentifierLine& QueriesLine = Queries[QueriesIndex].Line;
 				if (QueriesLine.bMayBeNoUse)
 				{
-					// A word that is no use of a name to the legacy compiler, which the queries do not know: not handled
-					Totals.AddNotHandled(GetNotHandledReason(QueriesLine));
+					// A line the legacy side may not have, which the queries do not know: not handled
+					GetTotals(QueriesLine).AddNotHandled(GetNotHandledReason(QueriesLine));
 					Print("not handled", Queries[QueriesIndex], uLang::CUTF8String(), GetResolutionText(QueriesLine));
 				}
 				else
 				{
-					++Totals.NumQueriesOnly;
+					++GetTotals(QueriesLine).NumQueriesOnly;
 					Print("queries only", Queries[QueriesIndex], uLang::CUTF8String(), GetResolutionText(QueriesLine));
 				}
 				++QueriesIndex;
@@ -1069,19 +1488,23 @@ private:
 			const FIdentifierLine& LegacyLine = Legacy[LegacyIndex].Line;
 			const FIdentifierLine& QueriesLine = Queries[QueriesIndex].Line;
 			const uLang::CUTF8String Reason = GetNotHandledReason(QueriesLine);
+			FIdentifierTotals& Totals = GetTotals(QueriesLine);
 			const char* Outcome = "different";
-			if (LegacyLine.Text != QueriesLine.Text)
-			{
-				++Totals.NumDifferent;
-			}
-			else if (Reason.IsFilled())
+			if (Reason.IsFilled())
 			{
 				Totals.AddNotHandled(Reason);
 				Outcome = "not handled";
 			}
+			else if (QueriesLine.bBeforeLocal && LegacyLine.Resolution != "error")
+			{
+				// The legacy compiler has not made the local where it analyzes the use, and means what it finds without it
+				Totals.AddExpected("use before a local");
+				Outcome = "expected";
+			}
 			else if (IsSameResolution(QueriesLine, LegacyLine.Resolution, bLegacyHasErrors))
 			{
 				++Totals.NumSame;
+				Totals.NumSameButInstantiatedType += LegacyLine.bInstantiatedType ? 1 : 0;
 				Outcome = "same";
 			}
 			else
@@ -1094,22 +1517,699 @@ private:
 		}
 	}
 
-	// "ident int -> type alias (/Verse.org/Verse:)int", with what the queries have where that is something else
+	// "ident int -> type alias (/Verse.org/Verse:)int", "expr (IntLiteral 3:10) -> ..", with what the queries have where that is
+	// something else
 	static uLang::CUTF8String DescribeIdentifier(const FPlacedIdentifier& Identifier, const uLang::CUTF8String& LegacyResolution, const uLang::CUTF8String& QueriesResolution)
 	{
+		const char* Kind = ToString(Identifier.Line.Kind);
 		if (LegacyResolution.IsEmpty() || LegacyResolution == QueriesResolution)
 		{
-			return uLang::CUTF8String("ident %s -> %s", Identifier.Line.Text.AsCString(), QueriesResolution.AsCString());
+			return uLang::CUTF8String("%s %s -> %s", Kind, Identifier.Line.Text.AsCString(), QueriesResolution.AsCString());
 		}
 		if (QueriesResolution.IsEmpty())
 		{
-			return uLang::CUTF8String("ident %s -> %s", Identifier.Line.Text.AsCString(), LegacyResolution.AsCString());
+			return uLang::CUTF8String("%s %s -> %s", Kind, Identifier.Line.Text.AsCString(), LegacyResolution.AsCString());
 		}
-		return uLang::CUTF8String("ident %s -> %s  queries: %s", Identifier.Line.Text.AsCString(), LegacyResolution.AsCString(), QueriesResolution.AsCString());
+		return uLang::CUTF8String("%s %s -> %s  queries: %s", Kind, Identifier.Line.Text.AsCString(), LegacyResolution.AsCString(), QueriesResolution.AsCString());
+	}
+
+	static bool IsRelationBefore(const FTypeRelationFact& A, const FTypeRelationFact& B)
+	{
+		if (A.Path != B.Path)
+		{
+			return A.Path < B.Path;
+		}
+		if (A.Row != B.Row)
+		{
+			return A.Row < B.Row;
+		}
+		if (A.Column != B.Column)
+		{
+			return A.Column < B.Column;
+		}
+		return A.Relation < B.Relation;
+	}
+
+	// Whether Text, the dump of a type, is an instance of a parametric type: "Class(<definition> [t := .. / ..])"
+	static bool IsInstanceDump(const FString& Text)
+	{
+		return Text.StartsWith(TEXT("Class("), ESearchCase::CaseSensitive) && Text.EndsWith(TEXT("])"), ESearchCase::CaseSensitive);
+	}
+
+	// Text, a part of the dump of a type that ends with a bracket, as what is before the bracket's content and the items of
+	// the content, which ", " and " / " separate. False of a part with no bracket at its end.
+	static bool SplitDump(const FString& Text, FString& OutHead, TArray<FString>& OutItems)
+	{
+		const auto IsOpen = [](TCHAR Char) { return Char == TEXT('(') || Char == TEXT('[') || Char == TEXT('{'); };
+		const auto IsClose = [](TCHAR Char) { return Char == TEXT(')') || Char == TEXT(']') || Char == TEXT('}'); };
+		if (Text.IsEmpty() || !IsClose(Text[Text.Len() - 1]))
+		{
+			return false;
+		}
+
+		int32 Open = Text.Len() - 1;
+		for (int32 Depth = 0; Open >= 0; --Open)
+		{
+			Depth += IsClose(Text[Open]) ? 1 : IsOpen(Text[Open]) ? -1 : 0;
+			if (Depth == 0)
+			{
+				break;
+			}
+		}
+		if (Open < 0)
+		{
+			return false;
+		}
+
+		OutHead = Text.Left(Open + 1);
+		int32 ItemStart = Open + 1;
+		const int32 End = Text.Len() - 1;
+		for (int32 Index = ItemStart, Depth = 0; Index < End; ++Index)
+		{
+			Depth += IsOpen(Text[Index]) ? 1 : IsClose(Text[Index]) ? -1 : 0;
+			const int32 SeparatorLen = Depth != 0 ? 0 : FCString::Strncmp(&Text[Index], TEXT(", "), 2) == 0 ? 2 : FCString::Strncmp(&Text[Index], TEXT(" / "), 3) == 0 ? 3 : 0;
+			if (SeparatorLen > 0)
+			{
+				OutItems.Add(Text.Mid(ItemStart, Index - ItemStart));
+				ItemStart = Index + SeparatorLen;
+				Index = ItemStart - 1;
+			}
+		}
+		OutItems.Add(Text.Mid(ItemStart, End - ItemStart));
+		return true;
+	}
+
+	// Text, the dump of a type, with no alias around it: of "Alias(<name>, <type>)" the type
+	static FString RemoveAliases(const FString& Text)
+	{
+		FString Result = Text;
+		while (Result.StartsWith(TEXT("Alias("), ESearchCase::CaseSensitive))
+		{
+			FString Head;
+			TArray<FString> Items;
+			if (!SplitDump(Result, Head, Items) || Head != TEXT("Alias(") || Items.Num() != 2)
+			{
+				break;
+			}
+			Result = Items[1];
+		}
+		return Result;
+	}
+
+	// Whether Legacy and Queries, the dumps of two types, differ only where the queries have an instance of a parametric type,
+	// alone or by an alias, and the legacy compiler has an instance of that type with other arguments, or `false`: what it
+	// has where it finds neither of two instances below the other
+	static bool DiffersByInstances(const FString& Legacy, const FString& Queries)
+	{
+		if (Legacy == Queries)
+		{
+			return true;
+		}
+		if (const FString QueriesType = RemoveAliases(Queries); IsInstanceDump(QueriesType))
+		{
+			const auto GetDefinition = [](const FString& Instance) { return Instance.Left(Instance.Find(TEXT(" ["), ESearchCase::CaseSensitive)); };
+			const FString LegacyType = RemoveAliases(Legacy);
+			return LegacyType == TEXT("False") || (IsInstanceDump(LegacyType) && LegacyType != QueriesType && GetDefinition(LegacyType) == GetDefinition(QueriesType));
+		}
+
+		FString LegacyHead;
+		FString QueriesHead;
+		TArray<FString> LegacyItems;
+		TArray<FString> QueriesItems;
+		if (IsInstanceDump(Legacy) || !SplitDump(Legacy, LegacyHead, LegacyItems) || !SplitDump(Queries, QueriesHead, QueriesItems) || LegacyHead != QueriesHead
+			|| LegacyItems.Num() != QueriesItems.Num())
+		{
+			return false;
+		}
+		for (int32 Index = 0; Index < LegacyItems.Num(); ++Index)
+		{
+			if (!DiffersByInstances(LegacyItems[Index], QueriesItems[Index]))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	// Whether a relation with two answers differs by a rule the two sides do not share: the legacy compiler relates two
+	// instances of one parametric type by the `castable` and `concrete` flags of their arguments too, and the queries do not.
+	// So where the two types have such a pair (HasInstancePair) the legacy compiler says no and the queries yes, and its join
+	// or meet differs from theirs in an instance alone. Whether two types are distinct is not handled there, and never this.
+	static bool IsExpectedRelation(const FTypeRelationFact& LegacyFact, const FQueriesRelationFact& QueriesFact)
+	{
+		if (!QueriesFact.bInstancePair)
+		{
+			return false;
+		}
+
+		const auto IsRelation = [&QueriesFact](const char* Relation) { return FCStringAnsi::Strncmp(QueriesFact.Relation.AsCString(), Relation, FCStringAnsi::Strlen(Relation)) == 0; };
+		if (IsRelation("subtype ") || IsRelation("supertype ") || IsRelation("equivalent ") || IsRelation("matches "))
+		{
+			return FCStringAnsi::Strcmp(LegacyFact.Answer.AsCString(), "no") == 0 && FCStringAnsi::Strcmp(QueriesFact.Answer.AsCString(), "yes") == 0;
+		}
+		if (IsRelation("join ") || IsRelation("meet "))
+		{
+			return DiffersByInstances(FString(UTF8_TO_TCHAR(RemoveFlowTypes(LegacyFact.Answer).AsCString())), FString(UTF8_TO_TCHAR(QueriesFact.Answer.AsCString())));
+		}
+		return false;
+	}
+
+	// The relations of the two sides joined by where they are and what they relate, one line each: `same`, `different`,
+	// `not handled` where the queries say so, `legacy only` or `queries only`. A line whose answers are the same once each
+	// flow type of the legacy side is its child is `same`. A line with two answers is `expected`, and not `different`, by
+	// IsExpectedRelation.
+	void CompareTypeRelations(TArray<FTypeRelationFact>& Legacy, TArray<FQueriesRelationFact>& Queries, FIdentifierTotals& Totals)
+	{
+		static const char NotHandledPrefix[] = "not handled: ";
+
+		Legacy.StableSort(&IsRelationBefore);
+		Queries.StableSort(&IsRelationBefore);
+
+		const uLang::CUTF8String* Path = nullptr;
+		const auto Print = [&Path](const char* Outcome, const FTypeRelationFact& Fact, const uLang::CUTF8String& Text)
+		{
+			if (Path == nullptr || *Path != Fact.Path)
+			{
+				Path = &Fact.Path;
+				UE_LOGF(LogVerseTestIncremental, Display, "    %s", Fact.Path.AsCString());
+			}
+			UE_LOGF(LogVerseTestIncremental, Display, "      %-12s  %d:%d  %s", Outcome, Fact.Row, Fact.Column, Text.AsCString());
+		};
+
+		int32 LegacyIndex = 0;
+		int32 QueriesIndex = 0;
+		while (LegacyIndex < Legacy.Num() || QueriesIndex < Queries.Num())
+		{
+			const bool bHasLegacy = LegacyIndex < Legacy.Num();
+			const bool bHasQueries = QueriesIndex < Queries.Num();
+			if (bHasLegacy && (!bHasQueries || IsRelationBefore(Legacy[LegacyIndex], Queries[QueriesIndex])))
+			{
+				const FTypeRelationFact& Fact = Legacy[LegacyIndex++];
+				++Totals.NumLegacyOnly;
+				Print("legacy only", Fact, uLang::CUTF8String("%s: %s", Fact.Relation.AsCString(), Fact.Answer.AsCString()));
+				continue;
+			}
+			if (bHasQueries && (!bHasLegacy || IsRelationBefore(Queries[QueriesIndex], Legacy[LegacyIndex])))
+			{
+				const FTypeRelationFact& Fact = Queries[QueriesIndex++];
+				++Totals.NumQueriesOnly;
+				Print("queries only", Fact, uLang::CUTF8String("%s: %s", Fact.Relation.AsCString(), Fact.Answer.AsCString()));
+				continue;
+			}
+
+			const FTypeRelationFact& LegacyFact = Legacy[LegacyIndex++];
+			const FQueriesRelationFact& QueriesFact = Queries[QueriesIndex++];
+			if (LegacyFact.Answer == QueriesFact.Answer)
+			{
+				++Totals.NumSame;
+				Print("same", LegacyFact, uLang::CUTF8String("%s: %s", LegacyFact.Relation.AsCString(), LegacyFact.Answer.AsCString()));
+				continue;
+			}
+
+			const char* Outcome = "different";
+			if (FCStringAnsi::Strncmp(QueriesFact.Answer.AsCString(), NotHandledPrefix, UE_ARRAY_COUNT(NotHandledPrefix) - 1) == 0)
+			{
+				Totals.AddNotHandled(uLang::CUTF8String("%s", QueriesFact.Answer.AsCString() + UE_ARRAY_COUNT(NotHandledPrefix) - 1));
+				Outcome = "not handled";
+			}
+			else if (RemoveFlowTypes(LegacyFact.Answer) == QueriesFact.Answer)
+			{
+				++Totals.NumSame;
+				++Totals.NumSameButFlowType;
+				Outcome = "same";
+			}
+			else if (IsExpectedRelation(LegacyFact, QueriesFact))
+			{
+				Totals.AddExpected("flags of an instance's argument");
+				Outcome = "expected";
+			}
+			else
+			{
+				++Totals.NumDifferent;
+			}
+			Print(Outcome, LegacyFact, uLang::CUTF8String("%s: %s  queries: %s", LegacyFact.Relation.AsCString(), LegacyFact.Answer.AsCString(), QueriesFact.Answer.AsCString()));
+		}
+	}
+
+	// A line of a digest
+	struct FDigestLine
+	{
+		// The names of the definitions the line is in and of the one it is of, "Outer/c/F": not where the line is, as the
+		// order of the definitions of a scope is not compared
+		FString Key;
+		FString Text;
+
+		// Which definition of its side the line is of, counted from the first of the text
+		int32 Definition = INDEX_NONE;
+
+		// A comment or a prefix attribute on a line of its own, before the line of its definition
+		bool bPrefix = false;
+	};
+
+	// What the queries' digest does not print of a definition
+	struct FDigestNotHandled
+	{
+		FString Key;
+		FString Reason;
+
+		// The line the queries print of the definition, which is not compared
+		FString Text;
+
+		// The module the definition is directly in, whose `using` lines what it names adds to: empty for the root module
+		FString ModuleKey;
+
+		// The legacy compiler may print no such definition
+		bool bIfAny = false;
+
+		// With what is in the definition, which is not printed
+		bool bWhole = false;
+	};
+
+	struct FDigestLines
+	{
+		TArray<FDigestLine> Lines;
+		TArray<FDigestNotHandled> NotHandled;
+	};
+
+	// The name of the definition a line of a digest is of: "F" of "(/p:)F<public>(X:int):int", "using" of "using {/p}", "E" of
+	// "@a E". Empty of a line of prefix attributes alone.
+	static FString GetDigestLineName(const FString& Line)
+	{
+		int32 Index = 0;
+		const auto SkipSpaces = [&Line, &Index]()
+		{
+			while (Index < Line.Len() && Line[Index] == TEXT(' '))
+			{
+				++Index;
+			}
+		};
+		// Index is at Open: to after the Close that ends it. A string in it is no part of the nesting.
+		const auto SkipGroup = [&Line, &Index](TCHAR Open, TCHAR Close)
+		{
+			int32 Depth = 0;
+			for (; Index < Line.Len(); ++Index)
+			{
+				if (Line[Index] == TEXT('"'))
+				{
+					for (++Index; Index < Line.Len() && Line[Index] != TEXT('"'); ++Index)
+					{
+						Index += Line[Index] == TEXT('\\') ? 1 : 0;
+					}
+					continue;
+				}
+				Depth += Line[Index] == Open ? 1 : Line[Index] == Close ? -1 : 0;
+				if (Depth == 0)
+				{
+					++Index;
+					return;
+				}
+			}
+		};
+		const auto IsNameChar = [](TCHAR Char) { return FChar::IsAlnum(Char) || Char == TEXT('_'); };
+		const auto ReadName = [&Line, &Index, &IsNameChar]() -> FString
+		{
+			const int32 Begin = Index;
+			while (Index < Line.Len() && IsNameChar(Line[Index]))
+			{
+				++Index;
+			}
+			return Line.Mid(Begin, Index - Begin);
+		};
+
+		// The prefix attributes of an enumerator are on its line: "@a", "@(/p:)a", "@a(..)", "@a {..}"
+		while (Index < Line.Len() && Line[Index] == TEXT('@'))
+		{
+			++Index;
+			if (Index < Line.Len() && Line[Index] == TEXT('('))
+			{
+				SkipGroup(TEXT('('), TEXT(')'));
+			}
+			ReadName();
+			if (Index < Line.Len() && Line[Index] == TEXT('('))
+			{
+				SkipGroup(TEXT('('), TEXT(')'));
+			}
+			SkipSpaces();
+			if (Index < Line.Len() && Line[Index] == TEXT('{'))
+			{
+				SkipGroup(TEXT('{'), TEXT('}'));
+				SkipSpaces();
+			}
+		}
+
+		// "var<private> X", "live X"
+		for (;;)
+		{
+			const int32 Begin = Index;
+			const FString Word = ReadName();
+			if ((Word != TEXT("var") && Word != TEXT("live")) || Index >= Line.Len() || (Line[Index] != TEXT(' ') && Line[Index] != TEXT('<')))
+			{
+				Index = Begin;
+				break;
+			}
+			while (Index < Line.Len() && Line[Index] == TEXT('<'))
+			{
+				SkipGroup(TEXT('<'), TEXT('>'));
+			}
+			SkipSpaces();
+		}
+
+		// A qualifier "(/p:)", and the left parameter of an extension method "(X:int).F"
+		while (Index < Line.Len() && Line[Index] == TEXT('('))
+		{
+			SkipGroup(TEXT('('), TEXT(')'));
+			if (Index < Line.Len() && Line[Index] == TEXT('.'))
+			{
+				++Index;
+			}
+		}
+
+		FString Name = ReadName();
+		if (Name == TEXT("operator") && Index < Line.Len() && Line[Index] == TEXT('\''))
+		{
+			const int32 Begin = Index++;
+			while (Index < Line.Len() && Line[Index] != TEXT('\''))
+			{
+				++Index;
+			}
+			Name += Line.Mid(Begin, Index + 1 - Begin);
+		}
+		return Name;
+	}
+
+	// The lines of a digest, each with the definition it is of. A definition that follows a line of GDigestNotHandledPrefix
+	// has its comments and prefix attributes as lines, and the reason in place of its own line. Used of both sides.
+	static void ParseDigest(const uLang::CUTF8String& Text, FDigestLines& OutLines)
+	{
+		static constexpr int32 IndentSize = 4;
+		const FString NotHandledPrefix(GDigestNotHandledPrefix);
+		const FString NotHandledIfAnyPrefix(GDigestNotHandledIfAnyPrefix);
+
+		TArray<FString> Lines;
+		ToFString(Text).ParseIntoArrayLines(Lines);
+
+		// The names of the definitions the line is in, and which of them are modules
+		TArray<FString> Chain;
+		TArray<bool> ChainIsModule;
+
+		// The lines before the line of a definition that are of it: its comments and its prefix attributes
+		TArray<FString> PrefixLines;
+		TOptional<FDigestNotHandled> NotHandled;
+		int32 NumDefinitions = 0;
+		for (const FString& Line : Lines)
+		{
+			int32 NumSpaces = 0;
+			while (NumSpaces < Line.Len() && Line[NumSpaces] == TEXT(' '))
+			{
+				++NumSpaces;
+			}
+			const FString Trimmed = Line.Mid(NumSpaces).TrimEnd();
+			if (Trimmed.IsEmpty())
+			{
+				continue;
+			}
+
+			const int32 Depth = NumSpaces / IndentSize;
+			if (Chain.Num() > Depth)
+			{
+				Chain.SetNum(Depth);
+				ChainIsModule.SetNum(Depth);
+			}
+			const FString ScopeKey = FString::Join(Chain, TEXT("/"));
+
+			if (Trimmed.StartsWith(NotHandledIfAnyPrefix, ESearchCase::CaseSensitive))
+			{
+				NotHandled = FDigestNotHandled{FString(), Trimmed.Mid(NotHandledIfAnyPrefix.Len()), FString(), FString(), true};
+				continue;
+			}
+			if (Trimmed.StartsWith(NotHandledPrefix, ESearchCase::CaseSensitive))
+			{
+				NotHandled = FDigestNotHandled{FString(), Trimmed.Mid(NotHandledPrefix.Len()), FString(), FString(), false};
+				continue;
+			}
+			if (Trimmed.StartsWith(TEXT("# Verse path:"), ESearchCase::CaseSensitive))
+			{
+				// Of the package, before whatever definition is first
+				OutLines.Lines.Add(FDigestLine{ScopeKey, Trimmed, NumDefinitions++, false});
+				continue;
+			}
+
+			const FString Name = Trimmed[0] == TEXT('#') ? FString() : GetDigestLineName(Trimmed);
+			if (Trimmed[0] == TEXT('#') || (Trimmed[0] == TEXT('@') && Name.IsEmpty()))
+			{
+				PrefixLines.Add(Trimmed);
+				continue;
+			}
+
+			const FString Key = ScopeKey.IsEmpty() ? Name : ScopeKey + TEXT("/") + Name;
+			const int32 Definition = NumDefinitions++;
+			for (const FString& PrefixLine : PrefixLines)
+			{
+				OutLines.Lines.Add(FDigestLine{Key, PrefixLine, Definition, true});
+			}
+			if (NotHandled.IsSet())
+			{
+				NotHandled->Key = Key;
+				NotHandled->Text = Trimmed;
+				NotHandled->ModuleKey = FString::Join(MakeArrayView(Chain.GetData(), ChainIsModule.FindLast(true) + 1), TEXT("/"));
+				NotHandled->bWhole = Trimmed == Name;
+				OutLines.NotHandled.Add(NotHandled.GetValue());
+			}
+			else
+			{
+				OutLines.Lines.Add(FDigestLine{Key, Trimmed, Definition, false});
+			}
+			PrefixLines.Reset();
+			NotHandled.Reset();
+			Chain.Add(Name);
+			ChainIsModule.Add(Trimmed.EndsWith(TEXT(" := module:"), ESearchCase::CaseSensitive));
+		}
+	}
+
+	static bool IsDigestLineBefore(const FDigestLine& A, const FDigestLine& B)
+	{
+		const int32 Order = A.Key.Compare(B.Key, ESearchCase::CaseSensitive);
+		return Order != 0 ? Order < 0 : A.Text.Compare(B.Text, ESearchCase::CaseSensitive) < 0;
+	}
+
+	// The lines of the digests of the two sides joined by the definition each is of and its text, one line each: `same`;
+	// `different`, two lines of one definition; `not handled`, a line of Legacy's the queries say they do not print;
+	// `legacy only` or `queries only`. A line of GDigestNotHandledPrefix says so of one definition of Legacy's of its name,
+	// the line of the definition and its comments and prefix attributes, and where the queries print the name alone of what
+	// is in it; of a `using`, of the one with its text. A `using` of Legacy's that is left is `not handled` where a
+	// definition that is directly in its module has such a line: what that names is not known.
+	static void CompareDigests(const uLang::CUTF8String& LegacyText, const uLang::CUTF8String& QueriesText, FIdentifierTotals& Totals)
+	{
+		static const TCHAR UsingName[] = TEXT("using");
+
+		FDigestLines Legacy;
+		FDigestLines Queries;
+		ParseDigest(LegacyText, Legacy);
+		ParseDigest(QueriesText, Queries);
+		Legacy.Lines.StableSort(&IsDigestLineBefore);
+		Queries.Lines.StableSort(&IsDigestLineBefore);
+
+		const auto Print = [](const char* Outcome, const FString& Key, const FString& Text)
+		{
+			UE_LOGF(LogVerseTestIncremental, Display, "      %-12s  %ls  |  %ls", Outcome, *Key, *Text);
+		};
+
+		// The lines that are on both sides, and the rest of each side
+		TArray<FDigestLine> LegacyRest;
+		TArray<FDigestLine> QueriesRest;
+		int32 LegacyIndex = 0;
+		int32 QueriesIndex = 0;
+		while (LegacyIndex < Legacy.Lines.Num() || QueriesIndex < Queries.Lines.Num())
+		{
+			const bool bHasLegacy = LegacyIndex < Legacy.Lines.Num();
+			const bool bHasQueries = QueriesIndex < Queries.Lines.Num();
+			if (bHasLegacy && (!bHasQueries || IsDigestLineBefore(Legacy.Lines[LegacyIndex], Queries.Lines[QueriesIndex])))
+			{
+				LegacyRest.Add(Legacy.Lines[LegacyIndex++]);
+			}
+			else if (bHasQueries && (!bHasLegacy || IsDigestLineBefore(Queries.Lines[QueriesIndex], Legacy.Lines[LegacyIndex])))
+			{
+				QueriesRest.Add(Queries.Lines[QueriesIndex++]);
+			}
+			else
+			{
+				++Totals.NumSame;
+				Print("same", Legacy.Lines[LegacyIndex].Key, Legacy.Lines[LegacyIndex].Text);
+				++LegacyIndex;
+				++QueriesIndex;
+			}
+		}
+
+		const auto IsUsing = [](const FString& Key)
+		{
+			return Key == UsingName || Key.EndsWith(FString(TEXT("/")) + UsingName, ESearchCase::CaseSensitive);
+		};
+
+		// A line of the queries that is left of the definition Key and is paired with no line of Legacy's yet: its index in
+		// QueriesRest, INDEX_NONE if there is none
+		TArray<bool> QueriesPaired;
+		QueriesPaired.SetNumZeroed(QueriesRest.Num());
+		const auto PairQueriesLine = [&QueriesRest, &QueriesPaired](const FString& Key, bool bPrefix) -> int32
+		{
+			for (int32 Index = 0; Index < QueriesRest.Num(); ++Index)
+			{
+				if (!QueriesPaired[Index] && QueriesRest[Index].bPrefix == bPrefix && QueriesRest[Index].Key == Key)
+				{
+					QueriesPaired[Index] = true;
+					return Index;
+				}
+			}
+			return INDEX_NONE;
+		};
+
+		// Of each definition of Legacy's whose line is left: the line of the queries it differs from, or the line that says
+		// why the queries do not print it. Such a line says so of one definition of its name: of those with the name, the
+		// one whose line starts most like what the queries print after it, and of a `using` the one with that text.
+		struct FClaim
+		{
+			int32 NumSameChars = 0;
+			int32 LegacyDefinition = INDEX_NONE;
+			int32 NotHandled = INDEX_NONE;
+		};
+		TMap<int32, int32> DifferentFrom;
+		TArray<FClaim> Candidates;
+		for (const FDigestLine& LegacyLine : LegacyRest)
+		{
+			if (LegacyLine.bPrefix)
+			{
+				continue;
+			}
+			const bool bUsing = IsUsing(LegacyLine.Key);
+			if (!bUsing)
+			{
+				const int32 QueriesLine = PairQueriesLine(LegacyLine.Key, false);
+				if (QueriesLine != INDEX_NONE)
+				{
+					DifferentFrom.Add(LegacyLine.Definition, QueriesLine);
+					continue;
+				}
+			}
+
+			for (int32 Index = 0; Index < Queries.NotHandled.Num(); ++Index)
+			{
+				const FDigestNotHandled& NotHandled = Queries.NotHandled[Index];
+				if (NotHandled.Key != LegacyLine.Key || (bUsing && NotHandled.Text != LegacyLine.Text))
+				{
+					continue;
+				}
+				int32 NumSameChars = 0;
+				while (NumSameChars < NotHandled.Text.Len() && NumSameChars < LegacyLine.Text.Len() && NotHandled.Text[NumSameChars] == LegacyLine.Text[NumSameChars])
+				{
+					++NumSameChars;
+				}
+				Candidates.Add(FClaim{NumSameChars, LegacyLine.Definition, Index});
+			}
+		}
+		Candidates.StableSort([](const FClaim& A, const FClaim& B) { return A.NumSameChars > B.NumSameChars; });
+
+		TMap<int32, int32> NotHandledBy;
+		TArray<bool> Claims;
+		Claims.SetNumZeroed(Queries.NotHandled.Num());
+		for (const FClaim& Candidate : Candidates)
+		{
+			if (!Claims[Candidate.NotHandled] && !NotHandledBy.Contains(Candidate.LegacyDefinition))
+			{
+				Claims[Candidate.NotHandled] = true;
+				NotHandledBy.Add(Candidate.LegacyDefinition, Candidate.NotHandled);
+			}
+		}
+
+		// Why the queries print nothing of what is in the definition Key is in, null if they do not say
+		const auto FindWhole = [&Queries](const FString& Key) -> const FDigestNotHandled*
+		{
+			return Queries.NotHandled.FindByPredicate([&Key](const FDigestNotHandled& Other)
+			{
+				return Other.bWhole && Key.Len() > Other.Key.Len() && Key[Other.Key.Len()] == TEXT('/') && Key.StartsWith(Other.Key, ESearchCase::CaseSensitive);
+			});
+		};
+
+		struct FRow
+		{
+			const char* Outcome = nullptr;
+			FString Key;
+			FString Text;
+		};
+		TArray<FRow> Rows;
+		for (const FDigestLine& LegacyLine : LegacyRest)
+		{
+			if (const int32* NotHandled = NotHandledBy.Find(LegacyLine.Definition))
+			{
+				const FString& Reason = Queries.NotHandled[*NotHandled].Reason;
+				Totals.AddNotHandled(ToUtf8String(Reason));
+				Rows.Add(FRow{"not handled", LegacyLine.Key, LegacyLine.Text + TEXT("  queries: ") + Reason});
+			}
+			else if (const int32* QueriesLine = LegacyLine.bPrefix ? nullptr : DifferentFrom.Find(LegacyLine.Definition))
+			{
+				++Totals.NumDifferent;
+				Rows.Add(FRow{"different", LegacyLine.Key, LegacyLine.Text + TEXT("  queries: ") + QueriesRest[*QueriesLine].Text});
+			}
+			else if (const FDigestNotHandled* Whole = FindWhole(LegacyLine.Key))
+			{
+				Totals.AddNotHandled(ToUtf8String(Whole->Reason));
+				Rows.Add(FRow{"not handled", LegacyLine.Key, LegacyLine.Text + TEXT("  queries: ") + Whole->Reason});
+			}
+			else if (!LegacyLine.bPrefix && IsUsing(LegacyLine.Key))
+			{
+				// What a definition that is not handled names is not known: a `using` of its module may be for it. The
+				// legacy compiler keeps them by module (GenerateForModule, LegacyDigestGenerator.cpp).
+				const FString ModuleKey = LegacyLine.Key.LeftChop(FCString::Strlen(UsingName)).LeftChop(1);
+				if (Queries.NotHandled.ContainsByPredicate([&ModuleKey, &IsUsing](const FDigestNotHandled& Other) { return !IsUsing(Other.Key) && Other.ModuleKey == ModuleKey; }))
+				{
+					Totals.AddNotHandled(uLang::CUTF8String("a `using` of a module with a definition that is not handled"));
+					Rows.Add(FRow{"not handled", LegacyLine.Key, LegacyLine.Text});
+				}
+				else
+				{
+					++Totals.NumLegacyOnly;
+					Rows.Add(FRow{"legacy only", LegacyLine.Key, LegacyLine.Text});
+				}
+			}
+			else if (const int32 QueriesPrefixLine = LegacyLine.bPrefix ? PairQueriesLine(LegacyLine.Key, true) : INDEX_NONE; QueriesPrefixLine != INDEX_NONE)
+			{
+				++Totals.NumDifferent;
+				Rows.Add(FRow{"different", LegacyLine.Key, LegacyLine.Text + TEXT("  queries: ") + QueriesRest[QueriesPrefixLine].Text});
+			}
+			else
+			{
+				++Totals.NumLegacyOnly;
+				Rows.Add(FRow{"legacy only", LegacyLine.Key, LegacyLine.Text});
+			}
+		}
+		for (int32 Index = 0; Index < QueriesRest.Num(); ++Index)
+		{
+			if (!QueriesPaired[Index])
+			{
+				++Totals.NumQueriesOnly;
+				Rows.Add(FRow{"queries only", QueriesRest[Index].Key, QueriesRest[Index].Text});
+			}
+		}
+
+		// A definition the queries say Legacy prints, of which Legacy has no line
+		for (int32 Index = 0; Index < Queries.NotHandled.Num(); ++Index)
+		{
+			const FDigestNotHandled& NotHandled = Queries.NotHandled[Index];
+			if (!NotHandled.bIfAny && !Claims[Index])
+			{
+				++Totals.NumQueriesOnly;
+				Rows.Add(FRow{"queries only", NotHandled.Key, FString(GDigestNotHandledPrefix) + NotHandled.Reason});
+			}
+		}
+
+		Rows.StableSort([](const FRow& A, const FRow& B) { return A.Key.Compare(B.Key, ESearchCase::CaseSensitive) < 0; });
+		for (const FRow& Row : Rows)
+		{
+			Print(Row.Outcome, Row.Key, Row.Text);
+		}
 	}
 
 	// `sema` of one package, then each fact of its data definitions and of the built-in definitions of its modules
-	// next to the Legacy compiler's of the last `legacybuild`, then each line of its identifier dump next to Legacy's
+	// next to the Legacy compiler's of the last `legacybuild`, then the relations between the types of its adjacent definitions,
+	// each line of its identifier dump next to Legacy's, and each line of its digest next to Legacy's
 	void SemaCompare(const FString& PackageName)
 	{
 		if (!LegacyBuild.HasProgram())
@@ -1129,7 +2229,7 @@ private:
 			return;
 		}
 
-		Sema(PackageName);
+		Sema(PackageName, true);
 		AddTypeIdentityFacts();
 
 		UE_LOGF(LogVerseTestIncremental, Display, "  Data definitions and built-in definitions, compared with the Legacy compiler:");
@@ -1180,6 +2280,13 @@ private:
 			}
 		}
 
+		// The relations between types, which are tallied apart from the other facts
+		TArray<FTypeRelationFact> LegacyRelations;
+		LegacyBuild.ListTypeRelations(ToUtf8String(PackageName), LegacyRelations);
+		UE_LOGF(LogVerseTestIncremental, Display, "  Relations between types, compared with the Legacy compiler:");
+		FIdentifierTotals Relations;
+		CompareTypeRelations(LegacyRelations, SemaRelations, Relations);
+
 		// The identifier dump, which is tallied apart from the other facts
 		TArray<FLegacySnippetIdentifiers> LegacySnippets;
 		LegacyBuild.ListIdentifiers(ToUtf8String(PackageName), LegacySnippets);
@@ -1195,7 +2302,8 @@ private:
 		UE_LOGF(LogVerseTestIncremental, Display, "  Identifiers, compared with the Legacy compiler:");
 		Path = nullptr;
 		FIdentifierTotals Identifiers;
-		CompareIdentifiers(LegacyIdentifiers, SemaIdentifiers, LegacyBuild.HasErrors(), Identifiers,
+		FIdentifierTotals Expressions;
+		CompareIdentifiers(LegacyIdentifiers, SemaIdentifiers, LegacyBuild.HasErrors(), Identifiers, Expressions,
 			[&Path](const char* Outcome, const FPlacedIdentifier& Identifier, const uLang::CUTF8String& LegacyResolution, const uLang::CUTF8String& QueriesResolution)
 		{
 			if (Path == nullptr || *Path != Identifier.Path)
@@ -1206,8 +2314,39 @@ private:
 			UE_LOGF(LogVerseTestIncremental, Display, "      %-12s  %d:%d  %s", Outcome, Identifier.Line.Row, Identifier.Line.Column, DescribeIdentifier(Identifier, LegacyResolution, QueriesResolution).AsCString());
 		});
 
+		// The digest, which is tallied apart from the other facts. Last of what is asked of Legacy: its generator changes the program.
+		uLang::CUTF8String LegacyDigest;
+		TArray<FGlitchRecord> DigestGlitches;
+		const bool bHasLegacyDigest = LegacyBuild.PrintDigest(ToUtf8String(PackageName), LegacyDigest, DigestGlitches);
+		FIdentifierTotals Digest;
+		if (bHasLegacyDigest)
+		{
+			UE_LOGF(LogVerseTestIncremental, Display, "  Digest, compared with the Legacy compiler:");
+			CompareDigests(LegacyDigest, SemaDigest, Digest);
+			for (const FGlitchRecord& Glitch : DigestGlitches)
+			{
+				UE_LOGF(LogVerseTestIncremental, Display, "      digest glitch: %s", MakeGlitchFact(Glitch).Text.AsCString());
+			}
+		}
+
 		UE_LOGF(LogVerseTestIncremental, Display, "  %d of %d Legacy facts are the same, %d are only from the queries", NumSame, LegacyFacts.Num(), NumQueriesOnly);
-		UE_LOGF(LogVerseTestIncremental, Display, "  idents: %s", Identifiers.ToText().AsCString());
+		UE_LOGF(LogVerseTestIncremental, Display, "  relations: %s", Relations.ToText(true, true).AsCString());
+		UE_LOGF(LogVerseTestIncremental, Display, "  idents: %s", Identifiers.ToText(true).AsCString());
+		UE_LOGF(LogVerseTestIncremental, Display, "  exprs: %s", Expressions.ToText(false, false, true).AsCString());
+		if (bHasLegacyDigest)
+		{
+			UE_LOGF(LogVerseTestIncremental, Display, "  digest: %s", Digest.ToText(false).AsCString());
+		}
+		else
+		{
+			UE_LOGF(LogVerseTestIncremental, Display, "  digest: not compared, the Legacy build has errors");
+		}
+
+		// A line of a tally that is no answer of both sides fails the run
+		for (const FIdentifierTotals* Totals : {&Relations, &Identifiers, &Expressions, &Digest})
+		{
+			bSemaCompareFailed |= Totals->NumDifferent != 0 || Totals->NumLegacyOnly != 0 || Totals->NumQueriesOnly != 0;
+		}
 	}
 
 	// What the definition is, as a line of a lookup shows it
@@ -1271,7 +2410,7 @@ private:
 		if (Resolved.Kind == EResolvedKind::AccessNotHandled)
 		{
 			// As LookupName
-			UE_LOGF(LogVerseTestIncremental, Display, "      %ls  resolve %s: not handled: %s", *Hash, Name.AsCString(), ToString(GetNotHandled(EIdentifierLookupKind::Access)));
+			UE_LOGF(LogVerseTestIncremental, Display, "      %ls  resolve %s: not handled: %s", *Hash, Name.AsCString(), ToString(GetNotHandled(GetAccessLookupKind(Resolved.AccessNotHandled))));
 		}
 		else if (Resolved.Kind != EResolvedKind::Definition)
 		{
@@ -1283,8 +2422,10 @@ private:
 		}
 	}
 
-	// One line for the type of a data definition, with the content hash of the query, then one for its value domain
-	void PrintDataDefinitionType(const TQueryHandle<FDesugaredProject>& ProjectHandle, const TQueryHandle<FDefinition>& DeclarationHandle, const FSemaFact& Place)
+	// One line for the type of a data definition, with the content hash of the query, then one for its value domain.
+	// Related: where a definition of a module is added for the relations with the next one.
+	void PrintDataDefinitionType(const TQueryHandle<FDesugaredProject>& ProjectHandle, const TQueryHandle<FDefinition>& DeclarationHandle, const FSemaFact& Place,
+		TArray<FRelatedDefinition>* Related = nullptr)
 	{
 		const TQueryHandle<FDataDefinitionType> TypeHandle = QuerySession.RequestQuery(&DataDefinitionTypeQuery, ProjectHandle, DeclarationHandle);
 		const FString Hash = LexToString(TypeHandle.GetContentHash()).Left(8);
@@ -1296,6 +2437,10 @@ private:
 			: uLang::CUTF8String("type %s  negative %s", TypeText(Type.PositiveType).AsCString(), TypeText(Type.NegativeType).AsCString());
 		UE_LOGF(LogVerseTestIncremental, Display, "      %ls  %s", *Hash, Text.AsCString());
 		AddSemaFact(Place, Text);
+		if (Related != nullptr)
+		{
+			Related->Add(FRelatedDefinition{Place, GetQualifiedName(*DeclarationHandle.Get()), Type.PositiveType, Type.NegativeType});
+		}
 
 		if (Type.Kind == EDataDefinitionTypeKind::HasType)
 		{
@@ -1315,18 +2460,27 @@ private:
 		}
 	}
 
-	// One line for the signature of a function, with the content hash of the query, then one per parameter
-	void PrintFunctionSignature(const TQueryHandle<FDesugaredProject>& ProjectHandle, const TQueryHandle<FDefinition>& DeclarationHandle, const FSemaFact& Place)
+	// One line for the signature of a function, with the content hash of the query, then one per parameter.
+	// Related: as PrintDataDefinitionType.
+	void PrintFunctionSignature(const TQueryHandle<FDesugaredProject>& ProjectHandle, const TQueryHandle<FDefinition>& DeclarationHandle, const FSemaFact& Place,
+		TArray<FRelatedDefinition>* Related = nullptr)
 	{
 		const TQueryHandle<FFunctionSignature> SignatureHandle = QuerySession.RequestQuery(&FunctionSignatureQuery, ProjectHandle, DeclarationHandle);
 		const FString Hash = LexToString(SignatureHandle.GetContentHash()).Left(8);
 
 		// Copied: a request can run queries
 		const FFunctionSignature Signature = *SignatureHandle.Get();
+		if (Related != nullptr)
+		{
+			const VerseInc::CExprDefinition& Definition = static_cast<const VerseInc::CExprDefinition&>(*DeclarationHandle.Get()->Node.Get());
+			Related->Add(FRelatedDefinition{Place, GetQualifiedName(*DeclarationHandle.Get()), Signature.PositiveType, Signature.NegativeType, !Definition.ValueDomain()});
+		}
 		if (Signature.Kind != EFunctionSignatureKind::HasSignature)
 		{
-			UE_LOGF(LogVerseTestIncremental, Display, "      %ls  signature: not handled", *Hash);
-			AddSemaFact(Place, "signature: not handled");
+			// With the guard that declined it, where one did
+			const uLang::CUTF8String Text(Signature.Kind == EFunctionSignatureKind::UsedInBody ? "signature: not handled: used in its own body" : "signature: not handled");
+			UE_LOGF(LogVerseTestIncremental, Display, "      %ls  %s", *Hash, Text.AsCString());
+			AddSemaFact(Place, Text);
 			return;
 		}
 
@@ -1364,33 +2518,26 @@ private:
 	// for the class's own package, in order, as CClass::FindDefinitions
 	void PrintClassDefinitions(const TQueryHandle<FDesugaredProject>& ProjectHandle, const TQueryHandle<FDefinition>& DeclarationHandle, const FSemaFact& Place)
 	{
-		// The names of its members and of those of each class it inherits from, through the super types of every version
+		// The names of its members and of those of each class it inherits from, of every version. A struct and a function
+		// that is no parametric type inherit nothing: no closure is asked of them. Copied: a request can run queries.
 		TArray<uLang::CUTF8String> Names;
-		TArray<TQueryHandle<FDefinition>> Classes;
-		Classes.Add(DeclarationHandle);
-		for (int32 ClassIndex = 0; ClassIndex < Classes.Num(); ++ClassIndex)
+		FInheritanceClosure Closure;
+		if (QuerySession.RequestQuery(&SuperTypesQuery, ProjectHandle, DeclarationHandle).Get()->Kind == ESuperTypesKind::NoClass)
 		{
-			// Copied: a request can run queries
-			const TQueryHandle<FDefinition> Class = Classes[ClassIndex];
-			const FTypeMembers TypeMembers = *QuerySession.RequestQuery(&TypeMembersQuery, Class).Get();
+			Closure.OriginalAndInherited.Add(FClassAtVersion{DeclarationHandle, 0});
+		}
+		else
+		{
+			Closure = *QuerySession.RequestQuery(&InheritanceClosureQuery, ProjectHandle, DeclarationHandle).Get();
+		}
+		for (const FClassAtVersion& Entry : Closure.OriginalAndInherited)
+		{
+			const FTypeMembers TypeMembers = *QuerySession.RequestQuery(&TypeMembersQuery, Entry.Class).Get();
 			for (const FTypeMember& Member : TypeMembers.Members)
 			{
 				if (Member.Definition.Get()->Scope.Get()->Kind == EScopeKind::Class)
 				{
 					Names.AddUnique(Member.Name);
-				}
-			}
-
-			const FSuperTypes SuperTypes = *QuerySession.RequestQuery(&SuperTypesQuery, ProjectHandle, Class).Get();
-			if (SuperTypes.Kind == ESuperTypesKind::Analyzed)
-			{
-				if (!SuperTypes.SuperClass.Definition.Identity.IsZero())
-				{
-					Classes.AddUnique(SuperTypes.SuperClass.Definition);
-				}
-				for (const FSuperType& SuperInterface : SuperTypes.SuperInterfaces)
-				{
-					Classes.AddUnique(SuperInterface.Definition);
 				}
 			}
 		}
@@ -1403,11 +2550,11 @@ private:
 		const TQueryHandle<FDesugaredPackage> Package = ClassScope.Get()->Package;
 		for (const uLang::CUTF8String& Name : Names)
 		{
-			// As GetNameLookupKind of a lookup from the class's scope
-			const FClassDefinitions Every = *QuerySession.RequestQuery(&ClassDefinitionsQuery, ProjectHandle, DeclarationHandle, Name, MAX_uint64).Get();
-			const EIdentifierLookupKind LookupKind = GetClassDefinitionsLookupKind(Every);
+			// Whether the lookup is made, with the override links read: no declaration asks here
+			const EIdentifierLookupKind LookupKind = QuerySession.RequestQuery(&FSession::ClassLookupKindTextQuery, ProjectHandle, DeclarationHandle, Name).Get()->Kind;
 			if (LookupKind != EIdentifierLookupKind::Scope)
 			{
+				const FClassDefinitions Every = *QuerySession.RequestQuery(&ClassDefinitionsQuery, ProjectHandle, DeclarationHandle, Name, MAX_uint64).Get();
 				const uLang::CUTF8String Text("has %s: not handled: %s", Name.AsCString(), ToString(GetNotHandled(LookupKind)));
 
 				// The log has what the walk comes to where it cannot say which of them the others hide
@@ -1444,9 +2591,183 @@ private:
 		}
 	}
 
+	// "attributes  (/Verse.org/Verse:)native, (/Verse.org/Verse:)public": as the Legacy side of `semacompare` has it
+	// (AddAttributesFact). Empty if there is none.
+	static uLang::CUTF8String GetAttributesText(const char* Prefix, const char* Label, const TArray<FDefinitionAttribute>& Attributes)
+	{
+		TArray<uLang::CUTF8String> Texts;
+		for (const FDefinitionAttribute& Attribute : Attributes)
+		{
+			if (Attribute.bNotHandled)
+			{
+				return uLang::CUTF8String("%s%s: not handled", Prefix, Label);
+			}
+			const char* At = Attribute.Type == VerseInc::SAttribute::EType::Attribute ? "@" : "";
+			Texts.Add(Attribute.bScoped
+				? uLang::CUTF8String("%sscoped{..}", At)
+				: uLang::CUTF8String("%s%s%s", At, GetQualifiedName(*Attribute.Class.Get()).AsCString(), Attribute.bAlias ? " alias" : ""));
+		}
+		if (Texts.IsEmpty())
+		{
+			return uLang::CUTF8String();
+		}
+		Texts.Sort([](const uLang::CUTF8String& Left, const uLang::CUTF8String& Right) { return FCStringAnsi::Strcmp(Left.AsCString(), Right.AsCString()) < 0; });
+
+		uLang::CUTF8StringBuilder Text;
+		Text.AppendFormat("%s%s", Prefix, Label);
+		const char* Separator = "  ";
+		for (const uLang::CUTF8String& AttributeText : Texts)
+		{
+			Text.AppendFormat("%s%s", Separator, AttributeText.AsCString());
+			Separator = ", ";
+		}
+		return Text.MoveToString();
+	}
+
+	// A fact with the content hash of the query it is of. None for an empty text.
+	void AddSpecifierFact(const FString& Hash, const FSemaFact& Place, const uLang::CUTF8String& Text)
+	{
+		if (Text.IsEmpty())
+		{
+			return;
+		}
+		UE_LOGF(LogVerseTestIncremental, Display, "      %ls  %d:%d  %s", *Hash, Place.Row, Place.Column, Text.AsCString());
+		AddSemaFact(Place, Text);
+	}
+
+	// "final", or "final: not handled"
+	void AddSpecifierFact(const FString& Hash, const FSemaFact& Place, const char* Prefix, const char* Name, ESpecifier Specifier)
+	{
+		if (Specifier != ESpecifier::No)
+		{
+			AddSpecifierFact(Hash, Place, uLang::CUTF8String("%s%s%s", Prefix, Name, Specifier == ESpecifier::Yes ? "" : ": not handled"));
+		}
+	}
+
+	// One line for the attributes of a definition, one for those of its `var`, and one for each of `final`, `native` and,
+	// of a function of a module, `constructor` that it is. Prefix: "member X  " of a member of a class.
+	void PrintSpecifiers(const TQueryHandle<FDesugaredProject>& ProjectHandle, const TQueryHandle<FDefinition>& DeclarationHandle, const FSemaFact& Place, const char* Prefix, bool bModuleFunction)
+	{
+		const TQueryHandle<FDefinitionAttributes> AttributesHandle = QuerySession.RequestQuery(&DefinitionAttributesQuery, ProjectHandle, DeclarationHandle);
+		const FString Hash = LexToString(AttributesHandle.GetContentHash()).Left(8);
+		const TQueryHandle<FBuiltInTable> TableHandle = QuerySession.RequestQuery(&BuiltInTableQuery);
+
+		// Copied: a request can run queries
+		const FDefinitionAttributes Attributes = *AttributesHandle.Get();
+		if (Attributes.bNotHandled)
+		{
+			AddSpecifierFact(Hash, Place, uLang::CUTF8String("%sattributes: not handled", Prefix));
+			return;
+		}
+		AddSpecifierFact(Hash, Place, GetAttributesText(Prefix, "attributes", Attributes.Attributes));
+		AddSpecifierFact(Hash, Place, GetAttributesText(Prefix, "var attributes", Attributes.VarAttributes));
+
+		// What an attribute that is not handled may say, the line of the attributes says
+		const FBuiltInTable& Table = *TableHandle.Get();
+		if (IsFinal(Table, Attributes) == ESpecifier::Yes)
+		{
+			AddSpecifierFact(Hash, Place, uLang::CUTF8String("%sfinal", Prefix));
+		}
+		if (IsNative(Table, Attributes) == ESpecifier::Yes)
+		{
+			AddSpecifierFact(Hash, Place, uLang::CUTF8String("%snative", Prefix));
+		}
+		if (bModuleFunction && IsConstructor(Table, Attributes) == ESpecifier::Yes)
+		{
+			AddSpecifierFact(Hash, Place, uLang::CUTF8String("%sconstructor", Prefix));
+		}
+	}
+
+	// What the specifiers of the macro of a class, struct, interface or enumeration say of it: one line for its attributes, and
+	// one for each property, with the content hash of its query
+	void PrintTypeSpecifiers(const TQueryHandle<FDesugaredProject>& ProjectHandle, const TQueryHandle<FDefinition>& DeclarationHandle, const FSemaFact& Place)
+	{
+		const TQueryHandle<FDefinitionAttributes> AttributesHandle = QuerySession.RequestQuery(&DefinitionAttributesQuery, ProjectHandle, DeclarationHandle);
+		const uLang::CUTF8String MacroAttributes = GetAttributesText("", "macro attributes", AttributesHandle.Get()->MacroAttributes);
+
+		const TQueryHandle<FEnumSpecifiers> EnumHandle = QuerySession.RequestQuery(&EnumSpecifiersQuery, ProjectHandle, DeclarationHandle);
+
+		// Copied: a request can run queries
+		const FEnumSpecifiers Enum = *EnumHandle.Get();
+		if (Enum.bEnumeration)
+		{
+			const FString Hash = LexToString(EnumHandle.GetContentHash()).Left(8);
+			AddSpecifierFact(LexToString(AttributesHandle.GetContentHash()).Left(8), Place, MacroAttributes);
+			AddSpecifierFact(Hash, Place, Enum.Openness == EEnumOpenness::Open ? "open"
+				: Enum.Openness == EEnumOpenness::Closed ? "closed"
+				: Enum.Openness == EEnumOpenness::Invalid ? "open and closed" : "openness: not handled");
+			AddSpecifierFact(Hash, Place, "", "persistable", Enum.Persistable);
+			return;
+		}
+
+		const TQueryHandle<FClassSpecifiers> ClassHandle = QuerySession.RequestQuery(&ClassSpecifiersQuery, ProjectHandle, DeclarationHandle);
+		const FClassSpecifiers Class = *ClassHandle.Get();
+		if (!Class.bClass)
+		{
+			return;
+		}
+		const FString Hash = LexToString(ClassHandle.GetContentHash()).Left(8);
+		AddSpecifierFact(LexToString(AttributesHandle.GetContentHash()).Left(8), Place, MacroAttributes);
+
+		AddSpecifierFact(Hash, Place, uLang::CUTF8String("constructor %s", GetAccessLevelText(Class.ConstructorAccess).AsCString()));
+		AddSpecifierFact(Hash, Place, Class.bConstructorEffectsNotHandled
+			? uLang::CUTF8String("constructor effects: not handled")
+			: uLang::CUTF8String("constructor effects %s", DumpEffectSet(Class.ConstructorEffects).AsCString()));
+
+		AddSpecifierFact(Hash, Place, "", "abstract", Class.Abstract);
+		AddSpecifierFact(Hash, Place, "", "unique", Class.Unique);
+		AddSpecifierFact(Hash, Place, "", "final", Class.Final);
+		AddSpecifierFact(Hash, Place, "", "persistable", Class.Persistable);
+		AddSpecifierFact(Hash, Place, "", "castable", Class.Castable);
+
+		const TQueryHandle<FClassConcrete> ConcreteHandle = QuerySession.RequestQuery(&ClassConcreteQuery, ProjectHandle, DeclarationHandle);
+		const FClassConcrete Concrete = *ConcreteHandle.Get();
+		const FString ConcreteHash = LexToString(ConcreteHandle.GetContentHash()).Left(8);
+		AddSpecifierFact(ConcreteHash, Place, "", "concrete", Concrete.Concrete);
+		AddSpecifierFact(ConcreteHash, Place, "", "marked concrete", Concrete.MarkedConcrete);
+	}
+
+	// The type of each data member and the signature of each method of a class, struct or interface, where the member is
+	// written: the lines of a data definition and of a function of a module, but its name, access level and specifiers
+	void PrintClassMembers(const TQueryHandle<FDesugaredProject>& ProjectHandle, const FTypeMembers& TypeMembers, const FSemaFact& Place)
+	{
+		for (const FTypeMember& Member : TypeMembers.Members)
+		{
+			// Copied: a request can run queries
+			const TQueryHandle<FDefinition> DefinitionHandle = Member.Definition;
+			const EDeclarationKind Kind = DefinitionHandle.Get()->Kind;
+			if (Member.bNotHandled || (Kind != EDeclarationKind::Data && Kind != EDeclarationKind::Function))
+			{
+				continue;
+			}
+
+			FSemaFact MemberPlace;
+			MemberPlace.Path = Place.Path;
+			if (const VerseLegacy::Verse::Vst::Node* VstNode = DefinitionHandle.Get()->Node.Get()->GetMappedVstNode().Get())
+			{
+				MemberPlace.Row = VstNode->Whence().BeginRow() + 1;
+				MemberPlace.Column = VstNode->Whence().BeginColumn() + 1;
+			}
+			UE_LOGF(LogVerseTestIncremental, Display, "      %d:%d  member %s", MemberPlace.Row, MemberPlace.Column, Member.Name.AsCString());
+			AddSemaFact(MemberPlace, uLang::CUTF8String("qualified %s", GetQualifiedName(*DefinitionHandle.Get()).AsCString()));
+			if (Kind == EDeclarationKind::Data)
+			{
+				PrintDataDefinitionType(ProjectHandle, DefinitionHandle, MemberPlace);
+				PrintVarAccessLevel(ProjectHandle, DefinitionHandle, MemberPlace);
+				PrintHasValue(DefinitionHandle, MemberPlace, "has default");
+				PrintDataDefinitionValue(ProjectHandle, DefinitionHandle, MemberPlace);
+			}
+			else
+			{
+				PrintFunctionSignature(ProjectHandle, DefinitionHandle, MemberPlace);
+				PrintHasValue(DefinitionHandle, MemberPlace, "has body");
+			}
+		}
+	}
+
 	// One line for the members of the scope of a class, struct, interface or enumeration, if it has any, one for the access
-	// level of each, one for each name a class has or inherits, and one for the super types of a class or interface, each with
-	// the content hash of its query
+	// level of each and those of its specifiers, one for each name a class has or inherits, those of the specifiers of the
+	// type's macro, and one for the super types of a class or interface, each with the content hash of its query
 	void PrintTypeScope(const TQueryHandle<FDesugaredProject>& ProjectHandle, const TQueryHandle<FDefinition>& DeclarationHandle, const FSemaFact& Place)
 	{
 		const TQueryHandle<FTypeMembers> MembersHandle = QuerySession.RequestQuery(&TypeMembersQuery, DeclarationHandle);
@@ -1492,9 +2813,26 @@ private:
 			const uLang::CUTF8String Text("member %s  %s", Member.Name.AsCString(), GetAccessLevelText(*AccessHandle.Get()).AsCString());
 			UE_LOGF(LogVerseTestIncremental, Display, "      %ls  %d:%d  %s", *LexToString(AccessHandle.GetContentHash()).Left(8), MemberPlace.Row, MemberPlace.Column, Text.AsCString());
 			AddSemaFact(MemberPlace, Text);
+
+			PrintSpecifiers(ProjectHandle, Member.Definition, MemberPlace, uLang::CUTF8String("member %s  ", Member.Name.AsCString()).AsCString(), false);
+
+			// What the member overrides: no line of one that overrides nothing
+			const TQueryHandle<FMemberOverridesText> OverridesHandle = QuerySession.RequestQuery(&FSession::MemberOverridesTextQuery, ProjectHandle, Member.Definition);
+			const FMemberOverridesText Overrides = *OverridesHandle.Get();
+			if (Overrides.Kind != EOverrideLinkKind::None)
+			{
+				const uLang::CUTF8String OverridesText = Overrides.Kind == EOverrideLinkKind::Overrides
+					? uLang::CUTF8String("member %s  overrides %s", Member.Name.AsCString(), Overrides.Overridden.AsCString())
+					: uLang::CUTF8String("member %s  overrides: not handled", Member.Name.AsCString());
+				UE_LOGF(LogVerseTestIncremental, Display, "      %ls  %d:%d  %s", *LexToString(OverridesHandle.GetContentHash()).Left(8), MemberPlace.Row, MemberPlace.Column, OverridesText.AsCString());
+				AddSemaFact(MemberPlace, OverridesText);
+			}
 		}
 
+		PrintClassMembers(ProjectHandle, TypeMembers, Place);
+
 		PrintClassDefinitions(ProjectHandle, DeclarationHandle, Place);
+		PrintTypeSpecifiers(ProjectHandle, DeclarationHandle, Place);
 
 		const TQueryHandle<FSuperTypes> SuperTypesHandle = QuerySession.RequestQuery(&SuperTypesQuery, ProjectHandle, DeclarationHandle);
 		const FString Hash = LexToString(SuperTypesHandle.GetContentHash()).Left(8);
@@ -1529,6 +2867,40 @@ private:
 		}
 		UE_LOGF(LogVerseTestIncremental, Display, "      %ls  %s", *Hash, Text.AsCString());
 		AddSemaFact(Place, Text.MoveToString());
+
+		// What the class inherits, in the order of its closure: no line of a class that inherits nothing
+		const TQueryHandle<FInheritanceClosure> ClosureHandle = QuerySession.RequestQuery(&InheritanceClosureQuery, ProjectHandle, DeclarationHandle);
+
+		// Copied: a request can run queries
+		const FInheritanceClosure Closure = *ClosureHandle.Get();
+		uLang::CUTF8StringBuilder ClosureText;
+		if (Closure.bCyclic)
+		{
+			ClosureText.Append("closure: inherits from itself");
+		}
+		else if (Closure.bNotHandled)
+		{
+			ClosureText.Append("closure: not handled");
+		}
+		else if (Closure.OriginalAndInherited.Num() > 1)
+		{
+			ClosureText.Append("closure");
+			for (int32 Index = 1; Index < Closure.OriginalAndInherited.Num(); ++Index)
+			{
+				const FClassAtVersion& Entry = Closure.OriginalAndInherited[Index];
+				ClosureText.AppendFormat("  %s", GetQualifiedName(*Entry.Class.Get()).AsCString());
+				if (Entry.AvailableAtVersion != 0)
+				{
+					ClosureText.AppendFormat("@%llu", Entry.AvailableAtVersion);
+				}
+			}
+		}
+		else
+		{
+			return;
+		}
+		UE_LOGF(LogVerseTestIncremental, Display, "      %ls  %s", *LexToString(ClosureHandle.GetContentHash()).Left(8), ClosureText.AsCString());
+		AddSemaFact(Place, ClosureText.MoveToString());
 	}
 
 	// One line per identifier of the member's dump, each with the content hash of the dump
@@ -1538,17 +2910,114 @@ private:
 		const FString Hash = LexToString(DumpHandle.GetContentHash()).Left(8);
 		for (const FIdentifierLine& Line : DumpHandle.Get()->Lines)
 		{
-			UE_LOGF(LogVerseTestIncremental, Display, "      %ls  %d:%d  ident %s -> %s", *Hash, Line.Row, Line.Column, Line.Text.AsCString(), GetResolutionText(Line).AsCString());
+			UE_LOGF(LogVerseTestIncremental, Display, "      %ls  %d:%d  %s %s -> %s", *Hash, Line.Row, Line.Column, ToString(Line.Kind), Line.Text.AsCString(), GetResolutionText(Line).AsCString());
 			SemaIdentifiers.Add(FPlacedIdentifier{SnippetPath, Line});
 		}
 	}
 
-	// "access public", "access internal  default": as the Legacy side of `semacompare` has it (GetAccessFactText)
+	// "  /a/b, /c  unresolved /d, /e": the modules a scoped level allows, then its paths that name no module, as the Legacy
+	// side of `semacompare` has them (GetScopedPathsText)
+	static uLang::CUTF8String GetScopedPathsText(const TArray<TQueryHandle<FModuleParts>>& Scopes, const TArray<uLang::CUTF8String>& UnresolvedScopePaths)
+	{
+		uLang::CUTF8StringBuilder Text;
+		const char* Separator = "  ";
+		for (const TQueryHandle<FModuleParts>& Scope : Scopes)
+		{
+			Text.AppendFormat("%s%s", Separator, Scope.Get()->Path.AsCString());
+			Separator = ", ";
+		}
+		Separator = "  unresolved ";
+		for (const uLang::CUTF8String& Path : UnresolvedScopePaths)
+		{
+			Text.AppendFormat("%s%s", Separator, Path.AsCString());
+			Separator = ", ";
+		}
+		return Text.MoveToString();
+	}
+
+	// "access public", "access internal  default", "access scoped  /a/b, /c  unresolved /d": as the Legacy side of
+	// `semacompare` has it (GetAccessFactText)
 	static uLang::CUTF8String GetAccessLevelText(const FDefinitionAccessLevel& Access)
 	{
 		return Access.Kind != EDefinitionAccessLevelKind::HasLevel
 			? uLang::CUTF8String("access: not handled")
-			: uLang::CUTF8String("access %s%s", ToString(Access.Level), Access.bStated ? "" : "  default");
+			: uLang::CUTF8String("access %s%s%s", ToString(Access.Level), GetScopedPathsText(Access.Scopes, Access.UnresolvedScopePaths).AsCString(), Access.bStated ? "" : "  default");
+	}
+
+	// "kind struct": which of class, struct and interface a definition is, with the content hash of its query. Nothing of a
+	// definition that is none.
+	void PrintClassKind(const TQueryHandle<FDefinition>& DeclarationHandle, const FSemaFact& Place)
+	{
+		const TQueryHandle<FDefinitionKindText> KindHandle = QuerySession.RequestQuery(&FSession::DefinitionKindTextQuery, DeclarationHandle);
+		if (!KindHandle.Get()->ClassKind.IsEmpty())
+		{
+			const uLang::CUTF8String Text("kind %s", KindHandle.Get()->ClassKind.AsCString());
+			UE_LOGF(LogVerseTestIncremental, Display, "      %ls  %s", *LexToString(KindHandle.GetContentHash()).Left(8), Text.AsCString());
+			AddSemaFact(Place, Text);
+		}
+	}
+
+	// What the digest reads of a class, struct or interface, a scoped level, a type alias or a module alias besides its
+	// access level, as the Legacy side of `semacompare` has it (ListTypeMemberFacts): which of the three a class is, the
+	// modules of a level, the type an alias names and the module of an import, each with the content hash of its query
+	void PrintTypeMemberFacts(const TQueryHandle<FDesugaredProject>& ProjectHandle, const TQueryHandle<FDefinition>& DeclarationHandle, const FSemaFact& Place)
+	{
+		// Copied: a request can run queries
+		const FDefinitionKindText Kind = *QuerySession.RequestQuery(&FSession::DefinitionKindTextQuery, DeclarationHandle).Get();
+		if (Kind.bHasKind && Kind.Kind == EDefinitionKind::TypeAlias)
+		{
+			const TQueryHandle<FDeclaredType> TypeHandle = QuerySession.RequestQuery(&DeclaredTypeQuery, ProjectHandle, DeclarationHandle);
+			const FString Hash = LexToString(TypeHandle.GetContentHash()).Left(8);
+
+			// Copied: a request can run queries
+			const FDeclaredType Declared = *TypeHandle.Get();
+			const FAliasType* PositiveAlias = Declared.Kind == ETypeExpressionKind::IsType ? Declared.PositiveType.Get()->As<FAliasType>() : nullptr;
+			const FAliasType* NegativeAlias = Declared.Kind == ETypeExpressionKind::IsType ? Declared.NegativeType.Get()->As<FAliasType>() : nullptr;
+			if (PositiveAlias == nullptr || NegativeAlias == nullptr)
+			{
+				UE_LOGF(LogVerseTestIncremental, Display, "      %ls  alias: not handled", *Hash);
+				AddSemaFact(Place, "alias: not handled");
+			}
+			else
+			{
+				// Copied: a request can run queries
+				const TQueryHandle<FType> PositiveType = PositiveAlias->AliasedType;
+				const TQueryHandle<FType> NegativeType = NegativeAlias->AliasedType;
+				const uLang::CUTF8String Text("alias %s  negative %s", TypeText(PositiveType).AsCString(), TypeText(NegativeType).AsCString());
+				UE_LOGF(LogVerseTestIncremental, Display, "      %ls  %s", *Hash, Text.AsCString());
+				AddSemaFact(Place, Text);
+				AddSemaFact(Place, uLang::CUTF8String("alias structure %s  negative %s", DumpType(PositiveType).AsCString(), DumpType(NegativeType).AsCString()));
+			}
+		}
+		else if (Kind.bHasKind && Kind.Kind == EDefinitionKind::ModuleAlias)
+		{
+			// Nothing of an import the legacy compiler makes an error of
+			const TQueryHandle<FModuleReference> ModuleHandle = QuerySession.RequestQuery(&ModuleAliasQuery, DeclarationHandle);
+			const FModuleReference& Module = *ModuleHandle.Get();
+			if (Module.Kind != EModuleReferenceKind::Nothing)
+			{
+				const uLang::CUTF8String Text = Module.Kind == EModuleReferenceKind::NotHandled
+					? uLang::CUTF8String("import: not handled")
+					: uLang::CUTF8String("import %s", Module.Module.Get()->Path.AsCString());
+				UE_LOGF(LogVerseTestIncremental, Display, "      %ls  %s", *LexToString(ModuleHandle.GetContentHash()).Left(8), Text.AsCString());
+				AddSemaFact(Place, Text);
+			}
+		}
+		else if (Kind.bScopedLevel)
+		{
+			// One that is handled has a module or a path that names none
+			const TQueryHandle<FScopedAccessLevelDefinition> LevelHandle = QuerySession.RequestQuery(&ScopedAccessLevelDefinitionQuery, ProjectHandle, DeclarationHandle);
+			const FScopedAccessLevelDefinition& Level = *LevelHandle.Get();
+			const uLang::CUTF8String Text = Level.Scopes.IsEmpty() && Level.UnresolvedScopePaths.IsEmpty()
+				? uLang::CUTF8String("scoped: not handled")
+				: uLang::CUTF8String("scoped%s", GetScopedPathsText(Level.Scopes, Level.UnresolvedScopePaths).AsCString());
+			UE_LOGF(LogVerseTestIncremental, Display, "      %ls  %s", *LexToString(LevelHandle.GetContentHash()).Left(8), Text.AsCString());
+			AddSemaFact(Place, Text);
+		}
+		else
+		{
+			PrintClassKind(DeclarationHandle, Place);
+		}
 	}
 
 	// One line for the access level of a definition, with the content hash of the query
@@ -1562,8 +3031,34 @@ private:
 		AddSemaFact(Place, Text);
 	}
 
-	// One line for the number literal a data definition is initialized with, with the content hash of the query
-	void PrintDataDefinitionValue(const TQueryHandle<FDefinition>& DeclarationHandle, const FSemaFact& Definition)
+	// "var access private", "var access public  default": who can write a `var` data definition, with the content hash of the
+	// query. Nothing of data that is no `var`.
+	void PrintVarAccessLevel(const TQueryHandle<FDesugaredProject>& ProjectHandle, const TQueryHandle<FDefinition>& DeclarationHandle, const FSemaFact& Place)
+	{
+		if (!DeclarationHandle.Get()->bVar)
+		{
+			return;
+		}
+		const TQueryHandle<FDefinitionAccessLevel> AccessHandle = QuerySession.RequestQuery(&DefinitionVarAccessLevelQuery, ProjectHandle, DeclarationHandle);
+		const uLang::CUTF8String Text("var %s", GetAccessLevelText(*AccessHandle.Get()).AsCString());
+		UE_LOGF(LogVerseTestIncremental, Display, "      %ls  %s", *LexToString(AccessHandle.GetContentHash()).Left(8), Text.AsCString());
+		AddSemaFact(Place, Text);
+	}
+
+	// "has default" of a data definition and "has body" of a function that is written with a value, which the digest writes
+	// as `= external{}`: syntax of the declaration, so the hash is the declaration's
+	void PrintHasValue(const TQueryHandle<FDefinition>& DeclarationHandle, const FSemaFact& Place, const char* Text)
+	{
+		if (static_cast<const VerseInc::CExprDefinition&>(*DeclarationHandle.Get()->Node.Get()).Value())
+		{
+			UE_LOGF(LogVerseTestIncremental, Display, "      %ls  %hs", *LexToString(DeclarationHandle.GetContentHash()).Left(8), Text);
+			AddSemaFact(Place, Text);
+		}
+	}
+
+	// One line for the number literal a data definition is initialized with, or for a value that is analyzed to an error, with
+	// the content hash of the query
+	void PrintDataDefinitionValue(const TQueryHandle<FDesugaredProject>& ProjectHandle, const TQueryHandle<FDefinition>& DeclarationHandle, const FSemaFact& Definition)
 	{
 		// The literal is under its `-`, if it has any
 		const VerseInc::CExpressionBase* Value = static_cast<const VerseInc::CExprDefinition&>(*DeclarationHandle.Get()->Node.Get()).Value().Get();
@@ -1571,9 +3066,53 @@ private:
 		{
 			Value = static_cast<const VerseInc::CExprUnaryArithmetic&>(*Value).Operand().Get();
 		}
+		if (Value == nullptr)
+		{
+			return;
+		}
 
-		// TODO: every other value
-		if (Value == nullptr || Value->GetNodeType() != VerseInc::EAstNodeType::Literal_Number)
+		// TODO: every other value. Of one only an error has a line.
+		const bool bNumber = Value->GetNodeType() == VerseInc::EAstNodeType::Literal_Number;
+
+		const TQueryHandle<FDataDefinitionValue> ValueHandle = QuerySession.RequestQuery(&DataDefinitionValueQuery, ProjectHandle, DeclarationHandle);
+		const FString Hash = LexToString(ValueHandle.GetContentHash()).Left(8);
+
+		// Copied: a request can run queries
+		const FDataDefinitionValue Result = *ValueHandle.Get();
+		uLang::CUTF8String Text(bNumber ? "number: not handled" : "");
+		if (Result.Kind == EDataDefinitionValueKind::Analyzed)
+		{
+			// The value is inside the CExprInvokeType that applies the definition's type to it, of a `var` inside the
+			// CExprNewPointer around that
+			const FAnalyzedExpression& Tree = Result.Value;
+			int32 Node = Tree.Root;
+			if (Tree.Nodes[Node].GetNodeType() == VerseInc::EAstNodeType::Invoke_NewPointer)
+			{
+				Node = Tree.GetChildren(Node)[0];
+			}
+			if (Tree.Nodes[Node].GetNodeType() == VerseInc::EAstNodeType::Invoke_Type)
+			{
+				Node = Tree.GetInvokeType(Node).Argument;
+			}
+			if (Tree.Nodes[Node].GetNodeType() == VerseInc::EAstNodeType::Literal_Number)
+			{
+				const FAnalyzedNumber& Number = Tree.GetNumber(Node);
+				const uLang::CUTF8String Type = TypeText(Tree.Nodes[Node].ResultType);
+				Text = Number.bFloat
+					? uLang::CUTF8String("number %.17g  type %s", Number.FloatValue, Type.AsCString())
+					: uLang::CUTF8String("number %lld  type %s", static_cast<long long>(Number.IntValue), Type.AsCString());
+			}
+			else if (Tree.Nodes[Node].GetNodeType() == VerseInc::EAstNodeType::Error_)
+			{
+				Text = "value: error";
+				Value = Tree.GetSource(Node);
+			}
+			else if (!bNumber)
+			{
+				return;
+			}
+		}
+		else if (!bNumber)
 		{
 			return;
 		}
@@ -1585,23 +3124,10 @@ private:
 			Place.Row = VstNode->Whence().BeginRow() + 1;
 			Place.Column = VstNode->Whence().BeginColumn() + 1;
 		}
-
-		const TQueryHandle<FDataDefinitionValue> ValueHandle = QuerySession.RequestQuery(&DataDefinitionValueQuery, DeclarationHandle);
-		const FString Hash = LexToString(ValueHandle.GetContentHash()).Left(8);
-
-		// Copied: a request can run queries
-		const FDataDefinitionValue Result = *ValueHandle.Get();
-		uLang::CUTF8String Text("number: not handled");
-		if (Result.Kind == EDataDefinitionValueKind::NumberLiteral)
+		if (Text.IsEmpty())
 		{
-			const uLang::CUTF8String Type = TypeText(Result.Type);
-			Text = Result.bFloat
-				? uLang::CUTF8String("number %.17g  type %s", Result.FloatValue, Type.AsCString())
-				: uLang::CUTF8String("number %lld  type %s", static_cast<long long>(Result.IntValue), Type.AsCString());
-		}
-		else if (Result.Kind == EDataDefinitionValueKind::Error)
-		{
-			Text = "value: error";
+			// An identifier that is no error has no line: its node is in the identifier dump
+			return;
 		}
 		UE_LOGF(LogVerseTestIncremental, Display, "      %ls  %d:%d  %s", *Hash, Place.Row, Place.Column, Text.AsCString());
 		AddSemaFact(Place, Text);
@@ -1610,9 +3136,19 @@ private:
 	// One line for the type an expression in type position denotes, with the content hash of the type expression
 	void PrintTypeExpression(const TQueryHandle<FTypeExpression>& TypeHandle, const VerseInc::CExpressionBase& Expression, const FSemaFact& Definition)
 	{
+		// Copied: a request can run queries
+		const FTypeExpression TypeExpression = *TypeHandle.Get();
+
+		// An option type former that is no type had data in it, which took its place (AnalyzeOptionTypeFormer)
+		const VerseInc::CExpressionBase* Placed = &Expression;
+		while (Placed->GetNodeType() == VerseInc::EAstNodeType::Invoke_OptionFormer && TypeExpression.Kind == ETypeExpressionKind::NotType)
+		{
+			Placed = static_cast<const VerseInc::CExprOptionTypeFormer&>(*Placed).GetInnerTypeAst().Get();
+		}
+
 		FSemaFact Place;
 		Place.Path = Definition.Path;
-		if (const VerseLegacy::Verse::Vst::Node* VstNode = Expression.GetMappedVstNode().Get())
+		if (const VerseLegacy::Verse::Vst::Node* VstNode = Placed->GetMappedVstNode().Get())
 		{
 			Place.Row = VstNode->Whence().BeginRow() + 1;
 			Place.Column = VstNode->Whence().BeginColumn() + 1;
@@ -1620,8 +3156,13 @@ private:
 
 		const FString Hash = LexToString(TypeHandle.GetContentHash()).Left(8);
 
-		// Copied: a request can run queries
-		const FTypeExpression TypeExpression = *TypeHandle.Get();
+		if (TypeExpression.Kind == ETypeExpressionKind::NotType || (TypeExpression.Kind == ETypeExpressionKind::IsType && TypeExpression.PositiveType.Get()->Kind == ETypeKind::Unknown))
+		{
+			// A value, or an error node, whose type is the unknown type: the type of neither is a type of types
+			UE_LOGF(LogVerseTestIncremental, Display, "        %ls  %d:%d  value domain: not a type", *Hash, Place.Row, Place.Column);
+			AddSemaFact(Place, "value domain: not a type");
+			return;
+		}
 		if (TypeExpression.Kind != ETypeExpressionKind::IsType)
 		{
 			UE_LOGF(LogVerseTestIncremental, Display, "        %ls  %d:%d  value domain: not handled", *Hash, Place.Row, Place.Column);
@@ -1645,9 +3186,9 @@ private:
 	}
 
 	// One line per glitch of the snippet, each with the content hash of the snippet's glitches
-	void PrintSnippetGlitches(const TQueryHandle<FDesugaredSnippet>& SnippetHandle, const TQueryHandle<FScope>& ScopeHandle)
+	void PrintSnippetGlitches(const TQueryHandle<FDesugaredProject>& ProjectHandle, const TQueryHandle<FDesugaredSnippet>& SnippetHandle, const TQueryHandle<FScope>& ScopeHandle)
 	{
-		const TQueryHandle<FSnippetGlitches> GlitchesHandle = QuerySession.RequestQuery(&SnippetGlitchesQuery, SnippetHandle, TLazyQueryHandle<FScope>(ScopeHandle));
+		const TQueryHandle<FSnippetGlitches> GlitchesHandle = QuerySession.RequestQuery(&SnippetGlitchesQuery, ProjectHandle, SnippetHandle, TLazyQueryHandle<FScope>(ScopeHandle));
 		const FString Hash = LexToString(GlitchesHandle.GetContentHash()).Left(8);
 		for (const FGlitchRecord& Glitch : GlitchesHandle.Get()->Glitches)
 		{
@@ -1667,7 +3208,7 @@ private:
 		if (!SnippetHandle.Get()->bDesugared)
 		{
 			UE_LOGF(LogVerseTestIncremental, Display, "  A snippet with errors, which has no Ast");
-			PrintSnippetGlitches(SnippetHandle, ScopeHandle);
+			PrintSnippetGlitches(ProjectHandle, SnippetHandle, ScopeHandle);
 			return;
 		}
 
@@ -1676,7 +3217,7 @@ private:
 
 		PrintDeclarations(ProjectHandle, DeclarationsHandle, SnippetPath);
 
-		PrintSnippetGlitches(SnippetHandle, ScopeHandle);
+		PrintSnippetGlitches(ProjectHandle, SnippetHandle, ScopeHandle);
 	}
 
 	// Each declaration as PrintSnippetDeclarations says, and after a `module{..}` definition the module it gives a part and the
@@ -1712,9 +3253,12 @@ private:
 				AddSemaFact(Place, uLang::CUTF8String("%s%s%s  %s", Declaration.bVar ? "var " : "", Declaration.bLive ? "live " : "", ToString(Declaration.Kind), Declaration.Name.AsCString()));
 				AddSemaFact(Place, uLang::CUTF8String("qualified %s", GetQualifiedName(Declaration).AsCString()));
 
-				PrintDataDefinitionType(ProjectHandle, DeclarationHandle, Place);
+				PrintDataDefinitionType(ProjectHandle, DeclarationHandle, Place, &RelatedData);
 				PrintDefinitionAccessLevel(ProjectHandle, DeclarationHandle, Place);
-				PrintDataDefinitionValue(DeclarationHandle, Place);
+				PrintSpecifiers(ProjectHandle, DeclarationHandle, Place, "", false);
+				PrintVarAccessLevel(ProjectHandle, DeclarationHandle, Place);
+				PrintHasValue(DeclarationHandle, Place, "has default");
+				PrintDataDefinitionValue(ProjectHandle, DeclarationHandle, Place);
 				for (const uLang::CUTF8String& Name : Names)
 				{
 					PrintLookup(ScopeHandle, Name);
@@ -1730,8 +3274,11 @@ private:
 				AddSemaFact(Place, uLang::CUTF8String("function  %s", Declaration.Name.AsCString()));
 				AddSemaFact(Place, uLang::CUTF8String("qualified %s", GetQualifiedName(Declaration).AsCString()));
 
-				PrintFunctionSignature(ProjectHandle, DeclarationHandle, Place);
+				PrintFunctionSignature(ProjectHandle, DeclarationHandle, Place, &RelatedFunctions);
 				PrintDefinitionAccessLevel(ProjectHandle, DeclarationHandle, Place);
+				PrintSpecifiers(ProjectHandle, DeclarationHandle, Place, "", true);
+				PrintHasValue(DeclarationHandle, Place, "has body");
+				PrintClassKind(DeclarationHandle, Place);
 
 				// The class of a parametric type
 				PrintTypeScope(ProjectHandle, DeclarationHandle, Place);
@@ -1745,6 +3292,8 @@ private:
 				Place.Row = Row;
 				Place.Column = Column;
 				PrintDefinitionAccessLevel(ProjectHandle, DeclarationHandle, Place);
+				PrintSpecifiers(ProjectHandle, DeclarationHandle, Place, "", false);
+				PrintTypeMemberFacts(ProjectHandle, DeclarationHandle, Place);
 				if (Declaration.Kind == EDeclarationKind::TypeDefinition)
 				{
 					PrintTypeScope(ProjectHandle, DeclarationHandle, Place);
@@ -1762,7 +3311,7 @@ private:
 				{
 					const TQueryHandle<FModuleMembers> MembersHandle = QuerySession.RequestQuery(&ModuleMembersQuery, PartsHandle);
 					UE_LOGF(LogVerseTestIncremental, Display, "      %ls  a part of module %s, %d parts", *LexToString(MembersHandle.GetContentHash()).Left(8), ModulePath.AsCString(), PartsHandle.Get()->Parts.Num());
-					PrintModuleParts(PartsHandle, "        ");
+					PrintModuleParts(PartsHandle, Declaration.Scope.Get()->Package, "        ");
 				}
 				else
 				{
@@ -2054,12 +3603,55 @@ private:
 		return true;
 	}
 
+	// The glitches of A that B has not. Each glitch of B stands for one of A.
+	static TArray<FGlitchRecord> GetGlitchesNotIn(const TArray<FGlitchRecord>& A, const TArray<FGlitchRecord>& B)
+	{
+		TArray<const FGlitchRecord*> Unmatched;
+		for (const FGlitchRecord& Glitch : B)
+		{
+			Unmatched.Add(&Glitch);
+		}
+		TArray<FGlitchRecord> Result;
+		for (const FGlitchRecord& Glitch : A)
+		{
+			const int32 Index = Unmatched.IndexOfByPredicate([&Glitch](const FGlitchRecord* Other) { return IsSameGlitch(Glitch, *Other); });
+			if (Index == INDEX_NONE)
+			{
+				Result.Add(Glitch);
+			}
+			else
+			{
+				Unmatched.RemoveAtSwap(Index);
+			}
+		}
+		return Result;
+	}
+
+	// Glitches with each 3552 of a type variable in the type of a `var` member left out where it is in the list before, with
+	// the same range and text. The legacy compiler reports it again for each object it has of the member's class
+	// (ValidateFunctionTypeVariableVarUse); FunctionDefinitionValidationQuery reports it once.
+	static TArray<FGlitchRecord> GetGlitchesWithoutRepeatedVarUse(const TArray<FGlitchRecord>& Glitches)
+	{
+		TArray<FGlitchRecord> Result;
+		for (const FGlitchRecord& Glitch : Glitches)
+		{
+			const bool bRepeated = Glitch.Id == static_cast<uint16>(VerseLegacy::EDiagnostic::ErrSemantic_Unsupported)
+				&& FCStringAnsi::Strncmp(Glitch.Message.AsCString(), "An implicit type parameter (", 28) == 0
+				&& Result.ContainsByPredicate([&Glitch](const FGlitchRecord& Other) { return IsSameGlitch(Glitch, Other); });
+			if (!bRepeated)
+			{
+				Result.Add(Glitch);
+			}
+		}
+		return Result;
+	}
+
 	static bool IsParserAssert(const uLang::CUTF8String& Macro)
 	{
 		return Macro == "assert_valid_syntax" || Macro == "assert_syntax_error" || Macro == "assert_roundtrip";
 	}
 
-	// The assert_semantic_error asserts of a run
+	// The asserts of one kind of a run
 	struct FSemanticAssertCounts
 	{
 		// Run by the Legacy runner
@@ -2070,6 +3662,25 @@ private:
 
 		// Of those, passed by the queries with the glitches Legacy has, in any order
 		int32 NumPassed = 0;
+
+		// Of those, with a line Legacy repeats taken as one (GetGlitchesWithoutRepeatedVarUse)
+		int32 NumRepeatedLine = 0;
+
+		FSemanticAssertCounts& operator+=(const FSemanticAssertCounts& Other)
+		{
+			NumLegacy += Other.NumLegacy;
+			NumRun += Other.NumRun;
+			NumPassed += Other.NumPassed;
+			NumRepeatedLine += Other.NumRepeatedLine;
+			return *this;
+		}
+	};
+
+	// The asserts of a run that semantic analysis decides
+	struct FSemanticCounts
+	{
+		FSemanticAssertCounts Errors;
+		FSemanticAssertCounts Valid;
 	};
 
 	static void PrintAssertSide(const TCHAR* Side, const FTestAssertResult* Assert)
@@ -2086,23 +3697,40 @@ private:
 		}
 	}
 
-	// One line of a results file: an assert, whether each side ran it and passed, and whether the two agree.
-	static void AppendAssertResult(FString* OutResults, const FTestAssertResult& Assert, const FTestAssertResult* LegacyAssert, const FTestAssertResult* QueryAssert, bool bSame)
+	// One line of a results file: an assert, whether each side ran it and passed, and whether the two agree. With
+	// bRepeatedLine the two agree once a line Legacy repeats is taken as one, and the queries pass as Legacy does.
+	static void AppendAssertResult(FString* OutResults, const FTestAssertResult& Assert, const FTestAssertResult* LegacyAssert, const FTestAssertResult* QueryAssert, bool bSame, bool bRepeatedLine = false)
 	{
 		if (OutResults == nullptr)
 		{
 			return;
 		}
 		const auto Describe = [](const FTestAssertResult* Side) { return Side == nullptr ? TEXT("-") : Side->bPassed ? TEXT("1") : TEXT("0"); };
-		*OutResults += FString::Printf(TEXT("A\t%s\t%u\t%u\t%s\t%s\t%d\n"), *ToFString(Assert.Macro), Assert.Row + 1, Assert.Column + 1, Describe(LegacyAssert), Describe(QueryAssert), bSame ? 1 : 0);
+		*OutResults += FString::Printf(TEXT("A\t%s\t%u\t%u\t%s\t%s\t%d\n"), *ToFString(Assert.Macro), Assert.Row + 1, Assert.Column + 1, Describe(LegacyAssert), Describe(bRepeatedLine ? LegacyAssert : QueryAssert),
+			bSame || bRepeatedLine ? 1 : 0);
+	}
+
+	// Whether the glitches of an assert that only the queries report are expected: each is 3557, Legacy reports a 3557, and the
+	// queries report each 3557 Legacy does. The queries report it of each class that inherits from itself (InheritanceClosureQuery).
+	static bool AreExpectedQueriesOnlyGlitches(const TArray<FGlitchRecord>& QueriesOnly, const TArray<FGlitchRecord>& LegacyGlitches, const TArray<FGlitchRecord>& QueryGlitches)
+	{
+		const auto InheritsFromItself = [](const FGlitchRecord& Glitch) { return Glitch.Id == static_cast<uint16>(VerseLegacy::EDiagnostic::ErrSemantic_InterfaceOrClassInheritsFromItself); };
+		const TArray<FGlitchRecord> LegacyInheritsFromItself = LegacyGlitches.FilterByPredicate(InheritsFromItself);
+		return !QueriesOnly.IsEmpty()
+			&& !QueriesOnly.ContainsByPredicate([&InheritsFromItself](const FGlitchRecord& Glitch) { return !InheritsFromItself(Glitch); })
+			&& !LegacyInheritsFromItself.IsEmpty()
+			&& GetGlitchesNotIn(LegacyInheritsFromItself, QueryGlitches).IsEmpty();
 	}
 
 	// Prints where the two runs of one script differ in what the parser decides, and returns how many places that is.
 	// OutResults, if given, gets a line for the script and one for each assert.
-	// OutSemantic is given if Legacy ran the script through semantic analysis. It counts the assert_semantic_error asserts,
-	// which are not differences. One the two sides differ on is printed if bPrintSemantic. The script's own glitches are
-	// not compared: Legacy's are those of the whole build.
-	static int32 CompareScript(const FTestScriptResult& Legacy, const FTestScriptResult& Queries, FString* OutResults, FSemanticAssertCounts* OutSemantic, bool bPrintSemantic)
+	// OutSemantic is given if Legacy ran the script through semantic analysis. It counts the assert_semantic_error and
+	// assert_valid asserts, which are not differences. One the two sides differ on is printed if bPrintSemantic. The script's
+	// own glitches are not compared: Legacy's are those of the whole build.
+	// NumQueriesOnlyGlitches counts the asserts of any kind where the queries report a glitch Legacy does not. Each is
+	// printed if bPrintSemantic. NumExpectedQueriesOnlyGlitches counts those where these glitches are expected.
+	static int32 CompareScript(const FTestScriptResult& Legacy, const FTestScriptResult& Queries, FString* OutResults, FSemanticCounts* OutSemantic, int32& NumQueriesOnlyGlitches,
+		int32& NumExpectedQueriesOnlyGlitches, bool bPrintSemantic)
 	{
 		int32 NumMismatches = 0;
 
@@ -2139,6 +3767,7 @@ private:
 				&& LegacyAssert.bPassed == QueryAssert->bPassed
 				&& LegacyAssert.Printed == QueryAssert->Printed
 				&& SameGlitches(LegacyAssert.Glitches, QueryAssert->Glitches, /*bAnyOrder =*/!bParser);
+			bool bRepeatedLine = false;
 			if (bParser)
 			{
 				if (!bSame)
@@ -2146,19 +3775,52 @@ private:
 					PrintMismatch(LegacyAssert, &LegacyAssert, QueryAssert);
 				}
 			}
-			else if (OutSemantic != nullptr && LegacyAssert.Macro == "assert_semantic_error")
+			else if (OutSemantic != nullptr && (LegacyAssert.Macro == "assert_semantic_error" || LegacyAssert.Macro == "assert_valid"))
 			{
-				++OutSemantic->NumLegacy;
-				OutSemantic->NumRun += QueryAssert != nullptr ? 1 : 0;
-				OutSemantic->NumPassed += bSame && QueryAssert->bPassed ? 1 : 0;
-				if (bPrintSemantic && !(bSame && QueryAssert->bPassed))
+				// A line Legacy repeats is taken as one on both sides: the queries then have the codes Legacy passes with
+				if (!bSame && QueryAssert != nullptr && LegacyAssert.bPassed && LegacyAssert.Printed == QueryAssert->Printed)
+				{
+					const TArray<FGlitchRecord> LegacyGlitches = GetGlitchesWithoutRepeatedVarUse(LegacyAssert.Glitches);
+					bRepeatedLine = LegacyGlitches.Num() != LegacyAssert.Glitches.Num()
+						&& SameGlitches(LegacyGlitches, GetGlitchesWithoutRepeatedVarUse(QueryAssert->Glitches), /*bAnyOrder =*/true);
+				}
+
+				FSemanticAssertCounts& Counts = LegacyAssert.Macro == "assert_valid" ? OutSemantic->Valid : OutSemantic->Errors;
+				const bool bPassed = (bSame && QueryAssert->bPassed) || bRepeatedLine;
+				++Counts.NumLegacy;
+				Counts.NumRun += QueryAssert != nullptr ? 1 : 0;
+				Counts.NumPassed += bPassed ? 1 : 0;
+				Counts.NumRepeatedLine += bRepeatedLine ? 1 : 0;
+				if (bPrintSemantic && bRepeatedLine)
+				{
+					UE_LOGF(LogVerseTestIncremental, Display, "  %s(%u,%u): %s: passes with a 3552 that Legacy repeats taken as one line", Legacy.Path.AsCString(), LegacyAssert.Row + 1, LegacyAssert.Column + 1, LegacyAssert.Macro.AsCString());
+				}
+				if (bPrintSemantic && !bPassed)
 				{
 					UE_LOGF(LogVerseTestIncremental, Display, "  %s(%u,%u): %s", Legacy.Path.AsCString(), LegacyAssert.Row + 1, LegacyAssert.Column + 1, LegacyAssert.Macro.AsCString());
 					PrintAssertSide(TEXT("Legacy: "), &LegacyAssert);
 					PrintAssertSide(TEXT("Queries:"), QueryAssert);
 				}
 			}
-			AppendAssertResult(OutResults, LegacyAssert, &LegacyAssert, QueryAssert, bSame);
+
+			const TArray<FGlitchRecord> QueriesOnly = QueryAssert != nullptr ? GetGlitchesNotIn(QueryAssert->Glitches, LegacyAssert.Glitches) : TArray<FGlitchRecord>();
+			if (QueryAssert != nullptr && AreExpectedQueriesOnlyGlitches(QueriesOnly, LegacyAssert.Glitches, QueryAssert->Glitches))
+			{
+				++NumExpectedQueriesOnlyGlitches;
+				if (bPrintSemantic)
+				{
+					UE_LOGF(LogVerseTestIncremental, Display, "  %s(%u,%u): %s: only the queries report, as expected,%ls", Legacy.Path.AsCString(), LegacyAssert.Row + 1, LegacyAssert.Column + 1, LegacyAssert.Macro.AsCString(), *DescribeGlitches(QueriesOnly));
+				}
+			}
+			else if (!QueriesOnly.IsEmpty())
+			{
+				++NumQueriesOnlyGlitches;
+				if (bPrintSemantic)
+				{
+					UE_LOGF(LogVerseTestIncremental, Error, "  %s(%u,%u): %s: only the queries report%ls", Legacy.Path.AsCString(), LegacyAssert.Row + 1, LegacyAssert.Column + 1, LegacyAssert.Macro.AsCString(), *DescribeGlitches(QueriesOnly));
+				}
+			}
+			AppendAssertResult(OutResults, LegacyAssert, &LegacyAssert, QueryAssert, bSame, bRepeatedLine);
 		}
 		for (const FTestAssertResult& QueryAssert : Queries.Asserts)
 		{
@@ -2173,13 +3835,13 @@ private:
 
 	// The identifier dumps of the bodies of one script, compared. A body only Legacy has was not built by the queries.
 	// Each line that is not the same is printed, or every line if bPrintAll. OutResults, if given, gets a line for each.
-	static void CompareBodies(const FTestScriptResult& Legacy, const FTestScriptResult& Queries, FString* OutResults, FIdentifierTotals& Totals, int32& NumBodiesNotBuilt, bool bPrintAll)
+	static void CompareBodies(const FTestScriptResult& Legacy, const FTestScriptResult& Queries, FString* OutResults, FIdentifierTotals& Totals, FIdentifierTotals& ExpressionTotals, int32& NumBodiesNotBuilt, bool bPrintAll)
 	{
 		const auto IsSameBody = [](const FTestBodyIdentifiers& A, const FTestBodyIdentifiers& B)
 		{
 			return A.Row == B.Row && A.Column == B.Column && A.Macro == B.Macro;
 		};
-		const auto CompareLines = [&Legacy, &Totals, OutResults, bPrintAll](const FTestBodyIdentifiers* LegacyBody, const FTestBodyIdentifiers* QueryBody)
+		const auto CompareLines = [&Legacy, &Totals, &ExpressionTotals, OutResults, bPrintAll](const FTestBodyIdentifiers* LegacyBody, const FTestBodyIdentifiers* QueryBody)
 		{
 			TArray<FPlacedIdentifier> LegacyIdentifiers;
 			TArray<FPlacedIdentifier> QueryIdentifiers;
@@ -2191,7 +3853,7 @@ private:
 			{
 				QueryIdentifiers.Add(FPlacedIdentifier{Legacy.Path, Line});
 			}
-			CompareIdentifiers(LegacyIdentifiers, QueryIdentifiers, LegacyBody != nullptr && LegacyBody->bHasErrors, Totals,
+			CompareIdentifiers(LegacyIdentifiers, QueryIdentifiers, LegacyBody != nullptr && LegacyBody->bHasErrors, Totals, ExpressionTotals,
 				[&Legacy, OutResults, bPrintAll](const char* Outcome, const FPlacedIdentifier& Identifier, const uLang::CUTF8String& LegacyResolution, const uLang::CUTF8String& QueriesResolution)
 			{
 				if (bPrintAll || (FCStringAnsi::Strcmp(Outcome, "same") != 0 && FCStringAnsi::Strcmp(Outcome, "not handled") != 0))
@@ -2201,7 +3863,7 @@ private:
 				}
 				if (OutResults != nullptr)
 				{
-					*OutResults += FString::Printf(TEXT("I\t%d\t%d\t%s\t%s\t%s\t%hs\n"), Identifier.Line.Row, Identifier.Line.Column,
+					*OutResults += FString::Printf(TEXT("%s\t%d\t%d\t%s\t%s\t%s\t%hs\n"), Identifier.Line.Kind == EIdentifierLineKind::Expression ? TEXT("E") : TEXT("I"), Identifier.Line.Row, Identifier.Line.Column,
 						*ToFString(Identifier.Line.Text), *ToFString(LegacyResolution), *ToFString(QueriesResolution), Outcome);
 				}
 			});
@@ -2230,8 +3892,9 @@ private:
 
 	// Runs .versetest files with the Legacy test runner and through the queries, and reports each assert the parser
 	// decides that the two do not agree on. If ResultsPath is not empty, what every assert did is written there.
-	// If bSema, both also run semantic analysis, and the assert_semantic_error asserts are counted for each script.
-	// For a single script each one that does not pass is printed.
+	// If bSema, both also run semantic analysis, and the assert_semantic_error and assert_valid asserts are counted for each
+	// script. For a single script each one that does not pass is printed.
+	// The asserts where the queries report a glitch Legacy does not are counted, and printed for a single script.
 	// If bIdentifiers, which needs bSema, both also dump the identifiers of the body of each assert_valid and
 	// assert_semantic_error the queries can build, and the lines are compared.
 	void TestCompare(const FString& Path, const FString& ResultsPath, bool bSema, bool bIdentifiers)
@@ -2259,8 +3922,11 @@ private:
 		int32 NumAsserts = 0;
 		int32 NumFailed = 0;
 		int32 NumMismatches = 0;
-		FSemanticAssertCounts Semantic;
+		FSemanticCounts Semantic;
+		int32 NumQueriesOnlyGlitches = 0;
+		int32 NumExpectedQueriesOnlyGlitches = 0;
 		FIdentifierTotals Identifiers;
+		FIdentifierTotals Expressions;
 		int32 NumBodiesNotBuilt = 0;
 		FString Results;
 		for (const FTestScriptResult& Legacy : LegacyResults)
@@ -2278,20 +3944,31 @@ private:
 				}
 			}
 
-			FSemanticAssertCounts ScriptSemantic;
-			NumMismatches += CompareScript(Legacy, *Queries, ResultsPath.IsEmpty() ? nullptr : &Results, bSema ? &ScriptSemantic : nullptr, /*bPrintSemantic =*/LegacyResults.Num() == 1);
-			if (ScriptSemantic.NumLegacy != 0)
+			FSemanticCounts ScriptSemantic;
+			int32 NumScriptQueriesOnlyGlitches = 0;
+			NumMismatches += CompareScript(Legacy, *Queries, ResultsPath.IsEmpty() ? nullptr : &Results, bSema ? &ScriptSemantic : nullptr, NumScriptQueriesOnlyGlitches,
+				NumExpectedQueriesOnlyGlitches, /*bPrintSemantic =*/LegacyResults.Num() == 1);
+			if (ScriptSemantic.Errors.NumLegacy != 0)
 			{
 				UE_LOGF(LogVerseTestIncremental, Display, "  %s: %d of %d assert_semantic_error pass, %d not run by the queries",
-					Legacy.Path.AsCString(), ScriptSemantic.NumPassed, ScriptSemantic.NumLegacy, ScriptSemantic.NumLegacy - ScriptSemantic.NumRun);
+					Legacy.Path.AsCString(), ScriptSemantic.Errors.NumPassed, ScriptSemantic.Errors.NumLegacy, ScriptSemantic.Errors.NumLegacy - ScriptSemantic.Errors.NumRun);
 			}
-			Semantic.NumLegacy += ScriptSemantic.NumLegacy;
-			Semantic.NumRun += ScriptSemantic.NumRun;
-			Semantic.NumPassed += ScriptSemantic.NumPassed;
+			if (ScriptSemantic.Valid.NumPassed != ScriptSemantic.Valid.NumLegacy)
+			{
+				UE_LOGF(LogVerseTestIncremental, Display, "  %s: %d of %d assert_valid pass, %d not run by the queries",
+					Legacy.Path.AsCString(), ScriptSemantic.Valid.NumPassed, ScriptSemantic.Valid.NumLegacy, ScriptSemantic.Valid.NumLegacy - ScriptSemantic.Valid.NumRun);
+			}
+			if (NumScriptQueriesOnlyGlitches != 0)
+			{
+				UE_LOGF(LogVerseTestIncremental, Error, "  %s: %d asserts where the queries report a glitch Legacy does not", Legacy.Path.AsCString(), NumScriptQueriesOnlyGlitches);
+			}
+			Semantic.Errors += ScriptSemantic.Errors;
+			Semantic.Valid += ScriptSemantic.Valid;
+			NumQueriesOnlyGlitches += NumScriptQueriesOnlyGlitches;
 
 			if (bIdentifiers)
 			{
-				CompareBodies(Legacy, *Queries, ResultsPath.IsEmpty() ? nullptr : &Results, Identifiers, NumBodiesNotBuilt, /*bPrintAll =*/LegacyResults.Num() == 1);
+				CompareBodies(Legacy, *Queries, ResultsPath.IsEmpty() ? nullptr : &Results, Identifiers, Expressions, NumBodiesNotBuilt, /*bPrintAll =*/LegacyResults.Num() == 1);
 			}
 		}
 
@@ -2312,17 +3989,26 @@ private:
 		PrintFileSystemCounters(FileSystem->GetCounters() - FileSystemBefore);
 		PrintQueryCounters(QuerySession.GetQueryCounters() - QueriesBefore);
 		UE_LOGF(LogVerseTestIncremental, Display, "%d differences between Legacy and the queries.", NumMismatches);
+		UE_LOGF(LogVerseTestIncremental, Display, "%d asserts where the queries report a glitch Legacy does not.", NumQueriesOnlyGlitches);
+		UE_LOGF(LogVerseTestIncremental, Display, "%d asserts where every glitch only the queries report is 3557, Legacy reports a 3557, and the queries report each 3557 Legacy does.", NumExpectedQueriesOnlyGlitches);
 		if (bSema)
 		{
+			UE_LOGF(LogVerseTestIncremental, Display, "%d asserts that pass where Legacy reports the 3552 of a type variable in a `var` member more than once, with the same range and text, taken as one line.",
+				Semantic.Errors.NumRepeatedLine + Semantic.Valid.NumRepeatedLine);
 			UE_LOGF(LogVerseTestIncremental, Display, "assert_semantic_error: %d of %d pass through the queries with the glitches Legacy has, %d not run by the queries.",
-				Semantic.NumPassed, Semantic.NumLegacy, Semantic.NumLegacy - Semantic.NumRun);
+				Semantic.Errors.NumPassed, Semantic.Errors.NumLegacy, Semantic.Errors.NumLegacy - Semantic.Errors.NumRun);
+			UE_LOGF(LogVerseTestIncremental, Display, "assert_valid: %d of %d pass through the queries with the glitches Legacy has, %d not run by the queries.",
+				Semantic.Valid.NumPassed, Semantic.Valid.NumLegacy, Semantic.Valid.NumLegacy - Semantic.Valid.NumRun);
 		}
 		if (bIdentifiers)
 		{
-			UE_LOGF(LogVerseTestIncremental, Display, "idents: %s, %d bodies not built", Identifiers.ToText().AsCString(), NumBodiesNotBuilt);
+			UE_LOGF(LogVerseTestIncremental, Display, "idents: %s, %d bodies not built", Identifiers.ToText(true).AsCString(), NumBodiesNotBuilt);
+			UE_LOGF(LogVerseTestIncremental, Display, "exprs: %s", Expressions.ToText(false, false, true).AsCString());
 			bTestFailed |= Identifiers.NumDifferent != 0 || Identifiers.NumLegacyOnly != 0 || Identifiers.NumQueriesOnly != 0;
+			bTestFailed |= Expressions.NumDifferent != 0 || Expressions.NumLegacyOnly != 0 || Expressions.NumQueriesOnly != 0;
 		}
-		bTestFailed |= NumMismatches != 0 || NumFailed != 0 || Semantic.NumPassed != Semantic.NumLegacy;
+		bTestFailed |= NumMismatches != 0 || NumFailed != 0 || NumQueriesOnlyGlitches != 0;
+		bTestFailed |= Semantic.Errors.NumPassed != Semantic.Errors.NumLegacy || Semantic.Valid.NumPassed != Semantic.Valid.NumLegacy;
 	}
 
 	void Overlay(const FString& Path)
@@ -2403,6 +4089,316 @@ private:
 		return GCurrentQuerySession->RequestQuery(&FSession::TypeTextQuery, Type).Get()->Text;
 	}
 
+	// An answer of Relation as `semacompare` lists it
+	static uLang::CUTF8String MakeAnswer(ESubtype Answer, const FTypeRelationContext& Relation)
+	{
+		switch (Answer)
+		{
+		case ESubtype::Yes:
+			return "yes";
+		case ESubtype::No:
+			return "no";
+		case ESubtype::NotHandled:
+		default:
+			return uLang::CUTF8String("not handled: %s", Relation.NotHandled);
+		}
+	}
+
+	// ClassType and the classes and interfaces it inherits from, each with the arguments of the instance it is reached through.
+	// Those of a super type list that is not handled, and of a class that inherits from itself, are left out.
+	static void AddInheritedClasses(FTypeRelationContext& Relation, const TQueryHandle<FType>& ClassType, TArray<TQueryHandle<FType>, TInlineAllocator<8>>& Classes,
+		TArray<TQueryHandle<FDefinition>, TInlineAllocator<8>>& Path)
+	{
+		if (Classes.Contains(ClassType))
+		{
+			return;
+		}
+		Classes.Add(ClassType);
+
+		const FClassType& Class = *ClassType.Get()->As<FClassType>();
+		if (Class.Definition.Declaration.IsNullOrEmpty() || Path.Contains(Class.Definition.Declaration))
+		{
+			return;
+		}
+		const FSuperTypes& SuperTypes = *Relation.Context.Execute(SuperTypesQuery, Relation.Project, Class.Definition.Declaration).Get();
+		if (SuperTypes.Kind == ESuperTypesKind::NotHandled)
+		{
+			return;
+		}
+
+		Path.Add(Class.Definition.Declaration);
+		const auto Add = [&Relation, &Class, &Classes, &Path](const FSuperType& SuperType)
+		{
+			if (SuperType.Definition.Identity.IsZero())
+			{
+				return;
+			}
+			TQueryHandle<FType> Type = Class.bNegative ? SuperType.NegativeType : SuperType.PositiveType;
+			if (!Class.TypeVariableSubstitutions.IsEmpty())
+			{
+				Type = Substitute(Relation, Type, Class.bNegative ? ETypePolarity::Negative : ETypePolarity::Positive, Class.TypeVariableSubstitutions);
+			}
+			if (!Type.IsNullOrEmpty() && GetNormalType(Type).Get()->IsA<FClassType>())
+			{
+				AddInheritedClasses(Relation, GetNormalType(Type), Classes, Path);
+			}
+		};
+		Add(SuperTypes.SuperClass);
+		for (const FSuperType& SuperInterface : SuperTypes.SuperInterfaces)
+		{
+			Add(SuperInterface);
+		}
+		Path.Pop(EAllowShrinking::No);
+	}
+
+	// Whether two types have, at one place of both, two instances of one parametric class, struct or interface with other
+	// arguments, as the types themselves or among what two classes there inherit from: where a relation of the two comes to
+	// such a pair. Read by `semacompare` of a relation whose answer is not the legacy compiler's; no relation reads it.
+	static bool HasInstancePair(FTypeRelationContext& Relation, const TQueryHandle<FType>& Type1, const TQueryHandle<FType>& Type2, FTypePairs& Visited)
+	{
+		if (Type1.IsNullOrEmpty() || Type2.IsNullOrEmpty())
+		{
+			return false;
+		}
+		const TQueryHandle<FType> NormalType1 = GetNormalType(Type1);
+		const TQueryHandle<FType> NormalType2 = GetNormalType(Type2);
+		if (NormalType1 == NormalType2
+			|| Visited.ContainsByPredicate([&NormalType1, &NormalType2](const FTypePair& Pair) { return Pair.Type1 == NormalType1 && Pair.Type2 == NormalType2; }))
+		{
+			return false;
+		}
+		Visited.Add(FTypePair{NormalType1, NormalType2});
+
+		const auto HasPair = [&Relation, &Visited](const TQueryHandle<FType>& Part1, const TQueryHandle<FType>& Part2) { return HasInstancePair(Relation, Part1, Part2, Visited); };
+		const FType& Normal1 = *NormalType1.Get();
+		const FType& Normal2 = *NormalType2.Get();
+
+		// A type variable: its bounds
+		if (const FTypeVariableType* Variable1 = Normal1.As<FTypeVariableType>())
+		{
+			return HasPair(Variable1->NegativeType, NormalType2) || HasPair(Variable1->PositiveType, NormalType2);
+		}
+		if (const FTypeVariableType* Variable2 = Normal2.As<FTypeVariableType>())
+		{
+			return HasPair(NormalType1, Variable2->NegativeType) || HasPair(NormalType1, Variable2->PositiveType);
+		}
+
+		// A tuple against an array: each element against the array's
+		const FTupleType* Tuple = Normal1.IsA<FTupleType>() ? Normal1.As<FTupleType>() : Normal2.As<FTupleType>();
+		const FArrayType* Array = Normal1.IsA<FTupleType>() ? Normal2.As<FArrayType>() : Normal1.As<FArrayType>();
+		if (Tuple != nullptr && Array != nullptr)
+		{
+			return Tuple->Elements.ContainsByPredicate([&HasPair, Array](const TQueryHandle<FType>& Element) { return HasPair(Element, Array->InnerType); });
+		}
+		if (Normal1.Kind != Normal2.Kind)
+		{
+			return false;
+		}
+
+		switch (Normal1.Kind)
+		{
+		case ETypeKind::Class:
+		{
+			TArray<TQueryHandle<FType>, TInlineAllocator<8>> Classes1;
+			TArray<TQueryHandle<FType>, TInlineAllocator<8>> Classes2;
+			TArray<TQueryHandle<FDefinition>, TInlineAllocator<8>> Path;
+			AddInheritedClasses(Relation, NormalType1, Classes1, Path);
+			AddInheritedClasses(Relation, NormalType2, Classes2, Path);
+			for (const TQueryHandle<FType>& ClassType1 : Classes1)
+			{
+				const FClassType& Class1 = *ClassType1.Get()->As<FClassType>();
+				for (const TQueryHandle<FType>& ClassType2 : Classes2)
+				{
+					const FClassType& Class2 = *ClassType2.Get()->As<FClassType>();
+					if (!(Class1.Definition == Class2.Definition) || Class1.TypeVariableSubstitutions.Num() != Class2.TypeVariableSubstitutions.Num())
+					{
+						continue;
+					}
+					for (int32 Index = 0; Index < Class1.TypeVariableSubstitutions.Num(); ++Index)
+					{
+						if (Class1.TypeVariableSubstitutions[Index].NegativeType != Class2.TypeVariableSubstitutions[Index].NegativeType
+							|| Class1.TypeVariableSubstitutions[Index].PositiveType != Class2.TypeVariableSubstitutions[Index].PositiveType)
+						{
+							return true;
+						}
+					}
+				}
+			}
+			return false;
+		}
+		case ETypeKind::Option:
+			return HasPair(Normal1.As<FOptionType>()->ValueType, Normal2.As<FOptionType>()->ValueType);
+		case ETypeKind::Array:
+			return HasPair(Normal1.As<FArrayType>()->InnerType, Normal2.As<FArrayType>()->InnerType);
+		case ETypeKind::Generator:
+			return HasPair(Normal1.As<FGeneratorType>()->InnerType, Normal2.As<FGeneratorType>()->InnerType);
+		case ETypeKind::Map:
+			return HasPair(Normal1.As<FMapType>()->KeyType, Normal2.As<FMapType>()->KeyType) || HasPair(Normal1.As<FMapType>()->ValueType, Normal2.As<FMapType>()->ValueType);
+		case ETypeKind::Pointer:
+			return HasPair(Normal1.As<FPointerType>()->NegativeValueType, Normal2.As<FPointerType>()->NegativeValueType)
+				|| HasPair(Normal1.As<FPointerType>()->PositiveValueType, Normal2.As<FPointerType>()->PositiveValueType);
+		case ETypeKind::Reference:
+			return HasPair(Normal1.As<FReferenceType>()->NegativeValueType, Normal2.As<FReferenceType>()->NegativeValueType)
+				|| HasPair(Normal1.As<FReferenceType>()->PositiveValueType, Normal2.As<FReferenceType>()->PositiveValueType);
+		case ETypeKind::TypeType:
+			return HasPair(Normal1.As<FTypeType>()->NegativeType, Normal2.As<FTypeType>()->NegativeType) || HasPair(Normal1.As<FTypeType>()->PositiveType, Normal2.As<FTypeType>()->PositiveType);
+		case ETypeKind::Named:
+			return Normal1.As<FNamedType>()->Name == Normal2.As<FNamedType>()->Name && HasPair(Normal1.As<FNamedType>()->ValueType, Normal2.As<FNamedType>()->ValueType);
+		case ETypeKind::Function:
+			return HasPair(Normal1.As<FFunctionType>()->ParamsType, Normal2.As<FFunctionType>()->ParamsType)
+				|| HasPair(Normal1.As<FFunctionType>()->ReturnType, Normal2.As<FFunctionType>()->ReturnType);
+		case ETypeKind::Tuple:
+		{
+			// The elements with no name by where they are, the named ones by their name
+			const FTupleType& Tuple1 = *Normal1.As<FTupleType>();
+			const FTupleType& Tuple2 = *Normal2.As<FTupleType>();
+			for (int32 Index = 0; Index < FMath::Min(Tuple1.FirstNamedIndex, Tuple2.FirstNamedIndex); ++Index)
+			{
+				if (HasPair(Tuple1.Elements[Index], Tuple2.Elements[Index]))
+				{
+					return true;
+				}
+			}
+			for (int32 Index1 = Tuple1.FirstNamedIndex; Index1 < Tuple1.Elements.Num(); ++Index1)
+			{
+				for (int32 Index2 = Tuple2.FirstNamedIndex; Index2 < Tuple2.Elements.Num(); ++Index2)
+				{
+					if (HasPair(Tuple1.Elements[Index1], Tuple2.Elements[Index2]))
+					{
+						return true;
+					}
+				}
+			}
+			return false;
+		}
+		case ETypeKind::Slot:
+			// No output of a query has one
+			checkNoEntry();
+			return false;
+		case ETypeKind::Unknown:
+		case ETypeKind::False:
+		case ETypeKind::True:
+		case ETypeKind::Void:
+		case ETypeKind::Any:
+		case ETypeKind::Comparable:
+		case ETypeKind::Logic:
+		case ETypeKind::Int:
+		case ETypeKind::Rational:
+		case ETypeKind::Float:
+		case ETypeKind::Char8:
+		case ETypeKind::Char32:
+		case ETypeKind::Path:
+		case ETypeKind::Range:
+		case ETypeKind::Module:
+		case ETypeKind::Enumeration:
+		case ETypeKind::Variable:
+		case ETypeKind::Persistable:
+		case ETypeKind::Union:
+		case ETypeKind::Object:
+		case ETypeKind::Alias:
+		default:
+			return false;
+		}
+	}
+
+	static bool HasInstancePair(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, uint32 UploadedAtFNVersion, const TQueryHandle<FType>& Type1, const TQueryHandle<FType>& Type2)
+	{
+		FTypeRelationContext RelationContext{Context, Project, UploadedAtFNVersion};
+		FTypePairs Visited;
+		return HasInstancePair(RelationContext, Type1, Type2, Visited);
+	}
+
+	// The relations `semacompare` lists of two definitions: the first's type against the second's
+	static void TypeRelationsTextQuery(IQueryContext& Context, TOutputHandle<FTypeRelationsText> OutHandle, TQueryHandle<FDesugaredProject> Project, uint32 UploadedAtFNVersion,
+		TQueryHandle<FType> PositiveType1, TQueryHandle<FType> PositiveType2, TQueryHandle<FType> NegativeType2)
+	{
+		using FRelation = ESubtype(FTypeRelationContext&, const TQueryHandle<FType>&, const TQueryHandle<FType>&);
+		const auto Relate = [&Context, &Project, UploadedAtFNVersion](FRelation* Relation, const TQueryHandle<FType>& Type1, const TQueryHandle<FType>& Type2)
+		{
+			FTypeRelationContext RelationContext{Context, Project, UploadedAtFNVersion};
+			return MakeAnswer(Relation(RelationContext, Type1, Type2), RelationContext);
+		};
+
+		FTypeRelationsText Text;
+		Text.Subtype = Relate(&::IsSubtype, PositiveType1, PositiveType2);
+		Text.Supertype = Relate(&::IsSubtype, PositiveType2, PositiveType1);
+		Text.Equivalent = Relate(&::IsEquivalent, PositiveType1, PositiveType2);
+		Text.Matches = Relate(&::Matches, PositiveType1, NegativeType2);
+		Text.bInstancePair = HasInstancePair(Context, Project, UploadedAtFNVersion, PositiveType1, PositiveType2);
+		OutHandle.Finalize(MoveTemp(Text));
+	}
+
+	// The join and the meet `semacompare` lists of two definitions: of the first's type and the second's
+	static void TypeJoinMeetTextQuery(IQueryContext& Context, TOutputHandle<FTypeJoinMeetText> OutHandle, TQueryHandle<FDesugaredProject> Project, uint32 UploadedAtFNVersion,
+		TQueryHandle<FType> PositiveType1, TQueryHandle<FType> PositiveType2, TQueryHandle<FType> NegativeType1, TQueryHandle<FType> NegativeType2)
+	{
+		using FCombine = TQueryHandle<FType>(FTypeRelationContext&, const TQueryHandle<FType>&, const TQueryHandle<FType>&);
+		const auto Combine = [&Context, &Project, UploadedAtFNVersion](FCombine* Function, const TQueryHandle<FType>& Type1, const TQueryHandle<FType>& Type2)
+		{
+			FTypeRelationContext RelationContext{Context, Project, UploadedAtFNVersion};
+			const TQueryHandle<FType> Type = Function(RelationContext, Type1, Type2);
+			if (Type.IsNullOrEmpty())
+			{
+				return uLang::CUTF8String("not handled: %s", RelationContext.NotHandled);
+			}
+			return DumpType(Type, true);
+		};
+
+		FTypeJoinMeetText Text;
+		Text.Join = Combine(&::Join, PositiveType1, PositiveType2);
+		Text.Meet = Combine(&::Meet, NegativeType1, NegativeType2);
+		Text.bInstancePair = HasInstancePair(Context, Project, UploadedAtFNVersion, PositiveType1, PositiveType2);
+		OutHandle.Finalize(MoveTemp(Text));
+	}
+
+	// Whether two types share no value, as `semacompare` lists it
+	static void TypeDistinctTextQuery(IQueryContext& Context, TOutputHandle<FTypeText> OutHandle, TQueryHandle<FDesugaredProject> Project, uint32 UploadedAtFNVersion,
+		TQueryHandle<FType> Type1, TQueryHandle<FType> Type2)
+	{
+		FTypeRelationContext RelationContext{Context, Project, UploadedAtFNVersion};
+		const ESubtype Answer = AreDomainsDistinct(RelationContext, Type1, Type2);
+		OutHandle.Finalize(FTypeText{MakeAnswer(Answer, RelationContext)});
+	}
+
+	// What Member, a member of a class, struct or interface, overrides
+	static void MemberOverridesTextQuery(IQueryContext& Context, TOutputHandle<FMemberOverridesText> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Member)
+	{
+		FMemberOverridesText Result;
+		TQueryHandle<FDefinition> Overridden;
+		Result.Kind = GetOverriddenDefinition(Context, Project, Member, Overridden);
+		if (Result.Kind == EOverrideLinkKind::Overrides)
+		{
+			bool bHasKind = false;
+			Result.Overridden = GetDefinitionText(Context, *Overridden.Get(), nullptr, bHasKind);
+		}
+		OutHandle.Finalize(MoveTemp(Result));
+	}
+
+	// Whether a lookup from the scope of Class finds what the class has of Name
+	static void ClassLookupKindTextQuery(IQueryContext& Context, TOutputHandle<FClassLookupKindText> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Class,
+		uLang::CUTF8String Name)
+	{
+		OutHandle.Finalize(FClassLookupKindText{GetClassOverrideLookupKind(Context, Project, Class, Name)});
+	}
+
+	// What the functions of the compiler that take a context say Definition is, a member of the source
+	static void DefinitionKindTextQuery(IQueryContext& Context, TOutputHandle<FDefinitionKindText> OutHandle, TQueryHandle<FDefinition> Definition)
+	{
+		const FDefinition& Declaration = *Definition.Get();
+
+		FDefinitionKindText Result;
+		Result.bHasKind = GetDefinitionKind(Context, Declaration, Result.Kind);
+
+		EClassDefinitionKind ClassKind = EClassDefinitionKind::Class;
+		if (GetClassMacroCall(Context, Declaration, ClassKind) != nullptr)
+		{
+			Result.ClassKind = ClassKind == EClassDefinitionKind::Struct ? "struct" : ClassKind == EClassDefinitionKind::Interface ? "interface" : "class";
+		}
+
+		Result.bScopedLevel = IsScopedLevelDefinition(Context, Declaration);
+		OutHandle.Finalize(MoveTemp(Result));
+	}
+
 	static void ReadQuery(IQueryContext& Context, TOutputHandle<FReadRecord> OutHandle, uLang::CUTF8String Path)
 	{
 		FReadRecord Record;
@@ -2434,6 +4430,36 @@ private:
 	// 1 - initial version
 	static constexpr uint32 TypeTextQueryVersion = 1;
 
+	// 1 - initial version
+	// 2 - each answer says whether its relation went through two instances of one parametric class
+	// 3 - no answer says so: whether the two types have two instances of one parametric type with other arguments at one place
+	// 4 - a type variable is its bounds there
+	static constexpr uint32 TypeRelationsTextQueryVersion = 4;
+
+	// 1 - initial version
+	// 2 - not handled where the join or the meet has an instance and one of the two is a function with a type variable in an
+	//     argument of an instance
+	// 3 - the join and the meet of every two types that have one; each says whether it went through two instances of one
+	//     parametric class
+	// 4 - neither says so: whether the two types have two instances of one parametric type with other arguments at one place
+	// 5 - a type variable is its bounds there
+	static constexpr uint32 TypeJoinMeetTextQueryVersion = 5;
+
+	// 1 - initial version
+	// 2 - says whether the relation went through two instances of one parametric class
+	// 3 - the answer alone
+	static constexpr uint32 TypeDistinctTextQueryVersion = 3;
+
+	// 1 - initial version
+	// 2 - the kind of the definition, and which of class, struct and interface it is
+	static constexpr uint32 DefinitionKindTextQueryVersion = 2;
+
+	// 1 - initial version
+	static constexpr uint32 MemberOverridesTextQueryVersion = 1;
+
+	// 1 - initial version
+	static constexpr uint32 ClassLookupKindTextQueryVersion = 1;
+
 	static void RegisterQueries(IQuerySession& Session)
 	{
 		Session.RegisterQuery(&FSession::DesugarReportQuery, "DesugarReportQuery")
@@ -2444,6 +4470,34 @@ private:
 
 		Session.RegisterQuery(&FSession::TypeTextQuery, "TypeTextQuery")
 			.AddVersion(TypeTextQueryVersion);
+
+		FQueryRegistration& TypeRelationsText = Session.RegisterQuery(&FSession::TypeRelationsTextQuery, "TypeRelationsTextQuery")
+			.AddVersion(TypeRelationsTextQueryVersion);
+		AddTypeRelations(TypeRelationsText);
+		AddTypeDeclarationWords(TypeRelationsText);
+
+		FQueryRegistration& TypeJoinMeetText = Session.RegisterQuery(&FSession::TypeJoinMeetTextQuery, "TypeJoinMeetTextQuery")
+			.AddVersion(TypeJoinMeetTextQueryVersion);
+		AddTypeRelations(TypeJoinMeetText);
+		AddTypeDeclarationWords(TypeJoinMeetText);
+
+		FQueryRegistration& TypeDistinctText = Session.RegisterQuery(&FSession::TypeDistinctTextQuery, "TypeDistinctTextQuery")
+			.AddVersion(TypeDistinctTextQueryVersion);
+		AddTypeRelations(TypeDistinctText);
+		AddTypeDeclarationWords(TypeDistinctText);
+
+		FQueryRegistration& DefinitionKindText = Session.RegisterQuery(&FSession::DefinitionKindTextQuery, "DefinitionKindTextQuery")
+			.AddVersion(DefinitionKindTextQueryVersion);
+		AddAccessLevelAnalysis(DefinitionKindText);
+		AddTypeDeclarationWords(DefinitionKindText);
+
+		FQueryRegistration& MemberOverridesText = Session.RegisterQuery(&FSession::MemberOverridesTextQuery, "MemberOverridesTextQuery")
+			.AddVersion(MemberOverridesTextQueryVersion);
+		AddAccessLevelAnalysis(MemberOverridesText);
+		AddTypeDeclarationWords(MemberOverridesText);
+
+		Session.RegisterQuery(&FSession::ClassLookupKindTextQuery, "ClassLookupKindTextQuery")
+			.AddVersion(ClassLookupKindTextQueryVersion);
 	}
 	static inline const FQueryRegistrar QueryRegistrar{&FSession::RegisterQueries};
 
@@ -2573,8 +4627,8 @@ private:
 		PrintBuild(Record);
 	}
 
-	// Prints the Ast the Legacy analyzer left of one package of the last `legacybuild`
-	void PrintLegacyAst(const FString& PackageName) const
+	// Prints the Ast the Legacy analyzer left of one package of the last `legacybuild`, then the package's digest
+	void PrintLegacyAst(const FString& PackageName)
 	{
 		if (!LegacyBuild.HasProgram())
 		{
@@ -2598,6 +4652,32 @@ private:
 		for (const FString& Line : Lines)
 		{
 			UE_LOGF(LogVerseTestIncremental, Display, "%ls", *Line);
+		}
+
+		// Last: the generator changes the program
+		uLang::CUTF8String DigestText;
+		TArray<FGlitchRecord> DigestGlitches;
+		if (!LegacyBuild.PrintDigest(ToUtf8String(PackageName), DigestText, DigestGlitches))
+		{
+			UE_LOGF(LogVerseTestIncremental, Display, "No digest: the Legacy build has errors.");
+			return;
+		}
+		UE_LOGF(LogVerseTestIncremental, Display, "Digest of %ls, unfiltered:", *PackageName);
+		PrintDigestText(DigestText);
+		for (const FGlitchRecord& Glitch : DigestGlitches)
+		{
+			UE_LOGF(LogVerseTestIncremental, Display, "  digest glitch: %s", MakeGlitchFact(Glitch).Text.AsCString());
+		}
+	}
+
+	// A digest, line by line, empty lines too
+	static void PrintDigestText(const uLang::CUTF8String& Text)
+	{
+		TArray<FString> Lines;
+		ToFString(Text).ParseIntoArrayLines(Lines, /*bCullEmpty =*/false);
+		for (const FString& Line : Lines)
+		{
+			UE_LOGF(LogVerseTestIncremental, Display, "  | %ls", *Line);
 		}
 	}
 
@@ -2632,15 +4712,20 @@ private:
 		UE_LOGF(LogVerseTestIncremental, Display, "  desugar        Parse and desugar every source file through the queries, without compiling.");
 		UE_LOGF(LogVerseTestIncremental, Display, "  sema <package> Analyze one package through the queries. Lists what each source file declares, the type of");
 		UE_LOGF(LogVerseTestIncremental, Display, "                 each data definition, what its names resolve to, and the members of each module.");
+		UE_LOGF(LogVerseTestIncremental, Display, "                 Then the unfiltered digest of the package, with `# not handled: <reason>` in place of");
+		UE_LOGF(LogVerseTestIncremental, Display, "                 the lines of a definition the queries do not print yet.");
 		UE_LOGF(LogVerseTestIncremental, Display, "  legacybuild    Analyze the project with the Legacy compiler copy, which reads it from disk:");
 		UE_LOGF(LogVerseTestIncremental, Display, "                 no query runs and the overlay is not seen. What the queries are compared with.");
 		UE_LOGF(LogVerseTestIncremental, Display, "  legacyast <package>");
-		UE_LOGF(LogVerseTestIncremental, Display, "                 Print the Ast the Legacy analyzer left of one package of the last `legacybuild`.");
+		UE_LOGF(LogVerseTestIncremental, Display, "                 Print the Ast the Legacy analyzer left of one package of the last `legacybuild`, then the");
+		UE_LOGF(LogVerseTestIncremental, Display, "                 unfiltered digest its generator makes of the package, if the build has no error.");
 		UE_LOGF(LogVerseTestIncremental, Display, "  semacompare <package>");
 		UE_LOGF(LogVerseTestIncremental, Display, "                 `sema`, then each fact of the package's data definitions next to what the Legacy analyzer");
 		UE_LOGF(LogVerseTestIncremental, Display, "                 found in the last `legacybuild`: same, legacy only, or queries only.");
-		UE_LOGF(LogVerseTestIncremental, Display, "                 Then each line of the identifier dump next to Legacy's: same, different, not handled,");
-		UE_LOGF(LogVerseTestIncremental, Display, "                 legacy only, or queries only, with a totals line of their own.");
+		UE_LOGF(LogVerseTestIncremental, Display, "                 Then the relations between the types of adjacent definitions and each line of the");
+		UE_LOGF(LogVerseTestIncremental, Display, "                 identifier dump next to Legacy's: same, different, not handled, legacy only, or queries");
+		UE_LOGF(LogVerseTestIncremental, Display, "                 only, each with a totals line of its own. Then each line of the digest next to Legacy's,");
+		UE_LOGF(LogVerseTestIncremental, Display, "                 by the definition it is of and not by where it is, with a totals line of its own.");
 		UE_LOGF(LogVerseTestIncremental, Display, "  read <path>    Read one file through the query based compiler.");
 		UE_LOGF(LogVerseTestIncremental, Display, "  overlay [dir]  Read the project's files from dir where it has one at the same relative path.");
 		UE_LOGF(LogVerseTestIncremental, Display, "                 With no argument, removes the overlay.");
@@ -2686,6 +4771,9 @@ private:
 	bool bDesugarFailed = false;
 	bool bTestFailed = false;
 
+	// A `semacompare` had a line of a tally that is `different`, `legacy only` or `queries only`
+	bool bSemaCompareFailed = false;
+
 	// The Legacy compiler copy's last analysis of the open project
 	FLegacyBuild LegacyBuild;
 	bool bLegacyBuildFailed = false;
@@ -2695,6 +4783,9 @@ private:
 
 	// The identifier dump of the last `sema`
 	TArray<FPlacedIdentifier> SemaIdentifiers;
+
+	// The digest of the package of the last `sema`
+	uLang::CUTF8String SemaDigest;
 
 	// The modules whose names the last `sema` printed
 	TArray<uLang::CUTF8String> SemaModulePaths;
@@ -2778,6 +4869,20 @@ AUTORTFM_DISABLE int main(int ArgC, char* ArgV[])
 		UE_LOGF(LogVerseTestIncremental, Display, "verse.EnableUnions is off. Only on is supported.");
 		return 1;
 	}
+
+	// Every command compiles with what the runner of the test scripts turns on (RunTestScripts): reactive programming and
+	// map removal. The engine's console variables are not in this program.
+	const auto TurnOn = [](const TCHAR* Name, const TCHAR* Help)
+	{
+		IConsoleVariable* Variable = IConsoleManager::Get().FindConsoleVariable(Name);
+		if (Variable == nullptr)
+		{
+			Variable = IConsoleManager::Get().RegisterConsoleVariable(Name, false, Help);
+		}
+		Variable->Set(true);
+	};
+	TurnOn(TEXT("verse.EnableReactiveProgramming"), TEXT("Whether reactive programming is available to every Verse program."));
+	TurnOn(TEXT("verse.EnableMapRemoval"), TEXT("Whether `set M[K] : false` removes a key from a map."));
 
 	FSession Session(Dialect);
 

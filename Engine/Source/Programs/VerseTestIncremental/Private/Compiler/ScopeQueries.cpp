@@ -10,6 +10,8 @@
 
 #include "Templates/UnrealTemplate.h"
 
+// LSA: Legacy/SemanticAnalyzer/LegacySemanticAnalyzer.cpp
+
 // 1 - initial version
 // 2 - the key of a snippet has the package and module path of its part, and no parent; only the program has the project
 // 3 - the part of a `module{..}` definition, keyed by the definition and the scope it is written in
@@ -198,7 +200,7 @@ void ScopeQuery(IQueryContext& Context, TOutputHandle<FScope> OutHandle, FScopeK
 		// As CreateFunction of AnalyzeFunctionDefinition (LSA:9737): in the scope the function is written in, whose package is
 		// what CScope::GetPackage finds
 		// TODO: the scope of a `type{..}` is between its function and the scope it is in (CreateNestedTypeScope, LSA:8069): it has
-		// the function, `_`, and the data of `type{X:t where ..}`. It comes with body scopes, which are outside the name lookup run.
+		// the function, `_`, and the data of `type{X:t where ..}`. It comes with body scopes.
 		Scope.Function = Key.Function;
 		Scope.Parent = Key.Function.Get()->Scope;
 		Scope.Package = Scope.Parent.Get()->Package;

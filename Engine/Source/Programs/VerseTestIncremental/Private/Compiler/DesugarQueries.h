@@ -13,8 +13,10 @@
 #include "QueryEngine/QueryContext.h"
 
 #include "Containers/Array.h"
+#include "Containers/ArrayView.h"
 #include "HAL/Platform.h"
 
+#include "uLang/Common/Text/TextRange.h"
 #include "uLang/Common/Text/UTF8String.h"
 
 // The Ast of a top-level member of a snippet
@@ -85,8 +87,11 @@ struct FDesugaredModule
 
 	TArray<TQueryHandle<FDesugaredSnippet>> Snippets;
 	TArray<TQueryHandle<FDesugaredModule>> Submodules;
+
+	// How many of the snippets are before each submodule in a body of a test script. Empty of a directory: all of them.
+	TArray<int32> SubmodulePlaces;
 };
-NESS_REFLECT_STRUCT(, FDesugaredModule, void, Name, bLegacyPublic, Snippets, Submodules);
+NESS_REFLECT_STRUCT(, FDesugaredModule, void, Name, bLegacyPublic, Snippets, Submodules, SubmodulePlaces);
 
 // The module Layout describes.
 // The settings are those of the module's package: its snippets are filtered if bFilter, as FilterSnippetQuery says.
@@ -137,6 +142,24 @@ struct FCompilationUnit
 	TArray<FCompilationUnitPackage> Packages;
 };
 NESS_REFLECT_STRUCT(, FCompilationUnit, void, Packages);
+
+// Sets the versions the snippets of a package with Settings are desugared with, as DesugarPackage of the legacy desugarer:
+// the Verse version it states or the default, and the upload version it states or DefaultUploadedAtFNVersion.
+void SetPackageVersions(FDesugaredPackage& Package, const VerseLegacy::CSourcePackage::SSettings& Settings, uint32 DefaultUploadedAtFNVersion);
+
+// Sets the dependencies of each of Packages, as DesugarProject of the legacy desugarer resolves them: the first package of
+// the name, those of EarlierPackages first, which are in units of their own. Returns, for each package, the indices in
+// Packages of those it depends on. A name no package has is a glitch, at the package's place in Whences if given, unless the
+// package is a constraint.
+TArray<TArray<int32>> ResolvePackageDependencies(TArray<FCompilationUnitPackage>& Packages, TConstArrayView<TQueryHandle<FDesugaredPackage>> EarlierPackages,
+	TConstArrayView<uLang::STextRange> Whences, TArray<FGlitchRecord>& OutGlitches);
+
+// The compilation units of Packages, as DesugarProject of the legacy desugarer makes them: a unit comes after the units it
+// depends on. Dependencies has, for each package, the indices in Packages of those it depends on. Packages of one unit that
+// have different roles, or of which one allows native definitions, are glitches, at the place in Whences of the unit's first
+// package if given.
+TArray<TQueryHandle<FCompilationUnit>> MakeCompilationUnits(IQueryContext& Context, TArray<FCompilationUnitPackage>&& Packages, const TArray<TArray<int32>>& Dependencies,
+	TConstArrayView<uLang::STextRange> Whences, TArray<FGlitchRecord>& OutGlitches);
 
 struct FDesugaredProject
 {

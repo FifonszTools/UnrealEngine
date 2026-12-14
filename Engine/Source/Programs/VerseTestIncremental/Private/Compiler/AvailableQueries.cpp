@@ -3,6 +3,7 @@
 
 #include "Compiler/AvailableQueries.h"
 
+#include "Compiler/AccessLevelQueries.h"
 #include "Compiler/Ast/Expression.h"
 #include "Compiler/BuiltInQueries.h"
 #include "Compiler/Legacy/Parser/ReservedSymbols.h"
@@ -18,10 +19,14 @@
 
 #include "uLang/Common/Text/UTF8String.h"
 
+// LSA: Legacy/SemanticAnalyzer/LegacySemanticAnalyzer.cpp
+
 // 1 - initial version
 // 2 - a member of a class, struct or interface and an enumerator have what their own attributes say, and a class or interface
 //     around a definition gives its version only where there is none yet
-static constexpr uint32 GDefinitionAvailableVersionQueryVersion = 2;
+// 3 - of a module whose first explicit definition is not known, the version each explicit definition says, or none where
+//     they differ
+static constexpr uint32 GDefinitionAvailableVersionQueryVersion = 3;
 
 struct FAvailableWords
 {
@@ -183,8 +188,14 @@ static FAvailableVersion GetDefinitionNodeVersion(const FAvailableWords& Words, 
 	return Version;
 }
 
-// As GetAvailableAttributeVersion of a definition (LegacyAvailableAttributeUtils.cpp:130-151): what its own `@available` says
-static FAvailableVersion GetOwnAvailableVersion(IQueryContext& Context, const TQueryHandle<FDefinition>& DefinitionHandle)
+FAvailableVersion GetModuleDefinitionAvailableVersion(IQueryContext& Context, const VerseInc::CExprDefinition& Definition, bool bWithName)
+{
+	const FAvailableWords& Words = *Context.GetQueryData<FAvailableWords>();
+	bool bFound = false;
+	return bWithName ? GetDefinitionNodeVersion(Words, Definition, false) : FindAvailableAttributeVersion(Words, Definition, bFound);
+}
+
+FAvailableVersion GetOwnAvailableVersion(IQueryContext& Context, const TQueryHandle<FDefinition>& DefinitionHandle)
 {
 	const FAvailableWords& Words = *Context.GetQueryData<FAvailableWords>();
 	const FDefinition& Definition = *DefinitionHandle.Get();
@@ -216,17 +227,42 @@ static FAvailableVersion GetOwnAvailableVersion(IQueryContext& Context, const TQ
 	{
 		// As CModule::GetEarlyAvailableVersion: of the access attributes of its first explicit `module{..}` definition, those of
 		// the name before those of the definition (AnalyzeMacroCall_Module, LSA:5207-5220). A directory has no attributes.
-		const FModulePart* Explicit = Definition.Module.Get()->Parts.FindByPredicate([](const FModulePart& Part) { return !Part.Definition.Identity.IsZero() && Part.bExplicitDefinition; });
-		if (Explicit == nullptr)
+		const auto GetPartVersion = [&Words](const FModulePart& Part)
 		{
-			return FAvailableVersion();
-		}
-		const VerseInc::CExpressionBase* Node = Explicit->Definition.Get()->Node.Get();
-		if (Node == nullptr || Node->GetNodeType() != VerseInc::EAstNodeType::Definition)
+			const VerseInc::CExpressionBase* Node = Part.Definition.Get()->Node.Get();
+			if (Node == nullptr || Node->GetNodeType() != VerseInc::EAstNodeType::Definition)
+			{
+				return FAvailableVersion();
+			}
+			return GetDefinitionNodeVersion(Words, static_cast<const VerseInc::CExprDefinition&>(*Node), false);
+		};
+
+		const FModuleParts& Module = *Definition.Module.Get();
+		const FModulePart* NodePart = nullptr;
+		if (!GetModuleNodePart(Module, NodePart))
 		{
-			return FAvailableVersion();
+			// Which explicit definition is the first is not known: the version is known where each of them says the same
+			FAvailableVersion Version;
+			bool bAny = false;
+			for (const FModulePart& Part : Module.Parts)
+			{
+				if (Part.Definition.Identity.IsZero() || !Part.bExplicitDefinition)
+				{
+					continue;
+				}
+				const FAvailableVersion PartVersion = GetPartVersion(Part);
+				if (bAny && (PartVersion.bHasVersion != Version.bHasVersion || PartVersion.Version != Version.Version))
+				{
+					// TODO: the version of the definition the legacy compiler comes to first (LSA:5207-5220, 4368-4386). The
+					// version has no not handled answer: every lookup reads it (IsDefinitionVisibleFromPackage).
+					return FAvailableVersion();
+				}
+				Version = PartVersion;
+				bAny = true;
+			}
+			return Version;
 		}
-		return GetDefinitionNodeVersion(Words, static_cast<const VerseInc::CExprDefinition&>(*Node), false);
+		return NodePart != nullptr && NodePart->bExplicitDefinition ? GetPartVersion(*NodePart) : FAvailableVersion();
 	}
 
 	if (IsFunctionMember(Definition))
@@ -298,8 +334,24 @@ void DefinitionAvailableVersionQuery(IQueryContext& Context, TOutputHandle<FAvai
 	OutHandle.Finalize(MoveTemp(Result));
 }
 
+uint64 GetCombinedAvailableVersion(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Definition)
+{
+	// As CalculateCombinedAvailableAttributeVersion (LegacyAvailableAttributeUtils.cpp:158-190): each scope around the
+	// definition that is a definition. The class of a parametric type has no attributes (LSA:5584).
+	uint64 Result = 0;
+	for (TQueryHandle<FDefinition> DefinitionIt = Definition; !DefinitionIt.Identity.IsZero(); DefinitionIt = GetEnclosingDefinition(Context, Project, *DefinitionIt.Get()))
+	{
+		const FAvailableVersion Version = GetOwnAvailableVersion(Context, DefinitionIt);
+		if (Version.bHasVersion)
+		{
+			Result = FMath::Max(Result, Version.Version);
+		}
+	}
+	return Result;
+}
+
 // As Definition._EnclosingScope.GetPackage() (LegacySemanticScope.cpp:210-224). Null where the scope is in no package.
-static TQueryHandle<FDesugaredPackage> GetEnclosingScopePackage(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FDefinition& Definition)
+TQueryHandle<FDesugaredPackage> GetEnclosingScopePackage(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FDefinition& Definition)
 {
 	if (IsModule(Definition))
 	{
@@ -319,6 +371,69 @@ static TQueryHandle<FDesugaredPackage> GetEnclosingScopePackage(IQueryContext& C
 		return TQueryHandle<FDesugaredPackage>();
 	}
 	return Definition.Scope.Get()->Package;
+}
+
+// The legacy compiler matches an analyzed attribute by its class (IsIdentifierHack, LegacyAttributable.cpp:11-48)
+// TODO: read the attribute's resolved class once a query answers it
+bool IsAvailableVersionByName(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Start)
+{
+	const FBuiltInTable& Table = *Context.Execute(BuiltInTableQuery).Get();
+	for (TQueryHandle<FDefinition> DefinitionIt = Start; !DefinitionIt.Identity.IsZero(); DefinitionIt = GetEnclosingDefinition(Context, Project, *DefinitionIt.Get()))
+	{
+		// The definition that has the attributes: of a module its first explicit `module{..}` definition
+		TQueryHandle<FDefinition> Attributed = DefinitionIt;
+		if (IsModule(*DefinitionIt.Get()))
+		{
+			const FModulePart* NodePart = nullptr;
+			if (!GetModuleNodePart(*DefinitionIt.Get()->Module.Get(), NodePart))
+			{
+				// Which definition is the first explicit one is not known
+				return false;
+			}
+			if (NodePart == nullptr || !NodePart->bExplicitDefinition)
+			{
+				continue;
+			}
+			Attributed = NodePart->Definition;
+		}
+		else if (!IsSourceMember(*DefinitionIt.Get()))
+		{
+			// A built-in definition has the version the table says
+			continue;
+		}
+
+		const FDefinitionAttributes& Attributes = *Context.Execute(DefinitionAttributesQuery, Project, Attributed).Get();
+		if (Attributes.bNotHandled)
+		{
+			return false;
+		}
+		for (const FDefinitionAttribute& Attribute : Attributes.Attributes)
+		{
+			if (Attribute.bNotHandled)
+			{
+				// It may be the class written another way: with a qualifier, through an alias, as a member of its module
+				return false;
+			}
+			if (Attribute.bName || !IsAttributeClass(Attribute, Table.AvailableClass))
+			{
+				continue;
+			}
+
+			// The name has to mean the built-in class where the attribute is analyzed, of an enumerator from the scope
+			// its enumeration is in: with no definition of the name the legacy compiler has no version
+			const FDefinition& Declaration = *Attributed.Get();
+			const bool bEnumerator = Declaration.Scope.Get()->Kind == EScopeKind::Enumeration;
+			const FAccessAttributes Access = bEnumerator ? FAccessAttributes() : GetAccessAttributes(Context, Attributed);
+			const TQueryHandle<FScope> Scope = bEnumerator ? GetAttributeScope(Context, Declaration.Scope.Get()->Parent) : Access.Scope;
+			const VerseInc::CExpressionBase* Expression = SAstNodeRef{Declaration.Node.Member, Attribute.Node}.Get();
+			if (Expression == nullptr || Scope.Identity.IsZero()
+				|| !MeansAccessSpecifierClass(Context, Scope, *Expression, bEnumerator ? &LookupName : Access.LookupNameFunction))
+			{
+				return false;
+			}
+		}
+	}
+	return true;
 }
 
 bool IsDefinitionVisibleFromPackage(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Definition, const TQueryHandle<FDesugaredPackage>& PackageHandle)

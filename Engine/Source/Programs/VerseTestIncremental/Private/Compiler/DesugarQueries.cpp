@@ -20,6 +20,8 @@
 #include "Compiler/Legacy/SourceProject/VerseScope.h"
 #include "Compiler/Legacy/SourceProject/VerseVersion.h"
 
+// LSA: Legacy/SemanticAnalyzer/LegacySemanticAnalyzer.cpp
+
 // 1 - initial version
 // 2 - the nodes of the Ast have ids
 // 3 - a number literal has what the desugarer parses of it
@@ -33,7 +35,8 @@ static constexpr uint32 GDesugarMemberQueryVersion = 1;
 
 // 1 - initial version
 // 2 - takes the module's own layout handle
-static constexpr uint32 GDesugarModuleQueryVersion = 2;
+// 3 - FDesugaredModule has the places of its submodules among its snippets: none of a directory
+static constexpr uint32 GDesugarModuleQueryVersion = 3;
 
 // 1 - initial version
 // 2 - a package compiled from its digest has a root module whose one snippet is the digest
@@ -42,7 +45,8 @@ static constexpr uint32 GDesugarPackageQueryVersion = 2;
 // 1 - initial version
 // 2 - takes the build's dialect: in a BPVerse build every package is BPVerse
 // 3 - reads the build's settings from BuildSettingsQuery
-static constexpr uint32 GDesugarProjectQueryVersion = 3;
+// 4 - reports the packages of one compilation unit that have different roles or allow native definitions
+static constexpr uint32 GDesugarProjectQueryVersion = 4;
 
 static void RegisterDesugarQueries(IQuerySession& Session)
 {
@@ -223,8 +227,7 @@ void DesugarPackageQuery(IQueryContext& Context, TOutputHandle<FDesugaredPackage
 	FDesugaredPackage Desugared;
 	Desugared.Settings = Settings;
 	Desugared.Dialect = Dialect;
-	Desugared.EffectiveVerseVersion = PackageSettings._VerseVersion.Get(VerseLegacy::Verse::Version::Default);
-	Desugared.UploadedAtFNVersion = PackageSettings.GetUploadedAtFNVersion(UploadedAtFNVersion);
+	SetPackageVersions(Desugared, PackageSettings, UploadedAtFNVersion);
 	Desugared.Glitches = Modules->Glitches;
 
 	if (Desugared.EffectiveVerseVersion < VerseLegacy::Verse::Version::Minimum
@@ -258,77 +261,73 @@ void DesugarPackageQuery(IQueryContext& Context, TOutputHandle<FDesugaredPackage
 	OutHandle.Finalize(MoveTemp(Desugared));
 }
 
-// As DesugarProject of the legacy desugarer
-void DesugarProjectQuery(IQueryContext& Context, TOutputHandle<FDesugaredProject> OutHandle, uLang::CUTF8String ProjectPath)
+void SetPackageVersions(FDesugaredPackage& Package, const VerseLegacy::CSourcePackage::SSettings& Settings, uint32 DefaultUploadedAtFNVersion)
 {
-	const FBuildSettings Settings = *Context.Execute(BuildSettingsQuery).Get();
-	const uint32 UploadedAtFNVersion = Settings.UploadedAtFNVersion;
-	const VerseLegacy::EVerseDialect BuildDialect = Settings.Dialect;
-	const FVstFilterSettings FilterSettings{Settings.bTargetVerseVM, Settings.bUObjectLeniency, Settings.bQualifyIdentifiers};
+	Package.EffectiveVerseVersion = Settings._VerseVersion.Get(VerseLegacy::Verse::Version::Default);
+	Package.UploadedAtFNVersion = Settings.GetUploadedAtFNVersion(DefaultUploadedAtFNVersion);
+}
 
-	const FProjectLayout* Layout = Context.Execute(ProjectLayoutQuery, ProjectPath).Get();
+// As the first half of DesugarProject of the legacy desugarer
+TArray<TArray<int32>> ResolvePackageDependencies(TArray<FCompilationUnitPackage>& Packages, TConstArrayView<TQueryHandle<FDesugaredPackage>> EarlierPackages,
+	TConstArrayView<uLang::STextRange> Whences, TArray<FGlitchRecord>& OutGlitches)
+{
+	const auto HasName = [](const TQueryHandle<FDesugaredPackage>& Package, const uLang::CUTF8String& Name) { return Package.Get()->Settings.Get()->Name == Name; };
 
-	FDesugaredProject Project;
-	Project.Name = uLang::FilePathUtils::GetNameFromFileOrDir(ProjectPath);
-	Project.Glitches = Layout->Glitches;
+	TArray<TArray<int32>> Dependencies;
+	Dependencies.SetNum(Packages.Num());
+	for (int32 Index = 0; Index < Packages.Num(); ++Index)
+	{
+		const FPackageSettings& PackageSettings = *Packages[Index].Package.Get()->Settings.Get();
+		for (const uLang::CUTF8String& DependencyName : PackageSettings.Settings._DependencyPackages)
+		{
+			const TQueryHandle<FDesugaredPackage>* EarlierPackage = EarlierPackages.FindByPredicate([&](const TQueryHandle<FDesugaredPackage>& Package) { return HasName(Package, DependencyName); });
+			const int32 DependencyIndex = Packages.IndexOfByPredicate([&](const FCompilationUnitPackage& Package) { return HasName(Package.Package, DependencyName); });
+			if (EarlierPackage != nullptr)
+			{
+				Packages[Index].Dependencies.Add(*EarlierPackage);
+			}
+			else if (DependencyIndex != INDEX_NONE)
+			{
+				Dependencies[Index].Add(DependencyIndex);
+				Packages[Index].Dependencies.Add(Packages[DependencyIndex].Package);
+			}
+			else if (PackageSettings.Settings._Role != VerseLegacy::ConstraintPackageRole)
+			{
+				// On the package's node, which has no path
+				OutGlitches.Add(MakeGlitchRecord(VerseLegacy::SGlitch(
+					VerseLegacy::SGlitchResult(VerseLegacy::EDiagnostic::ErrSemantic_UnknownPackageDependency,
+						uLang::CUTF8String("Package `%s` specifies dependency `%s` which does not exist.", *PackageSettings.Name, *DependencyName)),
+					VerseLegacy::SGlitchLocus(uLang::CUTF8String(), Whences.IsEmpty() ? uLang::STextRange() : Whences[Index]))));
+			}
+		}
+	}
+	return Dependencies;
+}
 
+// As the second half of DesugarProject of the legacy desugarer
+TArray<TQueryHandle<FCompilationUnit>> MakeCompilationUnits(IQueryContext& Context, TArray<FCompilationUnitPackage>&& Packages, const TArray<TArray<int32>>& Dependencies,
+	TConstArrayView<uLang::STextRange> Whences, TArray<FGlitchRecord>& OutGlitches)
+{
 	// One per package, for Tarjan's algorithm
 	struct FPackageVertex
 	{
-		const FPackageSettings* Settings = nullptr;
 		FCompilationUnitPackage Package;
-		TArray<int32> Dependencies; // Indices of the vertices this package depends on
 		int32 DepthIndex = INDEX_NONE;
 		int32 LowLink = INDEX_NONE;
 		bool bOnStack = false;
 	};
 	TArray<FPackageVertex> Vertices;
-
-	// As CSourceProject::ComputePackageDialects, a BPVerse build overrides the dialect of every package.
-	TQueryHandle<FPackageDialect> BuildDialectHandle;
-	if (BuildDialect == VerseLegacy::EVerseDialect::BPVerse)
+	for (FCompilationUnitPackage& Package : Packages)
 	{
-		const TOutputHandle<FPackageDialect> Handle = Context.CreateHandle<FPackageDialect>();
-		Handle.Finalize(FPackageDialect{BuildDialect});
-		BuildDialectHandle = Handle;
-	}
-
-	for (const FProjectPackage& Package : Layout->Packages)
-	{
-		FPackageVertex& Vertex = Vertices.AddDefaulted_GetRef();
-		Vertex.Settings = Package.Settings.Get();
-		const TQueryHandle<FPackageDialect>& Dialect = BuildDialect == VerseLegacy::EVerseDialect::BPVerse ? BuildDialectHandle : Package.Dialect;
-		Vertex.Package.Package = Context.Execute(DesugarPackageQuery, Package.Settings, Package.Files, Dialect, UploadedAtFNVersion, FilterSettings);
-	}
-
-	VerseLegacy::CDiagnostics Diagnostics;
-	for (FPackageVertex& Vertex : Vertices)
-	{
-		for (const uLang::CUTF8String& DependencyName : Vertex.Settings->Settings._DependencyPackages)
-		{
-			const int32 DependencyIndex = Vertices.IndexOfByPredicate([&DependencyName](const FPackageVertex& Dependency) { return Dependency.Settings->Name == DependencyName; });
-			if (DependencyIndex != INDEX_NONE)
-			{
-				Vertex.Dependencies.Add(DependencyIndex);
-				Vertex.Package.Dependencies.Add(Vertices[DependencyIndex].Package.Package);
-			}
-			else if (Vertex.Settings->Settings._Role != VerseLegacy::ConstraintPackageRole)
-			{
-				Diagnostics.AppendGlitch({VerseLegacy::EDiagnostic::ErrSemantic_UnknownPackageDependency,
-					uLang::CUTF8String("Package `%s` specifies dependency `%s` which does not exist.", *Vertex.Settings->Name, *DependencyName)});
-			}
-		}
-	}
-	for (const uLang::TSRef<VerseLegacy::SGlitch>& Glitch : Diagnostics.GetGlitches())
-	{
-		Project.Glitches.Add(MakeGlitchRecord(*Glitch));
+		Vertices.AddDefaulted_GetRef().Package = MoveTemp(Package);
 	}
 
 	// Tarjan's algorithm: each strongly connected component is a compilation unit.
 	// It searches depth first, so a unit is made after the units it depends on.
+	TArray<TQueryHandle<FCompilationUnit>> Units;
 	TArray<int32> Stack;
 	int32 CurrentDepthIndex = 0;
-	auto StrongConnect = [&Context, &Project, &Vertices, &Stack, &CurrentDepthIndex](int32 V, const auto& StrongConnectRef) -> void
+	auto StrongConnect = [&Context, &Units, &Vertices, &Dependencies, &Stack, &CurrentDepthIndex, &Whences, &OutGlitches](int32 V, const auto& StrongConnectRef) -> void
 	{
 		{
 			FPackageVertex& Vertex = Vertices[V];
@@ -337,7 +336,7 @@ void DesugarProjectQuery(IQueryContext& Context, TOutputHandle<FDesugaredProject
 			Vertex.bOnStack = true;
 		}
 
-		for (int32 W : Vertices[V].Dependencies)
+		for (int32 W : Dependencies[V])
 		{
 			if (Vertices[W].DepthIndex == INDEX_NONE)
 			{
@@ -355,6 +354,7 @@ void DesugarProjectQuery(IQueryContext& Context, TOutputHandle<FDesugaredProject
 		if (Vertices[V].LowLink == Vertices[V].DepthIndex)
 		{
 			FCompilationUnit Unit;
+			const int32 First = Stack.Last();
 			int32 W;
 			do
 			{
@@ -363,12 +363,34 @@ void DesugarProjectQuery(IQueryContext& Context, TOutputHandle<FDesugaredProject
 				Unit.Packages.Add(MoveTemp(Vertices[W].Package));
 			} while (W != V);
 
-			// TODO: packages of one unit that do not have one role are ErrSemantic_PackageRoleMismatch, as a package compiled from its
-			// digest and a source package that depend on each other (AnalyzeCompilationUnit, LSA:4171-4187)
+			// As AnalyzeCompilationUnit (LSA:4186-4214): each package of the unit against its first, on the first's node
+			const uLang::STextRange Whence = Whences.IsEmpty() ? uLang::STextRange() : Whences[First];
+			const FPackageSettings& FirstSettings = *Unit.Packages[0].Package.Get()->Settings.Get();
+			for (int32 Index = 1; Index < Unit.Packages.Num(); ++Index)
+			{
+				const FPackageSettings& Settings = *Unit.Packages[Index].Package.Get()->Settings.Get();
+				if (Settings.Settings._Role != FirstSettings.Settings._Role)
+				{
+					OutGlitches.Add(MakeGlitchRecord(VerseLegacy::SGlitch(
+						VerseLegacy::SGlitchResult(VerseLegacy::EDiagnostic::ErrSemantic_PackageRoleMismatch,
+							uLang::CUTF8String("The packages `%s` and `%s` mutually depend on each other but have different package roles (%s and %s).",
+								*FirstSettings.Name, *Settings.Name, VerseLegacy::ToString(FirstSettings.Settings._Role), VerseLegacy::ToString(Settings.Settings._Role))),
+						VerseLegacy::SGlitchLocus(uLang::CUTF8String(), Whence))));
+				}
+				// As CAstPackage::_bAllowNative (LegacyDesugarer.cpp:169)
+				if (FirstSettings.Settings._VniDestDir.IsSet() || Settings.Settings._VniDestDir.IsSet())
+				{
+					OutGlitches.Add(MakeGlitchRecord(VerseLegacy::SGlitch(
+						VerseLegacy::SGlitchResult(VerseLegacy::EDiagnostic::ErrSemantic_NativePackageDependencyCycle,
+							uLang::CUTF8String("VNI packages must not participate in dependency cycles (the packages `%s` and `%s` mutually depend on each other).",
+								*FirstSettings.Name, *Settings.Name)),
+						VerseLegacy::SGlitchLocus(uLang::CUTF8String(), Whence))));
+				}
+			}
 
 			const TOutputHandle<FCompilationUnit> UnitHandle = Context.CreateHandle<FCompilationUnit>();
 			UnitHandle.Finalize(MoveTemp(Unit));
-			Project.CompilationUnits.Add(UnitHandle);
+			Units.Add(UnitHandle);
 		}
 	};
 	for (int32 Index = 0; Index < Vertices.Num(); ++Index)
@@ -378,6 +400,41 @@ void DesugarProjectQuery(IQueryContext& Context, TOutputHandle<FDesugaredProject
 			StrongConnect(Index, StrongConnect);
 		}
 	}
+	return Units;
+}
+
+// As DesugarProject of the legacy desugarer
+void DesugarProjectQuery(IQueryContext& Context, TOutputHandle<FDesugaredProject> OutHandle, uLang::CUTF8String ProjectPath)
+{
+	const FBuildSettings Settings = *Context.Execute(BuildSettingsQuery).Get();
+	const uint32 UploadedAtFNVersion = Settings.UploadedAtFNVersion;
+	const VerseLegacy::EVerseDialect BuildDialect = Settings.Dialect;
+	const FVstFilterSettings FilterSettings{Settings.bTargetVerseVM, Settings.bUObjectLeniency, Settings.bQualifyIdentifiers};
+
+	const FProjectLayout* Layout = Context.Execute(ProjectLayoutQuery, ProjectPath).Get();
+
+	FDesugaredProject Project;
+	Project.Name = uLang::FilePathUtils::GetNameFromFileOrDir(ProjectPath);
+	Project.Glitches = Layout->Glitches;
+
+	// As CSourceProject::ComputePackageDialects, a BPVerse build overrides the dialect of every package.
+	TQueryHandle<FPackageDialect> BuildDialectHandle;
+	if (BuildDialect == VerseLegacy::EVerseDialect::BPVerse)
+	{
+		const TOutputHandle<FPackageDialect> Handle = Context.CreateHandle<FPackageDialect>();
+		Handle.Finalize(FPackageDialect{BuildDialect});
+		BuildDialectHandle = Handle;
+	}
+
+	TArray<FCompilationUnitPackage> Packages;
+	for (const FProjectPackage& Package : Layout->Packages)
+	{
+		const TQueryHandle<FPackageDialect>& Dialect = BuildDialect == VerseLegacy::EVerseDialect::BPVerse ? BuildDialectHandle : Package.Dialect;
+		Packages.AddDefaulted_GetRef().Package = Context.Execute(DesugarPackageQuery, Package.Settings, Package.Files, Dialect, UploadedAtFNVersion, FilterSettings);
+	}
+
+	const TArray<TArray<int32>> Dependencies = ResolvePackageDependencies(Packages, {}, {}, Project.Glitches);
+	Project.CompilationUnits = MakeCompilationUnits(Context, MoveTemp(Packages), Dependencies, {}, Project.Glitches);
 
 	OutHandle.Finalize(MoveTemp(Project));
 }

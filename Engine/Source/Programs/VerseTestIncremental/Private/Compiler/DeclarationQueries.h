@@ -15,6 +15,11 @@
 
 #include "uLang/Common/Text/UTF8String.h"
 
+// LSA: Legacy/SemanticAnalyzer/LegacySemanticAnalyzer.cpp
+
+class FQueryRegistration;
+struct FGlitchList;
+
 // What a top-level member of a snippet, a member of the body of a `module{..}` or of a class, a parameter or type variable of
 // a function, or an enumerator declares, as far as its own syntax says
 enum class EDeclarationKind : uint8
@@ -22,7 +27,7 @@ enum class EDeclarationKind : uint8
 	// Not a definition, `using`, `block` or `assert keep`
 	NotADefinition,
 
-	// A definition whose left side cannot be defined
+	// A definition with no name: its left side cannot be defined (DefinitionQuery)
 	NotDefinable,
 
 	Using,
@@ -82,8 +87,11 @@ enum class EDefinitionSite : uint8
 
 	// A member of the body of an `enum` that is an identifier
 	Enumerator,
+
+	// A definition in an expression: a local of the root it is in
+	Local,
 };
-NESS_REFLECT_ENUM(, EDefinitionSite, Member, Parameter, TypeVariable, ClassMember, Enumerator);
+NESS_REFLECT_ENUM(, EDefinitionSite, Member, Parameter, TypeVariable, ClassMember, Enumerator, Local);
 
 // A definition, as CDefinition of the legacy compiler: a member of the source, a built-in definition, or a module.
 // Its handle is the definition's identity. A member that defines nothing, as `using`, has one too, which no lookup gives.
@@ -93,8 +101,11 @@ struct FDefinition
 	SAstNodeRef Node;
 
 	// The scope it is written in, as CDefinition::_EnclosingScope: a snippet, the part of a `module{..}` definition, its
-	// function's, or its class's or enumeration's
+	// function's, or its class's or enumeration's. Of a local the scope its root is analyzed in: no scope is its own.
 	TQueryHandle<FScope> Scope;
+
+	// Member of a built-in definition and of a module
+	EDefinitionSite Site = EDefinitionSite::Member;
 
 	EDeclarationKind Kind = EDeclarationKind::NotADefinition;
 
@@ -110,12 +121,18 @@ struct FDefinition
 	// The module this is, null if it is none. A `module{..}` member is no module: it gives one a part.
 	TQueryHandle<FModuleParts> Module;
 };
-NESS_REFLECT_STRUCT(, FDefinition, void, Node, Scope, Kind, Name, bVar, bLive, BuiltIn, Module);
+NESS_REFLECT_STRUCT(, FDefinition, void, Node, Scope, Site, Kind, Name, bVar, bLive, BuiltIn, Module);
 
 // What Member declares: a top-level member of the snippet, a member of the body of the `module{..}` definition or of the class,
-// a parameter or type variable of the function, or an enumerator of the enumeration, whose scope is Scope. Site says which of
-// these it is, and a node is asked for with one Site alone.
-// Reads the snippet's Ast alone: no name is resolved, nothing is reported, and Scope is not read.
+// a parameter or type variable of the function, or an enumerator of the enumeration, whose scope is Scope; or a definition in
+// an expression of a root that is analyzed in Scope, a local. Site says which of these it is, and a node is asked for with
+// one Site alone.
+// Reads the snippet's Ast alone: no name is resolved, and Scope is not read. Its glitch list has what the legacy compiler
+// reports of a member of a snippet or of the body of a `module{..}` that is no definition (ReportMemberThatIsNoDefinition),
+// and of such a member and of a member of a class the form of its left side: what cannot be defined (3549; AnalyzeDefinition,
+// AnalyzeTypeDefinition and AnalyzeImport of the legacy analyzer), and of a function square brackets (3621) and a tuple as
+// its context (3101; TryAnalyzeDefinitionLhs). TypeMembersQuery adds the list of each member of its class. Of a local the
+// analysis of its root reports.
 void DefinitionQuery(IQueryContext& Context, TOutputHandle<FDefinition> OutHandle, SAstNodeRef Member, TLazyQueryHandle<FScope> Scope, EDefinitionSite Site);
 
 // The definition the module of Project at Path is: one, however many parts it has. The module is not read.
@@ -133,6 +150,9 @@ bool IsSourceMember(const FDefinition& Definition);
 // A parameter or type variable of a function: a definition of the function's scope
 bool IsFunctionMember(const FDefinition& Definition);
 
+// A definition in an expression, which is of a control scope of its root: no member of Definition.Scope
+bool IsLocal(const FDefinition& Definition);
+
 // The module the declaration is in: the logical scope of the scope it is written in. Opens the scopes on the way.
 // Null of a parameter or type variable, whose logical scope is its function, and of a member of a class or an enumeration.
 TQueryHandle<FModuleParts> GetModule(const FDefinition& Declaration);
@@ -141,8 +161,46 @@ TQueryHandle<FModuleParts> GetModule(const FDefinition& Declaration);
 // Null if it is no identifier.
 const VerseInc::CExprIdentifierUnresolved* GetDefinedName(const VerseInc::CExprDefinition& Definition);
 
+// As the test of AnalyzeTypeDefinition (LSA:22616-22619): the left side of a type definition is `id` or `id(..)`, with no
+// `var`, no context and no value domain. A TypeDefinition or Module declaration is of that form, as DefinitionQuery makes it.
+bool IsTypeDefinitionLhsDefineable(const FDefinition& Declaration, const VerseInc::CExprDefinition& Definition);
+
 // As CIntrinsicSymbols::MakeExtensionFieldOpName of the legacy compiler: the name an extension method `(Lhs).Name(..)` is defined with
 uLang::CUTF8String MakeExtensionFieldOpName(const uLang::CUTF8StringView& Name);
+
+// As CIntrinsicSymbols of the legacy compiler (Legacy/Semantics/LegacySemanticProgram.cpp:181-191, 232-256): what the name
+// of an operator starts and ends with, the names of each kind that are not reserved, and the names of the operators a node
+// calls. Data of the analysis of an expression, and a member of the names DefinitionNameQuery and a type expression read.
+struct FOperatorNames
+{
+	uLang::CUTF8String OperatorOpNamePrefix;
+	uLang::CUTF8String PrefixOpNamePrefix;
+	uLang::CUTF8String PostfixOpNamePrefix;
+	uLang::CUTF8String OpNameSuffix;
+	TArray<uLang::CUTF8String> OperatorOpNames;
+	TArray<uLang::CUTF8String> PrefixOpNames;
+
+	// `prefix'-'`
+	uLang::CUTF8String Negate;
+
+	// By CExprBinaryArithmetic::EOp, as GetArithmeticOpName: `operator'+'`, `operator'-'`, `operator'*'`, `operator'/'`
+	TArray<uLang::CUTF8String> Arithmetic;
+
+	// By CExprComparison::EOp, as GetComparisonOpName: `operator'<'`, `'<='`, `'>'`, `'>='`, `'='`, `'<>'`
+	TArray<uLang::CUTF8String> Comparison;
+
+	// As _OpNameQuery and _OpNameCall: `operator'?'` and `operator'()'`
+	uLang::CUTF8String Query;
+	uLang::CUTF8String Call;
+};
+NESS_REFLECT_STRUCT(, FOperatorNames, void, OperatorOpNamePrefix, PrefixOpNamePrefix, PostfixOpNamePrefix, OpNameSuffix, OperatorOpNames, PrefixOpNames, Negate, Arithmetic, Comparison, Query,
+	Call);
+
+// The one place the names of the operators are written
+FOperatorNames MakeOperatorNames();
+
+// As IsReservedOperatorSymbol of the legacy analyzer: an operator's name that no definition and no use may have
+bool IsReservedOperatorSymbol(const FOperatorNames& Names, const uLang::CUTF8StringView& Name);
 
 // The name of a data definition. Null of an extension field `(Lhs).Name:t`, which is no data member, and of any other kind.
 const VerseInc::CExprIdentifierUnresolved* GetDataMemberName(const FDefinition& Declaration);
@@ -151,6 +209,9 @@ const VerseInc::CExprIdentifierUnresolved* GetDataMemberName(const FDefinition& 
 // definition, or the module. A parameter or type variable of `F` is "(/p/F:)t", a member of the class `c` or of the class
 // of the parametric type `c` "(/p/c:)X", and an enumerator of `e` "(/p/e:)A" (CScope::GetScopePath).
 uLang::CUTF8String GetQualifiedName(const FDefinition& Definition);
+
+// As CScope::GetScopePath of the legacy compiler: the names of the logical scopes from the program to Scope, "/p/c"
+uLang::CUTF8String GetScopePath(const TQueryHandle<FScope>& Scope);
 
 struct FSnippetDeclarations
 {
@@ -162,6 +223,25 @@ NESS_REFLECT_STRUCT(, FSnippetDeclarations, void, Declarations);
 
 // The declarations of the top-level members of Snippet, whose scope is Scope, which is not read
 void SnippetDeclarationsQuery(IQueryContext& Context, TOutputHandle<FSnippetDeclarations> OutHandle, TQueryHandle<FDesugaredSnippet> Snippet, TLazyQueryHandle<FScope> Scope);
+
+// As CDefinition::_ParentScopeOrdinal of the legacy compiler: where a definition is written among those of its snippet
+struct FDefinitionOrdinal
+{
+	// The member's place among the members of the snippet, and the node's among the nodes of the member
+	int32 Member = INDEX_NONE;
+	int32 Node = INDEX_NONE;
+
+	// Written before Other, or Other itself
+	bool IsAtOrBefore(const FDefinitionOrdinal& Other) const
+	{
+		return Member < Other.Member || (Member == Other.Member && Node <= Other.Node);
+	}
+};
+NESS_REFLECT_STRUCT(, FDefinitionOrdinal, void, Member, Node);
+
+// Of Definition, a member of the source. Two of one snippet compare as the legacy compiler's ordinals of one scope do.
+// Opens the member list of the snippet and the member, so that who asks opens neither.
+void DefinitionOrdinalQuery(IQueryContext& Context, TOutputHandle<FDefinitionOrdinal> OutHandle, TQueryHandle<FDefinition> Definition);
 
 // The module Definition gives a part, null if it gives none: it is no `module{..}` definition, or one that
 // AnalyzeMacroCall_Module of the legacy compiler makes an error of (ModulePartsQuery)
@@ -230,8 +310,11 @@ struct FModuleMember
 
 	// The built-in definitions a lookup of the name finds, as the table has them: one, or each function of a name of functions
 	TArray<TQueryHandle<FDefinition>> BuiltInDefinitions;
+
+	// Whether one of Declarations is a definition is not known: a lookup of the name that comes to the module is not handled
+	bool bNotHandled = false;
 };
-NESS_REFLECT_STRUCT(, FModuleMember, void, Name, Declarations, bSubmodule, bModuleDefinition, BuiltIn, BuiltInDefinitions);
+NESS_REFLECT_STRUCT(, FModuleMember, void, Name, Declarations, bSubmodule, bModuleDefinition, BuiltIn, BuiltInDefinitions, bNotHandled);
 
 struct FModuleMembers
 {
@@ -243,9 +326,20 @@ NESS_REFLECT_STRUCT(, FModuleMembers, void, Members);
 // The named members of Module: the top-level members of its snippets, the members of the bodies of the `module{..}` definitions
 // that give it a part, the modules in it, and the built-in definitions if it is their module. The digest of a package that is
 // compiled from one is a snippet of its root module. A declaration is made with the scope of its snippet or of its part.
+// A `generator(..)` call that is a type and whose left side cannot be defined is an error and no member.
 void ModuleMembersQuery(IQueryContext& Context, TOutputHandle<FModuleMembers> OutHandle, TQueryHandle<FModuleParts> Module);
 
-// The members of every module of the program: those of ProjectModulesQuery, then those `module{..}` definitions make, each once
+struct FProjectModulePaths
+{
+	TArray<uLang::CUTF8String> Paths;
+};
+NESS_REFLECT_STRUCT(, FProjectModulePaths, void, Paths);
+
+// The path of every module of the program that has a part: those of ProjectModulesQuery, then those `module{..}` definitions
+// make, each once. Its content changes only when a module is added or removed.
+void ProjectModulePathsQuery(IQueryContext& Context, TOutputHandle<FProjectModulePaths> OutHandle, TQueryHandle<FDesugaredProject> Project);
+
+// The members of every module of the program, in the order of ProjectModulePathsQuery
 TArray<TQueryHandle<FModuleMembers>> GetProjectModuleMembers(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project);
 
 // The entry of Name in Members, null if there is none
@@ -254,6 +348,11 @@ const FModuleMember* FindMember(const FModuleMembers& Members, const uLang::CUTF
 // What Module has of Name: its entry in ModuleMembersQuery's output, or one with only the name if there is none.
 // Its content changes only when what the module has of that name does, not when another name is added or removed.
 void ModuleMemberQuery(IQueryContext& Context, TOutputHandle<FModuleMember> OutHandle, TQueryHandle<FModuleParts> Module, uLang::CUTF8String Name);
+
+namespace VerseLegacy
+{
+enum class EDiagnostic : uint16_t;
+}
 
 namespace VerseInc
 {
@@ -276,10 +375,19 @@ enum class ESimpleMacroForm : uint8
 	m1m2 = m1 | m2
 };
 
-// As ValidateMacroForm of the legacy analyzer: false where it reports a glitch
+// As ValidateMacroForm of the legacy analyzer: false where it reports a glitch, which is OutGlitch
 bool ValidateMacroForm(const CExprMacroCall& MacroCall, ESimpleMacroForm AllowedForms);
 bool ValidateMacroForm(const CExprMacroCall& MacroCall, ESimpleMacroForm AllowedForms, EMacroClauseTag AllowedTags);
+bool ValidateMacroForm(const CExprMacroCall& MacroCall, ESimpleMacroForm AllowedForms, EMacroClauseTag AllowedTags, VerseLegacy::EDiagnostic& OutGlitch);
 } // namespace VerseInc
 
 // The macro call that is the value of a TypeDefinition or Module declaration, null if it is of another kind or its value is no macro call
 const VerseInc::CExprMacroCall* GetTypeMacroCall(const FDefinition& Declaration);
+
+// Reports Member, a member of a snippet, of the body of a `module{..}` or of a class, where it is no definition, as
+// AnalyzeDefinitionExpression of the legacy analyzer does with AppendExpectedDefinitionError: an expression that is no
+// definition, `using`, `block` or `assert keep`, and a definition with no left side. From the member's syntax alone.
+// A query that calls it registers with AddDeclarationWords.
+void ReportMemberThatIsNoDefinition(IQueryContext& Context, const VerseInc::CExpressionBase& Member, FGlitchList& Glitches);
+
+void AddDeclarationWords(FQueryRegistration& Registration);

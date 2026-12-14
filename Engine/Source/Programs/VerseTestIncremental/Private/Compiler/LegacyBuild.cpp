@@ -10,6 +10,7 @@
 #include "Compiler/Legacy/Diagnostics/Diagnostics.h"
 #include "Compiler/Legacy/HostServices/FileSystem.h"
 #include "Compiler/Legacy/Parser/ParserPass.h"
+#include "Compiler/Legacy/SemanticAnalyzer/DigestGenerator.h"
 #include "Compiler/Legacy/SemanticAnalyzer/SemanticAnalyzerPass.h"
 #include "Compiler/Legacy/Semantics/AccessLevel.h"
 #include "Compiler/Legacy/Semantics/AstPrinter.h"
@@ -32,6 +33,9 @@
 #include "Compiler/Legacy/Semantics/TypeVariable.h"
 #include "Compiler/Legacy/Syntax/VstNode.h"
 #include "Compiler/Legacy/Toolchain/ProgramBuildManager.h"
+
+#include "Algo/StableSort.h"
+#include "Containers/ArrayView.h"
 
 #include <cinttypes>
 #include <cmath>
@@ -186,16 +190,7 @@ static void AppendFloatBound(uLang::CUTF8StringBuilder& Text, double Value)
 	}
 }
 
-struct FTypeDump
-{
-	TArray<const VerseLegacy::CFlowType*> VisitedFlowTypes;
-
-	// A flow type is dumped as its child alone: the queries have the child where the legacy compiler has the flow type
-	bool bFlowTypesAsChild = false;
-};
-
-// The structure of a type as stored, in the text DumpType of the queries prints the same type in
-static void AppendTypeDump(uLang::CUTF8StringBuilder& Text, const VerseLegacy::CTypeBase* Type, FTypeDump& Dump)
+void AppendTypeDump(uLang::CUTF8StringBuilder& Text, const VerseLegacy::CTypeBase* Type, FTypeDump& Dump)
 {
 	using namespace VerseLegacy;
 
@@ -230,14 +225,26 @@ static void AppendTypeDump(uLang::CUTF8StringBuilder& Text, const VerseLegacy::C
 			return;
 		}
 		Dump.VisitedFlowTypes.Push(FlowType);
-		if (Dump.bFlowTypesAsChild)
+
+		// As TypeConstraints of the child, which is no flow type (LegacySemanticTypes.cpp)
+		const auto HasConstraintsOfChild = [FlowType]()
+		{
+			return FlowType->Constraints()
+				== (FlowType->Polarity() == VerseLegacy::ETypePolarity::Negative ? ETypeConstraintFlags::None : SemanticTypeUtils::PositiveTypeConstraints(*FlowType->GetChild()));
+		};
+		if (Dump.bFlowTypesAsChild || (Dump.bUnconstrainedFlowTypesAsChild && HasConstraintsOfChild()))
 		{
 			AppendTypeDump(Text, FlowType->GetChild(), Dump);
 		}
 		else
 		{
-			Text.Append(FlowType->Polarity() == ETypePolarity::Negative ? "Flow(negative, " : "Flow(positive, ");
+			Text.Append(FlowType->Polarity() == VerseLegacy::ETypePolarity::Negative ? "Flow(negative, " : "Flow(positive, ");
 			AppendTypeDump(Text, FlowType->GetChild(), Dump);
+			if (Dump.bUnconstrainedFlowTypesAsChild)
+			{
+				Text.Append(Enum_HasAnyFlags(FlowType->Constraints(), ETypeConstraintFlags::Castable) ? ", castable" : "");
+				Text.Append(Enum_HasAnyFlags(FlowType->Constraints(), ETypeConstraintFlags::Concrete) ? ", concrete" : "");
+			}
 			Text.Append(")");
 		}
 		Dump.VisitedFlowTypes.Pop();
@@ -247,6 +254,12 @@ static void AppendTypeDump(uLang::CUTF8StringBuilder& Text, const VerseLegacy::C
 	const CNormalType& NormalType = Type->GetNormalType();
 	if (static_cast<const CTypeBase*>(&NormalType) != Type)
 	{
+		if (Dump.bInstantiatedTypesAsNormal)
+		{
+			Dump.bHasInstantiatedType = true;
+			AppendTypeDump(Text, &NormalType, Dump);
+			return;
+		}
 		AppendParts("Instantiated(", &NormalType);
 		Text.Append(")");
 		return;
@@ -333,11 +346,19 @@ static void AppendTypeDump(uLang::CUTF8StringBuilder& Text, const VerseLegacy::C
 	case VerseLegacy::ETypeKind::Tuple:
 	{
 		const CTupleType& TupleType = NormalType.AsChecked<CTupleType>();
+		CTupleType::ElementArray Elements = TupleType.GetElements();
+		if (Dump.bSortNamedElements)
+		{
+			::Algo::StableSort(MakeArrayView(Elements.GetData() + TupleType.GetFirstNamedIndex(), Elements.Num() - TupleType.GetFirstNamedIndex()), [](const CTypeBase* Type1, const CTypeBase* Type2)
+			{
+				return Type1->GetNormalType().AsChecked<CNamedType>().GetName().AsStringView() < Type2->GetNormalType().AsChecked<CNamedType>().GetName().AsStringView();
+			});
+		}
 		Text.Append("Tuple(");
-		for (int32 Index = 0; Index < TupleType.Num(); ++Index)
+		for (int32 Index = 0; Index < Elements.Num(); ++Index)
 		{
 			Text.Append(Index > 0 ? ", " : "");
-			AppendTypeDump(Text, TupleType[Index], Dump);
+			AppendTypeDump(Text, Elements[Index], Dump);
 		}
 		if (TupleType.GetFirstNamedIndex() != TupleType.Num())
 		{
@@ -406,8 +427,9 @@ static void AppendTypeDump(uLang::CUTF8StringBuilder& Text, const VerseLegacy::C
 		if (PositiveClass._TypeVariableSubstitutions.Num() > 0)
 		{
 			const char* Separator = " [";
-			// What a type variable is in an instance is a pair of flow types, dumped as their children: the queries have the children
-			const ::TGuardValue<bool> FlowTypesAsChild(Dump.bFlowTypesAsChild, true);
+			// What a type variable is in an instance is a pair of flow types, dumped as their children, which the queries have: but
+			// for bUnconstrainedFlowTypesAsChild, which says where one's constraints are not its child's
+			const ::TGuardValue<bool> FlowTypesAsChild(Dump.bFlowTypesAsChild, Dump.bFlowTypesAsChild || !Dump.bUnconstrainedFlowTypesAsChild);
 			for (const STypeVariableSubstitution& Substitution : PositiveClass._TypeVariableSubstitutions)
 			{
 				// Not the second variable of an explicit type parameter: what flows into its flow types depends on bodies
@@ -509,16 +531,368 @@ static void ListTypeIdentityFacts(TArray<FTypedDataDefinition>& TypedDefinitions
 	}
 }
 
-// "access public", "access internal  default": the access level of a definition at the end of the compile, as `sema` prints it
-static uLang::CUTF8String GetAccessFactText(const VerseLegacy::CDefinition& Definition)
+// A data definition or function of a module that has a type, and where it is
+struct FRelatedDefinition
 {
-	return uLang::CUTF8String("access %s%s",
-		VerseLegacy::SAccessLevel::KindAsCString(Definition.DerivedAccessLevel()._Kind),
-		Definition.SelfAccessLevel().IsSet() ? "" : "  default");
+	const VerseLegacy::CDefinition* Definition = nullptr;
+
+	// Of data GetType and _NegativeType, of a function its function type and _NegativeType
+	const VerseLegacy::CTypeBase* PositiveType = nullptr;
+	const VerseLegacy::CTypeBase* NegativeType = nullptr;
+
+	int32 Row = 0;
+	int32 Column = 0;
+};
+
+// Those of a snippet, or of the body of a `module{..}` in it, and of each `module{..}` among them
+static void ListRelatedDefinitions(const VerseLegacy::CMemberDefinitions& Members, TArray<FRelatedDefinition>& OutData, TArray<FRelatedDefinition>& OutFunctions)
+{
+	for (const uLang::TSRef<VerseLegacy::CExpressionBase>& Member : Members.Members())
+	{
+		FRelatedDefinition Related;
+		if (const VerseLegacy::Verse::Vst::Node* VstNode = Member->GetMappedVstNode())
+		{
+			Related.Row = VstNode->Whence().BeginRow() + 1;
+			Related.Column = VstNode->Whence().BeginColumn() + 1;
+		}
+
+		if (Member->GetNodeType() == VerseLegacy::EAstNodeType::Definition_Data)
+		{
+			const VerseLegacy::CDataDefinition& DataMember = *static_cast<const VerseLegacy::CExprDataDefinition&>(*Member)._DataMember;
+			Related.Definition = &DataMember;
+			Related.PositiveType = DataMember.GetType();
+			Related.NegativeType = DataMember._NegativeType;
+			if (Related.PositiveType != nullptr && Related.NegativeType != nullptr)
+			{
+				OutData.Add(Related);
+			}
+		}
+		else if (Member->GetNodeType() == VerseLegacy::EAstNodeType::Definition_Function)
+		{
+			const VerseLegacy::CFunction& Function = *static_cast<const VerseLegacy::CExprFunctionDefinition&>(*Member)._Function;
+			Related.Definition = &Function;
+			Related.PositiveType = Function._Signature.GetFunctionType();
+			Related.NegativeType = Function._NegativeType;
+			if (Related.PositiveType != nullptr && Related.NegativeType != nullptr)
+			{
+				OutFunctions.Add(Related);
+			}
+		}
+		else if (Member->GetNodeType() == VerseLegacy::EAstNodeType::Definition)
+		{
+			const VerseLegacy::CExpressionBase* Value = static_cast<const VerseLegacy::CExprDefinition&>(*Member).Value().Get();
+			if (Value != nullptr && Value->GetNodeType() == VerseLegacy::EAstNodeType::Definition_Module)
+			{
+				ListRelatedDefinitions(static_cast<const VerseLegacy::CExprModuleDefinition&>(*Value), OutData, OutFunctions);
+			}
+		}
+	}
 }
 
-// The facts of one data definition, each in the text `sema` prints the same fact in
-static void ListDataDefinitionFacts(const VerseLegacy::CSemanticProgram& Program, const uLang::CUTF8String& Path, const VerseLegacy::CExprDataDefinition& Definition, TArray<FSemaFact>& OutFacts, TArray<FTypedDataDefinition>& OutTypedDefinitions)
+// The relations of the type of each definition with that of the next one, in the order they are written: one fact per relation,
+// at the first of the two, as SemanticTypeUtils says it at the end of the compile
+static void ListTypeRelationFacts(const uLang::CUTF8String& Path, TArray<FRelatedDefinition>& Definitions, uint32 UploadedAtFNVersion, TArray<FTypeRelationFact>& OutFacts)
+{
+	Definitions.StableSort([](const FRelatedDefinition& A, const FRelatedDefinition& B)
+	{
+		return A.Row != B.Row ? A.Row < B.Row : A.Column < B.Column;
+	});
+
+	for (int32 Index = 0; Index + 1 < Definitions.Num(); ++Index)
+	{
+		const FRelatedDefinition& First = Definitions[Index];
+		const FRelatedDefinition& Next = Definitions[Index + 1];
+		const uLang::CUTF8String NextName = VerseLegacy::GetQualifiedNameString(*Next.Definition);
+
+		const auto AddFact = [&Path, &First, &NextName, &OutFacts](const char* Relation, bool bHolds)
+		{
+			FTypeRelationFact& Fact = OutFacts.AddDefaulted_GetRef();
+			Fact.Path = Path;
+			Fact.Row = First.Row;
+			Fact.Column = First.Column;
+			Fact.Relation = uLang::CUTF8String("%s %s", Relation, NextName.AsCString());
+			Fact.Answer = bHolds ? "yes" : "no";
+		};
+		AddFact("subtype", VerseLegacy::SemanticTypeUtils::IsSubtype(First.PositiveType, Next.PositiveType, UploadedAtFNVersion));
+		AddFact("supertype", VerseLegacy::SemanticTypeUtils::IsSubtype(Next.PositiveType, First.PositiveType, UploadedAtFNVersion));
+		AddFact("equivalent", VerseLegacy::SemanticTypeUtils::IsEquivalent(First.PositiveType, Next.PositiveType, UploadedAtFNVersion));
+		AddFact("matches", VerseLegacy::SemanticTypeUtils::Matches(First.PositiveType, Next.NegativeType, UploadedAtFNVersion));
+	}
+}
+
+// The join of the positive type and the meet of the negative type of each definition with that of the next one, in the order
+// they are written: one fact each, at the first of the two, as SemanticTypeUtils says them at the end of the compile. Not
+// the meet of the positive types: a meet joins the parts that go the other way, and JoinClasses asserts on a negative
+// instance of a parametric class.
+static void ListJoinMeetFacts(const uLang::CUTF8String& Path, TArray<FRelatedDefinition>& Definitions, uint32 UploadedAtFNVersion, TArray<FTypeRelationFact>& OutFacts)
+{
+	Definitions.StableSort([](const FRelatedDefinition& A, const FRelatedDefinition& B)
+	{
+		return A.Row != B.Row ? A.Row < B.Row : A.Column < B.Column;
+	});
+
+	for (int32 Index = 0; Index + 1 < Definitions.Num(); ++Index)
+	{
+		const FRelatedDefinition& First = Definitions[Index];
+		const FRelatedDefinition& Next = Definitions[Index + 1];
+		const uLang::CUTF8String NextName = VerseLegacy::GetQualifiedNameString(*Next.Definition);
+
+		const auto AddFact = [&Path, &First, &NextName, &OutFacts](const char* Relation, const VerseLegacy::CTypeBase* Type)
+		{
+			uLang::CUTF8StringBuilder Text;
+			FTypeDump Dump;
+			Dump.bUnconstrainedFlowTypesAsChild = true;
+			Dump.bSortNamedElements = true;
+			AppendTypeDump(Text, Type, Dump);
+
+			FTypeRelationFact& Fact = OutFacts.AddDefaulted_GetRef();
+			Fact.Path = Path;
+			Fact.Row = First.Row;
+			Fact.Column = First.Column;
+			Fact.Relation = uLang::CUTF8String("%s %s", Relation, NextName.AsCString());
+			Fact.Answer = Text.MoveToString();
+		};
+		AddFact("join", VerseLegacy::SemanticTypeUtils::Join(First.PositiveType, Next.PositiveType, UploadedAtFNVersion));
+		AddFact("meet", VerseLegacy::SemanticTypeUtils::Meet(First.NegativeType, Next.NegativeType, UploadedAtFNVersion));
+	}
+}
+
+// Whether the type of each definition and that of the next one share no value, as SemanticTypeUtils::AreDomainsDistinct says
+// it: `distinct` of the types of two data definitions, `params distinct` of the parameter types of two functions, which is
+// what the legacy compiler asks of two functions of one name. Definitions are in the order ListTypeRelationFacts left them.
+static void ListTypeDistinctFacts(const uLang::CUTF8String& Path, const TArray<FRelatedDefinition>& Definitions, bool bFunctions, uint32 UploadedAtFNVersion,
+	TArray<FTypeRelationFact>& OutFacts)
+{
+	for (int32 Index = 0; Index + 1 < Definitions.Num(); ++Index)
+	{
+		const FRelatedDefinition& First = Definitions[Index];
+		const FRelatedDefinition& Next = Definitions[Index + 1];
+		const VerseLegacy::CTypeBase* Type1 = First.PositiveType;
+		const VerseLegacy::CTypeBase* Type2 = Next.PositiveType;
+		if (bFunctions)
+		{
+			Type1 = &static_cast<const VerseLegacy::CFunctionType*>(Type1)->GetParamsType();
+			Type2 = &static_cast<const VerseLegacy::CFunctionType*>(Type2)->GetParamsType();
+		}
+
+		FTypeRelationFact& Fact = OutFacts.AddDefaulted_GetRef();
+		Fact.Path = Path;
+		Fact.Row = First.Row;
+		Fact.Column = First.Column;
+		Fact.Relation = uLang::CUTF8String("%s %s", bFunctions ? "params distinct" : "distinct", VerseLegacy::GetQualifiedNameString(*Next.Definition).AsCString());
+		Fact.Answer = VerseLegacy::SemanticTypeUtils::AreDomainsDistinct(Type1, Type2, UploadedAtFNVersion) ? "yes" : "no";
+	}
+}
+
+// Those of the snippets under Members: of a package, or of a directory module of one. Of data and of functions apart.
+static void ListTypeRelationFacts(const VerseLegacy::CMemberDefinitions& Members, uint32 UploadedAtFNVersion, TArray<FTypeRelationFact>& OutFacts)
+{
+	for (const uLang::TSRef<VerseLegacy::CExpressionBase>& Member : Members.Members())
+	{
+		if (Member->GetNodeType() == VerseLegacy::EAstNodeType::Definition_Module)
+		{
+			ListTypeRelationFacts(static_cast<const VerseLegacy::CExprModuleDefinition&>(*Member), UploadedAtFNVersion, OutFacts);
+		}
+		else if (Member->GetNodeType() == VerseLegacy::EAstNodeType::Context_Snippet)
+		{
+			const VerseLegacy::CExprSnippet& Snippet = static_cast<const VerseLegacy::CExprSnippet&>(*Member);
+			TArray<FRelatedDefinition> Data;
+			TArray<FRelatedDefinition> Functions;
+			ListRelatedDefinitions(Snippet, Data, Functions);
+			ListTypeRelationFacts(Snippet._Path, Data, UploadedAtFNVersion, OutFacts);
+			ListTypeRelationFacts(Snippet._Path, Functions, UploadedAtFNVersion, OutFacts);
+			ListJoinMeetFacts(Snippet._Path, Data, UploadedAtFNVersion, OutFacts);
+			ListJoinMeetFacts(Snippet._Path, Functions, UploadedAtFNVersion, OutFacts);
+			ListTypeDistinctFacts(Snippet._Path, Data, false, UploadedAtFNVersion, OutFacts);
+			ListTypeDistinctFacts(Snippet._Path, Functions, true, UploadedAtFNVersion, OutFacts);
+		}
+	}
+}
+
+// "  /a/b, /c  unresolved /d, /e": the modules a scoped level allows, each by its path, then its paths that name no module,
+// as the digest prints them (GenerateForScopedPaths). Empty of none.
+static uLang::CUTF8String GetScopedPathsText(const uLang::TArray<const VerseLegacy::CScope*>& Scopes, const uLang::TArray<uLang::CUTF8String>& UnresolvedScopePaths)
+{
+	uLang::CUTF8StringBuilder Text;
+	const char* Separator = "  ";
+	for (const VerseLegacy::CScope* Scope : Scopes)
+	{
+		Text.AppendFormat("%s%s", Separator, Scope->GetScopePath('/', VerseLegacy::CScope::EPathMode::PrefixSeparator).AsCString());
+		Separator = ", ";
+	}
+	Separator = "  unresolved ";
+	for (const uLang::CUTF8String& Path : UnresolvedScopePaths)
+	{
+		Text.AppendFormat("%s%s", Separator, Path.AsCString());
+		Separator = ", ";
+	}
+	return Text.MoveToString();
+}
+
+// "access public", "access internal  default", "access scoped  /a/b, /c  unresolved /d": an access level, with the modules of
+// a scoped one and its paths that name none, as `sema` prints it. bStated: it is no default.
+static uLang::CUTF8String GetAccessFactText(const VerseLegacy::SAccessLevel& Level, bool bStated)
+{
+	return uLang::CUTF8String("access %s%s%s",
+		VerseLegacy::SAccessLevel::KindAsCString(Level._Kind),
+		GetScopedPathsText(Level._Scopes, Level._UnresolvedScopePaths).AsCString(),
+		bStated ? "" : "  default");
+}
+
+// The access level of a definition at the end of the compile
+static uLang::CUTF8String GetAccessFactText(const VerseLegacy::CDefinition& Definition)
+{
+	return GetAccessFactText(Definition.DerivedAccessLevel(), Definition.SelfAccessLevel().IsSet());
+}
+
+// The class an analyzed attribute is, as CAttributable::IsAttributeClassImpl finds it. Null if it has none.
+static const VerseLegacy::CClass* GetAttributeClass(const VerseLegacy::CSemanticProgram& Program, const VerseLegacy::SAttribute& Attribute)
+{
+	if (Attribute._Expression->GetNodeType() == VerseLegacy::EAstNodeType::Identifier_Class)
+	{
+		return static_cast<const VerseLegacy::CExprIdentifierClass&>(*Attribute._Expression).GetClass(Program);
+	}
+
+	const VerseLegacy::CClass* Class = nullptr;
+	if (const VerseLegacy::CTypeBase* ResultType = Attribute._Expression->GetResultType(Program))
+	{
+		if (const VerseLegacy::CTypeType* TypeType = ResultType->GetNormalType().AsNullable<VerseLegacy::CTypeType>())
+		{
+			if (const VerseLegacy::CTypeBase* PositiveType = TypeType->PositiveType())
+			{
+				Class = PositiveType->GetNormalType().AsNullable<VerseLegacy::CClass>();
+			}
+		}
+		if (Class == nullptr)
+		{
+			Class = ResultType->GetNormalType().AsNullable<VerseLegacy::CClass>();
+		}
+	}
+	return Class;
+}
+
+// "attributes  (/Verse.org/Verse:)native, (/Verse.org/Verse:)public": the class of each analyzed attribute of Attributable,
+// sorted by its text. One that is no specifier has the `@`, one named through a type alias ` alias`, and `scoped{..}` is that.
+// Nothing if it has no attribute that is written.
+static void AddAttributesFact(const VerseLegacy::CSemanticProgram& Program, const VerseLegacy::CAttributable& Attributable, const char* Label, const FSemaFact& Position, TArray<FSemaFact>& OutFacts)
+{
+	TArray<uLang::CUTF8String> Texts;
+	for (const VerseLegacy::SAttribute& Attribute : Attributable._Attributes)
+	{
+		if (Attribute._Expression->GetMappedVstNode() == nullptr)
+		{
+			// One the compiler adds, as those of the class of a scoped level
+			continue;
+		}
+		const char* Prefix = Attribute._Type == VerseLegacy::SAttribute::EType::Attribute ? "@" : "";
+		const VerseLegacy::CClass* Class = GetAttributeClass(Program, Attribute);
+		if (Class == nullptr)
+		{
+			Texts.Add(uLang::CUTF8String("%s?", Prefix));
+		}
+		else if (VerseLegacy::SemanticTypeUtils::IsScopedAccessSpecifier(*Class) && Class->Definition()->AsChecked<VerseLegacy::CScopedAccessLevelDefinition>()._IsAnonymous)
+		{
+			Texts.Add(uLang::CUTF8String("%sscoped{..}", Prefix));
+		}
+		else
+		{
+			Texts.Add(uLang::CUTF8String("%s%s%s", Prefix, VerseLegacy::GetQualifiedNameString(*Class->Definition()).AsCString(),
+				Attribute._Expression->GetNodeType() == VerseLegacy::EAstNodeType::Identifier_TypeAlias ? " alias" : ""));
+		}
+	}
+	if (Texts.IsEmpty())
+	{
+		return;
+	}
+	Texts.Sort([](const uLang::CUTF8String& Left, const uLang::CUTF8String& Right) { return FCStringAnsi::Strcmp(Left.AsCString(), Right.AsCString()) < 0; });
+
+	uLang::CUTF8StringBuilder Text;
+	Text.Append(Label);
+	const char* Separator = "  ";
+	for (const uLang::CUTF8String& AttributeText : Texts)
+	{
+		Text.AppendFormat("%s%s", Separator, AttributeText.AsCString());
+		Separator = ", ";
+	}
+	OutFacts.Add_GetRef(Position).Text = Text.MoveToString();
+}
+
+// The facts of a definition's specifiers that its kind does not say: its analyzed attributes, and `final` and `native`.
+// Prefix: "member X  " of a member of a class.
+static void ListSpecifierFacts(const VerseLegacy::CDefinition& Definition, const char* Prefix, const FSemaFact& Position, TArray<FSemaFact>& OutFacts)
+{
+	const VerseLegacy::CSemanticProgram& Program = Definition._EnclosingScope.GetProgram();
+	AddAttributesFact(Program, Definition.GetAttributes(), uLang::CUTF8String("%sattributes", Prefix).AsCString(), Position, OutFacts);
+
+	const VerseLegacy::CAstPackage* Package = Definition._EnclosingScope.GetPackage();
+	if (Definition.IsFinal(Package != nullptr ? Package->_UploadedAtFNVersion : VerseLegacy::VerseFN::UploadedAtFNVersion::Latest))
+	{
+		OutFacts.Add_GetRef(Position).Text = uLang::CUTF8String("%sfinal", Prefix);
+	}
+	if (Definition.IsNative())
+	{
+		OutFacts.Add_GetRef(Position).Text = uLang::CUTF8String("%snative", Prefix);
+	}
+}
+
+// The attributes of the `var` of a data definition, which the analyzer leaves on its node
+static void ListVarAttributesFact(const VerseLegacy::CDataDefinition& DataMember, const VerseLegacy::CExpressionBase* Element, const char* Prefix, const FSemaFact& Position, TArray<FSemaFact>& OutFacts)
+{
+	for (; Element != nullptr; Element = static_cast<const VerseLegacy::CExprUnaryOp&>(*Element).Operand().Get())
+	{
+		if (Element->GetNodeType() == VerseLegacy::EAstNodeType::Definition_Var)
+		{
+			AddAttributesFact(DataMember._EnclosingScope.GetProgram(), *Element, uLang::CUTF8String("%svar attributes", Prefix).AsCString(), Position, OutFacts);
+		}
+		else if (Element->GetNodeType() != VerseLegacy::EAstNodeType::Definition_Live)
+		{
+			break;
+		}
+	}
+}
+
+// What the digest reads of a class, struct or interface, a scoped level, a type alias or a module alias besides its access
+// level, at the place of its definition: which of the three a class is, the modules of a level, the type an alias names and
+// the module of an import
+static void ListTypeMemberFacts(const FSemaFact& Position, const VerseLegacy::CDefinition& Definition, TArray<FSemaFact>& OutFacts)
+{
+	const VerseLegacy::CClass* Class = Definition.AsNullable<VerseLegacy::CClass>();
+	if (Class != nullptr && VerseLegacy::SemanticTypeUtils::IsScopedAccessSpecifier(*Class))
+	{
+		// "scoped  /a/b, /c": as GenerateForScopedPaths
+		const VerseLegacy::CScopedAccessLevelDefinition& ScopedLevel = Class->CDefinition::AsChecked<VerseLegacy::CScopedAccessLevelDefinition>();
+		OutFacts.Add_GetRef(Position).Text = uLang::CUTF8String("scoped%s", GetScopedPathsText(ScopedLevel._Scopes, ScopedLevel._UnresolvedScopePaths).AsCString());
+	}
+	else if (Class != nullptr)
+	{
+		// "kind struct": as GenerateDefinitionForClass
+		OutFacts.Add_GetRef(Position).Text = uLang::CUTF8String("kind %s", VerseLegacy::ClassKindAsCString(Class->GetClassKind()));
+	}
+	else if (const VerseLegacy::CTypeAlias* TypeAlias = Definition.AsNullable<VerseLegacy::CTypeAlias>())
+	{
+		// "alias []int  negative []int": as GenerateForTypeAlias, and the negative type its type type has
+		if (TypeAlias->IsInitialized())
+		{
+			const VerseLegacy::CTypeBase* PositiveType = TypeAlias->GetPositiveAliasedType();
+			const VerseLegacy::CAliasType* NegativeAlias = TypeAlias->GetTypeType()->NegativeType()->AsAliasType();
+			const VerseLegacy::CTypeBase* NegativeType = NegativeAlias != nullptr ? NegativeAlias->GetAliasedType() : nullptr;
+			OutFacts.Add_GetRef(Position).Text = uLang::CUTF8String("alias %s  negative %s", PositiveType->AsCode().AsCString(), NegativeType != nullptr ? NegativeType->AsCode().AsCString() : "null");
+			OutFacts.Add_GetRef(Position).Text = uLang::CUTF8String("alias structure %s  negative %s", DumpType(PositiveType).AsCString(), DumpType(NegativeType).AsCString());
+		}
+	}
+	else if (const VerseLegacy::CModuleAlias* ModuleAlias = Definition.AsNullable<VerseLegacy::CModuleAlias>())
+	{
+		// "import /a/b": as GenerateForModuleAlias
+		if (ModuleAlias->Module() != nullptr)
+		{
+			OutFacts.Add_GetRef(Position).Text = uLang::CUTF8String("import %s", ModuleAlias->Module()->GetScopePath('/', VerseLegacy::CScope::EPathMode::PrefixSeparator).AsCString());
+		}
+	}
+}
+
+// The facts of one data definition, each in the text `sema` prints the same fact in.
+// bClassMember: a member of a class, which has its name and access level in the facts of the class
+static void ListDataDefinitionFacts(const VerseLegacy::CSemanticProgram& Program, const uLang::CUTF8String& Path, const VerseLegacy::CExprDataDefinition& Definition, TArray<FSemaFact>& OutFacts, TArray<FTypedDataDefinition>& OutTypedDefinitions, bool bClassMember = false)
 {
 	const auto AddFact = [&Path, &OutFacts](const VerseLegacy::CExpressionBase& Node, uLang::CUTF8String Text)
 	{
@@ -534,7 +908,10 @@ static void ListDataDefinitionFacts(const VerseLegacy::CSemanticProgram& Program
 
 	const VerseLegacy::CDataDefinition& DataMember = *Definition._DataMember;
 
-	AddFact(Definition, uLang::CUTF8String("%s%sdata  %s", DataMember.IsVar() ? "var " : "", DataMember.IsLive() ? "live " : "", DataMember.AsNameCString()));
+	if (!bClassMember)
+	{
+		AddFact(Definition, uLang::CUTF8String("%s%sdata  %s", DataMember.IsVar() ? "var " : "", DataMember.IsLive() ? "live " : "", DataMember.AsNameCString()));
+	}
 	AddFact(Definition, uLang::CUTF8String("qualified %s", VerseLegacy::GetQualifiedNameString(DataMember).AsCString()));
 
 	if (DataMember.GetType() != nullptr && DataMember._NegativeType != nullptr)
@@ -574,10 +951,42 @@ static void ListDataDefinitionFacts(const VerseLegacy::CSemanticProgram& Program
 		}
 	}
 
-	AddFact(Definition, GetAccessFactText(DataMember));
+	if (!bClassMember)
+	{
+		AddFact(Definition, GetAccessFactText(DataMember));
+		const FSemaFact Position = OutFacts.Last();
+		ListSpecifierFacts(DataMember, "", Position, OutFacts);
+		ListVarAttributesFact(DataMember, Definition.Element().Get(), "", Position, OutFacts);
+	}
 
-	// The value is inside the CExprInvokeType that applies the definition's type to it
+	// "var access private", "var access public  default": who can write a `var`, as DerivedVarAccessLevel, which reads the
+	// first definition the data overrides. "var access: root is no var" where that one is no `var`: Legacy has no level
+	// there, and DerivedVarAccessLevel asserts.
+	if (DataMember.IsVar())
+	{
+		if (DataMember.GetDefinitionVarAccessibilityRoot().IsVar())
+		{
+			AddFact(Definition, uLang::CUTF8String("var %s", GetAccessFactText(DataMember.DerivedVarAccessLevel(), DataMember.SelfVarAccessLevel().IsSet()).AsCString()));
+		}
+		else
+		{
+			AddFact(Definition, "var access: root is no var");
+		}
+	}
+
+	// As GenerateForDataDefinition, which writes `= external{}` of a definition that has a value
+	if (DataMember.GetIrNode() != nullptr && DataMember.GetIrNode()->Value().IsValid())
+	{
+		AddFact(Definition, "has default");
+	}
+
+	// The value is inside the CExprInvokeType that applies the definition's type to it, of a `var` inside the CExprNewPointer
+	// around that
 	const VerseLegacy::CExpressionBase* Value = Definition.Value().Get();
+	if (Value != nullptr && Value->GetNodeType() == VerseLegacy::EAstNodeType::Invoke_NewPointer)
+	{
+		Value = static_cast<const VerseLegacy::CExprNewPointer&>(*Value)._Value.Get();
+	}
 	if (Value != nullptr && Value->GetNodeType() == VerseLegacy::EAstNodeType::Invoke_Type)
 	{
 		Value = static_cast<const VerseLegacy::CExprInvokeType&>(*Value)._Argument.Get();
@@ -598,7 +1007,8 @@ static void ListDataDefinitionFacts(const VerseLegacy::CSemanticProgram& Program
 
 // The facts of one function definition: its signature as stored, and each parameter's data definition.
 // A flow type in them is dumped as its child, which is what the queries store for the bound of a type variable of a `where`.
-static void ListFunctionDefinitionFacts(const uLang::CUTF8String& Path, const VerseLegacy::CExprFunctionDefinition& Definition, TArray<FSemaFact>& OutFacts)
+// bClassMember: a method of a class, which has its name and access level in the facts of the class
+static void ListFunctionDefinitionFacts(const uLang::CUTF8String& Path, const VerseLegacy::CExprFunctionDefinition& Definition, TArray<FSemaFact>& OutFacts, bool bClassMember = false)
 {
 	const VerseLegacy::CFunction& Function = *Definition._Function;
 
@@ -620,7 +1030,10 @@ static void ListFunctionDefinitionFacts(const uLang::CUTF8String& Path, const Ve
 		Text.Append(DumpType(NegativeType, true));
 	};
 
-	AddFact(uLang::CUTF8String("function  %s", Function.AsNameCString()));
+	if (!bClassMember)
+	{
+		AddFact(uLang::CUTF8String("function  %s", Function.AsNameCString()));
+	}
 	AddFact(uLang::CUTF8String("qualified %s", VerseLegacy::GetQualifiedNameString(Function).AsCString()));
 
 	const VerseLegacy::CFunctionType* PositiveType = Function._Signature.GetFunctionType();
@@ -666,7 +1079,23 @@ static void ListFunctionDefinitionFacts(const uLang::CUTF8String& Path, const Ve
 		AddFact("parametric type");
 	}
 
-	AddFact(GetAccessFactText(Function));
+	if (!bClassMember)
+	{
+		AddFact(GetAccessFactText(Function));
+		ListSpecifierFacts(Function, "", Position, OutFacts);
+	}
+
+	// As GenerateForFunction: whether the function has a body, which it writes as `= external{}`, and of a parametric type
+	// which of class, struct and interface its class is
+	const VerseLegacy::CExpressionBase* Body = Function.GetIrNode() != nullptr ? Function.GetBodyIr() : nullptr;
+	if (Body != nullptr)
+	{
+		AddFact("has body");
+	}
+	if (!bClassMember && Body != nullptr && Body->GetNodeType() == VerseLegacy::EAstNodeType::Definition_Class)
+	{
+		AddFact(uLang::CUTF8String("kind %s", VerseLegacy::ClassKindAsCString(static_cast<const VerseLegacy::CExprClassDefinition&>(*Body)._Class.GetClassKind())));
+	}
 }
 
 // The definition a member that is no data, function or `module{..}` defines: a class, struct or interface, an enumeration, a
@@ -764,6 +1193,20 @@ static void ListTypeScopeFacts(const uLang::CUTF8String& Path, const VerseLegacy
 				Fact.Column = VstNode->Whence().BeginColumn() + 1;
 			}
 			Fact.Text = uLang::CUTF8String("member %s  %s", Definition->AsNameCString(), GetAccessFactText(*Definition).AsCString());
+
+			const FSemaFact MemberPosition = Fact;
+			const uLang::CUTF8String Prefix("member %s  ", Definition->AsNameCString());
+			ListSpecifierFacts(*Definition, Prefix.AsCString(), MemberPosition, OutFacts);
+			if (Definition->GetKind() == VerseLegacy::CDefinition::EKind::Data && Node != nullptr && Node->GetNodeType() == VerseLegacy::EAstNodeType::Definition_Data)
+			{
+				ListVarAttributesFact(Definition->AsChecked<VerseLegacy::CDataDefinition>(), static_cast<const VerseLegacy::CExprDataDefinition&>(*Node).Element().Get(), Prefix.AsCString(), MemberPosition, OutFacts);
+			}
+
+			// What the member overrides, as LinkOverrides left it
+			if (const VerseLegacy::CDefinition* Overridden = Definition->GetOverriddenDefinition())
+			{
+				OutFacts.Add_GetRef(MemberPosition).Text = uLang::CUTF8String("member %s  overrides %s", Definition->AsNameCString(), GetLegacyDefinitionText(*Overridden).AsCString());
+			}
 		}
 	}
 
@@ -791,11 +1234,68 @@ static void ListTypeScopeFacts(const uLang::CUTF8String& Path, const VerseLegacy
 		}
 	}
 
-	if (ClassOrNull == nullptr || ClassOrNull->IsStruct())
+	if (ClassOrNull == nullptr)
 	{
+		// As CEnumeration::GetOpenness and IsPersistable
+		const VerseLegacy::CEnumeration& Enumeration = static_cast<const VerseLegacy::CExprEnumDefinition&>(*Value)._Enum;
+		const VerseLegacy::CSemanticProgram& Program = Enumeration._EnclosingScope.GetProgram();
+		AddAttributesFact(Program, Enumeration._EffectAttributable, "macro attributes", Position, OutFacts);
+		const VerseLegacy::CEnumeration::EEnumOpenness Openness = Enumeration.GetOpenness();
+		OutFacts.Add_GetRef(Position).Text = Openness == VerseLegacy::CEnumeration::EEnumOpenness::Open ? "open"
+			: Openness == VerseLegacy::CEnumeration::EEnumOpenness::Closed ? "closed" : "open and closed";
+		if (Enumeration.IsPersistable())
+		{
+			OutFacts.Add_GetRef(Position).Text = "persistable";
+		}
 		return;
 	}
 	const VerseLegacy::CClass& Class = *ClassOrNull;
+
+	// What the specifiers of the class macro say, at the end of the compile
+	{
+		const VerseLegacy::CSemanticProgram& Program = Class._EnclosingScope.GetProgram();
+		AddAttributesFact(Program, Class.GetEffectAttributable(), "macro attributes", Position, OutFacts);
+
+		OutFacts.Add_GetRef(Position).Text = uLang::CUTF8String("constructor %s",
+			GetAccessFactText(Class.DerivedConstructorAccessLevel(), Class._ConstructorAccessLevel.IsSet()).AsCString());
+
+		uLang::CUTF8StringBuilder Effects;
+		Effects.Append("constructor effects {");
+		const char* Separator = "";
+#define VISIT_EFFECT(Name) \
+		if (Class._ConstructorEffects[VerseLegacy::EEffect::Name]) \
+		{ \
+			Effects.Append(Separator); \
+			Effects.Append(#Name); \
+			Separator = "|"; \
+		}
+		VERSE_ENUM_EFFECTS(VISIT_EFFECT)
+#undef VISIT_EFFECT
+		Effects.Append("}");
+		OutFacts.Add_GetRef(Position).Text = Effects.MoveToString();
+
+		const TPair<const char*, bool> Properties[] = {
+			{"abstract", Class.IsAbstract()},
+			{"unique", Class.IsUnique()},
+			{"final", Class.GetEffectAttributable().HasAttributeClass(Program._finalClass, Program)},
+			{"persistable", Class.IsPersistable()},
+			{"castable", Class.IsCastable()},
+			{"concrete", Class.IsConcrete()},
+			{"marked concrete", Class.IsMarkedConcrete()},
+		};
+		for (const TPair<const char*, bool>& Property : Properties)
+		{
+			if (Property.Value)
+			{
+				OutFacts.Add_GetRef(Position).Text = Property.Key;
+			}
+		}
+	}
+
+	if (Class.IsStruct())
+	{
+		return;
+	}
 
 	uLang::CUTF8StringBuilder Text;
 	Text.Append("super  class ");
@@ -813,6 +1313,66 @@ static void ListTypeScopeFacts(const uLang::CUTF8String& Path, const VerseLegacy
 	}
 
 	OutFacts.Add_GetRef(Position).Text = Text.MoveToString();
+
+	// What the class inherits, in the order of its closure, as the queries have it: each by its definition, so an instance of
+	// a parametric class as the function of its class, once. No line of a class that inherits nothing.
+	if (!Class._Generalized->IsInheritanceInitialized())
+	{
+		return;
+	}
+	const VerseLegacy::CClass::SInheritanceClosure& Closure = Class.GetOrComputeInheritanceClosure();
+	if (Closure._bCyclic)
+	{
+		OutFacts.Add_GetRef(Position).Text = "closure: inherits from itself";
+		return;
+	}
+	TArray<uLang::CUTF8String> Names;
+	uLang::CUTF8StringBuilder ClosureText;
+	ClosureText.Append("closure");
+	for (int32 Index = 1; Index < Closure._OriginalAndInherited.Num(); ++Index)
+	{
+		const VerseLegacy::CClass::SClassAtVersion& Entry = Closure._OriginalAndInherited[Index];
+		const VerseLegacy::CDefinition& Definition = *Entry._Class->Definition();
+		const VerseLegacy::CDefinition* Function = Definition._EnclosingScope._bIsParametricTypeScope ? Definition._EnclosingScope.ScopeAsDefinition() : nullptr;
+		const uLang::CUTF8String Name = VerseLegacy::GetQualifiedNameString(Function != nullptr ? *Function : Definition);
+		if (Names.Contains(Name))
+		{
+			continue;
+		}
+		Names.Add(Name);
+		ClosureText.AppendFormat("  %s", Name.AsCString());
+		if (Entry._AvailableAtVersion != 0)
+		{
+			ClosureText.AppendFormat("@%llu", Entry._AvailableAtVersion);
+		}
+	}
+	if (!Names.IsEmpty())
+	{
+		OutFacts.Add_GetRef(Position).Text = ClosureText.MoveToString();
+	}
+}
+
+// The data members and methods of the class, struct or interface that is the value of Member, each where it is written: the
+// facts of a data definition and of a function of a module, but the name and the access level, which the class's facts have
+static void ListClassMemberFacts(const VerseLegacy::CSemanticProgram& Program, const uLang::CUTF8String& Path, const VerseLegacy::CExprDefinition& Member, TArray<FSemaFact>& OutFacts, TArray<FTypedDataDefinition>& OutTypedDefinitions)
+{
+	const VerseLegacy::CExpressionBase* Value = Member.Value().Get();
+	if (Value == nullptr || Value->GetNodeType() != VerseLegacy::EAstNodeType::Definition_Class)
+	{
+		return;
+	}
+
+	for (const uLang::TSRef<VerseLegacy::CExpressionBase>& ClassMember : static_cast<const VerseLegacy::CExprClassDefinition&>(*Value).Members())
+	{
+		if (ClassMember->GetNodeType() == VerseLegacy::EAstNodeType::Definition_Data)
+		{
+			ListDataDefinitionFacts(Program, Path, static_cast<const VerseLegacy::CExprDataDefinition&>(*ClassMember), OutFacts, OutTypedDefinitions, true);
+		}
+		else if (ClassMember->GetNodeType() == VerseLegacy::EAstNodeType::Definition_Function)
+		{
+			ListFunctionDefinitionFacts(Path, static_cast<const VerseLegacy::CExprFunctionDefinition&>(*ClassMember), OutFacts, true);
+		}
+	}
 }
 
 // The members of a snippet, or of the body of a `module{..}` in it, and those of each `module{..}` among them
@@ -830,6 +1390,7 @@ static void ListSnippetMemberFacts(const VerseLegacy::CSemanticProgram& Program,
 
 			// The class of a parametric type is the value of its function
 			ListTypeScopeFacts(Path, static_cast<const VerseLegacy::CExprFunctionDefinition&>(*Member), OutFacts);
+			ListClassMemberFacts(Program, Path, static_cast<const VerseLegacy::CExprFunctionDefinition&>(*Member), OutFacts, OutTypedDefinitions);
 		}
 		else if (const VerseLegacy::CDefinition* TypeDefinition = GetTypeMemberDefinition(*Member))
 		{
@@ -841,10 +1402,16 @@ static void ListSnippetMemberFacts(const VerseLegacy::CSemanticProgram& Program,
 				Fact.Column = VstNode->Whence().BeginColumn() + 1;
 			}
 			Fact.Text = GetAccessFactText(*TypeDefinition);
+			{
+				const FSemaFact Position = Fact;
+				ListTypeMemberFacts(Position, *TypeDefinition, OutFacts);
+				ListSpecifierFacts(*TypeDefinition, "", Position, OutFacts);
+			}
 
 			if (Member->GetNodeType() == VerseLegacy::EAstNodeType::Definition)
 			{
 				ListTypeScopeFacts(Path, static_cast<const VerseLegacy::CExprDefinition&>(*Member), OutFacts);
+				ListClassMemberFacts(Program, Path, static_cast<const VerseLegacy::CExprDefinition&>(*Member), OutFacts, OutTypedDefinitions);
 			}
 		}
 		else if (Member->GetNodeType() == VerseLegacy::EAstNodeType::Definition)
@@ -1072,6 +1639,59 @@ static void ListBuiltInFacts(const VerseLegacy::CSemanticProgram& Program, const
 	}
 }
 
+// "module members  class c, data X, function F, module M": the definitions of Module that the digest of Package writes
+// (GenerateForScope, ShouldGenerate, GenerateForModule), each by its kind and name. Sorted by name, then kind: the digest
+// writes them in the order the legacy compiler makes them, which is not compared.
+static void ListModuleMembersFact(const VerseLegacy::CModule& Module, const VerseLegacy::CAstPackage& Package, TArray<FSemaFact>& OutFacts)
+{
+	struct FMemberKind
+	{
+		const char* Name = nullptr;
+		const char* Kind = nullptr;
+	};
+	TArray<FMemberKind> Members;
+	for (const uLang::TSRef<VerseLegacy::CDefinition>& Definition : Module.GetDefinitions())
+	{
+		if (Definition->GetName().IsGenerated())
+		{
+			continue;
+		}
+		if (const VerseLegacy::CModule* Submodule = Definition->AsNullable<VerseLegacy::CModule>())
+		{
+			// A module is written if the package has a part of it
+			if (!Submodule->GetParts().ContainsByPredicate([&Package](const VerseLegacy::CModulePart* Part) { return Part->GetAstPackage() == &Package; }))
+			{
+				continue;
+			}
+		}
+		else
+		{
+			const VerseLegacy::CAstPackage* DefinitionPackage = Definition->_EnclosingScope.GetPackage();
+			if (Definition->IsBuiltIn() || (DefinitionPackage != nullptr && DefinitionPackage != &Package))
+			{
+				continue;
+			}
+		}
+		Members.Add({ Definition->AsNameCString(), VerseLegacy::DefinitionKindAsCString(Definition->GetKind()) });
+	}
+	Members.StableSort([](const FMemberKind& A, const FMemberKind& B)
+	{
+		const int32 NameOrder = FCStringAnsi::Strcmp(A.Name, B.Name);
+		return NameOrder != 0 ? NameOrder < 0 : FCStringAnsi::Strcmp(A.Kind, B.Kind) < 0;
+	});
+
+	uLang::CUTF8StringBuilder Text;
+	Text.Append("module members");
+	for (int32 Index = 0; Index < Members.Num(); ++Index)
+	{
+		Text.AppendFormat("%s%s %s", Index == 0 ? "  " : ", ", Members[Index].Kind, Members[Index].Name);
+	}
+
+	FSemaFact& Fact = OutFacts.AddDefaulted_GetRef();
+	Fact.Path = Module.GetScopePath('/', VerseLegacy::CScope::EPathMode::PrefixSeparator);
+	Fact.Text = Text.MoveToString();
+}
+
 // The parts of each module under Scope that Package has a directory, its root or a `module{..}` definition of, in the order
 // of CModule::_Parts: the package of each, and of the part of a `module{..}` definition where the macro is.
 // A fact has the module's Verse path as its path and no position.
@@ -1113,6 +1733,8 @@ static void ListModulePartsFacts(const VerseLegacy::CLogicalScope& Scope, const 
 			FSemaFact& AccessFact = OutFacts.AddDefaulted_GetRef();
 			AccessFact.Path = Module->GetScopePath('/', VerseLegacy::CScope::EPathMode::PrefixSeparator);
 			AccessFact.Text = uLang::CUTF8String("module %s", GetAccessFactText(*Module).AsCString());
+
+			ListModuleMembersFact(*Module, Package, OutFacts);
 		}
 
 		ListModulePartsFacts(*Module, Package, OutFacts);
@@ -1151,6 +1773,49 @@ bool FLegacyBuild::ListFacts(const uLang::CUTF8String& PackageName, TArray<FSema
 			OutFacts.Add(MakeGlitchFact(Glitch));
 		}
 	}
+	return true;
+}
+
+bool FLegacyBuild::PrintDigest(const uLang::CUTF8String& PackageName, uLang::CUTF8String& OutText, TArray<FGlitchRecord>& OutGlitches)
+{
+	if (!HasProgram() || HasErrors())
+	{
+		return false;
+	}
+
+	VerseLegacy::CSemanticProgram& Program = *Impl->BuildManager->GetProgramContext()._Program;
+	const VerseLegacy::CAstPackage* Package = Program._AstProject->FindPackageByName(PackageName);
+	if (Package == nullptr)
+	{
+		return false;
+	}
+
+	const uLang::TSRef<VerseLegacy::CDiagnostics> Diagnostics = uLang::TSRef<VerseLegacy::CDiagnostics>::New();
+	uLang::TArray<const VerseLegacy::CAstPackage*> Dependencies;
+	VerseLegacy::DigestGenerator::Generate(Program, *Package, VerseLegacy::DigestGenerator::EDigestGenerationMode::Unfiltered, uLang::TOptional<uLang::CUTF8String>(), Diagnostics, nullptr, OutText,
+		Dependencies);
+	for (const uLang::TSRef<VerseLegacy::SGlitch>& Glitch : Diagnostics->GetGlitches())
+	{
+		OutGlitches.Add(MakeGlitchRecord(*Glitch));
+	}
+	return true;
+}
+
+bool FLegacyBuild::ListTypeRelations(const uLang::CUTF8String& PackageName, TArray<FTypeRelationFact>& OutRelations) const
+{
+	if (!HasProgram())
+	{
+		return false;
+	}
+
+	const VerseLegacy::CSemanticProgram& Program = *Impl->BuildManager->GetProgramContext()._Program;
+	const VerseLegacy::CAstPackage* Package = Program._AstProject->FindPackageByName(PackageName);
+	if (Package == nullptr)
+	{
+		return false;
+	}
+
+	ListTypeRelationFacts(*Package, Package->_UploadedAtFNVersion, OutRelations);
 	return true;
 }
 

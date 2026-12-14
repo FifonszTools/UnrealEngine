@@ -10,6 +10,9 @@
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Algo/Compare.h"
+#include "Algo/StableSort.h"
+#include "Containers/Array.h"
+#include "Containers/ArrayView.h"
 #include "HAL/UnrealMemory.h"
 #include "Misc/AssertionMacros.h"
 #include "Misc/EnumClassFlags.h"
@@ -19,7 +22,10 @@
 #include "uLang/Common/Text/UTF8StringBuilder.h"
 
 #include <cmath>
+#include <cstring>
 #include <limits>
+
+// LST: Legacy/Semantics/LegacySemanticTypes.cpp
 
 // 1 - initial version
 // 2 - ArrayTypeQuery outputs an FArrayType
@@ -29,7 +35,13 @@
 // 6 - negative zero and zero are one bound of a float type
 // 7 - the class of a parametric type has its name in its definition
 // 8 - the definition of a type has no module
-static constexpr uint32 GTypeQueryVersion = 8;
+// 9 - the slot type, a flow type that can still change, by name
+static constexpr uint32 GTypeQueryVersion = 9;
+
+ETypePolarity FlipPolarity(ETypePolarity Polarity)
+{
+	return Polarity == ETypePolarity::Negative ? ETypePolarity::Positive : ETypePolarity::Negative;
+}
 
 static void RegisterTypeQueries(IQuerySession& Session)
 {
@@ -79,6 +91,9 @@ static void RegisterTypeQueries(IQuerySession& Session)
 		.AddVersion(GTypeQueryVersion);
 
 	Session.RegisterQuery(&AliasTypeQuery, "AliasTypeQuery")
+		.AddVersion(GTypeQueryVersion);
+
+	Session.RegisterQuery(&SlotTypeQuery, "SlotTypeQuery")
 		.AddVersion(GTypeQueryVersion);
 }
 static const FQueryRegistrar GTypeQueriesRegistrar(&RegisterTypeQueries);
@@ -141,6 +156,7 @@ static const char* GetTypeKindName(ETypeKind Kind)
 	case ETypeKind::Union: return "Union";
 	case ETypeKind::Object: return "Object";
 	case ETypeKind::Alias: return "Alias";
+	case ETypeKind::Slot: return "Slot";
 	}
 	return "";
 }
@@ -325,11 +341,28 @@ void DefinitionTypeQuery(IQueryContext& Context, TOutputHandle<FDefinitionType> 
 	OutHandle.Finalize(MoveTemp(Type));
 }
 
+TQueryHandle<FType> GetModuleType(IQueryContext& Context, const TQueryHandle<FDefinition>& ModuleDefinition)
+{
+	FTypeDefinition TypeDefinition;
+	TypeDefinition.Declaration = ModuleDefinition;
+	return Context.Execute(DefinitionTypeQuery, ETypeKind::Module, TypeDefinition);
+}
+
 void AliasTypeQuery(IQueryContext& Context, TOutputHandle<FAliasType> OutHandle, FTypeDefinition Definition, TLazyQueryHandle<FType> AliasedType)
 {
 	FAliasType Type;
 	Type.Definition = MoveTemp(Definition);
 	Type.AliasedType = AliasedType;
+
+	OutHandle.Finalize(MoveTemp(Type));
+}
+
+void SlotTypeQuery(IQueryContext& Context, TOutputHandle<FSlotType> OutHandle, SAstNodeRef Owner, int32 Index, bool bNegative)
+{
+	FSlotType Type;
+	Type.Owner = MoveTemp(Owner);
+	Type.Index = Index;
+	Type.bNegative = bNegative;
 
 	OutHandle.Finalize(MoveTemp(Type));
 }
@@ -341,7 +374,49 @@ TQueryHandle<FType> GetNormalType(const TQueryHandle<FType>& Type)
 	{
 		Normal = Alias->AliasedType;
 	}
+
+	// The normal type of a slot type is its child's (CFlowType::GetNormalType), which only the table of its analysis has
+	checkf(Normal.Get()->Kind != ETypeKind::Slot, TEXT("The normal type of a flow type is read with the table of its analysis"));
 	return Normal;
+}
+
+// As SemanticTypeUtils::IsUnknownType (LegacySemanticTypes.cpp:5018-5084), of the types an analyzed node has
+bool IsUnknownType(const TQueryHandle<FType>& Type)
+{
+	if (Type.IsNullOrEmpty())
+	{
+		return true;
+	}
+	const FType& NormalType = *GetNormalType(Type).Get();
+	if (const FTupleType* TupleType = NormalType.As<FTupleType>())
+	{
+		return TupleType->Elements.ContainsByPredicate([](const TQueryHandle<FType>& Element) { return IsUnknownType(Element); });
+	}
+	if (const FPointerType* PointerType = NormalType.As<FPointerType>())
+	{
+		return IsUnknownType(PointerType->NegativeValueType) || IsUnknownType(PointerType->PositiveValueType);
+	}
+	if (const FReferenceType* ReferenceType = NormalType.As<FReferenceType>())
+	{
+		return IsUnknownType(ReferenceType->NegativeValueType) || IsUnknownType(ReferenceType->PositiveValueType);
+	}
+	if (const FArrayType* ArrayType = NormalType.As<FArrayType>())
+	{
+		return IsUnknownType(ArrayType->InnerType);
+	}
+	if (const FMapType* MapType = NormalType.As<FMapType>())
+	{
+		return IsUnknownType(MapType->KeyType) || IsUnknownType(MapType->ValueType);
+	}
+	if (const FOptionType* OptionType = NormalType.As<FOptionType>())
+	{
+		return IsUnknownType(OptionType->ValueType);
+	}
+	if (const FFunctionType* FunctionType = NormalType.As<FFunctionType>())
+	{
+		return IsUnknownType(FunctionType->ParamsType) || IsUnknownType(FunctionType->ReturnType);
+	}
+	return NormalType.Kind == ETypeKind::Unknown;
 }
 
 uLang::CUTF8String GetQualifiedName(const FTypeDefinition& Definition)
@@ -369,7 +444,16 @@ static uLang::CUTF8String GetName(const FTypeDefinition& Definition)
 	}
 	if (!Definition.Declaration.IsNullOrEmpty())
 	{
-		return Definition.Declaration.Get()->Name;
+		const FDefinition& Declaration = *Definition.Declaration.Get();
+		if (IsModule(Declaration))
+		{
+			// A module is named by its path alone
+			const uLang::CUTF8String& Path = Declaration.Module.Get()->Path;
+			const char* LastSlash = std::strrchr(Path.AsCString(), '/');
+			check(LastSlash != nullptr);
+			return uLang::CUTF8String(LastSlash + 1);
+		}
+		return Declaration.Name;
 	}
 	return Definition.BuiltIn.Get()->Name;
 }
@@ -477,7 +561,7 @@ static uLang::CUTF8String FloatAsCode(const FFloatType& Type)
 }
 
 // As GetConstraintTypeAsCString of the legacy compiler
-static const char* GetConstraintTypeName(Verse::ETypeConstraintFlags Constraints, bool bSubtype)
+const char* GetConstraintTypeName(Verse::ETypeConstraintFlags Constraints, bool bSubtype)
 {
 	if (EnumHasAnyFlags(Constraints, Verse::ETypeConstraintFlags::Castable))
 	{
@@ -495,8 +579,11 @@ static const char* GetConstraintTypeName(Verse::ETypeConstraintFlags Constraints
 }
 
 // As SemanticTypeUtils::PositiveTypeConstraints of the legacy compiler
-static Verse::ETypeConstraintFlags PositiveTypeConstraints(const FType& NormalType)
+Verse::ETypeConstraintFlags PositiveTypeConstraints(const FType& NormalType)
 {
+	// The constraints of a slot type are its slot's
+	check(NormalType.Kind != ETypeKind::Slot);
+
 	if (NormalType.Kind == ETypeKind::False || NormalType.Kind == ETypeKind::Unknown)
 	{
 		return Verse::ETypeConstraintFlags::All;
@@ -530,18 +617,6 @@ static Verse::ETypeConstraintFlags TypeLiteralConstraints(const FType& NormalTyp
 		return Verse::ETypeConstraintFlags::None;
 	}
 	return PositiveTypeConstraints(NormalType);
-}
-
-// As ETypePolarity of the legacy compiler
-enum class ETypePolarity : uint8
-{
-	Negative,
-	Positive,
-};
-
-static ETypePolarity FlipPolarity(ETypePolarity Polarity)
-{
-	return Polarity == ETypePolarity::Negative ? ETypePolarity::Positive : ETypePolarity::Negative;
 }
 
 // Transform and its helpers, as those of the legacy compiler. F gives the new type of a part, or null if it stays as it is.
@@ -723,6 +798,12 @@ static TQueryHandle<FType> Transform(IQueryContext& Context, const TQueryHandle<
 }
 PRAGMA_RESTORE_SWITCH_UNHANDLED_ENUM_CASE_WARNINGS
 
+TQueryHandle<FType> TransformType(IQueryContext& Context, const TQueryHandle<FType>& Type, ETypePolarity TypePolarity,
+	TFunctionRef<TQueryHandle<FType>(const TQueryHandle<FType>&, ETypePolarity)> F)
+{
+	return Transform(Context, Type, TypePolarity, F);
+}
+
 // As AsPolarityClassImpl of the legacy compiler. Its _Negative is the class of the same definition and substitutions.
 static TQueryHandle<FType> AsPolarityClassImpl(IQueryContext& Context, const FClassType& Class, ETypePolarity DesiredPolarity)
 {
@@ -733,8 +814,10 @@ static TQueryHandle<FType> AsPolarityClassImpl(IQueryContext& Context, const FCl
 	return Context.Execute(ClassTypeQuery, Class.Definition, !Class.bNegative, FTypeVariableSubstitutionList{Class.TypeVariableSubstitutions});
 }
 
-// As AsPolarityImpl of the legacy compiler
-// TODO: a flow type of the substitutions is swapped for its counterpart; there are no flow types here
+// As AsPolarityImpl of the legacy compiler (LST:1559-1592)
+// TODO: the flow type branch, which swaps one of the instantiated type variables it is given and goes on with the child of
+// any other. The legacy compiler passes such a list only from its IR generator, after the analysis, when a flow type here
+// has ended as its child: a slot type is not asked (GetNormalType asserts).
 static TQueryHandle<FType> AsPolarityImpl(IQueryContext& Context, const TQueryHandle<FType>& Type, ETypePolarity CurrentPolarity, ETypePolarity DesiredPolarity)
 {
 	if (const FClassType* Class = GetNormalType(Type).Get()->As<FClassType>())
@@ -755,7 +838,7 @@ static TQueryHandle<FType> AsPolarity(IQueryContext& Context, const TQueryHandle
 }
 
 // As SemanticTypeUtils::AsPositive of the legacy compiler
-static TQueryHandle<FType> AsPositive(IQueryContext& Context, const TQueryHandle<FType>& Type)
+TQueryHandle<FType> AsPositive(IQueryContext& Context, const TQueryHandle<FType>& Type)
 {
 	return AsPolarity(Context, Type, ETypePolarity::Positive);
 }
@@ -809,6 +892,30 @@ static uLang::CUTF8String TypeVariableAsCode(const FTypeVariableType& Variable)
 	return Variable.ExplicitParamVariable.IsNullOrEmpty() ? Variable.Name : Variable.ExplicitParamVariable.Get()->Name;
 }
 
+// The parameters of Function as ":int,:float", as BuildParameterBlockCode and FormatParameterList of the legacy compiler
+static void AppendParameterListCode(IQueryContext& Context, uLang::CUTF8StringBuilder& Code, const FFunctionType& Function, ETypeStringFlag Flag)
+{
+	// As GetParamTypes: the elements of a tuple, else the one type
+	TArray<TQueryHandle<FType>> ParamTypes;
+	if (const FTupleType* Tuple = GetNormalType(Function.ParamsType).Get()->As<FTupleType>())
+	{
+		ParamTypes = Tuple->Elements;
+	}
+	else
+	{
+		ParamTypes.Add(Function.ParamsType);
+	}
+
+	const char* ParamSeparator = "";
+	for (const TQueryHandle<FType>& ParamType : ParamTypes)
+	{
+		Code.Append(ParamSeparator);
+		ParamSeparator = ",";
+		Code.Append(":");
+		Code.Append(AsCodeRecursive(Context, ParamType, ETypeSyntaxPrecedence::Definition, false, Flag));
+	}
+}
+
 // As CFunctionType::AsCodeRecursive of the legacy compiler
 static uLang::CUTF8String FunctionAsCode(IQueryContext& Context, const FFunctionType& Function, ETypeSyntaxPrecedence OuterPrecedence, bool bLinkable, ETypeStringFlag Flag)
 {
@@ -819,26 +926,7 @@ static uLang::CUTF8String FunctionAsCode(IQueryContext& Context, const FFunction
 	{
 		// As BuildParameterBlockCode
 		Code.Append("type{_(");
-
-		// As GetParamTypes: the elements of a tuple, else the one type
-		TArray<TQueryHandle<FType>> ParamTypes;
-		if (const FTupleType* Tuple = GetNormalType(Function.ParamsType).Get()->As<FTupleType>())
-		{
-			ParamTypes = Tuple->Elements;
-		}
-		else
-		{
-			ParamTypes.Add(Function.ParamsType);
-		}
-
-		const char* ParamSeparator = "";
-		for (const TQueryHandle<FType>& ParamType : ParamTypes)
-		{
-			Code.Append(ParamSeparator);
-			ParamSeparator = ",";
-			Code.Append(":");
-			Code.Append(AsCodeRecursive(Context, ParamType, ETypeSyntaxPrecedence::Definition, false, Flag));
-		}
+		AppendParameterListCode(Context, Code, Function, Flag);
 
 		// As BuildTypeVariableCode
 		const char* TypeVariableSeparator = " where ";
@@ -979,6 +1067,10 @@ static uLang::CUTF8String AsCodeRecursive(IQueryContext& Context, const FType& T
 	}
 	case ETypeKind::Alias:
 		return AsCodeRecursive(Context, Type.As<FAliasType>()->AliasedType, OuterPrecedence, bLinkable, Flag);
+	case ETypeKind::Slot:
+		// Its code is its child's, which is not read here: see IsCodeNotHandled
+		checkNoEntry();
+		return "";
 	default:
 	{
 		const char* Name = GetGlobalTypeName(Type.Kind);
@@ -989,9 +1081,135 @@ static uLang::CUTF8String AsCodeRecursive(IQueryContext& Context, const FType& T
 	}
 }
 
+// The type of a class alone that has constraints prints as the class if the class satisfies them (IsTypeLiteralType), and
+// PositiveTypeConstraints does not ask what a class satisfies. Goes into every part AsCodeRecursive prints.
+bool IsCodeNotHandled(const TQueryHandle<FType>& Type)
+{
+	if (Type.IsNullOrEmpty() || Type.Get()->Kind == ETypeKind::Slot)
+	{
+		// The code of a slot type is its child's, which is not read here
+		return true;
+	}
+	const FType& NormalType = *GetNormalType(Type).Get();
+	switch (NormalType.Kind)
+	{
+	case ETypeKind::TypeType:
+	{
+		const FTypeType& TypeType = *NormalType.As<FTypeType>();
+		if (TypeType.Constraints != Verse::ETypeConstraintFlags::None && GetNormalType(TypeType.NegativeType).Get()->Kind == ETypeKind::Class
+			&& GetNormalType(TypeType.PositiveType).Get()->Kind == ETypeKind::Class)
+		{
+			return true;
+		}
+		return IsCodeNotHandled(TypeType.NegativeType) || IsCodeNotHandled(TypeType.PositiveType);
+	}
+	case ETypeKind::Array:
+		return IsCodeNotHandled(NormalType.As<FArrayType>()->InnerType);
+	case ETypeKind::Generator:
+		return IsCodeNotHandled(NormalType.As<FGeneratorType>()->InnerType);
+	case ETypeKind::Map:
+		return IsCodeNotHandled(NormalType.As<FMapType>()->KeyType) || IsCodeNotHandled(NormalType.As<FMapType>()->ValueType);
+	case ETypeKind::Pointer:
+		return IsCodeNotHandled(NormalType.As<FPointerType>()->PositiveValueType);
+	case ETypeKind::Reference:
+		return IsCodeNotHandled(NormalType.As<FReferenceType>()->PositiveValueType);
+	case ETypeKind::Option:
+		return IsCodeNotHandled(NormalType.As<FOptionType>()->ValueType);
+	case ETypeKind::Tuple:
+		return NormalType.As<FTupleType>()->Elements.ContainsByPredicate([](const TQueryHandle<FType>& Element) { return IsCodeNotHandled(Element); });
+	case ETypeKind::Named:
+		return IsCodeNotHandled(NormalType.As<FNamedType>()->ValueType);
+	case ETypeKind::Function:
+		return IsCodeNotHandled(NormalType.As<FFunctionType>()->ParamsType) || IsCodeNotHandled(NormalType.As<FFunctionType>()->ReturnType);
+	case ETypeKind::Class:
+		return NormalType.As<FClassType>()->TypeVariableSubstitutions.ContainsByPredicate(
+			[](const FTypeVariableSubstitution& Substitution) { return IsCodeNotHandled(Substitution.NegativeType) || IsCodeNotHandled(Substitution.PositiveType); });
+	default:
+		return false;
+	}
+}
+
+bool MentionsSlotType(const TQueryHandle<FType>& Handle)
+{
+	if (Handle.IsNullOrEmpty())
+	{
+		return false;
+	}
+	const FType& Type = *Handle.Get();
+	switch (Type.Kind)
+	{
+	case ETypeKind::Slot:
+		return true;
+	case ETypeKind::Alias:
+		// An alias is of a declared type, which has none: ReplaceFlowTypes makes no alias anew
+		check(!MentionsSlotType(Type.As<FAliasType>()->AliasedType));
+		return false;
+	case ETypeKind::TypeType:
+		return MentionsSlotType(Type.As<FTypeType>()->NegativeType) || MentionsSlotType(Type.As<FTypeType>()->PositiveType);
+	case ETypeKind::Array:
+		return MentionsSlotType(Type.As<FArrayType>()->InnerType);
+	case ETypeKind::Generator:
+		return MentionsSlotType(Type.As<FGeneratorType>()->InnerType);
+	case ETypeKind::Map:
+		return MentionsSlotType(Type.As<FMapType>()->KeyType) || MentionsSlotType(Type.As<FMapType>()->ValueType);
+	case ETypeKind::Pointer:
+		return MentionsSlotType(Type.As<FPointerType>()->NegativeValueType) || MentionsSlotType(Type.As<FPointerType>()->PositiveValueType);
+	case ETypeKind::Reference:
+		return MentionsSlotType(Type.As<FReferenceType>()->NegativeValueType) || MentionsSlotType(Type.As<FReferenceType>()->PositiveValueType);
+	case ETypeKind::Option:
+		return MentionsSlotType(Type.As<FOptionType>()->ValueType);
+	case ETypeKind::Tuple:
+		return Type.As<FTupleType>()->Elements.ContainsByPredicate([](const TQueryHandle<FType>& Element) { return MentionsSlotType(Element); });
+	case ETypeKind::Named:
+		return MentionsSlotType(Type.As<FNamedType>()->ValueType);
+	case ETypeKind::Function:
+		return MentionsSlotType(Type.As<FFunctionType>()->ParamsType) || MentionsSlotType(Type.As<FFunctionType>()->ReturnType);
+	case ETypeKind::Class:
+		return Type.As<FClassType>()->TypeVariableSubstitutions.ContainsByPredicate(
+			[](const FTypeVariableSubstitution& Substitution) { return MentionsSlotType(Substitution.NegativeType) || MentionsSlotType(Substitution.PositiveType); });
+	default:
+		// The bounds of a type variable are of the signature that made it
+		return false;
+	}
+}
+
 uLang::CUTF8String AsCode(IQueryContext& Context, const FType& Type, ETypeStringFlag Flag)
 {
 	return AsCodeRecursive(Context, Type, ETypeSyntaxPrecedence::Min, false, Flag);
+}
+
+// As CFunctionType::AsParamTypes: the elements of a tuple, or else the type alone
+static TArray<TQueryHandle<FType>> AsParamTypes(const TQueryHandle<FType>& Type)
+{
+	if (const FTupleType* TupleType = GetNormalType(Type).Get()->As<FTupleType>())
+	{
+		return TupleType->Elements;
+	}
+	return {Type};
+}
+
+bool FormatParameterList(IQueryContext& Context, const TQueryHandle<FType>& ParamsType, uLang::CUTF8String& OutList)
+{
+	uLang::CUTF8StringBuilder StringBuilder;
+	bool bHandled = true;
+	bool bFirst = true;
+	for (const TQueryHandle<FType>& ParamType : AsParamTypes(ParamsType))
+	{
+		StringBuilder.Append(bFirst ? ":" : ",:");
+		bFirst = false;
+		if (IsCodeNotHandled(ParamType))
+		{
+			// TODO: the code of a type with the type of a class identifier in it: with what a class satisfies in AsCode
+			bHandled = false;
+			StringBuilder.Append("..");
+			continue;
+		}
+
+		// As CTypeBase::AsCode(ETypeSyntaxPrecedence::Definition): a named type is in parentheses
+		StringBuilder.Append(AsCodeRecursive(Context, *ParamType.Get(), ETypeSyntaxPrecedence::Definition, false, ETypeStringFlag::Simple));
+	}
+	OutList = StringBuilder.MoveToString();
+	return bHandled;
 }
 
 static void AppendFloatBound(uLang::CUTF8StringBuilder& Text, double Value)
@@ -1010,7 +1228,7 @@ static void AppendFloatBound(uLang::CUTF8StringBuilder& Text, double Value)
 	}
 }
 
-static void AppendTypeDump(uLang::CUTF8StringBuilder& Text, const TQueryHandle<FType>& Handle)
+static void AppendTypeDump(uLang::CUTF8StringBuilder& Text, const TQueryHandle<FType>& Handle, bool bSortNamedElements)
 {
 	if (Handle.IsNullOrEmpty())
 	{
@@ -1018,12 +1236,12 @@ static void AppendTypeDump(uLang::CUTF8StringBuilder& Text, const TQueryHandle<F
 		return;
 	}
 
-	const auto AppendParts = [&Text](const char* Open, const TQueryHandle<FType>& First, const TQueryHandle<FType>& Second)
+	const auto AppendParts = [&Text, bSortNamedElements](const char* Open, const TQueryHandle<FType>& First, const TQueryHandle<FType>& Second)
 	{
 		Text.Append(Open);
-		AppendTypeDump(Text, First);
+		AppendTypeDump(Text, First, bSortNamedElements);
 		Text.Append(", ");
-		AppendTypeDump(Text, Second);
+		AppendTypeDump(Text, Second, bSortNamedElements);
 	};
 
 	const FType& Type = *Handle.Get();
@@ -1074,17 +1292,17 @@ static void AppendTypeDump(uLang::CUTF8StringBuilder& Text, const TQueryHandle<F
 	}
 	case ETypeKind::Array:
 		Text.Append("Array(");
-		AppendTypeDump(Text, Type.As<FArrayType>()->InnerType);
+		AppendTypeDump(Text, Type.As<FArrayType>()->InnerType, bSortNamedElements);
 		Text.Append(")");
 		break;
 	case ETypeKind::Generator:
 		Text.Append("Generator(");
-		AppendTypeDump(Text, Type.As<FGeneratorType>()->InnerType);
+		AppendTypeDump(Text, Type.As<FGeneratorType>()->InnerType, bSortNamedElements);
 		Text.Append(")");
 		break;
 	case ETypeKind::Option:
 		Text.Append("Option(");
-		AppendTypeDump(Text, Type.As<FOptionType>()->ValueType);
+		AppendTypeDump(Text, Type.As<FOptionType>()->ValueType, bSortNamedElements);
 		Text.Append(")");
 		break;
 	case ETypeKind::Map:
@@ -1111,11 +1329,19 @@ static void AppendTypeDump(uLang::CUTF8StringBuilder& Text, const TQueryHandle<F
 	case ETypeKind::Tuple:
 	{
 		const FTupleType& Tuple = *Type.As<FTupleType>();
+		TArray<TQueryHandle<FType>> Elements = Tuple.Elements;
+		if (bSortNamedElements)
+		{
+			Algo::StableSort(MakeArrayView(Elements).RightChop(Tuple.FirstNamedIndex), [](const TQueryHandle<FType>& Type1, const TQueryHandle<FType>& Type2)
+			{
+				return GetNormalType(Type1).Get()->As<FNamedType>()->Name < GetNormalType(Type2).Get()->As<FNamedType>()->Name;
+			});
+		}
 		Text.Append("Tuple(");
-		for (int32 Index = 0; Index < Tuple.Elements.Num(); ++Index)
+		for (int32 Index = 0; Index < Elements.Num(); ++Index)
 		{
 			Text.Append(Index > 0 ? ", " : "");
-			AppendTypeDump(Text, Tuple.Elements[Index]);
+			AppendTypeDump(Text, Elements[Index], bSortNamedElements);
 		}
 		if (Tuple.FirstNamedIndex != Tuple.Elements.Num())
 		{
@@ -1128,7 +1354,7 @@ static void AppendTypeDump(uLang::CUTF8StringBuilder& Text, const TQueryHandle<F
 	{
 		const FNamedType& Named = *Type.As<FNamedType>();
 		Text.AppendFormat("Named(%s, ", Named.Name.AsCString());
-		AppendTypeDump(Text, Named.ValueType);
+		AppendTypeDump(Text, Named.ValueType, bSortNamedElements);
 		Text.Append(Named.bHasValue ? ", has value)" : ")");
 		break;
 	}
@@ -1148,9 +1374,9 @@ static void AppendTypeDump(uLang::CUTF8StringBuilder& Text, const TQueryHandle<F
 				Text.Append(Separator);
 				Separator = "; ";
 				Text.AppendFormat("%s: ", Variable.Name.AsCString());
-				AppendTypeDump(Text, Variable.NegativeType);
+				AppendTypeDump(Text, Variable.NegativeType, bSortNamedElements);
 				Text.Append(" .. ");
-				AppendTypeDump(Text, Variable.PositiveType);
+				AppendTypeDump(Text, Variable.PositiveType, bSortNamedElements);
 				Text.Append(!Variable.ExplicitParamVariable.IsNullOrEmpty() ? " explicit" : "");
 				if (!Variable.NegativeTypeVariable.IsNullOrEmpty())
 				{
@@ -1184,9 +1410,9 @@ static void AppendTypeDump(uLang::CUTF8StringBuilder& Text, const TQueryHandle<F
 				Text.Append(Separator);
 				Separator = ", ";
 				Text.AppendFormat("%s := ", Substitution.TypeVariable.Get()->Name.AsCString());
-				AppendTypeDump(Text, Substitution.NegativeType);
+				AppendTypeDump(Text, Substitution.NegativeType, bSortNamedElements);
 				Text.Append(" / ");
-				AppendTypeDump(Text, Substitution.PositiveType);
+				AppendTypeDump(Text, Substitution.PositiveType, bSortNamedElements);
 			}
 			Text.Append("]");
 		}
@@ -1202,10 +1428,14 @@ static void AppendTypeDump(uLang::CUTF8StringBuilder& Text, const TQueryHandle<F
 	{
 		const FAliasType& Alias = *Type.As<FAliasType>();
 		Text.AppendFormat("Alias(%s, ", GetQualifiedName(Alias.Definition).AsCString());
-		AppendTypeDump(Text, Alias.AliasedType);
+		AppendTypeDump(Text, Alias.AliasedType, bSortNamedElements);
 		Text.Append(")");
 		break;
 	}
+	case ETypeKind::Slot:
+		// No output of a query has one
+		checkNoEntry();
+		break;
 	default:
 		check(GetGlobalTypeName(Type.Kind) != nullptr);
 		Text.Append(GetTypeKindName(Type.Kind));
@@ -1215,9 +1445,9 @@ static void AppendTypeDump(uLang::CUTF8StringBuilder& Text, const TQueryHandle<F
 
 PRAGMA_RESTORE_SWITCH_UNHANDLED_ENUM_CASE_WARNINGS
 
-uLang::CUTF8String DumpType(const TQueryHandle<FType>& Type)
+uLang::CUTF8String DumpType(const TQueryHandle<FType>& Type, bool bSortNamedElements)
 {
 	uLang::CUTF8StringBuilder Text;
-	AppendTypeDump(Text, Type);
+	AppendTypeDump(Text, Type, bSortNamedElements);
 	return Text.MoveToString();
 }

@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "Compiler/AnalyzedExpression.h"
 #include "Compiler/DeclarationQueries.h"
 #include "Compiler/DesugarQueries.h"
 #include "Compiler/TypeExpressionQueries.h"
@@ -14,7 +15,7 @@
 
 enum class EDataDefinitionTypeKind : uint8
 {
-	// A form that is not analyzed yet, or a definition whose type is an error. Nothing is reported for either.
+	// A form that is not analyzed yet, or one that is an error and has no type: what the query reports is its metadata
 	NotHandled,
 
 	HasType,
@@ -38,41 +39,43 @@ struct FDataDefinitionType
 };
 NESS_REFLECT_STRUCT(, FDataDefinitionType, void, Kind, NegativeType, PositiveType, ValueDomain);
 
-// The type of Definition, a data definition of a module of Project. A data member of a class is not handled.
-// So far only one with a value domain that is not `live`.
+// The type of Definition, a data definition of a module of Project or a data member of a class, struct or interface.
+// Of a `var` and of `live` the types are pointer types, with no value domain those of a pointer that takes any value and
+// gives none. Not handled: an extension field and a value domain that is not handled.
+// Its glitches are the output's metadata, an FGlitchList: those of the value domain, and what AnalyzeDataDefinition of the
+// legacy compiler reports of the form of the definition, of its scope and of its type: an extension field (3502), `live`
+// in a class (3552) and in a module (3502), a `var` of a parametric interface (3502), a `var` or `live` with no value
+// domain (3515), and a data member with none (3547).
 void DataDefinitionTypeQuery(IQueryContext& Context, TOutputHandle<FDataDefinitionType> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Definition);
 
 enum class EDataDefinitionValueKind : uint8
 {
-	// A form that is not analyzed yet. Nothing is reported.
+	// A form that is not analyzed yet. Nothing is reported, and there is no tree.
 	NotHandled,
 
-	// The value is an error, or there is none. The query reported it: a reader reports nothing more of the value.
-	// As a CExprError in place of the value in the legacy compiler.
+	// There is no value where one is needed. The query reported it, and there is no tree.
 	Error,
 
-	NumberLiteral,
+	// Value is the tree. A part of the value that is an error is a CExprError in it, which the query reported.
+	Analyzed,
 };
-NESS_REFLECT_ENUM(, EDataDefinitionValueKind, NotHandled, Error, NumberLiteral);
+NESS_REFLECT_ENUM(, EDataDefinitionValueKind, NotHandled, Error, Analyzed);
 
 // The value a data definition is initialized with
 struct FDataDefinitionValue
 {
 	EDataDefinitionValueKind Kind = EDataDefinitionValueKind::NotHandled;
 
-	// Of a NumberLiteral, as CExprNumber of the legacy compiler
-	bool bFloat = false;
-	int64 IntValue = 0;
-	double FloatValue = 0.0;
-
-	// The value's own type, `type{10}` for `10`, before the definition's type is applied to it. Null unless NumberLiteral.
-	TQueryHandle<FType> Type;
-
-	// TODO: a typed tree, once a value is more than one literal.
+	// As CExprDefinition::Value after analysis: the value with the definition's type applied to it, of a `var` the pointer
+	// that is made of that
+	FAnalyzedExpression Value;
 };
-NESS_REFLECT_STRUCT(, FDataDefinitionValue, void, Kind, bFloat, IntValue, FloatValue, Type);
+NESS_REFLECT_STRUCT(, FDataDefinitionValue, void, Kind, Value);
 
-// The value Definition is initialized with, a data definition of a module.
-// So far only a number literal, with or without a `-`, not `var` or `live`.
-// Its glitches are the output's metadata, an FGlitchList: those of a number literal and that of a definition with no value.
-void DataDefinitionValueQuery(IQueryContext& Context, TOutputHandle<FDataDefinitionValue> OutHandle, TQueryHandle<FDefinition> Definition);
+// The value Definition is initialized with, a data definition of a module of Project or a data member of a class, struct or
+// interface. So far only a number literal, with or without a `-`, not `live`, in a package that is not external, of a
+// definition whose type is handled.
+// Its glitches are the output's metadata, an FGlitchList: those of the value, that of a value whose type the definition's
+// does not take, and that of a definition of a module with no value.
+// It reads the type of the definition, and of no other definition's value.
+void DataDefinitionValueQuery(IQueryContext& Context, TOutputHandle<FDataDefinitionValue> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Definition);

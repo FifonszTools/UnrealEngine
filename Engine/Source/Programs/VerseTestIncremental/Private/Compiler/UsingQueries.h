@@ -5,6 +5,7 @@
 
 #include "Compiler/DeclarationQueries.h"
 #include "Compiler/DesugarQueries.h"
+#include "Compiler/GlitchQueries.h"
 #include "Compiler/LookupQueries.h"
 #include "Compiler/ModuleQueries.h"
 #include "Compiler/ScopeQueries.h"
@@ -52,31 +53,43 @@ struct FPathReference
 	EDefinitionKind DefinitionKind = EDefinitionKind::Module;
 };
 
-// The logical scope at Path for what is written in Scope. As ResolvePathToLogicalScope of the legacy compiler: from the root,
-// segment by segment, with no qualifier, `using`, package filter or access filter. A query that calls it registers with
-// AddModulePathResolution and AddTypeDeclarationWords.
-FPathReference ResolvePathToLogicalScope(IQueryContext& Context, const TQueryHandle<FScope>& Scope, const uLang::CUTF8String& Path);
-
-// The module at Path for what is written in Scope. As ResolvePathToModule of the legacy compiler: Nothing if the path names
-// no module. Registered as ResolvePathToLogicalScope.
-FModuleReference ResolvePathToModule(IQueryContext& Context, const TQueryHandle<FScope>& Scope, const uLang::CUTF8String& Path);
-void AddModulePathResolution(FQueryRegistration& Registration);
-
-// The module that Alias, a module alias `X := import(/path)`, is of. As the Deferred_Import task of AnalyzeImport of the
-// legacy compiler. Registered with AddTypeDeclarationWords.
-void ModuleAliasQuery(IQueryContext& Context, TOutputHandle<FModuleReference> OutHandle, TQueryHandle<FDefinition> Alias);
-
-// What Using uses, a `using{..}` that is a member of a snippet or of the body of a `module{..}`. Scope is the scope it is
-// written in as its operand sees it (MakeScopeSeenFromKey with the `using` as the place).
-// As the Deferred_ModuleReferences task of AnalyzeMacroCall_Using of the legacy compiler. Nothing is reported.
-void UsingQuery(IQueryContext& Context, TOutputHandle<FModuleReference> OutHandle, TQueryHandle<FScope> Scope, SAstNodeRef Using);
-
 namespace VerseInc
 {
 class CExpressionBase;
 class CExprIdentifierUnresolved;
 class CExprMacroCall;
 } // namespace VerseInc
+
+// Where the glitches of a path are reported, by a caller that reports them
+struct FPathGlitches
+{
+	FGlitchList& List;
+
+	// The path literal
+	const VerseInc::CExpressionBase& Node;
+};
+
+// The logical scope at Path for what is written in Scope. As ResolvePathToLogicalScope of the legacy compiler: from the root,
+// segment by segment, with no qualifier, `using`, package filter or access filter. With Glitches it reports a segment that
+// names no logical scope (3587) or more than one (3612); a path of `scoped{..}` has neither (TryResolvePathToModule).
+// A query that calls it registers with AddModulePathResolution and AddTypeDeclarationWords.
+FPathReference ResolvePathToLogicalScope(IQueryContext& Context, const TQueryHandle<FScope>& Scope, const uLang::CUTF8String& Path, const FPathGlitches* Glitches = nullptr);
+
+// The module at Path for what is written in Scope. As ResolvePathToModule of the legacy compiler: Nothing if the path names
+// no module, which is reported with Glitches (3587). Registered as ResolvePathToLogicalScope.
+FModuleReference ResolvePathToModule(IQueryContext& Context, const TQueryHandle<FScope>& Scope, const uLang::CUTF8String& Path, const FPathGlitches* Glitches = nullptr);
+void AddModulePathResolution(FQueryRegistration& Registration);
+
+// The module that Alias, a module alias `X := import(/path)`, is of. As the Deferred_Import task of AnalyzeImport of the
+// legacy compiler. Its glitches are those of the path, and of an `import` that is given no single path (3509).
+// Registered with AddTypeDeclarationWords.
+void ModuleAliasQuery(IQueryContext& Context, TOutputHandle<FModuleReference> OutHandle, TQueryHandle<FDefinition> Alias);
+
+// What Using uses, a `using{..}` that is a member of a snippet or of the body of a `module{..}`. Scope is the scope it is
+// written in as its operand sees it (MakeScopeSeenFromKey with the `using` as the place).
+// As the Deferred_ModuleReferences task of AnalyzeMacroCall_Using of the legacy compiler. Its glitches are those of the form
+// of the macro (3544, 3559), of a path (3587, 3612) and of an operand that is no module (3614).
+void UsingQuery(IQueryContext& Context, TOutputHandle<FModuleReference> OutHandle, TQueryHandle<FScope> Scope, SAstNodeRef Using);
 
 // The operand of Using, a member DefinitionQuery says is a `using`, if it is one whose operand AnalyzeMacroCall_Using
 // analyzes. Null if not, and OutKind then says what the `using` uses: Nothing where the legacy compiler makes an error of it.

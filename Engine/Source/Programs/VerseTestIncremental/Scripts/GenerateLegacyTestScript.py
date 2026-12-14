@@ -7,7 +7,7 @@
 
 The output is the mainline file the workspace has, on the Legacy compiler copy, with everything that needs code
 generation, the Verse runtime or the engine inside `#if VERSE_TEST_SCRIPT_RUNTIME`. What is hand-written lives in
-LegacyTestScriptStandIns.inl and LegacyTestScriptHost.inl, next to the output. See LegacyMaintenance.md.
+LegacyTestScriptStandIns.inl and LegacyTestScriptHost.inl, next to the output.
 
 Each step finds its place by the text of a mainline line. When mainline changes such a line the script stops and
 names it; fix the step below.

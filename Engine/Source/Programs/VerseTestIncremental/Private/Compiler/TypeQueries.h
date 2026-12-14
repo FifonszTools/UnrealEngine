@@ -13,8 +13,11 @@
 
 #include "uLang/Common/Text/UTF8String.h"
 
+// LSA: Legacy/SemanticAnalyzer/LegacySemanticAnalyzer.cpp
+
 // As ETypeKind of the legacy compiler, in its order. TypeType is its Type, a name the reflection macro cannot take.
-// Alias is not one of its kinds: it is of FAliasType, which is not a normal type (CAliasType).
+// Alias is not one of its kinds: it is of FAliasType, which is not a normal type (CAliasType). Nor is Slot: it is of
+// FSlotType, a flow type that can still change (CFlowType).
 enum class ETypeKind : uint8
 {
 	Unknown,
@@ -49,8 +52,9 @@ enum class ETypeKind : uint8
 	Union,
 	Object,
 	Alias,
+	Slot,
 };
-NESS_REFLECT_ENUM(, ETypeKind, Unknown, False, True, Void, Any, Comparable, Logic, Int, Rational, Float, Char8, Char32, Path, Range, TypeType, Class, Module, Enumeration, Array, Generator, Map, Pointer, Reference, Option, Tuple, Function, Variable, Named, Persistable, Union, Object, Alias);
+NESS_REFLECT_ENUM(, ETypeKind, Unknown, False, True, Void, Any, Comparable, Logic, Int, Rational, Float, Char8, Char32, Path, Range, TypeType, Class, Module, Enumeration, Array, Generator, Map, Pointer, Reference, Option, Tuple, Function, Variable, Named, Persistable, Union, Object, Alias, Slot);
 
 namespace Verse
 {
@@ -64,6 +68,15 @@ enum class ETypeStringFlag : uint8
 	Qualified,
 };
 
+// As ETypePolarity of the legacy compiler
+enum class ETypePolarity : uint8
+{
+	Negative,
+	Positive,
+};
+
+ETypePolarity FlipPolarity(ETypePolarity Polarity);
+
 // One end of the range of an int type
 struct FIntBound
 {
@@ -76,7 +89,7 @@ struct FIntBound
 NESS_REFLECT_STRUCT(, FIntBound, void, bFinite, Value);
 
 // A type: the base of the struct of each kind, and by itself a type that its kind alone says.
-// Its handle is its identity, as the pointer is in the legacy compiler. Make one with the query of the kind (DESIGN.md 1.3).
+// Its handle is its identity, as the pointer is in the legacy compiler. Make one with the query of the kind.
 struct FType
 {
 	ETypeKind Kind = ETypeKind::Unknown;
@@ -363,12 +376,46 @@ void FunctionTypeQuery(IQueryContext& Context, TOutputHandle<FFunctionType> OutH
 TQueryHandle<FType> GetOrCreateParamType(IQueryContext& Context, FTypeList ParamTypes);
 TQueryHandle<FType> GetOrCreateParamType(IQueryContext& Context, FTypeList ParamTypes, int32 FirstNamedIndex);
 
-// As CTypeBase::GetNormalType of the legacy compiler: the type itself, or what the alias it is names
+// As CTypeBase::GetNormalType of the legacy compiler: the type itself, or what the alias it is names. Asserts on a slot
+// type, whose normal type is its child's: a type that may be one is read with the table of its analysis (TypeRelations.h).
 TQueryHandle<FType> GetNormalType(const TQueryHandle<FType>& Type);
+
+// As SemanticTypeUtils::IsUnknownType: whether Type is the unknown type or has it in it. A null handle is. Asserts on a
+// slot type, as GetNormalType.
+bool IsUnknownType(const TQueryHandle<FType>& Type);
+
+// As SemanticTypeUtils::AsPositive of the legacy compiler, with no instantiated type variables. Of no slot type.
+TQueryHandle<FType> AsPositive(IQueryContext& Context, const TQueryHandle<FType>& Type);
+
+// As Transform of the legacy compiler: Type made anew from its parts, each as F gives it, where null is the part as it is.
+// Null if no part changes, and of a type with no parts and of a class.
+TQueryHandle<FType> TransformType(IQueryContext& Context, const TQueryHandle<FType>& Type, ETypePolarity TypePolarity,
+	TFunctionRef<TQueryHandle<FType>(const TQueryHandle<FType>&, ETypePolarity)> F);
+
+// As SemanticTypeUtils::PositiveTypeConstraints of a normal type that is no class and no slot type
+Verse::ETypeConstraintFlags PositiveTypeConstraints(const FType& NormalType);
+
+// Whether Type is a slot type or has one in it, in every part ReplaceFlowTypes goes into. No type of the output of a query does.
+bool MentionsSlotType(const TQueryHandle<FType>& Type);
+
+// As GetConstraintTypeAsCString of the legacy compiler: "subtype", "castable_subtype"; "type", "castable_type" if not bSubtype
+const char* GetConstraintTypeName(Verse::ETypeConstraintFlags Constraints, bool bSubtype);
 
 // As CTypeBase::AsCode of the legacy compiler: "int", "type{10}". Makes the types SemanticTypeUtils::AsPositive does.
 uLang::CUTF8String AsCode(IQueryContext& Context, const FType& Type, ETypeStringFlag Flag = ETypeStringFlag::Simple);
 
+// Whether AsCode of Type is not handled, so that a message that prints the type is not: Type is, or has in it, the type of
+// a class alone that has constraints, which prints as the class if the class satisfies them (IsTypeLiteralType), or a slot
+// type, which prints as its child. A null handle is.
+bool IsCodeNotHandled(const TQueryHandle<FType>& Type);
+
+// As FormatParameterList of the legacy analyzer (LSA:12774-12792) of the parameter types of ParamsType, the parameters'
+// type of a function: ":int,:float". False if the code of a type is not handled: OutList then has ".." for that type,
+// for a message that is reported all the same.
+bool FormatParameterList(IQueryContext& Context, const TQueryHandle<FType>& ParamsType, uLang::CUTF8String& OutList);
+
 // Every part of the type that is its identity, which AsCode does not print: "Alias((/Verse.org/Verse:)int, Int(-inf..inf))".
 // "null" of a null handle. For comparing with the legacy compiler.
-uLang::CUTF8String DumpType(const TQueryHandle<FType>& Type);
+// bSortNamedElements: the named elements of a tuple in the order of their names. Those of a join or meet are in the order of
+// their names here, and of their symbols in the legacy compiler.
+uLang::CUTF8String DumpType(const TQueryHandle<FType>& Type, bool bSortNamedElements = false);

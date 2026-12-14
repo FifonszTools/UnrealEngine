@@ -4,12 +4,15 @@
 #include "Compiler/ModuleQueries.h"
 
 #include "Compiler/Ast/Expression.h"
+#include "Compiler/AvailableQueries.h"
 #include "Compiler/BuiltInQueries.h"
 #include "Compiler/DeclarationQueries.h"
+#include "Compiler/GlitchQueries.h"
 #include "Compiler/ScopeQueries.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Misc/AssertionMacros.h"
+#include "Templates/Tuple.h"
 #include "Templates/UnrealTemplate.h"
 
 #include "Compiler/Legacy/CompilerPasses/CompilerTypes.h"
@@ -20,6 +23,8 @@
 
 #include <cstring>
 
+// LSA: Legacy/SemanticAnalyzer/LegacySemanticAnalyzer.cpp
+
 // 1 - initial version
 // 2 - the modules a package's Verse path implies above its root, each with a part of the package; a module has its project
 // 3 - the modules of the built-in definitions, each with the built-in part first, whatever the packages are; no module of a
@@ -28,7 +33,9 @@
 // 5 - no part of a public user's directory whose module has parts already, and none of what is under it
 // 6 - the root part of a package compiled from its digest has its module
 // 7 - a part says whether it is an explicit definition
-static constexpr uint32 GProjectModulesQueryVersion = 7;
+// 8 - no module of a package whose Verse path is not valid
+// 9 - a module says whether the order of its `module{..}` parts is known: the table has none
+static constexpr uint32 GProjectModulesQueryVersion = 9;
 
 // 1 - initial version
 // 2 - a module has its project
@@ -37,7 +44,10 @@ static constexpr uint32 GProjectModulesQueryVersion = 7;
 // 5 - the part of a `module{..}` definition has the handle of DefinitionQuery, an FDefinition
 // 6 - the parts are in the order of CModule::_Parts: those of `module{..}` definitions after every other
 // 7 - a part says whether it is an explicit definition
-static constexpr uint32 GModulePartsQueryVersion = 7;
+// 8 - reports a `module{..}` definition that gives no part, a second explicit definition of a public user's module, and
+//     the first part whose `@available` is not the module's
+// 9 - says whether the order of the parts of `module{..}` definitions is known
+static constexpr uint32 GModulePartsQueryVersion = 9;
 
 // 1 - initial version
 static constexpr uint32 GBuiltInPackagesQueryVersion = 1;
@@ -62,8 +72,8 @@ static void RegisterModuleQueries(IQuerySession& Session)
 		.AddVersion(GProjectModulesQueryVersion)
 		.AddData(MakeBuiltInModule());
 
-	Session.RegisterQuery(&ModulePartsQuery, "ModulePartsQuery")
-		.AddVersion(GModulePartsQueryVersion);
+	AddAvailableWords(Session.RegisterQuery(&ModulePartsQuery, "ModulePartsQuery")
+			.AddVersion(GModulePartsQueryVersion));
 
 	Session.RegisterQuery(&BuiltInPackagesQuery, "BuiltInPackagesQuery")
 		.AddVersion(GBuiltInPackagesQueryVersion)
@@ -138,13 +148,17 @@ static void AddModuleTree(TArray<FModuleParts>& Modules, const uLang::CUTF8Strin
 		const int32 Index = LowerBound(Modules, SubmodulePath, &FModuleParts::Path);
 		if (Modules.IsValidIndex(Index) && Modules[Index].Path == SubmodulePath && Modules[Index].Parts.Num() > 0 && bPublicUser)
 		{
-			// TODO: ErrSemantic_AmbiguousDefinition, "Duplicate explicit module definition" (LSA:4309).
+			// TODO: ErrSemantic_AmbiguousDefinition, "Duplicate explicit module definition" (LSA:4309), on the directory: the
+			// glitches of a package, which no query lists yet.
 			// The directory is an error: it gives no part, and nothing in it is analyzed.
 			continue;
 		}
 
-		// TODO: ErrSemantic_AmbiguousDefinition of RequireUnambiguousDefinition(*Module, "file module") (LSA:4346): a directory named
-		// as a module around it, which keeps its part
+		// TODO: ErrSemantic_AmbiguousDefinition of RequireUnambiguousDefinition(*Module, "file module") (LSA:4361) where the
+		// module's node is the directory, which keeps its part: waits for a query that lists the glitches of a package's
+		// directories, as SnippetGlitchesQuery does a snippet's; it asks DefinitionConflictsQuery of the module's definition
+		// (ModuleDefinitionQuery), and a glitch needs a place that is a directory. Where a `module{..}` definition is the
+		// module's node, DefinitionConflictsQuery of that definition reports it.
 
 		// Found again each time, as the recursion below adds modules
 		AddSubmoduleName(FindOrAddModule(Modules, Path).Submodules, Name);
@@ -154,7 +168,6 @@ static void AddModuleTree(TArray<FModuleParts>& Modules, const uLang::CUTF8Strin
 
 // As FindOrCreateModuleByPath of the legacy compiler: a module for each segment of the package's Verse path, each with a part of
 // the package and a member of its name in the module before it. The last one is the package's root module.
-// TODO: a path that is not valid (AnalyzePath)
 static void AddPackageModules(TArray<FModuleParts>& Modules, const uLang::CUTF8String& VersePath, const TQueryHandle<FDesugaredPackage>& Package, const TQueryHandle<FDesugaredModule>& RootModule)
 {
 	const char* Begin = VersePath.AsCString();
@@ -170,6 +183,24 @@ static void AddPackageModules(TArray<FModuleParts>& Modules, const uLang::CUTF8S
 	}
 
 	AddModuleTree(Modules, VersePath, Package, RootModule);
+}
+
+// As TryAnalyzePath of the legacy compiler: the path starts with a `/` and has no empty segment
+static bool IsValidVersePath(const uLang::CUTF8String& Path)
+{
+	const char* Begin = Path.AsCString();
+	if (*Begin != '/')
+	{
+		return false;
+	}
+	for (const char* Slash = Begin; Slash != nullptr; Slash = std::strchr(Slash + 1, '/'))
+	{
+		if (Slash[1] == '/' || Slash[1] == 0)
+		{
+			return false;
+		}
+	}
+	return true;
 }
 
 // As MakeBuiltInModule of CSemanticProgram::PopulateCoreAPI (LegacySemanticProgram.cpp:818-833): the module at Path and each
@@ -219,6 +250,12 @@ void ProjectModulesQuery(IQueryContext& Context, TOutputHandle<FProjectModules> 
 			{
 				// TODO: the modules of such a package are under its compat constraint root, apart from the program's
 				// (GetRootScope, LSA:7336-7351): compat constraints
+				continue;
+			}
+			if (!IsValidVersePath(Package->Settings.Get()->Settings._VersePath))
+			{
+				// As AnalyzePackage (LSA:4222-4227): no root module, and nothing of the package is analyzed
+				// TODO: ErrSemantic_InvalidScopePath on the package (AnalyzePath)
 				continue;
 			}
 			AddPackageModules(Result.Modules, Package->Settings.Get()->Settings._VersePath, UnitPackage.Package, Package->RootModule);
@@ -301,6 +338,71 @@ uLang::CUTF8String GetSubmodulePath(const uLang::CUTF8String& ParentPath, const 
 	return uLang::CUTF8String("%s/%s", ParentPath.AsCString(), Name.AsCString());
 }
 
+bool IsDirectoryPart(const FModuleParts& Module, const FModulePart& Part)
+{
+	// The root part of a package has its directory, and is of FindOrCreateModuleByPath
+	return !Part.Module.IsNullOrEmpty() && !(Module.Path == Part.Package.Get()->Settings.Get()->Settings._VersePath);
+}
+
+bool GetModuleNodePart(const FModuleParts& Module, const FModulePart*& OutPart)
+{
+	OutPart = nullptr;
+	if (!Module.bDefinitionOrderKnown)
+	{
+		// TODO: the order the legacy compiler comes to the definitions in where a directory is before a snippet of the module
+		// it is in (the Deferred_Module tasks, LSA:4368-4386)
+		return false;
+	}
+	for (const FModulePart& Part : Module.Parts)
+	{
+		if (!Part.Definition.Identity.IsZero())
+		{
+			OutPart = &Part;
+			if (Part.bExplicitDefinition)
+			{
+				break;
+			}
+		}
+	}
+	return true;
+}
+
+bool HasSubmoduleBeforeSnippet(const FDesugaredPackage& Package, const uLang::CUTF8String& Path)
+{
+	// From the package's root module, which is at its Verse path, down the directories named by the rest of Path
+	const uLang::CUTF8String& PackagePath = Package.Settings.Get()->Settings._VersePath;
+	const char* Rest = Path.AsCString() + PackagePath.ByteLen();
+	if (Path.ByteLen() < PackagePath.ByteLen() || std::strncmp(Path.AsCString(), PackagePath.AsCString(), PackagePath.ByteLen()) != 0 || (*Rest != 0 && *Rest != '/'))
+	{
+		return false;
+	}
+
+	const FDesugaredModule* Module = Package.RootModule.Get();
+	while (Module != nullptr)
+	{
+		for (const int32 Place : Module->SubmodulePlaces)
+		{
+			if (Place < Module->Snippets.Num())
+			{
+				return true;
+			}
+		}
+		if (*Rest == 0)
+		{
+			break;
+		}
+
+		++Rest;
+		const char* SegmentEnd = std::strchr(Rest, '/');
+		const uLang::CUTF8String Name = SegmentEnd != nullptr ? uLang::CUTF8String("%.*s", static_cast<int>(SegmentEnd - Rest), Rest) : uLang::CUTF8String(Rest);
+		Rest += Name.ByteLen();
+
+		const TQueryHandle<FDesugaredModule>* Submodule = Module->Submodules.FindByPredicate([&Name](const TQueryHandle<FDesugaredModule>& Candidate) { return Candidate.Get()->Name == Name; });
+		Module = Submodule != nullptr ? Submodule->Get() : nullptr;
+	}
+	return false;
+}
+
 // As what AnalyzeTypeDefinition and AnalyzeMacroCall_Module of the legacy compiler test of a `module` definition before they look
 // for its module: false where they make an error of it. bOutHasAttributes: as bHasAttributes of AnalyzeMacroCall_Module.
 static bool IsModuleDefinition(const FDefinition& Declaration, bool& bOutHasAttributes)
@@ -315,26 +417,19 @@ static bool IsModuleDefinition(const FDefinition& Declaration, bool& bOutHasAttr
 	{
 		Element = static_cast<const VerseInc::CExprLive&>(*Element).Operand().Get();
 	}
-	if (Declaration.bVar || Element->GetNodeType() != VerseInc::EAstNodeType::Identifier_Unresolved)
-	{
-		// TODO: ErrSemantic_LhsNotDefineable (AnalyzeTypeDefinition, LSA:22386-22392)
-		return false;
-	}
+	// A Module declaration has no `var`, context or value domain (AnalyzeTypeDefinition, LSA:22616-22623)
+	check(!Declaration.bVar && Element->GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved && !DefinitionNode.ValueDomain());
 	const VerseInc::CExprIdentifierUnresolved& Identifier = static_cast<const VerseInc::CExprIdentifierUnresolved&>(*Element);
-	if (Identifier.Context() || DefinitionNode.ValueDomain())
-	{
-		// TODO: ErrSemantic_LhsNotDefineable (AnalyzeTypeDefinition, LSA:22386-22392)
-		return false;
-	}
+	check(!Identifier.Context());
 
-	// TODO: ErrSemantic_Unimplemented, "Type definitions are not yet implemented outside of a module scope." and "Modules must be
-	// defined at snippet or module scope." (LSA:22406-22410, 5132-5136)
+	// A `module{..}` outside a module or snippet is an error: of a member of a class TypeMembersQuery reports it, of a local
+	// the analysis of the body (AnalyzeTypeDefinition, LSA:22637-22641)
 	if (!IsModuleOrSnippet(*Declaration.Scope.Get()))
 	{
 		return false;
 	}
 
-	// TODO: the glitches of RequireNonReservedSymbol and MaybeAppendAttributesNotAllowedError (LSA:22402, 22434), which make no error of it
+	// TODO: the glitches of MaybeAppendAttributesNotAllowedError (LSA:22434), which make no error of it
 	const VerseInc::CExprMacroCall* MacroCall = GetTypeMacroCall(Declaration);
 	check(MacroCall != nullptr);
 	if (!VerseInc::ValidateMacroForm(*MacroCall, VerseInc::ESimpleMacroForm::m1))
@@ -350,9 +445,10 @@ static bool IsModuleDefinition(const FDefinition& Declaration, bool& bOutHasAttr
 // module at Path gives it, in the order the legacy compiler comes to them, which is that of the name's entry in the module
 // they are written in: package by package, and of one the snippets of a module, each `module{..}` body in its place in the
 // source, before those of the directories in it (the Deferred_Module tasks, LSA:4390-4399, 4451-4485)
-static TArray<FModulePart> MakeDefinitionParts(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const uLang::CUTF8String& Path)
+static TArray<FModulePart> MakeDefinitionParts(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const uLang::CUTF8String& Path, FGlitchList& OutGlitches, bool& bOutOrderKnown)
 {
 	TArray<FModulePart> Parts;
+	bOutOrderKnown = true;
 
 	// The first module of a Verse path is in the program, where nothing is written
 	const uLang::CUTF8String ParentPath = GetParentModulePath(Path);
@@ -373,6 +469,7 @@ static TArray<FModulePart> MakeDefinitionParts(IQueryContext& Context, const TQu
 	// explicit `module{..}` definition (LSA:5186-5189). The part of a directory or of a Verse path is not explicit.
 	bool bOtherExplicitDefinitionExists = false;
 	bool bOtherPackageTreatsModulesAsImplicit = false;
+	TArray<TPair<TQueryHandle<FDesugaredPackage>, TQueryHandle<FScope>>> WrittenIns;
 
 	for (const TQueryHandle<FDefinition>& Definition : Member.Declarations)
 	{
@@ -385,6 +482,19 @@ static TArray<FModulePart> MakeDefinitionParts(IQueryContext& Context, const TQu
 
 		const TQueryHandle<FDesugaredPackage>& Package = Declaration.Scope.Get()->Package;
 		const VerseLegacy::CSourcePackage::SSettings& Settings = Package.Get()->Settings.Get()->Settings;
+
+		// Definitions of one scope are in the order of its snippets and their source. Those of two scopes of a package are in
+		// the order of the snippets and the directories of each module around.
+		// TODO: that order where a submodule is before a snippet, which the order of the parts here is not
+		const TQueryHandle<FScope> WrittenIn = Declaration.Scope.Get()->Kind == EScopeKind::Snippet ? Declaration.Scope.Get()->Parent : Declaration.Scope;
+		for (const TPair<TQueryHandle<FDesugaredPackage>, TQueryHandle<FScope>>& Other : WrittenIns)
+		{
+			if (Other.Key == Package && !(Other.Value == WrittenIn) && HasSubmoduleBeforeSnippet(*Package.Get(), ParentPath))
+			{
+				bOutOrderKnown = false;
+			}
+		}
+		WrittenIns.Emplace(Package, WrittenIn);
 		const bool bPackageTreatsModulesAsImplicit = Settings._bTreatModulesAsImplicit;
 		const bool bTreatAsImplicit = !bHasAttributes && bPackageTreatsModulesAsImplicit;
 
@@ -393,13 +503,15 @@ static TArray<FModulePart> MakeDefinitionParts(IQueryContext& Context, const TQu
 		if (bOtherExplicitDefinitionExists && Settings._VerseScope == VerseLegacy::EVerseScope::PublicUser
 			&& !bPackageTreatsModulesAsImplicit && !bOtherPackageTreatsModulesAsImplicit)
 		{
-			// TODO: ErrSemantic_AmbiguousDefinition, "Duplicate explicit module definition" (LSA:5160): the glitches of a definition.
-			// The definition is an error: it gives the module no part, and nothing in its body is analyzed.
+			// The definition is an error: it gives the module no part, and nothing in its body is analyzed. The text has the
+			// module as GetQualifiedNameString says it.
+			ReportGlitch(OutGlitches, *GetTypeMacroCall(Declaration), VerseLegacy::EDiagnostic::ErrSemantic_AmbiguousDefinition,
+				uLang::CUTF8String("Duplicate explicit module definition (module has been previously defined as `(%s:)%s`).", ParentPath.AsCString(), Name.AsCString()));
 			continue;
 		}
 
-		// TODO: ErrSemantic_AmbiguousDefinition of RequireUnambiguousDefinition(*Module, "module macro") (LSA:5304, 5013-5115), "The
-		// module .. is ambiguous with ..": a module named as a module around it, which keeps its part and its members
+		// ErrSemantic_AmbiguousDefinition of RequireUnambiguousDefinition(*Module, "module macro") (LSA:5319), "The module ..
+		// is ambiguous with ..", is of DefinitionConflictsQuery: the module keeps its part and its members
 		Parts.Add(FModulePart{Package, TQueryHandle<FDesugaredModule>(), Definition, !bTreatAsImplicit});
 
 		if (!bOtherExplicitDefinitionExists)
@@ -410,6 +522,70 @@ static TArray<FModulePart> MakeDefinitionParts(IQueryContext& Context, const TQu
 	}
 
 	return Parts;
+}
+
+// As DeferredEnsureMultipartModulesHaveSameAvailableVersion (LSA:5308-5335): each part of the module has the version of
+// the module's `@available`, or none where it has none
+static void ReportModulePartVersions(IQueryContext& Context, const TArray<FModulePart>& Parts, FGlitchList& OutGlitches)
+{
+	// The module's attributes are those of its first explicit `module{..}` definition, and the check is queued by each
+	// definition up to that one (AnalyzeMacroCall_Module, LSA:5207-5223)
+	const FModulePart* First = nullptr;
+	int32 NumChecks = 0;
+	for (const FModulePart& Part : Parts)
+	{
+		if (!Part.Definition.Identity.IsZero())
+		{
+			++NumChecks;
+			if (Part.bExplicitDefinition)
+			{
+				First = &Part;
+				break;
+			}
+		}
+	}
+	const VerseInc::CExpressionBase* FirstNode = First != nullptr ? First->Definition.Get()->Node.Get() : nullptr;
+	if (FirstNode == nullptr || FirstNode->GetNodeType() != VerseInc::EAstNodeType::Definition)
+	{
+		// The definitions before it have no attributes, and the module no version
+		return;
+	}
+	const FAvailableVersion ModuleVersion = GetModuleDefinitionAvailableVersion(Context, static_cast<const VerseInc::CExprDefinition&>(*FirstNode), /*bWithName =*/true);
+
+	bool bAfterFirst = false;
+	for (const FModulePart& Part : Parts)
+	{
+		// A part of a directory, of a Verse path or of the built-in definitions has no version, and a definition before the
+		// first explicit one no attributes. A definition after it has the version of the attributes of its definition, not
+		// of its name (CModulePart::SetAvailableVersion, LSA:5240-5252, 5275-5285).
+		FAvailableVersion PartVersion;
+		if (&Part == First)
+		{
+			PartVersion = ModuleVersion;
+			bAfterFirst = true;
+		}
+		else if (bAfterFirst && !Part.Definition.Identity.IsZero())
+		{
+			PartVersion = GetModuleDefinitionAvailableVersion(Context, static_cast<const VerseInc::CExprDefinition&>(*Part.Definition.Get()->Node.Get()), /*bWithName =*/false);
+		}
+		if (PartVersion.bHasVersion == ModuleVersion.bHasVersion && (!PartVersion.bHasVersion || PartVersion.Version == ModuleVersion.Version))
+		{
+			continue;
+		}
+
+		// The first part that differs alone, with the module's node: its first explicit definition
+		const uLang::CUTF8String Message("Multi-part module `%s` has an @available attribute. All module parts must use the same version value.", First->Definition.Get()->Name.AsCString());
+		for (int32 Check = 0; Check < NumChecks; ++Check)
+		{
+			ReportGlitch(OutGlitches, *GetTypeMacroCall(*First->Definition.Get()), VerseLegacy::EDiagnostic::ErrSemantic_Unsupported, Message);
+			if (!Part.Definition.Identity.IsZero())
+			{
+				ReportGlitch(OutGlitches, *GetTypeMacroCall(*Part.Definition.Get()), VerseLegacy::EDiagnostic::ErrSemantic_Unsupported, Message);
+			}
+			// TODO: the glitch on the part of a directory: the glitches of a package, which no query lists yet
+		}
+		break;
+	}
 }
 
 void ModulePartsQuery(IQueryContext& Context, TOutputHandle<FModuleParts> OutHandle, TQueryHandle<FDesugaredProject> Project, uLang::CUTF8String Path)
@@ -431,7 +607,19 @@ void ModulePartsQuery(IQueryContext& Context, TOutputHandle<FModuleParts> OutHan
 	// As CModule::CreatePart is called: the parts of the table are made of every package before a snippet is analyzed
 	// (PopulateCoreAPI, then FindOrCreateModuleByPath and AnalyzeFileModule of each AnalyzePackage, LSA:4140-4147), the parts of
 	// `module{..}` definitions as the snippets are analyzed after that (AnalyzeMacroCall_Module, LSA:5175)
-	Result.Parts.Append(MakeDefinitionParts(Context, Project, Path));
+	FGlitchList Glitches;
+	bool bOrderKnown = true;
+	Result.Parts.Append(MakeDefinitionParts(Context, Project, Path, Glitches, bOrderKnown));
+	Result.bDefinitionOrderKnown = bOrderKnown;
+	if (bOrderKnown)
+	{
+		ReportModulePartVersions(Context, Result.Parts, Glitches);
+	}
+	else
+	{
+		// Which definition is the first is not known: nothing is reported of them
+		Glitches = FGlitchList();
+	}
 
-	OutHandle.Finalize(MoveTemp(Result));
+	FinalizeWithGlitches(OutHandle, MoveTemp(Result), MoveTemp(Glitches));
 }

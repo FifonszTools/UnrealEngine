@@ -19,7 +19,8 @@
 
 // The definition a type is of: a member of the source, or a built-in definition. Only the handle of the one it is is set.
 // TODO: the definition's handle alone, which a built-in definition has too (TQueryHandle<FDefinition>), when a query makes a
-// type of a handle a lookup gave it. SuperTypesQuery has the handle of a super class, and none of a built-in class.
+// type of a handle a lookup gave it. SuperTypesQuery has the handle of a super class, of a built-in class the one a lookup
+// gives of it (FindLookupDefinition).
 struct FTypeDefinition
 {
 	TQueryHandle<FDefinition> Declaration;
@@ -76,12 +77,35 @@ struct FAliasType : FType
 };
 NESS_REFLECT_STRUCT(, FAliasType, void, Kind, Definition, AliasedType);
 
+// As CFlowType of the legacy compiler, one that can still change: the name of slot Index of the table of flow types of the
+// analysis of Owner (FFlowSlotTable), which has its child, constraints and edges. Not a normal type. Polarity is fixed.
+// No type of the output of a query has one in it: the analysis that made it replaces it with its child when it ends.
+struct FSlotType : FType
+{
+	using Super = FType;
+
+	static constexpr ETypeKind StaticKind = ETypeKind::Slot;
+
+	FSlotType() { Kind = StaticKind; }
+
+	// The node of the definition that owns the root the analysis is of
+	SAstNodeRef Owner;
+	int32 Index = 0;
+	bool bNegative = false;
+};
+NESS_REFLECT_STRUCT(, FSlotType, void, Kind, Owner, Index, bNegative);
+
 void ClassTypeQuery(IQueryContext& Context, TOutputHandle<FClassType> OutHandle, FTypeDefinition Definition, bool bNegative, FTypeVariableSubstitutionList TypeVariableSubstitutions);
 
 // Kind is Module, Enumeration or Union
 void DefinitionTypeQuery(IQueryContext& Context, TOutputHandle<FDefinitionType> OutHandle, ETypeKind Kind, FTypeDefinition Definition);
 
+// The type of the module of ModuleDefinition, a definition a lookup gives of a module: as the CModule
+TQueryHandle<FType> GetModuleType(IQueryContext& Context, const TQueryHandle<FDefinition>& ModuleDefinition);
+
 void AliasTypeQuery(IQueryContext& Context, TOutputHandle<FAliasType> OutHandle, FTypeDefinition Definition, TLazyQueryHandle<FType> AliasedType);
+
+void SlotTypeQuery(IQueryContext& Context, TOutputHandle<FSlotType> OutHandle, SAstNodeRef Owner, int32 Index, bool bNegative);
 
 // As "(/Verse.org/Verse:)int"
 uLang::CUTF8String GetQualifiedName(const FTypeDefinition& Definition);

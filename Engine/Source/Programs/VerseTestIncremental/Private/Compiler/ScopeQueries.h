@@ -13,6 +13,8 @@
 
 #include "uLang/Common/Text/UTF8String.h"
 
+// LSA: Legacy/SemanticAnalyzer/LegacySemanticAnalyzer.cpp
+
 // As CScope::EKind of the legacy compiler: the kinds there are so far
 enum class EScopeKind : uint8
 {

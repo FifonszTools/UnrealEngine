@@ -8,6 +8,7 @@
 #include "Compiler/BuiltInQueries.h"
 #include "Compiler/Legacy/Parser/ReservedSymbols.h"
 #include "Compiler/Legacy/SourceProject/UploadedAtFNVersion.h"
+#include "Compiler/Legacy/Syntax/VstNode.h"
 #include "Compiler/TypeDeclarationQueries.h"
 #include "QueryEngine/QueryRegistry.h"
 
@@ -15,10 +16,17 @@
 #include "Misc/AssertionMacros.h"
 #include "Templates/UnrealTemplate.h"
 
+#include "uLang/Common/Text/TextRange.h"
+#include "uLang/Common/Text/UTF8StringBuilder.h"
+
 #include <cstring>
 
+// LSA: Legacy/SemanticAnalyzer/LegacySemanticAnalyzer.cpp
+
 // 1 - initial version
-static constexpr uint32 GModuleAliasQueryVersion = 1;
+// 2 - reports the glitches of the path and of an `import` that is given no single path; `import[..]` is an alias
+// 3 - an ambiguous path is not reported where the node of one of its modules is not known
+static constexpr uint32 GModuleAliasQueryVersion = 3;
 
 // 1 - initial version
 // 2 - a name the legacy compiler takes before any lookup, as `true` or `class`, is not looked up
@@ -28,7 +36,10 @@ static constexpr uint32 GModuleAliasQueryVersion = 1;
 // 6 - a name of the operand is looked up for the scope's package, and no definition of it is dropped for its access level
 // 7 - of two or more definitions of a name of the operand, those that are not accessible are dropped; not handled where the
 //     level of one takes a lookup
-static constexpr uint32 GUsingQueryVersion = 7;
+// 8 - a name of the operand that is not handled for the level of one of its definitions says so
+// 9 - reports the glitches of the form of the macro, of a path and of an operand that is no module
+// 10 - an ambiguous path is not reported where the node of one of its modules is not known
+static constexpr uint32 GUsingQueryVersion = 10;
 
 // A module whose definitions were put behind a gate at an upload version
 struct FModuleGatedAfterUpload
@@ -128,6 +139,7 @@ static FPathSegmentWords MakePathSegmentWords()
 void AddModulePathResolution(FQueryRegistration& Registration)
 {
 	Registration.AddData(MakePathSegmentWords());
+	Registration.AddData(MakeBuiltInModule());
 }
 
 void AddUsingAnalysis(FQueryRegistration& Registration)
@@ -180,12 +192,11 @@ enum class EPathSegment : uint8
 } // namespace
 
 // As FindPathSegmentScopes of the legacy analyzer (LSA:7371-7394), of the definitions the scope before has of the segment's
-// name, and what ResolvePathToLogicalScope makes of their number (LSA:7415-7457)
-static EPathSegment FindPathSegmentScope(IQueryContext& Context, const TArray<TQueryHandle<FDefinition>>& Definitions, FPathReference& OutScope)
+// name, and what ResolvePathToLogicalScope makes of their number (LSA:7415-7457). OutScopes: each logical scope found.
+static EPathSegment FindPathSegmentScope(IQueryContext& Context, const TArray<TQueryHandle<FDefinition>>& Definitions, FPathReference& OutScope, TArray<FPathReference>& OutScopes)
 {
 	const FPathSegmentWords& Words = *Context.GetQueryData<FPathSegmentWords>();
 
-	int32 NumScopes = 0;
 	for (const TQueryHandle<FDefinition>& DefinitionHandle : Definitions)
 	{
 		const FDefinition& Definition = *DefinitionHandle.Get();
@@ -223,21 +234,249 @@ static EPathSegment FindPathSegmentScope(IQueryContext& Context, const TArray<TQ
 			}
 		}
 
-		++NumScopes;
 		OutScope.Definition = DefinitionHandle;
 		OutScope.DefinitionKind = Kind;
+		OutScopes.Add(OutScope);
 	}
 
-	if (NumScopes != 1)
-	{
-		// TODO: ErrSemantic_InvalidScopePath, "The identifier '..' in .. does not refer to a logical scope.", for none,
-		// and ErrSemantic_InvalidQualifier, "The path '..' is ambiguous", for more than one
-		return EPathSegment::Nothing;
-	}
-	return EPathSegment::Scope;
+	// None or more than one: the caller reports it
+	return OutScopes.Num() == 1 ? EPathSegment::Scope : EPathSegment::Nothing;
 }
 
-FPathReference ResolvePathToLogicalScope(IQueryContext& Context, const TQueryHandle<FScope>& Scope, const uLang::CUTF8String& Path)
+// As CScope::GetScopePath of the logical scope a path has come to: empty of the program
+static uLang::CUTF8String GetPathScopePath(const FPathReference& PathScope)
+{
+	if (PathScope.Definition.Identity.IsZero())
+	{
+		return uLang::CUTF8String();
+	}
+	const FDefinition& Definition = *PathScope.Definition.Get();
+	if (PathScope.DefinitionKind == EDefinitionKind::Module)
+	{
+		return Definition.Module.Get()->Path;
+	}
+	if (IsBuiltIn(Definition))
+	{
+		// A built-in definition is in no scope of the source
+		const FBuiltInDefinition& BuiltIn = *Definition.BuiltIn.Get();
+		return uLang::CUTF8String("%s/%s", BuiltIn.ModulePath.AsCString(), BuiltIn.Name.AsCString());
+	}
+	return uLang::CUTF8String("%s/%s", GetScopePath(Definition.Scope).AsCString(), Definition.Name.AsCString());
+}
+
+// The name of the module in the scope at ParentPath that the module at Path is or is in, empty if it is in none
+static uLang::CUTF8String GetSegmentAfter(const uLang::CUTF8String& ParentPath, const uLang::CUTF8String& Path)
+{
+	const int32 ParentLength = ParentPath.ByteLen();
+	const char* Begin = Path.AsCString();
+	if (Path.ByteLen() <= ParentLength || std::strncmp(Begin, ParentPath.AsCString(), ParentLength) != 0 || Begin[ParentLength] != '/')
+	{
+		return uLang::CUTF8String();
+	}
+	const char* Segment = Begin + ParentLength + 1;
+	const char* SegmentEnd = std::strchr(Segment, '/');
+	return SegmentEnd != nullptr ? uLang::CUTF8String("%.*s", static_cast<int>(SegmentEnd - Segment), Segment) : uLang::CUTF8String(Segment);
+}
+
+// The definitions of the scope a path has come to that are a class or a module, which ResolvePathToLogicalScope lists as
+// the possible segments (LSA:7515-7526), in the order of CLogicalScope::_Definitions: the order the legacy compiler makes
+// them in. False where that order is not known here: the caller then reports nothing.
+static bool ListPossibleSegments(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FPathReference& Parent, TArray<uLang::CUTF8String>& OutNames)
+{
+	const bool bProgram = Parent.Definition.Identity.IsZero();
+	if (!bProgram && Parent.DefinitionKind != EDefinitionKind::Module)
+	{
+		// A class, an enumeration and the function of a parametric type have no class and no module in them
+		return true;
+	}
+
+	const FBuiltInModule& BuiltInModule = *Context.GetQueryData<FBuiltInModule>();
+	const uLang::CUTF8String ParentPath = GetPathScopePath(Parent);
+	if (ParentPath == BuiltInModule.Path || ParentPath == BuiltInModule.NativePath)
+	{
+		// TODO: the built-in classes, in the order PopulateCoreAPI makes them: the table is sorted by name
+		return false;
+	}
+
+	// The modules the legacy compiler makes before it comes to a snippet, each once. Those of the built-in definitions
+	// (PopulateCoreAPI) and of a package's Verse path (FindOrCreateModuleByPath) are definitions of their scope from then on;
+	// that of a directory is one only when the snippets of its package are come to (AnalyzeFileModule, LSA:4336-4343).
+	TArray<uLang::CUTF8String> Made;
+	const auto Make = [&Made](const uLang::CUTF8String& Name)
+	{
+		if (Name.IsEmpty() || Made.Contains(Name))
+		{
+			return false;
+		}
+		Made.Add(Name);
+		return true;
+	};
+	for (const uLang::CUTF8String* Path : {&BuiltInModule.Path, &BuiltInModule.NativePath})
+	{
+		const uLang::CUTF8String Name = GetSegmentAfter(ParentPath, *Path);
+		if (Make(Name))
+		{
+			OutNames.Add(Name);
+		}
+	}
+
+	const TArray<TQueryHandle<FDesugaredPackage>>& Packages = Context.Execute(ProjectModulesQuery, Project).Get()->Packages;
+	const TArray<FModulePart> NoParts;
+	const TArray<FModulePart>& Parts = bProgram ? NoParts : Parent.Definition.Get()->Module.Get()->Parts;
+	TArray<TArray<uLang::CUTF8String>> MadeByDirectories;
+	MadeByDirectories.SetNum(Packages.Num());
+	for (int32 PackageIndex = 0; PackageIndex < Packages.Num(); ++PackageIndex)
+	{
+		const TQueryHandle<FDesugaredPackage>& Package = Packages[PackageIndex];
+		const uLang::CUTF8String Name = GetSegmentAfter(ParentPath, Package.Get()->Settings.Get()->Settings._VersePath);
+		if (Make(Name))
+		{
+			OutNames.Add(Name);
+		}
+
+		for (const FModulePart& Part : Parts)
+		{
+			if (Part.Package == Package && !Part.Module.IsNullOrEmpty())
+			{
+				for (const TQueryHandle<FDesugaredModule>& Submodule : Part.Module.Get()->Submodules)
+				{
+					if (Make(Submodule.Get()->Name))
+					{
+						MadeByDirectories[PackageIndex].Add(Submodule.Get()->Name);
+					}
+				}
+			}
+		}
+	}
+
+	// The snippets, package by package, and of one package the bodies of the `module{..}` definitions of the module before the
+	// snippets of its directory (the order of ModuleMembersQuery): each class, struct and interface, and each module a
+	// `module{..}` definition makes. Then the modules the package's directories made, as the toolchain has a module's
+	// snippets before its directories (CToolchain::FillInVst).
+	for (int32 PackageIndex = 0; PackageIndex < Packages.Num(); ++PackageIndex)
+	{
+		// Where the names of the package come from: the directories, the snippets of the directory, and each scope with
+		// `module{..}` definitions of the module
+		int32 NumSources = MadeByDirectories[PackageIndex].IsEmpty() ? 0 : 1;
+		TQueryHandle<FScope> DefinitionsIn;
+
+		for (const bool bOfDefinition : {true, false})
+		{
+			for (const FModulePart& Part : Parts)
+			{
+				if (Part.Package != Packages[PackageIndex] || !Part.Definition.Identity.IsZero() != bOfDefinition)
+				{
+					continue;
+				}
+
+				TArray<TQueryHandle<FSnippetDeclarations>> Snippets;
+				if (bOfDefinition)
+				{
+					Snippets.Add(Context.Execute(ModuleBodyDeclarationsQuery, Part.Definition));
+				}
+				else if (!Part.Module.IsNullOrEmpty())
+				{
+					for (const TQueryHandle<FDesugaredSnippet>& Snippet : Part.Module.Get()->Snippets)
+					{
+						const TQueryHandle<FScope> SnippetScope = Context.Execute(ScopeQuery, MakeSnippetScopeKey(Project, Part.Package, ParentPath, Snippet));
+						Snippets.Add(Context.Execute(SnippetDeclarationsQuery, Snippet, TLazyQueryHandle<FScope>(SnippetScope)));
+					}
+				}
+
+				const int32 NumBefore = OutNames.Num();
+				for (const TQueryHandle<FSnippetDeclarations>& Snippet : Snippets)
+				{
+					for (const TQueryHandle<FDefinition>& Declaration : Snippet.Get()->Declarations)
+					{
+						const FDefinition& Declared = *Declaration.Get();
+						if (Declared.Kind == EDeclarationKind::Module)
+						{
+							if (!GetDefinedModule(Context, Declaration).Identity.IsZero() && Make(Declared.Name))
+							{
+								OutNames.Add(Declared.Name);
+							}
+							continue;
+						}
+						if (Declared.Name.IsEmpty() || Declared.Kind == EDeclarationKind::NotDefinable)
+						{
+							continue;
+						}
+
+						EDefinitionKind Kind = EDefinitionKind::Data;
+						if (!GetDefinitionKind(Context, Declared, Kind))
+						{
+							// TODO: a definition whose kind is not stated, as a `union`, a definition with a type and one
+							// with `var`, which the legacy compiler lists or not by what it makes of it
+							return false;
+						}
+						if (Kind == EDefinitionKind::Class)
+						{
+							OutNames.Add(Declared.Name);
+						}
+					}
+				}
+
+				if (OutNames.Num() > NumBefore)
+				{
+					// Definitions of one scope are in the order of its snippets and their source
+					const TQueryHandle<FScope>& WrittenIn = bOfDefinition ? Part.Definition.Get()->Scope : TQueryHandle<FScope>();
+					const TQueryHandle<FScope> In = bOfDefinition && WrittenIn.Get()->Kind == EScopeKind::Snippet ? WrittenIn.Get()->Parent : WrittenIn;
+					if (!bOfDefinition || DefinitionsIn.Identity.IsZero() || !(DefinitionsIn == In))
+					{
+						++NumSources;
+					}
+					DefinitionsIn = In;
+				}
+			}
+		}
+
+		if (NumSources > 1 && HasSubmoduleBeforeSnippet(*Packages[PackageIndex].Get(), ParentPath))
+		{
+			// TODO: names from more than one of them are in the order the legacy compiler comes to the snippets and the
+			// submodules of each module around (the Deferred_Module tasks, LSA:4390-4399, 4451-4485), which is the order
+			// above only where each module's snippets are before its submodules
+			return false;
+		}
+		OutNames.Append(MadeByDirectories[PackageIndex]);
+	}
+	return true;
+}
+
+// As SGlitchLocus::AsFormattedString of the node a definition that is a logical scope has in the legacy compiler: the macro
+// of a class, an enumeration or a `module{..}` definition, the definition of a parametric type. Opens the node's Vst.
+// False of a module with no `module{..}` definition, whose node is no syntax.
+static bool FormatPathScopeLocus(IQueryContext& Context, const FPathReference& PathScope, uLang::CUTF8String& OutLocus)
+{
+	const FDefinition* Declaration = PathScope.Definition.Get();
+	if (PathScope.DefinitionKind == EDefinitionKind::Module)
+	{
+		// As CModule::GetAstNode: the first explicit `module{..}` definition, or with none the last one (LSA:5186-5189)
+		const FModulePart* NodePart = nullptr;
+		if (!GetModuleNodePart(*Declaration->Module.Get(), NodePart) || NodePart == nullptr)
+		{
+			// TODO: the node of a directory, none of a module of a Verse path, and the node where the order of the
+			// definitions is not known
+			return false;
+		}
+		Declaration = NodePart->Definition.Get();
+	}
+
+	const VerseInc::CExpressionBase* Node = Declaration->Node.Get();
+	if (PathScope.DefinitionKind != EDefinitionKind::Function)
+	{
+		Node = GetTypeMacroCall(*Declaration);
+	}
+	const VerseLegacy::Verse::Vst::Node* VstNode = Node != nullptr ? Node->GetMappedVstNode().Get() : nullptr;
+	if (VstNode == nullptr)
+	{
+		return false;
+	}
+	const uLang::STextRange Range = VstNode->Whence();
+	OutLocus = uLang::CUTF8String("%s(%d,%d,%d,%d)", VstNode->GetSnippetPath().AsCString(), Range.BeginRow() + 1, Range.BeginColumn() + 1, Range.EndRow() + 1, Range.EndColumn() + 1);
+	return true;
+}
+
+FPathReference ResolvePathToLogicalScope(IQueryContext& Context, const TQueryHandle<FScope>& Scope, const uLang::CUTF8String& Path, const FPathGlitches* Glitches)
 {
 	FPathReference Result;
 
@@ -254,7 +493,10 @@ FPathReference ResolvePathToLogicalScope(IQueryContext& Context, const TQueryHan
 	const char* Segment = Path.AsCString();
 	if (*Segment != '/')
 	{
-		// TODO: ErrSemantic_InvalidScopePath, "Verse path does not start with a '/'"
+		if (Glitches != nullptr)
+		{
+			ReportGlitch(Glitches->List, Glitches->Node, VerseLegacy::EDiagnostic::ErrSemantic_InvalidScopePath, "Verse path does not start with a '/'");
+		}
 		return Result;
 	}
 
@@ -267,14 +509,21 @@ FPathReference ResolvePathToLogicalScope(IQueryContext& Context, const TQueryHan
 		const int32 SegmentLength = SegmentEnd != nullptr ? static_cast<int32>(SegmentEnd - Segment) : static_cast<int32>(std::strlen(Segment));
 		if (SegmentLength == 0)
 		{
-			// TODO: ErrSemantic_InvalidScopePath, "Verse path contains empty segment"
+			// TODO: AnalyzePath reports it before any segment is looked up
+			if (Glitches != nullptr)
+			{
+				ReportGlitch(Glitches->List, Glitches->Node, VerseLegacy::EDiagnostic::ErrSemantic_InvalidScopePath, "Verse path contains empty segment");
+			}
 			return FPathReference();
 		}
 		const uLang::CUTF8String Name("%.*s", SegmentLength, Segment);
 		Segment += SegmentLength;
 
 		// As FindDefinitions with no qualifier and no context package: no definition is dropped for the package the path is
-		// written in
+		// written in.
+		// TODO: a definition the path's scope cannot access should not make a path ambiguous, as it makes no name ambiguous.
+		// The filter belongs in the callers that report, UsingQuery and ModuleAliasQuery: the path of `scoped{..}` is
+		// resolved while a level is made.
 		TArray<TQueryHandle<FDefinition>> Definitions;
 		if (Result.Definition.Identity.IsZero())
 		{
@@ -299,8 +548,10 @@ FPathReference ResolvePathToLogicalScope(IQueryContext& Context, const TQueryHan
 			// TODO: the definitions of the class or enumeration (TypeMemberQuery), for the glitch
 		}
 
+		const FPathReference Parent = Result;
+		TArray<FPathReference> Scopes;
 		Result = FPathReference();
-		switch (FindPathSegmentScope(Context, Definitions, Result))
+		switch (FindPathSegmentScope(Context, Definitions, Result, Scopes))
 		{
 		case EPathSegment::Scope:
 			break;
@@ -309,18 +560,53 @@ FPathReference ResolvePathToLogicalScope(IQueryContext& Context, const TQueryHan
 			Result.bNotHandled = true;
 			return Result;
 		case EPathSegment::Nothing:
+			if (Glitches != nullptr && Scopes.IsEmpty())
+			{
+				// As LSA:7513-7535
+				TArray<uLang::CUTF8String> Possible;
+				if (ListPossibleSegments(Context, Project, Parent, Possible))
+				{
+					uLang::CUTF8StringBuilder Extra;
+					for (const uLang::CUTF8String& PossibleName : Possible)
+					{
+						Extra.Append(Extra.IsEmpty() ? " Possible segments are " : ", ");
+						Extra.Append(PossibleName);
+					}
+					ReportGlitch(Glitches->List, Glitches->Node, VerseLegacy::EDiagnostic::ErrSemantic_InvalidScopePath,
+						uLang::CUTF8String("The identifier '%s' in %s does not refer to a logical scope.%s", Name.AsCString(), GetPathScopePath(Parent).AsCString(), Extra.AsCString()));
+				}
+			}
+			else if (Glitches != nullptr)
+			{
+				// As LSA:7537-7554. The glitch has the place of each scope's node.
+				uLang::CUTF8StringBuilder Builder;
+				bool bHasEachLocus = true;
+				for (const FPathReference& PathScope : Scopes)
+				{
+					uLang::CUTF8String Locus;
+					bHasEachLocus = bHasEachLocus && FormatPathScopeLocus(Context, PathScope, Locus);
+					Builder.Append("\n");
+					Builder.Append(Locus);
+					Builder.Append(": ");
+					Builder.Append(GetQualifiedName(*PathScope.Definition.Get()));
+				}
+				if (bHasEachLocus)
+				{
+					ReportGlitch(Glitches->List, Glitches->Node, VerseLegacy::EDiagnostic::ErrSemantic_InvalidQualifier,
+						uLang::CUTF8String("The path '%s' is ambiguous:%s", Path.AsCString(), Builder.AsCString()));
+				}
+			}
 			return FPathReference();
 		}
 	}
 
-	// TODO: the warnings of a use of the definition (ValidateDefinitionUseOrOverride, LSA:7471)
 	return Result;
 }
 
-FModuleReference ResolvePathToModule(IQueryContext& Context, const TQueryHandle<FScope>& Scope, const uLang::CUTF8String& Path)
+FModuleReference ResolvePathToModule(IQueryContext& Context, const TQueryHandle<FScope>& Scope, const uLang::CUTF8String& Path, const FPathGlitches* Glitches)
 {
 	FModuleReference Result;
-	const FPathReference PathScope = ResolvePathToLogicalScope(Context, Scope, Path);
+	const FPathReference PathScope = ResolvePathToLogicalScope(Context, Scope, Path, Glitches);
 	if (PathScope.bNotHandled)
 	{
 		return Result;
@@ -328,10 +614,19 @@ FModuleReference ResolvePathToModule(IQueryContext& Context, const TQueryHandle<
 
 	if (PathScope.Definition.Identity.IsZero() || PathScope.DefinitionKind != EDefinitionKind::Module)
 	{
-		// TODO: ErrSemantic_InvalidScopePath, "The path '..' refers to a .., but a module was expected."
+		if (Glitches != nullptr && !PathScope.Definition.Identity.IsZero())
+		{
+			// As CScope::KindToCString of the scope: that of an interface and of a struct is a class's
+			const char* ScopeKind = PathScope.DefinitionKind == EDefinitionKind::Enumeration ? "enumeration" : PathScope.DefinitionKind == EDefinitionKind::Function ? "function" : "class";
+			ReportGlitch(Glitches->List, Glitches->Node, VerseLegacy::EDiagnostic::ErrSemantic_InvalidScopePath,
+				uLang::CUTF8String("The path '%s' refers to a %s, but a module was expected.", Path.AsCString(), ScopeKind));
+		}
 		Result.Kind = EModuleReferenceKind::Nothing;
 		return Result;
 	}
+
+	// The warnings of a use of the module (ValidateDefinitionUseOrOverride, LSA:7569) are the validation's of what names
+	// it (UseValidationQueries.h)
 
 	Result.Kind = EModuleReferenceKind::Module;
 	Result.Module = PathScope.Definition.Get()->Module;
@@ -351,28 +646,35 @@ void ModuleAliasQuery(IQueryContext& Context, TOutputHandle<FModuleReference> Ou
 	check(Value.GetNodeType() == VerseInc::EAstNodeType::Invoke_Invocation);
 	const VerseInc::CExprInvocation& Invocation = static_cast<const VerseInc::CExprInvocation&>(Value);
 
+	// As AnalyzeImport (LSA:22809-22821), which never reads the brackets: `import[..]` is an alias as `import(..)`
+	// TODO: the legacy compiler makes no module alias of either error: a lookup finds the member here (GetDefinitionKind)
 	FModuleReference Result;
-	if (Invocation._CallsiteBracketStyle == VerseInc::CExprInvocation::EBracketingStyle::SquareBrackets
-		|| !Invocation.GetArgument() || Invocation.GetArgument()->GetNodeType() != VerseInc::EAstNodeType::Literal_Path)
+	FGlitchList Glitches;
+	if (Invocation.CanFail(nullptr))
 	{
-		// TODO: `import[..]` and an argument that is no path are errors, and the legacy compiler makes no module alias
-		// (AnalyzeImport, LSA:22566-22578): a lookup finds the member here (GetDefinitionKind)
+		// An argument that can fail by its form, as `not X`. No node the desugarer makes reads the package.
+		ReportGlitch(Glitches, *Node, VerseLegacy::EDiagnostic::ErrSemantic_IncompatibleFailure, "`import` must be invoked with parentheses rather than square brackets.");
+	}
+	else if (!Invocation.GetArgument() || Invocation.GetArgument()->GetNodeType() != VerseInc::EAstNodeType::Literal_Path)
+	{
+		ReportGlitch(Glitches, *Node, VerseLegacy::EDiagnostic::ErrSemantic_IncompatibleArgument, "`import` must take a single path as argument.");
 	}
 	else
 	{
-		// As the Deferred_Import task (LSA:22588-22596). An alias whose path names no module has none, and nothing more is reported.
-		Result = ResolvePathToModule(Context, Declaration.Scope, static_cast<const VerseInc::CExprPath&>(*Invocation.GetArgument())._Path);
+		// As the Deferred_Import task (LSA:22831-22840). An alias whose path names no module has none.
+		const VerseInc::CExprPath& Path = static_cast<const VerseInc::CExprPath&>(*Invocation.GetArgument());
+		const FPathGlitches PathGlitches{Glitches, Path};
+		Result = ResolvePathToModule(Context, Declaration.Scope, Path._Path, &PathGlitches);
 	}
 
-	OutHandle.Finalize(MoveTemp(Result));
+	FinalizeWithGlitches(OutHandle, MoveTemp(Result), MoveTemp(Glitches));
 }
 
 const VerseInc::CExpressionBase* GetUsingOperand(const VerseInc::CExprMacroCall& Using, EModuleReferenceKind& OutKind)
 {
-	// As AnalyzeMacroCall_Using before its task (LSA:7624-7634)
-	// TODO: ErrSemantic_MalformedMacro, "`using` clause must contain a single path."
-	// TODO: attributes on the name of the macro are an error (MaybeAppendAttributesNotAllowedError, AnalyzeMacroCall), and the
-	// `using` is analyzed all the same
+	// As AnalyzeMacroCall_Using before its task (LSA:7721-7733). UsingQuery reports the glitches.
+	// Attributes on the name of the macro are an error UsingAttributeGlitchesQuery reports, and the `using` is analyzed all
+	// the same
 	if (!VerseInc::ValidateMacroForm(Using, VerseInc::ESimpleMacroForm::m1) || Using.Clauses().Num() != 1 || Using.Clauses()[0].Exprs().Num() != 1)
 	{
 		OutKind = EModuleReferenceKind::Nothing;
@@ -380,8 +682,8 @@ const VerseInc::CExpressionBase* GetUsingOperand(const VerseInc::CExprMacroCall&
 	}
 
 	// The module is used whatever the attributes of the `using` are (AnalyzeUsingAttributes, then AddUsingScope, LSA:7850-7855)
-	// TODO: the checks of the attributes, of which only `@deprecated` is allowed (AnalyzeUsingAttributes, LSA:13147-13192):
-	// the analysis of attributes
+	// The checks of the attributes, of which only `@deprecated` is allowed, are UsingAttributeGlitchesQuery's
+	// (AttributeValidationQueries.h)
 	return Using.Clauses()[0].Exprs()[0].Get();
 }
 
@@ -401,8 +703,8 @@ static FModuleReference GetUsedModule(IQueryContext& Context, const TQueryHandle
 		return Use;
 	}
 
-	// TODO: the access and package dependency checks of the definition (DeferredRequireAccessible, LSA:13640), and of the used
-	// module and each module around it (RequireAccessible, LSA:7857-7881): the checks of one use, which no query makes yet
+	// The checks of the use of the definition (LSA:13763-13769), and RequireAccessible of the used module and of each
+	// module around it (LSA:7959-7984), are UsingUseValidationQuery's
 	switch (Kind)
 	{
 	case EDefinitionKind::Module:
@@ -425,8 +727,9 @@ static FModuleReference GetUsedModule(IQueryContext& Context, const TQueryHandle
 	case EDefinitionKind::Function:
 	case EDefinitionKind::TypeAlias:
 	case EDefinitionKind::TypeVariable:
-		// TODO: ErrSemantic_ExpectedModule for a class, an enumeration and an enumerator, and ErrSemantic_Unimplemented for a
-		// type alias, a type variable and a function (LSA:13968-13972, 13993-13997, 13726-13735)
+		// UsingQuery reports ErrSemantic_ExpectedModule of a class, an enumeration and an enumerator, and
+		// ErrSemantic_Unimplemented of a type alias
+		// TODO: ErrSemantic_Unimplemented for a type variable and a function (LSA:13993-13997, 13726-13735)
 		Use.Kind = EModuleReferenceKind::Nothing;
 		bOutRejected = true;
 		break;
@@ -438,7 +741,7 @@ static FModuleReference GetUsedModule(IQueryContext& Context, const TQueryHandle
 	return Use;
 }
 
-// How a name of the operand of a `using` is looked up: as any use, LookupName. A definition that is not accessible from the
+// How a name of the operand of a `using` is looked up: as any use. A definition that is not accessible from the
 // `using` never makes its name ambiguous, which the legacy compiler does not hold to here: it analyzes the operand before any
 // level is set and drops none (LSA:14897), so with one of two not accessible it reports 3588 where this gives the other.
 // The access filter asks for the level of each of two or more definitions. A level that takes a lookup of its own reads the
@@ -464,7 +767,7 @@ static FIdentifierLookup LookupUsingOperandName(IQueryContext& Context, const TQ
 			if (!HasAccessLevelWithNoLookup(Context, Project, Definition))
 			{
 				// TODO: a level that takes a lookup, where that lookup does not wait for this `using`
-				Lookup.Kind = EIdentifierLookupKind::Access;
+				Lookup.Kind = EIdentifierLookupKind::AccessInUsingOperand;
 				return Lookup;
 			}
 		}
@@ -489,7 +792,7 @@ FUsingOperandName AnalyzeUsingOperandName(IQueryContext& Context, const TQueryHa
 		if (Left.Kind != EModuleReferenceKind::Module)
 		{
 			// What is on the left names no module: the legacy compiler makes an error of it or of the name, which names none
-			// either (LSA:14471-14550; inventory 2.5)
+			// either (LSA:14471-14550)
 			// TODO: the enumerator the name is, with an enumeration on the left, as LookupMember finds it: an error all the
 			// same (ErrSemantic_ExpectedModule)
 			Name.Lookup = EIdentifierLookupKind::DottedName;
@@ -556,7 +859,7 @@ FUsingOperandName AnalyzeUsingOperandName(IQueryContext& Context, const TQueryHa
 		Name.Use.Kind = EModuleReferenceKind::Nothing;
 		break;
 	case EResolvedKind::AccessNotHandled:
-		// LookupName says Access of it
+		// LookupName says Access of it, or AccessOfEnclosingMethod
 		break;
 	}
 	return Name;
@@ -569,16 +872,37 @@ void UsingQuery(IQueryContext& Context, TOutputHandle<FModuleReference> OutHandl
 	check(Node != nullptr && Node->GetNodeType() == VerseInc::EAstNodeType::MacroCall);
 	check(IsModuleOrSnippet(*Scope.Get()));
 
+	const VerseInc::CExprMacroCall& MacroCall = static_cast<const VerseInc::CExprMacroCall&>(*Node);
+
 	FModuleReference Result;
-	const VerseInc::CExpressionBase* Operand = GetUsingOperand(static_cast<const VerseInc::CExprMacroCall&>(*Node), Result.Kind);
+	FGlitchList Glitches;
+	const VerseInc::CExpressionBase* Operand = GetUsingOperand(MacroCall, Result.Kind);
 	if (Operand == nullptr)
 	{
-		// Result.Kind says which
+		// Result.Kind says which. As AnalyzeMacroCall_Using before its task (LSA:7721-7733).
+		VerseLegacy::EDiagnostic FormGlitch{};
+		if (!VerseInc::ValidateMacroForm(MacroCall, VerseInc::ESimpleMacroForm::m1, VerseInc::EMacroClauseTag::None, FormGlitch))
+		{
+			ReportGlitch(Glitches, MacroCall, FormGlitch, FormGlitch == VerseLegacy::EDiagnostic::ErrSyntax_UnexpectedClauseTag ? "Unexpected clause tag for macro." : "");
+		}
+		else
+		{
+			ReportGlitch(Glitches, MacroCall, VerseLegacy::EDiagnostic::ErrSemantic_MalformedMacro, "`using` clause must contain a single path.");
+		}
 	}
 	else if (Operand->GetNodeType() == VerseInc::EAstNodeType::Literal_Path)
 	{
-		// TODO: ErrSemantic_MalformedMacro for a path in "/localhost", which is resolved all the same (LSA:7800-7815)
-		const uLang::CUTF8String& Path = static_cast<const VerseInc::CExprPath&>(*Operand)._Path;
+		const VerseInc::CExprPath& PathNode = static_cast<const VerseInc::CExprPath&>(*Operand);
+		const uLang::CUTF8String& Path = PathNode._Path;
+
+		// A path in "/localhost" is an error, and is resolved all the same (LSA:7904-7919)
+		const char LocalHost[] = "/localhost";
+		const int32 LocalHostLength = sizeof(LocalHost) - 1;
+		if (std::strncmp(Path.AsCString(), LocalHost, LocalHostLength) == 0 && (Path.ByteLen() == LocalHostLength || Path.AsCString()[LocalHostLength] == '/'))
+		{
+			ReportGlitch(Glitches, MacroCall, VerseLegacy::EDiagnostic::ErrSemantic_MalformedMacro, "`using` clause must not use paths in \"/localhost\"");
+		}
+
 		if (WasModuleGatedAfterUpload(*Context.GetQueryData<FModulesGatedAfterUpload>(), Path, GetUploadedAtFNVersion(*Scope.Get())))
 		{
 			// A `using` of it from that upload uses nothing, and nothing is reported
@@ -586,25 +910,48 @@ void UsingQuery(IQueryContext& Context, TOutputHandle<FModuleReference> OutHandl
 		}
 		else
 		{
-			Result = ResolvePathToModule(Context, Scope, Path);
+			const FPathGlitches PathGlitches{Glitches, PathNode};
+			Result = ResolvePathToModule(Context, Scope, Path, &PathGlitches);
 		}
 	}
 	else if (Operand->GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved)
 	{
-		Result = AnalyzeUsingOperandName(Context, Scope, static_cast<const VerseInc::CExprIdentifierUnresolved&>(*Operand)).Use;
+		const VerseInc::CExprIdentifierUnresolved& Identifier = static_cast<const VerseInc::CExprIdentifierUnresolved&>(*Operand);
+		const FUsingOperandName Name = AnalyzeUsingOperandName(Context, Scope, Identifier);
+		Result = Name.Use;
+
+		// What the task makes of an identifier that means a definition that is no module (LSA:7937-7952)
+		// TODO: the glitches AnalyzeIdentifier reports of the operand, as ErrSemantic_UnknownIdentifier, the errors of a
+		// reserved name, of a function and of more than one definition, and those of what is on the left of a dot: the
+		// checks of one use
+		EDefinitionKind Kind = EDefinitionKind::Data;
+		if (Name.Lookup == EIdentifierLookupKind::Scope && Name.Resolved == EResolvedKind::Definition && Name.bRejected
+			&& GetDefinitionKind(Context, *Name.Definition.Get(), Kind))
+		{
+			if (Kind == EDefinitionKind::Class || Kind == EDefinitionKind::Enumeration || Kind == EDefinitionKind::Enumerator)
+			{
+				ReportGlitch(Glitches, MacroCall, VerseLegacy::EDiagnostic::ErrSemantic_ExpectedModule);
+			}
+			else if (Kind == EDefinitionKind::TypeAlias)
+			{
+				// As the TypeAlias case of AnalyzeIdentifier where a `using` calls it (LSA:13968-13972)
+				ReportGlitch(Glitches, Identifier, VerseLegacy::EDiagnostic::ErrSemantic_Unimplemented, "Using a type alias here is unimplemented.");
+			}
+		}
 	}
 	else if (Operand->GetNodeType() == VerseInc::EAstNodeType::Literal_Logic || Operand->GetNodeType() == VerseInc::EAstNodeType::Literal_Number
 		|| Operand->GetNodeType() == VerseInc::EAstNodeType::Literal_Char || Operand->GetNodeType() == VerseInc::EAstNodeType::Literal_String)
 	{
-		// TODO: ErrSemantic_ExpectedModule (LSA:7835-7847)
+		// As LSA:7937-7952: the type of a literal is no module
+		ReportGlitch(Glitches, MacroCall, VerseLegacy::EDiagnostic::ErrSemantic_ExpectedModule);
 		Result.Kind = EModuleReferenceKind::Nothing;
 	}
 	else
 	{
-		// TODO: any other expression, which is used if its type is a module (AnalyzeExpressionAst, LSA:7828-7847): the analysis
-		// of expressions
+		// TODO: any other expression, which is used if its type is a module, and is ErrSemantic_ExpectedModule if not
+		// (AnalyzeExpressionAst, LSA:7928-7952): the analysis of expressions
 		Result.Kind = EModuleReferenceKind::NotHandled;
 	}
 
-	OutHandle.Finalize(MoveTemp(Result));
+	FinalizeWithGlitches(OutHandle, MoveTemp(Result), MoveTemp(Glitches));
 }

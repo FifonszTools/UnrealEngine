@@ -3,7 +3,7 @@
 
 # Names the walk from a snippet of a directory module finds in the module the directory module is in, and in the scopes around that one. Every fact and identifier line `semacompare Main` lists of this file is expected to be `same`.
 
-# The module one up: definitions of ScopeChain.verse
+# The module one up: definitions of 011_ScopeChain.verse
 InnerStepClass:?step_class = false
 InnerStepAlias:step_alias = array{}
 InnerStepLevel<step_level>:int = 1

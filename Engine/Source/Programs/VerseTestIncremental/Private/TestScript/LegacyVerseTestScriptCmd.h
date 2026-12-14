@@ -6,8 +6,22 @@
 #include "TestScript/TestScriptResult.h"
 
 #include "Containers/Array.h"
+#include "Containers/StringView.h"
+#include "HAL/Platform.h"
+#include "Misc/Optional.h"
 
 #include "uLang/Common/Text/UTF8String.h"
+
+// Stands in for the engine's package type, which the runner reads `?PackageType` of a `vpackage` as: the case is ignored
+enum class EVersePackageType : uint8
+{
+	VNI,
+	Content,
+	PublishedContent,
+	Assets
+};
+
+TOptional<EVersePackageType> ToVersePackageType(const FStringView String);
 
 namespace VerseLegacy
 {

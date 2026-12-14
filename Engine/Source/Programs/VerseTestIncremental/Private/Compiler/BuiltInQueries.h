@@ -204,6 +204,65 @@ struct FEffectDecompositionMapping
 };
 NESS_REFLECT_STRUCT(, FEffectDecompositionMapping, void, Effects, Class);
 
+// The `attribscope_` classes, which an attribute class has to say where it may be used: as _attributeScopeModule of the
+// legacy compiler
+struct FBuiltInAttributeScopes
+{
+	// An attribute whose class has one goes on a name, or before a definition
+	TQueryHandle<FBuiltInDefinition> Name;
+	TQueryHandle<FBuiltInDefinition> Attribute;
+
+	TQueryHandle<FBuiltInDefinition> Specifier;
+	TQueryHandle<FBuiltInDefinition> Module;
+	TQueryHandle<FBuiltInDefinition> Class;
+	TQueryHandle<FBuiltInDefinition> Struct;
+	TQueryHandle<FBuiltInDefinition> Data;
+	TQueryHandle<FBuiltInDefinition> Function;
+	TQueryHandle<FBuiltInDefinition> Enum;
+	TQueryHandle<FBuiltInDefinition> Union;
+	TQueryHandle<FBuiltInDefinition> Enumerator;
+	TQueryHandle<FBuiltInDefinition> AttributeClass;
+	TQueryHandle<FBuiltInDefinition> Interface;
+	TQueryHandle<FBuiltInDefinition> Identifier;
+	TQueryHandle<FBuiltInDefinition> Expression;
+	TQueryHandle<FBuiltInDefinition> ClassMacro;
+	TQueryHandle<FBuiltInDefinition> StructMacro;
+	TQueryHandle<FBuiltInDefinition> InterfaceMacro;
+	TQueryHandle<FBuiltInDefinition> EnumMacro;
+	TQueryHandle<FBuiltInDefinition> Var;
+	TQueryHandle<FBuiltInDefinition> Effect;
+	TQueryHandle<FBuiltInDefinition> TypeDefinition;
+	TQueryHandle<FBuiltInDefinition> ScopedDefinition;
+	TQueryHandle<FBuiltInDefinition> SuperType;
+};
+NESS_REFLECT_STRUCT(, FBuiltInAttributeScopes, void, Name, Attribute, Specifier, Module, Class, Struct, Data, Function, Enum, Union, Enumerator, AttributeClass, Interface, Identifier, Expression,
+	ClassMacro, StructMacro, InterfaceMacro, EnumMacro, Var, Effect, TypeDefinition, ScopedDefinition, SuperType);
+
+// More of the table's attribute classes and the `attribscope_` classes, in a struct of their own as NESS_REFLECT_STRUCT
+// takes 32 members
+struct FBuiltInAttributeClasses
+{
+	// As _attributeClass
+	TQueryHandle<FBuiltInDefinition> AttributeClass;
+
+	// As _getterClass and _setterClass
+	TQueryHandle<FBuiltInDefinition> GetterClass;
+	TQueryHandle<FBuiltInDefinition> SetterClass;
+
+	// As _nativeCallClass and _variesClassDeprecated
+	TQueryHandle<FBuiltInDefinition> NativeCallClass;
+	TQueryHandle<FBuiltInDefinition> VariesClassDeprecated;
+
+	// As _predictsExternClass
+	TQueryHandle<FBuiltInDefinition> PredictsExternClass;
+
+	// As _intrinsicClass
+	TQueryHandle<FBuiltInDefinition> IntrinsicClass;
+
+	FBuiltInAttributeScopes Scopes;
+};
+NESS_REFLECT_STRUCT(, FBuiltInAttributeClasses, void, AttributeClass, GetterClass, SetterClass, NativeCallClass, VariesClassDeprecated, PredictsExternClass, IntrinsicClass, Scopes);
+
 struct FBuiltInTable
 {
 	// Sorted by module path, then by name
@@ -234,9 +293,45 @@ struct FBuiltInTable
 
 	// As _predictsClass
 	TQueryHandle<FBuiltInDefinition> PredictsClass;
+
+	// The classes a specifier of a class, an enumeration, a function or a member is told by, as _abstractClass
+	TQueryHandle<FBuiltInDefinition> AbstractClass;
+	TQueryHandle<FBuiltInDefinition> ClosedClass;
+	TQueryHandle<FBuiltInDefinition> ConcreteClass;
+	TQueryHandle<FBuiltInDefinition> ConstructorClass;
+	TQueryHandle<FBuiltInDefinition> FinalClass;
+	TQueryHandle<FBuiltInDefinition> NativeClass;
+	TQueryHandle<FBuiltInDefinition> OpenClass;
+	TQueryHandle<FBuiltInDefinition> PersistableClass;
+	TQueryHandle<FBuiltInDefinition> PredictsCompatibleClass;
+	TQueryHandle<FBuiltInDefinition> UniqueClass;
+
+	// As _overrideClass
+	TQueryHandle<FBuiltInDefinition> OverrideClass;
+
+	// As _deprecatedClass and _experimentalClass
+	TQueryHandle<FBuiltInDefinition> DeprecatedClass;
+	TQueryHandle<FBuiltInDefinition> ExperimentalClass;
+
+	FBuiltInAttributeClasses AttributeClasses;
+
+	// As _localizes
+	TQueryHandle<FBuiltInDefinition> LocalizesClass;
+
+	// As _trueAlias and _falseAlias: the type aliases `true` and `false`
+	TQueryHandle<FBuiltInDefinition> TrueAlias;
+	TQueryHandle<FBuiltInDefinition> FalseAlias;
+
+	// As _stringAlias->GetType(): the alias type of `string`
+	TQueryHandle<FType> StringAliasType;
 };
 NESS_REFLECT_STRUCT(, FBuiltInTable, void, Entries, PublicClass, ProtectedClass, PrivateClass, InternalClass, ScopedClass, EpicInternalClass, AvailableClass,
-	ExposeToWebDataSyncServiceReadsClass, ExposeToWebDataSyncServiceWritesClass, EffectSets, EffectDescriptorTable, OrderedEffectDecompositionData, PredictsClass);
+	ExposeToWebDataSyncServiceReadsClass, ExposeToWebDataSyncServiceWritesClass, EffectSets, EffectDescriptorTable, OrderedEffectDecompositionData, PredictsClass,
+	AbstractClass, ClosedClass, ConcreteClass, ConstructorClass, FinalClass, NativeClass, OpenClass, PersistableClass, PredictsCompatibleClass,
+	UniqueClass, OverrideClass, DeprecatedClass, ExperimentalClass, AttributeClasses, LocalizesClass, TrueAlias, FalseAlias, StringAliasType);
+
+// The FDefinition handle a lookup gives of Class, a class or a type alias of the table. Opens no handle.
+TQueryHandle<FDefinition> FindLookupDefinition(const FBuiltInTable& Table, const TQueryHandle<FBuiltInDefinition>& Class);
 
 // The level Definition sets, if it is one of the table's access level classes. Opens no handle.
 bool FindAccessLevel(const FBuiltInTable& Table, const TQueryHandle<FBuiltInDefinition>& Definition, EAccessLevel& OutLevel);
@@ -261,9 +356,21 @@ FBuiltInModule MakeBuiltInModule();
 // classes changes. Opens no handle.
 void BuiltInTableQuery(IQueryContext& Context, TOutputHandle<FBuiltInTable> OutHandle);
 
+// As SConvertEffectClassesToEffectSetError of the legacy compiler
+struct FConvertEffectClassesError
+{
+	// The first two classes that may not be used together
+	TQueryHandle<FBuiltInDefinition> First;
+	TQueryHandle<FBuiltInDefinition> Second;
+
+	// The set the classes make anyway
+	FEffectSet ResultSet;
+};
+
 // As CSemanticProgram::ConvertEffectClassesToEffectSet of the legacy compiler: the effects of what has EffectClasses,
-// and DefaultEffectSet if it has none. Not set if two of the classes may not be used together. Opens no handle.
-TOptional<FEffectSet> ConvertEffectClassesToEffectSet(const FBuiltInTable& Table, TConstArrayView<TQueryHandle<FBuiltInDefinition>> EffectClasses, const FEffectSet& DefaultEffectSet);
+// and DefaultEffectSet if it has none. Not set if two of the classes may not be used together: OutError then says which. Opens no handle.
+TOptional<FEffectSet> ConvertEffectClassesToEffectSet(const FBuiltInTable& Table, TConstArrayView<TQueryHandle<FBuiltInDefinition>> EffectClasses, const FEffectSet& DefaultEffectSet,
+	FConvertEffectClassesError* OutError = nullptr);
 
 // As CSemanticProgram::ConvertEffectSetToEffectClasses of the legacy compiler: the fewest effect classes that give TargetSet,
 // in the order of the table's OrderedEffectDecompositionData. Not set if none do. Opens no handle.

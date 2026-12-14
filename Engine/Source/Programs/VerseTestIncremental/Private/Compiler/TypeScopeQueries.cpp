@@ -3,48 +3,79 @@
 
 #include "Compiler/TypeScopeQueries.h"
 
+#include "Compiler/AccessLevelQueries.h"
 #include "Compiler/Ast/Expression.h"
 #include "Compiler/AvailableQueries.h"
+#include "Compiler/BuiltInQueries.h"
 #include "Compiler/DefinitionTypeQueries.h"
 #include "Compiler/FunctionSignatureQueries.h"
+#include "Compiler/GlitchQueries.h"
+#include "Compiler/Legacy/Diagnostics/Glitch.h"
 #include "Compiler/Legacy/SourceProject/UploadedAtFNVersion.h"
 #include "Compiler/TypeDeclarationQueries.h"
 #include "QueryEngine/QueryRegistry.h"
 
+#include "Algo/BinarySearch.h"
+#include "Algo/StableSort.h"
 #include "Math/UnrealMathUtility.h"
 #include "Misc/AssertionMacros.h"
 #include "Templates/UnrealTemplate.h"
 
+// LSA: Legacy/SemanticAnalyzer/LegacySemanticAnalyzer.cpp
+
 // 1 - initial version
-static constexpr uint32 GTypeMembersQueryVersion = 1;
+// 2 - reports a member of the body of a class, struct or interface that is no definition
+// 3 - reports a type, a `module{..}` and an `import` in the body of a class, struct or interface
+// 4 - reports an extension field
+// 5 - has what DefinitionQuery reports of the form of the left side of each member, and reports a `generator(..)` call that
+//     is a type and whose left side cannot be defined
+static constexpr uint32 GTypeMembersQueryVersion = 5;
 
 // 1 - initial version
 static constexpr uint32 GTypeMemberQueryVersion = 1;
 
 // 1 - initial version
 // 2 - outputs the upload version from which a user package has each super type, as its `@available` says
-static constexpr uint32 GSuperTypesQueryVersion = 2;
+// 3 - an expression that is analyzed and is no type is reported and is no super type; one whose type has the unknown type
+//     in it is none either. What the analysis of the expressions reports is the glitch list of the output.
+// 4 - reports a struct that has super types, a super type that is no class or interface, a second super class and an
+//     interface that is written twice
+// 5 - a built-in class has the super class the built-in table says, and a class of the source one that is a built-in class;
+//     a super type that is a name the legacy compiler takes before any lookup, as `scoped`, is not handled, and so is the
+//     built-in `scoped` by any other name
+static constexpr uint32 GSuperTypesQueryVersion = 5;
 
 // 1 - initial version
 // 2 - takes the upload version the walk is made for, and goes through the super types available at it
 // 3 - two classes that have the name are an override also where whether one inherits from the other is not handled
-static constexpr uint32 GClassDefinitionsQueryVersion = 3;
+// 4 - whether one of two classes that have the name inherits from the other is read from InheritanceClosureQuery; a name
+//     that a class has which the walk comes to after a class that inherits from itself is not handled
+static constexpr uint32 GClassDefinitionsQueryVersion = 4;
+
+// 1 - initial version
+static constexpr uint32 GInheritanceClosureQueryVersion = 1;
 
 static void RegisterTypeScopeQueries(IQuerySession& Session)
 {
 	Session.RegisterQuery(&ClassDefinitionsQuery, "ClassDefinitionsQuery")
 		.AddVersion(GClassDefinitionsQueryVersion);
 
-	AddTypeDeclarationWords(Session.RegisterQuery(&TypeMembersQuery, "TypeMembersQuery")
-			.AddVersion(GTypeMembersQueryVersion));
+	FQueryRegistration& TypeMembers = Session.RegisterQuery(&TypeMembersQuery, "TypeMembersQuery")
+		.AddVersion(GTypeMembersQueryVersion);
+	AddTypeDeclarationWords(TypeMembers);
+	AddDeclarationWords(TypeMembers);
 
 	Session.RegisterQuery(&TypeMemberQuery, "TypeMemberQuery")
 		.AddVersion(GTypeMemberQueryVersion);
 
 	FQueryRegistration& SuperTypes = Session.RegisterQuery(&SuperTypesQuery, "SuperTypesQuery")
 		.AddVersion(GSuperTypesQueryVersion);
+	// With the access levels (AddAccessLevelAnalysis)
 	AddTypeExpressionAnalysis(SuperTypes);
 	AddAvailableWords(SuperTypes);
+
+	AddTypeDeclarationWords(Session.RegisterQuery(&InheritanceClosureQuery, "InheritanceClosureQuery")
+		.AddVersion(GInheritanceClosureQueryVersion));
 }
 static const FQueryRegistrar GTypeScopeQueriesRegistrar(&RegisterTypeScopeQueries);
 
@@ -52,6 +83,7 @@ void TypeMembersQuery(IQueryContext& Context, TOutputHandle<FTypeMembers> OutHan
 {
 	const FDefinition& Declaration = *Type.Get();
 	FTypeMembers Result;
+	FGlitchList Glitches;
 
 	EClassDefinitionKind ClassKind = EClassDefinitionKind::Class;
 	if (const VerseInc::CExprMacroCall* ClassMacro = GetClassMacroCall(Context, Declaration, ClassKind))
@@ -63,6 +95,8 @@ void TypeMembersQuery(IQueryContext& Context, TOutputHandle<FTypeMembers> OutHan
 		// AnalyzeDefinition makes of it (LSA:21067-21174)
 		for (const uLang::TSRef<VerseInc::CExpressionBase>& MemberAst : ClassMacro->Clauses()[ClassMacro->Clauses().Num() - 1].Exprs())
 		{
+			// What is no definition is reported, and is no member
+			ReportMemberThatIsNoDefinition(Context, *MemberAst, Glitches);
 			if (MemberAst->GetNodeType() != VerseInc::EAstNodeType::Definition)
 			{
 				continue;
@@ -70,8 +104,15 @@ void TypeMembersQuery(IQueryContext& Context, TOutputHandle<FTypeMembers> OutHan
 
 			const TQueryHandle<FDefinition> Definition = Context.Execute(DefinitionQuery, MakeAstNodeRef(Declaration.Node, *MemberAst), Scope, EDefinitionSite::ClassMember);
 			const FDefinition& Member = *Definition.Get();
-			// A type, a `module{..}` and an `import` in a class are errors and no definitions (AnalyzeTypeDefinition,
-			// LSA:22394-22452; AnalyzeMacroCall_Class, LSA:5441; AnalyzeImport), and so is a left side that cannot be defined
+
+			// As TryAnalyzeDefinitionLhs and what AnalyzeDefinition makes of it: the form of the left side
+			if (const FGlitchList* MemberGlitches = Definition.GetMetadataHandle<FGlitchList>().Get())
+			{
+				Glitches.Glitches.Append(MemberGlitches->Glitches);
+			}
+			const VerseInc::CExprDefinition& MemberDefinition = static_cast<const VerseInc::CExprDefinition&>(*MemberAst);
+			// A type, a `module{..}` and an `import` in a class are errors and no definitions, and so is a left side that
+			// cannot be defined
 			bool bMember = false;
 			bool bNotHandled = false;
 			if (Member.Kind == EDeclarationKind::Function)
@@ -83,6 +124,11 @@ void TypeMembersQuery(IQueryContext& Context, TOutputHandle<FTypeMembers> OutHan
 			{
 				// As CreateDataDefinition of AnalyzeDataDefinition (LSA:21447), which makes none of an extension field (LSA:21434)
 				bMember = GetDataMemberName(Member) != nullptr;
+				if (!bMember)
+				{
+					ReportGlitch(Glitches, *GetDefinedName(static_cast<const VerseInc::CExprDefinition&>(*MemberAst)), VerseLegacy::EDiagnostic::ErrSemantic_Unimplemented,
+						"Data member extension fields are not yet implemented.");
+				}
 			}
 			else if (Member.Kind == EDeclarationKind::TypeIfGenerators)
 			{
@@ -91,13 +137,32 @@ void TypeMembersQuery(IQueryContext& Context, TOutputHandle<FTypeMembers> OutHan
 				// TODO: before that version it is a data definition, whose kind no query states
 				bMember = bNotHandled = !VerseLegacy::VerseFN::UploadedAtFNVersion::EnableGenerators(UploadedAtFNVersion);
 			}
+			else if (Member.Kind == EDeclarationKind::Import)
+			{
+				// As AnalyzeImport (LSA:22795-22800), of a left side that can be defined
+				ReportGlitch(Glitches, *MemberAst, VerseLegacy::EDiagnostic::ErrSemantic_Unimplemented, "`import` may currently only occur in module scope.");
+			}
 			else if (Member.Kind == EDeclarationKind::TypeUnlessDefined)
 			{
 				// TODO: a `castable_subtype` family call is a type, and no definition, unless a definition of that name is found
 				// from the class, and then data (the IsBuiltIn test of AnalyzeDefinition, LSA:21117-21121). That lookup reads
-				// what the class has of the name, which is this list. Waits for the kinds and types of the members of a class,
-				// which no piece of this run builds.
+				// what the class has of the name, which is this list. Waits for the kinds and types of the members of a class.
 				bMember = bNotHandled = true;
+			}
+			if (!bMember && (Member.Kind == EDeclarationKind::TypeDefinition || Member.Kind == EDeclarationKind::Module || Member.Kind == EDeclarationKind::TypeIfGenerators))
+			{
+				// As AnalyzeTypeDefinition (LSA:22613-22641): for now, only allow type definitions at module scope
+				// TODO: the checks of the name, which are asked of a definition of the scope alone (RequireNonReservedSymbol,
+				// LSA:22633)
+				if (IsTypeDefinitionLhsDefineable(Member, MemberDefinition))
+				{
+					ReportGlitch(Glitches, *MemberAst, VerseLegacy::EDiagnostic::ErrSemantic_Unimplemented, "Type definitions are not yet implemented outside of a module scope.");
+				}
+				else
+				{
+					// A `generator(..)` call, which DefinitionQuery does not know to be a type (LSA:22617-22623)
+					ReportGlitch(Glitches, *MemberDefinition.Element(), VerseLegacy::EDiagnostic::ErrSemantic_LhsNotDefineable);
+				}
 			}
 			if (bMember)
 			{
@@ -121,7 +186,37 @@ void TypeMembersQuery(IQueryContext& Context, TOutputHandle<FTypeMembers> OutHan
 		}
 	}
 
-	OutHandle.Finalize(MoveTemp(Result));
+	FinalizeWithGlitches(OutHandle, MoveTemp(Result), MoveTemp(Glitches));
+}
+
+// Whether Node is a definition or has one under it
+static bool HoldsDefinition(const VerseInc::CAstNode& Node)
+{
+	if (Node.GetNodeType() == VerseInc::EAstNodeType::Definition)
+	{
+		return true;
+	}
+
+	bool bHolds = false;
+	Node.VisitChildrenLambda([&bHolds](const VerseInc::SAstVisitor&, const VerseInc::CAstNode& Child)
+	{
+		bHolds = bHolds || HoldsDefinition(Child);
+	});
+	return bHolds;
+}
+
+bool HasMemberDefinitionInValue(const FDefinition& DataMember)
+{
+	// A built-in class has no scope
+	const TQueryHandle<FScope>& Scope = DataMember.Scope;
+	if (Scope.Identity.IsZero() || Scope.Get()->Package.Identity.IsZero()
+		|| VerseLegacy::VerseFN::UploadedAtFNVersion::ScopeDefinitionsToDefaultInitializers(GetUploadedAtFNVersion(*Scope.Get())))
+	{
+		return false;
+	}
+
+	const VerseInc::CExprDefinition& Node = static_cast<const VerseInc::CExprDefinition&>(*DataMember.Node.Get());
+	return Node.Value().IsValid() && HoldsDefinition(*Node.Value());
 }
 
 void TypeMemberQuery(IQueryContext& Context, TOutputHandle<FTypeMembers> OutHandle, TQueryHandle<FDefinition> Type, uLang::CUTF8String Name)
@@ -135,36 +230,6 @@ void TypeMemberQuery(IQueryContext& Context, TOutputHandle<FTypeMembers> OutHand
 		}
 	}
 	OutHandle.Finalize(MoveTemp(Result));
-}
-
-// What the analysis of the signature of Function, a parametric type, knows of the function's type variables when it is done:
-// each explicit type parameter is its type variable (CreateExplicitTypeVariables). From FunctionSignatureQuery's output, so
-// that the variables are the handles the function's type has. False if the function is no parametric type a query handles.
-static bool MakeParametricTypeState(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Function, FFunctionState& OutState)
-{
-	const FFunctionSignature& Signature = *Context.Execute(FunctionSignatureQuery, Project, Function).Get();
-	if (Signature.Kind != EFunctionSignatureKind::HasSignature || !Signature.bParametricTypeScope)
-	{
-		return false;
-	}
-
-	OutState.Function = Function;
-	OutState.Scope = Context.Execute(ScopeQuery, MakeFunctionScopeKey(Function));
-	OutState.bDefined = true;
-
-	const FFunctionMembers& Members = *Context.Execute(FunctionMembersQuery, Function).Get();
-	for (const FFunctionParam& Param : Signature.Params)
-	{
-		// Every parameter of a parametric type is an explicit type parameter with a name (AnalyzeParametricClass)
-		check(!Param.ImplicitParam.IsNullOrEmpty());
-		const FFunctionMember* Member = Members.Members.FindByPredicate([&Param](const FFunctionMember& Candidate) { return Candidate.Node.Hash == Param.Node.Id.Hash; });
-		check(Member != nullptr);
-
-		const FTypeVariableType& Variable = *Param.ImplicitParam.Get();
-		OutState.TypeVariables.Add(FFunctionTypeVariable{Member->Definition, Variable.Name, Param.ImplicitParam});
-		OutState.TypeVariables.Add(FFunctionTypeVariable{TQueryHandle<FDefinition>(), Variable.NegativeTypeVariable.Get()->Name, Variable.NegativeTypeVariable});
-	}
-	return true;
 }
 
 bool GetSuperTypeScope(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Class, FFunctionState& OutFunction, FTypeExpressionScope& OutScope)
@@ -195,11 +260,60 @@ bool GetSuperTypeScope(IQueryContext& Context, const TQueryHandle<FDesugaredProj
 	return true;
 }
 
-// As AddSuperType of the legacy compiler (LSA:5853-5907). False if not handled.
-// OutDefinition: the class it adds as a super type, null if it adds none.
-static bool AddSuperType(IQueryContext& Context, EClassDefinitionKind ClassKind, const FTypeExpression& SuperType, FSuperTypes& Result, TQueryHandle<FDefinition>& OutDefinition)
+// The super class the built-in table says BuiltIn has, a class as CreateAttributeClass of PopulateCoreAPI makes it: none of
+// `attribute`, and `attribute` of every other
+static FSuperType MakeBuiltInSuperClass(IQueryContext& Context, const FBuiltInTable& Table, const FBuiltInDefinition& BuiltIn)
 {
-	// TODO: ValidateNonAttributeType of both types, unless the class is authored by Epic
+	FSuperType SuperClass;
+	if (!BuiltIn.Super.Identity.IsZero())
+	{
+		SuperClass.Definition = FindLookupDefinition(Table, BuiltIn.Super);
+		SuperClass.NegativeType = Context.Execute(ClassTypeQuery, FTypeDefinition{{}, BuiltIn.Super, {}}, true, FTypeVariableSubstitutionList());
+		SuperClass.PositiveType = Context.Execute(ClassTypeQuery, FTypeDefinition{{}, BuiltIn.Super, {}}, false, FTypeVariableSubstitutionList());
+	}
+	return SuperClass;
+}
+
+void AnalyzeSuperTypeExpression(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FTypeExpressionScope& Scope, const VerseInc::CExpressionBase& SuperTypeAst,
+	FTypeExpression& SuperType)
+{
+	// An identifier of a built-in class, which AnalyzeTypeExpression says no type of and has as the definition the name
+	// means: as the Class case of AnalyzeIdentifier where the result is used as a type (LSA:13777-13781), the type type of
+	// the class
+	// TODO: the type identifier of TypeExpressionQueries.cpp (AnalyzeTypeIdentifier) is the one place for a built-in class
+	// as a type, with what is no type of data or of an element (ValidateNonAttributeType): this case then goes away
+	AnalyzeTypeExpression(Context, Project, Scope, SuperTypeAst, SuperType);
+	if (SuperType.Kind != ETypeExpressionKind::NotHandled || SuperType.Definition.IsNullOrEmpty() || SuperTypeAst.GetNodeType() != VerseInc::EAstNodeType::Identifier_Unresolved)
+	{
+		return;
+	}
+	const VerseInc::CExprIdentifierUnresolved& Identifier = static_cast<const VerseInc::CExprIdentifierUnresolved&>(SuperTypeAst);
+	if (Identifier.HasAttributes() || IsNameTakenBeforeLookup(Context, Identifier))
+	{
+		// TODO: attributes on the identifier are an error (MaybeAppendAttributesNotAllowedError). A name AnalyzeIdentifier
+		// takes before any lookup, as `scoped`, a built-in macro that is not called: ErrSemantic_Unimplemented and no super
+		// type (LSA:14698-14735), whatever the name is found to mean.
+		return;
+	}
+
+	const FDefinition& Definition = *SuperType.Definition.Get();
+	if (!IsBuiltIn(Definition) || Definition.BuiltIn.Get()->Kind != EDefinitionKind::Class)
+	{
+		// TODO: a type alias of a built-in class, which DeclaredTypeQuery says no type of
+		return;
+	}
+	SuperType.Kind = ETypeExpressionKind::IsType;
+	SuperType.NegativeType = Context.Execute(ClassTypeQuery, FTypeDefinition{{}, Definition.BuiltIn, {}}, true, FTypeVariableSubstitutionList());
+	SuperType.PositiveType = Context.Execute(ClassTypeQuery, FTypeDefinition{{}, Definition.BuiltIn, {}}, false, FTypeVariableSubstitutionList());
+}
+
+// As AddSuperType of the legacy compiler (LSA:5892-5946). False if not handled.
+// OutDefinition: the class it adds as a super type, null if it adds none.
+static bool AddSuperType(IQueryContext& Context, EClassDefinitionKind ClassKind, const FTypeExpression& SuperType, const VerseInc::CExpressionBase& SuperTypeAst, FSuperTypes& Result,
+	FGlitchList& Glitches, TQueryHandle<FDefinition>& OutDefinition)
+{
+	// The ValidateNonAttributeType of both types, unless the class is authored by Epic, is of ClassSuperTypesValidationQuery,
+	// for each expression: whether a super type is an attribute class reads the super types of that class
 
 	const TQueryHandle<FType> NegativeType = GetNormalType(SuperType.NegativeType);
 	const TQueryHandle<FType> PositiveType = GetNormalType(SuperType.PositiveType);
@@ -211,12 +325,34 @@ static bool AddSuperType(IQueryContext& Context, EClassDefinitionKind ClassKind,
 		&& NegativeType == TQueryHandle<FType>(Context.Execute(ClassTypeQuery, PositiveClass->Definition, !PositiveClass->bNegative, FTypeVariableSubstitutionList{PositiveClass->TypeVariableSubstitutions}));
 
 	EClassDefinitionKind SuperKind = EClassDefinitionKind::Class;
+	TQueryHandle<FDefinition> SuperDefinition;
 	if (bSuperClass)
 	{
-		if (PositiveClass->Definition.Declaration.IsNullOrEmpty() || GetClassMacroCall(Context, *PositiveClass->Definition.Declaration.Get(), SuperKind) == nullptr)
+		if (!PositiveClass->Definition.BuiltIn.Identity.IsZero())
 		{
-			// TODO: a built-in class, which is a definition of no member of the source (FTypeDefinition): attribute classes
+			// A built-in class is a class (CreateAttributeClass), with the definition a lookup gives of it
+			if (PositiveClass->Definition.BuiltIn.Get()->Members.Num() > 0)
+			{
+				// TODO: a built-in class with data members, `deprecated` and `available` (PopulateCoreAPI), which are
+				// definitions of no FDefinition and so in no TypeMembersQuery: with the members of built-in classes
+				return false;
+			}
+			if (PositiveClass->Definition.BuiltIn == Context.Execute(BuiltInTableQuery).Get()->ScopedClass)
+			{
+				// TODO: `scoped` by a name that is looked up, as `V.scoped` of `V := import(/Verse.org/Verse)`: the class is
+				// a scoped access level to IsScopedAccessSpecifier (LegacySemanticTypes.cpp:5107-5113), which is the
+				// diagnostic of the task below and what the level of a definition with it as an attribute reads
+				return false;
+			}
+			SuperDefinition = FindLookupDefinition(*Context.Execute(BuiltInTableQuery).Get(), PositiveClass->Definition.BuiltIn);
+		}
+		else if (PositiveClass->Definition.Declaration.IsNullOrEmpty() || GetClassMacroCall(Context, *PositiveClass->Definition.Declaration.Get(), SuperKind) == nullptr)
+		{
 			return false;
+		}
+		else
+		{
+			SuperDefinition = PositiveClass->Definition.Declaration;
 		}
 	}
 
@@ -224,18 +360,25 @@ static bool AddSuperType(IQueryContext& Context, EClassDefinitionKind ClassKind,
 	if (bSuperClass && SuperKind == EClassDefinitionKind::Interface)
 	{
 		// One written twice is added twice
-		// TODO: ErrSemantic_RedundantInterfaceInheritance for it (the Deferred_ValidateCycles task of AnalyzeClass, LSA:6283-6300)
-		Result.SuperInterfaces.Add(FSuperType{PositiveClass->Definition.Declaration, NegativeType, PositiveType});
-		OutDefinition = PositiveClass->Definition.Declaration;
+		Result.SuperInterfaces.Add(FSuperType{SuperDefinition, NegativeType, PositiveType});
+		OutDefinition = SuperDefinition;
 	}
 	else if (bSuperClass && SuperKind == EClassDefinitionKind::Class && bCanInheritFromClass)
 	{
 		// TODO: the diagnostic for a scoped access level (IsScopedAccessSpecifier), which no query makes a class type of
-		// TODO: ErrSemantic_MultipleSuperClasses if the class has one. The last one written is the super class.
-		Result.SuperClass = FSuperType{PositiveClass->Definition.Declaration, NegativeType, PositiveType};
-		OutDefinition = PositiveClass->Definition.Declaration;
+		// The last one written is the super class
+		if (!Result.SuperClass.Definition.Identity.IsZero())
+		{
+			ReportGlitch(Glitches, SuperTypeAst, VerseLegacy::EDiagnostic::ErrSemantic_MultipleSuperClasses);
+		}
+		Result.SuperClass = FSuperType{SuperDefinition, NegativeType, PositiveType};
+		OutDefinition = SuperDefinition;
 	}
-	// TODO: else ErrSemantic_ExpectedInterfaceOrClass, of an interface ErrSemantic_ExpectedInterface. It is no super type.
+	else
+	{
+		// It is no super type
+		ReportGlitch(Glitches, SuperTypeAst, bCanInheritFromClass ? VerseLegacy::EDiagnostic::ErrSemantic_ExpectedInterfaceOrClass : VerseLegacy::EDiagnostic::ErrSemantic_ExpectedInterface);
+	}
 
 	return true;
 }
@@ -243,14 +386,27 @@ static bool AddSuperType(IQueryContext& Context, EClassDefinitionKind ClassKind,
 void SuperTypesQuery(IQueryContext& Context, TOutputHandle<FSuperTypes> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Class)
 {
 	const FDefinition& Declaration = *Class.Get();
+	if (IsBuiltIn(Declaration) && Declaration.BuiltIn.Get()->Kind == EDefinitionKind::Class)
+	{
+		FSuperTypes BuiltInResult;
+		BuiltInResult.Kind = ESuperTypesKind::Analyzed;
+		BuiltInResult.SuperClass = MakeBuiltInSuperClass(Context, *Context.Execute(BuiltInTableQuery).Get(), *Declaration.BuiltIn.Get());
+		OutHandle.Finalize(MoveTemp(BuiltInResult));
+		return;
+	}
 
 	EClassDefinitionKind ClassKind = EClassDefinitionKind::Class;
 	const VerseInc::CExprMacroCall* MacroCall = GetClassMacroCall(Context, Declaration, ClassKind);
 	if (MacroCall == nullptr || ClassKind == EClassDefinitionKind::Struct)
 	{
-		// The super types of a struct are never analyzed (LSA:6194)
-		// TODO: ErrSemantic_StructSuperType for a struct that has the clause (LSA:6667-6675)
-		OutHandle.Finalize(FSuperTypes());
+		// The super types of a struct are never analyzed (LSA:6237)
+		FGlitchList StructGlitches;
+		if (MacroCall != nullptr && MacroCall->Clauses().Num() > 1 && MacroCall->Clauses()[0].Exprs().Num() > 0)
+		{
+			// As the struct branch of AnalyzeClass (LSA:6714-6722): on the first one written
+			ReportGlitch(StructGlitches, *MacroCall->Clauses()[0].Exprs()[0], VerseLegacy::EDiagnostic::ErrSemantic_StructSuperType);
+		}
+		FinalizeWithGlitches(OutHandle, FSuperTypes(), MoveTemp(StructGlitches));
 		return;
 	}
 
@@ -271,6 +427,9 @@ void SuperTypesQuery(IQueryContext& Context, TOutputHandle<FSuperTypes> OutHandl
 		return;
 	}
 
+	FGlitchList Glitches;
+	Scope.Glitches = &Glitches;
+
 	// As _SuperTypeAvailableAtVersions: of each class that an expression with a version adds, the least of them
 	struct FAvailableSuperType
 	{
@@ -282,17 +441,29 @@ void SuperTypesQuery(IQueryContext& Context, TOutputHandle<FSuperTypes> OutHandl
 	// As the super types task of AnalyzeClass (LSA:6198-6263): each in the order written
 	for (const uLang::TSRef<VerseInc::CExpressionBase>& SuperTypeAst : MacroCall->Clauses()[0].Exprs())
 	{
+
 		// TODO: the attributes of the expression, which are analyzed from the same scope (LSA:6243-6250)
 		FTypeExpression SuperType;
 		TQueryHandle<FDefinition> Definition;
-		AnalyzeTypeExpression(Context, Project, Scope, *SuperTypeAst, SuperType);
-		if (SuperType.Kind != ETypeExpressionKind::IsType || !AddSuperType(Context, ClassKind, SuperType, Result, Definition))
+		AnalyzeSuperTypeExpression(Context, Project, Scope, *SuperTypeAst, SuperType);
+		if (SuperType.Kind == ETypeExpressionKind::NotType)
 		{
-			// TODO: an expression that is not handled. One that is no type is no super type (GetTypeTypes, LSA:6220-6221), and
-			// AnalyzeTypeExpression does not tell the two apart.
+			// As GetTypeTypes (LSA:6258-6259): what is no type is reported, and is no super type
+			ReportExpectedType(Glitches, *SuperTypeAst, SuperType);
+			continue;
+		}
+		if (SuperType.Kind == ETypeExpressionKind::IsType && (IsUnknownType(SuperType.NegativeType) || IsUnknownType(SuperType.PositiveType)))
+		{
+			// An error, which was reported where it was made: no super type (ETypeTypesTag::Error)
+			continue;
+		}
+		if (SuperType.Kind != ETypeExpressionKind::IsType || !AddSuperType(Context, ClassKind, SuperType, *SuperTypeAst, Result, Glitches, Definition))
+		{
+			// TODO: an expression that is not handled
 			Result = FSuperTypes();
 			Result.Kind = ESuperTypesKind::NotHandled;
 			AvailableSuperTypes.Reset();
+			Glitches = FGlitchList();
 			break;
 		}
 
@@ -324,10 +495,133 @@ void SuperTypesQuery(IQueryContext& Context, TOutputHandle<FSuperTypes> OutHandl
 		SetAvailableAtVersion(SuperInterface);
 	}
 
-	// TODO: a class that inherits from itself has no super types (ErrSemantic_InterfaceOrClassInheritsFromItself, the
-	// Deferred_ValidateCycles task of AnalyzeClass, LSA:6302-6325). Of a ring of classes the legacy compiler cuts the one it
-	// analyzes first, which is its order of work: here each class of a ring keeps the super types written.
-	OutHandle.Finalize(MoveTemp(Result));
+	// As the Deferred_ValidateCycles task of AnalyzeClass (LSA:6325-6344): an interface that is written twice, once for each
+	// time after the first
+	for (int32 Index = 1; Index < Result.SuperInterfaces.Num(); ++Index)
+	{
+		const TQueryHandle<FDefinition>& SuperInterface = Result.SuperInterfaces[Index].Definition;
+		if (!TConstArrayView<FSuperType>(Result.SuperInterfaces).Left(Index).ContainsByPredicate([&SuperInterface](const FSuperType& Earlier) { return Earlier.Definition == SuperInterface; }))
+		{
+			continue;
+		}
+
+		// TODO: two instances of one parametric interface. To the legacy compiler each expression that makes an instance
+		// makes another class (CreateInstantiatedClass), and two uses of one alias of an instance name one class.
+		uLang::CUTF8String ClassName;
+		if (SuperInterface.Get()->Kind != EDeclarationKind::Function && GetClassName(Context, Project, Class, ClassName))
+		{
+			ReportGlitch(Glitches, *MacroCall, VerseLegacy::EDiagnostic::ErrSemantic_RedundantInterfaceInheritance,
+				uLang::CUTF8String("%s `%s` redundantly inherits from interface `%s`.", ClassKind == EClassDefinitionKind::Interface ? "interface" : "class", ClassName.AsCString(),
+					SuperInterface.Get()->Name.AsCString()));
+		}
+	}
+
+	// A class that inherits from itself keeps the super types written. The legacy compiler drops those of the class of a ring
+	// that it validates first (the Deferred_ValidateCycles task of AnalyzeClass, LSA:6351-6363), which is its order of work:
+	// InheritanceClosureQuery says which classes inherit from themselves, and their readers answer not handled.
+	FinalizeWithGlitches(OutHandle, MoveTemp(Result), MoveTemp(Glitches));
+}
+
+void InheritanceClosureQuery(IQueryContext& Context, TOutputHandle<FInheritanceClosure> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Class)
+{
+	FInheritanceClosure Result;
+
+	// As GetOrComputeInheritanceClosure (LegacySemanticClass.cpp:124-181)
+	TArray<FClassAtVersion, TInlineAllocator<8>> Pending;
+	TArray<FClassAtVersion>& Seen = Result.OriginalAndInherited;
+
+	const auto VisitClass = [&Context, &Project, &Pending, &Result](const TQueryHandle<FDefinition>& Visited, uint64 AvailableAtVersion)
+	{
+		const FSuperTypes& SuperTypes = *Context.Execute(SuperTypesQuery, Project, Visited).Get();
+		if (SuperTypes.Kind == ESuperTypesKind::NotHandled)
+		{
+			// TODO: what a class inherits through a super type list that is not handled (SuperTypesQuery)
+			Result.bNotHandled = true;
+			return;
+		}
+
+		// As GetSuperTypeAvailableAtVersion of each: what SuperTypesQuery has of it
+		if (!SuperTypes.SuperClass.Definition.Identity.IsZero())
+		{
+			Pending.Add(FClassAtVersion{SuperTypes.SuperClass.Definition, FMath::Max(SuperTypes.SuperClass.AvailableAtVersion, AvailableAtVersion)});
+		}
+		for (const FSuperType& SuperInterface : SuperTypes.SuperInterfaces)
+		{
+			Pending.Add(FClassAtVersion{SuperInterface.Definition, FMath::Max(SuperInterface.AvailableAtVersion, AvailableAtVersion)});
+		}
+	};
+
+	Seen.Add(FClassAtVersion{Class, 0});
+	VisitClass(Class, 0);
+
+	while (!Pending.IsEmpty())
+	{
+		const FClassAtVersion Current = Pending.Pop(EAllowShrinking::No);
+		if (Current.Class == Class)
+		{
+			Seen.SetNum(1);
+			Result.bCyclic = true;
+			Result.bNotHandled = false;
+			break;
+		}
+
+		if (FClassAtVersion* Existing = Seen.FindByPredicate([&Current](const FClassAtVersion& In) { return In.Class == Current.Class; }))
+		{
+			// "If we've already seen this class at a version <= this one, we can just skip it all"
+			if (Current.AvailableAtVersion >= Existing->AvailableAtVersion)
+			{
+				continue;
+			}
+
+			// "Update the current min version and recurse back into the class under this new version"
+			Existing->AvailableAtVersion = Current.AvailableAtVersion;
+		}
+		else
+		{
+			Seen.Add(Current);
+		}
+
+		VisitClass(Current.Class, Current.AvailableAtVersion);
+	}
+
+	Algo::StableSortBy(Seen, &FClassAtVersion::AvailableAtVersion);
+
+	// This class does not inherit from itself, so no class it inherits from asks for its closure
+	for (int32 Index = 1; Index < Seen.Num(); ++Index)
+	{
+		if (Context.Execute(InheritanceClosureQuery, Project, Seen[Index].Class).Get()->bCyclic)
+		{
+			// TODO: what a class inherits through a class that inherits from itself. The legacy compiler drops the super
+			// types of the class of a ring that it validates first (LSA:6359-6362), and a closure it made before keeps
+			// them (LegacySemanticClass.cpp:122): the answer is by the order of its work.
+			Seen.SetNum(1);
+			Result.bNotHandled = true;
+			break;
+		}
+	}
+
+	// TODO: the class of a parametric type that inherits from an instance of itself is reported nothing of. The instance is
+	// another class than this one to the legacy compiler (LegacySemanticClass.cpp:152), whose walk goes on through it and
+	// whose closure has an entry for each instance. Waits for the instances on the walk.
+	FGlitchList Glitches;
+	if (Result.bCyclic && Class.Get()->Kind != EDeclarationKind::Function)
+	{
+		// As the Deferred_ValidateCycles task of AnalyzeClass (LSA:6351-6358), of each class that inherits from itself. The
+		// legacy compiler reports the first class of a ring that it validates, whose super types it then drops.
+		EClassDefinitionKind ClassKind = EClassDefinitionKind::Class;
+		const VerseInc::CExprMacroCall* MacroCall = GetClassMacroCall(Context, *Class.Get(), ClassKind);
+		check(MacroCall != nullptr);
+		ReportGlitch(Glitches, *MacroCall, VerseLegacy::EDiagnostic::ErrSemantic_InterfaceOrClassInheritsFromItself,
+			uLang::CUTF8String("%s `%s` inherits from itself.", ClassKind == EClassDefinitionKind::Interface ? "interface" : "class", Class.Get()->Name.AsCString()));
+	}
+	FinalizeWithGlitches(OutHandle, MoveTemp(Result), MoveTemp(Glitches));
+}
+
+TConstArrayView<FClassAtVersion> GetInheritanceClosureAtVersion(const FInheritanceClosure& Closure, uint64 UploadedAtFNVersion)
+{
+	// "Since the closure is sorted by version, we just return the head of the array up to (and including) the specified version"
+	const TConstArrayView<FClassAtVersion> Entries(Closure.OriginalAndInherited);
+	return Entries.Left(Algo::UpperBoundBy(Entries, UploadedAtFNVersion, &FClassAtVersion::AvailableAtVersion));
 }
 
 namespace
@@ -346,6 +640,9 @@ struct FClassWalk
 
 	// As the classes TryMarkVisited has marked: a class is entered once, so a ring of classes ends
 	TArray<TQueryHandle<FDefinition>> Visited;
+
+	// The walk has asked for the super types of a class that inherits from itself
+	bool bPastCyclicClass = false;
 
 	bool TryMarkVisited(const TQueryHandle<FDefinition>& Class)
 	{
@@ -366,6 +663,12 @@ struct FClassWalk
 			{
 				Result.Kind = EClassDefinitionsKind::Member;
 			}
+			if (bPastCyclicClass)
+			{
+				// TODO: the members a class inherits through a class that inherits from itself, whose super types the legacy
+				// compiler drops of the class of a ring that it validates first, in the order of its work (LSA:6351-6363)
+				Result.Kind = EClassDefinitionsKind::SuperType;
+			}
 			Result.Definitions.Add(FClassDefinition{Member.Definition, Class});
 		}
 	}
@@ -378,6 +681,11 @@ struct FClassWalk
 		{
 			Result.Kind = EClassDefinitionsKind::SuperType;
 			return nullptr;
+		}
+		if (Context.Execute(InheritanceClosureQuery, Project, Class).Get()->bCyclic)
+		{
+			// The walk goes on: a name that no class after this one has is found in none of them, whichever are dropped
+			bPastCyclicClass = true;
 		}
 		return &SuperTypes;
 	}
@@ -425,61 +733,9 @@ struct FClassWalk
 		}
 	}
 };
-
-// The classes a class inherits from, as GetOrComputeInheritanceClosure of the legacy compiler collects them
-// (LegacySemanticClass.cpp:114-187): through the super class and the super interfaces of each, of every version
-struct FInheritanceClosure
-{
-	IQueryContext& Context;
-	const TQueryHandle<FDesugaredProject>& Project;
-
-	// Each class once, the class itself first
-	TArray<TQueryHandle<FDefinition>, TInlineAllocator<8>> Classes;
-
-	// The classes from the first to the one that is visited
-	TArray<TQueryHandle<FDefinition>, TInlineAllocator<8>> Path;
-
-	// A super type list on the walk is not handled
-	bool bNotHandled = false;
-
-	// A class on the walk inherits from itself
-	bool bRing = false;
-
-	void Visit(const TQueryHandle<FDefinition>& Class)
-	{
-		if (Path.Contains(Class))
-		{
-			bRing = true;
-			return;
-		}
-		if (Classes.Contains(Class))
-		{
-			return;
-		}
-		Classes.Add(Class);
-
-		const FSuperTypes& SuperTypes = *Context.Execute(SuperTypesQuery, Project, Class).Get();
-		if (SuperTypes.Kind == ESuperTypesKind::NotHandled)
-		{
-			bNotHandled = true;
-			return;
-		}
-
-		Path.Add(Class);
-		if (!SuperTypes.SuperClass.Definition.Identity.IsZero())
-		{
-			Visit(SuperTypes.SuperClass.Definition);
-		}
-		for (const FSuperType& SuperInterface : SuperTypes.SuperInterfaces)
-		{
-			Visit(SuperInterface.Definition);
-		}
-		Path.Pop(EAllowShrinking::No);
-	}
-};
 } // namespace
 
-// Whether SuperType is Class or is in a super type list on the walk from it, an instance of a parametric class being its class
+// Whether SuperType is Class or in its closure, an instance of a parametric class being its class
 static ESubtype InheritsFrom(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Class, const TQueryHandle<FDefinition>& SuperType)
 {
 	if (Class == SuperType)
@@ -487,26 +743,15 @@ static ESubtype InheritsFrom(IQueryContext& Context, const TQueryHandle<FDesugar
 		return ESubtype::Yes;
 	}
 
-	FInheritanceClosure Closure{Context, Project};
-	Closure.Visit(Class);
-	if (Closure.bNotHandled)
+	const FInheritanceClosure& Closure = *Context.Execute(InheritanceClosureQuery, Project, Class).Get();
+	if (Closure.bNotHandled || Closure.bCyclic)
 	{
-		// TODO: what the class inherits through a super type list that is not handled (SuperTypesQuery)
+		// TODO: what the class inherits through a super type list that is not handled (SuperTypesQuery), and what a class
+		// that inherits from itself or from such a class does, which is by the order of the legacy compiler's work
+		// (InheritanceClosureQuery)
 		return ESubtype::NotHandled;
 	}
-	if (!Closure.Classes.Contains(SuperType))
-	{
-		// The legacy compiler cuts a ring and adds nothing: what is in no super type list as written is in no closure
-		return ESubtype::No;
-	}
-	if (Closure.bRing)
-	{
-		// TODO: a ring of classes, which the legacy compiler cuts at the class it validates first, in the order of its work, and
-		// a closure it made before the cut keeps the cut edges (ErrSemantic_InterfaceOrClassInheritsFromItself, the
-		// Deferred_ValidateCycles task of AnalyzeClass, LSA:6302-6325)
-		return ESubtype::NotHandled;
-	}
-	return ESubtype::Yes;
+	return Closure.OriginalAndInherited.ContainsByPredicate([&SuperType](const FClassAtVersion& In) { return In.Class == SuperType; }) ? ESubtype::Yes : ESubtype::No;
 }
 
 ESubtype IsSubtypeOf(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Class, const TQueryHandle<FDefinition>& SuperType)
@@ -520,6 +765,18 @@ ESubtype IsSubtypeOf(IQueryContext& Context, const TQueryHandle<FDesugaredProjec
 	return InheritsFrom(Context, Project, Class, SuperType);
 }
 
+bool InheritsThroughInstance(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Class, const TQueryHandle<FDefinition>& SuperType)
+{
+	for (const FClassAtVersion& Inherited : Context.Execute(InheritanceClosureQuery, Project, Class).Get()->OriginalAndInherited)
+	{
+		if (!(Inherited.Class == Class) && Inherited.Class.Get()->Kind == EDeclarationKind::Function && InheritsFrom(Context, Project, Inherited.Class, SuperType) != ESubtype::No)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 void ClassDefinitionsQuery(IQueryContext& Context, TOutputHandle<FClassDefinitions> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Class, uLang::CUTF8String Name,
 	uint64 ContextVersion)
 {
@@ -531,9 +788,9 @@ void ClassDefinitionsQuery(IQueryContext& Context, TOutputHandle<FClassDefinitio
 	Walk.FindOwnDefinitions(Class);
 	Walk.FindInstanceMember(Class, false);
 
-	// TODO: drop what a definition found before overrides (TryMarkOverriddenAndConstrainedDefinitionsVisited, Def.h:164-186):
-	// override links (LinkOverrides, LSA:2499-2520). A definition overrides one of a class its own class inherits from, so
-	// with the name in no two such classes nothing is dropped.
+	// Nothing is dropped here of what a definition found before overrides (TryMarkOverriddenAndConstrainedDefinitionsVisited,
+	// Def.h:164-186): the override links read this walk (OverrideLinksQuery), and a lookup drops by them (FindDefinitions). A
+	// definition overrides one of a class its own class inherits from, so with the name in no two such classes nothing is.
 	for (int32 Index = 0; Index < Result.Definitions.Num() && Result.Kind == EClassDefinitionsKind::Found; ++Index)
 	{
 		for (int32 OtherIndex = 0; OtherIndex < Index; ++OtherIndex)

@@ -12,6 +12,8 @@
 
 #include "Containers/Array.h"
 
+// LSA: Legacy/SemanticAnalyzer/LegacySemanticAnalyzer.cpp
+
 // The type a declaration defines
 struct FDeclaredType
 {
@@ -25,9 +27,12 @@ struct FDeclaredType
 	TQueryHandle<FType> NegativeType;
 	TQueryHandle<FType> PositiveType;
 
+	// Of a type alias: the type expression of its value, analyzed by a query of its own
+	TQueryHandle<FTypeExpression> Aliased;
+
 	// TODO: the constraints of the type type (TypeLiteralConstraints, CTypeAlias::_Constraints).
 };
-NESS_REFLECT_STRUCT(, FDeclaredType, void, Kind, NegativeType, PositiveType);
+NESS_REFLECT_STRUCT(, FDeclaredType, void, Kind, NegativeType, PositiveType, Aliased);
 
 // The type Definition defines, a declaration of a module of Project.
 // So far a class, struct, interface or enum that is not parametric, and a type alias.
@@ -62,6 +67,27 @@ enum class EClassDefinitionKind : uint8
 // A query that calls it registers with AddTypeDeclarationWords.
 const VerseInc::CExprMacroCall* GetClassMacroCall(IQueryContext& Context, const FDefinition& Definition, EClassDefinitionKind& OutKind);
 
+// The built-in macros that define a class, struct, interface, enumeration, union or module of the definition they are the value of
+enum class EDefinitionMacro : uint8
+{
+	None,
+	Class,
+	Struct,
+	Interface,
+	Enum,
+	Union,
+	Module,
+};
+
+// Which of them MacroCall is: by the word of its name with no qualifier and no context, as AnalyzeIdentifier of the legacy
+// compiler takes the name of a built-in macro before it looks any name up (LSA:14698-14741); `union` where the build has
+// unions. A query that calls it registers with AddTypeDeclarationWords.
+EDefinitionMacro GetDefinitionMacro(IQueryContext& Context, const VerseInc::CExprMacroCall& MacroCall);
+
+// Whether a package of the Verse version requires the fields of a struct to be public, from which a struct may be comparable
+// (CClass::GetComparability). A query that calls it registers with AddTypeDeclarationWords.
+bool AreStructFieldsPublicAtVerseVersion(IQueryContext& Context, uint32 VerseVersion);
+
 // The macro the legacy compiler makes an enumeration of for Definition, a definition of a module or snippet
 // (AnalyzeMacroCall_Enum). Null if it makes none. A query that calls it registers with AddTypeDeclarationWords.
 const VerseInc::CExprMacroCall* GetEnumMacroCall(IQueryContext& Context, const FDefinition& Definition);
@@ -72,20 +98,28 @@ const VerseInc::CExpressionBase* GetAliasedExpression(IQueryContext& Context, co
 void AddTypeDeclarationWords(FQueryRegistration& Registration);
 
 // Whether a type expression may ask for more of a definition of the kind than its declaration: the signature of a function,
-// what a type alias names
+// what a type alias names, the type of a data definition of a module
 bool HasTypeDependencies(EDeclarationKind Kind);
 
 // What the type of a definition depends on
 struct FTypeDependencies
 {
-	// The functions, type definitions and type aliases that the type expressions of the definition name: those of the signature
-	// of a function, of what a type alias names. Sorted by identity.
+	// The definitions of modules its type expressions name, and those the members of the class of a parametric type name. Sorted by identity.
 	TArray<TQueryHandle<FDefinition>> References;
 
-	// The definitions it leads to that lead back to it, itself among them. Empty if none does. Sorted by identity.
+	// The definitions its type expressions lead to that lead back to it, itself among them. In the order of the source.
 	TArray<TQueryHandle<FDefinition>> Ring;
+
+	// Those of Ring whose use in the definition closes a ring (ProjectTypeDependenciesQuery). Sorted by identity.
+	TArray<TQueryHandle<FDefinition>> Closing;
+
+	// Those it leads to that lead back only through the class of a parametric type: that function only if its signature leads back too. Sorted by identity.
+	TArray<TQueryHandle<FDefinition>> BodyRing;
+
+	// Of a parametric type: those the members of its class lead to that lead back to them. Sorted by identity.
+	TArray<TQueryHandle<FDefinition>> RingOfBody;
 };
-NESS_REFLECT_STRUCT(, FTypeDependencies, void, References, Ring);
+NESS_REFLECT_STRUCT(, FTypeDependencies, void, References, Ring, Closing, BodyRing, RingOfBody);
 
 struct FDefinitionTypeDependencies
 {
@@ -103,8 +137,11 @@ struct FProjectTypeDependencies
 };
 NESS_REFLECT_STRUCT(, FProjectTypeDependencies, void, Definitions);
 
-// What the type of each function, type definition and type alias of Project depends on, and the rings among them: the strongly
-// connected components of what they name. It resolves names and asks for no type, so it is in no ring itself.
+// What the type of each function, type definition, type alias and data definition of the modules of Project depends on, and the
+// rings among them: the strongly connected components of what they name. The class of a parametric type is a place of its
+// own: the legacy compiler analyzes the body of a function with no return type where the function is first used
+// (StrongConnectFunctionVertex), and with it the value domains and signatures of the members of a class that is the body.
+// It resolves names and asks for no type, so it is in no ring itself.
 // Its own content changes only when a definition gets its first reference or loses its last.
 void ProjectTypeDependenciesQuery(IQueryContext& Context, TOutputHandle<FProjectTypeDependencies> OutHandle, TQueryHandle<FDesugaredProject> Project);
 

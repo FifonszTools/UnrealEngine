@@ -1,7 +1,7 @@
 # Copyright Epic Games, Inc. All Rights Reserved.
 # Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-# A snippet of a directory module that a `module{..}` definition adds to (PartsDir in Main/ModuleParts.verse). Every fact and identifier line `semacompare Main` lists of this file is expected to be `same`.
+# A snippet of a directory module that a `module{..}` definition adds to (PartsDir in Main/006_ModuleParts.verse). Every fact and identifier line `semacompare Main` lists of this file is expected to be `same`.
 
 parts_dir_file_class := class{}
 PartsDirFileOwn:?parts_dir_file_class = false

@@ -10,6 +10,7 @@
 #include "Compiler/Legacy/SemanticAnalyzer/IRGeneratorPass.h"
 #include "Compiler/Legacy/SourceProject/SourceFileProject.h"
 #include "Compiler/LegacyIdentifiers.h"
+#include "TestScript/LegacyVerseTestScriptCmd.h"
 #include "TestScript/TestScriptResult.h"
 
 #include "Containers/Array.h"
@@ -34,35 +35,6 @@ struct FULangConversionUtils
     }
     static FName ULangStrToFName(const uLang::CUTF8StringView& String) { return FName(*ULangStrToFString(String)); }
 };
-
-enum class EVersePackageType : uint8
-{
-    VNI,
-    Content,
-    PublishedContent,
-    Assets
-};
-
-inline TOptional<EVersePackageType> ToVersePackageType(const FStringView String)
-{
-    if (String == TEXT("VNI"))
-    {
-        return {EVersePackageType::VNI};
-    }
-    if (String == TEXT("Content"))
-    {
-        return {EVersePackageType::Content};
-    }
-    if (String == TEXT("PublishedContent"))
-    {
-        return {EVersePackageType::PublishedContent};
-    }
-    if (String == TEXT("Assets"))
-    {
-        return {EVersePackageType::Assets};
-    }
-    return {};
-}
 
 struct ISolIdeDataSource
 {
@@ -131,8 +103,13 @@ bool GParseOnly = false;
 // Gets what each assert of the script being run did, if set.
 FTestScriptResult* GScriptResult = nullptr;
 
-// The places of the identifier dump of the body of the assert being analyzed
-::TArray<FLegacySnippetIdentifiers> GBodyIdentifierPlaces;
+// The places of the identifier dump of a package of the body of the assert being analyzed
+struct SBodyPackagePlaces
+{
+    const Verse::Vst::Package* Package = nullptr;
+    ::TArray<FLegacySnippetIdentifiers> Places;
+};
+::TArray<SBodyPackagePlaces> GBodyIdentifierPlaces;
 
 // The identifier dump of the body the last assert analyzed, until the assert is recorded
 ::TArray<FIdentifierLine> GBodyIdentifiers;

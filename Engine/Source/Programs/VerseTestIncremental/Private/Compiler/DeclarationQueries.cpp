@@ -4,6 +4,7 @@
 #include "Compiler/DeclarationQueries.h"
 
 #include "Compiler/Ast/Expression.h"
+#include "Compiler/GlitchQueries.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Misc/AssertionMacros.h"
@@ -11,9 +12,13 @@
 
 #include "uLang/Common/Text/UTF8StringBuilder.h"
 #include "uLang/Common/Text/UTF8StringView.h"
+#include "Compiler/Legacy/Diagnostics/Glitch.h"
 #include "Compiler/Legacy/Parser/ReservedSymbols.h"
+#include "Compiler/Legacy/SourceProject/UploadedAtFNVersion.h"
 
 #include <cstring>
+
+// LSA: Legacy/SemanticAnalyzer/LegacySemanticAnalyzer.cpp
 
 // 1 - initial version
 // 2 - takes the module the member is in, and outputs it
@@ -24,7 +29,13 @@
 // 7 - takes where the definition is written: a parameter and a type variable of a function are definitions
 // 8 - a macro call is a `using`, a `block` or an `assert keep` only by its plain name, with no qualifier or context
 // 9 - a member of a class, where a definition with no value domain is data, and an enumerator
-static constexpr uint32 GDefinitionQueryVersion = 9;
+// 10 - a definition in an expression, where one with no value domain is data
+// 11 - a definition says where it is written
+// 12 - reports a member of a snippet or of the body of a `module{..}` that is no definition
+// 13 - a type, a `module{..}` and an `import` whose left side cannot be defined are no definitions; reports the form of the
+//      left side of a member of a snippet, of the body of a `module{..}` and of a class
+// 14 - an identifier in an expression is data of its name: the key or the value of `Key -> Value : Domain` in an iteration
+static constexpr uint32 GDefinitionQueryVersion = 14;
 
 // 1 - initial version
 static constexpr uint32 GModuleDefinitionQueryVersion = 1;
@@ -51,13 +62,19 @@ static constexpr uint32 GModuleBodyDeclarationsQueryVersion = 2;
 // 8 - a name has handles of DefinitionQuery, each an FDefinition
 // 9 - a built-in name has the FDefinition handles the table has of it
 // 10 - comes to the parts package by package, which is not the order of the module's parts
-static constexpr uint32 GModuleMembersQueryVersion = 10;
+// 11 - a `generator(..)` call that is a type and whose left side cannot be defined is no member; says of which names a
+//      declaration is one that may be no definition
+static constexpr uint32 GModuleMembersQueryVersion = 11;
 
 // 1 - initial version
 // 2 - says whether the name has a `module{..}` definition
 // 3 - a name has handles of DefinitionQuery, each an FDefinition
 // 4 - a built-in name has the FDefinition handles the table has of it
-static constexpr uint32 GModuleMemberQueryVersion = 4;
+// 5 - says whether a declaration of the name is one that may be no definition
+static constexpr uint32 GModuleMemberQueryVersion = 5;
+
+// 1 - initial version
+static constexpr uint32 GProjectModulePathsQueryVersion = 1;
 
 // 1 - initial version
 // 2 - a context that is no definition, as a tuple, makes no definitions
@@ -65,6 +82,9 @@ static constexpr uint32 GFunctionMembersQueryVersion = 2;
 
 // 1 - initial version
 static constexpr uint32 GFunctionMemberQueryVersion = 1;
+
+// 1 - initial version
+static constexpr uint32 GDefinitionOrdinalQueryVersion = 1;
 
 // The words of the language that decide what a member declares
 struct FDeclarationWords
@@ -126,11 +146,15 @@ static FDeclarationWords MakeDeclarationWords()
 	return Words;
 }
 
+void AddDeclarationWords(FQueryRegistration& Registration)
+{
+	Registration.AddData(MakeDeclarationWords());
+}
+
 static void RegisterDeclarationQueries(IQuerySession& Session)
 {
-	Session.RegisterQuery(&DefinitionQuery, "DefinitionQuery")
-		.AddVersion(GDefinitionQueryVersion)
-		.AddData(MakeDeclarationWords());
+	AddDeclarationWords(Session.RegisterQuery(&DefinitionQuery, "DefinitionQuery")
+			.AddVersion(GDefinitionQueryVersion));
 
 	Session.RegisterQuery(&ModuleDefinitionQuery, "ModuleDefinitionQuery")
 		.AddVersion(GModuleDefinitionQueryVersion);
@@ -148,11 +172,17 @@ static void RegisterDeclarationQueries(IQuerySession& Session)
 	Session.RegisterQuery(&ModuleMemberQuery, "ModuleMemberQuery")
 		.AddVersion(GModuleMemberQueryVersion);
 
+	Session.RegisterQuery(&ProjectModulePathsQuery, "ProjectModulePathsQuery")
+		.AddVersion(GProjectModulePathsQueryVersion);
+
 	Session.RegisterQuery(&FunctionMembersQuery, "FunctionMembersQuery")
 		.AddVersion(GFunctionMembersQueryVersion);
 
 	Session.RegisterQuery(&FunctionMemberQuery, "FunctionMemberQuery")
 		.AddVersion(GFunctionMemberQueryVersion);
+
+	Session.RegisterQuery(&DefinitionOrdinalQuery, "DefinitionOrdinalQuery")
+		.AddVersion(GDefinitionOrdinalQueryVersion);
 }
 static const FQueryRegistrar GDeclarationQueriesRegistrar(&RegisterDeclarationQueries);
 
@@ -178,6 +208,50 @@ const char* ToString(EDeclarationKind Kind)
 	case EDeclarationKind::Enumerator: return "enumerator";
 	}
 	return "";
+}
+
+FOperatorNames MakeOperatorNames()
+{
+	FOperatorNames Names;
+	Names.OperatorOpNamePrefix = "operator'";
+	Names.PrefixOpNamePrefix = "prefix'";
+	Names.PostfixOpNamePrefix = "postfix'";
+	Names.OpNameSuffix = "'";
+	Names.Negate = "prefix'-'";
+	Names.Arithmetic = {"operator'+'", "operator'-'", "operator'*'", "operator'/'"};
+	Names.Comparison = {"operator'<'", "operator'<='", "operator'>'", "operator'>='", "operator'='", "operator'<>'"};
+
+	// Those IsReservedOperatorSymbol of the legacy analyzer leaves (LegacySemanticAnalyzer.cpp:24344-24365): the arithmetic
+	// operators, `?` and the negation
+	Names.Query = "operator'?'";
+	Names.Call = "operator'()'";
+	Names.OperatorOpNames = Names.Arithmetic;
+	Names.OperatorOpNames.Add(Names.Query);
+	Names.PrefixOpNames = {Names.Negate};
+	return Names;
+}
+
+// As IsReservedOperatorSymbol (LegacySemanticAnalyzer.cpp:24344-24365)
+bool IsReservedOperatorSymbol(const FOperatorNames& Names, const uLang::CUTF8StringView& Name)
+{
+	const auto IsOpName = [&Names, &Name](const uLang::CUTF8String& Prefix)
+	{
+		return Name.StartsWith(Prefix.ToStringView()) && Name.EndsWith(Names.OpNameSuffix.ToStringView());
+	};
+	const auto IsOneOf = [&Name](const TArray<uLang::CUTF8String>& Listed)
+	{
+		return Listed.ContainsByPredicate([&Name](const uLang::CUTF8String& Word) { return Word.ToStringView() == Name; });
+	};
+
+	if (IsOpName(Names.OperatorOpNamePrefix))
+	{
+		return !IsOneOf(Names.OperatorOpNames);
+	}
+	if (IsOpName(Names.PrefixOpNamePrefix))
+	{
+		return !IsOneOf(Names.PrefixOpNames);
+	}
+	return IsOpName(Names.PostfixOpNamePrefix);
 }
 
 uLang::CUTF8String MakeExtensionFieldOpName(const uLang::CUTF8StringView& Name)
@@ -216,8 +290,14 @@ bool ValidateMacroForm(const CExprMacroCall& MacroCall, ESimpleMacroForm Allowed
 	return ValidateMacroForm(MacroCall, AllowedForms, EMacroClauseTag::None);
 }
 
-// TODO: the glitches: ErrSemantic_TooManyMacroClauses, ErrSemantic_NotEnoughMacroClauses and ErrSyntax_UnexpectedClauseTag
+// TODO: the glitch, where a query that reports glitches calls it
 bool ValidateMacroForm(const CExprMacroCall& MacroCall, ESimpleMacroForm AllowedForms, EMacroClauseTag AllowedTags)
+{
+	VerseLegacy::EDiagnostic Glitch{};
+	return ValidateMacroForm(MacroCall, AllowedForms, AllowedTags, Glitch);
+}
+
+bool ValidateMacroForm(const CExprMacroCall& MacroCall, ESimpleMacroForm AllowedForms, EMacroClauseTag AllowedTags, VerseLegacy::EDiagnostic& OutGlitch)
 {
 	const int32 ClauseNum = MacroCall.Clauses().Num();
 
@@ -225,21 +305,35 @@ bool ValidateMacroForm(const CExprMacroCall& MacroCall, ESimpleMacroForm Allowed
 	if (AllowedForms == ESimpleMacroForm::m0)
 	{
 		// The parser produces a single empty clause for these
-		if (ClauseNum != 1 || MacroCall.Clauses()[0].Tag() != EMacroClauseTag::None || MacroCall.Clauses()[0].Exprs().Num())
+		if (ClauseNum != 1)
 		{
+			OutGlitch = VerseLegacy::EDiagnostic::ErrSemantic_TooManyMacroClauses;
+			return false;
+		}
+		if (MacroCall.Clauses()[0].Tag() != EMacroClauseTag::None)
+		{
+			OutGlitch = VerseLegacy::EDiagnostic::ErrSyntax_UnexpectedClauseTag;
+			return false;
+		}
+		if (MacroCall.Clauses()[0].Exprs().Num())
+		{
+			OutGlitch = VerseLegacy::EDiagnostic::ErrSemantic_TooManyMacroClauses;
 			return false;
 		}
 	}
 	else if (ClauseNum > 2)
 	{
+		OutGlitch = VerseLegacy::EDiagnostic::ErrSemantic_TooManyMacroClauses;
 		return false;
 	}
 	else if (ClauseNum == 2 && !IsFormAllowed(AllowedForms, ESimpleMacroForm::m2))
 	{
+		OutGlitch = VerseLegacy::EDiagnostic::ErrSemantic_TooManyMacroClauses;
 		return false;
 	}
 	else if (ClauseNum == 1 && !IsFormAllowed(AllowedForms, ESimpleMacroForm::m1))
 	{
+		OutGlitch = IsFormAllowed(AllowedForms, ESimpleMacroForm::m0) ? VerseLegacy::EDiagnostic::ErrSemantic_TooManyMacroClauses : VerseLegacy::EDiagnostic::ErrSemantic_NotEnoughMacroClauses;
 		return false;
 	}
 
@@ -260,6 +354,8 @@ bool ValidateMacroForm(const CExprMacroCall& MacroCall, ESimpleMacroForm Allowed
 	{
 		return true;
 	}
+
+	OutGlitch = VerseLegacy::EDiagnostic::ErrSyntax_UnexpectedClauseTag;
 	return false;
 }
 
@@ -279,6 +375,12 @@ const VerseInc::CExprIdentifierUnresolved* GetDefinedName(const VerseInc::CExprD
 	return Element != nullptr && Element->GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved ? static_cast<const VerseInc::CExprIdentifierUnresolved*>(Element) : nullptr;
 }
 
+bool IsTypeDefinitionLhsDefineable(const FDefinition& Declaration, const VerseInc::CExprDefinition& Definition)
+{
+	const VerseInc::CExprIdentifierUnresolved* Name = GetDefinedName(Definition);
+	return !Declaration.bVar && Name != nullptr && !Name->Context() && !Definition.ValueDomain();
+}
+
 const VerseInc::CExprIdentifierUnresolved* GetDataMemberName(const FDefinition& Declaration)
 {
 	if (Declaration.Kind != EDeclarationKind::Data)
@@ -287,6 +389,11 @@ const VerseInc::CExprIdentifierUnresolved* GetDataMemberName(const FDefinition& 
 	}
 
 	const VerseInc::CExpressionBase* Node = Declaration.Node.Get();
+	if (Node != nullptr && Node->GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved)
+	{
+		// The key or the value of an iteration, which is its identifier
+		return static_cast<const VerseInc::CExprIdentifierUnresolved*>(Node);
+	}
 	check(Node != nullptr && Node->GetNodeType() == VerseInc::EAstNodeType::Definition);
 
 	// The identifier the definition names, as DefinitionQuery finds it
@@ -389,15 +496,24 @@ EDeclarationKind GetValueKind(const CExpressionBase& Value, const FDeclarationWo
 	return EDeclarationKind::Data;
 }
 
-// As TryAnalyzeDefinitionLhs and the choice AnalyzeDefinition makes in the legacy analyzer (LSA:21067-21174), for a definition
-// at module scope, or with bModuleOrSnippet false in a class
-void DeclareDefinition(const CExprDefinition& Definition, const FDeclarationWords& Words, bool bModuleOrSnippet, FDefinition& Declaration)
+// As TryAnalyzeDefinitionLhs and the choice AnalyzeDefinition makes in the legacy analyzer (LSA:22888-23014, 21278-21385), for a
+// definition at module scope, or with bModuleOrSnippet false in a class. With Glitches, what they report of the form of the
+// left side, and AnalyzeTypeDefinition and AnalyzeImport of theirs.
+void DeclareDefinition(const CExprDefinition& Definition, const FDeclarationWords& Words, bool bModuleOrSnippet, FDefinition& Declaration, FGlitchList* Glitches)
 {
 	if (!Definition.Element())
 	{
 		Declaration.Kind = EDeclarationKind::NotADefinition;
 		return;
 	}
+
+	const auto Report = [Glitches](const CExpressionBase& Node, VerseLegacy::EDiagnostic Id, const char* Message = "")
+	{
+		if (Glitches != nullptr)
+		{
+			ReportGlitch(*Glitches, Node, Id, Message);
+		}
+	};
 
 	// id, var id, live id, id(..), var id(..), live id(..), (..).id(..)
 	const CExpressionBase* Element = Definition.Element().Get();
@@ -424,22 +540,19 @@ void DeclareDefinition(const CExprDefinition& Definition, const FDeclarationWord
 	const CExprIdentifierUnresolved* Identifier = AsUnresolvedIdentifier(*Element);
 	if (Identifier == nullptr)
 	{
+		// As AnalyzeDefinition (LSA:21299-21307): an error takes the place of the definition
+		Report(Definition, VerseLegacy::EDiagnostic::ErrSemantic_LhsNotDefineable);
 		Declaration.Kind = EDeclarationKind::NotDefinable;
 		return;
 	}
 
-	// TODO: a qualifier on the name, which the legacy compiler analyzes and keeps on the definition and which no lookup reads
-	// (CDefinition::_Qualifier, AnalyzeDefinitionQualifier, LSA:20839-20849), and its checks: of a definition of a module it is
-	// to be that module, and `(local:)` is of a function alone (VerifyQualificationIsOk, LSA:20924-20994). Of a member of a
-	// class it is to be the class or one it inherits from that has the name, and it says which definition the member
-	// overrides: override links.
-	Declaration.Name = Identifier->_Symbol.GetText();
-
+	// A qualifier on the name is kept on the definition, and no lookup reads it (CDefinition::_Qualifier). Its checks are
+	// DefinitionQualifierQuery's.
 	if (Invocation != nullptr)
 	{
 		Declaration.Kind = EDeclarationKind::Function;
+		Declaration.Name = Identifier->_Symbol.GetText();
 
-		// An extension method, which the legacy analyzer rewrites to operator'.Name'(Lhs, Rhs)
 		if (Identifier->Context())
 		{
 			const CExpressionBase* Context = Identifier->Context().Get();
@@ -449,14 +562,61 @@ void DeclareDefinition(const CExprDefinition& Definition, const FDeclarationWord
 			}
 			if (Context->GetNodeType() == EAstNodeType::Definition)
 			{
+				// An extension method, which the legacy analyzer rewrites to operator'.Name'(Lhs, Rhs)
 				Declaration.Name = MakeExtensionFieldOpName(Identifier->_Symbol.GetText());
 			}
+			else if (Context == Identifier->Context().Get() && Context->GetNodeType() == EAstNodeType::Invoke_MakeTuple)
+			{
+				// The function is defined all the same, with no parameter of the context
+				Report(Definition, VerseLegacy::EDiagnostic::ErrSyntax_Unimplemented, static_cast<const CExprMakeTuple*>(Context)->IsEmpty()
+					? "For now write context as (:tuple()) instead of ()."
+					: "For now write context with explicit tuple type (Arg:tuple(Type1, Type2, ..)) instead of (Arg1:Type1, Arg2:Type2, ..).");
+			}
+			// TODO: ErrSyntax_Unimplemented of a tuple under a `where`, which the legacy analyzer reads as a tuple without
+			// taking the `where` off (TryAnalyzeDefinitionLhs, LSA:22972)
+		}
+
+		// The function is defined all the same
+		if (Invocation->_CallsiteBracketStyle == CExprInvocation::EBracketingStyle::SquareBrackets)
+		{
+			Report(Definition, VerseLegacy::EDiagnostic::ErrSemantic_SquareBracketFuncDefsDisallowed);
 		}
 		return;
 	}
 
-	// With no value domain it is a type alias in a module or snippet alone (_Context._Scope->IsModuleOrSnippet(), LSA:21167)
 	Declaration.Kind = Definition.Value() ? GetValueKind(*Definition.Value(), Words) : EDeclarationKind::Data;
+	if (Declaration.Kind == EDeclarationKind::TypeDefinition || Declaration.Kind == EDeclarationKind::Module)
+	{
+		// As AnalyzeTypeDefinition (LSA:22616-22623): the definition is of the form `id := ..`, and one that is not is an
+		// error with nothing under it
+		// TODO: a `castable_subtype` family call and `generator(..)`, which go there by what is in scope and by the package's
+		// upload version, neither of which is read here
+		if (!IsTypeDefinitionLhsDefineable(Declaration, Definition))
+		{
+			Report(*Definition.Element(), VerseLegacy::EDiagnostic::ErrSemantic_LhsNotDefineable);
+			Declaration.Kind = EDeclarationKind::NotDefinable;
+			return;
+		}
+	}
+	else if (Declaration.Kind == EDeclarationKind::Import)
+	{
+		// As AnalyzeImport (LSA:22776-22793): the left side is a simple identifier. No element is an error node here.
+		if (Definition.Element()->GetNodeType() != EAstNodeType::Identifier_Unresolved || Definition.ValueDomain())
+		{
+			Report(*Definition.Element(), VerseLegacy::EDiagnostic::ErrSemantic_LhsNotDefineable);
+			Declaration.Kind = EDeclarationKind::NotDefinable;
+			return;
+		}
+		if (Identifier->Context())
+		{
+			Report(*Identifier, VerseLegacy::EDiagnostic::ErrSemantic_LhsNotDefineable);
+			Declaration.Kind = EDeclarationKind::NotDefinable;
+			return;
+		}
+	}
+
+	// With no value domain it is a type alias in a module or snippet alone (_Context._Scope->IsModuleOrSnippet(), LSA:21378)
+	Declaration.Name = Identifier->_Symbol.GetText();
 	if (Declaration.Kind == EDeclarationKind::Data && !Definition.ValueDomain() && bModuleOrSnippet)
 	{
 		Declaration.Kind = EDeclarationKind::TypeAlias;
@@ -504,18 +664,85 @@ static void DeclareEnumerator(const CExpressionBase& Member, FDefinition& Declar
 }
 
 // What a member of a snippet's Ast, or of the body of a `module{..}` or of a class in it, declares
-static void DeclareMember(const CExpressionBase& Member, const FDeclarationWords& Words, bool bModuleOrSnippet, FDefinition& Declaration)
+static void DeclareMember(const CExpressionBase& Member, const FDeclarationWords& Words, bool bModuleOrSnippet, FDefinition& Declaration, FGlitchList* Glitches = nullptr)
 {
 	if (Member.GetNodeType() == EAstNodeType::Definition)
 	{
-		DeclareDefinition(static_cast<const CExprDefinition&>(Member), Words, bModuleOrSnippet, Declaration);
+		DeclareDefinition(static_cast<const CExprDefinition&>(Member), Words, bModuleOrSnippet, Declaration, Glitches);
 	}
 	else if (Member.GetNodeType() == EAstNodeType::MacroCall)
 	{
 		Declaration.Kind = GetMacroKind(static_cast<const CExprMacroCall&>(Member), Words);
 	}
 }
+
+// As AppendExpectedDefinitionError of the legacy analyzer
+static void AppendExpectedDefinitionError(const CExpressionBase& Expression, FGlitchList& Glitches)
+{
+	if (Expression.GetNodeType() == EAstNodeType::Invoke_Comparison
+		&& static_cast<const CExprComparison&>(Expression).Op() == VerseLegacy::Verse::Vst::BinaryOpCompare::op::eq)
+	{
+		// `a = b`, where `:=` may have been meant
+		ReportGlitch(Glitches, Expression, VerseLegacy::EDiagnostic::ErrSemantic_ExpectedDefinition,
+			uLang::CUTF8String("Expected definition but found %s. Did you mean to use ':=' instead of '='?", Expression.GetErrorDesc().AsCString()));
+	}
+	else if (Expression.GetNodeType() == EAstNodeType::Invoke_Invocation)
+	{
+		// A call is taken for a function declaration with no return type
+		ReportGlitch(Glitches, Expression, VerseLegacy::EDiagnostic::ErrSemantic_FunctionSignatureMustDeclareReturn);
+	}
+	else if (Expression.GetNodeType() == EAstNodeType::Definition)
+	{
+		ReportGlitch(Glitches, Expression, VerseLegacy::EDiagnostic::ErrSemantic_ExpectedDefinition, "Expected definition but found ':' operator.");
+	}
+	else
+	{
+		// A number is not analyzed where this is reported, and until it is the legacy compiler's number says it is an integer
+		const uLang::CUTF8String Description = Expression.GetNodeType() == EAstNodeType::Literal_Number ? uLang::CUTF8String("integer literal") : Expression.GetErrorDesc();
+		ReportGlitch(Glitches, Expression, VerseLegacy::EDiagnostic::ErrSemantic_ExpectedDefinition,
+			uLang::CUTF8String("Expected definition but found %s.", Description.AsCString()));
+	}
+}
+
+// As AnalyzeDefinitionExpression of the legacy analyzer, of a member it makes no definition of
+static void ReportMemberThatIsNoDefinition(const CExpressionBase& Member, const FDeclarationWords& Words, FGlitchList& Glitches)
+{
+	if (Member.GetNodeType() == EAstNodeType::Definition)
+	{
+		// As TryAnalyzeDefinitionLhs: a definition with no left side, of which AnalyzeDefinition then reports nothing more
+		if (!static_cast<const CExprDefinition&>(Member).Element())
+		{
+			AppendExpectedDefinitionError(Member, Glitches);
+		}
+		return;
+	}
+
+	if (Member.GetNodeType() == EAstNodeType::MacroCall)
+	{
+		// `using`, `block` and `assert keep` are analyzed as expressions, by the name's symbol alone
+		// TODO: what AnalyzeExpressionAst then reports of one: `using` in the body of a class, struct or interface
+		// (ErrSemantic_InvalidContextForUsing, AnalyzeMacroCall_Using), `block` in the body of a module, a struct or an
+		// interface (ErrSemantic_InvalidContextForBlock, LSA:20615), and a qualifier or a context of the macro's name
+		// that names nothing (AnalyzeIdentifier). With a qualifier or a context the macro is not analyzed as `using` or
+		// `block`, and the legacy compiler's IR generator rejects it (ErrSemantic_Internal, LegacyIRGenerator.cpp:565-582).
+		if (const CExprIdentifierUnresolved* Name = AsUnresolvedIdentifier(*static_cast<const CExprMacroCall&>(Member).Name()))
+		{
+			const uLang::CUTF8StringView Text = Name->_Symbol.GetText();
+			if (Text == Words.UsingMacro.ToStringView() || Text == Words.BlockMacro.ToStringView() || Text == Words.AssertKeepMacro.ToStringView())
+			{
+				return;
+			}
+		}
+	}
+
+	AppendExpectedDefinitionError(Member, Glitches);
+}
 } // namespace VerseInc
+
+void ReportMemberThatIsNoDefinition(IQueryContext& Context, const VerseInc::CExpressionBase& Member, FGlitchList& Glitches)
+{
+	VerseInc::ReportMemberThatIsNoDefinition(Member, *Context.GetQueryData<FDeclarationWords>(), Glitches);
+}
 
 void DefinitionQuery(IQueryContext& Context, TOutputHandle<FDefinition> OutHandle, SAstNodeRef Member, TLazyQueryHandle<FScope> Scope, EDefinitionSite Site)
 {
@@ -523,15 +750,33 @@ void DefinitionQuery(IQueryContext& Context, TOutputHandle<FDefinition> OutHandl
 	check(Node != nullptr);
 
 	FDefinition Declaration;
+	FGlitchList Glitches;
 	Declaration.Node = Member;
 	Declaration.Scope = Scope;
+	Declaration.Site = Site;
 	switch (Site)
 	{
 	case EDefinitionSite::Member:
-		VerseInc::DeclareMember(*Node, *Context.GetQueryData<FDeclarationWords>(), true, Declaration);
+		// As AnalyzeMemberDefinitions of a snippet and of the body of a `module{..}`
+		VerseInc::DeclareMember(*Node, *Context.GetQueryData<FDeclarationWords>(), true, Declaration, &Glitches);
+		VerseInc::ReportMemberThatIsNoDefinition(*Node, *Context.GetQueryData<FDeclarationWords>(), Glitches);
 		break;
 	case EDefinitionSite::ClassMember:
-		VerseInc::DeclareMember(*Node, *Context.GetQueryData<FDeclarationWords>(), false, Declaration);
+		// TypeMembersQuery asks it of a definition alone, and reports a member that is none
+		VerseInc::DeclareMember(*Node, *Context.GetQueryData<FDeclarationWords>(), false, Declaration, &Glitches);
+		break;
+	case EDefinitionSite::Local:
+		if (Node->GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved)
+		{
+			// As CreateDataDefinition of the key or of the value of `Key -> Value : Domain` among the filters of an iteration
+			// (AnalyzeFilterExpressionAst, LSA:18920, 18936): by the identifier's name
+			Declaration.Kind = EDeclarationKind::Data;
+			Declaration.Name = static_cast<const VerseInc::CExprIdentifierUnresolved&>(*Node)._Symbol.GetText();
+		}
+		else
+		{
+			VerseInc::DeclareMember(*Node, *Context.GetQueryData<FDeclarationWords>(), false, Declaration);
+		}
 		break;
 	case EDefinitionSite::Enumerator:
 		VerseInc::DeclareEnumerator(*Node, Declaration);
@@ -543,7 +788,7 @@ void DefinitionQuery(IQueryContext& Context, TOutputHandle<FDefinition> OutHandl
 		VerseInc::DeclareFunctionMember(*Node, EDeclarationKind::TypeVariable, Declaration);
 		break;
 	}
-	OutHandle.Finalize(MoveTemp(Declaration));
+	FinalizeWithGlitches(OutHandle, MoveTemp(Declaration), MoveTemp(Glitches));
 }
 
 void ModuleDefinitionQuery(IQueryContext& Context, TOutputHandle<FDefinition> OutHandle, TQueryHandle<FDesugaredProject> Project, uLang::CUTF8String Path)
@@ -573,8 +818,13 @@ bool IsFunctionMember(const FDefinition& Definition)
 	return Definition.Kind == EDeclarationKind::Parameter || Definition.Kind == EDeclarationKind::TypeVariable;
 }
 
+bool IsLocal(const FDefinition& Definition)
+{
+	return Definition.Site == EDefinitionSite::Local;
+}
+
 // As CScope::GetScopePath of the legacy compiler: the names of the logical scopes from the program to Scope
-static uLang::CUTF8String GetScopePath(const TQueryHandle<FScope>& Scope)
+uLang::CUTF8String GetScopePath(const TQueryHandle<FScope>& Scope)
 {
 	const FScope& LogicalScope = *GetLogicalScope(Scope).Get();
 	if (LogicalScope.Kind == EScopeKind::Function)
@@ -588,6 +838,24 @@ static uLang::CUTF8String GetScopePath(const TQueryHandle<FScope>& Scope)
 		return uLang::CUTF8String("%s/%s", GetScopePath(Type.Scope).AsCString(), Type.Name.AsCString());
 	}
 	return LogicalScope.Module.Get()->Path;
+}
+
+void DefinitionOrdinalQuery(IQueryContext& Context, TOutputHandle<FDefinitionOrdinal> OutHandle, TQueryHandle<FDefinition> Definition)
+{
+	const FDefinition& Declaration = *Definition.Get();
+	check(IsSourceMember(Declaration));
+
+	TQueryHandle<FScope> Snippet = Declaration.Scope;
+	while (Snippet.Get()->Kind != EScopeKind::Snippet)
+	{
+		Snippet = Snippet.Get()->Parent;
+	}
+
+	FDefinitionOrdinal Ordinal;
+	Ordinal.Member = Snippet.Get()->Snippet.Get()->Members.IndexOfByKey(Declaration.Node.Member);
+	Ordinal.Node = Declaration.Node.Member.Get()->Ast.FindNodeIndex(Declaration.Node.Id);
+	check(Ordinal.Member != INDEX_NONE && Ordinal.Node != INDEX_NONE);
+	OutHandle.Finalize(MoveTemp(Ordinal));
 }
 
 TQueryHandle<FModuleParts> GetModule(const FDefinition& Declaration)
@@ -865,18 +1133,38 @@ void FunctionMemberQuery(IQueryContext& Context, TOutputHandle<FFunctionMembers>
 	OutHandle.Finalize(MoveTemp(Result));
 }
 
-// Adds each named declaration to its name
-static void AddDeclarations(const TQueryHandle<FSnippetDeclarations>& Declarations, TArray<FModuleMember>& Members)
+// Adds each named declaration of a package with the upload version to its name
+static void AddDeclarations(const TQueryHandle<FSnippetDeclarations>& Declarations, uint32 UploadedAtFNVersion, TArray<FModuleMember>& Members)
 {
 	for (const TQueryHandle<FDefinition>& Declaration : Declarations.Get()->Declarations)
 	{
 		const FDefinition& Declared = *Declaration.Get();
-		if (Declared.Name.IsFilled())
+		if (!Declared.Name.IsFilled())
 		{
-			FModuleMember& Member = FindOrAddMember(Members, Declared.Name);
-			Member.Declarations.Add(Declaration);
-			Member.bModuleDefinition |= Declared.Kind == EDeclarationKind::Module;
+			continue;
 		}
+
+		// As AnalyzeTypeDefinition (LSA:22616-22623): a type whose left side cannot be defined is an error and no definition.
+		// DefinitionQuery names one that is a type by what is in scope or by the package's upload version.
+		bool bNotHandled = false;
+		if ((Declared.Kind == EDeclarationKind::TypeIfGenerators || Declared.Kind == EDeclarationKind::TypeUnlessDefined)
+			&& !IsTypeDefinitionLhsDefineable(Declared, static_cast<const VerseInc::CExprDefinition&>(*Declared.Node.Get())))
+		{
+			if (Declared.Kind == EDeclarationKind::TypeIfGenerators && VerseLegacy::VerseFN::UploadedAtFNVersion::EnableGenerators(UploadedAtFNVersion))
+			{
+				// A `generator` call is a type where the package's upload version has generators (LSA:21329-21334)
+				continue;
+			}
+			// TODO: a `generator` call before that version, and a `castable_subtype` family call, which is a type unless a
+			// definition of that name is in scope (the IsBuiltIn test of AnalyzeDefinition, LSA:21318-21327): what is no type
+			// is data, and a definition
+			bNotHandled = true;
+		}
+
+		FModuleMember& Member = FindOrAddMember(Members, Declared.Name);
+		Member.Declarations.Add(Declaration);
+		Member.bModuleDefinition |= Declared.Kind == EDeclarationKind::Module;
+		Member.bNotHandled |= bNotHandled;
 	}
 }
 
@@ -921,7 +1209,7 @@ void ModuleMembersQuery(IQueryContext& Context, TOutputHandle<FModuleMembers> Ou
 		if (!Part.Definition.Identity.IsZero())
 		{
 			// As AnalyzeMacroCall_Module of the legacy compiler: the members of the body are in the part of the definition
-			AddDeclarations(Context.Execute(ModuleBodyDeclarationsQuery, Part.Definition), Result.Members);
+			AddDeclarations(Context.Execute(ModuleBodyDeclarationsQuery, Part.Definition), Part.Package.Get()->UploadedAtFNVersion, Result.Members);
 			continue;
 		}
 		if (Part.Module.IsNullOrEmpty())
@@ -933,7 +1221,7 @@ void ModuleMembersQuery(IQueryContext& Context, TOutputHandle<FModuleMembers> Ou
 		for (const TQueryHandle<FDesugaredSnippet>& Snippet : Part.Module.Get()->Snippets)
 		{
 			const TQueryHandle<FScope> SnippetScope = Context.Execute(ScopeQuery, MakeSnippetScopeKey(Parts->Project, Part.Package, Parts->Path, Snippet));
-			AddDeclarations(Context.Execute(SnippetDeclarationsQuery, Snippet, TLazyQueryHandle<FScope>(SnippetScope)), Result.Members);
+			AddDeclarations(Context.Execute(SnippetDeclarationsQuery, Snippet, TLazyQueryHandle<FScope>(SnippetScope)), Part.Package.Get()->UploadedAtFNVersion, Result.Members);
 		}
 	}
 
@@ -965,7 +1253,7 @@ const FModuleMember* FindMember(const FModuleMembers& Members, const uLang::CUTF
 	return Members.Members.IsValidIndex(Index) && Members.Members[Index].Name == Name ? &Members.Members[Index] : nullptr;
 }
 
-TArray<TQueryHandle<FModuleMembers>> GetProjectModuleMembers(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project)
+void ProjectModulePathsQuery(IQueryContext& Context, TOutputHandle<FProjectModulePaths> OutHandle, TQueryHandle<FDesugaredProject> Project)
 {
 	TArray<uLang::CUTF8String> Paths;
 	for (const FModuleParts& Module : Context.Execute(ProjectModulesQuery, Project).Get()->Modules)
@@ -974,7 +1262,7 @@ TArray<TQueryHandle<FModuleMembers>> GetProjectModuleMembers(IQueryContext& Cont
 	}
 
 	// A `module{..}` definition is a member of the module it names a module in, which is before it here
-	TArray<TQueryHandle<FModuleMembers>> Modules;
+	FProjectModulePaths Result;
 	for (int32 PathIndex = 0; PathIndex < Paths.Num(); ++PathIndex)
 	{
 		const TQueryHandle<FModuleParts> Module = Context.Execute(ModulePartsQuery, Project, Paths[PathIndex]);
@@ -983,14 +1271,24 @@ TArray<TQueryHandle<FModuleMembers>> GetProjectModuleMembers(IQueryContext& Cont
 			continue;
 		}
 
-		Modules.Add(Context.Execute(ModuleMembersQuery, Module));
-		for (const FModuleMember& Member : Modules.Last().Get()->Members)
+		Result.Paths.Add(Paths[PathIndex]);
+		for (const FModuleMember& Member : Context.Execute(ModuleMembersQuery, Module).Get()->Members)
 		{
 			if (Member.bModuleDefinition)
 			{
 				Paths.AddUnique(GetSubmodulePath(Paths[PathIndex], Member.Name));
 			}
 		}
+	}
+	OutHandle.Finalize(MoveTemp(Result));
+}
+
+TArray<TQueryHandle<FModuleMembers>> GetProjectModuleMembers(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project)
+{
+	TArray<TQueryHandle<FModuleMembers>> Modules;
+	for (const uLang::CUTF8String& Path : Context.Execute(ProjectModulePathsQuery, Project).Get()->Paths)
+	{
+		Modules.Add(Context.Execute(ModuleMembersQuery, Context.Execute(ModulePartsQuery, Project, Path)));
 	}
 	return Modules;
 }

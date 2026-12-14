@@ -130,6 +130,7 @@ private:
         Invocation->_Attributes.Add(VerseInc::SAttribute{uLang::Move(Suspends), VerseInc::SAttribute::EType::Specifier});
         Invocation->SetNonReciprocalMappedVstNode(RefTo(&ParameterClauseVst));
 
+        // IsScriptBody (ControlFlowAnalysis.cpp) reads this: of the definitions, only the function's is mapped to the parameter clause.
         _Result.Members.Add(AddMapping(ParameterClauseVst, uLang::TSRef<VerseInc::CExprDefinition>::New(uLang::Move(Invocation), uLang::Move(ReturnType), uLang::Move(Body))));
     }
 

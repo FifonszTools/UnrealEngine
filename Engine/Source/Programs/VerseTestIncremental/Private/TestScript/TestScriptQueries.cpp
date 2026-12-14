@@ -3,6 +3,8 @@
 
 #include "TestScript/TestScriptQueries.h"
 
+#include "TestScript/LegacyVerseTestScriptCmd.h"
+
 #include "Compiler/DeclarationQueries.h"
 #include "Compiler/FilterQueries.h"
 #include "Compiler/IdentifierQueries.h"
@@ -12,6 +14,10 @@
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Containers/Array.h"
+#include "Containers/StringConv.h"
+#include "Containers/UnrealString.h"
+#include "Misc/CString.h"
+#include "Misc/Optional.h"
 #include "Memory/MemoryView.h"
 #include "Templates/UnrealTemplate.h"
 
@@ -21,6 +27,8 @@
 #include "Compiler/Legacy/CompilerPasses/CompilerTypes.h"
 #include "Compiler/Legacy/CompilerPasses/VerseDialect.h"
 #include "Compiler/Legacy/Diagnostics/Glitch.h"
+#include "Compiler/Legacy/SourceProject/PackageRole.h"
+#include "Compiler/Legacy/SourceProject/SourceProject.h"
 #include "Compiler/Legacy/SourceProject/UploadedAtFNVersion.h"
 #include "Compiler/Legacy/SourceProject/VerseScope.h"
 #include "Compiler/Legacy/SourceProject/VerseVersion.h"
@@ -37,13 +45,23 @@ static constexpr uint32 GTestAssertTextQueryVersion = 2;
 // 1 - initial version
 // 2 - outputs the scope of the body in place of the Verse path of its package
 // 3 - the package of the body has no digest: FDesugaredPackage has no field for one
-static constexpr uint32 GTestAssertBodyQueryVersion = 3;
+// 4 - the packages, modules and snippets of the `vpackage`, `vmodule`, `snippet` and `script` macros of the body; outputs the
+//     packages in place of the body's snippet and scope
+// 5 - a setting a `vpackage` states again keeps its value where the runner sets none, and the case of a package type is ignored
+// 6 - the project has the glitches of the packages of one compilation unit
+// 7 - a module has the places of its `vmodule`s among its snippets
+static constexpr uint32 GTestAssertBodyQueryVersion = 7;
+
+// 1 - initial version
+static constexpr uint32 GTestBodySnippetQueryVersion = 1;
 
 // 1 - initial version
 // 2 - the Vst of the body is saved with the ids of its nodes
 // 3 - takes the macro as a node ref, and the body has a handle per top-level node
 // 4 - the glitches are those of the body's snippet with its scope
-static constexpr uint32 GTestSemanticAssertQueryVersion = 4;
+// 5 - the glitches are asked with the body's project
+// 6 - the glitches of the body's macros and project, then of every snippet of its packages that is analyzed
+static constexpr uint32 GTestSemanticAssertQueryVersion = 6;
 
 // 1 - initial version
 // 2 - filters the script for the Verse VM
@@ -52,12 +70,41 @@ static constexpr uint32 GTestSemanticAssertQueryVersion = 4;
 // 5 - with bIdentifiers, the identifier dump of the body of each assert_valid and assert_semantic_error
 // 6 - a body has bHasErrors, which only the Legacy runner sets
 // 7 - the dump of a body has that of each member of a `module{..}` body, and no line has the reason `module body`
-static constexpr uint32 GTestScriptQueryVersion = 7;
+// 8 - a line of the dump of a body has a kind, and the values of data definitions have lines
+// 9 - the lines of an analyzed value have its analyzed nodes
+// 10 - runs an assert whose body has a package macro, and dumps every snippet of the body's packages
+// 11 - given an environment, runs each assert_valid with no arguments, one with an empty body too
+// 12 - a line of the dump of a body has bInstantiatedType, which only the Legacy runner sets
+static constexpr uint32 GTestScriptQueryVersion = 12;
+
+TOptional<EVersePackageType> ToVersePackageType(const FStringView String)
+{
+	if (String == TEXT("VNI"))
+	{
+		return {EVersePackageType::VNI};
+	}
+	if (String == TEXT("Content"))
+	{
+		return {EVersePackageType::Content};
+	}
+	if (String == TEXT("PublishedContent"))
+	{
+		return {EVersePackageType::PublishedContent};
+	}
+	if (String == TEXT("Assets"))
+	{
+		return {EVersePackageType::Assets};
+	}
+	return {};
+}
 
 static void RegisterTestScriptQueries(IQuerySession& Session)
 {
 	Session.RegisterQuery(&TestAssertTextQuery, "TestAssertTextQuery")
 		.AddVersion(GTestAssertTextQueryVersion);
+
+	Session.RegisterQuery(&TestBodySnippetQuery, "TestBodySnippetQuery")
+		.AddVersion(GTestBodySnippetQueryVersion);
 
 	Session.RegisterQuery(&TestAssertBodyQuery, "TestAssertBodyQuery")
 		.AddVersion(GTestAssertBodyQueryVersion);
@@ -168,42 +215,752 @@ static bool IsBuiltInPackage(const uLang::CUTF8String& Name)
 	return Name == "Solaris/VerseNative";
 }
 
+// The name of a macro whose name is an identifier, else null
+static const uLang::CUTF8String* GetMacroName(const VerseLegacy::Verse::Vst::Node& Node)
+{
+	using namespace VerseLegacy::Verse::Vst;
+
+	if (!Node.IsA<Macro>() || !Node.As<Macro>().GetName()->IsA<Identifier>())
+	{
+		return nullptr;
+	}
+	return &Node.As<Macro>().GetName()->As<Identifier>().GetSourceText();
+}
+
+// A macro ProcessTopLevelModules of the Legacy runner takes out of a body
+static bool IsPackageMacroName(const uLang::CUTF8String& MacroName)
+{
+	return MacroName == "vpackage" || MacroName == "vmodule" || MacroName == "snippet" || MacroName == "script";
+}
+
+// As IsEvaluationAssertMacroName of the Legacy runner
+static bool IsEvaluationAssertMacroName(const uLang::CUTF8String& MacroName)
+{
+	return MacroName == "assert" || MacroName == "assert_runtime_error" || MacroName == "assert_success_or_runtime_error" || MacroName == "assert_bytecode";
+}
+
+void TestBodySnippetQuery(IQueryContext& Context, TOutputHandle<FParsedSnippet> OutHandle, SVstNodeRef MacroRef, uLang::CUTF8String Path)
+{
+	using namespace VerseLegacy::Verse::Vst;
+
+	// Copies, as the script belongs to its handle
+	const Macro& MacroNode = MacroRef.Get()->As<Macro>();
+	const uLang::CUTF8String& MacroName = MacroNode.GetName()->As<Identifier>().GetSourceText();
+	const TNodeRef<Snippet> NewSnippet = TNodeRef<Snippet>::New(Path);
+	NewSnippet->SetWhence(MacroNode.Whence());
+	if (MacroName == "snippet")
+	{
+		// As ProcessSnippetMacro: the clause after the settings, if it has them
+		Node::TransferChildren(MacroNode.GetClause(MacroNode.GetChildCount() == 3 ? 1 : 0)->CloneNode(), NewSnippet);
+	}
+	else if (MacroName == "script")
+	{
+		// As ProcessScriptMacro: the parameter clause, then what is in the body
+		NewSnippet->_bScript = true;
+		NewSnippet->AppendChild(MacroNode.GetClause(0)->CloneNode());
+		Node::TransferChildren(MacroNode.GetClause(1)->CloneNode(), NewSnippet);
+	}
+	else
+	{
+		// As AnalyzeAssertValidOrInvalid: the body, which ProcessTopLevelModules takes the package macros out of
+		const TNodeRef<Node> Body = MacroNode.GetClause(MacroNode.GetChildCount() - 2)->CloneNode();
+		for (int32 ChildIndex = 0; ChildIndex < Body->GetChildCount(); ++ChildIndex)
+		{
+			const uLang::CUTF8String* ChildName = GetMacroName(*Body->GetChildren()[ChildIndex]);
+			if (ChildName != nullptr && IsPackageMacroName(*ChildName))
+			{
+				Body->AccessChildren()[ChildIndex]->RemoveFromParent(ChildIndex--);
+			}
+		}
+		Node::TransferChildren(Body, NewSnippet);
+	}
+
+	OutHandle.Finalize(SplitSnippet(Context, NewSnippet));
+}
+
+namespace
+{
+// A snippet the Legacy runner makes of a body
+struct FBodySnippet
+{
+	// The macro TestBodySnippetQuery makes it of: the assert, a `snippet` or a `script`
+	const VerseLegacy::Verse::Vst::Macro* Macro = nullptr;
+
+	uLang::CUTF8String Path;
+};
+
+struct FBodyModule
+{
+	// Empty for the root module of a package
+	uLang::CUTF8String Name;
+
+	TArray<FBodySnippet> Snippets;
+	TArray<FBodyModule> Submodules;
+
+	// As FDesugaredModule::SubmodulePlaces
+	TArray<int32> SubmodulePlaces;
+};
+
+struct FBodyPackage
+{
+	FPackageSettings Settings;
+
+	// Of the macro that makes it
+	uLang::STextRange Whence;
+
+	FBodyModule RootModule;
+};
+
+// As ParseIntLiteral of the Legacy runner
+bool ParseIntLiteral(const uLang::CUTF8String& String, uint32 MinValue, uint32 MaxValue, uint32& OutValue)
+{
+	char* End = nullptr;
+	const long long Value = ::strtoll(String.AsCString(), &End, 0);
+	if (Value < static_cast<long long>(MinValue) || Value > static_cast<long long>(MaxValue) || End - String.AsCString() != String.ByteLen())
+	{
+		return false;
+	}
+	OutValue = static_cast<uint32>(Value);
+	return true;
+}
+
+// As ParseBoolLiteral of the Legacy runner
+bool ParseBoolLiteral(const uLang::CUTF8String& String, bool& bOutValue)
+{
+	if (String == "true")
+	{
+		bOutValue = true;
+		return true;
+	}
+	if (String == "false")
+	{
+		bOutValue = false;
+		return true;
+	}
+	return false;
+}
+
+// The packages, modules and snippets the Legacy runner makes of the macros of a body, and what it reports of them
+struct FBodyMacros
+{
+	// The first is the body's own
+	TArray<FBodyPackage> Packages;
+
+	TArray<FGlitchRecord> Glitches;
+
+	// The snippets and scripts with no name so far. The runner counts those of the whole run.
+	int32 NumSnippets = 0;
+	int32 NumScripts = 0;
+
+	// TODO: an assert that is evaluated, in a `snippet`: a function of the snippet (ProcessEvaluationAssertMacro, MakeEvaluationAssert)
+	bool bNotHandled = false;
+
+	// The runner reports a macro once it is taken out of the snippet it is in, so with no snippet path
+	void AddGlitch(VerseLegacy::EDiagnostic Id, const uLang::CUTF8String& Message, const VerseLegacy::Verse::Vst::Node& Node)
+	{
+		FGlitchRecord& Record = Glitches.AddDefaulted_GetRef();
+		Record.Id = static_cast<uint16>(Id);
+		Record.Message = Message;
+		Record.BeginRow = Node.Whence().BeginRow();
+		Record.BeginColumn = Node.Whence().BeginColumn();
+		Record.EndRow = Node.Whence().EndRow();
+		Record.EndColumn = Node.Whence().EndColumn();
+	}
+
+	struct FNamedArgument
+	{
+		const VerseLegacy::Verse::Vst::Identifier* Name = nullptr;
+		const VerseLegacy::Verse::Vst::Node* Value = nullptr;
+	};
+
+	// As ProcessNamedArgument: `?Name:=Value`
+	bool ReadNamedArgument(const VerseLegacy::Verse::Vst::Node& ArgNode, FNamedArgument& OutArgument)
+	{
+		using namespace VerseLegacy::Verse::Vst;
+
+		const auto ReportMalformedArg = [this, &ArgNode]()
+		{
+			AddGlitch(VerseLegacy::EDiagnostic::ErrSemantic_Internal, "Malformed argument: expected named argument of the form '?Name:=Value'.", ArgNode);
+			return false;
+		};
+
+		if (!ArgNode.IsA<Definition>())
+		{
+			return ReportMalformedArg();
+		}
+		if (ArgNode.GetChildCount() != 2 || !ArgNode.GetChildren()[0]->IsA<PrePostCall>())
+		{
+			return ReportMalformedArg();
+		}
+
+		const Node& ArgName = *ArgNode.GetChildren()[0];
+		if (ArgName.GetChildCount() != 2
+			|| ArgName.GetChildren()[0]->GetTag<PrePostCall::Op>() != PrePostCall::Op::Option
+			|| ArgName.GetChildren()[1]->GetTag<PrePostCall::Op>() != PrePostCall::Op::Expression
+			|| !ArgName.GetChildren()[0]->IsA<Clause>()
+			|| !ArgName.GetChildren()[1]->IsA<Identifier>())
+		{
+			return ReportMalformedArg();
+		}
+
+		const Identifier& ArgNameIdentifier = ArgName.GetChildren()[1]->As<Identifier>();
+		if (ArgNameIdentifier.IsQualified())
+		{
+			return ReportMalformedArg();
+		}
+
+		if (!ArgNode.GetChildren()[1]->IsA<Clause>())
+		{
+			return ReportMalformedArg();
+		}
+		const Node& ArgValueClause = *ArgNode.GetChildren()[1];
+		if (ArgValueClause.GetChildCount() != 1)
+		{
+			return ReportMalformedArg();
+		}
+
+		OutArgument.Name = &ArgNameIdentifier;
+		OutArgument.Value = &*ArgValueClause.GetChildren()[0];
+		return true;
+	}
+
+	// As ProcessPackageMacro: `vpackage(Name, /Verse/Path, ?Setting:=Value, ..) {..}`
+	void ProcessPackageMacro(const VerseLegacy::Verse::Vst::Macro& MacroNode)
+	{
+		using namespace VerseLegacy::Verse::Vst;
+		using VerseLegacy::EDiagnostic;
+
+		// As IsWellFormedPackageMacro
+		if (MacroNode.GetChildCount() != 3 || MacroNode.GetClause(0)->GetChildCount() < 2
+			|| !MacroNode.GetClause(0)->GetChildren()[0]->IsA<Identifier>()
+			|| (!MacroNode.GetClause(0)->GetChildren()[1]->IsA<PathLiteral>() && !MacroNode.GetClause(0)->GetChildren()[1]->IsA<StringLiteral>()))
+		{
+			AddGlitch(EDiagnostic::ErrSemantic_Internal, "Malformed 'vpackage' macro.", MacroNode);
+			return;
+		}
+		const Clause& SettingsClause = *MacroNode.GetClause(0);
+
+		// What the macro states. A setting stated again keeps its value where the runner sets none for the new one.
+		uLang::TOptional<VerseLegacy::EPackageRole> MaybeRole;
+		uLang::TOptional<VerseLegacy::EVerseScope> MaybeVerseScope;
+		TOptional<uLang::TArray<uLang::CUTF8String>> MaybeDependencies;
+		TOptional<uLang::TArray<uLang::CUTF8String>> MaybeRootModuleScopes;
+		uLang::TOptional<uint32_t> MaybeVerseVersion;
+		TOptional<uint32> MaybeUploadedAtFNVersion;
+		TOptional<bool> MaybeAllowExperimental;
+		TOptional<bool> MaybeEnableAssetRedirectorReflection;
+		uLang::TOptional<VerseLegacy::EAssetAccessSpecifier> MaybeAssetAccessSpecifier;
+		TOptional<uLang::TArray<uLang::CUTF8String>> MaybeAdditionalScopedAccessPaths;
+		TOptional<bool> MaybeAllowNative;
+		TOptional<EVersePackageType> MaybePackageType;
+		for (int32 ArgIndex = 2; ArgIndex < SettingsClause.GetChildCount(); ++ArgIndex)
+		{
+			FNamedArgument NamedArgument;
+			if (!ReadNamedArgument(*SettingsClause.GetChildren()[ArgIndex], NamedArgument))
+			{
+				return;
+			}
+			const uLang::CUTF8String& ArgName = NamedArgument.Name->GetSourceText();
+			const Node& ArgValueNode = *NamedArgument.Value;
+
+			if (ArgName == "Dependencies")
+			{
+				// ?Dependencies:=(Id0, Id1, ..., IdN)
+				if (ArgValueNode.IsA<Parens>())
+				{
+					uLang::TArray<uLang::CUTF8String> Dependencies;
+					for (const TNodeRef<Node>& DependencyNameNode : ArgValueNode.GetChildren())
+					{
+						if (DependencyNameNode->IsA<Identifier>())
+						{
+							Dependencies.Add(DependencyNameNode->As<Identifier>().GetSourceText());
+						}
+						else if (DependencyNameNode->IsA<StringLiteral>())
+						{
+							Dependencies.Add(DependencyNameNode->As<StringLiteral>().GetSourceText());
+						}
+						else
+						{
+							AddGlitch(EDiagnostic::ErrSemantic_Internal, "Malformed 'vpackage' dependency name.", *DependencyNameNode);
+						}
+					}
+					MaybeDependencies = MoveTemp(Dependencies);
+				}
+				if (!MaybeDependencies.IsSet())
+				{
+					AddGlitch(EDiagnostic::ErrSemantic_Internal, "Malformed 'vpackage' dependencies field.", ArgValueNode);
+					return;
+				}
+			}
+			else if (ArgName == "RootModuleScopes")
+			{
+				// ?RootModuleScopes:=(/Path/One, /Path/Two, ..., "/Path/N")
+				if (ArgValueNode.IsA<Parens>())
+				{
+					uLang::TArray<uLang::CUTF8String> RootModuleScopes;
+					for (const TNodeRef<Node>& RootModuleScopeNode : ArgValueNode.GetChildren())
+					{
+						if (RootModuleScopeNode->IsA<PathLiteral>())
+						{
+							RootModuleScopes.Add(RootModuleScopeNode->As<PathLiteral>().GetSourceText());
+						}
+						else if (RootModuleScopeNode->IsA<StringLiteral>())
+						{
+							RootModuleScopes.Add(RootModuleScopeNode->As<StringLiteral>().GetSourceText());
+						}
+						else
+						{
+							// "Ignoring a malformed path could silently widen access, so reject the whole package."
+							AddGlitch(EDiagnostic::ErrSemantic_Internal, "Malformed 'vpackage' root module scope path.", *RootModuleScopeNode);
+							return;
+						}
+					}
+					MaybeRootModuleScopes = MoveTemp(RootModuleScopes);
+				}
+				if (!MaybeRootModuleScopes.IsSet())
+				{
+					AddGlitch(EDiagnostic::ErrSemantic_Internal, "Malformed 'vpackage' RootModuleScopes field.", ArgValueNode);
+					return;
+				}
+			}
+			else if (ArgName == "Role")
+			{
+				// ?Role:=Identifier
+				if (ArgValueNode.IsA<Identifier>())
+				{
+					MaybeRole = VerseLegacy::ToPackageRole(ArgValueNode.As<Identifier>().GetSourceText());
+				}
+				if (!MaybeRole.IsSet())
+				{
+					AddGlitch(EDiagnostic::ErrSemantic_Internal, "Malformed 'vpackage' role value.", ArgValueNode);
+					return;
+				}
+			}
+			else if (ArgName == "Scope")
+			{
+				// ?Scope:=Identifier
+				if (ArgValueNode.IsA<Identifier>())
+				{
+					MaybeVerseScope = VerseLegacy::ToVerseScope(ArgValueNode.As<Identifier>().GetSourceText());
+				}
+				if (!MaybeVerseScope.IsSet())
+				{
+					AddGlitch(EDiagnostic::ErrSemantic_Internal, "Malformed 'vpackage' scope value.", ArgValueNode);
+					return;
+				}
+			}
+			else if (ArgName == "VerseVersion")
+			{
+				// ?VerseVersion:=Integer
+				if (!ArgValueNode.IsA<IntLiteral>())
+				{
+					AddGlitch(EDiagnostic::ErrSystem_InvalidVerseVersion, "Malformed 'vpackage' version value.", ArgValueNode);
+					return;
+				}
+				uint32 VerseVersion = 0;
+				if (ParseIntLiteral(ArgValueNode.As<IntLiteral>().GetStringValue(), VerseLegacy::Verse::Version::Minimum, VerseLegacy::Verse::Version::Maximum, VerseVersion))
+				{
+					MaybeVerseVersion = VerseVersion;
+				}
+				else
+				{
+					// "Require that the version is in the right range." The package is made.
+					AddGlitch(EDiagnostic::ErrSystem_InvalidVerseVersion,
+						uLang::CUTF8String("VerseVersion must be an integer in the range %u..%u", VerseLegacy::Verse::Version::Minimum, VerseLegacy::Verse::Version::Maximum), ArgValueNode);
+				}
+			}
+			else if (ArgName == "UploadedAtFNVersion")
+			{
+				// ?UploadedAtFNVersion:=<uint32_t>
+				if (ArgValueNode.IsA<IntLiteral>())
+				{
+					const uLang::CUTF8String& VersionAsText = ArgValueNode.As<IntLiteral>().GetSourceText();
+					if (VersionAsText.IsFilled())
+					{
+						MaybeUploadedAtFNVersion.Emplace(FCString::Atoi(*FString(FUTF8ToTCHAR(VersionAsText.AsCString(), VersionAsText.ByteLen()))));
+					}
+				}
+				if (!MaybeUploadedAtFNVersion.IsSet())
+				{
+					AddGlitch(EDiagnostic::ErrSemantic_Internal,
+						"Malformed 'vpackage' UploadedAtFNVersion value. Expected an integer representing the "
+						"Fortnite release version (without the dot separator for the major/minor version).", ArgValueNode);
+					return;
+				}
+			}
+			else if (ArgName == "AllowExperimental")
+			{
+				// ?AllowExperimental:=(true|false)
+				bool bAllowExperimental = false;
+				if (!ArgValueNode.IsA<Identifier>() || !ParseBoolLiteral(ArgValueNode.As<Identifier>().GetSourceText(), bAllowExperimental))
+				{
+					AddGlitch(EDiagnostic::ErrSemantic_Internal, "Malformed 'vpackage' AllowExperimental value.", ArgValueNode);
+					return;
+				}
+				MaybeAllowExperimental = bAllowExperimental;
+			}
+			else if (ArgName == "EnableAssetRedirectorReflection")
+			{
+				// ?EnableAssetRedirectorReflection:=(true|false)
+				bool bEnableAssetRedirectorReflection = false;
+				if (!ArgValueNode.IsA<Identifier>() || !ParseBoolLiteral(ArgValueNode.As<Identifier>().GetSourceText(), bEnableAssetRedirectorReflection))
+				{
+					AddGlitch(EDiagnostic::ErrSemantic_Internal, "Malformed 'vpackage' EnableAssetRedirectorReflection value.", ArgValueNode);
+					return;
+				}
+				MaybeEnableAssetRedirectorReflection = bEnableAssetRedirectorReflection;
+			}
+			else if (ArgName == "DefaultAssetAccessSpecifier")
+			{
+				// ?DefaultAssetAccessSpecifier:=Private|EpicInternal
+				if (ArgValueNode.IsA<Identifier>())
+				{
+					MaybeAssetAccessSpecifier = VerseLegacy::ToAssetAccessSpecifier(ArgValueNode.As<Identifier>().GetSourceText());
+				}
+				if (!MaybeAssetAccessSpecifier.IsSet())
+				{
+					AddGlitch(EDiagnostic::ErrSemantic_Internal, "Malformed 'vpackage' asset access specifier value.", ArgValueNode);
+					return;
+				}
+			}
+			else if (ArgName == "AdditionalScopedAccessPaths")
+			{
+				// ?AdditionalScopedAccessPaths:=(/Path/One, /Path/Two, ..., "/Path/N")
+				if (ArgValueNode.IsA<Parens>())
+				{
+					uLang::TArray<uLang::CUTF8String> ScopedAccessPaths;
+					for (const TNodeRef<Node>& ScopedAccessPathNode : ArgValueNode.GetChildren())
+					{
+						if (ScopedAccessPathNode->IsA<PathLiteral>())
+						{
+							ScopedAccessPaths.Add(ScopedAccessPathNode->As<PathLiteral>().GetSourceText());
+						}
+						else if (ScopedAccessPathNode->IsA<StringLiteral>())
+						{
+							ScopedAccessPaths.Add(ScopedAccessPathNode->As<StringLiteral>().GetSourceText());
+						}
+						else
+						{
+							AddGlitch(EDiagnostic::ErrSemantic_Internal, "Malformed 'vpackage' additional scoped access path.", *ScopedAccessPathNode);
+						}
+					}
+					MaybeAdditionalScopedAccessPaths = MoveTemp(ScopedAccessPaths);
+				}
+				if (!MaybeAdditionalScopedAccessPaths.IsSet())
+				{
+					AddGlitch(EDiagnostic::ErrSemantic_Internal, "Malformed 'vpackage' AdditionalScopedAccessPaths field.", ArgValueNode);
+					return;
+				}
+			}
+			else if (ArgName == "AllowNative")
+			{
+				// ?AllowNative:=(true|false)
+				bool bAllowNative = false;
+				if (!ArgValueNode.IsA<Identifier>() || !ParseBoolLiteral(ArgValueNode.As<Identifier>().GetSourceText(), bAllowNative))
+				{
+					AddGlitch(EDiagnostic::ErrSemantic_Internal, "Malformed 'vpackage' AllowNative value.", ArgValueNode);
+					return;
+				}
+				MaybeAllowNative = bAllowNative;
+			}
+			else if (ArgName == "PackageType")
+			{
+				// ?PackageType:=Identifier
+				if (ArgValueNode.IsA<Identifier>())
+				{
+					const uLang::CUTF8String& TypeText = ArgValueNode.As<Identifier>().GetSourceText();
+					const TOptional<EVersePackageType> MaybeUEPackageType = ToVersePackageType(FString(FUTF8ToTCHAR(TypeText.AsCString(), TypeText.ByteLen())));
+					if (MaybeUEPackageType)
+					{
+						MaybePackageType = MaybeUEPackageType.GetValue();
+					}
+				}
+				if (!MaybePackageType.IsSet())
+				{
+					AddGlitch(EDiagnostic::ErrSemantic_Internal, "Malformed 'vpackage' package type value.", ArgValueNode);
+					return;
+				}
+			}
+			else
+			{
+				AddGlitch(EDiagnostic::ErrSemantic_Internal,
+					uLang::CUTF8String(
+						"Unknown 'vpackage' named argument '%s'. Known named arguments: "
+						"AdditionalScopedAccessPaths, AllowExperimental, AllowNative, DefaultAssetAccessSpecifier, "
+						"Dependencies, EnableAssetRedirectorReflection, PackageType, Role, RootModuleScopes, Scope, "
+						"UploadedAtFNVersion, and VerseVersion.",
+						ArgName.AsCString()),
+					*NamedArgument.Name);
+				return;
+			}
+		}
+
+		// The package: a Vst package as it is made, then what the macro states
+		FBodyPackage NewPackage;
+		VerseLegacy::CSourcePackage::SSettings& Settings = NewPackage.Settings.Settings;
+		Settings._VerseScope = VerseLegacy::EVerseScope::PublicUser;
+		Settings._Role = VerseLegacy::EPackageRole::Source;
+		Settings._bAllowExperimental = false;
+
+		// An assets package has the assets sub path in its name, and its modules are implicit
+		const bool bAssets = MaybePackageType.Get(EVersePackageType::Content) == EVersePackageType::Assets;
+		const uLang::CUTF8String& PackageName = SettingsClause.GetChildren()[0]->As<Identifier>().GetSourceText();
+		NewPackage.Settings.Name = bAssets ? uLang::CUTF8String("%s/Assets", PackageName.AsCString()) : PackageName;
+		NewPackage.Whence = MacroNode.Whence();
+
+		const Node& VersePath = *SettingsClause.GetChildren()[1];
+		Settings._VersePath = VersePath.IsA<PathLiteral>() ? VersePath.As<PathLiteral>().GetSourceText() : VersePath.As<StringLiteral>().GetSourceText();
+
+		if (MaybeRole)
+		{
+			Settings._Role = *MaybeRole;
+		}
+		if (MaybeVerseScope)
+		{
+			Settings._VerseScope = *MaybeVerseScope;
+		}
+		if (MaybeDependencies)
+		{
+			Settings._DependencyPackages = *MaybeDependencies;
+		}
+		if (MaybeRootModuleScopes)
+		{
+			Settings._RootModuleScopes = *MaybeRootModuleScopes;
+		}
+		if (MaybeUploadedAtFNVersion)
+		{
+			Settings._UploadedAtFNVersion = *MaybeUploadedAtFNVersion;
+		}
+		Settings._bTreatModulesAsImplicit = bAssets;
+		if (MaybeAllowExperimental)
+		{
+			Settings._bAllowExperimental = *MaybeAllowExperimental;
+		}
+		if (MaybeEnableAssetRedirectorReflection)
+		{
+			Settings._bEnableAssetRedirectorReflection = *MaybeEnableAssetRedirectorReflection;
+		}
+		if (MaybeAssetAccessSpecifier)
+		{
+			Settings._DefaultAssetAccessSpecifier = *MaybeAssetAccessSpecifier;
+		}
+		if (MaybeAdditionalScopedAccessPaths)
+		{
+			Settings._AdditionalScopedAccessPaths = *MaybeAdditionalScopedAccessPaths;
+		}
+		if (MaybeAllowNative && *MaybeAllowNative)
+		{
+			// "Set a fake VNI destination directory to indicate that this package allows native bindings"
+			Settings._VniDestDir = uLang::CUTF8String("Dummy");
+		}
+		Settings._VerseVersion = MaybeVerseVersion;
+
+		ProcessPackageOrModuleChildren(MacroNode, NewPackage.RootModule);
+		Packages.Add(MoveTemp(NewPackage));
+	}
+
+	// As ProcessModuleMacro: `vmodule(Name) {..}`
+	void ProcessModuleMacro(const VerseLegacy::Verse::Vst::Macro& MacroNode, FBodyModule& Parent)
+	{
+		using namespace VerseLegacy::Verse::Vst;
+
+		// As IsWellFormedModuleMacro
+		if (MacroNode.GetChildCount() != 3 || MacroNode.GetClause(0)->GetChildCount() != 1 || !MacroNode.GetClause(0)->GetChildren()[0]->IsA<Identifier>())
+		{
+			AddGlitch(VerseLegacy::EDiagnostic::ErrSemantic_Internal, "Malformed 'vmodule' macro.", MacroNode);
+			return;
+		}
+
+		FBodyModule NewModule;
+		NewModule.Name = MacroNode.GetClause(0)->GetChildren()[0]->As<Identifier>().GetSourceText();
+		ProcessPackageOrModuleChildren(MacroNode, NewModule);
+		Parent.Submodules.Add(MoveTemp(NewModule));
+		Parent.SubmodulePlaces.Add(Parent.Snippets.Num());
+	}
+
+	// As ProcessSnippetMacro: `snippet {..}`, `snippet(?Name:="..") {..}`
+	void ProcessSnippetMacro(const VerseLegacy::Verse::Vst::Macro& MacroNode, FBodyModule& Parent)
+	{
+		using namespace VerseLegacy::Verse::Vst;
+		using VerseLegacy::EDiagnostic;
+
+		const bool bHasSettingsClause = MacroNode.GetChildCount() == 3;
+		if (MacroNode.GetChildCount() != 2 && !bHasSettingsClause)
+		{
+			AddGlitch(EDiagnostic::ErrSemantic_Internal, "Malformed 'snippet' macro.", MacroNode);
+			return;
+		}
+
+		uLang::CUTF8String SnippetName;
+		if (bHasSettingsClause)
+		{
+			for (const TNodeRef<Node>& ArgNode : MacroNode.GetClause(0)->GetChildren())
+			{
+				FNamedArgument NamedArgument;
+				if (!ReadNamedArgument(*ArgNode, NamedArgument))
+				{
+					return;
+				}
+
+				if (NamedArgument.Name->GetSourceText() != "Name")
+				{
+					AddGlitch(EDiagnostic::ErrSemantic_Internal, uLang::CUTF8String("Unknown 'snippet' argument '%s'.", NamedArgument.Name->GetSourceCStr()), *NamedArgument.Name);
+					return;
+				}
+				if (!NamedArgument.Value->IsA<StringLiteral>())
+				{
+					AddGlitch(EDiagnostic::ErrSemantic_Internal, "Malformed 'snippet' name value.", *NamedArgument.Value);
+					return;
+				}
+				SnippetName = NamedArgument.Value->As<StringLiteral>().GetSourceText();
+			}
+		}
+
+		Parent.Snippets.Add(FBodySnippet{&MacroNode, !SnippetName.IsEmpty() ? SnippetName : uLang::CUTF8String("Snippet%d", ++NumSnippets)});
+
+		for (const TNodeRef<Node>& ChildNode : MacroNode.GetClause(bHasSettingsClause ? 1 : 0)->GetChildren())
+		{
+			const uLang::CUTF8String* ChildName = GetMacroName(*ChildNode);
+			if (ChildName != nullptr && IsEvaluationAssertMacroName(*ChildName))
+			{
+				bNotHandled = true;
+			}
+		}
+	}
+
+	// As ProcessScriptMacro: `script(<parameters>): <body>`
+	void ProcessScriptMacro(const VerseLegacy::Verse::Vst::Macro& MacroNode, FBodyModule& Parent)
+	{
+		if (MacroNode.GetChildCount() != 3)
+		{
+			AddGlitch(VerseLegacy::EDiagnostic::ErrSemantic_Internal, "Malformed 'script' macro. Expected a parameter clause and a body clause.", MacroNode);
+			return;
+		}
+		Parent.Snippets.Add(FBodySnippet{&MacroNode, uLang::CUTF8String("Script%d", ++NumScripts)});
+	}
+
+	// As ProcessPackageOrModuleChildren: the second clause of a `vpackage` or `vmodule`
+	void ProcessPackageOrModuleChildren(const VerseLegacy::Verse::Vst::Macro& MacroNode, FBodyModule& PackageOrModule)
+	{
+		using namespace VerseLegacy::Verse::Vst;
+
+		for (const TNodeRef<Node>& ChildNode : MacroNode.GetClause(1)->GetChildren())
+		{
+			const uLang::CUTF8String* ChildMacroName = GetMacroName(*ChildNode);
+			if (ChildMacroName != nullptr && *ChildMacroName == "vmodule")
+			{
+				ProcessModuleMacro(ChildNode->As<Macro>(), PackageOrModule);
+			}
+			else if (ChildMacroName != nullptr && *ChildMacroName == "snippet")
+			{
+				ProcessSnippetMacro(ChildNode->As<Macro>(), PackageOrModule);
+			}
+			else if (ChildMacroName != nullptr && *ChildMacroName == "script")
+			{
+				ProcessScriptMacro(ChildNode->As<Macro>(), PackageOrModule);
+			}
+			else
+			{
+				AddGlitch(VerseLegacy::EDiagnostic::ErrSemantic_Internal,
+					uLang::CUTF8String("'%s' macros may only contain other modules, snippets, and scripts.", MacroNode.GetName()->As<Identifier>().GetSourceCStr()), *ChildNode);
+			}
+		}
+	}
+
+	// As ProcessTopLevelModules: a `vpackage` is a package of the project, the others are in the root module of the body's own
+	void ProcessTopLevelModules(const VerseLegacy::Verse::Vst::Clause& Body)
+	{
+		using namespace VerseLegacy::Verse::Vst;
+
+		for (const TNodeRef<Node>& TopLevelNode : Body.GetChildren())
+		{
+			const uLang::CUTF8String* MacroName = GetMacroName(*TopLevelNode);
+			if (MacroName == nullptr)
+			{
+				continue;
+			}
+			if (*MacroName == "vpackage")
+			{
+				ProcessPackageMacro(TopLevelNode->As<Macro>());
+			}
+			else if (*MacroName == "vmodule")
+			{
+				ProcessModuleMacro(TopLevelNode->As<Macro>(), Packages[0].RootModule);
+			}
+			else if (*MacroName == "snippet")
+			{
+				ProcessSnippetMacro(TopLevelNode->As<Macro>(), Packages[0].RootModule);
+			}
+			else if (*MacroName == "script")
+			{
+				ProcessScriptMacro(TopLevelNode->As<Macro>(), Packages[0].RootModule);
+			}
+		}
+	}
+};
+
+// The module of Source, a module of a package whose snippets are desugared with ParseSettings, and the modules in it
+TQueryHandle<FDesugaredModule> MakeBodyModule(IQueryContext& Context, const TQueryHandle<FParsedMember>& Script, const FBodyModule& Source, const FParseSettings& ParseSettings)
+{
+	FDesugaredModule Module;
+	Module.Name = Source.Name;
+
+	// As ProcessModuleMacro: "Mark as a vmodule file so the module is public"
+	Module.bLegacyPublic = Source.Name.IsFilled();
+
+	for (const FBodySnippet& Snippet : Source.Snippets)
+	{
+		const TQueryHandle<FParsedSnippet> Parsed = Context.Execute(TestBodySnippetQuery, SVstNodeRef{Script, Script.Get()->Vst.GetId(*Snippet.Macro)}, Snippet.Path);
+		Module.Snippets.Add(Context.Execute(DesugarSnippetQuery, Parsed, ParseSettings));
+	}
+	for (const FBodyModule& Submodule : Source.Submodules)
+	{
+		Module.Submodules.Add(MakeBodyModule(Context, Script, Submodule, ParseSettings));
+	}
+	Module.SubmodulePlaces = Source.SubmodulePlaces;
+
+	const TOutputHandle<FDesugaredModule> ModuleHandle = Context.CreateHandle<FDesugaredModule>();
+	ModuleHandle.Finalize(MoveTemp(Module));
+	return ModuleHandle;
+}
+} // namespace
+
 // As AnalyzeAssertValidOrInvalid of the Legacy runner makes the project it analyzes
 void TestAssertBodyQuery(IQueryContext& Context, TOutputHandle<FTestAssertBody> OutHandle, SVstNodeRef MacroRef, TQueryHandle<FDesugaredProject> Environment, bool bDependsOnLibrary)
 {
 	using namespace VerseLegacy::Verse::Vst;
 
-	// As DefaultVersePath of the Legacy runner
-	const uLang::CUTF8String VersePath("/Verse.org/VerseTests");
-	const FParseSettings ParseSettings{VerseLegacy::Verse::Version::LatestUnstable, VerseLegacy::VerseFN::UploadedAtFNVersion::Latest};
-
-	// The body as a snippet at the script's path. A copy, as the script belongs to its handle.
 	const Macro& MacroNode = MacroRef.Get()->As<Macro>();
 	const char* Prefix = MacroNode.GetName()->As<Identifier>().GetSourceText() == "assert_valid" ? "Valid" : "Invalid";
-	const TNodeRef<Snippet> BodySnippet = TNodeRef<Snippet>::New(MacroRef.Member.Get()->Vst.Root->_Path);
-	Node::TransferChildren(MacroNode.GetClause(MacroNode.GetChildCount() - 2)->CloneNode(), BodySnippet);
 
-	const TOutputHandle<FParsedSnippet> BodyHandle = Context.CreateHandle<FParsedSnippet>();
-	BodyHandle.Finalize(SplitSnippet(Context, BodySnippet));
-	const TQueryHandle<FDesugaredSnippet> Desugared = Context.Execute(DesugarSnippetQuery, TQueryHandle<FParsedSnippet>(BodyHandle), ParseSettings);
+	// As FillInProjectAndPackage: the body's own package, with the body as a snippet at the script's path
+	FBodyMacros Macros;
+	{
+		FBodyPackage& AssertPackage = Macros.Packages.AddDefaulted_GetRef();
+		AssertPackage.Settings.Name = uLang::CUTF8String("%sPackage", Prefix);
+		AssertPackage.Settings.Settings._VersePath = uLang::CUTF8String("/Verse.org/VerseTests"); // DefaultVersePath
+		AssertPackage.Settings.Settings._VerseScope = VerseLegacy::EVerseScope::InternalAPI;
+		AssertPackage.Settings.Settings._VerseVersion = VerseLegacy::Verse::Version::LatestUnstable;
+		AssertPackage.Settings.Settings._VniDestDir = uLang::CUTF8String("AssertCppModule");
+		AssertPackage.Settings.Settings._bAllowExperimental = true;
+		AssertPackage.Whence = MacroNode.Whence();
+		AssertPackage.RootModule.Snippets.Add(FBodySnippet{&MacroNode, MacroRef.Member.Get()->Vst.Root->_Path});
+	}
+	Macros.ProcessTopLevelModules(*MacroNode.GetClause(MacroNode.GetChildCount() - 2));
 
-	FDesugaredModule Module;
-	Module.Snippets.Add(Desugared);
-	const TOutputHandle<FDesugaredModule> ModuleHandle = Context.CreateHandle<FDesugaredModule>();
-	ModuleHandle.Finalize(MoveTemp(Module));
+	FTestAssertBody Body;
+	if (Macros.bNotHandled)
+	{
+		Body.bNotHandled = true;
+		OutHandle.Finalize(MoveTemp(Body));
+		return;
+	}
+	Body.Glitches = MoveTemp(Macros.Glitches);
 
-	FPackageSettings Settings;
-	Settings.Name = uLang::CUTF8String("%sPackage", Prefix);
-	Settings.Settings._VersePath = VersePath;
-	Settings.Settings._VerseScope = VerseLegacy::EVerseScope::InternalAPI;
-	Settings.Settings._VerseVersion = ParseSettings.VerseVersion;
-	Settings.Settings._VniDestDir = uLang::CUTF8String("AssertCppModule");
-	Settings.Settings._bAllowExperimental = true;
-
-	// The packages of the environment the body can use, in their units, then the body's
+	// The packages of the environment the body can use, in their units
 	FDesugaredProject Project;
 	Project.Name = uLang::CUTF8String("%sProject", Prefix);
-	FCompilationUnitPackage UnitPackage;
+	TArray<TQueryHandle<FDesugaredPackage>> EnvironmentPackages;
 	FPackageDialect Dialect;
 	for (const TQueryHandle<FCompilationUnit>& UnitHandle : Environment.Get()->CompilationUnits)
 	{
@@ -219,8 +976,8 @@ void TestAssertBodyQuery(IQueryContext& Context, TOutputHandle<FTestAssertBody> 
 			}
 
 			Kept.Packages.Add(Dependency);
-			Settings.Settings._DependencyPackages.Add(Name);
-			UnitPackage.Dependencies.Add(Dependency.Package);
+			Macros.Packages[0].Settings.Settings._DependencyPackages.Add(Name);
+			EnvironmentPackages.Add(Dependency.Package);
 			if (Package->Dialect.Get()->Dialect == VerseLegacy::EVerseDialect::BPVerse)
 			{
 				Dialect.Dialect = VerseLegacy::EVerseDialect::BPVerse;
@@ -239,42 +996,107 @@ void TestAssertBodyQuery(IQueryContext& Context, TOutputHandle<FTestAssertBody> 
 		}
 	}
 
-	const TOutputHandle<FPackageSettings> SettingsHandle = Context.CreateHandle<FPackageSettings>();
-	SettingsHandle.Finalize(MoveTemp(Settings));
+	// As DesugarPackage of the legacy desugarer: every package of a BPVerse build is BPVerse
 	const TOutputHandle<FPackageDialect> DialectHandle = Context.CreateHandle<FPackageDialect>();
 	DialectHandle.Finalize(MoveTemp(Dialect));
 
-	FDesugaredPackage Package;
-	Package.Settings = SettingsHandle;
-	Package.Dialect = DialectHandle;
-	Package.EffectiveVerseVersion = ParseSettings.VerseVersion;
-	Package.UploadedAtFNVersion = ParseSettings.UploadedAtFNVersion;
-	Package.RootModule = ModuleHandle;
-	const TOutputHandle<FDesugaredPackage> PackageHandle = Context.CreateHandle<FDesugaredPackage>();
-	PackageHandle.Finalize(MoveTemp(Package));
+	// The packages of the body. A Vst package has the latest upload version until one is set.
+	TArray<FCompilationUnitPackage> UnitPackages;
+	TArray<uLang::STextRange> Whences;
+	for (const FBodyPackage& Source : Macros.Packages)
+	{
+		FDesugaredPackage Package;
+		Package.Dialect = DialectHandle;
+		SetPackageVersions(Package, Source.Settings.Settings, VerseLegacy::VerseFN::UploadedAtFNVersion::Latest);
+		Package.RootModule = MakeBodyModule(Context, MacroRef.Member, Source.RootModule, FParseSettings{Package.EffectiveVerseVersion, Package.UploadedAtFNVersion});
 
-	FCompilationUnit BodyUnit;
-	UnitPackage.Package = PackageHandle;
-	BodyUnit.Packages.Add(MoveTemp(UnitPackage));
-	const TOutputHandle<FCompilationUnit> BodyUnitHandle = Context.CreateHandle<FCompilationUnit>();
-	BodyUnitHandle.Finalize(MoveTemp(BodyUnit));
-	Project.CompilationUnits.Add(BodyUnitHandle);
+		const TOutputHandle<FPackageSettings> SettingsHandle = Context.CreateHandle<FPackageSettings>();
+		SettingsHandle.Finalize(FPackageSettings(Source.Settings));
+		Package.Settings = SettingsHandle;
+
+		const TOutputHandle<FDesugaredPackage> PackageHandle = Context.CreateHandle<FDesugaredPackage>();
+		PackageHandle.Finalize(MoveTemp(Package));
+		UnitPackages.AddDefaulted_GetRef().Package = PackageHandle;
+		Whences.Add(Source.Whence);
+		Body.Packages.Add(PackageHandle);
+	}
+
+	// A dependency is a package of the environment before one of the body
+	const TArray<TArray<int32>> Dependencies = ResolvePackageDependencies(UnitPackages, EnvironmentPackages, Whences, Project.Glitches);
+	Project.CompilationUnits.Append(MakeCompilationUnits(Context, MoveTemp(UnitPackages), Dependencies, Whences, Project.Glitches));
 
 	const TOutputHandle<FDesugaredProject> ProjectHandle = Context.CreateHandle<FDesugaredProject>();
 	ProjectHandle.Finalize(MoveTemp(Project));
+	Body.Project = ProjectHandle;
 
-	const TQueryHandle<FScope> BodyScope = Context.Execute(ScopeQuery, MakeSnippetScopeKey(ProjectHandle, PackageHandle, VersePath, Desugared));
-
-	OutHandle.Finalize(FTestAssertBody{ProjectHandle, Desugared, BodyScope});
+	OutHandle.Finalize(MoveTemp(Body));
 }
+
+namespace
+{
+struct FAnalyzedBodySnippet
+{
+	TQueryHandle<FDesugaredSnippet> Snippet;
+	TQueryHandle<FScope> Scope;
+};
+
+// The snippets of the module of Package at Path and of the modules in it, each with its scope
+void AddAnalyzedSnippets(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDesugaredPackage>& Package, const uLang::CUTF8String& Path,
+	const TQueryHandle<FDesugaredModule>& ModuleHandle, TArray<FAnalyzedBodySnippet>& OutSnippets)
+{
+	// A package with a compat constraint root has no module of the program
+	if (!HasCompatConstraintRoot(*Package.Get()))
+	{
+		const FModuleParts& Parts = *Context.Execute(ModulePartsQuery, Project, Path).Get();
+		if (!Parts.Parts.ContainsByPredicate([&Package, &ModuleHandle](const FModulePart& Part) { return Part.Package == Package && Part.Module == ModuleHandle; }))
+		{
+			// A directory that is an error (AnalyzeFileModule): nothing in it is analyzed
+			return;
+		}
+	}
+
+	const FDesugaredModule& Module = *ModuleHandle.Get();
+	for (const TQueryHandle<FDesugaredSnippet>& Snippet : Module.Snippets)
+	{
+		OutSnippets.Add(FAnalyzedBodySnippet{Snippet, Context.Execute(ScopeQuery, MakeSnippetScopeKey(Project, Package, Path, Snippet))});
+	}
+	for (const TQueryHandle<FDesugaredModule>& Submodule : Module.Submodules)
+	{
+		AddAnalyzedSnippets(Context, Project, Package, GetSubmodulePath(Path, Submodule.Get()->Name), Submodule, OutSnippets);
+	}
+}
+
+// The snippets of the packages of Body that the compiler analyzes
+TArray<FAnalyzedBodySnippet> GetAnalyzedSnippets(IQueryContext& Context, const FTestAssertBody& Body)
+{
+	TArray<FAnalyzedBodySnippet> Result;
+	for (const TQueryHandle<FDesugaredPackage>& Package : Body.Packages)
+	{
+		AddAnalyzedSnippets(Context, Body.Project, Package, Package.Get()->Settings.Get()->Settings._VersePath, Package.Get()->RootModule, Result);
+	}
+	return Result;
+}
+} // namespace
 
 void TestSemanticAssertQuery(IQueryContext& Context, TOutputHandle<FSnippetGlitches> OutHandle, SVstNodeRef MacroRef, TQueryHandle<FDesugaredProject> Environment, bool bDependsOnLibrary)
 {
 	const FTestAssertBody& Body = *Context.Execute(TestAssertBodyQuery, MacroRef, Environment, bDependsOnLibrary).Get();
-	OutHandle.FinalizeForward(Context.Execute(SnippetGlitchesQuery, Body.Snippet, TLazyQueryHandle<FScope>(Body.Scope)));
+
+	FSnippetGlitches Result;
+	if (!Body.bNotHandled)
+	{
+		Result.Glitches = Body.Glitches;
+		Result.Glitches.Append(Body.Project.Get()->Glitches);
+		for (const FAnalyzedBodySnippet& Snippet : GetAnalyzedSnippets(Context, Body))
+		{
+			Result.Glitches.Append(Context.Execute(SnippetGlitchesQuery, Body.Project, Snippet.Snippet, TLazyQueryHandle<FScope>(Snippet.Scope)).Get()->Glitches);
+		}
+	}
+	OutHandle.Finalize(MoveTemp(Result));
 }
 
-// The identifier dump of each top-level member of the body of the assert at MacroRef, and of each member of a `module{..}` in it
+// The identifier dump of each top-level member of each snippet of the body of the assert at MacroRef, and of each member of a
+// `module{..}` in one
 static void AddBodyIdentifiers(IQueryContext& Context, FTestScriptResult& Result, const uLang::CUTF8String& MacroName, const VerseLegacy::Verse::Vst::Macro& MacroNode,
 	const SVstNodeRef& MacroRef, const TQueryHandle<FDesugaredProject>& Environment, bool bDependsOnLibrary)
 {
@@ -284,34 +1106,13 @@ static void AddBodyIdentifiers(IQueryContext& Context, FTestScriptResult& Result
 	Identifiers.Column = MacroNode.Whence().BeginColumn();
 
 	const FTestAssertBody& Body = *Context.Execute(TestAssertBodyQuery, MacroRef, Environment, bDependsOnLibrary).Get();
-	for (const TQueryHandle<FDefinition>& Declaration : GetDeclarationsWithBodies(Context, Context.Execute(SnippetDeclarationsQuery, Body.Snippet, TLazyQueryHandle<FScope>(Body.Scope))))
+	for (const FAnalyzedBodySnippet& Snippet : GetAnalyzedSnippets(Context, Body))
 	{
-		Identifiers.Lines.Append(Context.Execute(IdentifierDumpQuery, Body.Project, Declaration).Get()->Lines);
-	}
-}
-
-// The body has a macro the Legacy runner makes a package, module or snippet of
-static bool HasPackageMacro(const VerseLegacy::Verse::Vst::Clause& Body)
-{
-	using namespace VerseLegacy::Verse::Vst;
-
-	for (const TNodeRef<Node>& Child : Body.GetChildren())
-	{
-		if (!Child->IsA<Macro>())
+		for (const TQueryHandle<FDefinition>& Declaration : GetDeclarationsWithBodies(Context, Context.Execute(SnippetDeclarationsQuery, Snippet.Snippet, TLazyQueryHandle<FScope>(Snippet.Scope))))
 		{
-			continue;
-		}
-		const Identifier* Name = Child->As<Macro>().GetName()->AsNullable<Identifier>();
-		if (Name != nullptr && !Name->IsQualified())
-		{
-			const uLang::CUTF8String& Text = Name->GetSourceText();
-			if (Text == "vpackage" || Text == "vmodule" || Text == "snippet" || Text == "script")
-			{
-				return true;
-			}
+			Identifiers.Lines.Append(Context.Execute(IdentifierDumpQuery, Body.Project, Declaration).Get()->Lines);
 		}
 	}
-	return false;
 }
 
 // The macro's name has the attribute `<depends_on_library>`
@@ -376,6 +1177,12 @@ static uLang::CUTF8String WithUnixLineEndings(const uLang::CUTF8StringView& Text
 	}
 	Builder.Append(Text.SubView(Begin, Num - Begin));
 	return Builder.MoveToString();
+}
+
+// TestAssertBodyQuery makes a project of the body of the assert MacroNode of Member
+static bool IsBodyHandled(IQueryContext& Context, const TQueryHandle<FParsedMember>& Member, const VerseLegacy::Verse::Vst::Macro& MacroNode, const TQueryHandle<FDesugaredProject>& Environment, bool bDependsOnLibrary)
+{
+	return !Context.Execute(TestAssertBodyQuery, SVstNodeRef{Member, Member.Get()->Vst.GetId(MacroNode)}, Environment, bDependsOnLibrary).Get()->bNotHandled;
 }
 
 static FTestAssertResult& AddAssert(FTestScriptResult& Result, const uLang::CUTF8String& MacroName, const VerseLegacy::Verse::Vst::Macro& MacroNode)
@@ -514,7 +1321,7 @@ void TestScriptQuery(IQueryContext& Context, TOutputHandle<FTestScriptResult> Ou
 				&& MacroNode.GetClause(1)->GetTag<VerseLegacy::vsyntax::res_t>() == VerseLegacy::vsyntax::res_none
 				&& MacroNode.GetClause(1)->GetChildCount() != 0
 				&& ReadExpectedCodes(*MacroNode.GetClause(0), Expected)
-				&& !HasPackageMacro(*MacroNode.GetClause(1)))
+				&& IsBodyHandled(Context, Member.Member, MacroNode, TQueryHandle<FDesugaredProject>(Environment), DependsOnLibrary(*MacroIdentifier)))
 			{
 				const SVstNodeRef MacroRef{Member.Member, MemberVst.GetId(MacroNode)};
 
@@ -537,17 +1344,25 @@ void TestScriptQuery(IQueryContext& Context, TOutputHandle<FTestScriptResult> Ou
 				}
 			}
 		}
-		else if (MacroName == "assert_valid" && bIdentifiers && !Environment.IsNullOrEmpty())
+		else if (MacroName == "assert_valid" && !Environment.IsNullOrEmpty())
 		{
-			// TODO: run the assert. Its body is built for the identifier dump alone.
 			// TODO: an assert_valid with arguments, of which CurrentFNVersion changes what is available (ProcessAssertValid)
+			// TODO: what generating the IR reports. The runner analyzes an assert_valid that far.
 			if (MacroNode.GetChildCount() == 2
 				&& MacroNode.GetClause(0)->GetTag<VerseLegacy::vsyntax::res_t>() == VerseLegacy::vsyntax::res_none
-				&& MacroNode.GetClause(0)->GetChildCount() != 0
-				&& !HasPackageMacro(*MacroNode.GetClause(0)))
+				&& IsBodyHandled(Context, Member.Member, MacroNode, TQueryHandle<FDesugaredProject>(Environment), DependsOnLibrary(*MacroIdentifier)))
 			{
 				const SVstNodeRef MacroRef{Member.Member, MemberVst.GetId(MacroNode)};
-				AddBodyIdentifiers(Context, Result, MacroName, MacroNode, MacroRef, TQueryHandle<FDesugaredProject>(Environment), DependsOnLibrary(*MacroIdentifier));
+
+				// As ProcessValidBuildError: any glitch fails it
+				FTestAssertResult& Assert = AddAssert(Result, MacroName, MacroNode);
+				Assert.Glitches = Context.Execute(TestSemanticAssertQuery, MacroRef, TQueryHandle<FDesugaredProject>(Environment), DependsOnLibrary(*MacroIdentifier)).Get()->Glitches;
+				Assert.bPassed = Assert.Glitches.IsEmpty();
+
+				if (bIdentifiers)
+				{
+					AddBodyIdentifiers(Context, Result, MacroName, MacroNode, MacroRef, TQueryHandle<FDesugaredProject>(Environment), DependsOnLibrary(*MacroIdentifier));
+				}
 			}
 		}
 	}

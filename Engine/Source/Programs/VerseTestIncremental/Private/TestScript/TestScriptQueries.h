@@ -21,30 +21,39 @@ void TestAssertTextQuery(IQueryContext& Context, FOutputHandleUntyped OutHandle,
 
 struct FTestAssertBody
 {
-	// The packages of the environment the body can use, then the body's
+	// The packages of the environment the body can use, then those of Packages
 	TQueryHandle<FDesugaredProject> Project;
 
-	// The body, the one snippet of its package
-	TQueryHandle<FDesugaredSnippet> Snippet;
+	// The body's own, then one per `vpackage` of the body
+	TArray<TQueryHandle<FDesugaredPackage>> Packages;
 
-	// The scope of the body: a snippet in the root module of its package
-	TQueryHandle<FScope> Scope;
+	// What the Legacy runner reports of the macros of the body, each with its place
+	TArray<FGlitchRecord> Glitches;
+
+	// The body has a macro no query makes a snippet of: an assert that is evaluated, in a `snippet`. Nothing else is set.
+	bool bNotHandled = false;
 };
-NESS_REFLECT_STRUCT(, FTestAssertBody, void, Project, Snippet, Scope);
+NESS_REFLECT_STRUCT(, FTestAssertBody, void, Project, Packages, Glitches, bNotHandled);
 
-// The project the Legacy runner makes of the body of an assert_valid or assert_semantic_error, the last clause of the macro at
-// MacroRef in the script. The body is the one snippet of a package of its own. The package is beside the built-in package of
-// Environment and depends on it, or on every package of Environment if bDependsOnLibrary.
+// A snippet the Legacy runner makes of the body of the assert at MacroRef, at Path: of the assert what its body has beside the
+// package macros at its top, of a `snippet` what is in it, of a `script` its parameter clause and what is in it.
+void TestBodySnippetQuery(IQueryContext& Context, TOutputHandle<FParsedSnippet> OutHandle, SVstNodeRef MacroRef, uLang::CUTF8String Path);
+
+// The project the Legacy runner makes of the body of the assert_valid or assert_semantic_error at MacroRef: the packages,
+// modules and snippets of its `vpackage`, `vmodule`, `snippet` and `script` macros, beside the built-in package of Environment,
+// or every package of it if bDependsOnLibrary.
 void TestAssertBodyQuery(IQueryContext& Context, TOutputHandle<FTestAssertBody> OutHandle, SVstNodeRef MacroRef, TQueryHandle<FDesugaredProject> Environment, bool bDependsOnLibrary);
 
-// What analyzing the body of an assert_semantic_error reports, in the project TestAssertBodyQuery makes of it
+// What analyzing the body of an assert_valid or assert_semantic_error reports, in the project TestAssertBodyQuery makes of it:
+// the glitches of its macros and of that project, then those of each snippet the compiler analyzes. None for a body that is
+// not handled.
 void TestSemanticAssertQuery(IQueryContext& Context, TOutputHandle<FSnippetGlitches> OutHandle, SVstNodeRef MacroRef, TQueryHandle<FDesugaredProject> Environment, bool bDependsOnLibrary);
 
 // Runs the asserts of the .versetest file at Path that the parser alone decides:
 // assert_valid_syntax, assert_syntax_error and assert_roundtrip.
-// If Environment is not null, also each assert_semantic_error, against the packages of Environment. Its codes are compared
-// in no order. One whose body has a vpackage, vmodule, snippet or script macro is not run.
+// If Environment is not null, also each assert_semantic_error and each assert_valid with no arguments, against the packages
+// of Environment. The codes of an assert_semantic_error are compared in no order. One whose body TestAssertBodyQuery does
+// not handle is not run.
 // An assert is a top-level macro. Those inside toggle_compile_features are not run.
-// If bIdentifiers, also the identifier dump of the body of each assert_semantic_error that is run and of each assert_valid
-// with no arguments and no such macro. An assert_valid is not run: its body is built for the dump alone.
+// If bIdentifiers, also the identifier dump of the body of each of those that is run.
 void TestScriptQuery(IQueryContext& Context, TOutputHandle<FTestScriptResult> OutHandle, uLang::CUTF8String Path, TLazyQueryHandle<FDesugaredProject> Environment, bool bIdentifiers);

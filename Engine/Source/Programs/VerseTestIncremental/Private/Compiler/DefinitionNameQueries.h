@@ -1,0 +1,81 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+// Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
+
+#pragma once
+
+#include "Compiler/DeclarationQueries.h"
+#include "Compiler/DesugarQueries.h"
+#include "Compiler/GlitchQueries.h"
+#include "Compiler/LookupQueries.h"
+#include "QueryEngine/QueryContext.h"
+
+#include "HAL/Platform.h"
+
+class FQueryRegistration;
+
+namespace VerseInc
+{
+class CExpressionBase;
+class CExprIdentifierUnresolved;
+}
+
+// The checks of the left side of Definition, a definition of Project that is a member of the source: one of a module, a
+// member of a class, struct or interface, an enumerator, or a parameter or type variable of a function. Its glitches are the
+// metadata of its output, and no type or lookup reads it.
+// So far the name: as RequireNonReservedSymbol of the legacy compiler where AnalyzeFunctionDefinition, AnalyzeDataDefinition,
+// AnalyzeTypeDefinition, AnalyzeImport, the definitions of a function's parameters and AnalyzeMacroCall_Enum call it, with
+// the Verse version and the upload version of the definition's package. Project is not read.
+// Not asked of the function of a `type{..}`, which may be named `_`, nor of a definition in a body.
+// Not handled: a `castable_subtype` family call as the value.
+void DefinitionNameQuery(IQueryContext& Context, TOutputHandle<FDefinitionValidation> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Definition);
+
+// As RequireNonReservedSymbol of the legacy compiler, of Identifier, the name of a definition of a package of the two
+// versions: what DefinitionNameQuery reports of a member, for a definition in a body, whose glitches are its root's.
+// A query that calls it registers with AddReservedSymbols.
+void RequireNonReservedSymbol(IQueryContext& Context, const VerseInc::CExprIdentifierUnresolved& Identifier, uint32 EffectiveVerseVersion, uint32 UploadedAtFNVersion, FGlitchList& Glitches);
+
+void AddReservedSymbols(FQueryRegistration& Registration);
+
+// The checks of the qualifier of the name Definition defines, `(Qualifier:)Name`: Definition as of DefinitionNameQuery. Its
+// glitches are the metadata of its output, and no type or lookup reads it: the qualifier is kept on the definition; a
+// method's override link reads it (OverrideLinksQuery).
+// As AnalyzeQualifier and VerifyQualificationIsOk of the legacy compiler (3612) where AnalyzeFunctionDefinition and
+// AnalyzeDataDefinition call them, and ProcessQualifier of a class, struct, interface, enumeration, enumerator, module and
+// type alias from the upload version that enforces qualified names: the qualifier is a use in the scope the definition is
+// written in; of a definition of a module it is to be that module, of a member of a class the class or one it inherits
+// from, which has a definition of the name, of an enumerator its enumeration, and `(local:)` is of no member.
+// Not what the lookup of the qualifier's name reports (3506, 3588), nor the checks of a use of each of its names, which
+// are DefinitionUseValidationQuery's.
+// Not handled: a qualifier the lookup does not handle, one with attributes, of a parameter and of a `castable_subtype`
+// family or `generator` call, the name of the class of a parametric type and of a built-in definition in a message, and
+// what a class inherits or has of the name where that is not known.
+void DefinitionQualifierQuery(IQueryContext& Context, TOutputHandle<FDefinitionValidation> OutHandle, TQueryHandle<FDesugaredProject> Project, TQueryHandle<FDefinition> Definition);
+
+// What the legacy compiler makes of the qualifier of the name a definition defines
+struct FDefinitionQualifier
+{
+	// Scope, or else why the qualifier is not handled
+	EIdentifierLookupKind Kind = EIdentifierLookupKind::Scope;
+
+	// As CDefinition::_Qualifier: Unknown where none is written, where none is analyzed, and where it is an error
+	FQualifier Qualifier;
+
+	// The qualifier, where the legacy compiler analyzes it. Null where it does not, and where none is written.
+	const VerseInc::CExpressionBase* Node = nullptr;
+
+	// The scope Node is analyzed from
+	TQueryHandle<FScope> Scope;
+
+	// The names of Node were looked up as any use (AnalyzeQualifier): each is a use that is checked
+	bool bNamesLookedUp = false;
+
+	// Whether VerifyQualificationIsOk is called of it
+	bool bVerified = false;
+};
+
+// The qualifier of the name Definition defines, a member of the source, as the legacy compiler analyzes it: a use in the
+// scope the definition is written in, of an enumerator in the scope of its enumeration's definition. What
+// DefinitionQualifierQuery verifies, what the lookup of the definitions the name conflicts with is made with
+// (DefinitionConflictsQuery), and what DefinitionUseValidationQuery checks the names of. With Glitches, what the analysis reports. A query that calls it registers with
+// AddIdentifierLookup. It has no version of its own: the version of every query that calls it changes with it.
+FDefinitionQualifier AnalyzeDefinitionQualifier(IQueryContext& Context, const TQueryHandle<FDefinition>& Definition, FGlitchList* Glitches = nullptr);

@@ -23,7 +23,7 @@ Both go stale on a sync. The signs:
 - `test` reports errors in `.versetest` files that are newer than the compiler copy.
 
 - `test` reports unknown identifiers in most files: the Verse natives the tests use have moved. They are a package of `TestProjects/VerseTestScript/VerseTestScript.vproject`, which names their directory.
-- `test` reports that a language feature is unknown: mainline put it behind a console variable that the mainline runner turns on. `RunTestScripts` in `LegacyTestScriptHost.inl` turns on map removal, unions and reactive programming. Unions are on for every command: `main` turns `verse.EnableUnions` on and the queries read it from `BuildSettingsQuery`.
+- `test` reports that a language feature is unknown: mainline put it behind a console variable that the mainline runner turns on. `RunTestScripts` in `LegacyTestScriptHost.inl` turns on map removal, unions and reactive programming, and `main` turns the same three on, so every command compiles with one configuration, the test runner's. The queries read `verse.EnableUnions` from `BuildSettingsQuery`; they read neither of the others and analyze as with both on.
 
 The two scripts in `Scripts/` bring the copies back level. Both work against the revisions the workspace has, not head, and need `p4` and Python 3 on the path. Run them from anywhere in the workspace.
 

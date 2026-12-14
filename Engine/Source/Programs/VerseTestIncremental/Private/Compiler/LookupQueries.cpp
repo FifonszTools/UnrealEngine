@@ -9,12 +9,15 @@
 #include "Compiler/Legacy/Parser/ReservedSymbols.h"
 #include "Compiler/Legacy/SourceProject/VerseScope.h"
 #include "Compiler/Legacy/SourceProject/VerseVersion.h"
+#include "Compiler/OverrideLinkQueries.h"
 #include "Compiler/TypeDeclarationQueries.h"
 #include "Compiler/TypeScopeQueries.h"
 #include "Compiler/UsingQueries.h"
 #include "QueryEngine/QueryRegistry.h"
 
 #include "Templates/UnrealTemplate.h"
+
+// LSA: Legacy/SemanticAnalyzer/LegacySemanticAnalyzer.cpp
 
 // 1 - initial version
 // 2 - a `module{..}` definition is found as its module, once, and not as a declaration
@@ -27,7 +30,9 @@
 // 9 - of the scope of an enumeration: its enumerators of the name
 // 10 - takes a context package: a definition `@available` gates out for it is not found
 // 11 - of the scope of a class: its own definitions of the name, then those it inherits
-static constexpr uint32 GScopeDefinitionsQueryVersion = 11;
+// 12 - of the scope of a class: a definition that one found before it overrides is not found (OverrideLinksQuery), and the
+//      implicit qualifier of a member that overrides one is the class of the first definition of its chain
+static constexpr uint32 GScopeDefinitionsQueryVersion = 12;
 
 // 1 - initial version
 // 2 - outputs the handle of each definition
@@ -42,7 +47,9 @@ static constexpr uint32 GResolveDefinitionQueryVersion = 5;
 // 4 - of two or more definitions, drops those the scope's package cannot see
 // 5 - takes a qualifier
 // 6 - of two or more definitions, drops those that are not accessible from the scope; the lookup is made for the scope's package
-static constexpr uint32 GResolveIdentifierQueryVersion = 6;
+// 7 - says where access is not handled for the method a definition is in
+// 8 - outputs the definitions that are left where they are more than one
+static constexpr uint32 GResolveIdentifierQueryVersion = 8;
 
 // 1 - a qualifier is analyzed and filters the lookup, and a name with a context is looked up in the module on its left
 // 2 - a name with an enumeration on its left is an enumerator of it; an enumerator has its enumeration as its implicit
@@ -57,7 +64,47 @@ static constexpr uint32 GResolveIdentifierQueryVersion = 6;
 //     does not gate out; a member of a class and an enumerator are in their type, which is a definition around them
 // 8 - of two or more definitions a name on the right of a dot has, those that are not accessible from the scope are dropped
 //     if one is accessible, unless the caller names a function that looks its names up another way
-static constexpr uint32 GIdentifierLookupVersion = 8;
+// 9 - `local` is not looked up from the Verse version LocalVersion on: where it is no qualifier it is an error
+// 10 - a use that no declaration is read through has what a class overrides by the override links
+// 11 - LookupName is that lookup, and LookupNameInDeclaration the one of a use a declaration is read through. Under both, the
+//      definitions a name on the right of a dot has that are not accessible are dropped.
+// 12 - a lookup that is not handled for an override or for access says which guard declined it
+// 13 - a lookup with no access filter reads no override link, and is not handled only where the name means members of a
+//      class that override each other
+// 14 - more than one definition of a name on the right of a dot, or of a name looked up with no access filter, are in the answer
+// 15 - a lookup that comes to a module with a declaration of the name that may be no definition is not handled
+// 16 - LookupName is the one lookup of a use, in a declaration as in a body: what a class overrides is by the override links
+// 17 - an ambiguous path of a qualifier is not reported where the node of one of its modules is not known
+//      (ResolvePathToLogicalScope)
+static constexpr uint32 GIdentifierLookupVersion = 17;
+
+FQualifier FQualifier::Local()
+{
+	FQualifier Qualifier;
+	Qualifier.Type = EType::Local;
+	return Qualifier;
+}
+
+FQualifier FQualifier::NominalType(const TQueryHandle<FDefinition>& Definition)
+{
+	FQualifier Qualifier;
+	Qualifier.Type = EType::NominalType;
+	Qualifier.Definition = Definition;
+	return Qualifier;
+}
+
+FQualifier FQualifier::LogicalScope(const TQueryHandle<FDefinition>& Function)
+{
+	FQualifier Qualifier;
+	Qualifier.Type = EType::LogicalScope;
+	Qualifier.Definition = Function;
+	return Qualifier;
+}
+
+FQualifier FQualifier::Unknown()
+{
+	return FQualifier();
+}
 
 // The qualifiers and names the legacy compiler takes before any lookup
 struct FBuiltInQualifiers
@@ -164,10 +211,11 @@ static TArray<TQueryHandle<FDefinition>> FindModuleName(IQueryContext& Context, 
 	return Found;
 }
 
-bool GetImplicitQualifier(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const FDefinition& Definition, FQualifier& OutQualifier)
+bool GetImplicitQualifier(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& DefinitionHandle, FQualifier& OutQualifier)
 {
 	// As AsQualifier of the logical scope of the definition this one overrides, from the first (GetBaseOverriddenDefinition,
 	// Def.cpp:262). A definition of a module, of a function, of an enumeration or of the program overrides none.
+	const FDefinition& Definition = *DefinitionHandle.Get();
 	OutQualifier = FQualifier::Unknown();
 	if (IsModule(Definition))
 	{
@@ -204,16 +252,17 @@ bool GetImplicitQualifier(IQueryContext& Context, const TQueryHandle<FDesugaredP
 	}
 	case EScopeKind::Class:
 	{
-		// The class itself when no super type of it has the name, of those of every version: the member then overrides nothing
-		if (Context.Execute(ClassDefinitionsQuery, Project, LogicalScope.Type, Definition.Name, MAX_uint64).Get()->Kind != EClassDefinitionsKind::Found)
+		// The class of the first definition of the chain the member overrides, its own if it overrides nothing
+		TQueryHandle<FDefinition> Base;
+		if (!GetBaseOverriddenDefinition(Context, Project, DefinitionHandle, Base))
 		{
-			// TODO: a member that overrides one of a super type has the class of that one, from the first
-			// (GetBaseOverriddenDefinition): override links (LinkOverrides, LSA:2499-2520)
+			// TODO: a link that is not handled (OverrideLinksQuery)
 			return false;
 		}
 
 		// Of the class of a parametric type, the function (Scope.cpp:1010-1013)
-		OutQualifier = LogicalScope.Type.Get()->Kind == EDeclarationKind::Function ? FQualifier::LogicalScope(LogicalScope.Type) : FQualifier::NominalType(LogicalScope.Type);
+		const TQueryHandle<FDefinition> Class = GetLogicalScope(Base.Get()->Scope).Get()->Type;
+		OutQualifier = Class.Get()->Kind == EDeclarationKind::Function ? FQualifier::LogicalScope(Class) : FQualifier::NominalType(Class);
 		break;
 	}
 	case EScopeKind::Enumeration:
@@ -267,20 +316,21 @@ TQueryHandle<FDefinition> GetEnclosingDefinition(IQueryContext& Context, const T
 }
 
 // As CLogicalScope::FindDefinitions of the legacy compiler (Scope.cpp:937-974), of what the scope's name map has of the name.
-// Project is read with a qualifier or a context package alone.
+// Project is read with a qualifier, a context package or a visit set alone.
+// Visited: as the visit set, of the walk over a class and what it inherits. Null of a scope whose definitions override none.
 static void FindDefinitions(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TArray<TQueryHandle<FDefinition>>& Found, const FQualifier& Qualifier,
-	const TQueryHandle<FDesugaredPackage>& ContextPackage, TArray<TQueryHandle<FDefinition>>& Definitions)
+	const TQueryHandle<FDesugaredPackage>& ContextPackage, TArray<TQueryHandle<FDefinition>>& Definitions, TArray<TQueryHandle<FDefinition>>* Visited = nullptr)
 {
 	for (const TQueryHandle<FDefinition>& Definition : Found)
 	{
 		// TODO: the qualifier of the prototype of the definition (GetPrototypeDefinition, Scope.cpp:957): parametric classes
 		if (!Qualifier.IsUnspecified())
 		{
-			// Not known of a member of a class that may override one of a super type. Only the walk through the scope of a
-			// class finds a member, and where that class's definitions of the name are not known, as then those of the
-			// member's class are not, GetNameLookupKind says that the lookup is not handled.
+			// Not known of a member of a class where a link of the chain it overrides is not handled. Only the walk through the
+			// scope of a class finds a member, and where that class's definitions of the name are not known, as then those of
+			// the member's class are not, GetNameLookupKind and GetClassOverrideLookupKind say that the lookup is not handled.
 			FQualifier ImplicitQualifier;
-			const bool bKnown = GetImplicitQualifier(Context, Project, *Definition.Get(), ImplicitQualifier);
+			const bool bKnown = GetImplicitQualifier(Context, Project, Definition, ImplicitQualifier);
 			checkf(bKnown, TEXT("A lookup with a qualifier finds %hs, whose implicit qualifier is not known: GetNameLookupKind is to say that it is not handled."),
 				Definition.Get()->Name.AsCString());
 			if (!(Qualifier == ImplicitQualifier))
@@ -295,9 +345,20 @@ static void FindDefinitions(IQueryContext& Context, const TQueryHandle<FDesugare
 			continue;
 		}
 
-		// What a definition found before overrides (TryMarkOverriddenAndConstrainedDefinitionsVisited, Scope.cpp:964-967) is
-		// of a class alone: ClassDefinitionsQuery
+		// What a definition found before overrides is not found (TryMarkOverriddenAndConstrainedDefinitionsVisited,
+		// Scope.cpp:964-967)
 		// TODO: what a definition found before constrains: compat constraints
+		if (Visited != nullptr)
+		{
+			bool bNotHandled = false;
+			const bool bFirstVisit = TryMarkOverriddenDefinitionsVisited(Context, Project, Definition, *Visited, bNotHandled);
+			checkf(!bNotHandled, TEXT("A lookup finds %hs, of which what it overrides is not known: GetNameLookupKind or GetClassOverrideLookupKind is to say that it is not handled."),
+				Definition.Get()->Name.AsCString());
+			if (!bFirstVisit)
+			{
+				continue;
+			}
+		}
 		Definitions.Add(Definition);
 	}
 }
@@ -375,16 +436,21 @@ void ScopeDefinitionsQuery(IQueryContext& Context, TOutputHandle<FResolvedDefini
 		// through the super types the context package has, each through the filters. No member of a class is local (AsQualifier).
 		const FClassDefinitions& ClassDefinitions = *Context.Execute(ClassDefinitionsQuery, Project, Scope.Type, Name, GetSuperTypeContextVersion(ContextPackage)).Get();
 
-		// GetNameLookupKind says that a lookup is not handled where what a class on its walk has of the name through the
-		// super types of every version is not known, and the walk for a context package comes to no class that one does not
-		checkf(ClassDefinitions.Kind == EClassDefinitionsKind::Found, TEXT("A lookup of %hs comes to the scope of %hs, whose definitions of the name are not known: GetNameLookupKind is to say that it is not handled."),
+		// GetNameLookupKind and GetClassOverrideLookupKind say that a lookup is not handled where what a class on its walk has
+		// of the name through the super types of every version is not known, and the walk for a context package comes to no
+		// class that one does not
+		checkf(ClassDefinitions.Kind == EClassDefinitionsKind::Found || ClassDefinitions.Kind == EClassDefinitionsKind::Override,
+			TEXT("A lookup of %hs comes to the scope of %hs, whose definitions of the name are not known: GetNameLookupKind is to say that it is not handled."),
 			Name.AsCString(), Scope.Type.Get()->Name.AsCString());
 		TArray<TQueryHandle<FDefinition>> Found;
 		for (const FClassDefinition& Definition : ClassDefinitions.Definitions)
 		{
 			Found.Add(Definition.Definition);
 		}
-		FindDefinitions(Context, Project, Found, Qualifier, ContextPackage, Result.Definitions);
+
+		// One visit set for the class and what it inherits, as that of CNormalType::FindInstanceMember
+		TArray<TQueryHandle<FDefinition>> VisitedDefinitions;
+		FindDefinitions(Context, Project, Found, Qualifier, ContextPackage, Result.Definitions, &VisitedDefinitions);
 	}
 
 	// As GetUsingScopes, in the order of the scope's `using`s, and not for `(local:)` (Scope.cpp:552-562)
@@ -508,7 +574,7 @@ static bool CanSeePackage(IQueryContext& Context, const TQueryHandle<FDesugaredP
 }
 
 // As CAstPackage::CanSeeDefinition of the legacy compiler (LegacyExpression.cpp:1586-1609)
-static bool CanSeeDefinition(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDesugaredPackage>& Package, const FDefinition& Definition)
+bool CanSeeDefinition(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDesugaredPackage>& Package, const FDefinition& Definition)
 {
 	if (IsBuiltIn(Definition))
 	{
@@ -562,6 +628,62 @@ void FilterByPackageVisibility(IQueryContext& Context, const TQueryHandle<FScope
 	}
 }
 
+bool FilterFoundDefinitions(IQueryContext& Context, const TQueryHandle<FScope>& Scope, TArray<TQueryHandle<FDefinition>>& Definitions, EAccessNotHandled& OutNotHandled)
+{
+	FilterByPackageVisibility(Context, Scope, Definitions);
+
+	// As the filter of AnalyzeIdentifier (LSA:14897-14937): of two or more, those that are not accessible are dropped, in order
+	// TODO: Identifier._bAllowUnrestrictedAccess, which keeps every definition (LSA:14910): the names the compiler generates
+	OutNotHandled = EAccessNotHandled::None;
+	if (Definitions.Num() > 1)
+	{
+		const TQueryHandle<FDesugaredProject> Project = GetProject(Scope);
+		TArray<TQueryHandle<FDefinition>> FilteredDefinitions;
+		for (const TQueryHandle<FDefinition>& Definition : Definitions)
+		{
+			// A local is accessible from every scope of its root
+			const EAccessible Accessible = IsLocal(*Definition.Get()) ? EAccessible::Yes : IsAccessibleFrom(Context, Project, Definition, Scope, &OutNotHandled);
+			if (Accessible == EAccessible::NotHandled)
+			{
+				return false;
+			}
+			if (Accessible == EAccessible::Yes)
+			{
+				FilteredDefinitions.Add(Definition);
+			}
+		}
+		Definitions = MoveTemp(FilteredDefinitions);
+	}
+	return true;
+}
+
+bool FilterMemberDefinitions(IQueryContext& Context, const TQueryHandle<FScope>& Scope, TArray<TQueryHandle<FDefinition>>& Definitions, EAccessNotHandled& OutNotHandled)
+{
+	OutNotHandled = EAccessNotHandled::None;
+	if (Definitions.Num() > 1)
+	{
+		const TQueryHandle<FDesugaredProject> Project = GetProject(Scope);
+		TArray<TQueryHandle<FDefinition>> AccessibleDefinitions;
+		for (const TQueryHandle<FDefinition>& Definition : Definitions)
+		{
+			const EAccessible Accessible = IsAccessibleFrom(Context, Project, Definition, Scope, &OutNotHandled);
+			if (Accessible == EAccessible::NotHandled)
+			{
+				return false;
+			}
+			if (Accessible == EAccessible::Yes)
+			{
+				AccessibleDefinitions.Add(Definition);
+			}
+		}
+		if (AccessibleDefinitions.Num() > 0)
+		{
+			Definitions = MoveTemp(AccessibleDefinitions);
+		}
+	}
+	return true;
+}
+
 void ResolveIdentifierQuery(IQueryContext& Context, TOutputHandle<FResolvedIdentifier> OutHandle, TQueryHandle<FScope> Scope, uLang::CUTF8String Name, FQualifier Qualifier)
 {
 	// TODO: `Self`, `super`, `local`, the innate macros and the reserved operators, before any lookup (AnalyzeIdentifier)
@@ -569,53 +691,33 @@ void ResolveIdentifierQuery(IQueryContext& Context, TOutputHandle<FResolvedIdent
 
 	// Copied: the filters drop from it. The lookup is made for the scope's package, as _Context._Package (LSA:14805).
 	TArray<TQueryHandle<FDefinition>> Definitions = Context.Execute(ResolveDefinitionQuery, Scope, Name, Qualifier, Scope.Get()->Package).Get()->Definitions;
-	FilterByPackageVisibility(Context, Scope, Definitions);
+	const bool bFoundAny = !Definitions.IsEmpty();
 
 	FResolvedIdentifier Result;
-
-	// As the filter of AnalyzeIdentifier (LSA:14897-14937): of two or more, those that are not accessible are dropped, in order
-	// TODO: Identifier._bAllowUnrestrictedAccess, which keeps every definition (LSA:14910): the names the compiler generates
-	if (Definitions.Num() > 1)
+	if (!FilterFoundDefinitions(Context, Scope, Definitions, Result.AccessNotHandled))
 	{
-		const TQueryHandle<FDesugaredProject> Project = GetProject(Scope);
-		TArray<TQueryHandle<FDefinition>> FilteredDefinitions;
-		for (const TQueryHandle<FDefinition>& Definition : Definitions)
-		{
-			const EAccessible Accessible = IsAccessibleFrom(Context, Project, Definition, Scope);
-			if (Accessible == EAccessible::NotHandled)
-			{
-				Result.Kind = EResolvedKind::AccessNotHandled;
-				OutHandle.Finalize(MoveTemp(Result));
-				return;
-			}
-			if (Accessible == EAccessible::Yes)
-			{
-				FilteredDefinitions.Add(Definition);
-			}
-		}
-
-		if (FilteredDefinitions.Num() == 0)
-		{
-			// TODO: ErrSemantic_Inaccessible, "All references to `..` are inaccessible from context `..` in module `..`." (LSA:14919-14927)
-			Result.Kind = EResolvedKind::NotAccessible;
-			OutHandle.Finalize(MoveTemp(Result));
-			return;
-		}
-		Definitions = MoveTemp(FilteredDefinitions);
+		Result.Kind = EResolvedKind::AccessNotHandled;
+		OutHandle.Finalize(MoveTemp(Result));
+		return;
+	}
+	if (bFoundAny && Definitions.IsEmpty())
+	{
+		// TODO: ErrSemantic_Inaccessible, "All references to `..` are inaccessible from context `..` in module `..`." (LSA:14919-14927)
+		Result.Kind = EResolvedKind::NotAccessible;
+		OutHandle.Finalize(MoveTemp(Result));
+		return;
 	}
 
 	if (Definitions.Num() > 1)
 	{
-		// TODO: choose among them (RemoveAliasesOfSameType, overload sets, one type among functions and
-		// ErrSemantic_AmbiguousIdentifier in ResolveIdentifierToDefinitions, LSA:12843-13041)
+		// What a use chooses among (ResolveIdentifierToDefinitions, LSA:12951-13187): the choice reads what the use is
 		Result.Kind = EResolvedKind::MoreThanOne;
+		Result.Definitions = MoveTemp(Definitions);
 	}
 	else if (Definitions.Num() == 1)
 	{
-		// The definition itself is not opened
-		// TODO: the check of each use of the one definition a lookup leaves: ErrSemantic_Inaccessible where it is not accessible
-		// from the scope (DeferredRequireAccessible, LSA:13637), and the error for a definition of a package the scope's
-		// package does not depend on, 3507 (RequirePackageDependencyIsDeclared in RequireAccessible, LSA:1852, :2045)
+		// The definition itself is not opened. The checks of a use of it are of the analysis of a body and of the
+		// validation queries (DefinitionUseChecks.h, UseValidationQueries.h).
 		Result.Kind = EResolvedKind::Definition;
 		Result.Definition = Definitions[0];
 	}
@@ -646,6 +748,11 @@ EIdentifierLookupKind GetScopeLookupKind(const TQueryHandle<FScope>& Scope)
 	return EIdentifierLookupKind::Scope;
 }
 
+EIdentifierLookupKind GetAccessLookupKind(EAccessNotHandled NotHandled)
+{
+	return NotHandled == EAccessNotHandled::EnclosingMethod ? EIdentifierLookupKind::AccessOfEnclosingMethod : EIdentifierLookupKind::Access;
+}
+
 bool IsScopeNotHandled(EIdentifierLookupKind Kind)
 {
 	switch (Kind)
@@ -654,10 +761,15 @@ bool IsScopeNotHandled(EIdentifierLookupKind Kind)
 	case EIdentifierLookupKind::Using:
 	case EIdentifierLookupKind::SuperTypeScope:
 	case EIdentifierLookupKind::ClassMember:
+	case EIdentifierLookupKind::ModuleMember:
 	case EIdentifierLookupKind::Override:
+	case EIdentifierLookupKind::OverriddenMember:
 	case EIdentifierLookupKind::ExtensionMethod:
 	case EIdentifierLookupKind::Super:
 	case EIdentifierLookupKind::Access:
+	case EIdentifierLookupKind::AccessOfEnclosingMethod:
+	case EIdentifierLookupKind::AccessInDataSpecifier:
+	case EIdentifierLookupKind::AccessInUsingOperand:
 		return true;
 	case EIdentifierLookupKind::Qualifier:
 	case EIdentifierLookupKind::DottedName:
@@ -681,9 +793,7 @@ static bool HasSelf(const TQueryHandle<FScope>& Scope)
 	return false;
 }
 
-// As _Context._Function of the legacy analyzer is set where a name is looked up from Scope, and as GetScopeOfKind(Function)
-// of the scope finds one: inside a function, as its signature is, and the members of the class of a parametric type
-static bool HasFunction(const TQueryHandle<FScope>& Scope)
+bool HasFunction(const TQueryHandle<FScope>& Scope)
 {
 	for (TQueryHandle<FScope> Step = Scope; !Step.Identity.IsZero(); Step = Step.Get()->Parent)
 	{
@@ -695,27 +805,53 @@ static bool HasFunction(const TQueryHandle<FScope>& Scope)
 	return false;
 }
 
-EIdentifierLookupKind GetClassDefinitionsLookupKind(const FClassDefinitions& Every)
+// Why a lookup does not find what a class has of a name, where ClassDefinitionsQuery says it of the class with no override
+// link: Scope of Found. Not asked of Override, which the override links say (GetClassOverrideLookupKind), or the kinds of
+// the members (GetOverriddenMembers).
+static EIdentifierLookupKind GetClassDefinitionsLookupKind(EClassDefinitionsKind Kind)
 {
-	switch (Every.Kind)
+	switch (Kind)
 	{
 	case EClassDefinitionsKind::Found:
+	case EClassDefinitionsKind::Override:
 		break;
 	case EClassDefinitionsKind::SuperType:
-		// TODO: what a class inherits through a super type list that is not handled (SuperTypesQuery)
+		// TODO: what a class inherits through a super type list that is not handled (SuperTypesQuery), or of the name through
+		// a class that inherits from itself (InheritanceClosureQuery)
 		return EIdentifierLookupKind::SuperTypeScope;
 	case EClassDefinitionsKind::Member:
 		// TODO: a member whose form is not handled (TypeMembersQuery)
 		return EIdentifierLookupKind::ClassMember;
-	case EClassDefinitionsKind::Override:
-		// TODO: which of the definitions of the name the others hide (TryMarkOverriddenAndConstrainedDefinitionsVisited,
-		// Def.h:164-186), and the implicit qualifier of each (GetBaseOverriddenDefinition): override links
-		return EIdentifierLookupKind::Override;
 	}
 	return EIdentifierLookupKind::Scope;
 }
 
-// Whether what the classes on the walk from Scope have of Name is known: Scope, or else why not
+EIdentifierLookupKind GetClassOverrideLookupKind(IQueryContext& Context, const TQueryHandle<FDesugaredProject>& Project, const TQueryHandle<FDefinition>& Class, const uLang::CUTF8String& Name)
+{
+	const FClassDefinitions& Every = *Context.Execute(ClassDefinitionsQuery, Project, Class, Name, MAX_uint64).Get();
+	if (Every.Kind != EClassDefinitionsKind::Override)
+	{
+		return GetClassDefinitionsLookupKind(Every.Kind);
+	}
+
+	// Which of the definitions of the name the others hide (TryMarkOverriddenAndConstrainedDefinitionsVisited, Def.h:164-186),
+	// and the implicit qualifier of each (GetBaseOverriddenDefinition), are of the override links
+	// TODO: the candidate of a link where it says what is overridden with no type read (OverrideCandidatesQuery), and the
+	// link only where the candidate needs types: GetOverriddenMembers then declines a name with such a candidate alone.
+	// Every lookup from inside a class changes what it reads with it.
+	for (const FClassDefinition& Definition : Every.Definitions)
+	{
+		TQueryHandle<FDefinition> Base;
+		if (!GetBaseOverriddenDefinition(Context, Project, Definition.Definition, Base))
+		{
+			// TODO: a link that is not handled (OverrideLinksQuery)
+			return EIdentifierLookupKind::Override;
+		}
+	}
+	return EIdentifierLookupKind::Scope;
+}
+
+// Whether what the classes on the walk from Scope have of Name is known, by the override links: Scope, or else why not
 static EIdentifierLookupKind GetClassLookupKind(IQueryContext& Context, const TQueryHandle<FScope>& Scope, const uLang::CUTF8String& Name, const FQualifier& Qualifier)
 {
 	if (Qualifier.IsLocal())
@@ -731,13 +867,42 @@ static EIdentifierLookupKind GetClassLookupKind(IQueryContext& Context, const TQ
 			continue;
 		}
 
-		// Through the super types of every version: what a member overrides, and with it its implicit qualifier, is found
-		// through them all. What the walk for the scope's package finds is of these.
-		const TQueryHandle<FDesugaredProject> Project = GetProject(Step);
-		const EIdentifierLookupKind Kind = GetClassDefinitionsLookupKind(*Context.Execute(ClassDefinitionsQuery, Project, Step.Get()->Type, Name, MAX_uint64).Get());
+		// Through the super types of every version: what the walk for the scope's package finds is of these
+		const EIdentifierLookupKind Kind = GetClassOverrideLookupKind(Context, GetProject(Step), Step.Get()->Type, Name);
 		if (Kind != EIdentifierLookupKind::Scope)
 		{
 			return Kind;
+		}
+	}
+	return EIdentifierLookupKind::Scope;
+}
+
+// Whether what the modules on the walk from Scope have of Name is known: Scope, or else ModuleMember
+static EIdentifierLookupKind GetModuleLookupKind(IQueryContext& Context, const TQueryHandle<FScope>& Scope, const uLang::CUTF8String& Name, const FQualifier& Qualifier)
+{
+	if (Qualifier.IsLocal())
+	{
+		// No member of a module is local (AsQualifier)
+		return EIdentifierLookupKind::Scope;
+	}
+
+	// The modules ScopeDefinitionsQuery comes to: that of each part on the walk, and those each scope uses
+	for (TQueryHandle<FScope> Step = Scope; !Step.Identity.IsZero(); Step = Step.Get()->Parent)
+	{
+		const FScope& StepScope = *Step.Get();
+		if (StepScope.Kind == EScopeKind::ModulePart && Context.Execute(ModuleMemberQuery, StepScope.Module, Name).Get()->bNotHandled)
+		{
+			return EIdentifierLookupKind::ModuleMember;
+		}
+		if (!StepScope.UsingScopes.Identity.IsZero())
+		{
+			for (const TQueryHandle<FModuleParts>& Using : StepScope.UsingScopes.Get()->Modules)
+			{
+				if (Context.Execute(ModuleMemberQuery, Using, Name).Get()->bNotHandled)
+				{
+					return EIdentifierLookupKind::ModuleMember;
+				}
+			}
 		}
 	}
 	return EIdentifierLookupKind::Scope;
@@ -750,7 +915,87 @@ EIdentifierLookupKind GetResolveDefinitionKind(IQueryContext& Context, const TQu
 	{
 		Kind = GetClassLookupKind(Context, Scope, Name, Qualifier);
 	}
+	if (Kind == EIdentifierLookupKind::Scope)
+	{
+		Kind = GetModuleLookupKind(Context, Scope, Name, Qualifier);
+	}
 	return Kind;
+}
+
+// The walk of a lookup of Name over the classes from Scope outwards, with no override link read: the scope of the first
+// class that has not Found the name, and OutKind what it has. Null, and Found, where every class has.
+static TQueryHandle<FScope> FindClassOfNameWithNoLink(IQueryContext& Context, const TQueryHandle<FScope>& Scope, const uLang::CUTF8String& Name, EClassDefinitionsKind& OutKind)
+{
+	for (TQueryHandle<FScope> Step = Scope; !Step.Identity.IsZero(); Step = Step.Get()->Parent)
+	{
+		if (Step.Get()->Kind == EScopeKind::Class)
+		{
+			// Through the super types of every version, as GetClassLookupKind
+			OutKind = Context.Execute(ClassDefinitionsQuery, GetProject(Step), Step.Get()->Type, Name, MAX_uint64).Get()->Kind;
+			if (OutKind != EClassDefinitionsKind::Found)
+			{
+				return Step;
+			}
+		}
+	}
+	OutKind = EClassDefinitionsKind::Found;
+	return TQueryHandle<FScope>();
+}
+
+// As CClass::FindDefinitions for the context package (LegacySemanticClass.cpp:638-646), of a class that has the name with a
+// class it inherits from. What `@available` gates out is not found, and marks nothing it overrides as visited
+// (Scope.cpp:959-967): the first definition that is not gated out is found, whatever the links say of the others.
+static TArray<TQueryHandle<FDefinition>> FindVisibleClassDefinitions(IQueryContext& Context, const TQueryHandle<FScope>& Class, const uLang::CUTF8String& Name,
+	const TQueryHandle<FDesugaredPackage>& ContextPackage)
+{
+	TArray<TQueryHandle<FDefinition>> Visible;
+	const TQueryHandle<FDesugaredProject> Project = GetProject(Class);
+	for (const FClassDefinition& Definition : Context.Execute(ClassDefinitionsQuery, Project, Class.Get()->Type, Name, GetSuperTypeContextVersion(ContextPackage)).Get()->Definitions)
+	{
+		if (ContextPackage.Identity.IsZero() || IsDefinitionVisibleFromPackage(Context, Project, Definition.Definition, ContextPackage))
+		{
+			Visible.Add(Definition.Definition);
+		}
+	}
+	return Visible;
+}
+
+EIdentifierLookupKind GetResolveDefinitionKindWithNoLink(IQueryContext& Context, const TQueryHandle<FScope>& Scope, const uLang::CUTF8String& Name, const FQualifier& Qualifier,
+	const TQueryHandle<FDesugaredPackage>& ContextPackage, bool& bOutFindsClassMember)
+{
+	bOutFindsClassMember = false;
+
+	const EIdentifierLookupKind ScopeKind = GetScopeLookupKind(Scope);
+	if (ScopeKind != EIdentifierLookupKind::Scope || Qualifier.IsLocal())
+	{
+		// No member of a class is local (AsQualifier), whatever the class inherits
+		return ScopeKind;
+	}
+
+	EClassDefinitionsKind ClassKind = EClassDefinitionsKind::Found;
+	for (TQueryHandle<FScope> Class = FindClassOfNameWithNoLink(Context, Scope, Name, ClassKind); !Class.Identity.IsZero();
+		Class = FindClassOfNameWithNoLink(Context, Class.Get()->Parent, Name, ClassKind))
+	{
+		if (ClassKind != EClassDefinitionsKind::Override)
+		{
+			return GetClassDefinitionsLookupKind(ClassKind);
+		}
+		if (!Qualifier.IsUnspecified())
+		{
+			// TODO: which of the definitions has the qualifier as its implicit qualifier: that is the class of the first
+			// definition of its chain (GetImplicitQualifier, GetBaseOverriddenDefinition), which the candidates of a link say
+			// with no type read: the override candidates
+			return EIdentifierLookupKind::OverriddenMember;
+		}
+		if (FindVisibleClassDefinitions(Context, Class, Name, ContextPackage).Num() > 0)
+		{
+			bOutFindsClassMember = true;
+			return EIdentifierLookupKind::OverriddenMember;
+		}
+
+		// With none the class adds nothing, and its ScopeDefinitionsQuery reads no link
+	}
+	return GetModuleLookupKind(Context, Scope, Name, Qualifier);
 }
 
 EIdentifierLookupKind GetNameLookupKind(IQueryContext& Context, const TQueryHandle<FScope>& Scope, const uLang::CUTF8String& Name, const FQualifier& Qualifier)
@@ -781,17 +1026,39 @@ FIdentifierLookup LookupName(IQueryContext& Context, const TQueryHandle<FScope>&
 		Lookup.Resolved = *Context.Execute(ResolveIdentifierQuery, Scope, Name, Qualifier).Get();
 		if (Lookup.Resolved.Kind == EResolvedKind::AccessNotHandled)
 		{
-			Lookup.Kind = EIdentifierLookupKind::Access;
+			Lookup.Kind = GetAccessLookupKind(Lookup.Resolved.AccessNotHandled);
 			Lookup.Resolved = FResolvedIdentifier();
 		}
 	}
 	return Lookup;
 }
 
+// Whether a position looks its names up as any use does, with no rule of its own
+static bool IsLookupOfAnyUse(FLookupNameFunction LookupNameFunction)
+{
+	return LookupNameFunction == &LookupName;
+}
+
 FIdentifierLookup LookupNameWithNoAccessFilter(IQueryContext& Context, const TQueryHandle<FScope>& Scope, const uLang::CUTF8String& Name, const FQualifier& Qualifier)
 {
+	// No override link is read: the level of a definition is what a link's accessibility test asks for.
+	// TODO: a name that means members of a class that override each other, OverriddenMember: which of them is found
+	// takes the candidates of a link, with no type read. None of them is a level, a module or a class.
 	FIdentifierLookup Lookup;
-	Lookup.Kind = GetNameLookupKind(Context, Scope, Name, Qualifier);
+	const TQueryHandle<FDesugaredPackage>& Package = Scope.Get()->Package;
+	bool bFindsClassMember = false;
+	Lookup.Kind = GetResolveDefinitionKindWithNoLink(Context, Scope, Name, Qualifier, Package, bFindsClassMember);
+	if (Lookup.Kind == EIdentifierLookupKind::Scope && HasSelf(Scope))
+	{
+		// As GetNameLookupKind: the extension field name of the name is looked up too (LSA:14808-14813)
+		const uLang::CUTF8String ExtensionName = MakeExtensionFieldOpName(Name);
+		Lookup.Kind = GetResolveDefinitionKindWithNoLink(Context, Scope, ExtensionName, Qualifier, Package, bFindsClassMember);
+		if (bFindsClassMember || (Lookup.Kind == EIdentifierLookupKind::Scope && Context.Execute(ResolveDefinitionQuery, Scope, ExtensionName, Qualifier, Package).Get()->Definitions.Num() > 0))
+		{
+			// TODO: a name that an extension method has too (ResolveIdentifierToDefinitions, LSA:12843-13042): extension methods
+			Lookup.Kind = EIdentifierLookupKind::ExtensionMethod;
+		}
+	}
 	if (Lookup.Kind == EIdentifierLookupKind::Scope)
 	{
 		// Copied: the filter drops from it
@@ -800,6 +1067,7 @@ FIdentifierLookup LookupNameWithNoAccessFilter(IQueryContext& Context, const TQu
 		if (Definitions.Num() > 1)
 		{
 			Lookup.Resolved.Kind = EResolvedKind::MoreThanOne;
+			Lookup.Resolved.Definitions = MoveTemp(Definitions);
 		}
 		else if (Definitions.Num() == 1)
 		{
@@ -823,6 +1091,17 @@ static bool IsQualifierNamed(const VerseInc::CExpressionBase& Qualifier, const u
 		&& Name.ToStringView() == static_cast<const VerseInc::CExprIdentifierUnresolved&>(Qualifier)._Symbol.GetText();
 }
 
+bool IsLocalQualifier(IQueryContext& Context, const TQueryHandle<FScope>& Scope, const VerseInc::CExpressionBase& Qualifier)
+{
+	const FBuiltInQualifiers& BuiltIn = *Context.GetQueryData<FBuiltInQualifiers>();
+	if (!IsQualifierNamed(Qualifier, BuiltIn.Local) || Scope.Get()->Package.Get()->EffectiveVerseVersion < BuiltIn.LocalVersion)
+	{
+		return false;
+	}
+	const VerseInc::CExprIdentifierUnresolved& Identifier = static_cast<const VerseInc::CExprIdentifierUnresolved&>(Qualifier);
+	return !Identifier.Context() && !Identifier.Qualifier() && !Identifier.HasAttributes();
+}
+
 // The module Definition names, a module or a module alias: as CExprIdentifierModule::GetModule and CModuleAlias::Module
 static FModuleReference GetNamedModule(IQueryContext& Context, const TQueryHandle<FDefinition>& Definition, EDefinitionKind Kind)
 {
@@ -840,15 +1119,18 @@ static FModuleReference GetNamedModule(IQueryContext& Context, const TQueryHandl
 	return Module;
 }
 
-// As AnalyzeQualifier of the legacy analyzer (LSA:20750-20836), with what AnalyzeExpressionAst makes of the qualifier: a use
+// As AnalyzeQualifier of the legacy analyzer (LSA:20942-21028), with what AnalyzeExpressionAst makes of the qualifier: a use
 // that is looked up in Scope as any other
-FAnalyzedQualifier AnalyzeQualifier(IQueryContext& Context, const TQueryHandle<FScope>& Scope, const VerseInc::CExpressionBase& Expression, FLookupNameFunction LookupNameFunction)
+FAnalyzedQualifier AnalyzeQualifier(IQueryContext& Context, const TQueryHandle<FScope>& Scope, const VerseInc::CExpressionBase& Expression, FLookupNameFunction LookupNameFunction,
+	FGlitchList* Glitches)
 {
 	FAnalyzedQualifier Result;
 	if (Expression.GetNodeType() == VerseInc::EAstNodeType::Literal_Path)
 	{
-		// From the root, with no filter (LSA:20808-20825). Nothing: the error is reported in ResolvePathToLogicalScope.
-		const FPathReference Path = ResolvePathToLogicalScope(Context, Scope, static_cast<const VerseInc::CExprPath&>(Expression)._Path);
+		// From the root, with no filter (LSA:21000-21017), and with the glitches of the path (3587, 3612)
+		FGlitchList NoGlitches;
+		const FPathGlitches PathGlitches{Glitches != nullptr ? *Glitches : NoGlitches, Expression};
+		const FPathReference Path = ResolvePathToLogicalScope(Context, Scope, static_cast<const VerseInc::CExprPath&>(Expression)._Path, Glitches != nullptr ? &PathGlitches : nullptr);
 		if (Path.bNotHandled)
 		{
 			Result.Kind = EIdentifierLookupKind::Qualifier;
@@ -896,7 +1178,11 @@ FAnalyzedQualifier AnalyzeQualifier(IQueryContext& Context, const TQueryHandle<F
 		{
 			Result.Qualifier = FQualifier::Local();
 		}
-		// TODO: ErrSemantic_InvalidQualifier, "You can only use (local:) in a function."
+		else if (Glitches != nullptr)
+		{
+			ReportGlitch(*Glitches, Expression, VerseLegacy::EDiagnostic::ErrSemantic_InvalidQualifier,
+				uLang::CUTF8String("You can only use (%s:) in a function.", BuiltIn.Local.AsCString()));
+		}
 		return Result;
 	}
 
@@ -953,7 +1239,7 @@ FAnalyzedQualifier AnalyzeQualifier(IQueryContext& Context, const TQueryHandle<F
 			const FModuleParts& Parts = *Module.Module.Get();
 			Result.Qualifier = FQualifier::NominalType(Context.Execute(ModuleDefinitionQuery, Parts.Project, Parts.Path));
 		}
-		// TODO: ErrSemantic_InvalidQualifier, "Could not determine the aliased module referred to by this qualifier."
+		// An alias of no module has the unknown type, which is an error (LSA:14166-14171): nothing is reported of it
 		break;
 	}
 	case EDefinitionKind::Class:
@@ -980,7 +1266,10 @@ FAnalyzedQualifier AnalyzeQualifier(IQueryContext& Context, const TQueryHandle<F
 		break;
 	case EDefinitionKind::Enumerator:
 		// A value of its enumeration, and no type
-		// TODO: ErrSemantic_InvalidQualifier, "Could not determine the type referred to by this qualifier."
+		if (Glitches != nullptr)
+		{
+			ReportGlitch(*Glitches, Expression, VerseLegacy::EDiagnostic::ErrSemantic_InvalidQualifier, "Could not determine the type referred to by this qualifier.");
+		}
 		break;
 	case EDefinitionKind::Union:
 	case EDefinitionKind::UnionVariant:
@@ -1095,6 +1384,12 @@ static FIdentifierLookup LookupMember(IQueryContext& Context, const TQueryHandle
 	// CEnumeration::FindTypeMember, which takes no package. More than one is not filtered by the package.
 	// TODO: of a name that is called, the extension methods of the name too: extension methods
 	const uLang::CUTF8String Name(Identifier._Symbol.GetText());
+	if (Enumeration.Identity.IsZero() && Context.Execute(ModuleMemberQuery, Module, Name).Get()->bNotHandled)
+	{
+		// TODO: a declaration of the name in the module that may be no definition (ModuleMembersQuery)
+		Lookup.Kind = EIdentifierLookupKind::ModuleMember;
+		return Lookup;
+	}
 	TArray<TQueryHandle<FDefinition>> Definitions = !Enumeration.Identity.IsZero()
 		? FindEnumerationDefinitions(Context, Qualifier.IsUnspecified() ? TQueryHandle<FDesugaredProject>() : GetProject(Scope), Enumeration, Name, Qualifier, TQueryHandle<FDesugaredPackage>())
 		: FindModuleDefinitions(Context, Module, Name, Qualifier, Scope.Get()->Package);
@@ -1104,26 +1399,13 @@ static FIdentifierLookup LookupMember(IQueryContext& Context, const TQueryHandle
 	// (Deferred_ValidateAttributes); here it reads the level that is written, wherever the name is. A specifier and the operand
 	// of a `using` look their names up their own way, and are left with more than one.
 	// TODO: Identifier._bAllowUnrestrictedAccess, which keeps every definition: the names the compiler generates
-	if (Definitions.Num() > 1 && LookupNameFunction == &LookupName)
+	if (IsLookupOfAnyUse(LookupNameFunction))
 	{
-		const TQueryHandle<FDesugaredProject> Project = GetProject(Scope);
-		TArray<TQueryHandle<FDefinition>> AccessibleDefinitions;
-		for (const TQueryHandle<FDefinition>& Definition : Definitions)
+		EAccessNotHandled NotHandled = EAccessNotHandled::None;
+		if (!FilterMemberDefinitions(Context, Scope, Definitions, NotHandled))
 		{
-			const EAccessible Accessible = IsAccessibleFrom(Context, Project, Definition, Scope);
-			if (Accessible == EAccessible::NotHandled)
-			{
-				Lookup.Kind = EIdentifierLookupKind::Access;
-				return Lookup;
-			}
-			if (Accessible == EAccessible::Yes)
-			{
-				AccessibleDefinitions.Add(Definition);
-			}
-		}
-		if (AccessibleDefinitions.Num() > 0)
-		{
-			Definitions = MoveTemp(AccessibleDefinitions);
+			Lookup.Kind = GetAccessLookupKind(NotHandled);
+			return Lookup;
 		}
 	}
 
@@ -1135,6 +1417,7 @@ static FIdentifierLookup LookupMember(IQueryContext& Context, const TQueryHandle
 	else if (Definitions.Num() > 1)
 	{
 		Lookup.Resolved.Kind = EResolvedKind::MoreThanOne;
+		Lookup.Resolved.Definitions = MoveTemp(Definitions);
 	}
 	// TODO: for none, ErrSemantic_UnknownIdentifier, "Unknown member `..` in `..`." (LSA:14540-14544)
 	return Lookup;
@@ -1199,8 +1482,8 @@ FIdentifierLookup LookupIdentifier(IQueryContext& Context, const TQueryHandle<FS
 	{
 		if (IsQualifierNamed(*Identifier.Qualifier(), Context.GetQueryData<FBuiltInQualifiers>()->Super))
 		{
-			// TODO: `(super:)`, which names the function being defined and is not analyzed as a qualifier (LSA:14329-14334,
-			// 14781-14803): override links and bodies
+			// `(super:)` names the function being defined and is no qualifier of a lookup (LSA:14329-14334, 14781-14803):
+			// the analysis of an expression resolves it by the override links
 			Lookup.Kind = EIdentifierLookupKind::Qualifier;
 			return Lookup;
 		}
@@ -1227,9 +1510,15 @@ FIdentifierLookup LookupIdentifier(IQueryContext& Context, const TQueryHandle<FS
 	}
 
 	// The names AnalyzeIdentifier takes before any lookup
-	// TODO: the others of them: the innate macros, `true`, `false` and `local` (LSA:14556-14661, 14753-14775)
+	// TODO: the others of them: the innate macros, `true` and `false` (LSA:14556-14661)
 	const uLang::CUTF8String Name(Identifier._Symbol.GetText());
 	const FBuiltInQualifiers& BuiltIn = *Context.GetQueryData<FBuiltInQualifiers>();
+	if (Name == BuiltIn.Local && Scope.Get()->Package.Get()->EffectiveVerseVersion >= BuiltIn.LocalVersion)
+	{
+		// As the `local` case where it is not analyzed as a qualifier (LSA:14895-14910): an error
+		// TODO: ErrSemantic_InvalidQualifier, "You can only use (local:) in a function."; ErrSemantic_LocalMustBeUsedAsQualifier
+		return Lookup;
+	}
 	if (Name == BuiltIn.Self)
 	{
 		// As the `Self` case (LSA:14663-14699): an error, or the instance, which is no definition
@@ -1244,4 +1533,78 @@ FIdentifierLookup LookupIdentifier(IQueryContext& Context, const TQueryHandle<FS
 
 	// As ResolveDefinition with the qualifier, and FilterByPackageVisibility (LSA:14805-14815)
 	return LookupNameFunction(Context, Scope, Name, Qualifier);
+}
+
+static FOverriddenMembers GetOverriddenMembersOfName(IQueryContext& Context, const TQueryHandle<FScope>& Scope, const uLang::CUTF8String& Name)
+{
+	FOverriddenMembers Members;
+	if (GetScopeLookupKind(Scope) != EIdentifierLookupKind::Scope)
+	{
+		// No lookup is made from the scope
+		return Members;
+	}
+
+	EClassDefinitionsKind ClassKind = EClassDefinitionsKind::Found;
+	const TQueryHandle<FScope> Class = FindClassOfNameWithNoLink(Context, Scope, Name, ClassKind);
+	if (ClassKind != EClassDefinitionsKind::Override)
+	{
+		// A lookup reads no link: every class has Found the name, or the lookup stops at one with none read
+		return Members;
+	}
+
+	const FClassDefinitions& Every = *Context.Execute(ClassDefinitionsQuery, GetProject(Class), Class.Get()->Type, Name, MAX_uint64).Get();
+	const bool bData = Every.Definitions.ContainsByPredicate([](const FClassDefinition& Definition) { return Definition.Definition.Get()->Kind != EDeclarationKind::Function; });
+	Members.Kind = bData ? EOverriddenMembers::Members : EOverriddenMembers::Methods;
+	Members.Visible = FindVisibleClassDefinitions(Context, Class, Name, Scope.Get()->Package);
+	return Members;
+}
+
+FOverriddenMembers GetOverriddenMembers(IQueryContext& Context, const TQueryHandle<FScope>& Scope, const uLang::CUTF8String& Name)
+{
+	FOverriddenMembers Members = GetOverriddenMembersOfName(Context, Scope, Name);
+	if (Members.Kind == EOverriddenMembers::None && GetOverriddenMembersOfName(Context, Scope, MakeExtensionFieldOpName(Name)).Kind != EOverriddenMembers::None)
+	{
+		// A lookup of the name reads what the extension field's name means too (GetNameLookupKind)
+		Members.Kind = EOverriddenMembers::OtherName;
+	}
+	return Members;
+}
+
+EOverriddenMembers GetOverriddenMembers(IQueryContext& Context, const TQueryHandle<FScope>& Scope, const VerseInc::CExprIdentifierUnresolved& Identifier)
+{
+	// The names LookupIdentifier looks up from Scope, in its order
+	// TODO: one list of them for both: here, LookupIdentifier, AnalyzeQualifier and LookupMember each take the qualifier, the
+	// left of the dot and the names taken before any lookup apart
+	const FBuiltInQualifiers& BuiltIn = *Context.GetQueryData<FBuiltInQualifiers>();
+	const bool bHasLocal = Scope.Get()->Package.Get()->EffectiveVerseVersion >= BuiltIn.LocalVersion;
+	if (Identifier.Qualifier())
+	{
+		const VerseInc::CExpressionBase& Qualifier = *Identifier.Qualifier();
+		if (IsQualifierNamed(Qualifier, BuiltIn.Super) || (bHasLocal && IsQualifierNamed(Qualifier, BuiltIn.Local)))
+		{
+			// No name is looked up for `(super:)`, and no member of a class is local
+			return EOverriddenMembers::None;
+		}
+		if (Qualifier.GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved
+			&& GetOverriddenMembers(Context, Scope, static_cast<const VerseInc::CExprIdentifierUnresolved&>(Qualifier)) != EOverriddenMembers::None)
+		{
+			return EOverriddenMembers::OtherName;
+		}
+	}
+
+	if (Identifier.Context())
+	{
+		const VerseInc::CExpressionBase& Left = *Identifier.Context();
+		return Left.GetNodeType() == VerseInc::EAstNodeType::Identifier_Unresolved
+			&& GetOverriddenMembers(Context, Scope, static_cast<const VerseInc::CExprIdentifierUnresolved&>(Left)) != EOverriddenMembers::None
+			? EOverriddenMembers::OtherName : EOverriddenMembers::None;
+	}
+
+	const uLang::CUTF8String Name(Identifier._Symbol.GetText());
+	if ((bHasLocal && Name == BuiltIn.Local) || Name == BuiltIn.Self || Name == BuiltIn.Super)
+	{
+		// Taken before any lookup
+		return EOverriddenMembers::None;
+	}
+	return GetOverriddenMembers(Context, Scope, Name).Kind;
 }
