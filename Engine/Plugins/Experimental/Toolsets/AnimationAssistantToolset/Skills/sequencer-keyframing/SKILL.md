@@ -30,7 +30,13 @@ keys (bool, integer, string and event channels have their own operations).
    the descriptor's precision. inTime is a frame in the declared timeUnit
    (display rate by default). Each call returns a key descriptor.
 3. Interpolation is per key: SmartAuto (default), Auto, User, Break (independent
-   in/out tangents), Linear, Constant (step/hold).
+   in/out tangents), Linear, Constant (step/hold). Read and change it later with
+   GetKeyInterpolation(channel, key) / SetKeyInterpolation(channel, keys,
+   interpolation). IsKeyTangentWeighted(channel, key) /
+   SetKeyTangentWeighted(channel, keys, bWeighted) turn weighted tangents on or
+   off (on makes Auto and SmartAuto keys User; keys that were unweighted get
+   default weights). FlattenKeyTangents(channel, keys) zeroes the tangents of
+   cubic keys and leaves Linear and Constant keys alone.
 4. Edit existing keys with the key descriptor: GetKeys(channel), GetKeyTime /
    SetKeyTime, GetFloatKeyValue / SetFloatKeyValue (and Double variants),
    RemoveKey(channel, key).
@@ -107,6 +113,15 @@ clears every key selection. A curve is out of these calls once neither selects
 it. When BlendToBuffer is meant for every shown curve, call
 EmptyCurveEditorSelection first, since a curve left in the key selection would
 otherwise be the only one blended.
+
+Selected keys, also on LevelSequenceEditorSubsystem:
+SetSelectedKeysInterpolation(interpolation),
+SetSelectedKeysTangentWeighted(bWeighted) and FlattenSelectedKeyTangents act on
+the Curve Editor's selected keys when it is open and has some, otherwise on
+Sequencer's selected float and double keys, and raise when nothing is selected.
+They change keys as SetKeyInterpolation, SetKeyTangentWeighted and
+FlattenKeyTangents do. A Sequencer selection with a key on a locked section
+raises and changes no key.
 
 ### Ease curves
 
