@@ -19537,7 +19537,8 @@ private:
         else if (auto Identifier = AsNullable<CExprIdentifierData>(Value))
         {
             const CExprDataDefinition* Definition = static_cast<const CExprDataDefinition*>(Identifier->_DataDefinition.GetAstNode());
-            if (Definition && Definition->Value()->GetNodeType() == Cases<EAstNodeType::Invoke_Type, EAstNodeType::External>)
+            // The definition may have no value, e.g. `Reason:string` without an initializer.
+            if (Definition && Definition->Value() && Definition->Value()->GetNodeType() == Cases<EAstNodeType::Invoke_Type, EAstNodeType::External>)
             {
                 MaybeAppendUnsupportedAttributeValueErrors(Definition->Value());
             }
