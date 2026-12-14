@@ -11,18 +11,18 @@
 
 AUTORTFM_ENABLE void EnabledFn() {}
 AUTORTFM_OPEN void OpenFn() {}
-AUTORTFM_DISABLE void DisabledFn() {}
+AUTORTFM_DISABLE void DisabledFn() {} // #DisabledFn
 
 AUTORTFM_INFER void InferEnabledFn() { EnabledFn(); }
-AUTORTFM_INFER void InferDisabledFn() { DisabledFn(); }
+AUTORTFM_INFER void InferDisabledFn() { DisabledFn(); } // #InferDisabledFn
 
 struct FTarget
 {
     AUTORTFM_ENABLE void EnabledMethod() {}
     AUTORTFM_OPEN void OpenMethod() {}
-    AUTORTFM_DISABLE void DisabledMethod() {}
+    AUTORTFM_DISABLE void DisabledMethod() {} // #DisabledMethod
     AUTORTFM_INFER void InferEnabledMethod() { EnabledFn(); }
-    AUTORTFM_INFER void InferDisabledMethod() { DisabledFn(); }
+    AUTORTFM_INFER void InferDisabledMethod() { DisabledFn(); } // #InferDisabledMethod
 
     AUTORTFM_OVERRIDE_MAY_DISABLE virtual void VirtualMethod() {}
 };
@@ -78,22 +78,22 @@ void TestRejected(FTarget* T, void (*OpaqueFn)(), void (FTarget::*OpaqueMethod)(
     RegisterStatic(&DisabledFn); // expected-error {{cannot pass AutoRTFM-disabled function 'DisabledFn' to parameter requiring an AutoRTFM-enabled callable}}
     // expected-note@-1 {{to fix, either mark the target function AUTORTFM_ENABLE}}
     // expected-note@-2 {{see Engine/Source/Runtime/AutoRTFM/Documentation/ModesAndAttributes.md}}
-    // expected-note@13 {{declaration of AutoRTFM-disabled function 'DisabledFn' here}}
-    // expected-note@13 {{AUTORTFM_DISABLE declared here}}
+    // expected-note@#DisabledFn {{declaration of AutoRTFM-disabled function 'DisabledFn' here}}
+    // expected-note@#DisabledFn {{AUTORTFM_DISABLE declared here}}
 
     // Inferred-to-disable function pointer
     RegisterStatic(&InferDisabledFn); // expected-error {{cannot pass AutoRTFM-disabled function 'InferDisabledFn' to parameter requiring an AutoRTFM-enabled callable}}
     // expected-note@-1 {{to fix, either mark the target function AUTORTFM_ENABLE}}
     // expected-note@-2 {{see Engine/Source/Runtime/AutoRTFM/Documentation/ModesAndAttributes.md}}
-    // expected-note@16 {{declaration of AutoRTFM-disabled function 'InferDisabledFn' here}}
-    // expected-note@16 {{AUTORTFM_INFER declared here}}
+    // expected-note@#InferDisabledFn {{declaration of AutoRTFM-disabled function 'InferDisabledFn' here}}
+    // expected-note@#InferDisabledFn {{AUTORTFM_INFER declared here}}
 
     // Conditional attribute evaluates to true
     RegisterStaticCond<true>(&DisabledFn); // expected-error {{cannot pass AutoRTFM-disabled function 'DisabledFn' to parameter requiring an AutoRTFM-enabled callable}}
     // expected-note@-1 {{to fix, either mark the target function AUTORTFM_ENABLE}}
     // expected-note@-2 {{see Engine/Source/Runtime/AutoRTFM/Documentation/ModesAndAttributes.md}}
-    // expected-note@13 {{declaration of AutoRTFM-disabled function 'DisabledFn' here}}
-    // expected-note@13 {{AUTORTFM_DISABLE declared here}}
+    // expected-note@#DisabledFn {{declaration of AutoRTFM-disabled function 'DisabledFn' here}}
+    // expected-note@#DisabledFn {{AUTORTFM_DISABLE declared here}}
 
     // Null pointer
     RegisterStatic(nullptr); // expected-error {{null function pointer cannot be passed to parameter requiring an AutoRTFM-enabled callable}}
@@ -106,15 +106,15 @@ void TestRejected(FTarget* T, void (*OpaqueFn)(), void (FTarget::*OpaqueMethod)(
     RegisterMethod(T, &FTarget::DisabledMethod); // expected-error {{cannot pass AutoRTFM-disabled function 'DisabledMethod' to parameter requiring an AutoRTFM-enabled callable}}
     // expected-note@-1 {{to fix, either mark the target function AUTORTFM_ENABLE}}
     // expected-note@-2 {{see Engine/Source/Runtime/AutoRTFM/Documentation/ModesAndAttributes.md}}
-    // expected-note@22 {{declaration of AutoRTFM-disabled function 'DisabledMethod' here}}
-    // expected-note@22 {{AUTORTFM_DISABLE declared here}}
+    // expected-note@#DisabledMethod {{declaration of AutoRTFM-disabled function 'DisabledMethod' here}}
+    // expected-note@#DisabledMethod {{AUTORTFM_DISABLE declared here}}
 
     // Inferred-to-disable member function pointer
     RegisterMethod(T, &FTarget::InferDisabledMethod); // expected-error {{cannot pass AutoRTFM-disabled function 'InferDisabledMethod' to parameter requiring an AutoRTFM-enabled callable}}
     // expected-note@-1 {{to fix, either mark the target function AUTORTFM_ENABLE}}
     // expected-note@-2 {{see Engine/Source/Runtime/AutoRTFM/Documentation/ModesAndAttributes.md}}
-    // expected-note@24 {{declaration of AutoRTFM-disabled function 'InferDisabledMethod' here}}
-    // expected-note@24 {{AUTORTFM_INFER declared here}}
+    // expected-note@#InferDisabledMethod {{declaration of AutoRTFM-disabled function 'InferDisabledMethod' here}}
+    // expected-note@#InferDisabledMethod {{AUTORTFM_INFER declared here}}
 
     // Opaque member function pointer
     RegisterMethod(T, OpaqueMethod); // expected-error {{cannot verify AutoRTFM mode of indirect function pointer passed to parameter requiring an AutoRTFM-enabled callable}}
