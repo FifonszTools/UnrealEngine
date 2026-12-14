@@ -853,6 +853,48 @@ void FBlueprintToolsetSpec::Define()
 			TestEqual(TEXT("Idempotent"), First, Second);
 		});
 
+		It(TEXT("AddEvent replaces the disabled ghost event a new Actor Blueprint starts with"), [this]()
+		{
+			UBlueprint* Blueprint = CreateActorBlueprint();
+			UEdGraph* Graph = EventGraph(Blueprint);
+			const auto TickNodes = [Graph]()
+			{
+				TArray<UEdGraphNode*> Found;
+				for (UEdGraphNode* Node : Graph->Nodes)
+				{
+					if (Node && UBlueprintEditorLibrary::GetNodeReference(Node) == TEXT("entry self.ReceiveTick"))
+					{
+						Found.Add(Node);
+					}
+				}
+				return Found;
+			};
+			const TArray<UEdGraphNode*> Before = TickNodes();
+			if (!TestTrue(TEXT("The new Blueprint has a ghost ReceiveTick"), Before.Num() == 1 && Before[0]->IsAutomaticallyPlacedGhostNode()))
+			{
+				return;
+			}
+
+			UEdGraphNode* Node = UBlueprintToolset::AddEvent(Blueprint, TEXT("ReceiveTick"), FIntPoint(0, 2000));
+			if (!TestNotNull(TEXT("Created"), Node))
+			{
+				return;
+			}
+			TestFalse(TEXT("Not a ghost"), Node->IsAutomaticallyPlacedGhostNode());
+			TestTrue(TEXT("Enabled"), Node->IsNodeEnabled());
+			TestEqual(TEXT("Placed where asked"), NodeInfo(Node).Position, FIntPoint(0, 2000));
+			const TArray<UEdGraphNode*> After = TickNodes();
+			TestTrue(TEXT("The ghost is gone"), After.Num() == 1 && After[0] == Node);
+			TestEqual(TEXT("Idempotent"), UBlueprintToolset::AddEvent(Blueprint, TEXT("ReceiveTick"), {}), Node);
+
+			// The compiler leaves out an event with nothing wired to it.
+			UEdGraphNode* Body = PlaceNode(Graph, TEXT("KismetSystemLibrary.PrintString"), FIntPoint(300, 2000));
+			Connect(FindPin(NodeInfo(Node), TEXT("then"), false).PinId, FindPin(NodeInfo(Body), TEXT("execute"), true).PinId);
+			UBlueprintToolset::CompileBlueprint(Blueprint, false);
+			TestNotNull(TEXT("The compiled class has the event"),
+				Blueprint->GeneratedClass->FindFunctionByName(TEXT("ReceiveTick"), EIncludeSuperFlag::ExcludeSuper));
+		});
+
 		It(TEXT("AddEvent creates a custom event from Custom|Name, preserving reserved characters, idempotently"), [this]()
 		{
 			UBlueprint* Blueprint = CreateActorBlueprint();

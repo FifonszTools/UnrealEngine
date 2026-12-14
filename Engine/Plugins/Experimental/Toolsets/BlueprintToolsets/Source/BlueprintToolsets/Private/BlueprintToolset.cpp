@@ -1462,7 +1462,10 @@ UEdGraphNode* UBlueprintToolset::AddEvent(UBlueprint* Blueprint, const FString& 
 		}
 		for (UEdGraphNode* Existing : Graph->Nodes)
 		{
-			if (Existing && UBlueprintEditorLibrary::GetNodeReference(Existing).Equals(EntryReference, ESearchCase::CaseSensitive))
+			// A ghost is the disabled placeholder a new Blueprint starts with; CreateEntryPoint replaces it, as placing the
+			// event from the palette does.
+			if (Existing && !Existing->IsAutomaticallyPlacedGhostNode()
+				&& UBlueprintEditorLibrary::GetNodeReference(Existing).Equals(EntryReference, ESearchCase::CaseSensitive))
 			{
 				return Existing;
 			}
