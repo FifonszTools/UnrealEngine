@@ -14,6 +14,7 @@ import { BranchDefs } from './branchdefs'
 import { BranchGraph } from './branchgraph'
 import { IPC, OperationReturnType } from './ipc'
 import { EDGE_OP_REQUIRES, NODE_OP_REQUIRES } from './mcp-tools'
+import { makeShelfMoveButtons } from './notifications'
 import { RoboArgs } from './roboargs'
 import { Session } from './session'
 import { dispatchSlackInteractivePayload } from './slack-actions'
@@ -476,6 +477,22 @@ export async function runTests(parentLogger: ContextualLogger) {
 		`a Slack acknowledge must succeed, saw ${slackCalls.length && slackCalls[0].statusCode} ` +
 		`${slackCalls.length && slackCalls[0].message}`)
 	assert(acknowledgedNodes.includes('RESTRICTED:Main'), 'and the acknowledge reaches the bot')
+
+	testName = 'a Move to workspace button reaches move_shelf with what the button carries'
+	const moveCalls: {msg: string, args?: any[]}[] = []
+	const moveButton = makeShelfMoveButtons({bot: 'BOT', node: 'Main', edge: 'Dev', shelfCl: 77, from: 'ws-a', workspaces: ['ws-b']}, 'http://host').elements[0]
+	await dispatchSlackInteractivePayload({
+		type: 'block_actions',
+		user: {id: 'U123', name: 'slack.fte'},
+		actions: [{action_id: moveButton.action_id, value: moveButton.value}]
+	} as any, {...slackContext, sendMessage: async (msg: string, args?: any[]) => { moveCalls.push({msg, args}); return {statusCode: 200, message: 'ok'} }})
+	// stops at the IPC message: move_shelf's own checks are covered by the functional tests
+	const moveArgs = moveCalls.length === 1 ? moveCalls[0].args || [] : []
+	const moveQuery = moveArgs[4] || {}
+	assert(moveCalls.length === 1 && moveCalls[0].msg === 'doEdgeOp'
+		&& moveArgs[0] === 'BOT' && moveArgs[1] === 'Main' && moveArgs[2] === 'Dev' && moveArgs[3] === 'move_shelf'
+		&& moveQuery.who === 'slack.fte' && moveQuery.cl === '77' && moveQuery.from === 'ws-a' && moveQuery.workspace === 'ws-b',
+		`the button's shelf and workspaces reach move_shelf, saw ${JSON.stringify(moveCalls)}`)
 
 	// The persisted state is keyed by node, so it is filtered per node rather than
 	// refused wholesale: a caller may legitimately see some of a bot's nodes.

@@ -258,6 +258,15 @@ export class Perforce {
 		return result.user as string
 	}
 
+	// A pending changelist's workspace, owner and shelved files, read on this server
+	async shelf(cl: number) {
+		const result = (await this.execAndParseArray(['describe', '-s', '-S', cl.toString()], undefined,
+			{expected: {change: 'integer', user: 'string', client: 'string'}}, {optional: {depotFile: 'string', action: 'string'}}))[0]
+		const entries = (result.entries || []) as {depotFile?: string, action?: string}[]
+		return {client: result.client as string, user: result.user as string,
+			files: entries.map(entry => entry.depotFile || ''), actions: entries.map(entry => entry.action || '')}
+	}
+
 	private parseValue(key: string, value: any, parseOptions?: ParseOptions)
 	{
 		if (parseOptions) {

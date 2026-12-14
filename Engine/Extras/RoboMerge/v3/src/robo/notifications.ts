@@ -8,12 +8,12 @@ import { ContextualLogger, sanitizeError } from '../common/logger';
 import { ExclusiveFileDetails, PerforceContext } from '../common/perforce';
 import { Blockage, Branch, BranchArg, BranchGraphInterface, EditableBranch, ExclusiveLockInfo, Failure, ForcedCl, MergeAction, NagBlockageEvent, NodeOpUrlGenerator, PauseEvent, TemporaryGateEvent, resolveBranchArg, getDisplayNameFromBranchArg } from './branch-interfaces';
 import { PersistentConflict, Resolution } from './conflict-interfaces';
-import { BlockageStatusChangedEvent, BotEventHandler, BotEvents, BotEventTriggers, UserNotificationEvent } from './events';
+import { BlockageStatusChangedEvent, BotEventHandler, BotEvents, BotEventTriggers, ShelfMoveOffer, UserNotificationEvent } from './events';
 import { NodeBot } from './nodebot';
 import { PersistedSlackMessage, PersistedSlackMessages } from './persistedmessages';
 import { RoboArgs } from './roboargs';
 import { BlockageNodeOpParams, BlockageNodeOpUrls } from './roboserver';
-import { Slack, SlackActionsBlock, SlackAttachment, SlackFile, SlackInteractiveButton, SlackLinkButtonsAttachment, SlackMessageField, SlackMessage, SlackMessageStyles } from './slack';
+import { MOVE_SHELF_ACTION_PREFIX, Slack, SlackActionsBlock, SlackAttachment, SlackFile, SlackInteractiveButton, SlackLinkButtonsAttachment, SlackMessageField, SlackMessage, SlackMessageStyles } from './slack';
 import { WebServer } from '../common/webserver'
 import { DummySlackApp } from '../common/dummyslackserver'
 
@@ -613,6 +613,22 @@ export function swarmURLForBranch(branch?: Branch): string | undefined {
 	return PerforceContext.getServerConfig(branch?.config?.streamServer)?.swarmURL
 }
 
+// Slack limits: 25 elements in an actions block, 75 characters of button text
+const SLACK_MAX_BLOCK_ELEMENTS = 25
+const SLACK_MAX_BUTTON_TEXT = 75
+
+export function makeShelfMoveButtons(offer: ShelfMoveOffer, host: string): SlackActionsBlock {
+	return {
+		type: 'actions',
+		elements: offer.workspaces.slice(0, SLACK_MAX_BLOCK_ELEMENTS).map((workspace, index) => ({
+			type: 'button',
+			text: { type: 'plain_text', text: `Move to ${workspace}`.slice(0, SLACK_MAX_BUTTON_TEXT) },
+			action_id: MOVE_SHELF_ACTION_PREFIX + index,
+			value: JSON.stringify({ host, bot: offer.bot, branch: offer.node, edge: offer.edge, cl: offer.shelfCl, from: offer.from, workspace })
+		}))
+	}
+}
+
 export type BlockageEmailer = (blockage: Blockage) => Promise<void>
 export type UserNotificationEmailer = (notification: UserNotificationEvent) => Promise<void>
 
@@ -778,6 +794,10 @@ export class BotNotifications implements BotEventHandler {
 
 		const post = async () => {
 			const dm: SlackMessage = { text: n.slackText, style: n.slackStyle, channel: '', mrkdwn: true }
+			// in an attachment: Slack draws top-level blocks above the DM's text
+			if (n.shelfMoves && RoboArgs.hasSocketMode) {
+				dm.attachments = [{ color: n.slackStyle || 'good', blocks: [makeShelfMoveButtons(n.shelfMoves, this.externalRobomergeUrl)] }]
+			}
 			const timestamp = await slackMessages.postDM(whoEmail, n.cl, n.sourceBranch, dm, false)
 			if (!timestamp) {
 				return 'the user was not found in Slack or the post failed'
@@ -1865,6 +1885,31 @@ async function testUserNotificationRouting(unitTestLogger: ContextualLogger) {
 	return failed
 }
 
+// One button per workspace, within Slack's limits, each naming its shelf and workspace
+function testShelfMoveButtons(unitTestLogger: ContextualLogger) {
+	const longName = 'w'.repeat(100)
+	const workspaces = [longName, ...Array.from({length: 30}, (_, i) => `ws${i}`)]
+	const block = makeShelfMoveButtons({bot: 'B', node: 'Main', edge: 'Dev', shelfCl: 42, from: 'now', workspaces}, 'http://host')
+	const first = JSON.parse(block.elements[0].value)
+	const ids = new Set(block.elements.map(e => e.action_id))
+	const checks: [string, boolean][] = [
+		['at most 25 buttons', block.elements.length === 25],
+		['action_ids unique and prefixed', ids.size === 25 && [...ids].every(id => id.startsWith(MOVE_SHELF_ACTION_PREFIX))],
+		['button text cut to 75 characters', block.elements[0].text.text.length === 75],
+		['value has the full workspace name and the shelf', first.workspace === longName && first.cl === 42 && first.from === 'now'
+			&& first.bot === 'B' && first.branch === 'Main' && first.edge === 'Dev' && first.host === 'http://host'],
+	]
+	let failed = 0
+	for (const [name, ok] of checks) {
+		if (!ok) {
+			++failed
+			unitTestLogger.error(`Shelf move buttons: ${name}`)
+		}
+	}
+	unitTestLogger.info(`Shelf move buttons: ${checks.length - failed} out of ${checks.length} correct`)
+	return failed
+}
+
 // A silent pause, unpause, forced last CL or temporary gate change makes no Slack post; the same without silent does.
 function testSilentEvents(unitTestLogger: ContextualLogger) {
 	let posts = 0
@@ -2140,7 +2185,7 @@ export async function runTests(parentLogger: ContextualLogger) {
 
 	const total = tests.length + shelfTests.length + outsideTests.length
 	unitTestLogger.info(`Resolution format: ${passed} out of ${total} correct`)
-	return total - passed + await testUserNotificationRouting(unitTestLogger) + testSilentEvents(unitTestLogger)
+	return total - passed + await testUserNotificationRouting(unitTestLogger) + testSilentEvents(unitTestLogger) + testShelfMoveButtons(unitTestLogger)
 		+ await testBlockageDetailsFile(unitTestLogger) + await testResolvingChangeEdit(unitTestLogger) + testDashboardUrls(unitTestLogger)
 }
 

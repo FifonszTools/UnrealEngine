@@ -120,6 +120,7 @@ export interface DescribeEntry {
 
 export interface DescribeResult {
 	user: string
+	client?: string
 	status: string
 	description: string
 	path: string
@@ -391,6 +392,7 @@ export interface EditChangeOpts {
 	newWorkspace?: string
 	newDescription?: string
 	changeSubmitted?: boolean
+	force?: boolean // -f: a pending changelist someone else owns
 	edgeServerAddress?: string
 }
 
@@ -422,6 +424,7 @@ export interface DescribeOpts {
 	maxFiles?: number		// -m: stop after this many files (bounds a huge/populate CL)
 	includeShelved?: boolean	// -S: include shelved files
 	originalNumber?: boolean	// -O: find the changelist by the number it had before a submit renumbered it
+	serverAddress?: string		// the edge server a pending changelist lives on
 }
 
 export interface SyncParams {
@@ -2019,10 +2022,11 @@ export class PerforceContext {
 
 	// delete a CL
 	// output format is just error or not
-	async deleteCl(roboWorkspace: RoboWorkspace, changelist: number, edgeServerAddress?: string) {
+	// force: a changelist someone else owns
+	async deleteCl(roboWorkspace: RoboWorkspace, changelist: number, edgeServerAddress?: string, force = false) {
 		let output = ''
 		try {
-			output = await this._execP4(roboWorkspace, ["change", "-d", changelist.toString()], {serverAddress: edgeServerAddress})
+			output = await this._execP4(roboWorkspace, ["change", "-d", ...(force ? ['-f'] : []), changelist.toString()], {serverAddress: edgeServerAddress})
 		}
 		catch (reason) {
 			if (!isExecP4Error(reason)) {
@@ -2300,9 +2304,10 @@ export class PerforceContext {
 
 	// shelve a CL
 	// output format is just error or not
-	async unshelve(roboWorkspace: RoboWorkspace, changelist: number, intoChangelist = changelist) {
+	async unshelve(roboWorkspace: RoboWorkspace, changelist: number, intoChangelist = changelist, edgeServerAddress?: string) {
 		try {
-			await this._execP4(roboWorkspace, ['unshelve', '-s', changelist.toString(), '-f', '-c', intoChangelist.toString()])
+			await this._execP4(roboWorkspace, ['unshelve', '-s', changelist.toString(), '-f', '-c', intoChangelist.toString()],
+				{serverAddress: edgeServerAddress})
 		}
 		catch (reason) {
 			if (!isExecP4Error(reason)) {
@@ -2547,7 +2552,8 @@ export class PerforceContext {
 			...(opts?.includeShelved ? ['-S'] : []),
 			...(opts?.originalNumber ? ['-O'] : []),
 			cl.toString()]
-		let result = (await this.execAndParseArray(null, args, undefined, undefined, describeEntryExpectedShape))[0]
+		let result = (await this.execAndParseArray(null, args, opts?.serverAddress ? {serverAddress: opts.serverAddress} : undefined,
+			undefined, describeEntryExpectedShape))[0]
 		result.user = result.user || ''
 		result.status = result.status || ''
 		result.description = result.desc || ''
@@ -2615,7 +2621,7 @@ export class PerforceContext {
 		}
 
 		// run the P4 change command to update
-		const changeFlag = opts.changeSubmitted ? '-f' : '-u';
+		const changeFlag = opts.changeSubmitted || opts.force ? '-f' : '-u';
 		this.logger.info(`Executing: 'p4 change -i ${changeFlag}' to edit CL ${changelist}`);
 
 		await this._execP4(workspace, ['change', '-i', changeFlag],

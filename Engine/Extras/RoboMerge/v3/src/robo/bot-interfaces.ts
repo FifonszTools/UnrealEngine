@@ -77,6 +77,8 @@ export interface EdgeBotInterface {
 	getIPCControls(): IPCControls
 
 	bypassGateWindow(sense: boolean): void
+	// workspace has been checked: its owner's or a privileged caller's, on the target stream
+	moveShelf(shelfCl: number, from: string, workspace: string, privileged: boolean): Promise<{statusCode: number, message: string}>
 }
 
 export interface NodeBotInterface extends NodeBotIPC {

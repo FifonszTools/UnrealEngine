@@ -35,6 +35,9 @@ export interface SlackInteractiveButton {
 	style?: 'primary' | 'danger'
 }
 
+// Buttons that move a shelf to another workspace: action_ids must be unique in a block, so each is numbered
+export const MOVE_SHELF_ACTION_PREFIX = 'move_shelf_'
+
 // https://api.slack.com/reference/block-kit/blocks#actions
 export interface SlackActionsBlock {
 	type: 'actions'
@@ -70,7 +73,8 @@ export interface SlackAttachment {
 	text?: string
 	color?: string
 	pretext?: string
-	mrkdwn_in: string[] // ["pretext", "text", "fields"]
+	mrkdwn_in?: string[] // ["pretext", "text", "fields"]
+	blocks?: SlackActionsBlock[] // Slack refuses mrkdwn_in alongside blocks
 }
 
 export interface SlackLinkButtonsAttachment extends SlackAttachment {

@@ -9,7 +9,7 @@ import { Message, OperationReturnType } from './ipc';
 export const OPERATIONS: ReadonlySet<string> = new Set(['pause', 'unpause', 'retry', 'skip', 'set_last_cl', 'set_gate_cl',
 	'set_temp_gate', 'remove_temp_gate', 'reconsider', 'acknowledge', 'unacknowledge', 'create_shelf', 'verifystomp',
 	'stompchanges', 'verifyunlock', 'unlockchanges', 'approve', 'submit_shelf', 'approveinfo', 'bypassgatewindow',
-	'schedule_shelves', 'unschedule_shelves'])
+	'schedule_shelves', 'unschedule_shelves', 'move_shelf'])
 
 // op is the caller's own when it names one (an MCP tool), else the message's name; a node or edge operation
 // replaces the message's name or follows the tool's ("node_op.pause"). A Slack action names its user only in its arguments.

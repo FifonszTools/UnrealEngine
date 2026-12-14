@@ -128,12 +128,14 @@ EOF
         #   startup.2        — archive (file content) pull thread
         #   serviceUser      — user the pull thread authenticates as. Security is
         #                      level 0 here so no ticket is needed; reuse robomerge.
+        #   dm.shelve.promote - every shelf goes to the commit server too, as on production edges
         P4PORT=:1666 p4 -u root configure set "${EDGE_SERVER_ID}#P4TARGET=${COMMIT_HOST}"
         P4PORT=:1666 p4 -u root configure set "${EDGE_SERVER_ID}#db.replication=readonly"
         P4PORT=:1666 p4 -u root configure set "${EDGE_SERVER_ID}#lbr.replication=readonly"
         P4PORT=:1666 p4 -u root configure set "${EDGE_SERVER_ID}#serviceUser=robomerge"
         P4PORT=:1666 p4 -u root configure set "${EDGE_SERVER_ID}#startup.1=pull -i 1"
         P4PORT=:1666 p4 -u root configure set "${EDGE_SERVER_ID}#startup.2=pull -u -i 1"
+        P4PORT=:1666 p4 -u root configure set "${EDGE_SERVER_ID}#dm.shelve.promote=1"
 
         # Restart p4d so it re-reads its server spec and adopts the commit-server
         # role. Without this, the running p4d is still in "standard" mode and refuses

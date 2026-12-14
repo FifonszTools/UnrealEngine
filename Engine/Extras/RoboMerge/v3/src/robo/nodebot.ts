@@ -17,7 +17,7 @@ import { GetStompVerificationResult, MergeConflictAdditionalInformation, MergeAc
 import { resolveBranchArg, ResolveResultAdditionalInfo, StompedRevision, StompVerification, StompVerificationFile, UnlockVerification }  from './branch-interfaces';
 import { Conflicts, normalizeForFingerprint } from './conflicts';
 import { EdgeBot, EdgeMergeResults } from './edgebot';
-import { BotEventTriggers, UserNotificationEvent } from './events';
+import { BotEventTriggers, ShelfMoveOffer, UserNotificationEvent } from './events';
 import { GraphBot } from './graphbot';
 import { Session } from './session';
 import { makeClLink, makePlainClLink, slackEscape, postToRobomergeAlerts, SlackMessages, swarmURLForBranch } from './notifications';
@@ -2718,6 +2718,7 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 		let showStillBlockedMessage = pendingChange.change.forceCreateAShelf && pendingChange.action.mergeMode !== 'manual'
 			&& !pendingChange.change.skipAfterShelf
 
+		const shelfMoves = await this.shelfMoveOffer(pendingChange, owner)
 		const created = `Robomerge has created shelf CL ${pendingChange.newCl}${shelfPlace(pendingChange, owner)} ` +
 			`for merging source CL ${pendingChange.change.source_cl} (${this.fullName}).${shelfNotHandedOver(pendingChange)}`
 		const stillBlocked = 'Creating a shelf does not skip or unblock robomerge. It is still time sensitive that you resolve the conflict and submit, or skip the conflict.'
@@ -2731,8 +2732,43 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 			slackText: `${created}\n\`\`\`\n${slackEscape(pendingChange.change.description).replace(/`{3,}/g, "'''")}\n\`\`\`` +
 				(showStillBlockedMessage ? `\n\n*${stillBlocked}*` : ''),
 			emailIntro: created + (showStillBlockedMessage ? `\n\n${stillBlocked}` : ''),
-			emailBody: `${pendingChange.change.source_cl}:\n${pendingChange.change.description}`
+			emailBody: `${pendingChange.change.source_cl}:\n${pendingChange.change.description}`,
+			shelfMoves
 		})
+	}
+
+	/**
+	 * The shelf owner's other workspaces on the target stream, when RoboMerge chose the shelf's workspace
+	 * from several (a named workspace was the caller's choice). Only for the shelf owner, who is the one
+	 * allowed to move it. Undefined when there's nothing to offer.
+	 */
+	private async shelfMoveOffer(pending: PendingChange, notified: string): Promise<ShelfMoveOffer | undefined> {
+		const change = pending.change
+		const target = pending.action.branch
+		const stream = (target.stream || '').toLowerCase()
+		const current = change.targetWorkspaceForShelf
+		if (pending.newCl <= 0 || !change.shelfOwner || change.shelfOwner.toLowerCase() !== notified.toLowerCase()
+			|| !current || !stream || (change.targetWorkspaceStream || '').toLowerCase() !== stream) {
+			return undefined
+		}
+		try {
+			const p4 = PerforceContext.getServerContext(this.nodeBotLogger, target.config.streamServer)
+			const candidates = (await p4util.getWorkspacesForUser(p4, change.shelfOwner))
+				.filter(ws => (ws.Stream || '').toLowerCase() === stream && ws.client.toLowerCase() !== current.toLowerCase())
+			// as chooseBestWorkspaceForUser does, leave out workspaces on a server RoboMerge can't reach
+			const workspaces: string[] = []
+			for (const ws of candidates) {
+				if (await p4.getWorkspaceEdgeServer(ws.client) !== false) {
+					workspaces.push(ws.client)
+				}
+			}
+			return workspaces.length === 0 ? undefined
+				: {bot: this.graphBotName, node: this.branch.name, edge: target.name, shelfCl: pending.newCl, from: current, workspaces}
+		}
+		catch (err) {
+			this.nodeBotLogger.printException(err, `Listing ${change.shelfOwner}'s workspaces for shelf CL ${pending.newCl} failed`)
+			return undefined
+		}
 	}
 
 	// Called by the edge bot when a 'Shelve & Skip' request could not create its shelf. The skip
@@ -3429,7 +3465,8 @@ export class NodeBot extends PerforceStatefulBot implements NodeBotInterface {
 				slackStyle: SlackMessageStyles.WARNING,
 				emailIntro: ERROR_EMAIL_INTRO,
 				emailBody: compose(false),
-				details: failure.details
+				details: failure.details,
+				shelfMoves: postIntegrate ? await this.shelfMoveOffer(pending, owner) : undefined
 			})
 			return { isNew: false, notified: Promise.resolve() }
 		}

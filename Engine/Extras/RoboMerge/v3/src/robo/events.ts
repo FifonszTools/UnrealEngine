@@ -47,6 +47,17 @@ export interface UserNotificationEvent {
 	emailBody: string
 	/** Sent as a file in the DM thread, or appended to the email body */
 	details?: string
+	/** Slack only: buttons that move the shelf to one of these workspaces */
+	shelfMoves?: ShelfMoveOffer
+}
+export interface ShelfMoveOffer {
+	bot: string
+	node: string
+	edge: string
+	shelfCl: number
+	/** The workspace the shelf is in now */
+	from: string
+	workspaces: string[]
 }
 type OnUserNotification = (arg: UserNotificationEvent) => void
 

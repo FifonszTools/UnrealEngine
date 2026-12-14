@@ -2400,6 +2400,131 @@ class EdgeBotImpl extends PerforceStatefulBot {
 		return await p4util.isPerforceUser(p4, requester) ? requester : null
 	}
 
+	/**
+	 * Moves a pending shelf in `from` to `workspaceName`, another workspace of the shelf's owner (IPC has checked
+	 * the workspace). On the same server only the changelist's workspace changes. Across servers the shelf is
+	 * copied to a new changelist on the workspace's server and the old one is deleted. p4 runs in robomerge's
+	 * own workspaces (the owner's may be locked or tied to a host), and the changelist is checked under the
+	 * edge's client lock, so no other RoboMerge operation moves it meanwhile. privileged: the caller may be
+	 * told who owns a changelist that isn't theirs.
+	 */
+	async moveShelf(shelfCl: number, fromName: string, workspaceName: string, privileged: boolean): Promise<{statusCode: number, message: string}> {
+		const p4 = PerforceContext.getServerContext(this.edgeBotLogger, this.targetBranch.config.streamServer)
+		const [from, workspace] = await Promise.all([p4util.getWorkspaceByName(p4, fromName), p4util.getWorkspaceByName(p4, workspaceName)])
+		if (!from || !workspace) {
+			return {statusCode: 400, message: `No workspace named '${from ? workspaceName : fromName}'`}
+		}
+		if (from.client.toLowerCase() === workspace.client.toLowerCase()) {
+			return {statusCode: 400, message: `Shelf CL ${shelfCl} is already in ${workspace.client}`}
+		}
+		const [fromEdge, toEdge] = await Promise.all([p4.getWorkspaceEdgeServer(from.client), p4.getWorkspaceEdgeServer(workspace.client)])
+		if (fromEdge === false || toEdge === false) {
+			return {statusCode: 400, message: `RoboMerge can't reach the server ${fromEdge === false ? from.client : workspace.client} is on`}
+		}
+		return this.withExclusiveClient(() => this.moveShelfHoldingClient(p4, shelfCl, from.client, fromEdge, workspace.client, toEdge,
+			workspace.Owner || '', privileged))
+	}
+
+	private async moveShelfHoldingClient(p4: PerforceContext, shelfCl: number, from: string, fromEdge: EdgeServer | null,
+			workspace: string, toEdge: EdgeServer | null, owner: string, privileged: boolean) {
+		const refuse = (message: string) => ({statusCode: 400, message})
+		const fromAddress = fromEdge ? fromEdge.address : undefined
+
+		let describeError = ''
+		const opened = await p4.describe(shelfCl, {serverAddress: fromAddress}).catch(err => {
+			describeError = p4ErrorMessage(err)
+			this.edgeBotLogger.warn(sanitizeError(`Describing CL ${shelfCl} to move it failed: ${describeError}`))
+			return null
+		})
+		if (!opened || opened.status !== 'pending' || (opened.client || '').toLowerCase() !== from.toLowerCase()
+			|| opened.user.toLowerCase() !== owner.toLowerCase()) {
+			// the caller's own changelist, or a privileged caller, can be described
+			const detail = !opened ? (privileged ? ` (${describeError})` : '')
+				: privileged || opened.user.toLowerCase() === owner.toLowerCase() ? ` (it's ${opened.status} in ${opened.client}, owned by ${opened.user})` : ''
+			return refuse(`CL ${shelfCl} isn't a pending changelist of ${owner} in ${from}${detail}`)
+		}
+		if (opened.entries.length > 0) {
+			return refuse(`CL ${shelfCl} has files open in ${from}: revert them first`)
+		}
+		const shelved = await p4.describe(shelfCl, {serverAddress: fromAddress, includeShelved: true})
+		if (shelved.entries.length === 0) {
+			return refuse(`CL ${shelfCl} has no shelved files`)
+		}
+		const root = this.targetBranch.rootPath.replace(/\.\.\.$/, '').toLowerCase()
+		if (shelved.entries.some(entry => !(entry.depotFile || '').toLowerCase().startsWith(root))) {
+			return refuse(`CL ${shelfCl} has files outside ${this.targetBranch.name}`)
+		}
+
+		let fromRobo: string
+		try {
+			fromRobo = await this.getWorkspace(fromEdge || undefined, p4)
+		}
+		catch (err) {
+			this.edgeBotLogger.printException(err, `Preparing to move shelf CL ${shelfCl} failed`)
+			return {statusCode: 500, message: `Could not move CL ${shelfCl}: ${p4ErrorMessage(err)}`}
+		}
+
+		if ((fromEdge ? fromEdge.id : '').toLowerCase() === (toEdge ? toEdge.id : '').toLowerCase()) {
+			try {
+				await p4.editChange(fromRobo, shelfCl, {newWorkspace: workspace, force: true, edgeServerAddress: fromAddress})
+			}
+			catch (err) {
+				this.edgeBotLogger.printException(err, `Moving shelf CL ${shelfCl} to ${workspace} failed`)
+				return {statusCode: 500, message: `Perforce refused to move CL ${shelfCl}: ${p4ErrorMessage(err)}`}
+			}
+			this.edgeBotLogger.info(`Moved shelf CL ${shelfCl} from ${from} to ${workspace}`)
+			return {statusCode: 200, message: `Moved shelf CL ${shelfCl} to ${workspace}`}
+		}
+		return this.copyShelf(p4, shelfCl, shelved, owner, from, fromRobo, fromEdge, workspace, toEdge)
+	}
+
+	private async copyShelf(p4: PerforceContext, shelfCl: number, shelved: DescribeResult, owner: string,
+			from: string, fromRobo: string, fromEdge: EdgeServer | null, workspace: string, toEdge: EdgeServer | null) {
+		const toAddress = toEdge ? toEdge.address : undefined
+		const fromAddress = fromEdge ? fromEdge.address : undefined
+		let roboWorkspace = ''
+		let newCl = -1
+		try {
+			// edge servers promote every shelf, so any server can unshelve it
+			roboWorkspace = await this.getWorkspace(toEdge || undefined, p4)
+			newCl = await p4.new_cl(roboWorkspace, shelved.description, undefined, toAddress,
+				shelved.changeType === 'restricted' ? 'restricted' : 'public')
+			await p4.unshelve(roboWorkspace, shelfCl, newCl, toAddress)
+			if (!await p4.shelve(roboWorkspace, newCl, toAddress)) {
+				throw new Error(`No files to shelve after unshelving CL ${shelfCl}`)
+			}
+			// the old shelf is deleted next, so the copy must have all of it
+			const copied = await p4.describe(newCl, {serverAddress: toAddress, includeShelved: true})
+			if (copied.entries.length !== shelved.entries.length) {
+				throw new Error(`CL ${newCl} has ${copied.entries.length} shelved file(s), CL ${shelfCl} has ${shelved.entries.length}`)
+			}
+			await p4.revert(roboWorkspace, newCl, ['-w'], toAddress)
+			await p4.editOwner(roboWorkspace, newCl, owner, {newWorkspace: workspace, edgeServerAddress: toAddress})
+		}
+		catch (err) {
+			this.edgeBotLogger.printException(err, `Copying shelf CL ${shelfCl} to ${workspace} failed`)
+			if (newCl > 0) {
+				await p4.delete_shelved(roboWorkspace, newCl, toAddress).catch(() => {})
+				await p4.revert(roboWorkspace, newCl, ['-w'], toAddress)
+					.then(() => p4.deleteCl(roboWorkspace, newCl, toAddress))
+					.catch(cleanupErr => this.edgeBotLogger.printException(cleanupErr, `Failed to clean up CL ${newCl}`))
+			}
+			return {statusCode: 500, message: `Could not copy shelf CL ${shelfCl} to ${workspace}: ${p4ErrorMessage(err)}`}
+		}
+
+		let moved = `Moved shelf CL ${shelfCl} to ${workspace} as CL ${newCl}`
+		try {
+			await p4.delete_shelved(fromRobo, shelfCl, fromAddress)
+			await p4.deleteCl(fromRobo, shelfCl, fromAddress, true)
+		}
+		catch (err) {
+			this.edgeBotLogger.printException(err, `Deleting shelf CL ${shelfCl} after copying it to CL ${newCl} failed`)
+			moved += `. RoboMerge couldn't delete CL ${shelfCl}: delete it yourself`
+		}
+		this.edgeBotLogger.info(`${moved} (from ${from})`)
+		return {statusCode: 200, message: moved}
+	}
+
 	onGlobalChange(info: ChangeInfo) {
 		if (info.branch !== this.targetBranch) {
 			return; // only be concerned with our target branch
@@ -2801,6 +2926,10 @@ export class EdgeBot
 
 	withExclusiveClient<T>(fn: () => Promise<T>): Promise<T> {
 		return this.impl.withExclusiveClient(fn)
+	}
+
+	moveShelf(shelfCl: number, from: string, workspace: string, privileged: boolean) {
+		return this.impl.moveShelf(shelfCl, from, workspace, privileged)
 	}
 
 	assetsWouldIntegrate(cl: number, exts: string[]): Promise<boolean> {

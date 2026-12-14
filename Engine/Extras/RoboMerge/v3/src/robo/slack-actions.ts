@@ -3,7 +3,7 @@
 
 import { ContextualLogger } from '../common/logger';
 import * as request from '../common/request';
-import { Slack, SlackInteractivePayload } from './slack';
+import { MOVE_SHELF_ACTION_PREFIX, Slack, SlackInteractivePayload } from './slack';
 import { BlockageNodeOpParams } from './roboserver';
 
 export interface SlackDispatchContext {
@@ -80,6 +80,10 @@ async function _handleSlackBlockAction(payload: SlackInteractivePayload, dispatc
 	const clStr = String(cl)
 	dispatchContext.logger.info(`_handleSlackBlockAction: action='${action.action_id}' bot='${bot}' branch='${branch}' cl=${cl} edge='${edge ?? 'none'}' user='${who}'`)
 
+	if (action.action_id.startsWith(MOVE_SHELF_ACTION_PREFIX)) {
+		return _handleMoveShelf(params, who, payload.user.id, payload.response_url, dispatchContext)
+	}
+
 	switch (action.action_id) {
 		case 'acknowledge': {
 			const result = edge
@@ -150,6 +154,31 @@ async function _handleSlackBlockAction(payload: SlackInteractivePayload, dispatc
 		default:
 			return { statusCode: 400, message: `Unknown action_id: ${action.action_id}` }
 	}
+}
+
+function _postEphemeral(responseUrl: string | undefined, text: string) {
+	if (responseUrl) {
+		request.post({ url: responseUrl, body: JSON.stringify({ replace_original: false, response_type: 'ephemeral', text }), contentType: 'application/json' }).catch(() => { /* best-effort */ })
+	}
+}
+
+// "Move to <workspace>" on a shelf DM. The edge op checks the workspace and the shelf are the presser's.
+async function _handleMoveShelf(params: any, who: string, userId: string | undefined, responseUrl: string | undefined, dispatchContext: SlackDispatchContext) {
+	const { bot, branch, edge, cl, from, workspace } = params
+	if (!edge || !from || !workspace) {
+		return { statusCode: 400, message: 'move_shelf requires edge, from and workspace params' }
+	}
+	_postEphemeral(responseUrl, `Moving shelf CL ${cl} to ${workspace}...`)
+	const whoEmail = await _resolveSlackUserEmail(userId, who, dispatchContext)
+	const result = await dispatchContext.sendMessage('doEdgeOp', [bot, branch, edge, 'move_shelf', { who, whoEmail, cl: String(cl), from, workspace }])
+	if (result && result.statusCode === 200) {
+		_postEphemeral(responseUrl, `:white_check_mark: ${result.message}`)
+	}
+	else {
+		dispatchContext.logger.warn(`Moving shelf CL ${cl} to ${workspace} failed (status ${result ? result.statusCode : 'none'})`)
+		_postEphemeral(responseUrl, `:x: Could not move shelf CL ${cl} to ${workspace}: ${result ? result.message : 'no answer from RoboMerge'}`)
+	}
+	return { statusCode: 200, message: '' }
 }
 
 async function _handleSlackViewSubmission(payload: SlackInteractivePayload, dispatchContext: SlackDispatchContext) {
@@ -557,11 +586,7 @@ async function _openCreateShelfModal(triggerId: string, params: any, who: string
 		dispatchContext.logger
 	)
 
-	const postEphemeral = (text: string) => {
-		if (responseUrl) {
-			request.post({ url: responseUrl, body: JSON.stringify({ replace_original: false, response_type: 'ephemeral', text }), contentType: 'application/json' }).catch(() => { /* best-effort */ })
-		}
-	}
+	const postEphemeral = (text: string) => _postEphemeral(responseUrl, text)
 
 	// The trigger_id expires a few seconds after the click, and resolving the user's P4
 	// identity then listing their workspaces can take longer than that. Claim the trigger

@@ -1189,7 +1189,27 @@ export class IPC {
 				throw err
 			}
 			return OPERATION_SUCCESS
-		
+
+		// Requires: cl, from (the shelf's workspace now), workspace (on the edge's target stream)
+		case 'move_shelf': {
+			const moveTarget = edgeName ? map.getBranch(edgeName) : null
+			if (!edge || !moveTarget) {
+				return {statusCode: 400, message: 'Only valid to call for an edge'}
+			}
+			cl = parseInt(query.cl)
+			if (isNaN(cl)) {
+				return {statusCode: 400, message: 'Invalid CL parameter: ' + query.cl}
+			}
+			if (!query.from || !query.workspace) {
+				return {statusCode: 400, message: 'from and workspace parameters are required'}
+			}
+			const checked = await IPC.checkShelfWorkspace(query.workspace, moveTarget, query, tags, true, this.ipcLogger)
+			if (!('workspace' in checked)) {
+				return checked
+			}
+			return edge.moveShelf(cl, query.from, checked.workspace, !!tags && isPrivileged(tags))
+		}
+
 		case 'acknowledge':
 			cl = parseInt(query.cl)
 

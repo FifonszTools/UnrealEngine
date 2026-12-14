@@ -116,6 +116,7 @@ import { StompMoveOfTargetDelete } from './tests/stomp-move-of-target-delete'
 import { ShelveUnresolvedTypeChange } from './tests/shelve-unresolved-type-change'
 import { DescriptorMergeCheckDuplicate, DescriptorMergeCheckGoodMerge, DescriptorMergeCheckInherited, JsonMergeCheckRepeatedKey } from './tests/json-merge-check'
 import { StructuredMergeDescriptor, StructuredMergeIni, StructuredMergeSameKey } from './tests/structured-merge'
+import { MoveShelfAcrossServers, MoveShelfSameServer } from './tests/move-shelf'
 
 
 const P4_USERS: [string, string][] = [
@@ -146,7 +147,7 @@ function addTest(settings: BranchMapSettings, test: FunctionalTest) {
 // POOL_SIZE must be >= the total test count. run-tests.sh, docker-build.sh and
 // docker-build-horde.sh derive BOTNAME (ft1..ftN) by grepping this constant, so this line is
 // the single source of truth for the bot count -- bump it here and the launch scripts follow.
-const POOL_SIZE = 210
+const POOL_SIZE = 220
 
 async function 	addToRoboMerge(p4: Perforce, tests: FunctionalTest[], targetTests: FunctionalTest[]) {
 	const rootClient = await getRootDataClient(p4, 'RoboMergeData_BranchMaps')
@@ -469,7 +470,9 @@ async function go() {
 		new JsonMergeCheckRepeatedKey(p4),
 		new StructuredMergeIni(p4),
 		new StructuredMergeDescriptor(p4),
-		new StructuredMergeSameKey(p4)
+		new StructuredMergeSameKey(p4),
+		new MoveShelfSameServer(p4),
+		new MoveShelfAcrossServers(p4)
 	]
 
 	const TARGET_TEST_DEFS: [string[], string | null][] = [
