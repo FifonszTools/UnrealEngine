@@ -9,6 +9,7 @@
 
 #include "Tasks/Task.h"
 #include "Async/ParallelFor.h"
+#include "AutoRTFM.h"
 
 #include "MeshPartitionEditorComponent.h"
 #include "MeshPartitionModifierComponent.h"
@@ -1696,6 +1697,8 @@ namespace MegaMeshChannelCollectionLocals
 		TSharedPtr<JOULE::FVizSink> Viz;
 		if (Config.Run.bRecordViz)
 		{
+			// Debug visualization capture only runs during editor UV baking, never inside a closed transaction.
+			AutoRTFM::UnreachableIfClosed();
 			Viz = JOULE::RecordRun(FString::Printf(TEXT("MeshPartition %d tris res=%d cuts=%d"), InputMesh.Indices.Num() / 3, Config.Run.Res, Config.Run.MaxCuts), InputMesh);
 		}
 

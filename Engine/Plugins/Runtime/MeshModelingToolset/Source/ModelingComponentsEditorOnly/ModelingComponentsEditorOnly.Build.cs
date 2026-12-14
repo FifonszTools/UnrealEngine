@@ -7,6 +7,9 @@ public class ModelingComponentsEditorOnly : ModuleRules
 {
 	public ModelingComponentsEditorOnly(ReadOnlyTargetRules Target) : base(Target)
 	{
+		// Callbacks bound to UEngine::OnLevelActorAdded and UEngine::OnLevelActorDeleted require AutoRTFM instrumentation.
+		AutoRTFM.DefaultMode = AutoRTFMMode.Enabled;
+
 		PublicDependencyModuleNames.AddRange(
 			new string[]
 			{

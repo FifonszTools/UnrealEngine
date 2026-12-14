@@ -7,6 +7,9 @@ public class MeshPartitionEditor : ModuleRules
 {
 	public MeshPartitionEditor(ReadOnlyTargetRules Target) : base(Target)
 	{
+		// Callbacks bound to UEngine::OnLevelActorDeleted require AutoRTFM instrumentation.
+		AutoRTFM.DefaultMode = AutoRTFMMode.Enabled;
+
 		PCHUsage = ModuleRules.PCHUsageMode.UseExplicitOrSharedPCHs;
 		bAllowUETypesInNamespaces = true;
 

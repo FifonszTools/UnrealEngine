@@ -7,6 +7,9 @@ namespace UnrealBuildTool.Rules
 	{
 		public EntityInteractiveVisualizers(ReadOnlyTargetRules Target) : base(Target)
 		{
+			// Callbacks bound to UEngine::OnLevelActorAdded and UEngine::OnLevelActorDeleted require AutoRTFM instrumentation.
+			AutoRTFM.DefaultMode = AutoRTFMMode.Enabled;
+
 			PCHUsage = ModuleRules.PCHUsageMode.UseExplicitOrSharedPCHs;
 
 			// Public because VerseComponentVisualizerProvider.h and ComponentIconVisualizer.h expose these modules' types.

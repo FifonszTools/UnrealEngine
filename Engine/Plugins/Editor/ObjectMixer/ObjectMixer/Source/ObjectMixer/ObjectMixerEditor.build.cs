@@ -8,6 +8,9 @@ public class ObjectMixerEditor : ModuleRules
 {
 	public ObjectMixerEditor(ReadOnlyTargetRules Target) : base(Target)
 	{
+		// Callbacks bound to UEngine::OnLevelActorAdded and UEngine::OnLevelActorDeleted require AutoRTFM instrumentation.
+		AutoRTFM.DefaultMode = AutoRTFMMode.Enabled;
+
 		PCHUsage = ModuleRules.PCHUsageMode.UseExplicitOrSharedPCHs;
 
 		PublicDependencyModuleNames.AddRange(

@@ -182,101 +182,11 @@ public:
 	FDelegateHandle ActorSpawnedDelegateHandle;
 
 	/**
-	 * Default ctor, inits everything
+	 * Default ctor, inits everything. Defined out-of-line so FOnActorSpawned binding is compiled in Engine with AutoRTFM enabled.
 	 */
-	FActorIteratorState(const UWorld* InWorld, const TSubclassOf<AActor> InClass) :
-		CurrentWorld( InWorld ),
-		Index( -1 ),
-		ReachedEnd( false ),
-		ConsideredCount( 0 ),
-		CurrentActor(nullptr),
-		DesiredClass(InClass)
-	{
-		check(IsInGameThread());
-		check(CurrentWorld);
+	ENGINE_API FActorIteratorState(const UWorld* InWorld, const TSubclassOf<AActor> InClass);
 
-#if WITH_EDITOR
-		TArray<AActor*> LocalActorsOfClass;
-		if (InClass != AActor::StaticClass())
-		{
-			GetObjectsOfClass(InClass, reinterpret_cast<TArray<UObject*>&>(LocalActorsOfClass), true, RF_ClassDefaultObject, EInternalObjectFlags::Garbage);
-			if (LocalActorsOfClass.IsEmpty())
-			{
-				return;
-			}
-		}
-
-		// In the editor, you are more likely to have many worlds in memory at once.
-		// As an optimization to avoid iterating over many actors that are not in the world we are asking for,
-		// just use the actors that are in the world you asked for (persistent level + streaming levels basically).
-		// This could be useful in runtime code as well if there are many worlds in memory, but for now we will
-		// leave it in editor code.
-
-		// First determine the number of actors in the world to reduce reallocations when we append them to the array below.
-		int32 MaxActors = InWorld->PersistentLevel ? InWorld->PersistentLevel->Actors.Num() : 0;
-		for (ULevel* Level : InWorld->GetLevels())
-		{
-			if (Level && Level != InWorld->PersistentLevel)
-			{
-				MaxActors += Level->Actors.Num();
-			}
-		}
-		TArray<AActor*> LocalWorldActors;
-		LocalWorldActors.Reserve(MaxActors);
-
-		// Add persistent level actors, we need to do this explicitly to handle worlds that are not initialized yet, as
-		// InWorld->GetLevels() would return an empty level list even if the world's persistent level contains actors.
-		if (InWorld->PersistentLevel)
-		{
-			LocalWorldActors.Append(InWorld->PersistentLevel->Actors);
-		}
-
-		// Add streaming levels actors
-		for (ULevel* Level : InWorld->GetLevels())
-		{
-			if (Level && Level != InWorld->PersistentLevel)
-			{
-				LocalWorldActors.Append(Level->Actors);
-			}
-		}
-
-		if (InClass != AActor::StaticClass())
-		{
-			// Intersect the 2 arrays now to only retain the actors of the proper type. This is faster this way as we only rely on the pointer values to filter the actors (since LocalActorsOfClass 
-			//  is already a superset of all possible actors of class) and it avoids iterating on useless actors in the iteration loop (along with expensive RTTI calls to IsA()) 
-			
-			// LocalActorsOfClass is the superset of all actors of the proper type so there will never be more than this amount : 
-			ActorArray.Reserve(LocalActorsOfClass.Num());
-			// Pick the array that has the least element and turn it into a TSet for fast lookup
-			const bool bLookUpInActorsOfClass = LocalActorsOfClass.Num() < LocalWorldActors.Num();
-			TSet<AActor*> LookUpSet(bLookUpInActorsOfClass ? LocalActorsOfClass : LocalWorldActors);
-			TArray<AActor*>& ArrayToIterate = bLookUpInActorsOfClass ? LocalWorldActors : LocalActorsOfClass;
-			for (AActor* Actor : ArrayToIterate)
-			{
-				if (LookUpSet.Contains(Actor))
-				{
-					ActorArray.Add(Actor);
-				}
-			}
-		}
-		else
-		{
-			// If we're interested in all AActors, just use the World actors we have retrieved
-			Swap(LocalWorldActors, ActorArray);
-		}
-#else // WITH_EDITOR
-		constexpr EObjectFlags ExcludeFlags = RF_ClassDefaultObject;
-		GetObjectsOfClass(InClass, reinterpret_cast<TArray<UObject*>&>(ActorArray), true, ExcludeFlags, EInternalObjectFlags::Garbage);
-#endif
-
-		const auto ActorSpawnedDelegate = FOnActorSpawned::FDelegate::CreateRaw(this, &FActorIteratorState::OnActorSpawned);
-		ActorSpawnedDelegateHandle = CurrentWorld->AddOnActorSpawnedHandler(ActorSpawnedDelegate);
-	}
-
-	~FActorIteratorState()
-	{
-		CurrentWorld->RemoveOnActorSpawnedHandler(ActorSpawnedDelegateHandle);
-	}
+	ENGINE_API ~FActorIteratorState();
 
 	/**
 	 * Returns the current suitable actor pointed at by the Iterator
@@ -291,19 +201,7 @@ public:
 	}
 
 private:
-	void OnActorSpawned(AActor* InActor)
-	{
-		if (InActor->IsA(DesiredClass))
-		{
-#if WITH_EDITOR
-			// In the editor, the actor list is pre-filtered by world so perform the test now instead of in the loop like at runtime :
-			if (ULevel* ActorLevel = InActor->GetLevel(); ActorLevel && (ActorLevel->GetWorld() == CurrentWorld))
-#endif // WITH_EDITOR
-			{
-				SpawnedActorArray.AddUnique(InActor);
-			}
-		}
-	}
+	void OnActorSpawned(AActor* InActor);
 };
 
 /** Type enum, used to represent the special End iterator */

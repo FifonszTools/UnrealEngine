@@ -8,6 +8,9 @@ public class PixelInspectorModule : ModuleRules
 {
     public PixelInspectorModule(ReadOnlyTargetRules Target) : base(Target)
 	{
+        // Callbacks bound to UEngine::OnLevelActorDeleted require AutoRTFM instrumentation.
+        AutoRTFM.DefaultMode = AutoRTFMMode.Enabled;
+
         PublicDependencyModuleNames.AddRange
         (
             new string[] {

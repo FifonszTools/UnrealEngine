@@ -8,6 +8,9 @@ public class LandscapeEditor : ModuleRules
 {
 	public LandscapeEditor(ReadOnlyTargetRules Target) : base(Target)
 	{
+		// Callbacks bound to UEngine::OnLevelActorDeleted require AutoRTFM instrumentation.
+		AutoRTFM.DefaultMode = AutoRTFMMode.Enabled;
+
 		PublicDependencyModuleNames.AddRange(
 			new string[] {
 				"EditorSubsystem",

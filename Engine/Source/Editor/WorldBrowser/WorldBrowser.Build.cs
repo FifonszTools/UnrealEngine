@@ -8,6 +8,9 @@ public class WorldBrowser : ModuleRules
 {
     public WorldBrowser(ReadOnlyTargetRules Target) : base(Target)
     {
+        // Callbacks bound to UEngine::OnLevelActorAdded require AutoRTFM instrumentation.
+        AutoRTFM.DefaultMode = AutoRTFMMode.Enabled;
+
         PrivateIncludePathModuleNames.AddRange(
             new string[] {
                 "AssetRegistry",
