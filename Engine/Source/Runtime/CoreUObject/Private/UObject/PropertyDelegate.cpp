@@ -227,6 +227,22 @@ void FDelegateProperty::Serialize( FArchive& Ar )
 #endif // USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING
 }
 
+#if USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING
+void FDelegateProperty::SetSignatureFunction(UFunction* NewSignatureFunction)
+{
+	if (ULinkerPlaceholderFunction* OldPlaceholderFunction = Cast<ULinkerPlaceholderFunction>(SignatureFunction))
+	{
+		OldPlaceholderFunction->RemoveReferencingProperty(this);
+	}
+
+	if (ULinkerPlaceholderFunction* NewPlaceholderFunction = Cast<ULinkerPlaceholderFunction>(NewSignatureFunction))
+	{
+		NewPlaceholderFunction->AddReferencingProperty(this);
+	}
+	SignatureFunction = NewSignatureFunction;
+}
+#endif // USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING
+
 void FDelegateProperty::AddReferencedObjects(FReferenceCollector& Collector)
 {
 #if USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING

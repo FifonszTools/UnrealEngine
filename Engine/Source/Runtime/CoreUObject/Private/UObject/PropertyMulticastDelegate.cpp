@@ -391,6 +391,22 @@ void FMulticastDelegateProperty::Serialize( FArchive& Ar )
 #endif // USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING
 }
 
+#if USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING
+void FMulticastDelegateProperty::SetSignatureFunction(UFunction* NewSignatureFunction)
+{
+	if (ULinkerPlaceholderFunction* OldPlaceholderFunction = Cast<ULinkerPlaceholderFunction>(SignatureFunction))
+	{
+		OldPlaceholderFunction->RemoveReferencingProperty(this);
+	}
+
+	if (ULinkerPlaceholderFunction* NewPlaceholderFunction = Cast<ULinkerPlaceholderFunction>(NewSignatureFunction))
+	{
+		NewPlaceholderFunction->AddReferencingProperty(this);
+	}
+	SignatureFunction = NewSignatureFunction;
+}
+#endif // USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING
+
 bool FMulticastDelegateProperty::SameType(const FProperty* Other) const
 {
 	return Super::SameType(Other) && (SignatureFunction == ((FMulticastDelegateProperty*)Other)->SignatureFunction);

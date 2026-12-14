@@ -192,14 +192,14 @@ void FObjectPropertyBase::PostDuplicate(const FField& InField)
 #if USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING
 void FObjectPropertyBase::SetPropertyClass(UClass* NewPropertyClass)
 {
-	if (ULinkerPlaceholderClass* NewPlaceholderClass = Cast<ULinkerPlaceholderClass>(NewPropertyClass))
-	{
-		NewPlaceholderClass->AddReferencingProperty(this);
-	}
-	
 	if (ULinkerPlaceholderClass* OldPlaceholderClass = Cast<ULinkerPlaceholderClass>(PropertyClass))
 	{
 		OldPlaceholderClass->RemoveReferencingProperty(this);
+	}
+	
+	if (ULinkerPlaceholderClass* NewPlaceholderClass = Cast<ULinkerPlaceholderClass>(NewPropertyClass))
+	{
+		NewPlaceholderClass->AddReferencingProperty(this);
 	}
 	PropertyClass = NewPropertyClass;
 }

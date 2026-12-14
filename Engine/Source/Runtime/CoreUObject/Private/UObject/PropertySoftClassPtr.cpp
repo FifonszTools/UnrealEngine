@@ -84,14 +84,14 @@ void FSoftClassProperty::Serialize( FArchive& Ar )
 #if USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING
 void FSoftClassProperty::SetMetaClass(UClass* NewMetaClass)
 {
-	if (ULinkerPlaceholderClass* NewPlaceholderClass = Cast<ULinkerPlaceholderClass>(NewMetaClass))
-	{
-		NewPlaceholderClass->AddReferencingProperty(this);
-	}
-
 	if (ULinkerPlaceholderClass* OldPlaceholderClass = Cast<ULinkerPlaceholderClass>(MetaClass))
 	{
 		OldPlaceholderClass->RemoveReferencingProperty(this);
+	}
+
+	if (ULinkerPlaceholderClass* NewPlaceholderClass = Cast<ULinkerPlaceholderClass>(NewMetaClass))
+	{
+		NewPlaceholderClass->AddReferencingProperty(this);
 	}
 	MetaClass = NewMetaClass;
 }

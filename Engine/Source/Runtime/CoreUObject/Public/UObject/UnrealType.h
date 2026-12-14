@@ -6429,6 +6429,12 @@ public:
 	UE_API virtual void AppendSchemaHash(FBlake3& Builder, bool bSkipEditorOnly) const override;
 #endif
 	// End of FProperty interface
+
+#if USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING
+	UE_API void SetSignatureFunction(UFunction* NewSignatureFunction);
+#else
+	UE_FORCEINLINE_HINT void SetSignatureFunction(UFunction* NewSignatureFunction) { SignatureFunction = NewSignatureFunction; }
+#endif // USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING
 };
 
 
@@ -6499,6 +6505,12 @@ public:
 	virtual void AddDelegate(FScriptDelegate ScriptDelegate, UObject* Parent = nullptr, void* PropertyValue = nullptr) const PURE_VIRTUAL(FMulticastDelegateProperty::AddDelegate, );
 	virtual void RemoveDelegate(const FScriptDelegate& ScriptDelegate, UObject* Parent = nullptr, void* PropertyValue = nullptr) const PURE_VIRTUAL(FMulticastDelegateProperty::RemoveDelegate, );
 	virtual void ClearDelegate(UObject* Parent = nullptr, void* PropertyValue = nullptr)  const PURE_VIRTUAL(FMulticastDelegateProperty::ClearDelegate, );
+
+#if USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING
+	UE_API void SetSignatureFunction(UFunction* NewSignatureFunction);
+#else
+	UE_FORCEINLINE_HINT void SetSignatureFunction(UFunction* NewSignatureFunction) { SignatureFunction = NewSignatureFunction; }
+#endif // USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING
 
 protected:
 	friend class FProperty;

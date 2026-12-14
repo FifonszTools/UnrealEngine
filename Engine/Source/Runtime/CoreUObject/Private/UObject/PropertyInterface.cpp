@@ -309,14 +309,14 @@ void FInterfaceProperty::Serialize( FArchive& Ar )
 #if USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING
 void FInterfaceProperty::SetInterfaceClass(UClass* NewInterfaceClass)
 {
-	if (ULinkerPlaceholderClass* NewPlaceholderClass = Cast<ULinkerPlaceholderClass>(NewInterfaceClass))
-	{
-		NewPlaceholderClass->AddReferencingProperty(this);
-	}
-
 	if (ULinkerPlaceholderClass* OldPlaceholderClass = Cast<ULinkerPlaceholderClass>(InterfaceClass))
 	{
 		OldPlaceholderClass->RemoveReferencingProperty(this);
+	}
+
+	if (ULinkerPlaceholderClass* NewPlaceholderClass = Cast<ULinkerPlaceholderClass>(NewInterfaceClass))
+	{
+		NewPlaceholderClass->AddReferencingProperty(this);
 	}
 	InterfaceClass = NewInterfaceClass;
 }

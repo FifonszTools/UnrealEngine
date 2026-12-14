@@ -195,14 +195,14 @@ void UObjectPropertyBase::Serialize(FArchive& Ar)
 #if USE_UPROPERTY_LOAD_DEFERRING
 void UObjectPropertyBase::SetPropertyClass(UClass* NewPropertyClass)
 {
-	if (ULinkerPlaceholderClass* NewPlaceholderClass = Cast<ULinkerPlaceholderClass>(NewPropertyClass))
-	{
-		NewPlaceholderClass->AddReferencingProperty(this);
-	}
-
 	if (ULinkerPlaceholderClass* OldPlaceholderClass = Cast<ULinkerPlaceholderClass>(PropertyClass))
 	{
 		OldPlaceholderClass->RemoveReferencingProperty(this);
+	}
+
+	if (ULinkerPlaceholderClass* NewPlaceholderClass = Cast<ULinkerPlaceholderClass>(NewPropertyClass))
+	{
+		NewPlaceholderClass->AddReferencingProperty(this);
 	}
 	PropertyClass = NewPropertyClass;
 }
@@ -350,14 +350,14 @@ void UClassProperty::Serialize(FArchive& Ar)
 #if USE_UPROPERTY_LOAD_DEFERRING
 void UClassProperty::SetMetaClass(UClass* NewMetaClass)
 {
-	if (ULinkerPlaceholderClass* NewPlaceholderClass = Cast<ULinkerPlaceholderClass>(NewMetaClass))
-	{
-		NewPlaceholderClass->AddReferencingProperty(this);
-	}
-
 	if (ULinkerPlaceholderClass* OldPlaceholderClass = Cast<ULinkerPlaceholderClass>(MetaClass))
 	{
 		OldPlaceholderClass->RemoveReferencingProperty(this);
+	}
+
+	if (ULinkerPlaceholderClass* NewPlaceholderClass = Cast<ULinkerPlaceholderClass>(NewMetaClass))
+	{
+		NewPlaceholderClass->AddReferencingProperty(this);
 	}
 	MetaClass = NewMetaClass;
 }
@@ -439,14 +439,14 @@ void UInterfaceProperty::Serialize(FArchive& Ar)
 #if USE_UPROPERTY_LOAD_DEFERRING
 void UInterfaceProperty::SetInterfaceClass(UClass* NewInterfaceClass)
 {
-	if (ULinkerPlaceholderClass* NewPlaceholderClass = Cast<ULinkerPlaceholderClass>(NewInterfaceClass))
-	{
-		NewPlaceholderClass->AddReferencingProperty(this);
-	}
-
 	if (ULinkerPlaceholderClass* OldPlaceholderClass = Cast<ULinkerPlaceholderClass>(InterfaceClass))
 	{
 		OldPlaceholderClass->RemoveReferencingProperty(this);
+	}
+
+	if (ULinkerPlaceholderClass* NewPlaceholderClass = Cast<ULinkerPlaceholderClass>(NewInterfaceClass))
+	{
+		NewPlaceholderClass->AddReferencingProperty(this);
 	}
 	InterfaceClass = NewInterfaceClass;
 }
@@ -562,14 +562,14 @@ void USoftClassProperty::Serialize(FArchive& Ar)
 #if USE_UPROPERTY_LOAD_DEFERRING
 void USoftClassProperty::SetMetaClass(UClass* NewMetaClass)
 {
-	if (ULinkerPlaceholderClass* NewPlaceholderClass = Cast<ULinkerPlaceholderClass>(NewMetaClass))
-	{
-		NewPlaceholderClass->AddReferencingProperty(this);
-	}
-
 	if (ULinkerPlaceholderClass* OldPlaceholderClass = Cast<ULinkerPlaceholderClass>(MetaClass))
 	{
 		OldPlaceholderClass->RemoveReferencingProperty(this);
+	}
+
+	if (ULinkerPlaceholderClass* NewPlaceholderClass = Cast<ULinkerPlaceholderClass>(NewMetaClass))
+	{
+		NewPlaceholderClass->AddReferencingProperty(this);
 	}
 	MetaClass = NewMetaClass;
 }
