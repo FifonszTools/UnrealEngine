@@ -9,6 +9,7 @@
 #include "Delegates/DelegateCombinations.h"
 #include "Features/IModularFeature.h"
 #include "Features/IModularFeatures.h"
+#include "Misc/Optional.h"
 #include "UObject/NameTypes.h"
 #include "UObject/SoftObjectPtr.h"
 
@@ -120,6 +121,21 @@ public:
 
 	/** Set the preferred import destination for gameplay captures, which will get written to the recorded manifest */
 	virtual void SetPreferredImportDestination(const FString& InImportDestination) = 0;
+
+	/**
+	 * Get the session name: the folder under the import destination's content root that gameplay captures are imported into.
+	 * Empty for the content root itself. Takes are recorded in a folder of the same name, so take numbers are per session.
+	 */
+	virtual FString GetSessionName() const = 0;
+
+	/** Set the session name. Applies to takes started afterwards. Changing it resets the take number to the next unused one for the current slate. */
+	virtual void SetSessionName(const FString& InSessionName) = 0;
+
+	/**
+	 * The import folder of the most recently started take, which will get written to the recorded manifest: the session name
+	 * it was started with. Unset when that take has none, in which case its import mirrors the path it was recorded to.
+	 */
+	virtual TOptional<FString> GetTakeImportFolder() const = 0;
 
 	/** Delegate broadcast when a recording starts. */
 	virtual FOnGameplayCaptureRecordingStarted& OnRecordingStarted() = 0;
