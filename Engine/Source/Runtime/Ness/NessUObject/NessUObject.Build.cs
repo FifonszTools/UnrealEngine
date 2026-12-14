@@ -18,8 +18,12 @@ public class NessUObject : ModuleRules
 				"Core",
 				"CoreUObject",
 				"CorePreciseFP",
-				"JsonObjectGraph",	// for UE::JsonObjectGraph::Stringify for debugging
 				"NessCore"
 		});
+
+		if (Target.bBuildEditor)
+		{
+			PrivateDependencyModuleNames.Add("JsonObjectGraph");	// for UE::JsonObjectGraph::Stringify for debugging
+		}
 	}
 }

@@ -33,6 +33,17 @@ DEFINE_LOG_CATEGORY_STATIC(LogNessTests, Log, All);
 namespace Ness
 {
 
+namespace Test
+{
+enum class ERoundtripFormat { Yaml, Json };
+
+#if NESS_WITH_TEXT
+static void RoundtripText(const FBatchIds& BatchIds, TConstArrayView<FStructView> Objects, ERoundtripFormat Format);
+#else
+static void RoundtripText(const FBatchIds&, TConstArrayView<FStructView>, ERoundtripFormat) {}
+#endif // NESS_WITH_TEXT
+} // namespace Test
+
 template class TIdSet<FAnsiString>;
 	
 static bool operator==(FScopeId A, FNestedScopeId B) { return A == FScopeId(B); }
@@ -313,90 +324,6 @@ public:
 	virtual void AppendString(FUtf8StringBuilderBase& Out, FNameId Name) const override { Out.Append(Names[Name]); }
 };
 
-static FSchemaBatchId ParseBatch(TArray64<uint8>& OutData, TArray<FStructView>& OutObjects)
-{
-	// Grab and mount parsed schemas
-	FByteReader It(MakeMemoryView(OutData));
-	const uint32 SchemasSize = It.Grab<uint32>();
-	FMemoryView SchemasView = It.GrabSlice(SchemasSize);
-	const FSchemaBatch* Schemas = ValidateSchemas(SchemasView);
-	FSchemaBatchId Batch = MountReadSchemas(Schemas);
-
-	// Grab parsed objects
-	while (uint64 NumBytes = It.GrabVarIntU())
-	{	
-		FByteReader ObjIt(It.GrabSlice(NumBytes));
-		FStructSchemaId Schema = { ObjIt.Grab<uint32>() };
-		OutObjects.Add({ { Schema, Batch }, ObjIt });
-	}
-	
-	return Batch;
-};
-
-[[nodiscard]] FSchemaBatchId ParseYamlBatch(TArray64<uint8>& OutData, TArray<FStructView>& OutObjects, FUtf8StringView YamlView)
-{
-	ParseYamlBatch(OutData, YamlView);
-	return ParseBatch(OutData, OutObjects);
-};
-
-[[nodiscard]] FSchemaBatchId ParseJsonBatch(TArray64<uint8>& OutData, TArray<FStructView>& OutObjects, FUtf8StringView JsonView)
-{
-	ParseJsonBatch(OutData, JsonView);
-	return ParseBatch(OutData, OutObjects);
-}
-
-enum class ERoundtripFormat { Yaml, Json };
-
-static void RoundtripText(
-	const FBatchIds& BatchIds,
-	TConstArrayView<FStructView> Objects,
-	ERoundtripFormat Format=ERoundtripFormat::Yaml)
-{
-	// Print text
-	TUtf8StringBuilder<4096> Text;
-	switch (Format)
-	{
-	case ERoundtripFormat::Yaml: PrintYamlBatch(Text, BatchIds, Objects); break;
-	case ERoundtripFormat::Json: PrintJsonBatch(Text, BatchIds, Objects); break;
-	}
-	FUtf8StringView TextView = Text.ToView();
-
-	// Log text
-	auto Wide = StringCast<TCHAR>(TextView.GetData(), TextView.Len());
-	UE_LOGF(LogNessTests, Verbose, "Schemas with StableNames:\n%.*ls", Wide.Length(), Wide.Get());
-
-	// Parse text
-	TArray64<uint8> Data;
-	TArray<FStructView> ParsedObjects;
-	FSchemaBatchId ParsedBatch;
-	switch (Format)
-	{
-	case ERoundtripFormat::Yaml: ParsedBatch = ParseYamlBatch(Data, ParsedObjects, TextView); break;
-	case ERoundtripFormat::Json: ParsedBatch = ParseJsonBatch(Data, ParsedObjects, TextView); break;
-	}
-
-	// Diff schemas
-	CHECK_FALSE(DiffSchemas(BatchIds.GetBatchId(), ParsedBatch));
-
-	// Diff objects
-	CHECK(Objects.Num() == ParsedObjects.Num());
-	const int32 NumObjects = FMath::Min(Objects.Num(), ParsedObjects.Num());
-	for (int32 I = 0; I < NumObjects; ++I)
-	{
-		FStructView In = Objects[I];
-		FStructView Parsed = ParsedObjects[I];
-		FReadDiffPath DiffPath;
-		if (DiffStruct(In, Parsed, DiffPath))
-		{
-			TUtf8StringBuilder<256> Diff;
-			PrintDiff(Diff, BatchIds, DiffPath);
-			FAIL_CHECK(FString::Printf(TEXT("Diff in '%s' in Objects[%d]"), *Print(Diff.ToString()), I));
-		}
-	}
-
-	// Unmount parsed schemas
-	UnmountReadSchemas(ParsedBatch);
-}
 ////////////////////////////////////////////////////////////////////////////////////////////////
 
 class FTestBatchReader
@@ -433,9 +360,9 @@ public:
 		BatchIds.Emplace(Names, Batch);
 	}
 
-	void RoundtripText(ERoundtripFormat Format)
+	void RoundtripText(Test::ERoundtripFormat Format)
 	{
-		Ness::RoundtripText(BatchIds.GetValue(), Objects, Format);
+		Test::RoundtripText(BatchIds.GetValue(), Objects, Format);
 	}
 
 	~FTestBatchReader()
@@ -466,13 +393,13 @@ static void TestSerialize(void (*BuildObjects)(FTestBatchBuilder&, FScratchAlloc
 
 	{
 		FTestBatchReader Batch(MakeMemoryView(Data));
-		Batch.RoundtripText(ERoundtripFormat::Yaml);
+		Batch.RoundtripText(Test::ERoundtripFormat::Yaml);
 		CheckObjects(Batch.GetObjects(), Batch.GetNames());
 	}
 
 	{
 		FTestBatchReader Batch(MakeMemoryView(Data));
-		Batch.RoundtripText(ERoundtripFormat::Json);
+		Batch.RoundtripText(Test::ERoundtripFormat::Json);
 		CheckObjects(Batch.GetObjects(), Batch.GetNames());
 	}
 }
@@ -1938,4 +1865,102 @@ TEST_CASE_NAMED(FNessLoadSaveTest, "System::Core::Serialization::Ness::LoadSave"
 }
 
 } // namespace Ness
+
+#if NESS_WITH_TEXT
+
+namespace Ness
+{
+
+static FSchemaBatchId ParseBatch(TArray64<uint8>& OutData, TArray<FStructView>& OutObjects)
+{
+	// Grab and mount parsed schemas
+	FByteReader It(MakeMemoryView(OutData));
+	const uint32 SchemasSize = It.Grab<uint32>();
+	FMemoryView SchemasView = It.GrabSlice(SchemasSize);
+	const FSchemaBatch* Schemas = ValidateSchemas(SchemasView);
+	FSchemaBatchId Batch = MountReadSchemas(Schemas);
+
+	// Grab parsed objects
+	while (uint64 NumBytes = It.GrabVarIntU())
+	{	
+		FByteReader ObjIt(It.GrabSlice(NumBytes));
+		FStructSchemaId Schema = { ObjIt.Grab<uint32>() };
+		OutObjects.Add({ { Schema, Batch }, ObjIt });
+	}
+	
+	return Batch;
+};
+
+[[nodiscard]] FSchemaBatchId ParseYamlBatch(TArray64<uint8>& OutData, TArray<FStructView>& OutObjects, FUtf8StringView YamlView)
+{
+	ParseYamlBatch(OutData, YamlView);
+	return ParseBatch(OutData, OutObjects);
+};
+
+[[nodiscard]] FSchemaBatchId ParseJsonBatch(TArray64<uint8>& OutData, TArray<FStructView>& OutObjects, FUtf8StringView JsonView)
+{
+	ParseJsonBatch(OutData, JsonView);
+	return ParseBatch(OutData, OutObjects);
+}
+
+namespace Test
+{
+
+static void RoundtripText(
+	const FBatchIds& BatchIds,
+	TConstArrayView<FStructView> Objects,
+	ERoundtripFormat Format)
+{
+	// Print text
+	TUtf8StringBuilder<4096> Text;
+	switch (Format)
+	{
+	case ERoundtripFormat::Yaml: PrintYamlBatch(Text, BatchIds, Objects); break;
+	case ERoundtripFormat::Json: PrintJsonBatch(Text, BatchIds, Objects); break;
+	}
+	FUtf8StringView TextView = Text.ToView();
+
+	// Log text
+	auto Wide = StringCast<TCHAR>(TextView.GetData(), TextView.Len());
+	UE_LOGF(LogNessTests, Verbose, "Schemas with StableNames:\n%.*ls", Wide.Length(), Wide.Get());
+
+	// Parse text
+	TArray64<uint8> Data;
+	TArray<FStructView> ParsedObjects;
+	FSchemaBatchId ParsedBatch;
+	switch (Format)
+	{
+	case ERoundtripFormat::Yaml: ParsedBatch = ParseYamlBatch(Data, ParsedObjects, TextView); break;
+	case ERoundtripFormat::Json: ParsedBatch = ParseJsonBatch(Data, ParsedObjects, TextView); break;
+	}
+
+	// Diff schemas
+	CHECK_FALSE(DiffSchemas(BatchIds.GetBatchId(), ParsedBatch));
+
+	// Diff objects
+	CHECK(Objects.Num() == ParsedObjects.Num());
+	const int32 NumObjects = FMath::Min(Objects.Num(), ParsedObjects.Num());
+	for (int32 I = 0; I < NumObjects; ++I)
+	{
+		FStructView In = Objects[I];
+		FStructView Parsed = ParsedObjects[I];
+		FReadDiffPath DiffPath;
+		if (DiffStruct(In, Parsed, DiffPath))
+		{
+			TUtf8StringBuilder<256> Diff;
+			PrintDiff(Diff, BatchIds, DiffPath);
+			FAIL_CHECK(FString::Printf(TEXT("Diff in '%s' in Objects[%d]"), *Print(Diff.ToString()), I));
+		}
+	}
+
+	// Unmount parsed schemas
+	UnmountReadSchemas(ParsedBatch);
+}
+
+} // namespace Test
+
+} // namespace Ness
+
+#endif // NESS_WITH_TEXT
+
 #endif // WITH_TESTS

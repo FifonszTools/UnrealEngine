@@ -19,6 +19,8 @@
 #include "NessWrite.h"
 #include <charconv>
 
+#if NESS_WITH_TEXT
+
 THIRD_PARTY_INCLUDES_START
 #include "fast_float/fast_float.h"
 THIRD_PARTY_INCLUDES_END
@@ -2591,3 +2593,5 @@ void ParseYamlBatch(TArray64<uint8>& OutBinary, FUtf8StringView Yaml)
 }
 
 } // namespace Ness
+
+#endif // NESS_WITH_TEXT

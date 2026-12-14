@@ -17,10 +17,12 @@
 #include "Misc/StringBuilder.h"
 #include <charconv>
 
+#if NESS_WITH_TEXT
 THIRD_PARTY_INCLUDES_START
 #include "zmij.h"
 #include "zmij.cc"
 THIRD_PARTY_INCLUDES_END
+#endif
 
 namespace Ness
 {
@@ -114,6 +116,442 @@ void FIdIndexerBase::InitParameterNames()
 }
 
 ///////////////////////////////////////////////////////////////////////////////
+
+static void PrintRangeType(FUtf8Builder& Out, FRangeType Type)
+{
+	Out.AppendChar('(');
+	Out.Append(ToString(Type.MaxSize));
+	Out.AppendChar(')');
+}
+
+inline void PrintStructFlags(FUtf8Builder& Out, FStructType StructType)
+{
+	if (StructType.IsDynamic)
+	{
+		Out.Append(GLiterals.Dynamic);
+	}
+}
+
+void PrintSchema(FUtf8Builder& Out, const FBatchIds& Ids, FStructType StructType, FStructSchemaId Id)
+{
+	PrintStructFlags(Out, StructType);
+	Ids.AppendString(Out, Id);
+}
+
+template<typename IdsType, typename OptionalStructId>
+void PrintSchema(FUtf8Builder& Out, const IdsType& Ids, FStructType StructType, OptionalStructId Id)
+{
+	PrintStructFlags(Out, StructType);
+	if (Id)
+	{
+		Ids.AppendString(Out, Id.Get());
+	}
+}
+
+template<typename IdsType, typename OptionalEnumId>
+void PrintSchema(FUtf8Builder& Out, const IdsType& Ids, FUnpackedLeafType Leaf, OptionalEnumId Id)
+{
+	if (Id)
+	{
+		Ids.AppendString(Out, Id.Get());
+	}
+	else
+	{
+		Out.Append(ToString(Leaf));
+	}
+}
+
+template<typename IdsType, typename OptionalId>
+void PrintInnermostSchema(FUtf8Builder& Out, const IdsType& Ids, FMemberType InnermostType, OptionalId InnerSchema)
+{
+	if (InnermostType.IsStruct())
+	{
+		PrintSchema(Out, Ids, InnermostType.AsStruct(), ToOptionalStruct(InnerSchema));
+	}
+	else
+	{
+		PrintSchema(Out, Ids, InnermostType.AsLeaf(), ToOptionalEnum(InnerSchema));
+	}
+}
+
+void PrintDeepMemberType(FUtf8Builder& Out, const FRuntimeIds& Ids, FDeepMemberType Member)
+{
+	PrintInnermostSchema(Out, Ids, Member.GetInnermostType(), Member.InnermostId);
+
+	if (Member.Type.IsRange())
+	{
+		PrintRangeType(Out, Member.Type.AsRange());
+		check(!Member.GetInnerRangeTypes().Last().IsRange());
+		for (FMemberType Inner : Member.GetInnerRangeTypes().LeftChop(1))
+		{
+			PrintRangeType(Out, Inner.AsRange());
+		}
+	}
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+void FIdsBase::AppendString(FUtf8Builder& Out, FMemberId Name) const
+{
+	AppendString(Out, Name.Id);
+}
+
+void FIdsBase::AppendString(FUtf8Builder& Out, FOptionalMemberId Name) const
+{
+	if (Name)
+	{
+		AppendString(Out, Name.Get().Id);
+	}
+	else
+	{
+		Out.Append(GLiterals.Super);
+	}
+}
+
+void FIdsBase::AppendString(FUtf8Builder& Out, FScopeId Scope) const
+{
+	if (Scope.IsFlat())
+	{
+		AppendString(Out, Scope.AsFlat().Name);
+	}
+	else if (Scope)
+	{
+		FNestedScope Nested = Resolve(Scope.AsNested());
+		AppendString(Out, Nested.Outer);
+		Out.AppendChar('.');
+		AppendString(Out, Nested.Inner.Name);
+	}
+}
+
+void FIdsBase::AppendString(FUtf8Builder& Out, FTypenameId Typename) const
+{
+	if (Typename.IsConcrete())
+	{
+		AppendString(Out, Typename.AsConcrete().Id);
+	}
+	else
+	{
+		FParametricTypeView ParametricType = Resolve(Typename.AsParametric());
+		TConstArrayView<FType> Parameters = ParametricType.GetParameters();
+
+		if (ParametricType.Name)
+		{
+			AppendString(Out, ParametricType.Name.Get().Id);
+		}
+
+		Out.AppendChar(ParametricType.Name ? '<' : '[');
+		for (FType Parameter : Parameters.LeftChop(1))
+		{
+			AppendString(Out, Parameter);
+			Out.AppendChar(',');
+		}
+		if (Parameters.Num() > 0)
+		{
+			AppendString(Out, Parameters.Last());
+		}
+		Out.AppendChar(ParametricType.Name ? '>' : ']');
+	}
+}
+
+void FIdsBase::AppendString(FUtf8Builder& Out, FType Type) const
+{
+	if (Type.Scope)
+	{
+		AppendString(Out, Type.Scope);
+		Out.AppendChar('.');
+	}
+	AppendString(Out, Type.Name);
+}
+
+void FRuntimeIds::AppendString(FUtf8Builder& Out, FEnumId Name) const
+{
+	AppendString(Out, Resolve(Name));
+}
+
+void FRuntimeIds::AppendString(FUtf8Builder& Out, FStructId Name) const
+{
+	AppendString(Out, Resolve(Name));
+}
+
+void FBatchIds::AppendString(FUtf8Builder& Out, FEnumSchemaId Name) const
+{
+	AppendString(Out, Resolve(Name));
+}
+
+void FBatchIds::AppendString(FUtf8Builder& Out, FStructSchemaId Name) const
+{
+	AppendString(Out, Resolve(Name));
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+FString FDebugIds::Print(FNameId Name) const
+{
+	TUtf8StringBuilder<128> Out;
+	if (Name.Idx < Ids.NumNames())
+	{
+		Ids.AppendString(Out, Name);
+	}
+	else
+	{
+		Out << GLiterals.Oob;
+	}
+	return FString(FStringView(StringCast<TCHAR>(Out.GetData(), Out.Len())));
+}
+
+FString FDebugIds::Print(FMemberId Name) const
+{
+	TUtf8StringBuilder<128> Out;
+	if (Name.Id.Idx < Ids.NumNames())
+	{
+		Ids.AppendString(Out, Name.Id);
+	}
+	else
+	{
+		Out << GLiterals.Oob;
+	}
+	return FString(FStringView(StringCast<TCHAR>(Out.GetData(), Out.Len())));
+}
+
+FString FDebugIds::Print(FOptionalMemberId Name) const
+{
+	TUtf8StringBuilder<128> Out;
+	if (!Name || Name.Get().Id.Idx < Ids.NumNames())
+	{
+		Ids.AppendString(Out, Name);
+	}
+	else
+	{
+		Out << GLiterals.Oob;
+	}
+	return FString(FStringView(StringCast<TCHAR>(Out.GetData(), Out.Len())));
+}
+
+static const bool IsValidScope(FScopeId Scope, const FRuntimeIds& Ids)
+{
+	if (Scope.IsFlat())
+	{
+		return Scope.AsFlat().Name.Idx < Ids.NumNames();
+	}
+	else if (Scope)
+	{
+		return Scope.AsNested().Idx < Ids.NumNestedScopes();
+	}
+	return !Scope; // Unscoped
+}
+
+FString FDebugIds::Print(FScopeId Scope) const
+{
+	TUtf8StringBuilder<128> Out;
+	if (IsValidScope(Scope, Ids))
+	{
+		Ids.AppendString(Out, Scope);
+	}
+	else
+	{
+		Out << GLiterals.Oob;
+	}
+	return FString(FStringView(StringCast<TCHAR>(Out.GetData(), Out.Len())));
+}
+
+static const bool IsValidTypename(FTypenameId Typename, const FRuntimeIds& Ids)
+{
+	if (Typename.IsConcrete())
+	{
+		return Typename.AsConcrete().Id.Idx < Ids.NumNames();
+	}
+	return Typename.AsParametric().Idx < Ids.NumNames();
+}
+
+FString FDebugIds::Print(FTypenameId Typename) const
+{
+	TUtf8StringBuilder<128> Out;
+	if (IsValidTypename(Typename, Ids))
+	{
+		Ids.AppendString(Out, Typename);
+	}
+	else
+	{
+		Out << GLiterals.Oob;
+	}
+	return FString(FStringView(StringCast<TCHAR>(Out.GetData(), Out.Len())));
+}
+
+FString FDebugIds::Print(FConcreteTypenameId Typename) const
+{
+	return Print(FTypenameId(Typename));
+}
+
+FString FDebugIds::Print(FParametricTypeId Typename) const
+{
+	return Print(FTypenameId(Typename));
+}
+
+FString FDebugIds::Print(FType Type) const
+{
+	TUtf8StringBuilder<128> Out;
+	if (IsValidScope(Type.Scope, Ids) && IsValidTypename(Type.Name, Ids))
+	{
+		Ids.AppendString(Out, Type);
+	}
+	else
+	{
+		Out << GLiterals.Oob;
+	}
+	return FString(FStringView(StringCast<TCHAR>(Out.GetData(), Out.Len())));
+}
+
+FString FDebugIds::Print(FEnumId Name) const
+{
+	TUtf8StringBuilder<128> Out;
+	if (Name.Idx < Ids.NumEnums())
+	{
+		Ids.AppendString(Out, Name);
+	}
+	else
+	{
+		Out << GLiterals.Oob;
+	}
+	return FString(FStringView(StringCast<TCHAR>(Out.GetData(), Out.Len())));
+}
+
+FString FDebugIds::Print(FStructId Name) const
+{
+	TUtf8StringBuilder<128> Out;
+	if (Name.Idx < Ids.NumStructs())
+	{
+		Ids.AppendString(Out, Name);
+	}
+	else
+	{
+		Out << GLiterals.Oob;
+	}
+	return FString(FStringView(StringCast<TCHAR>(Out.GetData(), Out.Len())));
+}
+
+FString FDebugIds::Print(const FDeepMemberType& Member) const
+{
+	TUtf8StringBuilder<256> Out;
+	PrintDeepMemberType(Out, Ids, Member);
+	FString SchemaStr(FStringView(StringCast<TCHAR>(Out.GetData(), Out.Len())));
+
+	FMemberType InnermostType = Member.GetInnermostType();
+	const int32 InnermostIdx = Member.InnermostId ? static_cast<int32>(Member.InnermostId.Get().Idx) : -1;
+	if (InnermostType.IsStruct())
+	{
+		return FString::Printf(TEXT("%sstruct [%d]%s%s => %s"),
+			Member.Type.IsRange() ? TEXT("Range(s) of ") : TEXT(""),
+			InnermostIdx,
+			InnermostType.AsStruct().IsSuper ? TEXT(" (super)") : TEXT(""),
+			InnermostType.AsStruct().IsDynamic ? TEXT(" (dynamic)") : TEXT(""),
+			*SchemaStr);
+	}
+	else if (IsEnum(InnermostType))
+	{
+		return FString::Printf(TEXT("%s%s [%d] => %s"),
+			Member.Type.IsRange() ? TEXT("Range(s) of ") : TEXT(""),
+			StringCast<TCHAR>(ToString(InnermostType.AsLeaf()).GetData()).Get(),
+			InnermostIdx,
+			*SchemaStr);
+	}
+	return SchemaStr;
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
+void PrintDiff(FUtf8Builder& Out, const FRuntimeIds& Ids, const FDiffPath& Diff)
+{
+	check(Diff.Num());
+
+	for (FDiffNode Node : Diff)
+	{
+		Ids.AppendString(Out, Node.Name);
+		Out << '.';
+	}
+	Out.RemoveSuffix(1);
+	Out << ' ';
+	Out << '(';
+	for (FDiffNode Node : Diff)
+	{
+		if (Node.Type.IsStruct())
+		{
+			Ids.AppendString(Out, Ids.Resolve(Node.Meta.Struct).Name);
+		}
+		else if (Node.Type.IsRange())
+		{
+			Ids.AppendString(Out, FTypenameId(Node.Meta.Range.GetBindName()));
+		}
+		else if (FOptionalEnumId Enum = Node.Meta.Leaf)
+		{
+			Ids.AppendString(Out, Ids.Resolve(Enum.Get()).Name);
+		}
+		else
+		{
+			Out << ToString(ToLeafType(Node.Type.AsLeaf()));
+		}
+		Out << ' ';
+	}
+	Out.RemoveSuffix(1);
+	Out << ')';
+}
+
+void PrintDiffs(FUtf8Builder& Out, const FRuntimeIds& Ids, TConstArrayView<FDiffPath> Diffs)
+{
+	check(Diffs.Num());
+
+	for (const FDiffPath& Diff : Diffs)
+	{
+		PrintDiff(Out, Ids, Diff);
+	}
+}
+
+void PrintDiff(FUtf8Builder& Out, const FBatchIds& Ids, const FReadDiffPath& Diff)
+{
+	check(Diff.Num());
+
+	bool bWasName = false;
+	// print type name for the outermost struct
+	if (Diff.Last().Struct)
+	{
+		Ids.AppendString(Out, Ids.Resolve(Diff.Last().Struct.Get()).Name);
+		bWasName = true;
+	}
+	// print struct members path with range indices
+	for (FReadDiffNode Node : ReverseIterate(Diff))
+	{
+		if (Node.Name || Node.RangeIdx == ~uint64(0))
+		{
+			if (bWasName)
+			{
+				Out << '.';
+			}
+			if (!Node.Name)
+			{
+				Out << GLiterals.Super;
+			}
+			else
+			{
+				Ids.AppendString(Out, Node.Name);
+			}
+			bWasName = true;
+		}
+		else if (Node.Type.IsRange())
+		{
+			Out << "[" << Node.RangeIdx << "]";
+			bWasName = false;
+		}
+	}
+}
+
+} // namespace Ness
+
+///////////////////////////////////////////////////////////////////////////////
+
+#if NESS_WITH_TEXT
+
+namespace Ness
+{
+
 // Escape the quotation mark (U+0022), backslash (U+005C),
 // and control characters U+0000 to U+001F (JSON Standard ECMA-404)
 constexpr FAsciiSet EscapeSet("\\\""
@@ -249,65 +687,7 @@ static void PrintQuotedString(FUtf8Builder& Out, FUtf8StringView Value, UTF8CHAR
 	Out << '\"';
 }
 
-
 ///////////////////////////////////////////////////////////////////////////////
-
-static void PrintRangeType(FUtf8Builder& Out, FRangeType Type)
-{
-	Out.AppendChar('(');
-	Out.Append(ToString(Type.MaxSize));
-	Out.AppendChar(')');
-}
-
-inline void PrintStructFlags(FUtf8Builder& Out, FStructType StructType)
-{
-	if (StructType.IsDynamic)
-	{
-		Out.Append(GLiterals.Dynamic);
-	}
-}
-
-void PrintSchema(FUtf8Builder& Out, const FBatchIds& Ids, FStructType StructType, FStructSchemaId Id)
-{
-	PrintStructFlags(Out, StructType);
-	Ids.AppendString(Out, Id);
-}
-
-template<typename IdsType, typename OptionalStructId>
-void PrintSchema(FUtf8Builder& Out, const IdsType& Ids, FStructType StructType, OptionalStructId Id)
-{
-	PrintStructFlags(Out, StructType);
-	if (Id)
-	{
-		Ids.AppendString(Out, Id.Get());
-	}
-}
-
-template<typename IdsType, typename OptionalEnumId>
-void PrintSchema(FUtf8Builder& Out, const IdsType& Ids, FUnpackedLeafType Leaf, OptionalEnumId Id)
-{
-	if (Id)
-	{
-		Ids.AppendString(Out, Id.Get());
-	}
-	else
-	{
-		Out.Append(ToString(Leaf));
-	}
-}
-
-template<typename IdsType, typename OptionalId>
-void PrintInnermostSchema(FUtf8Builder& Out, const IdsType& Ids, FMemberType InnermostType, OptionalId InnerSchema)
-{
-	if (InnermostType.IsStruct())
-	{
-		PrintSchema(Out, Ids, InnermostType.AsStruct(), ToOptionalStruct(InnerSchema));
-	}
-	else
-	{
-		PrintSchema(Out, Ids, InnermostType.AsLeaf(), ToOptionalEnum(InnerSchema));
-	}
-}
 
 static void PrintSchema(FUtf8Builder& Out, const FBatchIds& Ids, FRangeType Type, FRangeSchema Schema)
 {
@@ -321,22 +701,8 @@ static void PrintSchema(FUtf8Builder& Out, const FBatchIds& Ids, FRangeType Type
 	}
 }
 
-void PrintDeepMemberType(FUtf8Builder& Out, const FRuntimeIds& Ids, FDeepMemberType Member)
-{
-	PrintInnermostSchema(Out, Ids, Member.GetInnermostType(), Member.InnermostId);
-
-	if (Member.Type.IsRange())
-	{
-		PrintRangeType(Out, Member.Type.AsRange());
-		check(!Member.GetInnerRangeTypes().Last().IsRange());
-		for (FMemberType Inner : Member.GetInnerRangeTypes().LeftChop(1))
-		{
-			PrintRangeType(Out, Inner.AsRange());
-		}
-	}
-}
-
 ///////////////////////////////////////////////////////////////////////////////
+
 template <UnsignedIntegral T, bool bFlagIndexing>
 static FNameId GetEnumConstantId(const FEnumSchema& Schema, T Value)
 {
@@ -1444,358 +1810,6 @@ void FMemberPrinter::PrintUnicodeRangeAsLeaf(FOptionalMemberId Id, FRangeType Ra
 	PrintSchemaComment(FRangeType(RangeType), GetSchema(RangeView));
 }
 
-///////////////////////////////////////////////////////////////////////////////
-
-void FIdsBase::AppendString(FUtf8Builder& Out, FMemberId Name) const
-{
-	AppendString(Out, Name.Id);
-}
-
-void FIdsBase::AppendString(FUtf8Builder& Out, FOptionalMemberId Name) const
-{
-	if (Name)
-	{
-		AppendString(Out, Name.Get().Id);
-	}
-	else
-	{
-		Out.Append(GLiterals.Super);
-	}
-}
-
-void FIdsBase::AppendString(FUtf8Builder& Out, FScopeId Scope) const
-{
-	if (Scope.IsFlat())
-	{
-		AppendString(Out, Scope.AsFlat().Name);
-	}
-	else if (Scope)
-	{
-		FNestedScope Nested = Resolve(Scope.AsNested());
-		AppendString(Out, Nested.Outer);
-		Out.AppendChar('.');
-		AppendString(Out, Nested.Inner.Name);
-	}
-}
-
-void FIdsBase::AppendString(FUtf8Builder& Out, FTypenameId Typename) const
-{
-	if (Typename.IsConcrete())
-	{
-		AppendString(Out, Typename.AsConcrete().Id);
-	}
-	else
-	{
-		FParametricTypeView ParametricType = Resolve(Typename.AsParametric());
-		TConstArrayView<FType> Parameters = ParametricType.GetParameters();
-
-		if (ParametricType.Name)
-		{
-			AppendString(Out, ParametricType.Name.Get().Id);
-		}
-
-		Out.AppendChar(ParametricType.Name ? '<' : '[');
-		for (FType Parameter : Parameters.LeftChop(1))
-		{
-			AppendString(Out, Parameter);
-			Out.AppendChar(',');
-		}
-		if (Parameters.Num() > 0)
-		{
-			AppendString(Out, Parameters.Last());
-		}
-		Out.AppendChar(ParametricType.Name ? '>' : ']');
-	}
-}
-
-void FIdsBase::AppendString(FUtf8Builder& Out, FType Type) const
-{
-	if (Type.Scope)
-	{
-		AppendString(Out, Type.Scope);
-		Out.AppendChar('.');
-	}
-	AppendString(Out, Type.Name);
-}
-
-void FRuntimeIds::AppendString(FUtf8Builder& Out, FEnumId Name) const
-{
-	AppendString(Out, Resolve(Name));
-}
-
-void FRuntimeIds::AppendString(FUtf8Builder& Out, FStructId Name) const
-{
-	AppendString(Out, Resolve(Name));
-}
-
-void FBatchIds::AppendString(FUtf8Builder& Out, FEnumSchemaId Name) const
-{
-	AppendString(Out, Resolve(Name));
-}
-
-void FBatchIds::AppendString(FUtf8Builder& Out, FStructSchemaId Name) const
-{
-	AppendString(Out, Resolve(Name));
-}
-
-////////////////////////////////////////////////////////////////////////////////
-
-FString FDebugIds::Print(FNameId Name) const
-{
-	TUtf8StringBuilder<128> Out;
-	if (Name.Idx < Ids.NumNames())
-	{
-		Ids.AppendString(Out, Name);
-	}
-	else
-	{
-		Out << GLiterals.Oob;
-	}
-	return FString(FStringView(StringCast<TCHAR>(Out.GetData(), Out.Len())));
-}
-
-FString FDebugIds::Print(FMemberId Name) const
-{
-	TUtf8StringBuilder<128> Out;
-	if (Name.Id.Idx < Ids.NumNames())
-	{
-		Ids.AppendString(Out, Name.Id);
-	}
-	else
-	{
-		Out << GLiterals.Oob;
-	}
-	return FString(FStringView(StringCast<TCHAR>(Out.GetData(), Out.Len())));
-}
-
-FString FDebugIds::Print(FOptionalMemberId Name) const
-{
-	TUtf8StringBuilder<128> Out;
-	if (!Name || Name.Get().Id.Idx < Ids.NumNames())
-	{
-		Ids.AppendString(Out, Name);
-	}
-	else
-	{
-		Out << GLiterals.Oob;
-	}
-	return FString(FStringView(StringCast<TCHAR>(Out.GetData(), Out.Len())));
-}
-
-static const bool IsValidScope(FScopeId Scope, const FRuntimeIds& Ids)
-{
-	if (Scope.IsFlat())
-	{
-		return Scope.AsFlat().Name.Idx < Ids.NumNames();
-	}
-	else if (Scope)
-	{
-		return Scope.AsNested().Idx < Ids.NumNestedScopes();
-	}
-	return !Scope; // Unscoped
-}
-
-FString FDebugIds::Print(FScopeId Scope) const
-{
-	TUtf8StringBuilder<128> Out;
-	if (IsValidScope(Scope, Ids))
-	{
-		Ids.AppendString(Out, Scope);
-	}
-	else
-	{
-		Out << GLiterals.Oob;
-	}
-	return FString(FStringView(StringCast<TCHAR>(Out.GetData(), Out.Len())));
-}
-
-static const bool IsValidTypename(FTypenameId Typename, const FRuntimeIds& Ids)
-{
-	if (Typename.IsConcrete())
-	{
-		return Typename.AsConcrete().Id.Idx < Ids.NumNames();
-	}
-	return Typename.AsParametric().Idx < Ids.NumNames();
-}
-
-FString FDebugIds::Print(FTypenameId Typename) const
-{
-	TUtf8StringBuilder<128> Out;
-	if (IsValidTypename(Typename, Ids))
-	{
-		Ids.AppendString(Out, Typename);
-	}
-	else
-	{
-		Out << GLiterals.Oob;
-	}
-	return FString(FStringView(StringCast<TCHAR>(Out.GetData(), Out.Len())));
-}
-
-FString FDebugIds::Print(FConcreteTypenameId Typename) const
-{
-	return Print(FTypenameId(Typename));
-}
-
-FString FDebugIds::Print(FParametricTypeId Typename) const
-{
-	return Print(FTypenameId(Typename));
-}
-
-FString FDebugIds::Print(FType Type) const
-{
-	TUtf8StringBuilder<128> Out;
-	if (IsValidScope(Type.Scope, Ids) && IsValidTypename(Type.Name, Ids))
-	{
-		Ids.AppendString(Out, Type);
-	}
-	else
-	{
-		Out << GLiterals.Oob;
-	}
-	return FString(FStringView(StringCast<TCHAR>(Out.GetData(), Out.Len())));
-}
-
-FString FDebugIds::Print(FEnumId Name) const
-{
-	TUtf8StringBuilder<128> Out;
-	if (Name.Idx < Ids.NumEnums())
-	{
-		Ids.AppendString(Out, Name);
-	}
-	else
-	{
-		Out << GLiterals.Oob;
-	}
-	return FString(FStringView(StringCast<TCHAR>(Out.GetData(), Out.Len())));
-}
-
-FString FDebugIds::Print(FStructId Name) const
-{
-	TUtf8StringBuilder<128> Out;
-	if (Name.Idx < Ids.NumStructs())
-	{
-		Ids.AppendString(Out, Name);
-	}
-	else
-	{
-		Out << GLiterals.Oob;
-	}
-	return FString(FStringView(StringCast<TCHAR>(Out.GetData(), Out.Len())));
-}
-
-FString FDebugIds::Print(const FDeepMemberType& Member) const
-{
-	TUtf8StringBuilder<256> Out;
-	PrintDeepMemberType(Out, Ids, Member);
-	FString SchemaStr(FStringView(StringCast<TCHAR>(Out.GetData(), Out.Len())));
-
-	FMemberType InnermostType = Member.GetInnermostType();
-	const int32 InnermostIdx = Member.InnermostId ? static_cast<int32>(Member.InnermostId.Get().Idx) : -1;
-	if (InnermostType.IsStruct())
-	{
-		return FString::Printf(TEXT("%sstruct [%d]%s%s => %s"),
-			Member.Type.IsRange() ? TEXT("Range(s) of ") : TEXT(""),
-			InnermostIdx,
-			InnermostType.AsStruct().IsSuper ? TEXT(" (super)") : TEXT(""),
-			InnermostType.AsStruct().IsDynamic ? TEXT(" (dynamic)") : TEXT(""),
-			*SchemaStr);
-	}
-	else if (IsEnum(InnermostType))
-	{
-		return FString::Printf(TEXT("%s%s [%d] => %s"),
-			Member.Type.IsRange() ? TEXT("Range(s) of ") : TEXT(""),
-			StringCast<TCHAR>(ToString(InnermostType.AsLeaf()).GetData()).Get(),
-			InnermostIdx,
-			*SchemaStr);
-	}
-	return SchemaStr;
-}
-
-///////////////////////////////////////////////////////////////////////////////
-
-void PrintDiff(FUtf8Builder& Out, const FRuntimeIds& Ids, const FDiffPath& Diff)
-{
-	check(Diff.Num());
-
-	for (FDiffNode Node : Diff)
-	{
-		Ids.AppendString(Out, Node.Name);
-		Out << '.';
-	}
-	Out.RemoveSuffix(1);
-	Out << ' ';
-	Out << '(';
-	for (FDiffNode Node : Diff)
-	{
-		if (Node.Type.IsStruct())
-		{
-			Ids.AppendString(Out, Ids.Resolve(Node.Meta.Struct).Name);
-		}
-		else if (Node.Type.IsRange())
-		{
-			Ids.AppendString(Out, FTypenameId(Node.Meta.Range.GetBindName()));
-		}
-		else if (FOptionalEnumId Enum = Node.Meta.Leaf)
-		{
-			Ids.AppendString(Out, Ids.Resolve(Enum.Get()).Name);
-		}
-		else
-		{
-			Out << ToString(ToLeafType(Node.Type.AsLeaf()));
-		}
-		Out << ' ';
-	}
-	Out.RemoveSuffix(1);
-	Out << ')';
-}
-
-void PrintDiffs(FUtf8Builder& Out, const FRuntimeIds& Ids, TConstArrayView<FDiffPath> Diffs)
-{
-	check(Diffs.Num());
-
-	for (const FDiffPath& Diff : Diffs)
-	{
-		PrintDiff(Out, Ids, Diff);
-	}
-}
-
-void PrintDiff(FUtf8Builder& Out, const FBatchIds& Ids, const FReadDiffPath& Diff)
-{
-	check(Diff.Num());
-
-	bool bWasName = false;
-	// print type name for the outermost struct
-	if (Diff.Last().Struct)
-	{
-		Ids.AppendString(Out, Ids.Resolve(Diff.Last().Struct.Get()).Name);
-		bWasName = true;
-	}
-	// print struct members path with range indices
-	for (FReadDiffNode Node : ReverseIterate(Diff))
-	{
-		if (Node.Name || Node.RangeIdx == ~uint64(0))
-		{
-			if (bWasName)
-			{
-				Out << '.';
-			}
-			if (!Node.Name)
-			{
-				Out << GLiterals.Super;
-			}
-			else
-			{
-				Ids.AppendString(Out, Node.Name);
-			}
-			bWasName = true;
-		}
-		else if (Node.Type.IsRange())
-		{
-			Out << "[" << Node.RangeIdx << "]";
-			bWasName = false;
-		}
-	}
-}
-
 } // namespace Ness
+
+#endif // NESS_WITH_TEXT

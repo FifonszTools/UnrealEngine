@@ -15,6 +15,8 @@
 #include "Templates/UniquePtr.h"
 #include "Hash/xxhash.h"
 
+#if NESS_WITH_TEXT
+
 namespace Ness
 {
 
@@ -216,3 +218,5 @@ private:
 };
 
 } // namespace Ness
+
+#endif // NESS_WITH_TEXT

@@ -37,6 +37,14 @@ namespace Ness::Test
 {
 using Ness::UE::FSensitiveName;
 
+#if NESS_WITH_TEXT
+static void RoundtripText(const FBatchIds& BatchIds, TConstArrayView<FStructView> Objects, ESchemaFormat Format);
+static void PrintLoadStruct(const FBatchIds& BatchIds, FStructView StructView, int32 LoadIdx);
+#else
+static void RoundtripText(const FBatchIds&, TConstArrayView<FStructView>, ESchemaFormat) {}
+static void PrintLoadStruct(const FBatchIds&, FStructView, int32) {}
+#endif // NESS_WITH_TEXT
+
 static TIdIndexer<FSensitiveName>	GNames;
 static FDebugIds					GDebug(GNames);
 static FEnumDeclarations			GEnums(GDebug);
@@ -280,63 +288,6 @@ public:
 	virtual FNestedScope		Resolve(FNestedScopeId Id) const override			{ return GNames.Resolve(Binding.Remap(Id)); }
 	virtual FParametricTypeView	Resolve(FParametricTypeId Id) const override		{ return GNames.Resolve(Binding.Remap(Id)); }
 };
-
-static void RoundtripText(const FBatchIds& BatchIds, TConstArrayView<FStructView> Objects, ESchemaFormat Format)
-{
-	// Print yaml
-	TUtf8StringBuilder<4096> Yaml;
-	PrintYamlBatch(Yaml, BatchIds, Objects);
-	FUtf8StringView YamlView = Yaml.ToView();
-
-	// Log yaml
-	auto Wide = StringCast<TCHAR>(YamlView.GetData(), YamlView.Len());
-	UE_LOGF(LogNessUeCoreTests, Verbose, "Schemas with %ls:\n%.*ls",
-		Format == ESchemaFormat::InMemoryNames ? TEXT("InMemoryNames") : TEXT("StableNames"),
-		Wide.Length(), Wide.Get());
-
-	// Parse yaml
-	TArray64<uint8> Data;
-	TArray<FStructView> ParsedObjects;
-	FSchemaBatchId ParsedBatch = ParseYamlBatch(Data, ParsedObjects, YamlView);
-
-	if (Format == ESchemaFormat::StableNames)
-	{
-		// Diff schemas
-		CHECK_FALSE(DiffSchemas(BatchIds.GetBatchId(), ParsedBatch));
-
-		// Diff objects
-		CHECK(Objects.Num() == ParsedObjects.Num());
-		const int32 NumObjects = FMath::Min(Objects.Num(), ParsedObjects.Num());
-		for (int32 I = 0; I < NumObjects; ++I)
-		{
-			FStructView In = Objects[I];
-			FStructView Parsed = ParsedObjects[I];
-			FReadDiffPath DiffPath;
-			if (DiffStruct(In, Parsed, DiffPath))
-			{
-				TUtf8StringBuilder<256> Diff;
-				PrintDiff(Diff, BatchIds, DiffPath);
-				FAIL_CHECK(FString::Printf(TEXT("Diff in '%s' in Objects[%d]"), *Print(Diff.ToString()), I));
-			}
-		}
-	}
-
-	// Unmount parsed schemas
-	UnmountReadSchemas(ParsedBatch);
-}
-
-static void PrintLoadStruct(const FBatchIds& BatchIds, FStructView StructView, int32 LoadIdx)
-{
-	TUtf8StringBuilder<4096> YamlString;
-	{
-		FYamlBuilderPtr YamlBuilder = MakeYamlBuilder(YamlString);
-		FBatchPrinter Printer(*YamlBuilder, BatchIds);
-		Printer.PrintObjects({StructView});
-	}
-	FUtf8StringView YamlView = YamlString.ToView();
-	auto Wide = StringCast<TCHAR>(YamlView.GetData(), YamlView.Len());
-	UE_LOGF(LogNessUeCoreTests, Verbose, "LoadStruct %d:\n%.*ls", LoadIdx, Wide.Length(), Wide.Get());
-}
 
 ////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -2691,5 +2642,71 @@ TEST_CASE_NAMED(FNessInterlacedTest, "System::Core::Serialization::Ness::Interla
 #undef NESS_TEST_END_MEMBERS
 
 } // namespace Ness::Test
+
+#if NESS_WITH_TEXT
+
+namespace Ness::Test
+{
+
+static void RoundtripText(const FBatchIds& BatchIds, TConstArrayView<FStructView> Objects, ESchemaFormat Format)
+{
+	// Print yaml
+	TUtf8StringBuilder<4096> Yaml;
+	PrintYamlBatch(Yaml, BatchIds, Objects);
+	FUtf8StringView YamlView = Yaml.ToView();
+
+	// Log yaml
+	auto Wide = StringCast<TCHAR>(YamlView.GetData(), YamlView.Len());
+	UE_LOGF(LogNessUeCoreTests, Verbose, "Schemas with %ls:\n%.*ls",
+		Format == ESchemaFormat::InMemoryNames ? TEXT("InMemoryNames") : TEXT("StableNames"),
+		Wide.Length(), Wide.Get());
+
+	// Parse yaml
+	TArray64<uint8> Data;
+	TArray<FStructView> ParsedObjects;
+	FSchemaBatchId ParsedBatch = ParseYamlBatch(Data, ParsedObjects, YamlView);
+
+	if (Format == ESchemaFormat::StableNames)
+	{
+		// Diff schemas
+		CHECK_FALSE(DiffSchemas(BatchIds.GetBatchId(), ParsedBatch));
+
+		// Diff objects
+		CHECK(Objects.Num() == ParsedObjects.Num());
+		const int32 NumObjects = FMath::Min(Objects.Num(), ParsedObjects.Num());
+		for (int32 I = 0; I < NumObjects; ++I)
+		{
+			FStructView In = Objects[I];
+			FStructView Parsed = ParsedObjects[I];
+			FReadDiffPath DiffPath;
+			if (DiffStruct(In, Parsed, DiffPath))
+			{
+				TUtf8StringBuilder<256> Diff;
+				PrintDiff(Diff, BatchIds, DiffPath);
+				FAIL_CHECK(FString::Printf(TEXT("Diff in '%s' in Objects[%d]"), *Print(Diff.ToString()), I));
+			}
+		}
+	}
+
+	// Unmount parsed schemas
+	UnmountReadSchemas(ParsedBatch);
+}
+
+static void PrintLoadStruct(const FBatchIds& BatchIds, FStructView StructView, int32 LoadIdx)
+{
+	TUtf8StringBuilder<4096> YamlString;
+	{
+		FYamlBuilderPtr YamlBuilder = MakeYamlBuilder(YamlString);
+		FBatchPrinter Printer(*YamlBuilder, BatchIds);
+		Printer.PrintObjects({StructView});
+	}
+	FUtf8StringView YamlView = YamlString.ToView();
+	auto Wide = StringCast<TCHAR>(YamlView.GetData(), YamlView.Len());
+	UE_LOGF(LogNessUeCoreTests, Verbose, "LoadStruct %d:\n%.*ls", LoadIdx, Wide.Length(), Wide.Get());
+}
+
+} // namespace Ness::Test
+
+#endif // NESS_WITH_TEXT
 
 #endif // WITH_TESTS

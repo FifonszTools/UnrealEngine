@@ -14,17 +14,24 @@
 namespace Ness
 {
 
-class FMarkupBuilder;
-struct FSchemaBatch;
-struct FEnumSchema;
-struct FStructSchema;
-
 inline TStringBuilderWithBuffer<TCHAR, 128> Print(FUtf8StringView View)
 {
 	return WriteToString<128>(FStringView(StringCast<TCHAR>(View.GetData(), View.Len())));
 }
 
+} // namespace Ness
+
 ///////////////////////////////////////////////////////////////////////////////
+
+#if NESS_WITH_TEXT
+
+namespace Ness
+{
+
+class FMarkupBuilder;
+struct FSchemaBatch;
+struct FEnumSchema;
+struct FStructSchema;
 
 struct FMarkupBuilderDeleter
 {
@@ -61,5 +68,7 @@ private:
 ///////////////////////////////////////////////////////////////////////////////
 
 } // namespace Ness
+
+#endif // NESS_WITH_TEXT
 
 #undef UE_API

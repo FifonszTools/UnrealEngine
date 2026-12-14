@@ -16,7 +16,6 @@ class FSchemaBatchId;
 struct FDiffPath;
 struct FDeepMemberType;
 struct FReadDiffPath;
-struct FStructView;
 
 UE_API FAnsiStringView ToString(ELeafWidth Width);
 UE_API FAnsiStringView ToString(EMemberKind Kind);
@@ -28,6 +27,22 @@ UE_API FAnsiStringView ToString(FUnpackedLeafType Leaf);
 UE_API FAnsiStringView ToString(FRangeType Range);
 
 ///////////////////////////////////////////////////////////////////////////////
+
+UE_API void PrintDeepMemberType(FUtf8Builder& Out, const FRuntimeIds& Ids, FDeepMemberType Member);
+UE_API void PrintDiff(FUtf8Builder& Out, const FRuntimeIds& Ids, const FDiffPath& Diff);
+UE_API void PrintDiff(FUtf8Builder& Out, const FBatchIds& Ids, const FReadDiffPath& Diff);
+UE_API void PrintDiffs(FUtf8Builder& Out, const FRuntimeIds& Ids, TConstArrayView<FDiffPath> Diffs);
+
+} // namespace Ness
+
+///////////////////////////////////////////////////////////////////////////////
+
+#if NESS_WITH_TEXT
+
+namespace Ness
+{
+
+struct FStructView;
 
 template<typename T> inline void Print(FUtf8Builder& Out, T Value)
 {
@@ -61,15 +76,11 @@ template<> UE_API void PrintHex(FUtf8Builder& Out, uint16 Value);
 template<> UE_API void PrintHex(FUtf8Builder& Out, uint32 Value);
 template<> UE_API void PrintHex(FUtf8Builder& Out, uint64 Value);
 
-///////////////////////////////////////////////////////////////////////////////
-
-UE_API void PrintDeepMemberType(FUtf8Builder& Out, const FRuntimeIds& Ids, FDeepMemberType Member);
 UE_API void PrintYamlBatch(FUtf8Builder& Out, const FBatchIds& Ids, TConstArrayView<FStructView> Objects);
 UE_API void PrintJsonBatch(FUtf8Builder& Out, const FBatchIds& Ids, TConstArrayView<FStructView> Objects);
-UE_API void PrintDiff(FUtf8Builder& Out, const FRuntimeIds& Ids, const FDiffPath& Diff);
-UE_API void PrintDiff(FUtf8Builder& Out, const FBatchIds& Ids, const FReadDiffPath& Diff);
-UE_API void PrintDiffs(FUtf8Builder& Out, const FRuntimeIds& Ids, TConstArrayView<FDiffPath> Diffs);
 
 } // namespace Ness
+
+#endif // NESS_WITH_TEXT
 
 #undef UE_API

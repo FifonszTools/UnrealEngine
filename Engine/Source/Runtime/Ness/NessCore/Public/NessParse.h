@@ -3,8 +3,10 @@
 
 #pragma once
 
-#include "Containers/StringView.h"
 #include "NessTypes.h"
+#include "Containers/StringView.h"
+
+#if NESS_WITH_TEXT
 
 #define UE_API NESSCORE_API
 
@@ -54,3 +56,5 @@ void UE_API ParseJsonBatch(TArray64<uint8>& OutBinary, FUtf8StringView Json);
 } // namespace Ness
 
 #undef UE_API
+
+#endif // NESS_WITH_TEXT

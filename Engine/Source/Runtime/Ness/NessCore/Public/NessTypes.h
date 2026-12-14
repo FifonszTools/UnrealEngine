@@ -10,6 +10,10 @@
 #include "Templates/TypeHash.h"
 #include <type_traits>
 
+#ifndef NESS_WITH_TEXT
+#	define NESS_WITH_TEXT (WITH_EDITORONLY_DATA || IS_PROGRAM || !(UE_BUILD_TEST || UE_BUILD_SHIPPING))
+#endif
+
 #define UE_API NESSCORE_API
 
 namespace Ness

@@ -32,7 +32,6 @@
 #include "Algo/Find.h"
 #include "Async/ParallelFor.h"
 #include "HAL/FileManager.h"
-#include "JsonObjectGraph/Stringify.h"
 #include "Logging/StructuredLog.h"
 #include "Misc/CommandLine.h"
 #include "Misc/PackageName.h"
@@ -55,12 +54,34 @@
 #include "UObject/UObjectGlobals.h"
 #include "UObject/UObjectIterator.h"
 
+#if WITH_EDITOR
+#include "JsonObjectGraph/Stringify.h"
+#endif
+
 namespace Ness::UE
 {
 
 ////////////////////////////////////////////////////////////////////////////////
 
 enum class EMarkupFormat { Yaml, Json };
+
+struct FInstance;
+
+#if NESS_WITH_TEXT
+static uint32 RoundtripTextForDiffTest(const FUObjectPacket& Packet, EMarkupFormat MarkupFormat, TConstArrayView<FInstance> Instances);
+[[maybe_unused]] static void RoundtripTextForPackage(const FUObjectPacket& Packet, EMarkupFormat MarkupFormat);
+static void PrintPackageToFile(const FUObjectPacket& Packet, EMarkupFormat MarkupFormat, FName PackageName, const FPackagePath& LoadedPath);
+static EPrint WithTextSupport(EPrint PrintFlags) { return PrintFlags; }
+#else
+static uint32 RoundtripTextForDiffTest(const FUObjectPacket&, EMarkupFormat, TConstArrayView<FInstance>) { return 0; }
+[[maybe_unused]] static void RoundtripTextForPackage(const FUObjectPacket&, EMarkupFormat) {}
+static void PrintPackageToFile(const FUObjectPacket&, EMarkupFormat, FName, const FPackagePath&) {}
+static EPrint WithTextSupport(EPrint PrintFlags)
+{
+	UE_CLOGFMT(EnumHasAnyFlags(PrintFlags, EPrint::Yaml | EPrint::Json), LogNessUObject, Warning, "Ness text is compiled out, see NESS_WITH_TEXT. Ignoring -yaml, -json and the Ness text of -text.");
+	return PrintFlags & ~(EPrint::Yaml | EPrint::Json);
+}
+#endif // NESS_WITH_TEXT
 
 static FStringView GetMarkupExtension(EMarkupFormat MarkupFormat)
 {
@@ -147,6 +168,7 @@ static FString GetMarkupFilename(FName PackageName, const FPackagePath& PackageP
 
 static void StringifyUObjectToJsonFile(const UObject* Object)
 {
+#if WITH_EDITOR
 	if (!Object)
 	{
 		return;
@@ -171,6 +193,7 @@ static void StringifyUObjectToJsonFile(const UObject* Object)
 			Ar->Serialize((void*)*Json, Json.NumBytesWithoutNull());
 		}
 	}
+#endif // WITH_EDITOR
 }
 
 struct FMemoryPropertyBatch
@@ -686,264 +709,6 @@ FORCENOINLINE void LoadArchive(FPropertyReader& Archive, TConstArrayView<FInstan
 	}
 }
 
-////////////////////////////////////////////////////////////////////////////////////////////////
-
-class FStableNameBatchIds final : public FStableBatchIds
-{
-	TConstArrayView<FSensitiveName> Names;
-public:
-	FStableNameBatchIds(FSchemaBatchId Batch, TConstArrayView<FSensitiveName> InNames) : FStableBatchIds(Batch), Names(InNames) {}
-	using FStableBatchIds::AppendString;
-
-	virtual uint32				NumNames() const override							{ return static_cast<uint32>(Names.Num()); }
-	virtual void				AppendString(FUtf8Builder& Out, FNameId Name) const override { Names[Name.Idx].AppendString(Out); }
-};
-
-[[nodiscard]] static FSchemaBatchId ParseBatch(
-	TArray64<uint8>& OutData,
-	TArray<FStructView>& OutObjects,
-	FUtf8StringView MarkupView,
-	EMarkupFormat MarkupFormat=EMarkupFormat::Yaml)
-{
-	// Parse markup
-	switch (MarkupFormat)
-	{
-	case EMarkupFormat::Yaml: ParseYamlBatch(OutData, MarkupView); break;
-	case EMarkupFormat::Json: ParseJsonBatch(OutData, MarkupView); break;
-	}
-
-	// Grab and mount parsed schemas
-	FByteReader It(MakeMemoryView(OutData));
-	const uint32 SchemasSize = It.Grab<uint32>();
-	FMemoryView SchemasView = It.GrabSlice(SchemasSize);
-	const FSchemaBatch* Schemas = ValidateSchemas(SchemasView);
-	FSchemaBatchId Batch = MountReadSchemas(Schemas);
-
-	// Grab parsed objects
-	while (uint64 NumBytes = It.GrabVarIntU())
-	{	
-		FByteReader ObjIt(It.GrabSlice(NumBytes));
-		FStructSchemaId Schema = { ObjIt.Grab<uint32>() };
-		OutObjects.Add({ { Schema, Batch }, ObjIt });
-	}
-	
-	return Batch;
-}
-
-static uint32 RoundtripText(
-	const FBatchIds& BatchIds,
-	TConstArrayView<FStructView> Objects,
-	TConstArrayView<FInstance> Instances,
-	ESchemaFormat Format,
-	EMarkupFormat MarkupFormat,
-	FUtf8StringBuilderBase& OutMarkup)
-{
-	// Print markup
-	UE_LOGFMT(LogNessUObject, Log, "Printing to Ness text using {Format}...", ToString(Format));
-	OutMarkup.Reserve(INT_MAX);
-	switch (MarkupFormat)
-	{
-	case EMarkupFormat::Yaml: PrintYamlBatch(OutMarkup, BatchIds, Objects); break;
-	case EMarkupFormat::Json: PrintJsonBatch(OutMarkup, BatchIds, Objects); break;
-	}
-	FUtf8StringView MarkupView = OutMarkup.ToView();
-
-	// Parse text markup
-	UE_LOGFMT(LogNessUObject, Log, "Parsing Ness text using {Format}...", ToString(Format));
-	TArray64<uint8> Data;
-	TArray<FStructView> ParsedObjects;
-	FSchemaBatchId ParsedBatch = ParseBatch(Data, ParsedObjects, MarkupView, MarkupFormat);
-
-	uint32 NumDiffs = 0;
-	if (Format == ESchemaFormat::StableNames && Instances.Num())
-	{
-		UE_LOGFMT(LogNessUObject, Display, "Diffing Ness parsed objects using {Format}...", ToString(Format));
-
-		// Diff schemas
-		check(!DiffSchemas(BatchIds.GetBatchId(), ParsedBatch));
-
-		// Diff objects
-		check(Objects.Num() == ParsedObjects.Num());
-		check(Objects.Num() >= Instances.Num());
-		const int32 NumObjects = FMath::Min(Objects.Num(), ParsedObjects.Num());
-		TUtf8StringBuilder<256> Diffs;
-		for (int32 I = 0; I < NumObjects; ++I)
-		{
-			FStructView In = Objects[I];
-			FStructView Parsed = ParsedObjects[I];
-			FReadDiffPath DiffPath;
-			if (DiffStruct(In, Parsed, DiffPath))
-			{
-				PrintDiff(Diffs, BatchIds, DiffPath);
-				Diffs.Append(" in ");
-				if (I < Instances.Num())
-				{
-					Diffs.Append(Instances[I].PathName);
-				}
-				else
-				{
-					Diffs.Append("<default instance>");
-				}
-				Diffs.Append("\n");
-				++NumDiffs;
-			}
-		}
-		const TCHAR* Extension = (MarkupFormat == EMarkupFormat::Yaml) ? TEXT("yaml") : TEXT("json");
-		UE_LOGFMT(LogNessUObject, Display, "Finished diffing {Objs} Ness parsed objects from {KB}KB {Format} text using StableNames", NumObjects, OutMarkup.Len() >> 10, Extension);
-		UE_CLOGFMT(NumDiffs, LogNessUObject, Error, "Detected {NumDiffs} diffs in Ness parsed {Format} text:\n{Diffs}", NumDiffs, Extension, Diffs.ToString());
-	}
-
-	// Unmount parsed schemas
-	UnmountReadSchemas(ParsedBatch);
-	return NumDiffs;
-}
-
-class FBatchTextRoundtripper
-{
-public:
-	FBatchTextRoundtripper(const FUObjectPacket& Packet, ESchemaFormat InFormat, EMarkupFormat InMarkupFormat)
-	: Format(InFormat)
-	, MarkupFormat(InMarkupFormat)
-	{
-		// Read FNames when using Stable Names (InMemoryNames packets have no names section)
-		if (Format == ESchemaFormat::StableNames)
-		{
-			FByteReader It(Packet.GetNameStream());
-			Names = ReadStableNames(It);
-		}
-
-		const FSchemaBatch* SavedSchemas = ValidateSchemas(Packet.GetSchemas());
-		FSchemaBatchId Batch = MountReadSchemas(SavedSchemas);
-
-		// Read objects
-		{
-			FByteReader It(Packet.GetValueStream());
-			while (uint64 NumBytes = It.GrabVarIntU())
-			{
-				FByteReader ObjIt(It.GrabSlice(NumBytes));
-				verify(ObjIt.Grab<uint32>() == FMagics::SliceMarker);
-				FStructSchemaId Id = { ObjIt.Grab<uint32>() };
-				Objects.Add({ { Id, Batch }, ObjIt });
-			}
-		}
-
-		// Read default instances stored on the side, keyed by object index
-		if (FMemoryView Stream = Packet.GetDefaultInstanceStream(); !Stream.IsEmpty())
-		{
-			FByteReader It(Stream);
-			while (uint64 NumBytes = It.GrabVarIntU())
-			{
-				FByteReader InstanceIt(It.GrabSlice(NumBytes));
-				(void)InstanceIt.Grab<uint32>(); // object index
-				const FStructSchemaId DefaultInstanceId = { InstanceIt.Grab<uint32>() };
-				DefaultInstances.Add({ { DefaultInstanceId, Batch }, InstanceIt });
-			}
-		}
-
-		// Read property bags stored on the side
-		if (FMemoryView Stream = Packet.GetPropertyBagStream(); !Stream.IsEmpty())
-		{
-			FByteReader It(Stream);
-			while (uint64 NumBytes = It.GrabVarIntU())
-			{
-				FByteReader BagIt(It.GrabSlice(NumBytes));
-				const FStructSchemaId PropertyBagId = { BagIt.Grab<uint32>() };
-				PropertyBags.Add({ { PropertyBagId, Batch }, BagIt });
-			}
-		}
-
-		check(!Objects.IsEmpty());
-
-		// Create BatchIds 
-		if (Format == ESchemaFormat::StableNames)
-		{
-			BatchIds = MakeUnique<FStableNameBatchIds>(Batch, Names);
-		}
-		else
-		{
-			BatchIds = MakeUnique<FMemoryBatchIds>(Batch, GIds.Indexer);
-		}
-	}
-
-	~FBatchTextRoundtripper()
-	{
-		UnmountReadSchemas(BatchIds->GetBatchId());
-	}
-
-	uint32 RoundtripTextForDiffTest(TConstArrayView<FInstance> Instances) const
-	{
-		check(DefaultInstances.IsEmpty());
-		check(PropertyBags.IsEmpty());
-		TUtf8StringBuilder<64> Markup;
-		uint32 NumDiffs = RoundtripText(*BatchIds, Objects, Instances, Format, MarkupFormat, Markup);
-		FStringView Filename = (Format == ESchemaFormat::InMemoryNames) ?
-			TEXTVIEW("DiffTest_InMemoryNames") : TEXTVIEW("DiffTest_StableNames");
-		FString MarkupPath = FPaths::Combine(GetRoundtripDir(), Filename);
-		MarkupPath += GetMarkupExtension(MarkupFormat);
-		WriteTextFile(Markup.ToView(), *MarkupPath);
-		return NumDiffs;
-	}
-
-	uint32 RoundtripTextForPackage() const
-	{
-		const TArray<FStructView> AllStructs = GetAllStructs();
-		TUtf8StringBuilder<64> Markup;
-		return RoundtripText(*BatchIds, AllStructs, {}, Format, MarkupFormat, Markup);
-	}
-
-	void PrintPackageToFile(const UPackage* Package) const
-	{
-		PrintPackageToFile(Package->GetFName(), Package->GetLoadedPath());
-	}
-
-	void PrintPackageToFile(FName PackageName, const FPackagePath& LoadedPath) const
-	{
-		PrintMarkup(*GetMarkupFilename(PackageName, LoadedPath, MarkupFormat));
-	}
-
-private:
-	static void WriteTextFile(FUtf8StringView MarkupView, const TCHAR* MarkupPath)
-	{
-		if (TUniquePtr<FArchive> FileWriter(IFileManager::Get().CreateFileWriter(MarkupPath)); FileWriter)
-		{
-			UE_LOGFMT(LogNessUObject, Log, "Writing {MarkupPath} ({KB}KB)",
-					MarkupPath, MarkupView.Len() >> 10);
-			FileWriter->Serialize((void*)MarkupView.GetData(), MarkupView.Len());
-		}
-	}
-
-	void PrintMarkup(const TCHAR* MarkupPath) const
-	{
-		const TArray<FStructView> AllStructs = GetAllStructs();
-		TUtf8StringBuilder<64> Markup;
-		Markup.Reserve(2 << 10);
-		switch (MarkupFormat)
-		{
-		case EMarkupFormat::Yaml: PrintYamlBatch(Markup, *BatchIds, AllStructs); break;
-		case EMarkupFormat::Json: PrintJsonBatch(Markup, *BatchIds, AllStructs); break;
-		}
-		WriteTextFile(Markup.ToView(), MarkupPath);
-	}
-
-	TArray<FStructView> GetAllStructs() const
-	{
-		TArray<FStructView> AllObjects;
-		AllObjects.Reserve(Objects.Num() + DefaultInstances.Num() + PropertyBags.Num());
-		AllObjects.Append(Objects);
-		AllObjects.Append(DefaultInstances);
-		AllObjects.Append(PropertyBags);
-		return AllObjects;
-	}
-
-	TArray<FStructView>			Objects;
-	TArray<FStructView>			DefaultInstances;
-	TArray<FStructView>			PropertyBags;
-	TArray<FSensitiveName>		Names;
-	TUniquePtr<FBatchIds>		BatchIds;
-	ESchemaFormat				Format;
-	EMarkupFormat				MarkupFormat;
-};
-
 ////////////////////////////////////////////////////////////////////////////////
 
 struct FDiffDebug
@@ -1056,13 +821,11 @@ void FLinkerSandbox::SaveNess(FLinkerSave& LinkerSave)
 
 	if (EnumHasAnyFlags(PrintFlags, EPrint::Yaml))
 	{
-		FBatchTextRoundtripper StableBatch(Packet, ESchemaFormat::StableNames, EMarkupFormat::Yaml);
-		StableBatch.RoundtripTextForPackage();
+		RoundtripTextForPackage(Packet, EMarkupFormat::Yaml);
 	}
 	if (EnumHasAnyFlags(PrintFlags, EPrint::Json))
 	{
-		FBatchTextRoundtripper StableBatch(Packet, ESchemaFormat::StableNames, EMarkupFormat::Json);
-		StableBatch.RoundtripTextForPackage();
+		RoundtripTextForPackage(Packet, EMarkupFormat::Json);
 	}
 }
 
@@ -1271,6 +1034,7 @@ FDiffSet Flatten(const FDiffTree& DiffTree)
 
 int32 RoundtripViaPlainBatch(TConstArrayView<UObject*> Objects, TConstArrayView<FName> SkipPackages, ERoundtrip RoundtripFlags, EPrint PrintFlags)
 {
+	PrintFlags = WithTextSupport(PrintFlags);
 	TRACE_CPUPROFILER_EVENT_SCOPE(RoundtripViaPlainBatch);
 
 	const TSet<FName> SkipPackageSet(SkipPackages);
@@ -1456,13 +1220,11 @@ int32 RoundtripViaPlainBatch(TConstArrayView<UObject*> Objects, TConstArrayView<
 
 		if (EnumHasAnyFlags(PrintFlags, EPrint::Yaml))
 		{
-			FBatchTextRoundtripper MemoryBatch(Plain.Packet, ESchemaFormat::InMemoryNames, EMarkupFormat::Yaml);
-			NumTextDiffs += MemoryBatch.RoundtripTextForDiffTest(Instances);
+			NumTextDiffs += RoundtripTextForDiffTest(Plain.Packet, EMarkupFormat::Yaml, Instances);
 		}
 		if (EnumHasAnyFlags(PrintFlags, EPrint::Json))
 		{
-			FBatchTextRoundtripper MemoryBatch(Plain.Packet, ESchemaFormat::InMemoryNames, EMarkupFormat::Json);
-			NumTextDiffs += MemoryBatch.RoundtripTextForDiffTest(Instances);
+			NumTextDiffs += RoundtripTextForDiffTest(Plain.Packet, EMarkupFormat::Json, Instances);
 		}
 	}
 
@@ -1791,7 +1553,7 @@ FString FLinkerSandbox::Save(TConstArrayView<UObject*> Objects, TConstArrayView<
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FLinkerRoundtrip_Save);
 	checkf(SavedPackages.IsEmpty(), TEXT("FLinkerSandbox::Save can only be called once per instance"));
-	PrintFlags = InPrintFlags;
+	PrintFlags = WithTextSupport(InPrintFlags);
 
 	const TSet<FName> SkipPackageSet(SkipPackages);
 
@@ -2002,7 +1764,7 @@ int32 FLinkerSandbox::LoadAndDiff(const FLinkerDiffSettings& DiffSettings, FDrop
 					TRACE_CPUPROFILER_EVENT_SCOPE(PrintToMarkup);
 					if (FLinkerLoad* Linker = NessPackages[I]->GetLinker())
 					{
-						PrintPackage(*Linker, EPrint::Yaml | EPrint::Json);
+						PrintPackage(*Linker, WithTextSupport(EPrint::Yaml | EPrint::Json));
 					}
 				}
 
@@ -2150,8 +1912,7 @@ static void PrintPackage(TFunctionRef<FUObjectPacket ()> ReadPacket, const UPack
 			Name = Package.GetFName(),
 			PackagePath = Package.GetLoadedPath()
 		] () {
-			FBatchTextRoundtripper StableBatch(Packet, ESchemaFormat::StableNames, Format);
-			StableBatch.PrintPackageToFile(Name, PackagePath);
+			PrintPackageToFile(Packet, Format, Name, PackagePath);
 		});
 	};
 
@@ -2180,6 +1941,7 @@ static void PrintPackage(FLinkerLoad& Linker, EPrint PrintFlags)
 
 int32 ResavePackages(TConstArrayView<UObject*> Objects, TConstArrayView<FName> SkipPackages, EPrint PrintFlags)
 {
+	PrintFlags = WithTextSupport(PrintFlags);
 	const TSet<FName> SkipPackageSet(SkipPackages);
 
 	TArray<UObject*> GatheredObjects;
@@ -2295,3 +2057,285 @@ int32 ResavePackages(TConstArrayView<UObject*> Objects, TConstArrayView<FName> S
 }
 
 } // namespace Ness::UE
+
+////////////////////////////////////////////////////////////////////////////////
+
+#if NESS_WITH_TEXT
+
+namespace Ness::UE
+{
+
+class FStableNameBatchIds final : public FStableBatchIds
+{
+	TConstArrayView<FSensitiveName> Names;
+public:
+	FStableNameBatchIds(FSchemaBatchId Batch, TConstArrayView<FSensitiveName> InNames) : FStableBatchIds(Batch), Names(InNames) {}
+	using FStableBatchIds::AppendString;
+
+	virtual uint32				NumNames() const override							{ return static_cast<uint32>(Names.Num()); }
+	virtual void				AppendString(FUtf8Builder& Out, FNameId Name) const override { Names[Name.Idx].AppendString(Out); }
+};
+
+[[nodiscard]] static FSchemaBatchId ParseBatch(
+	TArray64<uint8>& OutData,
+	TArray<FStructView>& OutObjects,
+	FUtf8StringView MarkupView,
+	EMarkupFormat MarkupFormat=EMarkupFormat::Yaml)
+{
+	// Parse markup
+	switch (MarkupFormat)
+	{
+	case EMarkupFormat::Yaml: ParseYamlBatch(OutData, MarkupView); break;
+	case EMarkupFormat::Json: ParseJsonBatch(OutData, MarkupView); break;
+	}
+
+	// Grab and mount parsed schemas
+	FByteReader It(MakeMemoryView(OutData));
+	const uint32 SchemasSize = It.Grab<uint32>();
+	FMemoryView SchemasView = It.GrabSlice(SchemasSize);
+	const FSchemaBatch* Schemas = ValidateSchemas(SchemasView);
+	FSchemaBatchId Batch = MountReadSchemas(Schemas);
+
+	// Grab parsed objects
+	while (uint64 NumBytes = It.GrabVarIntU())
+	{	
+		FByteReader ObjIt(It.GrabSlice(NumBytes));
+		FStructSchemaId Schema = { ObjIt.Grab<uint32>() };
+		OutObjects.Add({ { Schema, Batch }, ObjIt });
+	}
+	
+	return Batch;
+}
+
+static uint32 RoundtripText(
+	const FBatchIds& BatchIds,
+	TConstArrayView<FStructView> Objects,
+	TConstArrayView<FInstance> Instances,
+	ESchemaFormat Format,
+	EMarkupFormat MarkupFormat,
+	FUtf8StringBuilderBase& OutMarkup)
+{
+	// Print markup
+	UE_LOGFMT(LogNessUObject, Log, "Printing to Ness text using {Format}...", ToString(Format));
+	OutMarkup.Reserve(INT_MAX);
+	switch (MarkupFormat)
+	{
+	case EMarkupFormat::Yaml: PrintYamlBatch(OutMarkup, BatchIds, Objects); break;
+	case EMarkupFormat::Json: PrintJsonBatch(OutMarkup, BatchIds, Objects); break;
+	}
+	FUtf8StringView MarkupView = OutMarkup.ToView();
+
+	// Parse text markup
+	UE_LOGFMT(LogNessUObject, Log, "Parsing Ness text using {Format}...", ToString(Format));
+	TArray64<uint8> Data;
+	TArray<FStructView> ParsedObjects;
+	FSchemaBatchId ParsedBatch = ParseBatch(Data, ParsedObjects, MarkupView, MarkupFormat);
+
+	uint32 NumDiffs = 0;
+	if (Format == ESchemaFormat::StableNames && Instances.Num())
+	{
+		UE_LOGFMT(LogNessUObject, Display, "Diffing Ness parsed objects using {Format}...", ToString(Format));
+
+		// Diff schemas
+		check(!DiffSchemas(BatchIds.GetBatchId(), ParsedBatch));
+
+		// Diff objects
+		check(Objects.Num() == ParsedObjects.Num());
+		check(Objects.Num() >= Instances.Num());
+		const int32 NumObjects = FMath::Min(Objects.Num(), ParsedObjects.Num());
+		TUtf8StringBuilder<256> Diffs;
+		for (int32 I = 0; I < NumObjects; ++I)
+		{
+			FStructView In = Objects[I];
+			FStructView Parsed = ParsedObjects[I];
+			FReadDiffPath DiffPath;
+			if (DiffStruct(In, Parsed, DiffPath))
+			{
+				PrintDiff(Diffs, BatchIds, DiffPath);
+				Diffs.Append(" in ");
+				if (I < Instances.Num())
+				{
+					Diffs.Append(Instances[I].PathName);
+				}
+				else
+				{
+					Diffs.Append("<default instance>");
+				}
+				Diffs.Append("\n");
+				++NumDiffs;
+			}
+		}
+		const TCHAR* Extension = (MarkupFormat == EMarkupFormat::Yaml) ? TEXT("yaml") : TEXT("json");
+		UE_LOGFMT(LogNessUObject, Display, "Finished diffing {Objs} Ness parsed objects from {KB}KB {Format} text using StableNames", NumObjects, OutMarkup.Len() >> 10, Extension);
+		UE_CLOGFMT(NumDiffs, LogNessUObject, Error, "Detected {NumDiffs} diffs in Ness parsed {Format} text:\n{Diffs}", NumDiffs, Extension, Diffs.ToString());
+	}
+
+	// Unmount parsed schemas
+	UnmountReadSchemas(ParsedBatch);
+	return NumDiffs;
+}
+
+class FBatchTextRoundtripper
+{
+public:
+	FBatchTextRoundtripper(const FUObjectPacket& Packet, ESchemaFormat InFormat, EMarkupFormat InMarkupFormat)
+	: Format(InFormat)
+	, MarkupFormat(InMarkupFormat)
+	{
+		// Read FNames when using Stable Names (InMemoryNames packets have no names section)
+		if (Format == ESchemaFormat::StableNames)
+		{
+			FByteReader It(Packet.GetNameStream());
+			Names = ReadStableNames(It);
+		}
+
+		const FSchemaBatch* SavedSchemas = ValidateSchemas(Packet.GetSchemas());
+		FSchemaBatchId Batch = MountReadSchemas(SavedSchemas);
+
+		// Read objects
+		{
+			FByteReader It(Packet.GetValueStream());
+			while (uint64 NumBytes = It.GrabVarIntU())
+			{
+				FByteReader ObjIt(It.GrabSlice(NumBytes));
+				verify(ObjIt.Grab<uint32>() == FMagics::SliceMarker);
+				FStructSchemaId Id = { ObjIt.Grab<uint32>() };
+				Objects.Add({ { Id, Batch }, ObjIt });
+			}
+		}
+
+		// Read default instances stored on the side, keyed by object index
+		if (FMemoryView Stream = Packet.GetDefaultInstanceStream(); !Stream.IsEmpty())
+		{
+			FByteReader It(Stream);
+			while (uint64 NumBytes = It.GrabVarIntU())
+			{
+				FByteReader InstanceIt(It.GrabSlice(NumBytes));
+				(void)InstanceIt.Grab<uint32>(); // object index
+				const FStructSchemaId DefaultInstanceId = { InstanceIt.Grab<uint32>() };
+				DefaultInstances.Add({ { DefaultInstanceId, Batch }, InstanceIt });
+			}
+		}
+
+		// Read property bags stored on the side
+		if (FMemoryView Stream = Packet.GetPropertyBagStream(); !Stream.IsEmpty())
+		{
+			FByteReader It(Stream);
+			while (uint64 NumBytes = It.GrabVarIntU())
+			{
+				FByteReader BagIt(It.GrabSlice(NumBytes));
+				const FStructSchemaId PropertyBagId = { BagIt.Grab<uint32>() };
+				PropertyBags.Add({ { PropertyBagId, Batch }, BagIt });
+			}
+		}
+
+		check(!Objects.IsEmpty());
+
+		// Create BatchIds 
+		if (Format == ESchemaFormat::StableNames)
+		{
+			BatchIds = MakeUnique<FStableNameBatchIds>(Batch, Names);
+		}
+		else
+		{
+			BatchIds = MakeUnique<FMemoryBatchIds>(Batch, GIds.Indexer);
+		}
+	}
+
+	~FBatchTextRoundtripper()
+	{
+		UnmountReadSchemas(BatchIds->GetBatchId());
+	}
+
+	uint32 RoundtripTextForDiffTest(TConstArrayView<FInstance> Instances) const
+	{
+		check(DefaultInstances.IsEmpty());
+		check(PropertyBags.IsEmpty());
+		TUtf8StringBuilder<64> Markup;
+		uint32 NumDiffs = RoundtripText(*BatchIds, Objects, Instances, Format, MarkupFormat, Markup);
+		FStringView Filename = (Format == ESchemaFormat::InMemoryNames) ?
+			TEXTVIEW("DiffTest_InMemoryNames") : TEXTVIEW("DiffTest_StableNames");
+		FString MarkupPath = FPaths::Combine(GetRoundtripDir(), Filename);
+		MarkupPath += GetMarkupExtension(MarkupFormat);
+		WriteTextFile(Markup.ToView(), *MarkupPath);
+		return NumDiffs;
+	}
+
+	uint32 RoundtripTextForPackage() const
+	{
+		const TArray<FStructView> AllStructs = GetAllStructs();
+		TUtf8StringBuilder<64> Markup;
+		return RoundtripText(*BatchIds, AllStructs, {}, Format, MarkupFormat, Markup);
+	}
+
+	void PrintPackageToFile(const UPackage* Package) const
+	{
+		PrintPackageToFile(Package->GetFName(), Package->GetLoadedPath());
+	}
+
+	void PrintPackageToFile(FName PackageName, const FPackagePath& LoadedPath) const
+	{
+		PrintMarkup(*GetMarkupFilename(PackageName, LoadedPath, MarkupFormat));
+	}
+
+private:
+	static void WriteTextFile(FUtf8StringView MarkupView, const TCHAR* MarkupPath)
+	{
+		if (TUniquePtr<FArchive> FileWriter(IFileManager::Get().CreateFileWriter(MarkupPath)); FileWriter)
+		{
+			UE_LOGFMT(LogNessUObject, Log, "Writing {MarkupPath} ({KB}KB)",
+					MarkupPath, MarkupView.Len() >> 10);
+			FileWriter->Serialize((void*)MarkupView.GetData(), MarkupView.Len());
+		}
+	}
+
+	void PrintMarkup(const TCHAR* MarkupPath) const
+	{
+		const TArray<FStructView> AllStructs = GetAllStructs();
+		TUtf8StringBuilder<64> Markup;
+		Markup.Reserve(2 << 10);
+		switch (MarkupFormat)
+		{
+		case EMarkupFormat::Yaml: PrintYamlBatch(Markup, *BatchIds, AllStructs); break;
+		case EMarkupFormat::Json: PrintJsonBatch(Markup, *BatchIds, AllStructs); break;
+		}
+		WriteTextFile(Markup.ToView(), MarkupPath);
+	}
+
+	TArray<FStructView> GetAllStructs() const
+	{
+		TArray<FStructView> AllObjects;
+		AllObjects.Reserve(Objects.Num() + DefaultInstances.Num() + PropertyBags.Num());
+		AllObjects.Append(Objects);
+		AllObjects.Append(DefaultInstances);
+		AllObjects.Append(PropertyBags);
+		return AllObjects;
+	}
+
+	TArray<FStructView>			Objects;
+	TArray<FStructView>			DefaultInstances;
+	TArray<FStructView>			PropertyBags;
+	TArray<FSensitiveName>		Names;
+	TUniquePtr<FBatchIds>		BatchIds;
+	ESchemaFormat				Format;
+	EMarkupFormat				MarkupFormat;
+};
+
+static uint32 RoundtripTextForDiffTest(const FUObjectPacket& Packet, EMarkupFormat MarkupFormat, TConstArrayView<FInstance> Instances)
+{
+	return FBatchTextRoundtripper(Packet, ESchemaFormat::InMemoryNames, MarkupFormat).RoundtripTextForDiffTest(Instances);
+}
+
+static void RoundtripTextForPackage(const FUObjectPacket& Packet, EMarkupFormat MarkupFormat)
+{
+	FBatchTextRoundtripper(Packet, ESchemaFormat::StableNames, MarkupFormat).RoundtripTextForPackage();
+}
+
+static void PrintPackageToFile(const FUObjectPacket& Packet, EMarkupFormat MarkupFormat, FName PackageName, const FPackagePath& LoadedPath)
+{
+	FBatchTextRoundtripper(Packet, ESchemaFormat::StableNames, MarkupFormat).PrintPackageToFile(PackageName, LoadedPath);
+}
+
+} // namespace Ness::UE
+
+#endif // NESS_WITH_TEXT
