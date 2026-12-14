@@ -1110,15 +1110,18 @@ namespace Gauntlet
 		}
 
 		/// <summary>
-		/// If the log contains a device-management connection error (e.g. iOS CoreDeviceError/Mercury tunnel
-		/// drop) return that information. Deliberately narrower than the generic "No provider was found"
-		/// CoreDeviceError, which can also appear transiently in otherwise-successful runs - this only
-		/// matches the explicit "connection was invalidated" signature, which has only ever been observed
-		/// on tests that actually failed.
+		/// Device-management connection drop (iOS Mercury tunnel, a kit launcher's "ExitKind: Disconnected" exit), or null. Narrower than
+		/// the transient "No provider was found" CoreDeviceError: only signatures seen on runs that actually lost the device.
 		/// </summary>
 		public UnrealLog.CallstackMessage GetDeviceConnectionError()
 		{
-			string[] DeviceConnectionErrorMatches = new string[] { @"(The connection was invalidated\.\s*\(com\.apple\.Mercury\.error.*)" };
+			string[] DeviceConnectionErrorMatches = new string[]
+			{
+				@"(The connection was invalidated\.\s*\(com\.apple\.Mercury\.error.*)",
+				// The kit launcher's exit when the host loses the kit mid-run (reset, also by another host);
+				// a Gauntlet kill prints InterruptByOtherProcess instead.
+				@"(Exit\(\s*Result\s*:\s*Failure,\s*ExitKind\s*:\s*Disconnected\b.*\))"
+			};
 			var Traces = ParseTracedErrors(DeviceConnectionErrorMatches, 1);
 			return Traces.Any() ? Traces.First() : null;
 		}

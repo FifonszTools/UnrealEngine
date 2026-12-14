@@ -919,6 +919,7 @@ namespace UE
 		private void UpdateTestStateOnCriticalFailure(UnrealAutomatedTestPassResults JsonTestPassResults)
 		{
 			bool HasSessionTimeout = RoleResults != null && RoleResults.Where(R => R.ProcessResult == UnrealProcessResult.TimeOut).Any();
+			UnrealRoleResult LostConnectionRole = RoleResults?.FirstOrDefault(R => R.ProcessResult == UnrealProcessResult.DeviceConnectionLost);
 			string HordeArtifactPath = GetCachedConfiguration().HordeArtifactPath;
 			var MainRole = GetCachedConfiguration().GetMainRequiredRole();
 			// Get any critical error and push it to json report and resave it.
@@ -1025,7 +1026,16 @@ namespace UE
 						}
 						else
 						{
-							ErrorMessage = "Engine crashed. No callstack could be found in the log.";
+							if (LostConnectionRole != null)
+							{
+								// Not a crash: point triage at the kit and its host, not at a dump.
+								ErrorMessage = string.Format("Device connection was lost while the test was running: {0}",
+									LostConnectionRole.LogSummary.DeviceConnectionError?.Message ?? "<could not find a connection error>");
+							}
+							else
+							{
+								ErrorMessage = "Engine crashed. No callstack could be found in the log.";
+							}
 						}
 					}
 					if (LastTestInProgress != null)
