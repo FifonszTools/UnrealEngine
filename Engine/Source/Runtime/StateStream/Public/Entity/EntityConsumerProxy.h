@@ -1021,8 +1021,7 @@ namespace UE::StateStream::Private
 		TRACE_CPUPROFILER_EVENT_SCOPE(StateStream::AdvanceFrameWindow);
 
 		// Lock-free: reads published (immutable) ticks no older than OldestTick, which the producer keeps, and
-		// writes consumer-owned state. Serialized against GarbageCollectData by the FScene::Update frame order
-		// (interpolate -> consumers -> GC), not a lock.
+		// writes consumer-owned state. Serialized against GarbageCollectData by the caller's frame order (interpolate -> readers -> GC), not a lock.
 
 		// No published tick yet (e.g. a stream claimed without a reservation, before its first close) means no
 		// data to interpolate, so the frame skips the stream.
@@ -1151,8 +1150,7 @@ namespace UE::StateStream::Private
 
 		// Only drops the consumer's own hold on the retired ticks: the ticks, entities and producer values are freed by
 		// the producer (ReclaimRetiredTicks) once ConsumedTickIndex passes them.
-		// Runs inline AFTER every consumer in FScene::Update has observed the window (interpolate -> consumers
-		// -> GC); do NOT dispatch it as an async task without restoring reader synchronization.
+		// Runs after every reader of the frame has observed the window, which the caller orders (interpolate -> readers -> GC).
 		if (bIsWindowAdvanced)
 		{
 			// Every component applies the frame's ticks, also those the frame did not read: the frame after goes on from them

@@ -261,8 +261,7 @@ namespace UE::StateStream
 		TRACE_CPUPROFILER_EVENT_SCOPE(StateStream::EndConsumerFrame);
 		CheckConsumerThread(TEXT("EndConsumerFrame"));
 
-		// Inline, never as an async task: garbage collection is only safe once every reader of this frame
-		// is done (see TEntityConsumerProxy::GarbageCollectData).
+		// Runs after every reader of the frame, which the caller orders (see TEntityConsumerProxy::GarbageCollectData).
 		for (IStateStream* Stream : ConsumedStreams)
 		{
 			Stream->GetConsumerProxy(ConsumerTypeId).GarbageCollectData();

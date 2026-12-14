@@ -152,8 +152,10 @@ namespace UE::StateStream
 		/** Request Time and begin the frame at it. */
 		UE_API void BeginConsumerFrame(StateStreamTime Time);
 
-		/** Retire ticks older than the interpolated one. Must run after every reader of this frame, or entity
-		 *  data disappears from under it. */
+		/**
+		 * Retire ticks older than the interpolated one. Runs after every reader of the frame, which the caller orders, or entity data disappears from under it.
+		 * A consumer type with a thread validator may close on any thread it accepts; one without closes on the thread that opened the frame.
+		 */
 		UE_API void EndConsumerFrame();
 
 		/** Lanes this consumer reads streams of. */

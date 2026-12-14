@@ -15,6 +15,7 @@
 class FRDGBuilder;
 class FRHICommandList;
 class FSimpleElementCollector;
+class FStateStreamSceneExtension;
 class FViewInfo;
 struct FMeshPassProcessorRenderState;
 
@@ -87,8 +88,6 @@ public:
 private:
 	friend class FAnnotationSceneExtensionRenderer;
 
-
-
 	class FUpdater : public ISceneExtensionUpdater
 	{
 		DECLARE_SCENE_EXTENSION_UPDATER(FUpdater, FAnnotationSceneExtension);
@@ -101,7 +100,6 @@ private:
 
 		//~ Begin ISceneExtensionUpdater interface
 		virtual void PreSceneUpdate(FRDGBuilder& GraphBuilder, const FScenePreUpdateChangeSet& ChangeSet) override;
-		virtual void PostSceneUpdate(FRDGBuilder& GraphBuilder, const FScenePostUpdateChangeSet& ChangeSet) override;
 		//~ End ISceneExtensionUpdater interface
 
 	private:
@@ -110,13 +108,13 @@ private:
 
 	/**
 	 * Applies the consumer window's deletes and creates, then launches a task mirroring the components written in the window.
-	 * Runs inside the scene update's consumer frame; the task must finish before it closes, see PostSceneUpdate.
+	 * The task declares its read of the consumer frame, so the frame's garbage collection waits for it.
 	 */
 	void UpdateEntities();
 
 	bool HasSprites() const
 	{
-		return Sprites.Num() > 0;
+		return Sprites.GetReadView().GetValidMask().CountSetBits() > 0;
 	}
 
 	using FAnnotationDataManager = SceneData::TDataManager<SceneData::FAnnotationId>;
@@ -131,11 +129,14 @@ private:
 	FAnnotationDataManager::TDataArraySparse<SceneData::Annotation::FOwner> Owners;
 	FAnnotationDataManager::TDataArraySparse<SceneData::Annotation::FSprite> Sprites;
 
-	/** Mirror task of the current scene update, waited for before the consumer frame closes. */
-	UE::Tasks::FTask MirrorTask;
+	/** Lives as long as the scene. Null when the scene consumes no streams. */
+	FStateStreamSceneExtension* StateStreamExtension = nullptr;
 
-	/** Owned by the scene's FStateStreamSceneExtension, which lives as long as the scene. Null when the scene consumes no streams. */
-	UE::StateStream::FRenderStateStreamConsumer* StateStreamConsumer = nullptr;
+#if WITH_DEV_AUTOMATION_TESTS
+	friend struct FAnnotationSceneExtensionTestAccess;
+	/** Runs first in the mirror task, so a test can hold the task while the rest of the scene update runs. Set between scene updates. */
+	TFunction<void()> MirrorTaskTestHook;
+#endif
 };
 
 /**

@@ -6,6 +6,7 @@
 #include "StateStreamManager.h"
 #include "StateStreamTypeId.h"
 #include "RenderStateStreamConsumer.h"
+#include "SceneData.h"
 #include "StateStream/StateStreamGameInterface.h"
 
 class FScene;
@@ -14,6 +15,23 @@ namespace UE::StateStream
 {
 	inline FRenderStateStreamConsumer* GetRenderConsumer(FScene* Scene);
 }
+
+/** The scene's open consumer frame, as a SceneData resource: a task reading the stream declares a read on it, and garbage collection writes it. */
+struct FStateStreamConsumerFrame
+{
+	const UE::StateStream::FRenderStateStreamConsumer& Get() const
+	{
+		return *Consumer;
+	}
+
+	UE::StateStream::FRenderStateStreamConsumer& Get()
+	{
+		return *Consumer;
+	}
+
+	/** Null when the scene consumes no streams. */
+	UE::StateStream::FRenderStateStreamConsumer* Consumer = nullptr;
+};
 
 /** State stream scene extension to manage the scene updates */
 class FStateStreamSceneExtension : public ISceneExtension
@@ -30,14 +48,15 @@ public:
 	/** Open the consumer frame at the newest published tick, or the render loop's sub-frame time. Must
 	 *  run BEFORE any consumer code (RemoveSceneLights, AllocateSceneLights, primitive equivalents) that
 	 *  iterates ForeachDeletedEntities/ForeachCreatedEntities, so the (LastTickIndex, InterpolatedTick]
-	 *  window contains all destroys/creates the consumers need to observe this frame. */
-	void InterpolateStateStreamData() const;
+	 *  window contains all destroys/creates the consumers need to observe this frame. Then runs the registered systems. */
+	void InterpolateStateStreamData();
 
-	/** Close the consumer frame, retiring ticks older than the interpolated one. Must run AFTER all
-	 *  consumer code in this scene update has observed the (LastTickIndex, InterpolatedTick]
-	 *  window. Retiring earlier would drop destroyed entities before consumers iterate them,
-	 *  leaking scene state (FLightSceneInfo etc.) until next add. */
-	void GarbageCollectStateStreamData() const;
+	/**
+	 * Close the consumer frame, retiring ticks older than the interpolated one, in a task that writes ConsumerFrame.
+	 * It runs after every task launched before this call that declared a read of ConsumerFrame; every reader, inline or task, comes before this call.
+	 * Retiring earlier would drop destroyed entities before consumers iterate them, leaking scene state (FLightSceneInfo etc.) until next add.
+	 */
+	void GarbageCollectStateStreamData();
 
 	//~ Begin ISceneExtension interface
 	virtual void InitExtension(FScene& InScene) override;
@@ -73,6 +92,12 @@ public:
 		AddStateStreams({UE::StateStream::TEntityStateStream<EntityTypes>::Id...}, {UE::StateStream::GetEntityTypeId<EntityTypes>()...});
 	}
 
+	/** For a reader task to declare .Read() and reach the consumer through GetReadView(). */
+	const SceneData::TResource<FStateStreamConsumerFrame>& GetConsumerFrame() const
+	{
+		return ConsumerFrame;
+	}
+
 private:
 	class FUpdater : public ISceneExtensionUpdater
 	{
@@ -85,7 +110,6 @@ private:
 		}
 
 		//~ Begin ISceneExtensionUpdater interface
-		virtual void PreSceneUpdate(FRDGBuilder& GraphBuilder, const FScenePreUpdateChangeSet& ChangeSet) override;
 		virtual void PostSceneUpdate(FRDGBuilder& GraphBuilder, const FScenePostUpdateChangeSet& ChangeSet) override
 		{
 		}
@@ -116,4 +140,7 @@ private:
 	/** Reads the streams this scene renders, and owns the entity -> scene data binding (GetRenderConsumer). Declared after
 	 *  StateStreamManager so it is destroyed first, while the manager it unsubscribes from is still alive. */
 	TUniquePtr<UE::StateStream::FRenderStateStreamConsumer> StateStreamConsumer;
+
+	/** The consumer frame, in the scene's synchronization domain. Declared after StateStreamConsumer, which it points to, so it is destroyed first. */
+	SceneData::TResource<FStateStreamConsumerFrame> ConsumerFrame;
 };

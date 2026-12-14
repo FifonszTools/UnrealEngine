@@ -3295,8 +3295,8 @@ void FScene::Update(FRDGBuilder& GraphBuilder, const FUpdateParameters& Paramete
 		GPUScene.Update(GraphBuilder, Parameters.GPUSceneUpdateTaskPrerequisites, SceneExtensionsUpdaters);
 	}
 
-	// Retires the frame's state-stream ticks: nothing after this point in the scene update may read state
-	// stream data, so a new consumer must run before it (as the GPUScene instance-compute walk above does).
+	// Launches the task retiring the frame's state stream ticks, which runs after every reader task launched before it that declared ConsumerFrame.
+	// Every read of the stream, inline or task, must come before this point: a reader launched after it runs after the retirement.
 	if (FStateStreamSceneExtension* StateStreamExtension = GetExtensionPtr<FStateStreamSceneExtension>())
 	{
 		StateStreamExtension->GarbageCollectStateStreamData();

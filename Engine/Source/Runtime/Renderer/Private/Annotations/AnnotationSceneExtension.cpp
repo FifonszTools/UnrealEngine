@@ -222,11 +222,13 @@ bool FAnnotationSceneExtension::HasEditorPrimitives(const FViewInfo& View)
 
 void FAnnotationSceneExtension::InitExtension(FScene& InScene)
 {
-	FStateStreamSceneExtension* StateStreamExtension = InScene.GetExtensionPtr<FStateStreamSceneExtension>();
-	if (StateStreamExtension)
+	if (FStateStreamSceneExtension* SceneStateStreamExtension = InScene.GetExtensionPtr<FStateStreamSceneExtension>())
 	{
-		StateStreamExtension->AddStateStreams<UE::StateStream::Annotation::FAnnotationEntity>();
-		StateStreamConsumer = UE::StateStream::GetRenderConsumer(&InScene);
+		SceneStateStreamExtension->AddStateStreams<UE::StateStream::Annotation::FAnnotationEntity>();
+		if (UE::StateStream::GetRenderConsumer(&InScene))
+		{
+			StateStreamExtension = SceneStateStreamExtension;
+		}
 	}
 }
 
@@ -242,18 +244,10 @@ ISceneExtensionRenderer* FAnnotationSceneExtension::CreateRenderer(FSceneRendere
 
 void FAnnotationSceneExtension::FUpdater::PreSceneUpdate(FRDGBuilder& GraphBuilder, const FScenePreUpdateChangeSet& ChangeSet)
 {
-	if (SceneExtension.StateStreamConsumer)
+	if (SceneExtension.StateStreamExtension)
 	{
 		SceneExtension.UpdateEntities();
 	}
-}
-
-void FAnnotationSceneExtension::FUpdater::PostSceneUpdate(FRDGBuilder& GraphBuilder, const FScenePostUpdateChangeSet& ChangeSet)
-{
-	// The mirror task walks the consumer frame, which closes at the end of the scene update.
-	// TODO: The consumer should use the SceneData task and resource system such that we can declare the dependencies.
-	SceneExtension.MirrorTask.Wait();
-	SceneExtension.MirrorTask = UE::Tasks::FTask();
 }
 
 void FAnnotationSceneExtension::UpdateEntities()
@@ -263,7 +257,7 @@ void FAnnotationSceneExtension::UpdateEntities()
 
 	SCOPED_NAMED_EVENT(FAnnotationSceneExtension_UpdateEntities, FColor::Emerald);
 
-	FRenderStateStreamConsumer& Consumer = *StateStreamConsumer;
+	FRenderStateStreamConsumer& Consumer = *UE::StateStream::GetRenderConsumer(&Scene);
 
 	AnnotationData.BeginPreUpdate();
 	Consumer.ForeachDeletedEntities([this, &Consumer](const FAnnotationEntity&, const TRenderConsumerContext<FAnnotationEntity>& Context)
@@ -304,12 +298,20 @@ void FAnnotationSceneExtension::UpdateEntities()
 		.Write(EditorStates)
 		.Write(HoverStates)
 		.Write(Owners)
-		.Write(Sprites);
+		.Write(Sprites)
+		.Read(StateStreamExtension->GetConsumerFrame());
 
-	MirrorTask = SceneData::AddProcessingTask(Params, [this, &Consumer]
+	SceneData::AddProcessingTask(Params, [this]
 	{
-		// The render consumer only accepts reads from the render thread or work it tagged as its own.
-		FTaskTagScope TaskTagScope(ETaskTag::EParallelRenderingThread);
+#if WITH_DEV_AUTOMATION_TESTS
+		if (MirrorTaskTestHook)
+		{
+			MirrorTaskTestHook();
+		}
+#endif
+
+		const auto ConsumerFrame = StateStreamExtension->GetConsumerFrame().GetReadView();
+		const FRenderStateStreamConsumer& Consumer = ConsumerFrame->Get();
 
 		MirrorDirtyComponents(Consumer, Transforms);
 		MirrorDirtyComponents(Consumer, Visibilities);
@@ -353,8 +355,6 @@ void FAnnotationSceneExtensionRenderer::PreRender(FRDGBuilder& GraphBuilder)
 
 		Entry.BuildTask = SceneData::AddProcessingTask(Params, [this, &View, Elements = Entry.Elements]
 		{
-			// UTexture::GetResource returns the render thread's resource only to the render thread or work it tagged as its own.
-			FTaskTagScope TaskTagScope(ETaskTag::EParallelRenderingThread);
 			BuildSprites(View, *Elements);
 		});
 	}

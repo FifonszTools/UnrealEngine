@@ -8,21 +8,25 @@
 
 IMPLEMENT_SCENE_EXTENSION(FStateStreamSceneExtension);
 
-FStateStreamSceneExtension::FStateStreamSceneExtension(FScene& InScene) : ISceneExtension(InScene)
+static TSharedPtr<UE::StateStream::FStateStreamManager, ESPMode::ThreadSafe> FindStreamManager(FScene& InScene)
 {
-	// Here rather than in InitExtension, so other extensions can subscribe from theirs whatever order they init in.
 	if (UWorld* World = InScene.GetWorld())
 	{
 		if (UStateStreamSubsystem* Subsystem = World->GetSubsystem<UStateStreamSubsystem>())
 		{
-			StateStreamManager = Subsystem->GetStreamManager();
+			return Subsystem->GetStreamManager();
 		}
 	}
+	return nullptr;
+}
 
-	if (StateStreamManager)
-	{
-		StateStreamConsumer = MakeUnique<UE::StateStream::FRenderStateStreamConsumer>(StateStreamManager);
-	}
+// The consumer is made here rather than in InitExtension, so other extensions can subscribe from theirs whatever order they init in.
+FStateStreamSceneExtension::FStateStreamSceneExtension(FScene& InScene)
+	: ISceneExtension(InScene)
+	, StateStreamManager(FindStreamManager(InScene))
+	, StateStreamConsumer(StateStreamManager ? MakeUnique<UE::StateStream::FRenderStateStreamConsumer>(StateStreamManager) : TUniquePtr<UE::StateStream::FRenderStateStreamConsumer>())
+	, ConsumerFrame(InScene.PrimitiveData.GetLifetimeDomain(), FStateStreamConsumerFrame{ StateStreamConsumer.Get() })
+{
 }
 
 bool FStateStreamSceneExtension::ShouldCreateExtension(FScene& Scene)
@@ -83,28 +87,35 @@ ISceneExtensionUpdater* FStateStreamSceneExtension::CreateUpdater()
 	return new FUpdater(*this);
 }
 
-void FStateStreamSceneExtension::InterpolateStateStreamData() const
+void FStateStreamSceneExtension::InterpolateStateStreamData()
 {
 	if (StateStreamConsumer)
 	{
+		// Note: Since this is done on the render thread, it waits on any outstanding tasks WRT ConsumerFrame
+		auto ConsumerFrameRW = ConsumerFrame.GetWriteView();
+
 		// The target is the newest published tick, or the render loop's sub-frame, never the view family's time:
 		// preview viewports, locked views and captures can render with times no tick was stamped at.
-		StateStreamConsumer->BeginConsumerFrame();
+		ConsumerFrameRW->Get().BeginConsumerFrame();
+
+		// Here rather than in an updater, so it runs before any updater launches a reader task, which this write view would wait on.
+		ConsumerFrameRW->Get().ExecuteRegisteredSystems();
 	}
 }
 
-void FStateStreamSceneExtension::GarbageCollectStateStreamData() const
+void FStateStreamSceneExtension::GarbageCollectStateStreamData()
 {
-	if (StateStreamConsumer)
+	if (!StateStreamConsumer)
 	{
-		StateStreamConsumer->EndConsumerFrame();
+		return;
 	}
-}
 
-void FStateStreamSceneExtension::FUpdater::PreSceneUpdate(FRDGBuilder& GraphBuilder, const FScenePreUpdateChangeSet& ChangeSet)
-{
-	if (StateStreamSceneExtension.StateStreamConsumer)
+	auto Params = Scene.PrimitiveData.MakeParameters()
+		.Write(ConsumerFrame);
+
+	SceneData::AddProcessingTask(Params, [this]
 	{
-		StateStreamSceneExtension.StateStreamConsumer->ExecuteRegisteredSystems();
-	}
+		auto ConsumerFrameRW = ConsumerFrame.GetWriteView();
+		ConsumerFrameRW->Get().EndConsumerFrame();
+	});
 }
