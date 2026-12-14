@@ -10515,9 +10515,9 @@ private:
                     }
                     for (const auto& Overload : OverloadedFunc->_FunctionOverloads)
                     {
-                        // ignore any overloads which don't start with the 'EAccessor' enum
+                        // ignore any overloads which don't start with the 'EAccessor' enum, including those without parameters
                         CEnumeration* AccessorEnumDef = _Program->FindDefinitionByVersePath<CEnumeration>("/Verse.org/Verse/accessor");
-                        if (Overload->_Signature.GetParamType(0) == AccessorEnumDef)
+                        if (Overload->_Signature.NumParams() > 0 && Overload->_Signature.GetParamType(0) == AccessorEnumDef)
                         {
                             Accessors.Insert(Overload->_Signature.NumParams(), Overload);
                         }
