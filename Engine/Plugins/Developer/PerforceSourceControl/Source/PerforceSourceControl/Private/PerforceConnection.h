@@ -65,19 +65,56 @@ enum class ERunCommandFlags : uint32
 };
 ENUM_CLASS_FLAGS(ERunCommandFlags);
 
+/**
+ * SourceControl.Perforce.TreatWarningsAsErrors decides whether warnings from Perforce fail a command.
+ *
+ * Warnings are always stored in FSourceControlResultInfo::ErrorMessages while a command runs, because the plugin reads file state
+ * from them and filters them by their text. When the cvar is false, each warning is also recorded in a separate list, as the same
+ * FText, so it can be recognized later. Success checks use HasBlockingErrors, and ApplyWarningPolicy moves the recorded warnings
+ * that are still in ErrorMessages to WarningMessages when the command finishes, only if it succeeded. A failed command reports its
+ * warnings as errors, as they may be why it failed. Connecting works the same way: warnings are reported once the outcome is known.
+ * Each unit is judged by its own outcome: a command, a connection test, and a connection, which can outlive the command that formed it,
+ * so a connection that succeeded reports its warnings as warnings even if a command using it later fails.
+ * RunCommand still fails when no records are returned, as callers rely on records being there when it succeeds.
+ */
+namespace UE::PerforceSourceControl
+{
+	/** Reads SourceControl.Perforce.TreatWarningsAsErrors */
+	bool ShouldTreatWarningsAsErrors();
+
+	/** Returns true if the result has errors other than the recorded warnings that bTreatWarningsAsErrors being false tolerates */
+	bool HasBlockingErrors(const FSourceControlResultInfo& ResultInfo, const FTextIdentitySet& RecordedWarnings, bool bTreatWarningsAsErrors);
+
+	/** Returns the errors of the result other than the recorded warnings that bTreatWarningsAsErrors being false tolerates */
+	TArray<FText> GetBlockingErrors(const FSourceControlResultInfo& ResultInfo, const FTextIdentitySet& RecordedWarnings, bool bTreatWarningsAsErrors);
+
+	/**
+	 * When bTreatWarningsAsErrors is false, moves the recorded warnings still in ErrorMessages to WarningMessages. Warnings the command
+	 * already removed or moved to InfoMessages are not repeated, and messages already in WarningMessages are kept.
+	 */
+	void ApplyWarningPolicy(FSourceControlResultInfo& ResultInfo, const FTextIdentitySet& RecordedWarnings, bool bTreatWarningsAsErrors);
+
+	/** Replaces the messages of the result that the rewrites name, wherever the command moved them */
+	void ApplyMessageRewrites(FSourceControlResultInfo& ResultInfo, TConstArrayView<FMessageRewrite> Rewrites);
+}
+
 class FPerforceConnection
 {
 public:
 	//This constructor is strictly for internal questions to perforce (get client spec list, etc)
 	// When OutResultInfo is set, errors encountered will be added to it and when not set (nullptr) errors will be logged immediately
-	FPerforceConnection(const FPerforceConnectionInfo& InConnectionInfo, FPerforceSourceControlProvider& InSCCProvider, FSourceControlResultInfo* OutResultInfo);
+	// bInTreatWarningsAsErrors is SourceControl.Perforce.TreatWarningsAsErrors as read by the caller, used for connecting, logging in and disconnecting
+	FPerforceConnection(const FPerforceConnectionInfo& InConnectionInfo, FPerforceSourceControlProvider& InSCCProvider, FSourceControlResultInfo* OutResultInfo,
+		bool bInTreatWarningsAsErrors = UE::PerforceSourceControl::ShouldTreatWarningsAsErrors());
 	/** API Specific close of source control project*/
 	~FPerforceConnection();
 
 	/** 
-	 * Attempts to automatically detect the workspace to use based on the working directory
+	 * Attempts to automatically detect the workspace to use based on the working directory.
+	 * Warnings that bTreatWarningsAsErrors being false tolerates are added to OutToleratedWarnings instead of OutErrorMessages.
 	 */
-	static bool AutoDetectWorkspace(const FPerforceConnectionInfo& InConnectionInfo, FPerforceSourceControlProvider& SCCProvider, FString& OutWorkspaceName, TArray<FText>& OutErrorMessages);
+	static bool AutoDetectWorkspace(const FPerforceConnectionInfo& InConnectionInfo, FPerforceSourceControlProvider& SCCProvider, bool bTreatWarningsAsErrors, FString& OutWorkspaceName,
+		TArray<FText>& OutErrorMessages, TArray<FText>& OutToleratedWarnings);
 
 	/**
 	 * Set up a connection to the server with the given credentials. The function can attempt to autodetect missing credentials or fix incorrect ones with
@@ -135,6 +172,9 @@ public:
 
 	/** Returns the platform time of the last time the connection successfully communicated with the server */
 	double GetLatestCommuncationTime() const;
+
+	/** Returns an id unique to this connection, which a later connection at the same address does not share */
+	uint64 GetId() const { return Id; }
 
 	/**
 	 * Runs internal perforce command, catches exceptions, returns results
@@ -195,6 +235,19 @@ public:
 	/** The credentials this connection was established with */
 	const FPerforceConnectionInfo& GetConnectionInfo() const { return ConnectionInfo; }
 
+	/** How the commands run over a connection handle warnings from Perforce */
+	struct FWarningPolicy
+	{
+		/** When set, each warning is also added here, see FPerforceSourceControlCommand::RecordedWarnings */
+		UE::PerforceSourceControl::FTextIdentitySet* RecordedWarnings = nullptr;
+
+		/** SourceControl.Perforce.TreatWarningsAsErrors as read by the command using the connection */
+		bool bTreatWarningsAsErrors = true;
+	};
+
+	/** Sets the warning policy, as FScopedPerforceConnection does for the command using the connection, and returns the previous one */
+	FWarningPolicy SetWarningPolicy(const FWarningPolicy& InWarningPolicy);
+
 public:
 	
 	/** Perforce API client object */
@@ -222,6 +275,18 @@ private:
 
 	/** Sets ClientRoot from the value reported by the server, normalized so that it ends with a separator or is null */
 	void SetClientRoot(const FString& InClientRoot);
+
+	/** Returns true if the result has errors other than warnings the warning policy tolerates */
+	bool HasBlockingErrors(const FSourceControlResultInfo& InResultInfo) const;
+
+	/** How the command using the connection handles warnings from Perforce, see SetWarningPolicy */
+	FWarningPolicy WarningPolicy;
+
+	/** SourceControl.Perforce.TreatWarningsAsErrors as read when the connection was formed, used for connecting, logging in and disconnecting */
+	bool bTreatConnectionWarningsAsErrors = true;
+
+	/** See GetId */
+	uint64 Id = 0;
 
 	/** The credentials this connection was established with */
 	FPerforceConnectionInfo ConnectionInfo;
@@ -285,4 +350,10 @@ private:
 
 	/** The provider's pool generation from before the connection was taken from the pool or formed */
 	uint32 PoolGeneration = 0;
+
+	/** The connection's warning policy from before a command set its own, restored when the scope ends */
+	TOptional<FPerforceConnection::FWarningPolicy> PreviousWarningPolicy;
+
+	/** The id of the persistent connection, to tell whether a nested scope replaced it */
+	uint64 PersistentConnectionId = 0;
 };

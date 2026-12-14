@@ -258,7 +258,7 @@ static void RemoveRedundantErrors(FPerforceSourceControlCommand& InCommand, cons
 	InCommand.ResultInfo.ErrorMessages.RemoveAll( FRemoveRedundantErrors(InFilter) );
 
 	// if we have no error messages now, assume success!
-	if(bFoundRedundantError && InCommand.ResultInfo.ErrorMessages.Num() == 0 && !InCommand.bCommandSuccessful)
+	if(bFoundRedundantError && !InCommand.HasBlockingErrors() && !InCommand.bCommandSuccessful)
 	{
 		InCommand.bCommandSuccessful = true;
 	}
@@ -299,6 +299,8 @@ static void RemoveRedundantInfo(FPerforceSourceControlCommand& InCommand, const 
  * string, starting at the misleading error and then append the correct error on the end. This is because
  * the error messages can often contain variable info (such as the port or client) which can be hard to
  * match the misleading error string against.
+ *
+ * The replacement is made when the results leave the command, so the stored message keeps the server's text until then.
  */
 static void ReplaceErrors(FPerforceSourceControlCommand& InCommand, const TCHAR* InMisleadingError, const TCHAR* InCorrectedError, bool bMoveToInfo)
 {
@@ -306,28 +308,20 @@ static void ReplaceErrors(FPerforceSourceControlCommand& InCommand, const TCHAR*
 
 	for (int32 Index = 0; Index < ErrorMessages.Num(); ++Index)
 	{
-		const FString Error = ErrorMessages[Index].ToString();
-
-		const int32 Pos = Error.Find(InMisleadingError);
-		if (Pos != INDEX_NONE)
+		if (ErrorMessages[Index].ToString().Contains(InMisleadingError))
 		{
-			TStringBuilder<128> NewError;
-			NewError << FStringView(Error).Left(Pos) << InCorrectedError << TEXT("\n");
+			InCommand.AddMessageRewrite(ErrorMessages[Index], InMisleadingError, InCorrectedError);
 
 			if (bMoveToInfo)
 			{
-				InCommand.ResultInfo.InfoMessages.Add(FText::FromString(NewError.ToString()));
+				InCommand.ResultInfo.InfoMessages.Add(ErrorMessages[Index]);
 				ErrorMessages.RemoveAt(Index);
 				--Index;
-			}
-			else
-			{
-				ErrorMessages[Index] = FText::FromString(NewError.ToString());
 			}
 		}
 	}
 
-	if (InCommand.ResultInfo.ErrorMessages.IsEmpty())
+	if (!InCommand.HasBlockingErrors())
 	{
 		InCommand.bCommandSuccessful = true;
 	}
@@ -541,7 +535,7 @@ bool FPerforceConnectWorker::Execute(FPerforceSourceControlCommand& InCommand)
 
 		// If there are error messages, user name is most likely invalid. Otherwise, make sure workspace actually
 		// exists on server by checking if we have it's update date.
-		InCommand.bCommandSuccessful &= InCommand.ResultInfo.ErrorMessages.Num() == 0 && Records.Num() > 0 && Records[0].Contains(TEXT("Update"));
+		InCommand.bCommandSuccessful &= !InCommand.HasBlockingErrors() && Records.Num() > 0 && Records[0].Contains(TEXT("Update"));
 		if (!InCommand.bCommandSuccessful && InCommand.ResultInfo.ErrorMessages.Num() == 0)
 		{
 			InCommand.ResultInfo.ErrorMessages.Add(LOCTEXT("InvalidWorkspace", "Invalid workspace."));
@@ -772,7 +766,7 @@ bool FPerforceCheckInWorker::Execute(FPerforceSourceControlCommand& InCommand)
 
 			InCommand.bCommandSuccessful = Connection.RunCommand(TEXT("submit"), SubmitParams, Records, InCommand.ResultInfo, FOnIsCancelled::CreateRaw(&InCommand, &FPerforceSourceControlCommand::IsCanceled), InCommand.bConnectionDropped);
 
-			if (InCommand.ResultInfo.HasErrors())
+			if (InCommand.HasBlockingErrors())
 			{
 				InCommand.bCommandSuccessful = false;
 			}
@@ -2136,7 +2130,7 @@ bool FPerforceUpdateStatusWorker::Execute(FPerforceSourceControlCommand& InComma
 			Parameters.Add(FileQuery);
 			FP4RecordSet Records;
 			Connection.RunCommand(TEXT("opened"), Parameters, Records, InCommand.ResultInfo, FOnIsCancelled::CreateRaw(&InCommand, &FPerforceSourceControlCommand::IsCanceled), InCommand.bConnectionDropped);
-			InCommand.bCommandSuccessful &= (InCommand.ResultInfo.ErrorMessages.Num() == 0);
+			InCommand.bCommandSuccessful &= (!InCommand.HasBlockingErrors());
 			ParseOpenedResults(Records, ANSI_TO_TCHAR(Connection.P4Client.GetClient().Text()), Connection.ClientRoot, OutStateMap);
 			RemoveRedundantErrors(InCommand, TEXT(" - no such file(s)."));
 			RemoveRedundantErrors(InCommand, TEXT("' is not under client's root '"));
@@ -2322,7 +2316,7 @@ static bool GetOpenedFilesInChangelist(
 
 	FP4RecordSet Records;
 	Connection.RunCommand(TEXT("opened"), Parameters, Records, InCommand.ResultInfo, FOnIsCancelled::CreateRaw(&InCommand, &FPerforceSourceControlCommand::IsCanceled), InCommand.bConnectionDropped);
-	InCommand.bCommandSuccessful &= (InCommand.ResultInfo.ErrorMessages.Num() == 0);
+	InCommand.bCommandSuccessful &= (!InCommand.HasBlockingErrors());
 
 	if (InCommand.bCommandSuccessful)
 	{
@@ -2364,7 +2358,7 @@ static bool GetDepotFileToLocalFileMap(FPerforceConnection& Connection, FPerforc
 	FP4RecordSet Records;
 	Connection.RunCommand(TEXT("where"), Parameters, Records, InCommand.ResultInfo, FOnIsCancelled::CreateRaw(&InCommand, &FPerforceSourceControlCommand::IsCanceled), InCommand.bConnectionDropped);
 
-	if (!InCommand.ResultInfo.HasErrors())
+	if (!InCommand.HasBlockingErrors())
 	{
 		ParseWhereResults(Records, OutDepotToLocalMap);
 		return true;
@@ -2408,7 +2402,7 @@ bool FPerforceGetPendingChangelistsWorker::Execute(FPerforceSourceControlCommand
 
 			FP4RecordSet Records;
 			Connection.RunCommand(TEXT("changes"), Parameters, Records, InCommand.ResultInfo, FOnIsCancelled::CreateRaw(&InCommand, &FPerforceSourceControlCommand::IsCanceled), InCommand.bConnectionDropped);
-			InCommand.bCommandSuccessful &= (InCommand.ResultInfo.ErrorMessages.Num() == 0);
+			InCommand.bCommandSuccessful &= (!InCommand.HasBlockingErrors());
 
 			ParseChangelistsResults(Records, OutChangelistsStates);
 
@@ -2954,7 +2948,7 @@ bool FPerforceDeleteChangelistWorker::Execute(FPerforceSourceControlCommand& InC
 		// Command will fail if changelist is not empty
 		Connection.RunCommand(TEXT("change"), Params, Records, InCommand.ResultInfo, FOnIsCancelled::CreateRaw(&InCommand, &FPerforceSourceControlCommand::IsCanceled), InCommand.bConnectionDropped);
 		// The normal parsing of the records here will show that it failed, but there's no record on a deleted changelist
-		InCommand.bCommandSuccessful = (InCommand.ResultInfo.ErrorMessages.Num() == 0);
+		InCommand.bCommandSuccessful = (!InCommand.HasBlockingErrors());
 		
 		// Keep track of changelist to update the cache
 		if (InCommand.bCommandSuccessful)
@@ -3282,7 +3276,7 @@ bool FPerforceDeleteShelveWorker::Execute(FPerforceSourceControlCommand& InComma
 
 		FP4RecordSet Records;
 		Connection.RunCommand(TEXT("shelve"), Parameters, Records, InCommand.ResultInfo, FOnIsCancelled::CreateRaw(&InCommand, &FPerforceSourceControlCommand::IsCanceled), InCommand.bConnectionDropped);
-		InCommand.bCommandSuccessful = (InCommand.ResultInfo.ErrorMessages.Num() == 0);
+		InCommand.bCommandSuccessful = (!InCommand.HasBlockingErrors());
 
 		if (InCommand.bCommandSuccessful)
 		{
@@ -3434,7 +3428,7 @@ bool FPerforceDownloadFileWorker::Execute(FPerforceSourceControlCommand& InComma
 			RemoveRedundantErrors(InCommand, TEXT(" - no file(s) at that changelist number."), bMoveToInfo);
 			ReplaceErrors(InCommand, TEXT(" - must refer to client"), TEXT(" - no such depot!"), bMoveToInfo);
 
-			if (!InCommand.ResultInfo.ErrorMessages.IsEmpty() || (InCommand.Files.Num() != FilesData.Num()))
+			if (InCommand.HasBlockingErrors() || (InCommand.Files.Num() != FilesData.Num()))
 			{
 				InCommand.bCommandSuccessful = false;
 			}
@@ -3606,7 +3600,7 @@ bool FPerforceGetWorkspaceRevisionWorker::Execute(FPerforceSourceControlCommand&
 		InCommand.bCommandSuccessful = Connection.RunCommand(TEXT("changes"), Parameters, Records, InCommand.ResultInfo, FOnIsCancelled::CreateRaw(&InCommand, &FPerforceSourceControlCommand::IsCanceled), InCommand.bConnectionDropped);
 
 		// RunCommand succeeds as soon as any record is returned, so check that no error was reported as well
-		InCommand.bCommandSuccessful &= !InCommand.ResultInfo.HasErrors();
+		InCommand.bCommandSuccessful &= !InCommand.HasBlockingErrors();
 
 		// Note: Leaves the revision empty if nothing is synced
 		if (InCommand.bCommandSuccessful && Records.Num() > 0)
@@ -3725,7 +3719,7 @@ bool FPerforceGetChangedFilesWorker::Execute(FPerforceSourceControlCommand& InCo
 		RemoveRedundantErrors(InCommand, TEXT(" - no such file(s)."), false);
 
 		// RunCommand succeeds as soon as any record is returned, so any remaining error means that the list may be incomplete
-		InCommand.bCommandSuccessful &= !InCommand.ResultInfo.HasErrors();
+		InCommand.bCommandSuccessful &= !InCommand.HasBlockingErrors();
 
 		if (InCommand.bCommandSuccessful)
 		{
@@ -3949,7 +3943,7 @@ bool FPerforceDeleteWorkspaceWorker::Execute(FPerforceSourceControlCommand& InCo
 
 		// p4 client -d doesn't return any records, so the return value of RunCommand will always
 		// be false, so check the error messages instead.
-		InCommand.bCommandSuccessful = InCommand.ResultInfo.ErrorMessages.IsEmpty();
+		InCommand.bCommandSuccessful = !InCommand.HasBlockingErrors();
 	}
 
 	return InCommand.bCommandSuccessful;

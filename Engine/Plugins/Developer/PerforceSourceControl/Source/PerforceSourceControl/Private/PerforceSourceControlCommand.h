@@ -11,6 +11,44 @@
 
 DECLARE_DELEGATE_RetVal(bool, FOnIsCancelled);
 
+namespace UE::PerforceSourceControl
+{
+	/**
+	 * FTexts matched by identity, so a message is found only where it is the same FText, however the command moved it, and never
+	 * another message with the same text. Texts are indexed by the hash of their text as they are added and confirmed with IdenticalTo.
+	 */
+	class FTextIdentitySet
+	{
+	public:
+		/** Adds the text and returns its index */
+		int32 Add(const FText& InText);
+
+		/** Returns the index of the identical FText, or INDEX_NONE */
+		int32 Find(const FText& InText) const;
+
+		bool Contains(const FText& InText) const { return Find(InText) != INDEX_NONE; }
+		bool IsEmpty() const { return Texts.IsEmpty(); }
+		int32 Num() const { return Texts.Num(); }
+
+	private:
+		TArray<FText> Texts;
+		TMultiMap<uint32, int32> IndicesByHash;
+	};
+
+	/** A message from Perforce to replace with clearer text when the results leave the command */
+	struct FMessageRewrite
+	{
+		/** The stored message, matched by identity so other messages with the same text are left alone */
+		FText Message;
+
+		/** The text to find in the message. It and everything after it are replaced, as the rest can contain variable info such as the port or client. */
+		FString MisleadingText;
+
+		/** The text that replaces it */
+		FString CorrectedText;
+	};
+}
+
 /**
  * Used to execute Perforce commands multi-threaded.
  */
@@ -61,6 +99,26 @@ public:
 	/** Save any results and call any registered callbacks. */
 	ECommandResult::Type ReturnResults();
 
+	/**
+	 * Use this, not ResultInfo.ErrorMessages, to decide whether the command succeeded. When SourceControl.Perforce.TreatWarningsAsErrors
+	 * is false, warnings from Perforce stay in ResultInfo.ErrorMessages while the command runs, so it can parse them as it always has,
+	 * but the ones in RecordedWarnings do not count here.
+	 */
+	bool HasBlockingErrors() const;
+
+	/**
+	 * Replaces a misleading message from Perforce with a clearer one when the results leave the command. The stored message keeps the
+	 * server's text until then, so the rest of the command, and the handling of warnings, see what the server sent.
+	 */
+	void AddMessageRewrite(const FText& InMessage, const TCHAR* InMisleadingText, const TCHAR* InCorrectedText);
+
+private:
+	/** Applies SourceControl.Perforce.TreatWarningsAsErrors and the message rewrites to ResultInfo, once the worker has finished */
+	void FinalizeResultInfo();
+
+	/** Messages to replace when the results leave the command */
+	TArray<UE::PerforceSourceControl::FMessageRewrite> MessageRewrites;
+
 public:
 	/** Connection parameters, reproduced here because if is not safe to access the provider's settings from another thread */
 	FPerforceConnectionInfo ConnectionInfo;
@@ -92,6 +150,12 @@ public:
 	/**If true, the source control connection was dropped while this command was being executed*/
 	bool bConnectionDropped;
 
+	/**
+	 * SourceControl.Perforce.TreatWarningsAsErrors, read once so the command's results are handled the same even if the cvar changes.
+	 * Connecting and disconnecting belong to the connection, which can outlive the command, so it reads the cvar once when it is formed.
+	 */
+	bool bTreatWarningsAsErrors;
+
 	/** If true, this command will be automatically cleaned up in Tick() */
 	bool bAutoDelete;
 
@@ -106,6 +170,12 @@ public:
 
 	/** Potential error, warning and info message storage */
 	FSourceControlResultInfo ResultInfo;
+
+	/**
+	 * The warnings from Perforce in ResultInfo.ErrorMessages, as the same FTexts, recorded only when bTreatWarningsAsErrors is false.
+	 * FScopedPerforceConnection has the connection record them here, so they can be told apart from errors however the command moves them.
+	 */
+	UE::PerforceSourceControl::FTextIdentitySet RecordedWarnings;
 
 	/** Branch names for status queries */
 	TArray< FString > StatusBranchNames;

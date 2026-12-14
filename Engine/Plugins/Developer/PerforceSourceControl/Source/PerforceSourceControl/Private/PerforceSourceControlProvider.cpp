@@ -823,6 +823,13 @@ void FPerforceSourceControlProvider::OutputCommandMessages(const FPerforceSource
 			{
 				SourceControlLog.Error(FText::Format(LOCTEXT("OutputCommandMessagesFormatError", "CommandMessage Command: {0}, Error: {1}"), FText::FromName(InCommand.Operation->GetName()), InCommand.ResultInfo.ErrorMessages[ErrorIndex]));
 			}
+
+			// Warnings are only here when SourceControl.Perforce.TreatWarningsAsErrors is false. They are logged as info so that
+			// they do not fail runs that treat logged warnings as failures, which is what turning off the cvar avoids.
+			for (const FText& Warning : InCommand.ResultInfo.WarningMessages)
+			{
+				SourceControlLog.Info(FText::Format(LOCTEXT("OutputCommandMessagesFormatWarning", "CommandMessage Command: {0}, Warning: {1}"), FText::FromName(InCommand.Operation->GetName()), Warning));
+			}
 		}
 
 		if (InCommand.Operation->ShouldLogInfos())
@@ -844,6 +851,11 @@ void FPerforceSourceControlProvider::OutputCommandMessages(const FPerforceSource
 			for (const FText& Error : InCommand.ResultInfo.ErrorMessages)
 			{
 				UE_LOGF(LogSourceControl, Error, "Command: %ls, Error: %ls", *InCommand.Operation->GetName().ToString(), *Error.ToString());
+			}
+
+			for (const FText& Warning : InCommand.ResultInfo.WarningMessages)
+			{
+				UE_LOGF(LogSourceControl, Display, "Command: %ls, Warning: %ls", *InCommand.Operation->GetName().ToString(), *Warning.ToString());
 			}
 		}
 

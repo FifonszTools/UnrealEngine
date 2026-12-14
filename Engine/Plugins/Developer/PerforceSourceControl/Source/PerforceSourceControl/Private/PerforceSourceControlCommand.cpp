@@ -4,6 +4,7 @@
 #include "PerforceSourceControlCommand.h"
 
 #include "IPerforceSourceControlWorker.h"
+#include "PerforceConnection.h"
 #include "PerforceSourceControlChangelist.h"
 #include "PerforceSourceControlProvider.h"
 #include "PerforceSourceControlSettings.h"
@@ -18,6 +19,7 @@ FPerforceSourceControlCommand::FPerforceSourceControlCommand(const TSharedRef<cl
 	, bCancelledWhileTryingToConnect(0)
 	, bCommandSuccessful(false)
 	, bConnectionDropped(false)
+	, bTreatWarningsAsErrors(UE::PerforceSourceControl::ShouldTreatWarningsAsErrors())
 	, bAutoDelete(true)
 	, Concurrency(EConcurrency::Synchronous)
 {
@@ -29,6 +31,7 @@ FPerforceSourceControlCommand::FPerforceSourceControlCommand(const TSharedRef<cl
 bool FPerforceSourceControlCommand::DoWork()
 {
 	bCommandSuccessful = Worker->Execute(*this);
+	FinalizeResultInfo();
 	FPlatformAtomics::InterlockedExchange(&bExecuteProcessed, 1);
 
 	return bCommandSuccessful;
@@ -85,5 +88,25 @@ ECommandResult::Type FPerforceSourceControlCommand::ReturnResults()
 	OperationCompleteDelegate.ExecuteIfBound(Operation, Result);
 
 	return Result;
+}
+
+bool FPerforceSourceControlCommand::HasBlockingErrors() const
+{
+	return UE::PerforceSourceControl::HasBlockingErrors(ResultInfo, RecordedWarnings, bTreatWarningsAsErrors);
+}
+
+void FPerforceSourceControlCommand::AddMessageRewrite(const FText& InMessage, const TCHAR* InMisleadingText, const TCHAR* InCorrectedText)
+{
+	MessageRewrites.Add({ InMessage, InMisleadingText, InCorrectedText });
+}
+
+void FPerforceSourceControlCommand::FinalizeResultInfo()
+{
+	// A command that failed reports its warnings as errors, as it always has, since they may be the reason it failed
+	if (bCommandSuccessful)
+	{
+		UE::PerforceSourceControl::ApplyWarningPolicy(ResultInfo, RecordedWarnings, bTreatWarningsAsErrors);
+	}
+	UE::PerforceSourceControl::ApplyMessageRewrites(ResultInfo, MessageRewrites);
 }
 

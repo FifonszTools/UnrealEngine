@@ -10,13 +10,17 @@
 #include "ISourceControlModule.h"
 #include "Logging/MessageLog.h"
 #include "Memory/SharedBuffer.h"
+#include "Misc/AutomationTest.h"
 #include "Misc/Paths.h"
 #include "Misc/PathViews.h"
+#include "Misc/ScopeExit.h"
 #include "PerforceMessageLog.h"
 #include "PerforceSourceControlProvider.h"
 #include "PerforceSourceControlSettings.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "SourceControlOperations.h"
+
+#include <atomic>
 
 #define LOCTEXT_NAMESPACE "PerforceConnection"
 
@@ -41,6 +45,21 @@ static TAutoConsoleVariable<float> CVarPooledConnectionRevalidateAfterSeconds(
 	TEXT("A pooled connection that has not communicated with the server for longer than this is checked with a lightweight command before it is reused, ")
 	TEXT("as the server may have closed it while it sat idle. Connections that fail the check are discarded. 0 checks every reused connection."),
 	ECVF_Default);
+
+static TAutoConsoleVariable<bool> CVarTreatWarningsAsErrors(
+	TEXT("SourceControl.Perforce.TreatWarningsAsErrors"),
+	true,
+	TEXT("When true, warnings returned by Perforce commands, or when connecting to or disconnecting from the server, are reported as errors and fail them. ")
+	TEXT("When false, a warning does not fail a command or connection, and is reported as a warning when it succeeds. One that fails for ")
+	TEXT("another reason, such as returning no results, still reports its warnings as errors, as they may explain the failure. ")
+	TEXT("Warnings the plugin already handles are unaffected."),
+	ECVF_Default);
+
+/** Perforce does not document which messages it raises as warnings, so whether they should fail is left for each project to decide. */
+bool IsP4Failure(const Error& P4Error, bool bTreatWarningsAsErrors)
+{
+	return P4Error.IsError() || (P4Error.IsWarning() && bTreatWarningsAsErrors);
+}
 
 enum class EP4ClientUserFlags
 {
@@ -169,6 +188,119 @@ private:
 };
 
 } //namespace
+
+namespace UE::PerforceSourceControl
+{
+
+bool ShouldTreatWarningsAsErrors()
+{
+	return CVarTreatWarningsAsErrors.GetValueOnAnyThread();
+}
+
+int32 FTextIdentitySet::Add(const FText& InText)
+{
+	const int32 Index = Texts.Add(InText);
+	IndicesByHash.Add(GetTypeHash(InText.ToString()), Index);
+	return Index;
+}
+
+int32 FTextIdentitySet::Find(const FText& InText) const
+{
+	for (TMultiMap<uint32, int32>::TConstKeyIterator It(IndicesByHash, GetTypeHash(InText.ToString())); It; ++It)
+	{
+		if (Texts[It.Value()].IdenticalTo(InText))
+		{
+			return It.Value();
+		}
+	}
+	return INDEX_NONE;
+}
+
+static bool IsWarningPolicyActive(const UE::PerforceSourceControl::FTextIdentitySet& RecordedWarnings, bool bTreatWarningsAsErrors)
+{
+	return !bTreatWarningsAsErrors && !RecordedWarnings.IsEmpty();
+}
+
+bool HasBlockingErrors(const FSourceControlResultInfo& ResultInfo, const UE::PerforceSourceControl::FTextIdentitySet& RecordedWarnings, bool bTreatWarningsAsErrors)
+{
+	if (!IsWarningPolicyActive(RecordedWarnings, bTreatWarningsAsErrors))
+	{
+		return ResultInfo.HasErrors();
+	}
+
+	return ResultInfo.ErrorMessages.ContainsByPredicate([&RecordedWarnings](const FText& Error) { return !RecordedWarnings.Contains(Error); });
+}
+
+TArray<FText> GetBlockingErrors(const FSourceControlResultInfo& ResultInfo, const UE::PerforceSourceControl::FTextIdentitySet& RecordedWarnings, bool bTreatWarningsAsErrors)
+{
+	if (!IsWarningPolicyActive(RecordedWarnings, bTreatWarningsAsErrors))
+	{
+		return ResultInfo.ErrorMessages;
+	}
+
+	return ResultInfo.ErrorMessages.FilterByPredicate([&RecordedWarnings](const FText& Error) { return !RecordedWarnings.Contains(Error); });
+}
+
+void ApplyWarningPolicy(FSourceControlResultInfo& ResultInfo, const UE::PerforceSourceControl::FTextIdentitySet& RecordedWarnings, bool bTreatWarningsAsErrors)
+{
+	if (!IsWarningPolicyActive(RecordedWarnings, bTreatWarningsAsErrors))
+	{
+		return;
+	}
+
+	// Recorded warnings that are no longer errors were already handled by the command, so they are not reported again
+	ResultInfo.ErrorMessages.RemoveAll([&RecordedWarnings, &ResultInfo](const FText& Error)
+		{
+			if (RecordedWarnings.Contains(Error))
+			{
+				ResultInfo.WarningMessages.Add(Error);
+				return true;
+			}
+			return false;
+		});
+}
+
+void ApplyMessageRewrites(FSourceControlResultInfo& ResultInfo, TConstArrayView<FMessageRewrite> Rewrites)
+{
+	if (Rewrites.IsEmpty())
+	{
+		return;
+	}
+
+	FTextIdentitySet RewrittenMessages;
+	for (const FMessageRewrite& Rewrite : Rewrites)
+	{
+		RewrittenMessages.Add(Rewrite.Message);
+	}
+
+	auto RewriteMessages = [&RewrittenMessages, Rewrites](TArray<FText>& Messages)
+		{
+			for (FText& Message : Messages)
+			{
+				const int32 RewriteIndex = RewrittenMessages.Find(Message);
+				if (RewriteIndex == INDEX_NONE)
+				{
+					continue;
+				}
+
+				const FMessageRewrite& Rewrite = Rewrites[RewriteIndex];
+				const FString& MessageString = Message.ToString();
+				const int32 Pos = MessageString.Find(Rewrite.MisleadingText);
+				if (Pos != INDEX_NONE)
+				{
+					TStringBuilder<128> NewMessage;
+					NewMessage << FStringView(MessageString).Left(Pos) << Rewrite.CorrectedText << TEXT("\n");
+					Message = FText::FromString(NewMessage.ToString());
+				}
+			}
+		};
+
+	RewriteMessages(ResultInfo.InfoMessages);
+	RewriteMessages(ResultInfo.WarningMessages);
+	RewriteMessages(ResultInfo.ErrorMessages);
+}
+
+} // namespace UE::PerforceSourceControl
 
 /** Custom ClientUser class for handling results and errors from Perforce commands */
 class FP4ClientUser : public ClientUser
@@ -301,13 +433,18 @@ public:
 			Message.Append(TEXT("\n"));
 		}
 
+		FText MessageText = FText::FromString(MoveTemp(Message));
 		if (err->GetSeverity() <= ErrorSeverity::E_INFO)
 		{
-			ResultInfo.InfoMessages.Add(FText::FromString(MoveTemp(Message)));
+			ResultInfo.InfoMessages.Add(MoveTemp(MessageText));
 		}
 		else
 		{
-			ResultInfo.ErrorMessages.Add(FText::FromString(MoveTemp(Message)));
+			if (RecordedWarnings != nullptr && err->IsWarning())
+			{
+				RecordedWarnings->Add(MessageText);
+			}
+			ResultInfo.ErrorMessages.Add(MoveTemp(MessageText));
 		}
 	}
 
@@ -317,6 +454,22 @@ public:
 		// via ClientUser::Message) but implemented just to be safe.
 
 		ResultInfo.InfoMessages.Add(FText::FromString(FString(TO_TCHAR(InInfo, IsUnicodeServer()))));
+	}
+
+	virtual void HandleError(Error* err) override
+	{
+		// Older servers, and some errors raised by the p4 cpp api, come here instead of ::Message. The default implementation
+		// passes them to ::OutputError without a severity, so warnings are recorded here.
+		const int32 NumErrorsBefore = ResultInfo.ErrorMessages.Num();
+		ClientUser::HandleError(err);
+
+		if (RecordedWarnings != nullptr && err->IsWarning())
+		{
+			for (int32 Index = NumErrorsBefore; Index < ResultInfo.ErrorMessages.Num(); ++Index)
+			{
+				RecordedWarnings->Add(ResultInfo.ErrorMessages[Index]);
+			}
+		}
 	}
 
 	virtual void OutputError(const char* errBuf) override
@@ -350,7 +503,18 @@ public:
 	FP4RecordSet& Records;
 	FSourceControlResultInfo& ResultInfo;
 
+	/**
+	 * Also adds each warning to OutRecordedWarnings, as the same FText, so UE::PerforceSourceControl::ApplyWarningPolicy can recognize it
+	 * however the command moves it. Set when SourceControl.Perforce.TreatWarningsAsErrors is false for the command.
+	 */
+	void RecordWarningsIn(UE::PerforceSourceControl::FTextIdentitySet* OutRecordedWarnings)
+	{
+		RecordedWarnings = OutRecordedWarnings;
+	}
+
 private:
+	UE::PerforceSourceControl::FTextIdentitySet* RecordedWarnings = nullptr;
+
 	TArray<FSharedBuffer> Files;
 
 	FP4DepotFile File;
@@ -646,7 +810,26 @@ public:
 	FOnIsCancelled IsCancelled;
 };
 
-static bool TestLoginConnection(ClientApi& P4Client, bool bIsUnicodeServer, TArray<FText>& OutErrorMessages)
+/**
+ * Splits the errors from a step of connecting into OutErrorMessages and the warnings that SourceControl.Perforce.TreatWarningsAsErrors
+ * tolerates. The tolerated warnings are reported once the whole connection is known to have succeeded or failed.
+ */
+static void TakeConnectionCheckMessages(const FSourceControlResultInfo& ResultInfo, const UE::PerforceSourceControl::FTextIdentitySet& RecordedWarnings, bool bTreatWarningsAsErrors, TArray<FText>& OutErrorMessages, TArray<FText>& OutToleratedWarnings)
+{
+	for (const FText& Error : ResultInfo.ErrorMessages)
+	{
+		if (!bTreatWarningsAsErrors && RecordedWarnings.Contains(Error))
+		{
+			OutToleratedWarnings.Add(Error);
+		}
+		else
+		{
+			OutErrorMessages.Add(Error);
+		}
+	}
+}
+
+static bool TestLoginConnection(ClientApi& P4Client, bool bIsUnicodeServer, bool bTreatWarningsAsErrors, TArray<FText>& OutErrorMessages, TArray<FText>& OutToleratedWarnings)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FPerforce::TestLoginConnection);
 
@@ -656,13 +839,15 @@ static bool TestLoginConnection(ClientApi& P4Client, bool bIsUnicodeServer, TArr
 	FP4RecordSet Records;
 	EP4ClientUserFlags Flags = bIsUnicodeServer ? EP4ClientUserFlags::UnicodeServer : EP4ClientUserFlags::None;
 	FP4ClientUser User(Records, Flags, ResultInfo);
+	UE::PerforceSourceControl::FTextIdentitySet RecordedWarnings;
+	User.RecordWarningsIn(bTreatWarningsAsErrors ? nullptr : &RecordedWarnings);
 
 	const char* ArgV[] = { "-s" };
 
 	P4Client.SetArgv(1, const_cast<char* const*>(ArgV));
 	P4Client.Run("login", &User);
 
-	OutErrorMessages = MoveTemp(ResultInfo.ErrorMessages);
+	TakeConnectionCheckMessages(ResultInfo, RecordedWarnings, bTreatWarningsAsErrors, OutErrorMessages, OutToleratedWarnings);
 
 	return OutErrorMessages.IsEmpty();
 }
@@ -671,7 +856,7 @@ static bool TestLoginConnection(ClientApi& P4Client, bool bIsUnicodeServer, TArr
  * Runs "client" command to test if the connection is actually OK. ClientApi::Init() only checks
  * if it can connect to server, doesn't verify user name nor workspace name.
  */
-static bool TestClientConnection(ClientApi& P4Client, const FString& ClientSpecName, bool bIsUnicodeServer, TArray<FText>& OutErrorMessages)
+static bool TestClientConnection(ClientApi& P4Client, const FString& ClientSpecName, bool bIsUnicodeServer, bool bTreatWarningsAsErrors, TArray<FText>& OutErrorMessages, TArray<FText>& OutToleratedWarnings)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FPerforce::TestClientConnection);
 	
@@ -681,6 +866,8 @@ static bool TestClientConnection(ClientApi& P4Client, const FString& ClientSpecN
 	FP4RecordSet Records;
 	EP4ClientUserFlags Flags = bIsUnicodeServer ? EP4ClientUserFlags::UnicodeServer : EP4ClientUserFlags::None;
 	FP4ClientUser User(Records, Flags, ResultInfo);
+	UE::PerforceSourceControl::FTextIdentitySet RecordedWarnings;
+	User.RecordWarningsIn(bTreatWarningsAsErrors ? nullptr : &RecordedWarnings);
 
 	UTF8CHAR* ClientSpecUTF8Name = nullptr;
 	if(bIsUnicodeServer)
@@ -703,12 +890,13 @@ static bool TestClientConnection(ClientApi& P4Client, const FString& ClientSpecN
 	// clean up args
 	delete [] ClientSpecUTF8Name;
 
-	OutErrorMessages = MoveTemp(ResultInfo.ErrorMessages);
+	const int32 NumToleratedWarningsBefore = OutToleratedWarnings.Num();
+	TakeConnectionCheckMessages(ResultInfo, RecordedWarnings, bTreatWarningsAsErrors, OutErrorMessages, OutToleratedWarnings);
 
 	// If there are error messages, user name is most likely invalid. Otherwise, make sure workspace actually
-	// exists on server by checking if we have it's update date.
+	// exists on server by checking if we have it's update date. A warning from the server explains a failure better than the generic error.
 	bool bConnectionOK = OutErrorMessages.Num() == 0 && Records.Num() > 0 && Records[0].Contains(TEXT("Update"));
-	if (!bConnectionOK && OutErrorMessages.Num() == 0)
+	if (!bConnectionOK && OutErrorMessages.Num() == 0 && OutToleratedWarnings.Num() == NumToleratedWarningsBefore)
 	{
 		OutErrorMessages.Add(LOCTEXT("InvalidWorkspace", "Invalid Workspace"));
 	}
@@ -716,7 +904,7 @@ static bool TestClientConnection(ClientApi& P4Client, const FString& ClientSpecN
 	return bConnectionOK;
 }
 
-static bool CheckUnicodeStatus(ClientApi& P4Client, bool& bIsUnicodeServer, TArray<FText>& OutErrorMessages)
+static bool CheckUnicodeStatus(ClientApi& P4Client, bool& bIsUnicodeServer, bool bTreatWarningsAsErrors, TArray<FText>& OutErrorMessages, TArray<FText>& OutToleratedWarnings)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(FPerforce::CheckUnicodeStatus);
 
@@ -725,10 +913,12 @@ static bool CheckUnicodeStatus(ClientApi& P4Client, bool& bIsUnicodeServer, TArr
 	FSourceControlResultInfo ResultInfo;
 	FP4RecordSet Records;
 	FP4ClientUser User(Records, EP4ClientUserFlags::None, ResultInfo);
+	UE::PerforceSourceControl::FTextIdentitySet RecordedWarnings;
+	User.RecordWarningsIn(bTreatWarningsAsErrors ? nullptr : &RecordedWarnings);
 
 	P4Client.Run("info", &User);
 
-	OutErrorMessages = MoveTemp(ResultInfo.ErrorMessages);
+	TakeConnectionCheckMessages(ResultInfo, RecordedWarnings, bTreatWarningsAsErrors, OutErrorMessages, OutToleratedWarnings);
 
 	if(Records.Num() > 0)
 	{
@@ -785,13 +975,34 @@ static void FinalizeErrors(const FPerforceSourceControlProvider& SCCProvider, co
 	OutConnectionErrors.AdditionalErrors.Add(FText::Join(LOCTEXT("P4_Delim", ", "), Components));
 }
 
-FPerforceConnection::FPerforceConnection(const FPerforceConnectionInfo& InConnectionInfo, FPerforceSourceControlProvider& InSCCProvider, FSourceControlResultInfo* OutResultInfo)
+/**
+ * Reports a warning that SourceControl.Perforce.TreatWarningsAsErrors let a connection test pass. It goes to the SourceControl
+ * message log so the user can see it, as Info and to the output log as Display so that it does not count as a warning.
+ */
+static void LogToleratedConnectionWarning(EConnectionOptions Options, const FText& Format, const TCHAR* P4Warning)
+{
+	const FText Message = FText::Format(Format, FText::FromString(FString(P4Warning).TrimEnd()));
+
+	UE_LOGF(LogSourceControl, Display, "%ls", *Message.ToString());
+
+	if (!EnumHasAllFlags(Options, EConnectionOptions::SuppressErrorLogging))
+	{
+		FTSMessageLog SourceControlLog("SourceControl");
+		SourceControlLog.Info(Message);
+	}
+}
+
+FPerforceConnection::FPerforceConnection(const FPerforceConnectionInfo& InConnectionInfo, FPerforceSourceControlProvider& InSCCProvider, FSourceControlResultInfo* OutResultInfo,
+	bool bInTreatWarningsAsErrors)
 	: bEstablishedConnection(false)
 	, bIsUnicode(false)
 	, LatestCommunicateTime(0.0)
 	, CommandCount(0)
 	, SCCProvider(InSCCProvider)
 {
+	static std::atomic<uint64> NextId = 1;
+	Id = NextId++;
+	bTreatConnectionWarningsAsErrors = bInTreatWarningsAsErrors;
 	EstablishConnection(InConnectionInfo, OutResultInfo);
 }
 
@@ -800,19 +1011,27 @@ FPerforceConnection::~FPerforceConnection()
 	Disconnect();
 }
 
-bool FPerforceConnection::AutoDetectWorkspace(const FPerforceConnectionInfo& InConnectionInfo, FPerforceSourceControlProvider& SCCProvider, FString& OutWorkspaceName, TArray<FText>& OutErrorMessages)
+bool FPerforceConnection::AutoDetectWorkspace(const FPerforceConnectionInfo& InConnectionInfo, FPerforceSourceControlProvider& SCCProvider, bool bTreatWarningsAsErrors, FString& OutWorkspaceName,
+	TArray<FText>& OutErrorMessages, TArray<FText>& OutToleratedWarnings)
 {
 	//before even trying to summon the window, try to "smart" connect with the default server/username
 
 	OutErrorMessages.Reset();
 
-	FPerforceConnection Connection(InConnectionInfo, SCCProvider, nullptr);
+	// Finding the workspace is part of connecting, so warnings are handled as the rest of the connection test handles them
+	FPerforceConnection Connection(InConnectionInfo, SCCProvider, nullptr, bTreatWarningsAsErrors);
 	TArray<FString> ClientSpecList;
 	FSourceControlResultInfo ResultInfo;
 
+	UE::PerforceSourceControl::FTextIdentitySet RecordedWarnings;
+	FWarningPolicy WarningPolicy;
+	WarningPolicy.RecordedWarnings = bTreatWarningsAsErrors ? nullptr : &RecordedWarnings;
+	WarningPolicy.bTreatWarningsAsErrors = bTreatWarningsAsErrors;
+	Connection.SetWarningPolicy(WarningPolicy);
+
 	Connection.GetProjectWorkspaces(InConnectionInfo, FOnIsCancelled(), ClientSpecList, ResultInfo);
 
-	OutErrorMessages = MoveTemp(ResultInfo.ErrorMessages);
+	TakeConnectionCheckMessages(ResultInfo, RecordedWarnings, bTreatWarningsAsErrors, OutErrorMessages, OutToleratedWarnings);
 
 	if (!OutErrorMessages.IsEmpty())
 	{
@@ -866,12 +1085,16 @@ bool FPerforceConnection::Login(const FPerforceConnectionInfo& InConnectionInfo)
 
 	FP4RecordSet Records;
 	FP4LoginClientUser User(InConnectionInfo.Password, Records, EP4ClientUserFlags::None, ResultInfo);
+	UE::PerforceSourceControl::FTextIdentitySet RecordedWarnings;
+	User.RecordWarningsIn(bTreatConnectionWarningsAsErrors ? nullptr : &RecordedWarnings);
 
 	const char *ArgV[] = { "-a" };
 	P4Client.SetArgv(1, const_cast<char*const*>(ArgV));
 	P4Client.Run("login", &User);
 
-	if (ResultInfo.HasErrors())
+	// A failed login reports its warnings as errors, as they may be the reason it failed
+	const bool bLoginFailed = UE::PerforceSourceControl::HasBlockingErrors(ResultInfo, RecordedWarnings, bTreatConnectionWarningsAsErrors);
+	if (bLoginFailed)
 	{
 		UE_LOGF(LogSourceControl, Error, "Login failed");
 		for (const FText& ErrorMessage : ResultInfo.ErrorMessages)
@@ -879,8 +1102,15 @@ bool FPerforceConnection::Login(const FPerforceConnectionInfo& InConnectionInfo)
 			UE_LOGF(LogSourceControl, Error, "%ls", *ErrorMessage.ToString());
 		}
 	}
+	else
+	{
+		for (const FText& Warning : ResultInfo.ErrorMessages)
+		{
+			UE_LOGF(LogSourceControl, Display, "P4WARNING: Logged in with a warning: %ls", *Warning.ToString().TrimEnd());
+		}
+	}
 
-	return !ResultInfo.HasErrors();
+	return !bLoginFailed;
 }
 
 bool EnsureValidConnectionInternal(const FPerforceConnectionInfo& InSettings, FPerforceSourceControlProvider& SCCProvider, EConnectionOptions Options,
@@ -906,7 +1136,39 @@ bool EnsureValidConnectionInternal(const FPerforceConnectionInfo& InSettings, FP
 	Error P4Error;
 	TestP4.Init(&P4Error);
 
-	const bool bConnectionResult = !P4Error.Test();
+	// Read once so every step of the test is judged the same even if the cvar changes while it runs
+	const bool bTreatWarningsAsErrors = UE::PerforceSourceControl::ShouldTreatWarningsAsErrors();
+
+	// Warnings the cvar tolerates are collected from every step and reported once the outcome is known: logged as warnings if the
+	// connection succeeds, or added to the errors if it fails, as they may be the reason it failed
+	TArray<FText> ToleratedWarnings;
+	bool bConnectionSucceeded = false;
+	ON_SCOPE_EXIT
+	{
+		if (bConnectionSucceeded)
+		{
+			for (const FText& Warning : ToleratedWarnings)
+			{
+				LogToleratedConnectionWarning(Options, LOCTEXT("P4_ToleratedWarning", "P4WARNING: {0}"), *Warning.ToString());
+			}
+		}
+		else
+		{
+			OutConnectionErrors.AdditionalErrors.Append(ToleratedWarnings);
+		}
+	};
+
+	const bool bConnectionResult = !IsP4Failure(P4Error, bTreatWarningsAsErrors);
+	if (bConnectionResult && P4Error.IsWarning())
+	{
+		StrBuf WarningMessage;
+		P4Error.Fmt(&WarningMessage);
+		ToleratedWarnings.Add(FText::Format(LOCTEXT("P4_ConnectedWithWarning", "Connected to revision control server with a warning: {0}"),
+			FText::FromString(FString(UTF8_TO_TCHAR(WarningMessage.Text())).TrimEnd())));
+
+		// P4Error is reused for Final below, which does not reset it
+		P4Error.Clear();
+	}
 
 	// Assume UTF8 for the Port and potential errors as encoding of the port is not affected by the server settings
 	OutSettings.Port = UTF8_TO_TCHAR(TestP4.GetPort().Text()); // Record the PORT that we attempted to connect to
@@ -923,7 +1185,9 @@ bool EnsureValidConnectionInternal(const FPerforceConnectionInfo& InSettings, FP
 	}
 
 	bool bIsUnicodeServer = false;
-	if (!CheckUnicodeStatus(TestP4, bIsUnicodeServer, OutConnectionErrors.AdditionalErrors))
+	const bool bUnicodeStatusResult = CheckUnicodeStatus(TestP4, bIsUnicodeServer, bTreatWarningsAsErrors, OutConnectionErrors.AdditionalErrors, ToleratedWarnings);
+
+	if (!bUnicodeStatusResult)
 	{
 		OutConnectionErrors.ErrorMessage = LOCTEXT("P4ErrorConnection_CouldNotDetermineUnicodeStatus", "P4ERROR: Could not determine server unicode status.");
 		return false;
@@ -941,7 +1205,7 @@ bool EnsureValidConnectionInternal(const FPerforceConnectionInfo& InSettings, FP
 	TestP4.SetClient(FROM_TCHAR(*InSettings.Workspace, bIsUnicodeServer));
 	TestP4.SetPassword(FROM_TCHAR(*InSettings.Ticket, bIsUnicodeServer));
 
-	const bool LogInResult = TestLoginConnection(TestP4, bIsUnicodeServer, OutConnectionErrors.AdditionalErrors);
+	const bool LogInResult = TestLoginConnection(TestP4, bIsUnicodeServer, bTreatWarningsAsErrors, OutConnectionErrors.AdditionalErrors, ToleratedWarnings);
 
 	OutSettings.UserName = TO_TCHAR(TestP4.GetUser().Text(), bIsUnicodeServer);
 
@@ -962,7 +1226,7 @@ bool EnsureValidConnectionInternal(const FPerforceConnectionInfo& InSettings, FP
 			AutoCredentials.UserName = OutSettings.UserName;
 
 			// AutoDetectWorkspace takes care of the error reporting
-			if (!FPerforceConnection::AutoDetectWorkspace(AutoCredentials, SCCProvider, ClientSpecName, OutConnectionErrors.AdditionalErrors))
+			if (!FPerforceConnection::AutoDetectWorkspace(AutoCredentials, SCCProvider, bTreatWarningsAsErrors, ClientSpecName, OutConnectionErrors.AdditionalErrors, ToleratedWarnings))
 			{
 				return false;
 			}
@@ -972,7 +1236,7 @@ bool EnsureValidConnectionInternal(const FPerforceConnectionInfo& InSettings, FP
 
 		// Test that we found a valid client if we require one
 		
-		const bool bValidClientSpec = TestClientConnection(TestP4, ClientSpecName, bIsUnicodeServer, OutConnectionErrors.AdditionalErrors);
+		const bool bValidClientSpec = TestClientConnection(TestP4, ClientSpecName, bIsUnicodeServer, bTreatWarningsAsErrors, OutConnectionErrors.AdditionalErrors, ToleratedWarnings);
 
 		OutSettings.Workspace = TO_TCHAR(TestP4.GetClient().Text(), bIsUnicodeServer);
 		if (!bValidClientSpec)
@@ -998,7 +1262,7 @@ bool EnsureValidConnectionInternal(const FPerforceConnectionInfo& InSettings, FP
 	//whether successful or not, disconnect to clean up
 	TestP4.Final(&P4Error);
 	
-	if (P4Error.Test())
+	if (IsP4Failure(P4Error, bTreatWarningsAsErrors))
 	{
 		OutConnectionErrors.ErrorMessage = LOCTEXT("P4_FailedDisconnect", "P4ERROR: Failed to disconnect from revision control server.");
 
@@ -1008,7 +1272,15 @@ bool EnsureValidConnectionInternal(const FPerforceConnectionInfo& InSettings, FP
 		OutConnectionErrors.AdditionalErrors.Add(FText::FromString(TO_TCHAR(ErrorMessage.Text(), bIsUnicodeServer)));
 		return false;
 	}
+	else if (P4Error.IsWarning())
+	{
+		StrBuf WarningMessage;
+		P4Error.Fmt(&WarningMessage);
+		ToleratedWarnings.Add(FText::Format(LOCTEXT("P4_DisconnectedWithWarning", "Disconnected from revision control server with a warning: {0}"),
+			FText::FromString(FString(TO_TCHAR(WarningMessage.Text(), bIsUnicodeServer)).TrimEnd())));
+	}
 
+	bConnectionSucceeded = true;
 	return true;
 }
 
@@ -1164,18 +1436,40 @@ void FPerforceConnection::Disconnect()
 
 	P4Client.Final(&P4Error);
 
-	if (P4Error.Test())
+	if (IsP4Failure(P4Error, bTreatConnectionWarningsAsErrors))
 	{
 		StrBuf ErrorMessage;
 		P4Error.Fmt(&ErrorMessage);
 		UE_LOGF(LogSourceControl, Error, "P4ERROR: Failed to disconnect from Server.");
 		UE_LOGF(LogSourceControl, Error, "%ls", TO_TCHAR(ErrorMessage.Text(), bIsUnicode));
 	}
+	else if (P4Error.IsWarning())
+	{
+		StrBuf WarningMessage;
+		P4Error.Fmt(&WarningMessage);
+		UE_LOGF(LogSourceControl, Display, "P4WARNING: Disconnected from Server with a warning: %ls", TO_TCHAR(WarningMessage.Text(), bIsUnicode));
+	}
 }
 
 double FPerforceConnection::GetLatestCommuncationTime() const
 {
 	return LatestCommunicateTime;
+}
+
+FPerforceConnection::FWarningPolicy FPerforceConnection::SetWarningPolicy(const FWarningPolicy& InWarningPolicy)
+{
+	const FWarningPolicy PreviousWarningPolicy = WarningPolicy;
+	WarningPolicy = InWarningPolicy;
+	return PreviousWarningPolicy;
+}
+
+bool FPerforceConnection::HasBlockingErrors(const FSourceControlResultInfo& InResultInfo) const
+{
+	if (WarningPolicy.RecordedWarnings == nullptr)
+	{
+		return InResultInfo.HasErrors();
+	}
+	return UE::PerforceSourceControl::HasBlockingErrors(InResultInfo, *WarningPolicy.RecordedWarnings, WarningPolicy.bTreatWarningsAsErrors);
 }
 bool FPerforceConnection::RunCommand(	const FString& InCommand, const TArray<FString>& InParameters, FP4RecordSet& OutRecordSet, 
                                         TArray<FSharedBuffer>* OutData, FSourceControlResultInfo& OutResultInfo,
@@ -1235,6 +1529,7 @@ bool FPerforceConnection::RunCommand(	const FString& InCommand, const TArray<FSt
 	ClientUserFlags |= OutData != nullptr ? EP4ClientUserFlags::CollectData : EP4ClientUserFlags::None;
 	
 	FP4ClientUser User(OutRecordSet, ClientUserFlags, OutResultInfo);
+	User.RecordWarningsIn(WarningPolicy.RecordedWarnings);
 	if (EnumHasAllFlags(RunFlags, ERunCommandFlags::Quiet))
 	{
 		User.SetQuiet();
@@ -1263,7 +1558,15 @@ bool FPerforceConnection::RunCommand(	const FString& InCommand, const TArray<FSt
 	// Only report connection related errors to avoid clearing of connection related error messages
 	if (InCommand != TEXT("info"))
 	{
-		SCCProvider.SetLastErrors(OutResultInfo.ErrorMessages);
+		if (WarningPolicy.RecordedWarnings == nullptr || WarningPolicy.RecordedWarnings->IsEmpty())
+		{
+			SCCProvider.SetLastErrors(OutResultInfo.ErrorMessages);
+		}
+		else
+		{
+			// Warnings the command tolerates are not errors of the connection
+			SCCProvider.SetLastErrors(UE::PerforceSourceControl::GetBlockingErrors(OutResultInfo, *WarningPolicy.RecordedWarnings, WarningPolicy.bTreatWarningsAsErrors));
+		}
 	}
 
 	if (bLogCommandDetails)
@@ -1303,6 +1606,7 @@ int32 FPerforceConnection::CreatePendingChangelist(const FText &Description, con
 	P4Client.SetBreak(&KeepAlive);
 
 	FP4CreateChangelistClientUser User(Records, Flags, OutResultInfo, Description, Files, P4Client);
+	User.RecordWarningsIn(WarningPolicy.RecordedWarnings);
 	RunClientCommand("change", &User);
 
 	P4Client.SetBreak(nullptr);
@@ -1343,11 +1647,12 @@ int32 FPerforceConnection::EditPendingChangelist(const FText& NewDescription, in
 		P4Client.SetBreak(&KeepAlive);
 
 		FP4EditChangelistClientUser User(Records, Flags, OutResultInfo, NewDescription, ChangelistNumber, PreviousRecords, P4Client);
+		User.RecordWarningsIn(WarningPolicy.RecordedWarnings);
 		RunClientCommand("change", &User);
 
 		P4Client.SetBreak(nullptr);
 
-		return (!OutResultInfo.HasErrors() ? User.ChangelistNumber : 0);
+		return (!HasBlockingErrors(OutResultInfo) ? User.ChangelistNumber : 0);
 	}
 }
 
@@ -1367,6 +1672,7 @@ bool FPerforceConnection::CreateWorkspace(FStringView WorkspaceSpec, FOnIsCancel
 	P4Client.SetBreak(&KeepAlive);
 
 	FP4CommandWithStdInputClientUser User(WorkspaceSpec, Records, Flags, OutResultInfo, P4Client);
+	User.RecordWarningsIn(WarningPolicy.RecordedWarnings);
 	User.SetQuiet();	// p4 client does not return tagged output, so any output messages will be
 						// printed to stdout. Setting this will prevent that.
 
@@ -1374,7 +1680,7 @@ bool FPerforceConnection::CreateWorkspace(FStringView WorkspaceSpec, FOnIsCancel
 
 	P4Client.SetBreak(nullptr);
 
-	return !OutResultInfo.HasErrors();
+	return !HasBlockingErrors(OutResultInfo);
 }
 
 void FPerforceConnection::EstablishConnection(const FPerforceConnectionInfo& InConnectionInfo, FSourceControlResultInfo* OutResultInfo)
@@ -1415,7 +1721,24 @@ void FPerforceConnection::EstablishConnection(const FPerforceConnectionInfo& InC
 
 	//ensure the connection is valid
 	UE_LOGF(LogSourceControl, Verbose, " ... validating connection");
-	if (P4Error.Test())
+	const bool bConnectionFailed = IsP4Failure(P4Error, bTreatConnectionWarningsAsErrors);
+	if (!bConnectionFailed && P4Error.IsWarning())
+	{
+		StrBuf WarningMessage;
+		P4Error.Fmt(&WarningMessage);
+		const FString Warning = FString::Printf(TEXT("P4WARNING: Connected to server with a warning: %s"), UTF8_TO_TCHAR(WarningMessage.Text()));
+
+		if (OutResultInfo != nullptr)
+		{
+			OutResultInfo->WarningMessages.Add(FText::FromString(Warning));
+		}
+		else
+		{
+			UE_LOGF(LogSourceControl, Display, "%ls", *Warning);
+		}
+	}
+
+	if (bConnectionFailed)
 	{
 		bEstablishedConnection = false;
 		StrBuf ErrorMessage;
@@ -1546,6 +1869,11 @@ FScopedPerforceConnection::FScopedPerforceConnection( FPerforceSourceControlComm
 	if (IsValid())
 	{
 		InCommand.MarkConnectionAsSuccessful();
+
+		FPerforceConnection::FWarningPolicy WarningPolicy;
+		WarningPolicy.RecordedWarnings = InCommand.bTreatWarningsAsErrors ? nullptr : &InCommand.RecordedWarnings;
+		WarningPolicy.bTreatWarningsAsErrors = InCommand.bTreatWarningsAsErrors;
+		PreviousWarningPolicy = Connection->SetWarningPolicy(WarningPolicy);
 	}
 }
 
@@ -1566,6 +1894,7 @@ void FScopedPerforceConnection::Initialize( const FPerforceConnectionInfo& InCon
 		if (SCCProvider.EstablishPersistentConnection(OutResultInfo) )
 		{
 			Connection = SCCProvider.GetPersistentConnection();
+			PersistentConnectionId = Connection->GetId();
 		}
 	}
 	else
@@ -1606,6 +1935,16 @@ FScopedPerforceConnection::~FScopedPerforceConnection()
 {
 	if(Connection != nullptr)
 	{
+		// A nested scope can replace the persistent connection when it finds it dropped, which frees the one this scope holds. The id is
+		// compared rather than the address, as the replacement can be allocated at the same address.
+		const FPerforceConnection* PersistentConnection = Concurrency == EConcurrency::Synchronous ? Provider->GetPersistentConnection() : nullptr;
+		const bool bConnectionStillExists = Concurrency == EConcurrency::Asynchronous
+			|| (PersistentConnection != nullptr && PersistentConnection->GetId() == PersistentConnectionId);
+		if (PreviousWarningPolicy.IsSet() && bConnectionStillExists)
+		{
+			Connection->SetWarningPolicy(PreviousWarningPolicy.GetValue());
+		}
+
 		if(Concurrency == EConcurrency::Asynchronous)
 		{
 			// Keep the connection for the next command unless it can't be reused
@@ -1615,5 +1954,201 @@ FScopedPerforceConnection::~FScopedPerforceConnection()
 		Connection = nullptr;
 	}
 }
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPerforceWarningSeverityTest, "System.SourceControl.Perforce.TreatWarningsAsErrors",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FPerforceWarningSeverityTest::RunTest(const FString& Parameters)
+{
+	using namespace UE::PerforceSourceControl;
+
+	TestTrue(TEXT("TreatWarningsAsErrors defaults to true"), FCString::ToBool(*CVarTreatWarningsAsErrors->GetDefaultValue()));
+
+	// The flag is passed to each FP4ClientUser and function, so the test never changes the cvar that running commands read
+	enum class ERoute { Message, HandleError };
+
+	struct FCase
+	{
+		ErrorSeverity Severity;
+		ERoute Route;
+		bool bTreatWarningsAsErrors;
+		bool bExpectStoredAsError;
+		bool bExpectBlocking;
+	};
+
+	const FCase Cases[] =
+	{
+		{ ErrorSeverity::E_INFO,   ERoute::Message,     true,  false, false },
+		{ ErrorSeverity::E_INFO,   ERoute::Message,     false, false, false },
+		{ ErrorSeverity::E_WARN,   ERoute::Message,     true,  true,  true  },
+		{ ErrorSeverity::E_WARN,   ERoute::Message,     false, true,  false },
+		{ ErrorSeverity::E_FAILED, ERoute::Message,     true,  true,  true  },
+		{ ErrorSeverity::E_FAILED, ERoute::Message,     false, true,  true  },
+		{ ErrorSeverity::E_FATAL,  ERoute::Message,     true,  true,  true  },
+		{ ErrorSeverity::E_FATAL,  ERoute::Message,     false, true,  true  },
+		// The default ::HandleError has always stored everything as an error, which is kept
+		{ ErrorSeverity::E_INFO,   ERoute::HandleError, true,  true,  true  },
+		{ ErrorSeverity::E_INFO,   ERoute::HandleError, false, true,  true  },
+		{ ErrorSeverity::E_WARN,   ERoute::HandleError, true,  true,  true  },
+		{ ErrorSeverity::E_WARN,   ERoute::HandleError, false, true,  false },
+		{ ErrorSeverity::E_FAILED, ERoute::HandleError, true,  true,  true  },
+		{ ErrorSeverity::E_FAILED, ERoute::HandleError, false, true,  true  },
+	};
+
+	for (const FCase& Case : Cases)
+	{
+		const FString What = FString::Printf(TEXT("Severity %d through %s with TreatWarningsAsErrors %s"), static_cast<int32>(Case.Severity),
+			Case.Route == ERoute::Message ? TEXT("Message") : TEXT("HandleError"), Case.bTreatWarningsAsErrors ? TEXT("true") : TEXT("false"));
+
+		Error P4Message;
+		P4Message.Set(Case.Severity, "Test message");
+
+		FSourceControlResultInfo ResultInfo;
+		FP4RecordSet Records;
+		FP4ClientUser User(Records, EP4ClientUserFlags::None, ResultInfo);
+		FTextIdentitySet RecordedWarnings;
+		User.RecordWarningsIn(Case.bTreatWarningsAsErrors ? nullptr : &RecordedWarnings);
+		if (Case.Route == ERoute::Message)
+		{
+			User.Message(&P4Message);
+		}
+		else
+		{
+			User.HandleError(&P4Message);
+		}
+
+		// The command sees the message where it always has, whatever the cvar
+		TestEqual(FString::Printf(TEXT("%s is stored as an error"), *What), ResultInfo.ErrorMessages.Num(), Case.bExpectStoredAsError ? 1 : 0);
+		TestEqual(FString::Printf(TEXT("%s is stored as info"), *What), ResultInfo.InfoMessages.Num(), Case.bExpectStoredAsError ? 0 : 1);
+		TestEqual(FString::Printf(TEXT("%s blocks the command"), *What), HasBlockingErrors(ResultInfo, RecordedWarnings, Case.bTreatWarningsAsErrors), Case.bExpectBlocking);
+
+		// The result that leaves the command
+		const bool bExpectWarning = Case.bExpectStoredAsError && !Case.bExpectBlocking;
+		TestEqual(FString::Printf(TEXT("%s is recorded as a tolerated warning"), *What), RecordedWarnings.Num(), bExpectWarning ? 1 : 0);
+		ApplyWarningPolicy(ResultInfo, RecordedWarnings, Case.bTreatWarningsAsErrors);
+		TestEqual(FString::Printf(TEXT("%s is reported as an error"), *What), ResultInfo.ErrorMessages.Num(), Case.bExpectBlocking ? 1 : 0);
+		TestEqual(FString::Printf(TEXT("%s is reported as a warning"), *What), ResultInfo.WarningMessages.Num(), bExpectWarning ? 1 : 0);
+
+		// The check that connecting and disconnecting use. Their own branches need a server, so they are not run here.
+		if (Case.Route == ERoute::Message && Case.Severity != ErrorSeverity::E_INFO)
+		{
+			TestEqual(FString::Printf(TEXT("%s is a failure for IsP4Failure"), *What), IsP4Failure(P4Message, Case.bTreatWarningsAsErrors), Case.bExpectBlocking);
+		}
+	}
+
+	auto CaptureWarning = [](FSourceControlResultInfo& OutResultInfo, FTextIdentitySet& OutRecordedWarnings, const char* Text)
+		{
+			Error P4Warning;
+			P4Warning.Set(ErrorSeverity::E_WARN, Text);
+			FP4RecordSet Records;
+			FP4ClientUser User(Records, EP4ClientUserFlags::None, OutResultInfo);
+			User.RecordWarningsIn(&OutRecordedWarnings);
+			User.Message(&P4Warning);
+		};
+
+	{
+		// A warning the command handled, as RemoveRedundantErrors does, is not reported again
+		FSourceControlResultInfo ResultInfo;
+		FTextIdentitySet RecordedWarnings;
+		CaptureWarning(ResultInfo, RecordedWarnings, "//depot/File.uasset - file(s) up-to-date.");
+		ResultInfo.InfoMessages.Add(ResultInfo.ErrorMessages[0]);
+		ResultInfo.ErrorMessages.Reset();
+
+		ApplyWarningPolicy(ResultInfo, RecordedWarnings, false);
+		TestEqual(TEXT("A handled warning is not reported as a warning"), ResultInfo.WarningMessages.Num(), 0);
+		TestEqual(TEXT("A handled warning stays where the command put it"), ResultInfo.InfoMessages.Num(), 1);
+	}
+
+	{
+		// A real error still blocks alongside a tolerated warning, and only the warning moves
+		FSourceControlResultInfo ResultInfo;
+		FTextIdentitySet RecordedWarnings;
+		CaptureWarning(ResultInfo, RecordedWarnings, "Some warning.");
+		ResultInfo.ErrorMessages.Add(FText::FromString(TEXT("Some error.\n")));
+
+		TestTrue(TEXT("A real error blocks alongside a tolerated warning"), HasBlockingErrors(ResultInfo, RecordedWarnings, false));
+		const TArray<FText> BlockingErrors = GetBlockingErrors(ResultInfo, RecordedWarnings, false);
+		if (TestEqual(TEXT("Only the real error is blocking"), BlockingErrors.Num(), 1))
+		{
+			TestEqual(TEXT("The blocking error is the real error"), BlockingErrors[0].ToString(), FString(TEXT("Some error.\n")));
+		}
+		ApplyWarningPolicy(ResultInfo, RecordedWarnings, false);
+		TestEqual(TEXT("The real error is still an error"), ResultInfo.ErrorMessages.Num(), 1);
+		TestEqual(TEXT("The tolerated warning is a warning"), ResultInfo.WarningMessages.Num(), 1);
+	}
+
+	{
+		// An error with the same text as a tolerated warning is a different message, and still blocks
+		FSourceControlResultInfo ResultInfo;
+		FTextIdentitySet RecordedWarnings;
+		CaptureWarning(ResultInfo, RecordedWarnings, "Same text.");
+		ResultInfo.ErrorMessages.Add(FText::FromString(ResultInfo.ErrorMessages[0].ToString()));
+
+		TestTrue(TEXT("An error with a warning's text still blocks"), HasBlockingErrors(ResultInfo, RecordedWarnings, false));
+		ApplyWarningPolicy(ResultInfo, RecordedWarnings, false);
+		TestEqual(TEXT("Only the recorded warning moves"), ResultInfo.WarningMessages.Num(), 1);
+		TestEqual(TEXT("The error with the same text stays an error"), ResultInfo.ErrorMessages.Num(), 1);
+	}
+
+	{
+		// Warnings already in the result, such as one from connecting, are kept
+		FSourceControlResultInfo ResultInfo;
+		ResultInfo.WarningMessages.Add(FText::FromString(TEXT("Connection warning.\n")));
+		FTextIdentitySet RecordedWarnings;
+		CaptureWarning(ResultInfo, RecordedWarnings, "Command warning.");
+
+		ApplyWarningPolicy(ResultInfo, RecordedWarnings, false);
+		TestEqual(TEXT("Existing warnings are kept alongside moved ones"), ResultInfo.WarningMessages.Num(), 2);
+	}
+
+	{
+		// A misleading message keeps the server's text until it is rewritten, so it is still recognized as a warning
+		FSourceControlResultInfo ResultInfo;
+		FTextIdentitySet RecordedWarnings;
+		CaptureWarning(ResultInfo, RecordedWarnings, "//nodepot/File.uasset - must refer to client 'Workspace'.");
+		const FMessageRewrite Rewrite{ ResultInfo.ErrorMessages[0], TEXT(" - must refer to client"), TEXT(" - no such depot!") };
+
+		// Another message with the same text that the command did not match is left alone
+		const FText Unmatched = FText::FromString(ResultInfo.ErrorMessages[0].ToString());
+		ResultInfo.InfoMessages.Add(Unmatched);
+
+		ApplyWarningPolicy(ResultInfo, RecordedWarnings, false);
+		ApplyMessageRewrites(ResultInfo, MakeArrayView(&Rewrite, 1));
+		if (TestEqual(TEXT("A rewritten warning is still a warning"), ResultInfo.WarningMessages.Num(), 1))
+		{
+			TestEqual(TEXT("The warning is rewritten"), ResultInfo.WarningMessages[0].ToString(), FString(TEXT("//nodepot/File.uasset - no such depot!\n")));
+		}
+		if (TestEqual(TEXT("The unmatched message is kept"), ResultInfo.InfoMessages.Num(), 1))
+		{
+			TestEqual(TEXT("The unmatched message is not rewritten"), ResultInfo.InfoMessages[0].ToString(), Unmatched.ToString());
+		}
+	}
+
+	{
+		// A step of connecting keeps tolerated warnings apart from its errors, so they can be reported once the outcome is known
+		FSourceControlResultInfo ResultInfo;
+		FTextIdentitySet RecordedWarnings;
+		CaptureWarning(ResultInfo, RecordedWarnings, "Connection warning.");
+		ResultInfo.ErrorMessages.Add(FText::FromString(TEXT("Connection error.\n")));
+
+		TArray<FText> Errors;
+		TArray<FText> ToleratedWarnings;
+		TakeConnectionCheckMessages(ResultInfo, RecordedWarnings, false, Errors, ToleratedWarnings);
+		TestEqual(TEXT("A connection step keeps its real error"), Errors.Num(), 1);
+		TestEqual(TEXT("A connection step sets its tolerated warning apart"), ToleratedWarnings.Num(), 1);
+
+		Errors.Reset();
+		ToleratedWarnings.Reset();
+		TakeConnectionCheckMessages(ResultInfo, RecordedWarnings, true, Errors, ToleratedWarnings);
+		TestEqual(TEXT("With TreatWarningsAsErrors a connection step keeps every message as an error"), Errors.Num(), 2);
+		TestEqual(TEXT("With TreatWarningsAsErrors a connection step tolerates nothing"), ToleratedWarnings.Num(), 0);
+	}
+
+	return true;
+}
+
+#endif // WITH_DEV_AUTOMATION_TESTS
 
 #undef LOCTEXT_NAMESPACE
