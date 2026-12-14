@@ -20,6 +20,7 @@ public class AutoRTFMEngineTests : ModuleRules
 				"Core",
 				"CustomizableObject",
 				"Engine",
+				"EngineRuntime", // LaunchLoop.cpp, compiled in through RequiredProgramMainCPPInclude.h
 				"MainLoop",
 				"GeometryCore",
 				"HeadMountedDisplay",
