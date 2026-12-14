@@ -2,8 +2,8 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 /*=============================================================================
-	MaterialLegacyCompile.cpp: The material bodies that run the HLSL material translator or the translation dispatcher, which
-	are Engine code. The rest of the material cache and compile path is in MaterialBuild (MaterialCompileHost.cpp).
+	MaterialLegacyCompile.cpp: The material bodies that run the HLSL material translator, which is Engine code. Translation
+	and the rest of the material cache and compile path are in MaterialBuild (MaterialCompileHost.cpp).
 =============================================================================*/
 
 #include "Algo/Sort.h"
@@ -17,7 +17,6 @@
 #include "RenderUtils.h"
 
 #if WITH_EDITOR
-#include "Materials/MaterialInsights.h"
 #include "Materials/MaterialShaderMapKey.h"
 #include "Materials/Translation/MaterialTranslator.h"
 #include "Shader/Preshader2Build.h"
@@ -43,22 +42,6 @@ static TAutoConsoleVariable<int32> CVarMIRSamplerEstimateBias(
 static uint16 GetMIRSamplerEstimateBias()
 {
 	return (uint16)FMath::Clamp(CVarMIRSamplerEstimateBias.GetValueOnAnyThread(), 0, (int32)MAX_uint16);
-}
-
-// Whether translating a material for ShaderPlatform should capture insights for the editor UI.
-//
-// Feature levels compiled for all materials are the editor's own plus, while a preview platform is active, the previewed
-// one.  Check if the ShaderPlatform passed in matches one of those platforms, going through GShaderPlatformForFeatureLevel
-// to remap from feature level to platform.  The goal is to avoid generating Insights for platforms compiled for stats only.
-static bool ShouldCaptureMaterialInsights(EShaderPlatform ShaderPlatform)
-{
-	bool bShouldCapture = false;
-	UMaterialInterface::IterateOverActiveFeatureLevels([&bShouldCapture, ShaderPlatform](ERHIFeatureLevel::Type FeatureLevel)
-	{
-		bShouldCapture |= (GShaderPlatformForFeatureLevel[FeatureLevel] == ShaderPlatform);
-	});
-
-	return bShouldCapture;
 }
 
 #endif // WITH_EDITOR
@@ -143,42 +126,6 @@ void MaterialInterface_AnalyzeMaterialCompilationInCallbackImpl(UMaterialInterfa
 // FMaterialResource and FUniformExpressionSet, which befriend this struct.
 struct FMaterialLegacyCompileAccess
 {
-	static bool Translate(
-		FMaterial& Material,
-		const FMaterialShaderMapId& InShaderMapId,
-		const FStaticParameterSet& InStaticParameters,
-		const ITargetPlatform* InTargetPlatform,
-		FMaterialCompilationOutput& OutCompilationOutput,
-		TRefCountPtr<FSharedShaderCompilerEnvironment>& OutMaterialEnvironment)
-	{
-		TRACE_CPUPROFILER_EVENT_SCOPE(FMaterial::Translate);
-		FTranslateMaterialParams Params;
-		Params.Material = &Material;
-		Params.TargetPlatform = InTargetPlatform;
-		Params.FeatureLevel = InShaderMapId.FeatureLevel;
-		Params.QualityLevel = InShaderMapId.QualityLevel;
-		Params.StaticParameters = &InStaticParameters;
-		Params.PreviewExpression = Material.GetMaterialGraphNodePreviewExpression();
-		Params.PreviewOutputIndex = Material.GetMaterialGraphNodePreviewOutputIndex();
-		Params.bPreviewLinear = Material.IsMaterialGraphPreviewLinear();
-		Params.ShaderMapId = &InShaderMapId;
-		Params.bAllowPixelDepthOffset = Material.AllowPixelDepthOffset();
-		Params.OutCompileErrors = &Material.CompileErrors;
-		Params.OutErrorExpressions = &Material.ErrorExpressions;
-
-		// MaterialInsights is an editor-only diagnostic payload, kept on the resource that produced it.  Skip during cook, skip
-		// for resources that are never inspected (preview thumbnails), and skip shader platforms the editor has no way to display
-		// (see ShouldCaptureMaterialInsights), typically those compiled only for stats.
-		if (Material.GetMaterialInterface() != nullptr && !IsRunningCookCommandlet() && Material.ShouldWriteMaterialInsights() && (Material.ShouldCaptureMaterialInsightsOnAnyPlatform() || ShouldCaptureMaterialInsights(Material.GetShaderPlatform())))
-		{
-			// Discard whatever the previous translation captured; these insights describe this translation only.
-			Material.MaterialInsights = MakePimpl<FMaterialInsights>();
-			Params.TargetInsights = Material.MaterialInsights.Get();
-		}
-
-		return MaterialTranslation::TranslateMaterialToHLSL(Params, OutCompilationOutput, OutMaterialEnvironment);
-	}
-
 	static bool GetMaterialExpressionSource(FMaterial& Material, FString& OutSource)
 	{
 		const ITargetPlatform* TargetPlatform = nullptr;
@@ -190,7 +137,7 @@ struct FMaterialLegacyCompileAccess
 
 		FMaterialCompilationOutput NewCompilationOutput;
 		TRefCountPtr<FSharedShaderCompilerEnvironment> MaterialEnvironment;
-		const bool bSuccess = Material.Translate(ShaderMapId, StaticParameterSet, TargetPlatform, NewCompilationOutput, MaterialEnvironment);
+		const bool bSuccess = MaterialTranslation::TranslateMaterial(Material, ShaderMapId, StaticParameterSet, TargetPlatform, NewCompilationOutput, MaterialEnvironment);
 
 		if (bSuccess)
 		{
@@ -355,17 +302,6 @@ struct FMaterialLegacyCompileAccess
 		return Resource.Material && Resource.Material->GetPartial<FMaterialBuildEngineData>().CheckInValidStateForCompilation(Compiler);
 	}
 };
-
-bool FMaterial_TranslateImpl(
-	FMaterial& Material,
-	const FMaterialShaderMapId& InShaderMapId,
-	const FStaticParameterSet& InStaticParameters,
-	const ITargetPlatform* InTargetPlatform,
-	FMaterialCompilationOutput& OutCompilationOutput,
-	TRefCountPtr<FSharedShaderCompilerEnvironment>& OutMaterialEnvironment)
-{
-	return FMaterialLegacyCompileAccess::Translate(Material, InShaderMapId, InStaticParameters, InTargetPlatform, OutCompilationOutput, OutMaterialEnvironment);
-}
 
 bool FMaterial_GetMaterialExpressionSourceImpl(FMaterial& Material, FString& OutSource)
 {

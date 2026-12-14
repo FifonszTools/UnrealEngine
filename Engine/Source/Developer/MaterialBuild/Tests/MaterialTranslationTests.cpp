@@ -3,10 +3,11 @@
 
 // Material translation without Engine: the dispatcher translates a graph of MaterialBuild's expressions with the MIR
 // translator, the legacy translator reports that it is missing unless an engine host provides it, and the default
-// Substrate and texture kind translators stand in for Engine's.
+// Substrate and texture kind translators stand in for Engine's. TranslateMaterial translates a material for its shader map id.
 
 #if WITH_LOW_LEVEL_TESTS && UE_LLT_WITH_OWN_TEST_INITIALIZATION && WITH_EDITOR
 
+#include "CoreGlobals.h"
 #include "HAL/IConsoleManager.h"
 #include "MaterialBuildTestEngineHost.h"
 #include "MaterialShared.h"
@@ -25,6 +26,7 @@
 #include "Materials/MaterialExpressionVectorParameter.h"
 #include "Materials/MaterialFunction.h"
 #include "Materials/MaterialFunctionEditorOnlyData.h"
+#include "Materials/MaterialInsights.h"
 #include "Materials/MaterialShaderMapKey.h"
 #include "Materials/Translation/ITextureKindTranslator.h"
 #include "Materials/Translation/MaterialTranslator.h"
@@ -33,8 +35,10 @@
 #include "MIR/MIRTypes.h"
 #include "Misc/ScopeExit.h"
 #include "Misc/StringBuilder.h"
+#include "RHIGlobals.h"
 #include "RHIShaderPlatform.h"
 #include "StaticParameterSet.h"
+#include "Templates/UnrealTemplate.h"
 #include "TestHarness.h"
 #include "UObject/Package.h"
 #include "UObject/StrongObjectPtr.h"
@@ -438,6 +442,163 @@ TEST_CASE("MaterialBuild::Translation::The default translators stand in for Engi
 	CHECK_FALSE(TextureKinds.IsCollection(MIR::FType::MakeTexture2D()));
 	CHECK(TextureKinds.GetMaterialValueType(MIR::FType::MakeTexture2D()) == MCT_Unknown);
 	CHECK(TextureKinds.GetMaterialValueType(static_cast<const UObject*>(Material.Get())) == MCT_Unknown);
+}
+
+// A material resource kept out of the translation DDC, so every translation runs the translator.
+class FTranslatedMaterialResource : public FMaterialResource
+{
+public:
+	bool bCaptureInsightsOnAnyPlatform = false;
+
+	virtual bool IsPersistent() const override { return false; }
+	virtual bool ShouldCaptureMaterialInsightsOnAnyPlatform() const override { return bCaptureInsightsOnAnyPlatform; }
+};
+
+TEST_CASE("MaterialBuild::Translation::TranslateMaterial translates a material for its shader map id without Engine", "[MaterialBuild][Translation]")
+{
+	FDefaultTranslatorsScope DefaultTranslators;
+
+	// BaseColor = a constant, Roughness = a scalar parameter.
+	TStrongObjectPtr<UMaterial> Material(NewObject<UMaterial>(GetTransientPackage(), NAME_None, RF_Transient));
+	Material->GetEditorOnlyData()->BaseColor.Connect(0, AddMaterialExpression<UMaterialExpressionConstant3Vector>(*Material));
+	UMaterialExpressionScalarParameter* Roughness = AddMaterialExpression<UMaterialExpressionScalarParameter>(*Material);
+	Roughness->ParameterName = TEXT("Rough");
+	Roughness->DefaultValue = 0.25f;
+	Material->GetEditorOnlyData()->Roughness.Connect(0, Roughness);
+	Material->UpdateCachedExpressionData();
+
+	FTranslatedMaterialResource Resource;
+	Resource.SetMaterial(Material.Get(), nullptr, SP_PCD3D_SM6, EMaterialQualityLevel::High);
+	FStaticParameterSet StaticParameters;
+	Resource.GetStaticParameterSet(StaticParameters);
+	FMaterialShaderMapId ShaderMapId;
+	Resource.BuildShaderMapId(ShaderMapId, nullptr);
+
+	// Every active feature level's shader platform is DisplayedPlatform for the scope: the editor displays only that platform.
+	EShaderPlatform SavedPlatforms[ERHIFeatureLevel::Num];
+	for (int32 FeatureLevel = 0; FeatureLevel < ERHIFeatureLevel::Num; ++FeatureLevel)
+	{
+		SavedPlatforms[FeatureLevel] = GShaderPlatformForFeatureLevel[FeatureLevel];
+	}
+	ON_SCOPE_EXIT
+	{
+		for (int32 FeatureLevel = 0; FeatureLevel < ERHIFeatureLevel::Num; ++FeatureLevel)
+		{
+			GShaderPlatformForFeatureLevel[FeatureLevel] = SavedPlatforms[FeatureLevel];
+		}
+	};
+	auto DisplayOnly = [](EShaderPlatform DisplayedPlatform)
+	{
+		for (int32 FeatureLevel = 0; FeatureLevel < ERHIFeatureLevel::Num; ++FeatureLevel)
+		{
+			GShaderPlatformForFeatureLevel[FeatureLevel] = DisplayedPlatform;
+		}
+	};
+
+	FMaterialCompilationOutput CompilationOutput;
+	TRefCountPtr<FSharedShaderCompilerEnvironment> MaterialEnvironment;
+
+	// Catches TranslateMaterial not running the translator, or dropping the shader map id, the static parameters or the
+	// compilation output: the MIR translation must produce Material.ush with the parameter read from the uniform buffer.
+	SECTION("A MIR material translates, and its parameter is in the uniform buffer")
+	{
+		ShaderMapId.bUsingNewHLSLGenerator = true;
+		DisplayOnly(SP_PCD3D_SM6);
+		const bool bSucceeded = MaterialTranslation::TranslateMaterial(Resource, ShaderMapId, StaticParameters, nullptr, CompilationOutput, MaterialEnvironment);
+		INFO(FString::Join(Resource.GetCompileErrors(), TEXT(" | ")));
+		REQUIRE(bSucceeded);
+		CHECK(Resource.GetCompileErrors().IsEmpty());
+		REQUIRE(MaterialEnvironment.IsValid());
+		const FString* Source = MaterialEnvironment->IncludeVirtualPathToContentsMap.Find(TEXT("/Engine/Generated/Material.ush"));
+		REQUIRE(Source);
+		CHECK(Source->Contains(TEXT("PixelMaterialInputs.Roughness = __Material_UB__.PreshaderBuffer"), ESearchCase::CaseSensitive));
+		// The MIR translator lays the uniforms out in the uniform table, the Rough parameter among them.
+		REQUIRE(CompilationOutput.UsesUniformTable());
+		CHECK(CompilationOutput.UniformTable.NumPrimitiveFloat4s > 0);
+		const FHashedMaterialParameterInfo RoughInfo(FMaterialParameterInfo(Roughness->ParameterName));
+		bool bHasRoughParameter = false;
+		for (const FMaterialNumericParameterInfo& Parameter : CompilationOutput.UniformTable.NumericParameters)
+		{
+			bHasRoughParameter |= Parameter.ParameterInfo == RoughInfo;
+		}
+		CHECK(bHasRoughParameter);
+	}
+
+	// Catches errors no longer reaching the material: the MIR translator reports only through the params, so TranslateMaterial
+	// must point them at the material's own compile errors and error expressions. Without a Substrate translator, a Substrate
+	// function input left unconnected fails on its default slab.
+	SECTION("A failed MIR translation reports to the material's compile errors and error expressions")
+	{
+		TStrongObjectPtr<UMaterialFunction> Function(NewObject<UMaterialFunction>(GetTransientPackage(), TEXT("MF_Slab"), RF_Transient));
+		UMaterialExpressionFunctionInput* In = AddFunctionExpression<UMaterialExpressionFunctionInput>(*Function);
+		In->InputName = TEXT("Slab");
+		In->InputType = FunctionInput_Substrate;
+		In->ConditionallyGenerateId(true);
+		UMaterialExpressionFunctionOutput* Out = AddFunctionExpression<UMaterialExpressionFunctionOutput>(*Function);
+		Out->OutputName = TEXT("Out");
+		Out->A.Connect(0, In);
+		Out->ConditionallyGenerateId(true);
+
+		TStrongObjectPtr<UMaterial> BrokenMaterial(NewObject<UMaterial>(GetTransientPackage(), NAME_None, RF_Transient));
+		UMaterialExpressionMaterialFunctionCall* Call = AddMaterialExpression<UMaterialExpressionMaterialFunctionCall>(*BrokenMaterial);
+		REQUIRE(Call->SetMaterialFunction(Function.Get()));
+		BrokenMaterial->GetEditorOnlyData()->BaseColor.Connect(0, Call);
+		BrokenMaterial->UpdateCachedExpressionData();
+
+		FTranslatedMaterialResource BrokenResource;
+		BrokenResource.SetMaterial(BrokenMaterial.Get(), nullptr, SP_PCD3D_SM6, EMaterialQualityLevel::High);
+		FStaticParameterSet BrokenStaticParameters;
+		BrokenResource.GetStaticParameterSet(BrokenStaticParameters);
+		FMaterialShaderMapId BrokenShaderMapId;
+		BrokenResource.BuildShaderMapId(BrokenShaderMapId, nullptr);
+		BrokenShaderMapId.bUsingNewHLSLGenerator = true;
+
+		CHECK_FALSE(MaterialTranslation::TranslateMaterial(BrokenResource, BrokenShaderMapId, BrokenStaticParameters, nullptr, CompilationOutput, MaterialEnvironment));
+		INFO(FString::Join(BrokenResource.GetCompileErrors(), TEXT(" | ")));
+		CHECK(BrokenResource.GetCompileErrors().ContainsByPredicate([](const FString& Error)
+		{
+			return Error.Contains(TEXT("no Substrate translator is installed"), ESearchCase::CaseSensitive);
+		}));
+		CHECK_FALSE(BrokenResource.GetErrorExpressions().IsEmpty());
+	}
+
+	// Catches the insights gate: insights are captured for a shader platform the editor displays and replaced by each such
+	// translation; not for other platforms unless the material asks for any platform; and never in a cook.
+	SECTION("Insights are captured only for displayed platforms or when the material asks, and never in a cook")
+	{
+		ShaderMapId.bUsingNewHLSLGenerator = true;
+
+		DisplayOnly(SP_VULKAN_SM5);
+		REQUIRE(MaterialTranslation::TranslateMaterial(Resource, ShaderMapId, StaticParameters, nullptr, CompilationOutput, MaterialEnvironment));
+		CHECK(Resource.GetMaterialInsights() == nullptr);
+
+		DisplayOnly(SP_PCD3D_SM6);
+		REQUIRE(MaterialTranslation::TranslateMaterial(Resource, ShaderMapId, StaticParameters, nullptr, CompilationOutput, MaterialEnvironment));
+		const FMaterialInsights* FirstInsights = Resource.GetMaterialInsights();
+		REQUIRE(FirstInsights != nullptr);
+		// The translation fills the captured insights: the Rough parameter's place in the preshader buffer is recorded.
+		CHECK(FirstInsights->UniformParameterAllocationInsights.ContainsByPredicate([](const FMaterialInsights::FUniformParameterAllocationInsight& Allocation)
+		{
+			return Allocation.ParameterName == TEXT("Rough");
+		}));
+		REQUIRE(MaterialTranslation::TranslateMaterial(Resource, ShaderMapId, StaticParameters, nullptr, CompilationOutput, MaterialEnvironment));
+		CHECK(Resource.GetMaterialInsights() != nullptr);
+		CHECK(Resource.GetMaterialInsights() != FirstInsights);
+
+		FTranslatedMaterialResource AnyPlatformResource;
+		AnyPlatformResource.bCaptureInsightsOnAnyPlatform = true;
+		AnyPlatformResource.SetMaterial(Material.Get(), nullptr, SP_PCD3D_SM6, EMaterialQualityLevel::High);
+		DisplayOnly(SP_VULKAN_SM5);
+		REQUIRE(MaterialTranslation::TranslateMaterial(AnyPlatformResource, ShaderMapId, StaticParameters, nullptr, CompilationOutput, MaterialEnvironment));
+		CHECK(AnyPlatformResource.GetMaterialInsights() != nullptr);
+
+		FTranslatedMaterialResource CookResource;
+		CookResource.bCaptureInsightsOnAnyPlatform = true;
+		CookResource.SetMaterial(Material.Get(), nullptr, SP_PCD3D_SM6, EMaterialQualityLevel::High);
+		TGuardValue<bool> Cooking(PRIVATE_GIsRunningCookCommandlet, true);
+		REQUIRE(MaterialTranslation::TranslateMaterial(CookResource, ShaderMapId, StaticParameters, nullptr, CompilationOutput, MaterialEnvironment));
+		CHECK(CookResource.GetMaterialInsights() == nullptr);
+	}
 }
 
 } // namespace UE::MaterialBuild::Tests

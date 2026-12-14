@@ -22,6 +22,11 @@ namespace MaterialTranslation
 // Populates OutCompilationOutput and OutMaterialEnvironment (including the generated Material.ush).
 UE_API bool TranslateMaterialToHLSL(const FTranslateMaterialParams& Params, FMaterialCompilationOutput& OutCompilationOutput, TRefCountPtr<FSharedShaderCompilerEnvironment>& OutMaterialEnvironment);
 
+// Translates Material for ShaderMapId through TranslateMaterialToHLSL, reporting errors on the material. Outside a cook, the
+// material's insights are replaced with this translation's when the material writes insights and the editor displays its
+// shader platform (or the material captures insights on any platform).
+UE_API bool TranslateMaterial(FMaterial& Material, const FMaterialShaderMapId& ShaderMapId, const FStaticParameterSet& StaticParameters, const ITargetPlatform* TargetPlatform, FMaterialCompilationOutput& OutCompilationOutput, TRefCountPtr<FSharedShaderCompilerEnvironment>& OutMaterialEnvironment);
+
 // Caches every owner of an editor bulk recompile (preview platform switch, quality change), typically one UMaterial
 // or UMaterialInstance each, with their translation DDC lookups batched.
 // The first NumLeadingOwners (default materials) are cached completely before the rest begin.

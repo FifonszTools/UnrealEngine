@@ -773,7 +773,7 @@ void MaterialTranslation::PutMIRTranslationToDDC(
 {
 	using namespace UE::DerivedData;
 
-	// Rejection is sticky for the active attempt: skipping this write also makes FMaterial::Translate fail after returning.
+	// Rejection is sticky for the active attempt: skipping this write also makes MaterialTranslation::TranslateMaterial fail after returning.
 	if (!Material.ValidateCacheAttempt())
 	{
 		return;

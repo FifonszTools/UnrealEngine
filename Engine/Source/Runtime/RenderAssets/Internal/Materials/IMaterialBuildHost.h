@@ -25,18 +25,15 @@
 class FArchive;
 class FDataValidationContext;
 class FMaterial;
-class FMaterialCompilationOutput;
 class FMaterialCompiler;
 class FMaterialEmitter;
 class FMaterialResource;
-class FMaterialShaderMapId;
 class FMaterialUpdateContext;
 class FObjectPreSaveContext;
 class FProperty;
 class FReferenceCollector;
 class FShaderParametersMetadata;
 class FTransactionObjectEvent;
-class ITargetPlatform;
 class UClass;
 class UMaterial;
 class UMaterialExpression;
@@ -70,7 +67,6 @@ struct FPackageFileVersion;
 struct FPreshaderStats;
 struct FPropertyChangedEvent;
 struct FShaderCompilerEnvironment;
-struct FSharedShaderCompilerEnvironment;
 struct FStaticParameterSet;
 struct FSubstrateOperator;
 
@@ -135,9 +131,9 @@ public:
 	virtual bool MaterialFunction_ValidateFunctionUsage(UMaterialFunction& Function, FMaterialCompiler* Compiler, const FFunctionExpressionOutput& Output) = 0;
 	virtual int32 MaterialFunction_Compile(UMaterialFunction& Function, FMaterialCompiler* Compiler, const FFunctionExpressionOutput& Output) = 0;
 
-	// FMaterial & FMaterialResource bodies that need Engine code: the translation dispatcher, the HLSL material translator,
-	// the preshader debug printer or UMaterial's Engine build data. The cache and compile path is on IMaterialCompileHost.
-	virtual bool FMaterial_Translate(FMaterial& Material, const FMaterialShaderMapId& InShaderMapId, const FStaticParameterSet& InStaticParameters, const ITargetPlatform* InTargetPlatform, FMaterialCompilationOutput& OutCompilationOutput, TRefCountPtr<FSharedShaderCompilerEnvironment>& OutMaterialEnvironment) = 0;
+	// FMaterial & FMaterialResource bodies that need Engine code: the HLSL material translator, the preshader debug printer or
+	// UMaterial's Engine build data. Translation (MaterialTranslation::TranslateMaterial) and the cache and compile path are in
+	// MaterialBuild, behind IMaterialCompileHost.
 	virtual bool FMaterial_GetMaterialExpressionSource(FMaterial& Material, FString& OutSource) = 0;
 	virtual void FMaterial_GetPreshaderStats(const FMaterial& Material, FPreshaderStats& OutStats) = 0;
 

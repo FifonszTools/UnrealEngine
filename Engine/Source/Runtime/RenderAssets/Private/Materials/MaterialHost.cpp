@@ -228,7 +228,6 @@ static struct FDefaultMaterialBuildHost final : IMaterialBuildHost
 	virtual bool MaterialFunction_ValidateFunctionUsage(UMaterialFunction&, FMaterialCompiler*, const FFunctionExpressionOutput&) override { return true; }
 	virtual int32 MaterialFunction_Compile(UMaterialFunction&, FMaterialCompiler*, const FFunctionExpressionOutput&) override { return INDEX_NONE; }
 
-	virtual bool FMaterial_Translate(FMaterial&, const FMaterialShaderMapId&, const FStaticParameterSet&, const ITargetPlatform*, FMaterialCompilationOutput&, TRefCountPtr<FSharedShaderCompilerEnvironment>&) override { return false; }
 	virtual bool FMaterial_GetMaterialExpressionSource(FMaterial&, FString&) override { return false; }
 	virtual void FMaterial_GetPreshaderStats(const FMaterial&, FPreshaderStats&) override {}
 

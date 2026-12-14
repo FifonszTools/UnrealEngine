@@ -2,8 +2,8 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 /*=============================================================================
-	MaterialCompileHost.cpp: The FMaterial bodies that cache and compile shader maps, registered as the IMaterialCompileHost.
-	The bodies that need Engine code (Translate and its users) are in Engine's MaterialLegacyCompile.cpp.
+	MaterialCompileHost.cpp: The FMaterial bodies that translate, cache and compile shader maps, registered as the
+	IMaterialCompileHost. The bodies that run the HLSL material translator are in Engine's MaterialLegacyCompile.cpp.
 =============================================================================*/
 
 #include "DataDrivenShaderPlatformInfo.h"
@@ -38,8 +38,10 @@
 #include "MaterialCacheAttemptValidation.h"
 #include "MaterialKeyGeneratorContext.h"
 #include "MaterialShaderMapBuildPrivate.h"
+#include "Materials/MaterialInsights.h"
 #include "Materials/MaterialShaderMapBuild.h"
 #include "Materials/MaterialShaderMapKey.h"
+#include "Materials/Translation/MaterialTranslator.h"
 #include "Materials/Translation/MaterialTranslatorDDC.h"
 #endif
 
@@ -208,6 +210,22 @@ static bool HaveSameRuntimeCompilationOutput(const FMaterialShaderMap& ShaderMap
 	return ResultA.Bytes == ResultB.Bytes && ResultA.ScriptNames == ResultB.ScriptNames && ResultA.MemoryImageNames == ResultB.MemoryImageNames;
 }
 
+// Whether translating a material for ShaderPlatform should capture insights for the editor UI.
+//
+// Feature levels compiled for all materials are the editor's own plus, while a preview platform is active, the previewed
+// one.  Check if the ShaderPlatform passed in matches one of those platforms, going through GShaderPlatformForFeatureLevel
+// to remap from feature level to platform.  The goal is to avoid generating Insights for platforms compiled for stats only.
+static bool ShouldCaptureMaterialInsights(EShaderPlatform ShaderPlatform)
+{
+	bool bShouldCapture = false;
+	UMaterialInterface::IterateOverActiveFeatureLevels([&bShouldCapture, ShaderPlatform](ERHIFeatureLevel::Type FeatureLevel)
+	{
+		bShouldCapture |= (GShaderPlatformForFeatureLevel[FeatureLevel] == ShaderPlatform);
+	});
+
+	return bShouldCapture;
+}
+
 #endif // WITH_EDITOR
 
 namespace UE::Materials::Private
@@ -220,6 +238,44 @@ static struct FMaterialSharedBuildAccess final : IMaterialCompileHost
 	FMaterialSharedBuildAccess()
 	{
 		SetMaterialCompileHost(this);
+	}
+
+	// The body of MaterialTranslation::TranslateMaterial. It points the translator at the material's private compile errors,
+	// error expressions and insights.
+	static bool Translate(
+		FMaterial& Material,
+		const FMaterialShaderMapId& InShaderMapId,
+		const FStaticParameterSet& InStaticParameters,
+		const ITargetPlatform* InTargetPlatform,
+		FMaterialCompilationOutput& OutCompilationOutput,
+		TRefCountPtr<FSharedShaderCompilerEnvironment>& OutMaterialEnvironment)
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(MaterialTranslation::TranslateMaterial);
+		FTranslateMaterialParams Params;
+		Params.Material = &Material;
+		Params.TargetPlatform = InTargetPlatform;
+		Params.FeatureLevel = InShaderMapId.FeatureLevel;
+		Params.QualityLevel = InShaderMapId.QualityLevel;
+		Params.StaticParameters = &InStaticParameters;
+		Params.PreviewExpression = Material.GetMaterialGraphNodePreviewExpression();
+		Params.PreviewOutputIndex = Material.GetMaterialGraphNodePreviewOutputIndex();
+		Params.bPreviewLinear = Material.IsMaterialGraphPreviewLinear();
+		Params.ShaderMapId = &InShaderMapId;
+		Params.bAllowPixelDepthOffset = Material.AllowPixelDepthOffset();
+		Params.OutCompileErrors = &Material.CompileErrors;
+		Params.OutErrorExpressions = &Material.ErrorExpressions;
+
+		// MaterialInsights is an editor-only diagnostic payload, kept on the resource that produced it.  Skip during cook, skip
+		// for resources that are never inspected (preview thumbnails), and skip shader platforms the editor has no way to display
+		// (see ShouldCaptureMaterialInsights), typically those compiled only for stats.
+		if (Material.GetMaterialInterface() != nullptr && !IsRunningCookCommandlet() && Material.ShouldWriteMaterialInsights() && (Material.ShouldCaptureMaterialInsightsOnAnyPlatform() || ShouldCaptureMaterialInsights(Material.GetShaderPlatform())))
+		{
+			// Discard whatever the previous translation captured; these insights describe this translation only.
+			Material.MaterialInsights = MakePimpl<FMaterialInsights>();
+			Params.TargetInsights = Material.MaterialInsights.Get();
+		}
+
+		return MaterialTranslation::TranslateMaterialToHLSL(Params, OutCompilationOutput, OutMaterialEnvironment);
 	}
 
 	virtual void AddShaderMapIDsWithUnfinishedCompilation(FMaterial& Material, TArray<int32>& ShaderMapIds) override
@@ -1381,7 +1437,7 @@ static struct FMaterialSharedBuildAccess final : IMaterialCompileHost
 		// Generate the material shader code.
 		FMaterialCompilationOutput NewCompilationOutput;
 		TRefCountPtr<FSharedShaderCompilerEnvironment> MaterialEnvironment;
-		bSuccess = Material.Translate(ShaderMapId, StaticParameterSet, TargetPlatform, NewCompilationOutput, MaterialEnvironment);
+		bSuccess = MaterialTranslation::TranslateMaterial(Material, ShaderMapId, StaticParameterSet, TargetPlatform, NewCompilationOutput, MaterialEnvironment);
 		// Before compiling or installing the translation: a DDC hit or a nested edit during translation can leave it stale.
 		if (!Material.ValidateCacheAttempt())
 		{
@@ -1741,5 +1797,18 @@ static struct FMaterialSharedBuildAccess final : IMaterialCompileHost
 #endif // WITH_EDITOR
 
 } // namespace UE::Materials::Private
+
+#if WITH_EDITOR
+bool MaterialTranslation::TranslateMaterial(
+	FMaterial& Material,
+	const FMaterialShaderMapId& ShaderMapId,
+	const FStaticParameterSet& StaticParameters,
+	const ITargetPlatform* TargetPlatform,
+	FMaterialCompilationOutput& OutCompilationOutput,
+	TRefCountPtr<FSharedShaderCompilerEnvironment>& OutMaterialEnvironment)
+{
+	return UE::Materials::Private::FMaterialSharedBuildAccess::Translate(Material, ShaderMapId, StaticParameters, TargetPlatform, OutCompilationOutput, OutMaterialEnvironment);
+}
+#endif // WITH_EDITOR
 
 #undef LOCTEXT_NAMESPACE

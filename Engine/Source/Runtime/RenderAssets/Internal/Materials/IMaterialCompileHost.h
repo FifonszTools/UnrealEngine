@@ -44,9 +44,10 @@ namespace UE::Materials
 
 /**
  * The bodies of the FMaterial methods that cache and compile shader maps, and of the FMaterialShaderMap and material
- * shader type methods RenderAssets calls while doing so. Registered by MaterialBuild.
+ * shader type methods RenderAssets calls while doing so. Registered by MaterialBuild, which also does the translation
+ * (MaterialTranslation::TranslateMaterial).
  * Without it nothing compiles: caching reports failure, compilation counts as finished and compilation is skipped.
- * The bodies that need Engine code (Translate and its users) are on IMaterialBuildHost.
+ * The bodies that need Engine code, such as the HLSL material translator, are on IMaterialBuildHost.
  */
 class IMaterialCompileHost
 {

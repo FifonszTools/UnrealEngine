@@ -3953,11 +3953,6 @@ void FMaterial::CacheGivenTypes(const TArray<const FVertexFactoryType*>& VFTypes
 	UE::Materials::GetMaterialCompileHost().CacheGivenTypes(*this, VFTypes, PipelineTypes, ShaderTypes);
 }
 
-bool FMaterial::Translate(const FMaterialShaderMapId& InShaderMapId, const FStaticParameterSet& InStaticParameters, const ITargetPlatform* InTargetPlatform, FMaterialCompilationOutput& OutCompilationOutput, TRefCountPtr<FSharedShaderCompilerEnvironment>& OutMaterialEnvironment)
-{
-	return UE::Materials::GetMaterialBuildHost().FMaterial_Translate(*this, InShaderMapId, InStaticParameters, InTargetPlatform, OutCompilationOutput, OutMaterialEnvironment);
-}
-
 bool FMaterial::BeginCompileShaderMap(
 	const FMaterialShaderMapId& ShaderMapId,
 	const FStaticParameterSet& StaticParameterSet,

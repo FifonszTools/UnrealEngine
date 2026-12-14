@@ -3543,12 +3543,6 @@ private:
 		EMaterialShaderPrecompileMode PrecompileMode,
 		const ITargetPlatform* TargetPlatform = nullptr);
 
-	UE_API bool Translate(const FMaterialShaderMapId& InShaderMapId,
-		const FStaticParameterSet& InStaticParameters,
-		const ITargetPlatform* InTargetPlatform,
-		FMaterialCompilationOutput& OutCompilationOutput,
-		TRefCountPtr<FSharedShaderCompilerEnvironment>& OutMaterialEnvironment);
-
 	/** Populates OutEnvironment with defines needed to compile shaders for this material. */
 	UE_API void SetupMaterialEnvironment(
 		TConstArrayView<FShaderParametersMetadata*> InUniformBufferStructs,
