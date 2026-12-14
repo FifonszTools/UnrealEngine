@@ -1,17 +1,17 @@
-WhyInclude commit 079791941732441cc578fbbaa605a12917df284b
-.NET SDK 10.0.404; run on Engine/Binaries/ThirdParty/DotNet/10.0/<platform>/dotnet by WhyIncludeService.bat / .sh
+WhyInclude commit 991d8c32826ebcbaf8ab046cc5798b882732d1d7
+.NET SDK 10.0.401; run on Engine/Binaries/ThirdParty/DotNet/10.0/<platform>/dotnet by WhyIncludeService.bat / .sh
 WhyIncludeService: dotnet publish whyincludeservice/WhyIncludeService/WhyIncludeService.csproj -c Release --no-self-contained -p:UseAppHost=false -o <staging>
 WhyInclude.Ubt: dotnet publish whyincludeservice/WhyInclude.Ubt/WhyInclude.Ubt.csproj -c Release -o <staging>
 
 a766a49339cb0757a45923e40ede2eb7fb82a87ab9b31bfb9f7d825f28ac7e24       4852  README.txt
 cea6795cf9f7b139b2215ff6de794a6f6e44e78640fb30fa4c0d5fa8472df8e5      56104  System.IO.Hashing.dll
-bf2e089d35871885572f20beae740a28564e5e784410069a899fb3660b7332a7    2238976  WhyInclude.Ubt.dll
-266fc9b6b51d02654ee8eb56757a549f6c7880ed8d3a09b961df8d48ed2146e1      71780  WhyInclude.Ubt.pdb
+01ef9ce9eb7e324d7f2bb61be76820f94645d5fb67a0f5d9aa3fc9d9b191481b    2243072  WhyInclude.Ubt.dll
+39739d474d6f3286efecb12cdcb77e3932a8e28de32cbaee09097d65093aa097      73044  WhyInclude.Ubt.pdb
 f471dbb0fdacf68c00242f057c74b9125ae89afde85f5392647a0ac0fe0a6be4       1190  WhyIncludeService.bat
-2d9d3a12cd4e90c92f645e6ad25363d5ac1382bbf7c6c4084a34c9a4d8997922       1079  WhyIncludeService.deps.json
-7eb89b934a8f3010049d689072cc2f500821d8ee56b3af95816c624d774fc5a4   11499008  WhyIncludeService.dll
-e118c4c983b0ac7083a8813eb68e23382c66f540fb6a8ba35052eeac41638c8e    1845708  WhyIncludeService.pdb
-cc98a9d909252eda4f7a1c0e52f556b5bfb1a389816799e8551c3dd523df4f97        776  WhyIncludeService.runtimeconfig.json
+dd57f0d93bfaf8fea4712a54a28c1bae164e04c403249316a9ae30f9c3a6d448       1039  WhyIncludeService.deps.json
+db2ccabcaead6f0b4216119266347a3752b7d26f52b2ab6cf06ea014b26e9d3c   12360192  WhyIncludeService.dll
+caeb8891d3cf18dce768404d61d1bbfb8652e918501087e79dd05ebec213031c    1985960  WhyIncludeService.pdb
+0d14458e6ffe3e64ced4e4d88e52d93e628aaf30afd54df8549dc10d4165ca70        752  WhyIncludeService.runtimeconfig.json
 24d76eaa36cb9067f47631fbd798a33ebd0c06eee9be6241b93f9ac6608a4d52       1434  WhyIncludeService.sh
 6821ee9e4745dce38bb8fce1bbe315ef502f31b95447ae4f6cfbed8e846f99af       9849  service-project.json
-04dd7582553e2a910e124a6cf63f54e259d754abb1cfcfa411a1bc50c503f2df       3424  unreal.json
+372d92ea313569e9ae67f1790e14704f1ec53620afd43feefb206fdb04528e70       3567  unreal.json
