@@ -107,6 +107,13 @@ public:
 	UPROPERTY(GlobalConfig, EditAnywhere, Category=Packaging, Meta = (DisplayName = "Compress files during shipping packaging"))
 	bool Compressed;
 
+	/**
+	 * Cook volume textures in their compressed (BC) formats instead of expanding them; list texture-compression-bc-sliced-3d in RequiredTextureFeatures.
+	 * Incremental cooks do not track this setting, so changing it needs a full recook.
+	 */
+	UPROPERTY(GlobalConfig, EditAnywhere, Category=Packaging, Meta = (DisplayName = "Cook compressed volume textures", ConfigRestartRequired = true))
+	bool bCompressVolumeTextures;
+
 	// ------------------------------------------------------------
 
 	/**

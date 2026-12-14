@@ -34,6 +34,7 @@ FCriticalSection FWasmTargetPlatformControls::DevicesCriticalSection;
 FWasmTargetPlatformControls::FWasmTargetPlatformControls(bool bInIsClient, ITargetPlatformSettings* TargetPlatformSettings)
 	: TNonDesktopTargetPlatformControlsBase(bInIsClient, TargetPlatformSettings)
 {
+	FConfigCacheIni::ForPlatform(TEXT("Wasm"))->GetBool(TEXT("/Script/WasmPlatformEditor.WasmTargetSettings"), TEXT("bCompressVolumeTextures"), bCompressVolumeTextures, GEngineIni);
 	RefreshWasmSetup();
 }
 
@@ -131,8 +132,7 @@ bool FWasmTargetPlatformControls::IsSdkInstalled(bool bProjectHasCode, FString& 
 
 void FWasmTargetPlatformControls::GetTextureFormats( const UTexture* Texture, TArray< TArray<FName> >& OutFormats) const
 {
-	bool bSupportCompressedVolumeTexture = false;
-	GetDefaultTextureFormatNamePerLayer(OutFormats.AddDefaulted_GetRef(), GetTargetPlatformSettings(), this, Texture, bSupportCompressedVolumeTexture, 4, true);
+	GetDefaultTextureFormatNamePerLayer(OutFormats.AddDefaulted_GetRef(), GetTargetPlatformSettings(), this, Texture, bCompressVolumeTextures, 4, true);
 }
 
 #endif // WITH_ENGINE

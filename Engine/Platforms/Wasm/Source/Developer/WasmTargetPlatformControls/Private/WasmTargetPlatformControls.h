@@ -71,6 +71,9 @@ private:
 	// The name of the default device
 	FString DefaultDeviceName;
 
+	// UWasmTargetSettings::bCompressVolumeTextures, read once; incremental cooks do not track it, so a change needs a full recook
+	bool bCompressVolumeTextures = false;
+
 	// Holds a critical section for locking access to the collection of devices.
 	static FCriticalSection DevicesCriticalSection;
 
