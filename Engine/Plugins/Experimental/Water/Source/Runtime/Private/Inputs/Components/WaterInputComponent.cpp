@@ -169,9 +169,7 @@ void UWaterInputComponent::UpdateWaterZone(bool bReassign)
 	if (bReassign || (OwningWaterZone.IsNull() && !HasAnyFlags(RF_WasLoaded)))
 	{
 		const FBox2D InputBounds = GetWaterInputZoneBounds();
-		const TSoftObjectPtr<UObject> FoundZoneObject = InputBounds.bIsValid
-			? UWaterSubsystem::FindWaterZone(GetWorld(), InputBounds, GetOwner() ? GetOwner()->GetLevel() : nullptr) : nullptr;
-		const TSoftObjectPtr<AWaterZone> FoundZone(FoundZoneObject.ToSoftObjectPath());
+		const TSoftObjectPtr<AWaterZone> FoundZone = InputBounds.bIsValid ? UWaterSubsystem::FindWaterZone(GetWorld(), InputBounds, GetOwner() ? GetOwner()->GetLevel() : nullptr) : nullptr;
 
 		if (FoundZone != OwningWaterZone)
 		{

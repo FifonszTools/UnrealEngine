@@ -6,7 +6,6 @@
 #include "Components/MeshComponent.h"
 #include "WaterQuadTree.h"
 #include "WaterQuadTreeBuilder.h"
-#include "WaterZoneInterface.h"
 #include "WaterMeshComponent.generated.h"
 
 #define UE_API WATER_API
@@ -134,9 +133,6 @@ private:
 	/** Absolute world space height of the far mesh when there is no ocean.*/
 	UPROPERTY(Category = "Rendering|FarDistance", EditAnywhere)
 	double FarDistanceMeshHeightWithoutOcean = 0.0;
-
-	/** Returns the owning water zone interface. */
-	IWaterZoneInterface* GetWaterZoneInterface() const;
 
 	/** Dirty flag which will make sure the water mesh is updated properly */
 	bool bNeedsRebuild = true;

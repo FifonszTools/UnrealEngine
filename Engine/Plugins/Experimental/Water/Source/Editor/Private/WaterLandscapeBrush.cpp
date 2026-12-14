@@ -7,7 +7,6 @@
 #include "UObject/WeakInterfacePtr.h"
 #include "WaterBodyActor.h"
 #include "WaterBodyIslandActor.h"
-#include "WaterBodyManager.h"
 #include "WaterEditorServices.h"
 #include "WaterSubsystem.h"
 #include "Engine/TextureRenderTarget2D.h"
@@ -59,7 +58,7 @@ void AWaterLandscapeBrush::AddActorInternal(AActor* Actor, const UWorld* ThisWor
 
 		if (InCache)
 		{
-			Cache.Add(TSoftObjectPtr<UObject>(Actor), InCache);
+			Cache.Add(TSoftObjectPtr<AActor>(Actor), InCache);
 		}
 
 		if (bTriggerEvent)
@@ -80,209 +79,11 @@ void AWaterLandscapeBrush::RemoveActorInternal(AActor* Actor)
 	if (Index != INDEX_NONE)
 	{
 		ActorsAffectingLandscape.RemoveAt(Index);
-		Cache.Remove(TSoftObjectPtr<UObject>(Actor));
+		Cache.Remove(TSoftObjectPtr<AActor>(Actor));
 
 		OnActorsAffectingLandscapeChanged();
 
 		UpdateAffectedWeightmaps();
-	}
-}
-
-namespace WaterLandscapeBrushPrivate
-{
-	static bool IsActorBackedWaterBody(const IWaterBodyInterface* WaterBody)
-	{
-		const UWaterBodyComponent* BodyComp = Cast<UWaterBodyComponent>(WaterBody);
-		return BodyComp != nullptr && BodyComp->GetWaterBodyActor() != nullptr;
-	}
-}
-
-void AWaterLandscapeBrush::AddWaterBodyInternal(IWaterBodyInterface* WaterBody, const UWorld* ThisWorld, UObject* InCache, bool bTriggerEvent, bool bModify)
-{
-	if (WaterBody == nullptr || WaterLandscapeBrushPrivate::IsActorBackedWaterBody(WaterBody) || !WaterBody->AffectsLandscape())
-	{
-		return;
-	}
-
-	UObject* WaterBodyObject = Cast<UObject>(WaterBody);
-	if (WaterBodyObject == nullptr ||
-		WaterBodyObject->HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject) ||
-		!IsValid(WaterBodyObject) ||
-		WaterBodyObject->IsUnreachable() ||
-		ThisWorld != WaterBodyObject->GetWorld())
-	{
-		return;
-	}
-
-	const TWeakInterfacePtr<IWaterBodyInterface> WaterBodyPtr(WaterBody);
-	if (WaterBodiesAffectingLandscape.Contains(WaterBodyPtr))
-	{
-		return;
-	}
-
-	if (bModify)
-	{
-		const bool bMarkPackageDirty = false;
-		Modify(bMarkPackageDirty);
-	}
-
-	WaterBodiesAffectingLandscape.Add(WaterBodyPtr);
-
-	if (InCache)
-	{
-		Cache.Add(TSoftObjectPtr<UObject>(WaterBodyObject), InCache);
-	}
-
-	if (bTriggerEvent)
-	{
-		UpdateAffectedWeightmaps();
-		OnActorsAffectingLandscapeChanged();
-	}
-}
-
-void AWaterLandscapeBrush::RemoveWaterBodyInternal(IWaterBodyInterface* WaterBody)
-{
-	if (WaterBody == nullptr)
-	{
-		return;
-	}
-
-	const bool bMarkPackageDirty = false;
-	Modify(bMarkPackageDirty);
-
-	const TWeakInterfacePtr<IWaterBodyInterface> WaterBodyPtr(WaterBody);
-	const int32 Index = WaterBodiesAffectingLandscape.IndexOfByKey(WaterBodyPtr);
-	if (Index != INDEX_NONE)
-	{
-		WaterBodiesAffectingLandscape.RemoveAt(Index);
-		Cache.Remove(TSoftObjectPtr<UObject>(Cast<UObject>(WaterBody)));
-
-		UpdateAffectedWeightmaps();
-
-		OnActorsAffectingLandscapeChanged();
-	}
-}
-
-void AWaterLandscapeBrush::RegisterWaterBodyManagerDelegates()
-{
-	if (IsTemplate())
-	{
-		return;
-	}
-
-	UWorld* World = GetWorld();
-	if (World == nullptr)
-	{
-		return;
-	}
-
-	if (RegisteredWaterBodyManagerWorld.Get() == World && OnWaterBodyInterfaceAddedHandle.IsValid())
-	{
-		return;
-	}
-
-	UnregisterWaterBodyManagerDelegates();
-
-	if (FWaterBodyManager* Manager = UWaterSubsystem::GetWaterBodyManager(World))
-	{
-		RegisteredWaterBodyManagerWorld = World;
-		OnWaterBodyInterfaceAddedHandle = Manager->OnWaterBodyAdded.AddUObject(this, &AWaterLandscapeBrush::OnWaterBodyInterfaceAdded);
-		OnWaterBodyInterfaceRemovedHandle = Manager->OnWaterBodyRemoved.AddUObject(this, &AWaterLandscapeBrush::OnWaterBodyInterfaceRemoved);
-		OnWaterBodyInterfaceChangedHandle = Manager->OnWaterBodyChanged.AddUObject(this, &AWaterLandscapeBrush::OnWaterBodyInterfaceChanged);
-	}
-}
-
-void AWaterLandscapeBrush::UnregisterWaterBodyManagerDelegates()
-{
-	if (OnWaterBodyInterfaceAddedHandle.IsValid() || OnWaterBodyInterfaceRemovedHandle.IsValid() || OnWaterBodyInterfaceChangedHandle.IsValid())
-	{
-		if (UWorld* World = RegisteredWaterBodyManagerWorld.Get())
-		{
-			if (FWaterBodyManager* Manager = UWaterSubsystem::GetWaterBodyManager(World))
-			{
-				Manager->OnWaterBodyAdded.Remove(OnWaterBodyInterfaceAddedHandle);
-				Manager->OnWaterBodyRemoved.Remove(OnWaterBodyInterfaceRemovedHandle);
-				Manager->OnWaterBodyChanged.Remove(OnWaterBodyInterfaceChangedHandle);
-			}
-		}
-
-		OnWaterBodyInterfaceAddedHandle.Reset();
-		OnWaterBodyInterfaceRemovedHandle.Reset();
-		OnWaterBodyInterfaceChangedHandle.Reset();
-	}
-
-	RegisteredWaterBodyManagerWorld.Reset();
-}
-
-void AWaterLandscapeBrush::OnWaterBodyInterfaceAdded(IWaterBodyInterface* InWaterBody)
-{
-	if (InWaterBody == nullptr || WaterLandscapeBrushPrivate::IsActorBackedWaterBody(InWaterBody) || IsUnreachable())
-	{
-		return;
-	}
-
-	UObject* WaterBodyObject = Cast<UObject>(InWaterBody);
-	if (WaterBodyObject != nullptr && IsOwningWorld(WaterBodyObject->GetWorld()))
-	{
-		AddWaterBodyInternal(InWaterBody, GetWorld(), /*InCache = */nullptr, /*bTriggerEvent = */true, /*bModify = */true);
-	}
-}
-
-void AWaterLandscapeBrush::OnWaterBodyInterfaceRemoved(IWaterBodyInterface* InWaterBody)
-{
-	if (InWaterBody == nullptr || WaterLandscapeBrushPrivate::IsActorBackedWaterBody(InWaterBody) || IsUnreachable())
-	{
-		return;
-	}
-
-	RemoveWaterBodyInternal(InWaterBody);
-}
-
-void AWaterLandscapeBrush::OnWaterBodyInterfaceChanged(IWaterBodyInterface* InWaterBody, const FOnWaterBodyChangedParams& InParams)
-{
-	if (IsUnreachable() || InWaterBody == nullptr || WaterLandscapeBrushPrivate::IsActorBackedWaterBody(InWaterBody))
-	{
-		return;
-	}
-
-	UObject* WaterBodyObject = Cast<UObject>(InWaterBody);
-	if (WaterBodyObject == nullptr || !IsOwningWorld(WaterBodyObject->GetWorld()))
-	{
-		return;
-	}
-
-	const bool bAffectsLandscape = InWaterBody->AffectsLandscape();
-	const bool bAlreadyAffectingLandscape = WaterBodiesAffectingLandscape.Contains(TWeakInterfacePtr<IWaterBodyInterface>(InWaterBody));
-	bool bForceUpdateBrush = false;
-
-	if (bAffectsLandscape != bAlreadyAffectingLandscape)
-	{
-		if (bAffectsLandscape)
-		{
-			AddWaterBodyInternal(InWaterBody, GetWorld(), nullptr, /*bTriggerEvent = */true, /*bModify = */true);
-		}
-		else
-		{
-			RemoveWaterBodyInternal(InWaterBody);
-		}
-
-		bForceUpdateBrush = true;
-	}
-
-	if (InParams.bWeightmapSettingsChanged)
-	{
-		UpdateAffectedWeightmaps();
-	}
-
-	WaterBodyInterfaceChanged_Native(InWaterBody);
-
-	const ULandscapeSettings* LandscapeSettings = GetDefault<ULandscapeSettings>();
-	check(LandscapeSettings != nullptr);
-
-	const bool bAllowLandscapeUpdate = (InParams.PropertyChangedEvent.ChangeType != EPropertyChangeType::Interactive) || LandscapeSettings->GetShouldUpdateEditLayersDuringInteractiveChanges();
-	if (bForceUpdateBrush || (bAffectsLandscape && bAllowLandscapeUpdate))
-	{
-		RequestLandscapeUpdate(/* bInUserTriggered = */ InParams.bUserTriggered);
 	}
 }
 
@@ -299,17 +100,6 @@ void AWaterLandscapeBrush::UpdateAffectedWeightmaps()
 		if (WaterBrushActor.IsValid())
 		{
 			for (const TPair<FName, FWaterBodyWeightmapSettings>& Pair : WaterBrushActor->GetLayerWeightmapSettings())
-			{
-				AffectedWeightmapLayers.AddUnique(Pair.Key);
-			}
-		}
-	}
-
-	for (const TWeakInterfacePtr<IWaterBodyInterface>& WaterBodyPtr : WaterBodiesAffectingLandscape)
-	{
-		if (const IWaterBodyInterface* WaterBody = WaterBodyPtr.Get())
-		{
-			for (const TPair<FName, FWaterBodyWeightmapSettings>& Pair : WaterBody->GetLayerWeightmapSettings())
 			{
 				AffectedWeightmapLayers.AddUnique(Pair.Key);
 			}
@@ -350,7 +140,7 @@ void AWaterLandscapeBrush::UpdateActors(bool bInTriggerEvents)
 	ClearActors();
 
 	// Backup Cache
-	TMap<TSoftObjectPtr<UObject>, TObjectPtr<UObject>> PreviousCache;
+	TMap<TSoftObjectPtr<AActor>, TObjectPtr<UObject>> PreviousCache;
 	Swap(Cache, PreviousCache);
 
 	if (UWorld* World = GetWorld())
@@ -360,24 +150,12 @@ void AWaterLandscapeBrush::UpdateActors(bool bInTriggerEvents)
 			AActor* Actor = *It;
 			if (IWaterBrushActorInterface* WaterBrushActor = Cast<IWaterBrushActorInterface>(Actor))
 			{
-				const TObjectPtr<UObject>* FoundCache = PreviousCache.Find(TSoftObjectPtr<UObject>(Actor));
+				const TObjectPtr<UObject>* FoundCache = PreviousCache.Find(TSoftObjectPtr<AActor>(Actor));
 				const bool bTriggerEvent = false;
 				const bool bModify = false;
 				AddActorInternal(Actor, World, FoundCache != nullptr ? *FoundCache : nullptr, bTriggerEvent, bModify);
 			}
 		}
-
-		FWaterBodyManager::ForEachWaterBody(World, [this, World, &PreviousCache](IWaterBodyInterface* WaterBody)
-		{
-			if (WaterBody != nullptr && !WaterLandscapeBrushPrivate::IsActorBackedWaterBody(WaterBody))
-			{
-				const TObjectPtr<UObject>* FoundCache = PreviousCache.Find(TSoftObjectPtr<UObject>(Cast<UObject>(WaterBody)));
-				const bool bTriggerEvent = false;
-				const bool bModify = false;
-				AddWaterBodyInternal(WaterBody, World, FoundCache != nullptr ? *FoundCache : nullptr, bTriggerEvent, bModify);
-			}
-			return true;
-		});
 	}
 
 	UpdateAffectedWeightmaps();
@@ -465,7 +243,6 @@ void AWaterLandscapeBrush::RegisterDelegates()
 		{
 			if (IsOwningWorld(World))
 			{
-				RegisterWaterBodyManagerDelegates();
 				const bool bTriggerEvents = false;
 				UpdateActors(bTriggerEvents);
 			}
@@ -499,8 +276,6 @@ void AWaterLandscapeBrush::RegisterDelegates()
 		OnLevelActorDeletedHandle = GEngine->OnLevelActorDeleted().AddUObject(this, &AWaterLandscapeBrush::OnLevelActorRemoved);
 
 		IWaterBrushActorInterface::GetOnWaterBrushActorChangedEvent().AddUObject(this, &AWaterLandscapeBrush::OnWaterBrushActorChanged);
-
-		RegisterWaterBodyManagerDelegates();
 	}
 }
 
@@ -556,7 +331,6 @@ void AWaterLandscapeBrush::OnConstruction(const FTransform& Transform)
 void AWaterLandscapeBrush::ClearActors()
 {
 	ActorsAffectingLandscape.Empty();
-	WaterBodiesAffectingLandscape.Empty();
 }
 
 void AWaterLandscapeBrush::BeginDestroy()
@@ -566,7 +340,6 @@ void AWaterLandscapeBrush::BeginDestroy()
 	if (!IsTemplate())
 	{
 		ClearActors();
-		UnregisterWaterBodyManagerDelegates();
 
 		FWorldDelegates::OnPostWorldInitialization.Remove(OnWorldPostInitHandle);
 		OnWorldPostInitHandle.Reset();
@@ -605,7 +378,6 @@ void AWaterLandscapeBrush::PostRegisterAllComponents()
 		}
 
 		// It's possible that actors registered to us via OnLoadedActorAddedToLevelEvent were already loaded by the time PostRegisterAllComponents runs, so we need to update our list of actors now : 
-		RegisterWaterBodyManagerDelegates();
 		UpdateActors();
 	}
 #endif // WITH_EDITOR
@@ -618,7 +390,6 @@ void AWaterLandscapeBrush::UnregisterAllComponents(bool bForReregister)
 #if WITH_EDITOR
 	if (!IsTemplate())
 	{
-		UnregisterWaterBodyManagerDelegates();
 		if (OnLoadedActorAddedToLevelEventHandle.IsValid())
 		{
 			check(OnLoadedActorRemovedFromLevelEventHandle.IsValid());
@@ -644,7 +415,7 @@ void AWaterLandscapeBrush::AddReferencedObjects(UObject* InThis, FReferenceColle
 	Super::AddReferencedObjects(This, Collector);
 
 	// TODO [jonathan.bard] : remove : probably not necessary since it's now a uproperty :
-	for (TPair<TSoftObjectPtr<UObject>, TObjectPtr<UObject>>& Pair : This->Cache)
+	for (TPair<TSoftObjectPtr<AActor>, TObjectPtr<UObject>>& Pair : This->Cache)
 	{
 		Collector.AddReferencedObject(Pair.Value);
 	}
@@ -690,48 +461,29 @@ void AWaterLandscapeBrush::BlueprintWaterBodyChanged_Implementation(AActor* Acto
 
 void AWaterLandscapeBrush::SetActorCache(AActor* InActor, UObject* InCache)
 {
-	SetObjectCache(InActor, InCache);
+	if (!InCache)
+	{
+		return;
+	}
+
+	TObjectPtr<UObject>& Value = Cache.FindOrAdd(TSoftObjectPtr<AActor>(InActor));
+	Value = InCache;
 }
 
 
 UObject* AWaterLandscapeBrush::GetActorCache(AActor* InActor, TSubclassOf<UObject> CacheClass) const
 {
-	return GetObjectCache(InActor, CacheClass);
-}
-
-void AWaterLandscapeBrush::ClearActorCache(AActor* InActor)
-{
-	if (InActor != nullptr)
-	{
-		Cache.Remove(TSoftObjectPtr<UObject>(InActor));
-	}
-}
-
-void AWaterLandscapeBrush::SetObjectCache(UObject* InObject, UObject* InCache)
-{
-	if (InObject == nullptr || InCache == nullptr)
-	{
-		return;
-	}
-
-	TObjectPtr<UObject>& Value = Cache.FindOrAdd(TSoftObjectPtr<UObject>(InObject));
-	Value = InCache;
-}
-
-UObject* AWaterLandscapeBrush::GetObjectCache(UObject* InObject, TSubclassOf<UObject> CacheClass) const
-{
-	if (InObject == nullptr)
-	{
-		return nullptr;
-	}
-
-	TObjectPtr<UObject> const* ValuePtr = Cache.Find(TSoftObjectPtr<UObject>(InObject));
+	TObjectPtr<UObject> const* ValuePtr = Cache.Find(TSoftObjectPtr<AActor>(InActor));
 	if (ValuePtr && (*ValuePtr) && (*ValuePtr)->IsA(*CacheClass))
 	{
 		return *ValuePtr;
 	}
-
 	return nullptr;
+}
+
+void AWaterLandscapeBrush::ClearActorCache(AActor* InActor)
+{
+	Cache.Remove(TSoftObjectPtr<AActor>(InActor));
 }
 
 void AWaterLandscapeBrush::BlueprintGetRenderTargets_Implementation(UTextureRenderTarget2D* InHeightRenderTarget, UTextureRenderTarget2D*& OutVelocityRenderTarget)
@@ -802,14 +554,6 @@ void AWaterLandscapeBrush::GetRenderDependencies(TSet<UObject*>& OutDependencies
 		if (WaterBrushActor.IsValid())
 		{
 			WaterBrushActor->GetBrushRenderDependencies(OutDependencies);
-		}
-	}
-
-	for (const TWeakInterfacePtr<IWaterBodyInterface>& WaterBodyPtr : WaterBodiesAffectingLandscape)
-	{
-		if (const IWaterBodyInterface* WaterBody = WaterBodyPtr.Get())
-		{
-			WaterBody->GetBrushRenderDependencies(OutDependencies);
 		}
 	}
 }

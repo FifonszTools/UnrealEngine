@@ -3,17 +3,12 @@
 
 #include "NiagaraDataInterfaceWater.h"
 
-#include "EngineUtils.h"
 #include "NiagaraSystemInstance.h"
 #include "WaterBodyActor.h"
 #include "WaterBodyComponent.h"
-#include "WaterBodyInterface.h"
-#include "WaterBodyManager.h"
 #include "WaterModule.h"
-#include "WaterSubsystem.h"
-#include "UObject/WeakInterfacePtr.h"
 
-#include "Engine/World.h"
+#include "EngineUtils.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(NiagaraDataInterfaceWater)
 
@@ -34,7 +29,7 @@ struct FNDIWater_InstanceData
 	bool								bFindClosestBody = false;
 	bool								bEvaluateSystemDepth = true;
 	bool								bEvaluateSystemDepthPerFrame = false;
-	TWeakInterfacePtr<IWaterBodyInterface>	WaterBody;
+	TWeakObjectPtr<UWaterBodyComponent>	WaterBodyComponent;
 	uint32								WaterBodyChangeId = 0;
 	float								SystemInstanceWaterDepth = 0.0f;
 	FNiagaraLWCConverter				LWCConverter;
@@ -48,7 +43,7 @@ namespace NDIWaterPrivate
 
 	const FName GetWaveParamLookupTableName(TEXT("GetWaveParamLookupTableOffset"));
 
-	IWaterBodyInterface* FindClosestWaterBody(UWorld* World, const FVector QueryLocation)
+	UWaterBodyComponent* FindClosestWaterBody(UWorld* World, const FVector QueryLocation)
 	{
 		if (World == nullptr)
 		{
@@ -56,47 +51,33 @@ namespace NDIWaterPrivate
 		}
 
 		const EWaterBodyQueryFlags QueryFlags = (EWaterBodyQueryFlags::ComputeLocation | EWaterBodyQueryFlags::IncludeWaves);
-		IWaterBodyInterface* ClosestBody = nullptr;
+		UWaterBodyComponent* ClosestComponent = nullptr;
 		double ClosestWaterSq = 0.0f;
 
-		const auto ConsiderWaterBody = [&QueryLocation, QueryFlags, &ClosestBody, &ClosestWaterSq](IWaterBodyInterface* WaterBody)
+		for (TActorIterator<AWaterBody> It(World); It; ++It)
 		{
-			if (!WaterBody)
+			AWaterBody* WaterBody = *It;
+			UWaterBodyComponent* WaterComponent = WaterBody ? WaterBody->GetWaterBodyComponent() : nullptr;
+			if (!WaterComponent)
 			{
-				return true;
+				continue;
 			}
 
-			const TValueOrError<FWaterBodyQueryResult, EWaterBodyQueryError> CurrentQueryResult = WaterBody->TryQueryWaterInfoClosestToWorldLocation(QueryLocation, QueryFlags);
+			const TValueOrError<FWaterBodyQueryResult, EWaterBodyQueryError> CurrentQueryResult = WaterComponent->TryQueryWaterInfoClosestToWorldLocation(QueryLocation, QueryFlags);
 			if (!CurrentQueryResult.HasValue() || CurrentQueryResult.GetValue().IsInExclusionVolume())
 			{
-				return true;
+				continue;
 			}
 
 			const FVector WaterLocation = CurrentQueryResult.GetValue().GetWaterPlaneLocation();
 			const double DistanceSq = (WaterLocation - QueryLocation).SquaredLength();
-			if (!ClosestBody || DistanceSq < ClosestWaterSq)
+			if (!ClosestComponent || DistanceSq < ClosestWaterSq)
 			{
 				ClosestWaterSq = DistanceSq;
-				ClosestBody = WaterBody;
-			}
-
-			return true;
-		};
-
-		if (FWaterBodyManager* Manager = UWaterSubsystem::GetWaterBodyManager(World))
-		{
-			Manager->ForEachWaterBody(ConsiderWaterBody, /*bOnlyActiveLevelCollection=*/true);
-		}
-		else
-		{
-			// Preview worlds can contain queryable water actors without creating a water subsystem.
-			for (TActorIterator<AWaterBody> It(World); It; ++It)
-			{
-				ConsiderWaterBody(It->GetWaterBodyComponent());
+				ClosestComponent = WaterComponent;
 			}
 		}
-
-		return ClosestBody;
+		return ClosestComponent;
 	}
 
 	void VMIsValid(FVectorVMExternalFunctionContext& Context)
@@ -104,7 +85,7 @@ namespace NDIWaterPrivate
 		VectorVM::FUserPtrHandler<FNDIWater_InstanceData> InstData(Context);
 		FNDIOutputParam<bool> OutIsValid(Context);
 
-		const bool bIsValid = InstData->WaterBody.IsValid();
+		const bool bIsValid = InstData->WaterBodyComponent.IsValid();
 		for (int32 i = 0; i < Context.GetNumInstances(); ++i)
 		{
 			OutIsValid.SetAndAdvance(bIsValid);
@@ -131,10 +112,10 @@ namespace NDIWaterPrivate
 		FNDIOutputParam<FVector3f>			OutWaterVelocity(Context);
 		FNDIOutputParam<bool>				OutInExclusionVolume(Context);
 
-		IWaterBodyInterface* WaterBody = InstData->WaterBody.Get();
+		UWaterBodyComponent* Component = InstData->WaterBodyComponent.Get();
 		for (int32 i = 0; i < Context.GetNumInstances(); ++i)
 		{
-			const bool bExecuteQuery = InExecuteQuery.GetAndAdvance() && WaterBody != nullptr;
+			const bool bExecuteQuery = InExecuteQuery.GetAndAdvance() && Component != nullptr;
 			const FVector3f QueryPosition = InQueryPosition.GetAndAdvance();
 			const bool bIncludeDepth = InIncludeDepth.GetAndAdvance();
 			const bool bIncludeWaves = InIncludeWaves.GetAndAdvance();
@@ -151,7 +132,7 @@ namespace NDIWaterPrivate
 					(bIncludeWaves ? EWaterBodyQueryFlags::IncludeWaves : EWaterBodyQueryFlags::None) |
 					(bIncludeWaves && bSimpleWaves ? EWaterBodyQueryFlags::SimpleWaves : EWaterBodyQueryFlags::None);
 
-				const TValueOrError<FWaterBodyQueryResult, EWaterBodyQueryError> QueryResult = WaterBody->TryQueryWaterInfoClosestToWorldLocation(InstData->LWCConverter.ConvertSimulationPositionToWorld(QueryPosition), QueryFlags);
+				const TValueOrError<FWaterBodyQueryResult, EWaterBodyQueryError> QueryResult = Component->TryQueryWaterInfoClosestToWorldLocation(InstData->LWCConverter.ConvertSimulationPositionToWorld(QueryPosition), QueryFlags);
 				if (QueryResult.HasError())
 				{
 					UE_LOGF(LogWater, Error, "WaterInfoQuery returned error :%ls", *UEnum::GetValueAsString(QueryResult.GetError()));
@@ -356,7 +337,7 @@ bool UNiagaraDataInterfaceWater::InitPerInstanceData(void* PerInstanceData, FNia
 	InstData->bFindClosestBody		= bFindWaterBodyOnSpawn;
 	InstData->bEvaluateSystemDepth	= bEvaluateSystemDepth;
 	InstData->bEvaluateSystemDepthPerFrame = bEvaluateSystemDepthPerFrame;
-	InstData->WaterBody.Reset();
+	InstData->WaterBodyComponent	= nullptr;
 	InstData->WaterBodyChangeId		= SourceBodyChangeId - 1;
 	InstData->LWCConverter			= SystemInstance->GetLWCConverter();
 
@@ -376,26 +357,26 @@ bool UNiagaraDataInterfaceWater::PerInstanceTick(void* PerInstanceData, FNiagara
 
 	bool bCalcDepth = bEvaluateSystemDepth && bEvaluateSystemDepthPerFrame;
 
-	// Do we need to update the water body?
-	if ((InstData->WaterBodyChangeId != SourceBodyChangeId) || !InstData->WaterBody.IsValid())
+	// Do we need to update the water body component?
+	if ((InstData->WaterBodyChangeId != SourceBodyChangeId) || !InstData->WaterBodyComponent.IsValid())
 	{
 		// If the search for closest was enabled, perform the search
 		// Note: we do this here rather than in Init as the system might be auto activate and the user parameter not set until after the spawn
 		if (SourceBodyComponent.IsNull() && InstData->bFindClosestBody)
 		{
 			const FVector QueryLocation = SystemInstance->GetWorldSpaceLocation();
-			InstData->WaterBody = NDIWaterPrivate::FindClosestWaterBody(SystemInstance->GetWorld(), QueryLocation);
+			InstData->WaterBodyComponent = NDIWaterPrivate::FindClosestWaterBody(SystemInstance->GetWorld(), QueryLocation);
 		}
 		else
 		{
 			UObject* RawSourceBodyComponent = SourceBodyComponent.Get();
 			if (AActor* SourceActor = Cast<AActor>(RawSourceBodyComponent))
 			{
-				InstData->WaterBody = SourceActor->GetComponentByClass<UWaterBodyComponent>();
+				InstData->WaterBodyComponent = SourceActor->GetComponentByClass<UWaterBodyComponent>();
 			}
 			else
 			{
-				InstData->WaterBody = Cast<UWaterBodyComponent>(RawSourceBodyComponent);
+				InstData->WaterBodyComponent = Cast<UWaterBodyComponent>(RawSourceBodyComponent);
 			}
 		}
 		InstData->bFindClosestBody = false;
@@ -406,12 +387,12 @@ bool UNiagaraDataInterfaceWater::PerInstanceTick(void* PerInstanceData, FNiagara
 
 	if (bCalcDepth)
 	{
-		if (IWaterBodyInterface* WaterBody = InstData->WaterBody.Get())
+		if (UWaterBodyComponent* WaterBodyComponent = InstData->WaterBodyComponent.Get())
 		{
 			const FVector QueryLocation = SystemInstance->GetWorldSpaceLocation();
 			const EWaterBodyQueryFlags QueryFlags = EWaterBodyQueryFlags::ComputeDepth;
 
-			const TValueOrError<FWaterBodyQueryResult, EWaterBodyQueryError> QueryResult = WaterBody->TryQueryWaterInfoClosestToWorldLocation(QueryLocation, QueryFlags);
+			const TValueOrError<FWaterBodyQueryResult, EWaterBodyQueryError> QueryResult = WaterBodyComponent->TryQueryWaterInfoClosestToWorldLocation(QueryLocation, QueryFlags);
 			if (QueryResult.HasValue())
 			{
 				InstData->SystemInstanceWaterDepth = QueryResult.GetValue().IsInExclusionVolume() ? 0.0f : QueryResult.GetValue().GetWaterSurfaceDepth();
@@ -459,8 +440,8 @@ void UNiagaraDataInterfaceWater::DrawDebugHud(FNDIDrawDebugHudContext& DebugHudC
 		return;
 	}
 
-	IWaterBodyInterface* WaterBody = InstanceData_GT->WaterBody.Get();
-	DebugHudContext.GetOutputString().Appendf(TEXT("WaterBody(%s)"), WaterBody ? *WaterBody->GetWaterBodyDebugName() : TEXT("None"));
+	UWaterBodyComponent* WaterBodyComponent = InstanceData_GT->WaterBodyComponent.Get();
+	DebugHudContext.GetOutputString().Appendf(TEXT("WaterBodyComponent(%s)"), *GetNameSafe(WaterBodyComponent));
 }
 #endif
 
@@ -481,13 +462,13 @@ void UNiagaraDataInterfaceWater::GetWaterDataAtPoint(FVectorVMExternalFunctionCo
 	FNDIOutputParam<FNiagaraPosition> OutSurfacePos(Context);
 	FNDIOutputParam<FVector3f> OutSurfaceNormal(Context);
 
-	IWaterBodyInterface* WaterBody = InstData->WaterBody.Get();
+	UWaterBodyComponent* Component = InstData->WaterBodyComponent.Get();
 	for (int32 i = 0; i < Context.GetNumInstances(); ++i)
 	{
 		FWaterBodyQueryResult QueryResult;
 
 		bool bIsValid = false;
-		if (WaterBody != nullptr)
+		if (Component != nullptr)
 		{
 			FVector QueryPos = InstData->LWCConverter.ConvertSimulationPositionToWorld(WorldPos.GetAndAdvance());
 			EWaterBodyQueryFlags QueryFlags = EWaterBodyQueryFlags::ComputeLocation
@@ -500,7 +481,7 @@ void UNiagaraDataInterfaceWater::GetWaterDataAtPoint(FVectorVMExternalFunctionCo
 				QueryFlags |= EWaterBodyQueryFlags::ComputeDepth;
 			}
 
-			TValueOrError<FWaterBodyQueryResult, EWaterBodyQueryError> Query = WaterBody->TryQueryWaterInfoClosestToWorldLocation(QueryPos, QueryFlags);
+			TValueOrError<FWaterBodyQueryResult, EWaterBodyQueryError> Query = Component->TryQueryWaterInfoClosestToWorldLocation(QueryPos, QueryFlags);
 			if (Query.HasError())
 			{
 				UE_LOGF(LogWater, Error, "WaterInfoQuery returned error :%ls", *UEnum::GetValueAsString(Query.GetError()));
@@ -543,11 +524,11 @@ void UNiagaraDataInterfaceWater::GetWaveParamLookupTableOffset(FVectorVMExternal
 
 	// Outputs
 	VectorVM::FExternalFuncRegisterHandler<int> OutLookupTableOffset(Context);
-	if (IWaterBodyInterface* WaterBody = InstData->WaterBody.Get())
+	if (UWaterBodyComponent* Component = InstData->WaterBodyComponent.Get())
 	{
 		for (int32 i = 0; i < Context.GetNumInstances(); ++i)
 		{
-			*OutLookupTableOffset.GetDestAndAdvance() = WaterBody->GetWaterBodyIndex();
+			*OutLookupTableOffset.GetDestAndAdvance() = Component->GetWaterBodyIndex();
 		}
 	}
 	else

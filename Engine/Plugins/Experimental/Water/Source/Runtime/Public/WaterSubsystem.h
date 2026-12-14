@@ -10,7 +10,6 @@
 #include "WaterBodyManager.h"
 #include "WaterTerrainComponent.h"
 #include "WaterZoneActor.h"
-#include "UObject/WeakInterfacePtr.h"
 #include "WaterSubsystem.generated.h"
 
 #define UE_API WATER_API
@@ -119,8 +118,8 @@ public:
 
 	ABuoyancyManager* GetBuoyancyManager() const { return BuoyancyManager; }
 
-	TWeakObjectPtr<UWaterBodyComponent> GetOceanBodyComponent() { return Cast<UWaterBodyComponent>(OceanBody.GetObject()); }
-	void SetOceanBodyComponent(TWeakObjectPtr<UWaterBodyComponent> InOceanBodyComponent) { OceanBody = InOceanBodyComponent.Get(); }
+	TWeakObjectPtr<UWaterBodyComponent> GetOceanBodyComponent() { return OceanBodyComponent; }
+	void SetOceanBodyComponent(TWeakObjectPtr<UWaterBodyComponent> InOceanBodyComponent) { OceanBodyComponent = InOceanBodyComponent; }
 
 	UFUNCTION(BlueprintCallable, BlueprintPure, Category=Water)
 	UE_API bool IsShallowWaterSimulationEnabled() const;
@@ -188,9 +187,9 @@ public:
 	UE_API void MarkAllWaterZonesForRebuild(EWaterZoneRebuildFlags RebuildFlags = EWaterZoneRebuildFlags::All, const UObject* DebugRequestingObject = nullptr);
 	UE_API void MarkWaterZonesInRegionForRebuild(const FBox2D& InUpdateRegion, EWaterZoneRebuildFlags InRebuildFlags, const UObject* DebugRequestingObject = nullptr);
 
-	/** Returns the water zone with the highest priority within the bounds provided. */
-	static UE_API TSoftObjectPtr<UObject> FindWaterZone(const UWorld* World, const FBox2D& Bounds, const TSoftObjectPtr<const ULevel> PreferredLevel = {});
-	UE_API TSoftObjectPtr<UObject> FindWaterZone(const FBox2D& Bounds, const TSoftObjectPtr<const ULevel> PreferredLevel = {}) const;
+	/** Returns the water with the highest priority within the bounds provided. */
+	static UE_API TSoftObjectPtr<AWaterZone> FindWaterZone(const UWorld* World, const FBox2D& Bounds, const TSoftObjectPtr<const ULevel> PreferredLevel = {});
+	UE_API TSoftObjectPtr<AWaterZone> FindWaterZone(const FBox2D& Bounds, const TSoftObjectPtr<const ULevel> PreferredLevel = {}) const;
 
 	UE_API void RegisterWaterTerrainComponent(UWaterTerrainComponent* WaterTerrainComponent);
 	UE_API void UnregisterWaterTerrainComponent(UWaterTerrainComponent* WaterTerrainComponent);
@@ -256,7 +255,7 @@ public:
 
 private:
 
-	TWeakInterfacePtr<IWaterBodyInterface> OceanBody;
+	TWeakObjectPtr<UWaterBodyComponent> OceanBodyComponent;
 
 	ECollisionChannel UnderwaterTraceChannel;
 

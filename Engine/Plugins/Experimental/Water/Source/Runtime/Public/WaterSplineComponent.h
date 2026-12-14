@@ -3,7 +3,6 @@
 
 #pragma once
 
-#include "WaterSplineInterface.h"
 #include "WaterSplineMetadata.h"
 #include "WaterSplineComponent.generated.h"
 
@@ -26,21 +25,10 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FOnWaterSplineDataChanged, const FOnWaterSpl
 #endif // WITH_EDITOR
 
 UCLASS(MinimalAPI, ClassGroup = (Custom), meta = (BlueprintSpawnableComponent))
-class UWaterSplineComponent : public USplineComponent, public IWaterSpline
+class UWaterSplineComponent : public USplineComponent
 {
 	GENERATED_UCLASS_BODY()
 public:
-	//~ Begin IWaterSpline interface
-	virtual FTransform GetSplineTransform() const override { return GetComponentTransform(); }
-	virtual FSplineCurves GetSplineCurves() const override { return Super::GetSplineCurves(); }
-	virtual FVector GetDefaultUpVector(ESplineCoordinateSpace::Type CoordinateSpace = ESplineCoordinateSpace::World) const override { return Super::GetDefaultUpVector(CoordinateSpace); }
-	virtual int32 GetNumberOfSplinePoints() const override { return Super::GetNumberOfSplinePoints(); }
-	virtual float GetSplineLength() const override { return Super::GetSplineLength(); }
-	virtual float GetFloatPropertyAtSplinePoint(int32 PointIndex, FName PropertyName) const override { return Super::GetFloatPropertyAtSplinePoint(PointIndex, PropertyName); }
-	virtual FVector GetLocationAtDistanceAlongSpline(float Distance, ESplineCoordinateSpace::Type CoordinateSpace = ESplineCoordinateSpace::World) const override { return Super::GetLocationAtDistanceAlongSpline(Distance, CoordinateSpace); }
-	virtual bool ConvertSplineToPolyLine(ESplineCoordinateSpace::Type CoordinateSpace, float MaxSquareDistanceFromSpline, TArray<FVector>& OutPoints) const override { return Super::ConvertSplineToPolyLine(CoordinateSpace, MaxSquareDistanceFromSpline, OutPoints); }
-	//~ End IWaterSpline interface
-
 	/**
 	 * Defaults which are used to propagate values to spline points on instances of this in the world
 	 */

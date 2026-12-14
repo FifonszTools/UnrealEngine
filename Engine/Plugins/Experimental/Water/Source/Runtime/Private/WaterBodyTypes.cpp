@@ -7,18 +7,16 @@
 #include "LandscapeInfo.h"
 #include "LandscapeProxy.h"
 #include "WaterBodyComponent.h"
-#include "WaterBodyInterface.h"
 #include "WaterSplineComponent.h"
-#include "WaterSplineInterface.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WaterBodyTypes)
 
-float FWaterBodyQueryResult::LazilyComputeSplineKey(const IWaterBodyInterface& InWaterBody, const FVector& InWorldLocation)
+float FWaterBodyQueryResult::LazilyComputeSplineKey(const UWaterBodyComponent& InWaterBodyComponent, const FVector& InWorldLocation)
 {
 	// only compute if not done (or set) before : 
 	if (!SplineInputKey.IsSet())
 	{
-		SplineInputKey = TOptional<float>(InWaterBody.FindInputKeyClosestToWorldLocation(InWorldLocation));
+		SplineInputKey = TOptional<float>(InWaterBodyComponent.FindInputKeyClosestToWorldLocation(InWorldLocation));
 	}
 	return SplineInputKey.GetValue();
 }
@@ -96,18 +94,23 @@ FVector FWaterSplineDataPhysics::GetLocationAtSplineInputKey(float InKey, ESplin
 	return Location;
 }
 
-FWaterSplineDataPhysics::FWaterSplineDataPhysics(const IWaterSpline* WaterSpline)
+FWaterSplineDataPhysics::FWaterSplineDataPhysics(UWaterSplineComponent* WaterSplineComponent)
 {
-	*this = WaterSpline;
+	if (WaterSplineComponent)
+	{
+		ComponentTransform = WaterSplineComponent->GetComponentTransform();
+		SplineCurves = WaterSplineComponent->GetSplineCurves();
+		DefaultUpVector = WaterSplineComponent->GetDefaultUpVector(ESplineCoordinateSpace::World);
+	}
 }
 
-FWaterSplineDataPhysics& FWaterSplineDataPhysics::operator=(const IWaterSpline* WaterSpline)
+FWaterSplineDataPhysics& FWaterSplineDataPhysics::operator=(const UWaterSplineComponent* WaterSplineComponent)
 {
-	if (WaterSpline)
+	if (WaterSplineComponent)
 	{
-		ComponentTransform = WaterSpline->GetSplineTransform();
-		SplineCurves = WaterSpline->GetSplineCurves();
-		DefaultUpVector = WaterSpline->GetDefaultUpVector(ESplineCoordinateSpace::World);
+		ComponentTransform = WaterSplineComponent->GetComponentTransform();
+		SplineCurves = WaterSplineComponent->GetSplineCurves();
+		DefaultUpVector = WaterSplineComponent->GetDefaultUpVector(ESplineCoordinateSpace::World);
 	}
 	return *this;
 }

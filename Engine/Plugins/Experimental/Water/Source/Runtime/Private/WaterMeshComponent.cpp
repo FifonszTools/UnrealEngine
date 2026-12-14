@@ -2,8 +2,8 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "WaterMeshComponent.h"
+#include "EngineUtils.h"
 #include "MaterialDomain.h"
-#include "PSOPrecacheParams.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/Material.h"
 #include "PhysicsEngine/BodySetup.h"
@@ -11,12 +11,12 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/TextureRenderTarget2DArray.h"
 #include "WaterBodyComponent.h"
-#include "WaterBodyInterface.h"
 #include "WaterMeshSceneProxy.h"
 #include "WaterModule.h"
-#include "WaterSplineInterface.h"
+#include "WaterSplineComponent.h"
 #include "WaterSubsystem.h"
 #include "WaterUtils.h"
+#include "WaterBodyInfoMeshComponent.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WaterMeshComponent)
 
@@ -170,14 +170,14 @@ bool UWaterMeshComponent::ShouldRenderSelected() const
 		bool bShouldRender = Super::ShouldRenderSelected();
 		if (!bShouldRender)
 		{
-			if (IWaterZoneInterface* WaterZone = GetWaterZoneInterface())
+			if (AWaterZone* Owner = GetOwner<AWaterZone>())
 			{
-				WaterZone->ForEachWaterBody([&bShouldRender](IWaterBodyInterface* WaterBody)
+				Owner->ForEachWaterBodyComponent([&bShouldRender](UWaterBodyComponent* WaterBodyComponent)
 				{
-					check(WaterBody);
-					bShouldRender |= WaterBody->ShouldRenderWaterBodySelected();
+					check(WaterBodyComponent);
+					bShouldRender |= WaterBodyComponent->ShouldRenderSelected();
 
-					// Stop iterating over water bodies by returning false as soon as one body says it should be "render selected" :
+					// Stop iterating over water body components by returning false as soon as one component says it should be "render selected" :
 					return !bShouldRender;
 				});
 			}
@@ -216,14 +216,9 @@ FVector2D UWaterMeshComponent::GetGlobalWaterMeshCenter() const
 	return Result;
 }
 
-IWaterZoneInterface* UWaterMeshComponent::GetWaterZoneInterface() const
-{
-	return Cast<IWaterZoneInterface>(GetOwner());
-}
-
 bool UWaterMeshComponent::IsLocalOnlyTessellationEnabled() const
 {
-	if (const IWaterZoneInterface* WaterZone = GetWaterZoneInterface())
+	if (const AWaterZone* WaterZone = GetOwner<AWaterZone>())
 	{
 		return WaterZone->IsLocalOnlyTessellationEnabled();
 	}
@@ -239,7 +234,7 @@ void UWaterMeshComponent::SetTileSize(float NewTileSize)
 
 FIntPoint UWaterMeshComponent::GetExtentInTiles() const
 {
-	if (const IWaterZoneInterface* WaterZone = GetWaterZoneInterface(); ensureMsgf(WaterZone != nullptr, TEXT("WaterMeshComponent has no owning IWaterZoneInterface. This is not supported!")))
+	if (const AWaterZone* WaterZone = GetOwner<AWaterZone>(); ensureMsgf(WaterZone != nullptr, TEXT("WaterMeshComponent is owned by an actor that is not a WaterZone. This is not supported!")))
 	{
 		const double MeshTileSize = TileSize;
 		const FVector2D ZoneHalfExtent = FVector2D(WaterZone->GetDynamicWaterInfoExtent()) / 2.0;
@@ -271,7 +266,8 @@ FBoxSphereBounds UWaterMeshComponent::CalcBounds(const FTransform& LocalToWorld)
 	// With the water quadtree building moved into the scene proxy, the scene proxy is free to create quadtree(s) anywhere within the water zone.
 	// To ensure that the scene proxy isn't frustum culled, we need to be conservative and use the water zone bounds instead. The quadtree does
 	// fine grained frustum culling internally anyways, so this shouldn't be a performance issue.
-	if (const IWaterZoneInterface* WaterZone = GetWaterZoneInterface())
+	AWaterZone* WaterZone = Cast<AWaterZone>(GetOwner());
+	if (WaterZone)
 	{
 		NewBounds = WaterZone->GetZoneBounds();
 	}
@@ -301,11 +297,7 @@ void UWaterMeshComponent::RebuildWaterMesh(float InTileSize, const FIntPoint& In
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(UWaterMeshComponent::RebuildWaterMesh);
 
-	IWaterZoneInterface* WaterZone = GetWaterZoneInterface();
-	if (!ensure(WaterZone != nullptr))
-	{
-		return;
-	}
+	AWaterZone* WaterZone = CastChecked<AWaterZone>(GetOwner());
 
 	bool bAnyWaterMeshesNotReady = false;
 	const bool bIsGPUQuadTree = CVarWaterMeshGPUQuadTree.GetValueOnGameThread() != 0;
@@ -317,27 +309,34 @@ void UWaterMeshComponent::RebuildWaterMesh(float InTileSize, const FIntPoint& In
 
 	bool bUsesFarDistanceMaterial = bUseFarMeshWithoutOcean;
 
-	WaterZone->ForEachWaterBody([&](IWaterBodyInterface* WaterBodyInterface) -> bool
+	WaterZone->ForEachWaterBodyComponent([&](UWaterBodyComponent* WaterBodyComponent) -> bool
 	{
-		check(WaterBodyInterface);
-		const UWaterBodyComponent* BodyComp = Cast<UWaterBodyComponent>(WaterBodyInterface);
-		AActor* Actor = BodyComp ? BodyComp->GetOwner() : Cast<AActor>(WaterBodyInterface);
+		check(WaterBodyComponent);
+		AActor* Actor = WaterBodyComponent->GetOwner();
+		check(Actor);
 
 		// Skip invisible water bodies
-		if (!WaterBodyInterface->ShouldRenderWaterBody() || !WaterBodyInterface->AffectsWaterMesh())
+		if (!WaterBodyComponent->ShouldRender() || !WaterBodyComponent->ShouldGenerateWaterMeshTile())
 		{
 			return true;
 		}
 
-		bool bIsMeshCompiling = false;
-		FStaticMeshRenderData* StaticMeshRenderData = WaterBodyInterface->GetWaterInfoMeshRenderData(bIsMeshCompiling);
-		bAnyWaterMeshesNotReady |= bIsMeshCompiling;
+		UWaterBodyInfoMeshComponent* WaterBodyInfoMeshComponent = WaterBodyComponent->GetWaterInfoMeshComponent();
+		UStaticMesh* StaticMesh = WaterBodyInfoMeshComponent ? WaterBodyInfoMeshComponent->GetStaticMesh().Get() : nullptr;
+
+		if (StaticMesh == nullptr)
+		{
+			return true;
+		}
+
+		bAnyWaterMeshesNotReady |= StaticMesh->IsCompiling();
+		FStaticMeshRenderData* StaticMeshRenderData = StaticMesh->GetRenderData();
 		if (!StaticMeshRenderData)
 		{
 			return true;
 		}
 
-		bUsesFarDistanceMaterial = bUsesFarDistanceMaterial || (WaterBodyInterface->GetWaterBodyType() == EWaterBodyType::Ocean);
+		bUsesFarDistanceMaterial = bUsesFarDistanceMaterial || (WaterBodyComponent->GetWaterBodyType() == EWaterBodyType::Ocean);
 
 		auto GetMaterialInterface = [&](UMaterialInstanceDynamic* MID, bool bUseFallback) -> UMaterialInterface*
 		{
@@ -348,6 +347,7 @@ void UWaterMeshComponent::RebuildWaterMesh(float InTileSize, const FIntPoint& In
 			}
 			else
 			{
+				WaterBodyComponent->SetDynamicParametersOnMID(MID);
 				MaterialInterface = MID;
 			}
 			if (MaterialInterface)
@@ -358,23 +358,23 @@ void UWaterMeshComponent::RebuildWaterMesh(float InTileSize, const FIntPoint& In
 			return nullptr;
 		};
 
-		const bool bIsRiver = WaterBodyInterface->GetWaterBodyType() == EWaterBodyType::River;
+		const bool bIsRiver = WaterBodyComponent->GetWaterBodyType() == EWaterBodyType::River;
 
 		FWaterQuadTreeBuilder::FWaterBody WaterBody = {};
-		WaterBody.Material = GetMaterialInterface(WaterBodyInterface->GetWaterMaterialInstance(), false);
-		WaterBody.RiverToLakeMaterial = bIsRiver ? GetMaterialInterface(WaterBodyInterface->GetRiverToLakeTransitionMaterialInstance(), false) : nullptr;
-		WaterBody.RiverToOceanMaterial = bIsRiver ? GetMaterialInterface(WaterBodyInterface->GetRiverToOceanTransitionMaterialInstance(), false) : nullptr;
+		WaterBody.Material = GetMaterialInterface(WaterBodyComponent->GetWaterMaterialInstance(), false);
+		WaterBody.RiverToLakeMaterial = bIsRiver ? GetMaterialInterface(WaterBodyComponent->GetRiverToLakeTransitionMaterialInstance(), false) : nullptr;
+		WaterBody.RiverToOceanMaterial = bIsRiver ? GetMaterialInterface(WaterBodyComponent->GetRiverToOceanTransitionMaterialInstance(), false) : nullptr;
 		WaterBody.StaticMeshRenderData = StaticMeshRenderData;
-		WaterBody.LocalToWorld = WaterBodyInterface->GetWaterBodyTransform();
-		WaterBody.Bounds = WaterBodyInterface->GetWaterBodyBounds();
-		WaterBody.OverlapMaterialPriority = WaterBodyInterface->GetOverlapMaterialPriority();
-		WaterBody.Type = WaterBodyInterface->GetWaterBodyType();
-		WaterBody.WaterBodyIndex = WaterBodyInterface->GetWaterBodyIndex();
-		WaterBody.SurfaceBaseHeight = WaterBodyInterface->GetWaterBodyLocation().Z;
-		WaterBody.MaxWaveHeight = WaterBodyInterface->GetMaxWaveHeight();
+		WaterBody.LocalToWorld = WaterBodyComponent->GetComponentTransform();
+		WaterBody.Bounds = WaterBodyComponent->Bounds;
+		WaterBody.OverlapMaterialPriority = WaterBodyComponent->GetOverlapMaterialPriority();
+		WaterBody.Type = WaterBodyComponent->GetWaterBodyType();
+		WaterBody.WaterBodyIndex = WaterBodyComponent->GetWaterBodyIndex();
+		WaterBody.SurfaceBaseHeight = WaterBodyComponent->GetComponentLocation().Z;
+		WaterBody.MaxWaveHeight = WaterBodyComponent->GetMaxWaveHeight();
 #if WITH_WATER_SELECTION_SUPPORT
-		WaterBody.HitProxy = WaterBodyInterface->CreateWaterBodyHitProxy();
-		WaterBody.bWaterBodySelected = WaterBodyInterface->IsWaterBodySelected();
+		WaterBody.HitProxy = new HActor(/*InActor = */Actor, /*InPrimComponent = */nullptr);
+		WaterBody.bWaterBodySelected = Actor->IsSelected();
 #endif // WITH_WATER_SELECTION_SUPPORT
 
 		if (!bIsGPUQuadTree)
@@ -386,7 +386,7 @@ void UWaterMeshComponent::RebuildWaterMesh(float InTileSize, const FIntPoint& In
 				TRACE_CPUPROFILER_EVENT_SCOPE(River);
 
 				TArray<FBox, TInlineAllocator<16>> Boxes;
-				TArray<UPrimitiveComponent*> CollisionComponents = WaterBodyInterface->GetCollisionComponents();
+				TArray<UPrimitiveComponent*> CollisionComponents = WaterBodyComponent->GetCollisionComponents();
 				for (UPrimitiveComponent* Comp : CollisionComponents)
 				{
 					if (UBodySetup* BodySetup = (Comp != nullptr) ? Comp->GetBodySetup() : nullptr)
@@ -397,7 +397,7 @@ void UWaterMeshComponent::RebuildWaterMesh(float InTileSize, const FIntPoint& In
 							TRACE_CPUPROFILER_EVENT_SCOPE(Add);
 
 							FBox SubBox = ConvElem.ElemBox.TransformBy(Comp->GetComponentTransform().ToMatrixWithScale());
-							SubBox.Max.Z += WaterBodyInterface->GetMaxWaveHeight();
+							SubBox.Max.Z += WaterBodyComponent->GetMaxWaveHeight();
 
 							Boxes.Add(SubBox);
 						}
@@ -405,19 +405,11 @@ void UWaterMeshComponent::RebuildWaterMesh(float InTileSize, const FIntPoint& In
 					else
 					{
 						// fallback on global AABB: 
-						FBox Box(ForceInit);
-						if (Actor != nullptr)
-						{
-							FVector Center;
-							FVector Extent;
-							Actor->GetActorBounds(false, Center, Extent);
-							Box = FBox::BuildAABB(Center, Extent);
-						}
-						else
-						{
-							Box = WaterBodyInterface->GetWaterBodyBounds().GetBox();
-						}
-						Box.Max.Z += WaterBodyInterface->GetMaxWaveHeight();
+						FVector Center;
+						FVector Extent;
+						Actor->GetActorBounds(false, Center, Extent);
+						FBox Box(FBox::BuildAABB(Center, Extent));
+						Box.Max.Z += WaterBodyComponent->GetMaxWaveHeight();
 						Boxes.Add(Box);
 					}
 				}
@@ -438,15 +430,12 @@ void UWaterMeshComponent::RebuildWaterMesh(float InTileSize, const FIntPoint& In
 			{
 				TRACE_CPUPROFILER_EVENT_SCOPE(Lake);
 
-				const IWaterSpline* WaterSpline = WaterBodyInterface->GetWaterSplineInterface();
-				if (WaterSpline == nullptr)
-				{
-					return true;
-				}
-				const int32 NumOriginalSplinePoints = WaterSpline->GetNumberOfSplinePoints();
+				const UWaterSplineComponent* SplineComp = WaterBodyComponent->GetWaterSpline();
+				const int32 NumOriginalSplinePoints = SplineComp->GetNumberOfSplinePoints();
+				float ConstantZ = SplineComp->GetLocationAtDistanceAlongSpline(0.0f, ESplineCoordinateSpace::World).Z;
 
-				FBox LakeBounds = Actor ? Actor->GetComponentsBoundingBox(/* bNonColliding = */true) : WaterBodyInterface->GetWaterBodyBounds().GetBox();
-				LakeBounds.Max.Z += WaterBodyInterface->GetMaxWaveHeight();
+				FBox LakeBounds = Actor->GetComponentsBoundingBox(/* bNonColliding = */true);
+				LakeBounds.Max.Z += WaterBodyComponent->GetMaxWaveHeight();
 
 				// Skip lakes with less than 3 spline points
 				if (NumOriginalSplinePoints < 3)
@@ -458,7 +447,7 @@ void UWaterMeshComponent::RebuildWaterMesh(float InTileSize, const FIntPoint& In
 				// Reuse the convex hulls generated for the physics shape because the work has already been done, but we can fallback to a simple spline evaluation method in case there's no physics:
 				bool bUseFallbackMethod = true;
 
-				TArray<UPrimitiveComponent*> CollisionComponents = WaterBodyInterface->GetCollisionComponents();
+				TArray<UPrimitiveComponent*> CollisionComponents = WaterBodyComponent->GetCollisionComponents();
 				if (CollisionComponents.Num() > 0)
 				{
 					UPrimitiveComponent* Comp = CollisionComponents[0];
@@ -494,7 +483,7 @@ void UWaterMeshComponent::RebuildWaterMesh(float InTileSize, const FIntPoint& In
 				if (bUseFallbackMethod)
 				{
 					TArray<FVector> PolyLineVertices;
-					WaterSpline->ConvertSplineToPolyLine(ESplineCoordinateSpace::World, FMath::Square(CVarWaterSplineResampleMaxDistance.GetValueOnGameThread()), PolyLineVertices);
+					SplineComp->ConvertSplineToPolyLine(ESplineCoordinateSpace::World, FMath::Square(CVarWaterSplineResampleMaxDistance.GetValueOnGameThread()), PolyLineVertices);
 
 					TArray<FVector2D>& Polygon = PolygonBatches.Emplace_GetRef();
 					Polygon.Reserve(PolyLineVertices.Num());
@@ -506,7 +495,7 @@ void UWaterMeshComponent::RebuildWaterMesh(float InTileSize, const FIntPoint& In
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 					if (!!CVarWaterMeshShowTileGenerationGeometry.GetValueOnGameThread())
 					{
-						float Z = WaterSpline->GetLocationAtDistanceAlongSpline(0.0f, ESplineCoordinateSpace::World).Z;
+						float Z = SplineComp->GetLocationAtDistanceAlongSpline(0.0f, ESplineCoordinateSpace::World).Z;
 						int32 NumVertices = Polygon.Num();
 						for (int32 i = 0; i < NumVertices; i++)
 						{
@@ -527,12 +516,8 @@ void UWaterMeshComponent::RebuildWaterMesh(float InTileSize, const FIntPoint& In
 			{
 				TRACE_CPUPROFILER_EVENT_SCOPE(Ocean);
 
-				const IWaterSpline* WaterSpline = WaterBodyInterface->GetWaterSplineInterface();
-				if (WaterSpline == nullptr)
-				{
-					return true;
-				}
-				const int32 NumOriginalSplinePoints = WaterSpline->GetNumberOfSplinePoints();
+				const UWaterSplineComponent* SplineComp = WaterBodyComponent->GetWaterSpline();
+				const int32 NumOriginalSplinePoints = SplineComp->GetNumberOfSplinePoints();
 
 				// Skip oceans with less than 3 spline points
 				if (NumOriginalSplinePoints < 3)
@@ -543,18 +528,18 @@ void UWaterMeshComponent::RebuildWaterMesh(float InTileSize, const FIntPoint& In
 				TArray<FVector2D> Polygon;
 
 				TArray<FVector> PolyLineVertices;
-				WaterSpline->ConvertSplineToPolyLine(ESplineCoordinateSpace::World, FMath::Square(CVarWaterSplineResampleMaxDistance.GetValueOnGameThread()), PolyLineVertices);
+				SplineComp->ConvertSplineToPolyLine(ESplineCoordinateSpace::World, FMath::Square(CVarWaterSplineResampleMaxDistance.GetValueOnGameThread()), PolyLineVertices);
 
 				Polygon.Reserve(PolyLineVertices.Num());
 				Algo::Transform(PolyLineVertices, Polygon, [](const FVector& Vertex) { return FVector2D(Vertex); });
 
-				FBox OceanBounds = WaterBodyInterface->GetWaterBodyBounds().GetBox();
-				OceanBounds.Max.Z += WaterBodyInterface->GetMaxWaveHeight();
+				FBox OceanBounds = WaterBodyComponent->Bounds.GetBox();
+				OceanBounds.Max.Z += WaterBodyComponent->GetMaxWaveHeight();
 
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 				if (!!CVarWaterMeshShowTileGenerationGeometry.GetValueOnGameThread())
 				{
-					float Z = WaterSpline->GetLocationAtDistanceAlongSpline(0.0f, ESplineCoordinateSpace::World).Z;
+					float Z = SplineComp->GetLocationAtDistanceAlongSpline(0.0f, ESplineCoordinateSpace::World).Z;
 					int32 NumVertices = Polygon.Num();
 					for (int32 i = 0; i < NumVertices; i++)
 					{

@@ -4,7 +4,6 @@
 
 #include "WaterBodyComponent.h"
 #include "DynamicMesh/InfoTypes.h"
-#include "Engine/HitResult.h"
 #include "UObject/UObjectIterator.h"
 #include "EngineUtils.h"
 #include "LandscapeProxy.h"
@@ -20,7 +19,6 @@
 #include "WaterEditorServices.h"
 #include "WaterInputsSubsystem.h"
 #include "WaterSplineComponent.h"
-#include "WaterSplineInterface.h"
 #include "WaterRuntimeSettings.h"
 #include "WaterUtils.h"
 #include "Engine/TextureRenderTarget2D.h"
@@ -42,7 +40,6 @@
 #include "DataDrivenShaderPlatformInfo.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WaterBodyComponent)
-#include UE_INLINE_GENERATED_CPP_BY_NAME(WaterBodyInterface)
 
 #if WITH_EDITOR
 #include "Components/BillboardComponent.h"
@@ -51,8 +48,8 @@
 #include "StaticMeshAttributes.h"
 #include "WaterBodyHLODBuilder.h"
 #include "MeshMergeModule.h"
-#include "MeshDescription.h"
 #include "WaterBodyMeshBuilder.h"
+#include "MeshDescription.h"
 #include "Algo/RemoveIf.h"
 #include "Engine/Level.h"
 #include "RenderingAvailable.h"
@@ -226,51 +223,6 @@ UWaterSplineComponent* UWaterBodyComponent::GetWaterSpline() const
 		return OwningWaterBody->GetWaterSpline();
 	}
 	return nullptr;
-}
-
-const IWaterSpline* UWaterBodyComponent::GetWaterSplineInterface() const
-{
-	return GetWaterSpline();
-}
-
-FPrimitiveComponentId UWaterBodyComponent::GetWaterInfoMeshSceneId() const
-{
-	const UWaterBodyInfoMeshComponent* InfoMesh = GetWaterInfoMeshComponent();
-	return InfoMesh ? InfoMesh->GetPrimitiveSceneId() : FPrimitiveComponentId();
-}
-
-FPrimitiveComponentId UWaterBodyComponent::GetDilatedWaterInfoMeshSceneId() const
-{
-	const UWaterBodyInfoMeshComponent* DilatedInfoMesh = GetDilatedWaterInfoMeshComponent();
-	return DilatedInfoMesh ? DilatedInfoMesh->GetPrimitiveSceneId() : FPrimitiveComponentId();
-}
-
-FStaticMeshRenderData* UWaterBodyComponent::GetWaterInfoMeshRenderData(bool& bOutIsCompiling) const
-{
-	bOutIsCompiling = false;
-	const UWaterBodyInfoMeshComponent* InfoMeshComp = GetWaterInfoMeshComponent();
-	UStaticMesh* StaticMesh = InfoMeshComp ? InfoMeshComp->GetStaticMesh().Get() : nullptr;
-	if (StaticMesh == nullptr)
-	{
-		return nullptr;
-	}
-
-	bOutIsCompiling = StaticMesh->IsCompiling();
-	return StaticMesh->GetRenderData();
-}
-
-bool UWaterBodyComponent::CheckWaterInfoMeshPSOPrecachingAndBoostPriority() const
-{
-	bool bStillPrecaching = false;
-	if (UWaterBodyInfoMeshComponent* InfoMesh = GetWaterInfoMeshComponent())
-	{
-		bStillPrecaching |= InfoMesh->CheckPSOPrecachingAndBoostPriority();
-	}
-	if (UWaterBodyInfoMeshComponent* DilatedInfoMesh = GetDilatedWaterInfoMeshComponent())
-	{
-		bStillPrecaching |= DilatedInfoMesh->CheckPSOPrecachingAndBoostPriority();
-	}
-	return bStillPrecaching;
 }
 
 UWaterBodyInfoMeshComponent* UWaterBodyComponent::GetWaterInfoMeshComponent() const
@@ -480,10 +432,10 @@ void UWaterBodyComponent::UpdateWaterZones(bool bAllowChangesDuringCook /* = fal
 {
 	if (UWorld* World = GetWorld())
 	{
-		TSoftObjectPtr<UObject> FoundZone = nullptr;
+		TSoftObjectPtr<AWaterZone> FoundZone = nullptr;
 		if (!WaterZoneOverride.IsNull())
 		{
-			FoundZone = WaterZoneOverride;
+			FoundZone = WaterZoneOverride.Get();
 		}
 		else
 		{
@@ -502,19 +454,15 @@ void UWaterBodyComponent::UpdateWaterZones(bool bAllowChangesDuringCook /* = fal
 
 		if (OwningWaterZone != FoundZone)
 		{
-			IWaterZoneInterface* OldOwningZonePtr = Cast<IWaterZoneInterface>(OwningWaterZone.Get());
-			if (OldOwningZonePtr != nullptr)
+			if (AWaterZone* OldOwningZonePtr = OwningWaterZone.Get())
 			{
-				OldOwningZonePtr->RemoveWaterBody(this);
+				OldOwningZonePtr->RemoveWaterBodyComponent(this);
 			}
 
-			IWaterZoneInterface* FoundZonePtr = Cast<IWaterZoneInterface>(FoundZone.Get());
-			if (FoundZonePtr != nullptr)
+			if (AWaterZone* FoundZonePtr = FoundZone.Get())
 			{
-				FoundZonePtr->AddWaterBody(this);
+				FoundZonePtr->AddWaterBodyComponent(this);
 			}
-
-			UE_LOGF(LogWater, Verbose, "WaterBody (%ls): Owning water zone changed from (%ls) to (%ls).", *GetWaterBodyDebugName(), *OwningWaterZone.ToString(), *FoundZone.ToString());
 
 			OwningWaterZone = FoundZone;
 
@@ -522,7 +470,7 @@ void UWaterBodyComponent::UpdateWaterZones(bool bAllowChangesDuringCook /* = fal
 			{
 				InputsSubsystem->DirtyRenderState();
 			}
-
+			
 			UpdateMaterialInstances();
 		}
 	}
@@ -530,17 +478,12 @@ void UWaterBodyComponent::UpdateWaterZones(bool bAllowChangesDuringCook /* = fal
 
 AWaterZone* UWaterBodyComponent::GetWaterZone() const
 {
-	return Cast<AWaterZone>(OwningWaterZone.Get());
+	return OwningWaterZone.Get();
 }
 
-IWaterZoneInterface* UWaterBodyComponent::GetWaterZoneInterface() const
+void UWaterBodyComponent::MarkOwningWaterZoneForRebuild(EWaterZoneRebuildFlags InRebuildFlags, bool bInOnlyWithinWaterBodyBounds) const
 {
-	return Cast<IWaterZoneInterface>(OwningWaterZone.Get());
-}
-
-void IWaterBodyInterface::MarkOwningWaterZoneForRebuild(EWaterZoneRebuildFlags InRebuildFlags, bool bInOnlyWithinWaterBodyBounds) const
-{
-	if (IWaterZoneInterface* WaterZone = GetWaterZoneInterface())
+	if (AWaterZone* WaterZone = GetWaterZone())
 	{
 		EWaterZoneRebuildFlags RebuildFlags = InRebuildFlags;
 
@@ -554,23 +497,14 @@ void IWaterBodyInterface::MarkOwningWaterZoneForRebuild(EWaterZoneRebuildFlags I
 			EnumRemoveFlags(RebuildFlags, EWaterZoneRebuildFlags::UpdateWaterMesh);
 		}
 
-		const UObject* DebugObject = Cast<UObject>(this);
-		if (const UWaterBodyComponent* WaterBodyComp = Cast<UWaterBodyComponent>(this))
-		{
-			if (const AWaterBody* Owner = WaterBodyComp->GetWaterBodyActor())
-			{
-				DebugObject = Owner;
-			}
-		}
-
 		if (bInOnlyWithinWaterBodyBounds)
 		{
-			const FBox WaterBodyBounds = GetWaterBodyBounds().GetBox();
-			WaterZone->MarkForRebuild(RebuildFlags, FBox2D(FVector2D(WaterBodyBounds.Min), FVector2D(WaterBodyBounds.Max)), DebugObject);
+			const FBox WaterBodyBounds = Bounds.GetBox();
+			WaterZone->MarkForRebuild(RebuildFlags, FBox2D(FVector2D(WaterBodyBounds.Min), FVector2D(WaterBodyBounds.Max)), /* DebugRequestingObject = */ GetOwner());
 		}
 		else
 		{
-			WaterZone->MarkForRebuild(RebuildFlags, DebugObject);
+			WaterZone->MarkForRebuild(RebuildFlags, /* DebugRequestingObject = */ GetOwner());
 		}
 	}
 }
@@ -580,84 +514,6 @@ void UWaterBodyComponent::SetWaterZoneOverride(const TSoftObjectPtr<AWaterZone>&
 	WaterZoneOverride = InWaterZoneOverride;
 	UpdateWaterZones();
 }
-
-FString UWaterBodyComponent::GetWaterBodyDebugName() const
-{
-	if (const AWaterBody* Owner = GetWaterBodyActor())
-	{
-		return Owner->GetActorNameOrLabel();
-	}
-	return GetName();
-}
-
-namespace UE::WaterBody
-{
-	IWaterBodyInterface* ResolveWaterBodyFromPrimitive(UPrimitiveComponent* PrimitiveComponent)
-	{
-		if (PrimitiveComponent == nullptr)
-		{
-			return nullptr;
-		}
-
-		if (IWaterBodyInterface* DirectWaterBody = Cast<IWaterBodyInterface>(PrimitiveComponent))
-		{
-			return DirectWaterBody;
-		}
-
-		if (AWaterBody* WaterBodyActor = PrimitiveComponent->GetOwner<AWaterBody>())
-		{
-			return WaterBodyActor->GetWaterBodyComponent();
-		}
-
-		if (IWaterBodyInterface* OwnerWaterBody = Cast<IWaterBodyInterface>(PrimitiveComponent->GetOwner()))
-		{
-			return OwnerWaterBody;
-		}
-
-		if (IWaterBodyInterface* ParentWaterBody = Cast<IWaterBodyInterface>(PrimitiveComponent->GetAttachParent()))
-		{
-			return ParentWaterBody;
-		}
-
-		return PrimitiveComponent->GetTypedOuter<UWaterBodyComponent>();
-	}
-
-	IWaterBodyInterface* ResolveWaterBodyFromHit(const FHitResult& Hit)
-	{
-		if (AWaterBody* WaterBodyActor = Hit.HitObjectHandle.FetchActor<AWaterBody>())
-		{
-			return WaterBodyActor->GetWaterBodyComponent();
-		}
-		return ResolveWaterBodyFromPrimitive(Hit.GetComponent());
-	}
-}
-
-#if WITH_EDITOR
-ETextureRenderTargetFormat IWaterBodyInterface::GetBrushRenderTargetFormat() const
-{
-	return (GetWaterBodyType() == EWaterBodyType::River) ? ETextureRenderTargetFormat::RTF_RGBA32f : ETextureRenderTargetFormat::RTF_RGBA16f;
-}
-#endif // WITH_EDITOR
-
-#if WITH_WATER_SELECTION_SUPPORT
-HHitProxy* UWaterBodyComponent::CreateWaterBodyHitProxy() const
-{
-	if (AWaterBody* Actor = GetWaterBodyActor())
-	{
-		return new HActor(/*InActor = */Actor, /*InPrimComponent = */nullptr);
-	}
-	return nullptr;
-}
-
-bool UWaterBodyComponent::IsWaterBodySelected() const
-{
-	if (const AWaterBody* Actor = GetWaterBodyActor())
-	{
-		return Actor->IsSelected();
-	}
-	return false;
-}
-#endif // WITH_WATER_SELECTION_SUPPORT
 
 FPostProcessVolumeProperties UWaterBodyComponent::GetPostProcessProperties() const
 {
@@ -1127,9 +983,9 @@ void UWaterBodyComponent::OnRegister()
 	CreateWaterSpriteComponent();
 #endif // WITH_EDITOR
 
-	if (IWaterZoneInterface* WaterZone = GetWaterZoneInterface())
+	if (AWaterZone* WaterZone = GetWaterZone())
 	{
-		WaterZone->AddWaterBody(this);
+		WaterZone->AddWaterBodyComponent(this);
 	}
 }
 
@@ -1139,9 +995,9 @@ void UWaterBodyComponent::OnUnregister()
 	RegisterOnChangeWaterSplineData(/*bRegister = */false);
 #endif // WITH_EDITOR
 
-	if (IWaterZoneInterface* WaterZone = GetWaterZoneInterface())
+	if (AWaterZone* WaterZone = GetWaterZone())
 	{
-		WaterZone->RemoveWaterBody(this);
+		WaterZone->RemoveWaterBodyComponent(this);
 	}
 
 	Super::OnUnregister();
@@ -1472,7 +1328,7 @@ TArray<TSharedRef<FTokenizedMessage>> UWaterBodyComponent::CheckWaterBodyStatus(
 		{
 			if (AffectsWaterMesh())
 			{
-				IWaterZoneInterface* WaterZone = GetWaterZoneInterface();
+				AWaterZone* WaterZone = GetWaterZone();
 				if (WaterZone == nullptr)
 				{
 					if (!StaticMeshSettings.bEnableWaterBodyStaticMesh)
@@ -1481,7 +1337,7 @@ TArray<TSharedRef<FTokenizedMessage>> UWaterBodyComponent::CheckWaterBodyStatus(
 							->AddToken(FUObjectToken::Create(this))
 							->AddToken(FTextToken::Create(FText::Format(
 								LOCTEXT("MapCheck_Message_MissingWaterZone", "Water body {0} without a static mesh fallback requires a WaterZone actor to be rendered. Please add one to the map or enable the static mesh fallback. "),
-								FText::FromString(GetWaterBodyDebugName())))));
+								FText::FromString(GetWaterBodyActor()->GetActorLabel())))));
 					}
 				}
 				else
@@ -1492,7 +1348,7 @@ TArray<TSharedRef<FTokenizedMessage>> UWaterBodyComponent::CheckWaterBodyStatus(
 							->AddToken(FUObjectToken::Create(this))
 							->AddToken(FTextToken::Create(FText::Format(
 								LOCTEXT("MapCheck_Message_LocalTessellationWithoutStaticMesh", "Water body {0} is rendered by a water zone with local tessellation enabled but does not have its own static mesh enabled to fallback on!"),
-								FText::FromString(GetWaterBodyDebugName()))))
+								FText::FromString(GetWaterBodyActor()->GetActorLabel()))))
 							->AddToken(FActionToken::Create(LOCTEXT("MapCheck_MessageAction_EnableWaterBodyStaticMesh", "Click here to enable the static mesh"), FText(),
 								FOnActionTokenExecuted::CreateUObject(this, &UWaterBodyComponent::SetWaterBodyStaticMeshEnabled, true), true))
 								);
@@ -1504,7 +1360,7 @@ TArray<TSharedRef<FTokenizedMessage>> UWaterBodyComponent::CheckWaterBodyStatus(
 							->AddToken(FUObjectToken::Create(this))
 							->AddToken(FTextToken::Create(FText::Format(
 								LOCTEXT("MapCheck_Message_MissingWaterBodyMesh", "Water body {0} has no mesh information. This is caused by the water spline forming invalid geometry or not having enough spline points to be a valid shape. Adjust the water spline to resolve this issue."),
-								FText::FromString(GetWaterBodyDebugName()))))
+								FText::FromString(GetWaterBodyActor()->GetActorLabel()))))
 							);
 					}
 				}
@@ -1516,7 +1372,7 @@ TArray<TSharedRef<FTokenizedMessage>> UWaterBodyComponent::CheckWaterBodyStatus(
 					->AddToken(FUObjectToken::Create(this))
 					->AddToken(FTextToken::Create(FText::Format(
 						LOCTEXT("MapCheck_Message_MissingLandscape", "Water body {0} requires a Landscape to be rendered. Please add one to the map. "),
-						FText::FromString(GetWaterBodyDebugName())))));
+						FText::FromString(GetWaterBodyActor()->GetActorLabel())))));
 			}
 		}
 	}
@@ -1899,11 +1755,6 @@ void UWaterBodyComponent::OnWaterBodyChanged(const FOnWaterBodyChangedParams& In
 		UpdateWaterBodyRenderData();
 	}
 
-	if (FWaterBodyManager* Manager = UWaterSubsystem::GetWaterBodyManager(GetWorld()))
-	{
-		Manager->OnWaterBodyChanged.Broadcast(this, InParams);
-	}
-
 	AWaterBody* const WaterBodyActor = GetWaterBodyActor();
 	if (WaterBodyActor == nullptr)
 	{
@@ -2256,10 +2107,10 @@ bool UWaterBodyComponent::SetDynamicParametersOnMID(UMaterialInstanceDynamic* In
 	InMID->SetScalarParameterValue(WaterBodyIndexParamName, WaterBodyIndex);
 	InMID->SetScalarParameterValue(GlobalOceanHeightName, GlobalOceanHeight);
 
-	if (const IWaterZoneInterface* WaterZone = GetWaterZoneInterface())
+	if (const AWaterZone* WaterZone = GetWaterZone())
 	{
 		InMID->SetScalarParameterValue(WaterZoneIndexParamName, WaterZone->GetWaterZoneIndex());
-		InMID->SetTextureParameterValue(WaterVelocityAndHeightName, WaterZone->GetWaterInfoTextureArray());
+		InMID->SetTextureParameterValue(WaterVelocityAndHeightName, WaterZone->WaterInfoTextureArray);
 	}
 
 	return true;

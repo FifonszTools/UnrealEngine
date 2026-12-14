@@ -3,10 +3,10 @@
 
 #include "WaterTerrainComponent.h"
 
-#include "WaterBodyManager.h"
 #include "WaterSubsystem.h"
 #include "GameFramework/Actor.h"
 #include "Components/PrimitiveComponent.h"
+#include "EngineUtils.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WaterTerrainComponent)
 
@@ -31,15 +31,10 @@ FBox2D UWaterTerrainComponent::GetTerrainBounds() const
 	return Result;
 }
 
-bool UWaterTerrainComponent::AffectsWaterZone(const IWaterZoneInterface* WaterZone) const
+bool UWaterTerrainComponent::AffectsWaterZone(AWaterZone* WaterZone) const
 {
-	if (WaterZone == nullptr)
-	{
-		return false;
-	}
-
 	// if we have a water zone override set, and the passed water zone is not it, we do not affect it
-	if (!WaterZoneOverride.IsNull() && WaterZoneOverride.Get() != Cast<UObject>(WaterZone))
+	if (!WaterZoneOverride.IsNull() && WaterZoneOverride.Get() != WaterZone)
 	{
 		return false;
 	}
@@ -63,28 +58,26 @@ void UWaterTerrainComponent::OnRegister()
 		WaterSubsystem->RegisterWaterTerrainComponent(this);
 	}
 
-	FWaterBodyManager::ForEachWaterZone(GetWorld(), [this](IWaterZoneInterface* WaterZone)
+	for (AWaterZone* WaterZone : TActorRange<AWaterZone>(GetWorld()))
 	{
 		if (AffectsWaterZone(WaterZone))
 		{
 			WaterZone->MarkForRebuild(EWaterZoneRebuildFlags::UpdateWaterInfoTexture, GetTerrainBounds(), GetOwner());
 		}
-		return true;
-	});
+	}
 }
 
 void UWaterTerrainComponent::OnUnregister()
 {
 	if (GetOwner() != nullptr)
 	{
-		FWaterBodyManager::ForEachWaterZone(GetWorld(), [this](IWaterZoneInterface* WaterZone)
+		for (AWaterZone* WaterZone : TActorRange<AWaterZone>(GetWorld()))
 		{
 			if (AffectsWaterZone(WaterZone))
 			{
-				WaterZone->MarkForRebuild(EWaterZoneRebuildFlags::UpdateWaterInfoTexture, GetTerrainBounds(), GetOwner());
+				 WaterZone->MarkForRebuild(EWaterZoneRebuildFlags::UpdateWaterInfoTexture, GetTerrainBounds(), GetOwner());
 			}
-			return true;
-		});
+		}
 	}
 
 	if (UWaterSubsystem* WaterSubsystem = UWaterSubsystem::GetWaterSubsystem(GetWorld()))

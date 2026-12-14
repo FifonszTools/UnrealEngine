@@ -6,7 +6,6 @@
 #include "JumpFloodComponent2D.h"
 #include "Components/SceneCaptureComponent2D.h"
 #include "Editor.h"
-#include "EngineUtils.h"
 #include "WaterBodyIslandActor.h"
 #include "Engine/Canvas.h"
 #include "Engine/Texture2D.h"
@@ -14,9 +13,7 @@
 #include "Kismet/KismetSystemLibrary.h"
 #include "Kismet/KismetRenderingLibrary.h"
 #include "WaterBodyActor.h"
-#include "WaterBodyManager.h"
 #include "WaterSplineComponent.h"
-#include "WaterSplineInterface.h"
 #include "Components/SplineMeshComponent.h"
 #include "Materials/MaterialParameterCollectionInstance.h"
 #include "Materials/MaterialParameterCollection.h"
@@ -26,8 +23,8 @@
 #include "WaterSubsystem.h"
 #include "WaterUtils.h"
 #include "WaterVersion.h"
-#include "WaterZoneActor.h"
 #include "Curves/CurveFloat.h"
+#include "EngineUtils.h"
 #include "Landscape.h"
 #include "Misc/UObjectToken.h"
 #include "Misc/MapErrors.h"
@@ -36,126 +33,6 @@
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WaterBrushManager)
 
 #define LOCTEXT_NAMESPACE "WaterBrushManager"
-
-static int32 GetWaterBrushPriority(EWaterBodyType Type)
-{
-	// Render the Ocean first, then the others, so as not to stomp the latter with the former
-	static constexpr int32 WaterBrushPriorityByType[] =
-	{
-		2, // EWaterBodyType::River
-		1, // EWaterBodyType::Lake
-		0, // EWaterBodyType::Ocean
-		3, // EWaterBodyType::Transition
-	};
-	static_assert(sizeof(WaterBrushPriorityByType) / sizeof(WaterBrushPriorityByType[0]) == (size_t)EWaterBodyType::Num, "Invalid priority count");
-	return WaterBrushPriorityByType[(int32)Type];
-}
-
-IWaterBodyInterface* AWaterBrushManager::FBrushActorRenderContext::GetWaterBody() const
-{
-	if (IWaterBodyInterface* Body = WaterBody.Get())
-	{
-		return Body;
-	}
-
-	if (AWaterBody* BodyActor = TryGetActorAs<AWaterBody>())
-	{
-		return BodyActor->GetWaterBodyComponent();
-	}
-
-	return nullptr;
-}
-
-const IWaterSpline* AWaterBrushManager::FBrushActorRenderContext::GetWaterSpline() const
-{
-	if (const IWaterBodyInterface* Body = GetWaterBody())
-	{
-		return Body->GetWaterSplineInterface();
-	}
-
-	if (const AActor* Actor = TryGetActorAs<AActor>())
-	{
-		return Actor->FindComponentByClass<UWaterSplineComponent>();
-	}
-
-	return nullptr;
-}
-
-FVector AWaterBrushManager::FBrushActorRenderContext::GetWorldLocation() const
-{
-	if (const AActor* Actor = TryGetActorAs<AActor>())
-	{
-		return Actor->GetActorLocation();
-	}
-
-	if (const IWaterBodyInterface* Body = WaterBody.Get())
-	{
-		return Body->GetWaterBodyLocation();
-	}
-
-	return FVector::ZeroVector;
-}
-
-FString AWaterBrushManager::FBrushActorRenderContext::GetDebugName() const
-{
-	if (const IWaterBodyInterface* Body = WaterBody.Get())
-	{
-		return Body->GetWaterBodyDebugName();
-	}
-
-	return UKismetSystemLibrary::GetDisplayName(GetObject());
-}
-
-const FWaterCurveSettings& AWaterBrushManager::FBrushActorRenderContext::GetWaterCurveSettings() const
-{
-	if (WaterBrushActor.IsValid())
-	{
-		return WaterBrushActor->GetWaterCurveSettings();
-	}
-
-	const IWaterBodyInterface* Body = WaterBody.Get();
-	check(Body != nullptr);
-	return Body->GetWaterCurveSettings();
-}
-
-const FWaterBodyHeightmapSettings& AWaterBrushManager::FBrushActorRenderContext::GetWaterHeightmapSettings() const
-{
-	if (WaterBrushActor.IsValid())
-	{
-		return WaterBrushActor->GetWaterHeightmapSettings();
-	}
-
-	const IWaterBodyInterface* Body = WaterBody.Get();
-	check(Body != nullptr);
-	return Body->GetWaterHeightmapSettings();
-}
-
-const TMap<FName, FWaterBodyWeightmapSettings>& AWaterBrushManager::FBrushActorRenderContext::GetLayerWeightmapSettings() const
-{
-	if (WaterBrushActor.IsValid())
-	{
-		return WaterBrushActor->GetLayerWeightmapSettings();
-	}
-
-	const IWaterBodyInterface* Body = WaterBody.Get();
-	check(Body != nullptr);
-	return Body->GetLayerWeightmapSettings();
-}
-
-TArray<UPrimitiveComponent*> AWaterBrushManager::FBrushActorRenderContext::GetBrushRenderableComponents() const
-{
-	if (WaterBrushActor.IsValid())
-	{
-		return WaterBrushActor->GetBrushRenderableComponents();
-	}
-
-	if (const IWaterBodyInterface* Body = WaterBody.Get())
-	{
-		return Body->GetBrushRenderableComponents();
-	}
-
-	return {};
-}
 
 AWaterBrushManager::AWaterBrushManager(const FObjectInitializer& ObjectInitializer)
 	: Super()
@@ -234,14 +111,13 @@ void AWaterBrushManager::PostLoad()
 #if WITH_EDITOR
 	if (GetLinkerCustomVersion(FWaterCustomVersion::GUID) < FWaterCustomVersion::MoveWaterMPCParamsToWaterMesh)
 	{
-		// These legacy maps use zone actors, which can be loaded before they register with the water manager.
 		// OnPostLoad, the world is not set so we cannot retrieve the water mesh actor, we have to delay it to post-init :  
 		OnWorldPostInitHandle = FWorldDelegates::OnPostWorldInitialization.AddLambda([this](UWorld* World, const UWorld::InitializationValues IVS)
 		{
 			if (World == GetWorld())
 			{
 				TActorIterator<AWaterZone> It(World);
-				if (It)
+				if (AWaterZone* WaterZoneActor = It ? *It : nullptr)
 				{
 					FVector RTWorldLocation, RTWorldSizeVector;
 					if (DeprecateWaterLandscapeInfo(RTWorldLocation, RTWorldSizeVector))
@@ -258,7 +134,7 @@ void AWaterBrushManager::PostLoad()
 			if ((World == GetWorld()) && (Level != nullptr))
 			{
 				TActorIterator<AWaterZone> It(World);
-				if (It)
+				if (AWaterZone* WaterZoneActor = It ? *It : nullptr)
 				{
 					FVector RTWorldLocation, RTWorldSizeVector;
 					if (DeprecateWaterLandscapeInfo(RTWorldLocation, RTWorldSizeVector))
@@ -437,19 +313,19 @@ void AWaterBrushManager::OnCurveUpdated(UCurveBase* Curve, EPropertyChangeType::
 	// And trigger a rebuild of all water brush actor cache entries using this curve : 
 	for (TWeakInterfacePtr<IWaterBrushActorInterface> BrushActor : GetActorsAffectingLandscape())
 	{
-		if (BrushActor.IsValid() && GetElevationCurveAsset(BrushActor->GetWaterCurveSettings()) == CurveFloat)
+		if (BrushActor.IsValid())
 		{
-			InvalidateWaterObjectCache(BrushActor.GetObject());
-		}
-	}
-
-	for (const TWeakInterfacePtr<IWaterBodyInterface>& WaterBodyPtr : GetWaterBodyInterfacesAffectingLandscape())
-	{
-		if (IWaterBodyInterface* WaterBody = WaterBodyPtr.Get())
-		{
-			if (GetElevationCurveAsset(WaterBody->GetWaterCurveSettings()) == CurveFloat)
+			const FWaterCurveSettings& LocalCurveSettings = BrushActor->GetWaterCurveSettings();
+			UCurveFloat* ElevationCurveAsset = GetElevationCurveAsset(LocalCurveSettings);
+			if (ElevationCurveAsset == CurveFloat)
 			{
-				InvalidateWaterObjectCache(Cast<UObject>(WaterBody));
+				UWaterBodyBrushCacheContainer* CacheContainer = nullptr;
+				FWaterBodyBrushCache WaterBrushCache;
+				GetWaterCacheKey(CastChecked<AActor>(BrushActor.GetObject()), /*out*/ CacheContainer, /*out*/ WaterBrushCache);
+				if (CacheContainer != nullptr)
+				{
+					CacheContainer->Cache.CacheIsValid = false;
+				}
 			}
 		}
 	}
@@ -519,21 +395,11 @@ void AWaterBrushManager::FindEdges()
 
 void AWaterBrushManager::BlueprintWaterBodyChanged_Native(AActor* Actor)
 {
-	InvalidateWaterObjectCache(Actor);
-}
-
-void AWaterBrushManager::WaterBodyInterfaceChanged_Native(IWaterBodyInterface* WaterBody)
-{
-	InvalidateWaterObjectCache(Cast<UObject>(WaterBody));
-}
-
-void AWaterBrushManager::InvalidateWaterObjectCache(UObject* WaterBrushObject)
-{
-	if (::IsValid(WaterBrushObject))
+	if (::IsValid(Actor))
 	{
-		UWaterBodyBrushCacheContainer* ContainerObject = nullptr;
+		UWaterBodyBrushCacheContainer* ContainerObject;
 		FWaterBodyBrushCache WaterBrushCache;
-		GetWaterObjectCacheKey(WaterBrushObject, /*out*/ ContainerObject, /*out*/ WaterBrushCache);
+		GetWaterCacheKey(Actor, /*out*/ ContainerObject, /*out*/ WaterBrushCache);
 
 		if (::IsValid(ContainerObject))
 		{
@@ -622,12 +488,7 @@ void AWaterBrushManager::CaptureMeshDepth(const TArrayView<UStaticMeshComponent*
 
 void AWaterBrushManager::GetWaterCacheKey(AActor* WaterBrush, /*out*/ UWaterBodyBrushCacheContainer*& ContainerObject, /*out*/ FWaterBodyBrushCache& Value)
 {
-	GetWaterObjectCacheKey(WaterBrush, ContainerObject, Value);
-}
-
-void AWaterBrushManager::GetWaterObjectCacheKey(UObject* WaterBrushObject, /*out*/ UWaterBodyBrushCacheContainer*& ContainerObject, /*out*/ FWaterBodyBrushCache& Value)
-{
-	ContainerObject = CastChecked<UWaterBodyBrushCacheContainer>(GetObjectCache(WaterBrushObject, UWaterBodyBrushCacheContainer::StaticClass()), ECastCheckedType::NullAllowed);
+	ContainerObject = CastChecked<UWaterBodyBrushCacheContainer>(GetActorCache(WaterBrush, UWaterBodyBrushCacheContainer::StaticClass()), ECastCheckedType::NullAllowed);
 	if (IsValid(ContainerObject))
 	{
 		Value = ContainerObject->Cache;
@@ -663,19 +524,13 @@ void AWaterBrushManager::GetRenderDependencies(TSet<UObject*>& OutDependencies)
 
 bool AWaterBrushManager::SetupRiverSplineRenderMIDs(const FBrushActorRenderContext& BrushActorRenderContext, bool bRestoreMIDs, TArray<UMaterialInterface*>& InOutMIDs)
 {
-	IWaterBodyInterface* WaterBody = BrushActorRenderContext.GetWaterBody();
-	check(WaterBody != nullptr && WaterBody->GetWaterBodyType() == EWaterBodyType::River);
+	AWaterBody* WaterBody = BrushActorRenderContext.GetActorAs<AWaterBody>();
+	check(WaterBody->GetWaterBodyType() == EWaterBodyType::River);
 
-	const IWaterSpline* SplineInterface = BrushActorRenderContext.GetWaterSpline();
-	if (SplineInterface == nullptr)
-	{
-		UE_LOGF(LogWaterEditor, Error, "Missing River spline interface for Water Brush.");
-		return false;
-	}
+	const UWaterSplineComponent* SplineComponent = WaterBody->GetWaterSpline();
+	const int32 NumSplineMids = SplineComponent->GetNumberOfSplinePoints() - 1;
 
-	const int32 NumSplineMids = SplineInterface->GetNumberOfSplinePoints() - 1;
-
-	TArray<UPrimitiveComponent*> BrushRenderableComponents = BrushActorRenderContext.GetBrushRenderableComponents();
+	TArray<UPrimitiveComponent*> BrushRenderableComponents = WaterBody->GetBrushRenderableComponents();
 	TInlineComponentArray<USplineMeshComponent*> SplineMeshComponents;
 	SplineMeshComponents.Reserve(BrushRenderableComponents.Num());
 	Algo::Transform(BrushRenderableComponents, SplineMeshComponents, [](UPrimitiveComponent* PrimitiveComponent) { return StaticCast<USplineMeshComponent*>(PrimitiveComponent); });
@@ -714,11 +569,11 @@ bool AWaterBrushManager::SetupRiverSplineRenderMIDs(const FBrushActorRenderConte
 			UMaterialInstanceDynamic* TempMID = RiverSplineMIDs[MIDIndex];
 			if (TempMID != nullptr)
 			{
-				const float Offset = BrushActorRenderContext.GetWaterHeightmapSettings().FalloffSettings.ZOffset;
-				TempMID->SetScalarParameterValue(FName(TEXT("DepthA")), SplineInterface->GetFloatPropertyAtSplinePoint(MIDIndex, FName(TEXT("Depth"))) + Offset);
-				TempMID->SetScalarParameterValue(FName(TEXT("DepthB")), SplineInterface->GetFloatPropertyAtSplinePoint(MIDIndex + 1, FName(TEXT("Depth"))) + Offset);
-				TempMID->SetScalarParameterValue(FName(TEXT("VelA")), SplineInterface->GetFloatPropertyAtSplinePoint(MIDIndex, FName(TEXT("WaterVelocityScalar"))));
-				TempMID->SetScalarParameterValue(FName(TEXT("VelB")), SplineInterface->GetFloatPropertyAtSplinePoint(MIDIndex + 1, FName(TEXT("WaterVelocityScalar"))));
+				const float Offset = BrushActorRenderContext.WaterBrushActor->GetWaterHeightmapSettings().FalloffSettings.ZOffset;
+				TempMID->SetScalarParameterValue(FName(TEXT("DepthA")), SplineComponent->GetFloatPropertyAtSplinePoint(MIDIndex, FName(TEXT("Depth"))) + Offset);
+				TempMID->SetScalarParameterValue(FName(TEXT("DepthB")), SplineComponent->GetFloatPropertyAtSplinePoint(MIDIndex + 1, FName(TEXT("Depth"))) + Offset);
+				TempMID->SetScalarParameterValue(FName(TEXT("VelA")), SplineComponent->GetFloatPropertyAtSplinePoint(MIDIndex, FName(TEXT("WaterVelocityScalar"))));
+				TempMID->SetScalarParameterValue(FName(TEXT("VelB")), SplineComponent->GetFloatPropertyAtSplinePoint(MIDIndex + 1, FName(TEXT("WaterVelocityScalar"))));
 
 				// Save the previous material for restoring it further on : 
 				InOutMIDs[MIDIndex] = (SplineMeshComponent->GetMaterial(0));
@@ -735,23 +590,20 @@ bool AWaterBrushManager::SetupRiverSplineRenderMIDs(const FBrushActorRenderConte
 	return true;
 }
 
-bool AWaterBrushManager::CaptureRiverDepthAndVelocity(const FBrushActorRenderContext& BrushActorRenderContext)
+void AWaterBrushManager::CaptureRiverDepthAndVelocity(const FBrushActorRenderContext& BrushActorRenderContext)
 {
 	TArray<UMaterialInterface*> MIDsToRestore;
 	if (!SetupRiverSplineRenderMIDs(BrushActorRenderContext, /*bRestoreMIDs  = */false, MIDsToRestore))
 	{
 		UE_LOGF(LogWaterEditor, Error, "Error in setup River spline render material for Water Brush. Aborting CaptureRiverDepthAndVelocity.");
-		return false;
+		return;
 	}
 
-	AWaterBody* WaterBodyActor = BrushActorRenderContext.TryGetActorAs<AWaterBody>();
-	const bool bWasTemporarilyHiddenInEditor = WaterBodyActor ? WaterBodyActor->IsTemporarilyHiddenInEditor() : false;
-	if (WaterBodyActor != nullptr)
-	{
-		WaterBodyActor->SetIsTemporarilyHiddenInEditor(false);
-	}
+	AWaterBody* WaterBody = BrushActorRenderContext.GetActorAs<AWaterBody>();
+	const bool Hidden = WaterBody->IsTemporarilyHiddenInEditor();
+	WaterBody->SetIsTemporarilyHiddenInEditor(false);
 
-	TArray<UPrimitiveComponent*> BrushRenderableComponents = BrushActorRenderContext.GetBrushRenderableComponents();
+	TArray<UPrimitiveComponent*> BrushRenderableComponents = WaterBody->GetBrushRenderableComponents();
 	TArray<UStaticMeshComponent*, TInlineAllocator<32>> SplineMeshComponents;
 	SplineMeshComponents.Reserve(BrushRenderableComponents.Num());
 	Algo::Transform(BrushRenderableComponents, SplineMeshComponents, [](UPrimitiveComponent* PrimitiveComponent) { return StaticCast<UStaticMeshComponent*>(PrimitiveComponent); });
@@ -764,37 +616,29 @@ bool AWaterBrushManager::CaptureRiverDepthAndVelocity(const FBrushActorRenderCon
 	SceneCaptureComponent2D->TextureTarget = DepthAndShapeRT;
 	CaptureMeshDepth(SplineMeshComponents);
 
-	if (WaterBodyActor != nullptr)
-	{
-		WaterBodyActor->SetIsTemporarilyHiddenInEditor(bWasTemporarilyHiddenInEditor);
-	}
+	WaterBody->SetIsTemporarilyHiddenInEditor(Hidden);
 
 	// Cleanup the spline components at the end (we're not supposed to have modified the water actors) :
 	SetupRiverSplineRenderMIDs(BrushActorRenderContext, /*bRestoreMIDs  = */true, MIDsToRestore);
-
-	return true;
 }
 
-bool AWaterBrushManager::DrawCanvasShape(const FBrushActorRenderContext& BrushActorRenderContext)
+void AWaterBrushManager::DrawCanvasShape(const FBrushActorRenderContext& BrushActorRenderContext)
 {
 	TArray<FCanvasUVTri> CanvasUVTris;
 
-	UE_LOGF(LogWaterEditor, Verbose, "Actor used for Spline Canvas Render: %ls", *BrushActorRenderContext.GetDebugName());
+	UE_LOGF(LogWaterEditor, Verbose, "Actor used for Spline Canvas Render: %ls", *UKismetSystemLibrary::GetDisplayName(BrushActorRenderContext.WaterBrushActor.GetObject()));
 
-	const IWaterSpline* SplineInterface = BrushActorRenderContext.GetWaterSpline();
-	if (!ensure(SplineInterface != nullptr))
-	{
-		return false;
-	}
+	UWaterSplineComponent* SplineComponent = CastChecked<UWaterSplineComponent>(BrushActorRenderContext.GetActor()->GetComponentByClass(UWaterSplineComponent::StaticClass()));
+	ensure(SplineComponent);
 
-	int32 TruncSegments = FMath::TruncToInt(SplineInterface->GetSplineLength() / CanvasSegmentSize);
+	int32 TruncSegments = FMath::TruncToInt(SplineComponent->GetSplineLength() / CanvasSegmentSize);
 	UE_LOGF(LogWaterEditor, Verbose, "Spline Segment Canvas Segments: %d", TruncSegments);
 
 	for (int32 ii = 0; ii < TruncSegments; ++ii)
 	{
-		FVector LocationA = SplineInterface->GetLocationAtDistanceAlongSpline(0.0f, ESplineCoordinateSpace::World);
-		FVector LocationB = SplineInterface->GetLocationAtDistanceAlongSpline(float(ii + 1) * CanvasSegmentSize, ESplineCoordinateSpace::World);
-		FVector LocationC = SplineInterface->GetLocationAtDistanceAlongSpline(float(ii + 2) * CanvasSegmentSize, ESplineCoordinateSpace::World);
+		FVector LocationA = SplineComponent->GetLocationAtDistanceAlongSpline(0.0f, ESplineCoordinateSpace::World);
+		FVector LocationB = SplineComponent->GetLocationAtDistanceAlongSpline(float(ii + 1) * CanvasSegmentSize, ESplineCoordinateSpace::World);
+		FVector LocationC = SplineComponent->GetLocationAtDistanceAlongSpline(float(ii + 2) * CanvasSegmentSize, ESplineCoordinateSpace::World);
 
 		LocationA = LandscapeTransform.InverseTransformPosition(LocationA) + 0.5f;
 		LocationB = LandscapeTransform.InverseTransformPosition(LocationB) + 0.5f;
@@ -826,8 +670,6 @@ bool AWaterBrushManager::DrawCanvasShape(const FBrushActorRenderContext& BrushAc
 	Canvas->UCanvas::K2_DrawMaterialTriangle(DrawCanvasMID, CanvasUVTris);
 
 	UKismetRenderingLibrary::EndDrawCanvasToRenderTarget(this, RenderTargetContext);
-
-	return true;
 }
 
 void AWaterBrushManager::DrawBrushMaterial(const FBrushRenderContext& BrushRenderContext, const FBrushActorRenderContext& BrushActorRenderContext)
@@ -849,34 +691,22 @@ void AWaterBrushManager::DrawBrushMaterial(const FBrushRenderContext& BrushRende
 
 void AWaterBrushManager::UpdateCurveCacheKeys()
 {
-	auto RegisterCurveForSettings = [this](const FWaterCurveSettings& LocalCurveSettings)
-	{
-		UCurveFloat* ElevationCurveAsset = GetElevationCurveAsset(LocalCurveSettings);
-		if (ensure(ElevationCurveAsset != nullptr))
-		{
-			FWaterBodyBrushCache* WaterBrushCache = BrushCurveRTCache.Find(ElevationCurveAsset);
-			if ((WaterBrushCache == nullptr) || (WaterBrushCache->CacheRenderTarget == nullptr))
-			{
-				UTextureRenderTarget2D* CurveRT = FWaterUtils::GetOrCreateTransientRenderTarget2D(nullptr, TEXT("CurveRT"), FIntPoint(256, 1), ETextureRenderTargetFormat::RTF_R16f);
-				BrushCurveRTCache.Add(ElevationCurveAsset, FWaterBodyBrushCache{ CurveRT, false });
-				ElevationCurveAsset->OnUpdateCurve.AddUObject(this, &AWaterBrushManager::OnCurveUpdated);
-			}
-		}
-	};
-
 	for (TWeakInterfacePtr<IWaterBrushActorInterface> BrushActor : GetActorsAffectingLandscape())
 	{
 		if (BrushActor.IsValid())
 		{
-			RegisterCurveForSettings(BrushActor->GetWaterCurveSettings());
-		}
-	}
-
-	for (const TWeakInterfacePtr<IWaterBodyInterface>& WaterBodyPtr : GetWaterBodyInterfacesAffectingLandscape())
-	{
-		if (const IWaterBodyInterface* WaterBody = WaterBodyPtr.Get())
-		{
-			RegisterCurveForSettings(WaterBody->GetWaterCurveSettings());
+			const FWaterCurveSettings& LocalCurveSettings = BrushActor->GetWaterCurveSettings();
+			UCurveFloat* ElevationCurveAsset = GetElevationCurveAsset(LocalCurveSettings);
+			if (ensure(ElevationCurveAsset != nullptr))
+			{
+				FWaterBodyBrushCache* WaterBrushCache = BrushCurveRTCache.Find(ElevationCurveAsset);
+				if ((WaterBrushCache == nullptr) || (WaterBrushCache->CacheRenderTarget == nullptr))
+				{
+					UTextureRenderTarget2D* CurveRT = FWaterUtils::GetOrCreateTransientRenderTarget2D(nullptr, TEXT("CurveRT"), FIntPoint(256, 1), ETextureRenderTargetFormat::RTF_R16f);
+					BrushCurveRTCache.Add(ElevationCurveAsset, FWaterBodyBrushCache{ CurveRT, false });
+					ElevationCurveAsset->OnUpdateCurve.AddUObject(this, &AWaterBrushManager::OnCurveUpdated);
+				}
+			}
 		}
 	}
 }
@@ -981,7 +811,7 @@ void AWaterBrushManager::DistanceFieldCaching(const FBrushActorRenderContext& Br
 	BrushActorRenderContext.MID->SetTextureParameterValue(FName(TEXT("CachedDistanceFieldHeight")), BrushActorRenderContext.CacheContainer->Cache.CacheRenderTarget);
 	DistanceFieldCacheMID->SetTextureParameterValue(FName(TEXT("MeshDepth")), DepthAndShapeRT);
 
-	const FWaterBodyHeightmapSettings& HeightmapSettings = BrushActorRenderContext.GetWaterHeightmapSettings();
+	const FWaterBodyHeightmapSettings& HeightmapSettings = BrushActorRenderContext.WaterBrushActor->GetWaterHeightmapSettings();
 
 	float JumpFloodRTValue = LandscapeRTRes.GetMax();
 	JumpFloodRTValue = FMath::Log2(JumpFloodRTValue);
@@ -994,7 +824,7 @@ void AWaterBrushManager::DistanceFieldCaching(const FBrushActorRenderContext& Br
 	DistanceFieldCacheMID->SetScalarParameterValue(FName(TEXT("UseBlur")), HeightmapSettings.Effects.Blurring.bBlurShape ? 1.0f : 0.0f);
 	DistanceFieldCacheMID->SetScalarParameterValue(FName(TEXT("Bluroffset")), (float)HeightmapSettings.Effects.Blurring.Radius);
 
-	const IWaterBodyInterface* WaterBody = BrushActorRenderContext.GetWaterBody();
+	AWaterBody* WaterBody = BrushActorRenderContext.TryGetActorAs<AWaterBody>();
 
 	bool bDoInvert = (WaterBody != nullptr) && (WaterBody->GetWaterBodyType() == EWaterBodyType::Ocean);
 	DistanceFieldCacheMID->SetScalarParameterValue(FName(TEXT("Invert")), bDoInvert ? 1.0f : 0.0f);
@@ -1012,11 +842,11 @@ void AWaterBrushManager::DistanceFieldCaching(const FBrushActorRenderContext& Br
 
 void AWaterBrushManager::CurvesSmoothingAndTerracing(const FBrushActorRenderContext& BrushActorRenderContext)
 {
-	const FWaterBodyHeightmapSettings& HeightmapSettings = BrushActorRenderContext.GetWaterHeightmapSettings();
+	const FWaterBodyHeightmapSettings& HeightmapSettings = BrushActorRenderContext.WaterBrushActor->GetWaterHeightmapSettings();
 	const FWaterBrushEffectSmoothBlending& SmoothBlending = HeightmapSettings.Effects.SmoothBlending;
 	const FWaterFalloffSettings& FalloffSettings = HeightmapSettings.FalloffSettings;
 	const FWaterBrushEffectTerracing& Terracing = HeightmapSettings.Effects.Terracing;
-	const FWaterCurveSettings& CurveSettings = BrushActorRenderContext.GetWaterCurveSettings();
+	const FWaterCurveSettings& CurveSettings = BrushActorRenderContext.WaterBrushActor->GetWaterCurveSettings();
 
 	check(::IsValid(BrushActorRenderContext.MID));
 	check(::IsValid(DistanceFieldCacheMID));
@@ -1052,7 +882,7 @@ void AWaterBrushManager::FalloffAndBlendMode(const FBrushActorRenderContext& Bru
 	check(::IsValid(BrushActorRenderContext.MID));
 	check(::IsValid(WeightmapMID));
 
-	const FWaterBodyHeightmapSettings& HeightmapSettings = BrushActorRenderContext.GetWaterHeightmapSettings();
+	const FWaterBodyHeightmapSettings& HeightmapSettings = BrushActorRenderContext.WaterBrushActor->GetWaterHeightmapSettings();
 	const FWaterFalloffSettings& FalloffSettings = HeightmapSettings.FalloffSettings;
 
 	float FalloffTangentValue = FMath::Clamp(FalloffSettings.FalloffAngle, 1.0f, 89.0f);
@@ -1092,7 +922,7 @@ void AWaterBrushManager::DisplacementSettings(const FBrushActorRenderContext& Br
 {
 	check(::IsValid(BrushActorRenderContext.MID));
 
-	const FWaterBodyHeightmapSettings& HeightmapSettings = BrushActorRenderContext.GetWaterHeightmapSettings();
+	const FWaterBodyHeightmapSettings& HeightmapSettings = BrushActorRenderContext.WaterBrushActor->GetWaterHeightmapSettings();
 	const FWaterBrushEffectDisplacement& Displacement = HeightmapSettings.Effects.Displacement;
 
 	float BrushTexHeightValue = DisableBrushTextureEffects ? 0.0f : Displacement.DisplacementHeight;
@@ -1129,7 +959,7 @@ void AWaterBrushManager::ApplyWeightmapSettings(const FBrushRenderContext& Brush
 
 void AWaterBrushManager::SetBrushMIDParams(const FBrushRenderContext& BrushRenderContext, FBrushActorRenderContext& BrushActorRenderContext)
 {
-	const FWaterBodyHeightmapSettings& HeightmapSettings = BrushActorRenderContext.GetWaterHeightmapSettings();
+	const FWaterBodyHeightmapSettings& HeightmapSettings = BrushActorRenderContext.WaterBrushActor->GetWaterHeightmapSettings();
 	JumpFloodComponent2D->UseBlur = HeightmapSettings.Effects.Blurring.bBlurShape;
 	JumpFloodComponent2D->BlurPasses = HeightmapSettings.Effects.Blurring.Radius;
 
@@ -1164,7 +994,7 @@ void AWaterBrushManager::SetBrushMIDParams(const FBrushRenderContext& BrushRende
 	}
 	else
 	{
-		const FWaterBodyWeightmapSettings* WMSettings = BrushActorRenderContext.GetLayerWeightmapSettings().Find(BrushRenderContext.WeightmapLayerName);
+		const FWaterBodyWeightmapSettings* WMSettings = BrushActorRenderContext.WaterBrushActor->GetLayerWeightmapSettings().Find(BrushRenderContext.WeightmapLayerName);
 		check(WMSettings != nullptr);
 		ApplyWeightmapSettings(BrushRenderContext, BrushActorRenderContext, *WMSettings);
 	}
@@ -1390,17 +1220,17 @@ void AWaterBrushManager::SetMPCParams()
 
 void AWaterBrushManager::ApplyToCompositeWaterBodyTexture(FBrushRenderContext& BrushRenderContext, const FBrushActorRenderContext& BrushActorRenderContext)
 {
-	const IWaterBodyInterface* WaterBody = BrushActorRenderContext.GetWaterBody();
+	AWaterBody* WaterBody = BrushActorRenderContext.TryGetActorAs<AWaterBody>();
 	if (BrushRenderContext.bHeightmapRender && (WaterBody != nullptr))
 	{
 		check(::IsValid(BrushActorRenderContext.CacheContainer));
-		const FWaterBodyHeightmapSettings& HeightmapSettings = BrushActorRenderContext.GetWaterHeightmapSettings();
+		const FWaterBodyHeightmapSettings& HeightmapSettings = BrushActorRenderContext.WaterBrushActor->GetWaterHeightmapSettings();
 
 		CompositeWaterBodyTextureMID->SetTextureParameterValue(FName(TEXT("CachedDistanceFieldHeight")), BrushActorRenderContext.CacheContainer->Cache.CacheRenderTarget);
 		CompositeWaterBodyTextureMID->SetTextureParameterValue(FName(TEXT("CombinedVelocityAndHeight")), VelocityPingPongRead(BrushRenderContext));
 		CompositeWaterBodyTextureMID->SetTextureParameterValue(FName(TEXT("LandscapeHeight")), HeightPingPongRead(BrushRenderContext));
 		CompositeWaterBodyTextureMID->SetScalarParameterValue(FName(TEXT("ZOffset")), HeightmapSettings.FalloffSettings.ZOffset);
-		CompositeWaterBodyTextureMID->SetScalarParameterValue(FName(TEXT("Shape Dilation")), WaterBody->GetShapeDilation());
+		CompositeWaterBodyTextureMID->SetScalarParameterValue(FName(TEXT("Shape Dilation")), WaterBody->GetWaterBodyComponent()->ShapeDilation);
 
 		UE_LOGF(LogWaterEditor, Verbose, "Rendering Water Body Velocity/Height to Combined Texture: %ls", *UKismetSystemLibrary::GetDisplayName(VelocityPingPongWrite(BrushRenderContext)));
 
@@ -1415,7 +1245,7 @@ void AWaterBrushManager::RenderBrushActorContext(FBrushRenderContext& BrushRende
 {
 	if (!BrushRenderContext.bHeightmapRender)
 	{
-		if (!(BrushActorRenderContext.GetLayerWeightmapSettings().Find(BrushRenderContext.WeightmapLayerName)))
+		if (!(BrushActorRenderContext.WaterBrushActor->GetLayerWeightmapSettings().Find(BrushRenderContext.WeightmapLayerName)))
 		{
 			UE_LOGF(LogWaterEditor, Verbose, "Actor does NOT affect this layer, Skipping");
 			return;
@@ -1424,17 +1254,14 @@ void AWaterBrushManager::RenderBrushActorContext(FBrushRenderContext& BrushRende
 
 	UWaterBodyBrushCacheContainer* CacheContainer = nullptr;
 	FWaterBodyBrushCache WaterBrushCache;
-	GetWaterObjectCacheKey(BrushActorRenderContext.GetObject(), /*out*/ CacheContainer, /*out*/ WaterBrushCache);
+	GetWaterCacheKey(BrushActorRenderContext.GetActor(), /*out*/ CacheContainer, /*out*/ WaterBrushCache);
 	BrushActorRenderContext.CacheContainer = CacheContainer;
 
 	SetBrushMIDParams(BrushRenderContext, BrushActorRenderContext);
 
 	UE_LOGF(LogWaterEditor, Verbose, "====================================");
-	UE_LOGF(LogWaterEditor, Verbose, "Current Actor: %ls", *BrushActorRenderContext.GetDebugName());
-	if (const UObject* BrushObject = BrushActorRenderContext.GetObject())
-	{
-		UE_LOGF(LogWaterEditor, Verbose, "Type: %ls", *BrushObject->GetClass()->GetName());
-	}
+	UE_LOGF(LogWaterEditor, Verbose, "Current Actor: %ls", *UKismetSystemLibrary::GetDisplayName(BrushActorRenderContext.WaterBrushActor.GetObject()));
+	UE_LOGF(LogWaterEditor, Verbose, "Type: %ls", *BrushActorRenderContext.WaterBrushActor.GetObject()->GetClass()->GetName());
 	UE_LOGF(LogWaterEditor, Verbose, "Cache is Valid: %ls", (BrushActorRenderContext.CacheContainer->Cache.CacheIsValid ? TEXT("true") : TEXT("false")));
 
 	if (BrushActorRenderContext.CacheContainer->Cache.CacheIsValid)
@@ -1449,36 +1276,25 @@ void AWaterBrushManager::RenderBrushActorContext(FBrushRenderContext& BrushRende
 		UseDynamicPreviewRT = true;
 	}
 
-	const IWaterBodyInterface* WaterBody = BrushActorRenderContext.GetWaterBody();
+	AWaterBody* WaterBody = BrushActorRenderContext.TryGetActorAs<AWaterBody>();
 	if (!BrushActorRenderContext.CacheContainer->Cache.CacheIsValid || bKillCache)
 	{
-		// A failed refresh must leave the cache invalid so a later render can retry.
-		BrushActorRenderContext.CacheContainer->Cache.CacheIsValid = false;
-
-		const FWaterBodyHeightmapSettings& HeightmapSettings = BrushActorRenderContext.GetWaterHeightmapSettings();
+		const FWaterBodyHeightmapSettings& HeightmapSettings = BrushActorRenderContext.WaterBrushActor->GetWaterHeightmapSettings();
 		const FWaterBrushEffectCurlNoise& CurlNoise = HeightmapSettings.Effects.CurlNoise;
 		FLinearColor CurlColor(CurlNoise.Curl1Tiling, CurlNoise.Curl1Amount, CurlNoise.Curl2Tiling, CurlNoise.Curl2Amount);
 		if ((WaterBody != nullptr) && (WaterBody->GetWaterBodyType() == EWaterBodyType::River))
 		{
 			UE_LOGF(LogWaterEditor, Verbose, "River depth and verlocity render");
-			if (!CaptureRiverDepthAndVelocity(BrushActorRenderContext))
-			{
-				return;
-			}
-
+			CaptureRiverDepthAndVelocity(BrushActorRenderContext);
 			UE_LOGF(LogWaterEditor, Verbose, "Jump flood");
 			JumpFloodComponent2D->JumpFlood(DepthAndShapeRT, 50000.0f, CurlColor, true, 0.0f);
 		}
 		else
 		{
 			UE_LOGF(LogWaterEditor, Verbose, "Canvas shape render");
-			if (!DrawCanvasShape(BrushActorRenderContext))
-			{
-				return;
-			}
-
+			DrawCanvasShape(BrushActorRenderContext);
 			UE_LOGF(LogWaterEditor, Verbose, "Jump flood");
-			JumpFloodComponent2D->JumpFlood(DepthAndShapeRT, 50000.0f, CurlColor, false, BrushActorRenderContext.GetWorldLocation().Z);
+			JumpFloodComponent2D->JumpFlood(DepthAndShapeRT, 50000.0f, CurlColor, false, BrushActorRenderContext.GetActor()->GetActorLocation().Z);
 		}
 
 		UE_LOGF(LogWaterEditor, Verbose, "Distance Field generation");
@@ -1526,8 +1342,18 @@ void AWaterBrushManager::SortWaterBodiesForBrushRender_Implementation(TArray<AWa
 {
 	InOutWaterBodies.Sort([](const AWaterBody& LHS, const AWaterBody& RHS)
 	{
-		const int32 LHSPriority = GetWaterBrushPriority(LHS.GetWaterBodyType());
-		const int32 RHSPriority = GetWaterBrushPriority(RHS.GetWaterBodyType());
+		// Render the Ocean first, then the others, so as not to stomp the latter with the former
+		static constexpr int32 WaterBrushPriorityByType[] =
+		{
+			2, // EWaterBodyType::River
+			1, // EWaterBodyType::Lake
+			0, // EWaterBodyType::Ocean
+			3, // EWaterBodyType::Transition
+		};
+		static_assert(sizeof(WaterBrushPriorityByType) / sizeof(WaterBrushPriorityByType[0]) == (size_t)EWaterBodyType::Num, "Invalid priority count");
+
+		int32 LHSPriority = WaterBrushPriorityByType[(int32)LHS.GetWaterBodyType()];
+		int32 RHSPriority = WaterBrushPriorityByType[(int32)RHS.GetWaterBodyType()];
 		if (LHSPriority == RHSPriority)
 		{
 			// Return a deterministic order based on their full names : 
@@ -1595,48 +1421,11 @@ UTextureRenderTarget2D* AWaterBrushManager::RenderLayer_Native(const FLandscapeB
 
 	SortWaterBodiesForBrushRender(WaterBodies);
 
-	TArray<IWaterBodyInterface*> NonActorWaterBodies;
-	for (const TWeakInterfacePtr<IWaterBodyInterface>& WaterBodyPtr : GetWaterBodyInterfacesAffectingLandscape())
+	for (AWaterBody* WaterBody : WaterBodies)
 	{
-		if (IWaterBodyInterface* WaterBody = WaterBodyPtr.Get())
-		{
-			NonActorWaterBodies.Add(WaterBody);
-		}
-	}
-
-	NonActorWaterBodies.Sort([](const IWaterBodyInterface& LHS, const IWaterBodyInterface& RHS)
-	{
-		const int32 LHSPriority = GetWaterBrushPriority(LHS.GetWaterBodyType());
-		const int32 RHSPriority = GetWaterBrushPriority(RHS.GetWaterBodyType());
-		if (LHSPriority == RHSPriority)
-		{
-			// Full object names distinguish providers with the same short name under different owners.
-			return CastChecked<const UObject>(&LHS)->GetFullName() < CastChecked<const UObject>(&RHS)->GetFullName();
-		}
-
-		return LHSPriority < RHSPriority;
-	});
-
-	// Merge sorted actor water bodies and non-actor IWaterBodyInterface instances by type priority (Ocean -> Lake -> River -> Transition)
-	// while preserving any custom Blueprint SortWaterBodiesForBrushRender ordering among actor water bodies.
-	int32 ActorIndex = 0;
-	int32 NonActorIndex = 0;
-	while (ActorIndex < WaterBodies.Num() || NonActorIndex < NonActorWaterBodies.Num())
-	{
-		const bool bPickActor = (NonActorIndex >= NonActorWaterBodies.Num())
-			|| (ActorIndex < WaterBodies.Num() && GetWaterBrushPriority(WaterBodies[ActorIndex]->GetWaterBodyType()) <= GetWaterBrushPriority(NonActorWaterBodies[NonActorIndex]->GetWaterBodyType()));
-
 		TRACE_CPUPROFILER_EVENT_SCOPE(RenderWaterBody);
-		if (bPickActor)
-		{
-			FBrushActorRenderContext BrushActorRenderContext(WaterBodies[ActorIndex++]);
-			RenderBrushActorContext(BrushRenderContext, BrushActorRenderContext);
-		}
-		else
-		{
-			FBrushActorRenderContext BrushActorRenderContext(NonActorWaterBodies[NonActorIndex++]);
-			RenderBrushActorContext(BrushRenderContext, BrushActorRenderContext);
-		}
+		FBrushActorRenderContext BrushActorRenderContext(WaterBody);
+		RenderBrushActorContext(BrushRenderContext, BrushActorRenderContext);
 	}
 
 	// Inner Loop for Islands
@@ -1662,38 +1451,24 @@ UTextureRenderTarget2D* AWaterBrushManager::RenderLayer_Native(const FLandscapeB
 
 void AWaterBrushManager::UpdateBrushCacheKeys()
 {
-	auto EnsureCacheKey = [this](UObject* BrushObject, const FString& DebugName, ETextureRenderTargetFormat Format)
-	{
-		UWaterBodyBrushCacheContainer* WaterBrushCacheContainer = Cast<UWaterBodyBrushCacheContainer>(GetObjectCache(BrushObject, UWaterBodyBrushCacheContainer::StaticClass()));
-		// If no cache entry or the cache entry is invalid, create one and associate it to the object : 
-		if (!::IsValid(WaterBrushCacheContainer))
-		{
-			WaterBrushCacheContainer = NewObject<UWaterBodyBrushCacheContainer>(this, NAME_None, RF_Transactional);
-			check(!WaterBrushCacheContainer->Cache.CacheIsValid);
-			SetObjectCache(BrushObject, WaterBrushCacheContainer);
-		}
-		// Make sure there's an appropriate render target in that cache : 
-		WaterBrushCacheContainer->Cache.CacheRenderTarget = FWaterUtils::GetOrCreateTransientRenderTarget2D(WaterBrushCacheContainer->Cache.CacheRenderTarget, FName(*FString::Printf(TEXT("BrushCacheRT_%s"), *DebugName)), LandscapeRTRes, Format);
-		check(WaterBrushCacheContainer->Cache.CacheRenderTarget != nullptr);
-	};
-
 	for (TWeakInterfacePtr<IWaterBrushActorInterface> BrushActor : GetActorsAffectingLandscape())
 	{
 		if (BrushActor.IsValid())
 		{
-			AActor* Actor = CastChecked<AActor>(BrushActor.GetObject());
-			EnsureCacheKey(Actor, Actor->GetActorNameOrLabel(), BrushActor->GetBrushRenderTargetFormat());
-		}
-	}
+			ETextureRenderTargetFormat Format = BrushActor->GetBrushRenderTargetFormat();
 
-	for (const TWeakInterfacePtr<IWaterBodyInterface>& WaterBodyPtr : GetWaterBodyInterfacesAffectingLandscape())
-	{
-		if (IWaterBodyInterface* WaterBody = WaterBodyPtr.Get())
-		{
-			if (UObject* WaterBodyObject = Cast<UObject>(WaterBody))
+			AActor* Actor = CastChecked<AActor>(BrushActor.GetObject());
+			UWaterBodyBrushCacheContainer* WaterBrushCacheContainer = Cast<UWaterBodyBrushCacheContainer>(GetActorCache(Actor, UWaterBodyBrushCacheContainer::StaticClass()));
+			// If no cache entry or the cache entry is invalid, create one and associate it to the actor : 
+			if (!::IsValid(WaterBrushCacheContainer))
 			{
-				EnsureCacheKey(WaterBodyObject, WaterBody->GetWaterBodyDebugName(), WaterBody->GetBrushRenderTargetFormat());
+				WaterBrushCacheContainer = NewObject<UWaterBodyBrushCacheContainer>(this, NAME_None, RF_Transactional);
+				check(!WaterBrushCacheContainer->Cache.CacheIsValid);
+				SetActorCache(Actor, WaterBrushCacheContainer);
 			}
+			// Make sure there's an appropriate render target in that cache : 
+			WaterBrushCacheContainer->Cache.CacheRenderTarget = FWaterUtils::GetOrCreateTransientRenderTarget2D(WaterBrushCacheContainer->Cache.CacheRenderTarget, FName(*FString::Printf(TEXT("BrushCacheRT_%s"), *Actor->GetActorNameOrLabel())), LandscapeRTRes, Format);
+			check(WaterBrushCacheContainer->Cache.CacheRenderTarget != nullptr);
 		}
 	}
 }

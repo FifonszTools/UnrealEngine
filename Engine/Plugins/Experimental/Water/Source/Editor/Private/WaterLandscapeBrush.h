@@ -4,15 +4,13 @@
 #pragma once
 
 #include "LandscapeBlueprintBrush.h"
-#include "WaterBodyInterface.h"
 #include "WaterBrushActorInterface.h"
-#include "UObject/WeakInterfacePtr.h"
 #include "WaterLandscapeBrush.generated.h"
 
 class ALandscape;
 class UBillboardComponent;
 class UTexture2D;
-struct FOnWaterBodyChangedParams;
+template <class T> struct TWeakInterfacePtr;
 template <typename InterfaceType> class TScriptInterface;
 
 class AWaterBody;
@@ -49,9 +47,6 @@ public:
 
 	const TArray<TWeakInterfacePtr<IWaterBrushActorInterface>>& GetActorsAffectingLandscape() const { return ActorsAffectingLandscape; }
 
-	/** Returns the non-actor water body interfaces currently affecting this landscape brush. */
-	const TArray<TWeakInterfacePtr<IWaterBodyInterface>>& GetWaterBodyInterfacesAffectingLandscape() const { return WaterBodiesAffectingLandscape; }
-
 	UFUNCTION(BlueprintNativeEvent, meta = (CallInEditor = "true", Category = "Debug"))
 	void BlueprintWaterBodiesChanged();
 	virtual void BlueprintWaterBodiesChanged_Native() {}
@@ -59,8 +54,6 @@ public:
 	UFUNCTION(BlueprintNativeEvent, meta = (CallInEditor = "true", Category = "Debug"))
 	void BlueprintWaterBodyChanged(AActor* Actor);
 	virtual void BlueprintWaterBodyChanged_Native(AActor* Actor) {}
-	/** Native notification invoked when a non-actor water body affecting this brush changes. */
-	virtual void WaterBodyInterfaceChanged_Native(IWaterBodyInterface* WaterBody) {}
 
 	UE_DEPRECATED(all, "Use SetActorCache instead")
 	UFUNCTION(BlueprintCallable, Category = "Cache", meta = (DeprecatedFunction, DeprecationMessage="Use SetActorCache instead"))
@@ -125,25 +118,12 @@ public:
 	virtual bool CanEditChange(const FProperty* InProperty) const override;
 #endif // WITH_EDITOR
 
-protected:
-	/** Associates a brush cache object with any water brush UObject (actor or IWaterBodyInterface). */
-	void SetObjectCache(UObject* InObject, UObject* InCache);
-	/** Returns the brush cache object associated with the given water brush UObject, if it matches CacheClass. */
-	UObject* GetObjectCache(UObject* InObject, TSubclassOf<UObject> CacheClass) const;
-
 private:
 	template<class T>
 	friend class FGetActorsOfType;
 
 	void AddActorInternal(AActor* Actor, const UWorld* ThisWorld, UObject* InCache, bool bTriggerEvent, bool bModify);
 	void RemoveActorInternal(AActor* Actor);
-	void AddWaterBodyInternal(IWaterBodyInterface* WaterBody, const UWorld* ThisWorld, UObject* InCache, bool bTriggerEvent, bool bModify);
-	void RemoveWaterBodyInternal(IWaterBodyInterface* WaterBody);
-	void RegisterWaterBodyManagerDelegates();
-	void UnregisterWaterBodyManagerDelegates();
-	void OnWaterBodyInterfaceAdded(IWaterBodyInterface* InWaterBody);
-	void OnWaterBodyInterfaceRemoved(IWaterBodyInterface* InWaterBody);
-	void OnWaterBodyInterfaceChanged(IWaterBodyInterface* InWaterBody, const FOnWaterBodyChangedParams& InParams);
 	void UpdateActors(bool bTriggerEvents = true);
 	void UpdateAffectedWeightmaps();
 	void ClearActors();
@@ -170,11 +150,6 @@ public:
 
 private:
 	TArray<TWeakInterfacePtr<IWaterBrushActorInterface>> ActorsAffectingLandscape;
-	TArray<TWeakInterfacePtr<IWaterBodyInterface>> WaterBodiesAffectingLandscape;
-	TWeakObjectPtr<UWorld> RegisteredWaterBodyManagerWorld;
-	FDelegateHandle OnWaterBodyInterfaceAddedHandle;
-	FDelegateHandle OnWaterBodyInterfaceRemovedHandle;
-	FDelegateHandle OnWaterBodyInterfaceChangedHandle;
 	FDelegateHandle OnWorldPostInitHandle;
 	FDelegateHandle OnLevelAddedToWorldHandle;
 	FDelegateHandle OnLevelRemovedFromWorldHandle;
@@ -187,5 +162,5 @@ private:
 #endif // WITH_EDITOR
 
 	UPROPERTY(Transient, DuplicateTransient, VisibleAnywhere, AdvancedDisplay, meta = (Category = "Debug"))
-	TMap<TSoftObjectPtr<UObject>, TObjectPtr<UObject>> Cache;
+	TMap<TSoftObjectPtr<AActor>, TObjectPtr<UObject>> Cache;
 };

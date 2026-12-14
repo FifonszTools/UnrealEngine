@@ -18,13 +18,13 @@
 #include "WaterViewExtension.h"
 #include "Algo/AnyOf.h"
 #include "Engine/GameViewportClient.h"
+#include "WaterBodyInfoMeshComponent.h"
 #include "WaterTerrainComponent.h"
 #include "ShowFlags/EditorShowFlags.h"
 #include "UObject/UObjectIterator.h"
 #include "UObject/UObjectThreadContext.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(WaterZoneActor)
-#include UE_INLINE_GENERATED_CPP_BY_NAME(WaterZoneInterface)
 
 #if WITH_EDITOR
 #include "LevelUtils.h"
@@ -58,9 +58,12 @@ TAutoConsoleVariable<int32> CVarWaterInfoRenderTargetResolutionMax(
 
 void OnWaterInfoRenderTargetResolutionMaxChanged_Callback(IConsoleVariable*)
 {
-	for (UWaterSubsystem* WaterSubsystem : TObjectRange<UWaterSubsystem>(RF_ClassDefaultObject | RF_ArchetypeObject, EInternalObjectFlags::Garbage))
+	for (AWaterZone* WaterZoneActor : TObjectRange<AWaterZone>(RF_ClassDefaultObject | RF_ArchetypeObject, EInternalObjectFlags::Garbage))
 	{
-		WaterSubsystem->MarkAllWaterZonesForRebuild(EWaterZoneRebuildFlags::UpdateWaterInfoTexture);
+		if (WaterZoneActor)
+		{
+			WaterZoneActor->MarkForRebuild(EWaterZoneRebuildFlags::UpdateWaterInfoTexture);
+		}
 	}
 }
 
@@ -412,97 +415,63 @@ void AWaterZone::MarkForRebuild(EWaterZoneRebuildFlags Flags, const FBox2D& Upda
 	}
 }
 
-void AWaterZone::ForEachWaterBody(TFunctionRef<bool(IWaterBodyInterface*)> Predicate) const
+void AWaterZone::MarkForRebuild(EWaterZoneRebuildFlags Flags, const UObject* DebugRequestingObject)
 {
-	for (const TWeakObjectPtr<UObject>& WaterBodyPtr : OwnedWaterBodies)
-	{
-		if (IWaterBodyInterface* WaterBody = Cast<IWaterBodyInterface>(WaterBodyPtr.Get()))
-		{
-			if (!Predicate(WaterBody))
-			{
-				return;
-			}
-		}
-	}
-}
-
-void AWaterZone::AddWaterBody(IWaterBodyInterface* WaterBody)
-{
-	UObject* WaterBodyObject = Cast<UObject>(WaterBody);
-	if (WaterBodyObject == nullptr)
-	{
-		return;
-	}
-
-	if (OwnedWaterBodies.Find(WaterBodyObject) == INDEX_NONE)
-	{
-		OwnedWaterBodies.Add(WaterBodyObject);
-		UE_LOGF(LogWater, Verbose, "AWaterZone (%ls): Added water body (%ls).", *GetNameSafe(this), *WaterBody->GetWaterBodyDebugName());
-
-		EWaterZoneRebuildFlags RebuildFlags = EWaterZoneRebuildFlags::None;
-		if (WaterBody->AffectsWaterInfo())
-		{
-			RebuildFlags |= EWaterZoneRebuildFlags::UpdateWaterInfoTexture;
-		}
-		if (WaterBody->AffectsWaterMesh())
-		{
-			RebuildFlags |= EWaterZoneRebuildFlags::UpdateWaterMesh;
-		}
-
-		const FBox WaterBodyBounds = WaterBody->GetWaterBodyBounds().GetBox();
-		MarkForRebuild(RebuildFlags, FBox2D(FVector2D(WaterBodyBounds.Min), FVector2D(WaterBodyBounds.Max)), /* DebugRequestingObject = */ WaterBodyObject);
-	}
-}
-
-void AWaterZone::RemoveWaterBody(IWaterBodyInterface* WaterBody)
-{
-	UObject* WaterBodyObject = Cast<UObject>(WaterBody);
-	if (WaterBodyObject == nullptr)
-	{
-		return;
-	}
-
-	int32 Index = INDEX_NONE;
-	if (OwnedWaterBodies.Find(WaterBodyObject, Index))
-	{
-		OwnedWaterBodies.RemoveAtSwap(Index);
-		UE_LOGF(LogWater, Verbose, "AWaterZone (%ls): Removed water body (%ls).", *GetNameSafe(this), *WaterBody->GetWaterBodyDebugName());
-
-		EWaterZoneRebuildFlags RebuildFlags = EWaterZoneRebuildFlags::None;
-		if (WaterBody->AffectsWaterInfo())
-		{
-			RebuildFlags |= EWaterZoneRebuildFlags::UpdateWaterInfoTexture;
-		}
-		if (WaterBody->AffectsWaterMesh())
-		{
-			RebuildFlags |= EWaterZoneRebuildFlags::UpdateWaterMesh;
-		}
-
-		const FBox WaterBodyBounds = WaterBody->GetWaterBodyBounds().GetBox();
-		MarkForRebuild(RebuildFlags, FBox2D(FVector2D(WaterBodyBounds.Min), FVector2D(WaterBodyBounds.Max)), /* DebugRequestingObject = */ WaterBodyObject);
-	}
+	MarkForRebuild(Flags, FBox2D(ForceInitToZero), DebugRequestingObject);
 }
 
 void AWaterZone::ForEachWaterBodyComponent(TFunctionRef<bool(UWaterBodyComponent*)> Predicate) const
 {
-	ForEachWaterBody([&Predicate](IWaterBodyInterface* WaterBody)
+	for (const TWeakObjectPtr<UWaterBodyComponent>& WaterBodyComponent : OwnedWaterBodies)
 	{
-		if (UWaterBodyComponent* WaterBodyComponent = Cast<UWaterBodyComponent>(WaterBody))
+		if (WaterBodyComponent.IsValid() && !Predicate(WaterBodyComponent.Get()))
 		{
-			return Predicate(WaterBodyComponent);
+			break;
 		}
-		return true;
-	});
+	}
 }
 
 void AWaterZone::AddWaterBodyComponent(UWaterBodyComponent* WaterBodyComponent)
 {
-	AddWaterBody(WaterBodyComponent);
+	if (OwnedWaterBodies.Find(WaterBodyComponent) == INDEX_NONE)
+	{
+		OwnedWaterBodies.Add(WaterBodyComponent);
+
+		EWaterZoneRebuildFlags RebuildFlags = EWaterZoneRebuildFlags::None;
+		if (WaterBodyComponent->AffectsWaterInfo())
+		{
+			RebuildFlags |= EWaterZoneRebuildFlags::UpdateWaterInfoTexture;
+		}
+		if (WaterBodyComponent->AffectsWaterMesh())
+		{
+			RebuildFlags |= EWaterZoneRebuildFlags::UpdateWaterMesh;
+		}
+
+		const FBox WaterBodyBounds = WaterBodyComponent->Bounds.GetBox();
+		MarkForRebuild(RebuildFlags, FBox2D(FVector2D(WaterBodyBounds.Min), FVector2D(WaterBodyBounds.Max)), /* DebugRequestingObject = */ WaterBodyComponent->GetOwner());
+	}
 }
 
 void AWaterZone::RemoveWaterBodyComponent(UWaterBodyComponent* WaterBodyComponent)
 {
-	RemoveWaterBody(WaterBodyComponent);
+	int32 Index;
+	if (OwnedWaterBodies.Find(WaterBodyComponent, Index))
+	{
+		OwnedWaterBodies.RemoveAtSwap(Index);
+
+		EWaterZoneRebuildFlags RebuildFlags = EWaterZoneRebuildFlags::None;
+		if (WaterBodyComponent->AffectsWaterInfo())
+		{
+			RebuildFlags |= EWaterZoneRebuildFlags::UpdateWaterInfoTexture;
+		}
+		if (WaterBodyComponent->AffectsWaterMesh())
+		{
+			RebuildFlags |= EWaterZoneRebuildFlags::UpdateWaterMesh;
+		}
+		
+		const FBox WaterBodyBounds = WaterBodyComponent->Bounds.GetBox();
+		MarkForRebuild(RebuildFlags, FBox2D(FVector2D(WaterBodyBounds.Min), FVector2D(WaterBodyBounds.Max)), /* DebugRequestingObject = */ WaterBodyComponent->GetOwner());
+	}
 }
 
 FVector2D AWaterZone::GetZoneExtent() const
@@ -703,13 +672,13 @@ bool AWaterZone::UpdateOverlappingWaterBodies()
 {
 	NotifyWaterInputs(true);
 
-	TArray<TWeakObjectPtr<UObject>> OldOwnedWaterBodies = OwnedWaterBodies;
-	FWaterBodyManager::ForEachWaterBody(GetWorld(), [](IWaterBodyInterface* WaterBody)
+	TArray<TWeakObjectPtr<UWaterBodyComponent>> OldOwnedWaterBodies = OwnedWaterBodies;
+	FWaterBodyManager::ForEachWaterBodyComponent(GetWorld(), [](UWaterBodyComponent* WaterBodyComponent)
 		{
-			WaterBody->UpdateWaterZones();
+			WaterBodyComponent->UpdateWaterZones();
 			return true;
 		});
-	return OwnedWaterBodies != OldOwnedWaterBodies;
+	return (OwnedWaterBodies != OldOwnedWaterBodies);
 }
 
 
@@ -736,22 +705,22 @@ bool AWaterZone::UpdateWaterInfoTexture()
 		// If they do not, we must submit compile jobs for them and wait until they are finished before re-rendering.
 		TArray<UMaterialInterface*> UsedMaterials;
 
-		TArray<TWeakInterfacePtr<IWaterBodyInterface>> WaterBodiesToRender;
-		ForEachWaterBody([&WaterBodiesToRender, &WaterZMax, &WaterZMin, &UsedMaterials](IWaterBodyInterface* WaterBody)
+		TArray<TWeakObjectPtr<UWaterBodyComponent>> WaterBodiesToRender;
+		ForEachWaterBodyComponent([World, &WaterBodiesToRender, &WaterZMax, &WaterZMin, &UsedMaterials](UWaterBodyComponent* WaterBodyComponent)
 		{
-			// skip bodies which don't affect the water info texture
-			if (!WaterBody->AffectsWaterInfo())
+			// skip components which don't affect the water info texture
+			if (!WaterBodyComponent->AffectsWaterInfo())
 			{
 				return true;
 			}
 
-			WaterBodiesToRender.Add(TWeakInterfacePtr<IWaterBodyInterface>(WaterBody));
-			const FBox WaterBodyBounds = WaterBody->GetWaterBodyBounds().GetBox();
+			WaterBodiesToRender.Add(WaterBodyComponent);
+			const FBox WaterBodyBounds = WaterBodyComponent->Bounds.GetBox();
 			WaterZMax = FMath::Max(WaterZMax, WaterBodyBounds.Max.Z);
 			WaterZMin = FMath::Min(WaterZMin, WaterBodyBounds.Min.Z);
 
 #if WITH_EDITOR
-			if (UMaterialInterface* WaterInfoMaterial = WaterBody->GetWaterInfoMaterialInstance())
+			if (UMaterialInterface* WaterInfoMaterial = WaterBodyComponent->GetWaterInfoMaterialInstance())
 			{
 				UsedMaterials.Add(WaterInfoMaterial);
 			}
@@ -774,11 +743,19 @@ bool AWaterZone::UpdateWaterInfoTexture()
 		{
 			bool bHaveAllPSOsBeenCached = true;
 
-			for (const TWeakInterfacePtr<IWaterBodyInterface>& WaterBodyPtr : WaterBodiesToRender)
+			for (const TWeakObjectPtr<UWaterBodyComponent>& WaterBodyComponentPtr : WaterBodiesToRender)
 			{
-				if (IWaterBodyInterface* WaterBody = WaterBodyPtr.Get())
+				if (UWaterBodyComponent* WaterBodyComponent = WaterBodyComponentPtr.Get())
 				{
-					bHaveAllPSOsBeenCached &= !WaterBody->CheckWaterInfoMeshPSOPrecachingAndBoostPriority();
+					// CheckPSOPrecachingAndBoostPriority returns true if PSOs are still precaching.
+					if (UWaterBodyInfoMeshComponent* WaterInfoMeshComponent = WaterBodyComponent->GetWaterInfoMeshComponent())
+					{
+						bHaveAllPSOsBeenCached &= !WaterInfoMeshComponent->CheckPSOPrecachingAndBoostPriority();
+					}
+					if (UWaterBodyInfoMeshComponent* WaterInfoMeshComponent = WaterBodyComponent->GetDilatedWaterInfoMeshComponent())
+					{
+						bHaveAllPSOsBeenCached &= !WaterInfoMeshComponent->CheckPSOPrecachingAndBoostPriority();
+					}
 				}
 			}
 
@@ -913,16 +890,16 @@ bool AWaterZone::UpdateWaterInfoTexture()
 		{
 			OnWaterInfoTextureArrayCreated.Broadcast(WaterInfoTextureArray);
 
-			ForEachWaterBody([](IWaterBodyInterface* WaterBody)
+			ForEachWaterBodyComponent([](UWaterBodyComponent* WaterBodyComponent)
 			{
-				WaterBody->UpdateMaterialInstances();
+				WaterBodyComponent->UpdateMaterialInstances();
 				return true;
 			});
 		}
 
 		UE::WaterInfo::FRenderingContext Context;
 		Context.ZoneToRender = this;
-		Context.WaterBodies = MoveTemp(WaterBodiesToRender);
+		Context.WaterBodies = WaterBodiesToRender;
 		Context.GroundPrimitiveComponents = MoveTemp(GroundPrimitiveComponents);
 		Context.CaptureZ = FMath::Max(WaterZMax, GroundZMax) + CaptureZOffset;
 		Context.TextureRenderTarget = WaterInfoTextureArray;

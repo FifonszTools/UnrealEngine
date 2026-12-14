@@ -193,8 +193,8 @@ protected:
 	// UTickableWorldSubsystem end interface
 
 	// FWaterBodyManager delegate begin callbacks
-	UE_API void OnWaterBodyAdded(IWaterBodyInterface* WaterBody);
-	UE_API void OnWaterBodyRemoved(IWaterBodyInterface* WaterBody);
+	UE_API void OnWaterBodyAdded(UWaterBodyComponent* WaterBodyComponent);
+	UE_API void OnWaterBodyRemoved(UWaterBodyComponent* WaterBodyComponent);
 	// FWaterBodyManager delegate end callbacks
 
 private:

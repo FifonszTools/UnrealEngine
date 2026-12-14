@@ -10,7 +10,6 @@
 #define UE_API WATER_API
 
 class AWaterZone;
-class IWaterZoneInterface;
 
 /**
  * Water Terrain Component can be attached to any actor with primitive components to allow them to render into a Water Info Texture as the terrain.
@@ -29,7 +28,7 @@ public:
 	UE_API virtual void OnRegister() override;
 	UE_API virtual void OnUnregister() override;
 
-	UE_API virtual bool AffectsWaterZone(const IWaterZoneInterface* WaterZone) const;
+	UE_API virtual bool AffectsWaterZone(AWaterZone* WaterZone) const;
 protected:
 
 #if WITH_EDITOR

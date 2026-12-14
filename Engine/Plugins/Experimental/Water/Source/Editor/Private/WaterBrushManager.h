@@ -206,7 +206,6 @@ public:
 	UE_DEPRECATED_OVERRIDE(all, "This function isn't called anymore, the WaterVelocityTexture is now regenerated at runtime (WaterInfoTexture in AWaterZone)")
 	virtual void BlueprintOnRenderTargetTexturesUpdated_Native(UTexture2D* VelocityTexture) override;
 	virtual void BlueprintWaterBodyChanged_Native(AActor* Actor) override;
-	virtual void WaterBodyInterfaceChanged_Native(IWaterBodyInterface* WaterBody) override;
 	virtual void Initialize_Native(FTransform const& InLandscapeTransform, FIntPoint const& InLandscapeSize, FIntPoint const& InLandscapeRenderTargetSize) override;
 	virtual UTextureRenderTarget2D*  RenderLayer_Native(const FLandscapeBrushParameters& InParameters) override;
 		
@@ -240,32 +239,22 @@ public:
 	void SetupDefaultMaterials();
 
 private:
-	/** Internal struct for passing information around when rendering a water brush actor or IWaterBodyInterface. */
+	/** Internal struct for passing information around when rendering a water brush actor. */
 	struct FBrushActorRenderContext
 	{
 		FBrushActorRenderContext(const TWeakInterfacePtr<IWaterBrushActorInterface>& InWaterBrushActor)
 			: WaterBrushActor(InWaterBrushActor)
 		{}
 
-		FBrushActorRenderContext(IWaterBodyInterface* InWaterBody)
-			: WaterBody(InWaterBody)
-		{}
-
 		template <typename T>
 		T* TryGetActorAs() const { return Cast<T>(WaterBrushActor.GetObject()); }
 
-		UObject* GetObject() const { return WaterBrushActor.IsValid() ? WaterBrushActor.GetObject() : WaterBody.GetObject(); }
-		IWaterBodyInterface* GetWaterBody() const;
-		const IWaterSpline* GetWaterSpline() const;
-		FVector GetWorldLocation() const;
-		FString GetDebugName() const;
-		const FWaterCurveSettings& GetWaterCurveSettings() const;
-		const FWaterBodyHeightmapSettings& GetWaterHeightmapSettings() const;
-		const TMap<FName, FWaterBodyWeightmapSettings>& GetLayerWeightmapSettings() const;
-		TArray<UPrimitiveComponent*> GetBrushRenderableComponents() const;
+		template <typename T>
+		T* GetActorAs() const { return CastChecked<T>(WaterBrushActor.GetObject()); }
+
+		AActor* GetActor() const { return GetActorAs<AActor>(); }
 
 		TWeakInterfacePtr<IWaterBrushActorInterface> WaterBrushActor;
-		TWeakInterfacePtr<IWaterBodyInterface> WaterBody;
 		UWaterBodyBrushCacheContainer* CacheContainer = nullptr;
 		UMaterialInstanceDynamic* MID = nullptr;
 	};
@@ -287,9 +276,9 @@ private:
 	virtual bool SetupRiverSplineRenderMIDs(const FBrushActorRenderContext& BrushActorRenderContext, bool bRestoreMIDs, TArray<UMaterialInterface*>& InOutMIDs);
 	virtual void CaptureMeshDepth(const TArrayView<UStaticMeshComponent*>& MeshComponents);
 	virtual void CacheBrushDistanceField(const FBrushActorRenderContext& BrushActorRenderContext);
-	virtual bool DrawCanvasShape(const FBrushActorRenderContext& BrushActorRenderContext);
+	virtual void DrawCanvasShape(const FBrushActorRenderContext& BrushActorRenderContext);
 	virtual void DrawBrushMaterial(const FBrushRenderContext& BrushRenderContext, const FBrushActorRenderContext& BrushActorRenderContext);
-	virtual bool CaptureRiverDepthAndVelocity(const FBrushActorRenderContext& BrushActorRenderContext);
+	virtual void CaptureRiverDepthAndVelocity(const FBrushActorRenderContext& BrushActorRenderContext);
 	virtual void UpdateCurves();
 	virtual bool BrushRenderSetup();
 	virtual void SetBrushMIDParams(const FBrushRenderContext& BrushRenderContext, FBrushActorRenderContext& BrushActorRenderContext);
@@ -307,10 +296,6 @@ private:
 #if WITH_EDITOR
 	virtual void CheckForErrors() override;
 #endif // WITH_EDITOR
-
-	/** Looks up the brush cache container and value for any water brush UObject (actor or IWaterBodyInterface). */
-	void GetWaterObjectCacheKey(UObject* WaterBrushObject, /*out*/ UWaterBodyBrushCacheContainer*& ContainerObject, /*out*/ FWaterBodyBrushCache& Value);
-	void InvalidateWaterObjectCache(UObject* WaterBrushObject);
 
 	UCurveFloat* GetElevationCurveAsset(const FWaterCurveSettings& CurveSettings);
 	void ClearCurveCache();
