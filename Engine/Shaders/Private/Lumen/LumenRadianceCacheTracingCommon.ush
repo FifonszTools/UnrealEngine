@@ -68,9 +68,7 @@ void UnpackTraceTileInfo(uint2 TraceTileInfo, out uint2 TraceTileCoord, out uint
 
 float2 GetProbeTraceTexelOffset(uint2 ProbeTexelCoord, uint ProbeIndex, uint TraceResolution, uint ProbeResolution)
 {
-	// Trace towards top-left texel center instead of quad center when downsampled. When the probe traces again at normal
-	// resolution, a quarter of the texels will have matching values. It gives smoother transition from half to full res
-	float2 ProbeTexelOffset = TraceResolution < ProbeResolution ? float2(0.25f, 0.25f) : float2(0.5f, 0.5f);
+	float2 ProbeTexelOffset = float2(0.5f, 0.5f);
 
 #define JITTER_TRACE_DIRECTION 0
 #if JITTER_TRACE_DIRECTION

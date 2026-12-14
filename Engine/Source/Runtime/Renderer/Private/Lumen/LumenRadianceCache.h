@@ -132,6 +132,8 @@ namespace LumenRadianceCache
 
 	FRDGBufferSRVRef GetProbeValidSRV(FRDGBuilder& GraphBuilder, FRDGBufferRef InProbeValid);
 
+	bool ShouldPrintStats(const FViewInfo& View, const FRadianceCacheState& RadianceCacheState);
+
 #if RHI_RAYTRACING
 	void PrepareHardwareRayTracing(const FViewInfo& View, EDiffuseIndirectMethod DiffuseIndirectMethod, TArray<FRHIRayTracingShader*>& OutRayGenShaders);
 #endif

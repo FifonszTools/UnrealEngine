@@ -687,21 +687,6 @@ FAutoConsoleVariableRef CVarRadianceCacheProbeReprojectionRadiusScale(
 	ECVF_RenderThreadSafe
 );
 
-static TAutoConsoleVariable<int32> CVarRadianceCacheNumFramesToKeepCachedProbes(
-	TEXT("r.Lumen.ScreenProbeGather.RadianceCache.NumFramesToKeepCachedProbes"),
-	8,
-	TEXT("Number of frames to keep unused probes in cache. Higher values enable more reuse between frames, but too high values will cause filtering from stale probes."),
-	ECVF_Scalability | ECVF_RenderThreadSafe
-);
-
-int32 GRadianceCacheStats = 0;
-FAutoConsoleVariableRef CVarRadianceCacheStats(
-	TEXT("r.Lumen.ScreenProbeGather.RadianceCache.Stats"),
-	GRadianceCacheStats,
-	TEXT("GPU print out Radiance Cache update stats."),
-	ECVF_RenderThreadSafe
-);
-
 bool LumenScreenProbeGather::UseRadianceCache()
 {
 	return GLumenScreenProbeGatherReferenceMode ? false : GLumenRadianceCache != 0;
@@ -766,10 +751,7 @@ namespace LumenScreenProbeGatherRadianceCache
 		const float LightingUpdateSpeed = FMath::Clamp(View.FinalPostProcessSettings.LumenFinalGatherLightingUpdateSpeed, .5f, 4.0f);
 		const float EditingBudgetScale = View.Family->bCurrentlyBeingEdited ? 10.0f : 1.0f;
 		Parameters.NumProbesToTraceBudget = FMath::RoundToInt(CVarRadianceCacheNumProbesToTraceBudget.GetValueOnRenderThread() * LightingUpdateSpeed * EditingBudgetScale);
-		Parameters.RadianceCacheStats = GRadianceCacheStats;
 		Parameters.UseSkyVisibility = LumenScreenProbeGather::UseRadianceCacheSkyVisibility() ? 1 : 0;
-		// We need to keep radiance cache probes for many frames since they are only placed on screen probes which are jittered, to avoid invalidating the cache constantly
-		Parameters.NumFramesToKeepCachedProbes = CVarRadianceCacheNumFramesToKeepCachedProbes.GetValueOnRenderThread();
 		return Parameters;
 	}
 };
