@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "Misc/ConfigCacheIni.h"
+#include "Misc/Fork.h"
 #include "Algo/Reverse.h"
 #include "Misc/ConfigContext.h"
 #include "Misc/ConfigHierarchy.h"
@@ -1312,6 +1313,27 @@ void FixupArrayOfStructKeysForSection(SectionType* Section, const FString& Secti
 }
 
 
+/** True if both sections hold the same keys with the same saved values in the same order. CalculateDiff adds nothing for such a section. */
+static bool AreSectionsIdenticalForDiff(const FConfigSection& First, const FConfigSection& Second)
+{
+	if (First.Num() != Second.Num())
+	{
+		return false;
+	}
+
+	for (FConfigSectionMap::TConstIterator FirstIt(First), SecondIt(Second); FirstIt; ++FirstIt, ++SecondIt)
+	{
+		const FConfigValue& FirstValue = FirstIt.Value();
+		const FConfigValue& SecondValue = SecondIt.Value();
+		if (FirstIt.Key() != SecondIt.Key() || FirstValue.GetValueHash() != SecondValue.GetValueHash() ||
+			!FirstValue.GetSavedValueForWriting().Equals(SecondValue.GetSavedValueForWriting(), ESearchCase::CaseSensitive))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
 static FConfigCommandStream CalculateDiff(const FConfigFile& First, const FConfigFile& Second, const FString& SingleSection=FString(), const FString& SingleProperty=FString())
 {
 	FConfigCommandStream Diff;
@@ -1328,6 +1350,11 @@ static FConfigCommandStream CalculateDiff(const FConfigFile& First, const FConfi
 		// find the matching sections (expected they will both have)
 		const FConfigSection* FirstSection = &FirstSectionIt.Value;
 		const FConfigSection* SecondSection = Second.FindSection(FirstSectionIt.Key);
+		if (SecondSection && AreSectionsIdenticalForDiff(*FirstSection, *SecondSection))
+		{
+			// Most sections do not change. Skip them without copying their values.
+			continue;
+		}
 		FConfigCommandStreamSection* NewSection = nullptr;
 
 		TSet<FName> FirstKeys;
@@ -4610,7 +4637,8 @@ bool FConfigCacheIni::IsConfigBranchNameInNeverUnloadList(const FName& ConfigBra
 
 void FConfigCacheIni::Tick(float DeltaSeconds)
 {
-	if (GTimeToUnloadConfig == 0)
+	// A forked process shares the loaded branches with its parent: unloading one frees no memory, and reloading it allocates a private copy
+	if (GTimeToUnloadConfig == 0 || FForkProcessHelper::IsForkedChildProcess())
 	{
 		return;
 	}
