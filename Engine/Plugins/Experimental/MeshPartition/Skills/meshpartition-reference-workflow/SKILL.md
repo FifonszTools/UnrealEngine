@@ -5,13 +5,13 @@ description: Build a MeshTerrain to match a concept image, video or other refere
 
 # MeshTerrain reference-driven workflow
 
-Use this when the terrain must match a reference such as a concept still or an orbit video. The shared rules are in the [Mesh Partition skill](../SKILL.md).
+Use this when the terrain must match a reference such as a concept still or an orbit video. The shared rules are in the [Mesh Partition skill](../meshpartition/SKILL.md).
 
 ## Build order
 
 1. **Reference intake.** Gather the still, any video and frames. Several views of the same place are needed for reconstruction; agree on them with the user before terrain work starts.
 2. **Reconstruct the reference** (below) and spawn the reconstruction actors in the level.
-3. **Size and [base setup](../base-setup/SKILL.md)**, with scale anchors measured on the reconstruction.
+3. **Size and [base setup](../meshpartition-base-setup/SKILL.md)**, with scale anchors measured on the reconstruction.
 4. **Macro blockout against the reference:** basin, broad valleys, canyon and rims, using Spline modifiers only.
 5. **Water:** broad Set valleys, then the water bodies with their bed modifiers.
 6. **Meso:** terraces, promontories and cliffs, traced from reference contours.
@@ -21,7 +21,7 @@ Use this when the terrain must match a reference such as a concept still or an o
 10. **Fine remesh, detail passes, lighting and look-dev**, measured from the matched cameras.
 11. **Final grading on the saved state after a restart.**
 
-Start rough at each stage, measure, then refine. Do not detail one area before the macro layout matches. Patterns for each stage are in the [modifier stack](../modifier-stack/SKILL.md).
+Start rough at each stage, measure, then refine. Do not detail one area before the macro layout matches. Patterns for each stage are in the [modifier stack](../meshpartition-modifier-stack/SKILL.md).
 
 ## Reconstruct first
 
@@ -43,7 +43,7 @@ Start rough at each stage, measure, then refine. Do not detail one area before t
 | Near ground | low captures, where edges, silt, scree and rocks read | material near and far |
 | All-round | every camera and every side | an environment rather than a single view |
 
-Fit numbers separate a blockout from fitted work. Record them per pass so regressions are visible. Measurement is described in [verification](../verification/SKILL.md).
+Fit numbers separate a blockout from fitted work. Record them per pass so regressions are visible. Measurement is described in [verification](../meshpartition-verification/SKILL.md).
 
 ## Working with a reviewer
 

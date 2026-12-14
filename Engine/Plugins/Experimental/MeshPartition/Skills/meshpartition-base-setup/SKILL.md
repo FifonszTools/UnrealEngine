@@ -5,7 +5,7 @@ description: Set up a new MeshTerrain level - conventions, sizing, creating the 
 
 # MeshTerrain base setup
 
-Follow the steps in order. The shared rules are in the [Mesh Partition skill](../SKILL.md). The calls below are editor Python or editor tools such as `ObjectToolset` and `ActorToolset`; read the live schemas before use.
+Follow the steps in order. The shared rules are in the [Mesh Partition skill](../meshpartition/SKILL.md). The calls below are editor Python or editor tools such as `ObjectToolset` and `ActorToolset`; read the live schemas before use.
 
 ## 0. Talk to the right editor
 
@@ -93,7 +93,7 @@ Suggested layout:
 - **Write:** modifiers write channels through `weight_channels` entries: a channel name, a value and a blend (Set, Additive, Min or Max).
 - **Read:** in the material, `MeshPartitionResource` (Channel Texture) feeds `MeshPartitionChannelSample`. Set `mesh_partition_definition` on each `MeshPartitionChannelSample` node to the level's MPD, not to the plugin default.
 - Plan near and far separately: world-aligned projection, anti-tiling with a near/far tile blend, and macro colour variation. Reserve tessellation for close-up detail.
-- If PCG grass is planned, declare its mask channel here and decide which modifier writes it. See the related skills in the [Mesh Partition skill](../SKILL.md).
+- If PCG grass is planned, declare its mask channel here and decide which modifier writes it. See the related skills in the [Mesh Partition skill](../meshpartition/SKILL.md).
 
 ## 6. Transformer pipelines
 
@@ -178,4 +178,4 @@ m.set_editor_property('weight_channels', [e])
 
 ## 10. Save and verify
 
-Save the assets, the level and the section actor packages, then confirm the save on disk using [verification](../verification/SKILL.md). Continue with the [modifier stack](../modifier-stack/SKILL.md).
+Save the assets, the level and the section actor packages, then confirm the save on disk using [verification](../meshpartition-verification/SKILL.md). Continue with the [modifier stack](../meshpartition-modifier-stack/SKILL.md).

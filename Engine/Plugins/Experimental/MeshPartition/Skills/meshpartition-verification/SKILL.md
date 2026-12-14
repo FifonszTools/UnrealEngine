@@ -5,7 +5,7 @@ description: Verify MeshTerrain edits and diagnose silent failures - the verify 
 
 # MeshTerrain verification and silent failures
 
-Most MeshTerrain failures are silent. There is no error; the terrain does not change, or the preview changes but the save does not. Check these before trusting a result. The shared rules are in the [Mesh Partition skill](../SKILL.md).
+Most MeshTerrain failures are silent. There is no error; the terrain does not change, or the preview changes but the save does not. Check these before trusting a result. The shared rules are in the [Mesh Partition skill](../meshpartition/SKILL.md).
 
 ## The verify loop
 

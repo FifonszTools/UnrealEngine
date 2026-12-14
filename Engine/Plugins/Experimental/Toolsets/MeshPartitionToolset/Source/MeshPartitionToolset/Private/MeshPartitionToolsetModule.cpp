@@ -3,5 +3,5 @@
 
 #include "Modules/ModuleManager.h"
 
-// The module only holds agent skills (MeshPartitionToolsetSkills.h), which the toolset registry discovers by class.
+// The MeshPartition skills are Markdown bundles in the MeshPartition plugin; this module holds their discovery test and stages them as loose files.
 IMPLEMENT_MODULE(FDefaultModuleImpl, MeshPartitionToolset)

@@ -11,17 +11,17 @@ It is a separate technology from the Landscape actor, with different data, tools
 
 Identify the target level, Mesh Partition actor and Mesh Partition Definition (MPD), then select the relevant area.
 
-- [Base setup](base-setup/SKILL.md): conventions, sizing, creating the Mesh Partition, project-owned MPD, material, weight channels, transformer pipelines, priority layers and the first density remesh.
-- [Modifier stack](modifier-stack/SKILL.md): ordering, blend modes, closed and open spline patterns, Remesh, Boolean, Water bodies, custom Blueprint tools and derived data. Read this before planning or reviewing a stack.
-- [Verification](verification/SKILL.md): the verify loop, saving, the silent-failure table and rebuild cost. Read this when a modifier "does nothing" or before reporting a result.
-- [Reference workflow](reference-workflow/SKILL.md): building a terrain to match a concept or reference, with matched cameras and measured grading.
+- [Base setup](../meshpartition-base-setup/SKILL.md): conventions, sizing, creating the Mesh Partition, project-owned MPD, material, weight channels, transformer pipelines, priority layers and the first density remesh.
+- [Modifier stack](../meshpartition-modifier-stack/SKILL.md): ordering, blend modes, closed and open spline patterns, Remesh, Boolean, Water bodies, custom Blueprint tools and derived data. Read this before planning or reviewing a stack.
+- [Verification](../meshpartition-verification/SKILL.md): the verify loop, saving, the silent-failure table and rebuild cost. Read this when a modifier "does nothing" or before reporting a result.
+- [Reference workflow](../meshpartition-reference-workflow/SKILL.md): building a terrain to match a concept or reference, with matched cameras and measured grading.
 
 ## Related skills in other plugins
 
 Scattering on the terrain is covered by the PCG plugin, not here. These skills produce the terrain, its sections and its weight channels; the PCG recipes consume them and do not rebuild terrain, author channels or change materials and modifiers.
 
-- Runtime grass on MeshTerrain: PCG skill `pcg-meshterrain-grass-setup`, [MeshTerrain grass setup](../../../PCG/Skills/runtime-generation-setup/meshterrain/SKILL.md).
-- Checking an existing grass setup: PCG skill `pcg-meshterrain-grass-validation`, [MeshTerrain grass validation](../../../PCG/Skills/runtime-generation-validation/meshterrain/SKILL.md).
+- Runtime grass on MeshTerrain: PCG skill `pcg-meshterrain-grass-setup`, [MeshTerrain grass setup](../../../../PCG/Skills/pcg-meshterrain-grass-setup/SKILL.md).
+- Checking an existing grass setup: PCG skill `pcg-meshterrain-grass-validation`, [MeshTerrain grass validation](../../../../PCG/Skills/pcg-meshterrain-grass-validation/SKILL.md).
 
 When grass is planned, decide the grass mask channel and its producer here first. A channel declared in the MPD but written by no enabled modifier samples as zero, and the grass recipe then reports an empty region. Do not change section size or split settings only to suit a PCG grid; the PCG recipe reads the terrain's settings and adapts to them.
 
@@ -59,7 +59,7 @@ Build in that order, then material and data, then detail and look-dev.
 
 ## When a modifier "does nothing"
 
-Check these in order before touching geometry. Details are in [verification](verification/SKILL.md).
+Check these in order before touching geometry. Details are in [verification](../meshpartition-verification/SKILL.md).
 
 `affected_mega_mesh` empty (always the case for modifiers spawned from Python) -> `max_z_distance` too small -> `is_disabled` -> a later Set overwriting it -> the Remesh box does not contain the terrain -> traced before the preview rebuilt -> stale viewport capture -> wrong editor instance. After a restart: edits made without `modify()` were never saved.
 

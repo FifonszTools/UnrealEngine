@@ -1,16 +1,11 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
-#include "MeshPartitionToolsetSkills.h"
-
-#include "Containers/Array.h"
-#include "Containers/Map.h"
 #include "Containers/UnrealString.h"
+#include "HAL/FileManager.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
-#include "ToolsetRegistry/AgentSkill.h"
-#include "UObject/Class.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -19,79 +14,53 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMeshPartitionToolsetSkillDiscoveryTest, "AIAss
 
 bool FMeshPartitionToolsetSkillDiscoveryTest::RunTest(const FString& Parameters)
 {
-	UClass* const SkillClasses[] =
+	// Checks the bundle files, not the published skill list: what is published depends on the host's skill provider and permissions.
+	const TCHAR* const SkillNames[] =
 	{
-		UMeshPartitionSkill::StaticClass(),
-		UMeshPartitionBaseSetupSkill::StaticClass(),
-		UMeshPartitionModifierStackSkill::StaticClass(),
-		UMeshPartitionVerificationSkill::StaticClass(),
-		UMeshPartitionReferenceWorkflowSkill::StaticClass(),
+		TEXT("meshpartition"),
+		TEXT("meshpartition-base-setup"),
+		TEXT("meshpartition-modifier-stack"),
+		TEXT("meshpartition-verification"),
+		TEXT("meshpartition-reference-workflow"),
 	};
 
-	TArray<FString> SkillPaths;
-	for (UClass* SkillClass : SkillClasses)
+	const FString SkillsDir = FPaths::Combine(FPaths::EnginePluginsDir(), TEXT("Experimental/MeshPartition/Skills"));
+	for (const TCHAR* SkillName : SkillNames)
 	{
-		SkillPaths.Add(SkillClass->GetPathName());
+		const FString SkillFile = FPaths::Combine(SkillsDir, SkillName, TEXT("SKILL.md"));
+		FString Text;
+		if (!TestTrue(*SkillFile, FFileHelper::LoadFileToString(Text, *SkillFile)))
+		{
+			continue;
+		}
+
+		Text.ReplaceInline(TEXT("\r\n"), TEXT("\n"));
+		// A bundle whose front matter name differs from its directory is not published.
+		TestTrue(*FString::Printf(TEXT("%s: front matter name matches the bundle directory"), SkillName),
+			Text.StartsWith(FString::Printf(TEXT("---\nname: %s\n"), SkillName), ESearchCase::CaseSensitive));
+		TestTrue(*FString::Printf(TEXT("%s: front matter has a description"), SkillName), Text.Contains(TEXT("\ndescription: ")));
+		TestTrue(*FString::Printf(TEXT("%s: body has a Markdown heading"), SkillName), Text.Contains(TEXT("\n# ")));
 	}
 
-	const TMap<FString, FString> Summaries = UAgentSkillToolset::ListSkills();
-	const TMap<FString, FAgentSkillDetails> Skills = UAgentSkillToolset::GetSkills(SkillPaths);
-	for (const FString& SkillPath : SkillPaths)
-	{
-		const FString* Description = Summaries.Find(SkillPath);
-		TestNotNull(*SkillPath, Description);
-		if (Description == nullptr)
-		{
-			return false;
-		}
-
-		TestFalse(TEXT("Skill has a discovery description"), Description->IsEmpty());
-		const FAgentSkillDetails* Details = Skills.Find(SkillPath);
-		TestNotNull(TEXT("Skill can be loaded through GetSkills"), Details);
-		if (Details == nullptr)
-		{
-			return false;
-		}
-
-		TestTrue(TEXT("Instructions contain the Markdown source"), Details->Instructions.Contains(TEXT("\n# ")));
-		FString SourceLine;
-		FString RemainingInstructions;
-		if (!Details->Instructions.Split(TEXT("\n"), &SourceLine, &RemainingInstructions))
-		{
-			AddError(TEXT("Missing Markdown source path"));
-			return false;
-		}
-
-		TestTrue(TEXT("Instructions identify the source file"), SourceLine.RemoveFromStart(TEXT("Source file: ")));
-		TestFalse(TEXT("Source path is absolute"), FPaths::IsRelative(SourceLine));
-		FString Markdown;
-		if (!FFileHelper::LoadFileToString(Markdown, *SourceLine))
-		{
-			AddError(TEXT("Markdown source file cannot be read"));
-			return false;
-		}
-
-		TestTrue(TEXT("Markdown is preserved verbatim, including relative links"), RemainingInstructions.EndsWith(Markdown, ESearchCase::CaseSensitive));
-	}
-
-	const FAgentSkillDetails* Root = Skills.Find(UMeshPartitionSkill::StaticClass()->GetPathName());
-	TestNotNull(TEXT("Root skill"), Root);
-	if (Root == nullptr)
+	const FString RootDir = FPaths::Combine(SkillsDir, TEXT("meshpartition"));
+	FString Root;
+	if (!TestTrue(TEXT("Root skill"), FFileHelper::LoadFileToString(Root, *FPaths::Combine(RootDir, TEXT("SKILL.md")))))
 	{
 		return false;
 	}
 
 	const TCHAR* const Sections[] =
 	{
-		TEXT("(base-setup/SKILL.md)"),
-		TEXT("(modifier-stack/SKILL.md)"),
-		TEXT("(verification/SKILL.md)"),
-		TEXT("(reference-workflow/SKILL.md)"),
+		TEXT("../meshpartition-base-setup/SKILL.md"),
+		TEXT("../meshpartition-modifier-stack/SKILL.md"),
+		TEXT("../meshpartition-verification/SKILL.md"),
+		TEXT("../meshpartition-reference-workflow/SKILL.md"),
 	};
 
 	for (const TCHAR* Section : Sections)
 	{
-		TestTrue(TEXT("Root links to each section through its relative file path"), Root->Instructions.Contains(Section));
+		TestTrue(*FString::Printf(TEXT("Root links to %s"), Section), Root.Contains(FString::Printf(TEXT("(%s)"), Section)));
+		TestTrue(*FString::Printf(TEXT("Root link %s resolves to a file"), Section), IFileManager::Get().FileExists(*FPaths::Combine(RootDir, Section)));
 	}
 
 	return true;

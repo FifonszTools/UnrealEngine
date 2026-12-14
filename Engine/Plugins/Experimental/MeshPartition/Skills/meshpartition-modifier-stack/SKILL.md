@@ -5,7 +5,7 @@ description: Plan or review a MeshTerrain modifier stack - layer ordering, blend
 
 # MeshTerrain modifier stack
 
-The shared rules and the layer table are in the [Mesh Partition skill](../SKILL.md). Check results with [verification](../verification/SKILL.md).
+The shared rules and the layer table are in the [Mesh Partition skill](../meshpartition/SKILL.md). Check results with [verification](../meshpartition-verification/SKILL.md).
 
 ## Ordering
 
@@ -102,4 +102,4 @@ The interior of a closed spline with `mesh_closed_interior` is one triangulated 
 - It must regenerate when the terrain changes. Per-vertex writes keyed on vertex position go stale silently when an upstream modifier moves vertices.
 - Modifiers that write weights should combine with incoming weights, usually with Max, and should not overwrite channels written by splines such as trail soil.
 - If a PCG graph generates the data, PCG reacts to Mesh Partition edits only with `pcg.MegaMesh.EnableInteropEvents 1`, which is session-only by default, and needs one Generate after each editor restart.
-- Channels authored here are what the PCG grass recipes sample. See the related skills in the [Mesh Partition skill](../SKILL.md).
+- Channels authored here are what the PCG grass recipes sample. See the related skills in the [Mesh Partition skill](../meshpartition/SKILL.md).
