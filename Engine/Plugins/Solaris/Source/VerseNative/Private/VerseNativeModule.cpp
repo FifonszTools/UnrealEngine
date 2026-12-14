@@ -644,10 +644,16 @@ void FVerseNativeModule::OnModuleChanged(FName ModuleName, EModuleChangeReason C
 			Binding->bCompiled = false;
 			VniPackagePurgeDelegate.ExecuteIfBound(Binding->PackageDesc);
 
-			// Unbind any types in this package if they haven't already been removed
+			// Unbind any types in this package if they haven't already been removed.
+			// Match the package by module name, not by descriptor pointer: when both VNI and UHT generate a descriptor for
+			// a module, the binding keeps whichever registered first (see RegisterPendingVniPackages), while the type
+			// descriptors point at VNI's, so a pointer compare finds nothing and leaves BoundType dangling.
 			for (TPair<FTopLevelAssetPath, _Verse_Private___::FVniTypeAutoRegistrar*>& TypeBinding : AllVniTypeBindings)
 			{
-				if (TypeBinding.Value->Registration && TypeBinding.Value->Registration->TypeDesc.VersePackageDesc == Binding->PackageDesc)
+				const FVniTypeRegistration* Registration = TypeBinding.Value->Registration;
+				const FVniPackageDesc* TypePackageDesc = Registration ? Registration->TypeDesc.VersePackageDesc : nullptr;
+				if (TypePackageDesc != nullptr
+					&& (TypePackageDesc == Binding->PackageDesc || ModuleName == FName(TypePackageDesc->Name.CppModuleName)))
 				{
 					TypeBinding.Value->Registration->Unbind();
 				}
