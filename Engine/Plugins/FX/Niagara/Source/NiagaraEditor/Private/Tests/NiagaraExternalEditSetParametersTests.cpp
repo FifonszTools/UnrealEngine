@@ -176,6 +176,8 @@ void FNiagaraExternalEditSetParametersSpec::Define()
 		{
 			TestEqual(TEXT("With the supplied material"), InputNode->GetObjectAsset().Get(), static_cast<UObject*>(Material));
 		}
+		const int32 TargetIndex = (*Assignment)->FindAssignmentTarget(Entry.Variable.Name, Entry.Variable.Type);
+		TestTrue(TEXT("The object input has no pin default string"), (*Assignment)->GetAssignmentDefaults()[TargetIndex].IsEmpty());
 	});
 }
 

@@ -2673,6 +2673,12 @@ namespace
 			return false;
 		}
 
+		// Object and data interface defaults go on the input override (ApplySetParameterObjectDefaults); their pins take no default string.
+		if (Entry.Variable.Type.IsDataInterface() || Entry.Variable.Type.IsUObject())
+		{
+			return true;
+		}
+
 		const UEdGraphSchema_Niagara* Schema = GetDefault<UEdGraphSchema_Niagara>();
 		if (Schema && Schema->TryGetPinDefaultValueFromNiagaraVariant(Var, Variant, OutPinDefault))
 		{
