@@ -33,6 +33,7 @@ public class SceneCaptureToolset : ModuleRules
 				"CinematicCamera",
 				// FMediaRequestTracker for the recordings' lifecycle; the tests also read recordings back with its video reader.
 				"MediaToolsetVideo",
+				"Projects",
 				"RHI",
 				"Renderer",
 				"Slate",
