@@ -10,8 +10,10 @@ struct FWebRHIFeatures
 	bool bFloat32Filterable = false;
 	bool bFloat32Blendable = false;
 	bool bTextureCompressionBC = false;
+	bool bTextureCompressionBCSliced3D = false;
 	bool bTextureCompressionETC2 = false;
 	bool bTextureCompressionASTC = false;
+	bool bTextureCompressionASTCSliced3D = false;
 	bool bDepth32FloatStencil8 = false;
 	bool bIndirectFirstInstance = false;
 	bool bRG11B10UfloatRenderable = false;

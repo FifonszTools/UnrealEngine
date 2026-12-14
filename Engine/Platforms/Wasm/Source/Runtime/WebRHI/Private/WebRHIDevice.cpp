@@ -53,8 +53,11 @@ namespace UE::WebRHI
 			WGPUFeatureName_Float32Filterable,
 			WGPUFeatureName_Float32Blendable,
 			WGPUFeatureName_TextureCompressionBC,
+			// Compressed formats in 3D (volume) textures; without these only 2D textures may use them
+			WGPUFeatureName_TextureCompressionBCSliced3D,
 			WGPUFeatureName_TextureCompressionETC2,
 			WGPUFeatureName_TextureCompressionASTC,
+			WGPUFeatureName_TextureCompressionASTCSliced3D,
 			WGPUFeatureName_Depth32FloatStencil8,
 			WGPUFeatureName_IndirectFirstInstance,
 			WGPUFeatureName_RG11B10UfloatRenderable,
@@ -96,8 +99,10 @@ namespace UE::WebRHI
 		Features.bFloat32Filterable = Has(WGPUFeatureName_Float32Filterable);
 		Features.bFloat32Blendable = Has(WGPUFeatureName_Float32Blendable);
 		Features.bTextureCompressionBC = Has(WGPUFeatureName_TextureCompressionBC);
+		Features.bTextureCompressionBCSliced3D = Has(WGPUFeatureName_TextureCompressionBCSliced3D);
 		Features.bTextureCompressionETC2 = Has(WGPUFeatureName_TextureCompressionETC2);
 		Features.bTextureCompressionASTC = Has(WGPUFeatureName_TextureCompressionASTC);
+		Features.bTextureCompressionASTCSliced3D = Has(WGPUFeatureName_TextureCompressionASTCSliced3D);
 		Features.bDepth32FloatStencil8 = Has(WGPUFeatureName_Depth32FloatStencil8);
 		Features.bIndirectFirstInstance = Has(WGPUFeatureName_IndirectFirstInstance);
 		Features.bRG11B10UfloatRenderable = Has(WGPUFeatureName_RG11B10UfloatRenderable);

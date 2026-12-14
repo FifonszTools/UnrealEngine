@@ -127,6 +127,8 @@ namespace UE::WebRHI
 		bool bReadWriteStorage = false;
 		bool bFilterable = true;
 		bool bSupported = true;
+		// Compressed formats only: 3D textures need the matching sliced-3D feature
+		bool bVolume = false;
 	};
 
 	static FFormatCaps GetCaps(WGPUTextureFormat Format, const FWebRHIFeatures& Features)
@@ -275,6 +277,7 @@ namespace UE::WebRHI
 		case WGPUTextureFormat_BC6HRGBUfloat:
 		case WGPUTextureFormat_BC7RGBAUnorm:
 			Caps.bSupported = Features.bTextureCompressionBC;
+			Caps.bVolume = Features.bTextureCompressionBCSliced3D;
 			break;
 		case WGPUTextureFormat_ETC2RGB8Unorm:
 		case WGPUTextureFormat_ETC2RGBA8Unorm:
@@ -288,6 +291,7 @@ namespace UE::WebRHI
 		case WGPUTextureFormat_ASTC10x10Unorm:
 		case WGPUTextureFormat_ASTC12x12Unorm:
 			Caps.bSupported = Features.bTextureCompressionASTC;
+			Caps.bVolume = Features.bTextureCompressionASTCSliced3D;
 			break;
 		case WGPUTextureFormat_Undefined:
 			Caps.bSupported = false;
@@ -600,7 +604,11 @@ namespace UE::WebRHI
 			}
 			if (Info.bCompressed)
 			{
-				Capabilities &= ~(EPixelFormatCapabilities::Texture3D | EPixelFormatCapabilities::TextureGather);
+				Capabilities &= ~EPixelFormatCapabilities::TextureGather;
+				if (!Caps.bVolume)
+				{
+					Capabilities &= ~EPixelFormatCapabilities::Texture3D;
+				}
 			}
 			Pixel.Capabilities = Capabilities;
 		}
