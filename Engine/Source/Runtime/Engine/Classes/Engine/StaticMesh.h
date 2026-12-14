@@ -36,6 +36,7 @@ class FSpeedTreeWind;
 class FStaticMeshLODGroup;
 class FStaticMeshLODSettings;
 class FStaticMeshRenderData;
+struct FStaticMeshVertexFactoryInitParams;
 class UAssetUserData;
 class UMaterialInterface;
 class UNavCollisionBase;
@@ -1639,6 +1640,12 @@ protected:
 	friend struct FStaticMeshBuildEvents;
 	friend struct FStaticMeshUpdateContext;
 	friend class FStaticMeshUpdate;
+	friend class FStaticMeshRenderData;
+	friend struct FStaticMeshRayTracingProxy;
+
+private:
+	/** The values this mesh's vertex factories are set up with, read when its render data inits them. The mesh must not be null. */
+	static FStaticMeshVertexFactoryInitParams GetVertexFactoryInitParams(const UStaticMesh* StaticMesh);
 
 public:
 #if WITH_EDITORONLY_DATA

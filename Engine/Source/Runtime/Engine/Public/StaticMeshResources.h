@@ -66,6 +66,16 @@ struct FStaticMaterial;
 struct FDynamicMeshVertex;
 struct FModelVertex;
 
+/** The per-mesh values a static mesh's vertex factories are set up with, which the owning mesh provides. */
+struct FStaticMeshVertexFactoryInitParams
+{
+	/** The UV channel the light map reads. Clamped to the vertex buffer's last UV channel. */
+	uint32 LightMapCoordinateIndex = 0;
+
+	/** Whether the vertex factories render a Nanite mesh's reduced fallback. Only editor builds keep it. */
+	bool bIsCoarseProxy = false;
+};
+
 struct FStaticMeshVertexFactories
 {
 	FStaticMeshVertexFactories(ERHIFeatureLevel::Type InFeatureLevel)
@@ -86,9 +96,11 @@ struct FStaticMeshVertexFactories
 	/** The vertex factory used when rendering this mesh with vertex colors. This is lazy init.*/
 	FLocalVertexFactory VertexFactoryOverrideColorVertexBuffer;
 
-	struct FSplineMeshVertexFactory* SplineVertexFactory;
+	/** The spline mesh vertex factory, created on first use by a spline mesh. Owned here and deleted through the base class. */
+	FLocalVertexFactory* SplineVertexFactory;
 
-	struct FSplineMeshVertexFactory* SplineVertexFactoryOverrideColorVertexBuffer;
+	/** The spline mesh vertex factory used with vertex colors, created on first use by a spline mesh. Owned here and deleted through the base class. */
+	FLocalVertexFactory* SplineVertexFactoryOverrideColorVertexBuffer;
 
 	/**
 	 * Initialization can happen from multiple threads. Use a mask to keep track:
@@ -101,25 +113,13 @@ struct FStaticMeshVertexFactories
 	* Initializes a vertex factory for rendering this static mesh
 	*
 	* @param	InOutVertexFactory				The vertex factory to configure
-	* @param	InParentMesh					Parent static mesh
+	* @param	InitParams						The owning mesh's values
 	* @param	bInOverrideColorVertexBuffer	If true, make a vertex factory ready for per-instance colors
 	*/
-	UE_API void InitVertexFactory(const FStaticMeshVertexBuffers& VertexBuffers, FLocalVertexFactory& InOutVertexFactory, uint32 LODIndex, const UStaticMesh* InParentMesh, bool bInOverrideColorVertexBuffer);
-
-	UE_DEPRECATED(5.5, "Provide FStaticMeshVertexBuffers instead of FStaticMeshLODResources")
-	void InitVertexFactory(const FStaticMeshLODResources& LodResources, FLocalVertexFactory& InOutVertexFactory, uint32 LODIndex, const UStaticMesh* InParentMesh, bool bInOverrideColorVertexBuffer)
-	{
-		InitVertexFactory(LodResources.VertexBuffers, InOutVertexFactory, LODIndex, InParentMesh, bInOverrideColorVertexBuffer);
-	}
+	UE_API void InitVertexFactory(const FStaticMeshVertexBuffers& VertexBuffers, FLocalVertexFactory& InOutVertexFactory, uint32 LODIndex, const FStaticMeshVertexFactoryInitParams& InitParams, bool bInOverrideColorVertexBuffer);
 
 	/** Initializes all rendering resources. */
-	UE_API void InitResources(const FStaticMeshVertexBuffers& VertexBuffers, uint32 LODIndex, const UStaticMesh* Parent);
-
-	UE_DEPRECATED(5.5, "Provide FStaticMeshVertexBuffers instead of FStaticMeshLODResources")
-	void InitResources(const FStaticMeshLODResources& LodResources, uint32 LODIndex, const UStaticMesh* Parent)
-	{
-		InitResources(LodResources.VertexBuffers, LODIndex, Parent);
-	}
+	UE_API void InitResources(const FStaticMeshVertexBuffers& VertexBuffers, uint32 LODIndex, const FStaticMeshVertexFactoryInitParams& InitParams);
 
 	/** Releases all rendering resources. */
 	UE_API void ReleaseResources();

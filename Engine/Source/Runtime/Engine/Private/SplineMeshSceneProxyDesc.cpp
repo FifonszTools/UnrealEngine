@@ -372,7 +372,7 @@ static void InitSplineVertexFactory_Internal(FStaticMeshVertexFactories& VertexF
 	}
 
 	// Serialize as a render command to avoid a race on lazy slot initialization.
-	FSplineMeshVertexFactory** const Slot = bOverrideColorVertexBuffer ? &VertexFactories.SplineVertexFactoryOverrideColorVertexBuffer : &VertexFactories.SplineVertexFactory;
+	FLocalVertexFactory** const Slot = bOverrideColorVertexBuffer ? &VertexFactories.SplineVertexFactoryOverrideColorVertexBuffer : &VertexFactories.SplineVertexFactory;
 	ENQUEUE_RENDER_COMMAND(InitSplineMeshVertexFactory)(
 		[&VertexFactories, &VertexBuffers, FeatureLevel, bOverrideColorVertexBuffer, Slot, SlotBit, LightMapCoordinateIndex](FRHICommandListBase& RHICmdList)
 		{

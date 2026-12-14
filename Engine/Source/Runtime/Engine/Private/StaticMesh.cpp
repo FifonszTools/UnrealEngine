@@ -534,19 +534,14 @@ void FStaticMeshVertexFactories::InitVertexFactory(
 	const FStaticMeshVertexBuffers& VertexBuffers,
 	FLocalVertexFactory& InOutVertexFactory,
 	uint32 LODIndex,
-	const UStaticMesh* InParentMesh,
+	const FStaticMeshVertexFactoryInitParams& InitParams,
 	bool bInOverrideColorVertexBuffer
 	)
 {
-	check(InParentMesh != nullptr);
-
 	struct InitStaticMeshVertexFactoryParams
 	{
 		FLocalVertexFactory* VertexFactory;
 		const FStaticMeshVertexBuffers* VertexBuffers;
-	#if WITH_EDITORONLY_DATA
-		const UStaticMesh* StaticMesh;
-	#endif
 		uint32 LightMapCoordinateIndex;
 		uint32 LODIndex;
 		uint8 bOverrideColorVertexBuffer : 1;
@@ -555,7 +550,7 @@ void FStaticMeshVertexFactories::InitVertexFactory(
 	#endif
 	} Params;
 
-	uint32 LightMapCoordinateIndex = (uint32)InParentMesh->GetLightMapCoordinateIndex();
+	uint32 LightMapCoordinateIndex = InitParams.LightMapCoordinateIndex;
 	LightMapCoordinateIndex = LightMapCoordinateIndex < VertexBuffers.StaticMeshVertexBuffer.GetNumTexCoords() ? LightMapCoordinateIndex : VertexBuffers.StaticMeshVertexBuffer.GetNumTexCoords() - 1;
 
 	Params.VertexFactory				= &InOutVertexFactory;
@@ -564,8 +559,7 @@ void FStaticMeshVertexFactories::InitVertexFactory(
 	Params.LightMapCoordinateIndex		= LightMapCoordinateIndex;
 	Params.LODIndex						= LODIndex;
 #if WITH_EDITORONLY_DATA
-	Params.StaticMesh					= InParentMesh;
-	Params.bIsCoarseProxy				= InParentMesh->IsNaniteEnabled() && InParentMesh->GetNaniteSettings().FallbackPercentTriangles < 1.0f;
+	Params.bIsCoarseProxy				= InitParams.bIsCoarseProxy;
 #endif
 
 	// Initialize the static mesh's vertex factory.
@@ -594,19 +588,18 @@ void FStaticMeshVertexFactories::InitVertexFactory(
 			Data.LODLightmapDataIndex	= Params.LODIndex;
 		#if WITH_EDITORONLY_DATA
 			Data.bIsCoarseProxy			= Params.bIsCoarseProxy;
-			Data.StaticMesh				= Params.StaticMesh;
 		#endif
 			Params.VertexFactory->SetData(RHICmdList, Data);
 			Params.VertexFactory->InitResource(RHICmdList);
 		});
 }
 
-void FStaticMeshVertexFactories::InitResources(const FStaticMeshVertexBuffers& VertexBuffers, uint32 LODIndex, const UStaticMesh* Parent)
+void FStaticMeshVertexFactories::InitResources(const FStaticMeshVertexBuffers& VertexBuffers, uint32 LODIndex, const FStaticMeshVertexFactoryInitParams& InitParams)
 {
-	InitVertexFactory(VertexBuffers, VertexFactory, LODIndex, Parent, false);
+	InitVertexFactory(VertexBuffers, VertexFactory, LODIndex, InitParams, false);
 	BeginInitResource(&VertexFactory);
 
-	InitVertexFactory(VertexBuffers, VertexFactoryOverrideColorVertexBuffer, LODIndex, Parent, true);
+	InitVertexFactory(VertexBuffers, VertexFactoryOverrideColorVertexBuffer, LODIndex, InitParams, true);
 	BeginInitResource(&VertexFactoryOverrideColorVertexBuffer);
 }
 
@@ -619,7 +612,7 @@ void FStaticMeshVertexFactories::ReleaseResources()
 	// Init is also a render command so prevent reordering.
 	ENQUEUE_RENDER_COMMAND(ReleaseSplineMeshVertexFactories)([this](FRHICommandListBase&)
 	{
-		for (FSplineMeshVertexFactory** Slot : { &SplineVertexFactory, &SplineVertexFactoryOverrideColorVertexBuffer })
+		for (FLocalVertexFactory** Slot : { &SplineVertexFactory, &SplineVertexFactoryOverrideColorVertexBuffer })
 		{
 			if (*Slot)
 			{
@@ -637,6 +630,18 @@ FStaticMeshVertexFactories::~FStaticMeshVertexFactories()
 {
 	delete SplineVertexFactory;
 	delete SplineVertexFactoryOverrideColorVertexBuffer;
+}
+
+FStaticMeshVertexFactoryInitParams UStaticMesh::GetVertexFactoryInitParams(const UStaticMesh* StaticMesh)
+{
+	check(StaticMesh != nullptr);
+
+	FStaticMeshVertexFactoryInitParams InitParams;
+	InitParams.LightMapCoordinateIndex = (uint32)StaticMesh->GetLightMapCoordinateIndex();
+#if WITH_EDITORONLY_DATA
+	InitParams.bIsCoarseProxy = StaticMesh->IsNaniteEnabled() && StaticMesh->GetNaniteSettings().FallbackPercentTriangles < 1.0f;
+#endif
+	return InitParams;
 }
 
 /*------------------------------------------------------------------------------
@@ -1364,7 +1369,7 @@ void FStaticMeshRayTracingProxy::InitResources(UStaticMesh* Owner, FStaticMeshRe
 
 			if (!bUsingRenderingLODs)
 			{
-				(*LODVertexFactories)[LODIndex].InitResources(*LODs[LODIndex].VertexBuffers, LODIndex, Owner);
+				(*LODVertexFactories)[LODIndex].InitResources(*LODs[LODIndex].VertexBuffers, LODIndex, UStaticMesh::GetVertexFactoryInitParams(Owner));
 			}
 		}
 	}
@@ -2033,7 +2038,7 @@ void FStaticMeshRenderData::InitResources(ERHIFeatureLevel::Type InFeatureLevel,
 			LODParams.RayTracingGeometryGroupHandle = &RayTracingGeometryGroupHandle;
 #endif
 			LODResources[LODIndex].InitResources(LODParams);
-			LODVertexFactories[LODIndex].InitResources(LODResources[LODIndex].VertexBuffers, LODIndex, Owner);
+			LODVertexFactories[LODIndex].InitResources(LODResources[LODIndex].VertexBuffers, LODIndex, UStaticMesh::GetVertexFactoryInitParams(Owner));
 		}
 	}
 
