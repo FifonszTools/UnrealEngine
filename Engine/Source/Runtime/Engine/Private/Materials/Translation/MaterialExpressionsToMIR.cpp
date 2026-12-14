@@ -278,6 +278,7 @@
 #include "Materials/MaterialSharedPrivate.h"
 #include "Materials/MaterialExpressionMainDirectionalLight.h"
 #include "Materials/MaterialExpressionMotionVectorWorldOffsetOutput.h"
+#include "Materials/MaterialExpressionTranslucentShadowBlurRadius.h"
 #include "Materials/MaterialExpressionTemporalResponsivenessOutput.h"
 #include "Materials/MaterialExpressionOutlineLerp.h"
 #include "Materials/MaterialExpressionSubsurfaceMediumMaterialOutput.h"
@@ -5069,6 +5070,39 @@ void UMaterialExpressionMotionVectorWorldOffsetOutput::Build(FMaterialEmitter& E
 	FValueRef SourceValue = Em.IsCompatibilityMode() ? Em.TryInput(&Input) : Em.Input(&Input);
 	FValueRef InputValue = Em.CastToFloat(SourceValue, 3);
 	Em.SetCustomOutputs(TEXTVIEW("MotionVectorWorldOffsetOutput"), { &InputValue, 1 }, EMaterialOutputFrequency::PerPixel);
+}
+
+void UMaterialExpressionTranslucentShadowBlurRadius::Build(FMaterialEmitter& Em)
+{
+	TMap<FName, int32>& IntegerEnvironmentDefines = FMaterialModuleData::Get(Em.GetModule()).IntegerEnvironmentDefines;
+	FValueRef RadiusValue = Em.ConstantFloat(0.0f);
+
+	if (!IsMobilePlatform(Em.GetShaderPlatform()))
+	{
+		// Compatibility mode: legacy silently drops unconnected nodes instead of erroring.
+		RadiusValue = Em.IsCompatibilityMode() ? Em.TryInput(&Radius) : Em.Input(&Radius);
+		if (!RadiusValue)
+		{
+			// No custom output: the shadow blur code is not compiled in (MATERIAL_USES_TRANSLUCENT_SHADOW_BLUR is 0).
+			return;
+		}
+		// Deferred while the input is pending: the defines below are only added by the build that completes, so a re-run build is not mistaken for a second node.
+		UE_MIR_CHECK(Em, RadiusValue);
+
+		// Only one node per material: the light type defines below are set once (SetCustomOutputs also rejects a second custom output of the same name).
+		if (IntegerEnvironmentDefines.Contains(TEXT("MATERIAL_TRANSLUCENT_SHADOW_BLUR_DIRECTIONAL_LIGHT")))
+		{
+			Em.ReportImmediateError(TEXTVIEW("The material can contain only one Translucent Shadow Blur Radius node."));
+			return;
+		}
+
+		RadiusValue = Em.CastToFloat(RadiusValue, 1);
+	}
+
+	Em.SetCustomOutputs(TEXTVIEW("TranslucentShadowBlurRadius"), { &RadiusValue, 1 }, EMaterialOutputFrequency::PerPixel);
+
+	IntegerEnvironmentDefines.Add(TEXT("MATERIAL_TRANSLUCENT_SHADOW_BLUR_DIRECTIONAL_LIGHT"), bEnableForDirectionalLight ? 1 : 0);
+	IntegerEnvironmentDefines.Add(TEXT("MATERIAL_TRANSLUCENT_SHADOW_BLUR_LOCAL_LIGHTS"), bEnableForLocalLights ? 1 : 0);
 }
 
 void UMaterialExpressionTemporalResponsivenessOutput::Build(FMaterialEmitter& Em)

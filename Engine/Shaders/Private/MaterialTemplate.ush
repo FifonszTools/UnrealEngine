@@ -512,6 +512,12 @@ struct FMaterialPixelParameters
 	 */
 	float3 WorldPosition_CamRelative;
 
+	/**
+	 * Translucent shadow blur radius in cm, in the local tangent plane. Used to blur the dynamic shadows (desktop renderer only).
+	 * This is only supported and used by translucent materials. 0 disables the blur.
+	 */
+	float TranslucentShadowBlurRadiusCm;
+
 	/** 
 	 * Interpolated worldspace position of this pixel, not including any world position offset or displacement.
 	 * Only valid if shader is compiled with NEEDS_WORLD_POSITION_EXCLUDING_SHADER_OFFSETS, otherwise just contains 0
@@ -4628,6 +4634,28 @@ half GetFloatFacingSign(FIsFrontFace bIsFrontFace)
 // NOTE: Forced on in development shaders because the Out-Of-Bounds Pixels visualizer uses it
 #define USE_WORLD_POSITION_EXCLUDING_SHADER_OFFSETS	((NEEDS_WORLD_POSITION_EXCLUDING_SHADER_OFFSETS || USE_DEVELOPMENT_SHADERS) && VF_SUPPORTS_WORLD_POSITION_SHADER_OFFSETS)
 
+// Light types enabled on the TranslucentShadowBlurRadius node (set by the material translators).
+#ifndef MATERIAL_TRANSLUCENT_SHADOW_BLUR_DIRECTIONAL_LIGHT
+#define MATERIAL_TRANSLUCENT_SHADOW_BLUR_DIRECTIONAL_LIGHT 0
+#endif
+#ifndef MATERIAL_TRANSLUCENT_SHADOW_BLUR_LOCAL_LIGHTS
+#define MATERIAL_TRANSLUCENT_SHADOW_BLUR_LOCAL_LIGHTS 0
+#endif
+
+// Project setting r.Translucent.UsesShadowBlurRadius
+#ifndef SUPPORT_SHADOW_BLUR_RADIUS_ON_FORWARD_LIT_TRANSLUCENT
+#define SUPPORT_SHADOW_BLUR_RADIUS_ON_FORWARD_LIT_TRANSLUCENT 0
+#endif
+
+// True when the shadows of a light type can be blurred, i.e. the material has a connected TranslucentShadowBlurRadius output with that light type enabled.
+// It is only used by translucent materials. Not by opaque and masked ones (including Single Layer Water).
+// HAVE_ rather than NUM_MATERIAL_OUTPUTS_: the legacy translator declares the output count for an unconnected node but emits no getter.
+#define MATERIAL_USES_TRANSLUCENT_SHADOW_BLUR_ANY_LIGHT (SUPPORT_SHADOW_BLUR_RADIUS_ON_FORWARD_LIT_TRANSLUCENT && MATERIALBLENDING_ANY_TRANSLUCENT && HAVE_GetTranslucentShadowBlurRadius0 > 0 && !SHADING_PATH_MOBILE)
+#define MATERIAL_USES_TRANSLUCENT_SHADOW_BLUR_DIRECTIONAL_LIGHT (MATERIAL_USES_TRANSLUCENT_SHADOW_BLUR_ANY_LIGHT && MATERIAL_TRANSLUCENT_SHADOW_BLUR_DIRECTIONAL_LIGHT)
+#define MATERIAL_USES_TRANSLUCENT_SHADOW_BLUR_LOCAL_LIGHTS (MATERIAL_USES_TRANSLUCENT_SHADOW_BLUR_ANY_LIGHT && MATERIAL_TRANSLUCENT_SHADOW_BLUR_LOCAL_LIGHTS)
+// True when FMaterialPixelParameters::TranslucentShadowBlurRadiusCm can be non zero. Nothing is compiled in when both light types are disabled.
+#define MATERIAL_USES_TRANSLUCENT_SHADOW_BLUR (MATERIAL_USES_TRANSLUCENT_SHADOW_BLUR_DIRECTIONAL_LIGHT || MATERIAL_USES_TRANSLUCENT_SHADOW_BLUR_LOCAL_LIGHTS)
+
 /** Initializes the subset of Parameters that was not set in GetMaterialPixelParameters. */
 void CalcMaterialParametersEx(
 	in out FMaterialPixelParameters Parameters,
@@ -4709,6 +4737,14 @@ void CalcMaterialParametersEx(
 	{
 		CalcPixelMaterialInputs(Parameters, PixelMaterialInputs);
 	}
+
+	// Evaluated after the pixel material inputs: the MIR translator stores custom outputs in Parameters during CalcPixelMaterialInputs,
+	// and the radius can rely on the final Parameters (e.g. WorldNormal).
+#if MATERIAL_USES_TRANSLUCENT_SHADOW_BLUR
+	Parameters.TranslucentShadowBlurRadiusCm = GetTranslucentShadowBlurRadius0(Parameters);
+#else
+	Parameters.TranslucentShadowBlurRadiusCm = 0;
+#endif
 }
 
 // convenience function to setup CalcMaterialParameters assuming we don't support TranslatedWorldPositionExcludingShaderOffsets

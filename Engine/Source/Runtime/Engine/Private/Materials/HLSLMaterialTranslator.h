@@ -459,6 +459,11 @@ protected:
 	uint32 bUsesVertexPosition : 1;
 	/** true if the material potentially manipulates any type of TexCoord for texture sampling */
 	uint32 bPotentiallyManipulateTexCoords : 1;
+	/** true once a TranslucentShadowBlurRadius node has been compiled (only one is allowed). */
+	uint32 bUsesTranslucentShadowBlurNode : 1;
+	/** Light types the TranslucentShadowBlurRadius node blurs the shadows of. */
+	uint32 bUsesTranslucentShadowBlurForDirectionalLights : 1;
+	uint32 bUsesTranslucentShadowBlurForLocalLights : 1;
 
 	uint32 bUsesTransformVector : 1;
 	// True if the current property requires last frame's information
@@ -964,6 +969,7 @@ protected:
 
 	virtual int32 TextureCoordinate(uint32 CoordinateIndex, bool UnMirrorU, bool UnMirrorV) override;
 	virtual void SetPotentiallyManipulateTexCoords() override;
+	virtual void SetTranslucentShadowBlur(bool bForDirectionalLights, bool bForLocalLights) override;
 
 	uint32 AcquireVTStackIndex(
 		const FMaterialVTSampleInfo& SampleInfo,

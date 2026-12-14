@@ -314,6 +314,8 @@ struct FHLSLMaterialTranslator::FEnvironmentDefines
 	bool bMaterialEnableTranslucentLocalLightShadow;
 	bool bMaterialEnableTranslucentHighQualityLocalLightShadow;
 	bool bMaterialEnableTranslucentHighQualityDirectionalLightShadow;
+	bool bMaterialTranslucentShadowBlurDirectionalLight;
+	bool bMaterialTranslucentShadowBlurLocalLights;
 	TArray<TObjectPtr<UMaterialParameterCollection>> ParameterCollections;
 
 	bool HasShadingModel(EMaterialShadingModel model) const
@@ -403,6 +405,8 @@ struct FHLSLMaterialTranslator::FEnvironmentDefines
 		Ar << bMaterialEnableTranslucentLocalLightShadow;
 		Ar << bMaterialEnableTranslucentHighQualityLocalLightShadow;
 		Ar << bMaterialEnableTranslucentHighQualityDirectionalLightShadow;
+		Ar << bMaterialTranslucentShadowBlurDirectionalLight;
+		Ar << bMaterialTranslucentShadowBlurLocalLights;
 		TArray<UObject*> ParameterCollectionObjects;
 		if (!Ar.IsLoading())
 		{
@@ -615,6 +619,9 @@ FHLSLMaterialTranslator::FHLSLMaterialTranslator(FMaterial* InMaterial,
 ,	bUsesPerInstanceRandomPS(false)
 ,	bUsesVertexPosition(false)
 ,	bPotentiallyManipulateTexCoords(false)
+,	bUsesTranslucentShadowBlurNode(false)
+,	bUsesTranslucentShadowBlurForDirectionalLights(false)
+,	bUsesTranslucentShadowBlurForLocalLights(false)
 ,	bUsesTransformVector(false)
 ,	bCompilingPreviousFrame(false)
 ,	bOutputsBasePassVelocities(true)
@@ -2396,8 +2403,12 @@ void FHLSLMaterialTranslator::GetMaterialEnvironment(EShaderPlatform InPlatform,
 	OutEnvironment.SetDefine(TEXT("MATERIAL_VIRTUALTEXTURE_FEEDBACK"), EnvironmentDefines->bMaterialVirtualTextureFeedback);
 
 	OutEnvironment.SetDefine(TEXT("MATERIAL_ENABLE_TRANSLUCENT_LOCAL_LIGHT_SHADOW"), EnvironmentDefines->bMaterialEnableTranslucentLocalLightShadow);
-	OutEnvironment.SetDefine(TEXT("MATERIAL_ENABLE_TRANSLUCENT_HIGH_QUALITY_LOCAL_LIGHT_SHADOW"), EnvironmentDefines->bMaterialEnableTranslucentHighQualityLocalLightShadow);
-	OutEnvironment.SetDefine(TEXT("MATERIAL_ENABLE_TRANSLUCENT_HIGH_QUALITY_DIRECTIONAL_LIGHT_SHADOW"), EnvironmentDefines->bMaterialEnableTranslucentHighQualityDirectionalLightShadow);
+	OutEnvironment.SetDefine(TEXT("MATERIAL_ENABLE_VSM_TRANSLUCENT_HIGH_QUALITY_LOCAL_LIGHT_SHADOW"), EnvironmentDefines->bMaterialEnableTranslucentHighQualityLocalLightShadow);
+	OutEnvironment.SetDefine(TEXT("MATERIAL_ENABLE_VSM_TRANSLUCENT_HIGH_QUALITY_DIRECTIONAL_LIGHT_SHADOW"), EnvironmentDefines->bMaterialEnableTranslucentHighQualityDirectionalLightShadow);
+
+	// Light types of the TranslucentShadowBlurRadius node (MATERIAL_USES_TRANSLUCENT_SHADOW_BLUR_* in MaterialTemplate.ush), see SetTranslucentShadowBlur.
+	OutEnvironment.SetDefine(TEXT("MATERIAL_TRANSLUCENT_SHADOW_BLUR_DIRECTIONAL_LIGHT"), EnvironmentDefines->bMaterialTranslucentShadowBlurDirectionalLight);
+	OutEnvironment.SetDefine(TEXT("MATERIAL_TRANSLUCENT_SHADOW_BLUR_LOCAL_LIGHTS"), EnvironmentDefines->bMaterialTranslucentShadowBlurLocalLights);
 
 	OutEnvironment.SetDefine(TEXT("MATERIAL_SAMPLES_CACHE"), Material->SamplesMaterialCache() || Material->IsDefaultMaterial());
 
@@ -6831,6 +6842,18 @@ void FHLSLMaterialTranslator::SetPotentiallyManipulateTexCoords()
 {
 	// This cannot be set from FHLSLMaterialTranslator::TextureCoordinate because it is called by texture sampling node for default UVs as coordinate index 0 for instance.
 	bPotentiallyManipulateTexCoords = true;
+}
+
+void FHLSLMaterialTranslator::SetTranslucentShadowBlur(bool bForDirectionalLights, bool bForLocalLights)
+{
+	if (bUsesTranslucentShadowBlurNode)
+	{
+		Errorf(TEXT("The material can contain only one Translucent Shadow Blur Radius node."));
+		return;
+	}
+	bUsesTranslucentShadowBlurNode = true;
+	bUsesTranslucentShadowBlurForDirectionalLights = bForDirectionalLights;
+	bUsesTranslucentShadowBlurForLocalLights = bForLocalLights;
 }
 
 uint32 FHLSLMaterialTranslator::AcquireVTStackIndex(
@@ -15538,6 +15561,8 @@ void FHLSLMaterialTranslator::PrepareEnvironmentDefines()
 	EnvironmentDefines->bMaterialEnableTranslucentLocalLightShadow = Material->AllowTranslucentLocalLightShadow();
 	EnvironmentDefines->bMaterialEnableTranslucentHighQualityLocalLightShadow = Material->GetTranslucentLocalLightShadowQuality() > 0;
 	EnvironmentDefines->bMaterialEnableTranslucentHighQualityDirectionalLightShadow = Material->GetTranslucentDirectionalLightShadowQuality() > 0;
+	EnvironmentDefines->bMaterialTranslucentShadowBlurDirectionalLight = bUsesTranslucentShadowBlurForDirectionalLights;
+	EnvironmentDefines->bMaterialTranslucentShadowBlurLocalLights = bUsesTranslucentShadowBlurForLocalLights;
 
 	// Count the number of VTStacks (each stack will allocate a feedback slot)
 	EnvironmentDefines->NumVirtualTextureSamples = VTStacks.Num();

@@ -1137,6 +1137,15 @@ class URendererSettings : public UDeveloperSettings
 		ConfigRestartRequired = true))
 		uint32 bSupportShadowedLocalLightOnTranslucent : 1;
 
+	/**
+	"Enable the Translucent Shadow Blur Radius material output on translucent materials using forward shading. Desktop renderer only (not supported on mobile)."
+	*/
+	UPROPERTY(config, EditAnywhere, Category = Optimizations, meta = (
+		ConsoleVariable = "r.Translucent.UsesShadowBlurRadius", DisplayName = "Support Shadow Blur Radius On Translucent Materials (When Using ForwardShading, non-mobile renderer)",
+		ToolTip = "Enable the Translucent Shadow Blur Radius material output on translucent materials using forward shading (blurred shadow map and virtual shadow map lookups).",
+		ConfigRestartRequired = true))
+		uint32 bSupportShadowBlurRadiusOnTranslucent : 1;
+
 	UPROPERTY(config, EditAnywhere, Category = Debugging, meta = (
 		ConsoleVariable = "r.GPUCrashDebugging", DisplayName = "Enable vendor specific and in-engine GPU crash analysis tools.",
 		ToolTip = "Enables vendor specific and in-engine GPU crash analysis tools.",

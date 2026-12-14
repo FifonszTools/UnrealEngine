@@ -1,0 +1,111 @@
+// Copyright Epic Games, Inc. All Rights Reserved.
+// Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
+
+#pragma once
+
+#include "BlueNoise.ush"
+
+// Per-pixel setup and extra shadow taps of the TranslucentShadowBlurRadius material output, which blurs the dynamic shadows (shadow maps and virtual shadow maps) received by translucent materials.
+// Shared by SubstrateForwardLighting.ush (Substrate materials) and GetForwardDirectLightingSplit in ForwardLightingCommon.ush (legacy materials).
+// Must be included after ForwardShadowingCommon.ush and after VirtualShadowMapProjectionCommon.ush when VIRTUAL_SHADOW_MAP.
+//
+// The first shadow tap is always taken at +Offset. When enabled, 3 more taps are taken and the 4 taps are averaged.
+// Offset has a length of Radius cm along the local tangent X/Y, with a blue noise rotation.
+struct FTranslucentShadowBlur
+{
+	bool bEnabled;					// Radius > 0: take the 3 extra taps and average the 4 taps.
+	float3 Offset;					// World space offset (cm) of the first tap. 0 when Radius is 0.
+	float3 ExtraTapOffsets[3];		// World space offsets (cm) of the 3 extra taps.
+};
+
+FTranslucentShadowBlur GetDisabledTranslucentShadowBlur()
+{
+	return (FTranslucentShadowBlur)0;
+}
+
+FTranslucentShadowBlur InitTranslucentShadowBlur(float RadiusCm, float3 TangentX, float3 TangentY, uint2 PixelPos)
+{
+	FTranslucentShadowBlur Out = GetDisabledTranslucentShadowBlur();
+	Out.bEnabled = RadiusCm > 0.0f;
+
+	if (Out.bEnabled)
+	{
+		// Same blue noise as the ScalarBlueNoise material expression (ViewScalarBlueNoise).
+		const float Angle = GetBlueNoiseScalar(View.BlueNoiseScalarTexture, View.BlueNoiseDimensions, View.BlueNoiseModuloMasks, PixelPos, View.StateFrameIndex) * (2.0f * PI);
+		float SinAngle, CosAngle;
+		sincos(Angle, SinAngle, CosAngle);
+		const float2 TangentOffset = RadiusCm * float2(CosAngle, SinAngle);
+
+		// The interpolated tangent basis is normalized so that the offset stays in cm.
+		const float3 T = normalize(TangentX);
+		const float3 B = normalize(TangentY);
+	
+		// First sample
+		Out.Offset = TangentOffset.x * T + TangentOffset.y * B;
+	
+		// Remaining samples, along each orthogonal directions, each with different scale.
+		const float3 OffsetRot90 = -TangentOffset.y * T + TangentOffset.x * B;
+		Out.ExtraTapOffsets[0] = -Out.Offset * 0.25f;
+		Out.ExtraTapOffsets[1] = OffsetRot90 * 0.5f;
+		Out.ExtraTapOffsets[2] = -OffsetRot90 * 0.75f;
+	}
+	return Out;
+}
+
+// Scene depth of a shadow tap: view depth is linear along the view forward vector, for both perspective and orthographic projections.
+float GetTranslucentShadowBlurSceneDepth(float SceneDepth, float3 Offset)
+{
+	return SceneDepth + dot(Offset, ResolvedView.ViewForward);
+}
+
+// The ApplyTranslucentShadowBlurXXX functions below take the shadow factor of the first tap (at ShadowBlur.Offset) and, when the blur is enabled, replace it by the average of the 4 taps. 
+// TranslatedWorldPosition and SceneDepth are base ones.
+
+// Directional light dynamic shadow maps (CSM).
+void ApplyTranslucentShadowBlurDirectionalLightCSM(inout float ShadowFactor, FTranslucentShadowBlur ShadowBlur, float3 TranslatedWorldPosition, float SceneDepth)
+{
+	BRANCH
+	if (ShadowBlur.bEnabled)
+	{
+		bool bUnused = false;
+		UNROLL
+		for (uint TapIndex = 0; TapIndex < 3; ++TapIndex)
+		{
+			const float3 TapOffset = ShadowBlur.ExtraTapOffsets[TapIndex];
+			ShadowFactor += ComputeDirectionalLightDynamicShadowing(TranslatedWorldPosition + TapOffset, GetTranslucentShadowBlurSceneDepth(SceneDepth, TapOffset), bUnused);
+		}
+		ShadowFactor *= 0.25f;
+	}
+}
+
+#if VIRTUAL_SHADOW_MAP
+// Directional light virtual shadow map (SampleVirtualShadowMapDirectional).
+void ApplyTranslucentShadowBlurDirectionalLightVSM(inout float ShadowFactor, FTranslucentShadowBlur ShadowBlur, int VirtualShadowMapId, float3 TranslatedWorldPosition)
+{
+	BRANCH
+	if (ShadowBlur.bEnabled)
+	{
+		UNROLL
+		for (uint TapIndex = 0; TapIndex < 3; ++TapIndex)
+		{
+			ShadowFactor += SampleVirtualShadowMapDirectional(VirtualShadowMapId, TranslatedWorldPosition + ShadowBlur.ExtraTapOffsets[TapIndex]).ShadowFactor;
+		}
+		ShadowFactor *= 0.25f;
+	}
+}
+
+// Local light virtual shadow map (SampleVirtualShadowMapLocal).
+void ApplyTranslucentShadowBlurLocalLightVSM(inout float ShadowFactor, FTranslucentShadowBlur ShadowBlur, int VirtualShadowMapId, float3 TranslatedWorldPosition)
+{
+	BRANCH
+	if (ShadowBlur.bEnabled)
+	{
+		UNROLL
+		for (uint TapIndex = 0; TapIndex < 3; ++TapIndex)
+		{
+			ShadowFactor += SampleVirtualShadowMapLocal(VirtualShadowMapId, TranslatedWorldPosition + ShadowBlur.ExtraTapOffsets[TapIndex]).ShadowFactor;
+		}
+		ShadowFactor *= 0.25f;
+	}
+}
+#endif // VIRTUAL_SHADOW_MAP

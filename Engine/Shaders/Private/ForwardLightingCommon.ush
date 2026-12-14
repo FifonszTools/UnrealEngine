@@ -32,21 +32,23 @@
 #ifndef MATERIAL_ENABLE_TRANSLUCENT_LOCAL_LIGHT_SHADOW
 #define MATERIAL_ENABLE_TRANSLUCENT_LOCAL_LIGHT_SHADOW 0
 #endif
-#ifndef MATERIAL_ENABLE_TRANSLUCENT_HIGH_QUALITY_LOCAL_LIGHT_SHADOW
-#define MATERIAL_ENABLE_TRANSLUCENT_HIGH_QUALITY_LOCAL_LIGHT_SHADOW 0
+#ifndef MATERIAL_ENABLE_VSM_TRANSLUCENT_HIGH_QUALITY_LOCAL_LIGHT_SHADOW
+#define MATERIAL_ENABLE_VSM_TRANSLUCENT_HIGH_QUALITY_LOCAL_LIGHT_SHADOW 0
 #endif
-#ifndef MATERIAL_ENABLE_TRANSLUCENT_HIGH_QUALITY_DIRECTIONAL_LIGHT_SHADOW
-#define MATERIAL_ENABLE_TRANSLUCENT_HIGH_QUALITY_DIRECTIONAL_LIGHT_SHADOW 0
+#ifndef MATERIAL_ENABLE_VSM_TRANSLUCENT_HIGH_QUALITY_DIRECTIONAL_LIGHT_SHADOW
+#define MATERIAL_ENABLE_VSM_TRANSLUCENT_HIGH_QUALITY_DIRECTIONAL_LIGHT_SHADOW 0
 #endif
 
 #if VIRTUAL_SHADOW_MAP
 #include "VirtualShadowMaps/VirtualShadowMapProjectionCommon.ush"
-#if SUPPORT_VSM_FOWARD_QUALITY > 0 || MATERIAL_ENABLE_TRANSLUCENT_HIGH_QUALITY_LOCAL_LIGHT_SHADOW || MATERIAL_ENABLE_TRANSLUCENT_HIGH_QUALITY_DIRECTIONAL_LIGHT_SHADOW
+#if SUPPORT_VSM_FOWARD_QUALITY > 0 || MATERIAL_ENABLE_VSM_TRANSLUCENT_HIGH_QUALITY_LOCAL_LIGHT_SHADOW || MATERIAL_ENABLE_VSM_TRANSLUCENT_HIGH_QUALITY_DIRECTIONAL_LIGHT_SHADOW
 #include "VirtualShadowMaps/VirtualShadowMapProjectionFilter.ush"
 #include "VirtualShadowMaps/VirtualShadowMapProjectionDirectional.ush"
 #include "VirtualShadowMaps/VirtualShadowMapProjectionSpot.ush"
 #endif // SUPPORT_VSM_FOWARD_QUALITY
 #endif // VIRTUAL_SHADOW_MAP
+
+#include "TranslucentShadowBlur.ush"
 
 #ifndef ENABLE_FORWARD_CLOUD_SHADOW
 #define ENABLE_FORWARD_CLOUD_SHADOW 0
@@ -139,9 +141,26 @@ FDeferredLightingSplit GetForwardDirectLightingSplit(
 	uint2 PixelPos,
 	uint GridIndex, float3 TranslatedWorldPosition, float3 CameraVector, FGBufferData GBufferData, float2 ScreenUV, uint PrimitiveId, uint EyeIndex, bool bExcludeMegaLights, float Dither, 
 	float InDirectionalLightCloudShadow, float3 InDirectionalLightAtmosphereTransmittance, inout float OutDirectionalLightShadow,
-	bool bSeparateMainDirLightLuminance, inout float3 SeparatedMainDirLightLuminance, bool bSkipDirLightVirtualShadowMapEvaluation)
+	bool bSeparateMainDirLightLuminance, inout float3 SeparatedMainDirLightLuminance, bool bSkipDirLightVirtualShadowMapEvaluation,
+	FTranslucentShadowBlur ShadowBlur)
 {
 	float4 DynamicShadowFactors = 1;
+
+	// Position and depth used for the dynamic shadow map (CSM / shadow maps) and virtual shadow map lookups of the directional and local lights below.
+	// Not used by VSM quality traces based on lights source size.
+	// Everything else (lighting, static shadowing, contact shadows) keeps using TranslatedWorldPosition.
+	// They only differ for translucent materials using the TranslucentShadowBlurRadius output with a non zero radius, for the light types enabled on the node (see MATERIAL_USES_TRANSLUCENT_SHADOW_BLUR_* in MaterialTemplate.ush).
+#if MATERIAL_USES_TRANSLUCENT_SHADOW_BLUR
+	const float ShadowSceneDepth = GetTranslucentShadowBlurSceneDepth(GBufferData.Depth, ShadowBlur.Offset);
+	const float3 ShadowTranslatedWorldPosition = TranslatedWorldPosition + ShadowBlur.Offset;
+	const float DirLightShadowSceneDepth = MATERIAL_USES_TRANSLUCENT_SHADOW_BLUR_DIRECTIONAL_LIGHT ? ShadowSceneDepth : GBufferData.Depth;
+	const float3 DirLightShadowTranslatedWorldPosition = MATERIAL_USES_TRANSLUCENT_SHADOW_BLUR_DIRECTIONAL_LIGHT ? ShadowTranslatedWorldPosition : TranslatedWorldPosition;
+	const float3 LocalLightShadowTranslatedWorldPosition = MATERIAL_USES_TRANSLUCENT_SHADOW_BLUR_LOCAL_LIGHTS ? ShadowTranslatedWorldPosition : TranslatedWorldPosition;
+#else
+	const float DirLightShadowSceneDepth = GBufferData.Depth;
+	const float3 DirLightShadowTranslatedWorldPosition = TranslatedWorldPosition;
+	const float3 LocalLightShadowTranslatedWorldPosition = TranslatedWorldPosition;
+#endif
 
 	#if MATERIALBLENDING_SOLID || MATERIALBLENDING_MASKED
 		DynamicShadowFactors = GetForwardDynamicShadowFactors(ScreenUV);
@@ -202,13 +221,24 @@ FDeferredLightingSplit GetForwardDirectLightingSplit(
 				GBufferData.PrecomputedShadowFactors.x = 1;
 			#endif
 			bool bUnused = false;
-			float DynamicShadowFactor = ComputeDirectionalLightDynamicShadowing(TranslatedWorldPosition, GBufferData.Depth, bUnused);
+			float DynamicShadowFactor = ComputeDirectionalLightDynamicShadowing(DirLightShadowTranslatedWorldPosition, DirLightShadowSceneDepth, bUnused);
+
+			#if MATERIAL_USES_TRANSLUCENT_SHADOW_BLUR_DIRECTIONAL_LIGHT
+			// Shadow blur of the shadow maps only when the directional light has no VSM, the VSM lookup below is blurred instead.
+			#if VIRTUAL_SHADOW_MAP
+			BRANCH
+			if (ForwardLightStruct.DirectionalLightVSM == INDEX_NONE)
+			#endif
+			{
+				ApplyTranslucentShadowBlurDirectionalLightCSM(DynamicShadowFactor, ShadowBlur, TranslatedWorldPosition, GBufferData.Depth);
+			}
+			#endif
 			
 			#if VIRTUAL_SHADOW_MAP
 			BRANCH
 			if ( !bSkipDirLightVirtualShadowMapEvaluation && ForwardLightStruct.DirectionalLightVSM != INDEX_NONE )
 			{
-				#if SUPPORT_VSM_FOWARD_QUALITY == 1 || MATERIAL_ENABLE_TRANSLUCENT_HIGH_QUALITY_DIRECTIONAL_LIGHT_SHADOW
+				#if SUPPORT_VSM_FOWARD_QUALITY == 1 || MATERIAL_ENABLE_VSM_TRANSLUCENT_HIGH_QUALITY_DIRECTIONAL_LIGHT_SHADOW
 				{
 					const FLightShaderParameters DirectionalLight = ConvertToLightShaderParameters(LightData);
 
@@ -231,8 +261,12 @@ FDeferredLightingSplit GetForwardDirectLightingSplit(
 				}
 				#else
 				{
-					FVirtualShadowMapSampleResult VirtualShadowMapSample = SampleVirtualShadowMapDirectional( ForwardLightStruct.DirectionalLightVSM, TranslatedWorldPosition );
-					DynamicShadowFactor *= VirtualShadowMapSample.ShadowFactor;
+					FVirtualShadowMapSampleResult VirtualShadowMapSample = SampleVirtualShadowMapDirectional( ForwardLightStruct.DirectionalLightVSM, DirLightShadowTranslatedWorldPosition );
+					float VSMDirLightDynamicShadowFactor = VirtualShadowMapSample.ShadowFactor;
+					#if MATERIAL_USES_TRANSLUCENT_SHADOW_BLUR_DIRECTIONAL_LIGHT
+					ApplyTranslucentShadowBlurDirectionalLightVSM(VSMDirLightDynamicShadowFactor, ShadowBlur, ForwardLightStruct.DirectionalLightVSM, TranslatedWorldPosition);
+					#endif
+					DynamicShadowFactor *= VSMDirLightDynamicShadowFactor;
 				}
 				#endif
 			}
@@ -322,7 +356,7 @@ FDeferredLightingSplit GetForwardDirectLightingSplit(
 		{
 			float DynamicShadowFactor = 1.f;
 			LightData.ShadowedBits = 1;
-			#if SUPPORT_VSM_FOWARD_QUALITY == 1 || MATERIAL_ENABLE_TRANSLUCENT_HIGH_QUALITY_LOCAL_LIGHT_SHADOW
+			#if SUPPORT_VSM_FOWARD_QUALITY == 1 || MATERIAL_ENABLE_VSM_TRANSLUCENT_HIGH_QUALITY_LOCAL_LIGHT_SHADOW
 			{
 				const FLightShaderParameters LocalLightShaderParameters = ConvertToLightShaderParameters(LightData);
 
@@ -345,8 +379,12 @@ FDeferredLightingSplit GetForwardDirectLightingSplit(
 			}
 			#else
 			{
-				FVirtualShadowMapSampleResult VirtualShadowMapSample = SampleVirtualShadowMapLocal(LocalLight.Internal.VirtualShadowMapId, TranslatedWorldPosition);
-				DynamicShadowFactor *= VirtualShadowMapSample.ShadowFactor;
+				FVirtualShadowMapSampleResult VirtualShadowMapSample = SampleVirtualShadowMapLocal(LocalLight.Internal.VirtualShadowMapId, LocalLightShadowTranslatedWorldPosition);
+				float VSMLocalLightDynamicShadowFactor = VirtualShadowMapSample.ShadowFactor;
+				#if MATERIAL_USES_TRANSLUCENT_SHADOW_BLUR_LOCAL_LIGHTS
+				ApplyTranslucentShadowBlurLocalLightVSM(VSMLocalLightDynamicShadowFactor, ShadowBlur, LocalLight.Internal.VirtualShadowMapId, TranslatedWorldPosition);
+				#endif
+				DynamicShadowFactor *= VSMLocalLightDynamicShadowFactor;
 			}
 			#endif
 

@@ -355,6 +355,7 @@
 #include "Materials/MaterialExpressionTemporalResponsivenessOutput.h"
 #include "Materials/MaterialExpressionOutlineLerp.h"
 #include "Materials/MaterialExpressionMotionVectorWorldOffsetOutput.h"
+#include "Materials/MaterialExpressionTranslucentShadowBlurRadius.h"
 #include "Materials/MaterialExpressionMainDirectionalLight.h"
 #include "EditorSupportDelegates.h"
 #if WITH_EDITOR
@@ -19147,6 +19148,78 @@ FString UMaterialExpressionMotionVectorWorldOffsetOutput::GetDisplayName() const
 {
 	return TEXT("MotionVectorWorldOffset");
 }
+#endif // WITH_EDITOR
+
+///////////////////////////////////////////////////////////////////////////////
+// UMaterialExpressionTranslucentShadowBlurRadius
+///////////////////////////////////////////////////////////////////////////////
+
+#if WITH_EDITOR
+
+UMaterialExpressionTranslucentShadowBlurRadius::UMaterialExpressionTranslucentShadowBlurRadius(const FObjectInitializer& ObjectInitializer)
+	: Super(ObjectInitializer)
+	, bEnableForDirectionalLight(true)
+	, bEnableForLocalLights(true)
+{
+#if WITH_EDITORONLY_DATA
+	MenuCategories.Add(LOCTEXT("Shading", "Shading"));
+	Outputs.Reset();
+#endif
+}
+
+int32 UMaterialExpressionTranslucentShadowBlurRadius::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+{
+	int32 CodeInput = Compiler->Constant(0.0f);
+
+	if (!IsMobilePlatform(Compiler->GetShaderPlatform()))
+	{
+		// Do not compile the input on mobile for some node that may not be supported, e.g. DistanceToNearestSurface.
+		if (OutputIndex == 0 && Radius.IsConnected())
+		{
+			CodeInput = Compiler->ValidCast(Radius.Compile(Compiler), MCT_Float1);
+			Compiler->SetTranslucentShadowBlur(bEnableForDirectionalLight, bEnableForLocalLights);
+		}
+	}
+
+	return Compiler->CustomOutput(this, OutputIndex, CodeInput);
+}
+
+void UMaterialExpressionTranslucentShadowBlurRadius::GetCaption(TArray<FString>& OutCaptions) const
+{
+	OutCaptions.Add(FString("Translucent Shadow Blur Radius"));
+}
+
+void UMaterialExpressionTranslucentShadowBlurRadius::GetExpressionToolTip(TArray<FString>& OutToolTip)
+{
+	ConvertToMultilineToolTip(TEXT("Blurs the dynamic shadows (shadow maps and virtual shadow maps) received by translucent materials, by sampling them at a blue noise rotated offset of Radius cm in the local tangent plane. 0 disables the blur. Desktop renderer only: not supported on mobile. Ignored on opaque and masked materials, and when r.Translucent.UsesShadowBlurRadius is 0."), 80, OutToolTip);
+}
+
+EMaterialValueType UMaterialExpressionTranslucentShadowBlurRadius::GetInputValueType(int32 InputIndex)
+{
+	if (InputIndex == 0)
+	{
+		return MCT_Float1;
+	}
+
+	check(false);
+	return MCT_Float1;
+}
+
+int32 UMaterialExpressionTranslucentShadowBlurRadius::GetNumOutputs() const
+{
+	return 1;
+}
+
+FString UMaterialExpressionTranslucentShadowBlurRadius::GetFunctionName() const
+{
+	return TEXT("GetTranslucentShadowBlurRadius");
+}
+
+FString UMaterialExpressionTranslucentShadowBlurRadius::GetDisplayName() const
+{
+	return TEXT("TranslucentShadowBlurRadius");
+}
+
 #endif // WITH_EDITOR
 
 #undef LOCTEXT_NAMESPACE

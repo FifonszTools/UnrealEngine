@@ -714,12 +714,12 @@ public:
 	UPROPERTY(EditAnywhere, Category = Translucency, AdvancedDisplay, meta = (DisplayName = "Allow Local Light Shadow"))
 	uint8 bAllowTranslucentLocalLightShadow : 1;
 
-	/** Set local light shadow quality received by translucent material. */
-	UPROPERTY(EditAnywhere, Category = Translucency, AdvancedDisplay, meta = (DisplayName = "Local Light Shadow Quality", UIMin = "0", UIMax = "1", ClampMin = "0", ClampMax = "1", SliderExponent = 1.0))
+	/** Set local light virtual shadow map (VSM) quality received by translucent material. Only used with virtual shadow maps. */
+	UPROPERTY(EditAnywhere, Category = Translucency, AdvancedDisplay, meta = (DisplayName = "VSM Translucent Local Light Shadow Quality", UIMin = "0", UIMax = "1", ClampMin = "0", ClampMax = "1", SliderExponent = 1.0))
 	float TranslucentLocalLightShadowQuality = 0;
 
-	/** Set directional light shadow quality received by translucent material. */
-	UPROPERTY(EditAnywhere, Category = Translucency, AdvancedDisplay, meta = (DisplayName = "Directional Light Shadow Quality", UIMin = "0", UIMax = "1", ClampMin = "0", ClampMax = "1", SliderExponent = 1.0))
+	/** Set directional light virtual shadow map (VSM) quality received by translucent material. Only used with virtual shadow maps. */
+	UPROPERTY(EditAnywhere, Category = Translucency, AdvancedDisplay, meta = (DisplayName = "VSM Translucent Directional Light Shadow Quality", UIMin = "0", UIMax = "1", ClampMin = "0", ClampMax = "1", SliderExponent = 1.0))
 	float TranslucentDirectionalLightShadowQuality = 0;
 
 	/**

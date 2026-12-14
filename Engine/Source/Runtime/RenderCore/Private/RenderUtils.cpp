@@ -2468,6 +2468,13 @@ static TAutoConsoleVariable<int32> CVarShadowedLocalLightsTranslucent(
 	TEXT("Enable shadow support on local lights for translucent surfaces."),
 	ECVF_ReadOnly | ECVF_RenderThreadSafe);
 
+static TAutoConsoleVariable<int32> CVarTranslucentUsesShadowBlurRadius(
+	TEXT("r.Translucent.UsesShadowBlurRadius"),
+	1,
+	TEXT("Enable support for the Translucent Shadow Blur Radius material output on translucent materials using forward shading (blurred shadow map and virtual shadow map lookups). ")
+	TEXT("When 0, the feature is compiled out of all shaders and the material output is ignored. Only supported by the desktop renderer, not by the mobile renderer."),
+	ECVF_ReadOnly | ECVF_RenderThreadSafe);
+
 static TAutoConsoleVariable<int32> CVarIESProfileTranslucent(
 	TEXT("r.Translucent.UsesIESProfiles"),
 	0,
@@ -2509,6 +2516,12 @@ bool GetTranslucentUsesLightRectLights()
 bool GetTranslucentUsesShadowedLocalLights()
 {
 	return CVarShadowedLocalLightsTranslucent.GetValueOnAnyThread() > 0;
+}
+
+bool GetTranslucentUsesShadowBlurRadius(FStaticShaderPlatform Platform)
+{
+	static FShaderPlatformCachedIniValue<int32> CVar(TEXT("r.Translucent.UsesShadowBlurRadius"));
+	return CVar.Get(Platform) && !IsMobilePlatform(Platform);
 }
 
 bool GetTranslucentUsesLightIESProfiles()

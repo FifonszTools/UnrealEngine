@@ -1406,6 +1406,11 @@ void GlobalBeginCompileShader(
 	}
 
 	{
+		const bool bTranslucentUsesShadowBlurRadius = GetTranslucentUsesShadowBlurRadius((EShaderPlatform)Target.Platform);
+		SET_SHADER_DEFINE(Input.Environment, SUPPORT_SHADOW_BLUR_RADIUS_ON_FORWARD_LIT_TRANSLUCENT, bTranslucentUsesShadowBlurRadius ? 1 : 0);
+	}
+
+	{
 		const bool bTranslucentUsesLightIESProfiles = GetTranslucentUsesLightIESProfiles();
 		SET_SHADER_DEFINE(Input.Environment, SUPPORT_IESPROFILE_ON_FORWARD_LIT_TRANSLUCENT, bTranslucentUsesLightIESProfiles ? 1 : 0);
 	}

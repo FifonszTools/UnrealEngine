@@ -1560,12 +1560,20 @@ void FPixelShaderInOut_MainPS(
 						const bool bExcludeMegaLights = false;
 						#endif
 
+						// Translucent shadow blur (TranslucentShadowBlurRadius material output), shared with the Substrate forward lighting.
+						#if MATERIAL_USES_TRANSLUCENT_SHADOW_BLUR
+						const FTranslucentShadowBlur ShadowBlur = InitTranslucentShadowBlur(MaterialParameters.TranslucentShadowBlurRadiusCm, float3(MaterialParameters.TangentToWorld[0]), float3(MaterialParameters.TangentToWorld[1]), uint2(In.SvPosition.xy));
+						#else
+						const FTranslucentShadowBlur ShadowBlur = GetDisabledTranslucentShadowBlur();
+						#endif
+
 						FDeferredLightingSplit ForwardDirectLighting = GetForwardDirectLightingSplit(
 							In.SvPosition.xy,
 							GridIndex, MaterialParameters.WorldPosition_CamRelative, MaterialParameters.CameraVector, GBuffer, NearestResolvedDepthScreenUV, MaterialParameters.PrimitiveId, EyeIndex, bExcludeMegaLights, Dither,
 							DirectionalLightCloudShadow, DirectionalLightAtmosphereTransmittance, DirectionalLightShadow,
 							bSeparateWaterMainDirLightLuminance, SeparatedWaterMainDirLightLuminance,
-							bSkipMainDirLightVirtualShadowMapEvaluation);
+							bSkipMainDirLightVirtualShadowMapEvaluation,
+							ShadowBlur);
 					
 						#if MATERIAL_SHADINGMODEL_THIN_TRANSLUCENT
 							if (bUseForwardDirectLightingDiffuse)

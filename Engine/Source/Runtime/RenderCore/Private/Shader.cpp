@@ -2598,6 +2598,15 @@ void ShaderMapAppendKey(EShaderPlatform Platform, FShaderKeyGenerator& KeyGen)
 	}
 
 	{
+		const bool bTranslucentUsesShadowBlurRadius = GetTranslucentUsesShadowBlurRadius(Platform);
+		if (bTranslucentUsesShadowBlurRadius)
+		{
+			KeyGen.AppendSeparator();
+			KeyGen.Append(TEXT("SHBLURTRANS"));
+		}
+	}
+
+	{
 		const bool bTranslucentUsesLightIESProfiles = GetTranslucentUsesLightIESProfiles();
 		if (bTranslucentUsesLightIESProfiles)
 		{

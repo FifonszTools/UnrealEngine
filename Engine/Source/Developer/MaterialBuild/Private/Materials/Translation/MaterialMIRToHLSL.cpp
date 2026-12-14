@@ -3688,8 +3688,8 @@ static void GetShaderCompilerEnvironment(const FMaterial* Material, const MIR::F
 	OutEnvironment.SetDefine(TEXT("NUM_CUSTOMIZED_UVS"), Material->GetNumCustomizedUVs());
 	OutEnvironment.SetDefine(TEXT("MATERIAL_PATH_TRACING_BUFFER_READ"), (uint32)CompilationOutput.UsedPathTracingBufferTextures);
 	OutEnvironment.SetDefine(TEXT("MATERIAL_ENABLE_TRANSLUCENT_LOCAL_LIGHT_SHADOW"), Material->AllowTranslucentLocalLightShadow());
-	OutEnvironment.SetDefine(TEXT("MATERIAL_ENABLE_TRANSLUCENT_HIGH_QUALITY_LOCAL_LIGHT_SHADOW"), Material->GetTranslucentLocalLightShadowQuality() > 0);
-	OutEnvironment.SetDefine(TEXT("MATERIAL_ENABLE_TRANSLUCENT_HIGH_QUALITY_DIRECTIONAL_LIGHT_SHADOW"), Material->GetTranslucentDirectionalLightShadowQuality() > 0);
+	OutEnvironment.SetDefine(TEXT("MATERIAL_ENABLE_VSM_TRANSLUCENT_HIGH_QUALITY_LOCAL_LIGHT_SHADOW"), Material->GetTranslucentLocalLightShadowQuality() > 0);
+	OutEnvironment.SetDefine(TEXT("MATERIAL_ENABLE_VSM_TRANSLUCENT_HIGH_QUALITY_DIRECTIONAL_LIGHT_SHADOW"), Material->GetTranslucentDirectionalLightShadowQuality() > 0);
 
 	// Same as legacy: post process materials not outputting alpha propagate it from the input holding SceneColor.
 	if (Material->GetMaterialDomain() == MD_PostProcess && !Material->GetBlendableOutputAlpha())
