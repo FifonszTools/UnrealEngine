@@ -4494,10 +4494,7 @@ TestPhysicsHook<epic_internal> := module:
 
         @experimental
         Test_UE_Collision_Material<epic_internal>()<suspends>:test_physics_result =
-            # Temp disabled: Known (UE-372408)
-            return Succeed(?AdditionalInfo := "Test_UE_Collision_Material is disabled skipping...")
-            <#
-			Ret := SpawnRestitutionTest()
+            Ret := SpawnRestitutionTest()
             if:
                 RetVals := Ret?
             then:
@@ -4519,7 +4516,6 @@ TestPhysicsHook<epic_internal> := module:
                 if(Sphere1MaxHeight <= Sphere2MaxHeight) then return Fail("Restitution combine mode didn't work. Sphere1MaxHeight: {Sphere1MaxHeight}, Sphere2MaxHeight: {Sphere2MaxHeight}")
                 return Succeed()
             return Fail("Failed to SpawnRestitutionTest")
-			#>
 
         # How the <epic_internal> ue_collision_material interacts when <public> collision_material API runs
         @experimental
