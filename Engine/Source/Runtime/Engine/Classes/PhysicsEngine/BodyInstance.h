@@ -4,6 +4,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Containers/ArrayView.h"
 #include "UObject/ObjectMacros.h"
 #include "UObject/Class.h"
 #include "Engine/EngineTypes.h"
@@ -157,6 +158,12 @@ public:
 	class UPrimitiveComponent* PrimitiveComp;
 	IPhysicsBodyInstanceOwner* BodyInstanceOwner;
 	UObject* SourceObject;
+	/**
+	 * Optional, indexed like Bodies as given to the constructor: bodies with different owners then share one batch and one physics write lock.
+	 * A null entry, or an empty view, falls back to BodyInstanceOwner / SourceObject, which the debug name always comes from.
+	 */
+	TConstArrayView<IPhysicsBodyInstanceOwner*> PerBodyOwners;
+	TConstArrayView<UObject*> PerBodySourceObjects;
 	FPhysScene* PhysScene;
 	FPhysicsAggregateHandle Aggregate;
 
@@ -177,7 +184,7 @@ public:
 	bool DisableQueryOnlyActors;
 
 	// Return to actor ref
-	void CreateActor_AssumesLocked(FBodyInstance* Instance, const FTransform& Transform) const;
+	void CreateActor_AssumesLocked(FBodyInstance* Instance, const FTransform& Transform, UObject* InSourceObject) const;
 	bool CreateShapes_AssumesLocked(FBodyInstance* Instance) const;
 
 	// Takes actor ref arrays.
@@ -188,6 +195,17 @@ public:
 protected:
 	void UpdateSimulatingAndBlendWeight();
 
+	IPhysicsBodyInstanceOwner* GetBodyInstanceOwner(int32 BodyIdx) const
+	{
+		IPhysicsBodyInstanceOwner* PerBodyOwner = PerBodyOwners.IsEmpty() ? nullptr : PerBodyOwners[BodyIdx];
+		return PerBodyOwner ? PerBodyOwner : BodyInstanceOwner;
+	}
+
+	UObject* GetSourceObject(int32 BodyIdx) const
+	{
+		UObject* PerBodySourceObject = PerBodySourceObjects.IsEmpty() ? nullptr : PerBodySourceObjects[BodyIdx];
+		return PerBodySourceObject ? PerBodySourceObject : SourceObject;
+	}
 };
 
 using FInitBodiesHelperBase = TInitBodiesHelperBase<FDefaultAllocator>;
@@ -1339,6 +1357,18 @@ public:
 
 	/** Get the current type of collision enabled for a particular shape */
 	ENGINE_API ECollisionEnabled::Type GetShapeCollisionEnabled(const int32 ShapeIndex) const;
+
+	/** Whether SetShapeCollisionEnabled has overridden the collision setting of any shape, see ShapeCollisionEnabled. */
+	bool HasShapeCollisionEnabledOverrides() const
+	{
+		return bShapeCollisionEnabledIsSet;
+	}
+
+	/**
+	 * Takes the per-shape collision overrides of Other, see SetShapeCollisionEnabled, as when this instance replaces Other
+	 * before its body exists. Applied to the shapes of a live body.
+	 */
+	ENGINE_API void CopyShapeCollisionEnabledOverrides(const FBodyInstance& Other);
 
 	/**  
 	 * Set Collision Profile Name (deferred)

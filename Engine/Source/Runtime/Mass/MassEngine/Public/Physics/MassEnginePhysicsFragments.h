@@ -6,8 +6,11 @@
 #include "Engine/EngineTypes.h"
 #include "Mass/EntityElementTypes.h"
 #include "Mass/ExternalSubsystemTraits.h"
+#include "Physics/MassPhysicsBodyInstanceOwnership.h"
+#include "Templates/SharedPointer.h"
 #include "UObject/NameTypes.h"
 #include "UObject/WeakInterfacePtr.h"
+#include "UObject/WeakObjectPtrTemplates.h"
 #include "MassEnginePhysicsFragments.generated.h"
 
 class FChaosUserDefinedEntity;
@@ -57,12 +60,21 @@ struct FMassPhysicsBodyInstanceFragment : public FMassFragment
 	}
 
 	/** Weak object pointer to the owning component. Validate before using BodyInstance and ChaosUserDefinedEntity,
-	 * as those shared pointers may outlive the owner and become semantically stale. */
+	 * as those pointers may outlive the owner and become semantically stale. */
 	UPROPERTY(VisibleAnywhere, Category = Physics)
 	TWeakObjectPtr<UObject> BodyInstanceOwnerObject;
 
 	/** Shared pointer to the BodyInstance created by the owning component. */
 	TSharedPtr<FBodyInstance> BodyInstance = nullptr;
+
+	/** Optional. Stamped on BodyInstance before its physics actor exists; valid while BodyInstanceOwnerObject is. */
+	IPhysicsBodyInstanceOwner* BodyInstanceOwner = nullptr;
+
+	/** Optional. Stamped on BodyInstance as its source object, else the owner's; valid while BodyInstanceOwnerObject is. */
+	UObject* SourceObject = nullptr;
+
+	/** Optional. Hears how the batch initializer left BodyInstance, on the game thread. */
+	FMassPhysicsBodyInstanceInitializedDelegate OnInitialized;
 
 	/**
 	 * Optional payload to associate with the created PhysicsObject
@@ -110,6 +122,17 @@ struct FMassPhysicsBodyInstanceInitializedTag : public FMassTag
 	GENERATED_BODY()
 };
 
+/**
+ * Tag for a body instance whose owner applies collision and dynamic changes to the live body itself.
+ * UMassPhysicsBodyInstanceReInitializer and UMassPhysicsBodyInstanceCollisionSettingsChangedProcessor leave such an
+ * entity initialized, so the body keeps its particle, velocity and sleep state across those changes.
+ */
+USTRUCT()
+struct FMassPhysicsBodyInstanceOwnerManagedTag : public FMassTag
+{
+	GENERATED_BODY()
+};
+
 USTRUCT()
 struct FMassPhysicsBodyInstancesInitializationRequestFragment : public FMassFragment
 {
@@ -126,6 +149,15 @@ struct FMassPhysicsBodyInstancesInitializationRequestFragment : public FMassFrag
 	/** Mandatory list of body instances to initialize */
 	TArray<TSharedPtr<FBodyInstance>> InstanceBodies;
 
+	/** Optional. Empty, or one per body instance: what each body belongs to and who hears its result. */
+	TArray<FMassPhysicsBodyInstanceOwnership> BodyInstanceOwnerships;
+
+	/**
+	 * Set when the instances carry FMassPhysicsBodyInstanceOwnerManagedTag. The batcher keeps such instances in requests of
+	 * their own, and the initializer keeps one that has a physics actor already instead of creating it again.
+	 */
+	bool bOwnerManaged = false;
+
 	/**
 	 * Optional interface pointer that will be provided to the BodyInstance initialization
 	 */
@@ -133,7 +165,7 @@ struct FMassPhysicsBodyInstancesInitializationRequestFragment : public FMassFrag
 	TObjectPtr<UPrimitiveComponent> PrimitiveComponent;
 
 	/**
-	 * Optional interface pointer that will be provided to the BodyInstance initialization.
+	 * Optional owner of every body whose ownership names none.
 	 * Stored as a TWeakInterfacePtr; check IsStale() before use.
 	 */
 	TWeakInterfacePtr<IPhysicsBodyInstanceOwner> BodyInstanceOwner;

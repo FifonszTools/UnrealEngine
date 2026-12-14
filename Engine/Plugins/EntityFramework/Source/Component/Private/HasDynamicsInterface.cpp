@@ -23,6 +23,8 @@
 
 #include <limits>
 
+// BH-RULE: Queued motion writes replay in call order; a transform then a velocity write reach Chaos in the same order as two calls on a live body.
+
 // The has_dynamics functions treat the physics bodies of a mesh part as one aggregate body: a single body with their
 // total mass, combined center of mass and combined inertia. With more than one body, a function reads or changes the
 // motion of the aggregate body (see BodyGroupDynamics.h).
@@ -272,12 +274,33 @@ namespace verse
 		if (bIsDynamic_ValueSet)
 		{
 			ApplyIsDynamicToBodies();
-			return;
 		}
+		else
+		{
+			// Nothing has written to the value yet, so initialize internal state to whatever the
+			// bodies were authored with.
+			IsDynamicInternal.Set(GetDynamicImpl(), this);
+		}
+	}
 
-		// Nothing has written to the value yet, so initialize internal state to whatever the
-		// bodies were authored with.
-		IsDynamicInternal.Set(GetDynamicImpl(), this);
+	// TODO: Take the write as a template and build the TFunction only when it is queued, so the direct path allocates nothing.
+	bool has_dynamics_impl::QueuePendingMotionWrite(TFunction<void()> Write)
+	{
+		if (!Owner->IsPhysicsBodyPending())
+		{
+			return false;
+		}
+		// Kept only where the write would reach a body once Mass creates it. The functions below change the dynamic bodies
+		// that have a physics body, so a part whose bodies are all kinematic, or none of which waits, takes the direct way.
+		const FAssociatedBodies Bodies = GetAssociatedRigidBodies(Owner);
+		const bool bAnyDynamic = Bodies.ContainsByPredicate([](const FVerseRigidBody* Body) { return Body->GetIsDynamic(); });
+		const bool bAnyPending = Bodies.ContainsByPredicate([](const FVerseRigidBody* Body) { return Body->IsPhysicsBodyPendingInMass(); });
+		if (!bAnyDynamic || !bAnyPending)
+		{
+			return false;
+		}
+		Owner->QueuePendingMotionWrite(MoveTemp(Write));
+		return true;
 	}
 
 	bool has_dynamics_impl::IsSupportedForNetworking() const
@@ -372,6 +395,11 @@ namespace verse
 			return;
 		}
 
+		if (QueuePendingMotionWrite([this, LinearImpulse]() { ApplyLinearImpulseImpl(LinearImpulse); }))
+		{
+			return;
+		}
+
 		// There's no FUnitConversion for N*s to kg*cm/s, but m to cm is equivalent (*100)
 		// N*s = (kg*m/s^2)*s = kg*m/s. *100 to become kg*cm/s
 		const FVector EngineLinearImpulse = VerseSpatialMath::ToFVector(LinearImpulse)
@@ -421,6 +449,11 @@ namespace verse
 	{
 		if (!PhysicsInputValidation::ValidateFinite(
 			Owner, TEXT("ApplyAngularImpulse"), TEXT("AngularImpulse"), AngularImpulse))
+		{
+			return;
+		}
+
+		if (QueuePendingMotionWrite([this, AngularImpulse]() { ApplyAngularImpulseImpl(AngularImpulse); }))
 		{
 			return;
 		}
@@ -506,6 +539,11 @@ namespace verse
 	{
 		if (!PhysicsInputValidation::ValidateFinite(
 			Owner, TEXT("SetLinearVelocity"), TEXT("LinearVelocity"), LinearVelocity))
+		{
+			return;
+		}
+
+		if (QueuePendingMotionWrite([this, LinearVelocity]() { SetLinearVelocityImpl(LinearVelocity); }))
 		{
 			return;
 		}
@@ -596,6 +634,11 @@ namespace verse
 			return;
 		}
 
+		if (QueuePendingMotionWrite([this, AngularVelocity]() { SetAngularVelocityImpl(AngularVelocity); }))
+		{
+			return;
+		}
+
 		// The conversion to engine units only reorders and negates components, so it cannot make a value non-finite.
 		// The input check above is enough for the single body case.
 		const FVector EngineAngularVelocity = VerseSpatialMath::ToAxisFVector(AngularVelocity);
@@ -650,6 +693,11 @@ namespace verse
 			return;
 		}
 
+		if (QueuePendingMotionWrite([this, Force]() { ApplyForceImpl(Force); }))
+		{
+			return;
+		}
+
 		const FVector EngineForce = VerseSpatialMath::ToFVector(Force)
 			* FUnitConversion::Convert(1.0f, EUnit::Newtons, EUnit::KilogramCentimetersPerSecondSquared);
 		if (!PhysicsInputValidation::ValidateCalculatedFinite(Owner, TEXT("ApplyForce"), EngineForce))
@@ -695,6 +743,11 @@ namespace verse
 	void has_dynamics_impl::ApplyTorqueImpl(::FVVector3 const& Torque)
 	{
 		if (!PhysicsInputValidation::ValidateFinite(Owner, TEXT("ApplyTorque"), TEXT("Torque"), Torque))
+		{
+			return;
+		}
+
+		if (QueuePendingMotionWrite([this, Torque]() { ApplyTorqueImpl(Torque); }))
 		{
 			return;
 		}
@@ -751,6 +804,11 @@ namespace verse
 				Owner, TEXT("ApplyLinearImpulseAtPosition"), TEXT("LinearImpulse"), LinearImpulse)
 			|| !PhysicsInputValidation::ValidateFinite(
 				Owner, TEXT("ApplyLinearImpulseAtPosition"), TEXT("Position"), Position))
+		{
+			return;
+		}
+
+		if (QueuePendingMotionWrite([this, LinearImpulse, Position]() { ApplyLinearImpulseAtPositionImpl(LinearImpulse, Position); }))
 		{
 			return;
 		}
@@ -812,6 +870,11 @@ namespace verse
 		if (!PhysicsInputValidation::ValidateFinite(Owner, TEXT("ApplyForceAtPosition"), TEXT("Force"), Force)
 			|| !PhysicsInputValidation::ValidateFinite(
 				Owner, TEXT("ApplyForceAtPosition"), TEXT("Position"), Position))
+		{
+			return;
+		}
+
+		if (QueuePendingMotionWrite([this, Force, Position]() { ApplyForceAtPositionImpl(Force, Position); }))
 		{
 			return;
 		}

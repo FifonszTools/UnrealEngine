@@ -6,6 +6,7 @@
 #include "Chaos/ChaosUserEntity.h"
 #include "Engine/World.h"
 #include "Mass/EntityFragments.h"
+#include "MassEnginePhysicsNotifications.h"
 #include "MassEngineTypes.h"
 #include "Mass/ExecutionContext.h"
 #include "MassSignalSubsystem.h"
@@ -13,16 +14,19 @@
 #include "Misc/HashBuilder.h"
 #include "Physics/Experimental/PhysScene_Chaos.h"
 #include "Physics/MassEnginePhysicsFragments.h"
+#include "Physics/MassEnginePhysicsUtils.h"
 #include "PhysicsEngine/BodyInstance.h"
 #include "PhysicsEngine/BodySetup.h"
-#include "PhysicsEngine/PhysicsObjectExternalInterface.h"
-#include "PhysicsProxy/SingleParticlePhysicsProxy.h"
+#include "PhysicsEngine/PhysicsBodyInstanceOwnerInterface.h"
 #include "VisualLogger/VisualLogger.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MassPhysicsProcessors)
 
 namespace UE::MassEngine::Private
 {
+// BH-RULE: TWeakObjectPtr::IsValid ignores MaybeUnreachable; GC sets Unreachable only after analysis, so a live object never reads invalid.
+// BH-RULE: The batcher and the initializer run in one Mass phase; no game-thread write lands between forming a request and initializing it.
+// BH-RULE: The batcher groups by the simulated and dynamic tags and checks bSimulatePhysics per body; the initializer's ensure is a diagnostic.
 enum class EBodyType : uint8
 {
 	Static,
@@ -37,6 +41,7 @@ enum class EBodyType : uint8
 UMassPhysicsBodyInstancesBatcher::UMassPhysicsBodyInstancesBatcher(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 	, EntityQuery(*this)
+	, OwnerManagedWithoutMeshQuery(*this)
 {
 	bRequiresGameThreadExecution = false;
 
@@ -54,6 +59,12 @@ void UMassPhysicsBodyInstancesBatcher::ConfigureQueries(const TSharedRef<FMassEn
 
 	// Init
 	EntityQuery.AddTagRequirement<FMassPhysicsBodyInstanceInitializedTag>(EMassFragmentPresence::None);
+
+	// An owner-managed body whose entity has no static mesh fragment: nothing above batches it.
+	OwnerManagedWithoutMeshQuery.AddRequirement<FMassPhysicsBodyInstanceFragment>(EMassFragmentAccess::ReadOnly);
+	OwnerManagedWithoutMeshQuery.AddConstSharedRequirement<FMassStaticMeshFragment>(EMassFragmentPresence::None);
+	OwnerManagedWithoutMeshQuery.AddTagRequirement<FMassPhysicsBodyInstanceOwnerManagedTag>(EMassFragmentPresence::All);
+	OwnerManagedWithoutMeshQuery.AddTagRequirement<FMassPhysicsBodyInstanceInitializedTag>(EMassFragmentPresence::None);
 
 	// Create the batching entity and link it but let the UMassPhysicsBodyInstancesBatchInitializer initialize the instances
 	FMassElementBitSet Bitset;
@@ -73,6 +84,7 @@ void UMassPhysicsBodyInstancesBatcher::Execute(FMassEntityManager& EntityManager
 		uint32 InstanceCount = 0;
 		uint32 CurrentInstanceIndex = 0;
 		EBodyType BodyType = EBodyType::Static;
+		bool bOwnerManaged = false;
 	};
 
 	struct FBatches
@@ -88,6 +100,7 @@ void UMassPhysicsBodyInstancesBatcher::Execute(FMassEntityManager& EntityManager
 		[&Batches](const FMassStaticMeshFragment& StaticMeshFragment
 			, const FMassPhysicsCollisionSettingsFragment* CollisionSettingsFragment
 			, const EBodyType BodyType
+			, const bool bOwnerManaged
 			, const bool bCreateIfNotFound
 			, FMassEntityHandle* OutRequestEntity = nullptr) -> FBatchInfo*
 		{
@@ -101,9 +114,9 @@ void UMassPhysicsBodyInstancesBatcher::Execute(FMassEntityManager& EntityManager
 				Batch = &Batches.Emplace_GetRef(CollisionSettingsFragment);
 			}
 
-			// Build the source shared fragment hash
+			// Build the source shared fragment hash. Owner-managed instances get requests of their own: bOwnerManaged is per request.
 			FHashBuilder HashBuilder;
-			HashBuilder << &StaticMeshFragment << BodyType;
+			HashBuilder << &StaticMeshFragment << BodyType << bOwnerManaged;
 
 			// Find if the batch info already exists, if not add it
 			FBatchInfo* BatchInfo;
@@ -117,6 +130,7 @@ void UMassPhysicsBodyInstancesBatcher::Execute(FMassEntityManager& EntityManager
 				Index = Batch->BatchInfos.Num();
 				BatchInfo = &Batch->BatchInfos.Emplace_GetRef(FBatchInfo{.StaticMeshFragment = StaticMeshFragment, .SourceSharedFragmentHash = HashBuilder.GetHash()});
 				BatchInfo->BodyType = BodyType;
+				BatchInfo->bOwnerManaged = bOwnerManaged;
 			}
 			else
 			{
@@ -144,9 +158,10 @@ void UMassPhysicsBodyInstancesBatcher::Execute(FMassEntityManager& EntityManager
 				: Context.DoesArchetypeHaveTag<FMassPhysicsDynamicBodyTag>() ?
 				EBodyType::NonSimulatedDynamic
 				: EBodyType::Static;
+			const bool bOwnerManaged = Context.DoesArchetypeHaveTag<FMassPhysicsBodyInstanceOwnerManagedTag>();
 
 			// Find the batch matching the shared fragment
-			FBatchInfo* BatchInfo = RetrieveBatchInfo(StaticMeshFragment, ColliderFragment, BodyType, /*bCreateIfNotFound*/true);
+			FBatchInfo* BatchInfo = RetrieveBatchInfo(StaticMeshFragment, ColliderFragment, BodyType, bOwnerManaged, /*bCreateIfNotFound*/true);
 			checkf(BatchInfo, TEXT("Expecting the batch to be created"));
 			BatchInfo->InstanceCount += Context.GetNumEntities();
 		});
@@ -173,9 +188,10 @@ void UMassPhysicsBodyInstancesBatcher::Execute(FMassEntityManager& EntityManager
 				bSimulated ? EBodyType::SimulatedDynamic
 				: bDynamic ? EBodyType::NonSimulatedDynamic
 				: EBodyType::Static;
+			const bool bOwnerManaged = Context.DoesArchetypeHaveTag<FMassPhysicsBodyInstanceOwnerManagedTag>();
 
 			FMassEntityHandle RequestEntityHandle;
-			FBatchInfo* BatchInfo = RetrieveBatchInfo(StaticMeshFragment, ColliderFragment, BodyType, /*bCreateIfNotFound*/false, &RequestEntityHandle);
+			FBatchInfo* BatchInfo = RetrieveBatchInfo(StaticMeshFragment, ColliderFragment, BodyType, bOwnerManaged, /*bCreateIfNotFound*/false, &RequestEntityHandle);
 			checkf(BatchInfo, TEXT("Expecting the batch to be created"));
 			checkf(BatchInfo->BodyType == BodyType, TEXT("Expecting the batch to be created"));
 			uint32& InstanceIndex = BatchInfo->CurrentInstanceIndex;
@@ -187,7 +203,9 @@ void UMassPhysicsBodyInstancesBatcher::Execute(FMassEntityManager& EntityManager
 			RequestFragment.Transforms.Reserve(BatchInfo->InstanceCount);
 			RequestFragment.InstanceBodies.Reserve(BatchInfo->InstanceCount);
 			RequestFragment.ChaosUserDefinedEntity.Reserve(BatchInfo->InstanceCount);
+			RequestFragment.BodyInstanceOwnerships.Reserve(BatchInfo->InstanceCount);
 			RequestFragment.bDynamic = BodyType != EBodyType::Static;
+			RequestFragment.bOwnerManaged = bOwnerManaged;
 
 			UE_VLOG_UELOGF(this, LogMassEngine, Log, "Created initialization request for %d %ls body instances using mesh: %ls"
 				, BatchInfo->InstanceCount
@@ -215,12 +233,20 @@ void UMassPhysicsBodyInstancesBatcher::Execute(FMassEntityManager& EntityManager
 					verifyf(RequestFragment.ChaosUserDefinedEntity.Add(BodyInstanceFragments[*EntityIt].ChaosUserDefinedEntity) == InstanceIndex
 						, TEXT("Expecting the added index to match the current instance"));
 
+					const FMassPhysicsBodyInstanceFragment& BodyInstanceFragment = BodyInstanceFragments[*EntityIt];
+					verifyf(RequestFragment.BodyInstanceOwnerships.Add(FMassPhysicsBodyInstanceOwnership{
+							.Owner = BodyInstanceFragment.BodyInstanceOwner
+							, .SourceObject = BodyInstanceFragment.SourceObject
+							, .LivenessObject = BodyInstanceFragment.BodyInstanceOwnerObject
+							, .OnInitialized = BodyInstanceFragment.OnInitialized}) == InstanceIndex
+						, TEXT("Expecting the added index to match the current instance"));
+
 					ensure(bSimulated == RequestFragment.InstanceBodies[InstanceIndex]->bSimulatePhysics);
 					InstanceIndex++;
 				}
 				else
 				{
-					UE_LOGF(LogMassEngine, Warning, "Skipped instance: BodyInstanceOwnerObject is no longer valid. Removing stale fragment.");
+					UE_LOGF(LogMassEngine, Warning, "Skipped instance: its owner is no longer valid. Removing stale fragment.");
 					Context.Defer().RemoveFragment<FMassPhysicsBodyInstanceFragment>(Context.GetEntity(*EntityIt));
 				}
 
@@ -229,6 +255,37 @@ void UMassPhysicsBodyInstancesBatcher::Execute(FMassEntityManager& EntityManager
 				// entities this prevents an infinite retry (the owner is destroyed and IsValid() will never return true again).
 				Context.Defer().AddTag<FMassPhysicsBodyInstanceInitializedTag>(Context.GetEntity(*EntityIt));
 			}
+		});
+
+	// Nothing above visits an entity without a static mesh fragment, so an owner-managed body on one would wait forever.
+	// Its owner hears that now and creates the body itself; the tag keeps the entity out of later runs.
+	OwnerManagedWithoutMeshQuery.ForEachEntityChunk(ExecutionContext,
+		[this](FMassExecutionContext& Context)
+		{
+			const TConstArrayView<FMassPhysicsBodyInstanceFragment> BodyInstanceFragments = Context.GetFragmentView<FMassPhysicsBodyInstanceFragment>();
+
+			TArray<UE::MassEngine::Physics::FBodyInstanceInitializationNotification> Notifications;
+			Notifications.Reserve(Context.GetNumEntities());
+			for (FMassExecutionContext::FEntityIterator EntityIt = Context.CreateEntityIterator(); EntityIt; ++EntityIt)
+			{
+				const FMassPhysicsBodyInstanceFragment& BodyInstanceFragment = BodyInstanceFragments[*EntityIt];
+				if (!BodyInstanceFragment.BodyInstanceOwnerObject.IsValid()) // -BH
+				{
+					UE_LOGF(LogMassEngine, Warning, "Skipped instance: its owner is no longer valid. Removing stale fragment.");
+					Context.Defer().RemoveFragment<FMassPhysicsBodyInstanceFragment>(Context.GetEntity(*EntityIt));
+				}
+				else
+				{
+					UE_VLOG_UELOGF(this, LogMassEngine, Log, "Owner-managed body instance on an entity without a static mesh fragment. Its owner creates the body");
+					if (BodyInstanceFragment.BodyInstance.IsValid() && BodyInstanceFragment.OnInitialized.IsBound())
+					{
+						Notifications.Add({.Ownership = {.LivenessObject = BodyInstanceFragment.BodyInstanceOwnerObject, .OnInitialized = BodyInstanceFragment.OnInitialized}
+							, .BodyInstance = BodyInstanceFragment.BodyInstance, .Result = EMassPhysicsBodyInstanceInitializationResult::NoBodySetup});
+					}
+				}
+				Context.Defer().AddTag<FMassPhysicsBodyInstanceInitializedTag>(Context.GetEntity(*EntityIt));
+			}
+			UE::MassEngine::Physics::NotifyBodyInstanceOwners(Context, MoveTemp(Notifications));
 		});
 }
 
@@ -268,6 +325,7 @@ void UMassPhysicsBodyInstancesBatchInitializer::Execute(FMassEntityManager& Enti
 
 			TArray<FMassEntityHandle> EntitiesToDestroy;
 			EntitiesToDestroy.Reserve(Context.GetNumEntities());
+			TArray<UE::MassEngine::Physics::FBodyInstanceInitializationNotification> Notifications;
 
 			for (FMassExecutionContext::FEntityIterator EntityIt = Context.CreateEntityIterator(); EntityIt; ++EntityIt)
 			{
@@ -275,10 +333,10 @@ void UMassPhysicsBodyInstancesBatchInitializer::Execute(FMassEntityManager& Enti
 
 				FMassPhysicsBodyInstancesInitializationRequestFragment& RequestFragment = RequestFragments[*EntityIt];
 				const int32 NumBodies = RequestFragment.InstanceBodies.Num();
-				if (!ensureMsgf(NumBodies > 0
-					, TEXT("Initialization request fragment was created with an empty list for body instances."
-						" Make sure all code paths properly fill the request.")))
+				if (NumBodies == 0)
 				{
+					// The batcher leaves out every instance whose owner is gone, so a request can hold no body at all.
+					UE_VLOG_UELOGF(this, LogMassEngine, Log, "Initialization request has no body instances left. Ignoring the request");
 					continue;
 				}
 
@@ -298,148 +356,142 @@ void UMassPhysicsBodyInstancesBatchInitializer::Execute(FMassEntityManager& Enti
 					continue;
 				}
 
+				const int32 NumOwnerships = RequestFragment.BodyInstanceOwnerships.Num();
+				if (!ensureMsgf(NumOwnerships == 0 || NumOwnerships == NumBodies
+					, TEXT("Initialization request fragment has %d ownerships for %d body instances. Provide one per instance or none."), NumOwnerships, NumBodies))
+				{
+					continue;
+				}
+
+				TArray<FBodyInstance*> Bodies;
+				Bodies.Reserve(NumBodies);
+				EBodyType CommonBodyType = RequestFragment.bDynamic ? EBodyType::NonSimulatedDynamic : EBodyType::Static;
+				for (const TSharedPtr<FBodyInstance>& Instance : RequestFragment.InstanceBodies)
+				{
+					Bodies.Add(Instance.Get());
+					if (Instance.IsValid() && Instance->bSimulatePhysics && CommonBodyType == EBodyType::NonSimulatedDynamic)
+					{
+						CommonBodyType = EBodyType::SimulatedDynamic;
+					}
+				}
+				// One helper creates the batch in one mode, so a simulated instance in a static batch would come out static.
+				for (const FBodyInstance* Instance : Bodies)
+				{
+					ensure(Instance == nullptr || Instance->bSimulatePhysics == (CommonBodyType == EBodyType::SimulatedDynamic)); // -BH
+				}
+				// A body whose ownership names no owner falls back to the request's; with that one gone it is not created, the others go on.
+				// Garbage counts as gone: Get() gives null for it already.
+				const bool bRequestOwnerGone = RequestFragment.BodyInstanceOwner.IsStale(/*bEvenIfPendingKill*/true);
+				TArray<int32> BodiesWithoutOwner;
+				if (NumOwnerships > 0 && bRequestOwnerGone)
+				{
+					for (int32 BodyIndex = 0; BodyIndex < NumBodies; ++BodyIndex)
+					{
+						const FMassPhysicsBodyInstanceOwnership& Ownership = RequestFragment.BodyInstanceOwnerships[BodyIndex];
+						if (Ownership.Owner == nullptr && Bodies[BodyIndex] != nullptr && !Ownership.IsStale())
+						{
+							Bodies[BodyIndex] = nullptr;
+							BodiesWithoutOwner.Add(BodyIndex);
+						}
+					}
+					if (!BodiesWithoutOwner.IsEmpty())
+					{
+						UE_VLOG_UELOGF(this, LogMassEngine, Log, "Specified instance's owner is no longer valid. %d bodies have no owner of their own and are not created", BodiesWithoutOwner.Num());
+					}
+				}
+
+				TArray<EMassPhysicsBodyInstanceInitializationResult> Results;
+				Results.Init(EMassPhysicsBodyInstanceInitializationResult::Skipped, NumBodies);
+
 				const UStaticMesh* Mesh = RequestFragment.StaticMesh.Get();
-				if (Mesh == nullptr)
+				UBodySetup* BodySetup = Mesh != nullptr ? Mesh->GetBodySetup() : nullptr;
+				FPhysScene* PhysScene = GetWorld()->GetPhysicsScene();
+				if (BodySetup == nullptr) // -BH
 				{
-					UE_VLOG_UELOGF(this, LogMassEngine, Log, "Specified mesh is no longer valid. Ignoring the request");
-					continue;
+					// Every owner hears it: a body waiting on Mass must not wait forever.
+					UE_VLOG_UELOGF(this, LogMassEngine, Log, "%ls. Ignoring the request", Mesh == nullptr ? TEXT("Specified mesh is no longer valid") : TEXT("Invalid BodySetup in the specified mesh"));
+					for (EMassPhysicsBodyInstanceInitializationResult& Result : Results)
+					{
+						Result = EMassPhysicsBodyInstanceInitializationResult::NoBodySetup;
+					}
 				}
-
-				UBodySetup* BodySetup = Mesh->GetBodySetup();
-				if (BodySetup == nullptr)
-				{
-					UE_VLOG_UELOGF(this, LogMassEngine, Log, "Invalid BodySetup in the specified mesh. Ignoring the request");
-					continue;
-				}
-
-				if (RequestFragment.BodyInstanceOwner.IsStale())
+				else if (NumOwnerships == 0 && bRequestOwnerGone)
 				{
 					UE_VLOG_UELOGF(this, LogMassEngine, Log, "Specified instance's owner is no longer valid. Ignoring the request");
 					continue;
 				}
-
-				// Sanitized array does not contain any nulls
-				TArray<FBodyInstance*> InstanceBodiesSanitized;
-				InstanceBodiesSanitized.Reserve(NumBodies);
-
-				TArray<FTransform> Transforms;
-				Transforms.Reserve(NumBodies);
-
-				EBodyType CommonBodyType = RequestFragment.bDynamic ? EBodyType::NonSimulatedDynamic : EBodyType::Static;
-				for (int32 BodyIndex = 0; BodyIndex < NumBodies; ++BodyIndex)
+				else if (PhysScene == nullptr)
 				{
-					if (const TSharedPtr<FBodyInstance>& Instance = RequestFragment.InstanceBodies[BodyIndex])
+					// A world without a physics scene gives the owners no body either; they hear it rather than wait.
+					UE_VLOG_UELOGF(this, LogMassEngine, Log, "The world has no physics scene. No body is created");
+					for (EMassPhysicsBodyInstanceInitializationResult& Result : Results)
 					{
-						if (Instance->bSimulatePhysics
-							&& CommonBodyType == EBodyType::NonSimulatedDynamic)
-						{
-							CommonBodyType = EBodyType::SimulatedDynamic;
-						}
-						ensure((CommonBodyType == UE::MassEngine::Private::EBodyType::Static && !Instance->bSimulatePhysics)
-							|| (CommonBodyType == UE::MassEngine::Private::EBodyType::SimulatedDynamic && Instance->bSimulatePhysics)
-							|| (CommonBodyType == UE::MassEngine::Private::EBodyType::NonSimulatedDynamic && !Instance->bSimulatePhysics));
-
-						// We need clean up existing static body when getting initialized again with different settings
-						if (Instance->IsValidBodyInstance())
-						{
-							Instance->TermBody();
-						}
-
-						// Instances transforms are in global space
-						const FTransform InstanceTM = FTransform(RequestFragment.Transforms[BodyIndex]);
-
-						// Skip bodies if associated transform is not valid (e.g., scale too small, NaN, mirroring)
-						const bool bTransformIsValid = Instance->ValidateTransform(InstanceTM, TEXT("batch initializer skipped that instance"), BodySetup);
-						if (bTransformIsValid)
-						{
-							if (!Instance->GetOverrideWalkableSlopeOnInstance())
-							{
-								Instance->SetWalkableSlopeOverride(BodySetup->WalkableSlopeOverride, false);
-							}
-							InstanceBodiesSanitized.Add(Instance.Get());
-
-							Transforms.Add(InstanceTM);
-						}
+						Result = EMassPhysicsBodyInstanceInitializationResult::NotCreated;
 					}
 				}
-
-				if (InstanceBodiesSanitized.Num() > 0)
+				else
 				{
-					if (RequestFragment.bDynamic)
+					TArray<FChaosUserDefinedEntity*> UserDefinedEntities;
+					UserDefinedEntities.Reserve(RequestFragment.ChaosUserDefinedEntity.Num());
+					for (const TSharedPtr<FChaosUserDefinedEntity>& UserDefinedEntity : RequestFragment.ChaosUserDefinedEntity)
 					{
-						const FInitBodySpawnParams SpawnParams(
-							/*bStaticPhysics*/false,
-							/*bPhysicsTypeDeterminesSimulation*/false);
-
-						constexpr bool bCompileStatic = false;
-						FInitBodiesHelper<bCompileStatic> InitBodyHelper(InstanceBodiesSanitized
-							, Transforms
-							, BodySetup
-							, /*UPrimitiveComponent*/RequestFragment.PrimitiveComponent
-							, GetWorld()->GetPhysicsScene()
-							, SpawnParams
-							, SpawnParams.Aggregate
-							, RequestFragment.BodyInstanceOwner.Get());
-						InitBodyHelper.InitBodies();
-					}
-					else
-					{
-						constexpr bool bCompileStatic = true;
-						FInitBodiesHelper<bCompileStatic> InitBodiesHelper(InstanceBodiesSanitized
-							, Transforms
-							, BodySetup
-							, /*UPrimitiveComponent*/RequestFragment.PrimitiveComponent
-							, GetWorld()->GetPhysicsScene()
-							, FInitBodySpawnParams(/*UPrimitiveComponent*/RequestFragment.PrimitiveComponent)
-							, FPhysicsAggregateHandle()
-							, RequestFragment.BodyInstanceOwner.Get());
-						InitBodiesHelper.InitBodies();
+						UserDefinedEntities.Add(UserDefinedEntity.Get());
 					}
 
-					UE_VLOG_UELOGF(this, LogMassEngine, Log, "Initialized %d %ls body instances using mesh: %ls"
+					// An owner-managed body is never created twice: its owner writes later changes to the live body.
+					const int32 NumInitializedBodies = UE::MassEngine::Physics::InitializeBodyInstances(*PhysScene, BodySetup
+						, UE::MassEngine::Physics::FBodyInstancesInitializationParams{
+							.Bodies = Bodies
+							, .Transforms = RequestFragment.Transforms
+							, .Ownerships = RequestFragment.BodyInstanceOwnerships
+							, .UserDefinedEntities = UserDefinedEntities
+							, .OutResults = Results
+							, .PrimitiveComponent = RequestFragment.PrimitiveComponent
+							, .BodyInstanceOwner = RequestFragment.BodyInstanceOwner.Get()
+							, .bDynamic = RequestFragment.bDynamic
+							, .bKeepInitializedBodies = RequestFragment.bOwnerManaged});
+					for (const int32 BodyIndex : BodiesWithoutOwner)
+					{
+						Results[BodyIndex] = EMassPhysicsBodyInstanceInitializationResult::NotCreated;
+					}
+
+					UE_VLOG_UELOGF(this, LogMassEngine, Log, "Initialized %d of %d %ls body instances using mesh: %ls"
+						, NumInitializedBodies
 						, NumBodies
 						, CommonBodyType == EBodyType::SimulatedDynamic ? TEXT("simulated dynamic") : CommonBodyType == EBodyType::NonSimulatedDynamic ? TEXT("non-simulated dynamic") : TEXT("static")
 						, *GetPathNameSafe(Mesh));
+				}
 
-					const TArray<TSharedPtr<FChaosUserDefinedEntity>>& UserDefinedEntityList = RequestFragment.ChaosUserDefinedEntity;
-					if (RequestFragment.ChaosUserDefinedEntity.Num() > 0)
+				// Every owner hears once per processed body, created or not. Reported outside the physics write lock: an owner may take its own.
+				for (int32 BodyIndex = 0; BodyIndex < NumOwnerships; ++BodyIndex)
+				{
+					const FMassPhysicsBodyInstanceOwnership& Ownership = RequestFragment.BodyInstanceOwnerships[BodyIndex];
+					const TSharedPtr<FBodyInstance>& Instance = RequestFragment.InstanceBodies[BodyIndex];
+					if (Results[BodyIndex] == EMassPhysicsBodyInstanceInitializationResult::Skipped || !Instance.IsValid())
 					{
-						const bool bSharedUserDefinedEntity = UserDefinedEntityList.Num() == 1 && RequestFragment.InstanceBodies.Num() > 1;
-						if (bSharedUserDefinedEntity)
-						{
-							TArray<Chaos::FPhysicsObject*> PhysicsObjects;
-							PhysicsObjects.Reserve(RequestFragment.InstanceBodies.Num());
-							for (const TSharedPtr<FBodyInstance>& InstancedBody : RequestFragment.InstanceBodies)
-							{
-								if (Chaos::FPhysicsObject* PhysicsObject = InstancedBody && InstancedBody->GetPhysicsActor() ? InstancedBody->GetPhysicsActor()->GetPhysicsObject() : nullptr)
-								{
-									PhysicsObjects.Add(PhysicsObject);
-								}
-							}
-							FPhysicsObjectExternalInterface::LockWrite(PhysicsObjects)->SetUserDefinedEntity(PhysicsObjects, UserDefinedEntityList[0].Get());
-						}
-						else if (ensureMsgf(UserDefinedEntityList.Num() == RequestFragment.InstanceBodies.Num()
-							, TEXT("UserDefinedEntity should be shared or its count should match the number of body instances")))
-						{
-							FLockedWritePhysicsObjectExternalInterface Interface = FPhysicsObjectExternalInterface::LockWrite(GetWorld()->GetPhysicsScene());
-							int32 Index = 0;
-							for (const TSharedPtr<FBodyInstance>& InstancedBody : RequestFragment.InstanceBodies)
-							{
-								if (UserDefinedEntityList[Index])
-								{
-									if (Chaos::FPhysicsObject* PhysicsObject = InstancedBody && InstancedBody->GetPhysicsActor() ? InstancedBody->GetPhysicsActor()->GetPhysicsObject() : nullptr)
-									{
-										Interface->SetUserDefinedEntity({PhysicsObject}, UserDefinedEntityList[Index].Get());
-									}
-								}
-								Index++;
-							}
-						}
+						continue;
 					}
+					// An owner that went away since the body was initialized, or whose delegate expired, hears nothing; a body it got is
+					// reported to no one, which terminates it. A body whose delegate was never bound stays with the entity.
+					// -BH
+					const bool bOwnerGone = Ownership.IsStale() || (Ownership.OnInitialized.GetHandle().IsValid() && !Ownership.OnInitialized.IsBound());
+					if (bOwnerGone)
+					{
+						if (Results[BodyIndex] == EMassPhysicsBodyInstanceInitializationResult::Created)
+						{
+							Notifications.Add({.BodyInstance = Instance, .Result = Results[BodyIndex]});
+						}
+						continue;
+					}
+					if (!Ownership.OnInitialized.IsBound()) // -BH
+					{
+						continue;
+					}
+					Notifications.Add({.Ownership = Ownership, .BodyInstance = Instance, .Result = Results[BodyIndex]});
 				}
 			}
 
-
+			UE::MassEngine::Physics::NotifyBodyInstanceOwners(Context, MoveTemp(Notifications));
 			Context.Defer().DestroyEntities(EntitiesToDestroy);
 		});
 }
@@ -462,6 +514,7 @@ UMassPhysicsBodyInstanceReInitializer::UMassPhysicsBodyInstanceReInitializer(con
 void UMassPhysicsBodyInstanceReInitializer::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)
 {
 	EntityQuery.AddTagRequirement<FMassPhysicsBodyInstanceInitializedTag>(EMassFragmentPresence::All);
+	EntityQuery.AddTagRequirement<FMassPhysicsBodyInstanceOwnerManagedTag>(EMassFragmentPresence::None);
 }
 
 void UMassPhysicsBodyInstanceReInitializer::Execute(FMassEntityManager& EntityManager, FMassExecutionContext& ExecutionContext)
@@ -498,6 +551,7 @@ void UMassPhysicsBodyInstanceCollisionSettingsChangedProcessor::InitializeIntern
 void UMassPhysicsBodyInstanceCollisionSettingsChangedProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& EntityManager)
 {
 	EntityQuery.AddTagRequirement<FMassPhysicsBodyInstanceInitializedTag>(EMassFragmentPresence::All);
+	EntityQuery.AddTagRequirement<FMassPhysicsBodyInstanceOwnerManagedTag>(EMassFragmentPresence::None);
 }
 
 void UMassPhysicsBodyInstanceCollisionSettingsChangedProcessor::SignalEntities(

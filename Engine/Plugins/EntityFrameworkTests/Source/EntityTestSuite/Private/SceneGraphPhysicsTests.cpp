@@ -30,11 +30,13 @@
 #include "AI/NavigationSystemBase.h"
 #include "Chaos/ChaosScene.h"
 #include "Chaos/PBDRigidsEvolutionGBF.h"
+#include "Chaos/ShapeInstance.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "GameFramework/Actor.h"
 #include "PBDRigidsSolver.h"
 #include "Physics/Experimental/PhysScene_Chaos.h"
+#include "PhysicsProxy/SingleParticlePhysicsProxy.h"
 
 // Only pulled in for the recording code, which is compiled out with it. EntityTestSuite.Build.cs takes the
 // modules these live in on the same condition, so unguarded they would not resolve in a build without CVD.
@@ -71,6 +73,8 @@
 #include "PhysicsReplicationEntityComponent.h"
 #include "PhysicsSceneComponent.h"
 #include "ReplicationEntityComponent.h"
+#include "SceneGraphMass/SceneGraphTestFixtures.h"
+#include "SceneGraphMassCVarNames.h"
 #include "SpatialMath/Transform.h"
 #include "SpatialMath/Vector3.h"
 #include "StaticMeshCompiler.h"
@@ -988,6 +992,73 @@ namespace FEntityTest
 			}
 		}
 		return bExpression;
+	}
+
+	// Counts the BodyInstanceCreated and BodyInstanceDestroying events one body raises while this is alive.
+	struct FBodyEventCounter
+	{
+		int32 NumCreated = 0;
+		int32 NumDestroying = 0;
+
+		explicit FBodyEventCounter(verse::FVerseRigidBody& InBody)
+			: Body(InBody.AsWeak())
+		{
+			Handle = InBody.AddOnBodyEventCallback(FOnVerseRigidBodyEvent::FDelegate::CreateLambda(
+				[this](verse::FVerseRigidBody& RigidBody, EVerseRigidBodyEvent Event, Chaos::FPhysicsObject* PhysicsObject)
+				{
+					NumCreated += (Event == EVerseRigidBodyEvent::BodyInstanceCreated) ? 1 : 0;
+					NumDestroying += (Event == EVerseRigidBodyEvent::BodyInstanceDestroying) ? 1 : 0;
+				}));
+		}
+
+		~FBodyEventCounter()
+		{
+			if (const TSharedPtr<verse::FVerseRigidBody> PinnedBody = Body.Pin())
+			{
+				PinnedBody->RemoveOnBodyEventCallback(Handle);
+			}
+		}
+
+		FBodyEventCounter(const FBodyEventCounter&) = delete;
+		FBodyEventCounter& operator=(const FBodyEventCounter&) = delete;
+
+	private:
+		TWeakPtr<verse::FVerseRigidBody> Body;
+		FDelegateHandle Handle;
+	};
+
+	// Spawns a sphere while SceneGraph.Mass.BodyInstancesInitialization.Enabled is set, so Mass creates its physics body
+	// on the next tick. Returns null after logging when the spawn fails or the body was created at once. With async physics
+	// state creation on (p.Chaos.EnableAsyncInitBody) a rigid body takes the direct path instead: that path is checked, an
+	// info line says so and null is returned.
+	verse::test_physics_sphere_mesh_component* SpawnMassInitializedServerSphere()
+	{
+		verse::test_physics_sphere_mesh_component* SphereMesh = SpawnServerSphere();
+		if (SphereMesh == nullptr)
+		{
+			return nullptr;
+		}
+
+		const verse::FVerseRigidBody* RigidBody = SphereMesh->GetVerseRigidBody();
+		if (!TestNotNull(TEXT("The sphere should have a rigid body"), RigidBody))
+		{
+			return nullptr;
+		}
+		if (!TestAndLog(TEXT("The sphere's rigid body should be in the scene"), RigidBody->IsInScene()))
+		{
+			return nullptr;
+		}
+		if (FPhysScene::SupportsAsyncPhysicsStateCreation())
+		{
+			TestAndLog(TEXT("With async physics state creation the direct path must create the body at once"), RigidBody->HasPhysicsBody() && !RigidBody->IsPhysicsBodyPendingInMass());
+			AddInfo(TEXT("p.Chaos.EnableAsyncInitBody is on: the Mass path is not taken, the direct path was checked instead"));
+			return nullptr;
+		}
+		if (!TestAndLog(TEXT("Mass creates the physics body on the next tick, so the spawn must leave the body without one"), !RigidBody->HasPhysicsBody()))
+		{
+			return nullptr;
+		}
+		return SphereMesh;
 	}
 
 	// Spawns a sphere with a mesh_component through the Verse test hook. Returns null and logs if Init_Sphere
@@ -3322,6 +3393,624 @@ namespace FEntityTest
 						UE::SceneGraphAPI::Mass::Signal(Entity, UE::Mass::Signals::MeshChanged);
 						TestWorld->TickAll();
 						TestEqual(TEXT("The second signal must not unregister the entity again"), DoubleUnregisterEnsures.GetCount(), 0);
+					});
+			});
+
+		// BH-RULE: Each case asserts the path it takes (the direct path where async body creation is on); replication cases check the server seed.
+		// Bodies that SceneGraph.Mass.BodyInstancesInitialization.Enabled hands to the Mass batch initializer, which creates the
+		// physics body in the next tick's processors. UE-406244: such a body must then behave like one InitBodyInstance created.
+		Describe("MassBodyInitialization", [this]()
+			{
+				It("CompletesBodyRegistersProxyAndRaisesCreated", [this]()
+					{
+						SERVER_SCOPE();
+						SceneGraphTestFixtures::FScopedBoolCVar MassBodyInitialization(UE::SceneGraphConfig::MassBodyInstancesInitializationEnabledCVarName, true);
+
+						verse::test_physics_sphere_mesh_component* SphereMesh = SpawnMassInitializedServerSphere();
+						if (SphereMesh == nullptr)
+						{
+							return;
+						}
+						verse::FVerseRigidBody* RigidBody = SphereMesh->GetVerseRigidBody();
+						FBodyEventCounter Events(*RigidBody);
+
+						TestWorld->TickAll();
+
+						if (!TestTrue(TEXT("The Mass batch initializer should have created the physics body"), RigidBody->HasPhysicsBody()))
+						{
+							return;
+						}
+						TestEqual(TEXT("Completing the body must raise BodyInstanceCreated once"), Events.NumCreated, 1);
+						TestEqual(TEXT("Completing the body must not raise BodyInstanceDestroying"), Events.NumDestroying, 0);
+						TestTrue(TEXT("The proxy must be registered with the Verse physics scene"), RigidBody->GetPhysicsScene()->IsValidProxy(RigidBody->GetPhysicsProxy()));
+						TestNotNull(TEXT("The body instance must know its owner, so its creation-time materials and its world come from the entity's rigid body"), RigidBody->GetBodyInstance().BodyInstanceOwner);
+						TestTrue(TEXT("The body instance must name the mesh component as its source object, so its shape filter carries the component's id"), RigidBody->GetBodyInstance().SourceObject.Get() == RigidBody->GetOwner());
+
+						const FMassEntityView EntityView = UE::SceneGraphAPI::Mass::GetEntityView(SphereMesh->GetEntity());
+						if (TestTrue(TEXT("Sphere entity should have a Mass representation"), EntityView.IsValid()))
+						{
+							TestTrue(TEXT("The body should read as initialized"), EntityView.HasTag<FMassPhysicsBodyInstanceInitializedTag>());
+							TestTrue(TEXT("The body should be owner managed"), EntityView.HasTag<FMassPhysicsBodyInstanceOwnerManagedTag>());
+						}
+					});
+
+				// Without the owner-managed tag every tag or collision change re-initializes the body: a new particle, no
+				// BodyInstanceDestroying, and a stale handle everywhere the old one was cached.
+				It("KeepsBodyAcrossCollisionAndDynamicChanges", [this]()
+					{
+						SERVER_SCOPE();
+						SceneGraphTestFixtures::FScopedBoolCVar MassBodyInitialization(UE::SceneGraphConfig::MassBodyInstancesInitializationEnabledCVarName, true);
+
+						verse::test_physics_sphere_mesh_component* SphereMesh = SpawnMassInitializedServerSphere();
+						if (SphereMesh == nullptr)
+						{
+							return;
+						}
+						verse::FVerseRigidBody* RigidBody = SphereMesh->GetVerseRigidBody();
+						TestWorld->TickAll();
+						if (!TestTrue(TEXT("The Mass batch initializer should have created the physics body"), RigidBody->HasPhysicsBody()))
+						{
+							return;
+						}
+
+						const IPhysicsProxyBase* ProxyBefore = RigidBody->GetPhysicsProxy();
+						FBodyEventCounter Events(*RigidBody);
+
+						TInterfaceInstance<verse::has_dynamics>(SphereMesh->Body)->SetDynamic(verse::FExecutionContext::GetActiveContext(), true);
+						TestWorld->TickAll();
+						SphereMesh->SetCollidable(Eaccessor{}, false);
+						TestWorld->TickAll();
+						SphereMesh->SetCollidable(Eaccessor{}, true);
+						TestWorld->TickAll();
+
+						TestTrue(TEXT("The body must keep its physics body"), RigidBody->HasPhysicsBody());
+						TestTrue(TEXT("Collision and dynamic changes must keep the same physics proxy"), RigidBody->GetPhysicsProxy() == ProxyBefore);
+						TestEqual(TEXT("No change may destroy the body"), Events.NumDestroying, 0);
+						TestEqual(TEXT("No change may create a body"), Events.NumCreated, 0);
+
+						const FMassEntityView EntityView = UE::SceneGraphAPI::Mass::GetEntityView(SphereMesh->GetEntity());
+						if (TestTrue(TEXT("Sphere entity should survive the changes"), EntityView.IsValid()))
+						{
+							TestTrue(TEXT("The body must still read as initialized, so Mass does not batch it again"), EntityView.HasTag<FMassPhysicsBodyInstanceInitializedTag>());
+						}
+					});
+
+				It("RaisesDestroyingOnceOnRemoval", [this]()
+					{
+						SERVER_SCOPE();
+						SceneGraphTestFixtures::FScopedBoolCVar MassBodyInitialization(UE::SceneGraphConfig::MassBodyInstancesInitializationEnabledCVarName, true);
+
+						verse::test_physics_sphere_mesh_component* SphereMesh = SpawnMassInitializedServerSphere();
+						if (SphereMesh == nullptr)
+						{
+							return;
+						}
+						verse::FVerseRigidBody* RigidBody = SphereMesh->GetVerseRigidBody();
+						TestWorld->TickAll();
+						if (!TestTrue(TEXT("The Mass batch initializer should have created the physics body"), RigidBody->HasPhysicsBody()))
+						{
+							return;
+						}
+
+						FBodyEventCounter Events(*RigidBody);
+
+						SphereMesh->GetEntity()->RemoveFromParent();
+						TestWorld->TickAll();
+
+						TestEqual(TEXT("Removing the entity must raise BodyInstanceDestroying once"), Events.NumDestroying, 1);
+						TestEqual(TEXT("Removing the entity must not create a body"), Events.NumCreated, 0);
+					});
+
+				// A creator's write made before the body exists must survive the begin-simulation seeding of the replicated values.
+				It("AppliesGravityDisabledBeforeMassCreatesTheBody", [this]()
+					{
+						SERVER_SCOPE();
+						SceneGraphTestFixtures::FScopedBoolCVar MassBodyInitialization(UE::SceneGraphConfig::MassBodyInstancesInitializationEnabledCVarName, true);
+
+						verse::test_physics_sphere_mesh_component* SphereMesh = SpawnMassInitializedServerSphere();
+						if (SphereMesh == nullptr)
+						{
+							return;
+						}
+						verse::FVerseRigidBody* RigidBody = SphereMesh->GetVerseRigidBody();
+
+						TInterfaceInstance<verse::has_dynamics>(SphereMesh->Body)->SetDynamic(verse::FExecutionContext::GetActiveContext(), true);
+						TInterfaceInstance<verse::has_ue_physics_properties>(SphereMesh->Body)->SetGravityEnabled(verse::FExecutionContext::GetActiveContext(), false);
+						TestWorld->TickAll();
+
+						if (!TestTrue(TEXT("The Mass batch initializer should have created the physics body"), RigidBody->HasPhysicsBody()))
+						{
+							return;
+						}
+						TestFalse(TEXT("A gravity write made before Mass created the body must reach the body"), RigidBody->GetBodyInstance().bEnableGravity != 0);
+
+						const TIfNoRuntimeError<bool> GravityEnabled = TInterfaceInstance<verse::has_ue_physics_properties>(SphereMesh->Body)->GetGravityEnabled(verse::FExecutionContext::GetActiveContext());
+						if (TestTrue(TEXT("GetGravityEnabled should succeed"), GravityEnabled.GetNativeCallResult() == EVerseNativeCallResult::Valid))
+						{
+							TestFalse(TEXT("The replicated value must keep the creator's write"), GravityEnabled.GetValue());
+						}
+					});
+
+				// Disabling the component while the body waits for Mass takes the body out of the scene, and enabling it hands the
+				// body to Mass again. The begin-simulation seeding must wait for that body too and keep the creator's write.
+				It("KeepsGravityDisabledWhenTheBodyLeavesAndReturnsWhileMassCreatesIt", [this]()
+					{
+						SERVER_SCOPE();
+						SceneGraphTestFixtures::FScopedBoolCVar MassBodyInitialization(UE::SceneGraphConfig::MassBodyInstancesInitializationEnabledCVarName, true);
+
+						verse::test_physics_sphere_mesh_component* SphereMesh = SpawnMassInitializedServerSphere();
+						if (SphereMesh == nullptr)
+						{
+							return;
+						}
+						verse::FVerseRigidBody* RigidBody = SphereMesh->GetVerseRigidBody();
+
+						TInterfaceInstance<verse::has_dynamics>(SphereMesh->Body)->SetDynamic(verse::FExecutionContext::GetActiveContext(), true);
+						TInterfaceInstance<verse::has_ue_physics_properties>(SphereMesh->Body)->SetGravityEnabled(verse::FExecutionContext::GetActiveContext(), false);
+						SphereMesh->Disable();
+						if (!TestFalse(TEXT("Disabling the component must take the body out of the scene"), RigidBody->IsInScene()))
+						{
+							return;
+						}
+						SphereMesh->Enable();
+						if (!TestTrue(TEXT("Enabling the component must hand the body to Mass again"), RigidBody->IsInScene() && RigidBody->IsPhysicsBodyPendingInMass()))
+						{
+							return;
+						}
+						TestWorld->TickAll();
+
+						if (!TestTrue(TEXT("The Mass batch initializer should have created the physics body"), RigidBody->HasPhysicsBody()))
+						{
+							return;
+						}
+						TestFalse(TEXT("A gravity write made before the body left and returned must reach the body"), RigidBody->GetBodyInstance().bEnableGravity != 0);
+
+						const TIfNoRuntimeError<bool> GravityEnabled = TInterfaceInstance<verse::has_ue_physics_properties>(SphereMesh->Body)->GetGravityEnabled(verse::FExecutionContext::GetActiveContext());
+						if (TestTrue(TEXT("GetGravityEnabled should succeed"), GravityEnabled.GetNativeCallResult() == EVerseNativeCallResult::Valid))
+						{
+							TestFalse(TEXT("The replicated value must keep the creator's write across the leave and return"), GravityEnabled.GetValue());
+						}
+					});
+
+				// Disabling the component while the body waits for Mass takes the body out of the scene before it has shapes to read
+				// a material from. The begin-simulation seeding must wait for the body the part gets next, as the writes do: a seed
+				// taken meanwhile would replicate the default material to the clients while the server's shapes keep the asset's.
+				It("SeedsTheReplicatedMaterialFromTheBodyThatReturnsThroughMass", [this]()
+					{
+						SceneGraphTestFixtures::FScopedBoolCVar MassBodyInitialization(UE::SceneGraphConfig::MassBodyInstancesInitializationEnabledCVarName, true);
+
+						verse::test_physics_sphere_mesh_component* ServerSphereMesh = nullptr;
+						verse::collision_material ServerCollisionMaterial;
+						{
+							SERVER_SCOPE();
+							ServerSphereMesh = SpawnMassInitializedServerSphere();
+							if (ServerSphereMesh == nullptr)
+							{
+								return;
+							}
+							verse::FVerseRigidBody* RigidBody = ServerSphereMesh->GetVerseRigidBody();
+
+							ServerSphereMesh->Disable();
+							ServerSphereMesh->Enable();
+							if (!TestTrue(TEXT("Enabling the component must hand the body to Mass again"), RigidBody->IsInScene() && RigidBody->IsPhysicsBodyPendingInMass()))
+							{
+								return;
+							}
+							TestWorld->TickAll();
+							if (!TestTrue(TEXT("The Mass batch initializer should have created the physics body"), RigidBody->HasPhysicsBody()))
+							{
+								return;
+							}
+
+							const EVerseNativeCallResult Result = TInterfaceInstance<verse::has_collision>(ServerSphereMesh->Body)->GetCollisionMaterial(verse::FExecutionContext::GetActiveContext(), ServerCollisionMaterial);
+							if (!TestTrue(TEXT("GetCollisionMaterial should succeed on the server"), Result == EVerseNativeCallResult::Valid))
+							{
+								return;
+							}
+						}
+
+						// The entity and the material the server seeded reach the client.
+						TestWorld->TickAll(10);
+						verse::test_physics_sphere_mesh_component* ClientSphereMesh = FindClientSphere(ServerSphereMesh);
+						if (ClientSphereMesh == nullptr)
+						{
+							return;
+						}
+						{
+							CLIENT_SCOPE();
+							verse::collision_material ClientCollisionMaterial;
+							const EVerseNativeCallResult Result = TInterfaceInstance<verse::has_collision>(ClientSphereMesh->Body)->GetCollisionMaterial(verse::FExecutionContext::GetActiveContext(), ClientCollisionMaterial);
+							if (TestTrue(TEXT("GetCollisionMaterial should succeed on the client"), Result == EVerseNativeCallResult::Valid))
+							{
+								TestTrue(FString::Printf(TEXT("The client material must match the server's shapes: client (%g, %g, %g), server (%g, %g, %g)")
+									, ClientCollisionMaterial.StaticFriction, ClientCollisionMaterial.DynamicFriction, ClientCollisionMaterial.Restitution
+									, ServerCollisionMaterial.StaticFriction, ServerCollisionMaterial.DynamicFriction, ServerCollisionMaterial.Restitution)
+									, ClientCollisionMaterial == ServerCollisionMaterial);
+							}
+						}
+					});
+
+				// has_collision seeds its replicated material from the shapes at begin simulation. With Mass there are none yet,
+				// and a material written before then waited for a physics actor that begin simulation did not bring.
+				It("AppliesCollisionMaterialSetBeforeMassCreatesTheBody", [this]()
+					{
+						SERVER_SCOPE();
+						SceneGraphTestFixtures::FScopedBoolCVar MassBodyInitialization(UE::SceneGraphConfig::MassBodyInstancesInitializationEnabledCVarName, true);
+
+						verse::test_physics_sphere_mesh_component* SphereMesh = SpawnMassInitializedServerSphere();
+						if (SphereMesh == nullptr)
+						{
+							return;
+						}
+						verse::FVerseRigidBody* RigidBody = SphereMesh->GetVerseRigidBody();
+
+						const verse::collision_material TestCollisionMaterial(/*StaticFriction=*/ 0.25, /*DynamicFriction=*/ 0.5, /*Restitution=*/ 0.75);
+						TInterfaceInstance<verse::has_collision>(SphereMesh->Body)->SetCollisionMaterial(verse::FExecutionContext::GetActiveContext(), TestCollisionMaterial);
+						TestWorld->TickAll();
+
+						if (!TestTrue(TEXT("The Mass batch initializer should have created the physics body"), RigidBody->HasPhysicsBody()))
+						{
+							return;
+						}
+
+						verse::collision_material CollisionMaterial;
+						const EVerseNativeCallResult Result = TInterfaceInstance<verse::has_collision>(SphereMesh->Body)->GetCollisionMaterial(verse::FExecutionContext::GetActiveContext(), CollisionMaterial);
+						if (TestTrue(TEXT("GetCollisionMaterial should succeed"), Result == EVerseNativeCallResult::Valid))
+						{
+							TestTrue(TEXT("A material written before Mass created the body must be on its shapes"), CollisionMaterial == TestCollisionMaterial);
+						}
+					});
+
+				// A body that stops needing physics before Mass creates it keeps the body Mass makes, as a body made directly is
+				// kept. Terminating it would leave the entity initialized for Mass with no body, so no later change could make one.
+				It("KeepsBodyWhenCollisionIsDisabledBeforeMassCreatesIt", [this]()
+					{
+						SERVER_SCOPE();
+						SceneGraphTestFixtures::FScopedBoolCVar MassBodyInitialization(UE::SceneGraphConfig::MassBodyInstancesInitializationEnabledCVarName, true);
+
+						verse::test_physics_sphere_mesh_component* SphereMesh = SpawnMassInitializedServerSphere();
+						if (SphereMesh == nullptr)
+						{
+							return;
+						}
+						verse::FVerseRigidBody* RigidBody = SphereMesh->GetVerseRigidBody();
+						FBodyEventCounter Events(*RigidBody);
+
+						SphereMesh->SetCollidable(Eaccessor{}, false);
+						SphereMesh->SetQueryable(Eaccessor{}, false);
+						if (!TestTrue(TEXT("The sphere should have no collision"), RigidBody->GetCollisionEnabled() == ECollisionEnabled::NoCollision)
+							|| !TestTrue(TEXT("Disabling collision must leave the body pending in Mass"), RigidBody->IsPhysicsBodyPendingInMass()))
+						{
+							return;
+						}
+						TestWorld->TickAll();
+
+						if (!TestTrue(TEXT("The Mass batch initializer should have created the physics body"), RigidBody->HasPhysicsBody()))
+						{
+							return;
+						}
+						TestFalse(TEXT("A created body must no longer read as pending"), RigidBody->IsPhysicsBodyPendingInMass());
+						TestTrue(TEXT("The body must carry the collision setting written while it was pending"), RigidBody->GetCollisionEnabled() == ECollisionEnabled::NoCollision);
+						TestEqual(TEXT("Completing the body must raise BodyInstanceCreated once"), Events.NumCreated, 1);
+
+						SphereMesh->SetCollidable(Eaccessor{}, true);
+						TestWorld->TickAll();
+
+						TestTrue(TEXT("Enabling collision again must find the body"), RigidBody->HasPhysicsBody());
+						TestTrue(TEXT("Enabling collision again must write to the body"), RigidBody->GetCollisionEnabled() != ECollisionEnabled::NoCollision);
+						TestEqual(TEXT("Enabling collision again must not create a body"), Events.NumCreated, 1);
+						TestEqual(TEXT("No change may destroy the body"), Events.NumDestroying, 0);
+					});
+
+				// has_collision writes collidability per shape. A write while the body waits for Mass must reach the shapes Mass
+				// creates, as a write to a body made directly reaches its live shapes.
+				It("AppliesTheCollidableWrittenWhileTheBodyWaitsToTheShapesMassCreates", [this]()
+					{
+						SERVER_SCOPE();
+						SceneGraphTestFixtures::FScopedBoolCVar MassBodyInitialization(UE::SceneGraphConfig::MassBodyInstancesInitializationEnabledCVarName, true);
+
+						verse::test_physics_sphere_mesh_component* SphereMesh = SpawnMassInitializedServerSphere();
+						if (SphereMesh == nullptr)
+						{
+							return;
+						}
+						verse::FVerseRigidBody* RigidBody = SphereMesh->GetVerseRigidBody();
+
+						TInterfaceInstance<verse::has_collision>(SphereMesh->Body)->SetCollidable(verse::FExecutionContext::GetActiveContext(), false);
+						if (!TestTrue(TEXT("The write must leave the body pending in Mass"), RigidBody->IsPhysicsBodyPendingInMass()))
+						{
+							return;
+						}
+						TestWorld->TickAll();
+
+						if (!TestTrue(TEXT("The Mass batch initializer should have created the physics body"), RigidBody->HasPhysicsBody()))
+						{
+							return;
+						}
+						const FBodyInstance& Body = RigidBody->GetBodyInstance();
+						TestFalse(TEXT("The instance must record the shape as not collidable"), CollisionEnabledHasPhysics(Body.GetShapeCollisionEnabled(0)));
+
+						const FPhysicsActorHandle Actor = Body.GetPhysicsActor();
+						if (!TestNotNull(TEXT("The created body must have a physics actor"), Actor))
+						{
+							return;
+						}
+						const Chaos::FShapesArray& Shapes = Actor->GetGameThreadAPI().ShapesArray();
+						if (TestTrue(TEXT("The created body must have shapes"), Shapes.Num() > 0))
+						{
+							for (const TUniquePtr<Chaos::FPerShapeData>& Shape : Shapes)
+							{
+								TestFalse(TEXT("A shape of a body written non-collidable while it waited must not simulate collision"), Shape->GetSimEnabled());
+							}
+						}
+					});
+
+				// A body that leaves and returns while it waits gets a fresh instance (TermBodyInstance). The collidable written before
+				// must survive it, as the replicated value does.
+				It("KeepsTheCollidableWrittenWhileTheBodyWaitsAcrossALeaveAndReturn", [this]()
+					{
+						SERVER_SCOPE();
+						SceneGraphTestFixtures::FScopedBoolCVar MassBodyInitialization(UE::SceneGraphConfig::MassBodyInstancesInitializationEnabledCVarName, true);
+
+						verse::test_physics_sphere_mesh_component* SphereMesh = SpawnMassInitializedServerSphere();
+						if (SphereMesh == nullptr)
+						{
+							return;
+						}
+						verse::FVerseRigidBody* RigidBody = SphereMesh->GetVerseRigidBody();
+
+						TInterfaceInstance<verse::has_collision>(SphereMesh->Body)->SetCollidable(verse::FExecutionContext::GetActiveContext(), false);
+						SphereMesh->Disable();
+						SphereMesh->Enable();
+						if (!TestTrue(TEXT("Enabling the component must hand the body to Mass again"), RigidBody->IsInScene() && RigidBody->IsPhysicsBodyPendingInMass()))
+						{
+							return;
+						}
+						TestWorld->TickAll();
+
+						if (!TestTrue(TEXT("The Mass batch initializer should have created the physics body"), RigidBody->HasPhysicsBody()))
+						{
+							return;
+						}
+						const FBodyInstance& Body = RigidBody->GetBodyInstance();
+						TestFalse(TEXT("The fresh instance must keep the shape not collidable"), CollisionEnabledHasPhysics(Body.GetShapeCollisionEnabled(0)));
+
+						const FPhysicsActorHandle Actor = Body.GetPhysicsActor();
+						if (!TestNotNull(TEXT("The created body must have a physics actor"), Actor))
+						{
+							return;
+						}
+						const Chaos::FShapesArray& Shapes = Actor->GetGameThreadAPI().ShapesArray();
+						if (TestTrue(TEXT("The created body must have shapes"), Shapes.Num() > 0))
+						{
+							for (const TUniquePtr<Chaos::FPerShapeData>& Shape : Shapes)
+							{
+								TestFalse(TEXT("A shape of a body written non-collidable before it left and returned must not simulate collision"), Shape->GetSimEnabled());
+							}
+						}
+					});
+
+				// The Mass batch initializer skips a body whose transform FBodyInstance::ValidateTransform rejects and never
+				// retries it, so such a body is created directly. A uniform scale below UE_KINDA_SMALL_NUMBER reads as nearly zero
+				// there, while the zero-scale repair, which tests each axis against UE_SMALL_NUMBER, leaves it as it is.
+				It("CreatesBodyDirectlyWhenMassWouldSkipItsTransform", [this]()
+					{
+						SERVER_SCOPE();
+						SceneGraphTestFixtures::FScopedBoolCVar MassBodyInitialization(UE::SceneGraphConfig::MassBodyInstancesInitializationEnabledCVarName, true);
+						// The server logs it in the deferral pre-check and on the direct path, the client body once more; async physics
+						// state creation skips the pre-check.
+						AddExpectedMessagePlain(TEXT("Scale3D is (nearly) zero"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, FPhysScene::SupportsAsyncPhysicsStateCreation() ? 2 : 3);
+
+						constexpr double TinyScale = 0.00005;
+						auto SphereContent = ServerTestPhysicsComponent->Init_Sphere(verse::FExecutionContext::GetActiveContext(), ServerSimulationEntity
+							, FVVector3{ 0.0, 0.0, 0.0 }, TOptional<FVVector3>(FVVector3{ TinyScale, TinyScale, TinyScale }));
+						if (!TestTrue(TEXT("Init_Sphere reported a runtime error"), SphereContent.IsSet()))
+						{
+							return;
+						}
+						verse::FVerseRigidBody* RigidBody = SphereContent->Get()->GetVerseRigidBody();
+
+						TestFalse(TEXT("A body Mass would skip must not wait for Mass"), RigidBody->IsPhysicsBodyPendingInMass());
+						TestTrue(TEXT("A body Mass would skip must be created directly"), RigidBody->HasPhysicsBody());
+					});
+
+				// Enabling the component again hands the body to Mass again. A write made in that frame finds no physics actor,
+				// so the writes that waited must be replayed after every body creation, not only the first.
+				It("ReplaysGravityDisabledWrittenWhileTheBodyReturnsThroughMass", [this]()
+					{
+						SERVER_SCOPE();
+						SceneGraphTestFixtures::FScopedBoolCVar MassBodyInitialization(UE::SceneGraphConfig::MassBodyInstancesInitializationEnabledCVarName, true);
+
+						verse::test_physics_sphere_mesh_component* SphereMesh = SpawnMassInitializedServerSphere();
+						if (SphereMesh == nullptr)
+						{
+							return;
+						}
+						verse::FVerseRigidBody* RigidBody = SphereMesh->GetVerseRigidBody();
+						TInterfaceInstance<verse::has_dynamics>(SphereMesh->Body)->SetDynamic(verse::FExecutionContext::GetActiveContext(), true);
+						TestWorld->TickAll();
+						if (!TestTrue(TEXT("The Mass batch initializer should have created the physics body"), RigidBody->HasPhysicsBody()))
+						{
+							return;
+						}
+						TestTrue(TEXT("The body must start with gravity on"), RigidBody->GetBodyInstance().bEnableGravity != 0);
+
+						SphereMesh->Disable();
+						SphereMesh->Enable();
+						if (!TestTrue(TEXT("Enabling the component must hand the body to Mass again"), RigidBody->IsInScene() && RigidBody->IsPhysicsBodyPendingInMass()))
+						{
+							return;
+						}
+						TInterfaceInstance<verse::has_ue_physics_properties>(SphereMesh->Body)->SetGravityEnabled(verse::FExecutionContext::GetActiveContext(), false);
+						TestWorld->TickAll();
+
+						if (!TestTrue(TEXT("The Mass batch initializer should have created the physics body again"), RigidBody->HasPhysicsBody()))
+						{
+							return;
+						}
+						TestFalse(TEXT("A gravity write made while the body waited for Mass again must reach the body"), RigidBody->GetBodyInstance().bEnableGravity != 0);
+
+						const TIfNoRuntimeError<bool> GravityEnabled = TInterfaceInstance<verse::has_ue_physics_properties>(SphereMesh->Body)->GetGravityEnabled(verse::FExecutionContext::GetActiveContext());
+						if (TestTrue(TEXT("GetGravityEnabled should succeed"), GravityEnabled.GetNativeCallResult() == EVerseNativeCallResult::Valid))
+						{
+							TestFalse(TEXT("GetGravityEnabled must read the write"), GravityEnabled.GetValue());
+						}
+					});
+
+				// has_dynamics changes only bodies that have a physics body. A velocity set in the spawn frame, while Mass still has
+				// to create the body, must wait for the body instead of being dropped.
+				It("AppliesLinearVelocitySetBeforeMassCreatesTheBody", [this]()
+					{
+						SERVER_SCOPE();
+						SceneGraphTestFixtures::FScopedBoolCVar MassBodyInitialization(UE::SceneGraphConfig::MassBodyInstancesInitializationEnabledCVarName, true);
+
+						verse::test_physics_sphere_mesh_component* SphereMesh = SpawnMassInitializedServerSphere();
+						if (SphereMesh == nullptr)
+						{
+							return;
+						}
+						verse::FVerseRigidBody* RigidBody = SphereMesh->GetVerseRigidBody();
+
+						const FVVector3 Velocity{ 1.0, 2.0, 3.0 };
+						TInterfaceInstance<verse::has_dynamics>(SphereMesh->Body)->SetDynamic(verse::FExecutionContext::GetActiveContext(), true);
+						TInterfaceInstance<verse::has_ue_physics_properties>(SphereMesh->Body)->SetGravityEnabled(verse::FExecutionContext::GetActiveContext(), false);
+						TInterfaceInstance<verse::has_dynamics>(SphereMesh->Body)->SetLinearVelocity(verse::FExecutionContext::GetActiveContext(), Velocity);
+						TestWorld->TickAll();
+
+						if (!TestTrue(TEXT("The Mass batch initializer should have created the physics body"), RigidBody->HasPhysicsBody()))
+						{
+							return;
+						}
+						TestTrue(TEXT("The body must be dynamic"), RigidBody->GetIsDynamic());
+
+						FVVector3 ReadVelocity;
+						const EVerseNativeCallResult Result = TInterfaceInstance<verse::has_dynamics>(SphereMesh->Body)->GetLinearVelocity(verse::FExecutionContext::GetActiveContext(), ReadVelocity);
+						if (TestTrue(TEXT("GetLinearVelocity should succeed"), Result == EVerseNativeCallResult::Valid))
+						{
+							const bool bMatches = FMath::IsNearlyEqual(ReadVelocity.Forward, Velocity.Forward, 0.05)
+								&& FMath::IsNearlyEqual(ReadVelocity.Left, Velocity.Left, 0.05)
+								&& FMath::IsNearlyEqual(ReadVelocity.Up, Velocity.Up, 0.05);
+							TestTrue(FString::Printf(TEXT("A velocity set while the body waited for Mass must reach the body: got (%g, %g, %g)"), ReadVelocity.Forward, ReadVelocity.Left, ReadVelocity.Up), bMatches);
+						}
+					});
+
+				// SetPhysicsTransform moves the physics body alone, through a physics command. Written in the spawn frame it has no
+				// physics actor to go to, and the body Mass creates would start at the scene graph transform.
+				It("AppliesPhysicsTransformSetBeforeMassCreatesTheBody", [this]()
+					{
+						SERVER_SCOPE();
+						SceneGraphTestFixtures::FScopedBoolCVar MassBodyInitialization(UE::SceneGraphConfig::MassBodyInstancesInitializationEnabledCVarName, true);
+
+						verse::test_physics_sphere_mesh_component* SphereMesh = SpawnMassInitializedServerSphere();
+						if (SphereMesh == nullptr)
+						{
+							return;
+						}
+						verse::FVerseRigidBody* RigidBody = SphereMesh->GetVerseRigidBody();
+
+						const double Height = 250.0;
+						TInterfaceInstance<verse::has_dynamics>(SphereMesh->Body)->SetDynamic(verse::FExecutionContext::GetActiveContext(), true);
+						TInterfaceInstance<verse::has_ue_physics_properties>(SphereMesh->Body)->SetGravityEnabled(verse::FExecutionContext::GetActiveContext(), false);
+						TInterfaceInstance<verse::has_ue_physics_properties>(SphereMesh->Body)->SetPhysicsTransform(verse::FExecutionContext::GetActiveContext(), FVVector3{ 0.0, 0.0, Height }, FVRotation{});
+						TestWorld->TickAll();
+
+						if (!TestTrue(TEXT("The Mass batch initializer should have created the physics body"), RigidBody->HasPhysicsBody()))
+						{
+							return;
+						}
+						// The write is a physics command. With async physics the game thread sees the new pose a few steps later, interpolated.
+						const bool bReachedHeight = TestWorld->TickAllUntil([RigidBody, Height]()
+							{
+								return FMath::IsNearlyEqual(RigidBody->GetBodyInstance().GetUnrealWorldTransform().GetTranslation().Z, Height, 1.0);
+							}, 0.0166f, 60);
+
+						const FVector Translation = RigidBody->GetBodyInstance().GetUnrealWorldTransform().GetTranslation();
+						TestTrue(FString::Printf(TEXT("A physics transform set while the body waited for Mass must reach the body: got Z=%g"), Translation.Z), bReachedHeight);
+					});
+
+				// A body that leaves the scene while it waits for Mass gets a new body when it returns, which starts from the entity
+				// transform, as a body made directly does. The motion written for the first body is dropped with it. A property write
+				// (gravity here) stays on the body instance and reaches the new body.
+				It("DropsMotionWritesWhenTheBodyLeavesWhileItWaitsForMass", [this]()
+					{
+						SERVER_SCOPE();
+						SceneGraphTestFixtures::FScopedBoolCVar MassBodyInitialization(UE::SceneGraphConfig::MassBodyInstancesInitializationEnabledCVarName, true);
+
+						verse::test_physics_sphere_mesh_component* SphereMesh = SpawnMassInitializedServerSphere();
+						if (SphereMesh == nullptr)
+						{
+							return;
+						}
+						verse::FVerseRigidBody* RigidBody = SphereMesh->GetVerseRigidBody();
+
+						TInterfaceInstance<verse::has_dynamics>(SphereMesh->Body)->SetDynamic(verse::FExecutionContext::GetActiveContext(), true);
+						TInterfaceInstance<verse::has_ue_physics_properties>(SphereMesh->Body)->SetGravityEnabled(verse::FExecutionContext::GetActiveContext(), false);
+						TInterfaceInstance<verse::has_dynamics>(SphereMesh->Body)->SetLinearVelocity(verse::FExecutionContext::GetActiveContext(), FVVector3{ 1.0, 2.0, 3.0 });
+						SphereMesh->Disable();
+						if (!TestFalse(TEXT("Disabling the component must take the body out of the scene"), RigidBody->IsInScene()))
+						{
+							return;
+						}
+						SphereMesh->Enable();
+						if (!TestTrue(TEXT("Enabling the component must hand the body to Mass again"), RigidBody->IsInScene() && RigidBody->IsPhysicsBodyPendingInMass()))
+						{
+							return;
+						}
+						TestWorld->TickAll();
+
+						if (!TestTrue(TEXT("The Mass batch initializer should have created the physics body"), RigidBody->HasPhysicsBody()))
+						{
+							return;
+						}
+						TestTrue(TEXT("The body must be dynamic"), RigidBody->GetIsDynamic());
+						TestFalse(TEXT("A gravity write made before the body left must reach the new body"), RigidBody->GetBodyInstance().bEnableGravity != 0);
+
+						FVVector3 ReadVelocity;
+						const EVerseNativeCallResult Result = TInterfaceInstance<verse::has_dynamics>(SphereMesh->Body)->GetLinearVelocity(verse::FExecutionContext::GetActiveContext(), ReadVelocity);
+						if (TestTrue(TEXT("GetLinearVelocity should succeed"), Result == EVerseNativeCallResult::Valid))
+						{
+							const bool bAtRest = FMath::IsNearlyZero(ReadVelocity.Forward, 0.05) && FMath::IsNearlyZero(ReadVelocity.Left, 0.05) && FMath::IsNearlyZero(ReadVelocity.Up, 0.05);
+							TestTrue(FString::Printf(TEXT("A velocity written for the body that left must not reach the new body: got (%g, %g, %g)"), ReadVelocity.Forward, ReadVelocity.Left, ReadVelocity.Up), bAtRest);
+						}
+					});
+
+				// On the direct path a velocity set on a kinematic body changes nothing. A body that waits for Mass while it is kinematic
+				// must drop the write the same way, even where the body becomes dynamic before Mass creates it.
+				It("IgnoresMotionWrittenToAKinematicBodyWhileItWaitsForMass", [this]()
+					{
+						SERVER_SCOPE();
+						SceneGraphTestFixtures::FScopedBoolCVar MassBodyInitialization(UE::SceneGraphConfig::MassBodyInstancesInitializationEnabledCVarName, true);
+
+						verse::test_physics_sphere_mesh_component* SphereMesh = SpawnMassInitializedServerSphere();
+						if (SphereMesh == nullptr)
+						{
+							return;
+						}
+						verse::FVerseRigidBody* RigidBody = SphereMesh->GetVerseRigidBody();
+
+						TInterfaceInstance<verse::has_dynamics>(SphereMesh->Body)->SetDynamic(verse::FExecutionContext::GetActiveContext(), false);
+						if (!TestFalse(TEXT("The body must be kinematic while the velocity is written"), RigidBody->GetIsDynamic()))
+						{
+							return;
+						}
+						TInterfaceInstance<verse::has_ue_physics_properties>(SphereMesh->Body)->SetGravityEnabled(verse::FExecutionContext::GetActiveContext(), false);
+						TInterfaceInstance<verse::has_dynamics>(SphereMesh->Body)->SetLinearVelocity(verse::FExecutionContext::GetActiveContext(), FVVector3{ 1.0, 2.0, 3.0 });
+						TInterfaceInstance<verse::has_dynamics>(SphereMesh->Body)->SetDynamic(verse::FExecutionContext::GetActiveContext(), true);
+						TestWorld->TickAll();
+
+						if (!TestTrue(TEXT("The Mass batch initializer should have created the physics body"), RigidBody->HasPhysicsBody()))
+						{
+							return;
+						}
+						TestTrue(TEXT("The body must be dynamic"), RigidBody->GetIsDynamic());
+
+						FVVector3 ReadVelocity;
+						const EVerseNativeCallResult Result = TInterfaceInstance<verse::has_dynamics>(SphereMesh->Body)->GetLinearVelocity(verse::FExecutionContext::GetActiveContext(), ReadVelocity);
+						if (TestTrue(TEXT("GetLinearVelocity should succeed"), Result == EVerseNativeCallResult::Valid))
+						{
+							const bool bAtRest = FMath::IsNearlyZero(ReadVelocity.Forward, 0.05) && FMath::IsNearlyZero(ReadVelocity.Left, 0.05) && FMath::IsNearlyZero(ReadVelocity.Up, 0.05);
+							TestTrue(FString::Printf(TEXT("A velocity written to the kinematic body must not reach it: got (%g, %g, %g)"), ReadVelocity.Forward, ReadVelocity.Left, ReadVelocity.Up), bAtRest);
+						}
 					});
 			});
 

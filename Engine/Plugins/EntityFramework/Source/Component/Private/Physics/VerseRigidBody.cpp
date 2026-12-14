@@ -11,8 +11,11 @@
 #include "MeshBodyInstance.h"
 #include "Physics/Experimental/PhysScene_Chaos.h"
 #include "Physics/MassEnginePhysicsFragments.h"
+#include "Physics/MassEnginePhysicsUtils.h"
+#include "Physics/MassPhysicsBodyInstanceOwnership.h"
 #include "Physics/PhysicsReplicationCache.h"
 #include "PhysicsEngine/BodySetup.h"
+#include "PhysicsEngine/PhysicsBodyInstanceOwnerInterface.h"
 #include "PhysicsEngine/PhysicsObjectExternalInterface.h"
 #include "PhysicsProxy/SingleParticlePhysicsProxy.h"
 #include "Physics/VersePhysicsScene.h"
@@ -323,6 +326,21 @@ namespace verse
 		return GetBodyInstance().IsValidBodyInstance();
 	}
 
+	bool FVerseRigidBody::IsPhysicsBodyPendingInMass() const
+	{
+		return bPhysicsBodyPendingInMass;
+	}
+
+	bool FVerseRigidBody::MayDeferPhysicsBodyToMass(const entity* Entity)
+	{
+		// p.Chaos.EnableAsyncInitBody runs the initializer off the game thread: this body caches no creation inputs for that, and
+		// the game thread writes to it meanwhile.
+		return VerseRigidBody::Private::bEnableInitializationInMass
+			&& UE::SceneGraphAPI::Mass::IsMassEnabled()
+			&& UE::SceneGraphMass::DoesWorldHostMassSimulation(Entity)
+			&& !FPhysScene::SupportsAsyncPhysicsStateCreation();
+	}
+
 	bool FVerseRigidBody::NeedsPhysicsBody() const
 	{
 		// Constraints will also need a physics body when they are supported
@@ -428,7 +446,10 @@ namespace verse
 		//		the physics body again
 		// So a mesh part that is never physical, such as a prop without collision, never gets a physics body. A physics
 		// body without collision (NoCollision) takes part in no contacts and no queries.
-		const bool bHaveBody = HasPhysicsBody();
+		// A physics body Mass has yet to create counts as had: Mass creates it from the settings on the shared body instance,
+		// so a change made meanwhile is in the body it creates, and a second request would add nothing.
+		// BH-RULE: SetIsDynamic re-tags a pending entity, and the batcher and initializer run in one Mass phase: a request is initialized as formed.
+		const bool bHaveBody = HasPhysicsBody() || bPhysicsBodyPendingInMass;
 		const bool bWantBody = IsInScene() && (bHaveBody || NeedsPhysicsBody());
 		if (bWantBody && !bHaveBody)
 		{
@@ -480,14 +501,29 @@ namespace verse
 
 		ApplyInteractionTraceResponse();
 
-		// Deferred to Mass only where the world hosts the Mass simulation, whose phases run the processor that completes the body.
+		// Here we make sure we don't have zero scale. This still results in a body being made and placed in
+		// world (very small) but is consistent with a body scaled to zero.
+		const FTransform3d ValidatedBodyTransform = GetValidRigidBodyTransform(Owner, BodyInstance.GetCollisionEnabled(), BodyTransform);
+
+		// Deferred to Mass only where the world hosts the Mass simulation, whose phases run the processor that completes the body
+		// and reports it to OnMassBodyInstanceInitialized on the game thread.
+		// A body whose scale had to be repaired, or whose transform FBodyInstance::ValidateTransform rejects, is created here:
+		// the Mass batch initializer would reject such a transform and report it a frame later. So is a body Mass could not
+		// create once: its entity stays initialized for Mass, which batches it no more.
 		verse::entity* Entity = GetOwner()->GetEntity();
-		if (VerseRigidBody::Private::bEnableInitializationInMass
-			&& UE::SceneGraphAPI::Mass::IsMassEnabled()
-			&& UE::SceneGraphMass::DoesWorldHostMassSimulation(Entity))
+		if (MayDeferPhysicsBodyToMass(Entity)
+			&& !bMassCouldNotCreatePhysicsBody
+			&& ValidatedBodyTransform.GetScale3D() == BodyTransform.GetScale3D()
+			&& FBodyInstance::ValidateTransform(ValidatedBodyTransform, GetNameSafe(Owner), ResolvedBodySetup))
 		{
+			// The owner and the source object reach the body before its physics actor exists, as on the direct path below: the
+			// creation-time material, the proxy owner and the shape filter's owner id come from them.
 			FMassPhysicsBodyInstanceFragment BodyFragment(SharedBodyInstance.ToSharedRef());
-			BodyFragment.BodyInstanceOwnerObject = GetOwner();
+			UObject* LivenessObject = BodyInstanceOwner->GetSourceObject();
+			BodyFragment.BodyInstanceOwnerObject = LivenessObject != nullptr ? LivenessObject : GetOwner();
+			BodyFragment.BodyInstanceOwner = BodyInstanceOwner;
+			BodyFragment.SourceObject = Owner;
+			BodyFragment.OnInitialized = FMassPhysicsBodyInstanceInitializedDelegate::CreateSP(this, &FVerseRigidBody::OnMassBodyInstanceInitialized);
 			BodyFragment.ChaosUserDefinedEntity = ChaosUserData;
 
 			UE::SceneGraphAPI::Mass::AddFragmentInstance(Entity, FConstStructView::Make(BodyFragment));
@@ -500,13 +536,14 @@ namespace verse
 			{
 				UE::SceneGraphAPI::Mass::AddTag<FMassPhysicsDynamicBodyTag>(Entity);
 			}
-			// TODO: Mass-completed bodies raise no BodyInstanceCreated, register no proxy and get no sleep type
-			// (ApplySleepType); add all three where the Mass processor finishes the body
+			// Collision and dynamic changes are written to the live body by this class, so Mass must not re-initialize it.
+			UE::SceneGraphAPI::Mass::AddTag<FMassPhysicsBodyInstanceOwnerManagedTag>(Entity);
+			bPhysicsBodyPendingInMass = true;
 			return;
 		}
 
 		// Create the body.
-		UE::SceneGraphPhysics::InitMeshBodyInstance(BodyInstance, *ResolvedBodySetup, BodyTransform, Owner, *PhysicsScene->GetFPhysScene(), BodyInstanceOwner);
+		UE::SceneGraphPhysics::InitMeshBodyInstance(BodyInstance, *ResolvedBodySetup, ValidatedBodyTransform, Owner, *PhysicsScene->GetFPhysScene(), BodyInstanceOwner);
 
 		if (Chaos::FSingleParticlePhysicsProxy* ProxyHandle = BodyInstance.GetPhysicsActor())
 		{
@@ -514,14 +551,76 @@ namespace verse
 				TArray<Chaos::FPhysicsObjectHandle> PhysicsObjects{ ProxyHandle->GetPhysicsObject() };
 				FLockedWritePhysicsObjectExternalInterface Interface = FPhysicsObjectExternalInterface::LockWrite(PhysicsObjects);
 				Interface->SetUserDefinedEntity(PhysicsObjects, ChaosUserData.Get());
-
-				PhysicsScene->RegisterProxy(ProxyHandle, this);
 			}
 
-			ApplySleepType();
+			OnPhysicsBodyCreated();
+		}
+	}
 
-			// Outside the write lock: listeners may take their own scene lock
-			OnBodyEvent.Broadcast(*this, EVerseRigidBodyEvent::BodyInstanceCreated, ProxyHandle->GetPhysicsObject());
+	void FVerseRigidBody::OnPhysicsBodyCreated()
+	{
+		Chaos::FSingleParticlePhysicsProxy* ProxyHandle = GetBodyInstance().GetPhysicsActor();
+		check(ProxyHandle != nullptr);
+		check(PhysicsScene != nullptr);
+
+		PhysicsScene->RegisterProxy(ProxyHandle, this);
+		ApplySleepType();
+
+		// Outside the write lock: listeners may take their own scene lock
+		OnBodyEvent.Broadcast(*this, EVerseRigidBodyEvent::BodyInstanceCreated, ProxyHandle->GetPhysicsObject());
+	}
+
+	void FVerseRigidBody::OnPhysicsBodyDestroying()
+	{
+		Chaos::FSingleParticlePhysicsProxy* ProxyHandle = GetBodyInstance().GetPhysicsActor();
+		check(ProxyHandle != nullptr);
+		check(PhysicsScene != nullptr);
+
+		{
+			PhysicsScene->UnregisterProxy(ProxyHandle);
+
+			TArray<Chaos::FPhysicsObjectHandle> PhysicsObjects{ ProxyHandle->GetPhysicsObject() };
+			FLockedWritePhysicsObjectExternalInterface Interface = FPhysicsObjectExternalInterface::LockWrite(PhysicsObjects);
+			Interface->SetUserDefinedEntity(PhysicsObjects, nullptr);
+		}
+
+		// Before TermBody frees the handle. Outside the write lock: listeners may take their own scene lock
+		OnBodyEvent.Broadcast(*this, EVerseRigidBodyEvent::BodyInstanceDestroying, ProxyHandle->GetPhysicsObject());
+	}
+
+	void FVerseRigidBody::OnMassBodyInstanceInitialized(FBodyInstance& InBodyInstance, const EMassPhysicsBodyInstanceInitializationResult Result)
+	{
+		if (&InBodyInstance != SharedBodyInstance.Get())
+		{
+			// The body left the scene while this request was in flight, and TermBodyInstance left the instance to this report.
+			UE::MassEngine::Physics::TermBodyInstances({&InBodyInstance});
+			return;
+		}
+
+		bPhysicsBodyPendingInMass = false;
+		UE_LOGF(LogMassEngine, Verbose, "Mass body initialization of '%ls' ended with %ls", *GetNameSafe(GetOwner()->GetEntity()), LexToString(Result));
+
+		// Only FVersePhysicsScene::ReleaseOnOwnerDestroy leaves the scene without TermBodyInstance, once the solver is gone: nothing to do.
+		if (!IsInScene())
+		{
+			return;
+		}
+
+		// A body that only stopped needing physics meanwhile keeps the one Mass made, as UpdateBodyInstance keeps a body once it is made.
+		if (Result == EMassPhysicsBodyInstanceInitializationResult::Created && ensure(InBodyInstance.IsValidBodyInstance()))
+		{
+			OnPhysicsBodyCreated();
+			return;
+		}
+
+		// Mass could not create the body: no mesh to batch it with, a transform it rejects, or no collision geometry. The
+		// direct path creates it now from the same settings where it can, and fails as Mass did on a mesh without geometry.
+		bMassCouldNotCreatePhysicsBody = true;
+		InitBodyInstance();
+		if (!HasPhysicsBody())
+		{
+			// Listeners that waited for the body stop waiting.
+			OnBodyEvent.Broadcast(*this, EVerseRigidBodyEvent::BodyInstanceNotCreated, nullptr);
 		}
 	}
 
@@ -550,9 +649,32 @@ namespace verse
 		TRACE_CPUPROFILER_EVENT_SCOPE(FVerseRigidBody::TermBodyInstance);
 
 		// Remove Mass fragments/tags unconditionally - they may have been added by InitBodyInstance's early-return path (deferred to Mass)
-		// before InitBody was called, so they can exist even when IsValidBodyInstance() is false.
+		// before InitBody was called, so they can exist even when IsValidBodyInstance() is false. The initialized tag too: the
+		// owner-managed tag keeps UMassPhysicsBodyInstanceReInitializer from clearing it, and the batcher skips an entity that has it.
 		verse::entity* Entity = GetOwner()->GetEntity();
-		UE::SceneGraphAPI::Mass::RemoveElements<FMassPhysicsCollisionSettingsFragment, FMassPhysicsBodyInstanceFragment, FMassPhysicsSimulatedBodyTag, FMassPhysicsDynamicBodyTag>(Entity);
+		UE::SceneGraphAPI::Mass::RemoveElements<FMassPhysicsCollisionSettingsFragment, FMassPhysicsBodyInstanceFragment, FMassPhysicsSimulatedBodyTag, FMassPhysicsDynamicBodyTag
+			, FMassPhysicsBodyInstanceOwnerManagedTag, FMassPhysicsBodyInstanceInitializedTag>(Entity);
+
+		// BH-RULE: TermBody clears BodySetup on every terminated body and InitBodyInstance assigns it again first; the request owns the old instance.
+		// A request in flight holds the instance and reports on it later; OnMassBodyInstanceInitialized terminates what it made. A
+		// fresh instance with the same settings takes over here, so a request made before that report is not confused with it.
+		const bool bWasPendingInMass = bPhysicsBodyPendingInMass;
+		if (bWasPendingInMass)
+		{
+			const TSharedRef<FBodyInstance> FreshBodyInstance = MakeShared<FBodyInstance>();
+			FBodyInstance::StaticStruct()->CopyScriptStruct(&FreshBodyInstance.Get(), SharedBodyInstance.Get()); // -BH
+			// The reflected settings copy; the mass flag and the per-shape collision overrides, written while the body waited, are not.
+			FreshBodyInstance->bComputeMassFromAllShapes = SharedBodyInstance->bComputeMassFromAllShapes;
+			FreshBodyInstance->CopyShapeCollisionEnabledOverrides(*SharedBodyInstance); // -BH
+			SharedBodyInstance = FreshBodyInstance; // -BH
+		}
+		bPhysicsBodyPendingInMass = false;
+		bMassCouldNotCreatePhysicsBody = false;
+		if (bWasPendingInMass)
+		{
+			// Listeners that waited for the body stop waiting; the body it gets next starts from the entity transform.
+			OnBodyEvent.Broadcast(*this, EVerseRigidBodyEvent::PendingBodyInstanceCancelled, nullptr);
+		}
 
 		FBodyInstance& BodyInstance = GetBodyInstance();
 
@@ -560,18 +682,9 @@ namespace verse
 		// If IsValidBodyInstance() is false when TermBodyInstance is called, the proxy would
 		// remain in ValidProxies after its memory is freed, causing IsValidProxy() to crash
 		// when collision events are dispatched on the game thread.
-		if (Chaos::FSingleParticlePhysicsProxy* ProxyHandle = BodyInstance.GetPhysicsActor())
+		if (BodyInstance.GetPhysicsActor() != nullptr)
 		{
-			{
-				PhysicsScene->UnregisterProxy(ProxyHandle);
-
-				TArray<Chaos::FPhysicsObjectHandle> PhysicsObjects{ ProxyHandle->GetPhysicsObject() };
-				FLockedWritePhysicsObjectExternalInterface Interface = FPhysicsObjectExternalInterface::LockWrite(PhysicsObjects);
-				Interface->SetUserDefinedEntity(PhysicsObjects, nullptr);
-			}
-
-			// Before TermBody frees the handle. Outside the write lock: listeners may take their own scene lock
-			OnBodyEvent.Broadcast(*this, EVerseRigidBodyEvent::BodyInstanceDestroying, ProxyHandle->GetPhysicsObject());
+			OnPhysicsBodyDestroying();
 		}
 
 		if (BodyInstance.IsValidBodyInstance())

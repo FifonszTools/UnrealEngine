@@ -7,6 +7,7 @@
 #include "Collision/CollisionMaterial.h"
 #include "Collision/CollisionQuery.h"
 #include "Containers/ContainerAllocationPolicies.h"
+#include "Templates/UniquePtr.h"
 #include "UObject/ObjectKey.h"
 #include "UpdateConnector.h"
 #include "SceneGraph.has_collision.gen.h"
@@ -161,6 +162,14 @@ namespace verse
 
 		bool bPendingCollisionMaterialPhysicsActor = false;
 
+		// The pending material replay, the replicated snapshots and the overlap tick. Runs once per simulation: at begin
+		// simulation, or once no physics body of the owner waits for Mass.
+		void ApplyBeginSimulationState();
+		// The material write that waited for a physics actor.
+		void ReplayPendingPhysicsActorWrites();
+		// Called by the owning mesh_part once no physics body of the owner waits for Mass, each time a body waited.
+		void OnNoPhysicsBodyPending();
+		bool bBeginSimulationStateApplied = false;
 
 		// Temporary material registered with the chaos material manager.
 		// TODO: Find a scheme for sharing materials between identical instances

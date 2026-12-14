@@ -24,9 +24,15 @@
 #include "PhysicsProxy/SingleParticlePhysicsProxy.h"
 #include "Physics/VerseRigidBody.h"
 #include "SceneGraphNetAPI.h"
+#include "Templates/UnrealTemplate.h"
 #include "VerseSpatialMath.h"
 #include "VerseString.h"
 #include <limits>
+
+// BH-RULE: Writes that waited for a physics actor replay per interface in mesh_part order, collision then UE physics properties, as before.
+// BH-RULE: A transform then a velocity write reach Chaos in the same order as two calls on a live body; the queue keeps the call order.
+// BH-RULE: Queued motion writes replay in call order per mesh_part; two parts of one body replay part by part (TODO in MeshPart.h).
+// BH-RULE: A queued write runs under the server frame target it was made with; the client predicts context is not restored (TODO in MeshPart.h).
 
 static TAutoConsoleVariable<bool> CVarClientGravityDesyncFix(
 	TEXT("Physics.ClientGravityDesyncFix"),
@@ -127,7 +133,32 @@ namespace verse
 
 	void has_ue_physics_properties_impl::OnBeginSimulationInternal()
 	{
-		// The physics actor should be valid by now, so we need to set some values before the gets.
+		// With SceneGraph.Mass.BodyInstancesInitialization.Enabled, Mass creates the physics body in a later phase of this frame.
+		// Seeding the replicated values from a body that has none would replace a creator's write with the body's default,
+		// so the begin-simulation state waits for the last body to get its physics body: the owning mesh_part calls
+		// OnNoPhysicsBodyPending then.
+		bBeginSimulationStateApplied = false;
+		if (IsInitialized() && Owner->IsPhysicsBodyPending())
+		{
+			return;
+		}
+
+		ApplyBeginSimulationState();
+	}
+
+	void has_ue_physics_properties_impl::OnNoPhysicsBodyPending()
+	{
+		if (!bBeginSimulationStateApplied)
+		{
+			ApplyBeginSimulationState();
+			return;
+		}
+		ReplayPendingPhysicsActorWrites();
+		ReplayPendingUpdateMassProperties();
+	}
+
+	void has_ue_physics_properties_impl::ReplayPendingPhysicsActorWrites()
+	{
 		// Safe in closed: physics scene lock is FPhysSceneLockTransactionallySafe (Engine/Source/Runtime/Experimental/Chaos/Public/Framework/Threading.h)
 		if (bPendingCollisionProfileNamePhysicsActor)
 		{
@@ -156,7 +187,7 @@ namespace verse
 		if (bPendingMaxAngularVelocityDegsPhysicsActor)
 		{
 			bPendingMaxAngularVelocityDegsPhysicsActor = false;
-			OnRep_MaxAngularVelocityDegsInternal();
+			OnRep_MaxAngularVelocityDegsInternal(); // -BH
 		}
 
 		if (bPendingUECollisionMaterialPhysicsActor)
@@ -164,6 +195,23 @@ namespace verse
 			bPendingUECollisionMaterialPhysicsActor = false;
 			OnRep_UE_CollisionMaterialInternal();
 		}
+	}
+
+	void has_ue_physics_properties_impl::ReplayPendingUpdateMassProperties()
+	{
+		if (bPendingUpdateMassPropertiesPhysicsActor)
+		{
+			bPendingUpdateMassPropertiesPhysicsActor = false;
+			UpdateMassPropertiesImpl();
+		}
+	}
+
+	void has_ue_physics_properties_impl::ApplyBeginSimulationState()
+	{
+		bBeginSimulationStateApplied = true;
+
+		// The physics actor should be valid by now, so we need to set some values before the gets.
+		ReplayPendingPhysicsActorWrites(); // -BH
 
 		if (CVarClientGravityDesyncFix.GetValueOnGameThread() == true)
 		{
@@ -176,10 +224,22 @@ namespace verse
 			}
 		}
 
-		// Set default values for our replicated properties from the "real" underlying values
-		GravityEnabledInternal.Set(GetGravityEnabledImpl(), this);
-		GravityGroupIndexInternal.Set(GetGravityGroupIndexImpl(), this);
-		CollisionProfileNameInternal.Set(GetCollisionProfileNameImpl(), this);
+		// Set default values for our replicated properties from the "real" underlying values.
+		// A flag still pending here means the replay above found no physics actor (the body could not be created). The creator's
+		// value stays where the part replays it on the body it gets next; elsewhere the body default replaces it, as before.
+		const bool bPartReplaysPendingWrites = Owner->ReplaysPendingPhysicsWrites();
+		if (!bPendingGravityEnabledPhysicsActor || !bPartReplaysPendingWrites)
+		{
+			GravityEnabledInternal.Set(GetGravityEnabledImpl(), this);
+		}
+		if (!bPendingGravityGroupIndexPhysicsActor || !bPartReplaysPendingWrites)
+		{
+			GravityGroupIndexInternal.Set(GetGravityGroupIndexImpl(), this);
+		}
+		if (!bPendingCollisionProfileNamePhysicsActor || !bPartReplaysPendingWrites)
+		{
+			CollisionProfileNameInternal.Set(GetCollisionProfileNameImpl(), this);
+		}
 		// Server only, and never over a creator's value. A client body may carry its own default by now
 		// (FVerseRigidBody::ApplySleepType), and a local write would shadow the server's value, which
 		// replication does not resend while it is unchanged.
@@ -187,22 +247,27 @@ namespace verse
 		{
 			SleepTypeInternal.Set(GetSleepTypeImpl(), this);
 		}
-		LinearEtherDragInternal.Set(GetLinearEtherDragImpl(), this);
+		if (!bPendingLinearEtherDragPhysicsActor || !bPartReplaysPendingWrites)
+		{
+			LinearEtherDragInternal.Set(GetLinearEtherDragImpl(), this);
+		}
 		StartAwakeInternal.Set(GetStartAwakeImpl(), this);
 		MassOverrideInternal.Set(GetMassOverrideImpl(), this);
-		MaxAngularVelocityDegsInternal.Set(GetMaxAngularVelocityDegsImpl(), this);
+		if (!bPendingMaxAngularVelocityDegsPhysicsActor || !bPartReplaysPendingWrites)
+		{
+			MaxAngularVelocityDegsInternal.Set(GetMaxAngularVelocityDegsImpl(), this);
+		}
 		OverridesMaxAngularVelocityInternal.Set(GetOverridesMaxAngularVelocityImpl(), this);
 		UseCCDInternal.Set(GetUseCCDImpl(), this);
-		ue_collision_material UE_CollisionMaterial;
-		GetUE_CollisionMaterialImpl(UE_CollisionMaterial);
-		UE_CollisionMaterialInternal.Set(UE_CollisionMaterial, this);
+		if (!bPendingUECollisionMaterialPhysicsActor || !bPartReplaysPendingWrites)
+		{
+			ue_collision_material UE_CollisionMaterial;
+			GetUE_CollisionMaterialImpl(UE_CollisionMaterial);
+			UE_CollisionMaterialInternal.Set(UE_CollisionMaterial, this);
+		}
 
 		// Do this after we've set mass properties.
-		if (bPendingUpdateMassPropertiesPhysicsActor)
-		{
-			bPendingUpdateMassPropertiesPhysicsActor = false;
-			UpdateMassPropertiesImpl();
-		}
+		ReplayPendingUpdateMassProperties();
 	}
 
 	// Boilerplate to have in order to make replication work
@@ -279,7 +344,7 @@ namespace verse
 				}
 				else
 				{
-					// No physics actor yet, so there is nothing to record. Applied from GravityEnabledInternal in OnBeginSimulationInternal.
+					// No physics actor yet, so there is nothing to record. Applied from GravityEnabledInternal in ApplyBeginSimulationState.
 					bPendingGravityEnabledPhysicsActor = true;
 				}
 			}
@@ -875,9 +940,30 @@ namespace verse
 		return Delegate;
 	}
 
+	// TODO: Take the write as a template and build the TFunction only when it is queued, so the direct path allocates nothing.
+	bool has_ue_physics_properties_impl::QueuePendingMotionWrite(TFunction<void()> Write)
+	{
+		if (!Owner->IsPhysicsBodyPending())
+		{
+			return false;
+		}
+		// The physics command of a write made inside an FScopedServerFrameTarget targets the same frame when the write runs.
+		Owner->QueuePendingMotionWrite([FrameTarget = HACK_SERVER_FRAME_TARGET, PendingWrite = MoveTemp(Write)]()
+		{
+			TGuardValue<uint32> FrameTargetGuard(HACK_SERVER_FRAME_TARGET, FrameTarget);
+			PendingWrite();
+		});
+		return true;
+	}
+
 	void has_ue_physics_properties_impl::SetPhysicsTransformImpl(const FVVector3& InTranslation, const FVRotation& InRotation)
 	{
 		if (!IsInitialized())
+		{
+			return;
+		}
+		// With Mass body initialization a body has no physics actor until a later phase of the frame; the write waits for it.
+		if (QueuePendingMotionWrite([this, InTranslation, InRotation]() { SetPhysicsTransformImpl(InTranslation, InRotation); })) // -BH
 		{
 			return;
 		}
@@ -918,6 +1004,10 @@ namespace verse
 		{
 			return;
 		}
+		if (QueuePendingMotionWrite([this, InVelocity]() { SetLinearVelocityImpl(InVelocity); }))
+		{
+			return;
+		}
 
 		const FVector Velocity = VerseSpatialMath::ToFVector(InVelocity);
 
@@ -940,6 +1030,10 @@ namespace verse
 	void has_ue_physics_properties_impl::SetAngularVelocityImpl(const FVVector3& InVelocity)
 	{
 		if (!IsInitialized())
+		{
+			return;
+		}
+		if (QueuePendingMotionWrite([this, InVelocity]() { SetAngularVelocityImpl(InVelocity); }))
 		{
 			return;
 		}

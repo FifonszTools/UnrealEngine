@@ -6,6 +6,7 @@
 #include "SceneGraph.has_dynamics.gen.h"
 #include "SceneGraph.has_dynamics_impl.gen.h"
 #include "SpatialMath/Vector3.h"
+#include "Templates/Function.h"
 
 #define UE_API COMPONENT_API
 
@@ -76,6 +77,12 @@ namespace verse
 		// Internal replicated data
 		verse::TPtr<bool> IsDynamicInternal;
 		void UE_API OnRep_IsDynamicInternal();
+
+		// A motion write made while a body of the owner waits for Mass to create its physics body
+		// (SceneGraph.Mass.BodyInstancesInitialization.Enabled) finds no physics body to change. The owning mesh_part keeps
+		// it until the bodies have one, where it would reach a body then: a body of the owner is dynamic and a body of the
+		// owner waits. True when the write was kept.
+		bool QueuePendingMotionWrite(TFunction<void()> Write);
 	};
 }
 

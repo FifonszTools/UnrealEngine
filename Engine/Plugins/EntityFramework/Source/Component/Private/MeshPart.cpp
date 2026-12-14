@@ -9,6 +9,7 @@
 #include "HasOriginInterface.h"
 #include "MeshEntityComponent.h"
 #include "MeshEntityComponentBaseImpl.h"
+#include "Physics/PendingPhysicsBodyBinding.h"
 #include "SceneGraphNetAPI.h"
 #include "Assets/MeshPartAssetUserData.h"
 #include "Engine/StaticMesh.h"
@@ -86,15 +87,41 @@ namespace verse
 
 	void mesh_part::OnBeginSimulationInternal()
 	{
-		if (GetClass()->ImplementsInterface(verse::has_collision::StaticClass()))
+		const bool bHasCollision = GetClass()->ImplementsInterface(verse::has_collision::StaticClass());
+		const bool bHasDynamics = GetClass()->ImplementsInterface(verse::has_dynamics::StaticClass());
+		const bool bHasUEPhysicsProperties = GetClass()->ImplementsInterface(verse::has_ue_physics_properties::StaticClass());
+
+		// With SceneGraph.Mass.BodyInstancesInitialization.Enabled, Mass creates the physics bodies in a later phase of this
+		// frame, and again each time a body returns to the scene. One binding serves the interfaces: once no body waits, their
+		// begin-simulation state applies in the order below, then the writes made meanwhile run, in call order across them.
+		PendingPhysicsBodies.Reset();
+		PendingMotionWrites.Reset();
+		if ((bHasCollision || bHasDynamics || bHasUEPhysicsProperties) && Owner.Get().IsInitialized())
+		{
+			TUniquePtr<FPendingPhysicsBodyBinding> Binding = FPendingPhysicsBodyBinding::Bind(*this, *this,
+				[this]()
+				{
+					OnNoPhysicsBodyPending();
+				},
+				[this]()
+				{
+					OnPendingPhysicsBodyLeft();
+				});
+			if (Binding.IsValid())
+			{
+				PendingPhysicsBodies = MakeShareable(Binding.Release());
+			}
+		}
+
+		if (bHasCollision)
 		{
 			HasCollisionImpl.Get()->OnBeginSimulationInternal();
 		}
-		if (GetClass()->ImplementsInterface(verse::has_dynamics::StaticClass()))
+		if (bHasDynamics)
 		{
 			HasDynamicsImpl.Get()->OnBeginSimulationInternal();
 		}
-		if (GetClass()->ImplementsInterface(verse::has_ue_physics_properties::StaticClass()))
+		if (bHasUEPhysicsProperties)
 		{
 			HasUEPhysicsPropertiesImpl.Get()->OnBeginSimulationInternal();
 		}
@@ -102,9 +129,57 @@ namespace verse
 	
 	void mesh_part::OnEndSimulationInternal()
 	{
+		// A body still waiting for Mass must not apply the state or the writes of a simulation that ended.
+		PendingPhysicsBodies.Reset();
+		PendingMotionWrites.Reset();
 		if (GetClass()->ImplementsInterface(verse::has_collision::StaticClass()))
 		{
 			HasCollisionImpl.Get()->OnEndSimulationInternal();
+		}
+	}
+
+	bool mesh_part::IsPhysicsBodyPending() const
+	{
+		return PendingPhysicsBodies.IsValid() && PendingPhysicsBodies->IsAnyBodyPending();
+	}
+
+	void mesh_part::QueuePendingMotionWrite(TFunction<void()> Write)
+	{
+		PendingMotionWrites.Add(MoveTemp(Write));
+	}
+
+	bool mesh_part::ReplaysPendingPhysicsWrites() const
+	{
+		return PendingPhysicsBodies.IsValid();
+	}
+
+	void mesh_part::OnNoPhysicsBodyPending()
+	{
+		if (GetClass()->ImplementsInterface(verse::has_collision::StaticClass()))
+		{
+			HasCollisionImpl.Get()->OnNoPhysicsBodyPending();
+		}
+		if (GetClass()->ImplementsInterface(verse::has_ue_physics_properties::StaticClass()))
+		{
+			HasUEPhysicsPropertiesImpl.Get()->OnNoPhysicsBodyPending();
+		}
+		ReplayPendingMotionWrites();
+	}
+
+	void mesh_part::OnPendingPhysicsBodyLeft()
+	{
+		// The body a waiting body gets when it returns starts from the entity transform, as on the direct path.
+		PendingMotionWrites.Reset();
+	}
+
+	void mesh_part::ReplayPendingMotionWrites()
+	{
+		// The setters queue again while a body waits, so they must see an empty queue.
+		TArray<TFunction<void()>> Writes = MoveTemp(PendingMotionWrites);
+		PendingMotionWrites.Reset();
+		for (const TFunction<void()>& Write : Writes)
+		{
+			Write();
 		}
 	}
 

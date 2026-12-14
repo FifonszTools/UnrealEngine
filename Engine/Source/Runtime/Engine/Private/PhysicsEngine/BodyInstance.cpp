@@ -953,6 +953,17 @@ ECollisionEnabled::Type FBodyInstance::GetCollisionEnabled_CheckOwner() const
 	}
 }
 
+void FBodyInstance::CopyShapeCollisionEnabledOverrides(const FBodyInstance& Other)
+{
+	const bool bBodyHadOverrides = bShapeCollisionEnabledIsSet;
+	bShapeCollisionEnabledIsSet = Other.bShapeCollisionEnabledIsSet;
+	ShapeCollisionEnabled = Other.ShapeCollisionEnabled;
+	if ((bBodyHadOverrides || bShapeCollisionEnabledIsSet) && FPhysicsInterface::IsValid(GetPhysicsActor()))
+	{
+		UpdatePhysicsFilterData();
+	}
+}
+
 ECollisionEnabled::Type FBodyInstance::GetShapeCollisionEnabled(const int32 ShapeIndex) const
 {
 	// If any runtime shape collision overrides have been set, return that.
@@ -1310,7 +1321,7 @@ void TInitBodiesHelperBase<InAllocatorType>::UpdateSimulatingAndBlendWeight()
 
 // Return to actor ref
 template<typename InAllocatorType>
-void TInitBodiesHelperBase<InAllocatorType>::CreateActor_AssumesLocked(FBodyInstance* Instance, const FTransform& Transform) const
+void TInitBodiesHelperBase<InAllocatorType>::CreateActor_AssumesLocked(FBodyInstance* Instance, const FTransform& Transform, UObject* InSourceObject) const
 {
 	SCOPE_CYCLE_COUNTER(STAT_CreatePhysicsActor);
 	checkSlow(!FPhysicsInterface::IsValid(Instance->GetPhysicsActor()));
@@ -1331,7 +1342,7 @@ void TInitBodiesHelperBase<InAllocatorType>::CreateActor_AssumesLocked(FBodyInst
 
 	FPhysicsActorHandle ActorHandle = nullptr;
 	// Bodies without a component (e.g. entity bodies) are owned by their source object
-	UObject* ProxyOwner = PrimitiveComp ? static_cast<UObject*>(PrimitiveComp) : SourceObject;
+	UObject* ProxyOwner = PrimitiveComp ? static_cast<UObject*>(PrimitiveComp) : InSourceObject;
 	FPhysicsInterface::CreateActor(ActorParams, ActorHandle, ProxyOwner);
 	Instance->SetPhysicsActor(ActorHandle);
 
@@ -1473,6 +1484,8 @@ bool TInitBodiesHelperBase<InAllocatorType>::CreateShapesAndActors()
 	TRACE_CPUPROFILER_EVENT_SCOPE(CreatePhysicsShapesAndActors);
 
 	const int32 NumBodies = Bodies.Num();
+	checkf(PerBodyOwners.IsEmpty() || PerBodyOwners.Num() == NumBodies, TEXT("Expecting one owner per body, got %d for %d bodies"), PerBodyOwners.Num(), NumBodies);
+	checkf(PerBodySourceObjects.IsEmpty() || PerBodySourceObjects.Num() == NumBodies, TEXT("Expecting one source object per body, got %d for %d bodies"), PerBodySourceObjects.Num(), NumBodies);
 
 	const bool bIsInGameThread = IsInGameThread();
 	// Current case where CreateShapesAndActors is not called from the GameThread is when p.Chaos.EnableAsyncInitBody is true
@@ -1526,9 +1539,11 @@ bool TInitBodiesHelperBase<InAllocatorType>::CreateShapesAndActors()
 			}
 		}
 
+		// Raw, since the async path reads it off the game thread, where the body's weak pointer must not be resolved
+		UObject* InstanceSourceObject = GetSourceObject(BodyIdx);
 		Instance->OwnerComponent = PrimitiveComp;
-		Instance->BodyInstanceOwner = BodyInstanceOwner;
-		Instance->SourceObject = SourceObject;
+		Instance->BodyInstanceOwner = GetBodyInstanceOwner(BodyIdx);
+		Instance->SourceObject = InstanceSourceObject;
 		Instance->BodySetup = BodySetup;
 		Instance->Scale3D = Transform.GetScale3D();
 #if USE_BODYINSTANCE_DEBUG_NAMES
@@ -1585,7 +1600,7 @@ bool TInitBodiesHelperBase<InAllocatorType>::CreateShapesAndActors()
 		// Init user data structure to point back at this instance
 		Instance->PhysicsUserData = FPhysicsUserData(Instance);
 
-		CreateActor_AssumesLocked(Instance, Transform);
+		CreateActor_AssumesLocked(Instance, Transform, InstanceSourceObject);
 		const bool bInitFail = CreateShapes_AssumesLocked(Instance);
 		if (bInitFail)
 		{
@@ -1731,6 +1746,20 @@ void TInitBodiesHelperBase<InAllocatorType>::InitBodies()
 				}
 			}
 		});
+
+		// BH-RULE: UpdatePhysicsFilterData wakes the actor whenever filters change; a live body wakes on the same per-shape write.
+		// A shape collision override written before the body existed only reached the instance: it applies to the new shapes
+		// here, as it applies to a live body. Game thread only, since the filter data reads the owner objects.
+		if (bIsInGameThread)
+		{
+			for (FBodyInstance* BI : Bodies)
+			{
+				if (BI->HasShapeCollisionEnabledOverrides() && FPhysicsInterface::IsValid(BI->GetPhysicsActor()))
+				{
+					BI->UpdatePhysicsFilterData(); // -BH
+				}
+			}
+		}
 	}
 }
 

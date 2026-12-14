@@ -91,27 +91,71 @@ namespace verse
 
 	void has_collision_impl::OnBeginSimulationInternal()
 	{
-		// The physics actor should be valid by now, so we need to set some values before the gets.
+		// With SceneGraph.Mass.BodyInstancesInitialization.Enabled, Mass creates the physics body in a later phase of this frame.
+		// The material snapshot reads the shapes, so the begin-simulation state waits for the last body to get its physics body:
+		// the owning mesh_part calls OnNoPhysicsBodyPending then.
+		bBeginSimulationStateApplied = false;
+		if (IsInitialized() && Owner->IsPhysicsBodyPending())
+		{
+			return;
+		}
+
+		ApplyBeginSimulationState();
+	}
+
+	void has_collision_impl::OnNoPhysicsBodyPending()
+	{
+		if (!bBeginSimulationStateApplied)
+		{
+			ApplyBeginSimulationState();
+			return;
+		}
+		ReplayPendingPhysicsActorWrites();
+	}
+
+	// BH-RULE: ReplayPendingPhysicsActorWrites replays pending-flagged writes only; a body re-created in simulation starts from the default material.
+	void has_collision_impl::ReplayPendingPhysicsActorWrites()
+	{
 		// Safe in closed: physics scene lock is FPhysSceneLockTransactionallySafe (Engine/Source/Runtime/Experimental/Chaos/Public/Framework/Threading.h)
 		if (bPendingCollisionMaterialPhysicsActor)
 		{
 			bPendingCollisionMaterialPhysicsActor = false;
 			OnRep_CollisionMaterialInternal();
 		}
+	}
+
+	void has_collision_impl::ApplyBeginSimulationState()
+	{
+		bBeginSimulationStateApplied = true;
+
+		// The physics actor should be valid by now, so we need to set some values before the gets.
+		ReplayPendingPhysicsActorWrites();
 
 		IsCollidableInternal.Set(GetCollidableImpl(), this);
 
-		collision_material CollisionMaterial;
-		GetCollisionMaterialImpl(CollisionMaterial);
-		CollisionMaterialInternal.Set(CollisionMaterial, this);
+		// Still pending here means the replay above found no physics actor. The creator's material stays where the part
+		// replays it on the body it gets next; elsewhere the default replaces it, as before.
+		if (!bPendingCollisionMaterialPhysicsActor || !Owner->ReplaysPendingPhysicsWrites())
+		{
+			collision_material CollisionMaterial;
+			GetCollisionMaterialImpl(CollisionMaterial);
+			CollisionMaterialInternal.Set(CollisionMaterial, this);
+		}
 
+		// BH-RULE: Overlap polling is registered at begin simulation for every part, collidable or not; FindOverlaps does nothing without listeners.
 		// TODO: Only do this if overlaps enabled. To make that change, we'll need callbacks to know when
 		// the overlap setting has changed so we can unregister or re-register.
-		OverlapUpdateConnector = FExecutionManager::Get().RegisterObject(this, &has_collision_impl::FindOverlaps, FUpdateDependencies());
+		// OnRep_IsCollidableInternal may have registered it already, before simulation began or while the physics body was
+		// pending in Mass; a second registration would leak the first, which OnEndSimulationInternal never unregisters.
+		if (!OverlapUpdateConnector.IsConnected()) // -BH
+		{
+			OverlapUpdateConnector = FExecutionManager::Get().RegisterObject(this, &has_collision_impl::FindOverlaps, FUpdateDependencies());
+		}
 	}
 
 	void has_collision_impl::OnEndSimulationInternal()
 	{
+		bBeginSimulationStateApplied = false;
 		FExecutionManager::Get().Unregister(OverlapUpdateConnector);
 		ResetTrackedContacts();
 	}

@@ -7,6 +7,7 @@
 #include "ScopedServerFrameTarget.h"
 #include "SpatialMath/Rotation.h"
 #include "SpatialMath/Vector3.h"
+#include "Templates/Function.h"
 #include "UE_CollisionMaterial.h"
 #include "Assets.material_like.gen.h"
 #include "SceneGraph.has_ue_physics_properties.gen.h"
@@ -116,6 +117,21 @@ namespace verse
 		bool bPendingUpdateMassPropertiesPhysicsActor = false;
 
 		bool bPendingUpdateMassProperties = false;
+
+		// Replays the writes that waited for a physics actor, seeds the replicated values from the bodies and runs the
+		// pending mass-property update. Runs once per simulation: at begin simulation, or once no physics body of the
+		// owner waits for Mass.
+		void ApplyBeginSimulationState();
+		// The property writes that waited for a physics actor, and the mass-property update that waited for one.
+		void ReplayPendingPhysicsActorWrites();
+		void ReplayPendingUpdateMassProperties();
+		// Called by the owning mesh_part once no physics body of the owner waits for Mass, each time a body waited.
+		void OnNoPhysicsBodyPending();
+		bool bBeginSimulationStateApplied = false;
+
+		// A physics-transform or velocity write made while a body of the owner waits for Mass has no physics actor to go
+		// to. The owning mesh_part keeps it until the body has one. True when the write was kept.
+		bool QueuePendingMotionWrite(TFunction<void()> Write);
 
 		UE_API void OnRep_GravityEnabledInternal();
 		UE_API void OnRep_GravityGroupIndexInternal();

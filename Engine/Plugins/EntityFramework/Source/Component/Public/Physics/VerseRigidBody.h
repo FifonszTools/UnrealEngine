@@ -17,6 +17,7 @@
 class UCollisionProfileAsset;
 class UWorld;
 class IPhysicsBodyInstanceOwner;
+enum class EMassPhysicsBodyInstanceInitializationResult : uint8;
 
 namespace Chaos
 {
@@ -45,12 +46,25 @@ enum class EVerseRigidBodyEvent : uint8
 	BodyInstanceDestroying,
 	/** The dynamic flag changed; PhysicsObject is the current handle, null when there is no body instance. */
 	IsDynamicChanged,
+	/**
+	 * The body instance a body waited for is not coming: Mass could not create it, and neither could the direct path.
+	 * PhysicsObject is null. Raised on the Mass path only; a body that leaves the scene while it waits raises
+	 * PendingBodyInstanceCancelled instead.
+	 */
+	BodyInstanceNotCreated,
+	/**
+	 * The body instance a body waited for is no longer wanted: the body left the scene before Mass created it. The body it
+	 * gets when it returns starts from the entity transform, as a body made directly does. PhysicsObject is null. Raised on
+	 * the Mass path only.
+	 */
+	PendingBodyInstanceCancelled,
 };
 DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnVerseRigidBodyEvent, verse::FVerseRigidBody& /*RigidBody*/, EVerseRigidBodyEvent /*Event*/, Chaos::FPhysicsObject* /*PhysicsObject*/);
 
 namespace verse
 {
 	class component;
+	class entity;
 
 	/**
 	 * Whether an entity body must block FCC_Trace_Interaction regardless of its authored collision profile.
@@ -97,6 +111,15 @@ namespace verse
 		// first needs physics: when it has collision or queries, or becomes dynamic. It then keeps it while it is in
 		// the scene.
 		UE_API bool HasPhysicsBody() const;
+
+		// True while Mass has yet to create the physics body that InitBodyInstance deferred to it
+		// (SceneGraph.Mass.BodyInstancesInitialization.Enabled). HasPhysicsBody is false meanwhile.
+		UE_API bool IsPhysicsBodyPendingInMass() const;
+
+		// True where InitBodyInstance defers a body of Entity to Mass: SceneGraph.Mass.BodyInstancesInitialization.Enabled is
+		// set, the world of Entity hosts the Mass simulation, and physics state creation is not asynchronous. A body whose
+		// transform Mass would reject, or that Mass could not create once, is still created directly.
+		static UE_API bool MayDeferPhysicsBodyToMass(const entity* Entity);
 
 		UE_API FVersePhysicsScene* GetPhysicsScene() const;
 
@@ -228,6 +251,17 @@ namespace verse
 		void InitBodyInstance();
 		void TermBodyInstance();
 
+		// Hears how the Mass batch initializer left the physics body InitBodyInstance deferred to it
+		// (SceneGraph.Mass.BodyInstancesInitialization.Enabled). Game thread, outside the physics write lock.
+		void OnMassBodyInstanceInitialized(FBodyInstance& InBodyInstance, EMassPhysicsBodyInstanceInitializationResult Result);
+
+		// Registers the proxy, applies the sleep type and raises BodyInstanceCreated. Called once the physics body
+		// exists, by InitBodyInstance or by Mass.
+		void OnPhysicsBodyCreated();
+
+		// Unregisters the proxy and raises BodyInstanceDestroying while the physics body still exists.
+		void OnPhysicsBodyDestroying();
+
 		// Writes SleepTypeOverride, or the SceneGraph.Physics.DynamicPartsNeverSleep default, to the physics body.
 		// Called when the physics body is created and when the override changes.
 		void ApplySleepType();
@@ -255,6 +289,12 @@ namespace verse
 
 		bool bInPostPhysicsTick = false;
 		bool bStrictlyStatic = false;
+		// Set by InitBodyInstance when it defers the physics body to Mass. Cleared when Mass completes it, or when the
+		// body leaves the scene first.
+		bool bPhysicsBodyPendingInMass = false;
+		// Set when Mass reported that it could not create the physics body. The direct path creates it then, and on every
+		// later request, as it does for every body it cannot create. Cleared when the body leaves the scene.
+		bool bMassCouldNotCreatePhysicsBody = false;
 		bool bCanAffectNavigation = true;
 	};
 }

@@ -22,6 +22,7 @@ namespace UE::Mass::ProcessorGroupNames
 
 /**
  * Processor responsible for batching individual BodyInstance owner into a single initialization request.
+ * An owner-managed body on an entity without a static mesh fragment has nothing to batch it: its owner is told so and creates the body itself.
  */
 UCLASS()
 class UMassPhysicsBodyInstancesBatcher : public UMassProcessor
@@ -37,6 +38,7 @@ protected:
 
 	FMassArchetypeHandle BatchInitializationRequestArchetype;
 	FMassEntityQuery EntityQuery;
+	FMassEntityQuery OwnerManagedWithoutMeshQuery;
 };
 
 /**
@@ -60,6 +62,7 @@ protected:
 
 /**
  * Processor responsible to monitor changes to body instances configurations to trigger a re-initialization of the instance.
+ * An entity tagged FMassPhysicsBodyInstanceOwnerManagedTag is left alone: its owner applies those changes to the live body.
  */
 UCLASS()
 class UMassPhysicsBodyInstanceReInitializer : public UMassObserverProcessor
@@ -79,8 +82,9 @@ protected:
 
 /**
  * Processor requesting a body instance re-initialization when the entity's collision settings value changes.
- * FVerseRigidBody swaps the collision settings without notifying observers, so the change reaches this processor as
- * UE::Mass::Signals::CollisionSettingsChanged rather than through UMassPhysicsBodyInstanceReInitializer.
+ * An owner that swaps the collision settings without notifying observers raises UE::Mass::Signals::CollisionSettingsChanged
+ * instead, which reaches this processor rather than UMassPhysicsBodyInstanceReInitializer.
+ * An entity tagged FMassPhysicsBodyInstanceOwnerManagedTag is left alone: its owner applies the change to the live body.
  */
 UCLASS()
 class UMassPhysicsBodyInstanceCollisionSettingsChangedProcessor : public UMassSignalProcessorBase
