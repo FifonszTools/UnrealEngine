@@ -95,7 +95,7 @@ protected:
 
 	virtual void CreateTexture(FRHICommandListBase& RHICmdList) = 0;
 #if PLATFORM_SUPPORTS_VIRTUAL_TEXTURES
-	virtual void CreatePartiallyResidentTexture(FRHICommandListBase& RHICmdList);
+	UE_API virtual void CreatePartiallyResidentTexture(FRHICommandListBase& RHICmdList);
 #endif
 
 	/** Platform data should be ref counted eventually to remove any synchronization needed when the asset is rebuild. */
