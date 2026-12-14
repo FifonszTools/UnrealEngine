@@ -86,10 +86,11 @@ namespace
 		const FControlRigAssetStrongReference Asset = Module->GetModuleAsset(bForceLoad);
 		if (UObject* AssetObject = Asset.Get())
 		{
-			// Mid-serialize the import is only guaranteed to exist - under a nested load Serialize and
-			// PostLoad can both still be pending, leaving the property bag unpopulated.
+			// Mid-serialize, the module asset is only guaranteed to exist. Under a nested load its
+			// Serialize may not have run yet, so preload it here, which fills the variables struct. When
+			// ConditionalPostLoad is called here, PostLoad runs before the subobjects of the module asset
+			// are serialized. The loader then doesn't call PostLoad on the module asset again.
 			AssetObject->ConditionalPreload();
-			AssetObject->ConditionalPostLoad();
 		}
 
 		return Asset.GetVariablesStruct();
