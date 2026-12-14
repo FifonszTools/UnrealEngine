@@ -2904,6 +2904,12 @@ public:
 	/** Whether platform requires multiple render-passes for SceneColor rendering */
 	static bool RequiresMultiPass(int32 NumMSAASamples, EShaderPlatform ShaderPlatform);
 
+	/**
+	 * Whether shadows are read from the screen space shadow mask: the platform always renders it, or a shadow term that only exists in screen space is enabled at runtime
+	 * Terms that depend on the lights are only included when the scene is given
+	 */
+	static bool UsesShadowMask(EShaderPlatform ShaderPlatform, ERHIFeatureLevel::Type FeatureLevel, const FScene* Scene = nullptr);
+
 protected:
 	/** Finds the visible dynamic shadows for each view. */
 	FDynamicShadowsTaskData* InitDynamicShadows(FRDGBuilder& GraphBuilder, FInstanceCullingManager& FInstanceCullingManager);
@@ -3046,8 +3052,6 @@ protected:
 	FRenderTargetBindingSlots InitRenderTargetBindings_Deferred(FSceneTextures& SceneTextures, FColorTargets& ColorTargets);
 	FRenderTargetBindingSlots InitRenderTargetBindings_Forward(FRDGTextureRef ViewFamilyTexture, FSceneTextures& SceneTextures);
 	FColorTargets GetColorTargets_Deferred(FSceneTextures& SceneTextures);
-
-	void GatherShadowPointLights(const FViewInfo& View, const FSortedLightSetSceneInfo& SortedLightSet, TArray<int32, TInlineAllocator<8>>& OutShadowPointLightIndexes);
 
 private:
 	const bool bGammaSpace;

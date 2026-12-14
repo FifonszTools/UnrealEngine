@@ -88,6 +88,32 @@
 #define SUPPORT_SPOTLIGHTS_SHADOW	SUPPORT_RADIAL_LIGHT_SHADOW && RADIAL_LIGHT_TYPE==LIGHT_TYPE_SPOT
 #define SUPPORT_POINTLIGHTS_SHADOW	SUPPORT_RADIAL_LIGHT_SHADOW && RADIAL_LIGHT_TYPE==LIGHT_TYPE_POINT
 
+// Local light shadows are read from the screen space shadow mask instead of filtered here, see GetMobileLocalLightShadowMethod
+#ifndef MOBILE_LOCAL_LIGHT_SHADOW_MASK
+#define MOBILE_LOCAL_LIGHT_SHADOW_MASK 0
+#endif
+
+// Wider shadow filter, r.ShadowQuality 3 and above
+#ifndef MOBILE_LOCAL_LIGHT_SHADOW_HIGH_QUALITY
+#define MOBILE_LOCAL_LIGHT_SHADOW_HIGH_QUALITY 0
+#endif
+
+
+#if SUPPORT_POINTLIGHTS_SHADOW && !MOBILE_LOCAL_LIGHT_SHADOW_MASK
+// Number of comparison taps taken by CubemapHardwarePCF: 5 or 1
+#if MOBILE_LOCAL_LIGHT_SHADOW_HIGH_QUALITY
+#define SHADOW_QUALITY 3
+#else
+#define SHADOW_QUALITY 2
+#endif
+#define NO_TRANSLUCENCY_AVAILABLE
+#include "ShadowProjectionCommon.ush"
+// x: DepthBias, y: SlopeDepthBias, z: MaxSlopeDepthBias
+float3 PointLightDepthBias;
+// x: ShadowSharpen, y: ShadowFadeFraction
+float2 PointLightShadowSharpenAndFadeFraction;
+#endif
+
 // Only the DirectionalLight pass with ENABLE_AMBIENT_LIGHTING_VOLUME=1 and the ReflectionEnvironmentSkyLighting pass apply ALVs.
 // Mobile multi-view skips the tints bake, so it never applies ALVs, even when the volumes could be sampled per pixel.
 #define MOBILE_DEFERRED_APPLY_AMBIENT_LIGHTING_VOLUMES (PROJECT_SUPPORTS_AMBIENTLIGHTINGVOLUME && !MOBILE_MULTI_VIEW && (MOBILE_REFLECTION_ENVIRONMENT_AND_SKY_PASS || ENABLE_AMBIENT_LIGHTING_VOLUME))
@@ -453,6 +479,10 @@ Texture2D		LocalLightShadowTexture;
 SamplerState	LocalLightShadowSampler;
 float4			LocalLightShadowBufferSize;
 #endif
+#if SUPPORT_RADIAL_LIGHT_SHADOW && MOBILE_LOCAL_LIGHT_SHADOW_MASK
+// Selects the shadow mask channel the light was projected into
+float4 LocalLightShadowMapChannelMask;
+#endif
 uint ShadowedBits;
 
 FDeferredLightData InitDeferredLightFromLightParameters(FLightShaderParameters In, uint InLightType)
@@ -566,7 +596,13 @@ void MobileRadialLightPS(
 	LightData.Color *= lerp(1.0, Attenuation, LightFeatureFade);
 
 	half Shadow = 1.0;
+#if SUPPORT_RADIAL_LIGHT_SHADOW && MOBILE_LOCAL_LIGHT_SHADOW_MASK
+	Shadow = dot(LocalLightShadowMapChannelMask, SampleScreenSpaceShadowMask(ScreenUV, EyeIndex));
 #if SUPPORT_SPOTLIGHTS_SHADOW
+	// Spot light shadows filtered in this shader are not encoded, keep the same response. Point lights have always used the encoded value
+	Shadow = DecodeLightAttenuation(Shadow);
+#endif
+#elif SUPPORT_SPOTLIGHTS_SHADOW
 	float3 ToLight = LightData.TranslatedWorldPosition - TranslatedWorldPosition;
 	float3 LocalPosition = -ToLight;
 	float DistanceSqr = dot(ToLight, ToLight);
@@ -604,13 +640,19 @@ void MobileRadialLightPS(
 		Shadow = saturate((Shadow - 0.5) * SpotLightShadowSharpen + 0.5f);
 		Shadow = lerp(1.0f, Square(Shadow), SpotLightFadeFraction);
 	}
+#elif SUPPORT_POINTLIGHTS_SHADOW
+	{
+		const float3 ToLightDirection = normalize(LightData.TranslatedWorldPosition - TranslatedWorldPosition);
+		const float SlopeBias = (1 - saturate(dot(GBuffer.WorldNormal, ToLightDirection))) * PointLightDepthBias.y;
+		float CubeShadow = CubemapHardwarePCF(TranslatedWorldPosition, LightData.TranslatedWorldPosition, LightData.InvRadius, PointLightDepthBias.x, SlopeBias, PointLightDepthBias.z);
+		CubeShadow = saturate((CubeShadow - 0.5) * PointLightShadowSharpenAndFadeFraction.x + 0.5);
+		CubeShadow = lerp(1.0f, ApplyPCFOverBlurCorrection(CubeShadow), PointLightShadowSharpenAndFadeFraction.y);
+		// The shadow mask stores this encoded and lights read it back without decoding, keep the same response
+		Shadow = EncodeLightAttenuation(CubeShadow);
+	}
 #endif
 
-#if SUPPORT_POINTLIGHTS_SHADOW
-	half4 LightAttenuation = SampleScreenSpaceShadowMask(ScreenUV, EyeIndex);
-#else
 	half4 LightAttenuation = half4(1, 1, Shadow, Shadow);
-#endif
 
 #if MOBILE_LOCAL_LIGHT_SIMPLE_SHADING
 	// Same shadow term selection as GetShadowTermsBase for radial lights

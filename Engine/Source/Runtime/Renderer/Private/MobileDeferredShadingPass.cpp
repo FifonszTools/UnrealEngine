@@ -27,6 +27,7 @@
 #include "ClearQuad.h"
 #include "AmbientLightingVolumeRendering.h"
 #include "StereoRenderUtils.h"
+#include "ShadowRendering.h"
 
 static TAutoConsoleVariable<bool> CVarReflectionCaptureRuntimeSkyLightPixels(
 	TEXT("r.ReflectionCapture.Runtime.SkyLightPixels"),
@@ -310,7 +311,8 @@ public:
 	class FLightClipPlanesDim				: SHADER_PERMUTATION_BOOL("USE_LIGHT_CLIP_PLANES");
 	class FSimpleShadingDim					: SHADER_PERMUTATION_BOOL("MOBILE_LOCAL_LIGHT_SIMPLE_SHADING");
 	class FLightFunctionAtlasDim			: SHADER_PERMUTATION_BOOL("MOBILE_USE_LIGHT_FUNCTION_ATLAS"); // Samples the light function atlas, only compiled for the default light function material.
-	using FPermutationDomain = TShaderPermutationDomain<FEnableShadingModelSupport, FRadialLightTypeDim, FIESProfileDim, FSupportRadialLightShadowDim, FCapsuleLightDim, FLightClipPlanesDim, FSimpleShadingDim, FLightFunctionAtlasDim>;
+	class FShadowHighQualityDim				: SHADER_PERMUTATION_BOOL("MOBILE_LOCAL_LIGHT_SHADOW_HIGH_QUALITY"); // Wider filter for shadows filtered in this shader, r.ShadowQuality 3 and above
+	using FPermutationDomain = TShaderPermutationDomain<FEnableShadingModelSupport, FRadialLightTypeDim, FIESProfileDim, FSupportRadialLightShadowDim, FCapsuleLightDim, FLightClipPlanesDim, FSimpleShadingDim, FLightFunctionAtlasDim, FShadowHighQualityDim>;
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER_STRUCT(FLightShaderParameters, Light)
@@ -318,6 +320,13 @@ public:
 		SHADER_PARAMETER_STRUCT_INCLUDE(FMobileMovableLocalLightShadowParameters, MobileMovableLocalLightShadow)
 		SHADER_PARAMETER_STRUCT_INCLUDE(FMobileDeferredCommonParameters, MobileDeferredCommonParameters)
 		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(LightFunctionAtlas::FLightFunctionAtlasGlobalParameters, LightFunctionAtlas)
+		SHADER_PARAMETER_TEXTURE(TextureCube, ShadowDepthCubeTexture)
+		SHADER_PARAMETER_SAMPLER(SamplerComparisonState, ShadowDepthCubeTextureSampler)
+		SHADER_PARAMETER_ARRAY(FMatrix44f, ShadowViewProjectionMatrices, [6])
+		SHADER_PARAMETER(float, InvShadowmapResolution)
+		SHADER_PARAMETER(FVector3f, PointLightDepthBias)
+		SHADER_PARAMETER(FVector2f, PointLightShadowSharpenAndFadeFraction)
+		SHADER_PARAMETER(FVector4f, LocalLightShadowMapChannelMask)
 	END_SHADER_PARAMETER_STRUCT()
 
 	static bool ShouldCompilePermutation(const FMaterialShaderPermutationParameters& Parameters)
@@ -356,7 +365,7 @@ public:
 	{
 		if (PermutationVector.Get<FSupportRadialLightShadowDim>() &&
 			((IsMobileMovableSpotlightShadowsEnabled(Platform) && PermutationVector.Get<FRadialLightTypeDim>() == LIGHT_TYPE_SPOT) ||
-			(MobileUsesShadowMaskTexture(Platform) && FReadOnlyCVARCache::EnablePointLightShadows(Platform) && PermutationVector.Get<FRadialLightTypeDim>() == LIGHT_TYPE_POINT))
+			(FReadOnlyCVARCache::EnablePointLightShadows(Platform) && PermutationVector.Get<FRadialLightTypeDim>() == LIGHT_TYPE_POINT))
 			)
 		{
 			PermutationVector.Set<FSupportRadialLightShadowDim>(true);
@@ -364,6 +373,12 @@ public:
 		else
 		{
 			PermutationVector.Set<FSupportRadialLightShadowDim>(false);
+		}
+
+		// The filter only exists for shadows filtered in this shader
+		if (!PermutationVector.Get<FSupportRadialLightShadowDim>() || GetMobileLocalLightShadowMethod(Platform) != EMobileLocalLightShadowMethod::Inline)
+		{
+			PermutationVector.Set<FShadowHighQualityDim>(false);
 		}
 
 		if (!MobileUsesGBufferCustomData(Platform))
@@ -408,8 +423,9 @@ public:
 		OutEnvironment.SetDefine(TEXT("FORCE_DEPTH_TEXTURE_READS"), bMobileForceDepthRead ? 1u : 0u);
 
 		FPermutationDomain PermutationVector(Parameters.PermutationId);
-		bool bPointLightCastShadow = (PermutationVector.Get<FSupportRadialLightShadowDim>() && PermutationVector.Get<FRadialLightTypeDim>() == LIGHT_TYPE_POINT);
-		OutEnvironment.SetDefine(TEXT("ENABLE_SHADOWMASKTEXTURE"), bPointLightCastShadow ? 1 : 0);
+		const bool bShadowMask = GetMobileLocalLightShadowMethod(Parameters.Platform) == EMobileLocalLightShadowMethod::ShadowMask;
+		OutEnvironment.SetDefine(TEXT("MOBILE_LOCAL_LIGHT_SHADOW_MASK"), bShadowMask ? 1 : 0);
+		OutEnvironment.SetDefine(TEXT("ENABLE_SHADOWMASKTEXTURE"), bShadowMask && PermutationVector.Get<FSupportRadialLightShadowDim>() ? 1 : 0);
 		OutEnvironment.SetDefine(TEXT("SUPPORT_CONTACT_SHADOWS"), IsMobileContactShadowOnHairForUnshadowedLightsEnabled(Parameters.Platform) && PermutationVector.Get<FEnableShadingModelSupport>() ? 1 : 0);
 	}
 
@@ -832,6 +848,7 @@ static void RenderDirectionalLight(
 	const FLightSceneInfo& DirectionalLight, 
 	uint32 LightingChannel, 
 	bool bInlineReflectionAndSky,
+	bool bUsesShadowMask,
 	const FMobileAmbientLightingVolumeBakedTintsParameters& AmbientLightingVolumeBakedTints,
 	TRDGUniformBufferRef<LightFunctionAtlas::FLightFunctionAtlasGlobalParameters> LightFunctionAtlasUniformBuffer)
 {
@@ -914,10 +931,6 @@ static void RenderDirectionalLight(
 		ShadingModelStencilRef[PassIndex] = PassShadingModelStencilValue(/*bEnableShadingModelSupport=*/true);
 	}
 
-	static auto CVarMobileSupportInsetShadows = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Mobile.SupportInsetShadows"));
-	const bool bInsetShadows = (CVarMobileSupportInsetShadows != nullptr && CVarMobileSupportInsetShadows->GetInt() != 0);
-	const bool bMobileUsesShadowMaskTexture = (MobileUsesShadowMaskTexture(View.GetShaderPlatform()) || bInsetShadows);
-
 	const uint8 LightingChannelStencilValue = GetLightingChannelStencilValue(LightingChannel);
 	SetDirectionalLightDepthStencilState(GraphicsPSOInit, LightingChannel);
 	
@@ -929,7 +942,7 @@ static void RenderDirectionalLight(
 			PassEnableShadingModelSupport & (1 << PassIndex),
 			bDynamicShadows,
 			bEnableSkyLight,
-			bMobileUsesShadowMaskTexture,
+			bUsesShadowMask,
 			bEnableALVs,
 			bUseLightFunctionAtlas
 		);
@@ -990,6 +1003,7 @@ static int RenderDirectionalLights(
 	const FViewInfo& View, 
 	const FCachedLightMaterial& DefaultLightMaterial, 
 	EMobileSSRQuality MobileSSRQuality,
+	bool bUsesShadowMask,
 	const FMobileAmbientLightingVolumeBakedTintsParameters& AmbientLightingVolumeBakedTints,
 	FRDGTextureRef DynamicBentNormalAOTexture,
 	TRDGUniformBufferRef<LightFunctionAtlas::FLightFunctionAtlasGlobalParameters> LightFunctionAtlasUniformBuffer)
@@ -1024,7 +1038,7 @@ static int RenderDirectionalLights(
 		FLightSceneInfo* DirectionalLight = DirectionalLightExtension.GetMobileDirectionalLightForView(ChannelIdx, View);
 		if (DirectionalLight)
 		{
-			RenderDirectionalLight(RHICmdList, Scene, View, DefaultLightMaterial, *DirectionalLight, ChannelIdx, bInlineReflectionAndSky, AmbientLightingVolumeBakedTints, LightFunctionAtlasUniformBuffer);
+			RenderDirectionalLight(RHICmdList, Scene, View, DefaultLightMaterial, *DirectionalLight, ChannelIdx, bInlineReflectionAndSky, bUsesShadowMask, AmbientLightingVolumeBakedTints, LightFunctionAtlasUniformBuffer);
 		}
 	}
 
@@ -1109,6 +1123,7 @@ static int32 GetLocalLightNumPasses(const FViewInfo& View, const FScene& Scene)
 
 static void CollectLocalLightDrawCommands(
 	const FViewInfo& View,
+	int32 ViewIndex,
 	const FLightSceneInfo& LightSceneInfo,
 	const FCachedLightMaterial& DefaultLightMaterial,
 	const FVisibleLightInfoArray& VisibleLightInfos,
@@ -1139,7 +1154,51 @@ static void CollectLocalLightDrawCommands(
 	// The pixel-shader parameters are independent of both the shading-model pass and the lighting channel, so compute them once per light
 	FMobileRadialLightFunctionPS::FParameters PassParameters;
 	bool bShouldCastLocalLightShadow = LightSceneInfo.SetupMobileMovableLocalSpotLightShadowParameters(View, VisibleLightInfos, PassParameters.MobileMovableLocalLightShadow);
-	bShouldCastLocalLightShadow |= LightSceneInfo.IsAValidShadowPointLight(View, VisibleLightInfos, View.GetShaderPlatform());
+	const bool bShadowedPointLight = LightSceneInfo.IsAValidShadowPointLight(View, VisibleLightInfos, View.GetShaderPlatform());
+	const EMobileLocalLightShadowMethod ShadowMethod = GetMobileLocalLightShadowMethod(View.GetShaderPlatform());
+
+	// The light can have other shadows next to the cube shadow map. A cached shadow map of static primitives is copied into the one that is sampled
+	// Shadows that are not shared between views fade out in the other views
+	const FProjectedShadowInfo* OnePassPointLightShadow = nullptr;
+	if (bShadowedPointLight && ShadowMethod == EMobileLocalLightShadowMethod::Inline)
+	{
+		for (const FProjectedShadowInfo* ShadowInfo : VisibleLightInfos[LightSceneInfo.GetSceneDataId()].AllProjectedShadows)
+		{
+			if (ShadowInfo->bOnePassPointLightShadow && ShadowInfo->bAllocated && ShadowInfo->CacheMode != SDCM_StaticPrimitivesOnly && ShadowInfo->FadeAlphas[ViewIndex] > 1.0f / 256.0f)
+			{
+				OnePassPointLightShadow = ShadowInfo;
+				break;
+			}
+		}
+	}
+	bShouldCastLocalLightShadow |= (ShadowMethod == EMobileLocalLightShadowMethod::Inline) ? (OnePassPointLightShadow != nullptr) : bShadowedPointLight;
+
+	bool bHighQualityShadowFilter = false;
+	if (bShouldCastLocalLightShadow && ShadowMethod == EMobileLocalLightShadowMethod::ShadowMask)
+	{
+		// A shadow without a channel is not visible, see FSceneRenderer::InitProjectedShadowVisibility
+		FVector4f ChannelMask = FVector4f::Zero();
+		ChannelMask[FMath::Clamp(LightSceneInfo.GetDynamicShadowMapChannel(), 0, 3)] = 1.0f;
+		PassParameters.LocalLightShadowMapChannelMask = ChannelMask;
+	}
+	else if (bShouldCastLocalLightShadow)
+	{
+		bHighQualityShadowFilter = GetShadowQuality() >= 3;
+	}
+
+	if (OnePassPointLightShadow)
+	{
+		const FProjectedShadowInfo* ShadowInfo = OnePassPointLightShadow;
+		PassParameters.ShadowDepthCubeTexture = ShadowInfo->RenderTargets.DepthTarget->GetRHI();
+		PassParameters.ShadowDepthCubeTextureSampler = TStaticSamplerState<SF_Bilinear, AM_Clamp, AM_Clamp, AM_Clamp, 0, 0, 0, SCF_Less>::GetRHI();
+		for (int32 FaceIndex = 0; FaceIndex < 6; ++FaceIndex)
+		{
+			PassParameters.ShadowViewProjectionMatrices[FaceIndex] = FMatrix44f(ShadowInfo->OnePassShadowViewProjectionMatrices[FaceIndex]);
+		}
+		PassParameters.InvShadowmapResolution = 1.0f / ShadowInfo->ResolutionX;
+		PassParameters.PointLightDepthBias = FVector3f(ShadowInfo->GetShaderDepthBias(), ShadowInfo->GetShaderSlopeDepthBias(), ShadowInfo->GetShaderMaxSlopeDepthBias());
+		PassParameters.PointLightShadowSharpenAndFadeFraction = FVector2f(LightSceneInfo.Proxy->GetShadowSharpen() * 7.0f + 1.0f, ShadowInfo->FadeAlphas[ViewIndex]);
+	}
 
 	// The simplified permutation only exists for shadowed point/spot lights, everything else renders full quality
 	const bool bSimplified = bSimpleShading && bShouldCastLocalLightShadow && !bIsRectLight;
@@ -1197,6 +1256,7 @@ static void CollectLocalLightDrawCommands(
 		PermutationVector.Set<FMobileRadialLightFunctionPS::FLightClipPlanesDim>(!PassParameters.Light.ClipAmountMax.IsZero() || !PassParameters.Light.ClipAmountMin.IsZero());
 		PermutationVector.Set<FMobileRadialLightFunctionPS::FSimpleShadingDim>(bSimplified);
 		PermutationVector.Set<FMobileRadialLightFunctionPS::FLightFunctionAtlasDim>(bUseLightFunctionAtlas);
+		PermutationVector.Set<FMobileRadialLightFunctionPS::FShadowHighQualityDim>(bHighQualityShadowFilter);
 
 		FCachedLightMaterial LightMaterial;
 		GetLightMaterial(DefaultLightMaterial, LightFunctionMaterialProxy, PermutationVector.ToDimensionValueId(), LightMaterial, PixelShader[PassIndex]);
@@ -1302,30 +1362,6 @@ static void RenderLocalLightCommands(
 	}
 }
 
-void MobileDeferredRenderLocalLight(
-	FRHICommandList& RHICmdList,
-	const FScene& Scene,
-	const FViewInfo& View,
-	const FLightSceneInfo& LightSceneInfo,
-	const FVisibleLightInfoArray& VisibleLightInfos,
-	TRDGUniformBufferRef<LightFunctionAtlas::FLightFunctionAtlasGlobalParameters> LightFunctionAtlasUniformBuffer)
-{
-	// Default material for light rendering
-	FCachedLightMaterial DefaultMaterial;
-	DefaultMaterial.MaterialProxy = UMaterial::GetDefaultMaterial(MD_LightFunction)->GetRenderProxy();
-	DefaultMaterial.Material = DefaultMaterial.MaterialProxy->GetMaterialNoFallback(ERHIFeatureLevel::ES3_1);
-	check(DefaultMaterial.Material);
-	
-	RHICmdList.SetViewport(View.ViewRect.Min.X, View.ViewRect.Min.Y, 0.0f, View.ViewRect.Max.X, View.ViewRect.Max.Y, 1.0f);
-
-	const int32 NumPasses = GetLocalLightNumPasses(View, Scene);
-	const bool bSimpleShading = LightSceneInfo.Proxy->GetLightRenderingQuality() != ELightRenderingQuality::High;
-	TArray<FMobileLocalLightDrawCommand, SceneRenderingAllocator> Commands;
-	// Quality-selected tiers do not fade
-	CollectLocalLightDrawCommands(View, LightSceneInfo, DefaultMaterial, VisibleLightInfos, NumPasses, 1.0f, bSimpleShading, LightFunctionAtlasUniformBuffer, Commands);
-	RenderLocalLightCommands(RHICmdList, View, Commands, NumPasses);
-}
-
 void MobileDeferredShadingPass(
 	FRHICommandList& RHICmdList,
 	int32 ViewIndex,
@@ -1335,6 +1371,7 @@ void MobileDeferredShadingPass(
 	const FSortedLightSetSceneInfo& SortedLightSet,
 	const FVisibleLightInfoArray& VisibleLightInfos,
 	EMobileSSRQuality MobileSSRQuality,
+	bool bUsesShadowMask,
 	TRDGUniformBufferRef<LightFunctionAtlas::FLightFunctionAtlasGlobalParameters> LightFunctionAtlasUniformBuffer,
 	const FMobileAmbientLightingVolumeBakedTintsParameters& AmbientLightingVolumeBakedTints,
 	FRDGTextureRef DynamicBentNormalAOTexture)
@@ -1349,7 +1386,7 @@ void MobileDeferredShadingPass(
 	DefaultMaterial.Material = DefaultMaterial.MaterialProxy->GetMaterialNoFallback(ERHIFeatureLevel::ES3_1);
 	check(DefaultMaterial.Material);
 
-	int NumDirLights = RenderDirectionalLights(RHICmdList, Scene, View, DefaultMaterial, MobileSSRQuality, AmbientLightingVolumeBakedTints, DynamicBentNormalAOTexture, LightFunctionAtlasUniformBuffer);
+	int NumDirLights = RenderDirectionalLights(RHICmdList, Scene, View, DefaultMaterial, MobileSSRQuality, bUsesShadowMask, AmbientLightingVolumeBakedTints, DynamicBentNormalAOTexture, LightFunctionAtlasUniformBuffer);
 	
 	EShaderPlatform ShaderPlatform = View.GetShaderPlatform();
 	const bool bMobileUseClusteredDeferredShading = UseClusteredDeferredShading(ShaderPlatform) && NumDirLights > 0;
@@ -1373,7 +1410,6 @@ void MobileDeferredShadingPass(
 
 	// Render non-clustered local lights
 	int32 NumLights = SortedLightSet.SortedLights.Num();
-	const int32 UnbatchedLightStart = SortedLightSet.UnbatchedLightStart;
 	int32 StandardDeferredStart = SortedLightSet.SimpleLightsEnd;
 	if (bMobileUseClusteredDeferredShading)
 	{
@@ -1412,14 +1448,7 @@ void MobileDeferredShadingPass(
 			NearVizLights.Add(&LightSceneInfo);
 		}
 
-		// Skip point light shadow as they 2 need RDG Passes (render point shadow to shadowscreenspace and renderlight).
-		// they'll be rendered after "the main pass". GatherShadowPointLights only scans the unbatched range, so match it here.
-		if (LightIdx >= UnbatchedLightStart && LightSceneInfo.IsAValidShadowPointLight(View, VisibleLightInfos, ShaderPlatform))
-		{
-			continue;
-		}
-
-		CollectLocalLightDrawCommands(View, LightSceneInfo, DefaultMaterial, VisibleLightInfos, NumLocalLightPasses, Classification.FeatureFade, Classification.Tier != EMobileLocalLightTier::Near, LightFunctionAtlasUniformBuffer, LocalLightCommands);
+		CollectLocalLightDrawCommands(View, ViewIndex, LightSceneInfo, DefaultMaterial, VisibleLightInfos, NumLocalLightPasses, Classification.FeatureFade, Classification.Tier != EMobileLocalLightTier::Near, LightFunctionAtlasUniformBuffer, LocalLightCommands);
 	}
 
 	if (NumViews > 1)
@@ -1487,10 +1516,8 @@ void FDeferredMobileLightMaterialPSOCollector::CollectPSOInitializersDirectional
 		return;
 	}
 
-	static auto CVarMobileSupportInsetShadows = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Mobile.SupportInsetShadows"));
-	const bool bInsetShadows = (CVarMobileSupportInsetShadows != nullptr && CVarMobileSupportInsetShadows->GetInt() != 0);
 	const EShaderPlatform ShaderPlatform = AllowRuntimeFeatureLevelSwitch() ? SceneTexturesConfig.ShaderPlatform : GMaxRHIShaderPlatform;
-	const bool bMobileUsesShadowMaskTexture = (MobileUsesShadowMaskTexture(ShaderPlatform) || bInsetShadows);
+	const bool bMobileUsesShadowMaskTexture = FMobileSceneRenderer::UsesShadowMask(ShaderPlatform, GetMaxSupportedFeatureLevel(ShaderPlatform));
 
 	// The light function atlas permutation only exists for the default light function material
 	bool bLightFunctionAtlas = false;
@@ -1687,6 +1714,9 @@ void FDeferredMobileLightMaterialPSOCollector::CollectPSOInitializersLocal(
 	// The light function atlas permutation only exists for the default light function material
 	bool bLightFunctionAtlas = false;
 
+	// The wider shadow filter permutation only exists where shadows are filtered in the light shader
+	bool bHighQualityShadowFilter = false;
+
 	auto AddPSOInitializer =
 		[&](int32 PassIndex, uint8 LightType, bool bUseIESTexture, bool bCameraInsideLightGeometry, bool bCapsuleLight, bool bClipPlanes, bool bShouldCastShadow, bool bSimpleShading)
 		{
@@ -1703,6 +1733,7 @@ void FDeferredMobileLightMaterialPSOCollector::CollectPSOInitializersLocal(
 			PermutationVector.Set<FMobileRadialLightFunctionPS::FLightClipPlanesDim>(bClipPlanes);
 			PermutationVector.Set<FMobileRadialLightFunctionPS::FSimpleShadingDim>(bSimpleShading);
 			PermutationVector.Set<FMobileRadialLightFunctionPS::FLightFunctionAtlasDim>(bLightFunctionAtlas && !bSimpleShading);
+			PermutationVector.Set<FMobileRadialLightFunctionPS::FShadowHighQualityDim>(bHighQualityShadowFilter && bShouldCastShadow);
 			FMaterialShaderTypes ShaderTypesToGet;
 			ShaderTypesToGet.AddShaderType<FMobileRadialLightFunctionPS>(PermutationVector.ToDimensionValueId());
 
@@ -1824,8 +1855,13 @@ void FDeferredMobileLightMaterialPSOCollector::CollectPSOInitializersLocal(
 			// They drop the light function, so they have no light function atlas variant.
 			if (!bLightFunctionAtlas)
 			{
-				AddPSOInitializer(0, LIGHT_TYPE_POINT, false, false, false, bClipPlanes, true, true);
-				AddPSOInitializer(0, LIGHT_TYPE_SPOT, false, false, false, bClipPlanes, true, true);
+				for (int32 ShadowFilter = 0; ShadowFilter < 2; ++ShadowFilter)
+				{
+					bHighQualityShadowFilter = (ShadowFilter != 0);
+					AddPSOInitializer(0, LIGHT_TYPE_POINT, false, false, false, bClipPlanes, true, true);
+					AddPSOInitializer(0, LIGHT_TYPE_SPOT, false, false, false, bClipPlanes, true, true);
+				}
+				bHighQualityShadowFilter = false;
 			}
 
 			if (bAllowCapsuleLights)

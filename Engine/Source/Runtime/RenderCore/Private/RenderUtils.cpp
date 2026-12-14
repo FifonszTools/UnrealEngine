@@ -815,16 +815,34 @@ RENDERCORE_API bool MobileForwardEnableClusteredReflections(const FStaticShaderP
 	return MobileForwardEnableClusteredReflectionsIniValue.Get(Platform);
 }
 
+RENDERCORE_API EMobileLocalLightShadowMethod GetMobileLocalLightShadowMethod(const FStaticShaderPlatform Platform)
+{
+	if (!IsMobileMovableSpotlightShadowsEnabled(Platform) && !FReadOnlyCVARCache::EnablePointLightShadows(Platform))
+	{
+		return EMobileLocalLightShadowMethod::None;
+	}
+
+	if (!IsMobileDeferredShadingEnabled(Platform))
+	{
+		return MobileForwardEnableLocalLights(Platform) ? EMobileLocalLightShadowMethod::ShadowMask : EMobileLocalLightShadowMethod::None;
+	}
+
+	// Single or multi pass is chosen per device while shaders are compiled per platform, so a platform that can run single pass uses the mask in both
+	return MobileAllowFramebufferFetch(Platform) ? EMobileLocalLightShadowMethod::ShadowMask : EMobileLocalLightShadowMethod::Inline;
+}
+
 RENDERCORE_API bool MobileUsesShadowMaskTexture(const FStaticShaderPlatform Platform)
 {
-	const bool bMoveablePointOrSpotLightShadowsEnabledForward = !IsMobileDeferredShadingEnabled(Platform) &&
-		(IsMobileMovableSpotlightShadowsEnabled(Platform) || FReadOnlyCVARCache::EnablePointLightShadows(Platform)) && MobileForwardEnableLocalLights(Platform);
+	const bool bLocalLightShadows = GetMobileLocalLightShadowMethod(Platform) == EMobileLocalLightShadowMethod::ShadowMask;
 	const bool bMobileCapsuleShadowsEnabled = IsMobileCapsuleDirectShadowsEnabled(Platform);
-	const bool bMobileDistanceFieldEnabled = IsMobileDistanceFieldEnabled(Platform);
-	const bool bDeferredPointLightShadowsEnabled = (FReadOnlyCVARCache::EnablePointLightShadows(Platform) && IsMobileDeferredShadingEnabled(Platform));
-	const bool bForcedDepthPrepass = FReadOnlyCVARCache::MobileEarlyZPass(Platform) == 1; 
-	// In case any of these feature are used force shadowmask path
-	return (bForcedDepthPrepass || bMobileDistanceFieldEnabled || bMobileCapsuleShadowsEnabled || bMoveablePointOrSpotLightShadowsEnabledForward || bDeferredPointLightShadowsEnabled);
+	// Distance field shadows are a runtime setting. Deferred shading that always runs lighting in its own pass switches to the mask when they are on,
+	// forward shading and single pass deferred compile the mask read in and can't
+	const bool bRuntimeShadowMask = IsMobileDeferredShadingEnabled(Platform) && !MobileAllowFramebufferFetch(Platform);
+	const bool bMobileDistanceFieldEnabled = !bRuntimeShadowMask && IsMobileDistanceFieldEnabled(Platform);
+	// Directional light contact shadows are rendered into the mask. Where the mask read is compiled in they are supported when the project forces the depth prepass
+	const bool bContactShadows = !bRuntimeShadowMask && FReadOnlyCVARCache::MobileEarlyZPass(Platform) == 1;
+	// Shadow terms that only exist in screen space. Everything else is filtered in the lighting shaders
+	return (bMobileDistanceFieldEnabled || bMobileCapsuleShadowsEnabled || bLocalLightShadows || bContactShadows);
 }
 
 // Whether to support more than 4 color attachments for GBuffer 

@@ -2689,6 +2689,7 @@ FRDGTextureRef FMobileSceneRenderer::RenderMobileShadowProjections(FRDGBuilder& 
 	FShadowMaskTexture SubPixelShadowMask {};
 
 	const FMinimalSceneTextures& SceneTextures = GetActiveSceneTextures();
+	const bool bLocalLightsUseShadowMask = !IsMobileDeferredShadingEnabled(ShaderPlatform) || GetMobileLocalLightShadowMethod(ShaderPlatform) == EMobileLocalLightShadowMethod::ShadowMask;
 	auto LightSceneInfosCompact = Scene->LightSceneData.LightSceneInfoCompact.GetReadView();
 	for (const FLightSceneInfoCompact& LightSceneInfoCompact : LightSceneInfosCompact)
 	{
@@ -2697,18 +2698,20 @@ FRDGTextureRef FMobileSceneRenderer::RenderMobileShadowProjections(FRDGBuilder& 
 		const FVisibleLightInfo& VisibleLightInfo = VisibleLightInfos[LightSceneInfo->Id];
 		const FLightSceneProxy* LightSceneProxy = LightSceneInfo->Proxy;
 
-		const bool bProjectingForForwardShading = !(IsMobileDeferredShadingEnabled(ShaderPlatform) && LightSceneProxy->GetLightType() == LightType_Point);
+		// Each light writes the shadow mask channel assigned to it
+		const bool bProjectingForForwardShading = true;
 
-		// Other than point light, local light shadows don't render to shadow mask texture on mobile deferred
-		if (LightSceneProxy->GetLightType() == LightType_Directional || LightSceneProxy->GetLightType() == LightType_Point || !IsMobileDeferredShadingEnabled(ShaderPlatform))
+		// Local lights that filter their shadow map in the light shader do not read the mask
+		// Lights that did not get a channel have nowhere to write
+		if ((LightSceneProxy->GetLightType() == LightType_Directional || bLocalLightsUseShadowMask) && LightSceneInfo->GetDynamicShadowMapChannel() != INDEX_NONE)
 		{
 			RenderShadowProjections(GraphBuilder, SceneTextures,
 				ShadowMask,
 				SubPixelShadowMask,
 				LightSceneInfo,
 				bProjectingForForwardShading);
+			GetSceneExtensionRenderer<FCapsuleShadowSceneExtensionRenderer>().RenderCapsuleDirectShadows(GraphBuilder, *LightSceneInfo, ShadowMask, VisibleLightInfo.CapsuleShadowsToProject, bProjectingForForwardShading);
 		}
-		GetSceneExtensionRenderer<FCapsuleShadowSceneExtensionRenderer>().RenderCapsuleDirectShadows(GraphBuilder, *LightSceneInfo, ShadowMask, VisibleLightInfo.CapsuleShadowsToProject, bProjectingForForwardShading);
 	}
 
 	return ScreenShadowMaskTexture;

@@ -71,6 +71,8 @@ struct FMobileFrameConfiguration
 	bool bRequiresSceneDepthAux;
 	/** Tonemapping runs as a subpass of the main pass. */
 	bool bTonemapSubpass;
+	/** Shadows are read from the screen space shadow mask (FMobileSceneRenderer::UsesShadowMask). */
+	bool bUsesShadowMask;
 	/** The screen space shadow mask is rendered. */
 	bool bRequiresShadowProjections;
 	/** Features that request the HZB, and so stored scene depth. */

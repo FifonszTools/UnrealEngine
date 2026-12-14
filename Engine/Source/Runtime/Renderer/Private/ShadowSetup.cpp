@@ -7787,6 +7787,7 @@ void FSceneRenderer::FilterDynamicShadows(FDynamicShadowsTaskData& TaskData)
 	const bool bMobile = Scene->GetFeatureLevel() < ERHIFeatureLevel::SM5;
 	// Whether to merge spot light shadows into directional light atlas
 	const bool bMergeMobileDynamicSpotlightShadows = bMobile && !IsMobileDeferredShadingEnabled(ShaderPlatform);
+	const bool bUsesShadowMaskTexture = IsForwardShadingEnabled(ShaderPlatform) || (bMobile && MobileUsesShadowMaskTexture(ShaderPlatform));
 	
 	TArray<FProjectedShadowInfo*, SceneRenderingAllocator> WholeSceneDirectionalShadowsForLight;
 	TArray<FProjectedShadowInfo*, SceneRenderingAllocator> MobileDynamicSpotlightShadows;
@@ -7858,8 +7859,7 @@ void FSceneRenderer::FilterDynamicShadows(FDynamicShadowsTaskData& TaskData)
 				bShadowIsVisible = false;
 			}
 
-			if ((IsForwardShadingEnabled(ShaderPlatform) || (IsMobilePlatform(ShaderPlatform) && MobileUsesShadowMaskTexture(ShaderPlatform)))
-				&& ProjectedShadowInfo->GetLightSceneInfo().GetDynamicShadowMapChannel() == -1)
+			if (bUsesShadowMaskTexture && ProjectedShadowInfo->GetLightSceneInfo().GetDynamicShadowMapChannel() == -1)
 			{
 				// With forward shading, dynamic shadows are projected into channels of the light attenuation texture based on their assigned DynamicShadowMapChannel
 				bShadowIsVisible = false;

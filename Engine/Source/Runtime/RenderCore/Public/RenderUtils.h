@@ -362,6 +362,18 @@ RENDERCORE_API bool IsMobileCapsuleDirectShadowsEnabled(const FStaticShaderPlatf
 
 RENDERCORE_API bool MobileForwardEnableClusteredReflections(const FStaticShaderPlatform Platform);
 
+enum class EMobileLocalLightShadowMethod : uint8
+{
+	/** Movable spot and point light shadows are not enabled on the platform */
+	None,
+	/** The shadow map is filtered in the local light shader. Deferred shading that always runs lighting in its own pass */
+	Inline,
+	/** Shadows are projected into the screen space shadow mask before lighting. Forward shading, and deferred shading that can run in a single pass */
+	ShadowMask,
+};
+
+RENDERCORE_API EMobileLocalLightShadowMethod GetMobileLocalLightShadowMethod(const FStaticShaderPlatform Platform);
+
 RENDERCORE_API bool MobileUsesShadowMaskTexture(const FStaticShaderPlatform Platform);
 
 RENDERCORE_API bool MobileUsesExtendedGBuffer(const FStaticShaderPlatform Platform);

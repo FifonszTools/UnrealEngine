@@ -23,6 +23,7 @@
 #include "Decals/DecalRenderingCommon.h"
 #include "Decals/DecalSceneExtension.h"
 #include "DepthCopy.h"
+#include "DirectionalLightSceneExtension.h"
 #include "DepthRendering.h"
 #include "DistanceFieldAmbientOcclusion.h"
 #include "DistanceFieldLightingShared.h"
@@ -352,14 +353,6 @@ BEGIN_SHADER_PARAMETER_STRUCT(FMobileDeferredLightingPassParameters,)
 	SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FMobileBasePassUniformParameters, MobileBasePass)
 	SHADER_PARAMETER_STRUCT_INCLUDE(FMobileAmbientLightingVolumeBakedTintsParameters, AmbientLightingVolumeBakedTints)
 	SHADER_PARAMETER_RDG_TEXTURE(Texture2D, BentNormalAOTexture)
-	SHADER_PARAMETER_RDG_UNIFORM_BUFFER(LightFunctionAtlas::FLightFunctionAtlasGlobalParameters, LightFunctionAtlas)
-	RENDER_TARGET_BINDING_SLOTS()
-END_SHADER_PARAMETER_STRUCT()
-
-BEGIN_SHADER_PARAMETER_STRUCT(FMobileDeferredLocalLightPassParameters,)
-	SHADER_PARAMETER_STRUCT_INCLUDE(FViewShaderParameters, View)
-	SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneUniformParameters, Scene)
-	SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FMobileBasePassUniformParameters, MobileBasePass)
 	SHADER_PARAMETER_RDG_UNIFORM_BUFFER(LightFunctionAtlas::FLightFunctionAtlasGlobalParameters, LightFunctionAtlas)
 	RENDER_TARGET_BINDING_SLOTS()
 END_SHADER_PARAMETER_STRUCT()
@@ -781,11 +774,10 @@ void FMobileSceneRenderer::InitViews(
 
 	bShouldRenderVelocities = ShouldRenderVelocities();
 
-	static auto CVarMobileSupportInsetShadows = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Mobile.SupportInsetShadows"));
-	const bool bInsetShadows = (CVarMobileSupportInsetShadows != nullptr && CVarMobileSupportInsetShadows->GetInt() != 0);
+	const bool bUsesShadowMask = UsesShadowMask(ShaderPlatform, FeatureLevel, Scene);
 
 	// Runtime reflection captures should support shadows.  Offline reflection captures do not.
-	const bool bRequiresShadowProjections = (MobileUsesShadowMaskTexture(ShaderPlatform) || bInsetShadows)
+	const bool bRequiresShadowProjections = bUsesShadowMask
 		&& ViewFamily.EngineShowFlags.As<FLightingShowFlags>().Lighting
 		&& (!Views[0].bIsReflectionCapture || Views[0].IsRuntimeReflectionCapture())
 		&& !Views[0].bIsPlanarReflection
@@ -889,6 +881,7 @@ void FMobileSceneRenderer::InitViews(
 	FrameConfiguration.Set(&FMobileFrameConfiguration::bIsFullDepthPrepassEnabled, bIsFullDepthPrepassEnabled);
 	FrameConfiguration.Set(&FMobileFrameConfiguration::bRequiresSceneDepthAux, bRequiresSceneDepthAux);
 	FrameConfiguration.Set(&FMobileFrameConfiguration::bTonemapSubpass, bTonemapSubpass);
+	FrameConfiguration.Set(&FMobileFrameConfiguration::bUsesShadowMask, bUsesShadowMask);
 	FrameConfiguration.Set(&FMobileFrameConfiguration::bRequiresShadowProjections, bRequiresShadowProjections);
 	FrameConfiguration.Set(&FMobileFrameConfiguration::HZBDepthDecision, HZBDepthDecision);
 	FrameConfiguration.Set(&FMobileFrameConfiguration::bMobileSSAO, EnumHasAnyFlags(HZBDepthDecision.Requesters, EMobileHZBRequesters::AmbientOcclusion));
@@ -2927,7 +2920,7 @@ void FMobileSceneRenderer::RenderDeferredSinglePass(FRDGBuilder& GraphBuilder, F
 				RHICmdList.NextSubpass();
 				if (bRenderDeferredLighting)
 				{
-					MobileDeferredShadingPass(RHICmdList, ViewContext.ViewIndex, Views.Num(), View, *Scene, SortedLightSet, VisibleLightInfos, MobileSSRQuality, PassParameters->LightFunctionAtlas.GetUniformBuffer(), PassParameters->AmbientLightingVolumeBakedTints);
+					MobileDeferredShadingPass(RHICmdList, ViewContext.ViewIndex, Views.Num(), View, *Scene, SortedLightSet, VisibleLightInfos, MobileSSRQuality, FrameConfiguration->bUsesShadowMask, PassParameters->LightFunctionAtlas.GetUniformBuffer(), PassParameters->AmbientLightingVolumeBakedTints);
 				}
 
 				if (bUsingPixelLocalStorage)
@@ -3352,11 +3345,6 @@ void FMobileSceneRenderer::RenderDeferredMultiPass(FRDGBuilder& GraphBuilder, FS
 		MutablePassSetup->MobileSSRQuality = ActiveMobileSSRQuality(View, bShouldRenderVelocities);
 		const FMobileDeferredPassSetup& PassSetup = *MutablePassSetup;
 
-		// Determine if a shadow point light is present.
-		TArray<int32, TInlineAllocator<8>> ShadowPointLightIndexes;
-		GatherShadowPointLights(View, SortedLightSet, ShadowPointLightIndexes);
-		const bool bSeparateShadowPointLights = (ShadowPointLightIndexes.Num() > 0);
-
 		{
 			RDG_EVENT_SCOPE(GraphBuilder, "LightingAndFog", ViewIndex);
 
@@ -3379,40 +3367,8 @@ void FMobileSceneRenderer::RenderDeferredMultiPass(FRDGBuilder& GraphBuilder, FS
 						[this, PassParameters, ViewContext, MobileSSRQuality, &SortedLightSet](FRHICommandList& RHICmdList)
 						{
 							FViewInfo& View = *ViewContext.ViewInfo;
-							MobileDeferredShadingPass(RHICmdList, ViewContext.ViewIndex, Views.Num(), View, *Scene, SortedLightSet, VisibleLightInfos, MobileSSRQuality, PassParameters->LightFunctionAtlas.GetUniformBuffer(), PassParameters->AmbientLightingVolumeBakedTints, PassParameters->BentNormalAOTexture);
+							MobileDeferredShadingPass(RHICmdList, ViewContext.ViewIndex, Views.Num(), View, *Scene, SortedLightSet, VisibleLightInfos, MobileSSRQuality, FrameConfiguration->bUsesShadowMask, PassParameters->LightFunctionAtlas.GetUniformBuffer(), PassParameters->AmbientLightingVolumeBakedTints, PassParameters->BentNormalAOTexture);
 						});
-				}
-
-				if (bSeparateShadowPointLights)
-				{
-					for (int32 Index = 0; Index < ShadowPointLightIndexes.Num(); ++Index)
-					{
-						const FSortedLightSceneInfo& SortedLight = SortedLightSet.SortedLights[ShadowPointLightIndexes[Index]];
-						const FLightSceneInfo& LightSceneInfo = *SortedLight.LightSceneInfo;
-
-						RDG_EVENT_SCOPE(GraphBuilder, "PointLightShadow_%s", LightSceneInfo.Proxy->GetOwnerNameOrLabel());
-						{
-							ClearMobileScreenSpaceShadows(GraphBuilder, View, LightSceneInfo.Proxy, BasePassTextures.ScreenSpaceShadowMaskTexture);
-							FShadowMaskTexture ShadowMask {BasePassTextures.ScreenSpaceShadowMaskTexture};
-							FShadowMaskTexture SubPixelShadowMask {};
-							RenderShadowProjections(GraphBuilder, SceneTextures, ShadowMask, SubPixelShadowMask, &LightSceneInfo, false);
-
-							FMobileDeferredLocalLightPassParameters* PassParameters = GraphBuilder.AllocParameters<FMobileDeferredLocalLightPassParameters>();
-							PassParameters->View = PassSetup.View;
-							PassParameters->Scene = PassSetup.Scene;
-							PassParameters->MobileBasePass = PassSetup.MobileBasePass;
-							PassParameters->LightFunctionAtlas = PassSetup.LightFunctionAtlas;
-							PassParameters->RenderTargets = PassSetup.RenderTargets;
-							GraphBuilder.AddPass(
-								RDG_EVENT_NAME("PointLightShadowPass"),
-								PassParameters,
-								ERDGPassFlags::Raster,
-								[this, &View, LightSceneInfo, PassParameters](FRHICommandList& RHICmdList)
-								{
-									MobileDeferredRenderLocalLight(RHICmdList, *Scene, View, LightSceneInfo, VisibleLightInfos, PassParameters->LightFunctionAtlas.GetUniformBuffer());
-								});
-						}
-					}
 				}
 			}
 
@@ -3560,6 +3516,38 @@ int32 FMobileSceneRenderer::ComputeNumOcclusionQueriesToBatch() const
 	}
 	
 	return NumQueriesForBatch;
+}
+
+bool FMobileSceneRenderer::UsesShadowMask(EShaderPlatform ShaderPlatform, ERHIFeatureLevel::Type FeatureLevel, const FScene* Scene)
+{
+	extern bool SupportsDistanceFieldShadows(ERHIFeatureLevel::Type FeatureLevel, EShaderPlatform ShaderPlatform);
+
+	static const auto CVarMobileSupportInsetShadows = IConsoleManager::Get().FindConsoleVariable(TEXT("r.Mobile.SupportInsetShadows"));
+	const bool bInsetShadows = (CVarMobileSupportInsetShadows != nullptr && CVarMobileSupportInsetShadows->GetInt() != 0);
+	if (MobileUsesShadowMaskTexture(ShaderPlatform) || bInsetShadows || SupportsDistanceFieldShadows(FeatureLevel, ShaderPlatform))
+	{
+		return true;
+	}
+
+	// Contact shadows of directional lights only exist in the shadow mask. Deferred shading that always runs lighting in its own pass can switch to it at runtime
+	// FIXME: GL does not support writing to rg32f images, see RenderMobileScreenSpaceShadows
+	if (Scene != nullptr && IsMobileDeferredShadingEnabled(ShaderPlatform) && !MobileAllowFramebufferFetch(ShaderPlatform) && !IsOpenGLPlatform(ShaderPlatform))
+	{
+		static const auto* ContactShadowsCVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.ContactShadows"));
+		if (ContactShadowsCVar == nullptr || ContactShadowsCVar->GetValueOnRenderThread() != 0)
+		{
+			const TConstArrayView<FLightSceneInfo*> MobileDirectionalLights = Scene->GetExtension<FDirectionalLightSceneExtension>().GetMobileDirectionalLights();
+			for (const FLightSceneInfo* LightSceneInfo : MobileDirectionalLights)
+			{
+				if (LightSceneInfo != nullptr && LightSceneInfo->Proxy->CastsDynamicShadow() && LightSceneInfo->Proxy->GetContactShadowLength() > 0.0f)
+				{
+					return true;
+				}
+			}
+		}
+	}
+
+	return false;
 }
 
 // Whether we need a separate render-passes for translucency, decals etc
