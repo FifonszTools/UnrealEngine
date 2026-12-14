@@ -2,8 +2,6 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 #pragma once
 
-#if WITH_VERSE_COMPILER
-
 #include "CoreMinimal.h"
 #include "ULangCustomAttributes.h"
 #include "VVMBuildDiagnostic.h"
@@ -83,5 +81,3 @@ inline TArray<FApplyCustomAttribute> CustomAttributes::Collect(const uLang::CSem
 }
 
 } // namespace Verse
-
-#endif // WITH_VERSE_COMPILER

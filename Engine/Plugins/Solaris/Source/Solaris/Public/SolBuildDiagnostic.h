@@ -5,11 +5,7 @@
 
 #include "CoreMinimal.h"
 #include "Logging/LogVerbosity.h"
-#include "VerseVM/VVMDiagnostic.h"
-
-#if WITH_VERSE_COMPILER
 #include "VVMBuildDiagnostic.h"
-#endif
 
 enum class EPrintDisassemblyBehaviour : int32
 {
@@ -19,14 +15,13 @@ enum class EPrintDisassemblyBehaviour : int32
 	Stdout
 };
 
+using FSolDiagnosticInfo = Verse::FDiagnosticInfo;
 using FSolDiagnosticLocus = Verse::FDiagnosticLocus;
+using FSolDiagnostic = Verse::FDiagnostic;
+using FSolBuildStatistics = Verse::FBuildStatistics;
 using FSolMethodDiagnosticLocus = Verse::FMethodDiagnosticLocus;
 
 #if WITH_VERSE_COMPILER
-using FSolDiagnosticInfo = Verse::FDiagnosticInfo;
-using FSolDiagnostic = Verse::FDiagnostic;
-using FSolBuildStatistics = Verse::FBuildStatistics;
-
 struct ISolarisIdeDiagnostics;
 
 SOLARIS_API const TSharedRef<ISolarisIdeDiagnostics> MakeNoLoggingIdeDiagnostics();
