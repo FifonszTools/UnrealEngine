@@ -13,6 +13,10 @@
 #include "ScenePrivateBase.h"
 #include "SceneExtensions.h"
 #include "SceneUniformBuffer.h"
+#include "Containers/SparseArray.h"
+#include "RHIResources.h"
+#include "StateStream/ExponentialHeightFogStateStream.h"
+#include "StateStream/StateStreamTypes.h"
 #include "ViewUniformShaderConstants.h"
 
 class FSceneViewFamily;
@@ -23,13 +27,16 @@ class FRHICommandList;
 class FSceneTextureUniformParameters;
 class FViewInfo;
 class FVirtualShadowMapArray;
-struct FExponentialHeightFogDynamicState;
 struct FMinimalSceneTextures;
 struct FRDGTextureDesc;
 struct FSceneTextures;
 struct FVolumetricFogIntegrationParameterData;
 struct FSceneWithoutWaterTextures;
 
+/** Each entity binds its index in FHeightFogSceneExtension::RegisteredFogs. */
+DECLARE_STATE_STREAM_SCENE_DATA_ID(UE::StateStream::ExponentialHeightFog::FEntity, int32);
+
+/** The exponential height fogs of a scene: every fog entity, and the fogs rendered this frame, in their order. */
 class FHeightFogSceneExtension final : public ISceneExtension
 {
 	DECLARE_SCENE_EXTENSION(RENDERER_API, FHeightFogSceneExtension);
@@ -37,25 +44,28 @@ class FHeightFogSceneExtension final : public ISceneExtension
 public:
 	using ISceneExtension::ISceneExtension;
 
+	//~ Begin ISceneExtension interface
 	virtual ISceneExtensionRenderer* CreateRenderer(FSceneRendererBase& InSceneRenderer, const FEngineShowFlags& EngineShowFlags) override;
+	virtual void InitExtension(FScene& InScene) override;
+	//~ End ISceneExtension interface
 
-	void Add(uint64 Id, const FExponentialHeightFogDynamicState& State);
-	void Remove(uint64 Id);
+	/** Applies the height fog state stream's adds, removals and updates, then rebuilds the rendered fogs. Called by FScene::Update. */
+	void UpdateSceneHeightFogs();
 
 	bool HasAny() const
 	{
-		return ExponentialFogs.Num() > 0;
+		return RenderedFogs.Num() > 0;
 	}
 
-	const TArray<FExponentialHeightFogSceneInfo>& GetFogs() const
+	const TArray<FExponentialHeightFogSceneInfo>& GetRenderedFogs() const
 	{
-		return ExponentialFogs;
+		return RenderedFogs;
 	}
 
 	/** The fog used for rendering, nullptr when the scene has no fog. */
 	const FExponentialHeightFogSceneInfo* GetPrimary() const
 	{
-		return ExponentialFogs.Num() > 0 ? &ExponentialFogs[0] : nullptr;
+		return RenderedFogs.Num() > 0 ? &RenderedFogs[0] : nullptr;
 	}
 
 	bool IsHiddenInRealTimeSkyCaptures() const
@@ -79,12 +89,37 @@ public:
 
 	SIZE_T GetAllocatedSize() const
 	{
-		return ExponentialFogs.GetAllocatedSize();
+		return RegisteredFogs.GetAllocatedSize() + RenderedFogs.GetAllocatedSize();
 	}
 
 private:
-	/** The exponential fog components in the scene. */
-	TArray<FExponentialHeightFogSceneInfo> ExponentialFogs;
+	struct FRegisteredFog
+	{
+		UE::StateStream::ExponentialHeightFog::FParametersComponent Parameters;
+		double Height = 0.0;
+		/** The cubemap's texture reference, or the black cubemap for one whose reference is not initialized; null without a cubemap. */
+		FTextureRHIRef Cubemap;
+		int32 CubemapNumMips = 0;
+		int32 EntityIndex = INDEX_NONE;
+		int32 RenderedIndex = INDEX_NONE;
+		/** Creation order: orders the fogs that start being rendered in the same update. */
+		uint64 Serial = 0;
+		/** Order of the rendered fogs: taken from NextRenderOrder each time the fog starts being rendered, as the scene used to add it last. */
+		uint64 RenderOrder = 0;
+		/** Created or changed since the rendered fogs were last rebuilt. */
+		bool bUpdated = false;
+	};
+
+	static FExponentialHeightFogSceneInfo MakeSceneInfo(const FRegisteredFog& Fog);
+	void SetCubemap(FRegisteredFog& Fog, const UE::StateStream::ExponentialHeightFog::FCubemapComponent& Cubemap);
+	/** Rebuilds RenderedFogs. True when a rendered fog was added, removed or changed. */
+	bool UpdateRenderedFogs(bool bRemovedRendered);
+
+	/** Every fog entity, rendered or below the thresholds. Indexed by the scene data id bound to the entity. */
+	TSparseArray<FRegisteredFog> RegisteredFogs;
+	uint64 NextRenderOrder = 0;
+	/** The fogs passing the density and opacity thresholds, by render order: the first is the primary. */
+	TArray<FExponentialHeightFogSceneInfo> RenderedFogs;
 };
 
 class FHeightFogSceneRenderer final : public ISceneExtensionRenderer
@@ -225,6 +260,9 @@ END_GLOBAL_SHADER_PARAMETER_STRUCT()
 
 extern void SetupFogUniformParameters(FRDGBuilder& GraphBuilder, const FViewInfo& View, FFogUniformParameters& OutParameters, bool bForRealtimeSkyCapture = false);
 TRDGUniformBufferRef<FFogUniformParameters> CreateFogUniformBuffer(FRDGBuilder& GraphBuilder, const FViewInfo& View);
+
+/** True when the family's renderer scene renders a height fog. Render thread. */
+bool HasAnyExponentialHeightFog(const FSceneViewFamily& Family);
 
 extern bool ShouldRenderFog(const FSceneViewFamily& Family);
 

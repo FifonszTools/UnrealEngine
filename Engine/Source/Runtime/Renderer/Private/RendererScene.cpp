@@ -2686,6 +2686,7 @@ void FScene::Update(FRDGBuilder& GraphBuilder, const FUpdateParameters& Paramete
 
 	GetExtension<FSkyLightSceneExtension>().UpdateSceneSkyLights();
 	GetExtension<FLocalFogVolumeSceneExtension>().UpdateSceneLocalFogVolumes();
+	GetExtension<FHeightFogSceneExtension>().UpdateSceneHeightFogs();
 
 	// The primitives the stream removes and adds, as UpdateSceneLights for lights: removed and deleted ones, the pre-update, the removals, then the
 	// added ones allocated and bound to their entities.

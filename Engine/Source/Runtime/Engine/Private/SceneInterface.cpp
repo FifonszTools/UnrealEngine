@@ -156,10 +156,6 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	virtual void GetPrimitiveUniformShaderParameters_RenderThread(const FPrimitiveSceneInfo* PrimitiveSceneInfo, bool& bHasPrecomputedVolumetricLightmap, FMatrix& PreviousLocalToWorld, int32& SingleCaptureIndex, bool& OutputVelocity) const override;
 	virtual void BuildPrimitiveUniformShaderParameters_RenderThread(const FPrimitiveSceneInfo* PrimitiveSceneInfo, FPrimitiveUniformShaderParametersBuilder& Builder) const override;
 
-	virtual void AddExponentialHeightFog(uint64 Id, const FExponentialHeightFogDynamicState& State) override {}
-	virtual void RemoveExponentialHeightFog(uint64 Id) override {}
-	virtual bool HasAnyExponentialHeightFog() const override { return false; }
-
 	virtual void RegisterAmbientLightingVolumeCapture(class UAmbientLightingVolumeComponent& Component) override {}
 	virtual void UnregisterAmbientLightingVolumeCapture(class UAmbientLightingVolumeComponent& Component) override {}
 

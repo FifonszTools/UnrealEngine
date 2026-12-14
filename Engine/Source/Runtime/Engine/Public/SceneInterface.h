@@ -77,7 +77,6 @@ struct FCustomPrimitiveData;
 class FSceneViewFamily;
 class FGPUSceneWriteDelegate;
 
-struct FExponentialHeightFogDynamicState;
 struct FPrimitiveSceneDesc;
 struct FPrimitiveProxyRelease;
 struct FInstancedStaticMeshSceneDesc;
@@ -339,23 +338,6 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	/** Updates the velocity state values that might be cached inside the renderer */
 	virtual void UpdatePrimitiveVelocityState_RenderThread(FPrimitiveSceneInfo* PrimitiveSceneInfo, bool bIsBeingMoved) {}
-
-	/** 
-	 * Adds a new exponential height fog component to the scene
-	 * 
-	 * @param FogComponent - fog component to add
-	 */	
-	virtual void AddExponentialHeightFog(uint64 Id, const FExponentialHeightFogDynamicState& State) = 0;
-	/** 
-	 * Removes a exponential height fog component from the scene
-	 * 
-	 * @param FogComponent - fog component to remove
-	 */	
-	virtual void RemoveExponentialHeightFog(uint64 Id) = 0;
-	/**
-	 * @return True if there are any exponential height fog potentially enabled in the scene
-	 */
-	virtual bool HasAnyExponentialHeightFog() const = 0;
 
 	/** Adds an ambient lighting volume with a render state to the runtime capture budget, or removes it. Game thread. */
 	virtual void RegisterAmbientLightingVolumeCapture(class UAmbientLightingVolumeComponent& Component) = 0;

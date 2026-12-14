@@ -355,6 +355,7 @@ void FSceneFrameCapture::RenderFrame()
 	InitOptions.ViewRotationMatrix = FInverseRotationMatrix(Settings.ViewRotation) * FMatrix(FPlane(0, 0, 1, 0), FPlane(1, 0, 0, 0), FPlane(0, 1, 0, 0), FPlane(0, 0, 0, 1));
 	InitOptions.ProjectionMatrix = FReversedZPerspectiveMatrix(HalfFOV, HalfFOV, 1.0f, float(Settings.Size.X) / float(Settings.Size.Y), GNearClippingPlane, GNearClippingPlane);
 	InitOptions.FOV = Settings.HorizontalFOV;
+	InitOptions.bIsReflectionCapture = Settings.bReflectionCapture;
 
 	FSceneView* View = new FSceneView(InitOptions);
 	ViewFamily.Views.Add(View);

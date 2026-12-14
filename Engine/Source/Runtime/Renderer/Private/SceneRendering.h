@@ -1310,7 +1310,7 @@ public:
 	float VolumetricFogPhaseG;
 	FVector2f SinCosInscatteringColorCubemapRotation;
 
-	UTexture* FogInscatteringColorCubemap;
+	FRHITexture* FogInscatteringColorCubemap;
 	FVector FogInscatteringTextureParameters;
 
 	/** Parameters for directional inscattering of exponential height fog. */

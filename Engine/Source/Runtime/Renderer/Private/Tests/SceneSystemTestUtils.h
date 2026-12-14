@@ -118,6 +118,8 @@ struct FFrameCaptureSettings
 	bool bGlobalIlluminationShowFlag = false;
 	/** False: after the first capture's warmup, the render itself consumes the frame's scene changes, as a game frame does, instead of a scene update before it. */
 	bool bUpdateSceneBeforeRender = true;
+	/** Renders the view as a reflection capture does (FSceneView::bIsReflectionCapture). */
+	bool bReflectionCapture = false;
 	/** Requests every render of the capture answers, see FSceneViewFamily::RenderRequests. */
 	TArray<TSharedRef<const UE::Renderer::Requests::FRequest>> RenderRequests;
 };

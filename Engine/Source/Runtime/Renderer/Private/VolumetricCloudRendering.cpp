@@ -380,7 +380,7 @@ bool ShouldVolumetricCloudsApplyFogDuringUpsamplingForCloudOnTranslucent(const F
 	if (ViewInfo.ViewState)
 	{
 		return ShouldVolumetricCloudsApplyFogDuringUpsampling(ViewInfo) && CVarVolumetricCloudApplyFogLateCloudOnTranslucent.GetValueOnRenderThread() > 0 
-			&& ViewInfo.Family && (ViewInfo.Family->Scene->HasAnyExponentialHeightFog() || ViewInfo.LocalFogVolumeViewData.GPUInstanceCount > 0)
+			&& ViewInfo.Family && (HasAnyExponentialHeightFog(*ViewInfo.Family) || ViewInfo.LocalFogVolumeViewData.GPUInstanceCount > 0)
 			&& ShouldRenderFog(*ViewInfo.Family);
 	}
 	return false;

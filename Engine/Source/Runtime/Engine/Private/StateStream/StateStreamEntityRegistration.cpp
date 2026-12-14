@@ -3,6 +3,7 @@
 
 #include "EntityStateStream.h"
 #include "StateStream/AmbientLightingVolumeStateStream.h"
+#include "StateStream/ExponentialHeightFogStateStream.h"
 #include "StateStream/LightStateStream.h"
 #include "StateStream/LocalFogVolumeStateStream.h"
 #include "StateStream/PrimitiveStateStream.h"
@@ -36,6 +37,7 @@ REGISTER_ENTITY_STATE_STREAM(LocalFogVolumeStateStream, UE::StateStream::LocalFo
 REGISTER_ENTITY_STATE_STREAM(SkyAtmosphereStateStream, UE::StateStream::SkyAtmosphere::FEntity, UE::StateStream::FGameProducerType)
 REGISTER_ENTITY_STATE_STREAM(VolumetricCloudStateStream, UE::StateStream::VolumetricCloud::FEntity, UE::StateStream::FGameProducerType)
 REGISTER_ENTITY_STATE_STREAM(AmbientLightingVolumeStateStream, UE::StateStream::AmbientLightingVolume::FEntity, UE::StateStream::FGameProducerType)
+REGISTER_ENTITY_STATE_STREAM(ExponentialHeightFogStateStream, UE::StateStream::ExponentialHeightFog::FEntity, UE::StateStream::FGameProducerType)
 
 /** Registration of the primitive entity state stream */
 REGISTER_ENTITY_STATE_STREAM(PrimitiveStateStream, UE::StateStream::Primitive::FEntity, UE::StateStream::FGameProducerType)

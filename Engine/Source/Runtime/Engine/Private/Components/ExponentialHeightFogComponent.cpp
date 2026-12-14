@@ -9,40 +9,21 @@
 #include "GameFramework/Info.h"
 #include "UObject/ConstructorHelpers.h"
 #include "Engine/World.h"
-#include "SceneInterface.h"
 #include "Engine/Texture2D.h"
+#include "Engine/TextureCube.h"
 #include "Engine/ExponentialHeightFog.h"
 #include "Net/UnrealNetwork.h"
 #include "Components/BillboardComponent.h"
 #include "UObject/UE5MainStreamObjectVersion.h"
 #include "RenderUtils.h"
+#include "RenderingThread.h"
+#include "StateStream/StateStreamSceneProxyUtils.h"
+#include "TextureResource.h"
+#if WITH_EDITOR
+#include "TextureCompiler.h"
+#endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(ExponentialHeightFogComponent)
-
-//#define UEXPONENTIALHEIGHTFOG_VARIABLE(Type, Prefix, Name)
-
-#define UEXPONENTIALHEIGHTFOG_VARIABLES \
-	UEXPONENTIALHEIGHTFOG_VARIABLE(FExponentialHeightFogData, , SecondFogData) \
-	UEXPONENTIALHEIGHTFOG_VARIABLE(FLinearColor, , FogInscatteringLuminance) \
-	UEXPONENTIALHEIGHTFOG_VARIABLE(TObjectPtr<UTextureCube>, , InscatteringColorCubemap) \
-	UEXPONENTIALHEIGHTFOG_VARIABLE(float, , FullyDirectionalInscatteringColorDistance) \
-	UEXPONENTIALHEIGHTFOG_VARIABLE(FLinearColor, , DirectionalInscatteringLuminance) \
-	UEXPONENTIALHEIGHTFOG_VARIABLE(bool, b, EnableVolumetricFog) \
-	UEXPONENTIALHEIGHTFOG_VARIABLE(float, , VolumetricFogStaticLightingScatteringIntensity) \
-	UEXPONENTIALHEIGHTFOG_VARIABLE(bool, b, OverrideLightColorsWithFogInscatteringColors) \
-	UEXPONENTIALHEIGHTFOG_VARIABLE(bool, b, Holdout) \
-	UEXPONENTIALHEIGHTFOG_VARIABLE(bool, b, RenderInMainPass) \
-	UEXPONENTIALHEIGHTFOG_VARIABLE(bool, b, VisibleInReflectionCaptures) \
-	UEXPONENTIALHEIGHTFOG_VARIABLE(bool, b, VisibleInRealTimeSkyCaptures) \
-	UEXPONENTIALHEIGHTFOG_VARIABLE(bool, b, VisibleInReflections) \
-	UEXPONENTIALHEIGHTFOG_VARIABLE(float, , SkyLightCaptureAffectsHeightFogStrength) \
-	UEXPONENTIALHEIGHTFOG_VARIABLE(float, , SkyLightCaptureAffectsHeightFogRoughness) \
-	UEXPONENTIALHEIGHTFOG_VARIABLE(bool, b, EnableFSSS) \
-	UEXPONENTIALHEIGHTFOG_VARIABLE(float, , FSSSSceneColorScatteringAmountScale) \
-	UEXPONENTIALHEIGHTFOG_VARIABLE(float, , FSSSSceneColorScatteringAmountPower) \
-	UEXPONENTIALHEIGHTFOG_VARIABLE(float, , FSSSSpreadScale) \
-	UEXPONENTIALHEIGHTFOG_VARIABLE(float, , FSSSBlurControl) \
-	UEXPONENTIALHEIGHTFOG_VARIABLES_WITH_SETFUNCTION
 
 #define UEXPONENTIALHEIGHTFOG_VARIABLES_WITH_SETFUNCTION \
 	UEXPONENTIALHEIGHTFOG_VARIABLE(float, , FogDensity) \
@@ -117,46 +98,158 @@ UExponentialHeightFogComponent::UExponentialHeightFogComponent(const FObjectInit
 	FSSSBlurControl = 0.5f;
 }
 
-void UExponentialHeightFogComponent::AddFogIfNeeded()
+void UExponentialHeightFogComponent::SendRenderParameters()
 {
+	if (!StateStreamHandle.IsHandleValid())
+	{
+		return;
+	}
 	// For safety, clamp the values for SecondFogData here.
 	SecondFogData.ClampToValidRanges();
-	
-	if (ShouldComponentAddToScene() && ShouldRender() && IsRegistered() && ((FogDensity + SecondFogData.FogDensity) * 1000) > UE_DELTA && FogMaxOpacity > UE_DELTA
-		&& (GetOuter() == NULL || !GetOuter()->HasAnyFlags(RF_ClassDefaultObject)))
+
+	UE::StateStream::ExponentialHeightFog::FParametersComponent Parameters;
+	Parameters.FogDensity = FogDensity;
+	Parameters.FogHeightFalloff = FogHeightFalloff;
+	Parameters.SecondFogDensity = SecondFogData.FogDensity;
+	Parameters.SecondFogHeightFalloff = SecondFogData.FogHeightFalloff;
+	Parameters.SecondFogHeightOffset = SecondFogData.FogHeightOffset;
+	Parameters.FogInscatteringLuminance = FogInscatteringLuminance;
+	Parameters.SkyAtmosphereAmbientContributionColorScale = SkyAtmosphereAmbientContributionColorScale;
+	Parameters.SkyLightCaptureAffectsHeightFogRoughness = SkyLightCaptureAffectsHeightFogRoughness;
+	Parameters.SkyLightCaptureAffectsHeightFogStrength = SkyLightCaptureAffectsHeightFogStrength;
+	Parameters.InscatteringColorCubemapAngle = InscatteringColorCubemapAngle;
+	Parameters.InscatteringTextureTint = InscatteringTextureTint;
+	Parameters.FullyDirectionalInscatteringColorDistance = FullyDirectionalInscatteringColorDistance;
+	Parameters.NonDirectionalInscatteringColorDistance = NonDirectionalInscatteringColorDistance;
+	Parameters.DirectionalInscatteringExponent = DirectionalInscatteringExponent;
+	Parameters.DirectionalInscatteringStartDistance = DirectionalInscatteringStartDistance;
+	Parameters.DirectionalInscatteringLuminance = DirectionalInscatteringLuminance;
+	Parameters.FogMaxOpacity = FogMaxOpacity;
+	Parameters.StartDistance = StartDistance;
+	Parameters.EndDistance = EndDistance;
+	Parameters.FogCutoffDistance = FogCutoffDistance;
+	Parameters.VolumetricFogScatteringDistribution = VolumetricFogScatteringDistribution;
+	Parameters.VolumetricFogAlbedo = FLinearColor(VolumetricFogAlbedo);
+	Parameters.VolumetricFogEmissive = VolumetricFogEmissive;
+	Parameters.VolumetricFogExtinctionScale = VolumetricFogExtinctionScale;
+	Parameters.VolumetricFogDistance = VolumetricFogDistance;
+	Parameters.VolumetricFogStartDistance = VolumetricFogStartDistance;
+	Parameters.VolumetricFogNearFadeInDistance = VolumetricFogNearFadeInDistance;
+	Parameters.VolumetricFogStaticLightingScatteringIntensity = VolumetricFogStaticLightingScatteringIntensity;
+	Parameters.FSSSSceneColorScatteringAmountScale = FSSSSceneColorScatteringAmountScale;
+	Parameters.FSSSSceneColorScatteringAmountPower = FSSSSceneColorScatteringAmountPower;
+	Parameters.FSSSSpreadScale = FSSSSpreadScale;
+	Parameters.FSSSBlurControl = FSSSBlurControl;
+	Parameters.bEnableVolumetricFog = bEnableVolumetricFog;
+	Parameters.bOverrideLightColorsWithFogInscatteringColors = bOverrideLightColorsWithFogInscatteringColors;
+	Parameters.bHoldout = bHoldout != 0;
+	Parameters.bRenderInMainPass = bRenderInMainPass != 0;
+	Parameters.bVisibleInReflectionCaptures = bVisibleInReflectionCaptures != 0;
+	Parameters.bVisibleInRealTimeSkyCaptures = bVisibleInRealTimeSkyCaptures != 0;
+	Parameters.bVisibleInReflections = bVisibleInReflections != 0;
+	Parameters.bEnableFSSS = bEnableFSSS;
+	StateStreamHandle.SetComponentData(MoveTemp(Parameters));
+}
+
+void UExponentialHeightFogComponent::SendRenderTransformCommand()
+{
+	if (StateStreamHandle.IsHandleValid())
 	{
-		FExponentialHeightFogDynamicState Ds;
-		#define UEXPONENTIALHEIGHTFOG_VARIABLE(Type, Prefix, Name) Ds.Prefix##Name = Prefix##Name;
-		UEXPONENTIALHEIGHTFOG_VARIABLES
-		#undef UEXPONENTIALHEIGHTFOG_VARIABLE
-
-		Ds.Height = GetComponentLocation().Z;
-
-		GetWorld()->Scene->AddExponentialHeightFog(uint64(this), Ds);
+		StateStreamHandle.SetComponentData(UE::StateStream::ExponentialHeightFog::FTransformComponent{ GetComponentLocation().Z });
 	}
+}
+
+void UExponentialHeightFogComponent::SendRenderCubemap()
+{
+	if (!StateStreamHandle.IsHandleValid())
+	{
+		return;
+	}
+	// Replacing the previous cubemap ends its pin here: the renderer switches at the next scene update.
+	SceneProxyInscatteringColorCubemap = InscatteringColorCubemap;
+	UE::StateStream::ExponentialHeightFog::FCubemapComponent Cubemap;
+
+	// Need a scope: The copy command lands ahead of the tick holding the send, also off the game thread.
+	UE::StateStream::FStreamWriteScope WriteScope(StateStreamHandle.GetStateStream());
+	if (SceneProxyInscatteringColorCubemap)
+	{
+		Cubemap.Texture = new UE::StateStream::ExponentialHeightFog::FCubemapTexture();
+		Cubemap.NumMips = SceneProxyInscatteringColorCubemap->GetNumMips();
+		ENQUEUE_RENDER_COMMAND(CopyHeightFogCubemapReference)(
+			[Texture = Cubemap.Texture, Reference = &SceneProxyInscatteringColorCubemap->TextureReference](FRHICommandListImmediate&)
+			{
+				Texture->TextureReference = Reference->TextureReferenceRHI;
+			});
+	}
+	SentInscatteringColorCubemapNumMips = Cubemap.NumMips;
+#if WITH_EDITOR
+	// Any rebuild changes the mip count, also one starting after this send without a notification: resend after each compile of the cubemap.
+	check(IsInGameThread());
+	if (!SceneProxyInscatteringColorCubemap)
+	{
+		UnwatchCubemapCompile();
+	}
+	else if (!TexturePostCompileHandle.IsValid())
+	{
+		TexturePostCompileHandle = FTextureCompilingManager::Get().OnTexturePostCompileEvent().AddUObject(this, &UExponentialHeightFogComponent::OnTexturesPostCompile);
+	}
+#endif
+	StateStreamHandle.SetComponentData(MoveTemp(Cubemap));
 }
 
 void UExponentialHeightFogComponent::CreateRenderState_Concurrent(FRegisterComponentContext* Context)
 {
 	Super::CreateRenderState_Concurrent(Context);
-	AddFogIfNeeded();
+
+	// The density and opacity thresholds apply render side, to the interpolated values: an entity below them is kept, not rendered.
+	if (ShouldComponentAddToScene() && ShouldRender() && IsRegistered() && (GetOuter() == NULL || !GetOuter()->HasAnyFlags(RF_ClassDefaultObject)))
+	{
+		if (UE::StateStream::FStateStreamProducer* GameProducer = UE::StateStream::GetGameProducer(GetWorld()))
+		{
+			GameProducer->CreateEntityData(StateStreamHandle, 
+				UE::StateStream::ExponentialHeightFog::FEntity{ .Serial = UE::StateStream::MakeEntitySerial() },
+				UE::StateStream::GetClassTypeId(GetClass()), 
+				UE::StateStream::GetEntityMobility(Mobility));
+		}
+		SendRenderParameters();
+		SendRenderTransformCommand();
+		SendRenderCubemap();
+	}
 }
 
 void UExponentialHeightFogComponent::SendRenderTransform_Concurrent()
 {
-	GetWorld()->Scene->RemoveExponentialHeightFog(uint64(this));
-	AddFogIfNeeded();
 	Super::SendRenderTransform_Concurrent();
+	SendRenderTransformCommand();
+}
+
+void UExponentialHeightFogComponent::SendRenderDynamicData_Concurrent()
+{
+	Super::SendRenderDynamicData_Concurrent();
+	SendRenderParameters();
+	if (InscatteringColorCubemap != SceneProxyInscatteringColorCubemap || (InscatteringColorCubemap && InscatteringColorCubemap->GetNumMips() != SentInscatteringColorCubemapNumMips))
+	{
+		SendRenderCubemap();
+	}
 }
 
 void UExponentialHeightFogComponent::DestroyRenderState_Concurrent()
 {
 	Super::DestroyRenderState_Concurrent();
-	GetWorld()->Scene->RemoveExponentialHeightFog(uint64(this));
+
+	if (StateStreamHandle.IsHandleValid())
+	{
+		StateStreamHandle.ReleaseEntityData();
+	}
+
+	SceneProxyInscatteringColorCubemap = nullptr;
 }
 
 void UExponentialHeightFogComponent::OnUnregister()
 {
+#if WITH_EDITOR
+	UnwatchCubemapCompile();
+#endif
 	Super::OnUnregister();
 }
 
@@ -238,6 +331,29 @@ void UExponentialHeightFogComponent::PostEditChangeProperty(FPropertyChangedEven
 
 	Super::PostEditChangeProperty(PropertyChangedEvent);
 }
+
+void UExponentialHeightFogComponent::UnwatchCubemapCompile()
+{
+	if (TexturePostCompileHandle.IsValid())
+	{
+		FTextureCompilingManager::Get().OnTexturePostCompileEvent().Remove(TexturePostCompileHandle);
+		TexturePostCompileHandle.Reset();
+	}
+}
+
+void UExponentialHeightFogComponent::OnTexturesPostCompile(const TArrayView<UTexture* const>& Textures)
+{
+	// The renderer binds the cubemap through its texture reference, which follows the rebuild: only the mip count is resent.
+	if (!SceneProxyInscatteringColorCubemap)
+	{
+		// The render state was destroyed without unregistering.
+		UnwatchCubemapCompile();
+	}
+	else if (Textures.Contains(SceneProxyInscatteringColorCubemap.Get()))
+	{
+		MarkRenderDynamicDataDirty();
+	}
+}
 #endif // WITH_EDITOR
 
 #define UEXPONENTIALHEIGHTFOG_VARIABLE(Type, Prefix, Name) \
@@ -246,7 +362,7 @@ void UExponentialHeightFogComponent::PostEditChangeProperty(FPropertyChangedEven
 		if (Name != NewValue) \
 		{ \
 			Name = NewValue; \
-			MarkRenderStateDirty(); \
+			MarkRenderDynamicDataDirty(); \
 		} \
 	}
 
@@ -259,7 +375,7 @@ void UExponentialHeightFogComponent::SetSecondFogDensity(float Value)
 	if(SecondFogData.FogDensity != Value)
 	{
 		SecondFogData.FogDensity = Value;
-		MarkRenderStateDirty();
+		MarkRenderDynamicDataDirty();
 	}
 }
 
@@ -268,7 +384,7 @@ void UExponentialHeightFogComponent::SetFogInscatteringColor(FLinearColor Value)
 	if(FogInscatteringLuminance != Value)
 	{
 		FogInscatteringLuminance = Value;
-		MarkRenderStateDirty();
+		MarkRenderDynamicDataDirty();
 	}
 }
 
@@ -277,7 +393,7 @@ void UExponentialHeightFogComponent::SetInscatteringColorCubemap(UTextureCube* V
 	if(InscatteringColorCubemap != Value)
 	{
 		InscatteringColorCubemap = Value;
-		MarkRenderStateDirty();
+		MarkRenderDynamicDataDirty();
 	}
 }
 
@@ -286,7 +402,7 @@ void UExponentialHeightFogComponent::SetFullyDirectionalInscatteringColorDistanc
 	if(FullyDirectionalInscatteringColorDistance != Value)
 	{
 		FullyDirectionalInscatteringColorDistance = Value;
-		MarkRenderStateDirty();
+		MarkRenderDynamicDataDirty();
 	}
 }
 
@@ -295,7 +411,7 @@ void UExponentialHeightFogComponent::SetDirectionalInscatteringColor(FLinearColo
 	if(DirectionalInscatteringLuminance != Value)
 	{
 		DirectionalInscatteringLuminance = Value;
-		MarkRenderStateDirty();
+		MarkRenderDynamicDataDirty();
 	}
 }
 
@@ -304,7 +420,7 @@ void UExponentialHeightFogComponent::SetSecondFogHeightOffset(float Value)
 	if(SecondFogData.FogHeightOffset != Value)
 	{
 		SecondFogData.FogHeightOffset = Value;
-		MarkRenderStateDirty();
+		MarkRenderDynamicDataDirty();
 	}
 }
 
@@ -313,7 +429,7 @@ void UExponentialHeightFogComponent::SetSecondFogHeightFalloff(float Value)
 	if(SecondFogData.FogHeightFalloff != Value)
 	{
 		SecondFogData.FogHeightFalloff = Value;
-		MarkRenderStateDirty();
+		MarkRenderDynamicDataDirty();
 	}
 }
 
@@ -322,7 +438,7 @@ void UExponentialHeightFogComponent::SetVolumetricFog(bool bNewValue)
 	if(bEnableVolumetricFog != bNewValue)
 	{
 		bEnableVolumetricFog = bNewValue;
-		MarkRenderStateDirty();
+		MarkRenderDynamicDataDirty();
 	}
 }
 
@@ -333,7 +449,7 @@ void UExponentialHeightFogComponent::SetSecondFogData(FExponentialHeightFogData 
 	   SecondFogData.FogHeightFalloff != NewValue.FogHeightFalloff)
 	{
 		SecondFogData = NewValue;
-		MarkRenderStateDirty();
+		MarkRenderDynamicDataDirty();
 	}
 }
 
@@ -342,7 +458,7 @@ void UExponentialHeightFogComponent::SetHoldout(bool bNewHoldout)
 	if (bHoldout != bNewHoldout)
 	{
 		bHoldout = bNewHoldout;
-		MarkRenderStateDirty();
+		MarkRenderDynamicDataDirty();
 	}
 }
 
@@ -351,7 +467,7 @@ void UExponentialHeightFogComponent::SetRenderInMainPass(bool bValue)
 	if (bRenderInMainPass != bValue)
 	{
 		bRenderInMainPass = bValue;
-		MarkRenderStateDirty();
+		MarkRenderDynamicDataDirty();
 	}
 }
 
@@ -360,7 +476,7 @@ void UExponentialHeightFogComponent::SetVisibleInReflections(bool bValue)
 	if (bVisibleInReflections != bValue)
 	{
 		bVisibleInReflections = bValue;
-		MarkRenderStateDirty();
+		MarkRenderDynamicDataDirty();
 	}
 }
 

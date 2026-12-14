@@ -15,8 +15,7 @@
 class FLightSceneInfo;
 class FPrimitiveSceneInfo;
 class FScene;
-class UTextureCube;
-struct FExponentialHeightFogDynamicState;
+namespace UE::StateStream::ExponentialHeightFog { struct FParametersComponent; }
 
 /** The properties of a exponential height fog layer which are used for rendering. */
 class FExponentialHeightFogSceneInfo
@@ -43,7 +42,9 @@ public:
 	float DirectionalInscatteringExponent; 
 	float DirectionalInscatteringStartDistance;
 	FLinearColor DirectionalInscatteringColor;
-	UTextureCube* InscatteringColorCubemap;
+	/** The cubemap's texture reference, null without a cubemap. The scene extension holds it. */
+	FRHITexture* InscatteringColorCubemap;
+	int32 InscatteringColorCubemapNumMips;
 	float SkyLightCaptureAffectsHeightFogRoughness;
 	float SkyLightCaptureAffectsHeightFogStrength;
 	float InscatteringColorCubemapAngle;
@@ -74,8 +75,8 @@ public:
 
 	FLinearColor SkyAtmosphereAmbientContributionColorScale;
 
-	/** Initialization constructor. */
-	FExponentialHeightFogSceneInfo(uint64 InId, const FExponentialHeightFogDynamicState& State);
+	/** Derives the rendered values from the component's settings. */
+	FExponentialHeightFogSceneInfo(uint64 InId, const UE::StateStream::ExponentialHeightFog::FParametersComponent& Parameters, float Height, FRHITexture* InCubemap, int32 InCubemapNumMips);
 };
 
 /** Returns true if the indirect lighting cache can be used at all. */

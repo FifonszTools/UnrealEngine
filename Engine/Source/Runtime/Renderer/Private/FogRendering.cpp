@@ -25,6 +25,9 @@
 #include "FogSeparateComposition.h"
 #include "PostProcess/TemporalAA.h"
 #include "SceneViewState.h"
+#include "StateStream/RenderStateStreamConsumer.h"
+#include "StateStream/StateStreamRenderInterface.h"
+#include "StateStream/StateStreamSceneExtension.h"
 
 
 DECLARE_GPU_DRAWCALL_STAT(Fog);
@@ -155,7 +158,7 @@ void SetupFogUniformParameters(FRDGBuilder& GraphBuilder, const FViewInfo& View,
 		}
 		else if (View.FogInscatteringColorCubemap)
 		{
-			SkyLightTextureResource = View.FogInscatteringColorCubemap->GetResource()->GetTextureRHI();
+			SkyLightTextureResource = View.FogInscatteringColorCubemap;
 		}
 		else
 		{
@@ -378,45 +381,172 @@ ISceneExtensionRenderer* FHeightFogSceneExtension::CreateRenderer(FSceneRenderer
 	return new FHeightFogSceneRenderer(InSceneRenderer);
 }
 
-void FHeightFogSceneExtension::Add(uint64 Id, const FExponentialHeightFogDynamicState& State)
+using FHeightFogEntity = UE::StateStream::ExponentialHeightFog::FEntity;
+using FHeightFogContext = UE::StateStream::TRenderConsumerContext<FHeightFogEntity>;
+using FHeightFogParameters = UE::StateStream::ExponentialHeightFog::FParametersComponent;
+using FHeightFogTransform = UE::StateStream::ExponentialHeightFog::FTransformComponent;
+using FHeightFogCubemap = UE::StateStream::ExponentialHeightFog::FCubemapComponent;
+
+static bool PassesHeightFogThresholds(const FHeightFogParameters& Parameters)
 {
-	FExponentialHeightFogSceneInfo HeightFogSceneInfo(Id, State);
-	ENQUEUE_RENDER_COMMAND(FAddFogCommand)(
-		[this, HeightFogSceneInfo] (FRHICommandListBase&)
-		{
-			// Create a FExponentialHeightFogSceneInfo for the component in the scene's fog array.
-			new(ExponentialFogs) FExponentialHeightFogSceneInfo(HeightFogSceneInfo);
-			Scene.InvalidatePathTracedOutput();
-		});
+	return ((Parameters.FogDensity + Parameters.SecondFogDensity) * 1000) > UE_DELTA && Parameters.FogMaxOpacity > UE_DELTA;
 }
 
-void FHeightFogSceneExtension::Remove(uint64 Id)
+void FHeightFogSceneExtension::InitExtension(FScene& InScene)
 {
-	ENQUEUE_RENDER_COMMAND(FRemoveFogCommand)(
-		[this, Id] (FRHICommandListBase&)
+	if (FStateStreamSceneExtension* StateStreamExtension = InScene.GetExtensionPtr<FStateStreamSceneExtension>())
+	{
+		StateStreamExtension->AddStateStreams<FHeightFogEntity>();
+	}
+}
+
+void FHeightFogSceneExtension::SetCubemap(FRegisteredFog& Fog, const FHeightFogCubemap& Cubemap)
+{
+	Fog.Cubemap = nullptr;
+	if (const UE::StateStream::ExponentialHeightFog::FCubemapTexture* Texture = Cubemap.Texture.GetReference())
+	{
+		Fog.Cubemap = Texture->TextureReference.IsValid() ? FTextureRHIRef(Texture->TextureReference.GetReference()) : GBlackTextureCube->TextureRHI;
+	}
+	Fog.CubemapNumMips = Cubemap.NumMips;
+}
+
+void FHeightFogSceneExtension::UpdateSceneHeightFogs()
+{
+	UE::StateStream::FRenderStateStreamConsumer* Consumer = UE::StateStream::GetRenderConsumer(&Scene);
+	if (!Consumer)
+	{
+		return;
+	}
+
+	bool bUpdated = false;
+	bool bRemovedRendered = false;
+	Consumer->ForeachDeletedEntities([this, Consumer, &bUpdated, &bRemovedRendered](const FHeightFogEntity&, const FHeightFogContext& Context)
+	{
+		const int32 Id = Context.SceneDataId;
+		// Never added (created and deleted within one window).
+		if (Id == INDEX_NONE)
 		{
-			// Remove the given component's FExponentialHeightFogSceneInfo from the scene's fog array.
-			for(int32 FogIndex = 0;FogIndex < ExponentialFogs.Num();FogIndex++)
+			return;
+		}
+		bRemovedRendered |= RegisteredFogs[Id].RenderedIndex != INDEX_NONE;
+		RegisteredFogs.RemoveAt(Id);
+		bUpdated = true;
+		// Its id is freed: a stale binding would hide a recreated entity from the created walk.
+		Consumer->RemoveRenderData<FHeightFogEntity>(Context.EntityIndex);
+	});
+
+	// Created walks only report unbound entities, so each fog is added once.
+	Consumer->ForeachCreatedEntities([this, Consumer, &bUpdated](const FHeightFogEntity& Entity, const FHeightFogContext& Context)
+	{
+		if (Context.bIsDeleted)
+		{
+			return;
+		}
+		FRegisteredFog Fog;
+		FHeightFogTransform Transform;
+		FHeightFogCubemap Cubemap;
+		const bool bHasParameters = Consumer->ExtractComponentData<FHeightFogEntity>(Context.EntityIndex, Fog.Parameters);
+		const bool bHasTransform = Consumer->ExtractComponentData<FHeightFogEntity>(Context.EntityIndex, Transform);
+		const bool bHasCubemap = Consumer->ExtractComponentData<FHeightFogEntity>(Context.EntityIndex, Cubemap);
+		if (!ensureMsgf(bHasParameters && bHasTransform && bHasCubemap, TEXT("A height fog entity was created without its parameters, transform or cubemap")))
+		{
+			return;
+		}
+		Fog.Height = Transform.Height;
+		SetCubemap(Fog, Cubemap);
+		Fog.EntityIndex = Context.EntityIndex;
+		Fog.Serial = Entity.Serial;
+		Fog.bUpdated = true;
+		Consumer->AddRenderData<FHeightFogEntity>(Context.EntityIndex, RegisteredFogs.Add(MoveTemp(Fog)));
+		bUpdated = true;
+	});
+
+	// Dirty walks only report bound entities, with the values interpolated for this frame.
+	Consumer->ForeachDirtyComponents([this, &bUpdated](const FHeightFogParameters& ComponentData, const FHeightFogContext& Context)
+	{
+		FRegisteredFog& Fog = RegisteredFogs[Context.SceneDataId];
+		Fog.Parameters = ComponentData;
+		Fog.bUpdated = bUpdated = true;
+	});
+	Consumer->ForeachDirtyComponents([this, &bUpdated](const FHeightFogTransform& ComponentData, const FHeightFogContext& Context)
+	{
+		FRegisteredFog& Fog = RegisteredFogs[Context.SceneDataId];
+		Fog.Height = ComponentData.Height;
+		Fog.bUpdated = bUpdated = true;
+	});
+	Consumer->ForeachDirtyComponents([this, &bUpdated](const FHeightFogCubemap& ComponentData, const FHeightFogContext& Context)
+	{
+		FRegisteredFog& Fog = RegisteredFogs[Context.SceneDataId];
+		SetCubemap(Fog, ComponentData);
+		Fog.bUpdated = bUpdated = true;
+	});
+
+	if (bUpdated && UpdateRenderedFogs(bRemovedRendered))
+	{
+		Scene.InvalidatePathTracedOutput();
+	}
+}
+
+FExponentialHeightFogSceneInfo FHeightFogSceneExtension::MakeSceneInfo(const FRegisteredFog& Fog)
+{
+	return FExponentialHeightFogSceneInfo(uint64(Fog.EntityIndex), Fog.Parameters, float(Fog.Height), Fog.Cubemap.GetReference(), Fog.CubemapNumMips);
+}
+
+bool FHeightFogSceneExtension::UpdateRenderedFogs(const bool bRemovedRendered)
+{
+	bool bChanged = bRemovedRendered;
+	TArray<FRegisteredFog*, TInlineAllocator<8>> Rendered;
+	TArray<FRegisteredFog*, TInlineAllocator<8>> Entering;
+	for (FRegisteredFog& Fog : RegisteredFogs)
+	{
+		const bool bWasRendered = Fog.RenderedIndex != INDEX_NONE;
+		const bool bRendered = PassesHeightFogThresholds(Fog.Parameters);
+		bChanged |= (bRendered != bWasRendered) || (bRendered && Fog.bUpdated);
+		if (bRendered)
+		{
+			Rendered.Add(&Fog);
+			if (!bWasRendered)
 			{
-				if(ExponentialFogs[FogIndex].Id == Id)
-				{
-					ExponentialFogs.RemoveAt(FogIndex);
-					Scene.InvalidatePathTracedOutput();
-					break;
-				}
+				Entering.Add(&Fog);
 			}
-		});
+		}
+		Fog.RenderedIndex = INDEX_NONE;
+		Fog.bUpdated = false;
+	}
+
+	// Entering fogs go last, as the scene used to add them. The walks follow entity indices, which are reused: the serial keeps the registration order.
+	Entering.Sort([](const FRegisteredFog& A, const FRegisteredFog& B) { return A.Serial < B.Serial; });
+	for (FRegisteredFog* Fog : Entering)
+	{
+		Fog->RenderOrder = NextRenderOrder++;
+	}
+	Rendered.Sort([](const FRegisteredFog& A, const FRegisteredFog& B) { return A.RenderOrder < B.RenderOrder; });
+
+	RenderedFogs.Reset(Rendered.Num());
+	for (FRegisteredFog* Fog : Rendered)
+	{
+		Fog->RenderedIndex = RenderedFogs.Add(MakeSceneInfo(*Fog));
+	}
+	return bChanged;
 }
 
 void FHeightFogSceneExtension::ApplyWorldOffset(const FVector& InOffset)
 {
-	for (FExponentialHeightFogSceneInfo& FogInfo : ExponentialFogs)
+	// Rendered heights are regenerated from the shifted double, as a later refresh would: shifting the float copies would round differently.
+	for (FRegisteredFog& Fog : RegisteredFogs)
 	{
-		for (FExponentialHeightFogSceneInfo::FExponentialHeightFogSceneData& FogData : FogInfo.FogData)
+		Fog.Height += InOffset.Z;
+		if (Fog.RenderedIndex != INDEX_NONE)
 		{
-			FogData.Height += InOffset.Z;
+			RenderedFogs[Fog.RenderedIndex] = MakeSceneInfo(Fog);
 		}
 	}
+}
+
+bool HasAnyExponentialHeightFog(const FSceneViewFamily& Family)
+{
+	const FScene* RenderScene = Family.Scene ? Family.Scene->GetRenderScene() : nullptr;
+	return RenderScene && RenderScene->GetExtension<FHeightFogSceneExtension>().HasAny();
 }
 
 bool FHeightFogSceneExtension::ShouldRender() const
@@ -424,21 +554,6 @@ bool FHeightFogSceneExtension::ShouldRender() const
 	return HasAny()
 		// Fog must be done in the base pass for MSAA to work
 		&& !IsForwardShadingEnabled(Scene.GetShaderPlatform());
-}
-
-void FScene::AddExponentialHeightFog(uint64 Id, const FExponentialHeightFogDynamicState& State)
-{
-	GetExtension<FHeightFogSceneExtension>().Add(Id, State);
-}
-
-void FScene::RemoveExponentialHeightFog(uint64 Id)
-{
-	GetExtension<FHeightFogSceneExtension>().Remove(Id);
-}
-
-bool FScene::HasAnyExponentialHeightFog() const
-{
-	return GetExtension<FHeightFogSceneExtension>().HasAny();
 }
 
 FHeightFogSceneRenderer::FHeightFogSceneRenderer(FSceneRendererBase& InSceneRenderer)
@@ -516,7 +631,7 @@ void FHeightFogSceneRenderer::InitFogConstants()
 
 				if (FogInfo.InscatteringColorCubemap)
 				{
-					NumMips = FogInfo.InscatteringColorCubemap->GetNumMips();
+					NumMips = float(FogInfo.InscatteringColorCubemapNumMips);
 				}
 
 				View.FogInscatteringTextureParameters = FVector(InvRange, -FogInfo.NonDirectionalInscatteringColorDistance * InvRange, NumMips);

@@ -8,7 +8,11 @@
 #include "UObject/ObjectMacros.h"
 #include "Components/SceneComponent.h"
 #include "Rendering/ExponentialHeightFogData.h"
+#include "StateStream/ExponentialHeightFogStateStream.h"
 #include "ExponentialHeightFogComponent.generated.h"
+
+class UTexture;
+class UTextureCube;
 
 /**
  *	Used to create fogging effects such as clouds but with a density that is related to the height of the fog.
@@ -348,11 +352,31 @@ protected:
 	//~ Begin UActorComponent Interface.
 	ENGINE_API virtual void CreateRenderState_Concurrent(FRegisterComponentContext* Context) override;
 	ENGINE_API virtual void SendRenderTransform_Concurrent() override;
+	ENGINE_API virtual void SendRenderDynamicData_Concurrent() override;
 	ENGINE_API virtual void DestroyRenderState_Concurrent() override;
 	ENGINE_API virtual void OnUnregister() override;
+	// Sending a cubemap binds a texture compile delegate, which is game thread only.
+	virtual bool RequiresGameThreadEndOfFrameUpdates() const override { return WITH_EDITOR; }
 	//~ End UActorComponent Interface.
 
-	ENGINE_API void AddFogIfNeeded();
+private:
+	void SendRenderParameters();
+	void SendRenderTransformCommand();
+	void SendRenderCubemap();
+
+#if WITH_EDITOR
+	void UnwatchCubemapCompile();
+	void OnTexturesPostCompile(const TArrayView<UTexture* const>& Textures);
+
+	FDelegateHandle TexturePostCompileHandle;
+#endif
+
+	/** The cubemap last sent to the renderer, kept alive until another is sent. */
+	UPROPERTY(Transient, DuplicateTransient, NonTransactional)
+	TObjectPtr<UTextureCube> SceneProxyInscatteringColorCubemap;
+	int32 SentInscatteringColorCubemapNumMips = 0;
+
+	DECLARE_STATE_STREAM_HANDLE(UE::StateStream::ExponentialHeightFog::FEntity)
 
 public:
 	//~ Begin UObject Interface
@@ -362,50 +386,6 @@ public:
 #endif // WITH_EDITOR
 	ENGINE_API virtual void Serialize(FArchive& Ar) override;
 	//~ End UObject Interface
-};
-
-struct FExponentialHeightFogDynamicState
-{
-	float FogDensity = 0.0f;
-	float FogHeightFalloff = 0.0f;
-	FExponentialHeightFogData SecondFogData;
-	FLinearColor FogInscatteringLuminance = FLinearColor::White;
-	FLinearColor SkyAtmosphereAmbientContributionColorScale = FLinearColor::White;
-	TObjectPtr<UTextureCube> InscatteringColorCubemap;
-	float SkyLightCaptureAffectsHeightFogRoughness = 0.0f;
-	float SkyLightCaptureAffectsHeightFogStrength = 0.0f;
-	float InscatteringColorCubemapAngle = 0.0f;
-	FLinearColor InscatteringTextureTint = FLinearColor::White;
-	float FullyDirectionalInscatteringColorDistance = 0.0f;
-	float NonDirectionalInscatteringColorDistance = 0.0f;
-	float DirectionalInscatteringExponent = 0.0f;
-	float DirectionalInscatteringStartDistance = 0.0f;
-	FLinearColor DirectionalInscatteringLuminance = FLinearColor::White;
-	float FogMaxOpacity = 0.0f;
-	float StartDistance = 0.0f;
-	float EndDistance = 0.0f;
-	float FogCutoffDistance = 0.0f;
-	bool bEnableVolumetricFog = false;
-	float VolumetricFogScatteringDistribution = 0.0f;
-	FColor VolumetricFogAlbedo = FColor::White;
-	FLinearColor VolumetricFogEmissive = FLinearColor::White;
-	float VolumetricFogExtinctionScale = 0.0f;
-	float VolumetricFogDistance = 0.0f;
-	float VolumetricFogStartDistance = 0.0f;
-	float VolumetricFogNearFadeInDistance = 0.0f;
-	float VolumetricFogStaticLightingScatteringIntensity = 0.0f;
-	bool bOverrideLightColorsWithFogInscatteringColors = false;
-	bool bEnableFSSS = false;
-	float FSSSSceneColorScatteringAmountScale = 1.0f;
-	float FSSSSceneColorScatteringAmountPower = 1.0f;
-	float FSSSSpreadScale = 0.1f;
-	float FSSSBlurControl = 0.5f;
-	uint8 bHoldout : 1 = false;
-	uint8 bRenderInMainPass : 1 = false;
-	uint8 bVisibleInReflectionCaptures : 1 = false;
-	uint8 bVisibleInRealTimeSkyCaptures : 1 = false;
-	uint8 bVisibleInReflections : 1 = false;
-	float Height = 0.0f;
 };
 
 
