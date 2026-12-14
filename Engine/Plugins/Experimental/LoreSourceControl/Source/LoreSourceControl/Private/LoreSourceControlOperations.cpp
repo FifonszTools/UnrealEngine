@@ -2194,7 +2194,7 @@ bool FLoreConnectWorker::ExecuteRepository(const FRepositoryInputContext& InCont
 
 	// Make sure the repository exists and can be queried.
 	// This also caches the repository id, default branch id and default branch name.
-	if (!LoreSourceControlAPI::RunRepositoryInfo(InContext.RepositoryRoot, TArray<FString>(), OutContext.InfoMessages, OutContext.WarningMessages, OutContext.ErrorMessages))
+	if (!LoreSourceControlAPI::RunRepositoryInfo(InContext.RepositoryRoot, TArray<FString>{ TEXT("--local") }, OutContext.InfoMessages, OutContext.WarningMessages, OutContext.ErrorMessages))
 	{
 	#if LORE_ANALYTICS
 		OutContext.Labels.Emplace(FAnalyticsEventAttribute(ID_Label_Error, TEXT("ProjectInfoError")));
