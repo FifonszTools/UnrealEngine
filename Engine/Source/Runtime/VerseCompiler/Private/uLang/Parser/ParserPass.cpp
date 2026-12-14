@@ -2227,7 +2227,10 @@ struct SGenerateVst : public Verse::Grammar::TGenerate<SGenerateCommon>
 			SyntaxType LeftAssign = AssignOp.GetOperandLeft();
 			Assignment::EOp AssignKind = AssignOp.GetTag<Assignment::EOp>();
 
-			if ((AssignKind == Assignment::EOp::assign) && LeftAssign->IsA<TypeSpec>())
+			// A type spec has the children `t` for `(:t)`, or `p` and `t` for `p:t`. Only `(:t)` has a free slot for `X`.
+			// In `X:p:s=V` the left-hand side of `=` is the type spec `p:s`, and inserting `X` would give it three
+			// children.
+			if ((AssignKind == Assignment::EOp::assign) && LeftAssign->IsA<TypeSpec>() && !LeftAssign->As<TypeSpec>().HasLhs())
 			{
 				// Move Left element to typespec first child
 				LeftAssign->AppendChildAt(Left, 0);
@@ -2270,7 +2273,8 @@ struct SGenerateVst : public Verse::Grammar::TGenerate<SGenerateCommon>
 			Definition& DefOp = Right->As<Definition>();
 			SyntaxType LeftDef = DefOp.GetOperandLeft();
 
-			if (LeftDef->IsA<TypeSpec>())
+			// As above, only `(:t)` can take `X`. In `X:p:s:=V` the left-hand side of `:=` is already the type spec `p:s`.
+			if (LeftDef->IsA<TypeSpec>() && !LeftDef->As<TypeSpec>().HasLhs())
 			{
 				// A `:= `after a type spec should be an error and `=` should be
 				// suggested instead Keeping for now while code is transitioned.
