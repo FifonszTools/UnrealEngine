@@ -17,6 +17,7 @@
 #include "Editor/Transactor.h"
 #include "EditorToolsetHelpers.h"
 #include "Engine/Blueprint.h"
+#include "Engine/EngineTypes.h"
 #include "Engine/Level.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
@@ -62,6 +63,19 @@ BEGIN_DEFINE_SPEC(FActorToolsetSpec, "AIAssistant.Toolsets.EditorToolset.ActorTo
 
 	// Actors are spawned here rather than into the open level, so the user's level isn't dirtied
 	UWorld* TestWorld = nullptr;
+
+	// An inactive world gets no physics scene by default, so components spawned into TestWorld never get a body.
+	// Trace collision stays off here, as it keeps a body on a component whose collision is disabled.
+	UWorld* PhysicsTestWorld = nullptr;
+
+	// Has trace collision on, as an editor level does.
+	UWorld* TraceCollisionTestWorld = nullptr;
+
+	UWorld* CreatePhysicsWorld(bool bEnableTraceCollision)
+	{
+		const FWorldInitializationValues Values = FWorldInitializationValues().CreatePhysicsScene(true).ShouldSimulatePhysics(false).EnableTraceCollision(bEnableTraceCollision).CreateNavigation(false).CreateAISystem(false);
+		return UWorld::CreateWorld(EWorldType::Inactive, /*bInformEngineOfWorld=*/ false, NAME_None, nullptr, /*bAddToRoot=*/ true, SP_NumPlatforms, &Values);
+	}
 
 	// Set by the one test that places an actor in the user's open level, so AfterEach can undo the
 	// dirtying that causes
@@ -110,6 +124,26 @@ BEGIN_DEFINE_SPEC(FActorToolsetSpec, "AIAssistant.Toolsets.EditorToolset.ActorTo
 		{
 			SpawnedActors.Add(TStrongObjectPtr<AActor>(Actor));
 		}
+		return Actor;
+	}
+
+	// Spawns an AStaticMeshActor showing the engine's 100 unit cube into World, or adds an error and returns nullptr.
+	AStaticMeshActor* SpawnCubeActor(UWorld* World, const FVector& Location)
+	{
+		UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+		if (World == nullptr || Cube == nullptr)
+		{
+			AddError(TEXT("Could not spawn a cube actor."));
+			return nullptr;
+		}
+		AStaticMeshActor* Actor = World->SpawnActor<AStaticMeshActor>(Location, FRotator::ZeroRotator);
+		if (Actor == nullptr)
+		{
+			AddError(TEXT("Could not spawn a cube actor."));
+			return nullptr;
+		}
+		SpawnedActors.Add(TStrongObjectPtr<AActor>(Actor));
+		Actor->GetStaticMeshComponent()->SetStaticMesh(Cube);
 		return Actor;
 	}
 
@@ -216,6 +250,8 @@ void FActorToolsetSpec::Define()
 	{
 		Sandbox = MakeUnique<FTestAssetSandbox>(TEXT("ActorToolsetSpecTemp"));
 		TestWorld = UWorld::CreateWorld(EWorldType::Inactive, /*bInformEngineOfWorld=*/ false);
+		PhysicsTestWorld = CreatePhysicsWorld(/*bEnableTraceCollision=*/ false);
+		TraceCollisionTestWorld = CreatePhysicsWorld(/*bEnableTraceCollision=*/ true);
 	});
 
 	AfterAll([this]()
@@ -224,6 +260,16 @@ void FActorToolsetSpec::Define()
 		{
 			TestWorld->DestroyWorld(/*bInformEngineOfWorld=*/ false);
 			TestWorld = nullptr;
+		}
+		if (PhysicsTestWorld)
+		{
+			PhysicsTestWorld->DestroyWorld(/*bInformEngineOfWorld=*/ false);
+			PhysicsTestWorld = nullptr;
+		}
+		if (TraceCollisionTestWorld)
+		{
+			TraceCollisionTestWorld->DestroyWorld(/*bInformEngineOfWorld=*/ false);
+			TraceCollisionTestWorld = nullptr;
 		}
 		Sandbox.Reset();
 	});
@@ -1057,6 +1103,107 @@ void FActorToolsetSpec::Define()
 			}
 			TestEqual(TEXT("Min matches"), Bounds.Min, FVector(-128.0, -128.0, -128.0));
 			TestEqual(TEXT("Max matches"), Bounds.Max, FVector(128.0, 128.0, 128.0));
+		});
+	});
+
+	Describe(TEXT("GetPhysicsBodies"), [this]()
+	{
+		It(TEXT("reports the body, its world bounds and a blocking Visibility response for a cube"), [this]()
+		{
+			const FVector Location(1200.0, -300.0, 450.0);
+			AStaticMeshActor* Actor = SpawnCubeActor(PhysicsTestWorld, Location);
+			if (Actor == nullptr)
+			{
+				return;
+			}
+			const TArray<FComponentPhysicsBody> Bodies = UActorToolset::GetPhysicsBodies(Actor);
+			if (Bodies.Num() != 1)
+			{
+				AddError(FString::Printf(TEXT("Expected 1 entry, got %d."), Bodies.Num()));
+				return;
+			}
+			TestTrue(TEXT("Entry is the mesh component"), Bodies[0].Component == Actor->GetStaticMeshComponent());
+			TestTrue(TEXT("Has a physics body"), Bodies[0].bHasPhysicsBody);
+			TestTrue(TEXT("Collision is enabled"), Bodies[0].CollisionEnabled != ECollisionEnabled::NoCollision);
+			TestTrue(TEXT("Visibility response is Block"), Bodies[0].VisibilityResponse == ECR_Block);
+			if (!Bodies[0].BodyBounds.IsSet())
+			{
+				AddError(TEXT("Body bounds are unset."));
+				return;
+			}
+			TestTrue(TEXT("Body bounds min"), Bodies[0].BodyBounds->Min.Equals(Location - FVector(50.0), 1.0));
+			TestTrue(TEXT("Body bounds max"), Bodies[0].BodyBounds->Max.Equals(Location + FVector(50.0), 1.0));
+		});
+
+		It(TEXT("reports no body and unset bounds for a component with collision disabled"), [this]()
+		{
+			AStaticMeshActor* Actor = SpawnCubeActor(PhysicsTestWorld, FVector::ZeroVector);
+			if (Actor == nullptr)
+			{
+				return;
+			}
+			Actor->GetStaticMeshComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			const TArray<FComponentPhysicsBody> Bodies = UActorToolset::GetPhysicsBodies(Actor);
+			if (Bodies.Num() != 1)
+			{
+				AddError(FString::Printf(TEXT("Expected 1 entry, got %d."), Bodies.Num()));
+				return;
+			}
+			TestFalse(TEXT("Has a physics body"), Bodies[0].bHasPhysicsBody);
+			TestFalse(TEXT("Body bounds are set"), Bodies[0].BodyBounds.IsSet());
+		});
+
+		It(TEXT("reports NoCollision on a mesh that keeps its body in a world with trace collision"), [this]()
+		{
+			AStaticMeshActor* Actor = SpawnCubeActor(TraceCollisionTestWorld, FVector::ZeroVector);
+			if (Actor == nullptr)
+			{
+				return;
+			}
+			Actor->GetStaticMeshComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			const TArray<FComponentPhysicsBody> Bodies = UActorToolset::GetPhysicsBodies(Actor);
+			if (Bodies.Num() != 1)
+			{
+				AddError(FString::Printf(TEXT("Expected 1 entry, got %d."), Bodies.Num()));
+				return;
+			}
+			TestTrue(TEXT("Has a physics body"), Bodies[0].bHasPhysicsBody);
+			TestTrue(TEXT("Collision is disabled"), Bodies[0].CollisionEnabled == ECollisionEnabled::NoCollision);
+		});
+
+		It(TEXT("reports an ignored Visibility response on a component that still has a body"), [this]()
+		{
+			AStaticMeshActor* Actor = SpawnCubeActor(PhysicsTestWorld, FVector::ZeroVector);
+			if (Actor == nullptr)
+			{
+				return;
+			}
+			Actor->GetStaticMeshComponent()->SetCollisionResponseToChannel(ECC_Visibility, ECR_Ignore);
+			const TArray<FComponentPhysicsBody> Bodies = UActorToolset::GetPhysicsBodies(Actor);
+			if (Bodies.Num() != 1)
+			{
+				AddError(FString::Printf(TEXT("Expected 1 entry, got %d."), Bodies.Num()));
+				return;
+			}
+			TestTrue(TEXT("Has a physics body"), Bodies[0].bHasPhysicsBody);
+			TestTrue(TEXT("Visibility response is Ignore"), Bodies[0].VisibilityResponse == ECR_Ignore);
+		});
+
+		It(TEXT("returns nothing for an actor with no primitive component"), [this]()
+		{
+			AActor* Actor = SpawnTestActor();
+			if (Actor == nullptr)
+			{
+				AddError(TEXT("Could not spawn an actor."));
+				return;
+			}
+			TestEqual(TEXT("Entry count"), UActorToolset::GetPhysicsBodies(Actor).Num(), 0);
+		});
+
+		It(TEXT("raises on a null actor"), [this]()
+		{
+			const FString Error = CaptureError([]() { UActorToolset::GetPhysicsBodies(nullptr); });
+			TestTrue(TEXT("Raises"), Error.Contains(TEXT("Actor must not be null")));
 		});
 	});
 

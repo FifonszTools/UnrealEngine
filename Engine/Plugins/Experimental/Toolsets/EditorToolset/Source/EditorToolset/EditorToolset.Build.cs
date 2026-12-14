@@ -27,6 +27,7 @@ public class EditorToolset : ModuleRules
 				"BlueprintEditorLibrary",
 				"BlueprintGraph",
 				"BlueprintMaterialTextureNodes",
+				"Chaos",
 				"CollectionManager",
 				"ContentBrowser",
 				"ContentBrowserData",

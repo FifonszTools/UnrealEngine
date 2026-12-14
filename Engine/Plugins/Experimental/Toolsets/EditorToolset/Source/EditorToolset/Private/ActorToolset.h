@@ -5,6 +5,7 @@
 
 #include "CoreMinimal.h"
 
+#include "Engine/EngineTypes.h"
 #include "ToolsetRegistry/ToolsetDefinition.h"
 
 #include "ActorToolset.generated.h"
@@ -15,6 +16,39 @@ class UPrimitiveComponent;
 struct FSubobjectData;
 struct FSubobjectDataHandle;
 class USubobjectDataSubsystem;
+
+/** What collision queries test against for one primitive component, as returned by UActorToolset::GetPhysicsBodies. */
+USTRUCT(meta = (PythonType))
+struct FComponentPhysicsBody
+{
+	GENERATED_BODY()
+
+	/** The component this entry describes. */
+	UPROPERTY(meta = (PythonReadOnly))
+	TObjectPtr<UPrimitiveComponent> Component = nullptr;
+
+	/** False when the component has nothing in the physics scene, so no trace, sweep or overlap can hit it. */
+	UPROPERTY(meta = (PythonReadOnly))
+	bool bHasPhysicsBody = false;
+
+	/**
+	 * The world space bounds of all the component's bodies together, which can differ from the bounds of what is drawn.
+	 * Unset when the component has no body, or none with a shape.
+	 */
+	UPROPERTY(meta = (PythonReadOnly))
+	TOptional<FBox> BodyBounds;
+
+	/**
+	 * NoCollision means no query can hit the component, even when it has a body:
+	 * in an editor world a mesh with collision disabled keeps a body that ignores every channel.
+	 */
+	UPROPERTY(meta = (PythonReadOnly))
+	TEnumAsByte<ECollisionEnabled::Type> CollisionEnabled = ECollisionEnabled::NoCollision;
+
+	/** The component's response to the Visibility channel, which LevelToolset.TraceWorld and SweepWorld use by default. */
+	UPROPERTY(meta = (PythonReadOnly))
+	TEnumAsByte<ECollisionResponse> VisibilityResponse = ECR_Ignore;
+};
 
 /**
  * Provides tools for inspecting and modifying actors, including their transforms, labels,
@@ -104,6 +138,16 @@ public:
 	 */
 	UFUNCTION(meta = (AICallable, AIAccessMode = "Write", PythonCallable), Category = "ActorToolset")
 	static void SetMovementLocked(AActor* Actor, bool bLocked);
+
+	/**
+	 * Returns what collision queries test against for each primitive component of an actor: whether it has a physics body,
+	 * where that body is, whether its collision is enabled, and its response to the Visibility channel.
+	 * Call it when a trace or sweep misses an actor it should hit.
+	 * @param Actor The actor to query.
+	 * @return One entry per primitive component, empty when the actor has none.
+	 */
+	UFUNCTION(meta = (AICallable, AIAccessMode = "Read", PythonCallable), Category = "ActorToolset")
+	static TArray<FComponentPhysicsBody> GetPhysicsBodies(AActor* Actor);
 
 	/**
 	 * Updates the position, rotation, and/or scale of an actor. Anything not provided keeps its

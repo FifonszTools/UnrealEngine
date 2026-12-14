@@ -20,6 +20,7 @@
 #include "K2Node_ComponentBoundEvent.h"
 #include "K2Node_Variable.h"
 #include "Kismet/KismetSystemLibrary.h"
+#include "PhysicsEngine/PhysicsObjectExternalInterface.h"
 #include "ScopedTransaction.h"
 #include "SubobjectData.h"
 #include "SubobjectDataBlueprintFunctionLibrary.h"
@@ -300,6 +301,33 @@ void UActorToolset::SetMovementLocked(AActor* Actor, bool bLocked)
 	const FScopedTransaction Transaction(LOCTEXT("SetMovementLocked", "Set Actor Movement Locked"));
 	ModifyForUndo(Actor);
 	Actor->SetLockLocation(bLocked);
+}
+
+TArray<FComponentPhysicsBody> UActorToolset::GetPhysicsBodies(AActor* Actor)
+{
+	TArray<FComponentPhysicsBody> Result;
+	// GetComponents raises on a null actor and then returns nothing.
+	for (UActorComponent* Component : GetComponents(Actor, UPrimitiveComponent::StaticClass()))
+	{
+		UPrimitiveComponent* Primitive = CastChecked<UPrimitiveComponent>(Component);
+		FComponentPhysicsBody& Body = Result.AddDefaulted_GetRef();
+		Body.Component = Primitive;
+		Body.CollisionEnabled = Primitive->GetCollisionEnabled();
+		Body.VisibilityResponse = Primitive->GetCollisionResponseToChannel(ECC_Visibility);
+		// One object per body, so an instanced or skeletal mesh lists all of its bodies. An entry is null where a body was never created.
+		TArray<Chaos::FPhysicsObject*> PhysicsObjects = Primitive->GetAllPhysicsObjects();
+		Body.bHasPhysicsBody = PhysicsObjects.ContainsByPredicate([](const Chaos::FPhysicsObject* PhysicsObject) { return PhysicsObject != nullptr; });
+		if (Body.bHasPhysicsBody)
+		{
+			FLockedReadPhysicsObjectExternalInterface Interface = FPhysicsObjectExternalInterface::LockRead(PhysicsObjects);
+			const FBox WorldBounds = Interface->GetWorldBounds(PhysicsObjects);
+			if (WorldBounds.IsValid)
+			{
+				Body.BodyBounds = WorldBounds;
+			}
+		}
+	}
+	return Result;
 }
 
 void UActorToolset::SetActorTransform(
