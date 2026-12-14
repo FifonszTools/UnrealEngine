@@ -65,7 +65,8 @@ namespace UE::AnimGenOffline
 	/** What a generator plugin tells scripts and AI agents about its pose generator class. Every member is optional. */
 	struct FAnimGenOfflinePoseGeneratorScriptingInfo
 	{
-		// The registered path of the agent skill class of the plugin, which holds what an agent needs to know about the generator.
+		// The agent skill of the plugin, which holds what an agent needs to know about the generator: a skill class path or a Markdown skill ID,
+		// skill://<Plugin>/<name>.
 		FString AgentSkillPath;
 
 		// The guide document of the plugin, as a path relative to a plugins directory of the engine or of the project, restricted ones included.

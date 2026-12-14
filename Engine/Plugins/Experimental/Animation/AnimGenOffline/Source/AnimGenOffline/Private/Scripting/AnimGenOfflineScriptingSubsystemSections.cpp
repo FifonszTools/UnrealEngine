@@ -3,6 +3,7 @@
 
 #include "AnimGenOfflineScriptingSubsystem.h"
 
+#include "Algo/AllOf.h"
 #include "Algo/StableSort.h"
 #include "AnimGenOfflineControlRigAuthoring.h"
 #include "AnimGenOfflineDrawSplineTool.h"
@@ -34,7 +35,9 @@
 #include "Editor/Transactor.h"
 #include "Engine/SkeletalMesh.h"
 #include "GameFramework/Actor.h"
+#include "HAL/IConsoleManager.h"
 #include "ISequencer.h"
+#include "Interfaces/IPluginManager.h"
 #include "LevelSequence.h"
 #include "Math/UnrealMathUtility.h"
 #include "Misc/FrameRate.h"
@@ -1601,22 +1604,64 @@ namespace UE::AnimGenOffline::Scripting::SectionHelpers
 		return FString();
 	}
 
+	bool DoesAgentSkillExist(const FString& SkillPath)
+	{
+		if (SkillPath.IsEmpty() || SkillPath.Len() >= NAME_SIZE)
+		{
+			return false;
+		}
+
+		// The Markdown skill provider publishes <plugin>/skills/<name>/SKILL.md of mounted plugins as skill://<Plugin>/<name> while it is on.
+		// Its IDs are case sensitive, a plugin name allows letters, digits, '_', '-' and '.', and a skill name the same without '.'.
+		const FStringView MarkdownSkillScheme = TEXTVIEW("skill://");
+		if (SkillPath.StartsWith(MarkdownSkillScheme, ESearchCase::CaseSensitive))
+		{
+			const auto IsIdSegment = [](const FString& Segment, bool bAllowDot)
+				{
+					return !Segment.IsEmpty() && Algo::AllOf(Segment, [bAllowDot](TCHAR Character)
+						{
+							return FChar::IsAlnum(Character) || Character == TEXT('_') || Character == TEXT('-') || (bAllowDot && Character == TEXT('.'));
+						});
+				};
+			FString PluginName;
+			FString SkillName;
+			if (!SkillPath.RightChop(MarkdownSkillScheme.Len()).Split(TEXT("/"), &PluginName, &SkillName) || !IsIdSegment(PluginName, true) || !IsIdSegment(SkillName, false))
+			{
+				return false;
+			}
+
+			const IConsoleVariable* MarkdownSkillsEnabled = IConsoleManager::Get().FindConsoleVariable(TEXT("AgentMarkdownSkills.Enabled"));
+			const TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindEnabledPlugin(PluginName);
+			if (!MarkdownSkillsEnabled || !MarkdownSkillsEnabled->GetBool() || !Plugin.IsValid() || !Plugin->IsMounted()
+				|| !Plugin->GetName().Equals(PluginName, ESearchCase::CaseSensitive))
+			{
+				return false;
+			}
+
+			// Plugins use either skills/ or Skills/, as the provider accepts.
+			return FPaths::FileExists(FPaths::Combine(Plugin->GetBaseDir(), TEXT("skills"), SkillName, TEXT("SKILL.md")))
+				|| FPaths::FileExists(FPaths::Combine(Plugin->GetBaseDir(), TEXT("Skills"), SkillName, TEXT("SKILL.md")));
+		}
+
+		// A skill class exists when it is loaded or its package is on disk, which is asked without loading anything.
+		if (!FPackageName::IsValidObjectPath(SkillPath))
+		{
+			return false;
+		}
+
+		const FString SkillPackageName = FPackageName::ObjectPathToPackageName(SkillPath);
+		FPackagePath SkillPackagePath;
+		return FindObject<UObject>(nullptr, *SkillPath) != nullptr
+			|| (FPackagePath::TryFromPackageName(FStringView(SkillPackageName), SkillPackagePath) && FPackageName::DoesPackageExist(SkillPackagePath));
+	}
+
 	void SetAgentInfoFields(FJsonObject& Json, const UClass& GeneratorClass)
 	{
 		FAnimGenOfflineModule* Module = FModuleManager::GetModulePtr<FAnimGenOfflineModule>("AnimGenOffline");
 		const FAnimGenOfflinePoseGeneratorScriptingInfo* ScriptingInfo = Module ? Module->GetRegistry().FindPoseGeneratorScriptingInfo(&GeneratorClass) : nullptr;
 		const FString SkillPath = ScriptingInfo ? ScriptingInfo->AgentSkillPath : FString();
 		const FString GuidePath = ScriptingInfo ? ScriptingInfo->AgentGuidePath : FString();
-
-		// The skill is a class. It exists when it is loaded or its package is on disk, which is asked without loading anything.
-		bool bSkillExists = false;
-		if (!SkillPath.IsEmpty() && SkillPath.Len() < NAME_SIZE && FPackageName::IsValidObjectPath(SkillPath))
-		{
-			const FString SkillPackageName = FPackageName::ObjectPathToPackageName(SkillPath);
-			FPackagePath SkillPackagePath;
-			bSkillExists = FindObject<UObject>(nullptr, *SkillPath) != nullptr
-				|| (FPackagePath::TryFromPackageName(FStringView(SkillPackageName), SkillPackagePath) && FPackageName::DoesPackageExist(SkillPackagePath));
-		}
+		const bool bSkillExists = DoesAgentSkillExist(SkillPath);
 
 		// A generator plugin lives with the engine or with the project, in a plugins directory of either or of one of their restricted folders.
 		static const TArray<FString> PluginDirectories = []()

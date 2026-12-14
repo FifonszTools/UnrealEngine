@@ -58,6 +58,7 @@
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "HAL/FileManager.h"
+#include "HAL/IConsoleManager.h"
 #include "IDetailTreeNode.h"
 #include "IPropertyRowGenerator.h"
 #include "ISequencer.h"
@@ -4505,6 +4506,22 @@ bool FAnimGenOfflineScriptingSectionOptionsTest::RunTest(const FString& Paramete
 	TestTrue(TEXT("The guide that exists is reported with its full path and the missing one with none"),
 		FPaths::FileExists(GetJsonString(FoundAgentInfo, TEXT("agent_guide_file"))) && !FPaths::IsRelative(GetJsonString(FoundAgentInfo, TEXT("agent_guide_file")))
 		&& GetJsonString(MissingAgentInfo, TEXT("agent_guide_file")).IsEmpty());
+
+	// A Markdown skill is checked against the bundle its plugin ships, and exists only while the Markdown skill provider publishes bundles.
+	{
+		using UE::AnimGenOffline::Scripting::SectionHelpers::DoesAgentSkillExist;
+		const IConsoleVariable* MarkdownSkillsEnabled = IConsoleManager::Get().FindConsoleVariable(TEXT("AgentMarkdownSkills.Enabled"));
+		const bool bMarkdownSkillsEnabled = MarkdownSkillsEnabled && MarkdownSkillsEnabled->GetBool();
+		TestEqual(TEXT("The Markdown skill this plugin ships exists while the provider is on"), DoesAgentSkillExist(TEXT("skill://AnimGenOffline/anim-gen-offline")),
+			bMarkdownSkillsEnabled);
+		TestFalse(TEXT("A Markdown skill its plugin does not ship does not exist"), DoesAgentSkillExist(TEXT("skill://AnimGenOffline/no-such-skill")));
+		TestFalse(TEXT("A Markdown skill of a plugin that is not enabled does not exist"), DoesAgentSkillExist(TEXT("skill://NoSuchPlugin/anim-gen-offline")));
+		TestFalse(TEXT("A Markdown skill ID without a skill name names no skill"), DoesAgentSkillExist(TEXT("skill://AnimGenOffline/")));
+		TestFalse(TEXT("A Markdown skill ID is case sensitive"), DoesAgentSkillExist(TEXT("skill://animgenoffline/anim-gen-offline")));
+		TestFalse(TEXT("A Markdown skill name that is a path names no skill, even one that leads to a bundle"),
+			DoesAgentSkillExist(TEXT("skill://Kimodo/../../AnimGenOffline/Skills/anim-gen-offline")));
+		TestFalse(TEXT("A Markdown skill name of a dot names no skill"), DoesAgentSkillExist(TEXT("skill://AnimGenOffline/.")));
+	}
 
 	// What a plugin registers for choosing between generators is reported as given, and as empty or null where the plugin says nothing.
 	const TSharedRef<FJsonObject> UnstatedChoice = MakeShared<FJsonObject>();

@@ -259,7 +259,7 @@ void FKimodoModule::StartupModule()
 	// What scripts and AI agents are told about the generator: its agent skill and guide, the properties that hold its variation count and seed,
 	// and what helps an agent choose between generators.
 	UE::AnimGenOffline::FAnimGenOfflinePoseGeneratorScriptingInfo ScriptingInfo;
-	ScriptingInfo.AgentSkillPath = TEXT("/Kimodo/Python/kimodo_toolset/skills/kimodo_PY.KimodoSkill");
+	ScriptingInfo.AgentSkillPath = TEXT("skill://Kimodo/kimodo");
 	ScriptingInfo.AgentGuidePath = TEXT("Experimental/Animation/Kimodo/Content/Python/kimodo_toolset/KimodoPythonGuide.md");
 	ScriptingInfo.VariationCountPropertyName = UKimodoPoseGenerator::GetNumVariationsPropertyName();
 	ScriptingInfo.SeedPropertyName = UKimodoPoseGenerator::GetRandomSeedPropertyName();

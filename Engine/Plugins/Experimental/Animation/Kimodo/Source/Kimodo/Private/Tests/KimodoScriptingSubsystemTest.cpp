@@ -19,6 +19,7 @@
 #include "Editor.h"
 #include "Engine/SkeletalMesh.h"
 #include "HAL/FileManager.h"
+#include "HAL/IConsoleManager.h"
 #include "HAL/PlatformProcess.h"
 #include "ISequencer.h"
 #include "KimodoPoseGenerator.h"
@@ -402,7 +403,10 @@ bool FKimodoScriptingAnimDescriptionTest::RunTest(const FString& Parameters)
 	const TSharedPtr<FJsonObject> ClassEntry = FindEntry(ParseJson(AnimGenOffline->ListPoseGeneratorClasses()), TEXT("pose_generator_classes"),
 		TEXT("class_path"), UKimodoPoseGenerator::StaticClass()->GetPathName());
 	TestEqual(TEXT("ListPoseGeneratorClasses names the Kimodo agent skill"), GetString(ClassEntry, TEXT("agent_skill")),
-		FString(TEXT("/Kimodo/Python/kimodo_toolset/skills/kimodo_PY.KimodoSkill")));
+		FString(TEXT("skill://Kimodo/kimodo")));
+	const IConsoleVariable* MarkdownSkillsEnabled = IConsoleManager::Get().FindConsoleVariable(TEXT("AgentMarkdownSkills.Enabled"));
+	TestEqual(TEXT("The Kimodo agent skill exists while the Markdown skill provider is on"), GetBool(ClassEntry, TEXT("agent_skill_exists"), false),
+		MarkdownSkillsEnabled && MarkdownSkillsEnabled->GetBool());
 	TestEqual(TEXT("ListPoseGeneratorClasses names the Kimodo guide"), GetString(ClassEntry, TEXT("agent_guide")),
 		FString(TEXT("Experimental/Animation/Kimodo/Content/Python/kimodo_toolset/KimodoPythonGuide.md")));
 	TestTrue(TEXT("ListPoseGeneratorClasses reports that Kimodo takes an anim description and can key it"),

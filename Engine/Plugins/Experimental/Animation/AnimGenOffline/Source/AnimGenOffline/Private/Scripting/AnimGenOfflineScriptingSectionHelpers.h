@@ -195,7 +195,11 @@ namespace UE::AnimGenOffline::Scripting::SectionHelpers
 	// Empty when no directory holds it. A path that is not relative or that leaves the directory names no guide.
 	FString FindAgentGuideFile(const FString& GuidePath, TConstArrayView<FString> PluginDirectories);
 
-	// Writes agent_skill and agent_guide as the plugin of the generator class registered them, whether each one exists,
+	// Whether the agent skill a generator plugin registered can be loaded. A class path exists when the class is loaded or its package is on
+	// disk. A Markdown skill ID, skill://<Plugin>/<name>, exists while AgentMarkdownSkills.Enabled is on and the mounted plugin ships the bundle.
+	bool DoesAgentSkillExist(const FString& SkillPath);
+
+	// Writes agent_skill and agent_guide as the plugin of the generator class registered them, whether each one exists (see DoesAgentSkillExist),
 	// and agent_guide_file, the guide below a plugins directory of the engine or the project, restricted ones included.
 	void SetAgentInfoFields(FJsonObject& Json, const UClass& GeneratorClass);
 
