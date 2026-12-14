@@ -171,6 +171,16 @@ namespace UE
 		}
 
 		/// <summary>
+		/// A client without an engine log (Shipping, Test) never logs engine init, so the base check would call every run stuck and dump the
+		/// client before the planned stop after AliveSeconds, logging the dump as errors. Without a log a startup hang can't be told from a
+		/// normal run, so no dump is taken for it here; MaxDuration and TimedOut stops still dump.
+		/// </summary>
+		protected override bool HasRunningRoleStuckInStartup()
+		{
+			return !IsNoLogClient() && base.HasRunningRoleStuckInStartup();
+		}
+
+		/// <summary>
 		/// GameVer for the configuration check. It also copies the version string to the clipboard on desktop; the base class clears the
 		/// clipboard on build machines before and after each test. None without an engine log (Shipping, Test). The output is checked in
 		/// OnRoleResultsSettled, before the package check, not in VerifyBootLog: BootTest calls that only on a passing result, so a
