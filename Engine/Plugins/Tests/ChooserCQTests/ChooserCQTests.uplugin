@@ -1,0 +1,28 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "1.0",
+	"FriendlyName": "Chooser CQTests",
+	"Description": "CQTest automation tests for the Chooser plugin: Chooser Tables evaluated by the Chooser Player AnimGraph node.",
+	"Category": "Testing",
+	"EnabledByDefault": false,
+	"TestPlugin": true,
+	"CanContainContent": false,
+	"Modules": [
+		{
+			"Name": "ChooserCQTests",
+			"Type": "Editor",
+			"LoadingPhase": "Default"
+		}
+	],
+	"Plugins": [
+		{
+			"Name": "Chooser",
+			"Enabled": true
+		},
+		{
+			"Name": "BlendStack",
+			"Enabled": true
+		}
+	]
+}
