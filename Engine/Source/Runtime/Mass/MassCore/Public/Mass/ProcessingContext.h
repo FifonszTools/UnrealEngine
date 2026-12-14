@@ -23,7 +23,7 @@ namespace UE::Mass
 		UE_API ~FProcessingContext();
 
 		[[nodiscard]] FMassExecutionContext& GetExecutionContext() &;
-		[[nodiscard]] FMassExecutionContext&& GetExecutionContext() &&;
+		[[nodiscard]] FMassExecutionContext GetExecutionContext() &&;
 		bool GetWillFlushCommands() const;
 		float GetDeltaSeconds() const;
 
@@ -104,18 +104,17 @@ namespace UE::Mass
 		return *ExecutionContextPtr;
 	}
 
-	inline FMassExecutionContext&& FProcessingContext::GetExecutionContext() &&
+	inline FMassExecutionContext FProcessingContext::GetExecutionContext() &&
 	{
-		// Note: it's fine to store a reference to created execution context
-		// while nulling-out the pointer, since the FMassExecutionContext data
-		// lives in the ExecutionContextBuffer buffer. Nulling out ExecutionContextPtr
-		// only signals that the execution context has been moved out.
-
+		// Move the execution context out, then destruct the moved-from copy left in ExecutionContextBuffer. TSharedRef copies
+		// on move, so that copy still holds a reference to the entity manager and would otherwise keep it alive forever.
 		FMassExecutionContext& LocalExecutionContext = GetExecutionContext();
+		FMassExecutionContext Result(MoveTemp(LocalExecutionContext));
+		LocalExecutionContext.~FMassExecutionContext();
 		ExecutionContextPtr = nullptr;
 		CommandBuffer.Reset();
 
-		return MoveTemp(LocalExecutionContext);
+		return Result;
 	}
 
 	inline void FProcessingContext::SetCommandBuffer(TSharedPtr<FMassCommandBuffer>&& InCommandBuffer)
