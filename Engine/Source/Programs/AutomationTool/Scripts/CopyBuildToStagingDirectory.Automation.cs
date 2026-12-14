@@ -2120,6 +2120,19 @@ namespace AutomationScripts
 							SC.StageFiles(StagedFileType.UFS, SC.FindFilesToStage(PluginConfigDirectory, "*.ini", StageFilesSearch.AllDirectories)
 								.Where(x => bStageEditorRedirects || !x.GetFileName().Equals("CoreRedirectsEditor.ini", StringComparison.OrdinalIgnoreCase)));
 
+							// As with the project's own config, a plugin's DedicatedServer*.ini files are only read by a server
+							if (!SC.DedicatedServer)
+							{
+								List<StagedFileReference> ServerOnlyConfigs = SC.FilesToStage.UFSFiles
+									.Where(x => x.Value.IsUnderDirectory(PluginConfigDirectory) && x.Value.GetFileName().StartsWith("DedicatedServer", StringComparison.OrdinalIgnoreCase))
+									.Select(x => x.Key)
+									.ToList();
+								foreach (StagedFileReference ServerOnlyConfig in ServerOnlyConfigs)
+								{
+									SC.FilesToStage.UFSFiles.Remove(ServerOnlyConfig);
+								}
+							}
+
 							// extensions will be added in the child loop below
 							if (bTrackConfigs)
 							{
