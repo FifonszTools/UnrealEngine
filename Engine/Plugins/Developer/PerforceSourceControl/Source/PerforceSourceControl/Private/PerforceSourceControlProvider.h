@@ -118,10 +118,17 @@ public:
 	 */
 	TUniquePtr<FPerforceConnection> AcquirePooledConnection(const FPerforceConnectionInfo& InConnectionInfo);
 
-	/** Hand a connection that is no longer needed back to the pool. It is disconnected instead if it can't be reused. Thread safe. */
-	void ReleasePooledConnection(TUniquePtr<FPerforceConnection> InConnection);
+	/**
+	 * Hand a connection that is no longer needed back to the pool. It is disconnected instead if it can't be reused. Thread safe.
+	 * @param InPoolGeneration The value of GetPoolGeneration from before the connection was taken from the pool or formed.
+	 *        If the pool has been cleared since then the connection is disconnected instead of being returned.
+	 */
+	void ReleasePooledConnection(TUniquePtr<FPerforceConnection> InConnection, uint32 InPoolGeneration);
 
-	/** Disconnect all pooled connections. Thread safe. */
+	/** Changes every time the pool is cleared. Thread safe. */
+	uint32 GetPoolGeneration() const;
+
+	/** Disconnect all pooled connections. Connections in use are disconnected when released instead of being pooled. Thread safe. */
 	void ClearPooledConnections();
 
 	/** Get the persistent connection, if any */
@@ -219,10 +226,10 @@ private:
 		double ReleaseTime = 0.0;
 	};
 	TArray<FPooledConnection> PooledConnections;
-	FCriticalSection PooledConnectionsLock;
+	mutable FCriticalSection PooledConnectionsLock;
 
-	/** Set by Close so that async commands still running do not return their connection to the pool afterwards. Guarded by PooledConnectionsLock. */
-	bool bPoolClosed = false;
+	/** Incremented each time the pool is cleared, to recognize connections taken before that. Guarded by PooledConnectionsLock. */
+	uint32 PoolGeneration = 0;
 
 	/**
 	 * The most idle connections kept for reuse by async commands. 0 disables pooling.

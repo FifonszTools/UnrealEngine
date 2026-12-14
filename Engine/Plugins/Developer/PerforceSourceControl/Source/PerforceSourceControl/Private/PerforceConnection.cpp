@@ -789,6 +789,7 @@ FPerforceConnection::FPerforceConnection(const FPerforceConnectionInfo& InConnec
 	: bEstablishedConnection(false)
 	, bIsUnicode(false)
 	, LatestCommunicateTime(0.0)
+	, CommandCount(0)
 	, SCCProvider(InSCCProvider)
 {
 	EstablishConnection(InConnectionInfo, OutResultInfo);
@@ -1176,7 +1177,6 @@ double FPerforceConnection::GetLatestCommuncationTime() const
 {
 	return LatestCommunicateTime;
 }
-
 bool FPerforceConnection::RunCommand(	const FString& InCommand, const TArray<FString>& InParameters, FP4RecordSet& OutRecordSet, 
                                         TArray<FSharedBuffer>* OutData, FSourceControlResultInfo& OutResultInfo,
                                         FOnIsCancelled InIsCancelled, bool& OutConnectionDropped, ERunCommandFlags RunFlags)
@@ -1240,7 +1240,7 @@ bool FPerforceConnection::RunCommand(	const FString& InCommand, const TArray<FSt
 		User.SetQuiet();
 	}
 
-	P4Client.Run(FROM_TCHAR(*InCommand, bIsUnicode), &User);
+	RunClientCommand(FROM_TCHAR(*InCommand, bIsUnicode), &User);
 	if ( P4Client.Dropped() )
 	{
 		OutConnectionDropped = true;
@@ -1279,12 +1279,18 @@ bool FPerforceConnection::RunCommand(	const FString& InCommand, const TArray<FSt
 		}
 	}
 
-	if (!OutConnectionDropped)
+	return OutRecordSet.Num() > 0;
+}
+
+void FPerforceConnection::RunClientCommand(const char* InCommand, ClientUser* InUser)
+{
+	P4Client.Run(InCommand, InUser);
+
+	if (!P4Client.Dropped())
 	{
 		LatestCommunicateTime = FPlatformTime::Seconds();
+		++CommandCount;
 	}
-
-	return OutRecordSet.Num() > 0;
 }
 
 int32 FPerforceConnection::CreatePendingChangelist(const FText &Description, const TArray<FString>& Files, FOnIsCancelled InIsCancelled, FSourceControlResultInfo& OutResultInfo)
@@ -1297,7 +1303,7 @@ int32 FPerforceConnection::CreatePendingChangelist(const FText &Description, con
 	P4Client.SetBreak(&KeepAlive);
 
 	FP4CreateChangelistClientUser User(Records, Flags, OutResultInfo, Description, Files, P4Client);
-	P4Client.Run("change", &User);
+	RunClientCommand("change", &User);
 
 	P4Client.SetBreak(nullptr);
 
@@ -1337,7 +1343,7 @@ int32 FPerforceConnection::EditPendingChangelist(const FText& NewDescription, in
 		P4Client.SetBreak(&KeepAlive);
 
 		FP4EditChangelistClientUser User(Records, Flags, OutResultInfo, NewDescription, ChangelistNumber, PreviousRecords, P4Client);
-		P4Client.Run("change", &User);
+		RunClientCommand("change", &User);
 
 		P4Client.SetBreak(nullptr);
 
@@ -1364,10 +1370,10 @@ bool FPerforceConnection::CreateWorkspace(FStringView WorkspaceSpec, FOnIsCancel
 	User.SetQuiet();	// p4 client does not return tagged output, so any output messages will be
 						// printed to stdout. Setting this will prevent that.
 
-	P4Client.Run("client", &User);
+	RunClientCommand("client", &User);
 
 	P4Client.SetBreak(nullptr);
-	
+
 	return !OutResultInfo.HasErrors();
 }
 
@@ -1566,6 +1572,8 @@ void FScopedPerforceConnection::Initialize( const FPerforceConnectionInfo& InCon
 	{
 		// Async commands cannot use the persistent connection because it is not threadsafe. They take
 		// an idle connection from the pool of connections used by earlier async commands, or form a new one.
+		// The connection is not returned to the pool if the pool is cleared while the command runs.
+		PoolGeneration = SCCProvider.GetPoolGeneration();
 		while (TUniquePtr<FPerforceConnection> PooledConnection = SCCProvider.AcquirePooledConnection(InConnectionInfo))
 		{
 			// The server may have closed a connection that sat idle without us finding out, so a connection that
@@ -1601,7 +1609,7 @@ FScopedPerforceConnection::~FScopedPerforceConnection()
 		if(Concurrency == EConcurrency::Asynchronous)
 		{
 			// Keep the connection for the next command unless it can't be reused
-			Provider->ReleasePooledConnection(TUniquePtr<FPerforceConnection>(Connection));
+			Provider->ReleasePooledConnection(TUniquePtr<FPerforceConnection>(Connection), PoolGeneration);
 		}
 		
 		Connection = nullptr;

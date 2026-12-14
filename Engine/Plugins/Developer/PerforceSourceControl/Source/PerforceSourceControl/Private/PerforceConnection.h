@@ -212,7 +212,14 @@ public:
 	/** A record of the last time the connection was used */
 	double LatestCommunicateTime;
 
+	/** The number of commands that have communicated with the server over this connection.
+	 * The server holds on to memory for as long as a connection is open, so this is used to retire busy connections. */
+	int32 CommandCount;
+
 private:
+	/** Runs a command on the server and records it for idle expiry and for retiring busy connections */
+	void RunClientCommand(const char* InCommand, ClientUser* InUser);
+
 	/** Sets ClientRoot from the value reported by the server, normalized so that it ends with a separator or is null */
 	void SetClientRoot(const FString& InClientRoot);
 
@@ -275,4 +282,7 @@ private:
 
 	/** The concurrency of this connection */
 	EConcurrency::Type Concurrency;
+
+	/** The provider's pool generation from before the connection was taken from the pool or formed */
+	uint32 PoolGeneration = 0;
 };
