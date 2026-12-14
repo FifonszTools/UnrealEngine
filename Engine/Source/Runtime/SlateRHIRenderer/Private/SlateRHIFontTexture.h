@@ -6,6 +6,7 @@
 #include "CoreMinimal.h"
 #include "Fonts/FontAtlasRHI.h"
 #include "Fonts/SlateFontAliases.h"
+#include "RHIResources.h"
 #include "Textures/SlateShaderResource.h"
 
 /**
@@ -30,6 +31,9 @@ public:
 	/** FRenderResource interface */
 	virtual void InitRHI(FRHICommandListBase& RHICmdList) override;
 	virtual void ReleaseRHI() override;
+
+	/** FFontAtlasTextureResource interface */
+	virtual void UploadRegion(FRHICommandListImmediate& RHICmdList, const FIntRect& Region, const uint8* RegionData, uint32 SourcePitch) override;
 };
 
 /**
@@ -44,9 +48,6 @@ public:
 	 * FSlateFontAtlas interface
 	 */
 	virtual class FSlateShaderResource* GetSlateTexture() const override { return SlateTexture; }
-
-protected:
-	virtual void UploadTexture(FRHICommandListImmediate& RHICmdList) override;
 
 private:
 	/** The texture this atlas owns, as a Slate resource */

@@ -43,17 +43,17 @@ void FSlateFontTextureRHIResource::ReleaseRHI()
 	FFontAtlasTextureResource::ReleaseRHI();
 }
 
+void FSlateFontTextureRHIResource::UploadRegion(FRHICommandListImmediate& RHICmdList, const FIntRect& Region, const uint8* RegionData, uint32 SourcePitch)
+{
+	CSV_SCOPED_TIMING_STAT(Slate, FontAtlasTextureUpload);
+
+	FFontAtlasTextureResource::UploadRegion(RHICmdList, Region, RegionData, SourcePitch);
+}
+
 FSlateFontAtlasRHI::FSlateFontAtlasRHI(uint32 Width, uint32 Height, ESlateFontAtlasContentType InContentType, ESlateTextureAtlasPaddingStyle InPaddingStyle)
 	: FFontAtlasRHI(Width, Height, InContentType, InPaddingStyle, MakeUnique<FSlateFontTextureRHIResource>(Width, Height, InContentType))
 	, SlateTexture(static_cast<FSlateFontTextureRHIResource*>(GetFontTexture()))
 {
-}
-
-void FSlateFontAtlasRHI::UploadTexture(FRHICommandListImmediate& RHICmdList)
-{
-	CSV_SCOPED_TIMING_STAT(Slate, FontAtlasTextureUpload);
-
-	FFontAtlasRHI::UploadTexture(RHICmdList);
 }
 
 FSlateFontTextureRHI::FSlateFontTextureRHI(const uint32 InWidth, const uint32 InHeight, ESlateFontAtlasContentType InContentType, const TArray<uint8>& InRawData)

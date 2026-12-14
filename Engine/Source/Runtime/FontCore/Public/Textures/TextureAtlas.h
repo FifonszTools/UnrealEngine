@@ -134,8 +134,8 @@ public:
 	/** @return the height of the atlas */
 	uint32 GetHeight() const { return AtlasHeight; }
 
-	/** Marks the texture as dirty and needing its rendering resources updated */
-	void MarkTextureDirty();
+	/** Marks the whole texture as dirty and needing its rendering resources updated */
+	UE_API void MarkTextureDirty();
 	
 	/** @return the number of allocated slots */
 	UE_API int32 GetNumAllocatedSlots() const;
@@ -179,6 +179,15 @@ protected:
 	 * Creates enough space for a single texture the width and height of the atlas
 	 */
 	UE_API void InitAtlasData();
+
+	/** Marks a slot's pixels, padding included, as needing upload, and the texture as needing an update */
+	UE_API void MarkSlotDirty(const FAtlasedTextureSlot& Slot);
+
+	/**
+	 * Returns the pixels written since the last call and clears them. The whole atlas after InitAtlasData or
+	 * MarkTextureDirty, so a new or flushed texture is uploaded in full.
+	 */
+	UE_API FIntRect ConsumeDirtyRegion();
 
 	struct FCopyRowData
 	{
@@ -245,6 +254,9 @@ protected:
 	ETextureAtlasPaddingStyle PaddingStyle;
 	/** Number of allocated slots */
 	int32 NumAllocatedSlots;
+
+	/** Pixels written since the last ConsumeDirtyRegion, empty when none */
+	FIntRect DirtyRegion;
 
 	/** True if this texture needs to have its rendering resources updated */
 	bool bNeedsUpdate;

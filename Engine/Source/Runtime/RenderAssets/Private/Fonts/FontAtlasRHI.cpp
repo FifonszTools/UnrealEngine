@@ -17,6 +17,21 @@ static bool IsThreadSafeForFontRendering()
 	return GSlateLoadingThreadId != 0 || IsInGameThread();
 }
 
+// Hands the resource to the rendering thread, which releases and deletes it after the commands queued before it,
+// so no queued init, upload or release outlives it
+static void DeleteOnRenderingThread(TUniquePtr<FFontAtlasTextureResource>&& Resource)
+{
+	if (Resource)
+	{
+		ENQUEUE_RENDER_COMMAND(DeleteFontTextureResource)(
+			[Resource = MoveTemp(Resource)](FRHICommandListImmediate&) mutable
+			{
+				Resource->ReleaseResource();
+				Resource.Reset();
+			});
+	}
+}
+
 } // namespace UE::RenderAssets::Private
 
 FFontAtlasTextureResource::FFontAtlasTextureResource(uint32 InWidth, uint32 InHeight, EFontAtlasContentType InContentType)
@@ -117,6 +132,32 @@ ETextureCreateFlags FFontAtlasTextureResource::GetCreateFlags(EFontAtlasContentT
 	}
 }
 
+void FFontAtlasTextureResource::UploadRegion(FRHICommandListImmediate& RHICmdList, const FIntRect& Region, const uint8* RegionData, uint32 SourcePitch)
+{
+	UploadRegionDirect(RHICmdList, Region, RegionData, SourcePitch);
+}
+
+void FFontAtlasTextureResource::UploadRegionDirect(FRHICommandListImmediate& RHICmdList, const FIntRect& Region, const uint8* RegionData, uint32 SourcePitch)
+{
+	check(IsInRenderingThread());
+
+	if (!Region.IsEmpty() && IsValidRef(TextureRHI))
+	{
+		// A partial update must keep the texels outside the region. Left to itself, UpdateTexture2D adds its own
+		// transitions, and on Vulkan these start from VK_IMAGE_LAYOUT_UNDEFINED (FVulkanTexture::InternalLockWrite,
+		// VulkanTexture.cpp:232), which lets the driver discard the whole mip. So the texture goes to CopyDest here and the
+		// update adds none: a partial update needs its texture in CopyDest, as the virtual texture upload cache does it.
+		// The two transitions replace the update's own, so there are no more barriers than before.
+		const FUpdateTextureRegion2D UpdateRegion(Region.Min.X, Region.Min.Y, 0, 0, Region.Width(), Region.Height());
+		RHICmdList.Transition(FRHITransitionInfo(TextureRHI, ERHIAccess::SRVMask, ERHIAccess::CopyDest));
+		{
+			FRHICommandListScopedAllowExtraTransitions ScopedExtraTransitions(RHICmdList, false);
+			RHICmdList.UpdateTexture2D(TextureRHI, 0, UpdateRegion, SourcePitch, RegionData);
+		}
+		RHICmdList.Transition(FRHITransitionInfo(TextureRHI, ERHIAccess::CopyDest, ERHIAccess::SRVMask));
+	}
+}
+
 FFontAtlasRHI::FFontAtlasRHI(uint32 Width, uint32 Height, EFontAtlasContentType InContentType, ETextureAtlasPaddingStyle InPaddingStyle)
 	: FFontAtlasRHI(Width, Height, InContentType, InPaddingStyle, MakeUnique<FFontAtlasTextureResource>(Width, Height, InContentType))
 {
@@ -135,6 +176,7 @@ FFontAtlasRHI::FFontAtlasRHI(uint32 Width, uint32 Height, EFontAtlasContentType 
 
 FFontAtlasRHI::~FFontAtlasRHI()
 {
+	UE::RenderAssets::Private::DeleteOnRenderingThread(MoveTemp(FontTexture));
 }
 
 void FFontAtlasRHI::ReleaseResources()
@@ -142,49 +184,71 @@ void FFontAtlasRHI::ReleaseResources()
 	checkSlow( UE::RenderAssets::Private::IsThreadSafeForFontRendering() );
 
 	BeginReleaseResource( FontTexture.Get() );
+
+	// The texture loses its contents, so the next upload must be the whole atlas. This can run on the game thread for a
+	// page the rendering thread owns (FSlateFontServices::ReleaseResources), so it only raises a flag: the owning thread
+	// marks the atlas when it next uploads.
+	bResourceReleased = true;
 }
 
 void FFontAtlasRHI::ConditionalUpdateTexture()
 {
-	if( bNeedsUpdate )
+	if (!bNeedsUpdate)
 	{
-		if (IsInRenderingThread())
-		{
-			SCOPED_NAMED_EVENT(Slate_FontAtlas_TextureUpload, FColor::Red);
-
-			FRHICommandListImmediate& RHICmdList = FRHICommandListImmediate::Get();
-			FontTexture->InitResource(RHICmdList);
-
-			UploadTexture(RHICmdList);
-		}
-		else
-		{
-			checkSlow( UE::RenderAssets::Private::IsThreadSafeForFontRendering() );
-
-			BeginInitResource( FontTexture.Get() );
-
-			FFontAtlasRHI* Atlas = this;
-			ENQUEUE_RENDER_COMMAND(SlateUpdateFontAtlasTextureCommand)(
-				[Atlas](FRHICommandListImmediate& RHICmdList)
-				{
-					// Nested inside the command's own scope, so it isolates the copy from task dispatch.
-					SCOPED_NAMED_EVENT(Slate_FontAtlas_TextureUpload, FColor::Red);
-
-					Atlas->UploadTexture(RHICmdList);
-				});
-		}
-
-		bNeedsUpdate = false;
+		return;
 	}
-}
+	// After the early return on purpose: a released page with no new glyph stays released, as before, so a release at
+	// renderer shutdown does not make the next update create its texture again
+	if (bResourceReleased.exchange(false))
+	{
+		MarkTextureDirty();
+	}
+	bNeedsUpdate = false;
 
-void FFontAtlasRHI::UploadTexture(FRHICommandListImmediate& RHICmdList)
-{
-	uint32 DestStride;
-	uint8* TempData = (uint8*)RHICmdList.LockTexture2D( FontTexture->TextureRHI, 0, RLM_WriteOnly, /*out*/ DestStride, false );
-	// check( DestStride == Atlas.BytesPerPixel * Atlas.AtlasWidth ); // Temporarily disabling check
-	FMemory::Memcpy( TempData, AtlasData.GetData(), GetFontAtlasContentBytesPerPixel(ContentType)*AtlasWidth*AtlasHeight );
-	RHICmdList.UnlockTexture2D( FontTexture->TextureRHI,0,false );
+	const FIntRect Region = ConsumeDirtyRegion();
+	if (Region.IsEmpty())
+	{
+		return;
+	}
+
+	const uint32 AtlasPitch = AtlasWidth * BytesPerPixel;
+	const uint32 RegionPitch = Region.Width() * BytesPerPixel;
+	const uint8* RegionStart = AtlasData.GetData() + Region.Min.Y * AtlasPitch + Region.Min.X * BytesPerPixel;
+	FFontAtlasTextureResource* Resource = FontTexture.Get();
+
+	if (IsInRenderingThread())
+	{
+		SCOPED_NAMED_EVENT(Slate_FontAtlas_TextureUpload, FColor::Red);
+
+		// The atlas belongs to this thread and the RHI copies the pixels before the call returns, so no copy here
+		FRHICommandListImmediate& RHICmdList = FRHICommandListImmediate::Get();
+		Resource->InitResource(RHICmdList);
+		Resource->UploadRegion(RHICmdList, Region, RegionStart, AtlasPitch);
+	}
+	else
+	{
+		checkSlow( UE::RenderAssets::Private::IsThreadSafeForFontRendering() );
+
+		BeginInitResource(Resource);
+
+		// Glyphs keep landing in the atlas on this thread while the command waits, so it gets its own copy of the
+		// rows that changed. Only the whole atlas after InitAtlasData or ReleaseResources.
+		TArray<uint8> RegionPixels;
+		RegionPixels.SetNumUninitialized(RegionPitch * Region.Height());
+		for (int32 Row = 0; Row < Region.Height(); ++Row)
+		{
+			FMemory::Memcpy(RegionPixels.GetData() + Row * RegionPitch, RegionStart + Row * AtlasPitch, RegionPitch);
+		}
+
+		ENQUEUE_RENDER_COMMAND(SlateUpdateFontAtlasTextureCommand)(
+			[Resource, Region, RegionPitch, RegionPixels = MoveTemp(RegionPixels)](FRHICommandListImmediate& RHICmdList)
+			{
+				// Nested inside the command's own scope, so it isolates the copy from task dispatch.
+				SCOPED_NAMED_EVENT(Slate_FontAtlas_TextureUpload, FColor::Red);
+
+				Resource->UploadRegion(RHICmdList, Region, RegionPixels.GetData(), RegionPitch);
+			});
+	}
 }
 
 FFontTextureRHI::FFontTextureRHI(const uint32 InWidth, const uint32 InHeight, EFontAtlasContentType InContentType, const TArray<uint8>& InRawData)
@@ -200,33 +264,35 @@ FFontTextureRHI::FFontTextureRHI(const uint32 InWidth, const uint32 InHeight, co
 
 void FFontTextureRHI::InitTexture(const uint32 InWidth, const uint32 InHeight, const TArray<uint8>& InRawData)
 {
+	const uint32 SourcePitch = InWidth * GetFontAtlasContentBytesPerPixel(GetContentType());
+	check((uint32)InRawData.Num() >= SourcePitch * InHeight);
+	const FIntRect Region(0, 0, InWidth, InHeight);
+	FFontAtlasTextureResource* Resource = FontTexture.Get();
+
 	if (IsInRenderingThread())
 	{
 		FRHICommandListImmediate& RHICmdList = FRHICommandListImmediate::Get();
 
-		FontTexture->InitResource(RHICmdList);
-		UpdateTextureFromSource(RHICmdList, InWidth, InHeight, InRawData);
+		Resource->InitResource(RHICmdList);
+		Resource->UploadRegionDirect(RHICmdList, Region, InRawData.GetData(), SourcePitch);
 	}
 	else
 	{
 		checkSlow(UE::RenderAssets::Private::IsThreadSafeForFontRendering());
 
-		PendingSourceData.Reset(new FPendingSourceData(InWidth, InHeight, InRawData));
+		BeginInitResource(Resource);
 
-		BeginInitResource(FontTexture.Get());
-
-		FFontTextureRHI* This = this;
 		ENQUEUE_RENDER_COMMAND(SlateUpdateFontTextureCommand)(
-			[This](FRHICommandListImmediate& RHICmdList)
+			[Resource, Region, SourcePitch, SourceData = InRawData](FRHICommandListImmediate& RHICmdList)
 			{
-				This->UpdateTextureFromSource(RHICmdList, This->PendingSourceData->SourceWidth, This->PendingSourceData->SourceHeight, This->PendingSourceData->SourceData);
-				This->PendingSourceData.Reset();
+				Resource->UploadRegionDirect(RHICmdList, Region, SourceData.GetData(), SourcePitch);
 			});
 	}
 }
 
 FFontTextureRHI::~FFontTextureRHI()
 {
+	UE::RenderAssets::Private::DeleteOnRenderingThread(MoveTemp(FontTexture));
 }
 
 void FFontTextureRHI::GetAtlasDataCopy(TArray<uint8>& OutData) const
@@ -240,30 +306,6 @@ void FFontTextureRHI::ReleaseResources()
 	checkSlow(UE::RenderAssets::Private::IsThreadSafeForFontRendering());
 
 	BeginReleaseResource(FontTexture.Get());
-}
-
-void FFontTextureRHI::UpdateTextureFromSource(FRHICommandListImmediate& RHICmdList, const uint32 SourceWidth, const uint32 SourceHeight, const TArray<uint8>& SourceData)
-{
-	const uint32 BytesPerPixel = GetFontAtlasContentBytesPerPixel(GetContentType());
-
-	uint32 DestStride;
-	uint8* LockedTextureData = static_cast<uint8*>(RHICmdList.LockTexture2D(FontTexture->TextureRHI, 0, RLM_WriteOnly, /*out*/ DestStride, false));
-
-	// If our stride matches our width, we can copy in a single call, rather than copy each line
-	if (BytesPerPixel * SourceWidth == DestStride)
-	{
-		FMemory::Memcpy(LockedTextureData, SourceData.GetData(), BytesPerPixel * SourceWidth * SourceHeight);
-	}
-	else
-	{
-		for (uint32 RowIndex = 0; RowIndex < SourceHeight; ++RowIndex)
-		{
-			FMemory::Memcpy(LockedTextureData + (RowIndex * DestStride), SourceData.GetData() + (RowIndex * SourceWidth * BytesPerPixel),
-				BytesPerPixel * SourceWidth);
-		}
-	}
-
-	RHICmdList.UnlockTexture2D(FontTexture->TextureRHI, 0, false);
 }
 
 FFontAtlasRHIFactory::FFontAtlasRHIFactory(const FFontAtlasSizes& InSizes, bool bInAllowNonAtlasedTextures)

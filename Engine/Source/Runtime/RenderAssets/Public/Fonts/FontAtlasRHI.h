@@ -13,6 +13,8 @@
 #include "RHIDefinitions.h"
 #include "Textures/TextureResource.h"
 
+#include <atomic>
+
 #define UE_API RENDERASSETS_API
 
 class FRHICommandListImmediate;
@@ -43,6 +45,19 @@ public:
 
 	/** The creation flags a page of this content type is created with */
 	static UE_API ETextureCreateFlags GetCreateFlags(EFontAtlasContentType InContentType);
+
+	/**
+	 * Copies pixels into a region of the initialized texture, on the rendering thread, and keeps the texels outside it.
+	 * The RHI copies the data before this returns. The texture is in SRVMask before and after.
+	 *
+	 * @param Region		The texels to write
+	 * @param RegionData	The region's top-left pixel
+	 * @param SourcePitch	Bytes between the starts of two rows of RegionData
+	 */
+	UE_API virtual void UploadRegion(FRHICommandListImmediate& RHICmdList, const FIntRect& Region, const uint8* RegionData, uint32 SourcePitch);
+
+	/** UploadRegion without the hook, for textures that are not atlas pages */
+	UE_API void UploadRegionDirect(FRHICommandListImmediate& RHICmdList, const FIntRect& Region, const uint8* RegionData, uint32 SourcePitch);
 
 protected:
 	/** For a renderer that wraps the page: names the RHI texture after the wrapper */
@@ -80,13 +95,14 @@ protected:
 	/** For a renderer that wraps the page in its own resource type */
 	UE_API FFontAtlasRHI(uint32 Width, uint32 Height, EFontAtlasContentType InContentType, ETextureAtlasPaddingStyle InPaddingStyle, TUniquePtr<FFontAtlasTextureResource> InFontTexture);
 
-	/** Copies the atlas data into the initialized texture, on the rendering thread */
-	UE_API virtual void UploadTexture(FRHICommandListImmediate& RHICmdList);
-
 	FFontAtlasTextureResource* GetFontTexture() const { return FontTexture.Get(); }
 
 private:
+	/** Render commands use it until the destructor's own command deletes it, so they never use the atlas */
 	TUniquePtr<FFontAtlasTextureResource> FontTexture;
+
+	/** Set by ReleaseResources, which may run on a thread that does not own the atlas; the next upload is the whole atlas */
+	std::atomic<bool> bResourceReleased = false;
 };
 
 /**
@@ -120,24 +136,8 @@ protected:
 
 private:
 	void InitTexture(const uint32 InWidth, const uint32 InHeight, const TArray<uint8>& InRawData);
-	void UpdateTextureFromSource(FRHICommandListImmediate& RHICmdList, const uint32 SourceWidth, const uint32 SourceHeight, const TArray<uint8>& SourceData);
 
-	struct FPendingSourceData
-	{
-		FPendingSourceData(uint32 InSourceWidth, uint32 InSourceHeight, TArray<uint8> InSourceData)
-			: SourceWidth(InSourceWidth)
-			, SourceHeight(InSourceHeight)
-			, SourceData(MoveTemp(InSourceData))
-		{
-		}
-
-		uint32 SourceWidth;
-		uint32 SourceHeight;
-		TArray<uint8> SourceData;
-	};
-
-	TUniquePtr<FPendingSourceData> PendingSourceData;
-
+	/** Render commands use it until the destructor's own command deletes it, so they never use this object */
 	TUniquePtr<FFontAtlasTextureResource> FontTexture;
 };
 

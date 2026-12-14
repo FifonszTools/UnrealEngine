@@ -55,7 +55,7 @@ const FAtlasedTextureSlot* FFontAtlas::AddCharacter( const FCharacterRenderData&
 			CopyDataIntoSlot(NewSlot, RenderData.RawPixels);
 		}
 
-		MarkTextureDirty();
+		MarkSlotDirty(*NewSlot);
 	}
 
 	return NewSlot;
@@ -94,7 +94,7 @@ void FFontAtlas::EndDeferredAddCharacter(const FDeferredCharacterRenderData& Cha
 											CharInfo.VSize + 2 * Padding,
 											Padding);
 		CopyDataIntoSlot(&Subregion, CharInfo.RawPixels);
-		MarkTextureDirty();
+		MarkSlotDirty(Subregion);
 	}
 }
 

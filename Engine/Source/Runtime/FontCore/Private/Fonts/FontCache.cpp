@@ -1170,6 +1170,13 @@ bool FFontCache::AddNewEntry( const FCharacterRenderData InRenderData, uint8& Ou
 	const FIntPoint FontAtlasSize = FontAtlasFactory->GetAtlasSize(InRenderData.ContentType);
 	if (InRenderData.SizeX > FontAtlasSize.X || InRenderData.SizeY > FontAtlasSize.Y)
 	{
+		// Checked before creating the texture: a texture made and then rejected would be destroyed with its upload queued
+		if (AllFontTextures.Num() >= std::numeric_limits<uint8>::max())
+		{
+			UE_LOGF(LogFontCore, Warning, "SlateFontCache - Glyph texture has more than 256 textures.");
+			return false;
+		}
+
 		TSharedPtr<IFontTexture> NonAtlasedTexture = FontAtlasFactory->CreateNonAtlasedTexture(InRenderData.SizeX, InRenderData.SizeY, InRenderData.ContentType, InRenderData.RawPixels);
 		if (NonAtlasedTexture.IsValid())
 		{
@@ -1180,11 +1187,6 @@ bool FFontCache::AddNewEntry( const FCharacterRenderData InRenderData, uint8& Ou
 				InRenderData.SizeX, InRenderData.SizeY
 				);
 
-			if (AllFontTextures.Num() >= std::numeric_limits<uint8>::max())
-			{
-				UE_LOGF(LogFontCore, Warning, "SlateFontCache - Glyph texture has more than 256 textures.");
-				return false;
-			}
 			OutTextureIndex = (uint8)AllFontTextures.Add(NonAtlasedTexture.ToSharedRef());
 			NonAtlasedTextureIndices.Add(OutTextureIndex);
 

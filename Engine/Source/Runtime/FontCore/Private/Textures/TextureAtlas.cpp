@@ -141,13 +141,18 @@ const FAtlasedTextureSlot* FTextureAtlas::AddTexture( uint32 TextureWidth, uint3
 	if (NewSlot && TextureWidth > 0 && TextureHeight > 0)
 	{
 		CopyDataIntoSlot(NewSlot, Data);
-		MarkTextureDirty();
+		MarkSlotDirty(*NewSlot);
 	}
 
 	return NewSlot;
 }
 
 void FTextureAtlas::MarkTextureDirty()
+{
+	MarkSlotDirty(FAtlasedTextureSlot(0, 0, AtlasWidth, AtlasHeight, 0));
+}
+
+void FTextureAtlas::MarkSlotDirty(const FAtlasedTextureSlot& Slot)
 {
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 	{
@@ -158,7 +163,25 @@ void FTextureAtlas::MarkTextureDirty()
 	}
 #endif
 
+	const FIntRect SlotRect(Slot.X, Slot.Y, Slot.X + Slot.Width, Slot.Y + Slot.Height);
+	check(SlotRect.Max.X <= (int32)AtlasWidth && SlotRect.Max.Y <= (int32)AtlasHeight);
+	if (DirtyRegion.IsEmpty())
+	{
+		DirtyRegion = SlotRect;
+	}
+	else
+	{
+		DirtyRegion.Union(SlotRect);
+	}
+
 	bNeedsUpdate = true;
+}
+
+FIntRect FTextureAtlas::ConsumeDirtyRegion()
+{
+	const FIntRect Region = DirtyRegion;
+	DirtyRegion = FIntRect();
+	return Region;
 }
 
 void FTextureAtlas::InitAtlasData()
@@ -173,6 +196,9 @@ void FTextureAtlas::InitAtlasData()
 
 	AtlasData.Reserve(AtlasWidth * AtlasHeight * BytesPerPixel);
 	AtlasData.AddZeroed(AtlasWidth * AtlasHeight * BytesPerPixel);
+
+	// New data, so the first upload after this one covers the whole texture
+	DirtyRegion = FIntRect(0, 0, AtlasWidth, AtlasHeight);
 
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 	AtlasOwnerThread = GetCurrentTextureAtlasThreadId();

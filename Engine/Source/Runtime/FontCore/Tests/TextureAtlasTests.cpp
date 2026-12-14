@@ -19,6 +19,11 @@ namespace
 		using FTextureAtlas::FTextureAtlas;
 		using FTextureAtlas::FindSlotForTexture;
 		using FTextureAtlas::InitAtlasData;
+		using FTextureAtlas::ConsumeDirtyRegion;
+		using FTextureAtlas::MarkSlotDirty;
+
+		bool NeedsUpdate() const { return bNeedsUpdate; }
+		void ClearNeedsUpdate() { bNeedsUpdate = false; }
 
 		virtual void ConditionalUpdateTexture() override {}
 		virtual void ReleaseResources() override {}
@@ -655,6 +660,95 @@ TEST_CASE_NAMED(FFlushableAtlasCacheInitialFrameCounterTest, "FontCore::Flushabl
 	CHECK(Cache->NumFlushRequests == 1);
 
 	Cache->~FTestFlushableAtlasCache();
+}
+
+// An RHI page uploads only the pixels written since its last upload, so the dirty region must cover every write.
+// Catches a glyph missing on screen (a write outside the region) or a whole-atlas upload per glyph.
+TEST_CASE_NAMED(FTextureAtlasDirtyRegionTest, "FontCore::TextureAtlas::DirtyRegion", "[FontCore][TextureAtlas]")
+{
+	FTestTextureAtlas Atlas(64, 64, 1, PadWithZero, true);
+	const FIntRect WholeAtlas(0, 0, 64, 64);
+
+	// A new atlas is uploaded whole, once
+	CHECK(Atlas.ConsumeDirtyRegion() == WholeAtlas);
+	CHECK(Atlas.ConsumeDirtyRegion().IsEmpty());
+
+	TArray<uint8> Data;
+	Data.Init(7, 10 * 12);
+
+	SECTION("One texture marks its slot, padding included")
+	{
+		const FAtlasedTextureSlot* Slot = Atlas.AddTexture(10, 12, Data);
+		REQUIRE(Slot != nullptr);
+		CHECK(Atlas.NeedsUpdate());
+		CHECK(Atlas.ConsumeDirtyRegion() == GetSlotRect(*Slot));
+		CHECK(Atlas.ConsumeDirtyRegion().IsEmpty());
+	}
+
+	SECTION("Textures between two uploads mark the union of their slots")
+	{
+		const FAtlasedTextureSlot* First = Atlas.AddTexture(10, 12, Data);
+		const FAtlasedTextureSlot* Second = Atlas.AddTexture(10, 12, Data);
+		const FAtlasedTextureSlot* Third = Atlas.AddTexture(10, 12, Data);
+		REQUIRE(First != nullptr);
+		REQUIRE(Second != nullptr);
+		REQUIRE(Third != nullptr);
+
+		FIntRect Expected = GetSlotRect(*First);
+		Expected.Union(GetSlotRect(*Second));
+		Expected.Union(GetSlotRect(*Third));
+		const FIntRect Region = Atlas.ConsumeDirtyRegion();
+		CHECK(Region == Expected);
+		CHECK(Region != WholeAtlas);
+
+		// Every pixel the atlas holds is inside the region
+		for (int32 Y = 0; Y < 64; ++Y)
+		{
+			for (int32 X = 0; X < 64; ++X)
+			{
+				if (ReadPixel(Atlas, X, Y) != 0)
+				{
+					CHECK(Region.Contains(FIntPoint(X, Y)));
+				}
+			}
+		}
+	}
+
+	SECTION("An empty texture marks nothing")
+	{
+		Atlas.ClearNeedsUpdate();
+		Atlas.AddTexture(0, 0, TArray<uint8>());
+		CHECK(!Atlas.NeedsUpdate());
+		CHECK(Atlas.ConsumeDirtyRegion().IsEmpty());
+	}
+
+	SECTION("MarkTextureDirty marks the whole atlas")
+	{
+		// After the first upload, one glyph marks only its slot
+		Atlas.ConsumeDirtyRegion();
+		Atlas.AddTexture(10, 12, Data);
+		CHECK(Atlas.ConsumeDirtyRegion() != WholeAtlas);
+		// After its upload nothing is pending, until MarkTextureDirty
+		Atlas.ClearNeedsUpdate();
+		Atlas.MarkTextureDirty();
+		CHECK(Atlas.NeedsUpdate());
+		CHECK(Atlas.ConsumeDirtyRegion() == WholeAtlas);
+	}
+
+	SECTION("New atlas data marks the whole atlas")
+	{
+		Atlas.AddTexture(10, 12, Data);
+		Atlas.ConsumeDirtyRegion();
+		Atlas.EmptyAtlasData();
+		Atlas.InitAtlasData();
+		CHECK(Atlas.ConsumeDirtyRegion() == WholeAtlas);
+	}
+
+	SECTION("A slot at the far corner stays inside the atlas")
+	{
+		Atlas.MarkSlotDirty(FAtlasedTextureSlot(60, 60, 4, 4, 0));
+		CHECK(Atlas.ConsumeDirtyRegion() == FIntRect(60, 60, 64, 64));
+	}
 }
 
 #endif // WITH_TESTS
