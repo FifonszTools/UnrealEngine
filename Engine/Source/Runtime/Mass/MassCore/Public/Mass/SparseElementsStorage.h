@@ -42,8 +42,14 @@ struct FSparseElementIterator;
  * chunks (FSparseElementsStorage::FPackedStructDataChunk), and each chunk contains uniform array of instances
  * of the hosted struct type, along with a bitset indicating which elements are valid (i.e. "set").
  *
- * A sparse fragment's destructor must not add or remove sparse elements, in this storage or any other.
- * Outside Shipping and Test builds the storage reports such a call through an ensure.
+ * A sparse fragment's destructor must not add or remove sparse elements, configure sparse element types or drop pools,
+ * in the storage destroying the fragment or in any other.
+ * The storage destroying the fragment goes on using its pools once the destructor has returned, and any of those calls can relocate or destroy them.
+ * Outside Shipping builds, where DO_CHECK is enabled, such a call on the storage destroying the fragment is fatal.
+ * Outside Shipping builds, such a call on any other storage, or on that one where DO_CHECK is disabled,
+ * is reported through an ensure where DO_ENSURE is enabled, unless it is an add or a removal that returns before reaching a pool.
+ * A Shipping build detects none of these calls.
+ * A fragment is no longer found by its storage's lookups, iteration and element counts once its destructor has started.
  *
  * Do not use directly. The storage is to be accessed via FMassEntityManager and other means that forward their
  * calls to the entity manager.
@@ -124,6 +130,11 @@ private:
 	{
 		uint8* RawMemory = nullptr;
 		TBitArray<> OccupationMask;
+		/**
+		 * The number of set bits in OccupationMask, plus one for each element of this chunk whose destructor FTypePool::Remove is running.
+		 * FTypePool's destructor clears bits without lowering it,
+		 * so a removal made from an element's destructor cannot release the chunk it is walking.
+		 */
 		uint32 NumElements = 0;
 
 		FPackedStructDataChunk() = default;
@@ -185,11 +196,6 @@ private:
 			RawMemory = static_cast<uint8*>(FMemory::Malloc(MaxElements * ElementSize, static_cast<uint32>(ElementAlignment)));
 		}
 
-		bool IsInitialized() const
-		{
-			return RawMemory != nullptr;
-		}
-
 		bool HasElement(const uint32 ElementIndex) const
 		{
 			return OccupationMask.IsValidIndex(ElementIndex) && OccupationMask[ElementIndex];
@@ -213,17 +219,6 @@ private:
 			OccupationMask[ElementIndex] = true;
 			++NumElements;
 			return &RawMemory[ElementSize * ElementIndex];
-		}
-
-		uint8* Remove(const uint32 ElementIndex, const SIZE_T ElementSize)
-		{
-			if (HasElement(ElementIndex))
-			{
-				OccupationMask[ElementIndex] = false;
-				--NumElements;
-				return &RawMemory[ElementSize * ElementIndex];
-			}
-			return nullptr;
 		}
 
 #if WITH_MASSENTITY_DEBUG
@@ -285,19 +280,52 @@ private:
 		const FPackedStructDataChunk* GetPackedData(uint32 ChunkIndex) const;
 		FPackedStructDataChunk& GetOrCreatePackedData(uint32 ChunkIndex);
 
+		/**
+		 * Called with the index of a chunk that has just lost its last element.
+		 * Moves that chunk into SpareChunks while that holds fewer than mass.sparse.MaxSpareChunksPerPool, otherwise frees its memory,
+		 * and removes it from Chunks.
+		 */
+		void ReleaseEmptyChunk(uint32 EmptiedChunkIndex);
+
 		void GetChunkAndElementIndex(const uint32 EntityIndex, uint32& OutChunkIndex, uint32& OutElementIndex) const
 		{
 			OutChunkIndex = GetChunkIndex(EntityIndex);
 			OutElementIndex = GetElementIndex(EntityIndex);
 		}
 
-		TArray<FPackedStructDataChunk> Chunks;
-		/** stores total number of instances of the given sparse element type */
+		/**
+		 * Keyed by chunk index.
+		 * A slot is allocated while its chunk is initialized, from GetOrCreatePackedData, and freed by ReleaseEmptyChunk.
+		 * The array is never shrunk, so its slot count stays one past the highest chunk index the pool has hosted.
+		 */
+		TSparseArray<FPackedStructDataChunk> Chunks;
+		/**
+		 * Changes whenever a chunk enters or leaves Chunks, the only events that relocate Chunks' storage or destroy a chunk.
+		 * A chunk pointer taken from Chunks stays valid while this value is unchanged.
+		 * ConfigureType continues the count in a pool it reconstructs, so the new pool repeats no value of the one it replaces.
+		 */
+		uint32 ChunkLayoutSerial = 0;
+		/** Number of instances of this pool's element type, not counting one whose destructor is running. */
 		uint32 NumElements = 0;
+		/**
+		 * Emptied chunks, each keeping its element memory and all-false occupation mask, handed to the next chunks that need initializing.
+		 * Every chunk of a pool shares Config's element count, size and alignment, so any chunk can take any of them.
+		 * Parking stops at mass.sparse.MaxSpareChunksPerPool; a pool already holding more keeps them until they are reused.
+		 */
+		TArray<FPackedStructDataChunk> SpareChunks;
 		const FTypeConfig Config;
 	};
 
 public:
+	FSparseElementsStorage() = default;
+	/** Destroys the stored elements through Deinitialize, so that their destructors run under the same reentry check as every other removal. */
+	~FSparseElementsStorage()
+	{
+		Deinitialize();
+	}
+	FSparseElementsStorage(const FSparseElementsStorage&) = delete;
+	FSparseElementsStorage& operator=(const FSparseElementsStorage&) = delete;
+
 	UE_API void Deinitialize();
 
 	/**
@@ -316,24 +344,26 @@ public:
 	/**
 	 * The runtime-typed add path.
 	 * The returned view is invalid when ElementType has no element type index, which GetOrCreateTypePool reports through an ensure.
-	 * @return a view over the added element, or an invalid view if ElementType cannot host sparse elements
+	 * A call made from the destructor of an element this storage is destroying is refused only where DO_CHECK is enabled outside Shipping builds:
+	 * it is fatal, unless a test scope outside Test builds makes it recoverable, in which case the returned view is invalid.
+	 * @return a view over the added element, or an invalid view if no element was added
 	 */
 	UE_API FStructView AddElementToEntity(FMassEntityHandle EntityHandle, TNotNull<const UScriptStruct*> ElementType);
 
 	/**
 	 * Reference-returning overload of the above.
-	 * A missing pool is fatal where checks are compiled in.
+	 * An invalid view from that overload is fatal where DO_CHECK is enabled.
 	 */
 	template<CSparse T>
 	requires CFragment<T>
 	T& AddElementToEntity(FMassEntityHandle EntityHandle)
 	{
 		const FStructView ElementInstance = AddElementToEntity(EntityHandle, T::StaticStruct());
-		checkf(ElementInstance.IsValid(), TEXT("%hs: no sparse element pool for %s"), __FUNCTION__, *T::StaticStruct()->GetName());
+		checkf(ElementInstance.IsValid(), TEXT("%hs: no sparse element of type %s was added"), __FUNCTION__, *T::StaticStruct()->GetName());
 		return ElementInstance.template Get<T>();
 	}
 
-	/** @return a view over the added element, or an invalid view if Instance's type cannot host sparse elements */
+	/** @return a view over the added element, or an invalid view where AddElementToEntity returns one */
 	FStructView AddElementInstanceToEntity(FMassEntityHandle EntityHandle, const FConstStructView Instance)
 	{
 		const UScriptStruct* FragmentType = Instance.GetScriptStruct();
@@ -403,7 +433,7 @@ public:
 	UE_API void RemoveEntity(FMassEntityHandle EntityHandle, const FMassElementBitSet& Elements);
 
 	/**
-	 * Returns the total number of instances of the given sparse element type
+	 * Returns the number of instances of the given sparse element type, not counting one whose destructor is running.
 	 */
 	uint32 GetNumElementsOfType(TNotNull<const UScriptStruct*> ElementType) const
 	{
@@ -440,13 +470,15 @@ public:
 	UE_API void ConfigureType(TNotNull<const UScriptStruct*> ElementType, FTypeConfig& Config);
 
 #if WITH_MASSENTITY_DEBUG
-	/** Snapshot of one type pool's chunk bookkeeping, for tests asserting on chunk allocation and alignment. */
+	/** Snapshot of one type pool's chunk bookkeeping, for tests asserting on chunk release, allocation reuse and alignment. */
 	struct FDebugPoolLayout
 	{
-		/** Entries of the pool's chunk array, uninitialized ones included: one past the highest chunk index the pool has hosted. */
+		/** Slots of the pool's chunk array, free ones included: one past the highest chunk index the pool has hosted. */
 		int32 NumChunks = 0;
-		/** Chunks of the pool that hold an allocation. */
+		/** Chunks currently in the pool, each holding an allocation. */
 		int32 NumAllocatedChunks = 0;
+		/** Emptied chunks parked for the next chunks that need initializing. */
+		int32 NumSpareChunks = 0;
 		/**
 		 * The alignment passed to FMemory::Malloc for every allocated chunk of the pool.
 		 * INDEX_NONE when none is allocated or when chunks disagree.
@@ -464,6 +496,14 @@ private:
 
 	TSparseArray<FTypePool> TypePools;
 
+#if DO_CHECK && !UE_BUILD_SHIPPING
+	/**
+	 * True while this storage runs element destructors.
+	 * Every method that adds or removes elements, configures a type or drops pools tests it first and is fatal while it is set.
+	 */
+	bool bDestroyingElements = false;
+#endif // DO_CHECK && !UE_BUILD_SHIPPING
+
 	/**
 	 * @param InTypeIndex if INDEX_NONE then the index will be calculated based on ElementType
 	 * @return the pool hosting ElementType instances, or null when FStructTracker has no element type index for the type
@@ -476,118 +516,171 @@ private:
 /**
  * Iterates the continuous list of sparse elements of one type.
  *
- * Removing the element an iterator is on leaves the iterator valid, on a position that holds no element.
- * GetElementView tests occupancy before handing out a view, and incrementing moves the iterator to the next element.
+ * Removing elements of the iterated type can release the chunk an iterator is in, which leaves the iterator's position stale.
+ * IsValid checks that the pool holds a chunk at the iterator's position, and GetElementView re-tests occupancy before handing out a view.
+ * While no chunk has entered or left the pool since the iterator last moved, both skip the chunk array lookup,
+ * except that GetElementView looks the chunk up again to report a position that holds no element.
  * Elements are visited in ascending entity index order.
  * An element added during iteration is visited if its entity index is past the iterator's position and the iterator is not exhausted.
  * Some storage calls invalidate the iterator outright, since it holds a reference to the pool itself.
  * Creating a pool, by the first add or ConfigureType of a type this storage has no pool for, can relocate every pool.
  * ConfigureType on a type with an existing pool reconstructs that pool in place.
+ * An iterator created before that, on a pool the call gave another chunk size, is rejected by IsValid and GetElementView
+ * and exhausted by its next increment.
  * DropTypePools and Deinitialize destroy pools.
  */
 struct FSparseElementIterator
 {
 	FSparseElementIterator()
 		: Pool(FSparseElementsStorage::FTypePool::GetDummyPool())
+		, ElementsPerChunk(Pool.Config.GetElementsPerChunk()), ElementSize(Pool.Config.GetElementSize()), ElementType(Pool.Config.GetType())
 	{
 	}
 private:
 	friend FSparseElementsStorage;
 	// instances to be created only via FSparseElementsStorage
-	FSparseElementIterator(const FSparseElementsStorage::FTypePool& InPool)
+	FORCEINLINE FSparseElementIterator(const FSparseElementsStorage::FTypePool& InPool)
 		: Pool(InPool)
+		, ElementsPerChunk(InPool.Config.GetElementsPerChunk()), ElementSize(InPool.Config.GetElementSize()), ElementType(InPool.Config.GetType())
 	{
+		ResolveChunk();
 		++(*this);
 	}
 public:
-	bool IsValid() const
+	FORCEINLINE bool IsValid() const
 	{
 		// an exhausted or default-constructed iterator has no element index
-		return ElementIndex < Pool.Config.GetElementsPerChunk() && Pool.Chunks.IsValidIndex(ChunkIndex);
+		return ElementIndex < ElementsPerChunk
+			&& (LayoutSerial == Pool.ChunkLayoutSerial || (Pool.Chunks.IsValidIndex(ChunkIndex) && HasChunkSizeOfPool()));
 	}
 
-	explicit operator bool() const
+	FORCEINLINE explicit operator bool() const
 	{
 		return IsValid();
 	}
 
-	void operator++()
+	FORCEINLINE void operator++()
 	{
 		// stays exhausted when chunks are added past the end it reached
 		if (bExhausted)
 		{
 			return;
 		}
-		constexpr uint32 WordMask = NumBitsPerDWORD - 1;
-		const uint32 ElementsPerChunk = Pool.Config.GetElementsPerChunk();
-		while (ChunkIndex < Pool.Chunks.Num())
+		if (LIKELY(LayoutSerial == Pool.ChunkLayoutSerial && Chunk != nullptr))
 		{
-			const FSparseElementsStorage::FPackedStructDataChunk& Chunk = Pool.Chunks[ChunkIndex];
-			// a chunk that was never initialized has an empty OccupationMask
-			if (Chunk.IsInitialized())
+			checkfSlow(static_cast<uint32>(Chunk->OccupationMask.Num()) == ElementsPerChunk
+				, TEXT("OccupationMask does not hold exactly the pool's elements per chunk."));
+			constexpr uint32 WordMask = NumBitsPerDWORD - 1;
+			// ElementsPerChunk is a power of two no smaller than a word, so the mask is whole words
+			// this scan is repeated in StepFrom, and the two change together
+			const uint32* Words = Chunk->OccupationMask.GetData();
+			for (uint32 NextIndex = ElementIndex + 1; NextIndex < ElementsPerChunk; NextIndex = (NextIndex | WordMask) + 1)
 			{
-				checkfSlow(static_cast<uint32>(Chunk.OccupationMask.Num()) >= ElementsPerChunk
-					, TEXT("OccupationMask holds fewer bits than the pool's elements per chunk."));
-				// ElementsPerChunk is a power of two no smaller than a word, so the mask is whole words
-				const uint32* Words = Chunk.OccupationMask.GetData();
-				for (uint32 NextIndex = ElementIndex + 1; NextIndex < ElementsPerChunk; NextIndex = (NextIndex | WordMask) + 1)
+				const uint32 Word = Words[NextIndex >> NumBitsPerDWORDLogTwo] & (~0u << (NextIndex & WordMask));
+				if (Word != 0)
 				{
-					const uint32 Word = Words[NextIndex >> NumBitsPerDWORDLogTwo] & (~0u << (NextIndex & WordMask));
-					if (Word != 0)
-					{
-						ElementIndex = (NextIndex & ~WordMask) + FMath::CountTrailingZeros(Word);
-						return;
-					}
+					ElementIndex = (NextIndex & ~WordMask) + FMath::CountTrailingZeros(Word);
+					return;
 				}
 			}
-			// Move to next chunk
-			++ChunkIndex;
-			ElementIndex = INDEX_NONE;
 		}
-		// the loop does not run when ChunkIndex is at or past the chunk array's end, which leaves ElementIndex as it was
-		ElementIndex = INDEX_NONE;
-		bExhausted = true;
+		// the position has no element left in its chunk, the layout has changed since the iterator last moved, or there is no chunk to scan
+		const FPosition Next = StepFrom(Pool, ElementsPerChunk, FPosition{ Chunk, ChunkIndex, LayoutSerial, ElementIndex, bExhausted });
+		Chunk = Next.Chunk;
+		ChunkIndex = Next.ChunkIndex;
+		LayoutSerial = Next.LayoutSerial;
+		ElementIndex = Next.ElementIndex;
+		bExhausted = Next.bExhausted;
 	}
 
-	FStructView GetElementView() const
+	FORCEINLINE FStructView GetElementView() const
 	{
-		if (LIKELY(Pool.Chunks.IsValidIndex(ChunkIndex)))
+		const FSparseElementsStorage::FPackedStructDataChunk* CurrentChunk = Chunk;
+		// Chunk is null without a chunk position and untrusted once the layout has changed
+		// ConfigureType continues the serial when it rebuilds a pool, so an equal serial also excludes a pool rebuilt with another chunk size
+		// one unsigned compare rejects INDEX_NONE, the only value ElementIndex takes outside of [0, ElementsPerChunk)
+		// the bit test is repeated in GetElementViewSlow, and the two change together
+		// a chunk of the pool the iterator was created on holds exactly ElementsPerChunk mask bits, as FPackedStructDataChunk::Init sizes it
+		if (LIKELY(LayoutSerial == Pool.ChunkLayoutSerial && CurrentChunk != nullptr && ElementIndex < ElementsPerChunk
+			&& (CurrentChunk->OccupationMask.GetData()[ElementIndex >> NumBitsPerDWORDLogTwo]
+				& (1u << (ElementIndex & (NumBitsPerDWORD - 1)))) != 0))
 		{
-			const FSparseElementsStorage::FPackedStructDataChunk& Chunk = Pool.Chunks.GetData()[ChunkIndex];
-			// one unsigned compare rejects INDEX_NONE and a never-initialized chunk, whose OccupationMask is empty
-			if (LIKELY(ElementIndex < static_cast<uint32>(Chunk.OccupationMask.Num())
-				&& (Chunk.OccupationMask.GetData()[ElementIndex >> NumBitsPerDWORDLogTwo] & (1u << (ElementIndex & (NumBitsPerDWORD - 1)))) != 0))
-			{
-				return FStructView(Pool.Config.GetType(), &Chunk.RawMemory[ElementIndex * Pool.Config.GetElementSize()]);
-			}
+			return FStructView(ElementType, &CurrentChunk->RawMemory[ElementIndex * ElementSize]);
 		}
-		// a set ElementIndex means the position held an element at the last increment: it was removed since, or the pool was reconfigured
-		ReportStalePosition(/*bOnElementPosition=*/ElementIndex != static_cast<uint32>(INDEX_NONE));
-		return FStructView();
+		return GetElementViewSlow(Pool, ElementsPerChunk, ElementSize, ElementType, ChunkIndex, ElementIndex);
 	}
 
-	FStructView operator*() const
+	FORCEINLINE FStructView operator*() const
 	{
 		return GetElementView();
 	}
 
 	int32 GetEntityIndex() const
 	{
-		return ChunkIndex * Pool.Config.GetElementsPerChunk() + ElementIndex;
+		return ChunkIndex * ElementsPerChunk + ElementIndex;
 	}
 
 	UE_API FMassEntityHandle GetEntityHandle(const FMassEntityManager& EntityManager) const;
 
 private:
+	/** @return whether the pool still has the chunk size this iterator cached, which ConfigureType changes by rebuilding an emptied pool */
+	bool HasChunkSizeOfPool() const
+	{
+		return ElementsPerChunk == Pool.Config.GetElementsPerChunk();
+	}
+
+	/** Points Chunk at the pool's chunk at ChunkIndex, or at null when there is none, and records the layout serial that holds for. */
+	void ResolveChunk()
+	{
+		LayoutSerial = Pool.ChunkLayoutSerial;
+		Chunk = Pool.Chunks.IsValidIndex(ChunkIndex) ? &Pool.Chunks[ChunkIndex] : nullptr;
+	}
+
+	/** The part of an iterator's position that a step changes, so that a step out of line takes values rather than the iterator's address. */
+	struct FPosition
+	{
+		const FSparseElementsStorage::FPackedStructDataChunk* Chunk = nullptr;
+		int32 ChunkIndex = 0;
+		uint32 LayoutSerial = 0;
+		uint32 ElementIndex = INDEX_NONE;
+		bool bExhausted = false;
+	};
+
+	/**
+	 * The increment of a position that operator++ did not settle inside its chunk.
+	 * That is a chunk with no later element, a changed layout serial and a null Chunk, which is a position with no chunk.
+	 * A changed serial that comes with another chunk size, from a pool ConfigureType rebuilt, exhausts the position.
+	 * @param InElementsPerChunk the chunk size the iterator cached when it was created
+	 */
+	UE_API static FPosition StepFrom(const FSparseElementsStorage::FTypePool& InPool, uint32 InElementsPerChunk, FPosition From);
+
+	/**
+	 * GetElementView for every position the inline path does not hand out an element for.
+	 * Reads the chunk from the pool rather than from the iterator's cache.
+	 * Reports a stale position and returns an invalid view when there is no element.
+	 */
+	UE_API static FStructView GetElementViewSlow(const FSparseElementsStorage::FTypePool& InPool, uint32 InElementsPerChunk
+		, SIZE_T InElementSize, const UScriptStruct* InElementType, int32 InChunkIndex, uint32 InElementIndex);
+
 	/**
 	 * Reports a GetElementView call on a position that holds no element.
-	 * Static and out of line, so that reporting does not take the iterator's address in GetElementView's callers.
-	 * @param bOnElementPosition whether the iterator is on an element position, which an exhausted or default-constructed one is not
+	 * Static and out of line, since its only caller is GetElementViewSlow and it reads nothing of the iterator.
+	 * @param bChunkInPool whether the pool holds a chunk at the iterator's position
 	 */
-	UE_API static void ReportStalePosition(bool bOnElementPosition);
+	UE_API static void ReportStalePosition(bool bChunkInPool);
 
 	const FSparseElementsStorage::FTypePool& Pool;
+	/** Stepped with plain index arithmetic, so that the increment makes no out-of-line call that takes this iterator's address. */
 	int32 ChunkIndex = 0;
+	/** Elements per chunk of the pool this iterator was created on, which a rebuilt pool can change. */
+	const uint32 ElementsPerChunk;
+	/** Element size of the pool this iterator was created on, which any pool of the same type shares. */
+	const SIZE_T ElementSize;
+	/** Element type of the pool this iterator was created on, which any pool of the same type shares. */
+	const UScriptStruct* const ElementType;
+	/** The pool's chunk at ChunkIndex, trusted only while LayoutSerial equals the pool's ChunkLayoutSerial. */
+	const FSparseElementsStorage::FPackedStructDataChunk* Chunk = nullptr;
+	uint32 LayoutSerial = 0;
 	uint32 ElementIndex = INDEX_NONE;
 	bool bExhausted = false;
 };
