@@ -192,7 +192,7 @@ bool FMaterialTranslationDivisorTest::RunTest(const FString& Parameters)
 	const auto Translate = [](FTranslation& Translation, EMaterialTranslatorProfile Profile, const FEmit& Emit, float* OutFolded = nullptr)
 	{
 		const TStrongObjectPtr<UMaterial> Material = NewTestMaterial(Profile);
-		AddTestOutput(*Material, [&Emit, OutFolded](FMaterialEmitter& Em)
+		FTranslationTestHarness::AddTestOutput(*Material, [&Emit, OutFolded](FMaterialEmitter& Em)
 		{
 			const MIR::FValueRef Value = Emit(Em);
 			if (const MIR::FConstant* Constant = OutFolded ? MIR::As<MIR::FConstant>(Value.Value) : nullptr)

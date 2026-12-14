@@ -72,7 +72,7 @@ namespace UE::MaterialGraphFunctionTests
 	static bool TranslateTestTwice(FAutomationTestBase& InOutTest, FTranslation& OutTranslation, TStrongObjectPtr<UMaterial>& OutMaterial, FTestFunctionOptions const& InOptions, FString& OutFunctions, FString& OutAll)
 	{
 		OutMaterial = NewTestMaterial(EMaterialTranslatorProfile::Standard);
-		AddTestOutput(*OutMaterial, [InOptions](FMaterialEmitter& Em)
+		FTranslationTestHarness::AddTestOutput(*OutMaterial, [InOptions](FMaterialEmitter& Em)
 		{
 			BuildTestTwice(Em, InOptions);
 		});
@@ -160,7 +160,7 @@ bool FMaterialGraphFunctionUniformInBodyTest::RunTest(const FString& Parameters)
 
 	const FString BufferRead = FString(MaterialTranslation::GetMaterialUBName(MIR::Stage_Pixel)) + TEXT(".PreshaderBuffer[");
 	UTEST_TRUE("the body reads the material buffer", ContainsInOrder(Functions, { TEXT("C1_TestTwice("), TEXT("{"), *BufferRead, TEXT("return ") }));
-	UTEST_TRUE("the uniform is the material's", HasNumericParameter(Translation.CompilationOutput.UniformTable, EMaterialParameterType::Scalar, TEXT("LayerGain")));
+	UTEST_TRUE("the uniform is the material's", FTranslationTestHarness::HasNumericParameter(Translation.CompilationOutput.UniformTable, EMaterialParameterType::Scalar, TEXT("LayerGain")));
 	return true;
 }
 
@@ -173,7 +173,7 @@ bool FMaterialGraphFunctionDispatchShapeTest::RunTest(const FString& Parameters)
 	using namespace UE::MaterialGraphFunctionTests;
 
 	TStrongObjectPtr<UMaterial> Material = NewTestMaterial(EMaterialTranslatorProfile::Standard);
-	AddTestOutput(*Material, [](FMaterialEmitter& Em)
+	FTranslationTestHarness::AddTestOutput(*Material, [](FMaterialEmitter& Em)
 	{
 		// Declares "float4 <Name>(int Slot, float4 Acc)", its body built by BuildBody from the two parameters.
 		auto DeclareBody = [&Em](FStringView InName, TFunctionRef<FValueRef(FValueRef, FValueRef)> BuildBody) -> MIR::FFunction*

@@ -262,7 +262,7 @@ using FLayerTestBuildFunction = TFunction<MIR::FValueRef(FMaterialEmitter&)>;
 // InBuildBody emits, and outputs L(0) from the compute stage only.
 static void BuildMaterialWithLayer(UMaterial& InOutMaterial, FLayerTestBuildFunction InBuildBody)
 {
-	AddTestOutput(InOutMaterial, [InBuildBody = MoveTemp(InBuildBody)](FMaterialEmitter& Em)
+	FTranslationTestHarness::AddTestOutput(InOutMaterial, [InBuildBody = MoveTemp(InBuildBody)](FMaterialEmitter& Em)
 	{
 		const MIR::FType Float4 = MIR::FType::MakeFloatVector(4);
 
@@ -318,8 +318,8 @@ bool FMaterialLayerTranslationUniformLayoutTest::RunTest(const FString& Paramete
 	UTEST_TRUE(TEXT("The layer translates"), Test.TranslateOrError(*this, *Function));
 
 	FMaterialLayerUniformLayout const& Layout = Test.Translation.UniformLayout;
-	UTEST_TRUE(TEXT("The scalar parameter is the layer's"), HasNumericParameter(Layout.UniformTable, EMaterialParameterType::Scalar, TEXT("Roughness")));
-	UTEST_TRUE(TEXT("The vector parameter is the layer's"), HasNumericParameter(Layout.UniformTable, EMaterialParameterType::Vector, TEXT("Tint")));
+	UTEST_TRUE(TEXT("The scalar parameter is the layer's"), FTranslationTestHarness::HasNumericParameter(Layout.UniformTable, EMaterialParameterType::Scalar, TEXT("Roughness")));
+	UTEST_TRUE(TEXT("The vector parameter is the layer's"), FTranslationTestHarness::HasNumericParameter(Layout.UniformTable, EMaterialParameterType::Vector, TEXT("Tint")));
 	UTEST_TRUE(TEXT("The scaled roughness is a preshader"), Layout.UniformTable.PreshaderData.Num() > 0);
 	// The texture parameter takes no primitive value of the uniform buffer, the scalar and vector parameters and the preshader do.
 	UTEST_TRUE(TEXT("The numeric parameters and the preshader are in the uniform buffer"), Layout.UniformTable.NumPrimitiveFloat4s > 0u);
@@ -585,7 +585,7 @@ bool FMaterialLayerTranslationNoTextureKindTranslatorTest::RunTest(const FString
 
 		TStrongObjectPtr<UMaterial> Material = UE::MaterialTranslationTests::NewTestMaterial(EMaterialTranslatorProfile::Standard);
 		UTexture2D* const TexturePtr = Texture.Get();
-		UE::MaterialTranslationTests::AddTestOutput(*Material, [TexturePtr](FMaterialEmitter& Em)
+		UE::MaterialTranslationTests::FTranslationTestHarness::AddTestOutput(*Material, [TexturePtr](FMaterialEmitter& Em)
 		{
 			const MIR::FValueRef Size = Em.TextureSize(Em.TextureUniform(TEXT("Sized"), TexturePtr, SAMPLERTYPE_Color));
 			(void)Size;
@@ -652,7 +652,7 @@ bool FMaterialLayerTranslationNoTextureKindTranslatorTest::RunTest(const FString
 	// so the test output expression emits it.
 	{
 		TStrongObjectPtr<UMaterial> Material = UE::MaterialTranslationTests::NewTestMaterial(EMaterialTranslatorProfile::Standard);
-		UE::MaterialTranslationTests::AddTestOutput(*Material, [](FMaterialEmitter& Em)
+		UE::MaterialTranslationTests::FTranslationTestHarness::AddTestOutput(*Material, [](FMaterialEmitter& Em)
 		{
 			// The error is reported when the declaration is emitted, so the value is not used.
 			const MIR::FValueRef Descriptor = Em.Builtin(TEXT("MeshPaintTextureDescriptor"));
@@ -895,7 +895,7 @@ bool FMaterialLayerTranslationLayerApiErrorsTest::RunTest(const FString& Paramet
 
 	{
 		const TStrongObjectPtr<UMaterial> Material = NewTestMaterial(EMaterialTranslatorProfile::Standard);
-		AddTestOutput(*Material, [](FMaterialEmitter& Em)
+		FTranslationTestHarness::AddTestOutput(*Material, [](FMaterialEmitter& Em)
 		{
 			const MIR::FType Float4 = MIR::FType::MakeFloatVector(4);
 			MIR::FFunction* const Outer = MaterialTranslation::BeginMaterialLayer(Em, TEXTVIEW("Outer"), Float4);
@@ -914,7 +914,7 @@ bool FMaterialLayerTranslationLayerApiErrorsTest::RunTest(const FString& Paramet
 
 	{
 		const TStrongObjectPtr<UMaterial> Material = NewTestMaterial(EMaterialTranslatorProfile::Standard);
-		AddTestOutput(*Material, [](FMaterialEmitter& Em)
+		FTranslationTestHarness::AddTestOutput(*Material, [](FMaterialEmitter& Em)
 		{
 			const MIR::FType Float4 = MIR::FType::MakeFloatVector(4);
 			const MIR::FFunctionParameter Parameters[] = { { .Name = FName(TEXT("slot")), .Type = Float4 } };

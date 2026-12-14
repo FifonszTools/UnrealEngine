@@ -5,8 +5,6 @@
 
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 
-#include "Materials/MaterialExpressionConstant.h"
-#include "Materials/MaterialExpressionConstant3Vector.h"
 #include "Materials/MaterialExpressionTransform.h"
 #include "UObject/StrongObjectPtr.h"
 
@@ -22,34 +20,26 @@ bool FMaterialTranslationTransformSameBasisTest::RunTest(const FString& Paramete
 
 	{
 		const TStrongObjectPtr<UMaterial> Material = NewTestMaterial();
-		UMaterialExpressionConstant3Vector* Vector = AddExpression<UMaterialExpressionConstant3Vector>(*Material);
-		Vector->Constant = FLinearColor(0.25f, 0.5f, 0.75f);
-
 		UMaterialExpressionTransform* Transform = AddExpression<UMaterialExpressionTransform>(*Material);
 		Transform->TransformSourceType = TRANSFORMSOURCE_World;
 		Transform->TransformType = TRANSFORM_World;
-		Transform->Input.Connect(0, Vector);
+		Transform->Input.Connect(0, FTranslationTestHarness::AddVector(*Material, FLinearColor(0.25f, 0.5f, 0.75f)));
 
 		TArray<double> Values;
-		UTEST_TRUE(TEXT("The world to world transform evaluates"), EvaluateExpression(*this, *Material, *Transform, 0, Values));
-		UTEST_EQUAL(TEXT("A vector has three components"), Values.Num(), 3);
-		UTEST_TRUE(TEXT("The vector is unchanged"), FMath::IsNearlyEqual(Values[0], 0.25, 1e-6) && FMath::IsNearlyEqual(Values[1], 0.5, 1e-6) && FMath::IsNearlyEqual(Values[2], 0.75, 1e-6));
+		UTEST_TRUE(TEXT("The world to world transform evaluates"), FTranslationTestHarness::EvaluateExpression(*this, *Material, *Transform, 0, Values));
+		FTranslationTestHarness::ExpectValues(*this, TEXT("The vector is unchanged"), Values, { 0.25, 0.5, 0.75 });
 	}
 
 	{
 		const TStrongObjectPtr<UMaterial> Material = NewTestMaterial();
-		UMaterialExpressionConstant* Height = AddExpression<UMaterialExpressionConstant>(*Material);
-		Height->R = 0.75f;
-
 		UMaterialExpressionTransform* Transform = AddExpression<UMaterialExpressionTransform>(*Material);
 		Transform->TransformSourceType = TRANSFORMSOURCE_Tangent;
 		Transform->TransformType = TRANSFORM_Tangent;
-		Transform->Input.Connect(0, Height);
+		Transform->Input.Connect(0, FTranslationTestHarness::AddScalar(*Material, 0.75f));
 
 		TArray<double> Values;
-		UTEST_TRUE(TEXT("The tangent scalar transform evaluates"), EvaluateExpression(*this, *Material, *Transform, 0, Values));
-		UTEST_EQUAL(TEXT("A scalar in tangent space becomes a vector"), Values.Num(), 3);
-		UTEST_TRUE(TEXT("The scalar is the height of the vector"), FMath::IsNearlyEqual(Values[0], 0.0, 1e-6) && FMath::IsNearlyEqual(Values[1], 0.0, 1e-6) && FMath::IsNearlyEqual(Values[2], 0.75, 1e-6));
+		UTEST_TRUE(TEXT("The tangent scalar transform evaluates"), FTranslationTestHarness::EvaluateExpression(*this, *Material, *Transform, 0, Values));
+		FTranslationTestHarness::ExpectValues(*this, TEXT("The scalar is the height of the vector"), Values, { 0.0, 0.0, 0.75 });
 	}
 	return true;
 }

@@ -273,7 +273,7 @@ namespace UE::MaterialUniformTableDataTests
 	// compute stages.
 	static void BuildBoundFunctionTestMaterial(UMaterial& InOutMaterial, FBoundTestBuildFunction InBuildBody, FBoundTestBuildFunction InBuildRoot = {})
 	{
-		AddTestOutput(InOutMaterial, [InBuildBody = MoveTemp(InBuildBody), InBuildRoot = MoveTemp(InBuildRoot)](FMaterialEmitter& Em)
+		FTranslationTestHarness::AddTestOutput(InOutMaterial, [InBuildBody = MoveTemp(InBuildBody), InBuildRoot = MoveTemp(InBuildRoot)](FMaterialEmitter& Em)
 		{
 			const MIR::FType Float4 = MIR::FType::MakeFloatVector(4);
 
@@ -389,7 +389,7 @@ namespace UE::MaterialUniformTableDataTests
 	// body leaked to its value, and the compute stage adds F(root value) to it.
 	static void BuildCrossReadTestMaterial(UMaterial& InOutMaterial, FCrossReadRootFunction InBuildRoot, FCrossReadBodyFunction InBuildBody)
 	{
-		AddTestOutput(InOutMaterial, [InBuildRoot = MoveTemp(InBuildRoot), InBuildBody = MoveTemp(InBuildBody)](FMaterialEmitter& Em)
+		FTranslationTestHarness::AddTestOutput(InOutMaterial, [InBuildRoot = MoveTemp(InBuildRoot), InBuildBody = MoveTemp(InBuildBody)](FMaterialEmitter& Em)
 		{
 			const MIR::FType Float4 = MIR::FType::MakeFloatVector(4);
 			const FValueRef RootValue = InBuildRoot(Em);
@@ -488,7 +488,7 @@ bool FMaterialUniformTableDataRootLoweringTest::RunTest(const FString& Parameter
 	// A double2 and a double4 read, each offset by the texture coordinates on the GPU.
 	{
 		const TStrongObjectPtr<UMaterial> DoublesMaterial = NewTestMaterial();
-		AddTestOutput(*DoublesMaterial, [](FMaterialEmitter& Em)
+		FTranslationTestHarness::AddTestOutput(*DoublesMaterial, [](FMaterialEmitter& Em)
 		{
 			const MIR::FValueRef UV = Em.TexCoord(0);
 			const MIR::FValueRef U = Em.Subscript(UV, 0);
@@ -546,8 +546,8 @@ bool FMaterialUniformTableDataBoundFunctionOwnsUniformsTest::RunTest(const FStri
 	UTEST_EQUAL("two table data", Data.GetAllUniformTableData().Num(), 2);
 	FMaterialUniformTableData const& Bound = Data.GetAllUniformTableData()[1];
 	UTEST_TRUE("bound function table data type", !Bound.IsRoot());
-	UTEST_TRUE("root registers Gain", HasNumericParameter(Data.CompilationOutput.UniformTable, EMaterialParameterType::Scalar, TEXT("Gain")));
-	UTEST_TRUE("bound function registers Gain", HasNumericParameter(Bound.GetUniformTable(), EMaterialParameterType::Scalar, TEXT("Gain")));
+	UTEST_TRUE("root registers Gain", FTranslationTestHarness::HasNumericParameter(Data.CompilationOutput.UniformTable, EMaterialParameterType::Scalar, TEXT("Gain")));
+	UTEST_TRUE("bound function registers Gain", FTranslationTestHarness::HasNumericParameter(Bound.GetUniformTable(), EMaterialParameterType::Scalar, TEXT("Gain")));
 	UTEST_TRUE("distinct tables", &Bound.GetUniformTable() != &Data.CompilationOutput.UniformTable);
 	UTEST_TRUE("one MIR table per table data", Translation.Module.GetNumUniformTables() == 2 && Bound.GetTable().IsValid() && !(Bound.GetTable() == Data.GetRootUniformTableData().GetTable()));
 	UTEST_TRUE("bound function owns its textures", Bound.OwnedReferencedTextures.IsSet());
@@ -841,7 +841,7 @@ bool FMaterialUniformTableDataComputeFeedbackTest::RunTest(const FString& Parame
 
 	// A root table graph function built for the compute stage samples the texture, and only the compute stage calls it.
 	const TStrongObjectPtr<UMaterial> Material = NewTestMaterial(EMaterialTranslatorProfile::Standard);
-	AddTestOutput(*Material, [TexturePtr](FMaterialEmitter& Em)
+	FTranslationTestHarness::AddTestOutput(*Material, [TexturePtr](FMaterialEmitter& Em)
 	{
 		const MIR::FType Float4 = MIR::FType::MakeFloatVector(4);
 

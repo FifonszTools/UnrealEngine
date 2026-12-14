@@ -497,7 +497,7 @@ bool FTupleTranslationCustomOutputTest::RunTest(const FString& Parameters)
 	using namespace UE::TupleTranslationTests;
 
 	TStrongObjectPtr<UMaterial> Material = NewTestMaterial(EMaterialTranslatorProfile::Compatibility);
-	AddTestOutput(*Material, [](FMaterialEmitter& Em)
+	FTranslationTestHarness::AddTestOutput(*Material, [](FMaterialEmitter& Em)
 	{
 		const FDynamicValues Values{ Em, Em.TexCoord(0) };
 		const FValueRef Outputs[] = { Values.A, Em.Tuple(Values.B, Values.A) };
@@ -530,7 +530,7 @@ bool FTupleTranslationHLSLTest::RunTest(const FString& Parameters)
 	for (const FHLSLCase& Case : MakeHLSLCases())
 	{
 		TStrongObjectPtr<UMaterial> Material = NewTestMaterial(EMaterialTranslatorProfile::Standard);
-		AddTestOutput(*Material, Case.Build);
+		FTranslationTestHarness::AddTestOutput(*Material, Case.Build);
 
 		FTranslation Translation{ TestShaderPlatform };
 		if (!Translation.TranslateOrError(*this, *Material))

@@ -6,45 +6,8 @@
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 
 #include "Materials/MaterialExpressionAdd.h"
-#include "Materials/MaterialExpressionConstant.h"
-#include "Materials/MaterialExpressionConstant3Vector.h"
 #include "Materials/MaterialExpressionLinearInterpolate.h"
 #include "UObject/StrongObjectPtr.h"
-
-namespace UE::MaterialTranslationArithmeticTests
-{
-	static UMaterialExpressionConstant* AddScalar(UMaterial& Material, float Value)
-	{
-		UMaterialExpressionConstant* Constant = UE::MaterialTranslationTests::AddExpression<UMaterialExpressionConstant>(Material);
-		Constant->R = Value;
-		return Constant;
-	}
-
-	static UMaterialExpressionConstant3Vector* AddVector(UMaterial& Material, const FLinearColor& Value)
-	{
-		UMaterialExpressionConstant3Vector* Constant = UE::MaterialTranslationTests::AddExpression<UMaterialExpressionConstant3Vector>(Material);
-		Constant->Constant = Value;
-		return Constant;
-	}
-
-	static bool ExpectValues(FAutomationTestBase& Test, const TCHAR* What, const TArray<double>& Actual, TConstArrayView<double> Expected)
-	{
-		if (Actual.Num() != Expected.Num())
-		{
-			Test.AddError(FString::Printf(TEXT("%s: expected %d components, got %d."), What, Expected.Num(), Actual.Num()));
-			return false;
-		}
-		for (int32 Index = 0; Index < Expected.Num(); ++Index)
-		{
-			if (!FMath::IsNearlyEqual(Actual[Index], Expected[Index], 1e-6))
-			{
-				Test.AddError(FString::Printf(TEXT("%s: component %d is %f, expected %f."), What, Index, Actual[Index], Expected[Index]));
-				return false;
-			}
-		}
-		return true;
-	}
-}
 
 // A scalar added to a vector is added to every component. A translator adding it to one component only, or taking a
 // different operator, changes the sum.
@@ -54,21 +17,20 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialTranslationAddBroadcastTest,
 bool FMaterialTranslationAddBroadcastTest::RunTest(const FString& Parameters)
 {
 	using namespace UE::MaterialTranslationTests;
-	using namespace UE::MaterialTranslationArithmeticTests;
 
 	// The scalar goes on either side: broadcasting must not depend on the pin.
 	for (const bool bScalarFirst : { false, true })
 	{
 		const TStrongObjectPtr<UMaterial> Material = NewTestMaterial();
 		UMaterialExpressionAdd* Add = AddExpression<UMaterialExpressionAdd>(*Material);
-		UMaterialExpression* Vector = AddVector(*Material, FLinearColor(1.0f, 2.0f, 3.0f));
-		UMaterialExpression* Scalar = AddScalar(*Material, 0.5f);
+		UMaterialExpression* Vector = FTranslationTestHarness::AddVector(*Material, FLinearColor(1.0f, 2.0f, 3.0f));
+		UMaterialExpression* Scalar = FTranslationTestHarness::AddScalar(*Material, 0.5f);
 		(bScalarFirst ? Add->A : Add->B).Connect(0, Scalar);
 		(bScalarFirst ? Add->B : Add->A).Connect(0, Vector);
 
 		TArray<double> Values;
-		UTEST_TRUE(TEXT("The sum evaluates"), EvaluateExpression(*this, *Material, *Add, 0, Values));
-		ExpectValues(*this, bScalarFirst ? TEXT("scalar + vector") : TEXT("vector + scalar"), Values, { 1.5, 2.5, 3.5 });
+		UTEST_TRUE(TEXT("The sum evaluates"), FTranslationTestHarness::EvaluateExpression(*this, *Material, *Add, 0, Values));
+		FTranslationTestHarness::ExpectValues(*this, bScalarFirst ? TEXT("scalar + vector") : TEXT("vector + scalar"), Values, { 1.5, 2.5, 3.5 });
 	}
 	return true;
 }
@@ -81,7 +43,6 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialTranslationLerpTest,
 bool FMaterialTranslationLerpTest::RunTest(const FString& Parameters)
 {
 	using namespace UE::MaterialTranslationTests;
-	using namespace UE::MaterialTranslationArithmeticTests;
 
 	struct FCase
 	{
@@ -97,13 +58,13 @@ bool FMaterialTranslationLerpTest::RunTest(const FString& Parameters)
 	{
 		const TStrongObjectPtr<UMaterial> Material = NewTestMaterial();
 		UMaterialExpressionLinearInterpolate* Lerp = AddExpression<UMaterialExpressionLinearInterpolate>(*Material);
-		Lerp->A.Connect(0, AddVector(*Material, FLinearColor(1.0f, 2.0f, 3.0f)));
-		Lerp->B.Connect(0, AddVector(*Material, FLinearColor(5.0f, 6.0f, 8.0f)));
-		Lerp->Alpha.Connect(0, AddScalar(*Material, Case.Alpha));
+		Lerp->A.Connect(0, FTranslationTestHarness::AddVector(*Material, FLinearColor(1.0f, 2.0f, 3.0f)));
+		Lerp->B.Connect(0, FTranslationTestHarness::AddVector(*Material, FLinearColor(5.0f, 6.0f, 8.0f)));
+		Lerp->Alpha.Connect(0, FTranslationTestHarness::AddScalar(*Material, Case.Alpha));
 
 		TArray<double> Values;
-		UTEST_TRUE(TEXT("The lerp evaluates"), EvaluateExpression(*this, *Material, *Lerp, 0, Values));
-		ExpectValues(*this, *FString::Printf(TEXT("alpha %g"), Case.Alpha), Values, MakeArrayView(Case.Expected.GetData(), 3));
+		UTEST_TRUE(TEXT("The lerp evaluates"), FTranslationTestHarness::EvaluateExpression(*this, *Material, *Lerp, 0, Values));
+		FTranslationTestHarness::ExpectValues(*this, *FString::Printf(TEXT("alpha %g"), Case.Alpha), Values, MakeArrayView(Case.Expected.GetData(), 3));
 	}
 	return true;
 }

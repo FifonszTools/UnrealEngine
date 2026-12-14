@@ -165,7 +165,7 @@ bool FMaterialLoopHLSLTest::RunTest(const FString& Parameters)
 
 	// The value only the outer iteration changes is computed in the outer body, the branch becomes an if, the If expression
 	// a select, and the loop breaks once its condition is false.
-	TestShaderParameter(*this, Translation, TEXT("calc_pixel_material_inputs_other_inputs"),
+	FTranslationTestHarness::TestShaderParameter(*this, Translation, TEXT("calc_pixel_material_inputs_other_inputs"),
 		TEXT("PixelMaterialInputs.AmbientOcclusion = 1.0000000f;\n")
 		TEXT("\tPixelMaterialInputs.Anisotropy = 0.0000000f;\n")
 		TEXT("\tPixelMaterialInputs.BaseColor = (float3)0.0000000f;\n")
@@ -596,7 +596,7 @@ bool FMaterialLoopControlTest::RunTest(const FString& Parameters)
 	using namespace MaterialLoopTests;
 
 	TStrongObjectPtr<UMaterial> Material = NewTestMaterial(EMaterialTranslatorProfile::Standard);
-	AddTestOutput(*Material, [](FMaterialEmitter& Em)
+	FTranslationTestHarness::AddTestOutput(*Material, [](FMaterialEmitter& Em)
 	{
 		// Each loop starts from a texture coordinate, so none of them folds to a constant.
 		const MIR::FValueRef Start = Em.Subscript(Em.TexCoord(0), 0);

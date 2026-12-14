@@ -119,7 +119,7 @@ namespace UE::MaterialSwitchTests
 	static bool TranslateSwitch(FAutomationTestBase& InOutTest, TCHAR const* InCaseName, TFunction<void(FMaterialEmitter&)> InBuild, FTranslation& OutTranslation, FSwitchCode& OutCode)
 	{
 		const TStrongObjectPtr<UMaterial> Material = NewTestMaterial(EMaterialTranslatorProfile::Standard);
-		AddTestOutput(*Material, MoveTemp(InBuild));
+		FTranslationTestHarness::AddTestOutput(*Material, MoveTemp(InBuild));
 
 		if (!OutTranslation.TranslateOrError(InOutTest, *Material))
 		{
@@ -382,7 +382,7 @@ bool FMaterialSwitchTest::RunTest(const FString& Parameters)
 	for (const MIR::ESelectionControlHint Control : { MIR::ESelectionControlHint::DontFlatten, MIR::ESelectionControlHint::Default })
 	{
 		const TStrongObjectPtr<UMaterial> Material = NewTestMaterial(EMaterialTranslatorProfile::Standard);
-		AddTestOutput(*Material, [Control](FMaterialEmitter& Em)
+		FTranslationTestHarness::AddTestOutput(*Material, [Control](FMaterialEmitter& Em)
 		{
 			const FValueRef UV = Em.TexCoord(0);
 			const FValueRef U = Em.Subscript(UV, 0);

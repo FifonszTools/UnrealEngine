@@ -5,6 +5,8 @@
 
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 
+#include "Materials/MaterialExpressionConstant.h"
+#include "Materials/MaterialExpressionConstant3Vector.h"
 #include "Materials/MaterialInstance.h"
 #include "Materials/Translation/MaterialEmitter.h"
 #include "Materials/Translation/MaterialMIRToHLSL.h"
@@ -27,7 +29,7 @@ namespace UE::MaterialTranslationTests
 		return Material;
 	}
 
-	void AddTestOutput(UMaterial& Material, TFunction<void(FMaterialEmitter&)> BuildFunction)
+	void FTranslationTestHarness::AddTestOutput(UMaterial& Material, TFunction<void(FMaterialEmitter&)> BuildFunction)
 	{
 		AddExpression<UMaterialExpressionTranslationTestOutput>(Material)->BuildFunction = MoveTemp(BuildFunction);
 	}
@@ -42,7 +44,7 @@ namespace UE::MaterialTranslationTests
 				return;
 			}
 		}
-		AddTestOutput(Material, MoveTemp(BuildFunction));
+		FTranslationTestHarness::AddTestOutput(Material, MoveTemp(BuildFunction));
 	}
 
 	bool RunEntryPoint(const FTranslation& Translation, int32 EntryPointIndex, const TMap<const MIR::FValue*, TArray<double>>& Overrides,
@@ -137,7 +139,7 @@ namespace UE::MaterialTranslationTests
 		});
 	}
 
-	bool TestShaderParameter(FAutomationTestBase& Test, const FTranslation& Translation, const TCHAR* Name, const TCHAR* Expected)
+	bool FTranslationTestHarness::TestShaderParameter(FAutomationTestBase& Test, const FTranslation& Translation, const TCHAR* Name, const TCHAR* Expected)
 	{
 		const FString* Actual = Translation.ShaderParameters.Find(Name);
 		if (!Actual)
@@ -154,7 +156,7 @@ namespace UE::MaterialTranslationTests
 		return true;
 	}
 
-	bool EvaluateExpression(FAutomationTestBase& Test, UMaterial& Material, UMaterialExpression& Expression, int32 OutputIndex, TArray<double>& OutValues)
+	bool FTranslationTestHarness::EvaluateExpression(FAutomationTestBase& Test, UMaterial& Material, UMaterialExpression& Expression, int32 OutputIndex, TArray<double>& OutValues)
 	{
 		static const TCHAR* const OutputName = TEXT("EvaluateExpression");
 
@@ -205,7 +207,39 @@ namespace UE::MaterialTranslationTests
 		return true;
 	}
 
-	bool HasNumericParameter(FMaterialUniformTable const& InTable, EMaterialParameterType InType, FName InName)
+	UMaterialExpression* FTranslationTestHarness::AddScalar(UMaterial& Material, float Value)
+	{
+		UMaterialExpressionConstant* Constant = AddExpression<UMaterialExpressionConstant>(Material);
+		Constant->R = Value;
+		return Constant;
+	}
+
+	UMaterialExpression* FTranslationTestHarness::AddVector(UMaterial& Material, const FLinearColor& Value)
+	{
+		UMaterialExpressionConstant3Vector* Constant = AddExpression<UMaterialExpressionConstant3Vector>(Material);
+		Constant->Constant = Value;
+		return Constant;
+	}
+
+	bool FTranslationTestHarness::ExpectValues(FAutomationTestBase& Test, const TCHAR* What, const TArray<double>& Actual, TConstArrayView<double> Expected)
+	{
+		if (Actual.Num() != Expected.Num())
+		{
+			Test.AddError(FString::Printf(TEXT("%s: expected %d components, got %d."), What, Expected.Num(), Actual.Num()));
+			return false;
+		}
+		for (int32 Index = 0; Index < Expected.Num(); ++Index)
+		{
+			if (!FMath::IsNearlyEqual(Actual[Index], Expected[Index], 1e-6))
+			{
+				Test.AddError(FString::Printf(TEXT("%s: component %d is %f, expected %f."), What, Index, Actual[Index], Expected[Index]));
+				return false;
+			}
+		}
+		return true;
+	}
+
+	bool FTranslationTestHarness::HasNumericParameter(FMaterialUniformTable const& InTable, EMaterialParameterType InType, FName InName)
 	{
 		return InTable.NumericParameters.ContainsByPredicate([InType, InName](FMaterialNumericParameterInfo const& Parameter)
 		{

@@ -76,7 +76,7 @@ bool FMaterialTranslationConstantPlusVectorParameterTest::RunTest(const FString&
 	// The sum is uniform, so it is computed by the preshader and BaseColor reads it from the uniform buffer. The other
 	// attributes keep their defaults, EmissiveColor shows the editor selection color and FrontMaterial is the default
 	// Substrate data.
-	TestShaderParameter(*this, Translation, TEXT("calc_pixel_material_inputs_other_inputs"),
+	FTranslationTestHarness::TestShaderParameter(*this, Translation, TEXT("calc_pixel_material_inputs_other_inputs"),
 		TEXT("PixelMaterialInputs.AmbientOcclusion = 1.0000000f;\n")
 		TEXT("\tPixelMaterialInputs.Anisotropy = 0.0000000f;\n")
 		TEXT("\tPixelMaterialInputs.BaseColor = __Material_UB__.PreshaderBuffer[0].xyz;\n")

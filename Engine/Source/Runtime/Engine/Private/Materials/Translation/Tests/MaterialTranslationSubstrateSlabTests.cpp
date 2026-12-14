@@ -52,8 +52,8 @@ bool FMaterialTranslationSubstrateSlabInputsTest::RunTest(const FString& Paramet
 		UTEST_TRUE(TEXT("The material translates"), Translation.TranslateOrError(*this, *Material));
 
 		const FMaterialUniformTable& Table = Translation.CompilationOutput.UniformTable;
-		UTEST_TRUE(TEXT("The connected albedo is in the table"), HasNumericParameter(Table, EMaterialParameterType::Vector, TEXT("SlabAlbedo")));
-		UTEST_EQUAL(TEXT("The roughness is in the table only when connected"), HasNumericParameter(Table, EMaterialParameterType::Scalar, TEXT("SlabRoughness")), bConnected);
+		UTEST_TRUE(TEXT("The connected albedo is in the table"), FTranslationTestHarness::HasNumericParameter(Table, EMaterialParameterType::Vector, TEXT("SlabAlbedo")));
+		UTEST_EQUAL(TEXT("The roughness is in the table only when connected"), FTranslationTestHarness::HasNumericParameter(Table, EMaterialParameterType::Scalar, TEXT("SlabRoughness")), bConnected);
 	}
 	return true;
 }
