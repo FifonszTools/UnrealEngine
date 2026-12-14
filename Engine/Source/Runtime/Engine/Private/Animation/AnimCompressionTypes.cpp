@@ -468,7 +468,7 @@ void FCompressibleAnimData::BakeOutAdditiveIntoRawData(const FFrameRate& SampleR
 				}
 			}
 			// Otherwise do sub-sampling to produce linear/constant keyed curve values
-			else if (AdditiveBasePoseType == EAdditiveBasePoseType::ABPT_AnimScaled)
+			else
 			{
 				// Helper to evaluate a single additive curve value at an arbitrary time using per-curve EvaluateCurveData, matches ConvertToAdditive
 				auto EvaluateAdditiveCurveAtTime = [AnimSequence, AdditiveBaseAnimation](FName CurveName, double Time) -> float
@@ -548,10 +548,6 @@ void FCompressibleAnimData::BakeOutAdditiveIntoRawData(const FFrameRate& SampleR
 					}
 				}
 			}
-			else
-            {
-				ensureAlwaysMsgf(false, TEXT("Invalid additive animation type value %i"), (int32)AdditiveBasePoseType);
-            }
 		}
 	}
 }
