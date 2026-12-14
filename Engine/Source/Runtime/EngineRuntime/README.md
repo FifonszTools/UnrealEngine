@@ -11,14 +11,18 @@ it.
 
 ## What belongs here
 - Glue between the RHI or the renderer and the lower modules: `FEngineRuntimeModule::OnRHIInitialized`
-  hands the RHI's shader platform to EngineCore's scalability, after the RHI starts.
+  hands the RHI's shader platform to EngineCore's scalability, after the RHI starts. EngineRuntime's
+  own step calls it.
 - The cooked global shader cache file loader (`GlobalShaderCache.h`). `LoadGlobalShaderMap` reads
   the cooked file and hands it to ShaderCompiling, or has ShaderCompiling compile the map: code that
   runs in a cooked game calls it instead of `CompileGlobalShaderMap`. ShaderCompiling never reads
   the file and does not depend on EngineRuntime.
-- Steps the engine adds to the loop, such as `GetGlobalShaderSteps()`, which load the cooked global
-  shader map. MainLoop's own step tables stay free of them, so a cook host can use those tables
-  without EngineRuntime.
+- The steps EngineRuntime adds to the loop itself (`Private/EngineRuntimeSteps.cpp`): the hand-off
+  after the RHI starts and the global shader map load, as `Steps::GlobalShaders`. They are registered
+  `FAutoStep`s that require the RHI and shader steps under their shared ids, so they join every loop
+  that adds those, with or without Engine, and wait out of the plan in a loop that does not, such as
+  a cook. No host includes an EngineRuntime header or calls EngineRuntime for them. MainLoop's own
+  step tables stay free of them, so a cook host can use those tables without EngineRuntime.
 - Loop and update wiring for game, render and IO.
 
 ## What does not belong here

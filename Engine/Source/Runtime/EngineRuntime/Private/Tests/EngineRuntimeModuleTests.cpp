@@ -20,7 +20,7 @@ bool FEngineRuntimeScalabilityShaderPlatformTest::RunTest(const FString& Paramet
 	const bool bPreviewActive = Scalability::IsPreviewPlatformActive && Scalability::IsPreviewPlatformActive();
 	if (!bPreviewActive)
 	{
-		// Catches: Launch no longer calling OnRHIInitialized after RHIInit, which leaves the preview caches unkeyed
+		// Catches: EngineRuntime's step after Steps::DynamicRHI not running, which leaves the preview caches unkeyed
 		TestEqual(TEXT("Without a preview, the scalability shader platform is the RHI's"), Scalability::GetScalabilityShaderPlatform(), GMaxRHIShaderPlatform);
 	}
 

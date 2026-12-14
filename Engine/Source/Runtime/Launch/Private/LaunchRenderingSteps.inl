@@ -25,8 +25,6 @@ static void InitRHI(UE::MainLoop::FContext& Context)
 	SCOPED_BOOT_TIMING("RHIInit");
 	// Initialize the RHI.
 	RHIInit(Context.Find<FLaunchMode>(GLaunchModeStep)->bHasEditorToken);
-	// Scalability started before the RHI: hand it the RHI's shader platform
-	FEngineRuntimeModule::Get().OnRHIInitialized();
 }
 
 static void InitPipelineStateCache(UE::MainLoop::FContext&)
@@ -233,58 +231,21 @@ static void InitShaderTypes(UE::MainLoop::FContext&)
 	FDelayedAutoRegisterHelper::RunAndClearDelayedAutoRegisterDelegates(EDelayedRegisterRunPhase::ShaderTypesReady);
 }
 
-static void LoadGlobalShaders(UE::MainLoop::FContext& Context)
+// EngineRuntime loads the global shader map as Steps::GlobalShaders, between these two.
+static void BeginGlobalShaders(UE::MainLoop::FContext&)
+{
+	GLaunch.PreInit.SlowTaskPtr->EnterProgressFrame(25, NSLOCTEXT("LaunchEngineLoop", "CompileGlobalShaderMap", "Compiling Global Shaders..."));
+}
+
+static void EndGlobalShaders(UE::MainLoop::FContext&)
 {
 #if WITH_RUNTIME_FEATURE_LEVEL_SWITCH
 	const EShaderPlatform FLSwitchSecondarySP = GShaderPlatformForFeatureLevel[ERHIFeatureLevel::ES3_1];
-#endif
-	GLaunch.PreInit.SlowTaskPtr->EnterProgressFrame(25, NSLOCTEXT("LaunchEngineLoop", "CompileGlobalShaderMap", "Compiling Global Shaders..."));
-
-	// Load the global shaders
-	if (AllowGlobalShaderLoad())
-	{
-		LLM_SCOPE(ELLMTag::Shaders);
-		SCOPED_BOOT_TIMING("CompileGlobalShaderMap");
-		UE::EngineRuntime::LoadGlobalShaderMap(GMaxRHIFeatureLevel, false);
-		if (IsEngineExitRequested())
-		{
-			// This means we can't continue without the global shader map.
-			Context.RequestExit(TEXT("The global shader map did not load"), 1);
-			return;
-		}
-
-#if WITH_RUNTIME_FEATURE_LEVEL_SWITCH
-		if (GFLSwitchSecondaryGlobalLibraryOpen)
-		{
-			// Match logic above to give secondary global shaders the same treatment.
-			SCOPED_BOOT_TIMING("FLSwitch::CompileGlobalShaderMapES31");
-			UE::EngineRuntime::LoadGlobalShaderMap(FLSwitchSecondarySP, false);
-			if (IsEngineExitRequested())
-			{
-				Context.RequestExit(TEXT("The secondary global shader map did not load"), 1);
-				return;
-			}
-
-			UE_CLOGF(GGlobalShaderMap[FLSwitchSecondarySP] != nullptr, LogInit, Display, "FLSwitch: secondary global shader map loaded for %ls", *LexToString(FLSwitchSecondarySP));
-			if (GGlobalShaderMap[FLSwitchSecondarySP] == nullptr)
-			{
-				// Give up on RFLS.
-				UE_LOGF(LogInit, Warning, "FLSwitch: failed to load secondary global shader map for %ls; runtime feature level switching disabled", *LexToString(FLSwitchSecondarySP));
-				GRuntimeFeatureLevelOverride = ERHIFeatureLevel::Num;
-				UMaterialInterface::SetGlobalRequiredFeatureLevel(ERHIFeatureLevel::ES3_1, false);
-				DisableRuntimeFeatureLevelSwitch();
-				GFLSwitchSecondaryGlobalLibraryOpen = false;
-			}
-
-		}
-#endif // WITH_RUNTIME_FEATURE_LEVEL_SWITCH
-	}
-
-#if WITH_RUNTIME_FEATURE_LEVEL_SWITCH
 	if (GFLSwitchSecondaryGlobalLibraryOpen && GGlobalShaderMap[FLSwitchSecondarySP] == nullptr)
 	{
 		// Give up on RFLS.
-		UE_LOGF(LogInit, Warning, "FLSwitch: secondary global shader map not loaded (global shader load skipped this boot); runtime feature level switching disabled");
+		UE_CLOGF(AllowGlobalShaderLoad(), LogInit, Warning, "FLSwitch: failed to load secondary global shader map for %ls; runtime feature level switching disabled", *LexToString(FLSwitchSecondarySP));
+		UE_CLOGF(!AllowGlobalShaderLoad(), LogInit, Warning, "FLSwitch: secondary global shader map not loaded (global shader load skipped this boot); runtime feature level switching disabled");
 		GRuntimeFeatureLevelOverride = ERHIFeatureLevel::Num;
 		UMaterialInterface::SetGlobalRequiredFeatureLevel(ERHIFeatureLevel::ES3_1, false);
 		DisableRuntimeFeatureLevelSwitch();
@@ -401,13 +362,16 @@ static void InitSlateRenderer(UE::MainLoop::FContext& Context)
 	}
 }
 
+// The RHI and shader rows carry the shared ids, so the steps that modules register against those join here, such as
+// EngineRuntime's global shader map load. Launch.GlobalShadersLoaded requires that load, so a build without it does
+// not start.
 static const UE::MainLoop::FStep GLaunchRenderingSteps[] =
 {
 	{ .Id = "Launch.HMDDevicePreInit", .Function = PreInitHMDDevice },
-	{ .Id = "Launch.RHIInit", .Function = InitRHI },
-	{ .Id = "Launch.PipelineStateCache", .Function = InitPipelineStateCache },
-	{ .Id = "Launch.RenderUtils", .Function = InitRenderUtils },
-	{ .Id = "Launch.ShaderCodeLibrary", .Function = InitShaderCodeLibrary },
+	{ .Id = UE::MainLoop::Steps::DynamicRHI, .Function = InitRHI },
+	{ .Id = UE::MainLoop::Steps::PipelineStateCache, .Function = InitPipelineStateCache },
+	{ .Id = UE::MainLoop::Steps::RenderUtils, .Function = InitRenderUtils },
+	{ .Id = UE::MainLoop::Steps::ShaderCodeLibrary, .Function = InitShaderCodeLibrary },
 #if WITH_ODSC
 	{ .Id = "Launch.ODSCManager", .Function = CreateODSCManager },
 #endif
@@ -416,8 +380,9 @@ static const UE::MainLoop::FStep GLaunchRenderingSteps[] =
 #if !UE_SERVER
 	{ .Id = "Launch.RendererModule", .Function = LoadRendererModule },
 #endif
-	{ .Id = "Launch.ShaderTypes", .Function = InitShaderTypes },
-	{ .Id = "Launch.GlobalShaders", .Function = LoadGlobalShaders },
+	{ .Id = UE::MainLoop::Steps::ShaderTypes, .Function = InitShaderTypes },
+	{ .Id = "Launch.GlobalShaders", .Function = BeginGlobalShaders, .Before = { UE::MainLoop::Steps::GlobalShaders } },
+	{ .Id = "Launch.GlobalShadersLoaded", .Function = EndGlobalShaders, .Requires = { UE::MainLoop::Steps::GlobalShaders } },
 	{ .Id = "Launch.MoviePlayer", .Function = CreateMoviePlayerStep },
 	{ .Id = "Launch.PreLoadScreenManager", .Function = CreatePreLoadScreenManager },
 #if PLATFORM_SUPPORTS_EARLY_MOVIE_PLAYBACK

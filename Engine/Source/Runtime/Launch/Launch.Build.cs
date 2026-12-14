@@ -66,7 +66,6 @@ public class Launch : ModuleRules
 		{
 			PrivateDependencyModuleNames.AddRange(new string[] {
 					"Engine",
-					"EngineRuntime",
 					"InputCore",
 					"MaterialShaderQualitySettings",
 					"MoviePlayer",
@@ -85,7 +84,8 @@ public class Launch : ModuleRules
 		}
 
 		// A game without Engine gets its window, RHI and shaders from MainLoopRenderSteps.inl and
-		// MainLoopShaderSteps.inl.
+		// MainLoopShaderSteps.inl. EngineRuntime is only linked in: its registered steps load the global
+		// shaders, and Launch includes none of its headers but loads it by name. With Engine, Engine brings it.
 		bool bWithRenderSteps = !bWithEngine && Target.Type != TargetType.Program && Target.Type != TargetType.Server
 			&& bAllowRenderStepsWithoutEngine;
 		if (bWithRenderSteps)

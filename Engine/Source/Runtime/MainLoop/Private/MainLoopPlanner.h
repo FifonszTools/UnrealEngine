@@ -65,6 +65,9 @@ private:
 		bool bPlanned = false;
 		bool bLate = false;
 		bool bRegistered = false;
+		// Registered steps: a step it requires, or one that step requires, is not added yet. It stays out of every plan
+		// until it is, and then does not wait again.
+		bool bWaiting = false;
 		// Registered steps: the module, and the step that had just run when the loop took it.
 		const ANSICHAR* Module = nullptr;
 		const ANSICHAR* TakenAfter = nullptr;
@@ -89,6 +92,13 @@ private:
 	bool Changed();
 	void TakeRegistered(const ANSICHAR* After);
 	bool Validate() const;
+	// What another step's Requires means by the step's id, as IsLive reads it: its init step when it has one, otherwise
+	// its update or exit steps. The exit step of an init step that waits does not stand for the id.
+	bool StandsFor(const FStep& Step) const;
+	// A step that stands for this id is added and does not wait.
+	bool IsAdded(FStepId Id) const;
+	// Fills Complete and marks the registered steps that wait for a step they require.
+	void MarkWaiting();
 	bool Resolve();
 	// Plans again when steps were added or required. A loop that fails to resolve requests exit.
 	bool IsReady();
@@ -108,6 +118,8 @@ private:
 	FLoop& Loop;
 	TArray<FEntry> Steps;
 	TArray<FStepId> Required;
+	// As of the last plan: the ids whose steps that stand for them, and what those require, are all added.
+	TArray<FStepId> Complete;
 	// By phase.
 	FPlan Plans[3];
 	// By phase, init unused: the functions of the live steps in plan order, which is all update and exit run.

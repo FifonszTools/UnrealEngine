@@ -45,7 +45,8 @@ public:
 	UE_API void Add(const FStep& Step);
 	UE_API void Add(TConstArrayView<FStep> InSteps);
 	// Adds the registered steps of the loaded modules that this loop does not have yet. They take part without being
-	// required. From then on init does the same after a step that loaded a module or registered a step.
+	// required. From then on init does the same after a step that loaded a module or registered a step. A registered
+	// step waits, out of the plan and without an error, until every step it requires is added; DumpPlan lists it.
 	UE_API void AddRegistered();
 
 	// Limits the init steps to these ids and the ids they require. Without it every added init step takes part.

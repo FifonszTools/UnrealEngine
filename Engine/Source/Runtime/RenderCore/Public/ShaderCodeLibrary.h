@@ -290,6 +290,9 @@ struct FShaderCodeLibrary
 	 *         already open from an earlier call); false otherwise.
 	 */
 	static UE_API bool OpenLibraryForPlatform(FString const& Name, FString const& Directory, EShaderPlatform InShaderPlatform);
+
+	/** Whether a named library's archives for a secondary shader platform are resident, as OpenLibraryForPlatform makes them. */
+	static UE_API bool IsLibraryOpenForPlatform(FString const& Name, EShaderPlatform InShaderPlatform);
 #endif
 
 	/**

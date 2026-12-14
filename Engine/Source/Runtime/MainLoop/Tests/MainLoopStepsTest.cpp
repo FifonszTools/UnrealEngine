@@ -1286,6 +1286,173 @@ TEST_CASE("MainLoop::Steps::ModuleSteps", "[MainLoop][Smoke]")
 	}
 }
 
+namespace
+{
+
+inline constexpr FStepId Waits("MainLoopStepsTest.Waits");
+inline constexpr FStepId WaitsToo("MainLoopStepsTest.WaitsToo");
+
+} // namespace
+
+TEST_CASE("MainLoop::Steps::AutoStepWaitsForWhatItRequires", "[MainLoop][Smoke]")
+{
+	SECTION("A registered step whose requirement is never added does not run, and the loop does not fail")
+	{
+		FTestLoop Test;
+		{
+			FAutoStep InitStep({ .Id = Waits, .Function = Ran<TEXT('W')>, .Requires = { B } }, nullptr);
+			FAutoStep ExitStep({ .Id = Waits, .Phase = EPhase::Exit, .Function = Ran<TEXT('w')> }, nullptr);
+			// Waits for a step that waits.
+			FAutoStep Chained({ .Id = WaitsToo, .Function = Ran<TEXT('V')>, .Requires = { Waits } }, nullptr);
+			FAutoStep UpdateStep({ .Id = C, .Phase = EPhase::Update, .Function = Ran<TEXT('3')>, .Requires = { B } }, nullptr);
+			Test.Loop.AddRegistered();
+		}
+		Test.Loop.Add({ .Id = A, .Function = Ran<TEXT('A')> });
+		Test.Loop.Require({ A });
+		CHECK(Test.Loop.Init());
+		Test.Loop.Update();
+
+		TStringBuilder<512> Plan;
+		Test.Loop.DumpPlan(Plan);
+		const FStringView PlanView = Plan.ToView();
+		CHECK(PlanView.Contains(TEXTVIEW("Waiting\n")));
+		CHECK(PlanView.Contains(TEXTVIEW("MainLoopStepsTest.Waits ")));
+		CHECK(PlanView.Contains(TEXTVIEW("for B ")));
+		CHECK(PlanView.Contains(TEXTVIEW("for MainLoopStepsTest.Waits ")));
+
+		Test.Loop.Exit();
+		CHECK(Test.Ran == TEXT("A"));
+		CHECK(Test.Context.GetExitCode() == 0);
+	}
+
+	SECTION("A registered step joins once what it requires is added, in order after it")
+	{
+		FTestLoop Test;
+		{
+			FAutoStep InitStep({ .Id = Waits, .Function = Ran<TEXT('W')>, .Requires = { B }, .Before = { C } }, nullptr);
+			FAutoStep ExitStep({ .Id = Waits, .Phase = EPhase::Exit, .Function = Ran<TEXT('w')> }, nullptr);
+			FAutoStep Chained({ .Id = WaitsToo, .Function = Ran<TEXT('V')>, .Requires = { Waits } }, nullptr);
+			Test.Loop.AddRegistered();
+		}
+		Test.Loop.Add({ .Id = A, .Function = Ran<TEXT('A')> });
+		Test.Loop.Require({ A });
+		CHECK(Test.Loop.Init());
+		CHECK(Test.Ran == TEXT("A"));
+
+		// A second stage adds what it waits for.
+		Test.Loop.Add({ .Id = B, .Function = Ran<TEXT('B')>, .Requires = { A } });
+		Test.Loop.Add({ .Id = C, .Function = Ran<TEXT('C')>, .Requires = { B } });
+		Test.Loop.Require({ C });
+		CHECK(Test.Loop.Init());
+		CHECK(Test.Ran == TEXT("ABWCV"));
+
+		// Only this test's steps: a test host that links more modules has registered steps of theirs that wait.
+		TStringBuilder<1024> Plan;
+		Test.Loop.DumpPlan(Plan);
+		const int32 WaitingAt = Plan.ToView().Find(TEXTVIEW("Waiting\n"));
+		CHECK((WaitingAt == INDEX_NONE || !Plan.ToView().RightChop(WaitingAt).Contains(TEXTVIEW("MainLoopStepsTest."))));
+
+		Test.Loop.Exit();
+		CHECK(Test.Ran == TEXT("ABWCVw"));
+	}
+
+	SECTION("A registered step waits while what it requires is added but cannot resolve, as in a cook without an RHI")
+	{
+		FTestLoop Test;
+		{
+			FAutoStep InitStep({ .Id = Waits, .Function = Ran<TEXT('W')>, .Requires = { B } }, nullptr);
+			Test.Loop.AddRegistered();
+		}
+		Test.Loop.Add({ .Id = A, .Function = Ran<TEXT('A')> });
+		Test.Loop.Add({ .Id = B, .Function = Ran<TEXT('B')>, .Requires = { Missing } });
+		Test.Loop.Require({ A });
+		CHECK(Test.Loop.Init());
+		CHECK(Test.Ran == TEXT("A"));
+
+		TStringBuilder<512> Plan;
+		Test.Loop.DumpPlan(Plan);
+		CHECK(Plan.ToView().Contains(TEXTVIEW("for B ")));
+	}
+
+	SECTION("A registered step does not pull what it requires ahead of a table that runs top to bottom")
+	{
+		FTestLoop Test;
+		{
+			FAutoStep InitStep({ .Id = Waits, .Function = Ran<TEXT('W')>, .Requires = { B }, .Before = { C } }, nullptr);
+			Test.Loop.AddRegistered();
+		}
+		const FStep Table[] =
+		{
+			{ .Id = A, .Function = Ran<TEXT('A')> },
+			{ .Id = B, .Function = Ran<TEXT('B')> },
+			{ .Id = C, .Function = Ran<TEXT('C')> },
+			{ .Id = D, .Function = Ran<TEXT('D')> },
+		};
+		Test.Loop.Add(Table);
+		Test.Loop.Require({ A, B, C, D });
+		CHECK(Test.Loop.Init());
+		CHECK(Test.Ran == TEXT("ABWCD"));
+	}
+
+	SECTION("Requiring a registered step that waits does not resolve, though its exit step is ready")
+	{
+		FTestLoop Test;
+		{
+			FAutoStep InitStep({ .Id = Waits, .Function = Ran<TEXT('W')>, .Requires = { B } }, nullptr);
+			FAutoStep ExitStep({ .Id = Waits, .Phase = EPhase::Exit, .Function = Ran<TEXT('w')> }, nullptr);
+			Test.Loop.AddRegistered();
+		}
+		Test.Loop.Add({ .Id = A, .Function = Ran<TEXT('A')> });
+		Test.Loop.Require({ A, Waits });
+
+		FLogCapture Log;
+		CHECK(!Test.Loop.Init());
+		GLog->FlushThreadedLogs();
+		CHECK(Test.Context.GetExitCode() == 1);
+		CHECK(Test.Ran.IsEmpty());
+#if !NO_LOGGING
+		UE::TUniqueLock Lock(Log.Mutex);
+		CHECK(Log.Text.Contains(TEXT("Step 'MainLoopStepsTest.Waits' is required but not added, or waits for a step it requires")));
+#endif
+	}
+
+	SECTION("What exit steps require does not make a registered step wait")
+	{
+		FTestLoop Test;
+		{
+			FAutoStep InitStep({ .Id = Waits, .Function = Ran<TEXT('W')>, .Requires = { D } }, nullptr);
+			Test.Loop.AddRegistered();
+		}
+		// Init D requires C, and exit C requires D: each phase resolves on its own.
+		Test.Loop.Add({ .Id = C, .Function = Ran<TEXT('C')> });
+		Test.Loop.Add({ .Id = D, .Function = Ran<TEXT('D')>, .Requires = { C } });
+		Test.Loop.Add({ .Id = C, .Phase = EPhase::Exit, .Function = Ran<TEXT('c')>, .Requires = { D } });
+		Test.Loop.Require({ D });
+		CHECK(Test.Loop.Init());
+		CHECK(Test.Ran == TEXT("CDW"));
+	}
+
+	SECTION("A step that requires a registered step that waits does not resolve")
+	{
+		FTestLoop Test;
+		{
+			FAutoStep InitStep({ .Id = Waits, .Function = Ran<TEXT('W')>, .Requires = { B } }, nullptr);
+			Test.Loop.AddRegistered();
+		}
+		Test.Loop.Add({ .Id = A, .Function = Ran<TEXT('A')>, .Requires = { Waits } });
+
+		FLogCapture Log;
+		CHECK(!Test.Loop.Init());
+		GLog->FlushThreadedLogs();
+		CHECK(Test.Context.GetExitCode() == 1);
+		CHECK(Test.Ran.IsEmpty());
+#if !NO_LOGGING
+		UE::TUniqueLock Lock(Log.Mutex);
+		CHECK(Log.Text.Contains(TEXT("Step 'A' requires 'MainLoopStepsTest.Waits', which is not added or waits for a step it requires")));
+#endif
+	}
+}
+
 } // namespace UE::MainLoop
 
 #endif // WITH_LOW_LEVEL_TESTS

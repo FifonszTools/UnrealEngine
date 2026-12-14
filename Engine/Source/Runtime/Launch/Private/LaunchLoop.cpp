@@ -183,8 +183,6 @@
 	#include "SystemSettings.h"
 	#include "EngineStats.h"
 	#include "EngineGlobals.h"
-	#include "EngineRuntimeModule.h"
-	#include "GlobalShaderCache.h"
 	#include "AudioThread.h"
 	#include "AudioDeviceManager.h"
 #if !UE_BUILD_SHIPPING
@@ -437,7 +435,6 @@ static FAutoConsoleVariableRef CVarPreloadAllCultureData(
 #define UE_LAUNCH_RENDER_STEPS 0
 #endif
 #if UE_LAUNCH_RENDER_STEPS
-#include "EngineRuntimeGlobalShaderSteps.h"
 #include "MainLoopRenderSteps.inl"
 #include "MainLoopShaderSteps.inl"
 #endif
@@ -483,9 +480,9 @@ static void AddLaunchSteps(UE::MainLoop::FLoop& Loop)
 }
 
 // Adds a step table and runs it top to bottom, or several tables whose steps order themselves. False if a step requested exit.
-static bool LaunchRun(TConstArrayView<UE::MainLoop::FStep> Steps, TConstArrayView<UE::MainLoop::FStep> MoreSteps = {}, TConstArrayView<UE::MainLoop::FStep> EvenMoreSteps = {})
+static bool LaunchRun(TConstArrayView<UE::MainLoop::FStep> Steps, TConstArrayView<UE::MainLoop::FStep> MoreSteps = {})
 {
-	for (TConstArrayView<UE::MainLoop::FStep> Table : { Steps, MoreSteps, EvenMoreSteps })
+	for (TConstArrayView<UE::MainLoop::FStep> Table : { Steps, MoreSteps })
 	{
 		GLaunchLoop.Add(Table);
 		for (const UE::MainLoop::FStep& Step : Table)
@@ -504,14 +501,19 @@ static bool LaunchDraws()
 	return Settings && Settings->Draw;
 }
 
-static TConstArrayView<UE::MainLoop::FStep> GetLaunchShaderSteps()
+// EngineRuntime's global shader steps join the shader steps, and wait out of the plan without them. A game that draws
+// requires them, so a build without them does not start. Launch calls nothing in EngineRuntime, so a modular build can
+// leave its library unloaded: load it by name, which registers its steps.
+static bool LaunchRunRenderSteps()
 {
-	return LaunchDraws() ? UE::MainLoop::GetShaderSteps() : TConstArrayView<UE::MainLoop::FStep>();
-}
-
-static TConstArrayView<UE::MainLoop::FStep> GetLaunchGlobalShaderSteps()
-{
-	return LaunchDraws() ? UE::EngineRuntime::GetGlobalShaderSteps() : TConstArrayView<UE::MainLoop::FStep>();
+	const bool bDraws = LaunchDraws();
+	if (bDraws)
+	{
+		FModuleManager::Get().LoadModule(TEXT("EngineRuntime"));
+		GLaunchLoop.AddRegistered();
+		GLaunchLoop.Require({ UE::MainLoop::Steps::GlobalShaders });
+	}
+	return LaunchRun(UE::MainLoop::GetRenderSteps(), bDraws ? UE::MainLoop::GetShaderSteps() : TConstArrayView<UE::MainLoop::FStep>());
 }
 #endif
 
@@ -643,7 +645,7 @@ int32 FEngineLoop::PreInitPreStartupScreen(const TCHAR* CmdLine)
 		&& LaunchRun(GLaunchEngineSteps)
 		&& LaunchRun(GLaunchRenderingSteps)
 #elif UE_LAUNCH_RENDER_STEPS
-		&& LaunchRun(UE::MainLoop::GetRenderSteps(), GetLaunchShaderSteps(), GetLaunchGlobalShaderSteps())
+		&& LaunchRunRenderSteps()
 #endif
 		&& LaunchRun(GLaunchPreStartupScreenEndSteps);
 	return bInitialized ? 0 : Context.GetExitCode();

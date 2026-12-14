@@ -131,6 +131,8 @@ struct FStep
 // A static FAutoStep lets a module hook a step into every loop that takes registered steps (see FLoop::AddRegistered).
 // A loop takes the step once the module is loaded, so it joins at the same point whether the module is a library
 // that loads then or is linked into the executable and registered at startup. A null module is always taken.
+// The step takes part only in a loop that adds every step it requires, so a library linked into many executables can
+// hook into the ones that run what it needs and stay out of the rest.
 struct FAutoStep : TIntrusiveLinkedList<FAutoStep>
 {
 	UE_API explicit FAutoStep(const FStep& InStep, const ANSICHAR* InModule = UE_MODULE_NAME);

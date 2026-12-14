@@ -14,8 +14,8 @@ public:
 	static UE_API FEngineRuntimeModule& Get();
 
 	/**
-	 * Call once the RHI is initialized: the editor's scalability preview caches are keyed by the RHI's shader platform,
-	 * which EngineCore can't read itself.
+	 * Runs once the RHI is initialized, as a step EngineRuntime adds after Steps::DynamicRHI in the editor: the editor's
+	 * scalability preview caches are keyed by the RHI's shader platform, which EngineCore can't read itself.
 	 */
 	UE_API void OnRHIInitialized();
 };

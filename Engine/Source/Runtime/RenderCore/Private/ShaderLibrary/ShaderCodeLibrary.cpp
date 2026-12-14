@@ -1583,7 +1583,7 @@ public:
 
 		LLM_SCOPE(ELLMTag::Shaders);
 
-		const FString StackKey = FString::Printf(TEXT("%s__FLSwitch_%s"), *Name, *LegacyShaderPlatformToShaderFormat(InShaderPlatform).ToString());
+		const FString StackKey = GetSecondaryStackKey(Name, InShaderPlatform);
 
 		bool bAddNewNamedLibrary = false;
 		FNamedShaderLibraryPtr Library;
@@ -1720,6 +1720,31 @@ public:
 		}
 
 		return bResult;
+	}
+
+	bool IsLibraryOpenForPlatform(FString const& Name, EShaderPlatform InShaderPlatform)
+	{
+		const FString StackKey = GetSecondaryStackKey(Name, InShaderPlatform);
+		UE::ShaderLibrary::Private::FNamedShaderLibraryPtr Library;
+		{
+			FRWScopeLock ReadLock(NamedLibrariesMutex, SLT_ReadOnly);
+			if (const UE::ShaderLibrary::Private::FNamedShaderLibraryPtr* LibraryPtr = NamedLibrariesStack.Find(StackKey))
+			{
+				Library = *LibraryPtr;
+			}
+		}
+		if (!Library)
+		{
+			return false;
+		}
+		// A pak mount or unmount changes the components under their own lock.
+		FRWScopeLock ComponentsReadLock(Library->ComponentsMutex, SLT_ReadOnly);
+		return Library->GetNumComponents() > 0;
+	}
+
+	static FString GetSecondaryStackKey(FString const& Name, EShaderPlatform InShaderPlatform)
+	{
+		return FString::Printf(TEXT("%s__FLSwitch_%s"), *Name, *LegacyShaderPlatformToShaderFormat(InShaderPlatform).ToString());
 	}
 #endif // WITH_RUNTIME_FEATURE_LEVEL_SWITCH
 
@@ -2542,6 +2567,11 @@ bool FShaderCodeLibrary::OpenLibraryForPlatform(FString const& Name, FString con
 		bResult = FShaderLibrariesCollection::Impl->OpenLibraryForPlatform(Name, Directory, InShaderPlatform);
 	}
 	return bResult;
+}
+
+bool FShaderCodeLibrary::IsLibraryOpenForPlatform(FString const& Name, EShaderPlatform InShaderPlatform)
+{
+	return FShaderLibrariesCollection::Impl && FShaderLibrariesCollection::Impl->IsLibraryOpenForPlatform(Name, InShaderPlatform);
 }
 #endif // WITH_RUNTIME_FEATURE_LEVEL_SWITCH
 

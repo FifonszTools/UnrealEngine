@@ -3,6 +3,7 @@
 
 #include "MainLoopPlanner.h"
 
+#include "Algo/AllOf.h"
 #include "Async/TaskGraphInterfaces.h"
 #include "Containers/StringConv.h"
 #include "Containers/UnrealString.h"
@@ -119,6 +120,7 @@ void FPlanner::TakeRegistered(const ANSICHAR* After)
 			Add(MakeArrayView(&AutoStep.Step, 1));
 			FEntry& Entry = Steps.Last();
 			Entry.bRegistered = true;
+			Entry.bWaiting = true;
 			Entry.Module = AutoStep.Module;
 			Entry.TakenAfter = After;
 		}
@@ -225,6 +227,47 @@ bool FPlanner::Validate() const
 	return true;
 }
 
+bool FPlanner::StandsFor(const FStep& Step) const
+{
+	return Step.Phase == EPhase::Init || Find(Step.Id, EPhase::Init) == INDEX_NONE;
+}
+
+bool FPlanner::IsAdded(FStepId Id) const
+{
+	return Steps.ContainsByPredicate([this, Id](const FEntry& Step) { return Step.Id == Id && !Step.bWaiting && StandsFor(Step); });
+}
+
+// An id is complete once it is added and what the steps that stand for it require is complete, all the way down. A
+// registered step waits until what it requires is complete, so a step that is added but cannot resolve does not pull it
+// in. Steps are never taken out, so a step that stops waiting does not wait again. Registered steps that require each
+// other wait.
+void FPlanner::MarkWaiting()
+{
+	auto IsComplete = [this](FStepId Id) { return Complete.Contains(Id); };
+	Complete.Reset();
+	// Most plans have no step that waits.
+	if (!Steps.ContainsByPredicate([](const FEntry& Step) { return Step.bWaiting; }))
+	{
+		return;
+	}
+	for (bool bChanged = true; bChanged;)
+	{
+		bChanged = false;
+		for (const FEntry& Step : Steps)
+		{
+			if (!Complete.Contains(Step.Id) && StandsFor(Step) && Algo::AllOf(Steps, [this, Id = Step.Id, &IsComplete](const FEntry& Other) { return !(Other.Id == Id) || !StandsFor(Other) || Algo::AllOf(Other.Requires, IsComplete); }))
+			{
+				Complete.Add(Step.Id);
+				bChanged = true;
+			}
+		}
+	}
+	for (FEntry& Step : Steps)
+	{
+		Step.bWaiting = Step.bWaiting && !Algo::AllOf(Step.Requires, IsComplete);
+	}
+}
+
 // Fills the plan with the candidates in an order that respects their dependencies and otherwise keeps the order they
 // are given in. With bChain, a candidate that declares no order also waits for the previous such candidate.
 bool FPlanner::Sort(TConstArrayView<int32> Candidates, bool bChain, FPlan& Plan) const
@@ -312,20 +355,21 @@ bool FPlanner::Resolve()
 	{
 		return false;
 	}
+	MarkWaiting();
 
 	TArray<FStepId, TInlineAllocator<32>> Ids;
 	for (const FStepId& Id : Required)
 	{
-		if (!Steps.ContainsByPredicate([Id](const FStep& Step) { return Step.Id == Id; }))
+		if (!IsAdded(Id))
 		{
-			UE_MAINLOOP_PLAN_ERROR("Step '%hs' is required but not added", Id.Name);
+			UE_MAINLOOP_PLAN_ERROR("Step '%hs' is required but not added, or waits for a step it requires (see DumpPlan)", Id.Name);
 			return false;
 		}
 		Ids.AddUnique(Id);
 	}
 	for (const FEntry& Step : Steps)
 	{
-		if (Step.bRegistered)
+		if (Step.bRegistered && !Step.bWaiting)
 		{
 			Ids.AddUnique(Step.Id);
 		}
@@ -333,9 +377,9 @@ bool FPlanner::Resolve()
 	for (int32 Index = 0; Index < Ids.Num(); ++Index)
 	{
 		const FStepId Id = Ids[Index];
-		for (const FStep& Step : Steps)
+		for (const FEntry& Step : Steps)
 		{
-			if (Step.Id == Id)
+			if (Step.Id == Id && !Step.bWaiting)
 			{
 				for (const FStepId& Other : Step.Requires)
 				{
@@ -354,12 +398,17 @@ bool FPlanner::Resolve()
 	{
 		Candidates.Add(Planned.Step);
 	}
-	for (int32 Index = 0; Index < Steps.Num(); ++Index)
+	// Registered steps go last, and only their order moves them ahead: what they require must not pull a step of a table
+	// that runs top to bottom ahead of the steps above it.
+	for (bool bRegistered : { false, true })
 	{
-		const FEntry& Step = Steps[Index];
-		if (Step.Phase == EPhase::Init && !Step.bPlanned && (Required.IsEmpty() || Ids.Contains(Step.Id)))
+		for (int32 Index = 0; Index < Steps.Num(); ++Index)
 		{
-			Candidates.Add(Index);
+			const FEntry& Step = Steps[Index];
+			if (Step.Phase == EPhase::Init && Step.bRegistered == bRegistered && !Step.bPlanned && !Step.bWaiting && (Required.IsEmpty() || Ids.Contains(Step.Id)))
+			{
+				Candidates.Add(Index);
+			}
 		}
 	}
 	if (!Sort(Candidates, false, Init))
@@ -391,7 +440,7 @@ bool FPlanner::Resolve()
 	Candidates.Reset();
 	for (int32 Index = 0; Index < Steps.Num(); ++Index)
 	{
-		if (Steps[Index].Phase == EPhase::Update && IsLive(Steps[Index], true))
+		if (Steps[Index].Phase == EPhase::Update && !Steps[Index].bWaiting && IsLive(Steps[Index], true))
 		{
 			Candidates.Add(Index);
 		}
@@ -419,7 +468,7 @@ bool FPlanner::Resolve()
 	Candidates.Reset();
 	for (int32 Index = 0; Index < Steps.Num(); ++Index)
 	{
-		if (Steps[Index].Phase == EPhase::Exit && Find(Steps[Index].Id, EPhase::Init) == INDEX_NONE && IsLive(Steps[Index], true))
+		if (Steps[Index].Phase == EPhase::Exit && !Steps[Index].bWaiting && Find(Steps[Index].Id, EPhase::Init) == INDEX_NONE && IsLive(Steps[Index], true))
 		{
 			Candidates.Add(Index);
 		}
@@ -427,7 +476,7 @@ bool FPlanner::Resolve()
 	for (int32 Position = Init.Num() - 1; Position >= 0; --Position)
 	{
 		const int32 ExitStep = Find(Steps[Init[Position].Step].Id, EPhase::Exit);
-		if (ExitStep != INDEX_NONE && IsLive(Steps[ExitStep], true))
+		if (ExitStep != INDEX_NONE && !Steps[ExitStep].bWaiting && IsLive(Steps[ExitStep], true))
 		{
 			Candidates.Add(ExitStep);
 		}
@@ -444,9 +493,9 @@ bool FPlanner::Resolve()
 		{
 			for (const FStepId& Id : Steps[Planned.Step].Requires)
 			{
-				if (!Steps.ContainsByPredicate([Id](const FStep& Step) { return Step.Id == Id; }))
+				if (!IsAdded(Id))
 				{
-					UE_MAINLOOP_PLAN_ERROR("Step '%hs' requires '%hs', which is not added", Steps[Planned.Step].Id.Name, Id.Name);
+					UE_MAINLOOP_PLAN_ERROR("Step '%hs' requires '%hs', which is not added or waits for a step it requires", Steps[Planned.Step].Id.Name, Id.Name);
 					return false;
 				}
 			}
@@ -523,6 +572,27 @@ void FPlanner::DumpPlan(FStringBuilderBase& Out) const
 
 			Out << TEXT("  ") << FPathViews::GetCleanFilename(WriteToString<260>(Step.File)) << TEXT('(') << Step.Line << TEXT(')')
 				<< (Step.bLate ? TEXT("  late") : TEXT("")) << TEXT('\n');
+		}
+	}
+	// As of the last plan.
+	bool bAnyWaiting = false;
+	for (const FEntry& Step : Steps)
+	{
+		if (Step.bWaiting)
+		{
+			Out << (bAnyWaiting ? TEXT("") : TEXT("Waiting\n"));
+			Out.Appendf(TEXT("     %-20hs %-6s for "), Step.Id.Name, GetPhaseName(Step.Phase));
+			bool bFirst = true;
+			for (const FStepId& Id : Step.Requires)
+			{
+				if (!Complete.Contains(Id))
+				{
+					Out << (bFirst ? TEXT("") : TEXT(",")) << Id.Name;
+					bFirst = false;
+				}
+			}
+			Out << TEXT("  ") << FPathViews::GetCleanFilename(WriteToString<260>(Step.File)) << TEXT('(') << Step.Line << TEXT(")\n");
+			bAnyWaiting = true;
 		}
 	}
 }

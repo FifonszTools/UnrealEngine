@@ -17,7 +17,6 @@ public class ModularTestHub : ModuleRules
 				"CoreUObject",
 				"DesktopPlatform",
 				"Engine",
-				"EngineRuntime", // LaunchLoop.cpp, compiled in through RequiredProgramMainCPPInclude.h
 				"MainLoop",
 				"InputCore",
 				"InstallBundleManager",

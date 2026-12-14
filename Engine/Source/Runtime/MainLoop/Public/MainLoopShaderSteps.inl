@@ -2,12 +2,12 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 // Shaders: the shader types of the linked modules and the cooked shader code libraries. With EngineRuntime's
-// GetGlobalShaderSteps(), which load the cooked global shader map, a render command finds its shaders with
+// registered Steps::GlobalShaders, which loads the cooked global shader map, a render command finds its shaders with
 // TShaderMapRef. Nothing is compiled.
 //
 // Included after MainLoopRenderSteps.inl by the main cpp of a host whose module also depends on RenderCore. The
-// host adds GetShaderSteps() together with GetRenderSteps() and EngineRuntime's GetGlobalShaderSteps(), and requires
-// Steps::GlobalShaders.
+// host adds GetShaderSteps() together with GetRenderSteps(), links EngineRuntime, whose step joins on its own, and
+// requires Steps::GlobalShaders.
 
 #pragma once
 

@@ -16,7 +16,6 @@ public class ChaosVisualDebugger : ModuleRules
 				"Core",
 				"CoreUObject",
 				"Engine",
-				"EngineRuntime", // LaunchLoop.cpp, compiled in through RequiredProgramMainCPPInclude.h
 				"MainLoop",
 				"InputCore",
 				"InstallBundleManager",
