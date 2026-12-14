@@ -179,10 +179,7 @@ TSharedPtr<FJsonObject> ObjectToPersistentJson(FPersistentContext Context, UObje
 {
 	TSharedRef<FJsonObject> JsonObject = MakeShared<FJsonObject>();
 	UClass* Class = Object->GetClass();
-	FString PackageName = Class->GetPackage()->GetName();
-	FString ClassName = Class->GetName();
-	JsonObject->SetField(Persistence::PackageNameKey, MakeShared<FJsonValueString>(PackageName));
-	JsonObject->SetField(Persistence::ClassNameKey, MakeShared<FJsonValueString>(ClassName));
+	JsonObject->SetField(Persistence::ClassNameKey, MakeShared<FJsonValueString>(GetPersistentClassName(*Class)));
 	if (!ToPersistentJson(Context, Class, Object, *JsonObject))
 	{
 		return nullptr;
@@ -465,8 +462,13 @@ static bool FromPersistentJson(
 static UObject* ObjectFromPersistentJson(
 	FPersistentContext Context,
 	const FJsonObject& JsonObject,
-	const UClass* Class)
+	const UClass* DeclaredClass)
 {
+	const UClass* Class = ResolvePersistentObjectClass(JsonObject, *DeclaredClass);
+	if (!Class)
+	{
+		return nullptr;
+	}
 	if (!Class->ClassWithin)
 	{
 		return nullptr;

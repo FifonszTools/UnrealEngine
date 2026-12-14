@@ -14,6 +14,7 @@
 #include "VerseVM/VVMLog.h"
 #include "VerseVM/VVMObject.h"
 #include "VerseVM/VVMObjectPrinting.h"
+#include "VerseVM/VVMPersistence.h"
 #include "VerseVM/VVMPersona.h"
 #include "VerseVM/VVMPlaceholder.h"
 #include "VerseVM/VVMRef.h"

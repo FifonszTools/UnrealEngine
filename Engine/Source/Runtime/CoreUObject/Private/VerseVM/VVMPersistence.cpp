@@ -2,16 +2,31 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "VerseVM/VVMPersistence.h"
+#include "Containers/VersePath.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
 #include "Math/Quat.h"
+#include "HAL/IConsoleManager.h"
+#include "UObject/Class.h"
+#include "UObject/UObjectHash.h"
+#include "VerseVM/VVMJson.h"
+#include "VerseVM/VVMLog.h"
+#include "VerseVM/VVMVerseClass.h"
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 #include "Misc/StringBuilder.h"
 #include "VerseVM/VVMNamedType.h"
+#include "VerseVM/VVMNames.h"
 #endif
 
 namespace Verse
 {
+
+static TAutoConsoleVariable<bool> CVarPersistablePolymorphicLoad(
+	TEXT("verse.PersistablePolymorphicLoad"),
+	true,
+	TEXT("When true, loading a persisted object constructs the persistable subclass named by its `$class_name` instead of always constructing the declared class."
+	"WARNING: This cvar cannot be safely set to false after real shipping persistence data has been written.  That data would be loaded incorrectly."),
+	ECVF_Default);
 
 TOptional<TMap<FJsonObject::FStringType, TSharedPtr<FJsonValue>>> MapFromPersistentJson(const FJsonObject& JsonObject)
 {
@@ -120,5 +135,92 @@ bool IsRotation(const VNamedType& Type)
 	return ScopeName.ToView() == "/Verse.org/SpatialMath/rotation";
 }
 #endif
+
+bool IsPersistablePolymorphicLoadEnabled()
+{
+	return CVarPersistablePolymorphicLoad.GetValueOnAnyThread();
+}
+
+static const UClass* RequireConstructible(const UClass& Class, FStringView ClassName)
+{
+	if (Class.HasAnyClassFlags(CLASS_Abstract))
+	{
+		UE_LOGF(LogVerseVM, Error, "Persisted object names abstract class `%ls` (`$class_name` \"%.*ls\"); it can't be constructed.",
+			*Class.GetPathName(), ClassName.Len(), ClassName.GetData());
+		return nullptr;
+	}
+	return &Class;
+}
+
+FString GetPersistentClassName(const UClass& Class)
+{
+	if (const UVerseClass* VerseClass = Cast<UVerseClass>(&Class))
+	{
+		UE::Core::FVersePath VersePath = VerseClass->GetVersePath();
+		if (VersePath.IsValid())
+		{
+			return ::MoveTemp(VersePath).ToString();
+		}
+	}
+	// Only Verse classes are persistable, so this is unexpected; fall back to the pre-Verse-path format.
+	ensureMsgf(false, TEXT("Persisting an object of class `%s`, which has no Verse path."), *Class.GetPathName());
+	return Class.GetName();
+}
+
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+FUtf8String GetPersistentClassName(const VNamedType& Type)
+{
+	TUtf8StringBuilder<Names::DefaultNameLength> ClassName;
+	Type.AppendScopeName(ClassName);
+	return FUtf8String{ClassName.ToView()};
+}
+#endif
+
+// Finds `DeclaredClass` or a loaded subclass whose Verse path has the key string `ClassKey` (see FVersePath::MakeKeyString),
+// so the Verse domain matches case-insensitively, as FVersePath compares it.
+static const UClass* FindClassByVersePath(FStringView ClassKey, const UClass& DeclaredClass)
+{
+	auto HasVersePath = [ClassKey](const UClass& Class)
+	{
+		const UVerseClass* VerseClass = Cast<UVerseClass>(&Class);
+		return VerseClass && ClassKey.Equals(VerseClass->GetVersePath().ToKeyString(), ESearchCase::CaseSensitive);
+	};
+	if (HasVersePath(DeclaredClass))
+	{
+		return &DeclaredClass;
+	}
+	TArray<UClass*> Subclasses;
+	GetDerivedClasses(&DeclaredClass, Subclasses);
+	for (const UClass* Subclass : Subclasses)
+	{
+		if (HasVersePath(*Subclass))
+		{
+			return Subclass;
+		}
+	}
+	return nullptr;
+}
+
+const UClass* ResolvePersistentObjectClass(const FJsonObject& JsonObject, const UClass& DeclaredClass)
+{
+	// Only saves written since persistable classes could have subclasses name the class by its full Verse path. Older
+	// saves name it relative to its package, or not at all, and can only hold the declared class.
+	FString ClassName;
+	if (!IsPersistablePolymorphicLoadEnabled()
+		|| !JsonObject.TryGetStringField(Persistence::ClassNameKey, ClassName)
+		|| !ClassName.StartsWith(TEXT("/"), ESearchCase::CaseSensitive))
+	{
+		return RequireConstructible(DeclaredClass, ClassName);
+	}
+
+	const UClass* NamedClass = FindClassByVersePath(UE::Core::FVersePath::MakeKeyString(ClassName), DeclaredClass);
+	if (!NamedClass)
+	{
+		UE_LOGF(LogVerseVM, Warning, "Persisted object names class `%ls`, which isn't `%ls` or a loaded subclass of it; loading it as `%ls`.",
+			*ClassName, *DeclaredClass.GetPathName(), *DeclaredClass.GetPathName());
+		return RequireConstructible(DeclaredClass, ClassName);
+	}
+	return RequireConstructible(*NamedClass, ClassName);
+}
 
 } // namespace Verse
