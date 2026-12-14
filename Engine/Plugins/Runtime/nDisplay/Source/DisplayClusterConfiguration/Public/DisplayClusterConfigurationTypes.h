@@ -567,12 +567,9 @@ struct FDisplayClusterConfigurationDataMetaInfo
 /**
  * Main configuration data container of an nDisplay asset (its config) and of each placed stage (root_actor.current_config_data).
  *
- * Script edits: change properties with obj.edit_property(name) (a context manager) or obj.modify_property(name, fn),
- * or wrap writes in `with unreal.ScopedEditorTransaction("..."):`. These record an undo transaction, and for placed
- * nDisplay stages Multi-User replicates it to render nodes. set_editor_property() and attribute assignment alone are
- * neither undoable nor replicated. Edit asset defaults on the asset's config
- * (unreal.get_default_object(bp.generated_class()).current_config_data); stages placed in the level follow in the same
- * transaction unless they override the value (see DisplayClusterConfiguratorEditorSubsystem.get_stage_config_overrides).
+ * Script edits: set asset values with DisplayClusterConfiguratorEditorSubsystem.set_config_property and the like; placed
+ * stages follow unless they override the value (get_stage_config_overrides). Set a placed stage's values with
+ * set_stage_config_property and the like. set_editor_property() alone is neither undoable nor replicated.
  */
 UCLASS(Blueprintable, BlueprintType, PerObjectConfig, config = EditorPerProjectUserSettings)
 class DISPLAYCLUSTERCONFIGURATION_API UDisplayClusterConfigurationData

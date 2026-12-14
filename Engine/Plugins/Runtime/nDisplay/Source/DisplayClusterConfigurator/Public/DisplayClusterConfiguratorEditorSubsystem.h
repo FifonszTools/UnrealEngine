@@ -31,9 +31,9 @@ class UDisplayClusterConfigurationViewport;
  *
  * Every function that changes an asset records one undo transaction, marks the asset dirty, and applies the same change
  * to every stage (DisplayClusterRootActor) of that asset placed in a loaded editor world, inside the same transaction, so
- * Multi-User replicates it to render nodes. To change other config properties from Python, edit the asset's config
- * (unreal.get_default_object(bp.generated_class()).current_config_data) with edit_property() or inside
- * unreal.ScopedEditorTransaction; set_editor_property() alone is not undoable and does not reach render nodes.
+ * Multi-User replicates it to render nodes. Set other config and component properties with the property setters
+ * (SetConfigProperty and the like, or SetStageConfigProperty and the like on one stage); set_editor_property() on the
+ * config is not undoable and does not reach render nodes.
  */
 UCLASS(MinimalAPI)
 class UDisplayClusterConfiguratorEditorSubsystem
@@ -114,7 +114,7 @@ public:
 	UE_API TArray<FString> GetHosts(UDisplayClusterBlueprint* Blueprint);
 
 	/** The Output Mapping layout of a host (name, color, position, size, visibility, lock), created (transacted) if the
-	 *  Output Mapping view never created it. Edit its properties with edit_property. Raises if no node uses Host. */
+	 *  Output Mapping view never created it. Set its properties with SetHostProperty. Raises if no node uses Host. */
 	UFUNCTION(meta = (PythonCallable))
 	UE_API UDisplayClusterConfigurationHostDisplayData* GetHostDisplayData(UDisplayClusterBlueprint* Blueprint, const FString& Host);
 
@@ -129,6 +129,62 @@ public:
 	/** Removes a host and every node on it (the Output Mapping "Delete host" action). Raises if no node uses Host. */
 	UFUNCTION(meta = (PythonCallable))
 	UE_API void RemoveHost(UDisplayClusterBlueprint* Blueprint, const FString& Host);
+
+public:
+	// Property setters (DisplayClusterConfiguratorEditorSubsystem_Properties.cpp)
+	//
+	// PropertyPath is relative to the object named and resolves as in ResetStageConfigToAsset. Value is JSON (json.dumps(x));
+	// a struct may also be its text form ("(X=1,Y=2)"), an enum its name, an object its path. A JSON object sets only the
+	// fields it names; a path ending at a container replaces it, at a map key sets the key (added if missing), at an array
+	// index sets an existing element. Writes what the details panel can edit, BlueprintReadOnly included, and PythonReadWrite
+	// properties, like the details panel, in one transaction; placed stages follow unless they override the value. The current
+	// value is a no-op. Raises on a null Blueprint, an unknown id, a path that doesn't resolve, a read-only (also BlueprintReadOnly
+	// without Edit, or PythonReadOnly) or EditCondition-disabled property, one with its own function (named in the message),
+	// invalid JSON, or a bad value.
+
+	/** Sets a value of the asset's config, e.g. "Cluster.Sync.RenderSyncPolicy.Type". */
+	UFUNCTION(meta = (PythonCallable))
+	UE_API void SetConfigProperty(UDisplayClusterBlueprint* Blueprint, const FString& PropertyPath, const FString& Value);
+
+	/** Sets a value of a cluster node, e.g. "WindowRect". */
+	UFUNCTION(meta = (PythonCallable))
+	UE_API void SetNodeProperty(UDisplayClusterBlueprint* Blueprint, const FString& NodeId, const FString& PropertyPath, const FString& Value);
+
+	/** Sets a value of a viewport, e.g. "RenderSettings.BufferRatio". */
+	UFUNCTION(meta = (PythonCallable))
+	UE_API void SetViewportProperty(UDisplayClusterBlueprint* Blueprint, const FString& ViewportId, const FString& PropertyPath, const FString& Value);
+
+	/** Sets a value of a host's Output Mapping layout (created if missing), e.g. "Color". Raises if no node uses Host. */
+	UFUNCTION(meta = (PythonCallable))
+	UE_API void SetHostProperty(UDisplayClusterBlueprint* Blueprint, const FString& Host, const FString& PropertyPath, const FString& Value);
+
+	/** Sets a value of a component added in this asset or of an editable native one, e.g. an ICVFX camera's
+	 *  "CameraSettings.HiddenICVFXViewports.ItemNames". An unknown name raises and lists the components. */
+	UFUNCTION(meta = (PythonCallable))
+	UE_API void SetComponentProperty(UDisplayClusterBlueprint* Blueprint, const FString& ComponentName, const FString& PropertyPath, const FString& Value);
+
+	// Stage property setters: the same on a placed stage (RootActor), with the stage's details panel rules. The value becomes
+	// a stage override (GetStageConfigOverrides lists it, ResetStageConfigToAsset reverts it); the asset is untouched.
+	// Also raises on a RootActor like ResetStageConfigToAsset does, an EditDefaultsOnly value (the message names the asset
+	// setter), topology, a value the stage's construction script copies from its asset (media, time step), an ICVFX
+	// camera's render order (set_inner_frustum_priority) and a value only scripts can set on a component the construction
+	// script rebuilds (which drops it).
+
+	/** SetConfigProperty on a placed stage's config. */
+	UFUNCTION(meta = (PythonCallable))
+	UE_API void SetStageConfigProperty(ADisplayClusterRootActor* RootActor, const FString& PropertyPath, const FString& Value);
+
+	/** SetNodeProperty on a node of a placed stage. */
+	UFUNCTION(meta = (PythonCallable))
+	UE_API void SetStageNodeProperty(ADisplayClusterRootActor* RootActor, const FString& NodeId, const FString& PropertyPath, const FString& Value);
+
+	/** SetViewportProperty on a viewport of a placed stage. */
+	UFUNCTION(meta = (PythonCallable))
+	UE_API void SetStageViewportProperty(ADisplayClusterRootActor* RootActor, const FString& ViewportId, const FString& PropertyPath, const FString& Value);
+
+	/** A component of the stage that the level editor can edit; construction script components can't be. */
+	UFUNCTION(meta = (PythonCallable))
+	UE_API void SetStageComponentProperty(ADisplayClusterRootActor* RootActor, const FString& ComponentName, const FString& PropertyPath, const FString& Value);
 
 public:
 	// Asset I/O, validation, MPCDI (DisplayClusterConfiguratorEditorSubsystem_Assets.cpp)

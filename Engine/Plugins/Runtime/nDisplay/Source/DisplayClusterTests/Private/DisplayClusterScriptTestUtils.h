@@ -98,6 +98,12 @@ namespace DisplayClusterScriptTestUtils
 	void ExpectUndoRedo(FAutomationTestBase& Test, TFunction<void()> Mutate, TFunction<void()> CheckBefore, TFunction<void()> CheckAfter);
 
 	/**
+	 * Checks that Call (which returns the raised error) raises ExpectedText without recording an undo transaction, and
+	 * runs CheckUnchanged before and after an undo, which reverts only a sentinel transaction recorded first.
+	 */
+	void ExpectRefused(FAutomationTestBase& Test, TFunction<FString()> Call, const FString& ExpectedText, TFunction<void()> CheckUnchanged);
+
+	/**
 	 * Whether the last undoable transaction records Expected, and Expected is a non-template config object
 	 * (UDisplayClusterConfigurationData_Base), actor or actor component. This is the Multi-User replication proxy: the
 	 * nDisplay Multi-User filter (DisplayClusterMultiUserManager.cpp) force-includes non-template config objects, and

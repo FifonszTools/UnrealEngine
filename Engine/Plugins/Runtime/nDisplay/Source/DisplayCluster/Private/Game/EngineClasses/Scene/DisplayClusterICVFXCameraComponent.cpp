@@ -515,7 +515,8 @@ void UDisplayClusterICVFXCameraComponent::SetDepthOfFieldParameters(const FDispl
 		bGenerateNewLUT = true;
 	}
 
-	if (bGenerateNewLUT)
+	// Templates keep no dynamic LUT (see PostEditChangeProperty)
+	if (bGenerateNewLUT && !IsTemplate())
 	{
 		CameraSettings.CameraDepthOfField.UpdateDynamicCompensationLUT();
 	}
@@ -543,9 +544,10 @@ void UDisplayClusterICVFXCameraComponent::PostEditChangeProperty(FPropertyChange
 
 	Super::PostEditChangeProperty(PropertyChangedEvent);
 
+	// A template keeps no dynamic LUT: a rebuilt instance whose CameraSettings differs from the template's loses its own edits
 	FName PropertyName = PropertyChangedEvent.GetPropertyName();
-	if (PropertyName == GET_MEMBER_NAME_CHECKED(FDisplayClusterConfigurationICVFX_CameraDepthOfField, CompensationLUT) ||
-		(PropertyName == GET_MEMBER_NAME_CHECKED(FDisplayClusterConfigurationICVFX_CameraDepthOfField, DepthOfFieldGain) && PropertyChangedEvent.ChangeType != EPropertyChangeType::Interactive))
+	if (!IsTemplate() && (PropertyName == GET_MEMBER_NAME_CHECKED(FDisplayClusterConfigurationICVFX_CameraDepthOfField, CompensationLUT) ||
+		(PropertyName == GET_MEMBER_NAME_CHECKED(FDisplayClusterConfigurationICVFX_CameraDepthOfField, DepthOfFieldGain) && PropertyChangedEvent.ChangeType != EPropertyChangeType::Interactive)))
 	{
 		CameraSettings.CameraDepthOfField.UpdateDynamicCompensationLUT();
 	}

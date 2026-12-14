@@ -47,6 +47,8 @@ public class DisplayClusterConfigurator : ModuleRules
 				"EngineAssetDefinitions",
 				"ImageWrapper",
 				"InputCore",
+				"Json",
+				"JsonUtilities",
 				"Kismet",
 				"KismetCompiler",
 				"MainFrame",

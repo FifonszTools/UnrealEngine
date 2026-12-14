@@ -23,7 +23,8 @@ namespace UE::DisplayCluster::Script::Tests
 	const TCHAR* const ExpectedPythonFunctions =
 		TEXT("{'DisplayClusterConfiguratorEditorSubsystem': 'add_cluster_node remove_cluster_node rename_cluster_node duplicate_cluster_node ")
 		TEXT("set_primary_node add_viewport remove_viewport rename_viewport move_viewport get_viewport get_hosts get_host_display_data ")
-		TEXT("rename_host set_cluster_node_host remove_host export_config export_config_to_string reimport_config validate_config ")
+		TEXT("rename_host set_cluster_node_host remove_host set_config_property set_node_property set_viewport_property set_host_property ")
+		TEXT("set_component_property export_config export_config_to_string reimport_config validate_config ")
 		TEXT("import_mpcdi get_mpcdi_regions get_stage_config_overrides reset_stage_config_to_asset get_upscaler_methods ")
 		TEXT("configure_media_tiles initialize_media_objects', ")
 		TEXT("'DisplayClusterLightCardEditorSubsystem': 'spawn_light_card spawn_chromakey_card get_light_card_type set_light_card_type ")
@@ -165,10 +166,15 @@ void FFoundationScriptSpec::Define()
 				return;
 			}
 
-			// One function per implementation file: _Topology, _Assets, _Stage, _Media
+			// One function per implementation file: _Topology, _Properties, _Assets, _Stage, _Media
 			ExpectRaisesOnNullArguments(Subsystem, TEXT("RemoveClusterNode"), [](DisplayClusterScriptTestUtils::FScriptCallParams& Params)
 			{
 				Params.Set<FString>(TEXT("NodeId"), TEXT("Node_0"));
+			});
+			ExpectRaisesOnNullArguments(Subsystem, TEXT("SetConfigProperty"), [](DisplayClusterScriptTestUtils::FScriptCallParams& Params)
+			{
+				Params.Set<FString>(TEXT("PropertyPath"), TEXT("StageSettings.bEnableInnerFrustums"));
+				Params.Set<FString>(TEXT("Value"), TEXT("true"));
 			});
 			ExpectRaisesOnNullArguments(Subsystem, TEXT("ExportConfigToString"));
 			ExpectRaisesOnNullArguments(Subsystem, TEXT("ResetStageConfigToAsset"), [](DisplayClusterScriptTestUtils::FScriptCallParams& Params)
