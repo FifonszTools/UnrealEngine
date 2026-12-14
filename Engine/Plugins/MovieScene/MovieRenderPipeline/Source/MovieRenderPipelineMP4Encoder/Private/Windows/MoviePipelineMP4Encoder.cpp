@@ -749,7 +749,7 @@ static HRESULT GetVideoStreamEncoderAttributes(IMFAttributes** OutEncoderAttribu
 		}
 		else if (InOptions.EncodingRateControl == EMoviePipelineMP4EncodeRateControlMode::Quality)
 		{
-			// This seems to make very similar results to ConstantQP despite being different code.
+			// The Microsoft H.264 encoder lets AVEncCommonQuality override the explicit QP, even when quality is zero.
 			if (SUCCEEDED(Result))
 			{
 				Result = (*OutEncoderAttributes)->SetUINT32(CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_Quality);
@@ -757,10 +757,6 @@ static HRESULT GetVideoStreamEncoderAttributes(IMFAttributes** OutEncoderAttribu
 			if (SUCCEEDED(Result))
 			{
 				Result = (*OutEncoderAttributes)->SetUINT64(CODECAPI_AVEncVideoEncodeQP, InOptions.CommonConstantRateFactor);
-			}
-			if (SUCCEEDED(Result))
-			{
-				Result = (*OutEncoderAttributes)->SetUINT32(CODECAPI_AVEncCommonQuality, 0);
 			}
 		}
 		else if (InOptions.EncodingRateControl == EMoviePipelineMP4EncodeRateControlMode::ConstantQP)
