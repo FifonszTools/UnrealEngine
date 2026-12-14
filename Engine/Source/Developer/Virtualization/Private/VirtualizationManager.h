@@ -146,10 +146,10 @@ struct FAnalyticsEventAttribute;
 												which case setting this value might help. Zero or negative values will disable the system. 
 												Note: If many pulls are occurring at the same time on many threads a very short network outage might
 												spawn many errors in which case we try to group these errors into a single 'try' so 32 errors on 32
-												threads would not immediately blow past a retry count of 30 for example. [Default=0]
+												threads would not immediately blow past a retry count of 30 for example. [Default=20]
  * UnattendedRetryTimer [int32]					If 'UnattendedRetryCount' is set to a positive value then this value sets how long (in seconds)
  *												the process should wait after a failure is encountered before retrying the pull. Depending on the
-												likely cause of the failure you may want to set this value to several minutes. [Default=0]
+												likely cause of the failure you may want to set this value to several minutes. [Default=60]
  * UnattendedScriptRetryCount [int32]:			How many times to retry pulling payloads after a failure while an interactive editor runs an
  *												operation that cannot prompt (UE::IsRunningUnattendedScript(): a tool call, a save, a thumbnail render).
  *												Checks more often than 'UnattendedRetryCount' because a person is waiting. Zero or negative values
@@ -361,10 +361,10 @@ private:
 	static FString ConnectionHelpUrl;
 
 	/** The number of times to retry pulling when errors are encountered in an unattended process, values <0 disable the system */
-	int32 UnattendedRetryCount = 0;
+	int32 UnattendedRetryCount = 20;
 
 	/** The how long (in seconds) to wait after payload pulling errors before retrying. Does nothing if 'UnattendedRetryCount' is disabled */
-	int32 UnattendedRetryTimer = 0;
+	int32 UnattendedRetryTimer = 60;
 
 	/** The number of times to retry pulling when errors are encountered while an interactive editor runs an operation that cannot prompt, values <=0 disable the system */
 	int32 UnattendedScriptRetryCount = 30;
