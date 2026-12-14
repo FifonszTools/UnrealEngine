@@ -73,10 +73,10 @@ void CloseTick(const FSceneSystemTestWorld& World)
 	}
 }
 
-/** The fog's entity index, which the renderer's fog carries: valid while the component has render state. */
-uint64 GetFogId(const UExponentialHeightFogComponent& Component)
+/** The fog's state stream entity index: valid while the component has render state. */
+int32 GetFogId(const UExponentialHeightFogComponent& Component)
 {
-	return Component.GetStateStreamHandle().IsHandleValid() ? uint64(Component.GetStateStreamHandle().GetEntityIndex()) : MAX_uint64;
+	return Component.GetStateStreamHandle().IsHandleValid() ? int32(Component.GetStateStreamHandle().GetEntityIndex()) : INDEX_NONE;
 }
 
 bool HasCubemap(const FExponentialHeightFogSceneInfo& Fog)
@@ -84,12 +84,18 @@ bool HasCubemap(const FExponentialHeightFogSceneInfo& Fog)
 	return Fog.InscatteringColorCubemap != nullptr;
 }
 
-TArray<FExponentialHeightFogSceneInfo> ReadFogs(const FSceneSystemTestWorld& World)
+/** The renderer's fogs and, at the same index in OutIds, the entity each was built from. */
+TArray<FExponentialHeightFogSceneInfo> ReadFogs(const FSceneSystemTestWorld& World, TArray<int32>* OutIds = nullptr)
 {
 	TArray<FExponentialHeightFogSceneInfo> Fogs;
-	World.ReadRenderThread([&Fogs](FScene& Scene)
+	World.ReadRenderThread([&Fogs, OutIds](FScene& Scene)
 	{
-		Fogs = Scene.GetExtension<FHeightFogSceneExtension>().GetRenderedFogs();
+		const FHeightFogSceneExtension& Extension = Scene.GetExtension<FHeightFogSceneExtension>();
+		Fogs = Extension.GetRenderedFogs();
+		if (OutIds)
+		{
+			*OutIds = Extension.GetRenderedEntityIndices();
+		}
 	});
 	return Fogs;
 }
@@ -99,7 +105,7 @@ using FFogNames = TMap<TWeakObjectPtr<UExponentialHeightFogComponent>, FString>;
 /** The renderer's fogs, in its order, by name; "?" for a fog that is not named. Ids are read now: a re-registered fog gets a new entity. */
 FString ReadFogOrder(const FSceneSystemTestWorld& World, const FFogNames& Names)
 {
-	TMap<uint64, const FString*> NamesById;
+	TMap<int32, const FString*> NamesById;
 	for (const TPair<TWeakObjectPtr<UExponentialHeightFogComponent>, FString>& Pair : Names)
 	{
 		if (const UExponentialHeightFogComponent* Component = Pair.Key.Get())
@@ -107,18 +113,21 @@ FString ReadFogOrder(const FSceneSystemTestWorld& World, const FFogNames& Names)
 			NamesById.Add(GetFogId(*Component), &Pair.Value);
 		}
 	}
+	TArray<int32> Ids;
+	ReadFogs(World, &Ids);
 	TArray<FString> Order;
-	for (const FExponentialHeightFogSceneInfo& Fog : ReadFogs(World))
+	for (const int32 Id : Ids)
 	{
-		const FString* const* Name = NamesById.Find(Fog.Id);
+		const FString* const* Name = NamesById.Find(Id);
 		Order.Add(Name ? **Name : FString(TEXT("?")));
 	}
 	return FString::Join(Order, TEXT(" "));
 }
 
-const FExponentialHeightFogSceneInfo* FindFog(const TArray<FExponentialHeightFogSceneInfo>& Fogs, const UExponentialHeightFogComponent& Component)
+const FExponentialHeightFogSceneInfo* FindFog(const TArray<FExponentialHeightFogSceneInfo>& Fogs, const TArray<int32>& Ids, const UExponentialHeightFogComponent& Component)
 {
-	return Fogs.FindByPredicate([Id = GetFogId(Component)](const FExponentialHeightFogSceneInfo& Fog) { return Fog.Id == Id; });
+	const int32 Index = Ids.Find(GetFogId(Component));
+	return Fogs.IsValidIndex(Index) ? &Fogs[Index] : nullptr;
 }
 
 UExponentialHeightFogComponent* SpawnFog(const FSceneSystemTestWorld& World, const FVector& Location = FVector::ZeroVector)
@@ -131,8 +140,9 @@ UExponentialHeightFogComponent* SpawnFog(const FSceneSystemTestWorld& World, con
 bool ReadSingleFog(FAutomationTestBase& Test, const FSceneSystemTestWorld& World, const UExponentialHeightFogComponent& Component, TOptional<FExponentialHeightFogSceneInfo>& OutFog)
 {
 	World.UpdateScene();
-	const TArray<FExponentialHeightFogSceneInfo> Fogs = ReadFogs(World);
-	if (Fogs.Num() != 1 || Fogs[0].Id != GetFogId(Component))
+	TArray<int32> Ids;
+	const TArray<FExponentialHeightFogSceneInfo> Fogs = ReadFogs(World, &Ids);
+	if (Fogs.Num() != 1 || Ids[0] != GetFogId(Component))
 	{
 		Test.AddError(FString::Printf(TEXT("Expected the component's fog alone in the scene, found %d fogs"), Fogs.Num()));
 		return false;
@@ -1195,9 +1205,10 @@ bool FExponentialHeightFogWorldOriginTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("The component is shifted with the origin"), A->GetComponentLocation().Z, -900.0);
 	World.UpdateScene();
 	TestEqual(TEXT("The update pending across the shift keeps the order"), ReadFogOrder(World, Names), FString(TEXT("A B")));
-	TArray<FExponentialHeightFogSceneInfo> Fogs = ReadFogs(World);
-	const FExponentialHeightFogSceneInfo* FogA = FindFog(Fogs, *A);
-	const FExponentialHeightFogSceneInfo* FogB = FindFog(Fogs, *B);
+	TArray<int32> Ids;
+	TArray<FExponentialHeightFogSceneInfo> Fogs = ReadFogs(World, &Ids);
+	const FExponentialHeightFogSceneInfo* FogA = FindFog(Fogs, Ids, *A);
+	const FExponentialHeightFogSceneInfo* FogB = FindFog(Fogs, Ids, *B);
 	UTEST_NOT_NULL(TEXT("Both fogs are in the scene: FogA"), FogA);
 	UTEST_NOT_NULL(TEXT("Both fogs are in the scene: FogB"), FogB);
 	TestEqual(TEXT("A fog updated after the shift has the shifted height"), FogA->FogData[0].Height, -900.0f);
@@ -1209,9 +1220,9 @@ bool FExponentialHeightFogWorldOriginTest::RunTest(const FString& Parameters)
 	UTEST_TRUE(TEXT("The world origin moves down"), World.GetWorld()->SetNewWorldOrigin(FIntVector(0, 0, 500)));
 	World.UpdateScene();
 	TestEqual(TEXT("Shifting keeps the order"), ReadFogOrder(World, Names), FString(TEXT("A B")));
-	Fogs = ReadFogs(World);
-	FogA = FindFog(Fogs, *A);
-	FogB = FindFog(Fogs, *B);
+	Fogs = ReadFogs(World, &Ids);
+	FogA = FindFog(Fogs, Ids, *A);
+	FogB = FindFog(Fogs, Ids, *B);
 	UTEST_NOT_NULL(TEXT("Both fogs are still in the scene: FogA"), FogA);
 	UTEST_NOT_NULL(TEXT("Both fogs are still in the scene: FogB"), FogB);
 	TestEqual(TEXT("The scene shifts the fog in use"), FogA->FogData[0].Height, -400.0f);
@@ -1220,8 +1231,8 @@ bool FExponentialHeightFogWorldOriginTest::RunTest(const FString& Parameters)
 	B->SetFogDensity(0.2f);
 	World.UpdateScene();
 	TestEqual(TEXT("An update after the shift keeps the order"), ReadFogOrder(World, Names), FString(TEXT("A B")));
-	Fogs = ReadFogs(World);
-	FogB = FindFog(Fogs, *B);
+	Fogs = ReadFogs(World, &Ids);
+	FogB = FindFog(Fogs, Ids, *B);
 	UTEST_NOT_NULL(TEXT("The updated fog is in the scene"), FogB);
 	TestEqual(TEXT("An update after the shift sends the component's shifted height"), FogB->FogData[0].Height, -300.0f);
 	return true;
@@ -1246,16 +1257,17 @@ bool FExponentialHeightFogWorldOriginPrecisionTest::RunTest(const FString& Param
 	World.UpdateScene();
 	UTEST_TRUE(TEXT("The world origin moves up"), World.GetWorld()->SetNewWorldOrigin(FIntVector(0, 0, 16777216)));
 	World.UpdateScene();
-	TArray<FExponentialHeightFogSceneInfo> Fogs = ReadFogs(World);
-	const FExponentialHeightFogSceneInfo* FogA = FindFog(Fogs, *A);
+	TArray<int32> Ids;
+	TArray<FExponentialHeightFogSceneInfo> Fogs = ReadFogs(World, &Ids);
+	const FExponentialHeightFogSceneInfo* FogA = FindFog(Fogs, Ids, *A);
 	UTEST_NOT_NULL(TEXT("The far fog is in the scene"), FogA);
 	TestEqual(TEXT("The shifted height is exact"), FogA->FogData[0].Height, 1.0f, Exact);
 
 	// B leaving the rendered set rebuilds every rendered fog from its stored height.
 	B->SetFogDensity(0.0f);
 	World.UpdateScene();
-	Fogs = ReadFogs(World);
-	FogA = FindFog(Fogs, *A);
+	Fogs = ReadFogs(World, &Ids);
+	FogA = FindFog(Fogs, Ids, *A);
 	UTEST_NOT_NULL(TEXT("The far fog is still in the scene"), FogA);
 	TestEqual(TEXT("A rebuild after the shift keeps the exact height"), FogA->FogData[0].Height, 1.0f, Exact);
 	return true;
@@ -1750,26 +1762,29 @@ bool FExponentialHeightFogSceneRecreatedTest::RunTest(const FString& Parameters)
 	}
 
 	TArray<FExponentialHeightFogSceneInfo> Fogs;
-	UpdateAndReadCurrentScene(*World.GetWorld(), [&Fogs](FScene& Scene)
+	TArray<int32> Ids;
+	UpdateAndReadCurrentScene(*World.GetWorld(), [&Fogs, &Ids](FScene& Scene)
 	{
 		Fogs = Scene.GetExtension<FHeightFogSceneExtension>().GetRenderedFogs();
+		Ids = Scene.GetExtension<FHeightFogSceneExtension>().GetRenderedEntityIndices();
 	});
 	TestEqual(TEXT("The new scene has each fog once"), Fogs.Num(), 2);
-	const FExponentialHeightFogSceneInfo* FogA = FindFog(Fogs, *A);
-	const FExponentialHeightFogSceneInfo* FogB = FindFog(Fogs, *B);
+	const FExponentialHeightFogSceneInfo* FogA = FindFog(Fogs, Ids, *A);
+	const FExponentialHeightFogSceneInfo* FogB = FindFog(Fogs, Ids, *B);
 	UTEST_NOT_NULL(TEXT("Both fogs reach the new scene: FogA"), FogA);
 	UTEST_NOT_NULL(TEXT("Both fogs reach the new scene: FogB"), FogB);
 	TestEqual(TEXT("The update pending as the scene was replaced reaches the new scene"), FogA->FogData[0].Density, 0.3f / 1000.0f, Exact);
 	TestEqual(TEXT("The other fog keeps its height in the new scene"), FogB->FogData[0].Height, 200.0f);
 
-	UExponentialHeightFogComponent* First = Fogs[0].Id == GetFogId(*A) ? A : B;
+	UExponentialHeightFogComponent* First = Ids[0] == GetFogId(*A) ? A : B;
 	First->SetFogDensity(0.2f);
-	UpdateAndReadCurrentScene(*World.GetWorld(), [&Fogs](FScene& Scene)
+	UpdateAndReadCurrentScene(*World.GetWorld(), [&Fogs, &Ids](FScene& Scene)
 	{
 		Fogs = Scene.GetExtension<FHeightFogSceneExtension>().GetRenderedFogs();
+		Ids = Scene.GetExtension<FHeightFogSceneExtension>().GetRenderedEntityIndices();
 	});
 	UTEST_EQUAL(TEXT("The new scene keeps both fogs after an update"), Fogs.Num(), 2);
-	TestEqual(TEXT("An update in the new scene keeps the fog's place"), Fogs[0].Id, GetFogId(*First));
+	TestEqual(TEXT("An update in the new scene keeps the fog's place"), Ids[0], GetFogId(*First));
 	TestEqual(TEXT("An update in the new scene reaches it"), Fogs[0].FogData[0].Density, 0.2f / 1000.0f, Exact);
 	return true;
 }
@@ -1805,8 +1820,9 @@ bool FExponentialHeightFogEditorPropertyChangeTest::RunTest(const FString& Param
 	A->PostEditChangeProperty(Event);
 	World.UpdateScene();
 	TestEqual(TEXT("An edited fog is added back last"), ReadFogOrder(World, Names), FString(TEXT("B A")));
-	const TArray<FExponentialHeightFogSceneInfo> Fogs = ReadFogs(World);
-	const FExponentialHeightFogSceneInfo* FogA = FindFog(Fogs, *A);
+	TArray<int32> Ids;
+	const TArray<FExponentialHeightFogSceneInfo> Fogs = ReadFogs(World, &Ids);
+	const FExponentialHeightFogSceneInfo* FogA = FindFog(Fogs, Ids, *A);
 	UTEST_NOT_NULL(TEXT("The edited fog is in the scene"), FogA);
 	TestEqual(TEXT("The edited fog has the clamped value"), FogA->FogData[0].Density, 10.0f / 1000.0f, Exact);
 	return true;

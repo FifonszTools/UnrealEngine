@@ -153,7 +153,6 @@ class FLumenSceneData;
 class FShadowSceneRenderer;
 class FGlobalShaderMap;
 class FVirtualTextureUpdater;
-class FExponentialHeightFogSceneInfo;
 struct FSceneWithoutWaterTextures;
 struct FHairStrandsVisibilityViews;
 struct FSortedLightSetSceneInfo;

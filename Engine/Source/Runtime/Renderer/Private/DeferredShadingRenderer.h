@@ -39,7 +39,6 @@ class FDistanceFieldCulledObjectBufferParameters;
 class FTileIntersectionParameters;
 class FDistanceFieldAOParameters;
 class UStaticMeshComponent;
-class FExponentialHeightFogSceneInfo;
 class FLumenCardScatterContext;
 struct FAsyncLumenIndirectLightingOutputs;
 namespace LumenRadianceCache

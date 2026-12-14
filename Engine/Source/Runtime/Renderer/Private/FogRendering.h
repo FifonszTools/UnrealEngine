@@ -33,6 +33,67 @@ struct FSceneTextures;
 struct FVolumetricFogIntegrationParameterData;
 struct FSceneWithoutWaterTextures;
 
+/** The properties of a exponential height fog layer which are used for rendering. */
+class FExponentialHeightFogSceneInfo
+{
+public:
+
+	struct FExponentialHeightFogSceneData
+	{
+		float Height;
+		float Density;
+		float HeightFalloff;
+	};
+
+	/** Number of supported individual fog settings on this ExponentialHeightFog */
+	static constexpr int NumFogs = 2;
+
+	FExponentialHeightFogSceneData FogData[NumFogs];
+	float FogMaxOpacity;
+	float StartDistance;
+	float EndDistance;
+	float FogCutoffDistance;
+	FLinearColor FogColor;
+	float DirectionalInscatteringExponent; 
+	float DirectionalInscatteringStartDistance;
+	FLinearColor DirectionalInscatteringColor;
+	/** The cubemap's texture reference, null without a cubemap. The scene extension holds it. */
+	FRHITexture* InscatteringColorCubemap;
+	int32 InscatteringColorCubemapNumMips;
+	float SkyLightCaptureAffectsHeightFogRoughness;
+	float SkyLightCaptureAffectsHeightFogStrength;
+	float InscatteringColorCubemapAngle;
+	float FullyDirectionalInscatteringColorDistance;
+	float NonDirectionalInscatteringColorDistance;
+
+	bool bEnableVolumetricFog;
+	float VolumetricFogScatteringDistribution;
+	FLinearColor VolumetricFogAlbedo;
+	FLinearColor VolumetricFogEmissive;
+	float VolumetricFogExtinctionScale;
+	float VolumetricFogDistance;
+	float VolumetricFogStaticLightingScatteringIntensity;
+	bool bOverrideLightColorsWithFogInscatteringColors;
+	bool bHoldout;
+	bool bRenderInMainPass;
+	bool bVisibleInReflectionCaptures;
+	bool bVisibleInRealTimeSkyCaptures;
+	bool bVisibleInReflections;
+	float VolumetricFogStartDistance;
+	float VolumetricFogNearFadeInDistance;
+
+	bool bEnableFSSS;
+	float FSSSSceneColorScatteringAmountScale;
+	float FSSSSceneColorScatteringAmountPower;
+	float FSSSSpreadScale;
+	float FSSSBlurControl;
+
+	FLinearColor SkyAtmosphereAmbientContributionColorScale;
+
+	/** Derives the rendered values from the component's settings. */
+	FExponentialHeightFogSceneInfo(const UE::StateStream::ExponentialHeightFog::FParametersComponent& Parameters, float Height, FRHITexture* InCubemap, int32 InCubemapNumMips);
+};
+
 /** Each entity binds its index in FHeightFogSceneExtension::RegisteredFogs. */
 DECLARE_STATE_STREAM_SCENE_DATA_ID(UE::StateStream::ExponentialHeightFog::FEntity, int32);
 
@@ -61,6 +122,23 @@ public:
 	{
 		return RenderedFogs;
 	}
+
+#if WITH_DEV_AUTOMATION_TESTS
+	/** The state stream entity index of each rendered fog, in render order. */
+	TArray<int32> GetRenderedEntityIndices() const
+	{
+		TArray<int32> EntityIndices;
+		EntityIndices.SetNumUninitialized(RenderedFogs.Num());
+		for (const FRegisteredFog& Fog : RegisteredFogs)
+		{
+			if (Fog.RenderedIndex != INDEX_NONE)
+			{
+				EntityIndices[Fog.RenderedIndex] = Fog.EntityIndex;
+			}
+		}
+		return EntityIndices;
+	}
+#endif
 
 	/** The fog used for rendering, nullptr when the scene has no fog. */
 	const FExponentialHeightFogSceneInfo* GetPrimary() const
