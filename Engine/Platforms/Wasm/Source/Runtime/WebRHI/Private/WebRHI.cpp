@@ -7,6 +7,7 @@
 #include "WebRHIQueue.h"
 #include "WebRHIReplay.h"
 #include "WebRHIFormats.h"
+#include "WebRHIShaders.h"
 #include "WebShaderCode.h"
 #include "DataDrivenShaderPlatformInfo.h"
 #include "GPUProfiler.h"
@@ -158,6 +159,7 @@ void FWebRHI::InitGlobals()
 
 void FWebRHI::Init()
 {
+	UE::WebRHI::InitComputeLists();
 	InitDevice();
 	FRenderResource::InitPreRHIResources();
 	GIsRHIInitialized = true;

@@ -5,8 +5,17 @@
 #include "WebRHIQueue.h"
 #include "Wasm/WebRHIBrowserDevice.h"
 #include "HAL/IConsoleManager.h"
+#include "Algo/AllOf.h"
+#include "Algo/Compare.h"
+#include "Containers/StringView.h"
+#include "Misc/Char.h"
+#include "Misc/CommandLine.h"
+#include "Misc/ConfigCacheIni.h"
+#include "Misc/Parse.h"
+#include "Misc/StringBuilder.h"
 #include "RHICoreShader.h"
 #include "Serialization/MemoryReader.h"
+#include "String/HexToBytes.h"
 #include "ShaderCore.h"
 
 namespace UE::WebRHI
@@ -238,6 +247,10 @@ FWebGpuShader::~FWebGpuShader()
 	for (const TPair<uint64, WGPUBindGroupLayout>& Layout : Layouts)
 	{
 		wgpuBindGroupLayoutRelease(Layout.Value);
+	}
+	for (const TPair<uint64, WGPUComputePipeline>& Pipeline : ComputePipelines)
+	{
+		wgpuComputePipelineRelease(Pipeline.Value);
 	}
 }
 
@@ -606,14 +619,23 @@ namespace UE::WebRHI
 	static void ReleaseHandle(WGPURenderPipeline Handle) { wgpuRenderPipelineRelease(Handle); }
 	static void ReleaseHandle(WGPUComputePipeline Handle) { wgpuComputePipelineRelease(Handle); }
 
-	static void OnPipelineDone()
+	static bool HasRoomToMakeAhead();
+	static void CountStartedAhead();
+	static void RequeueForListedVariants(FWebGpuComputePipeline* Pipeline);
+
+	static void EndPendingPipeline()
 	{
-		++GNumMadeSinceIdle;
 		if (--GNumPendingPipelines == 0)
 		{
 			UE_CLOGF(GNumMadeSinceIdle >= 64, LogWebRHI, Log, "All %llu pipelines requested ahead are made, %.2f s after start", GNumMadeSinceIdle, FPlatformTime::Seconds() - GStartTime);
 			GNumMadeSinceIdle = 0;
 		}
+	}
+
+	static void OnPipelineDone()
+	{
+		++GNumMadeSinceIdle;
+		EndPendingPipeline();
 	}
 
 	template <typename TPipeline, typename THandle>
@@ -635,9 +657,29 @@ namespace UE::WebRHI
 			const double Seconds = FPlatformTime::ToSeconds64(FPlatformTime::Cycles64() - Pending->StartCycles);
 			UE_CLOGF(Seconds > 2.0, LogWebRHI, Log, "Pipeline %ls took %.1f s to make", *Pending->Name, Seconds);
 			--Owner->NumPending;
-			Owner->PendingKeys.Remove(Pending->Key);
+			constexpr bool bIsCompute = std::is_same_v<TPipeline, FWebGpuComputePipeline>;
+			if constexpr (bIsCompute)
+			{
+				Owner->CS->ComputeVariantsInFlight.Remove(Pending->Key);
+			}
+			else
+			{
+				Owner->PendingKeys.Remove(Pending->Key);
+			}
 			if (Status == WGPUCreatePipelineAsyncStatus_Success && Handle)
 			{
+				if constexpr (bIsCompute)
+				{
+					Owner->KeepForShader(Pending->Key, Handle);
+					// Another state may have made and cached this variant meanwhile; share that one
+					const WGPUComputePipeline* Shared = Owner->CS->ComputePipelines.Find(Pending->Key);
+					if (Shared && *Shared != Handle)
+					{
+						wgpuComputePipelineAddRef(*Shared);
+						ReleaseHandle(Handle);
+						Handle = *Shared;
+					}
+				}
 				if (Owner->bReleased || Owner->Variants.Contains(Pending->Key))
 				{
 					ReleaseHandle(Handle);
@@ -903,52 +945,269 @@ static void DescribeCompute(const FWebGpuShader& CS, const FWebShaderVariant& Va
 	Desc.compute.entryPoint = { CS.Code.EntryPoint.GetData(), size_t(CS.Code.EntryPoint.Len()) };
 }
 
+namespace UE::WebRHI
+{
+	// A [WebRHI] PrewarmComputeVariants entry: the shader's hash, 16 hex digits, then one hex byte per binding override
+	static FString FormatListedVariant(uint64 ShaderHash, TConstArrayView<uint8> Overrides)
+	{
+		TStringBuilder<128> Text;
+		Text.Appendf(TEXT("%016llx:"), ShaderHash);
+		for (const uint8 Override : Overrides)
+		{
+			Text.Appendf(TEXT("%02x"), Override);
+		}
+		return FString(Text.ToView());
+	}
+
+	static bool IsHexText(FStringView Text)
+	{
+		return Algo::AllOf(Text, [](TCHAR Char) { return FChar::IsHexDigit(Char); });
+	}
+
+	// -WebRHIIgnoreComputeLists: a run logs a list line for every compute pipeline made at dispatch, for recording the lists
+	static bool ShouldIgnoreComputeLists()
+	{
+#if UE_BUILD_SHIPPING
+		return false;
+#else
+		static const bool bIgnore = FParse::Param(FCommandLine::Get(), TEXT("WebRHIIgnoreComputeLists"));
+		return bIgnore;
+#endif
+	}
+
+	// [WebRHI] PrewarmComputeVariants, by shader hash
+	static const TMultiMap<uint64, FWebBindingOverrides>& GetListedComputeVariants()
+	{
+		static const TMultiMap<uint64, FWebBindingOverrides> Listed = []()
+		{
+			TMultiMap<uint64, FWebBindingOverrides> Result;
+			if (ShouldIgnoreComputeLists())
+			{
+				return Result;
+			}
+			TArray<FString> Entries;
+			GConfig->GetArray(TEXT("WebRHI"), TEXT("PrewarmComputeVariants"), Entries, GEngineIni);
+			for (const FString& Entry : Entries)
+			{
+				FString HashText;
+				FString OverridesText;
+				if (!Entry.Split(TEXT(":"), &HashText, &OverridesText) || HashText.Len() != 16 || OverridesText.IsEmpty() || OverridesText.Len() % 2 != 0
+					|| !IsHexText(HashText) || !IsHexText(OverridesText))
+				{
+					UE_LOGF(LogWebRHI, Warning, "WebRHI PrewarmComputeVariants: %ls is not <shader hash>:<overrides>", *Entry);
+					continue;
+				}
+				FWebBindingOverrides Overrides;
+				Overrides.SetNumUninitialized(OverridesText.Len() / 2);
+				UE::String::HexToBytes(OverridesText, Overrides.GetData());
+				Result.Add(FCString::Strtoui64(*HashText, nullptr, 16), MoveTemp(Overrides));
+			}
+			return Result;
+		}();
+		return Listed;
+	}
+
+	static bool IsListedComputeVariant(uint64 ShaderHash, TConstArrayView<uint8> Overrides)
+	{
+		for (TMultiMap<uint64, FWebBindingOverrides>::TConstKeyIterator It(GetListedComputeVariants(), ShaderHash); It; ++It)
+		{
+			if (Algo::Compare(It.Value(), Overrides))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	// [WebRHI] PriorityComputeShaders: shaders whose pipelines are made ahead before any other queued pipeline
+	static const TSet<uint64>& GetPriorityComputeShaders()
+	{
+		static const TSet<uint64> Listed = []()
+		{
+			TSet<uint64> Result;
+			if (ShouldIgnoreComputeLists())
+			{
+				return Result;
+			}
+			TArray<FString> Entries;
+			GConfig->GetArray(TEXT("WebRHI"), TEXT("PriorityComputeShaders"), Entries, GEngineIni);
+			for (const FString& Entry : Entries)
+			{
+				if (Entry.Len() != 16 || !IsHexText(Entry))
+				{
+					UE_LOGF(LogWebRHI, Warning, "WebRHI PriorityComputeShaders: %ls is not a shader hash", *Entry);
+					continue;
+				}
+				Result.Add(FCString::Strtoui64(*Entry, nullptr, 16));
+			}
+			return Result;
+		}();
+		return Listed;
+	}
+
+	void InitComputeLists()
+	{
+		GetListedComputeVariants();
+		GetPriorityComputeShaders();
+	}
+}
+
 WGPUComputePipeline FWebGpuComputePipeline::GetPipeline(const FWebShaderVariant& Variant, uint64 Hash, TConstArrayView<uint8> Overrides)
 {
 #if WITH_WEBGPU_DAWN_NATIVE
-	if (PendingKeys.Contains(Hash))
+	if (CS->ComputeVariantsInFlight.Contains(Hash))
 	{
-		GetExecutor().PollUntil([this, Hash]() { return !PendingKeys.Contains(Hash); });
+		GetExecutor().PollUntil([this, Hash]() { return !CS->ComputeVariantsInFlight.Contains(Hash); });
 	}
 #endif
 	if (WGPUComputePipeline* Found = Variants.Find(Hash))
 	{
 		return *Found;
 	}
-	LogLatePipeline(CS->Name, Hash, PendingKeys.Contains(Hash) ? TEXT("still being made") : NumQueued > 0 && Hash == FWebGpuShader::HashOverrides(CS->Defaults, false, *CS) ? TEXT("queued to be made ahead") : *(TEXT("bound formats differ from the shader's defaults: ") + DescribeOverrides(*CS, Overrides)));
+	if (WGPUComputePipeline Made = FindMadeForShader(Hash))
+	{
+		return Made;
+	}
+	const bool bDefaultFormats = Hash == FWebGpuShader::HashOverrides(CS->Defaults, false, *CS);
+	const bool bBeingMade = CS->ComputeVariantsInFlight.Contains(Hash);
+	LogLatePipeline(CS->Name, Hash, bBeingMade ? TEXT("still being made") : NumQueued > 0 && bDefaultFormats ? TEXT("queued to be made ahead") : *(TEXT("bound formats differ from the shader's defaults: ") + DescribeOverrides(*CS, Overrides)));
+	const uint64 ShaderHash = ShaderRef->GetHash().Hash;
+	if (!bDefaultFormats && !bBeingMade)
+	{
+		if (!IsListedComputeVariant(ShaderHash, Overrides))
+		{
+			UE_LOGF(LogWebRHI, Log, "Compute variant to list for %ls: +PrewarmComputeVariants=%ls", *CS->Name, *FormatListedVariant(ShaderHash, Overrides));
+		}
+		else if (NumQueued == 0)
+		{
+			UE_LOGF(LogWebRHI, Log, "Compute variant listed for %ls but not made ahead (failed, or not queued yet)", *CS->Name);
+		}
+		else if (!GetPriorityComputeShaders().Contains(ShaderHash))
+		{
+			UE_LOGF(LogWebRHI, Log, "Compute variant listed for %ls but still queued, shader to list: +PriorityComputeShaders=%016llx", *CS->Name, ShaderHash);
+		}
+		else
+		{
+			UE_LOGF(LogWebRHI, Log, "Compute variant listed for %ls but still queued", *CS->Name);
+		}
+	}
+	else if (bDefaultFormats && !GetPriorityComputeShaders().Contains(ShaderHash))
+	{
+		UE_LOGF(LogWebRHI, Log, "Compute shader to list for %ls: +PriorityComputeShaders=%016llx", *CS->Name, ShaderHash);
+	}
 	const FLabel Label(*CS->Name);
 	WGPUComputePipelineDescriptor Desc = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
 	DescribeCompute(*CS, Variant, Label, Desc);
 	WGPUComputePipeline Pipeline = wgpuDeviceCreateComputePipeline(GetDevice().Device, &Desc);
 	wgpuPipelineLayoutRelease(Desc.layout);
 	Variants.Add(Hash, Pipeline);
+	KeepForShader(Hash, Pipeline);
 	return Pipeline;
+}
+
+WGPUComputePipeline FWebGpuComputePipeline::FindMadeForShader(uint64 Hash)
+{
+	WGPUComputePipeline* Found = CS->ComputePipelines.Find(Hash);
+	if (!Found)
+	{
+		return nullptr;
+	}
+	wgpuComputePipelineAddRef(*Found);
+	Variants.Add(Hash, *Found);
+	return *Found;
+}
+
+void FWebGpuComputePipeline::KeepForShader(uint64 Hash, WGPUComputePipeline Pipeline)
+{
+	if (Pipeline && !CS->ComputePipelines.Contains(Hash))
+	{
+		wgpuComputePipelineAddRef(Pipeline);
+		CS->ComputePipelines.Add(Hash, Pipeline);
+	}
 }
 
 void FWebGpuComputePipeline::CreateAhead(TUniqueFunction<void()>&& Done)
 {
 	const uint64 Hash = FWebGpuShader::HashOverrides(CS->Defaults, false, *CS);
-	if (Variants.Contains(Hash))
+	// Queued again for its listed variants, the default one may still be being made or may have failed
+	const bool bStartedBefore = bStartedAhead;
+	bStartedAhead = true;
+	// Another pipeline state of this shader may be making the default variant already
+	const bool bInFlight = !bStartedBefore && CS->ComputeVariantsInFlight.Contains(Hash);
+	if (bStartedBefore || bInFlight || Variants.Contains(Hash) || FindMadeForShader(Hash))
 	{
-		OnPipelineDone();
+		CreateListedVariantsAhead();
+		if (bStartedBefore)
+		{
+			EndPendingPipeline();
+		}
+		else
+		{
+			OnPipelineDone();
+		}
 		if (Done)
 		{
+#if WITH_WEBGPU_DAWN_NATIVE
+			if (bInFlight)
+			{
+				GetExecutor().PollUntil([this, Hash]() { return !CS->ComputeVariantsInFlight.Contains(Hash); });
+			}
+#endif
 			Done();
 		}
 		return;
 	}
 	++GNumInFlight;
+	StartVariantAhead(Hash, CS->Defaults, MoveTemp(Done));
+	CreateListedVariantsAhead();
+}
+
+void FWebGpuComputePipeline::CreateListedVariantsAhead()
+{
+	const TMultiMap<uint64, FWebBindingOverrides>& Listed = GetListedComputeVariants();
+	int32 Index = 0;
+	for (TMultiMap<uint64, FWebBindingOverrides>::TConstKeyIterator It(Listed, ShaderRef->GetHash().Hash); It; ++It, ++Index)
+	{
+		if (Index < NumListedVariantsTried)
+		{
+			continue;
+		}
+		const FWebBindingOverrides& Overrides = It.Value();
+		if (Overrides.Num() != CS->Defaults.Num())
+		{
+			continue;
+		}
+		const uint64 Hash = FWebGpuShader::HashOverrides(Overrides, false, *CS);
+		if (Variants.Contains(Hash) || CS->ComputeVariantsInFlight.Contains(Hash) || CS->ComputePipelines.Contains(Hash))
+		{
+			continue;
+		}
+		if (!HasRoomToMakeAhead())
+		{
+			NumListedVariantsTried = Index;
+			RequeueForListedVariants(this);
+			return;
+		}
+		CountStartedAhead();
+		++GNumPendingPipelines;
+		++GNumInFlight;
+		StartVariantAhead(Hash, Overrides, {});
+	}
+}
+
+void FWebGpuComputePipeline::StartVariantAhead(uint64 Hash, TConstArrayView<uint8> Overrides, TUniqueFunction<void()>&& Done)
+{
 	FPendingComputePipeline* Pending = new FPendingComputePipeline();
 	Pending->Pipeline = this;
 	Pending->Key = Hash;
 	Pending->Name = CS->Name;
-	PendingKeys.Add(Hash);
+	CS->ComputeVariantsInFlight.Add(Hash);
 	Pending->Done = MoveTemp(Done);
 	++NumPending;
 	GetExecutor().BeginPendingCallback();
 	const FLabel Label(*CS->Name);
 	WGPUComputePipelineDescriptor Desc = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
-	DescribeCompute(*CS, CS->GetVariant(CS->Defaults), Label, Desc);
+	DescribeCompute(*CS, CS->GetVariant(Overrides), Label, Desc);
 	WGPUCreateComputePipelineAsyncCallbackInfo Callback = WGPU_CREATE_COMPUTE_PIPELINE_ASYNC_CALLBACK_INFO_INIT;
 	Callback.mode = ExecutorCallbackMode;
 	Callback.userdata1 = Pending;
@@ -962,13 +1221,31 @@ void FWebGpuComputePipeline::CreateAhead(TUniqueFunction<void()>&& Done)
 
 namespace UE::WebRHI
 {
+	// A compute pipeline queued again for its listed variants is counted as made ahead only once
+	template <typename TPipeline>
+	static bool WasStartedAhead(const TPipeline* Pipeline)
+	{
+		if constexpr (std::is_same_v<TPipeline, FWebGpuComputePipeline>)
+		{
+			return Pipeline->bStartedAhead;
+		}
+		else
+		{
+			return false;
+		}
+	}
+
 	template <typename TPipeline>
 	static void TimeCreateAhead(TPipeline* Pipeline, TUniqueFunction<void()>&& Done)
 	{
+		const bool bStartedBefore = WasStartedAhead(Pipeline);
 		const uint64 Start = FPlatformTime::Cycles64();
 		Pipeline->CreateAhead(MoveTemp(Done));
 		GMadeAheadCycles += FPlatformTime::Cycles64() - Start;
-		++GNumMadeAhead;
+		if (!bStartedBefore)
+		{
+			++GNumMadeAhead;
+		}
 	}
 
 	static TAutoConsoleVariable<int32> CVarPipelinesAheadPerFrame(
@@ -981,13 +1258,29 @@ namespace UE::WebRHI
 		4,
 		TEXT("Pipelines made ahead that are not waited for: how many may be in flight at once"));
 
-	struct FQueuedPipeline
+	template <typename TPipeline>
+	struct TPipelineQueue
 	{
-		FWebGpuGraphicsPipeline* Graphics = nullptr;
-		FWebGpuComputePipeline* Compute = nullptr;
+		TArray<TPipeline*> Pipelines;
+		int32 First = 0;
+
+		bool IsEmpty() const { return First == Pipelines.Num(); }
+
+		TPipeline* Pop()
+		{
+			TPipeline* Pipeline = Pipelines[First++];
+			if (IsEmpty())
+			{
+				Pipelines.Reset();
+				First = 0;
+			}
+			return Pipeline;
+		}
 	};
-	static TArray<FQueuedPipeline> GQueuedPipelines;
-	static int32 GFirstQueued = 0;
+	// Started in this order: [WebRHI] PriorityComputeShaders ones, other compute ones, then graphics ones
+	static TPipelineQueue<FWebGpuComputePipeline> GQueuedPriorityCompute;
+	static TPipelineQueue<FWebGpuComputePipeline> GQueuedCompute;
+	static TPipelineQueue<FWebGpuGraphicsPipeline> GQueuedGraphics;
 	static int32 GNumStartedThisFrame = 0;
 
 	/** Removes one queued request for the pipeline; deletes a released pipeline that has no other request left. Returns whether the pipeline is still wanted. */
@@ -1012,9 +1305,17 @@ namespace UE::WebRHI
 	template <typename TPipeline>
 	static void StartQueued(TPipeline* Pipeline)
 	{
+		const bool bStartedBefore = WasStartedAhead(Pipeline);
 		if (!TakeQueued(Pipeline))
 		{
-			OnPipelineDone();
+			if (bStartedBefore)
+			{
+				EndPendingPipeline();
+			}
+			else
+			{
+				OnPipelineDone();
+			}
 			return;
 		}
 
@@ -1030,47 +1331,78 @@ namespace UE::WebRHI
 
 		const int32 PerFrame = FMath::Max(CVarPipelinesAheadPerFrame.GetValueOnAnyThread(), 1);
 		const int32 InFlight = FMath::Max(CVarPipelinesAheadInFlight.GetValueOnAnyThread(), 1);
-		for (; GNumStartedThisFrame < PerFrame && GNumInFlight < InFlight && GFirstQueued < GQueuedPipelines.Num(); ++GNumStartedThisFrame)
+		// Counted before it starts, so its listed variants see the budget it takes
+		while (GNumStartedThisFrame < PerFrame && GNumInFlight < InFlight)
 		{
-			const FQueuedPipeline Queued = GQueuedPipelines[GFirstQueued++];
-			if (Queued.Graphics)
+			TPipelineQueue<FWebGpuComputePipeline>& ComputeQueue = GQueuedPriorityCompute.IsEmpty() ? GQueuedCompute : GQueuedPriorityCompute;
+			if (!ComputeQueue.IsEmpty())
 			{
-				StartQueued(Queued.Graphics);
+				FWebGpuComputePipeline* Pipeline = ComputeQueue.Pop();
+				// One queued again only starts listed variants, which count themselves
+				if (!WasStartedAhead(Pipeline))
+				{
+					++GNumStartedThisFrame;
+				}
+				StartQueued(Pipeline);
+			}
+			else if (!GQueuedGraphics.IsEmpty())
+			{
+				++GNumStartedThisFrame;
+				StartQueued(GQueuedGraphics.Pop());
 			}
 			else
 			{
-				StartQueued(Queued.Compute);
+				break;
 			}
 		}
-		if (GFirstQueued == GQueuedPipelines.Num())
+	}
+
+	template <typename TPipeline>
+	static void DropQueue(TPipelineQueue<TPipeline>& Queue)
+	{
+		for (TPipeline* Pipeline : MakeArrayView(Queue.Pipelines).RightChop(Queue.First))
 		{
-			GQueuedPipelines.Reset();
-			GFirstQueued = 0;
+			TakeQueued(Pipeline);
+			--GNumPendingPipelines;
 		}
+
+		Queue.Pipelines.Empty();
+		Queue.First = 0;
 	}
 
 	void DropQueuedPipelines()
 	{
-		for (const FQueuedPipeline& Queued : MakeArrayView(GQueuedPipelines).RightChop(GFirstQueued))
-		{
-			if (Queued.Graphics)
-			{
-				TakeQueued(Queued.Graphics);
-			}
-			else
-			{
-				TakeQueued(Queued.Compute);
-			}
-
-			--GNumPendingPipelines;
-		}
-
-		GQueuedPipelines.Empty();
-		GFirstQueued = 0;
+		DropQueue(GQueuedPriorityCompute);
+		DropQueue(GQueuedCompute);
+		DropQueue(GQueuedGraphics);
 	}
 
-	static void Queue(FWebGpuGraphicsPipeline* Pipeline) { GQueuedPipelines.Add({ Pipeline, nullptr }); }
-	static void Queue(FWebGpuComputePipeline* Pipeline) { GQueuedPipelines.Add({ nullptr, Pipeline }); }
+	static void Queue(FWebGpuGraphicsPipeline* Pipeline) { GQueuedGraphics.Pipelines.Add(Pipeline); }
+	static void Queue(FWebGpuComputePipeline* Pipeline)
+	{
+		const bool bPriority = GetPriorityComputeShaders().Contains(Pipeline->ShaderRef->GetHash().Hash);
+		(bPriority ? GQueuedPriorityCompute : GQueuedCompute).Pipelines.Add(Pipeline);
+	}
+
+	static bool HasRoomToMakeAhead()
+	{
+		return GNumInFlight < FMath::Max(CVarPipelinesAheadInFlight.GetValueOnAnyThread(), 1)
+			&& GNumStartedThisFrame < FMath::Max(CVarPipelinesAheadPerFrame.GetValueOnAnyThread(), 1);
+	}
+
+	static void CountStartedAhead()
+	{
+		++GNumStartedThisFrame;
+	}
+
+	// Queues a compute pipeline again, so its listed variants that found no room start once there is room
+	static void RequeueForListedVariants(FWebGpuComputePipeline* Pipeline)
+	{
+		++GNumPendingPipelines;
+		++Pipeline->NumQueued;
+		++Pipeline->NumPending;
+		Queue(Pipeline);
+	}
 
 	// Natively, creating a pipeline state returns once its pipeline exists, so the engine's precache completion means the pipeline
 	// is ready. Nothing waits where the device thread could itself be waiting on the waiting thread: in the browser the main thread

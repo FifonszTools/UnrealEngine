@@ -32,6 +32,10 @@ struct FWebGpuShader
 
 	TMap<uint64, WGPUShaderModule> Modules;
 	TMap<uint64, WGPUBindGroupLayout> Layouts;
+	// Compute pipelines made for this shader, by variant, shared by its pipeline states
+	TMap<uint64, WGPUComputePipeline> ComputePipelines;
+	// Variants being made ahead for any of this shader's pipeline states, so another state neither starts nor reports them again
+	TSet<uint64> ComputeVariantsInFlight;
 
 	~FWebGpuShader();
 
@@ -132,15 +136,22 @@ struct FWebGpuComputePipeline
 	TRefCountPtr<FRHIShader> ShaderRef;
 	FWebGpuShader* CS = nullptr;
 	TMap<uint64, WGPUComputePipeline> Variants;
-	TSet<uint64> PendingKeys;
 	int32 NumPending = 0;
 	int32 NumQueued = 0;
 	bool bReleased = false;
+	// Queued again for listed variants that found no room: it neither remakes a failed variant nor counts again as made ahead
+	bool bStartedAhead = false;
+	int32 NumListedVariantsTried = 0;
 
 	~FWebGpuComputePipeline();
 
 	WGPUComputePipeline GetPipeline(const FWebShaderVariant& Variant, uint64 Hash, TConstArrayView<uint8> Overrides);
 	void CreateAhead(TUniqueFunction<void()>&& Done);
+	// Starts the variants [WebRHI] PrewarmComputeVariants lists for this shader within the budgets; queues itself again for the rest
+	void CreateListedVariantsAhead();
+	void StartVariantAhead(uint64 Hash, TConstArrayView<uint8> Overrides, TUniqueFunction<void()>&& Done);
+	WGPUComputePipeline FindMadeForShader(uint64 Hash);
+	void KeepForShader(uint64 Hash, WGPUComputePipeline Pipeline);
 };
 
 class FWebRHIGraphicsPipelineState final : public FRHIGraphicsPipelineState
@@ -167,6 +178,8 @@ public:
 namespace UE::WebRHI
 {
 	FWebGpuShader* CreateGpuShader(TConstArrayView<uint8> Code, EShaderFrequency Frequency, FRHIShader* Shader);
+	// Reads the [WebRHI] compute lists once; later lookups only read them
+	void InitComputeLists();
 	void LogFormatFallback(const FWebGpuShader& Shader, int32 BindingIndex, EWebTexelFormat Bound);
 	WGPUBindGroupLayout GetEmptyBindGroupLayout();
 	// Pipelines queued or being made asynchronously, and pipelines a draw or dispatch needed before they were made ahead of time
