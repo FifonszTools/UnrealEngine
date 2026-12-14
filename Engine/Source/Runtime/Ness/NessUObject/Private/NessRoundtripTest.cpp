@@ -20,7 +20,7 @@
 #include "NessUObjectDiffInternal.h"
 #include "NessUObjectDynamicIdsInternal.h"
 #include "NessUObjectGlobals.h"
-#include "NessUObjectHooks.h"
+#include "NessLoadingHooks.h"
 #include "NessUObjectLoad.h"
 #include "NessUObjectMetaBindingsInternal.h"
 #include "NessUObjectPacketInternal.h"

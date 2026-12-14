@@ -3,16 +3,7 @@
 
 #pragma once
 
-#include "Ness/NessUObjectHooksInternal.h"
-
-namespace Ness::UE
-{
-
-enum class EHookMode : uint8 { None, All, Bind, Load, Save };
-
-bool IsNessCommandlineEnabled();
-
-} // namespace Ness::UE
+#include "NessUObjectHooks.h"
 
 #if UE_WITH_NESS
 
@@ -25,8 +16,6 @@ class UObject;
 
 namespace Ness::UE
 {
-
-void SetEngineHooks(EHookMode Mode);
 
 class FLoadingHooks
 {
