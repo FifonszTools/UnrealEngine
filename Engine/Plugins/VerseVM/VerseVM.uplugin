@@ -16,20 +16,9 @@
 	"SupportedPrograms": [],
 	"Modules": [
 		{
-			"Name": "VerseVMCodeGen",
-			"Type": "RuntimeAndProgram",
-			"LoadingPhase": "None"
-		},
-		{
 			"Name": "VerseVMSocketDebugger",
 			"Type": "RuntimeAndProgram",
 			"LoadingPhase": "None"
-		}
-	],
-	"Plugins": [
-		{
-			"Name": "PlatformCrypto",
-			"Enabled": true
 		}
 	],
 	"IsExperimentalVersion": false
