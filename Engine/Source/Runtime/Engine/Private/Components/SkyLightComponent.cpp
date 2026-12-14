@@ -68,7 +68,8 @@ static bool SkipStaticSkyLightCapture(USkyLightComponent& SkyLight)
 	// In this case only a "lighting build" will result in usable lighting on any objects.
 	// One exception however is when ray tracing is enabled as light mobility is not relevant to ray tracing effects, many still requiring information from the sky light even if it is static.
 	// Lumen also operates on static skylights and may be enabled when either Ray Tracing or Mesh Distance Fields are supported for the project
-	return SkyLight.HasStaticLighting() && !IsRayTracingEnabled() && !DoesProjectSupportDistanceFields();
+	// Without an initialized RHI ray tracing is never allowed, and IsRayTracingEnabled() may not be asked.
+	return SkyLight.HasStaticLighting() && !(GIsRHIInitialized && IsRayTracingEnabled()) && !DoesProjectSupportDistanceFields();
 }
 
 FAutoConsoleCommandWithWorld CaptureConsoleCommand(
@@ -668,7 +669,7 @@ bool USkyLightComponent::CanEditChange(const FProperty* InProperty) const
 
 		if (FCString::Strcmp(*PropertyName, TEXT("CastRaytracedShadow")) == 0)
 		{
-			return IsRayTracingEnabled();
+			return GIsRHIInitialized && IsRayTracingEnabled();
 		}
 	}
 

@@ -6,6 +6,7 @@
 #include "DataDrivenShaderPlatformInfo.h"
 #include "HAL/IConsoleManager.h"
 #include "RenderUtils.h"
+#include "RHIGlobals.h"
 
 bool DoesPlatformSupportDistanceFields(const FStaticShaderPlatform Platform)
 {
@@ -19,5 +20,5 @@ bool DoesProjectSupportDistanceFields()
 
 	return DoesPlatformSupportDistanceFields(GMaxRHIShaderPlatform)
 		&& CVarGenerateDF && CVarGenerateDF->GetValueOnAnyThread() != 0
-		&& ((CVarDFIfNoHWRT && CVarDFIfNoHWRT->GetValueOnAnyThread() != 0) || !IsRayTracingAllowed());
+		&& ((CVarDFIfNoHWRT && CVarDFIfNoHWRT->GetValueOnAnyThread() != 0) || !GIsRHIInitialized || !IsRayTracingAllowed());
 }

@@ -38,6 +38,7 @@
 #include "ModuleDescriptor.h"
 #include "PluginDescriptor.h"
 #include "PluginReferenceDescriptor.h"
+#include "InputCoreTypes.h"
 #include "Internationalization/PackageLocalizationManager.h"
 #include "Internationalization/TextLocalizationManagerGlobals.h"
 #include "MeshCardBuild.h"
@@ -594,6 +595,11 @@ void FFuel::Startup(const FString& InCmdLine, UE::Fuel::EFuelBootMode Mode)
 
 	GIsEditor = true;
 	LOG_TIME("editor flags");
+
+	// A full editor fills the input key tables when it creates its Slate application, which Fuel never does.
+	// Blueprint input key nodes look them up while their Blueprint loads or is indexed for search.
+	EKeys::Initialize();
+	LOG_TIME("input keys");
 
 	// Engine object, for the code that dereferences GEngine/GEditor unconditionally, and the place to hang
 	// on-demand initialization off the engine's own entry points. It goes here because both paths that build
