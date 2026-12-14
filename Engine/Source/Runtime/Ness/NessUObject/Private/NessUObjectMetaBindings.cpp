@@ -16,6 +16,7 @@
 #include "UObject/UnrealType.h"
 
 #if WITH_EDITOR
+#include "Blueprint/BlueprintSupport.h"
 #include "StructUtils/UserDefinedStructEditorUtils.h"
 #endif
 
@@ -257,14 +258,9 @@ void FClassPropertyBinding::Load(FClassProperty& Dst, FStructLoadView Src, ECust
 {
 	FMemberLoader Members(Src);
 	TryLoadSuper(&Dst, Members);
-	LoadStruct(&Dst.MetaClass, Members.GrabStruct());
-	// Todo: AddReferencingProperty requires private header "UObject/LinkerPlaceholderClass.h"
-	// #if USE_CIRCULAR_DEPENDENCY_LOAD_DEFERRING
-	// 	if (ULinkerPlaceholderClass* PlaceholderClass = Cast<ULinkerPlaceholderClass>(Dst.MetaClass))
-	// 	{
-	// 		PlaceholderClass->AddReferencingProperty(&Dst);
-	// 	}
-	// #endif
+	TObjectPtr<UClass> MetaClass;
+	LoadStruct(&MetaClass, Members.GrabStruct());
+	Dst.SetMetaClass(MetaClass);
 	check(!Members.HasMore());
 }
 
@@ -284,7 +280,9 @@ void FInterfacePropertyBinding::Load(FInterfaceProperty& Dst, FStructLoadView Sr
 {
 	FMemberLoader Members(Src);
 	TryLoadSuper(&Dst, Members);
-	LoadStruct(&Dst.InterfaceClass, Members.GrabStruct());
+	TObjectPtr<UClass> InterfaceClass;
+	LoadStruct(&InterfaceClass, Members.GrabStruct());
+	Dst.SetInterfaceClass(InterfaceClass);
 	check(!Members.HasMore());
 }
 
@@ -304,7 +302,9 @@ void FObjectPropertyBaseBinding::Load(FObjectPropertyBase& Dst, FStructLoadView 
 {
 	FMemberLoader Members(Src);
 	TryLoadSuper(&Dst, Members);
-	LoadStruct(&Dst.PropertyClass, Members.GrabStruct());
+	TObjectPtr<UClass> PropertyClass;
+	LoadStruct(&PropertyClass, Members.GrabStruct());
+	Dst.SetPropertyClass(PropertyClass);
 	check(!Members.HasMore());
 }
 
@@ -324,7 +324,9 @@ void FSoftClassPropertyBinding::Load(FSoftClassProperty& Dst, FStructLoadView Sr
 {
 	FMemberLoader Members(Src);
 	TryLoadSuper(&Dst, Members);
-	LoadStruct(&Dst.MetaClass, Members.GrabStruct());
+	TObjectPtr<UClass> MetaClass;
+	LoadStruct(&MetaClass, Members.GrabStruct());
+	Dst.SetMetaClass(MetaClass);
 	check(!Members.HasMore());
 }
 
@@ -367,7 +369,9 @@ void FDelegatePropertyBinding::Load(FDelegateProperty& Dst, FStructLoadView Src,
 {
 	FMemberLoader Members(Src);
 	TryLoadSuper(&Dst, Members);
-	LoadStruct(&Dst.SignatureFunction, Members.GrabStruct());
+	TObjectPtr<UFunction> SignatureFunction;
+	LoadStruct(&SignatureFunction, Members.GrabStruct());
+	Dst.SetSignatureFunction(SignatureFunction);
 	check(!Members.HasMore());
 }
 
@@ -387,7 +391,9 @@ void FMulticastDelegatePropertyBinding::Load(FMulticastDelegateProperty& Dst, FS
 {
 	FMemberLoader Members(Src);
 	TryLoadSuper(&Dst, Members);
-	LoadStruct(&Dst.SignatureFunction, Members.GrabStruct());
+	TObjectPtr<UFunction> SignatureFunction;
+	LoadStruct(&SignatureFunction, Members.GrabStruct());
+	Dst.SetSignatureFunction(SignatureFunction);
 	check(!Members.HasMore());
 }
 
@@ -1350,6 +1356,16 @@ void FUserDefinedStructDefaultInstanceBinding::Load(UUserDefinedStruct& Dst, FSt
 	DefaultInstance.Recreate(&Dst);
 	check(DefaultInstance.IsValid());
 	LoadStruct(DefaultInstance.GetStructMemory(), Members.GrabStruct());
+#if WITH_EDITOR
+	// Ness loads the default instance by schema and never runs FProperty::SerializeItem, so the linker placeholder
+	// registrations it makes on the spot (e.g. FObjectPropertyBase::SerializeItem) are missing. Walk the loaded
+	// properties after the fact to register them, so placeholders get replaced when the deferred dependencies resolve.
+	{
+		uint8* StructData = DefaultInstance.GetStructMemory();
+		FScopedPlaceholderRawContainerTracker TrackStruct(StructData);
+		FBlueprintSupport::RegisterDeferredDependenciesInStruct(&Dst, StructData);
+	}
+#endif
 
 	Dst.UpdateStructFlags();
 #if WITH_EDITOR
