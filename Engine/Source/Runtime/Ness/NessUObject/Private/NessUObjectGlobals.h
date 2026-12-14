@@ -5,6 +5,7 @@
 
 #include "NessUObjectRuntime.h"
 #include "Containers/Set.h"
+#include "Async/SharedMutex.h"
 #include "Templates/UniquePtr.h"
 
 namespace Ness::UE
@@ -34,6 +35,8 @@ struct FGlobals
 	//Upgrade::FHistory			Upgrades;
 
 	TUniquePtr<FPropertyBindingFactories>	Factories;
+	mutable ::UE::FSharedMutex				Lock;
+	mutable ::UE::FSharedMutex				PendingLock;
 };
 extern FGlobals GUE;
 

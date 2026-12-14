@@ -6,9 +6,12 @@
 #include "NessBindStruct.h"
 #include "NessLog.h"
 #include "NessPropertyBindingFactories.h"
+#include "NessThreadCheck.h"
 #include "NessUObjectDynamicIdsInternal.h"
 #include "NessUObjectGlobals.h"
 #include "Logging/StructuredLog.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 #include "StructUtils/UserDefinedStruct.h"
 #include "UObject/Class.h"
 
@@ -405,6 +408,79 @@ FStaticRegistrations& FDefaultRuntime::GetStaticRegistrations()
 FBindContext FDefaultRuntime::MakeBindContext()
 {
 	return MakeBindContext(GUE.Customs);
+}
+
+static thread_local EGUELock TlsGUELock = EGUELock::None;
+
+bool AreGUELocksBypassed()
+{
+#if NESS_THREAD_CHECKS
+	static const bool bBypassed = FParse::Param(FCommandLine::Get(), TEXT("NessThreadCheckNoLocks"));
+	return bBypassed;
+#else
+	return false;
+#endif
+}
+
+static void AcquireGUELock(EGUELock Mode)
+{
+	if (AreGUELocksBypassed())
+	{
+		return;
+	}
+	if (Mode == EGUELock::Read)
+	{
+		GUE.Lock.LockShared();
+	}
+	else
+	{
+		GUE.Lock.Lock();
+	}
+}
+
+static void ReleaseGUELock(EGUELock Mode)
+{
+	if (AreGUELocksBypassed())
+	{
+		return;
+	}
+	if (Mode == EGUELock::Read)
+	{
+		GUE.Lock.UnlockShared();
+	}
+	else
+	{
+		GUE.Lock.Unlock();
+	}
+}
+
+FGUELockScope::FGUELockScope(EGUELock InMode)
+: Mode(InMode)
+{
+	check(InMode != EGUELock::None);
+	if (UNLIKELY(TlsGUELock != EGUELock::None))
+	{
+		UE_LOGFMT(LogNessUObject, Fatal, "GUE.Lock is neither recursive nor upgradable and this thread already holds it for {Held}, requested {Requested}",
+			TlsGUELock == EGUELock::Read ? TEXT("read") : TEXT("write"), Mode == EGUELock::Read ? TEXT("read") : TEXT("write"));
+	}
+	AcquireGUELock(Mode);
+	TlsGUELock = Mode;
+}
+
+FGUELockScope::~FGUELockScope()
+{
+	TlsGUELock = EGUELock::None;
+	ReleaseGUELock(Mode);
+}
+
+bool IsGUELockHeld()
+{
+	return TlsGUELock != EGUELock::None;
+}
+
+bool IsGUEWriteLockHeld()
+{
+	return TlsGUELock == EGUELock::Write;
 }
 
 FBindContext FDefaultRuntime::MakeBindContext(const FCustomBindings& Customs)

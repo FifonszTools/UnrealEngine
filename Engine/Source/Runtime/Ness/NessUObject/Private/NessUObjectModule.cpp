@@ -12,6 +12,7 @@
 #include "NessUObjectGlobals.h"
 #include "NessUObjectHooks.h"
 #include "NessUObjectMetaBindingsInternal.h"
+#include "NessUObjectRuntime.h"
 #include "NessVisualize.h"
 #include "Ness/NessUObjectHooksInternal.h"
 #include "Containers/Array.h"
@@ -172,6 +173,31 @@ static void PatchUeLoadSaveSettings()
 		Var->Set(true);
 	}
 }
+
+class FPendingLockScope
+{
+public:
+	UE_NONCOPYABLE(FPendingLockScope);
+	FPendingLockScope()
+		: bLocked(!AreGUELocksBypassed())
+	{
+		if (bLocked)
+		{
+			GUE.PendingLock.Lock();
+		}
+	}
+
+	~FPendingLockScope()
+	{
+		if (bLocked)
+		{
+			GUE.PendingLock.Unlock();
+		}
+	}
+
+private:
+	bool bLocked;
+};
 
 class FNessBindingCapture
 {

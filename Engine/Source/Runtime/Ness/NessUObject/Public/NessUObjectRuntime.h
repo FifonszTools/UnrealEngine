@@ -91,6 +91,23 @@ enum class EMemberFlags : uint8
 };
 ENUM_CLASS_FLAGS(EMemberFlags);
 
+enum class EGUELock : uint8 { None, Read, Write };
+
+class FGUELockScope
+{
+public:
+	UE_NONCOPYABLE(FGUELockScope);
+	UE_API explicit FGUELockScope(EGUELock InMode);
+	UE_API			~FGUELockScope();
+
+private:
+	EGUELock		Mode;
+};
+
+UE_API bool AreGUELocksBypassed();
+UE_API bool IsGUELockHeld();
+UE_API bool IsGUEWriteLockHeld();
+
 struct FDefaultRuntime
 {
 	using Ids = FIds;
