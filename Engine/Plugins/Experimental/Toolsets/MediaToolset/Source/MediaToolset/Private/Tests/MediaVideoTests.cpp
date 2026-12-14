@@ -562,7 +562,7 @@ void FMediaVideoRequestSpec::Define()
 		// A decode run on, or awaited by, the game thread lands inside one pump, so the longest
 		// one is the measurement that answers the claim. The editor's own work is spread across
 		// every pump in the run and so does not accumulate into it.
-		TestTrue(TEXT("No single pump covers a simulated decode"), LongestPumpSeconds < 0.100);
+		TestTrue(TEXT("No single pump covers a simulated decode"), LongestPumpSeconds < (USING_ADDRESS_SANITISER ? 0.300 : 0.100));
 	});
 
 	It("Settles promptly as an error when cancelled before its worker starts.", [this]()
