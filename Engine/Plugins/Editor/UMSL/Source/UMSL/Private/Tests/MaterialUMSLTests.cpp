@@ -1440,7 +1440,7 @@ bool FMaterialUMSLVocabularyTest::RunTest(const FString& Parameters)
 	TMap<FString, FString> FirstEnumValues;
 	{
 		TSet<FString> ExternNames;
-		for (const MaterialTranslation::FExternalCodeDeclarationInfo& Declaration : MaterialTranslation::GetExternalCodeDeclarations())
+		for (const MaterialTranslation::FBuiltinDeclarationInfo& Declaration : MaterialTranslation::GetBuiltinDeclarations())
 		{
 			ExternNames.Add(Declaration.Name.ToString());
 		}

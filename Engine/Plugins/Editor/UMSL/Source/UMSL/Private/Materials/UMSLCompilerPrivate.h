@@ -845,7 +845,7 @@ FValueRef EmitWithDefaults(FMaterialEmitter& Em, const FUMSLFunction& Function);
 
 // The symbols of the language, in its scope (see GetScope): global, the intrinsics of HLSL, which MIR operators implement,
 // and the object types of HLSL, e.g. Texture2D; in the namespace UE, the builtins of the engine, implemented in code, its
-// types, and the externs declared in BaseMaterialExpressions.ini that the builtins don't name. Registered once, on first
+// types, and the externs declared in BaseMaterialBuiltins.ini that the builtins don't name. Registered once, on first
 // use.
 class FUMSLBuiltins
 {

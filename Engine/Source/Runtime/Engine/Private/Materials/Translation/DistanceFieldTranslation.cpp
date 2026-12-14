@@ -111,7 +111,7 @@ MIR::FValueRef MaterialTranslation::EmitDistanceFieldApproxAO(FMaterialEmitter& 
 
 	return Em.Extern<FDistanceFieldApproxAOExtern>({},
 		WorldPosition,
-		Em.Cast(Normal ? Normal : Em.VertexNormal(), MIR::FType::MakeFloatVector(3)),
+		Em.Cast(Normal ? Normal : Em.Builtin(MaterialBuiltins::VertexNormal), MIR::FType::MakeFloatVector(3)),
 		Em.ConstantInt(NumStepsClamped),
 		Em.Cast(StepDistance, MIR::FType::MakeFloatScalar()),
 		StepScaleValue,

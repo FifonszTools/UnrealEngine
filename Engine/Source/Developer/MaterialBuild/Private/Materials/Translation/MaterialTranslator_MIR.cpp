@@ -479,7 +479,7 @@ static MIR::FValueRef EncodeBakedNormal(FTranslation& T, MIR::FValueRef Normal)
 {
 	if (T.Params.bBakeNormalsToTangentSpace && !T.Emitter.GetBaseMaterial()->bTangentSpaceNormal)
 	{
-		Normal = T.Emitter.MatrixMultiply(T.Emitter.TangentToWorld(), T.Emitter.CastToFloat(Normal, 3));
+		Normal = T.Emitter.MatrixMultiply(T.Emitter.Builtin(MaterialBuiltins::TangentToWorld), T.Emitter.CastToFloat(Normal, 3));
 	}
 	MIR::FValueRef Half = T.Emitter.ConstantFloat(0.5f);
 	return T.Emitter.Add(T.Emitter.Multiply(Normal, Half), Half);

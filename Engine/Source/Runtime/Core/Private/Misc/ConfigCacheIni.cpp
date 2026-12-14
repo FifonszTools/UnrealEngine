@@ -7209,8 +7209,9 @@ static void LoadRemainingConfigFiles(FConfigCacheIni* ConfigSystem)
 
 	KickOffLoad(TEXT("Editor"), &GEditorIni);
 
-	// early loading allows for plugins to append entries in material expressions
+	// early loading allows for plugins to append entries in material expressions and builtins
 	KickOffLoad(TEXT("MaterialExpressions"), nullptr);
+	KickOffLoad(TEXT("MaterialBuiltins"), nullptr);
 
 	// Upgrade editor user settings before loading the editor per project user
 	// settings. Runs on the calling thread concurrently with the workers above

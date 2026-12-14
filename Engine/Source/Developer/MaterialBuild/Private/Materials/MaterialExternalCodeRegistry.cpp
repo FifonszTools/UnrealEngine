@@ -92,10 +92,10 @@ static int32 CountDefinitionArguments(const FString& Definition)
 
 
 /*
- * UMaterialExternalCodeCollection
+ * UMaterialBuiltinCollection
  */
 
-void UMaterialExternalCodeCollection::PostInitProperties()
+void UMaterialBuiltinCollection::PostInitProperties()
 {
 	Super::PostInitProperties();
 
@@ -110,7 +110,7 @@ void UMaterialExternalCodeCollection::PostInitProperties()
 			InvalidPropertiesList.Append(PropertyDescription);
 		};
 
-	for (FMaterialExternalCodeDeclaration& ExternalCode : ExternalCodeDeclarations)
+	for (FMaterialExternalCodeDeclaration& ExternalCode : Builtins)
 	{
 		InvalidPropertiesList.Reset();
 
@@ -161,11 +161,11 @@ MaterialExternalCodeRegistry::MaterialExternalCodeRegistry()
 
 void MaterialExternalCodeRegistry::BuildMapToExternalDeclarations()
 {
-	if (const UMaterialExternalCodeCollection* ExternalCodeCollection = GetDefault<UMaterialExternalCodeCollection>())
+	if (const UMaterialBuiltinCollection* BuiltinCollection = GetDefault<UMaterialBuiltinCollection>())
 	{
-		ExternalCodeDeclarationMap.Reserve(ExternalCodeCollection->ExternalCodeDeclarations.Num());
+		ExternalCodeDeclarationMap.Reserve(BuiltinCollection->Builtins.Num());
 
-		for (const FMaterialExternalCodeDeclaration& InExternalCode : ExternalCodeCollection->ExternalCodeDeclarations)
+		for (const FMaterialExternalCodeDeclaration& InExternalCode : BuiltinCollection->Builtins)
 		{
 			if (ExternalCodeDeclarationMap.Contains(InExternalCode.Name))
 			{

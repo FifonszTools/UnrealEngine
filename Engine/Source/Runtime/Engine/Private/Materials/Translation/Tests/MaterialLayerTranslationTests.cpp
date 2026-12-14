@@ -655,7 +655,7 @@ bool FMaterialLayerTranslationNoTextureKindTranslatorTest::RunTest(const FString
 		UE::MaterialTranslationTests::AddTestOutput(*Material, [](FMaterialEmitter& Em)
 		{
 			// The error is reported when the declaration is emitted, so the value is not used.
-			const MIR::FValueRef Descriptor = Em.ExternFromMaterialDecl(TEXT("MeshPaintTextureDescriptor"));
+			const MIR::FValueRef Descriptor = Em.Builtin(TEXT("MeshPaintTextureDescriptor"));
 			(void)Descriptor;
 		});
 

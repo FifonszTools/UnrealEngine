@@ -1000,7 +1000,7 @@ static void EmitExternalCodeConditionalReplace(FMaterialEmitter& Em, FName Exter
 	DefaultValue = Em.Cast(DefaultValue, CommonType);
 	ReplaceValue = Em.Cast(ReplaceValue, CommonType);
 
-	Em.Output(0, Em.Branch(Em.ExternFromMaterialDecl(ExternalCodeIdentifier), ReplaceValue, DefaultValue));
+	Em.Output(0, Em.Branch(Em.Builtin(ExternalCodeIdentifier), ReplaceValue, DefaultValue));
 }
 
 static void EmitFalseConditionalReplace(FMaterialEmitter& Em, FExpressionInput& Default, FExpressionInput& Replace)
@@ -1315,7 +1315,7 @@ void UMaterialExpressionPrimitiveData::Build(FMaterialEmitter& Em)
 	{
 		UE_MIR_ERROR(Em, TEXT("PrimitiveData: identifier '%s' not found in BaseMaterialExpressions.ini"), *SelectedPrimitiveProperty.ToString());
 	}
-	Em.OutputsWithComponentMask(Em.ExternFromMaterialDecl(SelectedPrimitiveProperty));
+	Em.OutputsWithComponentMask(Em.Builtin(SelectedPrimitiveProperty));
 }
 
 /* Binary Operators */
@@ -1847,22 +1847,18 @@ static void EmitParticleSubUV(FMaterialEmitter& Em, UMaterialExpressionTextureSa
 	// Although the parent UMaterialExpressionTextureSample class includes an automatic view mip bias flag, it is specifically ignored by ParticleSubUV.
 	const bool bAutomaticViewMipBias = false;
 
-	static FName NAME_ParticleSubUVCoords0("ParticleSubUVCoords0");
-	static FName NAME_ParticleSubUVCoords1("ParticleSubUVCoords1");
-	static FName NAME_ParticleSubUVLerp("ParticleSubUVLerp");
-
 	FValueRef TexCoords0 = DummyDependency
-		? Em.ParticleSubUVCoords0(DummyDependency)
-		: Em.ParticleSubUVCoords0();
+		? Em.Builtin(MaterialBuiltins::ParticleSubUVCoords0, { DummyDependency })
+		: Em.Builtin(MaterialBuiltins::ParticleSubUVCoords0);
 	
 	FValueRef Sample0 = BuildTextureSample(Em, Expr, TextureValue, SamplerType, TexCoords0, bAutomaticViewMipBias);
 
 	if (bBlend)
 	{
-		FValueRef TexCoords1 = Em.ParticleSubUVCoords1();
+		FValueRef TexCoords1 = Em.Builtin(MaterialBuiltins::ParticleSubUVCoords1);
 		FValueRef Sample1 = BuildTextureSample(Em, Expr, TextureValue, SamplerType, TexCoords1, bAutomaticViewMipBias);
 
-		FValueRef SubImageLerp = Em.ParticleSubUVLerp();
+		FValueRef SubImageLerp = Em.Builtin(MaterialBuiltins::ParticleSubUVLerp);
 
 		Sample0 = Em.Lerp(Sample0, Sample1, SubImageLerp);
 	}
@@ -4323,7 +4319,7 @@ void UMaterialExpressionDepthFade::Build(FMaterialEmitter& Em)
 	FValueRef FadeDistanceValue = Em.Max(Em.InputDefaultFloat(&FadeDistance, FadeDistanceDefault), Em.ConstantFloat(UE_DELTA));
 
 	static FName NAME_PixelDepth("PixelDepth");
-	FValueRef PixelDepth = Em.PixelDepth();
+	FValueRef PixelDepth = Em.Builtin(MaterialBuiltins::PixelDepth);
 	// On mobile scene depth is limited to 65500 
 	// to avoid false fading on objects that are close or exceed this limit we clamp pixel depth to (65500 - FadeDistance)
 	if (Em.GetFeatureLevel() <= ERHIFeatureLevel::ES3_1)
@@ -4432,13 +4428,13 @@ void UMaterialExpressionReflectionVectorWS::Build(FMaterialEmitter& Em)
 		}
 
 		// Normal * dot(Normal, CameraVector) * 2.0 - CameraVector;
-		FValueRef CameraVector = Em.CameraVector();
+		FValueRef CameraVector = Em.Builtin(MaterialBuiltins::CameraVector);
 		Em.Output(0, Em.Subtract(Em.Multiply(NormalValue, Em.Multiply(Em.Dot(NormalValue, CameraVector), Em.ConstantFloat(2.0f))), CameraVector));
 	}
 	else
 	{
 		static FName NAME_ReflectionVector("ReflectionVector");
-		Em.Output(0, Em.ReflectionVector());
+		Em.Output(0, Em.Builtin(MaterialBuiltins::ReflectionVector));
 	}
 }
 
@@ -4648,7 +4644,7 @@ void UMaterialExpressionSkyAtmosphereViewLuminance::Build(FMaterialEmitter& Em)
 	FValueRef WorldDirectionValue = Em.TryInput(&WorldDirection);
 	if (!WorldDirectionValue)
 	{
-		WorldDirectionValue = Em.Multiply(Em.ConstantFloat(-1.0f), Em.CameraVector());
+		WorldDirectionValue = Em.Multiply(Em.ConstantFloat(-1.0f), Em.Builtin(MaterialBuiltins::CameraVector));
 	}
 	Em.Output(0, EmitExternalCode(Em, 0, { WorldDirectionValue }));
 }
@@ -4907,7 +4903,7 @@ void UMaterialExpressionBumpOffset::Build(FMaterialEmitter& Em)
 	Em.Output(0,
 		Em.Add(
 			Em.Multiply(
-				Em.Swizzle(MaterialTranslation::EmitTransformVector(Em, Em.CameraVector(), MCB_World, MCB_Tangent, false, nullptr, nullptr), MIR::FSwizzleMask(MIR::EVectorComponent::X, MIR::EVectorComponent::Y)),
+				Em.Swizzle(MaterialTranslation::EmitTransformVector(Em, Em.Builtin(MaterialBuiltins::CameraVector), MCB_World, MCB_Tangent, false, nullptr, nullptr), MIR::FSwizzleMask(MIR::EVectorComponent::X, MIR::EVectorComponent::Y)),
 				Em.Add(
 					Em.Multiply(
 						HeightRatioArg,
@@ -5297,7 +5293,7 @@ void UMaterialExpressionOutlineLerp::Build(FMaterialEmitter& Em)
 	const FValueRef Full = Em.Max(Em.Lerp(B, S, M), Zero);
 
 	const FValueRef Depth = MaterialTranslation::EmitSceneDepthSample(Em, {}, false);
-	const FValueRef CocRadius = Em.ExternFromMaterialDecl(GetDefault<UMaterialExpressionDepthOfFieldFunction>()->ExternalCodeIdentifiers[0],
+	const FValueRef CocRadius = Em.Builtin(GetDefault<UMaterialExpressionDepthOfFieldFunction>()->ExternalCodeIdentifiers[0],
 		{ Depth, Em.ConstantInt((MIR::TInteger)TDOF_CircleOfConfusionRadius) });
 	const FValueRef Unfocused = Em.Saturate(Em.Divide(Em.Abs(CocRadius), Em.Max(FocusFadeRadiusParameter, Epsilon)));
 	const FValueRef Sharp = Em.Select(Em.GreaterThan(FocusFadeRadiusParameter, Zero), Em.Subtract(One, Unfocused), One);
@@ -5427,7 +5423,7 @@ void UMaterialExpressionDepthOfFieldFunction::Build(FMaterialEmitter& Em)
 	// Compatibility mode: like legacy, only a disconnected depth uses the pixel depth.
 	if (!DepthValue && !Em.IsValueMissing(&Depth, DepthValue))
 	{
-		DepthValue = Em.PixelDepth();
+		DepthValue = Em.Builtin(MaterialBuiltins::PixelDepth);
 	}
 
 	UE_MIR_CHECK(Em, DepthValue);
@@ -5556,10 +5552,10 @@ void UMaterialExpressionPreSkinnedLocalBounds::Build(FMaterialEmitter& Em)
 {
 	UE_MIR_CHECK(Em, Em.CheckMaterialDomainIsAnyOf( { MD_Surface, MD_Volume }));
 
-	Em.Output(0, Em.PreSkinnedLocalBoundsHalf()); // Half extents
-	Em.Output(1, Em.PreSkinnedLocalBoundsFull()); // Full extents
-	Em.Output(2, Em.PreSkinnedLocalBoundsMin());  // Min point
-	Em.Output(3, Em.PreSkinnedLocalBoundsMax());  // Max point
+	Em.Output(0, Em.Builtin(MaterialBuiltins::PreSkinnedLocalBoundsHalf)); // Half extents
+	Em.Output(1, Em.Builtin(MaterialBuiltins::PreSkinnedLocalBoundsFull)); // Full extents
+	Em.Output(2, Em.Builtin(MaterialBuiltins::PreSkinnedLocalBoundsMin));  // Min point
+	Em.Output(3, Em.Builtin(MaterialBuiltins::PreSkinnedLocalBoundsMax));  // Max point
 }
 
 static void EmitRayOrPathTracingQualitySwitch(FMaterialEmitter& Em, FValueRef IsTraced, FValueRef NormalValue, FValueRef TracedValue)
@@ -5797,7 +5793,7 @@ void UMaterialExpressionNeuralNetworkInput::Build(FMaterialEmitter& Em)
 	}
 	else
 	{
-		FValueRef ViewportUV = Em.ViewportUV();
+		FValueRef ViewportUV = Em.Builtin(MaterialBuiltins::ViewportUV);
 		float     BatchIndex = bUseTextureAsInput ? -1.0f : 0.0f;
 		CoordinatesValue     = Em.Vector4(Em.ConstantFloat2({ BatchIndex, 0.0f }), ViewportUV);
 	}
@@ -5823,7 +5819,7 @@ void UMaterialExpressionNeuralNetworkOutput::Build(FMaterialEmitter& Em)
 
 	if (!ViewportUV)
 	{
-		ViewportUV = Em.ViewportUV();
+		ViewportUV = Em.Builtin(MaterialBuiltins::ViewportUV);
 		BufferIndex = Em.Vector(Em.ConstantFloat2({ 0.0f, 0.0f }), ViewportUV);
 	}
 

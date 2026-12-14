@@ -51,7 +51,7 @@ static_assert((uint8)ERHIFeatureLevel::Num == (uint8)EMaterialFeatureLevel::Num)
 /**
  * This has to be kept in sync with EMaterialValueType.
  * To consolidate those enums, EMaterialValueType must be made an 'enum class' but it has to be deprecated first.
- * NOTE: Remove UMETA(Hidden) markers once the respective entry is used in BaseMaterialExpressions.ini file.
+ * NOTE: Remove UMETA(Hidden) markers once the respective entry is used in BaseMaterialBuiltins.ini file.
  */
 UENUM(Flags, ScriptPackage=Engine)
 enum class EMaterialValueTypeBridge : uint64
@@ -203,14 +203,15 @@ public:
 	UE_API void UpdateHash(FXxHash64Builder& Hasher) const;
 };
 
-UCLASS(MinimalAPI, Optional, Config=MaterialExpressions, ScriptPackage=Engine)
-class UMaterialExternalCodeCollection : public UObject
+/** The material builtins of BaseMaterialBuiltins.ini, with those plugins and projects add. */
+UCLASS(MinimalAPI, Optional, Config=MaterialBuiltins, ScriptPackage=Engine)
+class UMaterialBuiltinCollection : public UObject
 {
 	GENERATED_BODY()
 
 public:
 	UPROPERTY(Config)
-	TArray<FMaterialExternalCodeDeclaration> ExternalCodeDeclarations;
+	TArray<FMaterialExternalCodeDeclaration> Builtins;
 
 public:
 	virtual void PostInitProperties() override;

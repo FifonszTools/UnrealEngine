@@ -11,6 +11,7 @@
 #include "Materials/MaterialParameters.h"
 #include "MaterialShared.h"
 #include "Templates/Function.h"
+#include "Materials/Translation/MaterialBuiltinNames.h"
 
 struct FExpressionOutput;
 struct FMaterialGraph;
@@ -747,13 +748,14 @@ public:
 	// Samples the curve in row Row (float) of Atlas at Time, where [0, 1] spans the curve, returning its color (float4).
 	[[nodiscard]] UE_API MIR::FValueRef SampleCurveAtlas(UCurveLinearColorAtlas* Atlas, MIR::FValueRef Row, MIR::FValueRef Time, MIR::EPrecisionFlags Precision);
 
-	// The maximum number of arguments ExternFromMaterialDecl() can pass to an extern.
-	static constexpr int32 MaxExternFromMaterialDeclArguments = 4;
+	// The maximum number of arguments Builtin() passes.
+	static constexpr int32 MaxBuiltinArguments = 4;
 
-	// Emits the extern implementing the FMaterialExternalCodeDeclaration with given name, as defined in the file
-	// BaseMaterialExpressions.ini, passing it at most MaxExternFromMaterialDeclArguments arguments; more are reported as an
-	// error. A name that does not map to any declaration is reported as an error when the extern is analyzed.
-	UE_API MIR::FValueRef ExternFromMaterialDecl(FName Name, TConstArrayView<MIR::FValueRef> Arguments = {});
+	// Emits the material builtin Name of BaseMaterialBuiltins.ini (see MaterialBuiltins for the names engine code uses),
+	// passing it at most MaxBuiltinArguments arguments; more are reported as an error. Arguments past those the
+	// declaration reads are dependencies. A name that does not map to any declaration is reported as an error when the
+	// extern is analyzed.
+	UE_API MIR::FValueRef Builtin(FName Name, TConstArrayView<MIR::FValueRef> Arguments = {});
 
 	enum class EPathTracingRayType : uint8
 	{
@@ -799,102 +801,9 @@ public:
 	[[nodiscard]] UE_API MIR::FValueRef CompileWithDefaultFloat(const FExpressionInput* Input, float Default);
 	[[nodiscard]] UE_API MIR::FValueRef CompileWithDefaultBool(const FExpressionInput* Input, bool Default);
 
-	// Emits the viewport UV (float2), normalized to [0,1] across the current view rect.
-	UE_API MIR::FValueRef ViewportUV();
-
-	// Emits the unit vector from the surface toward the camera (float3, world space).
-	UE_API MIR::FValueRef CameraVector();
-
-	// Emits the camera vector reflected about the pixel normal (float3, world space).
-	UE_API MIR::FValueRef ReflectionVector();
-
-	// Emits the depth of the current pixel from the camera (float).
-	UE_API MIR::FValueRef PixelDepth();
-
-	// Emits the minimum corner of the object's local-space bounding box (float3).
-	UE_API MIR::FValueRef ObjectLocalBoundsMin();
-
-	// Emits the maximum corner of the object's local-space bounding box (float3).
-	UE_API MIR::FValueRef ObjectLocalBoundsMax();
-
 	// Emits the position of the pixel in the object's local-space bounding box, from 0 at its minimum corner to 1 at its
 	// maximum (float3).
 	UE_API MIR::FValueRef ObjectLocalBoundsUVW();
-
-	// Emits half the size (extent) of the pre-skinned local-space bounding box (float3).
-	UE_API MIR::FValueRef PreSkinnedLocalBoundsHalf();
-
-	// Emits the full size of the pre-skinned local-space bounding box (float3).
-	UE_API MIR::FValueRef PreSkinnedLocalBoundsFull();
-
-	// Emits the minimum corner of the pre-skinned local-space bounding box (float3).
-	UE_API MIR::FValueRef PreSkinnedLocalBoundsMin();
-
-	// Emits the maximum corner of the pre-skinned local-space bounding box (float3).
-	UE_API MIR::FValueRef PreSkinnedLocalBoundsMax();
-
-	// Emits the first sub-UV frame texture coordinates for sprite particles (float2).
-	UE_API MIR::FValueRef ParticleSubUVCoords0();
-
-	// As EmitParticleSubUVCoords0, with a dependency operand to sequence it after another value.
-	UE_API MIR::FValueRef ParticleSubUVCoords0(MIR::FValueRef Dependency);
-
-	// Emits the second (blend-target) sub-UV frame texture coordinates for sprite particles (float2).
-	UE_API MIR::FValueRef ParticleSubUVCoords1();
-
-	// Emits the blend factor between the two sub-UV frames for sprite particles (float).
-	UE_API MIR::FValueRef ParticleSubUVLerp();
-
-	// Emits the tangent-to-world rotation matrix for the current pixel (float3x3).
-	UE_API MIR::FValueRef TangentToWorld();
-
-	// Emits the pre-view translation that converts absolute to camera-relative (translated) world space (float3).
-	UE_API MIR::FValueRef GetPreViewTranslation();
-
-	// Emits the object local-to-world transform as a double-float (LWC) matrix.
-	UE_API MIR::FValueRef GetLocalToWorldDF();
-
-	// Emits the world-to-object-local transform as a double-float (LWC) matrix.
-	UE_API MIR::FValueRef GetWorldToLocalDF();
-
-	// Emits the world-to-object-local transform (float4x4).
-	UE_API MIR::FValueRef GetWorldToLocal();
-
-	// Emits the translated-world to camera-view transform (float4x4).
-	UE_API MIR::FValueRef TranslatedWorldToCameraView();
-
-	// Emits the translated-world to view transform (float4x4).
-	UE_API MIR::FValueRef TranslatedWorldToView();
-
-	// Emits the camera-view to translated-world transform (float4x4).
-	UE_API MIR::FValueRef CameraViewToTranslatedWorld();
-
-	// Emits the view to translated-world transform (float4x4).
-	UE_API MIR::FValueRef ViewToTranslatedWorld();
-
-	// Emits the world-to-particle-local space transform (float4x4).
-	UE_API MIR::FValueRef WorldToParticle();
-
-	// Emits the world-to-particle-local space transform via its function accessor (float4x4).
-	UE_API MIR::FValueRef GetWorldToParticle();
-
-	// Emits the particle-local-to-world space transform (float4x4).
-	UE_API MIR::FValueRef ParticleToWorld();
-
-	// Emits the particle-local-to-world space transform via its function accessor (float4x4).
-	UE_API MIR::FValueRef GetParticleToWorld();
-
-	// Emits the world-to-instance-local transform (float4x4).
-	UE_API MIR::FValueRef GetWorldToInstance();
-
-	// Emits the world-to-instance-local transform as a double-float (LWC) matrix.
-	UE_API MIR::FValueRef GetWorldToInstanceDF();
-
-	// Emits the instance-local-to-world transform as a double-float (LWC) matrix.
-	UE_API MIR::FValueRef GetInstanceToWorldDF();
-
-	// Emits the instance-local-to-world transform (float4x4).
-	UE_API MIR::FValueRef GetInstanceToWorld();
 
 	// Emits elapsed game time in seconds (float); affected by game pause.
 	UE_API MIR::FValueRef GameTime();
@@ -995,12 +904,6 @@ public:
 
 	// Emits an exposed view property (camera position, view size, field of view, …); bInvProperty returns its inverse.
 	UE_API MIR::FValueRef ViewProperty(EMaterialExposedViewProperty Property, bool bInvProperty = false);
-
-	// Emits and returns the vertex normal value (float3).
-	UE_API MIR::FValueRef VertexNormal();
-
-	// Emits and returns the vertex tangent value (float3).
-	UE_API MIR::FValueRef VertexTangent();
 
 	// Emits and returns the custom primitive data value with given index (float).
 	// SourceExpression is the expression requesting the data, if any. In the compatibility mode it is used to
@@ -1158,17 +1061,17 @@ namespace MaterialTranslation
 	// The type of the objects of Kind, e.g. FMaterialCacheTag.
 	UE_API MIR::FType GetObjectType(EMaterialObject Kind);
 
-	// An external code declaration of BaseMaterialExpressions.ini, which FMaterialEmitter::ExternFromMaterialDecl emits: its
-	// name, its number of arguments and the type of the value it returns.
-	struct FExternalCodeDeclarationInfo
+	// A material builtin of BaseMaterialBuiltins.ini, which FMaterialEmitter::Builtin emits: its name, its number of
+	// arguments and the type of the value it returns.
+	struct FBuiltinDeclarationInfo
 	{
 		FName Name;
 		int32 NumArguments = 0;
 		EMaterialValueType ReturnType = MCT_Unknown;
 	};
 
-	// The external code declarations a material can call, in the order BaseMaterialExpressions.ini lists them.
-	UE_API TArray<FExternalCodeDeclarationInfo> GetExternalCodeDeclarations();
+	// The material builtins a material can call, in the order BaseMaterialBuiltins.ini lists them.
+	UE_API TArray<FBuiltinDeclarationInfo> GetBuiltinDeclarations();
 
 	// The object of Kind Value is, null if it is none.
 	UE_API const FMaterialObject* GetObject(MIR::FValueRef Value, EMaterialObject Kind);

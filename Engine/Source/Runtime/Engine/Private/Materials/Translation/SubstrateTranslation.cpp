@@ -729,7 +729,7 @@ enum class ESubstrateDefaultDirection
 // value. Substrate needs a valid normal and tangent on every BSDF to deduplicate their shared local bases.
 static FValueRef CompileWithDefaultDirectionWS(FMaterialEmitter& Em, FExpressionInput& DirectionInput, ESubstrateDefaultDirection DefaultDirection, bool bConvertToRequestedSpace = true)
 {
-	const FValueRef Default = DefaultDirection == ESubstrateDefaultDirection::Normal ? Em.VertexNormal() : Em.VertexTangent();
+	const FValueRef Default = DefaultDirection == ESubstrateDefaultDirection::Normal ? Em.Builtin(MaterialBuiltins::VertexNormal) : Em.Builtin(MaterialBuiltins::VertexTangent);
 	if (!DirectionInput.GetTracedInput().Expression)
 	{
 		return Default;
@@ -853,7 +853,7 @@ static FSubstrateArguments MakeSubstrateSlabArguments(FMaterialEmitter& Em, cons
 		return Arguments[(int32)Index];
 	};
 
-	Argument(ESubstrateSlabArgument::Normal) = Em.VertexNormal();
+	Argument(ESubstrateSlabArgument::Normal) = Em.Builtin(MaterialBuiltins::VertexNormal);
 	Argument(ESubstrateSlabArgument::DiffuseAlbedo) = Em.ConstantFloat3(FVector3f(0.18f));
 	Argument(ESubstrateSlabArgument::F0) = Em.ConstantFloat3(FVector3f(DefaultF0));
 	Argument(ESubstrateSlabArgument::F90) = Em.ConstantFloat3(FVector3f::OneVector);
@@ -1267,8 +1267,8 @@ MIR::FValueRef UMaterialExpressionSubstrateConvertMaterialAttributes::BuildCommo
 	const FValueRef EmissiveArg = GetAttribute(MP_EmissiveColor);
 	BSDF.bWritesEmissive = BSDF.BSDFType == SUBSTRATE_BSDF_TYPE_SINGLELAYERWATER && EmissiveArg.IsValid();
 
-	const FValueRef NormalArg = GetDirection(MP_Normal, Em.VertexNormal());
-	const FValueRef TangentArg = GetDirection(MP_Tangent, Em.VertexTangent());
+	const FValueRef NormalArg = GetDirection(MP_Normal, Em.Builtin(MaterialBuiltins::VertexNormal));
+	const FValueRef TangentArg = GetDirection(MP_Tangent, Em.Builtin(MaterialBuiltins::VertexTangent));
 
 	FValueRef OpacityArg = SubstrateSkipsOpacityEvaluation(Em) ? FValueRef() : GetAttribute(MP_Opacity);
 	if (!OpacityArg.IsValid())
@@ -1583,7 +1583,7 @@ void UMaterialExpressionSubstrateVolumetric6AxisBSDF::Build(FMaterialEmitter& Em
 		CompileWithDefaultFloat1(Em, EnvLightingSharpness, 1.0f),
 		CompileWithDefaultFloat3(Em, EmissiveColor, 0.0f, 0.0f, 0.0f),
 		// This BSDF has no normal input, it always relies on the vertex normal.
-		Em.VertexNormal(),
+		Em.Builtin(MaterialBuiltins::VertexNormal),
 	};
 	Em.Output(0, EmitSubstrateBSDF(Em, BSDF, Arguments));
 }
@@ -1732,7 +1732,7 @@ void UMaterialExpressionSubstrateThinFilm::Build(FMaterialEmitter& Em)
 	FValueRef ThicknessArg	= Thickness.GetTracedInput().Expression ?	Em.TryInput(&Thickness)	: Em.ConstantFloat(1.0f);
 	FValueRef IORArg		= IOR.GetTracedInput().Expression ?			Em.TryInput(&IOR)		: Em.ConstantFloat(1.44f);
 
-	FValueRef NoV = Em.Dot(NormalArg, Em.CameraVector());
+	FValueRef NoV = Em.Dot(NormalArg, Em.Builtin(MaterialBuiltins::CameraVector));
 
 	// SUBSTRATE_TODO: SubstrateGetThinFilmF0F90 is called twice, read both results from a single call instead.
 	Em.Output(0, Em.Extern<MIR::FExternSimpleHLSL>({ MIR::EExternSimpleType::Float3, TEXT("SubstrateGetThinFilmF0F90($0, $1, $2, $3, $4).F0") }, NoV, F0Arg, F90Arg, ThicknessArg, IORArg));
@@ -1790,7 +1790,7 @@ static FSubstrateOperator* RegisterSubstrateNode(FMaterialEmitter& Em, FSubstrat
 	{
 		FSubstrateBSDFExtern DefaultSlab = MakeSubstrateBSDF(Em, SUBSTRATE_BSDF_TYPE_SLAB, TEXT("GetInitialisedSubstrateData()"));
 		DefaultSlab.NormalArgument = 0;
-		Node = Em.Extern<FSubstrateBSDFExtern>(DefaultSlab, Em.VertexNormal());
+		Node = Em.Extern<FSubstrateBSDFExtern>(DefaultSlab, Em.Builtin(MaterialBuiltins::VertexNormal));
 	}
 
 	const FSubstrateBSDFExtern* BSDF = Node->AsExternDefinition<FSubstrateBSDFExtern>();
@@ -2077,7 +2077,7 @@ static FSubstratePlacedNode PlaceSubstrateOperator(const FSubstratePlacer& Place
 
 	auto NoV = [&Em](FValueRef Normal) -> FValueRef
 	{
-		return Em.Saturate(Em.Dot(Normal, Em.CameraVector()));
+		return Em.Saturate(Em.Dot(Normal, Em.Builtin(MaterialBuiltins::CameraVector)));
 	};
 
 	switch (OperatorType)

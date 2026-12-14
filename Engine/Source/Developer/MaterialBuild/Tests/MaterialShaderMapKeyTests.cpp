@@ -25,7 +25,7 @@ namespace UE::MaterialBuild::Tests
 TEST_CASE("MaterialBuild::MaterialShaderMapKey::IRTranslationVersionIsStable", "[MaterialBuild][MaterialShaderMapKey]")
 {
 	// Part of the key of every shader map MIR translates: a change here invalidates them.
-	CHECK(GMaterialIRTranslationDDCVersion == FGuid(0x2462409E, 0x589240AD, 0x839CD7BC, 0xF1FEDE0D));
+	CHECK(GMaterialIRTranslationDDCVersion == FGuid(0xE7B7A2C6, 0xC8084006, 0x91FF8C3F, 0x909D60D9));
 }
 
 #if PLATFORM_WINDOWS
@@ -79,7 +79,7 @@ TEST_CASE("MaterialBuild::MaterialShaderMapKey::KeyStringIsStable", "[MaterialBu
 		"af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262_"
 		"832BCA007A2C4164BA2FB30C8CD0F64684ACE108_001_101_5;\n_MatTransl_"
 		"f593fa32ebc97e737d63e4a2584266ce9832b9b993406648ff3c1d43c0f119d8_D81534A484E84D35B407FB08064B7471__MIRVer_"
-		"2462409E589240AD839CD7BCF1FEDE0D__MaxLoopIterations_256__ClampNearZeroDivisors_1_");
+		"E7B7A2C6C808400691FF8C3F909D60D9__MaxLoopIterations_256__ClampNearZeroDivisors_1_");
 }
 #endif // PLATFORM_WINDOWS
 

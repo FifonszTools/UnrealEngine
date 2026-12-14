@@ -60,7 +60,7 @@ TEST_CASE("MaterialBuild::MaterialTranslatorUtils::BuiltWithoutEngine", "[Materi
 
 	SECTION("Registry types keep their Engine paths")
 	{
-		CHECK(UMaterialExternalCodeCollection::StaticClass()->GetPathName() == TEXT("/Script/Engine.MaterialExternalCodeCollection"));
+		CHECK(UMaterialBuiltinCollection::StaticClass()->GetPathName() == TEXT("/Script/Engine.MaterialBuiltinCollection"));
 		CHECK(FMaterialExternalCodeDeclaration::StaticStruct()->GetPathName() == TEXT("/Script/Engine.MaterialExternalCodeDeclaration"));
 		CHECK(FMaterialExternalCodeEnvironmentDefine::StaticStruct()->GetPathName() == TEXT("/Script/Engine.MaterialExternalCodeEnvironmentDefine"));
 		CHECK(StaticEnum<EMaterialValueTypeBridge>()->GetPathName() == TEXT("/Script/Engine.EMaterialValueTypeBridge"));

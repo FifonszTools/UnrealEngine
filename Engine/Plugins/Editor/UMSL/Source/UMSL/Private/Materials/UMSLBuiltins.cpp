@@ -1009,8 +1009,8 @@ FUMSLBuiltins::FUMSLBuiltins()
 	AddValue(TEXT("DecalDDY"),                        Float2(), [](FMaterialEmitter& Em) { return Em.DecalDDY(); });
 
 	AddValue(TEXT("PixelNormalWS"), Float3(), [](FMaterialEmitter& Em) { return Em.PixelNormalWS(); });
-	AddValue(TEXT("CameraVectorWS"),     Float3(), [](FMaterialEmitter& Em) { return Em.CameraVector(); });
-	AddValue(TEXT("ReflectionVectorWS"), Float3(), [](FMaterialEmitter& Em) { return Em.ReflectionVector(); });
+	AddValue(TEXT("CameraVectorWS"),     Float3(), [](FMaterialEmitter& Em) { return Em.Builtin(MaterialBuiltins::CameraVector); });
+	AddValue(TEXT("ReflectionVectorWS"), Float3(), [](FMaterialEmitter& Em) { return Em.Builtin(MaterialBuiltins::ReflectionVector); });
 
 	Add(TEXT("TexCoord"),            { .ReturnType = Float2(), .Params = { FUMSLParam::Of(TEXT("index"), Int()).Const() } }, [](FMaterialEmitter& Em, FUMSLArguments Args) { return Em.TexCoord(static_cast<int32>(*Args[0]->TryGetConstantInteger())); });
 	Add(TEXT("CustomPrimitiveData"), { .ReturnType = Float(),  .Params = { FUMSLParam::Of(TEXT("index"), Int()).Const() } }, [](FMaterialEmitter& Em, FUMSLArguments Args) { return Em.CustomPrimitiveDataFloat1(static_cast<int32>(*Args[0]->TryGetConstantInteger())); });
@@ -1286,7 +1286,7 @@ static EUMSLBuiltinUsage GetExternUsage(FStringView Name)
 void FUMSLBuiltins::AddExterns()
 {
 	// Arguments are of any type, spelled argN.
-	for (const MaterialTranslation::FExternalCodeDeclarationInfo& Declaration : MaterialTranslation::GetExternalCodeDeclarations())
+	for (const MaterialTranslation::FBuiltinDeclarationInfo& Declaration : MaterialTranslation::GetBuiltinDeclarations())
 	{
 		const FStringView Name = Owned.NewString(Declaration.Name.ToString());
 		if (Table.Functions.ContainsByPredicate([&Name](const FUMSLFunction& Function) { return Function.Name.Equals(Name, ESearchCase::CaseSensitive); }))
@@ -1303,7 +1303,7 @@ void FUMSLBuiltins::AddExterns()
 		Table.NextUsage = GetExternUsage(Name);
 		Table.Add(Name, MoveTemp(Signature), [ExternName = Declaration.Name](FMaterialEmitter& Em, FUMSLArguments Args) -> FValueRef
 		{
-			return Em.ExternFromMaterialDecl(ExternName, Args);
+			return Em.Builtin(ExternName, Args);
 		}, Kind);
 	}
 }

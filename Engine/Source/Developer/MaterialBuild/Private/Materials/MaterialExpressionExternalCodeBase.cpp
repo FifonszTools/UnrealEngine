@@ -27,7 +27,7 @@ MIR::FValueRef UMaterialExpressionExternalCodeBase::EmitExternalCode(FMaterialEm
 		TEXT("External code identifier index (%d) out of bounds; Upper bound is %d"), Index, ExternalCodeIdentifiers.Num());
 
 	// Read of leaf extern value -- mark as passthrough to allow scoping of precision markup via FPrecisionCast, to avoid affecting all instances of the value.
-	return Em.ExternFromMaterialDecl(ExternalCodeIdentifiers[Index], Arguments).AsPassthrough();
+	return Em.Builtin(ExternalCodeIdentifiers[Index], Arguments).AsPassthrough();
 }
 
 void UMaterialExpressionExternalCodeBase::BuildExternalCode(FMaterialEmitter& Em, TConstArrayView<MIR::FValueRef> Arguments)

@@ -1406,223 +1406,13 @@ MIR::FValueRef FMaterialEmitter::CompileWithDefaultBool(const FExpressionInput* 
 	return Value ? Value : Value.To(ConstantBool(Default));
 }
 
-MIR::FValueRef FMaterialEmitter::ViewportUV()
-{
-	static const FName Name(TEXT("ViewportUV"));
-	return ExternFromMaterialDecl(Name);
-}
-
-MIR::FValueRef FMaterialEmitter::CameraVector()
-{
-	static const FName Name(TEXT("CameraVector"));
-	if (MIR::FValueRef Value = TryEmitBakeReplacement(Name))
-	{
-		return Value;
-	}
-	return ExternFromMaterialDecl(Name);
-}
-
-MIR::FValueRef FMaterialEmitter::ReflectionVector()
-{
-	static const FName Name(TEXT("ReflectionVector"));
-	if (MIR::FValueRef Value = TryEmitBakeReplacement(Name))
-	{
-		return Value;
-	}
-	return ExternFromMaterialDecl(Name);
-}
-
-MIR::FValueRef FMaterialEmitter::PixelDepth()
-{
-	static const FName Name(TEXT("PixelDepth"));
-	return ExternFromMaterialDecl(Name);
-}
-
-MIR::FValueRef FMaterialEmitter::ObjectLocalBoundsMin()
-{
-	static const FName Name(TEXT("ObjectLocalBoundsMin"));
-	return ExternFromMaterialDecl(Name);
-}
-
-MIR::FValueRef FMaterialEmitter::ObjectLocalBoundsMax()
-{
-	static const FName Name(TEXT("ObjectLocalBoundsMax"));
-	return ExternFromMaterialDecl(Name);
-}
-
 MIR::FValueRef FMaterialEmitter::ObjectLocalBoundsUVW()
 {
 	const MIR::FValueRef AbsoluteWorldPosition = WorldPosition(UE::MaterialTranslatorUtils::GetWorldPositionTypeWithOrigin(EPositionOrigin::Absolute));
 	const MIR::FValueRef LocalPosition = MaterialTranslation::EmitTransformVector(*this, AbsoluteWorldPosition, MCB_World, MCB_Local, /*bIsPositionTransform=*/true);
-	const MIR::FValueRef BoundsMin = ObjectLocalBoundsMin();
-	const MIR::FValueRef BoundsMax = ObjectLocalBoundsMax();
+	const MIR::FValueRef BoundsMin = Builtin(MaterialBuiltins::ObjectLocalBoundsMin);
+	const MIR::FValueRef BoundsMax = Builtin(MaterialBuiltins::ObjectLocalBoundsMax);
 	return Saturate(Divide(Subtract(LocalPosition, BoundsMin), Subtract(BoundsMax, BoundsMin)));
-}
-
-MIR::FValueRef FMaterialEmitter::PreSkinnedLocalBoundsHalf()
-{
-	static const FName Name(TEXT("PreSkinnedLocalBoundsHalf"));
-	if (MIR::FValueRef Value = TryEmitBakeReplacement(Name))
-	{
-		return Value;
-	}
-	return ExternFromMaterialDecl(Name);
-}
-
-MIR::FValueRef FMaterialEmitter::PreSkinnedLocalBoundsFull()
-{
-	static const FName Name(TEXT("PreSkinnedLocalBoundsFull"));
-	if (MIR::FValueRef Value = TryEmitBakeReplacement(Name))
-	{
-		return Value;
-	}
-	return ExternFromMaterialDecl(Name);
-}
-
-MIR::FValueRef FMaterialEmitter::PreSkinnedLocalBoundsMin()
-{
-	static const FName Name(TEXT("PreSkinnedLocalBoundsMin"));
-	if (MIR::FValueRef Value = TryEmitBakeReplacement(Name))
-	{
-		return Value;
-	}
-	return ExternFromMaterialDecl(Name);
-}
-
-MIR::FValueRef FMaterialEmitter::PreSkinnedLocalBoundsMax()
-{
-	static const FName Name(TEXT("PreSkinnedLocalBoundsMax"));
-	if (MIR::FValueRef Value = TryEmitBakeReplacement(Name))
-	{
-		return Value;
-	}
-	return ExternFromMaterialDecl(Name);
-}
-
-MIR::FValueRef FMaterialEmitter::ParticleSubUVCoords0()
-{
-	static const FName Name(TEXT("ParticleSubUVCoords0"));
-	return ExternFromMaterialDecl(Name);
-}
-
-MIR::FValueRef FMaterialEmitter::ParticleSubUVCoords0(MIR::FValueRef Dependency)
-{
-	static const FName Name(TEXT("ParticleSubUVCoords0"));
-	return ExternFromMaterialDecl(Name, { Dependency });
-}
-
-MIR::FValueRef FMaterialEmitter::ParticleSubUVCoords1()
-{
-	static const FName Name(TEXT("ParticleSubUVCoords1"));
-	return ExternFromMaterialDecl(Name);
-}
-
-MIR::FValueRef FMaterialEmitter::ParticleSubUVLerp()
-{
-	static const FName Name(TEXT("ParticleSubUVLerp"));
-	return ExternFromMaterialDecl(Name);
-}
-
-MIR::FValueRef FMaterialEmitter::TangentToWorld()
-{
-	static const FName Name(TEXT("TangentToWorld"));
-	return ExternFromMaterialDecl(Name);
-}
-
-MIR::FValueRef FMaterialEmitter::GetPreViewTranslation()
-{
-	static const FName Name(TEXT("GetPreViewTranslation"));
-	return ExternFromMaterialDecl(Name);
-}
-
-MIR::FValueRef FMaterialEmitter::GetLocalToWorldDF()
-{
-	static const FName Name(TEXT("GetLocalToWorldDF"));
-	return ExternFromMaterialDecl(Name);
-}
-
-MIR::FValueRef FMaterialEmitter::GetWorldToLocalDF()
-{
-	static const FName Name(TEXT("GetWorldToLocalDF"));
-	return ExternFromMaterialDecl(Name);
-}
-
-MIR::FValueRef FMaterialEmitter::GetWorldToLocal()
-{
-	static const FName Name(TEXT("GetWorldToLocal"));
-	return ExternFromMaterialDecl(Name);
-}
-
-MIR::FValueRef FMaterialEmitter::TranslatedWorldToCameraView()
-{
-	static const FName Name(TEXT("TranslatedWorldToCameraView"));
-	return ExternFromMaterialDecl(Name);
-}
-
-MIR::FValueRef FMaterialEmitter::TranslatedWorldToView()
-{
-	static const FName Name(TEXT("TranslatedWorldToView"));
-	return ExternFromMaterialDecl(Name);
-}
-
-MIR::FValueRef FMaterialEmitter::CameraViewToTranslatedWorld()
-{
-	static const FName Name(TEXT("CameraViewToTranslatedWorld"));
-	return ExternFromMaterialDecl(Name);
-}
-
-MIR::FValueRef FMaterialEmitter::ViewToTranslatedWorld()
-{
-	static const FName Name(TEXT("ViewToTranslatedWorld"));
-	return ExternFromMaterialDecl(Name);
-}
-
-MIR::FValueRef FMaterialEmitter::WorldToParticle()
-{
-	static const FName Name(TEXT("WorldToParticle"));
-	return ExternFromMaterialDecl(Name);
-}
-
-MIR::FValueRef FMaterialEmitter::GetWorldToParticle()
-{
-	static const FName Name(TEXT("GetWorldToParticle"));
-	return ExternFromMaterialDecl(Name);
-}
-
-MIR::FValueRef FMaterialEmitter::ParticleToWorld()
-{
-	static const FName Name(TEXT("ParticleToWorld"));
-	return ExternFromMaterialDecl(Name);
-}
-
-MIR::FValueRef FMaterialEmitter::GetParticleToWorld()
-{
-	static const FName Name(TEXT("GetParticleToWorld"));
-	return ExternFromMaterialDecl(Name);
-}
-
-MIR::FValueRef FMaterialEmitter::GetWorldToInstance()
-{
-	static const FName Name(TEXT("GetWorldToInstance"));
-	return ExternFromMaterialDecl(Name);
-}
-
-MIR::FValueRef FMaterialEmitter::GetWorldToInstanceDF()
-{
-	static const FName Name(TEXT("GetWorldToInstanceDF"));
-	return ExternFromMaterialDecl(Name);
-}
-
-MIR::FValueRef FMaterialEmitter::GetInstanceToWorldDF()
-{
-	static const FName Name(TEXT("GetInstanceToWorldDF"));
-	return ExternFromMaterialDecl(Name);
-}
-
-MIR::FValueRef FMaterialEmitter::GetInstanceToWorld()
-{
-	static const FName Name(TEXT("GetInstanceToWorld"));
-	return ExternFromMaterialDecl(Name);
 }
 
 MIR::FType FMaterialEmitter::TypeFromMaterialValue(EMaterialValueType Type)
@@ -1879,8 +1669,6 @@ static MIR::FValueRef ConstructMaterialAttribute(MIR::FEmitter& InEm, const MIR:
 	const UMaterial* Material = Em.GetBaseMaterial();
 	const bool bIsTangentSpaceNormal = Em.GetMaterialDomain() == MD_DeferredDecal || Material->bTangentSpaceNormal;
 
-	static const FName NAME_VertexNormal = TEXT("VertexNormal");
-	static const FName NAME_VertexTangent = TEXT("VertexTangent");
 	const EMaterialProperty Property = MaterialAttributesAggregate::AttributeIndexToMaterialProperty(AttributeIndex);
 
 	// Texture coordinates default to a pass-through of the vertex texture coordinates, not to a zero value (see FMaterialAttributeDefinition::CompileDefaultValue)
@@ -1894,12 +1682,12 @@ static MIR::FValueRef ConstructMaterialAttribute(MIR::FEmitter& InEm, const MIR:
 		case MP_Normal:
 			return bIsTangentSpaceNormal
 				? Em.ConstantFloat3({ 0.0f, 0.f, 1.f })
-				: Em.ExternFromMaterialDecl(NAME_VertexNormal);
+				: Em.Builtin(MaterialBuiltins::VertexNormal);
 
 		case MP_Tangent:
 			return bIsTangentSpaceNormal
 				? Em.ConstantFloat3({ 1.0f, 0.f, 0.f })
-				: Em.ExternFromMaterialDecl(NAME_VertexTangent);
+				: Em.Builtin(MaterialBuiltins::VertexTangent);
 
 		case MP_ShadingModel:
 			return Em.ConstantInt((MIR::TInteger)Em.GetMaterialInterface()->GetShadingModels().GetFirstShadingModel());
@@ -1975,31 +1763,15 @@ static EMaterialShaderFrequency MapToMaterialShaderFrequencyOrAny(MIR::EStage St
 	return EMaterialShaderFrequency::Any;
 }
 
-// Emits a zero-argument material declaration implemented by a feature module, or returns null when unhandled.
-static MIR::FValueRef TryEmitFeatureOwnedExternFromMaterialDecl(FMaterialEmitter& Em, FName Name)
+TArray<MaterialTranslation::FBuiltinDeclarationInfo> MaterialTranslation::GetBuiltinDeclarations()
 {
-	if (MIR::FValueRef Value = Em.TryEmitBakeReplacement(Name))
-	{
-		return Value;
-	}
-
-	const FMaterialExternalCodeDeclaration* Declaration = MaterialExternalCodeRegistry::Get().FindExternalCode(Name);
-	if (Declaration && Declaration->GetReturnTypeValue() == MCT_TextureMeshPaint)
-	{
-		return MaterialTranslation::GetTextureKindTranslator().EmitMeshPaintTexture(Em);
-	}
-	return {};
-}
-
-TArray<MaterialTranslation::FExternalCodeDeclarationInfo> MaterialTranslation::GetExternalCodeDeclarations()
-{
-	TArray<FExternalCodeDeclarationInfo> Declarations;
+	TArray<FBuiltinDeclarationInfo> Declarations;
 	const MaterialExternalCodeRegistry& Registry = MaterialExternalCodeRegistry::Get();
-	for (const FMaterialExternalCodeDeclaration& Listed : GetDefault<UMaterialExternalCodeCollection>()->ExternalCodeDeclarations)
+	for (const FMaterialExternalCodeDeclaration& Listed : GetDefault<UMaterialBuiltinCollection>()->Builtins)
 	{
-		// A declaration taking more arguments than ExternFromMaterialDecl passes can't be called.
+		// A declaration taking more arguments than Builtin passes can't be called.
 		const FMaterialExternalCodeDeclaration* Declaration = Registry.FindExternalCode(Listed.Name);
-		if (Declaration && Declaration->NumArguments <= FMaterialEmitter::MaxExternFromMaterialDeclArguments)
+		if (Declaration && Declaration->NumArguments <= FMaterialEmitter::MaxBuiltinArguments)
 		{
 			Declarations.Add({ .Name = Declaration->Name, .NumArguments = Declaration->NumArguments, .ReturnType = Declaration->GetReturnTypeValue() });
 		}
@@ -2007,19 +1779,26 @@ TArray<MaterialTranslation::FExternalCodeDeclarationInfo> MaterialTranslation::G
 	return Declarations;
 }
 
-MIR::FValueRef FMaterialEmitter::ExternFromMaterialDecl(FName ExternName, TConstArrayView<MIR::FValueRef> Arguments)
+MIR::FValueRef FMaterialEmitter::Builtin(FName BuiltinName, TConstArrayView<MIR::FValueRef> Arguments)
 {
 	if (Arguments.IsEmpty())
 	{
-		if (MIR::FValueRef Value = TryEmitFeatureOwnedExternFromMaterialDecl(*this, ExternName))
+		// A zero-argument builtin may be implemented by a feature module instead of its declaration.
+		if (MIR::FValueRef Value = TryEmitBakeReplacement(BuiltinName))
 		{
 			return Value;
+		}
+
+		const FMaterialExternalCodeDeclaration* FeatureDeclaration = MaterialExternalCodeRegistry::Get().FindExternalCode(BuiltinName);
+		if (FeatureDeclaration && FeatureDeclaration->GetReturnTypeValue() == MCT_TextureMeshPaint)
+		{
+			return MaterialTranslation::GetTextureKindTranslator().EmitMeshPaintTexture(*this);
 		}
 	}
 
 	// Extern definition that uses an FMaterialExternalCodeDeclaration declaration as defined in the file
-	// BaseMaterialExpressions.ini.
-	struct FExternFromMaterialDecl
+	// BaseMaterialBuiltins.ini.
+	struct FBuiltinExtern
 	{
 		// Name of the referenced external code declaration.
 		FName Name;
@@ -2033,7 +1812,7 @@ MIR::FValueRef FMaterialEmitter::ExternFromMaterialDecl(FName ExternName, TConst
 
 		// Resolves the declaration with the given name. A name that does not map to any declaration is reported as an
 		// error when the extern is analyzed.
-		FExternFromMaterialDecl(FMaterialEmitter& InEm, FName InName)
+		FBuiltinExtern(FMaterialEmitter& InEm, FName InName)
 			: Name{ InName }
 			, Declaration{ MaterialExternalCodeRegistry::Get().FindExternalCode(InName) }
 		{
@@ -2046,7 +1825,7 @@ MIR::FValueRef FMaterialEmitter::ExternFromMaterialDecl(FName ExternName, TConst
 		// Implementation of the MIR::CExternDefinition concept.
 		MIR::FExternInfo GetInfo() const
 		{
-			MIR::FExternInfo Info = { .Name = TEXTVIEW("ExternFromMaterialDecl") };
+			MIR::FExternInfo Info = { .Name = TEXTVIEW("Builtin") };
 			if (Declaration)
 			{
 				Info.Type             = ReturnType;
@@ -2165,7 +1944,7 @@ MIR::FValueRef FMaterialEmitter::ExternFromMaterialDecl(FName ExternName, TConst
 			Out.Appendf(TEXT("Name=\"%s\""), *Name.ToString());
 		}
 
-		void CopyTo(FExternFromMaterialDecl& Other) const
+		void CopyTo(FBuiltinExtern& Other) const
 		{
 			Other.Name = Name;
 			Other.Declaration = Declaration;
@@ -2173,14 +1952,14 @@ MIR::FValueRef FMaterialEmitter::ExternFromMaterialDecl(FName ExternName, TConst
 		}
 	};
 
-	if (Arguments.Num() > MaxExternFromMaterialDeclArguments)
+	if (Arguments.Num() > MaxBuiltinArguments)
 	{
-		return Errorf(TEXT("Extern '%s' takes at most %d arguments, got %d."), *ExternName.ToString(), MaxExternFromMaterialDeclArguments, Arguments.Num());
+		return Errorf(TEXT("Extern '%s' takes at most %d arguments, got %d."), *BuiltinName.ToString(), MaxBuiltinArguments, Arguments.Num());
 	}
 
 	// Extern() takes its arguments as a parameter pack.
-	static_assert(MaxExternFromMaterialDeclArguments == 4);
-	const FExternFromMaterialDecl Definition(*this, ExternName);
+	static_assert(MaxBuiltinArguments == 4);
+	const FBuiltinExtern Definition(*this, BuiltinName);
 	switch (Arguments.Num())
 	{
 		case 0: return Extern(Definition);
@@ -2375,7 +2154,7 @@ MIR::FValueRef FMaterialEmitter::TryEmitBakeReplacement(FName Name)
 	static const FName NAME_ReflectionVector("ReflectionVector");
 	if (!bIsLightmassExport && (Name == NAME_CameraVector || Name == NAME_ReflectionVector))
 	{
-		return VertexNormal();
+		return Builtin(MaterialBuiltins::VertexNormal);
 	}
 	return {};
 }
@@ -2767,9 +2546,7 @@ MIR::FValueRef FMaterialEmitter::TextureGather(MIR::FValueRef Texture, MIR::FVal
 
 MIR::FTextureViewMipBias FMaterialEmitter::ViewMipBias()
 {
-	static const FName NAME_MaterialTextureMipBias("MaterialTextureMipBias");
-	static const FName NAME_MaterialTextureDerivativeMultiply("MaterialTextureDerivativeMultiply");
-	return { .Bias = ExternFromMaterialDecl(NAME_MaterialTextureMipBias), .DerivativeScale = ExternFromMaterialDecl(NAME_MaterialTextureDerivativeMultiply) };
+	return { .Bias = Builtin(MaterialBuiltins::MaterialTextureMipBias), .DerivativeScale = Builtin(MaterialBuiltins::MaterialTextureDerivativeMultiply) };
 }
 
 // The view mip bias of a regular texture sample, none without an automatic view mip bias.
@@ -3183,7 +2960,7 @@ MIR::FValueRef FMaterialEmitter::LocalPosition(ELocalPositionOrigin LocalOrigin,
 	// ELocalPositionOrigin::InstancePreSkinning uses a plain material-decl extern with no offset variants.
 	if (LocalOrigin == ELocalPositionOrigin::InstancePreSkinning)
 	{
-		return ExternFromMaterialDecl(TEXT("PreSkinnedPosition"));
+		return Builtin(MaterialBuiltins::PreSkinnedPosition);
 	}
 
 	if ((int32)LocalOrigin >= 3)
@@ -3387,7 +3164,7 @@ MIR::FValueRef FMaterialEmitter::PixelNormalWS()
 	// The pixel normal of a material bake is derived from the UV layout the mesh is flattened on, so use the vertex normal instead.
 	if (IsMaterialExport())
 	{
-		return VertexNormal();
+		return Builtin(MaterialBuiltins::VertexNormal);
 	}
 
 	static const FMaterialEmitter::FExternInlineDeclaration Decl{ .Type = MIR::FType::MakeFloatVector(3), .Flags = MIR::EExternFlags::Inline | MIR::EExternFlags::ZeroDifferentials | MIR::EExternFlags::Pure, .CodeHLSL = TEXT("Parameters.WorldNormal"), .GraphProperties = MIR::EGraphProperties::ReadsPixelNormal, .PrecisionFlags = MIR::EPrecisionFlags::HalfRequested };
@@ -3823,24 +3600,12 @@ MIR::FValueRef FMaterialEmitter::Fresnel(MIR::FValueRef Normal, MIR::FValueRef E
 {
 	// pow(1 - max(0, Normal-dot-CameraVector), Exponent) * (1 - BaseReflectFraction) + BaseReflectFraction
 	MIR::FValueRef N = Normal ? Cast(Normal, MIR::FType::MakeFloatVector(3)) : PixelNormalWS();
-	MIR::FValueRef NormalDotCamera = Max(ConstantFloat(0.f), Dot(N, CameraVector()));
+	MIR::FValueRef NormalDotCamera = Max(ConstantFloat(0.f), Dot(N, Builtin(MaterialBuiltins::CameraVector)));
 
 	// Manually clamp the base (matches the legacy ClampedPow) so non-normalized normals stay well-defined.
 	MIR::FValueRef Base  = Max(Abs(Subtract(ConstantFloat(1.f), NormalDotCamera)), ConstantFloat(UE_KINDA_SMALL_NUMBER));
 	MIR::FValueRef Scale = Multiply(Pow(Base, Exponent), Subtract(ConstantFloat(1.f), BaseReflectFraction));
 	return Add(Scale, BaseReflectFraction);
-}
-
-MIR::FValueRef FMaterialEmitter::VertexNormal()
-{
-	static const FName NAME_VertexNormal("VertexNormal");
-	return ExternFromMaterialDecl(NAME_VertexNormal);
-}
-
-MIR::FValueRef FMaterialEmitter::VertexTangent()
-{
-	static const FName NAME_VertexTangent("VertexTangent");
-	return ExternFromMaterialDecl(NAME_VertexTangent);
 }
 
 MIR::FValueRef FMaterialEmitter::CustomPrimitiveDataFloat1(int32 Index, const UMaterialExpression* SourceExpression)

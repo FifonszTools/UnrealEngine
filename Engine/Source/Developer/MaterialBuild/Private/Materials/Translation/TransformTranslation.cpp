@@ -145,7 +145,7 @@ static MIR::FValueRef TransformBetweenBases(FMaterialEmitter& Em, MIR::FValueRef
 			check(!bIsPositionTransform);
 			if (TransformDestBasis == MCB_World)
 			{
-				return Em.MatrixMultiply(InputValue, Em.TangentToWorld());
+				return Em.MatrixMultiply(InputValue, Em.Builtin(MaterialBuiltins::TangentToWorld));
 			}
 			// else use MCB_World as intermediary basis
 			break;
@@ -165,7 +165,7 @@ static MIR::FValueRef TransformBetweenBases(FMaterialEmitter& Em, MIR::FValueRef
 				case MCB_TranslatedWorld:
 					if (bIsPositionTransform)
 					{
-						return EmitMultiplyTranslatedMatrix(Em, InputValue, Em.GetLocalToWorldDF(), bIsPositionTransform);
+						return EmitMultiplyTranslatedMatrix(Em, InputValue, Em.Builtin(MaterialBuiltins::LocalToWorldDF), bIsPositionTransform);
 					}
 					break;
 
@@ -186,26 +186,26 @@ static MIR::FValueRef TransformBetweenBases(FMaterialEmitter& Em, MIR::FValueRef
 				case MCB_World:
 					// Use Negate then Add to avoid Subtract behavior which assumes we want a relative offset demotes to float.
 					return bIsPositionTransform
-						? Em.Add(Em.Negate(Em.GetPreViewTranslation()), InputValue)
+						? Em.Add(Em.Negate(Em.Builtin(MaterialBuiltins::PreViewTranslation)), InputValue)
 						: InputValue;
 
 				case MCB_Camera:
-					return EmitMatrixMultiply(Em, InputValue, Em.TranslatedWorldToCameraView(), bIsPositionTransform);
+					return EmitMatrixMultiply(Em, InputValue, Em.Builtin(MaterialBuiltins::TranslatedWorldToCameraView), bIsPositionTransform);
 
 				case MCB_View:
-					return EmitMatrixMultiply(Em, InputValue, Em.TranslatedWorldToView(), bIsPositionTransform);
+					return EmitMatrixMultiply(Em, InputValue, Em.Builtin(MaterialBuiltins::TranslatedWorldToView), bIsPositionTransform);
 
 				case MCB_Tangent:
-					return EmitMultiplyTransposeMatrix(Em, Em.TangentToWorld(), InputValue, bIsPositionTransform);
+					return EmitMultiplyTransposeMatrix(Em, Em.Builtin(MaterialBuiltins::TangentToWorld), InputValue, bIsPositionTransform);
 
 				case MCB_Local:
-					return EmitMultiplyTranslatedMatrix(Em, InputValue, Em.GetWorldToLocalDF(), bIsPositionTransform);
+					return EmitMultiplyTranslatedMatrix(Em, InputValue, Em.Builtin(MaterialBuiltins::WorldToLocalDF), bIsPositionTransform);
 
 				case MCB_MeshParticle:
-					return EmitMultiplyTranslatedMatrix(Em, InputValue, Em.WorldToParticle(), bIsPositionTransform);
+					return EmitMultiplyTranslatedMatrix(Em, InputValue, Em.Builtin(MaterialBuiltins::WorldToParticle), bIsPositionTransform);
 
 				case MCB_Instance:
-					return EmitMultiplyTranslatedMatrix(Em, InputValue, Em.GetWorldToInstanceDF(), bIsPositionTransform);
+					return EmitMultiplyTranslatedMatrix(Em, InputValue, Em.Builtin(MaterialBuiltins::WorldToInstanceDF), bIsPositionTransform);
 
 				case MCB_PeriodicWorld:
 					if (!PeriodicWorldTileSizeValue.IsValid())
@@ -234,21 +234,21 @@ static MIR::FValueRef TransformBetweenBases(FMaterialEmitter& Em, MIR::FValueRef
 			switch (TransformDestBasis)
 			{
 				case MCB_Tangent:
-					return EmitMultiplyTransposeMatrix(Em, Em.TangentToWorld(), InputValue, bIsPositionTransform);
+					return EmitMultiplyTransposeMatrix(Em, Em.Builtin(MaterialBuiltins::TangentToWorld), InputValue, bIsPositionTransform);
 
 				case MCB_Local:
-					return EmitMultiplyLWCMatrix(Em, InputValue, Em.GetWorldToLocal(), bIsPositionTransform, true);
+					return EmitMultiplyLWCMatrix(Em, InputValue, Em.Builtin(MaterialBuiltins::WorldToLocal), bIsPositionTransform, true);
 
 				case MCB_TranslatedWorld:
 					return bIsPositionTransform
-						? Em.Add(InputValue, Em.GetPreViewTranslation())
+						? Em.Add(InputValue, Em.Builtin(MaterialBuiltins::PreViewTranslation))
 						: InputValue;
 
 				case MCB_MeshParticle:
-					return EmitMultiplyLWCMatrix(Em, InputValue, Em.GetWorldToParticle(), bIsPositionTransform, true);
+					return EmitMultiplyLWCMatrix(Em, InputValue, Em.Builtin(MaterialBuiltins::WorldToParticle), bIsPositionTransform, true);
 
 				case MCB_Instance:
-					return EmitMultiplyLWCMatrix(Em, InputValue, Em.GetWorldToInstance(), bIsPositionTransform, true);
+					return EmitMultiplyLWCMatrix(Em, InputValue, Em.Builtin(MaterialBuiltins::WorldToInstance), bIsPositionTransform, true);
 
 				default:
 					// else use MCB_TranslatedWorld as intermediary basis
@@ -260,7 +260,7 @@ static MIR::FValueRef TransformBetweenBases(FMaterialEmitter& Em, MIR::FValueRef
 		case MCB_Camera:
 			if (TransformDestBasis == MCB_TranslatedWorld)
 			{
-				return EmitMatrixMultiply(Em, InputValue, Em.CameraViewToTranslatedWorld(), bIsPositionTransform);
+				return EmitMatrixMultiply(Em, InputValue, Em.Builtin(MaterialBuiltins::CameraViewToTranslatedWorld), bIsPositionTransform);
 			}
 			
 			// else use MCB_TranslatedWorld as intermediary basis
@@ -270,7 +270,7 @@ static MIR::FValueRef TransformBetweenBases(FMaterialEmitter& Em, MIR::FValueRef
 		case MCB_View:
 			if (TransformDestBasis == MCB_TranslatedWorld)
 			{
-				return EmitMatrixMultiply(Em, InputValue, Em.ViewToTranslatedWorld(), bIsPositionTransform);
+				return EmitMatrixMultiply(Em, InputValue, Em.Builtin(MaterialBuiltins::ViewToTranslatedWorld), bIsPositionTransform);
 			}
 
 			// else use MCB_TranslatedWorld as intermediary basis
@@ -281,10 +281,10 @@ static MIR::FValueRef TransformBetweenBases(FMaterialEmitter& Em, MIR::FValueRef
 			switch (TransformDestBasis)
 			{
 				case MCB_World:
-					return EmitMultiplyLWCMatrix(Em, InputValue, Em.GetParticleToWorld(), bIsPositionTransform, false);
+					return EmitMultiplyLWCMatrix(Em, InputValue, Em.Builtin(MaterialBuiltins::ParticleToWorld), bIsPositionTransform, false);
 
 				case MCB_TranslatedWorld:
-					return EmitMultiplyTranslatedMatrix(Em, InputValue, Em.ParticleToWorld(), bIsPositionTransform);
+					return EmitMultiplyTranslatedMatrix(Em, InputValue, Em.Builtin(MaterialBuiltins::ParticleToWorld), bIsPositionTransform);
 
 				case MCB_PeriodicWorld:
 				case MCB_FirstPerson:
@@ -300,10 +300,10 @@ static MIR::FValueRef TransformBetweenBases(FMaterialEmitter& Em, MIR::FValueRef
 			switch(TransformDestBasis)
 			{
 				case MCB_World:
-					return EmitMultiplyLWCMatrix(Em, InputValue, Em.GetInstanceToWorld(), bIsPositionTransform, false);
+					return EmitMultiplyLWCMatrix(Em, InputValue, Em.Builtin(MaterialBuiltins::InstanceToWorld), bIsPositionTransform, false);
 
 				case MCB_TranslatedWorld:
-					return EmitMultiplyTranslatedMatrix(Em, InputValue, Em.GetInstanceToWorldDF(), bIsPositionTransform);
+					return EmitMultiplyTranslatedMatrix(Em, InputValue, Em.Builtin(MaterialBuiltins::InstanceToWorldDF), bIsPositionTransform);
 
 				case MCB_PeriodicWorld:
 				case MCB_FirstPerson:
