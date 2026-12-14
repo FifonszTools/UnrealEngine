@@ -8,7 +8,7 @@
 #include "Containers/VersePath.h"
 #include "Blueprint/BlueprintSupport.h"
 #include "HAL/IConsoleManager.h"
-#include "Misc/CachedConfigReads.h"
+#include "Misc/InheritableComponentsSetting.h"
 #include "EngineLogs.h"
 #include "Stats/StatsMisc.h"
 #include "UObject/AssetRegistryTagsContext.h"

@@ -6,12 +6,6 @@
 #include "CoreTypes.h"
 #include "Misc/ConfigAccessTracking.h"
 
-namespace UE::Engine::Private
-{
-/** [Kismet] bEnableInheritableComponents from the engine ini, cached for the process; provides the read to the package being cooked. */
-bool IsInheritableComponentsEnabled();
-}
-
 #if UE_WITH_CONFIG_TRACKING
 
 #include "Containers/Array.h"

@@ -6,7 +6,7 @@
 #include "UObject/LinkerLoad.h"
 #include "Engine/World.h"
 #include "Engine/InheritableComponentHandler.h"
-#include "Misc/CachedConfigReads.h"
+#include "Misc/InheritableComponentsSetting.h"
 #include "StaticMeshResources.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(SCS_Node)

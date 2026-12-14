@@ -5,14 +5,6 @@
 
 #include "CoreGlobals.h"
 #include "Misc/ConfigCacheIni.h"
-#include "Misc/CoreMisc.h"
-
-bool UE::Engine::Private::IsInheritableComponentsEnabled()
-{
-	static const FBoolConfigValueHelper EnableInheritableComponents(TEXT("Kismet"), TEXT("bEnableInheritableComponents"), GEngineIni);
-	UE_PROVIDE_CACHED_CONFIG_VALUE_READ(TEXT("Kismet"), TEXT("bEnableInheritableComponents"), GEngineIni);
-	return EnableInheritableComponents;
-}
 
 #if UE_WITH_CONFIG_TRACKING
 
