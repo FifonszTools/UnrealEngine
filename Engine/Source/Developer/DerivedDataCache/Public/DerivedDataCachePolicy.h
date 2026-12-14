@@ -13,12 +13,14 @@
 
 #define UE_API DERIVEDDATACACHE_API
 
+class FCbObject;
 template <typename FuncType> class TFunctionRef;
 
 namespace UE::DerivedData { class FCacheRecord; }
 namespace UE::DerivedData { class FOptionalCacheRecordPolicy; }
 namespace UE::DerivedData { class FValue; }
 namespace UE::DerivedData { class FValueWithId; }
+namespace UE::DerivedData { struct FCacheKey; }
 namespace UE::DerivedData::Private { class ICacheRecordPolicyShared; }
 
 namespace UE::DerivedData
@@ -270,6 +272,8 @@ UE_API FValue ApplySkipPolicy(const FValue& Value, ECachePolicy Policy);
 UE_API FValueWithId ApplySkipPolicy(const FValueWithId& Value, ECachePolicy Policy);
 /** Apply the policy to the record by removing data if SkipData is present and metadata if SkipMeta is present. */
 UE_API FCacheRecord ApplySkipPolicy(const FCacheRecord& Record, const FCacheRecordPolicy& Policy);
+/** Internal. Create a record from a key, optional metadata, and sorted values, after applying the policy to them. */
+UE_INTERNAL UE_API FCacheRecord ApplySkipPolicy(const FCacheKey& Key, const FCbObject& Meta, TConstArrayView<FValueWithId> Values, const FCacheRecordPolicy& Policy);
 
 } // UE::DerivedData
 

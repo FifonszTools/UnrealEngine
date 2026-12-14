@@ -253,38 +253,41 @@ FValueWithId ApplySkipPolicy(const FValueWithId& Value, ECachePolicy Policy)
 FCacheRecord ApplySkipPolicy(const FCacheRecord& Record, const FCacheRecordPolicy& Policy)
 {
 	const ECachePolicy RecordPolicy = Policy.GetRecordPolicy();
-	const bool bMightSkipMeta = EnumHasAnyFlags(RecordPolicy, ECachePolicy::SkipMeta);
 	const bool bMightSkipData = EnumHasAnyFlags(RecordPolicy, ECachePolicy::SkipData) || !Policy.IsUniform();
 
 	const FCbObject& Meta = Record.GetMeta();
 	const TConstArrayView<FValueWithId> Values = Record.GetValues();
 
-	const bool bSkippedMeta = bMightSkipMeta && Meta;
-	if (bSkippedMeta || (bMightSkipData && Algo::AnyOf(Values, &FValueWithId::HasData)))
+	const bool bSkipMeta = Meta && EnumHasAnyFlags(RecordPolicy, ECachePolicy::SkipMeta);
+	const bool bSkipData = bMightSkipData && Algo::AnyOf(Values, [&Policy](const FValueWithId& Value)
 	{
-		FCbObject NewMeta;
-		if (!bMightSkipMeta && Meta)
-		{
-			NewMeta = Meta;
-		}
+		return Value.HasData() && EnumHasAnyFlags(Policy.GetValuePolicy(Value.GetId()), ECachePolicy::SkipData);
+	});
 
-		bool bSkippedData = false;
-		TArray<FValueWithId> NewValues;
-		NewValues.Reserve(Values.Num());
-		for (const FValueWithId& Value : Values)
-		{
-			const bool bSkipData = EnumHasAnyFlags(Policy.GetValuePolicy(Value.GetId()), ECachePolicy::SkipData);
-			NewValues.Add(bSkipData ? Value.RemoveData() : Value);
-			bSkippedData |= bSkipData && Value.HasData();
-		}
-
-		if ((bSkippedMeta | bSkippedData))
-		{
-			return FCacheRecord::CreateByMove(Record.GetKey(), MoveTemp(NewMeta), MoveTemp(NewValues));
-		}
+	if (bSkipMeta || bSkipData)
+	{
+		return ApplySkipPolicy(Record.GetKey(), Meta, Values, Policy);
 	}
 
 	return Record;
+}
+
+FCacheRecord ApplySkipPolicy(const FCacheKey& Key, const FCbObject& Meta, const TConstArrayView<FValueWithId> Values, const FCacheRecordPolicy& Policy)
+{
+	FCbObject NewMeta;
+	if (Meta && !EnumHasAnyFlags(Policy.GetRecordPolicy(), ECachePolicy::SkipMeta))
+	{
+		NewMeta = Meta;
+	}
+
+	TArray<FValueWithId> NewValues;
+	NewValues.Reserve(Values.Num());
+	for (const FValueWithId& Value : Values)
+	{
+		NewValues.Add(ApplySkipPolicy(Value, Policy.GetValuePolicy(Value.GetId())));
+	}
+
+	return FCacheRecord::CreateByMove(Key, MoveTemp(NewMeta), MoveTemp(NewValues));
 }
 
 } // UE::DerivedData

@@ -5,6 +5,7 @@
 
 #include "Containers/StringFwd.h"
 #include "CoreTypes.h"
+#include "IO/IoChunkId.h"
 #include "Math/NumericLimits.h"
 #include "Memory/MemoryFwd.h"
 #include "Memory/MemoryView.h"
@@ -22,8 +23,6 @@ template <typename FuncType> class TUniqueFunction;
 namespace UE::DerivedData { class ICache; }
 namespace UE::DerivedData { struct FCacheKey; }
 namespace UE::DerivedData { struct FValueId; }
-namespace UE::DerivedData::Private { class FCookedData; }
-namespace UE::DerivedData::Private { class FEditorData; }
 namespace UE::DerivedData::Private { class FIoResponse; }
 
 namespace UE
@@ -43,31 +42,6 @@ enum class EDerivedDataFlags : uint32
 
 ENUM_CLASS_FLAGS(EDerivedDataFlags);
 
-class DerivedData::Private::FCookedData
-{
-public:
-	inline explicit operator bool() const
-	{
-		// Check the last byte of ChunkId, which is type of the FIoChunkId, where 0 is EIoChunkType::Invalid.
-		return ChunkId[11] != 0;
-	}
-
-	bool ReferenceEquals(const FCookedData& Other) const;
-	uint32 ReferenceHash() const;
-
-	void Serialize(FArchive& Ar);
-
-	/** The offset of this data within its chunk. */
-	uint64 ChunkOffset = 0;
-	/** The size of this data within its chunk. */
-	uint64 ChunkSize = 0;
-	/** The FIoChunkId. */
-	uint8 ChunkId[12]{};
-
-	/** The flags that modify how this derived data is saved and how it may be loaded. */
-	EDerivedDataFlags Flags = EDerivedDataFlags::None;
-};
-
 /**
  * Derived Data Reference
  *
@@ -82,19 +56,19 @@ class FDerivedData
 {
 public:
 	/** A null reference. */
-	static const FDerivedData Null;
+	UE_API static const FDerivedData Null;
 
 	/** Constructs a null reference. */
 	FDerivedData() = default;
 
-	/** Constructs a reference from the private representation of a cooked reference. */
-	inline explicit FDerivedData(const DerivedData::Private::FCookedData& CookedData);
+	/** Constructs a cooked reference. The chunk type must not be EditorDerivedData. */
+	UE_API explicit FDerivedData(const FIoChunkId& ChunkId, EDerivedDataFlags Flags);
 
 	/** Resets the reference to null. */
 	inline void Reset() { *this = FDerivedData(); }
 
 	/** Returns true if this is a null reference. */
-	inline bool IsNull() const;
+	inline bool IsNull() const { return ChunkId.GetChunkType() == EIoChunkType::Invalid; }
 
 	/** Returns true if this is a non-null reference. */
 	inline explicit operator bool() const { return !IsNull(); }
@@ -102,11 +76,14 @@ public:
 	/** Returns true if this is a non-null reference. */
 	inline bool HasData() const { return !IsNull(); }
 
-	/** Returns true if this is a cooked reference. */
-	inline bool IsCooked() const { return !!CookedData; }
+	/** Returns true if this is a cooked reference, which is any non-null reference that is not editor data. */
+	inline bool IsCooked() const { return !IsNull() && ChunkId.GetChunkType() != EIoChunkType::EditorDerivedData; }
+
+	/** Returns the chunk ID. Editor chunk IDs are only meaningful within the current process. */
+	inline const FIoChunkId& GetChunkId() const { return ChunkId; }
 
 	/** Returns the flags, which are mainly relevant for staged references. */
-	inline EDerivedDataFlags GetFlags() const { return CookedData.Flags; }
+	inline EDerivedDataFlags GetFlags() const { return Flags; }
 
 	/** Appends the name and description of this reference to the builder. */
 	UE_API friend FStringBuilderBase& operator<<(FStringBuilderBase& Builder, const FDerivedData& DerivedData);
@@ -132,36 +109,27 @@ public:
 	UE_API FDerivedData(const FSharedString& Name, const DerivedData::FCacheKey& Key, const DerivedData::FValueId& ValueId);
 
 	/** Returns the name of the reference if available. */
-	UE_API const FSharedString& GetName() const;
+	UE_API FSharedString GetName() const;
 
-	/** Overwrites the existing flags. */
+	/** Overwrites the existing flags. Flags belong to this reference and are not shared with its copies. */
 	UE_API void SetFlags(EDerivedDataFlags Flags);
 
+	UE_API FDerivedData(const FDerivedData& Other);
+	UE_API FDerivedData(FDerivedData&& Other);
+	UE_API FDerivedData& operator=(const FDerivedData& Other);
+	UE_API FDerivedData& operator=(FDerivedData&& Other);
+	UE_API ~FDerivedData();
+
 private:
-	TPimplPtr<DerivedData::Private::FEditorData, EPimplPtrMode::DeepCopy> EditorData;
+	void ReleaseEditorData();
 #endif // WITH_EDITORONLY_DATA
 
 private:
-	DerivedData::Private::FCookedData CookedData;
+	FIoChunkId ChunkId{};
+	EDerivedDataFlags Flags = EDerivedDataFlags::None;
 
 	friend DerivedData::Private::FIoResponse;
 };
-
-inline const FDerivedData FDerivedData::Null;
-
-inline FDerivedData::FDerivedData(const DerivedData::Private::FCookedData& InCookedData)
-	: CookedData(InCookedData)
-{
-}
-
-inline bool FDerivedData::IsNull() const
-{
-#if WITH_EDITORONLY_DATA
-	return !EditorData && !CookedData;
-#else
-	return !CookedData;
-#endif
-}
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -440,13 +408,11 @@ private:
 namespace UE::DerivedData::IoStore
 {
 
-inline void InitializeIoDispatcher()
-{
-}
+/** Initializes the editor derived data table. Re-enables registration if the table was previously torn down. */
+UE_API void InitializeIoDispatcher();
 
-inline void TearDownIoDispatcher()
-{
-}
+/** Frees every editor derived data entry and rejects new editor references until the next initialization. */
+UE_API void TearDownIoDispatcher();
 
 } // UE::DerivedData::IoStore
 

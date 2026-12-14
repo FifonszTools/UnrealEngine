@@ -11,15 +11,29 @@
 #include "Memory/CompositeBuffer.h"
 #include "Memory/SharedBuffer.h"
 #include "Misc/StringBuilder.h"
+#include "Serialization/MemoryReader.h"
+#include "Serialization/MemoryWriter.h"
 #include "TestHarness.h"
 
 #if WITH_EDITORONLY_DATA
+#include "Async/ParallelFor.h"
 #include "Containers/SharedString.h"
 #include "DerivedDataCache.h"
 #include "DerivedDataRequestOwner.h"
 #include "DerivedDataValue.h"
 #include "Templates/UniquePtr.h"
+#include <atomic>
 #endif
+
+#if WITH_EDITORONLY_DATA
+namespace UE::DerivedData::Private
+{
+
+/** Defined in DerivedData.cpp. */
+COREUOBJECT_API int32 GetEditorDataCount();
+
+} // UE::DerivedData::Private
+#endif // WITH_EDITORONLY_DATA
 
 namespace UE::DerivedDataTest::Private
 {
@@ -38,6 +52,40 @@ static FSharedBuffer MakeSharedBuffer(uint64& Counter, uint64 Size)
 	return Unique.MoveToShared();
 }
 
+#if WITH_EDITORONLY_DATA
+using DerivedData::Private::GetEditorDataCount;
+
+static bool IsEditorData(const FDerivedData& DerivedData)
+{
+	return DerivedData.GetChunkId().GetChunkType() == EIoChunkType::EditorDerivedData;
+}
+
+static uint64 GetEditorDataId(const FIoChunkId& ChunkId)
+{
+	uint64 Id;
+	FMemory::Memcpy(&Id, ChunkId.GetData(), sizeof(Id));
+	return Id;
+}
+
+/** Checks that every editor entry is released by the end of the test, then exercises table shutdown. */
+struct FEditorDataLeakCheck
+{
+	FEditorDataLeakCheck()
+	{
+		UE::DerivedData::IoStore::InitializeIoDispatcher();
+	}
+
+	~FEditorDataLeakCheck()
+	{
+		CHECK(GetEditorDataCount() == 0);
+		UE::DerivedData::IoStore::TearDownIoDispatcher();
+		CHECK(GetEditorDataCount() == 0);
+		// Leave the table usable by any test that runs later in this process.
+		UE::DerivedData::IoStore::InitializeIoDispatcher();
+	}
+};
+#endif // WITH_EDITORONLY_DATA
+
 } // UE::DerivedDataTest::Private
 
 namespace UE
@@ -48,6 +96,10 @@ TEST_CASE("CoreUObject::Serialization::DerivedData", "[CoreUObject][Serializatio
 	using namespace DerivedData;
 	using namespace DerivedDataTest::Private;
 	uint64 Counter = 0;
+
+#if WITH_EDITORONLY_DATA
+	const FEditorDataLeakCheck LeakCheck;
+#endif
 
 	SECTION("Null Request")
 	{
@@ -114,7 +166,206 @@ TEST_CASE("CoreUObject::Serialization::DerivedData", "[CoreUObject][Serializatio
 		}
 	}
 
+	SECTION("Cooked")
+	{
+		const FIoChunkId ChunkId = CreateIoChunkId(0x0123456789abcdef, 0, EIoChunkType::DerivedData);
+		const FDerivedData DerivedData(ChunkId, EDerivedDataFlags::Optional);
+		const FDerivedData DerivedDataCopy(ChunkId, EDerivedDataFlags::Required);
+
+		CHECK_FALSE(DerivedData.IsNull());
+		CHECK(DerivedData);
+		CHECK(DerivedData.IsCooked());
+		CHECK(DerivedData.GetChunkId() == ChunkId);
+		CHECK(DerivedData.GetFlags() == EDerivedDataFlags::Optional);
+		CHECK(WriteToString<64>(DerivedData).ToView() == WriteToString<64>(TEXTVIEW("Chunk: ID "), ChunkId));
+		CHECK(DerivedData.ReferenceEquals(DerivedDataCopy));
+		CHECK(DerivedData.ReferenceHash() == DerivedDataCopy.ReferenceHash());
+		CHECK_FALSE(DerivedData.ReferenceEquals(FDerivedData::Null));
+
+		TArray<uint8> Bytes;
+		{
+			FMemoryWriter Writer(Bytes, /*bIsPersistent*/ true);
+			FDerivedData Saved = DerivedData;
+			Saved.Serialize(Writer, nullptr);
+		}
+		CHECK(Bytes.Num() == 16);
+
+		FDerivedData Loaded;
+		{
+			FMemoryReader Reader(Bytes, /*bIsPersistent*/ true);
+			Loaded.Serialize(Reader, nullptr);
+		}
+		CHECK(Loaded.GetChunkId() == ChunkId);
+		CHECK(Loaded.GetFlags() == EDerivedDataFlags::Optional);
+	}
+
 #if WITH_EDITORONLY_DATA
+	SECTION("EditorConstruct")
+	{
+		const FSharedBuffer Source = MakeSharedBuffer(Counter, 1024);
+		const int32 InitialCount = GetEditorDataCount();
+		const FDerivedData DerivedData(TEXTVIEW("A"), Source);
+		const FDerivedData DerivedDataCopy(TEXTVIEW("B"), Source);
+		CHECK(GetEditorDataCount() == InitialCount + 2);
+
+		CHECK(IsEditorData(DerivedData));
+		CHECK_FALSE(DerivedData.IsCooked());
+		CHECK(DerivedData.GetChunkId().GetChunkType() == EIoChunkType::EditorDerivedData);
+		CHECK(DerivedData.GetChunkId() != DerivedDataCopy.GetChunkId());
+		CHECK(GetEditorDataId(DerivedData.GetChunkId()) != 0);
+		CHECK(GetEditorDataId(DerivedDataCopy.GetChunkId()) == GetEditorDataId(DerivedData.GetChunkId()) + 1);
+		CHECK(DerivedData.GetChunkId().GetData()[8] == 0);
+		CHECK(DerivedData.GetChunkId().GetData()[9] == 0);
+		CHECK(DerivedData.GetChunkId().GetData()[10] == 0);
+		CHECK(DerivedData.ReferenceEquals(DerivedDataCopy));
+		CHECK(DerivedData.ReferenceHash() == DerivedDataCopy.ReferenceHash());
+		CHECK_FALSE(DerivedData.ReferenceEquals(FDerivedData(TEXTVIEW("C"), MakeSharedBuffer(Counter, 1024))));
+	}
+
+	SECTION("EditorCopy")
+	{
+		constexpr uint64 Size = 4 * 1024;
+		const FSharedBuffer Source = MakeSharedBuffer(Counter, Size);
+		const int32 InitialCount = GetEditorDataCount();
+
+		TUniquePtr<FDerivedData> Original = MakeUnique<FDerivedData>(TEXTVIEW("Original"), Source);
+		CHECK(GetEditorDataCount() == InitialCount + 1);
+
+		const FDerivedData Copy = *Original;
+		CHECK(GetEditorDataCount() == InitialCount + 1);
+		CHECK(Copy.GetChunkId() == Original->GetChunkId());
+		CHECK(Copy.GetFlags() == Original->GetFlags());
+		CHECK(Copy.ReferenceEquals(*Original));
+		CHECK(Copy.ReferenceHash() == Original->ReferenceHash());
+		CHECK(Copy.GetName() == Original->GetName());
+
+		Original.Reset();
+		CHECK(GetEditorDataCount() == InitialCount + 1);
+		CHECK(Copy.GetName() == TEXTVIEW("Original"));
+
+		FEventRef Event;
+		FDerivedDataIoResponse Response;
+		FDerivedDataIoRequest Request;
+		{
+			FDerivedDataIoBatch Batch;
+			Request = Batch.Read(Copy);
+			Batch.Dispatch(Response, [&Event] { Event->Trigger(); });
+		}
+		Event->Wait();
+
+		CHECK(Response.GetStatus(Request) == EDerivedDataIoStatus::Ok);
+		CHECK(Response.GetData(Request).GetView().EqualBytes(Source.GetView()));
+	}
+
+	SECTION("EditorMove")
+	{
+		const FSharedBuffer Source = MakeSharedBuffer(Counter, 1024);
+		FDerivedData DerivedData(TEXTVIEW("Move"), Source);
+		const FIoChunkId ChunkId = DerivedData.GetChunkId();
+		const int32 InitialCount = GetEditorDataCount();
+
+		FDerivedData Moved(MoveTemp(DerivedData));
+		CHECK(DerivedData.IsNull());
+		CHECK(DerivedData.GetFlags() == EDerivedDataFlags::None);
+		CHECK(Moved.GetChunkId() == ChunkId);
+		CHECK(Moved.GetFlags() == EDerivedDataFlags::Required);
+		CHECK(GetEditorDataCount() == InitialCount);
+
+		FDerivedData MoveAssigned;
+		MoveAssigned = MoveTemp(Moved);
+		CHECK(Moved.IsNull());
+		CHECK(MoveAssigned.GetChunkId() == ChunkId);
+		CHECK(MoveAssigned.GetName() == TEXTVIEW("Move"));
+		CHECK(GetEditorDataCount() == InitialCount);
+
+		MoveAssigned.Reset();
+		CHECK(MoveAssigned.IsNull());
+		CHECK(GetEditorDataCount() == InitialCount - 1);
+	}
+
+	SECTION("EditorAssign")
+	{
+		const int32 InitialCount = GetEditorDataCount();
+		{
+			FDerivedData DerivedData(TEXTVIEW("A"), MakeSharedBuffer(Counter, 1024));
+			const FDerivedData Other(TEXTVIEW("B"), MakeSharedBuffer(Counter, 1024));
+			CHECK(GetEditorDataCount() == InitialCount + 2);
+
+			DerivedData = Other;
+			CHECK(GetEditorDataCount() == InitialCount + 1);
+			CHECK(DerivedData.GetChunkId() == Other.GetChunkId());
+			CHECK(DerivedData.GetName() == TEXTVIEW("B"));
+
+			const FDerivedData& Alias = DerivedData;
+			DerivedData = Alias;
+			CHECK(GetEditorDataCount() == InitialCount + 1);
+			CHECK(DerivedData.GetChunkId() == Other.GetChunkId());
+
+			DerivedData.SetFlags(EDerivedDataFlags::MemoryMapped);
+			CHECK(DerivedData.GetFlags() == EDerivedDataFlags::MemoryMapped);
+			CHECK(Other.GetFlags() == EDerivedDataFlags::Required);
+		}
+		CHECK(GetEditorDataCount() == InitialCount);
+	}
+
+	SECTION("EditorSerialize")
+	{
+		const FSharedBuffer Source = MakeSharedBuffer(Counter, 1024);
+		FDerivedData Saved(TEXTVIEW("Saved"), Source);
+		Saved.SetFlags(EDerivedDataFlags::MemoryMapped);
+
+		TArray<uint8> Bytes;
+		{
+			FMemoryWriter Writer(Bytes, /*bIsPersistent*/ true);
+			Saved.Serialize(Writer, nullptr);
+		}
+		CHECK(Bytes.Num() == 16);
+		CHECK(IsEditorData(Saved));
+
+		FDerivedData Loaded(TEXTVIEW("Loaded"), Source);
+		const int32 InitialCount = GetEditorDataCount();
+		{
+			FMemoryReader Reader(Bytes, /*bIsPersistent*/ true);
+			Loaded.Serialize(Reader, nullptr);
+		}
+		CHECK(Loaded.IsNull());
+		CHECK(Loaded.GetFlags() == EDerivedDataFlags::MemoryMapped);
+		CHECK(GetEditorDataCount() == InitialCount - 1);
+	}
+
+	SECTION("EditorConcurrency")
+	{
+		const FSharedBuffer Source = MakeSharedBuffer(Counter, 256);
+		const FDerivedData Shared(TEXTVIEW("Shared"), Source);
+		const int32 InitialCount = GetEditorDataCount();
+
+		std::atomic<int32> MismatchCount = 0;
+		ParallelFor(256, [&Shared, &Source, &MismatchCount](int32 Index)
+		{
+			const FDerivedData Local(WriteToString<32>(TEXTVIEW("Local"), Index).ToView(), Source);
+			TArray<FDerivedData, TInlineAllocator<8>> Copies;
+			for (int32 CopyIndex = 0; CopyIndex < 4; ++CopyIndex)
+			{
+				Copies.Add(Shared);
+				Copies.Add(Local);
+			}
+			for (const FDerivedData& Copy : Copies)
+			{
+				if (!IsEditorData(Copy) || !Copy.ReferenceEquals(Shared))
+				{
+					MismatchCount.fetch_add(1, std::memory_order_relaxed);
+				}
+			}
+			if (Copies[0].GetChunkId() != Shared.GetChunkId() || Copies[1].GetChunkId() != Local.GetChunkId())
+			{
+				MismatchCount.fetch_add(1, std::memory_order_relaxed);
+			}
+		});
+
+		CHECK(MismatchCount.load() == 0);
+		CHECK(GetEditorDataCount() == InitialCount);
+	}
+
 	SECTION("CompositeBuffer")
 	{
 		constexpr uint64 HalfSize = 32 * 1024;

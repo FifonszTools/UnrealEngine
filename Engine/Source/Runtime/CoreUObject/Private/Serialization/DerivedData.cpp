@@ -4,16 +4,20 @@
 #include "Serialization/DerivedData.h"
 
 #include "Containers/ArrayView.h"
-#include "Hash/xxhash.h"
 #include "IO/IoDispatcher.h"
 #include "Memory/SharedBuffer.h"
 #include "Misc/StringBuilder.h"
 #include "Misc/TVariant.h"
-#include "String/BytesToHex.h"
+#include "Serialization/Archive.h"
 #include <atomic>
+#include <type_traits>
 
 #if WITH_EDITORONLY_DATA
+#include "Async/SharedLock.h"
+#include "Async/SharedMutex.h"
+#include "Async/UniqueLock.h"
 #include "Compression/CompressedBuffer.h"
+#include "Containers/Map.h"
 #include "Containers/SharedString.h"
 #include "DerivedDataCache.h"
 #include "DerivedDataCacheKey.h"
@@ -22,7 +26,9 @@
 #include "DerivedDataValue.h"
 #include "DerivedDataValueId.h"
 #include "IO/IoHash.h"
+#include "Logging/LogMacros.h"
 #include "Memory/CompositeBuffer.h"
+#include "Templates/UniquePtr.h"
 #include "UObject/LinkerSave.h"
 #endif // WITH_EDITORONLY_DATA
 
@@ -36,54 +42,35 @@
 // TEMPORARY SERIALIZATION AS BULK DATA
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-static_assert(sizeof(UE::FDerivedData) == 32 + sizeof(void*) * WITH_EDITORONLY_DATA);
+static_assert(sizeof(UE::FDerivedData) == 16);
+#if !WITH_EDITORONLY_DATA
+static_assert(std::is_trivially_copyable_v<UE::FDerivedData>);
+static_assert(std::is_trivially_destructible_v<UE::FDerivedData>);
+#endif
 
 namespace UE::DerivedData::Private { class FIoResponseDispatcher; }
 
 namespace UE::DerivedData::Private
 {
 
-static FStringBuilderBase& operator<<(FStringBuilderBase& Builder, const FCookedData& CookedData)
+/** Serializes the on-disk format of a reference, which is the 12 raw chunk ID bytes followed by the flags. */
+static void SerializeChunkIdAndFlags(FArchive& Ar, FIoChunkId& ChunkId, EDerivedDataFlags& Flags)
 {
-	Builder << TEXTVIEW("Chunk: ID ");
-	String::BytesToHexLower(MakeArrayView(CookedData.ChunkId), Builder);
-	if (CookedData.ChunkOffset)
-	{
-		Builder << TEXTVIEW(" / Offset ") << CookedData.ChunkOffset;
-	}
-	if (CookedData.ChunkSize != MAX_uint64)
-	{
-		Builder << TEXTVIEW(" / Size ") << CookedData.ChunkSize;
-	}
-	return Builder;
-}
-
-bool FCookedData::ReferenceEquals(const FCookedData& Other) const
-{
-	return ChunkOffset == Other.ChunkOffset && ChunkSize == Other.ChunkSize && MakeArrayView(ChunkId) == Other.ChunkId;
-}
-
-uint32 FCookedData::ReferenceHash() const
-{
-	FXxHash64Builder Builder;
-	Builder.Update(&ChunkOffset, sizeof(ChunkOffset));
-	Builder.Update(&ChunkSize, sizeof(ChunkSize));
-	Builder.Update(MakeMemoryView(ChunkId));
-	return uint32(Builder.Finalize().Hash);
-}
-
-void FCookedData::Serialize(FArchive& Ar)
-{
-	Ar << ChunkOffset;
-	Ar << ChunkSize;
-	static_assert(sizeof(ChunkId) == sizeof(FIoChunkId));
-	Ar.Serialize(ChunkId, sizeof(ChunkId));
+	static_assert(sizeof(FIoChunkId) == 12);
+	Ar << ChunkId;
 	Ar << Flags;
+}
+
+static bool IsEditorDataChunkId(const FIoChunkId& ChunkId)
+{
+	return ChunkId.GetChunkType() == EIoChunkType::EditorDerivedData;
 }
 
 } // UE::DerivedData::Private
 
 #if WITH_EDITORONLY_DATA
+DEFINE_LOG_CATEGORY_STATIC(LogDerivedDataReference, Log, All);
+
 namespace UE::DerivedData::Private
 {
 
@@ -145,15 +132,22 @@ public:
 		::Visit(Visitor, Data);
 	}
 
-	///////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-	// TEMPORARY SERIALIZATION AS BULK DATA
-	FByteBulkData BulkData;
-	// TEMPORARY SERIALIZATION AS BULK DATA
-	///////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+	inline void AddRef() const
+	{
+		RefCount.fetch_add(1, std::memory_order_relaxed);
+	}
+
+	/** Returns true if this released the last reference. */
+	inline bool Release() const
+	{
+		return RefCount.fetch_sub(1, std::memory_order_acq_rel) == 1;
+	}
 
 private:
 	FSharedString Name;
 	TVariant<FCompositeBufferWithHash, FCompressedBuffer, FCacheKeyWithId> Data;
+	/** Starts at 1 for the reference that registers the entry. */
+	mutable std::atomic<int32> RefCount = 1;
 };
 
 FStringBuilderBase& operator<<(FStringBuilderBase& Builder, const FEditorData& EditorData)
@@ -247,25 +241,244 @@ uint32 FEditorData::ReferenceHash() const
 	return Visitor.Hash;
 }
 
+///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+static FIoChunkId MakeEditorDataChunkId(uint64 EditorDataId)
+{
+	return CreateIoChunkId(EditorDataId, 0, EIoChunkType::EditorDerivedData);
+}
+
+static uint64 GetEditorDataId(const FIoChunkId& ChunkId)
+{
+	uint64 EditorDataId;
+	FMemory::Memcpy(&EditorDataId, ChunkId.GetData(), sizeof(EditorDataId));
+	return EditorDataId;
+}
+
+class FEditorDataRef;
+
+/**
+ * Global table of editor derived data entries, keyed by the ID stored in the first 8 bytes of an editor chunk ID.
+ *
+ * An entry is immutable after registration and its ID is never reused.
+ * A thread that holds a reference to an entry may access the entry without the lock.
+ */
+class FEditorDataTable
+{
+public:
+	static FEditorDataTable& Get()
+	{
+		static FEditorDataTable Table;
+		return Table;
+	}
+
+	/** Registers a new entry with one reference and returns its ID. */
+	uint64 Register(TUniquePtr<FEditorData>&& EditorData);
+
+	void AddRef(uint64 Id);
+	void Release(uint64 Id);
+
+	/** Returns a reference to the entry, or a null reference if the ID is not registered. */
+	FEditorDataRef Find(uint64 Id);
+
+	/** Re-enables registration after Shutdown. */
+	void Initialize();
+
+	/** Frees every entry and rejects registration until Initialize is called. */
+	void Shutdown();
+
+	int32 Num() const;
+
+private:
+	FEditorDataTable() = default;
+
+	inline const FEditorData* FindLocked(uint64 Id) const
+	{
+		const TUniquePtr<FEditorData>* EditorData = Entries.Find(Id);
+		return EditorData ? EditorData->Get() : nullptr;
+	}
+
+	mutable FSharedMutex Mutex;
+	TMap<uint64, TUniquePtr<FEditorData>> Entries;
+	std::atomic<uint64> NextId = 1;
+	bool bIsShutDown = false;
+};
+
+/** Move-only owner of one reference to an entry in FEditorDataTable. */
+class FEditorDataRef
+{
+public:
+	FEditorDataRef() = default;
+
+	FEditorDataRef(const FEditorDataRef&) = delete;
+	FEditorDataRef& operator=(const FEditorDataRef&) = delete;
+
+	inline FEditorDataRef(FEditorDataRef&& Other)
+		: Id(Other.Id)
+		, EditorData(Other.EditorData)
+	{
+		Other.Id = 0;
+		Other.EditorData = nullptr;
+	}
+
+	inline FEditorDataRef& operator=(FEditorDataRef&& Other)
+	{
+		if (this != &Other)
+		{
+			Reset();
+			Id = Other.Id;
+			EditorData = Other.EditorData;
+			Other.Id = 0;
+			Other.EditorData = nullptr;
+		}
+		return *this;
+	}
+
+	inline ~FEditorDataRef()
+	{
+		Reset();
+	}
+
+	inline void Reset()
+	{
+		if (EditorData)
+		{
+			EditorData = nullptr;
+			FEditorDataTable::Get().Release(Id);
+			Id = 0;
+		}
+	}
+
+	inline explicit operator bool() const { return !!EditorData; }
+
+	inline const FEditorData& operator*() const { return *EditorData; }
+	inline const FEditorData* operator->() const { return EditorData; }
+
+private:
+	/** Adopts a reference that the table has already added. */
+	inline FEditorDataRef(uint64 InId, const FEditorData* InEditorData)
+		: Id(InId)
+		, EditorData(InEditorData)
+	{
+	}
+
+	uint64 Id = 0;
+	const FEditorData* EditorData = nullptr;
+
+	friend FEditorDataTable;
+};
+
+uint64 FEditorDataTable::Register(TUniquePtr<FEditorData>&& EditorData)
+{
+	const uint64 Id = NextId.fetch_add(1, std::memory_order_relaxed);
+	UE::TUniqueLock Lock(Mutex);
+	checkf(!bIsShutDown, TEXT("FDerivedData may not be constructed from editor data after the table is shut down."));
+	Entries.Add(Id, MoveTemp(EditorData));
+	return Id;
+}
+
+void FEditorDataTable::AddRef(const uint64 Id)
+{
+	UE::TSharedLock Lock(Mutex);
+	const FEditorData* EditorData = FindLocked(Id);
+	checkf(EditorData || bIsShutDown, TEXT("FDerivedData editor data ID %" UINT64_FMT " is not registered."), Id);
+	if (EditorData)
+	{
+		EditorData->AddRef();
+	}
+}
+
+void FEditorDataTable::Release(const uint64 Id)
+{
+	{
+		UE::TSharedLock Lock(Mutex);
+		const FEditorData* EditorData = FindLocked(Id);
+		checkf(EditorData || bIsShutDown, TEXT("FDerivedData editor data ID %" UINT64_FMT " is not registered."), Id);
+		if (!EditorData || !EditorData->Release())
+		{
+			return;
+		}
+	}
+
+	// The shared lock must be released before taking the exclusive lock.
+	// Nothing can add a reference to this entry in the gap because the count reached zero and IDs are never reused.
+	TUniquePtr<FEditorData> Removed;
+	{
+		UE::TUniqueLock Lock(Mutex);
+		Entries.RemoveAndCopyValue(Id, Removed);
+	}
+}
+
+FEditorDataRef FEditorDataTable::Find(const uint64 Id)
+{
+	UE::TSharedLock Lock(Mutex);
+	if (const FEditorData* EditorData = FindLocked(Id))
+	{
+		EditorData->AddRef();
+		return FEditorDataRef(Id, EditorData);
+	}
+	return FEditorDataRef();
+}
+
+void FEditorDataTable::Initialize()
+{
+	UE::TUniqueLock Lock(Mutex);
+	bIsShutDown = false;
+}
+
+void FEditorDataTable::Shutdown()
+{
+	TMap<uint64, TUniquePtr<FEditorData>> Removed;
+	{
+		UE::TUniqueLock Lock(Mutex);
+		Removed = MoveTemp(Entries);
+		Entries.Reset();
+		bIsShutDown = true;
+	}
+
+	// Any remaining entry is referenced by a leaked object or by a static that is destroyed later.
+	UE_CLOGF(!Removed.IsEmpty(), LogDerivedDataReference, Warning,
+		"%d editor derived data entries are still referenced at shutdown and are being freed.", Removed.Num());
+}
+
+int32 FEditorDataTable::Num() const
+{
+	UE::TSharedLock Lock(Mutex);
+	return Entries.Num();
+}
+
 } // UE::DerivedData::Private
 #endif // WITH_EDITORONLY_DATA
 
 namespace UE
 {
 
+const FDerivedData FDerivedData::Null;
+
+FDerivedData::FDerivedData(const FIoChunkId& InChunkId, const EDerivedDataFlags InFlags)
+	: ChunkId(InChunkId)
+	, Flags(InFlags)
+{
+	checkf(!DerivedData::Private::IsEditorDataChunkId(ChunkId),
+		TEXT("A cooked FDerivedData may not use an EditorDerivedData chunk ID. ID %s"), *WriteToString<32>(ChunkId));
+}
+
 FStringBuilderBase& operator<<(FStringBuilderBase& Builder, const FDerivedData& Data)
 {
 #if WITH_EDITORONLY_DATA
 	using namespace DerivedData::Private;
-	if (Data.EditorData)
+	if (IsEditorDataChunkId(Data.ChunkId))
 	{
-		return Builder << *Data.EditorData;
+		if (const FEditorDataRef EditorData = FEditorDataTable::Get().Find(GetEditorDataId(Data.ChunkId)))
+		{
+			return Builder << *EditorData;
+		}
 	}
 #endif
 
-	if (Data.CookedData)
+	if (!Data.IsNull())
 	{
-		return Builder << Data.CookedData;
+		return Builder << ANSITEXTVIEW("Chunk: ID ") << Data.ChunkId;
 	}
 
 	return Builder << TEXTVIEW("Null");
@@ -273,24 +486,36 @@ FStringBuilderBase& operator<<(FStringBuilderBase& Builder, const FDerivedData& 
 
 bool FDerivedData::ReferenceEquals(const FDerivedData& Other) const
 {
-#if WITH_EDITORONLY_DATA
-	if (EditorData && Other.EditorData)
+	if (ChunkId == Other.ChunkId)
 	{
-		return EditorData->ReferenceEquals(*Other.EditorData);
+		return true;
+	}
+#if WITH_EDITORONLY_DATA
+	using namespace DerivedData::Private;
+	if (IsEditorDataChunkId(ChunkId) && IsEditorDataChunkId(Other.ChunkId))
+	{
+		FEditorDataTable& Table = FEditorDataTable::Get();
+		const FEditorDataRef EditorData = Table.Find(GetEditorDataId(ChunkId));
+		const FEditorDataRef OtherEditorData = Table.Find(GetEditorDataId(Other.ChunkId));
+		return EditorData && OtherEditorData && EditorData->ReferenceEquals(*OtherEditorData);
 	}
 #endif
-	return CookedData.ReferenceEquals(Other.CookedData);
+	return false;
 }
 
 uint32 FDerivedData::ReferenceHash() const
 {
 #if WITH_EDITORONLY_DATA
-	if (EditorData)
+	using namespace DerivedData::Private;
+	if (IsEditorDataChunkId(ChunkId))
 	{
-		return EditorData->ReferenceHash();
+		if (const FEditorDataRef EditorData = FEditorDataTable::Get().Find(GetEditorDataId(ChunkId)))
+		{
+			return EditorData->ReferenceHash();
+		}
 	}
 #endif
-	return CookedData.ReferenceHash();
+	return GetTypeHash(ChunkId);
 }
 
 void FDerivedData::Serialize(FArchive& Ar, UObject* Owner)
@@ -303,10 +528,9 @@ void FDerivedData::Serialize(FArchive& Ar, UObject* Owner)
 	}
 
 #if WITH_EDITORONLY_DATA
-	const EDerivedDataFlags Flags = GetFlags();
-	if (EditorData && EnumHasAnyFlags(Flags, EDerivedDataFlags::Required | EDerivedDataFlags::Optional))
+	if (Ar.IsSaving() && IsEditorDataChunkId(ChunkId) && EnumHasAnyFlags(Flags, EDerivedDataFlags::Required | EDerivedDataFlags::Optional))
 	{
-		checkf(Ar.IsSaving() && Ar.IsCooking(),
+		checkf(Ar.IsCooking(),
 			TEXT("FEditorData for FDerivedData only supports saving to cooked packages. %s"), *WriteToString<256>(*this));
 		FLinkerSave* Linker = Cast<FLinkerSave>(Ar.GetLinker());
 		checkf(Linker, TEXT("Serializing FDerivedData requires a linker. %s"), *WriteToString<256>(*this));
@@ -314,26 +538,31 @@ void FDerivedData::Serialize(FArchive& Ar, UObject* Owner)
 		///////////////////////////////////////////////////////////////////////////////////////////////////////////////
 		// TEMPORARY SERIALIZATION AS BULK DATA
 #if 1
-		FCookedData LocalCookedData = Linker->AddDerivedData(*this).CookedData;
-		LocalCookedData.ChunkId[8] = 0;
-		LocalCookedData.ChunkId[9] = 0;
-		LocalCookedData.ChunkId[10] = 0;
-		LocalCookedData.ChunkId[11] = uint8(EIoChunkType::BulkData);
+		const FDerivedData LinkerData = Linker->AddDerivedData(*this);
+		uint8 CookedChunkIdBytes[sizeof(FIoChunkId)];
+		FMemory::Memcpy(CookedChunkIdBytes, LinkerData.ChunkId.GetData(), sizeof(CookedChunkIdBytes));
+		CookedChunkIdBytes[8] = 0;
+		CookedChunkIdBytes[9] = 0;
+		CookedChunkIdBytes[10] = 0;
+		CookedChunkIdBytes[11] = uint8(EIoChunkType::BulkData);
 
 		uint32 BulkDataFlags = BULKDATA_PayloadAtEndOfFile | BULKDATA_Size64Bit | BULKDATA_NoOffsetFixUp;
 		// Required AND Optional is the equivalent of DuplicateNonOptional, which is implemented by writing appending
 		// the bulk data twice, but that may have different offsets, and this stores one offset. Only save as Required.
-		if (EnumHasAnyFlags(GetFlags(), EDerivedDataFlags::Optional) && !EnumHasAnyFlags(Flags, EDerivedDataFlags::Required))
+		if (EnumHasAnyFlags(Flags, EDerivedDataFlags::Optional) && !EnumHasAnyFlags(Flags, EDerivedDataFlags::Required))
 		{
 			BulkDataFlags |= BULKDATA_OptionalPayload;
-			LocalCookedData.ChunkId[11] = uint8(EIoChunkType::OptionalBulkData);
+			CookedChunkIdBytes[11] = uint8(EIoChunkType::OptionalBulkData);
 		}
 		// Bulk Data does not support memory-mapped optional data. Optional takes priority over memory-mapped here.
 		else if (EnumHasAnyFlags(Flags, EDerivedDataFlags::MemoryMapped))
 		{
 			BulkDataFlags |= BULKDATA_MemoryMappedPayload;
-			LocalCookedData.ChunkId[11] = uint8(EIoChunkType::MemoryMappedBulkData);
+			CookedChunkIdBytes[11] = uint8(EIoChunkType::MemoryMappedBulkData);
 		}
+
+		// The linker serializes the payload into its own writer before SerializeBulkData returns.
+		FByteBulkData BulkData;
 
 		// Blocking read to populate the bulk data to be serialized later by the linker.
 		{
@@ -347,7 +576,6 @@ void FDerivedData::Serialize(FArchive& Ar, UObject* Owner)
 			const FSharedBuffer Data = Response.GetData(Request);
 			checkf(Data, TEXT("FDerivedData failed to save because data was not fetched. %s"), *WriteToString<256>(*this));
 
-			FByteBulkData& BulkData = EditorData->BulkData;
 			BulkData.Lock(LOCK_READ_WRITE);
 			MakeMemoryView(BulkData.Realloc(Data.GetSize()), Data.GetSize()).CopyFrom(Data);
 			BulkData.Unlock();
@@ -356,74 +584,192 @@ void FDerivedData::Serialize(FArchive& Ar, UObject* Owner)
 
 		const int32 ElementSize = 1;
 		const EFileRegionType FileRegionType = EFileRegionType::None;
-		Ar.SerializeBulkData(EditorData->BulkData, FBulkDataSerializationParams {Owner, ElementSize, FileRegionType, EBulkDataMappingMode::None});
+		Ar.SerializeBulkData(BulkData, FBulkDataSerializationParams {Owner, ElementSize, FileRegionType, EBulkDataMappingMode::None});
 
-		return LocalCookedData.Serialize(Ar);
+		FIoChunkId CookedChunkId;
+		CookedChunkId.Set(CookedChunkIdBytes, sizeof(CookedChunkIdBytes));
+		EDerivedDataFlags CookedFlags = LinkerData.Flags;
+		return SerializeChunkIdAndFlags(Ar, CookedChunkId, CookedFlags);
 
 		// TEMPORARY SERIALIZATION AS BULK DATA
 		///////////////////////////////////////////////////////////////////////////////////////////////////////////////
 #else
-		return Linker->AddDerivedData(*this).CookedData.Serialize(Ar);
+		FDerivedData LinkerData = Linker->AddDerivedData(*this);
+		return SerializeChunkIdAndFlags(Ar, LinkerData.ChunkId, LinkerData.Flags);
 #endif
 	}
 #endif
 
-	CookedData.Serialize(Ar);
+	// Editor chunk IDs are process-local and must never be serialized.
+	if (Ar.IsSaving())
+	{
+		FIoChunkId SavedChunkId = IsEditorDataChunkId(ChunkId) ? FIoChunkId{} : ChunkId;
+		EDerivedDataFlags SavedFlags = Flags;
+		SerializeChunkIdAndFlags(Ar, SavedChunkId, SavedFlags);
+	}
+	else
+	{
+		FIoChunkId LoadedChunkId{};
+		EDerivedDataFlags LoadedFlags = EDerivedDataFlags::None;
+		SerializeChunkIdAndFlags(Ar, LoadedChunkId, LoadedFlags);
+		if (IsEditorDataChunkId(LoadedChunkId))
+		{
+			LoadedChunkId = FIoChunkId{};
+		}
+		*this = FDerivedData(LoadedChunkId, LoadedFlags);
+	}
 }
 
 #if WITH_EDITORONLY_DATA
 
 FDerivedData::FDerivedData(const FSharedString& Name, const FSharedBuffer& Data)
-	: EditorData(MakePimpl<DerivedData::Private::FEditorData, EPimplPtrMode::DeepCopy>(
-		Name, TInPlaceType<DerivedData::Private::FCompositeBufferWithHash>(), Data))
+	: ChunkId(DerivedData::Private::MakeEditorDataChunkId(DerivedData::Private::FEditorDataTable::Get().Register(
+		MakeUnique<DerivedData::Private::FEditorData>(Name, TInPlaceType<DerivedData::Private::FCompositeBufferWithHash>(), Data))))
+	, Flags(EDerivedDataFlags::Required)
 {
-	CookedData.Flags = EDerivedDataFlags::Required;
 }
 
 FDerivedData::FDerivedData(const FSharedString& Name, const FCompositeBuffer& Data)
-	: EditorData(MakePimpl<DerivedData::Private::FEditorData, EPimplPtrMode::DeepCopy>(
-		Name, TInPlaceType<DerivedData::Private::FCompositeBufferWithHash>(), Data))
+	: ChunkId(DerivedData::Private::MakeEditorDataChunkId(DerivedData::Private::FEditorDataTable::Get().Register(
+		MakeUnique<DerivedData::Private::FEditorData>(Name, TInPlaceType<DerivedData::Private::FCompositeBufferWithHash>(), Data))))
+	, Flags(EDerivedDataFlags::Required)
 {
-	CookedData.Flags = EDerivedDataFlags::Required;
 }
 
 FDerivedData::FDerivedData(const FSharedString& Name, const FCompressedBuffer& Data)
-	: EditorData(MakePimpl<DerivedData::Private::FEditorData, EPimplPtrMode::DeepCopy>(
-		Name, TInPlaceType<FCompressedBuffer>(), Data))
+	: ChunkId(DerivedData::Private::MakeEditorDataChunkId(DerivedData::Private::FEditorDataTable::Get().Register(
+		MakeUnique<DerivedData::Private::FEditorData>(Name, TInPlaceType<FCompressedBuffer>(), Data))))
+	, Flags(EDerivedDataFlags::Required)
 {
-	CookedData.Flags = EDerivedDataFlags::Required;
 }
 
 FDerivedData::FDerivedData(const FSharedString& Name, const DerivedData::FCacheKey& Key)
-	: EditorData(MakePimpl<DerivedData::Private::FEditorData, EPimplPtrMode::DeepCopy>(
-		Name, TInPlaceType<DerivedData::Private::FCacheKeyWithId>(), Key, DerivedData::FValueId::Null))
+	: ChunkId(DerivedData::Private::MakeEditorDataChunkId(DerivedData::Private::FEditorDataTable::Get().Register(
+		MakeUnique<DerivedData::Private::FEditorData>(Name, TInPlaceType<DerivedData::Private::FCacheKeyWithId>(), Key, DerivedData::FValueId::Null))))
+	, Flags(EDerivedDataFlags::Required)
 {
-	CookedData.Flags = EDerivedDataFlags::Required;
 }
 
 FDerivedData::FDerivedData(
 	const FSharedString& Name,
 	const DerivedData::FCacheKey& Key,
 	const DerivedData::FValueId& ValueId)
-	: EditorData(MakePimpl<DerivedData::Private::FEditorData, EPimplPtrMode::DeepCopy>(
-		Name, TInPlaceType<DerivedData::Private::FCacheKeyWithId>(), Key, ValueId))
+	: ChunkId(DerivedData::Private::MakeEditorDataChunkId(DerivedData::Private::FEditorDataTable::Get().Register(
+		MakeUnique<DerivedData::Private::FEditorData>(Name, TInPlaceType<DerivedData::Private::FCacheKeyWithId>(), Key, ValueId))))
+	, Flags(EDerivedDataFlags::Required)
 {
-	CookedData.Flags = EDerivedDataFlags::Required;
 }
 
-const FSharedString& FDerivedData::GetName() const
+FDerivedData::FDerivedData(const FDerivedData& Other)
+	: ChunkId(Other.ChunkId)
+	, Flags(Other.Flags)
 {
-	return EditorData ? EditorData->GetName() : FSharedString::Empty;
+	if (DerivedData::Private::IsEditorDataChunkId(ChunkId))
+	{
+		DerivedData::Private::FEditorDataTable::Get().AddRef(DerivedData::Private::GetEditorDataId(ChunkId));
+	}
+}
+
+FDerivedData::FDerivedData(FDerivedData&& Other)
+	: ChunkId(Other.ChunkId)
+	, Flags(Other.Flags)
+{
+	Other.ChunkId = FIoChunkId{};
+	Other.Flags = EDerivedDataFlags::None;
+}
+
+FDerivedData& FDerivedData::operator=(const FDerivedData& Other)
+{
+	// Add the new reference before releasing the old one to handle assignment from a reference to the same entry.
+	if (DerivedData::Private::IsEditorDataChunkId(Other.ChunkId))
+	{
+		DerivedData::Private::FEditorDataTable::Get().AddRef(DerivedData::Private::GetEditorDataId(Other.ChunkId));
+	}
+	ReleaseEditorData();
+	ChunkId = Other.ChunkId;
+	Flags = Other.Flags;
+	return *this;
+}
+
+FDerivedData& FDerivedData::operator=(FDerivedData&& Other)
+{
+	if (this != &Other)
+	{
+		ReleaseEditorData();
+		ChunkId = Other.ChunkId;
+		Flags = Other.Flags;
+		Other.ChunkId = FIoChunkId{};
+		Other.Flags = EDerivedDataFlags::None;
+	}
+	return *this;
+}
+
+FDerivedData::~FDerivedData()
+{
+	ReleaseEditorData();
+}
+
+void FDerivedData::ReleaseEditorData()
+{
+	if (DerivedData::Private::IsEditorDataChunkId(ChunkId))
+	{
+		DerivedData::Private::FEditorDataTable::Get().Release(DerivedData::Private::GetEditorDataId(ChunkId));
+	}
+}
+
+FSharedString FDerivedData::GetName() const
+{
+	using namespace DerivedData::Private;
+	if (IsEditorDataChunkId(ChunkId))
+	{
+		if (const FEditorDataRef EditorData = FEditorDataTable::Get().Find(GetEditorDataId(ChunkId)))
+		{
+			return EditorData->GetName();
+		}
+	}
+	return FSharedString::Empty;
 }
 
 void FDerivedData::SetFlags(EDerivedDataFlags InFlags)
 {
-	CookedData.Flags = InFlags;
+	Flags = InFlags;
 }
 
 #endif // WITH_EDITORONLY_DATA
 
 } // UE
+
+namespace UE::DerivedData::IoStore
+{
+
+void InitializeIoDispatcher()
+{
+#if WITH_EDITORONLY_DATA
+	Private::FEditorDataTable::Get().Initialize();
+#endif
+}
+
+void TearDownIoDispatcher()
+{
+#if WITH_EDITORONLY_DATA
+	Private::FEditorDataTable::Get().Shutdown();
+#endif
+}
+
+} // UE::DerivedData::IoStore
+
+#if WITH_EDITORONLY_DATA
+namespace UE::DerivedData::Private
+{
+
+/** Returns the number of live editor derived data entries. Declared by the tests that use it. */
+COREUOBJECT_API int32 GetEditorDataCount()
+{
+	return FEditorDataTable::Get().Num();
+}
+
+} // UE::DerivedData::Private
+#endif // WITH_EDITORONLY_DATA
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -498,11 +844,11 @@ enum class EIoRequestType : uint8
 struct FIoCookedState
 {
 	FIoRequest Request;
-	FCookedData CookedData;
+	FIoChunkId ChunkId;
 	std::atomic<bool> bCanceled = false;
 
-	inline explicit FIoCookedState(const FCookedData& InCookedData)
-		: CookedData(InCookedData)
+	inline explicit FIoCookedState(const FIoChunkId& InChunkId)
+		: ChunkId(InChunkId)
 	{
 	}
 };
@@ -510,14 +856,14 @@ struct FIoCookedState
 struct FIoEditorState
 {
 #if WITH_EDITORONLY_DATA
-	FEditorData EditorData;
+	FEditorDataRef EditorData;
 	FCacheKey CacheKey;
 	FValueId CacheValueId;
 	FIoHash Hash;
 	FCompressedBuffer CompressedData;
 
-	inline explicit FIoEditorState(const FEditorData& InEditorData)
-		: EditorData(InEditorData)
+	inline explicit FIoEditorState(FEditorDataRef&& InEditorData)
+		: EditorData(MoveTemp(InEditorData))
 	{
 	}
 #endif
@@ -596,7 +942,7 @@ private:
 
 	void DispatchCooked(FIoResponse& Response, FIoRequestState& Request, FIoCookedState& State);
 
-	static FIoReadOptions MakeIoReadOptions(const FIoCookedState& State, const FDerivedDataIoOptions& Options);
+	static FIoReadOptions MakeIoReadOptions(const FDerivedDataIoOptions& Options);
 	static void OnIoRequestComplete(FIoResponse& Response, FIoRequestState& Request, TIoStatusOr<FIoBuffer> Buffer);
 
 #if WITH_EDITORONLY_DATA
@@ -636,15 +982,18 @@ FDerivedDataIoRequest FIoResponse::Queue(
 	Handle.Index = Index;
 
 #if WITH_EDITORONLY_DATA
-	if (Data.EditorData)
+	if (IsEditorDataChunkId(Data.ChunkId))
 	{
-		RequestState.State.Emplace<FIoEditorState>(*Data.EditorData);
+		if (FEditorDataRef EditorData = FEditorDataTable::Get().Find(GetEditorDataId(Data.ChunkId)))
+		{
+			RequestState.State.Emplace<FIoEditorState>(MoveTemp(EditorData));
+		}
 	}
 	else
 #endif
-	if (Data.CookedData)
+	if (!Data.IsNull())
 	{
-		RequestState.State.Emplace<FIoCookedState>(Data.CookedData);
+		RequestState.State.Emplace<FIoCookedState>(Data.ChunkId);
 	}
 
 	return Handle;
@@ -837,14 +1186,20 @@ void FIoResponseDispatcher::Dispatch(FIoResponse& Response, FDerivedDataIoPriori
 
 void FIoResponseDispatcher::DispatchCooked(FIoResponse& Response, FIoRequestState& Request, FIoCookedState& State)
 {
-	FIoChunkId ChunkId;
-	ChunkId.Set(MakeMemoryView(State.CookedData.ChunkId));
+	const FIoChunkId& ChunkId = State.ChunkId;
+
+	if (IsEditorDataChunkId(ChunkId))
+	{
+		Request.SetStatus(EDerivedDataIoStatus::Error);
+		return;
+	}
+
 	if (Request.Type == EIoRequestType::Read)
 	{
 		Response.BeginRequest();
 		State.Request = Batch.ReadWithCallback(
 			ChunkId,
-			MakeIoReadOptions(State, Request.Options),
+			MakeIoReadOptions(Request.Options),
 			ConvertToIoDispatcherPriority(Priority),
 			[Response = &Response, &Request](TIoStatusOr<FIoBuffer> Buffer)
 			{
@@ -869,33 +1224,11 @@ void FIoResponseDispatcher::DispatchCooked(FIoResponse& Response, FIoRequestStat
 	}
 }
 
-FIoReadOptions FIoResponseDispatcher::MakeIoReadOptions(
-	const FIoCookedState& State,
-	const FDerivedDataIoOptions& Options)
+FIoReadOptions FIoResponseDispatcher::MakeIoReadOptions(const FDerivedDataIoOptions& Options)
 {
-	const FCookedData& CookedData = State.CookedData;
-	const uint64 LocalOffset = Options.GetOffset();
-	const uint64 TotalOffset = CookedData.ChunkOffset + LocalOffset;
-
 	FIoReadOptions ReadOptions;
 	ReadOptions.SetTargetVa(Options.GetTarget());
-
-	if (Options.GetSize() == MAX_uint64)
-	{
-		if (CookedData.ChunkSize == MAX_uint64)
-		{
-			ReadOptions.SetRange(TotalOffset, MAX_uint64);
-		}
-		else
-		{
-			ReadOptions.SetRange(TotalOffset, LocalOffset <= CookedData.ChunkSize ? CookedData.ChunkSize - LocalOffset : 0);
-		}
-	}
-	else
-	{
-		ReadOptions.SetRange(TotalOffset, Options.GetSize());
-	}
-
+	ReadOptions.SetRange(Options.GetOffset(), Options.GetSize());
 	return ReadOptions;
 }
 
@@ -1073,7 +1406,7 @@ void FIoResponseDispatcher::DispatchEditor(
 					Policy.AddValuePolicy(CacheKeyWithId.Id, ECachePolicy::Default);
 
 					FCacheGetRequest& CacheRequest = Dispatcher->CacheRecordRequests.AddDefaulted_GetRef();
-					CacheRequest.Name = Editor->EditorData.GetName();
+					CacheRequest.Name = Editor->EditorData->GetName();
 					CacheRequest.Key = CacheKeyWithId.Key;
 					CacheRequest.Policy = Policy.Build();
 					CacheRequest.UserData = uint64(RequestIndex);
@@ -1081,7 +1414,7 @@ void FIoResponseDispatcher::DispatchEditor(
 				else
 				{
 					FCacheGetValueRequest& CacheRequest = Dispatcher->CacheValueRequests.AddDefaulted_GetRef();
-					CacheRequest.Name = Editor->EditorData.GetName();
+					CacheRequest.Name = Editor->EditorData->GetName();
 					CacheRequest.Key = CacheKeyWithId.Key;
 					CacheRequest.UserData = uint64(RequestIndex);
 				}
@@ -1089,7 +1422,7 @@ void FIoResponseDispatcher::DispatchEditor(
 			else
 			{
 				FCacheGetChunkRequest& CacheRequest = Dispatcher->CacheChunkRequests.AddDefaulted_GetRef();
-				CacheRequest.Name = Editor->EditorData.GetName();
+				CacheRequest.Name = Editor->EditorData->GetName();
 				CacheRequest.Key = CacheKeyWithId.Key;
 				CacheRequest.Id = CacheKeyWithId.Id;
 				CacheRequest.RawOffset = Request->Options.GetOffset();
@@ -1112,7 +1445,7 @@ void FIoResponseDispatcher::DispatchEditor(
 	};
 
 	FVisitor Visitor{this, &Response, &Request, &Editor, RequestIndex};
-	Editor.EditorData.Visit(Visitor);
+	Editor.EditorData->Visit(Visitor);
 }
 
 void FIoResponseDispatcher::OnCacheRecordRequestComplete(FIoResponse& Response, FCacheGetResponse&& CacheResponse)

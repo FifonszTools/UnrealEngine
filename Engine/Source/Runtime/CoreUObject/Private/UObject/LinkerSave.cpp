@@ -599,20 +599,20 @@ UE::FDerivedData FLinkerSave::AddDerivedData(const UE::FDerivedData& Data)
 {
 	UE_LOGF(LogLinker, Warning, "Data will not be able to load because derived data is not saved yet.");
 
-	UE::DerivedData::Private::FCookedData CookedData;
-
 	const FPackageId PackageId = FPackageId::FromName(LinkerRoot->GetFName());
 	const int32 ChunkIndex = ++LastDerivedDataIndex;
 	checkf(ChunkIndex >= 0 && ChunkIndex < (1 << 24), TEXT("ChunkIndex %d is out of range."), ChunkIndex);
 
 	// PackageId                 ChunkIndex Type
 	// [00 01 02 03 04 05 06 07] [08 09 10] [11]
-	*reinterpret_cast<uint8*>(&CookedData.ChunkId[11]) = static_cast<uint8>(EIoChunkType::DerivedData);
-	*reinterpret_cast<uint32*>(&CookedData.ChunkId[7]) = NETWORK_ORDER32(ChunkIndex);
-	*reinterpret_cast<uint64*>(&CookedData.ChunkId[0]) = PackageId.Value();
+	uint8 ChunkIdBytes[sizeof(FIoChunkId)]{};
+	*reinterpret_cast<uint8*>(&ChunkIdBytes[11]) = static_cast<uint8>(EIoChunkType::DerivedData);
+	*reinterpret_cast<uint32*>(&ChunkIdBytes[7]) = NETWORK_ORDER32(ChunkIndex);
+	*reinterpret_cast<uint64*>(&ChunkIdBytes[0]) = PackageId.Value();
 
-	CookedData.Flags = Data.GetFlags();
-	return UE::FDerivedData(CookedData);
+	FIoChunkId ChunkId;
+	ChunkId.Set(ChunkIdBytes, sizeof(ChunkIdBytes));
+	return UE::FDerivedData(ChunkId, Data.GetFlags());
 }
 #endif // WITH_EDITORONLY_DATA
 
