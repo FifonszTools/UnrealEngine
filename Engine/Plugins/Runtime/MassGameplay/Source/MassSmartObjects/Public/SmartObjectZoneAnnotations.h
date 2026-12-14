@@ -136,15 +136,23 @@ protected:
 
 #if WITH_EDITOR
 	UE_API virtual void PostEditChangeChainProperty(FPropertyChangedChainEvent& PropertyChangedEvent) override;
+	UE_API virtual void PostEditUndo() override;
 	UE_API virtual void OnUnregister() override;
+	UE_API virtual void TickAnnotationInEditor() override;
 
 	UE_API void RebuildForSingleGraph(FSmartObjectAnnotationData& Data, const FZoneGraphStorage& Storage);
-	UE_API void RebuildForAllGraphs();
+	UE_API void RebuildForAllGraphs(bool bRefreshDebugDraw = true);
+	UE_API void RequestRebuildForAllGraphs(bool bAllowMarkPackageDirty);
+	UE_API void RefreshDebugDraw();
 
 	FDelegateHandle OnAnnotationSettingsChangedHandle;
 	FDelegateHandle OnGraphDataChangedHandle;
 	FDelegateHandle OnMainCollectionChangedHandle;
 	FDelegateHandle OnMainCollectionDirtiedHandle;
+	FDelegateHandle OnRuntimeInitializedHandle;
+	float CachedSearchExtents = 0.f;
+	bool bSmartObjectRuntimeInitialized = false;
+	bool bDebugDrawRefreshRequested = false;
 #endif // WITH_EDITOR
 
 #if WITH_EDITORONLY_DATA
@@ -155,6 +163,11 @@ protected:
 	/** Cached SmartObjectSubsystem */
 	UPROPERTY(Transient)
 	TObjectPtr<USmartObjectSubsystem> SmartObjectSubsystem = nullptr;
+
+private:
+#if WITH_EDITOR
+	void OnAnnotationSettingsChanged();
+#endif // WITH_EDITOR
 };
 
 /** Used to store data that is considered modified by the UCS and not generically saved during RerunConstructionScripts */

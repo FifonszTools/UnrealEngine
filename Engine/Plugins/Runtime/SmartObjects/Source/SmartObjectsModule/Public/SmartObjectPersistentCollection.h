@@ -133,6 +133,14 @@ struct FSmartObjectContainer
 	UE_API bool UpdateSmartObject(TNotNull<const USmartObjectComponent*> SOComponent);
 #endif // WITH_EDITORONLY_DATA
 
+#if WITH_EDITOR
+	/**
+	 * Updates the stored transform and bounds for an existing entry matching Handle.
+	 * @return True if an entry matching Handle was found and updated, false otherwise.
+	 */
+	UE_API bool UpdateSmartObjectTransform(FSmartObjectHandle Handle, const FTransform& NewTransform, const FBox& NewBounds);
+#endif // WITH_EDITOR
+
 	UE_API USmartObjectComponent* GetSmartObjectComponent(const FSmartObjectHandle SmartObjectHandle) const;
 
 	UE_API const USmartObjectDefinition* GetDefinitionForEntry(const FSmartObjectCollectionEntry& Entry, TNotNull<UWorld*> World) const;

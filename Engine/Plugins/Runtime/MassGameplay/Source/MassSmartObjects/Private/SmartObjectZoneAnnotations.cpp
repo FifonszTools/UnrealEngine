@@ -11,21 +11,55 @@
 #include "ZoneGraphSubsystem.h"
 #include "GameFramework/Character.h"
 #include "VisualLogger/VisualLogger.h"
+#if WITH_EDITOR
+#include "EditorSupportDelegates.h"
+#include "Engine/Level.h"
+#include "Misc/NotNull.h"
+#include "UObject/PropertyPortFlags.h"
+#endif // WITH_EDITOR
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(SmartObjectZoneAnnotations)
+
+#if WITH_EDITOR
+namespace UE::Mass::SmartObjects::Private
+{
+	bool IsAnyLevelAssociatingOrDisassociating(const TNotNull<const UWorld*> World)
+	{
+		for (const ULevel* Level : World->GetLevels())
+		{
+			if (Level != nullptr && (Level->bIsAssociatingLevel || Level->bIsDisassociatingLevel))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	const UWorld* GetActiveEditorWorld(const TNotNull<const UActorComponent*> Component)
+	{
+		if (Component->IsBeingDestroyed())
+		{
+			return nullptr;
+		}
+		const UWorld* World = Component->GetWorld();
+		return (World != nullptr && !World->IsGameWorld() && !World->bIsTearingDown) ? World : nullptr;
+	}
+}
+#endif // WITH_EDITOR
 
 void USmartObjectZoneAnnotations::PostSubsystemsInitialized()
 {
 	SmartObjectSubsystem = UWorld::GetSubsystem<USmartObjectSubsystem>(GetWorld());
 
 #if WITH_EDITOR
+	bSmartObjectRuntimeInitialized = (SmartObjectSubsystem != nullptr && SmartObjectSubsystem->IsRuntimeInitialized());
+
 	// Monitor collection changes to rebuild our lookup data
 	if (SmartObjectSubsystem != nullptr)
 	{
 		OnMainCollectionChangedHandle = SmartObjectSubsystem->OnMainCollectionChanged.AddLambda([this]()
 		{
-			const UWorld* World = GetWorld();
-			if (World != nullptr && !World->IsGameWorld())
+			if (UE::Mass::SmartObjects::Private::GetActiveEditorWorld(this) != nullptr)
 			{
 				RebuildForAllGraphs();
 			}
@@ -33,31 +67,40 @@ void USmartObjectZoneAnnotations::PostSubsystemsInitialized()
 
 		OnMainCollectionDirtiedHandle = SmartObjectSubsystem->OnMainCollectionDirtied.AddLambda([this]()
 		{
-			const UWorld* World = GetWorld();
-			if (World != nullptr && !World->IsGameWorld())
+			if (const UWorld* World = UE::Mass::SmartObjects::Private::GetActiveEditorWorld(this))
 			{
-				// Simply queue a rebuild request until we serialize the annotations.
-				// This is to avoid large amount of rebuild triggered from SmartObjectComponents being constantly
-				// unregistered/registered when modifying their properties (e.g. dragging the actor(s) in the level)
-				bRebuildAllGraphsRequested = true;
-				MarkPackageDirty();
+				// Coalesce bursts of SmartObject edits into one rebuild and debug-draw refresh on the next editor tick.
+				const bool bAllowMarkPackageDirty = bSmartObjectRuntimeInitialized
+					&& !UE::Mass::SmartObjects::Private::IsAnyLevelAssociatingOrDisassociating(World);
+				RequestRebuildForAllGraphs(bAllowMarkPackageDirty);
+			}
+		});
+
+		OnRuntimeInitializedHandle = SmartObjectSubsystem->OnRuntimeInitialized.AddLambda([this]()
+		{
+			bSmartObjectRuntimeInitialized = true;
+			if (bRebuildAllGraphsRequested && UE::Mass::SmartObjects::Private::GetActiveEditorWorld(this) != nullptr)
+			{
+				RequestRebuildForAllGraphs(/*bAllowMarkPackageDirty=*/false);
 			}
 		});
 	}
 
 	const UMassSmartObjectSettings* MassSmartObjectSettings = GetDefault<UMassSmartObjectSettings>();
 	BehaviorTag = MassSmartObjectSettings->SmartObjectTag;
+	CachedSearchExtents = MassSmartObjectSettings->SearchExtents;
 
-	// Track density settings changes
-	OnAnnotationSettingsChangedHandle = MassSmartObjectSettings->OnAnnotationSettingsChanged.AddLambda([this]()
-	{
-		BehaviorTag = GetDefault<UMassSmartObjectSettings>()->SmartObjectTag;
-	});
+	OnAnnotationSettingsChangedHandle = MassSmartObjectSettings->OnAnnotationSettingsChanged.AddUObject(
+		this
+		, &USmartObjectZoneAnnotations::OnAnnotationSettingsChanged);
 
 	// Monitor zone graph changes to rebuild our lookup data
 	OnGraphDataChangedHandle = UE::ZoneGraphDelegates::OnZoneGraphDataBuildDone.AddLambda([this](const FZoneGraphBuildData& BuildData)
 	{
-		RebuildForAllGraphs();
+		if (UE::Mass::SmartObjects::Private::GetActiveEditorWorld(this) != nullptr)
+		{
+			RebuildForAllGraphs();
+		}
 	});
 #endif // WITH_EDITOR
 
@@ -80,16 +123,24 @@ void USmartObjectZoneAnnotations::PostZoneGraphDataAdded(const AZoneGraphData& Z
 
 	checkf(SmartObjectAnnotationDataArray.IsValidIndex(Index), TEXT("In Editor should always resize when necessary and runtime should always have valid precomputed data."));
 	FSmartObjectAnnotationData& Data = SmartObjectAnnotationDataArray[Index];
-	if (!Data.IsValid())
-	{
-		Data.DataHandle = Storage.DataHandle;
-	}
+	Data.DataHandle = Storage.DataHandle;
 
 #if WITH_EDITOR
 	// We don't rebuild for runtime world, we use precomputed data
 	if (!ZoneGraphData.GetWorld()->IsGameWorld())
 	{
-		RebuildForSingleGraph(Data, Storage);
+		if (SmartObjectSubsystem != nullptr
+			&& (SmartObjectSubsystem->IsRuntimeInitialized() || !SmartObjectSubsystem->GetSmartObjectContainer().IsEmpty()))
+		{
+			RebuildForSingleGraph(Data, Storage);
+			RefreshDebugDraw();
+		}
+		else
+		{
+			// Components register before USmartObjectSubsystem::OnWorldComponentsUpdated populates the container on load.
+			// Defer the rebuild until USmartObjectSubsystem::OnRuntimeInitialized fires.
+			bRebuildAllGraphsRequested = true;
+		}
 	}
 #endif // WITH_EDITOR
 
@@ -109,13 +160,20 @@ void USmartObjectZoneAnnotations::PreZoneGraphDataRemoved(const AZoneGraphData& 
 	FSmartObjectAnnotationData& Data = SmartObjectAnnotationDataArray[Index];
 
 	// We use precomputed data for runtime so we only mark it as no longer used
-	if (ZoneGraphData.GetWorld()->IsGameWorld())
+	const UWorld* World = ZoneGraphData.GetWorld();
+	if (World->IsGameWorld())
 	{
 		Data.DataHandle = {};
 	}
 	else
 	{
 		Data.Reset();
+#if WITH_EDITOR
+		if (!World->bIsTearingDown)
+		{
+			RefreshDebugDraw();
+		}
+#endif // WITH_EDITOR
 	}
 }
 
@@ -181,7 +239,10 @@ void USmartObjectZoneAnnotations::TickAnnotation(const float DeltaTime, FZoneGra
 	}
 
 #if UE_ENABLE_DEBUG_DRAWING
-	MarkRenderStateDirty();
+	if (bEnableDebugDrawing)
+	{
+		MarkRenderStateDirty();
+	}
 #endif // UE_ENABLE_DEBUG_DRAWING
 }
 
@@ -234,14 +295,24 @@ void USmartObjectZoneAnnotations::DebugDraw(FZoneGraphAnnotationSceneProxy* Debu
 #if WITH_EDITORONLY_DATA
 void USmartObjectZoneAnnotations::Serialize(FArchive& Ar)
 {
+#if WITH_EDITOR
 	if (bRebuildAllGraphsRequested
 		&& Ar.IsSaving()
-		&& Ar.IsPersistent()	// saving archive for persistent storage (package)
+		&& (Ar.IsPersistent() || (Ar.GetPortFlags() & PPF_DuplicateForPIE) != 0) // persistent save or PIE duplication
 		&& !Ar.IsTransacting()	// do not rebuild for transactions (i.e. undo/redo)
 		)
 	{
-		RebuildForAllGraphs();
+		RebuildForAllGraphs(/*bRefreshDebugDraw=*/false);
+		if (bEnableDebugDrawing)
+		{
+			bDebugDrawRefreshRequested = true;
+			if (UZoneGraphAnnotationSubsystem* AnnotationSubsystem = UWorld::GetSubsystem<UZoneGraphAnnotationSubsystem>(GetWorld()))
+			{
+				AnnotationSubsystem->RequestEditorTick();
+			}
+		}
 	}
+#endif // WITH_EDITOR
 
 	Super::Serialize(Ar);
 }
@@ -257,7 +328,13 @@ void USmartObjectZoneAnnotations::OnUnregister()
 
 		SmartObjectSubsystem->OnMainCollectionDirtied.Remove(OnMainCollectionDirtiedHandle);
 		OnMainCollectionDirtiedHandle.Reset();
+
+		SmartObjectSubsystem->OnRuntimeInitialized.Remove(OnRuntimeInitializedHandle);
+		OnRuntimeInitializedHandle.Reset();
 	}
+
+	bSmartObjectRuntimeInitialized = false;
+	bDebugDrawRefreshRequested = false;
 
 	GetDefault<UMassSmartObjectSettings>()->OnAnnotationSettingsChanged.Remove(OnAnnotationSettingsChangedHandle);
 	OnAnnotationSettingsChangedHandle.Reset();
@@ -268,9 +345,87 @@ void USmartObjectZoneAnnotations::OnUnregister()
 	Super::OnUnregister();
 }
 
+void USmartObjectZoneAnnotations::TickAnnotationInEditor()
+{
+	if (bRebuildAllGraphsRequested)
+	{
+		RebuildForAllGraphs();
+	}
+	else if (bDebugDrawRefreshRequested)
+	{
+		RefreshDebugDraw();
+	}
+}
+
+void USmartObjectZoneAnnotations::RequestRebuildForAllGraphs(const bool bAllowMarkPackageDirty)
+{
+	bRebuildAllGraphsRequested = true;
+	if (bAllowMarkPackageDirty)
+	{
+		MarkPackageDirty();
+	}
+
+	if (UZoneGraphAnnotationSubsystem* AnnotationSubsystem = UWorld::GetSubsystem<UZoneGraphAnnotationSubsystem>(GetWorld()))
+	{
+		AnnotationSubsystem->RequestEditorTick();
+	}
+}
+
+void USmartObjectZoneAnnotations::RefreshDebugDraw()
+{
+	bDebugDrawRefreshRequested = false;
+#if UE_ENABLE_DEBUG_DRAWING
+	if (bEnableDebugDrawing && IsRegistered() && !IsBeingDestroyed())
+	{
+		MarkRenderStateDirty();
+		if (GIsEditor && !IsRunningCommandlet())
+		{
+			FEditorSupportDelegates::RedrawAllViewports.Broadcast();
+		}
+	}
+#endif // UE_ENABLE_DEBUG_DRAWING
+}
+
+void USmartObjectZoneAnnotations::OnAnnotationSettingsChanged()
+{
+	const UWorld* World = UE::Mass::SmartObjects::Private::GetActiveEditorWorld(this);
+	if (World == nullptr)
+	{
+		return;
+	}
+
+	const UMassSmartObjectSettings* Settings = GetDefault<UMassSmartObjectSettings>();
+	const FZoneGraphTag NewBehaviorTag = Settings->SmartObjectTag;
+	const float NewSearchExtents = Settings->SearchExtents;
+	const bool bTagChanged = (BehaviorTag != NewBehaviorTag);
+	const bool bExtentsChanged = !FMath::IsNearlyEqual(CachedSearchExtents, NewSearchExtents);
+	if (!bTagChanged && !bExtentsChanged)
+	{
+		return;
+	}
+
+	BehaviorTag = NewBehaviorTag;
+	CachedSearchExtents = NewSearchExtents;
+	if (bTagChanged)
+	{
+		if (UZoneGraphAnnotationSubsystem* AnnotationSubsystem = UWorld::GetSubsystem<UZoneGraphAnnotationSubsystem>(World))
+		{
+			AnnotationSubsystem->ReregisterTagsInEditor();
+		}
+	}
+
+	const bool bAllowMarkPackageDirty = !UE::Mass::SmartObjects::Private::IsAnyLevelAssociatingOrDisassociating(World);
+	RequestRebuildForAllGraphs(bAllowMarkPackageDirty);
+}
+
 void USmartObjectZoneAnnotations::PostEditChangeChainProperty(FPropertyChangedChainEvent& PropertyChangedEvent)
 {
 	Super::PostEditChangeChainProperty(PropertyChangedEvent);
+
+	if (!IsValid(this) || !IsRegistered() || UE::Mass::SmartObjects::Private::GetActiveEditorWorld(this) == nullptr)
+	{
+		return;
+	}
 
 	FProperty* Property = PropertyChangedEvent.Property;
 	FProperty* MemberProperty = nullptr;
@@ -281,16 +436,41 @@ void USmartObjectZoneAnnotations::PostEditChangeChainProperty(FPropertyChangedCh
 
 	if (MemberProperty && Property)
 	{
-		if (MemberProperty->GetFName() == GET_MEMBER_NAME_CHECKED(USmartObjectZoneAnnotations, AffectedLaneTags))
+		const FName MemberPropertyName = MemberProperty->GetFName();
+		if (MemberPropertyName == GET_MEMBER_NAME_CHECKED(USmartObjectZoneAnnotations, AffectedLaneTags))
 		{
 			RebuildForAllGraphs();
 		}
+		else if (MemberPropertyName == GET_MEMBER_NAME_CHECKED(USmartObjectZoneAnnotations, bEnableDebugDrawing))
+		{
+			if (bEnableDebugDrawing && bRebuildAllGraphsRequested)
+			{
+				RebuildForAllGraphs(/*bRefreshDebugDraw=*/false);
+			}
+		}
+	}
+}
+
+void USmartObjectZoneAnnotations::PostEditUndo()
+{
+	Super::PostEditUndo();
+
+	if (!IsValid(this) || !IsRegistered() || UE::Mass::SmartObjects::Private::GetActiveEditorWorld(this) == nullptr)
+	{
+		return;
+	}
+
+	if (bRebuildAllGraphsRequested)
+	{
+		RebuildForAllGraphs();
 	}
 }
 
 void USmartObjectZoneAnnotations::RebuildForSingleGraph(FSmartObjectAnnotationData& Data, const FZoneGraphStorage& Storage)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE_STR("ZoneGraphSmartObjectBehavior RebuildData")
+
+	Data.DataHandle = Storage.DataHandle;
 
 	if (SmartObjectSubsystem == nullptr)
 	{
@@ -366,7 +546,7 @@ void USmartObjectZoneAnnotations::RebuildForSingleGraph(FSmartObjectAnnotationDa
 	UE_VLOG_UELOGF(this, LogSmartObject, Log, "Summary: %d entry points added, %d discarded%ls.", NumAdded, NumDiscarded, NumDiscarded == 0 ? TEXT("") : TEXT(" (too far from any lane)"));
 }
 
-void USmartObjectZoneAnnotations::RebuildForAllGraphs()
+void USmartObjectZoneAnnotations::RebuildForAllGraphs(const bool bRefreshDebugDraw)
 {
 	bRebuildAllGraphsRequested = false;
 
@@ -386,12 +566,19 @@ void USmartObjectZoneAnnotations::RebuildForAllGraphs()
 		const FZoneGraphStorage& Storage = RegisteredZoneGraphData.ZoneGraphData->GetStorage();
 		const int32 Index = Storage.DataHandle.Index;
 
-		if (SmartObjectAnnotationDataArray.IsValidIndex(Index))
+		if (Index >= SmartObjectAnnotationDataArray.Num())
 		{
-			FSmartObjectAnnotationData& AnnotationData = SmartObjectAnnotationDataArray[Index];
-			AnnotationData.Reset();
-			RebuildForSingleGraph(AnnotationData, Storage);
+			SmartObjectAnnotationDataArray.SetNum(Index + 1);
 		}
+
+		FSmartObjectAnnotationData& AnnotationData = SmartObjectAnnotationDataArray[Index];
+		AnnotationData.Reset();
+		RebuildForSingleGraph(AnnotationData, Storage);
+	}
+
+	if (bRefreshDebugDraw)
+	{
+		RefreshDebugDraw();
 	}
 }
 #endif // WITH_EDITOR

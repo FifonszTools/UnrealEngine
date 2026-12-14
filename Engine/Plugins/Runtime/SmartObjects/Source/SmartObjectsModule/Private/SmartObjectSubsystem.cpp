@@ -412,9 +412,24 @@ FSmartObjectRuntime* USmartObjectSubsystem::AddComponentToSimulationInternal(
 
 bool USmartObjectSubsystem::UpdateSmartObjectTransform(const FSmartObjectHandle Handle, const FTransform& NewTransform)
 {
-	return ExecuteOnValidatedMutableRuntime(Handle,
-		[this, &Handle, &NewTransform](FSmartObjectRuntime& SmartObjectRuntime)
+#if WITH_EDITOR
+	bool bUpdatedInEditor = false;
+#endif // WITH_EDITOR
+
+	const bool bExecuted = ExecuteOnValidatedMutableRuntime(Handle
+		, [this, &Handle, &NewTransform
+#if WITH_EDITOR
+			, &bUpdatedInEditor
+#endif // WITH_EDITOR
+		](FSmartObjectRuntime& SmartObjectRuntime)
 		{
+#if WITH_EDITOR
+			if (!GetWorldRef().IsGameWorld() && SmartObjectRuntime.GetTransform().Equals(NewTransform))
+			{
+				return;
+			}
+#endif // WITH_EDITOR
+
 			check(SpacePartition);
 
 			// Remove from old location in spatial partition.
@@ -429,6 +444,13 @@ bool USmartObjectSubsystem::UpdateSmartObjectTransform(const FSmartObjectHandle 
 			const FBox Bounds = SmartObjectRuntime.GetDefinition().GetBounds().TransformBy(NewTransform);
 			SpacePartition->Add(Handle, Bounds, SmartObjectRuntime.SpatialEntryData);
 
+#if WITH_EDITOR
+			if (!GetWorldRef().IsGameWorld())
+			{
+				bUpdatedInEditor = SmartObjectContainer.UpdateSmartObjectTransform(Handle, NewTransform, Bounds);
+			}
+#endif // WITH_EDITOR
+
 #if UE_ENABLE_DEBUG_DRAWING
 			// Refresh debug draw
 			SmartObjectRuntime.Bounds = Bounds;
@@ -438,6 +460,15 @@ bool USmartObjectSubsystem::UpdateSmartObjectTransform(const FSmartObjectHandle 
 			}
 #endif // UE_ENABLE_DEBUG_DRAWING
 		}, __FUNCTION__);
+
+#if WITH_EDITOR
+	if (bUpdatedInEditor && !GetWorldRef().bIsTearingDown)
+	{
+		OnMainCollectionDirtied.Broadcast();
+	}
+#endif // WITH_EDITOR
+
+	return bExecuted;
 }
 
 void USmartObjectSubsystem::BindComponentToSimulationInternal(const TNotNull<USmartObjectComponent*> SmartObjectComponent, FSmartObjectRuntime& SmartObjectRuntime) const
@@ -944,12 +975,20 @@ bool USmartObjectSubsystem::UnregisterSmartObjectInternal(const TNotNull<USmartO
 	{
 		ensure(SmartObjectComponent->GetRegisteredHandle().IsValid());
 
+#if WITH_EDITOR
+		bool bRemovedFromContainer = false;
+#endif // WITH_EDITOR
+
 		if (SmartObjectComponent->IsBoundToSimulation())
 		{
 			if (bDestroyRuntimeState)
 			{
 				RemoveComponentFromSimulation(SmartObjectComponent);
+#if WITH_EDITOR
+				bRemovedFromContainer = SmartObjectContainer.RemoveSmartObject(SmartObjectComponent);
+#else
 				SmartObjectContainer.RemoveSmartObject(SmartObjectComponent);
+#endif // WITH_EDITOR
 			}
 			// otherwise we keep all the runtime entries in place - those will be removed along with the collection that has added them 
 			else
@@ -966,6 +1005,20 @@ bool USmartObjectSubsystem::UnregisterSmartObjectInternal(const TNotNull<USmartO
 		}
 
 		RegisteredSOComponents.Remove(SmartObjectComponent);
+
+#if WITH_EDITOR
+		if (bRemovedFromContainer && !GetWorldRef().bIsTearingDown)
+		{
+			OnMainCollectionDirtied.Broadcast();
+		}
+#endif // WITH_EDITOR
+
+#if UE_ENABLE_DEBUG_DRAWING
+		if (bDestroyRuntimeState && RenderingActor != nullptr && !GetWorldRef().bIsTearingDown)
+		{
+			RenderingActor->MarkComponentsRenderStateDirty();
+		}
+#endif // UE_ENABLE_DEBUG_DRAWING
 	}
 	else
 	{
@@ -3083,6 +3136,13 @@ void USmartObjectSubsystem::UnregisterCollection(ASmartObjectPersistentCollectio
 			}
 		}
 		
+#if WITH_EDITOR
+		if (!GetWorldRef().bIsTearingDown)
+		{
+			OnMainCollectionChanged.Broadcast();
+		}
+#endif // WITH_EDITOR
+
 		InCollection.OnUnregistered();
 	}
 	else

@@ -116,6 +116,27 @@ void UZoneGraphAnnotationSubsystem::ReregisterTagsInEditor()
 		}
 	}
 }
+
+void UZoneGraphAnnotationSubsystem::RequestEditorTick()
+{
+	bEditorTickRequested = true;
+}
+
+bool UZoneGraphAnnotationSubsystem::IsTickableInEditor() const
+{
+	const UWorld* World = GetWorld();
+	return World != nullptr && !World->IsGameWorld();
+}
+
+bool UZoneGraphAnnotationSubsystem::IsTickable() const
+{
+	const UWorld* World = GetWorld();
+	if (World != nullptr && !World->IsGameWorld())
+	{
+		return bEditorTickRequested;
+	}
+	return Super::IsTickable();
+}
 #endif // WITH_EDITOR
 
 void UZoneGraphAnnotationSubsystem::PostZoneGraphDataAdded(const AZoneGraphData* ZoneGraphData)
@@ -174,6 +195,25 @@ void UZoneGraphAnnotationSubsystem::PreZoneGraphDataRemoved(const AZoneGraphData
 void UZoneGraphAnnotationSubsystem::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
+
+#if WITH_EDITOR
+	const UWorld* World = GetWorld();
+	if (World != nullptr && !World->IsGameWorld())
+	{
+		bEditorTickRequested = false;
+		if (!World->bIsTearingDown)
+		{
+			for (const FRegisteredZoneGraphAnnotation& Registered : RegisteredComponents)
+			{
+				if (Registered.AnnotationComponent != nullptr)
+				{
+					Registered.AnnotationComponent->TickAnnotationInEditor();
+				}
+			}
+		}
+		return;
+	}
+#endif // WITH_EDITOR
 
 	// note that it's safe to store the value of CurrentEventStream since the code below is the only place that changes it.
 	const int32 PrevEventStream = CurrentEventStream;

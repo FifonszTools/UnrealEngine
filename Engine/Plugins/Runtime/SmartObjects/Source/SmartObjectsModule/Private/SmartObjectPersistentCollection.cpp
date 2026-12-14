@@ -377,6 +377,22 @@ bool FSmartObjectContainer::UpdateSmartObject(TNotNull<const USmartObjectCompone
 	return true;
 }
 
+#if WITH_EDITOR
+bool FSmartObjectContainer::UpdateSmartObjectTransform(const FSmartObjectHandle Handle, const FTransform& NewTransform, const FBox& NewBounds)
+{
+	FSmartObjectCollectionEntry* UpdatedEntry = CollectionEntries.FindByPredicate(UE::SmartObject::FEntryFinder(Handle));
+	if (UpdatedEntry == nullptr)
+	{
+		return false;
+	}
+
+	UpdatedEntry->Transform = NewTransform;
+	UpdatedEntry->Bounds = NewBounds;
+	Bounds += NewBounds;
+	return true;
+}
+#endif // WITH_EDITOR
+
 void FSmartObjectContainer::ConvertDeprecatedDefinitionsToReferences()
 {
 PRAGMA_DISABLE_DEPRECATION_WARNINGS

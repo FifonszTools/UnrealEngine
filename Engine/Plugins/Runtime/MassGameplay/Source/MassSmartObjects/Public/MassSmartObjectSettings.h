@@ -70,6 +70,7 @@ protected:
 
 #if WITH_EDITOR
 	UE_API virtual void PostEditChangeChainProperty(FPropertyChangedChainEvent& PropertyChangedEvent) override;
+	UE_API virtual void PostEditUndo() override;
 #endif
 };
 

@@ -181,6 +181,8 @@ void USmartObjectComponent::OnRegister()
 	const UWorld* World = GetWorld();
 	if (World != nullptr && !World->IsGameWorld())
 	{
+		bWantsOnUpdateTransform = true;
+
 		// Component gets registered on BeginPlay for game worlds
 		RegisterToSubsystem();
 
@@ -215,6 +217,22 @@ void USmartObjectComponent::OnUnregister()
 	}
 
 	Super::OnUnregister();
+}
+
+void USmartObjectComponent::OnUpdateTransform(const EUpdateTransformFlags UpdateTransformFlags, const ETeleportType Teleport)
+{
+	Super::OnUpdateTransform(UpdateTransformFlags, Teleport);
+
+	const UWorld* World = GetWorld();
+	if (World != nullptr && !World->IsGameWorld() && World->WorldType != EWorldType::EditorPreview
+		&& !World->bIsTearingDown && !IsBeingDestroyed()
+		&& GetRegisteredHandle().IsValid() && GetOwnerRole() == ROLE_Authority)
+	{
+		if (USmartObjectSubsystem* Subsystem = USmartObjectSubsystem::GetCurrent(World))
+		{
+			Subsystem->UpdateSmartObjectTransform(GetRegisteredHandle(), GetComponentTransform());
+		}
+	}
 }
 
 void USmartObjectComponent::PostEditImport()

@@ -111,10 +111,16 @@ public:
 		return AnnotationTag.IsValid() ? TagToAnnotationLookup[AnnotationTag.Get()] : nullptr;
 	}
 
-	/** Signals the subsystem to re-register all tags. */
 #if WITH_EDITOR
+	/** Signals the subsystem to re-register all tags. */
 	UE_API void ReregisterTagsInEditor();
-#endif
+
+	/** Requests a single editor tick on the next world tick to flush deferred annotation work. */
+	UE_API void RequestEditorTick();
+
+	UE_API virtual bool IsTickableInEditor() const override;
+	UE_API virtual bool IsTickable() const override;
+#endif // WITH_EDITOR
 
 protected:
 
@@ -160,6 +166,11 @@ private:
 	 * It's marked as "private" to ensure the correctness of the assumptions regarding when it can change. 
 	 */
 	int32 CurrentEventStream = 0;
+
+#if WITH_EDITOR
+	/** True when an annotation component has requested a deferred editor tick. */
+	bool bEditorTickRequested = false;
+#endif // WITH_EDITOR
 };
 
 USTRUCT()

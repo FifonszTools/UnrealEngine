@@ -19,10 +19,19 @@ void UMassSmartObjectSettings::PostEditChangeChainProperty(FPropertyChangedChain
 
 	if (MemberProperty != nullptr && Property != nullptr)
 	{
-		if (MemberProperty->GetFName() == GET_MEMBER_NAME_CHECKED(UMassSmartObjectSettings, SmartObjectTag))
+		const FName MemberPropertyName = MemberProperty->GetFName();
+		if (MemberPropertyName == GET_MEMBER_NAME_CHECKED(UMassSmartObjectSettings, SmartObjectTag)
+			|| MemberPropertyName == GET_MEMBER_NAME_CHECKED(UMassSmartObjectSettings, SearchExtents))
 		{
 			OnAnnotationSettingsChanged.Broadcast();
 		}
 	}
+}
+
+void UMassSmartObjectSettings::PostEditUndo()
+{
+	Super::PostEditUndo();
+
+	OnAnnotationSettingsChanged.Broadcast();
 }
 #endif // WITH_EDITOR

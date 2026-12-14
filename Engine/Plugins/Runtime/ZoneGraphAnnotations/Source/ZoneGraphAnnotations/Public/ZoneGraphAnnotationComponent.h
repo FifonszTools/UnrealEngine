@@ -50,6 +50,13 @@ public:
 	/** Ticks the Annotation and changes the tags in the container when needed. */
 	virtual void TickAnnotation(const float DeltaTime, FZoneGraphAnnotationTagContainer& AnnotationTagContainer) {}
 
+#if WITH_EDITOR
+	/** Ticks the Annotation in editor worlds when explicitly requested via UZoneGraphAnnotationSubsystem::RequestEditorTick(). */
+	virtual void TickAnnotationInEditor()
+	{
+	}
+#endif // WITH_EDITOR
+
 	/** Called when new events are ready to be processed */
 	virtual void HandleEvents(const FInstancedStructContainer& Events) {}
 

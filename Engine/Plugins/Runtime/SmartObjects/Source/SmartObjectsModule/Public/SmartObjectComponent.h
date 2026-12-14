@@ -216,6 +216,7 @@ protected:
 
 #if WITH_EDITOR
 	UE_API virtual void OnUnregister() override;
+	UE_API virtual void OnUpdateTransform(EUpdateTransformFlags UpdateTransformFlags, ETeleportType Teleport = ETeleportType::None) override;
 
 	UE_API virtual void PostEditImport() override;
 	UE_API virtual void PostEditUndo() override;
