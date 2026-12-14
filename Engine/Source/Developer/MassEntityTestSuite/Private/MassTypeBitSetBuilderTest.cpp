@@ -168,6 +168,91 @@ namespace UE::Mass::Test::BitSetBuilder
 		}
 	};
 
+	/**
+	 * Coverage for the callback form of ExportTypes, called through a const builder:
+	 * it has to visit exactly the set types, in ascending index order, and stop as soon as the callback returns false.
+	 */
+	template<typename Traits>
+	struct FBitSetBuilderExportTypesCallbackTestBase : FEntityTestBase
+	{
+		using FTestElement_A = typename Traits::FTestElement_A;
+		using FTestElement_B = typename Traits::FTestElement_B;
+		using FTestElement_C = typename Traits::FTestElement_C;
+
+		typename Traits::FBitRegistry BitRegistry;
+		int32 TypeAIndex = INDEX_NONE;
+		int32 TypeBIndex = INDEX_NONE;
+		int32 TypeCIndex = INDEX_NONE;
+
+		virtual bool SetUp() override
+		{
+			TypeAIndex = BitRegistry.RegisterType(FTestElement_A::StaticStruct());
+			TypeBIndex = BitRegistry.RegisterType(FTestElement_B::StaticStruct());
+			TypeCIndex = BitRegistry.RegisterType(FTestElement_C::StaticStruct());
+
+			return FEntityTestBase::SetUp();
+		}
+
+		virtual bool InstantTest() override
+		{
+			typename Traits::FBitSetFactory BitSetFactory = BitRegistry.MakeBuilder();
+			typename Traits::FBitSetReader& BitSetReader = BitSetFactory;
+
+			TArray<const UScriptStruct*> VisitedTypes;
+
+			BitSetReader.ExportTypes([&VisitedTypes](const UScriptStruct* Type)
+				{
+					VisitedTypes.Add(Type);
+					return true;
+				});
+			AITEST_TRUE("An empty set visits nothing", VisitedTypes.IsEmpty());
+
+			// the tracker is process-wide, so the relative order of the indices depends on whichever test registered the types first
+			TArray<TPair<int32, const UScriptStruct*>> TypesByIndex;
+			TypesByIndex.Emplace(TypeAIndex, FTestElement_A::StaticStruct());
+			TypesByIndex.Emplace(TypeBIndex, FTestElement_B::StaticStruct());
+			TypesByIndex.Emplace(TypeCIndex, FTestElement_C::StaticStruct());
+			TypesByIndex.Sort([](const TPair<int32, const UScriptStruct*>& Left, const TPair<int32, const UScriptStruct*>& Right)
+				{
+					return Left.Key < Right.Key;
+				});
+
+			// only an unset bit below the highest set one is within the bit array's length, so the middle index is the one left unset
+			const UScriptStruct* LowestType = TypesByIndex[0].Value;
+			const UScriptStruct* HighestType = TypesByIndex[2].Value;
+			BitSetFactory.Add(LowestType);
+			BitSetFactory.Add(HighestType);
+
+			AITEST_TRUE("The first type is readable back from its index through a const builder"
+				, BitSetReader.GetTypeAtIndex(TypeAIndex) == FTestElement_A::StaticStruct());
+			AITEST_TRUE("The second type is readable back from its index through a const builder"
+				, BitSetReader.GetTypeAtIndex(TypeBIndex) == FTestElement_B::StaticStruct());
+			AITEST_TRUE("The third type is readable back from its index through a const builder"
+				, BitSetReader.GetTypeAtIndex(TypeCIndex) == FTestElement_C::StaticStruct());
+
+			VisitedTypes.Reset();
+			BitSetReader.ExportTypes([&VisitedTypes](const UScriptStruct* Type)
+				{
+					VisitedTypes.Add(Type);
+					return true;
+				});
+			AITEST_EQUAL("Only the set types are visited", VisitedTypes.Num(), 2);
+			AITEST_TRUE("The type at the lowest set index is visited first", VisitedTypes[0] == LowestType);
+			AITEST_TRUE("The type at the highest set index is visited second", VisitedTypes[1] == HighestType);
+
+			VisitedTypes.Reset();
+			BitSetReader.ExportTypes([&VisitedTypes](const UScriptStruct* Type)
+				{
+					VisitedTypes.Add(Type);
+					return false;
+				});
+			AITEST_EQUAL("Returning false from the callback stops the iteration", VisitedTypes.Num(), 1);
+			AITEST_TRUE("The iteration stopped at the lowest set index", VisitedTypes[0] == LowestType);
+
+			return true;
+		}
+	};
+
 	namespace Fragments
 	{
 		struct FTraits
@@ -187,6 +272,8 @@ namespace UE::Mass::Test::BitSetBuilder
 		IMPLEMENT_AI_INSTANT_TEST(FFragmentStandalone, "System.Mass.BitSetBuilder.Standalone.Fragments");
 		using FFragmentOperators = FBitSetBuilderOperatorsTestBase<FTraits>;
 		IMPLEMENT_AI_INSTANT_TEST(FFragmentOperators, "System.Mass.BitSetBuilder.Operators.Fragments");
+		using FFragmentExportTypesCallback = FBitSetBuilderExportTypesCallbackTestBase<FTraits>;
+		IMPLEMENT_AI_INSTANT_TEST(FFragmentExportTypesCallback, "System.Mass.BitSetBuilder.ExportTypesCallback.Fragments");
 	}
 
 	namespace Tags
@@ -208,6 +295,8 @@ namespace UE::Mass::Test::BitSetBuilder
 		IMPLEMENT_AI_INSTANT_TEST(FTagStandalone, "System.Mass.BitSetBuilder.Standalone.Tags");
 		using FTagOperators = FBitSetBuilderOperatorsTestBase<FTraits>;
 		IMPLEMENT_AI_INSTANT_TEST(FTagOperators, "System.Mass.BitSetBuilder.Operators.Tags");
+		using FTagExportTypesCallback = FBitSetBuilderExportTypesCallbackTestBase<FTraits>;
+		IMPLEMENT_AI_INSTANT_TEST(FTagExportTypesCallback, "System.Mass.BitSetBuilder.ExportTypesCallback.Tags");
 	}
 } // UE::Mass::Test::TypeRegistry
 

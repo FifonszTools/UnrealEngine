@@ -242,6 +242,102 @@ TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::BitSetBuilder::Operators::Tags", 
 	RunBitSetBuilderOperatorsScenario<FTagTraits>(BitRegistry, TypeAIndex, TypeBIndex, TypeCIndex);
 }
 
+/**
+ * Coverage for the callback form of ExportTypes, called through a const builder:
+ * it has to visit exactly the set types, in ascending index order, and stop as soon as the callback returns false.
+ */
+template<typename Traits>
+void RunBitSetBuilderExportTypesCallbackScenario(typename Traits::FBitRegistry& BitRegistry, const int32 TypeAIndex
+	, const int32 TypeBIndex, const int32 TypeCIndex)
+{
+	using FTestElement_A = typename Traits::FTestElement_A;
+	using FTestElement_B = typename Traits::FTestElement_B;
+	using FTestElement_C = typename Traits::FTestElement_C;
+
+	typename Traits::FBitSetFactory BitSetFactory = BitRegistry.MakeBuilder();
+	typename Traits::FBitSetReader& BitSetReader = BitSetFactory;
+
+	TArray<const UScriptStruct*> VisitedTypes;
+
+	{
+		BitSetReader.ExportTypes([&VisitedTypes](const UScriptStruct* Type)
+			{
+				VisitedTypes.Add(Type);
+				return true;
+			});
+		INFO("An empty set visits nothing");
+		CHECK(VisitedTypes.IsEmpty());
+	}
+
+	// the tracker is process-wide, so the relative order of the indices depends on whichever test registered the types first
+	TArray<TPair<int32, const UScriptStruct*>> TypesByIndex;
+	TypesByIndex.Emplace(TypeAIndex, FTestElement_A::StaticStruct());
+	TypesByIndex.Emplace(TypeBIndex, FTestElement_B::StaticStruct());
+	TypesByIndex.Emplace(TypeCIndex, FTestElement_C::StaticStruct());
+	TypesByIndex.Sort([](const TPair<int32, const UScriptStruct*>& Left, const TPair<int32, const UScriptStruct*>& Right)
+		{
+			return Left.Key < Right.Key;
+		});
+
+	// only an unset bit below the highest set one is within the bit array's length, so the middle index is the one left unset
+	const UScriptStruct* LowestType = TypesByIndex[0].Value;
+	const UScriptStruct* HighestType = TypesByIndex[2].Value;
+	BitSetFactory.Add(LowestType);
+	BitSetFactory.Add(HighestType);
+
+	{
+		INFO("A type is readable back from its index through a const builder");
+		CHECK(BitSetReader.GetTypeAtIndex(TypeAIndex) == FTestElement_A::StaticStruct());
+		CHECK(BitSetReader.GetTypeAtIndex(TypeBIndex) == FTestElement_B::StaticStruct());
+		CHECK(BitSetReader.GetTypeAtIndex(TypeCIndex) == FTestElement_C::StaticStruct());
+	}
+
+	{
+		VisitedTypes.Reset();
+		BitSetReader.ExportTypes([&VisitedTypes](const UScriptStruct* Type)
+			{
+				VisitedTypes.Add(Type);
+				return true;
+			});
+		INFO("Only the set types are visited, in ascending index order");
+		REQUIRE(VisitedTypes.Num() == 2);
+		CHECK(VisitedTypes[0] == LowestType);
+		CHECK(VisitedTypes[1] == HighestType);
+	}
+
+	{
+		VisitedTypes.Reset();
+		BitSetReader.ExportTypes([&VisitedTypes](const UScriptStruct* Type)
+			{
+				VisitedTypes.Add(Type);
+				return false;
+			});
+		INFO("Returning false from the callback stops the iteration");
+		REQUIRE(VisitedTypes.Num() == 1);
+		CHECK(VisitedTypes[0] == LowestType);
+	}
+}
+
+TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::BitSetBuilder::ExportTypesCallback::Fragments", "[Mass][BitSetBuilder]")
+{
+	FFragmentTraits::FBitRegistry BitRegistry;
+	const int32 TypeAIndex = BitRegistry.RegisterType(FTestFragment_Float::StaticStruct());
+	const int32 TypeBIndex = BitRegistry.RegisterType(FTestFragment_Int::StaticStruct());
+	const int32 TypeCIndex = BitRegistry.RegisterType(FTestFragment_Bool::StaticStruct());
+
+	RunBitSetBuilderExportTypesCallbackScenario<FFragmentTraits>(BitRegistry, TypeAIndex, TypeBIndex, TypeCIndex);
+}
+
+TEST_CASE_METHOD(FMassLLTEntityFixture, "Mass::BitSetBuilder::ExportTypesCallback::Tags", "[Mass][BitSetBuilder]")
+{
+	FTagTraits::FBitRegistry BitRegistry;
+	const int32 TypeAIndex = BitRegistry.RegisterType(FTestTag_A::StaticStruct());
+	const int32 TypeBIndex = BitRegistry.RegisterType(FTestTag_B::StaticStruct());
+	const int32 TypeCIndex = BitRegistry.RegisterType(FTestTag_C::StaticStruct());
+
+	RunBitSetBuilderExportTypesCallbackScenario<FTagTraits>(BitRegistry, TypeAIndex, TypeBIndex, TypeCIndex);
+}
+
 } // namespace UE::Mass::LLT
 
 UE_ENABLE_OPTIMIZATION_SHIP

@@ -241,7 +241,7 @@ public:
 	 * @param Index the index of the struct type.
 	 * @return Pointer to the struct type.
 	 */
-	const TUStructType* GetTypeAtIndex(const int32 Index)
+	const TUStructType* GetTypeAtIndex(const int32 Index) const
 	{
 		return Cast<const TUStructType>(StructTracker.GetStructType(Index));
 	}
