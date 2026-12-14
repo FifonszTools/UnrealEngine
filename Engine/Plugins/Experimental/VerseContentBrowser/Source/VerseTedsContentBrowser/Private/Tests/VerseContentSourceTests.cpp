@@ -35,6 +35,7 @@
 #include "VerseFields/VerseFieldsAPI.h"
 #include "VerseTileWidget.h"
 #include "VerseTooltipWidget.h"
+#include "Widgets/SRowToolTip.h"
 #include "VerseVM/VVMVerseClass.h"
 
 /** Records the Verse paths it is asked to open */
@@ -716,6 +717,16 @@ void FVerseContentSourceSpec::Define()
 				Domain + TEXT("/Mod/my_class.member"));
 		});
 
+		It("GivesTheModulesARowToolTip", [this]()
+		{
+			// The navigation tree and the items show the Verse tooltip of a module, where the headings of the tree show none
+			const RowHandle RootRow = GetVersePathRootRow(*Storage).GetValueOr(FTedsRowHandle{});
+			const RowHandle DomainRow = AddRow(EVersePathKind::Domain, TEXT(""), RootRow);
+			const RowHandle ModuleRow = AddRow(EVersePathKind::Module, TEXT("/Mod"), DomainRow);
+			const TSharedRef<UE::Editor::DataStorage::SRowToolTip> ToolTip = SNew(UE::Editor::DataStorage::SRowToolTip).DataRowHandle(ModuleRow);
+			TestFalse(TEXT("The module has a tooltip"), ToolTip->IsEmpty());
+		});
+
 		It("NamesTheRowsWithTheNameColumnOfItsCellPurpose", [this]()
 		{
 			// The view looks up the searcher and the sorter of the first column in CellWidgetPurpose, also for the tiles
@@ -738,6 +749,8 @@ void FVerseContentSourceSpec::Define()
 			// The view shows these names in the navigation tree, the breadcrumb and the Show section of the Settings menu
 			TestEqualSensitive(TEXT("The root"), InitParams.Hierarchy->RootDisplayName.ToString(), FString(TEXT("Domains")));
 			TestEqualSensitive(TEXT("The folders"), InitParams.Hierarchy->NavigableRowsDisplayName.ToString(), FString(TEXT("Modules")));
+			TestEqualSensitive(TEXT("The heading of the domains of the project"), InitParams.Hierarchy->TreeTitle.ToString(), FString(TEXT("My Modules")));
+			TestEqualSensitive(TEXT("The heading of the read-only domains"), InitParams.Hierarchy->ReadOnlyTreeTitle.ToString(), FString(TEXT("Dependencies")));
 		});
 
 		It("StartsInTheGridViewWithItsOwnTiles", [this]()

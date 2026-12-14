@@ -22,7 +22,6 @@
 #include "Layout/Visibility.h"
 #include "Misc/Optional.h"
 #include "Palettes/ContentSourcePalettes.h"
-#include "Sidebar/SidebarState.h"
 #include "Styling/SlateColor.h"
 #include "Templates/Function.h"
 #include "Templates/SharedPointer.h"
@@ -37,8 +36,7 @@
 class FMenuBuilder;
 class FNavigableContentViewSpec;
 class SBox;
-class SSidebar;
-class SSidebarContainer;
+class SSplitter;
 class SWidget;
 class UScriptStruct;
 enum class EThumbnailSize : uint8;
@@ -136,6 +134,9 @@ public:
 		// The key of the settings of the view in UNavigableContentViewSettings, unique to each Content Browser tab and content source. The
 		// view loads its settings on construction and saves them on each change. None saves nothing
 		SLATE_ARGUMENT(FName, SettingsName)
+
+		// The instance name of the Content Browser which shows the view, for its Dock in Layout button. None shows none
+		SLATE_ARGUMENT(FName, ContentBrowserName)
 
 		// The columns shown by the List and the Column views, in their order
 		SLATE_ARGUMENT(TArray<UE::Editor::ContentBrowser::FTableViewerInitParams::FColumnParams>, Columns)
@@ -268,15 +269,47 @@ public:
 	// Returns true if the navigation tree shows the root as the All folder, a setting of the Settings menu
 	bool ShowsAllFolder() const;
 
-	// Returns true if the details panel shows: its drawer is open or docked
+	// Returns true if the details panel shows: its toolbar toggle is on, in a view with the Settings menu
 	bool ShowsDetailsPanel() const;
 
-	// Returns true if the Filters panel shows the filters of the search: its drawer is docked. The search box then shows no badge. An
-	// open drawer closes when it loses focus, so the search box keeps the badges
+	// Returns true if the Sources panel shows: its toolbar toggle is on
+	bool ShowsSourcesPanel() const;
+
+	// The toolbar toggles of the Sources and Details panels, which save the setting
+	void ToggleSourcesPanel();
+	void ToggleDetailsPanel();
+
+	// Returns true if the Filters panel shows the filters of the search: the Filter Display is Vertical. The search box then shows no
+	// badge
 	bool ShowsFiltersPanel() const;
 
-	// Returns true if the view has a Filters drawer, which a view with no hierarchy has not
+	// Returns true if the view has a Filters panel, which a view with no hierarchy and a palette have not
 	bool HasFiltersPanel() const;
+
+	// The sections of the navigation tree, under the headings which collapse them
+	enum class ESourcesSection : uint8
+	{
+		Favorites,
+		Tree,
+		ReadOnlyTree,
+	};
+
+	bool IsSourcesSectionExpanded(ESourcesSection Section) const;
+
+	// Collapses or expands the section, and saves it
+	void ToggleSourcesSection(ESourcesSection Section);
+	void SetSourcesSectionExpanded(ESourcesSection Section, bool bExpanded);
+
+	// Returns true while the Favorites show setting shows the favorites
+	bool ShowsFavorites() const { return bShowFavorites; }
+	void SetShowsFavorites(bool bShow) { SetShowSetting(bShowFavorites, bShow); }
+
+	// Returns true while the Dependencies show setting shows the section of the read-only rows in the navigation tree
+	bool ShowsDependencies() const { return bShowDependencies; }
+	void SetShowsDependencies(bool bShow) { SetShowSetting(bShowDependencies, bShow); }
+
+	// Returns the ReadOnlyTreeTitle of Hierarchy, or "Read-Only", the name of the read-only section and of its setting
+	FText GetDependenciesDisplayName() const;
 
 	// The queries pinned to the Filters panel, such as "type:mesh", with no "not(...)"
 	TConstArrayView<FString> GetPinnedQueries() const;
@@ -300,6 +333,10 @@ public:
 
 	// The search of the view, its text and its badges, which its search panel shows
 	TSharedRef<TedsContentBrowser::Private::FContentSourceSearch> GetSearch() const;
+
+	// Returns Grid or List, the Sort button of the Grid view and the buttons which save the search as a palette, which the search panel
+	// shows after its search box
+	TSharedRef<SWidget> MakeSearchButtons();
 
 	// Returns the hint of the search box, such as "Search Colors, Meshes" for the current folders Colors and Meshes
 	FText GetSearchHintText() const;
@@ -377,6 +414,9 @@ public:
 	// Returns the item rows of the favorites of the content source which the view shows, in the order of the user. Every view of the
 	// content source shares its favorites
 	const TArray<UE::Editor::DataStorage::RowHandle>& GetFavoriteRows() const;
+
+	// Returns the rows of the favorites table of GetFavoriteRows, in the same order, which the navigation tree shows
+	const TArray<UE::Editor::DataStorage::RowHandle>& GetFavoriteEntryRows() const;
 
 	bool IsFavorite(UE::Editor::DataStorage::RowHandle Row) const;
 
@@ -623,33 +663,30 @@ private:
 	// Broadcasts OnSelectionChanged for each change of the selection of the table viewer which SelectRowsOnNextTick does not make
 	void BindTableViewerSelectionChanged(UE::Editor::DataStorage::RowHandle WidgetRow);
 
-	// Returns the content panel between the drawers of the panels: the Domains and Filters drawers on its left, the Details drawer on
-	// its right. A drawer slides over the items until it loses focus, or docks beside them
+	// Returns the content panel in the splitters of the panels: the Sources and Filters panels on its left, the details on its right
+	// or below it
 	TSharedRef<SWidget> MakeHierarchyView();
-
-	// Builds the left sidebar once, and the right sidebar around it in SidebarsBox, with the Details drawer below the items when
-	// bDetailsBelow
-	void BuildSidebars(bool bDetailsBelow);
 
 	// Returns the smallest width of the details panel: the width of its buttons, and at least DetailsMinWidth
 	float GetDetailsMinWidth() const;
 
-	// Returns true if the Details drawer goes below the items of a view Width wide: right of the items at its minimum width, the drawer
-	// would leave them less than ItemsMinWidth beside the docked left drawers
-	bool IsDetailsDrawerBelowForWidth(float Width) const;
+	// Returns true if the details go below the items of a view Width wide: right of the items at its minimum width, the details would
+	// leave them less than ItemsMinWidth beside the shown left panels
+	bool IsDetailsBelowForWidth(float Width) const;
 
-	// Returns the navigation tree with the Favorites below it, the content of the Domains drawer
-	TSharedRef<SWidget> MakeDomainsDrawerContent();
+	// Returns the Sources panel: the navigation tree, whose headings hold the favorites and the sections of the folders
+	TSharedRef<SWidget> MakeSourcesPanel();
 
-	// Broadcasts OnFiltersPanelShownChanged and OnDetailsPanelShownChanged for the panels whose drawer changed
+	// The Filter Display section of the Settings menu, whose Vertical layout shows the Filters panel
+	void AddFilterDisplaySection(FMenuBuilder& MenuBuilder);
+
+	void SetFiltersVertical(bool bVertical);
+
+	// Broadcasts OnFiltersPanelShownChanged and OnDetailsPanelShownChanged for the panels which were shown or hidden
 	void UpdatePanelsShown();
 
 	// Replaces the pinned queries, each as its query text, with no duplicate, and saves them
 	void SetPinnedQueries(TConstArrayView<FString> Queries);
-
-	// Returns the Favorites area of the Domains drawer, which holds the Favorites panel and is collapsed while the Favorites show setting
-	// is off
-	TSharedRef<SWidget> MakeFavoritesArea();
 
 	// Registers the observer of the removal of FFavoriteTag from a favorite row, once its item row is gone
 	void RegisterFavoriteObserver();
@@ -663,10 +700,6 @@ private:
 
 	// Runs UpdateFavoriteRows on the next tick of the core ticker, once for all the changes of a frame
 	void RequestFavoriteRowsUpdate();
-
-	// Returns an area of the Domains drawer, as SContentBrowserSourceTreeArea: a header above Body, which collapses Body. bExpanded is
-	// a member of this view, which keeps the state of the area
-	TSharedRef<SWidget> MakeSourceTreeArea(const FText& Title, const TSharedRef<SWidget>& Body, bool& bExpanded);
 
 	// Navigates to the given row
 	void NavigateTo(UE::Editor::DataStorage::RowHandle Row);
@@ -738,6 +771,8 @@ private:
 
 	FName SettingsName;
 
+	FName ContentBrowserName;
+
 	// The thumbnail size of each view type, with the defaults of SAssetView
 	TMap<EAssetViewType::Type, EThumbnailSize> ThumbnailSizes = {
 		{ EAssetViewType::Tile, EThumbnailSize::Medium },
@@ -757,35 +792,35 @@ private:
 	// The settings of the Show section of the Settings menu, as in SAssetView and SContentBrowser
 	bool bShowFolders = true;
 	bool bShowFavorites = true;
+	bool bShowDependencies = true;
 	// Shows the root as the All folder of the navigation tree
 	bool bShowAllFolder = false;
 
-	// The state of the areas of the Domains drawer, and their sizes, as in SContentBrowserSourceTree
-	bool bTreeAreaExpanded = true;
-	bool bFavoritesAreaExpanded = true;
-	float TreeAreaSize = 0.8f;
-	float FavoritesAreaSize = 0.2f;
+	// The sections of the navigation tree
+	bool bFavoritesSectionExpanded = true;
+	bool bTreeSectionExpanded = true;
+	bool bReadOnlyTreeSectionExpanded = true;
 
-	// The sidebars of the drawers, which BuildSidebars replaces, and their saved states
-	TSharedPtr<SSidebar> LeftSidebar;
-	TSharedPtr<SSidebar> RightSidebar;
-	FSidebarState LeftSidebarState;
-	FSidebarState RightSidebarState;
-	TSharedPtr<SBox> SidebarsBox;
-	TSharedPtr<SSidebarContainer> LeftSidebarContainer;
-	bool bIsDetailsDrawerBelow = false;
-	// Registering the drawers changes the states, which BuildSidebars doesn't save: the view can be made before its root, with no
-	// current folder to save yet
-	bool bIsBuildingSidebars = false;
+	// The toggles of the panels, and the Filter Display
+	bool bShowSourcesPanel = true;
+	bool bShowDetailsPanel = false;
+	bool bFiltersVertical = false;
 
-	// The content panel and the content of each drawer
+	// The widths of the Sources and Filters panels, and the share of the details in their splitter
+	float SourcesPanelWidth = 230.f;
+	float FiltersPanelWidth = 180.f;
+	float DetailsPanelSize = 0.25f;
+
+	// The splitter of the Sources panel, the Filters panel and the items, and the splitter of those and the details, whose orientation
+	// Tick sets
+	TSharedPtr<SSplitter> PanelsSplitter;
+	TSharedPtr<SSplitter> DetailsSplitter;
+	bool bIsDetailsBelow = false;
+
+	// The content panel and the content of each side panel
 	TSharedPtr<SWidget> ContentPanelWidget;
-	TSharedPtr<SWidget> DomainsDrawerContent;
-	TSharedPtr<SWidget> FiltersDrawerContent;
-	TSharedPtr<SWidget> DetailsDrawerContent;
-
-	// The boxes which hold widgets in the right sidebar, which BuildSidebars empties so the widgets have one parent
-	TArray<TSharedRef<SBox>> SidebarContentBoxes;
+	TSharedPtr<SWidget> FiltersPanelContent;
+	TSharedPtr<SWidget> DetailsPanelContent;
 
 	// The last values of ShowsFiltersPanel and ShowsDetailsPanel, which UpdatePanelsShown compares
 	bool bWasFiltersPanelShown = false;
@@ -890,7 +925,6 @@ private:
 
 	// The panels which MakePanel built for the purposes of UNavigableContentViewPanelFactory, which the tests read
 	TWeakPtr<SWidget> DetailsPanel;
-	TWeakPtr<SWidget> FavoritesPanel;
 	TWeakPtr<SWidget> FiltersPanel;
 	TWeakPtr<SWidget> NavigationBarPanel;
 	TWeakPtr<SWidget> NavigationTreePanel;
@@ -901,8 +935,9 @@ private:
 
 	FTSTicker::FDelegateHandle PendingSelectionTicker;
 
-	// The rows of GetFavoriteRows
+	// The rows of GetFavoriteRows and of GetFavoriteEntryRows
 	TArray<UE::Editor::DataStorage::RowHandle> FavoriteRows;
+	TArray<UE::Editor::DataStorage::RowHandle> FavoriteEntryRows;
 
 	// The observer of RegisterFavoriteObserver
 	UE::Editor::DataStorage::QueryHandle FavoriteObserver = UE::Editor::DataStorage::InvalidQueryHandle;

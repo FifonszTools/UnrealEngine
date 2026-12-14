@@ -29,9 +29,6 @@ public:
 	/** Returns the purpose of the details panel, on the right of the table viewer, which shows the last selected item */
 	static UE::Editor::DataStorage::IUiProvider::FPurposeID GetDetailsPanelPurpose();
 
-	/** Returns the purpose of the Favorites list of the sources panel */
-	static UE::Editor::DataStorage::IUiProvider::FPurposeID GetFavoritesPanelPurpose();
-
 	/** Returns the purpose of the Filters panel of the sources panel */
 	static UE::Editor::DataStorage::IUiProvider::FPurposeID GetFiltersPanelPurpose();
 
@@ -84,23 +81,6 @@ struct FNavigableContentViewSearchPanelConstructor : public FSimpleWidgetConstru
 
 public:
 	FNavigableContentViewSearchPanelConstructor();
-
-	virtual TSharedPtr<SWidget> CreateWidget(
-		UE::Editor::DataStorage::ICoreProvider* DataStorage,
-		UE::Editor::DataStorage::IUiProvider* DataStorageUi,
-		UE::Editor::DataStorage::RowHandle TargetRow,
-		UE::Editor::DataStorage::RowHandle WidgetRow,
-		const UE::Editor::DataStorage::FMetaDataView& Arguments) override;
-};
-
-/** The default Favorites list of SNavigableContentView, an SContentSourceFavoritesList */
-USTRUCT()
-struct FNavigableContentViewFavoritesPanelConstructor : public FSimpleWidgetConstructor
-{
-	GENERATED_BODY()
-
-public:
-	FNavigableContentViewFavoritesPanelConstructor();
 
 	virtual TSharedPtr<SWidget> CreateWidget(
 		UE::Editor::DataStorage::ICoreProvider* DataStorage,

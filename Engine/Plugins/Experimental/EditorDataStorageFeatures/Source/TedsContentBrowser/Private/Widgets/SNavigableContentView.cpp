@@ -3,6 +3,7 @@
 
 #include "SNavigableContentView.h"
 
+#include "Brushes/SlateImageBrush.h"
 #include "QueryStack/AllLevelQueryResultsNode.h"
 #include "QueryStack/ChangedRowsNode.h"
 #include "QueryStack/FolderRowsNode.h"
@@ -18,6 +19,7 @@
 #include "TedsAssetDataColumns.h"
 #include "TedsAssetDataHelper.h"
 #include "TedsAssetDataWidgetColumns.h"
+#include "IContentBrowserSingleton.h"
 #include "TedsContentBrowserModule.h"
 #include "TedsQueryNode.h"
 #include "TedsRowArrayNode.h"
@@ -41,9 +43,6 @@
 #include "Misc/ScopeRWLock.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Settings/ContentBrowserSettings.h"
-#include "Sidebar/SidebarDrawerConfig.h"
-#include "Sidebar/SSidebar.h"
-#include "Sidebar/SSidebarContainer.h"
 #include "Columns/SlateDelegateColumns.h"
 #include "ContentSources/Columns/ContentSourcesColumns.h"
 #include "DataStorage/Features.h"
@@ -57,8 +56,10 @@
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "HAL/PlatformTime.h"
+#include "Misc/Paths.h"
 #include "Styling/AppStyle.h"
 #include "Styling/SlateTypes.h"
+#include "Styling/StyleColors.h"
 #include "Templates/UnrealTemplate.h"
 #include "Textures/SlateIcon.h"
 #include "Widgets/Images/SImage.h"
@@ -66,7 +67,6 @@
 #include "Widgets/Input/SComboButton.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
-#include "Widgets/Layout/SExpandableArea.h"
 #include "Widgets/Layout/SSplitter.h"
 #include "Styling/SlateStyleRegistry.h"
 #include "Widgets/Layout/SSpacer.h"
@@ -87,7 +87,7 @@ namespace TedsContentBrowser::Private
 	// The header padding of SContentBrowserSourceTreeArea
 	const FMargin SourceTreeHeaderPadding(10.f, 4.f);
 
-	// The title of the header of an area of a drawer. The header of SContentBrowserSourceTreeArea is 32 high with its padding
+	// The title of the header of an area of a side panel. The header of SContentBrowserSourceTreeArea is 32 high with its padding
 	TSharedRef<SWidget> MakeAreaHeaderTitle(const FText& Title)
 	{
 		constexpr float HeaderHeight = 32.f;
@@ -101,22 +101,33 @@ namespace TedsContentBrowser::Private
 			];
 	}
 
-	// The first sizes of the drawers. The left one is the share of the sources panel of SContentBrowser
-	constexpr float LeftDrawerSize = 0.2f;
-	constexpr float RightDrawerSize = 0.25f;
+	// The splitter style of SContentBrowser
+	static const FSplitterStyle* GetContentBrowserSplitterStyle()
+	{
+		const ISlateStyle* ContentBrowserStyle = FSlateStyleRegistry::FindSlateStyle("ContentBrowser");
+		return ContentBrowserStyle
+			? &ContentBrowserStyle->GetWidgetStyle<FSplitterStyle>("ContentBrowser.Splitter")
+			: &FAppStyle::Get().GetWidgetStyle<FSplitterStyle>("Splitter");
+	}
 
-	// The smallest sizes which decide where the Details drawer goes and which its size keeps: the width of the details right of the
-	// items, the width of the items, and the height of the details below the items, as the details beside their preview
+	// The smallest sizes which decide where the details go and which their size keeps: the width of the details right of the items,
+	// the width of the items, and the height of the details below the items, as the details beside their preview
 	constexpr float DetailsMinWidth = 250.f;
 	constexpr float ItemsMinWidth = 300.f;
 	constexpr float DetailsMinHeight = 160.f;
 
-	const FName DomainsDrawerId(TEXT("Domains"));
-	const FName FiltersDrawerId(TEXT("Filters"));
-	const FName DetailsDrawerId(TEXT("Details"));
+	// The smallest width of the Filters panel, as in SContentBrowser
+	constexpr float FiltersMinWidth = 95.f;
 
 	// The most entries NavigationHistory keeps, the limit of FHistoryManager
 	constexpr int32 MaxHistoryEntries = 300;
+
+	// No style registers this Starship icon
+	static const FSlateBrush* GetGridViewIcon()
+	{
+		static const FSlateVectorImageBrush Icon(FPaths::EngineContentDir() / TEXT("Slate/Starship/Common/layout-header-body.svg"), FVector2f(16.f, 16.f));
+		return &Icon;
+	}
 
 	// Returns true for a view type which the view shows: Tile, List or Column
 	static bool IsShownViewType(EAssetViewType::Type ViewType)
@@ -259,6 +270,7 @@ void SNavigableContentView::Construct(const FArguments& Arguments)
 	ViewType = TedsContentBrowser::Private::IsShownViewType(Arguments._InitialViewType) ? Arguments._InitialViewType : EAssetViewType::Column;
 	bShowViewSettings = Arguments._ShowViewSettings;
 	SettingsName = Arguments._SettingsName;
+	ContentBrowserName = Arguments._ContentBrowserName;
 	Columns = Arguments._Columns;
 	CellWidgetPurpose = Arguments._CellWidgetPurpose;
 	TileWidgetPurpose = Arguments._TileWidgetPurpose;
@@ -422,6 +434,11 @@ const TArray<UE::Editor::DataStorage::RowHandle>& SNavigableContentView::GetFavo
 	return FavoriteRows;
 }
 
+const TArray<UE::Editor::DataStorage::RowHandle>& SNavigableContentView::GetFavoriteEntryRows() const
+{
+	return FavoriteEntryRows;
+}
+
 bool SNavigableContentView::IsFavorite(UE::Editor::DataStorage::RowHandle Row) const
 {
 	return FavoriteRows.Contains(Row);
@@ -489,6 +506,7 @@ void SNavigableContentView::UpdateFavoriteRows()
 	const TArray<FString> OldPathKeys = Favorites::GetPathKeys(ContentSourceName);
 	TArray<FString> PathKeys = OldPathKeys;
 	TArray<RowHandle> NewFavoriteRows;
+	TArray<RowHandle> NewFavoriteEntryRows;
 	for (FString& PathKey : PathKeys)
 	{
 		const RowHandle FavoriteRow = Favorites::FindOrAddFavoriteRow(*Storage, ContentSourceName, PathKey);
@@ -521,9 +539,10 @@ void SNavigableContentView::UpdateFavoriteRows()
 		{
 			Storage->ChangeColumns(FavoriteRow).AddZeroed<FFavoriteTag>().Commit();
 			// The Favorites list shows only a row which the view lists, as each table viewer hides a row with FHideRowFromUITag
-			if (IsListedInFolder(ItemRow) && !(ExcludedItems && ExcludedItems(ItemRow)))
+			if (IsListedInFolder(ItemRow) && !(ExcludedItems && ExcludedItems(ItemRow)) && !NewFavoriteRows.Contains(ItemRow))
 			{
-				NewFavoriteRows.AddUnique(ItemRow);
+				NewFavoriteRows.Add(ItemRow);
+				NewFavoriteEntryRows.Add(FavoriteRow);
 			}
 		}
 		else
@@ -532,9 +551,10 @@ void SNavigableContentView::UpdateFavoriteRows()
 		}
 	}
 
-	if (NewFavoriteRows != FavoriteRows)
+	if (NewFavoriteRows != FavoriteRows || NewFavoriteEntryRows != FavoriteEntryRows)
 	{
 		FavoriteRows = MoveTemp(NewFavoriteRows);
+		FavoriteEntryRows = MoveTemp(NewFavoriteEntryRows);
 		OnFavoritesChanged.Broadcast();
 	}
 	const bool bIsAnyRenamed = !Algo::Compare(PathKeys, OldPathKeys, [](const FString& A, const FString& B)
@@ -703,6 +723,16 @@ float SNavigableContentView::GetThumbnailSizeValue() const
 	return FMath::Lerp(MinSize, MaxSize, ZoomScale);
 }
 
+static void LoadSearchPills(TedsContentBrowser::Private::FContentSourceSearch& Search, const TArray<FNavigableContentViewSearchPill>& SavedPills)
+{
+	TArray<TedsContentBrowser::Private::FSearchPillDesc> Pills;
+	for (const FNavigableContentViewSearchPill& SavedPill : SavedPills)
+	{
+		Pills.Add({ .Queries = SavedPill.Queries, .bIsActive = SavedPill.bIsActive });
+	}
+	Search.SetSearchPills(Pills);
+}
+
 void SNavigableContentView::LoadSettings()
 {
 	if (SettingsName.IsNone())
@@ -743,13 +773,15 @@ void SNavigableContentView::LoadSettings()
 
 	// The hidden columns and the Grid sort have no view settings, so a content source with no settings menu keeps its view type
 	// and its sizes, which its user cannot change
-	// The areas of the sources panel have no view settings: their headers collapse them, and the splitter sizes them
-	bTreeAreaExpanded = Saved->bTreeAreaExpanded;
-	bFavoritesAreaExpanded = Saved->bFavoritesAreaExpanded;
-	TreeAreaSize = Saved->TreeAreaSize;
-	FavoritesAreaSize = Saved->FavoritesAreaSize;
-	LeftSidebarState = Saved->LeftSidebarState;
-	RightSidebarState = Saved->RightSidebarState;
+	bShowSourcesPanel = Saved->bShowSourcesPanel;
+	bShowDetailsPanel = Saved->bShowDetailsPanel;
+	bFiltersVertical = Saved->bFiltersVertical;
+	bFavoritesSectionExpanded = Saved->bFavoritesSectionExpanded;
+	bTreeSectionExpanded = Saved->bTreeSectionExpanded;
+	bReadOnlyTreeSectionExpanded = Saved->bReadOnlyTreeSectionExpanded;
+	SourcesPanelWidth = Saved->SourcesPanelWidth;
+	FiltersPanelWidth = Saved->FiltersPanelWidth;
+	DetailsPanelSize = Saved->DetailsPanelSize;
 	PinnedQueries = Saved->PinnedQueries;
 	if (!bShowViewSettings)
 	{
@@ -764,6 +796,7 @@ void SNavigableContentView::LoadSettings()
 		if (!IsSearchPalette())
 		{
 			Search->SetSearchBadges(Saved->SearchQueries, Saved->InactiveSearchQueries);
+			LoadSearchPills(*Search, Saved->SearchPills);
 		}
 		return;
 	}
@@ -784,11 +817,13 @@ void SNavigableContentView::LoadSettings()
 	bSortGridDescending = Saved->bSortGridDescending;
 	bShowFolders = Saved->bShowFolders;
 	bShowFavorites = Saved->bShowFavorites;
+	bShowDependencies = Saved->bShowDependencies;
 	bShowAllFolder = Saved->bShowAllFolder;
 	// The search of a palette comes from the palette
 	if (!IsSearchPalette())
 	{
 		Search->SetSearchBadges(Saved->SearchQueries, Saved->InactiveSearchQueries);
+		LoadSearchPills(*Search, Saved->SearchPills);
 	}
 }
 
@@ -814,18 +849,27 @@ void SNavigableContentView::SaveSettings()
 	Saved.bSortGridDescending = bSortGridDescending;
 	Saved.bShowFolders = bShowFolders;
 	Saved.bShowFavorites = bShowFavorites;
+	Saved.bShowDependencies = bShowDependencies;
 	Saved.bShowAllFolder = bShowAllFolder;
-	Saved.bTreeAreaExpanded = bTreeAreaExpanded;
-	Saved.bFavoritesAreaExpanded = bFavoritesAreaExpanded;
-	Saved.TreeAreaSize = TreeAreaSize;
-	Saved.FavoritesAreaSize = FavoritesAreaSize;
-	// A sidebar sends no event for a drawer dragged to a new size
-	Saved.LeftSidebarState = LeftSidebar ? LeftSidebar->GetState() : LeftSidebarState;
-	Saved.RightSidebarState = RightSidebar ? RightSidebar->GetState() : RightSidebarState;
+	Saved.bShowSourcesPanel = bShowSourcesPanel;
+	Saved.bShowDetailsPanel = bShowDetailsPanel;
+	Saved.bFiltersVertical = bFiltersVertical;
+	Saved.bFavoritesSectionExpanded = bFavoritesSectionExpanded;
+	Saved.bTreeSectionExpanded = bTreeSectionExpanded;
+	Saved.bReadOnlyTreeSectionExpanded = bReadOnlyTreeSectionExpanded;
+	Saved.SourcesPanelWidth = SourcesPanelWidth;
+	Saved.FiltersPanelWidth = FiltersPanelWidth;
+	Saved.DetailsPanelSize = DetailsPanelSize;
 	if (!IsSearchPalette())
 	{
 		Saved.SearchQueries = Search->GetSearchBadgeQueries();
 		Saved.InactiveSearchQueries = Search->GetInactiveSearchBadgeQueries();
+		for (const TedsContentBrowser::Private::FSearchPillDesc& Pill : Search->GetSearchPillDescs())
+		{
+			FNavigableContentViewSearchPill& SavedPill = Saved.SearchPills.AddDefaulted_GetRef();
+			SavedPill.Queries = Pill.Queries;
+			SavedPill.bIsActive = Pill.bIsActive;
+		}
 	}
 	Saved.PinnedQueries = PinnedQueries;
 	if (NavigationHistory.IsValidIndex(HistoryIndex))
@@ -940,19 +984,69 @@ const TSharedPtr<UE::Editor::ContentBrowser::IContentSource>& SNavigableContentV
 
 bool SNavigableContentView::ShowsDetailsPanel() const
 {
-	using TedsContentBrowser::Private::DetailsDrawerId;
-	return RightSidebar && (RightSidebar->IsDrawerOpened(DetailsDrawerId) || RightSidebar->IsDrawerDocked(DetailsDrawerId));
+	return DetailsSplitter && bShowViewSettings && bShowDetailsPanel;
+}
+
+bool SNavigableContentView::ShowsSourcesPanel() const
+{
+	return bShowSourcesPanel;
+}
+
+void SNavigableContentView::ToggleSourcesPanel()
+{
+	SetShowSetting(bShowSourcesPanel, !bShowSourcesPanel);
+}
+
+void SNavigableContentView::ToggleDetailsPanel()
+{
+	SetShowSetting(bShowDetailsPanel, !bShowDetailsPanel);
 }
 
 bool SNavigableContentView::HasFiltersPanel() const
 {
-	// The view builds the drawers for a hierarchy, after the search panel. A palette shows no drawers
+	// The view builds the panels for a hierarchy, after the search panel. A palette shows no panels
 	return Hierarchy.IsSet() && !IsPalette();
 }
 
 bool SNavigableContentView::ShowsFiltersPanel() const
 {
-	return LeftSidebar && LeftSidebar->IsDrawerDocked(TedsContentBrowser::Private::FiltersDrawerId);
+	return HasFiltersPanel() && bFiltersVertical;
+}
+
+void SNavigableContentView::AddFilterDisplaySection(FMenuBuilder& MenuBuilder)
+{
+	// The Filter Display section of the filter menu of SFilterList
+	MenuBuilder.BeginSection("FilterBarDisplay", LOCTEXT("FilterListDisplaySection", "Filter Display"));
+	auto AddLayoutEntry = [this, &MenuBuilder](bool bVertical, const FText& Label, const FText& ToolTip)
+	{
+		MenuBuilder.AddMenuEntry(
+			Label,
+			ToolTip,
+			FSlateIcon(),
+			FUIAction(
+				FExecuteAction::CreateSP(this, &SNavigableContentView::SetFiltersVertical, bVertical),
+				FCanExecuteAction(),
+				FIsActionChecked::CreateSPLambda(this, [this, bVertical]()
+				{
+					return bFiltersVertical == bVertical;
+				})),
+			NAME_None,
+			EUserInterfaceActionType::RadioButton);
+	};
+	AddLayoutEntry(false, LOCTEXT("FilterListHorizontalLayout", "Horizontal"), LOCTEXT("FilterListHorizontalLayoutToolTip", "Swap to a Horizontal layout for the filter bar"));
+	AddLayoutEntry(true, LOCTEXT("FilterListVerticalLayout", "Vertical"), LOCTEXT("FilterListVerticalLayoutToolTip", "Swap to a vertical layout for the filter bar"));
+	MenuBuilder.EndSection();
+}
+
+void SNavigableContentView::SetFiltersVertical(bool bVertical)
+{
+	if (bFiltersVertical == bVertical)
+	{
+		return;
+	}
+	bFiltersVertical = bVertical;
+	SaveSettings();
+	UpdatePanelsShown();
 }
 
 TConstArrayView<FString> SNavigableContentView::GetPinnedQueries() const
@@ -2618,7 +2712,8 @@ TSharedRef<UE::Editor::DataStorage::QueryStack::IRowNode> SNavigableContentView:
 	// A search which narrows the last one, as for each letter typed at the end, tests only the rows of the last search, whose node
 	// stays above it with its query and its badges, and keeps following their changes
 	const FString FilteringSearchText = Search->GetFilteringSearchText();
-	const TArray<FString> BadgeQueries = Search->GetSearchBadgeQueries();
+	TArray<FString> BadgeQueries = Search->GetSearchBadgeQueries();
+	BadgeQueries.Append(Search->GetActiveSearchPillKeys());
 	const bool bSearchesPaths = TextSearch && TextSearch->SearchesPaths();
 	const bool bRefinesLastSearch = bListsAllLevels && TextSearch && LastSearchNode && LastQueryRows
 		&& RefinedFolders == CurrentFolders && RefinedBadgeQueries == BadgeQueries && bRefinedSearchesPaths == bSearchesPaths
@@ -3008,13 +3103,15 @@ FReply SNavigableContentView::OnTileDragDetected(const FGeometry& MyGeometry, co
 
 TSharedRef<SWidget> SNavigableContentView::MakeHierarchyView()
 {
+	using namespace TedsContentBrowser::Private;
+
 	const FPanelWidgets DetailsWidgets = MakePanel(UNavigableContentViewPanelFactory::GetDetailsPanelPurpose());
 	DetailsPanel = DetailsWidgets.Panel;
-	DetailsDrawerContent = DetailsWidgets.Container;
+	DetailsPanelContent = DetailsWidgets.Container;
 	const FPanelWidgets FiltersWidgets = MakePanel(UNavigableContentViewPanelFactory::GetFiltersPanelPurpose());
 	FiltersPanel = FiltersWidgets.Panel;
-	// Under a header, as the areas of the Domains drawer
-	FiltersDrawerContent = SNew(SBorder)
+	// Under a header, as the areas of the Sources panel
+	FiltersPanelContent = SNew(SBorder)
 		.BorderImage(FAppStyle::GetBrush("Brushes.Panel"))
 		.Padding(2.f)
 		[
@@ -3024,9 +3121,9 @@ TSharedRef<SWidget> SNavigableContentView::MakeHierarchyView()
 			[
 				SNew(SBorder)
 				.BorderImage(FAppStyle::GetBrush("Brushes.Panel"))
-				.Padding(TedsContentBrowser::Private::SourceTreeHeaderPadding)
+				.Padding(SourceTreeHeaderPadding)
 				[
-					TedsContentBrowser::Private::MakeAreaHeaderTitle(LOCTEXT("FiltersHeader", "Filters"))
+					MakeAreaHeaderTitle(LOCTEXT("FiltersHeader", "Filters"))
 				]
 			]
 			+ SVerticalBox::Slot()
@@ -3039,193 +3136,163 @@ TSharedRef<SWidget> SNavigableContentView::MakeHierarchyView()
 				]
 			]
 		];
-	DomainsDrawerContent = MakeDomainsDrawerContent();
+	const TSharedRef<SWidget> SourcesPanel = MakeSourcesPanel();
 	ContentPanelWidget = MakeContentPanel();
 
-	SAssignNew(SidebarsBox, SBox)
-		.Visibility(this, &SNavigableContentView::GetHierarchyViewVisibility);
-	BuildSidebars(/*bDetailsBelow*/ false);
-	// The panels were built before their drawers, which can be docked
-	UpdatePanelsShown();
-	return SidebarsBox.ToSharedRef();
-}
-
-void SNavigableContentView::BuildSidebars(bool bDetailsBelow)
-{
-	using namespace TedsContentBrowser::Private;
-
-	if (RightSidebar)
-	{
-		RightSidebarState = RightSidebar->GetState();
-	}
-	for (const TSharedRef<SBox>& Box : SidebarContentBoxes)
-	{
-		Box->SetContent(SNullWidget::NullWidget);
-	}
-	SidebarContentBoxes.Reset();
-	bIsDetailsDrawerBelow = bDetailsBelow;
-	TGuardValue<bool> BuildingSidebarsGuard(bIsBuildingSidebars, true);
-
-	auto MakeContentBox = [this](const TSharedPtr<SWidget>& Content, bool bIsInRightSidebar)
-	{
-		const TSharedRef<SBox> Box = SNew(SBox)
-			[
-				Content.ToSharedRef()
-			];
-		if (bIsInRightSidebar)
-		{
-			SidebarContentBoxes.Add(Box);
-		}
-		return Box;
-	};
-	auto MakeSidebar = [this](TSharedPtr<SSidebar>& OutSidebar, FSidebarState& State, ESidebarTabLocation TabLocation, float DefaultDrawerSize,
-		const TSharedRef<SWidget>& Content, TAttribute<float> MinDrawerSize = TAttribute<float>())
-	{
-		const TSharedRef<SSidebarContainer> Container = SNew(SSidebarContainer);
-		OutSidebar = SNew(SSidebar, Container)
-			.TabLocation(TabLocation)
-			.InitialDrawerSize(State.IsValid() ? State.GetDrawerSize() : DefaultDrawerSize)
-			.MinDrawerSize(MoveTemp(MinDrawerSize))
-			// Two states: a drawer slides over the items, or docks beside them
-			.DisablePin(true)
-			.AllowMultipleDocked(true)
-			.OnGetContent(FOnGetContent::CreateLambda([Content]()
-			{
-				return Content;
-			}))
-			.OnStateChanged_Lambda([this, &State](const FSidebarState& NewState)
-			{
-				State = NewState;
-				if (!bIsBuildingSidebars)
-				{
-					SaveSettings();
-				}
-				UpdatePanelsShown();
-			});
-		Container->RebuildSidebar(OutSidebar.ToSharedRef(), State);
-		return Container;
-	};
-	// Registering a drawer changes the state, so the saved states are read from copies
-	auto RegisterDrawer = [&MakeContentBox](SSidebar& Sidebar, FSidebarState SavedState, FName DrawerId, const FText& Label, FName IconName,
-		float SortOrder, bool bDockedByDefault, const TSharedPtr<SWidget>& Content, bool bIsInRightSidebar)
-	{
-		FSidebarDrawerConfig Config;
-		Config.UniqueId = DrawerId;
-		Config.SortOrder = SortOrder;
-		Config.ButtonText = Label;
-		Config.ToolTipText = Label;
-		Config.Icon = FAppStyle::GetBrush(IconName);
-		Config.OverrideContentWidget = MakeContentBox(Content, bIsInRightSidebar);
-		const FSidebarDrawerState* SavedDrawerState = SavedState.FindDrawerState(FSidebarDrawerState(DrawerId));
-		Config.InitialState = SavedDrawerState ? *SavedDrawerState : FSidebarDrawerState(DrawerId);
-		if (!SavedDrawerState)
-		{
-			Config.InitialState.bIsDocked = bDockedByDefault;
-		}
-		Sidebar.RegisterDrawer(MoveTemp(Config));
-	};
-
-	if (!LeftSidebar)
-	{
-		const FSidebarState SavedLeftState = LeftSidebarState;
-		LeftSidebarContainer = MakeSidebar(LeftSidebar, LeftSidebarState, ESidebarTabLocation::Left, LeftDrawerSize, MakeContentBox(ContentPanelWidget, false));
-		const FText DomainsLabel = Hierarchy->TreeTitle.IsEmpty() ? GetNavigableRowsDisplayName() : Hierarchy->TreeTitle;
-		RegisterDrawer(*LeftSidebar, SavedLeftState, DomainsDrawerId, DomainsLabel, "Icons.FolderClosed", 0.f, /*bDockedByDefault*/ true,
-			DomainsDrawerContent, false);
-		// In a drawer by default, so the filters show as badges until the drawer docks
-		RegisterDrawer(*LeftSidebar, SavedLeftState, FiltersDrawerId, LOCTEXT("FiltersDrawer", "Filters"), "Icons.Filter", 1.f, /*bDockedByDefault*/ false,
-			FiltersDrawerContent, false);
-	}
-	if (!bShowViewSettings)
-	{
-		SidebarsBox->SetContent(LeftSidebarContainer.ToSharedRef());
-		return;
-	}
-	const FSidebarState SavedRightState = RightSidebarState;
-	const TSharedRef<SSidebarContainer> RightContainer = MakeSidebar(RightSidebar, RightSidebarState,
-		bDetailsBelow ? ESidebarTabLocation::Bottom : ESidebarTabLocation::Right, RightDrawerSize, MakeContentBox(LeftSidebarContainer, true),
-		bDetailsBelow ? TAttribute<float>(DetailsMinHeight) : TAttribute<float>::CreateSP(this, &SNavigableContentView::GetDetailsMinWidth));
-	RegisterDrawer(*RightSidebar, SavedRightState, DetailsDrawerId, LOCTEXT("DetailsDrawer", "Details"), "Icons.Details", 0.f, /*bDockedByDefault*/ false,
-		DetailsDrawerContent, true);
-	SidebarsBox->SetContent(RightContainer);
-}
-
-TSharedRef<SWidget> SNavigableContentView::MakeDomainsDrawerContent()
-{
-	const FPanelWidgets NavigationTreeWidgets = MakePanel(UNavigableContentViewPanelFactory::GetNavigationTreePanelPurpose());
-	NavigationTreePanel = NavigationTreeWidgets.Panel;
-	const TSharedRef<SWidget> TreeArea = Hierarchy->TreeTitle.IsEmpty()
-		? NavigationTreeWidgets.Container
-		: MakeSourceTreeArea(Hierarchy->TreeTitle, NavigationTreeWidgets.Container, bTreeAreaExpanded);
-
-	// The splitter of SContentBrowserSourceTree between its areas, with the Favorites below the tree. A collapsed area takes the height
-	// of its header
-	const ISlateStyle* ContentBrowserStyle = FSlateStyleRegistry::FindSlateStyle("ContentBrowser");
-	auto MakeAreaSizeRule = [](const bool& bAreaExpanded)
-	{
-		return TAttribute<SSplitter::ESizeRule>::CreateLambda([&bAreaExpanded]()
-		{
-			return bAreaExpanded ? SSplitter::ESizeRule::FractionOfParent : SSplitter::ESizeRule::SizeToContent;
-		});
-	};
-	const TSharedRef<SWidget> Areas = SNew(SSplitter)
-		.Orientation(Orient_Vertical)
-		.Style(ContentBrowserStyle ? &ContentBrowserStyle->GetWidgetStyle<FSplitterStyle>("ContentBrowser.Splitter") : &FAppStyle::Get().GetWidgetStyle<FSplitterStyle>("Splitter"))
+	// The splitter of SContentBrowser: the Sources and Filters panels keep their widths, which only a drag changes, and the items take
+	// the rest. The widths are saved once at the end of a drag, as OnSlotResized runs on each move of the mouse
+	const FSplitterStyle* SplitterStyle = GetContentBrowserSplitterStyle();
+	SAssignNew(PanelsSplitter, SSplitter)
+		.Style(SplitterStyle)
 		.PhysicalSplitterHandleSize(2.f)
 		.HitDetectionSplitterHandleSize(8.f)
-		.MinimumSlotHeight(32.f)
-		// The sizes are saved once at the end of a drag, as OnSlotResized runs on each move of the mouse
 		.OnSplitterFinishedResizing(this, &SNavigableContentView::SaveSettings)
 		+ SSplitter::Slot()
-		// The splitter gives the new size only to OnSlotResized while it is bound
-		.Value_Lambda([this]()
-		{
-			return TreeAreaSize;
-		})
-		.SizeRule(MakeAreaSizeRule(bTreeAreaExpanded))
+		.Resizable(true)
+		.SizeRule(SSplitter::SizeToContent)
 		.OnSlotResized_Lambda([this](float NewSize)
 		{
-			TreeAreaSize = NewSize;
+			SourcesPanelWidth = NewSize;
 		})
 		[
-			TreeArea
+			SNew(SBox)
+			.WidthOverride_Lambda([this]()
+			{
+				return FOptionalSize(SourcesPanelWidth);
+			})
+			.Visibility_Lambda([this]()
+			{
+				return ShowsSourcesPanel() ? EVisibility::Visible : EVisibility::Collapsed;
+			})
+			[
+				SourcesPanel
+			]
+		]
+		+ SSplitter::Slot()
+		.MinSize(TedsContentBrowser::Private::FiltersMinWidth)
+		.Resizable(true)
+		.SizeRule(SSplitter::SizeToContent)
+		.OnSlotResized_Lambda([this](float NewSize)
+		{
+			FiltersPanelWidth = NewSize;
+		})
+		[
+			SNew(SBox)
+			.WidthOverride_Lambda([this]()
+			{
+				return FOptionalSize(FiltersPanelWidth);
+			})
+			.Visibility_Lambda([this]()
+			{
+				return ShowsFiltersPanel() ? EVisibility::Visible : EVisibility::Collapsed;
+			})
+			[
+				FiltersPanelContent.ToSharedRef()
+			]
+		]
+		+ SSplitter::Slot()
+		.Value(1.f)
+		[
+			ContentPanelWidget.ToSharedRef()
+		];
+
+	// The details right of the other panels, or below them in a view too narrow for both
+	SAssignNew(DetailsSplitter, SSplitter)
+		.Orientation(bIsDetailsBelow ? Orient_Vertical : Orient_Horizontal)
+		.Style(SplitterStyle)
+		.PhysicalSplitterHandleSize(2.f)
+		.HitDetectionSplitterHandleSize(8.f)
+		.OnSplitterFinishedResizing(this, &SNavigableContentView::SaveSettings)
+		+ SSplitter::Slot()
+		.Value(1.f - DetailsPanelSize)
+		[
+			PanelsSplitter.ToSharedRef()
 		]
 		+ SSplitter::Slot()
 		.Value_Lambda([this]()
 		{
-			return FavoritesAreaSize;
+			return DetailsPanelSize;
 		})
-		.SizeRule(MakeAreaSizeRule(bFavoritesAreaExpanded))
 		.OnSlotResized_Lambda([this](float NewSize)
 		{
-			FavoritesAreaSize = NewSize;
+			DetailsPanelSize = NewSize;
 		})
+		.MinSize(TAttribute<float>::CreateSPLambda(this, [this]()
+		{
+			return bIsDetailsBelow ? DetailsMinHeight : GetDetailsMinWidth();
+		}))
 		[
-			MakeFavoritesArea()
+			SNew(SBox)
+			.Visibility_Lambda([this]()
+			{
+				return ShowsDetailsPanel() ? EVisibility::Visible : EVisibility::Collapsed;
+			})
+			[
+				DetailsPanelContent.ToSharedRef()
+			]
 		];
+	// The panels were built before the splitters, which can show them
+	UpdatePanelsShown();
+	return SNew(SBox)
+		.Visibility(this, &SNavigableContentView::GetHierarchyViewVisibility)
+		[
+			DetailsSplitter.ToSharedRef()
+		];
+}
 
+TSharedRef<SWidget> SNavigableContentView::MakeSourcesPanel()
+{
+	const FPanelWidgets NavigationTreeWidgets = MakePanel(UNavigableContentViewPanelFactory::GetNavigationTreePanelPurpose());
+	NavigationTreePanel = NavigationTreeWidgets.Panel;
 	// The sources panel border of SContentBrowser
 	return SNew(SBorder)
 		.BorderImage(FAppStyle::GetBrush("Brushes.Panel"))
 		.Padding(2.f)
 		[
-			Areas
+			NavigationTreeWidgets.Container
 		];
+}
+
+bool SNavigableContentView::IsSourcesSectionExpanded(ESourcesSection Section) const
+{
+	switch (Section)
+	{
+	case ESourcesSection::Favorites:
+		return bFavoritesSectionExpanded;
+	case ESourcesSection::Tree:
+		return bTreeSectionExpanded;
+	case ESourcesSection::ReadOnlyTree:
+		return bReadOnlyTreeSectionExpanded;
+	}
+	return true;
+}
+
+void SNavigableContentView::ToggleSourcesSection(ESourcesSection Section)
+{
+	bool& bExpanded = Section == ESourcesSection::Favorites ? bFavoritesSectionExpanded
+		: (Section == ESourcesSection::Tree ? bTreeSectionExpanded : bReadOnlyTreeSectionExpanded);
+	bExpanded = !bExpanded;
+	SaveSettings();
+}
+
+void SNavigableContentView::SetSourcesSectionExpanded(ESourcesSection Section, bool bExpanded)
+{
+	if (IsSourcesSectionExpanded(Section) != bExpanded)
+	{
+		ToggleSourcesSection(Section);
+	}
 }
 
 float SNavigableContentView::GetDetailsMinWidth() const
 {
-	const float ButtonsWidth = DetailsDrawerContent ? DetailsDrawerContent->GetDesiredSize().X : 0.f;
+	const float ButtonsWidth = DetailsPanelContent ? DetailsPanelContent->GetDesiredSize().X : 0.f;
 	return FMath::Max(ButtonsWidth, TedsContentBrowser::Private::DetailsMinWidth);
 }
 
-bool SNavigableContentView::IsDetailsDrawerBelowForWidth(float Width) const
+bool SNavigableContentView::IsDetailsBelowForWidth(float Width) const
 {
-	// The docked left drawers take their share of the width beside the details
-	const float WidthBesideDetails = Width - GetDetailsMinWidth();
-	const float ItemsWidth = LeftSidebar && LeftSidebar->HasDrawerDocked()
-		? WidthBesideDetails * (1.f - LeftSidebarContainer->GetCurrentDrawerSize())
-		: WidthBesideDetails;
+	// The items take what the details and the shown left panels leave
+	const float ItemsWidth = Width - GetDetailsMinWidth() - (ShowsSourcesPanel() ? SourcesPanelWidth : 0.f) - (ShowsFiltersPanel() ? FiltersPanelWidth : 0.f);
 	return ItemsWidth < TedsContentBrowser::Private::ItemsMinWidth;
 }
 
@@ -3243,41 +3310,6 @@ void SNavigableContentView::UpdatePanelsShown()
 		bWasDetailsPanelShown = bIsDetailsPanelShown;
 		OnDetailsPanelShownChanged.Broadcast();
 	}
-}
-
-TSharedRef<SWidget> SNavigableContentView::MakeFavoritesArea()
-{
-	const FPanelWidgets FavoritesWidgets = MakePanel(UNavigableContentViewPanelFactory::GetFavoritesPanelPurpose());
-	FavoritesPanel = FavoritesWidgets.Panel;
-	const TSharedRef<SWidget> FavoritesArea = MakeSourceTreeArea(LOCTEXT("FavoritesHeader", "Favorites"), FavoritesWidgets.Container, bFavoritesAreaExpanded);
-	FavoritesArea->SetVisibility(TAttribute<EVisibility>::CreateSPLambda(this, [this]()
-	{
-		return bShowFavorites ? EVisibility::Visible : EVisibility::Collapsed;
-	}));
-	return FavoritesArea;
-}
-
-TSharedRef<SWidget> SNavigableContentView::MakeSourceTreeArea(const FText& Title, const TSharedRef<SWidget>& Body, bool& bExpanded)
-{
-	return SNew(SExpandableArea)
-		.InitiallyCollapsed(!bExpanded)
-		.OnAreaExpansionChanged_Lambda([this, &bExpanded](bool bIsExpanded)
-		{
-			bExpanded = bIsExpanded;
-			SaveSettings();
-		})
-		.BorderImage(FAppStyle::GetBrush("Brushes.Panel"))
-		.BodyBorderImage(FAppStyle::GetBrush("Brushes.Recessed"))
-		.HeaderPadding(TedsContentBrowser::Private::SourceTreeHeaderPadding)
-		.Padding(FMargin(0.f, 1.f, 0.f, 0.f))
-		.HeaderContent()
-		[
-			TedsContentBrowser::Private::MakeAreaHeaderTitle(Title)
-		]
-		.BodyContent()
-		[
-			Body
-		];
 }
 
 SNavigableContentView::FPanelWidgets SNavigableContentView::MakePanel(const UE::Editor::DataStorage::IUiProvider::FPurposeID& Purpose)
@@ -3380,6 +3412,89 @@ TSharedRef<SWidget> SNavigableContentView::MakeContentPanel()
 					SNew(SSpacer)
 				];
 		}
+		// The toggles of the Sources and Details panels
+		if (bShowViewSettings && HasFiltersPanel())
+		{
+			// No style registers these Starship icons. Each shows what a click does
+			static const FSlateVectorImageBrush SourcesHideIcon(FPaths::EngineContentDir() / TEXT("Slate/Starship/SourceControl/RC_SidePanelLeftClose.svg"), FVector2f(16.f, 16.f));
+			static const FSlateVectorImageBrush SourcesShowIcon(FPaths::EngineContentDir() / TEXT("Slate/Starship/SourceControl/RC_SidePanelLeftOpen.svg"), FVector2f(16.f, 16.f));
+			static const FSlateVectorImageBrush DetailsHideIcon(FPaths::EngineContentDir() / TEXT("Slate/Starship/SourceControl/RC_SidePanelRightOpen.svg"), FVector2f(16.f, 16.f));
+			static const FSlateVectorImageBrush DetailsShowIcon(FPaths::EngineContentDir() / TEXT("Slate/Starship/SourceControl/RC_SidePanelRightClose.svg"), FVector2f(16.f, 16.f));
+			auto AddPanelToggle = [this, &Toolbar](const FSlateBrush* HideIcon, const FSlateBrush* ShowIcon, TFunction<bool()> IsShown, TFunction<void()> Toggle, FText HideToolTip, FText ShowToolTip)
+			{
+				Toolbar->AddSlot()
+					.AutoWidth()
+					.VAlign(VAlign_Center)
+					[
+						SNew(SButton)
+						.ButtonStyle(FAppStyle::Get(), "SimpleButton")
+						.ToolTipText_Lambda([IsShown, HideToolTip, ShowToolTip]()
+						{
+							return IsShown() ? HideToolTip : ShowToolTip;
+						})
+						.OnClicked_Lambda([Toggle]()
+						{
+							Toggle();
+							return FReply::Handled();
+						})
+						[
+							SNew(SImage)
+							.Image_Lambda([IsShown, HideIcon, ShowIcon]()
+							{
+								return IsShown() ? HideIcon : ShowIcon;
+							})
+							.ColorAndOpacity(FSlateColor::UseForeground())
+						]
+					];
+			};
+			AddPanelToggle(&SourcesHideIcon, &SourcesShowIcon,
+				[this]() { return ShowsSourcesPanel(); },
+				[this]() { ToggleSourcesPanel(); },
+				LOCTEXT("HideSourcesPanelToolTip", "Hide Sources panel"),
+				LOCTEXT("ShowSourcesPanelToolTip", "Show Sources panel"));
+			AddPanelToggle(&DetailsHideIcon, &DetailsShowIcon,
+				[this]() { return ShowsDetailsPanel(); },
+				[this]() { ToggleDetailsPanel(); },
+				LOCTEXT("HideDetailsPanelToolTip", "Hide Details panel"),
+				LOCTEXT("ShowDetailsPanelToolTip", "Show Details panel"));
+		}
+		// The Dock in Layout button of the drawer of SContentBrowser
+		if (!ContentBrowserName.IsNone() && IContentBrowserSingleton::Get().IsContentBrowserDrawer(ContentBrowserName))
+		{
+			Toolbar->AddSlot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				[
+					SNew(SButton)
+					.ButtonStyle(FAppStyle::Get(), "SimpleButton")
+					.ToolTipText(LOCTEXT("DockInLayout_Tooltip", "Docks this content browser in the current layout, showing the content source of the drawer.\nThe drawer will still be usable as a temporary browser."))
+					.OnClicked_Lambda([]()
+					{
+						IContentBrowserSingleton::Get().DockContentBrowserDrawer();
+						return FReply::Handled();
+					})
+					[
+						SNew(SHorizontalBox)
+						+ SHorizontalBox::Slot()
+						.AutoWidth()
+						.VAlign(VAlign_Center)
+						.Padding(4.f, 0.f)
+						[
+							SNew(SImage)
+							.Image(FAppStyle::Get().GetBrush("Icons.Layout"))
+							.ColorAndOpacity(FSlateColor::UseForeground())
+						]
+						+ SHorizontalBox::Slot()
+						.VAlign(VAlign_Center)
+						.Padding(4.f, 0.f)
+						[
+							SNew(STextBlock)
+							.Text(LOCTEXT("DockInLayout", "Dock in Layout"))
+							.ColorAndOpacity(FSlateColor::UseForeground())
+						]
+					]
+				];
+		}
 		if (bShowViewSettings)
 		{
 			Toolbar->AddSlot()
@@ -3414,115 +3529,8 @@ TSharedRef<SWidget> SNavigableContentView::MakeContentPanel()
 		.AutoHeight()
 		.Padding(3.f, bHasToolbar ? 2.f : 4.f, 3.f, 4.f)
 		[
-			SNew(SHorizontalBox)
-			// The filter button and the search box of SContentBrowser
-			+ SHorizontalBox::Slot()
-			.FillWidth(1.f)
-			[
-				SearchWidgets.Container
-			]
-			// The Sort button of the Content Browser after the search box, only in the Grid view, which has no column headers
-			+ SHorizontalBox::Slot()
-			.AutoWidth()
-			.VAlign(VAlign_Center)
-			.Padding(4.f, 0.f, 0.f, 0.f)
-			[
-				SNew(SComboButton)
-				.Visibility_Lambda([this]()
-				{
-					return (NameSorter && ViewType == EAssetViewType::Tile) ? EVisibility::Visible : EVisibility::Collapsed;
-				})
-				.ComboButtonStyle(&FAppStyle::Get().GetWidgetStyle<FComboButtonStyle>("SimpleComboButton"))
-				.ToolTipText(LOCTEXT("SortButtonToolTip", "Sort the items"))
-				.OnGetMenuContent(this, &SNavigableContentView::MakeSortMenu)
-				.ButtonContent()
-				[
-					SNew(SImage)
-					.Image_Lambda([this]()
-					{
-						return FAppStyle::GetBrush(bSortGridDescending ? "Icons.SortUp" : "Icons.SortDown");
-					})
-					.ColorAndOpacity(FSlateColor::UseForeground())
-				]
-			]
-			// Saves the search as a palette of the content sources bar, or the changed search of the palette of the view
-			+ SHorizontalBox::Slot()
-			.AutoWidth()
-			.VAlign(VAlign_Center)
-			.Padding(4.f, 0.f, 0.f, 0.f)
-			[
-				SNew(SButton)
-				.ButtonStyle(FAppStyle::Get(), "SimpleButton")
-				.ToolTipText_Lambda([this]()
-				{
-					if (!IsSearchPalette())
-					{
-						return LOCTEXT("SaveAsPaletteToolTip", "Save this search as a palette in the content sources bar");
-					}
-					return TedsContentBrowser::Private::Palettes::FindUnsavedSearch(PaletteId)
-						? LOCTEXT("SavePaletteSearchToolTip", "Save the changes to the search of this palette")
-						: LOCTEXT("PaletteSearchSavedToolTip", "The search of this palette has no unsaved changes");
-				})
-				// A palette always shows it, enabled while its search has unsaved changes
-				.Visibility_Lambda([this]()
-				{
-					const bool bShows = IsSearchPalette()
-						|| (Hierarchy.IsSet() && !IsPalette()
-							&& (!Search->GetFilteringSearchText().IsEmpty() || !Search->GetActiveSearchBadgeQueries().IsEmpty()));
-					return bShows ? EVisibility::Visible : EVisibility::Collapsed;
-				})
-				// A search with nothing in it lists picked items, so it is not saved
-				.IsEnabled_Lambda([this]()
-				{
-					return !IsSearchPalette() || TedsContentBrowser::Private::Palettes::CanSaveUnsavedSearch(PaletteId);
-				})
-				.OnClicked_Lambda([this]()
-				{
-					if (IsSearchPalette())
-					{
-						TedsContentBrowser::Private::Palettes::SaveUnsavedSearch(PaletteId);
-					}
-					else
-					{
-						SaveSearchAsPalette();
-					}
-					return FReply::Handled();
-				})
-				[
-					SNew(SImage)
-					.Image_Lambda([this]()
-					{
-						const bool bIsUnsaved = IsSearchPalette() && TedsContentBrowser::Private::Palettes::FindUnsavedSearch(PaletteId);
-						return FAppStyle::Get().GetBrush(bIsUnsaved ? "Icons.SaveChanged" : "Icons.Save");
-					})
-					.ColorAndOpacity(FSlateColor::UseForeground())
-				]
-			]
-			// Puts back the saved search of the palette of the view
-			+ SHorizontalBox::Slot()
-			.AutoWidth()
-			.VAlign(VAlign_Center)
-			.Padding(2.f, 0.f, 0.f, 0.f)
-			[
-				SNew(SButton)
-				.ButtonStyle(FAppStyle::Get(), "SimpleButton")
-				.ToolTipText(LOCTEXT("RevertPaletteSearchToolTip", "Drop the changes to the search of this palette"))
-				.Visibility_Lambda([this]()
-				{
-					return IsSearchPalette() && TedsContentBrowser::Private::Palettes::FindUnsavedSearch(PaletteId)
-						? EVisibility::Visible : EVisibility::Collapsed;
-				})
-				.OnClicked_Lambda([this]()
-				{
-					TedsContentBrowser::Private::Palettes::RevertUnsavedSearch(PaletteId);
-					return FReply::Handled();
-				})
-				[
-					SNew(SImage)
-					.Image(FAppStyle::Get().GetBrush("Icons.Refresh"))
-					.ColorAndOpacity(FSlateColor::UseForeground())
-				]
-			]
+			// The search panel shows the buttons of MakeSearchButtons after its search box
+			SearchWidgets.Panel.IsValid() ? SearchWidgets.Container : MakeSearchButtons()
 		];
 	// The progress bar of SAssetView above its items, while the search tests the rows
 	ContentPanel->AddSlot()
@@ -3565,6 +3573,147 @@ TSharedRef<SWidget> SNavigableContentView::MakeContentPanel()
 			]
 		];
 	return ContentPanel;
+}
+
+TSharedRef<SWidget> SNavigableContentView::MakeSearchButtons()
+{
+	return SNew(SHorizontalBox)
+		// Switches between Grid and List, which the Settings menu also sets. A narrow view hides it so the search box keeps its width
+		+ SHorizontalBox::Slot()
+		.AutoWidth()
+		.VAlign(VAlign_Center)
+		.Padding(4.f, 0.f, 0.f, 0.f)
+		[
+			SNew(SButton)
+			.ButtonStyle(FAppStyle::Get(), "SimpleButton")
+			.Visibility_Lambda([this]()
+			{
+				constexpr float MinWidthForViewTypes = 520.f;
+				return bShowViewSettings && !IsPalette() && GetTickSpaceGeometry().GetLocalSize().X >= MinWidthForViewTypes
+					? EVisibility::Visible : EVisibility::Collapsed;
+			})
+			.ToolTipText_Lambda([this]()
+			{
+				return ViewType == EAssetViewType::Tile ? LOCTEXT("SwitchToListViewToolTip", "Switch to the List view")
+					: LOCTEXT("SwitchToGridViewToolTip", "Switch to the Grid view");
+			})
+			.OnClicked_Lambda([this]()
+			{
+				SetViewType(ViewType == EAssetViewType::Tile ? EAssetViewType::List : EAssetViewType::Tile);
+				return FReply::Handled();
+			})
+			[
+				// The view a click switches to
+				SNew(SImage)
+				.Image_Lambda([this]()
+				{
+					return ViewType == EAssetViewType::Tile ? FAppStyle::GetBrush("DetailsView.EditRawProperties") : TedsContentBrowser::Private::GetGridViewIcon();
+				})
+				.ColorAndOpacity(FSlateColor::UseForeground())
+			]
+		]
+		// The Sort button of the Content Browser after the search box, only in the Grid view, which has no column headers
+		+ SHorizontalBox::Slot()
+		.AutoWidth()
+		.VAlign(VAlign_Center)
+		.Padding(4.f, 0.f, 0.f, 0.f)
+		[
+			SNew(SComboButton)
+			.Visibility_Lambda([this]()
+			{
+				return (NameSorter && ViewType == EAssetViewType::Tile) ? EVisibility::Visible : EVisibility::Collapsed;
+			})
+			.ComboButtonStyle(&FAppStyle::Get().GetWidgetStyle<FComboButtonStyle>("SimpleComboButton"))
+			.ToolTipText(LOCTEXT("SortButtonToolTip", "Sort the items"))
+			.OnGetMenuContent(this, &SNavigableContentView::MakeSortMenu)
+			.ButtonContent()
+			[
+				SNew(SImage)
+				.Image_Lambda([this]()
+				{
+					return FAppStyle::GetBrush(bSortGridDescending ? "Icons.SortUp" : "Icons.SortDown");
+				})
+				.ColorAndOpacity(FSlateColor::UseForeground())
+			]
+		]
+		// Saves the search as a palette of the content sources bar, or the changed search of the palette of the view
+		+ SHorizontalBox::Slot()
+		.AutoWidth()
+		.VAlign(VAlign_Center)
+		.Padding(4.f, 0.f, 0.f, 0.f)
+		[
+			SNew(SButton)
+			.ButtonStyle(FAppStyle::Get(), "SimpleButton")
+			.ToolTipText_Lambda([this]()
+			{
+				if (!IsSearchPalette())
+				{
+					return LOCTEXT("SaveAsPaletteToolTip", "Save this search as a palette in the content sources bar");
+				}
+				return TedsContentBrowser::Private::Palettes::FindUnsavedSearch(PaletteId)
+					? LOCTEXT("SavePaletteSearchToolTip", "Save the changes to the search of this palette")
+					: LOCTEXT("PaletteSearchSavedToolTip", "The search of this palette has no unsaved changes");
+			})
+			// A palette always shows it, enabled while its search has unsaved changes
+			.Visibility_Lambda([this]()
+			{
+				const bool bShows = IsSearchPalette()
+					|| (Hierarchy.IsSet() && !IsPalette()
+						&& (!Search->GetFilteringSearchText().IsEmpty() || !Search->GetActiveSearchBadgeQueries().IsEmpty()));
+				return bShows ? EVisibility::Visible : EVisibility::Collapsed;
+			})
+			// A search with nothing in it lists picked items, so it is not saved
+			.IsEnabled_Lambda([this]()
+			{
+				return !IsSearchPalette() || TedsContentBrowser::Private::Palettes::CanSaveUnsavedSearch(PaletteId);
+			})
+			.OnClicked_Lambda([this]()
+			{
+				if (IsSearchPalette())
+				{
+					TedsContentBrowser::Private::Palettes::SaveUnsavedSearch(PaletteId);
+				}
+				else
+				{
+					SaveSearchAsPalette();
+				}
+				return FReply::Handled();
+			})
+			[
+				SNew(SImage)
+				.Image_Lambda([this]()
+				{
+					const bool bIsUnsaved = IsSearchPalette() && TedsContentBrowser::Private::Palettes::FindUnsavedSearch(PaletteId);
+					return FAppStyle::Get().GetBrush(bIsUnsaved ? "Icons.SaveChanged" : "Icons.Save");
+				})
+				.ColorAndOpacity(FSlateColor::UseForeground())
+			]
+		]
+		// Puts back the saved search of the palette of the view
+		+ SHorizontalBox::Slot()
+		.AutoWidth()
+		.VAlign(VAlign_Center)
+		.Padding(2.f, 0.f, 0.f, 0.f)
+		[
+			SNew(SButton)
+			.ButtonStyle(FAppStyle::Get(), "SimpleButton")
+			.ToolTipText(LOCTEXT("RevertPaletteSearchToolTip", "Drop the changes to the search of this palette"))
+			.Visibility_Lambda([this]()
+			{
+				return IsSearchPalette() && TedsContentBrowser::Private::Palettes::FindUnsavedSearch(PaletteId)
+					? EVisibility::Visible : EVisibility::Collapsed;
+			})
+			.OnClicked_Lambda([this]()
+			{
+				TedsContentBrowser::Private::Palettes::RevertUnsavedSearch(PaletteId);
+				return FReply::Handled();
+			})
+			[
+				SNew(SImage)
+				.Image(FAppStyle::Get().GetBrush("Icons.Refresh"))
+				.ColorAndOpacity(FSlateColor::UseForeground())
+			]
+		];
 }
 
 TSharedRef<SWidget> SNavigableContentView::MakeSortMenu()
@@ -3675,10 +3824,24 @@ TSharedRef<SWidget> SNavigableContentView::MakeSettingsMenu()
 
 	if (Hierarchy.IsSet())
 	{
-		// The entries and the texts of the Show section of SAssetView and SContentBrowser, in a section for the Domains drawer and a
-		// section for the view. The drawers show the panels
+		// The panels of SContentBrowser: its Sources Panel entry, then the details, which SContentBrowser has not
+		if (!IsPalette())
+		{
+			MenuBuilder.BeginSection("PanelsShow", LOCTEXT("ShowPanelsHeading", "Panels"));
+			AddShowEntry(MenuBuilder, LOCTEXT("ToggleSourcesView_NewStyle", "Sources Panel"), LOCTEXT("ToggleSourcesView_Tooltip", "Show or hide the sources panel"),
+				bShowSourcesPanel);
+			AddShowEntry(MenuBuilder, LOCTEXT("ToggleDetailsPanel", "Details"), LOCTEXT("ToggleDetailsPanelToolTip", "Show or hide the details of the selected items"),
+				bShowDetailsPanel);
+			MenuBuilder.EndSection();
+		}
+
+		// The entries and the texts of the Show section of SAssetView and SContentBrowser, in a section for the Sources panel and a
+		// section for the view
 		MenuBuilder.BeginSection("SourcesPanelShow", LOCTEXT("ShowInSourcesPanelHeading", "Show in Sources Panel"));
 		AddShowEntry(MenuBuilder, LOCTEXT("ShowFavorites", "Favorites"), LOCTEXT("ShowFavoritesToolTip", "Show the favorite folders in the view?"), bShowFavorites);
+		const FText DependenciesName = GetDependenciesDisplayName();
+		AddShowEntry(MenuBuilder, DependenciesName,
+			FText::Format(LOCTEXT("ShowDependenciesToolTipFormat", "Show {0} in the sources panel?"), DependenciesName), bShowDependencies);
 		const FText RootName = GetRootDisplayName();
 		AddShowEntry(MenuBuilder, FText::Format(LOCTEXT("ShowRootFolderFormat", "{0} Folder"), RootName),
 			FText::Format(LOCTEXT("ShowRootFolderToolTipFormat", "Show the {0} folder in the sources panel?"), RootName), bShowAllFolder);
@@ -3688,6 +3851,11 @@ TSharedRef<SWidget> SNavigableContentView::MakeSettingsMenu()
 		const FText FoldersName = GetNavigableRowsDisplayName();
 		AddShowEntry(MenuBuilder, FoldersName, FText::Format(LOCTEXT("ShowFoldersToolTipFormat", "Show {0} in the view as well as assets?"), FoldersName), bShowFolders);
 		MenuBuilder.EndSection();
+
+		if (HasFiltersPanel())
+		{
+			AddFilterDisplaySection(MenuBuilder);
+		}
 	}
 
 	// The Search Path entry of SAssetView, which toggles the same setting of the Content Browser. Search Type Names is left out,
@@ -3752,6 +3920,7 @@ void SNavigableContentView::SetShowSetting(bool& bShowSetting, bool bShow)
 	{
 		UpdateShownRowsKeepingSelection();
 	}
+	UpdatePanelsShown();
 	OnShowSettingChanged.Broadcast();
 }
 
@@ -3778,19 +3947,18 @@ void SNavigableContentView::Tick(const FGeometry& AllottedGeometry, const double
 		return;
 	}
 
-	// A view too narrow for the details and the items side by side puts the Details drawer below the items. The rule reads only the
-	// width, which the place of the drawer doesn't change
+	// A view too narrow for the details and the items side by side puts the details below the items. The rule reads only the width,
+	// which the place of the details doesn't change
 	const float Width = AllottedGeometry.GetLocalSize().X;
-	if (RightSidebar && Width > 0.f)
+	if (DetailsSplitter && Width > 0.f)
 	{
-		const bool bDetailsBelow = IsDetailsDrawerBelowForWidth(Width);
-		if (bDetailsBelow != bIsDetailsDrawerBelow)
+		const bool bDetailsBelow = IsDetailsBelowForWidth(Width);
+		if (bDetailsBelow != bIsDetailsBelow)
 		{
-			BuildSidebars(bDetailsBelow);
+			bIsDetailsBelow = bDetailsBelow;
+			DetailsSplitter->SetOrientation(bIsDetailsBelow ? Orient_Vertical : Orient_Horizontal);
 		}
 	}
-	// A sidebar sends no event when a drawer opens or closes
-	UpdatePanelsShown();
 
 	const RowHandle MappedRoot = Storage->LookupMappedRow(Hierarchy->RootLocationDomain, Hierarchy->RootLocationKey);
 	if (MappedRoot != RootLocation)
@@ -4128,6 +4296,11 @@ FText SNavigableContentView::GetCrumbLabel(UE::Editor::DataStorage::RowHandle Ro
 FText SNavigableContentView::GetRootDisplayName() const
 {
 	return Hierarchy.IsSet() && !Hierarchy->RootDisplayName.IsEmpty() ? Hierarchy->RootDisplayName : LOCTEXT("AllFolder", "All");
+}
+
+FText SNavigableContentView::GetDependenciesDisplayName() const
+{
+	return Hierarchy.IsSet() && !Hierarchy->ReadOnlyTreeTitle.IsEmpty() ? Hierarchy->ReadOnlyTreeTitle : LOCTEXT("ReadOnlyDisplayName", "Read-Only");
 }
 
 FText SNavigableContentView::GetNavigableRowsDisplayName() const

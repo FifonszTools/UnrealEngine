@@ -85,6 +85,9 @@ namespace UE::Editor::ContentBrowser
 			// The heading shown above the navigation tree. No heading if left empty
 			FText TreeTitle;
 
+			// The heading of the navigable rows with FReadOnlyNavigableRowTag, which show in their own section below the others
+			FText ReadOnlyTreeTitle;
+
 			// The tint of the folder icon in the navigation tree, for a navigable row without an FSlateColorColumn
 			FSlateColor NavigableRowColor = FSlateColor::UseForeground();
 

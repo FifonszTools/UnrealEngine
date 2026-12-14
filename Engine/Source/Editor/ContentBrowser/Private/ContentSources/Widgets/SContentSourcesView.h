@@ -57,6 +57,12 @@ namespace UE::Editor::ContentBrowser
 		void ActivateContentSource(const TSharedRef<IContentSource>& InContentSource);
 		bool IsContentSourceActive(const TSharedRef<IContentSource>& InContentSource) const;
 
+		/** The name of the active content source, or None while the legacy content source is active */
+		FName GetActiveContentSourceName() const;
+
+		/** Activates the named content source. Returns false if there is no such content source */
+		bool ActivateContentSource(FName ContentSourceName);
+
 		/** Activates the named content source and asks its view to show Rows. Returns false if there is no such content source */
 		bool SyncToRows(FName ContentSourceName, TConstArrayView<UE::Editor::DataStorage::RowHandle> Rows);
 

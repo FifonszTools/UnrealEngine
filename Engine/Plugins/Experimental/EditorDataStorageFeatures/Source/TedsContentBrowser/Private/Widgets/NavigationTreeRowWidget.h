@@ -7,11 +7,14 @@
 #include "DataStorage/Handles.h"
 #include "Elements/Interfaces/TypedElementDataStorageFactory.h"
 #include "Elements/Interfaces/TypedElementDataStorageUiInterface.h"
+#include "Internationalization/Text.h"
 #include "Templates/Function.h"
 #include "Templates/SharedPointer.h"
 #include "UObject/ObjectMacros.h"
 
 #include "NavigationTreeRowWidget.generated.h"
+
+class SWidget;
 
 UCLASS()
 class UNavigationTreeRowWidgetFactory : public UEditorDataStorageFactory
@@ -23,6 +26,11 @@ public:
 
 	/** Returns the widget purpose of the rows in the navigation tree of SNavigableContentView */
 	static UE::Editor::DataStorage::IUiProvider::FPurposeID GetWidgetPurpose();
+
+	/** The table of the heading rows of the navigation tree, with FSourcesTreeSectionColumn */
+	static const FName SectionTableName;
+
+	virtual void RegisterTables(UE::Editor::DataStorage::ICoreProvider& DataStorage) override;
 
 	virtual void RegisterWidgetPurposes(UE::Editor::DataStorage::IUiProvider& DataStorageUi) const override;
 
@@ -38,9 +46,43 @@ struct FNavigationTreeFolderOpenColumn final : public FEditorDataStorageColumn
 
 	/** Returns true for a row which the tree shows expanded, and for a current folder of the view. In a shared pointer so TEDS can move the column */
 	TSharedPtr<const TFunction<bool(UE::Editor::DataStorage::RowHandle)>> IsFolderOpen;
+
+	/** Returns true for a navigable row, which a favorite shows as a folder */
+	TSharedPtr<const TFunction<bool(UE::Editor::DataStorage::RowHandle)>> IsNavigable;
 };
 
-/** A folder icon and the label of the row. The icon shows open while FNavigationTreeFolderOpenColumn::IsFolderOpen returns true */
+/** A heading row of the navigation tree, such as Favorites, above the rows of its section */
+USTRUCT(meta = (DisplayName = "Sources Tree Section"))
+struct FSourcesTreeSectionColumn final : public FEditorDataStorageColumn
+{
+	GENERATED_BODY()
+
+	/** Returns the heading, with the number of matches while the tree is searched. In a shared pointer so TEDS can move the column */
+	TSharedPtr<const TFunction<FText()>> GetTitle;
+
+	/** The icon before the heading */
+	FName LeadingIconName;
+
+	/** The icon after the heading, such as the lock of the read-only rows */
+	FName IconName;
+
+	/** The place of the row in the tree */
+	int32 Order = 0;
+};
+
+namespace TedsContentBrowser::Private
+{
+	/** The height of a heading row, taller than a folder row to separate the sections. The tree centers its arrow in it */
+	inline constexpr float SourcesSectionHeadingHeight = 28.f;
+
+	/** The icon, the title and the trailing icon of a heading, for its row and for its copy pinned above or below the tree */
+	TSharedRef<SWidget> MakeSourcesSectionHeading(const FSourcesTreeSectionColumn& Section);
+}
+
+/**
+ * A folder icon and the label of the row. The icon shows open while FNavigationTreeFolderOpenColumn::IsFolderOpen returns true. A
+ * heading row shows its heading, and a favorite row the icon and the label of its item
+ */
 USTRUCT()
 struct FNavigationTreeRowWidgetConstructor : public FSimpleWidgetConstructor
 {

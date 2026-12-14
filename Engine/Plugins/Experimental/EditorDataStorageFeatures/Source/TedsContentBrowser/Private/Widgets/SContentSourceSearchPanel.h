@@ -8,17 +8,20 @@
 #include "Widgets/SCompoundWidget.h"
 
 class FNavigableContentViewSpec;
+class SBox;
 class SNavigableContentView;
 
 namespace TedsContentBrowser::Private
 {
 	class FContentSourceSearch;
+	class SContentSourcePillBar;
 	class SContentSourceSearchBox;
 
 	/**
-	 * The search panel of SNavigableContentView, above the table viewer: the filter menu button and the search box, which show the
-	 * search of the view, its text and its badges. The box shows only the badges which are on, and none while the Filters panel of
-	 * the view shows them
+	 * The search panel of SNavigableContentView, above the table viewer: the filter button, which builds pills, the search box, which
+	 * shows the search text and the badges of the view, the buttons of SNavigableContentView::MakeSearchButtons, then the pills. The
+	 * box shows only the badges which are on, and neither the box nor the row shows a filter while the Filters panel of the view shows
+	 * them
 	 */
 	class SContentSourceSearchPanel final : public SCompoundWidget
 	{
@@ -29,6 +32,7 @@ namespace TedsContentBrowser::Private
 		void Construct(const FArguments& InArgs, const TSharedRef<SNavigableContentView>& InView);
 
 		// SWidget
+		virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime) override;
 		virtual void OnFocusChanging(const FWeakWidgetPath& PreviousFocusPath, const FWidgetPath& NewWidgetPath, const FFocusEvent& InFocusEvent) override;
 		// ~SWidget
 
@@ -36,23 +40,32 @@ namespace TedsContentBrowser::Private
 		// The tests read the search box
 		friend class ::FNavigableContentViewSpec;
 
-		// Shows the badges of the search in the search box, with the color and the tooltip of the value of each query
+		// Clears the badges of the search box, as the pill row shows them
 		void ShowSearchBadges();
-
-		// Turns off, or back on, the badge of the search shown at BoxBadgeIndex in the search box
-		void ToggleBoxBadge(int32 BoxBadgeIndex);
 
 		// Shows the search text and its error in the search box
 		void ShowSearchText();
+
+		// Returns true if the row shows the pills: the search has a pill or a badge, and the Filters panel doesn't show them
+		bool ShowsPills() const;
 
 		TWeakPtr<FContentSourceSearch> Search;
 
 		TWeakPtr<SNavigableContentView> View;
 
-		// The index in the badges of the search of each badge of the search box
-		TArray<int32> ShownBadgeIndices;
-
 		TSharedPtr<SContentSourceSearchBox> SearchBox;
+
+		TSharedPtr<SContentSourcePillBar> PillBar;
+
+		// The pills share the search line only when they fit on it, else they take the line below. The toolbar doesn't wrap them, as
+		// it would size their line from their height at another width
+		TSharedPtr<SBox> InlinePillsBox;
+		TSharedPtr<SBox> BelowPillsBox;
+		bool bPillsInline = true;
+
+		// The widgets of the search line beside the search box, for the width the pills leave it
+		TSharedPtr<SWidget> FilterButtonBox;
+		TSharedPtr<SWidget> SearchButtons;
 	};
 }
 

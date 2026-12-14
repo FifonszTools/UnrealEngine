@@ -51,6 +51,39 @@ namespace TedsContentBrowser::Private
 		FString GetQueryText() const;
 	};
 
+	/**
+	 * A pill which the user builds from queries, such as "access:public" and "type:mesh", and turns on and off as one filter. Its
+	 * queries combine as the badges do: the same key OR, different keys AND, and "not(...)" hides
+	 */
+	struct FSearchPill
+	{
+		// Unique in its search, so menus keep their pill through edits
+		int32 Id = INDEX_NONE;
+
+		// The label, which MakeSearchPillName makes from the queries
+		FString Name;
+
+		TArray<FSearchBadgeQuery> Queries;
+		bool bIsActive = false;
+
+		// Returns the text of each query, such as "type:mesh" or "not(type:mesh)"
+		TArray<FString> GetQueryTexts() const;
+	};
+
+	/** A pill as the view saves it */
+	struct FSearchPillDesc
+	{
+		TArray<FString> Queries;
+		bool bIsActive = false;
+	};
+
+	/** A query key which the content source suggests, such as "type", with the values which it suggests for the key */
+	struct FQueryKeySuggestions
+	{
+		FString Key;
+		TArray<FString> Values;
+	};
+
 	/** A word of the search box split at its first ':' or '=', such as "type:mesh" or "Type!=class" */
 	struct FQueryWordParts
 	{
@@ -82,9 +115,26 @@ namespace TedsContentBrowser::Private
 		// ShowingFiltersByKey leaves out the filters of these keys
 		TOptional<UE::Editor::DataStorage::Queries::FConditions> QueryConditions;
 
+		// The filters of one active pill, grouped as those of the badges
+		struct FPillFilters
+		{
+			TArray<TArray<TSharedRef<const FContentSourceItemFilter>>> ShowingFiltersByKey;
+			TArray<TSharedRef<const FContentSourceItemFilter>> HidingFilters;
+		};
+
+		// The filters of the active pills, which always test each row
+		TArray<FPillFilters> PillFilters;
+
+		// The rule between active pills: false shows the rows of any of them, true only the rows of all of them
+		static constexpr bool bActivePillsMatchAll = false;
+
 		// Returns true if Row matches one filter of each group of ShowingFiltersByKey and no filter of HidingFilters, as the
-		// filters of one kind in the Content Browser show the rows of any of them. QueryConditions are not tested
+		// filters of one kind in the Content Browser show the rows of any of them, and passes the active pills as
+		// bActivePillsMatchAll tells. QueryConditions are not tested
 		bool PassesFilters(UE::Editor::DataStorage::RowHandle Row) const;
+
+		// Returns true if Row passes the active pills, or if no pill is active
+		bool PassesPills(UE::Editor::DataStorage::RowHandle Row) const;
 
 		// Returns true if PassesFilters tests a filter
 		bool HasRowFilters() const;
@@ -192,8 +242,8 @@ namespace TedsContentBrowser::Private
 		 */
 		void UpdateQueryKeys();
 
-		/** Returns the filter menu of the search box, which the content source makes, or an empty widget for a content source with no menu */
-		TSharedRef<SWidget> MakeFilterMenu();
+		/** Returns the query keys of the last UpdateQueryKeys */
+		TConstArrayView<FQueryKeySuggestions> GetQueryKeys() const;
 
 		/** Returns the filter menu of the content source over another list of queries than the badges, such as the pinned filters */
 		TSharedRef<SWidget> MakeFilterMenu(TFunction<TArray<FString>()> GetQueries, TFunction<void(TConstArrayView<FString>)> SetQueries);
@@ -216,10 +266,44 @@ namespace TedsContentBrowser::Private
 		 */
 		void SetActiveSearchBadges(TConstArrayView<FString> Queries);
 
+		TConstArrayView<FSearchPill> GetSearchPills() const;
+
+		/** Returns the pill of PillId, or null */
+		const FSearchPill* FindSearchPill(int32 PillId) const;
+
+		/**
+		 * Adds a pill of Queries, such as "type:mesh" or "not(type:mesh)", turned on. Returns its id, or INDEX_NONE when no query is
+		 * one of the content source
+		 */
+		int32 AddSearchPill(TConstArrayView<FString> Queries);
+
+		/** Replaces the queries of the pill. A pill with no query left is removed */
+		void EditSearchPill(int32 PillId, TConstArrayView<FString> Queries);
+
+		void RemoveSearchPill(int32 PillId);
+
+		/** Turns the pill on or off */
+		void ToggleSearchPill(int32 PillId);
+
+		/** Turns the pill on and the other pills off */
+		void ShowOnlySearchPill(int32 PillId);
+
+		/** Returns the label of a pill of Queries in Verse syntax, such as "class<public> mesh" */
+		FString MakeSearchPillName(TConstArrayView<FString> Queries) const;
+
+		/** Returns each pill, in their order, which the view saves */
+		TArray<FSearchPillDesc> GetSearchPillDescs() const;
+
+		/** Replaces the pills. A query which the content source no longer knows is dropped, and a pill with no query left */
+		void SetSearchPills(TConstArrayView<FSearchPillDesc> Pills);
+
+		/** Returns a text for each active pill, which changes with its queries, so the view can tell when the filters change */
+		TArray<FString> GetActiveSearchPillKeys() const;
+
 		/** Broadcasts after the search text changes */
 		FSimpleMulticastDelegate OnSearchTextChanged;
 
-		/** Broadcasts after a badge is added, removed, inverted or turned off or on */
+		/** Broadcasts after a badge is added, removed, inverted or turned off or on, and after any change of the pills */
 		FSimpleMulticastDelegate OnSearchBadgesChanged;
 
 	private:
@@ -267,13 +351,6 @@ namespace TedsContentBrowser::Private
 		// The keys of the search text which test the text of a column
 		TSet<FName> ColumnKeys;
 
-		/** A query key which the content source suggests, such as "type", with the values which it suggests for the key */
-		struct FQueryKeySuggestions
-		{
-			FString Key;
-			TArray<FString> Values;
-		};
-
 		// The query keys of the content source at the last UpdateQueryKeys, with the values of each key in alphabetical order
 		TArray<FQueryKeySuggestions> QueryKeys;
 
@@ -284,5 +361,13 @@ namespace TedsContentBrowser::Private
 
 		// The queries of the badges of the search box, in their order
 		TArray<FSearchBadgeQuery> SearchBadges;
+
+		/** Returns the badge queries of Queries which the content source knows, each once */
+		TArray<FSearchBadgeQuery> ParsePillQueries(TConstArrayView<FString> Queries) const;
+
+		FSearchPill* FindSearchPillMutable(int32 PillId);
+
+		TArray<FSearchPill> SearchPills;
+		int32 NextPillId = 0;
 	};
 }

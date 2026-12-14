@@ -7,48 +7,130 @@
 
 #include "Algo/Compare.h"
 #include "Columns/SlateDelegateColumns.h"
+#include "ContentSourceFavorites.h"
 #include "ContentSources/Columns/ContentSourcesColumns.h"
 #include "DataStorage/Features.h"
+#include "Elements/Columns/TypedElementMiscColumns.h"
 #include "Elements/Framework/TypedElementQueryBuilder.h"
+#include "Elements/Framework/TypedElementQueryContext.h"
 #include "Elements/Framework/TypedElementRowHandleArray.h"
 #include "Elements/Framework/TypedElementSorter.h"
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
 #include "Elements/Interfaces/TypedElementDataStorageUiInterface.h"
 #include "HierarchyViewerIntefaces.h"
 #include "NavigationTreeRowWidget.h"
-#include "SNavigableContentView.h"
+#include "QueryStack/HierarchyAncestorsNode.h"
 #include "Styling/AppStyle.h"
+#include "Styling/SegmentedControlStyle.h"
 #include "TedsQueryNode.h"
 #include "TedsRowArrayNode.h"
+#include "TedsRowFilterNode.h"
 #include "TedsRowMergeNode.h"
 #include "TedsRowQueryResultsNode.h"
 #include "TedsRowSortNode.h"
 #include "TedsTableViewerColumn.h"
+#include "TedsTableViewerUtils.h"
+#include "Widgets/Images/SImage.h"
+#include "Widgets/Input/SCheckBox.h"
+#include "Widgets/Input/SSearchBox.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
+#include "Widgets/Layout/SScrollBar.h"
+#include "Widgets/SBoxPanel.h"
 #include "Widgets/SNullWidget.h"
+#include "Widgets/SOverlay.h"
 #include "Widgets/STedsHierarchyViewer.h"
+
+#define LOCTEXT_NAMESPACE "ContentSourceNavigationTree"
 
 namespace TedsContentBrowser::Private
 {
-	// Sorts the rows with FReadOnlyNavigableRowTag after the others, then by the name sorter of the view
-	class FReadOnlyLastSorter final : public UE::Editor::DataStorage::FColumnSorterInterface
+	/**
+	 * The parents of the rows of the navigation tree: the navigation hierarchy of the view, with a heading above the rows below the root,
+	 * one for the read-only rows and one for the others, and a heading above the favorites
+	 */
+	class FSourcesTreeHierarchyData final : public UE::Editor::DataStorage::IHierarchyViewerDataInterface
 	{
 	public:
-		explicit FReadOnlyLastSorter(TSharedPtr<const FColumnSorterInterface> InNameSorter)
+		FSourcesTreeHierarchyData(UE::Editor::DataStorage::RelationTypeHandle InRelation, UE::Editor::DataStorage::RowHandle InRoot,
+			TConstArrayView<UE::Editor::DataStorage::RowHandle> InSectionRows, bool bInShowsAllFolder)
+			: Relation(InRelation)
+			, RelationData(InRelation)
+			, Root(InRoot)
+			, SectionRows(InSectionRows)
+			, bShowsAllFolder(bInShowsAllFolder)
+		{
+		}
+
+		virtual UE::Editor::DataStorage::RowHandle GetParent(const UE::Editor::DataStorage::ICoreProvider& Storage,
+			UE::Editor::DataStorage::RowHandle Row) const override
+		{
+			using namespace UE::Editor::DataStorage;
+			using ESourcesSection = SNavigableContentView::ESourcesSection;
+			if (SectionRows.Contains(Row) || Storage.HasColumns<FSourcesTreeSectionColumn>(Row))
+			{
+				return InvalidRowHandle;
+			}
+			if (Storage.HasColumns<FContentSourceFavoriteColumn>(Row))
+			{
+				return SectionRows[static_cast<int32>(ESourcesSection::Favorites)];
+			}
+			if (Row == Root)
+			{
+				return SectionRows[static_cast<int32>(ESourcesSection::Tree)];
+			}
+			const RowHandle Parent = Storage.GetRelationObject(Relation, Row);
+			if (Parent != Root)
+			{
+				return Parent;
+			}
+			// The read-only rows are not in the All folder
+			if (Storage.HasColumns<FReadOnlyNavigableRowTag>(Row))
+			{
+				return SectionRows[static_cast<int32>(ESourcesSection::ReadOnlyTree)];
+			}
+			return bShowsAllFolder ? Root : SectionRows[static_cast<int32>(ESourcesSection::Tree)];
+		}
+
+		// A heading has no rows of the hierarchy below it, so Shift+click on its arrow expands only the heading
+		virtual void WalkDepthFirst(const UE::Editor::DataStorage::ICoreProvider& Storage, UE::Editor::DataStorage::RowHandle Row,
+			UE::Editor::DataStorage::ICoreProvider::FHierarchyIterationCallback VisitFn,
+			UE::Editor::DataStorage::ICoreProvider::ETraversalOrder TraversalOrder) const override
+		{
+			if (!Storage.HasColumns<FSourcesTreeSectionColumn>(Row) && !Storage.HasColumns<FContentSourceFavoriteColumn>(Row))
+			{
+				RelationData.WalkDepthFirst(Storage, Row, VisitFn, TraversalOrder);
+			}
+		}
+
+	private:
+		UE::Editor::DataStorage::RelationTypeHandle Relation;
+		UE::Editor::DataStorage::FRelationTypeHierarchyViewerData RelationData;
+		UE::Editor::DataStorage::RowHandle Root;
+		TArray<UE::Editor::DataStorage::RowHandle> SectionRows;
+		bool bShowsAllFolder = false;
+	};
+
+	// Sorts the headings in the order of their sections, the favorites in the order of the user, then the other rows by the name sorter
+	// of the view
+	class FSourcesTreeSorter final : public UE::Editor::DataStorage::FColumnSorterInterface
+	{
+	public:
+		FSourcesTreeSorter(TSharedPtr<const FColumnSorterInterface> InNameSorter, TSharedRef<const TArray<UE::Editor::DataStorage::RowHandle>> InFavoriteOrder)
 			: NameSorter(MoveTemp(InNameSorter))
+			, FavoriteOrder(MoveTemp(InFavoriteOrder))
 		{
 		}
 
 		virtual ESortType GetSortType() const override { return ESortType::ComparativeSort; }
 		virtual FText GetShortName() const override { return NameSorter ? NameSorter->GetShortName() : FText::GetEmpty(); }
-		virtual FName GetIdentifier() const override { return TEXT("TedsContentBrowser.ReadOnlyLastThenName"); }
+		virtual FName GetIdentifier() const override { return TEXT("TedsContentBrowser.SourcesTreeOrderThenName"); }
 
 		virtual int32 Compare(const UE::Editor::DataStorage::ICoreProvider& InStorage, UE::Editor::DataStorage::RowHandle Left,
 			UE::Editor::DataStorage::RowHandle Right) const override
 		{
-			const int32 Order = CompareReadOnly(InStorage, Left, Right);
-			if (Order != 0 || !NameSorter)
+			const int32 Order = CompareSourcesOrder(InStorage, Left, Right);
+			if (Order != 0 || !NameSorter || IsSourcesRow(InStorage, Left))
 			{
 				return Order;
 			}
@@ -61,8 +143,8 @@ namespace TedsContentBrowser::Private
 			UE::Editor::DataStorage::FScratchEntry LeftScratch, UE::Editor::DataStorage::RowHandle Right,
 			UE::Editor::DataStorage::FScratchEntry RightScratch) const override
 		{
-			const int32 Order = CompareReadOnly(InStorage, Left, Right);
-			if (Order != 0 || !NameSorter)
+			const int32 Order = CompareSourcesOrder(InStorage, Left, Right);
+			if (Order != 0 || !NameSorter || IsSourcesRow(InStorage, Left))
 			{
 				return Order;
 			}
@@ -123,14 +205,36 @@ namespace TedsContentBrowser::Private
 			}
 		}
 
-		static int32 CompareReadOnly(const UE::Editor::DataStorage::ICoreProvider& InStorage, UE::Editor::DataStorage::RowHandle Left,
-			UE::Editor::DataStorage::RowHandle Right)
+		static bool IsSourcesRow(const UE::Editor::DataStorage::ICoreProvider& InStorage, UE::Editor::DataStorage::RowHandle Row)
 		{
-			const bool bIsLeftReadOnly = InStorage.HasColumns<FReadOnlyNavigableRowTag>(Left);
-			return bIsLeftReadOnly == InStorage.HasColumns<FReadOnlyNavigableRowTag>(Right) ? 0 : (bIsLeftReadOnly ? 1 : -1);
+			return InStorage.HasColumns<FSourcesTreeSectionColumn>(Row) || InStorage.HasColumns<FContentSourceFavoriteColumn>(Row);
+		}
+
+		// Returns the place of a heading, after it the place of a favorite, and after both the other rows, which compare as equal
+		int32 GetSourcesOrder(const UE::Editor::DataStorage::ICoreProvider& InStorage, UE::Editor::DataStorage::RowHandle Row) const
+		{
+			constexpr int32 FavoritesStart = 16;
+			if (const FSourcesTreeSectionColumn* Section = InStorage.GetColumn<FSourcesTreeSectionColumn>(Row))
+			{
+				return Section->Order;
+			}
+			if (InStorage.HasColumns<FContentSourceFavoriteColumn>(Row))
+			{
+				return FavoritesStart + FavoriteOrder->IndexOfByKey(Row);
+			}
+			return MAX_int32;
+		}
+
+		int32 CompareSourcesOrder(const UE::Editor::DataStorage::ICoreProvider& InStorage, UE::Editor::DataStorage::RowHandle Left,
+			UE::Editor::DataStorage::RowHandle Right) const
+		{
+			const int32 LeftOrder = GetSourcesOrder(InStorage, Left);
+			const int32 RightOrder = GetSourcesOrder(InStorage, Right);
+			return LeftOrder == RightOrder ? 0 : (LeftOrder < RightOrder ? -1 : 1);
 		}
 
 		TSharedPtr<const FColumnSorterInterface> NameSorter;
+		TSharedRef<const TArray<UE::Editor::DataStorage::RowHandle>> FavoriteOrder;
 	};
 
 	// The paths of the expanded folders of the navigation tree of the last closed view of each settings name. The next view with the
@@ -138,8 +242,13 @@ namespace TedsContentBrowser::Private
 	// because a compile can replace the rows while no view exists
 	static TMap<FName, TArray<FString>> ExpandedTreePathsBySettingsName;
 
+	// The icon of each section, by section index
+	static const FName SectionIconNames[] = { FName("Icons.Star"), FName("Icons.Package"), FName("Icons.Link") };
+
 	void SContentSourceNavigationTree::Construct(const FArguments& InArgs, const TSharedRef<SNavigableContentView>& InView)
 	{
+		using namespace UE::Editor::DataStorage;
+
 		View = InView;
 		Storage = &InView->GetStorage();
 		const bool bHasKeptExpansion = !InView->GetSettingsName().IsNone()
@@ -153,20 +262,313 @@ namespace TedsContentBrowser::Private
 		InView->OnCurrentFoldersChanged.AddSP(this, &SContentSourceNavigationTree::SelectCurrentFoldersInTree);
 		InView->OnShowSettingChanged.AddSP(this, &SContentSourceNavigationTree::OnShowSettingChanged);
 		InView->OnRootChanged.AddSP(this, &SContentSourceNavigationTree::RebuildNavigationTree);
+		InView->OnFavoritesChanged.AddSP(this, &SContentSourceNavigationTree::UpdateFavoriteRows);
 
+		// A heading row for each section, which only this tree shows
+		const TableHandle SectionTable = Storage->FindTable(UNavigationTreeRowWidgetFactory::SectionTableName);
+		for (int32 SectionIndex = 0; SectionIndex < UE_ARRAY_COUNT(SectionRows); ++SectionIndex)
+		{
+			const ESourcesSection Section = static_cast<ESourcesSection>(SectionIndex);
+			SectionRows[SectionIndex] = SectionTable != InvalidTableHandle ? Storage->AddRow(SectionTable) : InvalidRowHandle;
+			if (SectionRows[SectionIndex] != InvalidRowHandle)
+			{
+				Storage->AddColumn(SectionRows[SectionIndex], FSourcesTreeSectionColumn{
+					.GetTitle = MakeShared<const TFunction<FText()>>([WeakThis = TWeakPtr<SContentSourceNavigationTree>(SharedThis(this)), Section]()
+					{
+						const TSharedPtr<SContentSourceNavigationTree> PinnedThis = WeakThis.Pin();
+						return PinnedThis ? PinnedThis->GetSectionTitle(Section) : FText::GetEmpty();
+					}),
+					.LeadingIconName = SectionIconNames[SectionIndex],
+					.IconName = Section == ESourcesSection::ReadOnlyTree ? FName("Icons.Lock") : NAME_None,
+					.Order = SectionIndex });
+			}
+		}
+		SectionRowsNode = MakeShared<QueryStack::FRowArrayNode>();
+		FavoriteRowsNode = MakeShared<QueryStack::FRowArrayNode>();
+		UpdateFavoriteRows();
+		UpdateSectionRows();
+
+		SAssignNew(TreeScrollBar, SScrollBar);
 		SAssignNew(NavigationTreeBox, SBox)
 		[
 			MakeNavigationTree()
 		];
+		// The Favorites and Dependencies settings of the Show in Sources Panel section of the Settings menu, in the look of SSegmentedControl,
+		// whose multiple selection needs Shift or Ctrl
+		const FSegmentedControlStyle& ToggleStyle = FAppStyle::Get().GetWidgetStyle<FSegmentedControlStyle>("SegmentedControl");
+		const TSharedRef<SHorizontalBox> SectionToggles = SNew(SHorizontalBox);
+		auto AddSettingToggle = [this, &SectionToggles](const FCheckBoxStyle* Style, FName IconName, TFunction<FText()> GetName,
+			bool (SNavigableContentView::*IsShown)() const, void (SNavigableContentView::*SetShown)(bool))
+		{
+			// On the panel background, with a gap between the buttons
+			SectionToggles->AddSlot()
+			.AutoWidth()
+			.Padding(SectionToggles->NumSlots() > 0 ? FMargin(2.f, 0.f, 0.f, 0.f) : FMargin(0.f))
+			[
+				SNew(SCheckBox)
+				.Style(Style)
+				.Padding(FMargin(4.f, 2.f))
+				.ToolTipText_Lambda([GetName]()
+				{
+					return FText::Format(LOCTEXT("SectionToggleToolTip", "Show or hide {0}"), GetName());
+				})
+				.IsChecked_Lambda([this, IsShown]()
+				{
+					const TSharedPtr<SNavigableContentView> PinnedView = View.Pin();
+					return PinnedView && (PinnedView.Get()->*IsShown)() ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+				})
+				.OnCheckStateChanged_Lambda([this, SetShown](ECheckBoxState State)
+				{
+					if (const TSharedPtr<SNavigableContentView> PinnedView = View.Pin())
+					{
+						(PinnedView.Get()->*SetShown)(State == ECheckBoxState::Checked);
+					}
+				})
+				[
+					SNew(SImage)
+					.Image(FAppStyle::GetBrush(IconName))
+					.ColorAndOpacity(FSlateColor::UseForeground())
+				]
+			];
+		};
+		AddSettingToggle(&ToggleStyle.FirstControlStyle, SectionIconNames[static_cast<int32>(ESourcesSection::Favorites)],
+			[this]() { return GetSectionTitle(ESourcesSection::Favorites); }, &SNavigableContentView::ShowsFavorites, &SNavigableContentView::SetShowsFavorites);
+		AddSettingToggle(&ToggleStyle.LastControlStyle, SectionIconNames[static_cast<int32>(ESourcesSection::ReadOnlyTree)],
+			[this]() { return GetSectionTitle(ESourcesSection::ReadOnlyTree); }, &SNavigableContentView::ShowsDependencies, &SNavigableContentView::SetShowsDependencies);
+		// The section toggles and the search of the tree, then the tree with its pinned headings
 		ChildSlot
 		[
-			SNew(SBorder)
-			.BorderImage(FAppStyle::GetBrush("Brushes.Recessed"))
-			.Padding(2.f)
+			SNew(SVerticalBox)
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.Padding(2.f, 2.f, 2.f, 4.f)
 			[
-				NavigationTreeBox.ToSharedRef()
+				// Clips the toggles when the panel is narrower than the row
+				SNew(SHorizontalBox)
+				.Clipping(EWidgetClipping::ClipToBounds)
+				+ SHorizontalBox::Slot()
+				.FillWidth(1.f)
+				[
+					SAssignNew(SearchBox, SSearchBox)
+					.HintText(LOCTEXT("SearchHint", "Search Sources"))
+					.OnTextChanged_Lambda([this](const FText& Text)
+					{
+						SetSearchText(Text.ToString());
+					})
+				]
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				.Padding(4.f, 0.f, 0.f, 0.f)
+				[
+					SectionToggles
+				]
+			]
+			+ SVerticalBox::Slot()
+			.FillHeight(1.f)
+			[
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot()
+				.FillWidth(1.f)
+				[
+					SNew(SOverlay)
+					+ SOverlay::Slot()
+					[
+						NavigationTreeBox.ToSharedRef()
+					]
+					+ SOverlay::Slot()
+					.VAlign(VAlign_Top)
+					[
+						SAssignNew(TopHeadingStack, SVerticalBox)
+					]
+					+ SOverlay::Slot()
+					.VAlign(VAlign_Bottom)
+					[
+						SAssignNew(BottomHeadingStack, SVerticalBox)
+					]
+				]
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				[
+					TreeScrollBar.ToSharedRef()
+				]
 			]
 		];
+	}
+
+	SContentSourceNavigationTree::~SContentSourceNavigationTree()
+	{
+		if (Storage)
+		{
+			for (const UE::Editor::DataStorage::RowHandle SectionRow : SectionRows)
+			{
+				if (Storage->IsRowAvailable(SectionRow))
+				{
+					Storage->RemoveRow(SectionRow);
+				}
+			}
+		}
+	}
+
+	void SContentSourceNavigationTree::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime)
+	{
+		SCompoundWidget::Tick(AllottedGeometry, InCurrentTime, InDeltaTime);
+		UpdatePinnedHeadings();
+		// The view saves the expansion of each heading. A heading expanded in the tree saves it, and a change of the view expands the heading
+		const TSharedPtr<SNavigableContentView> PinnedView = View.Pin();
+		if (!PinnedView || !NavigationTree || !NavigationTreeRows || !SearchText.IsEmpty())
+		{
+			return;
+		}
+		// A heading with no row below it yet, as before the rows of the tree come, cannot stay expanded in the tree, which is no
+		// collapse by the user
+		const bool bHasTreeRows = NavigationTreeRows->GetRows().Num() > UE_ARRAY_COUNT(SectionRows) + FavoriteOrder->Num();
+		for (int32 SectionIndex = 0; SectionIndex < UE_ARRAY_COUNT(SectionRows); ++SectionIndex)
+		{
+			const ESourcesSection Section = static_cast<ESourcesSection>(SectionIndex);
+			const bool bHasSectionRows = Section == ESourcesSection::Favorites ? !FavoriteOrder->IsEmpty() : bHasTreeRows && bSectionHasRows[SectionIndex];
+			if (!bHasSectionRows || !NavigationTreeRows->GetRows().Contains(SectionRows[SectionIndex]))
+			{
+				continue;
+			}
+			const bool bTreeExpanded = NavigationTree->IsRowExpanded(SectionRows[SectionIndex]);
+			const bool bViewExpanded = PinnedView->IsSourcesSectionExpanded(Section);
+			if (SyncedSectionExpansion[SectionIndex].IsSet() && bTreeExpanded != SyncedSectionExpansion[SectionIndex].GetValue())
+			{
+				PinnedView->SetSourcesSectionExpanded(Section, bTreeExpanded);
+				SyncedSectionExpansion[SectionIndex] = bTreeExpanded;
+			}
+			else if (!SyncedSectionExpansion[SectionIndex].IsSet() || bViewExpanded != bTreeExpanded)
+			{
+				NavigationTree->SetRowExpansion(SectionRows[SectionIndex], bViewExpanded);
+				SyncedSectionExpansion[SectionIndex] = bViewExpanded;
+			}
+		}
+	}
+
+	TOptional<SContentSourceNavigationTree::ESourcesSection> SContentSourceNavigationTree::GetSection(UE::Editor::DataStorage::RowHandle Row) const
+	{
+		if (!HierarchyData || !Storage)
+		{
+			return {};
+		}
+		constexpr int32 MaxPathDepth = 1024;
+		for (int32 Depth = 0; Storage->IsRowAvailable(Row) && Depth < MaxPathDepth; ++Depth)
+		{
+			const int32 SectionIndex = MakeArrayView(SectionRows).IndexOfByKey(Row);
+			if (SectionIndex != INDEX_NONE)
+			{
+				return static_cast<ESourcesSection>(SectionIndex);
+			}
+			Row = HierarchyData->GetParent(*Storage, Row);
+		}
+		return {};
+	}
+
+	FText SContentSourceNavigationTree::GetSectionTitle(ESourcesSection Section) const
+	{
+		const TSharedPtr<SNavigableContentView> PinnedView = View.Pin();
+		const UE::Editor::ContentBrowser::FTableViewerInitParams::FHierarchyParams* Hierarchy = PinnedView ? PinnedView->GetHierarchy().GetPtrOrNull() : nullptr;
+		FText Title;
+		switch (Section)
+		{
+		case ESourcesSection::Favorites:
+			Title = LOCTEXT("FavoritesSection", "Favorites");
+			break;
+		case ESourcesSection::Tree:
+			Title = Hierarchy && !Hierarchy->TreeTitle.IsEmpty() ? Hierarchy->TreeTitle : LOCTEXT("TreeSection", "Folders");
+			break;
+		case ESourcesSection::ReadOnlyTree:
+			Title = PinnedView ? PinnedView->GetDependenciesDisplayName() : FText::GetEmpty();
+			break;
+		}
+		const int32 SectionIndex = static_cast<int32>(Section);
+		if (SearchText.IsEmpty() || SectionIndex < 0 || SectionIndex >= static_cast<int32>(UE_ARRAY_COUNT(SectionMatchCounts)))
+		{
+			return Title;
+		}
+		return FText::Format(LOCTEXT("SectionWithMatches", "{0} ({1})"), Title, FText::AsNumber(SectionMatchCounts[SectionIndex]));
+	}
+
+	bool SContentSourceNavigationTree::HasTreeRows() const
+	{
+		return NavigationTreeRows.IsValid() && !NavigationTreeRows->GetRows().IsEmpty();
+	}
+
+	bool SContentSourceNavigationTree::IsSourcesRow(UE::Editor::DataStorage::RowHandle Row) const
+	{
+		return MakeArrayView(SectionRows).Contains(Row) || Storage->HasColumns<FContentSourceFavoriteColumn>(Row);
+	}
+
+	UE::Editor::DataStorage::RowHandle SContentSourceNavigationTree::GetTargetRow(UE::Editor::DataStorage::RowHandle Row) const
+	{
+		if (Storage->HasColumns<FContentSourceFavoriteColumn>(Row))
+		{
+			const FTypedElementRowReferenceColumn* Reference = Storage->GetColumn<FTypedElementRowReferenceColumn>(Row);
+			return Reference ? Reference->Row : UE::Editor::DataStorage::InvalidRowHandle;
+		}
+		return Row;
+	}
+
+	void SContentSourceNavigationTree::UpdateFavoriteRows()
+	{
+		const TSharedPtr<SNavigableContentView> PinnedView = View.Pin();
+		const bool bShowsFavorites = PinnedView && PinnedView->ShowsFavorites();
+		*FavoriteOrder = bShowsFavorites ? PinnedView->GetFavoriteEntryRows() : TArray<UE::Editor::DataStorage::RowHandle>();
+		UE::Editor::DataStorage::FRowHandleArray& Rows = FavoriteRowsNode->GetMutableRows();
+		Rows.Reset();
+		for (const UE::Editor::DataStorage::RowHandle Row : *FavoriteOrder)
+		{
+			Rows.Add(Row);
+		}
+		FavoriteRowsNode->MarkDirty();
+	}
+
+	void SContentSourceNavigationTree::UpdateSectionRows()
+	{
+		using namespace UE::Editor::DataStorage;
+
+		const TSharedPtr<SNavigableContentView> PinnedView = View.Pin();
+		if (!PinnedView || !PinnedView->GetHierarchy().IsSet())
+		{
+			return;
+		}
+		// A heading with a title always shows, so a read-only row never waits for its heading as a row with no parent above the
+		// headings. With no title, the read-only heading shows once there are read-only rows, and the other heading beside it. The
+		// Favorites and Dependencies settings hide their sections
+		const UE::Editor::ContentBrowser::FTableViewerInitParams::FHierarchyParams& Hierarchy = PinnedView->GetHierarchy().GetValue();
+		bool& bHasReadOnlyRows = bSectionHasRows[static_cast<int32>(ESourcesSection::ReadOnlyTree)];
+		bool& bHasOtherRows = bSectionHasRows[static_cast<int32>(ESourcesSection::Tree)];
+		bHasReadOnlyRows = false;
+		bHasOtherRows = false;
+		if (Storage->IsRowAvailable(PinnedView->GetRootLocation()))
+		{
+			Storage->ForEachRelationSubject(Hierarchy.NavigationHierarchy, PinnedView->GetRootLocation(), [this, &PinnedView, &bHasReadOnlyRows, &bHasOtherRows](RowHandle Row)
+			{
+				const bool bIsReadOnly = Storage->HasColumns<FReadOnlyNavigableRowTag>(Row);
+				bHasReadOnlyRows |= bIsReadOnly;
+				bHasOtherRows |= !bIsReadOnly && PinnedView->IsNavigableRow(Row);
+			});
+		}
+		const bool bShowsReadOnlyHeading = bHasReadOnlyRows || !Hierarchy.ReadOnlyTreeTitle.IsEmpty();
+		const bool bShowsSection[] = {
+			PinnedView->ShowsFavorites(),
+			bShowsReadOnlyHeading || !Hierarchy.TreeTitle.IsEmpty(),
+			bShowsReadOnlyHeading && PinnedView->ShowsDependencies() };
+		FRowHandleArray NewRows;
+		for (int32 SectionIndex = 0; SectionIndex < UE_ARRAY_COUNT(SectionRows); ++SectionIndex)
+		{
+			if (bShowsSection[SectionIndex])
+			{
+				NewRows.Add(SectionRows[SectionIndex]);
+			}
+		}
+		FRowHandleArray& Rows = SectionRowsNode->GetMutableRows();
+		if (!Rows.IsSame(NewRows))
+		{
+			Rows = MoveTemp(NewRows);
+			SectionRowsNode->MarkDirty();
+		}
 	}
 
 	void SContentSourceNavigationTree::SaveExpandedTreePaths(const SNavigableContentView& InView)
@@ -184,10 +586,14 @@ namespace TedsContentBrowser::Private
 			return SNullWidget::NullWidget;
 		}
 		bShowsAllFolder = PinnedView->ShowsAllFolder();
+		bShowsDependencies = PinnedView->ShowsDependencies();
+		HierarchyData = MakeShared<FSourcesTreeHierarchyData>(PinnedView->GetHierarchy()->NavigationHierarchy, PinnedView->GetRootLocation(),
+			MakeArrayView(SectionRows), bShowsAllFolder);
 		NavigationTreeRows = MakeNavigationTreeQueryStack(*PinnedView);
-		SAssignNew(NavigationTree, SHierarchyViewer, MakeShared<FRelationTypeHierarchyViewerData>(PinnedView->GetHierarchy()->NavigationHierarchy))
+		SAssignNew(NavigationTree, SHierarchyViewer, HierarchyData)
 			.AllNodeProvider(NavigationTreeRows)
 			.HeaderRowVisibility(EVisibility::Collapsed)
+			.ExternalScrollbar(TreeScrollBar)
 			.ExpanderPlacement(EHierarchyViewerExpanderPlacement::BeforeRowContent)
 			// The indent and the margin of the expander arrow of SPathView, the defaults of SExpanderArrow
 			.ExpanderIndentAmount(10.f)
@@ -227,8 +633,36 @@ namespace TedsContentBrowser::Private
 					}
 					const TSharedPtr<SHierarchyViewer> Tree = WeakTree.Pin();
 					return Tree && Tree->IsRowExpanded(Row);
+				}),
+			.IsNavigable = MakeShared<const TFunction<bool(RowHandle)>>([WeakView = View](RowHandle Row)
+				{
+					const TSharedPtr<SNavigableContentView> CurrentView = WeakView.Pin();
+					return CurrentView && CurrentView->IsNavigableRow(Row);
 				}) }).Commit();
-		PinnedView->BindContextMenu(NavigationTree.ToSharedRef());
+		// The menu of the items of the selected rows: the item of a favorite, and no heading
+		if (FWidgetContextMenuColumn* ContextMenuColumn = Storage->GetColumn<FWidgetContextMenuColumn>(NavigationTree->GetWidgetRowHandle()))
+		{
+			ContextMenuColumn->OnContextMenuOpening = MakeShared<FOnContextMenuOpening>();
+			ContextMenuColumn->OnContextMenuOpening->BindSPLambda(this, [this]() -> TSharedPtr<SWidget>
+			{
+				const TSharedPtr<SNavigableContentView> CurrentView = View.Pin();
+				if (!CurrentView || !NavigationTree)
+				{
+					return nullptr;
+				}
+				TArray<RowHandle, TInlineAllocator<8>> SelectedRows;
+				NavigationTree->ForEachSelectedRow([this, &SelectedRows](RowHandle Row)
+				{
+					const RowHandle Target = GetTargetRow(Row);
+					if (!MakeArrayView(SectionRows).Contains(Row) && Storage->IsRowAvailable(Target))
+					{
+						SelectedRows.AddUnique(Target);
+					}
+				});
+				return SelectedRows.IsEmpty() ? nullptr : CurrentView->MakeItemContextMenu(SelectedRows);
+			});
+		}
+		UE::Editor::DataStorage::TableViewerUtils::SetHighlightText(Storage, NavigationTree->GetWidgetRowHandle(), FText::FromString(SearchText));
 
 		// The tree shows one widget for each row, as STedsTileViewer shows its tiles, and not a widget for a column, because the
 		// navigable rows of a content source can have any columns
@@ -246,12 +680,13 @@ namespace TedsContentBrowser::Private
 		return NavigationTree.ToSharedRef();
 	}
 
-	TSharedRef<UE::Editor::DataStorage::QueryStack::IRowNode> SContentSourceNavigationTree::MakeNavigationTreeQueryStack(const SNavigableContentView& InView) const
+	TSharedRef<UE::Editor::DataStorage::QueryStack::IRowNode> SContentSourceNavigationTree::MakeNavigationTreeQueryStack(const SNavigableContentView& InView)
 	{
 		using namespace UE::Editor::DataStorage;
 
 		const UE::Editor::ContentBrowser::FTableViewerInitParams::FHierarchyParams& Hierarchy = InView.GetHierarchy().GetValue();
 		const RowHandle RootLocation = InView.GetRootLocation();
+		SearchMatchRows.Reset();
 		// IsDescendantOf with InvalidRowHandle matches every row, so a tree with no root shows no row. OnRootChanged builds the tree
 		// again when the root comes
 		if (!Storage->IsRowAssigned(RootLocation))
@@ -265,21 +700,97 @@ namespace TedsContentBrowser::Private
 					.Where(Hierarchy.NavigableConditions && Queries::IsDescendantOf(Hierarchy.NavigationHierarchy, RootLocation))
 					.Compile()),
 			QueryStack::FRowQueryResultsNode::ESyncActions::RefreshOnUpdate);
-		if (bShowsAllFolder && Storage->IsRowAssigned(RootLocation))
+		TArray<TSharedPtr<QueryStack::IRowNode>> Parts({ Rows, SectionRowsNode, FavoriteRowsNode });
+		if (bShowsAllFolder)
 		{
 			// The root, as the "All" folder of SPathView, above the rows below it
 			FRowHandleArray RootRow;
 			RootRow.Add(RootLocation);
-			Rows = MakeShared<QueryStack::FRowMergeNode>(
-				TArray<TSharedPtr<QueryStack::IRowNode>>({ Rows, MakeShared<QueryStack::FRowArrayNode>(MoveTemp(RootRow)) }),
-				QueryStack::FRowMergeNode::EMergeApproach::Unique);
+			Parts.Add(MakeShared<QueryStack::FRowArrayNode>(MoveTemp(RootRow)));
+		}
+		Rows = MakeShared<QueryStack::FRowMergeNode>(Parts, QueryStack::FRowMergeNode::EMergeApproach::Unique);
+		if (!bShowsDependencies)
+		{
+			// The Dependencies setting hides the rows of the read-only section
+			Rows = MakeShared<QueryStack::FRowFilterNode>(Storage, Rows,
+				[WeakThis = TWeakPtr<SContentSourceNavigationTree>(SharedThis(this))](Queries::TConstQueryContext<Queries::CurrentRowInfo> Context)
+				{
+					const TSharedPtr<SContentSourceNavigationTree> PinnedThis = WeakThis.Pin();
+					return !PinnedThis || PinnedThis->GetSection(Context.GetCurrentRow()) != ESourcesSection::ReadOnlyTree;
+				});
+		}
+		if (!SearchText.IsEmpty())
+		{
+			// The rows whose names hold the search, then their parents and their headings
+			const TSharedRef<QueryStack::IRowNode> Matches = MakeShared<QueryStack::FRowFilterNode>(Storage, Rows,
+				[WeakView = View, Storage = Storage, SectionRows = TArray<RowHandle>(MakeArrayView(SectionRows)), Text = SearchText](
+					Queries::TConstQueryContext<Queries::CurrentRowInfo> Context)
+				{
+					const TSharedPtr<SNavigableContentView> PinnedView = WeakView.Pin();
+					RowHandle Row = Context.GetCurrentRow();
+					if (!PinnedView || SectionRows.Contains(Row))
+					{
+						return false;
+					}
+					if (Storage->HasColumns<FContentSourceFavoriteColumn>(Row))
+					{
+						const FTypedElementRowReferenceColumn* Reference = Storage->GetColumn<FTypedElementRowReferenceColumn>(Row);
+						Row = Reference ? Reference->Row : InvalidRowHandle;
+					}
+					if (!Storage->IsRowAvailable(Row))
+					{
+						return false;
+					}
+					// A text with '/', such as "Creative/Devices", matches the end of the path. The name holds the last part of it, which
+					// is checked first, so few rows build their path
+					int32 SlashIndex = INDEX_NONE;
+					if (!Text.FindLastChar(TEXT('/'), SlashIndex))
+					{
+						return PinnedView->GetItemName(Row).Contains(Text);
+					}
+					const FString LastPart = Text.RightChop(SlashIndex + 1);
+					if (!PinnedView->GetItemName(Row).StartsWith(LastPart))
+					{
+						return false;
+					}
+					const FString Path = PinnedView->GetItemPath(Row);
+					const int32 MatchIndex = Path.Find(Text, ESearchCase::IgnoreCase, ESearchDir::FromEnd);
+					return MatchIndex != INDEX_NONE && Path.Len() - MatchIndex - Text.Len() < PinnedView->GetItemName(Row).Len() + 1;
+				});
+			SearchMatchRows = Matches;
+			Rows = MakeShared<QueryStack::FHierarchyAncestorsNode>(*Storage, HierarchyData, Matches);
 		}
 		// The tree is sorted again only when its rows change, because RefreshOnUpdate runs the query again only when a table
 		// of the query gains or loses a row. A folder row which changes its name in place keeps its old position until then. A new
 		// FReadOnlyNavigableRowTag moves the row to another table, which moves it in the rows, so it sorts again. The query runs again
 		// for each new row of its tables, and the sort of hundreds of thousands of folders takes seconds, so the same rows keep their order
 		Rows = MakeShared<TedsContentBrowser::Private::FChangedRowsNode>(Rows, FSimpleDelegate());
-		return MakeShared<QueryStack::FRowSortNode>(*Storage, Rows, MakeShared<FReadOnlyLastSorter>(InView.GetNameSorter()));
+		return MakeShared<QueryStack::FRowSortNode>(*Storage, Rows, MakeShared<FSourcesTreeSorter>(InView.GetNameSorter(), FavoriteOrder));
+	}
+
+	void SContentSourceNavigationTree::SetSearchText(const FString& Text)
+	{
+		const FString NewText = Text.TrimStartAndEnd();
+		const TSharedPtr<SNavigableContentView> PinnedView = View.Pin();
+		if (NewText == SearchText || !PinnedView || !NavigationTree)
+		{
+			return;
+		}
+		const bool bWasSearching = !SearchText.IsEmpty();
+		SearchText = NewText;
+		NavigationTreeRows = MakeNavigationTreeQueryStack(*PinnedView);
+		NavigationTree->SetQueryStack(NavigationTreeRows);
+		UE::Editor::DataStorage::TableViewerUtils::SetHighlightText(Storage, NavigationTree->GetWidgetRowHandle(), FText::FromString(SearchText));
+		if (bWasSearching && SearchText.IsEmpty())
+		{
+			// The rows open before the search stay open, and the others close again
+			for (const UE::Editor::DataStorage::RowHandle Row : SearchExpandedRows)
+			{
+				NavigationTree->SetRowExpansion(Row, false);
+			}
+			SearchExpandedRows.Reset();
+			SelectCurrentFoldersInTree();
+		}
 	}
 
 	void SContentSourceNavigationTree::RebuildNavigationTree()
@@ -296,14 +807,136 @@ namespace TedsContentBrowser::Private
 		{
 			PendingExpandedTreePaths.AddUnique(PinnedView->GetItemPath(PinnedView->GetRootLocation()));
 		}
+		for (TOptional<bool>& Synced : SyncedSectionExpansion)
+		{
+			Synced.Reset();
+		}
 		NavigationTreeBox->SetContent(MakeNavigationTree());
+	}
+
+	void SContentSourceNavigationTree::UpdatePinnedHeadings()
+	{
+		using namespace UE::Editor::DataStorage;
+
+		TArray<int32> NewTop;
+		TArray<int32> NewBottom;
+		const int32 NumRows = NavigationTree && TreeScrollBar ? NavigationTree->GetNumDisplayedRows() : 0;
+		if (NumRows > 0)
+		{
+			// The section and the displayed index of each heading. The rows have one height, so the scroll bar gives the shown rows
+			TArray<TPair<int32, int32>, TInlineAllocator<3>> Headings;
+			int32 Index = 0;
+			NavigationTree->ForEachDisplayedRow([this, &Headings, &Index](RowHandle Row, int32 Depth)
+			{
+				const int32 SectionIndex = Depth == 0 ? MakeArrayView(SectionRows).IndexOfByKey(Row) : INDEX_NONE;
+				if (SectionIndex != INDEX_NONE)
+				{
+					Headings.Emplace(SectionIndex, Index);
+				}
+				++Index;
+			});
+			const float FirstShown = TreeScrollBar->DistanceFromTop() * static_cast<float>(NumRows);
+			const float NumShown = TreeScrollBar->ThumbSizeFraction() * static_cast<float>(NumRows);
+			for (int32 Order = 0; Order < Headings.Num(); ++Order)
+			{
+				// Each pinned heading covers one row, so a heading pins once it reaches the headings pinned before or after it
+				const float Position = static_cast<float>(Headings[Order].Value) - FirstShown;
+				if (Position < static_cast<float>(Order))
+				{
+					NewTop.Add(Headings[Order].Key);
+				}
+				else if (Position > NumShown - static_cast<float>(Headings.Num() - Order))
+				{
+					NewBottom.Add(Headings[Order].Key);
+				}
+			}
+		}
+		auto UpdateStack = [this](const TSharedPtr<SVerticalBox>& Stack, TArray<int32>& Pinned, TArray<int32>&& NewPinned)
+		{
+			if (!Stack || Pinned == NewPinned)
+			{
+				return;
+			}
+			Pinned = MoveTemp(NewPinned);
+			Stack->ClearChildren();
+			for (const int32 SectionIndex : Pinned)
+			{
+				Stack->AddSlot()
+				.AutoHeight()
+				[
+					MakePinnedHeading(SectionIndex)
+				];
+			}
+		};
+		UpdateStack(TopHeadingStack, TopPinnedSections, MoveTemp(NewTop));
+		UpdateStack(BottomHeadingStack, BottomPinnedSections, MoveTemp(NewBottom));
+	}
+
+	TSharedRef<SWidget> SContentSourceNavigationTree::MakePinnedHeading(int32 SectionIndex)
+	{
+		using namespace UE::Editor::DataStorage;
+
+		const RowHandle SectionRow = SectionRows[SectionIndex];
+		const FSourcesTreeSectionColumn* Section = Storage->GetColumn<FSourcesTreeSectionColumn>(SectionRow);
+		if (!Section)
+		{
+			return SNullWidget::NullWidget;
+		}
+		return SNew(SBorder)
+			.BorderImage(FAppStyle::GetBrush("Brushes.Header"))
+			.Padding(FMargin(0.f, 0.f, 2.f, 0.f))
+			.Cursor(EMouseCursor::Hand)
+			.OnMouseButtonDown_Lambda([this, SectionRow](const FGeometry&, const FPointerEvent& MouseEvent)
+			{
+				if (MouseEvent.GetEffectingButton() != EKeys::LeftMouseButton || !NavigationTree)
+				{
+					return FReply::Unhandled();
+				}
+				NavigationTree->SetRowExpansion(SectionRow, !NavigationTree->IsRowExpanded(SectionRow));
+				NavigationTree->ScrollIntoView(SectionRow);
+				return FReply::Handled();
+			})
+			[
+				// The height of the heading row
+				SNew(SBox)
+				.HeightOverride(SourcesSectionHeadingHeight)
+				.VAlign(VAlign_Center)
+				[
+					SNew(SHorizontalBox)
+					// The arrow of the heading row, at the indent of SExpanderArrow
+					+ SHorizontalBox::Slot()
+					.AutoWidth()
+					.VAlign(VAlign_Center)
+					.Padding(0.f, 0.f, 2.f, 0.f)
+					[
+						SNew(SImage)
+						.Image_Lambda([this, SectionRow]()
+						{
+							return FAppStyle::GetBrush(NavigationTree && NavigationTree->IsRowExpanded(SectionRow) ? "TreeArrow_Expanded" : "TreeArrow_Collapsed");
+						})
+						.ColorAndOpacity(FSlateColor::UseSubduedForeground())
+					]
+					+ SHorizontalBox::Slot()
+					.AutoWidth()
+					.VAlign(VAlign_Center)
+					[
+						MakeSourcesSectionHeading(*Section)
+					]
+				]
+			];
 	}
 
 	void SContentSourceNavigationTree::OnShowSettingChanged()
 	{
 		const TSharedPtr<SNavigableContentView> PinnedView = View.Pin();
+		if (!PinnedView)
+		{
+			return;
+		}
+		UpdateFavoriteRows();
+		UpdateSectionRows();
 		// OnNavigableRowsChanged selects the current row once the tree has its new rows
-		if (PinnedView && PinnedView->ShowsAllFolder() != bShowsAllFolder)
+		if (PinnedView->ShowsAllFolder() != bShowsAllFolder || PinnedView->ShowsDependencies() != bShowsDependencies)
 		{
 			RebuildNavigationTree();
 		}
@@ -314,20 +947,26 @@ namespace TedsContentBrowser::Private
 		// The pending paths wait for their folders, such as while the root is not mapped yet, and stay for the next tree and the next view.
 		// The path of a removed folder stays too, so the folder opens again when a compile adds it back
 		TArray<FString> ExpandedPaths = PendingExpandedTreePaths;
-		if (NavigationTree.IsValid() && NavigationTreeRows.IsValid())
+		if (!NavigationTree.IsValid() || !NavigationTreeRows.IsValid())
 		{
-			for (const UE::Editor::DataStorage::RowHandle Row : NavigationTreeRows->GetRows())
+			return ExpandedPaths;
+		}
+		for (const UE::Editor::DataStorage::RowHandle Row : NavigationTreeRows->GetRows())
+		{
+			// A row which the search opened is not kept
+			if (IsSourcesRow(Row) || SearchExpandedRows.Contains(Row))
 			{
-				FString Path = NavigationTree->IsRowExpanded(Row) ? InView.GetItemPath(Row) : FString();
-				// The names of a content source can be case-sensitive, and FString == is not
-				const bool bIsNewPath = !Path.IsEmpty() && !ExpandedPaths.ContainsByPredicate([&Path](const FString& ExpandedPath)
-				{
-					return ExpandedPath.Equals(Path, ESearchCase::CaseSensitive);
-				});
-				if (bIsNewPath)
-				{
-					ExpandedPaths.Add(MoveTemp(Path));
-				}
+				continue;
+			}
+			FString Path = NavigationTree->IsRowExpanded(Row) ? InView.GetItemPath(Row) : FString();
+			// The names of a content source can be case-sensitive, and FString == is not
+			const bool bIsNewPath = !Path.IsEmpty() && !ExpandedPaths.ContainsByPredicate([&Path](const FString& ExpandedPath)
+			{
+				return ExpandedPath.Equals(Path, ESearchCase::CaseSensitive);
+			});
+			if (bIsNewPath)
+			{
+				ExpandedPaths.Add(MoveTemp(Path));
 			}
 		}
 		return ExpandedPaths;
@@ -338,9 +977,10 @@ namespace TedsContentBrowser::Private
 		using namespace UE::Editor::DataStorage;
 
 		const TSharedPtr<SNavigableContentView> PinnedView = View.Pin();
-		if (PinnedView && !PendingExpandedTreePaths.IsEmpty() && NavigationTreeRows.IsValid() && !NavigationTreeRows->GetRows().IsEmpty())
+		UpdateSectionRows();
+		if (PinnedView && !PendingExpandedTreePaths.IsEmpty() && HasTreeRows())
 		{
-			// Keeps each path which the content source did not add yet for a later update
+			// Keeps each path which the content source did not add yet, or which the tree does not show yet, for a later update
 			PendingExpandedTreePaths.RemoveAll([this, &PinnedView](const FString& Path)
 			{
 				// FindItemByPath also finds a folder with another case, which is another folder in a content source with case-sensitive names
@@ -353,6 +993,29 @@ namespace TedsContentBrowser::Private
 				return true;
 			});
 		}
+		if (!SearchText.IsEmpty() && NavigationTreeRows)
+		{
+			// Each row which the search shows is open, so the matches show below their parents
+			FMemory::Memzero(SectionMatchCounts);
+			for (const RowHandle Row : NavigationTreeRows->GetRows())
+			{
+				if (!NavigationTree->IsRowExpanded(Row))
+				{
+					NavigationTree->SetRowExpansion(Row, true);
+					SearchExpandedRows.Add(Row);
+				}
+			}
+			if (SearchMatchRows)
+			{
+				for (const RowHandle Row : SearchMatchRows->GetRows())
+				{
+					if (const TOptional<ESourcesSection> Section = GetSection(Row))
+					{
+						++SectionMatchCounts[static_cast<int32>(Section.GetValue())];
+					}
+				}
+			}
+		}
 		if (PinnedView)
 		{
 			PinnedView->OnNavigableRowsChanged();
@@ -363,26 +1026,74 @@ namespace TedsContentBrowser::Private
 
 	void SContentSourceNavigationTree::OnNavigationTreeSelectionChanged(UE::Editor::DataStorage::RowHandle Row, ESelectInfo::Type SelectInfo)
 	{
+		using namespace UE::Editor::DataStorage;
+
 		const TSharedPtr<SNavigableContentView> PinnedView = View.Pin();
 		if (bSuppressTreeSelectionNavigation || !PinnedView)
 		{
 			return;
 		}
-		TArray<UE::Editor::DataStorage::RowHandle> SelectedRows;
-		NavigationTree->ForEachSelectedRow([&SelectedRows](UE::Editor::DataStorage::RowHandle SelectedRow)
+		TArray<RowHandle> Folders;
+		TArray<RowHandle> SelectedItems;
+		TArray<RowHandle> SelectedSections;
+		NavigationTree->ForEachSelectedRow([&](RowHandle SelectedRow)
 		{
-			SelectedRows.Add(SelectedRow);
+			if (MakeArrayView(SectionRows).Contains(SelectedRow))
+			{
+				SelectedSections.Add(SelectedRow);
+				return;
+			}
+			const RowHandle Target = GetTargetRow(SelectedRow);
+			if (!Storage->IsRowAvailable(Target))
+			{
+				return;
+			}
+			// A favorite item goes to its folder, with the item selected, as a click on it in the Favorites list of SContentBrowser
+			if (Target != SelectedRow && !PinnedView->IsNavigableRow(Target))
+			{
+				if (PinnedView->IsListedInFolder(Target))
+				{
+					Folders.AddUnique(Storage->GetRelationObject(PinnedView->GetHierarchy()->NavigationHierarchy, Target));
+					SelectedItems.AddUnique(Target);
+				}
+				return;
+			}
+			Folders.AddUnique(Target);
 		});
+		// A click on a heading opens or closes its section
+		if (!SelectedSections.IsEmpty())
+		{
+			TGuardValue<bool> SelectionGuard(bSuppressTreeSelectionNavigation, true);
+			for (const RowHandle SectionRow : SelectedSections)
+			{
+				NavigationTree->SetSelection(SectionRow, /*bSelected=*/ false, ESelectInfo::Direct);
+				if (SectionRow == Row)
+				{
+					NavigationTree->SetRowExpansion(SectionRow, !NavigationTree->IsRowExpanded(SectionRow));
+				}
+			}
+		}
 		// The view keeps its folders while a Ctrl+click deselects the last selected one
-		if (!SelectedRows.IsEmpty())
+		if (Folders.IsEmpty())
+		{
+			return;
+		}
+		PinnedView->TurnOffFiltersHidingRows(SelectedItems);
 		{
 			TGuardValue<bool> NavigationGuard(bIsNavigatingFromTree, true);
-			PinnedView->NavigateToFolders(PinnedView->KeepCurrentFoldersFirst(SelectedRows));
+			PinnedView->NavigateToFolders(PinnedView->KeepCurrentFoldersFirst(Folders));
+		}
+		if (!SelectedItems.IsEmpty())
+		{
+			PinnedView->ClearSelection();
+			PinnedView->SelectRowsOnNextTick(MoveTemp(SelectedItems));
 		}
 	}
 
 	void SContentSourceNavigationTree::SelectCurrentFoldersInTree()
 	{
+		using namespace UE::Editor::DataStorage;
+
 		const TSharedPtr<SNavigableContentView> PinnedView = View.Pin();
 		if (!PinnedView || !NavigationTree.IsValid() || PinnedView->GetCurrentFolders().IsEmpty())
 		{
@@ -391,8 +1102,8 @@ namespace TedsContentBrowser::Private
 
 		TGuardValue<bool> SelectionGuard(bSuppressTreeSelectionNavigation, true);
 
-		const TArray<UE::Editor::DataStorage::RowHandle>& CurrentFolders = PinnedView->GetCurrentFolders();
-		const UE::Editor::DataStorage::RowHandle RootLocation = PinnedView->GetRootLocation();
+		const TArray<RowHandle>& CurrentFolders = PinnedView->GetCurrentFolders();
+		const RowHandle RootLocation = PinnedView->GetRootLocation();
 		const bool bShowAllFolder = PinnedView->ShowsAllFolder();
 		// The parents of the current folders open once for each change of the folders or of their paths. A parent closed by the user
 		// therefore stays closed when the rows of the tree change, a moved folder shows in its new parent, and a folder which a compile
@@ -412,21 +1123,35 @@ namespace TedsContentBrowser::Private
 				{
 					return Path.Equals(OtherPath, ESearchCase::CaseSensitive);
 				});
-		if (NavigationTreeRows.IsValid() && !NavigationTreeRows->GetRows().IsEmpty())
+		if (HasTreeRows())
 		{
 			ParentsExpandedFolders = CurrentFolders;
 			ParentsExpandedFolderPaths = MoveTemp(CurrentFolderPaths);
 		}
+		// A selected favorite of a current folder stays selected in place of the folder, so a click on a favorite keeps it selected
+		TArray<RowHandle> KeptFavorites;
+		NavigationTree->ForEachSelectedRow([this, &CurrentFolders, &KeptFavorites](RowHandle SelectedRow)
+		{
+			if (SelectedRow != GetTargetRow(SelectedRow) && CurrentFolders.Contains(GetTargetRow(SelectedRow)))
+			{
+				KeptFavorites.Add(SelectedRow);
+			}
+		});
 		// SetSelection does not deselect the previous folder, which would then show as selected instead of as a parent
 		NavigationTree->ClearSelection();
-		for (const UE::Editor::DataStorage::RowHandle Folder : CurrentFolders)
+		for (const RowHandle Favorite : KeptFavorites)
+		{
+			NavigationTree->SetSelection(Favorite, /*bSelected=*/ true, ESelectInfo::Direct);
+		}
+		for (const RowHandle Folder : CurrentFolders)
 		{
 			// The root is in the tree only as the All folder
-			if (Folder == RootLocation && !bShowAllFolder)
+			const bool bHasSelectedFavorite = KeptFavorites.ContainsByPredicate([this, Folder](RowHandle Favorite) { return GetTargetRow(Favorite) == Folder; });
+			if ((Folder == RootLocation && !bShowAllFolder) || bHasSelectedFavorite)
 			{
 				continue;
 			}
-			const TArray<UE::Editor::DataStorage::RowHandle> Path = PinnedView->BuildPathFromRoot(Folder);
+			const TArray<RowHandle> Path = PinnedView->BuildPathFromRoot(Folder);
 			if (bExpandsParents && Path.Num() > (bShowAllFolder ? 1 : 2))
 			{
 				NavigationTree->ExpandWithParents(Path[Path.Num() - 2]);
@@ -441,3 +1166,5 @@ namespace TedsContentBrowser::Private
 		}
 	}
 }
+
+#undef LOCTEXT_NAMESPACE

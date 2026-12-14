@@ -491,6 +491,25 @@ namespace UE::Editor::ContentBrowser
 		return ActiveContentSource == InContentSource;
 	}
 
+	FName SContentSourcesView::GetActiveContentSourceName() const
+	{
+		return (!bIsLegacyContentSourceActive && ActiveContentSource) ? ActiveContentSource->GetName() : NAME_None;
+	}
+
+	bool SContentSourcesView::ActivateContentSource(FName ContentSourceName)
+	{
+		const TSharedRef<IContentSource>* Found = ContentSources.FindByPredicate(
+			[ContentSourceName](const TSharedRef<IContentSource>& Source) { return Source->GetName() == ContentSourceName; });
+		if (!Found)
+		{
+			return false;
+		}
+		// A copy, as activating can change ContentSources
+		const TSharedRef<IContentSource> ContentSource = *Found;
+		ActivateContentSource(ContentSource);
+		return true;
+	}
+
 	bool SContentSourcesView::SyncToRows(FName ContentSourceName, TConstArrayView<UE::Editor::DataStorage::RowHandle> Rows)
 	{
 		using namespace UE::Editor::DataStorage;

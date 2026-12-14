@@ -387,7 +387,9 @@ void FVerseContentSource::GetAssetViewInitParams(UE::Editor::ContentBrowser::FTa
 			OutInitParams.Hierarchy->NavigationHierarchy = ParentRelation.GetValue();
 			OutInitParams.Hierarchy->NavigableConditions = VerseContentBrowser::MakeFolderConditions();
 			Tie(OutInitParams.Hierarchy->RootLocationDomain, OutInitParams.Hierarchy->RootLocationKey) = GetVersePathRootMapping();
-			OutInitParams.Hierarchy->TreeTitle = LOCTEXT("DomainsHeader", "Domains");
+			// The domains of the project, then the read-only domains which it depends on
+			OutInitParams.Hierarchy->TreeTitle = LOCTEXT("MyModulesHeader", "My Modules");
+			OutInitParams.Hierarchy->ReadOnlyTreeTitle = LOCTEXT("DependenciesHeader", "Dependencies");
 			OutInitParams.Hierarchy->NavigableRowColor = FStyleColors::AccentBlue;
 			OutInitParams.Hierarchy->RootDisplayName = LOCTEXT("DomainsHeader", "Domains");
 			OutInitParams.Hierarchy->NavigableRowsDisplayName = LOCTEXT("ModulesName", "Modules");

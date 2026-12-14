@@ -940,6 +940,12 @@ public:
 	/** Docks the current content browser drawer as a tabbed content browser in a layout */
 	virtual void DockContentBrowserDrawer() = 0;
 
+	/** Returns true if InstanceName is the content browser of the content drawer, which DockContentBrowserDrawer docks */
+	UE_INTERNAL virtual bool IsContentBrowserDrawer(FName InstanceName) const
+	{
+		return false;
+	}
+
 	/** Factory delegate that instantiates a content source  */
 	DECLARE_DELEGATE_RetVal(TSharedRef<UE::Editor::ContentBrowser::IContentSource>, FContentSourceFactory)
 

@@ -1120,6 +1120,11 @@ void FContentBrowserSingleton::ExtendContentBrowserTabContextMenu(FMenuBuilder& 
 }
 
 
+bool FContentBrowserSingleton::IsContentBrowserDrawer(FName InstanceName) const
+{
+	return InstanceName == ContentBrowserDrawerInstanceName;
+}
+
 bool FContentBrowserSingleton::IsLocked(const FName& InstanceName) const
 {
 	// First try all the open browsers, as their locked state might be newer than the configs

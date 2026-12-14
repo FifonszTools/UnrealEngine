@@ -1695,7 +1695,15 @@ void SContentBrowser::CopySettingsFromBrowser(TSharedPtr<SContentBrowser> OtherB
 
 		LoadSettings(InstanceNameToCopyFrom);
 	}
-	
+	// Shows the content source of the other browser, such as the drawer which docks in the layout
+	if (OtherBrowser && OtherBrowser->ContentSourcesContainer)
+	{
+		const FName ContentSourceName = OtherBrowser->ContentSourcesContainer->GetActiveContentSourceName();
+		if (!ContentSourceName.IsNone())
+		{
+			ContentSourcesContainer->ActivateContentSource(ContentSourceName);
+		}
+	}
 }
 
 FReply SContentBrowser::OnKeyDown( const FGeometry& MyGeometry, const FKeyEvent& InKeyEvent )

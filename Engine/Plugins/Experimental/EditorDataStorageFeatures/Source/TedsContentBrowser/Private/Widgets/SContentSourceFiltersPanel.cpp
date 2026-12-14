@@ -8,6 +8,7 @@
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "InputCoreTypes.h"
+#include "SContentSourcePillBar.h"
 #include "SNavigableContentView.h"
 #include "Styling/AppStyle.h"
 #include "Widgets/Images/SImage.h"
@@ -55,6 +56,12 @@ namespace TedsContentBrowser::Private
 			.FillHeight(1.f)
 			[
 				SNew(SScrollBox)
+				// The pills, then the filters
+				+ SScrollBox::Slot()
+				[
+					SNew(SContentSourcePillBar, InSearch)
+					.bVertical(true)
+				]
 				+ SScrollBox::Slot()
 				[
 					SAssignNew(FilterList, SVerticalBox)
@@ -273,6 +280,22 @@ namespace TedsContentBrowser::Private
 		PinnedSearch->InvertSearchBadge(BadgeIndex);
 	}
 
+	static void TurnOffPills(FContentSourceSearch& InSearch)
+	{
+		TArray<int32> ActivePillIds;
+		for (const FSearchPill& Pill : InSearch.GetSearchPills())
+		{
+			if (Pill.bIsActive)
+			{
+				ActivePillIds.Add(Pill.Id);
+			}
+		}
+		for (const int32 PillId : ActivePillIds)
+		{
+			InSearch.ToggleSearchPill(PillId);
+		}
+	}
+
 	void SContentSourceFiltersPanel::ShowOnlyFilter(const FString& Query)
 	{
 		const TSharedPtr<FContentSourceSearch> PinnedSearch = Search.Pin();
@@ -288,6 +311,7 @@ namespace TedsContentBrowser::Private
 				PinnedSearch->ToggleSearchBadge(BadgeIndex);
 			}
 		}
+		TurnOffPills(*PinnedSearch);
 		TurnOnFilter(Query);
 	}
 
@@ -305,6 +329,7 @@ namespace TedsContentBrowser::Private
 				PinnedSearch->ToggleSearchBadge(BadgeIndex);
 			}
 		}
+		TurnOffPills(*PinnedSearch);
 	}
 
 	TSharedPtr<SWidget> SContentSourceFiltersPanel::MakeFilterContextMenu(const FString& Query)

@@ -88,6 +88,7 @@ TSharedPtr<SWidget> FContentBrowserAssetViewWidgetConstructor::CreateWidget(UE::
 				.NameColumn(InitParams.NameColumn)
 				.ShowViewSettings(InitParams.bShowViewSettings)
 				.SettingsName(SettingsName)
+				.ContentBrowserName(ContentBrowserName)
 				.CellWidgetPurpose(InitParams.CellWidgetPurpose)
 				.TileWidgetPurpose(InitParams.TileWidgetPurpose)
 				.Storage(DataStorage)

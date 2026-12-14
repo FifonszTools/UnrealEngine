@@ -138,6 +138,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	virtual TSharedPtr<SWidget> GetActiveFilterContainer() override;
 	virtual EFilterBarLayout GetFilterLayout() override;
 	virtual void DockContentBrowserDrawer() override;
+	virtual bool IsContentBrowserDrawer(FName InstanceName) const override;
 	virtual void RegisterContentSourceFactory(const FName& InContentSourceName, const FContentSourceFactory& InContentSourceFactory) override;
 	virtual void RegisterContentSourceFactory(const FName& InContentSourceName, const FContentSourceFactory& InContentSourceFactory, int32 InSortOrder) override;
 	virtual void UnregisterContentSourceFactory(const FName& InContentSourceName) override;

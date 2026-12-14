@@ -26,26 +26,31 @@
 #include "ITedsTableViewer.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/Guid.h"
+#include "Input/HittestGrid.h"
 #include "Misc/ScopeExit.h"
 #include "Styling/AppStyle.h"
 #include "TedsQueryStackExecutor.h"
 #include "TedsQueryStackInterfaces.h"
+#include "TedsRowArrayNode.h"
 #include "TedsRowSortNode.h"
 #include "Columns/SlateDelegateColumns.h"
 #include "NavigableContentViewTestWidgets.h"
 #include "Palettes/ContentSourcePalettes.h"
 #include "QueryStack/AllLevelQueryResultsNode.h"
 #include "QueryStack/RowSearchNode.h"
-#include "Sidebar/SSidebar.h"
 #include "Settings/ContentBrowserSettings.h"
-#include "Sidebar/SSidebarContainer.h"
 #include "Widgets/ContentBrowserItemWidgetFactory.h"
+#include "Widgets/Input/SCheckBox.h"
+#include "Widgets/Layout/SSplitter.h"
+#include "Widgets/NavigationTreeRowWidget.h"
 #include "Widgets/ContentSourceFavorites.h"
 #include "Widgets/ContentSourceSearch.h"
 #include "Widgets/NavigableContentViewSettings.h"
 #include "Widgets/SContentSourceDetailsPanel.h"
-#include "Widgets/SContentSourceFavoritesList.h"
+#include "Widgets/SRowToolTip.h"
+#include "Widgets/SContentSourceFilterPopover.h"
 #include "Widgets/SContentSourceNavigationTree.h"
+#include "Widgets/SContentSourcePillBar.h"
 #include "Widgets/SContentSourceSearchBox.h"
 #include "Widgets/SContentSourceFiltersPanel.h"
 #include "Widgets/SContentSourceSearchPanel.h"
@@ -269,6 +274,8 @@ namespace TedsContentBrowser::Tests
 			Hierarchy.NavigableConditions = MoveTemp(NavigableConditions);
 			Hierarchy.RootLocationDomain = RootDomain;
 			Hierarchy.RootLocationKey = FMapKey(RootKey);
+			Hierarchy.TreeTitle = TreeTitle;
+			Hierarchy.ReadOnlyTreeTitle = ReadOnlyTreeTitle;
 
 			TFunction<bool(RowHandle)> ExcludedItems;
 			if (!HiddenLabels.IsEmpty())
@@ -313,6 +320,10 @@ namespace TedsContentBrowser::Tests
 
 		// True if the views of MakeView have a navigation tree, as the Verse content source, and false for a flat view, as Fab
 		bool bHasNavigationTree = true;
+
+		// The headings of the navigation tree of the views of MakeView. Empty uses the default titles
+		FText TreeTitle;
+		FText ReadOnlyTreeTitle;
 
 		ICoreProvider& Storage;
 		RowHandle Root = InvalidRowHandle;
@@ -425,12 +436,6 @@ BEGIN_DEFINE_SPEC(FNavigableContentViewSpec, "Editor.TedsContentBrowser.Navigabl
 		return bIsTagged;
 	}
 
-	// Returns the Favorites list of View, which the default constructor of the Favorites purpose built
-	static TSharedPtr<TedsContentBrowser::Private::SContentSourceFavoritesList> GetFavoritesList(const SNavigableContentView& View)
-	{
-		return StaticCastSharedPtr<TedsContentBrowser::Private::SContentSourceFavoritesList>(View.FavoritesPanel.Pin());
-	}
-
 	// Returns the details panel of View, which the default constructor of the details purpose built
 	static TSharedPtr<TedsContentBrowser::Private::SContentSourceDetailsPanel> GetDetailsPanel(const SNavigableContentView& View)
 	{
@@ -447,16 +452,23 @@ BEGIN_DEFINE_SPEC(FNavigableContentViewSpec, "Editor.TedsContentBrowser.Navigabl
 		return StaticCastSharedPtr<TedsContentBrowser::Private::SContentSourceSearchPanel>(View.SearchPanel.Pin());
 	}
 
-	// Docks or undocks the Details drawer of View, as the menu of its tab does
+	// Shows or hides the details panel of View, as its toolbar toggle and its Settings menu do
 	static void ShowDetailsPanel(SNavigableContentView& View, bool bShow = true)
 	{
-		View.RightSidebar->SetDrawerDocked(TEXT("Details"), bShow);
+		View.SetShowSetting(View.bShowDetailsPanel, bShow);
 	}
 
-	// Docks or undocks the Filters drawer of View
+	// Shows the Filters panel of View, or the badges, as the Filter Display of its Settings menu does
 	static void ShowFiltersPanel(SNavigableContentView& View, bool bShow = true)
 	{
-		View.LeftSidebar->SetDrawerDocked(TEXT("Filters"), bShow);
+		View.SetFiltersVertical(bShow);
+	}
+
+	// Returns true if the slot SlotIndex of Splitter is visible, after a prepass of View, which reads the bound visibilities again
+	static bool IsSplitterSlotVisible(SNavigableContentView& View, const TSharedPtr<SSplitter>& Splitter, int32 SlotIndex)
+	{
+		View.SlatePrepass(1.f);
+		return Splitter && Splitter->GetChildren()->GetChildAt(SlotIndex)->GetVisibility().IsVisible();
 	}
 
 #if UE_SLATE_WITH_DYNAMIC_INVALIDATION
@@ -500,7 +512,7 @@ BEGIN_DEFINE_SPEC(FNavigableContentViewSpec, "Editor.TedsContentBrowser.Navigabl
 	}
 #endif
 
-	// Ticks View at Size, which sets the place of its drawers
+	// Ticks View at Size, which sets the place of its details
 	static void TickViewAtSize(SNavigableContentView& View, const FVector2f& Size)
 	{
 		View.Tick(FGeometry::MakeRoot(Size, FSlateLayoutTransform()), 0.0, 0.f);
@@ -554,6 +566,73 @@ BEGIN_DEFINE_SPEC(FNavigableContentViewSpec, "Editor.TedsContentBrowser.Navigabl
 			UE::Editor::DataStorage::QueryStack::FExplicitUpdateExecutor("NavigableContentViewTestExecutor", Tree->NavigationTreeRows.ToSharedRef()).Update();
 		}
 		return Tree;
+	}
+
+	// Updates the rows of Tree until IsDone returns true, for at most 5 seconds, as the sort runs on worker threads over several updates.
+	// Returns the last result of IsDone
+	static bool UpdateTreeUntil(const TSharedPtr<TedsContentBrowser::Private::SContentSourceNavigationTree>& Tree, TFunctionRef<bool()> IsDone)
+	{
+		if (!Tree || !Tree->NavigationTreeRows)
+		{
+			return false;
+		}
+		UE::Editor::DataStorage::QueryStack::FExplicitUpdateExecutor Executor("NavigableContentViewTestExecutor", Tree->NavigationTreeRows.ToSharedRef());
+		const double StartSeconds = FPlatformTime::Seconds();
+		while (!IsDone() && FPlatformTime::Seconds() - StartSeconds < 5.0)
+		{
+			Executor.Update();
+		}
+		return IsDone();
+	}
+
+	// Updates the rows of Tree until it holds each of Rows. Returns true once it holds them
+	static bool UpdateTreeUntilItHolds(const TSharedPtr<TedsContentBrowser::Private::SContentSourceNavigationTree>& Tree, TConstArrayView<UE::Editor::DataStorage::RowHandle> Rows)
+	{
+		return UpdateTreeUntil(Tree, [&Tree, Rows]()
+		{
+			for (const UE::Editor::DataStorage::RowHandle Row : Rows)
+			{
+				if (!Tree->NavigationTreeRows->GetRows().Contains(Row))
+				{
+					return false;
+				}
+			}
+			return true;
+		});
+	}
+
+	// Returns the texts of the STextBlocks inside Widget, with their colors
+	static TMap<FString, FSlateColor> FindTextColors(const TSharedRef<SWidget>& Widget)
+	{
+		TMap<FString, FSlateColor> TextColors;
+		TFunction<void(const TSharedRef<SWidget>&)> FindTexts = [&TextColors, &FindTexts](const TSharedRef<SWidget>& Current)
+		{
+			if (Current->GetType() == FName("STextBlock"))
+			{
+				const TSharedRef<STextBlock> TextBlock = StaticCastSharedRef<STextBlock>(Current);
+				TextColors.Add(TextBlock->GetText().ToString(), TextBlock->GetColorAndOpacity());
+			}
+			FChildren* Children = Current->GetChildren();
+			for (int32 Index = 0; Children && Index < Children->Num(); ++Index)
+			{
+				FindTexts(Children->GetChildAt(Index));
+			}
+		};
+		FindTexts(Widget);
+		return TextColors;
+	}
+
+	// Ticks Tree as a window does, so it makes the widgets of its rows and syncs the expansion of its headings with the view
+	static void TickNavigationTree(const TSharedPtr<TedsContentBrowser::Private::SContentSourceNavigationTree>& Tree)
+	{
+		const TSharedRef<SWidget> TreeWidget = Tree->AsShared();
+		const FGeometry Geometry = FGeometry::MakeRoot(FVector2f(400.f, 400.f), FSlateLayoutTransform());
+		for (int32 Tick = 0; Tick < 4; ++Tick)
+		{
+			FTSTicker::GetCoreTicker().Tick(0.f);
+			TreeWidget->SlatePrepass(1.f);
+			TickWidgetTree(TreeWidget, Geometry);
+		}
 	}
 
 	// Updates the query stack of the view until its search and its name sort end, as UpdateNode of TedsRowSortNodeTests.cpp updates a
@@ -623,21 +702,17 @@ BEGIN_DEFINE_SPEC(FNavigableContentViewSpec, "Editor.TedsContentBrowser.Navigabl
 		return SearchPanel ? SearchPanel->SearchBox : nullptr;
 	}
 
-	// Returns the queries of the badges which the search box of View shows
+	// Returns the queries of the badges which the pill row of View shows
 	TArray<FString> GetBadgeQueries(const SNavigableContentView& View)
 	{
-		TArray<FString> Queries;
-		const TSharedPtr<TedsContentBrowser::Private::SContentSourceSearchBox> SearchBox = GetSearchBox(View);
-		if (!SearchBox)
+		const TSharedPtr<TedsContentBrowser::Private::SContentSourceSearchPanel> SearchPanel = GetSearchPanel(View);
+		if (!SearchPanel || !SearchPanel->PillBar)
 		{
-			AddError(TEXT("The view has no search box"));
-			return Queries;
+			AddError(TEXT("The view has no pill row"));
+			return {};
 		}
-		for (const TedsContentBrowser::Private::FSearchBoxBadge& Badge : SearchBox->GetBadges())
-		{
-			Queries.Add(Badge.Query);
-		}
-		return Queries;
+		TestTrue(TEXT("The search box shows no badge"), SearchPanel->SearchBox->GetBadges().IsEmpty());
+		return SearchPanel->ShowsPills() ? SearchPanel->PillBar->ShownBadgeQueries : TArray<FString>();
 	}
 
 	// Removes the settings which a view saved under SettingsName
@@ -961,65 +1036,32 @@ void FNavigableContentViewSpec::Define()
 
 	Describe("Names", [this]()
 	{
-		It("ShowsTheReadOnlyFoldersOfTheTreeLastWithSubduedNames", [this]()
+		It("ShowsTheReadOnlyFoldersInTheirOwnSectionWithSubduedNames", [this]()
 		{
+			using ESourcesSection = SNavigableContentView::ESourcesSection;
 			const RowHandle Apple = Fixture->AddFolder(TEXT("Apple"), Fixture->Root);
+			const RowHandle Seed = Fixture->AddFolder(TEXT("Seed"), Apple);
 			const RowHandle Beet = Fixture->AddFolder(TEXT("Beet"), Fixture->Root);
 			const RowHandle Corn = Fixture->AddFolder(TEXT("Corn"), Fixture->Root);
 			Storage->AddColumn<FReadOnlyNavigableRowTag>(Apple);
 			const TSharedRef<SNavigableContentView> View = Fixture->MakeView();
 			const TSharedPtr<TedsContentBrowser::Private::SContentSourceNavigationTree> Tree = GetUpdatedNavigationTree(*View);
-			if (!TestTrue(TEXT("The view has a navigation tree"), Tree.IsValid() && Tree->NavigationTree.IsValid() && Tree->NavigationTreeRows.IsValid()))
+			if (!TestTrue(TEXT("The tree shows every folder"), UpdateTreeUntilItHolds(Tree, { Apple, Seed, Beet, Corn })))
 			{
 				return;
 			}
-			// The sort runs on worker threads over several updates
-			auto GetFolderOrder = [&Tree, Apple, Beet, Corn]()
-			{
-				TArray<RowHandle> Order;
-				for (const RowHandle Row : Tree->NavigationTreeRows->GetRows())
-				{
-					if (Row == Apple || Row == Beet || Row == Corn)
-					{
-						Order.Add(Row);
-					}
-				}
-				return Order;
-			};
-			const TArray<RowHandle> ExpectedOrder({ Beet, Corn, Apple });
-			QueryStack::FExplicitUpdateExecutor Executor("NavigableContentViewTestExecutor", Tree->NavigationTreeRows.ToSharedRef());
-			const double StartSeconds = FPlatformTime::Seconds();
-			while (GetFolderOrder() != ExpectedOrder && FPlatformTime::Seconds() - StartSeconds < 5.0)
-			{
-				Executor.Update();
-			}
-			TestEqual(TEXT("The read-only folder after the others"), GetFolderOrder(), ExpectedOrder);
+			TestTrue(TEXT("The read-only folder in the read-only section"), Tree->GetSection(Apple) == ESourcesSection::ReadOnlyTree);
+			TestTrue(TEXT("The folder in it in the read-only section"), Tree->GetSection(Seed) == ESourcesSection::ReadOnlyTree);
+			TestTrue(TEXT("The other folders in the first section"), Tree->GetSection(Beet) == ESourcesSection::Tree && Tree->GetSection(Corn) == ESourcesSection::Tree);
+			Tree->OnNavigableRowsChanged();
+			TestTrue(TEXT("Both headings show"), UpdateTreeUntilItHolds(Tree, { Tree->SectionRows[static_cast<int32>(ESourcesSection::Tree)],
+				Tree->SectionRows[static_cast<int32>(ESourcesSection::ReadOnlyTree)] }));
 
 			// The tree makes the widget of a row on a tick with a size
-			Tree->OnNavigableRowsChanged();
-			const TSharedRef<SWidget> TreeWidget = Tree->NavigationTree->AsWidget();
-			const FGeometry Geometry = FGeometry::MakeRoot(FVector2f(400.f, 400.f), FSlateLayoutTransform());
-			for (int32 Tick = 0; Tick < 4; ++Tick)
-			{
-				FTSTicker::GetCoreTicker().Tick(0.f);
-				TreeWidget->SlatePrepass(1.f);
-				TickWidgetTree(TreeWidget, Geometry);
-			}
-			TMap<FString, FSlateColor> LabelColors;
-			TFunction<void(const TSharedRef<SWidget>&)> FindLabels = [&LabelColors, &FindLabels](const TSharedRef<SWidget>& Widget)
-			{
-				if (Widget->GetType() == FName("STextBlock"))
-				{
-					const TSharedRef<STextBlock> TextBlock = StaticCastSharedRef<STextBlock>(Widget);
-					LabelColors.Add(TextBlock->GetText().ToString(), TextBlock->GetColorAndOpacity());
-				}
-				FChildren* Children = Widget->GetChildren();
-				for (int32 Index = 0; Children && Index < Children->Num(); ++Index)
-				{
-					FindLabels(Children->GetChildAt(Index));
-				}
-			};
-			FindLabels(TreeWidget);
+			TickNavigationTree(Tree);
+			const TMap<FString, FSlateColor> LabelColors = FindTextColors(Tree->AsShared());
+			TestTrue(TEXT("The heading of the read-only folders"), LabelColors.Contains(TEXT("READ-ONLY")));
+			TestTrue(TEXT("The heading of the other folders"), LabelColors.Contains(TEXT("FOLDERS")));
 			const FSlateColor* AppleColor = LabelColors.Find(TEXT("Apple"));
 			const FSlateColor* BeetColor = LabelColors.Find(TEXT("Beet"));
 			TestTrue(TEXT("The tree shows the labels"), AppleColor && BeetColor);
@@ -1029,6 +1071,337 @@ void FNavigableContentViewSpec::Define()
 			}
 			TestTrue(TEXT("The read-only folder in the subdued foreground"), *AppleColor == FSlateColor::UseSubduedForeground());
 			TestTrue(TEXT("The other folder in the foreground"), *BeetColor == FSlateColor::UseForeground());
+		});
+
+		It("SelectsTheFoldersOfEverySectionInOneTree", [this]()
+		{
+			const RowHandle Apple = Fixture->AddFolder(TEXT("Apple"), Fixture->Root);
+			const RowHandle Seed = Fixture->AddFolder(TEXT("Seed"), Apple);
+			const RowHandle Beet = Fixture->AddFolder(TEXT("Beet"), Fixture->Root);
+			Storage->AddColumn<FReadOnlyNavigableRowTag>(Apple);
+			const TSharedRef<SNavigableContentView> View = Fixture->MakeView();
+			const TSharedPtr<TedsContentBrowser::Private::SContentSourceNavigationTree> Tree = GetUpdatedNavigationTree(*View);
+			if (!TestTrue(TEXT("The tree shows every folder"), UpdateTreeUntilItHolds(Tree, { Apple, Seed, Beet })))
+			{
+				return;
+			}
+			auto GetSelection = [&Tree]()
+			{
+				TArray<RowHandle> Selection;
+				Tree->NavigationTree->ForEachSelectedRow([&Selection](RowHandle Row) { Selection.Add(Row); });
+				return Selection;
+			};
+			View->NavigateToFolders({ Seed });
+			TestEqual(TEXT("The read-only folder is selected"), GetSelection(), TArray<RowHandle>({ Seed }));
+			View->NavigateToFolders({ Beet });
+			TestEqual(TEXT("The other folder replaces it"), GetSelection(), TArray<RowHandle>({ Beet }));
+			View->NavigateToFolders({ Seed, Beet });
+			TestEqual(TEXT("Folders of both sections"), GetSelection().Num(), 2);
+		});
+
+		It("ShowsAHeadingForEachSectionWithItsTitleAndIcons", [this]()
+		{
+			using ESourcesSection = SNavigableContentView::ESourcesSection;
+			Fixture->TreeTitle = FText::FromString(TEXT("Mine"));
+			Fixture->ReadOnlyTreeTitle = FText::FromString(TEXT("Theirs"));
+			Fixture->AddFolder(TEXT("Beet"), Fixture->Root);
+			const TSharedRef<SNavigableContentView> View = Fixture->MakeView();
+			const TSharedPtr<TedsContentBrowser::Private::SContentSourceNavigationTree> Tree = GetUpdatedNavigationTree(*View);
+			if (!TestTrue(TEXT("The view has a navigation tree"), Tree.IsValid() && Tree->NavigationTreeRows.IsValid()))
+			{
+				return;
+			}
+			struct FExpectedHeading
+			{
+				ESourcesSection Section;
+				const TCHAR* Title;
+				FName LeadingIconName;
+				FName IconName;
+			};
+			const FExpectedHeading ExpectedHeadings[] = {
+				{ ESourcesSection::Favorites, TEXT("Favorites"), FName("Icons.Star"), NAME_None },
+				{ ESourcesSection::Tree, TEXT("Mine"), FName("Icons.Package"), NAME_None },
+				{ ESourcesSection::ReadOnlyTree, TEXT("Theirs"), FName("Icons.Link"), FName("Icons.Lock") } };
+			int32 LastOrder = -1;
+			for (const FExpectedHeading& Expected : ExpectedHeadings)
+			{
+				const FSourcesTreeSectionColumn* Heading = Storage->GetColumn<FSourcesTreeSectionColumn>(Tree->SectionRows[static_cast<int32>(Expected.Section)]);
+				if (!Heading || !Heading->GetTitle.IsValid())
+				{
+					AddError(FString::Printf(TEXT("No heading row for %s"), Expected.Title));
+					return;
+				}
+				TestEqualSensitive(TEXT("The title of the heading"), (*Heading->GetTitle)().ToString(), FString(Expected.Title));
+				TestEqual(FString::Printf(TEXT("The icon before %s"), Expected.Title), Heading->LeadingIconName, Expected.LeadingIconName);
+				TestEqual(FString::Printf(TEXT("The icon after %s"), Expected.Title), Heading->IconName, Expected.IconName);
+				TestTrue(FString::Printf(TEXT("%s after the heading above it"), Expected.Title), Heading->Order > LastOrder);
+				LastOrder = Heading->Order;
+			}
+
+			// A read-only row which comes later has its heading at once
+			const TArray<RowHandle> Headings({ Tree->SectionRows[0], Tree->SectionRows[1], Tree->SectionRows[2] });
+			auto GetFirstRows = [&Tree, &Headings]()
+			{
+				return TArray<RowHandle>(TConstArrayView<RowHandle>(Tree->NavigationTreeRows->GetRows()).Left(Headings.Num()));
+			};
+			TestTrue(TEXT("Every heading first, in their order, with no read-only row"), UpdateTreeUntil(Tree, [&GetFirstRows, &Headings]()
+			{
+				return GetFirstRows() == Headings;
+			}));
+			TickNavigationTree(Tree);
+			const TMap<FString, FSlateColor> Texts = FindTextColors(Tree->AsShared());
+			TestTrue(TEXT("The headings show their titles in capitals"), Texts.Contains(TEXT("FAVORITES")) && Texts.Contains(TEXT("MINE")) && Texts.Contains(TEXT("THEIRS")));
+		});
+
+		It("CentersTheArrowOfEachTallerHeadingOnItsTitle", [this]()
+		{
+			const RowHandle Apple = Fixture->AddFolder(TEXT("Apple"), Fixture->Root);
+			Storage->AddColumn<FReadOnlyNavigableRowTag>(Apple);
+			Fixture->AddFolder(TEXT("Beet"), Fixture->Root);
+			const TSharedRef<SNavigableContentView> View = Fixture->MakeView();
+			const TSharedPtr<TedsContentBrowser::Private::SContentSourceNavigationTree> Tree = GetUpdatedNavigationTree(*View);
+			if (!TestTrue(TEXT("The tree shows the folders"), UpdateTreeUntilItHolds(Tree, { Apple })))
+			{
+				return;
+			}
+			TickNavigationTree(Tree);
+			// The arranged geometry of the arrows and of the texts of the rows
+			TArray<FGeometry> Arrows;
+			TMap<FString, FGeometry> Texts;
+			TFunction<void(const TSharedRef<SWidget>&, const FGeometry&)> Arrange = [&](const TSharedRef<SWidget>& Widget, const FGeometry& Geometry)
+			{
+				if (Widget->GetType() == FName("SExpanderArrow"))
+				{
+					Arrows.Add(Geometry);
+				}
+				else if (Widget->GetType() == FName("STextBlock"))
+				{
+					Texts.Add(StaticCastSharedRef<STextBlock>(Widget)->GetText().ToString(), Geometry);
+				}
+				FArrangedChildren Children(EVisibility::Visible);
+				Widget->ArrangeChildren(Geometry, Children);
+				for (int32 Index = 0; Index < Children.Num(); ++Index)
+				{
+					Arrange(Children[Index].Widget, Children[Index].Geometry);
+				}
+			};
+			Arrange(Tree->NavigationTree->AsWidget(), FGeometry::MakeRoot(FVector2f(400.f, 400.f), FSlateLayoutTransform()));
+			// The arrow of a row fills the height of the row and centers its image
+			auto FindArrow = [&Arrows](const FGeometry& Text) -> const FGeometry*
+			{
+				const float TextCenter = Text.GetAbsolutePosition().Y + Text.GetLocalSize().Y / 2.f;
+				return Arrows.FindByPredicate([TextCenter](const FGeometry& Arrow)
+				{
+					return Arrow.GetAbsolutePosition().Y <= TextCenter && TextCenter <= Arrow.GetAbsolutePosition().Y + Arrow.GetLocalSize().Y;
+				});
+			};
+			const FGeometry* FolderText = Texts.Find(TEXT("Beet"));
+			const FGeometry* FolderArrow = FolderText ? FindArrow(*FolderText) : nullptr;
+			for (const TCHAR* Title : { TEXT("FAVORITES"), TEXT("FOLDERS"), TEXT("READ-ONLY") })
+			{
+				const FGeometry* Text = Texts.Find(Title);
+				const FGeometry* Arrow = Text ? FindArrow(*Text) : nullptr;
+				if (!Text || !Arrow)
+				{
+					AddError(FString::Printf(TEXT("%s has no arrow"), Title));
+					continue;
+				}
+				AddInfo(FString::Printf(TEXT("%s: row %.1f high at %.1f, title %.1f high at %.1f"), Title, Arrow->GetLocalSize().Y, Arrow->GetAbsolutePosition().Y,
+					Text->GetLocalSize().Y, Text->GetAbsolutePosition().Y));
+				TestTrue(FString::Printf(TEXT("%s is as tall as the other headings"), Title),
+					FMath::IsNearlyEqual(Arrow->GetLocalSize().Y, TedsContentBrowser::Private::SourcesSectionHeadingHeight, 1.f));
+				TestTrue(FString::Printf(TEXT("%s is taller than a folder"), Title), FolderArrow && Arrow->GetLocalSize().Y > FolderArrow->GetLocalSize().Y + 4.f);
+				TestTrue(FString::Printf(TEXT("The arrow of %s is centered on its title"), Title), FMath::IsNearlyEqual(
+					Arrow->GetAbsolutePosition().Y + Arrow->GetLocalSize().Y / 2.f, Text->GetAbsolutePosition().Y + Text->GetLocalSize().Y / 2.f, 1.f));
+			}
+		});
+
+		It("GivesTheHeadingsNoToolTip", [this]()
+		{
+			const TSharedRef<SNavigableContentView> View = Fixture->MakeView();
+			const TSharedPtr<TedsContentBrowser::Private::SContentSourceNavigationTree> Tree = GetUpdatedNavigationTree(*View);
+			if (!TestTrue(TEXT("The view has a navigation tree"), Tree.IsValid()))
+			{
+				return;
+			}
+			// The rows of the tree generate a row tooltip, which Slate skips while it is empty
+			for (const RowHandle Row : Tree->SectionRows)
+			{
+				const TSharedRef<UE::Editor::DataStorage::SRowToolTip> ToolTip = SNew(UE::Editor::DataStorage::SRowToolTip).DataRowHandle(Row);
+				TestTrue(TEXT("The row has no tooltip"), ToolTip->IsEmpty());
+			}
+		});
+
+		It("TogglesTheFavoritesAndDependenciesSettingsAfterTheSearch", [this]()
+		{
+			const RowHandle Apple = Fixture->AddFolder(TEXT("Apple"), Fixture->Root);
+			const RowHandle Seed = Fixture->AddFolder(TEXT("Seed"), Apple);
+			const RowHandle Beet = Fixture->AddFolder(TEXT("Beet"), Fixture->Root);
+			Storage->AddColumn<FReadOnlyNavigableRowTag>(Apple);
+			const FName SettingsName = MakeSavedSettingsName();
+			const TSharedRef<SNavigableContentView> View = Fixture->MakeView(EAssetViewType::Tile, SettingsName);
+			View->ToggleFavorite(Beet);
+			const TSharedPtr<TedsContentBrowser::Private::SContentSourceNavigationTree> Tree = GetUpdatedNavigationTree(*View);
+			if (!TestEqual(TEXT("A favorite row"), View->GetFavoriteEntryRows().Num(), 1))
+			{
+				return;
+			}
+			const RowHandle Favorite = View->GetFavoriteEntryRows()[0];
+			if (!TestTrue(TEXT("The tree shows every row"), UpdateTreeUntilItHolds(Tree, { Apple, Seed, Beet, Favorite })))
+			{
+				return;
+			}
+			// The toggles after the search of the tree
+			TArray<TSharedRef<SWidget>> Widgets;
+			TFunction<void(const TSharedRef<SWidget>&)> FindWidgets = [&Widgets, &FindWidgets](const TSharedRef<SWidget>& Widget)
+			{
+				if (Widget->GetType() == FName("SCheckBox") || Widget->GetType() == FName("SSearchBox"))
+				{
+					Widgets.Add(Widget);
+					return;
+				}
+				FChildren* Children = Widget->GetChildren();
+				for (int32 Index = 0; Children && Index < Children->Num(); ++Index)
+				{
+					FindWidgets(Children->GetChildAt(Index));
+				}
+			};
+			FindWidgets(Tree->AsShared());
+			if (!TestEqual(TEXT("The search, then the Favorites and Dependencies toggles"), Widgets.Num(), 3)
+				|| !TestTrue(TEXT("The search first"), Widgets[0]->GetType() == FName("SSearchBox")))
+			{
+				return;
+			}
+			const TSharedRef<SCheckBox> FavoritesToggle = StaticCastSharedRef<SCheckBox>(Widgets[1]);
+			const TSharedRef<SCheckBox> DependenciesToggle = StaticCastSharedRef<SCheckBox>(Widgets[2]);
+			auto HoldsRow = [&Tree](RowHandle Row)
+			{
+				return Tree->NavigationTreeRows->GetRows().Contains(Row);
+			};
+
+			DependenciesToggle->ToggleCheckedState();
+			TestFalse(TEXT("The toggle sets the Dependencies setting"), View->ShowsDependencies());
+			// The setting makes the tree again, whose rows come over several updates
+			TestTrue(TEXT("The other folder and the favorite stay"), UpdateTreeUntilItHolds(Tree, { Beet, Favorite }));
+			TestTrue(TEXT("No read-only folder or folder in it"), !HoldsRow(Apple) && !HoldsRow(Seed));
+			TestFalse(TEXT("No heading of the read-only section"), HoldsRow(Tree->SectionRows[static_cast<int32>(SNavigableContentView::ESourcesSection::ReadOnlyTree)]));
+
+			FavoritesToggle->ToggleCheckedState();
+			TestFalse(TEXT("The toggle sets the Favorites setting"), View->ShowsFavorites());
+			TestTrue(TEXT("No favorite once hidden"), UpdateTreeUntil(Tree, [&HoldsRow, Favorite]() { return !HoldsRow(Favorite); }));
+
+			View->SetShowsDependencies(true);
+			TestEqual(TEXT("The setting checks the toggle"), DependenciesToggle->GetCheckedState(), ECheckBoxState::Checked);
+			TestTrue(TEXT("The read-only section shows again"), UpdateTreeUntilItHolds(Tree,
+				{ Apple, Seed, Beet, Tree->SectionRows[static_cast<int32>(SNavigableContentView::ESourcesSection::ReadOnlyTree)] }));
+
+			// The next view of the settings name hides the favorites
+			const TSharedRef<SNavigableContentView> NextView = Fixture->MakeView(EAssetViewType::Tile, SettingsName);
+			TestTrue(TEXT("The next view keeps the settings"), !NextView->ShowsFavorites() && NextView->ShowsDependencies());
+		});
+
+		It("TogglesASectionWithAClickOnItsHeadingAndSavesIt", [this]()
+		{
+			using ESourcesSection = SNavigableContentView::ESourcesSection;
+			const RowHandle Apple = Fixture->AddFolder(TEXT("Apple"), Fixture->Root);
+			const RowHandle Beet = Fixture->AddFolder(TEXT("Beet"), Fixture->Root);
+			Storage->AddColumn<FReadOnlyNavigableRowTag>(Apple);
+			const FName SettingsName = MakeSavedSettingsName();
+			{
+				const TSharedRef<SNavigableContentView> View = Fixture->MakeView(EAssetViewType::Tile, SettingsName);
+				const TSharedPtr<TedsContentBrowser::Private::SContentSourceNavigationTree> Tree = GetUpdatedNavigationTree(*View);
+				if (!TestTrue(TEXT("The tree shows every folder"), UpdateTreeUntilItHolds(Tree, { Apple, Beet })))
+				{
+					return;
+				}
+				const RowHandle Heading = Tree->SectionRows[static_cast<int32>(ESourcesSection::ReadOnlyTree)];
+				Tree->OnNavigableRowsChanged();
+				TickNavigationTree(Tree);
+				TestTrue(TEXT("The heading starts expanded"), Tree->NavigationTree->IsRowExpanded(Heading));
+
+				const RowHandle CurrentRow = GetCurrentRow(*View);
+				Tree->NavigationTree->SetSelection(Heading, true, ESelectInfo::OnMouseClick);
+				TestFalse(TEXT("A click collapses the section"), Tree->NavigationTree->IsRowExpanded(Heading));
+				TestFalse(TEXT("The heading does not stay selected"), Tree->NavigationTree->IsSelected(Heading));
+				TestEqual(TEXT("The click goes to no folder"), GetCurrentRow(*View), CurrentRow);
+				TickNavigationTree(Tree);
+				TestFalse(TEXT("The view keeps the collapse"), View->IsSourcesSectionExpanded(ESourcesSection::ReadOnlyTree));
+				TestTrue(TEXT("The other section stays expanded"), View->IsSourcesSectionExpanded(ESourcesSection::Tree));
+			}
+			const TSharedRef<SNavigableContentView> NextView = Fixture->MakeView(EAssetViewType::Tile, SettingsName);
+			TestFalse(TEXT("The next view collapses the section"), NextView->IsSourcesSectionExpanded(ESourcesSection::ReadOnlyTree));
+			const TSharedPtr<TedsContentBrowser::Private::SContentSourceNavigationTree> NextTree = GetUpdatedNavigationTree(*NextView);
+			if (!TestTrue(TEXT("The next tree shows every folder"), UpdateTreeUntilItHolds(NextTree, { Apple, Beet })))
+			{
+				return;
+			}
+			NextTree->OnNavigableRowsChanged();
+			TickNavigationTree(NextTree);
+			TestFalse(TEXT("The next tree shows the section collapsed"),
+				NextTree->NavigationTree->IsRowExpanded(NextTree->SectionRows[static_cast<int32>(ESourcesSection::ReadOnlyTree)]));
+			TestTrue(TEXT("The next tree shows the other section expanded"),
+				NextTree->NavigationTree->IsRowExpanded(NextTree->SectionRows[static_cast<int32>(ESourcesSection::Tree)]));
+		});
+
+		It("SearchesEverySectionOfTheTreeAndCountsTheMatchesOfEach", [this]()
+		{
+			using ESourcesSection = SNavigableContentView::ESourcesSection;
+			const RowHandle Apple = Fixture->AddFolder(TEXT("Apple"), Fixture->Root);
+			const RowHandle Seed = Fixture->AddFolder(TEXT("AppleSeed"), Apple);
+			const RowHandle Beet = Fixture->AddFolder(TEXT("Beet"), Fixture->Root);
+			const RowHandle Leaf = Fixture->AddFolder(TEXT("Leaf"), Beet);
+			const RowHandle Pine = Fixture->AddFolder(TEXT("Pineapple"), Beet);
+			Storage->AddColumn<FReadOnlyNavigableRowTag>(Apple);
+			const TSharedRef<SNavigableContentView> View = Fixture->MakeView();
+			View->ToggleFavorite(Leaf);
+			const TSharedPtr<TedsContentBrowser::Private::SContentSourceNavigationTree> Tree = GetUpdatedNavigationTree(*View);
+			if (!TestEqual(TEXT("A favorite row"), View->GetFavoriteEntryRows().Num(), 1)
+				|| !TestTrue(TEXT("The tree shows every folder"), UpdateTreeUntilItHolds(Tree, { Apple, Seed, Beet, Leaf, Pine })))
+			{
+				return;
+			}
+			const bool bWasBeetExpanded = Tree->NavigationTree->IsRowExpanded(Beet);
+			TestEqual(TEXT("No count with no search"), Tree->GetSectionTitle(ESourcesSection::Tree).ToString(), FString(TEXT("Folders")));
+
+			Tree->SetSearchText(TEXT("apple"));
+			const TSharedPtr<QueryStack::IRowNode> Rows = Tree->NavigationTreeRows;
+			if (!TestTrue(TEXT("The matches and their parents"), UpdateTreeUntilItHolds(Tree, { Apple, Seed, Beet, Pine })))
+			{
+				return;
+			}
+			Tree->OnNavigableRowsChanged();
+			TestFalse(TEXT("No folder which does not match"), Rows->GetRows().Contains(Leaf));
+			TestFalse(TEXT("No favorite which does not match"), Rows->GetRows().Contains(View->GetFavoriteEntryRows()[0]));
+			TestTrue(TEXT("The parent of a match is open"), Tree->NavigationTree->IsRowExpanded(Beet));
+			TestEqual(TEXT("The matches of the read-only section"), Tree->GetSectionTitle(ESourcesSection::ReadOnlyTree).ToString(), FString(TEXT("Read-Only (2)")));
+			TestEqual(TEXT("The matches of the first section"), Tree->GetSectionTitle(ESourcesSection::Tree).ToString(), FString(TEXT("Folders (1)")));
+			TestEqual(TEXT("No match in the favorites"), Tree->GetSectionTitle(ESourcesSection::Favorites).ToString(), FString(TEXT("Favorites (0)")));
+
+			Tree->SetSearchText(TEXT("Leaf"));
+			TestTrue(TEXT("The favorite which matches"), UpdateTreeUntilItHolds(Tree, { View->GetFavoriteEntryRows()[0], Leaf }));
+			Tree->OnNavigableRowsChanged();
+			TestEqual(TEXT("The match in the favorites"), Tree->GetSectionTitle(ESourcesSection::Favorites).ToString(), FString(TEXT("Favorites (1)")));
+
+			Tree->SetSearchText(FString());
+			TestTrue(TEXT("Every folder after the search"), UpdateTreeUntilItHolds(Tree, { Apple, Seed, Beet, Leaf, Pine }));
+			TestEqual(TEXT("The folder opened by the search closes again"), Tree->NavigationTree->IsRowExpanded(Beet), bWasBeetExpanded);
+		});
+
+		It("SearchesTheEndOfThePathsForATextWithASlash", [this]()
+		{
+			const RowHandle Fruits = Fixture->AddFolder(TEXT("Fruits"), Fixture->Root);
+			const RowHandle FruitApple = Fixture->AddFolder(TEXT("Apple"), Fruits);
+			const RowHandle Beet = Fixture->AddFolder(TEXT("Beet"), Fixture->Root);
+			const RowHandle BeetApple = Fixture->AddFolder(TEXT("Apple"), Beet);
+			const TSharedRef<SNavigableContentView> View = Fixture->MakeView();
+			const TSharedPtr<TedsContentBrowser::Private::SContentSourceNavigationTree> Tree = GetUpdatedNavigationTree(*View);
+			if (!TestTrue(TEXT("The tree shows every folder"), UpdateTreeUntilItHolds(Tree, { Fruits, FruitApple, Beet, BeetApple })))
+			{
+				return;
+			}
+			Tree->SetSearchText(TEXT("beet/app"));
+			TestTrue(TEXT("The folder at the end of the path, with its parent"), UpdateTreeUntilItHolds(Tree, { Beet, BeetApple }));
+			TestFalse(TEXT("Not the folder of the same name elsewhere"), Tree->NavigationTreeRows->GetRows().Contains(FruitApple));
 		});
 
 		It("SortsTheTreeAgainOnlyWhenItsRowsChange", [this]()
@@ -1702,10 +2075,12 @@ void FNavigableContentViewSpec::Define()
 			}
 			SearchBox->SlatePrepass(1.f);
 			const float EmptyWidth = SearchBox->GetDesiredSize().X;
+			TArray<TedsContentBrowser::Private::FSearchBoxBadge> Badges;
 			for (const TCHAR* Query : { TEXT("food:Apple"), TEXT("food:Beet"), TEXT("food:Corn"), TEXT("food:Durian"), TEXT("food:Eggplant") })
 			{
-				View->Search->AddSearchBadge(Query);
+				Badges.Add({ .Query = Query, .bIsActive = true });
 			}
+			SearchBox->SetBadges(MoveTemp(Badges));
 			SearchBox->SlatePrepass(1.f);
 			TestEqual(TEXT("The badges don't widen the search box"), SearchBox->GetDesiredSize().X, EmptyWidth);
 
@@ -1716,6 +2091,82 @@ void FNavigableContentViewSpec::Define()
 			const int32 NumHidden = SearchBox->GetNumHiddenBadges();
 			TestTrue(TEXT("Some badges don't fit on a narrow line"), NumHidden > 0 && NumHidden <= 5);
 			TestTrue(TEXT("The overflow button shows their number"), GetVisibleTexts(SearchBox).Contains(FString::Printf(TEXT("+%d"), NumHidden)));
+		});
+
+		It("KeepsThePillRowAsTallAsItsPills", [this]()
+		{
+			const TSharedRef<SNavigableContentView> View = Fixture->MakeView();
+			const TSharedPtr<TedsContentBrowser::Private::SContentSourceSearchPanel> SearchPanel = GetSearchPanel(*View);
+			if (!TestTrue(TEXT("The view has a pill row"), SearchPanel && SearchPanel->PillBar && SearchPanel->PillBar->PillWrapBox))
+			{
+				return;
+			}
+			// The geometry of the pill row after frames of the search panel at Width: tick, prepass, then paint, which records the sizes
+			// that the toolbar reads to wrap its sections
+			auto LayOut = [&SearchPanel](float Width)
+			{
+				for (int32 Frame = 0; Frame < 8; ++Frame)
+				{
+					const FVector2f Size(Width, FMath::Max(SearchPanel->GetDesiredSize().Y, 1.f));
+					const FGeometry Geometry = FGeometry::MakeRoot(Size, FSlateLayoutTransform());
+					TickWidgetTree(SearchPanel.ToSharedRef(), Geometry);
+					SearchPanel->SlatePrepass(1.f);
+					const TSharedRef<SWindow> Window = SNew(SWindow).ClientSize(Size);
+					FSlateWindowElementList Elements(Window);
+					FHittestGrid HittestGrid;
+					const FPaintArgs Args(nullptr, HittestGrid, FVector2f::ZeroVector, FPlatformTime::Seconds(), 0.f);
+					SearchPanel->Paint(Args, Geometry, FSlateRect(FVector2f::ZeroVector, Size), Elements, 0, FWidgetStyle(), true);
+				}
+				return TOptional<FGeometry>(SearchPanel->PillBar->GetTickSpaceGeometry());
+			};
+			const TArray<float> Widths = { 880.f, 2000.f, 500.f, 880.f, 1100.f, 1200.f, 1300.f, 1400.f, 1500.f, 1600.f, 1700.f, 1800.f };
+			// The widths of the search box and of its buttons, which gain the Save button with a search
+			auto GetSearchWidths = [&SearchPanel]()
+			{
+				return FVector2f(SearchPanel->SearchBox->GetTickSpaceGeometry().GetLocalSize().X, SearchPanel->SearchButtons->GetTickSpaceGeometry().GetLocalSize().X);
+			};
+			TMap<float, FVector2f> SearchWidths;
+			for (const float Width : Widths)
+			{
+				LayOut(Width);
+				SearchWidths.Add(Width, GetSearchWidths());
+			}
+			// The pills come one at a time in a view already laid out, as the filter menu adds them
+			LayOut(880.f);
+			for (const TCHAR* Query : { TEXT("food:Apple"), TEXT("food:Beet"), TEXT("food:Corn"), TEXT("food:Durian"), TEXT("food:Eggplant"),
+				TEXT("kind:item"), TEXT("kind:folder"), TEXT("not(food:Fig)"), TEXT("not(food:Grape)"), TEXT("food:Huckleberry") })
+			{
+				View->Search->AddSearchBadge(Query);
+				LayOut(880.f);
+			}
+			for (const float Width : Widths)
+			{
+				const TOptional<FGeometry> PillRow = LayOut(Width);
+				// At its maximum width the search box keeps it, or else gives the Save button its width only
+				const FVector2f Before = SearchWidths[Width];
+				const FVector2f After = GetSearchWidths();
+				const bool bWasAtMaxWidth = Before.X + 4.f >= 640.f;
+				TestTrue(FString::Printf(TEXT("%.0f px: the search box keeps its width, %.0f, with pills %.0f"), Width, Before.X, After.X),
+					bWasAtMaxWidth ? FMath::IsNearlyEqual(After.X, Before.X, 1.f) : FMath::IsNearlyEqual(After.X + After.Y, Before.X + Before.Y, 1.f));
+				if (!TestTrue(FString::Printf(TEXT("%.0f px: the pill row shows"), Width), PillRow.IsSet()))
+				{
+					continue;
+				}
+				const float PillsHeight = SearchPanel->PillBar->PillWrapBox->GetDesiredSize().Y;
+				AddInfo(FString::Printf(TEXT("%.0f px: pill row %.0f x %.0f (%s, one line %.0f), pills %.0f high, panel %.0f high"), Width,
+					PillRow->GetLocalSize().X, PillRow->GetLocalSize().Y, SearchPanel->bPillsInline ? TEXT("inline") : TEXT("below"),
+					SearchPanel->PillBar->GetOneLineWidth(), PillsHeight, SearchPanel->GetDesiredSize().Y));
+				TestTrue(FString::Printf(TEXT("%.0f px: the pill row is as tall as its pills"), Width), FMath::IsNearlyEqual(PillRow->GetLocalSize().Y, PillsHeight, 1.f));
+				if (SearchPanel->bPillsInline)
+				{
+					TestTrue(FString::Printf(TEXT("%.0f px: the pills on the search line keep one line"), Width),
+						PillRow->GetLocalSize().X + 1.f >= SearchPanel->PillBar->GetOneLineWidth());
+					TestTrue(FString::Printf(TEXT("%.0f px: the pills stay inside the panel"), Width),
+						PillRow->GetAbsolutePosition().X + PillRow->GetLocalSize().X <= Width + 1.f);
+				}
+				TestTrue(FString::Printf(TEXT("%.0f px: the panel is no taller than the search line and the pills"), Width),
+					SearchPanel->GetDesiredSize().Y <= SearchPanel->SearchBox->GetDesiredSize().Y + PillsHeight + 16.f);
+			}
 		});
 
 		It("ShowsTheRowsWhichPassOneBadgeOfEachKey", [this]()
@@ -1925,7 +2376,7 @@ void FNavigableContentViewSpec::Define()
 				TestTrue(TEXT("The first badge is on"), Badges[0].bIsActive);
 				TestFalse(TEXT("The second badge is off"), Badges[1].bIsActive);
 			}
-			TestEqual(TEXT("The search box shows only the badge which is on"), GetBadgeQueries(*NextView), TArray<FString>({ TEXT("food:Apple") }));
+			TestEqual(TEXT("The pill row shows both badges"), GetBadgeQueries(*NextView), TArray<FString>({ TEXT("food:Apple"), TEXT("food:Beet") }));
 			UpdateShownRows(*NextView);
 			TestEqual(TEXT("The rows of the badge which is on"), GetShownRows(*NextView), TArray<RowHandle>({ Apple }));
 
@@ -1937,6 +2388,188 @@ void FNavigableContentViewSpec::Define()
 		});
 	});
 
+	Describe("SearchPills", [this]()
+	{
+		It("AddsTheCheckedValuesOfTheBuilderAsAPillOnDoneOnly", [this]()
+		{
+			using TedsContentBrowser::Private::SContentSourceFilterPopover;
+			const TSharedRef<SNavigableContentView> View = Fixture->MakeView();
+			{
+				const TSharedRef<SContentSourceFilterPopover> Builder = StaticCastSharedRef<SContentSourceFilterPopover>(
+					TedsContentBrowser::Private::MakePillBuilder(View->Search.ToSharedRef(), TEXT("food")));
+				TestEqual(TEXT("The values of the initial key"), Builder->GetShownValues(), TArray<FString>({ TEXT("Apple"), TEXT("Beet"), TEXT("Corn") }));
+				Builder->ToggleValue(TEXT("food"), TEXT("Apple"), /*bExcludes*/ false);
+				TestTrue(TEXT("A checked value adds no badge"), View->Search->GetSearchBadges().IsEmpty());
+			}
+			TestTrue(TEXT("A builder dismissed without Done adds no pill"), View->Search->GetSearchPills().IsEmpty());
+			{
+				const TSharedRef<SContentSourceFilterPopover> Builder = StaticCastSharedRef<SContentSourceFilterPopover>(
+					TedsContentBrowser::Private::MakePillBuilder(View->Search.ToSharedRef(), FString()));
+				Builder->Close();
+			}
+			TestTrue(TEXT("Done with no value checked adds no pill"), View->Search->GetSearchPills().IsEmpty());
+			{
+				const TSharedRef<SContentSourceFilterPopover> Builder = StaticCastSharedRef<SContentSourceFilterPopover>(
+					TedsContentBrowser::Private::MakePillBuilder(View->Search.ToSharedRef(), FString()));
+				Builder->ToggleValue(TEXT("food"), TEXT("Apple"), /*bExcludes*/ false);
+				Builder->ToggleValue(TEXT("kind"), TEXT("item"), /*bExcludes*/ false);
+				Builder->Close();
+			}
+			const TConstArrayView<TedsContentBrowser::Private::FSearchPill> Pills = View->Search->GetSearchPills();
+			if (TestEqual(TEXT("Done adds one pill"), Pills.Num(), 1))
+			{
+				TestTrue(TEXT("The new pill is on"), Pills[0].bIsActive);
+				TestEqual(TEXT("The checked values"), Pills[0].GetQueryTexts(), TArray<FString>({ TEXT("food:Apple"), TEXT("kind:item") }));
+			}
+			TestTrue(TEXT("The pill adds no badge"), View->Search->GetSearchBadges().IsEmpty());
+		});
+
+		It("ExcludesAValueWithAltClick", [this]()
+		{
+			using TedsContentBrowser::Private::SContentSourceFilterPopover;
+			Fixture->AddItem(TEXT("Apple"), Fixture->Root);
+			const RowHandle Beet = Fixture->AddItem(TEXT("Beet"), Fixture->Root);
+			const TSharedRef<SNavigableContentView> View = Fixture->MakeView();
+			const TSharedRef<SContentSourceFilterPopover> Builder = StaticCastSharedRef<SContentSourceFilterPopover>(
+				TedsContentBrowser::Private::MakePillBuilder(View->Search.ToSharedRef(), TEXT("food")));
+			Builder->ToggleValue(TEXT("food"), TEXT("Beet"), /*bExcludes*/ true);
+			TestTrue(TEXT("Alt+click excludes the value"), Builder->GetValueSign(TEXT("food"), TEXT("Beet")) == TOptional<bool>(true));
+			Builder->ToggleValue(TEXT("food"), TEXT("Beet"), /*bExcludes*/ true);
+			TestFalse(TEXT("A second Alt+click turns it off"), Builder->GetValueSign(TEXT("food"), TEXT("Beet")).IsSet());
+			Builder->ToggleValue(TEXT("food"), TEXT("Apple"), /*bExcludes*/ false);
+			Builder->ToggleValue(TEXT("food"), TEXT("Apple"), /*bExcludes*/ true);
+			TestTrue(TEXT("Alt+click on a shown value excludes it"), Builder->GetValueSign(TEXT("food"), TEXT("Apple")) == TOptional<bool>(true));
+			TestTrue(TEXT("An excluded value shows no check mark"), Builder->GetValueState(TEXT("food"), TEXT("Apple")) == ECheckBoxState::Unchecked);
+			Builder->Close();
+
+			const TConstArrayView<TedsContentBrowser::Private::FSearchPill> Pills = View->Search->GetSearchPills();
+			if (TestEqual(TEXT("Done adds one pill"), Pills.Num(), 1))
+			{
+				TestEqual(TEXT("The pill hides the excluded value"), Pills[0].GetQueryTexts(), TArray<FString>({ TEXT("not(food:Apple)") }));
+				TestEqual(TEXT("The label of an excluded value"), Pills[0].Name, FString(TEXT("food:not Apple")));
+			}
+			UpdateShownRows(*View);
+			TestEqual(TEXT("The rows of the current folder without Apple"), GetShownRows(*View), TArray<RowHandle>({ Beet }));
+		});
+
+		It("TogglesAPillAndShowsOnlyOnePill", [this]()
+		{
+			const RowHandle Apple = Fixture->AddItem(TEXT("Apple"), Fixture->Root);
+			const RowHandle Beet = Fixture->AddItem(TEXT("Beet"), Fixture->Root);
+			Fixture->AddItem(TEXT("Corn"), Fixture->Root);
+			const TSharedRef<SNavigableContentView> View = Fixture->MakeView();
+			const int32 ApplePill = View->Search->AddSearchPill(TArray<FString>({ TEXT("food:Apple") }));
+			const int32 BeetPill = View->Search->AddSearchPill(TArray<FString>({ TEXT("food:Beet") }));
+			TestEqual(TEXT("No pill for queries which the content source doesn't know"), View->Search->AddSearchPill(TArray<FString>({ TEXT("color:red") })), INDEX_NONE);
+			UpdateShownRows(*View);
+			TestEqual(TEXT("The rows of either active pill"), GetShownRows(*View), TArray<RowHandle>({ Apple, Beet }));
+
+			View->Search->ToggleSearchPill(BeetPill);
+			UpdateShownRows(*View);
+			TestEqual(TEXT("The rows of the pill which is on"), GetShownRows(*View), TArray<RowHandle>({ Apple }));
+
+			View->Search->ToggleSearchPill(BeetPill);
+			View->Search->ShowOnlySearchPill(BeetPill);
+			TestFalse(TEXT("Show only turns the other pill off"), View->Search->FindSearchPill(ApplePill)->bIsActive);
+			UpdateShownRows(*View);
+			TestEqual(TEXT("The rows of the only pill"), GetShownRows(*View), TArray<RowHandle>({ Beet }));
+
+			View->Search->RemoveSearchPill(BeetPill);
+			TestEqual(TEXT("One pill is left"), View->Search->GetSearchPills().Num(), 1);
+		});
+
+		It("CombinesTheActivePillsWithTheTypedBadges", [this]()
+		{
+			const RowHandle Apple = Fixture->AddItem(TEXT("Apple"), Fixture->Root);
+			const RowHandle Beet = Fixture->AddItem(TEXT("Beet"), Fixture->Root);
+			Fixture->AddItem(TEXT("Corn"), Fixture->Root);
+			const TSharedRef<SNavigableContentView> View = Fixture->MakeView();
+			View->Search->AddSearchPill(TArray<FString>({ TEXT("food:Apple") }));
+			View->Search->AddSearchPill(TArray<FString>({ TEXT("food:Beet") }));
+			View->Search->SetSearchText(FText::FromString(TEXT("not(food:Beet) ")));
+			TestEqual(TEXT("The typed query is a badge"), GetBadgeQueries(*View), TArray<FString>({ TEXT("not(food:Beet)") }));
+			UpdateShownRows(*View);
+			TestEqual(TEXT("The rows of a pill which the badges also show"), GetShownRows(*View), TArray<RowHandle>({ Apple }));
+		});
+
+		It("LabelsAPillInVerseSyntax", [this]()
+		{
+			const TSharedRef<SNavigableContentView> View = Fixture->MakeView();
+			TestEqual(TEXT("Kind, specifier, type, then other keys"),
+				View->Search->MakeSearchPillName(TArray<FString>({ TEXT("food:Apple"), TEXT("type:item"), TEXT("<size>:big"), TEXT("kind:item"), TEXT("food:Beet"), TEXT("not(food:Corn)") })),
+				FString(TEXT("item<big> item food:Apple|Beet|not Corn")));
+			TestEqual(TEXT("The types of two keys"), View->Search->MakeSearchPillName(TArray<FString>({ TEXT("type:mesh"), TEXT("asset:texture") })),
+				FString(TEXT("mesh&texture")));
+			TestEqual(TEXT("A path as it is"), View->Search->MakeSearchPillName(TArray<FString>({ TEXT("path:/Game"), TEXT("kind:class") })),
+				FString(TEXT("class /Game")));
+
+			const int32 PillId = View->Search->AddSearchPill(TArray<FString>({ TEXT("food:Apple"), TEXT("kind:item") }));
+			const TedsContentBrowser::Private::FSearchPill* Pill = View->Search->FindSearchPill(PillId);
+			if (TestNotNull(TEXT("The pill"), Pill))
+			{
+				TestEqual(TEXT("The pill takes the generated label"), Pill->Name, FString(TEXT("item food:Apple")));
+			}
+			View->Search->EditSearchPill(PillId, TArray<FString>({ TEXT("food:Beet") }));
+			Pill = View->Search->FindSearchPill(PillId);
+			if (TestNotNull(TEXT("The edited pill"), Pill))
+			{
+				TestEqual(TEXT("An edit makes the label again"), Pill->Name, FString(TEXT("food:Beet")));
+			}
+		});
+
+		It("SavesThePillsAndLoadsThemInTheNextView", [this]()
+		{
+			const FName SettingsName = MakeSavedSettingsName();
+			{
+				const TSharedRef<SNavigableContentView> View = Fixture->MakeView(EAssetViewType::Tile, SettingsName);
+				View->Search->AddSearchPill(TArray<FString>({ TEXT("food:Apple"), TEXT("kind:item") }));
+				const int32 HidingPill = View->Search->AddSearchPill(TArray<FString>({ TEXT("not(food:Beet)") }));
+				View->Search->ToggleSearchPill(HidingPill);
+				const FNavigableContentViewSavedSettings* Saved = UNavigableContentViewSettings::Get()->Views.Find(SettingsName);
+				if (TestNotNull(TEXT("The saved settings"), Saved) && TestEqual(TEXT("The saved pills"), Saved->SearchPills.Num(), 2))
+				{
+					TestEqual(TEXT("The queries of the first pill"), Saved->SearchPills[0].Queries, TArray<FString>({ TEXT("food:Apple"), TEXT("kind:item") }));
+					TestTrue(TEXT("The first pill is on"), Saved->SearchPills[0].bIsActive);
+					TestFalse(TEXT("The second pill is off"), Saved->SearchPills[1].bIsActive);
+				}
+			}
+			// A saved pill of a key which the content source no longer has is dropped
+			FNavigableContentViewSearchPill& UnknownPill = UNavigableContentViewSettings::Get()->Views.FindChecked(SettingsName).SearchPills.AddDefaulted_GetRef();
+			UnknownPill.Queries = { TEXT("color:red") };
+			UnknownPill.bIsActive = true;
+			const TSharedRef<SNavigableContentView> NextView = Fixture->MakeView(EAssetViewType::Tile, SettingsName);
+			const TConstArrayView<TedsContentBrowser::Private::FSearchPill> Pills = NextView->Search->GetSearchPills();
+			if (TestEqual(TEXT("The pills of the next view"), Pills.Num(), 2))
+			{
+				TestEqual(TEXT("The first pill"), Pills[0].GetQueryTexts(), TArray<FString>({ TEXT("food:Apple"), TEXT("kind:item") }));
+				TestTrue(TEXT("The first pill is on"), Pills[0].bIsActive);
+				TestEqual(TEXT("The second pill"), Pills[1].GetQueryTexts(), TArray<FString>({ TEXT("not(food:Beet)") }));
+				TestFalse(TEXT("The second pill is off"), Pills[1].bIsActive);
+				TestEqual(TEXT("The label comes from the queries"), Pills[0].Name, FString(TEXT("item food:Apple")));
+			}
+		});
+
+		It("ShowsThePillsInTheSearchRowOrInTheFiltersPanel", [this]()
+		{
+			const TSharedRef<SNavigableContentView> View = Fixture->MakeView();
+			const TSharedPtr<TedsContentBrowser::Private::SContentSourceSearchPanel> SearchPanel = GetSearchPanel(*View);
+			if (!TestTrue(TEXT("The view has a search panel"), SearchPanel.IsValid()))
+			{
+				return;
+			}
+			TestFalse(TEXT("No pill to show"), SearchPanel->ShowsPills());
+			View->Search->AddSearchPill(TArray<FString>({ TEXT("food:Apple") }));
+			TestTrue(TEXT("The search row shows the pill"), SearchPanel->ShowsPills());
+			ShowFiltersPanel(*View);
+			TestFalse(TEXT("The Filters panel shows the pill instead"), SearchPanel->ShowsPills());
+			const TSharedPtr<TedsContentBrowser::Private::SContentSourceFiltersPanel> FiltersPanel = GetFiltersPanel(*View);
+			if (TestTrue(TEXT("The view has a Filters panel"), FiltersPanel.IsValid()))
+			{
+				TestTrue(TEXT("The Filters panel shows the label of the pill"), GetVisibleTexts(FiltersPanel).Contains(TEXT("food:Apple")));
+			}
+		});
+	});
+
 	Describe("FiltersPanel", [this]()
 	{
 		It("ShowsTheFiltersInThePanelInsteadOfAsBadges", [this]()
@@ -1944,7 +2577,7 @@ void FNavigableContentViewSpec::Define()
 			const TSharedRef<SNavigableContentView> View = Fixture->MakeView();
 			View->Search->AddSearchBadge(TEXT("food:Apple"));
 			View->Search->AddSearchBadge(TEXT("kind:item"));
-			TestFalse(TEXT("The Filters drawer is not docked by default"), View->ShowsFiltersPanel());
+			TestFalse(TEXT("The Filters panel is hidden by default"), View->ShowsFiltersPanel());
 			TestEqual(TEXT("The badges while the panel is hidden"), GetBadgeQueries(*View), TArray<FString>({ TEXT("food:Apple"), TEXT("kind:item") }));
 
 			ShowFiltersPanel(*View);
@@ -1957,48 +2590,19 @@ void FNavigableContentViewSpec::Define()
 			}
 
 			ShowFiltersPanel(*View, false);
-			TestEqual(TEXT("The badges come back with the drawer undocked"), GetBadgeQueries(*View), TArray<FString>({ TEXT("food:Apple"), TEXT("kind:item") }));
+			TestEqual(TEXT("The badges come back with the panel hidden"), GetBadgeQueries(*View), TArray<FString>({ TEXT("food:Apple"), TEXT("kind:item") }));
 		});
 
-		It("ShowsOnlyTheBadgesWhichAreOnAndTurnsOffTheRightBadge", [this]()
+		It("ShowsTheBadgesWhichAreOffInThePillRow", [this]()
 		{
 			const TSharedRef<SNavigableContentView> View = Fixture->MakeView();
 			View->Search->AddSearchBadge(TEXT("food:Apple"));
 			View->Search->AddSearchBadge(TEXT("food:Beet"));
 			View->Search->AddSearchBadge(TEXT("kind:item"));
 			View->Search->ToggleSearchBadge(0);
-			TestEqual(TEXT("The badges which are on"), GetBadgeQueries(*View), TArray<FString>({ TEXT("food:Beet"), TEXT("kind:item") }));
-
-			const TSharedPtr<TedsContentBrowser::Private::SContentSourceSearchPanel> SearchPanel = GetSearchPanel(*View);
-			if (!TestTrue(TEXT("The view has a search panel"), SearchPanel.IsValid()))
-			{
-				return;
-			}
-			// The second badge of the box is the third of the search
-			SearchPanel->ToggleBoxBadge(1);
-			TestEqual(TEXT("The badge turned off leaves the box"), GetBadgeQueries(*View), TArray<FString>({ TEXT("food:Beet") }));
-			TestEqual(TEXT("It stays in the search, off"), View->Search->GetInactiveSearchBadgeQueries(), TArray<FString>({ TEXT("food:Apple"), TEXT("kind:item") }));
-			SearchPanel->ToggleBoxBadge(0);
-			TestTrue(TEXT("No badge is on"), GetBadgeQueries(*View).IsEmpty());
-			TestEqual(TEXT("Every filter stays in the search"), View->Search->GetSearchBadgeQueries(), TArray<FString>({ TEXT("food:Apple"), TEXT("food:Beet"), TEXT("kind:item") }));
-		});
-
-		It("ShowsTheBadgesWhichAreOffInAViewWithNoFiltersPanel", [this]()
-		{
-			Fixture->bHasNavigationTree = false;
-			const TSharedRef<SNavigableContentView> View = Fixture->MakeView();
-			TestFalse(TEXT("A view with no hierarchy has no Filters panel"), View->HasFiltersPanel());
-			View->Search->AddSearchBadge(TEXT("food:Apple"));
-			View->Search->AddSearchBadge(TEXT("kind:item"));
-			const TSharedPtr<TedsContentBrowser::Private::SContentSourceSearchPanel> SearchPanel = GetSearchPanel(*View);
-			if (!TestTrue(TEXT("The view has a search panel"), SearchPanel.IsValid()))
-			{
-				return;
-			}
-			SearchPanel->ToggleBoxBadge(0);
-			TestEqual(TEXT("The badge turned off stays in the box"), GetBadgeQueries(*View), TArray<FString>({ TEXT("food:Apple"), TEXT("kind:item") }));
-			SearchPanel->ToggleBoxBadge(0);
-			TestEqual(TEXT("A click turns it back on"), View->Search->GetActiveSearchBadgeQueries(), TArray<FString>({ TEXT("food:Apple"), TEXT("kind:item") }));
+			TestEqual(TEXT("Every badge, the one which is off included"), GetBadgeQueries(*View), TArray<FString>({ TEXT("food:Apple"), TEXT("food:Beet"), TEXT("kind:item") }));
+			View->Search->RemoveSearchBadge(1);
+			TestEqual(TEXT("The badge removed leaves the row"), GetBadgeQueries(*View), TArray<FString>({ TEXT("food:Apple"), TEXT("kind:item") }));
 		});
 
 		It("ListsThePinnedFiltersThenTheOtherBadges", [this]()
@@ -2052,14 +2656,31 @@ void FNavigableContentViewSpec::Define()
 			View->Search->AddSearchBadge(TEXT("food:Apple"));
 			View->Search->AddSearchBadge(TEXT("food:Beet"));
 			View->PinFilter(TEXT("kind:item"));
+			const auto IsPillOn = [&View](int32 PillId)
+			{
+				const TedsContentBrowser::Private::FSearchPill* Pill = View->Search->FindSearchPill(PillId);
+				return Pill && Pill->bIsActive;
+			};
+			const auto TurnOnPill = [&View, &IsPillOn](int32 PillId)
+			{
+				if (!IsPillOn(PillId))
+				{
+					View->Search->ToggleSearchPill(PillId);
+				}
+			};
+			const int32 PillId = View->Search->AddSearchPill(TArray<FString>({ TEXT("food:Seed") }));
+			TurnOnPill(PillId);
 			FiltersPanel->ShowOnlyFilter(TEXT("kind:item"));
+			TestFalse(TEXT("Showing only a filter turns the pills off"), IsPillOn(PillId));
 			TestEqual(TEXT("Only this filter is on"), View->Search->GetActiveSearchBadgeQueries(), TArray<FString>({ TEXT("kind:item") }));
 			TestEqual(TEXT("The others stay off"), View->Search->GetInactiveSearchBadgeQueries(), TArray<FString>({ TEXT("food:Apple"), TEXT("food:Beet") }));
 
 			FiltersPanel->InvertFilter(TEXT("food:Apple"));
 			TestEqual(TEXT("Inverting turns the filter on, hiding its items"), View->Search->GetActiveSearchBadgeQueries(), TArray<FString>({ TEXT("not(food:Apple)"), TEXT("kind:item") }));
+			TurnOnPill(PillId);
 			FiltersPanel->TurnOffAllFilters();
 			TestTrue(TEXT("Every filter is off"), View->Search->GetActiveSearchBadgeQueries().IsEmpty());
+			TestFalse(TEXT("Every pill is off"), IsPillOn(PillId));
 		});
 
 		It("KeepsTheSavedFolderOfAViewMadeBeforeItsRoot", [this]()
@@ -2068,33 +2689,40 @@ void FNavigableContentViewSpec::Define()
 			FNavigableContentViewSavedSettings& Saved = UNavigableContentViewSettings::Get()->Views.FindOrAdd(SettingsName);
 			Saved.Version = FNavigableContentViewSavedSettings::CurrentVersion;
 			Saved.CurrentFolderPaths = { TEXT("Fruits") };
-			Saved.LeftSidebarState.FindOrAddDrawerState(FSidebarDrawerState(TEXT("Filters"))).bIsDocked = true;
+			Saved.bFiltersVertical = true;
 			Fixture->MakeView(EAssetViewType::Tile, SettingsName);
-			TestEqual(TEXT("Building the drawers saves no settings"), UNavigableContentViewSettings::Get()->Views.FindChecked(SettingsName).CurrentFolderPaths,
+			TestEqual(TEXT("Building the panels saves no settings"), UNavigableContentViewSettings::Get()->Views.FindChecked(SettingsName).CurrentFolderPaths,
 				TArray<FString>({ TEXT("Fruits") }));
 		});
 
-		It("SavesThePinnedFiltersAndTheDrawers", [this]()
+		It("SavesThePinnedFiltersAndThePanels", [this]()
 		{
 			const FName SettingsName = MakeSavedSettingsName();
 			{
 				const TSharedRef<SNavigableContentView> View = Fixture->MakeView(EAssetViewType::Tile, SettingsName);
-				TestTrue(TEXT("The Domains drawer is docked by default"), View->LeftSidebar->IsDrawerDocked(TEXT("Domains")));
-				View->LeftSidebar->SetDrawerDocked(TEXT("Domains"), false);
+				TestTrue(TEXT("The Sources panel shows by default"), View->ShowsSourcesPanel());
+				TestTrue(TEXT("The sections of the Sources panel are expanded by default"),
+					View->IsSourcesSectionExpanded(SNavigableContentView::ESourcesSection::Favorites)
+					&& View->IsSourcesSectionExpanded(SNavigableContentView::ESourcesSection::Tree)
+					&& View->IsSourcesSectionExpanded(SNavigableContentView::ESourcesSection::ReadOnlyTree));
+				View->ToggleSourcesPanel();
+				View->ToggleSourcesSection(SNavigableContentView::ESourcesSection::Favorites);
 				ShowFiltersPanel(*View);
 				View->PinFilter(TEXT("kind:item"));
 			}
 			const TSharedRef<SNavigableContentView> NextView = Fixture->MakeView(EAssetViewType::Tile, SettingsName);
 			TestTrue(TEXT("The next view shows the Filters panel"), NextView->ShowsFiltersPanel());
-			TestFalse(TEXT("The Domains drawer of the next view is not docked"), NextView->LeftSidebar->IsDrawerDocked(TEXT("Domains")));
+			TestFalse(TEXT("The next view hides the Sources panel"), NextView->ShowsSourcesPanel());
+			TestFalse(TEXT("The next view collapses the favorites"), NextView->IsSourcesSectionExpanded(SNavigableContentView::ESourcesSection::Favorites));
+			TestTrue(TEXT("The next view keeps the folders expanded"), NextView->IsSourcesSectionExpanded(SNavigableContentView::ESourcesSection::Tree));
 			TestEqual(TEXT("The pinned filters of the next view"), TArray<FString>(NextView->GetPinnedQueries()), TArray<FString>({ TEXT("kind:item") }));
 		});
 	});
 
-	Describe("Drawers", [this]()
+	Describe("Panels", [this]()
 	{
 #if UE_SLATE_WITH_DYNAMIC_INVALIDATION
-		It("KeepsOneParentForEachWidgetInEachPlaceOfTheDrawers", [this]()
+		It("KeepsOneParentForEachWidgetInEachLayoutOfThePanels", [this]()
 		{
 			const TSharedRef<SNavigableContentView> View = Fixture->MakeView();
 			TSet<FName> NotSupportingClasses;
@@ -2102,19 +2730,20 @@ void FNavigableContentViewSpec::Define()
 			{
 				TestEqual(FString::Printf(TEXT("No widget with an invalid parent: %s"), State), CountInvalidParents(*View, NotSupportingClasses), 0);
 			};
-			Audit(TEXT("the Domains drawer docked"));
+			Audit(TEXT("the Sources panel"));
 			ShowFiltersPanel(*View);
-			Audit(TEXT("the Domains and Filters drawers docked"));
+			Audit(TEXT("the Sources and Filters panels"));
 			ShowDetailsPanel(*View);
-			Audit(TEXT("the Details drawer docked right of the items"));
+			Audit(TEXT("the details right of the items"));
 			TickViewAtSize(*View, FVector2f(400.f, 900.f));
-			TestTrue(TEXT("The Details drawer is below the items"), View->RightSidebar->GetTabLocation() == ESidebarTabLocation::Bottom);
-			Audit(TEXT("the Details drawer docked below the items"));
+			TestTrue(TEXT("The details are below the items"), View->DetailsSplitter->GetOrientation() == Orient_Vertical);
+			Audit(TEXT("the details below the items"));
 			TickViewAtSize(*View, FVector2f(2000.f, 900.f));
-			Audit(TEXT("the Details drawer back right of the items"));
-			View->LeftSidebar->UndockAllDrawers();
+			Audit(TEXT("the details back right of the items"));
+			View->ToggleSourcesPanel();
+			ShowFiltersPanel(*View, false);
 			ShowDetailsPanel(*View, false);
-			Audit(TEXT("no drawer docked"));
+			Audit(TEXT("no panel"));
 			NotSupportingClasses.Sort(FNameLexicalLess());
 			AddInfo(FString::Printf(TEXT("Widget classes which don't opt into invalidation: %s"),
 				*FString::JoinBy(NotSupportingClasses, TEXT(", "), [](FName Name) { return Name.ToString(); })));
@@ -2124,8 +2753,8 @@ void FNavigableContentViewSpec::Define()
 		It("IsDestroyedWithItsLastReference", [this]()
 		{
 			TWeakPtr<SNavigableContentView> WeakView;
-			TWeakPtr<SWidget> WeakLeftSidebar;
-			TWeakPtr<SWidget> WeakRightSidebar;
+			TWeakPtr<SWidget> WeakPanelsSplitter;
+			TWeakPtr<SWidget> WeakDetailsSplitter;
 			TWeakPtr<SWidget> WeakContentPanel;
 			TWeakPtr<SWidget> WeakFiltersPanel;
 			TWeakPtr<SWidget> WeakDetailsPanel;
@@ -2134,54 +2763,115 @@ void FNavigableContentViewSpec::Define()
 				const TSharedRef<SNavigableContentView> View = Fixture->MakeView();
 				ShowFiltersPanel(*View);
 				WeakView = View;
-				WeakLeftSidebar = View->LeftSidebar;
-				WeakRightSidebar = View->RightSidebar;
+				WeakPanelsSplitter = View->PanelsSplitter;
+				WeakDetailsSplitter = View->DetailsSplitter;
 				WeakContentPanel = View->ContentPanelWidget;
 				WeakFiltersPanel = View->FiltersPanel;
 				WeakDetailsPanel = View->DetailsPanel;
 				WeakNavigationTreePanel = View->NavigationTreePanel;
 			}
 			TestFalse(TEXT("The view is destroyed"), WeakView.IsValid());
-			TestFalse(TEXT("The left sidebar is destroyed"), WeakLeftSidebar.IsValid());
-			TestFalse(TEXT("The right sidebar is destroyed"), WeakRightSidebar.IsValid());
+			TestFalse(TEXT("The splitter of the panels is destroyed"), WeakPanelsSplitter.IsValid());
+			TestFalse(TEXT("The splitter of the details is destroyed"), WeakDetailsSplitter.IsValid());
 			TestFalse(TEXT("The content panel is destroyed"), WeakContentPanel.IsValid());
 			TestFalse(TEXT("The Filters panel is destroyed"), WeakFiltersPanel.IsValid());
 			TestFalse(TEXT("The details panel is destroyed"), WeakDetailsPanel.IsValid());
 			TestFalse(TEXT("The navigation tree is destroyed"), WeakNavigationTreePanel.IsValid());
 		});
 
-		It("PutsTheDetailsDrawerBelowTheItemsOfAViewTooNarrowForBoth", [this]()
+		It("KeepsTheWidthOfTheSourcesPanelAsTheViewWidens", [this]()
+		{
+			const TSharedRef<SNavigableContentView> View = Fixture->MakeView();
+			if (!TestTrue(TEXT("The Sources panel shows"), View->ShowsSourcesPanel() && View->PanelsSplitter.IsValid()))
+			{
+				return;
+			}
+			// The widths of the Sources panel and of the items after a frame of the splitter at Width
+			const TSharedRef<SSplitter> Splitter = View->PanelsSplitter.ToSharedRef();
+			auto LayOut = [&Splitter](float Width)
+			{
+				const FGeometry Geometry = FGeometry::MakeRoot(FVector2f(Width, 300.f), FSlateLayoutTransform());
+				TickWidgetTree(Splitter, Geometry);
+				Splitter->SlatePrepass(1.f);
+				FArrangedChildren Arranged(EVisibility::All);
+				Splitter->ArrangeChildren(Geometry, Arranged);
+				return Arranged.Num() == 3 ? FVector2f(Arranged[0].Geometry.GetLocalSize().X, Arranged[2].Geometry.GetLocalSize().X) : FVector2f::ZeroVector;
+			};
+			// As in SContentBrowser, the Sources panel keeps its width and the items take the rest
+			for (float Width = 300.f; Width <= 1600.f; Width += 10.f)
+			{
+				const FVector2f Widths = LayOut(Width);
+				if (!TestTrue(FString::Printf(TEXT("At %.0f wide, the Sources panel keeps its width (%.1f) and the items take the rest (%.1f)"), Width, Widths.X, Widths.Y),
+					FMath::IsNearlyEqual(Widths.X, View->SourcesPanelWidth, 1.f) && FMath::IsNearlyEqual(Widths.Y, Width - View->SourcesPanelWidth - 2.f, 1.f)))
+				{
+					break;
+				}
+			}
+		});
+
+		It("HidesAndShowsTheSourcesAndTheDetailsWithTheirTogglesAndSavesThem", [this]()
+		{
+			const FName SettingsName = MakeSavedSettingsName();
+			{
+				const TSharedRef<SNavigableContentView> View = Fixture->MakeView(EAssetViewType::Tile, SettingsName);
+				TestTrue(TEXT("The Sources panel shows by default"), View->ShowsSourcesPanel());
+				TestTrue(TEXT("The Sources slot is visible by default"), IsSplitterSlotVisible(*View, View->PanelsSplitter, 0));
+				TestFalse(TEXT("The details are hidden by default"), View->ShowsDetailsPanel());
+				TestFalse(TEXT("The details slot is collapsed by default"), IsSplitterSlotVisible(*View, View->DetailsSplitter, 1));
+
+				View->ToggleSourcesPanel();
+				View->ToggleDetailsPanel();
+				TestFalse(TEXT("The toggle hides the Sources panel"), View->ShowsSourcesPanel());
+				TestFalse(TEXT("The Sources slot is collapsed"), IsSplitterSlotVisible(*View, View->PanelsSplitter, 0));
+				TestTrue(TEXT("The toggle shows the details"), View->ShowsDetailsPanel());
+				TestTrue(TEXT("The details slot is visible"), IsSplitterSlotVisible(*View, View->DetailsSplitter, 1));
+				TestTrue(TEXT("The items stay visible"), IsSplitterSlotVisible(*View, View->PanelsSplitter, 2));
+			}
+			const TSharedRef<SNavigableContentView> NextView = Fixture->MakeView(EAssetViewType::Tile, SettingsName);
+			TestFalse(TEXT("The next view hides the Sources panel"), NextView->ShowsSourcesPanel());
+			TestTrue(TEXT("The next view shows the details"), NextView->ShowsDetailsPanel());
+
+			NextView->ToggleSourcesPanel();
+			NextView->ToggleDetailsPanel();
+			TestTrue(TEXT("The toggle shows the Sources panel again"), NextView->ShowsSourcesPanel() && IsSplitterSlotVisible(*NextView, NextView->PanelsSplitter, 0));
+			TestFalse(TEXT("The toggle hides the details again"), NextView->ShowsDetailsPanel() || IsSplitterSlotVisible(*NextView, NextView->DetailsSplitter, 1));
+			const TSharedRef<SNavigableContentView> LastView = Fixture->MakeView(EAssetViewType::Tile, SettingsName);
+			TestTrue(TEXT("The last view shows the Sources panel"), LastView->ShowsSourcesPanel());
+			TestFalse(TEXT("The last view hides the details"), LastView->ShowsDetailsPanel());
+		});
+
+		It("PutsTheDetailsBelowTheItemsOfAViewTooNarrowForBoth", [this]()
 		{
 			const TSharedRef<SNavigableContentView> View = Fixture->MakeView();
 			ShowDetailsPanel(*View);
-			const TSharedPtr<SSidebar> LeftSidebar = View->LeftSidebar;
 			const TSharedPtr<SWidget> DetailsPanel = View->DetailsPanel.Pin();
 			if (!TestTrue(TEXT("The view has a details panel"), DetailsPanel.IsValid()))
 			{
 				return;
 			}
-			// The Domains drawer is docked at its default share of the width
+			// The prepass reads the bound slot attributes and the desired size of the details again
+			View->SlatePrepass(1.f);
 			const float DetailsMinWidth = View->GetDetailsMinWidth();
 			TestTrue(TEXT("The details are at least 250 wide"), DetailsMinWidth >= 250.f);
-			const float LeftShare = View->LeftSidebarContainer->GetCurrentDrawerSize();
-			// The left drawers take their share of the width beside the details
-			const float BothWidth = DetailsMinWidth + 300.f / (1.f - LeftShare);
-			TestTrue(TEXT("The Details drawer is on the right"), View->RightSidebar->GetTabLocation() == ESidebarTabLocation::Right);
-			TestEqual(TEXT("Right of the items, the drawer keeps the width of the details"), View->RightSidebar->GetMinDrawerSize(), DetailsMinWidth);
+			// The Sources panel keeps its width beside the details
+			const float BothWidth = DetailsMinWidth + 300.f + View->SourcesPanelWidth;
+			TestTrue(TEXT("The details are right of the items"), View->DetailsSplitter->GetOrientation() == Orient_Horizontal);
+			TestEqual(TEXT("Right of the items, the details keep their width"), View->DetailsSplitter->SlotAt(1).GetMinSize(), DetailsMinWidth);
 
 			TickViewAtSize(*View, FVector2f(BothWidth + 10.f, 300.f));
-			TestTrue(TEXT("A view wide enough for both keeps the Details drawer on the right, however short"), View->RightSidebar->GetTabLocation() == ESidebarTabLocation::Right);
+			TestTrue(TEXT("A view wide enough for both keeps the details on the right, however short"), View->DetailsSplitter->GetOrientation() == Orient_Horizontal);
 			TickViewAtSize(*View, FVector2f(BothWidth - 10.f, 2000.f));
-			TestTrue(TEXT("A view too narrow for both puts the Details drawer below the items"), View->RightSidebar->GetTabLocation() == ESidebarTabLocation::Bottom);
-			TestEqual(TEXT("Below the items, the drawer keeps the height of the details"), View->RightSidebar->GetMinDrawerSize(), 160.f);
-			TestTrue(TEXT("The left drawers stay, on the left"), View->LeftSidebar == LeftSidebar && LeftSidebar->GetTabLocation() == ESidebarTabLocation::Left);
+			TestTrue(TEXT("A view too narrow for both puts the details below the items"), View->DetailsSplitter->GetOrientation() == Orient_Vertical);
+			View->SlatePrepass(1.f);
+			TestEqual(TEXT("Below the items, the details keep their height"), View->DetailsSplitter->SlotAt(1).GetMinSize(), 160.f);
+			TestTrue(TEXT("The Sources panel stays"), View->ShowsSourcesPanel());
 			TestTrue(TEXT("The details panel still shows"), View->ShowsDetailsPanel());
-			TestTrue(TEXT("The drawer keeps its panel"), View->DetailsPanel.Pin() == DetailsPanel && DetailsPanel->GetParentWidget().IsValid());
+			TestTrue(TEXT("The splitter keeps the panel"), View->DetailsPanel.Pin() == DetailsPanel && DetailsPanel->GetParentWidget().IsValid());
 
-			// The width which the left drawers took goes to the items
-			LeftSidebar->SetDrawerDocked(TEXT("Domains"), false);
+			// The width which the Sources panel took goes to the items
+			View->ToggleSourcesPanel();
 			TickViewAtSize(*View, FVector2f(BothWidth - 10.f, 2000.f));
-			TestTrue(TEXT("With no left drawer docked, the Details drawer is on the right again"), View->RightSidebar->GetTabLocation() == ESidebarTabLocation::Right);
+			TestTrue(TEXT("With no Sources panel, the details are right of the items again"), View->DetailsSplitter->GetOrientation() == Orient_Horizontal);
 			TestTrue(TEXT("The details panel still shows"), View->ShowsDetailsPanel());
 		});
 	});
@@ -2358,14 +3048,23 @@ void FNavigableContentViewSpec::Define()
 			View->ToggleFavorite(Red);
 			View->ToggleFavorite(Apple);
 			TestEqual(TEXT("The favorites in the order of the clicks"), View->GetFavoriteRows(), TArray<RowHandle>({ Red, Apple }));
-			TestEqual(TEXT("The Favorites list"), GetFavoritesList(*View)->FavoriteRows, TArray<RowHandle>({ Red, Apple }));
+			const TArray<RowHandle> Entries = View->GetFavoriteEntryRows();
+			const TSharedPtr<TedsContentBrowser::Private::SContentSourceNavigationTree> Tree = GetUpdatedNavigationTree(*View);
+			if (!TestEqual(TEXT("A favorite row for each favorite"), Entries.Num(), 2) || !TestTrue(TEXT("The tree shows the favorites"), UpdateTreeUntilItHolds(Tree, Entries)))
+			{
+				return;
+			}
+			TestTrue(TEXT("The favorites under their heading"), Tree->GetSection(Entries[0]) == SNavigableContentView::ESourcesSection::Favorites
+				&& Tree->GetSection(Entries[1]) == SNavigableContentView::ESourcesSection::Favorites);
+			TestTrue(TEXT("The Favorites heading shows"), Tree->NavigationTreeRows->GetRows().Contains(Tree->SectionRows[static_cast<int32>(SNavigableContentView::ESourcesSection::Favorites)]));
 			TestEqual(TEXT("The favorite adds no column to its row"), CountColumns(Apple), AppleColumnCount);
 			TestTrue(TEXT("A query of the favorites by the tag finds the favorite"), IsTaggedFavorite(Apple));
 
-			GetFavoritesList(*View)->FavoritesList->SetItemSelection(Red, true, ESelectInfo::OnMouseClick);
+			Tree->NavigationTree->SetSelection(Entries[0], true, ESelectInfo::OnMouseClick);
 			TestEqual(TEXT("The row after a click on a favorite folder"), GetCurrentRow(*View), Red);
-			GetFavoritesList(*View)->FavoritesList->ClearSelection();
-			GetFavoritesList(*View)->FavoritesList->SetItemSelection(Apple, true, ESelectInfo::OnMouseClick);
+			TestTrue(TEXT("The favorite stays selected in place of its folder"), Tree->NavigationTree->IsSelected(Entries[0]) && !Tree->NavigationTree->IsSelected(Red));
+			Tree->NavigationTree->ClearSelection();
+			Tree->NavigationTree->SetSelection(Entries[1], true, ESelectInfo::OnMouseClick);
 			TestEqual(TEXT("The row after a click on a favorite item is its folder"), GetCurrentRow(*View), Red);
 			UpdateShownRows(*View);
 			TestTrue(TEXT("The table viewer selects the item on a later tick"), IsSelectedAfterTicks(*View, Apple));
@@ -2596,7 +3295,7 @@ void FNavigableContentViewSpec::Define()
 
 	Describe("Details", [this]()
 	{
-		It("ShowsTheSelectedRowsElseTheCurrentFolderOnceTheDrawerIsDocked", [this]()
+		It("ShowsTheSelectedRowsElseTheCurrentFolderOnceThePanelShows", [this]()
 		{
 			const RowHandle Fruits = Fixture->AddFolder(TEXT("Fruits"), Fixture->Root);
 			const RowHandle Apple = Fixture->AddItem(TEXT("Apple"), Fruits);
@@ -2609,7 +3308,7 @@ void FNavigableContentViewSpec::Define()
 				return;
 			}
 			View->NavigateToFolders({ Fruits });
-			TestFalse(TEXT("The Details drawer is not docked by default"), View->ShowsDetailsPanel());
+			TestFalse(TEXT("The details panel is hidden by default"), View->ShowsDetailsPanel());
 			TestTrue(TEXT("A hidden panel builds no details"), Panel->DetailsRows.IsEmpty());
 
 			ShowDetailsPanel(*View);
@@ -2689,7 +3388,7 @@ void FNavigableContentViewSpec::Define()
 				FName(FNavigableContentViewTestPathColumnDummyTag::StaticStruct()->GetPathName()) }));
 		});
 
-		It("SavesTheDetailsDrawer", [this]()
+		It("SavesTheDetailsPanel", [this]()
 		{
 			const FName SettingsName = MakeSavedSettingsName();
 			{
@@ -2721,7 +3420,7 @@ void FNavigableContentViewSpec::Define()
 				TestEqual(TEXT("The full preview"), Tall[0].Geometry.GetLocalSize().Y, 256.f);
 				TestEqual(TEXT("The lines are below the preview"), Tall[1].Geometry.Position.Y, 256.f + 8.f);
 			}
-			// Short and wide, as a Details drawer below the items
+			// Short and wide, as details below the items
 			const FArrangedChildren Short = ArrangeAt(FVector2f(900.f, 200.f));
 			if (TestTrue(TEXT("The preview and the lines of short details"), Short.Num() >= 2))
 			{

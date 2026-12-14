@@ -5,6 +5,7 @@
 
 #include "Algo/AllOf.h"
 #include "Algo/AnyOf.h"
+#include "Algo/StableSort.h"
 #include "ContentSourceItemFilter.h"
 #include "DataStorage/Queries/Conditions.h"
 #include "Misc/TextFilterExpressionEvaluator.h"
@@ -30,34 +31,101 @@ namespace TedsContentBrowser::Private
 		return Key + TEXT(":") + Value;
 	}
 
-	bool FSearchBadgeFilters::PassesFilters(UE::Editor::DataStorage::RowHandle Row) const
+	TArray<FString> FSearchPill::GetQueryTexts() const
 	{
-		auto Matches = [Row](const TSharedRef<const FContentSourceItemFilter>& Filter)
+		TArray<FString> Texts;
+		for (const FSearchBadgeQuery& Query : Queries)
+		{
+			Texts.Add(Query.ToString());
+		}
+		return Texts;
+	}
+
+	using FItemFilterRef = TSharedRef<const FContentSourceItemFilter>;
+
+	// Groups the filters of the active badges of Badges: one group for each key of the showing badges, and the hiding badges
+	static void GroupBadgeFilters(TConstArrayView<FSearchBadgeQuery> Badges, TArray<TArray<FItemFilterRef>>& OutShowingByKey, TArray<FItemFilterRef>& OutHiding)
+	{
+		TArray<FString> Keys;
+		for (const FSearchBadgeQuery& Badge : Badges)
+		{
+			if (!Badge.bIsActive || !Badge.Filter)
+			{
+				continue;
+			}
+			if (Badge.bHidesRows)
+			{
+				OutHiding.Add(Badge.Filter.ToSharedRef());
+				continue;
+			}
+			int32 KeyIndex = Keys.IndexOfByPredicate([&Badge](const FString& Key)
+			{
+				return Key.Equals(Badge.Key, ESearchCase::IgnoreCase);
+			});
+			if (KeyIndex == INDEX_NONE)
+			{
+				KeyIndex = Keys.Add(Badge.Key);
+				OutShowingByKey.AddDefaulted();
+			}
+			OutShowingByKey[KeyIndex].Add(Badge.Filter.ToSharedRef());
+		}
+	}
+
+	static bool PassesFilterGroups(TConstArrayView<TArray<FItemFilterRef>> ShowingByKey, TConstArrayView<FItemFilterRef> Hiding, UE::Editor::DataStorage::RowHandle Row)
+	{
+		auto Matches = [Row](const FItemFilterRef& Filter)
 		{
 			return Filter->PassesFilter(Row);
 		};
-		return Algo::AllOf(ShowingFiltersByKey, [&Matches](const TArray<TSharedRef<const FContentSourceItemFilter>>& KeyFilters)
+		return Algo::AllOf(ShowingByKey, [&Matches](const TArray<FItemFilterRef>& KeyFilters)
 			{
 				return Algo::AnyOf(KeyFilters, Matches);
 			})
-			&& !Algo::AnyOf(HidingFilters, Matches);
+			&& !Algo::AnyOf(Hiding, Matches);
+	}
+
+	static bool CanTestFilterGroupsOnAnyThread(TConstArrayView<TArray<FItemFilterRef>> ShowingByKey, TConstArrayView<FItemFilterRef> Hiding)
+	{
+		auto CanTest = [](const FItemFilterRef& Filter)
+		{
+			return Filter->CanTestOnAnyThread();
+		};
+		return Algo::AllOf(Hiding, CanTest) && Algo::AllOf(ShowingByKey, [&CanTest](const TArray<FItemFilterRef>& Filters)
+		{
+			return Algo::AllOf(Filters, CanTest);
+		});
+	}
+
+	bool FSearchBadgeFilters::PassesFilters(UE::Editor::DataStorage::RowHandle Row) const
+	{
+		return PassesFilterGroups(ShowingFiltersByKey, HidingFilters, Row) && PassesPills(Row);
+	}
+
+	bool FSearchBadgeFilters::PassesPills(UE::Editor::DataStorage::RowHandle Row) const
+	{
+		if (PillFilters.IsEmpty())
+		{
+			return true;
+		}
+		auto PassesPill = [Row](const FPillFilters& Pill)
+		{
+			return PassesFilterGroups(Pill.ShowingFiltersByKey, Pill.HidingFilters, Row);
+		};
+		return bActivePillsMatchAll ? Algo::AllOf(PillFilters, PassesPill) : Algo::AnyOf(PillFilters, PassesPill);
 	}
 
 	bool FSearchBadgeFilters::HasRowFilters() const
 	{
-		return !ShowingFiltersByKey.IsEmpty() || !HidingFilters.IsEmpty();
+		return !ShowingFiltersByKey.IsEmpty() || !HidingFilters.IsEmpty() || !PillFilters.IsEmpty();
 	}
 
 	bool FSearchBadgeFilters::CanTestOnAnyThread() const
 	{
-		auto CanTest = [](const TSharedRef<const FContentSourceItemFilter>& Filter)
-		{
-			return Filter->CanTestOnAnyThread();
-		};
-		return Algo::AllOf(HidingFilters, CanTest) && Algo::AllOf(ShowingFiltersByKey, [&CanTest](const TArray<TSharedRef<const FContentSourceItemFilter>>& Filters)
-		{
-			return Algo::AllOf(Filters, CanTest);
-		});
+		return CanTestFilterGroupsOnAnyThread(ShowingFiltersByKey, HidingFilters)
+			&& Algo::AllOf(PillFilters, [](const FPillFilters& Pill)
+			{
+				return CanTestFilterGroupsOnAnyThread(Pill.ShowingFiltersByKey, Pill.HidingFilters);
+			});
 	}
 
 	FContentSourceSearch::FContentSourceSearch(
@@ -270,6 +338,24 @@ namespace TedsContentBrowser::Private
 				bChanged = true;
 			}
 		}
+		// The active pills which do not let the row through turn off together
+		FSearchBadgeFilters PillTest;
+		for (const FSearchPill& Pill : SearchPills)
+		{
+			if (Pill.bIsActive)
+			{
+				FSearchBadgeFilters::FPillFilters& PillFilters = PillTest.PillFilters.AddDefaulted_GetRef();
+				GroupBadgeFilters(Pill.Queries, PillFilters.ShowingFiltersByKey, PillFilters.HidingFilters);
+			}
+		}
+		if (!PillTest.PassesPills(Row))
+		{
+			for (FSearchPill& Pill : SearchPills)
+			{
+				Pill.bIsActive = false;
+			}
+			bChanged = true;
+		}
 		if (bChanged)
 		{
 			OnSearchBadgesChanged.Broadcast();
@@ -278,37 +364,27 @@ namespace TedsContentBrowser::Private
 
 	bool FContentSourceSearch::HasShowingSearchBadge() const
 	{
-		return Algo::AnyOf(SearchBadges, [](const FSearchBadgeQuery& Badge)
+		auto Shows = [](const FSearchBadgeQuery& Badge)
 		{
 			return Badge.bIsActive && !Badge.bHidesRows;
+		};
+		return Algo::AnyOf(SearchBadges, Shows) || Algo::AnyOf(SearchPills, [&Shows](const FSearchPill& Pill)
+		{
+			return Pill.bIsActive && Algo::AnyOf(Pill.Queries, Shows);
 		});
 	}
 
 	FSearchBadgeFilters FContentSourceSearch::MakeSearchBadgeFilters(const UE::Editor::DataStorage::FQueryDescription& Query, bool bFilterInQuery) const
 	{
 		FSearchBadgeFilters BadgeFilters;
-		TArray<FString> Keys;
-		for (const FSearchBadgeQuery& Badge : SearchBadges)
+		GroupBadgeFilters(SearchBadges, BadgeFilters.ShowingFiltersByKey, BadgeFilters.HidingFilters);
+		for (const FSearchPill& Pill : SearchPills)
 		{
-			if (!Badge.bIsActive)
+			if (Pill.bIsActive)
 			{
-				continue;
+				FSearchBadgeFilters::FPillFilters& PillFilters = BadgeFilters.PillFilters.AddDefaulted_GetRef();
+				GroupBadgeFilters(Pill.Queries, PillFilters.ShowingFiltersByKey, PillFilters.HidingFilters);
 			}
-			if (Badge.bHidesRows)
-			{
-				BadgeFilters.HidingFilters.Add(Badge.Filter.ToSharedRef());
-				continue;
-			}
-			int32 KeyIndex = Keys.IndexOfByPredicate([&Badge](const FString& Key)
-			{
-				return Key.Equals(Badge.Key, ESearchCase::IgnoreCase);
-			});
-			if (KeyIndex == INDEX_NONE)
-			{
-				KeyIndex = Keys.Add(Badge.Key);
-				BadgeFilters.ShowingFiltersByKey.AddDefaulted();
-			}
-			BadgeFilters.ShowingFiltersByKey[KeyIndex].Add(Badge.Filter.ToSharedRef());
 		}
 		// A key whose badges all have conditions filters in the query. TEDS ignores the All, Any and None conditions of a query which
 		// also has FConditions (SetupConditions), also the dynamic ones, so the badges of a query with such conditions test each row
@@ -490,24 +566,9 @@ namespace TedsContentBrowser::Private
 		}
 	}
 
-	TSharedRef<SWidget> FContentSourceSearch::MakeFilterMenu()
+	TConstArrayView<FQueryKeySuggestions> FContentSourceSearch::GetQueryKeys() const
 	{
-		UpdateQueryKeys();
-		const TWeakPtr<FContentSourceSearch> WeakSearch = AsWeak();
-		const TSharedPtr<SWidget> Menu = ContentSource->MakeFilterMenu(
-			[WeakSearch]()
-			{
-				const TSharedPtr<FContentSourceSearch> PinnedSearch = WeakSearch.Pin();
-				return PinnedSearch ? PinnedSearch->GetActiveSearchBadgeQueries() : TArray<FString>();
-			},
-			[WeakSearch](TConstArrayView<FString> Queries)
-			{
-				if (const TSharedPtr<FContentSourceSearch> PinnedSearch = WeakSearch.Pin())
-				{
-					PinnedSearch->SetActiveSearchBadges(Queries);
-				}
-			});
-		return Menu.IsValid() ? Menu.ToSharedRef() : SNullWidget::NullWidget;
+		return QueryKeys;
 	}
 
 	TSharedRef<SWidget> FContentSourceSearch::MakeFilterMenu(
@@ -578,6 +639,222 @@ namespace TedsContentBrowser::Private
 		Badges.Append(MoveTemp(NewBadges));
 		SearchBadges = MoveTemp(Badges);
 		OnSearchBadgesChanged.Broadcast();
+	}
+
+	TConstArrayView<FSearchPill> FContentSourceSearch::GetSearchPills() const
+	{
+		return SearchPills;
+	}
+
+	const FSearchPill* FContentSourceSearch::FindSearchPill(int32 PillId) const
+	{
+		return SearchPills.FindByPredicate([PillId](const FSearchPill& Pill) { return Pill.Id == PillId; });
+	}
+
+	FSearchPill* FContentSourceSearch::FindSearchPillMutable(int32 PillId)
+	{
+		return SearchPills.FindByPredicate([PillId](const FSearchPill& Pill) { return Pill.Id == PillId; });
+	}
+
+	TArray<FSearchBadgeQuery> FContentSourceSearch::ParsePillQueries(TConstArrayView<FString> Queries) const
+	{
+		TArray<FSearchBadgeQuery> Badges;
+		for (const FString& Query : Queries)
+		{
+			TOptional<FSearchBadgeQuery> Badge = ParseSearchBadge(Query);
+			if (!Badge)
+			{
+				continue;
+			}
+			// A query of the other sign replaces the earlier one, as for the badges
+			Badges.RemoveAll([&Badge](const FSearchBadgeQuery& Other)
+			{
+				return Other.Key.Equals(Badge->Key, ESearchCase::IgnoreCase) && Other.Value.Equals(Badge->Value, ESearchCase::IgnoreCase);
+			});
+			Badges.Add(MoveTemp(Badge.GetValue()));
+		}
+		return Badges;
+	}
+
+	int32 FContentSourceSearch::AddSearchPill(TConstArrayView<FString> Queries)
+	{
+		TArray<FSearchBadgeQuery> Badges = ParsePillQueries(Queries);
+		if (Badges.IsEmpty())
+		{
+			return INDEX_NONE;
+		}
+		FSearchPill& Pill = SearchPills.AddDefaulted_GetRef();
+		Pill.Id = NextPillId++;
+		Pill.Queries = MoveTemp(Badges);
+		Pill.Name = MakeSearchPillName(Pill.GetQueryTexts());
+		Pill.bIsActive = true;
+		const int32 PillId = Pill.Id;
+		OnSearchBadgesChanged.Broadcast();
+		return PillId;
+	}
+
+	void FContentSourceSearch::EditSearchPill(int32 PillId, TConstArrayView<FString> Queries)
+	{
+		FSearchPill* Pill = FindSearchPillMutable(PillId);
+		if (!Pill)
+		{
+			return;
+		}
+		TArray<FSearchBadgeQuery> Badges = ParsePillQueries(Queries);
+		if (Badges.IsEmpty())
+		{
+			RemoveSearchPill(PillId);
+			return;
+		}
+		Pill->Queries = MoveTemp(Badges);
+		Pill->Name = MakeSearchPillName(Pill->GetQueryTexts());
+		OnSearchBadgesChanged.Broadcast();
+	}
+
+	void FContentSourceSearch::RemoveSearchPill(int32 PillId)
+	{
+		if (SearchPills.RemoveAll([PillId](const FSearchPill& Pill) { return Pill.Id == PillId; }) > 0)
+		{
+			OnSearchBadgesChanged.Broadcast();
+		}
+	}
+
+	void FContentSourceSearch::ToggleSearchPill(int32 PillId)
+	{
+		if (FSearchPill* Pill = FindSearchPillMutable(PillId))
+		{
+			Pill->bIsActive = !Pill->bIsActive;
+			OnSearchBadgesChanged.Broadcast();
+		}
+	}
+
+	void FContentSourceSearch::ShowOnlySearchPill(int32 PillId)
+	{
+		if (!FindSearchPill(PillId))
+		{
+			return;
+		}
+		for (FSearchPill& Pill : SearchPills)
+		{
+			Pill.bIsActive = Pill.Id == PillId;
+		}
+		OnSearchBadgesChanged.Broadcast();
+	}
+
+	FString FContentSourceSearch::MakeSearchPillName(TConstArrayView<FString> Queries) const
+	{
+		// Reads like Verse: kind<access><specifier> type, with components as types, then a path as it is and other keys as key:value
+		struct FPart
+		{
+			FString Key;
+			TArray<FString> Values;
+		};
+		TArray<FPart> Parts;
+		for (FStringView Query : Queries)
+		{
+			const bool bHides = Query.StartsWith(HidingQueryPrefix, ESearchCase::IgnoreCase) && Query.EndsWith(HidingQuerySuffix);
+			if (bHides)
+			{
+				Query = Query.Mid(HidingQueryPrefix.Len(), Query.Len() - HidingQueryPrefix.Len() - HidingQuerySuffix.Len());
+			}
+			int32 SignIndex = INDEX_NONE;
+			if (!Query.FindChar(TEXT(':'), SignIndex))
+			{
+				continue;
+			}
+			const FString Key(Query.Left(SignIndex));
+			const FString Value = (bHides ? TEXT("not ") : TEXT("")) + FString(Query.RightChop(SignIndex + 1));
+			FPart* Part = Parts.FindByPredicate([&Key](const FPart& Other) { return Other.Key.Equals(Key, ESearchCase::IgnoreCase); });
+			(Part ? *Part : Parts.Add_GetRef({ .Key = Key })).Values.Add(Value);
+		}
+		auto GetRank = [](const FString& Key)
+		{
+			if (Key.Equals(TEXT("kind"), ESearchCase::IgnoreCase))
+			{
+				return 0;
+			}
+			if (Key.StartsWith(TEXT("<")))
+			{
+				return 1;
+			}
+			if (Key.Equals(TEXT("type"), ESearchCase::IgnoreCase) || Key.Equals(TEXT("asset"), ESearchCase::IgnoreCase)
+				|| Key.Equals(TEXT("component"), ESearchCase::IgnoreCase))
+			{
+				return 2;
+			}
+			return Key.Equals(TEXT("path"), ESearchCase::IgnoreCase) ? 3 : 4;
+		};
+		Algo::StableSortBy(Parts, [&GetRank](const FPart& Part) { return GetRank(Part.Key); });
+		FString Code;
+		bool bHasType = false;
+		for (const FPart& Part : Parts)
+		{
+			const FString Values = FString::Join(Part.Values, TEXT("|"));
+			switch (GetRank(Part.Key))
+			{
+			case 0:
+				Code += Values;
+				break;
+			case 1:
+				// A specifier key, such as "<access>", shows its values as specifiers: "<public>"
+				Code += TEXT("<") + Values + TEXT(">");
+				break;
+			case 2:
+				// The types of two keys must both match
+				Code += (bHasType ? TEXT("&") : (Code.IsEmpty() ? TEXT("") : TEXT(" "))) + Values;
+				bHasType = true;
+				break;
+			case 3:
+				Code += (Code.IsEmpty() ? TEXT("") : TEXT(" ")) + Values;
+				break;
+			default:
+				Code += (Code.IsEmpty() ? TEXT("") : TEXT(" ")) + Part.Key + TEXT(":") + Values;
+				break;
+			}
+		}
+		return Code;
+	}
+
+	TArray<FSearchPillDesc> FContentSourceSearch::GetSearchPillDescs() const
+	{
+		TArray<FSearchPillDesc> Descs;
+		for (const FSearchPill& Pill : SearchPills)
+		{
+			Descs.Add({ .Queries = Pill.GetQueryTexts(), .bIsActive = Pill.bIsActive });
+		}
+		return Descs;
+	}
+
+	void FContentSourceSearch::SetSearchPills(TConstArrayView<FSearchPillDesc> Pills)
+	{
+		SearchPills.Reset();
+		for (const FSearchPillDesc& Desc : Pills)
+		{
+			TArray<FSearchBadgeQuery> Badges = ParsePillQueries(Desc.Queries);
+			if (Badges.IsEmpty())
+			{
+				continue;
+			}
+			FSearchPill& Pill = SearchPills.AddDefaulted_GetRef();
+			Pill.Id = NextPillId++;
+			Pill.Queries = MoveTemp(Badges);
+			Pill.Name = MakeSearchPillName(Pill.GetQueryTexts());
+			Pill.bIsActive = Desc.bIsActive;
+		}
+		OnSearchBadgesChanged.Broadcast();
+	}
+
+	TArray<FString> FContentSourceSearch::GetActiveSearchPillKeys() const
+	{
+		TArray<FString> Keys;
+		for (const FSearchPill& Pill : SearchPills)
+		{
+			if (Pill.bIsActive)
+			{
+				Keys.Add(TEXT("pill:") + FString::Join(Pill.GetQueryTexts(), TEXT(" ")));
+			}
+		}
+		return Keys;
 	}
 
 	FString FContentSourceSearch::TakeSearchBadges(const FString& Text, bool bInIsTyping)

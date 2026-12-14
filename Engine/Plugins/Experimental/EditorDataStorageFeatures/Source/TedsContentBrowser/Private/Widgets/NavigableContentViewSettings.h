@@ -6,7 +6,6 @@
 #include "Containers/Array.h"
 #include "Containers/Map.h"
 #include "Delegates/Delegate.h"
-#include "Sidebar/SidebarState.h"
 #include "Containers/UnrealString.h"
 #include "UObject/NameTypes.h"
 #include "UObject/Object.h"
@@ -27,6 +26,20 @@ struct FNavigableContentViewTypeSettings
 	/** The names of the hidden columns of the List or the Column view */
 	UPROPERTY()
 	TArray<FName> HiddenColumnNames;
+};
+
+/** A pill of the search of SNavigableContentView, which the user builds from queries */
+USTRUCT()
+struct FNavigableContentViewSearchPill
+{
+	GENERATED_BODY()
+
+	/** Such as "type:mesh" or "not(type:mesh)" */
+	UPROPERTY()
+	TArray<FString> Queries;
+
+	UPROPERTY()
+	bool bIsActive = false;
 };
 
 /** The saved settings of one SNavigableContentView */
@@ -64,29 +77,43 @@ struct FNavigableContentViewSavedSettings
 	UPROPERTY()
 	bool bShowFavorites = true;
 
+	/** The section of the read-only rows in the navigation tree */
+	UPROPERTY()
+	bool bShowDependencies = true;
+
 	UPROPERTY()
 	bool bShowAllFolder = false;
 
-	/** The state of the areas of the Domains drawer, and their shares of the drawer */
+	/** The sections of the navigation tree, which their headings collapse: the favorites, the folders and the read-only folders */
 	UPROPERTY()
-	bool bTreeAreaExpanded = true;
+	bool bFavoritesSectionExpanded = true;
 
 	UPROPERTY()
-	bool bFavoritesAreaExpanded = true;
+	bool bTreeSectionExpanded = true;
 
 	UPROPERTY()
-	float TreeAreaSize = 0.8f;
+	bool bReadOnlyTreeSectionExpanded = true;
+
+	/** The toggles of the Sources and Details panels */
+	UPROPERTY()
+	bool bShowSourcesPanel = true;
 
 	UPROPERTY()
-	float FavoritesAreaSize = 0.2f;
+	bool bShowDetailsPanel = false;
 
-	/** The Domains and Filters drawers left of the items: which are docked, their shares, and the size */
+	/** The Filter Display of the Settings menu: the vertical layout shows the Filters panel */
 	UPROPERTY()
-	FSidebarState LeftSidebarState;
+	bool bFiltersVertical = false;
 
-	/** The Details drawer right of the items */
+	/** The widths of the Sources and Filters panels, as in SContentBrowser, and the share of the details in their splitter */
 	UPROPERTY()
-	FSidebarState RightSidebarState;
+	float SourcesPanelWidth = 230.f;
+
+	UPROPERTY()
+	float FiltersPanelWidth = 180.f;
+
+	UPROPERTY()
+	float DetailsPanelSize = 0.25f;
 
 	/** The queries of the badges of the search box, in their order, such as "type:mesh" or "not(type:mesh)" */
 	UPROPERTY()
@@ -95,6 +122,10 @@ struct FNavigableContentViewSavedSettings
 	/** The queries of SearchQueries of the badges which are off */
 	UPROPERTY()
 	TArray<FString> InactiveSearchQueries;
+
+	/** The pills of the search, in their order, with their on or off state */
+	UPROPERTY()
+	TArray<FNavigableContentViewSearchPill> SearchPills;
 
 	/** The queries pinned to the Filters panel, such as "type:mesh", in their order */
 	UPROPERTY()
