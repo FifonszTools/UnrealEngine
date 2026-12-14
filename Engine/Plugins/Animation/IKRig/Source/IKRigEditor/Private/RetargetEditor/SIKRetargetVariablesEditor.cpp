@@ -73,6 +73,12 @@ namespace IKRetargetVariablesEditorPrivate
 		void Construct(const FArguments& InArgs)
 		{
 			SInlineEditableTextBlock::Construct(InArgs);
+
+			// The text box's GetText() returns the bound name, not what's being typed, so keep the typed text from the
+			// verify callback, which the base class calls with it on every change
+			PanelOnVerifyTextChanged = InArgs._OnVerifyTextChanged;
+			SetOnVerifyTextChanged(FOnVerifyTextChanged::CreateSP(this, &SVariableNameTextBlock::HandleVerifyTextChanged));
+
 			if (TextBox.IsValid())
 			{
 				TextBox->SetOnKeyDownHandler(FOnKeyDown::CreateSP(this, &SVariableNameTextBlock::HandleTextBoxKeyDown));
@@ -80,16 +86,26 @@ namespace IKRetargetVariablesEditorPrivate
 		}
 
 	private:
+		bool HandleVerifyTextChanged(const FText& InText, FText& OutErrorMessage)
+		{
+			TypedText = InText.ToString();
+			return !PanelOnVerifyTextChanged.IsBound() || PanelOnVerifyTextChanged.Execute(InText, OutErrorMessage);
+		}
+
 		FReply HandleTextBoxKeyDown(const FGeometry& InGeometry, const FKeyEvent& InKeyEvent)
 		{
-			if (InKeyEvent.GetKey() == EKeys::Enter && IsInEditMode() && TextBox.IsValid()
-				&& !FindInvalidNameCharacters(TextBox->GetText().ToString()).IsEmpty())
+			if (InKeyEvent.GetKey() == EKeys::Enter && IsInEditMode() && !FindInvalidNameCharacters(TypedText).IsEmpty())
 			{
 				CancelEditMode();
 				return FReply::Handled();
 			}
 			return FReply::Unhandled();
 		}
+
+		FOnVerifyTextChanged PanelOnVerifyTextChanged;
+
+		// the text in the box while editing, as last passed to the verify callback
+		FString TypedText;
 	};
 }
 
