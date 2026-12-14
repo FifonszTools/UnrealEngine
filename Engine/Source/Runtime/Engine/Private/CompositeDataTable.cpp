@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "Engine/CompositeDataTable.h"
+#include "Misc/Fork.h"
 #include "Engine/DataTable.h"
 #include "UObject/LinkerLoad.h"
 #include "Misc/MessageDialog.h"
@@ -51,6 +52,12 @@ UCompositeDataTable::ERowState UCompositeDataTable::GetRowState(FName RowName) c
 }
 #endif
 
+namespace UE::CompositeDataTable::Private
+{
+	static bool bKeepUnchangedRows = true;
+	static FAutoConsoleVariableRef CVarKeepUnchangedRows(TEXT("DataTable.KeepUnchangedCompositeRows"), bKeepUnchangedRows, TEXT("When a composite data table updates its rows, keep the memory of rows whose content does not change"));
+}
+
 void UCompositeDataTable::UpdateCachedRowMap(bool bWarnOnInvalidChildren)
 {
 	bool bLeaveEmpty = false;
@@ -85,6 +92,15 @@ void UCompositeDataTable::UpdateCachedRowMap(bool bWarnOnInvalidChildren)
 #if WITH_EDITOR
 	GEditorDataTableEditorUtilsProvider->BroadcastPreChange(this, 1); // EDataTableChangeInfo::RowList == 1
 #endif
+	// In a process that forks, rows whose content does not change keep their memory. It then stays shared with the parent process.
+	// The rows that changed or were removed are destroyed below.
+	TMap<FName, uint8*> PreviousRowMap;
+	UScriptStruct* const PreviousRowStruct = RowStruct;
+	if (UE::CompositeDataTable::Private::bKeepUnchangedRows && FForkProcessHelper::IsForkRequested())
+	{
+		PreviousRowMap = MoveTemp(RowMap);
+		RowMap.Reset();
+	}
 	UDataTable::EmptyTable();
 
 	if (!bLeaveEmpty)
@@ -121,6 +137,26 @@ void UCompositeDataTable::UpdateCachedRowMap(bool bWarnOnInvalidChildren)
 			}
 		}
 
+		if (PreviousRowMap.Num() && PreviousRowStruct == RowStruct)
+		{
+			UScriptStruct& EmptyUsingStruct = GetEmptyUsingStruct();
+			for (TPair<FName, uint8*>& Row : RowMap)
+			{
+				uint8* PreviousRowData = nullptr;
+				if (PreviousRowMap.RemoveAndCopyValue(Row.Key, PreviousRowData) && EmptyUsingStruct.CompareScriptStruct(PreviousRowData, Row.Value, PPF_None))
+				{
+					EmptyUsingStruct.DestroyStruct(Row.Value);
+					FMemory::Free(Row.Value);
+					Row.Value = PreviousRowData;
+				}
+				else if (PreviousRowData)
+				{
+					EmptyUsingStruct.DestroyStruct(PreviousRowData);
+					FMemory::Free(PreviousRowData);
+				}
+			}
+		}
+
 		if (bParentsHaveDifferentRowStruct)
 		{
 			const FText ErrorMsg = FText::Format(LOCTEXT("ParentsIncludesOtherRowStructError", "Composite table '{0}' must have the same row struct as it's parent tables. See output log for list of invalid rows."),
@@ -137,6 +173,17 @@ void UCompositeDataTable::UpdateCachedRowMap(bool bWarnOnInvalidChildren)
 			}
 		}
 	}
+	if (PreviousRowMap.Num())
+	{
+		// Rows of the previous map are always created with the previous row struct
+		UScriptStruct& PreviousEmptyUsingStruct = PreviousRowStruct ? *PreviousRowStruct : *FTableRowBase::StaticStruct();
+		for (const TPair<FName, uint8*>& Row : PreviousRowMap)
+		{
+			PreviousEmptyUsingStruct.DestroyStruct(Row.Value);
+			FMemory::Free(Row.Value);
+		}
+	}
+
 #if WITH_EDITOR
 	GEditorDataTableEditorUtilsProvider->BroadcastPostChange(this, 1); // EDataTableChangeInfo::RowList == 1
 #endif

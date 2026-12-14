@@ -2,6 +2,8 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "Engine/CompositeCurveTable.h"
+#include "Misc/Fork.h"
+#include "Algo/Compare.h"
 #include "Engine/CurveTable.h"
 #include "Misc/MessageDialog.h"
 #include "UObject/LinkerLoad.h"
@@ -79,6 +81,34 @@ bool UCompositeCurveTable::ShouldSerializeRowCurves(const FArchive& Ar) const
 	return Ar.IsTransacting() || !Ar.IsPersistent();
 }
 
+namespace UE::CompositeCurveTable::Private
+{
+	static bool bKeepUnchangedRows = true;
+	static FAutoConsoleVariableRef CVarKeepUnchangedRows(TEXT("CurveTable.KeepUnchangedCompositeRows"), bKeepUnchangedRows, TEXT("When a composite curve table updates its rows, keep the curves of rows whose content does not change"));
+
+	/** Returns whether two curves of a table in the given mode have the same keys, interpolation and extrapolation */
+	bool AreCurvesEqual(ECurveTableMode Mode, const FRealCurve& A, const FRealCurve& B)
+	{
+		if (A.DefaultValue != B.DefaultValue || A.PreInfinityExtrap != B.PreInfinityExtrap || A.PostInfinityExtrap != B.PostInfinityExtrap)
+		{
+			return false;
+		}
+		if (Mode == ECurveTableMode::SimpleCurves)
+		{
+			const FSimpleCurve& SimpleA = static_cast<const FSimpleCurve&>(A);
+			const FSimpleCurve& SimpleB = static_cast<const FSimpleCurve&>(B);
+			return SimpleA.GetKeyInterpMode() == SimpleB.GetKeyInterpMode() && SimpleA.GetConstRefOfKeys() == SimpleB.GetConstRefOfKeys();
+		}
+		// FRichCurveKey::operator== ignores the tangent weights, and the tangents of keys that are not cubic
+		return Algo::Compare(static_cast<const FRichCurve&>(A).GetConstRefOfKeys(), static_cast<const FRichCurve&>(B).GetConstRefOfKeys(),
+			[](const FRichCurveKey& KeyA, const FRichCurveKey& KeyB)
+			{
+				return KeyA == KeyB && KeyA.ArriveTangent == KeyB.ArriveTangent && KeyA.LeaveTangent == KeyB.LeaveTangent
+					&& KeyA.ArriveTangentWeight == KeyB.ArriveTangentWeight && KeyA.LeaveTangentWeight == KeyB.LeaveTangentWeight;
+			});
+	}
+}
+
 void UCompositeCurveTable::UpdateCachedRowMap(bool bWarnOnInvalidChildren)
 {
 	bool bLeaveEmpty = false;
@@ -111,6 +141,16 @@ void UCompositeCurveTable::UpdateCachedRowMap(bool bWarnOnInvalidChildren)
 #if WITH_EDITOR
 	GEditorCurveTableEditorUtilsProvider->BroadcastPreChange(this, 1); // ECurveTableChangeInfo::RowList == 1
 #endif
+	// In a process that forks, rows whose curve does not change keep their curve object. Its memory then stays shared with the
+	// parent process, and cached pointers to it stay valid. The curves of changed or removed rows are deleted below.
+	TMap<FName, FRealCurve*> PreviousRowMap;
+	const ECurveTableMode PreviousCurveTableMode = CurveTableMode;
+	if (UE::CompositeCurveTable::Private::bKeepUnchangedRows && FForkProcessHelper::IsForkRequested())
+	{
+		UE::TScopeLock ScopeLock(UCurveTable::GetCurveTableChangeCriticalSection());
+		PreviousRowMap = MoveTemp(RowMap);
+		RowMap.Reset();
+	}
 	UCurveTable::EmptyTable();
 
 	if (!bLeaveEmpty)
@@ -190,6 +230,38 @@ void UCompositeCurveTable::UpdateCachedRowMap(bool bWarnOnInvalidChildren)
 					AddCurveToMap(CurveRow.Key, NewCurve);
 				}
 			}
+		}
+	}
+
+	if (PreviousRowMap.Num() > 0)
+	{
+		bool bRowsChanged = false;
+		UE::TScopeLock ScopeLock(UCurveTable::GetCurveTableChangeCriticalSection());
+		for (TPair<FName, FRealCurve*>& CurveRow : RowMap)
+		{
+			FRealCurve* PreviousCurve = nullptr;
+			if (PreviousCurveTableMode == CurveTableMode && PreviousRowMap.RemoveAndCopyValue(CurveRow.Key, PreviousCurve)
+				&& UE::CompositeCurveTable::Private::AreCurvesEqual(CurveTableMode, *PreviousCurve, *CurveRow.Value))
+			{
+				delete CurveRow.Value;
+				CurveRow.Value = PreviousCurve;
+			}
+			else
+			{
+				delete PreviousCurve;
+				bRowsChanged = true;
+			}
+		}
+		for (const TPair<FName, FRealCurve*>& CurveRow : PreviousRowMap)
+		{
+			delete CurveRow.Value;
+			bRowsChanged = true;
+		}
+
+		// Same contract as UCurveTable::EmptyTable: cached curve pointers and lookups must be invalidated when the rows change
+		if (bRowsChanged && (HasAnyFlags(RF_LoadCompleted) || !HasAnyFlags(RF_WasLoaded)))
+		{
+			UCurveTable::InvalidateAllCachedCurves();
 		}
 	}
 

@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "OnlineHotfixManager.h"
+#include "Misc/Fork.h"
 #include "Online.h"
 #include "OnlineSubsystemUtils.h"
 #include "UObject/UObjectIterator.h"
@@ -2682,11 +2683,17 @@ void UOnlineHotfixManager::HotfixRowUpdate(
 				{
 					const float OldPropertyValue = CurveTableRow->GetKeyValue(Key);
 					const float NewPropertyValue = FCString::Atof(*NewValue);
-					Key = CurveTableRow->UpdateOrAddKey(KeyTime, NewPropertyValue);
+					// A process that forks applies the same patches again, which sets the same values. Only apply and report real changes
+					// there, because listeners such as composite curve tables rebuild on every change, and writes copy shared memory.
+					const bool bApplyChange = !FForkProcessHelper::IsForkRequested() || !bWasExistingKey || OldPropertyValue != NewPropertyValue;
+					if (bApplyChange)
+					{
+						Key = CurveTableRow->UpdateOrAddKey(KeyTime, NewPropertyValue);
+					}
 					if (CurveTableRow->IsKeyHandleValid(Key))
 					{
 						OnHotfixTableValueFloatWithSource(*Asset, RowName, ColumnName, OldPropertyValue, NewPropertyValue, SourceTag);
-						bWasCurveTableChanged = true;
+						bWasCurveTableChanged |= bApplyChange;
 
 						if (bWasExistingKey)
 						{
