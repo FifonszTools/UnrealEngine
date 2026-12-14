@@ -10,7 +10,7 @@ struct FNiagaraFunctionSignature;
 struct FVMExternalFunctionBindingInfo;
 
 /** Data interface used with systems that are running inside a slate widget */
-UCLASS(EditInlineNew, Category="UI", meta=(DisplayName="UI Widget"))
+UCLASS(EditInlineNew, Category="UI", meta=(DisplayName="UI Widget", DevelopmentStatus=Experimental))
 class UNiagaraDataInterfaceUIWidget : public UNiagaraDataInterface
 {
 	GENERATED_UCLASS_BODY()

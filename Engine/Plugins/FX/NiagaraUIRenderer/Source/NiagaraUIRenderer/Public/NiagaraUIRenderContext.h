@@ -52,6 +52,13 @@ public:
 		return FVector2f(AllottedGeometry.LocalToAbsolute(ScreenPosition));
 	}
 
+	// Unnormalized, in the same absolute space as PositionToScreen
+	FVector2f DirectionToScreen(const FVector3f& WorldDirection) const
+	{
+		const FVector2f LocalDirection(ScreenPlane == ENiagaraUIScreenPlane::YZ ? WorldDirection.Y : WorldDirection.X, ScreenPlane == ENiagaraUIScreenPlane::XY ? -WorldDirection.Y : -WorldDirection.Z);
+		return FVector2f(AllottedGeometry.GetAccumulatedRenderTransform().TransformVector(LocalDirection));
+	}
+
 	FVector2f SizeToScreen(const FVector2f& WorldSize) const
 	{
 		return WorldSize * ScreenScale;

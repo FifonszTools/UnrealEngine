@@ -616,6 +616,13 @@ namespace NiagaraEditApiCompilationPrivate
 		return CacheAttributes.Contains(Alternative) ? Alternative : NAME_None;
 	}
 
+	/** A binding property by name, for renderers outside this module that name their bindings as the core renderers do. */
+	const FNiagaraVariableAttributeBinding* FindNamedBinding(const UNiagaraRendererProperties& Renderer, FName PropertyName)
+	{
+		const FStructProperty* Property = FindFProperty<FStructProperty>(Renderer.GetClass(), PropertyName);
+		return Property != nullptr && Property->Struct == FNiagaraVariableAttributeBinding::StaticStruct() ? Property->ContainerPtrToValuePtr<FNiagaraVariableAttributeBinding>(&Renderer) : nullptr;
+	}
+
 	/** The particle attribute a renderer scales what it draws by, or null when it reads none. */
 	const FNiagaraVariableAttributeBinding* GetSizeBinding(const UNiagaraRendererProperties& Renderer)
 	{
@@ -632,7 +639,18 @@ namespace NiagaraEditApiCompilationPrivate
 		{
 			Binding = &RibbonRenderer->RibbonWidthBinding;
 		}
+		else
+		{
+			Binding = FindNamedBinding(Renderer, GET_MEMBER_NAME_CHECKED(UNiagaraSpriteRendererProperties, SpriteSizeBinding));
+			Binding = Binding != nullptr ? Binding : FindNamedBinding(Renderer, GET_MEMBER_NAME_CHECKED(UNiagaraRibbonRendererProperties, RibbonWidthBinding));
+		}
 		return Binding != nullptr && Binding->IsParticleBinding() ? Binding : nullptr;
+	}
+
+	/** A sprite with one zero dimension draws nothing, whereas a mesh flattened on one axis still draws. */
+	bool DoesAnyZeroSizeHide(const UNiagaraRendererProperties& Renderer)
+	{
+		return Renderer.IsA<UNiagaraSpriteRendererProperties>() || (!Renderer.IsA<UNiagaraMeshRendererProperties>() && !Renderer.IsA<UNiagaraRibbonRendererProperties>() && FindNamedBinding(Renderer, GET_MEMBER_NAME_CHECKED(UNiagaraSpriteRendererProperties, SpriteSizeBinding)) != nullptr);
 	}
 
 	const FNiagaraVariableAttributeBinding* GetPositionBinding(const UNiagaraRendererProperties& Renderer)
@@ -649,7 +667,7 @@ namespace NiagaraEditApiCompilationPrivate
 		{
 			return &RibbonRenderer->PositionBinding;
 		}
-		return nullptr;
+		return FindNamedBinding(Renderer, GET_MEMBER_NAME_CHECKED(UNiagaraSpriteRendererProperties, PositionBinding));
 	}
 
 	struct FSizeAttribute
@@ -725,8 +743,7 @@ namespace NiagaraEditApiCompilationPrivate
 			}
 			else
 			{
-				// A sprite with one zero dimension draws nothing, whereas a mesh flattened on one axis still draws.
-				const bool bAnyZeroHides = Renderer->IsA<UNiagaraSpriteRendererProperties>();
+				const bool bAnyZeroHides = DoesAnyZeroSizeHide(*Renderer);
 				if (!SizeAttributes.ContainsByPredicate([CacheAttribute, bAnyZeroHides](const FSizeAttribute& Size) { return Size.Name == CacheAttribute && Size.bAnyZeroHides == bAnyZeroHides; }))
 				{
 					SizeAttributes.Add({ CacheAttribute, bAnyZeroHides });

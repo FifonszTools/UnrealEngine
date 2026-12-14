@@ -26,7 +26,7 @@ enum class ENiagaraUIRibbonSmoothingMode : uint8
 };
 
 // Niagara Renderer for ribbons in the UI (Slate / UMG). Draws a per-particle strip per RibbonId in screen space against the Slate widget geometry.
-UCLASS(EditInlineNew, meta=(DisplayName="UI Ribbon Renderer", PrioritizeCategories="Material Bindings Ribbon Sorting"))
+UCLASS(EditInlineNew, meta=(DisplayName="UI Ribbon Renderer", DevelopmentStatus=Experimental, PrioritizeCategories="Material Bindings Ribbon Sorting"))
 class UNiagaraUIRibbonRendererProperties : public UNiagaraUIRendererProperties
 {
 	GENERATED_BODY()

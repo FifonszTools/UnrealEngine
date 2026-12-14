@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "NiagaraUIRendererProperties.h"
+#include "NiagaraConstants.h"
 #include "NiagaraUIDebugRenderer.h"
 
 #include "Modules/ModuleManager.h"
@@ -60,3 +61,15 @@ bool UNiagaraUIRendererProperties::IsSimTargetSupported(ENiagaraSimTarget InSimT
 {
 	return InSimTarget == ENiagaraSimTarget::CPUSim;
 }
+
+#if WITH_EDITORONLY_DATA
+bool UNiagaraUIRendererProperties::IsSupportedVariableForBinding(const FNiagaraVariableBase& InSourceForBinding, const FName& InTargetBindingName) const
+{
+	// The UI renderers read attributes from the particle data set only
+	if (InTargetBindingName == GET_MEMBER_NAME_CHECKED(UNiagaraRendererProperties, RendererEnabledBinding))
+	{
+		return Super::IsSupportedVariableForBinding(InSourceForBinding, InTargetBindingName);
+	}
+	return InSourceForBinding.IsInNameSpace(FNiagaraConstants::ParticleAttributeNamespaceString);
+}
+#endif

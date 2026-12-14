@@ -19,6 +19,8 @@ UNiagaraUISpriteRendererProperties::UNiagaraUISpriteRendererProperties()
 		&ColorBinding,
 		&SpriteSizeBinding,
 		&SpriteRotationBinding,
+		&SpriteAlignmentBinding,
+		&VelocityBinding,
 		&SubImageIndexBinding,
 		&DynamicMaterialParameterBinding,
 		&CustomSortingBinding,
@@ -35,6 +37,15 @@ void UNiagaraUISpriteRendererProperties::PostLoad()
 	{
 		InitBindings();
 	}
+
+	if (SpriteAlignmentBinding.GetParamMapBindableVariable().GetName() == NAME_None)
+	{
+		SpriteAlignmentBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_SPRITE_ALIGNMENT);
+	}
+	if (VelocityBinding.GetParamMapBindableVariable().GetName() == NAME_None)
+	{
+		VelocityBinding = FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_VELOCITY);
+	}
 }
 
 void UNiagaraUISpriteRendererProperties::InitBindings()
@@ -49,6 +60,8 @@ void UNiagaraUISpriteRendererProperties::InitBindings()
 	ColorBinding					= FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_COLOR);
 	SpriteSizeBinding				= FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_SPRITE_SIZE);
 	SpriteRotationBinding			= FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_SPRITE_ROTATION);
+	SpriteAlignmentBinding			= FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_SPRITE_ALIGNMENT);
+	VelocityBinding					= FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_VELOCITY);
 	SubImageIndexBinding			= FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_SUB_IMAGE_INDEX);
 	DynamicMaterialParameterBinding	= FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_DYNAMIC_MATERIAL_PARAM);
 	CustomSortingBinding			= FNiagaraConstants::GetAttributeDefaultBinding(SYS_PARAM_PARTICLES_AGE);
@@ -115,6 +128,8 @@ void UNiagaraUISpriteRendererProperties::CacheFromCompiledData(const FNiagaraDat
 	InitParticleDataSetAccessor(ColorDataSetAccessor, CompiledData, ColorBinding);
 	InitParticleDataSetAccessor(SpriteSizeDataSetAccessor, CompiledData, SpriteSizeBinding);
 	InitParticleDataSetAccessor(SpriteRotationDataSetAccessor, CompiledData, SpriteRotationBinding);
+	InitParticleDataSetAccessor(SpriteAlignmentDataSetAccessor, CompiledData, SpriteAlignmentBinding);
+	InitParticleDataSetAccessor(VelocityDataSetAccessor, CompiledData, VelocityBinding);
 	InitParticleDataSetAccessor(SubImageIndexDataSetAccessor, CompiledData, SubImageIndexBinding);
 	InitParticleDataSetAccessor(DynamicMaterialParameterDataSetAccessor, CompiledData, DynamicMaterialParameterBinding);
 	InitParticleDataSetAccessor(CustomSortingDataSetAccessor, CompiledData, CustomSortingBinding);
@@ -166,8 +181,24 @@ void UNiagaraUISpriteRendererProperties::ExecuteRender(const FNiagaraUIRenderCon
 	const FVector4f DefaultDynamicParam		= FVector4f::Zero();					//SYS_PARAM_PARTICLES_DYNAMIC_MATERIAL_PARAM.GetValue<FVector4f>();
 
 	// Matches the core sprite renderer: size is the full extent, rotation is degrees and turns clockwise on screen.
-	const float SizeToHalfExtent	= 0.5f;
 	const float RotationToRadians	= -UE_PI / 180.0f;
+
+	ENiagaraSpriteAlignment ResolvedAlignment = Alignment;
+	if (ResolvedAlignment == ENiagaraSpriteAlignment::Automatic)
+	{
+		ResolvedAlignment = SpriteAlignmentDataSetAccessor.IsValid() ? ENiagaraSpriteAlignment::CustomAlignment : ENiagaraSpriteAlignment::Unaligned;
+	}
+	const FNiagaraDataSetAccessor<FVector3f>& AlignmentAccessor = ResolvedAlignment == ENiagaraSpriteAlignment::VelocityAligned ? VelocityDataSetAccessor : SpriteAlignmentDataSetAccessor;
+	const bool bAligned = ResolvedAlignment != ENiagaraSpriteAlignment::Unaligned && AlignmentAccessor.IsValid();
+	const FNiagaraDataSetReaderFloat<FVector3f> AlignmentReader = AlignmentAccessor.GetReader(ParticleData);
+
+	const FVector2f CornerOffsets[] =
+	{
+		FVector2f(0.0f, 0.0f) - PivotInUVSpace,
+		FVector2f(1.0f, 0.0f) - PivotInUVSpace,
+		FVector2f(1.0f, 1.0f) - PivotInUVSpace,
+		FVector2f(0.0f, 1.0f) - PivotInUVSpace,
+	};
 
 	// Sub UV data
 	const float SubUVInvCols = 1.f / FMath::Max(SubImageSize.X, 1.f);
@@ -198,17 +229,32 @@ void UNiagaraUISpriteRendererProperties::ExecuteRender(const FNiagaraUIRenderCon
 		const uint32			iParticle			= ParticleOrderTable.Num() > 0 ? ParticleOrderTable[iInstance] : iInstance;
 		const FNiagaraPosition	SpritePosition		= PositionReader.GetSafe(iParticle, DefaultPosition);
 		const FLinearColor		SpriteColor			= ColorReader.GetSafe(iParticle, DefaultColor);
-		const FVector2f			SpriteSize			= RenderContext.SizeToScreen(SpriteSizeReader.GetSafe(iParticle, DefaultSpriteSize) * SizeToHalfExtent);
+		const FVector2f			SpriteSize			= RenderContext.SizeToScreen(SpriteSizeReader.GetSafe(iParticle, DefaultSpriteSize));
 		const float				SpriteRotation		= SpriteRotationReader.GetSafe(iParticle, DefaultSpriteRotation) * RotationToRadians;
 		const FVector4f			SpriteDynamicParam	= DynamicParamReader.GetSafe(iParticle, DefaultDynamicParam);
 
 		const FVector2f SpriteCorners[] =
 		{
-			FVector2f(-SpriteSize.X, -SpriteSize.Y),
-			FVector2f( SpriteSize.X, -SpriteSize.Y),
-			FVector2f( SpriteSize.X,  SpriteSize.Y),
-			FVector2f(-SpriteSize.X,  SpriteSize.Y),
+			CornerOffsets[0] * SpriteSize,
+			CornerOffsets[1] * SpriteSize,
+			CornerOffsets[2] * SpriteSize,
+			CornerOffsets[3] * SpriteSize,
 		};
+
+		// Texture up (-Y) points along the aligned direction
+		FVector2f AxisX(1.0f, 0.0f);
+		FVector2f AxisY(0.0f, 1.0f);
+		if (bAligned)
+		{
+			const FVector2f ScreenDirection = RenderContext.DirectionToScreen(AlignmentReader.GetSafe(iParticle, FVector3f::ZeroVector));
+			const float DirectionLengthSquared = ScreenDirection.SizeSquared();
+			if (DirectionLengthSquared > UE_SMALL_NUMBER)
+			{
+				const FVector2f Up = ScreenDirection * FMath::InvSqrt(DirectionLengthSquared);
+				AxisX = FVector2f(-Up.Y, Up.X);
+				AxisY = -Up;
+			}
+		}
 
 		FVector4f SpritePackedUV(0.0f, 0.0f, 1.0f, 1.0f);
 		if (SubUVNumFrames > 1)
@@ -241,9 +287,10 @@ void UNiagaraUISpriteRendererProperties::ExecuteRender(const FNiagaraUIRenderCon
 		const int32 VertexOffset = iInstance * 4;
 		for ( int32 iVertex=0; iVertex < 4; ++iVertex)
 		{
+			const FVector2f Corner		= SpriteCorners[iVertex];
+			const FVector2f Rotated		= FVector2f((Corner.X * CosRot) + (Corner.Y * SinRot), (-Corner.X * SinRot) + (Corner.Y * CosRot));
 			FSlateVertex& Vertex		= ScratchBuffers.ScratchVertices[VertexOffset + iVertex];
-			Vertex.Position.X			= Position.X + ( SpriteCorners[iVertex].X * CosRot) + (SpriteCorners[iVertex].Y * SinRot);
-			Vertex.Position.Y			= Position.Y + (-SpriteCorners[iVertex].X * SinRot) + (SpriteCorners[iVertex].Y * CosRot);
+			Vertex.Position				= Position + (AxisX * Rotated.X) + (AxisY * Rotated.Y);
 			Vertex.TexCoords[0]			= SpriteUVs[iVertex].X;
 			Vertex.TexCoords[1]			= SpriteUVs[iVertex].Y;
 			Vertex.TexCoords[2]			= SpriteDynamicParam.X;

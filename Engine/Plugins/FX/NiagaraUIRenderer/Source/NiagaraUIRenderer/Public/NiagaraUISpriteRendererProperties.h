@@ -2,11 +2,12 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 #pragma once
 
+#include "NiagaraSpriteRendererProperties.h"
 #include "NiagaraUIRendererProperties.h"
 #include "NiagaraUISpriteRendererProperties.generated.h"
 
 // Niagara Renderer for sprites in the UI (Slate / UMG)
-UCLASS(EditInlineNew, meta=(DisplayName="UI Sprite Renderer", PrioritizeCategories="Material Bindings SubUV Sorting"))
+UCLASS(EditInlineNew, meta=(DisplayName="UI Sprite Renderer", DevelopmentStatus=Experimental, PrioritizeCategories="Material Bindings SubUV Sorting"))
 class UNiagaraUISpriteRendererProperties : public UNiagaraUIRendererProperties
 {
 	GENERATED_BODY()
@@ -35,6 +36,14 @@ public:
 	UPROPERTY(EditAnywhere, Category="Material")//, meta=(RequiredAssetDataTags="MaterialDomain=UI"))
 	TObjectPtr<UMaterialInterface> Material;
 
+	/** Which way the top of the texture points on screen. Velocity and custom alignment use the vector's direction after mapping it onto the screen plane, and fall back to unaligned when that is zero. Automatic uses custom alignment when Sprite Alignment is bound to an attribute. */
+	UPROPERTY(EditAnywhere, Category="Sprite Rendering")
+	ENiagaraSpriteAlignment Alignment = ENiagaraSpriteAlignment::Automatic;
+
+	/** Where the particle position sits on the sprite, in UV space: (0,0) is the top left of the texture, (0.5,0.5) the centre. Rotation and alignment turn around this point. */
+	UPROPERTY(EditAnywhere, Category="Sprite Rendering", meta=(DisplayName="Default Pivot in UV Space"))
+	FVector2f PivotInUVSpace = FVector2f(0.5f, 0.5f);
+
 	UPROPERTY(EditAnywhere, Category="SubUV", meta=(ClampMin="1"))
 	FVector2f SubImageSize = FVector2f(1.0f, 1.0f);
 
@@ -61,6 +70,12 @@ public:
 	FNiagaraVariableAttributeBinding SpriteRotationBinding;
 
 	UPROPERTY(EditAnywhere, Category="Bindings")
+	FNiagaraVariableAttributeBinding SpriteAlignmentBinding;
+
+	UPROPERTY(EditAnywhere, Category="Bindings")
+	FNiagaraVariableAttributeBinding VelocityBinding;
+
+	UPROPERTY(EditAnywhere, Category="Bindings")
 	FNiagaraVariableAttributeBinding SubImageIndexBinding;
 
 	// Packed into TexCoord[1] / TexCoord[2]
@@ -78,6 +93,8 @@ private:
 	FNiagaraDataSetAccessor<FLinearColor>		ColorDataSetAccessor;
 	FNiagaraDataSetAccessor<FVector2f>			SpriteSizeDataSetAccessor;
 	FNiagaraDataSetAccessor<float>				SpriteRotationDataSetAccessor;
+	FNiagaraDataSetAccessor<FVector3f>			SpriteAlignmentDataSetAccessor;
+	FNiagaraDataSetAccessor<FVector3f>			VelocityDataSetAccessor;
 	FNiagaraDataSetAccessor<float>				SubImageIndexDataSetAccessor;
 	FNiagaraDataSetAccessor<FVector4f>			DynamicMaterialParameterDataSetAccessor;
 	FNiagaraDataSetAccessor<float>				CustomSortingDataSetAccessor;

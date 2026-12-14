@@ -99,7 +99,11 @@ void SNiagaraUIWidget::SetNiagaraComponent(UNiagaraUIComponent* InComponent)
 
 void SNiagaraUIWidget::SetDesiredSize(FVector2D InSize)
 {
-	DesiredWidgetSize = InSize;
+	if (DesiredWidgetSize != InSize)
+	{
+		DesiredWidgetSize = InSize;
+		Invalidate(EInvalidateWidgetReason::Layout);
+	}
 }
 
 void SNiagaraUIWidget::SetWorldToScreenScale(float InScale)

@@ -43,14 +43,10 @@ void UNiagaraUIComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 void UNiagaraUIComponent::CreateRenderData()
 {
 	FNiagaraSystemInstanceControllerPtr Controller = GetSystemInstanceController();
-	if (!Controller || !Controller->IsValid())
-	{
-		return;
-	}
-
-	FNiagaraSystemInstance* Instance = Controller->GetSystemInstance_Unsafe();
+	FNiagaraSystemInstance* Instance = Controller && Controller->IsValid() ? Controller->GetSystemInstance_Unsafe() : nullptr;
 	if (!Instance)
 	{
+		RenderData.Reset();
 		return;
 	}
 

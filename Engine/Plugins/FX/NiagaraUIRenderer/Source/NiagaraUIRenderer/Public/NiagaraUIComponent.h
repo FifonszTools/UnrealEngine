@@ -7,7 +7,7 @@
 #include "NiagaraUITypes.h"
 #include "NiagaraUIComponent.generated.h"
 
-UCLASS(ClassGroup=FX, meta=(BlueprintSpawnableComponent, DisplayName="Niagara UI Component"))
+UCLASS(ClassGroup=FX, meta=(BlueprintSpawnableComponent, DisplayName="Niagara UI Component", DevelopmentStatus=Experimental))
 class UNiagaraUIComponent : public UNiagaraComponent
 {
 	GENERATED_BODY()

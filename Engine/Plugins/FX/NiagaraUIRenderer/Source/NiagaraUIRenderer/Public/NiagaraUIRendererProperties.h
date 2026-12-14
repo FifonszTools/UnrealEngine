@@ -25,6 +25,9 @@ public:
 	virtual FNiagaraRenderer* CreateEmitterRenderer(ERHIFeatureLevel::Type FeatureLevel, const FNiagaraEmitterInstance* Emitter, const FNiagaraSystemInstanceController& InController) final override;
 	virtual FNiagaraBoundsCalculator* CreateBoundsCalculator() final override;
 	virtual bool IsSimTargetSupported(ENiagaraSimTarget InSimTarget) const final override;
+#if WITH_EDITORONLY_DATA
+	virtual bool IsSupportedVariableForBinding(const FNiagaraVariableBase& InSourceForBinding, const FName& InTargetBindingName) const override;
+#endif
 #if WITH_NIAGARA_RENDERER_DEBUGDRAW
 	virtual bool SupportsDebugDraw() const override { return true; }
 #endif

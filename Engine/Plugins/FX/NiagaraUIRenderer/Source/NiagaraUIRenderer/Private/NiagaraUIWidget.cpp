@@ -14,25 +14,6 @@ UNiagaraUIWidget::UNiagaraUIWidget(const FObjectInitializer& ObjectInitializer)
 {
 }
 
-#if WITH_EDITOR
-void UNiagaraUIWidget::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
-{
-	Super::PostEditChangeProperty(PropertyChangedEvent);
-
-	if (PropertyChangedEvent.MemberProperty)
-	{
-		const FName PropertyName = PropertyChangedEvent.MemberProperty->GetFName();
-		//NiagaraSystem
-
-		//-todo:
-		//RecreateOrInitialize();
-		//RebuildWidget();
-		//ReleaseSlateResources(true);
-		//TakeWidget();
-	}
-}
-#endif //WITH_EDITOR
-
 TSharedRef<SWidget> UNiagaraUIWidget::RebuildWidget()
 {
 	NiagaraWidget = SNew(SNiagaraUIWidget);
@@ -73,6 +54,11 @@ const FText UNiagaraUIWidget::GetPaletteCategory()
 }
 #endif
 
+UNiagaraComponent* UNiagaraUIWidget::GetNiagaraComponent() const
+{
+	return NiagaraComponent;
+}
+
 void UNiagaraUIWidget::SetDesiredWidgetSize(FVector2D InSize)
 {
 	DesiredWidgetSize = InSize;
@@ -82,12 +68,57 @@ void UNiagaraUIWidget::SetDesiredWidgetSize(FVector2D InSize)
 	}
 }
 
+void UNiagaraUIWidget::SetHorizontalAlignment(EHorizontalAlignment InHorizontalAlignment)
+{
+	HorizontalAlignment = InHorizontalAlignment;
+	if (NiagaraWidget.IsValid())
+	{
+		NiagaraWidget->SetHorizontalAlignment(InHorizontalAlignment);
+	}
+}
+
+void UNiagaraUIWidget::SetNiagaraSystem(UNiagaraSystem* InNiagaraSystem)
+{
+	NiagaraSystem = InNiagaraSystem;
+	if (NiagaraWidget.IsValid())
+	{
+		RecreateOrInitialize();
+	}
+}
+
 void UNiagaraUIWidget::SetScaleMode(ENiagaraUIScaleMode InScaleMode)
 {
 	ScaleMode = InScaleMode;
 	if (NiagaraWidget.IsValid())
 	{
 		NiagaraWidget->SetScaleMode(InScaleMode);
+	}
+}
+
+void UNiagaraUIWidget::SetVerticalAlignment(EVerticalAlignment InVerticalAlignment)
+{
+	VerticalAlignment = InVerticalAlignment;
+	if (NiagaraWidget.IsValid())
+	{
+		NiagaraWidget->SetVerticalAlignment(InVerticalAlignment);
+	}
+}
+
+void UNiagaraUIWidget::SetWorldToScreenPlane(ENiagaraUIScreenPlane InWorldToScreenPlane)
+{
+	WorldToScreenPlane = InWorldToScreenPlane;
+	if (NiagaraWidget.IsValid())
+	{
+		NiagaraWidget->SetWorldToScreenPlane(InWorldToScreenPlane);
+	}
+}
+
+void UNiagaraUIWidget::SetWorldToScreenScale(float InWorldToScreenScale)
+{
+	WorldToScreenScale = InWorldToScreenScale;
+	if (NiagaraWidget.IsValid())
+	{
+		NiagaraWidget->SetWorldToScreenScale(InWorldToScreenScale);
 	}
 }
 
