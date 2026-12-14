@@ -72,7 +72,7 @@ function updateNodeList(nodes)
     const hidden = sorted.filter(node => hiddenNodes.has(node.id));
     if (hidden.length === 0)
     {
-        $note.text('Click a node to hide it.');
+        $note.text('Shift-click a node to hide it.');
         return;
     }
     $note.append('Hidden: ');
@@ -156,7 +156,7 @@ function controlPanelChanged()
 	$('#graph').append(showFlowGraph(
         data.branches,
         { botNames: selectedBots, aliases: botAliases, hiddenNodes, ...options,
-          onGraphNodes: updateNodeList, onNodeClick: id => setNodeHidden(id, true) },
+          onGraphNodes: updateNodeList, onNodeClick: (id, e) => { if (e.shiftKey) setNodeHidden(id, true); } },
         false)
     );
     updateLink()   

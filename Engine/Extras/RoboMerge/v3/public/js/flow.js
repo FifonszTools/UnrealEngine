@@ -230,7 +230,7 @@ function showFlowGraph(data, args, addlegend) {
             // graphviz puts the node id in the node's <title>
             svgEl.find('g.node').each(function () {
                 const id = $(this).children('title').text();
-                $(this).css('cursor', 'pointer').on('click', () => args.onNodeClick(id));
+                $(this).on('click', e => args.onNodeClick(id, e));
             });
         }
     });
