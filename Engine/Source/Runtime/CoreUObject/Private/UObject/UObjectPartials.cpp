@@ -6,6 +6,7 @@
 #include "AutoRTFM.h"
 #include "Modules/ModuleManager.h"
 #include "UObject/Class.h"
+#include "UObject/ObjectSaveContext.h"
 #include "UObject/UnrealType.h"
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -188,6 +189,22 @@ namespace UE::CoreUObject::Private
 
 		// Prepend the properties in reverse name order so they end up in name order
 		Algo::Sort(PartialsByName, [](const FPartialClass* A, const FPartialClass* B) { return FCString::Strcmp(A->Name, B->Name) > 0; });
+
+		// Keep the name order for the forwarded calls, which can't follow the layout (see ForEachPartialOfClass)
+		FPartialClass* FirstPartialByName = nullptr;
+		for (FPartialClass* It : PartialsByName)
+		{
+			if (!It->bOverridesBasePartial)
+			{
+				It->NextPartialByName = FirstPartialByName;
+				FirstPartialByName = It;
+			}
+		}
+		for (FPartialClass* It = FirstPartial; It; It = It->NextPartial)
+		{
+			It->FirstPartialByName = FirstPartialByName;
+		}
+
 		bool bHasInstancedReference = false; // Same test as UHT does for the properties of the class
 		for (FPartialClass* It : PartialsByName)
 		{
@@ -478,6 +495,128 @@ namespace UE::CoreUObject::Private
 		});
 	}
 
+	// Calls Func(Partial, PartialMemory) for the partials of Class only, ordered by partial name. Overriding partials are called in place of
+	// the partial they override, and are skipped as partials of their own class since they live in the memory of the partial they override.
+	// The order doesn't follow the layout: alignments can differ between builds (e.g. editor-only members), and the cook's editor writes
+	// what a game reads. The name order is kept when the class is laid out.
+	// Class must be the class of Obj or one of its base classes.
+	template<typename FuncType>
+	static void ForEachPartialOfClass(const UClass& Class, UObject& Obj, const FuncType& Func)
+	{
+		if (!Class.Partials)
+		{
+			return;
+		}
+		const UClass& ObjectClass = *Obj.GetClass();
+		checkSlow(ObjectClass.IsChildOf(&Class));
+		for (const FPartialClass* It = Class.Partials->FirstPartialByName; It; It = It->NextPartialByName)
+		{
+			Func(FindMostDerivedOverride(ObjectClass, Class, *It), (uint8*)&Obj + It->PartialOffset);
+		}
+	}
+
 } // UE::CoreUObject::Private
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+namespace UE::CoreUObject::Partials
+{
+	using Private::FPartialClass;
+	using Private::ForEachPartialOfClass;
+
+	void Serialize(const UClass& Class, UObject& Object, FArchive& Ar)
+	{
+		ForEachPartialOfClass(Class, Object, [&Ar](const FPartialClass& Partial, uint8* Memory)
+		{
+			if (Partial.Serialize)
+			{
+				Partial.Serialize(Memory, Ar);
+			}
+		});
+	}
+
+	void PreSave(const UClass& Class, UObject& Object, FObjectPreSaveContext SaveContext)
+	{
+		ForEachPartialOfClass(Class, Object, [&SaveContext](const FPartialClass& Partial, uint8* Memory)
+		{
+			if (Partial.PreSave)
+			{
+				Partial.PreSave(Memory, SaveContext);
+			}
+		});
+	}
+
+#if WITH_EDITOR
+	void BeginCacheForCookedPlatformData(const UClass& Class, UObject& Object, const ITargetPlatform* TargetPlatform)
+	{
+		ForEachPartialOfClass(Class, Object, [TargetPlatform](const FPartialClass& Partial, uint8* Memory)
+		{
+			if (Partial.BeginCacheForCookedPlatformData)
+			{
+				Partial.BeginCacheForCookedPlatformData(Memory, TargetPlatform);
+			}
+		});
+	}
+
+	bool IsCachedCookedPlatformDataLoaded(const UClass& Class, UObject& Object, const ITargetPlatform* TargetPlatform)
+	{
+		// Every partial is asked, since asking is what moves the caching of some of them forward
+		bool bAllLoaded = true;
+		ForEachPartialOfClass(Class, Object, [TargetPlatform, &bAllLoaded](const FPartialClass& Partial, uint8* Memory)
+		{
+			if (Partial.IsCachedCookedPlatformDataLoaded)
+			{
+				bAllLoaded &= Partial.IsCachedCookedPlatformDataLoaded(Memory, TargetPlatform);
+			}
+		});
+		return bAllLoaded;
+	}
+
+	void ClearCachedCookedPlatformData(const UClass& Class, UObject& Object, const ITargetPlatform* TargetPlatform)
+	{
+		ForEachPartialOfClass(Class, Object, [TargetPlatform](const FPartialClass& Partial, uint8* Memory)
+		{
+			if (Partial.ClearCachedCookedPlatformData)
+			{
+				Partial.ClearCachedCookedPlatformData(Memory, TargetPlatform);
+			}
+		});
+	}
+
+	void ClearAllCachedCookedPlatformData(const UClass& Class, UObject& Object)
+	{
+		ForEachPartialOfClass(Class, Object, [](const FPartialClass& Partial, uint8* Memory)
+		{
+			if (Partial.ClearAllCachedCookedPlatformData)
+			{
+				Partial.ClearAllCachedCookedPlatformData(Memory);
+			}
+		});
+	}
+
+	void WillNeverCacheCookedPlatformDataAgain(const UClass& Class, UObject& Object)
+	{
+		ForEachPartialOfClass(Class, Object, [](const FPartialClass& Partial, uint8* Memory)
+		{
+			if (Partial.WillNeverCacheCookedPlatformDataAgain)
+			{
+				Partial.WillNeverCacheCookedPlatformDataAgain(Memory);
+			}
+		});
+	}
+
+	void OnCookEvent(const UClass& Class, UObject& Object, UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext)
+	{
+		ForEachPartialOfClass(Class, Object, [CookEvent, &CookContext](const FPartialClass& Partial, uint8* Memory)
+		{
+			if (Partial.OnCookEvent)
+			{
+				Partial.OnCookEvent(Memory, CookEvent, CookContext);
+			}
+		});
+	}
+#endif // WITH_EDITOR
+
+} // UE::CoreUObject::Partials
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////

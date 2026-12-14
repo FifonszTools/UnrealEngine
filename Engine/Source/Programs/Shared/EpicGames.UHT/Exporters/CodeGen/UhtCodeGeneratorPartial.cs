@@ -57,6 +57,16 @@ static class UhtCodeGeneratorPartial
 					builder.Append("\tstatic void GetLifetimeReplicatedPropsPartial(void* Memory, TArray<FLifetimeProperty>& OutLifetimeProps) { static_cast<const ")
 						.Append(partial.SourceName).Append("*>(Memory)->GetLifetimeReplicatedProps(OutLifetimeProps); } \\\r\n");
 				}
+				// The wrappers of the functions the owner forwards are templates, so that they only need the function and its parameter types when the
+				// generated code takes their address with the function pointer type of FPartialClass. Editor-only functions may only be declared in editor builds
+				foreach ((string name, bool _) in UhtPartial.ForwardedOwnerFunctions)
+				{
+					if (partial.TryGetDeclaration(name, out _))
+					{
+						builder.Append($"\ttemplate <typename UhtPartialType = {partial.SourceName}, typename... UhtArgTypes> static decltype(auto) {name}Partial(void* Memory, UhtArgTypes... Args)");
+						builder.Append($" {{ return static_cast<UhtPartialType*>(Memory)->{name}(Args...); }} \\\r\n");
+					}
+				}
 				builder.AppendPropertyAccessorDecls(1, partial.Properties);
 				if (partial.Interfaces.Any())
 				{
@@ -333,6 +343,21 @@ static class UhtCodeGeneratorPartial
 			builder.Append($"\t.BeginDestroy = {(hasBeginDestroy ? $"&{partialFullName}::BeginDestroyPartial" : "nullptr")},\r\n");
 			builder.Append($"\t.Destructor = std::is_trivially_destructible_v<{partialFullName}> ? nullptr : &UHT_STATICS::DestructPartial,\r\n");
 			builder.Append($"\t.GetLifetimeReplicatedProps = {(hasGetLifetimeReplicatedProps ? $"&{partialFullName}::GetLifetimeReplicatedPropsPartial" : "nullptr")},\r\n");
+			foreach ((string name, bool isEditorOnly) in UhtPartial.ForwardedOwnerFunctions)
+			{
+				if (partial.HasDeclarationInHierarchy(name))
+				{
+					if (isEditorOnly)
+					{
+						builder.Append($"#if {UhtNames.WithEditor}\r\n");
+					}
+					builder.Append($"\t.{name} = &{partialFullName}::{name}Partial,\r\n");
+					if (isEditorOnly)
+					{
+						builder.Append("#endif\r\n");
+					}
+				}
+			}
 			builder.Append("};\r\n");
 
 			return builder;

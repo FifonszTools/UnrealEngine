@@ -73,3 +73,28 @@ UDerivedLifecyclePartialObject::UDerivedLifecyclePartialObject()
 	GetPartialLifecycleEvents().Add(TEXT("DerivedOwner.Constructor"));
 	GetPartial<FLifecyclePartial>().OwnerWrittenValue = 8;
 }
+
+void UForwardingPartialObject::Serialize(FArchive& Ar)
+{
+	Super::Serialize(Ar);
+	GetPartialLifecycleEvents().Add(TEXT("Owner.Serialize"));
+	Ar << OwnerHead;
+	const int64 PartialsStart = Ar.Tell();
+	UE::CoreUObject::Partials::Serialize(*StaticClass(), *this, Ar);
+	PartialBytes = Ar.Tell() - PartialsStart;
+	Ar << OwnerTail;
+}
+
+void UForwardingPartialObject::PreSave(FObjectPreSaveContext SaveContext)
+{
+	Super::PreSave(SaveContext);
+	GetPartialLifecycleEvents().Add(TEXT("Owner.PreSave"));
+	UE::CoreUObject::Partials::PreSave(*StaticClass(), *this, SaveContext);
+}
+
+void UDerivedForwardingPartialObject::Serialize(FArchive& Ar)
+{
+	Super::Serialize(Ar);
+	GetPartialLifecycleEvents().Add(TEXT("DerivedOwner.Serialize"));
+	UE::CoreUObject::Partials::Serialize(*StaticClass(), *this, Ar);
+}

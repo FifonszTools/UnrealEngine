@@ -12,6 +12,8 @@
 #include "PartialOnlyModulePartials.h"
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/MemoryReader.h"
+#include "Serialization/ObjectReader.h"
+#include "Serialization/ObjectWriter.h"
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
 #include "Misc/ScopeExit.h"
 #include "Misc/ConfigCacheIni.h"
@@ -2916,6 +2918,106 @@ TEST_CASE("Partials Lifecycle Order", "[CoreUObject][Partials]")
 	CollectGarbage(RF_NoFlags);
 	CHECK(Events == TArray<FString>{ TEXT("DerivedPartial.BeginDestroy"), TEXT("Partial.BeginDestroy"), TEXT("Owner.BeginDestroy") });
 	Events.Empty();
+}
+
+// The owner forwards Serialize and PreSave to its partials through UE::CoreUObject::Partials, at the point it chooses and without naming them.
+// Only the partials of the class it passes are called, an overriding partial in place of the one it overrides, and partials without the function are skipped
+TEST_CASE("Partials Forwarded Serialize And PreSave", "[CoreUObject][Partials]")
+{
+	CollectGarbage(RF_NoFlags);
+	GetDefault<UForwardingPartialObject>();
+	GetDefault<UDerivedForwardingPartialObject>();
+	TArray<FString>& Events = GetPartialLifecycleEvents();
+
+	SECTION("Serialize calls the partials of the class in order of their names, not their layout, where the owner forwards")
+	{
+		UForwardingPartialObject* Obj = NewObject<UForwardingPartialObject>();
+		// A's alignment lays it out after B, so the layout order differs from the name order
+		REQUIRE((uint8*)&Obj->GetPartial<FForwardingPartialB>() < (uint8*)&Obj->GetPartial<FForwardingPartialA>());
+		Obj->OwnerHead = 3;
+		Obj->OwnerTail = 4;
+		Obj->GetPartial<FForwardingPartialA>().Value = 11;
+		Obj->GetPartial<FForwardingPartialB>().Value = 21;
+
+		TArray<uint8> Bytes;
+		Events.Reset();
+		FObjectWriter Writer(Obj, Bytes);
+		CHECK(Events == TArray<FString>{ TEXT("Owner.Serialize"), TEXT("PartialA.Serialize"), TEXT("PartialB.Serialize") });
+		CHECK(Obj->PartialBytes == 2 * sizeof(int32));
+
+		UForwardingPartialObject* Loaded = NewObject<UForwardingPartialObject>();
+		FObjectReader Reader(Loaded, Bytes);
+		CHECK(Loaded->OwnerHead == 3);
+		CHECK(Loaded->GetPartial<FForwardingPartialA>().Value == 11);
+		CHECK(Loaded->GetPartial<FForwardingPartialB>().Value == 21);
+		CHECK(Loaded->OwnerTail == 4);
+	}
+
+	SECTION("PreSave passes the save context and skips the partial without PreSave")
+	{
+		UForwardingPartialObject* Obj = NewObject<UForwardingPartialObject>();
+		FObjectSaveContextData SaveContextData;
+		SaveContextData.SaveFlags = SAVE_KeepDirty;
+		Events.Reset();
+		Obj->PreSave(FObjectPreSaveContext(SaveContextData));
+		CHECK(Events == TArray<FString>{ TEXT("Owner.PreSave"), TEXT("PartialA.PreSave") });
+		CHECK(Obj->GetPartial<FForwardingPartialA>().PreSaveFlags == SAVE_KeepDirty);
+	}
+
+	SECTION("The forwarding of the base class calls the overriding partial, the subclass's forwarding calls its own partials")
+	{
+		UDerivedForwardingPartialObject* Obj = NewObject<UDerivedForwardingPartialObject>();
+		Obj->GetPartial<FForwardingPartialA>().Value = 12;
+		Obj->GetPartial<FForwardingPartialB>().Value = 22;
+		Obj->GetPartial<FDerivedForwardingPartial>().Value = 32;
+
+		TArray<uint8> Bytes;
+		Events.Reset();
+		FObjectWriter Writer(Obj, Bytes);
+		CHECK(Events == TArray<FString>{ TEXT("Owner.Serialize"), TEXT("OverridingA.Serialize"), TEXT("PartialB.Serialize"),
+			TEXT("DerivedOwner.Serialize"), TEXT("DerivedPartial.Serialize") });
+		CHECK(Obj->PartialBytes == 2 * sizeof(int32));
+
+		UDerivedForwardingPartialObject* Loaded = NewObject<UDerivedForwardingPartialObject>();
+		FObjectReader Reader(Loaded, Bytes);
+		CHECK(Loaded->GetPartial<FForwardingPartialA>().Value == 12);
+		CHECK(Loaded->GetPartial<FForwardingPartialB>().Value == 22);
+		CHECK(Loaded->GetPartial<FDerivedForwardingPartial>().Value == 32);
+
+		FObjectSaveContextData SaveContextData;
+		Events.Reset();
+		Obj->PreSave(FObjectPreSaveContext(SaveContextData));
+		CHECK(Events == TArray<FString>{ TEXT("Owner.PreSave"), TEXT("PartialA.PreSave") });
+	}
+
+	SECTION("A class without partials, or whose partials don't declare the function, does nothing")
+	{
+		UInstancedPartialSubobject* NoPartials = NewObject<UInstancedPartialSubobject>();
+		ULifecyclePartialObject* NoHooks = NewObject<ULifecyclePartialObject>();
+		REQUIRE(!UInstancedPartialSubobject::StaticClass()->HasPartials());
+		REQUIRE(ULifecyclePartialObject::StaticClass()->HasPartials());
+
+		TArray<uint8> Bytes;
+		FMemoryWriter Writer(Bytes);
+		FObjectSaveContextData SaveContextData;
+		Events.Reset();
+		UE::CoreUObject::Partials::Serialize(*UInstancedPartialSubobject::StaticClass(), *NoPartials, Writer);
+		UE::CoreUObject::Partials::PreSave(*UInstancedPartialSubobject::StaticClass(), *NoPartials, FObjectPreSaveContext(SaveContextData));
+		UE::CoreUObject::Partials::Serialize(*ULifecyclePartialObject::StaticClass(), *NoHooks, Writer);
+		UE::CoreUObject::Partials::PreSave(*ULifecyclePartialObject::StaticClass(), *NoHooks, FObjectPreSaveContext(SaveContextData));
+		CHECK(Bytes.IsEmpty());
+		CHECK(Events.IsEmpty());
+
+		// The base class's forwarding doesn't reach the partial of the subclass
+		UDerivedForwardingPartialObject* Derived = NewObject<UDerivedForwardingPartialObject>();
+		Events.Reset();
+		UE::CoreUObject::Partials::Serialize(*UForwardingPartialObject::StaticClass(), *Derived, Writer);
+		CHECK(Events == TArray<FString>{ TEXT("OverridingA.Serialize"), TEXT("PartialB.Serialize") });
+		CHECK(Bytes.Num() == 2 * sizeof(int32));
+	}
+
+	Events.Empty();
+	CollectGarbage(RF_NoFlags);
 }
 
 // Members of partials are registered on the owner class, so the rules UHT applies to the members of a const class apply to them too

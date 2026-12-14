@@ -6,7 +6,13 @@
 #include "UObject/ObjectMacros.h"
 #include "UObject/UObjectGlobals.h"
 
+#define UE_API COREUOBJECT_API
+
+class FArchive;
 class FLifetimeProperty;
+class FObjectPreSaveContext;
+class ITargetPlatform;
+namespace UE::Cook { enum class ECookEvent : uint32; class FCookEventContext; }
 
 namespace UE::CoreUObject::Private
 {
@@ -20,6 +26,16 @@ using FPartialPostLoadFunc = void(void* PartialMemory);
 using FPartialDestructorFunc = void(void* PartialMemory);
 using FPartialBeginDestroyFunc = void(void* PartialMemory);
 using FPartialGetLifetimeReplicatedPropsFunc = void(void* PartialMemory, TArray<FLifetimeProperty>& OutLifetimeProps);
+
+// Function pointer types for the hooks that the owner calls through UE::CoreUObject::Partials
+using FPartialSerializeFunc = void(void* PartialMemory, FArchive& Ar);
+using FPartialPreSaveFunc = void(void* PartialMemory, FObjectPreSaveContext SaveContext);
+#if WITH_EDITOR
+using FPartialTargetPlatformFunc = void(void* PartialMemory, const ITargetPlatform* TargetPlatform);
+using FPartialIsCachedCookedPlatformDataLoadedFunc = bool(void* PartialMemory, const ITargetPlatform* TargetPlatform);
+using FPartialNoArgumentsFunc = void(void* PartialMemory);
+using FPartialOnCookEventFunc = void(void* PartialMemory, UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext);
+#endif
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -71,6 +87,18 @@ struct FPartialClass
 	FPartialDestructorFunc* Destructor = nullptr; // Null for trivially destructible partials
 	FPartialGetLifetimeReplicatedPropsFunc* GetLifetimeReplicatedProps = nullptr;
 
+	// Called only when the owner forwards its virtual to its partials, see UE::CoreUObject::Partials. Null for partials that don't declare the function
+	FPartialSerializeFunc* Serialize = nullptr;
+	FPartialPreSaveFunc* PreSave = nullptr;
+#if WITH_EDITOR
+	FPartialTargetPlatformFunc* BeginCacheForCookedPlatformData = nullptr;
+	FPartialIsCachedCookedPlatformDataLoadedFunc* IsCachedCookedPlatformDataLoaded = nullptr;
+	FPartialTargetPlatformFunc* ClearCachedCookedPlatformData = nullptr;
+	FPartialNoArgumentsFunc* ClearAllCachedCookedPlatformData = nullptr;
+	FPartialNoArgumentsFunc* WillNeverCacheCookedPlatformDataAgain = nullptr;
+	FPartialOnCookEventFunc* OnCookEvent = nullptr;
+#endif
+
 	// Runtime-assigned offset from start of partial region (in bytes)
 	// This is the offset from NativePropertiesSize to the start of this partial
 	mutable int32 PartialOffset = MAX_int32;
@@ -83,6 +111,11 @@ struct FPartialClass
 
 	// Intrusive linked list - next partial for the same class
 	FPartialClass* NextPartial = nullptr;
+
+	// Runtime-assigned when the class is laid out: the partials of the class that don't override a base partial, in order of their names,
+	// which is the order UE::CoreUObject::Partials calls them in. FirstPartialByName is the same on every partial of the class
+	FPartialClass* FirstPartialByName = nullptr;
+	FPartialClass* NextPartialByName = nullptr;
 
 	// This call will link in the partial into the class (sorted by alignment/name)
 	void LinkToClass(UClass& PartialClass);
@@ -121,3 +154,33 @@ void AddPartialInterfaces(UClass& Class);
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
 } // UE::CoreUObject::Private
+
+// The runtime doesn't call Serialize, PreSave or the cook functions of partials by itself, since only the owner knows where their part belongs,
+// e.g. in the middle of its own serialized data. The owner overrides the virtual and calls the function of the same name here at that point,
+// passing its own class: Partials::Serialize(*StaticClass(), *this, Ar). That calls the function on each partial of that class that declares it,
+// without naming the partial types, so the owner can be in a module below its partials.
+// Only the partials of the class passed in are called, not those of its subclasses, which forward from their own overrides. A partial of a
+// subclass that overrides one of them is called in its place, so it takes part where the class of the partial it overrides forwards.
+// The partials are called in order of their names, not of their layout, since alignments can differ between the editor that cooks and the
+// game that loads. Serialize reads and writes in that order,
+// so a partial whose module only some targets have must only serialize data that only those targets read, e.g. editor-only data.
+// A class without partials, or whose partials don't declare the function, does nothing.
+namespace UE::CoreUObject::Partials
+{
+
+UE_API void Serialize(const UClass& Class, UObject& Object, FArchive& Ar);
+UE_API void PreSave(const UClass& Class, UObject& Object, FObjectPreSaveContext SaveContext);
+
+#if WITH_EDITOR
+UE_API void BeginCacheForCookedPlatformData(const UClass& Class, UObject& Object, const ITargetPlatform* TargetPlatform);
+// Calls every partial, and returns true when all of them returned true
+UE_API bool IsCachedCookedPlatformDataLoaded(const UClass& Class, UObject& Object, const ITargetPlatform* TargetPlatform);
+UE_API void ClearCachedCookedPlatformData(const UClass& Class, UObject& Object, const ITargetPlatform* TargetPlatform);
+UE_API void ClearAllCachedCookedPlatformData(const UClass& Class, UObject& Object);
+UE_API void WillNeverCacheCookedPlatformDataAgain(const UClass& Class, UObject& Object);
+UE_API void OnCookEvent(const UClass& Class, UObject& Object, UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext);
+#endif
+
+} // UE::CoreUObject::Partials
+
+#undef UE_API

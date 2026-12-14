@@ -33,6 +33,11 @@ namespace EpicGames.UHT.Utils
 		public int PartialCount { get; set; } = 0;
 
 		/// <summary>
+		/// A partial declares PreSave, whose generated wrapper takes the save context by value
+		/// </summary>
+		public bool PartialPreSave { get; set; } = false;
+
+		/// <summary>
 		/// Number of exported script structs
 		/// </summary>
 		public int ScriptStructCount { get; set; } = 0;
@@ -278,6 +283,10 @@ namespace EpicGames.UHT.Utils
 			if (PartialCount > 0)
 			{
 				includesToAdd.Add("UObject/UObjectPartials.h");
+			}
+			if (PartialPreSave)
+			{
+				includesToAdd.Add("UObject/ObjectSaveContext.h");
 			}
 			if (RigVM)
 			{

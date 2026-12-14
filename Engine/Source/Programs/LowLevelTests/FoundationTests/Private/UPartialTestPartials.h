@@ -5,6 +5,7 @@
 
 #include "UPartialTestClasses.h"
 #include "Net/Core/PushModel/PushModelPartials.h"
+#include "UObject/ObjectSaveContext.h"
 #include "UPartialTestPartials.generated.h"
 
 UPARTIAL(UTestPartialObject)
@@ -1003,4 +1004,71 @@ struct FInstancedReferencePartial
 
 	UPROPERTY(Instanced)
 	TArray<TObjectPtr<UInstancedPartialSubobject>> Subobjects;
+};
+
+// Serialize and PreSave are called by the owner's overrides through UE::CoreUObject::Partials. The partials of a class are called in
+// order of their names, so A before B, although A's alignment lays it out after B
+UPARTIAL(UForwardingPartialObject)
+struct FForwardingPartialA
+{
+	GENERATED_BODY()
+
+	void Serialize(FArchive& Ar)
+	{
+		GetPartialLifecycleEvents().Add(TEXT("PartialA.Serialize"));
+		Ar << Value;
+	}
+
+	void PreSave(FObjectPreSaveContext SaveContext)
+	{
+		GetPartialLifecycleEvents().Add(TEXT("PartialA.PreSave"));
+		PreSaveFlags = SaveContext.GetSaveFlags();
+	}
+
+	alignas(16) int32 Value = 10;
+	uint32 PreSaveFlags = 0;
+};
+
+// Has no PreSave, so the owner's PreSave skips it
+UPARTIAL(UForwardingPartialObject)
+struct FForwardingPartialB
+{
+	GENERATED_BODY()
+
+	void Serialize(FArchive& Ar)
+	{
+		GetPartialLifecycleEvents().Add(TEXT("PartialB.Serialize"));
+		Ar << Value;
+	}
+
+	int32 Value = 20;
+};
+
+// Constructed in place of FForwardingPartialA in objects of the subclass, so the base class's forwarding calls its Serialize.
+// It inherits the PreSave of FForwardingPartialA
+UPARTIAL(UDerivedForwardingPartialObject)
+struct FForwardingOverridingPartial : public FForwardingPartialA
+{
+	GENERATED_BODY()
+
+	void Serialize(FArchive& Ar)
+	{
+		GetPartialLifecycleEvents().Add(TEXT("OverridingA.Serialize"));
+		Ar << Value;
+	}
+};
+
+// Partial of the subclass, only called by the subclass's forwarding
+UPARTIAL(UDerivedForwardingPartialObject)
+struct FDerivedForwardingPartial
+{
+	GENERATED_BODY()
+
+	void Serialize(FArchive& Ar)
+	{
+		GetPartialLifecycleEvents().Add(TEXT("DerivedPartial.Serialize"));
+		Ar << Value;
+	}
+
+	int32 Value = 30;
 };

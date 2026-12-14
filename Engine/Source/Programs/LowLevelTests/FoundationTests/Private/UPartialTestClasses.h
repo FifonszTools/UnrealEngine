@@ -469,3 +469,30 @@ class UDerivedInstancedPartialOwnerObject : public UInstancedPartialOwnerObject
 {
 	GENERATED_BODY()
 };
+
+// Forwards Serialize and PreSave to its partials FForwardingPartialA and FForwardingPartialB through UE::CoreUObject::Partials,
+// with the partials' data between its own. Defined in UPartialTestOutlinedFunctions.cpp
+UCLASS(Partial)
+class UForwardingPartialObject : public UObject
+{
+	GENERATED_BODY()
+public:
+	virtual void Serialize(FArchive& Ar) override;
+	virtual void PreSave(FObjectPreSaveContext SaveContext) override;
+
+	int32 OwnerHead = 1;
+	int32 OwnerTail = 2;
+
+	// Number of bytes the partials serialized in the last Serialize
+	int64 PartialBytes = -1;
+};
+
+// Overrides FForwardingPartialA with FForwardingOverridingPartial and forwards Serialize to its own partial FDerivedForwardingPartial
+// after the base class did. Defined in UPartialTestOutlinedFunctions.cpp
+UCLASS(Partial)
+class UDerivedForwardingPartialObject : public UForwardingPartialObject
+{
+	GENERATED_BODY()
+public:
+	virtual void Serialize(FArchive& Ar) override;
+};

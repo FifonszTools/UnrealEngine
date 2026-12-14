@@ -99,6 +99,29 @@ namespace EpicGames.UHT.Types
 		public bool HasPostLoadInHierarchy => HasPostLoad || (BasePartial != null && BasePartial.HasPostLoadInHierarchy);
 
 		/// <summary>
+		/// Functions of the owner that the owner forwards to its partials through UE::CoreUObject::Partials, with whether they only exist in editor builds.
+		/// Same order as the FPartialClass members in UObjectPartials.h, keep both in sync.
+		/// </summary>
+		public static IReadOnlyList<(string Name, bool IsEditorOnly)> ForwardedOwnerFunctions { get; } =
+		[
+			("Serialize", false),
+			("PreSave", false),
+			("BeginCacheForCookedPlatformData", true),
+			("IsCachedCookedPlatformDataLoaded", true),
+			("ClearCachedCookedPlatformData", true),
+			("ClearAllCachedCookedPlatformData", true),
+			("WillNeverCacheCookedPlatformDataAgain", true),
+			("OnCookEvent", true),
+		];
+
+		/// <summary>
+		/// True if the partial or one of the partials it derives from declares the function
+		/// </summary>
+		/// <param name="name">Name of the function</param>
+		/// <returns>True if the function is declared, false if not</returns>
+		public bool HasDeclarationInHierarchy(string name) => TryGetDeclaration(name, out _) || (BasePartial != null && BasePartial.HasDeclarationInHierarchy(name));
+
+		/// <summary>
 		/// Replicated properties of the partial, which are replicated as part of the owner class
 		/// </summary>
 		[JsonIgnore]
@@ -416,6 +439,7 @@ namespace EpicGames.UHT.Types
 		public override void CollectHeaders(UhtHeaders headers, UhtPropertyHeaderMode mode)
 		{
 			headers.PartialCount++;
+			headers.PartialPreSave |= HasDeclarationInHierarchy("PreSave");
 			base.CollectHeaders(headers, mode);
 		}
 		#endregion
@@ -790,7 +814,8 @@ namespace EpicGames.UHT.Types
 
 		/// <summary>
 		/// Partials are plain structs, so a function with the name of a virtual function of the owner doesn't override it. The runtime only
-		/// calls PostInitProperties, PostLoad, BeginDestroy and GetLifetimeReplicatedProps of partials; the owner has to override anything else and forward to the partial.
+		/// calls PostInitProperties, PostLoad, BeginDestroy and GetLifetimeReplicatedProps of partials; the owner has to override anything else and forward to the partial,
+		/// for the functions in ForwardedOwnerFunctions through UE::CoreUObject::Partials.
 		/// </summary>
 		private void ValidateOwnerVirtuals()
 		{
@@ -830,7 +855,9 @@ namespace EpicGames.UHT.Types
 				if (virtualOwnerName != null && !Properties.Any(x => name.Equals(x.Getter, StringComparison.Ordinal) || name.Equals(x.Setter, StringComparison.Ordinal)))
 				{
 					this.LogError(declaration.Tokens[0].InputLine, $"Partial '{SourceName}' declares '{name}', which doesn't override the virtual function of '{virtualOwnerName}' and is never called by it. " +
-						$"Override '{name}' in '{OwnerClassName}' and forward to the partial with GetPartial<{SourceName}>()");
+						(ForwardedOwnerFunctions.Any(x => x.Name.Equals(name, StringComparison.Ordinal))
+							? $"Override '{name}' in '{OwnerClassName}' and forward to its partials with UE::CoreUObject::Partials::{name}(), or to this one with GetPartial<{SourceName}>()"
+							: $"Override '{name}' in '{OwnerClassName}' and forward to the partial with GetPartial<{SourceName}>()"));
 				}
 			}
 		}
