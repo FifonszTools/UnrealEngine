@@ -910,6 +910,7 @@ public:
 	 * For code that sends input events to Slate itself, eg: UI automation: many widgets read the modifier keys from the application
 	 * rather than from the event they are handed, so a synthetic Shift+click would otherwise act as a plain click on them.
 	 * Events Slate builds from platform input keep the platform's state.
+	 * Suspended while a modal window or the Blueprint debugger blocks inside the scope, since their loops handle input of their own.
 	 * Scopes nest: the innermost one wins, and each puts back what it found. Does nothing without an initialized application.
 	 * Game thread only.
 	 */

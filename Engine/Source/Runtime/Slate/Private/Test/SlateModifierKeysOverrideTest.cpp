@@ -5,9 +5,15 @@
 
 #if WITH_AUTOMATION_WORKER && PLATFORM_DESKTOP
 
+#include "CoreGlobals.h"
+#include "Delegates/IDelegateInstance.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Input/Events.h"
 #include "InputCoreTypes.h"
+#include "Misc/Optional.h"
+#include "Templates/SharedPointer.h"
+#include "Widgets/DeclarativeSyntaxSupport.h"
+#include "Widgets/SWindow.h"
 
 namespace UE::Slate::Test::ModifierKeysOverride
 {
@@ -76,6 +82,51 @@ namespace UE::Slate::Test::ModifierKeysOverride
 		FSlateApplication::FScopedModifierKeysOverride ShiftScope(MakeModifierKeys(/*bLeftShift*/ true, /*bLeftControl*/ false));
 		TestTrue(TEXT("The application reports Shift"), SlateApplication.GetModifierKeys().IsShiftDown());
 		TestFalse(TEXT("The event keeps the modifiers it was built with"), PlainKey.GetModifierKeys().IsShiftDown());
+		return true;
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSlateModifierKeysOverrideModalTest, "Slate.Input.ModifierKeysOverride.SuspendedWhileAModalWindowBlocks", TestFlags)
+
+	bool FSlateModifierKeysOverrideModalTest::RunTest(const FString& Parameters)
+	{
+		if (SkipWithoutSlate(*this))
+		{
+			return true;
+		}
+
+		FSlateApplication& SlateApplication = FSlateApplication::Get();
+		// Under an unattended script, eg: a tool call running the tests, AddModalWindow cancels the window and logs an error.
+		if (!SlateApplication.CanAddModalWindow() || SlateApplication.GetActiveModalWindow().IsValid() || UE::IsRunningUnattendedScript())
+		{
+			AddInfo(TEXT("Skipped: needs to open a modal window, with none open and modal UI allowed."));
+			return true;
+		}
+
+		// As a synthetic Shift+Control click whose handler opens a modal dialog: whoever uses the dialog reads the real keys.
+		const FModifierKeysState Before = SlateApplication.GetModifierKeys();
+		const TSharedRef<SWindow> ModalWindow = SNew(SWindow).ClientSize(FVector2f(200.f, 100.f));
+		TOptional<FModifierKeysState> DuringModalLoop;
+		const FDelegateHandle TickHandle = SlateApplication.GetOnModalLoopTickEvent().AddLambda([&DuringModalLoop, &ModalWindow](float DeltaTime)
+		{
+			if (!DuringModalLoop.IsSet())
+			{
+				DuringModalLoop = FSlateApplication::Get().GetModifierKeys();
+				ModalWindow->RequestDestroyWindow();
+			}
+		});
+
+		{
+			FSlateApplication::FScopedModifierKeysOverride ShiftControlScope(MakeModifierKeys(/*bLeftShift*/ true, /*bLeftControl*/ true));
+			SlateApplication.AddModalWindow(ModalWindow, nullptr);
+			TestTrue(TEXT("The scope is back once the modal window closes"), SlateApplication.GetModifierKeys().IsLeftShiftDown());
+		}
+		SlateApplication.GetOnModalLoopTickEvent().Remove(TickHandle);
+
+		if (TestTrue(TEXT("The modal loop ran"), DuringModalLoop.IsSet()))
+		{
+			TestEqual(TEXT("Shift is as the platform reported it during the modal loop"), DuringModalLoop->IsShiftDown(), Before.IsShiftDown());
+			TestEqual(TEXT("Control is as the platform reported it during the modal loop"), DuringModalLoop->IsControlDown(), Before.IsControlDown());
+		}
 		return true;
 	}
 }

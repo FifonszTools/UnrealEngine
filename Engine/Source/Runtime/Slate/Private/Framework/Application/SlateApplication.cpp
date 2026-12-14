@@ -2488,6 +2488,10 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		// That will put us in a clean state for the Slate Tick loop below.
 		Renderer->EndFrame();
 
+		// The loop below handles the input of whoever uses the modal window, which must read the real modifier keys:
+		// an override is meant for the one event its sender is routing, which may be what opened this window.
+		TGuardValue<TOptional<FModifierKeysState>> SuspendedModifierKeysOverride(ModifierKeysOverride, TOptional<FModifierKeysState>());
+
 		//Throttle loop data
 		double LastLoopTime = FPlatformTime::Seconds();
 		const double MinThrottlePeriod = (1.0 / 60.0); //Throttle the loop to a maximum of 60Hz
@@ -4287,6 +4291,9 @@ void FSlateApplication::EnterDebuggingMode()
 	// Flag that we're about to enter the first frame of intra-frame debugging.
 	GFirstFrameIntraFrameDebugging = true;
 #endif	//WITH_EDITORONLY_DATA
+
+	// The loop below handles the input of whoever uses the debugger, which must read the real modifier keys, as in AddModalWindow.
+	TGuardValue<TOptional<FModifierKeysState>> SuspendedModifierKeysOverride(ModifierKeysOverride, TOptional<FModifierKeysState>());
 
 	// Tick slate from here in the event that we should not return until the modal window is closed.
 	while (!bRequestLeaveDebugMode)
