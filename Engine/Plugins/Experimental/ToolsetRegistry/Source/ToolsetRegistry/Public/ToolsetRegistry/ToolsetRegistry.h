@@ -23,6 +23,7 @@
 
 #define UE_API TOOLSETREGISTRY_API
 
+class FJsonObject;
 class FToolsetRegistryModule;
 class UClass;
 class UObject;
@@ -30,6 +31,7 @@ class UObject;
 namespace UE::ToolsetRegistry
 {
 
+	class IToolCallRecorder;
 	struct FToolsetRegistryTestFactory;
 
 	// What happened to the toolsets an OnToolsetRegistryChanged broadcast names. Each broadcast reports one kind.
@@ -139,6 +141,17 @@ namespace UE::ToolsetRegistry
 		UE_API TSharedPtr<FToolset> Find(
 			const FString& ToolsetName, bool LogErrors = false, FString* ErrorMessage = nullptr);
 
+		/**
+		 * Finds the annotations a tool publishes in its toolset's schema, such as accessMode.
+		 *
+		 * @param ToolName Fully-qualified "ToolsetName.ToolName" of the tool. Resolved the way
+		 *   ExecuteTool resolves it, so a name that differs from the registered one only in case
+		 *   finds the same tool.
+		 * @return The tool's annotations object, or null when the name does not resolve to an
+		 *   enabled tool of a registered toolset or the tool publishes no annotations.
+		 */
+		UE_API TSharedPtr<const FJsonObject> FindToolAnnotations(const FString& ToolName);
+
 		/// Execute a tool from a registered toolset handler.
 		///
 		/// @param ToolName Fully-qualified "ToolsetName.ToolName" of the tool to execute.
@@ -221,6 +234,19 @@ namespace UE::ToolsetRegistry
 		// Returns every live registered permission provider.
 		UE_API TArray<TScriptInterface<IToolsetPermissionProvider>> GetToolsetPermissionProviders() const;
 
+		/**
+		 * Installs the recorder that hosts record agent tool calls' changes through, replacing
+		 * any installed one. The editor installs its agent undo service here.
+		 *
+		 * @param Recorder Recorder to install, or null to remove the installed one.
+		 */
+		UE_API void SetToolCallRecorder(TSharedPtr<IToolCallRecorder> Recorder);
+
+		/**
+		 * @return The installed recorder, or null when none is installed, as outside the editor.
+		 */
+		UE_API TSharedPtr<IToolCallRecorder> GetToolCallRecorder() const;
+
 	private:
 		UE_API FToolsetRegistry();
 
@@ -288,6 +314,9 @@ namespace UE::ToolsetRegistry
 
 		// Callbacks that add model instructions.
 		FOnGatherInstructions OnGatherInstructionsDelegate;
+
+		// Recorder hosts record agent tool calls' changes through; null when none is installed.
+		TSharedPtr<IToolCallRecorder> ToolCallRecorder;
 	};
 
 	// Stateless forwarder that dispatches every call to FToolsetRegistry::Get()

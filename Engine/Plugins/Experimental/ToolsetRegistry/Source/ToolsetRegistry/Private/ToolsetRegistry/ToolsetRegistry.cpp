@@ -9,6 +9,8 @@
 #include "Containers/UnrealString.h"
 #include "CoreGlobals.h"
 #include "Delegates/IDelegateInstance.h"
+#include "Dom/JsonObject.h"
+#include "Dom/JsonValue.h"
 #if WITH_EDITOR
 #include "Editor.h"
 #include "Editor/EditorEngine.h"
@@ -28,6 +30,7 @@
 #include "ToolsetCore/ToolsetProvider.h"
 #include "ToolsetRegistry/AssetPathConverter.h"
 #include "ToolsetRegistry/ColorConverter.h"
+#include "ToolsetRegistry/ToolCallRecorder.h"
 #include "ToolsetRegistry/EnumConverter.h"
 #include "ToolsetRegistry/FunctionLibraryToolset.h"
 #include "ToolsetRegistry/GuidConverter.h"
@@ -583,6 +586,53 @@ namespace UE::ToolsetRegistry
 		return nullptr;
 	}
 
+	TSharedPtr<const FJsonObject> FToolsetRegistry::FindToolAnnotations(const FString& ToolName)
+	{
+		const TValueOrError<FToolDescriptor, FString> Descriptor =
+			FToolDescriptor::FromString(ToolName);
+		if (Descriptor.HasError())
+		{
+			return nullptr;
+		}
+		const TSharedPtr<FToolset> Toolset = Find(Descriptor.GetValue().ToolsetName);
+		if (!Toolset.IsValid())
+		{
+			return nullptr;
+		}
+		const FString RegisteredToolName =
+			Toolset->ResolveRegisteredToolName(Descriptor.GetValue().ToolName);
+		const FString ToolsetPrefix = Toolset->GetToolsetName() + TEXT(".");
+
+		// Held by value: the schema owns the objects the reads below go through.
+		const FToolsetJsonSchema Schema = Toolset->GetJsonSchema();
+		const TSharedPtr<FJsonObject>& SchemaObject = Schema.GetJsonObject();
+		const TArray<TSharedPtr<FJsonValue>>* Tools = nullptr;
+		if (!SchemaObject.IsValid() || !SchemaObject->TryGetArrayField(TEXT("tools"), Tools))
+		{
+			return nullptr;
+		}
+		for (const TSharedPtr<FJsonValue>& ToolValue : *Tools)
+		{
+			TOptional<FString> SchemaToolName = FToolsetJsonSchema::TryGetToolName(ToolValue);
+			if (!SchemaToolName.IsSet())
+			{
+				continue;
+			}
+			SchemaToolName->RemoveFromStart(ToolsetPrefix, ESearchCase::IgnoreCase);
+			if (!SchemaToolName->Equals(RegisteredToolName, ESearchCase::CaseSensitive))
+			{
+				continue;
+			}
+			const TSharedPtr<FJsonObject>* Annotations = nullptr;
+			if (ToolValue->AsObject()->TryGetObjectField(TEXT("annotations"), Annotations))
+			{
+				return *Annotations;
+			}
+			return nullptr;
+		}
+		return nullptr;
+	}
+
 	TFuture<TValueOrError<FString, FString>> FToolsetRegistry::ExecuteTool(
 		const FString& ToolsetAndToolName, const FString& JsonInput, FToolCallContext Context)
 	{
@@ -825,6 +875,16 @@ namespace UE::ToolsetRegistry
 			}
 		}
 		return Providers;
+	}
+
+	void FToolsetRegistry::SetToolCallRecorder(TSharedPtr<IToolCallRecorder> Recorder)
+	{
+		ToolCallRecorder = MoveTemp(Recorder);
+	}
+
+	TSharedPtr<IToolCallRecorder> FToolsetRegistry::GetToolCallRecorder() const
+	{
+		return ToolCallRecorder;
 	}
 
 	bool FToolsetRegistry::CleanupGarbageCollectedPermissionProviders()

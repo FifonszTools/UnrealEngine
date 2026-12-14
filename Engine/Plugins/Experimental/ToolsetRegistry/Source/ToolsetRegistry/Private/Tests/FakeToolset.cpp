@@ -5,6 +5,7 @@
 
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
+#include "Misc/AssertionMacros.h"
 #include "Templates/SharedPointer.h"
 #include "Templates/UnrealTemplate.h"
 
@@ -48,6 +49,10 @@ namespace UE::ToolsetRegistry
 		{
 			TSharedRef<FJsonObject> Tool = MakeShared<FJsonObject>();
 			Tool->SetStringField(TEXT("name"), GetToolsetName() + TEXT(".") + ToolName);
+			if (const TSharedRef<FJsonObject>* Annotations = ToolAnnotations.Find(ToolName))
+			{
+				Tool->SetObjectField(TEXT("annotations"), *Annotations);
+			}
 			Tools.Add(MakeShared<FJsonValueObject>(Tool));
 		}
 
@@ -78,6 +83,14 @@ namespace UE::ToolsetRegistry
 	{
 		return ToolPromises.Add(
 			ToolName, MakeShared<TPromise<TValueOrError<FString, FString>>>(MoveTemp(Promise)));
+	}
+
+	void FFakeToolset::SetToolAnnotations(
+		const FString& ToolName, TSharedRef<FJsonObject> Annotations)
+	{
+		ensureMsgf(ToolPromises.Contains(ToolName),
+			TEXT("Fake toolset '%s' publishes no tool '%s' to annotate"), *Name, *ToolName);
+		ToolAnnotations.Add(ToolName, MoveTemp(Annotations));
 	}
 }
 

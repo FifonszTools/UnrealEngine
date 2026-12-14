@@ -5,6 +5,7 @@
 #include "Async/Future.h"
 #include "Containers/Map.h"
 #include "Containers/UnrealString.h"
+#include "Dom/JsonObject.h"
 #include "Misc/AutomationTest.h"
 #include "Templates/SharedPointer.h"
 #include "Templates/ValueOrError.h"
@@ -38,6 +39,11 @@ public:
 		TPromise<TValueOrError<FString, FString>>&& Promise =
 			TPromise<TValueOrError<FString, FString>>());
 
+	// Publish Annotations as the annotations of ToolName's schema entry. ToolName must be a tool
+	// the fake publishes (SomeTool, or one added with AddFakeToolCall); the schema has no entry
+	// to annotate otherwise.
+	UE_API void SetToolAnnotations(const FString& ToolName, TSharedRef<FJsonObject> Annotations);
+
 	// The context handed to the most recent ExecuteToolInternal call, so a test can assert what
 	// dispatch passed down.
 	FToolCallContext LastToolCallContext;
@@ -51,6 +57,7 @@ protected:
 private:
 	FString Name;
 	TMap<FString, TSharedPtr<TPromise<TValueOrError<FString, FString>>>> ToolPromises;
+	TMap<FString, TSharedRef<FJsonObject>> ToolAnnotations;
 };
 
 }

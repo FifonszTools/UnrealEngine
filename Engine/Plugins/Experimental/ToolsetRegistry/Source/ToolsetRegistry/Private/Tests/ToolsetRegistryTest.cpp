@@ -27,6 +27,7 @@
 #include "ToolsetRegistry/DelegateHandle.h"
 #include "AsyncFunctionResult/AsyncFunctionResultString.h"
 #include "ToolsetRegistry/Tests/ScopedToolCallCapture.h"
+#include "ToolsetRegistry/ToolCallRecorder.h"
 #include "ToolsetRegistry/Toolset.h"
 #include "ToolsetRegistry/ToolsetRegistryAnalytics.h"
 #include "ToolsetRegistry/UToolsetRegistry.h"
@@ -40,6 +41,20 @@
 
 namespace UE::ToolsetRegistry
 {
+	namespace ToolCallRecorderTest
+	{
+		// Records nothing; stands in for the editor's recorder where only the slot is under test.
+		class FNullRecorder final : public IToolCallRecorder
+		{
+		public:
+			virtual TUniquePtr<IToolCallRecording> BeginRecording(
+				const FString& ConversationId, const FString& ToolName) override
+			{
+				return nullptr;
+			}
+		};
+	}
+
 	BEGIN_DEFINE_SPEC(
 		FToolsetDescriptorSpec,
 		"AIAssistant.ToolsetRegistry.ToolsetDescriptor",
@@ -288,6 +303,104 @@ namespace UE::ToolsetRegistry
 					ErrorMessage,
 					TEXT("Toolset 'NonExistentToolset' not found. ")
 					TEXT("Closest registered toolsets: Fake"));
+			});
+		});
+
+		Describe(TEXT("FindToolAnnotations"), [this]
+		{
+			It(TEXT("returns the annotations a tool publishes in its toolset's schema"), [this]
+			{
+				TSharedPtr<FToolsetRegistry> Registry =
+					FToolsetRegistryTestFactory::CreateForTesting();
+				TSharedPtr<FFakeToolset> Fake = MakeShared<FFakeToolset>(TEXT("Fake"));
+				const TSharedRef<FJsonObject> Annotations = MakeShared<FJsonObject>();
+				Annotations->SetStringField(TEXT("accessMode"), TEXT("read"));
+				Fake->SetToolAnnotations(TEXT("SomeTool"), Annotations);
+				Registry->RegisterToolset(Fake);
+
+				const TSharedPtr<const FJsonObject> Found =
+					Registry->FindToolAnnotations(TEXT("Fake.SomeTool"));
+
+				if (!TestTrue(TEXT("Found"), Found.IsValid()))
+				{
+					return;
+				}
+				TestEqual(TEXT("AccessMode"),
+					Found->GetStringField(TEXT("accessMode")), FString(TEXT("read")));
+			});
+
+			It(TEXT("finds the annotations of a tool named in a different case than registered"),
+				[this]
+			{
+				TSharedPtr<FToolsetRegistry> Registry =
+					FToolsetRegistryTestFactory::CreateForTesting();
+				TSharedPtr<FFakeToolset> Fake = MakeShared<FFakeToolset>(TEXT("Fake"));
+				const TSharedRef<FJsonObject> Annotations = MakeShared<FJsonObject>();
+				Annotations->SetStringField(TEXT("accessMode"), TEXT("read"));
+				Fake->SetToolAnnotations(TEXT("SomeTool"), Annotations);
+				Registry->RegisterToolset(Fake);
+
+				const TSharedPtr<const FJsonObject> Found =
+					Registry->FindToolAnnotations(TEXT("fake.sometool"));
+
+				if (!TestTrue(TEXT("Found"), Found.IsValid()))
+				{
+					return;
+				}
+				TestEqual(TEXT("AccessMode"),
+					Found->GetStringField(TEXT("accessMode")), FString(TEXT("read")));
+			});
+
+			It(TEXT("returns null for a tool without annotations, an unknown tool, or an unknown ")
+				TEXT("toolset"),
+				[this]
+			{
+				TSharedPtr<FToolsetRegistry> Registry =
+					FToolsetRegistryTestFactory::CreateForTesting();
+				Registry->RegisterToolset(MakeShared<FFakeToolset>(TEXT("Fake")));
+				const TSharedPtr<FToolset> Fake = Registry->Find(TEXT("Fake"));
+				// A configured filter that disables the fake would make every check below pass
+				// without reaching the schema.
+				if (!TestTrue(TEXT("the fake toolset is enabled"),
+					Fake.IsValid() && Fake->IsEnabled()))
+				{
+					return;
+				}
+
+				TestFalse(TEXT("NoAnnotations"),
+					Registry->FindToolAnnotations(TEXT("Fake.SomeTool")).IsValid());
+				TestFalse(TEXT("UnknownTool"),
+					Registry->FindToolAnnotations(TEXT("Fake.Missing")).IsValid());
+				TestFalse(TEXT("UnknownToolset"),
+					Registry->FindToolAnnotations(TEXT("Missing.SomeTool")).IsValid());
+				TestFalse(TEXT("Malformed"),
+					Registry->FindToolAnnotations(TEXT("NoDot")).IsValid());
+			});
+		});
+
+		Describe(TEXT("ToolCallRecorder"), [this]
+		{
+			It(TEXT("has no recorder until one is installed"), [this]
+			{
+				TSharedPtr<FToolsetRegistry> Registry =
+					FToolsetRegistryTestFactory::CreateForTesting();
+
+				TestFalse(TEXT("Recorder"), Registry->GetToolCallRecorder().IsValid());
+			});
+
+			It(TEXT("returns the installed recorder until it is removed"), [this]
+			{
+				TSharedPtr<FToolsetRegistry> Registry =
+					FToolsetRegistryTestFactory::CreateForTesting();
+				const TSharedRef<IToolCallRecorder> Recorder =
+					MakeShared<ToolCallRecorderTest::FNullRecorder>();
+
+				Registry->SetToolCallRecorder(Recorder);
+				TestTrue(TEXT("Installed"),
+					Registry->GetToolCallRecorder() == Recorder.ToSharedPtr());
+
+				Registry->SetToolCallRecorder(nullptr);
+				TestFalse(TEXT("Removed"), Registry->GetToolCallRecorder().IsValid());
 			});
 		});
 
