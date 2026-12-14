@@ -3,8 +3,19 @@
 
 #pragma once
 
+#include "IpConnection.h"
 #include "IpNetDriver.h"
 #include "MultiServerNetDriver.generated.h"
+
+/** A connection between two multi-server nodes. */
+UCLASS(Transient)
+class UMultiServerNetConnection : public UIpConnection
+{
+	GENERATED_BODY()
+
+protected:
+	virtual void DestroyOwningActor() override;
+};
 
 // Multi-server nodes need to use UMultiServerNetDriver (or a subclass) because they control the ticking
 // of their NetDrivers directly instead of letting the world tick them.
@@ -29,5 +40,6 @@ class UMultiServerNetDriver : public UIpNetDriver
 	GENERATED_BODY()
 
 public:
+	virtual bool InitBase(bool bInitAsClient, FNetworkNotify* InNotify, const FURL& URL, bool bReuseAddressAndPort, FString& Error) override;
 	virtual void SetWorld(UWorld* InWorld) override;
 };
