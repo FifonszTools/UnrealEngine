@@ -10,7 +10,7 @@
 #include "VertexFactory.h"
 #include "GlobalRenderResources.h"
 
-#define UE_API ENGINE_API
+#define UE_API RENDERSCENE_API
 
 class FMaterial;
 class FRenderSceneInterface;
@@ -64,7 +64,7 @@ BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FSkinnedGeometryVertexFactoryLooseParameter
 	SHADER_PARAMETER_SRV(Buffer<float4>, TangentBuffer)
 END_GLOBAL_SHADER_PARAMETER_STRUCT()
 
-FLocalVertexFactoryInstanceDitherParameters MakeNullLocalVertexFactoryInstanceDitherParameters();
+UE_API FLocalVertexFactoryInstanceDitherParameters MakeNullLocalVertexFactoryInstanceDitherParameters();
 
 extern UE_API void GetLocalVFUniformShaderParameters(
 	FLocalVertexFactoryUniformShaderParameters& UniformParameters,
@@ -309,12 +309,12 @@ public:
 	LAYOUT_FIELD(bool, bAnySpeedTreeParamIsBound);
 };
 
-/** Shader parameter class used by FLocalVertexFactory only - no derived classes. */
+/** Shader parameters of FLocalVertexFactory, and of vertex factories that bind exactly what it binds. No derived classes. */
 class FLocalVertexFactoryShaderParameters : public FLocalVertexFactoryShaderParametersBase
 {
-	DECLARE_TYPE_LAYOUT(FLocalVertexFactoryShaderParameters, NonVirtual);
+	DECLARE_EXPORTED_TYPE_LAYOUT(FLocalVertexFactoryShaderParameters, UE_API, NonVirtual);
 public:
-	void GetElementShaderBindings(
+	UE_API void GetElementShaderBindings(
 		const FRenderSceneInterface* Scene,
 		const FSceneView* View,
 		const FMeshMaterialShader* Shader,

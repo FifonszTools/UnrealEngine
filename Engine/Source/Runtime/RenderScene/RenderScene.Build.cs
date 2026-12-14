@@ -4,6 +4,8 @@
 using UnrealBuildTool;
 
 // The render side's types for scene content: what the game side fills in and the renderer draws.
+// The local vertex factory decides which shader permutations compile and with what defines, so local edits to it sandbox the shader cache.
+[FileSetWatch("ShaderCacheCode", "Public/LocalVertexFactory.h", "Private/LocalVertexFactory.cpp")]
 public class RenderScene : ModuleRules
 {
 	public RenderScene(ReadOnlyTargetRules Target) : base(Target)
@@ -18,5 +20,8 @@ public class RenderScene : ModuleRules
 
 		// Material names in the missing parameter collection error.
 		PrivateDependencyModuleNames.Add("CoreUObject");
+
+		// SkinningCacheDefinitions.h, shared with the shaders, for the local vertex factory's skin cache bindings.
+		PrivateIncludePathModuleNames.Add("Shaders");
 	}
 }
