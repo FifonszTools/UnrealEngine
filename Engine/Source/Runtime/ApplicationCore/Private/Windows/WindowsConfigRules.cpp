@@ -146,6 +146,7 @@ namespace UE::WindowsConfigRules::Private
 #include "Misc/Crc.h"
 #include "Misc/ScopeExit.h"
 #include "Windows/WindowsD3D.h"
+#include "Windows/WineHostInfo.h"
 
 #pragma comment(lib, "wininet.lib")
 #pragma comment(lib, "bcrypt.lib")
@@ -568,6 +569,20 @@ void FWindowsConfigRules::SetStandardPredefinedVars()
 	PredefinedConfigRuleVars.Emplace(TEXT("SRC_TotalVirtualGB"), TotalVirtualGB);
 	PredefinedConfigRuleVars.Emplace(TEXT("SRC_IsHandheld"), FWindowsPlatformMisc::IsDeviceGamingHandheld() ? TEXT("1") : TEXT("0"));
 	PredefinedConfigRuleVars.Emplace(TEXT("SRC_IsWine"), FWindowsPlatformMisc::IsWine() ? TEXT("1") : TEXT("0"));
+
+	// Raw strings, e.g. "9.0" and "GE-Proton10-12", left unset when unknown so conditions on them fail closed.
+	// Match with CMP_Regex; a captured number can then be compared through SRC_PreviousRegexMatch.
+	if (const FWineHostInfo* WineHostInfo = FWindowsPlatformMisc::GetWineHostInfo())
+	{
+		if (!WineHostInfo->WineVersion.IsEmpty())
+		{
+			PredefinedConfigRuleVars.Emplace(TEXT("SRC_WineVersion"), WineHostInfo->WineVersion);
+		}
+		if (!WineHostInfo->ProtonVersion.IsEmpty())
+		{
+			PredefinedConfigRuleVars.Emplace(TEXT("SRC_ProtonVersion"), WineHostInfo->ProtonVersion);
+		}
+	}
 
 	// Stable per-device bucket in [0..9999] for percentage rollouts, e.g. CMP_Less "500" = first 5% of devices.
 	// Unset when no persistent machine id is available so bucket conditions fail closed.
