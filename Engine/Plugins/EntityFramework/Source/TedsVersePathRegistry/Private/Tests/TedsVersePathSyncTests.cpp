@@ -241,15 +241,33 @@ namespace UE::Editor::DataStorage::VersePathSync::Tests
 			Registry->Add({.Path = Path(TEXT("/Game/unrelated")), .Kind = EPathKind::Class});
 		}
 
-		/** Asks the access provider whether ScopeRow can read TargetRow. Fails unless the answer is Expected and any denial is by access level. */
-		bool TestRead(const TCHAR* What, FTedsRowHandle ScopeRow, FTedsRowHandle TargetRow, EExpectRead Expected)
+		/** Folder modules scoped to their project, as in UEFN. Lib holds definitions scoped to Friend; Other is ungranted. */
+		void DeclareScopedFolderModules()
 		{
-			const IVerseAccessSpecifierProvider* Provider = GetVerseAccessSpecifierProvider();
-			if (!TestNotNull(TEXT("The access provider is registered"), Provider))
+			Registry->Add({.Path = Path(TEXT("/Project")), .Kind = EPathKind::Module});
+			for (const TCHAR* const Module : { TEXT("/Project/Lib"), TEXT("/Project/Lib/Detail"), TEXT("/Project/Friend"), TEXT("/Project/Friend/Sub"), TEXT("/Project/Other") })
 			{
-				return false;
+				Registry->Add({.Path = Path(Module), .Kind = EPathKind::Module, .ReadAccess = EVerseAccessLevel::Scoped, .ReadGrants = {Path(TEXT("/Project"))}});
 			}
-			const FVerseAccessResult Result = Provider->CanRead(*Storage, ScopeRow, TargetRow);
+			for (const TCHAR* const User : { TEXT("/Project/Lib/Detail/user"), TEXT("/Project/Friend/user"), TEXT("/Project/Friend/Sub/user"), TEXT("/Project/Other/user") })
+			{
+				Registry->Add({.Path = Path(User), .Kind = EPathKind::Class});
+			}
+			Registry->Add({.Path = Path(TEXT("/Project/Lib/holder")), .Kind = EPathKind::Class,
+				.ReadAccess = EVerseAccessLevel::Scoped, .ReadGrants = {Path(TEXT("/Project/Friend"))}});
+			Registry->Add({.Path = Path(TEXT("/Project/Lib/Inner")), .Kind = EPathKind::Module,
+				.ReadAccess = EVerseAccessLevel::Scoped, .ReadGrants = {Path(TEXT("/Project/Friend"))}});
+			Registry->Add({.Path = Path(TEXT("/Project/Lib/open_holder")), .Kind = EPathKind::Class});
+			Registry->Add({.Path = Path(TEXT("/Project/Lib/open_holder/Count")), .Kind = EPathKind::Data,
+				.ReadAccess = EVerseAccessLevel::Scoped, .ReadGrants = {Path(TEXT("/Project/Friend"))}});
+			Registry->Add({.Path = Path(TEXT("/Project/Lib/maker")), .Kind = EPathKind::Class,
+				.ConstructorAccess = EVerseAccessLevel::Scoped, .ConstructorGrants = {Path(TEXT("/Project/Friend"))}});
+			Registry->Add({.Path = Path(TEXT("/Project/Lib/hidden")), .Kind = EPathKind::Class, .ReadAccess = EVerseAccessLevel::Internal});
+		}
+
+		/** Fails unless the provider answered Expected, with any denial by access level. */
+		bool TestDecision(const TCHAR* What, const FVerseAccessResult& Result, EExpectRead Expected)
+		{
 			if (!Result.HasValue())
 			{
 				AddError(FString::Printf(TEXT("%s: the access provider couldn't answer."), What));
@@ -262,6 +280,28 @@ namespace UE::Editor::DataStorage::VersePathSync::Tests
 			}
 			return TestFalse(What, Decision.bAllowed)
 				&& TestTrue(*FString::Printf(TEXT("%s, by its access level"), What), Decision.Denial.Reason == EVerseAccessDenial::AccessLevel);
+		}
+
+		/** Asks the access provider whether ScopeRow can read TargetRow. Fails unless the answer is Expected and any denial is by access level. */
+		bool TestRead(const TCHAR* What, FTedsRowHandle ScopeRow, FTedsRowHandle TargetRow, EExpectRead Expected)
+		{
+			const IVerseAccessSpecifierProvider* Provider = GetVerseAccessSpecifierProvider();
+			if (!TestNotNull(TEXT("The access provider is registered"), Provider))
+			{
+				return false;
+			}
+			return TestDecision(What, Provider->CanRead(*Storage, ScopeRow, TargetRow), Expected);
+		}
+
+		/** Asks the access provider whether ScopeRow can construct TargetRow. Fails unless the answer is Expected and any denial is by access level. */
+		bool TestConstruct(const TCHAR* What, FTedsRowHandle ScopeRow, FTedsRowHandle TargetRow, EExpectRead Expected)
+		{
+			const IVerseAccessSpecifierProvider* Provider = GetVerseAccessSpecifierProvider();
+			if (!TestNotNull(TEXT("The access provider is registered"), Provider))
+			{
+				return false;
+			}
+			return TestDecision(What, Provider->CanConstruct(*Storage, ScopeRow, TargetRow), Expected);
 		}
 
 	END_DEFINE_SPEC(FTedsVersePathSyncSpec)
@@ -743,6 +783,96 @@ namespace UE::Editor::DataStorage::VersePathSync::Tests
 				Fire();
 				TestRead(TEXT("The class can't read the field once it no longer implements the interface"), SquareRow, SidesRow, EExpectRead::Denied);
 				TestRead(TEXT("Nor can its subclass, though the recompile didn't report it"), FancySquareRow, SidesRow, EExpectRead::Denied);
+			});
+		});
+
+		// An enclosing definition's scoped grant doesn't reach the definitions inside it, as in the compiler.
+		Describe("ScopedEnclosures", [this]()
+		{
+			It("KeepAnEnclosingModulesGrantFromReachingAScopedClass", [this]()
+			{
+				DeclareScopedFolderModules();
+				InitialSync();
+
+				const FTedsRowHandle HolderRow = RowAt(Path(TEXT("/Project/Lib/holder")));
+				const FTedsRowHandle OtherRow = RowAt(Path(TEXT("/Project/Other/user")));
+				TestRead(TEXT("The granted module reads the class"), RowAt(Path(TEXT("/Project/Friend/user"))), HolderRow, EExpectRead::Allowed);
+				TestRead(TEXT("Another module can't, though the class's module grants the project"), OtherRow, HolderRow, EExpectRead::Denied);
+				TestRead(TEXT("Another module reads the class's module"), OtherRow, RowAt(Path(TEXT("/Project/Lib"))), EExpectRead::Allowed);
+			});
+
+			It("LetTheDeclaringAndGrantedModulesSubmodulesReadAScopedClass", [this]()
+			{
+				DeclareScopedFolderModules();
+				InitialSync();
+
+				const FTedsRowHandle HolderRow = RowAt(Path(TEXT("/Project/Lib/holder")));
+				TestRead(TEXT("A module nested in the class's module reads the class"), RowAt(Path(TEXT("/Project/Lib/Detail/user"))), HolderRow, EExpectRead::Allowed);
+				TestRead(TEXT("A module nested in the granted module reads the class"), RowAt(Path(TEXT("/Project/Friend/Sub/user"))), HolderRow, EExpectRead::Allowed);
+			});
+
+			It("KeepAnEnclosingModulesGrantFromReachingAScopedModule", [this]()
+			{
+				DeclareScopedFolderModules();
+				InitialSync();
+
+				const FTedsRowHandle InnerRow = RowAt(Path(TEXT("/Project/Lib/Inner")));
+				const FTedsRowHandle OtherRow = RowAt(Path(TEXT("/Project/Other/user")));
+				TestRead(TEXT("The granted module reads the module"), RowAt(Path(TEXT("/Project/Friend/user"))), InnerRow, EExpectRead::Allowed);
+				TestRead(TEXT("Another module can't, though the module around it grants the project"), OtherRow, InnerRow, EExpectRead::Denied);
+				TestRead(TEXT("Another module reads the module around it"), OtherRow, RowAt(Path(TEXT("/Project/Lib"))), EExpectRead::Allowed);
+			});
+
+			It("KeepAnEnclosingModulesGrantFromReachingAScopedField", [this]()
+			{
+				DeclareScopedFolderModules();
+				InitialSync();
+
+				const FTedsRowHandle CountRow = RowAt(Path(TEXT("/Project/Lib/open_holder/Count")));
+				TestRead(TEXT("The granted module reads the field"), RowAt(Path(TEXT("/Project/Friend/user"))), CountRow, EExpectRead::Allowed);
+				TestRead(TEXT("Another module can't, though it reads the class and the class's module grants the project"),
+					RowAt(Path(TEXT("/Project/Other/user"))), CountRow, EExpectRead::Denied);
+			});
+
+			It("KeepAnEnclosingModulesGrantFromReachingAScopedConstructor", [this]()
+			{
+				DeclareScopedFolderModules();
+				InitialSync();
+
+				const FTedsRowHandle MakerRow = RowAt(Path(TEXT("/Project/Lib/maker")));
+				TestConstruct(TEXT("The granted module constructs the class"), RowAt(Path(TEXT("/Project/Friend/user"))), MakerRow, EExpectRead::Allowed);
+				TestConstruct(TEXT("Another module can't, though it reads the class"), RowAt(Path(TEXT("/Project/Other/user"))), MakerRow, EExpectRead::Denied);
+			});
+
+			It("KeepAnInternalClassFromOtherModules", [this]()
+			{
+				DeclareScopedFolderModules();
+				InitialSync();
+
+				TestRead(TEXT("Another module can't read an internal class, though the class's module grants the project"),
+					RowAt(Path(TEXT("/Project/Other/user"))), RowAt(Path(TEXT("/Project/Lib/hidden"))), EExpectRead::Denied);
+			});
+
+			It("NameOnlyTheClassesOwnGrantsWhenReadingItIsDenied", [this]()
+			{
+				DeclareScopedFolderModules();
+				InitialSync();
+				const IVerseAccessSpecifierProvider* Provider = GetVerseAccessSpecifierProvider();
+				if (!TestNotNull(TEXT("The access provider is registered"), Provider))
+				{
+					return;
+				}
+
+				const FVerseAccessResult Result = Provider->CanRead(*Storage, RowAt(Path(TEXT("/Project/Other/user"))), RowAt(Path(TEXT("/Project/Lib/holder"))));
+				if (!TestTrue(TEXT("Another module is denied reading the class"), Result.HasValue() && !Result.GetValue().bAllowed))
+				{
+					return;
+				}
+				const FString Reason = Provider->DescribeDenial(*Storage, Result.GetValue().Denial).ToString();
+				const FString Lib = GetVersePathStringForRow(*Storage, RowAt(Path(TEXT("/Project/Lib")))).GetValueOr(FString());
+				const FString Friend = GetVersePathStringForRow(*Storage, RowAt(Path(TEXT("/Project/Friend")))).GetValueOr(FString());
+				TestTrue(TEXT("The reason names the class's module and the module it grants"), Reason.Contains(FString::Printf(TEXT("%s, %s"), *Lib, *Friend)));
+				TestFalse(TEXT("The reason names no grant of the modules around the class"), Reason.Contains(Friend + TEXT(", ")));
 			});
 		});
 

@@ -501,15 +501,12 @@ TArray<UE::Editor::DataStorage::RowHandle> UTedsVersePathRegistryFactory::FAcces
 		return GrantedModules;
 	}
 
-	RowHandle Current = Row;
-	for (int32 Depth = 0; Current != InvalidRowHandle && Depth < VersePathMaxAncestorDepth; ++Depth)
-	{
-		Storage.ForEachRelationObject(GrantsRelation, Current, [&GrantedModules](RowHandle GrantedModule)
-			{
-				GrantedModules.AddUnique(GrantedModule);
-			});
-		Current = Storage.GetRelationObject(VersePathChildOfRelation, Current);
-	}
+	// Only Row's own grants: a scoped enclosing definition doesn't grant the definitions inside it, as CheckScopedAccessLevelHelper
+	// skips that walk from FN 42.00
+	Storage.ForEachRelationObject(GrantsRelation, Row, [&GrantedModules](RowHandle GrantedModule)
+		{
+			GrantedModules.AddUnique(GrantedModule);
+		});
 	return GrantedModules;
 }
 

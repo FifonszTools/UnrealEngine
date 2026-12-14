@@ -155,7 +155,7 @@ private:
 		RowHandle TargetModule,
 		TConstArrayView<RowHandle> GrantedModules) const;
 
-	// Modules granted Verb access on Row or on any of its VersePathChildOf ancestors, all of which ResolveScopedAccess honors.
+	// Modules granted Verb access on Row itself; grants on its enclosing definitions don't apply.
 	TArray<RowHandle> CollectGrantedModules(ICoreProvider& Storage, RowHandle Row, EAccessVerb Verb) const;
 
 	// Returns the VersePathGrants*AccessRelation handle for the given verb.
