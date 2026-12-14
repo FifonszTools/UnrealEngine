@@ -53,6 +53,7 @@
 #include "SceneView.h"
 #include "GlobalRenderResources.h"
 #include "IO/IoDispatcherPriority.h"
+#include "IO/IoStoreOnDemandDebugColors.h"
 #include "Serialization/BulkData.h"
 #include "Streaming/StreamableRenderResourceState.h"
 #include "TextureResource.h"
@@ -1516,12 +1517,12 @@ static constexpr int32 NumColors = int32(EColor::Count);
 
 static const FLinearColor Palette[NumColors] =
 {
-	FLinearColor(0.35f, 0.35f, 0.35f),   // Resident
-	FLinearColor(0.85f, 0.4f, 0.4f),     // QueuedIas
-	FLinearColor(1.0f, 0.9f, 0.0f),      // DownloadingIas
-	FLinearColor(0.25f, 0.5f, 1.0f),     // ArrivedIasCache
-	FLinearColor(0.0f, 1.0f, 0.2f),      // ArrivedIasHttp
-	FLinearColor(0.75f, 0.75f, 0.75f)    // Canceled
+	OnDemandDebugColors::Resident,       // Resident
+	OnDemandDebugColors::Queued,         // QueuedIas
+	OnDemandDebugColors::Downloading,    // DownloadingIas
+	OnDemandDebugColors::CacheHit,       // ArrivedIasCache
+	OnDemandDebugColors::Downloaded,     // ArrivedIasHttp
+	OnDemandDebugColors::Canceled        // Canceled
 };
 
 static const TCHAR* const PaletteNames[NumColors] =
