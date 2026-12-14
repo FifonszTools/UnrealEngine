@@ -38,15 +38,16 @@ public:
 	static UClass* GetClass(UObject* Instance);
 
 	/**
-	 * Returns the property names on an object as dotted paths relative to Root, one element per property MaxDepth reaches,
-	 * parents before children, without types or descriptions (GetPropertySchema has those). A struct cut by MaxDepth ends
-	 * in " {...}". A container's bracket reports its live occupancy: "[0..2]" for array indices, ["Alpha", "Beta"] for map
-	 * keys, a bare count for a set (never indexable), "[]" when empty, and "[?]" below an unsubscripted container, where no
-	 * instance reaches. Narrow a range or key list to one entry before passing a path to GetProperties or SetProperties.
+	 * Returns the property names on the object passed as Instance, as dotted paths relative to Root, one element per
+	 * property MaxDepth reaches, parents before children, without types or descriptions (GetPropertySchema has those). A
+	 * struct cut by MaxDepth ends in " {...}". A container's bracket reports its live occupancy: "[0..2]" for array indices,
+	 * ["Alpha", "Beta"] for map keys, a bare count for a set (never indexable), "[]" when empty, and "[?]" below an
+	 * unsubscripted container, where no instance reaches. Narrow a range or key list to one entry before passing a path to
+	 * GetProperties or SetProperties.
 	 *
 	 * An object reference is a leaf: to list the object it points at, such as a component, pass that object as Instance.
 	 *
-	 * @param Instance The object to query.
+	 * @param Instance The object to query, such as an asset, an actor or a component.
 	 * @param Root Dotted path to list from. Empty lists the object itself. Subscript a container segment to list one element
 	 *        with its real occupancy; without a subscript it lists the element type, so everything below reports "[?]".
 	 * @param NameFilter Regular expression searched, ignoring case, in a property's name and its Keywords metadata. A match
@@ -79,8 +80,8 @@ public:
 	static FString GetPropertySchema(UObject* Instance, const FString& Root = TEXT(""), int32 MaxDepth = 1);
 
 	/**
-	 * Returns the values of one or more properties on an object.
-	 * @param Instance The object to query.
+	 * Returns the values of one or more properties on the object passed as Instance.
+	 * @param Instance The object to query, such as an asset, an actor or a component.
 	 * @param Properties The names or dotted paths of the properties to query, such as
 	 *        "BodyInstance.MassInKgOverride" or "OverrideMaterials[0]". Results are keyed by the
 	 *        path as written.
@@ -90,8 +91,8 @@ public:
 	static FString GetProperties(UObject* Instance, const TArray<FName>& Properties);
 
 	/**
-	 * Sets the values of properties on an object.
-	 * @param Instance The object with the property.
+	 * Sets the values of properties on the object passed as Instance.
+	 * @param Instance The object with the properties, such as an asset, an actor or a component.
 	 * @param Values A JSON formatted string of the properties to set and their values. Keys may
 	 *        be names or dotted paths, such as {"BodyInstance.MassInKgOverride": 2.0} or
 	 *        {"OverrideMaterials[0]": ...}. A subscript addresses an existing element. To add or remove
