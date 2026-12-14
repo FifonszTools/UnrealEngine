@@ -37,11 +37,12 @@ public class CodeGenMutexTests
 	{
 		ModuleName = moduleName,
 		ModuleRulesFile = FileReference.Combine(s_projectDirectory, "Source", moduleName, $"{moduleName}.Build.cs"),
-		ModuleDirectories = [],
+		ModuleDirectories = [DirectoryItem.GetItemByDirectoryReference(DirectoryReference.Combine(s_projectDirectory, "Source", moduleName))],
 		ModuleIncludePaths = [],
 		ModuleType = "GameRuntime",
 		OverrideModuleType = "None",
 		GeneratedCodeDirectory = DirectoryItem.GetItemByDirectoryReference(DirectoryReference.Combine(generatedRoot, moduleName, "UHT")),
+		GeneratedCPPFilenameBase = FileReference.Combine(generatedRoot, moduleName, "UHT", $"{moduleName}.gen").FullName,
 		GeneratedCodeVersion = EGeneratedCodeVersion.None,
 		IsReadOnly = false,
 		VersePath = "",
@@ -134,5 +135,26 @@ public class CodeGenMutexTests
 		Assert.AreEqual(("Win64", "UnrealEditor"), UEBuildTarget.GetCodeGenMutexKey(CreateMakefile("Win64", "TestGameEditor", [CreateUObjectModule("TestGameTools", binariesSubFolderRoot)], [])));
 		Assert.AreEqual(("Win64", "UnrealEditor"), UEBuildTarget.GetCodeGenMutexKey(CreateMakefile("Win64", "TestGameEditor", [], [CreateVniModule("TestGameVerse", pluginRoot)])));
 		Assert.IsNull(UEBuildTarget.GetCodeGenMutexKey(CreateMakefile("Win64", "TestGameEditor", [], [])));
+	}
+
+	/// <summary>
+	/// Checks that the UHT manifest a build writes gets the same key as the build's makefile, and that a manifest without modules, or whose outputs an IDE has redirected to a temporary folder, has no mutex
+	/// </summary>
+	[TestMethod]
+	public void TestManifestGetsCodeGenMutexOfMakefile()
+	{
+		DirectoryReference engineRoot = DirectoryReference.Combine(Unreal.EngineDirectory, "Intermediate", "Build", "Win64", "UnrealEditor", "Inc");
+		TargetMakefile makefile = CreateMakefile("Win64", "TestGameEditor", [CreateUObjectModule("CoreUObject", engineRoot), CreateUObjectModule("TestGameCore", GetGeneratedRoot("Win64", "UnrealEditor"))], []);
+		UHTManifest manifest = UHTExecution.CreateUHTManifest(makefile, "TestGameEditor", FileReference.Combine(s_projectDirectory, "Intermediate", "Build", "Win64", "UnrealEditor", "TestGameEditor.deps"));
+
+		Assert.AreEqual(("Win64", "UnrealEditor"), UEBuildTarget.GetCodeGenMutexKey(makefile));
+		Assert.AreEqual(("Win64", "UnrealEditor"), UEBuildTarget.GetCodeGenMutexKey(manifest));
+
+		foreach (UHTManifest.Module module in manifest.Modules)
+		{
+			module.OutputDirectory = DirectoryReference.Combine(DirectoryReference.GetTempPath(), "TestIde", module.Name).FullName;
+		}
+		Assert.IsNull(UEBuildTarget.GetCodeGenMutexKey(manifest));
+		Assert.IsNull(UEBuildTarget.GetCodeGenMutexKey(new UHTManifest()));
 	}
 }

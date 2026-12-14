@@ -1,6 +1,8 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
+using System;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using EpicGames.Core;
@@ -37,6 +39,20 @@ namespace EpicGames.UHT.Types
 		{
 			_ = UhtManifestJsonContext.Default.UHTManifest;
 		}
+
+		/// <summary>
+		/// Reads a manifest from its UTF-8 JSON with the source-generated serializer metadata, which is faster than reflection
+		/// </summary>
+		/// <param name="json">Contents of a manifest file</param>
+		/// <returns>The manifest, or null if the JSON is a null literal</returns>
+		/// <exception cref="JsonException">Thrown if the JSON isn't a valid manifest</exception>
+		/// <remarks>
+		/// Skips a UTF-8 byte order mark, which the JSON reader rejects. Rider writes one at the start of the manifests it passes to
+		/// UHT, and no JSON text can start with its first byte.
+		/// </remarks>
+		public static UHTManifest? Deserialize(ReadOnlySpan<byte> json) => JsonSerializer.Deserialize(
+			json.StartsWith(Encoding.UTF8.Preamble) ? json[Encoding.UTF8.Preamble.Length..] : json,
+			UhtManifestJsonContext.Default.UHTManifest);
 
 		/// <summary>
 		/// Loaded manifest from the json manifest file

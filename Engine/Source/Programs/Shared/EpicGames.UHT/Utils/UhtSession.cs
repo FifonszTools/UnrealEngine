@@ -1470,7 +1470,8 @@ namespace EpicGames.UHT.Utils
 		/// </summary>
 		/// <param name="manifestFilePath">Path to the manifest file</param>
 		/// <param name="arguments">Any command line arguments</param>
-		public void Run(string manifestFilePath, CommandLineArguments? arguments = null)
+		/// <param name="manifest">Contents of the manifest file if the caller already has them, so the file isn't read again</param>
+		public void Run(string manifestFilePath, CommandLineArguments? arguments = null, UHTManifest? manifest = null)
 		{
 			if (FileManager == null)
 			{
@@ -1552,7 +1553,7 @@ namespace EpicGames.UHT.Utils
 				loadCacheTask = Task.Run(() => speculativeFileManager.LoadCache(speculativeOutputCacheFile));
 			}
 
-			StepReadManifestFile(manifestFilePath);
+			StepReadManifestFile(manifestFilePath, manifest);
 
 			// Create a binary buffer that describes the configuration used for parsing
 			{
@@ -2109,7 +2110,7 @@ namespace EpicGames.UHT.Utils
 		}
 
 		#region Run steps
-		private void StepReadManifestFile(string manifestFilePath)
+		private void StepReadManifestFile(string manifestFilePath, UHTManifest? manifest)
 		{
 			ManifestFile = new UhtManifestFile(this, manifestFilePath);
 
@@ -2118,7 +2119,14 @@ namespace EpicGames.UHT.Utils
 				using TelemetrySpan _ = UbtTracer.StartActiveSpan("UHT - Read Manifest File");
 				Logger.LogTrace("Step - Read Manifest File");
 
-				ManifestFile.Read();
+				if (manifest is null)
+				{
+					ManifestFile.Read();
+				}
+				else
+				{
+					ManifestFile.Manifest = manifest;
+				}
 
 				List<Assembly> loaded = [];
 				if (Tables != null)

@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="..\EpicGames.UHT\EpicGames.UHT.csproj" />
+  </ItemGroup>
+</Project>

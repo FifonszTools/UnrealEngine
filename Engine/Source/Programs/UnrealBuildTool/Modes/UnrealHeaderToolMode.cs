@@ -3,6 +3,7 @@
 
 using System.Diagnostics;
 using System.Reflection;
+using System.Text.Json;
 using EpicGames.Core;
 using EpicGames.UHT.Tables;
 using EpicGames.UHT.Tokenizer;
@@ -639,8 +640,36 @@ namespace UnrealBuildTool.Modes
 		/// <param name="arguments">Command line arguments</param>
 		/// <returns>Exit code</returns>
 		/// <param name="logger"></param>
-		public async Task<int> ExecuteAsync(CommandLineArguments arguments, ILogger logger)
+		/// <remarks>
+		/// Holds the code generation mutex of the app whose generated code folders the run writes to, so it never
+		/// generates code at the same time as a build.
+		/// </remarks>
+		public Task<int> ExecuteAsync(CommandLineArguments arguments, ILogger logger) => RunAsync(arguments, null, logger);
+
+		/// <summary>
+		/// Runs UHT for a build that already holds the code generation mutex of the target
+		/// </summary>
+		/// <param name="arguments">Command line arguments</param>
+		/// <param name="manifest">The manifest the build has just written, so it isn't read back from the file</param>
+		/// <param name="logger">Logger for output</param>
+		/// <returns>Exit code</returns>
+		/// <remarks>
+		/// The build holds the mutex for the whole of its code generation, which also covers writing the manifest and timestamps
+		/// and running VNI, so standalone runs in <see cref="ExecuteAsync"/> still wait for it. Taking it again here would deadlock,
+		/// because a named mutex belongs to the thread that acquired it.
+		/// </remarks>
+		internal static Task<int> ExecuteForBuildAsync(CommandLineArguments arguments, UHTManifest manifest, ILogger logger) => RunAsync(arguments, manifest, logger);
+
+		/// <summary>
+		/// Runs UHT
+		/// </summary>
+		/// <param name="arguments">Command line arguments</param>
+		/// <param name="manifest">The manifest written by a build that holds the code generation mutex, or null to read or write the manifest here and take the mutex</param>
+		/// <param name="logger">Logger for output</param>
+		/// <returns>Exit code</returns>
+		private static async Task<int> RunAsync(CommandLineArguments arguments, UHTManifest? manifest, ILogger logger)
 		{
+			IDisposable? codeGenMutex = null;
 			try
 			{
 
@@ -650,7 +679,10 @@ namespace UnrealBuildTool.Modes
 
 				// Configure the manifest serializer metadata off the critical path; it otherwise
 				// gets built lazily inside the serial manifest read
-				_ = Task.Run(UhtManifestFile.WarmSerializerMetadata);
+				if (manifest is null)
+				{
+					_ = Task.Run(UhtManifestFile.WarmSerializerMetadata);
+				}
 
 				// Initialize the attributes
 				UhtTables tables = new();
@@ -708,10 +740,16 @@ namespace UnrealBuildTool.Modes
 					// Create the makefile
 					TargetMakefile makefile = await target.BuildAsync(buildConfiguration, workingSet, targetDesc, logger, true);
 
+					// A build of the target writes the same manifest and generated code
+					if (UEBuildTarget.GetCodeGenMutexKey(makefile) is { } codeGenKey)
+					{
+						codeGenMutex = UEBuildTarget.AcquireCodeGenMutex(codeGenKey, logger);
+					}
+
 					FileReference moduleInfoFileName = UHTExecution.GetUHTModuleInfoFileName(makefile, target.TargetName);
 					FileReference depsFileName = UHTExecution.GetUHTDepsFileName(moduleInfoFileName);
 					manifestPath = moduleInfoFileName.FullName;
-					UHTExecution.WriteUHTManifest(makefile, target.TargetName, moduleInfoFileName, depsFileName);
+					manifest = UHTExecution.WriteUHTManifest(makefile, target.TargetName, moduleInfoFileName, depsFileName);
 
 					if (target.ProjectFile != null)
 					{
@@ -722,6 +760,22 @@ namespace UnrealBuildTool.Modes
 				{
 					projectFile = arguments.GetPositionalArguments()[0];
 					manifestPath = arguments.GetPositionalArguments()[1];
+
+					if (manifest is null)
+					{
+						manifest = ReadManifest(new FileReference(manifestPath), logger);
+						if (manifest is null)
+						{
+							return (int)CompilationResult.OtherCompilationError;
+						}
+
+						// A manifest written by a build generates code into the app's folders. Manifests that redirect every
+						// output elsewhere, as IDEs do to get diagnostics for a header, don't match an app and run in parallel.
+						if (UEBuildTarget.GetCodeGenMutexKey(manifest) is { } codeGenKey)
+						{
+							codeGenMutex = UEBuildTarget.AcquireCodeGenMutex(codeGenKey, logger);
+						}
+					}
 				}
 
 				string? projectPath = projectFile != null ? Path.GetDirectoryName(projectFile) : null;
@@ -771,7 +825,7 @@ namespace UnrealBuildTool.Modes
 				}
 
 				// Read and parse
-				session.Run(manifestPath!, arguments);
+				session.Run(manifestPath!, arguments, manifest);
 				session.LogMessages();
 
 				// Generate summary message
@@ -813,6 +867,33 @@ namespace UnrealBuildTool.Modes
 				logger.LogDebug(ex, "Unhandled exception: {Ex}", ExceptionUtils.FormatExceptionDetails(ex));
 				return (int)CompilationResult.OtherCompilationError;
 			}
+			finally
+			{
+				codeGenMutex?.Dispose();
+			}
+		}
+
+		/// <summary>
+		/// Reads a UHT manifest file, logging an error if it can't be read
+		/// </summary>
+		/// <param name="manifestFile">The manifest file</param>
+		/// <param name="logger">Logger for output</param>
+		/// <returns>The manifest, or null if it can't be read</returns>
+		private static UHTManifest? ReadManifest(FileReference manifestFile, ILogger logger)
+		{
+			try
+			{
+				if (UhtManifestFile.Deserialize(FileReference.ReadAllBytes(manifestFile)) is { } manifest)
+				{
+					return manifest;
+				}
+				logger.LogError("UHT manifest '{ManifestFile}' contains null instead of a manifest", manifestFile);
+			}
+			catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+			{
+				logger.LogError(ex, "Unable to read UHT manifest '{ManifestFile}': {Message}", manifestFile, ex.Message);
+			}
+			return null;
 		}
 	}
 }

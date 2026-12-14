@@ -3320,11 +3320,28 @@ namespace UnrealBuildTool
 		/// <returns>The platform folder and app name, or null if the makefile has no UObject or VNI modules</returns>
 		internal static (string Platform, string AppName)? GetCodeGenMutexKey(TargetMakefile makefile)
 		{
+			// The platform and app name of any module cover all generated code folders of the makefile
 			DirectoryReference? moduleDirectory = makefile.UObjectModules.FirstOrDefault()?.GeneratedCodeDirectory.Location ?? makefile.VNIModules.FirstOrDefault()?.GeneratedCodeDirectory.Location;
+			return moduleDirectory is null ? null : GetCodeGenMutexKey(moduleDirectory);
+		}
 
-			// Every module generates code in <base>/Intermediate/[External/]Build/<Platform>/<AppName>/Inc/[<BinariesSubFolder>/]<Module>/<UHT or VNI>,
-			// so the platform and app name of any module cover all generated code folders of the makefile
-			for (DirectoryReference? directory = moduleDirectory?.ParentDirectory?.ParentDirectory; directory != null; directory = directory.ParentDirectory)
+		/// <summary>
+		/// Gets the platform and app name that the generated code folders of a UHT manifest are named after, which name the mutex held while generating that code
+		/// </summary>
+		/// <param name="manifest">The manifest</param>
+		/// <returns>The platform folder and app name, or null if the manifest has no modules or its first module writes outside every app's generated code folders</returns>
+		internal static (string Platform, string AppName)? GetCodeGenMutexKey(UHTManifest manifest)
+			=> manifest.Modules.FirstOrDefault()?.OutputDirectory is { Length: > 0 } outputDirectory ? GetCodeGenMutexKey(new DirectoryReference(outputDirectory)) : null;
+
+		/// <summary>
+		/// Gets the platform and app name that a module's generated code folder is named after, which name the mutex held while generating that code
+		/// </summary>
+		/// <param name="moduleDirectory">Generated code folder of a module, such as Intermediate/Build/Win64/UnrealEditor/Inc/Engine/UHT</param>
+		/// <returns>The platform folder and app name, or null if the folder isn't inside an app's generated code folders</returns>
+		private static (string Platform, string AppName)? GetCodeGenMutexKey(DirectoryReference moduleDirectory)
+		{
+			// Every module generates code in <base>/Intermediate/[External/]Build/<Platform>/<AppName>/Inc/[<BinariesSubFolder>/]<Module>/<UHT or VNI>
+			for (DirectoryReference? directory = moduleDirectory.ParentDirectory?.ParentDirectory; directory != null; directory = directory.ParentDirectory)
 			{
 				if (directory.GetDirectoryName().Equals("Inc", StringComparison.OrdinalIgnoreCase) && directory.ParentDirectory is { ParentDirectory: { } platformDirectory } appDirectory)
 				{
@@ -3333,6 +3350,23 @@ namespace UnrealBuildTool
 			}
 			return null;
 		}
+
+		/// <summary>
+		/// Gets the name of the mutex held while generating code for an app
+		/// </summary>
+		/// <param name="codeGenKey">Platform folder and app name that the code is generated for</param>
+		/// <returns>The mutex name</returns>
+		private static string GetCodeGenMutexName((string Platform, string AppName) codeGenKey)
+			=> GlobalSingleInstanceMutex.GetUniqueMutexForPath($"UnrealBuildTool_CodeGen_{codeGenKey.Platform}_{codeGenKey.AppName}", Unreal.RootDirectory);
+
+		/// <summary>
+		/// Acquires the mutex held while generating code for an app, waiting for any other process that holds it
+		/// </summary>
+		/// <param name="codeGenKey">Platform folder and app name that the code is generated for</param>
+		/// <param name="logger">Logger for output</param>
+		/// <returns>The acquired mutex</returns>
+		internal static IDisposable AcquireCodeGenMutex((string Platform, string AppName) codeGenKey, ILogger logger)
+			=> AcquireCodeGenMutex(GetCodeGenMutexName(codeGenKey), codeGenKey, logger);
 
 		/// <summary>
 		/// Acquires the mutex held while generating code for an app, after this process has released it
@@ -3402,7 +3436,7 @@ namespace UnrealBuildTool
 			{
 				if (GetCodeGenMutexKey(context._makefile) is { } codeGenKey)
 				{
-					string mutexName = GlobalSingleInstanceMutex.GetUniqueMutexForPath($"UnrealBuildTool_CodeGen_{codeGenKey.Platform}_{codeGenKey.AppName}", Unreal.RootDirectory);
+					string mutexName = GetCodeGenMutexName(codeGenKey);
 					contextMutexNames.Add(context, mutexName);
 					codeGenKeys.TryAdd(mutexName, codeGenKey);
 				}

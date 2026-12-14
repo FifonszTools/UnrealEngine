@@ -38,6 +38,7 @@
     <Project Path="EpicGames.SourceGenerators.Tests/EpicGames.SourceGenerators.Tests.csproj" />
     <Project Path="EpicGames.Tracing.Tests/EpicGames.Tracing.Tests.csproj" />
     <Project Path="EpicGames.UBA.Tests/EpicGames.UBA.Tests.csproj" />
+    <Project Path="EpicGames.UHT.Tests/EpicGames.UHT.Tests.csproj" />
   </Folder>
   <Project Path="EpicGames.Analytics.Generators/EpicGames.Analytics.Generators.csproj" />
   <Project Path="EpicGames.Analytics.PerformanceTrends/EpicGames.Analytics.PerformanceTrends.csproj" />

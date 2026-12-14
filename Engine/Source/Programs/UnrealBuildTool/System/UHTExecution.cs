@@ -1269,7 +1269,8 @@ namespace UnrealBuildTool
 		/// <param name="targetName">Name of the target</param>
 		/// <param name="moduleInfoFileName">Destination file name.  If not supplied, it will be generated.</param>
 		/// <param name="depsFileName">Name of the dependencies file.  If not supplied, it will be generated.</param>
-		public static void WriteUHTManifest(TargetMakefile makefile, string targetName, FileReference moduleInfoFileName, FileReference depsFileName)
+		/// <returns>The manifest that was written, so it can be passed to UHT without reading the file back</returns>
+		public static UHTManifest WriteUHTManifest(TargetMakefile makefile, string targetName, FileReference moduleInfoFileName, FileReference depsFileName)
 		{
 			// @todo ubtmake: Optimization: Ideally we could avoid having to generate this data in the case where UHT doesn't even need to run!  Can't we use the existing copy?  (see below use of Manifest)
 			UHTManifest manifest = CreateUHTManifest(makefile, targetName, depsFileName);
@@ -1292,6 +1293,7 @@ namespace UnrealBuildTool
 					System.Threading.Thread.Sleep(500);
 				}
 			}
+			return manifest;
 		}
 
 		/// <summary>
@@ -1521,7 +1523,7 @@ namespace UnrealBuildTool
 					{
 						progress.Write(1, 3);
 
-						WriteUHTManifest(makefile, targetName, moduleInfoFileName, externalDependenciesFile);
+						UHTManifest manifest = WriteUHTManifest(makefile, targetName, moduleInfoFileName, externalDependenciesFile);
 						string actualTargetName = String.IsNullOrEmpty(targetName) ? "UE" : targetName;
 						logger.LogDebug("Parsing headers for {ActualTargetName}", actualTargetName);
 
@@ -1570,9 +1572,7 @@ namespace UnrealBuildTool
 
 						// Run UHT
 						TelemetrySpan timer = UbtTracer.StartActiveSpan("Executing UnrealHeaderTool");
-						UnrealHeaderToolMode uhtTool = new();
-
-						CompilationResult uhtResult = (CompilationResult)uhtTool.ExecuteAsync(arguments, logger).Result;
+						CompilationResult uhtResult = (CompilationResult)UnrealHeaderToolMode.ExecuteForBuildAsync(arguments, manifest, logger).Result;
 						timer.End();
 
 						if (uhtResult != CompilationResult.Succeeded)
