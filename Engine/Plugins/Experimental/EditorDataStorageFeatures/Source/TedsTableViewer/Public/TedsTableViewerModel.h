@@ -128,6 +128,8 @@ namespace UE::Editor::DataStorage
 
 	private:
 
+		void OnModalLoopTick(float DeltaTime);
+
 		// The row query stack used to supply the rows to display
 		TSharedPtr<QueryStack::IRowNode> RowQueryStack;
 

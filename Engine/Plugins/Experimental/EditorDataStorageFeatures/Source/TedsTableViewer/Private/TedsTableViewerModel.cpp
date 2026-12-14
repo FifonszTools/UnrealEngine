@@ -11,6 +11,7 @@
 #include "Elements/Framework/TypedElementQueryContext.h"
 #include "Elements/Interfaces/TypedElementDataStorageInterface.h"
 #include "Elements/Interfaces/TypedElementDataStorageUiInterface.h"
+#include "Framework/Application/SlateApplication.h"
 #include "TedsRowOrderInversionNode.h"
 #include "TedsRowSortNode.h"
 #include "TedsTableViewerColumn.h"
@@ -44,12 +45,23 @@ namespace UE::Editor::DataStorage
 
 		TickerHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateRaw(this, &FTedsTableViewerModel::Tick), 0);
 
+		// The core ticker doesn't run while a modal window is open, so viewers also update from the modal loop.
+		// Their query stacks run, but TEDS processors wait for the window to close.
+		if (FSlateApplication::IsInitialized())
+		{
+			FSlateApplication::Get().GetOnModalLoopTickEvent().AddRaw(this, &FTedsTableViewerModel::OnModalLoopTick);
+		}
+
 		GenerateColumns();
 	}
 
 	FTedsTableViewerModel::~FTedsTableViewerModel()
 	{
 		FTSTicker::RemoveTicker(TickerHandle);
+		if (FSlateApplication::IsInitialized())
+		{
+			FSlateApplication::Get().GetOnModalLoopTickEvent().RemoveAll(this);
+		}
 	}
 	
 	void FTedsTableViewerModel::Refresh()
@@ -111,6 +123,11 @@ namespace UE::Editor::DataStorage
 		}
 		
 		return true;
+	}
+
+	void FTedsTableViewerModel::OnModalLoopTick(float DeltaTime)
+	{
+		Tick(DeltaTime);
 	}
 
 	const TArray<TableViewerItemPtr>& FTedsTableViewerModel::GetItems() const
