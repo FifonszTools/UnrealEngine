@@ -2096,7 +2096,7 @@ inline UE::Mass::FTypeManager& FMassEntityManager::GetTypeManager()
 
 inline bool FMassEntityManager::IsDuringEntityCreation() const
 {
-	return ObserverManager.GetCreationContext().IsValid();
+	return ObserverManager.ActiveCreationContext.IsValid();
 }
 
 inline TSharedRef<FMassObserverManager::FObserverLock> FMassEntityManager::GetOrMakeObserversLock()

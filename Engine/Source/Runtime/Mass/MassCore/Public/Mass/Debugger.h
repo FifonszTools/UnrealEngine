@@ -9,6 +9,7 @@
 #include "Containers/ArrayView.h"
 #include "Containers/ContainersFwd.h"
 #include "Mass/DebuggerBreakpoints.h"
+#include "Mass/ElementStats.h"
 #include "Mass/EntityQuery.h"
 #include "Mass/EntityRelations.h"
 #include "Mass/Processor.h"
@@ -326,6 +327,31 @@ struct FMassDebugger
 	 * archetype to count the created entities, so it's not meant for hot paths. FEntityStorageStats says how consistent they are.
 	 */
 	static UE_API void GetEntityStorageStats(const FMassEntityManager& EntityManager, UE::Mass::Debug::FEntityStorageStats& OutStats);
+
+	/**
+	 * Aggregates, per element type, the statistics EntityManager's archetypes recorded since they were created or last reset.
+	 * Walks every archetype and every chunk holding sparse elements, so it is not meant for hot paths.
+	 * @param EntityManager The entity manager whose archetypes are read.
+	 * @param OutStats Replaced with the aggregated statistics, or with empty statistics when the call is refused.
+	 * @return False when the call is refused because EntityManager.IsProcessing(), true otherwise.
+	 */
+	static UE_API bool GetElementStats(const FMassEntityManager& EntityManager, UE::Mass::Debug::FElementStats& OutStats);
+
+	/**
+	 * Logs what GetElementStats gathers for EntityManager, one row per element type.
+	 * A sparse element type's row is followed by one row per archetype holding or churning it.
+	 * @param EntityManager The entity manager whose statistics are logged.
+	 * @param Ar The output device receiving the rows, or a single line saying the manager was skipped when the call is refused.
+	 * @return False when the call is refused because EntityManager.IsProcessing(), true otherwise.
+	 */
+	static UE_API bool PrintElementStats(const FMassEntityManager& EntityManager, FOutputDevice& Ar);
+
+	/**
+	 * Clears the element statistics of every archetype of EntityManager and restarts their frame count.
+	 * @param EntityManager The entity manager whose archetypes are reset.
+	 * @return False when the call is refused because EntityManager.IsProcessing(), true otherwise.
+	 */
+	static UE_API bool ResetElementStats(FMassEntityManager& EntityManager);
 	static UE_API const TConstArrayView<FName> GetArchetypeDebugNames(const FMassArchetypeHandle& ArchetypeHandle);
 	static UE_API TArray<FMassEntityHandle> GetEntitiesOfArchetype(const FMassArchetypeHandle& ArchetypeHandle);
 

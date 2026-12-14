@@ -47,17 +47,44 @@ namespace UE::Mass
 			PerEntityElements.AddDefaulted(NumEntitiesPerChunk);
 		}
 
-		/** @return whether it is the first instance of ElementType added to this chunk, i.e. SparseElementsPresent has been modified */
-		bool Add(const FMassRawEntityInChunkData& EntityInChunkHandle, TNotNull<const UScriptStruct*> ElementType);
-		/** @return whether it is the last instance of ElementType removes from this chunk, i.e. SparseElementsPresent has been modified */
-		bool Remove(const FMassRawEntityInChunkData& EntityInChunkHandle, TNotNull<const UScriptStruct*> ElementType);
+		/** Outcome of adding one element type to, or removing it from, entities of a chunk. */
+		struct FPresenceChange
+		{
+			/** Entities whose own presence of the element type changed, which excludes entities already in the requested state. */
+			int32 NumEntities = 0;
+			/** Whether SparseElementsPresent has been modified: the chunk gained its first or lost its last instance of the element type. */
+			bool bChunkPresenceChanged = false;
+#if WITH_MASSENTITY_DEBUG
+			/** The element type's index in FMassElementBitSet, so the element statistics do not look it up again. */
+			int32 DebugTypeIndex = INDEX_NONE;
+#endif // WITH_MASSENTITY_DEBUG
+		};
+
+		/**
+		 * Marks the entity as holding ElementType.
+		 * @return NumEntities is 1 when the entity did not hold ElementType before, 0 otherwise.
+		 *	bChunkPresenceChanged is true when this is the chunk's first instance of ElementType.
+		 */
+		FPresenceChange Add(const FMassRawEntityInChunkData& EntityInChunkHandle, TNotNull<const UScriptStruct*> ElementType);
+		/**
+		 * Marks the entity as not holding ElementType.
+		 * @return NumEntities is 1 when the entity held ElementType before, 0 otherwise.
+		 *	bChunkPresenceChanged is true when this was the chunk's last instance of ElementType.
+		 */
+		FPresenceChange Remove(const FMassRawEntityInChunkData& EntityInChunkHandle, TNotNull<const UScriptStruct*> ElementType);
 		/** @return whether SparseElementsPresent has been modified */
 		bool UpdateElementsPresenceOnEntityRemoval(const int32 IndexWithinChunk);
 
-		/** @return whether these are the first instances of ElementType added to this chunk, i.e. SparseElementsPresent has been modified */
-		bool BatchAdd(TNotNull<const UScriptStruct*> ElementType, int32 SubchunkStart, int32 RangeLength);
-		/** @return whether these are the last instances of ElementType removed this chunk, i.e. SparseElementsPresent has been modified */
-		bool BatchRemove(TNotNull<const UScriptStruct*> ElementType, int32 SubchunkStart, int32 RangeLength);
+		/**
+		 * Chunk presence changes when the range adds the chunk's first instances of ElementType.
+		 * @return the entities of the range that did not hold ElementType already
+		 */
+		FPresenceChange BatchAdd(TNotNull<const UScriptStruct*> ElementType, int32 SubchunkStart, int32 RangeLength);
+		/**
+		 * Chunk presence changes when the range removes the chunk's last instances of ElementType.
+		 * @return the entities of the range that held ElementType
+		 */
+		FPresenceChange BatchRemove(TNotNull<const UScriptStruct*> ElementType, int32 SubchunkStart, int32 RangeLength);
 
 		/**
 		 * Removes every instance of the given element types from the chunk's bookkeeping: per-entity bitsets,
@@ -122,6 +149,14 @@ namespace UE::Mass
 			return PerEntityElements[Index];
 		}
 
+#if WITH_MASSENTITY_DEBUG
+		/** @return number of entities in this chunk holding the element type registered at TypeIndex in FMassElementBitSet */
+		int32 DebugGetNumEntitiesWithElement(const int32 TypeIndex) const
+		{
+			return SparseElementTypesCount.Find(TypeIndex);
+		}
+#endif // WITH_MASSENTITY_DEBUG
+
 		/**
 		 * Reports the size of memory allocations owned by this instance, including the per-entity bitset payloads
 		 * and the FElementCounter dense arrays. Returns 0 when the instance has not been initialized
@@ -167,6 +202,17 @@ namespace UE::Mass
 			{
 				return DenseCounters.GetAllocatedSize() + DenseIndexToElementIndex.GetAllocatedSize();
 			}
+
+#if WITH_MASSENTITY_DEBUG
+			/** @return the counter stored for TypeIndex without creating one, 0 when there is none */
+			uint16 Find(const int32 TypeIndex) const
+			{
+				const int32 DenseIndex = Algo::LowerBound(DenseIndexToElementIndex, TypeIndex);
+				return DenseIndexToElementIndex.IsValidIndex(DenseIndex) && DenseIndexToElementIndex[DenseIndex] == TypeIndex
+					? DenseCounters[DenseIndex]
+					: uint16(0);
+			}
+#endif // WITH_MASSENTITY_DEBUG
 
 		private:
 			int32 LastAccessedDenseIndex = INDEX_NONE;
@@ -628,6 +674,43 @@ private:
 
 	/** The owning manager's debug name as of this archetype's initialization; report payload only. */
 	FString DebugOwnerName;
+
+	/** Sparse element additions and removals on this archetype's entities, for one element type. */
+	struct FDebugSparseElementChurn
+	{
+		/** The element type's index in FMassElementBitSet. */
+		int32 TypeIndex = INDEX_NONE;
+		/** Additions made outside entity creation, to entities that did not hold the element. */
+		uint64 NumAdds = 0;
+		/** Removals from entities that live on, which excludes elements dropped by entity destruction. */
+		uint64 NumRemoves = 0;
+		/** Additions made under UE::Mass::Debug::FScopedSparseElementCreation, which the entity manager opens while a creation context is alive. */
+		uint64 NumCreationAdds = 0;
+	};
+
+	/** Entities moved out of this archetype into one target archetype. */
+	struct FDebugOutgoingMoves
+	{
+		/** The target's CreatedArchetypeDataVersion: an archetype cannot reach its manager, so the target is resolved when the stats are read. */
+		uint32 TargetArchetypeDataVersion = 0;
+		uint64 NumEntities = 0;
+	};
+
+	/**
+	 * Element statistics, read and reset through FMassDebugger.
+	 * Kept on the archetype rather than its chunks, so trimming chunks and ReclaimDrainedSlack leave them intact.
+	 * Not synchronized: written by the operations that change this archetype's entities, under whatever exclusion their callers provide.
+	 * FMassDebugger reads and resets only while the entity manager is not processing.
+	 * One entry per sparse element type ever added or removed here, and one per target archetype entities ever moved to.
+	 */
+	TArray<FDebugSparseElementChurn> DebugSparseElementChurn;
+	TArray<FDebugOutgoingMoves> DebugOutgoingMoves;
+
+	/** Index into DebugOutgoingMoves of the last counted move's target, which consecutive moves mostly share. */
+	int32 DebugLastOutgoingMovesIndex = INDEX_NONE;
+
+	/** GFrameCounter when the element statistics started accumulating: at initialization, or at the last reset. */
+	uint64 DebugElementStatsStartFrame = 0;
 
 	/** Arrays of names the archetype is referred as. */
 	TArray<FName> DebugNames;
@@ -1467,6 +1550,24 @@ private:
 	 */
 	void HandleEntitiesRemoved();
 
+#if WITH_MASSENTITY_DEBUG
+	/** Records the additions Change reports in the element statistics, as creation adds under FScopedSparseElementCreation. */
+	UE_API void DebugCountSparseElementAdds(UE::Mass::FChunkSparseElements::FPresenceChange Change);
+	/** Records the removals Change reports in the element statistics. */
+	void DebugCountSparseElementRemoves(UE::Mass::FChunkSparseElements::FPresenceChange Change);
+	/** Records NumEntities moved out of this archetype into the one created at TargetArchetypeDataVersion. */
+	void DebugCountOutgoingMoves(uint32 TargetArchetypeDataVersion, int32 NumEntities);
+	/** Clears the element statistics and restarts their frame count. */
+	void DebugResetElementStats();
+#else
+	void DebugCountSparseElementAdds(UE::Mass::FChunkSparseElements::FPresenceChange)
+	{
+	}
+	void DebugCountSparseElementRemoves(UE::Mass::FChunkSparseElements::FPresenceChange)
+	{
+	}
+#endif // WITH_MASSENTITY_DEBUG
+
 	/**
 	 * Shared per-entity fragment lookup backing the GetFragmentDataForEntity / GetMutableFragmentDataForEntity
 	 * accessor families. Runs the external-access check with the caller's intent on the regular-fragment branch
@@ -1580,7 +1681,7 @@ void FMassArchetypeData::SetFragmentsData(const FMassEntityHandle Entity, TConst
 			UE_MT_SCOPED_WRITE_ACCESS(SparseElementsCacheDetector);
 			bSparseElementsBitSetDirty = true;
 			UE::Mass::FChunkSparseElements& SparseElements = Chunks[EntityInChunkHandle.ChunkIndex].GetSparseElements(NumEntitiesPerChunk);
-			SparseElements.Add(EntityInChunkHandle, FragmentType);
+			DebugCountSparseElementAdds(SparseElements.Add(EntityInChunkHandle, FragmentType));
 			FStructView _ = SparseElementsStorage->AddElementInstanceToEntity(Entity, Instance);
 		}
 	}
@@ -1638,7 +1739,7 @@ void FMassArchetypeData::SetFragmentData(FMassArchetypeEntityCollection::FConstE
 			const FMassArchetypeEntityCollection::FArchetypeEntityRange& EntityRange = *ChunkIterator;
 
 			UE::Mass::FChunkSparseElements& SparseElements = Chunk.GetSparseElements(NumEntitiesPerChunk);
-			SparseElements.BatchAdd(FragmentType, EntityRange.SubchunkStart, EntityRange.Length);
+			DebugCountSparseElementAdds(SparseElements.BatchAdd(FragmentType, EntityRange.SubchunkStart, EntityRange.Length));
 
 			const FMassEntityHandle* EntitiesArray = Chunk.GetEntityArray(EntityListOffsetWithinChunk);
 			TArrayView<const FMassEntityHandle> EntityHandlesView(&EntitiesArray[EntityRange.SubchunkStart], EntityRange.Length);

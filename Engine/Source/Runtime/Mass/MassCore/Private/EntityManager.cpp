@@ -16,6 +16,7 @@
 #include "MassLogging.h"
 #include "Mass/ExecutionContext.h"
 #include "Mass/Debugger.h"
+#include "Mass/ElementStats.h"
 #include "Misc/Fork.h"
 #include "Misc/CoreDelegates.h"
 #include "Modules/ModuleManager.h"
@@ -147,6 +148,27 @@ namespace UE::Mass::Private
 			GElementTypeSweepCompletedGeneration.store(RequestedGeneration, std::memory_order_release);
 		}
 	}
+
+	/**
+	 * Counts the sparse elements added in its scope as creation adds when Manager has a creation context alive.
+	 * Additions made while a creation context is alive are taken to initialize the entities being created.
+	 */
+	struct FScopedSparseElementCreationIfCreatingEntities
+	{
+		explicit FScopedSparseElementCreationIfCreatingEntities(const FMassEntityManager& Manager)
+		{
+#if WITH_MASSENTITY_DEBUG
+			if (Manager.IsDuringEntityCreation())
+			{
+				Scope.Emplace();
+			}
+#endif // WITH_MASSENTITY_DEBUG
+		}
+
+#if WITH_MASSENTITY_DEBUG
+		TOptional<Debug::FScopedSparseElementCreation> Scope;
+#endif // WITH_MASSENTITY_DEBUG
+	};
 } // namespace UE::Mass::Private
 
 namespace UE::Mass::Tweakables
@@ -896,6 +918,7 @@ FMassEntityHandle FMassEntityManager::CreateEntity(TConstArrayView<FInstancedStr
 
 		FMassArchetypeData* CurrentArchetype = GetEntityStorageInterface().GetArchetype(Entity.Index);
 		check(CurrentArchetype);
+		UE::Mass::Debug::FScopedSparseElementCreation SparseElementCreation;
 		CurrentArchetype->SetFragmentsData(Entity, FragmentInstanceList);
 	}
 
@@ -982,6 +1005,7 @@ void FMassEntityManager::BuildEntity(FMassEntityHandle Entity, TConstArrayView<F
 	{
 		FMassArchetypeData* CurrentArchetype = GetEntityStorageInterface().GetArchetype(Entity.Index);
 		check(CurrentArchetype);
+		UE::Mass::Debug::FScopedSparseElementCreation SparseElementCreation;
 		CurrentArchetype->SetFragmentsData(Entity, FragmentInstanceList);
 	}
 }
@@ -1079,6 +1103,7 @@ TSharedRef<FMassEntityManager::FEntityCreationContext> FMassEntityManager::Batch
 		// at this point all the entities are in the target archetype, we can set the values
 		// note that even though the "subchunk" information could have changed the order of entities is the same and
 		// corresponds to the order in FMassArchetypeEntityCollectionWithPayload's payload
+		UE::Mass::Debug::FScopedSparseElementCreation SparseElementCreation;
 		const bool bAllValuesApplied = TargetArchetypeHandle.DataPtr->BatchSetFragmentValues(TargetArchetypeEntityRanges
 			, EncodedEntitiesWithPayload.GetPayload());
 		UE_CLOGF(bAllValuesApplied == false, LogMass, Error
@@ -1840,6 +1865,7 @@ FStructView FMassEntityManager::AddSparseElementToEntity(FMassEntityHandle Entit
 	TSharedPtr<FMassArchetypeData>& CurrentArchetype = GetEntityStorageInterface().GetArchetypeAsShared(EntityHandle.Index);
 	check(CurrentArchetype);
 
+	const UE::Mass::Private::FScopedSparseElementCreationIfCreatingEntities SparseElementCreation(*this);
 	return CurrentArchetype->AddSparseElementToEntity(EntityHandle, ElementType);
 }
 
@@ -1851,6 +1877,7 @@ void FMassEntityManager::AddSparseElementsToEntity(FMassEntityHandle EntityHandl
 	TSharedPtr<FMassArchetypeData>& CurrentArchetype = GetEntityStorageInterface().GetArchetypeAsShared(EntityHandle.Index);
 	check(CurrentArchetype);
 
+	const UE::Mass::Private::FScopedSparseElementCreationIfCreatingEntities SparseElementCreation(*this);
 	for (FMassElementBitSet::FIndexIterator It = ElementsBitset.GetIndexIterator(); It; ++It)
 	{
 		const UScriptStruct* SparseElementType = FMassElementBitSet::GetTypeAtIndex(*It);
@@ -1935,6 +1962,7 @@ void FMassEntityManager::AddElementToEntity(FMassEntityHandle EntityHandle, TNot
 		TSharedPtr<FMassArchetypeData>& CurrentArchetype = GetEntityStorageInterface().GetArchetypeAsShared(EntityHandle.Index);
 		checkf(CurrentArchetype, TEXT("Entity (ID: %d, SN:%d) not assigned an archetype yet"), EntityHandle.Index, EntityHandle.SerialNumber);
 
+		const UE::Mass::Private::FScopedSparseElementCreationIfCreatingEntities SparseElementCreation(*this);
 		FStructView _ = CurrentArchetype->AddSparseElementToEntity(EntityHandle, ElementType);
 	}
 	else if (UE::Mass::IsA<FMassTag>(ElementType))
@@ -2545,6 +2573,7 @@ void FMassEntityManager::BatchAddFragmentInstancesForEntities(TConstArrayView<FM
 
 	// Sparse fragments are excluded from composition but their values are set via BatchSetFragmentValues.
 	const FMassElementBitSet SparseElementsAffected = FragmentsAffected & FMassElementBitSet::GetAllSparseElements();
+	const UE::Mass::Private::FScopedSparseElementCreationIfCreatingEntities SparseElementCreation(*this);
 	FMassElementBitSet RegularFragmentsBits = FragmentsAffected;
 	if (SparseElementsAffected.IsEmpty() == false)
 	{
@@ -2714,6 +2743,7 @@ void FMassEntityManager::BatchAddSparseElementToEntities(TConstArrayView<FMassAr
 	CHECK_SPARSE_ELEMENT(ElementType);
 	CHECK_SYNC_API();
 
+	const UE::Mass::Private::FScopedSparseElementCreationIfCreatingEntities SparseElementCreation(*this);
 	for (const FMassArchetypeEntityCollection& Collection : EntityCollections)
 	{
 		if (FMassArchetypeData* CurrentArchetype = Collection.GetArchetype().DataPtr.Get())
@@ -2749,6 +2779,7 @@ void FMassEntityManager::BatchAddSparseElementInstancesToEntities(TConstArrayVie
 	FMassArchetypeEntityCollectionWithPayload::CreateEntityRangesWithPayload(*this, Entities
 		, FMassArchetypeEntityCollection::FoldDuplicates, FMassGenericPayloadView(MultiArray), EntityCollections);
 
+	const UE::Mass::Private::FScopedSparseElementCreationIfCreatingEntities SparseElementCreation(*this);
 	for (FMassArchetypeEntityCollectionWithPayload& WithPayload : EntityCollections)
 	{
 		FMassArchetypeData* CurrentArchetype = WithPayload.GetEntityCollection().GetArchetype().DataPtr.Get();
@@ -2887,6 +2918,9 @@ void FMassEntityManager::SetEntityFragmentValues(FMassEntityHandle Entity, TCons
 
 	FMassArchetypeData* CurrentArchetype = GetEntityStorageInterface().GetArchetype(Entity.Index);
 	check(CurrentArchetype);
+
+	const UE::Mass::Private::FScopedSparseElementCreationIfCreatingEntities SparseElementCreation(*this);
+
 	CurrentArchetype->SetFragmentsData(Entity, FragmentInstanceList);
 }
 
@@ -2908,6 +2942,8 @@ void FMassEntityManager::BatchSetEntityFragmentValues(TConstArrayView<FMassArche
 	{
 		return;
 	}
+
+	const UE::Mass::Private::FScopedSparseElementCreationIfCreatingEntities SparseElementCreation(*this);
 
 	for (const FMassArchetypeEntityCollection& SparseEntities : EntityCollections)
 	{

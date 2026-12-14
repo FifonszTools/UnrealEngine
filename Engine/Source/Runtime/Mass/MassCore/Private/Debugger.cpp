@@ -16,6 +16,7 @@
 #include "Mass/CommandBuffer.h"
 #include "Mass/EntityTrace.h"
 #include "MassProcessingThreadMark.h"
+#include "Algo/Count.h"
 #include "UObject/StructOnScope.h"
 #include "Misc/StringOutputDevice.h"
 #include "Misc/MessageDialog.h"
@@ -224,6 +225,33 @@ namespace UE::Mass::Debug
 				FMassEntityManager::ForEachInitializedEntityManager([&OutputDevice](FMassEntityManager& Manager)
 				{
 					Manager.DebugPrintArchetypes(OutputDevice, /*bIncludeEmpty=*/false);
+				});
+			}));
+
+	FAutoConsoleCommandWithOutputDevice PrintElementStatsCommand(
+		TEXT("mass.debug.PrintElementStats"),
+		TEXT("Logs every registered entity manager's element statistics. Sparse element types: holders, additions to and "
+			"removals from live entities, additions at entity creation, and the share of each archetype's entities holding "
+			"the element. Regular element types: holders, and entities that gained or lost the element by moving between "
+			"archetypes. Entity managers that are processing are skipped."),
+		FConsoleCommandWithOutputDeviceDelegate::CreateStatic([](FOutputDevice& OutputDevice)
+			{
+				FMassEntityManager::ForEachInitializedEntityManager([&OutputDevice](FMassEntityManager& Manager)
+				{
+					FMassDebugger::PrintElementStats(Manager, OutputDevice);
+				});
+			}));
+
+	FAutoConsoleCommandWithOutputDevice ResetElementStatsCommand(
+		TEXT("mass.debug.ResetElementStats"),
+		TEXT("Clears the element statistics mass.debug.PrintElementStats logs, in every registered entity manager, and "
+			"restarts their frame count. Entity managers that are processing are skipped."),
+		FConsoleCommandWithOutputDeviceDelegate::CreateStatic([](FOutputDevice& OutputDevice)
+			{
+				FMassEntityManager::ForEachInitializedEntityManager([&OutputDevice](FMassEntityManager& Manager)
+				{
+					OutputDevice.Logf(TEXT("Mass element stats for %s: %s"), *Manager.DebugGetName()
+						, FMassDebugger::ResetElementStats(Manager) ? TEXT("reset") : TEXT("skipped, the entity manager is processing"));
 				});
 			}));
 
@@ -565,6 +593,258 @@ void FMassDebugger::GetEntityStorageStats(const FMassEntityManager& EntityManage
 
 	const SIZE_T SlotsInUseOrFreeSize = OutStats.BytesPerEntity * (OutStats.EntitiesCount + OutStats.FreeSlotsCount);
 	OutStats.BookkeepingSize = OutStats.AllocatedSize > SlotsInUseOrFreeSize ? OutStats.AllocatedSize - SlotsInUseOrFreeSize : 0;
+}
+
+bool FMassDebugger::GetElementStats(const FMassEntityManager& EntityManager, UE::Mass::Debug::FElementStats& OutStats)
+{
+	using namespace UE::Mass::Debug;
+
+	OutStats = FElementStats();
+	if (EntityManager.IsProcessing())
+	{
+		return false;
+	}
+
+	// returns null for a type that has been unloaded, and the next call for the same array invalidates the returned pointer
+	auto FindOrAddStats = [](TMap<int32, int32>& StatsIndices, auto& StatsArray, const int32 TypeIndex) -> decltype(StatsArray.GetData())
+	{
+		if (const int32* ExistingIndex = StatsIndices.Find(TypeIndex))
+		{
+			return &StatsArray[*ExistingIndex];
+		}
+		const UScriptStruct* ElementType = FMassElementBitSet::GetTypeAtIndex(TypeIndex);
+		if (ElementType == nullptr)
+		{
+			return nullptr;
+		}
+		StatsIndices.Add(TypeIndex, StatsArray.Num());
+		auto& NewStats = StatsArray.AddDefaulted_GetRef();
+		NewStats.ElementType = ElementType;
+		return &NewStats;
+	};
+
+	// both keyed by the element type's index in FMassElementBitSet
+	TMap<int32, int32> SparseStatsIndices;
+	TMap<int32, int32> RegularStatsIndices;
+	TMap<uint32, const FMassArchetypeData*> ArchetypesByCreatedVersion;
+	ArchetypesByCreatedVersion.Reserve(EntityManager.AllArchetypes.Num());
+	uint64 EarliestStartFrame = GFrameCounter;
+
+	TMap<int32, int32> NumHoldersByTypeIndex;
+	for (const TSharedPtr<FMassArchetypeData>& ArchetypePtr : EntityManager.AllArchetypes)
+	{
+		const FMassArchetypeData& Archetype = *ArchetypePtr;
+		ArchetypesByCreatedVersion.Add(Archetype.CreatedArchetypeDataVersion, &Archetype);
+		EarliestStartFrame = FMath::Min(EarliestStartFrame, Archetype.DebugElementStatsStartFrame);
+
+		NumHoldersByTypeIndex.Reset();
+		for (const FMassArchetypeChunk& Chunk : Archetype.Chunks)
+		{
+			if (Chunk.HasSparseElements())
+			{
+				const UE::Mass::FChunkSparseElements& ChunkSparseElements = Chunk.GetSparseElementsUnsafe();
+				for (FMassElementBitSet::FIndexIterator It = ChunkSparseElements.GetSparseElementsPresent().GetIndexIterator(); It; ++It)
+				{
+					NumHoldersByTypeIndex.FindOrAdd(*It) += ChunkSparseElements.DebugGetNumEntitiesWithElement(*It);
+				}
+			}
+		}
+		// a type with churn here and no holder left still gets its archetype row
+		for (const FMassArchetypeData::FDebugSparseElementChurn& Churn : Archetype.DebugSparseElementChurn)
+		{
+			NumHoldersByTypeIndex.FindOrAdd(Churn.TypeIndex);
+		}
+
+		for (const TPair<int32, int32>& NumHolders : NumHoldersByTypeIndex)
+		{
+			FSparseElementStats* TypeStats = FindOrAddStats(SparseStatsIndices, OutStats.SparseElements, NumHolders.Key);
+			if (TypeStats == nullptr)
+			{
+				continue;
+			}
+
+			FSparseElementArchetypeStats& ArchetypeStats = TypeStats->Archetypes.AddDefaulted_GetRef();
+			ArchetypeStats.Archetype = FMassArchetypeHelper::ArchetypeHandleFromData(ArchetypePtr);
+			ArchetypeStats.NumHolders = NumHolders.Value;
+			ArchetypeStats.NumEntities = Archetype.GetNumEntities();
+			const FMassArchetypeData::FDebugSparseElementChurn* Churn = Archetype.DebugSparseElementChurn.FindByPredicate(
+				[TypeIndex = NumHolders.Key](const FMassArchetypeData::FDebugSparseElementChurn& Entry)
+				{
+					return Entry.TypeIndex == TypeIndex;
+				});
+			if (Churn)
+			{
+				ArchetypeStats.NumAdds = Churn->NumAdds;
+				ArchetypeStats.NumRemoves = Churn->NumRemoves;
+				ArchetypeStats.NumCreationAdds = Churn->NumCreationAdds;
+			}
+
+			TypeStats->NumHolders += ArchetypeStats.NumHolders;
+			TypeStats->NumAdds += ArchetypeStats.NumAdds;
+			TypeStats->NumRemoves += ArchetypeStats.NumRemoves;
+			TypeStats->NumCreationAdds += ArchetypeStats.NumCreationAdds;
+		}
+	}
+
+	for (FSparseElementStats& TypeStats : OutStats.SparseElements)
+	{
+		// sparse tags have no pool in the storage
+		if (UE::Mass::IsA<FMassTag>(TypeStats.ElementType) == false)
+		{
+			TypeStats.NumStoredInstances = EntityManager.SparseElementsStorage.GetNumElementsOfType(TypeStats.ElementType);
+		}
+	}
+
+	for (const TSharedPtr<FMassArchetypeData>& SourcePtr : EntityManager.AllArchetypes)
+	{
+		const FMassArchetypeData& Source = *SourcePtr;
+		for (const FMassArchetypeData::FDebugOutgoingMoves& Moves : Source.DebugOutgoingMoves)
+		{
+			const FMassArchetypeData* const* TargetPtr = ArchetypesByCreatedVersion.Find(Moves.TargetArchetypeDataVersion);
+			if (TargetPtr == nullptr)
+			{
+				continue;
+			}
+			const FMassArchetypeData& Target = **TargetPtr;
+
+			const FMassElementBitSet Gained = Target.CompositionBitSet - Source.CompositionBitSet;
+			const FMassElementBitSet Lost = Source.CompositionBitSet - Target.CompositionBitSet;
+			if (Gained.IsEmpty() && Lost.IsEmpty())
+			{
+				OutStats.NumEntitiesMovedWithoutCompositionChange += Moves.NumEntities;
+				continue;
+			}
+
+			int32 NumDifferingTypes = 0;
+			int32 LastDifferingTypeIndex = INDEX_NONE;
+			for (FMassElementBitSet::FIndexIterator It = Gained.GetIndexIterator(); It; ++It)
+			{
+				++NumDifferingTypes;
+				LastDifferingTypeIndex = *It;
+				if (FRegularElementStats* TypeStats = FindOrAddStats(RegularStatsIndices, OutStats.RegularElements, *It))
+				{
+					TypeStats->NumEntitiesGained += Moves.NumEntities;
+				}
+			}
+			for (FMassElementBitSet::FIndexIterator It = Lost.GetIndexIterator(); It; ++It)
+			{
+				++NumDifferingTypes;
+				LastDifferingTypeIndex = *It;
+				if (FRegularElementStats* TypeStats = FindOrAddStats(RegularStatsIndices, OutStats.RegularElements, *It))
+				{
+					TypeStats->NumEntitiesLost += Moves.NumEntities;
+				}
+			}
+			if (NumDifferingTypes == 1)
+			{
+				if (FRegularElementStats* TypeStats = FindOrAddStats(RegularStatsIndices, OutStats.RegularElements, LastDifferingTypeIndex))
+				{
+					++TypeStats->NumArchetypePairsDifferingOnlyByElement;
+				}
+			}
+		}
+	}
+
+	for (FRegularElementStats& TypeStats : OutStats.RegularElements)
+	{
+		for (const TSharedPtr<FMassArchetypeData>& ArchetypePtr : EntityManager.AllArchetypes)
+		{
+			if (ArchetypePtr->CompositionBitSet.Contains(TypeStats.ElementType))
+			{
+				TypeStats.NumHolders += ArchetypePtr->GetNumEntities();
+			}
+		}
+
+		FMassElementBitSet ElementBitSet;
+		ElementBitSet.AddAtIndex(FMassElementBitSet::GetTypeIndex(TypeStats.ElementType));
+		TypeStats.bHasAddObservers = EntityManager.ObserverManager.HasObserversForBitSet(ElementBitSet, EMassObservedOperation::AddElement);
+		TypeStats.bHasRemoveObservers = EntityManager.ObserverManager.HasObserversForBitSet(ElementBitSet, EMassObservedOperation::RemoveElement);
+	}
+
+	OutStats.SparseElements.Sort([](const FSparseElementStats& A, const FSparseElementStats& B)
+		{
+			const uint64 ChurnA = A.NumAdds + A.NumRemoves;
+			const uint64 ChurnB = B.NumAdds + B.NumRemoves;
+			return ChurnA != ChurnB ? ChurnA > ChurnB : A.ElementType->GetFName().LexicalLess(B.ElementType->GetFName());
+		});
+	OutStats.RegularElements.Sort([](const FRegularElementStats& A, const FRegularElementStats& B)
+		{
+			const uint64 ChurnA = A.NumEntitiesGained + A.NumEntitiesLost;
+			const uint64 ChurnB = B.NumEntitiesGained + B.NumEntitiesLost;
+			return ChurnA != ChurnB ? ChurnA > ChurnB : A.ElementType->GetFName().LexicalLess(B.ElementType->GetFName());
+		});
+
+	OutStats.NumFramesCovered = GFrameCounter - EarliestStartFrame;
+	return true;
+}
+
+bool FMassDebugger::PrintElementStats(const FMassEntityManager& EntityManager, FOutputDevice& Ar)
+{
+	using namespace UE::Mass::Debug;
+
+	FElementStats Stats;
+	if (GetElementStats(EntityManager, Stats) == false)
+	{
+		Ar.Logf(TEXT("Mass element stats for %s: skipped, the entity manager is processing"), *EntityManager.DebugGetName());
+		return false;
+	}
+
+	Ar.Logf(TEXT("Mass element stats for %s: framesCovered=%llu sparseTypes=%d regularTypes=%d"), *EntityManager.DebugGetName()
+		, Stats.NumFramesCovered, Stats.SparseElements.Num(), Stats.RegularElements.Num());
+
+	for (const FSparseElementStats& TypeStats : Stats.SparseElements)
+	{
+		const int32 NumFullyPopulatedArchetypes = IntCastChecked<int32>(Algo::CountIf(TypeStats.Archetypes
+			, [](const FSparseElementArchetypeStats& ArchetypeStats)
+			{
+				return ArchetypeStats.IsFullyPopulated();
+			}));
+		Ar.Logf(TEXT("sparse %s: holders=%d adds=%llu removes=%llu creationAdds=%llu storedInstances=%u archetypes=%d fullyPopulatedArchetypes=%d")
+			, *TypeStats.ElementType->GetName(), TypeStats.NumHolders, TypeStats.NumAdds, TypeStats.NumRemoves, TypeStats.NumCreationAdds
+			, TypeStats.NumStoredInstances, TypeStats.Archetypes.Num(), NumFullyPopulatedArchetypes);
+
+		for (const FSparseElementArchetypeStats& ArchetypeStats : TypeStats.Archetypes)
+		{
+			const double FillPercent = ArchetypeStats.NumEntities > 0
+				? 100.0 * static_cast<double>(ArchetypeStats.NumHolders) / static_cast<double>(ArchetypeStats.NumEntities)
+				: 0.0;
+			Ar.Logf(TEXT("\tarchetype %s: holders=%d/%d fill=%.1f%%%s adds=%llu removes=%llu creationAdds=%llu")
+				, *FMassArchetypeHelper::ArchetypeDataFromHandleChecked(ArchetypeStats.Archetype).GetCombinedDebugNamesAsString()
+				, ArchetypeStats.NumHolders, ArchetypeStats.NumEntities, FillPercent
+				, ArchetypeStats.IsFullyPopulated() ? TEXT(" fullyPopulated") : TEXT("")
+				, ArchetypeStats.NumAdds, ArchetypeStats.NumRemoves, ArchetypeStats.NumCreationAdds);
+		}
+	}
+
+	for (const FRegularElementStats& TypeStats : Stats.RegularElements)
+	{
+		Ar.Logf(TEXT("regular %s: holders=%d gained=%llu lost=%llu archetypePairsDifferingOnlyByElement=%d addObservers=%s removeObservers=%s")
+			, *TypeStats.ElementType->GetName(), TypeStats.NumHolders, TypeStats.NumEntitiesGained, TypeStats.NumEntitiesLost
+			, TypeStats.NumArchetypePairsDifferingOnlyByElement
+			, TypeStats.bHasAddObservers ? TEXT("yes") : TEXT("no"), TypeStats.bHasRemoveObservers ? TEXT("yes") : TEXT("no"));
+	}
+
+	Ar.Logf(TEXT("moves without composition change: entities=%llu"), Stats.NumEntitiesMovedWithoutCompositionChange);
+	if (Stats.SparseElements.Num() > 0)
+	{
+		Ar.Logf(TEXT("note: holders follow an entity to its current archetype, adds and removes stay with the archetype they happened in;"
+			" compare them per type, not per archetype"));
+	}
+	return true;
+}
+
+bool FMassDebugger::ResetElementStats(FMassEntityManager& EntityManager)
+{
+	if (EntityManager.IsProcessing())
+	{
+		return false;
+	}
+
+	for (const TSharedPtr<FMassArchetypeData>& Archetype : EntityManager.AllArchetypes)
+	{
+		Archetype->DebugResetElementStats();
+	}
+	return true;
 }
 
 const TConstArrayView<FName> FMassDebugger::GetArchetypeDebugNames(const FMassArchetypeHandle& ArchetypeHandle)

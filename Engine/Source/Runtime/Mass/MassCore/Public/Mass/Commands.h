@@ -10,6 +10,7 @@
 #include "Mass/EntityUtils.h"
 #include "Mass/EntityManager.h"
 #include "Mass/DebuggerBreakpoints.h"
+#include "Mass/ElementStats.h"
 
 #include <type_traits>
 
@@ -1816,6 +1817,8 @@ protected:
 			{
 				TArray<FMassArchetypeEntityCollection> FreshCollections;
 				UE::Mass::Utils::CreateEntityCollections(EntityManager, Super::TargetEntities, FMassArchetypeEntityCollection::FoldDuplicates, FreshCollections);
+				// the creation context BatchBuildEntities returned may already be released, so creation is declared explicitly
+				UE::Mass::Debug::FScopedSparseElementCreation SparseElementCreation;
 				for (const UScriptStruct* SparseType : Super::SparseTypes)
 				{
 					EntityManager.BatchAddSparseElementToEntities(FreshCollections, SparseType);
@@ -1924,6 +1927,8 @@ protected:
 				if (!Super::SparseTypes.IsEmpty())
 				{
 					UE::Mass::Utils::CreateEntityCollections(EntityManager, It.Value.TargetEntities, FMassArchetypeEntityCollection::FoldDuplicates, FreshCollections);
+					// the creation context BatchBuildEntities returned may already be released, so creation is declared explicitly
+					UE::Mass::Debug::FScopedSparseElementCreation SparseElementCreation;
 					for (const UScriptStruct* SparseType : Super::SparseTypes)
 					{
 						EntityManager.BatchAddSparseElementToEntities(FreshCollections, SparseType);
