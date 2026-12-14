@@ -1652,6 +1652,9 @@ private:
 	/** Full test path as given by the automation controller of the active test */
 	FString CurrentTestFullPath;
 
+	/** Region name for the current test's trace span (used with TRACE_BEGIN_REGION/TRACE_END_REGION) */
+	FString CurrentTestRegionName;
+
 	/** Whether we want to run automation tests on content within the Developer Directories */
 	bool bDeveloperDirectoryIncluded;
 

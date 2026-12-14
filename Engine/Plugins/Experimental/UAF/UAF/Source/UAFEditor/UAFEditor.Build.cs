@@ -54,6 +54,7 @@ namespace UnrealBuildTool.Rules
 					"AdvancedWidgets", 
 					"SceneOutliner",
 					"EditorFramework",
+					"EditorStyle",
 					"EditorSubsystem",
 					"InteractiveToolsFramework",
 					"EditorInteractiveToolsFramework",

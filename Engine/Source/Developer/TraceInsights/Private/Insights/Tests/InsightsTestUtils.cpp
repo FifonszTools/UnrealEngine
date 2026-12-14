@@ -65,7 +65,7 @@
 		StopWatch.Start();
 
 		double Duration = 0.0f;
-		constexpr double MaxDuration = 75.0f;
+		constexpr double MaxDuration = 75.0 * UE::Insights::Automation::TimingScale;
 		while (!Session->IsAnalysisComplete())
 		{
 			FPlatformProcess::Sleep(0.033f);

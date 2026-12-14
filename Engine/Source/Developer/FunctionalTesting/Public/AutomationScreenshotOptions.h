@@ -88,6 +88,7 @@ public:
 		, bIgnoreAntiAliasing(true)
 		, bIgnoreColors(false)
 		, bAllowEmulatingSplitscreen(true)
+		, bRequiresFullSettle(false)
 	{
 	}
 
@@ -108,6 +109,7 @@ public:
 		, bIgnoreAntiAliasing(true)
 		, bIgnoreColors(false)
 		, bAllowEmulatingSplitscreen(true)
+		, bRequiresFullSettle(false)
 	{
 		SetToleranceAmounts(InTolerance);
 	}
@@ -224,6 +226,19 @@ public:
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Comparison")
 	bool bAllowEmulatingSplitscreen;
+
+	/**
+	 * If true, this test always waits the full authored Delay/FrameDelay before capturing, even when the
+	 * project enables the minimal screenshot settle optimization (r.ScreenshotTest.MinimalSettle=1).
+	 *
+	 * Most screenshot tests reach a stable image within a few frames and do not need the large authored
+	 * settle, so the minimal-settle optimization captures them early to save test wall time. Enable this
+	 * ONLY for tests whose correct result depends on temporal accumulation across many frames - e.g. motion
+	 * blur, eye adaptation / auto-exposure, volumetric fog or TSR history, or other effects that converge
+	 * over time. When the optimization is disabled (engine default) this flag has no effect.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Screenshot", meta = (DisplayName = "Requires Full Settle"))
+	bool bRequiresFullSettle;
 
 public:
 	void SetToleranceAmounts(EComparisonTolerance InTolerance)

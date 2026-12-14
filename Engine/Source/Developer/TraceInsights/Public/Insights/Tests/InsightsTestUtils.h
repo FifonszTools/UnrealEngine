@@ -21,6 +21,13 @@ namespace UE::Insights::Automation::TestNames
 	const FStringView UnitTests = TEXTVIEW("UnrealInsights.UnitTest.");
 }
 
+namespace UE::Insights::Automation
+{
+	// Sanitizer instrumentation slows trace analysis and event enumeration about 2.6x, so the time ceilings and
+	// benchmark baselines in the tests scale with the build variation instead of being tuned for a single one.
+	constexpr double TimingScale = USING_ADDRESS_SANITISER ? 3.0 : 1.0;
+}
+
 class FAutomationTestBase;
 
 class FInsightsTestUtils

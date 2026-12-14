@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "ScreenshotFunctionalTestBase.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 
 #include "Engine/GameViewportClient.h"
 #include "AutomationBlueprintFunctionLibrary.h"
@@ -42,6 +43,28 @@ static TAutoConsoleVariable<int32> CVarEmulateSplitscreenMode(
 	TEXT("1 - Horizontal: Viewports are side by side\n")
 	TEXT("2 - Vertical: Viewports are at the top and bottom\n")
 	TEXT("3 - Diagonal: Viewports are in the upper left and lower right, leaving gaps in the other corners of the render target"),
+	ECVF_Default);
+
+// Screenshot tests normally wait out a long settle (the authored Delay/FrameDelay) before they
+// capture, but most reach a stable image in a few frames and don't need it. When MinimalSettle is
+// on, a test captures after MinSettleFrameDelay frames (and ignores the time-based Delay) instead
+// of its authored settle -- unless the test has "Requires Full Settle" ticked, in which case it
+// keeps the authored settle. The frame count is clamped so we never make a test that already
+// settles quickly wait any longer.
+//
+// Off by default in the engine, so nothing changes for any other project; EngineTest turns it on
+// in DefaultEngine.ini.
+static TAutoConsoleVariable<int32> CVarScreenshotMinimalSettle(
+	TEXT("r.ScreenshotTest.MinimalSettle"),
+	0,
+	TEXT("When 1, screenshot functional tests capture after r.ScreenshotTest.MinSettleFrameDelay frames instead of their authored ")
+	TEXT("settle, except tests with the \"Requires Full Settle\" property set. 0 (default) keeps the authored settle for every test."),
+	ECVF_Default);
+
+static TAutoConsoleVariable<int32> CVarScreenshotMinSettleFrameDelay(
+	TEXT("r.ScreenshotTest.MinSettleFrameDelay"),
+	4,
+	TEXT("How many frames a screenshot test waits before capturing when r.ScreenshotTest.MinimalSettle=1 and it doesn't require full settle. Clamped to never exceed the test's authored FrameDelay."),
 	ECVF_Default);
 
 AScreenshotFunctionalTestBase::AScreenshotFunctionalTestBase(const FObjectInitializer& ObjectInitializer)
@@ -89,9 +112,21 @@ void AScreenshotFunctionalTestBase::PrepareTest()
 
 bool AScreenshotFunctionalTestBase::IsReady_Implementation()
 {
-	if ((GetWorld()->GetTimeSeconds() - RunTime) > ScreenshotOptions.Delay)
+	float EffectiveDelay = ScreenshotOptions.Delay;
+	int32 EffectiveFrameDelay = ScreenshotOptions.FrameDelay;
+
+	// With minimal settle on, capture after a few frames and ignore the time-based Delay, unless
+	// this test needs to keep its full settle. Clamp the frame count so a test that already settles
+	// quickly is never made to wait longer.
+	if (CVarScreenshotMinimalSettle.GetValueOnGameThread() != 0 && !ScreenshotOptions.bRequiresFullSettle)
 	{
-		return int32(GFrameNumber - RunFrame) > ScreenshotOptions.FrameDelay;
+		EffectiveDelay = 0.0f;
+		EffectiveFrameDelay = FMath::Min(EffectiveFrameDelay, CVarScreenshotMinSettleFrameDelay.GetValueOnGameThread());
+	}
+
+	if ((GetWorld()->GetTimeSeconds() - RunTime) > EffectiveDelay)
+	{
+		return int32(GFrameNumber - RunFrame) > EffectiveFrameDelay;
 	}
 
 	return false;
@@ -133,6 +168,8 @@ void AScreenshotFunctionalTestBase::FinishTest(EFunctionalTestResult TestResult,
 
 void AScreenshotFunctionalTestBase::PrepareForScreenshot()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(ScreenshotTest_PrepareForScreenshot);
+
 	UGameViewportClient* GameViewportClient = AutomationCommon::GetAnyGameViewportClient();
 	check(GameViewportClient);
 	check(IsInGameThread());
@@ -221,6 +258,8 @@ void AScreenshotFunctionalTestBase::PrepareForScreenshot()
 
 void AScreenshotFunctionalTestBase::OnScreenShotCaptured(int32 InSizeX, int32 InSizeY, const TArray<FColor>& InImageData)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(ScreenshotTest_OnCapture);
+
 	UGameViewportClient* GameViewportClient = AutomationCommon::GetAnyGameViewportClient();
 	check(GameViewportClient);
 
@@ -268,6 +307,8 @@ void AScreenshotFunctionalTestBase::OnScreenShotCaptured(int32 InSizeX, int32 In
 
 void AScreenshotFunctionalTestBase::RequestScreenshot()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(ScreenshotTest_RequestScreenshot_Flush);
+
 	check(IsInGameThread());
 	UGameViewportClient* GameViewportClient = AutomationCommon::GetAnyGameViewportClient();
 	check(GameViewportClient);
@@ -287,6 +328,8 @@ void AScreenshotFunctionalTestBase::RequestScreenshot()
 
 void AScreenshotFunctionalTestBase::OnComparisonComplete(const FAutomationScreenshotCompareResults& CompareResults)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(ScreenshotTest_OnComparisonComplete);
+
 	FAutomationTestFramework::Get().OnScreenshotCompared.RemoveAll(this);
 
 	if(!bIsRunning)

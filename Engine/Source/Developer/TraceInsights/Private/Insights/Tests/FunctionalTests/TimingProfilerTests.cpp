@@ -82,7 +82,7 @@ bool FEnumeratePerformanceTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("SumDepth"), (uint64)CheckValues.SumDepth, 1134384338ull);
 	TestEqual(TEXT("SumTimerIndex"), (uint64)CheckValues.SumTimerIndex, 3636619455ull);
 
-	const double BenchmarkBaseline = 16.0;
+	const double BenchmarkBaseline = 16.0 * TimingScale;
 	AddInfo(FString::Printf(TEXT("Enumeration Duration: %f seconds."), CheckValues.EnumerationDuration));
 
 	if (CheckValues.EnumerationDuration > 1.5 * BenchmarkBaseline)

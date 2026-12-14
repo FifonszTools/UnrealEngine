@@ -31,7 +31,6 @@ public class TraceInsights : ModuleRules
 				"TraceLog",
 				"TraceTools",
 				"TraceServices",
-				"WorkspaceMenuStructure",
 				"XmlParser",
 			}
 		);
@@ -57,6 +56,7 @@ public class TraceInsights : ModuleRules
 					"AssetDefinition",
 					"Engine",
 					"UnrealEd",
+					"WorkspaceMenuStructure",
 				}
 			);
 		}
