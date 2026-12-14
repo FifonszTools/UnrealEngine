@@ -292,6 +292,7 @@ void UBuoyancySubsystem::Deinitialize()
 	UActorComponent::GlobalDestroyPhysicsDelegate.RemoveAll(this);
 
 	DestroySimCallback();
+	DestroyFluidForceSimCallback();
 
 	Super::Deinitialize();
 }
@@ -772,6 +773,87 @@ void UBuoyancySubsystem::UnregisterExternalWaterCollision(FBodyInstance* InBodyI
 	bWaterObjectsChanged = true;
 
 	UE_LOGF(LogBuoyancySubsystem, Log, "Unregistered external water collision");
+}
+
+// The queue for a fluid's results; the first call on a physics scene makes the callback and the scene hooks
+TSharedPtr<FBuoyancyFluidForceQueue> UBuoyancySubsystem::GetOrCreateFluidForceQueue()
+{
+	check(IsInGameThread());
+
+	if (FluidForceSimCallback == nullptr)
+	{
+		const UWorld* World = GetWorld();
+		FPhysScene* PhysScene = World != nullptr ? World->GetPhysicsScene() : nullptr;
+		Chaos::FPhysicsSolver* Solver = PhysScene != nullptr ? PhysScene->GetSolver() : nullptr;
+		if (Solver == nullptr)
+		{
+			return nullptr;
+		}
+
+		// The callback's per-body state is outside Chaos's rewind history: a resimulation goes on from the latest state
+		const TSharedRef<FBuoyancyFluidForceQueue> Queue = MakeShared<FBuoyancyFluidForceQueue>();
+		Queue->SetGameFrame(GFrameCounter, World->GetTimeSeconds());
+		FluidForceSimCallback = Solver->CreateAndRegisterSimCallbackObject_External<FBuoyancyFluidForceSimCallback>(Queue);
+		FluidForceQueue = Queue;
+
+		// The solver owns the callback and the scene owns the solver: a world can be given another physics scene while
+		// this subsystem lives, so the callback is let go when its scene ends and made again, on the scene the world has
+		// then, by the next call
+		FluidForcePhysScene = PhysScene;
+		PhysScenePreTickHandle = PhysScene->OnPhysScenePreTick.AddUObject(this, &UBuoyancySubsystem::OnPhysScenePreTick);
+		PhysSceneTermHandle = FPhysicsDelegates::OnPhysSceneTerm.AddUObject(this, &UBuoyancySubsystem::OnPhysSceneTerm);
+	}
+
+	return FluidForceQueue;
+}
+
+// Lets the callback go when its physics scene ends, so the next GetOrCreateFluidForceQueue makes it on the new one
+void UBuoyancySubsystem::OnPhysSceneTerm(FPhysScene* PhysScene)
+{
+	if (PhysScene == FluidForcePhysScene)
+	{
+		DestroyFluidForceSimCallback();
+	}
+}
+
+// Gives the queue the game frame the physics step about to run belongs to
+void UBuoyancySubsystem::OnPhysScenePreTick(FPhysScene_Chaos* PhysScene, float DeltaSeconds)
+{
+	if (FluidForceQueue.IsValid())
+	{
+		const UWorld* World = GetWorld();
+		FluidForceQueue->SetGameFrame(GFrameCounter, World != nullptr ? World->GetTimeSeconds() : 0.0);
+	}
+}
+
+// Unregisters the fluid force callback, removes its scene hooks and drops the queue
+void UBuoyancySubsystem::DestroyFluidForceSimCallback()
+{
+	// Through the scene the callback was registered on, which is alive while it is remembered (OnPhysSceneTerm), and
+	// not through the world, which may have another scene by now
+	if (FluidForcePhysScene != nullptr)
+	{
+		if (FluidForceSimCallback != nullptr)
+		{
+			if (Chaos::FPhysicsSolver* Solver = FluidForcePhysScene->GetSolver())
+			{
+				Solver->UnregisterAndFreeSimCallbackObject_External(FluidForceSimCallback);
+			}
+		}
+		FluidForcePhysScene->OnPhysScenePreTick.Remove(PhysScenePreTickHandle);
+		FluidForcePhysScene = nullptr;
+	}
+	FluidForceSimCallback = nullptr;
+	PhysScenePreTickHandle.Reset();
+
+	if (PhysSceneTermHandle.IsValid())
+	{
+		FPhysicsDelegates::OnPhysSceneTerm.Remove(PhysSceneTermHandle);
+		PhysSceneTermHandle.Reset();
+	}
+
+	// Producers may still hold the queue; with the callback gone nothing applies what they enqueue
+	FluidForceQueue.Reset();
 }
 
 void UBuoyancySubsystem::UpdateBuoyancySettings()

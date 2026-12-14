@@ -14,8 +14,10 @@
 #include "BuoyancyWaterSplineKeyCacheGrid.h"
 #include "BuoyancyEventFlags.h"
 #include "ChaosUserDataPT.h"
+#include "Delegates/IDelegateInstance.h"
 #include "PhysicsProxy/SingleParticlePhysicsProxyFwd.h"
 #include "BuoyancyParticleData.h"
+#include "BuoyancyFluidForces.h"
 #include "BuoyancyMacros.h"
 #include "BuoyancySubsystem.generated.h"
 
@@ -32,6 +34,8 @@ DECLARE_LOG_CATEGORY_EXTERN(LogBuoyancySubsystem, Log, All);
 //
 
 class FBuoyancyWaterSplineDataManager : public Chaos::TUserDataManagerPT< TSharedPtr<FBuoyancyWaterSplineData> > { };
+
+class FPhysScene_Chaos;
 
 namespace Chaos
 {
@@ -183,6 +187,14 @@ public:
 	UE_API bool QueryWaterBody(const FVector& InputPosition,  const TSharedPtr<FBuoyancyWaterSplineData> WaterData,
 		FVector& WaterVel, FVector& WaterPlaneN, FVector& WaterPlanePos);
 
+	// Queue for the results a fluid source computes (e.g. a GPU fluid simulation reading its results back), enqueued from
+	// any thread. The physics thread holds the latest one for each body as a velocity target and applies it every physics
+	// step until the next one replaces it or it expires, whether or not water body buoyancy is enabled. Null when the
+	// world has no physics solver. Ask for it again before each use rather than keeping it: when the world is given
+	// another physics scene the queue is replaced with it, and nothing applies what the old one still receives. Game
+	// thread only.
+	UE_API TSharedPtr<FBuoyancyFluidForceQueue> GetOrCreateFluidForceQueue();
+
 protected:
 
 	// UTickableWorldSubsystem begin interface
@@ -222,6 +234,14 @@ private:
 	// Process async outputs which hold data for triggering callbacks
 	void ProcessSurfaceTouchCallbacks();
 
+	void DestroyFluidForceSimCallback();
+
+	// Tells the fluid force queue the game frame the physics about to start belongs to
+	void OnPhysScenePreTick(FPhysScene_Chaos* PhysScene, float DeltaSeconds);
+
+	// Lets go of the fluid force callback when the physics scene it is registered on ends
+	void OnPhysSceneTerm(FPhysScene_Chaos* PhysScene);
+
 	Chaos::FPhysicsSolver* GetSolver() const;
 
 	// When water plugin settings change, this callback will apply changes
@@ -253,6 +273,16 @@ private:
 	FBuoyancyWaterSplineDataManager* SplineData;
 
 	class FBuoyancySubsystemSimCallback* SimCallback;
+
+	// Created on first use so that fluid forces work while water body buoyancy is disabled
+	FBuoyancyFluidForceSimCallback* FluidForceSimCallback = nullptr;
+	TSharedPtr<FBuoyancyFluidForceQueue> FluidForceQueue;
+
+	// The physics scene whose solver has the fluid force callback, null without one. Not the world's scene by another
+	// way: the world can be given another scene, and the callback goes with the one it was registered on.
+	FPhysScene_Chaos* FluidForcePhysScene = nullptr;
+	FDelegateHandle PhysScenePreTickHandle;
+	FDelegateHandle PhysSceneTermHandle;
 
 	ENetMode NetMode;
 

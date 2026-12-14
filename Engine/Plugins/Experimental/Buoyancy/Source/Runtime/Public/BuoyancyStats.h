@@ -30,6 +30,9 @@ DECLARE_CYCLE_STAT(TEXT("Buoyancy_Subsystem_ShallowWaterIntegrateForces"), STAT_
 DECLARE_CYCLE_STAT(TEXT("Buoyancy_Subsystem_ProcessInteractions"), STAT_BuoyancySubsystem_ProcessInteractions, STATGROUP_Buoyancy);
 DECLARE_CYCLE_STAT(TEXT("Buoyancy_Subsystem_ProcessInteraction"), STAT_BuoyancySubsystem_ProcessInteraction, STATGROUP_Buoyancy);
 
+// Fluid body forces
+DECLARE_CYCLE_STAT(TEXT("Buoyancy_FluidForces_OnPreSimulate"), STAT_BuoyancyFluidForces_OnPreSimulate, STATGROUP_Buoyancy);
+
 // Algorithms
 DECLARE_CYCLE_STAT(TEXT("Buoyancy_Algorithms_ComputeSubmergedVolume"), STAT_BuoyancyAlgorithms_ComputeSubmergedVolume, STATGROUP_Buoyancy);
 DECLARE_CYCLE_STAT(TEXT("Buoyancy_Algorithms_ComputeSubmergedBounds"), STAT_BuoyancyAlgorithms_ComputeSubmergedBounds, STATGROUP_Buoyancy);
