@@ -10,6 +10,8 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+class UMeshDeformerInstance;
+
 namespace verse
 {
 class mesh_component;
@@ -46,6 +48,9 @@ struct FSkinnedMeshTestUtils
 	// Populates the skinned implementation's dynamic FSkinnedMeshSceneProxyDesc fields and reads the resulting WPO settings.
 	// Returns false when InMesh is not backed by FMeshEntityComponentImpl_Skinned.
 	ENTITYSKELETALANIMATION_API static bool ReadWorldPositionOffsetProxyDesc(verse::mesh_component& InMesh, bool& bOutEvaluateWorldPositionOffset, int32& OutWorldPositionOffsetDisableDistance);
+
+	// The mesh deformer instance hosted by InMesh at InLODIndex, or null when unskinned or no deformer is active for that LOD.
+	ENTITYSKELETALANIMATION_API static UMeshDeformerInstance* GetMeshDeformerInstanceForLOD(verse::mesh_component& InMesh, int32 InLODIndex);
 };
 
 }

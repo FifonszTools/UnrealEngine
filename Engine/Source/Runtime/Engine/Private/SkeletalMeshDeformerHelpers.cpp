@@ -301,8 +301,8 @@ FRDGBuffer* FSkeletalMeshDeformerHelpers::AllocateVertexFactoryPositionBuffer(FR
 	BufferDesc.Usage |= EBufferUsageFlags::SourceCopy;
 
 	FSkeletalMeshObjectGPUSkin* MeshObjectGPU = static_cast<FSkeletalMeshObjectGPUSkin*>(InMeshObject);
-	FGPUBaseSkinVertexFactory const* BaseVertexFactory = MeshObjectGPU->GetBaseSkinVertexFactory(InLodIndex, GetIndexOfFirstAvailableSection(InMeshObject, InLodIndex));
-	uint32 Frame = BaseVertexFactory->GetShaderData().UpdatedFrameNumber;
+	// Key on the render frame rather than the bone update frame so deformers running without a bone update keep motion vectors.
+	const uint32 Frame = static_cast<uint32>(GFrameCounterRenderThread);
 
 	FMeshDeformerGeometry& DeformerGeometry = MeshObjectGPU->GetDeformerGeometry(InLodIndex);
 
@@ -394,8 +394,7 @@ FRDGBuffer* FSkeletalMeshDeformerHelpers::AllocateVertexFactoryTangentBuffer(FRD
 	BufferDesc.Usage |= EBufferUsageFlags::SourceCopy;
 
 	FSkeletalMeshObjectGPUSkin* MeshObjectGPU = static_cast<FSkeletalMeshObjectGPUSkin*>(InMeshObject);
-	FGPUBaseSkinVertexFactory const* BaseVertexFactory = MeshObjectGPU->GetBaseSkinVertexFactory(InLodIndex, GetIndexOfFirstAvailableSection(InMeshObject, InLodIndex));
-	uint32 Frame = BaseVertexFactory->GetShaderData().UpdatedFrameNumber;
+	const uint32 Frame = static_cast<uint32>(GFrameCounterRenderThread);
 
 	FMeshDeformerGeometry& DeformerGeometry = MeshObjectGPU->GetDeformerGeometry(InLodIndex);
 
@@ -444,8 +443,7 @@ FRDGBuffer* FSkeletalMeshDeformerHelpers::AllocateVertexFactoryColorBuffer(FRDGB
 	BufferDesc.Usage |= EBufferUsageFlags::SourceCopy;
 
 	FSkeletalMeshObjectGPUSkin* MeshObjectGPU = static_cast<FSkeletalMeshObjectGPUSkin*>(InMeshObject);
-	FGPUBaseSkinVertexFactory const* BaseVertexFactory = MeshObjectGPU->GetBaseSkinVertexFactory(InLodIndex, GetIndexOfFirstAvailableSection(InMeshObject, InLodIndex));
-	uint32 Frame = BaseVertexFactory->GetShaderData().UpdatedFrameNumber;
+	const uint32 Frame = static_cast<uint32>(GFrameCounterRenderThread);
 
 	FMeshDeformerGeometry& DeformerGeometry = MeshObjectGPU->GetDeformerGeometry(InLodIndex);
 
@@ -565,8 +563,7 @@ void FSkeletalMeshDeformerHelpers::ResetVertexFactoryBufferOverrides(FSkeletalMe
 	FMeshDeformerGeometry& DeformerGeometry = MeshObjectGPU->GetDeformerGeometry(LODIndex);
 
 	// This can be called per frame even when already reset. So early out if we don't need to do anything.
-	const bool bIsReset = DeformerGeometry.PositionUpdatedFrame == 0 && DeformerGeometry.TangentUpdatedFrame == 0 && DeformerGeometry.ColorUpdatedFrame == 0;
-	if (bIsReset)
+	if (DeformerGeometry.IsReset())
 	{
 		return;
 	}

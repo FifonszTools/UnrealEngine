@@ -634,7 +634,10 @@ FComputeDataProviderRenderProxy* UOptimusAnimAttributeDataProvider::GetRenderPro
 	
 	const FOptimusDataTypeRegistry& Registry = FOptimusDataTypeRegistry::Get();
 	
-	const UE::Anim::FMeshAttributeContainer& AttributeContainer = SkeletalMesh->GetCustomAttributes();
+	// A host that is not a skeletal mesh component (a Scene Graph mesh) has no attributes, so every attribute takes its default value.
+	// TODO: Reject such hosts when the deformer binds them, once data interfaces can check what they need from the host.
+	const USkeletalMeshComponent* SkeletalMeshComponent = SkeletalMesh.Get();
+	const UE::Anim::FMeshAttributeContainer* AttributeContainer = SkeletalMeshComponent ? &SkeletalMeshComponent->GetCustomAttributes() : nullptr;
 	
 	for (int32 Index = 0; Index < AttributeRuntimeData.Num(); ++Index)
 	{
@@ -661,7 +664,7 @@ FComputeDataProviderRenderProxy* UOptimusAnimAttributeDataProvider::GetRenderPro
 		{
 			UScriptStruct* AttributeType = AttributeData.AttributeType;
 		
-			if (const uint8* Attribute = AttributeContainer.Find(AttributeType, Id))
+			if (const uint8* Attribute = AttributeContainer ? AttributeContainer->Find(AttributeType, Id) : nullptr)
 			{
 				bIsValueSet = true;
 				

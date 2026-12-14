@@ -81,6 +81,12 @@ bool FSkinnedMeshTestUtils::ReadWorldPositionOffsetProxyDesc(verse::mesh_compone
 	return false;
 }
 
+UMeshDeformerInstance* FSkinnedMeshTestUtils::GetMeshDeformerInstanceForLOD(verse::mesh_component& InMesh, int32 InLODIndex)
+{
+	const FMeshEntityComponentImpl_Skinned* SkinnedImpl = InMesh.GetImplementationAs<FMeshEntityComponentImpl_Skinned>();
+	return SkinnedImpl ? SkinnedImpl->DeformerHost.GetInstanceForLOD(InLODIndex) : nullptr;
+}
+
 // For play tests: Verse runs on the server, which never skins, so only the client's rendered pose is meaningful.
 static FAutoConsoleCommand GDumpSkinnedMeshPoseCommand(
 	TEXT("SceneGraph.Test.DumpSkinnedMeshPose"),

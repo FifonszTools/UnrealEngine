@@ -13,6 +13,7 @@
 #include "Containers/BitArray.h"
 #include "Mass/EntityQuery.h"
 #include "Module/UAFWeakSystemReference.h"
+#include "MeshDeformer/MeshEntityDeformerHostImpl.h"
 
 #include "MeshEntityComponentImpl_Skinned.generated.h"
 
@@ -125,6 +126,7 @@ struct FMeshEntityComponentImpl_Skinned : public FMeshEntityComponentImpl, publi
 	friend FMeshComponentHelper;
 	friend UMeshEntityComponentImpl_SkinnedLODProcessor;
 	friend FEntitySkeletonModifierSystemFragment;
+	friend FMeshEntityDeformerHostImpl;
 	using FMeshEntityComponentImpl::GetMaterial;
 
 	// FMeshEntityComponentBaseImpl interface
@@ -176,7 +178,13 @@ struct FMeshEntityComponentImpl_Skinned : public FMeshEntityComponentImpl, publi
 	virtual USkinnedAsset* GetSkinnedAsset() const override;
 	virtual FSkeletalMeshObject* GetMeshObject() const override { return MeshObject; }
 	virtual int32 GetPredictedLODLevel() const override { return PredictedLODLevel; }
+	virtual int32 GetRenderLODIndex() const override;
 	virtual IPrimitiveComponent* GetPrimitiveComponentInterface() override;
+
+	// Read by FSkinnedMeshComponentHelper::ShouldNaniteSkin, as the scene proxy desc has it. The deformer host reads it when added to the world.
+	bool IsDisallowNanite() const { return SceneProxyDesc.IsDisallowNanite(); }
+	// Read by FSkinnedMeshComponentHelper::ShouldNaniteSkin, as the scene proxy desc has it. The deformer host reads it when added to the world.
+	bool IsForceDisableNanite() const { return SceneProxyDesc.IsForceDisableNanite(); }
 
 	void GetMaterialSlotsOverlayMaterial(TArray<TObjectPtr<UMaterialInterface>>& OutMaterials) const;
 	FMaterialRelevance GetMaterialRelevance(EShaderPlatform InShaderPlatform) const;
@@ -244,6 +252,11 @@ struct FMeshEntityComponentImpl_Skinned : public FMeshEntityComponentImpl, publi
 	// The publishers whose systems output to this implementation. A publisher adds itself when it binds.
 	TArray<UE::EntitySkeletalAnimation::FActorPosePublisher*, TInlineAllocator<1>> BoundPosePublishers;
 	int32 PredictedLODLevel = 0;
+	// The LOD of the last MeshObject->Update, INDEX_NONE before the first one.
+	// The deformer runs at this LOD so its outputs match what the mesh object renders.
+	int32 RenderLODIndex = INDEX_NONE;
+	// Creates and runs the mesh deformer instances (SceneGraph.Mesh.MeshDeformers).
+	FMeshEntityDeformerHostImpl DeformerHost{*this};
 	int32 MinLodModel = 0;
 	uint8 bOverrideMinLod : 1 = false;
 	uint8 bIncludeComponentLocationIntoBounds : 1 = false;

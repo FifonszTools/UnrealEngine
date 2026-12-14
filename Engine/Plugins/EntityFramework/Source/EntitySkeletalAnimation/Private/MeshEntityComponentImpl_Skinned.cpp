@@ -108,11 +108,17 @@ void FMeshEntityComponentImpl_Skinned::AddReferencedObjects(FReferenceCollector&
 {
 	Super::AddReferencedObjects(Collector);
 	Collector.AddReferencedObject(ModifierStackImpl);
+	DeformerHost.AddReferencedObjects(Collector);
 }
 
 #if WITH_EDITOR
 void FMeshEntityComponentImpl_Skinned::PostAssetCompilation()
 {
+	if (IsAddedToWorld())
+	{
+		// The default deformer and the LOD count can change with the asset
+		DeformerHost.CreateInstances();
+	}
 	RecreateRenderState();
 }
 
@@ -256,6 +262,9 @@ void FMeshEntityComponentImpl_Skinned::RegisterRenderProxyUpdate()
 
 void FMeshEntityComponentImpl_Skinned::AddToWorld()
 {
+	// Before Super: the mesh object decides at creation whether each LOD is skinned by the deformer
+	DeformerHost.CreateInstances();
+
 	Super::AddToWorld();
 }
 
@@ -268,6 +277,8 @@ void FMeshEntityComponentImpl_Skinned::RemoveFromWorld()
 	}
 
 	Super::RemoveFromWorld();
+
+	DeformerHost.DestroyInstances();
 }
 
 FBoxSphereBounds FMeshEntityComponentImpl_Skinned::ComputeBounds(const FTransform& LocalToWorld) const
@@ -377,6 +388,7 @@ void FMeshEntityComponentImpl_Skinned::InitializeSceneProxyDescDynamicProperties
 	}
 
 	// Create mesh object
+	SceneProxyDesc.MeshDeformerInstances = &DeformerHost.GetInstances();
 	MeshObject = CreateMeshObject();
 	SceneProxyDesc.MeshObject = MeshObject;
 }
@@ -581,7 +593,14 @@ void FMeshEntityComponentImpl_Skinned::SetParameterFromProperty(const FProperty*
 
 void FMeshEntityComponentImpl_Skinned::UpdateRenderProxy(float DeltaTime)
 {
+	const bool bHadDirtyTransform = bRenderTransformDirty;
 	UpdateSkinning();
+
+	if (bHadDirtyTransform || bRenderTransformDirty)
+	{
+		// A transform or pose update after render-state creation must let the EndFrame post-phase re-enqueue the deformer with the new state.
+		DeformerHost.InvalidateLastEnqueuedFrame();
+	}
 
 	Super::UpdateRenderProxy(DeltaTime);
 }
@@ -705,6 +724,9 @@ FSkeletalMeshObject* FMeshEntityComponentImpl_Skinned::CreateMeshObject() const
 
 void FMeshEntityComponentImpl_Skinned::DestroyMeshObject()
 {
+	DeformerHost.ReleaseResources();
+	RenderLODIndex = INDEX_NONE;
+
 	if (MeshObject)
 	{
 		MeshObject->ReleaseResources();
@@ -1028,6 +1050,8 @@ void FMeshEntityComponentImpl_Skinned::UpdateSkinning(bool bInRenderStateRecreat
 			DynamicData.NumLODs = FSkinnedMeshComponentHelper::GetNumLODs(*this);
 			DynamicData.bUseReferenceToLocalMatrices = true;
 			DynamicData.bRenderStateRecreating = bInRenderStateRecreating;
+			DynamicData.MeshDeformerInstances = &DeformerHost.GetInstances();
+			DynamicData.bHasMeshDeformerInstance = DeformerHost.GetInstance() != nullptr;
 
 			MeshObject->Update(
 				MeshLOD,
@@ -1041,6 +1065,7 @@ void FMeshEntityComponentImpl_Skinned::UpdateSkinning(bool bInRenderStateRecreat
 			);
 
 			MeshObject->bHasBeenUpdatedAtLeastOnce = true;
+			RenderLODIndex = MeshLOD;
 
 			// Mark render transform dirty as bounds may have changed, but skip this if we are recreating the render state already.
 			// (it is an assumed invariant that the render transform is not dirty when the render state has just been recreated)
@@ -1105,9 +1130,12 @@ void FMeshEntityComponentImpl_Skinned::UpdateSkinning(bool bInRenderStateRecreat
 			DynamicData.PreviousComponentSpaceTransforms = ComponentSpaceRefPose;
 			DynamicData.NumLODs = FSkinnedMeshComponentHelper::GetNumLODs(*this);
 			DynamicData.bRenderStateRecreating = bInRenderStateRecreating;
+			DynamicData.MeshDeformerInstances = &DeformerHost.GetInstances();
+			DynamicData.bHasMeshDeformerInstance = DeformerHost.GetInstance() != nullptr;
 
+			const int32 MeshLOD = PredictedLODLevel;
 			MeshObject->Update(
-				PredictedLODLevel,
+				MeshLOD,
 				DynamicData,
 				PrimitiveSceneData.SceneProxy,
 				GetSkinnedAsset(),
@@ -1116,8 +1144,15 @@ void FMeshEntityComponentImpl_Skinned::UpdateSkinning(bool bInRenderStateRecreat
 				EPreviousBoneTransformUpdateMode::UpdatePrevious,
 				FExternalMorphWeightData()
 			);
+			RenderLODIndex = MeshLOD;
 
 			LocalBounds = GetSkinnedAsset()->GetBounds();
+		}
+
+		// The deformer runs every frame from its own update. Render state creation also runs it for the first frame.
+		if (bInRenderStateRecreating)
+		{
+			DeformerHost.EnqueueWork(true);
 		}
 	}
 }
@@ -1170,6 +1205,11 @@ void FMeshEntityComponentImpl_Skinned::ComputePredictedLODLevel()
 	}
 
 	PredictedLODLevel = NewPredictedLODLevel;
+}
+
+int32 FMeshEntityComponentImpl_Skinned::GetRenderLODIndex() const
+{
+	return MeshObject ? RenderLODIndex : INDEX_NONE;
 }
 
 #if !WITH_EDITOR && UE_WITH_PSO_PRECACHING
