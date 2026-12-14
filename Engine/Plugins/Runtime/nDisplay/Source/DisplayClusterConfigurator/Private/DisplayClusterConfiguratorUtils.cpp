@@ -13,9 +13,6 @@
 #include "IDisplayClusterConfiguration.h"
 #include "DisplayClusterConfigurationTypes.h"
 
-#include "Components/DisplayClusterCameraComponent.h"
-#include "Components/DisplayClusterSyncTickComponent.h"
-
 #include "Engine/SCS_Node.h"
 #include "Engine/SimpleConstructionScript.h"
 #include "Framework/Notifications/NotificationManager.h"
@@ -109,21 +106,22 @@ void FDisplayClusterConfiguratorUtils::AddRootActorComponentsToBlueprint(UDispla
 		RemoveImplComponent(Comp, AllComponents);
 	}
 	
-	// Already added as default subobjects.
-	AllComponents.Remove(RootActor->GetRootComponent());
-	AllComponents.Remove(RootActor->GetSyncTickComponent());
-	AllComponents.Remove(RootActor->GetDefaultCamera());
-	
+	// The asset's class already creates the actor's default subobjects
+	AllComponents.RemoveAll([RootActor](const UActorComponent* Component)
+	{
+		return Component->GetOuter() == RootActor && Component->HasAnyFlags(RF_DefaultSubObject);
+	});
+
 	if (NewRootNode == nullptr)
 	{
 		// If this is being re-imported we should clear out existing components.
 		RemoveAllComponentsFromBlueprint(Blueprint);
-		NewRootNode = Blueprint->SimpleConstructionScript->GetDefaultSceneRootNode();
 	}
 
 	FKismetEditorUtilities::FAddComponentsToBlueprintParams AddCompParams;
 	AddCompParams.bKeepMobility = true;
 	AddCompParams.HarvestMode = FKismetEditorUtilities::EAddComponentToBPHarvestMode::Harvest_UseComponentName;
+	// Null parents to the native root; the SCS default root is only its placeholder
 	AddCompParams.OptionalNewRootNode = NewRootNode;
 
 	FKismetEditorUtilities::AddComponentsToBlueprint(Blueprint, AllComponents, AddCompParams);
