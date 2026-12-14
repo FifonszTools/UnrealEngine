@@ -125,7 +125,7 @@ FSplineMeshInstanceData::FSplineMeshInstanceData(const USplineMeshComponent* Sou
 
 
 void FSplineMeshVertexFactoryShaderParameters::GetElementShaderBindings(
-	const class FSceneInterface* Scene,
+	const class FRenderSceneInterface* Scene,
 	const FSceneView* View,
 	const class FMeshMaterialShader* Shader,
 	const EVertexInputStreamType InputStreamType,

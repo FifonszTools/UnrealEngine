@@ -3764,7 +3764,7 @@ FLandscapeSharedBuffers::~FLandscapeSharedBuffers()
 // FLandscapeVertexFactoryVertexShaderParameters
 //
 void FLandscapeVertexFactoryVertexShaderParameters::GetElementShaderBindings(
-	const class FSceneInterface* Scene,
+	const class FRenderSceneInterface* Scene,
 	const FSceneView* InView,
 	const class FMeshMaterialShader* Shader,
 	const EVertexInputStreamType InputStreamType,
@@ -3816,7 +3816,7 @@ class FLandscapeFixedGridVertexFactoryVertexShaderParameters : public FLandscape
 	DECLARE_TYPE_LAYOUT(FLandscapeFixedGridVertexFactoryVertexShaderParameters, NonVirtual);
 public:
 	void GetElementShaderBindings(
-		const class FSceneInterface* Scene,
+		const class FRenderSceneInterface* Scene,
 		const FSceneView* InView,
 		const class FMeshMaterialShader* Shader,
 		const EVertexInputStreamType InputStreamType,
@@ -3851,7 +3851,7 @@ IMPLEMENT_TYPE_LAYOUT(FLandscapeFixedGridVertexFactoryVertexShaderParameters);
 //
 
 void FLandscapeVertexFactoryPixelShaderParameters::GetElementShaderBindings(
-	const class FSceneInterface* Scene,
+	const class FRenderSceneInterface* Scene,
 	const FSceneView* InView,
 	const class FMeshMaterialShader* Shader,
 	const EVertexInputStreamType InputStreamType,

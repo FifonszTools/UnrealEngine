@@ -70,7 +70,7 @@ public:
 	}
 
 	void GetElementShaderBindings(
-		const FSceneInterface* Scene,
+		const FRenderSceneInterface* Scene,
 		const FSceneView* View,
 		const FMeshMaterialShader* Shader,
 		const EVertexInputStreamType InputStreamType,
@@ -100,7 +100,7 @@ class FParticleSpriteVertexFactoryShaderParametersPS : public FParticleSpriteVer
 	DECLARE_TYPE_LAYOUT(FParticleSpriteVertexFactoryShaderParametersPS, NonVirtual);
 public:
 	void GetElementShaderBindings(
-		const FSceneInterface* Scene,
+		const FRenderSceneInterface* Scene,
 		const FSceneView* View,
 		const FMeshMaterialShader* Shader,
 		const EVertexInputStreamType InputStreamType,

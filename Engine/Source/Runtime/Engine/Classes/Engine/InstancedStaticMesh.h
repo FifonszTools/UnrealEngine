@@ -34,6 +34,8 @@
 #include "ShadowMap.h"
 #endif
 
+#define UE_API ENGINE_API
+
 class ULightComponent;
 struct FInstancedStaticMeshSceneProxyDesc;
 
@@ -42,7 +44,7 @@ extern TAutoConsoleVariable<float> CVarRandomLODRange;
 extern TAutoConsoleVariable<int32> CVarMinLOD;
 
 
-BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FInstancedStaticMeshVFLooseUniformShaderParameters, ENGINE_API)
+BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FInstancedStaticMeshVFLooseUniformShaderParameters, UE_API)
 	SHADER_PARAMETER_STRUCT_INCLUDE(FLocalVertexFactoryInstanceDitherParameters, InstanceDitherParameters)
 	SHADER_PARAMETER(FVector4f, InstancingFadeOutParams)
 END_GLOBAL_SHADER_PARAMETER_STRUCT()
@@ -80,7 +82,7 @@ struct FInstancingUserData
  */
 struct FInstancedStaticMeshVertexFactory : public FLocalVertexFactory
 {
-	DECLARE_VERTEX_FACTORY_TYPE_API(FInstancedStaticMeshVertexFactory, ENGINE_API);
+	DECLARE_VERTEX_FACTORY_TYPE_API(FInstancedStaticMeshVertexFactory, UE_API);
 public:
 	FInstancedStaticMeshVertexFactory(ERHIFeatureLevel::Type InFeatureLevel)
 		: FLocalVertexFactory(InFeatureLevel, "FInstancedStaticMeshVertexFactory")
@@ -90,21 +92,21 @@ public:
 	/**
 	 * Should we cache the material's shadertype on this platform with this vertex factory? 
 	 */
-	static ENGINE_API bool ShouldCompilePermutation(const FVertexFactoryShaderPermutationParameters& Parameters);
+	static UE_API bool ShouldCompilePermutation(const FVertexFactoryShaderPermutationParameters& Parameters);
 
 	/**
 	 * Modify compile environment to enable instancing
 	 * @param OutEnvironment - shader compile environment to modify
 	 */
-	static ENGINE_API void ModifyCompilationEnvironment(const FVertexFactoryShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment);
+	static UE_API void ModifyCompilationEnvironment(const FVertexFactoryShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment);
 
 	/**
 	 * Get vertex elements used when during PSO precaching materials using this vertex factory type
 	 */
-	static ENGINE_API void GetPSOPrecacheVertexFetchElements(EShaderPlatform ShaderPlatform, EVertexInputStreamType VertexInputStreamType, FVertexDeclarationElementList& Elements);
-	static ENGINE_API void GetVertexElements(ERHIFeatureLevel::Type FeatureLevel, EVertexInputStreamType InputStreamType, bool bSupportsManualVertexFetch, FDataType& Data, FVertexDeclarationElementList& Elements);
+	static UE_API void GetPSOPrecacheVertexFetchElements(EShaderPlatform ShaderPlatform, EVertexInputStreamType VertexInputStreamType, FVertexDeclarationElementList& Elements);
+	static UE_API void GetVertexElements(ERHIFeatureLevel::Type FeatureLevel, EVertexInputStreamType InputStreamType, bool bSupportsManualVertexFetch, FDataType& Data, FVertexDeclarationElementList& Elements);
 
-	static ENGINE_API void InitInstancedStaticMeshVertexFactoryComponents(
+	static UE_API void InitInstancedStaticMeshVertexFactoryComponents(
 		const FStaticMeshVertexBuffers& VertexBuffers,
 		const FColorVertexBuffer* ColorVertexBuffer,
 		const FInstancedStaticMeshVertexFactory* VertexFactory,
@@ -125,10 +127,10 @@ public:
 	 * Copy the data from another vertex factory
 	 * @param Other - factory to copy from
 	 */
-	ENGINE_API void Copy(const FInstancedStaticMeshVertexFactory& Other);
+	UE_API void Copy(const FInstancedStaticMeshVertexFactory& Other);
 
 	// FRenderResource interface.
-	ENGINE_API virtual void InitRHI(FRHICommandListBase& RHICmdList) override;
+	UE_API virtual void InitRHI(FRHICommandListBase& RHICmdList) override;
 
 	/** Make sure we account for changes in the signature of GetStaticBatchElementVisibility() */
 	static constexpr uint32 NumBitsForVisibilityMask()
@@ -137,7 +139,7 @@ public:
 	}
 
 protected:
-	static ENGINE_API void GetVertexElements(ERHIFeatureLevel::Type FeatureLevel, EVertexInputStreamType InputStreamType, bool bSupportsManualVertexFetch, FDataType& Data, FVertexDeclarationElementList& Elements, FVertexStreamList& Streams);
+	static UE_API void GetVertexElements(ERHIFeatureLevel::Type FeatureLevel, EVertexInputStreamType InputStreamType, bool bSupportsManualVertexFetch, FDataType& Data, FVertexDeclarationElementList& Elements, FVertexStreamList& Streams);
 };
 
 class FInstancedStaticMeshVertexFactoryShaderParameters : public FLocalVertexFactoryShaderParametersBase
@@ -149,8 +151,8 @@ public:
 		FLocalVertexFactoryShaderParametersBase::Bind(ParameterMap);
 	}
 
-	ENGINE_API void GetElementShaderBindings(
-		const class FSceneInterface* Scene,
+	UE_API void GetElementShaderBindings(
+		const class FRenderSceneInterface* Scene,
 		const FSceneView* View,
 		const FMeshMaterialShader* Shader,
 		const EVertexInputStreamType InputStreamType,
@@ -173,9 +175,9 @@ class FInstancedStaticMeshRenderData
 {
 public:
 
-	ENGINE_API FInstancedStaticMeshRenderData(const FInstancedStaticMeshSceneProxyDesc* InDesc, ERHIFeatureLevel::Type InFeatureLevel);
+	UE_API FInstancedStaticMeshRenderData(const FInstancedStaticMeshSceneProxyDesc* InDesc, ERHIFeatureLevel::Type InFeatureLevel);
 
-	ENGINE_API void ReleaseResources(FSceneInterface* Scene, const UStaticMesh* StaticMesh);
+	UE_API void ReleaseResources(FSceneInterface* Scene, const UStaticMesh* StaticMesh);
 
 	/** Source component */
 	// @todo: remove and use IPrimitiveComponentInterface* when we add support for static lighting through that path
@@ -196,7 +198,7 @@ public:
 	/** Feature level used when creating instance data */
 	ERHIFeatureLevel::Type FeatureLevel;
 
-	ENGINE_API void BindBuffersToVertexFactories(FRHICommandListBase& RHICmdList);
+	UE_API void BindBuffersToVertexFactories(FRHICommandListBase& RHICmdList);
 
 private:
 	void InitVertexFactories();
@@ -213,18 +215,18 @@ struct FInstancedStaticMeshSceneProxyDesc;
 class FInstancedStaticMeshSceneProxy : public FStaticMeshSceneProxy
 {
 public:
-	ENGINE_API SIZE_T GetTypeHash() const override;
+	UE_API SIZE_T GetTypeHash() const override;
 
 	/** Initialization constructor. */
-	ENGINE_API FInstancedStaticMeshSceneProxy(UInstancedStaticMeshComponent* InComponent, ERHIFeatureLevel::Type InFeatureLevel);
-	ENGINE_API FInstancedStaticMeshSceneProxy(const FInstancedStaticMeshSceneProxyDesc& InDesc, ERHIFeatureLevel::Type InFeatureLevel);
+	UE_API FInstancedStaticMeshSceneProxy(UInstancedStaticMeshComponent* InComponent, ERHIFeatureLevel::Type InFeatureLevel);
+	UE_API FInstancedStaticMeshSceneProxy(const FInstancedStaticMeshSceneProxyDesc& InDesc, ERHIFeatureLevel::Type InFeatureLevel);
 
 	~FInstancedStaticMeshSceneProxy() = default;
 
 	// FPrimitiveSceneProxy interface.
-	ENGINE_API virtual void CreateRenderThreadResources(FRHICommandListBase& RHICmdList) override;
+	UE_API virtual void CreateRenderThreadResources(FRHICommandListBase& RHICmdList) override;
 
-	ENGINE_API virtual void DestroyRenderThreadResources() override;
+	UE_API virtual void DestroyRenderThreadResources() override;
 
 	virtual FPrimitiveViewRelevance GetViewRelevance(const FSceneView* View) const override
 	{
@@ -247,14 +249,14 @@ public:
 	bool bAnySegmentUsesWorldPositionOffset = false;
 	bool bUseGpuLodSelection = false;
 
-	ENGINE_API virtual void SetEvaluateWorldPositionOffsetInRayTracing(FRHICommandListBase& RHICmdList, bool bEvaluate) override;
+	UE_API virtual void SetEvaluateWorldPositionOffsetInRayTracing(FRHICommandListBase& RHICmdList, bool bEvaluate) override;
 
 #if RHI_RAYTRACING
-	ENGINE_API virtual void GetDynamicRayTracingInstances(FRayTracingInstanceCollector& Collector) final override;
+	UE_API virtual void GetDynamicRayTracingInstances(FRayTracingInstanceCollector& Collector) final override;
 #endif
 
-	ENGINE_API virtual void GetLightRelevance(const FLightSceneProxy* LightSceneProxy, bool& bDynamic, bool& bRelevant, bool& bLightMapped, bool& bShadowMapped) const override;
-	ENGINE_API virtual void GetDynamicMeshElements(const TArray<const FSceneView*>& Views, const FSceneViewFamily& ViewFamily, uint32 VisibilityMap, FMeshElementCollector& Collector) const override;
+	UE_API virtual void GetLightRelevance(const FLightSceneProxy* LightSceneProxy, bool& bDynamic, bool& bRelevant, bool& bLightMapped, bool& bShadowMapped) const override;
+	UE_API virtual void GetDynamicMeshElements(const TArray<const FSceneView*>& Views, const FSceneViewFamily& ViewFamily, uint32 VisibilityMap, FMeshElementCollector& Collector) const override;
 
 	virtual int32 GetNumMeshBatches() const override
 	{
@@ -262,21 +264,21 @@ public:
 	}
 
 	/** Sets up a shadow FMeshBatch for a specific LOD. */
-	ENGINE_API virtual bool GetShadowMeshElement(int32 LODIndex, int32 BatchIndex, uint8 InDepthPriorityGroup, FMeshBatch& OutMeshBatch, bool bDitheredLODTransition) const override;
+	UE_API virtual bool GetShadowMeshElement(int32 LODIndex, int32 BatchIndex, uint8 InDepthPriorityGroup, FMeshBatch& OutMeshBatch, bool bDitheredLODTransition) const override;
 
 	/** Sets up a FMeshBatch for a specific LOD and element. */
-	ENGINE_API virtual bool GetMeshElement(int32 LODIndex, int32 BatchIndex, int32 ElementIndex, uint8 InDepthPriorityGroup, bool bUseSelectionOutline, bool bAllowPreCulledIndices, FMeshBatch& OutMeshBatch) const override;
+	UE_API virtual bool GetMeshElement(int32 LODIndex, int32 BatchIndex, int32 ElementIndex, uint8 InDepthPriorityGroup, bool bUseSelectionOutline, bool bAllowPreCulledIndices, FMeshBatch& OutMeshBatch) const override;
 
 	/** Sets up a wireframe FMeshBatch for a specific LOD. */
-	ENGINE_API virtual bool GetWireframeMeshElement(int32 LODIndex, int32 BatchIndex, const FMaterialRenderProxy* WireframeRenderProxy, uint8 InDepthPriorityGroup, bool bAllowPreCulledIndices, FMeshBatch& OutMeshBatch) const override;
+	UE_API virtual bool GetWireframeMeshElement(int32 LODIndex, int32 BatchIndex, const FMaterialRenderProxy* WireframeRenderProxy, uint8 InDepthPriorityGroup, bool bAllowPreCulledIndices, FMeshBatch& OutMeshBatch) const override;
 
 	/** Sets up a collision-debug FMeshBatch and attaches per-instance data so the complex-collision draw renders all instances. */
-	ENGINE_API virtual bool GetCollisionMeshElement(int32 LODIndex, int32 BatchIndex, int32 ElementIndex, uint8 InDepthPriorityGroup, const FMaterialRenderProxy* RenderProxy, FMeshBatch& OutMeshBatch) const override;
+	UE_API virtual bool GetCollisionMeshElement(int32 LODIndex, int32 BatchIndex, int32 ElementIndex, uint8 InDepthPriorityGroup, const FMaterialRenderProxy* RenderProxy, FMeshBatch& OutMeshBatch) const override;
 
 	/** Sets up a ray tracing FMeshBatch for a specific LOD. */
-	ENGINE_API virtual bool GetRayTracingMeshElement(int32 LODIndex, int32 BatchIndex, int32 SectionIndex, uint8 InDepthPriorityGroup, FMeshBatch& OutMeshBatch) const override;
+	UE_API virtual bool GetRayTracingMeshElement(int32 LODIndex, int32 BatchIndex, int32 SectionIndex, uint8 InDepthPriorityGroup, FMeshBatch& OutMeshBatch) const override;
 
-	ENGINE_API virtual void GetDistanceFieldAtlasData(const FDistanceFieldVolumeData*& OutDistanceFieldData, float& SelfShadowBias) const override;
+	UE_API virtual void GetDistanceFieldAtlasData(const FDistanceFieldVolumeData*& OutDistanceFieldData, float& SelfShadowBias) const override;
 
 	/**
 	 * Creates the hit proxies are used when DrawDynamicElements is called.
@@ -284,26 +286,26 @@ public:
 	 * @param OutHitProxies - Hit proxies which are created should be added to this array.
 	 * @return The hit proxy to use by default for elements drawn by DrawDynamicElements.
 	 */
-	ENGINE_API virtual HHitProxy* CreateHitProxies(IPrimitiveComponent* Component,TArray<TRefCountPtr<HHitProxy> >& OutHitProxies) override;
-	ENGINE_API virtual HHitProxy* CreateHitProxies(UPrimitiveComponent* Component,TArray<TRefCountPtr<HHitProxy> >& OutHitProxies) override;
+	UE_API virtual HHitProxy* CreateHitProxies(IPrimitiveComponent* Component,TArray<TRefCountPtr<HHitProxy> >& OutHitProxies) override;
+	UE_API virtual HHitProxy* CreateHitProxies(UPrimitiveComponent* Component,TArray<TRefCountPtr<HHitProxy> >& OutHitProxies) override;
 
-	ENGINE_API virtual bool GetInstanceDrawDistanceMinMax(FVector2f& OutDistanceMinMax) const override;
-	ENGINE_API virtual bool GetInstancingFadeOutParams(FVector2f& OutInstancingFadeOutParams) const override;
+	UE_API virtual bool GetInstanceDrawDistanceMinMax(FVector2f& OutDistanceMinMax) const override;
+	UE_API virtual bool GetInstancingFadeOutParams(FVector2f& OutInstancingFadeOutParams) const override;
 
-	ENGINE_API virtual float GetLodScreenSizeScale() const override;
-	ENGINE_API virtual float GetGpuLodInstanceRadius() const override;
-	ENGINE_API virtual FInstanceDataUpdateTaskInfo *GetInstanceDataUpdateTaskInfo() const override;
+	UE_API virtual float GetLodScreenSizeScale() const override;
+	UE_API virtual float GetGpuLodInstanceRadius() const override;
+	UE_API virtual FInstanceDataUpdateTaskInfo *GetInstanceDataUpdateTaskInfo() const override;
 
 	virtual bool IsDetailMesh() const override { return true; }
 
-	ENGINE_API virtual void SetInstanceCullDistance_RenderThread(float StartCullDistance, float EndCullDistance) override;
+	UE_API virtual void SetInstanceCullDistance_RenderThread(float StartCullDistance, float EndCullDistance) override;
 
-	ENGINE_API virtual void GetPreSkinnedLocalBounds(FBoxSphereBounds& OutBounds) const override;
+	UE_API virtual void GetPreSkinnedLocalBounds(FBoxSphereBounds& OutBounds) const override;
 
 protected:
-	ENGINE_API FLocalVertexFactoryInstanceDitherParameters GetInstanceDitherParameters(const FSceneView* View, uint32 InstancedLODRange, uint32 InstancedLODIndex) const;
-	ENGINE_API FVector2f CalcInstancingFadeOutParams() const;
-	ENGINE_API FInstancedStaticMeshVFLooseUniformShaderParametersRef CreateLooseUniformBuffer(const FSceneView* View, uint32 InstancedLODRange, uint32 InstancedLODIndex, EUniformBufferUsage UniformBufferUsage) const;
+	UE_API FLocalVertexFactoryInstanceDitherParameters GetInstanceDitherParameters(const FSceneView* View, uint32 InstancedLODRange, uint32 InstancedLODIndex) const;
+	UE_API FVector2f CalcInstancingFadeOutParams() const;
+	UE_API FInstancedStaticMeshVFLooseUniformShaderParametersRef CreateLooseUniformBuffer(const FSceneView* View, uint32 InstancedLODRange, uint32 InstancedLODIndex, EUniformBufferUsage UniformBufferUsage) const;
 
 	/** Cache of the StaticMesh asset, needed to release SpeedTree resources*/
 	UStaticMesh* StaticMesh;
@@ -328,8 +330,8 @@ protected:
 	float InstanceLODDistanceScale;
 
 #if RHI_RAYTRACING
-	ENGINE_API void SetupRayTracingDynamicInstances(FRHICommandListBase& RHICmdList, int32 NumDynamicInstances, int32 LODIndex);
-	ENGINE_API void ReleaseRayTracingDynamicInstances();
+	UE_API void SetupRayTracingDynamicInstances(FRHICommandListBase& RHICmdList, int32 NumDynamicInstances, int32 LODIndex);
+	UE_API void ReleaseRayTracingDynamicInstances();
 
 	struct FRayTracingDynamicInstanceData
 	{
@@ -343,8 +345,8 @@ protected:
 #endif
 
 	/** Common path for the Get*MeshElement functions */
-	ENGINE_API void SetupInstancedMeshBatch(int32 LODIndex, int32 BatchIndex, FMeshBatch& OutMeshBatch) const;
-	ENGINE_API void SetupRayTracingInstancedMeshBatch(int32 LODIndex, int32 BatchIndex, FMeshBatch& OutMeshBatch) const;
+	UE_API void SetupInstancedMeshBatch(int32 LODIndex, int32 BatchIndex, FMeshBatch& OutMeshBatch) const;
+	UE_API void SetupRayTracingInstancedMeshBatch(int32 LODIndex, int32 BatchIndex, FMeshBatch& OutMeshBatch) const;
 
 	/** Untransformed bounds of the static mesh */
 	FBoxSphereBounds StaticMeshBounds;
@@ -451,7 +453,7 @@ public:
 		return FString("InstancedSMLightingMapping");
 	}
 
-	ENGINE_API virtual void Serialize(FArchive& Ar) override;
+	UE_API virtual void Serialize(FArchive& Ar) override;
 
 private:
 	friend class UInstancedStaticMeshComponent;
@@ -506,3 +508,5 @@ struct FComponentInstancedLightmapData
 	/** List of new components */
 	TArray< FComponentInstanceSharingData > SharingData;
 };
+
+#undef UE_API

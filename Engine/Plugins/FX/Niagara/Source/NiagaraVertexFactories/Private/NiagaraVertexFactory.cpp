@@ -13,7 +13,7 @@ void FNiagaraVertexFactoryShaderParametersBase::Bind(const FShaderParameterMap& 
 }
 
 void FNiagaraVertexFactoryShaderParametersBase::GetElementShaderBindings(
-	const FSceneInterface* Scene,
+	const FRenderSceneInterface* Scene,
 	const FSceneView* View,
 	const FMeshMaterialShader* Shader,
 	const EVertexInputStreamType VertexStreamType,

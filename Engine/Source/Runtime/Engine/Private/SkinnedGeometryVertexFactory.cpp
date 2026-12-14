@@ -10,8 +10,6 @@
 #include "RenderUtils.h"
 #include "PSOPrecache.h"
 
-IMPLEMENT_GLOBAL_SHADER_PARAMETER_STRUCT(FSkinnedGeometryVertexFactoryLooseParameters, "SkinnedGeometryVFLooseParameters");
-
 FSkinnedGeometryVertexFactory::FSkinnedGeometryVertexFactory(
 	ERHIFeatureLevel::Type InFeatureLevel,
 	const char* InDebugName,

@@ -17,6 +17,8 @@
 #include "ScenePrimitiveId.h"
 #include "Templates/RefCounting.h"
 
+#define UE_API ENGINE_API
+
 class AWorldSettings;
 class IAnimBankTransformProvider;
 class IAnimSequenceTransformProvider;
@@ -128,10 +130,10 @@ class FSceneInterface : public FRenderSceneInterface
 {
 public:
 	UE_DEPRECATED(6.0, "A feature level no longer uniquely identifies a shader platform; use the FSceneInterface(EShaderPlatform) constructor.")
-	ENGINE_API FSceneInterface(ERHIFeatureLevel::Type InFeatureLevel);
+	UE_API FSceneInterface(ERHIFeatureLevel::Type InFeatureLevel);
 
 	/** Constructs the scene with an explicit shader platform; feature level is derived from it. */
-	ENGINE_API FSceneInterface(EShaderPlatform InShaderPlatform);
+	UE_API FSceneInterface(EShaderPlatform InShaderPlatform);
 
 	// FSceneInterface interface
 
@@ -158,7 +160,7 @@ public:
 	 * Runs the update in its own graph builder and SceneData sync scope; a renderer override can widen what the scope does.
 	 * Time is the game time of the tick the update belongs to; without one, time-driven work estimates it from the previous update.
 	 */
-	ENGINE_API virtual void UpdateAllPrimitiveSceneInfos(FRHICommandListImmediate& RHICmdList, const FGameTime* Time = nullptr);
+	UE_API virtual void UpdateAllPrimitiveSceneInfos(FRHICommandListImmediate& RHICmdList, const FGameTime* Time = nullptr);
 
 	// A primitive's updates (transform, instances, custom data, culling distances, attachment, distance field) are written to the
 	// primitive state stream: see UE::StateStream::Primitive in StateStream/StateStreamPrimitiveUtils.h.
@@ -191,29 +193,29 @@ public:
 	 * @param Component - component to add
 	 */
 	UE_DEPRECATED(6.0, "Decals are scene primitives now, UDecalComponent adds its primitive itself (UDecalComponent::AddDecalPrimitive).")
-	ENGINE_API virtual void AddDecal(UDecalComponent* Component);
+	UE_API virtual void AddDecal(UDecalComponent* Component);
 	/** 
 	 * Removes a decal component from the scene
 	 * 
 	 * @param Component - component to remove
 	 */
 	UE_DEPRECATED(6.0, "Decals are scene primitives now, UDecalComponent removes its primitive itself (UDecalComponent::RemoveDecalPrimitive).")
-	ENGINE_API virtual void RemoveDecal(UDecalComponent* Component);
+	UE_API virtual void RemoveDecal(UDecalComponent* Component);
 	/** 
 	 * Updates the transform of a decal which has already been added to the scene. 
 	 *
 	 * @param Decal - Decal component to update
 	 */
 	UE_DEPRECATED(6.0, "Decals are scene primitives now, use UDecalComponent::UpdateDecalPrimitiveTransform.")
-	ENGINE_API virtual void UpdateDecalTransform(UDecalComponent* Component);
+	UE_API virtual void UpdateDecalTransform(UDecalComponent* Component);
 	UE_DEPRECATED(6.0, "Decals are scene primitives now, use UDecalComponent::SetFadeOut or UpdateDecalPrimitiveValues.")
-	ENGINE_API virtual void UpdateDecalFadeOutTime(UDecalComponent* Component);
+	UE_API virtual void UpdateDecalFadeOutTime(UDecalComponent* Component);
 	UE_DEPRECATED(6.0, "Decals are scene primitives now, use UDecalComponent::SetFadeIn or UpdateDecalPrimitiveValues.")
-	ENGINE_API virtual void UpdateDecalFadeInTime(UDecalComponent* Component);
+	UE_API virtual void UpdateDecalFadeInTime(UDecalComponent* Component);
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	/** Draws nothing. Only deletes the proxies of FDeferredDecalUpdateParams::EOperationType::RemoveFromSceneAndDelete operations. */
 	UE_DEPRECATED(6.0, "Decals are scene primitives now and this call draws nothing, add an FDecalSceneProxy with AddPrimitive(FPrimitiveSceneDesc*) instead.")
-	ENGINE_API virtual void BatchUpdateDecals(TArray<FDeferredDecalUpdateParams>&& UpdateParams);
+	UE_API virtual void BatchUpdateDecals(TArray<FDeferredDecalUpdateParams>&& UpdateParams);
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	/** Adds a reflection capture to the scene. */
@@ -451,12 +453,6 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	/** Ticks the SpeedTree wind object and updates the uniform buffer. */
 	virtual void UpdateSpeedTreeWind(double CurrentTime) = 0;
 
-	/** 
-	 * Looks up the SpeedTree uniform buffer for the passed in vertex factory.
-	 * @param VertexFactory - The vertex factory registered for SpeedTree.
-	 */
-	virtual FRHIUniformBuffer* GetSpeedTreeUniformBuffer(const FVertexFactory* VertexFactory) const = 0;
-
 	// FPrimtiveDesc version for primitive/light scene interactions
 	virtual void AddPrimitive(FPrimitiveSceneDesc* Primitive) = 0;
 	virtual void ReleasePrimitive(FPrimitiveSceneDesc* Primitive) = 0;
@@ -499,7 +495,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	virtual class UWorld* GetWorld() const = 0;
 
 	/** The time of the world's current tick, or the time since application start when the scene has no world. Game thread only. */
-	ENGINE_API FGameTime GetTickTime() const;
+	UE_API FGameTime GetTickTime() const;
 	
 	/**
 	 * Return the scene to be used for rendering. Note that this can return null if rendering has
@@ -583,9 +579,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 	virtual void UpdateEarlyZPassMode() {}
 
-	EShaderPlatform GetShaderPlatform() const { return ShaderPlatform; }
-
-	static ENGINE_API EShadingPath GetShadingPath(ERHIFeatureLevel::Type InFeatureLevel);
+	static UE_API EShadingPath GetShadingPath(ERHIFeatureLevel::Type InFeatureLevel);
 
 	EShadingPath GetShadingPath() const
 	{
@@ -671,12 +665,9 @@ protected:
 	/**
 	 * Note: the InScenePrimitiveDataEngineImpl must have a lifetime that is >= that of the scene interface (intended use is a derived member in e.g., FScene).
 	 */
-	ENGINE_API void InitializeScenePrimitiveDataEngineImpl(const FScenePrimitiveDataEngine* InScenePrimitiveDataEngineImpl);
+	UE_API void InitializeScenePrimitiveDataEngineImpl(const FScenePrimitiveDataEngine* InScenePrimitiveDataEngineImpl);
 
 	virtual ~FSceneInterface() = default;
-
-	/** The shader platform this scene was created with */
-	EShaderPlatform ShaderPlatform;
 
 	friend class FSceneViewStateReference;
 
@@ -686,4 +677,6 @@ private:
 };
 
 /** Allocates the no-op scene used wherever there is nothing to render: dedicated servers, commandlets and null-RHI processes. */
-ENGINE_API FSceneInterface* CreateNullScene(UWorld* World, bool bCreateFXSystem);
+UE_API FSceneInterface* CreateNullScene(UWorld* World, bool bCreateFXSystem);
+
+#undef UE_API

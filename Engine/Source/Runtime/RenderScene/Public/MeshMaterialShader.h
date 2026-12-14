@@ -15,7 +15,6 @@
 
 class FPrimitiveSceneProxy;
 class FRenderSceneInterface;
-class FSceneInterface;
 class FSceneView;
 struct FMeshBatch;
 struct FMeshBatchElement;
@@ -47,7 +46,7 @@ public:
 /** Base class of all shaders that need material and vertex factory parameters. */
 class FMeshMaterialShader : public FMaterialShader
 {
-	DECLARE_EXPORTED_TYPE_LAYOUT(FMeshMaterialShader, RENDERSCENE_API, NonVirtual);
+	DECLARE_EXPORTED_TYPE_LAYOUT(FMeshMaterialShader, UE_API, NonVirtual);
 public:
 	using FPermutationParameters = FMeshMaterialShaderPermutationParameters;
 	using ShaderMetaType = FMeshMaterialShaderType;
@@ -68,7 +67,7 @@ public:
 	/** Scene is passed on to the vertex factory's parameters. */
 	UE_API void GetElementShaderBindings(
 		const FShaderMapPointerTable& PointerTable,
-		const FSceneInterface* Scene, 
+		const FRenderSceneInterface* Scene, 
 		const FSceneView* ViewIfDynamicMeshCommand, 
 		const FVertexFactory* VertexFactory,
 		const EVertexInputStreamType InputStreamType,
@@ -82,7 +81,7 @@ public:
 
 	template<typename ShaderType, typename PointerTableType, typename ShaderElementDataType>
 	static inline void GetElementShaderBindings(const TShaderRefBase<ShaderType, PointerTableType>& Shader,
-		const FSceneInterface* Scene,
+		const FRenderSceneInterface* Scene,
 		const FSceneView* ViewIfDynamicMeshCommand,
 		const FVertexFactory* VertexFactory,
 		const EVertexInputStreamType InputStreamType,

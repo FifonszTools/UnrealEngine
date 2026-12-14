@@ -5519,7 +5519,7 @@ void UInstancedStaticMeshComponent::InitializeInstancingRandomSeed(const bool bA
 }
 
 void FInstancedStaticMeshVertexFactoryShaderParameters::GetElementShaderBindings(
-	const class FSceneInterface* Scene,
+	const class FRenderSceneInterface* Scene,
 	const FSceneView* View,
 	const FMeshMaterialShader* Shader,
 	const EVertexInputStreamType InputStreamType,

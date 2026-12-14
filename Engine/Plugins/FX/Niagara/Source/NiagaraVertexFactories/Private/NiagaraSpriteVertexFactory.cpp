@@ -23,7 +23,7 @@ public:
 	}
 
 	void GetElementShaderBindings(
-		const FSceneInterface* Scene,
+		const FRenderSceneInterface* Scene,
 		const FSceneView* View,
 		const FMeshMaterialShader* Shader,
 		const EVertexInputStreamType VertexStreamType,
@@ -48,7 +48,7 @@ class FNiagaraSpriteVertexFactoryShaderParametersPS : public FNiagaraVertexFacto
 	DECLARE_TYPE_LAYOUT(FNiagaraSpriteVertexFactoryShaderParametersPS, NonVirtual);
 public:
 	void GetElementShaderBindings(
-		const FSceneInterface* Scene,
+		const FRenderSceneInterface* Scene,
 		const FSceneView* View,
 		const FMeshMaterialShader* Shader,
 		const EVertexInputStreamType InputStreamType,

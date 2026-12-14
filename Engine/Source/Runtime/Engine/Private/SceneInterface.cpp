@@ -18,15 +18,13 @@
 
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 FSceneInterface::FSceneInterface(ERHIFeatureLevel::Type InFeatureLevel)
-	: FRenderSceneInterface(InFeatureLevel)
-	, ShaderPlatform(GShaderPlatformForFeatureLevel[InFeatureLevel])
+	: FRenderSceneInterface(InFeatureLevel, GShaderPlatformForFeatureLevel[InFeatureLevel])
 {
 }
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
 
 FSceneInterface::FSceneInterface(EShaderPlatform InShaderPlatform)
-	: FRenderSceneInterface(GetMaxSupportedFeatureLevel(InShaderPlatform))
-	, ShaderPlatform(InShaderPlatform)
+	: FRenderSceneInterface(GetMaxSupportedFeatureLevel(InShaderPlatform), InShaderPlatform)
 {
 }
 

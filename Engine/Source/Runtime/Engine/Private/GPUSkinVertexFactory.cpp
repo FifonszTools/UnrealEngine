@@ -1151,7 +1151,7 @@ class FGPUSkinVertexFactoryShaderParameters : public FVertexFactoryShaderParamet
 	DECLARE_TYPE_LAYOUT(FGPUSkinVertexFactoryShaderParameters, NonVirtual);
 public:
 	void GetElementShaderBindings(
-		const FSceneInterface* Scene,
+		const FRenderSceneInterface* Scene,
 		const FSceneView* View,
 		const FMeshMaterialShader* Shader,
 		const EVertexInputStreamType InputStreamType,
@@ -1200,7 +1200,7 @@ class TGPUSkinAPEXClothVertexFactoryShaderParameters : public FVertexFactoryShad
 	DECLARE_TYPE_LAYOUT(TGPUSkinAPEXClothVertexFactoryShaderParameters, NonVirtual);
 public:
 	void GetElementShaderBindings(
-		const FSceneInterface* Scene,
+		const FRenderSceneInterface* Scene,
 		const FSceneView* View,
 		const FMeshMaterialShader* Shader,
 		const EVertexInputStreamType InputStreamType,

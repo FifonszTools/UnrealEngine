@@ -20,7 +20,10 @@
 
 #include "CoreMinimal.h"
 #include "ShaderParameters.h"
+#include "SpeedTreeUniformParameters.h"
 #include "UniformBuffer.h"
+
+#define UE_API ENGINE_API
 
 ///////////////////////////////////////////////////////////////////////  
 // class FSpeedTreeWind
@@ -155,7 +158,7 @@ public:
 
 	struct SBranchWindLevel
 	{
-		ENGINE_API	SBranchWindLevel();
+		UE_API	SBranchWindLevel();
 
 		float		m_afDistance[NUM_WIND_POINTS_IN_CURVE];
 		float		m_afDirectionAdherence[NUM_WIND_POINTS_IN_CURVE];
@@ -167,7 +170,7 @@ public:
 
 	struct SWindGroup
 	{
-		ENGINE_API	SWindGroup();
+		UE_API	SWindGroup();
 
 		float		m_afRippleDistance[NUM_WIND_POINTS_IN_CURVE];
 		float		m_afTumbleFlip[NUM_WIND_POINTS_IN_CURVE];
@@ -184,7 +187,7 @@ public:
 
 	struct SParams
 	{
-		ENGINE_API			SParams();
+		UE_API			SParams();
 
 		// settings
 		float				m_fStrengthResponse;
@@ -236,35 +239,35 @@ public:
 		float				m_fGustFallScalar;
 	};
 
-	ENGINE_API									FSpeedTreeWind();
+	UE_API									FSpeedTreeWind();
 
 	// settings
-	ENGINE_API	void							SetParams(const FSpeedTreeWind::SParams& sParams);	// this should be called infrequently and never when trees that use it are visible
-	ENGINE_API	const FSpeedTreeWind::SParams&	GetParams(void) const;
-	ENGINE_API	void							SetStrength(float fStrength);						// use this function to set a new desired strength (it will reach that strength smoothly)
-	ENGINE_API	void							SetDirection(const FVector& vDir);					// use this function to set a new desired direction (it will reach that direction smoothly)
+	UE_API	void							SetParams(const FSpeedTreeWind::SParams& sParams);	// this should be called infrequently and never when trees that use it are visible
+	UE_API	const FSpeedTreeWind::SParams&	GetParams(void) const;
+	UE_API	void							SetStrength(float fStrength);						// use this function to set a new desired strength (it will reach that strength smoothly)
+	UE_API	void							SetDirection(const FVector& vDir);					// use this function to set a new desired direction (it will reach that direction smoothly)
 
 	//instantly set gust min/max.   Trees will pop if visible.  Don't call during gameplay while trees are visible.
-	ENGINE_API	void							SetGustMin(float InGustMin);
-	ENGINE_API	void							SetGustMax(float InGustMax);
+	UE_API	void							SetGustMin(float InGustMin);
+	UE_API	void							SetGustMax(float InGustMax);
 
-	ENGINE_API	void							SetInitDirection(const FVector& vDir);				// use this function to set a starting direction, once
-	ENGINE_API	void							EnableGusting(bool bEnabled);
-	ENGINE_API	void							SetGustFrequency(float fGustFreq);
-	ENGINE_API	void							Scale(float fScalar);
+	UE_API	void							SetInitDirection(const FVector& vDir);				// use this function to set a starting direction, once
+	UE_API	void							EnableGusting(bool bEnabled);
+	UE_API	void							SetGustFrequency(float fGustFreq);
+	UE_API	void							Scale(float fScalar);
 
 	// tree-specific values
-	ENGINE_API	void							SetTreeValues(const FVector& vBranchAnchor, float fMaxBranchLength);
-	ENGINE_API	const float*					GetBranchAnchor(void) const;
-	ENGINE_API	float							GetMaxBranchLength(void) const;
+	UE_API	void							SetTreeValues(const FVector& vBranchAnchor, float fMaxBranchLength);
+	UE_API	const float*					GetBranchAnchor(void) const;
+	UE_API	float							GetMaxBranchLength(void) const;
 
 	// shader options
-	ENGINE_API	void							SetOption(EOptions eOption, bool bState);
-	ENGINE_API	bool							IsOptionEnabled(EOptions eOption) const;
+	UE_API	void							SetOption(EOptions eOption, bool bState);
+	UE_API	bool							IsOptionEnabled(EOptions eOption) const;
 		
 	// animation
-	ENGINE_API	void							Advance(bool bEnabled, double fTime);				// called every frame to 'tick' the wind
-	ENGINE_API	const float*					GetShaderTable(void) const;
+	UE_API	void							Advance(bool bEnabled, double fTime);				// called every frame to 'tick' the wind
+	UE_API	const float*					GetShaderTable(void) const;
 
 	friend		FArchive&						operator<<(FArchive& Ar, FSpeedTreeWind& Wind);
 
@@ -326,49 +329,4 @@ protected:
 	MS_ALIGN(16)	float		m_afShaderTable[NUM_SHADER_VALUES * 2] GCC_ALIGN(16);
 };
 
-
-/**
- * Uniform buffer setup for SpeedTrees.
- */
-
-BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FSpeedTreeUniformParameters, ENGINE_API)
-	SHADER_PARAMETER(FVector4f, WindVector)
-	SHADER_PARAMETER(FVector4f, WindGlobal)
-	SHADER_PARAMETER(FVector4f, WindBranch)
-	SHADER_PARAMETER(FVector4f, WindBranchTwitch)
-	SHADER_PARAMETER(FVector4f, WindBranchWhip)
-	SHADER_PARAMETER(FVector4f, WindBranchAnchor)
-	SHADER_PARAMETER(FVector4f, WindBranchAdherences)
-	SHADER_PARAMETER(FVector4f, WindTurbulences)
-	SHADER_PARAMETER(FVector4f, WindLeaf1Ripple)
-	SHADER_PARAMETER(FVector4f, WindLeaf1Tumble)
-	SHADER_PARAMETER(FVector4f, WindLeaf1Twitch)
-	SHADER_PARAMETER(FVector4f, WindLeaf2Ripple)
-	SHADER_PARAMETER(FVector4f, WindLeaf2Tumble)
-	SHADER_PARAMETER(FVector4f, WindLeaf2Twitch)
-	SHADER_PARAMETER(FVector4f, WindFrondRipple)
-	SHADER_PARAMETER(FVector4f, WindRollingBranch)
-	SHADER_PARAMETER(FVector4f, WindRollingLeafAndDirection)
-	SHADER_PARAMETER(FVector4f, WindRollingNoise)
-	SHADER_PARAMETER(FVector4f, WindAnimation)
-	// Straight copy of the previous members for last frame's values
-	SHADER_PARAMETER(FVector4f, PrevWindVector)
-	SHADER_PARAMETER(FVector4f, PrevWindGlobal)
-	SHADER_PARAMETER(FVector4f, PrevWindBranch)
-	SHADER_PARAMETER(FVector4f, PrevWindBranchTwitch)
-	SHADER_PARAMETER(FVector4f, PrevWindBranchWhip)
-	SHADER_PARAMETER(FVector4f, PrevWindBranchAnchor)
-	SHADER_PARAMETER(FVector4f, PrevWindBranchAdherences)
-	SHADER_PARAMETER(FVector4f, PrevWindTurbulences)
-	SHADER_PARAMETER(FVector4f, PrevWindLeaf1Ripple)
-	SHADER_PARAMETER(FVector4f, PrevWindLeaf1Tumble)
-	SHADER_PARAMETER(FVector4f, PrevWindLeaf1Twitch)
-	SHADER_PARAMETER(FVector4f, PrevWindLeaf2Ripple)
-	SHADER_PARAMETER(FVector4f, PrevWindLeaf2Tumble)
-	SHADER_PARAMETER(FVector4f, PrevWindLeaf2Twitch)
-	SHADER_PARAMETER(FVector4f, PrevWindFrondRipple)
-	SHADER_PARAMETER(FVector4f, PrevWindRollingBranch)
-	SHADER_PARAMETER(FVector4f, PrevWindRollingLeafAndDirection)
-	SHADER_PARAMETER(FVector4f, PrevWindRollingNoise)
-	SHADER_PARAMETER(FVector4f, PrevWindAnimation)
-END_GLOBAL_SHADER_PARAMETER_STRUCT()
+#undef UE_API

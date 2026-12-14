@@ -35,6 +35,8 @@
 
 #include <atomic>
 
+#define UE_API RENDERCORE_API
+
 class FCbFieldView;
 class FCbWriter;
 class FMaterial;
@@ -67,7 +69,7 @@ struct FVertexInputStream
 		void* Pointer;
 	};
 
-	RENDERCORE_API void SetOnRHICommandList(FRHICommandList& RHICmdList) const;
+	UE_API void SetOnRHICommandList(FRHICommandList& RHICmdList) const;
 
 	FVertexInputStream() :
 		StreamIndex(0),
@@ -179,7 +181,7 @@ ENUM_CLASS_FLAGS(EVertexFactoryFlags);
  */
 class FVertexFactoryShaderParameters
 {
-	DECLARE_EXPORTED_TYPE_LAYOUT(FVertexFactoryShaderParameters, RENDERCORE_API, NonVirtual);
+	DECLARE_EXPORTED_TYPE_LAYOUT(FVertexFactoryShaderParameters, UE_API, NonVirtual);
 public:
 	void Bind(const class FShaderParameterMap& ParameterMap) {}
 
@@ -188,7 +190,7 @@ public:
 	 * View can be null when caching mesh draw commands (only for supported vertex factories)
 	 */
 	void GetElementShaderBindings(
-		const class FSceneInterface* Scene,
+		const class FRenderSceneInterface* Scene,
 		const class FSceneView* View,
 		const class FMeshMaterialShader* Shader,
 		const EVertexInputStreamType InputStreamType,
@@ -211,7 +213,7 @@ struct TVertexFactoryParameterTraits
 	
 	static void GetElementShaderBindings(
 		const FVertexFactoryShaderParameters* Parameters,
-		const class FSceneInterface* Scene,
+		const class FRenderSceneInterface* Scene,
 		const class FSceneView* View,
 		const class FMeshMaterialShader* Shader,
 		const EVertexInputStreamType InputStreamType,
@@ -229,7 +231,7 @@ struct TVertexFactoryParameterTraits
 		static FVertexFactoryShaderParameters* Create(const class FShaderParameterMap& ParameterMap) { ParameterClass* Result = new ParameterClass(); Result->Bind(ParameterMap); return Result; } \
 		static void GetElementShaderBindings( \
 			const FVertexFactoryShaderParameters* Parameters, \
-			const class FSceneInterface* Scene, \
+			const class FRenderSceneInterface* Scene, \
 			const class FSceneView* View, \
 			const class FMeshMaterialShader* Shader, \
 			const EVertexInputStreamType InputStreamType, \
@@ -286,7 +288,7 @@ static FVertexFactoryShaderParameters* ConstructVertexFactoryParameters(EShaderF
 
 template<typename VertexFactoryType>
 static void GetVertexFactoryParametersElementShaderBindings(EShaderFrequency ShaderFrequency, const FVertexFactoryShaderParameters* Parameters,
-	const class FSceneInterface* Scene,
+	const class FRenderSceneInterface* Scene,
 	const class FSceneView* View,
 	const class FMeshMaterialShader* Shader,
 	const EVertexInputStreamType InputStreamType,
@@ -323,7 +325,7 @@ public:
 	typedef const FTypeLayoutDesc* (*GetParameterTypeLayoutType)(EShaderFrequency ShaderFrequency);
 	typedef void (*GetParameterTypeElementShaderBindingsType)(EShaderFrequency ShaderFrequency,
 		const FVertexFactoryShaderParameters* Parameters,
-		const class FSceneInterface* Scene,
+		const class FRenderSceneInterface* Scene,
 		const class FSceneView* View,
 		const class FMeshMaterialShader* Shader,
 		const EVertexInputStreamType InputStreamType,
@@ -345,19 +347,19 @@ public:
 	/**
 	 * @return The global shader factory list.
 	 */
-	static RENDERCORE_API TLinkedList<FVertexFactoryType*>*& GetTypeList();
+	static UE_API TLinkedList<FVertexFactoryType*>*& GetTypeList();
 
-	static RENDERCORE_API const TArray<FVertexFactoryType*>& GetSortedMaterialTypes();
+	static UE_API const TArray<FVertexFactoryType*>& GetSortedMaterialTypes();
 
 	/**
 	 * Finds a FVertexFactoryType by name.
 	 */
-	static RENDERCORE_API FVertexFactoryType* GetVFByName(const FHashedName& VFName);
+	static UE_API FVertexFactoryType* GetVFByName(const FHashedName& VFName);
 
 	/** Initialize FVertexFactoryType static members, this must be called before any VF types are created. */
 	static void Initialize(const TMap<FString, TArray<const TCHAR*> >& ShaderFileToUniformBufferVariables);
 
-	RENDERCORE_API FVertexFactoryType(
+	UE_API FVertexFactoryType(
 		const TCHAR* InName,
 		const TCHAR* InShaderFilename,
 		EVertexFactoryFlags InFlags,
@@ -372,7 +374,7 @@ public:
 #endif // WITH_EDITOR
 		);
 
-	RENDERCORE_API virtual ~FVertexFactoryType();
+	UE_API virtual ~FVertexFactoryType();
 
 	// Accessors.
 	const TCHAR* GetName() const { return Name; }
@@ -385,7 +387,7 @@ public:
 	const FTypeLayoutDesc* GetShaderParameterLayout(EShaderFrequency ShaderFrequency) const { return (*GetParameterTypeLayout)(ShaderFrequency); }
 	void GetShaderParameterElementShaderBindings(EShaderFrequency ShaderFrequency,
 		const FVertexFactoryShaderParameters* Parameters,
-		const class FSceneInterface* Scene,
+		const class FRenderSceneInterface* Scene,
 		const class FSceneView* View,
 		const class FMeshMaterialShader* Shader,
 		const EVertexInputStreamType InputStreamType,
@@ -439,9 +441,9 @@ public:
 	}
 
 	// GPU Scene vertex factories bind a PrimitiveId stream unless the platform reads primitive data through a uniform buffer view.
-	RENDERCORE_API bool UsesPrimitiveIdStream(FStaticShaderPlatform InShaderPlatform) const;
+	UE_API bool UsesPrimitiveIdStream(FStaticShaderPlatform InShaderPlatform) const;
 
-	static RENDERCORE_API bool CheckManualVertexFetchSupport(ERHIFeatureLevel::Type InFeatureLevel);
+	static UE_API bool CheckManualVertexFetchSupport(ERHIFeatureLevel::Type InFeatureLevel);
 
 	// Hash function.
 	friend uint32 GetTypeHash(const FVertexFactoryType* Type)
@@ -450,7 +452,7 @@ public:
 	}
 
 	/** Calculates a Hash based on this vertex factory type's source code and includes */
-	RENDERCORE_API const FShaderHash& GetSourceHash(EShaderPlatform ShaderPlatform) const;
+	UE_API const FShaderHash& GetSourceHash(EShaderPlatform ShaderPlatform) const;
 
 	/**
 	 * Should we cache the material's shadertype on this platform with this vertex factory? 
@@ -465,7 +467,7 @@ public:
 	* Calls the function ptr for the shader type on the given environment
 	* @param Environment - shader compile environment to modify
 	*/
-	RENDERCORE_API void ModifyCompilationEnvironment(const FVertexFactoryShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment) const;
+	UE_API void ModifyCompilationEnvironment(const FVertexFactoryShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment) const;
 
 	void ValidateCompiledResult(EShaderPlatform Platform, const FShaderParameterMap& ParameterMap, TArray<FString>& OutErrors) const
 	{
@@ -473,18 +475,18 @@ public:
 	}
 
 	/** Adds include statements for uniform buffers that this shader type references, and builds a prefix for the shader file with the include statements. */
-	RENDERCORE_API void AddUniformBufferIncludesToEnvironment(FShaderCompilerEnvironment& OutEnvironment, EShaderPlatform Platform) const;
+	UE_API void AddUniformBufferIncludesToEnvironment(FShaderCompilerEnvironment& OutEnvironment, EShaderPlatform Platform) const;
 
 	const TSet<const FShaderParametersMetadata*>& GetReferencedUniformBuffers() const
 	{
 		return ReferencedUniformBuffers;
 	}
 
-	RENDERCORE_API void UpdateReferencedUniformBufferNames(const TMap<FString, TArray<const TCHAR*>>& ShaderFileToUniformBufferVariables);
+	UE_API void UpdateReferencedUniformBufferNames(const TMap<FString, TArray<const TCHAR*>>& ShaderFileToUniformBufferVariables);
 #endif // WITH_EDITOR
 
 private:
-	static RENDERCORE_API uint32 NumVertexFactories;
+	static UE_API uint32 NumVertexFactories;
 
 	/** Tracks whether engine vertex factory initialization has occurred */
 	static bool bVertexFactoriesInitialized;
@@ -526,13 +528,13 @@ private:
 /**
  * Serializes a reference to a vertex factory type.
  */
-extern RENDERCORE_API FArchive& operator<<(FArchive& Ar,FVertexFactoryType*& TypeRef);
+extern UE_API FArchive& operator<<(FArchive& Ar,FVertexFactoryType*& TypeRef);
 
 /**
  * Find the vertex factory type with the given name.
  * @return NULL if no vertex factory type matched, otherwise a vertex factory type with a matching name.
  */
-extern RENDERCORE_API FVertexFactoryType* FindVertexFactoryType(const FHashedName& TypeName);
+extern UE_API FVertexFactoryType* FindVertexFactoryType(const FHashedName& TypeName);
 
 /**
  * A macro for declaring a new vertex factory type, for use in the vertex factory class's definition body.
@@ -614,19 +616,19 @@ public:
 	}
 
 	/** Call GetShaderFileHash to get the cached value for the filename's hash in the current process. */
-	RENDERCORE_API void RefreshCachedSourceHash(EShaderPlatform ShaderPlatform);
+	UE_API void RefreshCachedSourceHash(EShaderPlatform ShaderPlatform);
 
 private:
 #if WITH_EDITOR
 	// Compact binary API with hidden friend operator<<
-	RENDERCORE_API void Save(FCbWriter& Writer) const;
+	UE_API void Save(FCbWriter& Writer) const;
 	bool TryLoad(FCbFieldView Field);
 	friend inline FCbWriter& operator<<(FCbWriter& Writer, const FVertexFactoryTypeDependency& Value)
 	{
 		Value.Save(Writer);
 		return Writer;
 	}
-	friend RENDERCORE_API bool LoadFromCompactBinary(FCbFieldView Field, FVertexFactoryTypeDependency& OutValue);
+	friend UE_API bool LoadFromCompactBinary(FCbFieldView Field, FVertexFactoryTypeDependency& OutValue);
 #endif
 };
 
@@ -662,7 +664,7 @@ public:
 		}
 	}
 
-	RENDERCORE_API virtual ~FVertexFactory();
+	UE_API virtual ~FVertexFactory();
 
 	// Expose these protected getters.
 	using FRenderResource::GetFeatureLevel;
@@ -670,9 +672,9 @@ public:
 
 	virtual FVertexFactoryType* GetType() const { return nullptr; }
 
-	RENDERCORE_API void GetStreams(ERHIFeatureLevel::Type InFeatureLevel, EVertexInputStreamType VertexStreamType, FVertexInputStreamArray& OutVertexStreams) const;
+	UE_API void GetStreams(ERHIFeatureLevel::Type InFeatureLevel, EVertexInputStreamType VertexStreamType, FVertexInputStreamArray& OutVertexStreams) const;
 
-	RENDERCORE_API void OffsetInstanceStreams(uint32 InstanceOffset, EVertexInputStreamType VertexStreamType, FVertexInputStreamArray& VertexStreams) const;
+	UE_API void OffsetInstanceStreams(uint32 InstanceOffset, EVertexInputStreamType VertexStreamType, FVertexInputStreamArray& VertexStreams) const;
 
 	/**
 	* Can be overridden by FVertexFactory subclasses to modify their compile environment just before compilation occurs.
@@ -690,7 +692,7 @@ public:
 	static void GetPSOPrecacheVertexFetchElements(EShaderPlatform ShaderPlatform, EVertexInputStreamType VertexInputStreamType, FVertexDeclarationElementList& Elements) { checkNoEntry(); }
 
 	// FRenderResource interface.
-	RENDERCORE_API virtual void ReleaseRHI() override;
+	UE_API virtual void ReleaseRHI() override;
 
 	// Accessors.
 	FVertexDeclarationRHIRef& GetDeclaration() { return Declaration; }
@@ -760,10 +762,10 @@ protected:
 		PrimitiveIdStreamIndex[(int32)InputStreamType] = static_cast<int8>(StreamIndex);
 	}
 	
-	RENDERCORE_API bool AddPrimitiveIdStreamElement(EVertexInputStreamType InputStreamType, FVertexDeclarationElementList& Elements, uint8 AttributeIndex);
+	UE_API bool AddPrimitiveIdStreamElement(EVertexInputStreamType InputStreamType, FVertexDeclarationElementList& Elements, uint8 AttributeIndex);
 
 	UE_DEPRECATED(5.9, "This method will be removed. Please use AddPrimitiveIdStreamElement without AttributeIndex_Mobile argument")
-	RENDERCORE_API bool AddPrimitiveIdStreamElement(EVertexInputStreamType InputStreamType, FVertexDeclarationElementList& Elements, uint8 AttributeIndex, uint8 AttributeIndex_Mobile);
+	UE_API bool AddPrimitiveIdStreamElement(EVertexInputStreamType InputStreamType, FVertexDeclarationElementList& Elements, uint8 AttributeIndex, uint8 AttributeIndex_Mobile);
 	
 	/**
 	 * Creates a vertex element for a vertex stream components.  Adds a unique stream index for the vertex buffer used by the component.
@@ -783,13 +785,13 @@ protected:
 	 * @param AttributeIndex - The attribute index to which the stream component is bound.
 	 * @return The vertex element which corresponds to Component.
 	 */
-	RENDERCORE_API FVertexElement AccessStreamComponent(const FVertexStreamComponent& Component, uint8 AttributeIndex, EVertexInputStreamType InputStreamType);
+	UE_API FVertexElement AccessStreamComponent(const FVertexStreamComponent& Component, uint8 AttributeIndex, EVertexInputStreamType InputStreamType);
 	
 	/**
 	* Initializes the vertex declaration.
 	* @param Elements - The elements of the vertex declaration.
 		*/
-	RENDERCORE_API void InitDeclaration(const FVertexDeclarationElementList& Elements, EVertexInputStreamType StreamType = EVertexInputStreamType::Default);
+	UE_API void InitDeclaration(const FVertexDeclarationElementList& Elements, EVertexInputStreamType StreamType = EVertexInputStreamType::Default);
 
 public:
 
@@ -893,4 +895,6 @@ public:
 	FShaderResourceViewRHIRef VertexBufferSRV;
 };
 
-extern RENDERCORE_API TGlobalResource<FPrimitiveIdDummyBuffer> GPrimitiveIdDummy;
+extern UE_API TGlobalResource<FPrimitiveIdDummyBuffer> GPrimitiveIdDummy;
+
+#undef UE_API

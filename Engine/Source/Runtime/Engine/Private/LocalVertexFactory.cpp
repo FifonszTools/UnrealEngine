@@ -9,19 +9,20 @@
 #include "SkinningCacheDefinitions.h"
 #include "MeshBatch.h"
 #include "MeshDrawShaderBindings.h"
-#include "SpeedTreeWind.h"
+#include "SpeedTreeUniformParameters.h"
 #include "Rendering/ColorVertexBuffer.h"
 #include "MaterialDomain.h"
 #include "Materials/MaterialInterface.h"
 #include "MeshMaterialShader.h"
 #include "PrimitiveUniformShaderParameters.h"
 #include "ProfilingDebugging/LoadTimeTracker.h"
-#include "GPUSkinVertexFactory.h"
+#include "RenderSceneInterface.h"
 #include "RenderUtils.h"
-#include "SceneInterface.h"
 
 IMPLEMENT_TYPE_LAYOUT(FLocalVertexFactoryShaderParametersBase);
 IMPLEMENT_TYPE_LAYOUT(FLocalVertexFactoryShaderParameters);
+
+IMPLEMENT_GLOBAL_SHADER_PARAMETER_STRUCT(FSkinnedGeometryVertexFactoryLooseParameters, "SkinnedGeometryVFLooseParameters");
 
 class FSpeedTreeWindNullUniformBuffer : public TUniformBuffer<FSpeedTreeUniformParameters>
 {
@@ -157,7 +158,7 @@ TUniformBufferRef<FLocalVertexFactoryUniformShaderParameters> CreateLocalVFUnifo
 }
 
 void FLocalVertexFactoryShaderParametersBase::GetElementShaderBindingsBase(
-	const FSceneInterface* Scene,
+	const FRenderSceneInterface* Scene,
 	const FSceneView* View,
 	const FMeshMaterialShader* Shader, 
 	const EVertexInputStreamType InputStreamType,
@@ -213,7 +214,7 @@ void FLocalVertexFactoryShaderParametersBase::GetElementShaderBindingsBase(
 }
 
 void FLocalVertexFactoryShaderParameters::GetElementShaderBindings(
-	const FSceneInterface* Scene,
+	const FRenderSceneInterface* Scene,
 	const FSceneView* View,
 	const FMeshMaterialShader* Shader,
 	const EVertexInputStreamType InputStreamType,
@@ -230,9 +231,8 @@ void FLocalVertexFactoryShaderParameters::GetElementShaderBindings(
 
 	if (LocalVertexFactory->IsGPUSkinPassThrough())
 	{
-		const FSkinnedGeometryVertexFactory* SkinnedGeometryVF = static_cast<const FSkinnedGeometryVertexFactory*>(LocalVertexFactory);
 		// Bind vertex streams.
-		SkinnedGeometryVF->GetOverrideVertexStreams(VertexStreams);
+		LocalVertexFactory->GetOverrideVertexStreams(VertexStreams);
 
 		if (!VertexFactoryUniformBuffer)
 		{
@@ -240,7 +240,7 @@ void FLocalVertexFactoryShaderParameters::GetElementShaderBindings(
 		}
 
 		ShaderBindings.Add(Shader->GetUniformBufferParameter<FLocalVertexFactoryUniformShaderParameters>(), VertexFactoryUniformBuffer);
-		ShaderBindings.Add(Shader->GetUniformBufferParameter<FSkinnedGeometryVertexFactoryLooseParameters>(), SkinnedGeometryVF->LooseParametersUniformBuffer);
+		ShaderBindings.Add(Shader->GetUniformBufferParameter<FSkinnedGeometryVertexFactoryLooseParameters>(), LocalVertexFactory->GetLooseParametersUniformBuffer());
 	}
 	else
 	{

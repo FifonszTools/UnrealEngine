@@ -34,6 +34,8 @@ LandscapeRender.h: New terrain rendering
 #include "Rendering/CustomRenderPass.h"
 #include "Tasks/Task.h"
 
+#define UE_API LANDSCAPE_API
+
 #define LANDSCAPE_LOD_LEVELS 8
 #define LANDSCAPE_MAX_SUBSECTION_NUM 2
 
@@ -70,7 +72,7 @@ namespace ELandscapeViewMode
 	};
 }
 
-extern LANDSCAPE_API int32 GLandscapeViewMode;
+extern UE_API int32 GLandscapeViewMode;
 
 namespace ELandscapeEditRenderMode
 {
@@ -88,8 +90,8 @@ namespace ELandscapeEditRenderMode
 	};
 }
 
-LANDSCAPE_API extern bool GLandscapeEditModeActive;
-LANDSCAPE_API extern int32 GLandscapeEditRenderMode;
+UE_API extern bool GLandscapeEditModeActive;
+UE_API extern int32 GLandscapeEditRenderMode;
 #endif
 
 namespace UE::Landscape
@@ -101,7 +103,7 @@ namespace UE::Landscape
 } // namespace UE::Landscape
 
 /** The uniform shader parameters for a landscape draw call. */
-BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FLandscapeUniformShaderParameters, LANDSCAPE_API)
+BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FLandscapeUniformShaderParameters, UE_API)
 	SHADER_PARAMETER(int32, ComponentBaseX)
 	SHADER_PARAMETER(int32, ComponentBaseY)
 	SHADER_PARAMETER(int32, SubsectionSizeVerts)
@@ -127,21 +129,21 @@ BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FLandscapeUniformShaderParameters, LANDSCAP
 	SHADER_PARAMETER_SAMPLER(SamplerState, NormalmapTextureSampler)
 END_GLOBAL_SHADER_PARAMETER_STRUCT()
 
-BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FLandscapeVertexFactoryMVFParameters, LANDSCAPE_API)
+BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FLandscapeVertexFactoryMVFParameters, UE_API)
 	SHADER_PARAMETER(FIntPoint, SubXY)
 	SHADER_PARAMETER(FIntPoint, RayTracingSectionXY)
 END_GLOBAL_SHADER_PARAMETER_STRUCT()
 
 typedef TUniformBufferRef<FLandscapeVertexFactoryMVFParameters> FLandscapeVertexFactoryMVFUniformBufferRef;
 
-BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FLandscapeSectionLODUniformParameters, LANDSCAPE_API)
+BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FLandscapeSectionLODUniformParameters, UE_API)
 	SHADER_PARAMETER(int32, LandscapeIndex)
 	SHADER_PARAMETER(FIntPoint, Min)
 	SHADER_PARAMETER(FIntPoint, Size)
 	SHADER_PARAMETER_SRV(Buffer<float>, SectionLODBias)
 END_GLOBAL_SHADER_PARAMETER_STRUCT()
 
-BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FLandscapeFixedGridUniformShaderParameters, LANDSCAPE_API)
+BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FLandscapeFixedGridUniformShaderParameters, UE_API)
 	SHADER_PARAMETER(FVector4f, LodValues)
 END_GLOBAL_SHADER_PARAMETER_STRUCT()
 
@@ -177,7 +179,7 @@ public:
 	}
 
 	void GetElementShaderBindings(
-		const class FSceneInterface* Scene,
+		const class FRenderSceneInterface* Scene,
 		const FSceneView* InView,
 		const class FMeshMaterialShader* Shader,
 		const EVertexInputStreamType InputStreamType,
@@ -195,7 +197,7 @@ class FLandscapeVertexFactoryPixelShaderParameters : public FVertexFactoryShader
 	DECLARE_TYPE_LAYOUT(FLandscapeVertexFactoryPixelShaderParameters, NonVirtual);
 public:
 	void GetElementShaderBindings(
-		const class FSceneInterface* Scene,
+		const class FRenderSceneInterface* Scene,
 		const FSceneView* InView,
 		const class FMeshMaterialShader* Shader,
 		const EVertexInputStreamType InputStreamType,
@@ -213,11 +215,11 @@ public:
 /** vertex factory for VTF-heightmap terrain  */
 class FLandscapeVertexFactory : public FVertexFactory
 {
-	DECLARE_VERTEX_FACTORY_TYPE_API(FLandscapeVertexFactory, LANDSCAPE_API);
+	DECLARE_VERTEX_FACTORY_TYPE_API(FLandscapeVertexFactory, UE_API);
 
 public:
 
-	LANDSCAPE_API FLandscapeVertexFactory(ERHIFeatureLevel::Type InFeatureLevel);
+	UE_API FLandscapeVertexFactory(ERHIFeatureLevel::Type InFeatureLevel);
 
 	virtual ~FLandscapeVertexFactory()
 	{
@@ -234,26 +236,26 @@ public:
 	/**
 	* Should we cache the material's shadertype on this platform with this vertex factory?
 	*/
-	static LANDSCAPE_API bool ShouldCompilePermutation(const FVertexFactoryShaderPermutationParameters& Parameters);
+	static UE_API bool ShouldCompilePermutation(const FVertexFactoryShaderPermutationParameters& Parameters);
 
 	/**
 	* Can be overridden by FVertexFactory subclasses to modify their compile environment just before compilation occurs.
 	*/
-	static LANDSCAPE_API void ModifyCompilationEnvironment(const FVertexFactoryShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment);
+	static UE_API void ModifyCompilationEnvironment(const FVertexFactoryShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment);
 	
 	/**
 	* Get vertex elements used when during PSO precaching materials using this vertex factory type
 	*/
-	static LANDSCAPE_API void GetPSOPrecacheVertexFetchElements(EShaderPlatform ShaderPlatform, EVertexInputStreamType VertexInputStreamType, FVertexDeclarationElementList& Elements);
+	static UE_API void GetPSOPrecacheVertexFetchElements(EShaderPlatform ShaderPlatform, EVertexInputStreamType VertexInputStreamType, FVertexDeclarationElementList& Elements);
 
 	/**
 	* Copy the data from another vertex factory
 	* @param Other - factory to copy from
 	*/
-	LANDSCAPE_API void Copy(const FLandscapeVertexFactory& Other);
+	UE_API void Copy(const FLandscapeVertexFactory& Other);
 
 	// FRenderResource interface.
-	LANDSCAPE_API virtual void InitRHI(FRHICommandListBase& RHICmdList) override;
+	UE_API virtual void InitRHI(FRHICommandListBase& RHICmdList) override;
 	virtual void ReleaseResource() override final { FVertexFactory::ReleaseResource(); }
 
 	/**
@@ -273,7 +275,7 @@ public:
 /** Vertex factory for fixed grid runtime virtual texture lod  */
 class FLandscapeFixedGridVertexFactory : public FLandscapeVertexFactory
 {
-	DECLARE_VERTEX_FACTORY_TYPE_API(FLandscapeFixedGridVertexFactory, LANDSCAPE_API);
+	DECLARE_VERTEX_FACTORY_TYPE_API(FLandscapeFixedGridVertexFactory, UE_API);
 
 public:
 	FLandscapeFixedGridVertexFactory(ERHIFeatureLevel::Type InFeatureLevel)
@@ -281,7 +283,7 @@ public:
 	{
 	}
 
-	static LANDSCAPE_API void ModifyCompilationEnvironment(const FVertexFactoryShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment);
+	static UE_API void ModifyCompilationEnvironment(const FVertexFactoryShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment);
 };
 
 
@@ -372,7 +374,7 @@ public:
 	TArray<FIndexBuffer*> ZeroOffsetIndexBuffers;
 #endif
 	
-	LANDSCAPE_API FLandscapeSharedBuffers(FRHICommandListBase& RHICmdList, int32 SharedBuffersKey, int32 SubsectionSizeQuads, int32 NumSubsections, int32 NumRayTracingSections, ERHIFeatureLevel::Type FeatureLevel, const FName& OwnerName = NAME_None);
+	UE_API FLandscapeSharedBuffers(FRHICommandListBase& RHICmdList, int32 SharedBuffersKey, int32 SubsectionSizeQuads, int32 NumSubsections, int32 NumRayTracingSections, ERHIFeatureLevel::Type FeatureLevel, const FName& OwnerName = NAME_None);
 
 	template <typename INDEX_TYPE>
 	void CreateIndexBuffers(FRHICommandListBase& RHICmdList, const FName& OwnerName);
@@ -380,7 +382,7 @@ public:
 	template <typename INDEX_TYPE>
 	void CreateGrassIndexBuffer(FRHICommandListBase& RHICmdList, const FName& InOwnerName);
 
-	LANDSCAPE_API virtual ~FLandscapeSharedBuffers();
+	UE_API virtual ~FLandscapeSharedBuffers();
 };
 
 //
@@ -602,7 +604,7 @@ public:
 	UE_EXPERIMENTAL_OVERRIDE(6.0, "Shadow depth view hooks are experimental and may be replaced by a scene extension")
 	virtual void PreSetupShadowDepthMeshPasses_RenderThread(FRDGBuilder& GraphBuilder, TConstArrayView<const FSceneView*> ShadowDepthViews, TConstArrayView<FViewMatrices> ShadowViewMatrices) override;
 
-	LANDSCAPE_API static const TMap<uint32, FLandscapeRenderSystem*>& GetLandscapeRenderSystems();
+	UE_API static const TMap<uint32, FLandscapeRenderSystem*>& GetLandscapeRenderSystems();
 	static TArray<FLandscapeRenderSystem*> GetLandscapeRenderSystems(const class FSceneInterface* InScene);
 	static FLandscapeRenderSystem* GetLandscapeRenderSystem(const class FSceneInterface* InScene, uint32 InLandscapeKey);
 	int32 GetNumViewsWithShowCollision() const { return NumViewsWithShowCollision; }
@@ -636,7 +638,7 @@ private:
 //
 struct FLandscapeDebugOptions
 {
-	LANDSCAPE_API FLandscapeDebugOptions();
+	UE_API FLandscapeDebugOptions();
 
 	bool bShowPatches;
 	bool bDisableStatic;
@@ -649,7 +651,7 @@ private:
 	void Static();
 };
 
-LANDSCAPE_API extern FLandscapeDebugOptions GLandscapeDebugOptions;
+UE_API extern FLandscapeDebugOptions GLandscapeDebugOptions;
 
 //
 // FLandscapeMeshProxySceneProxy
@@ -680,7 +682,7 @@ class FLandscapeComponentSceneProxy : public FPrimitiveSceneProxy, public FLands
 {
 	friend class FLandscapeSharedBuffers;
 
-	LANDSCAPE_API SIZE_T GetTypeHash() const override;
+	UE_API SIZE_T GetTypeHash() const override;
 	class FLandscapeLCI final : public FLightCacheInterface
 	{
 	public:
@@ -730,7 +732,7 @@ public:
 	// Reference counted vertex and index buffer shared among all landscape scene proxies of the same component size
 	// Key is the component size and number of subsections.
 	// Also being reused by GPULightmass currently to save mem
-	static LANDSCAPE_API TMap<uint32, FLandscapeSharedBuffers*> SharedBuffersMap;
+	static UE_API TMap<uint32, FLandscapeSharedBuffers*> SharedBuffersMap;
 
 protected:
 	// Maximum LOD level, user override possible
@@ -867,28 +869,28 @@ protected:
 #endif // !UE_BUILD_SHIPPING
 
 protected:
-	LANDSCAPE_API virtual ~FLandscapeComponentSceneProxy();
+	UE_API virtual ~FLandscapeComponentSceneProxy();
 	
-	LANDSCAPE_API bool GetMeshElementForFixedGrid(int32 InLodIndex, FMaterialRenderProxy* InMaterialInterface, FMeshBatch& OutMeshBatch, TArray<FLandscapeBatchElementParams>& OutStaticBatchParamArray) const;
+	UE_API bool GetMeshElementForFixedGrid(int32 InLodIndex, FMaterialRenderProxy* InMaterialInterface, FMeshBatch& OutMeshBatch, TArray<FLandscapeBatchElementParams>& OutStaticBatchParamArray) const;
 	template<class ArrayType> bool GetStaticMeshElement(int32 LODIndex, bool bForToolMesh, FMeshBatch& MeshBatch, ArrayType& OutStaticBatchParamArray) const;
 
-	LANDSCAPE_API virtual void OnForceHiddenChanged() override;
+	UE_API virtual void OnForceHiddenChanged() override;
 
 public:
 	// constructor
-	LANDSCAPE_API FLandscapeComponentSceneProxy(ULandscapeComponent* InComponent);
+	UE_API FLandscapeComponentSceneProxy(ULandscapeComponent* InComponent);
 
 	// FPrimitiveSceneProxy interface.
-	LANDSCAPE_API virtual void DrawStaticElements(FStaticPrimitiveDrawInterface* PDI) override;
-	LANDSCAPE_API virtual void GetDynamicMeshElements(const TArray<const FSceneView*>& Views, const FSceneViewFamily& ViewFamily, uint32 VisibilityMap, FMeshElementCollector& Collector) const override;
-	LANDSCAPE_API virtual void ApplyViewDependentMeshArguments(const FSceneView& View, FMeshBatch& ViewDependentMeshBatch) const override;
+	UE_API virtual void DrawStaticElements(FStaticPrimitiveDrawInterface* PDI) override;
+	UE_API virtual void GetDynamicMeshElements(const TArray<const FSceneView*>& Views, const FSceneViewFamily& ViewFamily, uint32 VisibilityMap, FMeshElementCollector& Collector) const override;
+	UE_API virtual void ApplyViewDependentMeshArguments(const FSceneView& View, FMeshBatch& ViewDependentMeshBatch) const override;
 	virtual uint32 GetMemoryFootprint() const override { return(sizeof(*this) + GetAllocatedSize()); }
-	LANDSCAPE_API virtual FPrimitiveViewRelevance GetViewRelevance(const FSceneView* View) const override;
-	LANDSCAPE_API virtual bool CanBeOccluded() const override;
-	LANDSCAPE_API virtual void GetLightRelevance(const FLightSceneProxy* LightSceneProxy, bool& bDynamic, bool& bRelevant, bool& bLightMapped, bool& bShadowMapped) const override;
-	LANDSCAPE_API virtual void OnTransformChanged(FRHICommandListBase& RHICmdList) override;
-	LANDSCAPE_API virtual void CreateRenderThreadResources(FRHICommandListBase& RHICmdList) override;
-	LANDSCAPE_API virtual void DestroyRenderThreadResources() override;
+	UE_API virtual FPrimitiveViewRelevance GetViewRelevance(const FSceneView* View) const override;
+	UE_API virtual bool CanBeOccluded() const override;
+	UE_API virtual void GetLightRelevance(const FLightSceneProxy* LightSceneProxy, bool& bDynamic, bool& bRelevant, bool& bLightMapped, bool& bShadowMapped) const override;
+	UE_API virtual void OnTransformChanged(FRHICommandListBase& RHICmdList) override;
+	UE_API virtual void CreateRenderThreadResources(FRHICommandListBase& RHICmdList) override;
+	UE_API virtual void DestroyRenderThreadResources() override;
 
 	friend class ULandscapeComponent;
 	friend class FLandscapeVertexFactoryVertexShaderParameters;
@@ -904,35 +906,35 @@ public:
 	bool IsUsingPSOPrecacheFallbackMaterial() const { return bUsesPSOPrecacheFallbackMaterial; }
 
 	// FLandcapeSceneProxy
-	LANDSCAPE_API virtual bool HeightfieldHasPendingStreaming() const override;
+	UE_API virtual bool HeightfieldHasPendingStreaming() const override;
 
-	LANDSCAPE_API virtual void GetHeightfieldRepresentation(UTexture2D*& OutHeightmapTexture, UTexture2D*& OutVisibilityTexture, FHeightfieldComponentDescription& OutDescription) const override;
+	UE_API virtual void GetHeightfieldRepresentation(UTexture2D*& OutHeightmapTexture, UTexture2D*& OutVisibilityTexture, FHeightfieldComponentDescription& OutDescription) const override;
 
-	LANDSCAPE_API virtual void GetLCIs(FLCIArray& LCIs) override;
+	UE_API virtual void GetLCIs(FLCIArray& LCIs) override;
 
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
 	virtual int32 GetLightMapResolution() const override { return LightMapResolution; }
 #endif
 
 #if RHI_RAYTRACING
-	LANDSCAPE_API virtual void GetDynamicRayTracingInstances(FRayTracingInstanceCollector& Collector) override final;
+	UE_API virtual void GetDynamicRayTracingInstances(FRayTracingInstanceCollector& Collector) override final;
 	virtual bool HasRayTracingRepresentation() const override { return true; }
 	virtual bool IsRayTracingRelevant() const override { return true; }
 #endif
 
 	// FLandscapeSectionInfo interface
-	LANDSCAPE_API virtual float ComputeLODForView(const FSceneView& InView) const override;
-	LANDSCAPE_API virtual float ComputeLODBias() const override;
-	LANDSCAPE_API virtual void OnRenderCoordsChanged(FRHICommandListBase& RHICmdList) override;
-	LANDSCAPE_API virtual int32 GetComponentResolution() const override;
-	LANDSCAPE_API virtual double ComputeSectionResolution() const override;
-	LANDSCAPE_API virtual void GetSectionBoundsAndLocalToWorld(FBoxSphereBounds& LocalBounds, FMatrix& LocalToWorld) const override;
-	LANDSCAPE_API virtual void GetSectionCenterAndVectors(FVector& OutSectionCenterWorldSpace, FVector& OutSectionXVectorWorldSpace, FVector& OutSectionYVectorWorldSpace) const override;
-	LANDSCAPE_API virtual const FPrimitiveSceneInfo* GetPrimitiveSceneInfo() const override;
-	LANDSCAPE_API virtual bool ShouldInvalidateShadows(const FSceneView& InView, float InLODValue, float InLastShadowInvalidationLODValue) const override;
+	UE_API virtual float ComputeLODForView(const FSceneView& InView) const override;
+	UE_API virtual float ComputeLODBias() const override;
+	UE_API virtual void OnRenderCoordsChanged(FRHICommandListBase& RHICmdList) override;
+	UE_API virtual int32 GetComponentResolution() const override;
+	UE_API virtual double ComputeSectionResolution() const override;
+	UE_API virtual void GetSectionBoundsAndLocalToWorld(FBoxSphereBounds& LocalBounds, FMatrix& LocalToWorld) const override;
+	UE_API virtual void GetSectionCenterAndVectors(FVector& OutSectionCenterWorldSpace, FVector& OutSectionXVectorWorldSpace, FVector& OutSectionYVectorWorldSpace) const override;
+	UE_API virtual const FPrimitiveSceneInfo* GetPrimitiveSceneInfo() const override;
+	UE_API virtual bool ShouldInvalidateShadows(const FSceneView& InView, float InLODValue, float InLastShadowInvalidationLODValue) const override;
 
 #if RHI_RAYTRACING
-	LANDSCAPE_API virtual void RayTracingNotifyViewDeleted(uint32 ViewKey) override;
+	UE_API virtual void RayTracingNotifyViewDeleted(uint32 ViewKey) override;
 #endif
 
 };
@@ -1215,3 +1217,5 @@ public:
 		return Parent->GetParameterValue(Type, ParameterInfo, OutValue, Context);
 	}
 };
+
+#undef UE_API

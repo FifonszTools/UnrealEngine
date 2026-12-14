@@ -292,7 +292,7 @@ void FGeometryCollectionVertexFactory::ReleaseRHI()
 }
 
 void FGeometryCollectionVertexFactoryShaderParameters::GetElementShaderBindings(
-	const FSceneInterface* Scene,
+	const FRenderSceneInterface* Scene,
 	const FSceneView* View,
 	const FMeshMaterialShader* Shader,
 	const EVertexInputStreamType InputStreamType,

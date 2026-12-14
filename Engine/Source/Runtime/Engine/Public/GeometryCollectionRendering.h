@@ -11,7 +11,11 @@
 #include "Rendering/SkinWeightVertexBuffer.h"
 #include "ShaderParameterUtils.h"
 
-BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FGeometryCollectionVertexFactoryUniformShaderParameters, ENGINE_API)
+#define UE_API ENGINE_API
+
+class FRenderSceneInterface;
+
+BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FGeometryCollectionVertexFactoryUniformShaderParameters, UE_API)
 	SHADER_PARAMETER(FIntVector4,VertexFetch_Parameters)
 	SHADER_PARAMETER(uint32,LODLightmapDataIndex)
 	SHADER_PARAMETER_SRV(Buffer<float2>, VertexFetch_TexCoordBuffer)
@@ -22,7 +26,7 @@ END_GLOBAL_SHADER_PARAMETER_STRUCT()
 
 typedef TUniformBufferRef<FGeometryCollectionVertexFactoryUniformShaderParameters> FGeometryCollectionVertexFactoryUniformShaderParametersRef;
 
-BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FGCBoneLooseParameters, ENGINE_API)
+BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FGCBoneLooseParameters, UE_API)
 	SHADER_PARAMETER_SRV(Buffer<float4>, VertexFetch_BoneTransformBuffer)
 	SHADER_PARAMETER_SRV(Buffer<float4>, VertexFetch_BonePrevTransformBuffer)
 	SHADER_PARAMETER_SRV(Buffer<uint>, VertexFetch_BoneMapBuffer)
@@ -40,7 +44,7 @@ public:
 	}	
 
 	void GetElementShaderBindings(
-		const FSceneInterface* Scene,
+		const FRenderSceneInterface* Scene,
 		const FSceneView* View,
 		const FMeshMaterialShader* Shader,
 		const EVertexInputStreamType InputStreamType,
@@ -57,7 +61,7 @@ public:
  */
 struct FGeometryCollectionVertexFactory : public FVertexFactory
 {
-	DECLARE_VERTEX_FACTORY_TYPE_API(FGeometryCollectionVertexFactory, ENGINE_API);
+	DECLARE_VERTEX_FACTORY_TYPE_API(FGeometryCollectionVertexFactory, UE_API);
 
 public:
 	FGeometryCollectionVertexFactory(ERHIFeatureLevel::Type InFeatureLevel)
@@ -78,17 +82,17 @@ public:
 	//
 	// Permutations are controlled by the material flag
 	//
-	static ENGINE_API bool ShouldCompilePermutation(const FVertexFactoryShaderPermutationParameters& Parameters);
+	static UE_API bool ShouldCompilePermutation(const FVertexFactoryShaderPermutationParameters& Parameters);
 
 	//
 	// Modify compile environment to enable instancing
 	// @param OutEnvironment - shader compile environment to modify
 	//
-	static ENGINE_API void ModifyCompilationEnvironment(const FVertexFactoryShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment);
+	static UE_API void ModifyCompilationEnvironment(const FVertexFactoryShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment);
 
-	static ENGINE_API void ValidateCompiledResult(const FVertexFactoryType* Type, EShaderPlatform Platform, const FShaderParameterMap& ParameterMap, TArray<FString>& OutErrors);
+	static UE_API void ValidateCompiledResult(const FVertexFactoryType* Type, EShaderPlatform Platform, const FShaderParameterMap& ParameterMap, TArray<FString>& OutErrors);
 
-	static ENGINE_API void GetPSOPrecacheVertexFetchElements(EShaderPlatform ShaderPlatform, EVertexInputStreamType VertexInputStreamType, FVertexDeclarationElementList& Elements);
+	static UE_API void GetPSOPrecacheVertexFetchElements(EShaderPlatform ShaderPlatform, EVertexInputStreamType VertexInputStreamType, FVertexDeclarationElementList& Elements);
 
 	//
 	// Set the data on the vertex factory
@@ -116,8 +120,8 @@ public:
 	}
 
 	// FRenderResource interface.
-	ENGINE_API virtual void InitRHI(FRHICommandListBase& RHICmdList) override;
-	ENGINE_API virtual void ReleaseRHI() override;
+	UE_API virtual void InitRHI(FRHICommandListBase& RHICmdList) override;
+	UE_API virtual void ReleaseRHI() override;
 
 	inline FRHIShaderResourceView* GetPositionsSRV() const
 	{
@@ -206,10 +210,12 @@ public:
 
 	FUniformBufferRHIRef LooseParameterUniformBuffer;
 
-	static ENGINE_API bool UseShaderBoneTransform(EShaderPlatform ShaderPlatform);
+	static UE_API bool UseShaderBoneTransform(EShaderPlatform ShaderPlatform);
 
 private:
 	FDataType Data;
 	TUniformBufferRef<FGeometryCollectionVertexFactoryUniformShaderParameters> UniformBuffer;
 	int32 ColorStreamIndex = INDEX_NONE;
 };
+
+#undef UE_API

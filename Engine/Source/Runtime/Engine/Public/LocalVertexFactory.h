@@ -10,7 +10,10 @@
 #include "VertexFactory.h"
 #include "GlobalRenderResources.h"
 
+#define UE_API ENGINE_API
+
 class FMaterial;
+class FRenderSceneInterface;
 class FSceneView;
 struct FMeshBatchElement;
 enum EMaterialUsage : int;
@@ -19,7 +22,7 @@ enum EMaterialUsage : int;
 	LocalVertexFactory.h: Local vertex factory definitions.
 =============================================================================*/
 
-BEGIN_SHADER_PARAMETER_STRUCT(FLocalVertexFactoryInstanceDitherParameters, ENGINE_API)
+BEGIN_SHADER_PARAMETER_STRUCT(FLocalVertexFactoryInstanceDitherParameters, UE_API)
 	SHADER_PARAMETER(FVector4f, InstancingViewZCompareZero)
 	SHADER_PARAMETER(FVector4f, InstancingViewZCompareOne)
 	SHADER_PARAMETER(FVector4f, InstancingViewZConstant)
@@ -39,7 +42,7 @@ enum class ELocalVertexFactoryFlags : uint32
 };
 ENUM_CLASS_FLAGS(ELocalVertexFactoryFlags);
 
-BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FLocalVertexFactoryUniformShaderParameters,ENGINE_API)
+BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FLocalVertexFactoryUniformShaderParameters,UE_API)
 	SHADER_PARAMETER(FIntVector4,VertexFetch_Parameters)
 	SHADER_PARAMETER_STRUCT_INCLUDE(FLocalVertexFactoryInstanceDitherParameters, InstanceDitherParameters)
 	SHADER_PARAMETER(int32, PreSkinBaseVertexIndex)
@@ -52,9 +55,18 @@ BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FLocalVertexFactoryUniformShaderParameters,
 	SHADER_PARAMETER_SRV(Buffer<float4>, VertexFetch_ColorComponentsBuffer)
 END_GLOBAL_SHADER_PARAMETER_STRUCT()
 
+/** The skinned vertex buffers that a GPU skin pass-through local vertex factory binds beside its uniform buffer. */
+BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FSkinnedGeometryVertexFactoryLooseParameters, UE_API)
+	SHADER_PARAMETER(uint32, FrameNumber)
+	SHADER_PARAMETER_SRV(Buffer<float>, PositionBuffer)
+	SHADER_PARAMETER_SRV(Buffer<float>, PreviousPositionBuffer)
+	SHADER_PARAMETER_SRV(Buffer<float4>, PreSkinnedTangentBuffer)
+	SHADER_PARAMETER_SRV(Buffer<float4>, TangentBuffer)
+END_GLOBAL_SHADER_PARAMETER_STRUCT()
+
 FLocalVertexFactoryInstanceDitherParameters MakeNullLocalVertexFactoryInstanceDitherParameters();
 
-extern ENGINE_API void GetLocalVFUniformShaderParameters(
+extern UE_API void GetLocalVFUniformShaderParameters(
 	FLocalVertexFactoryUniformShaderParameters& UniformParameters,
 	const class FLocalVertexFactory* VertexFactory, 
 	uint32 LODLightmapDataIndex, 
@@ -63,7 +75,7 @@ extern ENGINE_API void GetLocalVFUniformShaderParameters(
 	int32 PreSkinBaseVertexIndex
 	);
 
-extern ENGINE_API TUniformBufferRef<FLocalVertexFactoryUniformShaderParameters> CreateLocalVFUniformBuffer(
+extern UE_API TUniformBufferRef<FLocalVertexFactoryUniformShaderParameters> CreateLocalVFUniformBuffer(
 	const class FLocalVertexFactory* VertexFactory, 
 	uint32 LODLightmapDataIndex, 
 	class FColorVertexBuffer* OverrideColorVertexBuffer, 
@@ -73,7 +85,7 @@ extern ENGINE_API TUniformBufferRef<FLocalVertexFactoryUniformShaderParameters> 
 	EUniformBufferUsage UniformBufferUsage = UniformBuffer_MultiFrame
 	);
 
-extern ENGINE_API void AddStaticMeshTextureCoordinateElements(
+extern UE_API void AddStaticMeshTextureCoordinateElements(
 	int32 BaseTexCoordAttribute, 
 	const TArrayView<FVertexStreamComponent>& TextureCoordinates, 
 	FVertexDeclarationElementList& Elements,
@@ -81,19 +93,19 @@ extern ENGINE_API void AddStaticMeshTextureCoordinateElements(
 
 /**
  */
-ENGINE_API bool DoesPlatformUseInstancedStaticMeshVertexFactory(const FStaticShaderPlatform Platform);
+UE_API bool DoesPlatformUseInstancedStaticMeshVertexFactory(const FStaticShaderPlatform Platform);
 
 /**
  * A vertex factory which simply transforms explicit vertex attributes from local to world space.
  */
 class FLocalVertexFactory : public FVertexFactory
 {
-	DECLARE_VERTEX_FACTORY_TYPE_API(FLocalVertexFactory, ENGINE_API);
+	DECLARE_VERTEX_FACTORY_TYPE_API(FLocalVertexFactory, UE_API);
 public:
 
-	ENGINE_API FLocalVertexFactory(ERHIFeatureLevel::Type InFeatureLevel, const char* InDebugName);
+	UE_API FLocalVertexFactory(ERHIFeatureLevel::Type InFeatureLevel, const char* InDebugName);
 
-	ENGINE_API virtual ~FLocalVertexFactory();
+	UE_API virtual ~FLocalVertexFactory();
 
 	struct FDataType : public FStaticMeshDataType
 	{
@@ -109,24 +121,24 @@ public:
 	/**
 	 * Should we cache the material's shadertype on this platform with this vertex factory? 
 	 */
-	static ENGINE_API bool ShouldCompilePermutation(const FVertexFactoryShaderPermutationParameters& Parameters);
+	static UE_API bool ShouldCompilePermutation(const FVertexFactoryShaderPermutationParameters& Parameters);
 
 	/** Whether materials with this usage compile for this vertex factory without the static mesh usage. */
-	static ENGINE_API bool CompilesWithoutStaticMeshUsage(EShaderPlatform Platform, EMaterialUsage Usage);
+	static UE_API bool CompilesWithoutStaticMeshUsage(EShaderPlatform Platform, EMaterialUsage Usage);
 
-	static ENGINE_API void ModifyCompilationEnvironment(const FVertexFactoryShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment);
-	static ENGINE_API void ValidateCompiledResult(const FVertexFactoryType* Type, EShaderPlatform Platform, const FShaderParameterMap& ParameterMap, TArray<FString>& OutErrors);
+	static UE_API void ModifyCompilationEnvironment(const FVertexFactoryShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment);
+	static UE_API void ValidateCompiledResult(const FVertexFactoryType* Type, EShaderPlatform Platform, const FShaderParameterMap& ParameterMap, TArray<FString>& OutErrors);
 
-	static ENGINE_API void GetPSOPrecacheVertexFetchElements(EShaderPlatform ShaderPlatform, EVertexInputStreamType VertexInputStreamType, FVertexDeclarationElementList& Elements);
-	static ENGINE_API void GetVertexElements(ERHIFeatureLevel::Type FeatureLevel, EVertexInputStreamType InputStreamType, bool bSupportsManualVertexFetch, FDataType& Data, FVertexDeclarationElementList& Elements);
+	static UE_API void GetPSOPrecacheVertexFetchElements(EShaderPlatform ShaderPlatform, EVertexInputStreamType VertexInputStreamType, FVertexDeclarationElementList& Elements);
+	static UE_API void GetVertexElements(ERHIFeatureLevel::Type FeatureLevel, EVertexInputStreamType InputStreamType, bool bSupportsManualVertexFetch, FDataType& Data, FVertexDeclarationElementList& Elements);
 
 	/**
 	 * An implementation of the interface used by TSynchronizedResource to update the resource with new data from the game thread.
 	 */
-	ENGINE_API void SetData(FRHICommandListBase& RHICmdList, const FDataType& InData);
+	UE_API void SetData(FRHICommandListBase& RHICmdList, const FDataType& InData);
 
 	UE_DEPRECATED(5.4, "SetData requires a command list.")
-	ENGINE_API void SetData(const FDataType& InData);
+	UE_API void SetData(const FDataType& InData);
 
 	/**
 	* Copy the data from another vertex factory
@@ -135,7 +147,7 @@ public:
 	void Copy(const FLocalVertexFactory& Other);
 
 	// FRenderResource interface.
-	ENGINE_API virtual void InitRHI(FRHICommandListBase& RHICmdList) override;
+	UE_API virtual void InitRHI(FRHICommandListBase& RHICmdList) override;
 	virtual void ReleaseRHI() override
 	{
 		UniformBuffer.SafeRelease();
@@ -219,6 +231,12 @@ public:
 		return (UniformFlags & uint32(ELocalVertexFactoryFlags::GPUSkinPassThrough)) != 0;
 	}
 
+	/** Adds the vertex streams that replace the static ones. Only GPU skin pass-through factories (IsGPUSkinPassThrough) have any. */
+	virtual void GetOverrideVertexStreams(FVertexInputStreamArray& VertexStreams) const {}
+
+	/** The FSkinnedGeometryVertexFactoryLooseParameters buffer of a GPU skin pass-through factory (IsGPUSkinPassThrough), null otherwise. */
+	virtual FRHIUniformBuffer* GetLooseParametersUniformBuffer() const { return nullptr; }
+
 #if WITH_EDITORONLY_DATA
 	virtual bool IsCoarseProxyMesh() const override { return Data.bIsCoarseProxy; }
 
@@ -231,7 +249,7 @@ protected:
 
 	const FDataType& GetData() const { return Data; }
 	
-	static ENGINE_API void GetVertexElements(
+	static UE_API void GetVertexElements(
 		ERHIFeatureLevel::Type FeatureLevel, 
 		EVertexInputStreamType InputStreamType, 
 		bool bSupportsManualVertexFetch,
@@ -265,12 +283,12 @@ protected:
  */
 class FLocalVertexFactoryShaderParametersBase : public FVertexFactoryShaderParameters
 {
-	DECLARE_EXPORTED_TYPE_LAYOUT(FLocalVertexFactoryShaderParametersBase, ENGINE_API, NonVirtual);
+	DECLARE_EXPORTED_TYPE_LAYOUT(FLocalVertexFactoryShaderParametersBase, UE_API, NonVirtual);
 public:
-	ENGINE_API void Bind(const FShaderParameterMap& ParameterMap);
+	UE_API void Bind(const FShaderParameterMap& ParameterMap);
 
-	ENGINE_API void GetElementShaderBindingsBase(
-		const class FSceneInterface* Scene,
+	UE_API void GetElementShaderBindingsBase(
+		const FRenderSceneInterface* Scene,
 		const FSceneView* View,
 		const FMeshMaterialShader* Shader,
 		const EVertexInputStreamType InputStreamType,
@@ -300,7 +318,7 @@ class FLocalVertexFactoryShaderParameters : public FLocalVertexFactoryShaderPara
 	DECLARE_TYPE_LAYOUT(FLocalVertexFactoryShaderParameters, NonVirtual);
 public:
 	void GetElementShaderBindings(
-		const FSceneInterface* Scene,
+		const FRenderSceneInterface* Scene,
 		const FSceneView* View,
 		const FMeshMaterialShader* Shader,
 		const EVertexInputStreamType InputStreamType,
@@ -309,5 +327,7 @@ public:
 		const FMeshBatchElement& BatchElement,
 		FMeshDrawSingleShaderBindings& ShaderBindings,
 		FVertexInputStreamArray& VertexStreams
-	) const; 
+	) const;
 };
+
+#undef UE_API

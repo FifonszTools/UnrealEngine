@@ -8,17 +8,11 @@
 #include "UniformBuffer.h"
 #include "PSOPrecacheFwd.h"
 
+#define UE_API ENGINE_API
+
 class FColorVertexBuffer;
 class FGPUBaseSkinVertexFactory;
 struct FStaticMeshVertexBuffers;
-
-BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FSkinnedGeometryVertexFactoryLooseParameters, ENGINE_API)
-	SHADER_PARAMETER(uint32, FrameNumber)
-	SHADER_PARAMETER_SRV(Buffer<float>, PositionBuffer)
-	SHADER_PARAMETER_SRV(Buffer<float>, PreviousPositionBuffer)
-	SHADER_PARAMETER_SRV(Buffer<float4>, PreSkinnedTangentBuffer)
-	SHADER_PARAMETER_SRV(Buffer<float4>, TangentBuffer)
-END_GLOBAL_SHADER_PARAMETER_STRUCT()
 
 /**
  * Local vertex factory whose draws read skinned vertices (same vertex factory type: no shaders of its own).
@@ -108,7 +102,7 @@ public:
 	 * An initialized vertex factory for a LOD's static streams, whose draws read each instance's cache entry.
 	 * A factory that isn't instanced can have its cache entry bound per mesh (GetStreamSlots).
 	 */
-	static ENGINE_API TUniquePtr<FSkinnedGeometryVertexFactory> CreateForSkinningCache(
+	static UE_API TUniquePtr<FSkinnedGeometryVertexFactory> CreateForSkinningCache(
 		FRHICommandListBase& RHICmdList,
 		ERHIFeatureLevel::Type FeatureLevel,
 		const char* DebugName,
@@ -117,20 +111,20 @@ public:
 		bool bIsInstanced);
 
 	/** How single meshes drawn from the skinning cache read their vertices on the platform. */
-	static ENGINE_API EVertexFetch GetSkinningCacheVertexFetch(EShaderPlatform ShaderPlatform);
+	static UE_API EVertexFetch GetSkinningCacheVertexFetch(EShaderPlatform ShaderPlatform);
 
 	/** An initialized vertex factory for a LOD's skinned streams, whose requested attributes are overridden by SetVertexAttributes(). */
-	static ENGINE_API TUniquePtr<FSkinnedGeometryVertexFactory> CreateForBuffers(
+	static UE_API TUniquePtr<FSkinnedGeometryVertexFactory> CreateForBuffers(
 		FRHICommandListBase& RHICmdList,
 		ERHIFeatureLevel::Type FeatureLevel,
 		EVertexAttributeFlags VertexAttributeMask,
 		const FGPUBaseSkinVertexFactory& SourceVertexFactory);
 
 	/** The draw reads each instance's skinning cache entry. */
-	static ENGINE_API bool IsInstancedSkinningCacheDraw(const FVertexFactory* VertexFactory);
+	static UE_API bool IsInstancedSkinningCacheDraw(const FVertexFactory* VertexFactory);
 
 	/** Adds the vertex declaration of a skinning cache source over StaticVertexBuffers, where its draws read vertex streams. */
-	static ENGINE_API void AddSkinningCachePSOPrecacheData(
+	static UE_API void AddSkinningCachePSOPrecacheData(
 		ERHIFeatureLevel::Type FeatureLevel,
 		const FStaticMeshVertexBuffers& StaticVertexBuffers,
 		const FColorVertexBuffer* ColorVertexBuffer,
@@ -142,14 +136,19 @@ public:
 	}
 
 	/** Empty slots unless a skinning cache source whose entry is bound per mesh (vertex streams or per-mesh views). */
-	ENGINE_API FStreamSlots GetStreamSlots() const;
+	UE_API FStreamSlots GetStreamSlots() const;
 
 	/** Draws the static data again. Doesn't reset the vertex factory itself: SetData() does. */
 	void ResetVertexAttributes(FRHICommandListBase& RHICmdList);
 
 	void SetVertexAttributes(FRHICommandListBase& RHICmdList, const FGPUBaseSkinVertexFactory* InSourceVertexFactory, const FAddVertexAttributeDesc& InDesc);
 
-	void GetOverrideVertexStreams(FVertexInputStreamArray& VertexStreams) const;
+	virtual void GetOverrideVertexStreams(FVertexInputStreamArray& VertexStreams) const override;
+
+	virtual FRHIUniformBuffer* GetLooseParametersUniformBuffer() const override
+	{
+		return LooseParametersUniformBuffer.GetReference();
+	}
 
 	EPixelFormat GetTangentFormat() const
 	{
@@ -161,7 +160,7 @@ public:
 		return NumVertices;
 	}
 
-	static ENGINE_API void GetVertexElements(ERHIFeatureLevel::Type FeatureLevel, EVertexInputStreamType InputStreamType, bool bSupportsManualVertexFetch, FDataType& Data, FVertexDeclarationElementList& Elements);
+	static UE_API void GetVertexElements(ERHIFeatureLevel::Type FeatureLevel, EVertexInputStreamType InputStreamType, bool bSupportsManualVertexFetch, FDataType& Data, FVertexDeclarationElementList& Elements);
 
 	/** A skinning cache source's position-only streams hold the bind pose: its draws read cached vertices through manual vertex fetch. */
 	virtual bool SupportsPositionOnlyStream() const override;
@@ -170,14 +169,14 @@ public:
 	TUniformBufferRef<FSkinnedGeometryVertexFactoryLooseParameters> LooseParametersUniformBuffer;
 
 protected:
-	ENGINE_API FSkinnedGeometryVertexFactory(
+	UE_API FSkinnedGeometryVertexFactory(
 		ERHIFeatureLevel::Type InFeatureLevel,
 		const char* InDebugName,
 		ESource InSource,
 		EVertexAttributeFlags InVertexAttributeMask,
 		uint32 InNumVertices);
 
-	ENGINE_API virtual void InitRHI(FRHICommandListBase& RHICmdList) override;
+	UE_API virtual void InitRHI(FRHICommandListBase& RHICmdList) override;
 	virtual void ReleaseRHI() override
 	{
 		LooseParametersUniformBuffer.SafeRelease();
@@ -212,5 +211,7 @@ private:
 
 	bool bIsInstanced = false;
 };
+
+#undef UE_API
 
 ENUM_CLASS_FLAGS(FSkinnedGeometryVertexFactory::EVertexAttributeFlags)

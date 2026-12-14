@@ -17,6 +17,8 @@
 #include "InstanceDataSceneProxy.h"
 #include "SplineMeshSceneProxyDesc.h"
 
+#define UE_API ENGINE_API
+
 struct FSplineMeshSceneProxyDesc;
 
 //////////////////////////////////////////////////////////////////////////
@@ -64,7 +66,7 @@ class FSplineMeshVertexFactoryShaderParameters : public FVertexFactoryShaderPara
 	DECLARE_TYPE_LAYOUT(FSplineMeshVertexFactoryShaderParameters, NonVirtual);
 public:
 	void GetElementShaderBindings(
-		const class FSceneInterface* Scene,
+		const class FRenderSceneInterface* Scene,
 		const FSceneView* View,
 		const class FMeshMaterialShader* Shader,
 		const EVertexInputStreamType InputStreamType,
@@ -80,8 +82,8 @@ private:
 
 struct FSplineMeshSceneInstanceDataBuffers : public FSingleInstanceDataBuffers
 {
-	ENGINE_API void Setup(const FSplineMeshShaderParams& InSplineMeshShaderParams);
-	ENGINE_API bool Update(const FSplineMeshShaderParams& InSplineMeshShaderParams);
+	UE_API void Setup(const FSplineMeshShaderParams& InSplineMeshShaderParams);
+	UE_API bool Update(const FSplineMeshShaderParams& InSplineMeshShaderParams);
 };
 
 //////////////////////////////////////////////////////////////////////////
@@ -103,9 +105,9 @@ public:
 
 	const FSplineMeshShaderParams& GetSplineMeshParams() const { return SplineParams; }
 
-	ENGINE_API void SetSplineTextureCoord_RenderThread(uint32 SplineIndex, FUintVector2 TexCoord);
+	UE_API void SetSplineTextureCoord_RenderThread(uint32 SplineIndex, FUintVector2 TexCoord);
 	
-	ENGINE_API void UpdateSplineMeshParams_RenderThread(const FSplineMeshShaderParams& Params);
+	UE_API void UpdateSplineMeshParams_RenderThread(const FSplineMeshShaderParams& Params);
 
 protected:
 	void RepackSplineMeshParamsInternal();
@@ -143,7 +145,7 @@ private:
 public:
 	FSplineMeshSceneProxy(USplineMeshComponent* InComponent);
 
-	ENGINE_API FSplineMeshSceneProxy(const FStaticMeshSceneProxyDesc& InMeshDesc, const FSplineMeshSceneProxyDesc& InSplineDesc);
+	UE_API FSplineMeshSceneProxy(const FStaticMeshSceneProxyDesc& InMeshDesc, const FSplineMeshSceneProxyDesc& InSplineDesc);
 	// FPrimitiveSceneProxy interface
 	virtual SIZE_T GetTypeHash() const override;
 	virtual bool GetShadowMeshElement(int32 LODIndex, int32 BatchIndex, uint8 InDepthPriorityGroup, FMeshBatch& OutMeshBatch, bool bDitheredLODTransition) const override;
@@ -182,7 +184,7 @@ private:
 	virtual FPrimitiveSceneProxy& GetProxy() override { return *this; }
 public:
 	FNaniteSplineMeshSceneProxy(const Nanite::FMaterialAudit& MaterialAudit, USplineMeshComponent* InComponent);
-	ENGINE_API FNaniteSplineMeshSceneProxy(const Nanite::FMaterialAudit& MaterialAudit, const FStaticMeshSceneProxyDesc& InMeshDesc, const FSplineMeshSceneProxyDesc& InSplineDesc);
+	UE_API FNaniteSplineMeshSceneProxy(const Nanite::FMaterialAudit& MaterialAudit, const FStaticMeshSceneProxyDesc& InMeshDesc, const FSplineMeshSceneProxyDesc& InSplineDesc);
 
 	// FPrimitiveSceneProxy interface
 	virtual SIZE_T GetTypeHash() const override;
@@ -190,7 +192,7 @@ public:
 	virtual FMatrix GetMeshCardsToWorld(int32 InstanceIndex) const override;
 
 #if NANITE_ENABLE_DEBUG_RENDERING
-	ENGINE_API virtual bool GetCollisionMeshElement(
+	UE_API virtual bool GetCollisionMeshElement(
 		int32 LODIndex,
 		int32 BatchIndex,
 		int32 ElementIndex,
@@ -206,7 +208,9 @@ public:
 };
 
 /** Helper to update the parameters of the specified spline mesh scene proxy */
-ENGINE_API void UpdateSplineMeshParams_RenderThread(FPrimitiveSceneProxy* SceneProxy, const FSplineMeshShaderParams& Params);
+UE_API void UpdateSplineMeshParams_RenderThread(FPrimitiveSceneProxy* SceneProxy, const FSplineMeshShaderParams& Params);
+
+#undef UE_API
 
 
 

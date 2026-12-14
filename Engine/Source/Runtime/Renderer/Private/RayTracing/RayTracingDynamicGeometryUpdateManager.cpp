@@ -250,7 +250,7 @@ public:
 
 	void GetElementShaderBindings(
 		const FShaderMapPointerTable& PointerTable,
-		const FSceneInterface* Scene,
+		const FRenderSceneInterface* Scene,
 		const FSceneView* ViewIfDynamicMeshCommand,
 		const FVertexFactory* VertexFactory,
 		const EVertexInputStreamType InputStreamType,

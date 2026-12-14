@@ -13,6 +13,8 @@
 #include "VertexFactory.h"
 #include "SceneView.h"
 
+#define UE_API NIAGARAVERTEXFACTORIES_API
+
 class FMaterial;
 
 
@@ -46,7 +48,7 @@ public:
 
 	FShaderResourceViewRHIRef VertexBufferSRV;
 };
-extern NIAGARAVERTEXFACTORIES_API TGlobalResource<FNiagaraNullSortedIndicesVertexBuffer> GFNiagaraNullSortedIndicesVertexBuffer;
+extern UE_API TGlobalResource<FNiagaraNullSortedIndicesVertexBuffer> GFNiagaraNullSortedIndicesVertexBuffer;
 
 /**
 * Enum identifying the type of a particle vertex factory.
@@ -87,12 +89,12 @@ public:
 */
 class FNiagaraVertexFactoryShaderParametersBase : public FVertexFactoryShaderParameters
 {
-	DECLARE_EXPORTED_TYPE_LAYOUT(FNiagaraVertexFactoryShaderParametersBase, NIAGARAVERTEXFACTORIES_API, NonVirtual);
+	DECLARE_EXPORTED_TYPE_LAYOUT(FNiagaraVertexFactoryShaderParametersBase, UE_API, NonVirtual);
 
 public:
-	NIAGARAVERTEXFACTORIES_API void Bind(const FShaderParameterMap& ParameterMap);
-	NIAGARAVERTEXFACTORIES_API void GetElementShaderBindings(
-		const FSceneInterface* Scene,
+	UE_API void Bind(const FShaderParameterMap& ParameterMap);
+	UE_API void GetElementShaderBindings(
+		const FRenderSceneInterface* Scene,
 		const FSceneView* View,
 		const FMeshMaterialShader* Shader,
 		const EVertexInputStreamType VertexStreamType,
@@ -102,3 +104,5 @@ public:
 		class FMeshDrawSingleShaderBindings& ShaderBindings,
 		FVertexInputStreamArray& VertexStreams) const;
 };
+
+#undef UE_API

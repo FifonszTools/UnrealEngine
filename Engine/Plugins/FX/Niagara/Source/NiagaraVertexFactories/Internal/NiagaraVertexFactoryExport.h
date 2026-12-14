@@ -8,11 +8,13 @@
 #include "NiagaraDefines.h"
 #include "RHIStaticStates.h"
 
+#define UE_API NIAGARAVERTEXFACTORIES_API
+
 class FVertexFactoryType;
 
 #if WITH_NIAGARA_RENDERER_READBACK
 // Mesh draw bindings only carry uniform buffers and loose scalars, so the index buffer cannot be bound as a loose SRV
-BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FNiagaraVertexFactoryExportParameters, NIAGARAVERTEXFACTORIES_API)
+BEGIN_GLOBAL_SHADER_PARAMETER_STRUCT(FNiagaraVertexFactoryExportParameters, UE_API)
 	SHADER_PARAMETER_SRV(Buffer<uint>, IndexBuffer)
 	SHADER_PARAMETER_SRV(Buffer<float>, PositionBuffer)
 	SHADER_PARAMETER_SRV(Buffer<uint>, IndirectArgs)
@@ -23,17 +25,17 @@ END_GLOBAL_SHADER_PARAMETER_STRUCT()
 
 class FNiagaraVertexFactoryExportCS : public FMeshMaterialShader
 {
-	DECLARE_EXPORTED_SHADER_TYPE(FNiagaraVertexFactoryExportCS, MeshMaterial, NIAGARAVERTEXFACTORIES_API);
+	DECLARE_EXPORTED_SHADER_TYPE(FNiagaraVertexFactoryExportCS, MeshMaterial, UE_API);
 
 public:
 	static constexpr uint32 ThreadGroupSize = 64;
 
-	NIAGARAVERTEXFACTORIES_API FNiagaraVertexFactoryExportCS(const FMeshMaterialShaderType::CompiledShaderInitializerType& Initializer);
+	UE_API FNiagaraVertexFactoryExportCS(const FMeshMaterialShaderType::CompiledShaderInitializerType& Initializer);
 	FNiagaraVertexFactoryExportCS() = default;
 
-	NIAGARAVERTEXFACTORIES_API static bool IsEnabled();
-	NIAGARAVERTEXFACTORIES_API static bool SupportsVertexFactoryType(const FVertexFactoryType* VertexFactory);
-	NIAGARAVERTEXFACTORIES_API static bool IsMeshVertexFactoryType(const FVertexFactoryType* VertexFactory);
+	UE_API static bool IsEnabled();
+	UE_API static bool SupportsVertexFactoryType(const FVertexFactoryType* VertexFactory);
+	UE_API static bool IsMeshVertexFactoryType(const FVertexFactoryType* VertexFactory);
 
 	static bool ShouldCompilePermutation(const FMeshMaterialShaderPermutationParameters& Parameters);
 	static void ModifyCompilationEnvironment(const FMeshMaterialShaderPermutationParameters& Parameters, FShaderCompilerEnvironment& OutEnvironment);
@@ -52,7 +54,7 @@ public:
 
 	void GetElementShaderBindings(
 		const FShaderMapPointerTable& PointerTable,
-		const FSceneInterface* Scene,
+		const FRenderSceneInterface* Scene,
 		const FSceneView* ViewIfDynamicMeshCommand,
 		const FVertexFactory* VertexFactory,
 		const EVertexInputStreamType InputStreamType,
@@ -85,3 +87,5 @@ public:
 	LAYOUT_FIELD(FShaderParameter,			VertexOutputOffset);
 	LAYOUT_FIELD(FShaderResourceParameter,	RWVertexData);
 };
+
+#undef UE_API

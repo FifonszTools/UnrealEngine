@@ -53,7 +53,7 @@ public:
 	}
 
 	void GetElementShaderBindings(
-		const class FSceneInterface* Scene,
+		const class FRenderSceneInterface* Scene,
 		const class FSceneView* View,
 		const class FMeshMaterialShader* Shader,
 		const EVertexInputStreamType InputStreamType,
