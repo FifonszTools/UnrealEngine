@@ -104,7 +104,11 @@ private:
 		FName						FilterName;
 	};
 
-	const TSet<FPackageId>& GetExemptPackages() const;
+	/** Returns the filter that names the package, its tag set or its reference-only container, whether or not the package is exempt */
+	FName FindFilterInTables(FPackageId PackageId) const;
+
+	/** True if one of ExemptContainers holds the package */
+	bool IsExemptPackage(FPackageId PackageId) const;
 
 	/** Asks PackageStore if it has the container, else searches the container's chunk IDs */
 	bool ContainsPackage(const FOnDemandContainer& Container, FPackageId PackageId, const FIoChunkId& PackageChunkId) const;
@@ -115,10 +119,6 @@ private:
 	TArray<FFilteredContainer>				FilteredContainers;
 	/** The containers mounted with RequestMountId */
 	TArray<FSharedOnDemandContainer>		ExemptContainers;
-	/**
-	 * The packages of ExemptContainers, so that FindFilter is O(1).  Built lazily.
-	 */
-	mutable TOptional<TSet<FPackageId>>		ExemptPackages;
 	TMap<FPackageId, FName>					FilteredTagSetPackages;
 	TMap<FPackageId, FName>					FilteredRefOnlyPackages;
 	FString									RequestMountId;
