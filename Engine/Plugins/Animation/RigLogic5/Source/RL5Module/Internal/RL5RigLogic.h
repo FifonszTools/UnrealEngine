@@ -30,8 +30,8 @@ namespace UE::RL5Module::Private
 	// asked) under Configuration as this machine runs it, where it refuses. Where it passes, what the rig lacks is a unit
 	// that compiles from source, which nothing short of the restore itself judges: CompiledUnitRefused, Source.
 	rl5::Result CompiledOnlyRefusal(const FDNA3LockedImage* Locked, const FRL5Configuration& Configuration);
-	// The compiled unit type of each built-in module that dumps one, by each module's own metadata, its instance made on
-	// Scratch and given back here.
+	// The compiled unit types each built-in module dumps, its chunks' and its Singleton unit's, by each module's own
+	// metadata, its instance made on Scratch and given back here.
 	RL5MODULE_API TArray<rl5::UnitType> CompiledUnitTypesOfBuiltIns(pma::MemoryResource* Scratch);
 }
 
@@ -56,18 +56,21 @@ public:
 	static RL5MODULE_API FDNA3CookedImage DumpCompiledUnits(TConstArrayView<uint8> Image, const FRL5Configuration& Configuration, pma::MemoryResource* MemRes);
 #endif
 
-	// The units the rig of Locked under Configuration is made from at the own LODs LODs of each fragment, in
+	// The units the rig of Locked under Configuration is made from at the rig's LODs LODs, end exclusive, in
 	// Representation, of those Inner keeps (null: every unit; it outlives the filter): the library's rule alone, each
-	// fragment's compiled units where its compiled-metadata unit is Ready and accepted, or listed and not Ready, under
-	// Compiled, and an id table at a chunk whose set holds no LOD whatever LODs selects. Its tables on Locked's Scratch;
-	// it reads the image here alone.
-	static RL5MODULE_API rl5::RigUnitsFilter MakeUnitsFilter(const FDNA3LockedImage& Locked, const FRL5Configuration& Configuration, dna3::LODRange LODs, rl5::UnitRepresentation Representation, const n2io::ImageFilter* Inner = nullptr);
+	// fragment at the own LODs the rig pairs with LODs, its compiled units where its compiled-metadata unit is Ready and
+	// accepted, or listed and not Ready, under Compiled, and an id table at a chunk whose set holds no LOD whatever LODs
+	// pair. Its tables on Locked's Scratch; it reads the image here alone: the composition's table and the descriptors it
+	// pairs by are inline units, held from the load on, so no fetch leaves it stale.
+	static RL5MODULE_API rl5::RigUnitsFilter MakeUnitsFilter(const FDNA3LockedImage& Locked, const FRL5Configuration& Configuration, rl5::LODRange LODs, rl5::UnitRepresentation Representation, const n2io::ImageFilter* Inner = nullptr);
 
 	// The LOD of Fragment a rig made under Composition evaluates at the rig's LOD: that LOD on the rig's own axis
-	// (under no composition, or as a fragment of the composing asset), else
-	// dna3algo::memberLodOf's (the unit-layout-gated LOD map cell, or its default where the table is not resident), held
-	// to the fragment's last LOD. MAX_uint32 where the fragment declares no LOD count or its descriptor is not resident.
-	static uint32 PairedLODOf(const dna3::DNA& DNA, n2io::PersistentId Composition, const dna3::Fragment& Fragment, uint32 LOD);
+	// (under no composition, or as a fragment of the composing asset), else, for a fragment of an asset of
+	// MemberAssetIds (FDNA3LockedImage::GetCompositionAssetIds of Composition), dna3algo::memberLodOf's (the
+	// unit-layout-gated LOD map cell, or its default where the table is not resident), held to the fragment's last LOD.
+	// MAX_uint32 where the fragment declares no LOD count or its descriptor is not resident, and for a fragment of an asset
+	// Composition does not name, which the rig does not hold.
+	static uint32 PairedLODOf(const dna3::DNA& DNA, n2io::PersistentId Composition, TConstArrayView<uint32> MemberAssetIds, const dna3::Fragment& Fragment, uint32 LOD);
 
 	RL5MODULE_API ~FRL5RigLogic();
 	FRL5RigLogic(const FRL5RigLogic&) = delete;

@@ -107,6 +107,8 @@ const char* mlOperationTypeName(dna3::MLOperationType v) {
 
 namespace {
 
+using impl::isNull;
+
 // The legacy file lists only the dependencies naming an operation of the
 // op's own graph; the entry for `op`, of `type`, leaving `numLeftOut` out. A
 // sum's term leaves with its weight.
@@ -291,14 +293,9 @@ private:
     }
 };
 
-// Whether `id` is the null id: a null dependency names no op, whatever a
-// fragment stores under the null id.
-bool isNull(n2io::PersistentId id) {
-    return id == n2io::PersistentId{};
-}
-
 // The position of the first dependency of `list` at or after `from` that is
-// no null; `list.length()` for none.
+// no null; `list.length()` for none. A null dependency names no op, whatever
+// a fragment stores under the null id.
 template<class TList>
 n2io::LengthType nextNonNull(const TList& list, n2io::LengthType from) {
     while (from < list.length() && isNull(list[from])) {

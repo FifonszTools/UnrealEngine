@@ -23,6 +23,7 @@
 #include "dna3/FiltersImpl.h"
 #include "dna3/Fragment.h"
 #include "dna3/Introspect.h"
+#include "dna3/Macros.h"
 
 #include <n2io/Buffer.h>
 #include <n2io/ByteOrderSwap.h>
@@ -271,7 +272,9 @@ struct ReferenceEditorSink {
         if (unresolvedColumn) {
             return true;
         }
+        DNA3_IGNORE_DANGLING_POINTER_PUSH
         metadata.path = &component;
+        DNA3_IGNORE_DANGLING_POINTER_POP
         const n2io::ReferenceAction action = sink->onEdge(owner, ref, metadata);
         if (action == n2io::ReferenceAction::Cancel) {
             stopped = true;

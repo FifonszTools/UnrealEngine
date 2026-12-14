@@ -425,7 +425,7 @@ bool FRL5ScriptEvaluationRigStats::RunTest(const FString& Parameters)
 		&& Stats.NumControlSlots == Of.numControlSlots && Stats.NumTransformSlots == Of.numTransformSlots && Stats.NumBlendShapeWeightSlots == Of.numBlendShapeWeightSlots
 		&& Stats.NumAnimatedMapSlots == Of.numAnimatedMapSlots && Stats.NumMaskSlots == Of.numMaskSlots && Stats.NumIntermediateSlots == Of.numIntermediateSlots
 		&& Stats.NumLanes == Of.numLanes && Stats.NumRestoredUnits == Of.numRestoredUnits && Stats.NumRefusedUnits == Of.numRefusedUnits
-		&& Stats.NumWalkedLayoutUnits == Of.numWalkedLayoutUnits && Stats.NumBlockLayoutUnits == Of.numBlockLayoutUnits);
+		&& Stats.NumDamagedUnits == Of.numDamagedUnits && Stats.NumAdaptedUnits == Of.numAdaptedUnits && Stats.NumBlockLayoutUnits == Of.numBlockLayoutUnits);
 	TestTrue(TEXT("the authored rig is not a rig of nothing: two LODs, units, slots"), Stats.NumLODs == 2 && Stats.NumUnits > 0 && Stats.NumTransformSlots > 0);
 	const FRL5CompiledUnitsStatus Units = Rigs->GetCompiledUnitsStatus(Asset);
 	const uint32 NumFromSource = Of.numUnits - Of.numRestoredUnits;

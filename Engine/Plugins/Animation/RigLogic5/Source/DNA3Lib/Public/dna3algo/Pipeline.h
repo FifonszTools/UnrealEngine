@@ -665,7 +665,9 @@ public:
 };
 
 // A delta cell is live when its magnitude EXCEEDS the threshold of its
-// row's attribute family (Euler and quaternion rows are rotation); a blend
+// row's attribute family (Euler and QuaternionX..Z rows are rotation, a
+// quaternion component compared raw, unconverted from the rotation
+// measure; a QuaternionW cell exceeds no threshold); a blend
 // shape target delta is live when its length EXCEEDS `position`, checked
 // squared in double; a non-finite cell or delta is live - pruning never
 // masks corruption.
@@ -692,9 +694,14 @@ struct DeltaPruningThresholds {
 
 // Erases from every delta block the rows and columns whose deltas are all
 // within `thresholds`: a row (a (jointId, attribute) entry, its attribute
-// and matrix row along) when no cell of it is live, a column (a controlIds
-// entry, its matrix column along) when no cell of it is live - checked per
-// block, blocks of one group independent of each other. Erases from every
+// and matrix row along) of a translation, Euler or scale family when no
+// cell of it is live; a joint's quaternion rows whole when no cell of them
+// is live - under a non-zero rotation threshold too, a rotation is judged
+// by its x, y and z together, w following its joint - and
+// of a joint kept an x, y or z row zero in every kept column (an absent
+// component reads zero); a column (a controlIds entry, its matrix column
+// along) when no cell of it is live - checked per block, blocks of one
+// group independent of each other. Erases from every
 // blend shape target record, at every unit, the (vertex index, delta)
 // entries whose delta is not live, the kept entries packed in order; a
 // target keeps its element and its channel, emptied when nothing of it is

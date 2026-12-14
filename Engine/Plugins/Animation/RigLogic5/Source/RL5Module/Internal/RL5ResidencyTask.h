@@ -58,21 +58,27 @@ public:
 		FDNA3LODLimit LODLimit;
 		// The residency's at the launch.
 		rl5::UnitRepresentation Representation = rl5::UnitRepresentation::Source;
-		// Of a streamed image, made at the issue of its fetch from the Required units alone, which the fetch leaves as they
-		// are: the gate's and the rig's. Empty for a whole image.
-		TArray<FRL5SharedRig::FFragmentLODs> FragmentLODs;
 		TArray<FClaimedMesh> Meshes;
 		// The residency's at the launch: the image holds bytes of every unit the names are read from. False: the rig reads
-		// no names and maps a mesh by its record alone.
+		// no names and maps a mesh by its record alone. A whole image's launch leaves it true, HoldsBytesOf's own answer
+		// for a whole image.
 		bool bImageHoldsNames = true;
 		// Set at the issue ahead of the rig's units filter (for a whole image, on the task ahead of the rig): the image's
-		// record key, each claimed mesh's record verdict (parallel to Meshes) and whether the rig reads its
-		// names. The key, where no claimed mesh carries a record, on the task ahead of the rig.
+		// record key and each claimed mesh's record verdict (parallel to Meshes). The key, where no claimed mesh carries a
+		// record or the issue's walk was refused, on the task ahead of the rig.
 		TOptional<FRL5RecordKey> RecordKey;
+		// Parsed whole at the issue, where an arrival's (FRL5Arrival::Records) are parsed on its task as its pass needs
+		// them: whether the rig reads its names, which shapes the first use's fetch, rests on them.
 		TArray<FRL5RecordVerdict> Records;
-		bool bReadsNames = true;
 		// Parallel to Meshes once the rig is made; null for a mesh neither a record nor the rig's names map.
 		TArray<TSharedPtr<const FRL5MeshMapping>> Mappings;
+
+		// Whether the rig reads its names from the image: it holds their units, and no mesh is claimed or some claimed
+		// mesh's record is refused. Read once Records is set.
+		bool ReadsNames() const
+		{
+			return bImageHoldsNames && (Records.IsEmpty() || Records.ContainsByPredicate([](const FRL5RecordVerdict& Each) { return Each.HasError(); }));
+		}
 	};
 
 	struct FTaskRecord
@@ -96,10 +102,7 @@ public:
 		// source to read, and their payload bytes.
 		uint32 NumUnitsFetched = 0;
 		uint64 NumBytesFetched = 0;
-		// One per FragmentLODsOf made for a first use: at the issue of its fetch.
-		uint32 NumFragmentLODsMade = 0;
-		// On the task that issued the fetch the task was launched behind; of it, the fragments' LODs and the units filter the
-		// fetch is asked through.
+		// On the task that issued the fetch the task was launched behind; of it, the units filter the fetch is asked through.
 		double IssueSeconds = 0.0;
 		double FilterSeconds = 0.0;
 		bool bIssuedOffTheGameThread = false;
@@ -195,9 +198,9 @@ public:
 	uint64 GetLaunchCycles() const;
 	bool IsBehindAFetch() const;
 	static uint64 ResidentSizeOf(const FDNA3LockedImage& Locked);
-	// The units every window of a fetch of Locked's rig under Configuration in Representation can ask, every fragment
-	// asked whole, at every LOD, the pairs' where bReadsNames: what the game fetches and the cook keeps, one filter. It
-	// ends before Locked.
+	// The units every window of a fetch of Locked's rig under Configuration in Representation can ask, at every LOD of
+	// the rig, each fragment at the own LODs those pair, the pairs' where bReadsNames: what the game fetches and the cook
+	// keeps, one filter. It ends before Locked.
 	RL5MODULE_API static TUniquePtr<const n2io::ImageFilter> MakeRigUnits(const IDNA3ImageExtension* Extension, const FDNA3LockedImage& Locked, const FRL5Configuration& Configuration, rl5::UnitRepresentation Representation, bool bReadsNames);
 
 private:
@@ -218,7 +221,9 @@ private:
 	// Arrival's ReadNames, timed and counted in Ran's record; nothing where it reads no names.
 	static void ReadArrivalNames(FTaskResult& Ran, FRL5Arrival& Arrival, const FRL5Configuration& Configuration);
 	// The locked image's holder: what the window of Handed's arrival adds to its rig's, from the rig's fragment LODs, or the
-	// window of its first use from the image under Configuration's composition; then the Fetch of it.
+	// window of its first use from the image under Configuration's composition; then the Fetch of it. A first use over an
+	// image whose layout holds no bytes of a unit its rig reads is refused in RigResult instead, OnFetched triggered and
+	// nothing read.
 	static FTaskResult IssueFetch(FTaskResult&& Handed, const FRL5Configuration& Configuration, UE::Tasks::FTaskEvent OnFetched);
 
 	UE::Tasks::TTask<FTaskResult> Task;

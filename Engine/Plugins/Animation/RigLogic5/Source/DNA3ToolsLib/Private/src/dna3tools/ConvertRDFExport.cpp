@@ -386,13 +386,48 @@ pma::Vector<LODDomainEntry> rbfPoseRefsOf(const dna3::Fragment& fragment, const 
     return refs;
 }
 
+// A net psdNetRefsOf leaves out: its index in the format's net order, its
+// PSD control and its inputs, every one dropped.
+struct LeftOutNet {
+    std::size_t index;
+    n2io::PersistentId control;
+    const impl::DroppedIndices* inputs;
+};
+
+// The entries of `net`: its inputs, keyed by its PSD control's index in
+// the format's list (`psdIndexOf`), by the net's index for a control the
+// list does not hold; and a control the list holds, which stays in it.
+void reportNetLeftOut(Report& report,
+                      const pma::UnorderedMap<n2io::PersistentId, std::uint16_t>& psdIndexOf,
+                      const LeftOutNet& net) {
+    const auto psdIndex = psdIndexOf.find(net.control);
+    const bool listed = psdIndex != psdIndexOf.end();
+    impl::reportUnresolvedMembers(report,
+                                  listed ? "psdControl" : "psdNet",
+                                  listed ? std::size_t{psdIndex->second} : net.index,
+                                  "input controls",
+                                  *net.inputs,
+                                  " with their multipliers",
+                                  Report::Code::ReferencesNameNoExportedObject);
+    if (!listed) {
+        return;
+    }
+    char note[192];
+    std::snprintf(note,
+                  sizeof(note),
+                  "psdControl %u, ordinal %u: the control of psdNet %u, which the export leaves out; stated with no net, a "
+                  "file RDF's validation refuses",
+                  static_cast<unsigned>(psdIndex->second),
+                  net.control.ordinal(),
+                  static_cast<unsigned>(net.index));
+    addNote(report, Report::Code::PSDControlNetLeftOut, note);
+}
+
 // The nets `format`'s export writes, in that format's order, each at its
 // PSD control's position; a slot naming no control of the fragment is
 // skipped and the nets after it numbered without it, and so is a net every
 // input of which names an object the export does not number, as the DNA
-// export writes no triplet of it: into `report`, where not null, its
-// inputs, dropped, keyed by its PSD control's index in that format, by the
-// net's index in that format's order for a control its list does not hold.
+// export writes no triplet of it, its entries into `report` where not null.
 pma::Vector<LODDomainEntry> psdNetRefsOf(const dna3::Fragment& fragment,
                                          Format format,
                                          Report* report,
@@ -416,16 +451,8 @@ pma::Vector<LODDomainEntry> psdNetRefsOf(const dna3::Fragment& fragment,
             }
         }
         if (inputs.length() != 0u && unnumberedInputs.numIndices == inputs.length()) {
-            const auto psdIndex = psdIndexOf.find(order[i]);
-            const bool listed = psdIndex != psdIndexOf.end();
             if (report != nullptr) {
-                impl::reportUnresolvedMembers(*report,
-                                              listed ? "psdControl" : "psdNet",
-                                              listed ? std::size_t{psdIndex->second} : i,
-                                              "input controls",
-                                              unnumberedInputs,
-                                              " with their multipliers",
-                                              Report::Code::ReferencesNameNoExportedObject);
+                reportNetLeftOut(*report, psdIndexOf, LeftOutNet{i, order[i], &unnumberedInputs});
             }
             continue;
         }
@@ -1142,7 +1169,7 @@ void dna3JointGroupToRDF(const dna3::Fragment& fragment,
         alloc);
 }
 
-namespace {
+namespace impl {
 
 // An expression the export writes for a fragment without a graph: one
 // phase, driven by `drivingControl`, named after it, typed as the graph
@@ -1150,9 +1177,13 @@ namespace {
 // the same.
 struct SyntheticExpression {
     n2io::PersistentId drivingControl;
-    impl::String name;
+    String name;
     rdf::ExpressionType type;
 };
+
+}  // namespace impl
+
+namespace {
 
 // Collect control PID -> name across every LOD of one flavour into `ctlNames`,
 // found through `ctlNameOf`; the first flavour naming a PID keeps it.
@@ -1190,9 +1221,9 @@ void collectControlNames(ViewFn viewFn,
 // order, then each net's inputs and output in net order. A reference to no
 // control (null, or an id no control table holds) gets no expression; its
 // consumer records it.
-pma::Vector<SyntheticExpression> buildSyntheticExpressions(const dna3::Fragment& fragment,
-                                                           const pma::PolyAllocator<char>& alloc) {
-    auto out = impl::makeVec<SyntheticExpression>(alloc);
+pma::Vector<impl::SyntheticExpression> buildSyntheticExpressions(const dna3::Fragment& fragment,
+                                                                 const pma::PolyAllocator<char>& alloc) {
+    auto out = impl::makeVec<impl::SyntheticExpression>(alloc);
     const auto poseRefs = rbfPoseRefsOf(fragment, alloc);
     const auto netRefs = psdNetRefsOf(fragment, Format::RDF, nullptr, alloc);
     if (poseRefs.empty() && netRefs.empty())
@@ -1223,7 +1254,7 @@ pma::Vector<SyntheticExpression> buildSyntheticExpressions(const dna3::Fragment&
         const std::uint32_t unused = 0u;
         if (named == ctlNameOf.end() || !seen.emplace(pid, unused).second)
             return;
-        out.push_back(SyntheticExpression{pid, ctlNames[named->second], leafTypeOf(pid.objectType())});
+        out.push_back(impl::SyntheticExpression{pid, ctlNames[named->second], leafTypeOf(pid.objectType())});
     };
     for (const auto& ref : poseRefs) {
         const auto outs = fragment.rbfPoses(static_cast<std::uint32_t>(ref.chunk)).outputRBFControlIds();
@@ -1321,7 +1352,7 @@ struct PhaseExport {
     impl::PidIndexMap secondPhaseOfDrivingControl;
     // The expressions written for a fragment without a graph; expression g
     // is synthetic[g], and refOfDrivingControl maps its control to (g, 0).
-    pma::Vector<SyntheticExpression> synthetic;
+    pma::Vector<impl::SyntheticExpression> synthetic;
     Report* report;
 
     PhaseExport(Report& reportIn, const pma::PolyAllocator<char>& alloc) :
@@ -1333,7 +1364,7 @@ struct PhaseExport {
         refOfPhase{impl::makeHashed<impl::PidIndexMap>(alloc)},
         refOfDrivingControl{impl::makeHashed<impl::PidIndexMap>(alloc)},
         secondPhaseOfDrivingControl{impl::makeHashed<impl::PidIndexMap>(alloc)},
-        synthetic{impl::makeVec<SyntheticExpression>(alloc)},
+        synthetic{impl::makeVec<impl::SyntheticExpression>(alloc)},
         report{&reportIn} {
     }
 

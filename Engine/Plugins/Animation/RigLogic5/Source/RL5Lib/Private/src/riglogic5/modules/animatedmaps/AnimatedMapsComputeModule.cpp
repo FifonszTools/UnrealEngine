@@ -58,7 +58,12 @@ void AnimatedMapsModule::destroyState(ComputeState* state, MemoryResource* memRe
 
 ModuleMetadata AnimatedMapsModule::metadata() const {
     static constexpr UnitType kUnitTypes[] = {dna3::units::animatedMapMapping};
-    return ModuleMetadata{ConstArrayView<UnitType>{kUnitTypes, 1ul}, units::compiledAnimatedMaps, 1u, 0u};
+    return ModuleMetadata{ConstArrayView<UnitType>{kUnitTypes, 1ul},
+                          units::compiledAnimatedMaps,
+                          1u,
+                          0u,
+                          ConstArrayView<UnitType>{},
+                          UnitType{}};
 }
 
 namespace {

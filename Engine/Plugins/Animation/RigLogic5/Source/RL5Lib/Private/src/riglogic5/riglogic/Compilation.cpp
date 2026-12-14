@@ -5,8 +5,47 @@
 
 #include "riglogic5/TypeDefs.h"
 #include "riglogic5/riglogic/Slots.h"
+#include "riglogic5/sources/IdTables.h"
+#include "riglogic5/sources/ResidentUnits.h"
+
+#include <algorithm>
+#include <cstddef>
 
 namespace rl5 {
+
+bool tablePending(const TableListing& at, std::uint32_t chunk) {
+    const ConstArrayView<ResidentUnits::Entry> listed = at.loaded.listedAt(chunk);
+    const bool listsPending = std::any_of(listed.begin(), listed.end(), [&](const ResidentUnits::Entry& entry) {
+        const IdTable* table = (entry.id == chunk) ? idTableOf(entry.unitType) : nullptr;
+        if (table == nullptr) {
+            return false;
+        }
+        const SlotBase* held = reservedTable(at.bases, at.fragment, chunk, table->kind, table->space);
+        return (held == nullptr) || held->pending;
+    });
+    return listsPending && holdsALOD(at.loaded.setOf(chunk));
+}
+
+bool CompileFrame::awaits(FragmentKey of) const {
+    if (shownPending == nullptr) {
+        return false;
+    }
+    if (std::find(shownPending->begin(), shownPending->end(), of) != shownPending->end()) {
+        return true;
+    }
+    if (of != fragment) {
+        return false;
+    }
+    const TableListing at{*bases, fragment, *loaded};
+    const dna3::LODSet set = loaded->setOf(unitId);
+    const auto idSpan = static_cast<std::uint32_t>(loaded->ready().size());
+    for (std::uint32_t chunk = 0u; chunk < idSpan; ++chunk) {
+        if (tablePending(at, chunk) && holdsEvery(loaded->setOf(chunk), set)) {
+            return true;
+        }
+    }
+    return false;
+}
 
 Reservation::Reservation(MemoryResource* memRes) :
     pImpl{makeScoped(PolyAllocatorCreate<Impl>{memRes}, PolyAllocatorDestroy<Impl>{memRes}, memRes)} {

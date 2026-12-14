@@ -18,10 +18,10 @@ namespace rl5 {
 
 namespace linear {
 
-// A block's column stride: a full block's, its height, `Pairs` pairs of the walk's vector, a constant every column starts
-// on a vector at; a last block's, its rows, a run-time value its columns start between vectors at.
-template<typename TFVec, std::size_t Pairs = 1ul>
-using FullBlockStride = std::integral_constant<std::size_t, 2ul * Pairs * TFVec::size()>;
+// A block's column stride: a full block's, its height, a constant every column starts on a vector at; a last block's,
+// its rows, a run-time value its columns start between vectors at.
+template<typename TFVec>
+using FullBlockStride = std::integral_constant<std::size_t, 2ul * TFVec::size()>;
 
 template<typename TFVec, typename T, std::size_t Stride>
 static FORCE_INLINE TFVec loadWeights(const T* values, std::integral_constant<std::size_t, Stride> /*unused*/) {

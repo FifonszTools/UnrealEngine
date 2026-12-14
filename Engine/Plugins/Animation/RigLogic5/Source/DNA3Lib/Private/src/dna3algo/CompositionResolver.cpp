@@ -33,9 +33,7 @@ BindingEnumerator::~BindingEnumerator() = default;
 
 namespace {
 
-bool isNull(n2io::PersistentId id) {
-    return id == n2io::PersistentId{};
-}
+using impl::isNull;
 
 Partition partitionOf(n2io::PersistentId id) {
     return Partition{id.assetId(), id.fragmentId()};

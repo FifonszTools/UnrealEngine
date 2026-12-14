@@ -24,8 +24,7 @@ GUIToRawComputeUnit::GUIToRawComputeUnit(MemoryResource* memRes_) :
     tiling{},
     numLODs{},
     entries{GUIEntries::Uncaptured},
-    mappingSet{GUIEntries::Uncaptured},
-    held{false} {
+    mappingSet{GUIEntries::Uncaptured} {
 }
 
 GUIToRawComputeUnit::~GUIToRawComputeUnit() {

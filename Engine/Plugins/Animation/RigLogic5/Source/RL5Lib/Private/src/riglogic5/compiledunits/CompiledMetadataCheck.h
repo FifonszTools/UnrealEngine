@@ -100,11 +100,19 @@ bool compiledTypedValues(UnitType type);
 // format::CompiledUnitsSchema: it depends on the modules alone. Held in place, with no allocation: formed once by the
 // verb that reads it, on its stack (the filter alone keeps one, read after its constructor).
 struct CompiledSources {
-    // A module that names a compiled unit type: CompiledUnitsClosures' closure of that type.
+    // A module that names a compiled unit type: CompiledUnitsClosures' closures of that type and of its Singleton unit's,
+    // where it names one, joined.
     struct Module {
         UnitType compiledUnitType;
+        UnitType compiledSingletonUnitType;
         std::uint32_t numSourceTypes;
         CompiledUnitsGraph::Bits closure;
+
+        // Whether `type` is one of the two compiled unit types the module names.
+        bool names(UnitType type) const {
+            return (type == compiledUnitType) ||
+                   ((compiledSingletonUnitType != UnitType{}) && (type == compiledSingletonUnitType));
+        }
     };
 
     CompiledSources();
@@ -122,8 +130,8 @@ struct CompiledSources {
 
 CompiledSources compiledSources(ConstArrayView<ModuleInstance> modules);
 
-// The module of `modules` whose compiled unit type is `compiledUnitType`, the first that names it, as compiledSources
-// takes it; null where none is.
+// The module of `modules` whose compiled unit type, or Singleton unit's, is `compiledUnitType`, the first that names it,
+// as compiledSources takes it; null where none is.
 const ModuleInstance* compiledModuleOf(ConstArrayView<ModuleInstance> modules, UnitType compiledUnitType);
 
 inline Result compiledUnitRefused(CompilationStatus reason) {
@@ -155,16 +163,14 @@ CompilationStatus listedModuleStatus(const CompiledMetadataView& view,
                                      const ComputeModule& computeModule,
                                      const Configuration& config);
 
-// Whether a module's `validate` stating `listed` of its listing restores the units it lists: Ok, WalkedBlockLayout or
-// Adapted.
+// Whether a module's `validate` stating `listed` of its listing restores the units it lists: Ok or Adapted.
 inline bool listingRestores(CompilationStatus listed) {
-    return (listed == CompilationStatus::Ok) || (listed == CompilationStatus::WalkedBlockLayout) ||
-           (listed == CompilationStatus::Adapted);
+    return (listed == CompilationStatus::Ok) || (listed == CompilationStatus::Adapted);
 }
 
 // What a fragment's compiled form offers one module of a rig, in the words a unit that module compiles of it states
 // (`Compilation::representation`, `Compilation::status`). Compiled: its units the manifest lists restore, the status
-// Ok, WalkedBlockLayout or Adapted. Source: each compiles from source, the status BlockLayout, Build or Configuration (its
+// Ok or Adapted. Source: each compiles from source, the status BlockLayout, Build or Configuration (its
 // typed values in another storage type: ComputeModule::validate), the Metadata check's finding
 // (the whole form refused), Damaged (a unit of its compiled type in a manifest whose form does not list it), Source
 // (unlisted, while a compile of it reads the fragment at an id a restore reads) or Ok (nothing of it to restore).
@@ -176,12 +182,14 @@ struct ListedForm {
 // What the form of `fragment` offers `computeModule` under `config`, its compiled-metadata unit Ready where `read` and
 // then checked as `checked`: what a compile asks a restore by and what RigUnitsFilter keeps the module's compiled units by.
 // A refused form states its finding only where the manifest lists a unit of the module's compiled type at an id a
-// restore reads (numCompiledIdsOf).
+// restore reads (numCompiledIdsOf). `compiles`: whether a compile of the module reads the fragment at an id a restore
+// reads (compileReads).
 ListedForm listedModule(const Fragment& fragment,
                         bool read,
                         const CheckedCompiledMetadata& checked,
                         const ComputeModule& computeModule,
-                        const Configuration& config);
+                        const Configuration& config,
+                        bool compiles);
 
 // The LOD maps a rig made over `dna` under the composition `composition` evaluates its fragments by, paired as its boot
 // pairs them (lodPairingsOf, pairingOf).
@@ -206,6 +214,8 @@ private:
 class EvaluatedIds {
 public:
     EvaluatedIds(const Fragment& fragment, const RigLODMaps& maps);
+    // Under the map `lods` a rig holds of the fragment.
+    EvaluatedIds(const Fragment& fragment, const FragmentLODMap& lods);
 
     const Fragment& fragment() const {
         return *evaluatedFragment;
@@ -214,6 +224,10 @@ public:
     // The stated sets of the fragment.
     const dna3::LODSets& sets() const {
         return lodSets;
+    }
+
+    const FragmentLODMap& lodMap() const {
+        return lods;
     }
 
     // numCompiledIdsOf the fragment.
@@ -242,7 +256,8 @@ private:
 };
 
 // The Restore check of the fragment of `ids`, whose form the Metadata check accepted as `checked`, for a rig made of
-// `modules` and the Configuration `stated` read as stated, evaluating `ids`, as CompiledUnits::validate states it.
+// `modules` and the Configuration `stated` read as stated, evaluating `ids`, as CompiledUnits::validate states it; Ok:
+// `data` = the modules whose form it takes Adapted.
 Result checkRestoredWhole(const CheckedCompiledMetadata& checked,
                           ConstArrayView<ModuleInstance> modules,
                           const Configuration& stated,
@@ -262,11 +277,10 @@ const format::CompiledSlotTable* listedSlotTable(const CompiledMetadataView& vie
 // unit id span. A dump asks it of the image the Restore check reads: its compiled units inserted and the stale ones evicted.
 std::uint32_t numCompiledIdsOf(std::size_t numChunks, const Fragment& fragment);
 
-// Whether a compile of a module compiling from `unitTypes` (its ModuleMetadata::unitTypes) reads the fragment at an id
-// below `numIds`: `fragment` lists a unit of one of those types, at any unit version, at an id whose stated set holds a
-// LOD. A chunk stating no LOD holds the objects listed at none, and an id past the stated sets states none: no compile
-// asks for either.
-bool compileReads(const Fragment& fragment, ConstArrayView<UnitType> unitTypes, std::uint32_t numIds);
+// Whether a compile of a module compiling from `unitTypes` (its ModuleMetadata::unitTypes) reads the fragment of `ids` at
+// an id a restore reads: the fragment lists a unit of one of those types, at any unit version, at an id `ids` evaluates.
+// A rig compiles no unit at an id none of its LODs evaluates, and so restores none there.
+bool compileReads(const EvaluatedIds& ids, ConstArrayView<UnitType> unitTypes);
 
 // Of `compiledUnitType` at the ids of the fragment of `ids` below `ids.numIds()`: `lists`, the index lists a unit at one (the
 // Metadata check's reading of it); `whole`, each id `ids` evaluates holds a unit or is listed unitless in `view` (null: none is).

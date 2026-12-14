@@ -199,17 +199,20 @@ Result UnitSlotLayout::number(const CompileFrame& reserved, FragmentKey fragment
             if (((held != nullptr) && (held->length != table.length)) || (next + table.length > kInvalidSlot)) {
                 return Status::ModuleRefused;
             }
-            waits = waits || (held == nullptr);
-            segments.push_back(
-                Segment{table.space, static_cast<Slot>(next), table.length, (held == nullptr) ? kInvalidSlot : held->base});
+            Slot base = kInvalidSlot;
+            if (held == nullptr) {
+                waits = true;
+            } else {
+                base = held->base;
+            }
+            segments.push_back(Segment{table.space, static_cast<Slot>(next), table.length, base});
             next += table.length;
         }
         for (; (o < objects.size()) && (spaceIndex(objects[o].space) == space); ++o) {
             const format::CompiledSlotObject& object = objects[o];
             const SlotRange span = reserved.slots->spanOf(object.space, object.object);
             if (span.first == kInvalidSlot) {
-                const FragmentKey of{object.object.assetId(), object.object.fragmentId()};
-                if (std::none_of(reserved.pending.begin(), reserved.pending.end(), [of](FragmentKey key) { return key == of; })) {
+                if (!reserved.awaits(FragmentKey{object.object.assetId(), object.object.fragmentId()})) {
                     return Status::ModuleRefused;
                 }
                 waits = true;

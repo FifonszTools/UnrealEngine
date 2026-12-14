@@ -204,7 +204,14 @@ public:
 // index of the part and PSD definition listings, and the sets it settles,
 // all freed before the call returns; a refusal ahead of the walk allocates
 // nothing. Its cost: the index reads the part members, the PSD definitions,
-// the expression lists and the phase table once; then each phase, complex phase's inputs, part
+// the expression lists and the phase table once; a phase's roles by
+// position are read at each of its places in a list of two phases or more
+// against every definition stating a phase of that list, and at a list's
+// last place over each such definition's later offsets - N definitions
+// stating phases of one L-phase list cost up to N x L, on a fragment that
+// passed validate too: kMaxNumPSDStepsByPosition bounds the later offsets
+// alone; then
+// each phase, complex phase's inputs, part
 // and split joint the query reaches is settled once - a phase or a
 // complex phase's inputs by one union over the sets it needs, a Split
 // chain walked once, a part's joints by one membersOf walk of it,
@@ -226,8 +233,9 @@ DNA3ALGO_API Result affectedJointsOf(const dna3::Fragment& fragment,
 // Refused before anything is delivered: NullArgument, Incomplete,
 // ValidationFailed and CorrectiveChainBroken, the last when any phase's
 // set has no value. Then Cancelled when the enumerator stops the delivery,
-// else Ok; `data` the phases delivered. Allocates as one affectedJointsOf
-// call does, for every phase: every phase's set is held until it returns.
+// else Ok; `data` the phases delivered. Allocates and steps as one
+// affectedJointsOf call does, for every phase: every phase's set is held
+// until it returns.
 DNA3ALGO_API Result affectedJoints(const dna3::Fragment& fragment,
                                    AffectedJointsEnumerator* enumerator,
                                    dna3::MemoryResource* memRes = nullptr);

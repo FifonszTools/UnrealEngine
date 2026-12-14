@@ -23,9 +23,8 @@ namespace format {
 // One Joints compute unit as its compile left it, at the id of the deltaBlock unit it was compiled from: its values in
 // the one of `values` and `halfValues` the storage type selects, without the walk's slack (a restore allocates it);
 // each group's record; per rotation of a group listing them its elements; the groups' Control read lists and Transform write
-// lists back to back, in group order; the kept deltaGroupIdTable, its ids ascending and the table's position of each.
-// Nothing the machine chose beside the block layout CompiledModule records (the tilings, the dense indices, the
-// derived input tables are formed again).
+// lists back to back, in group order. Nothing the machine chose beside the block layout CompiledModule records (the tilings, the
+// dense indices, the derived input tables are formed again).
 struct CompiledJointsUnit
     : n2io::UnitDef<units::compiledJoints, n2io::rev(1, 0), n2io::rev(3, 0), n2io::Partitioned, n2io::Derived> {
     static constexpr const char* unitLabel() {
@@ -40,14 +39,12 @@ struct CompiledJointsUnit
     n2io::Array<std::uint8_t> rotationElements;
     n2io::Array<Slot> columnSlots;
     n2io::Array<Slot> writeSlots;
-    n2io::Array<n2io::PersistentId> deltaGroupIds;
-    n2io::Array<std::uint32_t> deltaGroupSlots;
 
     using DependsOn = n2io::DependencyList<n2io::Dependency<dna3::format::DeltaBlockUnit, n2io::Same>,
                                            n2io::Dependency<CompiledMetadataUnit, n2io::Singular>>;
 };
 
-static_assert(sizeof(CompiledJointsUnit) == 160u && alignof(CompiledJointsUnit) == 8u,
+static_assert(sizeof(CompiledJointsUnit) == 128u && alignof(CompiledJointsUnit) == 8u,
               "the compiled Joints unit is laid as it is");
 
 }  // namespace format
@@ -166,28 +163,8 @@ struct Reflect<rl5::format::CompiledJointsUnit> {
             return "writeSlots";
         }
     };
-    struct DeltaGroupIds : Field<Unit, decltype(Unit::deltaGroupIds), &Unit::deltaGroupIds> {
-        static const std::size_t kOffset = offsetof(Unit, deltaGroupIds);
-        static constexpr const char* name() {
-            return "deltaGroupIds";
-        }
-    };
-    struct DeltaGroupSlots : Field<Unit, decltype(Unit::deltaGroupSlots), &Unit::deltaGroupSlots> {
-        static const std::size_t kOffset = offsetof(Unit, deltaGroupSlots);
-        static constexpr const char* name() {
-            return "deltaGroupSlots";
-        }
-    };
-    using Fields = reflect::FieldList<SlotTables,
-                                      SlotObjects,
-                                      Values,
-                                      HalfValues,
-                                      Groups,
-                                      RotationElements,
-                                      ColumnSlots,
-                                      WriteSlots,
-                                      DeltaGroupIds,
-                                      DeltaGroupSlots>;
+    using Fields =
+        reflect::FieldList<SlotTables, SlotObjects, Values, HalfValues, Groups, RotationElements, ColumnSlots, WriteSlots>;
 };
 
 }  // namespace n2io

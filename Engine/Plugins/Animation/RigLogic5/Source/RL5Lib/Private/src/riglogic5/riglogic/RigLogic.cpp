@@ -518,7 +518,7 @@ struct Stages {
 };
 
 // Whether a unit's compile may be asked as a restore (`asked`); `status` where it may not, why, and where it may, what
-// a restore that passes states (Ok, WalkedBlockLayout or Adapted).
+// a restore that passes states (Ok, or Adapted).
 struct RestoreAsk {
     bool asked;
     bool unitless;
@@ -537,8 +537,9 @@ struct CompiledForm {
     const Fragment* fragment = nullptr;
     bool read = false;
     CheckedCompiledMetadata checked{Result{}, CompiledMetadataView{}};
-    // What boot's link refusals named (`BootState::refused`): the compiles over the form refuse the restore of the one unit
-    // it holds and, once it holds two or the null id, every restore.
+    // The restores a retry refuses (`refuseRestore`): boot's link refusals named (`BootState::refused`), or the units a
+    // `compile` call restored and refused a chunk over: the compiles over the form refuse the restore of every unit it
+    // names and, where it names the null id, every restore.
     ConstArrayView<CompilationId> refused{};
 };
 
@@ -893,22 +894,35 @@ struct RigLogic::Impl {
                       impl::CompiledForm* form,
                       Vector<std::uint32_t>* widths) const {
         return std::any_of(ids.begin(), ids.end(), [&](CompilationId id) {
-            return reserveWaits(fragment,
-                                loaded,
-                                published,
-                                id.unitId,
-                                *modules[moduleIndexOf(id.unitType)].computeModule,
-                                form,
-                                widths);
+            return (id.unitId != kSingletonUnitId) && reserveWaits(fragment,
+                                                                   loaded,
+                                                                   published,
+                                                                   id.unitId,
+                                                                   *modules[moduleIndexOf(id.unitType)].computeModule,
+                                                                   form,
+                                                                   widths);
         });
     }
 
-    // The unit ids of `ids`, each once, the coarsest first, whatever order the host names them in.
+    // The chunk ids of `ids`, each once, the coarsest first, whatever order the host names them in: a unit at
+    // kSingletonUnitId reads no id table.
     static void unitIdsOf(ConstArrayView<CompilationId> ids, Vector<std::uint32_t>* unitIds) {
         unitIds->clear();
         for (const CompilationId id : ids) {
-            if (std::find(unitIds->begin(), unitIds->end(), id.unitId) == unitIds->end()) {
+            if ((id.unitId != kSingletonUnitId) && (std::find(unitIds->begin(), unitIds->end(), id.unitId) == unitIds->end())) {
                 unitIds->push_back(id.unitId);
+            }
+        }
+        std::sort(unitIds->begin(), unitIds->end(), std::greater<std::uint32_t>{});
+    }
+
+    // The ids of the fragment `key`'s tables reserved pending added to `unitIds`, each once, the highest first: a reserve
+    // assigns such a table the moment its widths read, whichever ids it is handed.
+    void addPendingIds(FragmentKey key, Vector<std::uint32_t>* unitIds) const {
+        for (const SlotBase& base : tables.bases) {
+            if (base.pending && (base.fragment == key) &&
+                (std::find(unitIds->begin(), unitIds->end(), base.lod) == unitIds->end())) {
+                unitIds->push_back(base.lod);
             }
         }
         std::sort(unitIds->begin(), unitIds->end(), std::greater<std::uint32_t>{});
@@ -958,6 +972,41 @@ struct RigLogic::Impl {
         return assigned;
     }
 
+    // What a reserve reads and writes as it fits and assigns tables: the fragment, its loaded units, the units published
+    // over it, the compiled form the tables are listed by and the widths read.
+    struct TableAssignment {
+        const Fragment& fragment;
+        const ResidentUnits& loaded;
+        const PublishedUnits& published;
+        impl::CompiledForm* form;
+        Vector<std::uint32_t>* widths;
+
+        TableAssignment& operator=(const TableAssignment&) = delete;
+    };
+
+    // `addNeeds` over `unitIds`, then `assignTables` over them: a space a table grew sized for the plan's writes, and the
+    // tables' generation advanced where one grew or a pending table was assigned. The refusal of `addNeeds`, nothing
+    // assigned.
+    Result assignWithin(const TableAssignment& at, ConstArrayView<std::uint32_t> unitIds) {
+        std::uint64_t needed[kNumAddressSpaces] = {};
+        bool counted = true;
+        const Result fit = addNeeds(at.fragment, at.loaded, at.published, unitIds, at.form, at.widths, needed, &counted);
+        if (!fit) {
+            return fit;
+        }
+        Slot lengths[kNumAddressSpaces];
+        std::copy(std::begin(tables.lengths), std::end(tables.lengths), std::begin(lengths));
+        const bool assigned = assignTables(at.fragment, at.loaded, at.published, unitIds, at.form, at.widths);
+        const bool grown = !std::equal(std::begin(lengths), std::end(lengths), std::begin(tables.lengths));
+        if (grown) {
+            sizeWritten(evaluationPlan.pImpl.get());
+        }
+        if (grown || assigned) {
+            ++tables.generation;
+        }
+        return Status::Ok;
+    }
+
     // The reserve of `ids` of `fragment`, which declares `declared` LODs, taken as one: NotResident where the reserve
     // of one waits, then every table's capacity against its space's headroom, then every table assigned, so a refusal
     // assigns, lists and fills nothing. A table that waits under another module's reserve is left wanted. Every id
@@ -968,9 +1017,9 @@ struct RigLogic::Impl {
                    std::uint32_t declared,
                    Reservation::Impl* reservation) {
         const std::uint32_t span = loaded.numChunks();
-        Vector<const ComputeUnit*> snapshot{memRes};
+        PublishedPicture snapshot{memRes};
         snapshotOf(FragmentKey{fragment.assetId(), fragment.fragmentId()}, span, &snapshot);
-        const PublishedUnits published{ConstArrayView<const ComputeUnit*>{snapshot}, span};
+        const PublishedUnits published = snapshot.view(span);
         Vector<std::uint32_t> widths{memRes};
         impl::CompiledForm form{};
         if (reserveWaits(fragment, loaded, published, ids, &form, &widths)) {
@@ -978,27 +1027,11 @@ struct RigLogic::Impl {
         }
         Vector<std::uint32_t> unitIds{memRes};
         unitIdsOf(ids, &unitIds);
-        std::uint64_t needed[kNumAddressSpaces] = {};
-        bool counted = true;
+        addPendingIds(FragmentKey{fragment.assetId(), fragment.fragmentId()}, &unitIds);
         const Result fit =
-            addNeeds(fragment, loaded, published, ConstArrayView<std::uint32_t>{unitIds}, &form, &widths, needed, &counted);
+            assignWithin(TableAssignment{fragment, loaded, published, &form, &widths}, ConstArrayView<std::uint32_t>{unitIds});
         if (!fit) {
             return fit;
-        }
-        Slot lengths[kNumAddressSpaces];
-        for (std::size_t s = 0ul; s < kNumAddressSpaces; ++s) {
-            lengths[s] = tables.lengths[s];
-        }
-        const bool assigned = assignTables(fragment, loaded, published, ConstArrayView<std::uint32_t>{unitIds}, &form, &widths);
-        bool grown = false;
-        for (std::size_t s = 0ul; s < kNumAddressSpaces; ++s) {
-            grown = grown || (tables.lengths[s] != lengths[s]);
-        }
-        if (grown) {
-            sizeWritten(evaluationPlan.pImpl.get());
-        }
-        if (grown || assigned) {
-            ++tables.generation;
         }
         FragmentCompilations& known = fragments[fragmentIndexOf(FragmentKey{fragment.assetId(), fragment.fragmentId()})];
         const bool shown = (known.pairing != kPairingPending);
@@ -1007,6 +1040,8 @@ struct RigLogic::Impl {
             standAbsent(loaded, &known);
         }
         known.pending = objectsPending(fragment, loaded);
+        reservation->shownPending.clear();
+        appendShownPending(known.key, &reservation->shownPending);
         reservation->ids.assign(ids.begin(), ids.end());
         capture(known, fragment, loaded, published, reservation);
         return Status::Ok;
@@ -1024,7 +1059,7 @@ struct RigLogic::Impl {
         reservation->fragment = nullptr;
         reservation->ids.clear();
         reservation->units.clear();
-        reservation->published.clear();
+        reservation->published.reset(0ul);
     }
 
     // ReservationOpen, with the unit's type, where the link `linked` leaves out a unit of the rig of a fragment a
@@ -1046,7 +1081,7 @@ struct RigLogic::Impl {
     }
 
     // Fills `reservation`, whose ids are set, all of `source`, none of whose reserves waits, with the one picture of
-    // the slot tables, the fragments pending, `source`'s token and the fragment's published units, and lists each id as a reserve
+    // the slot tables, `source`'s token and the fragment's published units, and lists each id as a reserve
     // of it alone lists it, closing the opening it held of this rig and opening it for `fragment`. Every id's type is one a
     // module is registered under, and `reservation` is open on no other rig.
     void capture(FragmentCompilations& fragment,
@@ -1061,12 +1096,6 @@ struct RigLogic::Impl {
         reservation->rig = this;
         ++fragment.numOpenReservations;
         reservation->fragment = &source;
-        reservation->pending.clear();
-        for (const FragmentCompilations& shown : fragments) {
-            if (shown.pending) {
-                reservation->pending.push_back(shown.key);
-            }
-        }
         reservation->slots.copy(tables.slots);
         reservation->bases.assign(tables.bases.begin(), tables.bases.end());
         reservation->units.clear();
@@ -1074,7 +1103,7 @@ struct RigLogic::Impl {
         for (const CompilationId id : ids) {
             const std::uint32_t moduleIndex = moduleIndexOf(id.unitType);
             const UnitStanding standing = fragment.standing(id.unitId, moduleIndex, numModules());
-            const dna3::LODSet set = loaded.setOf(id.unitId);
+            const dna3::LODSet set = loaded.setOfUnit(id.unitId);
             const bool listed = holdsALOD(set) && (standing != UnitStanding::Absent);
             if (listed && (standing == UnitStanding::Unlisted)) {
                 fragment.stand(id.unitId, moduleIndex, UnitStanding::Listed, numModules());
@@ -1083,58 +1112,63 @@ struct RigLogic::Impl {
         }
         reservation->fragmentIndex = static_cast<std::uint32_t>(&fragment - fragments.data());
         reservation->publishedSpan = published.span;
-        reservation->published.assign(published.units.begin(), published.units.end());
+        reservation->published.units.assign(published.units.begin(), published.units.end());
+        reservation->published.representations.assign(published.representations.begin(), published.representations.end());
     }
 
-    // Into `snapshot`, at [moduleIndex * span + unitId], the rig's published units of the fragment `key`, null where it
-    // holds none; all null for a fragment it has no entry of.
-    void snapshotOf(FragmentKey key, std::uint32_t span, Vector<const ComputeUnit*>* snapshot) const {
-        snapshot->assign(modules.size() * span, nullptr);
+    // Into `snapshot`, as PublishedUnits lays them over `span` chunks, the rig's published units of the fragment `key` and
+    // their representations, null where it holds none; all null for a fragment it has no entry of.
+    void snapshotOf(FragmentKey key, std::uint32_t span, PublishedPicture* snapshot) const {
+        const std::size_t width = std::size_t{span} + 1u;
+        snapshot->reset(modules.size() * width);
         const std::uint32_t index = fragmentIndexIn(fragments, key);
         for (const PublishedUnit& unit : evaluationPlan.pImpl->units) {
-            if ((unit.fragmentIndex == index) && (unit.compilation.unitId < span)) {
-                (*snapshot)[(std::size_t{unit.moduleIndex} * span) + unit.compilation.unitId] = unit.unit;
+            const n2io::UnitId id = unit.compilation.unitId;
+            if ((unit.fragmentIndex == index) && ((id < span) || (id == kSingletonUnitId))) {
+                const std::size_t at = (std::size_t{unit.moduleIndex} * width) + ((id == kSingletonUnitId) ? span : id);
+                snapshot->units[at] = unit.unit;
+                snapshot->representations[at] = unit.representation;
             }
         }
     }
 
-    // Whether the fragment may still bring the rig objects: its descriptor is listed and not loaded, or it lists an
-    // id table, loaded or not, that has no slot base or whose base's objects are not assigned.
+    // Whether `fragment` may still bring the rig objects: its descriptor is listed and not loaded, or a chunk is pending
+    // (`tablePending`), the walk stopping at the first.
     bool objectsPending(const Fragment& fragment, const ResidentUnits& loaded) const {
         if (!loaded.descriptorReadable()) {
             return true;
         }
-        const FragmentKey key{fragment.assetId(), fragment.fragmentId()};
+        const TableListing at{tables.bases, FragmentKey{fragment.assetId(), fragment.fragmentId()}, loaded};
         const auto idSpan = static_cast<std::uint32_t>(loaded.ready().size());
         for (std::uint32_t id = 0u; id < idSpan; ++id) {
-            for (const auto& table : kIdTables) {
-                const UnitType unitType[] = {table.unitType};
-                if (!loaded.listed(unitType, id)) {
-                    continue;
-                }
-                const SlotBase* held = reservedTable(tables.bases, key, id, table.kind, table.space);
-                if ((held == nullptr) || held->pending) {
-                    return true;
-                }
+            if (tablePending(at, id)) {
+                return true;
             }
         }
         return false;
     }
 
-    // Whether the fragment lists a unit type `computeModule` compiles from at chunk `chunk`, whose stated set holds a LOD.
-    static bool lists(const ResidentUnits& loaded, const ComputeModule& computeModule, std::uint32_t chunk) {
-        return holdsALOD(loaded.setOf(chunk)) && loaded.listed(computeModule.metadata().unitTypes, chunk);
+    // Appends to `into` every other fragment of `reserved`'s asset the rig holds `pending`. `reserved`'s descriptor is
+    // read: a reserve refuses a fragment whose descriptor is unread, and boot leaves one unpaired, compiling no unit of it.
+    void appendShownPending(FragmentKey reserved, Vector<FragmentKey>* into) const {
+        for (const FragmentCompilations& shown : fragments) {
+            if (shown.pending && (shown.key.assetId == reserved.assetId) && (shown.key != reserved)) {
+                into->push_back(shown.key);
+            }
+        }
     }
 
-    // Whether a compile of `computeModule` at `chunk` reads a unit of the fragment: one listed there, or, at a chunk holding
-    // every LOD the fragment declares, one listed at a chunk it reads from, for what the module keeps.
-    static bool reads(const ResidentUnits& loaded, const ComputeModule& computeModule, std::uint32_t chunk) {
-        return lists(loaded, computeModule, chunk) ||
-               (loaded.holdsEveryDeclared(chunk) && loaded.listedFiner(computeModule.metadata().unitTypes, chunk));
+    // Whether a compile of `computeModule` at `unitId` reads a unit of the fragment: at a chunk whose stated set holds a
+    // LOD, a unit type it compiles from listed there; at kSingletonUnitId, one of its DNA3 Singleton unit types.
+    static bool reads(const ResidentUnits& loaded, const ComputeModule& computeModule, n2io::UnitId unitId) {
+        if (unitId == kSingletonUnitId) {
+            return loaded.listed(computeModule.metadata().singletonUnitTypes, 0u);
+        }
+        return holdsALOD(loaded.setOf(unitId)) && loaded.listed(computeModule.metadata().unitTypes, unitId);
     }
 
     // Holds a standing and a copy of the set of every chunk the fragment's stated sets name (`ChunkSets`) and stands
-    // as absent each module's unit at a chunk at which it lists no unit type of the module. The rig holds no unit of
+    // as absent each module's unit at an id no compile of it reads a unit at (`reads`). The rig holds no unit of
     // the fragment yet.
     void standAbsent(const ResidentUnits& loaded, FragmentCompilations* fragment) const {
         const std::uint32_t numChunks = loaded.numChunks();
@@ -1162,9 +1196,12 @@ struct RigLogic::Impl {
             }
             fragment->sets.push_back(dna3::LODRange{numChunks, 0u});
         }
-        for (std::uint32_t chunk = 0u; chunk < numChunks; ++chunk) {
-            for (std::uint32_t moduleIndex = 0u; moduleIndex < modules.size(); ++moduleIndex) {
-                if (!lists(loaded, *modules[moduleIndex].computeModule, chunk)) {
+        for (std::uint32_t moduleIndex = 0u; moduleIndex < modules.size(); ++moduleIndex) {
+            if (!reads(loaded, *modules[moduleIndex].computeModule, kSingletonUnitId)) {
+                fragment->stand(kSingletonUnitId, moduleIndex, UnitStanding::Absent, numModules());
+            }
+            for (std::uint32_t chunk = 0u; chunk < numChunks; ++chunk) {
+                if (!reads(loaded, *modules[moduleIndex].computeModule, chunk)) {
                     fragment->stand(chunk, moduleIndex, UnitStanding::Absent, numModules());
                 }
             }
@@ -1181,18 +1218,28 @@ struct RigLogic::Impl {
     // the objects listed at none: no module is asked for a unit of either, and at a LOD finer than every LOD the rig evaluates
     // the fragment at GUIToRaw alone is, for the configured mapping it checks, and leaves no unit. Ok relays GUIToRaw's `data`:
     // whether the fragment holds the configured mapping. The unit lives on the compilation's resource. A restore is asked first
-    // only where `restores`, over the calling verb's compiled form `form`.
+    // only where `restores`, over the calling verb's compiled form `form`. The module reads the fragment's published units in
+    // `published`, the call's picture laid as PublishedUnits lays them over the reservation's span: the reservation's
+    // picture, into which an Ok compile at kSingletonUnitId writes its unit, so the chunks a call compiles after it read it.
     Result compile(const Fragment& fragment,
                    const ResidentUnits& loaded,
                    const Reservation::Impl& reservation,
                    std::size_t entry,
                    bool restores,
                    impl::CompiledForm* form,
+                   PublishedPicture* published,
                    Compilation::Impl* compilation) const {
         compilation->reserved = &tables;
         compilation->entries.emplace_back(reservation.ids[entry], reservation.units[entry].listed, compilation->memRes);
         CompilationEntry* compiled = &compilation->entries.back();
-        compiled->result = compileUnit(fragment, loaded, reservation, entry, restores, form, compilation);
+        const PublishedUnits picture = published->view(reservation.publishedSpan);
+        compiled->result = compileUnit(fragment, loaded, reservation, picture, entry, restores, form, compilation);
+        const CompilationId identity = reservation.ids[entry];
+        if (compiled->result && (identity.unitId == kSingletonUnitId)) {
+            const std::size_t row = std::size_t{moduleIndexOf(identity.unitType)} * (std::size_t{picture.span} + 1u);
+            published->units[row + picture.span] = compiled->unit.unit;
+            published->representations[row + picture.span] = compiled->representation;
+        }
         return compiled->result;
     }
 
@@ -1200,6 +1247,7 @@ struct RigLogic::Impl {
     Result compileUnit(const Fragment& fragment,
                        const ResidentUnits& loaded,
                        const Reservation::Impl& reservation,
+                       const PublishedUnits& published,
                        std::size_t entry,
                        bool restores,
                        impl::CompiledForm* form,
@@ -1220,20 +1268,23 @@ struct RigLogic::Impl {
         // A refused restore leaves nothing behind it but its status, the compile from source asked as though none was.
         // A restore that waits (NotResident: a table or object not reserved yet, the Compiled fetch brought no source) is
         // no finding about the unit: it restores once that is reserved.
-        const ModuleMetadata moduleMetadata = instance.computeModule->metadata();
-        const impl::CompiledUnitResidence residence =
-            (moduleMetadata.compiledUnitType == UnitType{})
-                ? impl::CompiledUnitResidence::NotReady
-                : impl::compiledUnitOf(fragment, moduleMetadata.compiledUnitType, unitId);
+        const n2io::UnitKey compiledKey = compiledKeyOf(instance.computeModule->metadata(), unitId);
+        const impl::CompiledUnitResidence residence = (compiledKey.type == UnitType{})
+                                                          ? impl::CompiledUnitResidence::NotReady
+                                                          : impl::compiledUnitOf(fragment, compiledKey.type, compiledKey.id);
         const RestoreAsk restore = (!unevaluated && restores)
                                        ? restorable(fragment, *instance.computeModule, reservation.ids[entry], form)
                                        : RestoreAsk{false, false, CompilationStatus::Ok};
         CompileFrame frame{&reservation.slots,
                            &reservation.bases,
                            {},
-                           ConstArrayView<FragmentKey>{reservation.pending.data(), reservation.pending.size()},
+                           &reservation.shownPending,
+                           FragmentKey{reservation.ids[entry].assetId, reservation.ids[entry].fragmentId},
+                           &loaded,
+                           unitId,
                            false,
-                           restore.status};
+                           restore.status,
+                           nullptr};
         for (const SlotBase& base : reservation.bases) {
             Slot& ceiling = frame.ceilings[spaceIndex(base.space)];
             ceiling = std::max(ceiling, static_cast<Slot>(base.base + base.length));
@@ -1244,7 +1295,7 @@ struct RigLogic::Impl {
         }
         CompilationEntry* compiled = &compilation->entries.back();
         if (restore.asked && (residence == impl::CompiledUnitResidence::Ready)) {
-            const Result restored = ask(fragment, loaded, reservation, entry, &frame, true, compilation);
+            const Result restored = ask(fragment, loaded, reservation, published, entry, &frame, true, compilation);
             if (restored) {
                 compiled->representation = UnitRepresentation::Compiled;
                 compiled->status = restore.status;
@@ -1256,12 +1307,19 @@ struct RigLogic::Impl {
         }
         const bool listed = (residence != impl::CompiledUnitResidence::Unlisted);
         const bool ready = (residence == impl::CompiledUnitResidence::Ready);
-        const Result fromSource = ask(fragment, loaded, reservation, entry, &frame, false, compilation);
+        const Result fromSource = ask(fragment, loaded, reservation, published, entry, &frame, false, compilation);
         // Ok: why a compiled unit the manifest lists was not restored. NotResident: the turn to the Source
         // representation, of a unit Ready alone: a fetch under Compiled brought it and never its source.
         const bool stated = fromSource ? listed : ((fromSource.status == Status::NotResident) && ready);
         compiled->status = stated ? refused : CompilationStatus::Ok;
         return fromSource;
+    }
+
+    // The compiled unit a module stating `stated` dumps and restores its unit at `unitId` as, at unit version 0: its Singleton
+    // unit's at id 0; a zero type for none.
+    static n2io::UnitKey compiledKeyOf(const ModuleMetadata& stated, n2io::UnitId unitId) {
+        return (unitId == kSingletonUnitId) ? n2io::UnitKey{stated.compiledSingletonUnitType, 0u, 0u}
+                                            : n2io::UnitKey{stated.compiledUnitType, 0u, unitId};
     }
 
     // Whether the fragment's compiled-metadata unit is Ready and the Metadata check of CompiledUnits::validate accepts it
@@ -1296,16 +1354,94 @@ struct RigLogic::Impl {
         const bool stands = formStands(fragment, form);
         const ConstArrayView<CompilationId> linkRefused = form->refused;
         const bool refused = (compiledUnitType == refusedUnitType()) ||
-                             ((linkRefused.size() != 0ul) && ((linkRefused.size() > 1ul) || (linkRefused[0] == CompilationId{}) ||
-                                                              (linkRefused[0] == identity)));
+                             std::any_of(linkRefused.begin(), linkRefused.end(), [identity](CompilationId id) {
+                                 return (id == CompilationId{}) || (id == identity);
+                             });
         if (stands && refused) {
             return RestoreAsk{false, false, CompilationStatus::Damaged};
         }
-        const impl::ListedForm listed = impl::listedModule(fragment, form->read, form->checked, computeModule, running);
+        // `identity` is a compile `compileUnit` asks, of an id a LOD of the rig evaluates: one compile of the module that
+        // reads the fragment where a restore reads (impl::compileReads).
+        const impl::ListedForm listed = impl::listedModule(fragment, form->read, form->checked, computeModule, running, true);
         if (listed.representation != UnitRepresentation::Compiled) {
             return RestoreAsk{false, false, listed.status};
         }
-        return RestoreAsk{true, impl::listsUnitless(form->checked.view, compiledUnitType, identity.unitId), listed.status};
+        const bool unitless =
+            (identity.unitId != kSingletonUnitId) && impl::listsUnitless(form->checked.view, compiledUnitType, identity.unitId);
+        return RestoreAsk{true, unitless, listed.status};
+    }
+
+    // The one rule of a retry, `create`'s and a `compile` call's: the compiles over `form` refuse the restore of `restored`
+    // beside those it refused (the null id: every restore), `held` keeping the ids `form` names.
+    static void refuseRestore(CompilationId restored, Vector<CompilationId>* held, impl::CompiledForm* form) {
+        held->push_back(restored);
+        form->refused = ConstArrayView<CompilationId>{held->data(), held->size()};
+    }
+
+    // The unit at kSingletonUnitId of `unitType` the call into `compilation` restored, the null id where it restored none.
+    static CompilationId restoredSingletonOf(const Compilation::Impl& compilation, UnitType unitType) {
+        for (const CompilationEntry& entry : compilation.entries) {
+            if ((entry.identity.unitId == kSingletonUnitId) && (entry.identity.unitType == unitType) && entry.result &&
+                (entry.representation == UnitRepresentation::Compiled)) {
+                return entry.identity;
+            }
+        }
+        return CompilationId{};
+    }
+
+    // Whether `refusal` is ModuleRefused naming in `data` one of `computeModule`'s DNA3 Singleton unit types.
+    static bool namesSingletonUnitType(const ComputeModule& computeModule, Result refusal) {
+        const ConstArrayView<UnitType> types = computeModule.metadata().singletonUnitTypes;
+        return (refusal.status == Status::ModuleRefused) &&
+               std::any_of(types.begin(), types.end(), [refusal](UnitType type) { return refusal.data == type; });
+    }
+
+    // Refuses over `form`, through refuseRestore, the restore of every unit at kSingletonUnitId the call into `compilation`
+    // restored that a chunk's refusal states lacks what the chunk names, each once.
+    static void refuseRestoredLacking(const Compilation::Impl& compilation,
+                                      Vector<CompilationId>* held,
+                                      impl::CompiledForm* form) {
+        for (const CompilationEntry& entry : compilation.entries) {
+            if (!entry.singletonLacks) {
+                continue;
+            }
+            const CompilationId restored = restoredSingletonOf(compilation, entry.identity.unitType);
+            if ((restored != CompilationId{}) && (std::find(held->begin(), held->end(), restored) == held->end())) {
+                refuseRestore(restored, held, form);
+            }
+        }
+    }
+
+    // What a `compile` call is handed: the fragment, its loaded units, the reservation and the ids.
+    struct CompileCall {
+        const Fragment& fragment;
+        const ResidentUnits& loaded;
+        const Reservation::Impl& source;
+        ConstArrayView<CompilationId> ids;
+
+        CompileCall& operator=(const CompileCall&) = delete;
+    };
+
+    // One pass of `call`'s ids into `target`, the ids at kSingletonUnitId first, so the chunks it compiles read their
+    // units: the first refusal, else Ok carrying the first `data` an id's Ok carries.
+    Result compileCall(const CompileCall& call, impl::CompiledForm* form, Compilation::Impl* target) const {
+        discard(target);
+        target->entries.reserve(call.ids.size());
+        PublishedPicture published{call.source.published, target->memRes};
+        Result result{};
+        for (const bool singletons : {true, false}) {
+            for (const CompilationId id : call.ids) {
+                if ((id.unitId == kSingletonUnitId) != singletons) {
+                    continue;
+                }
+                const Result compiled =
+                    compile(call.fragment, call.loaded, call.source, call.source.entryOf(id), true, form, &published, target);
+                if (result && (!compiled || (result.data == 0ul))) {
+                    result = compiled;
+                }
+            }
+        }
+        return result;
     }
 
     // One ask of the module of the reservation's entry `entry`, a restore where `restore`, else a compile from source,
@@ -1313,6 +1449,7 @@ struct RigLogic::Impl {
     Result ask(const Fragment& fragment,
                const ResidentUnits& loaded,
                const Reservation::Impl& reservation,
+               const PublishedUnits& published,
                std::size_t entry,
                CompileFrame* frame,
                bool restore,
@@ -1335,19 +1472,21 @@ struct RigLogic::Impl {
                                identity.unitId,
                                reservedUnit.metadata,
                                &ports,
-                               reservation.publishedUnits().of(moduleIndexOf(instance.unitType)),
+                               published.of(moduleIndexOf(instance.unitType)),
+                               published.singletonRepresentation(moduleIndexOf(instance.unitType)),
                                loaded};
         ports.pImpl->context = &context;
         const Result result =
             restore ? instance.computeModule->restore(&context, unit) : instance.computeModule->compile(&context, unit);
         if (!result) {
             instance.computeModule->destroyUnit(unit, unitRes);
+            compilation->entries.back().singletonLacks =
+                !restore && (identity.unitId != kSingletonUnitId) && namesSingletonUnitType(*instance.computeModule, result);
             if (result.status == Status::RotationSequenceNotSupported) {
                 return result;
             }
             const bool waits = (result.status == Status::NotResident) ||
-                               ((result.status == Status::UnknownObject) &&
-                                awaits(ConstArrayView<FragmentKey>{reservation.pending}, identity, ports.pImpl->unresolved));
+                               ((result.status == Status::UnknownObject) && awaits(*frame, identity, ports.pImpl->unresolved));
             const Status refusal = (result.status == Status::UnknownObject) ? Status::UnknownObject : Status::ModuleRefused;
             return Result{waits ? Status::NotResident : refusal, instance.unitType};
         }
@@ -1366,16 +1505,17 @@ struct RigLogic::Impl {
         return Result{Status::Ok, mapsGUI ? result.data : 0ul};
     }
 
-    // Whether `object`, one a port did not find, is of a fragment `pending` lists: an id names its database, asset and
-    // fragment, and the rig is of one database. A refusal that names none - a module's own lookup, which reads the
-    // fragment it compiles, or a null id - is judged as the fragment of the unit `identity`.
-    bool awaits(ConstArrayView<FragmentKey> pending, CompilationId identity, PersistentId object) const {
+    // Whether `object`, one a port did not find, makes the unit `identity` compiled under `frame` wait: an id names its
+    // database, asset and fragment, and the rig is of one database. A refusal
+    // that names none - a module's own lookup, which reads the fragment it compiles, or a null id - is taken as one of
+    // the fragment of the unit `identity`.
+    bool awaits(const CompileFrame& frame, CompilationId identity, PersistentId object) const {
         const bool named = (object != PersistentId{});
         if (named && (object.databaseId() != databaseId)) {
             return false;
         }
         const FragmentKey of{named ? object.assetId() : identity.assetId, named ? object.fragmentId() : identity.fragmentId};
-        return std::any_of(pending.begin(), pending.end(), [of](FragmentKey held) { return held == of; });
+        return frame.awaits(of);
     }
 
     FragmentLODMap lodMapOf(const FragmentCompilations& fragment) const {
@@ -1555,13 +1695,11 @@ struct RigLogic::Impl {
         fragment->numLODs = declared;
     }
 
-    // One entry a chunk the stated sets name, the chunks boot compiles of the fragment `loaded` lists:
-    // at none where it states no set; a chunk holding a LOD whose set a Ready chunk's holds every LOD of; a chunk no module
-    // lists a unit at whose set is every declared LOD, whatever is Ready, for what the modules keep there of the Singletons;
-    // and, where no chunk holding a LOD that none covers lists a unit, every chunk holding a LOD:
-    // a listed chunk no Ready one covers is left to its arrival. Outside that last rule a chunk no module lists a unit at, its
-    // set not every declared LOD, is at none: no compile there reads a unit (`reads`).
-    Vector<std::uint8_t> compiledChunksOf(const ResidentUnits& loaded) const {
+    // One entry a chunk the stated sets name, the chunks boot compiles of `fragment`, whose units `loaded` lists: a listed
+    // chunk holding a LOD that holds a Ready unit, whose set a Ready chunk's holds every LOD of, or at which a module's
+    // restore reads no unit (`restoresUnitless`): no arrival brings that chunk a unit. A listed chunk none of these covers is
+    // left to its arrival; a chunk no module lists a unit at is at none, no compile there reading a unit (`reads`).
+    Vector<std::uint8_t> compiledChunksOf(const Fragment& fragment, const ResidentUnits& loaded, impl::CompiledForm* form) const {
         const std::uint32_t numChunks = loaded.numChunks();
         const Vector<std::uint8_t>& ready = loaded.ready();
         Vector<std::uint8_t> compiled(numChunks, std::uint8_t{0u}, memRes);
@@ -1572,8 +1710,6 @@ struct RigLogic::Impl {
                 readyHolders.push_back(chunk);
             }
         }
-        const bool covered = !readyHolders.empty();
-        bool listedUncovered = false;
         for (std::uint32_t chunk = 0u; chunk < numChunks; ++chunk) {
             const dna3::LODSet set = loaded.setOf(chunk);
             if (!holdsALOD(set)) {
@@ -1582,24 +1718,32 @@ struct RigLogic::Impl {
             const bool listed = std::any_of(modules.begin(), modules.end(), [&](const ModuleInstance& instance) {
                 return loaded.listed(instance.computeModule->metadata().unitTypes, chunk);
             });
-            if (!listed && !loaded.holdsEveryDeclared(chunk)) {
+            if (!listed) {
                 continue;
             }
             const bool readyAt = (chunk < ready.size()) && (ready[chunk] != 0u);
-            compiled[chunk] = (!listed || readyAt ||
+            compiled[chunk] = (readyAt ||
                                std::any_of(readyHolders.begin(),
                                            readyHolders.end(),
-                                           [&](std::uint32_t holder) { return holdsEvery(loaded.setOf(holder), set); }))
+                                           [&](std::uint32_t holder) { return holdsEvery(loaded.setOf(holder), set); }) ||
+                               restoresUnitless(fragment, loaded, chunk, form))
                                   ? std::uint8_t{1u}
                                   : std::uint8_t{0u};
-            listedUncovered = listedUncovered || ((compiled[chunk] == 0u) && listed);
-        }
-        if (covered && !listedUncovered) {
-            for (std::uint32_t chunk = 0u; chunk < numChunks; ++chunk) {
-                compiled[chunk] = holdsALOD(loaded.setOf(chunk)) ? std::uint8_t{1u} : std::uint8_t{0u};
-            }
         }
         return compiled;
+    }
+
+    // Whether a module listing a unit type at `chunk` restores its unit there from none: `form`, null where the compiles ask
+    // no restore, lists the chunk unitless for it (`restorable`).
+    bool restoresUnitless(const Fragment& fragment,
+                          const ResidentUnits& loaded,
+                          std::uint32_t chunk,
+                          impl::CompiledForm* form) const {
+        return (form != nullptr) && std::any_of(modules.begin(), modules.end(), [&](const ModuleInstance& instance) {
+                   const CompilationId identity{fragment.assetId(), fragment.fragmentId(), chunk, instance.unitType};
+                   return loaded.listed(instance.computeModule->metadata().unitTypes, chunk) &&
+                          restorable(fragment, *instance.computeModule, identity, form).unitless;
+               });
     }
 
     // A link's verdict and, where it refuses naming a unit restored from its compiled unit, that unit's id; the null id
@@ -1668,7 +1812,7 @@ struct RigLogic::Impl {
         for (std::size_t f = 0ul; f < attached.size(); ++f) {
             const std::uint32_t fragmentIndex = fragmentIndexOf(FragmentKey{attached[f]->assetId(), attached[f]->fragmentId()});
             FragmentCompilations& fragment = fragments[fragmentIndex];
-            const Vector<std::uint8_t> compiled = compiledChunksOf(residents[f]);
+            const Vector<std::uint8_t> compiled = compiledChunksOf(*attached[f], residents[f], listing);
             fragment.standings.clear();
             if (fragment.pairing == kPairingPending) {
                 found.uncompiled = true;
@@ -1681,12 +1825,22 @@ struct RigLogic::Impl {
             Vector<CompilationId>& ids = reservation->ids;
             ids.clear();
             std::size_t numIds = 0ul;
+            for (const ModuleInstance& instance : modules) {
+                numIds += reads(residents[f], *instance.computeModule, kSingletonUnitId) ? 1ul : 0ul;
+            }
             for (std::uint32_t id = 0u; id < compiled.size(); ++id) {
                 for (const ModuleInstance& instance : modules) {
                     numIds += ((compiled[id] != 0u) && reads(residents[f], *instance.computeModule, id)) ? 1ul : 0ul;
                 }
             }
             ids.reserve(numIds);
+            // The units at kSingletonUnitId first: the chunks' compiles read them through the reservation.
+            for (const ModuleInstance& instance : modules) {
+                if (reads(residents[f], *instance.computeModule, kSingletonUnitId)) {
+                    ids.push_back(
+                        CompilationId{fragment.key.assetId, fragment.key.fragmentId, kSingletonUnitId, instance.unitType});
+                }
+            }
             for (std::uint32_t id = 0u; id < compiled.size(); ++id) {
                 if (compiled[id] == 0u) {
                     continue;
@@ -1708,10 +1862,16 @@ struct RigLogic::Impl {
                     }
                 }
             }
-            capture(fragment, *attached[f], residents[f], PublishedUnits{}, reservation);
+            reservation->shownPending.clear();
+            appendShownPending(fragment.key, &reservation->shownPending);
+            // The fragment holds no published unit yet: the picture its compiles read is the one they write.
+            const std::uint32_t span = residents[f].numChunks();
+            PublishedPicture published{memRes};
+            published.reset(modules.size() * (std::size_t{span} + 1u));
+            capture(fragment, *attached[f], residents[f], published.view(span), reservation);
             for (std::size_t entry = 0ul; entry < ids.size(); ++entry) {
                 const Result result =
-                    compile(*attached[f], residents[f], *reservation, entry, restores, &state->form, compilation);
+                    compile(*attached[f], residents[f], *reservation, entry, restores, &state->form, &published, compilation);
                 // A module that waits is left out, its unit listed: the others publish. An amend empties the compilation.
                 if (result.status == Status::NotResident) {
                     found.uncompiled = true;
@@ -1736,9 +1896,10 @@ struct RigLogic::Impl {
     // checks the configured mapping at every (fragment, LOD) it compiles: one it found in no fragment is its refusal, unless a
     // unit was left uncompiled, or a fragment unread, and the mapping may be held once that is compiled. A restored unit stands
     // for its compile from source in that finding too: where one was restored, the GUIToRaw restores are refused as Damaged and
-    // every fragment compiles again into an empty plan, GUIToRaw's units from source. A link refusal while the plan holds a
-    // restored id refuses restores, as Damaged, and every fragment compiles again so: the first, where it names a restored
-    // unit, that unit's alone, else every restore; any later one every restore. A refusal of a plan holding no restored id
+    // every fragment compiles again into an empty plan, GUIToRaw's units from source. A compile or link refusal while the
+    // plan holds a restored id refuses restores, as Damaged, and every fragment compiles again so: the first link refusal,
+    // where it names a restored unit, that unit's alone, else every restore; any other every restore (a compile from source
+    // refused over a restored unit it read, a Singleton unit's, names the reader). A refusal of a plan holding no restored id
     // is the create's. Each retry restores fewer units, one fewer and then none, so a create compiles every fragment at most
     // four times, three where it refuses no GUIToRaw restore, however many units the cook holds.
     Result compileLinked(const Vector<const Fragment*>& attached, const Vector<ResidentUnits>& residents, BootState* state) {
@@ -1759,19 +1920,45 @@ struct RigLogic::Impl {
             guiToRawRestoresRefused = true;
             found = compiledAgain();
         }
-        while (found.result) {
-            if (mappingRefused(found)) {
-                return Result{Status::ModuleRefused, rl5::modules::GUIToRaw::unitType()};
+        for (;;) {
+            Linked linked{found.result, CompilationId{}};
+            if (found.result) {
+                if (mappingRefused(found)) {
+                    return Result{Status::ModuleRefused, rl5::modules::GUIToRaw::unitType()};
+                }
+                linked = link(state->built.pImpl.get());
             }
-            const Linked linked = link(state->built.pImpl.get());
             if (linked.result || !holdsRestored(*state->built.pImpl)) {
                 return linked.result;
             }
-            state->refused.push_back(linked.restored);
-            state->form.refused = ConstArrayView<CompilationId>{state->refused.data(), state->refused.size()};
+            refuseRestore(state->refused.empty() ? linked.restored : CompilationId{}, &state->refused, &state->form);
             found = compiledAgain();
         }
-        return found.result;
+    }
+
+    // The tables of `fragment` the create reserved pending, assigned where the units it published now give their widths (a
+    // restored ML unit that keeps holds them), as a reserve assigns them; whether the fragment may still bring objects read
+    // again. SlotCeilingExceeded where a table re-based passes its space's ceiling.
+    Result assignPending(const Fragment& fragment, const ResidentUnits& loaded, BootState* state) {
+        const FragmentKey key{fragment.assetId(), fragment.fragmentId()};
+        Vector<std::uint32_t> unitIds{memRes};
+        addPendingIds(key, &unitIds);
+        // No table pending: nothing is assigned, and whether the fragment may still bring objects is what the create read
+        // ahead of the link, which reserves nothing.
+        if (unitIds.empty()) {
+            return Status::Ok;
+        }
+        const std::uint32_t span = loaded.numChunks();
+        PublishedPicture snapshot{memRes};
+        snapshotOf(key, span, &snapshot);
+        const PublishedUnits published = snapshot.view(span);
+        const Result fit = assignWithin(TableAssignment{fragment, loaded, published, state->listing(), &state->widths},
+                                        ConstArrayView<std::uint32_t>{unitIds});
+        if (!fit) {
+            return fit;
+        }
+        fragments[fragmentIndexOf(key)].pending = objectsPending(fragment, loaded);
+        return Status::Ok;
     }
 
     // Over a DNA the Configuration is valid over (`ConfigurationValidator`): its composition, where it names one, is
@@ -1886,6 +2073,12 @@ struct RigLogic::Impl {
         // The rig's first plans, put in place whatever the link built: no generation advances.
         publish(state.built.pImpl.get());
         put(&state.built.pImpl);
+        for (std::size_t f = 0ul; f < attached.size(); ++f) {
+            const Result assigned = waits(f) ? Result{Status::Ok} : assignPending(*attached[f], residents[f], &state);
+            if (!assigned) {
+                return assigned;
+            }
+        }
         // What the swap alone read, freed here as no schedule may: the rig keeps none of it.
         EvaluationPlan::Impl& rig = *evaluationPlan.pImpl;
         rig.amended.clear();
@@ -1932,6 +2125,15 @@ struct RigLogic::Impl {
         });
     }
 
+    // Whether `id` names a unit of its fragment of `numChunks` chunks: one of a chunk, or one at kSingletonUnitId of a
+    // module that reads the fragment's DNA3 Singleton units.
+    bool namesUnit(CompilationId id, std::uint32_t numChunks) const {
+        if (id.unitId == kSingletonUnitId) {
+            return modules[moduleIndexOf(id.unitType)].computeModule->metadata().singletonUnitTypes.size() != 0u;
+        }
+        return id.unitId < numChunks;
+    }
+
     // A published unit leaves and stays listed, running until `schedule` takes it out, no plan changing and nothing
     // destroyed; one listed and not published is listed no
     // longer, which no plan tells; one that is not listed, or absent, has nothing to drop.
@@ -1949,7 +2151,7 @@ struct RigLogic::Impl {
         }
         FragmentCompilations& fragment = fragments[fragmentIndex];
         // An entry boot made and did not pair is of a fragment the rig reserved nothing of.
-        if ((fragment.pairing == kPairingPending) || (id.unitId >= setsOf(fragmentIndex).numChunks())) {
+        if ((fragment.pairing == kPairingPending) || !namesUnit(id, setsOf(fragmentIndex).numChunks())) {
             return Status::UnknownLOD;
         }
         const UnitStanding standing = fragment.standing(id.unitId, moduleIndex, numModules());
@@ -2136,7 +2338,8 @@ struct RigLogic::Impl {
             fragmentIndexIn(planned, FragmentKey{unit.compilation.assetId, unit.compilation.fragmentId});
         const std::uint32_t moduleIndex = moduleIndexOf(unit.compilation.unitType);
         if ((fragmentIndex == planned.size()) || (moduleIndex == numModules()) ||
-            (amended->listed && (unit.compilation.unitId >= fragments[fragmentIndex].numChunksHeld(numModules())))) {
+            (amended->listed && (unit.compilation.unitId != kSingletonUnitId) &&
+             (unit.compilation.unitId >= fragments[fragmentIndex].numChunksHeld(numModules())))) {
             return Status::StalePlan;
         }
         unit.fragmentIndex = fragmentIndex;
@@ -3816,14 +4019,15 @@ struct RigLogic::Impl {
 
     // `RigLogic::dump(Fragment*)`: its writes made in `replacement`, which a refusal has reverted and Ok has ended; a
     // caller may still revert it.
-    Result dumpInto(Fragment* fragment, impl::CompiledUnitReplacement* replacement) const;
+    // `source` is the fragment the rig was made of: `fragment` itself, or a twin of it.
+    Result dumpInto(const Fragment& source, Fragment* fragment, impl::CompiledUnitReplacement* replacement) const;
     // The units of `types` the fragment `key` lists in `table`, in key order; `result` ModuleRefused where one is Dirty.
     DumpSources compiledSourcesOf(const n2io::IndexTable& table, const FragmentKey& key, const impl::SourceTypes& types) const;
     DumpPlan dumpPlanOf(const Fragment& fragment, std::uint32_t index, const impl::CompiledSources& closures) const;
     // The slot tables of the fragment `key` whose widths a restore reads, in key order.
     Vector<format::CompiledSlotTable> slotTablesOf(const FragmentKey& key) const;
     // Each module's dump of its published units of the fragment at `index` into `fragment`; the first refusal.
-    Result dumpUnits(Fragment* fragment, std::uint32_t index) const;
+    Result dumpUnits(const Fragment& source, Fragment* fragment, std::uint32_t index) const;
     // The form of `plan` for the fragment at `index`, its unitless ids below `numIds`.
     UnitlessForm unitlessFormOf(const DumpPlan& plan, std::uint32_t index, std::uint32_t numIds) const;
     // The static `RigLogic::dump`'s writes of this rig into every fragment of `dna`, all or nothing.
@@ -3955,7 +4159,7 @@ Result RigLogic::reserve(const Fragment& fragment, ConstArrayView<CompilationId>
     }
     // A chunk past the stated sets holds no LOD.
     for (const CompilationId id : ids) {
-        if (id.unitId >= loaded.numChunks()) {
+        if (!pImpl->namesUnit(id, loaded.numChunks())) {
             return Status::UnknownLOD;
         }
     }
@@ -3989,18 +4193,18 @@ Result RigLogic::compile(const Fragment& fragment,
     if (!pImpl->admits(loaded)) {
         return (ids.size() == 0u) ? Result{Status::UnknownLOD, 0ul} : Result{Status::UnknownLOD, ids[0].unitType};
     }
-    pImpl->discard(&target);
-    target.entries.reserve(ids.size());
     impl::CompiledForm form{};
-    // The first refusal, else Ok carrying the first `data` an id's Ok carries.
-    Result result{};
-    for (const CompilationId id : ids) {
-        const Result compiled = pImpl->compile(fragment, loaded, source, source.entryOf(id), true, &form, &target);
-        if (result && (!compiled || (result.data == 0ul))) {
-            result = compiled;
-        }
+    const Impl::CompileCall call{fragment, loaded, source, ids};
+    const Result result = pImpl->compileCall(call, &form, &target);
+    Vector<CompilationId> refused{target.memRes};
+    // A call that refuses nothing reads no entry again.
+    if (!result) {
+        Impl::refuseRestoredLacking(target, &refused, &form);
     }
-    return result;
+    if (refused.empty()) {
+        return result;
+    }
+    return pImpl->compileCall(call, &form, &target);
 }
 
 Result RigLogic::amend(Compilation* compilation, EvaluationPlan* plan) const {
@@ -4116,29 +4320,13 @@ bool declaresCompiledType(const impl::CompiledSources& closures, UnitType compil
                        });
 }
 
-// The record the form of `fragment` lists `computeModule` by, where that form still lists it at a block layout the
-// module walks and does not lay under `config`: a dump of units all restored from that form states the layout and
-// instruction set they hold. Else nullptr. It points into `fragment`'s image.
-const format::CompiledModule* walkedLayoutRecordOf(const Fragment& fragment,
-                                                   const ComputeModule& computeModule,
-                                                   const Configuration& config) {
-    ConstArrayView<char> bytes{};
-    impl::CompiledMetadataView view{};
-    if ((impl::compiledMetadataOf(fragment, &bytes) != impl::CompiledUnitResidence::Ready) ||
-        !impl::readCompiledMetadata(bytes, &view) ||
-        (impl::listedModuleStatus(view, computeModule, config) != CompilationStatus::WalkedBlockLayout)) {
-        return nullptr;
-    }
-    return impl::listedCompiledModule(view, computeModule.metadata());
-}
-
 }  // namespace
 
 // In this order, all or nothing: what each module needs of the image is read before `begin`, the image moving under the
 // writes; the units are written; `end` evicts the stale compiled units; the unitless ids are listed below the span the
 // image then holds, as the Restore check reads it (the metadata unit, at id 0, moves no span); the metadata is written
 // last. A refusal past `begin` reverts the replacement, `end` run or not.
-Result RigLogic::Impl::dumpInto(Fragment* fragment, impl::CompiledUnitReplacement* replacement) const {
+Result RigLogic::Impl::dumpInto(const Fragment& source, Fragment* fragment, impl::CompiledUnitReplacement* replacement) const {
     if (fragment == nullptr) {
         return Status::NullArgument;
     }
@@ -4164,7 +4352,7 @@ Result RigLogic::Impl::dumpInto(Fragment* fragment, impl::CompiledUnitReplacemen
     if (!replacement->begin(ConstArrayView<n2io::UnitKey>{plan.keys.data(), plan.keys.size()})) {
         return Result{Status::ModuleRefused, 0u};
     }
-    const Result units = dumpUnits(fragment, index);
+    const Result units = dumpUnits(source, fragment, index);
     if (units.status != Status::Ok) {
         replacement->revert();
         return units;
@@ -4213,7 +4401,7 @@ RigLogic::Impl::DumpPlan RigLogic::Impl::dumpPlanOf(const Fragment& fragment,
     const ActiveFeatures features = featuresOf(running.cpu);
     // Asked ahead of the insert, which lists compiled units alone: a source unit stands below these ids as below those
     // asked after it.
-    const std::uint32_t numIds = impl::numCompiledIdsOf(fragments[index].numChunksHeld(numModules()), fragment);
+    const impl::EvaluatedIds ids{fragment, lodMapOf(fragments[index])};
     for (std::uint32_t m = 0u; m < modules.size(); ++m) {
         const ComputeModule& computeModule = *modules[m].computeModule;
         const ModuleMetadata metadata = computeModule.metadata();
@@ -4222,31 +4410,22 @@ RigLogic::Impl::DumpPlan RigLogic::Impl::dumpPlanOf(const Fragment& fragment,
             plan.modules.push_back(dumpedModule);
             continue;
         }
-        std::size_t numWalkedLayout = 0u;
         for (const PublishedUnit& unit : evaluationPlan.pImpl->units) {
-            if ((unit.fragmentIndex == index) && (unit.moduleIndex == m) && (unit.unit != nullptr)) {
-                plan.keys.push_back(n2io::UnitKey{metadata.compiledUnitType, 0u, unit.compilation.unitId});
-                numWalkedLayout += (unit.status == CompilationStatus::WalkedBlockLayout) ? 1u : 0u;
+            const n2io::UnitKey key = compiledKeyOf(metadata, unit.compilation.unitId);
+            if ((unit.fragmentIndex == index) && (unit.moduleIndex == m) && (unit.unit != nullptr) && (key.type != UnitType{})) {
+                plan.keys.push_back(key);
             }
         }
         dumpedModule.end = plan.keys.size();
         // No id is unitless of a module naming a compiled unit type the schema does not declare, or of one no compile reads
         // the fragment for.
         dumpedModule.read =
-            declaresCompiledType(closures, metadata.compiledUnitType) && impl::compileReads(fragment, metadata.unitTypes, numIds);
-        // Units restored at a block layout other than their own are dumped only where every unit the module wrote is one.
-        const bool walkedLayout = (numWalkedLayout != 0u);
-        const format::CompiledModule* listed = (walkedLayout && (numWalkedLayout == dumpedModule.end - dumpedModule.first))
-                                                   ? walkedLayoutRecordOf(fragment, computeModule, running)
-                                                   : nullptr;
-        if (walkedLayout && (listed == nullptr)) {
-            plan.result = Result{Status::ModuleRefused, 0u};
-            return plan;
-        }
+            declaresCompiledType(closures, metadata.compiledUnitType) && impl::compileReads(ids, metadata.unitTypes);
+        // A unit the rig holds is laid as its module lays it, an adapted one too.
         dumpedModule.record = format::CompiledModule{metadata.compiledUnitType,
                                                      metadata.compiledFormat,
-                                                     (listed != nullptr) ? listed->blockLayout : metadata.blockLayout,
-                                                     (listed != nullptr) ? listed->instructionSet : features.instructionSet,
+                                                     metadata.blockLayout,
+                                                     features.instructionSet,
                                                      features.floatingPointModel};
         plan.modules.push_back(dumpedModule);
     }
@@ -4267,17 +4446,28 @@ Vector<format::CompiledSlotTable> RigLogic::Impl::slotTablesOf(const FragmentKey
     return slotTables;
 }
 
-Result RigLogic::Impl::dumpUnits(Fragment* fragment, std::uint32_t index) const {
+Result RigLogic::Impl::dumpUnits(const Fragment& source, Fragment* fragment, std::uint32_t index) const {
     for (std::uint32_t m = 0u; m < modules.size(); ++m) {
         const ComputeModule& computeModule = *modules[m].computeModule;
-        const UnitType compiledUnitType = computeModule.metadata().compiledUnitType;
+        const ModuleMetadata metadata = computeModule.metadata();
         for (const PublishedUnit& unit : evaluationPlan.pImpl->units) {
-            if ((compiledUnitType == UnitType{}) || (unit.fragmentIndex != index) || (unit.moduleIndex != m) ||
-                (unit.unit == nullptr)) {
+            // A unit the module names no compiled type for (`compiledKeyOf`), its Singleton unit's included, is not dumped.
+            if ((metadata.compiledUnitType == UnitType{}) ||
+                (compiledKeyOf(metadata, unit.compilation.unitId).type == UnitType{}) || (unit.fragmentIndex != index) ||
+                (unit.moduleIndex != m) || (unit.unit == nullptr)) {
                 continue;
             }
             // Read-only: the rig's slot tables behind it, no reservation or compile, every declaration through it is refused.
-            CompileFrame frame{&tables.slots, &tables.bases, {}, {}, false, CompilationStatus::Ok};
+            CompileFrame frame{&tables.slots,
+                               &tables.bases,
+                               {},
+                               nullptr,
+                               FragmentKey{},
+                               nullptr,
+                               0u,
+                               false,
+                               CompilationStatus::Ok,
+                               &source};
             Ports declared{memRes};
             declared.pImpl->published = unit.ports;
             declared.pImpl->frame = &frame;
@@ -4307,11 +4497,10 @@ RigLogic::Impl::UnitlessForm RigLogic::Impl::unitlessFormOf(const DumpPlan& plan
         const ConstArrayView<n2io::UnitKey> written{plan.keys.data() + dumpedModule.first, dumpedModule.end - dumpedModule.first};
         for (std::uint32_t id = 0u; id < numUnitlessIds; ++id) {
             const UnitStanding standing = compilations.standing(id, m, numModules());
-            const bool held =
-                std::any_of(written.begin(), written.end(), [id](const n2io::UnitKey& unitKey) { return unitKey.id == id; });
-            // An Absent id holds the unit its module keeps there, where one is kept (GUIToRaw's mapping set, asked through
-            // a finer id's listing). Published with none at an id no LOD of this rig evaluates says nothing of the
-            // fragment alone.
+            const bool held = std::any_of(written.begin(), written.end(), [id, compiledUnitType](const n2io::UnitKey& unitKey) {
+                return (unitKey.type == compiledUnitType) && (unitKey.id == id);
+            });
+            // Published with none at an id no LOD of this rig evaluates says nothing of the fragment alone.
             if (!held && ((standing == UnitStanding::Absent) ||
                           ((standing == UnitStanding::Published) && (lodsOf(compilations, sets.setAt(id)) != 0u)))) {
                 form.unitless.push_back(format::CompiledUnitlessId{compiledUnitType, id});
@@ -4332,8 +4521,19 @@ RigLogic::Impl::UnitlessForm RigLogic::Impl::unitlessFormOf(const DumpPlan& plan
 }
 
 Result RigLogic::dump(Fragment* fragment) const {
+    if (fragment == nullptr) {
+        return Status::NullArgument;
+    }
     impl::CompiledUnitReplacement replacement{fragment, pImpl->memRes};
-    return pImpl->dumpInto(fragment, &replacement);
+    return pImpl->dumpInto(*fragment, fragment, &replacement);
+}
+
+Result RigLogicAccess::dump(const RigLogic& rig, const Fragment& source, Fragment* fragment) {
+    if (fragment == nullptr) {
+        return Status::NullArgument;
+    }
+    impl::CompiledUnitReplacement replacement{fragment, rig.pImpl->memRes};
+    return rig.pImpl->dumpInto(source, fragment, &replacement);
 }
 
 Result RigLogic::Impl::dumpEvery(DNA* dna) const {
@@ -4345,7 +4545,7 @@ Result RigLogic::Impl::dumpEvery(DNA* dna) const {
             continue;
         }
         replacements.emplace_back(fragment, memRes);
-        const Result dumped = dumpInto(fragment, &replacements.back());
+        const Result dumped = dumpInto(*fragment, fragment, &replacements.back());
         if (dumped.status != Status::Ok) {
             replacements.pop_back();
             // Newest first: the checkpoints unwind in the reverse of the order they were taken.
@@ -4638,18 +4838,18 @@ void RigLogic::stats(const RigInstance* instance, Stats* stats) const {
     stats->numLanes = (instance != nullptr) ? instance->lanes() : 0u;
     stats->numRestoredUnits = 0u;
     stats->numRefusedUnits = 0u;
-    stats->numWalkedLayoutUnits = 0u;
+    stats->numDamagedUnits = 0u;
     stats->numAdaptedUnits = 0u;
     stats->numBlockLayoutUnits = 0u;
     for (const PublishedUnit& unit : pImpl->evaluationPlan.pImpl->units) {
         if (unit.representation == UnitRepresentation::Compiled) {
             ++stats->numRestoredUnits;
-            stats->numWalkedLayoutUnits += (unit.status == CompilationStatus::WalkedBlockLayout) ? 1u : 0u;
             stats->numAdaptedUnits += (unit.status == CompilationStatus::Adapted) ? 1u : 0u;
         } else if (unit.status == CompilationStatus::BlockLayout) {
             ++stats->numBlockLayoutUnits;
         } else if (unit.status != CompilationStatus::Ok) {
             ++stats->numRefusedUnits;
+            stats->numDamagedUnits += (unit.status == CompilationStatus::Damaged) ? 1u : 0u;
         }
     }
 }

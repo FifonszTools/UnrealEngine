@@ -57,6 +57,7 @@ public:
 
 	// Every call below asks a locked image that IsValid.
 	DNA3MODULE_API bool IsStreamed() const;
+	DNA3MODULE_API bool HoldsEveryRigUnit() const;
 	DNA3MODULE_API const dna3::DNA& GetDNA() const;
 	// The DNA3 assets InComposition names - its own first, then those of the parts it names, in the DNA's order - as the
 	// fragment that holds it states them; empty where no fragment holds it.

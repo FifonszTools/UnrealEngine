@@ -106,8 +106,8 @@ public:
 	RL5MODULE_API uint32 GetBindGeneration() const;
 	RL5MODULE_API void AdvanceBindGeneration();
 	// Refuses the rig of an image of compiled units only (FDNA3Image::HoldsEveryRigUnit false) as Refused, in one Error:
-	// no rig, Refused and Resident stand for the residency's life, nothing is fetched or claimed, the meshes claimed for the
-	// first use are released, their captures ended on the release's worker, the generation moves.
+	// no rig, Refused and Resident stand for the residency's life, nothing is fetched or claimed, the generation moves. At
+	// the residency's making, ahead of any claim.
 	void RefuseRig(const rl5::Result& Refused);
 
 	// Ends Released on the release's worker: freeing a rig, a plan, a mapping or names is a hitch on the game thread and on
@@ -127,8 +127,8 @@ public:
 		double PublishTakenSeconds = 0.0;
 		double FirstUseTakenSeconds = 0.0;
 		double FirstUseSeconds = 0.0;
-		// Of FirstUseSeconds, the parts of the first uses' tasks: the commit of the fetch's answers, the fragments' LODs with
-		// the units filter and the unit layout gate over them, the library's create (each module's restore or compile and
+		// Of FirstUseSeconds, the parts of the first uses' tasks: the commit of the fetch's answers, the units filter
+		// and the unit layout gate over it, the library's create (each module's restore or compile and
 		// the plan's link), and the mappings of the meshes the task was handed; the names' read is NamesSeconds.
 		double CommitSeconds = 0.0;
 		double UnitLayoutSeconds = 0.0;
@@ -154,15 +154,13 @@ public:
 		double ScheduleSeconds = 0.0;
 		double PublishSeconds = 0.0;
 		double IssueSeconds = 0.0;
-		// Of IssueSeconds, the fragments' LODs and the units filter each fetch is asked through.
+		// Of IssueSeconds, the units filter each fetch is asked through.
 		double FilterSeconds = 0.0;
 		uint32 NumIssuesOffTheGameThread = 0;
 		uint64 NumBytesUnloaded = 0;
 		// The units and payload bytes the fetches of the tasks taken read, a fetch that did not land apart.
 		uint32 NumUnitsFetched = 0;
 		uint64 NumBytesFetched = 0;
-		// The fragments' LODs the issues of the tasks taken made, a fetch that did not land among them.
-		uint32 NumFragmentLODsMade = 0;
 		// Every window handed to an issue; the tasks taken, but a first use's whose fetch did not bring its units.
 		uint32 NumFetches = 0;
 		uint32 NumFirstUses = 0;
@@ -174,11 +172,11 @@ public:
 		uint32 NumSourceFallbacks = 0;
 		uint32 NumComponentsJoined = 0;
 		// Of the units the rig holds behind the last task taken, as the library's stats count them: those restored from
-		// their compiled unit, those compiled from source behind a refused restore, and of the restored those laid at a
-		// joints block layout the run-time instruction set walks and does not lay.
+		// their compiled unit, those compiled from source behind a refused restore, and of the restored those the library
+		// adapted to the run-time configuration.
 		uint32 NumRestoredUnits = 0;
 		uint32 NumRefusedUnits = 0;
-		uint32 NumWalkedLayoutUnits = 0;
+		uint32 NumAdaptedUnits = 0;
 	};
 
 private:

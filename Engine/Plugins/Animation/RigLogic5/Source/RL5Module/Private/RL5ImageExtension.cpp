@@ -57,46 +57,20 @@ namespace UE::RL5Module::Private
 			static_cast<int32>(FRL5MeshNames::CookedForm), static_cast<int32>(FRL5MeshNames::CookedRules));
 	}
 
-	// What a mesh's names record is made of under an asset: its whole image, locked, the record's key, the mesh's capture.
-	struct FMeshRecordInputs
+	// What a mesh's names record is made of under an asset: its whole image, unlocked (a whole image is immutable, so a
+	// lock taken again reads what the key was made from), the asset's composition, the record's key, the mesh's capture.
+	struct FMeshRecordInputs final : IDNA3MeshDataInputs
 	{
-		FDNA3LockedImage Locked;
+		TSharedPtr<const FDNA3Image> Image;
+		n2io::PersistentId Composition;
 		FRL5RecordKey Key;
 		TSharedPtr<const FRL5MeshCapture> Capture;
 	};
 
-	// Unset where Asset's image is not whole, the Hash gate refuses the units its names are read from (one Log line) or no
-	// key is made. Game thread.
-	static TOptional<FMeshRecordInputs> ReadMeshRecordInputs(const USkeletalMesh& Mesh, const UDNA3Asset& Asset)
+	// The inputs ReadMeshDataInputs made: the one IDNA3MeshDataInputs this extension hands out.
+	static const FMeshRecordInputs& RecordInputsOf(const IDNA3MeshDataInputs& Inputs)
 	{
-		check(IsInGameThread());
-		const TSharedPtr<const FDNA3Image> Image = Asset.GetImage();
-		if (!Image.IsValid() || Image->IsStreamed())
-		{
-			return TOptional<FMeshRecordInputs>();
-		}
-		FDNA3LockedImage Locked = Image->TryLock();
-		if (!Locked.IsValid())
-		{
-			return TOptional<FMeshRecordInputs>();
-		}
-		const dna3::Result Gate = ValidateRigNamesHashes(Locked);
-		if (!Gate)
-		{
-			UE_LOGF(LogRL5, Log, "%ls: no names record is cooked for %ls: the units its names are read from fail the Hash gate: %hs", *Mesh.GetPathName(), *Asset.GetPathName(), dna3::statusName(Gate.status));
-			return TOptional<FMeshRecordInputs>();
-		}
-		const TOptional<FRL5RecordKey> Key = RecordKeyOf(Locked, Asset.GetComposition());
-		if (!Key.IsSet())
-		{
-			return TOptional<FMeshRecordInputs>();
-		}
-		TOptional<FMeshRecordInputs> Inputs;
-		Inputs.Emplace();
-		Inputs->Locked = MoveTemp(Locked);
-		Inputs->Key = Key.GetValue();
-		Inputs->Capture = FRL5MeshCapture::Read(Mesh);
-		return Inputs;
+		return static_cast<const FMeshRecordInputs&>(Inputs);
 	}
 #endif
 }
@@ -145,7 +119,7 @@ FDNA3CookedImage FRL5ImageExtension::CookImage(const FDNA3Image& SourceImage, n2
 		// Once an asset: no cook event comes once a cook and platform, and a record of the platforms told would be state.
 		if (!URL5Settings::FindTargetBuild(FName(*Target->IniPlatformName())).IsSet())
 		{
-			UE_LOGF(LogRL5, Warning, "%ls names no entry of what its RL5Lib build holds: its compiled units are cooked as for a build with no half floats that runs both families, in Float and NEON's 8 rows, and a build of it with no vector set compiles the Joints from source",
+			UE_LOGF(LogRL5, Warning, "%ls names no entry of what its RL5Lib build holds: its compiled units are cooked as for a build with no half floats that runs both families, in Float and NEON's 8 rows",
 				*Target->IniPlatformName());
 		}
 		UE_LOGF(LogRL5, Log, "compiled units are cooked for %ls in %ls, for the instruction set %ls", *Target->IniPlatformName(),
@@ -155,7 +129,7 @@ FDNA3CookedImage FRL5ImageExtension::CookImage(const FDNA3Image& SourceImage, n2
 	return FRL5RigLogic::DumpCompiledUnits(SourceImage.GetBytes(), Configuration, Scratch);
 }
 
-FString FRL5ImageExtension::ValidateCookedImage(const FDNA3Image& Cooked, n2io::PersistentId Composition, const ITargetPlatform* Target, EDNA3CookedContent Kept) const
+FString FRL5ImageExtension::ValidateCookedImage(const FDNA3Image& Cooked, n2io::PersistentId Composition, const ITargetPlatform* Target) const
 {
 	check(IsInGameThread());
 	const FDNA3LockedImage Locked = Cooked.TryLock();
@@ -166,26 +140,8 @@ FString FRL5ImageExtension::ValidateCookedImage(const FDNA3Image& Cooked, n2io::
 	{
 		return FString::Printf(TEXT("the Restore check refused: %s"), *UE::RL5Module::Private::DescribeResult(Whole));
 	}
-	if (Kept != EDNA3CookedContent::Compiled)
-	{
-		return FString();
-	}
-	// A game restores under the set the cooked configuration carries, which its Instruction Set may hold apart from the cooked one.
-	FRL5Configuration Game = Stated;
-	Game.InstructionSet = FRL5Configuration::OfPlatform(Composition, Target).InstructionSet;
-	const rl5::Result InTheGame = Game.InstructionSet == Stated.InstructionSet ? rl5::Result() : UE::RL5Module::Private::ValidateCompiledUnits(Locked, Game, rl5::CompiledUnitCheck::Restore);
-	return InTheGame.status == rl5::Status::Ok ? FString() : FString::Printf(TEXT("the Restore check under %s, the instruction set of its games, refused: %s"),
-		*StaticEnum<ERL5InstructionSet>()->GetNameStringByValue(static_cast<int64>(Game.InstructionSet)), *UE::RL5Module::Private::DescribeResult(InTheGame));
-}
-
-FString FRL5ImageExtension::GetCookedContentRefusal(EDNA3CookedContent Kept, const ITargetPlatform* Target) const
-{
-	check(IsInGameThread());
-	if (Kept != EDNA3CookedContent::Compiled)
-	{
-		return FString();
-	}
-	return GetDefault<URL5Settings>()->GetCompiledOnlyRefusal(FName(*(Target != nullptr ? Target : GetTargetPlatformManagerRef().GetRunningTargetPlatform())->IniPlatformName()));
+	// A cook is native to the configuration it states: an image that configuration restores adapted is another cook's.
+	return Whole.data == 0u ? FString() : FString::Printf(TEXT("the Restore check takes %llu module(s) adapted under the cook's own configuration"), static_cast<uint64>(Whole.data));
 }
 
 TUniquePtr<const n2io::ImageFilter> FRL5ImageExtension::MakeCompiledRigUnits(const FDNA3LockedImage& Cooked, n2io::PersistentId Composition, const ITargetPlatform* Target) const
@@ -224,39 +180,66 @@ TArray<uint8> FRL5ImageExtension::GetCookedConfiguration(const ITargetPlatform* 
 	return FRL5Configuration::OfPlatform(n2io::PersistentId(), Target).ToCookedConfiguration();
 }
 
-TArray<uint8> FRL5ImageExtension::CookMeshData(const USkeletalMesh& Mesh, const UDNA3Asset& Asset) const
+TUniquePtr<const IDNA3MeshDataInputs> FRL5ImageExtension::ReadMeshDataInputs(const USkeletalMesh& Mesh, const UDNA3Asset& Asset) const
 {
-	const TOptional<UE::RL5Module::Private::FMeshRecordInputs> Inputs = UE::RL5Module::Private::ReadMeshRecordInputs(Mesh, Asset);
-	if (!Inputs.IsSet())
+	using namespace UE::RL5Module::Private;
+
+	check(IsInGameThread());
+	const TSharedPtr<const FDNA3Image> Image = Asset.GetImage();
+	if (!Image.IsValid() || Image->IsStreamed())
+	{
+		return nullptr;
+	}
+	FDNA3LockedImage Locked = Image->TryLock();
+	if (!Locked.IsValid())
+	{
+		return nullptr;
+	}
+	const dna3::Result Gate = ValidateRigNamesHashes(Locked);
+	if (!Gate)
+	{
+		UE_LOGF(LogRL5, Log, "%ls: no names record is cooked for %ls: the units its names are read from fail the Hash gate: %hs", *Mesh.GetPathName(), *Asset.GetPathName(), dna3::statusName(Gate.status));
+		return nullptr;
+	}
+	const TOptional<FRL5RecordKey> Key = RecordKeyOf(Locked, Asset.GetComposition());
+	if (!Key.IsSet())
+	{
+		return nullptr;
+	}
+	TUniquePtr<FMeshRecordInputs> Inputs = MakeUnique<FMeshRecordInputs>();
+	Inputs->Image = Image;
+	Inputs->Composition = Asset.GetComposition();
+	Inputs->Key = Key.GetValue();
+	Inputs->Capture = FRL5MeshCapture::Read(Mesh);
+	return TUniquePtr<const IDNA3MeshDataInputs>(MoveTemp(Inputs));
+}
+
+TArray<uint8> FRL5ImageExtension::CookMeshData(const IDNA3MeshDataInputs& Inputs) const
+{
+	const UE::RL5Module::Private::FMeshRecordInputs& Record = UE::RL5Module::Private::RecordInputsOf(Inputs);
+	const FDNA3LockedImage Locked = Record.Image->TryLock();
+	if (!Locked.IsValid())
 	{
 		return TArray<uint8>();
 	}
-	return FRL5MeshNames::Resolve(FRL5RigNames::Read(Inputs->Locked, Inputs->Key.NumLODs, Asset.GetComposition()), *Inputs->Capture).ToCooked(Inputs->Key.RigDigest, *Inputs->Capture);
+	return FRL5MeshNames::Resolve(FRL5RigNames::Read(Locked, Record.Key.NumLODs, Record.Composition), *Record.Capture).ToCooked(Record.Key.RigDigest, *Record.Capture);
 }
 
-FString FRL5ImageExtension::GetMeshDataCookKey(const USkeletalMesh& Mesh, const UDNA3Asset& Asset) const
+FString FRL5ImageExtension::GetMeshDataCookKey(const IDNA3MeshDataInputs& Inputs) const
 {
 	using namespace UE::RL5Module::Private;
 
-	const TOptional<FMeshRecordInputs> Inputs = ReadMeshRecordInputs(Mesh, Asset);
-	if (!Inputs.IsSet())
-	{
-		return FString();
-	}
-	return FString::Printf(TEXT("%s Rig=%016llx LODs=%u Mesh=%016llx"), *MeshNamesRecordCode(), static_cast<unsigned long long>(Inputs->Key.RigDigest),
-		Inputs->Key.NumLODs, static_cast<unsigned long long>(MeshNamesDigestOf(*Inputs->Capture)));
+	const FMeshRecordInputs& Record = RecordInputsOf(Inputs);
+	return FString::Printf(TEXT("%s Rig=%016llx LODs=%u Mesh=%016llx"), *MeshNamesRecordCode(), static_cast<unsigned long long>(Record.Key.RigDigest),
+		Record.Key.NumLODs, static_cast<unsigned long long>(MeshNamesDigestOf(*Record.Capture)));
 }
 
-FString FRL5ImageExtension::ValidateCookedMeshData(TConstArrayView<uint8> Cooked, const USkeletalMesh& Mesh, const UDNA3Asset& Asset) const
+FString FRL5ImageExtension::ValidateCookedMeshData(TConstArrayView<uint8> Cooked, const IDNA3MeshDataInputs& Inputs) const
 {
 	using namespace UE::RL5Module::Private;
 
-	const TOptional<FMeshRecordInputs> Inputs = ReadMeshRecordInputs(Mesh, Asset);
-	if (!Inputs.IsSet())
-	{
-		return DescribeRecordRefusal(ERL5RecordRefusal::NoKey);
-	}
-	const FRL5RecordVerdict Verdict = FRL5MeshNames::FromCooked(Cooked, Inputs->Key.RigDigest, *Inputs->Capture, Inputs->Key.NumLODs);
+	const FMeshRecordInputs& Record = RecordInputsOf(Inputs);
+	const FRL5RecordVerdict Verdict = FRL5MeshNames::FromCooked(Cooked, Record.Key.RigDigest, *Record.Capture, Record.Key.NumLODs);
 	return Verdict.HasValue() ? FString() : FString(DescribeRecordRefusal(Verdict.GetError()));
 }
 

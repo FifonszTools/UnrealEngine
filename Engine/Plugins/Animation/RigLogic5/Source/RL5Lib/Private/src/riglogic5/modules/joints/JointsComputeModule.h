@@ -25,14 +25,14 @@ struct JointKernels {
 
 JointKernels kernelsOf(const ActiveFeatures& features, RotationType rotationType, tdm::rot_seq sequence, bool prefetch);
 
-// Whether every index the kernels and formGroups form over a unit's laid groups lies in its tables as a compile under
-// `kernels` lays them or the compile of another layout they walk does: each record's lengths, type and block height such a
-// compile's, its pairs at most half its columns and kMaxMergedPairs, none in a Quaternion group; the groups' values, their
-// walked columns', contiguous at their walks' half blocks, the last ending at `valuesLength`; a Linear group's listed elements
-// each one to seven, one short of seven, its converted rows no more than its rows, at most three per rotation of the unit 65,535,
-// its write list its rows then a w and the absent elements a quad (DeclaredWrites); `rotationElements`, `columnSlots` (the
-// groups' read lists back to back) and `writeSlots` (their write lists) exactly as long as the groups read; a quad's four slots
-// consecutive, x first. What a slot indexes is the ports' to bound.
+// Whether every index a restore's read of a unit's values and formGroups form over its laid groups lies in its tables:
+// each record's lengths and type a compile's and its block height one recordBounded decodes, its pairs at most half its columns
+// and kMaxMergedPairs, none in a Quaternion group; the groups' values, their walked columns', contiguous at their walks' half
+// blocks, the last ending at `valuesLength`; a Linear group's listed elements each one to seven, one short of seven, its
+// converted rows no more than its rows, at most three per rotation of the unit 65,535, its write list its rows then a w and the
+// absent elements a quad (DeclaredWrites); `rotationElements`, `columnSlots` (the groups' read lists back to back) and
+// `writeSlots` (their write lists) exactly as long as the groups read; a quad's four slots consecutive, x first. What a slot
+// indexes is the ports' to bound.
 bool bounded(ConstArrayView<format::CompiledJointGroup> laid,
              ConstArrayView<std::uint8_t> rotationElements,
              ConstArrayView<Slot> columnSlots,
@@ -61,8 +61,9 @@ public:
                               MemoryResource* memRes) const override;
     void destroyState(ComputeState* state, MemoryResource* memRes) const override;
     ModuleMetadata metadata() const override;
-    // Holds `listed` to the block layout `stated`'s instruction set lays (blockLayoutOf) and the layouts it walks
-    // (walkedBlockLayoutOf), whatever set the module runs.
+    // Holds `listed` to the block layout `stated`'s instruction set lays (blockLayoutOf), whatever set the module runs:
+    // a word differing in kRelaidBlockLayoutFields alone, or values of the other storage type than `stated`'s (into halves
+    // where this build holds them), Adapted.
     CompilationStatus validate(const Configuration& stated, const CompiledModuleMetadata& listed) const override;
     Result compile(CompileContext* context, ComputeUnit* unit) const override;
     Result dump(const ComputeUnit* unit, const Ports& ports, Fragment* fragment, n2io::UnitId unitId) const override;

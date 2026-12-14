@@ -21,17 +21,11 @@ struct Optimizer {
         return BlockHeight;
     }
 
-    static std::uint32_t optimize(float* dest, const float* source, Extent dimensions) {
-        return optimize(dest, source, dimensions, dimensions.cols);
-    }
-
-    static std::uint32_t optimize(std::uint16_t* dest, const float* source, Extent dimensions) {
-        return optimize(dest, source, dimensions, dimensions.cols);
-    }
-
     // `sourceStride` is the row stride of `source`, at least dimensions.cols: the first
-    // dimensions.cols columns of a wider matrix are read in place.
-    static std::uint32_t optimize(float* dest, const float* source, Extent dimensions, std::uint32_t sourceStride) {
+    // dimensions.cols columns of a wider matrix are read in place. Values of the destination's type are placed bit for
+    // bit, the pads skipped (the destination is zeroed).
+    template<typename T>
+    static std::uint32_t optimize(T* dest, const T* source, Extent dimensions, std::uint32_t sourceStride) {
         const std::uint32_t remainder = dimensions.rows % BlockHeight;
         const std::uint32_t target = dimensions.rows - remainder;
         std::uint32_t offset = {};

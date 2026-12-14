@@ -360,6 +360,12 @@ bool FDNA3LockedImage::IsStreamed() const
 	return Image->IsStreamed();
 }
 
+bool FDNA3LockedImage::HoldsEveryRigUnit() const
+{
+	check(Image.IsValid());
+	return Image->HoldsEveryRigUnit();
+}
+
 const dna3::DNA& FDNA3LockedImage::GetDNA() const
 {
 	check(Image.IsValid());
@@ -376,7 +382,8 @@ TArray<uint32> FDNA3LockedImage::GetCompositionAssetIds(n2io::PersistentId InCom
 {
 	check(Image.IsValid());
 	TArray<uint32> AssetIds;
-	const dna3::Fragment* Holder = Image->DNA->find(InComposition.assetId(), InComposition.fragmentId());
+	// The null id, no composition, is held by none: the fragment its asset and fragment ids name may exist.
+	const dna3::Fragment* Holder = InComposition == n2io::PersistentId() ? nullptr : Image->DNA->find(InComposition.assetId(), InComposition.fragmentId());
 	if (Holder == nullptr)
 	{
 		return AssetIds;

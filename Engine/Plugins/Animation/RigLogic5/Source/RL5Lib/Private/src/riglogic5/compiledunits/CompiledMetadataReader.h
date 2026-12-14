@@ -41,40 +41,31 @@ struct CompiledMetadataView {
 // array is read as empty wherever it points. Parallel to n2io's layout gate by the rule on hostile input.
 bool readCompiledMetadata(ConstArrayView<char> bytes, CompiledMetadataView* view);
 
-// The block layouts a module reads units at: the one it lays (ModuleMetadata::blockLayout's form) and the ones its walks
-// take, in that form too (`laid` where they take no other).
-struct BlockLayouts {
-    std::uint16_t laid;
-    std::uint16_t walked;
-};
-
-// The block layouts of a module whose walks take the layout it lays alone.
-inline BlockLayouts laidAlone(std::uint16_t laid) {
-    return BlockLayouts{laid, laid};
-}
-
-// How a module reads a listing: at its block layouts, its rig storing typed values as `floatingPointType`, its restore
-// widening a unit's half floats to floats where `widens`.
+// How a module reads a listing: at the block layout it lays (ModuleMetadata::blockLayout's form), a dumped word that
+// differs from it in `adaptedFields` alone laid again by its restore (0: none), its rig storing typed values as
+// `floatingPointType`, typed values of the other storage type laid again by its restore in the rig's where
+// `adaptedStorage`.
 struct ModuleReading {
-    BlockLayouts layouts;
+    std::uint16_t laid;
+    std::uint16_t adaptedFields;
     FloatingPointType floatingPointType;
-    bool widens;
+    bool adaptedStorage;
 };
 
 // The rule a module's `validate` holds a listing to, the module stating `stated` and reading as `reading`: Damaged at
 // another compiledFormat; where `stated.compiledUnitType` holds typed values (compiledTypedValues) in another storage
-// type than the reading's, Adapted where `listed` states half floats, the reading floats and the module widens them
-// (BlockLayout where its block layout refuses; a build lacking half floats widens too), else Build where this build
-// lacks the one `listed` states, else Configuration, ahead of the block layout (a re-cook at the reader's layout would
-// still not restore); else the blockLayoutStatus of `listed`'s block layout under the reading's layouts. `stated.blockLayout` is
-// not read: the reading states the layouts.
+// type than the reading's that the module does not adapt (`adaptedStorage`; into halves only where this build holds
+// them), Build where this build lacks the one `listed` states, else Configuration, ahead of the block layout (a re-cook
+// at the reader's layout would still not restore); else the blockLayoutStatus of `listed`'s block layout under the
+// reading, Adapted where it is Ok and the values are adapted. `stated.blockLayout` is not read: the reading states the
+// layout.
 CompilationStatus compiledModuleStatus(const ModuleMetadata& stated,
                                        const ModuleReading& reading,
                                        const CompiledModuleMetadata& listed);
 
-// Of units dumped at the block layout `dumped`, read at `read`: Ok where `dumped` is `read.laid`; WalkedBlockLayout where
-// `read.walked` holds every Linear height `dumped` lays and their other fields are one; else BlockLayout.
-CompilationStatus blockLayoutStatus(std::uint16_t dumped, const BlockLayouts& read);
+// Of units dumped at the block layout `dumped`, read as `read`: Ok where `dumped` is `read.laid`; Adapted where the two
+// differ in `read.adaptedFields` alone; else BlockLayout.
+CompilationStatus blockLayoutStatus(std::uint16_t dumped, const ModuleReading& read);
 
 // In `*elements` the elements of `T` the array at `fieldOffset` of the TUnit `bytes` holds names: false, `*elements`
 // untouched, where they do not lie inside `bytes` behind TUnit's head at `T`'s alignment. `bytes` holds TUnit's head.

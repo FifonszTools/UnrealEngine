@@ -26,12 +26,6 @@ namespace dna3
 	class Fragment;
 }
 
-namespace UE::RL5Module::Private
-{
-	// The first own LOD of Fragment that the rig's LODs from RigLOD to its last evaluate it at, as the rig holds it.
-	uint32 OwnFirstLODAt(const FRL5SharedRig::FFragmentLODs& Fragment, FRL5RigLOD RigLOD);
-}
-
 // Which of the rig's live holders a listing takes: every one, or those with no mapping.
 enum class ERL5HolderFilter : uint8
 {
@@ -61,9 +55,10 @@ struct FRL5Arrival
 		Map,
 	};
 
-	// Pass Gate's, on the task: each fragment's ids at every chunk whose set holds an own LOD the rig LODs [FirstLOD,
-	// EndLOD) add and none of the rig's from EndLOD on; EvictUnusedLODs retires the same ids.
-	void NameUnits(const FDNA3LockedImage& Locked);
+	// Pass Gate's, on the task: each fragment's ids at every chunk whose set holds an own LOD a rig LOD of [FirstLOD,
+	// EndLOD) pairs under Composition, the rig's, and none a rig LOD from EndLOD on pairs; EvictUnusedLODs retires the
+	// same ids.
+	void NameUnits(const FDNA3LockedImage& Locked, n2io::PersistentId Composition);
 	// Pass Compile's, on the task: each fragment's ids compiled in one call and amended into a new Plan.
 	void Compile(const FDNA3LockedImage& Locked);
 	// Behind Compile, on the task: where bReadsNames, the names read anew where it compiled every id; whether it read

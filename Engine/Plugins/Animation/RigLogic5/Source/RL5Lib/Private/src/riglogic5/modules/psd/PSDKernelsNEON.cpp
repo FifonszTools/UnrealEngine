@@ -9,7 +9,11 @@
     #pragma warning(disable : 4365 4987)
 #endif
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <vector>
+
+#include <pma/PolyAllocator.h>
 #ifdef _MSC_VER
     #pragma warning(pop)
 #endif

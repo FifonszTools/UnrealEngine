@@ -50,6 +50,15 @@ struct FDNA3CookedImage
 	// Refused, ImageRefused: why; empty under the other statuses.
 	FString Message;
 };
+
+// What an image extension reads of a mesh and its DNA3 asset once a cook of the mesh's data, opaque to DNA3: the one
+// value the key, the check and the build of that data are made from, held for that cook alone and handed back to the
+// extension that made it.
+class IDNA3MeshDataInputs
+{
+public:
+	virtual ~IDNA3MeshDataInputs() = default;
+};
 #endif
 
 // What a module that adds its own units to a DNA3 image tells the asset. One stands at a time, registered through FDNA3Module::RegisterImageExtension.
@@ -74,19 +83,13 @@ public:
 	virtual FDNA3CookedImage CookImage(const FDNA3Image& SourceImage, n2io::PersistentId Composition, const ITargetPlatform* Target) const = 0;
 	// Empty where Cooked, a whole cooked image for Target that the derived data cache held or CookImage built, holds the
 	// extension's units as a game of this build restores them; else why not. The one check of the extension's units that
-	// both pass ahead of their store: a cached image it refuses is cooked again, a built one is not stored. Under Kept
-	// Compiled, every unit a rig is made of must restore with no source unit. Game thread.
-	virtual FString ValidateCookedImage(const FDNA3Image& Cooked, n2io::PersistentId Composition, const ITargetPlatform* Target, EDNA3CookedContent Kept) const
+	// both pass ahead of their store: a cached image it refuses is cooked again, a built one is not stored. Game thread.
+	virtual FString ValidateCookedImage(const FDNA3Image& Cooked, n2io::PersistentId Composition, const ITargetPlatform* Target) const
 	{
 		return FString();
 	}
-	// Why Target may not take Kept, asked ahead of any cache or cook; empty where it may. Game thread.
-	virtual FString GetCookedContentRefusal(EDNA3CookedContent Kept, const ITargetPlatform* Target) const
-	{
-		return FString();
-	}
-	// The units a rig over Cooked restoring its compiled units reads for Target, at every LOD, every fragment asked
-	// whole; null where the extension states none. It does not outlive Cooked. Game thread.
+	// The units a rig over Cooked restoring its compiled units reads for Target at every LOD of the rig, each fragment at
+	// the own LODs those pair under Composition; null where the extension states none. It does not outlive Cooked. Game thread.
 	virtual TUniquePtr<const n2io::ImageFilter> MakeCompiledRigUnits(const FDNA3LockedImage& Cooked, n2io::PersistentId Composition, const ITargetPlatform* Target) const
 	{
 		return nullptr;
@@ -101,23 +104,29 @@ public:
 	{
 		return TArray<uint8>();
 	}
-	// What the extension makes of Asset's whole image for Mesh, which carries Asset in its DNA3 user data, that a cooked
-	// game reads beside the cooked image: the mesh's cooked package stores it, in its user data's cooked form alone; empty
-	// for nothing. The same bytes for every target. Game thread.
-	virtual TArray<uint8> CookMeshData(const USkeletalMesh& Mesh, const UDNA3Asset& Asset) const
+	// What the extension reads of Mesh, which carries Asset in its DNA3 user data, and of Asset's whole image for one cook
+	// of the mesh's data; null where it makes none for them: no key is made and no cache asked. Game thread.
+	virtual TUniquePtr<const IDNA3MeshDataInputs> ReadMeshDataInputs(const USkeletalMesh& Mesh, const UDNA3Asset& Asset) const
+	{
+		return nullptr;
+	}
+	// What the extension makes of Inputs, ReadMeshDataInputs' of this extension, that a cooked game reads beside the
+	// cooked image: the mesh's cooked package stores it, in its user data's cooked form alone; empty for nothing. The
+	// same bytes for every target. Game thread.
+	virtual TArray<uint8> CookMeshData(const IDNA3MeshDataInputs& Inputs) const
 	{
 		return TArray<uint8>();
 	}
-	// Everything CookMeshData's bytes for Mesh and Asset depend on, as text: the derived data cache's key of the cooked
-	// mesh data. Empty where CookMeshData makes none: no cache is asked. Game thread.
-	virtual FString GetMeshDataCookKey(const USkeletalMesh& Mesh, const UDNA3Asset& Asset) const
+	// Everything CookMeshData's bytes of Inputs depend on, as text: the derived data cache's key of the cooked mesh
+	// data. Empty: no cache is asked. Game thread.
+	virtual FString GetMeshDataCookKey(const IDNA3MeshDataInputs& Inputs) const
 	{
 		return FString();
 	}
-	// Empty where Cooked, mesh data the derived data cache held or CookMeshData built, is what a cooked game takes for
-	// Mesh under Asset; else why not. The one check both pass ahead of their store: a cached one it refuses is cooked
-	// again, a built one is neither put nor written. Game thread.
-	virtual FString ValidateCookedMeshData(TConstArrayView<uint8> Cooked, const USkeletalMesh& Mesh, const UDNA3Asset& Asset) const
+	// Empty where Cooked, mesh data the derived data cache held or CookMeshData built, is what a cooked game takes for the
+	// mesh and asset Inputs were read of; else why not. The one check both pass ahead of their store: a cached one it
+	// refuses is cooked again, a built one is neither put nor written. Game thread.
+	virtual FString ValidateCookedMeshData(TConstArrayView<uint8> Cooked, const IDNA3MeshDataInputs& Inputs) const
 	{
 		return FString();
 	}

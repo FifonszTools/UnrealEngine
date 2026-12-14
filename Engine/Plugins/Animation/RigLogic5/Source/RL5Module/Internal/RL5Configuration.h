@@ -63,7 +63,7 @@ struct FRL5Configuration
 	};
 
 	// URL5Settings' project-wide values (the pruning thresholds) and Composition, each value URL5Settings sets by platform
-	// at its default. A joints or ML compiled unit cooked under another floating point type is refused at load and compiled again.
+	// at its default.
 	static RL5MODULE_API FRL5Configuration OfSettings(n2io::PersistentId Composition);
 #if WITH_EDITOR
 	// OfSettings with URL5Settings' values for Target, the platform the editor runs on where Target is null: the

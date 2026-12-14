@@ -202,6 +202,8 @@ CodeFacts factsOf(Report::Code code) {
         return {Report::Type::Loss, "PSDDefinitionsAbsent"};
     case Report::Code::PSDControlSlotNamesNoControl:
         return {Report::Type::Loss, "PSDControlSlotNamesNoControl"};
+    case Report::Code::PSDControlNetLeftOut:
+        return {Report::Type::Loss, "PSDControlNetLeftOut"};
     case Report::Code::RBFPoseInputNotRawControl:
         return {Report::Type::Loss, "RBFPoseInputNotRawControl"};
     case Report::Code::RBFPoseOutputDrivesNoExpression:

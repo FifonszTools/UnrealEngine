@@ -26,8 +26,8 @@ namespace rl5 {
 namespace quaternion {
 
 // The Quaternion family's kernels for one instruction set, arm, value type and rotation convention, chosen once at
-// compile: `oneLane` over a group's view and an index pair and `layOut` a group's row-major values (x, y, z, w per
-// joint) into the block layout in the storage's value type, per block and column the x of its joints,
+// compile: `oneLane` over a group's view and an index pair and `layOut` the writers of a group's row-major values
+// (x, y, z, w per joint) into the block layout in the storage's value type, per block and column the x of its joints,
 // then the y, z and w, `compose` a lane's added rows and quads onto their Transform slots (the kernel's
 // own arithmetic, over the narrow vector: a lane's quads are few, the wide vector unmeasured), `lanes` the lane
 // kernel over a chunk's tiled vectors (null without one: SSE, the scalar set, as the Linear
@@ -60,18 +60,45 @@ struct Kernels {
                     std::uint32_t numQuads,
                     Lane lane,
                     Lane stride);
-    void (*layOut)(ConstArrayView<float> rowMajor, Extent dimensions, std::uint32_t blockHeight, void* dest);
+    const BlockWriters* layOut;
     void (*readColumn)(const GroupView& group, std::uint32_t column, float* deltas);
     std::uint32_t blockHeight;
     std::uint32_t padTo;
 };
 
-template<typename T, typename TFWide, typename TFNarrow>
-void layOut(ConstArrayView<float> rowMajor, Extent dimensions, std::uint32_t /*unused*/, void* dest) {
-    using Writer =
-        Optimizer<TFWide, 4u * static_cast<std::uint32_t>(TFWide::size()), 4u * static_cast<std::uint32_t>(TFNarrow::size()), 4u>;
+// The block order's passes: the four components of a joint.
+constexpr std::uint32_t kQuaternionStride = 4u;
+
+// A group's writer into the block layout, its row-major values of type TSource.
+template<typename T, typename TSource, typename TFWide, typename TFNarrow>
+void layOut(ConstArrayView<TSource> rowMajor, Extent dimensions, std::uint32_t /*unused*/, void* dest) {
+    using Writer = Optimizer<TFWide,
+                             4u * static_cast<std::uint32_t>(TFWide::size()),
+                             4u * static_cast<std::uint32_t>(TFNarrow::size()),
+                             kQuaternionStride>;
     Writer::optimize(static_cast<T*>(dest), rowMajor.data(), dimensions, dimensions.cols);
 }
+
+// The writers of a storage of values of type T over the set's wide and narrow vectors.
+template<typename T, typename TFWide, typename TFNarrow>
+struct Writers;
+
+template<typename TFWide, typename TFNarrow>
+struct Writers<float, TFWide, TFNarrow> {
+    static const BlockWriters table;
+};
+
+template<typename TFWide, typename TFNarrow>
+const BlockWriters Writers<float, TFWide, TFNarrow>::table = {&layOut<float, float, TFWide, TFNarrow>, nullptr};
+
+template<typename TFWide, typename TFNarrow>
+struct Writers<std::uint16_t, TFWide, TFNarrow> {
+    static const BlockWriters table;
+};
+
+template<typename TFWide, typename TFNarrow>
+const BlockWriters Writers<std::uint16_t, TFWide, TFNarrow>::table = {&layOut<std::uint16_t, float, TFWide, TFNarrow>,
+                                                                      &layOut<std::uint16_t, std::uint16_t, TFWide, TFNarrow>};
 
 // The lane kernel over the set's tile vectors (InstructionSets.h's rule), blending over the
 // 256-bit vector where that is native and the 128-bit one otherwise.
@@ -102,7 +129,7 @@ Kernels kernelsWith() {
     Kernels kernels{};
     kernels.oneLane = &evaluateOneLane<T, TAdapter, TFWide, TFNarrow>;
     kernels.compose = &joints::composeLane<JointGroupKind::Quaternion, TFNarrow, trimd::LaneOf<TFNarrow>>;
-    kernels.layOut = &layOut<T, TFWide, TFNarrow>;
+    kernels.layOut = &Writers<T, TFWide, TFNarrow>::table;
     kernels.readColumn = &readColumn<T, TFWide, TFNarrow>;
     kernels.blockHeight = 4u * static_cast<std::uint32_t>(TFWide::size());
     kernels.padTo = 4u * static_cast<std::uint32_t>(TFNarrow::size());

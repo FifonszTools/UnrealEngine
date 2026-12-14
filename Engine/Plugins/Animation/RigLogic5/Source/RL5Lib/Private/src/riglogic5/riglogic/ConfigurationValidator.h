@@ -16,8 +16,8 @@ namespace rl5 {
 struct ConfigurationValidator {
     // The Configuration over the DNA a rig is built from: valid by itself, the composition it names held by a
     // resident fragment, and a LOD count declared on the axis it names - what the rig reads once, at its create.
-    // NotResident where what would hold either is listed and not loaded: the compositions table of the fragment the
-    // id names or, no fragment on the axis declaring a count, the descriptor of one.
+    // NotResident where the composition is Pending or, no fragment on the axis declaring a number of LODs, the descriptor of one
+    // is not readable.
     static Status validate(const DNA& dna, const Configuration& config) {
         if (!validate(config)) {
             return Status::InvalidConfiguration;

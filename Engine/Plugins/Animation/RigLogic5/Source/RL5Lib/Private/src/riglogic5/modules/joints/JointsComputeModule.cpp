@@ -9,6 +9,8 @@
 #include "riglogic5/compiledunits/CompiledTables.h"
 #include "riglogic5/modules/joints/JointsComputeState.h"
 #include "riglogic5/modules/joints/JointsComputeUnit.h"
+#include "riglogic5/modules/joints/JointsLayout.h"
+#include "riglogic5/modules/joints/JointsSingleton.h"
 #include "riglogic5/modules/joints/JointsSource.h"
 #include "riglogic5/modules/joints/linear/Layout.h"
 #include "riglogic5/riglogic/RigInstance.h"
@@ -885,17 +887,11 @@ LaidStorage layOutStorage(const Fragment& fragment,
         const auto columns = static_cast<std::uint32_t>(group.controls.size());
         const std::uint32_t rows = group.rows();
         const bool linearGroup = (group.kind == JointGroupKind::Linear);
-        const std::uint32_t blockHeight =
-            linearGroup ? linear::blockHeightOf(rows, kernels.linear.blockHeights()) : kernels.quaternion.blockHeight;
-        const std::uint32_t halfHeight = halfHeightOf(group.kind, blockHeight, kernels.quaternion);
-        // The record's widths (JointTypes): its lengths and the end of the walk's last full block.
+        // The record's lengths (JointTypes); placeGroups bounds its walk.
         constexpr std::size_t kSizeCeiling = std::numeric_limits<JointTypes::SizeType>::max();
-        if ((columns > kSizeCeiling) || (rows > kSizeCeiling) ||
-            (PaddedBlockView<std::uint32_t>{rows, paddedRowsOf(rows, halfHeight), blockHeight, halfHeight}
-                 .sizePaddedToLastFullBlock > kSizeCeiling)) {
+        if ((columns > kSizeCeiling) || (rows > kSizeCeiling)) {
             return LaidStorage{Status::ModuleRefused, memRes};
         }
-        stored.blockHeight = static_cast<JointTypes::SizeType>(blockHeight);
         stored.rows = static_cast<JointTypes::SizeType>(rows);
         stored.columns = static_cast<JointTypes::SizeType>(columns);
         rowsOffsets.push_back(static_cast<std::uint32_t>(rowsFirst));
@@ -968,27 +964,20 @@ LaidStorage layOutStorage(const Fragment& fragment,
     // The values are allocated once, at their laid length: a group with pairs has its laid order kept (`laidOrders`,
     // after those of the groups with pairs before it) for the read that lays it out.
     Vector<std::uint16_t> laidOrders{memRes};
-    std::size_t valuesLength = 0ul;
     for (std::size_t g = 0ul; g < source->groups.size(); ++g) {
-        const JointGroupSource& group = source->groups[g];
         format::CompiledJointGroup& stored = laidOut.laid[g];
-        stored.mergedPairs = static_cast<JointTypes::SizeType>(group.pairColumns(fragment, source->unit, &pairs));
+        stored.mergedPairs = static_cast<JointTypes::SizeType>(source->groups[g].pairColumns(fragment, source->unit, &pairs));
         if (stored.mergedPairs != 0u) {
             laidOrders.insert(laidOrders.end(), pairs.order.begin(), pairs.order.begin() + stored.columns);
         }
-        const std::uint32_t walked = numWalkedColumnsOf(stored);
-        widest = std::max<std::size_t>(widest, walked);
-        // A group's block starts aligned to its walk's half block, so every aligned kernel load within it stays aligned.
-        const std::uint32_t halfHeight = halfHeightOf(group.kind, stored.blockHeight, kernels.quaternion);
-        valuesLength = roundUp(valuesLength, static_cast<std::size_t>(halfHeight));
-        stored.valuesOffset = static_cast<JointTypes::OffsetType>(valuesLength);
-        valuesLength +=
-            static_cast<std::size_t>(storedRowsOf(stored.rows, stored.blockHeight, padToOf(group.kind, kernels.quaternion))) *
-            walked;
     }
-    valuesLength += kernels.linear.slack();
-    if (valuesLength > std::numeric_limits<std::uint32_t>::max()) {
+    const std::size_t valuesLength =
+        placeGroups(ArrayView<format::CompiledJointGroup>{laidOut.laid.data(), laidOut.laid.size()}, kernels);
+    if (valuesLength == 0ul) {
         return LaidStorage{Status::ModuleRefused, memRes};
+    }
+    for (const format::CompiledJointGroup& stored : laidOut.laid) {
+        widest = std::max<std::size_t>(widest, numWalkedColumnsOf(stored));
     }
     if (halves) {
         storage.values.resize<std::uint16_t>(valuesLength);
@@ -1011,11 +1000,11 @@ LaidStorage layOutStorage(const Fragment& fragment,
         }
         void* dest = halves ? static_cast<void*>(storage.values.data<std::uint16_t>() + stored.valuesOffset)
                             : static_cast<void*>(storage.values.data<float>() + stored.valuesOffset);
-        const auto layOut = (group.kind == JointGroupKind::Linear) ? kernels.linear.layOut : kernels.quaternion.layOut;
-        layOut(ConstArrayView<float>{read.data(), std::size_t{stored.rows} * walked},
-               Extent{stored.rows, walked},
-               stored.blockHeight,
-               dest);
+        const BlockWriters* layOut = (group.kind == JointGroupKind::Linear) ? kernels.linear.layOut : kernels.quaternion.layOut;
+        layOut->floats(ConstArrayView<float>{read.data(), std::size_t{stored.rows} * walked},
+                       Extent{stored.rows, walked},
+                       stored.blockHeight,
+                       dest);
     }
     // A group's columns in the laid order of its pairs; `pairs.partners` the positions' scratch, free once the values are laid.
     std::size_t ordersOffset = 0ul;
@@ -1504,31 +1493,28 @@ Result commitGroups(ConstArrayView<format::CompiledJointGroup> laid,
     return Status::Ok;
 }
 
-// A laid record's own fields against the kernels: its type, its elements flag (a group converting rotations alone lists
-// them), its lengths and its block height a Quaternion group's the kernels', a Linear group's one of the heights the
-// kernels walk, the one the compile of a set laying the walked heights up to it selects (another layout's:
-// `validate`), so the walk reads the group's last block no further than the slack the restored storage ends with
-// (linear::Kernels::slack) bounds.
+// A laid record's own fields: its type, its elements flag (a group converting rotations alone lists them), its lengths
+// and its block height one a block layout's word can state, that the restore's read of its values decodes: a Linear
+// one of two rows at least (a half block of one), a Quaternion one of four rows a joint, at least the kernels' pad
+// (`validate` holds the cooked pad the kernels'). No kernel walks a record's height: a unit laid at another height than
+// the kernels' is laid again. Refused where the build lays no kernel table of the group's type for the rig's rotation
+// sequence, as its compile is: the table's heights place the group and its writer lays it.
 bool recordBounded(const format::CompiledJointGroup& stored, const JointKernels& kernels, bool quaternionRig) {
     const bool linearGroup = (stored.type == JointGroupKind::Linear);
-    if ((!linearGroup && (stored.type != JointGroupKind::Quaternion)) || (stored.listsElements > 1u) ||
+    const bool tabled = linearGroup ? ((kernels.linear.oneLane != nullptr) && (kernels.linear.layOut != nullptr))
+                                    : ((kernels.quaternion.oneLane != nullptr) && (kernels.quaternion.layOut != nullptr));
+    if ((!linearGroup && (stored.type != JointGroupKind::Quaternion)) || !tabled || (stored.listsElements > 1u) ||
         ((stored.listsElements != 0u) && (stored.rotations == 0u)) || (stored.rows == 0u) || (stored.columns == 0u) ||
         (2u * std::uint32_t{stored.mergedPairs} > stored.columns) || (stored.mergedPairs > kMaxMergedPairs) ||
         (!linearGroup && (stored.mergedPairs != 0u)) || (std::size_t{stored.rows} + 4ul * stored.rotations > kTableCeiling) ||
         ((stored.rotations != 0u) && !(linearGroup && quaternionRig)) || (!linearGroup && ((stored.rows % 4u) != 0u))) {
         return false;
     }
-    const ConstArrayView<std::uint32_t> heights = kernels.linear.walkedHeights();
-    const std::size_t walked =
-        static_cast<std::size_t>(std::find(heights.begin(), heights.end(), std::uint32_t{stored.blockHeight}) - heights.begin());
-    const std::uint32_t blockHeight =
-        linearGroup
-            ? ((walked != heights.size())
-                   ? linear::blockHeightOf(stored.rows,
-                                           ConstArrayView<std::uint32_t>{heights.data() + walked, heights.size() - walked})
-                   : 0u)
-            : kernels.quaternion.blockHeight;
-    if ((blockHeight == 0u) || (stored.blockHeight != blockHeight)) {
+    const std::uint32_t blockHeight = stored.blockHeight;
+    const bool decodable = linearGroup ? (encodableHeight(blockHeight, 256ul) && (blockHeight >= 2u))
+                                       : (encodableHeight(blockHeight, 65536ul) && ((blockHeight % 4u) == 0u) &&
+                                          (blockHeight >= kernels.quaternion.padTo));
+    if (!decodable) {
         return false;
     }
     const std::uint32_t halfHeight = halfHeightOf(stored.type, blockHeight, kernels.quaternion);
@@ -1694,33 +1680,35 @@ void JointsComputeModule::destroyState(ComputeState* state, MemoryResource* memR
 }
 
 constexpr UnitType kJointsUnitTypes[] = {dna3::units::deltaBlock};
+constexpr UnitType kJointsSingletonUnitTypes[] = {dna3::units::deltaGroupIdTable};
 
 ModuleMetadata JointsComputeModule::metadata() const {
-    return ModuleMetadata{ConstArrayView<UnitType>{kJointsUnitTypes, 1ul}, units::compiledJoints, 2u, blockLayout};
+    return ModuleMetadata{ConstArrayView<UnitType>{kJointsUnitTypes, 1ul},
+                          units::compiledJoints,
+                          3u,
+                          blockLayout,
+                          ConstArrayView<UnitType>{kJointsSingletonUnitTypes, 1ul},
+                          units::compiledJointsSingleton};
 }
 
 CompilationStatus JointsComputeModule::validate(const Configuration& stated, const CompiledModuleMetadata& listed) const {
-    const impl::BlockLayouts layouts{blockLayoutOf(stated.cpu.instructionSet), walkedBlockLayoutOf(stated.cpu.instructionSet)};
-    return impl::compiledModuleStatus(metadata(), impl::ModuleReading{layouts, stated.cpu.floatingPointType, false}, listed);
+    const impl::ModuleReading reading{blockLayoutOf(stated.cpu.instructionSet),
+                                      kRelaidBlockLayoutFields,
+                                      stated.cpu.floatingPointType,
+                                      true};
+    return impl::compiledModuleStatus(metadata(), reading, listed);
 }
 
 Result JointsComputeModule::compile(CompileContext* context, ComputeUnit* unit) const {
     const Fragment& fragment = context->fragment();
     const n2io::UnitId unitId = context->unitId();
-    const ConstArrayView<const ComputeUnit*> published = context->published();
     auto& target = *static_cast<JointsComputeUnit*>(unit);
+    if (unitId == kSingletonUnitId) {
+        return compileJointsSingleton(fragment, &target);
+    }
     MemoryResource* memRes = target.memRes;
     target.unit = unitId;
     const LODRange lods = context->lods();
-    const ResidentUnits& resident = CompileContextAccess::units(*context);
-    // The chunk stating every declared LOD keeps the delta group table for the others, waiting while it is not loaded.
-    const n2io::Unit groups = fragment.unit(dna3::units::deltaGroupIdTable, 0u);
-    if (resident.holdsEveryDeclared(unitId) && groups && resident.listedFiner(metadata().unitTypes, unitId)) {
-        if (groups.status() != n2io::UnitStatus::Ready) {
-            return Status::NotResident;
-        }
-        readDeltaGroups(fragment, &target.deltaGroups, memRes);
-    }
     if (lods.first >= lods.end) {
         return Status::Ok;
     }
@@ -1739,7 +1727,8 @@ Result JointsComputeModule::compile(CompileContext* context, ComputeUnit* unit) 
     // The source stands until the last reader of its lists has run: the input index is built beside none of them.
     {
         JointsSource source{memRes};
-        const Result read = source.read(fragment, published, unitId, config);
+        const PublishedSingleton singleton{context->singleton(), CompileContextAccess::singletonRepresentation(*context)};
+        const Result read = source.read(fragment, singleton, unitId, config);
         if (!read) {
             return read;
         }
@@ -1801,10 +1790,7 @@ constexpr std::size_t kRotationElementsArray =
     impl::arrayIndexOf<format::CompiledJointsUnit, CompiledJointsFields::RotationElements>();
 constexpr std::size_t kColumnSlotsArray = impl::arrayIndexOf<format::CompiledJointsUnit, CompiledJointsFields::ColumnSlots>();
 constexpr std::size_t kWriteSlotsArray = impl::arrayIndexOf<format::CompiledJointsUnit, CompiledJointsFields::WriteSlots>();
-constexpr std::size_t kDeltaGroupIdsArray = impl::arrayIndexOf<format::CompiledJointsUnit, CompiledJointsFields::DeltaGroupIds>();
-constexpr std::size_t kDeltaGroupSlotsArray =
-    impl::arrayIndexOf<format::CompiledJointsUnit, CompiledJointsFields::DeltaGroupSlots>();
-constexpr std::size_t kTrailingArrays = 7u;
+constexpr std::size_t kTrailingArrays = 5u;
 
 // The kTrailingArrays, by field.
 constexpr std::size_t kValuesTrailing = 0u;
@@ -1812,8 +1798,6 @@ constexpr std::size_t kGroupsTrailing = 1u;
 constexpr std::size_t kRotationElementsTrailing = 2u;
 constexpr std::size_t kColumnSlotsTrailing = 3u;
 constexpr std::size_t kWriteSlotsTrailing = 4u;
-constexpr std::size_t kDeltaGroupIdsTrailing = 5u;
-constexpr std::size_t kDeltaGroupSlotsTrailing = 6u;
 
 // A unit's laid groups and its groups' read and write lists back to back, in group order: what its compiled unit holds
 // of its groups beside their values and elements.
@@ -1876,9 +1860,7 @@ std::size_t laidValuesLengthOf(ConstArrayView<format::CompiledJointGroup> laid, 
         return 0ul;
     }
     const format::CompiledJointGroup& last = laid[laid.size() - 1ul];
-    return std::size_t{last.valuesOffset} +
-           std::size_t{storedRowsOf(last.rows, last.blockHeight, padToOf(last.type, quaternion))} *
-               std::size_t{numWalkedColumnsOf(last)};
+    return std::size_t{last.valuesOffset} + laidLengthOf(last, quaternion);
 }
 
 }  // namespace
@@ -1888,11 +1870,13 @@ Result JointsComputeModule::dump(const ComputeUnit* unit, const Ports& ports, Fr
         return Status::NullArgument;
     }
     const auto& source = *static_cast<const JointsComputeUnit*>(unit);
+    if (unitId == kSingletonUnitId) {
+        return dumpJointsSingleton(source, fragment);
+    }
     const JointStorage& storage = source.storage;
     const LaidGroups groups = laidGroupsOf(source, ports, features.floatingPointType);
     const std::size_t valuesLength =
         laidValuesLengthOf(ConstArrayView<format::CompiledJointGroup>{groups.laid}, source.quaternion);
-    const DeltaGroupUnit* kept = source.deltaGroups.get();
     const impl::CompiledArrays::Held trailing[] = {
         (features.floatingPointType == FloatingPointType::HalfFloat)
             ? impl::heldArrayOf(ConstArrayView<std::uint16_t>{storage.values.data<std::uint16_t>(), valuesLength})
@@ -1900,11 +1884,7 @@ Result JointsComputeModule::dump(const ComputeUnit* unit, const Ports& ports, Fr
         impl::heldArrayOf(ConstArrayView<format::CompiledJointGroup>{groups.laid.data(), groups.laid.size()}),
         impl::heldArrayOf(ConstArrayView<std::uint8_t>{storage.rotationElements.data(), storage.rotationElements.size()}),
         impl::heldArrayOf(ConstArrayView<Slot>{groups.columnSlots.data(), groups.columnSlots.size()}),
-        impl::heldArrayOf(ConstArrayView<Slot>{groups.writeSlots.data(), groups.writeSlots.size()}),
-        impl::heldArrayOf((kept != nullptr) ? ConstArrayView<PersistentId>{kept->ids.data(), kept->ids.size()}
-                                            : ConstArrayView<PersistentId>{}),
-        impl::heldArrayOf((kept != nullptr) ? ConstArrayView<std::uint32_t>{kept->slots.data(), kept->slots.size()}
-                                            : ConstArrayView<std::uint32_t>{})};
+        impl::heldArrayOf(ConstArrayView<Slot>{groups.writeSlots.data(), groups.writeSlots.size()})};
     const UnitTables<impl::NoCompiledBlock> tables;
     const bool dumped = chunksOwn(ports, storage.groups.size(), spanOf(setAt(lodSetsOf(*fragment), unitId))) &&
                         (impl::dumpCompiledTables<format::CompiledJointsUnit>(
@@ -1930,8 +1910,8 @@ struct RestoredJoints {
         none{} {
     }
 
-    bool captureKeptGroups(const impl::CompiledArrays& arrays, bool keeps, JointsComputeUnit* target);
-    void sizeStorage(const impl::CompiledArrays& arrays, FloatingPointType valueType, JointsComputeUnit* target);
+    void sizeStorage(const impl::CompiledArrays& arrays, JointsComputeUnit* target);
+    bool restoreValues(const impl::CompiledArrays& arrays, FloatingPointType valueType, JointsComputeUnit* target);
 
     LaidGroups groups;
     char* storage[kTrailingArrays];
@@ -1943,82 +1923,62 @@ char* storageOf(TVector* elements, char* none) {
     return elements->empty() ? none : reinterpret_cast<char*>(elements->data());
 }
 
-// Whether a unit of no group holds no value, rotation row, column slot or write slot, as its compile leaves one: beside
-// its kept delta group table it may then hold slot lists alone, which UnitSlotLayout::read bounds and no group reads.
-bool onlyGroupsKept(const impl::CompiledArrays& arrays) {
-    for (const std::size_t index :
-         {kValuesArray, kHalfValuesArray, kRotationElementsArray, kColumnSlotsArray, kWriteSlotsArray}) {
-        if (arrays.arrays[index].length != 0u) {
-            return false;
-        }
-    }
-    return true;
-}
-
-// Captures into `target` a delta group table as long as `arrays` holds where `keeps`, its compile keeping one there, its
-// two arrays this one's storage of the table's. False where they differ in length or the unit holds a table its
-// compile keeps none of.
-bool RestoredJoints::captureKeptGroups(const impl::CompiledArrays& arrays, bool keeps, JointsComputeUnit* target) {
-    const std::size_t length = arrays.arrays[kDeltaGroupIdsArray].length;
-    if ((arrays.arrays[kDeltaGroupSlotsArray].length != length) || (!keeps && (length != 0u))) {
-        return false;
-    }
-    if (!keeps) {
-        return true;
-    }
-    DeltaGroupUnit* kept = target->deltaGroups.capture(target->memRes, DeltaGroupUnit::Lengths{length});
-    if (kept == nullptr) {
-        return false;
-    }
-    storage[kDeltaGroupIdsTrailing] = reinterpret_cast<char*>(kept->ids.data());
-    storage[kDeltaGroupSlotsTrailing] = reinterpret_cast<char*>(kept->slots.data());
-    return true;
-}
-
-// Whether a restored delta group table is one readDeltaGroups captures: its slots each position of the table once, its
-// ids ascending, an id the table repeats at its slots ascending.
-bool keptGroupsBounded(const DeltaGroupUnit& groups, MemoryResource* memRes) {
-    Vector<std::uint8_t> seen{groups.slots.size(), std::uint8_t{}, memRes};
-    for (std::size_t s = 0ul; s < groups.slots.size(); ++s) {
-        const std::uint32_t slot = groups.slots[s];
-        if ((slot >= seen.size()) || (seen[slot] != 0u)) {
-            return false;
-        }
-        seen[slot] = 1u;
-        const bool ordered = (s == 0ul) || precedes(groups.ids[s - 1ul], groups.ids[s]) ||
-                             ((groups.ids[s - 1ul] == groups.ids[s]) && (groups.slots[s - 1ul] < slot));
-        if (!ordered) {
-            return false;
-        }
-    }
-    return true;
-}
-
-// Sizes the storage this names for `arrays` but the kept delta group table's: `target`'s values (its kernels' slack
-// behind them, zero) and elements, the records and lists of `groups`. Its values are of the storage type `valueType`,
-// the rig's, as long as the unit's array of that type: the copy refuses a unit whose array of the other type is not
-// empty, whether or not it also holds one of this type, so a unit holding only the other type's sizes no value and is
-// refused. The values ahead of the slack and the records and lists of `groups` are left as allocated: a restore that
-// succeeds has copied its array over every one of them, and one that refuses destroys the unit unread.
-void RestoredJoints::sizeStorage(const impl::CompiledArrays& arrays, FloatingPointType valueType, JointsComputeUnit* target) {
+// Sizes the storage this names for `arrays` but the values': `target`'s elements, the
+// records and lists of `groups`, left as allocated: a restore that succeeds has copied its array over every one of
+// them, and one that refuses destroys the unit unread. The values stay in the fragment's unit (no storage), read by
+// restoreValues once their records are bounded.
+void RestoredJoints::sizeStorage(const impl::CompiledArrays& arrays, JointsComputeUnit* target) {
     JointStorage& unitStorage = target->storage;
-    const bool halves = (valueType == FloatingPointType::HalfFloat);
-    const std::size_t length = arrays.arrays[halves ? kHalfValuesArray : kValuesArray].length;
-    const std::size_t slack = target->linear.slack();
-    if ((length != 0u) && halves) {
-        unitStorage.values.resize<std::uint16_t>(length + slack, length);
-    } else if (length != 0u) {
-        unitStorage.values.resize<float>(length + slack, length);
-    }
     groups.laid.resize(arrays.arrays[kGroupsArray].length);
     unitStorage.rotationElements.resize(arrays.arrays[kRotationElementsArray].length);
     groups.columnSlots.resize(arrays.arrays[kColumnSlotsArray].length);
     groups.writeSlots.resize(arrays.arrays[kWriteSlotsArray].length);
-    storage[kValuesTrailing] = halves ? storageOf(&unitStorage.values.fp16, &none) : storageOf(&unitStorage.values.fp32, &none);
+    storage[kValuesTrailing] = nullptr;
     storage[kGroupsTrailing] = storageOf(&groups.laid, &none);
     storage[kRotationElementsTrailing] = storageOf(&unitStorage.rotationElements, &none);
     storage[kColumnSlotsTrailing] = storageOf(&groups.columnSlots, &none);
     storage[kWriteSlotsTrailing] = storageOf(&groups.writeSlots, &none);
+}
+
+// The unit's values of the storage type `valueType`, the rig's, from its value array in the fragment's unit (its groups
+// bounded): copied where the unit is of that type and laidAsRun, its kernels' slack behind them, zero; laid again
+// (layAgain) otherwise, its records then placed as the kernels place them. False, the unit to be destroyed unread,
+// where placeGroups refuses.
+bool RestoredJoints::restoreValues(const impl::CompiledArrays& arrays, FloatingPointType valueType, JointsComputeUnit* target) {
+    const bool cookedHalves = (arrays.arrays[kHalfValuesArray].length != 0u);
+    const bool halves = (valueType == FloatingPointType::HalfFloat);
+    const JointKernels kernels{target->linear, target->quaternion};
+    FloatArray& values = target->storage.values;
+    const ConstArrayView<format::CompiledJointGroup> laid{groups.laid.data(), groups.laid.size()};
+    if ((halves == cookedHalves) && laidAsRun(laid, kernels)) {
+        const std::size_t length = arrays.arrays[halves ? kHalfValuesArray : kValuesArray].length;
+        if (halves) {
+            values.resize<std::uint16_t>(length + linear::slackOf(kernels.linear.blockHeights), length);
+            std::memcpy(values.data<std::uint16_t>(),
+                        arrays.view<std::uint16_t>(kHalfValuesArray).data(),
+                        length * sizeof(std::uint16_t));
+        } else {
+            values.resize<float>(length + linear::slackOf(kernels.linear.blockHeights), length);
+            std::memcpy(values.data<float>(), arrays.view<float>(kValuesArray).data(), length * sizeof(float));
+        }
+        return true;
+    }
+    const Vector<format::CompiledJointGroup> cooked{groups.laid.begin(), groups.laid.end(), target->memRes};
+    const std::size_t length =
+        placeGroups(ArrayView<format::CompiledJointGroup>{groups.laid.data(), groups.laid.size()}, kernels);
+    if (length == 0ul) {
+        return false;
+    }
+    if (halves) {
+        values.resize<std::uint16_t>(length);
+    } else {
+        values.resize<float>(length);
+    }
+    const CookedValues cookedValues{ConstArrayView<format::CompiledJointGroup>{cooked.data(), cooked.size()},
+                                    cookedHalves ? nullptr : arrays.view<float>(kValuesArray).data(),
+                                    cookedHalves ? arrays.view<std::uint16_t>(kHalfValuesArray).data() : nullptr};
+    layAgain(cookedValues, RunningLayout{laid, kernels, valueType, target->memRes}, &values);
+    return true;
 }
 
 // The writes a laid group bounded declares, its elements at `elements` where it lists them.
@@ -2090,26 +2050,23 @@ Result JointsComputeModule::restore(CompileContext* context, ComputeUnit* unit) 
     auto* target = static_cast<JointsComputeUnit*>(unit);
     const Fragment& fragment = context->fragment();
     const n2io::UnitId unitId = context->unitId();
+    if (unitId == kSingletonUnitId) {
+        return restoreJointsSingleton(fragment, target);
+    }
     const Result refused{Status::ModuleRefused, dna3::units::deltaBlock};
     using Unit = format::CompiledJointsUnit;
     impl::CompiledArrays arrays;
     if (!impl::readCompiledArrays<Unit>(impl::compiledUnitBytes<Unit>(fragment, unitId), &arrays)) {
         return refused;
     }
-    const bool groupsLaid = (arrays.arrays[kGroupsArray].length != 0u);
-    const LODRange lods = context->lods();
-    const ResidentUnits& resident = CompileContextAccess::units(*context);
-    const bool keeps = resident.holdsEveryDeclared(unitId) && fragment.unit(dna3::units::deltaGroupIdTable, 0u) &&
-                       resident.listedFiner(kJointsUnitTypes, unitId);
-    // A compile of no group publishes, and so dumps, a unit only where it keeps the delta group table, a deltaBlocks unit
-    // of its own chunk whose rows form no group beside it or not; one keeping it that onlyGroupsKept accepts is its unit.
-    if (!groupsLaid && (!keeps || !onlyGroupsKept(arrays))) {
+    // A compile of no group publishes, and so dumps, no unit.
+    if (arrays.arrays[kGroupsArray].length == 0u) {
         return refused;
     }
-    // `validate` holds the dump's block layout one the module walks, whose fields the rig's sequence's table lays.
+    const LODRange lods = context->lods();
+    // `validate` holds the dump's block layout's pad the kernels'; restoreValues lays a unit at other heights again.
     const JointKernels kernels =
-        groupsLaid ? kernelsOf(features, config.rotationType, fragment.descriptor().rotationSequence(), config.cpu.prefetch)
-                   : JointKernels{};
+        kernelsOf(features, config.rotationType, fragment.descriptor().rotationSequence(), config.cpu.prefetch);
     target->unit = unitId;
     target->linear = kernels.linear;
     target->quaternion = kernels.quaternion;
@@ -2118,28 +2075,23 @@ Result JointsComputeModule::restore(CompileContext* context, ComputeUnit* unit) 
     // The read lists in the unit's own numbering, where the fragment's compiled unit holds them for the whole restore
     // (the copy into `restored` takes them into the rig's): what orders the index's slots of an equal number of columns.
     const ConstArrayView<Slot> ownColumns = arrays.view<Slot>(kColumnSlotsArray);
-    if (!restored.captureKeptGroups(arrays, keeps, target)) {
-        return refused;
-    }
-    restored.sizeStorage(arrays, features.floatingPointType, target);
+    restored.sizeStorage(arrays, target);
+    // The unit's own storage type: a unit populating both value arrays is refused.
+    const FloatingPointType cookedType =
+        (arrays.arrays[kHalfValuesArray].length != 0u) ? FloatingPointType::HalfFloat : FloatingPointType::Float;
     const Result copied = impl::restoreCompiledTables(arrays,
                                                       impl::NoCompiledBlock::Lengths{},
                                                       context->ports(),
                                                       &tables,
                                                       ConstArrayView<char*>{restored.storage, kTrailingArrays},
-                                                      features.floatingPointType,
+                                                      cookedType,
                                                       target->memRes);
     if (!copied) {
         return (copied.status == Status::NotResident) ? copied : refused;
     }
-    const DeltaGroupUnit* kept = target->deltaGroups.get();
-    if ((kept != nullptr) && !keptGroupsBounded(*kept, target->memRes)) {
-        return refused;
-    }
     const LaidGroups& groups = restored.groups;
     const bool quaternionRig = (config.rotationType == RotationType::Quaternions);
-    if (groupsLaid &&
-        !bounded(ConstArrayView<format::CompiledJointGroup>{groups.laid.data(), groups.laid.size()},
+    if (!bounded(ConstArrayView<format::CompiledJointGroup>{groups.laid.data(), groups.laid.size()},
                  ConstArrayView<std::uint8_t>{target->storage.rotationElements.data(), target->storage.rotationElements.size()},
                  ConstArrayView<Slot>{groups.columnSlots.data(), groups.columnSlots.size()},
                  ConstArrayView<Slot>{groups.writeSlots.data(), groups.writeSlots.size()},
@@ -2148,8 +2100,8 @@ Result JointsComputeModule::restore(CompileContext* context, ComputeUnit* unit) 
                  quaternionRig)) {
         return refused;
     }
-    if (!groupsLaid) {
-        return Status::Ok;
+    if (!restored.restoreValues(arrays, features.floatingPointType, target)) {
+        return refused;
     }
     formRestoredTables(fragment, groups, context->metadata(), lods, target);
     const Result declared = declareRestoredChunks(groups, *target, quaternionRig, lods, context->ports());

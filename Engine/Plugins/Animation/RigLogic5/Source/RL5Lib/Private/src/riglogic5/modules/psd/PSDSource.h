@@ -22,10 +22,8 @@ namespace rl5 {
 // admits a declared column absent beside populated rows) and inputs listed past a 32-bit length, before a list is
 // taken; more controls or positions than the uint16
 // tables index (a 65536th position would alias PortObjects' kNoPosition, and reserve's slot ceiling
-// refuses first); and an input that is a PSD control of this unit (`data` the input's ordinal): the unit
-// is one step per LOD, whose kernels read every input before they store a control, so the input would
-// carry the previous evaluate's value, where another unit's PSD control is a read the plan orders after
-// its writer. A control defined in two units is dna3algo's finding (DuplicateDefinition), not read here.
+// refuses first). The fragment passed dna3algo::validate: no input is a PSD control active at a LOD of the control that
+// reads it (PSDControlDependencyChain), and a control defined in two units is DuplicateDefinition.
 struct PSDSource {
     Vector<PSDNet> nets;                  // per control, in authored order                           [{0,2,1} {2,0,0}]
     Vector<PersistentId> outputs;         // per control: its id                           (identity)  [id(p0) id(p2)]

@@ -131,21 +131,19 @@ public:
 	/**
 	 * The floating point type compiled units are cooked in, by platform: Auto, half float on platforms outside the desktop
 	 * group whose build holds half floats and float on the others; Float; Half Float, float on a platform whose build holds
-	 * none, which restores no other.
+	 * none. A game that runs floats restores half float units widened; one that runs half floats restores no Float unit.
 	 */
 	UPROPERTY(config, EditAnywhere, Category = "Cook")
 	FPerPlatformRL5FloatingPointType FloatingPointType;
 
 	/**
 	 * The instruction set a cook states for the compiled units, by platform: Automatic, the set of the platform's processor
-	 * family, NEON where its build runs Arm (the 8 rows its x86 machines walk too: Mac, Android), AVX on x86 and x64,
-	 * Scalar where it runs neither (Wasm); Windows states x86 alone, so a Windows on Arm machine compiles its Joints from
-	 * source; 16 Rows, AVX; 8 Rows, SSE, NEON on Arm platforms; Follow the Cooking Machine, the set a rig made on the
-	 * cooking machine runs, for a cook on the machine that runs the game. A cooking machine that cannot lay the
-	 * units for that set, or write them in the floating point type, cooks no compiled unit and says why. A machine whose
-	 * resolved set does not walk the layout compiles its Joints from source, or refuses the rig under Compiled units
-	 * only: on Windows, Linux, Mac and Android an x86 machine without F16C runs a Half Float rig on Scalar, which walks no
-	 * layout but its own, and a Float rig on SSE.
+	 * family, NEON where its build runs Arm (Mac, Android), AVX on x86 and x64, Scalar where it runs neither (Wasm); 16
+	 * Rows, AVX; 8 Rows, SSE, NEON on Arm platforms; Follow the Cooking Machine, the set a rig made on the cooking machine
+	 * runs, for a cook on the machine that runs the game. A cooking machine that cannot lay the units for that set, or
+	 * write them in the floating point type, cooks no compiled unit and says why. A machine whose resolved set lays
+	 * another layout restores the Joints units laid again, at every load; the set a platform's machines mostly run
+	 * restores them as cooked.
 	 */
 	UPROPERTY(config, EditAnywhere, Category = "Cook")
 	FPerPlatformRL5JointsLayout JointsLayout;
@@ -190,9 +188,9 @@ public:
 	/**
 	 * The widest CPU instruction set a rig's kernels run, by platform: Any, the set of the platform's processor family,
 	 * NEON where its build runs Arm, AVX on x86 and x64, Scalar where it runs neither, a wider set run only where it is
-	 * named; Scalar; SSE; AVX;
-	 * AVX512; NEON. A game reads its own platform's; a change cooks no compiled unit again, but the running platform's
-	 * cooks again every platform whose Joints Layout follows the cooking machine.
+	 * named; Scalar; SSE; AVX; AVX512; NEON. A set of a family the platform's build does not run is taken as Any. A game
+	 * reads its own platform's; a change cooks no compiled unit again, but the running platform's cooks again every
+	 * platform whose Joints Layout follows the cooking machine.
 	 */
 	UPROPERTY(config, EditAnywhere, Category = "Rig")
 	FPerPlatformRL5InstructionSet InstructionSet;
@@ -250,20 +248,15 @@ public:
 	RL5MODULE_API ERL5FloatingPointType GetFloatingPointType(FName Platform) const;
 	// Platform's floating point model; Precise for a value that names no model.
 	RL5MODULE_API ERL5FloatingPointModel GetFloatingPointModel(FName Platform) const;
-	// The instruction set Platform's rigs are stated to run, never Any: Platform's Instruction Set where that names a set,
-	// else the set of its processor family.
+	// The instruction set Platform's rigs are stated to run, never Any: Platform's Instruction Set where that names Scalar or
+	// a set of a family its build runs, else the set of its processor family.
 	RL5MODULE_API ERL5InstructionSet GetInstructionSet(FName Platform) const;
 	// The instruction set a cook for Platform states to the library, never Any: Platform's Joints Layout, Automatic the set
 	// of its processor family, Follow the Cooking Machine the set a rig made on this machine runs. The library lays the
 	// units for it or refuses.
 	RL5MODULE_API ERL5InstructionSet GetCookedInstructionSet(FName Platform) const;
-	// Why a cook for Platform may not keep Compiled units only, empty where it may: policy alone. Refused: a Joints Layout
-	// that follows the cooking machine. Whether the units restore under the stated sets is the library's Restore verdict
-	// (FRL5ImageExtension::ValidateCookedImage), for the stated sets alone: a machine that resolves another set is not
-	// judged.
-	RL5MODULE_API FString GetCompiledOnlyRefusal(FName Platform) const;
-	// What the build of Platform holds, by its entry; a name no entry holds: no half floats and both families, whose
-	// layout every vector set restores. The one statement the storage, the sets and the Joints Layout a cook states read,
+	// What the build of Platform holds, by its entry; a name no entry holds: no half floats and both families. The one
+	// statement the storage, the sets and the Joints Layout a cook states read,
 	// and through them the cook's Restore check.
 	static RL5MODULE_API FRL5TargetBuild OfTargetBuild(FName Platform);
 	// Platform's entry, for every platform the engine names; unset where none names it.
@@ -276,8 +269,7 @@ public:
 
 private:
 #if WITH_EDITOR
-	// The set of Platform's processor family: NEON where its build runs Arm, whose 8 rows an x86 machine walks; else AVX
-	// on x86 and x64; else Scalar.
+	// The set of Platform's processor family: NEON where its build runs Arm; else AVX on x86 and x64; else Scalar.
 	static ERL5InstructionSet OfProcessorFamily(FName Platform);
 #endif
 };

@@ -7,6 +7,7 @@
 #include "riglogic5/modules/ml/MLKernels.h"
 #include "riglogic5/modules/ml/MLSource.h"
 #include "riglogic5/modules/ml/MLValidator.h"
+#include "riglogic5/sources/IdTables.h"
 #include "riglogic5/types/Extent.h"
 #include "riglogic5/types/PaddedBlockView.h"
 
@@ -16,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <limits>
 
 namespace rl5 {
@@ -40,12 +42,13 @@ MLTableVectors::MLTableVectors(MemoryResource* memRes) :
 MLCompiledTables MLCompiledTables::layOut(const Lengths& lengths, BlockLayout* layout) {
     // A 64-bit word aligns to 8 bytes or, on i386 System V, to 4; a scatter's basis map holds size_t.
     static_assert(alignof(MLOperationLists) <= 8ul, "the kept operations follow the values");
-    static_assert((alignof(MLTransformScatter) <= alignof(MLOperationLists)) && (alignof(MLTransformScatter) >= 4ul),
-                  "the scatters follow the kept operations");
+    static_assert(alignof(PersistentId) <= alignof(MLOperationLists), "the kept lists follow the kept operations");
+    static_assert((alignof(MLTransformScatter) <= alignof(PersistentId)) && (alignof(MLTransformScatter) >= 4ul),
+                  "the scatters follow the kept lists");
     static_assert(alignof(Slot) == 2ul, "the slots end the block");
     MLCompiledTables tables{};
     tables.values = layout->place<MLValueLine>(lengths.values);
-    tables.produced.operations = layout->place<MLOperationLists>(lengths.produced.operations);
+    tables.produced = MLOperationUnit::layOut(lengths.produced, layout);
     tables.transformScatters = layout->place<MLTransformScatter>(lengths.transformScatters);
     tables.operations = layout->place<MLOperation>(lengths.operations);
     tables.chunks = layout->place<MLChunk>(lengths.chunks);
@@ -59,7 +62,6 @@ MLCompiledTables MLCompiledTables::layOut(const Lengths& lengths, BlockLayout* l
     tables.activationParams = layout->place<float>(lengths.activationParams);
     tables.maskSlots = layout->place<Slot>(lengths.maskSlots);
     tables.gatherSlots = layout->place<Slot>(lengths.gatherSlots);
-    tables.produced.lists = MLOperationUnit::placeLists(lengths.produced, layout);
     return tables;
 }
 
@@ -127,33 +129,52 @@ bool slotsNamed(std::uint64_t first, std::uint64_t length) {
     return first + length <= kInvalidSlot;
 }
 
-// What readOperations lays: a producing operation's non-null id in ordinal order, its width non-zero and, of a
-// Network or WeightedSum, within the Intermediate slots a finer unit's import of it numbers and no region; the Gathers'
-// widths, then their regions, summed in 64 bits, inside the lists MLOperationUnit::listsOf views, each region naming a
-// slot. Regions past the Gathers' are slots no entry reads.
+// Whether `id` is null or names an object of a type whose id table the rig holds in `space`, at an ordinal an id holds.
+bool nullOrObjectIn(PersistentId id, AddressSpace space) {
+    return (id == PersistentId{}) || ((id.ordinal() <= n2io::kMaxOrdinal) &&
+                                      std::any_of(std::begin(kIdTables), std::end(kIdTables), [id, space](const IdTable& table) {
+                                          return (table.kind == id.objectType()) && (table.space == space);
+                                      }));
+}
+
+// Whether each Gather's inputs in `produced.lists` are null or controls and its regions null or mesh regions.
+// Precondition: the Gathers' inputs and regions together are the lists' length.
+bool keptListsNamed(const MLOperationUnit& produced) {
+    std::uint64_t offset = 0u;
+    for (const MLOperationLists& op : produced.operations) {
+        const MLOperationUnit::Lists lists = produced.listsAt(op, offset);
+        offset += MLOperationUnit::numIdsOf(op.type, op.width, op.numRegions);
+        if (!std::all_of(lists.inputs.begin(),
+                         lists.inputs.end(),
+                         [](PersistentId id) { return nullOrObjectIn(id, AddressSpace::Control); }) ||
+            !std::all_of(lists.regions.begin(), lists.regions.end(), [](PersistentId id) {
+                return nullOrObjectIn(id, AddressSpace::Mask);
+            })) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// What readOperations lays and a dump writes: a producing operation's id, an ML operation's, in ordinal order, its width
+// non-zero and, of a Network or WeightedSum, within the Intermediate slots a finer unit's import of it numbers and no
+// region; the Gathers' inputs and regions exactly the lists.
 bool keptBounded(const MLOperationUnit& produced) {
     std::uint64_t ordinal = 0u;
-    std::uint64_t inputs = 0u;
-    std::uint64_t regions = 0u;
+    std::uint64_t numIds = 0u;
     for (const MLOperationLists& op : produced.operations) {
         const bool producing = (op.type == dna3::MLOperationType::Gather) || (op.type == dna3::MLOperationType::Network) ||
                                (op.type == dna3::MLOperationType::WeightedSum);
-        if (!producing || !zeros(op.reserved) || (op.id == PersistentId{}) || (op.id.ordinal() < ordinal) || (op.width == 0u) ||
+        if (!producing || !zeros(op.reserved) || (op.id.objectType() != dna3::objects::MLOperation) ||
+            (op.id.ordinal() < ordinal) || (op.width == 0u) ||
             ((op.type != dna3::MLOperationType::Gather) &&
              ((op.numRegions != 0u) || !slotsNamed(0u, roundUp<std::uint64_t>(op.width, kHalfBlock))))) {
             return false;
         }
         ordinal = op.id.ordinal();
-        if (op.type == dna3::MLOperationType::Gather) {
-            inputs += op.width;
-            regions += op.numRegions;
-        }
+        numIds += MLOperationUnit::numIdsOf(op.type, op.width, op.numRegions);
     }
-    if (!inside(inputs, regions, produced.lists.size())) {
-        return false;
-    }
-    const Slot* keptRegions = produced.lists.data() + inputs;
-    return std::none_of(keptRegions, keptRegions + regions, [](Slot slot) { return slot == kInvalidSlot; });
+    return (numIds == produced.lists.size()) && keptListsNamed(produced);
 }
 
 // A layer's walk: whether packNetwork lays it so, and the offset of the network's values past its biases.
@@ -201,16 +222,14 @@ bool networkLaid(const MLNetwork& net, const MLCompiledTables& tables) {
 }
 
 bool networksBounded(const MLCompiledTables& tables, FloatingPointType valueType) {
-    const std::uint64_t perLine =
-        sizeof(MLValueLine) / ((valueType == FloatingPointType::HalfFloat) ? sizeof(std::uint16_t) : sizeof(float));
-    std::uint64_t lines = 0u;
     for (const MLNetwork& net : tables.networks) {
-        if ((net.values != lines) || !networkLaid(net, tables)) {
+        if (!networkLaid(net, tables)) {
             return false;
         }
-        lines += (std::uint64_t{net.numValues} + perLine - 1u) / perLine;
     }
-    return lines <= tables.values.size();
+    return ml::networkLinesInside(ConstArrayView<MLNetwork>{tables.networks.data(), tables.networks.size()},
+                                  valueType,
+                                  tables.values.size());
 }
 
 bool scatterLaid(const MLTransformScatter& scatter) {
@@ -639,6 +658,19 @@ bool listsEndWithTheirRecords(const MLCompiledTables& tables) {
 
 namespace ml {
 
+bool networkLinesInside(ConstArrayView<MLNetwork> networks, FloatingPointType valueType, std::size_t numLines) {
+    const std::uint64_t perLine =
+        sizeof(MLValueLine) / ((valueType == FloatingPointType::HalfFloat) ? sizeof(std::uint16_t) : sizeof(float));
+    std::uint64_t lines = 0u;
+    for (const MLNetwork& net : networks) {
+        if (net.values != lines) {
+            return false;
+        }
+        lines += (std::uint64_t{net.numValues} + perLine - 1u) / perLine;
+    }
+    return lines <= numLines;
+}
+
 Bounds bounded(const MLCompiledTables& tables, FloatingPointType valueType, Slot rotationSpan, MemoryResource* memRes) {
     // MLValidator's ceiling on a Source's unrounded spans, and the rows the bake's rounding of each span with a float
     // to a cache line adds: at most one span per float.
@@ -696,13 +728,10 @@ std::uint32_t chunkSize(const MLChunk& chunk,
 
 Result layTables(const MLTableVectors& tables, const MLOperationUnit* produced, MLComputeUnit* unit) {
     MLCompiledTables::Lengths lengths{};
-    const std::size_t numInputs = (produced != nullptr) ? produced->numInputs() : std::size_t{0u};
-    const std::size_t numLists = (produced != nullptr) ? produced->lists.size() : std::size_t{0u};
     const bool held =
         asLength((produced != nullptr) ? produced->operations.size() : std::size_t{0u}, &lengths.produced.operations) &&
-        asLength(numInputs, &lengths.produced.inputs) && (numInputs <= numLists) &&
-        asLength(numLists - numInputs, &lengths.produced.regions) && asLength(tables.valuesLength, &lengths.values) &&
-        asLength(tables.transformScatters.size(), &lengths.transformScatters) &&
+        asLength((produced != nullptr) ? produced->lists.size() : std::size_t{0u}, &lengths.produced.ids) &&
+        asLength(tables.valuesLength, &lengths.values) && asLength(tables.transformScatters.size(), &lengths.transformScatters) &&
         asLength(tables.operations.size(), &lengths.operations) && asLength(tables.chunks.size(), &lengths.chunks) &&
         asLength(tables.dependencySpans.size(), &lengths.dependencySpans) &&
         asLength(tables.sumWeights.size(), &lengths.sumWeights) && asLength(tables.controlRows.size(), &lengths.controlRows) &&

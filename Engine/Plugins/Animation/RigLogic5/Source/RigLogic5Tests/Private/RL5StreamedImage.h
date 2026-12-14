@@ -490,7 +490,8 @@ namespace UE::RL5Module::Tests
 		return NumLODs - 1;
 	}
 
-	// The console variable Name set to Value by code while in scope, that setting taken away at its end.
+	// The console variable Name set to Value by code while in scope, that setting taken away at its end. One Error names
+	// the variable where a setter of higher priority holds it at another value, which the test then runs under.
 	struct FSetByCode
 	{
 		FSetByCode(const TCHAR* Name, int32 Value)
@@ -499,6 +500,8 @@ namespace UE::RL5Module::Tests
 			if (Variable != nullptr)
 			{
 				Variable->Set(Value, ECVF_SetByCode);
+				// A float variable is read back as one: its integer truncates a value another setter holds.
+				TellWhereNotTaken(Name, Variable->IsVariableFloat() ? Variable->GetFloat() == static_cast<float>(Value) : Variable->GetInt() == Value);
 			}
 		}
 
@@ -508,6 +511,7 @@ namespace UE::RL5Module::Tests
 			if (Variable != nullptr)
 			{
 				Variable->Set(Value, ECVF_SetByCode);
+				TellWhereNotTaken(Name, Variable->GetString() == Value);
 			}
 		}
 
@@ -523,6 +527,16 @@ namespace UE::RL5Module::Tests
 		FSetByCode& operator=(const FSetByCode&) = delete;
 
 		IConsoleVariable* Variable;
+
+	private:
+		void TellWhereNotTaken(const TCHAR* Name, bool bTaken) const
+		{
+			if (!bTaken)
+			{
+				UE_LOGF(LogTemp, Error, "%ls is held at %ls by %ls, a setter of higher priority than code: the test runs under that value", Name, *Variable->GetString(),
+					GetConsoleVariableSetByName(static_cast<EConsoleVariableFlags>(Variable->GetFlags() & ECVF_SetByMask)));
+			}
+		}
 	};
 
 	// An editor that streams its images as a game does.
@@ -769,17 +783,58 @@ namespace UE::RL5Module::Tests
 		return bListed && !FDNA3ImageTestSeam::IsInlineUnit(Unit.Type);
 	}
 
+	// RigLogic 5's compiled Joints and ML unit types: the two whose values the storage type lays, and of them Joints alone
+	// laid at the instruction set's block layout.
+	inline n2io::UnitType CompiledJointsUnitType()
+	{
+		return n2io::sid4("rljt");
+	}
+
+	inline n2io::UnitType CompiledMLUnitType()
+	{
+		return n2io::sid4("rlml");
+	}
+
+	// The Joints and GUIToRaw Singleton compiled unit types: a fragment's one unit of each, stored at unit id 0, which is no
+	// chunk. A restore adapts the Joints Singleton unit as it adapts the module's chunk units.
+	inline n2io::UnitType CompiledJointsSingletonUnitType()
+	{
+		return n2io::sid4("rljs");
+	}
+
+	inline n2io::UnitType CompiledGUIToRawSingletonUnitType()
+	{
+		return n2io::sid4("rlgs");
+	}
+
+	inline bool IsCompiledSingletonUnitType(n2io::UnitType Type)
+	{
+		return Type == CompiledJointsSingletonUnitType() || Type == CompiledGUIToRawSingletonUnitType();
+	}
+
 	// RigLogic 5's compiled unit types, by the names a dump of every built-in writes (measured): the tests' own statement,
 	// independent of the extension's table.
-	inline TArray<n2io::UnitType, TInlineAllocator<11>> CompiledUnitTypes()
+	inline TArray<n2io::UnitType, TInlineAllocator<13>> CompiledUnitTypes()
 	{
-		return {n2io::sid4("rlcm"), n2io::sid4("rljt"), n2io::sid4("rlps"), n2io::sid4("rlam"), n2io::sid4("rlbs"),
-			n2io::sid4("rlrb"), n2io::sid4("rlml"), n2io::sid4("rltw"), n2io::sid4("rlsw"), n2io::sid4("rlcn"), n2io::sid4("rlgr")};
+		return {n2io::sid4("rlcm"), CompiledJointsUnitType(), n2io::sid4("rlps"), n2io::sid4("rlam"), n2io::sid4("rlbs"),
+			n2io::sid4("rlrb"), CompiledMLUnitType(), n2io::sid4("rltw"), n2io::sid4("rlsw"), n2io::sid4("rlcn"), n2io::sid4("rlgr"),
+			CompiledJointsSingletonUnitType(), CompiledGUIToRawSingletonUnitType()};
 	}
 
 	inline bool IsCompiledUnitType(n2io::UnitType Type)
 	{
 		return CompiledUnitTypes().Contains(Type);
+	}
+
+	// How many units LockedImage's index lists of one of Types, whatever their status.
+	inline uint32 NumUnitsOf(const FDNA3LockedImage& LockedImage, TConstArrayView<n2io::UnitType> Types)
+	{
+		uint32 Num = 0;
+		for (const FUnitState& Unit : UnitsOf(LockedImage))
+		{
+			Num += Types.Contains(Unit.Type) ? 1u : 0u;
+		}
+		return Num;
 	}
 
 	// Whether a cook for a game at Level keeps the unit of Entry by its type, stated by the levels: below Everything an

@@ -18,7 +18,7 @@ namespace rl5 {
 // Driver-joint transforms and pose multipliers to RBF controls over `rbfSolverIdTable`: one
 // ComputeUnit per DNA3 unit u, compiled as the compilation (fragment, u) from unit u's solvers alone
 // and serving the LODs 0..u through one chunk set serving them all, a chunk per component of its solvers (the
-// solvers a pose multiplier chains or a pose control shared): chunks run at once and another unit's step between any two;
+// solvers a pose multiplier chains): chunks run at once and another unit's step between any two;
 // RigLogic 4's interpolative and additive solvers, the drivers read from Transform as the deltas from neutral the space holds.
 // Nothing is shared between units: a retired unit's tables are read by nothing else.
 class RBFComputeModule : public ComputeModule {

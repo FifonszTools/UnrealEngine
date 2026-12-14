@@ -4,6 +4,7 @@
 #include "riglogic5/modules/joints/JointsSource.h"
 
 #include "riglogic5/modules/joints/JointsComputeUnit.h"
+#include "riglogic5/modules/joints/JointsSingleton.h"
 #include "riglogic5/sources/IdTables.h"
 #include "riglogic5/sources/ResidentUnits.h"
 #include "riglogic5/types/JointAttributes.h"
@@ -86,25 +87,19 @@ void readDeltaGroups(const Fragment& fragment, Captured<DeltaGroupUnit>* capture
 }
 
 Result JointsSource::read(const Fragment& fragment,
-                          ConstArrayView<const ComputeUnit*> published,
+                          PublishedSingleton singleton,
                           n2io::UnitId unitId,
                           const Configuration& config) {
     MemoryResource* memRes = groups.get_allocator().getMemoryResource();
-    // The one published unit keeping the delta groups is that of the chunk stating every declared LOD (`compile`).
-    const JointsComputeUnit* kept = nullptr;
-    for (n2io::UnitId id = 0u; (kept == nullptr) && (id < published.size()); ++id) {
-        const JointsComputeUnit* held = publishedAt<JointsComputeUnit>(published, id);
-        if ((id != unitId) && (held != nullptr) && (held->deltaGroups.get() != nullptr)) {
-            kept = held;
-        }
+    const auto* held = static_cast<const JointsComputeUnit*>(singleton.unit);
+    const DeltaGroupUnit* deltaGroups = (held != nullptr) ? held->deltaGroups.get() : nullptr;
+    const bool restored = (singleton.representation == UnitRepresentation::Compiled);
+    // Only a Singleton unit not yet resident can still bring a group: one resident that lacks it never will.
+    const Result lacking =
+        (held == nullptr) ? Result{Status::NotResident} : Result{Status::ModuleRefused, dna3::units::deltaGroupIdTable};
+    if ((deltaGroups == nullptr) && fragment.unit(dna3::units::deltaGroupIdTable, 0u)) {
+        return lacking;
     }
-    const DeltaGroupUnit* keptGroups = (kept != nullptr) ? kept->deltaGroups.get() : nullptr;
-    const n2io::Unit groupTable = fragment.unit(dna3::units::deltaGroupIdTable, 0u);
-    const bool groupTableReadable = !groupTable || (groupTable.status() == n2io::UnitStatus::Ready);
-    if ((keptGroups == nullptr) && !groupTableReadable) {
-        return Status::NotResident;
-    }
-    const auto groupIds = groupTableReadable ? fragment.deltaGroups().ids() : n2io::Buffer<const PersistentId>{};
     unit = unitId;
     const auto descriptor = fragment.descriptor();
     rotationSequence = descriptor.rotationSequence();
@@ -126,19 +121,8 @@ Result JointsSource::read(const Fragment& fragment,
     groups.reserve(static_cast<std::size_t>(blocks.length()));
     for (n2io::LengthType b = 0u; b < blocks.length(); ++b) {
         const auto block = blocks[b];
-        n2io::LengthType group =
-            (keptGroups != nullptr) ? keptGroups->slotOf(block.deltaGroupId()) : groupIds.slot(block.deltaGroupId());
-        // A group the kept table lacks was added to the fragment after the rig kept it: this block and every later
-        // one read the unit in place, and the compile waits where it is listed and not loaded.
-        if ((group == n2io::kInvalidSlot) && (keptGroups != nullptr)) {
-            if (!groupTableReadable) {
-                return Status::NotResident;
-            }
-            keptGroups = nullptr;
-            group = groupIds.slot(block.deltaGroupId());
-        }
-        // A block of a group the table lacks is dna3algo's dangling-reference finding and carries nothing.
-        if (group == n2io::kInvalidSlot) {
+        // With no table a block's group is another fragment's, or none's, and carries nothing.
+        if (deltaGroups == nullptr) {
             continue;
         }
         const auto controlIds = block.controlIds();
@@ -146,14 +130,22 @@ Result JointsSource::read(const Fragment& fragment,
         const auto attributes = block.attributes();
         const auto deltas = block.deltas();
         const auto columns = static_cast<std::size_t>(controlIds.length());
-        // A block without columns, rows or a matrix carries nothing; the three being parallel is the
-        // fragment's validation's.
+        // A block without columns, rows or a matrix carries nothing, whatever group it names; the three being parallel is
+        // the fragment's validation's.
         if ((columns == 0ul) || (deltas.length() == 0u)) {
             continue;
         }
         const std::size_t rows = std::min(static_cast<std::size_t>(std::min(jointIds.length(), attributes.length())),
                                           static_cast<std::size_t>(deltas.length()) / columns);
         if (rows == 0ul) {
+            continue;
+        }
+        const n2io::LengthType group = deltaGroups->slotOf(block.deltaGroupId());
+        if (group == n2io::kInvalidSlot) {
+            const Result verdict = lackedGroupVerdict(fragment, block.deltaGroupId(), restored);
+            if (!verdict) {
+                return verdict;
+            }
             continue;
         }
         // A place names a block, and a row of it below kNoBlockRow, in 32 bits, where n2io's lengths are 64 and no

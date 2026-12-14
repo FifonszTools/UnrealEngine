@@ -176,8 +176,15 @@ DNA3ALGO_API Result deltaGroupControls(const dna3::Fragment& fragment, n2io::Per
 // that definition, the first triplet holding it. Null when the control
 // drives no phase of the fragment, the chain breaks (a Split with no
 // input, an unresolved phase, a cycle) or ends at a phase no triplet holds
-// as corrective. Allocation-free: a scan of the phase, expression and
-// definition tables of this fragment alone.
+// as corrective. Allocation-free, reading the phase, expression and
+// definition tables of this fragment alone: a scan of the phase table, of
+// the definitions and of the lists' entries; for a phase no definition
+// states as its corrective, at each place ahead of its last in an
+// expression list of two phases or more holding it, a scan of the
+// definitions, and where a definition states the phase there as its
+// corrective, a scan of that list and a pass over the lists - P such
+// places cost P x (definitions + the list's length + the lists' entries),
+// on a fragment that passed validate too: no finding bounds it.
 DNA3ALGO_API n2io::PersistentId psdDefinitionOf(const dna3::Fragment& fragment, n2io::PersistentId control);
 
 // The nesting layer of the first PSD triplet holding `correctivePhase` as
@@ -185,8 +192,8 @@ DNA3ALGO_API n2io::PersistentId psdDefinitionOf(const dna3::Fragment& fragment, 
 // triplet only through a corrective the phase table keys. Ok with the
 // layer in `data`; InvalidTarget when no triplet holds `correctivePhase`
 // (null included); CorrectiveChainBroken; ValidationFailed when the phase
-// or the definition table's stated length is past what this build
-// addresses; Incomplete, nothing checked, while the phase, the expression
+// or the definition table's or the expression lists' stated length is
+// past what this build addresses; Incomplete, nothing checked, while the phase, the expression
 // or the definition table is held unfetched. Reads this fragment's phase,
 // expression and definition tables alone.
 // Unlike the queries that take no memory resource it allocates: `memRes`
@@ -194,10 +201,15 @@ DNA3ALGO_API n2io::PersistentId psdDefinitionOf(const dna3::Fragment& fragment, 
 // returns: a bounded number of entries per phase and per distinct base
 // input of each complex phase, and, for each complex phase on the walk's
 // path at once, one per complex phase below it - over nested input sets up
-// to a quadratic count of complex phases. A call that reaches the walk
-// passes over both tables and, for each complex phase it settles, over the
-// complex phases sharing a base input with it - asked of N correctives it
-// costs N such passes: a caller wanting every layer calls psdLayers.
+// to a quadratic count of complex phases. Its search for the triplet costs
+// as psdDefinitionOf's past the control's phase. A call that reaches the
+// walk passes over both tables, steps every offset NumPSDStepsByPosition
+// counts - N definitions stating phase 0 of one L-phase list, N x (L - 1),
+// held to kMaxNumPSDStepsByPosition only on a fragment that passed
+// validate - and, for each complex phase it settles, passes over the
+// complex phases sharing a base input with it; asked of M correctives it
+// builds M walks, psdLayers one: a caller wanting every layer calls
+// psdLayers.
 DNA3ALGO_API Result psdLayerOf(const dna3::Fragment& fragment,
                                n2io::PersistentId correctivePhase,
                                dna3::MemoryResource* memRes = nullptr);
@@ -218,8 +230,8 @@ public:
 // `enumerator`, Incomplete and ValidationFailed as psdLayerOf's,
 // CorrectiveChainBroken when any definition has no layer. Then Cancelled
 // when the enumerator stops the delivery, else Ok; `data` the definitions
-// delivered. Allocates as one psdLayerOf call does, for all the
-// definitions.
+// delivered. Allocates and steps as one psdLayerOf call's walk does, once
+// for all the definitions.
 DNA3ALGO_API Result psdLayers(const dna3::Fragment& fragment,
                               PSDLayerEnumerator* enumerator,
                               dna3::MemoryResource* memRes = nullptr);

@@ -87,7 +87,14 @@ ERL5FloatingPointModel URL5Settings::GetFloatingPointModel(FName Platform) const
 ERL5InstructionSet URL5Settings::GetInstructionSet(FName Platform) const
 {
 	const int32 Value = InstructionSet.GetValueForPlatform(Platform);
-	return Value > static_cast<int32>(ERL5InstructionSet::Any) && Value <= static_cast<int32>(ERL5InstructionSet::NEON) ? static_cast<ERL5InstructionSet>(Value) : OfProcessorFamily(Platform);
+	if (Value <= static_cast<int32>(ERL5InstructionSet::Any) || Value > static_cast<int32>(ERL5InstructionSet::NEON))
+	{
+		return OfProcessorFamily(Platform);
+	}
+	const ERL5InstructionSet Named = static_cast<ERL5InstructionSet>(Value);
+	const FRL5TargetBuild Build = OfTargetBuild(Platform);
+	const bool bBuilt = Named == ERL5InstructionSet::Scalar || (Named == ERL5InstructionSet::NEON ? Build.bArm : Build.bX86);
+	return bBuilt ? Named : OfProcessorFamily(Platform);
 }
 
 ERL5InstructionSet URL5Settings::GetCookedInstructionSet(FName Platform) const
@@ -103,15 +110,6 @@ ERL5InstructionSet URL5Settings::GetCookedInstructionSet(FName Platform) const
 	default:
 		return OfProcessorFamily(Platform);
 	}
-}
-
-FString URL5Settings::GetCompiledOnlyRefusal(FName Platform) const
-{
-	if (static_cast<ERL5CookedJointsLayout>(JointsLayout.GetValueForPlatform(Platform)) == ERL5CookedJointsLayout::FollowTheCookingMachine)
-	{
-		return FString::Printf(TEXT("its Cooked Content for %s is Compiled units only, and its Joints Layout follows the cooking machine, which need not be the target's: the compiled units would not all restore there"), *Platform.ToString());
-	}
-	return FString();
 }
 
 TOptional<FRL5TargetBuild> URL5Settings::FindTargetBuild(FName Platform)

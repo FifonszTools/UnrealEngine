@@ -30,11 +30,15 @@ public:
                               MemoryResource* memRes) const override;
     void destroyState(ComputeState* state, MemoryResource* memRes) const override;
     ModuleMetadata metadata() const override;
-    // The default's rule, but a listing of half floats under a reading of floats: Adapted, its restore widening them.
+    // The default's rule, but a listing in the other storage type than the reading's: Adapted, its restore laying the
+    // values again in the reading's (into halves where this build holds them).
     CompilationStatus validate(const Configuration& stated, const CompiledModuleMetadata& listed) const override;
     Result compile(CompileContext* context, ComputeUnit* unit) const override;
     // Refused where a chunk states other LODs than the span the unit's chunk states.
     Result dump(const ComputeUnit* unit, const Ports& ports, Fragment* fragment, n2io::UnitId unitId) const override;
+    // Bounds every array of the compiled unit, the kept block and its ids included, before a read of it; the keep flag
+    // is taken as cooked: a finer compile refuses where a Gather one of its operations names is not kept, and the
+    // Content check of CompiledUnits::validate reports a flag other than the cook's.
     Result restore(CompileContext* context, ComputeUnit* unit) const override;
     void evaluate(const ComputeUnit* unit, ComputePoolState* pool, ComputeState* state, const Chunk& chunk) const override;
     LocalJacobian* createLocalJacobian(const ComputeUnit* unit, MemoryResource* memRes) const override;

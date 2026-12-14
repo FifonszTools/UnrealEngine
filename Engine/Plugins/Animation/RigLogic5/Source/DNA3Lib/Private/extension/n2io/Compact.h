@@ -51,7 +51,7 @@ struct CompactResult {
     CompactStatus status;
     SizeType reclaimed;
     // Units whose slots no declared-order layout explains - one leaves the
-    // unit or overlaps another, which compact's precondition excludes: the
+    // unit or overlaps another, which PaddingScan's precondition excludes: the
     // layout step refuses such a unit, and it is neither zeroed, reclaimed
     // nor trimmed behind that.
     LengthType corruptUnits;
@@ -188,6 +188,12 @@ private:
 // with, and the unit hash covers those bytes; zeroed, equal content stores
 // equal bytes. A member holding neither padding nor offsets at any depth is
 // not descended.
+// PRECONDITION: the unit's interior as the n2io API's operations leave it or
+// as isValidUnitLayout<TSchema> passed it. The walk is handed no unit size:
+// it bounds neither the root against the entry's size nor any stored offset
+// or length, and `zeroing` writes zeros over every range it reads non-zero;
+// over bytes only the load gates passed, those reads and writes can land
+// outside the unit - undefined behaviour.
 struct PaddingScan : reflect::Unframed {
     bool zeroing;
     bool nonZero{false};
@@ -461,9 +467,6 @@ inline SizeType reclaimIndicesGap(ResidentImage* image) {
 
 }  // namespace impl
 
-// PRECONDITION: unit interiors as the n2io API builds them - the fallbacks of
-// clear and allocate included - or as the UnitLayout gate passed them: the
-// scan in front of the layout step follows their offsets.
 template<class TSchema, class TAllocator>
 CompactResult compact(ResidentImage* image, const TAllocator& alloc);
 
@@ -472,8 +475,6 @@ CompactResult compact(ResidentImage* image, const TAllocator& alloc);
 // slot: what compact's per-unit scan acts on, read without writing, so an
 // immutable backing answers too; false on an image holding no manifest.
 // SlotMap tail trims and the gap behind the IndexTable are not read.
-// PRECONDITION: unit interiors as the n2io API builds them or the
-// UnitLayout gate passed them - the scan follows their offsets.
 template<class TSchema>
 bool hasNonZeroPadding(const ResidentImage* image) {
     if (!validation::hasValidIndexLength(image)) {

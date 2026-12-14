@@ -100,6 +100,33 @@ constexpr IdTable kIdTables[] = {
     {dna3::units::mlOperationIdTable, dna3::objects::MLOperation, AddressSpace::Intermediate, &kMLOperationWidths},
 };
 
+constexpr std::size_t kNumIdTables = sizeof(kIdTables) / sizeof(kIdTables[0]);
+
+// Whether the unit types of kIdTables from `at` on are each below 64, a bit of kIdTableTypeBits.
+constexpr bool idTableTypesBelow64(std::size_t at) {
+    return (at == kNumIdTables) || ((kIdTables[at].unitType < 64u) && idTableTypesBelow64(at + 1u));
+}
+
+static_assert(idTableTypesBelow64(0u), "every id table's unit type is a bit of kIdTableTypeBits");
+
+// The unit types of kIdTables from `at` on, a bit each.
+constexpr std::uint64_t idTableTypeBits(std::size_t at) {
+    return (at == kNumIdTables) ? std::uint64_t{0u}
+                                : ((std::uint64_t{1u} << (kIdTables[at].unitType & 63u)) | idTableTypeBits(at + 1u));
+}
+
+constexpr std::uint64_t kIdTableTypeBits = idTableTypeBits(0u);
+
+// The table of kIdTables in a unit of `unitType`, null where none: one bit tells a unit type no table lives in.
+inline const IdTable* idTableOf(UnitType unitType) {
+    if ((unitType >= 64u) || (((kIdTableTypeBits >> unitType) & 1u) == 0u)) {
+        return nullptr;
+    }
+    return std::find_if(std::begin(kIdTables), std::end(kIdTables), [unitType](const IdTable& table) {
+        return table.unitType == unitType;
+    });
+}
+
 // The space a table of `space` takes a block of an object in beside, as kIdTables states; `space` itself beside none.
 inline AddressSpace companionOf(AddressSpace space) {
     if (space == AddressSpace::Transform) {
@@ -154,15 +181,82 @@ inline n2io::Buffer<const PersistentId> idsOf(const Fragment& fragment, ObjectTy
 }
 
 // How the composition a Configuration names stands in the resident fragments: a null id names none;
-// Held, the compositions table of the fragment the id names is loaded and keys it; Pending, a compositions
-// table that fragment lists is not loaded, so the pairing it stores is not read yet; Absent, the fragment is
-// not resident, its lookup finds no table or the table keys no such id.
+// Held, the compositions table of the fragment the id names is loaded and keys it; Pending, the pairing it stores is
+// not read yet: a compositions table that fragment lists is not loaded, or namesADescriptorEndingAheadOfNumLODs holds;
+// Absent, the fragment is not resident, its lookup finds no table or the table keys no such id.
 enum class CompositionState : std::uint8_t {
     None,
     Held,
     Pending,
     Absent
 };
+
+// Whether a fragment of `asset` is on the rig's LOD axis, read at the rig's own LODs with no LOD map of a
+// composition: every fragment with no composition, the composing asset's under one.
+inline bool onRigAxis(PersistentId composition, AssetId asset) {
+    return (composition == PersistentId{}) || (asset == composition.assetId());
+}
+
+// Visits the asset of every part the attachments and correspondences of the composition `holder` keys name and every
+// asset it stores a LOD map of, of its own database, the composing one included, an asset as often as it is named.
+template<typename TVisit>
+void visitNamedAssets(const Fragment& holder, PersistentId composition, TVisit&& visit) {
+    const auto compositions = holder.compositions();
+    const n2io::LengthType slot = compositions.ids().slot(composition);
+    const n2io::Buffer<n2io::Buffer<const PersistentId>> parts[] = {compositions.attachmentParentPartIds(),
+                                                                    compositions.attachmentChildPartIds(),
+                                                                    compositions.followerPartIds(),
+                                                                    compositions.providerPartIds()};
+    for (const auto& column : parts) {
+        if (slot >= column.length()) {
+            continue;
+        }
+        const n2io::Buffer<const PersistentId> cells = column[slot];
+        for (n2io::LengthType c = 0u; c < cells.length(); ++c) {
+            const PersistentId part = cells[c];
+            if ((part != PersistentId{}) && (part.databaseId() == composition.databaseId())) {
+                visit(part.assetId());
+            }
+        }
+    }
+    const auto listed = compositions.memberAssetIds();
+    if (slot < listed.length()) {
+        const n2io::Buffer<const AssetId> assets = listed[slot];
+        for (n2io::LengthType a = 0u; a < assets.length(); ++a) {
+            visit(assets[a]);
+        }
+    }
+}
+
+// The member assets the composition `holder` keys names, each once: the assets visitNamedAssets visits but the composing
+// one.
+inline void memberAssetsOf(const Fragment& holder, PersistentId composition, Vector<AssetId>* members) {
+    visitNamedAssets(holder, composition, [composition, members](AssetId asset) {
+        if ((asset != composition.assetId()) && (std::find(members->begin(), members->end(), asset) == members->end())) {
+            members->push_back(asset);
+        }
+    });
+}
+
+// Whether `composition`, which `holder` keys, names the asset of a fragment off the rig's axis whose descriptor ends ahead
+// of its number of LODs (descriptorEndsAheadOfNumLODs): a member's LOD map lacking a cell falls back to the number of LODs the
+// Ready descriptors of the member's fragments state (dna3algo::memberLodOf), read past the bytes of that one. A descriptor not
+// loaded states none, and its fragment waits.
+inline bool namesADescriptorEndingAheadOfNumLODs(const DNA& dna, const Fragment& holder, PersistentId composition) {
+    for (const Fragment* fragment : dna.fragments()) {
+        if (onRigAxis(composition, fragment->assetId()) || !descriptorEndsAheadOfNumLODs(*fragment)) {
+            continue;
+        }
+        bool named = false;
+        visitNamedAssets(holder, composition, [fragment, &named](AssetId asset) {
+            named = named || (asset == fragment->assetId());
+        });
+        if (named) {
+            return true;
+        }
+    }
+    return false;
+}
 
 inline CompositionState compositionStateOf(const DNA& dna, PersistentId composition) {
     if (composition == PersistentId{}) {
@@ -176,52 +270,10 @@ inline CompositionState compositionStateOf(const DNA& dna, PersistentId composit
     if (!unitReadable(*holder, dna3::units::compositionIdTable, &table)) {
         return CompositionState::Pending;
     }
-    if (!table) {
+    if (!table || (holder->compositions().ids().slot(composition) == n2io::kInvalidSlot)) {
         return CompositionState::Absent;
     }
-    return (holder->compositions().ids().slot(composition) != n2io::kInvalidSlot) ? CompositionState::Held
-                                                                                  : CompositionState::Absent;
-}
-
-// Whether a fragment of `asset` is on the rig's LOD axis, read at the rig's own LODs with no LOD map of a
-// composition: every fragment with no composition, the composing asset's under one.
-inline bool onRigAxis(PersistentId composition, AssetId asset) {
-    return (composition == PersistentId{}) || (asset == composition.assetId());
-}
-
-// The member assets the composition `holder` keys names, each once: the asset of every part its attachments and
-// correspondences name and every asset it stores a LOD map of, of its own database, but the composing one.
-inline void memberAssetsOf(const Fragment& holder, PersistentId composition, Vector<AssetId>* members) {
-    const auto compositions = holder.compositions();
-    const n2io::LengthType slot = compositions.ids().slot(composition);
-    const auto add = [composition, members](AssetId asset) {
-        if ((asset != composition.assetId()) && (std::find(members->begin(), members->end(), asset) == members->end())) {
-            members->push_back(asset);
-        }
-    };
-    const n2io::Buffer<n2io::Buffer<const PersistentId>> parts[] = {compositions.attachmentParentPartIds(),
-                                                                    compositions.attachmentChildPartIds(),
-                                                                    compositions.followerPartIds(),
-                                                                    compositions.providerPartIds()};
-    for (const auto& column : parts) {
-        if (slot >= column.length()) {
-            continue;
-        }
-        const n2io::Buffer<const PersistentId> cells = column[slot];
-        for (n2io::LengthType c = 0u; c < cells.length(); ++c) {
-            const PersistentId part = cells[c];
-            if ((part != PersistentId{}) && (part.databaseId() == composition.databaseId())) {
-                add(part.assetId());
-            }
-        }
-    }
-    const auto listed = compositions.memberAssetIds();
-    if (slot < listed.length()) {
-        const n2io::Buffer<const AssetId> assets = listed[slot];
-        for (n2io::LengthType a = 0u; a < assets.length(); ++a) {
-            add(assets[a]);
-        }
-    }
+    return namesADescriptorEndingAheadOfNumLODs(dna, *holder, composition) ? CompositionState::Pending : CompositionState::Held;
 }
 
 // The LOD count a descriptor declares, held to the ceiling DNA3 holds a declared LOD axis to: a bound on what the
@@ -333,7 +385,7 @@ inline std::uint32_t ownLodOf(const FragmentLODMap& map, std::uint32_t lod) {
     if (ownLODs(map)) {
         return lod;
     }
-    if ((map.pairing == kPairingPending) || (lod >= map.numRigLODs)) {
+    if ((map.pairing == kPairingPending) || (lod >= map.numRigLODs) || (map.numLODs == 0u)) {
         return UINT32_MAX;
     }
     const std::uint32_t paired = (map.pairing == kOwnLODs) ? lod : map.memberLods[lod];
@@ -356,6 +408,19 @@ inline std::uint32_t lodsOf(const FragmentLODMap& map, const dna3::LODSet& own) 
         }
     }
     return lods;
+}
+
+// Calls `visit` with each own LOD at which the rig's LODs `lods` evaluate the fragment, in the order of those LODs: a LOD
+// of the rig past its LOD count, or evaluating the fragment at none, visits none.
+template<typename TVisit>
+inline void forEachOwnLod(const FragmentLODMap& map, LODRange lods, TVisit visit) {
+    const std::uint32_t end = std::min(lods.end, map.numRigLODs);
+    for (std::uint32_t lod = lods.first; lod < end; ++lod) {
+        const std::uint32_t own = ownLodOf(map, lod);
+        if (own != UINT32_MAX) {
+            visit(own);
+        }
+    }
 }
 
 }  // namespace rl5

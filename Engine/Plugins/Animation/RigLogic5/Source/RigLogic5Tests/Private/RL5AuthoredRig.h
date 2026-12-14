@@ -779,7 +779,7 @@ namespace UE::RL5Module::Tests
 	// member, 2, is the same rig named behind "body_", declaring five LODs, its objects stored at unit 3
 	// - its joints active at its LODs 0 to 3, its mesh at its LOD 3 alone, nothing at its LOD 4 - and
 	// attached under the composing asset's root part; the composition pairs the character's LODs 0 and 1
-	// with the member's 3 and 4. The third, 3, is the rig named behind "other_", one LOD.
+	// with the member's 3 and 4. The third, 3, is the rig named behind "other_", its objects at its unit 0.
 	struct FComposedRig
 	{
 		enum EAssets : uint32
@@ -810,16 +810,17 @@ namespace UE::RL5Module::Tests
 	// (optional) adds to the composing asset's fragment and to the member's, each handed the unit its objects are stored at.
 	// NumLODs, NumMemberLODs and ComposingUnit (optional): the composing asset's and the member's LOD counts in place of
 	// FComposedRig's, MemberLODs and SecondMemberLODs one LOD of the member for each of the character's NumLODs, and the
-	// composing asset's objects stored at its unit ComposingUnit.
+	// composing asset's objects stored at its unit ComposingUnit. NumUnnamedLODs (optional): the unnamed asset's LOD count, one
+	// where none is given.
 	inline FComposedRig AuthorComposedRig(FAutomationTestBase& Test, uint32 Assets, uint32 MemberUnit = FComposedRig::MemberUnit,
 		TConstArrayView<n2io::UnitId> MemberLODs = FComposedRig::MemberLODs, const FKnownIssue* Known = nullptr,
 		TConstArrayView<n2io::UnitId> SecondMemberLODs = TConstArrayView<n2io::UnitId>(), TFunction<void(dna3::Fragment&, uint32)> AuthorMore = nullptr,
-		uint32 NumLODs = FComposedRig::NumLODs, uint32 NumMemberLODs = FComposedRig::NumMemberLODs, uint32 ComposingUnit = 0u)
+		uint32 NumLODs = FComposedRig::NumLODs, uint32 NumMemberLODs = FComposedRig::NumMemberLODs, uint32 ComposingUnit = 0u, uint32 NumUnnamedLODs = 1u)
 	{
 		FComposedRig Rig;
 		auto Composing = AuthorRigFragment(Rig.Rigs[0], 1u, 0u, NumLODs, ComposingUnit, TEXT(""));
 		auto Member = AuthorRigFragment(Rig.Rigs[1], 2u, 0u, NumMemberLODs, MemberUnit, TEXT("body_"));
-		auto Unnamed = AuthorRigFragment(Rig.Rigs[2], 3u, 0u, 1u, 0u, TEXT("other_"));
+		auto Unnamed = AuthorRigFragment(Rig.Rigs[2], 3u, 0u, NumUnnamedLODs, 0u, TEXT("other_"));
 		if (AuthorMore)
 		{
 			AuthorMore(*Composing, ComposingUnit);

@@ -116,8 +116,11 @@ struct Pointer {
     // relOffset == 0 is the null sentinel; zero-init = null is load-bearing.
     // The format reserves no self-pointer encoding: schemas needing "points
     // at self" carry that state on the parent struct.
+    // gcc 13 reports the read on a null path a caller's N2IO_ASSUME_TRUE rules out.
     bool isNull() const {
+        N2IO_IGNORE_NULL_DEREFERENCE_PUSH
         return relOffset == 0;
+        N2IO_IGNORE_NULL_DEREFERENCE_POP
     }
 
     // Shift when the pointee moved relative to the pointer. Signed `+=`
@@ -156,8 +159,11 @@ struct Array {
         numElements{} {
     }
 
+    // gcc 13 reports the read on a null path a caller's N2IO_ASSUME_TRUE rules out.
     RelOffType offset() const {
+        N2IO_IGNORE_NULL_DEREFERENCE_PUSH
         return relOffset;
+        N2IO_IGNORE_NULL_DEREFERENCE_POP
     }
 
     LengthType length() const {

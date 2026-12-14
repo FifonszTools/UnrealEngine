@@ -226,10 +226,13 @@ TArray<rl5::UnitType> UE::RL5Module::Private::CompiledUnitTypesOfBuiltIns(pma::M
 		rl5::ComputeModule* const Module = Factory.Create(Configuration, nullptr, Scratch);
 		if (Module != nullptr)
 		{
-			const rl5::UnitType Compiled = Module->metadata().compiledUnitType;
-			if (Compiled != 0u)
+			const rl5::ModuleMetadata Metadata = Module->metadata();
+			for (const rl5::UnitType Compiled : {Metadata.compiledUnitType, Metadata.compiledSingletonUnitType})
 			{
-				Types.AddUnique(Compiled);
+				if (Compiled != 0u)
+				{
+					Types.AddUnique(Compiled);
+				}
 			}
 			Factory.Destroy(Module, Scratch);
 		}
@@ -316,7 +319,7 @@ FDNA3CookedImage FRL5RigLogic::DumpCompiledUnits(TConstArrayView<uint8> Image, c
 }
 #endif
 
-rl5::RigUnitsFilter FRL5RigLogic::MakeUnitsFilter(const FDNA3LockedImage& Locked, const FRL5Configuration& Configuration, dna3::LODRange LODs, rl5::UnitRepresentation Representation, const n2io::ImageFilter* Inner)
+rl5::RigUnitsFilter FRL5RigLogic::MakeUnitsFilter(const FDNA3LockedImage& Locked, const FRL5Configuration& Configuration, rl5::LODRange LODs, rl5::UnitRepresentation Representation, const n2io::ImageFilter* Inner)
 {
 	pma::MemoryResource* const Scratch = Locked.GetMemoryResources()->Get(EDNA3MemoryCategory::Scratch);
 	const rl5::Configuration LibraryConfiguration = UE::RL5Module::Private::ToLibrary(Configuration);
@@ -325,15 +328,22 @@ rl5::RigUnitsFilter FRL5RigLogic::MakeUnitsFilter(const FDNA3LockedImage& Locked
 	return rl5::RigUnitsFilter(Locked.GetDNA(), *Modules, &LibraryConfiguration, LODs, Representation, Inner, Scratch);
 }
 
-uint32 FRL5RigLogic::PairedLODOf(const dna3::DNA& DNA, n2io::PersistentId Composition, const dna3::Fragment& Fragment, uint32 LOD)
+uint32 FRL5RigLogic::PairedLODOf(const dna3::DNA& DNA, n2io::PersistentId Composition, TConstArrayView<uint32> MemberAssetIds, const dna3::Fragment& Fragment, uint32 LOD)
 {
 	const uint32 NumDeclaredLODs = static_cast<uint32>(Fragment.descriptor().numLODs());
 	if (NumDeclaredLODs == 0u)
 	{
 		return MAX_uint32;
 	}
-	const uint32 Paired = UE::DNA3Module::IsOnTheRigsAxis(Composition, Fragment) ? LOD : static_cast<uint32>(dna3algo::memberLodOf(DNA, Composition, Fragment.assetId(), LOD));
-	return FMath::Min(Paired, NumDeclaredLODs - 1u);
+	if (UE::DNA3Module::IsOnTheRigsAxis(Composition, Fragment))
+	{
+		return FMath::Min(LOD, NumDeclaredLODs - 1u);
+	}
+	if (!MemberAssetIds.Contains(static_cast<uint32>(Fragment.assetId())))
+	{
+		return MAX_uint32;
+	}
+	return FMath::Min(static_cast<uint32>(dna3algo::memberLodOf(DNA, Composition, Fragment.assetId(), LOD)), NumDeclaredLODs - 1u);
 }
 
 FRL5RigLogic::FRL5RigLogic(const TSharedRef<FDNA3MemoryResources>& InMemoryResources)

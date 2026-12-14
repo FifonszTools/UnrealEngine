@@ -39,11 +39,11 @@ public:
 #if WITH_EDITOR
 	// The dump of the compiled units under Target's Configuration; NothingToAdd under Source.
 	RL5MODULE_API virtual FDNA3CookedImage CookImage(const FDNA3Image& SourceImage, n2io::PersistentId Composition, const ITargetPlatform* Target) const override;
-	// rl5::CompiledUnits::validate (Restore) of Cooked under GetDumpConfiguration(Composition, Target), read as stated;
-	// under Compiled also under the set Target's games are stated to run. No rig is made. Game thread.
-	RL5MODULE_API virtual FString ValidateCookedImage(const FDNA3Image& Cooked, n2io::PersistentId Composition, const ITargetPlatform* Target, EDNA3CookedContent Kept) const override;
-	// URL5Settings::GetCompiledOnlyRefusal for Target under Compiled; empty under any other level. Game thread.
-	RL5MODULE_API virtual FString GetCookedContentRefusal(EDNA3CookedContent Kept, const ITargetPlatform* Target) const override;
+	// rl5::CompiledUnits::validate (Restore) of Cooked under GetDumpConfiguration(Composition, Target), read as stated,
+	// passed on Ok with no module adapted: a restore under the cook's own configuration adapts none of its units. A game
+	// restores what passes under every set it runs, adapted where the set lays another layout. No rig is made. Game
+	// thread.
+	RL5MODULE_API virtual FString ValidateCookedImage(const FDNA3Image& Cooked, n2io::PersistentId Composition, const ITargetPlatform* Target) const override;
 	// FRL5ResidencyTask::MakeRigUnits of Cooked under the dump configuration, in Compiled, the names' units kept. Game
 	// thread.
 	RL5MODULE_API virtual TUniquePtr<const n2io::ImageFilter> MakeCompiledRigUnits(const FDNA3LockedImage& Cooked, n2io::PersistentId Composition, const ITargetPlatform* Target) const override;
@@ -56,17 +56,19 @@ public:
 	// URL5Settings::GetCookedInstructionSet names, never Any, and the floating point model, which no compiled unit's bytes
 	// depend on, at its default: neither the model nor the instruction set a game runs is in GetCookKey.
 	static RL5MODULE_API FRL5Configuration GetDumpConfiguration(n2io::PersistentId Composition, const ITargetPlatform* Target);
-	// The mesh's names record, FRL5MeshNames::ToCooked of Resolve over the whole image's names and the mesh's capture,
-	// keyed by RigNamesDigestOf behind ValidateRigNamesHashes; empty where Asset's image is not whole, the gate refuses
-	// (one Log line) or a curve's text is too long for a record. It reads no cook level, policy or setting.
-	RL5MODULE_API virtual TArray<uint8> CookMeshData(const USkeletalMesh& Mesh, const UDNA3Asset& Asset) const override;
+	// Asset's whole image, locked for this read alone, its composition, the record's key (RecordKeyOf behind ValidateRigNamesHashes) and
+	// Mesh's capture; null where the image is not whole, the gate refuses (one Log line) or no key is made. It reads no
+	// cook level, policy or setting.
+	RL5MODULE_API virtual TUniquePtr<const IDNA3MeshDataInputs> ReadMeshDataInputs(const USkeletalMesh& Mesh, const UDNA3Asset& Asset) const override;
+	// The mesh's names record, FRL5MeshNames::ToCooked of Resolve over the image's names, read under a lock of its own,
+	// and the mesh's capture under the record's key; empty where a curve's text is too long for a record.
+	RL5MODULE_API virtual TArray<uint8> CookMeshData(const IDNA3MeshDataInputs& Inputs) const override;
 	// The text HashMeshDataCookDependency hashes, then the record's key and the mesh's: "Rig=<RigDigest> LODs=<NumLODs>
-	// Mesh=<MeshNamesDigestOf>", the digests in hex; empty where Asset's image is not whole, the gate refuses (its one Log
-	// line) or no key is made.
-	RL5MODULE_API virtual FString GetMeshDataCookKey(const USkeletalMesh& Mesh, const UDNA3Asset& Asset) const override;
-	// FRL5MeshNames::FromCooked of Cooked under the record's key and Mesh's capture, the parse a cooked load runs, its
+	// Mesh=<MeshNamesDigestOf>", the digests in hex.
+	RL5MODULE_API virtual FString GetMeshDataCookKey(const IDNA3MeshDataInputs& Inputs) const override;
+	// FRL5MeshNames::FromCooked of Cooked under the record's key and the mesh's capture, the parse a cooked load runs, its
 	// refusal as DescribeRecordRefusal states it.
-	RL5MODULE_API virtual FString ValidateCookedMeshData(TConstArrayView<uint8> Cooked, const USkeletalMesh& Mesh, const UDNA3Asset& Asset) const override;
+	RL5MODULE_API virtual FString ValidateCookedMeshData(TConstArrayView<uint8> Cooked, const IDNA3MeshDataInputs& Inputs) const override;
 	// What a cook of Output for Target depends on. Image: HashCookDependency over Target's platform name;
 	// a.RigLogic5.RepresentationPolicy for Target and URL5Settings, which hold the policy and the per-platform values a
 	// cooked package carries or dumps by: values a project or a platform sets. A change of a carried value alone saves the

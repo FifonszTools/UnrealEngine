@@ -32,10 +32,10 @@ public:
 
 // `check` (Result(const Fragment&, ConstArrayView<char>), the compiled-metadata unit's bytes) of each fragment of `dna`
 // whose compiled-metadata unit is Ready: its first status not Ok, NotResident at a unit listed and not Ready, else Ok
-// with the number checked.
+// with the sum of the checks' Ok `data`.
 template<class TCheck>
 Result checkEachReady(const DNA& dna, TCheck check) {
-    std::size_t accepted = 0u;
+    std::size_t sum = 0u;
     for (const Fragment* fragment : dna.fragments()) {
         ConstArrayView<char> bytes{};
         const impl::CompiledUnitResidence residence = impl::compiledMetadataOf(*fragment, &bytes);
@@ -49,9 +49,9 @@ Result checkEachReady(const DNA& dna, TCheck check) {
         if (checked.status != Status::Ok) {
             return checked;
         }
-        ++accepted;
+        sum += checked.data;
     }
-    return Result{Status::Ok, accepted};
+    return Result{Status::Ok, sum};
 }
 
 }  // namespace
@@ -107,7 +107,8 @@ Result CompiledUnits::validate(const DNA& dna,
         });
     } else {
         checked = checkEachReady(dna, [&metadataOf](const Fragment& fragment, ConstArrayView<char> bytes) -> Result {
-            return metadataOf(fragment, bytes).result;
+            const Result accepted = metadataOf(fragment, bytes).result;
+            return accepted ? Result{Status::Ok, 1u} : accepted;
         });
     }
     if ((checked.status != Status::Ok) || (check != CompiledUnitCheck::Content)) {

@@ -28,10 +28,6 @@ namespace rl5 {
 
 namespace ml {
 
-inline float sourceOr(const float* outputs, std::size_t outputStride, std::int32_t source, float absent) {
-    return (source < 0) ? absent : outputs[static_cast<std::size_t>(source) * outputStride];
-}
-
 // The sequence's conversions over the lane vector, out of line: one body per (vector, sequence), shared by every form
 // of the scatter that calls it direct.
 template<typename TFVec, tdm::rot_seq Order>
@@ -336,6 +332,11 @@ void holdRotationSpan(const MLTransformScatter& scatter,
     constexpr std::size_t width = TFVec::size();
     const Lane step = Strided ? laneStride : 1u;
     const float* rows = outputs + lane;
+    // Local, so it is this specialization's: a free inline function here would be one copy shared with the plain TUs,
+    // compiled under whichever TU's instruction set the linker keeps.
+    const auto sourceOr = [=](std::int32_t source, float absent) {
+        return (source < 0) ? absent : rows[static_cast<std::size_t>(source) * step];
+    };
     if (held->quaternion != Quaternion) {
         flushRotations<TFVec, THalf, Order>(held, rotationType, convention, laneStride);
         held->quaternion = Quaternion;
@@ -344,11 +345,11 @@ void holdRotationSpan(const MLTransformScatter& scatter,
     std::size_t filled = held->filled;
     for (std::uint32_t g = first; g < first + numGroups; ++g) {
         const MLRotationGroup& group = groups[g];
-        held->x[filled] = sourceOr(rows, step, group.sources[0], 0.0f);
-        held->y[filled] = sourceOr(rows, step, group.sources[1], 0.0f);
-        held->z[filled] = sourceOr(rows, step, group.sources[2], 0.0f);
+        held->x[filled] = sourceOr(group.sources[0], 0.0f);
+        held->y[filled] = sourceOr(group.sources[1], 0.0f);
+        held->z[filled] = sourceOr(group.sources[2], 0.0f);
         if (Quaternion) {
-            held->w[filled] = sourceOr(rows, step, group.sources[3], 1.0f);
+            held->w[filled] = sourceOr(group.sources[3], 1.0f);
         }
         held->targets[filled] = transforms + address(group.slot, lane, step);
         if (++filled == width) {

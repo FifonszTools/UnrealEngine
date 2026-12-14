@@ -31,6 +31,8 @@ constexpr n2io::UnitType compiledSwing = n2io::sid4("rlsw");
 constexpr n2io::UnitType compiledConstraints = n2io::sid4("rlcn");
 constexpr n2io::UnitType compiledML = n2io::sid4("rlml");
 constexpr n2io::UnitType compiledRBF = n2io::sid4("rlrb");
+constexpr n2io::UnitType compiledJointsSingleton = n2io::sid4("rljs");
+constexpr n2io::UnitType compiledGUIToRawSingleton = n2io::sid4("rlgs");
 
 }  // namespace units
 

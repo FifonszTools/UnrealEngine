@@ -58,7 +58,7 @@ namespace UE::DNA3Module::Private
 		// linker reading no export of Owner's, End is the file's and sound bytes hold more.
 		bool IsAtTheEnd() const
 		{
-			return !(Export != nullptr || (End >= 0 && Ar.GetLinker() == nullptr)) || Ar.Tell() >= End;
+			return !EndIsTheExports(true) || Ar.Tell() >= End;
 		}
 
 		// A value of fixed size, read where its bytes are there.
@@ -97,13 +97,12 @@ namespace UE::DNA3Module::Private
 			return true;
 		}
 
-		// Behind a refused read: at the export's end under Owner's linker, the load of what follows reading on from there;
-		// under an archive with no linker, whose End is its export's under the cooked loader, the same where
-		// bSeekWithNoLinker; elsewhere the archive is set in error. A refusal the object's load fails with passes false, one
+		// Behind a refused read: at the export's end where EndIsTheExports(bSeekWithNoLinker), the load of what follows
+		// reading on from there; elsewhere the archive is set in error. A refusal the object's load fails with passes false, one
 		// the object reads past as data it does not hold passes true.
 		void SkipToTheEnd(bool bSeekWithNoLinker) const
 		{
-			if (Export != nullptr || (bSeekWithNoLinker && End >= 0 && Ar.GetLinker() == nullptr))
+			if (EndIsTheExports(bSeekWithNoLinker))
 			{
 				Ar.Seek(End);
 			}
@@ -111,6 +110,13 @@ namespace UE::DNA3Module::Private
 			{
 				Ar.SetError();
 			}
+		}
+
+		// Whether End is the export's end: under Owner's linker, and where bWithNoLinker under an archive with no linker that
+		// says what it holds, its export's under the cooked loader.
+		bool EndIsTheExports(bool bWithNoLinker) const
+		{
+			return Export != nullptr || (bWithNoLinker && End >= 0 && Ar.GetLinker() == nullptr);
 		}
 
 		FArchive& Ar;

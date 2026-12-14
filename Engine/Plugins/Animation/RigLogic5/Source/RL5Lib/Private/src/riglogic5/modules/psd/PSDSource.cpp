@@ -10,7 +10,6 @@
 #include <dna3/LODSets.h>
 #include <dna3/Views.h>
 
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -58,20 +57,6 @@ Result PSDSource::read(const Fragment& fragment, const ResidentUnits& resident, 
     std::uint32_t positionsLength = 0u;
     if (!asLength(numPositions, &positionsLength)) {
         return Status::ModuleRefused;
-    }
-    Vector<PersistentId> owned{memRes};
-    owned.reserve(numControls);
-    for (n2io::LengthType s = 0u; s < numControls; ++s) {
-        owned.push_back(ids[s]);
-    }
-    std::sort(owned.begin(), owned.end(), precedes);
-    for (n2io::LengthType s = 0u; s < numControls; ++s) {
-        const auto controls = inputControlIds[s];
-        for (n2io::LengthType i = 0u; i < controls.length(); ++i) {
-            if (std::binary_search(owned.begin(), owned.end(), controls[i], precedes)) {
-                return Result{Status::ModuleRefused, controls[i].ordinal()};
-            }
-        }
     }
     inputs.trackBehaviorInputs(fragment, resident, unit);
     Vector<Vector<std::uint16_t>> buckets{memRes};

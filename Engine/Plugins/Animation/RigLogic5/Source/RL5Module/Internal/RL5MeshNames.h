@@ -39,6 +39,9 @@ namespace UE::RL5Module::Private
 	// letters are folded to lower case, as FName compares them: a process that registered another case keys the same.
 	// Not GetTypeHash of an FName, which differs across processes. Any thread.
 	RL5MODULE_API uint64 MeshNamesDigestOf(const FRL5MeshCapture& Mesh);
+
+	// The digest a cooked names record carries of its payload, FNV-1a 64 of Payload's bytes in order. Any thread.
+	RL5MODULE_API uint64 RecordPayloadDigestOf(TConstArrayView<uint8> Payload);
 }
 
 // Why no cooked record maps a mesh: FRL5MeshNames::FromCooked's refusals and UE::RL5Module::Private::RecordOf's.
@@ -54,8 +57,8 @@ enum class ERL5RecordRefusal : uint8
 	RigKey,
 	// Another key of the mesh's names: its bone or morph target names.
 	MeshKey,
-	// The keys fit and the rest is no record the mesh bounds: bytes that end short or run over, a count past them, an
-	// index past the mesh.
+	// The keys fit and the rest is no record the mesh bounds: bytes that end short or run over, a payload its digest does
+	// not match, a count past the bytes, an index past the mesh.
 	Malformed,
 };
 
@@ -106,7 +109,7 @@ struct FRL5MeshNames
 	// The first byte of ToCooked's bytes, the form of the rest: stepped on any change of their shape.
 	enum : uint8
 	{
-		CookedForm = 1
+		CookedForm = 2
 	};
 
 	// The version of the rules a record's names are made by, in its cache key and cook dependency: stepped on any change
@@ -117,19 +120,21 @@ struct FRL5MeshNames
 	};
 
 	// These names as Mesh's cooked record, little-endian: CookedForm | u64 RigDigest | u64 MeshNamesDigestOf(Mesh) | u32 the
-	// number of LODs | u32 Defined's five numbers in their order | u32 n, n joints {u64 id hi, u64 id lo, u32 Bone with
-	// bit 31 the root bit} | u32 n, n pair meshes {u64 hi, u64 lo} | u32 n, n morph targets {u64 channel hi, u64 channel
-	// lo, u32 Mesh, u32 MorphTarget} | the animated maps, the raw controls, the mesh regions, each u32 n, n curves {u64
-	// hi, u64 lo, u16 length, the curve's UTF-8 text} | one row a LOD of (pair meshes + 7) / 8 bytes, pair mesh m at bit
-	// m % 8 of byte m / 8, the bits past the last mesh clear. Empty where a curve's text is NAME_SIZE bytes or more.
+	// number of LODs | u64 RecordPayloadDigestOf(the payload, every byte behind it) | u32 Defined's five numbers in their
+	// order | u32 n, n joints {u64 id hi, u64 id lo, u32 Bone with bit 31 the root bit} | u32 n, n pair meshes {u64 hi,
+	// u64 lo} | u32 n, n morph targets {u64 channel hi, u64 channel lo, u32 Mesh, u32 MorphTarget} | the animated maps,
+	// the raw controls, the mesh regions, each u32 n, n curves {u64 hi, u64 lo, u16 length, the curve's UTF-8 text} | one
+	// row a LOD of (pair meshes + 7) / 8 bytes, pair mesh m at bit m % 8 of byte m / 8, the bits past the last mesh clear.
+	// Empty where a curve's text is NAME_SIZE bytes or more.
 	RL5MODULE_API TArray<uint8> ToCooked(uint64 RigDigest, const FRL5MeshCapture& Mesh) const;
 
 	// The names Bytes hold where they are a ToCooked record under RigDigest and Mesh's key, of NumRigLODs LODs, whose every
 	// index fits Mesh; else the first refusal met, in the order the record's head is read: form, rig key, mesh key,
-	// number of LODs (a rig key), then Malformed; a head that ends short is Malformed. Bytes may be hostile, and this parse is where every index Create reads by unchecked
-	// is bounded: each bone below Mesh's bones, each morph target below Mesh's morph targets and not a None one, each
-	// pair mesh below the pair meshes, each LOD's row as long as the pair meshes. No allocation is sized by a number
-	// read before the bytes left are seen to hold what it numbers. Any thread.
+	// number of LODs (a rig key), then Malformed, the payload's digest judged ahead of any payload field; a head that ends
+	// short is Malformed. Bytes may be hostile, and this parse is where every index Create reads by unchecked is bounded:
+	// each bone below Mesh's bones, each morph target below Mesh's morph targets and not a None one, each pair mesh below
+	// the pair meshes, each LOD's row as long as the pair meshes. No allocation is sized by a number read before the bytes
+	// left are seen to hold what it numbers. Any thread.
 	RL5MODULE_API static TValueOrError<TSharedRef<const FRL5MeshNames>, ERL5RecordRefusal> FromCooked(TConstArrayView<uint8> Bytes, uint64 RigDigest, const FRL5MeshCapture& Mesh, uint32 NumRigLODs);
 
 	TArray<FJoint> Joints;
@@ -165,6 +170,11 @@ namespace UE::RL5Module::Private
 	// FRL5MeshNames::FromCooked of Mesh's CookedNames under Key; NoRecord where Mesh carries none, else NoKey where Key is
 	// unset. The mesh's digest is taken here: a residency asks it once a holder, on its task. Any thread.
 	RL5MODULE_API FRL5RecordVerdict RecordOf(const FRL5MeshCapture& Mesh, const TOptional<FRL5RecordKey>& Key);
+
+	// The one choice of what maps a mesh: FRL5MeshMapping::Create of Rig from Plan, whole from FirstLOD, by Record's names
+	// where it holds them, else by Names (null: none) resolved on Mesh; else null, a mesh no mapping drives, for the
+	// residency to judge. Any thread.
+	TSharedPtr<const FRL5MeshMapping> MappingOf(const FRL5RecordVerdict& Record, const FRL5RigNames* Names, const FRL5MeshCapture& Mesh, const FRL5RigLogic& Rig, const rl5::EvaluationPlan& Plan, FRL5RigLOD FirstLOD);
 
 	// The clause a log line states Refusal by.
 	RL5MODULE_API const TCHAR* DescribeRecordRefusal(ERL5RecordRefusal Refusal);

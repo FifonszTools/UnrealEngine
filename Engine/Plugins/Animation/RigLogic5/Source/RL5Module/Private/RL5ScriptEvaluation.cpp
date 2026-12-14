@@ -381,7 +381,8 @@ FRL5RigStats URL5SharedRigs::GetRigStats(UDNA3Asset* Asset)
 	Stats.NumLanes = Of.numLanes;
 	Stats.NumRestoredUnits = Of.numRestoredUnits;
 	Stats.NumRefusedUnits = Of.numRefusedUnits;
-	Stats.NumWalkedLayoutUnits = Of.numWalkedLayoutUnits;
+	Stats.NumDamagedUnits = Of.numDamagedUnits;
+	Stats.NumAdaptedUnits = Of.numAdaptedUnits;
 	Stats.NumBlockLayoutUnits = Of.numBlockLayoutUnits;
 	return Stats;
 }
@@ -406,7 +407,7 @@ FRL5CompiledUnitsStatus URL5SharedRigs::GetCompiledUnitsStatus(UDNA3Asset* Asset
 	const rl5::Stats Units = Rig->GetRigLogic().GetStats(nullptr);
 	const uint32 NumFromSource = Units.numUnits - Units.numRestoredUnits;
 	Status.Status = NumFromSource == 0u ? FString(TEXT("Ok"))
-		: FString::Printf(TEXT("%u of its %u units compile from source: %u behind a refused restore, %u whose compiled units are laid at a block layout %s does not walk, %u with no compiled unit restored under the residency's representation %s"),
+		: FString::Printf(TEXT("%u of its %u units compile from source: %u behind a refused restore, %u whose compiled units are laid at a block layout %s does not lay again, %u with no compiled unit restored under the residency's representation %s"),
 			NumFromSource, Units.numUnits, Units.numRefusedUnits, Units.numBlockLayoutUnits,
 			*StaticEnum<ERL5InstructionSet>()->GetNameStringByValue(static_cast<int64>(Units.instructionSet)),
 			NumFromSource - Units.numRefusedUnits - Units.numBlockLayoutUnits,

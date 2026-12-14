@@ -120,67 +120,19 @@ void fillEntries(const TwistSwingSource<TWeight>& source, ConstArrayView<std::ui
     std::fill(unit->slots.begin(), unit->slots.end(), kInvalidSlot);
 }
 
-constexpr std::uint32_t kNoFirstEntry = 0xFFFFFFFFu;
-
-// The first entry reading a joint and the first writing it.
-struct FirstEntries {
-    std::uint32_t reader;
-    std::uint32_t writer;
-};
-
-// The unit's group offsets: `linked[e]` is the first entry a joint links entry e to, e where none, and a group begins
-// at entry p where no entry from p on is linked to one ahead of p.
-template<typename TWeight>
-void formGroups(const TwistSwingSource<TWeight>& source,
-                ConstArrayView<std::uint32_t> sourceOf,
-                Vector<std::uint32_t>* groupOffsets,
-                MemoryResource* memRes) {
-    const auto numEntries = static_cast<std::uint32_t>(sourceOf.size());
-    UnorderedMap<PersistentId, FirstEntries> firstOf{memRes};
-    Vector<std::uint32_t> linked{memRes};
-    linked.reserve(numEntries);
-    const FirstEntries fresh{kNoFirstEntry, kNoFirstEntry};
-    for (std::uint32_t e = 0u; e < numEntries; ++e) {
-        const TwistSwingEntrySource& authored = source.entries[sourceOf[e]];
-        FirstEntries& driver = firstOf.emplace(authored.driver, fresh).first->second;
-        std::uint32_t earliest = std::min(e, driver.writer);
-        driver.reader = std::min(driver.reader, e);
-        for (n2io::LengthType i = 0u; i < authored.outputs.length(); ++i) {
-            FirstEntries& output = firstOf.emplace(authored.outputs[i], fresh).first->second;
-            earliest = std::min(earliest, std::min(output.reader, output.writer));
-            output.writer = std::min(output.writer, e);
-        }
-        linked.push_back(earliest);
-    }
-    groupOffsets->push_back(numEntries);
-    std::uint32_t earliest = numEntries;
-    for (std::uint32_t p = numEntries; p-- > 0u;) {
-        earliest = std::min(earliest, linked[p]);
-        if (earliest == p) {
-            groupOffsets->push_back(p);
-        }
-    }
-    std::reverse(groupOffsets->begin(), groupOffsets->end());
-}
-
-// Declares, once for `lods`, the LODs the unit's chunk states, the Prepare chunk and behind it a chunk per group sized by
-// its outputs: `ported(k, first, end)` declares chunk k's reads (the drivers of the entries [first, end)) and writes
-// (their outputs), each a rotation span per joint, the writes after the types `writesAfter` names.
+// Declares, once for `lods`, the LODs the unit's chunk states, the Prepare chunk and behind it a chunk per entry sized by
+// its outputs: `ported(k, e)` declares chunk k's reads (entry e's driver) and writes (its outputs), each a rotation span
+// per joint, the writes after the types `writesAfter` names.
 template<class TUnit, class TPorted>
 Result declareChunks(Ports* ports, LODRange lods, const TUnit& unit, TPorted&& ported) {
     ChunkConfig chunkConfig{lods};
     chunkConfig.type = ChunkType::Prepare;
     Result declared = ports->configure(0u, chunkConfig);
     chunkConfig.type = ChunkType::Compute;
-    for (std::uint32_t r = 0u; declared && (r + 1u < unit.numChunks()); ++r) {
-        const std::uint32_t k = 1u + r;
-        const std::uint32_t first = unit.groupOffsets[r];
-        const std::uint32_t end = unit.groupOffsets[r + 1u];
-        chunkConfig.size = 0u;
-        for (std::uint32_t e = first; e < end; ++e) {
-            chunkConfig.size += unit.entries[e].numOutputs;
-        }
-        declared = ported(k, first, end);
+    for (std::uint32_t e = 0u; declared && (e + 1u < unit.numChunks()); ++e) {
+        const std::uint32_t k = 1u + e;
+        chunkConfig.size = unit.entries[e].numOutputs;
+        declared = ported(k, e);
         if (declared) {
             declared = ports->configure(k, chunkConfig);
         }
@@ -207,12 +159,11 @@ Result declareObjectChunks(CompileContext* context,
             perJoint.push_back(attributes[a]);
         }
     };
-    return declareChunks(ports, context->lods(), *unit, [&](std::uint32_t k, std::uint32_t first, std::uint32_t end) {
+    return declareChunks(ports, context->lods(), *unit, [&](std::uint32_t k, std::uint32_t e) {
+        const TwistSwingEntrySource& authored = source.entries[sourceOf[e]];
         joints.clear();
         perJoint.clear();
-        for (std::uint32_t e = first; e < end; ++e) {
-            declare(source.entries[sourceOf[e]].driver);
-        }
+        declare(authored.driver);
         Result ported = ports->read(k,
                                     AddressSpace::Transform,
                                     ConstArrayView<PersistentId>{joints},
@@ -222,11 +173,8 @@ Result declareObjectChunks(CompileContext* context,
         }
         joints.clear();
         perJoint.clear();
-        for (std::uint32_t e = first; e < end; ++e) {
-            const auto outputs = source.entries[sourceOf[e]].outputs;
-            for (n2io::LengthType i = 0u; i < outputs.length(); ++i) {
-                declare(outputs[i]);
-            }
+        for (n2io::LengthType i = 0u; i < authored.outputs.length(); ++i) {
+            declare(authored.outputs[i]);
         }
         ported = ports->write(k,
                               AddressSpace::Transform,
@@ -238,20 +186,13 @@ Result declareObjectChunks(CompileContext* context,
         }
         const auto reads = ports->readSlots(k, AddressSpace::Transform);
         const auto writes = ports->writeSlots(k, AddressSpace::Transform);
-        std::size_t read = 0ul;
-        std::size_t written = 0ul;
-        for (std::uint32_t e = first; e < end; ++e) {
-            const TwistSwingEntry& entry = unit->entries[e];
-            const std::size_t outputSpan = span * entry.numOutputs;
-            std::copy(reads.begin() + static_cast<std::ptrdiff_t>(read),
-                      reads.begin() + static_cast<std::ptrdiff_t>(read + span),
-                      unit->slots.begin() + static_cast<std::ptrdiff_t>(entry.driverSlots));
-            std::copy(writes.begin() + static_cast<std::ptrdiff_t>(written),
-                      writes.begin() + static_cast<std::ptrdiff_t>(written + outputSpan),
-                      unit->slots.begin() + static_cast<std::ptrdiff_t>(entry.outputSlots));
-            read += span;
-            written += outputSpan;
-        }
+        const TwistSwingEntry& entry = unit->entries[e];
+        std::copy(reads.begin(),
+                  reads.begin() + static_cast<std::ptrdiff_t>(span),
+                  unit->slots.begin() + static_cast<std::ptrdiff_t>(entry.driverSlots));
+        std::copy(writes.begin(),
+                  writes.begin() + static_cast<std::ptrdiff_t>(span * entry.numOutputs),
+                  unit->slots.begin() + static_cast<std::ptrdiff_t>(entry.outputSlots));
         return ported;
     });
 }
@@ -259,25 +200,16 @@ Result declareObjectChunks(CompileContext* context,
 // The chunks of a restore, by the slots of the unit's list a bounds walk passed: each entry's driver span, then its
 // outputs' spans.
 template<typename TWeight, class TUnit>
-Result declareSlotChunks(CompileContext* context, const TUnit& unit, MemoryResource* memRes) {
+Result declareSlotChunks(CompileContext* context, const TUnit& unit) {
     Ports* ports = context->ports();
     const std::size_t span = unit.rotationSpan;
-    Vector<Slot> reads{memRes};
-    Vector<Slot> writes{memRes};
-    return declareChunks(ports, context->lods(), unit, [&](std::uint32_t k, std::uint32_t first, std::uint32_t end) {
-        reads.clear();
-        writes.clear();
-        for (std::uint32_t e = first; e < end; ++e) {
-            const TwistSwingEntry& entry = unit.entries[e];
-            const auto driver = unit.slots.begin() + static_cast<std::ptrdiff_t>(entry.driverSlots);
-            const auto outputs = unit.slots.begin() + static_cast<std::ptrdiff_t>(entry.outputSlots);
-            reads.insert(reads.end(), driver, driver + static_cast<std::ptrdiff_t>(span));
-            writes.insert(writes.end(), outputs, outputs + static_cast<std::ptrdiff_t>(span * entry.numOutputs));
-        }
-        const Result ported = ports->read(k, AddressSpace::Transform, ConstArrayView<Slot>{reads});
+    return declareChunks(ports, context->lods(), unit, [&](std::uint32_t k, std::uint32_t e) {
+        const TwistSwingEntry& entry = unit.entries[e];
+        const Slot* slots = unit.slots.data();
+        const Result ported = ports->read(k, AddressSpace::Transform, ConstArrayView<Slot>{slots + entry.driverSlots, span});
         return ported ? ports->write(k,
                                      AddressSpace::Transform,
-                                     ConstArrayView<Slot>{writes},
+                                     ConstArrayView<Slot>{slots + entry.outputSlots, span * entry.numOutputs},
                                      TwistSwingTable<TWeight>::writesAfter())
                       : ported;
     });
@@ -347,8 +279,10 @@ ModuleMetadata TwistSwingComputeModule<TUnit>::metadata() const {
     static constexpr UnitType kUnitTypes[] = {TwistSwingTable<typename TUnit::Weight>::unitType};
     return ModuleMetadata{ConstArrayView<UnitType>{kUnitTypes, 1ul},
                           TwistSwingTable<typename TUnit::Weight>::compiledUnitType,
-                          1u,
-                          0u};
+                          2u,
+                          0u,
+                          ConstArrayView<UnitType>{},
+                          UnitType{}};
 }
 
 template<class TUnit>
@@ -391,15 +325,11 @@ Result TwistSwingComputeModule<TUnit>::compileTables(CompileContext* context, TU
         return Status::Ok;
     }
     const ConstArrayView<std::uint32_t> entries{sourceOf};
-    Vector<std::uint32_t> groupOffsets{memRes};
-    formGroups(source, entries, &groupOffsets, memRes);
-    const Result allocated =
-        asLength(groupOffsets.size(), &lengths.groupOffsets) ? target->allocate(memRes, lengths) : Result{Status::ModuleRefused};
+    const Result allocated = target->allocate(memRes, lengths);
     if (!allocated) {
         return allocated;
     }
     fillEntries(source, entries, target);
-    std::copy(groupOffsets.begin(), groupOffsets.end(), target->groupOffsets.begin());
     return declareObjectChunks(context, source, entries, transformLayout, target, memRes);
 }
 
@@ -443,7 +373,6 @@ Result TwistSwingComputeModule<TUnit>::restore(CompileContext* context, ComputeU
     }
     using Fields = n2io::Reflect<Unit>;
     const typename TwistSwingCompiledTables<TWeight>::Lengths lengths{arrays.lengthOf<Unit, typename Fields::Entries>(),
-                                                                      arrays.lengthOf<Unit, typename Fields::GroupOffsets>(),
                                                                       arrays.lengthOf<Unit, typename Fields::Weights>(),
                                                                       arrays.lengthOf<Unit, typename Fields::Slots>()};
     const Result restored =
@@ -463,7 +392,7 @@ Result TwistSwingComputeModule<TUnit>::restore(CompileContext* context, ComputeU
     if (!convention || !formed || (target->kernels.twist == nullptr)) {
         return refused;
     }
-    return declareSlotChunks<TWeight>(context, *target, target->memRes);
+    return declareSlotChunks<TWeight>(context, *target);
 }
 
 template<class TUnit>

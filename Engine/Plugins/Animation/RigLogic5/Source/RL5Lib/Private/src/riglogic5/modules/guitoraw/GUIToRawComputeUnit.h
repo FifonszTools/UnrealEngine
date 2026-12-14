@@ -56,10 +56,9 @@ public:
     LaneTiling tiling;       // the module's lane kernel's, what sizes the pool buffer
     std::uint32_t numLODs;   //                                                                       [4]
     // What finer compiles read here: of the guiToRawMapping unit at the id, where one is listed; of the guiIdTable
-    // unit, at the fragment's coarsest id.
+    // unit, in the fragment's Singleton unit alone.
     GUIEntries entries;
     GUIEntries mappingSet;
-    bool held;  // compile's Ok data, restored with the unit: whether the fragment holds the configured mapping set
 };
 
 }  // namespace rl5

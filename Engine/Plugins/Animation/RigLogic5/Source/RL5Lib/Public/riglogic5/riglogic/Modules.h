@@ -258,6 +258,9 @@ public:
     // while the reservation is open
     // (`RigLogic::discard`).
     RL5API_MEMBER ConstArrayView<const ComputeUnit*> published() const;
+    // The unit of this compile's module the rig held at `kSingletonUnitId` of the fragment when the reservation was filled,
+    // or boot compiled ahead of the fragment's chunks; null where it holds none. Read in place, as `published`.
+    RL5API_MEMBER const ComputeUnit* singleton() const;
     // Whether every unit of `unitTypes` the fragment lists at `unitId` is loaded; true where it lists none.
     RL5API_MEMBER bool loaded(ConstArrayView<UnitType> unitTypes) const;
 
@@ -269,14 +272,18 @@ private:
                    n2io::UnitId unitId,
                    const CompilationMetadata& metadata,
                    Ports* ports,
-                   ConstArrayView<const ComputeUnit*> published,
+                   ConstArrayView<const ComputeUnit*> publishedRow,
+                   UnitRepresentation singletonRepresentation,
                    const ResidentUnits& units);
 
     const Fragment* fragment_;
     n2io::UnitId unitId_;
     const CompilationMetadata* metadata_;
     Ports* ports_;
-    ConstArrayView<const ComputeUnit*> published_;
+    // `published`, then the Singleton unit.
+    ConstArrayView<const ComputeUnit*> publishedRow_;
+    // What the compilation that made the Singleton unit stated of it; Source where there is none.
+    UnitRepresentation singletonRepresentation_;
     const ResidentUnits* units_;
 };
 
@@ -353,7 +360,9 @@ private:
 // A compute unit's flags (combinable bits); a new flag is a bit.
 enum class ComputeUnitFlags : std::uint32_t {
     None = 0,
-    // Holds data its module's other compiles read: the rig publishes the unit though it declares no chunk.
+    // Holds data its module's other compiles read: the rig publishes the unit though it declares no chunk. The kernels
+    // evaluate slots; what a unit keeps for a later compile names an object by its PersistentId (an object with no slot,
+    // a pose or a delta group, can only be an id).
     Kept = 1 << 0,
 };
 
@@ -529,27 +538,29 @@ private:
 
 // What a module states of itself, the same at every call.
 struct ModuleMetadata {
-    // The DNA3 unit types whose unit at an id gives `compile` there something to declare, the module's
-    // own ComputeUnit, to decide, GUIToRaw's `held`, or to keep (`ComputeUnitFlags::Kept`) for its finer compiles,
-    // Constraints' jointIdTable: at an id where the fragment lists no unit of any of them, loaded or not, `compile`
-    // declares nothing. A type read beside that unit and never kept from (an id table its ports name) is not among
-    // them. The rig asks `compile` of a (fragment, chunk) only where the fragment lists one of them at that chunk, or at
-    // the chunk whose set holds every LOD the fragment declares where another chunk lists one, so a type declared in excess costs
-    // a compile that declares nothing and one left out loses the unit or what a finer compile reads; at a chunk listing none of
-    // the types it declares from the compile declares no chunk and keeps what the compiles of the other chunks read there,
-    // waiting for that alone while it is listed and not loaded, or leaves no unit where no other chunk lists one of those.
+    // The DNA3 unit types whose unit at a chunk gives `compile` there something to declare, the module's own ComputeUnit,
+    // to decide, or to keep (`ComputeUnitFlags::Kept`) for its finer compiles, Constraints' jointIdTable: at a chunk where
+    // the fragment lists no unit of any of them, loaded or not, `compile` declares nothing. A type read beside that unit and
+    // never kept from (an id table its ports name) is not among them. The rig asks `compile` of a (fragment, chunk) only
+    // where the fragment lists one of them at that chunk, so a type declared in excess costs a compile that declares nothing
+    // and one left out loses the unit or what a finer compile reads.
     ConstArrayView<UnitType> unitTypes;
     // The unit type the module dumps and restores; zero: none, and neither `dump` nor `restore` is called.
     UnitType compiledUnitType;
     // Stepped on any change of the module's compile output or of a record it dumps: a unit dumped at another number is
-    // refused and compiles from source, and a number once recorded is never declared again with another record.
+    // refused and compiles from source. It steps once between two engine submissions: a number that reached the engine in a
+    // submitted changelist is never declared again with another record, and until then a changed declaration replaces the
+    // record at the same number.
     std::uint32_t compiledFormat;
     // The block layout the module lays its units' blocks for under the Configuration the module was created with; zero:
-    // none. Its low byte one bit a block height it lays, the rest a layout no other word's walks take. Under the default
-    // `validate` a unit dumped under another word restores where that word's height bits are among these and its other
-    // bits are these, walked at the heights it holds; a module whose walks also take heights it does not lay holds a
-    // listing to them in its own `validate`. Under any other word its unit compiles from source.
+    // none. Under the default `validate` a unit dumped under another word compiles from source; a module whose restore
+    // lays a unit of another word again states that in its own `validate`.
     std::uint16_t blockLayout;
+    // The DNA3 Singleton unit types the module reads into its Singleton unit of a fragment, what its compiles there read
+    // of them, the same at every LOD; empty: it reads none so.
+    ConstArrayView<UnitType> singletonUnitTypes;
+    // The unit type the module dumps and restores its Singleton unit under, at `compiledFormat`; zero: none.
+    UnitType compiledSingletonUnitType;
 };
 
 // What a fragment's compiled-metadata unit records of one module's dump: the compiledFormat and block layout its
@@ -591,18 +602,21 @@ public:
     virtual void destroyState(ComputeState* state, MemoryResource* memRes) const = 0;
 
     virtual ModuleMetadata metadata() const = 0;
-    // Whether units this module dumped as `listed` records restore under `stated`, read as stated: Ok, or
-    // WalkedBlockLayout where they restore walked at the heights they hold, Adapted where they hold typed values as half
-    // floats under a `stated` storage of floats and the module's restore widens them; else Damaged (another
-    // compiledFormat), Configuration or Build (typed values in another storage type than `stated` states; Build where
-    // this build lacks the one `listed` states) or BlockLayout. A function of its two arguments alone, whatever Configuration the
-    // module was created with: it reads no unit and makes nothing. The default holds `listed` to `metadata()`, its block layout
-    // by the rule `ModuleMetadata::blockLayout` states, and its storage type where the compiled unit type the module dumps holds
-    // typed values: a module whose block layout follows the Configuration overrides it.
+    // Whether units this module dumped as `listed` records restore under `stated`, read as stated: Ok, or Adapted
+    // where its restore lays them again at `stated`'s block layout or in `stated`'s storage type (the Joints and ML modules
+    // either way, a Float `stated` and Half Float values or the reverse where this build holds half floats); else Damaged
+    // (another compiledFormat), Configuration or Build (typed values in
+    // another storage type than `stated` states that the module does not lay again in it; Build where this build lacks
+    // the one `listed` states) or BlockLayout. A function of its two arguments
+    // alone, whatever Configuration the module was created with: it reads no unit and makes nothing. The default holds `listed`
+    // to `metadata()`, its block layout by the rule `ModuleMetadata::blockLayout` states, and its storage type where the compiled
+    // unit type the module dumps holds typed values: a module whose block layout follows the Configuration overrides it.
     RL5API_MEMBER virtual CompilationStatus validate(const Configuration& stated, const CompiledModuleMetadata& listed) const;
     // Fills `unit` from the fragment's views, valid only inside the call, and declares its chunks: what
     // the plan is built from. A compile that reads a unit that is not Ready, at the context's `unitId` or at any
-    // other id, answers NotResident: its unit stays uncompiled and is asked again once that unit arrives.
+    // other id, answers NotResident: its unit stays uncompiled and is asked again once that unit arrives. A chunk's
+    // ModuleRefused whose `data` names one of `ModuleMetadata::singletonUnitTypes` states that the unit at kSingletonUnitId it
+    // read (`CompileContext::singleton`) lacks what the chunk names; any other refusal states nothing of that unit.
     virtual Result compile(CompileContext* context, ComputeUnit* unit) const = 0;
     // Writes the module's compiled unit `unit` into `fragment` at `unitId`, replacing one held. `ports` holds what the
     // unit's compile declared, read through the same Ports a `restore` declares through: restore's mirror; it declares
@@ -612,15 +626,15 @@ public:
     RL5API_MEMBER virtual Result dump(const ComputeUnit* unit, const Ports& ports, Fragment* fragment, n2io::UnitId unitId) const;
     // Fills `unit` from the compiled unit Ready at `context->unitId()`, copied out of it, and declares its chunks as its
     // `compile` does, by slot; it reads no other unit, and the unit equals, byte for byte, the one `compile` of the
-    // library that dumped it fills under the Configuration the compiled unit was compiled under (of a unit `validate`
-    // states Adapted, the one `compile` fills of its source's values rounded to halves, widened): a library's compile may
-    // lay a unit otherwise at the same unit version, every unit it dumped still restoring and evaluating as it compiled,
-    // so a cook equals the running compile where both are of one library and is made again where the library changes.
-    // The rig asks it in place of `compile` where the fragment's compiled-metadata unit passes the Metadata check
-    // (`CompiledUnits::validate`) and `validate` states Ok, WalkedBlockLayout or Adapted of the module's listing under the rig's
+    // library that dumped it fills under the Configuration the compiled unit was compiled under, an Adapted unit at the
+    // rig's block layout and storage type. The rig asks it in place of `compile` where the
+    // fragment's compiled-metadata unit passes the Metadata check (`CompiledUnits::validate`) and `validate` states Ok
+    // or Adapted of the module's listing under the rig's
     // Configuration; any refusal of it is followed by `compile`. A restored unit's slots are bounded to the id tables and objects
     // its compiled unit's slot lists name, where the rig reserves them, not to their writers: a slot another unit also writes is
-    // refused when the plan is built, and the rig with it. The default fills nothing and returns ModuleRefused.
+    // refused when the plan is built, and the rig with it. Nor does a restore check that a unit's chunks read none of their
+    // own writes: that a compiled unit equals the cook of its source is the Content check's (`CompiledUnits::validate`). The
+    // default fills nothing and returns ModuleRefused.
     RL5API_MEMBER virtual Result restore(CompileContext* context, ComputeUnit* unit) const;
     // Runs the unit's chunks [chunk.begin, chunk.end), one or more consecutive chunks of one plan, over the lanes at
     // the rig's LOD `chunk.lod` with `state`, resolved by the rig per dispatch, never looked up by the module.

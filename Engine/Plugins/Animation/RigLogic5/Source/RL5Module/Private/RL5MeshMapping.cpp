@@ -436,13 +436,14 @@ FRL5RigNames FRL5RigNames::Read(const FDNA3LockedImage& Locked, uint32 NumLODs, 
 		Counts->NumNamesFormed += ThisRead.NumNamesFormed;
 	}
 
+	const TArray<uint32> MemberAssetIds = Locked.GetCompositionAssetIds(Composition);
 	Result.ActiveMeshes.SetNum(static_cast<int32>(NumLODs));
 	for (uint32 LOD = 0; LOD < NumLODs; ++LOD)
 	{
 		FObjectCollector Active;
 		for (const dna3::Fragment* Fragment : DNA.fragments())
 		{
-			const uint32 PairedLOD = FRL5RigLogic::PairedLODOf(DNA, Composition, *Fragment, LOD);
+			const uint32 PairedLOD = FRL5RigLogic::PairedLODOf(DNA, Composition, MemberAssetIds, *Fragment, LOD);
 			if (PairedLOD == MAX_uint32)
 			{
 				continue;

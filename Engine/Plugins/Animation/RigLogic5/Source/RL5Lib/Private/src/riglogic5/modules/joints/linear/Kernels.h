@@ -36,10 +36,8 @@ namespace linear {
 // narrowest vector), `lanes` the tile (null without one: SSE, the scalar set), `sumPairs` one lane's gathered inputs of
 // the `numColumns` walked columns `columns` of a merging group each added its pair's second read (secondReadOf), inside
 // the set's model; `columns` null for every pair, the group's last walked columns, summed in column order without a
-// list to read back, `layOut` a group's row-major values into the block layout in the storage's value type, `walked`
-// the heights the set's walks read, widest first, `numWalked` of them, the first `numTaller` of them taller than every
-// height it lays, the rest the heights it lays, the layout's candidates (blockHeights). All null where the build lacks the
-// rotation sequence's conversion.
+// list to read back, `layOut` the writers of a group's row-major values into the block layout, `blockHeights` the
+// set's, widest first, the layout's candidates. All null where the build lacks the rotation sequence's conversion.
 struct Kernels {
     void (*oneLane)(const GroupView& group,
                     const std::uint16_t* columnIndices,
@@ -101,26 +99,10 @@ struct Kernels {
                      float* inputs,
                      Lane lane,
                      Lane stride);
-    void (*layOut)(ConstArrayView<float> rowMajor, Extent dimensions, std::uint32_t blockHeight, void* dest);
-    const std::uint32_t* walked;
-    std::uint32_t numWalked;
-    std::uint32_t numTaller;
+    const BlockWriters* layOut;
+    ConstArrayView<std::uint32_t> blockHeights;
     Lane vectorWidth;
     Lane narrowWidth;
-
-    ConstArrayView<std::uint32_t> blockHeights() const {
-        return ConstArrayView<std::uint32_t>{walked + numTaller, numWalked - numTaller};
-    }
-
-    ConstArrayView<std::uint32_t> walkedHeights() const {
-        return ConstArrayView<std::uint32_t>{walked, numWalked};
-    }
-
-    // The zeroed values a unit's values end with, compiled or restored alike: those of every height the set's walks take,
-    // a function of the kernels alone, never of a unit's records, so a restore sizes it before it copies them.
-    std::uint32_t slack() const {
-        return slackOf(walkedHeights());
-    }
 };
 
 // The instruction set's narrowest vector, the last of its list (widest first).
@@ -144,23 +126,6 @@ struct BlockHeights {
 
 template<typename... TFVecs>
 const std::uint32_t BlockHeights<TFVecs...>::values[sizeof...(TFVecs)] = {2u * static_cast<std::uint32_t>(TFVecs::size())...};
-
-// The heights a set walks: its block heights, behind the tallest walked one where that holds more than one pair of its
-// widest vector (WalkedBlockPairs).
-template<std::size_t Pairs, typename TFVec, typename... TFRest>
-struct WalkedHeights {
-    static_assert(encodableHeight(2ul * Pairs * TFVec::size(), 256ul), "every walked height is a bit of the low byte");
-    static const std::uint32_t values[2ul + sizeof...(TFRest)];
-};
-
-template<std::size_t Pairs, typename TFVec, typename... TFRest>
-const std::uint32_t WalkedHeights<Pairs, TFVec, TFRest...>::values[2ul + sizeof...(TFRest)] = {
-    2u * static_cast<std::uint32_t>(Pairs * TFVec::size()),
-    2u * static_cast<std::uint32_t>(TFVec::size()),
-    2u * static_cast<std::uint32_t>(TFRest::size())...};
-
-template<typename TFVec, typename... TFRest>
-struct WalkedHeights<1ul, TFVec, TFRest...> : BlockHeights<TFVec, TFRest...> {};
 
 // The tile's vectors over an instruction set's, widest first: the widest, and as the narrow tail the next vector
 // where the widest is the 512-bit one (InstructionSets.h's TailVec rule), the widest itself otherwise; a
@@ -199,21 +164,43 @@ void sumPairs(const JointGroup& group,
     }
 }
 
-// The block layout writer at the group's block height over the instruction set's vectors, widest first.
-template<typename T, typename TFVec>
-void layOut(ConstArrayView<float> rowMajor, Extent dimensions, std::uint32_t /*unused*/, void* dest) {
+// The block layout writer at the group's block height over the instruction set's vectors, widest first, its row-major
+// values of type TSource.
+template<typename T, typename TSource, typename TFVec>
+void layOut(ConstArrayView<TSource> rowMajor, Extent dimensions, std::uint32_t /*unused*/, void* dest) {
     constexpr std::uint32_t blockHeight = 2u * static_cast<std::uint32_t>(TFVec::size());
     layOutBlocks<Optimizer<TFVec, blockHeight, kLinearPadTo, 1u>>(static_cast<T*>(dest), rowMajor.data(), dimensions);
 }
 
-template<typename T, typename TFVec, typename TFNext, typename... TFRest>
-void layOut(ConstArrayView<float> rowMajor, Extent dimensions, std::uint32_t blockHeight, void* dest) {
+template<typename T, typename TSource, typename TFVec, typename TFNext, typename... TFRest>
+void layOut(ConstArrayView<TSource> rowMajor, Extent dimensions, std::uint32_t blockHeight, void* dest) {
     if (blockHeight == 2u * static_cast<std::uint32_t>(TFVec::size())) {
-        layOut<T, TFVec>(rowMajor, dimensions, blockHeight, dest);
+        layOut<T, TSource, TFVec>(rowMajor, dimensions, blockHeight, dest);
     } else {
-        layOut<T, TFNext, TFRest...>(rowMajor, dimensions, blockHeight, dest);
+        layOut<T, TSource, TFNext, TFRest...>(rowMajor, dimensions, blockHeight, dest);
     }
 }
+
+// The writers of a storage of values of type T over the instruction set's vectors.
+template<typename T, typename... TFVecs>
+struct Writers;
+
+template<typename... TFVecs>
+struct Writers<float, TFVecs...> {
+    static const BlockWriters table;
+};
+
+template<typename... TFVecs>
+const BlockWriters Writers<float, TFVecs...>::table = {&layOut<float, float, TFVecs...>, nullptr};
+
+template<typename... TFVecs>
+struct Writers<std::uint16_t, TFVecs...> {
+    static const BlockWriters table;
+};
+
+template<typename... TFVecs>
+const BlockWriters Writers<std::uint16_t, TFVecs...>::table = {&layOut<std::uint16_t, float, TFVecs...>,
+                                                               &layOut<std::uint16_t, std::uint16_t, TFVecs...>};
 
 template<bool Tiles, typename T, typename... TFVecs>
 struct Tile {
@@ -259,11 +246,8 @@ Kernels kernelsWith(bool prefetch) {
     using Narrow = typename NarrowOf<TFVecs...>::type;
     kernels.compose = &joints::composeLane<JointGroupKind::Linear, Narrow, trimd::LaneOf<Narrow>>;
     kernels.sumPairs = &sumPairs<Narrow>;
-    kernels.layOut = &layOut<T, TFVecs...>;
-    using Walked = WalkedHeights<WalkedBlockPairs<TFVecs...>::value, TFVecs...>;
-    kernels.walked = Walked::values;
-    kernels.numWalked = static_cast<std::uint32_t>(sizeof(Walked::values) / sizeof(Walked::values[0]));
-    kernels.numTaller = kernels.numWalked - static_cast<std::uint32_t>(sizeof...(TFVecs));
+    kernels.layOut = &Writers<T, TFVecs...>::table;
+    kernels.blockHeights = ConstArrayView<std::uint32_t>{BlockHeights<TFVecs...>::values, sizeof...(TFVecs)};
     return kernels;
 }
 

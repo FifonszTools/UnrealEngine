@@ -275,13 +275,15 @@ CompileContext::CompileContext(const Fragment& fragment,
                                n2io::UnitId unitId,
                                const CompilationMetadata& metadata,
                                Ports* ports,
-                               ConstArrayView<const ComputeUnit*> published,
+                               ConstArrayView<const ComputeUnit*> publishedRow,
+                               UnitRepresentation singletonRepresentation,
                                const ResidentUnits& units) :
     fragment_{&fragment},
     unitId_{unitId},
     metadata_{&metadata},
     ports_{ports},
-    published_{published},
+    publishedRow_{publishedRow},
+    singletonRepresentation_{singletonRepresentation},
     units_{&units} {
 }
 
@@ -305,7 +307,12 @@ Ports* CompileContext::ports() {
     return ports_;
 }
 ConstArrayView<const ComputeUnit*> CompileContext::published() const {
-    return published_;
+    return (publishedRow_.size() == 0u) ? publishedRow_
+                                        : ConstArrayView<const ComputeUnit*>{publishedRow_.data(), publishedRow_.size() - 1u};
+}
+
+const ComputeUnit* CompileContext::singleton() const {
+    return (publishedRow_.size() == 0u) ? nullptr : publishedRow_[publishedRow_.size() - 1u];
 }
 
 bool CompileContext::loaded(ConstArrayView<UnitType> unitTypes) const {
@@ -314,6 +321,10 @@ bool CompileContext::loaded(ConstArrayView<UnitType> unitTypes) const {
 
 const ResidentUnits& CompileContextAccess::units(const CompileContext& context) {
     return *context.units_;
+}
+
+UnitRepresentation CompileContextAccess::singletonRepresentation(const CompileContext& context) {
+    return context.singletonRepresentation_;
 }
 
 ComputeUnitMetadata ComputeUnit::metadata() const {
@@ -343,9 +354,7 @@ Result ComputeModule::restore(CompileContext* /*unused*/, ComputeUnit* /*unused*
 
 CompilationStatus ComputeModule::validate(const Configuration& stated, const CompiledModuleMetadata& listed) const {
     const ModuleMetadata own = metadata();
-    return impl::compiledModuleStatus(own,
-                                      impl::ModuleReading{impl::laidAlone(own.blockLayout), stated.cpu.floatingPointType, false},
-                                      listed);
+    return impl::compiledModuleStatus(own, impl::ModuleReading{own.blockLayout, 0u, stated.cpu.floatingPointType, false}, listed);
 }
 
 LocalJacobian* ComputeModule::createLocalJacobian(const ComputeUnit* /*unused*/, MemoryResource* memRes) const {

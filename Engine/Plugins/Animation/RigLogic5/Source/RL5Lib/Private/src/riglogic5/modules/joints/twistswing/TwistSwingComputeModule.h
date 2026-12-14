@@ -17,8 +17,8 @@ namespace rl5 {
 
 namespace twistswing {
 
-// The entries with a driver and outputs, `sourceOf[e]` entry e's row of the Source, and the lengths of their tables
-// but groupOffsets', `span` slots a joint, added to `lengths`. `verdict` is what the first such entry is refused with:
+// The entries with a driver and outputs, `sourceOf[e]` entry e's row of the Source, and the lengths of their tables,
+// `span` slots a joint, added to `lengths`. `verdict` is what the first such entry is refused with:
 // an Euler rig's unreadable convention, or a sequence whose kernels the build left out; a unit without one compiles
 // under either. Lengths past what their fields hold are refused (ModuleRefused), summed before any entry is listed;
 // `sourceOf` and `lengths` are written only where every entry is listed.
@@ -45,15 +45,14 @@ extern template Result listEntries<float>(const TwistSwingSource<float>& source,
 // Driver rotation to twist and swing helper joints, Transform to Transform, over `twistIdTable`
 // (TwistComputeUnit) or `swingIdTable` (SwingComputeUnit): one ComputeUnit per DNA3 unit u, compiled as
 // the compilation (fragment, u) from unit u's entries alone and serving the LODs 0..u through a Prepare chunk
-// and a chunk per linked group, each serving them all, a linked group's chunk reading its entries' driver joints' rotations and
-// writing their output joints', so the plan orders it after whatever writes a driver, a chunk of another unit of the type
-// included, and composes a joint another module writes (a joint group)
-// in plan order. The driver value is the Transform space's: the delta from the joint's neutral, the quantity
-// RigLogic 4 read from the driver's raw controls. A driver another entry of the unit writes is dna3algo's
-// finding (TwistSwingDependencyChain) and read like any other: the entries of a chunk run in ordinal order, so
-// the reader takes what the slot holds when its turn comes. Refused, each over an entry with a driver and
-// outputs alone, as no other entry is compiled: a joint the rig lacks, a twist's axis outside X..Z and, under
-// Euler rotation, a descriptor rotation sequence or unit outside the enums.
+// and a chunk per entry, each serving them all, an entry's chunk reading its driver joint's rotation and writing its
+// output joints', so the plan orders it after whatever writes a driver, a chunk of another unit of the type included,
+// and composes a joint another module writes (a joint group) in plan order. The driver value is the Transform space's:
+// the delta from the joint's neutral, the quantity RigLogic 4 read from the driver's raw controls. The fragment passed
+// dna3algo::validate: no entry's driver is a joint another entry writes and no two entries write one joint, so no
+// entry's chunk reads or writes a slot another entry's chunk of the unit writes. Refused, each over an entry with a
+// driver and outputs alone, as no other entry is compiled: a joint the rig lacks, a twist's axis outside X..Z and,
+// under Euler rotation, a descriptor rotation sequence or unit outside the enums.
 template<class TUnit>
 class TwistSwingComputeModule : public ComputeModule {
 public:

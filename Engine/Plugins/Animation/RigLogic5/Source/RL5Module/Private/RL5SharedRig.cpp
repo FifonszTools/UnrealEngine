@@ -71,7 +71,7 @@ namespace UE::RL5Module::Private
 	}
 }
 
-TValueOrError<TSharedRef<FRL5SharedRig>, rl5::Result> FRL5SharedRig::Create(const FDNA3LockedImage& Locked, const FRL5Configuration& Configuration, FRL5RigLOD FirstLOD, TArray<FFragmentLODs>&& FragmentLODs, const FDNA3LODLimit* LODLimit, TFunction<void(double CreateSeconds, double NamesSeconds)> OnTimed, bool bReadsNames, TOptional<FRL5RecordKey> RecordKey)
+TValueOrError<TSharedRef<FRL5SharedRig>, rl5::Result> FRL5SharedRig::Create(const FDNA3LockedImage& Locked, const FRL5Configuration& Configuration, FRL5RigLOD FirstLOD, const FDNA3LODLimit* LODLimit, TFunction<void(double CreateSeconds, double NamesSeconds)> OnTimed, bool bReadsNames, TOptional<FRL5RecordKey> RecordKey)
 {
 	using namespace UE::RL5Module::Private;
 
@@ -116,16 +116,15 @@ TValueOrError<TSharedRef<FRL5SharedRig>, rl5::Result> FRL5SharedRig::Create(cons
 	{
 		OnTimed(CreateSeconds, bReadsNames ? SecondsSince(NamesCycles) : 0.0);
 	}
-	return MakeValue(TSharedRef<FRL5SharedRig>(new FRL5SharedRig(Rig, MoveTemp(Names), RecordKey, RigFirstLOD, Limit, MoveTemp(FragmentLODs))));
+	return MakeValue(TSharedRef<FRL5SharedRig>(new FRL5SharedRig(Rig, MoveTemp(Names), RecordKey, RigFirstLOD, Limit)));
 }
 
-FRL5SharedRig::FRL5SharedRig(const TSharedRef<FRL5RigLogic>& InRig, TOptional<FRL5RigNames>&& InNames, TOptional<FRL5RecordKey> InRecordKey, uint32 InFirstLOD, const FDNA3LODLimit& InLODLimit, TArray<FFragmentLODs>&& InFragmentLODs)
+FRL5SharedRig::FRL5SharedRig(const TSharedRef<FRL5RigLogic>& InRig, TOptional<FRL5RigNames>&& InNames, TOptional<FRL5RecordKey> InRecordKey, uint32 InFirstLOD, const FDNA3LODLimit& InLODLimit)
 	: Rig(InRig)
 	, Names(MoveTemp(InNames))
 	, RecordKey(InRecordKey)
 	, FirstLOD(InFirstLOD)
 	, LODLimit(InLODLimit)
-	, FragmentLODs(MoveTemp(InFragmentLODs))
 {
 }
 

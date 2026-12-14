@@ -20,8 +20,8 @@ namespace rl5 {
 namespace format {
 
 // One GUIToRaw compute unit's tables as its compile left them, one array a table of rl5::GUIToRawCompiledTables in the
-// order of its block; then a chunk's first LOD and its LOD count, one entry a chunk, the compile's held mapping set,
-// and what finer compiles read of the unit. A chunk's outputs are the entries of its outputSlots row that name a slot.
+// order of its block; then a chunk's first LOD and its LOD count, one entry a chunk, and what finer compiles read of the
+// unit. A chunk's outputs are the entries of its outputSlots row that name a slot.
 struct CompiledGUIToRawUnit
     : n2io::UnitDef<units::compiledGUIToRaw, n2io::rev(1, 0), n2io::rev(3, 0), n2io::Partitioned, n2io::Derived> {
     static constexpr const char* unitLabel() {
@@ -41,9 +41,7 @@ struct CompiledGUIToRawUnit
     n2io::Array<Slot> outputSlots;
     n2io::Array<std::uint32_t> chunkLODFirsts;
     n2io::Array<std::uint32_t> chunkLODLengths;
-    std::uint32_t held;        // GUIToRawComputeUnit::held
-    std::uint32_t entries;     // GUIToRawComputeUnit::entries
-    std::uint32_t mappingSet;  // GUIToRawComputeUnit::mappingSet
+    std::uint32_t entries;  // GUIToRawComputeUnit::entries
     std::uint32_t tailPadding;
 
     using DependsOn = n2io::DependencyList<n2io::Dependency<dna3::format::GUIToRawMappingUnit, n2io::Same>,
@@ -52,7 +50,7 @@ struct CompiledGUIToRawUnit
                                            n2io::Dependency<CompiledMetadataUnit, n2io::Singular>>;
 };
 
-static_assert(sizeof(CompiledGUIToRawUnit) == 224u && alignof(CompiledGUIToRawUnit) == 8u,
+static_assert(sizeof(CompiledGUIToRawUnit) == 216u && alignof(CompiledGUIToRawUnit) == 8u,
               "the compiled GUIToRaw unit is laid as it is");
 
 }  // namespace format
@@ -145,22 +143,10 @@ struct Reflect<rl5::format::CompiledGUIToRawUnit> {
             return "chunkLODLengths";
         }
     };
-    struct Held : Field<Unit, decltype(Unit::held), &Unit::held> {
-        static const std::size_t kOffset = offsetof(Unit, held);
-        static constexpr const char* name() {
-            return "held";
-        }
-    };
     struct Entries : Field<Unit, decltype(Unit::entries), &Unit::entries> {
         static const std::size_t kOffset = offsetof(Unit, entries);
         static constexpr const char* name() {
             return "entries";
-        }
-    };
-    struct MappingSet : Field<Unit, decltype(Unit::mappingSet), &Unit::mappingSet> {
-        static const std::size_t kOffset = offsetof(Unit, mappingSet);
-        static constexpr const char* name() {
-            return "mappingSet";
         }
     };
     struct TailPadding : Field<Unit, decltype(Unit::tailPadding), &Unit::tailPadding> {
@@ -182,9 +168,7 @@ struct Reflect<rl5::format::CompiledGUIToRawUnit> {
                                       OutputSlots,
                                       ChunkLODFirsts,
                                       ChunkLODLengths,
-                                      Held,
                                       Entries,
-                                      MappingSet,
                                       TailPadding>;
 };
 

@@ -63,19 +63,23 @@ struct ChunkSets {
     }
 };
 
-// One fragment's compilations, by the fragment's chunks and the rig's modules: `standings[chunk * modules + moduleIndex]`
-// is the standing of that module's unit of (fragment, chunk), held for every chunk the fragment's stated sets name from
-// the call that first showed its descriptor (`hold`), unlisted past them; `sets` and `gapped` are the chunks' stated
-// sets (`ChunkSets`), copied at that call and held by the rig's entry alone (a plan's copy reads the rig's), as the
-// image they were read from may be evicted. Boot lists every module's unit at the chunks it compiles, but one whose
+// One fragment's compilations, by the fragment's chunks and the rig's modules: `standings[(1 + chunk) * modules +
+// moduleIndex]` is the standing of that module's unit of (fragment, chunk), held for every chunk the fragment's stated sets
+// name from the call that first showed its descriptor (`hold`), unlisted past them, and row 0 its unit at
+// kSingletonUnitId's, held from that call too, ahead of every listing of an id of the fragment (`placeAmended` admits a
+// Singleton id on that alone, and `publish` copies a plan's standings over the rig's at their length), absent for a module
+// reading none of the fragment's DNA3 Singleton units (`standAbsent`), a holder of every LOD to `runs`; `sets` and `gapped` are
+// the chunks' stated sets (`ChunkSets`), copied at that call and held by the rig's entry alone (a plan's copy reads the rig's),
+// as the image they were read from may be evicted. Boot lists every module's unit at the chunks it compiles, but one whose
 // reserve would wait; a reserve lists the unit it names alone, where its chunk holds a LOD. A unit reads what its
 // module's units of the fragment at the chunks whose sets hold its set's LODs hold, so a plan lists a published unit's
 // chunks only where its module's unit is published or absent, with a unit or with none, at every chunk whose set
 // holds every LOD of its own's, its own included (`runs`). A fragment has an entry
 // from the call that first showed it to the rig, boot or a reserve answered Ok. `numLODs` is the number of LODs it declares
-// and `pending` whether it may still bring the rig objects (`objectsPending`), both as the last call that read it found;
-// inside one asset two counts are dna3algo's to report. `numOpenReservations` is the rig's own: the reservations a
-// fill opened of the fragment and no `discard`, destroy or later fill closed; a plan's entry holds zero.
+// and `pending` whether it lists an id table whose objects the rig has not assigned at a chunk stating a LOD, or its descriptor
+// is unread (`objectsPending`), both as the last call that read it found; inside one asset two counts are dna3algo's to
+// report. `numOpenReservations` is the rig's own: the reservations a fill opened of the fragment and no `discard`, destroy or
+// later fill closed; a plan's entry holds zero.
 struct FragmentCompilations {
     FragmentKey key;
     Vector<UnitStanding> standings;
@@ -89,40 +93,53 @@ struct FragmentCompilations {
     bool gapped;
     std::uint32_t numOpenReservations;
 
+    // The row of the unit at `unitId`.
+    static std::size_t rowOf(n2io::UnitId unitId) {
+        return (unitId == kSingletonUnitId) ? 0u : std::size_t{unitId} + 1u;
+    }
+
     std::uint32_t numChunksHeld(std::uint32_t numModules) const {
-        return (numModules == 0u) ? 0u : static_cast<std::uint32_t>(standings.size() / numModules);
+        return ((numModules == 0u) || (standings.size() < numModules))
+                   ? 0u
+                   : static_cast<std::uint32_t>((standings.size() / numModules) - 1u);
     }
 
-    UnitStanding standing(std::uint32_t chunk, std::uint32_t moduleIndex, std::uint32_t numModules) const {
-        return (chunk < numChunksHeld(numModules)) ? standings[(std::size_t{chunk} * numModules) + moduleIndex]
-                                                   : UnitStanding::Unlisted;
+    UnitStanding standing(n2io::UnitId unitId, std::uint32_t moduleIndex, std::uint32_t numModules) const {
+        const bool held = (numModules != 0u) && (rowOf(unitId) < (standings.size() / numModules));
+        return held ? standings[(rowOf(unitId) * numModules) + moduleIndex] : UnitStanding::Unlisted;
     }
 
-    // Holds a standing of every module's unit at the chunks below `chunks`.
+    // Holds a standing of every module's unit at kSingletonUnitId and at the chunks below `chunks`.
     void hold(std::uint32_t chunks, std::uint32_t numModules) {
-        if (chunks > numChunksHeld(numModules)) {
-            standings.resize(std::size_t{chunks} * numModules, UnitStanding::Unlisted);
+        if ((chunks > numChunksHeld(numModules)) || (standings.size() < numModules)) {
+            standings.resize((std::size_t{chunks} + 1u) * numModules, UnitStanding::Unlisted);
         }
     }
 
-    void stand(std::uint32_t chunk, std::uint32_t moduleIndex, UnitStanding to, std::uint32_t numModules) {
-        hold(chunk + 1u, numModules);
-        standings[(std::size_t{chunk} * numModules) + moduleIndex] = to;
+    void stand(n2io::UnitId unitId, std::uint32_t moduleIndex, UnitStanding to, std::uint32_t numModules) {
+        hold((unitId == kSingletonUnitId) ? 0u : unitId + 1u, numModules);
+        standings[(rowOf(unitId) * numModules) + moduleIndex] = to;
     }
 
-    // Whether a unit standing `at` holds back the LODs of its chunk's set: Unlisted, Listed or Staged. The walks below
-    // ask it ahead of the chunk's set: a byte read, where a set's test walks its gaps, and `waits` walks every chunk
-    // once a LOD and module.
+    // Whether a unit standing `at` holds back the LODs of its chunk's set: every standing but Published and Absent
+    // (Unlisted, Listed or Staged), two compares on the walks' path. The walks below ask it ahead of the chunk's set: a
+    // byte read, where a set's test walks its gaps, and `waits` walks every chunk once a LOD and module.
     static bool stalls(UnitStanding at) {
-        return (at == UnitStanding::Unlisted) || (at == UnitStanding::Listed) || (at == UnitStanding::Staged);
+        return (at != UnitStanding::Published) && (at != UnitStanding::Absent);
     }
 
-    // Whether the published unit of `moduleIndex` at `chunk` is in the plans: its chunk states a LOD and no chunk held
-    // (`numChunksHeld`) whose set, as the rig's entry holds the sets (`held`), holds every LOD of its set stalls. No chunk
-    // id is compared for order.
-    bool runs(std::uint32_t chunk, std::uint32_t moduleIndex, const ChunkSets& held, std::uint32_t numModules) const {
+    // Whether the unit of `moduleIndex` at kSingletonUnitId stalls: it holds back every LOD its module's chunks are active
+    // at, both in what runs (`runs`) and in what waits (`waits`).
+    bool singletonStalls(std::uint32_t moduleIndex, std::uint32_t numModules) const {
+        return stalls(standing(kSingletonUnitId, moduleIndex, numModules));
+    }
+
+    // Whether the published unit of `moduleIndex` at `chunk` is in the plans: its chunk states a LOD, its module's unit at
+    // kSingletonUnitId does not stall, and no chunk held (`numChunksHeld`) whose set, as the rig's entry holds the sets
+    // (`held`), holds every LOD of its set stalls. No chunk id is compared for order.
+    bool runs(n2io::UnitId chunk, std::uint32_t moduleIndex, const ChunkSets& held, std::uint32_t numModules) const {
         const dna3::LODSet own = held.setAt(chunk);
-        if (!holdsALOD(own)) {
+        if (!holdsALOD(own) || singletonStalls(moduleIndex, numModules)) {
             return false;
         }
         const std::uint32_t numHolders = std::min(numChunksHeld(numModules), held.numChunks());
@@ -134,17 +151,23 @@ struct FragmentCompilations {
         return true;
     }
 
-    // Whether a unit of `moduleIndex` at a chunk whose set holds the own LOD `lod`, among the chunks held, stalls: a chunk
-    // the fragment does not stand Absent waits, listed or not, and one whose gap holds `lod` does not. A published
-    // unit that does not run (`runs`) needs no clause of its own: the chunk that holds it back holds `lod` too.
+    // Whether a unit of `moduleIndex` at a chunk whose set holds the own LOD `lod`, among the chunks held, stalls, or
+    // its unit at kSingletonUnitId does where such a chunk's unit is not Absent: a unit the fragment does not stand
+    // Absent waits, listed or not, and a chunk whose gap holds `lod` does not. A published unit that does not run
+    // (`runs`) needs no clause of its own: the unit that holds it back holds `lod` too.
     bool waits(std::uint32_t lod, std::uint32_t moduleIndex, const ChunkSets& held, std::uint32_t numModules) const {
         const std::uint32_t numChunks = std::min(numChunksHeld(numModules), held.numChunks());
+        bool active = false;
         for (std::uint32_t chunk = 0u; chunk < numChunks; ++chunk) {
-            if (stalls(standing(chunk, moduleIndex, numModules)) && held.setAt(chunk).activeAt(lod)) {
-                return true;
+            const UnitStanding at = standing(chunk, moduleIndex, numModules);
+            if ((at != UnitStanding::Absent) && held.setAt(chunk).activeAt(lod)) {
+                if (stalls(at)) {
+                    return true;
+                }
+                active = true;
             }
         }
-        return false;
+        return active && singletonStalls(moduleIndex, numModules);
     }
 };
 
@@ -386,6 +409,12 @@ struct EvaluationPlan::Impl {
     bool writtenByModule(AddressSpace addressSpace, Slot slot) const {
         return ((moduleWritten[spaceIndex(addressSpace)][static_cast<std::size_t>(slot) >> 6u] >> (slot & 63u)) & 1u) != 0u;
     }
+};
+
+// The Content check's dump: RigLogic::dump(Fragment*) of `rig` writing into `fragment`, a twin of `source`, the fragment
+// the rig was made of, what it writes into `source`.
+struct RigLogicAccess {
+    static Result dump(const RigLogic& rig, const Fragment& source, Fragment* fragment);
 };
 
 // A plan's tables, which their tests read without a rig of their own.

@@ -68,7 +68,7 @@ struct ConstraintsSource {
 ConstraintsTransform identityTransform();
 
 // A stored rotation record as the unit quaternion of its direction at any finite scale; a record with no direction
-// (all zero, or a non-finite component) is the identity.
+// (all zero) is the identity.
 tdm::fquat unitQuaternionOf(const tdm::fvec4& r);
 
 // The columns of a jointIdTable unit a hierarchy joint is read from, viewed once for every joint read of the unit

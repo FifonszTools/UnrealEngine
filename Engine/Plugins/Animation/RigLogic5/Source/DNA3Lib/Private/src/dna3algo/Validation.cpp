@@ -974,7 +974,7 @@ IssueSink::~IssueSink() = default;
 
 ValidationScope::~ValidationScope() = default;
 
-namespace {
+namespace impl {
 
 // A listed type with the schema's verdict on it, read once at
 // construction: the version the schema declares it Singleton at, or
@@ -986,8 +986,12 @@ struct ListedUnitType {
     std::uint32_t singletonVersion;
 };
 
+}  // namespace impl
+
+namespace {
+
 struct SingletonCensus : n2io::SchemaVisitor {
-    pma::Vector<ListedUnitType>* listed;
+    pma::Vector<impl::ListedUnitType>* listed;
 
     void onUnitBegin(const n2io::UnitMetadata& metadata) override {
         if ((metadata.flags & n2io::flags::Partitioned) != 0u) {
@@ -1004,7 +1008,7 @@ struct SingletonCensus : n2io::SchemaVisitor {
 }  // namespace
 
 struct UnitTypeScope::Impl {
-    pma::Vector<ListedUnitType> types;
+    pma::Vector<impl::ListedUnitType> types;
     pma::Vector<std::uint32_t> lods;
     bool lodsListed;
 
@@ -1012,19 +1016,19 @@ struct UnitTypeScope::Impl {
          av::ArrayView<const std::uint32_t> lods_,
          bool lodsListed_,
          dna3::MemoryResource* memRes) :
-        types{pma::PolyAllocator<ListedUnitType>{memRes}},
+        types{pma::PolyAllocator<impl::ListedUnitType>{memRes}},
         lods{lods_.begin(), lods_.end(), pma::PolyAllocator<std::uint32_t>{memRes}},
         lodsListed{lodsListed_} {
         types.reserve(types_.size());
         for (const auto type : types_) {
-            types.push_back(ListedUnitType{type, kNoSingletonVersion});
+            types.push_back(impl::ListedUnitType{type, impl::kNoSingletonVersion});
         }
         SingletonCensus census;
         census.listed = &types;
         N2IO_UNUSED(dna3::introspect(&census));
     }
 
-    const ListedUnitType* find(n2io::UnitType type) const {
+    const impl::ListedUnitType* find(n2io::UnitType type) const {
         for (const auto& entry : types) {
             if (entry.type == type) {
                 return &entry;
@@ -1035,7 +1039,7 @@ struct UnitTypeScope::Impl {
 
     // Whether a unit of (type, version) at an id first..last is in scope.
     bool holds(n2io::UnitType type, n2io::VersionType version, n2io::UnitId first, n2io::UnitId last) const {
-        const ListedUnitType* listed = find(type);
+        const impl::ListedUnitType* listed = find(type);
         if (listed == nullptr) {
             return false;
         }

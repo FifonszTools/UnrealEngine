@@ -94,6 +94,8 @@ struct RL5MODULE_API FRL5SharedRigsTestSeam
 	// The locked image the residency's ended task hands back, read ahead of the take: an ended task's result is the game
 	// thread's. Between a task behind a fetch and its take no other locked image is to be had.
 	static const FDNA3LockedImage& GetLockedOfTheEndedTask(FRL5Residency& Residency);
+	// The arrival the residency's ended task hands back, read as its locked image is; null for a task of no arrival.
+	static const FRL5Arrival* GetArrivalOfTheEndedTask(FRL5Residency& Residency);
 	// The bound node's mapping replaced by a copy whose first written joint at its rig LOD has every slot at Slot, its pose
 	// stale: a mapping no rig of Slot or fewer Transform slots lays out, the one state the cached pose's guard refuses.
 	// False for a node holding no such joint.

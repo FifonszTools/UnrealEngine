@@ -23,8 +23,8 @@ namespace rl5 {
 namespace format {
 
 // One ML compute unit's tables as its compile left them, one array a table of rl5::MLCompiledTables in the order of its
-// block, the network values as the values of the compile's storage type, the kept block as its three tables; then whether
-// the unit keeps them, a fact of the fragment's finer ids its tables do not state (a unit that keeps may keep none).
+// block, the network values as the values of the compile's storage type; then whether the unit keeps its operations, a
+// fact of the fragment's finer ids its tables do not state (a unit that keeps may keep none).
 struct CompiledMLUnit : n2io::UnitDef<units::compiledML, n2io::rev(1, 0), n2io::rev(3, 0), n2io::Partitioned, n2io::Derived> {
     static constexpr const char* unitLabel() {
         return "compiledML";
@@ -35,6 +35,7 @@ struct CompiledMLUnit : n2io::UnitDef<units::compiledML, n2io::rev(1, 0), n2io::
     n2io::Array<float> values;
     n2io::Array<std::uint16_t> halfValues;
     n2io::Array<MLOperationLists> producedOperations;
+    n2io::Array<n2io::PersistentId> producedLists;
     n2io::Array<MLTransformScatter> transformScatters;
     n2io::Array<MLOperation> operations;
     n2io::Array<MLChunk> chunks;
@@ -48,8 +49,6 @@ struct CompiledMLUnit : n2io::UnitDef<units::compiledML, n2io::rev(1, 0), n2io::
     n2io::Array<float> activationParams;
     n2io::Array<Slot> maskSlots;
     n2io::Array<Slot> gatherSlots;
-    n2io::Array<Slot> producedInputs;
-    n2io::Array<Slot> producedRegions;
     std::uint32_t keeps;  // MLComputeUnit::keeps, 0 or 1
     std::uint32_t tailPadding;
 
@@ -57,7 +56,7 @@ struct CompiledMLUnit : n2io::UnitDef<units::compiledML, n2io::rev(1, 0), n2io::
                                            n2io::Dependency<CompiledMetadataUnit, n2io::Singular>>;
 };
 
-static_assert(sizeof(CompiledMLUnit) == 328u && alignof(CompiledMLUnit) == 8u, "the compiled ML unit is laid as it is");
+static_assert(sizeof(CompiledMLUnit) == 312u && alignof(CompiledMLUnit) == 8u, "the compiled ML unit is laid as it is");
 
 }  // namespace format
 
@@ -606,6 +605,12 @@ struct Reflect<rl5::format::CompiledMLUnit> {
             return "producedOperations";
         }
     };
+    struct ProducedLists : Field<Unit, decltype(Unit::producedLists), &Unit::producedLists> {
+        static const std::size_t kOffset = offsetof(Unit, producedLists);
+        static constexpr const char* name() {
+            return "producedLists";
+        }
+    };
     struct TransformScatters : Field<Unit, decltype(Unit::transformScatters), &Unit::transformScatters> {
         static const std::size_t kOffset = offsetof(Unit, transformScatters);
         static constexpr const char* name() {
@@ -685,20 +690,6 @@ struct Reflect<rl5::format::CompiledMLUnit> {
             return "gatherSlots";
         }
     };
-    struct ProducedInputs : Field<Unit, decltype(Unit::producedInputs), &Unit::producedInputs>,
-                            rl5::format::SlotsOf<rl5::AddressSpace::Control> {
-        static const std::size_t kOffset = offsetof(Unit, producedInputs);
-        static constexpr const char* name() {
-            return "producedInputs";
-        }
-    };
-    struct ProducedRegions : Field<Unit, decltype(Unit::producedRegions), &Unit::producedRegions>,
-                             rl5::format::SlotsOf<rl5::AddressSpace::Mask> {
-        static const std::size_t kOffset = offsetof(Unit, producedRegions);
-        static constexpr const char* name() {
-            return "producedRegions";
-        }
-    };
     struct Keeps : Field<Unit, decltype(Unit::keeps), &Unit::keeps> {
         static const std::size_t kOffset = offsetof(Unit, keeps);
         static constexpr const char* name() {
@@ -716,6 +707,7 @@ struct Reflect<rl5::format::CompiledMLUnit> {
                                       Values,
                                       HalfValues,
                                       ProducedOperations,
+                                      ProducedLists,
                                       TransformScatters,
                                       Operations,
                                       Chunks,
@@ -729,8 +721,6 @@ struct Reflect<rl5::format::CompiledMLUnit> {
                                       ActivationParams,
                                       MaskSlots,
                                       GatherSlots,
-                                      ProducedInputs,
-                                      ProducedRegions,
                                       Keeps,
                                       TailPadding>;
 };

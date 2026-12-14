@@ -38,14 +38,14 @@ std::uint32_t aheadRowsOf(Extent dimensions, std::uint32_t blockHeight);
 // every value is written once. Inside a set's target region it calls TWriter, whose type carries the set, and
 // out-of-line functions of baseline translation units, never an inline function shared with baseline code: that is one
 // symbol over units of different sets, the linker keeping any set's copy for every caller.
-template<typename TWriter, typename T>
-void layOutBlocks(T* values, const float* rowMajor, Extent dimensions) {
+template<typename TWriter, typename T, typename TSource>
+void layOutBlocks(T* values, const TSource* rowMajor, Extent dimensions) {
     const std::uint32_t aheadRows = aheadRowsOf(dimensions, TWriter::blockHeight());
     T* chunk = values + TWriter::optimize(values, rowMajor, Extent{aheadRows, dimensions.cols}, dimensions.cols);
     if (aheadRows == dimensions.rows) {
         return;
     }
-    const float* const interleaved = rowMajor + static_cast<std::size_t>(aheadRows) * dimensions.cols;
+    const TSource* const interleaved = rowMajor + static_cast<std::size_t>(aheadRows) * dimensions.cols;
     const std::uint32_t interleavedRows = dimensions.rows - aheadRows;
     for (std::uint32_t first = 0u; first < dimensions.cols; first += 4u) {
         const std::uint32_t left = dimensions.cols - first;
@@ -53,6 +53,35 @@ void layOutBlocks(T* values, const float* rowMajor, Extent dimensions) {
         chunk += TWriter::optimize(chunk, interleaved + first, inChunk, dimensions.cols);
     }
 }
+
+// The order a block writer lays `dimensions` row-major values in (Optimizer<TFVec, blockHeight, padTo, stride>):
+// per block and column its rows, `stride` passes of every stride-th row, a last block short of `blockHeight` padded
+// to `padTo` rows a column.
+struct BlockShape {
+    Extent dimensions;
+    std::uint32_t blockHeight;
+    std::uint32_t padTo;
+    std::uint32_t stride;
+};
+
+// Row-major values at `values`, `rowStride` apart a row.
+template<typename T>
+struct RowMajorView {
+    T* values;
+    std::uint32_t rowStride;
+};
+
+// The inverse of the writer of `shape`: each value it lays at `values` into its row-major place in `rowMajor`, a pad
+// read by none; the values the writer lays, pads included. A reader of a block layout at run-time heights, so a unit
+// laid at any height a set lays is read by every set's restore. Defined for float and std::uint16_t.
+template<typename T>
+std::uint32_t readBlockOrder(const T* values, const BlockShape& shape, RowMajorView<T> rowMajor);
+
+// The inverse of layOutBlocks at the writer of `shape`: a Linear group's `shape.dimensions` values laid at `values` (its
+// walked columns: the rows aheadRowsOf names in block order, then each four columns' interleaved block) into `rowMajor`.
+// Defined for float and std::uint16_t.
+template<typename T>
+void rowMajorOf(const T* values, const BlockShape& shape, RowMajorView<T> rowMajor);
 
 }  // namespace linear
 

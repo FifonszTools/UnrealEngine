@@ -37,6 +37,7 @@
 #include <cmath>
 #include <cstring>
 #include <functional>
+#include <limits>
 
 namespace dna3algo {
 
@@ -2925,14 +2926,16 @@ Result Compact::run(PassContext* context) {
 namespace {
 
 // The threshold of a row's attribute family; false for a tag of no family.
+// QuaternionW's is the largest float: a w cell is live only when non-finite.
 bool thresholdOf(const DeltaPruningThresholds& thresholds, dna3::JointAttribute attribute, float& threshold) {
     if (attribute < dna3::JointAttribute::TranslationX || attribute > dna3::JointAttribute::ScaleZ) {
         return false;
     }
     const auto family = impl::familyOf(attribute);
-    threshold = family == impl::kTranslationFamily ? thresholds.translation
-                : family == impl::kScaleFamily     ? thresholds.scale
-                                                   : thresholds.rotation;
+    threshold = attribute == dna3::JointAttribute::QuaternionW ? std::numeric_limits<float>::max()
+                : family == impl::kTranslationFamily           ? thresholds.translation
+                : family == impl::kScaleFamily                 ? thresholds.scale
+                                                               : thresholds.rotation;
     return true;
 }
 
@@ -3041,42 +3044,61 @@ bool restoreShrunk(dna3::Fragment& fragment,
 }
 
 // The rows and columns of one block the thresholds keep, in order;
-// `liveColumn` is the scratch of that check.
+// `liveRow`, `liveColumn` and `liveJoints` (the joints a live QuaternionX..Z
+// row names, in idLess order) are the scratch of that check.
 struct KeptCells {
     pma::Vector<LengthType> rows;
     pma::Vector<LengthType> columns;
+    pma::Vector<std::uint8_t> liveRow;
     pma::Vector<std::uint8_t> liveColumn;
+    pma::Vector<PersistentId> liveJoints;
 
     explicit KeptCells(const pma::PolyAllocator<char>& alloc) :
         rows{impl::makeVec<LengthType>(alloc)},
         columns{impl::makeVec<LengthType>(alloc)},
-        liveColumn{impl::makeVec<std::uint8_t>(alloc)} {
+        liveRow{impl::makeVec<std::uint8_t>(alloc)},
+        liveColumn{impl::makeVec<std::uint8_t>(alloc)},
+        liveJoints{impl::makeVec<PersistentId>(alloc)} {
     }
 };
 
-// One block of a checked fragment checked into `kept`; false when a row or a
-// column of it is dead.
-bool keepsEveryCell(const n2io::Proxy<const dna3::DeltaBlock>& block, const DeltaPruningThresholds& thresholds, KeptCells& kept) {
-    const auto attributes = block.attributes();
-    const auto deltas = block.deltas();
-    const auto numRows = attributes.length();
-    const auto width = block.controlIds().length();
-    kept.rows.clear();
-    kept.columns.clear();
+// One block's row arrays and matrix, each fetched once.
+struct BlockCells {
+    n2io::Buffer<const PersistentId> jointIds;
+    n2io::Buffer<const dna3::JointAttribute> attributes;
+    n2io::Buffer<const float> deltas;
+    LengthType width;
+
+    explicit BlockCells(const n2io::Proxy<const dna3::DeltaBlock>& block) :
+        jointIds{block.jointIds()},
+        attributes{block.attributes()},
+        deltas{block.deltas()},
+        width{block.controlIds().length()} {
+    }
+};
+
+// The cells of one block judged into `kept`: each row's liveness, the kept
+// columns and the live quaternion joints.
+void judgeCells(const BlockCells& block, const DeltaPruningThresholds& thresholds, KeptCells& kept) {
+    const auto numRows = block.attributes.length();
+    const auto width = block.width;
     N2IO_IGNORE_USELESS_CAST_PUSH
+    kept.liveRow.assign(static_cast<std::size_t>(numRows), 0u);
     kept.liveColumn.assign(static_cast<std::size_t>(width), 0u);
+    kept.liveJoints.clear();
+    kept.columns.clear();
     for (LengthType r = 0; r < numRows; ++r) {
+        const auto attribute = block.attributes[r];
         float threshold = 0.0f;
-        N2IO_UNUSED(thresholdOf(thresholds, attributes[r], threshold));
-        bool liveRow = false;
+        N2IO_UNUSED(thresholdOf(thresholds, attribute, threshold));
         for (LengthType c = 0; c < width; ++c) {
-            if (liveCell(deltas[r * width + c], threshold)) {
-                liveRow = true;
+            if (liveCell(block.deltas[r * width + c], threshold)) {
+                kept.liveRow[static_cast<std::size_t>(r)] = 1u;
                 kept.liveColumn[static_cast<std::size_t>(c)] = 1u;
             }
         }
-        if (liveRow) {
-            kept.rows.push_back(r);
+        if (kept.liveRow[static_cast<std::size_t>(r)] != 0u && impl::familyOf(attribute) == impl::kQuaternionFamily) {
+            kept.liveJoints.push_back(block.jointIds[r]);
         }
     }
     for (LengthType c = 0; c < width; ++c) {
@@ -3085,10 +3107,47 @@ bool keepsEveryCell(const n2io::Proxy<const dna3::DeltaBlock>& block, const Delt
         }
     }
     N2IO_IGNORE_USELESS_CAST_POP
-    return kept.rows.size() == numRows && kept.columns.size() == width;
+    std::sort(kept.liveJoints.begin(), kept.liveJoints.end(), impl::idLess);
 }
 
-// The blocks of one checked fragment holding a dead row or column, over
+// Whether row `r` of a judged block stays. The zero test of an x, y or z
+// row reads the kept columns alone: a row kept is then live or non-zero in
+// a column a second run keeps, so the prune is idempotent.
+bool keepsRow(const BlockCells& block, const KeptCells& kept, LengthType r) {
+    const auto attribute = block.attributes[r];
+    N2IO_IGNORE_USELESS_CAST_PUSH
+    const bool live = kept.liveRow[static_cast<std::size_t>(r)] != 0u;
+    N2IO_IGNORE_USELESS_CAST_POP
+    if (impl::familyOf(attribute) != impl::kQuaternionFamily) {
+        return live;
+    }
+    if (!std::binary_search(kept.liveJoints.begin(), kept.liveJoints.end(), block.jointIds[r], impl::idLess)) {
+        return false;
+    }
+    if (live || attribute == dna3::JointAttribute::QuaternionW) {
+        return true;
+    }
+    return std::any_of(kept.columns.begin(), kept.columns.end(), [&](LengthType c) {
+        return block.deltas[r * block.width + c] != 0.0f;
+    });
+}
+
+// One block of a checked fragment checked into `kept`; false when the
+// thresholds erase a row or a column of it.
+bool keepsEveryCell(const n2io::Proxy<const dna3::DeltaBlock>& block, const DeltaPruningThresholds& thresholds, KeptCells& kept) {
+    const BlockCells cells{block};
+    const auto numRows = cells.attributes.length();
+    judgeCells(cells, thresholds, kept);
+    kept.rows.clear();
+    for (LengthType r = 0; r < numRows; ++r) {
+        if (keepsRow(cells, kept, r)) {
+            kept.rows.push_back(r);
+        }
+    }
+    return kept.rows.size() == numRows && kept.columns.size() == cells.width;
+}
+
+// The blocks of one checked fragment losing a row or a column, over
 // every loaded unit in order, each handed to `onBlock(unit, block index,
 // kept)`: the walk the prune rewrites through, and asks a fragment it may
 // not write with. A verdict of `onBlock` that is not Ok ends the walk and
@@ -3116,7 +3175,7 @@ Status forEachPrunedBlock(const dna3::Fragment& frozen,
 }
 
 // One checked fragment's prune, block by block over every loaded unit: a
-// block with a dead row or column is rewritten ONCE - its kept rows and
+// block losing a row or a column is rewritten ONCE - its kept rows and
 // columns gathered into scratch, its four columns resized without
 // propagation (the block transits an inconsistent shape and ends
 // consistent) and written back. A per-row erase would memmove the image

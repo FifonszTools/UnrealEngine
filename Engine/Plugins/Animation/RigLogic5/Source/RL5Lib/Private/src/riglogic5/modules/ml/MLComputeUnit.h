@@ -400,8 +400,7 @@ struct MLCompiledTables {
 
     ArrayView<MLValueLine> values;                    // every network's
     MLOperationUnit produced;                         // where the unit keeps: the operations as a finer compile and a
-                                                      // finer reserve read them, its lists laid behind `gatherSlots`:
-                                                      // the block's arrays fall in alignment
+                                                      // finer reserve read them
     ArrayView<MLTransformScatter> transformScatters;  // one per TransformScatter operation
     ArrayView<MLOperation> operations;                // the imports' records, then every chunk's operations
     ArrayView<MLChunk> chunks;                        // the Prepare chunk, then one per item
@@ -447,6 +446,10 @@ struct Bounds {
 };
 
 Bounds bounded(const MLCompiledTables& tables, FloatingPointType valueType, Slot rotationSpan, MemoryResource* memRes);
+
+// Whether `networks` take lines of `valueType` back to back from the first and end inside the `numLines` a unit holds:
+// lines past theirs are ones no network reads, as a cook in that type may hold them.
+bool networkLinesInside(ConstArrayView<MLNetwork> networks, FloatingPointType valueType, std::size_t numLines);
 
 // Whether `scatter` is laid joint-major, what MLKernels::scatterJoints writes: the rig's rotation spans a quaternion's
 // four slots, every group a quaternion record of four consecutive sources s .. s + 3 with s at least 3, its three

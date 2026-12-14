@@ -5,6 +5,7 @@
 
 #include "riglogic5/compiledunits/CompiledMetadataCheck.h"
 #include "riglogic5/compiledunits/CompiledUnitWriter.h"
+#include "riglogic5/riglogic/Plan.h"
 #include "riglogic5/riglogic/RigLogic.h"
 #include "riglogic5/sources/IdTables.h"
 #include "riglogic5/sources/ResidentUnits.h"
@@ -58,6 +59,16 @@ bool prunedAsRun(const format::CompiledMetadataUnit& unit, const Configuration& 
     return (unit.translationPruningThreshold == config.translationPruningThreshold) &&
            (unit.rotationPruningThreshold == config.rotationPruningThreshold) &&
            (unit.scalePruningThreshold == config.scalePruningThreshold);
+}
+
+// The ids `view` lists unitless of a module of `instances`: each a claim a dump decides at the thresholds `view` records
+// alone.
+std::size_t numRegisteredUnitlessIds(const CompiledMetadataView& view, ConstArrayView<ModuleInstance> instances) {
+    std::size_t numIds = 0u;
+    for (const format::CompiledUnitlessId& unitless : view.unitlessIds) {
+        numIds += (compiledModuleOf(instances, unitless.compiledUnitType) != nullptr) ? 1u : 0u;
+    }
+    return numIds;
 }
 
 // The bytes the manifest entry `entry` of `image`, a Ready unit, names.
@@ -170,7 +181,7 @@ Result checkCompiledContent(const DNA& dna,
         // A dump the rig refuses writes no unit the image's could equal. A fragment whose metadata is not read leaves
         // each of its compiled units uncompared.
         if (read && (!copyLODSets(*fragment, twin.get()) || (twin->clean().status != dna3::Status::Ok) ||
-                     (rig->dump(twin.get()).status != Status::Ok))) {
+                     (RigLogicAccess::dump(*rig, *fragment, twin.get()).status != Status::Ok))) {
             return compiledUnitRefused(CompilationStatus::Content);
         }
         const n2io::ResidentImage* image = dna3::ext::image(fragment);
@@ -198,7 +209,7 @@ Result checkCompiledContent(const DNA& dna,
             }
         }
         // The other side: a unit the dump writes that the image lists none of is uncompared, and a finding where the
-        // image lists its id unitless.
+        // image lists its id unitless; uncompared, that id is counted once, among the unitless ids below.
         for (n2io::LengthType i = 0u; i < twinTable->indices.length(); ++i) {
             const n2io::Index& entry = twinTable->indices[i];
             if ((compiledModuleOf(instances, entry.type) == nullptr) ||
@@ -206,11 +217,13 @@ Result checkCompiledContent(const DNA& dna,
                  nullptr)) {
                 continue;
             }
-            if (compared && listsUnitless(view, entry.type, entry.id)) {
+            const bool unitless = listsUnitless(view, entry.type, entry.id);
+            if (compared && unitless) {
                 return compiledUnitRefused(CompilationStatus::Content);
             }
-            ++uncompared;
+            uncompared += unitless ? 0u : 1u;
         }
+        uncompared += (read && !compared) ? numRegisteredUnitlessIds(view, instances) : 0u;
     }
     return Result{Status::Ok, uncompared};
 }

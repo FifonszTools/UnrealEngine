@@ -37,7 +37,7 @@ public:
 	virtual void Serialize(FArchive& Ar) override;
 	// A cook's PreSave of the mesh's package for a target, where this is a skeletal mesh's: the image extension's cooked
 	// mesh data of DNA3Asset for the mesh, through the derived data cache under GetMeshDataCookKey, behind
-	// ValidateCookedMeshData: what the target's cook Serialize writes. A built one that check refuses is not written:
+	// ValidateCookedMeshData, all three of the one ReadMeshDataInputs: what the target's cook Serialize writes. A built one that check refuses is not written:
 	// one Warning.
 	virtual void PreSave(FObjectPreSaveContext SaveContext) override;
 #if WITH_EDITOR

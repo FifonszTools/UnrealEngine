@@ -457,11 +457,11 @@ Result declareSolverPorts(const RBFSource& source,
 }
 
 // The chunk's solvers writer before reader: a solver follows every solver of the chunk whose pose control a
-// multiplier of its reads (`edges`, reader then writer per pair), the ordinal order otherwise; where every solver
-// left waits on a writer left, a ring of readers, the first of them in ordinal order that another one left reads
-// runs ahead of its writer, the others following theirs. `ordered` and `placed` are the caller's scratch, `placed`
-// a byte a solver, zero on entry and on return.
-void orderWritersFirst(ConstArrayView<std::uint32_t> edges,
+// multiplier of its reads (`edges`, reader then writer per pair), the ordinal order otherwise. False where a pass
+// places no solver: the multipliers form a ring (RBFSolverDependencyCycle, a solver multiplied by its own pose control
+// a ring of one), which no order serves. `ordered` and `placed` are the caller's scratch, `placed` a byte a solver,
+// zero on entry and on return.
+bool orderWritersFirst(ConstArrayView<std::uint32_t> edges,
                        ConstArrayView<std::uint32_t> chunkOfSolver,
                        std::uint32_t chunk,
                        Vector<std::uint32_t>* members,
@@ -469,8 +469,9 @@ void orderWritersFirst(ConstArrayView<std::uint32_t> edges,
                        Vector<std::uint8_t>* placedScratch) {
     Vector<std::uint8_t>& placed = *placedScratch;
     ordered->clear();
-    while (ordered->size() < members->size()) {
-        bool progressed = false;
+    bool progressed = true;
+    while (progressed && (ordered->size() < members->size())) {
+        progressed = false;
         for (const std::uint32_t s : *members) {
             if (placed[s] != 0u) {
                 continue;
@@ -478,7 +479,7 @@ void orderWritersFirst(ConstArrayView<std::uint32_t> edges,
             bool ready = true;
             for (std::size_t e = 0ul; ready && (e < edges.size()); e += 2ul) {
                 const std::uint32_t writer = edges[e + 1ul];
-                ready = (edges[e] != s) || (writer == s) || (chunkOfSolver[writer] != chunk) || (placed[writer] != 0u);
+                ready = (edges[e] != s) || (chunkOfSolver[writer] != chunk) || (placed[writer] != 0u);
             }
             if (ready) {
                 ordered->push_back(s);
@@ -486,35 +487,21 @@ void orderWritersFirst(ConstArrayView<std::uint32_t> edges,
                 progressed = true;
             }
         }
-        if (progressed) {
-            continue;
-        }
-        // Every unplaced member waits on an unplaced writer: the first one another unplaced member reads is placed,
-        // a member of the ring or a reader of it that is read in turn, never a reader nothing reads.
-        for (const std::uint32_t s : *members) {
-            bool read = false;
-            for (std::size_t e = 0ul; !read && (e < edges.size()); e += 2ul) {
-                const std::uint32_t reader = edges[e];
-                read = (edges[e + 1ul] == s) && (reader != s) && (chunkOfSolver[reader] == chunk) && (placed[reader] == 0u);
-            }
-            if ((placed[s] == 0u) && read) {
-                ordered->push_back(s);
-                placed[s] = 1u;
-                break;
-            }
-        }
     }
     for (const std::uint32_t s : *members) {
         placed[s] = 0u;
     }
     std::copy(ordered->begin(), ordered->end(), members->begin());
+    return progressed;
 }
 
 // The unit's chunks, each serving every LOD of it: its Prepare chunk, then one per component of its solvers, a
-// component the solvers chained by a multiplier reading another's pose control or writing one pose control, so
-// no chunk reads or writes what another writes. A rotation two chunks convert stands in both chunks' lists: each
-// converts it for itself. A solver's conversions are given their entries among the unit's rotations.
-void cutChunks(const RBFSource& source,
+// component the solvers chained by a multiplier reading another's pose control, so no chunk reads what another
+// writes; two solvers of two chunks writing one pose control (RBFSolverOutputDuplicate) are two writers of one Control
+// slot, which the plan refuses. A rotation two chunks convert stands in both chunks' lists: each converts it for itself.
+// A solver's conversions are given their entries among the unit's rotations. False where a chunk's solvers have no
+// order (orderWritersFirst).
+bool cutChunks(const RBFSource& source,
                const UnitObjects& objects,
                ConstArrayView<std::uint32_t> edges,
                Components* components,
@@ -553,7 +540,9 @@ void cutChunks(const RBFSource& source,
                 chunkOfSolver[s] = index;
             }
         }
-        orderWritersFirst(edges, ConstArrayView<std::uint32_t>{chunkOfSolver}, index, &members, &ordered, &placed);
+        if (!orderWritersFirst(edges, ConstArrayView<std::uint32_t>{chunkOfSolver}, index, &members, &ordered, &placed)) {
+            return false;
+        }
         for (const std::uint32_t s : members) {
             const RBFSolver& solver = lists->solvers[s];
             lists->chunkSolvers.push_back(s);
@@ -571,6 +560,7 @@ void cutChunks(const RBFSource& source,
         chunk.numRotations = endOf(lists->chunkRotations) - chunk.rotationsFirst;
         lists->chunks.push_back(chunk);
     }
+    return true;
 }
 
 // Whether the solver's kernels convert between the rotation families per frame: a driver of the other family than the
@@ -680,7 +670,12 @@ void RBFComputeModule::destroyState(ComputeState* state, MemoryResource* memRes)
 constexpr UnitType kRBFUnitTypes[] = {dna3::units::rbfSolverIdTable, dna3::units::rbfPoseIdTable};
 
 ModuleMetadata RBFComputeModule::metadata() const {
-    return ModuleMetadata{ConstArrayView<UnitType>{kRBFUnitTypes, 2ul}, units::compiledRBF, 1u, 0u};
+    return ModuleMetadata{ConstArrayView<UnitType>{kRBFUnitTypes, 2ul},
+                          units::compiledRBF,
+                          1u,
+                          0u,
+                          ConstArrayView<UnitType>{},
+                          UnitType{}};
 }
 
 namespace {
@@ -764,14 +759,6 @@ Result compileTables(CompileContext* context,
     Components components{numSolvers, memRes};
     Vector<std::uint32_t> edges{memRes};
     for (std::uint32_t s = 0u; s < numSolvers; ++s) {
-        // Solvers writing one pose control share a chunk, the later one's sum the control's value.
-        const RBFSolver& solver = lists.solvers[s];
-        for (std::uint32_t p = solver.posesFirst; p < solver.posesFirst + solver.numPoses; ++p) {
-            const RBFPose& pose = lists.solverPoses[p];
-            for (std::uint32_t o = pose.outputOffset; o < pose.outputOffset + pose.numOutputs; ++o) {
-                components.unite(s, objects.writerOf[lists.poseOutputs[o]]);
-            }
-        }
         for (const PersistentId control : source.solvers[s].poseInputs) {
             const std::uint16_t position = objects.outputs.positionOf(control);
             if (position == kNoPosition) {
@@ -779,16 +766,16 @@ Result compileTables(CompileContext* context,
             }
             const std::uint32_t writer = objects.writerOf[position];
             components.unite(s, writer);
-            if (writer != s) {
-                edges.push_back(s);
-                edges.push_back(writer);
-            }
+            edges.push_back(s);
+            edges.push_back(writer);
         }
     }
     unit.numLODs = context->metadata().numLODs;
     // The chunks list every solver once, each at every LOD the unit's chunk states.
     lists.chunkSolvers.reserve(std::size_t{numSolvers});
-    cutChunks(source, objects, ConstArrayView<std::uint32_t>{edges}, &components, &lists, memRes);
+    if (!cutChunks(source, objects, ConstArrayView<std::uint32_t>{edges}, &components, &lists, memRes)) {
+        return Status::ModuleRefused;
+    }
     ChunkDeclarations declared{memRes};
     declared.outputChunk.assign(lists.outputSlots.size(), kNoChunk);
     for (std::uint32_t k = 0u; k < lists.chunks.size(); ++k) {
@@ -949,8 +936,7 @@ Result RBFComputeModule::restore(CompileContext* context, ComputeUnit* unit) con
     using Unit = format::CompiledRBFUnit;
     impl::CompiledArrays arrays;
     using Fields = n2io::Reflect<Unit>;
-    if (!impl::readCompiledArrays<Unit>(impl::compiledUnitBytes<Unit>(fragment, unitId), &arrays) ||
-        (arrays.length != impl::CompiledArraysOf<Unit>::kArrays)) {
+    if (!impl::readCompiledArrays<Unit>(impl::compiledUnitBytes<Unit>(fragment, unitId), &arrays)) {
         return refused;
     }
     const std::uint32_t keptPoses = arrays.lengthOf<Unit, Fields::Poses>();

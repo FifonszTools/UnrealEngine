@@ -26,8 +26,11 @@ namespace UE::RL5Module::MeshNamesTests
 {
 	using namespace UE::RL5Module::Tests;
 
-	// The record's fixed head: the form byte, the two digests, the number of LODs and the five defined numbers.
-	constexpr int32 HeadBytes = 1 + 8 + 8 + 4 + 5 * 4;
+	// Where the record's payload begins: behind the form byte, the two keys, the number of LODs and the payload's digest.
+	constexpr int32 PayloadAt = 1 + 8 + 8 + 4 + 8;
+
+	// The record's fixed head: the payload's start and the five defined numbers.
+	constexpr int32 HeadBytes = PayloadAt + 5 * 4;
 
 	// Where each list of a record begins: the offset of its count.
 	struct FRecordLayout
@@ -57,6 +60,16 @@ namespace UE::RL5Module::MeshNamesTests
 		for (int32 Index = 0; Index < 4; ++Index)
 		{
 			Bytes[At + Index] = static_cast<uint8>(Value >> (8 * Index));
+		}
+	}
+
+	// The payload's digest written again over the bytes as they are: a change behind it reaches the bounds it is made for.
+	void Reseal(TArray<uint8>& Bytes)
+	{
+		const uint64 Digest = UE::RL5Module::Private::RecordPayloadDigestOf(TConstArrayView<uint8>(Bytes).RightChop(PayloadAt));
+		for (int32 Index = 0; Index < 8; ++Index)
+		{
+			Bytes[PayloadAt - 8 + Index] = static_cast<uint8>(Digest >> (8 * Index));
 		}
 	}
 
@@ -274,11 +287,13 @@ bool FRL5MeshNamesARecordParsesToTheNamesResolveMade::RunTest(const FString& Par
 }
 
 // A record is refused, by the refusal that names why and with nothing else changed: Malformed at every prefix of its
-// bytes, Form at every other form byte, RigKey under another rig key or number of LODs, MeshKey under another mesh key;
-// Malformed with a byte left over, with a bone, a morph target and a pair mesh index
-// each at its length, with a None morph target, pair meshes out of order, a count past the bytes, a curve of no text,
-// with a NUL or of text that is no UTF-8, and a bit set past the last mesh. A record refused behind its curves adds no
-// name to the pool; a curve of well-formed text past ASCII parses. The rig with three meshes on its mesh.
+// bytes, Form at every other form byte and as a record of the earlier form, which carries no payload digest, RigKey under
+// another rig key or number of LODs, MeshKey under another mesh key; Malformed at the top bit of any byte from the
+// payload's digest on, a joint's root bit among them, which parses turned once the digest is written again over it; the
+// digest written again over each change below, Malformed with a byte left over, with a bone, a morph target and a pair
+// mesh index each at its length, with a None morph target, pair meshes out of order, a count past the bytes, a curve of
+// no text, with a NUL or of text that is no UTF-8, and a bit set past the last mesh. A record refused behind its curves
+// adds no name to the pool; a curve of well-formed text past ASCII parses. The rig with three meshes on its mesh.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5MeshNamesARecordThatDoesNotFitIsRefused,
 	"RigLogic5.RL5.MeshNames.ARecordThatDoesNotFitItsKeysOrItsMeshIsRefusedAndChangesNothing",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -319,6 +334,31 @@ bool FRL5MeshNamesARecordThatDoesNotFitIsRefused::RunTest(const FString& Paramet
 		NumOtherForms += Form != FRL5MeshNames::CookedForm && IsRefusedBy(Record.Parse(Bytes), ERL5RecordRefusal::Form) ? 1 : 0;
 	}
 	TestEqual(TEXT("each of the 255 other form bytes is refused by its form"), NumOtherForms, 255);
+	{
+		TArray<uint8> Earlier = Original;
+		Earlier.RemoveAt(PayloadAt - 8, 8);
+		Earlier[0] = static_cast<uint8>(FRL5MeshNames::CookedForm - 1);
+		TestTrue(TEXT("a record of the earlier form, no payload digest in it, is refused by its form"), IsRefusedBy(Record.Parse(Earlier), ERL5RecordRefusal::Form));
+	}
+	int32 NumTopBitsMalformed = 0;
+	for (int32 At = PayloadAt - 8; At < Original.Num(); ++At)
+	{
+		TArray<uint8> Bytes = Original;
+		Bytes[At] = static_cast<uint8>(Bytes[At] ^ 0x80u);
+		NumTopBitsMalformed += IsRefusedBy(Record.Parse(Bytes), ERL5RecordRefusal::Malformed) ? 1 : 0;
+	}
+	TestEqual(TEXT("the top bit of each byte from the payload's digest on, turned, is refused as Malformed"), NumTopBitsMalformed, Original.Num() - (PayloadAt - 8));
+	{
+		// Bit 31 of the first joint's word: no bound reads it.
+		const int32 RootByte = Layout.Joints + 4 + 16 + 3;
+		TArray<uint8> Bytes = Original;
+		Bytes[RootByte] = static_cast<uint8>(Bytes[RootByte] ^ 0x80u);
+		TestTrue(TEXT("a joint's root bit turned is refused as Malformed"), IsRefusedBy(Record.Parse(Bytes), ERL5RecordRefusal::Malformed));
+		Reseal(Bytes);
+		const FRL5RecordVerdict Resealed = Record.Parse(Bytes);
+		TestTrue(TEXT("a joint's root bit turned, the digest written again over it, parses with that joint's root bit turned"),
+			Resealed.HasValue() && Resealed.GetValue()->Joints[0].bRoot != Names.Joints[0].bRoot);
+	}
 	TestTrue(TEXT("another rig key is refused by the rig key"), IsRefusedBy(FRL5MeshNames::FromCooked(Original, Record.RigDigest + 1u, *Record.Capture, Record.LODs), ERL5RecordRefusal::RigKey));
 	TestTrue(TEXT("another number of LODs is refused by the rig key"), IsRefusedBy(FRL5MeshNames::FromCooked(Original, Record.RigDigest, *Record.Capture, Record.LODs + 1u), ERL5RecordRefusal::RigKey));
 	{
@@ -332,6 +372,7 @@ bool FRL5MeshNamesARecordThatDoesNotFitIsRefused::RunTest(const FString& Paramet
 	{
 		TArray<uint8> Bytes = Original;
 		Mutate(Bytes);
+		Reseal(Bytes);
 		TestTrue(*FString::Printf(TEXT("%s: refused as Malformed"), What), IsRefusedBy(Record.Parse(Bytes), ERL5RecordRefusal::Malformed));
 	};
 	Refused(TEXT("a byte left over"), [](TArray<uint8>& Bytes) { Bytes.Add(0u); });
@@ -346,7 +387,7 @@ bool FRL5MeshNamesARecordThatDoesNotFitIsRefused::RunTest(const FString& Paramet
 		}
 	});
 	Refused(TEXT("a count of joints past the bytes"), [&Layout](TArray<uint8>& Bytes) { SetU32(Bytes, Layout.Joints, 0xFFFFFFFFu); });
-	Refused(TEXT("more joints than the names define"), [&Names](TArray<uint8>& Bytes) { SetU32(Bytes, 1 + 8 + 8 + 4, static_cast<uint32>(Names.Joints.Num() - 1)); });
+	Refused(TEXT("more joints than the names define"), [&Names](TArray<uint8>& Bytes) { SetU32(Bytes, PayloadAt, static_cast<uint32>(Names.Joints.Num() - 1)); });
 	Refused(TEXT("an animated map's curve of no text"), [&Layout](TArray<uint8>& Bytes)
 	{
 		Bytes[Layout.AnimatedMaps + 4 + 16] = 0u;
@@ -371,6 +412,7 @@ bool FRL5MeshNamesARecordThatDoesNotFitIsRefused::RunTest(const FString& Paramet
 			Bytes[Layout.AnimatedMaps + 4 + 18 + At] = static_cast<uint8>(Fresh[At]);
 		}
 		Bytes.Add(0u);
+		Reseal(Bytes);
 		if (TestTrue(TEXT("the fresh text is in no name ahead of the parse"), FName(*Fresh, FNAME_Find).IsNone()))
 		{
 			TestTrue(TEXT("a record with a fresh curve and a byte left over is refused as Malformed"), IsRefusedBy(Record.Parse(Bytes), ERL5RecordRefusal::Malformed));
@@ -382,6 +424,7 @@ bool FRL5MeshNamesARecordThatDoesNotFitIsRefused::RunTest(const FString& Paramet
 		TArray<uint8> Bytes = Original;
 		Bytes[Layout.AnimatedMaps + 4 + 18] = 0xC3u;
 		Bytes[Layout.AnimatedMaps + 4 + 19] = 0xA9u;
+		Reseal(Bytes);
 		TestTrue(TEXT("a curve of well-formed text past ASCII parses"), Record.Parse(Bytes).HasValue());
 	}
 

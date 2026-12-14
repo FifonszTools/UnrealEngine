@@ -28,15 +28,15 @@ struct Stats {
     std::uint32_t numLanes;
     // Of the units the rig holds now (`numUnits`), by what the compile that made each states
     // (`Compilation::representation`, `Compilation::status`): those restored from their compiled unit, and of them
-    // those laid at a block layout other than their module's own (WalkedBlockLayout) and those of a listing of half floats
-    // read under the rig's floats, whatever halves each holds widened (Adapted); those compiled from source
-    // behind a refused compiled form or restore (Source, any status but Ok and BlockLayout); those compiled from source
-    // whose compiled unit is laid at a block layout their module's does not walk (Source, BlockLayout). The rest,
-    // `numUnits` less numRestoredUnits, numRefusedUnits and numBlockLayoutUnits, compiled from source with no compiled
-    // unit refused.
+    // those restored from a listing their module states Adapted (laid again or widened); those compiled from source
+    // behind a refused compiled form or restore (Source, any status but Ok and BlockLayout), and of them those behind
+    // bytes no cook of this build writes, or a restore the rig refused (Damaged), the others behind a form that states a
+    // build, configuration or source not the rig's; those compiled from source whose compiled unit is laid at a block
+    // layout their module's restore does not lay again (Source, BlockLayout). The rest, `numUnits` less numRestoredUnits,
+    // numRefusedUnits and numBlockLayoutUnits, compiled from source with no compiled unit refused.
     std::uint32_t numRestoredUnits;
     std::uint32_t numRefusedUnits;
-    std::uint32_t numWalkedLayoutUnits;
+    std::uint32_t numDamagedUnits;
     std::uint32_t numAdaptedUnits;
     std::uint32_t numBlockLayoutUnits;
 };

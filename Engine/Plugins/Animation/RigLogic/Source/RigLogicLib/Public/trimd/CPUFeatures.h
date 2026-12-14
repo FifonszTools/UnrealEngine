@@ -49,7 +49,7 @@ struct CPUFeatures {
     #pragma GCC reset_options
 #endif
 
-#ifdef TRIMD_ENABLE_RUNTIME_FEATURE_DETECTION
+#if defined(TRIMD_ENABLE_RUNTIME_FEATURE_DETECTION) && defined(TRIMD_HAS_RUNTIME_FEATURE_DETECTION)
 
     #ifdef TRIMD_PLATFORM_X86
         #if defined(_MSC_VER) && !defined(__clang__)
@@ -247,7 +247,7 @@ TRIMD_TARGET_BASELINE inline CPUFeatures getCPUFeatures() {
 
 }  // namespace trimd
 
-#endif  // TRIMD_ENABLE_RUNTIME_FEATURE_DETECTION
+#endif  // TRIMD_ENABLE_RUNTIME_FEATURE_DETECTION && TRIMD_HAS_RUNTIME_FEATURE_DETECTION
 
 #if defined(TRIMD_PLATFORM_X86) && defined(TRIMD_HAS_TARGET_PRAGMA) && !defined(__clang__)
     #pragma GCC pop_options

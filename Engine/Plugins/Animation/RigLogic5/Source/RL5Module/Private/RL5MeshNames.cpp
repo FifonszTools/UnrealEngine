@@ -166,6 +166,11 @@ namespace UE::RL5Module::Private
 			return U32(Out) && static_cast<uint64>(Out) * EntryBytes <= static_cast<uint64>(Left());
 		}
 
+		TConstArrayView<uint8> Rest() const
+		{
+			return Bytes.RightChop(At);
+		}
+
 		// Length bytes in place.
 		bool Span(int32 Length, const uint8*& Out)
 		{
@@ -320,6 +325,16 @@ uint64 UE::RL5Module::Private::MeshNamesDigestOf(const FRL5MeshCapture& Mesh)
 	return Digest.Sink.Value;
 }
 
+uint64 UE::RL5Module::Private::RecordPayloadDigestOf(TConstArrayView<uint8> Payload)
+{
+	FNamesDigest Digest;
+	for (const uint8 Byte : Payload)
+	{
+		Digest.Add(Byte);
+	}
+	return Digest.Value;
+}
+
 TOptional<FRL5RecordKey> UE::RL5Module::Private::RecordKeyOf(const FDNA3LockedImage& Locked, n2io::PersistentId Composition)
 {
 	const uint32 NumLODs = UE::DNA3Module::NumRigLODsOf(Locked.GetDNA(), Composition);
@@ -338,6 +353,15 @@ FRL5RecordVerdict UE::RL5Module::Private::RecordOf(const FRL5MeshCapture& Mesh, 
 		return MakeError(ERL5RecordRefusal::NoKey);
 	}
 	return FRL5MeshNames::FromCooked(*Mesh.CookedNames, Key->RigDigest, Mesh, Key->NumLODs);
+}
+
+TSharedPtr<const FRL5MeshMapping> UE::RL5Module::Private::MappingOf(const FRL5RecordVerdict& Record, const FRL5RigNames* Names, const FRL5MeshCapture& Mesh, const FRL5RigLogic& Rig, const rl5::EvaluationPlan& Plan, FRL5RigLOD FirstLOD)
+{
+	if (Record.HasValue())
+	{
+		return FRL5MeshMapping::Create(Rig, Plan, *Record.GetValue(), Mesh, FirstLOD).ToSharedPtr();
+	}
+	return Names != nullptr ? FRL5MeshMapping::Create(Rig, Plan, FRL5MeshNames::Resolve(*Names, Mesh), Mesh, FirstLOD).ToSharedPtr() : TSharedPtr<const FRL5MeshMapping>();
 }
 
 const TCHAR* UE::RL5Module::Private::DescribeRecordRefusal(ERL5RecordRefusal Refusal)
@@ -441,37 +465,33 @@ TArray<uint8> FRL5MeshNames::ToCooked(uint64 RigDigest, const FRL5MeshCapture& M
 {
 	using namespace UE::RL5Module::Private;
 
-	TLittleEndian<FRecordBytes> Out;
-	Out.U8(CookedForm);
-	Out.U64(RigDigest);
-	Out.U64(MeshNamesDigestOf(Mesh));
-	Out.U32(static_cast<uint32>(ActiveMeshes.Num()));
+	TLittleEndian<FRecordBytes> Payload;
 	for (const int32 Number : {Defined.Joints, Defined.Pairs, Defined.AnimatedMaps, Defined.RawControls, Defined.MeshRegions})
 	{
-		Out.U32(static_cast<uint32>(Number));
+		Payload.U32(static_cast<uint32>(Number));
 	}
-	Out.U32(static_cast<uint32>(Joints.Num()));
+	Payload.U32(static_cast<uint32>(Joints.Num()));
 	for (const FJoint& Joint : Joints)
 	{
-		Out.Id(Joint.Id);
-		Out.U32(static_cast<uint32>(Joint.Bone) | (Joint.bRoot ? 0x80000000u : 0u));
+		Payload.Id(Joint.Id);
+		Payload.U32(static_cast<uint32>(Joint.Bone) | (Joint.bRoot ? 0x80000000u : 0u));
 	}
-	Out.U32(static_cast<uint32>(PairMeshes.Num()));
+	Payload.U32(static_cast<uint32>(PairMeshes.Num()));
 	for (const n2io::PersistentId PairMesh : PairMeshes)
 	{
-		Out.Id(PairMesh);
+		Payload.Id(PairMesh);
 	}
-	Out.U32(static_cast<uint32>(MorphTargets.Num()));
+	Payload.U32(static_cast<uint32>(MorphTargets.Num()));
 	for (const FMorphTarget& Matched : MorphTargets)
 	{
-		Out.Id(Matched.Channel);
-		Out.U32(static_cast<uint32>(Matched.Mesh));
-		Out.U32(static_cast<uint32>(Matched.MorphTarget));
+		Payload.Id(Matched.Channel);
+		Payload.U32(static_cast<uint32>(Matched.Mesh));
+		Payload.U32(static_cast<uint32>(Matched.MorphTarget));
 	}
 	TUtf8StringBuilder<NAME_SIZE> Text;
 	for (const TArray<FCurve>* Curves : {&AnimatedMaps, &RawControls, &MeshRegions})
 	{
-		Out.U32(static_cast<uint32>(Curves->Num()));
+		Payload.U32(static_cast<uint32>(Curves->Num()));
 		for (const FCurve& Each : *Curves)
 		{
 			Each.Curve.ToString(Text);
@@ -479,9 +499,9 @@ TArray<uint8> FRL5MeshNames::ToCooked(uint64 RigDigest, const FRL5MeshCapture& M
 			{
 				return TArray<uint8>();
 			}
-			Out.Id(Each.Id);
-			Out.U16(static_cast<uint16>(Text.Len()));
-			Out.Text(Text.GetData(), Text.Len());
+			Payload.Id(Each.Id);
+			Payload.U16(static_cast<uint16>(Text.Len()));
+			Payload.Text(Text.GetData(), Text.Len());
 		}
 	}
 	for (const TBitArray<>& Row : ActiveMeshes)
@@ -496,9 +516,16 @@ TArray<uint8> FRL5MeshNames::ToCooked(uint64 RigDigest, const FRL5MeshCapture& M
 					Byte = static_cast<uint8>(Byte | (1u << Bit));
 				}
 			}
-			Out.U8(Byte);
+			Payload.U8(Byte);
 		}
 	}
+	TLittleEndian<FRecordBytes> Out;
+	Out.U8(CookedForm);
+	Out.U64(RigDigest);
+	Out.U64(MeshNamesDigestOf(Mesh));
+	Out.U32(static_cast<uint32>(ActiveMeshes.Num()));
+	Out.U64(RecordPayloadDigestOf(Payload.Sink.Bytes));
+	Out.Sink.Bytes.Append(Payload.Sink.Bytes);
 	return MoveTemp(Out.Sink.Bytes);
 }
 
@@ -543,6 +570,12 @@ FRL5RecordVerdict FRL5MeshNames::FromCooked(TConstArrayView<uint8> Bytes, uint64
 	if (NumLODs != NumRigLODs)
 	{
 		return MakeError(ERL5RecordRefusal::RigKey);
+	}
+	// Ahead of any payload field: the bounds below cannot see a changed bit no index carries, a joint's root bit.
+	uint64 ReadPayloadDigest = 0;
+	if (!In.U64(ReadPayloadDigest) || ReadPayloadDigest != RecordPayloadDigestOf(In.Rest()))
+	{
+		return MakeError(ERL5RecordRefusal::Malformed);
 	}
 	uint32 Numbers[5] = {};
 	for (uint32& Number : Numbers)

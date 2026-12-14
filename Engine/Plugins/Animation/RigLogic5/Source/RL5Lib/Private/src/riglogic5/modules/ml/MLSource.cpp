@@ -6,7 +6,6 @@
 #include "riglogic5/TypeDefs.h"
 #include "riglogic5/modules/ml/MLComputeUnit.h"
 #include "riglogic5/riglogic/Modules.h"
-#include "riglogic5/riglogic/Slots.h"
 #include "riglogic5/sources/IdTables.h"
 #include "riglogic5/sources/PortObjects.h"
 #include "riglogic5/sources/ResidentUnits.h"
@@ -23,6 +22,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <utility>
 
 namespace rl5 {
@@ -120,44 +120,10 @@ const ProducerWidths::Row* producingRow(n2io::Buffer<const PersistentId> ids,
     return ((ids[slot] == PersistentId{}) || (row == nullptr) || (row->width == 0u)) ? nullptr : row;
 }
 
-// Whether `object` is of a fragment the reservation of `ports` waits for.
-bool pendingObject(const Ports& ports, PersistentId object) {
-    const CompileFrame* reserved = PortsAccess::frame(ports);
-    const FragmentKey of{object.assetId(), object.fragmentId()};
-    return (reserved != nullptr) &&
-           std::any_of(reserved->pending.begin(), reserved->pending.end(), [of](FragmentKey key) { return key == of; });
-}
-
-// The slots `ports` holds of a Gather's `objects` in `space` appended to `slots`, a null input kInvalidSlot: Ok; else
-// NotResident where an object without one is of a pending fragment, ModuleRefused where none such is but one has none.
-Status appendSlots(const Ports& ports,
-                   AddressSpace space,
-                   n2io::Buffer<const PersistentId> objects,
-                   bool nullsNamed,
-                   Vector<Slot>* slots) {
-    Status status = Status::Ok;
-    for (n2io::LengthType k = 0u; k < objects.length(); ++k) {
-        const PersistentId object = objects[k];
-        const Slot slot = (nullsNamed && (object == PersistentId{})) ? kInvalidSlot : ports.slotOf(space, object);
-        if ((slot == kInvalidSlot) && !(nullsNamed && (object == PersistentId{}))) {
-            if (pendingObject(ports, object)) {
-                return Status::NotResident;
-            }
-            status = Status::ModuleRefused;
-        }
-        slots->push_back(slot);
-    }
-    return status;
-}
-
 // Captures into `captured`, which holds nothing yet, the operations of the operation table unit `unit` as a finer
-// compile reads them, from the rows `producers` counts, a Gather's inputs and regions as the slots `ports` holds of them.
-// Ok with nothing captured where a width, or the inputs or the regions of the kept Gathers in all, pass what a 16-bit
-// field holds, or where a Gather names an object of no slot of no pending fragment: the unit keeps nothing and a finer
-// compile reads it from its unit. NotResident, nothing captured, where an object of a pending fragment holds no slot yet.
+// compile reads them, from the rows `producers` counts.
 Status readOperations(const Fragment& fragment,
                       const ProducerWidths& producers,
-                      const Ports& ports,
                       n2io::UnitId unit,
                       Captured<MLOperationUnit>* captured,
                       MemoryResource* memRes) {
@@ -167,76 +133,49 @@ Status readOperations(const Fragment& fragment,
     const auto regions = view.meshRegionIds();
     const auto gathers = fragment.mlGathers(unit).gathers();
     const n2io::LengthType numEntries = std::min(ids.length(), types.length());
-    // The kept operations' table slots, and per Gather its inputs, then its regions, from its offset in `slots`.
+    const auto regionsOf = [&regions](n2io::LengthType slot) {
+        return (slot < regions.length()) ? regions[slot] : n2io::Buffer<const PersistentId>{};
+    };
+    // The kept operations' table slots.
     Vector<n2io::LengthType> kept{memRes};
-    Vector<std::uint32_t> offsets{memRes};
-    Vector<Slot> slots{memRes};
-    std::uint64_t numInputs = 0u;
-    std::uint64_t numRegions = 0u;
-    bool held = true;
-    for (n2io::LengthType slot = 0u; held && (slot < numEntries); ++slot) {
+    std::uint64_t numIds = 0u;
+    for (n2io::LengthType slot = 0u; slot < numEntries; ++slot) {
         const ProducerWidths::Row* row = producingRow(ids, types, producers, slot);
         if (row == nullptr) {
             continue;
         }
-        const auto offset = static_cast<std::uint32_t>(slots.size());
-        if (types[slot] == dna3::MLOperationType::Gather) {
-            const auto inputs = gathers[row->row].inputControlIds();
-            const auto named = (slot < regions.length()) ? regions[slot] : n2io::Buffer<const PersistentId>{};
-            Status status = appendSlots(ports, AddressSpace::Control, inputs, true, &slots);
-            if (status != Status::NotResident) {
-                const Status masks = appendSlots(ports, AddressSpace::Mask, named, false, &slots);
-                status = (masks == Status::Ok) ? status : masks;
-            }
-            if (status == Status::NotResident) {
-                return status;
-            }
-            if (status != Status::Ok) {
-                return Status::Ok;
-            }
-            numInputs += inputs.length();
-            numRegions += named.length();
-        }
-        held = (row->width <= 0xFFFFu);
+        // The regions column is read for a Gather alone.
+        const dna3::MLOperationType type = types[slot];
+        const n2io::LengthType numRegions = (type == dna3::MLOperationType::Gather) ? regionsOf(slot).length() : 0u;
+        numIds += MLOperationUnit::numIdsOf(type, row->width, numRegions);
         kept.push_back(slot);
-        offsets.push_back(offset);
     }
-    if (!held || (numInputs > 0xFFFFu) || (numRegions > 0xFFFFu)) {
-        return Status::Ok;
+    if (numIds > std::numeric_limits<std::uint32_t>::max()) {
+        return Status::ModuleRefused;
     }
-    const MLOperationUnit::Lengths lengths{static_cast<std::uint32_t>(kept.size()),
-                                           static_cast<std::uint16_t>(numInputs),
-                                           static_cast<std::uint16_t>(numRegions)};
-    MLOperationUnit* operations = captured->capture(memRes, lengths);
+    MLOperationUnit* operations =
+        captured->capture(memRes,
+                          MLOperationUnit::Lengths{static_cast<std::uint32_t>(kept.size()), static_cast<std::uint32_t>(numIds)});
     if (operations == nullptr) {
         return Status::ModuleRefused;
     }
-    Vector<std::uint32_t> order{memRes};
-    for (std::uint32_t k = 0u; k < kept.size(); ++k) {
-        order.push_back(k);
-    }
-    std::stable_sort(order.begin(), order.end(), [&ids, &kept](std::uint32_t a, std::uint32_t b) {
-        return ids[kept[a]].ordinal() < ids[kept[b]].ordinal();
+    std::stable_sort(kept.begin(), kept.end(), [&ids](n2io::LengthType a, n2io::LengthType b) {
+        return ids[a].ordinal() < ids[b].ordinal();
     });
-    std::size_t input = 0ul;
-    std::size_t region = 0ul;
-    for (std::size_t e = 0ul; e < order.size(); ++e) {
-        const n2io::LengthType slot = kept[order[e]];
+    PersistentId* listed = operations->lists.data();
+    for (std::size_t e = 0ul; e < kept.size(); ++e) {
+        const n2io::LengthType slot = kept[e];
         const ProducerWidths::Row* row = producingRow(ids, types, producers, slot);
         MLOperationLists entry = ml::zeroed<MLOperationLists>();
         entry.id = ids[slot];
-        entry.width = static_cast<std::uint16_t>(row->width);
+        entry.width = row->width;
         entry.type = types[slot];
         if (entry.type == dna3::MLOperationType::Gather) {
-            const Slot* gathered = slots.data() + offsets[order[e]];
-            const std::size_t numNamed = (slot < regions.length()) ? static_cast<std::size_t>(regions[slot].length()) : 0ul;
-            entry.numRegions = static_cast<std::uint16_t>(numNamed);
-            std::copy(gathered, gathered + row->width, operations->lists.begin() + input);
-            std::copy(gathered + row->width,
-                      gathered + row->width + numNamed,
-                      operations->lists.begin() + static_cast<std::size_t>(numInputs) + region);
-            input += row->width;
-            region += numNamed;
+            const ConstArrayView<PersistentId> inputs = viewOf(gathers[row->row].inputControlIds());
+            const ConstArrayView<PersistentId> named = viewOf(regionsOf(slot));
+            entry.numRegions = static_cast<std::uint32_t>(named.size());
+            listed = std::copy(inputs.begin(), inputs.end(), listed);
+            listed = std::copy(named.begin(), named.end(), listed);
         }
         operations->operations[e] = entry;
     }
@@ -360,89 +299,16 @@ private:
     Vector<const ProducerWidths*> rows;
 };
 
-// The objects of a compile's reserved slots: the entry of the fragment's id table whose base holds the slot where that
-// table is loaded, else the object the rig's slot maps hold there (a scan: a table evicted since its reserve, or an
-// object of another fragment); null where none. The last table found is asked first: a Gather's slots mostly lie in one.
-class SlotObjects {
-public:
-    SlotObjects(const Fragment& fragment, const Ports* ports) :
-        fragment_{fragment},
-        reserved{(ports == nullptr) ? nullptr : PortsAccess::frame(*ports)},
-        key{fragment.assetId(), fragment.fragmentId()},
-        last{nullptr},
-        ids{} {
+// Of `held`, a coarser Gather: the views of its unit's columns where read from it, else of its kept lists.
+MLOperationUnit::Lists gatherListsOf(const Fragment& fragment, const HeldOperation& held, PersistentId operation) {
+    if (held.kept != nullptr) {
+        return held.kept->listsOf(*held.entry);
     }
-
-    PersistentId objectAt(AddressSpace space, Slot slot) {
-        if ((reserved == nullptr) || (slot == kInvalidSlot)) {
-            return PersistentId{};
-        }
-        if (!holds(last, space, slot)) {
-            last = nullptr;
-            for (const SlotBase& base : *reserved->bases) {
-                if (holds(&base, space, slot)) {
-                    last = &base;
-                    ids = idsOf(fragment_, base.kind, base.lod);
-                    break;
-                }
-            }
-        }
-        const auto at = (last == nullptr) ? n2io::LengthType{0u} : static_cast<n2io::LengthType>(slot - last->base);
-        return ((last != nullptr) && (at < ids.length())) ? ids[at] : reserved->slots->objectAt(space, slot);
-    }
-
-private:
-    bool holds(const SlotBase* base, AddressSpace space, Slot slot) const {
-        return (base != nullptr) && (base->fragment == key) && (base->space == space) && (slot >= base->base) &&
-               (slot - base->base < base->length);
-    }
-
-    const Fragment& fragment_;
-    const CompileFrame* reserved;
-    FragmentKey key;
-    const SlotBase* last;
-    n2io::Buffer<const PersistentId> ids;
-};
-
-// A coarser Gather's inputs and regions by id, `named` false where a kept slot but a null input's names no object.
-struct GatherLists {
-    bool named;
-    ConstArrayView<PersistentId> inputs;
-    ConstArrayView<PersistentId> regions;
-};
-
-// Of `held`, a coarser Gather: the views of its unit's columns where read from it, else its kept slots' objects
-// written into `ids` from `offset`, the objects of `objects`.
-GatherLists gatherListsOf(const Fragment& fragment,
-                          const HeldOperation& held,
-                          PersistentId operation,
-                          SlotObjects* objects,
-                          Vector<PersistentId>* ids,
-                          std::size_t offset) {
-    if (held.kept == nullptr) {
-        const auto view = fragment.mlOperations(held.unit);
-        const n2io::LengthType slot = view.ids().slot(operation);
-        const auto regions = view.meshRegionIds();
-        return GatherLists{true,
-                           viewOf(fragment.mlGathers(held.unit).gathers()[held.row].inputControlIds()),
-                           (slot < regions.length()) ? viewOf(regions[slot]) : ConstArrayView<PersistentId>{}};
-    }
-    const MLOperationUnit::Lists lists = held.kept->listsOf(*held.entry);
-    bool named = true;
-    for (std::size_t k = 0ul; k < lists.inputs.size(); ++k) {
-        const PersistentId object = objects->objectAt(AddressSpace::Control, lists.inputs[k]);
-        named = named && ((object != PersistentId{}) || (lists.inputs[k] == kInvalidSlot));
-        (*ids)[offset + k] = object;
-    }
-    const std::size_t regionsOffset = offset + lists.inputs.size();
-    for (std::size_t k = 0ul; k < lists.regions.size(); ++k) {
-        const PersistentId object = objects->objectAt(AddressSpace::Mask, lists.regions[k]);
-        named = named && (object != PersistentId{});
-        (*ids)[regionsOffset + k] = object;
-    }
-    return GatherLists{named,
-                       ConstArrayView<PersistentId>{ids->data() + offset, lists.inputs.size()},
-                       ConstArrayView<PersistentId>{ids->data() + regionsOffset, lists.regions.size()}};
+    const auto view = fragment.mlOperations(held.unit);
+    const n2io::LengthType slot = view.ids().slot(operation);
+    const auto regions = view.meshRegionIds();
+    return MLOperationUnit::Lists{viewOf(fragment.mlGathers(held.unit).gathers()[held.row].inputControlIds()),
+                                  (slot < regions.length()) ? viewOf(regions[slot]) : ConstArrayView<PersistentId>{}};
 }
 
 ProducerWidths::ProducerWidths(const Fragment& fragment, n2io::UnitId unit, CoarserOperations* coarser, MemoryResource* memRes) :
@@ -453,10 +319,16 @@ ProducerWidths::ProducerWidths(const Fragment& fragment, n2io::UnitId unit, Coar
     const auto gathers = fragment.mlGathers(unit).gathers();
     for (n2io::LengthType r = 0u; r < gathers.length(); ++r) {
         const auto row = gathers[r];
-        if (ids.slot(row.mlOperationId()) != n2io::kInvalidSlot) {
-            rows[row.mlOperationId()] =
-                Row{dna3::MLOperationType::Gather, r, static_cast<std::uint32_t>(row.inputControlIds().length())};
+        if (ids.slot(row.mlOperationId()) == n2io::kInvalidSlot) {
+            continue;
         }
+        // A width is held in 32 bits: a Gather of more inputs is refused, never captured through a truncated width.
+        const n2io::LengthType numInputs = row.inputControlIds().length();
+        if (numInputs > std::numeric_limits<std::uint32_t>::max()) {
+            status = Status::ModuleRefused;
+            continue;
+        }
+        rows[row.mlOperationId()] = Row{dna3::MLOperationType::Gather, r, static_cast<std::uint32_t>(numInputs)};
     }
     const auto networks = fragment.mlNetworks(unit).networks();
     for (n2io::LengthType r = 0u; r < networks.length(); ++r) {
@@ -580,7 +452,6 @@ MLSource::MLSource(MemoryResource* memRes) :
     weightedSums{memRes},
     controlScatters{memRes},
     transformScatters{memRes},
-    keptIds{memRes},
     coordinateSystem{},
     rotationSequence{},
     rotationSigns{},
@@ -593,14 +464,8 @@ MLSource::~MLSource() = default;
 MLOperationUnit MLOperationUnit::layOut(const Lengths& lengths, BlockLayout* layout) {
     MLOperationUnit laid{};
     laid.operations = layout->place<MLOperationLists>(lengths.operations);
-    laid.lists = placeLists(lengths, layout);
+    laid.lists = layout->place<PersistentId>(lengths.ids);
     return laid;
-}
-
-ArrayView<Slot> MLOperationUnit::placeLists(const Lengths& lengths, BlockLayout* layout) {
-    ArrayView<Slot> inputs = layout->place<Slot>(lengths.inputs);
-    ArrayView<Slot> regions = layout->place<Slot>(lengths.regions);
-    return ArrayView<Slot>{(inputs.size() != 0ul) ? inputs.data() : regions.data(), inputs.size() + regions.size()};
 }
 
 const MLOperationLists* MLOperationUnit::find(PersistentId operation) const {
@@ -612,31 +477,51 @@ const MLOperationLists* MLOperationUnit::find(PersistentId operation) const {
 }
 
 MLOperationUnit::Lists MLOperationUnit::listsOf(const MLOperationLists& operation) const {
-    if (operation.type != dna3::MLOperationType::Gather) {
+    if (numIdsOf(operation.type, operation.width, operation.numRegions) == 0u) {
         return Lists{};
     }
-    std::size_t input = 0ul;
-    std::size_t region = numInputs();
+    std::uint64_t offset = 0u;
     for (const MLOperationLists* ahead = operations.data(); ahead != &operation; ++ahead) {
-        if (ahead->type == dna3::MLOperationType::Gather) {
-            input += ahead->width;
-            region += ahead->numRegions;
-        }
+        offset += numIdsOf(ahead->type, ahead->width, ahead->numRegions);
     }
-    return Lists{ConstArrayView<Slot>{lists.data() + input, operation.width},
-                 ConstArrayView<Slot>{lists.data() + region, operation.numRegions}};
-}
-
-std::size_t MLOperationUnit::numInputs() const {
-    std::size_t inputs = 0ul;
-    for (const MLOperationLists& op : operations) {
-        inputs += (op.type == dna3::MLOperationType::Gather) ? op.width : 0u;
-    }
-    return inputs;
+    return listsAt(operation, offset);
 }
 
 std::size_t MLOperationUnit::bytes() const {
-    return (operations.size() * sizeof(MLOperationLists)) + (lists.size() * sizeof(Slot));
+    return (operations.size() * sizeof(MLOperationLists)) + (lists.size() * sizeof(PersistentId));
+}
+
+void MLOperationUnit::markNamedBy(const Fragment& fragment, n2io::UnitId id, Vector<std::uint8_t>* marks) const {
+    const auto dependencies = fragment.mlOperations(id).dependencyOperationIds();
+    for (n2io::LengthType slot = 0u; slot < dependencies.length(); ++slot) {
+        for (const PersistentId dependency : viewOf(dependencies[slot])) {
+            const MLOperationLists* entry = find(dependency);
+            if ((entry != nullptr) && (entry->type == dna3::MLOperationType::Gather)) {
+                (*marks)[static_cast<std::size_t>(entry - operations.data())] = 1u;
+            }
+        }
+    }
+}
+
+Vector<std::uint8_t> MLOperationUnit::finerNamedGathers(const Fragment& fragment,
+                                                        n2io::UnitId unitId,
+                                                        MemoryResource* memRes) const {
+    static constexpr UnitType kOperations[] = {dna3::units::mlOperationIdTable};
+    const ResidentUnits loaded{fragment, memRes};
+    Vector<std::uint8_t> marks{memRes};
+    marks.reserve(operations.size());
+    for (const MLOperationLists& op : operations) {
+        marks.push_back((op.type == dna3::MLOperationType::Gather) ? 0u : 1u);
+    }
+    loaded.visitListedFiner(ConstArrayView<UnitType>{kOperations, 1ul},
+                            unitId,
+                            [this, &fragment, &loaded, &marks](n2io::UnitId id) {
+                                if (loaded.unitsReadable(kOperations, id)) {
+                                    markNamedBy(fragment, id, &marks);
+                                }
+                                return true;
+                            });
+    return marks;
 }
 
 float MLSource::translationFactor(const TransformScatter& record) const {
@@ -706,7 +591,6 @@ Result MLSource::read(const Fragment& fragment,
                       const ResidentUnits& resident,
                       ConstArrayView<const ComputeUnit*> published,
                       Captured<MLOperationUnit>* captured,
-                      const Ports* ports,
                       n2io::UnitId unitId,
                       MemoryResource* memRes) {
     constexpr UnitType kTables[] = {dna3::units::mlOperationIdTable,
@@ -760,14 +644,11 @@ Result MLSource::read(const Fragment& fragment,
         operations.push_back(op);
     }
     own = operations.size();
-    // A finer id listing an operation table compiles against what this unit's are as it reads them.
-    constexpr UnitType kOperations[] = {dna3::units::mlOperationIdTable};
-    const bool keeps = (captured != nullptr) && fragment.unit(dna3::units::mlOperationIdTable, unitId) &&
-                       resident.listedFiner(kOperations, unitId);
+    const bool keeps = (captured != nullptr) && ml::finerListsOperations(resident, unitId);
     if (operations.empty()) {
         if (keeps) {
             // Lengths of zero fit every field: this capture never refuses.
-            captured->capture(memRes, MLOperationUnit::Lengths{0u, 0u, 0u});
+            captured->capture(memRes, MLOperationUnit::Lengths{0u, 0u});
         }
         return Status::Ok;
     }
@@ -777,8 +658,7 @@ Result MLSource::read(const Fragment& fragment,
         return producers.status;
     }
     if (keeps) {
-        const Status kept =
-            (ports == nullptr) ? Status::ModuleRefused : readOperations(fragment, producers, *ports, unitId, captured, memRes);
+        const Status kept = readOperations(fragment, producers, unitId, captured, memRes);
         if (kept != Status::Ok) {
             return kept;
         }
@@ -787,7 +667,6 @@ Result MLSource::read(const Fragment& fragment,
     // Every dependency on an operation of a coarser unit, once, after the unit's own, with what the coarser unit
     // holds of it.
     Vector<HeldOperation> appendedHeld{memRes};
-    std::size_t numKeptIds = 0ul;
     for (std::size_t i = 0ul; i < own; ++i) {
         for (const auto dependency : operations[i].dependencies) {
             if ((dependency == PersistentId{}) || (indexOf(dependency) != kUnresolved)) {
@@ -802,29 +681,16 @@ Result MLSource::read(const Fragment& fragment,
             appended.id = dependency;
             appended.type = held.type;
             appended.imported = (appended.type != dna3::MLOperationType::Gather);
-            if (!appended.imported && (held.kept != nullptr)) {
-                const MLOperationUnit::Lists lists = held.kept->listsOf(*held.entry);
-                numKeptIds += lists.inputs.size() + lists.regions.size();
-            }
             operations.push_back(appended);
             appendedHeld.push_back(held);
         }
     }
-    // A coarser Gather's lists by id; `keptIds` is sized once, so the records' views of it hold.
     Vector<ConstArrayView<PersistentId>> appendedInputs{appendedHeld.size(), ConstArrayView<PersistentId>{}, memRes};
-    keptIds.assign(numKeptIds, PersistentId{});
-    SlotObjects objects{fragment, ports};
-    std::size_t keptOffset = 0ul;
     for (std::size_t i = own; i < operations.size(); ++i) {
-        const HeldOperation& held = appendedHeld[i - own];
         if (operations[i].imported) {
             continue;
         }
-        const GatherLists lists = gatherListsOf(fragment, held, operations[i].id, &objects, &keptIds, keptOffset);
-        if (!lists.named) {
-            return Status::ModuleRefused;
-        }
-        keptOffset += (held.kept == nullptr) ? 0ul : (lists.inputs.size() + lists.regions.size());
+        const MLOperationUnit::Lists lists = gatherListsOf(fragment, appendedHeld[i - own], operations[i].id);
         operations[i].regions = lists.regions;
         appendedInputs[i - own] = lists.inputs;
     }
@@ -948,6 +814,41 @@ std::uint32_t intermediateWidth(dna3::MLOperationType type, std::uint32_t width)
     return (type == dna3::MLOperationType::Network) ? roundUp(width, 4u) : width;
 }
 
+bool finerListsOperations(const ResidentUnits& loaded, n2io::UnitId unitId) {
+    constexpr UnitType kOperations[] = {dna3::units::mlOperationIdTable};
+    return loaded.listedFiner(kOperations, unitId);
+}
+
+namespace {
+
+// The operations a unit that keeps holds, by the width its compile counted for each (ProducerWidths::of).
+struct KeptWidths {
+    const MLOperationUnit& produced;
+
+    std::uint32_t of(PersistentId operation, dna3::MLOperationType type) const {
+        const MLOperationLists* entry = produced.find(operation);
+        return ((entry == nullptr) || (entry->type != type)) ? 0u : entry->width;
+    }
+};
+
+// Into `widths`, parallel to the ids of `operations`, every Network's and WeightedSum's intermediateWidth of the width
+// `counted` gives it (`of`), every other entry's zero.
+template<class TOperations, class TCounted>
+void storedWidths(const TOperations& operations, const TCounted& counted, Vector<std::uint32_t>* widths) {
+    const auto ids = operations.ids();
+    const auto types = operations.types();
+    const n2io::LengthType numEntries = std::min(ids.length(), types.length());
+    widths->assign(static_cast<std::size_t>(ids.length()), 0u);
+    for (std::size_t i = 0ul; i < numEntries; ++i) {
+        const bool stored = (types[i] == dna3::MLOperationType::Network) || (types[i] == dna3::MLOperationType::WeightedSum);
+        if (stored && (ids[i] != PersistentId{})) {
+            (*widths)[i] = intermediateWidth(types[i], counted.of(ids[i], types[i]));
+        }
+    }
+}
+
+}  // namespace
+
 bool operationWidths(const Fragment& fragment,
                      const ResidentUnits& loaded,
                      ConstArrayView<const ComputeUnit*> published,
@@ -956,29 +857,28 @@ bool operationWidths(const Fragment& fragment,
     const ConstArrayView<UnitType> sources{kMLOperationWidths.sources, kMLOperationWidths.numSources};
     MemoryResource* memRes = widths->get_allocator().getMemoryResource();
     const auto operations = fragment.mlOperations(lod);
-    const auto ids = operations.ids();
-    const auto types = operations.types();
-    const n2io::LengthType numEntries = std::min(ids.length(), types.length());
-    if (!loaded.holdsAFinerSet(lod)) {
-        widths->assign(static_cast<std::size_t>(ids.length()), 0u);
+    if (!loaded.holdsAFinerSet(lod) || !finerListsOperations(loaded, lod)) {
+        widths->assign(static_cast<std::size_t>(operations.ids().length()), 0u);
         return true;
     }
     if (!loaded.unitsReadable(sources, lod)) {
-        return false;
+        // The unit published at `lod` keeps the width of every operation a row counts for (readOperations), read by its
+        // compile from the rows not loaded here.
+        constexpr UnitType kOperations[] = {dna3::units::mlOperationIdTable};
+        const MLComputeUnit* kept = publishedAt<MLComputeUnit>(published, lod);
+        if ((kept == nullptr) || !kept->keeps || !loaded.unitsReadable(kOperations, lod)) {
+            return false;
+        }
+        storedWidths(operations, KeptWidths{kept->produced}, widths);
+        return true;
     }
     CoarserOperations resolved{fragment, loaded, published, memRes};
     const ProducerWidths producers{fragment, lod, &resolved, memRes};
-    const bool waits = (producers.status == Status::NotResident);
-    if (!waits) {
-        widths->assign(static_cast<std::size_t>(ids.length()), 0u);
-        for (std::size_t i = 0ul; i < numEntries; ++i) {
-            const bool stored = (types[i] == dna3::MLOperationType::Network) || (types[i] == dna3::MLOperationType::WeightedSum);
-            if (stored && (ids[i] != PersistentId{})) {
-                (*widths)[i] = intermediateWidth(types[i], producers.of(ids[i], types[i]));
-            }
-        }
+    if (producers.status == Status::NotResident) {
+        return false;
     }
-    return !waits;
+    storedWidths(operations, producers, widths);
+    return true;
 }
 
 }  // namespace ml

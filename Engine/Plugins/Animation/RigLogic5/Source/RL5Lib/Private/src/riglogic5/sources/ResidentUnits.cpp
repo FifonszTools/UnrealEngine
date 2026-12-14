@@ -65,8 +65,7 @@ struct WantedUnitsLoaded : n2io::Enumerator {
     }
 
     bool visit(n2io::Unit unit) override {
-        if ((unit.status() != n2io::UnitStatus::Ready) && (unit.id() == id) &&
-            (std::find(unitTypes.begin(), unitTypes.end(), unit.type()) != unitTypes.end())) {
+        if ((unit.status() != n2io::UnitStatus::Ready) && (unit.id() == id) && namesType(unitTypes, unit.type())) {
             loaded = false;
         }
         return loaded;
@@ -87,10 +86,6 @@ dna3::LODSets lodSetsOf(const Fragment& fragment) {
     }
     const dna3::impl::FragmentContext context{fragment};
     return (context.sets == dna3::impl::FragmentContext::Sets::Held) ? context.statement : dna3::LODSets{};
-}
-
-bool holdsALOD(const dna3::LODSet& set) {
-    return set.span.first <= set.span.last;
 }
 
 LODRange spanOf(const dna3::LODSet& set) {
@@ -158,19 +153,17 @@ bool unitReadable(const Fragment& fragment, UnitType unitType, n2io::Unit* found
     return unitsReadable(fragment, ConstArrayView<UnitType>{&unitType, 1ul}, 0u);
 }
 
+bool descriptorEndsAheadOfNumLODs(const Fragment& fragment) {
+    // The load gates hold a unit's size to a multiple of its alignment alone, so that a check ahead of Structural
+    // validation reads no byte past it. The entry asked is the one the accessors read where it is Ready, at the declared
+    // unit version, whatever twin of it the table lists and whatever that twin's status.
+    const n2io::Unit entry = fragment.unit(n2io::UnitKey{dna3::units::descriptor, dna3::format::DescriptorUnit::version(), 0u});
+    return entry && (entry.status() == n2io::UnitStatus::Ready) &&
+           (entry.size() < offsetof(dna3::format::DescriptorUnit, numLODs) + sizeof(dna3::format::DescriptorUnit::numLODs));
+}
+
 bool descriptorReadable(const Fragment& fragment) {
-    if (!unitReadable(fragment, dna3::units::descriptor)) {
-        return false;
-    }
-    // The load gates hold a unit's size to a multiple of its alignment alone: a descriptor ending ahead of its LOD
-    // count is not readable, so that a check ahead of Structural validation reads no byte past it. The entry asked is
-    // the one the accessors read, at the declared unit version, whatever twin of it the table lists.
-    const n2io::Index* entry = n2io::indexTableOf(dna3::ext::image(&fragment))
-                                   ->get(n2io::UnitKey{dna3::units::descriptor, dna3::format::DescriptorUnit::version(), 0u},
-                                         fragment.assetId(),
-                                         fragment.fragmentId());
-    return (entry == nullptr) ||
-           (entry->size >= offsetof(dna3::format::DescriptorUnit, numLODs) + sizeof(dna3::format::DescriptorUnit::numLODs));
+    return unitReadable(fragment, dna3::units::descriptor) && !descriptorEndsAheadOfNumLODs(fragment);
 }
 
 Result conventionOf(const Fragment& fragment, RotationType rotationType, EulerConvention* convention) {
@@ -307,12 +300,6 @@ ResidentUnits::ResidentUnits(const Fragment& fragment, MemoryResource* memRes) :
     entries.swap(byId);
 }
 
-ConstArrayView<ResidentUnits::Entry> ResidentUnits::listedAt(std::uint32_t id) const {
-    const std::size_t span = std::min<std::size_t>(id, readyIds.size());
-    return ConstArrayView<Entry>{entries.data() + entryOffsets[span],
-                                 static_cast<std::size_t>(entryOffsets[span + 1ul] - entryOffsets[span])};
-}
-
 const Vector<std::uint8_t>& ResidentUnits::ready() const {
     return readyIds;
 }
@@ -348,8 +335,11 @@ std::uint32_t ResidentUnits::numLODs() const {
     return declared;
 }
 
-bool ResidentUnits::holdsEveryDeclared(n2io::UnitId chunk) const {
-    return (declared != 0u) && holdsEvery(setOf(chunk), dna3::LODSet{dna3::LODRange{0u, declared - 1u}, {}});
+dna3::LODSet ResidentUnits::setOfUnit(n2io::UnitId unitId) const {
+    if (unitId != kSingletonUnitId) {
+        return setOf(unitId);
+    }
+    return (declared == 0u) ? dna3::LODSet{dna3::kNoLOD, {}} : dna3::LODSet{dna3::LODRange{0u, declared - 1u}, {}};
 }
 
 bool ResidentUnits::setsRefused() const {
@@ -359,25 +349,19 @@ bool ResidentUnits::setsRefused() const {
 bool ResidentUnits::listed(ConstArrayView<UnitType> unitTypes, std::uint32_t id) const {
     const ConstArrayView<Entry> at = listedAt(id);
     return std::any_of(at.begin(), at.end(), [unitTypes, id](const Entry& entry) {
-        return (entry.id == id) && (std::find(unitTypes.begin(), unitTypes.end(), entry.unitType) != unitTypes.end());
+        return (entry.id == id) && namesType(unitTypes, entry.unitType);
     });
 }
 
 bool ResidentUnits::unitsReadable(ConstArrayView<UnitType> unitTypes, std::uint32_t id) const {
     const ConstArrayView<Entry> at = listedAt(id);
     return std::none_of(at.begin(), at.end(), [unitTypes, id](const Entry& entry) {
-        return !entry.ready && (entry.id == id) &&
-               (std::find(unitTypes.begin(), unitTypes.end(), entry.unitType) != unitTypes.end());
+        return !entry.ready && (entry.id == id) && namesType(unitTypes, entry.unitType);
     });
 }
 
 bool ResidentUnits::listedFiner(ConstArrayView<UnitType> unitTypes, n2io::UnitId unitId) const {
-    const dna3::LODSet coarser = setOf(unitId);
-    return std::any_of(entries.begin(), entries.end(), [&](const Entry& entry) {
-        return (entry.id != unitId) && (entry.id < numChunks()) &&
-               (std::find(unitTypes.begin(), unitTypes.end(), entry.unitType) != unitTypes.end()) &&
-               holdsEvery(coarser, setOf(entry.id));
-    });
+    return !visitListedFiner(unitTypes, unitId, [](n2io::UnitId) { return false; });
 }
 
 bool ResidentUnits::holdsAFinerSet(n2io::UnitId chunk) const {

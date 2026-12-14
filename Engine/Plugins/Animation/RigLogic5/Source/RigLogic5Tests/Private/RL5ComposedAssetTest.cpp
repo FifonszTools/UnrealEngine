@@ -612,7 +612,7 @@ bool FRL5SharedRigARigDestroyedBehindItsModulesShutdownIsNotFatal::RunTest(const
 	using namespace UE::RL5Module::ComposedAssetTests;
 
 	const FAuthoredRig Authored = AuthorRig(*this, 1u);
-	TSharedPtr<FRL5SharedRig> Shared = Authored.Image.IsValid() ? ValueOrNull(FRL5SharedRig::Create(Authored.Image->TryLock(), FRL5Configuration(), FRL5RigLOD(), {})) : nullptr;
+	TSharedPtr<FRL5SharedRig> Shared = Authored.Image.IsValid() ? ValueOrNull(FRL5SharedRig::Create(Authored.Image->TryLock(), FRL5Configuration(), FRL5RigLOD())) : nullptr;
 	if (!TestTrue(TEXT("the shared rig is made"), Shared.IsValid()))
 	{
 		return false;
@@ -633,7 +633,7 @@ bool FRL5SharedRigAPurgeThatCollectedNoMeshLetsGoOfNothing::RunTest(const FStrin
 	using namespace UE::RL5Module::ComposedAssetTests;
 
 	const FAuthoredRig Authored = AuthorRig(*this, 1u);
-	const TSharedPtr<FRL5SharedRig> Shared = Authored.Image.IsValid() ? ValueOrNull(FRL5SharedRig::Create(Authored.Image->TryLock(), FRL5Configuration(), FRL5RigLOD(), {})) : nullptr;
+	const TSharedPtr<FRL5SharedRig> Shared = Authored.Image.IsValid() ? ValueOrNull(FRL5SharedRig::Create(Authored.Image->TryLock(), FRL5Configuration(), FRL5RigLOD())) : nullptr;
 	return TestTrue(TEXT("the shared rig is made and its purge lets go of no holder"), Shared.IsValid() && !Shared->Purge());
 }
 

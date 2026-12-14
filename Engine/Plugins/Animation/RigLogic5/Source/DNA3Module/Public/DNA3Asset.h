@@ -95,11 +95,8 @@ enum class EDNA3CookedContent : uint8
 	// The units a rig that restores its compiled units reads, and the names its morph targets go by: of the source units a
 	// compile reads, those no compiled unit stands in for (the id tables among them). A compiled unit whose restore is
 	// refused compiles from the source the cook kept, the rig kept whole, in one error; one whose source it left out leaves
-	// the rig the coarser LODs that stand without it, the finer ones refused, and no rig where none does. A cook
-	// fails where the units do not restore under the instruction sets it states for the target; a machine that
-	// resolves a set not walking the cooked layout refuses the rig, where RigLogic only compiles its Joints from
-	// source: on Windows, Linux, Mac and Android an x86 machine without F16C runs a Half Float rig on Scalar, which walks
-	// no layout but its own, and a Float rig on SSE.
+	// the rig the coarser LODs that stand without it, the finer ones refused, and no rig where none does. A cook fails
+	// where the units do not restore under the configuration it states for the target.
 	Compiled = 2 UMETA(DisplayName = "Compiled units only"),
 };
 
@@ -230,8 +227,7 @@ public:
 	// What a platform's cook for a game keeps, by platform: RigLogic only, the default; Everything (the geometry, names,
 	// symmetries, parts and shaders besides); Compiled units only (no source unit a compile reads). Every level keeps what
 	// the rig reads. Nothing of the plugin's reads more: a game's own code does, through GetImage's TryLockToFetch. A cook
-	// for an editor platform or a cooked editor keeps everything; the image extension may refuse Compiled units only for a
-	// platform at cook.
+	// for an editor platform or a cooked editor keeps everything.
 	UPROPERTY(EditAnywhere, Category = "Cooked Content")
 	FPerPlatformDNA3CookedContent CookedContent;
 #endif

@@ -20,53 +20,68 @@
 namespace rl5 {
 
 class ComputeUnit;
-class Ports;
 
 constexpr std::uint32_t kUnresolved = static_cast<std::uint32_t>(-1);
 
 // An operation of an mlOperationIdTable unit as a finer unit's compile reads it: `width` the rows a consumer reads
-// (MLSource::widthOf); of a Gather its `width` inputs and its `numRegions` regions as slots in its unit's `lists`, each
-// Gather's behind those of the Gathers ahead of it.
+// (MLSource::widthOf), a Gather's number of inputs; `numRegions` a Gather's number of regions. Both 32 bits: a Gather's
+// inputs may repeat a control, and its regions are not held distinct, so neither is bounded by a space's slots.
 struct MLOperationLists {
     PersistentId id;
-    std::uint16_t width;
-    std::uint16_t numRegions;
+    std::uint32_t width;
+    std::uint32_t numRegions;
     dna3::MLOperationType type;
-    std::uint8_t reserved[3];
+    std::uint8_t reserved[7];
 };
 
-static_assert(sizeof(MLOperationLists) == 24ul, "an MLOperationLists is laid in a unit's block as it is");
+static_assert(sizeof(MLOperationLists) == 32ul, "an MLOperationLists is laid in a unit's block as it is");
 
-// The Gathers, Networks and WeightedSums of one mlOperationIdTable unit that produce rows, `operations` in ordinal
-// order. An operation producing none is no dependency a finer unit can take, so a lookup not finding it answers as
-// one finding it does. `lists` holds every Gather's inputs, Control slots (kInvalidSlot for a null input), then every
-// Gather's regions, Mask slots: the slots the keeping compile's reservation holds of them, which never move on its rig.
-// The two are placed as two arrays, one per space, end to end.
+// Of one mlOperationIdTable unit, the operations a finer compile reads, `operations` in ordinal order: every Network and
+// WeightedSum producing rows and the Gathers producing rows that a compile from source or a dump keeps. An operation
+// producing none is no dependency a finer unit can take, so a lookup not finding it answers as one finding it does.
+// `lists` holds the Gathers' lists in the order of `operations`, as authored (a null input null).
 struct MLOperationUnit {
     struct Lengths {
         std::uint32_t operations;
-        std::uint16_t inputs;
-        std::uint16_t regions;
+        std::uint32_t ids;
     };
     struct Lists {
-        ConstArrayView<Slot> inputs;
-        ConstArrayView<Slot> regions;
+        ConstArrayView<PersistentId> inputs;
+        ConstArrayView<PersistentId> regions;
     };
 
     ArrayView<MLOperationLists> operations;
-    ArrayView<Slot> lists;
+    ArrayView<PersistentId> lists;
 
     static MLOperationUnit layOut(const Lengths& lengths, BlockLayout* layout);
-    // `lists` over the inputs and the regions `layout` places, end to end.
-    static ArrayView<Slot> placeLists(const Lengths& lengths, BlockLayout* layout);
 
     // Null where the unit holds no such operation.
     const MLOperationLists* find(PersistentId operation) const;
+    // The ids of `lists` an entry of `type` holds, in 64 bits: a Gather's `width` inputs and `numRegions` regions, any other
+    // none.
+    static std::uint64_t numIdsOf(dna3::MLOperationType type, std::uint64_t width, std::uint64_t numRegions) {
+        return (type == dna3::MLOperationType::Gather) ? (width + numRegions) : 0u;
+    }
     // The lists of `operation`, an entry of `operations`: empty but for a Gather's.
     Lists listsOf(const MLOperationLists& operation) const;
-    // The inputs of every Gather, the first region's place in `lists`.
-    std::size_t numInputs() const;
+    // The lists of `operation` whose ids start at `offset` of `lists`: its inputs, then its regions.
+    Lists listsAt(const MLOperationLists& operation, std::uint64_t offset) const {
+        if (numIdsOf(operation.type, operation.width, operation.numRegions) == 0u) {
+            return Lists{};
+        }
+        return Lists{ConstArrayView<PersistentId>{lists.data() + offset, operation.width},
+                     ConstArrayView<PersistentId>{lists.data() + offset + operation.width, operation.numRegions}};
+    }
     std::size_t bytes() const;
+    // Of these entries, `marks[i]` 1 for each the ML unit at `unitId` of `fragment` keeps, else 0: each Network and
+    // WeightedSum, and each Gather a dependency of an operation of a finer chunk names (a chunk whose stated set holds
+    // every LOD of `unitId`'s). Precondition: `fragment` holds every unit it lists; a table it does not list names none.
+    Vector<std::uint8_t> finerNamedGathers(const Fragment& fragment, n2io::UnitId unitId, MemoryResource* memRes) const;
+
+private:
+    // Into `marks`, parallel to `operations`, 1 for each Gather a dependency of an operation of the operation table unit
+    // `id` of `fragment` names.
+    void markNamedBy(const Fragment& fragment, n2io::UnitId id, Vector<std::uint8_t>* marks) const;
 };
 
 // The ML operations of one DNA3 operation unit in table order (the order DNA3 breaks the derived
@@ -78,8 +93,8 @@ struct MLOperationUnit {
 // whose target indexes `imports` and whose rows are the producer's outputs where they live, its
 // Intermediate slots; a Gather as itself with the coarser row's inputs and regions, gathered again by
 // this unit, since a Gather holds no Intermediate slot. A coarser unit's operations are what the ML unit `published`
-// holds at its id, else read from its Ready unit. Records view the fragment's columns and `keptIds` in place and ids
-// resolve through the id tables' slot maps, so a Source lives inside the compile call that reads it.
+// holds at its id, else read from its Ready unit. Records view the fragment's columns and the published units' kept lists
+// in place, so a Source lives inside the compile call that reads it.
 struct MLSource {
     struct Operation {
         PersistentId id;
@@ -148,8 +163,6 @@ struct MLSource {
     Vector<WeightedSum> weightedSums;
     Vector<ControlScatter> controlScatters;
     Vector<TransformScatter> transformScatters;
-    // The objects of the kept coarser Gathers' slots, which their records view.
-    Vector<PersistentId> keptIds;
     // The rig's conventions, what the Transform space's translations and rotations are expressed in.
     tdm::coord_sys coordinateSystem;
     tdm::rot_seq rotationSequence;
@@ -168,21 +181,17 @@ struct MLSource {
     // coarser id holds a dependency the unit does not hold and one it was looked for at is neither kept nor loaded, a coarser
     // unit's operations being what the ML unit `published` holds at its id, else read from its unit;
     // ModuleRefused where a dependency names an operation no unit at `unit` or coarser holds or one that produces no
-    // rows, where the unit holds more operations than types, where a kept Gather's slot but a null input's names no
-    // object `ports` reserved, or where no coarser id holds a dependency, none it was looked for at waits and the read of
-    // one refused (a coarser unit's read refuses as this one would). A refusal of one dependency stands over another's
-    // NotResident. A coarser id is another chunk whose stated set holds every LOD of `unit`'s; at a chunk stating no LOD
-    // nothing is read. `captured`, where not null, the unit lists an operation table at `unit` and a finer id lists one,
-    // captures the unit's operations as a finer compile reads them, each input and region as the slot `ports` holds of
-    // it, nothing where its Gathers list more inputs or more regions than a Lengths field holds, a width passes its field or
-    // a Gather names an object of no slot of no pending fragment (the unit keeps nothing, a finer compile reads it from its
-    // unit), NotResident where an object of a pending fragment holds no slot yet. No table of a finer unit is read.
-    // `ports`, the compile's, may be null only where `captured` is null and `published` holds no unit that keeps.
+    // rows, where the unit holds more operations than types, or where no coarser id holds a dependency, none it was looked
+    // for at waits and the read of one refused (a coarser unit's read refuses as this one would). A refusal of one
+    // dependency stands over another's NotResident. A coarser id is another chunk whose stated set holds every LOD of
+    // `unit`'s; at a chunk stating no LOD nothing is read. `captured`, where not null, the unit lists an operation table at
+    // `unit` and a finer id lists one (ml::finerListsOperations), captures the unit's operations as a finer compile reads
+    // them, every Gather among them: ModuleRefused, nothing captured, where its Gathers' inputs and regions together pass
+    // what a 32-bit length holds. No table of a finer unit is read.
     Result read(const Fragment& fragment,
                 const ResidentUnits& resident,
                 ConstArrayView<const ComputeUnit*> published,
                 Captured<MLOperationUnit>* captured,
-                const Ports* ports,
                 n2io::UnitId unit,
                 MemoryResource* memRes);
 
@@ -216,16 +225,23 @@ namespace ml {
 // padded to the half block of four rows its kernel writes.
 std::uint32_t intermediateWidth(dna3::MLOperationType type, std::uint32_t width);
 
-// The width each operation of the id table unit `lod` takes in Intermediate, parallel to the unit's
-// ids: every Network and WeightedSum of a unit whose chunk holdsAFinerSet, `intermediateWidth` of its number of outputs from the
-// rows of the unit (a network's last layer's outputs, a weighted sum's output count, through its chain of first
-// dependencies into the coarser units as MLSource::read takes them), whether or not a finer unit reads it: which
-// does is a fact of the finer units, and a unit's reserve reads none. A Gather, a scatter, an operation without a
-// row and every operation of any other unit, which no finer unit reads, take none. False, with `widths` as they were, where
-// an operation table or a table of rows at `lod` is listed and not loaded, or a coarser id the chain is followed
-// into is neither held by the ML unit `published` holds there nor loaded: a row not read would leave its operation
-// no width for good. A chain that passes a coarser id whose read refuses, and none that waits, takes none, and the
-// call is then true whatever another chain waits for: MLSource::read refuses the unit for good.
+// Whether a chunk whose stated set `unitId`'s holds every LOD of lists an operation table: the one rule of what a finer
+// compile reads of the unit's operations.
+bool finerListsOperations(const ResidentUnits& loaded, n2io::UnitId unitId);
+
+// The width each operation of the id table unit `lod` takes in Intermediate, parallel to the unit's ids: where
+// finerListsOperations, every Network and WeightedSum `intermediateWidth` of its number of outputs from the rows of the
+// unit (a network's last layer's outputs, a weighted sum's number of outputs, through its chain of first dependencies into
+// the coarser units as MLSource::read takes them), whether or not a finer unit reads it: which does is a fact of the
+// finer units, and a unit's reserve reads none. A Gather, a scatter, an operation without a row and every operation of
+// any other unit take none, and an operation of width zero holds no slot: `RigLogic::bind` answers UnknownObject for it,
+// over source and compiled units alike. Where a table of rows at `lod` is listed and not loaded, the widths are those
+// kept by the unit `published` holds at `lod`, which its compile counted from those rows: a compiled form restored there
+// sizes and assigns the table with no source unit loaded. False, with `widths` as they were, where such a table waits
+// and no unit published there keeps them, where the operation table is listed and not loaded, or where a coarser id the chain
+// is followed into is neither held by the ML unit `published` holds there nor loaded: a row not read would leave its
+// operation no width for good. A chain that passes a coarser id whose read refuses, and none that waits, takes none,
+// and the call is then true whatever another chain waits for: MLSource::read refuses the unit for good.
 bool operationWidths(const Fragment& fragment,
                      const ResidentUnits& loaded,
                      ConstArrayView<const ComputeUnit*> published,

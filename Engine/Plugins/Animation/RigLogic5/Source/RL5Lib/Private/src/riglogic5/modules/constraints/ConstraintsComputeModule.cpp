@@ -1061,7 +1061,12 @@ constexpr UnitType kConstraintsUnitTypes[] = {dna3::units::transformConstraintId
 constexpr std::size_t kNumConstraintsTables = 2ul;
 
 ModuleMetadata ConstraintsComputeModule::metadata() const {
-    return ModuleMetadata{ConstArrayView<UnitType>{kConstraintsUnitTypes, 3ul}, units::compiledConstraints, 1u, 0u};
+    return ModuleMetadata{ConstArrayView<UnitType>{kConstraintsUnitTypes, 3ul},
+                          units::compiledConstraints,
+                          1u,
+                          0u,
+                          ConstArrayView<UnitType>{},
+                          UnitType{}};
 }
 
 N2IO_IGNORE_USELESS_CAST_PUSH
@@ -1247,18 +1252,14 @@ Result ConstraintsComputeModule::restore(CompileContext* context, ComputeUnit* c
     }
     // The image's bytes may move after they are read: the bounds walk reads the copies alone.
     using Fields = n2io::Reflect<Unit>;
-    const auto length = [&arrays](std::size_t index) {
-        return static_cast<std::uint32_t>(
-            std::min(arrays.arrays[index].length, std::size_t{std::numeric_limits<std::uint32_t>::max()}));
-    };
-    const ConstraintsCompiledTables::Lengths lengths{length(impl::arrayIndexOf<Unit, Fields::Hierarchy>()),
-                                                     length(impl::arrayIndexOf<Unit, Fields::Entries>()),
-                                                     length(impl::arrayIndexOf<Unit, Fields::Targets>()),
-                                                     length(impl::arrayIndexOf<Unit, Fields::Joints>()),
-                                                     length(impl::arrayIndexOf<Unit, Fields::Groups>()),
-                                                     length(impl::arrayIndexOf<Unit, Fields::GroupJoints>()),
-                                                     length(impl::arrayIndexOf<Unit, Fields::Steps>()),
-                                                     length(impl::arrayIndexOf<Unit, Fields::GroupEntries>())};
+    const ConstraintsCompiledTables::Lengths lengths{arrays.lengthOf<Unit, Fields::Hierarchy>(),
+                                                     arrays.lengthOf<Unit, Fields::Entries>(),
+                                                     arrays.lengthOf<Unit, Fields::Targets>(),
+                                                     arrays.lengthOf<Unit, Fields::Joints>(),
+                                                     arrays.lengthOf<Unit, Fields::Groups>(),
+                                                     arrays.lengthOf<Unit, Fields::GroupJoints>(),
+                                                     arrays.lengthOf<Unit, Fields::Steps>(),
+                                                     arrays.lengthOf<Unit, Fields::GroupEntries>()};
     const Result restored =
         impl::restoreCompiledTables(arrays, lengths, context->ports(), &unit, {}, FloatingPointType::Float, unit.memRes);
     if (!restored) {

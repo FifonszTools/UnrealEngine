@@ -622,7 +622,7 @@ void checkNumInputs(const Context& ctx,
 }
 
 // An entry of the twist or swing tables writing a joint.
-struct JointWriter {
+struct TwistSwingWriter {
     PersistentId entry;
     std::size_t frame;
     n2io::UnitType table;
@@ -647,7 +647,7 @@ constexpr std::size_t kNoEarlier = ~std::size_t{0u};
 
 // The entries writing each joint in the order validate walks them: frame,
 // chunk, the twists ahead of the swings, slot.
-using JointWriters = pma::UnorderedMap<PersistentId, pma::Vector<JointWriter>>;
+using TwistSwingWriters = pma::UnorderedMap<PersistentId, pma::Vector<TwistSwingWriter>>;
 
 // One chunk of the twist or swing tables, its entryActivity, and the joint
 // list column its reader walks: the outputs where writers are recorded, the
@@ -677,7 +677,7 @@ TableChunk chunkOf(const Context& ctx,
 }
 
 // Whether `a` stands first in the finding of the pair it forms with `b`.
-bool pairedFirst(const JointWriter& a, const JointWriter& b) {
+bool pairedFirst(const TwistSwingWriter& a, const TwistSwingWriter& b) {
     if (!(a.entry == b.entry)) {
         return impl::idLess(a.entry, b.entry);
     }
@@ -691,10 +691,10 @@ bool pairedFirst(const JointWriter& a, const JointWriter& b) {
     return a.chunk < b.chunk;
 }
 
-Issue pairIssue(const JointWriter& x, const JointWriter& y) {
+Issue pairIssue(const TwistSwingWriter& x, const TwistSwingWriter& y) {
     const bool xFirst = pairedFirst(x, y);
-    const JointWriter& a = xFirst ? x : y;
-    const JointWriter& b = xFirst ? y : x;
+    const TwistSwingWriter& a = xFirst ? x : y;
+    const TwistSwingWriter& b = xFirst ? y : x;
     Issue issue = makeIssue(IssueCode::TwistSwingOutputDuplicate, a.chunk, "outputJointIds");
     issue.unit = tableName(a.table);
     issue.lod = impl::lowestCoActive(x.active, y.active).first;
@@ -710,8 +710,8 @@ Issue pairIssue(const JointWriter& x, const JointWriter& y) {
 // `writer` is not needed: its need asked where it meets a writer not known
 // to be needed, an earlier writer's where an unneeded one meets it. Returns
 // the need of `writer` as far as the walk asked it.
-impl::Need reportWritersMet(Reporter& reporter, pma::Vector<JointWriter>* listed, const JointWriter& writer) {
-    const auto needed = [&reporter](const JointWriter& w) {
+impl::Need reportWritersMet(Reporter& reporter, pma::Vector<TwistSwingWriter>* listed, const TwistSwingWriter& writer) {
+    const auto needed = [&reporter](const TwistSwingWriter& w) {
         return reporter.admits(IssueCode::TwistSwingOutputDuplicate, w.entry) ? impl::Need::Needed : impl::Need::Unneeded;
     };
     impl::Need own = writer.need;
@@ -721,7 +721,7 @@ impl::Need reportWritersMet(Reporter& reporter, pma::Vector<JointWriter>* listed
     for (std::size_t e = latestAhead(listed->size());
          e != kNoEarlier && (*listed)[e].frame == writer.frame && reporter.keepWalking();
          e = latestAhead(e)) {
-        JointWriter& earlier = (*listed)[e];
+        TwistSwingWriter& earlier = (*listed)[e];
         if (!impl::coActive(earlier.active, writer.active)) {
             continue;
         }
@@ -742,7 +742,7 @@ impl::Need reportWritersMet(Reporter& reporter, pma::Vector<JointWriter>* listed
 // joint however often it lists it (an entry's own repeats are
 // TwistOutputNotDistinct's or SwingOutputNotDistinct's); where `checked`,
 // paired first with the writers it meets. A chunk entryActivity places nowhere writes nothing.
-void recordChunkWriters(Reporter& reporter, JointWriters& writers, const TableChunk& chunk, bool checked) {
+void recordChunkWriters(Reporter& reporter, TwistSwingWriters& writers, const TableChunk& chunk, bool checked) {
     if (!impl::anyLOD(chunk.active)) {
         return;
     }
@@ -759,15 +759,15 @@ void recordChunkWriters(Reporter& reporter, JointWriters& writers, const TableCh
                 continue;
             }
             const bool earlier = !listed.empty() && listed.back().frame == chunk.frame;
-            JointWriter writer{chunk.ids[t],
-                               chunk.frame,
-                               chunk.table,
-                               chunk.unitId,
-                               t,
-                               r,
-                               chunk.active,
-                               checked && earlier ? impl::Need::Unasked : impl::Need::Needed,
-                               listed.size()};
+            TwistSwingWriter writer{chunk.ids[t],
+                                    chunk.frame,
+                                    chunk.table,
+                                    chunk.unitId,
+                                    t,
+                                    r,
+                                    chunk.active,
+                                    checked && earlier ? impl::Need::Unasked : impl::Need::Needed,
+                                    listed.size()};
             if (checked) {
                 writer.need = reportWritersMet(reporter, &listed, writer);
             }
@@ -779,7 +779,7 @@ void recordChunkWriters(Reporter& reporter, JointWriters& writers, const TableCh
     }
 }
 
-void checkTwistSwingFrame(const Context& ctx, Reporter& reporter, std::size_t fx, JointWriters& writers) {
+void checkTwistSwingFrame(const Context& ctx, Reporter& reporter, std::size_t fx, TwistSwingWriters& writers) {
     const Frame& frame = ctx.frames[fx];
     const dna3::Fragment& f = *frame.fragment;
     const bool shapes = ctx.config.selects(IssueType::Shapes);
@@ -850,7 +850,7 @@ void checkTwistSwingFrame(const Context& ctx, Reporter& reporter, std::size_t fx
 
 // Every driver cell of one chunk against the writers of the set, the
 // entry's own outputs aside.
-void checkDrivers(const Context& ctx, Reporter& reporter, const JointWriters& writers, const TableChunk& chunk) {
+void checkDrivers(const Context& ctx, Reporter& reporter, const TwistSwingWriters& writers, const TableChunk& chunk) {
     if (!impl::anyLOD(chunk.active)) {
         return;
     }
@@ -863,7 +863,7 @@ void checkDrivers(const Context& ctx, Reporter& reporter, const JointWriters& wr
             if (found == writers.end()) {
                 continue;
             }
-            for (const JointWriter& writer : found->second) {
+            for (const TwistSwingWriter& writer : found->second) {
                 if (writer.at(chunk.frame, chunk.table, chunk.unitId, t) || !impl::coActive(writer.active, active)) {
                     continue;
                 }
@@ -880,7 +880,7 @@ void checkDrivers(const Context& ctx, Reporter& reporter, const JointWriters& wr
     });
 }
 
-void checkTwistSwingChains(const Context& ctx, Reporter& reporter, const JointWriters& writers) {
+void checkTwistSwingChains(const Context& ctx, Reporter& reporter, const TwistSwingWriters& writers) {
     for (std::size_t fx = 0; fx < ctx.frames.size() && reporter.keepWalking(); ++fx) {
         const Frame& frame = ctx.frames[fx];
         reporter.setFrame(*frame.fragment);
@@ -909,7 +909,7 @@ void checkTwistSwingChains(const Context& ctx, Reporter& reporter, const JointWr
 }  // namespace
 
 void checkTwistSwing(const Context& ctx, Reporter& reporter) {
-    auto writers = impl::makeHashed<JointWriters>(ctx.alloc);
+    auto writers = impl::makeHashed<TwistSwingWriters>(ctx.alloc);
     for (std::size_t fx = 0; fx < ctx.frames.size() && reporter.keepWalking(); ++fx) {
         reporter.setFrame(*ctx.frames[fx].fragment);
         checkTwistSwingFrame(ctx, reporter, fx, writers);

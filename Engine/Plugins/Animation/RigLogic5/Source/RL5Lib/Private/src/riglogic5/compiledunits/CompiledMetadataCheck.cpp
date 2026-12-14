@@ -70,20 +70,41 @@ bool CompiledSources::madeFrom(const Module& sourceModule, UnitType type) const 
     return (rank != CompiledUnitsClosures::kNumTypes) && sourceModule.closure.holds(rank);
 }
 
+namespace {
+
+// The closures of a module's two compiled unit types joined; the Singleton unit's nothing where it names none.
+CompiledSources::Module sourceModuleOf(const ModuleMetadata& stated) {
+    using Closures = CompiledUnitsClosures;
+    const Closures::Closure closure = Closures::closureOf(stated.compiledUnitType);
+    if (stated.compiledSingletonUnitType == UnitType{}) {
+        return CompiledSources::Module{stated.compiledUnitType, UnitType{}, closure.numSourceTypes, closure.sources};
+    }
+    const Closures::Bits sources =
+        joined(closure.sources, Closures::closureOf(stated.compiledSingletonUnitType).sources, WordIndices<Closures::kWords>{});
+    std::uint32_t numSourceTypes = 0u;
+    for (std::size_t rank = 0u; rank < Closures::kNumTypes; ++rank) {
+        numSourceTypes += sources.holds(rank) ? 1u : 0u;
+    }
+    return CompiledSources::Module{stated.compiledUnitType, stated.compiledSingletonUnitType, numSourceTypes, sources};
+}
+
+}  // namespace
+
 CompiledSources compiledSources(ConstArrayView<ModuleInstance> modules) {
     using Closures = CompiledUnitsClosures;
     CompiledSources sources;
     Closures::Bits sourceTypes{};
     for (const ModuleInstance& registered : modules) {
-        const UnitType compiled = registered.computeModule->metadata().compiledUnitType;
+        const ModuleMetadata stated = registered.computeModule->metadata();
+        const UnitType compiled = stated.compiledUnitType;
         const auto entered = [compiled](const CompiledSources::Module& m) { return m.compiledUnitType == compiled; };
         if (!n2io::impl::UnitTypeIn<CompiledUnitsDelta::Units>::holds(compiled) ||
             std::any_of(sources.modules.begin(), sources.modules.end(), entered)) {
             continue;
         }
-        const Closures::Closure closure = Closures::closureOf(compiled);
-        sources.modules.push_back(CompiledSources::Module{compiled, closure.numSourceTypes, closure.sources});
-        sourceTypes = joined(sourceTypes, closure.sources, WordIndices<Closures::kWords>{});
+        const CompiledSources::Module sourceModule = sourceModuleOf(stated);
+        sources.modules.push_back(sourceModule);
+        sourceTypes = joined(sourceTypes, sourceModule.closure, WordIndices<Closures::kWords>{});
     }
     for (std::size_t rank = 0u; rank < Closures::kNumTypes; ++rank) {
         if (sourceTypes.holds(rank)) {
@@ -96,8 +117,9 @@ CompiledSources compiledSources(ConstArrayView<ModuleInstance> modules) {
 
 const ModuleInstance* compiledModuleOf(ConstArrayView<ModuleInstance> modules, UnitType compiledUnitType) {
     for (const ModuleInstance& instance : modules) {
-        const UnitType stated = instance.computeModule->metadata().compiledUnitType;
-        if ((stated != UnitType{}) && (stated == compiledUnitType)) {
+        const ModuleMetadata stated = instance.computeModule->metadata();
+        if ((compiledUnitType != UnitType{}) &&
+            ((stated.compiledUnitType == compiledUnitType) || (stated.compiledSingletonUnitType == compiledUnitType))) {
             return &instance;
         }
     }
@@ -242,6 +264,14 @@ bool listsCompiledUnit(const Fragment& fragment, UnitType compiledUnitType, std:
     return anyOwnEntry(fragment, compiledUnitType, [numIds](const n2io::Index& entry) { return entry.id < numIds; });
 }
 
+// Whether the manifest lists a unit of `fragment` of a module stating `stated`: of its compiled unit type at an id below
+// `numIds`, or its Singleton unit, at id 0.
+bool listsModuleUnit(const Fragment& fragment, const ModuleMetadata& stated, std::uint32_t numIds) {
+    return listsCompiledUnit(fragment, stated.compiledUnitType, numIds) ||
+           ((stated.compiledSingletonUnitType != UnitType{}) &&
+            listsCompiledUnit(fragment, stated.compiledSingletonUnitType, 1u));
+}
+
 // More modules than the schema declares compiled unit types, or one listed twice, is Damaged ahead of any other finding,
 // bounding the walks over them. A listed module `modules` does not register is passed over; one it registers whose
 // compiled unit `fragment`'s manifest lists at an id a restore reads (listsCompiledUnit) is held to its compiled format
@@ -265,10 +295,12 @@ Result checkModules(const Fragment& fragment,
         std::min<std::size_t>(lodSetsOf(fragment).numChunks(), std::numeric_limits<std::uint32_t>::max()));
     for (const format::CompiledModule& entry : listed) {
         const ModuleInstance* registered = compiledModuleOf(modules, entry.compiledUnitType);
-        if ((registered == nullptr) || !listsCompiledUnit(fragment, entry.compiledUnitType, numIds)) {
+        const ModuleMetadata metadata = (registered != nullptr) ? registered->computeModule->metadata()
+                                                                : ModuleMetadata{{}, UnitType{}, 0u, 0u, {}, UnitType{}};
+        if ((registered == nullptr) || (metadata.compiledUnitType != entry.compiledUnitType) ||
+            !listsModuleUnit(fragment, metadata, numIds)) {
             continue;
         }
-        const ModuleMetadata metadata = registered->computeModule->metadata();
         if (metadata.compiledFormat != entry.compiledFormat) {
             return compiledUnitRefused(CompilationStatus::Build);
         }
@@ -454,38 +486,32 @@ CompilationStatus compiledModuleStatus(const ModuleMetadata& stated,
     if (listed.compiledFormat != stated.compiledFormat) {
         return CompilationStatus::Damaged;
     }
-    const bool typed = compiledTypedValues(stated.compiledUnitType);
-    if (typed && reading.widens && (listed.floatingPointType == FloatingPointType::HalfFloat) &&
-        (floatingPointType == FloatingPointType::Float)) {
-        const CompilationStatus laid = blockLayoutStatus(listed.blockLayout, reading.layouts);
-        return (laid == CompilationStatus::BlockLayout) ? laid : CompilationStatus::Adapted;
-    }
-    if (typed && (listed.floatingPointType != floatingPointType)) {
-        const bool built = (listed.floatingPointType != FloatingPointType::HalfFloat) ||
-                           anyOf(compiledMetadataFlags(), format::CompiledMetadataFlags::HalfFloats);
+    const bool otherType = compiledTypedValues(stated.compiledUnitType) && (listed.floatingPointType != floatingPointType);
+    const bool halvesBuilt = anyOf(compiledMetadataFlags(), format::CompiledMetadataFlags::HalfFloats);
+    const bool adapted =
+        otherType && reading.adaptedStorage && ((floatingPointType != FloatingPointType::HalfFloat) || halvesBuilt);
+    if (otherType && !adapted) {
+        const bool built = (listed.floatingPointType != FloatingPointType::HalfFloat) || halvesBuilt;
         return built ? CompilationStatus::Configuration : CompilationStatus::Build;
     }
-    return blockLayoutStatus(listed.blockLayout, reading.layouts);
+    const CompilationStatus layout = blockLayoutStatus(listed.blockLayout, reading);
+    return (adapted && (layout == CompilationStatus::Ok)) ? CompilationStatus::Adapted : layout;
 }
 
-constexpr std::uint32_t kBlockHeightBits = 0xFFu;
-
-CompilationStatus blockLayoutStatus(std::uint16_t dumped, const BlockLayouts& read) {
+CompilationStatus blockLayoutStatus(std::uint16_t dumped, const ModuleReading& read) {
     if (dumped == read.laid) {
         return CompilationStatus::Ok;
     }
-    const std::uint32_t dumpedFields = dumped;
-    const std::uint32_t walkedFields = read.walked;
-    const bool walks = ((dumpedFields & ~walkedFields & kBlockHeightBits) == 0u) &&
-                       ((dumpedFields & ~kBlockHeightBits) == (walkedFields & ~kBlockHeightBits));
-    return walks ? CompilationStatus::WalkedBlockLayout : CompilationStatus::BlockLayout;
+    const std::uint32_t differing = static_cast<std::uint32_t>(dumped ^ read.laid);
+    return ((differing & ~std::uint32_t{read.adaptedFields}) == 0u) ? CompilationStatus::Adapted : CompilationStatus::BlockLayout;
 }
 
 ListedForm listedModule(const Fragment& fragment,
                         bool read,
                         const CheckedCompiledMetadata& checked,
                         const ComputeModule& computeModule,
-                        const Configuration& config) {
+                        const Configuration& config,
+                        bool compiles) {
     const ListedForm nothing{UnitRepresentation::Source, CompilationStatus::Ok};
     const UnitType compiledUnitType = computeModule.metadata().compiledUnitType;
     if ((compiledUnitType == UnitType{}) || !read) {
@@ -497,8 +523,7 @@ ListedForm listedModule(const Fragment& fragment,
         return ListedForm{listingRestores(listed) ? UnitRepresentation::Compiled : UnitRepresentation::Source, listed};
     }
     const std::uint32_t numIds = numCompiledIdsOf(lodSetsOf(fragment).numChunks(), fragment);
-    if (!listsCompiledUnit(fragment, compiledUnitType, numIds)) {
-        const bool compiles = compileReads(fragment, computeModule.metadata().unitTypes, numIds);
+    if (!listsModuleUnit(fragment, computeModule.metadata(), numIds)) {
         return compiles ? ListedForm{UnitRepresentation::Source, CompilationStatus::Source} : nothing;
     }
     return ListedForm{UnitRepresentation::Source, checked.result ? listed : static_cast<CompilationStatus>(checked.result.data)};
@@ -536,9 +561,15 @@ FragmentLODMap RigLODMaps::of(AssetId asset, std::uint32_t numDeclaredLODs) cons
 // lodSetsOf states no chunk where the descriptor is not readable, so the LOD count is read where one is stated; a
 // fragment stating none has no id the map is asked of.
 EvaluatedIds::EvaluatedIds(const Fragment& fragment, const RigLODMaps& maps) :
+    EvaluatedIds{
+        fragment,
+        maps.of(fragment.assetId(), (lodSetsOf(fragment).numChunks() == 0u) ? 0u : numDeclaredLODsOf(fragment.descriptor()))} {
+}
+
+EvaluatedIds::EvaluatedIds(const Fragment& fragment, const FragmentLODMap& lods_) :
     evaluatedFragment{&fragment},
     lodSets{lodSetsOf(fragment)},
-    lods{maps.of(fragment.assetId(), (lodSets.numChunks() == 0u) ? 0u : numDeclaredLODsOf(fragment.descriptor()))},
+    lods{lods_},
     numCompiledIds{numCompiledIdsOf(lodSets.numChunks(), fragment)},
     numEvaluatedIds{0u},
     firstUnevaluated{UINT32_MAX},
@@ -553,27 +584,51 @@ EvaluatedIds::EvaluatedIds(const Fragment& fragment, const RigLODMaps& maps) :
     }
 }
 
+namespace {
+
+// Whether the manifest lists the Singleton unit of `fragment` of a module stating `stated` wherever the fragment lists a unit
+// of its singletonUnitTypes: a restore reads none of those but through that unit.
+bool singletonCovered(const Fragment& fragment, const ModuleMetadata& stated) {
+    if (stated.compiledSingletonUnitType == UnitType{}) {
+        return true;
+    }
+    const bool listsSource = std::any_of(stated.singletonUnitTypes.begin(),
+                                         stated.singletonUnitTypes.end(),
+                                         [&fragment](UnitType type) { return static_cast<bool>(fragment.unit(type, 0u)); });
+    return !listsSource || (compiledUnitOf(fragment, stated.compiledSingletonUnitType, 0u) != CompiledUnitResidence::Unlisted);
+}
+
+}  // namespace
+
 Result checkRestoredWhole(const CheckedCompiledMetadata& checked,
                           ConstArrayView<ModuleInstance> modules,
                           const Configuration& stated,
                           const EvaluatedIds& ids) {
     const Fragment& fragment = ids.fragment();
+    std::size_t numAdapted = 0u;
     for (const ModuleInstance& instance : modules) {
         const UnitType compiledUnitType = instance.computeModule->metadata().compiledUnitType;
         if ((compiledUnitType == UnitType{}) || (compiledModuleOf(modules, compiledUnitType) != &instance)) {
             continue;
         }
-        const ListedForm form = listedModule(fragment, true, checked, *instance.computeModule, stated);
+        const ListedForm form = listedModule(fragment,
+                                             true,
+                                             checked,
+                                             *instance.computeModule,
+                                             stated,
+                                             compileReads(ids, instance.computeModule->metadata().unitTypes));
         if (!listingRestores(form.status)) {
             return compiledUnitRefused(form.status);
         }
         const bool whole = (form.representation != UnitRepresentation::Compiled) ||
-                           compiledIdCoverage(&checked.view, compiledUnitType, ids).whole;
+                           (compiledIdCoverage(&checked.view, compiledUnitType, ids).whole &&
+                            singletonCovered(fragment, instance.computeModule->metadata()));
         if (!whole) {
             return compiledUnitRefused(CompilationStatus::Source);
         }
+        numAdapted += (form.status == CompilationStatus::Adapted) ? 1u : 0u;
     }
-    return Status::Ok;
+    return Result{Status::Ok, numAdapted};
 }
 
 bool listsUnitless(const CompiledMetadataView& view, UnitType compiledUnitType, n2io::UnitId id) {
@@ -596,13 +651,10 @@ std::uint32_t numCompiledIdsOf(std::size_t numChunks, const Fragment& fragment) 
     return static_cast<std::uint32_t>(std::min<std::size_t>(numChunks, fragment.unitIdSpan()));
 }
 
-bool compileReads(const Fragment& fragment, ConstArrayView<UnitType> unitTypes, std::uint32_t numIds) {
-    const dna3::LODSets sets = lodSetsOf(fragment);
-    const auto read = [&sets, numIds](const n2io::Index& entry) {
-        return (entry.id < numIds) && holdsALOD(setAt(sets, entry.id));
-    };
-    return std::any_of(unitTypes.begin(), unitTypes.end(), [&fragment, &read](UnitType type) {
-        return anyOwnEntry(fragment, type, read);
+bool compileReads(const EvaluatedIds& ids, ConstArrayView<UnitType> unitTypes) {
+    const auto read = [&ids](const n2io::Index& entry) { return ids.evaluates(entry.id); };
+    return std::any_of(unitTypes.begin(), unitTypes.end(), [&ids, &read](UnitType type) {
+        return anyOwnEntry(ids.fragment(), type, read);
     });
 }
 

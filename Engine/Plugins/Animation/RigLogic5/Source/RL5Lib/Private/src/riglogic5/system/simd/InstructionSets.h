@@ -20,33 +20,6 @@ namespace rl5 {
 template<InstructionSet S, FloatingPointType T = FloatingPointType::Float>
 struct Meta {};
 
-// The instruction set a vector of ISAVectors carries as its Meta.
-template<typename TFVec>
-struct SetOfVec;
-
-template<typename T, trimd::FPModel M, InstructionSet S, FloatingPointType U>
-struct SetOfVec<trimd::scalar::T128<T, M, Meta<S, U>>> : std::integral_constant<InstructionSet, S> {};
-
-#if defined(RL5_BUILD_WITH_SSE) || defined(RL5_BUILD_WITH_AVX) || defined(RL5_BUILD_WITH_AVX512)
-template<trimd::FPModel M, std::size_t Lanes, InstructionSet S, FloatingPointType T>
-struct SetOfVec<trimd::sse::TF128<M, Lanes, Meta<S, T>>> : std::integral_constant<InstructionSet, S> {};
-#endif  // RL5_BUILD_WITH_SSE || RL5_BUILD_WITH_AVX || RL5_BUILD_WITH_AVX512
-
-#if defined(RL5_BUILD_WITH_AVX) || defined(RL5_BUILD_WITH_AVX512)
-template<trimd::FPModel M, InstructionSet S, FloatingPointType T>
-struct SetOfVec<trimd::avx::TF256<M, Meta<S, T>>> : std::integral_constant<InstructionSet, S> {};
-#endif  // RL5_BUILD_WITH_AVX || RL5_BUILD_WITH_AVX512
-
-#ifdef RL5_BUILD_WITH_AVX512
-template<trimd::FPModel M, InstructionSet S, FloatingPointType T>
-struct SetOfVec<trimd::avx512::TF512<M, Meta<S, T>>> : std::integral_constant<InstructionSet, S> {};
-#endif  // RL5_BUILD_WITH_AVX512
-
-#ifdef RL5_BUILD_WITH_NEON
-template<trimd::FPModel M, std::size_t Lanes, InstructionSet S, FloatingPointType T>
-struct SetOfVec<trimd::neon::TF128<M, Lanes, Meta<S, T>>> : std::integral_constant<InstructionSet, S> {};
-#endif  // RL5_BUILD_WITH_NEON
-
 // The widest of an instruction set's three vectors that is the set's own register, not a fallback composite.
 template<typename TF512, typename TF256, typename TF128>
 using WidestNativeVec = typename std::conditional<
@@ -184,12 +157,21 @@ struct InstructionSets {
     T neon;    // InstructionSet::NEON
 
     // `Any` answers the scalar entry as a defensive default: getActiveFeatures never leaves it in ActiveFeatures.
-    constexpr const T& operator[](InstructionSet instructionSet) const {
-        return (instructionSet == InstructionSet::SSE)      ? sse
-               : (instructionSet == InstructionSet::AVX)    ? avx
-               : (instructionSet == InstructionSet::AVX512) ? avx512
-               : (instructionSet == InstructionSet::NEON)   ? neon
-                                                            : scalar;
+    const T& operator[](InstructionSet instructionSet) const {
+        switch (instructionSet) {
+        case InstructionSet::SSE:
+            return sse;
+        case InstructionSet::AVX:
+            return avx;
+        case InstructionSet::AVX512:
+            return avx512;
+        case InstructionSet::NEON:
+            return neon;
+        case InstructionSet::Any:
+        case InstructionSet::Scalar:
+        default:
+            return scalar;
+        }
     }
 };
 

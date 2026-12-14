@@ -332,6 +332,9 @@ public:
         // A slot of RDF's PSD control order names no control of the fragment;
         // it is stated with no net, a file RDF's validation refuses.
         PSDControlSlotNamesNoControl,
+        // A PSD control RDF's list holds whose net the export leaves out; it is
+        // stated with no net, a file RDF's validation refuses.
+        PSDControlNetLeftOut,
         // An RBF pose input is no raw control the export lists; dropped.
         RBFPoseInputNotRawControl,
         // An RBF pose output's control drives no exported expression; dropped.

@@ -4,8 +4,10 @@
 #include "riglogic5/modules/guitoraw/GUIToRawComputeModule.h"
 
 #include "riglogic5/TypeDefs.h"
+#include "riglogic5/compiledunits/CompiledGUIToRawSingletonUnit.h"
 #include "riglogic5/compiledunits/CompiledGUIToRawUnit.h"
 #include "riglogic5/compiledunits/CompiledTables.h"
+#include "riglogic5/compiledunits/CompiledUnitWriter.h"
 #include "riglogic5/modules/guitoraw/GUIToRawComputeState.h"
 #include "riglogic5/modules/guitoraw/GUIToRawComputeUnit.h"
 #include "riglogic5/modules/guitoraw/GUIToRawSource.h"
@@ -146,9 +148,15 @@ void GUIToRawComputeModule::destroyState(ComputeState* state, MemoryResource* me
 // The set's table, then the types an id reads its entries for.
 constexpr UnitType kGUIToRawUnitTypes[] = {dna3::units::guiIdTable, dna3::units::rawControlIdTable, dna3::units::guiToRawMapping};
 constexpr std::size_t kFirstEntriesReader = 1ul;
+constexpr UnitType kGUIToRawSingletonUnitTypes[] = {dna3::units::guiIdTable};
 
 ModuleMetadata GUIToRawComputeModule::metadata() const {
-    return ModuleMetadata{ConstArrayView<UnitType>{kGUIToRawUnitTypes, 3ul}, units::compiledGUIToRaw, 1u, 0u};
+    return ModuleMetadata{ConstArrayView<UnitType>{kGUIToRawUnitTypes, 3ul},
+                          units::compiledGUIToRaw,
+                          2u,
+                          0u,
+                          ConstArrayView<UnitType>{kGUIToRawSingletonUnitTypes, 1ul},
+                          units::compiledGUIToRawSingleton};
 }
 
 Result GUIToRawComputeModule::compileTables(CompileContext* context, GUIToRawComputeUnit* unit) const {
@@ -162,19 +170,15 @@ Result GUIToRawComputeModule::compileTables(CompileContext* context, GUIToRawCom
     if (lods.first >= lods.end) {
         return Status::Ok;
     }
-    // A chunk listing neither raw controls nor entries compiles nothing and still answers for the set, kept or
-    // loaded, waiting while neither. Elsewhere not compiled until loaded: the rawControlIdTable unit at this chunk where it
-    // lists one and the GUI control table at this chunk. The chunk stating every declared LOD keeps whether the fragment
-    // holds the set for the others, and every chunk what it reads of its entries where another chunk whose set its own holds
-    // every LOD of lists raw controls or entries.
-    const Result held = holdsMappingSet(fragment, published, guiMapping, unitId);
+    // A chunk listing neither raw controls nor entries compiles nothing and still answers for the set, as the Singleton
+    // unit holds it, waiting while that is not published. Elsewhere not compiled until loaded: the rawControlIdTable unit at
+    // this chunk where it lists one and the GUI control table at this chunk. Every chunk keeps what it reads of its entries
+    // where another chunk whose set its own holds every LOD of lists raw controls or entries.
+    const Result held = holdsMappingSet(fragment, context->singleton());
     if (!held) {
         return held;
     }
     const ResidentUnits& resident = CompileContextAccess::units(*context);
-    if (resident.holdsEveryDeclared(unitId) && resident.listedFiner(metadata().unitTypes, unitId)) {
-        target.mappingSet = (held.data != 0ul) ? GUIToRawComputeUnit::GUIEntries::Held : GUIToRawComputeUnit::GUIEntries::None;
-    }
     const n2io::Unit controls = fragment.unit(dna3::units::rawControlIdTable, unitId);
     if (!controls && !fragment.unit(dna3::units::guiToRawMapping, unitId)) {
         return held;
@@ -202,28 +206,58 @@ Result GUIToRawComputeModule::compileTables(CompileContext* context, GUIToRawCom
     if (!read) {
         return read;
     }
-    const Result compiled{Status::Ok, source.held ? 1ul : 0ul};
     if (source.outputs.empty()) {
-        return compiled;
+        return held;
     }
     const Result declared = declareChunks(context, source, &target);
-    return declared ? compiled : declared;
+    return declared ? held : declared;
+}
+
+Result GUIToRawComputeModule::compileSingleton(const Fragment& fragment, GUIToRawComputeUnit* unit) const {
+    unit->unit = kSingletonUnitId;
+    const n2io::Unit table = fragment.unit(dna3::units::guiIdTable, 0u);
+    if (!table) {
+        return Status::Ok;
+    }
+    if (table.status() != n2io::UnitStatus::Ready) {
+        return Status::NotResident;
+    }
+    const bool holds = fragment.guis().ids().has(guiMapping);
+    unit->mappingSet = holds ? GUIToRawComputeUnit::GUIEntries::Held : GUIToRawComputeUnit::GUIEntries::None;
+    return Result{Status::Ok, holds ? 1ul : 0ul};
 }
 
 Result GUIToRawComputeModule::compile(CompileContext* context, ComputeUnit* unit) const {
     auto* target = static_cast<GUIToRawComputeUnit*>(unit);
-    const Result tables = compileTables(context, target);
-    target->held = tables && (tables.data != 0ul);
+    const Result tables =
+        (context->unitId() == kSingletonUnitId) ? compileSingleton(context->fragment(), target) : compileTables(context, target);
     const Result formed = makeView(target);
     return (tables && !formed) ? formed : tables;
 }
+
+namespace {
+
+Result dumpSingleton(const GUIToRawComputeUnit& source, Fragment* fragment) {
+    auto* dumped = impl::compiledUnitAt<format::CompiledGUIToRawSingletonUnit>(dna3::ext::image(fragment), 0u);
+    if (dumped == nullptr) {
+        return Result{Status::ModuleRefused, dna3::units::guiIdTable};
+    }
+    dumped->mappingSet = static_cast<std::uint32_t>(source.mappingSet);
+    dumped->tailPadding = 0u;
+    return Status::Ok;
+}
+
+}  // namespace
 
 Result GUIToRawComputeModule::dump(const ComputeUnit* unit, const Ports& ports, Fragment* fragment, n2io::UnitId unitId) const {
     if (fragment == nullptr) {
         return Status::NullArgument;
     }
-    const Result refused{Status::ModuleRefused, dna3::units::guiToRawMapping};
     const auto& source = *static_cast<const GUIToRawComputeUnit*>(unit);
+    if (unitId == kSingletonUnitId) {
+        return dumpSingleton(source, fragment);
+    }
+    const Result refused{Status::ModuleRefused, dna3::units::guiToRawMapping};
     Vector<std::uint32_t> firsts{source.memRes};
     Vector<std::uint32_t> lengths{source.memRes};
     for (std::uint32_t chunk = 0u; chunk < ports.chunks(); ++chunk) {
@@ -247,9 +281,7 @@ Result GUIToRawComputeModule::dump(const ComputeUnit* unit, const Ports& ports, 
     if (dumped == nullptr) {
         return refused;
     }
-    dumped->held = source.held ? 1u : 0u;
     dumped->entries = static_cast<std::uint32_t>(source.entries);
-    dumped->mappingSet = static_cast<std::uint32_t>(source.mappingSet);
     dumped->tailPadding = 0u;
     return Status::Ok;
 }
@@ -301,9 +333,35 @@ Result declareRestoredChunks(Ports* ports,
 
 }  // namespace
 
+Result GUIToRawComputeModule::restoreSingleton(const Fragment& fragment, GUIToRawComputeUnit* unit) const {
+    using Unit = format::CompiledGUIToRawSingletonUnit;
+    const ConstArrayView<char> bytes = impl::compiledUnitBytes<Unit>(fragment, 0u);
+    impl::CompiledArrays arrays;
+    GUIToRawComputeUnit::GUIEntries mappingSet{};
+    if (!impl::readCompiledArrays<Unit>(bytes, &arrays)) {
+        return Result{Status::ModuleRefused, dna3::units::guiIdTable};
+    }
+    const Unit& head = *reinterpret_cast<const Unit*>(bytes.data());
+    if ((head.tailPadding != 0u) || !entriesOf(head.mappingSet, &mappingSet) ||
+        (mappingSet == GUIToRawComputeUnit::GUIEntries::Uncaptured)) {
+        return Result{Status::ModuleRefused, dna3::units::guiIdTable};
+    }
+    unit->unit = kSingletonUnitId;
+    unit->mappingSet = mappingSet;
+    const Result formed = makeView(unit);
+    return formed ? Result{Status::Ok, (mappingSet == GUIToRawComputeUnit::GUIEntries::Held) ? 1ul : 0ul} : formed;
+}
+
 Result GUIToRawComputeModule::restore(CompileContext* context, ComputeUnit* unit) const {
     auto* target = static_cast<GUIToRawComputeUnit*>(unit);
     const n2io::UnitId unitId = context->unitId();
+    if (unitId == kSingletonUnitId) {
+        return restoreSingleton(context->fragment(), target);
+    }
+    const Result held = holdsMappingSet(context->fragment(), context->singleton());
+    if (!held) {
+        return held;
+    }
     const Result refused{Status::ModuleRefused, dna3::units::guiToRawMapping};
     using Unit = format::CompiledGUIToRawUnit;
     const ConstArrayView<char> bytes = impl::compiledUnitBytes<Unit>(context->fragment(), unitId);
@@ -312,9 +370,7 @@ Result GUIToRawComputeModule::restore(CompileContext* context, ComputeUnit* unit
         return refused;
     }
     const Unit& head = *reinterpret_cast<const Unit*>(bytes.data());
-    const std::uint32_t heldSet = head.held;
     const std::uint32_t heldEntries = head.entries;
-    const std::uint32_t heldMappingSet = head.mappingSet;
     const std::uint32_t tailPadding = head.tailPadding;
     const ConstArrayView<std::uint32_t> heldFirsts = arrays.view<std::uint32_t>(9u);
     const ConstArrayView<std::uint32_t> heldLengths = arrays.view<std::uint32_t>(10u);
@@ -323,15 +379,10 @@ Result GUIToRawComputeModule::restore(CompileContext* context, ComputeUnit* unit
     const std::size_t numChunks = firsts.size();
     const std::size_t numOutputSlots = arrays.arrays[8].length;
     // A unit of no chunk holds no output slot to tell its outputs by; its rows, of no output, the table's bounds refuse.
-    const bool shaped = (arrays.length == 11u) && (lengths.size() == numChunks) &&
-                        ((numChunks == 0u) ? (numOutputSlots == 0u) : ((numOutputSlots % numChunks) == 0u));
+    const bool shaped =
+        (lengths.size() == numChunks) && ((numChunks == 0u) ? (numOutputSlots == 0u) : ((numOutputSlots % numChunks) == 0u));
     GUIToRawComputeUnit::GUIEntries entries{};
-    GUIToRawComputeUnit::GUIEntries mappingSet{};
-    // Where the unit kept the set for finer compiles, `held` states the same of it.
-    if (!shaped || (heldSet > 1u) || (tailPadding != 0u) || !entriesOf(heldEntries, &entries) ||
-        !entriesOf(heldMappingSet, &mappingSet) ||
-        ((mappingSet != GUIToRawComputeUnit::GUIEntries::Uncaptured) &&
-         ((mappingSet == GUIToRawComputeUnit::GUIEntries::Held) != (heldSet == 1u)))) {
+    if (!shaped || (tailPadding != 0u) || !entriesOf(heldEntries, &entries)) {
         return refused;
     }
     const GUIToRawCompiledTables::Lengths tableLengths{
@@ -350,8 +401,6 @@ Result GUIToRawComputeModule::restore(CompileContext* context, ComputeUnit* unit
     target->unit = unitId;
     target->numLODs = context->metadata().numLODs;
     target->entries = entries;
-    target->mappingSet = mappingSet;
-    target->held = (heldSet != 0u);
     const Result declared = declareRestoredChunks(context->ports(),
                                                   *target,
                                                   context->lods(),
@@ -361,7 +410,7 @@ Result GUIToRawComputeModule::restore(CompileContext* context, ComputeUnit* unit
         return declared;
     }
     const Result formed = makeView(target);
-    return formed ? Result{Status::Ok, std::size_t{heldSet}} : formed;
+    return formed ? held : formed;
 }
 
 Result GUIToRawComputeModule::makeView(GUIToRawComputeUnit* unit) const {

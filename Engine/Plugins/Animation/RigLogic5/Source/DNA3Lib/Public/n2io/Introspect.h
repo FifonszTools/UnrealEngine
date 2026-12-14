@@ -251,7 +251,11 @@ struct OwnerAnchorMetadata {
 // every call, so the handle survives erasures through it; `erase(i)` removes
 // record i with its payload (the array's group along where it heads or
 // follows one), false when the engine refused with nothing mutated.
-// Callback lifetime: a bare array offset under no generation gate.
+// Callback lifetime: a bare array offset under no generation gate. Past an
+// edit made otherwise, the handle reads the array as the image holds it
+// while the array's header stands where it stood (a store relocation moves
+// no offset); past one that moved the header, a call on it is a caller
+// defect.
 class RecordCells {
 public:
     RecordCells(ResidentImage* image_, AbsOffType arrayOffset_, std::size_t stride_, std::size_t cellOffset_) :

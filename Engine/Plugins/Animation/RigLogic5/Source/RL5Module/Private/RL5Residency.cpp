@@ -85,6 +85,31 @@ namespace UE::RL5Module::Private
 		TEXT("0: never.\n")
 		TEXT("Overrides the project setting RigLogic 5 > Residency > Residency Retry Delay."),
 		ECVF_Default);
+
+	// Of the units a rig whose names are read asks (FRL5ResidencyTask::MakeRigUnits, the cook's filter of a Compiled
+	// layout), those the names are read from: a fragment the rig evaluates at no LOD asks none, and a Compiled cook keeps
+	// no bytes of them.
+	struct FRigNamesUnits final : public n2io::ImageFilter
+	{
+		explicit FRigNamesUnits(TUniquePtr<const n2io::ImageFilter>&& InRigUnits)
+			: RigUnits(MoveTemp(InRigUnits))
+			, RigNames(RigNamesUnitTypes, UE_ARRAY_COUNT(RigNamesUnitTypes))
+		{
+		}
+
+		virtual bool isUnitNeeded(const n2io::UnitQuery& unit, const n2io::FilterContext* context) const override
+		{
+			return RigNames.holdsType(unit.type) && RigUnits->isUnitNeeded(unit, context);
+		}
+
+		virtual bool isUnitRangeNeeded(const n2io::UnitRangeQuery& range, const n2io::FilterContext* context) const override
+		{
+			return RigNames.holdsType(range.type) && RigUnits->isUnitRangeNeeded(range, context);
+		}
+
+		const TUniquePtr<const n2io::ImageFilter> RigUnits;
+		const n2io::UnitTypeFilter RigNames;
+	};
 }
 
 TOptional<FRL5ResidencyStats> UE::RL5Module::GetResidencyStats(const UDNA3Asset& Asset)
@@ -243,11 +268,6 @@ void FRL5Residency::RefuseRig(const rl5::Result& Refused)
 	check(IsInGameThread());
 	RigResult = Refused;
 	Fetch.Status = ERL5ImageFetch::Resident;
-	if (!ClaimedMeshes.IsEmpty())
-	{
-		ReleaseOnAWorker(MoveTemp(ClaimedMeshes));
-	}
-	// A node bound while the first use was pending keeps its key until the generation moves.
 	++BindGeneration;
 	UE_LOGF(LogRL5, Error, "%ls: the rig was refused: %ls", *Name, *UE::RL5Module::Private::DescribeCompiledOnlyRefusal(RigResult));
 }
@@ -365,25 +385,9 @@ bool FRL5Residency::LaunchFirstUse()
 	{
 		return false;
 	}
-	// The one rule a holder's fallback follows: an image that holds the names' units reads them for a mesh no record
-	// maps. Read from the manifest alone.
-	const n2io::UnitTypeFilter NamesUnits(UE::RL5Module::Private::RigNamesUnitTypes, UE_ARRAY_COUNT(UE::RL5Module::Private::RigNamesUnitTypes));
-	bImageHoldsNames = Locked.HoldsBytesOf(&NamesUnits);
-	// Over an image of compiled units only, a module the units filter leaves to source - a refused compiled-metadata unit
-	// (a rotation type or GUI mapping moved since the cook), another storage type, a block layout the
-	// rig does not walk - makes it keep source units the layout holds no bytes of: a read that fails, a miss, retried for
-	// ever. Every such reason is one fact, the filter keeping a unit with no bytes, read from the inline units and the
-	// manifest alone over every LOD any window asks: asked ahead of the fetch, its refusal stands as a refused rig's, and
-	// nothing is fetched.
-	if (!Image->HoldsEveryRigUnit())
-	{
-		const TUniquePtr<const n2io::ImageFilter> RigUnits = FRL5ResidencyTask::MakeRigUnits(FDNA3Module::Get().GetImageExtension(), Locked, Configuration, Representation, bImageHoldsNames);
-		if (!Locked.HoldsBytesOf(RigUnits.Get()))
-		{
-			RefuseRig(UE::RL5Module::Private::CompiledOnlyRefusal(&Locked, Configuration));
-			return false;
-		}
-	}
+	// The one rule a holder's fallback follows: an image that holds the names' units of the fragments the rig evaluates
+	// reads them for a mesh no record maps. Read from the inline units and the manifest alone.
+	bImageHoldsNames = Locked.HoldsBytesOf(MakeUnique<UE::RL5Module::Private::FRigNamesUnits>(FRL5ResidencyTask::MakeRigUnits(FDNA3Module::Get().GetImageExtension(), Locked, Configuration, Representation, true)).Get());
 	// Units an earlier fetch brought and no unload dropped are validated with the window's: the rig reads every unit
 	// resident. Eager asks the finest LOD the limit evaluates.
 	const FDNA3LODLimit& Held = HoldLODLimit(Locked);
@@ -605,7 +609,7 @@ bool FRL5Residency::EvictUnusedLODs(const FRL5FrameEnd& FrameEnd)
 	Arrival.Rig = Rig;
 	Arrival.FirstLOD = Rig->GetFirstLOD();
 	Arrival.EndLOD = KeptRigLOD;
-	Arrival.NameUnits(Locked);
+	Arrival.NameUnits(Locked, Configuration.Composition);
 	Arrival.GiveUp(Rig->GetRigLogic(FrameEnd));
 	Arrival.Reservations.Empty();
 	Arrival.FirstLOD = KeptRigLOD;
@@ -741,7 +745,7 @@ void FRL5Residency::RecordTake(double NowSeconds, FTaskResult& Result)
 		{
 			Record.NumRestoredUnits = Units.numRestoredUnits;
 			Record.NumRefusedUnits = Units.numRefusedUnits;
-			Record.NumWalkedLayoutUnits = Units.numWalkedLayoutUnits;
+			Record.NumAdaptedUnits = Units.numAdaptedUnits;
 			Record.FetchSeconds += bBehindAFetch ? StartSeconds : 0.0;
 			Record.TaskStartSeconds += bBehindAFetch ? 0.0 : StartSeconds;
 			Record.LongestTaskStartSeconds = bBehindAFetch ? Record.LongestTaskStartSeconds : FMath::Max(Record.LongestTaskStartSeconds, StartSeconds);
@@ -749,7 +753,6 @@ void FRL5Residency::RecordTake(double NowSeconds, FTaskResult& Result)
 			Record.FilterSeconds += Ran.FilterSeconds;
 			Record.NumUnitsFetched += bRan ? Ran.NumUnitsFetched : 0u;
 			Record.NumBytesFetched += bRan ? Ran.NumBytesFetched : 0u;
-			Record.NumFragmentLODsMade += Ran.NumFragmentLODsMade;
 			Record.NumIssuesOffTheGameThread += Ran.bIssuedOffTheGameThread ? 1u : 0u;
 			if (bRan && Pass.IsSet())
 			{
@@ -833,11 +836,11 @@ void FRL5Residency::OnTaskCompleted(FTaskResult& Result)
 	// A rig asked under Compiled that stands short of its window found a unit of the window not resident: over an image
 	// that holds every rig unit, the LODs it lacks arrive from source, never from the compiled units refused once already.
 	// The units filter leaves out, and says nothing, the compiled units of a fragment the Metadata check refuses and of a
-	// module listed at a block layout the run-time set does not walk: no such unit is fetched; the library counts the
+	// module listed at a block layout the run-time set does not lay again: no such unit is fetched; the library counts the
 	// first among numRefusedUnits and the second as numBlockLayoutUnits, each by what its compile states. The one
 	// Warning, over an image of compiled units only the one Error, counts every unit not restored, at the first rig made
 	// under Compiled that turns nothing to Source (the turn tells its own); the library names why where the Metadata check
-	// refuses alone. A restore at a walked layout passes silent: one Log line tells it.
+	// refuses alone. An adapted restore passes silent: one Log line tells it.
 	const bool bShort = Rig.IsValid() && Rig->GetFirstLOD().Value > FMath::Min(FirstUse.FirstLOD.Value, Rig->GetRigLogic().GetLibraryRig().lods() - 1u);
 	const TCHAR* const ShortWhy = TEXT("a unit a first use's window reads was not resident");
 	const bool bTurned = bShort && OnCompiledUnitRefused(FirstUse.Representation, ShortWhy);
@@ -868,19 +871,24 @@ void FRL5Residency::OnTaskCompleted(FTaskResult& Result)
 			const rl5::Result Accepted = UE::RL5Module::Private::ValidateCompiledUnits(Result.Locked, Configuration, rl5::CompiledUnitCheck::Metadata);
 			if (Accepted.status != rl5::Status::Ok || Accepted.data > 0u)
 			{
+				// A whole image's first use fetches through no rig units filter.
+				const TCHAR* const Remainder = Image->IsStreamed() ? TEXT("more the rig units filter leaves out; the library names no reason for the last")
+					: TEXT("more for which the library names no reason");
 				const FString Why = Accepted.status != rl5::Status::Ok ? UE::RL5Module::Private::DescribeResult(Accepted)
-					: FString::Printf(TEXT("%u behind a refused restore, %u whose compiled units are laid at a block layout %s does not walk, %u more the rig units filter leaves out; the library names no reason for the last"),
-						Units.numRefusedUnits, Units.numBlockLayoutUnits, *RunsUnder, NumFromSource - Units.numRefusedUnits - Units.numBlockLayoutUnits);
+					: FString::Printf(TEXT("%u behind a refused restore, %u whose compiled units are laid at a block layout %s does not lay again, %u %s"),
+						Units.numRefusedUnits, Units.numBlockLayoutUnits, *RunsUnder, NumFromSource - Units.numRefusedUnits - Units.numBlockLayoutUnits, Remainder);
 				UE_LOGF(LogRL5, Warning, "%ls: %u of its %u units compile from source: %ls", *Name, NumFromSource, Units.numUnits, *Why);
 			}
 		}
-		if (Units.numWalkedLayoutUnits > 0u)
+		if (Units.numAdaptedUnits > 0u)
 		{
-			UE_LOGF(LogRL5, Log, "%ls: %u of its restored units are walked at a joints block layout %ls does not lay", *Name, Units.numWalkedLayoutUnits, *RunsUnder);
+			UE_LOGF(LogRL5, Log, "%ls: %u of its restored units are adapted to %ls in %ls", *Name, Units.numAdaptedUnits, *RunsUnder,
+				Units.floatingPointType == rl5::FloatingPointType::Float ? TEXT("Float") : TEXT("HalfFloat"));
 		}
 	}
-	if (Rig.IsValid() && FirstUse.Mappings.Num() == FirstUse.Meshes.Num() && FirstUse.Records.Num() == FirstUse.Meshes.Num())
+	if (Rig.IsValid())
 	{
+		check(FirstUse.Mappings.Num() == FirstUse.Meshes.Num() && FirstUse.Records.Num() == FirstUse.Meshes.Num());
 		for (int32 Index = 0; Index < FirstUse.Meshes.Num(); ++Index)
 		{
 			// A mesh collected behind its telling has nothing to map.
@@ -900,6 +908,15 @@ void FRL5Residency::OnTaskCompleted(FTaskResult& Result)
 			{
 				Rig->AddHolder(*Mesh, Each.Capture, nullptr);
 			}
+		}
+	}
+	else
+	{
+		// With no rig made, the claims are the last holders of their captures: ended on the release's worker.
+		ClaimedMeshes.Append(MoveTemp(Result.FirstUse->Meshes));
+		if (!ClaimedMeshes.IsEmpty())
+		{
+			ReleaseOnAWorker(MoveTemp(ClaimedMeshes));
 		}
 	}
 	ClaimedMeshes.Reset();

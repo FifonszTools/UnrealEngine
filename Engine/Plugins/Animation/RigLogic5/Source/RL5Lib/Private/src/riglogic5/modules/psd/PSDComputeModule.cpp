@@ -239,7 +239,12 @@ void PSDComputeModule::destroyState(ComputeState* state, MemoryResource* memRes)
 
 ModuleMetadata PSDComputeModule::metadata() const {
     static constexpr UnitType kUnitTypes[] = {dna3::units::psdControlIdTable};
-    return ModuleMetadata{ConstArrayView<UnitType>{kUnitTypes, 1ul}, units::compiledPSD, 1u, 0u};
+    return ModuleMetadata{ConstArrayView<UnitType>{kUnitTypes, 1ul},
+                          units::compiledPSD,
+                          1u,
+                          0u,
+                          ConstArrayView<UnitType>{},
+                          UnitType{}};
 }
 
 Result PSDComputeModule::dump(const ComputeUnit* unit, const Ports& ports, Fragment* fragment, n2io::UnitId unitId) const {

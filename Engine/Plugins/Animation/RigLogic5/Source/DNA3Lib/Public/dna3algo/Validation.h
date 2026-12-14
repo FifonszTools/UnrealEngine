@@ -32,12 +32,7 @@ namespace dna3algo {
 constexpr std::uint32_t kMaxNumRBFSolverPoses = 4096u;
 constexpr std::uint32_t kMaxNumConstraintPathSteps = 16777216u;
 // The ceiling of NumPSDStepsByPosition: past it the walks over a fragment's
-// roles by position cost time without bound in what is stored - N
-// definitions over one L-phase list step N x L offsets. psdDefinitionOf,
-// psdLayerOf, psdLayers, affectedJointsOf and affectedJoints read no
-// ceiling: a call costs one pass over the expression lists, about 69
-// instructions a list, measured, plus the steps of its walk; a caller
-// needing the bound validates first.
+// roles by position cost time without bound in what is stored.
 constexpr std::uint32_t kMaxNumPSDStepsByPosition = 65536u;
 
 // The smallest magnitude a 16-bit float rounds to infinity under

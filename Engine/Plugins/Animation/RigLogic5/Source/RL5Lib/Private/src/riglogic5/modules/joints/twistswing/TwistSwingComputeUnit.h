@@ -49,39 +49,38 @@ struct TwistSwingChunk {
 template<typename TWeight>
 struct TwistSwingCompiledTables {
     struct Lengths {
-        std::uint32_t entries;       // [8]
-        std::uint32_t groupOffsets;  // the unit's chunks           [4]
-        std::uint32_t weights;       // of the entries' outputs     [8]
-        std::uint32_t slots;         // [48]
+        std::uint32_t entries;  // [8]
+        std::uint32_t weights;  // of the entries' outputs     [8]
+        std::uint32_t slots;    // [48]
     };
 
     static TwistSwingCompiledTables layOut(const Lengths& lengths, BlockLayout* layout);
 
-    // The chunks the unit declares: its Prepare chunk and its groups'.
+    // The chunks the unit declares: its Prepare chunk and one per entry behind it; none where it holds no entry.
     std::uint32_t numChunks() const {
-        return static_cast<std::uint32_t>(groupOffsets.size());
+        const auto numEntries = static_cast<std::uint32_t>(entries.size());
+        return (numEntries == 0u) ? 0u : numEntries + 1u;
     }
 
-    // Whether every index a kernel forms lies in the tables as a compile lays them, `span` slots a rotation: the group
-    // offsets rising strictly from 0 to the entries' length, at least one entry; each entry's axis one its compile
-    // admits, its padding zero, at least one output, its driver span and then its outputs' spans contiguous from slot 0
-    // to the slots' length, its weights the running sum of the outputs to the weights' length. The form is not read:
-    // a kernel compares it and indexes nothing by it, as a compile copies any value.
+    // Whether every index a kernel forms lies in the tables as a compile lays them, `span` slots a rotation: at least
+    // one entry; each entry's axis one its compile admits, its padding zero, at least one output, its driver span and
+    // then its outputs' spans contiguous from slot 0 to the slots' length, its weights the running sum of the outputs to
+    // the weights' length. The form is not read: a kernel compares it and indexes nothing by it, as a compile copies any
+    // value.
     bool bounded(std::uint32_t span) const;
 
-    // The entries of the chunks [begin, end), `end` at least 1.
+    // The entries of the chunks [begin, end), `end` at least 1 and at most numChunks(): chunk k > 0 is entry k - 1.
     TwistSwingChunk entriesOf(std::uint32_t begin, std::uint32_t end) const {
-        const std::uint32_t first = groupOffsets[std::max(begin, 1u) - 1u];
-        return TwistSwingChunk{first, groupOffsets[end - 1u] - first};
+        const std::uint32_t first = std::max(begin, 1u) - 1u;
+        return TwistSwingChunk{first, end - 1u - first};
     }
 
-    ArrayView<TwistSwingEntry> entries;     // in ordinal order
-    ArrayView<std::uint32_t> groupOffsets;  // 0 2 3 8: group r is the entries [groupOffsets[r], groupOffsets[r + 1])
-    ArrayView<TWeight> weights;             // per output                                            (identity)
-    ArrayView<Slot> slots;                  // per entry the driver's span, then its outputs' spans  (address)
+    ArrayView<TwistSwingEntry> entries;  // in ordinal order
+    ArrayView<TWeight> weights;          // per output                                            (identity)
+    ArrayView<Slot> slots;               // per entry the driver's span, then its outputs' spans  (address)
 };
 
-static_assert((sizeof(TwistSwingCompiledTables<float>::Lengths) == 16ul) &&
+static_assert((sizeof(TwistSwingCompiledTables<float>::Lengths) == 12ul) &&
                   (alignof(TwistSwingCompiledTables<float>::Lengths) == 4ul) && (alignof(dna3::TwistWeight) == 4ul) &&
                   (alignof(Slot) == 2ul),
               "Lengths are laid in a unit's block as they are, the arrays behind them at four, the slots last at two");
@@ -94,11 +93,9 @@ using SwingCompiledTables = TwistSwingCompiledTables<float>;
 extern template struct TwistSwingCompiledTables<dna3::TwistWeight>;
 extern template struct TwistSwingCompiledTables<float>;
 
-// One DNA3 twistIdTable or swingIdTable unit: its entries, in groups, built by compile and immutable afterwards. A
-// group is a smallest range of consecutive entries that no joint links to an entry outside it, a joint linking two
-// entries where one writes it and the other reads or writes it, so no group reads or writes a slot another writes.
-// The unit declares, once for every LOD its chunk's set holds, a Prepare chunk, which lists the lanes at the LOD, and a chunk per
-// group behind it. Its tables are the subclass's block.
+// One DNA3 twistIdTable or swingIdTable unit: its entries, built by compile and immutable afterwards. The unit
+// declares, once for every LOD its chunk's set holds, a Prepare chunk, which lists the lanes at the LOD, and a chunk per
+// entry behind it. Its tables are the subclass's block.
 class TwistSwingComputeUnit : public ComputeUnit {
 public:
     explicit TwistSwingComputeUnit(MemoryResource* memRes_);

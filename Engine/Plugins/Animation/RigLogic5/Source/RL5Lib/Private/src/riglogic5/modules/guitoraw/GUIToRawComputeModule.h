@@ -52,6 +52,12 @@ public:
 private:
     // Everything of `unit` the fragment and the reservation decide; compile's verdict.
     Result compileTables(CompileContext* context, GUIToRawComputeUnit* unit) const;
+    // The Singleton unit of `fragment`: whether its guiIdTable holds `guiMapping`, waiting while that is listed and
+    // not loaded; a fragment listing none keeps nothing.
+    Result compileSingleton(const Fragment& fragment, GUIToRawComputeUnit* unit) const;
+    // The Singleton unit of `fragment` from its compiled unit at id 0: refused where the value is no set Held or None or
+    // the padding is not zero.
+    Result restoreSingleton(const Fragment& fragment, GUIToRawComputeUnit* unit) const;
 
     PersistentId guiMapping;
     ConditionalTableKernels kernels;

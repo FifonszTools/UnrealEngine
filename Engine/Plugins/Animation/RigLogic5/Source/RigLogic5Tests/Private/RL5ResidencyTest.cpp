@@ -2332,6 +2332,28 @@ namespace UE::RL5Module::ResidencyTests
 			|| Unit.Type == dna3::units::meshBlendShapeChannelMapping;
 	}
 
+	// The chunks of the fragments of AssetId whose ids Arrival names (null: none), ascending, each once.
+	inline TArray<n2io::UnitId> NamedChunksOf(const FRL5Arrival* Arrival, uint32 AssetId)
+	{
+		TArray<n2io::UnitId> Chunks;
+		if (Arrival == nullptr)
+		{
+			return Chunks;
+		}
+		for (const FRL5Reserving& Each : Arrival->Reservations)
+		{
+			for (const rl5::CompilationId& Id : Each.Ids)
+			{
+				if (static_cast<uint32>(Id.assetId) == AssetId)
+				{
+					Chunks.AddUnique(Id.unitId);
+				}
+			}
+		}
+		Chunks.Sort();
+		return Chunks;
+	}
+
 	// Whether the locked image holds, past its inline data, the units of the rig's set DNA3's LOD filter keeps over each
 	// fragment's own LODs from FirstLODOf(its asset, its fragment) to its last, and no other. MAX_uint32: its Singletons.
 	// HeldFirstLODOf set: an arrival into a rig holding the same window from that LOD, unloaded behind its take: of those,
@@ -4308,7 +4330,7 @@ bool FRL5ResidencyAnEvictedRigEndsOnTheReleasesWorker::RunTest(const FString& Pa
 	TestNoneOnTheGameThread(*this, TEXT("no rig ended on the game thread"), Record->NumRigsDestroyedOnTheGameThread, 0u);
 	FRL5Configuration Configuration;
 	Configuration.FloatingPointType = FRL5Configuration::OfPlatform(n2io::PersistentId(), nullptr).FloatingPointType;
-	TSharedPtr<FRL5SharedRig> EndedHere = ValueOrNull(FRL5SharedRig::Create(On.Authored.Image->TryLock(), Configuration, FRL5RigLOD(), {}));
+	TSharedPtr<FRL5SharedRig> EndedHere = ValueOrNull(FRL5SharedRig::Create(On.Authored.Image->TryLock(), Configuration, FRL5RigLOD()));
 	const bool bMade = EndedHere.IsValid();
 	const TSharedPtr<const FRL5ReleaseCounts> EndedHereRecord = bMade ? TSharedPtr<const FRL5ReleaseCounts>(FRL5SharedRigsTestSeam::GetTestRecord(*EndedHere)) : nullptr;
 	EndedHere.Reset();
@@ -5243,6 +5265,195 @@ bool FRL5ResidencyAMemberOfFewerLODsArrivesAtItsPairedLODs::RunTest(const FStrin
 	return true;
 }
 
+// A composed character of 4 LODs whose member declares 8, the composition pairing the character's LODs with the member's
+// {0, 2, 4, 6}: a map that skips the member's odd LODs. Each asset holds a joint under its root at every chunk but the one
+// of its objects and the one stating no LOD, those stating one LOD alone among them. Told its coarsest LOD, then each finer
+// LOD in turn, every arrival names, of the member, exactly the chunks of the standard layout whose set holds the own LOD
+// its window's LOD pairs and none a coarser LOD of the character pairs - never one of an odd LOD, which no LOD of the
+// character pairs - and the fetch of its window brought the joint table of each chunk it names; the same rig stands at that
+// LOD behind it.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5ResidencyAMemberOfMoreLODsArrivesAtItsPairedLODsAlone,
+	"RigLogic5.RL5.Residency.AComposedCharacterWhoseMemberHasMoreLODsNamesAtEachArrivalTheChunksOfTheLODsItsMapPairsAlone",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FRL5ResidencyAMemberOfMoreLODsArrivesAtItsPairedLODsAlone::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::ResidencyTests;
+
+	constexpr uint32 NumLODs = 4u;
+	constexpr uint32 NumMemberLODs = 8u;
+	const n2io::UnitId MemberLODs[NumLODs] = {0u, 2u, 4u, 6u};
+	const FComposedRig Whole = AuthorComposedRig(*this, FComposedRig::Composing | FComposedRig::Member, NumMemberLODs - 1u, MemberLODs, nullptr,
+		TConstArrayView<n2io::UnitId>(), [](dna3::Fragment& Fragment, uint32 Unit)
+		{
+			// Each asset's objects stand at the chunk stating its every LOD, its LOD count's last.
+			const uint32 NumOwnLODs = Unit + 1u;
+			const TCHAR* Prefix = static_cast<uint32>(Fragment.assetId()) == 1u ? TEXT("") : TEXT("body_");
+			FAuthoredRig Root;
+			Root.JointIds[0] = Fragment.joints(Unit).ids()[0];
+			for (uint32 Chunk = 0; Chunk < 2u * NumOwnLODs; ++Chunk)
+			{
+				if (Chunk != Unit && Chunk != NumOwnLODs)
+				{
+					AuthorJointUnderTheRoot(Fragment, Root, Chunk, *FString::Printf(TEXT("%schunk%u_joint"), Prefix, Chunk));
+				}
+			}
+		}, NumLODs, NumMemberLODs, NumLODs - 1u);
+	URL5SharedRigs* Rigs = GEngine != nullptr ? GEngine->GetEngineSubsystem<URL5SharedRigs>() : nullptr;
+	FHeldResidency Fixture;
+	if (!TestNotNull(TEXT("the shared rigs"), Rigs) || !Whole.Image.IsValid() || !Fixture.Build(*this, Whole.Image, Whole.Composition))
+	{
+		return false;
+	}
+	const TOptional<FRL5FrameEnd> FrameEnd = FRL5SharedRigsTestSeam::MakeFrameEnd(*Rigs);
+	if (!TestTrue(TEXT("outside every world's tick a frame end is made"), FrameEnd.IsSet()))
+	{
+		return false;
+	}
+	FRL5Residency& Residency = *Fixture.Residency;
+	const double Now = 100.0;
+	TSharedPtr<FRL5SharedRig> Shared;
+	for (uint32 Step = 0; Step < NumLODs; ++Step)
+	{
+		const uint32 LOD = NumLODs - 1u - Step;
+		Residency.KeepAlive(FRL5MeshLOD{Step == 0u ? FRL5Residency::CoarsestLOD : static_cast<int32>(LOD)});
+		// The first use is issued at the frame's end, an arrival at its telling.
+		if (Step == 0u)
+		{
+			FRL5SharedRigsTestSeam::EndFrame(Residency, Now, FrameEnd.GetPtrOrNull());
+		}
+		FRL5SharedRigsTestSeam::WaitForTheIssue(Residency);
+		Fixture.Held->Release([](int32) { return EStatus::Done; });
+		if (Step > 0u)
+		{
+			const bool bEnded = Fixture.TaskEnds();
+			const FRL5Arrival* Arrival = bEnded ? FRL5SharedRigsTestSeam::GetArrivalOfTheEndedTask(Residency) : nullptr;
+			const TArray<n2io::UnitId> Named = NamedChunksOf(Arrival, 2u);
+			TArray<n2io::UnitId> Expected;
+			for (n2io::UnitId Chunk = 0; Chunk < 2u * NumMemberLODs; ++Chunk)
+			{
+				const dna3::LODRange Span = dna3algo::standardSpanOf(NumMemberLODs, Chunk);
+				const auto Holds = [&Span](n2io::UnitId OwnLOD) { return Span.first <= OwnLOD && OwnLOD <= Span.last; };
+				bool bKept = false;
+				for (uint32 Coarser = LOD + 1u; Coarser < NumLODs; ++Coarser)
+				{
+					bKept |= Holds(MemberLODs[Coarser]);
+				}
+				if (Holds(MemberLODs[LOD]) && !bKept)
+				{
+					Expected.Add(Chunk);
+				}
+			}
+			bool bEachNamedFetched = bEnded && !Named.IsEmpty();
+			for (const FUnitState& Unit : bEnded ? UnitsOf(FRL5SharedRigsTestSeam::GetLockedOfTheEndedTask(Residency)) : TArray<FUnitState>())
+			{
+				if (static_cast<uint32>(Unit.AssetId) == 2u && Unit.Type == dna3::units::jointIdTable && Named.Contains(Unit.Id))
+				{
+					bEachNamedFetched &= Unit.Status == n2io::UnitStatus::Ready;
+				}
+			}
+			const auto Listed = [](const TArray<n2io::UnitId>& Chunks) { return FString::JoinBy(Chunks, TEXT(", "), [](n2io::UnitId Id) { return FString::FromInt(static_cast<int32>(Id)); }); };
+			TestTrue(*FString::Printf(TEXT("the arrival of LOD %u names, of the member, the chunks {%s} of its own LOD %u alone: named {%s}"), LOD, *Listed(Expected),
+				static_cast<uint32>(MemberLODs[LOD]), *Listed(Named)), Arrival != nullptr && Named == Expected);
+			TestTrue(*FString::Printf(TEXT("the fetch of the window of LOD %u brought the joint table of each chunk of the member it names"), LOD), bEachNamedFetched);
+		}
+		Fixture.EndFrames(Now, FrameEnd.GetPtrOrNull());
+		const TSharedPtr<FRL5SharedRig> Previous = Shared;
+		Shared = Fixture.GetRig().Rig;
+		if (!TestTrue(*FString::Printf(TEXT("behind LOD %u's step the same rig stands at LOD %u by the library's own answer"), LOD, LOD),
+			Shared.IsValid() && Shared->GetFirstLOD().Value == LOD && Shared->GetRigLogic().GetLibraryRig().resident(LOD) && (Step == 0u || Shared == Previous)))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+// An image holding, beside a composed character, a fragment of a third asset of two LODs the composition does not name.
+// Read under the composition, the names hold no mesh of it active: at each LOD of the character the active meshes are the
+// character's alone, those the library's own rig under the composition evaluates there. A residency of the image told its
+// coarsest LOD and then LOD 0 names at the arrival no unit of that fragment, and the same rig stands at LOD 0 behind it,
+// every object of the character evaluating at each LOD, bit for bit, as in the library's rig of every unit of the image.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5ResidencyAFragmentTheCompositionDoesNotNameIsNotTheRigs,
+	"RigLogic5.RL5.Residency.AFragmentOfAnAssetTheCompositionDoesNotNameHasNoMeshActiveAndNoUnitNamedAtAnArrival",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FRL5ResidencyAFragmentTheCompositionDoesNotNameIsNotTheRigs::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::ResidencyTests;
+
+	const FComposedRig WithUnnamed = AuthorComposedRig(*this, FComposedRig::Composing | FComposedRig::Member | FComposedRig::Unnamed, FComposedRig::MemberUnit,
+		FComposedRig::MemberLODs, nullptr, TConstArrayView<n2io::UnitId>(), nullptr, FComposedRig::NumLODs, FComposedRig::NumMemberLODs, 0u, 2u);
+	URL5SharedRigs* Rigs = GEngine != nullptr ? GEngine->GetEngineSubsystem<URL5SharedRigs>() : nullptr;
+	if (!TestNotNull(TEXT("the shared rigs"), Rigs) || !WithUnnamed.Image.IsValid())
+	{
+		return false;
+	}
+	{
+		const FDNA3LockedImage LockedWhole = WithUnnamed.Image->TryLock();
+		FRL5Configuration UnderTheComposition;
+		UnderTheComposition.Composition = WithUnnamed.Composition;
+		const TSharedPtr<FRL5RigLogic> Composed = ValueOrNull(FRL5RigLogic::Create(LockedWhole, UnderTheComposition));
+		if (!TestTrue(TEXT("the image compiles under its composition"), Composed.IsValid()))
+		{
+			return false;
+		}
+		const pma::ScopedPtr<rl5::RigLogic> LibraryRig = CreateLibraryRig(LockedWhole, WithUnnamed.Composition, *Composed);
+		if (!TestTrue(TEXT("the library's own rig under the composition is created"), static_cast<bool>(LibraryRig)))
+		{
+			return false;
+		}
+		const FRL5RigNames Names = FRL5RigNames::Read(LockedWhole, FComposedRig::NumLODs, WithUnnamed.Composition);
+		TestTrue(TEXT("the active meshes are, at every LOD of the character and mesh for mesh, those the library's own rig under the composition evaluates there"),
+			Names.ActiveMeshes == EvaluatedMeshes(*LibraryRig, LockedWhole.GetDNA()));
+		TestTrue(TEXT("the character's two meshes are active at its LOD 0, none at its LOD 1, and the unnamed asset's at neither"),
+			Names.ActiveMeshes.Num() == 2 && Names.ActiveMeshes[0] == TArray<n2io::PersistentId>({WithUnnamed.Rigs[0].MeshId, WithUnnamed.Rigs[1].MeshId}) && Names.ActiveMeshes[1].IsEmpty());
+	}
+
+	FHeldResidency Fixture;
+	if (!Fixture.Build(*this, WithUnnamed.Image, WithUnnamed.Composition))
+	{
+		return false;
+	}
+	const TOptional<FRL5FrameEnd> FrameEnd = FRL5SharedRigsTestSeam::MakeFrameEnd(*Rigs);
+	if (!TestTrue(TEXT("outside every world's tick a frame end is made"), FrameEnd.IsSet()))
+	{
+		return false;
+	}
+	FRL5Residency& Residency = *Fixture.Residency;
+	const double Now = 100.0;
+	Residency.KeepAlive(FRL5MeshLOD{FRL5Residency::CoarsestLOD});
+	FRL5SharedRigsTestSeam::EndFrame(Residency, Now, FrameEnd.GetPtrOrNull());
+	FRL5SharedRigsTestSeam::WaitForTheIssue(Residency);
+	Fixture.Held->Release([](int32) { return EStatus::Done; });
+	Fixture.EndFrames(Now, FrameEnd.GetPtrOrNull());
+	const TSharedPtr<FRL5SharedRig> AtTheCoarsest = Fixture.GetRig().Rig;
+	if (!TestTrue(TEXT("told its coarsest LOD, the rig stands at LOD 1"), AtTheCoarsest.IsValid() && AtTheCoarsest->GetFirstLOD().Value == 1u))
+	{
+		return false;
+	}
+	Residency.KeepAlive(FRL5MeshLOD{0});
+	FRL5SharedRigsTestSeam::WaitForTheIssue(Residency);
+	Fixture.Held->Release([](int32) { return EStatus::Done; });
+	const FRL5Arrival* Arrival = Fixture.TaskEnds() ? FRL5SharedRigsTestSeam::GetArrivalOfTheEndedTask(Residency) : nullptr;
+	const TArray<n2io::UnitId> NamedOfTheUnnamed = NamedChunksOf(Arrival, 3u);
+	TestTrue(*FString::Printf(TEXT("the arrival of LOD 0 names units of the character and none of the unnamed asset: named of it {%s}"),
+		*FString::JoinBy(NamedOfTheUnnamed, TEXT(", "), [](n2io::UnitId Id) { return FString::FromInt(static_cast<int32>(Id)); })),
+		Arrival != nullptr && !NamedChunksOf(Arrival, 1u).IsEmpty() && NamedOfTheUnnamed.IsEmpty());
+	Fixture.EndFrames(Now, FrameEnd.GetPtrOrNull());
+	const TSharedPtr<FRL5SharedRig> Arrived = Fixture.GetRig().Rig;
+	if (!TestTrue(TEXT("behind the arrival the same rig stands at LOD 0 by the library's own answer"),
+		Arrived == AtTheCoarsest && Arrived->GetFirstLOD().Value == 0u && Arrived->GetRigLogic().GetLibraryRig().resident(0u)))
+	{
+		return false;
+	}
+	const TSharedPtr<FRL5RigLogic> Whole = CreateWholeRig(*WithUnnamed.Image, WithUnnamed.Composition);
+	for (uint32 LOD = 0; LOD < FComposedRig::NumLODs; ++LOD)
+	{
+		TestTrue(*FString::Printf(TEXT("at LOD %u every object of the character evaluates, bit for bit, as in a rig of every unit of the image under the composition"), LOD),
+			Whole.IsValid() && AreTheSameOutputsByIdAt(Arrived->GetRigLogic(), *Whole, TConstArrayView<FAuthoredRig>(WithUnnamed.Rigs, 2), LOD));
+	}
+	return true;
+}
+
 // A composed asset's load fetches nothing past its inline units, a single rig's as a composed one's. The first use of the
 // composed character, told its coarsest LOD, fetches once, the window the composition's table - an inline unit -
 // pairs; every unit is read once - the fetch's reads are the units it made resident - and the game thread waits for
@@ -5873,15 +6084,15 @@ namespace UE::RL5Module::ResidencyTests
 			return Metadata.ContainsByPredicate([&Entry](const FUnitState& Unit) { return Unit.Type == Entry.type && Unit.AssetId == Entry.assetId && Unit.FragmentId == Entry.fragmentId; });
 		}
 
-		// Dumped's bytes, each compiled unit's - at chunk AtChunk alone where set - overwritten with 0xFF; the number
-		// overwritten in OutNumDamaged.
+		// Dumped's bytes, each compiled unit's - at chunk AtChunk alone where set, a Singleton compiled unit at no chunk -
+		// overwritten with 0xFF; the number overwritten in OutNumDamaged.
 		TArray<uint8> Damaged(TConstArrayView<uint8> Dumped, TOptional<uint32> AtChunk, int32& OutNumDamaged) const
 		{
 			TArray<uint8> Bytes(Dumped);
 			OutNumDamaged = 0;
 			for (const FUnitExtent& Extent : ExtentsOf(Dumped))
 			{
-				if (IsCompiledUnit(Extent.Entry) && (!AtChunk.IsSet() || Extent.Entry.id == AtChunk.GetValue()))
+				if (IsCompiledUnit(Extent.Entry) && (!AtChunk.IsSet() || (Extent.Entry.id == AtChunk.GetValue() && !IsCompiledSingletonUnitType(Extent.Entry.type))))
 				{
 					FMemory::Memset(Bytes.GetData() + Extent.Offset, 0xFF, static_cast<SIZE_T>(Extent.Entry.size));
 					++OutNumDamaged;
@@ -6026,8 +6237,8 @@ bool FRL5CompiledUnitsARigEvaluatesAsTheRigFromSource::RunTest(const FString& Pa
 
 // The fetches of a window asked in Compiled against its twin asked in Source over the same image, eager and on demand:
 // the twin's, and no turn to Source. An image dumped under another floating point type is fetched as its twin is: its
-// joints and ML compiled units are refused, those units compiling from source, every other compiled unit is restored,
-// and behind the rig's unloads no compiled unit stays resident.
+// joints and ML compiled units, the Joints Singleton unit among them, are adapted in the storage type the rig runs, half
+// floats widened and floats narrowed, every unit restored; behind the rig's unloads no compiled unit stays resident.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5CompiledUnitsTheFetchCounts,
 	"RigLogic5.RL5.CompiledUnits.AWindowAskedInCompiledFetchesAsItsTwinFromSourceAndNeverTurnsToSource",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -6072,14 +6283,12 @@ bool FRL5CompiledUnitsTheFetchCounts::RunTest(const FString& Parameters)
 		return false;
 	}
 	const FCompiledUnits OtherUnits(Authored.Image->TryLock(), OtherDumped->TryLock());
-	// RigLogic 5's compiled joints and ML unit types: the two whose values the storage type lays.
-	const n2io::UnitType CompiledJoints = n2io::sid4("rljt");
-	const n2io::UnitType CompiledML = n2io::sid4("rlml");
+	const n2io::UnitType TypedTypes[] = {CompiledJointsUnitType(), CompiledJointsSingletonUnitType(), CompiledMLUnitType()};
 	TArray<FUnitState> Typed;
 	TArray<FUnitState> Untyped;
 	for (const FUnitState& Unit : OtherUnits.Units)
 	{
-		(Unit.Type == CompiledJoints || Unit.Type == CompiledML ? Typed : Untyped).Add(Unit);
+		(TConstArrayView<n2io::UnitType>(TypedTypes).Contains(Unit.Type) ? Typed : Untyped).Add(Unit);
 	}
 	const FDNA3LockedImage Locked = Compiled.Fixture.Image->TryLock();
 	const rl5::Stats Units = Compiled.Shared->GetRigLogic().GetStats(nullptr);
@@ -6088,10 +6297,59 @@ bool FRL5CompiledUnitsTheFetchCounts::RunTest(const FString& Parameters)
 	TestEqual(TEXT("dumped under another floating point type: no turn to Source"), Asked.NumSourceFallbacks, 0u);
 	TestTrue(TEXT("the dump holds joints or ML compiled units"), Typed.Num() > 0);
 	TestTrue(TEXT("the dump holds compiled units of other modules"), Untyped.Num() > 0);
-	TestEqual(TEXT("every joints and ML compiled unit is refused, its unit compiled from source"), Units.numRefusedUnits, static_cast<uint32>(Typed.Num()));
-	TestEqual(TEXT("every other compiled unit is restored"), Units.numRestoredUnits, static_cast<uint32>(Untyped.Num()));
+	TestTrue(*FString::Printf(TEXT("%s: every joints and ML compiled unit is restored adapted, none refused: %u adapted of %d, %u restored of %d, %u refused"),
+		Other.FloatingPointType == ERL5FloatingPointType::HalfFloat ? TEXT("half floats under floats") : TEXT("floats under half floats"), Units.numAdaptedUnits, Typed.Num(),
+		Units.numRestoredUnits, Typed.Num() + Untyped.Num(), Units.numRefusedUnits),
+		Units.numAdaptedUnits == static_cast<uint32>(Typed.Num()) && Units.numRefusedUnits == 0u && Units.numRestoredUnits == static_cast<uint32>(Typed.Num() + Untyped.Num()));
 	// A rig that stands has unloaded every compiled unit it restored.
 	return TestEqual(TEXT("behind the unloads, no compiled unit is resident"), FCompiledUnits::NumOf(OtherUnits.Units, Locked, n2io::UnitStatus::Ready), 0);
+}
+
+// An image dumped in Scalar's layout, asked in Compiled on demand by a machine running another set, LOD 1 at its first
+// use and LOD 0 arriving behind it: the twin's fetches over the same image asked in Source, no turn to Source; the rig
+// standing from LOD 0 restores every unit, none refused, its Joints units adapted, exactly the image's compiled Joints
+// units, the arrival's among them, and evaluates at each LOD bit for bit as the authored image's rig compiled under the
+// running configuration. Not run on a machine running Scalar.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5CompiledUnitsAnArrivalOfAnotherLayoutIsAdapted,
+	"RigLogic5.RL5.CompiledUnits.AFinerLODArrivingInAnotherSetsLayoutRestoresAdaptedAsItsTwinFromSource",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FRL5CompiledUnitsAnArrivalOfAnotherLayoutIsAdapted::RunTest(const FString& Parameters)
+{
+	using namespace UE::RL5Module::ResidencyTests;
+
+	if (RunningConfiguration().InstructionSet == ERL5InstructionSet::Scalar)
+	{
+		AddInfo(TEXT("this machine runs Scalar, whose layout the image is dumped in: the case is not run"));
+		return true;
+	}
+	const FAuthoredRig Authored = AuthorRig(*this, 2u);
+	FRL5Configuration InScalar = RunningConfiguration();
+	InScalar.InstructionSet = ERL5InstructionSet::Scalar;
+	const TSharedPtr<FDNA3Image> Dumped = Authored.Image.IsValid() ? DumpedImage(*this, *Authored.Image, InScalar) : nullptr;
+	if (!Dumped.IsValid())
+	{
+		return false;
+	}
+	FRepresentedRig Compiled;
+	FRepresentedRig Source;
+	Compiled.NumFramesAtLOD1 = 4;
+	Source.NumFramesAtLOD1 = 4;
+	if (!Compiled.Run(*this, Dumped, rl5::UnitRepresentation::Compiled, EDNA3ResidencyPolicy::OnDemand)
+		|| !Source.Run(*this, Dumped, rl5::UnitRepresentation::Source, EDNA3ResidencyPolicy::OnDemand))
+	{
+		return false;
+	}
+	const FRL5Residency::FStepRecord& Asked = FRL5SharedRigsTestSeam::GetStepRecord(*Compiled.Fixture.Residency);
+	TestTrue(TEXT("the twin's fetches, more than the first use's, and no turn to Source"), Asked.NumFetches > 1u
+		&& Asked.NumFetches == FRL5SharedRigsTestSeam::GetStepRecord(*Source.Fixture.Residency).NumFetches && Asked.NumSourceFallbacks == 0u);
+	const rl5::Stats Units = Compiled.Shared->GetRigLogic().GetStats(nullptr);
+	const uint32 NumJointsUnits = NumUnitsOf(Dumped->TryLock(), {CompiledJointsUnitType(), CompiledJointsSingletonUnitType()});
+	TestTrue(*FString::Printf(TEXT("of %u units %u restored, %u adapted of %u Joints units, %u refused"), Units.numUnits, Units.numRestoredUnits, Units.numAdaptedUnits, NumJointsUnits,
+		Units.numRefusedUnits), Units.numUnits > 0u && Units.numRestoredUnits == Units.numUnits && Units.numRefusedUnits == 0u && NumJointsUnits > 1u
+		&& Units.numAdaptedUnits == NumJointsUnits && Asked.NumAdaptedUnits == Units.numAdaptedUnits);
+	const TSharedPtr<FRL5RigLogic> Twin = ValueOrNull(FRL5RigLogic::Create(Authored.Image->TryLock(), RunningConfiguration()));
+	return TestTrue(TEXT("at each LOD, bit for bit, as the authored image's rig compiled under the running configuration"), Twin.IsValid()
+		&& AreTheSameAtEachLOD(EvaluatedAtEachLOD(Compiled.Shared->GetRigLogic()), EvaluatedAtEachLOD(*Twin)));
 }
 
 // A compiled unit whose bytes the restore refuses, met at the first use (eager) or at the arrival of LOD 0 behind a
@@ -6173,9 +6431,10 @@ bool FRL5CompiledUnitsARefusedUnitFallsBack::RunTest(const FString& Parameters)
 }
 
 // The chunk stating every declared LOD lists a deltaBlocks unit of its own whose rows form no group (one block of no row):
-// its Joints unit keeps the delta group table and lays no group, the cook dumps it, and a first use at LOD 1, whose fetch
-// brings no source unit the compiled form covers, restores it. Red on RigLogic5 63e78e3f (variant 96): its restore refused
-// that unit and compiled it from the deltaBlocks unit no fetch brought, so the residency turned to Source with a warning.
+// it lays no group, the delta group table is kept by the fragment's Joints Singleton unit, the cook dumps that unit, and a
+// first use at LOD 1, whose fetch brings no source unit the compiled form covers, restores every unit. Red on RigLogic5
+// 63e78e3f (variant 96): the restore refused the chunk's unit and compiled it from the deltaBlocks unit no fetch brought,
+// so the residency turned to Source with a warning.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5CompiledUnitsACoarsestChunkOfNoGroupRestores,
 	"RigLogic5.RL5.CompiledUnits.ACoarsestChunkOverItsOwnDeltaBlocksOfNoGroupRestoresWithNoTurnToSource",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -6197,8 +6456,8 @@ bool FRL5CompiledUnitsACoarsestChunkOfNoGroupRestores::RunTest(const FString& Pa
 	}
 	const FCompiledUnits Compiled(Authored.Image->TryLock(), Dumped->TryLock());
 	const bool bOwnBlocks = UnitsOf(Authored.Image->TryLock()).ContainsByPredicate([](const FUnitState& Unit) { return Unit.Type == dna3::units::deltaBlock && Unit.Id == 1u; });
-	const bool bDumpedThere = Compiled.Units.ContainsByPredicate([](const FUnitState& Unit) { return Unit.Id == 1u; });
-	if (!TestTrue(TEXT("chunk 1 lists its own deltaBlocks unit and the dump writes a compiled unit there"), bOwnBlocks && bDumpedThere))
+	const bool bSingletonDumped = Compiled.Units.ContainsByPredicate([](const FUnitState& Unit) { return Unit.Type == CompiledJointsSingletonUnitType(); });
+	if (!TestTrue(TEXT("chunk 1 lists its own deltaBlocks unit and the dump writes the Joints Singleton unit"), bOwnBlocks && bSingletonDumped))
 	{
 		return false;
 	}
@@ -6430,8 +6689,7 @@ bool FRL5CompiledUnitsEachCookedJointsLayoutIsTheDumpUnderItsSet::RunTest(const 
 		return false;
 	}
 	const FCompiledUnits Compiled(Authored.Image->TryLock(), SixteenImage->TryLock());
-	// RigLogic 5's compiled joints unit type.
-	const n2io::UnitType CompiledJoints = n2io::sid4("rljt");
+	const n2io::UnitType CompiledJoints = CompiledJointsUnitType();
 	const TArray<FUnitExtent> SixteenUnits = ExtentsOf(Sixteen);
 	const TArray<FUnitExtent> EightUnits = ExtentsOf(Eight);
 	bool bSameUnits = SixteenUnits.Num() == EightUnits.Num();
@@ -6515,7 +6773,8 @@ bool FRL5CompiledUnitsAFirstUseTellsTheMetadataChecksFindingOnceAndOverASoundFor
 	TestTrue(*FString::Printf(TEXT("a form of the other rotation type: the Metadata check refuses it (%s), the rig stands Resident, no unit restored (%u of %u), one Warning naming the finding (%d lines)"),
 		*UE::RL5Module::Private::DescribeResult(Refused.Finding), Refused.Units.numRestoredUnits, Refused.Units.numUnits, FromSource.Lines.Num()),
 		Refused.Finding.status == rl5::Status::CompiledUnitRefused && Refused.Finding.data == static_cast<std::size_t>(rl5::CompilationStatus::Configuration)
-		&& Refused.bResident && Refused.Units.numUnits > 0u && Refused.Units.numRestoredUnits == 0u && FromSource.Lines.Num() == 1 && FromSource.Lines[0].Contains(Line));
+		&& Refused.bResident && Refused.Units.numUnits > 0u && Refused.Units.numRestoredUnits == 0u && FromSource.Lines.Num() == 1 && FromSource.Lines[0].Contains(Line)
+		&& FromSource.Verbosities[0] == ELogVerbosity::Warning);
 	return true;
 }
 
@@ -6757,7 +7016,7 @@ bool FRL5ResidencyAMissTakenByATellingIsTheFrameEndsTwin::RunTest(const FString&
 			&& A.NumBytesFetched == B.NumBytesFetched && A.NumFetches == B.NumFetches && A.NumFirstUses == B.NumFirstUses && A.NumPublishes == B.NumPublishes
 			&& A.NumUnloads == B.NumUnloads && A.NumListings == B.NumListings && A.NumReservations == B.NumReservations && A.NumReservationsEnded == B.NumReservationsEnded
 			&& A.NumSourceFallbacks == B.NumSourceFallbacks && A.NumComponentsJoined == B.NumComponentsJoined && A.NumRestoredUnits == B.NumRestoredUnits
-			&& A.NumRefusedUnits == B.NumRefusedUnits && A.NumWalkedLayoutUnits == B.NumWalkedLayoutUnits && (A.FirstUseTakenSeconds > 0.0) == (B.FirstUseTakenSeconds > 0.0);
+			&& A.NumRefusedUnits == B.NumRefusedUnits && A.NumAdaptedUnits == B.NumAdaptedUnits && (A.FirstUseTakenSeconds > 0.0) == (B.FirstUseTakenSeconds > 0.0);
 	};
 	for (const EStatus Status : {EStatus::Failed, EStatus::Cancelled})
 	{
@@ -7306,40 +7565,6 @@ bool FRL5ResidencyTheRecordedFetchIsWhatTheSourceWasAsked::RunTest(const FString
 	return true;
 }
 
-// A first use makes its fragments' LODs once, at the issue of its fetch, and its gate and its rig take those; an arrival
-// makes none: it takes the rig's.
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5ResidencyAFirstUseMakesItsFragmentLODsOnce,
-	"RigLogic5.RL5.Residency.AFirstUseMakesItsFragmentsLODsOnceAtItsIssueAndAnArrivalMakesNone",
-	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
-bool FRL5ResidencyAFirstUseMakesItsFragmentLODsOnce::RunTest(const FString& Parameters)
-{
-	using namespace UE::RL5Module::ResidencyTests;
-
-	{
-		FCoarseRig On;
-		if (!On.Build(*this))
-		{
-			return false;
-		}
-		FRL5Residency& Residency = *On.Fixture.Residency;
-		TestTrue(TEXT("the first use made its fragments' LODs once, and its rig holds them"),
-			FRL5SharedRigsTestSeam::GetStepRecord(Residency).NumFragmentLODsMade == 1u && On.Shared->GetFragmentLODs().Num() > 0);
-		On.KeepAlive(FRL5MeshLOD{0});
-		FRL5SharedRigsTestSeam::WaitForTheIssue(Residency);
-		On.Fixture.Held->Release([](int32) { return EStatus::Done; });
-		On.EndFramesPolling(On.Now);
-		TestTrue(TEXT("the arrival of LOD 0 stands in the same rig and made no fragments' LODs"),
-			On.Shared->GetFirstLOD().Value == 0u && On.Fixture.GetRig().Rig == On.Shared && FRL5SharedRigsTestSeam::GetStepRecord(Residency).NumFragmentLODsMade == 1u);
-	}
-	FComposedCoarseRig Composed;
-	if (!Composed.Build(*this))
-	{
-		return false;
-	}
-	TestTrue(TEXT("a composed character's first use made its fragments' LODs once"), FRL5SharedRigsTestSeam::GetStepRecord(*Composed.Fixture.Residency).NumFragmentLODsMade == 1u);
-	return true;
-}
-
 namespace UE::RL5Module::ResidencyTests
 {
 	// Whether each unit of Bytes, in the index's order, is a Singleton's of the rig's set past the inline data, by its
@@ -7407,15 +7632,14 @@ namespace UE::RL5Module::ResidencyTests
 	}
 }
 
-// An arrival asks no Singleton; where its compile reads one no unit the rig published keeps - a fragment stating no chunk
-// that holds every declared LOD, whose delta group table no compiled unit keeps - the compile answers NotResident behind a
-// landed fetch, is asked once more over every fragment reserved again, which loads nothing, answers NotResident again,
-// and the arrival is refused: one Error naming the asset and the reason, nothing published, the rig standing from LOD 1,
-// and LOD 0 told past three retry delays fetches nothing again.
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5ResidencyANotResidentArrivalIsRefused,
-	"RigLogic5.RL5.Residency.AnArrivalWhoseCompileFindsASingletonNotResidentBehindALandedFetchIsRefusedAndNothingIsFetchedAgain",
+// An arrival asks no Singleton. A fragment stating no chunk that holds every declared LOD reads its delta group table, a
+// DNA3 Singleton unit, through the Joints Singleton unit the first use compiled: the arrival's compile reads nothing its
+// fetch did not bring, is asked once, every reservation reserved and ended once, and the arrival publishes behind its one
+// fetch, the same rig standing from LOD 0.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5ResidencyAGapLayoutsArrivalStands,
+	"RigLogic5.RL5.Residency.AnArrivalWhoseCompileReadsASingletonThroughItsFragmentsSingletonUnitPublishesBehindItsOneFetch",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
-bool FRL5ResidencyANotResidentArrivalIsRefused::RunTest(const FString& Parameters)
+bool FRL5ResidencyAGapLayoutsArrivalStands::RunTest(const FString& Parameters)
 {
 	using namespace UE::RL5Module::ResidencyTests;
 
@@ -7426,29 +7650,26 @@ bool FRL5ResidencyANotResidentArrivalIsRefused::RunTest(const FString& Parameter
 	{
 		return false;
 	}
-	AddExpectedErrorPlain(TEXT("held: the rig's LODs finer than 1 are not fetched again: a unit a finer LOD's compile reads was not resident"), EAutomationExpectedErrorFlags::Contains, 1);
 	FRL5Residency& Residency = *On.Fixture.Residency;
 	On.Fixture.Held->Release([](int32) { return EStatus::Done; });
 	On.EndFramesPolling(On.Now);
 	const FRL5Residency::FStepRecord& Behind = FRL5SharedRigsTestSeam::GetStepRecord(Residency);
-	TestTrue(TEXT("the arrival is refused behind its one fetch: nothing published, nothing issued, the same rig standing from LOD 1"),
-		!Residency.HasTaskInFlight() && Behind.NumFetches == AheadOfTheAsk.NumFetches + 1u && Behind.NumPublishes == AheadOfTheAsk.NumPublishes
-		&& On.Fixture.GetRig().Rig == On.Shared && On.Shared->GetFirstLOD().Value == 1u);
+	TestTrue(TEXT("the arrival publishes behind its one fetch, nothing issued, the same rig standing from LOD 0"),
+		!Residency.HasTaskInFlight() && Behind.NumFetches == AheadOfTheAsk.NumFetches + 1u && Behind.NumPublishes > AheadOfTheAsk.NumPublishes
+		&& On.Fixture.GetRig().Rig == On.Shared && On.Shared->GetFirstLOD().Value == 0u);
 	const uint32 NumReserved = Behind.NumReservations - AheadOfTheAsk.NumReservations;
 	const uint32 NumEnded = Behind.NumReservationsEnded - AheadOfTheAsk.NumReservationsEnded;
-	TestTrue(*FString::Printf(TEXT("its compile is asked again once: every reservation reserved twice and ended once (%u reserves, %u ended)"), NumReserved, NumEnded),
-		NumEnded > 0u && NumReserved == 2u * NumEnded);
-	TestTrue(TEXT("LOD 0 told past three retry delays fetches nothing again"), IsNothingFetchedAgain(On.Fixture, On.FrameEnd.GetPtrOrNull(), On.Shared, On.Now, AheadOfTheAsk.NumFetches + 1u));
-	return true;
+	return TestTrue(*FString::Printf(TEXT("its compile is asked once: every reservation reserved and ended once (%u reserves, %u ended)"), NumReserved, NumEnded),
+		NumEnded > 0u && NumReserved == NumEnded);
 }
 
-// The same arrival whose fetch fails keeps the miss path of a failed fetch, not the refusal: one warning, nothing issued
-// within the retry delay, the arrival issued again behind it; that fetch landed, its compile answers NotResident and it
-// is refused in one Error, nothing fetched again.
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5ResidencyAFailedFetchOfANotResidentArrivalIsAMiss,
-	"RigLogic5.RL5.Residency.AnArrivalWhoseFetchFailsIsAMissIssuedAgainBehindTheRetryDelayAndRefusedOnlyBehindALandedFetch",
+// The same arrival whose fetch fails keeps the miss path of a failed fetch: one Error, nothing issued within the retry
+// delay, the arrival issued again behind it, fetching no Singleton; that fetch landed, the arrival publishes, the same rig
+// standing from LOD 0.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5ResidencyAGapLayoutsFailedFetchIsAMiss,
+	"RigLogic5.RL5.Residency.AnArrivalWhoseFetchFailsIsAMissIssuedAgainBehindTheRetryDelayAndPublishesBehindTheLandedFetch",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
-bool FRL5ResidencyAFailedFetchOfANotResidentArrivalIsAMiss::RunTest(const FString& Parameters)
+bool FRL5ResidencyAGapLayoutsFailedFetchIsAMiss::RunTest(const FString& Parameters)
 {
 	using namespace UE::RL5Module::ResidencyTests;
 
@@ -7460,7 +7681,6 @@ bool FRL5ResidencyAFailedFetchOfANotResidentArrivalIsAMiss::RunTest(const FStrin
 		return false;
 	}
 	AddExpectedErrorPlain(TEXT("held: the DNA3 asset's image did not arrive: the fetch of a finer LOD's units failed"), EAutomationExpectedErrorFlags::Contains, 1);
-	AddExpectedErrorPlain(TEXT("held: the rig's LODs finer than 1 are not fetched again: a unit a finer LOD's compile reads was not resident"), EAutomationExpectedErrorFlags::Contains, 1);
 	FRL5Residency& Residency = *On.Fixture.Residency;
 	FHeldByteSource& Held = *On.Fixture.Held;
 	Held.Release([](int32) { return EStatus::Failed; });
@@ -7476,20 +7696,21 @@ bool FRL5ResidencyAFailedFetchOfANotResidentArrivalIsAMiss::RunTest(const FStrin
 	TestTrue(TEXT("behind the retry delay it is issued again, fetching no Singleton"), bIssuedAgain);
 	Held.Release([](int32) { return EStatus::Done; });
 	On.EndFramesPolling(Retry);
-	TestTrue(TEXT("that fetch landed, the arrival is refused: nothing published, and LOD 0 told past three retry delays fetches nothing again"),
-		FRL5SharedRigsTestSeam::GetStepRecord(Residency).NumPublishes == AheadOfTheAsk.NumPublishes && IsNothingFetchedAgain(On.Fixture, On.FrameEnd.GetPtrOrNull(), On.Shared, Retry, AheadOfTheAsk.NumFetches + 2u));
-	return true;
+	const FRL5Residency::FStepRecord& Behind = FRL5SharedRigsTestSeam::GetStepRecord(Residency);
+	return TestTrue(TEXT("that fetch landed, the arrival publishes, nothing issued, the same rig standing from LOD 0"),
+		!Residency.HasTaskInFlight() && Behind.NumFetches == AheadOfTheAsk.NumFetches + 2u && Behind.NumPublishes > AheadOfTheAsk.NumPublishes
+		&& On.Fixture.GetRig().Rig == On.Shared && On.Shared->GetFirstLOD().Value == 0u);
 }
 
-// The gap layout's rig dumped as a cook dumps it, chunk 0's compiled units overwritten, asked in Compiled from LOD 1: the
-// arrival of LOD 0 meets the refused restore and waits for its module's source, which turns the residency to Source in
-// one Error; asked again under Source, the restore is refused again and the compile still finds the Singleton not
-// resident behind a landed fetch: the arrival is refused in one Error, the rig standing from LOD 1, and LOD 0 told past
-// three retry delays fetches nothing again.
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5ResidencyADamagedArrivalWaitingUnderSourceIsRefused,
-	"RigLogic5.RL5.Residency.AnArrivalWhoseRestoreIsRefusedAndWhoseCompileUnderSourceFindsASingletonNotResidentIsRefusedAndNothingIsFetchedAgain",
+// The gap layout's rig dumped as a cook dumps it, chunk 0's compiled units overwritten, its Singleton units whole, asked in
+// Compiled from LOD 1: the first use restores the Joints Singleton unit; the arrival of LOD 0 meets the refused restore and
+// waits for its module's source, which turns the residency to Source in one Error; asked again under Source, the restore is
+// refused again and chunk 0 compiles from source over the restored Singleton unit: the arrival publishes, the same rig
+// standing from LOD 0, the residency on Source.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5ResidencyADamagedArrivalPublishesUnderSource,
+	"RigLogic5.RL5.Residency.AnArrivalWhoseRestoreIsRefusedTurnsToSourceOnceAndPublishesOverItsFragmentsRestoredSingletonUnit",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
-bool FRL5ResidencyADamagedArrivalWaitingUnderSourceIsRefused::RunTest(const FString& Parameters)
+bool FRL5ResidencyADamagedArrivalPublishesUnderSource::RunTest(const FString& Parameters)
 {
 	using namespace UE::RL5Module::ResidencyTests;
 
@@ -7533,22 +7754,22 @@ bool FRL5ResidencyADamagedArrivalWaitingUnderSourceIsRefused::RunTest(const FStr
 	};
 	const bool bFirstUsed = EndFramesAt(1);
 	const TSharedPtr<FRL5SharedRig> AtLOD1 = Fixture.GetRig().Rig;
-	if (!TestTrue(TEXT("told LOD 1, the rig stands from LOD 1, asked in Compiled"), bFirstUsed && AtLOD1.IsValid() && AtLOD1->GetFirstLOD().Value == 1u
-		&& FRL5SharedRigsTestSeam::GetRepresentation(Residency) == rl5::UnitRepresentation::Compiled))
+	const rl5::Stats AtTheFirstUse = AtLOD1.IsValid() ? AtLOD1->GetRigLogic().GetStats(nullptr) : rl5::Stats();
+	if (!TestTrue(*FString::Printf(TEXT("told LOD 1, the rig stands from LOD 1, asked in Compiled, every unit restored: of %u units %u restored"), AtTheFirstUse.numUnits,
+		AtTheFirstUse.numRestoredUnits), bFirstUsed && AtLOD1.IsValid() && AtLOD1->GetFirstLOD().Value == 1u
+		&& FRL5SharedRigsTestSeam::GetRepresentation(Residency) == rl5::UnitRepresentation::Compiled && AtTheFirstUse.numUnits > 0u
+		&& AtTheFirstUse.numRestoredUnits == AtTheFirstUse.numUnits))
 	{
 		return false;
 	}
 	AddExpectedErrorPlain(TEXT("held: a compiled unit was refused (a unit a finer LOD's compile reads was not resident, its compiled form refused: "), EAutomationExpectedErrorFlags::Contains, 1);
-	AddExpectedErrorPlain(TEXT("held: the rig's LODs finer than 1 are not fetched again: a unit a finer LOD's compile reads was not resident, its compiled form refused: "), EAutomationExpectedErrorFlags::Contains, 1);
 	const uint32 NumPublishesAhead = FRL5SharedRigsTestSeam::GetStepRecord(Residency).NumPublishes;
 	const bool bEnded = EndFramesAt(0);
 	const FRL5Residency::FStepRecord& Record = FRL5SharedRigsTestSeam::GetStepRecord(Residency);
-	TestTrue(*FString::Printf(TEXT("told LOD 0, one turn to Source and the arrival refused behind it: the same rig standing from LOD 1, nothing published, the residency on Source (%u turns, %u fetches, %u publishes)"),
+	return TestTrue(*FString::Printf(TEXT("told LOD 0, one turn to Source and the arrival published behind it: the same rig standing from LOD 0, the residency on Source (%u turns, %u fetches, %u publishes)"),
 		Record.NumSourceFallbacks, Record.NumFetches, Record.NumPublishes),
-		bEnded && Record.NumSourceFallbacks == 1u && Record.NumPublishes == NumPublishesAhead && Fixture.GetRig().Rig == AtLOD1 && AtLOD1->GetFirstLOD().Value == 1u
+		bEnded && Record.NumSourceFallbacks == 1u && Record.NumPublishes > NumPublishesAhead && Fixture.GetRig().Rig == AtLOD1 && AtLOD1->GetFirstLOD().Value == 0u
 		&& FRL5SharedRigsTestSeam::GetRepresentation(Residency) == rl5::UnitRepresentation::Source);
-	TestTrue(TEXT("LOD 0 told past three retry delays fetches nothing again"), IsNothingFetchedAgain(Fixture, FrameEnd.GetPtrOrNull(), AtLOD1, Now + Frame * FrameSeconds, Record.NumFetches));
-	return true;
 }
 
 namespace UE::RL5Module::ResidencyTests

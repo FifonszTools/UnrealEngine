@@ -33,25 +33,13 @@ bool holdsEntryOf(n2io::Buffer<const dna3::GUIToRawMapping> entries, PersistentI
 
 }  // namespace
 
-Result holdsMappingSet(const Fragment& fragment,
-                       ConstArrayView<const ComputeUnit*> published,
-                       PersistentId guiMapping,
-                       n2io::UnitId unit) {
+Result holdsMappingSet(const Fragment& fragment, const ComputeUnit* singleton) {
     using GUIEntries = GUIToRawComputeUnit::GUIEntries;
-    const dna3::LODSets sets = lodSetsOf(fragment);
-    const dna3::LODSet own = setAt(sets, unit);
-    for (n2io::UnitId id = 0u; id < published.size(); ++id) {
-        const bool holds = (id != unit) && holdsEvery(setAt(sets, id), own);
-        const GUIToRawComputeUnit* kept = holds ? publishedAt<GUIToRawComputeUnit>(published, id) : nullptr;
-        if ((kept != nullptr) && (kept->mappingSet != GUIEntries::Uncaptured)) {
-            return Result{Status::Ok, (kept->mappingSet == GUIEntries::Held) ? 1ul : 0ul};
-        }
+    const auto* held = static_cast<const GUIToRawComputeUnit*>(singleton);
+    if (held != nullptr) {
+        return Result{Status::Ok, (held->mappingSet == GUIEntries::Held) ? 1ul : 0ul};
     }
-    const n2io::Unit table = fragment.unit(dna3::units::guiIdTable, 0u);
-    if (table && (table.status() != n2io::UnitStatus::Ready)) {
-        return Status::NotResident;
-    }
-    return Result{Status::Ok, fragment.guis().ids().has(guiMapping) ? 1ul : 0ul};
+    return fragment.unit(dna3::units::guiIdTable, 0u) ? Result{Status::NotResident} : Result{Status::Ok, 0ul};
 }
 
 GUIToRawSource::GUIToRawSource(MemoryResource* memRes) :
@@ -64,8 +52,7 @@ GUIToRawSource::GUIToRawSource(MemoryResource* memRes) :
     slopeValues{memRes},
     cutValues{memRes},
     storesAt{memRes},
-    storesAtOffsets{memRes},
-    held{false} {
+    storesAtOffsets{memRes} {
 }
 
 N2IO_IGNORE_USELESS_CAST_PUSH
@@ -78,11 +65,6 @@ Result GUIToRawSource::read(const Fragment& fragment,
     constexpr std::size_t kCeiling = std::numeric_limits<std::uint16_t>::max();
     constexpr UnitType kEntries[] = {dna3::units::guiToRawMapping};
     MemoryResource* memRes = inputs.get_allocator().getMemoryResource();
-    const Result set = holdsMappingSet(fragment, published, guiMapping, unit);
-    if (!set) {
-        return set;
-    }
-    held = (set.data != 0ul);
     const dna3::LODSets sets = lodSetsOf(fragment);
     const dna3::LODSet own = setAt(sets, unit);
     const auto numChunks = static_cast<n2io::UnitId>(std::min<std::size_t>(sets.numChunks(), fragment.unitIdSpan()));

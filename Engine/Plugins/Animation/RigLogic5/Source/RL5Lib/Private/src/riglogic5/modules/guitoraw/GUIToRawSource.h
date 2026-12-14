@@ -39,7 +39,6 @@ struct GUIToRawSource {
     Vector<float> cutValues;                // per row                                                          [0.0]
     Vector<std::uint16_t> storesAt;         // per LOD to its chunk's span's end, every output, ascending       [0 1 | 0 1]
     Vector<std::uint32_t> storesAtOffsets;  // per LOD: its range of storesAt, one past the last LOD            [0 2 4]
-    bool held;                              // whether the fragment holds the set, entries or none              [true]
 
     explicit GUIToRawSource(MemoryResource* memRes);
 
@@ -50,13 +49,9 @@ struct GUIToRawSource {
                 n2io::UnitId unit);
 };
 
-// Whether `fragment` holds the mapping set `guiMapping`, as data 1 or 0: what the GUIToRaw unit `published` holds at
-// a chunk whose stated set holds every LOD of `unit`'s kept of its guiIdTable unit, compiled under that same
-// `guiMapping`, else read from the unit, NotResident where it is listed and not loaded. `unit` is the compile's id;
-// the units `published` holds at the other chunks are never read.
-Result holdsMappingSet(const Fragment& fragment,
-                       ConstArrayView<const ComputeUnit*> published,
-                       PersistentId guiMapping,
-                       n2io::UnitId unit);
+// Whether `fragment` holds the configured mapping set, as data 1 or 0: what its GUIToRaw Singleton unit `singleton`
+// holds; with none, 0 where the fragment lists no guiIdTable unit and NotResident where it lists one, whose Singleton
+// unit is published first.
+Result holdsMappingSet(const Fragment& fragment, const ComputeUnit* singleton);
 
 }  // namespace rl5

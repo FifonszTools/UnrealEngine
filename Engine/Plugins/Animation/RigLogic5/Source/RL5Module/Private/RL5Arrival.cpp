@@ -23,13 +23,12 @@ DECLARE_CYCLE_STAT(TEXT("Residency Arrival Link Time"), STAT_RigLogic5_Residency
 
 namespace
 {
-	// Whether Set holds a LOD of [First, Last]; Last may be MAX_uint32.
-	bool HoldsALODIn(const dna3::LODSet& Set, uint32 First, uint32 Last)
+	// Whether Set holds one of OwnLODs; MAX_uint32, the LOD of a rig LOD that pairs none, is held by no set.
+	bool HoldsOneOf(const dna3::LODSet& Set, TConstArrayView<uint32> OwnLODs)
 	{
-		const uint64 End = static_cast<uint64>(FMath::Min(Last, Set.span.last)) + 1u;
-		for (uint64 LOD = FMath::Max(First, Set.span.first); LOD < End; ++LOD)
+		for (const uint32 OwnLOD : OwnLODs)
 		{
-			if (Set.activeAt(static_cast<uint32>(LOD)))
+			if (OwnLOD != MAX_uint32 && Set.activeAt(OwnLOD))
 			{
 				return true;
 			}
@@ -52,35 +51,48 @@ namespace
 	}
 }
 
-uint32 UE::RL5Module::Private::OwnFirstLODAt(const FRL5SharedRig::FFragmentLODs& Fragment, FRL5RigLOD RigLOD)
+void FRL5Arrival::NameUnits(const FDNA3LockedImage& Locked, n2io::PersistentId Composition)
 {
-	return RigLOD.Value < static_cast<uint32>(Fragment.OwnFirstLODs.Num()) ? Fragment.OwnFirstLODs[RigLOD.Value] : 0u;
-}
-
-void FRL5Arrival::NameUnits(const FDNA3LockedImage& Locked)
-{
-	using namespace UE::RL5Module::Private;
-
+	const dna3::DNA& DNA = Locked.GetDNA();
 	const TConstArrayView<rl5::UnitType> UnitTypes = Rig->GetRigLogic().GetUnitTypes();
-	for (const FRL5SharedRig::FFragmentLODs& Each : Rig->GetFragmentLODs())
+	// The rig's LODs the limit evaluates: the window's, [FirstLOD, AskedEnd), then those the rig keeps.
+	const uint32 NumLODs = Rig->GetLODLimit().Max + 1u;
+	const uint32 AskedEnd = FMath::Min(EndLOD.Value, NumLODs);
+	if (FirstLOD.Value >= AskedEnd)
 	{
-		const uint32 OwnFirstLOD = OwnFirstLODAt(Each, FirstLOD);
-		const uint32 OwnEndLOD = OwnFirstLODAt(Each, EndLOD);
-		const dna3::Fragment* Fragment = OwnFirstLOD < OwnEndLOD ? Locked.GetDNA().find(Each.AssetId, Each.FragmentId) : nullptr;
-		if (Fragment == nullptr)
+		return;
+	}
+	const TArray<uint32> MemberAssetIds = Locked.GetCompositionAssetIds(Composition);
+	TArray<uint32, TInlineAllocator<16>> PairedLODs;
+	for (const dna3::Fragment* Fragment : DNA.fragments())
+	{
+		PairedLODs.Reset();
+		for (uint32 LOD = FirstLOD.Value; LOD < NumLODs; ++LOD)
+		{
+			PairedLODs.Add(FRL5RigLogic::PairedLODOf(DNA, Composition, MemberAssetIds, *Fragment, LOD));
+		}
+		const TConstArrayView<uint32> Paired(PairedLODs);
+		const TConstArrayView<uint32> Asked = Paired.Slice(0, static_cast<int32>(AskedEnd - FirstLOD.Value));
+		const TConstArrayView<uint32> Kept = Paired.Slice(Asked.Num(), Paired.Num() - Asked.Num());
+		bool bAdds = false;
+		for (const uint32 OwnLOD : Asked)
+		{
+			bAdds |= OwnLOD != MAX_uint32 && !Kept.Contains(OwnLOD);
+		}
+		if (!bAdds)
 		{
 			continue;
 		}
-		// The chunks whose set, read as the library reads it to give a LOD its plan, holds an own LOD of [OwnFirstLOD,
-		// OwnEndLOD) and none the rig keeps from OwnEndLOD on: in the layout dna3algo::setLODRanges writes, those below the
-		// declared LODs and those that state one LOD alone. The library's reserve orders the ids itself.
+		// The chunks whose set, read as the library reads it to give a LOD its plan, holds an own LOD a rig LOD of the
+		// window pairs and none a LOD the rig keeps pairs, LOD by LOD as the library's filter fetches them: never one of an
+		// own LOD between two paired ones. The library's reserve orders the ids itself.
 		const dna3::LODSets Sets(Fragment->descriptor());
 		FRL5Reserving& Reserving = Reservations.AddDefaulted_GetRef();
 		Reserving.Fragment = Fragment;
 		for (uint32 Chunk = FMath::Min(Fragment->unitIdSpan(), static_cast<uint32>(Sets.numChunks())); Chunk-- > 0u;)
 		{
 			dna3::LODSet Set{};
-			if (!Sets.setOf(Chunk, &Set) || !HoldsALODIn(Set, OwnFirstLOD, OwnEndLOD - 1u) || HoldsALODIn(Set, OwnEndLOD, Each.OwnLastLOD))
+			if (!Sets.setOf(Chunk, &Set) || !HoldsOneOf(Set, Asked) || HoldsOneOf(Set, Kept))
 			{
 				continue;
 			}
@@ -168,7 +180,7 @@ void FRL5Arrival::MapHolders(const FRL5RigLogic& RigLogic, const rl5::Evaluation
 {
 	using namespace UE::RL5Module::Private;
 
-	// A holder's record, else the names this pass read, else the rig's; neither: no mapping, for the residency to judge.
+	// The names this pass read, else the rig's.
 	const FRL5RigNames* RigNames = Names.IsSet() ? &Names.GetValue() : Rig->GetNames();
 	Mappings.Reset();
 	for (int32 Index = 0; Index < Meshes.Num(); ++Index)
@@ -179,10 +191,7 @@ void FRL5Arrival::MapHolders(const FRL5RigLogic& RigLogic, const rl5::Evaluation
 		{
 			Record.Emplace(RecordOf(Mesh, Rig->GetRecordKey()));
 		}
-		const FRL5RecordVerdict& Verdict = Record.GetValue();
-		Mappings.Add(Verdict.HasValue() ? FRL5MeshMapping::Create(RigLogic, FromPlan, *Verdict.GetValue(), Mesh, FirstLOD).ToSharedPtr()
-			: RigNames != nullptr ? FRL5MeshMapping::Create(RigLogic, FromPlan, FRL5MeshNames::Resolve(*RigNames, Mesh), Mesh, FirstLOD).ToSharedPtr()
-			: TSharedPtr<const FRL5MeshMapping>());
+		Mappings.Add(MappingOf(Record.GetValue(), RigNames, Mesh, RigLogic, FromPlan, FirstLOD));
 	}
 }
 

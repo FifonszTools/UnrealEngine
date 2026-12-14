@@ -15,8 +15,7 @@ namespace impl {
 
 // The Content check of `dna`, whose every Ready compiled-metadata unit the Metadata check accepted under `modules`
 // (`instances` made of them under `config`, whose compiledSources are `sources`), as CompiledUnits::validate states it:
-// Ok, `data` the units left uncompared, or
-// CompiledUnitRefused, Content, at the first unit whose bytes are not those a dump of the rig compiled from `dna`
+// Ok, or CompiledUnitRefused, Content, at the first unit whose bytes are not those a dump of the rig compiled from `dna`
 // writes; NotResident where a source unit of a module is listed and not Ready, or no rig is made of `dna`.
 Result checkCompiledContent(const DNA& dna,
                             const Modules& modules,

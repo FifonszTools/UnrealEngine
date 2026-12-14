@@ -772,12 +772,6 @@ TOptional<UDNA3Asset::FSavedLayout> UDNA3Asset::PrepareCook(const ITargetPlatfor
 		return FSavedLayout{nullptr, TArray<uint8>(), FString::Printf(TEXT("its Minimum LOD for %s, %d, is coarser than its Maximum LOD, %d"), *Platform, Settings.MinLOD, Settings.MaxLOD), Settings};
 	}
 	const IDNA3ImageExtension* ImageExtension = FDNA3Module::Get().GetImageExtension();
-	// Ahead of the cache and of every dump: a level the target may not take costs no cook.
-	FString LevelRefusal = ImageExtension != nullptr ? ImageExtension->GetCookedContentRefusal(CookedContentOf(Target), Target) : FString();
-	if (!LevelRefusal.IsEmpty())
-	{
-		return FSavedLayout{nullptr, TArray<uint8>(), MoveTemp(LevelRefusal), Settings};
-	}
 	// The key, and with it the source image's hash, is taken once a save, here.
 	TValueOrError<TSharedPtr<FDNA3ImageBulkData>, FString> Layout = CreateCookedLayout(Target, UE::DNA3Module::Private::CookKeyOf(CookKeyInputs(Target)));
 	if (Layout.HasError())
@@ -946,7 +940,7 @@ TValueOrError<TSharedPtr<FDNA3ImageBulkData>, FString> UDNA3Asset::CreateCookedL
 	// gate, the extension's check of its units and a stored layout made of it; else the refusal's words. The hash gate
 	// refuses a cached image whose unit bytes changed after the Canonical save that hashed them.
 	TSharedPtr<FDNA3ImageBulkData> Taken;
-	const auto Gate = [this, &Module, ImageExtension, Target, Kept, &LayoutOf, &Taken](TArray<uint8>&& Bytes) -> FString
+	const auto Gate = [this, &Module, ImageExtension, Target, &LayoutOf, &Taken](TArray<uint8>&& Bytes) -> FString
 	{
 		TValueOrError<TSharedRef<FDNA3Image>, dna3::Result> Loaded = FDNA3Image::Load(MoveTemp(Bytes), Module.GetMemoryResources());
 		if (Loaded.HasError())
@@ -958,7 +952,7 @@ TValueOrError<TSharedPtr<FDNA3ImageBulkData>, FString> UDNA3Asset::CreateCookedL
 		{
 			return FString::Printf(TEXT("it fails the structural gates or the hash gate: %hs"), dna3::statusName(Gated.status));
 		}
-		FString Refusal = ImageExtension->ValidateCookedImage(*Loaded.GetValue(), GetComposition(), Target, Kept);
+		FString Refusal = ImageExtension->ValidateCookedImage(*Loaded.GetValue(), GetComposition(), Target);
 		if (!Refusal.IsEmpty())
 		{
 			return Refusal;

@@ -25,7 +25,6 @@ enum class CompilationStatus : std::uint8_t {
     Source,
     Damaged,
     Content,
-    WalkedBlockLayout,
     Adapted
 };
 
@@ -38,6 +37,12 @@ RL5API StringView compilationStatusName(CompilationStatus status);
 // rig's LOD k names a compilation whose chunk's stated set holds the fragment's own LOD there, whatever its id; a
 // chunk whose set has a gap at that LOD has no step there. `unitType` is the one the unit's module is registered under
 // (`Modules::add`), not that of a DNA3 unit the module reads beside it.
+// The unit id of a module's Singleton unit of a fragment, an id no chunk has: `CompilationId{asset, fragment,
+// kSingletonUnitId, unitType}` names the unit of the module registered under `unitType` holding what its compiles read
+// of the fragment's DNA3 Singleton units (`ModuleMetadata::singletonUnitTypes`), the same at every LOD; it declares no
+// chunk and stands, for the plans, at every LOD the fragment declares.
+constexpr n2io::UnitId kSingletonUnitId = ~n2io::UnitId{0u};
+
 struct CompilationId {
     AssetId assetId;
     FragmentId fragmentId;
@@ -54,12 +59,11 @@ inline bool operator!=(CompilationId a, CompilationId b) {
 }
 
 // What one `RigLogic::reserve` fills: the ids it was handed and the one picture of the rig's slot tables their
-// compiles read - which fragments the rig was shown may still bring objects, every address space's object-to-slot
-// map and the slot bases of every reserved (fragment, LOD) - so a worker reads nothing a verb changes. Const while
-// the units compile; the next reserve into it replaces both. Used with the rig whose `reserve` filled it alone and
-// within that rig's lifetime: with another rig, one created after it ended included, it is a caller's defect the library
-// does not detect, as it knows that rig by an address a later rig may take; the StaleReservation the verbs answer for
-// what they tell apart by value is a help, not this rule.
+// compiles read - every address space's object-to-slot map and the slot bases of every reserved (fragment, LOD) - so a worker
+// reads nothing a verb changes. Const while the units compile; the next reserve into it replaces both. Used with the rig whose
+// `reserve` filled it alone and within that rig's lifetime: with another rig, one created after it ended included, it is a
+// caller's defect the library does not detect, as it knows that rig by an address a later rig may take; the StaleReservation the
+// verbs answer for what they tell apart by value is a help, not this rule.
 class RL5API_TYPE Reservation {
 private:
     explicit Reservation(MemoryResource* memRes);
@@ -108,23 +112,22 @@ public:
     // compiled from source. Source at and past `length()`, and for an id whose compile asked a module and did not
     // answer Ok.
     RL5API_MEMBER UnitRepresentation representation(std::size_t entry) const;
-    // Of the id at `entry`, its compile answering Ok: WalkedBlockLayout where it restored a unit laid at a block layout
-    // other than its module's own (`ModuleMetadata::blockLayout`), its values walked at the heights it holds; Adapted
-    // where it restored a unit of a listing of half floats under a rig storing floats, each half the unit holds widened
-    // at the restore (a unit holding none restores as it is, its status its listing's); Ok where it restored one laid at that
-    // layout in the rig's storage type, and where it compiled from source with no compiled unit refused (the manifest lists none
-    // at its id, or lists one not Ready under a form that stands and a module whose restores the rig refuses not: the host did
-    // not fetch it); else why it compiled from source a unit whose compiled unit the manifest lists, Ready or not: the finding of
-    // the Metadata check of `CompiledUnits::validate` that refused the whole form; BlockLayout, its module listed at a block
-    // layout its own does not walk; Configuration, its module's compiled unit holding typed values in another storage type than
-    // the rig's active one (Build where this build lacks the one the form states); Damaged, its module not listed at its compiled
-    // format, or a restore the module or the rig refused. Of an id whose compile answered NotResident: that status where the
-    // compiled unit is Ready, and the compile waits for its module's source: the host fetches under the Source representation,
-    // which brings it; a fetch under the Compiled representation never does; Ok for any other wait. Ok at and past `length()`,
-    // and for an id whose compile from source was refused. Behind a create that refused GUIToRaw's restores (a restored unit left
-    // the configured GUI mapping held by no unit), every compile of a GUIToRaw unit on that rig whose compiled unit the manifest
-    // lists under a form that stands, of every fragment and for the rig's life, a later dump included, states Damaged and
-    // compiles from source, waiting NotResident where that unit is Ready and the source is not loaded.
+    // Of the id at `entry`, its compile answering Ok: Adapted where it restored a unit from a listing its module's
+    // `validate` states Adapted (laid at another block layout or stored in another storage type than the rig's, laid
+    // again or widened by the restore); Ok where it restored one laid and stored as the rig's own compile lays it, and where it
+    // compiled from source with no compiled unit refused (the manifest lists none at its id, or lists one not Ready under a form
+    // that stands and a module whose restores the rig refuses not: the host did not fetch it); else why it compiled from source a
+    // unit whose compiled unit the manifest lists, Ready or not: the finding of the Metadata check of `CompiledUnits::validate`
+    // that refused the whole form; BlockLayout, its module listed at a block layout its restore does not lay again;
+    // Configuration, its module's compiled unit holding typed values in another storage type than the rig's active one (Build
+    // where this build lacks the one the form states); Damaged, its module not listed at its compiled format, or a restore the
+    // module or the rig refused. Of an id whose compile answered NotResident: that status where the compiled unit is Ready, and
+    // the compile waits for its module's source: the host fetches under the Source representation, which brings it; a fetch under
+    // the Compiled representation never does; Ok for any other wait. Ok at and past `length()`, and for an id whose compile from
+    // source was refused. Behind a create that refused GUIToRaw's restores (a restored unit left the configured GUI mapping held
+    // by no unit), every compile of a GUIToRaw unit on that rig whose compiled unit the manifest lists under a form that stands,
+    // of every fragment and for the rig's life, a later dump included, states Damaged and compiles from source, waiting
+    // NotResident where that unit is Ready and the source is not loaded.
     RL5API_MEMBER CompilationStatus status(std::size_t entry) const;
 
 private:

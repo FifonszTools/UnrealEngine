@@ -7,6 +7,7 @@
 #include "riglogic5/system/simd/InstructionSets.h"
 #include "riglogic5/types/AddressSpace.h"
 #include "riglogic5/types/Aliases.h"
+#include "riglogic5/types/Extent.h"
 #include "riglogic5/types/FloatArray.h"
 #include "riglogic5/types/PaddedBlockView.h"
 
@@ -33,6 +34,14 @@ using JointTypes = ModuleTypes<JointsComputeModule>;
 enum class JointGroupKind : std::uint8_t {
     Linear,
     Quaternion
+};
+
+// A family's writers of a group's row-major values into its block layout in the storage's value type, one a type of
+// the row-major values: `floats` the compile's, `halves` a cook of halves laid again, placed bit for bit (null in a
+// table of floats).
+struct BlockWriters {
+    void (*floats)(ConstArrayView<float> rowMajor, Extent dimensions, std::uint32_t blockHeight, void* dest);
+    void (*halves)(ConstArrayView<std::uint16_t> rowMajor, Extent dimensions, std::uint32_t blockHeight, void* dest);
 };
 
 // The kernels' tables index as uint16: the most rows, columns or scratch entries one group may have.
@@ -69,17 +78,9 @@ inline std::uint16_t blockLayoutOf(InstructionSet instructionSet) {
                                       (impl::log2Of(4u * widths.lanes128) << 12u));
 }
 
-// Of each instruction set, the Linear heights its Joints walks take and it does not lay, one bit a height (bit log2 h),
-// what its kernels walk (linear::WalkedBlockPairs reads it): SSE walks AVX's 16-row block as two passes of its 128-bit
-// vectors.
-constexpr InstructionSets<std::uint8_t> kWalkedBeyondLaidHeights{0x00u, 0x10u, 0x00u, 0x00u, 0x00u};
-
-// The block layouts `instructionSet`'s Joints walks read, in blockLayoutOf's form: its own word, its Linear fields also
-// holding the heights of kWalkedBeyondLaidHeights. A unit dumped under another word restores where that word's height
-// bits are among these and its other bits are these.
-inline std::uint16_t walkedBlockLayoutOf(InstructionSet instructionSet) {
-    return static_cast<std::uint16_t>(blockLayoutOf(instructionSet) | kWalkedBeyondLaidHeights[instructionSet]);
-}
+// The fields of blockLayoutOf's word a restore lays a unit of another word again at: the Linear heights and the
+// Quaternion block rows (bits 0-11). A word of another pad is another layout.
+constexpr std::uint16_t kRelaidBlockLayoutFields = 0x0FFFu;
 
 // The column loops' boundaries: four columns per iteration to `sizeAlignedTo4`, eight to `sizeAlignedTo8`.
 struct AlignedColumns {
@@ -112,7 +113,7 @@ struct ScratchSlot {
 // slot over the slots (quadSlotOf). A Linear group's last `numMergedPairs` walked columns each stand for two columns of
 // its read list whose weights are equal: walked column c of them reads the sum of the inputs at read-list positions c
 // and secondReadOf's, the sum formed where the inputs are gathered (gatherInputs, the tile's panel). `blockHeight` is a
-// height a set lays or walks, under 256: a Linear one is a bit of blockLayoutOf's low byte, a Quaternion one as below.
+// height the unit's set lays, under 256: a Linear one is a bit of blockLayoutOf's low byte, a Quaternion one as below.
 struct GroupView {
     const void* values;
     const std::uint8_t* rotationElements;

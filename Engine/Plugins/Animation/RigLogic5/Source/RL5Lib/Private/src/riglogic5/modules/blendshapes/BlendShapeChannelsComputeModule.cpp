@@ -50,7 +50,12 @@ void BlendShapeChannelsModule::destroyState(ComputeState* state, MemoryResource*
 
 ModuleMetadata BlendShapeChannelsModule::metadata() const {
     static constexpr UnitType kUnitTypes[] = {dna3::units::blendShapeChannelIdTable};
-    return ModuleMetadata{ConstArrayView<UnitType>{kUnitTypes, 1ul}, units::compiledBlendShapeChannels, 1u, 0u};
+    return ModuleMetadata{ConstArrayView<UnitType>{kUnitTypes, 1ul},
+                          units::compiledBlendShapeChannels,
+                          1u,
+                          0u,
+                          ConstArrayView<UnitType>{},
+                          UnitType{}};
 }
 
 namespace {

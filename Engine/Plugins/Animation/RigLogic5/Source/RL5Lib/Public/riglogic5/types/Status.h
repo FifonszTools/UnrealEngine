@@ -19,12 +19,13 @@ enum class Status : std::uint16_t {
     InvalidConfiguration,
     // A unit the call reads is listed and not loaded: the fragment's descriptor, a unit a module reads or the
     // slot widths of an id table its unit is compiled from are read from, or at compile the table of an object
-    // still pending; or at evaluate, a LOD that has no plan (`RigLogic::resident`).
+    // still pending; or a descriptor the call reads, loaded, ends ahead of its number of LODs, which no load ends: the
+    // fragment's at reserve and compile, at create and validate a member's that the composition's pairing reads; or at
+    // evaluate, a LOD that has no plan (`RigLogic::resident`).
     NotResident,
     // A PersistentId that resolves to no object of the expected kind in the resident fragments: a
-    // bind's, a setter's or a module port's, which compile answers as NotResident while the fragment
-    // the id names was shown to the rig and may still bring it objects, and as it is otherwise; `data` =
-    // the unit type there.
+    // bind's, a setter's or a module port's, which compile answers as NotResident where the object may
+    // still be assigned (`RigLogic::compile`), and as it is otherwise; `data` = the unit type there.
     UnknownObject,
     // A fragment the rig is not made of, handed to reserve: one of another database than the rig's or, under a
     // `composition`, of an asset that is neither the composing one nor a member the composition names; another

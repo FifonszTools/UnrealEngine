@@ -112,7 +112,12 @@ TSharedPtr<UDNA3AssetUserData::FPreparedMeshData> UDNA3AssetUserData::PrepareCoo
 	{
 		return nullptr;
 	}
-	const FString MeshDataKey = ImageExtension->GetMeshDataCookKey(*Mesh, *DNA3Asset);
+	const TUniquePtr<const IDNA3MeshDataInputs> Inputs = ImageExtension->ReadMeshDataInputs(*Mesh, *DNA3Asset);
+	if (!Inputs.IsValid())
+	{
+		return nullptr;
+	}
+	const FString MeshDataKey = ImageExtension->GetMeshDataCookKey(*Inputs);
 	if (MeshDataKey.IsEmpty())
 	{
 		return nullptr;
@@ -129,18 +134,19 @@ TSharedPtr<UDNA3AssetUserData::FPreparedMeshData> UDNA3AssetUserData::PrepareCoo
 	const UDNA3Asset& Asset = *DNA3Asset;
 	const TSharedRef<FPreparedMeshData> Prepared = MakeShared<FPreparedMeshData>();
 	Prepared->CacheKey = CacheKey;
-	const auto Gate = [ImageExtension, Mesh, &Asset, &Prepared](TArray<uint8>&& Bytes) -> FString
+	const IDNA3MeshDataInputs& MeshInputs = *Inputs;
+	const auto Gate = [ImageExtension, &MeshInputs, &Prepared](TArray<uint8>&& Bytes) -> FString
 	{
-		FString Refusal = ImageExtension->ValidateCookedMeshData(Bytes, *Mesh, Asset);
+		FString Refusal = ImageExtension->ValidateCookedMeshData(Bytes, MeshInputs);
 		if (Refusal.IsEmpty())
 		{
 			Prepared->Bytes = MoveTemp(Bytes);
 		}
 		return Refusal;
 	};
-	const auto Build = [ImageExtension, Mesh, &Asset]() -> TArray<uint8>
+	const auto Build = [ImageExtension, &MeshInputs]() -> TArray<uint8>
 	{
-		return ImageExtension->CookMeshData(*Mesh, Asset);
+		return ImageExtension->CookMeshData(MeshInputs);
 	};
 	using namespace UE::DNA3Module::Private;
 	const FCookCacheResult Cooked = TakeOrBuildCooked(GetPathName(), TEXT("cooked mesh data"), CacheKey, Gate, Build);

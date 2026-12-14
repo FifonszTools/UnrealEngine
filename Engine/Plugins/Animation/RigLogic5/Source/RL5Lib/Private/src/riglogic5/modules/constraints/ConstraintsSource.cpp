@@ -237,9 +237,6 @@ ConstraintsTransform identityTransform() {
 tdm::fquat unitQuaternionOf(const tdm::fvec4& r) {
     bool zero = true;
     for (tdm::dim_t c = 0u; c < 4u; ++c) {
-        if (!std::isfinite(r[c])) {
-            return tdm::fquat{0.0f, 0.0f, 0.0f, 1.0f};
-        }
         zero = zero && (r[c] == 0.0f);
     }
     if (zero) {

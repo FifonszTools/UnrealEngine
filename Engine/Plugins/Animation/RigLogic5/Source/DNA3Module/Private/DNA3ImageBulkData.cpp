@@ -126,15 +126,6 @@ namespace UE::DNA3Module::Private
 		TArray<n2io::UnitKey>& Keys;
 	};
 
-	static bool IsKept(const TArray<FKeptUnits>& KeptUnits, const n2io::Index& Entry)
-	{
-		const FKeptUnits* Fragment = KeptUnits.FindByPredicate([&Entry](const FKeptUnits& Each)
-		{
-			return Each.AssetId == Entry.assetId && Each.FragmentId == Entry.fragmentId;
-		});
-		return Fragment != nullptr && Algo::BinarySearch(Fragment->Keys, n2io::UnitKey{Entry.type, Entry.version, Entry.id}) != INDEX_NONE;
-	}
-
 	// A range as a save writes it: its two offsets and its payload.
 	static constexpr int64 StoredRangeSize = static_cast<int64>(2 * sizeof(uint64) + sizeof(int32));
 }
@@ -219,15 +210,22 @@ TSharedPtr<FDNA3ImageBulkData> FDNA3ImageBulkData::Create(const FDNA3Image& Imag
 	// first unit, the manifest, are the inline data's.
 	uint64 Cursor = 0;
 	int32 Last = INDEX_NONE;
-	// The fragment of the entry, found again only where the entry's partition changes.
+	// The fragment of the entry and, under Compiled, its kept units, each found again only where the entry's partition
+	// changes.
 	const dna3::Fragment* Fragment = nullptr;
+	const FKeptUnits* FragmentKept = nullptr;
 	for (const n2io::Index& Entry : *n2io::indexTableOf(Base))
 	{
 		int32 Payload = INDEX_NONE;
 		// The inline units are asked bare: by unit type alone.
 		if (!Inline.isUnitRangeNeeded(n2io::UnitRangeQuery(Entry.type, n2io::VersionType(), n2io::UnitId(), n2io::UnitId(), n2io::AssetId(), n2io::FragmentId()), nullptr))
 		{
-			if (IsLeftOutOf(RigTypes, Kept, Entry.type) || (Kept == EDNA3CookedContent::Compiled && !IsKept(KeptUnits, Entry)))
+			if (Kept == EDNA3CookedContent::Compiled && (FragmentKept == nullptr || FragmentKept->AssetId != Entry.assetId || FragmentKept->FragmentId != Entry.fragmentId))
+			{
+				FragmentKept = KeptUnits.FindByPredicate([&Entry](const FKeptUnits& Each) { return Each.AssetId == Entry.assetId && Each.FragmentId == Entry.fragmentId; });
+			}
+			if (IsLeftOutOf(RigTypes, Kept, Entry.type)
+				|| (Kept == EDNA3CookedContent::Compiled && (FragmentKept == nullptr || Algo::BinarySearch(FragmentKept->Keys, n2io::UnitKey{Entry.type, Entry.version, Entry.id}) == INDEX_NONE)))
 			{
 				Payload = FDNA3StoredRange::NoBytes;
 			}

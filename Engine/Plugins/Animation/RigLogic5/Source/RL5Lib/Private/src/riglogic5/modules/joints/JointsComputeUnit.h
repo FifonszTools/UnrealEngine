@@ -92,8 +92,7 @@ public:
     GroupLengths oneLaneLengths;
     GroupLengths severalLanesLengths;
     tdm::rot_seq rotationSequence;
-    // At the fragment's coarsest id, where a finer id lists a deltaBlocks unit: its delta group table, what finer
-    // compiles read.
+    // In the unit at kSingletonUnitId: the fragment's delta group table, what the compiles of its chunks read.
     Captured<DeltaGroupUnit> deltaGroups;
 };
 
@@ -130,6 +129,12 @@ inline void gatherInputs(const JointsComputeUnit& unit,
 // The rows a group's last block pads to.
 inline std::uint32_t padToOf(JointGroupKind kind, const quaternion::Kernels& quaternion) {
     return (kind == JointGroupKind::Linear) ? kLinearPadTo : quaternion.padTo;
+}
+
+// The values `record` lays from its valuesOffset at its block height: its stored rows of each walked column.
+inline std::size_t laidLengthOf(const format::CompiledJointGroup& record, const quaternion::Kernels& quaternion) {
+    return std::size_t{storedRowsOf(record.rows, record.blockHeight, padToOf(record.type, quaternion))} *
+           std::size_t{numWalkedColumnsOf(record)};
 }
 
 // The walk's half block over a group: a Linear group's half its block height; a Quaternion group's its last block.

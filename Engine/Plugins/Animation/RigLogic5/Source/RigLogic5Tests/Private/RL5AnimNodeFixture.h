@@ -36,11 +36,14 @@
 #include "HAL/CriticalSection.h"
 #include "HAL/Event.h"
 #include "Logging/LogVerbosity.h"
+#include "Logging/StructuredLog.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/FeedbackContext.h"
 #include "Misc/Optional.h"
 #include "Misc/OutputDevice.h"
 #include "Misc/OutputDeviceRedirector.h"
 #include "Misc/ScopeLock.h"
+#include "Misc/StringBuilder.h"
 #include "ReferenceSkeleton.h"
 #include "Rendering/SkeletalMeshLODRenderData.h"
 #include "Rendering/SkeletalMeshRenderData.h"
@@ -769,6 +772,7 @@ namespace UE::RL5Module::Tests
 		explicit FLoggedLines(const TCHAR* InContaining)
 			: Containing(InContaining)
 			, ShownBefore(LogRL5.GetVerbosity())
+			, AsLogged(*this)
 		{
 			LogRL5.SetVerbosity(ELogVerbosity::Verbose);
 			GLog->AddOutputDevice(this);
@@ -786,7 +790,17 @@ namespace UE::RL5Module::Tests
 			if (Category == LogRL5.GetCategoryName() && Line.Contains(Containing))
 			{
 				const FScopeLock Lock(&LinesGuard);
+				const int32 Noted = NotedLines.IndexOfByPredicate([&Line](const FNotedLine& Each) { return Each.Text.Equals(Line, ESearchCase::CaseSensitive); });
 				Lines.Add(Line);
+				if (Noted == INDEX_NONE)
+				{
+					Verbosities.Add(static_cast<ELogVerbosity::Type>(Verbosity & ELogVerbosity::VerbosityMask));
+				}
+				else
+				{
+					Verbosities.Add(NotedLines[Noted].Verbosity);
+					NotedLines.RemoveAt(Noted);
+				}
 			}
 		}
 
@@ -797,11 +811,75 @@ namespace UE::RL5Module::Tests
 		}
 
 		TArray<FString> Lines;
+		// The verbosity each of Lines was logged at, by its index: for a line GWarn takes, as noted ahead of the automation
+		// filter, which hands an expected Warning or Error on to GLog as Verbose.
+		TArray<ELogVerbosity::Type> Verbosities;
 
 	private:
+		struct FNotedLine
+		{
+			FString Text;
+			ELogVerbosity::Type Verbosity;
+		};
+
+		// GWarn, for every thread, while the lines stand: notes each line it takes, then hands it on beneath itself.
+		class FAsLogged final : public FFeedbackContext
+		{
+		public:
+			explicit FAsLogged(FLoggedLines& InOwner)
+				: Owner(InOwner)
+				, Beneath(*this)
+				, Scope(this, UE::EFeedbackContextThreads::All, UE::EFeedbackContextReplace::Output)
+			{
+			}
+
+			virtual void Serialize(const TCHAR* Text, ELogVerbosity::Type Verbosity, const FName& Category) override
+			{
+				Serialize(Text, Verbosity, Category, -1.0);
+			}
+
+			virtual void Serialize(const TCHAR* Text, ELogVerbosity::Type Verbosity, const FName& Category, double Time) override
+			{
+				Owner.Note(Text, Verbosity, Category);
+				Beneath.Serialize(Text, Verbosity, Category, Time);
+			}
+
+			virtual void SerializeRecord(const UE::FLogRecord& Record) override
+			{
+				TStringBuilder<512> Text;
+				Record.FormatMessageTo(Text);
+				Owner.Note(*Text, Record.GetVerbosity(), Record.GetCategoryName());
+				Beneath.SerializeRecord(Record);
+			}
+
+			virtual bool CanBeUsedOnMultipleThreads() const override
+			{
+				return true;
+			}
+
+		private:
+			FLoggedLines& Owner;
+			FOutputDeviceBeneathFeedbackContext Beneath;
+			UE::FFeedbackContextScope Scope;
+		};
+
+		// A noted line is taken by the one Serialize of GLog that receives the same text.
+		void Note(const TCHAR* Text, ELogVerbosity::Type Verbosity, const FName& Category)
+		{
+			FString Line(Text);
+			if (Category == LogRL5.GetCategoryName() && Line.Contains(Containing))
+			{
+				const FScopeLock Lock(&LinesGuard);
+				NotedLines.Add({MoveTemp(Line), static_cast<ELogVerbosity::Type>(Verbosity & ELogVerbosity::VerbosityMask)});
+			}
+		}
+
 		FString Containing;
 		ELogVerbosity::Type ShownBefore;
 		FCriticalSection LinesGuard;
+		TArray<FNotedLine> NotedLines;
+		// Last: its scope ends first, ahead of the members it notes into.
+		FAsLogged AsLogged;
 	};
 
 	// The lines the nodes' outcomes log while in scope.

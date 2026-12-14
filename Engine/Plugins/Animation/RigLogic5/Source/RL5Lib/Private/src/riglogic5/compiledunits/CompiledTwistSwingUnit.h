@@ -37,7 +37,6 @@ struct CompiledTwistSwingUnit : n2io::UnitDef<TwistSwingTable<TWeight>::compiled
     n2io::Array<CompiledSlotTable> slotTables;
     n2io::Array<CompiledSlotObject> slotObjects;
     n2io::Array<TwistSwingEntry> entries;
-    n2io::Array<std::uint32_t> groupOffsets;
     n2io::Array<TWeight> weights;
     n2io::Array<Slot> slots;
 
@@ -48,7 +47,7 @@ struct CompiledTwistSwingUnit : n2io::UnitDef<TwistSwingTable<TWeight>::compiled
 using CompiledTwistUnit = CompiledTwistSwingUnit<dna3::TwistWeight>;
 using CompiledSwingUnit = CompiledTwistSwingUnit<float>;
 
-static_assert((sizeof(CompiledTwistUnit) == 96u) && (alignof(CompiledTwistUnit) == 8u) && (sizeof(CompiledSwingUnit) == 96u) &&
+static_assert((sizeof(CompiledTwistUnit) == 80u) && (alignof(CompiledTwistUnit) == 8u) && (sizeof(CompiledSwingUnit) == 80u) &&
                   (alignof(CompiledSwingUnit) == 8u),
               "the compiled Twist and Swing units are laid as they are");
 
@@ -129,12 +128,6 @@ struct Reflect<rl5::format::CompiledTwistSwingUnit<TWeight>> {
             return "entries";
         }
     };
-    struct GroupOffsets : Field<Unit, decltype(Unit::groupOffsets), &Unit::groupOffsets> {
-        static const std::size_t kOffset = offsetof(Unit, groupOffsets);
-        static constexpr const char* name() {
-            return "groupOffsets";
-        }
-    };
     struct Weights : Field<Unit, decltype(Unit::weights), &Unit::weights> {
         static const std::size_t kOffset = offsetof(Unit, weights);
         static constexpr const char* name() {
@@ -147,7 +140,7 @@ struct Reflect<rl5::format::CompiledTwistSwingUnit<TWeight>> {
             return "slots";
         }
     };
-    using Fields = reflect::FieldList<SlotTables, SlotObjects, Entries, GroupOffsets, Weights, Slots>;
+    using Fields = reflect::FieldList<SlotTables, SlotObjects, Entries, Weights, Slots>;
 };
 
 }  // namespace n2io

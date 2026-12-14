@@ -93,8 +93,6 @@ StringView compilationStatusName(CompilationStatus status) {
         return literal("Damaged");
     case CompilationStatus::Content:
         return literal("Content");
-    case CompilationStatus::WalkedBlockLayout:
-        return literal("WalkedBlockLayout");
     case CompilationStatus::Adapted:
         return literal("Adapted");
     }

@@ -13,6 +13,7 @@
 #include "riglogic5/types/Aliases.h"
 #include "riglogic5/types/TransformLayout.h"
 
+#include <dna3/LODSets.h>
 #include <dna3/Types.h>
 #include <n2io/PersistentId.h>
 
@@ -24,6 +25,8 @@
 #include <utility>
 
 namespace rl5 {
+
+class ResidentUnits;
 
 constexpr std::size_t kNumAddressSpaces = 9ul;
 // The scalar spaces lead the address spaces, Control to Intermediate.
@@ -799,19 +802,43 @@ struct UnitPorts {
     }
 };
 
+// What a pending table is read against: the slot bases, the fragment and its resident units.
+struct TableListing {
+    const Vector<SlotBase>& bases;
+    FragmentKey fragment;
+    const ResidentUnits& loaded;
+
+    TableListing& operator=(const TableListing&) = delete;
+};
+
+// Whether `at`'s fragment lists at chunk `chunk`, whose stated set holds a LOD, an id table, loaded or not, that has no
+// slot base among `at`'s bases or whose base's objects are not assigned.
+bool tablePending(const TableListing& at, std::uint32_t chunk);
+
 // One compile's or dump's own state, on its stack so that `Ports::Impl`, on the unit's resource, holds one pointer for
 // it and the unit's resource holds none of it: the reservation's object slots and slot bases as the compile reads them,
-// `ceilings` one past the highest slot the bases reach in each space; `pending`, the fragments the reservation holds
-// pending, none at a dump; `committed`, which holds from the ask's `commit` on; and `listedStatus`, the status the
-// fragment's listing of the unit's module takes under the rig, Ok at a dump: a restore reads it where its compiled
-// form is adapted.
+// `ceilings` one past the highest slot the bases reach in each space; `shownPending`, the reservation's, null at a dump,
+// which asks none; `fragment`, `loaded` and `unitId`, the compiled unit's fragment, its resident units and its
+// id, whose chunk's stated set a wait is judged by, read there alone; `committed`, which holds from the ask's `commit`
+// on; `listedStatus`, the status the fragment's listing of the unit's module takes under the rig, Ok at a dump: a
+// restore reads it where its compiled form is adapted; and `source`, a dump's fragment the rig's units were made of,
+// which the fragment written may be a twin of, null in a compile.
 struct CompileFrame {
     const ObjectSlots* slots;
     const Vector<SlotBase>* bases;
     Slot ceilings[kNumAddressSpaces];
-    ConstArrayView<FragmentKey> pending;
+    const Vector<FragmentKey>* shownPending;
+    FragmentKey fragment;
+    const ResidentUnits* loaded;
+    std::uint32_t unitId;
     bool committed;
     CompilationStatus listedStatus;
+    const Fragment* source;
+
+    // Whether an unassigned object of `of` makes the compiled unit wait, never where `shownPending` is null: `of` is
+    // listed in `shownPending`, or is `fragment` itself, pending (`tablePending` over `bases`, the state
+    // the reserve read) at a chunk whose stated set holds every LOD the unit's chunk states.
+    bool awaits(FragmentKey of) const;
 };
 
 // `frame` is null where neither a compile nor a dump made the ports, which then declare nothing; `resolved` holds the declaration
@@ -866,6 +893,10 @@ struct PortsAccess {
     static const CompileContext* context(const Ports& ports) {
         return ports.pImpl->context;
     }
+
+    static const Fragment* source(const Ports& ports) {
+        return (ports.pImpl->frame != nullptr) ? ports.pImpl->frame->source : nullptr;
+    }
 };
 
 // One module's compiled unit with its committed ports, from a compile that kept it until the amend hands both to the
@@ -881,13 +912,15 @@ struct CompiledUnit {
 // What a compile made of one id of its call, `identity`: `result` is that id's verdict; `listed` whether an amend lists
 // the unit, as the reservation's entry told the compile; `unit` holds the unit a compile answering Ok made, none where the module
 // left none or the id was refused; `representation` and `status` are what the compile states of it
-// (`Compilation::representation`, `Compilation::status`).
+// (`Compilation::representation`, `Compilation::status`); `singletonLacks` whether the module refused the chunk's compile from
+// source stating that its unit at kSingletonUnitId lacks what the chunk names (`ComputeModule::compile`).
 struct CompilationEntry {
     CompilationId identity;
     Result result;
     bool listed;
     UnitRepresentation representation;
     CompilationStatus status;
+    bool singletonLacks;
     CompiledUnit unit;
 
     CompilationEntry(CompilationId identity_, bool listed_, MemoryResource* memRes) :
@@ -896,6 +929,7 @@ struct CompilationEntry {
         listed{listed_},
         representation{UnitRepresentation::Source},
         status{CompilationStatus::Ok},
+        singletonLacks{false},
         unit{nullptr, nullptr, UnitPorts{memRes}} {
     }
 };
@@ -925,16 +959,57 @@ struct Compilation::Impl {
     Impl& operator=(const Impl&) = delete;
 };
 
-// The rig's published units of one fragment, at [module * span + unitId], null where it holds none.
+// The rig's published units of one fragment, at [module * (span + 1) + unitId], a module's unit at kSingletonUnitId at
+// unitId `span`, null where it holds none; `representations` parallels `units`: what the compilation that made each unit
+// stated of it (`CompilationEntry::representation`), Source where it holds none.
 struct PublishedUnits {
     ConstArrayView<const ComputeUnit*> units;
+    ConstArrayView<UnitRepresentation> representations;
     std::uint32_t span;
 
-    // Those of module `moduleIndex`, by unit id; empty for a module past the snapshot.
+    // Those of module `moduleIndex`, by unit id, then its unit at kSingletonUnitId (CompileContext's row); empty for a
+    // module past the snapshot.
     ConstArrayView<const ComputeUnit*> of(std::uint32_t moduleIndex) const {
-        const std::size_t first = static_cast<std::size_t>(moduleIndex) * span;
-        return ((first + span) <= units.size()) ? ConstArrayView<const ComputeUnit*>{units.data() + first, span}
-                                                : ConstArrayView<const ComputeUnit*>{};
+        const std::size_t width = std::size_t{span} + 1u;
+        const std::size_t first = static_cast<std::size_t>(moduleIndex) * width;
+        return ((first + width) <= units.size()) ? ConstArrayView<const ComputeUnit*>{units.data() + first, width}
+                                                 : ConstArrayView<const ComputeUnit*>{};
+    }
+
+    // The representation of module `moduleIndex`'s unit at kSingletonUnitId (CompileContext's); Source for a module past
+    // the snapshot.
+    UnitRepresentation singletonRepresentation(std::uint32_t moduleIndex) const {
+        const std::size_t at = (static_cast<std::size_t>(moduleIndex) + 1u) * (std::size_t{span} + 1u) - 1u;
+        return (at < representations.size()) ? representations[at] : UnitRepresentation::Source;
+    }
+};
+
+// The picture a reserve takes of the rig's published units of one fragment, and a compile call writes its units at
+// kSingletonUnitId into, laid as PublishedUnits lays them.
+struct PublishedPicture {
+    Vector<const ComputeUnit*> units;
+    Vector<UnitRepresentation> representations;
+
+    explicit PublishedPicture(MemoryResource* memRes) :
+        units{memRes},
+        representations{memRes} {
+    }
+
+    PublishedPicture(const PublishedPicture& source, MemoryResource* memRes) :
+        units{source.units, memRes},
+        representations{source.representations, memRes} {
+    }
+
+    PublishedUnits view(std::uint32_t span) const {
+        return PublishedUnits{ConstArrayView<const ComputeUnit*>{units},
+                              ConstArrayView<UnitRepresentation>{representations},
+                              span};
+    }
+
+    // `length` places, each null and Source.
+    void reset(std::size_t length) {
+        units.assign(length, nullptr);
+        representations.assign(length, UnitRepresentation::Source);
     }
 };
 
@@ -947,25 +1022,24 @@ struct ReservedUnit {
 
 // `rig` names the rig whose reserve filled it, null while it holds none: the rig and not, as a compilation's `reserved`,
 // its tables, for the destroy to discard the reservation there; `fragment` is the object
-// that reserve read, a token a compile compares with the one it is handed, never dereferenced; `pending` lists the
-// fragments shown to the rig that could still bring it objects at that reserve, what a compile judges an unknown
-// object by: one whose id names a fragment listed waits, any other is unknown; `units` parallels `ids`. `slots` and
-// `bases` are the one picture of the rig's tables every compile of the reservation resolves against. `published` holds,
-// at [module * publishedSpan + unitId], the rig's published unit of the fragment at the reserve, null where it held
-// none: a compile reads them in place. `publishedSpan` covers every id a unit of the fragment can be published at:
-// the chunks its stated sets name at the reserve. `fragmentIndex` is
-// the rig's entry the opening is counted at; a reservation is open while `rig` is not null. Only a reserve and `discard`
-// write any of it, so compiles over one reservation share no byte they write.
+// that reserve read, a token a compile compares with the one it is handed, never dereferenced; `shownPending` lists
+// the other fragments of its asset that may still bring the rig objects, as the call that last read each found, each stood for
+// whole: an object of one, unassigned, waits; `units` parallels `ids`. `slots` and `bases` are the one picture of the rig's
+// tables every compile of the reservation resolves against. `published` holds, as PublishedUnits lays them, the rig's
+// published units of the fragment at the reserve, null where it held none: the picture a compile call starts from.
+// `publishedSpan` covers every chunk id a unit of the fragment can be published at: the chunks its stated sets name at the
+// reserve. `fragmentIndex` is the rig's entry the opening is counted at; a reservation is open while `rig` is not null. Only
+// a reserve and `discard` write any of it, so compiles over one reservation share no byte they write.
 struct Reservation::Impl {
     MemoryResource* memRes;
     RigLogic::Impl* rig;
     const Fragment* fragment;
-    Vector<FragmentKey> pending;
+    Vector<FragmentKey> shownPending;
     ObjectSlots slots;
     Vector<SlotBase> bases;
     Vector<CompilationId> ids;
     Vector<ReservedUnit> units;
-    Vector<const ComputeUnit*> published;
+    PublishedPicture published;
     std::uint32_t publishedSpan;
     std::uint32_t fragmentIndex;
 
@@ -973,7 +1047,7 @@ struct Reservation::Impl {
         memRes{memRes_},
         rig{nullptr},
         fragment{nullptr},
-        pending{memRes_},
+        shownPending{memRes_},
         slots{memRes_, Configuration{}},
         bases{memRes_},
         ids{memRes_},
@@ -988,10 +1062,6 @@ struct Reservation::Impl {
 
     Impl(const Impl&) = delete;
     Impl& operator=(const Impl&) = delete;
-
-    PublishedUnits publishedUnits() const {
-        return PublishedUnits{ConstArrayView<const ComputeUnit*>{published}, publishedSpan};
-    }
 
     // The entry of `id`, `ids.size()` where it holds none.
     std::size_t entryOf(CompilationId id) const {

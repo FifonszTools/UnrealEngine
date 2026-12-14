@@ -549,21 +549,18 @@ bool FDNA3CookACookedComposedAssetEvaluatesAsTheUncookedOne::RunTest(const FStri
 }
 
 // A composed character cooked under Compiled, for a game's target at the default cooked content, Runtime (some unit left
-// out), and for the editor's target (none left out), read back as a game reads it. Where the run-time instruction set
-// walks the joints block layout cooked, its rig restores every unit it holds from its compiled unit, none refused: at its
-// own layout (16 rows under AVX), or at one it walks and does not lay (8 rows under AVX; 16 under SSE; 16 under AVX-512
-// where the machine runs it), counted walked and told in one Log line, no warning. Where it does not (16 rows under
-// Scalar), the other modules restore,
-// Joints compiles from source, its compiled units left out by the units filter and none refused, and one warning tells
-// how many units under which set. A rig at its own or a refused layout
-// evaluates at each LOD, bit for bit by object id, as the rig made from the uncooked image under the configuration the
-// package carries; a walked one as the rig made under the set that laid it. The layout and the sets are named by the
-// per-platform settings: the case asks of the machine AVX, and AVX-512 for its one case. The character's Linear groups of
-// three rows AVX lays at 8 rows; 16 rows under SSE run again over a character whose Linear groups of seven rows AVX lays at 16.
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5CompiledUnitsACookedComposedAssetRestoresWhereTheGamesSetWalksIt,
-	"RigLogic5.RL5.CompiledUnits.ACookedComposedAssetRestoresItsCompiledUnitsWhereTheGamesInstructionSetWalksTheirLayoutAndCompilesFromSourceWhereNot",
+// out), and for the editor's target (none left out), read back as a game reads it. Under every run-time instruction set
+// its rig restores every unit it holds from its compiled unit, none refused, none from source, no warning: at its own
+// layout (16 rows under AVX) as cooked, at another (8 rows under AVX; 16 under SSE, under Scalar, and under AVX-512 where
+// the machine runs it) its Joints units adapted, exactly the package's compiled Joints units, told in one Log line. Either
+// rig evaluates at each LOD, bit for bit by object id, as the rig made from the uncooked image under the configuration
+// the package carries. The layout and the sets are named by the per-platform settings: the case asks of the machine AVX,
+// and AVX-512 for its one case. The character's Linear groups of three rows AVX lays at 8 rows; 16 rows under SSE run
+// again over a character whose Linear groups of seven rows AVX lays at 16.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5CompiledUnitsACookedComposedAssetRestoresUnderEverySet,
+	"RigLogic5.RL5.CompiledUnits.ACookedComposedAssetRestoresItsCompiledUnitsUnderEveryGamesInstructionSetAdaptedWhereTheLayoutIsAnothers",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
-bool FRL5CompiledUnitsACookedComposedAssetRestoresWhereTheGamesSetWalksIt::RunTest(const FString& Parameters)
+bool FRL5CompiledUnitsACookedComposedAssetRestoresUnderEverySet::RunTest(const FString& Parameters)
 {
 	using namespace UE::RL5Module::ComposedCookTests;
 
@@ -597,14 +594,8 @@ bool FRL5CompiledUnitsACookedComposedAssetRestoresWhereTheGamesSetWalksIt::RunTe
 	const FName PlatformName(*Game->IniPlatformName());
 	const FSetByCode Representation(TEXT("a.RigLogic5.RepresentationPolicy"), TEXT("Compiled"));
 	const FNoPruning NoPruning;
-	enum class ERestores : uint8
-	{
-		Own,
-		Walked,
-		JointsFromSource,
-	};
 	const auto RunsUnder = [this, Rigs, Settings, PlatformName, &Tall](const FComposedRig& Of, const TCHAR* Group, const ITargetPlatform* Target, bool bForAGame, ERL5CookedJointsLayout Layout,
-		ERL5InstructionSet Set, ERestores Restores)
+		ERL5InstructionSet Set)
 	{
 		Settings->JointsLayout = FPerPlatformRL5JointsLayout();
 		Settings->JointsLayout.PerPlatform.Add(PlatformName, static_cast<int32>(Layout));
@@ -612,6 +603,7 @@ bool FRL5CompiledUnitsACookedComposedAssetRestoresWhereTheGamesSetWalksIt::RunTe
 		Settings->InstructionSet.PerPlatform.Add(PlatformName, static_cast<int32>(Set));
 		// The test's own word for the set whose layout a cook lays, spelled apart from the settings' (16 rows AVX's, 8 SSE's).
 		const ERL5InstructionSet Laying = Layout == ERL5CookedJointsLayout::EightRows ? ERL5InstructionSet::SSE : ERL5InstructionSet::AVX;
+		const bool bAdapted = Laying != Set;
 		const UEnum& Sets = *StaticEnum<ERL5InstructionSet>();
 		const FString What = FString::Printf(TEXT("%s, cooked for %s, %s laid, run under %s"), Group, bForAGame ? TEXT("a game at Runtime") : TEXT("the editor"),
 			*Sets.GetNameStringByValue(static_cast<int64>(Laying)), *Sets.GetNameStringByValue(static_cast<int64>(Set)));
@@ -639,37 +631,25 @@ bool FRL5CompiledUnitsACookedComposedAssetRestoresWhereTheGamesSetWalksIt::RunTe
 			InAGame->MarkAsGarbage();
 			return;
 		}
-		if (Restores == ERestores::JointsFromSource)
-		{
-			AddExpectedMessagePlain(TEXT(" units compile from source: 0 behind a refused restore, "),
-				ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
-		}
 		const FLoggedLines FromSource(TEXT(" units compile from source: "));
-		const FLoggedLines Walked(TEXT(" of its restored units are walked at a joints block layout "));
+		const FLoggedLines Adapted(TEXT(" of its restored units are adapted to "));
 		const FRL5RigResult Taken = FRL5SharedRigsTestSeam::TakeRig(*Rigs, *InAGame);
-		// The rig a walked restore is bit for bit: the one made under the set that laid the layout.
-		FRL5Configuration UnderTheTwinsSet = *Carried;
-		UnderTheTwinsSet.InstructionSet = Restores == ERestores::Walked ? Laying : Set;
-		const TSharedPtr<FRL5RigLogic> Uncooked = ValueOrNull(FRL5RigLogic::Create(Of.Image->TryLock(), UnderTheTwinsSet));
+		const TSharedPtr<FRL5RigLogic> Uncooked = ValueOrNull(FRL5RigLogic::Create(Of.Image->TryLock(), *Carried));
 		const TSharedPtr<FRL5Residency> Residency = Rigs->GetResidency(*InAGame);
 		if (TestTrue(*FString::Printf(TEXT("%s: the game's rig and the uncooked image's are made"), *What), Taken.Rig.IsValid() && Uncooked.IsValid() && Residency.IsValid()))
 		{
 			const rl5::Stats Stats = Taken.Rig->GetRigLogic().GetStats(nullptr);
-			const uint32 NumFromSource = Stats.numUnits - Stats.numRestoredUnits;
-			// The units filter leaves the compiled units of a layout the set does not walk out: none is refused, each is a block layout unit.
-			const bool bCounted = Stats.numRestoredUnits > 0u && Stats.numRefusedUnits == 0u && (Restores == ERestores::JointsFromSource) == (NumFromSource > 0u) && Stats.numBlockLayoutUnits == NumFromSource
-				&& (Restores == ERestores::Walked) == (Stats.numWalkedLayoutUnits > 0u);
-			TestTrue(*FString::Printf(TEXT("%s: of %u units %u restored, %u walked, %u refused, %u compiled from source"), *What, Stats.numUnits, Stats.numRestoredUnits,
-				Stats.numWalkedLayoutUnits, Stats.numRefusedUnits, NumFromSource), bCounted);
-			const FString FromSourceLine = FString::Printf(TEXT("%u of its %u units compile from source: 0 behind a refused restore, %u whose compiled units are laid at a block layout %s does not walk, 0 more the rig units filter leaves out;"),
-				NumFromSource, Stats.numUnits, NumFromSource, *Sets.GetNameStringByValue(static_cast<int64>(Set)));
-			TestTrue(*FString::Printf(TEXT("%s: %d warning line(s) of units from source, each holding '%s', and %d Log line(s) of walked units"), *What, FromSource.Lines.Num(), *FromSourceLine,
-				Walked.Lines.Num()),
-				FromSource.Lines.Num() == (Restores == ERestores::JointsFromSource ? 1 : 0) && (FromSource.Lines.IsEmpty() || FromSource.Lines[0].Contains(FromSourceLine))
-				&& Walked.Lines.Num() == (Restores == ERestores::Walked ? 1 : 0));
+			const uint32 NumJointsUnits = NumUnitsOf(InAGame->GetImage()->TryLock(), {CompiledJointsUnitType(), CompiledJointsSingletonUnitType()});
+			TestTrue(*FString::Printf(TEXT("%s: of %u units %u restored, %u adapted of %u Joints units, %u refused"), *What, Stats.numUnits, Stats.numRestoredUnits,
+				Stats.numAdaptedUnits, NumJointsUnits, Stats.numRefusedUnits),
+				Stats.numUnits > 0u && Stats.numRestoredUnits == Stats.numUnits && Stats.numRefusedUnits == 0u && Stats.numBlockLayoutUnits == 0u && NumJointsUnits > 0u
+				&& Stats.numAdaptedUnits == (bAdapted ? NumJointsUnits : 0u));
+			const FString AdaptedLine = FString::Printf(TEXT(": %u of its restored units are adapted to %s in "), NumJointsUnits, *Sets.GetNameStringByValue(static_cast<int64>(Set)));
+			TestTrue(*FString::Printf(TEXT("%s: no warning line of units from source, and %d Log line(s) of adapted units, each holding '%s'"), *What, Adapted.Lines.Num(), *AdaptedLine),
+				FromSource.Lines.IsEmpty() && Adapted.Lines.Num() == (bAdapted ? 1 : 0) && (Adapted.Lines.IsEmpty() || Adapted.Lines[0].Contains(AdaptedLine)));
 			const FRL5Residency::FStepRecord& Record = FRL5SharedRigsTestSeam::GetStepRecord(*Residency);
 			TestTrue(*FString::Printf(TEXT("%s: the step record holds the rig's numbers and no turn to source"), *What),
-				Record.NumRestoredUnits == Stats.numRestoredUnits && Record.NumRefusedUnits == Stats.numRefusedUnits && Record.NumWalkedLayoutUnits == Stats.numWalkedLayoutUnits
+				Record.NumRestoredUnits == Stats.numRestoredUnits && Record.NumRefusedUnits == Stats.numRefusedUnits && Record.NumAdaptedUnits == Stats.numAdaptedUnits
 				&& Record.NumSourceFallbacks == 0u);
 			if (&Of == &Tall)
 			{
@@ -682,7 +662,7 @@ bool FRL5CompiledUnitsACookedComposedAssetRestoresWhereTheGamesSetWalksIt::RunTe
 				bSame = AreTheSameOutputsByIdAt(Taken.Rig->GetRigLogic(), *Uncooked, TConstArrayView<FAuthoredRig>(Of.Rigs, 2), LOD);
 			}
 			TestTrue(*FString::Printf(TEXT("%s: the rig evaluates at each LOD, bit for bit by object id, as the uncooked image's under %s"), *What,
-				*Sets.GetNameStringByValue(static_cast<int64>(UnderTheTwinsSet.InstructionSet))), bSame);
+				*Sets.GetNameStringByValue(static_cast<int64>(Set))), bSame);
 		}
 		InAGame->MarkAsGarbage();
 	};
@@ -695,14 +675,14 @@ bool FRL5CompiledUnitsACookedComposedAssetRestoresWhereTheGamesSetWalksIt::RunTe
 	{
 		const ITargetPlatform* Target = bForAGame ? Game : Running;
 		const TCHAR* const Three = TEXT("three Linear rows a group");
-		RunsUnder(Whole, Three, Target, bForAGame, ERL5CookedJointsLayout::SixteenRows, ERL5InstructionSet::AVX, ERestores::Own);
-		RunsUnder(Whole, Three, Target, bForAGame, ERL5CookedJointsLayout::SixteenRows, ERL5InstructionSet::SSE, ERestores::Walked);
-		RunsUnder(Tall, TEXT("seven Linear rows a group"), Target, bForAGame, ERL5CookedJointsLayout::SixteenRows, ERL5InstructionSet::SSE, ERestores::Walked);
-		RunsUnder(Whole, Three, Target, bForAGame, ERL5CookedJointsLayout::SixteenRows, ERL5InstructionSet::Scalar, ERestores::JointsFromSource);
-		RunsUnder(Whole, Three, Target, bForAGame, ERL5CookedJointsLayout::EightRows, ERL5InstructionSet::AVX, ERestores::Walked);
+		RunsUnder(Whole, Three, Target, bForAGame, ERL5CookedJointsLayout::SixteenRows, ERL5InstructionSet::AVX);
+		RunsUnder(Whole, Three, Target, bForAGame, ERL5CookedJointsLayout::SixteenRows, ERL5InstructionSet::SSE);
+		RunsUnder(Tall, TEXT("seven Linear rows a group"), Target, bForAGame, ERL5CookedJointsLayout::SixteenRows, ERL5InstructionSet::SSE);
+		RunsUnder(Whole, Three, Target, bForAGame, ERL5CookedJointsLayout::SixteenRows, ERL5InstructionSet::Scalar);
+		RunsUnder(Whole, Three, Target, bForAGame, ERL5CookedJointsLayout::EightRows, ERL5InstructionSet::AVX);
 		if (bAVX512)
 		{
-			RunsUnder(Whole, Three, Target, bForAGame, ERL5CookedJointsLayout::SixteenRows, ERL5InstructionSet::AVX512, ERestores::Walked);
+			RunsUnder(Whole, Three, Target, bForAGame, ERL5CookedJointsLayout::SixteenRows, ERL5InstructionSet::AVX512);
 		}
 	}
 	Settings->InstructionSet = InstructionSetWas;
@@ -713,8 +693,8 @@ bool FRL5CompiledUnitsACookedComposedAssetRestoresWhereTheGamesSetWalksIt::RunTe
 // A composed character whose member is stored finer than every LOD it is paired at, cooked under Compiled for a game at
 // Compiled units only and at Runtime, 16 rows laid and run under AVX: each save passes, and its rig, read as a game reads
 // it, restores every unit, none refused, none compiled from source, no turn to source, in the units of the rig of the same
-// character cooked under Source, and evaluates at each LOD, bit for bit by object id over the rigs some LOD reads, as that
-// rig.
+// character cooked under Source, reads its names, though a Compiled units only cook keeps no bytes of the member's, and
+// evaluates at each LOD, bit for bit by object id over the rigs some LOD reads, as that rig.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRL5CompiledUnitsACookedComposedAssetWhoseMemberNoLODReadsRestoresEveryUnit,
 	"RigLogic5.RL5.CompiledUnits.ACookedComposedAssetWhoseMemberIsStoredFinerThanEveryLODItIsPairedAtRestoresEveryUnitAtCompiledUnitsOnlyAndAtRuntime",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -799,6 +779,8 @@ bool FRL5CompiledUnitsACookedComposedAssetWhoseMemberNoLODReadsRestoresEveryUnit
 					Stats.numRefusedUnits, Stats.numUnits - Stats.numRestoredUnits, TwinStats.numUnits),
 					Stats.numUnits == TwinStats.numUnits && Stats.numRestoredUnits == Stats.numUnits && Stats.numRefusedUnits == 0u);
 				TestTrue(*FString::Printf(TEXT("%s: the step record holds no turn to source"), *What), FRL5SharedRigsTestSeam::GetStepRecord(*Residency).NumSourceFallbacks == 0u);
+				TestTrue(*FString::Printf(TEXT("%s: the rig, no mesh claimed, reads its names: the image holds the names' units of what it evaluates"), *What),
+					FRL5SharedRigsTestSeam::GetNames(*Taken.Rig) != nullptr);
 				bool bSame = Taken.Rig->GetRigLogic().GetLibraryRig().lods() == FComposedRig::NumLODs && Twin->GetRigLogic().GetLibraryRig().lods() == FComposedRig::NumLODs;
 				for (uint32 LOD = 0; bSame && LOD < FComposedRig::NumLODs; ++LOD)
 				{

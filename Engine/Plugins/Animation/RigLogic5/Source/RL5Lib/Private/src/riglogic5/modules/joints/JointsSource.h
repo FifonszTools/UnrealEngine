@@ -5,6 +5,7 @@
 
 #include "riglogic5/TypeDefs.h"
 #include "riglogic5/modules/joints/JointStorage.h"
+#include "riglogic5/riglogic/Compilation.h"
 #include "riglogic5/riglogic/Configuration.h"
 #include "riglogic5/types/Aliases.h"
 #include "riglogic5/types/Status.h"
@@ -138,6 +139,13 @@ constexpr std::size_t kMaxNumLinearGroups = 4096u;
 // holds.
 Result fuseLinearGroups(Vector<JointGroupSource>* groups, bool quaternionRig, MemoryResource* memRes);
 
+// A compile's Singleton unit (`CompileContext::singleton`), null where it holds none, and the representation the
+// compilation that made it stated.
+struct PublishedSingleton {
+    const ComputeUnit* unit;
+    UnitRepresentation representation;
+};
+
 // One deltaBlocks unit's delta blocks, each split by kind and pruned by the Configuration's thresholds:
 // a row whose deltas all stay within its attribute's threshold goes (a quaternion joint's four rows
 // together, judged by its x, y and z), then every column no kept row exceeds its threshold in; the Linear
@@ -145,9 +153,16 @@ Result fuseLinearGroups(Vector<JointGroupSource>* groups, bool quaternionRig, Me
 // Refused: more columns or rows than the kernels' uint16 tables index, more blocks or rows of a block than a
 // place names (ModuleRefused). No other unit is read: what the fragment's units may hold of one joint's rotation
 // between them is dna3algo's to judge (DeltaGroupComponentRowsSplit), and whatever another unit writes on a joint
-// composes as a co-writer's. `unit` is the unit read, the one whose blocks the groups' places name. A block's group
-// slot is what the Joints unit `published` holds at the fragment's coarsest id kept of the delta group table, else read
-// from the table's unit, NotResident where that unit is listed and not loaded.
+// composes as a co-writer's. `unit` is the unit read, the one whose blocks the groups' places name. A block without
+// columns or rows carries nothing, whatever group it names, and refuses nothing. A block's group
+// slot is what the fragment's Joints Singleton unit `singleton` holds of the delta group table: with none, NotResident
+// where the fragment lists a deltaGroupIdTable unit (the Singleton unit is published first) and no group where it lists
+// none. A resident Singleton unit that holds no table where the fragment lists one, and a restored one that lacks the group
+// of a block of rows (a cook that does not match the source), are refused (ModuleRefused, deltaGroupIdTable): it brings no
+// group while it stands. A group a Singleton unit compiled from source lacks is told by the fragment's own deltaGroupIdTable
+// unit, the one verdict whatever its residency: listed and not Ready, the read waits on it (NotResident, deltaGroupIdTable);
+// Ready and holding the group (added since that unit's compile), refused as above; Ready without it, or not listed, the group is
+// another fragment's, or none's, and its block carries nothing.
 struct JointsSource {
     Vector<JointGroupSource> groups;
     n2io::UnitId unit;
@@ -157,10 +172,7 @@ struct JointsSource {
 
     explicit JointsSource(MemoryResource* memRes);
 
-    Result read(const Fragment& fragment,
-                ConstArrayView<const ComputeUnit*> published,
-                n2io::UnitId unitId,
-                const Configuration& config);
+    Result read(const Fragment& fragment, PublishedSingleton singleton, n2io::UnitId unitId, const Configuration& config);
 };
 
 }  // namespace rl5

@@ -22,6 +22,12 @@
     #define TRIMD_PLATFORM_X86 1
 #endif
 
+// CPUFeatures.h has a run-time feature probe for x86 (CPUID) and ARM (sysctl, IsProcessorFeaturePresent, getauxval);
+// elsewhere (WebAssembly) getCPUFeatures answers no feature, detection enabled or not.
+#if defined(TRIMD_PLATFORM_X86) || defined(TRIMD_PLATFORM_ARM)
+    #define TRIMD_HAS_RUNTIME_FEATURE_DETECTION 1
+#endif
+
 // The 32-bit Microsoft ABI aligns argument memory to 4 bytes. VS2015 refuses a by-value parameter of a class holding an
 // aligned register there (C2719); VS 2017 passes the address of a copy that it does not always write, where a later cl
 // writes it; clang-cl builds a class that is not trivially copyable in that memory with the register's aligned moves,
@@ -382,6 +388,52 @@
     #define TRIMD_TARGET_AVX512_BEGIN TRIMD_TARGET_REGION_UNDECLARED
     #define TRIMD_TARGET_NEON_BEGIN TRIMD_TARGET_REGION_UNDECLARED
 #endif
+
+// The composed region, recorded in the TU's object for the consumer checks that read it (tools/build_objects.py): one
+// byte of read-only data a fact, the tier and each feature, or the refusal, named as its macro in lower case; nothing
+// refers to them and they emit no instruction. Under cl a selectany definition, which external linkage keeps in the
+// object under /Gy /Gw; under GCC and Clang an internal one the used attribute keeps.
+#if defined(_MSC_VER) && !defined(__clang__)
+    #define TRIMD_TARGET_REGION_MARKER(name) extern __declspec(selectany) const char name = 1;
+#else
+    #define TRIMD_TARGET_REGION_MARKER(name) __attribute__((used)) static const char name = 1;
+#endif
+#if defined(TRIMD_TARGET_REGION_SSE)
+TRIMD_TARGET_REGION_MARKER(trimd_target_region_sse)
+#elif defined(TRIMD_TARGET_REGION_AVX)
+TRIMD_TARGET_REGION_MARKER(trimd_target_region_avx)
+#elif defined(TRIMD_TARGET_REGION_AVX512)
+TRIMD_TARGET_REGION_MARKER(trimd_target_region_avx512)
+#elif defined(TRIMD_TARGET_REGION_NEON)
+TRIMD_TARGET_REGION_MARKER(trimd_target_region_neon)
+#elif defined(TRIMD_TARGET_REGION_REFUSED)
+TRIMD_TARGET_REGION_MARKER(trimd_target_region_refused)
+#endif
+#if defined(TRIMD_TARGET_REGION_WITH_SSE3)
+TRIMD_TARGET_REGION_MARKER(trimd_target_region_with_sse3)
+#endif
+#if defined(TRIMD_TARGET_REGION_WITH_SSSE3)
+TRIMD_TARGET_REGION_MARKER(trimd_target_region_with_ssse3)
+#endif
+#if defined(TRIMD_TARGET_REGION_WITH_SSE4_1)
+TRIMD_TARGET_REGION_MARKER(trimd_target_region_with_sse4_1)
+#endif
+#if defined(TRIMD_TARGET_REGION_WITH_SSE4_2)
+TRIMD_TARGET_REGION_MARKER(trimd_target_region_with_sse4_2)
+#endif
+#if defined(TRIMD_TARGET_REGION_WITH_AVX2)
+TRIMD_TARGET_REGION_MARKER(trimd_target_region_with_avx2)
+#endif
+#if defined(TRIMD_TARGET_REGION_WITH_F16C)
+TRIMD_TARGET_REGION_MARKER(trimd_target_region_with_f16c)
+#endif
+#if defined(TRIMD_TARGET_REGION_WITH_FMA)
+TRIMD_TARGET_REGION_MARKER(trimd_target_region_with_fma)
+#endif
+#if defined(TRIMD_TARGET_REGION_WITH_FP16)
+TRIMD_TARGET_REGION_MARKER(trimd_target_region_with_fp16)
+#endif
+#undef TRIMD_TARGET_REGION_MARKER
 
 // Dispatch checks exactly the tier (CPUFeatures::SSE2 / AVX / AVX512 / NEON) and each declared feature on its own
 // (SSE3, SSSE3, SSE41, SSE42, AVX2, F16C, FMA3; FP16); the half-float (std::uint16_t) overloads need the F16C feature

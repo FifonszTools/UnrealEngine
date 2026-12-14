@@ -19,3 +19,16 @@
         #define DNA3_IGNORE_DLL_INTERFACE_POP
     #endif
 #endif
+
+// gcc 12 and newer report a cell sink's store of the walker's path
+// component, which the sink's event alone reads.
+#if !defined(DNA3_IGNORE_DANGLING_POINTER_PUSH)
+    #if !defined(__clang__) && defined(__GNUC__) && (__GNUC__ >= 12)
+        #define DNA3_IGNORE_DANGLING_POINTER_PUSH                                                                                \
+            _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wdangling-pointer\"")
+        #define DNA3_IGNORE_DANGLING_POINTER_POP _Pragma("GCC diagnostic pop")
+    #else
+        #define DNA3_IGNORE_DANGLING_POINTER_PUSH
+        #define DNA3_IGNORE_DANGLING_POINTER_POP
+    #endif
+#endif

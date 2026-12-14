@@ -13,7 +13,7 @@
 namespace UE::RL5Module::Private
 {
 	// What a restore made of a compiled form, in words: the one sentence of each compilation status, a refusal or a passed
-	// restore (Ok, WalkedBlockLayout); a value this table lacks by the library's own name.
+	// restore (Ok, Adapted); a value this table lacks by the library's own name.
 	inline FString DescribeCompilationStatus(rl5::CompilationStatus Status)
 	{
 		switch (Status)
@@ -23,17 +23,17 @@ namespace UE::RL5Module::Private
 		case rl5::CompilationStatus::Build:
 			return TEXT("this build lacks a build option or a compiled format they need");
 		case rl5::CompilationStatus::Configuration:
-			return TEXT("they were compiled under another floating point type, rotation type or GUI mapping");
+			return TEXT("they were compiled in floats for a rig of half floats, or under another rotation type or GUI mapping");
 		case rl5::CompilationStatus::BlockLayout:
-			return TEXT("a module's block layout is not the one the run-time instruction set walks");
+			return TEXT("a module's block layout is one its restore does not lay again");
 		case rl5::CompilationStatus::Source:
 			return TEXT("the source units they were compiled from are not the ones the image holds");
 		case rl5::CompilationStatus::Damaged:
 			return TEXT("their bytes are damaged");
 		case rl5::CompilationStatus::Content:
 			return TEXT("they differ from what a compile from source writes");
-		case rl5::CompilationStatus::WalkedBlockLayout:
-			return TEXT("restored at a block layout the run-time instruction set walks and does not lay");
+		case rl5::CompilationStatus::Adapted:
+			return TEXT("restored, laid again at the run-time instruction set's block layout or widened to its floating point type");
 		}
 		return FString(UTF8_TO_TCHAR(rl5::compilationStatusName(Status).data()));
 	}

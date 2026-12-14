@@ -13,6 +13,7 @@
 #include <n2io/TypeDefs.h>
 #include <n2io/Unit.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
@@ -23,6 +24,8 @@ namespace rl5 {
 // the unit asks first. `found`, where not null, receives the unit the lookup finds: none where none is listed and
 // where versions of it are.
 bool unitReadable(const Fragment& fragment, UnitType unitType, n2io::Unit* found = nullptr);
+// Whether the descriptor DNA3's accessors read is Ready and its bytes end ahead of its LOD count.
+bool descriptorEndsAheadOfNumLODs(const Fragment& fragment);
 bool descriptorReadable(const Fragment& fragment);
 
 // The sequence and unit are read under Euler rotation only, whatever the rows store, so the Configuration decides
@@ -59,7 +62,9 @@ inline dna3::LODSet lodSetOf(std::uint32_t lod) {
     return dna3::LODSet{dna3::LODRange{lod, lod}, {}};
 }
 
-bool holdsALOD(const dna3::LODSet& set);
+inline bool holdsALOD(const dna3::LODSet& set) {
+    return set.span.first <= set.span.last;
+}
 
 // The span of `set`'s LODs, empty for a set holding none.
 LODRange spanOf(const dna3::LODSet& set);
@@ -74,6 +79,16 @@ bool holdsEvery(const dna3::LODSet& outer, const dna3::LODSet& inner);
 // Whether `a` orders ahead of `b`: by the first LOD of its span, then the last, then its gaps, lexicographically, each
 // by its first LOD and then its last. Two canonical sets are equivalent only where they are one set.
 bool setAhead(const dna3::LODSet& a, const dna3::LODSet& b);
+
+// Whether `unitTypes` names `unitType`: compared in place, the lists asked being a type or a few.
+inline bool namesType(ConstArrayView<UnitType> unitTypes, UnitType unitType) {
+    for (const UnitType named : unitTypes) {
+        if (named == unitType) {
+            return true;
+        }
+    }
+    return false;
+}
 
 // Every unit a fragment lists, from one enumeration, and the LOD sets its descriptor states, read with it: `ready`
 // marks the chunks holding a Ready unit among the `numChunks` the stated sets name, up to the last id the fragment
@@ -163,9 +178,9 @@ public:
     bool listedFiner(ConstArrayView<UnitType> unitTypes, n2io::UnitId unitId) const;
     // Whether chunk `chunk`'s stated set holds every LOD of another chunk's: a compile of that one reads `chunk`'s units.
     bool holdsAFinerSet(n2io::UnitId chunk) const;
-    // Whether chunk `chunk`'s stated set holds every LOD the fragment declares, a gap of it holding none: the chunk whose
-    // compile keeps what the compiles of the others read.
-    bool holdsEveryDeclared(n2io::UnitId chunk) const;
+    // The set the unit at `unitId` stands at: its chunk's stated set (setOf); at kSingletonUnitId every LOD the fragment
+    // declares, none where it declares none.
+    dna3::LODSet setOfUnit(n2io::UnitId unitId) const;
     bool setsRefused() const;
 
     template<std::size_t N>
@@ -183,10 +198,28 @@ public:
         return listedFiner(ConstArrayView<UnitType>{unitTypes, N}, unitId);
     }
 
-private:
-    // The units listed at `id`: one span of `entries`.
-    ConstArrayView<Entry> listedAt(std::uint32_t id) const;
+    // The units listed at `id`: one span of `entries`, the units at or past the size of `ready()` in one span.
+    ConstArrayView<Entry> listedAt(std::uint32_t id) const {
+        const std::size_t span = std::min<std::size_t>(id, readyIds.size());
+        return ConstArrayView<Entry>{entries.data() + entryOffsets[span],
+                                     static_cast<std::size_t>(entryOffsets[span + 1ul] - entryOffsets[span])};
+    }
 
+    // `visit(id)` for each unit of one of `unitTypes` listed at a chunk `listedFiner` looks for, in the listing's order,
+    // while it returns true: false where one returned false.
+    template<class TVisit>
+    bool visitListedFiner(ConstArrayView<UnitType> unitTypes, n2io::UnitId unitId, TVisit visit) const {
+        const dna3::LODSet coarser = setOf(unitId);
+        for (const Entry& entry : entries) {
+            if ((entry.id != unitId) && (entry.id < numChunks()) && namesType(unitTypes, entry.unitType) &&
+                holdsEvery(coarser, setOf(entry.id)) && !visit(entry.id)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+private:
     // Every listed unit, by id: those at id c from entryOffsets[c] to entryOffsets[c + 1], those at or past the
     // size of `readyIds` in its last span.
     Vector<Entry> entries;
@@ -201,9 +234,10 @@ private:
 };
 
 // The enumeration behind a compile's `CompileContext::loaded`, for the built-in Sources, which their tests read
-// without a rig.
+// without a rig; and the representation the compilation of its `CompileContext::singleton` stated.
 struct CompileContextAccess {
     static const ResidentUnits& units(const CompileContext& context);
+    static UnitRepresentation singletonRepresentation(const CompileContext& context);
 };
 
 }  // namespace rl5
