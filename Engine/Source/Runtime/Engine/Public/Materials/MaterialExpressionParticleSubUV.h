@@ -6,7 +6,9 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
+#if WITH_EDITOR
 #include "Materials/MaterialExpressionTextureSample.h"
+#endif
 #include "MaterialExpressionParticleSubUV.generated.h"
 
 #if WITH_EDITOR

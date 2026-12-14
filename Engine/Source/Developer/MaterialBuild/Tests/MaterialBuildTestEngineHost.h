@@ -31,6 +31,7 @@ public:
 	TArray<UMaterialInterface*> Published;
 	int32 NumRedraws = 0;
 	TArray<FName> ClearedAggregateAttributes;
+	TArray<const UMaterialExpressionTextureBase*> ClearedMeshPaintDefaults;
 	int32 NumRecreatedNodes = 0;
 	int32 NumPropertyWindowRebuilds = 0;
 	UTexture* DefaultTexture = nullptr;
@@ -89,6 +90,10 @@ public:
 	virtual void OnMaterialAggregateCycleCleared(const UMaterialAggregate&, FName AttributeName) override
 	{
 		ClearedAggregateAttributes.Add(AttributeName);
+	}
+	virtual void OnMeshPaintDefaultTextureCleared(const UMaterialExpressionTextureBase& Expression) override
+	{
+		ClearedMeshPaintDefaults.Add(&Expression);
 	}
 	virtual void OnNumericParameterDefaultChanged(UMaterialExpression&, EMaterialParameterType, FName, const UE::Shader::FValue&) override {}
 	virtual void ReconstructExpressionGraphNode(UMaterialExpression&) override {}

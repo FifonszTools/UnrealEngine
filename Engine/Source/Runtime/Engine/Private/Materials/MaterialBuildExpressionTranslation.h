@@ -16,6 +16,7 @@
 #include "Materials/MaterialExpressionNamedReroute.h"
 #include "Materials/MaterialExpressionReroute.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
+#include "Materials/MaterialExpressionTextureCoordinate.h"
 #include "Materials/MaterialExpressionTranslation.h"
 #include "Materials/MaterialExpressionVectorParameter.h"
 #endif // WITH_EDITOR
@@ -138,6 +139,14 @@ struct FMaterialExpressionRerouteTranslation : public FMaterialExpressionTransla
 
 UPARTIAL(UMaterialExpressionScalarParameter)
 struct FMaterialExpressionScalarParameterTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+UPARTIAL(UMaterialExpressionTextureCoordinate)
+struct FMaterialExpressionTextureCoordinateTranslation : public FMaterialExpressionTranslation
 {
 	GENERATED_BODY()
 

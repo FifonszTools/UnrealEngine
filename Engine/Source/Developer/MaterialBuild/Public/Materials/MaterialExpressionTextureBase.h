@@ -2,8 +2,8 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 /**
- * Node acts as a base class for TextureSamples and TextureObjects 
- * to cover their shared functionality. 
+ * Node acts as a base class for TextureSamples and TextureObjects
+ * to cover their shared functionality.
  */
 
 #pragma once
@@ -15,17 +15,16 @@
 #endif
 #include "MaterialExpressionTextureBase.generated.h"
 
-#define UE_API ENGINE_API
+#define UE_API MATERIALBUILD_API
 
 class UTexture;
 struct FAssetData;
 struct FPropertyChangedEvent;
 enum EMaterialSamplerType : int;
-enum EShaderPlatform : uint16;
 
 #if WITH_EDITOR
-UCLASS(abstract, hidecategories=Object, MinimalAPI)
-class UMaterialExpressionTextureBase : public UMaterialExpression 
+UCLASS(abstract, hidecategories=Object, MinimalAPI, Partial, ScriptPackage=Engine)
+class UMaterialExpressionTextureBase : public UMaterialExpression
 {
 	GENERATED_BODY()
 
@@ -36,11 +35,11 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=MaterialExpressionTextureBase, meta = (ShowAsInputPin = "Advanced"))
 	TEnumAsByte<EMaterialSamplerType> SamplerType;
-	
+
 	/** Is default selected texture when using mesh paint mode texture painting */
 	UPROPERTY(EditAnywhere, Category=MaterialExpressionTextureBase)
 	uint8 IsDefaultMeshpaintTexture:1 = false;
-	
+
 	//~ Begin UObject Interface
 	UE_API virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 	//~ End UObject Interface
@@ -51,9 +50,9 @@ public:
 	UE_API virtual FText GetPreviewOverlayText() const override;
 	//~ End UMaterialExpression Interface
 
-	/** 
+	/**
 	 * Callback to get any texture reference this expression emits.
-	 * This is used to link the compiled uniform expressions with their default texture values. 
+	 * This is used to link the compiled uniform expressions with their default texture values.
 	 * Any UMaterialExpression whose compilation creates a texture uniform expression (eg Compiler->Texture, Compiler->TextureParameter) must implement this.
 	 */
 	UE_API virtual UObject* GetReferencedTexture() const override;
@@ -75,15 +74,6 @@ public:
 	 * Automatically determines and set the sampler type for the current texture.
 	 */
 	UE_API void AutoSetSampleType();
-
-	UE_DEPRECATED(5.8, "Use UE::Textures::GetSamplerTypeForTexture in Textures/TextureSamplerType.h instead.")
-	static UE_API EMaterialSamplerType GetSamplerTypeForTexture(const UTexture* Texture, bool ForceNoVT = false);
-
-	UE_DEPRECATED(5.8, "Use MaterialExpressionUtils::VerifySamplerType instead.")
-	static UE_API bool VerifySamplerType(const FString& TexturePathName, EMaterialSamplerType CorrectSamplerType, bool bSRGB, EMaterialSamplerType SamplerType, FString& OutErrorMessage);
-
-	UE_DEPRECATED(5.8, "Use MaterialExpressionUtils::VerifySamplerType instead.")
-	static UE_API bool VerifySamplerType(EShaderPlatform ShaderPlatform,const ITargetPlatform* TargetPlatform,const UTexture* Texture,EMaterialSamplerType SamplerType,FString& OutErrorMessage);
 };
 #endif // WITH_EDITOR
 

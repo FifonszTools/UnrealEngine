@@ -7,7 +7,9 @@
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
 #include "Misc/Guid.h"
+#if WITH_EDITOR
 #include "Materials/MaterialExpressionTextureSample.h"
+#endif
 #include "MaterialExpressionTextureSampleParameter.generated.h"
 
 #define UE_API ENGINE_API

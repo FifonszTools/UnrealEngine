@@ -12,7 +12,7 @@
 #include "MaterialExpressionTextureCoordinate.generated.h"
 
 #if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
+UCLASS(collapsecategories, hidecategories=Object, MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpressionTextureCoordinate : public UMaterialExpression
 {
 	GENERATED_UCLASS_BODY()
@@ -29,7 +29,7 @@ class UMaterialExpressionTextureCoordinate : public UMaterialExpression
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category=MaterialExpressionTextureCoordinate, meta = (ShowAsInputPin = "Advanced"))
 	float VTiling = 1.0f;
 
-	/** Would like to unmirror U or V 
+	/** Would like to unmirror U or V
 	 *  - if the texture is mirrored and if you would like to undo mirroring for this texture sample, use this to unmirror */
 	UPROPERTY(EditAnywhere, Category=MaterialExpressionTextureCoordinate, meta = (ShowAsInputPin = "Advanced"))
 	uint32 UnMirrorU:1;
@@ -40,13 +40,9 @@ class UMaterialExpressionTextureCoordinate : public UMaterialExpression
 
 	//~ Begin UMaterialExpression Interface
 	virtual void Build(FMaterialEmitter& Emitter) override;
-	virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	virtual FText GetKeywords() const override { return FText::FromString(TEXT("texcoord")); }
 	virtual bool MatchesSearchQuery(const TCHAR* SearchQuery) override;
 	//~ End UMaterialExpression Interface
 };
 #endif // WITH_EDITOR
-
-
-

@@ -21,6 +21,7 @@ class UMaterial;
 class UMaterialAggregate;
 class UMaterialEditorOnlyData;
 class UMaterialExpression;
+class UMaterialExpressionTextureBase;
 class UMaterialInstance;
 class UMaterialInterface;
 class UObject;
@@ -102,6 +103,9 @@ public:
 
 	/** Tells the user that an edit to the attribute AttributeName of Aggregate would have made the aggregate contain itself, so the attribute's aggregate was cleared. */
 	virtual void OnMaterialAggregateCycleCleared(const UMaterialAggregate& Aggregate, FName AttributeName) = 0;
+
+	/** Tells the user that Expression is no longer the mesh paint default texture of its material, because another texture expression became it. */
+	virtual void OnMeshPaintDefaultTextureCleared(const UMaterialExpressionTextureBase& Expression) = 0;
 
 	/** Tells the editor that Expression changed the default value of its numeric parameter ParameterName to Value. */
 	virtual void OnNumericParameterDefaultChanged(UMaterialExpression& Expression, EMaterialParameterType Type, FName ParameterName, const UE::Shader::FValue& Value) = 0;

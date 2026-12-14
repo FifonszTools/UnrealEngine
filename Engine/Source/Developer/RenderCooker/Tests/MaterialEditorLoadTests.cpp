@@ -84,6 +84,7 @@ public:
 	virtual void PublishToRenderState(TArrayView<UMaterialInterface*> Owners) override { Inner.PublishToRenderState(Owners); }
 	virtual void RedrawViewports() override { Inner.RedrawViewports(); }
 	virtual void OnMaterialAggregateCycleCleared(const UMaterialAggregate& Aggregate, FName AttributeName) override { Inner.OnMaterialAggregateCycleCleared(Aggregate, AttributeName); }
+	virtual void OnMeshPaintDefaultTextureCleared(const UMaterialExpressionTextureBase& Expression) override { Inner.OnMeshPaintDefaultTextureCleared(Expression); }
 	virtual void OnNumericParameterDefaultChanged(UMaterialExpression& Expression, EMaterialParameterType Type, FName ParameterName, const UE::Shader::FValue& Value) override
 	{
 		Inner.OnNumericParameterDefaultChanged(Expression, Type, ParameterName, Value);

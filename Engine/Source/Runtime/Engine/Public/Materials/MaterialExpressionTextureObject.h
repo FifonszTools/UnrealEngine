@@ -10,7 +10,9 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
+#if WITH_EDITOR
 #include "Materials/MaterialExpressionTextureBase.h"
+#endif
 #include "MaterialExpressionTextureObject.generated.h"
 
 struct FPropertyChangedEvent;

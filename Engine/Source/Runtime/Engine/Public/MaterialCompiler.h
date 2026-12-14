@@ -14,7 +14,6 @@
 #include "Materials/MaterialExpressionCollectionTransform.h"
 #include "Materials/MaterialExpressionKey.h"
 #include "Materials/MaterialExpressionSpeedTree.h"
-#include "Materials/MaterialExpressionTextureSample.h"
 #include "Materials/MaterialExpressionLocalPosition.h"
 #include "Materials/MaterialExpressionWorldPosition.h"
 #include "Materials/MaterialExpressionTextureProperty.h"
@@ -23,6 +22,7 @@
 
 #if WITH_EDITOR
 #include "Materials/MaterialExpressionEnums.h"
+#include "Materials/MaterialExpressionTextureSample.h"
 #include "Materials/SubstrateTranslatorDataInterface.h"
 #endif
 

@@ -21,7 +21,6 @@ LandscapeRender.cpp: New terrain rendering
 #if WITH_EDITORONLY_DATA
 #include "Materials/MaterialBuildData.h"
 #endif
-#include "Materials/MaterialExpressionTextureCoordinate.h"
 #include "Materials/MaterialExpressionLandscapeLayerCoords.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInstanceConstant.h"
@@ -29,7 +28,6 @@ LandscapeRender.cpp: New terrain rendering
 #include "ShaderParameterUtils.h"
 #include "LandscapeEdit.h"
 #include "Engine/Level.h"
-#include "Materials/MaterialExpressionTextureSample.h"
 #include "LandscapeMaterialInstanceConstant.h"
 #include "Engine/ShadowMapTexture2D.h"
 #include "EngineGlobals.h"
@@ -71,6 +69,8 @@ LandscapeRender.cpp: New terrain rendering
 
 #if WITH_EDITOR
 #include "LandscapeEditResourcesSubsystem.h"
+#include "Materials/MaterialExpressionTextureCoordinate.h"
+#include "Materials/MaterialExpressionTextureSample.h"
 #endif
 
 using namespace UE::Landscape;

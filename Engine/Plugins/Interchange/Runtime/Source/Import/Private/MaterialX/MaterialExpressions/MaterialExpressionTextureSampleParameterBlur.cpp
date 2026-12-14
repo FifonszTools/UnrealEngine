@@ -14,6 +14,7 @@
 #include "Materials/MaterialExpressionEditorFunctions.h"
 #include "Materials/MaterialExpressionMultiply.h"
 #include "Materials/MaterialExpressionTextureCoordinate.h"
+#include "Materials/MaterialExpressionTextureSampleTranslation.h"
 #include "Materials/MaterialExpressionUtils.h"
 #include "Materials/Translation/MaterialEmitter.h"
 #endif
@@ -167,6 +168,7 @@ int32 UMaterialExpressionMaterialXTextureSampleParameterBlur::Compile(FMaterialC
 
 	int32 IndexResult = Compiler->Constant4(0.f, 0.f, 0.f, 0.f);
 
+	FMaterialExpressionTextureSampleTranslation& Translation = GetPartial<FMaterialExpressionTextureSampleTranslation>();
 	for(int32 Row = -FilterWidth; Row <= FilterWidth; ++Row)
 	{
 		for(int32 Col = -FilterWidth; Col <= FilterWidth; ++Col)
@@ -180,8 +182,8 @@ int32 UMaterialExpressionMaterialXTextureSampleParameterBlur::Compile(FMaterialC
 												Compiler->Add(Compiler->Mul(IndexComputeSampleSizeUV, Compiler->Constant2(Col, Row)), IndexCoordinates),
 												SamplerType,
 												ParameterName,
-												CompileMipValue0(Compiler),
-												CompileMipValue1(Compiler),
+												Translation.CompileMipValue0(Compiler),
+												Translation.CompileMipValue1(Compiler),
 												MipValueMode,
 												SamplerSource,
 												AutomaticViewMipBias)));

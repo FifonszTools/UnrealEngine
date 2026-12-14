@@ -21,7 +21,6 @@
 #include "Slate/SlateTextures.h"
 #include "SlateMaterialBrush.h"
 #include "Templates/SharedPointer.h"
-#include "Materials/MaterialExpressionTextureSample.h"
 #include "WebBrowserTextureSample.h"
 #include "AndroidWebBrowserTextureSample.h"
 #include "WebBrowserModule.h"

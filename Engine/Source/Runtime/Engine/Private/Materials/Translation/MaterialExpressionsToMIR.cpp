@@ -1691,157 +1691,6 @@ void UMaterialExpressionTextureObject::Build(FMaterialEmitter& Em)
 	Em.Output(0, Em.TextureUniform(NAME_None, Texture, SamplerType));
 }
 
-// SamplerType is the sampler type to read Texture with, SAMPLERTYPE_MAX to read it with the one it was declared with.
-static FValueRef BuildTextureSample(FMaterialEmitter& Em, UMaterialExpressionTextureSample* Expr, FValueRef Texture, EMaterialSamplerType SamplerType, FValueRef TexCoords, bool bAutomaticViewMipBias)
-{
-	// Compatibility mode: no texture or coordinates value gives no value, like legacy INDEX_NONE.
-	if (!Texture || !TexCoords)
-	{
-		return {};
-	}
-
-	// A texture with no asset (e.g. of a collection) uses the expression's sampler type.
-	const EMaterialSamplerType ReadSamplerType = MaterialTranslation::GetTextureObject(Texture) ? SamplerType : EMaterialSamplerType(Expr->SamplerType);
-	FMaterialEmitter::FTextureSampleParams Options
-	{
-		.Mip = { .Mode = Expr->MipValueMode },
-		.GatherMode = Expr->GatherMode,
-		.SamplerSourceMode = Expr->SamplerSource,
-		.SamplerType = ReadSamplerType,
-		.bAutomaticViewMipBias = bAutomaticViewMipBias,
-		.Precision = MaterialTranslation::GetPrecisionFlags(Expr->Precision),
-	};
-
-	// A gather reads no mip pins.
-	if (Expr->GatherMode == TGM_None)
-	{
-		if (Expr->MipValueMode == TMVM_MipLevel || Expr->MipValueMode == TMVM_MipBias)
-		{
-			// Get the mip value level (either through the expression input or using the given constant if disconnected).
-			FValueRef MipValue = Em.InputDefaultInt(&Expr->MipValue, Expr->ConstMipValue);
-			// Compatibility mode: legacy samples with a zero mip value when a connected MipValue has no value.
-			MipValue = MipValue ? MipValue : Em.ConstantInt(0);
-			// Legacy translator coerces the MipValue input to MCT_Float1 so do the same in compatibility mode.
-			Options.Mip.Value = Em.IsCompatibilityMode() ? Em.CastToScalar(MipValue) : Em.CheckIsScalar(MipValue);
-		}
-		else if (Expr->MipValueMode == TMVM_Derivative)
-		{
-			Options.Mip.Ddx = Em.Input(&Expr->CoordinatesDX);
-			Options.Mip.Ddy = Em.Input(&Expr->CoordinatesDY);
-		}
-	}
-
-	return Em.SampleTexture(Texture, TexCoords, Options);
-}
-
-// bLegacyIgnoresTextureObject: the legacy expression only uses the Texture property, so an empty TextureObject pin falls back to it.
-// OutSamplerType receives the sampler type to read the texture with, SAMPLERTYPE_MAX for the one it was declared with.
-static FValueRef BuildTextureValue(FMaterialEmitter& Em, UMaterialExpressionTextureSample* Expr, EMaterialSamplerType& OutSamplerType, bool bLegacyIgnoresTextureObject = false)
-{
-	OutSamplerType = SAMPLERTYPE_MAX;
-	FValueRef TextureValue = Em.TryInput(&Expr->TextureObject);
-	if (!TextureValue)
-	{
-		// Compatibility mode: a connected input with no value gives no value, like legacy INDEX_NONE.
-		if (!bLegacyIgnoresTextureObject && Em.IsValueMissing(&Expr->TextureObject, TextureValue))
-		{
-			return TextureValue;
-		}
-
-		if (!Expr->Texture)
-		{
-			return Em.Error(TEXT("No texture specified for this expression."));
-		}
-
-		// Non-parameter texture reference: emit a nameless uniform (NAME_None) so material instance overrides don't bind to it.
-		TextureValue = Em.TextureUniform(NAME_None, Expr->Texture.Get(), Expr->SamplerType);
-		OutSamplerType = Expr->SamplerType;
-	}
-	return TextureValue;
-}
-
-static void BuildTextureSampleExpression(FMaterialEmitter& Em, UMaterialExpressionTextureSample* Expr, FValueRef Texture, EMaterialSamplerType SamplerType, bool bMarkPotentiallyManipulateTexCoords = false)
-{
-	FValueRef TexCoords = Em.TryInput(&Expr->Coordinates);
-	if (TexCoords)
-	{
-		if (bMarkPotentiallyManipulateTexCoords)
-		{
-			TexCoords = Em.PotentiallyManipulatedTexCoord(TexCoords);
-		}
-	}
-	else if (!Em.IsCompatibilityMode() || !Em.IsInputConnected(&Expr->Coordinates))
-	{
-		TexCoords = Em.TexCoord(Expr->ConstCoordinate);
-	}
-	else
-	{
-		// Compatibility mode: a connected input with no value gives no value, like legacy INDEX_NONE.
-		return;
-	}
-
-	// Named parameter nodes ignore the pin and use the property (legacy parity); base nodes read the pin.
-	bool bAutomaticViewMipBias;
-	if (const UMaterialExpressionTextureSampleParameter* Param = Cast<UMaterialExpressionTextureSampleParameter>(Expr);
-		Param && Param->GetParameterName().IsValid() && !Param->GetParameterName().IsNone())
-	{
-		bAutomaticViewMipBias = Expr->AutomaticViewMipBias;
-	}
-	else
-	{
-		UE_MIR_CHECK(Em, Em.ToConstantBool(Em.CompileWithDefaultBool(&Expr->AutomaticViewMipBiasValue, Expr->AutomaticViewMipBias), bAutomaticViewMipBias));
-	}
-
-	FValueRef TextureRead = BuildTextureSample(Em, Expr, Texture, SamplerType, TexCoords, bAutomaticViewMipBias);
-
-	// Outputs 0-4 are masked views of TextureRead. Register the unmasked source so the Compatibility mode can honor legacy connection-mask form.
-	PRAGMA_DISABLE_DEPRECATION_WARNINGS
-	Em.SetPreMaskOutputValue(TextureRead);
-	PRAGMA_ENABLE_DEPRECATION_WARNINGS
-
-	Em.Output(0, Em.Swizzle(TextureRead, MIR::FSwizzleMask::XYZ()));
-	Em.Output(1, Em.Subscript(TextureRead, 0));
-	Em.Output(2, Em.Subscript(TextureRead, 1));
-	Em.Output(3, Em.Subscript(TextureRead, 2));
-	Em.Output(4, Em.Subscript(TextureRead, 3));
-	Em.Output(5, TextureRead);
-}
-
-void UMaterialExpressionTextureSample::Build(FMaterialEmitter& Em)
-{
-	EMaterialSamplerType ReadSamplerType = SAMPLERTYPE_MAX;
-	FValueRef TextureValue = Em.TryInput(&TextureObject);
-	if (!TextureValue)
-	{
-		// Compatibility mode: a connected input with no value gives no value, like legacy INDEX_NONE.
-		if (Em.IsValueMissing(&TextureObject, TextureValue))
-		{
-			return;
-		}
-
-		if (!Texture)
-		{
-			UE_MIR_ERROR(Em, TEXT("No texture specified for this expression."));
-		}
-
-		// Non-parameter texture reference: emit a nameless uniform (NAME_None) so material instance overrides don't bind to it.
-		TextureValue = Em.TextureUniform(NAME_None, Texture.Get(), SamplerType);
-		ReadSamplerType = SamplerType;
-	}
-
-	UE_MIR_CHECK(Em, TextureValue);
-
-	// Prefer the source texture asset's material type, falling back to the MIR type kind for sources with no associated UObject (e.g. textures resolved from a UTextureCollection, or mesh-paint VT carried on the MIR type).
-	UObject* DefaultTexture = MaterialTranslation::GetTextureObject(TextureValue);
-	const EMaterialValueType TextureType = DefaultTexture ? MaterialTranslation::GetTextureMaterialValueType(DefaultTexture) : MaterialTranslation::MaterialValueTypeFromMIRType(TextureValue->Type);
-	if (TextureType == MCT_Unknown)
-	{
-		UE_MIR_ERROR(Em, TEXT("Missing texture object from input"));
-	}
-
-	BuildTextureSampleExpression(Em, this, TextureValue, ReadSamplerType);
-}
-
 static void EmitParticleSubUV(FMaterialEmitter& Em, UMaterialExpressionTextureSample* Expr, FValueRef TextureValue, EMaterialSamplerType SamplerType, bool bBlend, FValueRef DummyDependency)
 {
 	// Although the parent UMaterialExpressionTextureSample class includes an automatic view mip bias flag, it is specifically ignored by ParticleSubUV.
@@ -1851,12 +1700,12 @@ static void EmitParticleSubUV(FMaterialEmitter& Em, UMaterialExpressionTextureSa
 		? Em.Builtin(MaterialBuiltins::ParticleSubUVCoords0, { DummyDependency })
 		: Em.Builtin(MaterialBuiltins::ParticleSubUVCoords0);
 	
-	FValueRef Sample0 = BuildTextureSample(Em, Expr, TextureValue, SamplerType, TexCoords0, bAutomaticViewMipBias);
+	FValueRef Sample0 = Expr->BuildTextureSample(Em, TextureValue, SamplerType, TexCoords0, bAutomaticViewMipBias);
 
 	if (bBlend)
 	{
 		FValueRef TexCoords1 = Em.Builtin(MaterialBuiltins::ParticleSubUVCoords1);
-		FValueRef Sample1 = BuildTextureSample(Em, Expr, TextureValue, SamplerType, TexCoords1, bAutomaticViewMipBias);
+		FValueRef Sample1 = Expr->BuildTextureSample(Em, TextureValue, SamplerType, TexCoords1, bAutomaticViewMipBias);
 
 		FValueRef SubImageLerp = Em.Builtin(MaterialBuiltins::ParticleSubUVLerp);
 
@@ -1876,7 +1725,7 @@ static void EmitParticleSubUV(FMaterialEmitter& Em, UMaterialExpressionTextureSa
 void UMaterialExpressionParticleSubUV::Build(FMaterialEmitter& Em)
 {
 	EMaterialSamplerType ReadSamplerType;
-	FValueRef TextureValue = BuildTextureValue(Em, this, ReadSamplerType);
+	FValueRef TextureValue = BuildTextureValue(Em, ReadSamplerType);
 	UE_MIR_CHECK(Em, TextureValue);
 	if (!TextureValue)
 	{
@@ -1924,13 +1773,13 @@ void UMaterialExpressionAntialiasedTextureMask::Build(FMaterialEmitter& Em)
 	FValueRef TexCoords = Em.InputDefault(&Coordinates, [&Em, this] { return Em.TexCoord(ConstCoordinate); });
 
 	EMaterialSamplerType ReadSamplerType;
-	FValueRef TextureValue = BuildTextureValue(Em, this, ReadSamplerType, /*bLegacyIgnoresTextureObject=*/ true);
+	FValueRef TextureValue = BuildTextureValue(Em, ReadSamplerType, /*bLegacyIgnoresTextureObject=*/ true);
 	UE_MIR_CHECK(Em, TextureValue);
 	if (!TexCoords)
 	{
 		return;
 	}
-	FValueRef Sample1 = BuildTextureSample(Em, this, TextureValue, ReadSamplerType, TexCoords, /*bAutomaticViewMipBias=*/ false);
+	FValueRef Sample1 = BuildTextureSample(Em, TextureValue, ReadSamplerType, TexCoords, /*bAutomaticViewMipBias=*/ false);
 
 	FValueRef ThresholdConst = Em.ConstantFloat(Threshold);
 
@@ -1953,7 +1802,9 @@ static void BuildTextureSampleParameter(FMaterialEmitter& Em, UMaterialExpressio
 	FValueRef ParameterValue = BuildParameterValue(Em, Expr, { .SamplerType = Expr->SamplerType });
 	UE_MIR_CHECK(Em, ParameterValue);
 
-	BuildTextureSampleExpression(Em, Expr, ParameterValue, Expr->SamplerType, /*bMarkPotentiallyManipulateTexCoords=*/true);
+	// Named parameter nodes ignore the AutomaticViewMipBias pin and use the property (legacy parity)
+	const bool bHasParameterName = Expr->GetParameterName().IsValid() && !Expr->GetParameterName().IsNone();
+	Expr->BuildTextureSampleExpression(Em, ParameterValue, Expr->SamplerType, /*bMarkPotentiallyManipulateTexCoords=*/true, /*bAutomaticViewMipBiasFromProperty=*/bHasParameterName);
 }
 
 void UMaterialExpressionTextureSampleParameter::Build(FMaterialEmitter& Em)
@@ -2036,40 +1887,6 @@ void UMaterialExpressionTextureObjectFromCollection::Build(FMaterialEmitter& Em)
 	FValueRef IndexValue = Em.InputDefaultInt(&CollectionIndex, ConstCollectionIndex);
 
 	Em.Output(0, Em.TextureFromCollection(CollectionValue, IndexValue, MIRTypeForCollectionMember(TextureType)));
-}
-
-void UMaterialExpressionTextureCoordinate::Build(FMaterialEmitter& Em)
-{
-	FValueRef OutputValue = Em.TexCoord(CoordinateIndex);
-
-	if (UnMirrorU || UnMirrorV)
-	{
-		// Parameters.UnMirrored is +1 for non-mirrored fragments, -1 for mirrored ones,
-		// It is written per-pixel by every vertex factory from TangentToWorld2.w.
-		FValueRef UnMirroredParam = Em.UnMirrored();
-		FValueRef Scale = Em.Multiply(UnMirroredParam, Em.ConstantFloat(0.5f));
-		FValueRef Bias = Em.ConstantFloat(0.5f);
-
-		FValueRef U = Em.Swizzle(OutputValue, MIR::EVectorComponent::X);
-		FValueRef V = Em.Swizzle(OutputValue, MIR::EVectorComponent::Y);
-
-		if (UnMirrorU)
-		{
-			U = Em.Add(Em.Multiply(U, Scale), Bias);
-		}
-		if (UnMirrorV)
-		{
-			V = Em.Add(Em.Multiply(V, Scale), Bias);
-		}
-
-		OutputValue = Em.Vector2(U, V);
-	}
-
-	// Multiply the UV input by the UV tiling constants
-	OutputValue = Em.Multiply(OutputValue, Em.ConstantFloat2({ UTiling, VTiling }));
-
-	// Mark this UV path as potentially manipulating texcoords.
-	Em.Output(0, Em.PotentiallyManipulatedTexCoord(OutputValue));
 }
 
 void UMaterialExpressionTextureProperty::Build(FMaterialEmitter& Em)

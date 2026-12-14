@@ -8,6 +8,7 @@
 #include "Editor/IEditorMaterialGraphProvider.h"
 #include "EditorSupportDelegates.h"
 #include "Engine/Engine.h"
+#include "Engine/Texture.h"
 #include "EngineModule.h"
 #include "Framework/Notifications/NotificationManager.h"
 #include "MaterialCache/MaterialCacheMaterial.h"
@@ -26,6 +27,7 @@
 #include "Materials/MaterialExpressionMaterialAttributeLayers.h"
 #include "Materials/MaterialExpressionMaterialFunctionCall.h"
 #include "Materials/MaterialExpressionSingleLayerWaterMaterialOutput.h"
+#include "Materials/MaterialExpressionTextureBase.h"
 #include "Materials/MaterialExpressionThinTranslucentMaterialOutput.h"
 #include "Materials/MaterialInstance.h"
 #include "Materials/MaterialRenderProxy.h"
@@ -36,7 +38,10 @@
 #include "ObjectCacheContext.h"
 #include "RendererInterface.h"
 #include "ShaderCompiler.h"
+#include "Styling/CoreStyle.h"
 #include "Widgets/Notifications/SNotificationList.h"
+
+#define LOCTEXT_NAMESPACE "MaterialExpression"
 
 namespace UE::Materials::Private
 {
@@ -193,6 +198,23 @@ public:
 		}
 	}
 
+	virtual void OnMeshPaintDefaultTextureCleared(const UMaterialExpressionTextureBase& Expression) override
+	{
+		FText ErrorMessage = LOCTEXT("MeshPaintDefaultTextureErrorDefault","Only one texture can be set as the Mesh Paint Default Texture, disabling previous default");
+		if (Expression.Texture != nullptr)
+		{
+			FFormatNamedArguments Args;
+			Args.Add( TEXT("TextureName"), FText::FromString( Expression.Texture->GetName() ) );
+			ErrorMessage = FText::Format(LOCTEXT("MeshPaintDefaultTextureErrorTextureKnown","Only one texture can be set as the Mesh Paint Default Texture, disabling {TextureName}"), Args );
+		}
+
+		FNotificationInfo Info( ErrorMessage );
+		Info.ExpireDuration = 5.0f;
+		Info.Image = FCoreStyle::Get().GetBrush(TEXT("MessageLog.Error"));
+
+		FSlateNotificationManager::Get().AddNotification(Info);
+	}
+
 	virtual void OnNumericParameterDefaultChanged(UMaterialExpression& Expression, EMaterialParameterType Type, FName ParameterName, const UE::Shader::FValue& Value) override
 	{
 		FEditorSupportDelegates::NumericParameterDefaultChanged.Broadcast(&Expression, Type, ParameterName, Value);
@@ -315,5 +337,7 @@ public:
 static FEngineMaterialBuildEngineHost GEngineMaterialBuildEngineHost;
 
 } // namespace UE::Materials::Private
+
+#undef LOCTEXT_NAMESPACE
 
 #endif // WITH_EDITOR

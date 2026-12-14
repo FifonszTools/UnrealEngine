@@ -6,21 +6,23 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
-#include "Materials/MaterialParameters.h"
 #include "Materials/MaterialExpressionTextureBase.h"
+#include "Materials/MaterialParameters.h"
 #if WITH_EDITOR
 #include "MaterialExpressionIO.h"
 #include "Materials/MaterialExpressionEnums.h"
 #endif
 #include "MaterialExpressionTextureSample.generated.h"
 
-#define UE_API ENGINE_API
+#define UE_API MATERIALBUILD_API
 
+class FMaterialEmitter;
 struct FPropertyChangedEvent;
 enum ESamplerSourceMode : int;
+namespace MIR { struct FValueRef; }
 
 #if WITH_EDITOR
-UCLASS(collapsecategories, hidecategories=Object, MinimalAPI)
+UCLASS(collapsecategories, hidecategories=Object, MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpressionTextureSample : public UMaterialExpressionTextureBase
 {
 	GENERATED_UCLASS_BODY()
@@ -112,16 +114,37 @@ public:
 	UE_API virtual int32 GetWidth() const override;
 	UE_API virtual void GetConnectorToolTip(int32 InputIndex, int32 OutputIndex, TArray<FString>& OutToolTip) override;
 	virtual int32 GetLabelPadding() override { return 8; }
-	UE_API virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	UE_API virtual void GetCaption(TArray<FString>& OutCaptions) const override;
 	UE_API virtual EMaterialValueType GetInputValueType(int32 InputIndex) override;
 	virtual bool CanIgnoreOutputIndex() override { return true; }
 	//~ End UMaterialExpression Interface
 
-	UE_API void UpdateTextureResource(class UTexture* InTexture);
-	
-	UE_API int32 CompileMipValue0(class FMaterialCompiler* Compiler);
-	UE_API int32 CompileMipValue1(class FMaterialCompiler* Compiler);
+	/**
+	 * Samples TextureValue at TexCoords with this expression's mip, gather and sampler settings, and returns the read value.
+	 * TextureSamplerType is the sampler type to read TextureValue with, SAMPLERTYPE_MAX for the one it was declared with. Returns no
+	 * value when TextureValue or TexCoords has none.
+	 */
+	UE_API MIR::FValueRef BuildTextureSample(FMaterialEmitter& Emitter, MIR::FValueRef TextureValue, EMaterialSamplerType TextureSamplerType, MIR::FValueRef TexCoords, bool bAutomaticViewMipBias);
+
+	/**
+	 * Samples TextureValue at the Coordinates input, or at ConstCoordinate when it is not connected, and outputs the read value: RGB,
+	 * each channel, and RGBA. TextureSamplerType is as for BuildTextureSample. bMarkPotentiallyManipulateTexCoords marks connected coordinates as possibly manipulated. With
+	 * bAutomaticViewMipBiasFromProperty the AutomaticViewMipBias property decides the view mip bias and its input is ignored, as named
+	 * texture parameters do.
+	 */
+	UE_API void BuildTextureSampleExpression(FMaterialEmitter& Emitter, MIR::FValueRef TextureValue, EMaterialSamplerType TextureSamplerType, bool bMarkPotentiallyManipulateTexCoords, bool bAutomaticViewMipBiasFromProperty);
+
+protected:
+	/**
+	 * The texture value of the TextureObject input, or a nameless uniform of Texture when it is not connected. OutSamplerType receives
+	 * the sampler type to read it with, SAMPLERTYPE_MAX for the one it was declared with. With bLegacyIgnoresTextureObject, a connected
+	 * input with no value falls back to Texture, as the legacy expression only used the Texture property.
+	 */
+	UE_API MIR::FValueRef BuildTextureValue(FMaterialEmitter& Emitter, EMaterialSamplerType& OutSamplerType, bool bLegacyIgnoresTextureObject = false);
+
+private:
+	/** The index InputIndex has among all the inputs, from the index it has among the inputs the expression shows. INDEX_NONE if it shows fewer. */
+	int32 GetAbsoluteInputIndex(int32 InputIndex) const;
 };
 #endif // WITH_EDITOR
 
