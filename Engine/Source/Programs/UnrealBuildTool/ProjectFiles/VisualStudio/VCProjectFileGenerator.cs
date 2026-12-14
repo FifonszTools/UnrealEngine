@@ -612,6 +612,46 @@ namespace UnrealBuildTool
 			return projectFileFormat < VCProjectFileFormat.VisualStudio2026 || !writeOnlySlnxForVisualStudio2026;
 		}
 
+		/// <summary>
+		/// Writes the .sln and the .slnx of a solution, or only the .slnx after deleting a stale .sln.
+		/// </summary>
+		/// <param name="slnFilePath">Path of the .sln file. The .slnx file has the same path with the .slnx extension.</param>
+		/// <param name="writeSln">Whether to write the .sln next to the .slnx. If false, a stale .sln at the same path is deleted.</param>
+		/// <param name="buildSolution">Builds the text of the solution. Its argument is true for the .slnx and false for the .sln.</param>
+		/// <param name="logger">Logger for output</param>
+		/// <returns>True if the solution files were written</returns>
+		internal static bool WriteSolutionFiles(FileReference slnFilePath, bool writeSln, Func<bool, string> buildSolution, ILogger logger)
+		{
+			FileReference slnxFilePath = slnFilePath.ChangeExtension(".slnx");
+			if (!writeSln)
+			{
+				DeleteStaleGeneratedFile(slnFilePath, logger);
+				string onlySlnxContents = buildSolution(true);
+				logger.LogInformation("Writing '{SolutionPath}'...", slnxFilePath);
+				return WriteFileIfChanged(slnxFilePath.FullName, onlySlnxContents, logger);
+			}
+
+			Task<string> slnxTask = Task.Run(() => buildSolution(true));
+			bool success;
+			try
+			{
+				string slnContents = buildSolution(false);
+				logger.LogInformation("Writing '{SolutionPath}'...", slnFilePath);
+				success = WriteFileIfChanged(slnFilePath.FullName, slnContents, logger);
+			}
+			catch
+			{
+				// The .slnx build must finish before this method throws.
+				((Task)slnxTask).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing).GetAwaiter().GetResult();
+				throw;
+			}
+
+			string slnxContents = slnxTask.GetAwaiter().GetResult();
+			logger.LogInformation("Writing '{SolutionPath}'...", slnxFilePath);
+			success &= WriteFileIfChanged(slnxFilePath.FullName, slnxContents, logger);
+			return success;
+		}
+
 		protected override void GenerateAutomationProjectFiles(
 			List<FileReference> allGameProjects,
 			PlatformProjectGeneratorCollection platformProjectGenerators,
@@ -710,23 +750,9 @@ namespace UnrealBuildTool
 				solutionConfigurations.Select(x => new VisualStudioSolutionProjectParams(x, "Any CPU"))
 			];
 			FileReference slnFilePath = FileReference.Combine(PrimaryProjectPath, solutionName + ".sln");
-			FileReference slnxFilePath = slnFilePath.ChangeExtension(".slnx");
 
 			DotNetVisualStudioSolutionBuilder builder = new(slnFilePath.Directory, rootFolder, solutionCombinations, debugPredicate, logger);
-			bool success = true;
-			if (writeSln)
-			{
-				string slnContents = builder.BuildSolution(Settings.ProjectFileFormat, forSlnx: false);
-				logger.LogInformation("Writing '{SolutionPath}'...", slnFilePath);
-				success = WriteFileIfChanged(slnFilePath.FullName, slnContents, logger);
-			}
-			else
-			{
-				DeleteStaleGeneratedFile(slnFilePath, logger);
-			}
-			string slnxContents = builder.BuildSolution(Settings.ProjectFileFormat, forSlnx: true);
-			logger.LogInformation("Writing '{SolutionPath}'...", slnxFilePath);
-			success &= WriteFileIfChanged(slnxFilePath.FullName, slnxContents, logger);
+			bool success = WriteSolutionFiles(slnFilePath, writeSln, forSlnx => builder.BuildSolution(Settings.ProjectFileFormat, forSlnx), logger);
 
 			// Save a solution config file which selects the development configuration by default.
 			// .suo file writable only on Windows, requires ole32
@@ -1062,7 +1088,6 @@ namespace UnrealBuildTool
 
 			// Save the solution file
 			FileReference slnFilePath = FileReference.Combine(PrimaryProjectPath, PrimaryProjectName + ".sln");
-			FileReference slnxFilePath = slnFilePath.ChangeExtension(".slnx");
 			PrimaryVisualStudioSolutionBuilder builder = new(
 				slnFilePath.Directory,
 				rootFolderClone,
@@ -1073,19 +1098,7 @@ namespace UnrealBuildTool
 				logger
 			);
 
-			if (ShouldWriteSln(Settings.ProjectFileFormat, Settings.WriteOnlySlnxForVisualStudio2026))
-			{
-				string slnContents = builder.BuildSolution(Settings.ProjectFileFormat, forSlnx: false);
-				logger.LogInformation("Writing '{SolutionPath}'...", slnFilePath);
-				success &= WriteFileIfChanged(slnFilePath.FullName, slnContents, logger);
-			}
-			else
-			{
-				DeleteStaleGeneratedFile(slnFilePath, logger);
-			}
-			string slnxContents = builder.BuildSolution(Settings.ProjectFileFormat, forSlnx: true);
-			logger.LogInformation("Writing '{SolutionPath}'...", slnxFilePath);
-			success &= WriteFileIfChanged(slnxFilePath.FullName, slnxContents, logger);
+			success &= WriteSolutionFiles(slnFilePath, ShouldWriteSln(Settings.ProjectFileFormat, Settings.WriteOnlySlnxForVisualStudio2026), forSlnx => builder.BuildSolution(Settings.ProjectFileFormat, forSlnx), logger);
 
 			// Save a solution config file which selects the development editor configuration by default.
 			// .suo file writable only on Windows, requires ole32
