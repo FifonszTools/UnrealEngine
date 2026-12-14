@@ -29,6 +29,25 @@ namespace
 	constexpr int DefaultMinWindowHeight = 50;
 }
 
+namespace UE::ApplicationCore::Private
+{
+	/** @return true if Window is a popup (menu or tooltip) whose top-level window is minimized. */
+	static bool IsPopupOfMinimizedWindow(SDL_Window* Window)
+	{
+		if ((SDL_GetWindowFlags(Window) & (SDL_WINDOW_POPUP_MENU | SDL_WINDOW_TOOLTIP)) == 0)
+		{
+			return false;
+		}
+
+		SDL_Window* TopLevel = Window;
+		while (SDL_Window* Parent = SDL_GetWindowParent(TopLevel))
+		{
+			TopLevel = Parent;
+		}
+		return TopLevel != Window && (SDL_GetWindowFlags(TopLevel) & SDL_WINDOW_MINIMIZED) != 0;
+	}
+}
+
 FLinuxWindow::~FLinuxWindow()
 {
 	// NOTE: The HWnd is invalid here!
@@ -757,6 +776,14 @@ void FLinuxWindow::Show()
 	// compositor put it. Better hidden than misleading, at the cost of losing decorator feedback for
 	// every drag there until decorators can be parented popups. X11 can position it, so it stays.
 	if (bIsDragAndDropWindow && FLinuxPlatformApplicationMisc::IsUsingWayland())
+	{
+		return;
+	}
+
+	// Mapping a popup on a window that was just asked to minimize makes GNOME keep the window up, and Wayland gives
+	// no feedback, so SDL goes on reporting it as minimized. Clicking a minimize button nearly always does this,
+	// because the button's tooltip is shown again in the same frame.
+	if (HWnd && FLinuxPlatformApplicationMisc::IsUsingWayland() && UE::ApplicationCore::Private::IsPopupOfMinimizedWindow(HWnd))
 	{
 		return;
 	}
