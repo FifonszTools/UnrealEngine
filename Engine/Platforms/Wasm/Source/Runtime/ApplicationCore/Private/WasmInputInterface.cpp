@@ -92,13 +92,19 @@ void FWasmInputInterface::InitializeBrowserThread(void* This)
 
 
 #define AxisMappingCap 4
-static FGamepadKeyNames::Type AxisMapping[AxisMappingCap] =
+
+// Built on first use: the key names are FNames from another file, so a file-scope copy could be made before they exist and read None
+static const FGamepadKeyNames::Type* GetAxisMapping()
 {
-	FGamepadKeyNames::LeftAnalogX,
-	FGamepadKeyNames::LeftAnalogY,
-	FGamepadKeyNames::RightAnalogX,
-	FGamepadKeyNames::RightAnalogY
-};
+	static const FGamepadKeyNames::Type Mapping[AxisMappingCap] =
+	{
+		FGamepadKeyNames::LeftAnalogX,
+		FGamepadKeyNames::LeftAnalogY,
+		FGamepadKeyNames::RightAnalogX,
+		FGamepadKeyNames::RightAnalogY
+	};
+	return Mapping;
+}
 
 // Axis Mapping, reversed or not.
 static int Reversed[4] =
@@ -109,26 +115,31 @@ static int Reversed[4] =
 	-1
 };
 
-// all are digital except Left and Right Trigger Analog.
-static FGamepadKeyNames::Type ButtonMapping[WASM_INPUT_INTERFACE_BUTTON_MAPPING_CAP] =
+// all are digital except Left and Right Trigger Analog. Built on first use, as GetAxisMapping is
+static const FGamepadKeyNames::Type* GetButtonMapping()
 {
-	FGamepadKeyNames::FaceButtonBottom,
-	FGamepadKeyNames::FaceButtonRight,
-	FGamepadKeyNames::FaceButtonLeft,
-	FGamepadKeyNames::FaceButtonTop,
-	FGamepadKeyNames::LeftShoulder,
-	FGamepadKeyNames::RightShoulder,
-	FGamepadKeyNames::LeftTriggerThreshold,
-	FGamepadKeyNames::RightTriggerThreshold,
-	FGamepadKeyNames::SpecialLeft,
-	FGamepadKeyNames::SpecialRight,
-	FGamepadKeyNames::LeftStickDown,
-	FGamepadKeyNames::RightStickDown,
-	FGamepadKeyNames::DPadUp,
-	FGamepadKeyNames::DPadDown,
-	FGamepadKeyNames::DPadLeft,
-	FGamepadKeyNames::DPadRight
-};
+	static const FGamepadKeyNames::Type Mapping[WASM_INPUT_INTERFACE_BUTTON_MAPPING_CAP] =
+	{
+		FGamepadKeyNames::FaceButtonBottom,
+		FGamepadKeyNames::FaceButtonRight,
+		FGamepadKeyNames::FaceButtonLeft,
+		FGamepadKeyNames::FaceButtonTop,
+		FGamepadKeyNames::LeftShoulder,
+		FGamepadKeyNames::RightShoulder,
+		FGamepadKeyNames::LeftTriggerThreshold,
+		FGamepadKeyNames::RightTriggerThreshold,
+		FGamepadKeyNames::SpecialLeft,
+		FGamepadKeyNames::SpecialRight,
+		// Standard Gamepad buttons 10 and 11 are the stick clicks
+		FGamepadKeyNames::LeftThumb,
+		FGamepadKeyNames::RightThumb,
+		FGamepadKeyNames::DPadUp,
+		FGamepadKeyNames::DPadDown,
+		FGamepadKeyNames::DPadLeft,
+		FGamepadKeyNames::DPadRight
+	};
+	return Mapping;
+}
 
 
 TSharedRef< FWasmInputInterface > FWasmInputInterface::Create(  const TSharedRef< FGenericApplicationMessageHandler >& InMessageHandler, const TSharedPtr< ICursor >& InCursor )
@@ -661,6 +672,8 @@ void FWasmInputInterface::SendControllerEvents()
 
 	const double CurrentTime = FPlatformTime::Seconds();
 	const float RepeatDelta = 0.2f;
+	const FGamepadKeyNames::Type* AxisMapping = GetAxisMapping();
+	const FGamepadKeyNames::Type* ButtonMapping = GetButtonMapping();
 
 	for (int32 PadIndex = 0; PadIndex < WASM_INPUT_INTERFACE_MAX_CONTROLLERS; ++PadIndex)
 	{
