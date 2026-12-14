@@ -17,6 +17,7 @@
 #include "HarmonixMetasound/DataTypes/MusicTransport.h"
 
 #include "HarmonixMidi/MidiVoiceId.h"
+#include "HarmonixMidi/MusicTimeInterval.h"
 
 #define LOCTEXT_NAMESPACE "HarmonixMetaSound"
 
@@ -109,8 +110,7 @@ namespace HarmonixMetasound::Nodes::MidiClockOffset
 			, MidiClockOut(FMidiClockWriteRef::CreateNew(InSettings))
 			, BlockSize(InSettings.GetNumFramesPerBlock())
 		{
-			TSharedPtr<FSongMaps> SongMaps = MakeShared<FSongMaps>(120.0f, 4, 4);
-			MidiClockOut->AttachToSongMapEvaluator(SongMaps, true);
+			MidiClockOut->AttachToSongMapEvaluator(MidiClockIn->GetAttachedSongMaps(), true);
 			MidiClockOut->SetDrivingClock(MidiClockIn->AsShared().ToSharedPtr());
 			bClockOutNeedsPrepare = false;
 		}
@@ -144,27 +144,27 @@ namespace HarmonixMetasound::Nodes::MidiClockOffset
 
 		int32 GetTickWithOffset(int32 InTick, int32 OffsetBars, float OffsetBeats, float OffsetMs)
 		{
-			int32 OffsetTick = InTick;
-			if (!FMath::IsNearlyZero(OffsetBeats) || OffsetBars != 0)
+			using EStep = EMidiClockSubdivisionQuantization;
+			const ISongMapEvaluator& SongMaps = MidiClockIn->GetSongMapEvaluator();
+			float Tick = InTick;
+			if (OffsetBars != 0 || !FMath::IsNearlyZero(OffsetBeats))
 			{
-				int32 BeatsPerBar = 0;
-				FMusicTimestamp OffsetTimestamp = MidiClockIn->GetSongMapEvaluator().TickToMusicTimestamp(InTick, &BeatsPerBar);
-				if (BeatsPerBar != 0)
-				{
-					float Beats = ((OffsetTimestamp.Bar - 1) * BeatsPerBar) + (OffsetTimestamp.Beat - 1);
-					Beats += OffsetBars * BeatsPerBar + OffsetBeats;
-					OffsetTimestamp.Bar = 1 + FMath::Floor(Beats / BeatsPerBar);
-					OffsetTimestamp.Beat = 1 + FMath::Fmod(BeatsPerBar + FMath::Fmod(Beats, BeatsPerBar), BeatsPerBar);
-					OffsetTick = MidiClockIn->GetSongMapEvaluator().MusicTimestampToTick(OffsetTimestamp);
-				}
+				// Each bar and beat stepped over is sized by the time signature it lies in.
+				const int32 WholeBeats = FMath::TruncToInt32(OffsetBeats);
+				FMusicTimestamp Timestamp = SongMaps.TickToMusicTimestamp(Tick);
+				Timestamp = SongMaps.IncrementTimestampByInterval(Timestamp, FMusicTimeInterval(EStep::Bar, EStep::Beat, OffsetBars, 0));
+				Timestamp = SongMaps.IncrementTimestampByInterval(Timestamp, FMusicTimeInterval(EStep::Beat, EStep::Beat, WholeBeats, 0));
+				Tick = SongMaps.MusicTimestampToTick(Timestamp);
+				// The fraction is sized by the beat it moves through, which ends at Tick when it is negative.
+				const float FractionalBeats = OffsetBeats - WholeBeats;
+				const int32 BeatTick = FMath::Max(FMath::FloorToInt32(FractionalBeats < 0.0f ? Tick - 1.0f : Tick), 0);
+				Tick += FractionalBeats * SongMaps.SubdivisionToMidiTicks(EStep::Beat, BeatTick);
 			}
 			if (!FMath::IsNearlyZero(OffsetMs))
 			{
-				const float Ms = MidiClockIn->GetSongMapEvaluator().TickToMs(OffsetTick);
-				OffsetTick = MidiClockIn->GetSongMapEvaluator().MsToTick(OffsetMs + Ms);
+				Tick = SongMaps.MsToTick(SongMaps.TickToMs(Tick) + OffsetMs);
 			}
-
-			return OffsetTick;
+			return FMath::RoundToInt32(Tick);
 		}
 		
 		virtual void Execute()
@@ -183,9 +183,11 @@ namespace HarmonixMetasound::Nodes::MidiClockOffset
 				MidiClockOut->PrepareBlock();
 			}
 
-			if (MidiClockIn->GetSongMapsChangedInBlock())
+			// Output ticks are positions in the source's song, so the output reads the source's maps.
+			const TSharedPtr<const ISongMapEvaluator>& SourceSongMaps = MidiClockIn->GetAttachedSongMaps();
+			if (MidiClockIn->GetSongMapsChangedInBlock() || SourceSongMaps != MidiClockOut->GetAttachedSongMaps())
 			{
-				MidiClockOut->SongMapsChanged();
+				MidiClockOut->AttachToSongMapEvaluator(SourceSongMaps, false);
 			}
 
 			// next time we definitely want to prepare the block.
@@ -231,10 +233,6 @@ namespace HarmonixMetasound::Nodes::MidiClockOffset
 				else if (const MidiClockMessageTypes::FTempoChange* AsTempoChange = Event.TryGet<MidiClockMessageTypes::FTempoChange>())
 				{
 					MidiClockOut->SetTempo(Event.BlockFrameIndex, MidiClockOut->GetNextMidiTickToProcess(), AsTempoChange->Tempo, AsTempoChange->TempoMapTick);
-				}
-				else if (const MidiClockMessageTypes::FTimeSignatureChange* AsTimeSigChange = Event.TryGet<MidiClockMessageTypes::FTimeSignatureChange>())
-				{
-					MidiClockOut->SetTimeSignature(Event.BlockFrameIndex, MidiClockOut->GetNextMidiTickToProcess(), AsTimeSigChange->TimeSignature, AsTimeSigChange->TempoMapTick);
 				}
 				else if (const MidiClockMessageTypes::FSpeedChange* AsSpeedChange = Event.TryGet<MidiClockMessageTypes::FSpeedChange>())
 				{

@@ -49,12 +49,14 @@ namespace HarmonixMetasound
 		UE_API virtual ~FMidiClock();
 		UE_API FMidiClock& operator=(const FMidiClock& Other);
 
-		UE_API void AttachToSongMapEvaluator(TSharedPtr<ISongMapEvaluator> SongMaps, bool ResetToStart = true);
+		UE_API void AttachToSongMapEvaluator(TSharedPtr<const ISongMapEvaluator> SongMaps, bool ResetToStart = true);
 		UE_API void SongMapsChanged();
 		UE_API void DetachFromSongMaps();
 		UE_API void Reset(const Metasound::FOperatorSettings& InSettings);
 
 		const ISongMapEvaluator& GetSongMapEvaluator() const { return *SongMapEvaluator; }
+		// The attached maps. A driven clock takes its tempo map from the driving clock instead.
+		const TSharedPtr<const ISongMapEvaluator>& GetAttachedSongMaps() const { return SongMapEvaluator->GetSongMapsWithOtherMaps(); }
 
 		/**
 		 * Drives this clock from another one, so it plays its own song maps in step with the driving clock.

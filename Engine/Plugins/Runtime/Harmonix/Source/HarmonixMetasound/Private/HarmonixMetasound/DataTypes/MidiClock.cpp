@@ -164,7 +164,7 @@ namespace HarmonixMetasound
 		return *this;
 	}
 
-	void FMidiClock::AttachToSongMapEvaluator(TSharedPtr<ISongMapEvaluator> SongMaps, bool ResetToStart)
+	void FMidiClock::AttachToSongMapEvaluator(TSharedPtr<const ISongMapEvaluator> SongMaps, bool ResetToStart)
 	{
 		MidiDataChangedInBlock = true;
 		if (!SongMaps)
