@@ -549,6 +549,10 @@ private:
 	// Saves the search of the view as a new palette
 	void SaveSearchAsPalette();
 
+	// Returns the queries of the active badges which a new palette saves, with a path badge for each current folder, as the search
+	// lists the rows below them, unless a badge already sets a path
+	TArray<FString> GetPaletteBadgeQueries() const;
+
 	// Adds the palette entries of the right-click menu of SelectedRows: save them as a palette, add them to one, remove them from this one
 	void AddPaletteMenuEntries(FMenuBuilder& MenuBuilder, TConstArrayView<UE::Editor::DataStorage::RowHandle> SelectedRows) const;
 
@@ -980,6 +984,7 @@ private:
 	// The saved search of the palette as the search writes it, sorted, such as "not(<specifier>:abstract)" for "<specifier>!=abstract"
 	TArray<FString> SavedPaletteQueries;
 	FString SavedPaletteText;
+	TArray<FNavigableContentViewSearchPill> SavedPalettePills;
 
 	// The listed items of the palette, for Recent and a palette of picked items
 	TOptional<TArray<FString>> PalettePathKeys;

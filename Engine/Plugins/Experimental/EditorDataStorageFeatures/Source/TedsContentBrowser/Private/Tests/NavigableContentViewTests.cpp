@@ -65,7 +65,8 @@ namespace TedsContentBrowser::Tests
 
 	/**
 	 * A content source for the rows of FContentViewFixture, which records the double-clicks and fills the context menu, with the query
-	 * keys "food", which matches the label, and "kind", which matches the folders by a condition and the items by a test
+	 * keys "food", which matches the label, "kind", which matches the folders by a condition and the items by a test, and "path",
+	 * which matches the rows named as the last folder of the path
 	 */
 	class FFixtureContentSource final : public UE::Editor::ContentBrowser::IContentSource
 	{
@@ -137,6 +138,16 @@ namespace TedsContentBrowser::Tests
 					// Reads the label only, so the badges of this key test the rows on worker threads
 					.bCanTestOnAnyThread = true,
 					.Color = Value.Equals(TEXT("Apple"), ESearchCase::IgnoreCase) ? TOptional<FLinearColor>(FLinearColor::Green) : NullOpt };
+			}
+			if (Key.Equals(TEXT("path"), ESearchCase::IgnoreCase) && Value.StartsWith(TEXT('/')))
+			{
+				int32 SlashIndex = INDEX_NONE;
+				Value.FindLastChar(TEXT('/'), SlashIndex);
+				return UE::Editor::ContentBrowser::FSearchBadge{
+					.PassesFilter = [&Storage = Storage, Name = FString(Value.RightChop(SlashIndex + 1))](RowHandle Row)
+					{
+						return FContentBrowserItemLabelWidgetConstructor::ReadLabel(Storage, Row).Equals(Name, ESearchCase::IgnoreCase);
+					} };
 			}
 			if (Key.Equals(TEXT("kind"), ESearchCase::IgnoreCase) && Value.Equals(TEXT("folder"), ESearchCase::IgnoreCase))
 			{
@@ -1596,6 +1607,94 @@ void FNavigableContentViewSpec::Define()
 			TestNotNull(TEXT("Back to the old text is a change"), FindUnsavedSearch(Id));
 			View->Search->SetSearchText(FText::FromString(TEXT("banana")));
 			TestNull(TEXT("Back to the saved text is no change"), FindUnsavedSearch(Id));
+		});
+
+		It("ShowsThePillsOfAPaletteAndSavesTheirChanges", [this]()
+		{
+			using namespace TedsContentBrowser::Private::Palettes;
+			const RowHandle Apple = Fixture->AddItem(TEXT("Apple"), Fixture->Root);
+			const RowHandle Beet = Fixture->AddItem(TEXT("Beet"), Fixture->Root);
+			Fixture->AddItem(TEXT("Corn"), Fixture->Root);
+			const TArray<FContentSourcePalette> SavedPalettes = UContentSourcePaletteSettings::Get()->Palettes;
+			ON_SCOPE_EXIT
+			{
+				UContentSourcePaletteSettings::Get()->Palettes = SavedPalettes;
+				UContentSourcePaletteSettings::Get()->SaveConfig();
+				SyncWithSettings();
+			};
+			FNavigableContentViewSearchPill ApplePill;
+			ApplePill.Queries = { TEXT("food:Apple"), TEXT("not(food:Corn)") };
+			ApplePill.bIsActive = true;
+			FNavigableContentViewSearchPill BeetPill;
+			BeetPill.Queries = { TEXT("food:Beet") };
+			const FName Id = CreatePalette(TEXT("NavigableContentViewTestSource"), TEXT("Food"), {}, FString(), {}, { ApplePill, BeetPill });
+			ON_SCOPE_EXIT
+			{
+				RevertUnsavedSearch(Id);
+			};
+			const TSharedRef<FPaletteContentSource> Palette = MakeShared<FPaletteContentSource>(Id, EPaletteKind::Custom,
+				MakeShared<TedsContentBrowser::Tests::FFixtureContentSource>(*Storage));
+			const TSharedRef<SNavigableContentView> View = Fixture->MakeView(EAssetViewType::Tile, NAME_None, Palette);
+			UpdateShownRows(*View);
+			const TConstArrayView<TedsContentBrowser::Private::FSearchPill> Pills = View->Search->GetSearchPills();
+			if (!TestEqual(TEXT("A pill for each saved pill"), Pills.Num(), 2))
+			{
+				return;
+			}
+			TestEqual(TEXT("The queries of a pill stay in one pill"), Pills[0].GetQueryTexts(), ApplePill.Queries);
+			TestTrue(TEXT("The saved state of each pill"), Pills[0].bIsActive && !Pills[1].bIsActive);
+			TestTrue(TEXT("No badge"), View->Search->GetSearchBadges().IsEmpty());
+			TestEqual(TEXT("The rows of the pill which is on"), GetShownRows(*View), TArray<RowHandle>({ Apple }));
+			TestNull(TEXT("Nothing unsaved"), FindUnsavedSearch(Id));
+
+			const int32 BeetPillId = Pills[1].Id;
+			View->Search->ToggleSearchPill(BeetPillId);
+			UpdateShownRows(*View);
+			TestEqual(TEXT("The rows of both pills"), GetShownRows(*View), TArray<RowHandle>({ Apple, Beet }));
+			TestNotNull(TEXT("Turning a pill on is a change"), FindUnsavedSearch(Id));
+			TestTrue(TEXT("A search with a pill on can be saved"), CanSaveUnsavedSearch(Id));
+
+			RevertUnsavedSearch(Id);
+			TestFalse(TEXT("Reverted to the saved state"), View->Search->GetSearchPills()[1].bIsActive);
+
+			View->Search->ToggleSearchPill(View->Search->GetSearchPills()[1].Id);
+			SaveUnsavedSearch(Id);
+			const TOptional<FPaletteContents> Contents = GetContents(Id);
+			TestTrue(TEXT("Saved with both pills on"), Contents.IsSet() && Contents->SearchPills.Num() == 2
+				&& Contents->SearchPills[0].bIsActive && Contents->SearchPills[1].bIsActive);
+			TestNull(TEXT("Nothing unsaved after the save"), FindUnsavedSearch(Id));
+
+			for (const TedsContentBrowser::Private::FSearchPill& Pill : TArray<TedsContentBrowser::Private::FSearchPill>(View->Search->GetSearchPills()))
+			{
+				View->Search->ToggleSearchPill(Pill.Id);
+			}
+			TestFalse(TEXT("A search with no pill on is not saved, as it would list picked items"), CanSaveUnsavedSearch(Id));
+		});
+
+		It("SavesTheCurrentFolderAsAPathBadgeOfANewPalette", [this]()
+		{
+			const RowHandle Fruits = Fixture->AddFolder(TEXT("Fruits"), Fixture->Root);
+			Fixture->AddItem(TEXT("Apple"), Fruits);
+			const TSharedRef<SNavigableContentView> View = Fixture->MakeView(EAssetViewType::Tile, NAME_None,
+				MakeShared<TedsContentBrowser::Tests::FFixtureContentSource>(*Storage));
+			View->Search->AddSearchPill(TArray<FString>({ TEXT("food:Apple") }));
+			TestEqual(TEXT("At the root, no path"), View->GetPaletteBadgeQueries(), TArray<FString>());
+
+			View->NavigateTo(Fruits);
+			TestEqual(TEXT("The current folder is a path badge"), View->GetPaletteBadgeQueries(), TArray<FString>({ TEXT("path:/Fruits") }));
+
+			View->NavigateToFolders({ Fixture->Root, Fruits });
+			TestEqual(TEXT("With the root among the current folders, no path"), View->GetPaletteBadgeQueries(), TArray<FString>());
+
+			View->NavigateTo(Fruits);
+			View->Search->AddSearchBadge(TEXT("not(path:/Elsewhere)"));
+			TestEqual(TEXT("A path which hides its rows keeps the current folder"), View->GetPaletteBadgeQueries(),
+				TArray<FString>({ TEXT("not(path:/Elsewhere)"), TEXT("path:/Fruits") }));
+			View->Search->RemoveSearchBadge(0);
+
+			View->Search->AddSearchBadge(TEXT("path:/Elsewhere"));
+			TestEqual(TEXT("A path badge of the search replaces the current folder"), View->GetPaletteBadgeQueries(),
+				TArray<FString>({ TEXT("path:/Elsewhere") }));
 		});
 
 		It("TestsARowAgainWhenTheContentSourceChangesIt", [this]()

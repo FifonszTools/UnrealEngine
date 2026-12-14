@@ -79,6 +79,32 @@ void FContentSourcePaletteSpec::Define()
 		}
 	});
 
+	It("saves the pills of a search with their state", [this]()
+	{
+		FNavigableContentViewSearchPill On;
+		On.Queries = { TEXT("component:light_component"), TEXT("not(<specifier>:abstract)") };
+		On.bIsActive = true;
+		FNavigableContentViewSearchPill Off;
+		Off.Queries = { TEXT("kind:class") };
+		const FName Id = CreatePalette(VerseSource, TEXT("Pills"), {}, FString(), {}, { On, Off });
+		const TOptional<FPaletteContents> Contents = GetContents(Id);
+		if (TestTrue(TEXT("Has contents"), Contents.IsSet()))
+		{
+			TestTrue(TEXT("The saved pills"), Contents->SearchPills == TArray<FNavigableContentViewSearchPill>({ On, Off }));
+			TestFalse(TEXT("A search of pills lists no picked items"), Contents->PathKeys.IsSet());
+		}
+	});
+
+	It("tells the path queries, which a palette keeps as badges", [this]()
+	{
+		TestTrue(TEXT("A path"), IsPathQuery(TEXT("path:/UnrealEngine.com/BasicShapes")));
+		TestTrue(TEXT("A hidden path"), IsPathQuery(TEXT("not(path:/Game)")));
+		TestTrue(TEXT("Another case and sign"), IsPathQuery(TEXT("Path!=/Game")));
+		TestFalse(TEXT("Another key"), IsPathQuery(TEXT("component:mesh_component")));
+		TestFalse(TEXT("A key which starts with path"), IsPathQuery(TEXT("paths:/Game")));
+		TestFalse(TEXT("A word"), IsPathQuery(TEXT("path")));
+	});
+
 	It("moves a custom palette up and down in the bar", [this]()
 	{
 		if (!GetBarNames().Contains(VerseSource))

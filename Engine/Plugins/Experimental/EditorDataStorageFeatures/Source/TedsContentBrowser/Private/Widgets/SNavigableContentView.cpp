@@ -733,6 +733,21 @@ static void LoadSearchPills(TedsContentBrowser::Private::FContentSourceSearch& S
 	Search.SetSearchPills(Pills);
 }
 
+static TArray<FNavigableContentViewSearchPill> MakeSavedSearchPills(const TedsContentBrowser::Private::FContentSourceSearch& Search, bool bOnlyActive = false)
+{
+	TArray<FNavigableContentViewSearchPill> SavedPills;
+	for (const TedsContentBrowser::Private::FSearchPillDesc& Pill : Search.GetSearchPillDescs())
+	{
+		if (Pill.bIsActive || !bOnlyActive)
+		{
+			FNavigableContentViewSearchPill& SavedPill = SavedPills.AddDefaulted_GetRef();
+			SavedPill.Queries = Pill.Queries;
+			SavedPill.bIsActive = Pill.bIsActive;
+		}
+	}
+	return SavedPills;
+}
+
 void SNavigableContentView::LoadSettings()
 {
 	if (SettingsName.IsNone())
@@ -864,12 +879,7 @@ void SNavigableContentView::SaveSettings()
 	{
 		Saved.SearchQueries = Search->GetSearchBadgeQueries();
 		Saved.InactiveSearchQueries = Search->GetInactiveSearchBadgeQueries();
-		for (const TedsContentBrowser::Private::FSearchPillDesc& Pill : Search->GetSearchPillDescs())
-		{
-			FNavigableContentViewSearchPill& SavedPill = Saved.SearchPills.AddDefaulted_GetRef();
-			SavedPill.Queries = Pill.Queries;
-			SavedPill.bIsActive = Pill.bIsActive;
-		}
+		Saved.SearchPills = MakeSavedSearchPills(*Search);
 	}
 	Saved.PinnedQueries = PinnedQueries;
 	if (NavigationHistory.IsValidIndex(HistoryIndex))
@@ -3020,13 +3030,16 @@ void SNavigableContentView::ReadPaletteContents()
 	TGuardValue<bool> ReadingGuard(bIsReadingPaletteSearch, true);
 	// The saved search first, for the form the search gives its queries
 	Search->SetSearchBadges(Contents->SearchQueries, {});
+	LoadSearchPills(*Search, Contents->SearchPills);
 	Search->CommitSearchText(FText::FromString(Contents->SearchText));
 	SavedPaletteQueries = Search->GetActiveSearchBadgeQueries();
 	SavedPaletteQueries.Sort();
 	SavedPaletteText = Search->GetFilteringSearchText();
+	SavedPalettePills = MakeSavedSearchPills(*Search);
 	if (const Palettes::FUnsavedPaletteSearch* Unsaved = Palettes::FindUnsavedSearch(PaletteId))
 	{
 		Search->SetSearchBadges(Unsaved->SearchQueries, Unsaved->InactiveSearchQueries);
+		LoadSearchPills(*Search, Unsaved->SearchPills);
 		Search->SetSearchText(FText::FromString(Unsaved->EditedText));
 	}
 }
@@ -3046,8 +3059,9 @@ void SNavigableContentView::UpdateUnsavedPaletteSearch()
 	}
 	TArray<FString> Queries = Search->GetActiveSearchBadgeQueries();
 	FString Text = Search->GetFilteringSearchText();
+	TArray<FNavigableContentViewSearchPill> Pills = MakeSavedSearchPills(*Search);
 	Queries.Sort();
-	if (Queries == SavedPaletteQueries && Text.Equals(SavedPaletteText, ESearchCase::CaseSensitive))
+	if (Queries == SavedPaletteQueries && Text.Equals(SavedPaletteText, ESearchCase::CaseSensitive) && Pills == SavedPalettePills)
 	{
 		Palettes::SetUnsavedSearch(PaletteId, {});
 		return;
@@ -3056,20 +3070,66 @@ void SNavigableContentView::UpdateUnsavedPaletteSearch()
 		.SearchQueries = Search->GetSearchBadgeQueries(),
 		.InactiveSearchQueries = Search->GetInactiveSearchBadgeQueries(),
 		.SearchText = MoveTemp(Text),
-		.EditedText = Search->GetSearchText().ToString() });
+		.EditedText = Search->GetSearchText().ToString(),
+		.SearchPills = MoveTemp(Pills) });
+}
+
+TArray<FString> SNavigableContentView::GetPaletteBadgeQueries() const
+{
+	using namespace UE::Editor::DataStorage;
+
+	TArray<FString> Queries = Search->GetActiveSearchBadgeQueries();
+	// A path which hides its rows sets no scope
+	const bool bHasPath = Algo::AnyOf(Search->GetSearchBadges(), [](const TedsContentBrowser::Private::FSearchBadgeQuery& Badge)
+	{
+		return Badge.bIsActive && !Badge.bHidesRows && Badge.Key.Equals(TEXT("path"), ESearchCase::IgnoreCase);
+	});
+	if (bHasPath || !ContentSource || !NavigationHistory.IsValidIndex(HistoryIndex))
+	{
+		return Queries;
+	}
+	TArray<FString> PathQueries;
+	for (int32 FolderIndex = 0; FolderIndex < NavigationHistory[HistoryIndex].FolderPaths.Num(); ++FolderIndex)
+	{
+		const RowHandle Folder = ResolveHistoryFolder(HistoryIndex, FolderIndex);
+		if (Folder == InvalidRowHandle)
+		{
+			continue;
+		}
+		// The root lists every row, so the palette needs no path
+		const FString FolderPath = GetItemPath(Folder);
+		if (FolderPath == TEXT("/"))
+		{
+			return Queries;
+		}
+		// Only a path which matches the folder itself, as a folder of the tree, such as All, can have no path in the content source
+		const TOptional<UE::Editor::ContentBrowser::FSearchBadge> Badge = !FolderPath.IsEmpty()
+			? ContentSource->MakeSearchBadge(TEXTVIEW("path"), FolderPath) : TOptional<UE::Editor::ContentBrowser::FSearchBadge>();
+		if (Badge.IsSet() && Badge->PassesFilter && Badge->PassesFilter(Folder))
+		{
+			PathQueries.AddUnique(TEXT("path:") + FolderPath);
+		}
+	}
+	Queries.Append(MoveTemp(PathQueries));
+	return Queries;
 }
 
 void SNavigableContentView::SaveSearchAsPalette()
 {
 	using namespace TedsContentBrowser::Private;
 
-	TArray<FString> Queries = Search->GetActiveSearchBadgeQueries();
+	TArray<FString> Queries = GetPaletteBadgeQueries();
 	FString Text = Search->GetFilteringSearchText();
-	FString Name;
-	const FText DefaultName = Text.IsEmpty() && !Queries.IsEmpty() ? FText::FromString(Queries.Last()) : FText::FromString(Text);
-	if (Palettes::PromptForName(LOCTEXT("NewPaletteTitle", "New Palette"), DefaultName, Name))
+	TArray<FNavigableContentViewSearchPill> Pills = MakeSavedSearchPills(*Search, /*bOnlyActive*/ true);
+	FString DefaultName = Text;
+	if (DefaultName.IsEmpty())
 	{
-		Palettes::CreatePalette(FavoritesSourceName, Name, MoveTemp(Queries), MoveTemp(Text), {});
+		DefaultName = !Pills.IsEmpty() ? Search->MakeSearchPillName(Pills[0].Queries) : (!Queries.IsEmpty() ? Queries.Last() : FString());
+	}
+	FString Name;
+	if (Palettes::PromptForName(LOCTEXT("NewPaletteTitle", "New Palette"), FText::FromString(DefaultName), Name))
+	{
+		Palettes::CreatePalette(FavoritesSourceName, Name, MoveTemp(Queries), MoveTemp(Text), {}, MoveTemp(Pills));
 	}
 }
 
@@ -3659,7 +3719,8 @@ TSharedRef<SWidget> SNavigableContentView::MakeSearchButtons()
 			{
 				const bool bShows = IsSearchPalette()
 					|| (Hierarchy.IsSet() && !IsPalette()
-						&& (!Search->GetFilteringSearchText().IsEmpty() || !Search->GetActiveSearchBadgeQueries().IsEmpty()));
+						&& (!Search->GetFilteringSearchText().IsEmpty() || !Search->GetActiveSearchBadgeQueries().IsEmpty()
+							|| !Search->GetActiveSearchPillKeys().IsEmpty()));
 				return bShows ? EVisibility::Visible : EVisibility::Collapsed;
 			})
 			// A search with nothing in it lists picked items, so it is not saved

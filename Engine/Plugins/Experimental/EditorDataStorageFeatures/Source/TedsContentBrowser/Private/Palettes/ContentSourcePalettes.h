@@ -17,6 +17,7 @@
 #include "UObject/Object.h"
 #include "UObject/ObjectMacros.h"
 #include "UObject/ObjectPtr.h"
+#include "Widgets/NavigableContentViewSettings.h"
 
 #include "ContentSourcePalettes.generated.h"
 
@@ -46,6 +47,10 @@ struct FContentSourcePalette
 
 	UPROPERTY()
 	FString SearchText;
+
+	/** The pills of the saved search, with their on or off state */
+	UPROPERTY()
+	TArray<FNavigableContentViewSearchPill> SearchPills;
 
 	/** The picked items, as MakeItemPathKey keys, in the user's order. A palette with picked items, or with no search, lists them and ignores its search */
 	UPROPERTY()
@@ -116,6 +121,7 @@ namespace TedsContentBrowser::Private::Palettes
 		EPaletteKind Kind = EPaletteKind::Custom;
 		TArray<FString> SearchQueries;
 		FString SearchText;
+		TArray<FNavigableContentViewSearchPill> SearchPills;
 		// The listed path keys, in order, for Recent and a palette of picked items, which ignores its search. Unset for a search
 		TOptional<TArray<FString>> PathKeys;
 	};
@@ -179,11 +185,12 @@ namespace TedsContentBrowser::Private::Palettes
 		// The text which filters, which Save keeps, and the text of the box, with an unfinished query
 		FString SearchText;
 		FString EditedText;
+		TArray<FNavigableContentViewSearchPill> SearchPills;
 	};
 	const FUnsavedPaletteSearch* FindUnsavedSearch(FName PaletteId);
 	/** Sets the unsaved search of the palette, or clears it when unset */
 	void SetUnsavedSearch(FName PaletteId, TOptional<FUnsavedPaletteSearch> Search);
-	/** Whether the unsaved search of the palette can be saved: one with no badge on and no text would list picked items */
+	/** Whether the unsaved search of the palette can be saved: one with no badge or pill on and no text would list picked items */
 	bool CanSaveUnsavedSearch(FName PaletteId);
 	/** Makes the unsaved search of the palette its saved search */
 	void SaveUnsavedSearch(FName PaletteId);
@@ -200,7 +207,8 @@ namespace TedsContentBrowser::Private::Palettes
 	void SyncWithSettings();
 
 	/** Adds a palette after the others, and returns its id */
-	FName CreatePalette(FName BaseSource, const FString& DisplayName, TArray<FString> SearchQueries, FString SearchText, TArray<FString> PathKeys);
+	FName CreatePalette(FName BaseSource, const FString& DisplayName, TArray<FString> SearchQueries, FString SearchText, TArray<FString> PathKeys,
+		TArray<FNavigableContentViewSearchPill> SearchPills = {});
 
 	/** The custom palettes of BaseSource which list picked items only, which "Add to Palette" offers */
 	TArray<FContentSourcePalette> GetPickedPalettes(FName BaseSource);
@@ -221,6 +229,9 @@ namespace TedsContentBrowser::Private::Palettes
 
 	/** Moves the picked and recent items at OldPathKey, or below it for a folder key, to NewPathKey, as RenameFavorites */
 	void RenamePathKeys(FName BaseSource, FStringView OldPathKey, FStringView NewPathKey);
+
+	/** Returns true for a query of the "path" key, such as "path:/Game" or "not(path:/Game)", which a palette keeps as a badge, not in a pill */
+	bool IsPathQuery(FStringView Query);
 
 	/** Asks the user for a name in a modal window. Returns false on cancel */
 	bool PromptForName(const FText& Title, const FText& InitialName, FString& OutName);

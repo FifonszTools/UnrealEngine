@@ -40,6 +40,11 @@ struct FNavigableContentViewSearchPill
 
 	UPROPERTY()
 	bool bIsActive = false;
+
+	bool operator==(const FNavigableContentViewSearchPill& Other) const
+	{
+		return bIsActive == Other.bIsActive && Queries == Other.Queries;
+	}
 };
 
 /** The saved settings of one SNavigableContentView */

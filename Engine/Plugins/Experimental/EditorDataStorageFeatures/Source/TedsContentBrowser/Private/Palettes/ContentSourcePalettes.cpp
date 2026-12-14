@@ -95,7 +95,7 @@ namespace TedsContentBrowser::Private::Palettes
 		/** Whether the palette lists its picked items, which an emptied palette of picked items still does */
 		bool ListsPickedItems(const FContentSourcePalette& Palette)
 		{
-			return !Palette.PathKeys.IsEmpty() || (Palette.SearchQueries.IsEmpty() && Palette.SearchText.IsEmpty());
+			return !Palette.PathKeys.IsEmpty() || (Palette.SearchQueries.IsEmpty() && Palette.SearchText.IsEmpty() && Palette.SearchPills.IsEmpty());
 		}
 
 		FContentSourcePalette* FindMutablePalette(FName PaletteId)
@@ -202,9 +202,21 @@ namespace TedsContentBrowser::Private::Palettes
 				{
 					Default.Palette.Icon = FName(*Icon);
 				}
-				if (FParse::Value(*Entry, TEXT("Search="), Search))
+				// The paths of Search are badges, as they tell where to look, and its other queries make one pill, turned on
+				TArray<FString> Queries = FParse::Value(*Entry, TEXT("Search="), Search) ? SplitQueries(Search) : TArray<FString>();
+				for (int32 Index = Queries.Num() - 1; Index >= 0; --Index)
 				{
-					Default.Palette.SearchQueries = SplitQueries(Search);
+					if (IsPathQuery(Queries[Index]))
+					{
+						Default.Palette.SearchQueries.Insert(Queries[Index], 0);
+						Queries.RemoveAt(Index);
+					}
+				}
+				if (!Queries.IsEmpty())
+				{
+					FNavigableContentViewSearchPill& Pill = Default.Palette.SearchPills.AddDefaulted_GetRef();
+					Pill.Queries = MoveTemp(Queries);
+					Pill.bIsActive = true;
 				}
 				if (FParse::Value(*Entry, TEXT("Items="), Items))
 				{
@@ -237,12 +249,14 @@ namespace TedsContentBrowser::Private::Palettes
 				{
 					// An unchanged default follows its config, such as a new label
 					if (!Seeded->bEdited && (Seeded->DisplayName != Default.Palette.DisplayName || Seeded->Icon != Default.Palette.Icon
-						|| Seeded->SearchQueries != Default.Palette.SearchQueries || Seeded->SearchText != Default.Palette.SearchText))
+						|| Seeded->SearchQueries != Default.Palette.SearchQueries || Seeded->SearchText != Default.Palette.SearchText
+						|| Seeded->SearchPills != Default.Palette.SearchPills))
 					{
 						Seeded->DisplayName = Default.Palette.DisplayName;
 						Seeded->Icon = Default.Palette.Icon;
 						Seeded->SearchQueries = Default.Palette.SearchQueries;
 						Seeded->SearchText = Default.Palette.SearchText;
+						Seeded->SearchPills = Default.Palette.SearchPills;
 						bIsChanged = true;
 					}
 				}
@@ -765,7 +779,8 @@ namespace TedsContentBrowser::Private::Palettes
 		{
 			return {};
 		}
-		FPaletteContents Contents{ .Kind = EPaletteKind::Custom, .SearchQueries = Palette->SearchQueries, .SearchText = Palette->SearchText };
+		FPaletteContents Contents{ .Kind = EPaletteKind::Custom, .SearchQueries = Palette->SearchQueries, .SearchText = Palette->SearchText,
+			.SearchPills = Palette->SearchPills };
 		if (Local::ListsPickedItems(*Palette))
 		{
 			Contents.PathKeys = Palette->PathKeys;
@@ -799,10 +814,9 @@ namespace TedsContentBrowser::Private::Palettes
 	{
 		// A palette with no search lists picked items, so an emptied search is not saved
 		const FUnsavedPaletteSearch* Search = FindUnsavedSearch(PaletteId);
-		return Search && (!Search->SearchText.IsEmpty() || Search->SearchQueries.ContainsByPredicate([Search](const FString& Query)
-		{
-			return !Search->InactiveSearchQueries.Contains(Query);
-		}));
+		return Search && (!Search->SearchText.IsEmpty()
+			|| Search->SearchQueries.ContainsByPredicate([Search](const FString& Query) { return !Search->InactiveSearchQueries.Contains(Query); })
+			|| Search->SearchPills.ContainsByPredicate([](const FNavigableContentViewSearchPill& Pill) { return Pill.bIsActive; }));
 	}
 
 	void SaveUnsavedSearch(FName PaletteId)
@@ -817,6 +831,8 @@ namespace TedsContentBrowser::Private::Palettes
 			Search.SearchQueries.RemoveAll([&Search](const FString& Query) { return Search.InactiveSearchQueries.Contains(Query); });
 			Palette->SearchQueries = MoveTemp(Search.SearchQueries);
 			Palette->SearchText = MoveTemp(Search.SearchText);
+			// The pills keep their state, as the user turns them on and off
+			Palette->SearchPills = MoveTemp(Search.SearchPills);
 			Palette->bEdited = true;
 			Local::SaveSettings();
 		}
@@ -858,7 +874,19 @@ namespace TedsContentBrowser::Private::Palettes
 		Local::SyncRegistrations();
 	}
 
-	FName CreatePalette(FName BaseSource, const FString& DisplayName, TArray<FString> SearchQueries, FString SearchText, TArray<FString> PathKeys)
+	bool IsPathQuery(FStringView Query)
+	{
+		Query.RemovePrefix(Query.StartsWith(TEXTVIEW("not("), ESearchCase::IgnoreCase) ? 4 : 0);
+		int32 KeyLen = 0;
+		while (KeyLen < Query.Len() && Query[KeyLen] != TEXT(':') && Query[KeyLen] != TEXT('=') && Query[KeyLen] != TEXT('!'))
+		{
+			++KeyLen;
+		}
+		return KeyLen < Query.Len() && Query.Left(KeyLen).Equals(TEXTVIEW("path"), ESearchCase::IgnoreCase);
+	}
+
+	FName CreatePalette(FName BaseSource, const FString& DisplayName, TArray<FString> SearchQueries, FString SearchText, TArray<FString> PathKeys,
+		TArray<FNavigableContentViewSearchPill> SearchPills)
 	{
 		const FName Id(*FString::Printf(TEXT("User_%s"), *FGuid::NewGuid().ToString(EGuidFormats::Short)));
 		UContentSourcePaletteSettings::Get()->Palettes.Add({
@@ -867,6 +895,7 @@ namespace TedsContentBrowser::Private::Palettes
 			.BaseSource = BaseSource,
 			.SearchQueries = MoveTemp(SearchQueries),
 			.SearchText = MoveTemp(SearchText),
+			.SearchPills = MoveTemp(SearchPills),
 			.PathKeys = MoveTemp(PathKeys) });
 		Local::SaveSettings();
 		Local::SyncRegistrations();
