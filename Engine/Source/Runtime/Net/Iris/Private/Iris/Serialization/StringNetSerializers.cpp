@@ -8,6 +8,12 @@
 #include "Iris/Serialization/NetBitStreamUtil.h"
 #include "Iris/Serialization/NetBitStreamWriter.h"
 #include "Iris/Core/BitTwiddling.h"
+#include "Iris/Core/IrisLog.h"
+#include "Iris/Serialization/InternalNetSerializers.h"
+#include "VerseVM/VVMNativeString.h"
+#include "Containers/AnsiString.h"
+#include "Containers/ArrayView.h"
+#include "Containers/Utf8String.h"
 #include "Containers/StringConv.h"
 #include "GenericPlatform/GenericPlatformMemory.h"
 #include "Iris/ReplicationSystem/NameTokenStore.h"
@@ -101,6 +107,114 @@ struct FStringNetSerializer : public Private::FStringNetSerializerBase
 };
 UE_NET_IMPLEMENT_SERIALIZER_INTERNAL(FStringNetSerializer);
 const FStringNetSerializer::ConfigType FStringNetSerializer::DefaultConfig;
+
+static void SetStringBytes(FUtf8String& Target, TConstArrayView<uint8> Bytes)
+{
+	Target = FUtf8String::ConstructFromPtrSize(reinterpret_cast<const UTF8CHAR*>(Bytes.GetData()), Bytes.Num());
+}
+
+static void SetStringBytes(FAnsiString& Target, TConstArrayView<uint8> Bytes)
+{
+	Target = FAnsiString::ConstructFromPtrSize(reinterpret_cast<const ANSICHAR*>(Bytes.GetData()), Bytes.Num());
+}
+
+static void SetStringBytes(Verse::FNativeString& Target, TConstArrayView<uint8> Bytes)
+{
+	Target = Verse::FNativeString(FUtf8String::ConstructFromPtrSize(reinterpret_cast<const UTF8CHAR*>(Bytes.GetData()), Bytes.Num()));
+}
+
+/**
+ * Shared implementation for strings of one-byte characters, replicated byte for byte.
+ * DerivedType provides Version, ConfigType, DefaultConfig and LogName.
+ */
+template<typename DerivedType, typename StringType>
+struct TByteStringNetSerializer : public Private::FByteStringNetSerializerBase
+{
+	static_assert(sizeof(typename StringType::ElementType) == 1U, "Byte string serializers only support one-byte characters.");
+
+	// Traits
+	// Change detection must use the byte compare in IsEqual: FUtf8String and FAnsiString compare without case in FProperty::Identical.
+	static constexpr bool bUseSerializerIsEqual = true;
+
+	typedef StringType SourceType;
+
+	static void Quantize(FNetSerializationContext& Context, const FNetQuantizeArgs& Args)
+	{
+		const SourceType& Source = *reinterpret_cast<const SourceType*>(Args.Source);
+		FByteStringNetSerializerBase::Quantize(Context, Args, GetStringBytes(Source), DerivedType::LogName);
+	}
+
+	static void Dequantize(FNetSerializationContext& Context, const FNetDequantizeArgs& Args)
+	{
+		SourceType& Target = *reinterpret_cast<SourceType*>(Args.Target);
+		SetStringBytes(Target, GetQuantizedBytes(Args));
+	}
+
+	static bool IsEqual(FNetSerializationContext& Context, const FNetIsEqualArgs& Args)
+	{
+		if (Args.bStateIsQuantized)
+		{
+			return IsQuantizedEqual(Context, Args);
+		}
+
+		// Byte compare, so case and embedded nulls count.
+		const TConstArrayView<uint8> Bytes0 = GetStringBytes(*reinterpret_cast<const SourceType*>(Args.Source0));
+		const TConstArrayView<uint8> Bytes1 = GetStringBytes(*reinterpret_cast<const SourceType*>(Args.Source1));
+		return (Bytes0.Num() == Bytes1.Num()) && (FMemory::Memcmp(Bytes0.GetData(), Bytes1.GetData(), Bytes0.Num()) == 0);
+	}
+
+	static bool Validate(FNetSerializationContext& Context, const FNetValidateArgs& Args)
+	{
+		const SourceType& Source = *reinterpret_cast<const SourceType*>(Args.Source);
+		return FByteStringNetSerializerBase::Validate(GetStringBytes(Source));
+	}
+
+private:
+	static TConstArrayView<uint8> GetStringBytes(const SourceType& Source)
+	{
+		return TConstArrayView<uint8>(reinterpret_cast<const uint8*>(GetData(Source)), Source.Len());
+	}
+};
+
+struct FUtf8StringNetSerializer : public TByteStringNetSerializer<FUtf8StringNetSerializer, FUtf8String>
+{
+	static const uint32 Version = 0;
+
+	typedef FUtf8StringNetSerializerConfig ConfigType;
+
+	static const ConfigType DefaultConfig;
+
+	static constexpr const char* LogName = "FUtf8StringNetSerializer";
+};
+UE_NET_IMPLEMENT_SERIALIZER_INTERNAL(FUtf8StringNetSerializer);
+const FUtf8StringNetSerializer::ConfigType FUtf8StringNetSerializer::DefaultConfig;
+
+struct FAnsiStringNetSerializer : public TByteStringNetSerializer<FAnsiStringNetSerializer, FAnsiString>
+{
+	static const uint32 Version = 0;
+
+	typedef FAnsiStringNetSerializerConfig ConfigType;
+
+	static const ConfigType DefaultConfig;
+
+	static constexpr const char* LogName = "FAnsiStringNetSerializer";
+};
+UE_NET_IMPLEMENT_SERIALIZER_INTERNAL(FAnsiStringNetSerializer);
+const FAnsiStringNetSerializer::ConfigType FAnsiStringNetSerializer::DefaultConfig;
+
+/** Verse strings hold UTF-8, so they share the FUtf8String format. */
+struct FVerseStringNetSerializer : public TByteStringNetSerializer<FVerseStringNetSerializer, Verse::FNativeString>
+{
+	static const uint32 Version = 0;
+
+	typedef FVerseStringNetSerializerConfig ConfigType;
+
+	static const ConfigType DefaultConfig;
+
+	static constexpr const char* LogName = "FVerseStringNetSerializer";
+};
+UE_NET_IMPLEMENT_SERIALIZER_INTERNAL(FVerseStringNetSerializer);
+const FVerseStringNetSerializer::ConfigType FVerseStringNetSerializer::DefaultConfig;
 
 // FNameNetSerializer
 void FNameNetSerializer::Serialize(FNetSerializationContext& Context, const FNetSerializeArgs& Args)

@@ -10,7 +10,12 @@
 #include "Iris/Serialization/RemoteObjectReferenceNetSerializer.h"
 #include "Iris/Serialization/RemoteServerIdNetSerializer.h"
 #include "Iris/Serialization/RemoteObjectIdNetSerializer.h"
+#include "Iris/Core/IrisLog.h"
+#include "UObject/AnsiStrProperty.h"
 #include "UObject/TextProperty.h"
+#include "UObject/Utf8StrProperty.h"
+#include "UObject/VerseStringProperty.h"
+#include "HAL/IConsoleManager.h"
 
 namespace UE::Net::Private
 {
@@ -174,6 +179,27 @@ UE_NET_IMPLEMENT_SIMPLE_NETSERIALIZER_INFO(FStrProperty, FStringNetSerializer);
 //UE_NET_IMPLEMENT_SIMPLE_NETSERIALIZER_INFO(FNameProperty, FNameNetSerializer);
 // Use NetTokens instead of strings when serializing FNames
 UE_NET_IMPLEMENT_SIMPLE_NETSERIALIZER_INFO(FNameProperty, FNameAsNetTokenNetSerializer);
+UE_NET_IMPLEMENT_SIMPLE_NETSERIALIZER_INFO(FUtf8StrProperty, FUtf8StringNetSerializer);
+UE_NET_IMPLEMENT_SIMPLE_NETSERIALIZER_INFO(FAnsiStrProperty, FAnsiStringNetSerializer);
+
+static bool bUseNativeVerseStringNetSerializer = true;
+static FAutoConsoleVariableRef CVarUseNativeVerseStringNetSerializer(
+	TEXT("net.Iris.UseNativeVerseStringNetSerializer"),
+	bUseNativeVerseStringNetSerializer,
+	TEXT("When true, Verse strings replicate with FVerseStringNetSerializer. When false, they use the last resort property serializer. Read when a replication state descriptor is built, so a change, a hotfix included, applies to descriptors built after it. Use the same value on server and clients."),
+	FConsoleVariableDelegate::CreateLambda([](IConsoleVariable* Variable)
+	{
+		// Compare this line across the logs of a server and its clients: they must agree.
+		UE_LOGF(LogIris, Display, "net.Iris.UseNativeVerseStringNetSerializer is %s: Verse string properties in descriptors built from now on replicate with %s.", Variable->GetBool() ? "true" : "false", Variable->GetBool() ? "FVerseStringNetSerializer" : "FLastResortPropertyNetSerializer");
+	}));
+
+/** Verse strings fall back to the last resort serializer when net.Iris.UseNativeVerseStringNetSerializer is false. */
+struct FVerseStringPropertyNetSerializerInfo : public TSimplePropertyNetSerializerInfo<FVerseStringProperty>
+{
+	FVerseStringPropertyNetSerializerInfo() : TSimplePropertyNetSerializerInfo<FVerseStringProperty>(UE_NET_GET_SERIALIZER(FVerseStringNetSerializer)) {}
+	virtual bool IsSupported(const FProperty* Property) const override { return bUseNativeVerseStringNetSerializer; }
+};
+UE_NET_IMPLEMENT_NETSERIALIZER_INFO(FVerseStringPropertyNetSerializerInfo);
 
 // Named structs with specific serializers
 static const FName PropertyNetSerializerRegistry_NAME_Guid("Guid");
@@ -331,6 +357,10 @@ void RegisterDefaultPropertyNetSerializerInfos()
 	// String types
 	UE_NET_REGISTER_NETSERIALIZER_INFO(FNameProperty);
 	UE_NET_REGISTER_NETSERIALIZER_INFO(FStrProperty);
+	UE_NET_REGISTER_NETSERIALIZER_INFO(FUtf8StrProperty);
+	UE_NET_REGISTER_NETSERIALIZER_INFO(FAnsiStrProperty);
+	UE_NET_REGISTER_NETSERIALIZER_INFO(FVerseStringPropertyNetSerializerInfo);
+	UE_CLOGF(!bUseNativeVerseStringNetSerializer, LogIris, Display, "net.Iris.UseNativeVerseStringNetSerializer is false at registration: Verse string properties replicate with FLastResortPropertyNetSerializer.");
 
 	// FTextProperty is using a special variant of LastResortNetSerializer that does not serialize defaultstatehash.
 	UE_NET_REGISTER_NETSERIALIZER_INFO(FTextPropertyNetSerializerInfo);

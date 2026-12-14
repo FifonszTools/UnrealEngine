@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "StringNetSerializerUtils.h"
+#include "Iris/Core/IrisLog.h"
 #include "Iris/Serialization/NetBitStreamReader.h"
 #include "Iris/Serialization/NetBitStreamUtil.h"
 #include "Iris/Serialization/NetBitStreamWriter.h"
@@ -49,8 +50,8 @@ void FStringNetSerializerBase::Deserialize(FNetSerializationContext& Context, co
 	FNetBitStreamReader* Reader = Context.GetBitStreamReader();
 	const bool bIsEncoded = Reader->ReadBool();
 	const uint32 NewElementCount = ReadPackedUint32(Reader);
-	// Reject 65535 too: AdjustArraySize() adds the terminator and narrows to uint16, so it would wrap to 0 and free the storage.
-	if ((NewElementCount >= 65535U) | (bIsEncoded & (NewElementCount == 0)))
+	// Reject MaxStringBytes too: AdjustArraySize() adds the terminator and narrows to uint16, so it would wrap to 0 and free the storage.
+	if ((NewElementCount >= MaxStringBytes) | (bIsEncoded & (NewElementCount == 0)))
 	{
 		Context.SetError(GNetError_ArraySizeTooLarge);
 		return;
@@ -100,7 +101,7 @@ void FStringNetSerializerBase::Quantize(FNetSerializationContext& Context, const
 	if (bIsEncoded)
 	{
 		const uint32 StringLength = Source.Len() + 1U;
-		constexpr uint32 MaxStringLength = 65535U/3U;
+		constexpr uint32 MaxStringLength = MaxStringBytes/3U;
 		if (StringLength > MaxStringLength)
 		{
 			Context.SetError(GNetError_ArraySizeTooLarge);
@@ -117,7 +118,7 @@ void FStringNetSerializerBase::Quantize(FNetSerializationContext& Context, const
 	else
 	{
 		const uint32 StringLength = Source.Len();
-		if (StringLength + 1U > 65535U)
+		if (StringLength + 1U > MaxStringBytes)
 		{
 			Context.SetError(GNetError_ArraySizeTooLarge);
 			return;
@@ -182,13 +183,128 @@ bool FStringNetSerializerBase::IsQuantizedEqual(FNetSerializationContext&, const
 
 bool FStringNetSerializerBase::Validate(FNetSerializationContext&, const FNetValidateArgs&, const FString& Source)
 {
-	// Validate length of string. Current limit is 65535 bytes for the encoded string.
-	if (FStringNetSerializerUtils::TStringCodec<TCHAR>::GetSafeEncodedBufferLength(Source.Len() + 1U) > 65535U)
+	if (FStringNetSerializerUtils::TStringCodec<TCHAR>::GetSafeEncodedBufferLength(Source.Len() + 1U) > MaxStringBytes)
 	{
 		return false;
 	}
 
 	return true;
+}
+
+void FByteStringNetSerializerBase::Serialize(FNetSerializationContext& Context, const FNetSerializeArgs& Args)
+{
+	const QuantizedType& Value = *reinterpret_cast<const QuantizedType*>(Args.Source);
+
+	FNetBitStreamWriter* Writer = Context.GetBitStreamWriter();
+	Writer->WriteBits(Value.bIsEightBit, 1U);
+	const uint32 ByteCount = (Value.ElementCount > 0 ? Value.ElementCount - 1U : 0U);
+	WritePackedUint32(Writer, ByteCount);
+	if (ByteCount > 0)
+	{
+		if (Value.bIsEightBit)
+		{
+			Writer->WriteBitStream(static_cast<uint32*>(Value.ElementStorage), 0U, ByteCount * 8U);
+		}
+		else
+		{
+			WriteAsciiChars(Writer, static_cast<const uint8*>(Value.ElementStorage), ByteCount);
+		}
+	}
+}
+
+void FByteStringNetSerializerBase::Deserialize(FNetSerializationContext& Context, const FNetDeserializeArgs& Args)
+{
+	QuantizedType& Target = *reinterpret_cast<QuantizedType*>(Args.Target);
+
+	FNetBitStreamReader* Reader = Context.GetBitStreamReader();
+	const bool bIsEightBit = Reader->ReadBool();
+	const uint32 ByteCount = ReadPackedUint32(Reader);
+	if ((ByteCount >= MaxStringBytes) | (bIsEightBit & (ByteCount == 0)))
+	{
+		Context.SetError(GNetError_ArraySizeTooLarge);
+		return;
+	}
+
+	Target.bIsEightBit = bIsEightBit;
+	FStringNetSerializerUtils::AdjustArraySize<QuantizedType, uint8>(Context, Target, static_cast<uint16>(ByteCount > 0 ? ByteCount + 1U : 0U));
+	if (ByteCount > 0)
+	{
+		uint8* TargetBytes = static_cast<uint8*>(Target.ElementStorage);
+		if (bIsEightBit)
+		{
+			Reader->ReadBitStream(static_cast<uint32*>(Target.ElementStorage), ByteCount * 8U);
+		}
+		else
+		{
+			ReadAsciiChars(Reader, TargetBytes, ByteCount);
+		}
+		TargetBytes[ByteCount] = 0;
+	}
+}
+
+void FByteStringNetSerializerBase::CloneDynamicState(FNetSerializationContext& Context, const FNetCloneDynamicStateArgs& Args)
+{
+	QuantizedType& Target = *reinterpret_cast<QuantizedType*>(Args.Target);
+	const QuantizedType& Source = *reinterpret_cast<const QuantizedType*>(Args.Source);
+	FStringNetSerializerUtils::CloneDynamicState<QuantizedType, uint8>(Context, Target, Source);
+}
+
+void FByteStringNetSerializerBase::FreeDynamicState(FNetSerializationContext& Context, const FNetFreeDynamicStateArgs& Args)
+{
+	QuantizedType& Value = *reinterpret_cast<QuantizedType*>(Args.Source);
+	FStringNetSerializerUtils::FreeDynamicState<QuantizedType, uint8>(Context, Value);
+}
+
+void FByteStringNetSerializerBase::Quantize(FNetSerializationContext& Context, const FNetQuantizeArgs& Args, TConstArrayView<uint8> Source, const char* SerializerName)
+{
+	QuantizedType& Target = *reinterpret_cast<QuantizedType*>(Args.Target);
+
+	// Decided from the source alone, so every over-limit string warns even when the context already holds an error.
+	const uint32 ByteCount = static_cast<uint32>(Source.Num());
+	if (ByteCount + 1U > MaxStringBytes)
+	{
+		UE_LOGF(LogIris, Warning, "%s: a string of %u bytes is too large to replicate and is not sent. The limit is %u bytes.", SerializerName, ByteCount, MaxStringBytes - 1U);
+		Context.SetError(GNetError_ArraySizeTooLarge);
+		return;
+	}
+
+	FStringNetSerializerUtils::AdjustArraySize<QuantizedType, uint8>(Context, Target, static_cast<uint16>(ByteCount > 0 ? ByteCount + 1U : 0U));
+
+	uint8 CombinedBits = 0;
+	if (ByteCount > 0)
+	{
+		uint8* TargetBytes = static_cast<uint8*>(Target.ElementStorage);
+		FMemory::Memcpy(TargetBytes, Source.GetData(), ByteCount);
+		TargetBytes[ByteCount] = 0;
+		for (const uint8 Byte : Source)
+		{
+			CombinedBits |= Byte;
+		}
+	}
+	Target.bIsEightBit = (CombinedBits & 0x80U) != 0;
+}
+
+bool FByteStringNetSerializerBase::IsQuantizedEqual(FNetSerializationContext&, const FNetIsEqualArgs& Args)
+{
+	const QuantizedType& Value0 = *reinterpret_cast<const QuantizedType*>(Args.Source0);
+	const QuantizedType& Value1 = *reinterpret_cast<const QuantizedType*>(Args.Source1);
+	if (Value0.ElementCount != Value1.ElementCount)
+	{
+		return false;
+	}
+
+	return FMemory::Memcmp(Value0.ElementStorage, Value1.ElementStorage, Value0.ElementCount) == 0;
+}
+
+TConstArrayView<uint8> FByteStringNetSerializerBase::GetQuantizedBytes(const FNetDequantizeArgs& Args)
+{
+	const QuantizedType& Source = *reinterpret_cast<const QuantizedType*>(Args.Source);
+	return TConstArrayView<uint8>(static_cast<const uint8*>(Source.ElementStorage), Source.ElementCount > 0 ? Source.ElementCount - 1 : 0);
+}
+
+bool FByteStringNetSerializerBase::Validate(TConstArrayView<uint8> Source)
+{
+	return static_cast<uint32>(Source.Num()) + 1U <= MaxStringBytes;
 }
 
 }

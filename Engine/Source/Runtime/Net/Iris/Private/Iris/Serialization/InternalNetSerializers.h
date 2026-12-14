@@ -163,6 +163,12 @@ struct FFieldPathNetSerializerSerializationHelper
 	TArray<FName> PropertyPath;
 };
 
+USTRUCT()
+struct FVerseStringNetSerializerConfig : public FNetSerializerConfig
+{
+	GENERATED_BODY()
+};
+
 namespace UE::Net
 {
 
@@ -172,6 +178,7 @@ UE_NET_DECLARE_SERIALIZER_INTERNAL(FArrayPropertyNetSerializer, IRISCORE_API);
 UE_NET_DECLARE_SERIALIZER_INTERNAL(FNetRoleNetSerializer, IRISCORE_API);
 UE_NET_DECLARE_SERIALIZER_INTERNAL(FFieldPathNetSerializer, IRISCORE_API);
 UE_NET_DECLARE_SERIALIZER_INTERNAL(FOptionalPropertyNetSerializer, IRISCORE_API);
+UE_NET_DECLARE_SERIALIZER_INTERNAL(FVerseStringNetSerializer, IRISCORE_API);
 
 IRISCORE_API bool InitBitfieldNetSerializerConfigFromProperty(FBitfieldNetSerializerConfig& OutConfig, const FBoolProperty* Bitfield);
 

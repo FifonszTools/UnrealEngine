@@ -5,6 +5,7 @@
 
 #include "Iris/Serialization/NetSerializationContext.h"
 #include "Iris/Serialization/InternalNetSerializationContext.h"
+#include "Containers/ArrayView.h"
 
 namespace UE::Net
 {
@@ -500,6 +501,9 @@ struct FStringNetSerializerBase
 	// Traits
 	static constexpr bool bHasDynamicState = true;
 
+	/** Most bytes the quantized state can hold, terminator included, as ElementCount is a uint16. */
+	static constexpr uint32 MaxStringBytes = 65535U;
+
 	// Types
 	struct FQuantizedType
 	{
@@ -527,6 +531,49 @@ protected:
 
 	static bool IsQuantizedEqual(FNetSerializationContext&, const FNetIsEqualArgs&);
 	static bool Validate(FNetSerializationContext&, const FNetValidateArgs&, const FString& Source);
+};
+
+/**
+ * Shared quantized state and wire format for strings of one-byte characters, such as FUtf8String, FAnsiString and Verse strings.
+ * Bytes arrive unchanged, with no text conversion or validation.
+ */
+struct FByteStringNetSerializerBase
+{
+	// Traits
+	static constexpr bool bHasDynamicState = true;
+
+	/** Most bytes the quantized state can hold, terminator included, as ElementCount is a uint16. */
+	static constexpr uint32 MaxStringBytes = 65535U;
+
+	// Types
+	struct FQuantizedType
+	{
+		// Whether a byte has the high bit set, so the string must be sent as 8-bit bytes instead of 7-bit characters
+		uint32 bIsEightBit : 1U;
+
+		// How many elements the current allocation can hold.
+		uint16 ElementCapacityCount;
+		// How many elements are valid
+		uint16 ElementCount;
+		void* ElementStorage;
+	};
+
+	typedef FQuantizedType QuantizedType;
+
+	static void Serialize(FNetSerializationContext&, const FNetSerializeArgs& Args);
+	static void Deserialize(FNetSerializationContext&, const FNetDeserializeArgs& Args);
+
+	static void CloneDynamicState(FNetSerializationContext&, const FNetCloneDynamicStateArgs&);
+	static void FreeDynamicState(FNetSerializationContext&, const FNetFreeDynamicStateArgs&);
+
+protected:
+	/** Over the limit it logs a warning naming SerializerName, sets an error and leaves the quantized state alone. */
+	static void Quantize(FNetSerializationContext&, const FNetQuantizeArgs&, TConstArrayView<uint8> Source, const char* SerializerName);
+	/** The quantized bytes, terminator excluded. */
+	static TConstArrayView<uint8> GetQuantizedBytes(const FNetDequantizeArgs&);
+
+	static bool IsQuantizedEqual(FNetSerializationContext&, const FNetIsEqualArgs&);
+	static bool Validate(TConstArrayView<uint8> Source);
 };
 
 }
