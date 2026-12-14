@@ -145,8 +145,8 @@ struct FAnalyticsEventAttribute;
 												such as build machines with unreliable internet it is possible that the process could recover in
 												which case setting this value might help. Zero or negative values will disable the system. 
 												Note: If many pulls are occurring at the same time on many threads a very short network outage might
-												spawn many errors in which case we try to group these errors into a single 'try' so 32 errors on 32
-												threads would not immediately blow past a retry count of 30 for example. [Default=20]
+												spawn many errors in which case one thread reports the error and waits while the others wait for it, and each
+												pull counts its own tries, so 32 errors on 32 threads would not immediately blow past a retry count of 30 for example. [Default=20]
  * UnattendedRetryTimer [int32]					If 'UnattendedRetryCount' is set to a positive value then this value sets how long (in seconds)
  *												the process should wait after a failure is encountered before retrying the pull. Depending on the
 												likely cause of the failure you may want to set this value to several minutes. [Default=60]
@@ -265,7 +265,7 @@ private:
 		AcceptFailedPayloads
 	};
 
-	ErrorHandlingResult OnPayloadPullError(const FPullRequestCollection& Requests, FStringView BackendErrors) const;
+	ErrorHandlingResult OnPayloadPullError(const FPullRequestCollection& Requests, FStringView BackendErrors, int32 FailedAttempts) const;
 	
 	bool ShouldVirtualizeAsset(const UObject* Owner) const;
 
@@ -401,9 +401,6 @@ private:
 
 	/** Our notification Event */
 	FOnNotification NotificationEvent;
-
-	/** Track how many times we've displayed a message about failed payload pulls since the last successful pull (only used in unattended mode)*/
-	mutable std::atomic<int32> UnattendedFailureMsgCount = 0;
 
 	// Members after this point at used for debugging operations only!
 

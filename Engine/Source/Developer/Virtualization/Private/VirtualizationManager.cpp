@@ -804,11 +804,6 @@ bool FVirtualizationManager::PullData(TArrayView<FPullRequest> Requests)
 		}
 	}
 
-	if (bSuccess)
-	{
-		UnattendedFailureMsgCount = 0;
-	}
-
 	return bSuccess;
 }
 
@@ -1949,6 +1944,7 @@ void FVirtualizationManager::PullDataFromAllBackends(TArrayView<FPullRequest> Re
 	}
 
 	FPullRequestCollection RequestsCollection(Requests);
+	int32 FailedAttempts = 0;
 	
 	while(true)
 	{
@@ -2006,13 +2002,14 @@ void FVirtualizationManager::PullDataFromAllBackends(TArrayView<FPullRequest> Re
 		{
 			return; // All payloads pulled
 		}
-		else if (OnPayloadPullError(RequestsCollection, BackendErrors) == ErrorHandlingResult::AcceptFailedPayloads)
+		else if (OnPayloadPullError(RequestsCollection, BackendErrors, FailedAttempts) == ErrorHandlingResult::AcceptFailedPayloads)
 		{
 			return; // Some payloads failed to pull but we will let the calling code deal with that.
 					// This path should only be taken if legacy error handling is enabled.
 		}
 
 		// The user opted to retry pulling the payloads that failed.
+		++FailedAttempts;
 	}
 }
 
@@ -2040,7 +2037,7 @@ void FVirtualizationManager::PullDataFromBackend(IVirtualizationBackend& Backend
 #endif //ENABLE_COOK_STATS
 }
 
-FVirtualizationManager::ErrorHandlingResult FVirtualizationManager::OnPayloadPullError(const FPullRequestCollection& Requests, FStringView BackendErrors) const
+FVirtualizationManager::ErrorHandlingResult FVirtualizationManager::OnPayloadPullError(const FPullRequestCollection& Requests, FStringView BackendErrors, int32 FailedAttempts) const
 {
 	if (bUseLegacyErrorHandling)
 	{
@@ -2104,7 +2101,7 @@ FVirtualizationManager::ErrorHandlingResult FVirtualizationManager::OnPayloadPul
 			const int32 RetryCount = bUnattendedProcess ? UnattendedRetryCount : UnattendedScriptRetryCount;
 			const int32 RetryTimer = bUnattendedProcess ? UnattendedRetryTimer : UnattendedScriptRetryTimer;
 
-			if (RetryCount <= 0 || UnattendedFailureMsgCount >= RetryCount)
+			if (RetryCount <= 0 || FailedAttempts >= RetryCount)
 			{
 				UE_LOGF(LogVirtualization, Error, "%ls", *Message.ToString());
 			}
@@ -2112,7 +2109,7 @@ FVirtualizationManager::ErrorHandlingResult FVirtualizationManager::OnPayloadPul
 			{
 				// Only log as a warning while we are retrying so that if we do recover out logging will
 				// not cause the running process to be considered a failure due to an error.
-				UE_LOGF(LogVirtualization, Warning, "Failed to pull from any backend on attempt (%d/%d)", UnattendedFailureMsgCount.load(), RetryCount);
+				UE_LOGF(LogVirtualization, Warning, "Failed to pull from any backend on attempt (%d/%d)", FailedAttempts, RetryCount);
 
 				Result = EAppReturnType::Yes; // Attempt to retry the failed pull
 
@@ -2121,8 +2118,6 @@ FVirtualizationManager::ErrorHandlingResult FVirtualizationManager::OnPayloadPul
 					UE_LOGF(LogVirtualization, Warning, "Waiting for %d seconds before trying to pull again...", RetryTimer);
 					FPlatformProcess::SleepNoStats(static_cast<float>(RetryTimer));
 				}
-
-				UnattendedFailureMsgCount++;
 			}
 		}
 

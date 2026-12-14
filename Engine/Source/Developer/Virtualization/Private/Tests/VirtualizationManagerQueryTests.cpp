@@ -3,12 +3,16 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Compression/CompressedBuffer.h"
+#include "CoreGlobals.h"
 #include "Features/IModularFeatures.h"
 #include "IO/IoHash.h"
+#include "Memory/SharedBuffer.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "Misc/ConfigCacheIni.h"
+#include "Templates/Function.h"
 #include "Virtualization/VirtualizationSystem.h"
 #include "IVirtualizationBackend.h"
 #include "VirtualizationManager.h"
@@ -25,6 +29,9 @@ struct FQueryBehaviour
 	TSet<FIoHash> Held;
 	bool bFailExists = false;
 	bool bFailConnect = false;
+	TMap<FIoHash, FCompressedBuffer> Payloads;
+	TMap<FIoHash, int32> PullFailuresLeft; // Pulls of a payload that fail before one succeeds
+	TFunction<void()> OnPullFailed;
 };
 
 TMap<FString, FQueryBehaviour>& BehaviourTable()
@@ -51,7 +58,39 @@ private:
 	}
 
 	virtual bool PushData(TArrayView<FPushRequest> Requests, EPushFlags Flags) override { return false; }
-	virtual bool PullData(TArrayView<FPullRequest> Requests, EPullFlags Flags, FText& OutErrors) override { return false; }
+	virtual bool PullData(TArrayView<FPullRequest> Requests, EPullFlags Flags, FText& OutErrors) override
+	{
+		FQueryBehaviour* Row = BehaviourTable().Find(GetConfigName());
+		if (!Row)
+		{
+			return false;
+		}
+
+		bool bFailed = false;
+		for (FPullRequest& Request : Requests)
+		{
+			int32* FailuresLeft = Row->PullFailuresLeft.Find(Request.GetIdentifier());
+			if (FailuresLeft && *FailuresLeft > 0)
+			{
+				--*FailuresLeft;
+				bFailed = true;
+			}
+			else if (const FCompressedBuffer* Payload = Row->Payloads.Find(Request.GetIdentifier()))
+			{
+				Request.SetPayload(*Payload);
+			}
+		}
+
+		if (bFailed)
+		{
+			OutErrors = INVTEXT("Simulated outage");
+			if (Row->OnPullFailed)
+			{
+				Row->OnPullFailed();
+			}
+		}
+		return !bFailed;
+	}
 
 	virtual bool DoesPayloadExist(const FIoHash& Id) override
 	{
@@ -137,14 +176,23 @@ FString MakeHierarchy(const TArray<FBackendRow>& Rows)
 	return Out + TEXT(")");
 }
 
-bool RunQueryCase(FAutomationTestBase& Test, const FQueryCase& Case)
+// A graph named on the command line replaces the graph of these tests, and the manager then stops the process.
+bool IsBackendGraphOnCommandLine(FAutomationTestBase& Test)
 {
-	// A graph named on the command line replaces the graph of this test, and the manager then stops the process.
 	FString CmdLineGraph;
 	if (FParse::Value(FCommandLine::Get(), TEXT("-VABackendGraph="), CmdLineGraph)
 		|| FParse::Value(FCommandLine::Get(), TEXT("-VA-BackendGraph="), CmdLineGraph))
 	{
 		Test.AddInfo(TEXT("A backend graph is set on the command line, skipping"));
+		return true;
+	}
+	return false;
+}
+
+bool RunQueryCase(FAutomationTestBase& Test, const FQueryCase& Case)
+{
+	if (IsBackendGraphOnCommandLine(Test))
+	{
 		return true;
 	}
 
@@ -305,6 +353,77 @@ QUERY_CASE(CacheHierarchyUnaffected)
 	Case.StorageType = EStorageType::Cache;
 	return Case;
 }
+
+// A pull that fails a few times then succeeds must log consecutive attempt numbers, even when another pull succeeds in between.
+bool RunPullRetryCase(FAutomationTestBase& Test, bool bOtherPullSucceedsBetweenAttempts)
+{
+	if (IsBackendGraphOnCommandLine(Test))
+	{
+		return true;
+	}
+
+	constexpr int32 FailedAttempts = 3;
+	constexpr int32 RetryCount = 5;
+
+	const FCompressedBuffer Retried = FCompressedBuffer::Compress(FSharedBuffer::Clone("retry-a", 7));
+	const FCompressedBuffer Other = FCompressedBuffer::Compress(FSharedBuffer::Clone("retry-b", 7));
+
+	FConfigFile ConfigFile;
+	ConfigFile.SetString(TEXT("Core.VirtualizationModule"), TEXT("BackendGraph"), TEXT("QueryTestGraph"));
+	// An unattended process and an interactive editor under FUnattendedScriptScope read different settings.
+	for (const TCHAR* Key : { TEXT("UnattendedRetryCount"), TEXT("UnattendedScriptRetryCount") })
+	{
+		ConfigFile.SetString(TEXT("Core.VirtualizationModule"), Key, *LexToString(RetryCount));
+	}
+	for (const TCHAR* Key : { TEXT("UnattendedRetryTimer"), TEXT("UnattendedScriptRetryTimer") })
+	{
+		ConfigFile.SetString(TEXT("Core.VirtualizationModule"), Key, TEXT("0"));
+	}
+	ConfigFile.SetString(TEXT("QueryTestGraph"), TEXT("PersistentStorageHierarchy"), TEXT("(Entry=Pull)"));
+	ConfigFile.SetString(TEXT("QueryTestGraph"), TEXT("Pull"), TEXT("(Type=QueryTestPullOnly)"));
+
+	TMap<FString, FQueryBehaviour>& Table = BehaviourTable();
+	Table.Reset();
+	FQueryBehaviour& Behaviour = Table.Add(TEXT("Pull"));
+	Behaviour.Payloads.Add(Retried.GetRawHash(), Retried);
+	Behaviour.Payloads.Add(Other.GetRawHash(), Other);
+	Behaviour.PullFailuresLeft.Add(Retried.GetRawHash(), FailedAttempts);
+
+	for (int32 Attempt = 0; Attempt < FailedAttempts; ++Attempt)
+	{
+		Test.AddExpectedMessagePlain(FString::Printf(TEXT("Failed to pull from any backend on attempt (%d/%d)"), Attempt, RetryCount),
+			ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+	}
+	Test.AddExpectedMessagePlain(TEXT("Failed to pull payload"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, FailedAttempts);
+
+	bool bPassed = false;
+	{
+		UE::FUnattendedScriptScope NoPrompt;
+
+		FVirtualizationManager Manager;
+		IVirtualizationSystem& System = Manager;
+		System.Initialize(FInitParams(TEXT("Test"), ConfigFile));
+
+		if (bOtherPullSucceedsBetweenAttempts)
+		{
+			Behaviour.OnPullFailed = [&System, OtherId = Other.GetRawHash()]() { System.PullData(OtherId); };
+		}
+
+		bPassed = Test.TestEqual(TEXT("Pulled payload"), System.PullData(Retried.GetRawHash()).GetRawHash(), Retried.GetRawHash());
+		Behaviour.OnPullFailed = nullptr;
+	}
+
+	Table.Reset();
+	return bPassed;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPullRetryOtherPullSucceedsTest, "System.Virtualization.Manager.PullRetry.OtherPullSucceeds",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPullRetryOtherPullSucceedsTest::RunTest(const FString& Parameters) { return RunPullRetryCase(*this, true); }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPullRetryUninterruptedTest, "System.Virtualization.Manager.PullRetry.Uninterrupted",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPullRetryUninterruptedTest::RunTest(const FString& Parameters) { return RunPullRetryCase(*this, false); }
 
 } // namespace
 
