@@ -3,6 +3,7 @@
 
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Runtime.ExceptionServices;
 using System.Text;
 using EpicGames.Core;
 using Microsoft.Extensions.Logging;
@@ -551,8 +552,22 @@ namespace UnrealBuildTool
 			public List<Project> AllProjects = [];
 		}
 
+		/// <summary>
+		/// The configurations of the build products of a C# project
+		/// </summary>
+		private static readonly UnrealTargetConfiguration[] s_csharpConfigurations = [UnrealTargetConfiguration.Debug, UnrealTargetConfiguration.Development];
+
 		private ProjectData GatherProjectData(List<ProjectFile> inProjects)
 		{
+			PrefetchCSharpProjectInfo(inProjects);
+
+			// The executables of the native entries are computed in parallel. The loop below takes them in entry order and rethrows a failure where the entry or target that caused it is reached.
+			List<ProjectTargetMatrixEntry> entries = [];
+			List<(int EntryCount, Exception? EnumerateException)> nativeTargets = CollectNativeEntries(inProjects, entries);
+			(FileReference? Value, Exception? Exception)[] executables = ComputeInSlots(entries, entry => CombinationFacts.Create(entry).GetExecutable(ExecutablePathPolicy.VSCode).File);
+			int nextTarget = 0;
+			int nextSlot = 0;
+
 			ProjectData projectData = new();
 
 			foreach (ProjectFile project in inProjects)
@@ -567,13 +582,18 @@ namespace UnrealBuildTool
 				{
 					foreach (ProjectTarget target in project.ProjectTargets.OfType<ProjectTarget>())
 					{
-						UnrealTargetConfiguration[] configs = (UnrealTargetConfiguration[])Enum.GetValues(typeof(UnrealTargetConfiguration));
-
 						ProjectData.Target newTarget = new(newProject, target.TargetRules ?? throw new BuildException("Target {0} has no rules", target.Name));
 
-						foreach (ProjectTargetMatrixEntry entry in ProjectTargetMatrix.Enumerate(ProjectTargetMatrixPolicy.VSCode(_hostPlatform), configs, SupportedPlatforms, [target]))
+						(int entryCount, Exception? enumerateException) = nativeTargets[nextTarget++];
+						for (int slot = nextSlot; slot < nextSlot + entryCount; slot++)
 						{
-							FileReference executable = CombinationFacts.Create(entry).GetExecutable(ExecutablePathPolicy.VSCode).File ?? throw new BuildException("Target {0} has no executable", target.Name);
+							ProjectTargetMatrixEntry entry = entries[slot];
+							(FileReference? file, Exception? exception) = executables[slot];
+							if (exception != null)
+							{
+								ExceptionDispatchInfo.Capture(exception).Throw();
+							}
+							FileReference executable = file ?? throw new BuildException("Target {0} has no executable", target.Name);
 							newTarget.BuildProducts.Add(new ProjectData.BuildProduct(executable)
 							{
 								Platform = entry.Platform,
@@ -582,6 +602,12 @@ namespace UnrealBuildTool
 								OutputType = ProjectData.EOutputType.Exe,
 								CSharpInfo = null
 							});
+						}
+						nextSlot += entryCount;
+
+						if (enumerateException != null)
+						{
+							ExceptionDispatchInfo.Capture(enumerateException).Throw();
 						}
 					}
 
@@ -595,9 +621,7 @@ namespace UnrealBuildTool
 
 					ProjectData.Target target = new(newProject, projectName, TargetType.Program);
 
-					UnrealTargetConfiguration[] configs = [UnrealTargetConfiguration.Debug, UnrealTargetConfiguration.Development];
-
-					foreach (UnrealTargetConfiguration config in configs)
+					foreach (UnrealTargetConfiguration config in s_csharpConfigurations)
 					{
 						IDotnetProjectInfo? info = vcSharpProject.GetProjectInfo(config)!;
 
@@ -650,6 +674,92 @@ namespace UnrealBuildTool
 			}
 
 			return projectData;
+		}
+
+		/// <summary>
+		/// Evaluates the C# project data of each configuration in <see cref="s_csharpConfigurations"/> for every distinct C# project in parallel, which fills the project info cache of each project
+		/// </summary>
+		/// <param name="inProjects">The projects, of which only the C# projects are read</param>
+		private static void PrefetchCSharpProjectInfo(List<ProjectFile> inProjects)
+		{
+			List<VCSharpProjectFile> csharpProjects = [.. inProjects.OfType<VCSharpProjectFile>().DistinctBy(x => x.ProjectFilePath)];
+			Parallel2.ForEach(csharpProjects, csharpProject =>
+			{
+				foreach (UnrealTargetConfiguration config in s_csharpConfigurations)
+				{
+					try
+					{
+						csharpProject.GetProjectInfo(config);
+					}
+					catch (Exception)
+					{
+						// The cache keeps no failed evaluation, so the next read of this configuration evaluates it again and throws there
+					}
+				}
+			});
+		}
+
+		/// <summary>
+		/// Collects the project target matrix entries of the targets of the native projects, in project and target order, up to the first target without rules or whose enumeration throws
+		/// </summary>
+		/// <param name="inProjects">The projects</param>
+		/// <param name="entries">Receives the entries of every collected target, in order</param>
+		/// <returns>For each collected target, the number of its entries and the exception that its enumeration threw, or null</returns>
+		private List<(int EntryCount, Exception? EnumerateException)> CollectNativeEntries(List<ProjectFile> inProjects, List<ProjectTargetMatrixEntry> entries)
+		{
+			List<(int EntryCount, Exception? EnumerateException)> nativeTargets = [];
+			UnrealTargetConfiguration[] configs = (UnrealTargetConfiguration[])Enum.GetValues(typeof(UnrealTargetConfiguration));
+			foreach (VSCodeProject project in inProjects.OfType<VSCodeProject>())
+			{
+				foreach (ProjectTarget target in project.ProjectTargets.OfType<ProjectTarget>())
+				{
+					if (target.TargetRules == null)
+					{
+						return nativeTargets;
+					}
+
+					int firstEntry = entries.Count;
+					try
+					{
+						foreach (ProjectTargetMatrixEntry entry in ProjectTargetMatrix.Enumerate(ProjectTargetMatrixPolicy.VSCode(_hostPlatform), configs, SupportedPlatforms, [target]))
+						{
+							entries.Add(entry);
+						}
+					}
+					catch (Exception ex)
+					{
+						nativeTargets.Add((entries.Count - firstEntry, ex));
+						return nativeTargets;
+					}
+					nativeTargets.Add((entries.Count - firstEntry, null));
+				}
+			}
+			return nativeTargets;
+		}
+
+		/// <summary>
+		/// Computes a result for every item in parallel
+		/// </summary>
+		/// <typeparam name="TItem">The type of an item</typeparam>
+		/// <typeparam name="TResult">The type of a result</typeparam>
+		/// <param name="items">The items</param>
+		/// <param name="compute">Computes the result of one item</param>
+		/// <returns>One slot per item, in item order, with the result of the item, or default and the exception that computing it threw</returns>
+		internal static (TResult? Value, Exception? Exception)[] ComputeInSlots<TItem, TResult>(IReadOnlyList<TItem> items, Func<TItem, TResult> compute)
+		{
+			(TResult? Value, Exception? Exception)[] slots = new (TResult?, Exception?)[items.Count];
+			Parallel2.For(0, items.Count, index =>
+			{
+				try
+				{
+					slots[index] = (compute(items[index]), null);
+				}
+				catch (Exception ex)
+				{
+					slots[index] = (default, ex);
+				}
+			});
+			return slots;
 		}
 
 		private void WriteCppPropertiesFile(DirectoryReference outputDirectory, ProjectData projects)
@@ -1582,7 +1692,7 @@ namespace UnrealBuildTool
 
 		private void WriteWorkspaceIgnoreFile(List<ProjectFile> projects)
 		{
-			List<string> pathsToExclude = [];
+			WorkspaceIgnorePaths ignorePaths = new();
 
 			foreach (ProjectFile project in projects)
 			{
@@ -1592,10 +1702,10 @@ namespace UnrealBuildTool
 					if (target.TargetFilePath != null)
 					{
 						DirectoryReference projDir = target.TargetFilePath.Directory.GetDirectoryName() == "Source" ? target.TargetFilePath.Directory.ParentDirectory! : target.TargetFilePath.Directory;
-						GetExcludePathsCPP(projDir, pathsToExclude);
+						ignorePaths.AddCppDirectory(projDir);
 
 						DirectoryReference pluginRootDir = DirectoryReference.Combine(projDir, "Plugins");
-						WriteWorkspaceIgnoreFileForPlugins(pluginRootDir, pathsToExclude);
+						ignorePaths.AddPluginDirectory(pluginRootDir);
 
 						foundTarget = true;
 					}
@@ -1603,7 +1713,7 @@ namespace UnrealBuildTool
 
 				if (!foundTarget)
 				{
-					GetExcludePathsCSharp(project.ProjectFilePath.Directory.ToString(), pathsToExclude);
+					ignorePaths.AddCSharpDirectory(project.ProjectFilePath.Directory);
 				}
 			}
 
@@ -1622,32 +1732,12 @@ namespace UnrealBuildTool
 					outFile.AppendLine(".vscode");
 				}
 
-				foreach (string pathToExclude in pathsToExclude)
+				foreach (string pathToExclude in ignorePaths.Paths)
 				{
 					outFile.AppendLine(pathToExclude.Replace('\\', '/').Replace(workspaceRootPath, "/", StringComparison.Ordinal));
 				}
 			}
 			FileReference.WriteAllText(FileReference.Combine(PrimaryProjectPath, ".ignore"), outFile.ToString());
-		}
-
-		private static void WriteWorkspaceIgnoreFileForPlugins(DirectoryReference pluginBaseDir, List<string> pathsToExclude)
-		{
-			if (DirectoryReference.Exists(pluginBaseDir))
-			{
-				foreach (DirectoryReference subDir in DirectoryReference.EnumerateDirectories(pluginBaseDir, "*", SearchOption.TopDirectoryOnly))
-				{
-					string[] upluginFiles = Directory.GetFiles(subDir.ToString(), "*.uplugin");
-					if (upluginFiles.Length == 1)
-					{
-						DirectoryReference pluginDir = subDir;
-						GetExcludePathsCPP(pluginDir, pathsToExclude);
-					}
-					else
-					{
-						WriteWorkspaceIgnoreFileForPlugins(subDir, pathsToExclude);
-					}
-				}
-			}
 		}
 
 		private void WriteWorkspaceFile(ProjectData projectData)
@@ -1758,36 +1848,95 @@ namespace UnrealBuildTool
 			workspaceFile.Write(FileReference.Combine(PrimaryProjectPath, PrimaryProjectName + ".code-workspace"));
 		}
 
-		private static void GetExcludePathsCPP(DirectoryReference baseDir, List<string> pathsToExclude)
+		/// <summary>
+		/// The paths that the .ignore file of the workspace excludes, in the order of their first occurrence, with each folder read once
+		/// </summary>
+		internal sealed class WorkspaceIgnorePaths
 		{
-			string[] dirAllowList = ["Binaries", "Build", "Config", "Plugins", "Source", "Private", "Public", "Internal", "Classes", "Resources", "Restricted"];
-			foreach (DirectoryReference subDir in DirectoryReference.EnumerateDirectories(baseDir, "*", SearchOption.TopDirectoryOnly))
+			/// <summary>
+			/// The names of the subfolders of a C++ project or plugin folder that are not excluded, compared ordinally
+			/// </summary>
+			public static IReadOnlyList<string> CppAllowedDirectoryNames { get; } = ["Binaries", "Build", "Config", "Plugins", "Source", "Private", "Public", "Internal", "Classes", "Resources", "Restricted"];
+
+			/// <summary>
+			/// The names of the subfolders of a C# project folder that are excluded
+			/// </summary>
+			public static IReadOnlyList<string> CSharpExcludedDirectoryNames { get; } = ["obj", "bin"];
+
+			/// <summary>
+			/// The paths to exclude, in the order of their first occurrence
+			/// </summary>
+			public IReadOnlyList<string> Paths => _paths;
+
+			private readonly List<string> _paths = [];
+			private readonly HashSet<string> _pathSet = [];
+
+			private readonly HashSet<string> _readCppDirectories = [];
+			private readonly HashSet<string> _readPluginDirectories = [];
+
+			/// <summary>
+			/// Adds every subfolder of a C++ project or plugin folder whose name is not in <see cref="CppAllowedDirectoryNames"/>, and does nothing for a folder that was read before
+			/// </summary>
+			/// <param name="baseDir">The project or plugin folder</param>
+			public void AddCppDirectory(DirectoryReference baseDir)
 			{
-				if (Array.Find(dirAllowList, dir => dir == subDir.GetDirectoryName()) == null)
+				if (!_readCppDirectories.Add(baseDir.FullName))
 				{
-					string newSubDir = subDir.ToString();
-					if (!pathsToExclude.Contains(newSubDir))
+					return;
+				}
+				foreach (DirectoryReference subDir in DirectoryReference.EnumerateDirectories(baseDir, "*", SearchOption.TopDirectoryOnly))
+				{
+					if (!CppAllowedDirectoryNames.Contains(subDir.GetDirectoryName(), StringComparer.Ordinal))
 					{
-						pathsToExclude.Add(newSubDir);
+						AddPath(subDir.ToString());
 					}
 				}
 			}
-		}
 
-		private static void GetExcludePathsCSharp(string baseDir, List<string> pathsToExclude)
-		{
-			string[] denyList =
-			[
-				"obj",
-				"bin"
-			];
-
-			foreach (string denyListDir in denyList)
+			/// <summary>
+			/// Walks a folder of plugins: a subfolder with exactly one .uplugin file is added as a C++ folder, and any other subfolder is walked the same way. Does nothing for a folder that does not exist or was walked before.
+			/// </summary>
+			/// <param name="pluginBaseDir">The folder of plugins</param>
+			public void AddPluginDirectory(DirectoryReference pluginBaseDir)
 			{
-				string excludePath = Path.Combine(baseDir, denyListDir);
-				if (!pathsToExclude.Contains(excludePath))
+				if (!_readPluginDirectories.Add(pluginBaseDir.FullName) || !DirectoryReference.Exists(pluginBaseDir))
 				{
-					pathsToExclude.Add(excludePath);
+					return;
+				}
+				foreach (DirectoryReference subDir in DirectoryReference.EnumerateDirectories(pluginBaseDir, "*", SearchOption.TopDirectoryOnly))
+				{
+					if (DirectoryReference.EnumerateFiles(subDir, "*.uplugin").Count() == 1)
+					{
+						AddCppDirectory(subDir);
+					}
+					else
+					{
+						AddPluginDirectory(subDir);
+					}
+				}
+			}
+
+			/// <summary>
+			/// Adds the subfolder of a C# project folder for each name in <see cref="CSharpExcludedDirectoryNames"/>, whether it exists or not
+			/// </summary>
+			/// <param name="baseDir">The project folder</param>
+			public void AddCSharpDirectory(DirectoryReference baseDir)
+			{
+				foreach (string name in CSharpExcludedDirectoryNames)
+				{
+					AddPath(DirectoryReference.Combine(baseDir, name).FullName);
+				}
+			}
+
+			/// <summary>
+			/// Adds a path unless it was added before
+			/// </summary>
+			/// <param name="path">The path</param>
+			private void AddPath(string path)
+			{
+				if (_pathSet.Add(path))
+				{
+					_paths.Add(path);
 				}
 			}
 		}

@@ -84,45 +84,53 @@ namespace UnrealBuildTool
 			return architecture == UnrealArch.Arm64 ? "a" : "x";
 		}
 
-		private static UnrealArchitectures? s_cachedActiveArchitectures = null;
-		private static FileReference? s_cachedActiveArchesProject = null;
+		private static readonly Dictionary<string, UnrealArchitectures> s_projectArchitectureCache = [];
 		private static UnrealArchitectures GetProjectArchitectures(FileReference? projectFile)
 		{
-			if (s_cachedActiveArchitectures == null || projectFile != s_cachedActiveArchesProject)
+			string key = projectFile?.FullName ?? String.Empty;
+			lock (s_projectArchitectureCache)
 			{
-				List<string> activeArches = [];
-				s_cachedActiveArchesProject = projectFile;
-
-				// look in ini settings for what platforms to compile for
-				ConfigHierarchy ini = ConfigCache.ReadHierarchy(ConfigHierarchyType.Engine, DirectoryReference.FromFile(projectFile), UnrealTargetPlatform.Android);
-				bool build;
-				bool unsupportedBinaryBuildArch = false;
-
-				if (ini.GetBool("/Script/AndroidRuntimeSettings.AndroidRuntimeSettings", "bBuildForArm64", out build) && build)
+				if (s_projectArchitectureCache.TryGetValue(key, out UnrealArchitectures? cachedArches))
 				{
-					activeArches.Add("arm64");
+					return cachedArches;
 				}
-				if (ini.GetBool("/Script/AndroidRuntimeSettings.AndroidRuntimeSettings", "bBuildForx8664", out build) && build)
-				{
-					activeArches.Add("x64");
-				}
-
-				// we expect one to be specified
-				if (activeArches.Count == 0)
-				{
-					if (unsupportedBinaryBuildArch)
-					{
-						throw new BuildException("Only architectures unsupported by binary-only engine selected.");
-					}
-					else
-					{
-						throw new BuildException("At least one architecture must be specified in Android project settings.");
-					}
-				}
-
-				s_cachedActiveArchitectures = new UnrealArchitectures(activeArches);
 			}
-			return s_cachedActiveArchitectures;
+
+			List<string> activeArches = [];
+
+			// look in ini settings for what platforms to compile for
+			ConfigHierarchy ini = ConfigCache.ReadHierarchy(ConfigHierarchyType.Engine, DirectoryReference.FromFile(projectFile), UnrealTargetPlatform.Android);
+			bool build;
+			bool unsupportedBinaryBuildArch = false;
+
+			if (ini.GetBool("/Script/AndroidRuntimeSettings.AndroidRuntimeSettings", "bBuildForArm64", out build) && build)
+			{
+				activeArches.Add("arm64");
+			}
+			if (ini.GetBool("/Script/AndroidRuntimeSettings.AndroidRuntimeSettings", "bBuildForx8664", out build) && build)
+			{
+				activeArches.Add("x64");
+			}
+
+			// we expect one to be specified
+			if (activeArches.Count == 0)
+			{
+				if (unsupportedBinaryBuildArch)
+				{
+					throw new BuildException("Only architectures unsupported by binary-only engine selected.");
+				}
+				else
+				{
+					throw new BuildException("At least one architecture must be specified in Android project settings.");
+				}
+			}
+
+			UnrealArchitectures result = new(activeArches);
+			lock (s_projectArchitectureCache)
+			{
+				s_projectArchitectureCache.TryAdd(key, result);
+			}
+			return result;
 		}
 	}
 
