@@ -283,8 +283,13 @@ public:
 
 	TArray<FSuspensionRaycastCacheFrame> SuspensionRaycastCache;
 
-	const FSuspensionRaycastCacheFrame* FindSuspensionRaycastCache(const int32 PhysicsFrame) const;
-	FSuspensionRaycastCacheFrame& AcquireSuspensionRaycastCache(const int32 PhysicsFrame);
+	/** The cache entry written on PhysicsFrame, or null if that frame has none. Physics thread only. */
+	UE_API const FSuspensionRaycastCacheFrame* FindSuspensionRaycastCache(const int32 PhysicsFrame) const;
+	/**
+	 * The slot for PhysicsFrame. If the slot holds another frame, it is retagged to PhysicsFrame and marked invalid.
+	 * Needs a cache with all its slots, which a non-null FindSuspensionRaycastCache result shows. Physics thread only.
+	 */
+	UE_API FSuspensionRaycastCacheFrame& AcquireSuspensionRaycastCache(const int32 PhysicsFrame);
 	void InvalidateSuspensionRaycastCache();
 
 	/**
