@@ -790,6 +790,15 @@ public:
 	 * @returns The read only provider or nullptr if not available.
 	 */
 	virtual const ITimingProfilerProvider* GetReadProvider() const { return nullptr; }
+
+	/**
+	 * Gets the timer a metadata is attached to.
+	 *
+	 * @param MetadataTimerId	The identity of the metadata.
+	 *
+	 * @return The identity of the timer, or MetadataTimerId if the provider does not keep it.
+	 */
+	virtual uint32 GetOriginalTimerIdFromMetadata(uint32 MetadataTimerId) const { return MetadataTimerId; } // also in ITimingProfilerProvider and ITimingProfilerTimerReader
 };
 
 TRACESERVICES_API FName GetTimingProfilerProviderName();

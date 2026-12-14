@@ -61,8 +61,9 @@ void FCpuProfilerAnalyzer::OnAnalysisBegin(const FOnAnalysisContext& Context)
 
 	Builder.RouteEvent(RouteId_EventSpec,    "CpuProfiler", "EventSpec");
 	Builder.RouteEvent(RouteId_EndThread,    "CpuProfiler", "EndThread");
-	Builder.RouteEvent(RouteId_EventBatchV4, "CpuProfiler", "EventBatchV4"); // added in UE 6.0, when traced with UE_TASK_TIMING_ENABLE
-	Builder.RouteEvent(RouteId_EventBatchV3, "CpuProfiler", "EventBatchV3"); // added in UE 5.6
+	Builder.RouteEvent(RouteId_EventBatchV5, "CpuProfiler", "EventBatchV5"); // added in UE 6.0
+	Builder.RouteEvent(RouteId_EventBatchV4, "CpuProfiler", "EventBatchV4"); // backward compatibility, added in UE 6.0 when traced with UE_TASK_TIMING_ENABLE, removed in UE 6.0
+	Builder.RouteEvent(RouteId_EventBatchV3, "CpuProfiler", "EventBatchV3"); // backward compatibility, added in UE 5.6, removed in UE 6.0
 	Builder.RouteEvent(RouteId_EventBatchV2, "CpuProfiler", "EventBatchV2"); // backward compatibility, added in UE 5.1, removed in 5.6
 	Builder.RouteEvent(RouteId_EventBatch,   "CpuProfiler", "EventBatch"); // backward compatibility; removed in UE 5.1
 	Builder.RouteEvent(RouteId_EndCapture,   "CpuProfiler", "EndCapture"); // backward compatibility; removed in UE 5.1
@@ -134,6 +135,8 @@ void FCpuProfilerAnalyzer::OnAnalysisEnd()
 	SpecIdToTimerIdMap.Shrink();
 	ScopeNameToTimerIdMap.Reset();
 	ScopeNameToTimerIdMap.Shrink();
+	CoroutineSlices.Empty();
+	CoroutinePlaceholderAliases.Empty();
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -187,6 +190,7 @@ bool FCpuProfilerAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOnEventC
 		break;
 	}
 
+	case RouteId_EventBatchV5:
 	case RouteId_EventBatchV4:
 	case RouteId_EventBatchV3:
 	case RouteId_EventBatchV2: // backward compatibility
@@ -205,7 +209,10 @@ bool FCpuProfilerAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOnEventC
 		const uint32 BufferSize = DataView.Num();
 		const uint8* BufferPtr = DataView.GetData();
 
-		ProcessBufferV2(Context.EventTime, ThreadState, BufferPtr, BufferSize, RouteId == RouteId_EventBatchV4 ? 4 : RouteId == RouteId_EventBatchV3 ? 3 : 2);
+		static_assert(RouteId_EventBatchV3 == RouteId_EventBatchV2 + 1 && RouteId_EventBatchV4 == RouteId_EventBatchV2 + 2 && RouteId_EventBatchV5 == RouteId_EventBatchV2 + 3,
+			"The route ids of EventBatchV2 and later must be in version order.");
+		const int32 Version = int32(RouteId) - int32(RouteId_EventBatchV2) + 2;
+		ProcessBufferV2(Context.EventTime, ThreadState, BufferPtr, BufferSize, Version);
 		if (ThreadState.LastCycle != 0)
 		{
 			double Timestamp = Context.EventTime.AsSeconds(ThreadState.LastCycle);
@@ -290,14 +297,23 @@ bool FCpuProfilerAnalyzer::OnEvent(uint16 RouteId, EStyle Style, const FOnEventC
 			if (FoundMetadataTimerId == nullptr)
 			{
 				FAnalysisSessionEditScope _(Session);
-				TimerId = EditableTimingProfilerProvider.AddMetadata(TimerId, MoveTemp(Metadata));
-				MetadataIdToTimerIdMap.Add(MetadataId, TimerId);
+				const uint32 MetadataTimerId = EditableTimingProfilerProvider.AddMetadata(TimerId, MoveTemp(Metadata));
+				MetadataIdToTimerIdMap.Add(MetadataId, MetadataTimerId);
 			}
 			else
 			{
 				// Replace the placeholder metadata added if we received a timing event with this metadata first.
 				FAnalysisSessionEditScope _(Session);
-				EditableTimingProfilerProvider.SetMetadata(*FoundMetadataTimerId, MoveTemp(Metadata), TimerId);
+				const uint32 MetadataTimerId = *FoundMetadataTimerId;
+				EditableTimingProfilerProvider.SetMetadata(MetadataTimerId, MoveTemp(Metadata), TimerId);
+
+				// The coroutine placeholders that stand for this timer waited for its metadata as well.
+				TArray<uint32> PlaceholderIds;
+				CoroutinePlaceholderAliases.RemoveAndCopyValue(MetadataTimerId, PlaceholderIds);
+				for (const uint32 PlaceholderId : PlaceholderIds)
+				{
+					ResolveCoroutinePlaceholder(PlaceholderId, MetadataTimerId);
+				}
 			}
 		}
 		break;
@@ -399,12 +415,36 @@ void FCpuProfilerAnalyzer::ProcessBuffer(const FEventTime& EventTime, FThreadSta
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
+// A word of an EventBatchV4 or later that FCpuProfilerTraceInternal::EncodeSpec wrote: the frame record before it, if
+// any, updates FrameState.
+static uint64 DecodeSpecWord(const uint8*& BufferPtr, uint64& FrameState)
+{
+	uint64 SpecWord = FTraceAnalyzerUtils::Decode7bit(BufferPtr);
+	if (SpecWord < 5) // frame record: 0 = unknown, 1-3 = known with zigzag delta 0-2, 4 = known with the zigzag delta following
+	{
+		if (SpecWord == 0)
+		{
+			FrameState &= ~1ull;
+		}
+		else
+		{
+			const uint64 ZigZag = SpecWord < 4 ? SpecWord - 1 : FTraceAnalyzerUtils::Decode7bit(BufferPtr);
+			const int64 Delta = int64(ZigZag >> 1) ^ -int64(ZigZag & 1);
+			FrameState = (FrameState + (uint64(Delta) << 1)) | 1;
+		}
+		SpecWord = FTraceAnalyzerUtils::Decode7bit(BufferPtr);
+	}
+	return SpecWord - 5;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
 void FCpuProfilerAnalyzer::ProcessBufferV2(const FEventTime& EventTime, FThreadState& ThreadState, const uint8* BufferPtr, uint32 BufferSize, int32 Version)
 {
 	FAnalysisSessionEditScope _(Session);
 
 	uint64 LastCycle = ThreadState.LastCycle;
-	uint64 FrameState = 0; // V4: (last known frame << 1) | 1 if the current frame is known; each batch starts with none (see FCpuProfilerTraceInternal::EncodeSpec)
+	uint64 FrameState = 0; // V4 and later: (last known frame << 1) | 1 if the current frame is known; each batch starts with none (see FCpuProfilerTraceInternal::EncodeSpec)
 
 	CPUPROFILER_DEBUG_LOGF(TEXT("[%u] ProcessBuffer %llu (%.9f)\n"), ThreadState.ThreadId, LastCycle, EventTime.AsSeconds(LastCycle));
 
@@ -448,6 +488,9 @@ void FCpuProfilerAnalyzer::ProcessBufferV2(const FEventTime& EventTime, FThreadS
 			{
 				uint64 CoroutineId = FTraceAnalyzerUtils::Decode7bit(BufferPtr);
 				uint32 TimerScopeDepth = IntCastChecked<uint32>(FTraceAnalyzerUtils::Decode7bit(BufferPtr));
+				// An EventBatchV5 has the thread's frame at the resume: its resume number is encoded as a spec word is.
+				const uint32 ResumeNumber = Version >= 5 ? IntCastChecked<uint32>(DecodeSpecWord(BufferPtr, FrameState)) : 0;
+				const uint32 ResumeFrameNumber = Version >= 5 && (FrameState & 1) != 0 ? uint32(FrameState >> 1) : FTimingProfilerEvent::NullFrameNumber;
 
 				// Begins a "CoroTask" scoped timer.
 				{
@@ -474,29 +517,33 @@ void FCpuProfilerAnalyzer::ProcessBufferV2(const FEventTime& EventTime, FThreadS
 					ScopeState.EventTypeId = MetadataTimerId;
 
 					CPUPROFILER_DEBUG_LOGF(TEXT("[%u] *B=%llu (%.9f)\n"), ThreadState.ThreadId, ActualCycle, ActualTime);
-					FTimingProfilerEvent Event;
-					Event.TimerIndex = MetadataTimerId;
+					const FTimingProfilerEvent Event(MetadataTimerId, ResumeFrameNumber);
 					ThreadState.Timeline->AppendBeginEvent(ActualTime, Event);
 					CPUPROFILER_DEBUG_BEGIN_EVENT(ActualTime, Event);
 				}
 
+				ThreadState.Coroutines.Push({ CoroutineId, ResumeNumber, ThreadState.ScopeStack.Num() });
+
 				// Begins the CPU scoped timers (suspended in previous coroutine execution).
+				// A count that wrapped below zero at the suspension (see below) has no timers to begin.
+				if (TimerScopeDepth != 0 && TimerScopeDepth <= static_cast<uint32>(MAX_int32))
 				{
 					if (CoroutineUnknownTimerId == ~0u)
 					{
 						CoroutineUnknownTimerId = AddCpuTimer(CoroutineUnknownSpecId, TEXT("<unknown>"));
 					}
 
-					//TODO: Restore the saved stack of CPU scoped timers for this CoroutineId.
-					for (uint32 i = 0; i < TimerScopeDepth; ++i)
+					TArray<uint32, TInlineAllocator<8>> RestoredTimerIds;
+					RestoreCoroutineTimers(CoroutineId, ResumeNumber, static_cast<int32>(TimerScopeDepth), RestoredTimerIds);
+
+					for (const uint32 TimerId : RestoredTimerIds)
 					{
 						FEventScopeState& ScopeState = ThreadState.ScopeStack.AddDefaulted_GetRef();
 						ScopeState.StartCycle = ActualCycle;
-						ScopeState.EventTypeId = CoroutineUnknownTimerId;
+						ScopeState.EventTypeId = TimerId;
 
 						CPUPROFILER_DEBUG_LOGF(TEXT("[%u] +B=%llu (%.9f)\n"), ThreadState.ThreadId, ActualCycle, ActualTime);
-						FTimingProfilerEvent Event;
-						Event.TimerIndex = CoroutineUnknownTimerId;
+						const FTimingProfilerEvent Event(TimerId, ResumeFrameNumber);
 						ThreadState.Timeline->AppendBeginEvent(ActualTime, Event);
 						CPUPROFILER_DEBUG_BEGIN_EVENT(ActualTime, Event);
 					}
@@ -506,26 +553,35 @@ void FCpuProfilerAnalyzer::ProcessBufferV2(const FEventTime& EventTime, FThreadS
 			{
 				uint32 TimerScopeDepth = IntCastChecked<uint32>(FTraceAnalyzerUtils::Decode7bit(BufferPtr));
 
+				// The scopes below the "Coroutine" timer are not the coroutine's, whatever count the trace gives.
+				int32 ScopeBase = 0;
+				if (ThreadState.Coroutines.Num() > 0)
+				{
+					const FCoroutineState Coroutine = ThreadState.Coroutines.Pop();
+					ScopeBase = Coroutine.ScopeBase;
+					// The count in the trace can be wrong. One that wrapped below zero, which a slice that ends a scope it did
+					// not begin traces, has no timers to hand on: the resume after it begins none (see above).
+					if (TimerScopeDepth != 0 && TimerScopeDepth <= static_cast<uint32>(MAX_int32) && Coroutine.ResumeNumber != 0)
+					{
+						SuspendCoroutineTimers(ThreadState, Coroutine, static_cast<int32>(TimerScopeDepth));
+					}
+				}
+
 				if (TimerScopeDepth != 0)
 				{
-					//TODO: Save current stack of CPU scoped timers (using id from metadata of CoroTask timer?)
-
 					// Ends (suspends) the CPU scoped timers.
-					for (uint32 i = 0; i < TimerScopeDepth; ++i)
+					// If we receive mismatched end events ignore them for now.
+					// This can happen for example because tracing connects to the store after events were traced. Those events can be lost.
+					for (uint32 i = 0; i < TimerScopeDepth && ThreadState.ScopeStack.Num() > ScopeBase; ++i)
 					{
-						// If we receive mismatched end events ignore them for now.
-						// This can happen for example because tracing connects to the store after events were traced. Those events can be lost.
-						if (ThreadState.ScopeStack.Num() > 0)
-						{
-							ThreadState.ScopeStack.Pop();
-							CPUPROFILER_DEBUG_LOGF(TEXT("[%u] +E=%llu (%.9f)\n"), ThreadState.ThreadId, ActualCycle, ActualTime);
-							ThreadState.Timeline->AppendEndEvent(ActualTime);
-							CPUPROFILER_DEBUG_END_EVENT(ActualTime);
-						}
+						ThreadState.ScopeStack.Pop();
+						CPUPROFILER_DEBUG_LOGF(TEXT("[%u] +E=%llu (%.9f)\n"), ThreadState.ThreadId, ActualCycle, ActualTime);
+						ThreadState.Timeline->AppendEndEvent(ActualTime);
+						CPUPROFILER_DEBUG_END_EVENT(ActualTime);
 					}
 
 					// Update the "continuation" (suspended or destroyed) metadata flag.
-					if (ThreadState.ScopeStack.Num() > 0)
+					if (ThreadState.ScopeStack.Num() > 0 && ThreadState.ScopeStack.Num() >= ScopeBase)
 					{
 						uint32 MetadataTimerId = ThreadState.ScopeStack.Top().EventTypeId;
 						TArrayView<uint8> Metadata = EditableTimingProfilerProvider.GetEditableMetadata(MetadataTimerId);
@@ -541,7 +597,8 @@ void FCpuProfilerAnalyzer::ProcessBufferV2(const FEventTime& EventTime, FThreadS
 				{
 					// If we receive mismatched end events ignore them for now.
 					// This can happen for example because tracing connects to the store after events were traced. Those events can be lost.
-					if (ThreadState.ScopeStack.Num() > 0)
+					// The timer is gone as well when an end event that was not the coroutine's ended it.
+					if (ThreadState.ScopeStack.Num() > 0 && ThreadState.ScopeStack.Num() >= ScopeBase)
 					{
 						ThreadState.ScopeStack.Pop();
 						CPUPROFILER_DEBUG_LOGF(TEXT("[%u] *E=%llu (%.9f)\n"), ThreadState.ThreadId, ActualCycle, ActualTime);
@@ -555,25 +612,7 @@ void FCpuProfilerAnalyzer::ProcessBufferV2(const FEventTime& EventTime, FThreadS
 		{
 			if (DecodedCycle & 1ull)
 			{
-				uint64 SpecWord = FTraceAnalyzerUtils::Decode7bit(BufferPtr);
-				if (Version >= 4) // see FCpuProfilerTraceInternal::EncodeSpec
-				{
-					if (SpecWord < 5) // frame record: 0 = unknown, 1-3 = known with zigzag delta 0-2, 4 = known with the zigzag delta following
-					{
-						if (SpecWord == 0)
-						{
-							FrameState &= ~1ull;
-						}
-						else
-						{
-							const uint64 ZigZag = SpecWord < 4 ? SpecWord - 1 : FTraceAnalyzerUtils::Decode7bit(BufferPtr);
-							const int64 Delta = int64(ZigZag >> 1) ^ -int64(ZigZag & 1);
-							FrameState = (FrameState + (uint64(Delta) << 1)) | 1;
-						}
-						SpecWord = FTraceAnalyzerUtils::Decode7bit(BufferPtr);
-					}
-					SpecWord -= 5;
-				}
+				const uint64 SpecWord = Version >= 4 ? DecodeSpecWord(BufferPtr, FrameState) : FTraceAnalyzerUtils::Decode7bit(BufferPtr);
 				uint32 SpecId = IntCastChecked<uint32>(SpecWord);
 
 				uint32 TimerId = 0;
@@ -753,6 +792,7 @@ void FCpuProfilerAnalyzer::EndOpenEvents(FThreadState& ThreadState, double Times
 		ThreadState.Timeline->AppendEndEvent(Timestamp);
 		CPUPROFILER_DEBUG_END_EVENT(Timestamp);
 	}
+	ThreadState.Coroutines.Reset();
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -1060,6 +1100,145 @@ uint32 FCpuProfilerAnalyzer::GetOrAddTimer(uint32 SpecId)
 	// might be updated when an EventSpec event is received (for this SpecId).
 	FAnalysisSessionEditScope _(Session);
 	return AddCpuTimer(SpecId, *FString::Printf(TEXT("<unknown %u>"), SpecId));
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void FCpuProfilerAnalyzer::RestoreCoroutineTimers(uint64 CoroutineId, uint32 ResumeNumber, int32 TimerCount, TArray<uint32, TInlineAllocator<8>>& OutTimerIds)
+{
+	// The first numbered slice of a coroutine is 1, and it has no slice before it.
+	if (ResumeNumber > 1)
+	{
+		const FCoroutineSliceKey PreviousKey(CoroutineId, ResumeNumber - 1);
+		FCoroutineSlice* PreviousSlice = CoroutineSlices.Find(PreviousKey);
+		if (!PreviousSlice || !PreviousSlice->bSuspended)
+		{
+			// The suspension is not analyzed yet: another thread traced it, or the trace does not have it.
+			FCoroutineSlice& Slice = CoroutineSlices.FindOrAdd(FCoroutineSliceKey(CoroutineId, ResumeNumber));
+			for (int32 TimerIndex = 0; TimerIndex < TimerCount; ++TimerIndex)
+			{
+				const uint32 PlaceholderId = EditableTimingProfilerProvider.AddMetadata(CoroutineUnknownTimerId, TArray<uint8>());
+				CoroutinePlaceholderAliases.Add(PlaceholderId);
+				Slice.PlaceholderIds.Add(PlaceholderId);
+				OutTimerIds.Add(PlaceholderId);
+			}
+			return;
+		}
+
+		// The timers continue under the ids they had, so a placeholder among them still names all its slices at once.
+		if (PreviousSlice->SuspendedTimerIds.Num() == TimerCount)
+		{
+			OutTimerIds.Append(PreviousSlice->SuspendedTimerIds);
+		}
+
+		PreviousSlice->SuspendedTimerIds.Empty();
+		PreviousSlice->bSuspended = false;
+		if (PreviousSlice->PlaceholderIds.IsEmpty())
+		{
+			CoroutineSlices.Remove(PreviousKey);
+		}
+	}
+
+	if (OutTimerIds.Num() != TimerCount)
+	{
+		OutTimerIds.Init(CoroutineUnknownTimerId, TimerCount);
+	}
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void FCpuProfilerAnalyzer::SuspendCoroutineTimers(const FThreadState& ThreadState, const FCoroutineState& Coroutine, int32 TimerCount)
+{
+	// Only the scopes above the "Coroutine" timer are the coroutine's. With fewer of them than the trace says, e.g. when
+	// tracing connected late, which ones are open is not known.
+	TArray<uint32> SuspendedTimerIds;
+	if (ThreadState.ScopeStack.Num() - Coroutine.ScopeBase >= TimerCount)
+	{
+		SuspendedTimerIds.Reserve(TimerCount);
+		for (int32 ScopeIndex = ThreadState.ScopeStack.Num() - TimerCount; ScopeIndex < ThreadState.ScopeStack.Num(); ++ScopeIndex)
+		{
+			SuspendedTimerIds.Add(ThreadState.ScopeStack[ScopeIndex].EventTypeId);
+		}
+	}
+
+	const FCoroutineSliceKey NextKey(Coroutine.Id, Coroutine.ResumeNumber + 1);
+	FCoroutineSlice* NextSlice = CoroutineSlices.Find(NextKey);
+	if (!NextSlice || NextSlice->PlaceholderIds.IsEmpty())
+	{
+		FCoroutineSlice& Slice = CoroutineSlices.FindOrAdd(FCoroutineSliceKey(Coroutine.Id, Coroutine.ResumeNumber));
+		Slice.SuspendedTimerIds = MoveTemp(SuspendedTimerIds);
+		Slice.bSuspended = true;
+		return;
+	}
+
+	// The next slice is analyzed already, and began these timers again as placeholders.
+	const TArray<uint32> PlaceholderIds = MoveTemp(NextSlice->PlaceholderIds);
+	if (!NextSlice->bSuspended)
+	{
+		CoroutineSlices.Remove(NextKey);
+	}
+
+	const bool bKnown = SuspendedTimerIds.Num() == PlaceholderIds.Num();
+	for (int32 TimerIndex = 0; TimerIndex < PlaceholderIds.Num(); ++TimerIndex)
+	{
+		const uint32 TimerId = bKnown ? SuspendedTimerIds[TimerIndex] : CoroutineUnknownTimerId;
+		if (TArray<uint32>* Aliases = CoroutinePlaceholderAliases.Find(TimerId))
+		{
+			// The timer has no name yet: it is a placeholder that waits for an earlier suspension, or a metadata timer that
+			// waits for its Metadata event. That one then names both.
+			Aliases->Add(PlaceholderIds[TimerIndex]);
+		}
+		else
+		{
+			ResolveCoroutinePlaceholder(PlaceholderIds[TimerIndex], TimerId);
+		}
+	}
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////
+
+void FCpuProfilerAnalyzer::ResolveCoroutinePlaceholder(uint32 PlaceholderId, uint32 TimerId)
+{
+	// A timer with metadata: the placeholder takes over the metadata and the timer it belongs to.
+	const bool bMetadata = static_cast<int32>(TimerId) < 0;
+	uint32 OriginalTimerId = TimerId;
+	if (bMetadata)
+	{
+		OriginalTimerId = EditableTimingProfilerProvider.GetOriginalTimerIdFromMetadata(TimerId);
+		if (static_cast<int32>(OriginalTimerId) < 0)
+		{
+			// The provider does not keep the timer of a metadata.
+			OriginalTimerId = CoroutineUnknownTimerId;
+		}
+		if (OriginalTimerId == MetadataUnknownTimerId)
+		{
+			// The Metadata event of the timer is not analyzed yet, and names the placeholder too once it is.
+			CoroutinePlaceholderAliases.FindOrAdd(TimerId).Add(PlaceholderId);
+			return;
+		}
+	}
+	const bool bKnown = OriginalTimerId != CoroutineUnknownTimerId;
+
+	TArray<uint32, TInlineAllocator<8>> PlaceholderIds;
+	PlaceholderIds.Add(PlaceholderId);
+	while (!PlaceholderIds.IsEmpty())
+	{
+		const uint32 ResolvedId = PlaceholderIds.Pop(EAllowShrinking::No);
+
+		TArray<uint32> Aliases;
+		CoroutinePlaceholderAliases.RemoveAndCopyValue(ResolvedId, Aliases);
+		PlaceholderIds.Append(Aliases);
+
+		if (bKnown)
+		{
+			TArray<uint8> Metadata;
+			if (bMetadata)
+			{
+				Metadata = EditableTimingProfilerProvider.GetEditableMetadata(TimerId);
+			}
+			EditableTimingProfilerProvider.SetMetadata(ResolvedId, MoveTemp(Metadata), OriginalTimerId);
+		}
+	}
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////

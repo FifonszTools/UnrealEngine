@@ -9,7 +9,8 @@ trace_csv_frames and the CLI's CsvFrames records: one per engine frame, at the e
 of a Frame scope that ends before its metadata event or after a later copy, or is still open at the end of the trace,
 and of a new CSV capture's frames, in a time window too (and the CLI's -timers ignored); the frame tools' thread
 argument (the frame type's own thread by default, all, a name in any case, Thread_<id> for a thread without a name, an
-unknown one) and timer ids, with two timers of one name in trace_timing_calltree;
+unknown one) and timer ids, with two timers of one name in trace_timing_calltree; the timers a coroutine has open
+when it suspends, begun again under their names when it resumes on another thread (CpuProfiler.EventBatchV5);
 trace_net_huge_object_breakdown at depths 1, 2 and past the deepest level; trace_net_replication_breakdown's properties
 and RPCs, and trace_net_waste's type and property poll stats; a GPU queue without GPU scopes, as a
 -nullrhi run traces it, also with an end without its begin, and one with GPU work only in GPU frame 0 (which the
@@ -141,9 +142,10 @@ def float_op(stat_id, op, seconds, trace, value):
     return varint((stat_id << 3) | op) + varint(trace.cycle(seconds)) + struct.pack("<d", value)
 
 
-def scope_begin(trace, seconds, spec_id):
-    """The begin of a CpuProfiler.EventBatchV3 scope without metadata: its cycle, then its spec id shifted left by 1."""
-    return varint((trace.cycle(seconds) << 2) | 1) + varint(spec_id << 1)
+def scope_begin(trace, seconds, spec_id, spec_offset=0):
+    """The begin of a CpuProfiler.EventBatchV3 scope without metadata: its cycle, then its spec id shifted left by 1.
+    An EventBatchV4 or V5 adds 5 to that (spec_offset)."""
+    return varint((trace.cycle(seconds) << 2) | 1) + varint((spec_id << 1) + spec_offset)
 
 
 def scope_end(trace, seconds):
@@ -320,10 +322,10 @@ def cbor_uint(value):
     return bytes([25]) + value.to_bytes(2, "big")
 
 
-def metadata_scope_begin(trace, seconds, metadata_id):
+def metadata_scope_begin(trace, seconds, metadata_id, spec_offset=0):
     """The begin of a CpuProfiler.EventBatchV3 scope that carries metadata: the cycle, shifted left by 2, with bit 0 set;
-    then the metadata id, shifted left by 1, with bit 0 set."""
-    return varint((trace.cycle(seconds) << 2) | 1) + varint((metadata_id << 1) | 1)
+    then the metadata id, shifted left by 1, with bit 0 set. An EventBatchV4 or V5 adds 5 to that (spec_offset)."""
+    return varint((trace.cycle(seconds) << 2) | 1) + varint(((metadata_id << 1) | 1) + spec_offset)
 
 
 def cpu_scope(trace, begin, end, metadata_id):
@@ -358,6 +360,48 @@ def write_csv_frames_trace(path):
         trace.event("CpuProfiler", "Metadata", Id=5, SpecId=1, Metadata=cbor_uint(201) + cbor_uint(8))
         trace.event("CpuProfiler", "EventBatchV3", Data=metadata_scope_begin(trace, 5.0, 5))
         trace.event("CpuProfiler", "EventBatchV3", Data=cpu_scope(trace, 5.2, 5.3, 5), on_thread=RHI_TID)
+
+
+def coroutine_resume(trace, seconds, coroutine_id, timer_count, resume_number):
+    """The resume of a coroutine in a CpuProfiler.EventBatchV5: the cycle, shifted left by 2, with bits 0 and 1 set;
+    the coroutine's id; the number of timers it begins again; and the resume number plus 5, as a spec id is written,
+    which an EventBatchV3 or V4 has not."""
+    return (varint((trace.cycle(seconds) << 2) | 3) + varint(coroutine_id) + varint(timer_count)
+            + varint(resume_number + 5))
+
+
+def coroutine_suspend(trace, seconds, timer_count):
+    """The suspension of the coroutine that resumed last: the cycle, shifted left by 2, with bit 1 set; then the number
+    of timers it has open."""
+    return varint((trace.cycle(seconds) << 2) | 2) + varint(timer_count)
+
+
+def write_coroutine_trace(path):
+    """Four coroutines that suspend on one thread with a timer open and resume on another, where the timer ends.
+    Coroutines 7 and 13 have SynthCoroWork open, and 9 and 11 SynthCoroMeta, a timer with metadata. Coroutines 7 and 11
+    go from the worker to the render thread, 9 and 13 the other way: whatever order the analysis reads the threads in,
+    it reads a resume before the suspension it continues for each of the two timers. A timer that is begun again runs
+    for 100 ms more if it is SynthCoroWork and 150 ms more if it is SynthCoroMeta, so the total time of each timer
+    tells whether the slices got the names of their own coroutines."""
+    with TraceWriter(path) as trace:
+        trace.declare("CpuProfiler", "EventSpec", CPU_EVENT_SPEC)
+        trace.declare("CpuProfiler", "Metadata", CPU_METADATA)
+        trace.declare("CpuProfiler", "EventBatchV5", CPU_BATCH)
+        trace.thread(WORKER_TID, "Foreground Worker #0")
+        trace.thread(RENDER_TID, "RenderThread 0")
+        trace.event("CpuProfiler", "EventSpec", Id=1, Name="SynthCoroWork")
+        trace.event("CpuProfiler", "EventSpec", Id=2, Name="SynthCoroMeta")
+        trace.event("CpuProfiler", "Metadata", Id=1, SpecId=2, Metadata=cbor_uint(42))
+        # (coroutine, the thread of its first slice, the thread of its second, the start of each, with metadata)
+        for coroutine_id, first_tid, second_tid, first, second, with_metadata in (
+                (7, WORKER_TID, RENDER_TID, 1.0, 2.0, False), (9, RENDER_TID, WORKER_TID, 3.0, 4.0, True),
+                (11, WORKER_TID, RENDER_TID, 5.0, 6.0, True), (13, RENDER_TID, WORKER_TID, 7.0, 8.0, False)):
+            begin = (metadata_scope_begin if with_metadata else scope_begin)(trace, first + 0.1, 1, spec_offset=5)
+            trace.event("CpuProfiler", "EventBatchV5", Data=coroutine_resume(trace, first, coroutine_id, 0, 1) + begin
+                        + coroutine_suspend(trace, first + 0.2, 1), on_thread=first_tid)
+            end = scope_end(trace, second + (0.15 if with_metadata else 0.1))
+            trace.event("CpuProfiler", "EventBatchV5", Data=coroutine_resume(trace, second, coroutine_id, 1, 2) + end
+                        + coroutine_suspend(trace, second + 0.2, 0), on_thread=second_tid)
 
 
 def write_threads_trace(path):
@@ -781,6 +825,7 @@ ops_trace = os.path.join(state, "synthetic_ops.utrace")
 verse_trace = os.path.join(state, "synthetic_verse.utrace")
 legacy_verse_trace = os.path.join(state, "synthetic_verse_legacy.utrace")
 net_replication_trace = os.path.join(state, "synthetic_net_replication.utrace")
+coroutine_trace = os.path.join(state, "synthetic_coroutine.utrace")
 # The same GPU data, from a -nullrhi run, from a run without it, and with an end without its begin: (trace, its run,
 # its command line, -nullrhi, an orphan end).
 gpu_traces = ((os.path.join(state, "synthetic_gpu_nullrhi.utrace"), "a -nullrhi run",
@@ -814,6 +859,7 @@ write_ops_trace(ops_trace)
 write_verse_trace(verse_trace)
 write_legacy_verse_trace(legacy_verse_trace)
 write_net_replication_trace(net_replication_trace)
+write_coroutine_trace(coroutine_trace)
 for gpu_trace, _, command_line, _, orphan_end in gpu_traces:
     write_gpu_queue_trace(gpu_trace, command_line, orphan_end=orphan_end)
 write_gpu_queue_trace(gpu_frame_zero_trace, " -trace=default -unattended", frame_zero_work=True)
@@ -1409,6 +1455,18 @@ callers, callees, answer = calltree("SynthBeta")
 check(callers == ["SynthAlpha"] and callees == [], f"SynthBeta: called from SynthAlpha, not from the root ({answer})")
 callers, callees, answer = calltree("SynthGamma")
 check(callers == ["<root>"] and callees == [], f"SynthGamma: called from the root ({answer})")
+
+section("coroutine timers: a timer open when a coroutine suspends is begun again under its name when the coroutine "
+        "resumes on another thread, also a timer with metadata and a resume analyzed before its suspension")
+need(open_trace(p, next(rids), coroutine_trace), "the synthetic coroutine trace loads")
+tree = call(p, next(rids), "trace-cpu", "trace_timing_calltree", {"timer_name": "Coroutine", "direction": "both"})
+rows = tree.get("callees") if isinstance(tree, dict) else None
+expected_ms = {"SynthCoroMeta": 500, "SynthCoroWork": 400}
+check(isinstance(rows, list) and sorted(row.get("name") for row in rows) == sorted(expected_ms)
+      and all(row.get("count") == 4 and near(row.get("total_inclusive_ms"), expected_ms[row.get("name")])
+              for row in rows),
+      "Coroutine calls SynthCoroWork 4 times for 400 ms and SynthCoroMeta 4 times for 500 ms, and no <unknown> "
+      f"({str(tree)[:400]})")
 
 
 section("csv frames, CLI: -logger=CsvFrames writes one record per frame, also from -timeA, and ignores -timers")

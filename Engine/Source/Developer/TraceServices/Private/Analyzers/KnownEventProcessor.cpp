@@ -65,6 +65,17 @@ void FKnownEventProcessor::RegisterCallbacks()
 	//////////////////////////////////////////////////
 	// CpuProfiler.*
 
+	KnownEvents[(int)EKnownEvent::CpuProfiler_EventBatchV5].Callback =
+		[this](const FOnEventContext& Context)
+		{
+			const FEventData& EventData = Context.EventData;
+			TArrayView<const uint8> Data = EventData.GetArrayView<uint8>("Data");
+			if (Data.GetData() != nullptr)
+			{
+				ProcessCpuEventBatchV2(Context, Data.GetData(), Data.Num(), 5);
+			}
+		};
+
 	KnownEvents[(int)EKnownEvent::CpuProfiler_EventBatchV4].Callback =
 		[this](const FOnEventContext& Context)
 		{
@@ -72,7 +83,7 @@ void FKnownEventProcessor::RegisterCallbacks()
 			TArrayView<const uint8> Data = EventData.GetArrayView<uint8>("Data");
 			if (Data.GetData() != nullptr)
 			{
-				ProcessCpuEventBatchV2V3(Context, Data.GetData(), Data.Num(), 4);
+				ProcessCpuEventBatchV2(Context, Data.GetData(), Data.Num(), 4);
 			}
 		};
 
@@ -83,7 +94,7 @@ void FKnownEventProcessor::RegisterCallbacks()
 			TArrayView<const uint8> Data = EventData.GetArrayView<uint8>("Data");
 			if (Data.GetData() != nullptr)
 			{
-				ProcessCpuEventBatchV2V3(Context, Data.GetData(), Data.Num(), 3);
+				ProcessCpuEventBatchV2(Context, Data.GetData(), Data.Num(), 3);
 			}
 		};
 
@@ -94,7 +105,7 @@ void FKnownEventProcessor::RegisterCallbacks()
 			TArrayView<const uint8> Data = EventData.GetArrayView<uint8>("Data");
 			if (Data.GetData() != nullptr)
 			{
-				ProcessCpuEventBatchV2V3(Context, Data.GetData(), Data.Num(), 2);
+				ProcessCpuEventBatchV2(Context, Data.GetData(), Data.Num(), 2);
 			}
 		};
 
@@ -296,6 +307,7 @@ void FKnownEventProcessor::OnNewEvent(const UE::Trace::IAnalyzer::FEventTypeInfo
 		//KNOWN_EVENT("EventSpec", CpuProfiler_EventSpec)
 		//KNOWN_EVENT("MetadataSpec", CpuProfiler_MetadataSpec)
 		KNOWN_EVENT("Metadata", CpuProfiler_Metadata)
+		KNOWN_EVENT("EventBatchV5", CpuProfiler_EventBatchV5)
 		KNOWN_EVENT("EventBatchV4", CpuProfiler_EventBatchV4)
 		KNOWN_EVENT("EventBatchV3", CpuProfiler_EventBatchV3)
 		KNOWN_EVENT("EventBatchV2", CpuProfiler_EventBatchV2) // deprecated
@@ -427,19 +439,19 @@ uint64 FKnownEventProcessor::ProcessCpuEventBatchV1(const UE::Trace::IAnalyzer::
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-void FKnownEventProcessor::ProcessCpuEventBatchV2V3(const UE::Trace::IAnalyzer::FOnEventContext& Context, const uint8* BufferPtr, uint32 BufferSize, int32 Version)
+void FKnownEventProcessor::ProcessCpuEventBatchV2(const UE::Trace::IAnalyzer::FOnEventContext& Context, const uint8* BufferPtr, uint32 BufferSize, int32 Version)
 {
 	const uint32 ThreadId = Context.ThreadInfo.GetId();
 	FThreadInfo& Thread = GetOrAddThread(ThreadId);
 
-	Thread.Cycle = ProcessCpuEventBatchV2V3(Context, BufferPtr, BufferSize, Version, Thread.Cycle);
+	Thread.Cycle = ProcessCpuEventBatchV2(Context, BufferPtr, BufferSize, Version, Thread.Cycle);
 
 	OnUpdateThreadTime(ThreadId, Context, Thread.Cycle);
 }
 	
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-uint64 FKnownEventProcessor::ProcessCpuEventBatchV2V3(const UE::Trace::IAnalyzer::FOnEventContext& Context, const uint8* BufferPtr, uint32 BufferSize, int32 Version, uint64 ThreadCycle)
+uint64 FKnownEventProcessor::ProcessCpuEventBatchV2(const UE::Trace::IAnalyzer::FOnEventContext& Context, const uint8* BufferPtr, uint32 BufferSize, int32 Version, uint64 ThreadCycle)
 {
 	check(Context.EventTime.GetTimestamp() == 0);
 	const uint64 BaseCycle = Context.EventTime.AsCycle64();
@@ -469,6 +481,18 @@ uint64 FKnownEventProcessor::ProcessCpuEventBatchV2V3(const UE::Trace::IAnalyzer
 			{
 				uint64 CoroutineId = FTraceAnalyzerUtils::Decode7bit(BufferPtr);
 				uint32 TimerScopeDepth = (uint32)FTraceAnalyzerUtils::Decode7bit(BufferPtr);
+				if (Version >= 5) // skip the resume number, encoded as a spec id is (see below)
+				{
+					const uint64 SpecWord = FTraceAnalyzerUtils::Decode7bit(BufferPtr);
+					if (SpecWord < 5) // a frame record, then the resume number
+					{
+						if (SpecWord == 4)
+						{
+							FTraceAnalyzerUtils::Decode7bit(BufferPtr);
+						}
+						FTraceAnalyzerUtils::Decode7bit(BufferPtr);
+					}
+				}
 			}
 			else // Save
 			{

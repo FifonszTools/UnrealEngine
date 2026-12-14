@@ -676,6 +676,9 @@ The analysis of data no capture has, from traces the script writes with `trace_w
   timers, of the game and the render thread) `trace_timing_calltree` lists both as candidates and picks the one with the
   most time, or the one of its `timer_id`
 - `trace_timing_calltree` tells a root scope from one under the first timer (id 0)
+- A timer that a coroutine has open when it suspends is begun again under its name when the coroutine resumes on
+  another thread (numbered resumes, in `CpuProfiler.EventBatchV5`), also a timer with metadata, and a resume analyzed
+  before its suspension
 
 #### Net
 

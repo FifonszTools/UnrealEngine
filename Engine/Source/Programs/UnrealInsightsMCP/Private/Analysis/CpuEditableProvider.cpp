@@ -226,6 +226,11 @@ uint32 FCpuEditableProvider::ResolveScopeTimerId(uint32 RawTimerId) const
 	return RawTimerId;
 }
 
+uint32 FCpuEditableProvider::GetOriginalTimerIdFromMetadata(uint32 MetadataTimerId) const
+{
+	return ResolveScopeTimerId(MetadataTimerId);
+}
+
 uint32 FCpuEditableProvider::ResolveParentTimerId(uint32 RawTimerId) const
 {
 	if (int32(RawTimerId) < 0)

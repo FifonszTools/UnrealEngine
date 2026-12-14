@@ -160,6 +160,7 @@ private:
 	virtual void SetMetadata(uint32 MetadataTimerId, TArray<uint8>&& Metadata) override;
 	virtual void SetMetadata(uint32 MetadataTimerId, TArray<uint8>&& Metadata, uint32 NewTimerId) override;
 	virtual TArrayView<uint8> GetEditableMetadata(uint32 TimerId) override;
+	virtual uint32 GetOriginalTimerIdFromMetadata(uint32 MetadataTimerId) const override;
 	virtual TraceServices::IEditableTimeline<TraceServices::FTimingProfilerEvent>& GetCpuThreadEditableTimeline(uint32 ThreadId) override;
 
 	uint32 AddTimerInternal(FStringView Name);

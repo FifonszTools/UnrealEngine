@@ -90,8 +90,9 @@ private:
 		//CpuProfiler_EventSpec,
 		//CpuProfiler_MetadataSpec, // added in UE 5.x
 		CpuProfiler_Metadata, // added in UE 5.x
-		CpuProfiler_EventBatchV4, // added in UE 6.0
-		CpuProfiler_EventBatchV3, // added in UE 5.6
+		CpuProfiler_EventBatchV5, // added in UE 6.0
+		CpuProfiler_EventBatchV4, // backward compatibility; added in UE 6.0, removed in UE 6.0
+		CpuProfiler_EventBatchV3, // backward compatibility; added in UE 5.6, removed in UE 6.0
 		CpuProfiler_EventBatchV2, // backward compatibility; added in UE 5.1, removed in 5.6
 		CpuProfiler_EventBatch, // backward compatibility; removed in UE 5.1
 		CpuProfiler_EndCapture, // backward compatibility; removed in UE 5.1
@@ -160,8 +161,8 @@ private:
 	void ProcessCpuEventBatchV1(const UE::Trace::IAnalyzer::FOnEventContext& Context, const uint8* BufferPtr, uint32 BufferSize);
 	uint64 ProcessCpuEventBatchV1(const UE::Trace::IAnalyzer::FOnEventContext& Context, const uint8* BufferPtr, uint32 BufferSize, uint64 ThreadCycle);
 
-	void ProcessCpuEventBatchV2V3(const UE::Trace::IAnalyzer::FOnEventContext& Context, const uint8* BufferPtr, uint32 BufferSize, int32 Version);
-	uint64 ProcessCpuEventBatchV2V3(const UE::Trace::IAnalyzer::FOnEventContext& Context, const uint8* BufferPtr, uint32 BufferSize, int32 Version, uint64 ThreadCycle);
+	void ProcessCpuEventBatchV2(const UE::Trace::IAnalyzer::FOnEventContext& Context, const uint8* BufferPtr, uint32 BufferSize, int32 Version);
+	uint64 ProcessCpuEventBatchV2(const UE::Trace::IAnalyzer::FOnEventContext& Context, const uint8* BufferPtr, uint32 BufferSize, int32 Version, uint64 ThreadCycle);
 
 	FThreadInfo& GetOrAddThread(uint32 ThreadId);
 

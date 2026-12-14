@@ -48,16 +48,11 @@ UE_TRACE_EVENT_BEGIN(CpuProfiler, Metadata, NoSync) // added in UE 5.6
 	UE_TRACE_EVENT_FIELD(uint8[], Metadata)
 UE_TRACE_EVENT_END()
 
-UE_TRACE_EVENT_BEGIN(CpuProfiler, EventBatchV3, NoSync)
+// EventBatchV3 with spec words that can have a frame record (see FCpuProfilerTraceInternal::EncodeSpec), and a resume
+// number in each resume event, encoded as a spec word is.
+UE_TRACE_EVENT_BEGIN(CpuProfiler, EventBatchV5, NoSync) // added in UE 6.0
 	UE_TRACE_EVENT_FIELD(uint8[], Data)
 UE_TRACE_EVENT_END()
-
-#if UE_TASK_TIMING_ENABLE
-// EventBatchV3 plus frame records (see FCpuProfilerTraceInternal::EncodeSpec).
-UE_TRACE_EVENT_BEGIN(CpuProfiler, EventBatchV4, NoSync) // added in UE 6.0
-	UE_TRACE_EVENT_FIELD(uint8[], Data)
-UE_TRACE_EVENT_END()
-#endif
 
 UE_TRACE_EVENT_BEGIN(CpuProfiler, EndThread, NoSync)
 	UE_TRACE_EVENT_FIELD(uint64, Cycle) // added in UE 5.4
@@ -69,6 +64,7 @@ struct FCpuProfilerTraceInternal
 	{
 		MaxBufferSize = 256,
 		MaxEncodedEventSize = 15, // 10 + 5
+		MaxEncodedResumeEventSize = 30, // 10 + 10 + 5 + 5
 		FullBufferThreshold = MaxBufferSize - MaxEncodedEventSize,
 #if UE_TASK_TIMING_ENABLE
 		MaxEncodedFrameSize = 11, // 1 + 10; extra buffer space, so a frame record leaves the flush threshold unchanged
@@ -188,20 +184,17 @@ FCpuProfilerTraceInternal::FThreadBuffer* FCpuProfilerTraceInternal::CreateThrea
 
 void FCpuProfilerTraceInternal::FlushThreadBuffer(FThreadBuffer* InThreadBuffer)
 {
+	UE_TRACE_LOG(CpuProfiler, EventBatchV5, true)
+		<< EventBatchV5.Data(InThreadBuffer->Buffer, InThreadBuffer->BufferSize);
 #if UE_TASK_TIMING_ENABLE
-	UE_TRACE_LOG(CpuProfiler, EventBatchV4, true)
-		<< EventBatchV4.Data(InThreadBuffer->Buffer, InThreadBuffer->BufferSize);
 	InThreadBuffer->FrameState = 0; // so that each batch decodes on its own, see EncodeSpec
-#else
-	UE_TRACE_LOG(CpuProfiler, EventBatchV3, true)
-		<< EventBatchV3.Data(InThreadBuffer->Buffer, InThreadBuffer->BufferSize);
 #endif
 	InThreadBuffer->BufferSize = 0;
 	InThreadBuffer->LastCycle = 0;
 }
 
-// In EventBatchV4 a begin event's spec word is offset by 5, and is preceded by a frame record when the thread's frame (from task timing)
-// differs from the one at its previous begin event in the batch. The record is 0 if the frame is now unknown. Otherwise it is 1 + the zigzag delta
+// In EventBatchV5 a spec word (the spec of a begin event, the resume number of a resume event) is offset by 5, and is preceded by a frame record when
+// the thread's frame (from task timing) differs from the one at its previous spec word in the batch. Without task timing it has no frame records. The record is 0 if the frame is now unknown. Otherwise it is 1 + the zigzag delta
 // from the last known frame when that delta is 0, -1 or +1 (most are), or else 4 followed by the zigzag delta. Each batch starts with no frame
 // known and a last known frame of 0, so its first known frame is sent in full and the batch decodes on its own, as a late connection, tail,
 // snapshot or trimmed trace needs.
@@ -228,9 +221,8 @@ FORCEINLINE void FCpuProfilerTraceInternal::EncodeSpec(FThreadBuffer* InThreadBu
 		}
 		InThreadBuffer->FrameState = FrameState;
 	}
-	SpecWord += 5;
 #endif
-	FTraceUtils::Encode7bit(SpecWord, BufferPtr);
+	FTraceUtils::Encode7bit(SpecWord + 5, BufferPtr);
 }
 
 #define CPUPROFILERTRACE_OUTPUTBEGINEVENT_PROLOGUE() \
@@ -446,6 +438,11 @@ void FCpuProfilerTrace::OutputBeginDynamicEventWithId(FNameParam Id, const TCHAR
 
 void FCpuProfilerTrace::OutputResumeEvent(uint64 SpecId, uint32& TimerScopeDepth)
 {
+	OutputResumeEvent(SpecId, TimerScopeDepth, 0);
+}
+
+void FCpuProfilerTrace::OutputResumeEvent(uint64 SpecId, uint32& TimerScopeDepth, uint32 ResumeNumber)
+{
 	INSIGHTS_AUTORTFM_UNREACHABLE();
 
 	FCpuProfilerTraceInternal::FThreadBuffer* ThreadBuffer = FCpuProfilerTraceInternal::ThreadBuffer;
@@ -458,6 +455,12 @@ void FCpuProfilerTrace::OutputResumeEvent(uint64 SpecId, uint32& TimerScopeDepth
 		}
 	}
 
+	// A resume event can be larger than the space FullBufferThreshold keeps free for an event.
+	if (ThreadBuffer->BufferSize > FCpuProfilerTraceInternal::MaxBufferSize - FCpuProfilerTraceInternal::MaxEncodedResumeEventSize)
+	{
+		FCpuProfilerTraceInternal::FlushThreadBuffer(ThreadBuffer);
+	}
+
 	FCpuProfilerTraceInternal::NestedTimerScopeDepths.Push({&TimerScopeDepth, FCpuProfilerTraceInternal::ThreadDepth});
 	FCpuProfilerTraceInternal::ThreadDepth = FCpuProfilerTraceInternal::ThreadDepth + TimerScopeDepth;
 
@@ -468,6 +471,8 @@ void FCpuProfilerTrace::OutputResumeEvent(uint64 SpecId, uint32& TimerScopeDepth
 	FTraceUtils::Encode7bit(CycleDiff << 2 | 3ull, BufferPtr);
 	FTraceUtils::Encode7bit(SpecId, BufferPtr);
 	FTraceUtils::Encode7bit(TimerScopeDepth, BufferPtr);
+	// As a spec word, so the analysis has the frame of the resume for the timers it begins again.
+	FCpuProfilerTraceInternal::EncodeSpec(ThreadBuffer, BufferPtr, ResumeNumber);
 	ThreadBuffer->BufferSize = (uint16)(BufferPtr - ThreadBuffer->Buffer);
 	CPUPROFILERTRACE_ON_SCOPE_EVENT(Cycle)
 

@@ -101,6 +101,9 @@ public:
 		uint32 ThreadId;
 		double EnterTimestamp; // As Seconds
 		double ExitTimestamp;  // As Seconds
+
+		// The scope is reported when the analysis completes, after scopes that ended later than it.
+		bool bOutOfOrder = false;
 	};
 
 public:
@@ -115,7 +118,11 @@ public:
 	/** Invoked when a scope is entered. The scope name might not be known yet. */
 	virtual void OnCpuScopeEnter(const FScopeEvent& ScopeEnter, const FString* ScopeName) {};
 
-	/** Invoked when a scope is exited. The scope name might not be known yet. */
+	/**
+	 * Invoked when a scope is exited. The scope name might not be known yet.
+	 * A scope of a placeholder without a payload is reported with the id of the timer it stands for, not with the id that
+	 * OnCpuScopeEnter got. A scope with bOutOfOrder set is reported when the analysis completes.
+	 */
 	virtual void OnCpuScopeExit(const FScope& Scope, const FString* ScopeName) {};
 
 	/** Invoked when a root event on the specified thread along with all child events down to the leaves are known. */
@@ -210,7 +217,10 @@ private:
 	virtual uint32 AddCpuTimer(FStringView Name, const TCHAR* File, uint32 Line) override;
 	virtual void SetTimerName(uint32 TimerId, FStringView Name) override;
 	virtual uint32 AddMetadata(uint32 MasterTimerId, TArray<uint8>&& Metadata) override;
+	virtual void SetMetadata(uint32 MetadataTimerId, TArray<uint8>&& Metadata) override;
+	virtual void SetMetadata(uint32 MetadataTimerId, TArray<uint8>&& Metadata, uint32 NewTimerId) override;
 	virtual TArrayView<uint8> GetEditableMetadata(uint32 TimerId) override;
+	virtual uint32 GetOriginalTimerIdFromMetadata(uint32 MetadataTimerId) const override;
 	virtual TraceServices::IEditableTimeline<TraceServices::FTimingProfilerEvent>& GetCpuThreadEditableTimeline(uint32 ThreadId) override;
 
 	// Callbacks from FThread to forward calls to Analyzers
@@ -222,6 +232,14 @@ private:
 
 	// Resolve a ScopeId to string
 	const FString* LookupScopeName(uint32 ScopeId);
+
+	// A placeholder stands for a timer that is not known yet, e.g. a timer that a coroutine begins again when it
+	// resumes, until SetMetadata gives the timer.
+	bool IsPendingScopeId(uint32 ScopeId) const;
+
+	// A placeholder without a payload only stands for its timer: its scope is reported to the analyzers as a scope of
+	// that timer.
+	uint32 ResolveScopeId(uint32 ScopeId) const;
 
 	uint32 AddCpuTimerInternal(FStringView Name);
 
@@ -242,9 +260,18 @@ private:
 	{
 		TArray<uint8> Payload;
 		uint32 TimerId;
+
+		// Added without a payload for an <unknown> timer: the analysis gives its timer, and its payload if the timer
+		// has one, with SetMetadata.
+		bool bPlaceholder = false;
+		bool bPending = false; // a placeholder that SetMetadata was not called for yet
 	};
 
 	TArray<FMetadata> Metadatas;
+
+	// Scopes that ended with pending metadata. They are reported to the analyzers when the analysis completes: the
+	// timer they belong to is known then, if the trace has it.
+	TArray<FSummarizeCpuScopeAnalyzer::FScope> PendingScopes;
 };
 
 struct FSummarizeScope
@@ -311,6 +338,9 @@ protected:
 
 private:
 	TMap<uint32, FSummarizeScope> Scopes;
+
+	// The scopes with a sample that was reported out of order. Their time arrays are sorted when the analysis ends.
+	TSet<uint32> ScopesWithLateSamples;
 
 	// Function invoked to publish the list of scopes.
 	TFunction<void(const TArray<FSummarizeScope>&)> PublishFn;

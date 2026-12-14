@@ -280,6 +280,16 @@ void FSummarizeCpuProfilerProvider::AddCpuScopeAnalyzer(TSharedPtr<FSummarizeCpu
 
 void FSummarizeCpuProfilerProvider::AnalysisComplete()
 {
+	// Report the scopes that ended before their timer was known. It is known now, if the trace has it.
+	for (FSummarizeCpuScopeAnalyzer::FScope& Scope : PendingScopes)
+	{
+		const FString* ScopeName = LookupScopeName(Scope.ScopeId);
+		Scope.ScopeId = ResolveScopeId(Scope.ScopeId);
+		Scope.bOutOfOrder = true;
+		AppendEndEvent(Scope, ScopeName);
+	}
+	PendingScopes.Empty();
+
 	// Analyze scope trees that contained 'nameless' context when they were captured. Unless the trace was truncated,
 	// all scope names should be known now.
 	for (const auto& Thread : Threads)
@@ -362,8 +372,28 @@ void FSummarizeCpuProfilerProvider::SetTimerName(uint32 TimerId, FStringView Nam
 uint32 FSummarizeCpuProfilerProvider::AddMetadata(uint32 MasterTimerId, TArray<uint8>&& Metadata)
 {
 	uint32 MetadataId = Metadatas.Num();
-	Metadatas.Add({ MoveTemp(Metadata), MasterTimerId });
+	// A Metadata event of the trace can have an empty payload as well, so the timer tells a placeholder apart: the
+	// analysis adds one for an <unknown> timer.
+	const bool bPlaceholder = Metadata.IsEmpty() && MasterTimerId < uint32(ScopeNames.Num())
+		&& ScopeNames[MasterTimerId] && ScopeNames[MasterTimerId].GetValue() == TEXTVIEW("<unknown>");
+	Metadatas.Add({ MoveTemp(Metadata), MasterTimerId, bPlaceholder, bPlaceholder });
 	return ~MetadataId;
+}
+
+void FSummarizeCpuProfilerProvider::SetMetadata(uint32 MetadataTimerId, TArray<uint8>&& Metadata)
+{
+	check(int32(MetadataTimerId) < 0 && ~MetadataTimerId < uint32(Metadatas.Num()));
+	Metadatas[~MetadataTimerId].Payload = MoveTemp(Metadata);
+	Metadatas[~MetadataTimerId].bPending = false;
+}
+
+void FSummarizeCpuProfilerProvider::SetMetadata(uint32 MetadataTimerId, TArray<uint8>&& Metadata, uint32 NewTimerId)
+{
+	check(int32(MetadataTimerId) < 0 && ~MetadataTimerId < uint32(Metadatas.Num()));
+	FMetadata& Entry = Metadatas[~MetadataTimerId];
+	Entry.Payload = MoveTemp(Metadata);
+	Entry.TimerId = NewTimerId;
+	Entry.bPending = false;
 }
 
 TArrayView<uint8> FSummarizeCpuProfilerProvider::GetEditableMetadata(uint32 TimerId)
@@ -381,6 +411,12 @@ TArrayView<uint8> FSummarizeCpuProfilerProvider::GetEditableMetadata(uint32 Time
 
 	FMetadata& Metadata = Metadatas[TimerId];
 	return Metadata.Payload;
+}
+
+uint32 FSummarizeCpuProfilerProvider::GetOriginalTimerIdFromMetadata(uint32 MetadataTimerId) const
+{
+	check(int32(MetadataTimerId) < 0 && ~MetadataTimerId < uint32(Metadatas.Num()));
+	return Metadatas[~MetadataTimerId].TimerId;
 }
 
 TraceServices::IEditableTimeline<TraceServices::FTimingProfilerEvent>& FSummarizeCpuProfilerProvider::GetCpuThreadEditableTimeline(uint32 ThreadId)
@@ -422,7 +458,16 @@ void FSummarizeCpuProfilerProvider::FThread::AppendEndEvent(double EndTime)
 	ScopeTreeInfo.bHasNamelessScopes |= ScopeName == nullptr || ScopeName->IsEmpty();
 
 	FSummarizeCpuScopeAnalyzer::FScope Scope{ ScopeEnter.ScopeId, ThreadId, ScopeEnter.Timestamp, EndTime };
-	Provider->AppendEndEvent(Scope, ScopeName);
+	if (Provider->IsPendingScopeId(ScopeEnter.ScopeId))
+	{
+		// The timer can still be given after the scope ends, e.g. by a suspension that another thread traced.
+		Provider->PendingScopes.Add(Scope);
+	}
+	else
+	{
+		Scope.ScopeId = Provider->ResolveScopeId(ScopeEnter.ScopeId);
+		Provider->AppendEndEvent(Scope, ScopeName);
+	}
 
 	// The root scope on this thread just popped out.
 	if (ScopeStack.IsEmpty())
@@ -469,6 +514,21 @@ void FSummarizeCpuProfilerProvider::OnCpuScopeTree(uint32 ThreadId, const FScope
 	}
 }
 
+bool FSummarizeCpuProfilerProvider::IsPendingScopeId(uint32 ScopeId) const
+{
+	return int32(ScopeId) < 0 && Metadatas[~ScopeId].bPending;
+}
+
+uint32 FSummarizeCpuProfilerProvider::ResolveScopeId(uint32 ScopeId) const
+{
+	if (int32(ScopeId) < 0 && Metadatas[~ScopeId].bPlaceholder && Metadatas[~ScopeId].Payload.IsEmpty())
+	{
+		return Metadatas[~ScopeId].TimerId;
+	}
+
+	return ScopeId;
+}
+
 const FString* FSummarizeCpuProfilerProvider::LookupScopeName(uint32 ScopeId)
 {
 	if (int32(ScopeId) < 0)
@@ -512,12 +572,53 @@ void FSummarizeCpuScopeDurationAnalyzer::OnCpuScopeExit(const FScope& Scope, con
 	FSummarizeScope* Found = Scopes.Find(Scope.ScopeId);
 	if (Found)
 	{
-		Found->AddDuration(Scope.EnterTimestamp, Scope.ExitTimestamp);
+		if (Scope.bOutOfOrder && Found->GetCount() != 0)
+		{
+			// AddDuration takes each sample for the last one. Merge keeps the first and the last sample by their time.
+			FSummarizeScope OutOfOrderScope;
+			OutOfOrderScope.Name = Found->Name;
+			OutOfOrderScope.AddDuration(Scope.EnterTimestamp, Scope.ExitTimestamp);
+			Found->Merge(OutOfOrderScope);
+
+			// Merge leaves the time arrays as they are. Their readers expect them in time order, so
+			// OnCpuScopeAnalysisEnd sorts them.
+			Found->BeginTimeArray.Add(Scope.EnterTimestamp);
+			Found->EndTimeArray.Add(Scope.ExitTimestamp);
+			ScopesWithLateSamples.Add(Scope.ScopeId);
+		}
+		else
+		{
+			Found->AddDuration(Scope.EnterTimestamp, Scope.ExitTimestamp);
+		}
 	}
 }
 
 void FSummarizeCpuScopeDurationAnalyzer::OnCpuScopeAnalysisEnd()
 {
+	for (const uint32 ScopeId : ScopesWithLateSamples)
+	{
+		FSummarizeScope& Scope = Scopes[ScopeId];
+
+		// The two arrays are paired by index, so they are sorted together, by begin time.
+		TArray<TPair<double, double>> Times;
+		Times.Reserve(Scope.BeginTimeArray.Num());
+		for (int32 TimeIndex = 0; TimeIndex < Scope.BeginTimeArray.Num(); ++TimeIndex)
+		{
+			Times.Emplace(Scope.BeginTimeArray[TimeIndex], Scope.EndTimeArray[TimeIndex]);
+		}
+		Times.StableSort([](const TPair<double, double>& A, const TPair<double, double>& B)
+		{
+			return A.Key < B.Key;
+		});
+
+		for (int32 TimeIndex = 0; TimeIndex < Times.Num(); ++TimeIndex)
+		{
+			Scope.BeginTimeArray[TimeIndex] = Times[TimeIndex].Key;
+			Scope.EndTimeArray[TimeIndex] = Times[TimeIndex].Value;
+		}
+	}
+	ScopesWithLateSamples.Empty();
+
 	TArray<FSummarizeScope> LocalScopes;
 	// Eliminates scopes that don't have a name. (On scope discovery, the array is expended to creates blank scopes that may never be filled).
 	for (TMap<uint32, FSummarizeScope>::TIterator Iter = Scopes.CreateIterator(); Iter; ++Iter)

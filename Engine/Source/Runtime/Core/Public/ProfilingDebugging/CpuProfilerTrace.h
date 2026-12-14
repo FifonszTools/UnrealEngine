@@ -163,6 +163,17 @@ struct FCpuProfilerTrace
 	CORE_API static void OutputResumeEvent(uint64 SpecId, uint32& TimerScopeDepth);
 
 	/*
+	 * Output resume marker for a given spec. Must always be matched with a suspend event.
+	 * The timers that are open at a suspend event are begun again at the next resume event of the spec, which can be on
+	 * another thread. The resume number is what lets the analysis give them their names back.
+	 * @param SpecId - The unique id of what is resumed, e.g. of a coroutine
+	 * @param TimerScopeDepth - updates the depth of the current OutputBeginEvent depth
+	 * @param ResumeNumber - 1 for the first resume of the spec and 1 more for each one after it, whether it is traced or
+	 *                       not. With 0 the resume is not numbered, and the timers it begins again are named <unknown>.
+	 */
+	CORE_API static void OutputResumeEvent(uint64 SpecId, uint32& TimerScopeDepth, uint32 ResumeNumber);
+
+	/*
 	 * Output suspend event marker for the currently open resume event.
 	 */
 	CORE_API static void OutputSuspendEvent();

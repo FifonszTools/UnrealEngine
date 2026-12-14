@@ -4,8 +4,11 @@
 #pragma once
 
 #include "CoreTypes.h"
+#include "Containers/Array.h"
+#include "Containers/ContainerAllocationPolicies.h"
 #include "Containers/Map.h"
 #include "Containers/UnrealString.h"
+#include "Templates/Tuple.h"
 
 // TraceAnalysis
 #include "Trace/Analyzer.h"
@@ -45,10 +48,40 @@ private:
 		uint32 TimerId;
 	};
 
+	struct FCoroutineState
+	{
+		uint64 Id = 0;
+		uint32 ResumeNumber = 0; // 0 when the trace does not number the resumes of the coroutine
+
+		// Size of the scope stack below the CPU scoped timers of the coroutine, its "Coroutine" timer included.
+		int32 ScopeBase = 0;
+	};
+
+	// An execution of a coroutine, from a resume to the suspension that follows it.
+	//
+	// The CPU scoped timers a slice begins again are the timers open when the slice before it suspended, which is the slice
+	// with the resume number before its own. The two can be traced by different threads, whose buffers are analyzed in any
+	// order, so a slice is only kept from the first of these two events that is analyzed to the second:
+	// - The suspension first: the timers open at it, until the next slice resumes and takes them over.
+	// - The resume first: a placeholder for each timer it begins again, until the slice before it suspends and names them.
+	//
+	// A timer stays <unknown> when:
+	// - The trace does not number the resumes of the coroutine (EventBatchV4 and older, or a resume traced without a number).
+	// - The slice before its own is not in the trace, or only in part. That slice is waited for until the analysis ends.
+	struct FCoroutineSlice
+	{
+		TArray<uint32> PlaceholderIds; // placeholder of each CPU scoped timer begun again at the resume, outermost first
+		TArray<uint32> SuspendedTimerIds; // each CPU scoped timer open at the suspension, outermost first
+		bool bSuspended = false;
+	};
+
+	using FCoroutineSliceKey = TPair<uint64, uint32>; // CoroutineId, resume number
+
 	struct FThreadState
 	{
 		uint32 ThreadId = 0;
 		TArray<FEventScopeState> ScopeStack;
+		TArray<FCoroutineState> Coroutines; // the coroutines that are executing on the thread, innermost last
 		TArray<FPendingEvent> PendingEvents;
 		IEditableTimeline<FTimingProfilerEvent>* Timeline = nullptr;
 		uint64 LastCycle = 0;
@@ -67,10 +100,11 @@ private:
 	{
 		RouteId_EventSpec,
 		RouteId_EndThread,
-		RouteId_EventBatchV4,
-		RouteId_EventBatchV3,
-		RouteId_EventBatchV2, // backward compatibility
 		RouteId_EventBatch, // backward compatibility
+		RouteId_EventBatchV2, // backward compatibility; from here on in version order, which gives the version of a batch
+		RouteId_EventBatchV3,
+		RouteId_EventBatchV4,
+		RouteId_EventBatchV5,
 		RouteId_EndCapture, // backward compatibility
 		RouteId_CpuScope,
 		RouteId_MetadataSpec,
@@ -96,6 +130,13 @@ private:
 
 	FThreadState& GetOrAddThreadState(uint32 ThreadId);
 
+	// Gives the timer to begin again for each of the TimerCount CPU scoped timers that a slice resumes with, outermost first.
+	void RestoreCoroutineTimers(uint64 CoroutineId, uint32 ResumeNumber, int32 TimerCount, TArray<uint32, TInlineAllocator<8>>& OutTimerIds);
+	// Hands the TimerCount CPU scoped timers open on top of the scope stack to the slice that resumes the coroutine next.
+	void SuspendCoroutineTimers(const FThreadState& ThreadState, const FCoroutineState& Coroutine, int32 TimerCount);
+	// Points a placeholder, and the placeholders that wait for it, at the timer they stand for.
+	void ResolveCoroutinePlaceholder(uint32 PlaceholderId, uint32 TimerId);
+
 private:
 	IAnalysisSession& Session;
 	IEditableTimingProfilerProvider& EditableTimingProfilerProvider;
@@ -105,6 +146,8 @@ private:
 	TMap<uint32, uint32> SpecIdToTimerIdMap; // SpecId --> TimerId
 	TMap<uint64, FTimerInfo> ScopeNameToTimerIdMap; // (uint64)Name --> FTimerInfo
 	TMap<uint32, uint32> MetadataIdToTimerIdMap; // MetadataId --> TimerId
+	TMap<FCoroutineSliceKey, FCoroutineSlice> CoroutineSlices; // the slices that wait for the slice before or after them
+	TMap<uint32, TArray<uint32>> CoroutinePlaceholderAliases; // placeholder, or metadata timer, without a name yet --> the placeholders that get the same name
 
 	uint32 CoroutineTimerId = ~0;
 	uint32 CoroutineUnknownTimerId = ~0;
