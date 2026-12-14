@@ -232,7 +232,7 @@ public:
 /**
  * Presses, holds and releases keys or Enhanced Input actions for the player in a running game (PIE or standalone),
  * e.g. to move, jump, fire or hold a key that shows a widget. Works for legacy key bindings and Enhanced Input,
- * without window focus. To click or type in UI widgets, use SlateInspectorToolset instead.
+ * without window focus. To click or type in UI widgets, find them with WidgetFinder and act on them with WidgetExecutor instead.
  */
 UCLASS(MinimalAPI)
 class UInputToolset : public ULocalPlayerSubsystem, public IToolsetProvider

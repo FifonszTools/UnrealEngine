@@ -26,8 +26,7 @@ namespace UE::WidgetFinder::Private
 /**
  * Locates live Slate widgets with the Widget Finder query grammar, for agents, C++ and Python.
  * The service is off by default, so call StartService first. Until then nothing is mirrored and queries fail.
- * This toolset only finds widgets. Pass each result's `Ref` to the SlateInspectorToolset tools to act on it.
- * Prefer it over the SlateInspectorToolset Snapshot/Observe/Screenshot tools to locate widgets.
+ * This toolset only finds widgets. Pass each result's `Ref` to the WidgetExecutor tools to act on it.
  *
  * Owns the shared query service and the browser panel opened by `WidgetFinder.Open`.
  * Works in the editor, under -game and in cooked Development, Test and Shipping builds, but needs Slate.
@@ -86,9 +85,8 @@ public:
 	 * Locate live Slate widgets with a query, whose grammar GetQuerySyntax returns. Needs a running service.
 	 * Check bSuccess and ErrorMessage first, since a syntax error also returns no matches.
 	 * TotalMatchCount and bResultTruncated tell an under-constrained query from an exact one.
-	 * Pass each result's `Ref` to the SlateInspectorToolset tools to act on the widget.
+	 * Pass each result's `Ref` to the WidgetExecutor tools to act on the widget.
 	 * Each result returns the fields the request names. Ask only for what the next step needs.
-	 * Prefer Query and WaitForQuery over the SlateInspectorToolset Snapshot/Observe/Screenshot tools.
 	 */
 	UFUNCTION(meta = (PythonCallable, AIRuntimeCallable, AIAccessMode = "Read"), Category = "WidgetFinder")
 	UE_API FWidgetFinderQueryResponse Query(const FWidgetFinderQueryRequest& Request);
@@ -107,7 +105,7 @@ public:
 
 	/**
 	 * Wait, without polling, until a query's raw match count meets Comparison/Threshold, then return the matches.
-	 * Prefer it over repeated Query calls and over the SlateInspectorToolset Snapshot/Observe/Screenshot tools.
+	 * Prefer it over repeated Query calls.
 	 * Completes once, with bConditionMet, or with bTimedOut after TimeoutSeconds, which still counts as success.
 	 * Matches return the request's fields, as Query's do.
 	 * A bad query, a stopped service, or stopping the service mid-wait fails the call.

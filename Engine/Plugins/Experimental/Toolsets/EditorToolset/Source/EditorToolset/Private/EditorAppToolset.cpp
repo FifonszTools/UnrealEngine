@@ -1722,7 +1722,7 @@ FToolsetImage UEditorAppToolset::CaptureEditorImage()
 		UKismetSystemLibrary::RaiseScriptError(TEXT(
 			"CaptureEditorImage needs rendering, and this process renders nothing (it runs with -nullrhi, or as a server or commandlet). "
 			"Restart the editor without -nullrhi (add -RenderOffscreen to run without a visible window), "
-			"or use SlateInspectorToolset's Snapshot to read the widget tree."));
+			"or use WidgetFinder's Query to read the widget tree."));
 		return FToolsetImage{};
 	}
 

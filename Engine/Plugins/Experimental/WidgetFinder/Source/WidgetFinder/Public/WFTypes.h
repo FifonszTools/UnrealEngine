@@ -21,7 +21,7 @@ struct FWidgetFinderQueryMatch
 {
 	GENERATED_BODY()
 
-	/** Pass to the SlateInspectorToolset action tools (Click, Type, ...) to act on this widget, eg: "q_12". */
+	/** Pass to the WidgetExecutor tools (Click, Type, ...) to act on this widget, eg: "q_12". */
 	UPROPERTY(BlueprintReadOnly, Category = "WidgetFinder")
 	FName Ref;
 

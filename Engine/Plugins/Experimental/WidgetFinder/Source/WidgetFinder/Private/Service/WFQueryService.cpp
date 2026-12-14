@@ -542,7 +542,7 @@ namespace UE::WidgetFinder::Private
 			}
 
 			// The store observes read-only but the action tools mutate, so const is cast away at this boundary.
-			// GetOrAssignRef dedups by widget, so the SlateInspectorToolset action tools see one ref per widget.
+			// GetOrAssignRef dedups by widget, so the WidgetExecutor tools see one ref per widget.
 			const TSharedRef<SWidget> WidgetRef = ConstCastSharedRef<SWidget>(Widget.ToSharedRef());
 
 			FWidgetFinderQueryMatch& Match = OutResponse.Results.AddDefaulted_GetRef();
