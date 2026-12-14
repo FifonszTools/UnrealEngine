@@ -156,6 +156,38 @@ void FAIAssistantHostServicesTest::Define()
 			CreateEditorWebApplicationHostServices().RevealAsset(TEXT("/Game/AIAssistantTests/Missing.Missing:Handle%20Damage"));
 		});
 
+		It(TEXT("shows the asset of a link whose query stops the conversion"), [this]
+		{
+			AddExpectedMessagePlain(TEXT("Asset not found at path: /Game/AIAssistantTests/Missing.Missing"), ELogVerbosity::Warning);
+			CreateEditorWebApplicationHostServices().RevealAsset(TEXT("/Game/AIAssistantTests/Missing.Missing?property=Health"));
+		});
+
+		It(TEXT("shows the asset of a link whose fragment stops the conversion"), [this]
+		{
+			AddExpectedMessagePlain(TEXT("Asset not found at path: /Game/AIAssistantTests/Missing.Missing"), ELogVerbosity::Warning);
+			CreateEditorWebApplicationHostServices().RevealAsset(TEXT("/Game/AIAssistantTests/Missing.Missing#Health"));
+		});
+
+		It(TEXT("rejects a link whose asset name is too long for a name"), [this]
+		{
+			AddExpectedMessagePlain(TEXT("Can't reveal asset"), ELogVerbosity::Warning);
+			const FString Name = FString::ChrN(NAME_SIZE, TEXT('A'));
+			CreateEditorWebApplicationHostServices().RevealAsset(FString::Printf(TEXT("/Game/%s.%s?property=Health"), *Name, *Name));
+		});
+
+		It(TEXT("shows a link whose package and asset names are each short enough for a name"), [this]
+		{
+			const FString Package = FString::Printf(TEXT("/Game/%s"), *FString::ChrN(NAME_SIZE / 2, TEXT('P')));
+			const FString Name = FString::ChrN(NAME_SIZE / 2, TEXT('A'));
+			if (Package.Len() + 1 + Name.Len() > FPlatformMisc::GetMaxPathLength())
+			{
+				AddInfo(TEXT("Skipped because the platform's path length, without long path support, rejects the path first."));
+				return;
+			}
+			AddExpectedMessagePlain(FString::Printf(TEXT("Asset not found at path: %s.%s"), *Package, *Name), ELogVerbosity::Warning);
+			CreateEditorWebApplicationHostServices().RevealAsset(FString::Printf(TEXT("%s.%s?property=Health"), *Package, *Name));
+		});
+
 		It(TEXT("does not load a map for a link inside its level"), [this]
 		{
 			const FSoftObjectPath MapPath(TEXT("/Engine/Maps/Templates/Template_Default.Template_Default"));
@@ -307,6 +339,33 @@ void FAIAssistantHostServicesTest::Define()
 		{
 			FWebHostServices HostServices = CreateEditorWebApplicationHostServices();
 			TestFalse(TEXT("InvalidPathAssetInfo"), HostServices.GetAssetInfo(TEXT("not a path")).IsSet());
+		});
+
+		It(TEXT("reports the asset of a link whose query stops the conversion"), [this]
+		{
+			FWebHostServices HostServices = CreateEditorWebApplicationHostServices();
+			const TOptional<FAssistantAssetInfo> Info = HostServices.GetAssetInfo(TEXT("/Engine/EngineMaterials/DefaultMaterial.DefaultMaterial?property=Health"));
+			if (TestTrue(TEXT("QueryAssetInfo"), Info.IsSet()))
+			{
+				TestEqual(TEXT("AssetType"), Info->AssetType, FString(TEXT("Material")));
+			}
+		});
+
+		It(TEXT("reports the asset of a link whose query makes its asset name one that names no asset"), [this]
+		{
+			FWebHostServices HostServices = CreateEditorWebApplicationHostServices();
+			const TOptional<FAssistantAssetInfo> Info = HostServices.GetAssetInfo(TEXT("/Engine/EngineMaterials/DefaultMaterial.DefaultMaterial?details"));
+			if (TestTrue(TEXT("QueryAssetInfo"), Info.IsSet()))
+			{
+				TestEqual(TEXT("AssetType"), Info->AssetType, FString(TEXT("Material")));
+			}
+		});
+
+		It(TEXT("reports nothing for a link whose asset name is too long for a name"), [this]
+		{
+			FWebHostServices HostServices = CreateEditorWebApplicationHostServices();
+			const FString Name = FString::ChrN(NAME_SIZE, TEXT('A'));
+			TestFalse(TEXT("LongNameAssetInfo"), HostServices.GetAssetInfo(FString::Printf(TEXT("/Game/%s.%s?property=Health"), *Name, *Name)).IsSet());
 		});
 
 		It(TEXT("reports an asset's type and its package thumbnail as an opaque PNG"), [this]
