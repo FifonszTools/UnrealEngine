@@ -173,7 +173,7 @@ static_assert(UE_TRACE_MINIMAL_ENABLED == 0 || UE_TRACE_ENABLED_SHIPPING_EXPERIM
  * Enable tracking of memory and bandwidth statistics.
  */
 #if !defined(UE_TRACE_STATISTICS_ENABLED)
-#	define UE_TRACE_STATISTICS_ENABLED (!(UE_BUILD_SHIPPING || USING_THREAD_SANITISER)) 
+#	define UE_TRACE_STATISTICS_ENABLED 1
 #endif
 
 /**
