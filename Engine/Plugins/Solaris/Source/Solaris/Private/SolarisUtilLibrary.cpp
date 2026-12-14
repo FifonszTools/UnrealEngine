@@ -40,7 +40,6 @@
 #include "uLang/Common/Common.h"
 
 
-#include "IVersePredictsModule.h"
 #include "VersePredictsContext.h"
 #include "SolarisModule.h"
 
@@ -377,7 +376,7 @@ static void MarkPredictsVarDirty(UObject* Obj, const FProperty* Prop)
 		return;
 	}
 
-	VersePredicts().ServerMarkObjectFieldDirty(GetVerseExecutionWorld(), Obj, verse::string(FString(**FieldName)));
+	verse::FPredictsContextDelegates::ServerMarkObjectFieldDirty.ExecuteIfBound(GetVerseExecutionWorld(), Obj, *FieldName);
 }
 
 // Whether a store that leaves a predicts var of type `VarProperty` as it is may go unsent. It may only where a client
@@ -842,9 +841,11 @@ bool USolarisUtilLibrary::ValidateInternal(FProperty* Property, const void* Data
 		if (ObjectProperty->HasAnyPropertyFlags(CPF_NonNullable))
 		{
 			const TObjectPtr<UObject>& ObjectPtr = *reinterpret_cast<const TObjectPtr<UObject>*>(Data);
-			if (VersePredicts().ClientShouldAbortOnAccessOf(ObjectPtr))
+			if (verse::GetTLSPredictsClientContextNodeID().IsClient()
+				&& verse::FPredictsContextDelegates::ClientShouldAbortOnAccessOf.IsBound()
+				&& verse::FPredictsContextDelegates::ClientShouldAbortOnAccessOf.Execute(ObjectPtr))
 			{
-				VersePredicts().ClientAbortCurrentPredictsContext();
+				verse::FPredictsContextDelegates::ClientAbortCurrentPredictsContext.ExecuteIfBound();
 				return false;
 			}
 			else if (!ObjectPtr)

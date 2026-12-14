@@ -3,10 +3,12 @@
 
 #pragma once
 
+#include "Containers/AnsiString.h"
 #include "CoreTypes.h"
 #include "Delegates/Delegate.h"
 #include "Misc/CoreMisc.h"
 
+class UObject;
 class UWorld;
 struct FFrame;
 
@@ -153,6 +155,9 @@ struct FPredictsContextDelegates
 	/** The circuit breaker of the client bound to World; false with no such client (a server, a world without predicts). */
 	static VERSENATIVE_API TDelegate<bool(const UWorld*, FClientCircuitBreakerState&)> GetClientCircuitBreakerState;
 	static VERSENATIVE_API TMulticastDelegate<void()> OnTopLevelPredictsContextExited;
+	static VERSENATIVE_API TDelegate<void(const UWorld*, UObject*, const FAnsiString&)> ServerMarkObjectFieldDirty;
+	static VERSENATIVE_API TDelegate<bool(const UObject*)> ClientShouldAbortOnAccessOf;
+	static VERSENATIVE_API TDelegate<void()> ClientAbortCurrentPredictsContext;
 };
 
 } // namespace verse

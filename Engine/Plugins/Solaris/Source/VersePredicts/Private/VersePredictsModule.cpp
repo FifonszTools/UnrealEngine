@@ -4294,6 +4294,12 @@ void IVersePredictsModule::StartupModule()
 #endif
 		return false;
 	});
+	verse::FPredictsContextDelegates::ServerMarkObjectFieldDirty.BindLambda([this](const UWorld* World, UObject* Obj, const FAnsiString& FieldName)
+	{
+		ServerMarkObjectFieldDirty(World, Obj, FieldName);
+	});
+	verse::FPredictsContextDelegates::ClientShouldAbortOnAccessOf.BindRaw(this, &IVersePredictsModule::ClientShouldAbortOnAccessOf);
+	verse::FPredictsContextDelegates::ClientAbortCurrentPredictsContext.BindRaw(this, &IVersePredictsModule::ClientAbortCurrentPredictsContext);
 	_ClientExecutionOnBeginFrameCallbackHandle = FCoreDelegates::OnBeginFrame.AddRaw(this, &IVersePredictsModule::ResetClientExecutionBudgets);
 
 #if !WITH_ENGINE
@@ -4373,6 +4379,9 @@ void IVersePredictsModule::ShutdownModule()
 	verse::FPredictsContextDelegates::OnClientExecutionStalled.Unbind();
 	verse::FPredictsContextDelegates::IsClientCircuitBreakerTripped.Unbind();
 	verse::FPredictsContextDelegates::GetClientCircuitBreakerState.Unbind();
+	verse::FPredictsContextDelegates::ServerMarkObjectFieldDirty.Unbind();
+	verse::FPredictsContextDelegates::ClientShouldAbortOnAccessOf.Unbind();
+	verse::FPredictsContextDelegates::ClientAbortCurrentPredictsContext.Unbind();
 	FCoreDelegates::OnBeginFrame.Remove(_ClientExecutionOnBeginFrameCallbackHandle);
 	GVersePredictsModule = nullptr;
 	_IsVkEditHook = {};

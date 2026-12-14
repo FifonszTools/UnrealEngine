@@ -77,6 +77,9 @@ TDelegate<bool(const UWorld*)> FPredictsContextDelegates::IsClientCircuitBreaker
 TMulticastDelegate<void(const UWorld*)> FPredictsContextDelegates::OnClientCircuitBreakerChanged;
 TDelegate<bool(const UWorld*, FClientCircuitBreakerState&)> FPredictsContextDelegates::GetClientCircuitBreakerState;
 TMulticastDelegate<void()> FPredictsContextDelegates::OnTopLevelPredictsContextExited;
+TDelegate<void(const UWorld*, UObject*, const FAnsiString&)> FPredictsContextDelegates::ServerMarkObjectFieldDirty;
+TDelegate<bool(const UObject*)> FPredictsContextDelegates::ClientShouldAbortOnAccessOf;
+TDelegate<void()> FPredictsContextDelegates::ClientAbortCurrentPredictsContext;
 
 #if WITH_VERSE_BPVM && !DO_BLUEPRINT_GUARD
 static int32& GetTLSClientPredictsCallChecks()
