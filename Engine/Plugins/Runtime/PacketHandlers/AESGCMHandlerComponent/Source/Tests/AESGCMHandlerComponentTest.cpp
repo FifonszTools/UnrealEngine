@@ -161,8 +161,16 @@ class FAESGCMHandlerComponentTests
 public:
 	FAESGCMHandlerComponent Component;
 
+	static void SetLayout(FAESGCMHandlerComponent& Target, int32 CounterBits, int32 TagBytes)
+	{
+		Target.CompactCounterBits = CounterBits;
+		Target.AuthTagBytes = TagBytes;
+	}
+
 	FAESGCMHandlerComponentTests()
 	{
+		SetLayout(Component, 0, FAESGCMHandlerComponent::AuthTagSizeInBytes);
+
 		// Make sure max packet plaintext size + overhead (IV + AuthTag) fits into exactly MAX_PACKET_SIZE
 		REQUIRE(Component.GetReservedPacketBits() == 8 * (sizeof(TestIV) + sizeof(TestAuthTag)));
 		REQUIRE(sizeof(TestIV) + sizeof(TestAuthTag) + sizeof(TestCipherText) == MAX_PACKET_SIZE);
@@ -279,14 +287,17 @@ public:
 		TUniquePtr<FAESGCMHandlerComponent> Sender;
 		TUniquePtr<FAESGCMHandlerComponent> Receiver;
 
-		FCompactPair(int32 CounterBits, bool bExpireInitialTimeWindow = true)
+		FCompactPair(int32 CounterBits, bool bExpireInitialTimeWindow = true, int32 SenderTagBytes = FAESGCMHandlerComponent::AuthTagSizeInBytes, int32 ReceiverTagBytes = -1)
 		{
+			const int32 EffectiveReceiverTagBytes = ReceiverTagBytes >= 0 ? ReceiverTagBytes : SenderTagBytes;
 			Sender = MakeUnique<FAESGCMHandlerComponent>();
 			Receiver = MakeUnique<FAESGCMHandlerComponent>();
 			Sender->CompactCounterBits = CounterBits;
 			Receiver->CompactCounterBits = CounterBits;
+			Sender->AuthTagBytes = SenderTagBytes;
+			Receiver->AuthTagBytes = EffectiveReceiverTagBytes;
 
-			REQUIRE(Sender->GetReservedPacketBits() == 7 + 2 + 8 * (sizeof(TestIV) + sizeof(TestAuthTag)));
+			REQUIRE(Sender->GetReservedPacketBits() == 7 + 2 + 8 * (sizeof(TestIV) + SenderTagBytes));
 
 			TArray<uint8> Key{ TestKey, sizeof(TestKey) };
 			FEncryptionData EncryptionData = { Key };
@@ -349,15 +360,15 @@ public:
 		return 1 + (Index * 37) % 300;
 	}
 
-	static int64 ExpectedBits(int32 CounterBits, bool bFullIV, int32 PayloadBytes)
+	static int64 ExpectedBits(int32 CounterBits, bool bFullIV, int32 PayloadBytes, int32 TagBytes = sizeof(TestAuthTag))
 	{
-		return 2 + (bFullIV ? 8 * sizeof(TestIV) : CounterBits) + 8 * sizeof(TestAuthTag) + 8 * PayloadBytes;
+		return 2 + (bFullIV ? 8 * sizeof(TestIV) : CounterBits) + 8 * TagBytes + 8 * PayloadBytes;
 	}
 
 	// In order delivery: the first packets carry the full IV, then only the counter bits, plus a full IV every quarter window
-	static void CompactRoundTripTest(int32 CounterBits)
+	static void CompactRoundTripTest(int32 CounterBits, int32 TagBytes = sizeof(TestAuthTag))
 	{
-		FCompactPair Pair(CounterBits);
+		FCompactPair Pair(CounterBits, true, TagBytes);
 		const int32 FullIVInterval = 1 << (CounterBits - 2);
 
 		for (int32 i = 0; i < 3 * FullIVInterval; i++)
@@ -367,7 +378,7 @@ public:
 			const bool bFullIV = PacketNumber <= 32 || PacketNumber % FullIVInterval == 0;
 
 			FBitWriter Packet = Pair.Send(i, Size);
-			REQUIRE(Packet.GetNumBits() == ExpectedBits(CounterBits, bFullIV, Size));
+			REQUIRE(Packet.GetNumBits() == ExpectedBits(CounterBits, bFullIV, Size, TagBytes));
 			REQUIRE(Pair.Receive(Packet, i, Size));
 		}
 	}
@@ -491,9 +502,9 @@ public:
 
 	// A packet that uses the whole budget left by GetReservedPacketBits, with a bit count that is not a whole number of bytes,
 	// still fits into MAX_PACKET_SIZE after the plaintext is padded to whole bytes, also when it carries the full IV
-	static void CompactNearLimitTest()
+	static void CompactNearLimitTest(int32 TagBytes = sizeof(TestAuthTag))
 	{
-		FCompactPair Pair(11);
+		FCompactPair Pair(11, true, TagBytes);
 		const int64 PlainTextBits = 8 * MAX_PACKET_SIZE - Pair.Sender->GetReservedPacketBits();
 		REQUIRE(PlainTextBits % 8 != 0);
 
@@ -625,7 +636,7 @@ public:
 
 		// A third component with the same key has an independent random IV base
 		FAESGCMHandlerComponent ThirdPeer;
-		ThirdPeer.CompactCounterBits = 11;
+		SetLayout(ThirdPeer, 11, FAESGCMHandlerComponent::AuthTagSizeInBytes);
 		TArray<uint8> Key{ TestKey, sizeof(TestKey) };
 		FEncryptionData EncryptionData = { Key };
 		ThirdPeer.SetEncryptionData(EncryptionData);
@@ -798,6 +809,116 @@ public:
 			REQUIRE(Traits.ExtendedError->HasChainResult(EAESGCMNetResult::AESDecryptionFailed));
 		}
 	}
+
+	static void ShortTagKnownAnswerTest(int32 TagBytes, bool bForceTwoPassFallback)
+	{
+		const int32 PacketBytes = static_cast<int32>(sizeof(TestIV) + TagBytes + sizeof(TestCipherText));
+		TArray<uint8> Bytes;
+		Bytes.SetNumUninitialized(PacketBytes);
+		uint8* DataPtr = Bytes.GetData();
+		FMemory::Memcpy(DataPtr, TestIV, sizeof(TestIV));
+		DataPtr += sizeof(TestIV);
+		FMemory::Memcpy(DataPtr, TestAuthTag, TagBytes);
+		DataPtr += TagBytes;
+		FMemory::Memcpy(DataPtr, TestCipherText, sizeof(TestCipherText));
+
+		TArray<uint8> Key{ TestKey, sizeof(TestKey) };
+		FEncryptionData EncryptionData = { Key };
+
+		// Incoming (verifies the platform-selected path, and also exercises the 2-pass fallback when the backend is native)
+		{
+			FAESGCMHandlerComponent Receiver;
+			SetLayout(Receiver, 0, TagBytes);
+			Receiver.SetEncryptionData(EncryptionData);
+			Receiver.EnableEncryption();
+
+			if (bForceTwoPassFallback && !Receiver.TagEncryptor.IsValid())
+			{
+				uint8 DummyIV[FAESGCMHandlerComponent::IVSizeInBytes] = { 0 };
+				Receiver.TagEncryptor = Receiver.EncryptionContext->CreateEncryptor_AES_256_GCM(EncryptionData.Key, DummyIV);
+				REQUIRE(Receiver.TagEncryptor.IsValid());
+			}
+
+			TArray<uint8> Copy = Bytes;
+			FBitReader Reader{ Copy.GetData(), 8 * PacketBytes };
+			TSharedPtr<const FInternetAddr> Address;
+			FInPacketTraits Traits;
+			FIncomingPacketRef PacketRef = { Reader, Address, Traits };
+			Receiver.Incoming(PacketRef);
+
+			REQUIRE(!Reader.IsError());
+			REQUIRE(Reader.GetNumBytes() == static_cast<int64>(sizeof(TestPlainText)));
+			REQUIRE(FMemory::Memcmp(Reader.GetData(), TestPlainText, sizeof(TestPlainText)) == 0);
+
+			// One flipped bit in the tag or in the ciphertext fails authentication
+			auto ExpectFailure = [&Receiver](TArray<uint8> BadBytes)
+			{
+				FBitReader BadReader{ BadBytes.GetData(), 8 * BadBytes.Num() };
+				TSharedPtr<const FInternetAddr> Addr;
+				FInPacketTraits BadTraits;
+				FIncomingPacketRef BadRef = { BadReader, Addr, BadTraits };
+				Receiver.Incoming(BadRef);
+				REQUIRE(BadReader.IsError());
+				REQUIRE(BadTraits.ExtendedError.IsValid());
+				REQUIRE(BadTraits.ExtendedError->HasChainResult(EAESGCMNetResult::AESDecryptionFailed));
+			};
+
+			TArray<uint8> BadTag = Bytes;
+			BadTag[sizeof(TestIV) + TagBytes - 1] ^= 0x80;
+			ExpectFailure(MoveTemp(BadTag));
+
+			TArray<uint8> BadCipherText = Bytes;
+			BadCipherText[PacketBytes - 1] ^= 0x01;
+			ExpectFailure(MoveTemp(BadCipherText));
+		}
+
+		// Outgoing
+		{
+			FAESGCMHandlerComponent Sender;
+			SetLayout(Sender, 0, TagBytes);
+			Sender.SetEncryptionData(EncryptionData);
+			Sender.EnableEncryption();
+
+			FMemory::Memcpy(Sender.OutIV.GetData(), TestIV, sizeof(TestIV));
+			Sender.OutIV[1] -= 1; // Outgoing will increment the counter by 1
+
+			FBitWriter Packet{ 8 * MAX_PACKET_SIZE, false };
+			FMemory::Memcpy(Packet.GetData(), TestPlainText, sizeof(TestPlainText));
+			Packet.SetNumBits(8 * sizeof(TestPlainText));
+			FOutPacketTraits Traits;
+			Sender.Outgoing(Packet, Traits);
+
+			REQUIRE(!Packet.IsError());
+			REQUIRE(Packet.GetNumBytes() == PacketBytes);
+			REQUIRE(FMemory::Memcmp(Packet.GetData(), Bytes.GetData(), PacketBytes) == 0);
+		}
+	}
+
+	static void ShortTagCompactTest(int32 TagBytes)
+	{
+		CompactRoundTripTest(11, TagBytes);
+		CompactNearLimitTest(TagBytes);
+
+		{
+			FCompactPair Pair(11, true, TagBytes);
+			int32 Index = 0;
+			for (; Index < 40; ++Index)
+			{
+				REQUIRE(Pair.Receive(Pair.Send(Index, PayloadSize(Index)), Index, PayloadSize(Index)));
+			}
+
+			FBitWriter Packet = Pair.Send(Index, 100);
+			Packet.GetData()[Packet.GetNumBytes() - 1] ^= 0x01;
+			FeedAndExpectError(*Pair.Receiver, Packet, EAESGCMNetResult::AESDecryptionFailed);
+		}
+
+		// Mismatched tag lengths between sender and receiver must fail decryption
+		{
+			FCompactPair Mismatch(11, true, TagBytes, sizeof(TestAuthTag));
+			FBitWriter Packet = Mismatch.Send(0, 100);
+			FeedAndExpectError(*Mismatch.Receiver, Packet, EAESGCMNetResult::AESDecryptionFailed);
+		}
+	}
 };
 
 TEST_CASE_NAMED(AESGCMHandlerComponentTest, "Plugins::PacketHandlers::AESGCMHandlerComponent", "[Core][EngineFilter]")
@@ -828,9 +949,20 @@ TEST_CASE_NAMED(AESGCMCompactLayoutTest, "Plugins::PacketHandlers::AESGCMHandler
 	FAESGCMHandlerComponentTests::CompactMalformedAndUnencryptedRejectionTest();
 }
 
+TEST_CASE_NAMED(AESGCMShortAuthTagTest, "Plugins::PacketHandlers::AESGCMHandlerComponent::ShortAuthTag", "[Core][EngineFilter]")
+{
+	for (const int32 TagBytes : { 12, 8 })
+	{
+		FAESGCMHandlerComponentTests::ShortTagKnownAnswerTest(TagBytes, /*bForceTwoPassFallback=*/false);
+		FAESGCMHandlerComponentTests::ShortTagKnownAnswerTest(TagBytes, /*bForceTwoPassFallback=*/true);
+		FAESGCMHandlerComponentTests::ShortTagCompactTest(TagBytes);
+	}
+}
+
 TEST_CASE_NAMED(AESGCMUnencryptedRejectionTest, "Plugins::PacketHandlers::AESGCMHandlerComponent::UnencryptedRejection", "[Core][EngineFilter]")
 {
 	FAESGCMHandlerComponent FreshComponent;
+	FAESGCMHandlerComponentTests::SetLayout(FreshComponent, 0, FAESGCMHandlerComponent::AuthTagSizeInBytes);
 	TArray<uint8> Key{ TestKey, sizeof(TestKey) };
 	FEncryptionData EncryptionData = { Key };
 	FreshComponent.SetEncryptionData(EncryptionData);

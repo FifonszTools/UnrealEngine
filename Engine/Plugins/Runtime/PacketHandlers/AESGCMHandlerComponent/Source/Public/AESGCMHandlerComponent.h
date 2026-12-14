@@ -66,6 +66,9 @@ private:
 	TUniquePtr<IPlatformCryptoDecryptor> Decryptor;
 	TUniquePtr<IPlatformCryptoEncryptor> Encryptor;
 
+	// Fallback encryptor used to verify truncated auth tags only on platforms whose decryptor rejects AuthTagBytes < AuthTagSizeInBytes
+	TUniquePtr<IPlatformCryptoEncryptor> TagEncryptor;
+
 	// IV used for encryption
 	TStaticArray<uint8, IVSizeInBytes> OutIV;
 
@@ -87,6 +90,9 @@ private:
 	// Number of IV counter bits in compact packets, or 0 when the compact layout is off (net.AESGCM.CompactHeader)
 	int32 CompactCounterBits = 0;
 
+	// Number of auth tag bytes sent with each encrypted packet (net.AESGCM.AuthTagBytes)
+	int32 AuthTagBytes = AuthTagSizeInBytes;
+
 	bool bEncryptionEnabled = false;
 	bool bHasReceivedEncryptedPacket = false;
 	bool bHasInIV = false;
@@ -99,7 +105,10 @@ private:
 	FAESGCMFaultHandler AESGCMFaultHandler;
 
 	EPlatformCryptoResult Decrypt(TArrayView<uint8> OutPlainText, const TArrayView<const uint8> InCiphertext, const TArrayView<const uint8> IV, const TArrayView<const uint8> AuthTag);
-	EPlatformCryptoResult Encrypt(TArrayView<uint8> OutCipherText, const TArrayView<const uint8> InPlaintext, const TArrayView<const uint8> IV, TArrayView<uint8> OutAuthTag);
+	EPlatformCryptoResult Encrypt(TArrayView<uint8> OutCipherText, const TArrayView<const uint8> InPlaintext, const TArrayView<const uint8> IV, TArrayView<uint8> OutAuthTag, IPlatformCryptoEncryptor* InEncryptor = nullptr);
+
+	// Decrypts and verifies an auth tag of AuthTagBytes bytes (native 1-pass when supported, 2-pass fallback otherwise)
+	EPlatformCryptoResult DecryptAndVerify(TArrayView<uint8> OutPlainText, const TArrayView<const uint8> InCiphertext, const TArrayView<const uint8> IV, const TArrayView<const uint8> AuthTag);
 };
 
 

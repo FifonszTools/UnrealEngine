@@ -30,6 +30,11 @@ namespace UE::AESGCMHandlerComponent::Private
 		TEXT("Both sides of a connection must use the same value. Read-only after startup."),
 		ECVF_ReadOnly);
 
+	static TAutoConsoleVariable<int32> CVarAuthTagBytes(TEXT("net.AESGCM.AuthTagBytes"), FAESGCMHandlerComponent::AuthTagSizeInBytes,
+		TEXT("Number of auth tag bytes sent with each encrypted packet: 16 (default), 12 or 8 (NIST SP 800-38D). ")
+		TEXT("Both sides of a connection must use the same value. Read-only after startup."),
+		ECVF_ReadOnly);
+
 	// Initial packet count and duration after a new key during which every packet carries the full IV
 	constexpr uint64 InitialFullIVPackets = 32;
 	constexpr double InitialFullIVSeconds = 5.0;
@@ -76,12 +81,28 @@ FAESGCMHandlerComponent::FAESGCMHandlerComponent()
 			UE_LOGF(PacketHandlerLog, Verbose, "AESGCMHandlerComponent: compact packet layout enabled (CompactCounterBits=%d).", CompactCounterBits);
 		}
 	}
+
+	const int32 TagBytes = CVarAuthTagBytes.GetValueOnAnyThread();
+	if (TagBytes == 8 || TagBytes == 12)
+	{
+		AuthTagBytes = TagBytes;
+		static std::atomic<bool> bLoggedShortTag{ false };
+		if (!bLoggedShortTag.exchange(true, std::memory_order_relaxed))
+		{
+			UE_LOGF(PacketHandlerLog, Log, "AESGCMHandlerComponent: truncated auth tags enabled (AuthTagBytes=%d).", AuthTagBytes);
+		}
+	}
+	else if (TagBytes != AuthTagSizeInBytes)
+	{
+		UE_LOGF(PacketHandlerLog, Warning, "net.AESGCM.AuthTagBytes must be 16, 12 or 8, using 16 instead of %d.", TagBytes);
+	}
 }
 
 void FAESGCMHandlerComponent::SetEncryptionData(const FEncryptionData& EncryptionData)
 {
 	Decryptor.Reset(nullptr);
 	Encryptor.Reset(nullptr);
+	TagEncryptor.Reset(nullptr);
 
 	if (EncryptionData.Key.Num() != KeySizeInBytes)
 	{
@@ -111,6 +132,33 @@ void FAESGCMHandlerComponent::SetEncryptionData(const FEncryptionData& Encryptio
 	uint8 DummyAuth[AuthTagSizeInBytes] = { 0 };
 	Decryptor = EncryptionContext->CreateDecryptor_AES_256_GCM(EncryptionData.Key, DummyIV, DummyAuth);
 	Encryptor = EncryptionContext->CreateEncryptor_AES_256_GCM(EncryptionData.Key, DummyIV);
+	if (AuthTagBytes < AuthTagSizeInBytes && Decryptor.IsValid())
+	{
+		// Probe once per tag size whether the platform decryptor verifies truncated GCM tags natively in a single pass.
+		// Caching avoids per-connection backend warnings on platforms (Xbox BCrypt, Switch) that use the 2-pass fallback.
+		static std::atomic<int32> NativeTagSupport[2]{ 0, 0 }; // [0] = 8 B, [1] = 12 B; 0 = untested, 1 = native, -1 = fallback
+		const int32 Slot = AuthTagBytes == 8 ? 0 : 1;
+		int32 Support = NativeTagSupport[Slot].load(std::memory_order_relaxed);
+		if (Support == 0)
+		{
+			Support = Decryptor->SetAuthTag(TArrayView<const uint8>(DummyAuth, AuthTagBytes)) == EPlatformCryptoResult::Success ? 1 : -1;
+			int32 Expected = 0;
+			if (NativeTagSupport[Slot].compare_exchange_strong(Expected, Support, std::memory_order_relaxed))
+			{
+				UE_LOGF(PacketHandlerLog, Log, "AESGCMHandlerComponent: %d-byte GCM auth tags using %ls verification.",
+					AuthTagBytes, Support > 0 ? TEXT("native single-pass") : TEXT("2-pass encryptor fallback"));
+			}
+		}
+
+		if (Support < 0)
+		{
+			TagEncryptor = EncryptionContext->CreateEncryptor_AES_256_GCM(EncryptionData.Key, DummyIV);
+			if (!TagEncryptor.IsValid())
+			{
+				UE_LOGF(PacketHandlerLog, Warning, "AESGCMHandlerComponent: failed to create fallback TagEncryptor for %d-byte auth tags.", AuthTagBytes);
+			}
+		}
+	}
 }
 
 void FAESGCMHandlerComponent::EnableEncryption()
@@ -227,8 +275,8 @@ void FAESGCMHandlerComponent::Incoming(FIncomingPacketRef PacketRef)
 				return;
 			}
 
-			// Then there are 16 bytes of AuthTag
-			TArrayView<uint8> AuthTag { PacketData, AuthTagSizeInBytes };
+			// Then there are AuthTagBytes bytes of AuthTag
+			TArrayView<uint8> AuthTag { PacketData, AuthTagBytes };
 			if (PacketBytes >= AuthTag.Num())
 			{
 				PacketData += AuthTag.Num();
@@ -261,7 +309,7 @@ void FAESGCMHandlerComponent::Incoming(FIncomingPacketRef PacketRef)
 			uint8 PlainText[MAX_PACKET_SIZE];
 
 			// Decrypt payload and verify AuthTag
-			EPlatformCryptoResult DecryptResult = Decrypt(PlainText, CipherText, IV, AuthTag);
+			EPlatformCryptoResult DecryptResult = DecryptAndVerify(PlainText, CipherText, IV, AuthTag);
 			if (DecryptResult == EPlatformCryptoResult::Failure)
 			{
 				UE_LOGF(PacketHandlerLog, Log, "FAESGCMHandlerComponent::Incoming: failed to decrypt packet.");
@@ -331,7 +379,7 @@ void FAESGCMHandlerComponent::Outgoing(FBitWriter& Packet, FOutPacketTraits& Tra
 			}
 
 			// Make sure there is enough space allocated for outgoing packet memory
-			int64 NewPacketByteCount = IVSizeInBytes + AuthTagSizeInBytes + PlainText.Num();
+			int64 NewPacketByteCount = IVSizeInBytes + AuthTagBytes + PlainText.Num();
 			if (NewPacketByteCount * 8 > Packet.GetMaxBits())
 			{
 				// Allocate max MAX_PACKET_SIZE bytes, just like PacketHandler does, so packet memory can be reused later
@@ -345,8 +393,9 @@ void FAESGCMHandlerComponent::Outgoing(FBitWriter& Packet, FOutPacketTraits& Tra
 			FPlatformMemory::Memcpy(NewPacketData, OutIV.GetData(), OutIV.Num());
 			NewPacketData += OutIV.Num();
 
-			FPlatformMemory::Memcpy(NewPacketData, AuthTag.GetData(), AuthTag.Num());
-			NewPacketData += AuthTag.Num();
+			// A shorter auth tag is the leading bytes of the full one (NIST SP 800-38D)
+			FPlatformMemory::Memcpy(NewPacketData, AuthTag.GetData(), AuthTagBytes);
+			NewPacketData += AuthTagBytes;
 
 			FPlatformMemory::Memcpy(NewPacketData, CipherText, PlainText.Num());
 
@@ -500,7 +549,7 @@ void FAESGCMHandlerComponent::IncomingCompact(FIncomingPacketRef PacketRef)
 	}
 
 	const int64 BitsLeft = Packet.GetBitsLeft();
-	if (BitsLeft < 8 * AuthTagSizeInBytes)
+	if (BitsLeft < 8 * AuthTagBytes)
 	{
 		UE_LOGF(PacketHandlerLog, Log, "FAESGCMHandlerComponent::Incoming: missing auth tag");
 
@@ -511,7 +560,7 @@ void FAESGCMHandlerComponent::IncomingCompact(FIncomingPacketRef PacketRef)
 	}
 
 	// The ciphertext is whole bytes, and the packet handler removed the termination bit
-	const int64 CipherTextBits = BitsLeft - 8 * AuthTagSizeInBytes;
+	const int64 CipherTextBits = BitsLeft - 8 * AuthTagBytes;
 	if (CipherTextBits == 0 || CipherTextBits % 8 != 0 || CipherTextBits > 8 * MAX_PACKET_SIZE)
 	{
 		UE_LOGF(PacketHandlerLog, Log, "FAESGCMHandlerComponent::Incoming: missing ciphertext");
@@ -522,8 +571,9 @@ void FAESGCMHandlerComponent::IncomingCompact(FIncomingPacketRef PacketRef)
 		return;
 	}
 
-	TStaticArray<uint8, AuthTagSizeInBytes> AuthTag;
-	Packet.Serialize(AuthTag.GetData(), AuthTagSizeInBytes);
+	TStaticArray<uint8, AuthTagSizeInBytes> AuthTagStorage;
+	Packet.Serialize(AuthTagStorage.GetData(), AuthTagBytes);
+	const TArrayView<const uint8> AuthTag(AuthTagStorage.GetData(), AuthTagBytes);
 
 	const int32 CipherTextBytes = static_cast<int32>(CipherTextBits / 8);
 	uint8 CipherTextData[MAX_PACKET_SIZE];
@@ -533,7 +583,7 @@ void FAESGCMHandlerComponent::IncomingCompact(FIncomingPacketRef PacketRef)
 	UE_LOGF(PacketHandlerLog, VeryVerbose, "AESGCM packet handler received %d bytes before decryption.", CipherTextBytes);
 	uint8 PlainText[MAX_PACKET_SIZE];
 
-	EPlatformCryptoResult DecryptResult = Decrypt(PlainText, CipherText, IV, AuthTag);
+	EPlatformCryptoResult DecryptResult = DecryptAndVerify(PlainText, CipherText, IV, AuthTag);
 
 	// After a gap of more than half a window, the counter is in a neighboring window
 	if (DecryptResult == EPlatformCryptoResult::Failure && bCompactIV)
@@ -542,7 +592,7 @@ void FAESGCMHandlerComponent::IncomingCompact(FIncomingPacketRef PacketRef)
 		for (const uint64 Candidate : { Counter + Window, Counter - Window })
 		{
 			WriteCounter(IV, Candidate);
-			DecryptResult = Decrypt(PlainText, CipherText, IV, AuthTag);
+			DecryptResult = DecryptAndVerify(PlainText, CipherText, IV, AuthTag);
 			if (DecryptResult == EPlatformCryptoResult::Success)
 			{
 				Counter = Candidate;
@@ -640,7 +690,7 @@ void FAESGCMHandlerComponent::OutgoingCompact(FBitWriter& Packet)
 			NewPacket.SerializeBits(&LowBits, CompactCounterBits);
 		}
 
-		NewPacket.Serialize(AuthTag.GetData(), AuthTagSizeInBytes);
+		NewPacket.Serialize(AuthTag.GetData(), AuthTagBytes);
 		NewPacket.Serialize(CipherText, PlainText.Num());
 	}
 	else
@@ -661,6 +711,43 @@ void FAESGCMHandlerComponent::OutgoingCompact(FBitWriter& Packet)
 	Packet = MoveTemp(NewPacket);
 
 	UE_LOGF(PacketHandlerLog, VeryVerbose, "  AESGCM packet handler sending %" INT64_FMT " bits after encryption.", Packet.GetNumBits());
+}
+
+EPlatformCryptoResult FAESGCMHandlerComponent::DecryptAndVerify(TArrayView<uint8> OutPlaintext, const TArrayView<const uint8> InCiphertext, const TArrayView<const uint8> IV, const TArrayView<const uint8> AuthTag)
+{
+	if (!TagEncryptor.IsValid())
+	{
+		return Decrypt(OutPlaintext, InCiphertext, IV, AuthTag);
+	}
+
+	// Fallback for platforms whose decryptor rejects truncated tags: GCM encryption with the same IV recovers plaintext,
+	// and re-encrypting that plaintext yields the full auth tag whose leading bytes match the truncated tag (NIST SP 800-38D).
+	if (OutPlaintext.Num() < InCiphertext.Num() || InCiphertext.Num() > MAX_PACKET_SIZE)
+	{
+		return EPlatformCryptoResult::Failure;
+	}
+
+	TStaticArray<uint8, AuthTagSizeInBytes> FullAuthTag;
+	if (Encrypt(OutPlaintext, InCiphertext, IV, FullAuthTag, TagEncryptor.Get()) != EPlatformCryptoResult::Success)
+	{
+		return EPlatformCryptoResult::Failure;
+	}
+
+	uint8 CipherTextCheck[MAX_PACKET_SIZE];
+	const TArrayView<const uint8> PlainText(OutPlaintext.GetData(), InCiphertext.Num());
+	if (Encrypt(CipherTextCheck, PlainText, IV, FullAuthTag, TagEncryptor.Get()) != EPlatformCryptoResult::Success)
+	{
+		return EPlatformCryptoResult::Failure;
+	}
+
+	// Constant-time comparison of all received tag bytes
+	uint8 Difference = 0;
+	for (int32 i = 0; i < AuthTag.Num(); ++i)
+	{
+		Difference |= FullAuthTag[i] ^ AuthTag[i];
+	}
+
+	return Difference == 0 ? EPlatformCryptoResult::Success : EPlatformCryptoResult::Failure;
 }
 
 EPlatformCryptoResult FAESGCMHandlerComponent::Decrypt(TArrayView<uint8> OutPlaintext, const TArrayView<const uint8> InCiphertext, const TArrayView<const uint8> IV, const TArrayView<const uint8> AuthTag)
@@ -707,9 +794,10 @@ EPlatformCryptoResult FAESGCMHandlerComponent::Decrypt(TArrayView<uint8> OutPlai
 	return EPlatformCryptoResult::Success;
 }
 
-EPlatformCryptoResult FAESGCMHandlerComponent::Encrypt(TArrayView<uint8> OutCipherText, const TArrayView<const uint8> InPlaintext, const TArrayView<const uint8> IV, TArrayView<uint8> OutAuthTag)
+EPlatformCryptoResult FAESGCMHandlerComponent::Encrypt(TArrayView<uint8> OutCipherText, const TArrayView<const uint8> InPlaintext, const TArrayView<const uint8> IV, TArrayView<uint8> OutAuthTag, IPlatformCryptoEncryptor* InEncryptor)
 {
-	EPlatformCryptoResult Result = Encryptor->Reset(IV);
+	IPlatformCryptoEncryptor* const UsedEncryptor = InEncryptor ? InEncryptor : Encryptor.Get();
+	EPlatformCryptoResult Result = UsedEncryptor->Reset(IV);
 
 	if (Result != EPlatformCryptoResult::Success)
 	{
@@ -723,21 +811,21 @@ EPlatformCryptoResult FAESGCMHandlerComponent::Encrypt(TArrayView<uint8> OutCiph
 	}
 
 	int32 UpdateBytesWritten = 0;
-	Result = Encryptor->Update(InPlaintext, OutCipherText, UpdateBytesWritten);
+	Result = UsedEncryptor->Update(InPlaintext, OutCipherText, UpdateBytesWritten);
 	if (Result != EPlatformCryptoResult::Success)
 	{
 		return Result;
 	}
 
 	int32 FinalizeBytesWritten = 0;
-	Result = Encryptor->Finalize(TArrayView<uint8>(OutCipherText.GetData() + UpdateBytesWritten, OutCipherText.Num() - UpdateBytesWritten), FinalizeBytesWritten);
+	Result = UsedEncryptor->Finalize(TArrayView<uint8>(OutCipherText.GetData() + UpdateBytesWritten, OutCipherText.Num() - UpdateBytesWritten), FinalizeBytesWritten);
 	if (Result != EPlatformCryptoResult::Success)
 	{
 		return Result;
 	}
 
 	int32 AuthTagBytesWritten = 0;
-	Result = Encryptor->GenerateAuthTag(OutAuthTag, AuthTagBytesWritten);
+	Result = UsedEncryptor->GenerateAuthTag(OutAuthTag, AuthTagBytesWritten);
 	if (Result != EPlatformCryptoResult::Success)
 	{
 		return Result;
@@ -758,12 +846,12 @@ int32 FAESGCMHandlerComponent::GetReservedPacketBits() const
 	// two flag bits, and the IV and AuthTag.
 	if (CompactCounterBits > 0)
 	{
-		return 7 + 2 + (IVSizeInBytes + AuthTagSizeInBytes) * 8;
+		return 7 + 2 + (IVSizeInBytes + AuthTagBytes) * 8;
 	}
 
 	// Worst case includes padding up to the next whole byte and the IV and AuthTag
 	// For unencrypted packets it is padding plus an extra one byte, which is smaller
-	return 7 + (IVSizeInBytes + AuthTagSizeInBytes) * 8;
+	return 7 + (IVSizeInBytes + AuthTagBytes) * 8;
 }
 
 void FAESGCMHandlerComponent::CountBytes(FArchive& Ar) const

@@ -69,9 +69,12 @@ EPlatformCryptoResult FPlatformCryptoDecryptor_AES_Base_OpenSSL::SetAuthTag(cons
 		return EPlatformCryptoResult::Failure;
 	}
 
-	if (AuthTag.Num() != GetCipherAuthTagSizeBytes())
+	const int32 MaxTagSize = GetCipherAuthTagSizeBytes();
+	// NIST SP 800-38D allows 16-, 12-, and 8-byte AES-GCM tags; OpenSSL verifies truncated tags natively via EVP_CTRL_GCM_SET_TAG.
+	const bool bValidTagSize = AuthTag.Num() == MaxTagSize || (MaxTagSize == 16 && (AuthTag.Num() == 12 || AuthTag.Num() == 8));
+	if (!bValidTagSize)
 	{
-		UE_LOGF(LogPlatformCryptoOpenSSL, Warning, "FPlatformCryptoDecryptor_AES_Base_OpenSSL::SetAuthTag: Invalid AuthTag Size. TagSize=[%d] Expected=[%d]", AuthTag.Num(), GetCipherAuthTagSizeBytes());
+		UE_LOGF(LogPlatformCryptoOpenSSL, Warning, "FPlatformCryptoDecryptor_AES_Base_OpenSSL::SetAuthTag: Invalid AuthTag Size. TagSize=[%d] Expected=[%d]", AuthTag.Num(), MaxTagSize);
 		return EPlatformCryptoResult::Failure;
 	}
 
