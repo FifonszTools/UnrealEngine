@@ -458,6 +458,12 @@ struct FGameFeaturePluginStateMachineProperties
 	/** Tracks if the current state was batch processed */
 	bool bWasBatchProcessed : 1 = false;
 
+	/**
+	 * Whether this state machine has requested its install bundles since it last released them. A plugin that never did,
+	 * e.g. one whose download was not allowed, holds nothing to release.
+	 */
+	bool bRequestedInstallBundles : 1 = false;
+
 	/** Batch Processing handle if requested for batch processed */
 	FDelegateHandle BatchProcessingHandle;
 

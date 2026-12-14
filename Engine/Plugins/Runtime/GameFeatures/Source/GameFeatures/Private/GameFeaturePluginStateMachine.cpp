@@ -220,6 +220,11 @@ namespace UE::GameFeatures
 		TEXT("Request each install bundle from the bundle manager once per install level, however many plugins need it. ")
 		TEXT("When false, every plugin requests all of its bundles when downloading and again when mounting."));
 
+	static TAutoConsoleVariable<bool> CVarReleaseOnlyRequestedInstallBundles(TEXT("GameFeaturePlugin.ReleaseOnlyRequestedInstallBundles"),
+		true,
+		TEXT("Releasing a plugin releases its install bundles only if the plugin requested them, so it cannot cancel an install ")
+		TEXT("of a shared bundle requested elsewhere. When false, releasing always requests the release of the plugin's bundles."));
+
 	// TODO: FIXME: For now, allow dedicated servers to have missing dependencies
 	// Uncooked editors load dependencies from loose packages or generate them at runtime (e.g. Verse VNI packages),
 	// so they can never be resolved from an on-demand package store.
@@ -2040,6 +2045,7 @@ struct FBaseDataReleaseGameFeaturePluginState : public FGameFeaturePluginState
 			return;
 		}
 
+		StateProperties.bRequestedInstallBundles = false;
 		StateStatus.SetTransition(GetSuccessTransitionState());
 	}
 
@@ -2170,6 +2176,15 @@ struct FGameFeaturePluginState_Releasing : public FBaseDataReleaseGameFeaturePlu
 			UGameFeaturesSubsystem::Get().OnGameFeatureReleasing(StateProperties.PluginName, StateProperties.PluginIdentifier);
 		}
 
+		if (!StateProperties.bRequestedInstallBundles && UE::GameFeatures::CVarReleaseOnlyRequestedInstallBundles.GetValueOnGameThread())
+		{
+			// The bundle manager cancels any install in flight for a released bundle, which may belong to another system sharing it
+			UE_LOGF(LogGameFeatures, Verbose, "Plugin (%ls) never requested its install bundles, skipping their release", *StateProperties.PluginName);
+			Result = MakeValue();
+			bWasDeleted = true;
+			return;
+		}
+
 		FBaseDataReleaseGameFeaturePluginState::BeginState();
 	}
 
@@ -2275,6 +2290,7 @@ struct FGameFeaturePluginState_Downloading : public FGameFeaturePluginState
 		const FInstallBundlePluginProtocolMetaData& MetaData = StateProperties.ProtocolMetadata.GetSubtype<FInstallBundlePluginProtocolMetaData>();
 
 		UE::GameFeatures::GFPSharedInstallTracker.AddBundleRefs(StateProperties.PluginName, UE::GameFeatures::EGFPInstallLevel::Download, MetaData.InstallBundles);
+		StateProperties.bRequestedInstallBundles = true;
 
 		const TConstArrayView<FName> InstallBundles = GetInstallBundles();
 		const EInstallBundleRequestFlags InstallFlags = GetRequestFlags();
