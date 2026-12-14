@@ -11,6 +11,7 @@
 #include "MaterialShader.h"
 
 class FMeshDrawSingleShaderBindings;
+class FSceneInterface;
 
 class FSlateMaterialShaderVS : public FMaterialShader
 {
