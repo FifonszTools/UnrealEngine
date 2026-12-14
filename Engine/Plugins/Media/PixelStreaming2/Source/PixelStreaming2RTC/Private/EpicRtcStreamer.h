@@ -140,27 +140,15 @@ namespace UE::PixelStreaming2
 			OutPlayerId = "";
 			if constexpr (std::is_same_v<T, EpicRtcVideoTrackInterface*>)
 			{
-				FString* FoundPlayerId = VideoTrackPlayerIdMap.Find(reinterpret_cast<uintptr_t>(Track));
-				if (FoundPlayerId)
-				{
-					OutPlayerId = *FoundPlayerId;
-				}
+				OutPlayerId = VideoTrackPlayerIdMap.FindRef(reinterpret_cast<uintptr_t>(Track));
 			}
 			else if constexpr (std::is_same_v<T, EpicRtcAudioTrackInterface*>)
 			{
-				FString* FoundPlayerId = AudioTrackPlayerIdMap.Find(reinterpret_cast<uintptr_t>(Track));
-				if (FoundPlayerId)
-				{
-					OutPlayerId = *FoundPlayerId;
-				}
+				OutPlayerId = AudioTrackPlayerIdMap.FindRef(reinterpret_cast<uintptr_t>(Track));
 			}
 			else if constexpr (std::is_same_v<T, EpicRtcDataTrackInterface*>)
 			{
-				FString* FoundPlayerId = DataTrackPlayerIdMap.Find(reinterpret_cast<uintptr_t>(Track));
-				if (FoundPlayerId)
-				{
-					OutPlayerId = *FoundPlayerId;
-				}
+				OutPlayerId = DataTrackPlayerIdMap.FindRef(reinterpret_cast<uintptr_t>(Track));
 			}
 			else
 			{
@@ -203,11 +191,12 @@ namespace UE::PixelStreaming2
 		TSharedPtr<FEpicRtcAudioSource> AudioSource;
 
 		TMap<FName, FString>														  ConfigOptions;
-		TMap<uintptr_t /* EpicRtcAudioTrackInterface* */, FString /*participant id*/> AudioTrackPlayerIdMap;
-		TMap<uintptr_t /* EpicRtcVideoTrackInterface* */, FString /*participant id*/> VideoTrackPlayerIdMap;
+		// Track maps are filled and read from EpicRtc callbacks but emptied by StopStreaming, which can run on another thread.
+		TThreadSafeMap<uintptr_t /* EpicRtcAudioTrackInterface* */, FString /*participant id*/> AudioTrackPlayerIdMap;
+		TThreadSafeMap<uintptr_t /* EpicRtcVideoTrackInterface* */, FString /*participant id*/> VideoTrackPlayerIdMap;
 		// Both the receive Track and the SendTrack on a single FEpicRtcDataTrack wrapper are inserted here
 		// so the signalling-thread callback path can resolve a player without taking the Participants lock.
-		TMap<uintptr_t /* EpicRtcDataTrackInterface* */, FString /*participant id*/>  DataTrackPlayerIdMap;
+		TThreadSafeMap<uintptr_t /* EpicRtcDataTrackInterface* */, FString /*participant id*/>  DataTrackPlayerIdMap;
 
 		TSharedPtr<FStreamerReconnectTimer> ReconnectTimer;
 		TSharedPtr<FSharedTickableTasks>	TickableTasks;

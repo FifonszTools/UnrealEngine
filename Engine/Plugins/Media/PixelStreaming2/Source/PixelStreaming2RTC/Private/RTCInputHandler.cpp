@@ -640,9 +640,15 @@ namespace UE::PixelStreaming2
 		Descriptor.GetCharArray()[StringLength] = TEXT('\0');
 
 		UE_LOGFMT(LogPixelStreaming2RTC, Verbose, "FRTCInputHandler::OnUIInteraction({Descriptor})", Descriptor);
-		InputComponents.Apply([Descriptor](uintptr_t Key, UPixelStreaming2Input* Value) { 
-			Value->OnInputEvent.Broadcast(Descriptor); 
-		});
+		for (const TPair<uintptr_t, UPixelStreaming2Input*>& Pair : InputComponents)
+		{
+			// A handler may end play for another component during this loop. It stays in the snapshot, so check that it is still
+			// registered. The key check comes first because it does not dereference a pointer that may already be destroyed.
+			if (InputComponents.Contains(Pair.Key) && IsValid(Pair.Value))
+			{
+				Pair.Value->OnInputEvent.Broadcast(Descriptor);
+			}
+		}
 	}
 
 	/**

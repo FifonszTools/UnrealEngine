@@ -3,9 +3,12 @@
 
 #pragma once
 
+#include "Containers/Array.h"
 #include "Containers/ContainerAllocationPolicies.h"
 #include "Containers/Map.h"
 #include "Misc/ScopeLock.h"
+
+#include <type_traits>
 
 namespace UE::PixelStreaming2
 {
@@ -26,6 +29,7 @@ namespace UE::PixelStreaming2
 
 		typedef TSortableMapBase<KeyType, ValueType, SetAllocator, KeyFuncs> Super;
 		typedef typename Super::KeyInitType									 KeyInitType;
+		typedef TPair<KeyType, ValueType>									 ElementType;
 
 PRAGMA_DISABLE_DEPRECATION_WARNINGS
 		UE_DEPRECATED(5.8, "KeyConstPointerType is deprecated - use KeyInitType instead.")
@@ -177,15 +181,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		template <typename OtherSetAllocator>
 		void Append(TThreadSafeMap<KeyType, ValueType, OtherSetAllocator, KeyFuncs>&& OtherMap)
 		{
-			FScopeLock Lock(&Mutex);
-
-			this->Reserve(this->Num() + OtherMap.Num());
-			for (auto& Pair : OtherMap)
-			{
-				this->Add(MoveTempIfPossible(Pair.Key), MoveTempIfPossible(Pair.Value));
-			}
-
-			OtherMap.Reset();
+			AppendPairs(OtherMap.TakePairs());
 		}
 
 		/**
@@ -197,13 +193,7 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		template <typename OtherSetAllocator>
 		void Append(const TThreadSafeMap<KeyType, ValueType, OtherSetAllocator, KeyFuncs>& OtherMap)
 		{
-			FScopeLock Lock(&Mutex);
-
-			this->Reserve(this->Num() + OtherMap.Num());
-			for (auto& Pair : OtherMap)
-			{
-				this->Add(Pair.Key, Pair.Value);
-			}
+			AppendPairs(OtherMap.CopyPairs());
 		}
 
 		FORCEINLINE ValueType& operator[](KeyInitType Key)
@@ -220,29 +210,109 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 			return static_cast<const Super*>(this)->FindChecked(Key);
 		}
 
-		// Note: Do not call a map method inside a visitor or you will deadlock
-		template <typename T>
-		void Apply(T&& Visitor)
+		/** Marks the end of a snapshot iterator range. Returned by end() for range-based for loops. */
+		struct FSnapshotEnd
 		{
-			FScopeLock Lock(&Mutex);
-			for (typename Super::ElementSetType::TIterator It(Super::Pairs); It; ++It)
+		};
+
+		/**
+		 * Iterates a copy of the map's pairs taken under the lock when the iterator is created. No lock is held while the
+		 * loop body runs, so the body may call any map method or into code that takes other locks, and changes to the map
+		 * made during iteration are not seen. Values are read-only because writes would only reach the copy.
+		 */
+		template <bool bConst>
+		class TBaseSnapshotIterator
+		{
+		public:
+			using OwnerType = std::conditional_t<bConst, const TThreadSafeMap, TThreadSafeMap>;
+
+			explicit TBaseSnapshotIterator(OwnerType& InOwner)
+				: Owner(InOwner)
+				, SnapshotPairs(InOwner.CopyPairs())
 			{
-				Visitor(It->Key, It->Value);
 			}
+
+			TBaseSnapshotIterator& operator++()
+			{
+				++Index;
+				return *this;
+			}
+
+			[[nodiscard]] explicit operator bool() const
+			{
+				return SnapshotPairs.IsValidIndex(Index);
+			}
+
+			[[nodiscard]] const ElementType& operator*() const
+			{
+				return SnapshotPairs[Index];
+			}
+
+			[[nodiscard]] const ElementType* operator->() const
+			{
+				return &SnapshotPairs[Index];
+			}
+
+			[[nodiscard]] const KeyType& Key() const
+			{
+				return SnapshotPairs[Index].Key;
+			}
+
+			[[nodiscard]] const ValueType& Value() const
+			{
+				return SnapshotPairs[Index].Value;
+			}
+
+			/**
+			 * Removes the current key from the map if it still holds the value this iterator saw. If another thread replaced the
+			 * value since the snapshot was taken, the new entry is kept. The iteration itself is unaffected.
+			 */
+			void RemoveCurrent()
+				requires(!bConst)
+			{
+				Owner.RemoveIfValueEquals(SnapshotPairs[Index].Key, SnapshotPairs[Index].Value);
+			}
+
+			[[nodiscard]] friend bool operator!=(const TBaseSnapshotIterator& Iterator, FSnapshotEnd)
+			{
+				return static_cast<bool>(Iterator);
+			}
+
+		private:
+			OwnerType&			Owner;
+			TArray<ElementType> SnapshotPairs;
+			int32				Index = 0;
+		};
+
+		using TSnapshotIterator = TBaseSnapshotIterator<false>;
+		using TConstSnapshotIterator = TBaseSnapshotIterator<true>;
+
+		/** See TBaseSnapshotIterator. */
+		[[nodiscard]] TSnapshotIterator CreateIterator()
+		{
+			return TSnapshotIterator(*this);
 		}
 
-		// Note: Do not call a map method inside a visitor or you will deadlock
-		template <typename T>
-		void ApplyUntil(T&& Visitor)
+		/** See TBaseSnapshotIterator. */
+		[[nodiscard]] TConstSnapshotIterator CreateConstIterator() const
 		{
-			FScopeLock Lock(&Mutex);
-			for (typename Super::ElementSetType::TIterator It(Super::Pairs); It; ++It)
-			{
-				if (Visitor(It->Key, It->Value))
-				{
-					break;
-				}
-			}
+			return TConstSnapshotIterator(*this);
+		}
+
+		/** Range-based for support. Each loop iterates its own snapshot, see TBaseSnapshotIterator. */
+		[[nodiscard]] TSnapshotIterator begin()
+		{
+			return TSnapshotIterator(*this);
+		}
+
+		[[nodiscard]] TConstSnapshotIterator begin() const
+		{
+			return TConstSnapshotIterator(*this);
+		}
+
+		[[nodiscard]] FSnapshotEnd end() const
+		{
+			return FSnapshotEnd();
 		}
 
 		FORCEINLINE ValueType& FindOrAdd(KeyInitType Key)
@@ -335,6 +405,59 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		}
 
 	private:
+		template <typename, typename, typename, typename>
+		friend class TThreadSafeMap;
+
+		[[nodiscard]] TArray<ElementType> CopyPairs() const
+		{
+			FScopeLock Lock(&Mutex);
+
+			TArray<ElementType> Result;
+			Result.Reserve(Super::Pairs.Num());
+			for (const ElementType& Pair : Super::Pairs)
+			{
+				Result.Add(Pair);
+			}
+			return Result;
+		}
+
+		[[nodiscard]] TArray<ElementType> TakePairs()
+		{
+			FScopeLock Lock(&Mutex);
+
+			TArray<ElementType> Result;
+			Result.Reserve(Super::Pairs.Num());
+			for (ElementType& Pair : Super::Pairs)
+			{
+				Result.Add(MoveTemp(Pair));
+			}
+			Super::Pairs.Empty();
+			return Result;
+		}
+
+		void RemoveIfValueEquals(KeyInitType Key, const ValueType& ExpectedValue)
+		{
+			FScopeLock Lock(&Mutex);
+
+			const ValueType* const CurrentValue = static_cast<Super*>(this)->Find(Key);
+			if (CurrentValue != nullptr && *CurrentValue == ExpectedValue)
+			{
+				static_cast<Super*>(this)->Remove(Key);
+			}
+		}
+
+		// Takes pairs already extracted from another map, so this map's lock is never held together with the other's
+		void AppendPairs(TArray<ElementType>&& InPairs)
+		{
+			FScopeLock Lock(&Mutex);
+
+			this->Reserve(this->Num() + InPairs.Num());
+			for (ElementType& Pair : InPairs)
+			{
+				static_cast<Super*>(this)->Emplace(MoveTemp(Pair.Key), MoveTemp(Pair.Value));
+			}
+		}
+
 		mutable FCriticalSection Mutex;
 	};
 

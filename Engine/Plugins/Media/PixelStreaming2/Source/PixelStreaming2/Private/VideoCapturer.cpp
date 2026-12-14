@@ -14,6 +14,7 @@
 #include "PixelCaptureCapturerRHIToI420CPU.h"
 #include "PixelStreaming2PluginSettings.h"
 #include "Logging.h"
+#include "Misc/ScopeLock.h"
 #include "PixelStreaming2Trace.h"
 #include "UtilsVideo.h"
 
@@ -101,7 +102,10 @@ namespace UE::PixelStreaming2
 
 		OnFramePushed.Broadcast(InputFrame);
 
-		FrameCapturer->Capture(InputFrame);
+		if (TSharedPtr<FPixelCaptureCapturerMultiFormat> CurrentFrameCapturer = GetFrameCapturer())
+		{
+			CurrentFrameCapturer->Capture(InputFrame);
+		}
 	}
 
 	TSharedPtr<IPixelCaptureOutputFrame> FVideoCapturer::WaitForFormat(int32 Format, TOptional<FIntPoint> Resolution, uint32 MaxWaitTime)
@@ -112,13 +116,13 @@ namespace UE::PixelStreaming2
 			return nullptr;
 		}
 
-		if (FrameCapturer != nullptr)
+		if (TSharedPtr<FPixelCaptureCapturerMultiFormat> CurrentFrameCapturer = GetFrameCapturer())
 		{
 			if (!Resolution.IsSet())
 			{
 				Resolution = { LastFrameWidth, LastFrameHeight };
 			}
-			return FrameCapturer->WaitForFormat(Format, *Resolution, MaxWaitTime);
+			return CurrentFrameCapturer->WaitForFormat(Format, *Resolution, MaxWaitTime);
 		}
 		return nullptr;
 	}
@@ -131,13 +135,13 @@ namespace UE::PixelStreaming2
 			return nullptr;
 		}
 
-		if (FrameCapturer != nullptr)
+		if (TSharedPtr<FPixelCaptureCapturerMultiFormat> CurrentFrameCapturer = GetFrameCapturer())
 		{
 			if (!Resolution.IsSet())
 			{
 				Resolution = { LastFrameWidth, LastFrameHeight };
 			}
-			return FrameCapturer->RequestFormat(Format, *Resolution);
+			return CurrentFrameCapturer->RequestFormat(Format, *Resolution);
 		}
 		return nullptr;
 	}
@@ -162,17 +166,41 @@ namespace UE::PixelStreaming2
 		CreateFrameCapturer();
 	}
 
+	TSharedPtr<FPixelCaptureCapturerMultiFormat> FVideoCapturer::GetFrameCapturer() const
+	{
+		FScopeLock Lock(&FrameCapturerCS);
+		return FrameCapturer;
+	}
+
 	void FVideoCapturer::CreateFrameCapturer()
 	{
-		if (FrameCapturer != nullptr)
+		FScopeLock ReplaceLock(&FrameCapturerReplaceCS);
+
+		TSharedPtr<FPixelCaptureCapturerMultiFormat> OldFrameCapturer;
+		FDelegateHandle								 OldCaptureCompleteHandle;
 		{
-			FrameCapturer->OnDisconnected();
-			FrameCapturer->OnComplete.Remove(CaptureCompleteHandle);
-			FrameCapturer = nullptr;
+			FScopeLock Lock(&FrameCapturerCS);
+			OldFrameCapturer = FrameCapturer;
+			OldCaptureCompleteHandle = CaptureCompleteHandle;
 		}
 
-		FrameCapturer = FPixelCaptureCapturerMultiFormat::Create(this);
-		CaptureCompleteHandle = FrameCapturer->OnComplete.AddRaw(this, &FVideoCapturer::OnCaptureComplete);
+		// Unbind the old capturer before the new one is published. OnFrameCaptured is not thread-safe, so the two capturers must
+		// never broadcast it at the same time. Remove waits for a broadcast that is in progress, because OnComplete holds its own
+		// lock while it broadcasts. For the same reason FrameCapturerCS must not be held here: OnCaptureComplete can reach
+		// GetFrameCapturer() through OnFrameCaptured listeners.
+		if (OldFrameCapturer)
+		{
+			OldFrameCapturer->OnComplete.Remove(OldCaptureCompleteHandle);
+			OldFrameCapturer->OnDisconnected();
+		}
+
+		TSharedPtr<FPixelCaptureCapturerMultiFormat> NewFrameCapturer = FPixelCaptureCapturerMultiFormat::Create(this);
+		FDelegateHandle								 NewCaptureCompleteHandle = NewFrameCapturer->OnComplete.AddRaw(this, &FVideoCapturer::OnCaptureComplete);
+		{
+			FScopeLock Lock(&FrameCapturerCS);
+			FrameCapturer = MoveTemp(NewFrameCapturer);
+			CaptureCompleteHandle = NewCaptureCompleteHandle;
+		}
 	}
 
 	void FVideoCapturer::OnCaptureComplete()

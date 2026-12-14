@@ -8,6 +8,16 @@
 
 REGISTER_TYPEID(FVideoDecoderConfigH265);
 
+namespace
+{
+	// FindNALUs points Data past the 2 byte NAL header but Size includes it, so reading Size bytes from Data overruns the NALU by the header size.
+	int32 GetNaluPayloadSize(const UE::AVCodecCore::H265::FNaluH265& Nalu)
+	{
+		constexpr uint64 NaluHeaderSize = 2;
+		return Nalu.Size > NaluHeaderSize ? static_cast<int32>(FMath::Min<uint64>(Nalu.Size - NaluHeaderSize, MAX_int32)) : 0;
+	}
+} // namespace
+
 FAVResult FVideoDecoderConfigH265::Parse(FVideoPacket const& Packet, TArray<UE::AVCodecCore::H265::Slice_t>& OutSlices)
 {
 	using namespace UE::AVCodecCore::H265;
@@ -26,10 +36,11 @@ FAVResult FVideoDecoderConfigH265::Parse(FVideoPacket const& Packet, TArray<UE::
 	{
 		Result = EAVResult::Success;
 
+		const int32		PayloadSize = GetNaluPayloadSize(NaluInfo);
 		TArray64<uint8> RBSP;
-		RBSP.AddUninitialized(NaluInfo.Size);
+		RBSP.AddUninitialized(PayloadSize);
 
-		int32 RBSPsize = EBSPtoRBSP(RBSP.GetData(), NaluInfo.Data, NaluInfo.Size);
+		int32 RBSPsize = EBSPtoRBSP(RBSP.GetData(), NaluInfo.Data, PayloadSize);
 		FBitstreamReader BitStream(RBSP.GetData(), RBSPsize);
 
 		switch (NaluInfo.Type)
@@ -195,7 +206,7 @@ TOptional<uint8> FVideoDecoderConfigH265::ParseQP(FVideoPacket const& Packet)
 			continue;
 		}
 
-		const int32 BytesToConvert = FMath::Min(static_cast<int32>(NaluInfo.Size), MaxHeaderBytes);
+		const int32 BytesToConvert = FMath::Min(GetNaluPayloadSize(NaluInfo), MaxHeaderBytes);
 		const int32 RBSPSize = EBSPtoRBSP(RBSP, NaluInfo.Data, BytesToConvert);
 
 		FBitstreamReader BitStream(RBSP, RBSPSize);

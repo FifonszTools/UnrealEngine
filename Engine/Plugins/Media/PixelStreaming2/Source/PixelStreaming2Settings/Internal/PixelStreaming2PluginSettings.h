@@ -276,7 +276,7 @@ public:
 	// not directly connected to cvar due to string to enum conversion
 	static UE_API TAutoConsoleVariable<FString> CVarEncoderLatencyMode;
 	UPROPERTY(config, EditAnywhere, Category = "EncoderSettings", meta = (
-		DisplayName = "Default Encoding Quality Profile",
+		DisplayName = "Default Encoding Latency Profile",
 		ToolTip = "PixelStreaming Encoder presets that affecting Quality vs Latency. Supported modes are `ULTRA_LOW_LATENCY`, `LOW_LATENCY`, `DEFAULT`"
 		))
 	EAVLatencyMode LatencyMode = EAVLatencyMode::UltraLowLatency;

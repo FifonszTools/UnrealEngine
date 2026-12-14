@@ -1,6 +1,7 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
+#include "Async/Async.h"
 #include "Containers/Set.h"
 #include "Misc/AutomationTest.h"
 #include "Templates/UnrealTemplate.h"
@@ -141,8 +142,8 @@ namespace UE::PixelStreaming2
 		return true;
 	}
 
-	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPS2ThreadSafeMapApply, "System.Plugins.PixelStreaming2.FPS2ThreadSafeMapApply", EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ProductFilter)
-	bool FPS2ThreadSafeMapApply::RunTest(const FString& Parameters)
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPS2ThreadSafeMapRangedFor, "System.Plugins.PixelStreaming2.FPS2ThreadSafeMapRangedFor", EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ProductFilter)
+	bool FPS2ThreadSafeMapRangedFor::RunTest(const FString& Parameters)
 	{
 		TThreadSafeMap<int32, FString> Map;
 		Map.Add(1, TEXT("a"));
@@ -150,11 +151,12 @@ namespace UE::PixelStreaming2
 		Map.Add(3, TEXT("c"));
 
 		TMap<int32, FString> Seen;
-		Map.Apply([&Seen](int32 K, FString V) {
-			Seen.Add(K, MoveTemp(V));
-		});
+		for (const TPair<int32, FString>& Pair : Map)
+		{
+			Seen.Add(Pair.Key, Pair.Value);
+		}
 
-		TestEqual(TEXT("Visitor saw 3 entries"), Seen.Num(), 3);
+		TestEqual(TEXT("Loop saw 3 entries"), Seen.Num(), 3);
 		TestEqual(TEXT("Entry 1"), Seen.FindRef(1), FString(TEXT("a")));
 		TestEqual(TEXT("Entry 2"), Seen.FindRef(2), FString(TEXT("b")));
 		TestEqual(TEXT("Entry 3"), Seen.FindRef(3), FString(TEXT("c")));
@@ -162,21 +164,95 @@ namespace UE::PixelStreaming2
 		return true;
 	}
 
-	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPS2ThreadSafeMapApplyUntil, "System.Plugins.PixelStreaming2.FPS2ThreadSafeMapApplyUntil", EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ProductFilter)
-	bool FPS2ThreadSafeMapApplyUntil::RunTest(const FString& Parameters)
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPS2ThreadSafeMapIteratorRemoveCurrent, "System.Plugins.PixelStreaming2.FPS2ThreadSafeMapIteratorRemoveCurrent", EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ProductFilter)
+	bool FPS2ThreadSafeMapIteratorRemoveCurrent::RunTest(const FString& Parameters)
+	{
+		TThreadSafeMap<int32, FString> Map;
+		Map.Add(1, TEXT("keep"));
+		Map.Add(2, TEXT("remove"));
+		Map.Add(3, TEXT("remove"));
+
+		int32 Visited = 0;
+		for (auto It = Map.CreateIterator(); It; ++It)
+		{
+			++Visited;
+			if (It.Value() == TEXT("remove"))
+			{
+				It.RemoveCurrent();
+			}
+		}
+
+		TestEqual(TEXT("Removing does not skip entries"), Visited, 3);
+		TestTrue(TEXT("Key 1 kept"), Map.Contains(1));
+		TestFalse(TEXT("Key 2 removed from the live map"), Map.Contains(2));
+		TestFalse(TEXT("Key 3 removed from the live map"), Map.Contains(3));
+
+		return true;
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPS2ThreadSafeMapIteratorMutateInLoop, "System.Plugins.PixelStreaming2.FPS2ThreadSafeMapIteratorMutateInLoop", EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ProductFilter)
+	bool FPS2ThreadSafeMapIteratorMutateInLoop::RunTest(const FString& Parameters)
 	{
 		TThreadSafeMap<int32, FString> Map;
 		Map.Add(1, TEXT("a"));
 		Map.Add(2, TEXT("b"));
-		Map.Add(3, TEXT("c"));
 
-		int32 Calls = 0;
-		Map.ApplyUntil([&Calls](int32 K, const FString& V) -> bool {
-			++Calls;
-			return true; // short-circuit after first call
-		});
+		// The loop body calls back into the map. It iterates a snapshot, so it neither deadlocks
+		// nor sees the entries it adds or loses the ones it empties.
+		int32 Visited = 0;
+		for (const TPair<int32, FString>& Pair : Map)
+		{
+			++Visited;
+			Map.Add(Pair.Key + 100, Pair.Value);
+			if (Visited == 1)
+			{
+				Map.Empty();
+			}
+		}
 
-		TestEqual(TEXT("Visitor invoked exactly once when returning true"), Calls, 1);
+		TestEqual(TEXT("Loop visits only the entries present when it started"), Visited, 2);
+		TestTrue(TEXT("Entries added during the loop reach the live map"), Map.Contains(102) || Map.Contains(101));
+
+		return true;
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPS2ThreadSafeMapIteratorNoLockInLoop, "System.Plugins.PixelStreaming2.FPS2ThreadSafeMapIteratorNoLockInLoop", EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ProductFilter)
+	bool FPS2ThreadSafeMapIteratorNoLockInLoop::RunTest(const FString& Parameters)
+	{
+		TThreadSafeMap<int32, FString> Map;
+		Map.Add(1, TEXT("a"));
+
+		// The map's mutex is recursive, so only another thread can show whether the loop body runs with the lock held.
+		bool bOtherThreadFinished = false;
+		for (const TPair<int32, FString>& Pair : Map)
+		{
+			const int32	  NewKey = Pair.Key + 1;
+			TFuture<void> OtherThread = Async(EAsyncExecution::Thread, [&Map, NewKey]() {
+				Map.Add(NewKey, TEXT("b"));
+			});
+			bOtherThreadFinished = OtherThread.WaitFor(FTimespan::FromSeconds(5.0));
+		}
+
+		TestTrue(TEXT("Another thread can write to the map while a loop body runs"), bOtherThreadFinished);
+		TestTrue(TEXT("The other thread's write reached the live map"), Map.Contains(2));
+
+		return true;
+	}
+
+	IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPS2ThreadSafeMapIteratorRemoveCurrentKeepsReplacement, "System.Plugins.PixelStreaming2.FPS2ThreadSafeMapIteratorRemoveCurrentKeepsReplacement", EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ProductFilter)
+	bool FPS2ThreadSafeMapIteratorRemoveCurrentKeepsReplacement::RunTest(const FString& Parameters)
+	{
+		TThreadSafeMap<int32, FString> Map;
+		Map.Add(1, TEXT("old"));
+
+		for (auto It = Map.CreateIterator(); It; ++It)
+		{
+			// Simulates another thread replacing the entry after the snapshot was taken
+			Map.Add(1, TEXT("new"));
+			It.RemoveCurrent();
+		}
+
+		TestEqual(TEXT("RemoveCurrent keeps a value replaced after the snapshot"), Map.FindRef(1), FString(TEXT("new")));
 
 		return true;
 	}

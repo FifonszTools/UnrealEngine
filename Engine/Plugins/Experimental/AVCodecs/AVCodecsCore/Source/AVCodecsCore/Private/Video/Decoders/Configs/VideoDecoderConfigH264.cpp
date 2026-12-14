@@ -7,6 +7,16 @@
 
 REGISTER_TYPEID(FVideoDecoderConfigH264);
 
+namespace
+{
+	// FindNALUs points Data past the 1 byte NAL header but Size includes it, so reading Size bytes from Data overruns the NALU by the header size.
+	int32 GetNaluPayloadSize(const UE::AVCodecCore::H264::FNaluH264& Nalu)
+	{
+		constexpr uint64 NaluHeaderSize = 1;
+		return Nalu.Size > NaluHeaderSize ? static_cast<int32>(FMath::Min<uint64>(Nalu.Size - NaluHeaderSize, MAX_int32)) : 0;
+	}
+} // namespace
+
 FAVResult FVideoDecoderConfigH264::Parse(FVideoPacket const& Packet, TArray<UE::AVCodecCore::H264::Slice_t>& OutSlices)
 {
 	using namespace UE::AVCodecCore::H264;
@@ -26,10 +36,11 @@ FAVResult FVideoDecoderConfigH264::Parse(FVideoPacket const& Packet, TArray<UE::
 		Result = EAVResult::Success;
 		
 		// NALUs are is usually an EBSP so we need to strip out the emulation prevention 3 byte making them RBSP
+		const int32		PayloadSize = GetNaluPayloadSize(NaluInfo);
 		TArray64<uint8> RBSP;
-		RBSP.AddUninitialized(NaluInfo.Size);
+		RBSP.AddUninitialized(PayloadSize);
 
-		int32 RBSPsize = EBSPtoRBSP(RBSP.GetData(), NaluInfo.Data, NaluInfo.Size);
+		int32 RBSPsize = EBSPtoRBSP(RBSP.GetData(), NaluInfo.Data, PayloadSize);
 		FBitstreamReader BitStream(RBSP.GetData(), RBSPsize);
 
 		switch (NaluInfo.Type)
@@ -165,7 +176,7 @@ TOptional<uint8> FVideoDecoderConfigH264::ParseQP(FVideoPacket const& Packet)
 			continue;
 		}
 
-		const int32 BytesToConvert = FMath::Min(static_cast<int32>(NaluInfo.Size), MaxHeaderBytes);
+		const int32 BytesToConvert = FMath::Min(GetNaluPayloadSize(NaluInfo), MaxHeaderBytes);
 		const int32 RBSPSize = EBSPtoRBSP(RBSP, NaluInfo.Data, BytesToConvert);
 
 		FBitstreamReader BitStream(RBSP, RBSPSize);

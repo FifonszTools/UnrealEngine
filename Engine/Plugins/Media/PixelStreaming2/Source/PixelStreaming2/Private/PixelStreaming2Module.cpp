@@ -168,25 +168,27 @@ namespace UE::PixelStreaming2
 	bool FPixelStreaming2Module::StartStreaming()
 	{
 		bool bStreamingStarted = false;
-		Streamers.Apply([&bStreamingStarted](FString StreamerId, TWeakPtr<IPixelStreaming2Streamer> WeakStreamer) {
-			if (TSharedPtr<IPixelStreaming2Streamer> PinnedStreamer = WeakStreamer.Pin())
+		for (const TPair<FString, TWeakPtr<IPixelStreaming2Streamer>>& Pair : Streamers)
+		{
+			if (TSharedPtr<IPixelStreaming2Streamer> PinnedStreamer = Pair.Value.Pin())
 			{
 				PinnedStreamer->StartStreaming();
 				bStreamingStarted = true;
 			}
-		});
+		}
 
 		return bStreamingStarted;
 	}
 
 	void FPixelStreaming2Module::StopStreaming()
 	{
-		Streamers.Apply([](FString StreamerId, TWeakPtr<IPixelStreaming2Streamer> WeakStreamer) {
-			if (TSharedPtr<IPixelStreaming2Streamer> PinnedStreamer = WeakStreamer.Pin())
+		for (const TPair<FString, TWeakPtr<IPixelStreaming2Streamer>>& Pair : Streamers)
+		{
+			if (TSharedPtr<IPixelStreaming2Streamer> PinnedStreamer = Pair.Value.Pin())
 			{
 				PinnedStreamer->StopStreaming();
 			}
-		});
+		}
 	}
 
 	TSharedPtr<IPixelStreaming2Streamer> FPixelStreaming2Module::CreateStreamer(const FString& StreamerId, TOptional<FString> Type)
@@ -258,18 +260,13 @@ namespace UE::PixelStreaming2
 
 	void FPixelStreaming2Module::DeleteStreamer(TSharedPtr<IPixelStreaming2Streamer> ToBeDeleted)
 	{
-		FString StreamerIdToRemove;
-		Streamers.ApplyUntil([&StreamerIdToRemove, &ToBeDeleted](FString StreamerId, TWeakPtr<IPixelStreaming2Streamer> WeakStreamer) {
-			if (WeakStreamer.Pin() == ToBeDeleted)
-			{
-				StreamerIdToRemove = StreamerId;
-				return true;
-			}
-			return false;
-		});
-		if (!StreamerIdToRemove.IsEmpty())
+		for (auto It = Streamers.CreateIterator(); It; ++It)
 		{
-			Streamers.Remove(StreamerIdToRemove);
+			if (It.Value().Pin() == ToBeDeleted)
+			{
+				It.RemoveCurrent();
+				break;
+			}
 		}
 	}
 

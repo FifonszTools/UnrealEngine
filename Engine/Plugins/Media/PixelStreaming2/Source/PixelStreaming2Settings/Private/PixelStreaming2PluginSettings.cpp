@@ -745,25 +745,54 @@ TAutoConsoleVariable<FString> UPixelStreaming2PluginSettings::CVarAllowedOrigins
 	ECVF_Default);
 // End Signalling Server CVars
 
+namespace
+{
+	TArray<EVideoCodec> ParseCodecPreferences(const FString& StringOptions)
+	{
+		TArray<EVideoCodec> CodecPreferences;
+
+		TArray<FString> CodecArray;
+		StringOptions.ParseIntoArray(CodecArray, TEXT(","), true);
+		for (FString& CodecString : CodecArray)
+		{
+			CodecString.TrimStartAndEndInline();
+			if (CodecString.IsEmpty())
+			{
+				continue;
+			}
+
+			// This is user config and is read on the EpicRtc thread during negotiation, so a typo must not take the process down
+			const int32 EnumIndex = StaticEnum<EVideoCodec>()->GetIndexByNameString(CodecString);
+			if (EnumIndex == INDEX_NONE)
+			{
+				UE_LOGFMT(LogPixelStreaming2Settings, Warning, "Ignoring unknown codec [{Codec}] in PixelStreaming2.WebRTC.CodecPreferences", CodecString);
+				continue;
+			}
+			CodecPreferences.Add(static_cast<EVideoCodec>(StaticEnum<EVideoCodec>()->GetValueByIndex(EnumIndex)));
+		}
+
+		return CodecPreferences;
+	}
+} // namespace
+
 TArray<EVideoCodec> UPixelStreaming2PluginSettings::GetCodecPreferences()
 {
-	TArray<EVideoCodec> OutCodecPreferences;
-	FString				StringOptions = UPixelStreaming2PluginSettings::CVarWebRTCCodecPreferences.GetValueOnAnyThread();
+	const FString StringOptions = UPixelStreaming2PluginSettings::CVarWebRTCCodecPreferences.GetValueOnAnyThread();
 	if (StringOptions.IsEmpty())
 	{
-		return OutCodecPreferences;
+		return TArray<EVideoCodec>();
 	}
 
-	TArray<FString> CodecArray;
-	StringOptions.ParseIntoArray(CodecArray, TEXT(","), true);
-	for (const FString& CodecString : CodecArray)
+	TArray<EVideoCodec> CodecPreferences = ParseCodecPreferences(StringOptions);
+	if (CodecPreferences.IsEmpty())
 	{
-		uint64 EnumIndex = StaticEnum<EVideoCodec>()->GetIndexByNameString(CodecString);
-		checkf(EnumIndex != INDEX_NONE, TEXT("CVar was not containing valid enum string"));
-		OutCodecPreferences.Add(static_cast<EVideoCodec>(StaticEnum<EVideoCodec>()->GetValueByIndex(EnumIndex)));
+		// An empty list leaves codec negotiation with nothing to offer
+		const FString DefaultOptions = UPixelStreaming2PluginSettings::CVarWebRTCCodecPreferences.AsVariable()->GetDefaultValue();
+		UE_LOGFMT(LogPixelStreaming2Settings, Warning, "PixelStreaming2.WebRTC.CodecPreferences [{Value}] has no known codecs. Using the default [{Default}]", StringOptions, DefaultOptions);
+		CodecPreferences = ParseCodecPreferences(DefaultOptions);
 	}
 
-	return OutCodecPreferences;
+	return CodecPreferences;
 }
 
 EPortAllocatorFlags UPixelStreaming2PluginSettings::GetPortAllocationFlags()

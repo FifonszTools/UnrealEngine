@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "HAL/CriticalSection.h"
 #include "IPixelCaptureCapturerSource.h"
 #include "PixelCaptureCapturerMultiFormat.h"
 #include "VideoProducer.h"
@@ -72,6 +73,18 @@ namespace UE::PixelStreaming2
 		TSharedPtr<FPixelCaptureCapturerMultiFormat> FrameCapturer;
 		FDelegateHandle								 CaptureCompleteHandle;
 		FDelegateHandle								 FramePushedHandle;
+
+		/**
+		 * Guards FrameCapturer and CaptureCompleteHandle. The capturer is replaced on the game thread (cvar changes, StartStreaming)
+		 * and on the render thread (resolution changes) while frames are pushed from the render thread and read from encoder threads.
+		 * Readers take a copy with GetFrameCapturer() and must not hold the lock while capturing.
+		 */
+		mutable FCriticalSection FrameCapturerCS;
+
+		/** Held for the whole of CreateFrameCapturer so two replacements on different threads cannot interleave. */
+		FCriticalSection FrameCapturerReplaceCS;
+
+		UE_API TSharedPtr<FPixelCaptureCapturerMultiFormat> GetFrameCapturer() const;
 
 		FDelegateHandle SimulcastEnabledChangedHandle;
 		FDelegateHandle CaptureUseFenceChangedHandle;

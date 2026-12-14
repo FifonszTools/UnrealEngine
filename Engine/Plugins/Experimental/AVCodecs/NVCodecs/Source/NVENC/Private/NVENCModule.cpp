@@ -14,6 +14,11 @@
 #include "Misc/CommandLine.h"
 #include "Misc/ConfigCacheIni.h"
 
+#if AVCODECS_USE_D3D
+// Defined in VideoEncoderNVENCD3D11.cpp
+FAVResult CreateD3D11Device(TSharedRef<FAVDevice> const& InDevice, TRefCountPtr<ID3D11Device>& OutEncoderDevice, TRefCountPtr<ID3D11DeviceContext>& OutEncoderDeviceContext);
+#endif
+
 namespace
 {
 	template <typename T> static constexpr bool TAlwaysFalse = false;
@@ -32,12 +37,6 @@ namespace
 	}
 
 #if AVCODECS_USE_D3D
-	template<>
-	void* GetDeviceFromContext<FVideoContextD3D11>(TSharedPtr<FVideoContextD3D11> const& Context)
-	{
-		return Context->Device.GetReference();
-	}
-
 	template<>
 	void* GetDeviceFromContext<FVideoContextD3D12>(TSharedPtr<FVideoContextD3D12> const& Context)
 	{
@@ -58,8 +57,7 @@ namespace
 		}
 	}
 
-	template <typename TVideoContext>
-	bool CheckCodecSupport(TSharedRef<FAVDevice> const& Device, GUID CodecGUID)
+	bool CheckCodecSupportOnDevice(void* SessionDevice, NV_ENC_DEVICE_TYPE DeviceType, GUID CodecGUID)
 	{
 		void* Encoder = nullptr;
 
@@ -71,20 +69,10 @@ namespace
 			}
 		};
 
-		if (!Device->HasContext<TVideoContext>())
-		{
-			return false;
-		}
-
-		if (!FAPI::Get<FNVENC>().IsValid())
-		{
-			return false;
-		}
-
 		NV_ENC_STRUCT(NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS, SessionParams);
 		SessionParams.apiVersion = NVENCAPI_VERSION;
-		SessionParams.deviceType = GetNVENCDeviceType<TVideoContext>();
-		SessionParams.device = GetDeviceFromContext(Device->GetContext<TVideoContext>());
+		SessionParams.deviceType = DeviceType;
+		SessionParams.device = SessionDevice;
 		NVENCSTATUS Result = FAPI::Get<FNVENC>().nvEncOpenEncodeSessionEx(&const_cast<NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS&>(SessionParams), &Encoder);
 		if (Result != NV_ENC_SUCCESS)
 		{
@@ -117,6 +105,46 @@ namespace
 		}
 
 		return bSupported;
+	}
+
+	template <typename TVideoContext>
+	bool CheckCodecSupport(TSharedRef<FAVDevice> const& Device, GUID CodecGUID)
+	{
+		if (!Device->HasContext<TVideoContext>())
+		{
+			return false;
+		}
+
+		if (!FAPI::Get<FNVENC>().IsValid())
+		{
+			return false;
+		}
+
+#if AVCODECS_USE_D3D
+		if constexpr (std::is_same_v<TVideoContext, FVideoContextD3D11>)
+		{
+			// FVideoEncoderNVENCD3D11 never opens a session on the engine's D3D11 device, because NVENC can use its immediate
+			// context while the RHI thread is using it. The probe runs during engine init with the RHI thread active, so it follows
+			// the encoder and uses a private device on the same adapter. Codec support depends only on the adapter.
+			TRefCountPtr<ID3D11Device>		  ProbeDevice;
+			TRefCountPtr<ID3D11DeviceContext> ProbeDeviceContext;
+			FAVResult						  DeviceResult = CreateD3D11Device(Device, ProbeDevice, ProbeDeviceContext);
+			DeviceResult.Handle();
+			if (DeviceResult.IsNotSuccess())
+			{
+				// CreateD3D11Device reports failure as Fatal, which is right when an encoder is opening but would terminate the process
+				// here. For the support check it only means NVENC is not available.
+				FAVResult::Log(EAVResult::Warning, FString::Printf(TEXT("Could not create a D3D11 device to check codec support: %s"), *DeviceResult.ToString()), TEXT("NVENC-D3D11"));
+				return false;
+			}
+
+			return CheckCodecSupportOnDevice(ProbeDevice.GetReference(), NV_ENC_DEVICE_TYPE_DIRECTX, CodecGUID);
+		}
+		else
+#endif
+		{
+			return CheckCodecSupportOnDevice(GetDeviceFromContext(Device->GetContext<TVideoContext>()), GetNVENCDeviceType<TVideoContext>(), CodecGUID);
+		}
 	}
 } // namespace
 
