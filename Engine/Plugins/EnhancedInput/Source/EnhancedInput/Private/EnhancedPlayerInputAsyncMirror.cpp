@@ -5,9 +5,11 @@
 
 #include "CoreGlobals.h"
 #include "DeepCopyPtrArray.h"
+#include "Engine/World.h"
 #include "EnhancedInputDeveloperSettings.h"
 #include "EnhancedInputLibrary.h"
 #include "EnhancedInputModule.h"
+#include "GameFramework/WorldSettings.h"
 #include "InputKeyEventArgs.h"
 #include "InputMappingContext.h"
 #include "InputModifiers.h"
@@ -24,6 +26,10 @@ void IEnhancedPlayerInputAsyncMirror::MirrorFromAuthoritative(const UEnhancedPla
 
 	// Copy the axis config (deadzone, inversion, and sensitivity per-axis settings)
 	MirrorPlayerInput.AxisConfig = SourcePlayerInput->AxisConfig;
+	const UWorld* MirrorWorld = MirrorPlayerInput.GetWorld();
+	const AWorldSettings* WorldSettings = MirrorWorld ? MirrorWorld->GetWorldSettings() : nullptr;
+	MirrorPlayerInput.SetCachedAsyncTimeDilation(WorldSettings ? WorldSettings->GetEffectiveTimeDilation() : 1.0f);
+	MirrorPlayerInput.SetCachedAsyncRealTimeSeconds(MirrorWorld ? static_cast<float>(MirrorWorld->GetRealTimeSeconds()) : 0.0f);
 	MirrorPlayerInput.ForceRebuildingKeyMaps(/*bRestoreDefaults*/ false);
 
 	// Copy over all IMC's

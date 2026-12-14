@@ -14,6 +14,7 @@
 #include "EnhancedPlayerInputAsyncMirror.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerInput.h"
+#include "GameFramework/WorldSettings.h"
 #include "GenericPlatform/GenericPlatformInputEvent.h"
 #include "GenericPlatform/GenericPlatformInputPump.h"
 #include "HAL/PlatformTime.h"
@@ -87,6 +88,35 @@ void FEnhancedInputAsyncListenerThreadState::Evaluate(float DeltaSeconds)
 	}
 
 	Owner->EvaluateInput(DeltaSeconds);
+}
+
+bool FEnhancedInputAsyncListenerThreadState::TryEvaluate(float DeltaSeconds)
+{
+	if (!bEvaluationActive.load(std::memory_order_acquire))
+	{
+		return false;
+	}
+
+	FScopeTryLock Lock(&EvaluationLock);
+	if (!Lock.IsLocked())
+	{
+		return false;
+	}
+
+	// Check the flag again under the evaluation lock. Deactivation changes the flag while it holds the lock.
+	if (!bEvaluationActive.load(std::memory_order_relaxed))
+	{
+		return false;
+	}
+
+	FGCScopeTryGuard GCGuard;
+	if (!GCGuard.LockSucceeded())
+	{
+		return false;
+	}
+
+	Owner->EvaluateInput(DeltaSeconds);
+	return true;
 }
 
 void UEnhancedInputAsyncListener::Initialize(IEnhancedInputAsyncListenerLane& InLane)
@@ -179,6 +209,21 @@ void UEnhancedInputAsyncListener::BeginUpdate(const bool bGamePaused)
 	RetiredConsumers.Reset();
 
 	ThreadState->bGamePaused.store(bGamePaused, std::memory_order_relaxed);
+
+	// Snapshot world time dilation and real-time clock on the game thread so async mirror evaluation never reads UWorld / AWorldSettings off-GT.
+	// Async lanes supply a world-time delta (e.g. physics solver dt), not a player-controller custom-dilated delta, so use world effective time dilation.
+	const UWorld* ListenerWorld = GetListenerWorld();
+	const AWorldSettings* WorldSettings = ListenerWorld ? ListenerWorld->GetWorldSettings() : nullptr;
+	const float WorldTimeDilation = WorldSettings ? WorldSettings->GetEffectiveTimeDilation() : 1.0f;
+	const float WorldRealTimeSeconds = ListenerWorld ? static_cast<float>(ListenerWorld->GetRealTimeSeconds()) : 0.0f;
+	for (FEnhancedInputAsyncListenerRegistration& Registration : Registrations)
+	{
+		if (Registration.PlayerInput != nullptr)
+		{
+			Registration.PlayerInput->SetCachedAsyncTimeDilation(WorldTimeDilation);
+			Registration.PlayerInput->SetCachedAsyncRealTimeSeconds(WorldRealTimeSeconds);
+		}
+	}
 }
 
 void UEnhancedInputAsyncListener::EndUpdate()

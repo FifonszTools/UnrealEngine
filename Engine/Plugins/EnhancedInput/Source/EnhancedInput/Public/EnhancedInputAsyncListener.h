@@ -199,6 +199,14 @@ struct UE_EXPERIMENTAL(6.0, "Async input listening is experimental") FEnhancedIn
 	UE_EXPERIMENTAL(6.0, "Async input listening is experimental")
 	UE_API void Evaluate(float DeltaSeconds);
 
+	/**
+	 * Non-blocking variant of Evaluate. Call it from a thread that must never block on the game thread
+	 * (such as the render thread). Returns false without evaluating if the async route is off, the
+	 * evaluation lock is currently held by another thread, or garbage collection holds its lock.
+	 */
+	UE_EXPERIMENTAL(6.0, "Async input listening is experimental")
+	UE_API bool TryEvaluate(float DeltaSeconds);
+
 private:
 	friend class UEnhancedInputAsyncListener;
 

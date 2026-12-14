@@ -678,8 +678,24 @@ bool UEnhancedPlayerInput::InputKey(const FInputKeyEventArgs& Params)
 	return bResult;
 }
 
+bool UEnhancedPlayerInput::ShouldUseAsyncCachedWorldState() const
+{
+	return !IsInGameThread()
+		|| (UE::Input::IsOffGameThreadInputEvaluationAllowed() && bUseCachedAsyncWorldState.load(std::memory_order_acquire));
+}
+
 float UEnhancedPlayerInput::GetEffectiveTimeDilation() const
 {
+	if (EvaluatedAsyncTimeDilation.IsSet())
+	{
+		return EvaluatedAsyncTimeDilation.GetValue();
+	}
+
+	if (ShouldUseAsyncCachedWorldState())
+	{
+		return CachedAsyncTimeDilation.load(std::memory_order_relaxed);
+	}
+
 	if (const APlayerController* PC = GetOuterAPlayerController())
 	{
 		return PC->GetActorTimeDilation();
@@ -692,6 +708,18 @@ float UEnhancedPlayerInput::GetEffectiveTimeDilation() const
 		}
 	}
 	return 1.0f;
+}
+
+void UEnhancedPlayerInput::SetCachedAsyncTimeDilation(const float InTimeDilation)
+{
+	CachedAsyncTimeDilation.store(InTimeDilation, std::memory_order_relaxed);
+	bUseCachedAsyncWorldState.store(true, std::memory_order_release);
+}
+
+void UEnhancedPlayerInput::SetCachedAsyncRealTimeSeconds(const float InRealTimeSeconds)
+{
+	CachedAsyncRealTimeSeconds.store(InRealTimeSeconds, std::memory_order_relaxed);
+	bUseCachedAsyncWorldState.store(true, std::memory_order_release);
 }
 
 FGameplayTagContainer& UEnhancedPlayerInput::GetCurrentInputMode()
@@ -1285,6 +1313,29 @@ void UEnhancedPlayerInput::ProcessInputStack(const TArray<UInputComponent*>& Inp
 		}
 	}
 
+	// Latch snapshotted async world state once for the entire ProcessInputStack call so delta normalization,
+	// timed triggers, and post-evaluation timestamps observe consistent values even if BeginUpdate updates
+	// the atomics concurrently on the game thread.
+	TOptional<float> ScopedAsyncTimeDilation;
+	TOptional<float> ScopedAsyncCurrentTime;
+	TOptional<float> ScopedAsyncRealTimeDelta;
+	if (ShouldUseAsyncCachedWorldState())
+	{
+		const float Dilation = CachedAsyncTimeDilation.load(std::memory_order_relaxed);
+		const float CachedRealTime = CachedAsyncRealTimeSeconds.load(std::memory_order_relaxed);
+		const float RealTimeStep = Dilation != 0.0f ? (DeltaTime / Dilation) : DeltaTime;
+		const float BaseTime = (LastFrameTime == 0.0f && CachedRealTime > 0.0f) ? CachedRealTime : LastFrameTime;
+		const float CurrentTime = FMath::Max(CachedRealTime, BaseTime + RealTimeStep);
+
+		ScopedAsyncTimeDilation = Dilation;
+		ScopedAsyncCurrentTime = CurrentTime;
+		ScopedAsyncRealTimeDelta = CurrentTime - BaseTime;
+	}
+
+	TGuardValue<TOptional<float>> TimeDilationGuard(EvaluatedAsyncTimeDilation, ScopedAsyncTimeDilation);
+	TGuardValue<TOptional<float>> CurrentTimeGuard(EvaluatedAsyncCurrentTime, ScopedAsyncCurrentTime);
+	TGuardValue<TOptional<float>> RealTimeDeltaGuard(EvaluatedAsyncRealTimeDelta, ScopedAsyncRealTimeDelta);
+
 	Super::ProcessInputStack(InputComponentStack, DeltaTime, bGamePaused);
 }
 
@@ -1340,11 +1391,24 @@ void UEnhancedPlayerInput::EvaluateInputDelegates(const TArray<UInputComponent*>
 	Super::EvaluateInputDelegates(InputComponentStack, DeltaTime, bGamePaused, KeysWithEvents);
 
 	// Calculate the current delta time as a fallback in case the Time Dilation is set to 0.0
-	// This will ensure that Timed Triggers are calculated in real time
-	const UWorld* World = GetWorld();
-	// If there is no world, then add 1/60 to the last frame time to try and recover at least some
-	// semblance of real time passing. 
-	float CurrentTime = World ? static_cast<float>(World->GetRealTimeSeconds()) : LastFrameTime + (1.0f / 60.0f);
+	// This will ensure that Timed Triggers are calculated in real time.
+	// During off-game-thread async mirror evaluation, use the latched world real-time clock instead of reading GT-only UWorld::RealTimeSeconds.
+	float CurrentTime = 0.0f;
+	if (EvaluatedAsyncCurrentTime.IsSet())
+	{
+		CurrentTime = EvaluatedAsyncCurrentTime.GetValue();
+	}
+	else if (ShouldUseAsyncCachedWorldState())
+	{
+		CurrentTime = LastFrameTime + DeltaTime;
+	}
+	else
+	{
+		const UWorld* World = GetWorld();
+		// If there is no world, then add 1/60 to the last frame time to try and recover at least some
+		// semblance of real time passing. 
+		CurrentTime = World ? static_cast<float>(World->GetRealTimeSeconds()) : LastFrameTime + (1.0f / 60.0f);
+	}
 	
 	// Reset action instance timers where necessary post delegate calls
 	for (TPair<TObjectPtr<const UInputAction>, FInputActionInstance>& ActionPair : ActionInstanceData)
@@ -1393,12 +1457,27 @@ void UEnhancedPlayerInput::PrepareInputDelegatesForEvaluation(const TArray<UInpu
 	ActionsGenuinelyActuatedThisTick.Reset();
 
 	// Calculate the current delta time as a fallback in case the Time Dilation is set to 0.0
-	// This will ensure that Timed Triggers are calculated in real time
-	const UWorld* World = GetWorld();
-	// If there is no world, then add 1/60 to the last frame time to try and recover at least some
-	// semblance of real time passing. 
-	float CurrentTime = World ? static_cast<float>(World->GetRealTimeSeconds()) : LastFrameTime + (1.0f / 60.0f);
-	RealTimeDeltaSeconds = CurrentTime - LastFrameTime;
+	// This will ensure that Timed Triggers are calculated in real time.
+	// During off-game-thread async mirror evaluation, use the latched world real-time clock instead of reading GT-only UWorld::RealTimeSeconds.
+	float CurrentTime = 0.0f;
+	if (EvaluatedAsyncCurrentTime.IsSet())
+	{
+		CurrentTime = EvaluatedAsyncCurrentTime.GetValue();
+		RealTimeDeltaSeconds = EvaluatedAsyncRealTimeDelta.Get(DeltaTime);
+	}
+	else if (ShouldUseAsyncCachedWorldState())
+	{
+		CurrentTime = LastFrameTime + DeltaTime;
+		RealTimeDeltaSeconds = DeltaTime;
+	}
+	else
+	{
+		const UWorld* World = GetWorld();
+		// If there is no world, then add 1/60 to the last frame time to try and recover at least some
+		// semblance of real time passing. 
+		CurrentTime = World ? static_cast<float>(World->GetRealTimeSeconds()) : LastFrameTime + (1.0f / 60.0f);
+		RealTimeDeltaSeconds = CurrentTime - LastFrameTime;
+	}
 	
 	// Use non-dilated delta time for processing
 	const float Dilation = GetEffectiveTimeDilation();
@@ -1936,14 +2015,17 @@ bool UEnhancedPlayerInput::EvaluateInputComponentDelegates(UInputComponent* cons
 					}
 
 #if UE_PLAYER_INPUT_INCLUDE_DEBUG
-					UE::Input::FPlayerInputDebugging::BroadcastPlayerInputDelegateExecuted(
-						this,
-						{
-							.InputComponent = InputComponent,
-							.ListeningObject = Delegate->GetUObject(),
-							.ActionName = GetPathNameSafe(DelegateAction),
-							.InputValue = ExecutedValue.Get<FVector>(),
-						});
+					if (IsInGameThread() && !UE::Input::IsOffGameThreadInputEvaluationAllowed())
+					{
+						UE::Input::FPlayerInputDebugging::BroadcastPlayerInputDelegateExecuted(
+							this,
+							{
+								.InputComponent = InputComponent,
+								.ListeningObject = Delegate->GetUObject(),
+								.ActionName = GetPathNameSafe(DelegateAction),
+								.InputValue = ExecutedValue.Get<FVector>(),
+							});
+					}
 #endif
 				}
 

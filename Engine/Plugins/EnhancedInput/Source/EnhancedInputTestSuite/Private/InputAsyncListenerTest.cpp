@@ -8,11 +8,16 @@
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
 #include "GameFramework/PlayerController.h"
+#include "GameFramework/PlayerInputDebugging.h"
+#include "GameFramework/WorldSettings.h"
+#include "HAL/Event.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/Thread.h"
 #include "InputSimulatedKeyForwardingTest.h"
 #include "InputTestFramework.h"
 #include "Misc/AutomationTest.h"
+
+#include <atomic>
 
 // The listener asks the engine for the first game player of the world. That needs a world that the
 // engine knows about. Standalone test programs create their world without the engine, so this test is editor only.
@@ -151,6 +156,163 @@ bool FInputAsyncListenerTest::RunTest(const FString& Parameters)
 	AND(Listener->ReleaseSources());
 	AND(Listener->Reset());
 	TestFalse(TEXT("Reset drops the thread state"), Listener->GetThreadState().IsValid());
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInputAsyncListenerTryEvaluateTest, "Input.System.AsyncListener.TryEvaluateAndOffGameThreadSafety", AsyncListenerTestFlags)
+
+bool FInputAsyncListenerTryEvaluateTest::RunTest(const FString& Parameters)
+{
+	using namespace UE::Input::AsyncListenerTest;
+
+	struct FContentionTestLane final : public IEnhancedInputAsyncListenerLane
+	{
+		FEventRef EnteredEvaluation;
+		FEventRef ReleaseEvaluation;
+		std::atomic<bool> bHoldEvaluation { false };
+		std::atomic<bool> bReleasedBySignal { false };
+		const UEnhancedPlayerInput* SourcePlayerInput = nullptr;
+		float ObservedTimeDilation = 0.0f;
+		float ObservedSourceTimeDilation = 0.0f;
+
+		virtual const TCHAR* GetConsumerNamePrefix() const override
+		{
+			return TEXT("AsyncListenerTryEvalTestConsumer");
+		}
+
+		virtual bool ShouldRestrictMirrorToListenedActions() const override
+		{
+			return true;
+		}
+
+		virtual bool ShouldForwardSimulatedKeys() const override
+		{
+			return false;
+		}
+
+		virtual void EvaluateRegistrations(TArrayView<FEnhancedInputAsyncListenerRegistration> Registrations, float DeltaSeconds, bool bGamePaused) override
+		{
+			if (!Registrations.IsEmpty() && Registrations[0].PlayerInput != nullptr)
+			{
+				ObservedTimeDilation = Registrations[0].PlayerInput->GetEffectiveTimeDilation();
+			}
+			if (IsInGameThread() && SourcePlayerInput != nullptr)
+			{
+				ObservedSourceTimeDilation = SourcePlayerInput->GetEffectiveTimeDilation();
+			}
+
+			IEnhancedInputAsyncListenerLane::EvaluateRegistrations(Registrations, DeltaSeconds, bGamePaused);
+
+			if (bHoldEvaluation.exchange(false, std::memory_order_acq_rel))
+			{
+				EnteredEvaluation->Trigger();
+				bReleasedBySignal.store(ReleaseEvaluation->Wait(FTimespan::FromSeconds(5.0)), std::memory_order_release);
+			}
+		}
+	};
+
+	UWorld* World =
+	GIVEN(AnEmptyWorld());
+
+	UControllablePlayer& Data =
+	AND(AControllablePlayer(World));
+
+	UInputAction* Action =
+	AND(AnInputAction(Data, TEXT("AsyncListenerTryEvalAction"), EInputActionValueType::Boolean));
+
+	ULocalPlayer* LocalPlayer = NewObject<ULocalPlayer>(GEngine);
+	LocalPlayer->PlayerController = Data.Player;
+	UEnhancedInputLocalPlayerSubsystem* Source = NewObject<UEnhancedInputLocalPlayerSubsystem>(LocalPlayer);
+
+	int32 TriggeredCount = 0;
+	float ObservedLastTriggeredWorldTime = 0.0f;
+	UEnhancedInputComponent* Component = NewObject<UEnhancedInputComponent>(Data.Player);
+	Component->BindActionInstanceLambda(Action, ETriggerEvent::Triggered,
+		[&TriggeredCount, &ObservedLastTriggeredWorldTime](const FInputActionInstance& Instance)
+		{
+			++TriggeredCount;
+			ObservedLastTriggeredWorldTime = Instance.GetLastTriggeredWorldTime();
+		});
+
+	FContentionTestLane Lane;
+	Lane.SourcePlayerInput = Source->GetPlayerInput();
+	UEnhancedInputAsyncListener* Listener = NewObject<UEnhancedInputAsyncListener>(World);
+	Listener->Initialize(Lane);
+	const TSharedPtr<FEnhancedInputAsyncListenerThreadState> ThreadState = Listener->GetThreadState();
+
+	TestTrue(TEXT("A subsystem registers"), Listener->RegisterEnhancedInputSubsystem(Source, UInputTestAsyncMirrorPlayerInput::StaticClass()));
+	TestTrue(TEXT("A component is pushed"), Listener->PushInputComponent(Component, Source));
+	WHEN(Listener->StartContinuousInputInjectionForAction(Action, FInputActionValue(true), Source));
+
+	// 1 - TryEvaluate returns false while the route is off.
+	TestFalse(TEXT("TryEvaluate returns false while route is off"), ThreadState->TryEvaluate(1.0f / 60.0f));
+	TestEqual(TEXT("No evaluation started while route is off"), Listener->GetEvaluationCount(), static_cast<uint64>(0));
+
+	// 2 - BeginUpdate snapshots world time dilation (not per-controller custom dilation) and world real time for off-GT evaluation.
+	World->GetWorldSettings()->SetTimeDilation(0.5f);
+	Data.Player->CustomTimeDilation = 0.25f;
+	World->RealTimeSeconds = 100.0;
+	AND(Listener->BeginUpdate(/*bGamePaused*/ false));
+	AND(Listener->EndUpdate());
+
+#if UE_PLAYER_INPUT_INCLUDE_DEBUG
+	int32 DebugBroadcastCount = 0;
+	FDelegateHandle DebugHandle = UE::Input::FPlayerInputDebugging::OnPlayerInputEventExecuted.AddLambda(
+		[&DebugBroadcastCount](const UPlayerInput*, const UE::Input::FPlayerInputDebuggingArgs&)
+		{
+			++DebugBroadcastCount;
+		});
+#endif
+
+	WHEN(Listener->ActivateAsyncRoute());
+	bool bTryEvaluated = false;
+	for (int32 Attempt = 0; Attempt < 1000 && !bTryEvaluated; ++Attempt)
+	{
+		bTryEvaluated = ThreadState->TryEvaluate(1.0f / 60.0f);
+	}
+	TestTrue(TEXT("TryEvaluate succeeds when active and uncontended"), bTryEvaluated);
+	TestEqual(TEXT("Observed cached time dilation matches world dilation, not controller custom dilation"), Lane.ObservedTimeDilation, 0.5f);
+	TestEqual(TEXT("Querying authoritative source input during GT evaluation scope still returns controller effective dilation"), Lane.ObservedSourceTimeDilation, 0.125f);
+	TestEqual(TEXT("Injected action triggered"), TriggeredCount, 1);
+	TestTrue(TEXT("LastTriggeredWorldTime reflects snapshotted world real time"), ObservedLastTriggeredWorldTime >= 100.0f);
+#if UE_PLAYER_INPUT_INCLUDE_DEBUG
+	TestEqual(TEXT("Async mirror evaluation does not broadcast debug delegates"), DebugBroadcastCount, 0);
+	UE::Input::FPlayerInputDebugging::OnPlayerInputEventExecuted.Remove(DebugHandle);
+#endif
+
+	// 3 - TryEvaluate returns false without blocking when EvaluationLock is held by another thread.
+	if (FPlatformProcess::SupportsMultithreading())
+	{
+		Lane.bReleasedBySignal.store(false, std::memory_order_relaxed);
+		Lane.bHoldEvaluation.store(true, std::memory_order_release);
+		FThread HoldingThread(TEXT("AsyncListenerTryEvalHold"),
+			[ThreadState]()
+			{
+				ThreadState->Evaluate(1.0f / 60.0f);
+			});
+
+		const bool bWorkerEntered = Lane.EnteredEvaluation->Wait(FTimespan::FromSeconds(5.0));
+		TestTrue(TEXT("Worker entered evaluation"), bWorkerEntered);
+		if (bWorkerEntered)
+		{
+			TestFalse(TEXT("TryEvaluate returns false without blocking while EvaluationLock is held"), ThreadState->TryEvaluate(1.0f / 60.0f));
+		}
+
+		Lane.bHoldEvaluation.store(false, std::memory_order_release);
+		Lane.ReleaseEvaluation->Trigger();
+		HoldingThread.Join();
+		if (bWorkerEntered)
+		{
+			TestTrue(TEXT("Worker was released without timing out"), Lane.bReleasedBySignal.load(std::memory_order_acquire));
+		}
+	}
+
+	TestTrue(TEXT("Route deactivates"), Listener->DeactivateAsyncRoute(/*bBlockOnInFlightEvaluation*/ true));
+	WHEN(Listener->PopInputComponent(Component));
+	TestTrue(TEXT("Subsystem unregisters"), Listener->UnregisterEnhancedInputSubsystem(Source));
+	AND(Listener->ReleaseSources());
+	AND(Listener->Reset());
 
 	return true;
 }

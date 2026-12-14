@@ -9,7 +9,10 @@
 #include "UObject/ScriptInterface.h"
 #include "UObject/WeakInterfacePtr.h"
 #include "GameplayTagContainer.h"
+#include "Misc/Optional.h"
 #include "NativeGameplayTags.h"
+
+#include <atomic>
 
 #include "EnhancedPlayerInput.generated.h"
 
@@ -200,6 +203,18 @@ public:
 
 	/** Returns the Time Dilation value that is currently effecting this input. */
 	UE_API float GetEffectiveTimeDilation() const;
+
+	/**
+	 * Snapshots the effective time dilation from the game thread for off-game-thread async mirror evaluation.
+	 * Safe to call from the game thread while an async lane evaluates this mirror on another thread.
+	 */
+	UE_API void SetCachedAsyncTimeDilation(float InTimeDilation);
+
+	/**
+	 * Snapshots the world real-time clock from the game thread for off-game-thread async mirror evaluation.
+	 * Safe to call from the game thread while an async lane evaluates this mirror on another thread.
+	 */
+	UE_API void SetCachedAsyncRealTimeSeconds(float InRealTimeSeconds);
 
 	/**
 	 * Returns a const ref to the current input mode. 
@@ -601,6 +616,27 @@ private:
 
 	/** Delta seconds between frames calculated with UWorld::GetRealTimeSeconds */
 	float RealTimeDeltaSeconds = 0.0f;
+
+	/** Returns true when this player input should read game-thread-snapshotted world state instead of touching UWorld/AWorldSettings. */
+	bool ShouldUseAsyncCachedWorldState() const;
+
+	/** Time dilation snapshotted on the game thread for off-game-thread async mirror evaluation. */
+	std::atomic<float> CachedAsyncTimeDilation { 1.0f };
+
+	/** World real-time seconds snapshotted on the game thread for off-game-thread async mirror evaluation. */
+	std::atomic<float> CachedAsyncRealTimeSeconds { 0.0f };
+
+	/** True once this player input has been configured with cached async world state (e.g. an async mirror). */
+	std::atomic<bool> bUseCachedAsyncWorldState { false };
+
+	/** Time dilation latched once per ProcessInputStack call during async evaluation so triggers and delta normalization see a consistent value. */
+	TOptional<float> EvaluatedAsyncTimeDilation;
+
+	/** Current world real-time seconds latched once per ProcessInputStack call during async evaluation. */
+	TOptional<float> EvaluatedAsyncCurrentTime;
+
+	/** Real-time delta seconds latched once per ProcessInputStack call during async evaluation. */
+	TOptional<float> EvaluatedAsyncRealTimeDelta;
 
 	/**
 	 * The subsystem that owns this player input as a stable subobject (world / editor / test subsystems),
