@@ -35,6 +35,8 @@ public class PlayCheckToolset : ModuleRules
 				"PlayCheckScene",
 				// RaiseToolError lives there, shared with the scene query toolset.
 				"PlayCheckSceneToolset",
+				// The tests find the skill bundles through IPluginManager.
+				"Projects",
 				"ToolsetCore",
 				"ToolsetRegistry",
 			}

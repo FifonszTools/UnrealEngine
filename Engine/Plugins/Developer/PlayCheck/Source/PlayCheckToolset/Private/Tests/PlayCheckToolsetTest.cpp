@@ -18,6 +18,7 @@
 #include "HAL/FileManager.h"
 #include "HAL/PlatformTime.h"
 #include "InputAction.h"
+#include "Interfaces/IPluginManager.h"
 #include "Misc/App.h"
 #include "Misc/Paths.h"
 #include "ToolsetRegistry/ToolCallExceptionHandler.h"
@@ -105,10 +106,25 @@ void FPlayCheckToolsetSpec::Define()
 			const FString* const PlayCheckLine = Instructions.FindByPredicate([](const FString& Instruction) { return Instruction.StartsWith(TEXT("PlayCheck is available")); });
 			if (TestNotNull(TEXT("PlayCheck's instruction is gathered"), PlayCheckLine))
 			{
-				TestTrue(TEXT("it names the skill to load"), PlayCheckLine->Contains(TEXT("/Script/PlayCheckToolset.PlayCheckSkill")));
-				TestTrue(TEXT("it names the hygiene skill"), PlayCheckLine->Contains(TEXT("/Script/PlayCheckToolset.PlayCheckHygieneSkill")));
+				TestTrue(TEXT("it names the skill to load"), PlayCheckLine->Contains(TEXT("skill://PlayCheck/playcheck ")));
+				TestTrue(TEXT("it names the hygiene skill"), PlayCheckLine->Contains(TEXT("skill://PlayCheck/playcheck-hygiene ")));
 				TestTrue(TEXT("it asks agents sharing the editor to name themselves"), PlayCheckLine->Contains(TEXT("GetSessionStatus")) && PlayCheckLine->Contains(TEXT("owner name")));
 				TestEqual(TEXT("it is gathered once"), Instructions.FilterByPredicate([](const FString& Instruction) { return Instruction.StartsWith(TEXT("PlayCheck is available")); }).Num(), 1);
+			}
+		});
+
+		It("ships the bundles of the skills its instruction names", [this]()
+		{
+			const TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindPlugin(TEXT("PlayCheck"));
+			if (!TestTrue(TEXT("the PlayCheck plugin is found"), Plugin.IsValid()))
+			{
+				return;
+			}
+
+			for (const TCHAR* SkillName : { TEXT("playcheck"), TEXT("playcheck-hygiene") })
+			{
+				const FString SkillFile = FPaths::Combine(Plugin->GetBaseDir(), TEXT("Skills"), SkillName, TEXT("SKILL.md"));
+				TestTrue(FString::Printf(TEXT("%s/SKILL.md exists"), SkillName), IFileManager::Get().FileExists(*SkillFile));
 			}
 		});
 	});

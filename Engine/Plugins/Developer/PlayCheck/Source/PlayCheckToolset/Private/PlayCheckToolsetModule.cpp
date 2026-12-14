@@ -48,8 +48,8 @@ class FPlayCheckToolsetModule : public IModuleInterface
 		// Skills are listed by a toolset only the editor registers, and only the editor starts play sessions, so -game and cooked
 		// processes get the line without either.
 		const FString EditorClause = GIsEditor
-			? FString(TEXT(" Load both skills first with ToolsetRegistry.AgentSkillToolset GetSkills: /Script/PlayCheckToolset.PlayCheckSkill "
-				"(how to drive and film) and /Script/PlayCheckToolset.PlayCheckHygieneSkill (what counts as a check, and the verdict helper). "
+			? FString(TEXT(" Load both skills first with ToolsetRegistry.AgentSkillToolset GetSkills: skill://PlayCheck/playcheck "
+				"(how to drive and film) and skill://PlayCheck/playcheck-hygiene (what counts as a check, and the verdict helper). "
 				"Other agents may share this editor's one play session: check GetSessionStatus before StartSession, and pass StartSession and "
 				"StopSession the same owner name."))
 			: FString();
