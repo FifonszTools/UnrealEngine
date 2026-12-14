@@ -98,13 +98,20 @@ namespace Private_ToolchainImpl
     {
         using namespace Verse::Vst;
 
+        // A filtered macro is removed, or replaced by any number of the expressions in its clause, so only filter the
+        // macros in a list of expressions. Elsewhere, e.g. the operand of `w/verse_vm_only{}`, the parent needs exactly
+        // one child, and the macro is left to be reported as an unknown identifier.
+        const bool bIsExpressionList =
+            Vst->IsA<Project>() || Vst->IsA<Package>() || Vst->IsA<Module>() || Vst->IsA<Snippet>()
+            || Vst->IsA<Clause>() || Vst->IsA<Parens>() || Vst->IsA<Commas>();
+
         for (int32_t TopLevelChildIndex = 0; TopLevelChildIndex < Vst->GetChildCount(); ++TopLevelChildIndex)
         {
             TNodeRef<Node> TopLevelNode = Vst->GetChildren()[TopLevelChildIndex];
 
             HackVerseVMFilterInternal(TopLevelNode, BuildContext);
 
-            if (TopLevelNode->IsA<Macro>())
+            if (bIsExpressionList && TopLevelNode->IsA<Macro>())
             {
                 Macro& MacroNode = TopLevelNode->As<Macro>();
 
