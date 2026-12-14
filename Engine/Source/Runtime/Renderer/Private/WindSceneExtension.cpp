@@ -6,6 +6,7 @@
 #include "Engine/StaticMesh.h"
 #include "RenderingThread.h"
 #include "SceneProxies/WindSourceSceneProxy.h"
+#include "SpeedTreeUniformParameters.h"
 #include "SpeedTreeWind.h"
 #include "StaticMeshResources.h"
 

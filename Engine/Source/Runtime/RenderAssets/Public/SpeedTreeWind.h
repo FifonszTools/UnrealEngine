@@ -19,11 +19,8 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "ShaderParameters.h"
-#include "SpeedTreeUniformParameters.h"
-#include "UniformBuffer.h"
 
-#define UE_API ENGINE_API
+#define UE_API RENDERASSETS_API
 
 ///////////////////////////////////////////////////////////////////////  
 // class FSpeedTreeWind
@@ -269,7 +266,7 @@ public:
 	UE_API	void							Advance(bool bEnabled, double fTime);				// called every frame to 'tick' the wind
 	UE_API	const float*					GetShaderTable(void) const;
 
-	friend		FArchive&						operator<<(FArchive& Ar, FSpeedTreeWind& Wind);
+	friend UE_API FArchive&					operator<<(FArchive& Ar, FSpeedTreeWind& Wind);
 
 	void							SetNeedsReload(bool bReload = true) { m_bNeedsReload = bReload; }
 	bool							NeedsReload(void) { return m_bNeedsReload; }

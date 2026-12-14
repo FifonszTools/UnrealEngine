@@ -6,7 +6,7 @@ What belongs here
 Runtime data of the assets that game code and render code share, and that a cooked game needs:
 textures and their streaming, materials, material instances, material functions and parameter
 collections, render proxies, uniform expressions and preshaders, static mesh vertex and index
-buffers, Nanite resource data, sparse volume textures and distance field data.
+buffers, SpeedTree wind data, Nanite resource data, sparse volume textures and distance field data.
 
 Keep each runtime class small: only what a cooked game loads, renders or calls. If neither a type
 nor the code that refers to it is used in a cooked game, it doesn't belong here.
