@@ -33,6 +33,7 @@
 #include "Misc/OutputDevice.h"
 #include "Misc/OutputDeviceRedirector.h"
 #include "Misc/ScopeLock.h"
+#include "SemanticSearchDerivedDataBuilder.h"
 #include "SemanticSearchModule.h"
 #include "Settings/SemanticSearchSettings.h"
 #include "Templates/Function.h"
@@ -400,6 +401,11 @@ namespace UE::SemanticSearch::Private::Tests
 		bool bProcessorRegistered = false;
 		bool bDenyRegistered = false;
 		bool bReady = false;
+		/**
+		 * Keeps the records the test builds out of every DDC store. Declared last so it covers only the test's own work: it
+		 * ends after the destructor drains the requests and before the fixture turns the feature back on.
+		 */
+		FScopedSessionOnlyCacheForTesting SessionOnlyCache;
 	};
 
 	/** Records whether a log line containing the given text was logged while it exists, from any thread. Game thread only to construct and destroy. */

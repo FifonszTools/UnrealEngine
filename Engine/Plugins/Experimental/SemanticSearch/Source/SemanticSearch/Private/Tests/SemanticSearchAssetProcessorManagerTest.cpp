@@ -29,6 +29,7 @@
 #include "Misc/Optional.h"
 #include "Misc/ScopeExit.h"
 #include "Misc/ScopeLock.h"
+#include "SemanticSearchDerivedDataBuilder.h"
 #include "Serialization/MemoryHasher.h"
 #include "Templates/SharedPointer.h"
 #include "Templates/Tuple.h"
@@ -286,6 +287,8 @@ namespace UE::SemanticSearch::Private::Tests
 		}
 
 	private:
+		/** Keeps the records the test builds out of every DDC store. Destroyed after the destructor drains the requests. */
+		FScopedSessionOnlyCacheForTesting SessionOnlyCache;
 		TSharedPtr<FAssetProcessorManagerTestProcessor> Processor;
 		bool bSubmitsRequests = true;
 		bool bRegistered = false;

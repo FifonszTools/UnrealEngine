@@ -17,6 +17,7 @@
 #include "HybridSearchIndex.h"
 #include "IO/IoHash.h"
 #include "Templates/SharedPointer.h"
+#include "Templates/UnrealTemplate.h"
 #include <atomic>
 
 namespace UE::SemanticSearch
@@ -55,6 +56,18 @@ void SerializeEmbedding(FEmbeddingDerivedData& Embedding, FArchive& Archive);
 void SerializeQuantizedEmbedding(FQuantizedEmbeddingDerivedData& QuantizedEmbedding, FArchive& Archive);
 void SerializeCaption(FCaptionDerivedData& Caption, FArchive& Archive);
 DerivedData::ECachePolicy GetCachePolicy();
+
+/**
+ * While one exists, the build tasks behave as if SemanticSearch.Debug.SessionOnlyCache were on, without changing the console
+ * variable: they neither read nor write the DDC, and keep what they build in memory. When the last one ends with the console
+ * variable off, the records kept in memory are dropped.
+ */
+class FScopedSessionOnlyCacheForTesting : public FNoncopyable
+{
+public:
+	FScopedSessionOnlyCacheForTesting();
+	~FScopedSessionOnlyCacheForTesting();
+};
 
 class FSemanticSearchBuildCacheTask; // forward decl for FBatchDDCEntry
 

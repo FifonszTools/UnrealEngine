@@ -7,11 +7,15 @@
 #include "Containers/SharedString.h"
 #include "HybridSearchIndex.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
+#include "Containers/Map.h"
 #include "Containers/StringFwd.h"
 #include "DerivedDataCache.h"
+#include "DerivedDataCacheRecord.h"
+#include "HAL/IConsoleManager.h"
 #include "Memory/SharedBuffer.h"
 #include "Interfaces/IAssetProcessor.h"
 #include "Misc/Guid.h"
+#include "Misc/Optional.h"
 #include "Misc/ScopeRWLock.h"
 #include "SemanticSearchModule.h"
 #include "ISemanticSearchModule.h"
@@ -60,6 +64,159 @@ DerivedData::ECachePolicy GetCachePolicy()
 	using namespace DerivedData;
 	// We will need to revisit the non deterministic part of that if we are to cook the embedding data in a cook editor at some point.
 	return ECachePolicy::Default | ECachePolicy::NonDeterministic;
+}
+
+static void OnSessionOnlyCacheChanged(IConsoleVariable* Variable);
+
+/** Live FScopedSessionOnlyCacheForTesting scopes. Counted apart from the console variable so tests never change it. */
+static std::atomic<int32> GSessionOnlyCacheTestScopes{0};
+
+static TAutoConsoleVariable<bool> CVarSemanticSearchSessionOnlyCache(
+	TEXT("SemanticSearch.Debug.SessionOnlyCache"),
+	false,
+	TEXT("When true, the captions, embeddings and quantized codes semantic search builds are kept in memory for this session instead of the DDC. ")
+	TEXT("No local or shared DDC store is read or written, so assets are built again by their processor and the embedding provider, and nothing built outlives the session. ")
+	TEXT("Turning it off drops the records kept in memory. For developing and testing asset processors and embedding providers."),
+	FConsoleVariableDelegate::CreateStatic(&OnSessionOnlyCacheChanged));
+
+/** Records built while the session-only cache is on, kept until it is turned off or the process exits. */
+struct FSessionOnlyCache
+{
+	FRWLock Lock;
+	TMap<DerivedData::FCacheKey, DerivedData::FCacheRecord> Records;
+};
+
+static FSessionOnlyCache& GetSessionOnlyCache()
+{
+	static FSessionOnlyCache Cache;
+	return Cache;
+}
+
+static bool IsSessionOnlyCacheEnabled()
+{
+	return GSessionOnlyCacheTestScopes.load(std::memory_order_acquire) > 0 || CVarSemanticSearchSessionOnlyCache.GetValueOnAnyThread();
+}
+
+static void ClearSessionOnlyCacheIfDisabled()
+{
+	if (!IsSessionOnlyCacheEnabled())
+	{
+		FSessionOnlyCache& Cache = GetSessionOnlyCache();
+		FWriteScopeLock WriteLock(Cache.Lock);
+		Cache.Records.Empty();
+	}
+}
+
+static void OnSessionOnlyCacheChanged(IConsoleVariable* Variable)
+{
+	ClearSessionOnlyCacheIfDisabled();
+}
+
+static TOptional<DerivedData::FCacheRecord> FindInSessionOnlyCache(const DerivedData::FCacheKey& Key)
+{
+	FSessionOnlyCache& Cache = GetSessionOnlyCache();
+	FReadScopeLock ReadLock(Cache.Lock);
+	if (const DerivedData::FCacheRecord* Record = Cache.Records.Find(Key))
+	{
+		return *Record;
+	}
+	return {};
+}
+
+FScopedSessionOnlyCacheForTesting::FScopedSessionOnlyCacheForTesting()
+{
+	GSessionOnlyCacheTestScopes.fetch_add(1, std::memory_order_acq_rel);
+}
+
+FScopedSessionOnlyCacheForTesting::~FScopedSessionOnlyCacheForTesting()
+{
+	GSessionOnlyCacheTestScopes.fetch_sub(1, std::memory_order_acq_rel);
+	ClearSessionOnlyCacheIfDisabled();
+}
+
+// The three wrappers below forward to the DDC unless the session-only cache is on. Session-only requests complete inline on
+// the calling thread, as the DDC may also do.
+
+static void GetRecordsFromCache(
+	TConstArrayView<DerivedData::FCacheGetRequest> Requests,
+	DerivedData::IRequestOwner& Owner,
+	DerivedData::FOnCacheGetComplete&& OnComplete)
+{
+	using namespace DerivedData;
+	if (!IsSessionOnlyCacheEnabled())
+	{
+		GetCache().Get(Requests, Owner, MoveTemp(OnComplete));
+		return;
+	}
+	for (const FCacheGetRequest& Request : Requests)
+	{
+		FCacheGetResponse Response = Request.MakeResponse(Owner.IsCanceled() ? EStatus::Canceled : EStatus::Error);
+		if (Response.Status != EStatus::Canceled)
+		{
+			if (TOptional<FCacheRecord> Record = FindInSessionOnlyCache(Request.Key))
+			{
+				Response.Record = MoveTemp(*Record);
+				Response.Status = EStatus::Ok;
+			}
+		}
+		OnComplete(MoveTemp(Response));
+	}
+}
+
+static void GetChunksFromCache(
+	TConstArrayView<DerivedData::FCacheGetChunkRequest> Requests,
+	DerivedData::IRequestOwner& Owner,
+	DerivedData::FOnCacheGetChunkComplete&& OnComplete)
+{
+	using namespace DerivedData;
+	if (!IsSessionOnlyCacheEnabled())
+	{
+		GetCache().GetChunks(Requests, Owner, MoveTemp(OnComplete));
+		return;
+	}
+	for (const FCacheGetChunkRequest& Request : Requests)
+	{
+		FCacheGetChunkResponse Response = Request.MakeResponse(Owner.IsCanceled() ? EStatus::Canceled : EStatus::Error);
+		if (Response.Status != EStatus::Canceled)
+		{
+			// Every chunk request here asks for a whole value, so the offset and size are not applied.
+			const TOptional<FCacheRecord> Record = FindInSessionOnlyCache(Request.Key);
+			const FValueWithId* Value = Record ? &Record->GetValue(Request.Id) : nullptr;
+			if (Value && Value->HasData())
+			{
+				Response.RawData = Value->GetData().Decompress();
+				Response.RawSize = Response.RawData.GetSize();
+				Response.RawHash = Value->GetRawHash();
+				Response.Status = EStatus::Ok;
+			}
+		}
+		OnComplete(MoveTemp(Response));
+	}
+}
+
+static void PutRecordsInCache(
+	TConstArrayView<DerivedData::FCachePutRequest> Requests,
+	DerivedData::IRequestOwner& Owner,
+	DerivedData::FOnCachePutComplete&& OnComplete)
+{
+	using namespace DerivedData;
+	if (!IsSessionOnlyCacheEnabled())
+	{
+		GetCache().Put(Requests, Owner, MoveTemp(OnComplete));
+		return;
+	}
+	FSessionOnlyCache& Cache = GetSessionOnlyCache();
+	for (const FCachePutRequest& Request : Requests)
+	{
+		{
+			FWriteScopeLock WriteLock(Cache.Lock);
+			Cache.Records.Add(Request.Record.GetKey(), Request.Record);
+		}
+		if (OnComplete)
+		{
+			OnComplete(Request.MakeResponse(EStatus::Ok));
+		}
+	}
 }
 
 TSharedPtr<FSemanticSearchBuildCacheTask> FSemanticSearchBuildCacheTask::Create(
@@ -123,7 +280,7 @@ void FSemanticSearchBuildCacheTask::GetEmbeddingData(TUniqueFunction<void(FEmbed
 	Request.Policy = GetCachePolicy();
 
 	FRequestBarrier Barrier(*this);
-	GetCache().GetChunks({ Request }, *this, [this, bBuildOnMiss, SelfKeepAlive = AsShared()](FCacheGetChunkResponse&& Response) mutable
+	GetChunksFromCache({ Request }, *this, [this, bBuildOnMiss, SelfKeepAlive = AsShared()](FCacheGetChunkResponse&& Response) mutable
 		{
 			if (Response.Status == EStatus::Ok && Response.RawData.GetSize() > 0)
 			{
@@ -179,7 +336,7 @@ void FSemanticSearchBuildCacheTask::GetCaptionData(TUniqueFunction<void(FCaption
 	Request.Policy = GetCachePolicy();
 
 	FRequestBarrier Barrier(*this);
-	GetCache().GetChunks({ Request }, *this, [this, bBuildOnMiss, SelfKeepAlive = AsShared()](FCacheGetChunkResponse&& Response) mutable
+	GetChunksFromCache({ Request }, *this, [this, bBuildOnMiss, SelfKeepAlive = AsShared()](FCacheGetChunkResponse&& Response) mutable
 		{
 			if (Response.Status == EStatus::Ok && Response.RawData.GetSize() > 0)
 			{
@@ -289,7 +446,7 @@ void FSemanticSearchBuildCacheTask::GetQuantizedEmbeddingData(
 	Request.Policy = GetCachePolicy();
 
 	FRequestBarrier Barrier(*this);
-	GetCache().GetChunks({ Request }, *this,
+	GetChunksFromCache({ Request }, *this,
 		[this, CodebookHash, bBuildOnMiss, SelfKeepAlive = AsShared()](FCacheGetChunkResponse&& Response) mutable
 		{
 			if (Response.Status == EStatus::Ok && Response.RawData.GetSize() > 0)
@@ -333,7 +490,7 @@ void FSemanticSearchBuildCacheTask::GetRecordData(
 	Request.Policy = GetCachePolicy();
 
 	FRequestBarrier Barrier(*this);
-	GetCache().Get({ Request }, *this,
+	GetRecordsFromCache({ Request }, *this,
 		[this, bBuildOnMiss, SelfKeepAlive = AsShared()](FCacheGetResponse&& Response) mutable
 		{
 			if (Response.Status == EStatus::Ok)
@@ -402,7 +559,7 @@ void FSemanticSearchBuildCacheTask::CacheData()
 	Request.Policy = GetCachePolicy() | ECachePolicy::SkipData;
 
 	FRequestBarrier Barrier(*this);
-	GetCache().Get({ Request }, *this, [this, SelfKeepAlive = AsShared()](FCacheGetResponse&& Response) mutable
+	GetRecordsFromCache({ Request }, *this, [this, SelfKeepAlive = AsShared()](FCacheGetResponse&& Response) mutable
 		{
 			if (Response.Status != EStatus::Ok && Response.Status != EStatus::Canceled)
 			{
@@ -565,7 +722,7 @@ void FSemanticSearchBuildCacheTask::DispatchBuildAttempt(ESlowPathMode Mode)
 												DerivedData::FCachePutRequest PutRequest{ DDCRequestName, RecordBuilder.Build(), GetCachePolicy() | ECachePolicy::SkipData };
 
 												FRequestBarrier Barrier(*this);
-												DerivedData::GetCache().Put(
+												PutRecordsInCache(
 													{ PutRequest },
 													*this,
 													[AssetPtr = Asset](DerivedData::FCachePutResponse&& Response)
@@ -931,7 +1088,7 @@ void FSemanticSearchBuildCacheTask::BuildQuantizedDerivedData(const FIoHash& Cod
 
 					FCachePutRequest PutRequest{ DDCRequestName, RecordBuilder.Build(), GetCachePolicy() | ECachePolicy::SkipData };
 					FRequestBarrier Barrier(*this);
-					GetCache().Put({ PutRequest }, *this,
+					PutRecordsInCache({ PutRequest }, *this,
 						[AssetPtr = Asset](FCachePutResponse&& Response)
 						{
 							if (Response.Status != DerivedData::EStatus::Ok)
@@ -1064,7 +1221,7 @@ void FSemanticSearchBuildCacheTask::BatchGetRecordData(
 		return;
 	}
 	FRequestBarrier Barrier(*BatchState->RequestOwner);
-	GetCache().Get(Requests, *BatchState->RequestOwner, MoveTemp(OnResponse));
+	GetRecordsFromCache(Requests, *BatchState->RequestOwner, MoveTemp(OnResponse));
 }
 
 /**
@@ -1296,8 +1453,8 @@ void FSemanticSearchBuildCacheTask::BatchGetQuantizedRecordData(
 
 	FRequestBarrier BaseBarrier(*BatchState->BaseRequestOwner);
 	FRequestBarrier QuantizedBarrier(*BatchState->QuantizedRequestOwner);
-	GetCache().GetChunks(BaseRequests, *BatchState->BaseRequestOwner, MoveTemp(OnBaseResponse));
-	GetCache().Get(QuantizedRequests, *BatchState->QuantizedRequestOwner, MoveTemp(OnQuantizedResponse));
+	GetChunksFromCache(BaseRequests, *BatchState->BaseRequestOwner, MoveTemp(OnBaseResponse));
+	GetRecordsFromCache(QuantizedRequests, *BatchState->QuantizedRequestOwner, MoveTemp(OnQuantizedResponse));
 }
 
 }
