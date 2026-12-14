@@ -8158,7 +8158,13 @@ private:
             return ReplaceMapping(MacroCallAst, TSRef<CExprError>::New());
         }
 
-        ULANG_ASSERTF(_CurrentTaskPhase >= Deferred_Type, "Should not reach here until after type definitions are analyzed");
+        if (_CurrentTaskPhase < Deferred_Type)
+        {
+            // The argument of a module-scope `using`, e.g. `using{type{t}}`, is analyzed before type definitions are,
+            // and must name a module.
+            AppendGlitch(MacroCallAst, EDiagnostic::ErrSemantic_ExpectedModule);
+            return ReplaceMapping(MacroCallAst, TSRef<CExprError>::New());
+        }
 
         // Create a new CTypedefScope and use it as the current scope when analyzing the
         // abstract value expression.
