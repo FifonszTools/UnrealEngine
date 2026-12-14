@@ -50,12 +50,46 @@ namespace UE::SemanticSearch
 
 	TSharedPtr<IAssetProcessor> FAssetProcessorManager::GetProcessorForAsset(const FAssetData& InAssetData) const
 	{
-		FReadScopeLock ReadLock(AssetTypeToProcessorLock);
+		{
+			FReadScopeLock ReadLock(AssetTypeToProcessorLock);
+			if (const TSharedPtr<IAssetProcessor>* Ptr = AssetTypeToProcessor.Find(InAssetData.AssetClassPath))
+			{
+				return *Ptr;
+			}
+		}
+
+		// Subclasses the asset registry did not know when their root registered (classes of modules loaded later,
+		// Blueprint classes created since) resolve to their nearest ancestor that handles derived classes.
+		// The asset registry is queried without holding the lock, as PopulateChildClassesCache does.
+		IAssetRegistry* AssetRegistry = IAssetRegistry::Get();
+		TArray<FTopLevelAssetPath> AncestorClassPaths;
+		if (!AssetRegistry || !AssetRegistry->GetAncestorClassNames(InAssetData.AssetClassPath, AncestorClassPaths))
+		{
+			// Not cached: the class may resolve once the asset registry knows it.
+			return nullptr;
+		}
+
+		FWriteScopeLock WriteLock(AssetTypeToProcessorLock);
 		if (const TSharedPtr<IAssetProcessor>* Ptr = AssetTypeToProcessor.Find(InAssetData.AssetClassPath))
 		{
 			return *Ptr;
 		}
-		return nullptr;
+
+		TSharedPtr<IAssetProcessor> Processor;
+		for (const FTopLevelAssetPath& AncestorClassPath : AncestorClassPaths)
+		{
+			const TSharedPtr<IAssetProcessor>* AncestorProcessor = AssetTypeToProcessor.Find(AncestorClassPath);
+			if (AncestorProcessor && *AncestorProcessor && (*AncestorProcessor)->SupportDerivedClasses())
+			{
+				Processor = *AncestorProcessor;
+				break;
+			}
+		}
+
+		// Misses are cached as null entries, which every other query skips. Registering a processor for an ancestor
+		// replaces them, since PopulateChildClassesCache visits every subclass the asset registry knows.
+		AssetTypeToProcessor.Add(InAssetData.AssetClassPath, Processor);
+		return Processor;
 	}
 
 	TSet<FName> FAssetProcessorManager::GetSupportedClassNames() const

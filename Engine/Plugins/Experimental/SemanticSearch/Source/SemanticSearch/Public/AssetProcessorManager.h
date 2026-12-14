@@ -178,7 +178,10 @@ public:
 	/** Game thread only. Call after CancelAllTasks to drain cancellation workers before unloading the module. */
 	SEMANTICSEARCH_API void WaitForCancellation();
 
-	/** Returns the processor for the asset's class. May return null. Any thread. */
+	/**
+	 * Returns the processor for the asset's class, or else that of its nearest ancestor class whose processor supports
+	 * derived classes. The result is cached. May return null. Any thread.
+	 */
 	SEMANTICSEARCH_API TSharedPtr<IAssetProcessor> GetProcessorForAsset(const FAssetData& InAssetData) const;
 
 	/** Returns short class names of every asset class currently handled by a registered processor,
@@ -251,7 +254,8 @@ private:
 	FDelegateHandle OnHotReloadCompleteHandle;
 
 	mutable FRWLock AssetTypeToProcessorLock;
-	TMap<FTopLevelAssetPath, TSharedPtr<IAssetProcessor>> AssetTypeToProcessor;
+	// Mutable for the subclasses GetProcessorForAsset resolves and caches; a null value caches a class with no processor.
+	mutable TMap<FTopLevelAssetPath, TSharedPtr<IAssetProcessor>> AssetTypeToProcessor;
 
 	// Set disabled as default
 	ESlowPathMode SlowPathMode = ESlowPathMode::Disabled;

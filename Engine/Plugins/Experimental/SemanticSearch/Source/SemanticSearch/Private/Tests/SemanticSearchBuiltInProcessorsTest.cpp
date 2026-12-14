@@ -16,6 +16,8 @@
 #include "Containers/Set.h"
 #include "Containers/UnrealString.h"
 #include "Dom/JsonObject.h"
+#include "Engine/CompositeDataTable.h"
+#include "Engine/DataTable.h"
 #include "Engine/EngineTypes.h"
 #include "Engine/TextureDefines.h"
 #include "Interfaces/IAssetProcessor.h"
@@ -23,6 +25,7 @@
 #include "ISemanticSearchModule.h"
 #include "MaterialDomain.h"
 #include "Misc/CString.h"
+#include "Misc/ScopeExit.h"
 #include "Sound/SoundWave.h"
 #include "Templates/SharedPointer.h"
 #include "Templates/Tuple.h"
@@ -30,6 +33,7 @@
 #include "Tests/SemanticSearchTestUtils.h"
 #include "UObject/Class.h"
 #include "UObject/NameTypes.h"
+#include "UObject/Package.h"
 #include "UObject/ReflectedTypeAccessors.h"
 #include "UObject/TopLevelAssetPath.h"
 #include "UObject/UObjectGlobals.h"
@@ -141,6 +145,52 @@ namespace UE::SemanticSearch::Private::Tests
 	{
 		return Enum->GetDisplayNameTextByValue(Value).BuildSourceString();
 	}
+
+	/** Handles TClass and its subclasses. Registered only for the duration of a test and never asked for a caption. */
+	template<typename TClass>
+	class TBuiltInProcessorsDerivedTestProcessor : public IAssetProcessor
+	{
+	public:
+		constexpr virtual FStringView GetProcessSubBucketName() const override
+		{
+			return TEXT("BuiltInProcessorsDerivedTest");
+		}
+
+		virtual UClass& GetSupportedClass() const override
+		{
+			return *TClass::StaticClass();
+		}
+
+		virtual bool SupportDerivedClasses() const override
+		{
+			return true;
+		}
+
+		virtual TSharedPtr<FJsonObject> GetMetadata(const TSharedRef<const FAssetData>& InAsset) const override
+		{
+			return nullptr;
+		}
+
+		virtual void GenerateCaptionRequest(
+			const TSharedRef<const FAssetData>& InAsset,
+			bool bUseSlowPath,
+			DerivedData::FRequestOwner& RequestOwner,
+			FOnRequestComplete OnRequestComplete) const override
+		{
+		}
+	};
+
+	/**
+	 * Stands in for a class that loads after the processors registered, such as a class of a module loaded on demand.
+	 * Never linked or instantiated; the caller reparents it to UObject and marks it as garbage once done.
+	 */
+	static UClass* BuiltInProcessorsNewLateClass(UClass* SuperClass)
+	{
+		UPackage* Package = GetTransientPackage();
+		UClass* Class = NewObject<UClass>(Package, MakeUniqueObjectName(Package, UClass::StaticClass(), FName("BuiltInProcessorsLateClass")), RF_Transient);
+		Class->SetSuperStruct(SuperClass);
+		return Class;
+	}
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
@@ -240,6 +290,66 @@ bool FSemanticSearchBuiltInProcessorsDerivedClassesTest::RunTest(const FString& 
 
 	TestFalse(TEXT("A class without a registered processor resolves to no processor"),
 		Manager.GetProcessorForAsset(BuiltInProcessorsMakeAsset(FTopLevelAssetPath(TEXT("/Script/SemanticSearchTests.BuiltInProcessorsMissingClass")))).IsValid());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FSemanticSearchBuiltInProcessorsLateDerivedClassesTest,
+	"System.SemanticSearch.BuiltInProcessors.LateDerivedClasses",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSemanticSearchBuiltInProcessorsLateDerivedClassesTest::RunTest(const FString& Parameters)
+{
+	using namespace UE::SemanticSearch;
+	using namespace UE::SemanticSearch::Private::Tests;
+	using FRootProcessor = TBuiltInProcessorsDerivedTestProcessor<UDataTable>;
+	using FNestedRootProcessor = TBuiltInProcessorsDerivedTestProcessor<UCompositeDataTable>;
+
+	FAssetProcessorManager& Manager = FAssetProcessorManager::Get();
+	for (const TPair<UClass*, bool>& Root : Manager.GetSupportedRootClasses())
+	{
+		if (Root.Key->IsChildOf(UDataTable::StaticClass()) || UDataTable::StaticClass()->IsChildOf(Root.Key))
+		{
+			AddInfo(FString::Printf(TEXT("Skipped: the processor of %s would handle the test classes."), *Root.Key->GetName()));
+			return true;
+		}
+	}
+
+	TArray<UClass*> TestClasses;
+	ON_SCOPE_EXIT
+	{
+		// Unregistering while the test classes are still subclasses also drops the entries cached for them.
+		Manager.UnregisterAssetProcessor<FNestedRootProcessor>();
+		Manager.UnregisterAssetProcessor<FRootProcessor>();
+		for (UClass* TestClass : TestClasses)
+		{
+			TestClass->SetSuperStruct(UObject::StaticClass());
+			TestClass->MarkAsGarbage();
+		}
+	};
+
+	const FAssetData EarlyAsset = BuiltInProcessorsMakeAsset(TestClasses.Add_GetRef(BuiltInProcessorsNewLateClass(UCompositeDataTable::StaticClass()))->GetClassPathName());
+	TestFalse(TEXT("A class with no processor in its ancestry resolves to no processor"), Manager.GetProcessorForAsset(EarlyAsset).IsValid());
+
+	Manager.RegisterAssetProcessor<FRootProcessor>();
+	const TSharedPtr<IAssetProcessor> RootProcessor = Manager.GetProcessorForAsset(BuiltInProcessorsMakeAsset(UDataTable::StaticClass()->GetClassPathName()));
+	if (!TestTrue(TEXT("The test root class resolves to its processor"), RootProcessor.IsValid()))
+	{
+		return false;
+	}
+	TestTrue(TEXT("Registering a root replaces the cached miss of a subclass"), Manager.GetProcessorForAsset(EarlyAsset) == RootProcessor);
+
+	const FAssetData LateAsset = BuiltInProcessorsMakeAsset(TestClasses.Add_GetRef(BuiltInProcessorsNewLateClass(UCompositeDataTable::StaticClass()))->GetClassPathName());
+	TestTrue(TEXT("A subclass that loads after its root registered resolves to the root's processor"), Manager.GetProcessorForAsset(LateAsset) == RootProcessor);
+
+	Manager.RegisterAssetProcessor<FNestedRootProcessor>();
+	const TSharedPtr<IAssetProcessor> NestedRootProcessor =
+		Manager.GetProcessorForAsset(BuiltInProcessorsMakeAsset(UCompositeDataTable::StaticClass()->GetClassPathName()));
+	TestTrue(TEXT("The nested root class resolves to its own processor"), NestedRootProcessor.IsValid() && NestedRootProcessor != RootProcessor);
+
+	const FAssetData LaterAsset = BuiltInProcessorsMakeAsset(TestClasses.Add_GetRef(BuiltInProcessorsNewLateClass(UCompositeDataTable::StaticClass()))->GetClassPathName());
+	TestTrue(TEXT("A subclass that loads later resolves to its nearest root rather than a farther one"),
+		Manager.GetProcessorForAsset(LaterAsset) == NestedRootProcessor);
 	return true;
 }
 
