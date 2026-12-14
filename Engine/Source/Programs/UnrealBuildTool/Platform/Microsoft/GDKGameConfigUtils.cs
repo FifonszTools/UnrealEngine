@@ -289,6 +289,20 @@ namespace UnrealBuildTool.GDK
 		}
 
 		/// <summary>
+		/// Suffix of the application id of an executable for any architecture other than x64 (ARM64 and ARM64EC)
+		/// </summary>
+		private const string Arm64AppIdSuffix = "ARM64";
+
+		/// <summary>
+		/// Makes the application id of an Executable in MicrosoftGame.config. e.g. AppGameNameTest, AppGameNameTestARM64
+		/// </summary>
+		public static string MakeAppId(string baseName, UnrealTargetConfiguration? configuration, UnrealArch? architecture = null)
+		{
+			string architectureSuffix = (architecture != null && !architecture.Value.bIsX64) ? Arm64AppIdSuffix : String.Empty;
+			return $"App{baseName}{configuration}{architectureSuffix}";
+		}
+
+		/// <summary>
 		/// Returns the executable that matches the given AUMID
 		/// </summary>
 		public string? GetExecutableForAUMID(string aumid)

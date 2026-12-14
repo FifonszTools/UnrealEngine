@@ -163,13 +163,7 @@ namespace UnrealBuildTool.GDK
 			bool includeConfigSuffix = isDevBuild || !skipAppIdSuffixForShippingConfig;
 
 			string? packageBaseName = ValidateProjectBaseName(ReadIniString("ProjectName", IniSection_GeneralProjectSettings, "UEGame"));
-			string appId = "App" + packageBaseName + (includeConfigSuffix ? inTargetConfig.ToString() : String.Empty);
-			if (inArchitecture != null && !inArchitecture!.Value.bIsX64)
-			{
-				appId += "ARM64";
-			}
-
-			return appId;
+			return GDKGameConfigInfo.MakeAppId(packageBaseName ?? String.Empty, includeConfigSuffix ? inTargetConfig : null, inArchitecture);
 		}
 
 		/// <summary>
