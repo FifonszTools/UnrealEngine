@@ -32,6 +32,42 @@
 #include "UObject/Stack.h"
 #include "UObject/UnrealType.h"
 
+namespace
+{
+	/** Records a throwaway undo transaction, so redo entries left by earlier steps don't skew a count. False (with an error) on failure. */
+	bool RecordSentinelTransaction(FAutomationTestBase& Test, const TCHAR* Caller)
+	{
+		if (GEditor == nullptr || GEditor->Trans == nullptr)
+		{
+			Test.AddError(FString::Printf(TEXT("%s needs the editor's transaction buffer"), Caller));
+			return false;
+		}
+
+		UDisplayClusterConfigurationHostDisplayData* Sentinel = NewObject<UDisplayClusterConfigurationHostDisplayData>(GetTransientPackage(), NAME_None, RF_Transactional);
+		if (Sentinel == nullptr)
+		{
+			Test.AddError(FString::Printf(TEXT("%s couldn't create its sentinel object"), Caller));
+			return false;
+		}
+
+		// A transaction without changes is discarded (FTransaction::IsTransient), so the sentinel changes a throwaway object
+		const int32 NumBefore = DisplayClusterScriptTestUtils::GetNumUndoableTransactions();
+		{
+			FScopedTransaction SentinelTransaction(NSLOCTEXT("DisplayClusterScriptTestUtils", "SentinelTransaction", "Script test sentinel"));
+			Sentinel->Modify();
+			Sentinel->bIsVisible = !Sentinel->bIsVisible;
+		}
+
+		if (DisplayClusterScriptTestUtils::GetNumUndoableTransactions() != NumBefore + 1)
+		{
+			Test.AddError(FString::Printf(TEXT("%s couldn't record its sentinel transaction"), Caller));
+			return false;
+		}
+
+		return true;
+	}
+}
+
 namespace DisplayClusterScriptTestUtils
 {
 	UDisplayClusterBlueprint* CreateTestConfigAsset(int32 NumNodes, int32 ViewportsPerNode)
@@ -190,23 +226,9 @@ namespace DisplayClusterScriptTestUtils
 
 	void ExpectUndoRedo(FAutomationTestBase& Test, TFunction<void()> Mutate, TFunction<void()> CheckBefore, TFunction<void()> CheckAfter)
 	{
-		if (GEditor == nullptr || GEditor->Trans == nullptr)
+		if (!RecordSentinelTransaction(Test, TEXT("ExpectUndoRedo")))
 		{
-			Test.AddError(TEXT("ExpectUndoRedo needs the editor's transaction buffer"));
 			return;
-		}
-
-		// An empty transaction is discarded, so the sentinel records a throwaway object
-		UDisplayClusterConfigurationHostDisplayData* Sentinel = NewObject<UDisplayClusterConfigurationHostDisplayData>(GetTransientPackage(), NAME_None, RF_Transactional);
-		if (Sentinel == nullptr)
-		{
-			Test.AddError(TEXT("ExpectUndoRedo couldn't create its sentinel object"));
-			return;
-		}
-
-		{
-			FScopedTransaction SentinelTransaction(NSLOCTEXT("DisplayClusterScriptTestUtils", "SentinelTransaction", "Script test sentinel"));
-			Sentinel->Modify();
 		}
 
 		const int32 NumBefore = GetNumUndoableTransactions();
@@ -236,6 +258,29 @@ namespace DisplayClusterScriptTestUtils
 		if (CheckAfter)
 		{
 			CheckAfter();
+		}
+	}
+
+	void ExpectRefused(FAutomationTestBase& Test, TFunction<FString()> Call, const FString& ExpectedText, TFunction<void()> CheckUnchanged)
+	{
+		if (!RecordSentinelTransaction(Test, TEXT("ExpectRefused")))
+		{
+			return;
+		}
+
+		const int32 NumBefore = GetNumUndoableTransactions();
+		const FString Error = Call ? Call() : FString();
+		Test.TestTrue(FString::Printf(TEXT("The call was refused: '%s' contains '%s'"), *Error, *ExpectedText), !Error.IsEmpty() && Error.Contains(ExpectedText));
+		Test.TestEqual(TEXT("The refusal recorded no undo transaction"), GetNumUndoableTransactions(), NumBefore);
+		if (CheckUnchanged)
+		{
+			CheckUnchanged();
+		}
+
+		Test.TestTrue(TEXT("Undo succeeded"), GEditor->UndoTransaction());
+		if (CheckUnchanged)
+		{
+			CheckUnchanged();
 		}
 	}
 

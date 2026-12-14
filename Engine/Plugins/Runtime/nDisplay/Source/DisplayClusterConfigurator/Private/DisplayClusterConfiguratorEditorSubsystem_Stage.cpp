@@ -2,9 +2,9 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "DisplayClusterConfiguratorEditorSubsystem.h"
+#include "DisplayClusterConfiguratorConfigPath.h"
 #include "DisplayClusterScriptErrors.h"
 
-#include "Blueprints/DisplayClusterBlueprintGeneratedClass.h"
 #include "DisplayClusterConfigurationTypes.h"
 #include "DisplayClusterConfigurationTypes_Upscaler.h"
 #include "DisplayClusterConfigurationTypes_Viewport.h"
@@ -17,237 +17,12 @@
 
 namespace UE::DisplayClusterConfigurator::StageConfig
 {
-	/** A config property path resolved on one config object tree. */
-	struct FResolvedConfigPath
-	{
-		/** The config object (root config or one of its subobjects) whose member the path ends in. */
-		UObject* Owner = nullptr;
-
-		/** Properties from Owner's member property down to Property; a container element adds no entry. */
-		TArray<FProperty*> Chain;
-
-		/** The property (or container element property) the path ends at, and its value. */
-		FProperty* Property = nullptr;
-		void* Value = nullptr;
-	};
+	using namespace UE::DisplayClusterConfigurator::ConfigPath;
 
 	/** Recursion limit of the override walk; the config is far shallower. */
 	static constexpr int32 MaxDepth = 32;
 
 	/** Editor-only properties (Output Mapping layout, details panel state) don't affect rendering and aren't reported as overrides. */
-	static bool IsComparedProperty(const FProperty* Property);
-
-	/** Whether a property is compared and resolved: not transient, per-user config, deprecated or the export list. */
-	static bool IsConfigDataProperty(const FProperty* Property)
-	{
-		return Property != nullptr
-			&& !Property->HasAnyPropertyFlags(CPF_Transient | CPF_Config | CPF_Deprecated)
-			&& Property->GetFName() != UDisplayClusterConfigurationData_Base::GetExportedObjectsMemberName();
-	}
-
-	/** A C++ property name compared to a path segment, which may be snake_case ("enable_inner_frustums" for bEnableInnerFrustums). */
-	static bool DoesPropertyNameMatch(const FProperty* Property, const FString& Segment)
-	{
-		const FString Name = Property->GetName();
-		if (Name.Equals(Segment, ESearchCase::IgnoreCase))
-		{
-			return true;
-		}
-
-		auto Normalize = [](FString InName, bool bStripBoolPrefix)
-		{
-			if (bStripBoolPrefix && InName.Len() > 1 && InName[0] == TCHAR('b') && FChar::IsUpper(InName[1]))
-			{
-				InName.RightChopInline(1);
-			}
-
-			InName.ReplaceInline(TEXT("_"), TEXT(""));
-			return InName.ToLower();
-		};
-
-		const bool bIsBool = Property->IsA<FBoolProperty>();
-		return Normalize(Name, bIsBool) == Normalize(Segment, false);
-	}
-
-	/** Splits "A.B[2].C" into A, B, 2, C. */
-	static TArray<FString> SplitPath(const FString& Path)
-	{
-		FString Normalized = Path;
-		Normalized.ReplaceInline(TEXT("["), TEXT("."));
-		Normalized.ReplaceInline(TEXT("]"), TEXT(""));
-
-		TArray<FString> Segments;
-		Normalized.ParseIntoArray(Segments, TEXT("."), false);
-		return Segments;
-	}
-
-	/** The text of a map key as a path segment: the string itself for FString and FName keys. */
-	static FString GetMapKeyText(const FProperty* KeyProperty, const void* KeyValue)
-	{
-		if (CastField<FStrProperty>(KeyProperty))
-		{
-			return *static_cast<const FString*>(KeyValue);
-		}
-
-		if (CastField<FNameProperty>(KeyProperty))
-		{
-			return static_cast<const FName*>(KeyValue)->ToString();
-		}
-
-		FString KeyText;
-		KeyProperty->ExportTextItem_Direct(KeyText, KeyValue, nullptr, nullptr, PPF_None);
-		return KeyText;
-	}
-
-	/** The subobject of the config tree under Root that an object property value points to, or null. */
-	static UObject* GetConfigSubobject(const FProperty* Property, const void* Value, const UObject* Root)
-	{
-		const FObjectPropertyBase* ObjectProperty = CastField<FObjectPropertyBase>(Property);
-		UObject* Object = ObjectProperty ? ObjectProperty->GetObjectPropertyValue(Value) : nullptr;
-		return (Object && Root && Object->IsIn(Root)) ? Object : nullptr;
-	}
-
-	/**
-	 * Resolves Path on the config tree under Root. Segments are property names (C++ or snake_case), map keys and array
-	 * indices; object properties that point to subobjects of Root (Cluster, nodes, viewports) are followed.
-	 * The path must end at a value, not at a subobject. On failure, OutError names the segment that failed.
-	 */
-	static bool ResolveConfigPath(UObject* Root, const FString& Path, FResolvedConfigPath& OutResolved, FString& OutError)
-	{
-		OutResolved = FResolvedConfigPath();
-
-		const TArray<FString> Segments = SplitPath(Path);
-		if (Root == nullptr || Segments.IsEmpty())
-		{
-			OutError = TEXT("the path is empty");
-			return false;
-		}
-
-		UObject* Owner = Root;
-		void* Container = Root;
-		const UStruct* Struct = Root->GetClass();
-		TArray<FProperty*> Chain;
-		FProperty* Property = nullptr;
-		void* Value = nullptr;
-
-		for (const FString& Segment : Segments)
-		{
-			if (Segment.IsEmpty())
-			{
-				OutError = TEXT("it has an empty segment");
-				return false;
-			}
-
-			// A subobject value: continue in the subobject
-			if (Property != nullptr)
-			{
-				if (UObject* Subobject = GetConfigSubobject(Property, Value, Root))
-				{
-					Owner = Subobject;
-					Container = Subobject;
-					Struct = Subobject->GetClass();
-					Chain.Reset();
-					Property = nullptr;
-					Value = nullptr;
-				}
-			}
-
-			if (Property == nullptr || CastField<FStructProperty>(Property))
-			{
-				// A property of the current class or struct
-				FProperty* FoundProperty = nullptr;
-				for (TFieldIterator<FProperty> It(Struct); It; ++It)
-				{
-					if (IsConfigDataProperty(*It) && DoesPropertyNameMatch(*It, Segment))
-					{
-						FoundProperty = *It;
-						break;
-					}
-				}
-
-				if (FoundProperty == nullptr)
-				{
-					OutError = FString::Printf(TEXT("'%s' is not a property of %s"), *Segment, *Struct->GetName());
-					return false;
-				}
-
-				Property = FoundProperty;
-				Value = Property->ContainerPtrToValuePtr<void>(Container);
-				Chain.Add(Property);
-			}
-			else if (const FArrayProperty* ArrayProperty = CastField<FArrayProperty>(Property))
-			{
-				FScriptArrayHelper ArrayHelper(ArrayProperty, Value);
-				const int32 Index = Segment.IsNumeric() ? FCString::Atoi(*Segment) : INDEX_NONE;
-				if (!ArrayHelper.IsValidIndex(Index))
-				{
-					OutError = FString::Printf(TEXT("'%s' is not an index of %s (%d elements)"), *Segment, *ArrayProperty->GetName(), ArrayHelper.Num());
-					return false;
-				}
-
-				Property = ArrayProperty->Inner;
-				Value = ArrayHelper.GetRawPtr(Index);
-			}
-			else if (const FMapProperty* MapProperty = CastField<FMapProperty>(Property))
-			{
-				FScriptMapHelper MapHelper(MapProperty, Value);
-				void* ElementValue = nullptr;
-				for (int32 Index = 0; Index < MapHelper.GetMaxIndex(); ++Index)
-				{
-					if (MapHelper.IsValidIndex(Index) && GetMapKeyText(MapProperty->KeyProp, MapHelper.GetKeyPtr(Index)) == Segment)
-					{
-						ElementValue = MapHelper.GetValuePtr(Index);
-						break;
-					}
-				}
-
-				if (ElementValue == nullptr)
-				{
-					OutError = FString::Printf(TEXT("'%s' is not a key of %s"), *Segment, *MapProperty->GetName());
-					return false;
-				}
-
-				Property = MapProperty->ValueProp;
-				Value = ElementValue;
-			}
-			else
-			{
-				OutError = FString::Printf(TEXT("'%s' follows %s, which has no fields, keys or indices"), *Segment, *Property->GetName());
-				return false;
-			}
-
-			// Descend into a struct value for the next segment
-			if (const FStructProperty* StructProperty = CastField<FStructProperty>(Property))
-			{
-				Container = Value;
-				Struct = StructProperty->Struct;
-			}
-		}
-
-		if (Property == nullptr || Value == nullptr)
-		{
-			OutError = TEXT("it doesn't name a property");
-			return false;
-		}
-
-		// Copying a subobject pointer (or a container of them) would make the stage share the asset's objects.
-		// Structs holding instanced media objects are copied shallowly, as the root actor's construction script does.
-		const bool bIsSubobjectValue = GetConfigSubobject(Property, Value, Root) != nullptr
-			|| Property->HasAnyPropertyFlags(CPF_InstancedReference)
-			|| (!Property->IsA<FStructProperty>() && Property->HasAnyPropertyFlags(CPF_ContainsInstancedReference));
-		if (bIsSubobjectValue || Chain.IsEmpty())
-		{
-			OutError = FString::Printf(TEXT("it ends at a config object, not a value; add the name of one of its properties"));
-			return false;
-		}
-
-		OutResolved.Owner = Owner;
-		OutResolved.Chain = MoveTemp(Chain);
-		OutResolved.Property = Property;
-		OutResolved.Value = Value;
-		return true;
-	}
-
 	static bool IsComparedProperty(const FProperty* Property)
 	{
 		return IsConfigDataProperty(Property) && !Property->HasAnyPropertyFlags(CPF_EditorOnly);
@@ -411,43 +186,6 @@ namespace UE::DisplayClusterConfigurator::StageConfig
 
 		OutPaths.Add(Path);
 	}
-
-	/** The stage's config and its asset's config, or null with an error raised. */
-	static bool GetStageAndAssetConfigs(const TCHAR* FunctionName, ADisplayClusterRootActor* RootActor, UDisplayClusterConfigurationData*& OutStageConfig, UDisplayClusterConfigurationData*& OutAssetConfig)
-	{
-		using UE::DisplayCluster::Script::RaiseError;
-
-		OutStageConfig = nullptr;
-		OutAssetConfig = nullptr;
-
-		if (RootActor == nullptr)
-		{
-			RaiseError(FString::Printf(TEXT("%s: RootActor is null"), FunctionName));
-			return false;
-		}
-
-		if (Cast<UDisplayClusterBlueprintGeneratedClass>(RootActor->GetClass()) == nullptr)
-		{
-			RaiseError(FString::Printf(TEXT("%s: %s is not an instance of an nDisplay asset"), FunctionName, *RootActor->GetName()));
-			return false;
-		}
-
-		if (RootActor->IsTemplate())
-		{
-			RaiseError(FString::Printf(TEXT("%s: %s is the asset's default object, not a placed stage"), FunctionName, *RootActor->GetName()));
-			return false;
-		}
-
-		OutStageConfig = RootActor->GetConfigData();
-		OutAssetConfig = RootActor->GetDefaultConfigDataFromAsset();
-		if (OutStageConfig == nullptr || OutAssetConfig == nullptr || OutStageConfig == OutAssetConfig)
-		{
-			RaiseError(FString::Printf(TEXT("%s: %s has no config of its own (recompile its nDisplay asset)"), FunctionName, *RootActor->GetName()));
-			return false;
-		}
-
-		return true;
-	}
 }
 
 TArray<FString> UDisplayClusterConfiguratorEditorSubsystem::GetStageConfigOverrides(ADisplayClusterRootActor* RootActor)
@@ -524,22 +262,10 @@ void UDisplayClusterConfiguratorEditorSubsystem::ResetStageConfigToAsset(ADispla
 			continue;
 		}
 
-		FEditPropertyChain PropertyChain;
-		for (FProperty* ChainProperty : StagePath.Chain)
+		EditResolvedValue(StagePath, [&StagePath, &AssetPath]()
 		{
-			PropertyChain.AddTail(ChainProperty);
-		}
-		PropertyChain.SetActiveMemberPropertyNode(StagePath.Chain[0]);
-		PropertyChain.SetActivePropertyNode(StagePath.Chain.Last());
-
-		StagePath.Owner->Modify();
-		StagePath.Owner->PreEditChange(PropertyChain);
-
-		StagePath.Property->CopyCompleteValue(StagePath.Value, AssetPath.Value);
-
-		FPropertyChangedEvent ChangedEvent(StagePath.Chain.Last(), EPropertyChangeType::ValueSet);
-		FPropertyChangedChainEvent ChainEvent(PropertyChain, ChangedEvent);
-		StagePath.Owner->PostEditChangeChainProperty(ChainEvent);
+			StagePath.Property->CopyCompleteValue(StagePath.Value, AssetPath.Value);
+		});
 	}
 }
 
