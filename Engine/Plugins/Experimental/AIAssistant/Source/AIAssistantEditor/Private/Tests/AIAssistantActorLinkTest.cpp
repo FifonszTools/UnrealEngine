@@ -5,11 +5,16 @@
 
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Components/SceneComponent.h"
+#include "DragAndDrop/ActorDragDropOp.h"
+#include "DragAndDrop/CompositeDragDropOp.h"
+#include "DragAndDrop/FolderDragDropOp.h"
 #include "Editor.h"
 #include "Engine/Level.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
+#include "Input/Events.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/ScopeExit.h"
 #include "Model.h"
 #include "UObject/SoftObjectPath.h"
 
@@ -122,6 +127,88 @@ void FAIAssistantActorLinkTest::Define()
 		It(TEXT("is false for a path inside an asset other than a level"), [this]
 		{
 			TestFalse(TEXT("Actor"), NamesActorInLevel(FSoftObjectPath(TEXT("/Engine/EngineMaterials/WorldGridMaterial.WorldGridMaterial:Expression_0.Input"))));
+		});
+	});
+
+	Describe(TEXT("GetDraggedActors"), [this]
+	{
+		It(TEXT("describes each actor an Outliner drag carries"), [this]
+		{
+			if (!TestNotNull(TEXT("Actor"), Actor))
+			{
+				return;
+			}
+			FActorDragDropOp Operation;
+			Operation.Actors.Add(Actor);
+			const TOptional<TArray<FAssistantAssetRef>> Actors = GetDraggedActors(Operation);
+			if (!TestTrue(TEXT("Found"), Actors.IsSet()) || !TestEqual(TEXT("Count"), Actors->Num(), 1))
+			{
+				return;
+			}
+			TestEqual(TEXT("Name"), (*Actors)[0].Name, Actor->GetActorLabel());
+			TestEqual(TEXT("Path"), (*Actors)[0].Path, FSoftObjectPath(Actor).ToString());
+			TestEqual(TEXT("AssetType"), (*Actors)[0].AssetType, TEXT("Static Mesh Actor"));
+		});
+
+		It(TEXT("finds the actors in a drag of actors and folders"), [this]
+		{
+			if (!TestNotNull(TEXT("Actor"), Actor))
+			{
+				return;
+			}
+			const TSharedRef<FCompositeDragDropOp> Operation = MakeShared<FCompositeDragDropOp>();
+			const TSharedRef<FFolderDragDropOp> FolderOperation = MakeShared<FFolderDragDropOp>();
+			FolderOperation->Folders.Add(TEXT("Folder"));
+			Operation->AddSubOp(FolderOperation);
+			const TSharedRef<FActorDragDropOp> ActorOperation = MakeShared<FActorDragDropOp>();
+			ActorOperation->Actors.Add(Actor);
+			Operation->AddSubOp(ActorOperation);
+			const TOptional<TArray<FAssistantAssetRef>> Actors =
+				CreateEditorWebApplicationHostServices().GetDroppedAssets(FDragDropEvent(FPointerEvent(), Operation));
+			if (TestTrue(TEXT("Found"), Actors.IsSet()) && TestEqual(TEXT("Count"), Actors->Num(), 1))
+			{
+				TestEqual(TEXT("Path"), (*Actors)[0].Path, FSoftObjectPath(Actor).ToString());
+			}
+		});
+
+		It(TEXT("finds nothing in a drag of actors from another world, such as a play session's"), [this]
+		{
+			UWorld* OtherWorld = UWorld::CreateWorld(EWorldType::Editor, /*bInformEngineOfWorld=*/false);
+			if (!TestNotNull(TEXT("OtherWorld"), OtherWorld))
+			{
+				return;
+			}
+			ON_SCOPE_EXIT
+			{
+				OtherWorld->DestroyWorld(/*bInformEngineOfWorld=*/false);
+				OtherWorld->RemoveFromRoot();
+			};
+			AActor* OtherActor = OtherWorld->SpawnActor<AStaticMeshActor>();
+			if (!TestNotNull(TEXT("OtherActor"), OtherActor))
+			{
+				return;
+			}
+			FActorDragDropOp Operation;
+			Operation.Actors.Add(OtherActor);
+			TestFalse(TEXT("Found"), GetDraggedActors(Operation).IsSet());
+		});
+
+		It(TEXT("finds nothing in a drag without actors"), [this]
+		{
+			TestFalse(TEXT("Found"), GetDraggedActors(FCompositeDragDropOp()).IsSet());
+		});
+
+		It(TEXT("finds nothing in a drag whose actors are gone"), [this]
+		{
+			if (!TestNotNull(TEXT("Actor"), Actor))
+			{
+				return;
+			}
+			FActorDragDropOp Operation;
+			Operation.Actors.Add(Actor);
+			Actor->GetWorld()->EditorDestroyActor(Actor, /*bShouldModifyLevel=*/false);
+			Actor = nullptr;
+			TestFalse(TEXT("Found"), GetDraggedActors(Operation).IsSet());
 		});
 	});
 

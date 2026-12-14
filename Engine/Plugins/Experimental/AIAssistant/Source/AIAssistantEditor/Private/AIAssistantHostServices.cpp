@@ -89,7 +89,8 @@ namespace UE::AIAssistant
 			}
 			else
 			{
-				return TOptional<TArray<FAssistantAssetRef>>();
+				const TSharedPtr<FDragDropOperation> Operation = DragDropEvent.GetOperation();
+				return Operation ? GetDraggedActors(*Operation) : TOptional<TArray<FAssistantAssetRef>>();
 			}
 
 			TArray<FAssistantAssetRef> Assets;

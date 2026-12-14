@@ -3,9 +3,14 @@
 
 #pragma once
 
+#include "Containers/Array.h"
 #include "Containers/UnrealString.h"
+#include "Misc/Optional.h"
+
+#include "AIAssistantAssetTypes.h"
 
 class AActor;
+class FDragDropOperation;
 struct FSoftObjectPath;
 
 namespace UE::AIAssistant
@@ -22,4 +27,8 @@ namespace UE::AIAssistant
 
 	// The type a chip shows for Actor, as the editor names its class, such as Static Mesh Actor.
 	FString GetActorTypeName(const AActor& Actor);
+
+	// The actors in the editor's level that an Outliner drag carries, each with its label, object path and type. Unset
+	// when the drag carries none, such as one from a play session's Outliner.
+	TOptional<TArray<FAssistantAssetRef>> GetDraggedActors(const FDragDropOperation& Operation);
 }

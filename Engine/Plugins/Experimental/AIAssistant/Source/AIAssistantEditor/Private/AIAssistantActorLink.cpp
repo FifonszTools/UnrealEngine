@@ -5,6 +5,8 @@
 
 #include "AssetRegistry/AssetData.h"
 #include "AssetRegistry/IAssetRegistry.h"
+#include "DragAndDrop/ActorDragDropOp.h"
+#include "DragAndDrop/CompositeDragDropOp.h"
 #include "Editor.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
@@ -67,5 +69,40 @@ namespace UE::AIAssistant
 	FString GetActorTypeName(const AActor& Actor)
 	{
 		return Actor.GetClass()->GetDisplayNameText().ToString();
+	}
+
+	TOptional<TArray<FAssistantAssetRef>> GetDraggedActors(const FDragDropOperation& Operation)
+	{
+		const FActorDragDropOp* ActorOperation = nullptr;
+		if (Operation.IsOfType<FActorDragDropOp>())
+		{
+			ActorOperation = static_cast<const FActorDragDropOp*>(&Operation);
+		}
+		// An Outliner drag of actors and folders together wraps the actors in a composite operation, which owns them.
+		else if (Operation.IsOfType<FCompositeDragDropOp>())
+		{
+			ActorOperation = static_cast<const FCompositeDragDropOp&>(Operation).GetSubOp<FActorDragDropOp>().Get();
+		}
+		if (!ActorOperation)
+		{
+			return TOptional<TArray<FAssistantAssetRef>>();
+		}
+
+		// An Outliner showing a play session drags its actors, which a chip couldn't select once the session ends.
+		const UWorld* EditorWorld = GetEditorWorld();
+		TArray<FAssistantAssetRef> Actors;
+		for (const TWeakObjectPtr<AActor>& WeakActor : ActorOperation->Actors)
+		{
+			const AActor* Actor = WeakActor.Get();
+			if (Actor && Actor->GetWorld() == EditorWorld)
+			{
+				FAssistantAssetRef& Ref = Actors.AddDefaulted_GetRef();
+				Ref.Name = Actor->GetActorLabel();
+				Ref.Path = FSoftObjectPath(Actor).ToString();
+				Ref.AssetType = GetActorTypeName(*Actor);
+			}
+		}
+		// The panel accepts any drag this describes, so a drag left with no actors isn't one.
+		return Actors.IsEmpty() ? TOptional<TArray<FAssistantAssetRef>>() : TOptional<TArray<FAssistantAssetRef>>(MoveTemp(Actors));
 	}
 }
