@@ -119,7 +119,12 @@ public:
 	UE_API TFuture<TIoStatusOr<FCbObject>> GetOplog(bool bTrimByReferencedset = true);
 	/** FieldFilter is a comma-separated allowlist of URI-safe top-level field names. Empty returns all fields. */
 	UE_API TFuture<TIoStatusOr<FCbObject>> GetOplog(bool bTrimByReferencedSet, FStringView FieldFilter);
-	UE_API TFuture<TArray<TIoStatusOr<FCbObject>>> GetOplogEntries(FStringView TargetProject, FStringView TargetOplog, TArray<FString> EntryKeys);
+	/**
+	 * Looks up one op per key; the results are parallel to EntryKeys. An Ok result holds the op under "entry".
+	 * EIoErrorCode::NotFound means the project, the oplog or the op does not exist. Any other error is a failed read
+	 * and says nothing about whether the op exists. FieldFilter is as for GetOplog.
+	 */
+	UE_API TFuture<TArray<TIoStatusOr<FCbObject>>> GetOplogEntries(FStringView TargetProject, FStringView TargetOplog, TArray<FString> EntryKeys, FStringView FieldFilter = {});
 	UE_API TFuture<TIoStatusOr<FCbObject>> GetFiles();
 	UE_API TFuture<TIoStatusOr<FCbObject>> GetChunkInfos();
 

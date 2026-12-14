@@ -1424,37 +1424,6 @@ void FZenStoreWriter::CommitPackageInternal(FZenCommitInfo&& ZenCommitInfo)
 			EntryCreatedEvent.Broadcast(EntryCreatedEventArgs);
 		}
 
-		if (PackageState->CommitResultPromise)
-		{
-			CommitResult.OplogEntry = PackageStoreEntry;
-			CommitResult.OplogAttachments = CookInfoAttachments;
-		}
-
-		{
-			FWriteScopeLock _(EntriesLock);
-			CommitEventArgs.bPackageCommitted = true;
-			int32 EntryIndex = PackageNameToIndex.FindOrAdd(
-				CommitInfo.PackageName, PackageStoreEntries.Num());
-			if (EntryIndex == PackageStoreEntries.Num())
-			{
-				PackageStoreEntries.Emplace();
-				CookedPackagesInfo.Emplace(CommitInfo.PackageName);
-			}
-			PackageStoreEntries[EntryIndex] = MoveTemp(PackageStoreEntry);
-
-			FOplogCookInfo& CookInfo = CookedPackagesInfo[EntryIndex];
-			CookInfo.bUpToDate = true;
-			CookInfo.Attachments = MoveTemp(CookInfoAttachments);
-			if (CommittedLooseFilePaths.IsEmpty())
-			{
-				LooseAdditionalFiles.Remove(CommitInfo.PackageName);
-			}
-			else
-			{
-				LooseAdditionalFiles.Add(CommitInfo.PackageName, MoveTemp(CommittedLooseFilePaths));
-			}
-		}
-
 		TIoStatusOr<uint64> Status = HttpClient->AppendOp(OplogEntry);
 		if (!Status.IsOk())
 		{
@@ -1467,6 +1436,42 @@ void FZenStoreWriter::CommitPackageInternal(FZenCommitInfo&& ZenCommitInfo)
 			else
 			{
 				UE_LOGF(LogZenStoreWriter, Verbose, "Commit oplog entry '%ls' to Zen succeeded on retry", *CommitInfo.PackageName.ToString());
+			}
+		}
+
+		// The entries and the commit result describe the ops the oplog holds: a package whose op failed to append keeps
+		// the entry of its previous op, or has none.
+		if (Status.IsOk())
+		{
+			if (PackageState->CommitResultPromise)
+			{
+				CommitResult.OplogEntry = PackageStoreEntry;
+				CommitResult.OplogAttachments = CookInfoAttachments;
+			}
+
+			{
+				FWriteScopeLock _(EntriesLock);
+				CommitEventArgs.bPackageCommitted = true;
+				int32 EntryIndex = PackageNameToIndex.FindOrAdd(
+					CommitInfo.PackageName, PackageStoreEntries.Num());
+				if (EntryIndex == PackageStoreEntries.Num())
+				{
+					PackageStoreEntries.Emplace();
+					CookedPackagesInfo.Emplace(CommitInfo.PackageName);
+				}
+				PackageStoreEntries[EntryIndex] = MoveTemp(PackageStoreEntry);
+
+				FOplogCookInfo& CookInfo = CookedPackagesInfo[EntryIndex];
+				CookInfo.bUpToDate = true;
+				CookInfo.Attachments = MoveTemp(CookInfoAttachments);
+				if (CommittedLooseFilePaths.IsEmpty())
+				{
+					LooseAdditionalFiles.Remove(CommitInfo.PackageName);
+				}
+				else
+				{
+					LooseAdditionalFiles.Add(CommitInfo.PackageName, MoveTemp(CommittedLooseFilePaths));
+				}
 			}
 		}
 	}

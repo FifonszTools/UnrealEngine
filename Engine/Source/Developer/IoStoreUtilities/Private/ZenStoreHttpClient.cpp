@@ -920,8 +920,11 @@ static bool IsGatewayError(int ResponseCode)
 	return ResponseCode == 502 || ResponseCode == 503 || ResponseCode == 504;
 }
 
-/** The error code for a request to the entries endpoint of an oplog that did not return an entry. */
-static EIoErrorCode GetOplogEntriesErrorCode(const Zen::FZenHttpRequest& Request)
+/**
+ * The error code for a request to the entries endpoint of an oplog that did not return an entry.
+ * Body is what the server answered, which the request does not hold when it downloads into a caller's buffer.
+ */
+static EIoErrorCode GetOplogEntriesErrorCode(const Zen::FZenHttpRequest& Request, TConstArrayView64<uint8> Body)
 {
 	switch (Request.GetResponseCode())
 	{
@@ -929,12 +932,15 @@ static EIoErrorCode GetOplogEntriesErrorCode(const Zen::FZenHttpRequest& Request
 		return EIoErrorCode::HttpReadError;
 	case 400: // A query parameter is malformed.
 		return EIoErrorCode::InvalidParameter;
+	case 404: // The project, the oplog or the entry does not exist, unless a starting zenserver has no routes yet.
+		return FAnsiStringView(reinterpret_cast<const ANSICHAR*>(Body.GetData()), IntCastChecked<int32>(Body.Num()))
+			.Contains(ANSITEXTVIEW("No suitable route found")) ? EIoErrorCode::ReadError : EIoErrorCode::NotFound;
 	case 500: // The server failed while it handled the request.
 		return EIoErrorCode::ReadError;
 	case 507: // The server ran out of disk space or out of memory; the response does not say which.
 		return EIoErrorCode::OutOfDiskSpace;
-	default: // 404: the project, the oplog or the entry does not exist. The other codes have no matching EIoErrorCode.
-		return EIoErrorCode::NotFound;
+	default: // The other codes have no matching EIoErrorCode, and none of them says that the entry is absent.
+		return EIoErrorCode::ReadError;
 	}
 }
 
@@ -1576,7 +1582,7 @@ TFuture<TIoStatusOr<FCbObject>> FZenStoreHttpClient::GetOplog(bool bTrimByRefere
 	});
 }
 
-TFuture<TArray<TIoStatusOr<FCbObject>>> FZenStoreHttpClient::GetOplogEntries(FStringView TargetProject, FStringView TargetOplog, TArray<FString> EntryKeys)
+TFuture<TArray<TIoStatusOr<FCbObject>>> FZenStoreHttpClient::GetOplogEntries(FStringView TargetProject, FStringView TargetOplog, TArray<FString> EntryKeys, FStringView FieldFilter)
 {
 	FString TargetOplogPath;
 	checkf(TargetProject.IsEmpty() == TargetOplog.IsEmpty(), TEXT("TargetProject and TargetOplog must be either both valid or both empty"));
@@ -1594,7 +1600,7 @@ TFuture<TArray<TIoStatusOr<FCbObject>>> FZenStoreHttpClient::GetOplogEntries(FSt
 #else
 	EAsyncExecution ThreadPool = EAsyncExecution::ThreadPool;
 #endif
-	return Async(ThreadPool, [this, TargetOplogPath = MoveTemp(TargetOplogPath), EntryKeys = MoveTemp(EntryKeys)]
+	return Async(ThreadPool, [this, TargetOplogPath = MoveTemp(TargetOplogPath), EntryKeys = MoveTemp(EntryKeys), FieldFilter = FString(FieldFilter)]
 		{
 			TArray<TIoStatusOr<FCbObject>> Results;
 			Results.Reserve(EntryKeys.Num());
@@ -1612,6 +1618,10 @@ TFuture<TArray<TIoStatusOr<FCbObject>>> FZenStoreHttpClient::GetOplogEntries(FSt
 				TStringBuilder<128> Uri;
 				Uri << TargetOplogPath << TEXT("/entries");
 				Uri << TEXT("?") << TEXT("opkey=") << *EntryKey;
+				if (!FieldFilter.IsEmpty())
+				{
+					Uri << TEXT("&fieldfilter=") << FieldFilter;
+				}
 
 				TArray64<uint8> GetBuffer;
 				// After a gateway error outlasts its retry, each entry gets a single attempt until one is answered,
@@ -1622,11 +1632,20 @@ TFuture<TArray<TIoStatusOr<FCbObject>>> FZenStoreHttpClient::GetOplogEntries(FSt
 				bGatewayUnavailable = IsGatewayError(Request->GetResponseCode());
 				if (bDownloaded && Request->GetResponseCode() == 200)
 				{
-					Results.Add(TIoStatusOr<FCbObject>(FCbObject(MakeSharedBufferFromArray(MoveTemp(GetBuffer)))));
+					FCbObject Response(MakeSharedBufferFromArray(MoveTemp(GetBuffer)));
+					// An empty oplog answers without an entry.
+					if (Response["entry"].HasValue())
+					{
+						Results.Add(TIoStatusOr<FCbObject>(MoveTemp(Response)));
+					}
+					else
+					{
+						Results.Add(TIoStatusOr<FCbObject>(FIoStatus(EIoErrorCode::NotFound)));
+					}
 				}
 				else
 				{
-					Results.Add(TIoStatusOr<FCbObject>(FIoStatus(GetOplogEntriesErrorCode(*Request))));
+					Results.Add(TIoStatusOr<FCbObject>(FIoStatus(GetOplogEntriesErrorCode(*Request, GetBuffer))));
 				}
 			}
 			return Results;
