@@ -5,82 +5,116 @@
 
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 
-#include "Hash/xxhash.h"
-#include "MaterialCachedData.h"
-#include "Materials/MaterialExpressionBounds.h"
+#include "MaterialShared.h"
+#include "Materials/Material.h"
+#include "Materials/MaterialEditorOnlyData.h"
 #include "Materials/MaterialExpressionDeltaTime.h"
-#include "Materials/MaterialExpressionExternalCodeBase.h"
-#include "Materials/MaterialExternalCodeRegistry.h"
-#include "UObject/UnrealType.h"
+#include "Materials/MaterialExpressionDepthOfFieldFunction.h"
+#include "Materials/MaterialExpressionMultiply.h"
+#include "Materials/MaterialExpressionSphericalParticleOpacity.h"
+#include "Misc/App.h"
+#include "RHIGlobals.h"
+#include "UObject/Package.h"
+#include "UObject/StrongObjectPtr.h"
 
-namespace UE::Materials::Private
+namespace MaterialExternalCodeReferencesTests
 {
-// Defined in MaterialCachedDataBuild.cpp, in this module. The Engine build host returns it for shader map ids.
-extern uint64 ComputeExternalCodeReferencesHash(const FMaterialCachedExpressionData& CachedData);
+	template <typename ExpressionType>
+	static ExpressionType* AddExpression(UMaterial& InOutMaterial)
+	{
+		ExpressionType* Expression = NewObject<ExpressionType>(&InOutMaterial);
+		InOutMaterial.GetEditorOnlyData()->ExpressionCollection.Expressions.Add(Expression);
+		Expression->Material = &InOutMaterial;
+		return Expression;
+	}
+
+	static UMaterialExpressionMultiply* AddProduct(UMaterial& InOutMaterial, UMaterialExpression* A, UMaterialExpression* B)
+	{
+		UMaterialExpressionMultiply* Product = AddExpression<UMaterialExpressionMultiply>(InOutMaterial);
+		Product->A.Connect(0, A);
+		Product->B.Connect(0, B);
+		return Product;
+	}
+
+	/**
+	 * Translates a translucent material with InProfile and returns its generated source, empty when it does not translate. With
+	 * bInWithExternalCode, DeltaTime, the spherical particle opacity and the depth of field function feed its emissive color.
+	 * The opacity reads the scene depth, which only translucent and post process materials may.
+	 */
+	static FString TranslateSource(EMaterialTranslatorProfile InProfile, bool bInWithExternalCode)
+	{
+		TStrongObjectPtr<UMaterial> Material(NewObject<UMaterial>(GetTransientPackage(), NAME_None, RF_Transient));
+		Material->bMaterialTranslatorProfileOverridden = true;
+		Material->MaterialTranslatorProfile = InProfile;
+		Material->BlendMode = BLEND_Translucent;
+		if (bInWithExternalCode)
+		{
+			UMaterialExpressionDeltaTime* DeltaTime = AddExpression<UMaterialExpressionDeltaTime>(*Material);
+			UMaterialExpressionSphericalParticleOpacity* Opacity = AddExpression<UMaterialExpressionSphericalParticleOpacity>(*Material);
+			UMaterialExpressionDepthOfFieldFunction* DepthOfField = AddExpression<UMaterialExpressionDepthOfFieldFunction>(*Material);
+			Material->GetEditorOnlyData()->EmissiveColor.Connect(0, AddProduct(*Material, AddProduct(*Material, DeltaTime, Opacity), DepthOfField));
+		}
+		Material->ForceRecompileForRendering();
+
+		FString Source;
+		if (FMaterialResource* Resource = Material->GetMaterialResource(GMaxRHIShaderPlatform))
+		{
+			Resource->FinishCompilation();
+			if (!Resource->GetMaterialExpressionSource(Source))
+			{
+				Source.Reset();
+			}
+		}
+		return Source;
+	}
+
+	static int32 CountOccurrences(const FString& InSource, const TCHAR* InText)
+	{
+		int32 Count = 0;
+		for (int32 Index = InSource.Find(InText, ESearchCase::CaseSensitive); Index != INDEX_NONE; Index = InSource.Find(InText, ESearchCase::CaseSensitive, ESearchDir::FromStart, Index + 1))
+		{
+			++Count;
+		}
+		return Count;
+	}
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-	FMaterialExternalCodeReferencesHashTest,
-	"System.Engine.Materials.ExternalCodeReferences.Hash",
+	FMaterialExternalCodeReferencesTranslateTest,
+	"System.Engine.Materials.ExternalCodeReferences.Translate",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
-bool FMaterialExternalCodeReferencesHashTest::RunTest(const FString& Parameters)
+bool FMaterialExternalCodeReferencesTranslateTest::RunTest(const FString& Parameters)
 {
-	// The class list names editor-only expression classes. Cooked games must not import them, while cooked editors that
-	// compile shaders on demand still need the list, so it lives in the editor-only data the optional packages carry.
-	TestNull(TEXT("FMaterialCachedExpressionData has no class list"),
-		FindFProperty<FProperty>(FMaterialCachedExpressionData::StaticStruct(), TEXT("ReferencedExternalCodeExpressionClasses")));
-	TestNotNull(TEXT("FMaterialCachedExpressionEditorOnlyData has the class list"),
-		FindFProperty<FProperty>(FMaterialCachedExpressionEditorOnlyData::StaticStruct(),
-			GET_MEMBER_NAME_CHECKED(FMaterialCachedExpressionEditorOnlyData, ReferencedExternalCodeExpressionClasses)));
+	using namespace MaterialExternalCodeReferencesTests;
 
-	// Bounds has several identifiers and DeltaTime one, so the hash covers class order and identifier order
-	FMaterialCachedExpressionData CachedData;
-	if (!TestTrue(TEXT("Cached data has editor-only data"), CachedData.EditorOnlyData.IsValid()))
+	// The translation reads the material's rendering resource, which only a process that can render creates.
+	if (!FApp::CanEverRender())
 	{
-		return false;
+		AddInfo(TEXT("Skipped: this process cannot render."));
+		return true;
 	}
-	TArray<TObjectPtr<UClass>>& Classes = CachedData.EditorOnlyData->ReferencedExternalCodeExpressionClasses;
-	Classes.Add(UMaterialExpressionBounds::StaticClass());
-	Classes.Add(UMaterialExpressionDeltaTime::StaticClass());
 
-	// Reference computation: each class's identifiers in order, hashed through their registry declarations. The shader map
-	// id stores this value, so it must not change for the same material.
-	FXxHash64Builder ExpectedHasher;
-	int32 NumDeclarations = 0;
-	for (const TObjectPtr<UClass>& ExpressionClass : Classes)
+	// DeltaTime translates with the external code base class: its legacy translation and its build. The other two pass their inputs
+	// to their declarations as arguments, one and two of them. The shader template may name the declarations' functions too, so
+	// each must appear more often than in the same material without the expressions.
+	const TCHAR* const Calls[] = { TEXT("View.DeltaTime"), TEXT("GetSphericalParticleOpacity(Parameters,"), TEXT("MaterialExpressionDepthOfFieldFunction(") };
+	const EMaterialTranslatorProfile Profiles[] = { EMaterialTranslatorProfile::Legacy, EMaterialTranslatorProfile::Compatibility };
+	for (EMaterialTranslatorProfile Profile : Profiles)
 	{
-		const UMaterialExpressionExternalCodeBase* DefaultExpression = CastChecked<UMaterialExpressionExternalCodeBase>(ExpressionClass->GetDefaultObject());
-		for (const FName& Identifier : DefaultExpression->ExternalCodeIdentifiers)
+		const TCHAR* ProfileName = Profile == EMaterialTranslatorProfile::Legacy ? TEXT("legacy") : TEXT("new");
+		const FString Source = TranslateSource(Profile, true);
+		const FString BaselineSource = TranslateSource(Profile, false);
+		if (!TestFalse(*FString::Printf(TEXT("The %s translator's material source translates"), ProfileName), Source.IsEmpty())
+			|| !TestFalse(*FString::Printf(TEXT("The %s translator's baseline material source translates"), ProfileName), BaselineSource.IsEmpty()))
 		{
-			if (const FMaterialExternalCodeDeclaration* Declaration = MaterialExternalCodeRegistry::Get().FindExternalCode(Identifier))
-			{
-				Declaration->UpdateHash(ExpectedHasher);
-				++NumDeclarations;
-			}
+			continue;
+		}
+		for (const TCHAR* Call : Calls)
+		{
+			TestTrue(*FString::Printf(TEXT("The %s translator emits %s"), ProfileName, Call), CountOccurrences(Source, Call) > CountOccurrences(BaselineSource, Call));
 		}
 	}
-	TestTrue(TEXT("Bounds and DeltaTime have registered declarations"), NumDeclarations > 1);
-
-	const uint64 Hash = UE::Materials::Private::ComputeExternalCodeReferencesHash(CachedData);
-	TestEqual(TEXT("External code references hash"), Hash, ExpectedHasher.Finalize().Hash);
-
-	FMaterialCachedExpressionData EmptyData;
-	TestNotEqual(TEXT("Hash depends on the referenced classes"), Hash, UE::Materials::Private::ComputeExternalCodeReferencesHash(EmptyData));
-
-	// Cooked editors without the optional editor-only data can't compile the material and hash no classes
-	FMaterialCachedExpressionData NoEditorOnlyData;
-	NoEditorOnlyData.EditorOnlyData.Reset();
-	TestEqual(TEXT("Hash without editor-only data"), UE::Materials::Private::ComputeExternalCodeReferencesHash(NoEditorOnlyData),
-		UE::Materials::Private::ComputeExternalCodeReferencesHash(EmptyData));
-
-	// Builds with editor-only data but no editor load the WITH_EDITOR expression classes as null; the hash skips them
-	FMaterialCachedExpressionData WithNullClass;
-	TArray<TObjectPtr<UClass>>& ClassesWithNull = WithNullClass.EditorOnlyData->ReferencedExternalCodeExpressionClasses;
-	ClassesWithNull.Add(nullptr);
-	ClassesWithNull.Append(Classes);
-	ClassesWithNull.Add(nullptr);
-	TestEqual(TEXT("Hash skips null classes"), UE::Materials::Private::ComputeExternalCodeReferencesHash(WithNullClass), Hash);
 
 	return true;
 }

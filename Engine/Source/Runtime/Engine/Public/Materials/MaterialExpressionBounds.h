@@ -5,9 +5,9 @@
 
 #include "CoreMinimal.h"
 #include "UObject/ObjectMacros.h"
-#include "Materials/MaterialExpressionExternalCodeBase.h"
 #if WITH_EDITOR
 #include "Materials/MaterialExpression.h"
+#include "Materials/MaterialExpressionExternalCodeBase.h"
 #endif
 #include "MaterialExpressionBounds.generated.h"
 

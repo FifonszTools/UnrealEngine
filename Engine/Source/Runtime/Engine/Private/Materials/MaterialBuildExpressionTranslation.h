@@ -8,6 +8,7 @@
 #if WITH_EDITOR
 #include "Materials/MaterialExpressionConstant.h"
 #include "Materials/MaterialExpressionConstant3Vector.h"
+#include "Materials/MaterialExpressionExternalCodeBase.h"
 #include "Materials/MaterialExpressionFunctionInput.h"
 #include "Materials/MaterialExpressionFunctionOutput.h"
 #include "Materials/MaterialExpressionMaterialFunctionCall.h"
@@ -42,6 +43,14 @@ struct FMaterialExpressionConstantTranslation : public FMaterialExpressionTransl
 
 UPARTIAL(UMaterialExpressionConstant3Vector)
 struct FMaterialExpressionConstant3VectorTranslation : public FMaterialExpressionTranslation
+{
+	GENERATED_BODY()
+
+	virtual int32 Compile(FMaterialCompiler* Compiler, int32 OutputIndex) override;
+};
+
+UPARTIAL(UMaterialExpressionExternalCodeBase)
+struct FMaterialExpressionExternalCodeBaseTranslation : public FMaterialExpressionTranslation
 {
 	GENERATED_BODY()
 

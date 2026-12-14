@@ -83,6 +83,7 @@
 #include "Materials/MaterialExpressionConstant.h"
 #include "Materials/MaterialExpressionConstant3Vector.h"
 #include "Materials/MaterialExpressionCustomOutput.h"
+#include "Materials/MaterialExpressionExternalCodeBase.h"
 #include "Materials/MaterialExpressionFunctionInput.h"
 #include "Materials/MaterialExpressionFunctionOutput.h"
 #include "Materials/MaterialExpressionMaterialFunctionCall.h"
@@ -157,7 +158,6 @@
 #include "Materials/MaterialExpressionDivide.h"
 #include "Materials/MaterialExpressionDotProduct.h"
 #include "Materials/MaterialExpressionDynamicParameter.h"
-#include "Materials/MaterialExpressionExternalCodeBase.h"
 #include "Materials/MaterialExpressionPrimitiveData.h"
 #include "Materials/MaterialExpressionCloudLayer.h"
 #include "Materials/MaterialExpressionEyeAdaptation.h"
@@ -1953,8 +1953,10 @@ UMaterialExpressionMeshPaintTextureObject::UMaterialExpressionMeshPaintTextureOb
 	Outputs.Add(FExpressionOutput(TEXT("")));
 }
 
-int32 UMaterialExpressionExternalCodeBase::Compile(class FMaterialCompiler* Compiler, int32 OutputIndex)
+int32 FMaterialExpressionExternalCodeBaseTranslation::Compile(FMaterialCompiler* Compiler, int32 OutputIndex)
 {
+	const TArray<FName>& ExternalCodeIdentifiers = GetOwner().ExternalCodeIdentifiers;
+
 	// Validate output index for given number of code identifiers
 	if (ExternalCodeIdentifiers.Num() == 1)
 	{
@@ -1973,11 +1975,6 @@ int32 UMaterialExpressionExternalCodeBase::Compile(class FMaterialCompiler* Comp
 	}
 
 	return Compiler->ExternalCode(*ExternalCode);
-}
-
-void UMaterialExpressionExternalCodeBase::AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis)
-{
-	Analysis.GetData().EditorOnlyData->ReferencedExternalCodeExpressionClasses.AddUnique(GetClass());
 }
 
 #endif

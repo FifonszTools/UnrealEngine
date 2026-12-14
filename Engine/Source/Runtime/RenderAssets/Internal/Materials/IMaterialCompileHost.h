@@ -35,6 +35,7 @@ enum class EMaterialShaderPrecompileMode;
 enum class EShaderCompileJobPriority : uint8;
 enum class EShaderPermutationFlags : uint32;
 
+struct FMaterialCachedExpressionData;
 struct FShaderCompilerEnvironment;
 struct FSharedShaderCompilerEnvironment;
 struct FStaticParameterSet;
@@ -72,6 +73,8 @@ public:
 	virtual void SubmitCompileJobs_RenderThread(const FMaterial& Material, EShaderCompileJobPriority Priority) = 0;
 	virtual uint64 GetReferencedTexturesHash(const FMaterial& Material) = 0;
 	virtual uint64 GetExpressionIncludesHash(const FMaterial& Material) = 0;
+	// A hash of the external code declarations the expression classes in CachedData read, for the shader map id.
+	virtual uint64 GetExternalCodeReferencesHash(const FMaterialCachedExpressionData& CachedData) = 0;
 	virtual void UpdateEditorLoadedMaterialResources(EShaderPlatform InShaderPlatform) = 0;
 	virtual void PrepareDestroy_GameThread(FMaterial& Material) = 0;
 	virtual void AppendCompileStateDebugInfo(const FMaterial& Material, FStringBuilderBase& OutDebugInfo) = 0;

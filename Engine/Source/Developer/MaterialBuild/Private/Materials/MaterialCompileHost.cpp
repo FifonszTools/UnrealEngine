@@ -38,6 +38,8 @@
 #include "MaterialCacheAttemptValidation.h"
 #include "MaterialKeyGeneratorContext.h"
 #include "MaterialShaderMapBuildPrivate.h"
+#include "Materials/MaterialExpressionExternalCodeBase.h"
+#include "Materials/MaterialExternalCodeRegistry.h"
 #include "Materials/MaterialInsights.h"
 #include "Materials/MaterialShaderMapBuild.h"
 #include "Materials/MaterialShaderMapKey.h"
@@ -1634,6 +1636,30 @@ static struct FMaterialSharedBuildAccess final : IMaterialCompileHost
 		}
 
 		return HashState.Finalize().Hash;
+	}
+
+	virtual uint64 GetExternalCodeReferencesHash(const FMaterialCachedExpressionData& CachedData) override
+	{
+		// Cooked editors without the optional editor-only data can't compile the material, so hash no classes there
+		const FMaterialCachedExpressionEditorOnlyData& EditorOnlyData = CachedData.EditorOnlyData ? *CachedData.EditorOnlyData : FMaterialCachedExpressionEditorOnlyData::EmptyData;
+		FXxHash64Builder Hasher;
+		for (const TObjectPtr<UClass>& ExternalCodeExpressionClass : EditorOnlyData.ReferencedExternalCodeExpressionClasses)
+		{
+			// A class that failed to load is null
+			if (!ExternalCodeExpressionClass)
+			{
+				continue;
+			}
+			const UMaterialExpressionExternalCodeBase* ExternalCodeExpressionBase = CastChecked<UMaterialExpressionExternalCodeBase>(ExternalCodeExpressionClass->GetDefaultObject());
+			for (const FName& ExternalCodeIdentifier : ExternalCodeExpressionBase->ExternalCodeIdentifiers)
+			{
+				if (const FMaterialExternalCodeDeclaration* ExternalCodeDeclaration = MaterialExternalCodeRegistry::Get().FindExternalCode(ExternalCodeIdentifier))
+				{
+					ExternalCodeDeclaration->UpdateHash(Hasher);
+				}
+			}
+		}
+		return Hasher.Finalize().Hash;
 	}
 
 	virtual void UpdateEditorLoadedMaterialResources(EShaderPlatform InShaderPlatform) override

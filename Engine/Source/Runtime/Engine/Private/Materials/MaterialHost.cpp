@@ -79,7 +79,6 @@
 #endif
 
 #if WITH_EDITOR
-#include "Cooker/CookEvents.h"
 #include "Editor/IEditorEngineProvider.h"
 #include "MaterialAsyncCacheTracker.h"
 #include "Materials/MaterialInstanceConstantBuildData.h"
@@ -94,8 +93,6 @@ extern TAutoConsoleVariable<int32> CVarStreamingUseMaterialData;
 
 namespace UE::Materials::Private
 {
-
-extern uint64 ComputeExternalCodeReferencesHash(const FMaterialCachedExpressionData& CachedData);
 
 extern void PopulateEngineParametersForProxyImpl(const UMaterialInstance& Instance, FMaterialInstanceParameterSet& OutParameterSet);
 extern bool HasAnyEngineParameterOverrideImpl(const UMaterialInstance& Instance);
@@ -1100,11 +1097,6 @@ static struct FEngineMaterialBuildHost final : IMaterialBuildHost
 		}
 	}
 
-	virtual uint64 GetExternalCodeReferencesHash(const FMaterialCachedExpressionData& CachedData) override
-	{
-		return ComputeExternalCodeReferencesHash(CachedData);
-	}
-
 #if WITH_EDITORONLY_DATA
 	virtual int32 GetMaterialInterfaceTextureStreamingDataVersion(const UMaterialInterface& Material) override
 	{
@@ -1323,16 +1315,6 @@ static struct FEngineMaterialBuildHost final : IMaterialBuildHost
 	virtual void AsyncCache_LeaveResourceCacheScope(const UMaterialInterface& Owner, bool bAddedOwner) override
 	{
 		FMaterialAsyncCacheTracker::Get().LeaveResourceCacheScope(Owner, bAddedOwner);
-	}
-
-	virtual void RecordMaterialDependenciesForCook(UE::Cook::FCookEventContext& CookContext, TConstArrayView<FMaterialResourceForCooking> Resources) override
-	{
-		UE::MaterialInterface::Private::RecordMaterialDependenciesForCook(CookContext, Resources);
-	}
-
-	virtual void HashMaterialStaticClassDependenciesForCook(FAppendToClassSchemaContext& Context) override
-	{
-		UE::MaterialInterface::Private::HashMaterialStaticClassDependenciesForCook(Context);
 	}
 
 	virtual int32 MaterialInterface_CompileProperty(UMaterialInterface& Material, FMaterialCompiler* Compiler, EMaterialProperty Property, uint32 ForceCastFlags) override

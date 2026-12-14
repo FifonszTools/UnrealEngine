@@ -295,8 +295,10 @@ struct FMaterialCachedExpressionData
 	/** Returns an array of the guids of parameter collections used. */
 	void AppendReferencedParameterCollectionIdsTo(TArray<FGuid>& OutIds) const;
 
+#if WITH_EDITOR
 	/** Returns a hash over all external code references from this cache. */
 	uint64 GetExternalCodeReferencesHash() const;
+#endif
 
 	bool IsPropertyConnected(EMaterialProperty Property) const
 	{

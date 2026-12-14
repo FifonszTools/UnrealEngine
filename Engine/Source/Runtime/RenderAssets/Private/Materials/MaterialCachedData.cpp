@@ -8,7 +8,7 @@
 #include "Engine/ToonProfile.h"
 #include "MaterialCache/MaterialCacheField.h"
 #include "MaterialQualityLevel.h"
-#include "Materials/IMaterialBuildHost.h"
+#include "Materials/IMaterialCompileHost.h"
 #include "Materials/IMaterialHost.h"
 #include "Materials/MaterialGrassDataProvider.h"
 #include "Materials/MaterialParameterCollection.h"
@@ -113,10 +113,12 @@ void FMaterialCachedExpressionData::AppendReferencedParameterCollectionIdsTo(TAr
 	}
 }
 
+#if WITH_EDITOR
 uint64 FMaterialCachedExpressionData::GetExternalCodeReferencesHash() const
 {
-	return UE::Materials::GetMaterialBuildHost().GetExternalCodeReferencesHash(*this);
+	return UE::Materials::GetMaterialCompileHost().GetExternalCodeReferencesHash(*this);
 }
+#endif
 
 int32 FMaterialCachedExpressionData::FindParameterIndex(EMaterialParameterType Type, const FMemoryImageMaterialParameterInfo& ParameterInfo) const
 {

@@ -311,63 +311,6 @@ using MaterialTranslation::BuildParameterValue;
 
 /* Helper functions to emit inline HLSL instructions */
 
-static void CheckExternalCodeIdentifierIsValid(const UMaterialExpressionExternalCodeBase& InExpression, int32 InExternalCodeIdentifierIndex)
-{
-	checkf(InExternalCodeIdentifierIndex >= 0 && InExternalCodeIdentifierIndex < InExpression.ExternalCodeIdentifiers.Num(),
-		   TEXT("External code identifier index (%d) out of bounds; Upper bound is %d"), InExternalCodeIdentifierIndex, InExpression.ExternalCodeIdentifiers.Num());
-}
-
-template <typename... TArguments>
-requires (std::same_as<TArguments, FValueRef> && ...)
-static FValueRef MaterialExpressionExternalCodeBase_EmitExtern(FMaterialEmitter& Em, const UMaterialExpressionExternalCodeBase& InExpression, int32 InExternalCodeIdentifierIndex, TArguments... InArguments)
-{
-	CheckExternalCodeIdentifierIsValid(InExpression, InExternalCodeIdentifierIndex);
-
-	// Read of leaf extern value -- mark as passthrough to allow scoping of precision markup via FPrecisionCast, to avoid affecting all instances of the value.
-	const FName ExternalCodeIdentifier = InExpression.ExternalCodeIdentifiers[InExternalCodeIdentifierIndex];
-	return Em.ExternFromMaterialDecl(ExternalCodeIdentifier, { InArguments... }).AsPassthrough();
-}
-
-template <typename... TArguments>
-requires (std::same_as<TArguments, FValueRef> && ...)
-static void BuildMaterialExpressionExternalCodeBase(FMaterialEmitter& Em, UMaterialExpressionExternalCodeBase& InExpression, TArguments... InArguments)
-{
-	// If the external code expression has only one identifier, evaluate it and flow its result to all expression outputs.
-	if (InExpression.ExternalCodeIdentifiers.Num() == 1)
-	{
-		FValueRef ExternValue = MaterialExpressionExternalCodeBase_EmitExtern(Em, InExpression, 0, InArguments...);
-
-		// The "else" case below calls Em.Output, which handles precision markup, but OutputsWithComponentMask does not.  It never calls
-		// Em.Output(int32,FValueRef), and instead directly calls the lower level Em.Output(const FExpressionOutput*, FValueRef).
-		// Handle precision here.
-		const MIR::EPrecisionFlags PrecisionMarkup = MaterialTranslation::GetPrecisionFlags(InExpression.Precision);
-
-		if (PrecisionMarkup != MIR::EPrecisionFlags::None)
-		{
-			// We don't want to add precision markup to the canonical version of the external code value, otherwise a single reference
-			// with precision markup affects all instances.  Use a precision cast to avoid this.
-			ExternValue = Em.PrecisionCast(ExternValue, PrecisionMarkup);
-		}
-
-		Em.OutputsWithComponentMask(ExternValue);
-	}
-	else 
-	{
-		// Make sure the number of identifiers perfectly matches the number of expression outputs.
-		if (InExpression.ExternalCodeIdentifiers.Num() != InExpression.GetOutputs().Num())
-		{
-			UE_MIR_ERROR(Em, TEXT("Internal Error: The number of external code identifiers (%d) does not match the number of expression outputs (%d) in expression '%s'."),
-					  InExpression.ExternalCodeIdentifiers.Num(), InExpression.GetOutputs().Num(), *InExpression.GetName());
-		}
-
-		// Evaluate each external code identifier separately and flow it to its own matching expression output only.
-		for (int32 OutputIndex = 0; OutputIndex < InExpression.ExternalCodeIdentifiers.Num(); ++OutputIndex)
-		{
-			Em.Output(OutputIndex, MaterialExpressionExternalCodeBase_EmitExtern(Em, InExpression, OutputIndex, InArguments...));
-		}
-	}
-}
-
 // Em is only needed to resolve MaterialAttributes, whose aggregate is declared in the module being built.
 static MIR::FType GetMaterialExpressionErrorType(FMaterialEmitter* Em, EMaterialExpressionErrorType Type)
 {
@@ -1360,11 +1303,6 @@ void UMaterialExpressionSquareRoot::Build(FMaterialEmitter& Em)
 	Em.Output(0, Em.Sqrt(Em.Input(&Input)));
 }
 
-void UMaterialExpressionExternalCodeBase::Build(FMaterialEmitter& Em)
-{
-	BuildMaterialExpressionExternalCodeBase(Em, *this);
-}
-
 void UMaterialExpressionMeshPaintTextureObject::Build(FMaterialEmitter& Em)
 {
 	Em.Output(0, MaterialTranslation::EmitMeshPaintVirtualTexture(Em));
@@ -1467,7 +1405,7 @@ void UMaterialExpressionEyeAdaptationInverse::Build(FMaterialEmitter& Em)
 	check(ExternalCodeIdentifiers.Num() == 1);
 	FValueRef LightValue = Em.CastToFloat(Em.InputDefaultFloat(&LightValueInput, 1.0f), 3);
 	FValueRef AlphaValue = Em.CastToFloat(Em.InputDefaultFloat(&AlphaInput, 1.0f), 1);
-	FValueRef MultiplierValue = MaterialExpressionExternalCodeBase_EmitExtern(Em, *this, 0, AlphaValue);
+	FValueRef MultiplierValue = EmitExternalCode(Em, 0, { AlphaValue });
 	Em.Output(0, Em.Multiply(LightValue, MultiplierValue));
 }
 
@@ -1735,7 +1673,7 @@ void UMaterialExpressionSphericalParticleOpacity::Build(FMaterialEmitter& Em)
 {
 	FValueRef DensityValue = Em.InputDefaultFloat(&Density, ConstantDensity);
 	UE_MIR_CHECK(Em, DensityValue);
-	BuildMaterialExpressionExternalCodeBase(Em, *this, DensityValue);
+	BuildExternalCode(Em, { DensityValue });
 }
 
 void UMaterialExpressionShadingModel::Build(FMaterialEmitter& Em)
@@ -4369,7 +4307,7 @@ void UMaterialExpressionAtmosphericFogColor::Build(FMaterialEmitter& Em)
 {
 	// This node is deprecated in favor of UMaterialExpressionSkyAtmosphereAerialPerspective, and falls through to the newer expression
 	FValueRef PositionValue = Em.WorldPositionOrDefault(Em.TryInput(&WorldPosition), WorldPositionOriginType);
-	Em.Output(0, MaterialExpressionExternalCodeBase_EmitExtern(Em, *this, 0, PositionValue));
+	Em.Output(0, EmitExternalCode(Em, 0, { PositionValue }));
 }
 
 void UMaterialExpressionBlackBody::Build(FMaterialEmitter& Em)
@@ -4670,12 +4608,12 @@ void UMaterialExpressionRotator::Build(FMaterialEmitter& Em)
 void UMaterialExpressionSkyAtmosphereAerialPerspective::Build(FMaterialEmitter& Em)
 {
 	FValueRef PositionValue = Em.WorldPositionOrDefault(Em.TryInput(&WorldPosition), WorldPositionOriginType);
-	Em.Output(0, MaterialExpressionExternalCodeBase_EmitExtern(Em, *this, 0, PositionValue));
+	Em.Output(0, EmitExternalCode(Em, 0, { PositionValue }));
 }
 
 void UMaterialExpressionSkyAtmosphereLightDirection::Build(FMaterialEmitter& Em)
 {
-	Em.Output(0, MaterialExpressionExternalCodeBase_EmitExtern(Em, *this, 0, Em.ConstantInt(LightIndex)));
+	Em.Output(0, EmitExternalCode(Em, 0, { Em.ConstantInt(LightIndex) }));
 }
 
 void UMaterialExpressionSkyAtmosphereLightDiskLuminance::Build(FMaterialEmitter& Em)
@@ -4691,18 +4629,18 @@ void UMaterialExpressionSkyAtmosphereLightDiskLuminance::Build(FMaterialEmitter&
 		CosHalfDiskRadius = Em.ConstantFloat(-1.0f);
 	}
 	// Emit EnergyConservationForOverridenDiscAngle as an bool constant so that it lowers to a literal 'true'/'false', in order to benefit from compiler optimisation.
-	Em.Output(0, MaterialExpressionExternalCodeBase_EmitExtern(Em, *this, 0, Em.ConstantInt(LightIndex), CosHalfDiskRadius, Em.ConstantBool(EnergyConservationForOverridenDiscAngle)));
+	Em.Output(0, EmitExternalCode(Em, 0, { Em.ConstantInt(LightIndex), CosHalfDiskRadius, Em.ConstantBool(EnergyConservationForOverridenDiscAngle) }));
 }
 
 void UMaterialExpressionSkyAtmosphereLightIlluminance::Build(FMaterialEmitter& Em)
 {
 	FValueRef PositionValue = Em.WorldPositionOrDefault(Em.TryInput(&WorldPosition), WorldPositionOriginType);
-	Em.Output(0, MaterialExpressionExternalCodeBase_EmitExtern(Em, *this, 0, PositionValue, Em.ConstantInt(LightIndex)));
+	Em.Output(0, EmitExternalCode(Em, 0, { PositionValue, Em.ConstantInt(LightIndex) }));
 }
 
 void UMaterialExpressionSkyAtmosphereLightIlluminanceOnGround::Build(FMaterialEmitter& Em)
 {
-	Em.Output(0, MaterialExpressionExternalCodeBase_EmitExtern(Em, *this, 0, Em.ConstantInt(LightIndex)));
+	Em.Output(0, EmitExternalCode(Em, 0, { Em.ConstantInt(LightIndex) }));
 }
 
 void UMaterialExpressionSkyAtmosphereViewLuminance::Build(FMaterialEmitter& Em)
@@ -4712,7 +4650,7 @@ void UMaterialExpressionSkyAtmosphereViewLuminance::Build(FMaterialEmitter& Em)
 	{
 		WorldDirectionValue = Em.Multiply(Em.ConstantFloat(-1.0f), Em.CameraVector());
 	}
-	Em.Output(0, MaterialExpressionExternalCodeBase_EmitExtern(Em, *this, 0, WorldDirectionValue));
+	Em.Output(0, EmitExternalCode(Em, 0, { WorldDirectionValue }));
 }
 
 void UMaterialExpressionSkyLightEnvMapSample::Build(FMaterialEmitter& Em)
@@ -4725,7 +4663,7 @@ void UMaterialExpressionSkyLightEnvMapSample::Build(FMaterialEmitter& Em)
 	FValueRef DirectionValue = Em.InputDefaultFloat3(&Direction, FVector3f(0.0f, 0.0f, 1.0f));
 	FValueRef RoughnessValue = Em.InputDefaultFloat(&Roughness, 0.0f);
 
-	Em.Output(0, MaterialExpressionExternalCodeBase_EmitExtern(Em, *this, 0, DirectionValue, RoughnessValue));
+	Em.Output(0, EmitExternalCode(Em, 0, { DirectionValue, RoughnessValue }));
 }
 
 void UMaterialExpressionSphereMask::Build(FMaterialEmitter& Em)
@@ -4951,10 +4889,10 @@ void UMaterialExpressionBounds::Build(FMaterialEmitter& Em)
 	static_assert(MEILB_PreSkinnedLocal == 2);
 
 	int32 OutputOffset = Type * 4;
-	Em.Output(0, MaterialExpressionExternalCodeBase_EmitExtern(Em, *this, OutputOffset + 0));
-	Em.Output(1, MaterialExpressionExternalCodeBase_EmitExtern(Em, *this, OutputOffset + 1));
-	Em.Output(2, MaterialExpressionExternalCodeBase_EmitExtern(Em, *this, OutputOffset + 2));
-	Em.Output(3, MaterialExpressionExternalCodeBase_EmitExtern(Em, *this, OutputOffset + 3));
+	Em.Output(0, EmitExternalCode(Em, OutputOffset + 0));
+	Em.Output(1, EmitExternalCode(Em, OutputOffset + 1));
+	Em.Output(2, EmitExternalCode(Em, OutputOffset + 2));
+	Em.Output(3, EmitExternalCode(Em, OutputOffset + 3));
 }
 
 void UMaterialExpressionBumpOffset::Build(FMaterialEmitter& Em)
@@ -5093,7 +5031,7 @@ void UMaterialExpressionParticlePositionWS::Build(FMaterialEmitter& Em)
 	int32 ExternalCodeIndex = OriginType == EPositionOrigin::Absolute ? 0 : 1;
 	MIR::FType ResultType = OriginType == EPositionOrigin::Absolute ? MIR::FType::MakeDoubleVector(3) : MIR::FType::MakeFloatVector(3);
 
-	Em.Output(0, MaterialExpressionExternalCodeBase_EmitExtern(Em, *this, ExternalCodeIndex));
+	Em.Output(0, EmitExternalCode(Em, ExternalCodeIndex));
 }
 
 void UMaterialExpressionPerInstanceCustomData::Build(FMaterialEmitter& Em)
@@ -5101,7 +5039,7 @@ void UMaterialExpressionPerInstanceCustomData::Build(FMaterialEmitter& Em)
 	FValueRef DataIndexArgument = Em.ConstantInt(DataIndex);
 	FValueRef DefaultArgument = Em.InputDefaultFloat(&DefaultValue, ConstDefaultValue);
 
-	Em.Output(0, MaterialExpressionExternalCodeBase_EmitExtern(Em, *this, 0, DataIndexArgument, DefaultArgument));
+	Em.Output(0, EmitExternalCode(Em, 0, { DataIndexArgument, DefaultArgument }));
 }
 
 void UMaterialExpressionPerInstanceCustomData3Vector::Build(FMaterialEmitter& Em)
@@ -5109,7 +5047,7 @@ void UMaterialExpressionPerInstanceCustomData3Vector::Build(FMaterialEmitter& Em
 	FValueRef DataIndexArgument = Em.ConstantInt(DataIndex);
 	FValueRef DefaultArgument = Em.InputDefaultFloat3(&DefaultValue, FVector3f(ConstDefaultValue.R, ConstDefaultValue.G, ConstDefaultValue.B));
 
-	Em.Output(0, MaterialExpressionExternalCodeBase_EmitExtern(Em, *this, 0, DataIndexArgument, DefaultArgument));
+	Em.Output(0, EmitExternalCode(Em, 0, { DataIndexArgument, DefaultArgument }));
 }
 
 void UMaterialExpressionPreviousFrameSwitch::Build(FMaterialEmitter& Em)
@@ -5479,7 +5417,7 @@ void UMaterialExpressionDecalMipmapLevel::Build(FMaterialEmitter& Em)
 	UE_MIR_CHECK(Em, Em.CheckMaterialDomainIsAnyOf({ MD_DeferredDecal }));
 
 	FValueRef TextureSizeValue = Em.CastToFloat(Em.InputDefaultFloat2(&TextureSize, { ConstWidth, ConstHeight }), 2);
-	BuildMaterialExpressionExternalCodeBase(Em, *this, TextureSizeValue);
+	BuildExternalCode(Em, { TextureSizeValue });
 }
 
 void UMaterialExpressionDepthOfFieldFunction::Build(FMaterialEmitter& Em)
@@ -5493,7 +5431,7 @@ void UMaterialExpressionDepthOfFieldFunction::Build(FMaterialEmitter& Em)
 	}
 
 	UE_MIR_CHECK(Em, DepthValue);
-	BuildMaterialExpressionExternalCodeBase(Em, *this, DepthValue, Em.ConstantInt((MIR::TInteger)FunctionValue));
+	BuildExternalCode(Em, { DepthValue, Em.ConstantInt((MIR::TInteger)FunctionValue) });
 }
 
 void UMaterialExpressionDistanceCullFade::Build(FMaterialEmitter& Em)

@@ -9,10 +9,12 @@
 
 #include "MaterialExpressionExternalCodeBase.generated.h"
 
-#define UE_API ENGINE_API
+#define UE_API MATERIALBUILD_API
 
 #if WITH_EDITOR
-UCLASS(abstract, hidecategories=Object, MinimalAPI)
+namespace MIR { struct FValueRef; }
+
+UCLASS(abstract, hidecategories=Object, MinimalAPI, Partial, ScriptPackage=Engine)
 class UMaterialExpressionExternalCodeBase : public UMaterialExpression
 {
 	GENERATED_BODY()
@@ -27,10 +29,16 @@ public:
 
 	//~ Begin UMaterialExpression Interface
 	UE_API virtual void Build(FMaterialEmitter& Emitter) override;
-	UE_API virtual int32 Compile(class FMaterialCompiler* Compiler, int32 OutputIndex) override;
 	UE_API virtual void AnalyzeCachedData(IMaterialCachedExpressionAnalysis& Analysis) override;
 	//~ End UMaterialExpression Interface
 
+protected:
+	// Emits the external code declaration the identifier at Index names, called with Arguments. Index must be in range.
+	UE_API MIR::FValueRef EmitExternalCode(FMaterialEmitter& Emitter, int32 Index, TConstArrayView<MIR::FValueRef> Arguments = {}) const;
+
+	// Outputs the external code declarations this expression names, each called with Arguments. With one identifier, every output
+	// reads its value; otherwise output N reads identifier N, and a count that differs from the outputs is reported as an error.
+	UE_API void BuildExternalCode(FMaterialEmitter& Emitter, TConstArrayView<MIR::FValueRef> Arguments = {});
 };
 #endif // WITH_EDITOR
 

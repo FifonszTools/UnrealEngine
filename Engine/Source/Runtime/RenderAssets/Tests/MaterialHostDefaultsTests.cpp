@@ -12,6 +12,7 @@
 #include "MaterialCachedData.h"
 #include "MaterialQualityLevel.h"
 #include "Materials/IMaterialBuildHost.h"
+#include "Materials/IMaterialCompileHost.h"
 #include "Materials/IMaterialEditorOnlyDataHost.h"
 #include "Materials/IMaterialHost.h"
 #include "Materials/Material.h"
@@ -149,7 +150,6 @@ TEST_CASE("RenderAssets::MaterialHostDefaults::The hosts without Engine answer n
 		CHECK(Host.IsShaderCompilationSkipped());
 		CHECK_FALSE(Host.AreShaderErrorsFatal());
 		Host.FinishAllShaderCompilation();
-		CHECK(Host.GetExternalCodeReferencesHash(FMaterialCachedExpressionData()) == 0);
 
 #if WITH_EDITORONLY_DATA
 		// The texture streaming data of a material counts as current and sorted.
@@ -173,6 +173,19 @@ TEST_CASE("RenderAssets::MaterialHostDefaults::The hosts without Engine answer n
 		UE::Materials::SetMaterialBuildHost(nullptr);
 		CHECK(&UE::Materials::GetMaterialBuildHost() == &Host);
 	}
+
+#if WITH_EDITOR
+	SECTION("Compile host")
+	{
+		UE::Materials::IMaterialCompileHost& Host = UE::Materials::GetMaterialCompileHost();
+
+		// Without MaterialBuild no external code is hashed into shader map ids.
+		CHECK(Host.GetExternalCodeReferencesHash(FMaterialCachedExpressionData()) == 0);
+
+		UE::Materials::SetMaterialCompileHost(nullptr);
+		CHECK(&UE::Materials::GetMaterialCompileHost() == &Host);
+	}
+#endif
 
 #if WITH_EDITORONLY_DATA
 	SECTION("Editor-only data host")

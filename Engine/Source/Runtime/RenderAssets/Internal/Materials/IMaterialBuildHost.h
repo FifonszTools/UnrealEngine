@@ -53,15 +53,12 @@ enum class EMaterialTranslateValidationFlags : uint32;
 enum EMaterialProperty : int;
 namespace EMaterialQualityLevel { enum Type : uint8; }
 
-struct FAppendToClassSchemaContext;
 struct FExpressionInput;
 struct FFunctionExpressionOutput;
 struct FMaterialAnalysisResult;
 struct FMaterialAttributesInput;
-struct FMaterialCachedExpressionData;
 struct FMaterialInstanceBasePropertyOverrides;
 struct FMaterialParameterInfo;
-struct FMaterialResourceForCooking;
 struct FMaterialShaderParameters;
 struct FPackageFileVersion;
 struct FPreshaderStats;
@@ -69,8 +66,6 @@ struct FPropertyChangedEvent;
 struct FShaderCompilerEnvironment;
 struct FStaticParameterSet;
 struct FSubstrateOperator;
-
-namespace UE::Cook { class FCookEventContext; }
 
 namespace UE::Materials
 {
@@ -87,8 +82,6 @@ public:
 	virtual bool IsShaderCompilationSkipped() = 0;
 	virtual bool AreShaderErrorsFatal() = 0;
 	virtual void FinishAllShaderCompilation() = 0;
-
-	virtual uint64 GetExternalCodeReferencesHash(const FMaterialCachedExpressionData& CachedData) = 0;
 
 #if WITH_EDITORONLY_DATA
 	// UMaterialInterface / UMaterial / UMaterialInstance editor-only data helpers
@@ -155,10 +148,6 @@ public:
 	virtual void AsyncCache_LeaveAllowPendingScope(bool bActive) = 0;
 	virtual bool AsyncCache_EnterResourceCacheScope(const UMaterialInterface& Owner) = 0;
 	virtual void AsyncCache_LeaveResourceCacheScope(const UMaterialInterface& Owner, bool bAddedOwner) = 0;
-
-	// Cook dependencies, built on the shader map keys
-	virtual void RecordMaterialDependenciesForCook(UE::Cook::FCookEventContext& CookContext, TConstArrayView<FMaterialResourceForCooking> Resources) = 0;
-	virtual void HashMaterialStaticClassDependenciesForCook(FAppendToClassSchemaContext& Context) = 0;
 
 	// UMaterialInterface / UMaterialFunctionInterface / UMaterial / UMaterialInstance editor hooks
 	virtual int32 MaterialInterface_CompileProperty(UMaterialInterface& Material, FMaterialCompiler* Compiler, EMaterialProperty Property, uint32 ForceCastFlags) = 0;

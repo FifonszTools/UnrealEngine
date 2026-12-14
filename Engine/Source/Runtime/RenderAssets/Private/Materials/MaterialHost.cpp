@@ -189,8 +189,6 @@ static struct FDefaultMaterialBuildHost final : IMaterialBuildHost
 	virtual bool AreShaderErrorsFatal() override { return false; }
 	virtual void FinishAllShaderCompilation() override {}
 
-	virtual uint64 GetExternalCodeReferencesHash(const FMaterialCachedExpressionData&) override { return 0; }
-
 #if WITH_EDITORONLY_DATA
 	virtual int32 GetMaterialInterfaceTextureStreamingDataVersion(const UMaterialInterface&) override { return 1; /* MATERIAL_TEXTURE_STREAMING_DATA_VERSION */ }
 	virtual bool IsMaterialInterfaceTextureStreamingDataSorted(const UMaterialInterface&) override { return true; }
@@ -255,8 +253,6 @@ static struct FDefaultMaterialBuildHost final : IMaterialBuildHost
 	virtual void AsyncCache_LeaveAllowPendingScope(bool) override {}
 	virtual bool AsyncCache_EnterResourceCacheScope(const UMaterialInterface&) override { return false; }
 	virtual void AsyncCache_LeaveResourceCacheScope(const UMaterialInterface&, bool) override {}
-	virtual void RecordMaterialDependenciesForCook(UE::Cook::FCookEventContext&, TConstArrayView<FMaterialResourceForCooking>) override {}
-	virtual void HashMaterialStaticClassDependenciesForCook(FAppendToClassSchemaContext&) override {}
 
 	virtual int32 MaterialInterface_CompileProperty(UMaterialInterface&, FMaterialCompiler*, EMaterialProperty, uint32) override { return INDEX_NONE; }
 	virtual void MaterialInterface_AnalyzeMaterialTranslationOutput(UMaterialInterface&, FMaterialResource*, EShaderPlatform, bool, FMaterialAnalysisResult&) override {}
@@ -470,6 +466,7 @@ static struct FDefaultMaterialCompileHost final : IMaterialCompileHost
 	virtual void SubmitCompileJobs_RenderThread(const FMaterial&, EShaderCompileJobPriority) override {}
 	virtual uint64 GetReferencedTexturesHash(const FMaterial&) override { return 0; }
 	virtual uint64 GetExpressionIncludesHash(const FMaterial&) override { return 0; }
+	virtual uint64 GetExternalCodeReferencesHash(const FMaterialCachedExpressionData&) override { return 0; }
 	virtual void UpdateEditorLoadedMaterialResources(EShaderPlatform) override {}
 	virtual void PrepareDestroy_GameThread(FMaterial&) override {}
 	virtual void AppendCompileStateDebugInfo(const FMaterial&, FStringBuilderBase&) override {}
