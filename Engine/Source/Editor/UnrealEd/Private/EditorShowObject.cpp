@@ -9,6 +9,7 @@
 #include "Engine/Blueprint.h"
 #include "Engine/World.h"
 #include "Kismet2/BlueprintGraphBridge.h"
+#include "Misc/Optional.h"
 #include "Subsystems/AssetEditorSubsystem.h"
 #include "UObject/Class.h"
 #include "UObject/SoftObjectPath.h"
@@ -65,10 +66,71 @@ namespace UE::Editor::Private
 		// rather than the Blueprint.
 		return Class && Class->HasAnyClassFlags(CLASS_Native);
 	}
+
+	/** The asset that ShowObject shows for a path, and how. */
+	struct FShowTarget
+	{
+		/** The path, redirected. */
+		FSoftObjectPath ObjectPath;
+		/** The asset that is shown. */
+		FAssetData Data;
+		/** Whether the path is in the Blueprint's generated class or class default object. */
+		bool bIsInBlueprintClass = false;
+		/** Whether the asset is revealed in the Content Browser rather than opened in its editor. */
+		bool bRevealInContentBrowser = false;
+	};
+
+	/**
+	 * Finds, without loading anything, what ShowObject shows for a path.
+	 * @param OutFailureReason If not null, set to the reason when the path is not in an asset.
+	 * @return The target, or unset if the path is not in an asset.
+	 */
+	TOptional<FShowTarget> FindShowTarget(const FSoftObjectPath& LinkedPath,
+		FString* OutFailureReason)
+	{
+		IAssetRegistry& AssetRegistry = IAssetRegistry::GetChecked();
+		FShowTarget Target;
+		// A path can name an asset that has since been renamed or moved.
+		Target.ObjectPath = AssetRegistry.GetRedirectedObjectPath(LinkedPath);
+		Target.Data = FindAssetToShow(AssetRegistry, Target.ObjectPath);
+		// A loaded generated class already resolved to its Blueprint above. A class default
+		// object, an unloaded class, and what they own hold the Blueprint's defaults, which its
+		// editor shows.
+		if (!Target.Data.IsValid())
+		{
+			Target.Data = FindBlueprintOfClass(AssetRegistry, Target.ObjectPath);
+			Target.bIsInBlueprintClass = Target.Data.IsValid();
+		}
+		if (!Target.Data.IsValid())
+		{
+			if (OutFailureReason)
+			{
+				*OutFailureReason = IsInNativeClass(Target.ObjectPath)
+					? FString::Printf(TEXT("%s is part of a native class, which has no editor."),
+						*Target.ObjectPath.ToString())
+					: FString::Printf(TEXT("Asset not found at path: %s"), *Target.ObjectPath.ToString());
+			}
+			return {};
+		}
+		const bool bShowsWholeAsset = Target.bIsInBlueprintClass
+			|| Target.ObjectPath.GetSubPathString().IsEmpty();
+		// Opening a map reloads the level without asking to save it, so a map is only revealed,
+		// as is any other asset that isn't a Blueprint. A Blueprint opens its editor, as
+		// double-clicking it in the Content Browser does.
+		Target.bRevealInContentBrowser = Target.Data.IsInstanceOf<UWorld>()
+			|| (bShowsWholeAsset && !Target.Data.IsInstanceOf<UBlueprint>());
+		return Target;
+	}
 }
 
 namespace UE::Editor
 {
+	bool ShowsObjectInContentBrowser(const FSoftObjectPath& ObjectPath)
+	{
+		const TOptional<Private::FShowTarget> Target = Private::FindShowTarget(ObjectPath, /*OutFailureReason=*/nullptr);
+		return Target && Target->bRevealInContentBrowser;
+	}
+
 	bool ShowObject(const FSoftObjectPath& LinkedPath, FString* OutFailureReason)
 	{
 		auto Fail = [OutFailureReason](FString&& Reason)
@@ -83,35 +145,16 @@ namespace UE::Editor
 		{
 			return Fail(TEXT("Editor not found."));
 		}
-		IAssetRegistry& AssetRegistry = IAssetRegistry::GetChecked();
-		// A path can name an asset that has since been renamed or moved.
-		const FSoftObjectPath ObjectPath = AssetRegistry.GetRedirectedObjectPath(LinkedPath);
-		FAssetData Data = Private::FindAssetToShow(AssetRegistry, ObjectPath);
-		// A loaded generated class already resolved to its Blueprint above. A class default
-		// object, an unloaded class, and what they own hold the Blueprint's defaults, which its
-		// editor shows.
-		bool bIsInBlueprintClass = false;
-		if (!Data.IsValid())
+		FString FailureReason;
+		const TOptional<Private::FShowTarget> Target = Private::FindShowTarget(LinkedPath, &FailureReason);
+		if (!Target)
 		{
-			Data = Private::FindBlueprintOfClass(AssetRegistry, ObjectPath);
-			bIsInBlueprintClass = Data.IsValid();
+			return Fail(MoveTemp(FailureReason));
 		}
-		if (!Data.IsValid())
-		{
-			if (Private::IsInNativeClass(ObjectPath))
-			{
-				return Fail(FString::Printf(
-					TEXT("%s is part of a native class, which has no editor."),
-					*ObjectPath.ToString()));
-			}
-			return Fail(FString::Printf(TEXT("Asset not found at path: %s"), *ObjectPath.ToString()));
-		}
+		const FSoftObjectPath& ObjectPath = Target->ObjectPath;
+		const FAssetData& Data = Target->Data;
 		const bool bHasSubobject = !ObjectPath.GetSubPathString().IsEmpty();
-		const bool bShowsWholeAsset = bIsInBlueprintClass || !bHasSubobject;
-		// Opening a map reloads the level without asking to save it, so a map is only revealed,
-		// as is any other asset that isn't a Blueprint. A Blueprint opens its editor, as
-		// double-clicking it in the Content Browser does.
-		if (Data.IsInstanceOf<UWorld>() || (bShowsWholeAsset && !Data.IsInstanceOf<UBlueprint>()))
+		if (Target->bRevealInContentBrowser)
 		{
 			// Syncing from FAssetData does not load the asset.
 			GEditor->SyncBrowserToObject(Data);
@@ -139,7 +182,7 @@ namespace UE::Editor
 		}
 		// Focuses a Blueprint graph or node, as a Find in Blueprints result does. Other assets ignore
 		// it. What a class or default object owns is shown by the Blueprint's editor as a whole.
-		if (!bIsInBlueprintClass)
+		if (!Target->bIsInBlueprintClass)
 		{
 			GetBlueprintGraphBridge().BringKismetToFocusAttentionOnObject(Subobject);
 		}

@@ -266,6 +266,61 @@ namespace UE::Editor::Tests
 			TestEqual(TEXT("default object reason"), FailureReason,
 				TEXT("/Script/Engine.Default__Actor") + NoEditorSuffix);
 		});
+
+		Describe(TEXT("ShowsObjectInContentBrowser"), [this]()
+		{
+			It(TEXT("is true for an asset that is revealed rather than opened"), [this]()
+			{
+				TestTrue(TEXT("in Content Browser"), ShowsObjectInContentBrowser(FSoftObjectPath(CreateFixtureAsset())));
+			});
+
+			It(TEXT("is true for an object inside a map, without loading the map"), [this]()
+			{
+				const FSoftObjectPath MapPath(TEXT("/Engine/Maps/Templates/Template_Default.Template_Default"));
+				if (!TestTrue(TEXT("map in registry"), IAssetRegistry::GetChecked().GetAssetByObjectPath(MapPath).IsValid()))
+				{
+					return;
+				}
+				const bool bMapWasLoaded = FindObject<UObject>(nullptr, *MapPath.ToString()) != nullptr;
+
+				TestTrue(TEXT("in Content Browser"),
+					ShowsObjectInContentBrowser(FSoftObjectPath(MapPath.GetAssetPath(), TEXT("PersistentLevel.SomeActor"))));
+				if (!bMapWasLoaded)
+				{
+					TestNull(TEXT("map still not loaded"), FindObject<UObject>(nullptr, *MapPath.ToString()));
+				}
+				else
+				{
+					AddInfo(TEXT("Skipped the not-loaded check: the map was already loaded."));
+				}
+			});
+
+			It(TEXT("is false for an object inside an asset that opens its editor"), [this]()
+			{
+				const FSoftObjectPath Subobject(FSoftObjectPath(CreateFixtureAsset()).GetAssetPath(), TEXT("Missing"));
+				TestFalse(TEXT("in Content Browser"), ShowsObjectInContentBrowser(Subobject));
+			});
+
+			It(TEXT("is false for a Blueprint, its generated class and its class default object"), [this]()
+			{
+				UBlueprint* Blueprint = CreateFixtureBlueprint();
+				if (!TestNotNull(TEXT("Blueprint"), Blueprint) || !Blueprint
+					|| !TestNotNull(TEXT("generated class"), Blueprint->GeneratedClass.Get()))
+				{
+					return;
+				}
+				TestFalse(TEXT("Blueprint"), ShowsObjectInContentBrowser(FSoftObjectPath(Blueprint)));
+				TestFalse(TEXT("generated class"), ShowsObjectInContentBrowser(FSoftObjectPath(Blueprint->GeneratedClass)));
+				TestFalse(TEXT("class default object"),
+					ShowsObjectInContentBrowser(FSoftObjectPath(Blueprint->GeneratedClass->GetDefaultObject())));
+			});
+
+			It(TEXT("is false for a path with no asset and for a native class"), [this]()
+			{
+				TestFalse(TEXT("no asset"), ShowsObjectInContentBrowser(FSoftObjectPath(TEXT("/Game/EditorShowObjectTests/Missing.Missing"))));
+				TestFalse(TEXT("native class"), ShowsObjectInContentBrowser(FSoftObjectPath(AActor::StaticClass())));
+			});
+		});
 	}
 }
 

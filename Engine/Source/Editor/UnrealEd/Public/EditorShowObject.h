@@ -23,4 +23,12 @@ namespace UE::Editor
 	 * object was not found in it.
 	 */
 	UNREALED_API bool ShowObject(const FSoftObjectPath& ObjectPath, FString* OutFailureReason = nullptr);
+
+	/**
+	 * Whether ShowObject reveals the object in the Content Browser rather than opening an editor,
+	 * decided without loading anything, so a link can say where it goes before it is followed.
+	 * @param ObjectPath The object ShowObject would show. Redirected paths are followed.
+	 * @return False if ShowObject would open an editor or would find no asset at the path.
+	 */
+	UNREALED_API bool ShowsObjectInContentBrowser(const FSoftObjectPath& ObjectPath);
 }
