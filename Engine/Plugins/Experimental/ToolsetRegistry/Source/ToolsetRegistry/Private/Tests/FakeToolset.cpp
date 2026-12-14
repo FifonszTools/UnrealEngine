@@ -29,6 +29,7 @@ namespace UE::ToolsetRegistry
 		const FString& ToolName, const FString& JsonInput, FToolCallContext Context)
 	{
 		LastToolCallContext = MoveTemp(Context);
+		LastToolName = ToolName;
 		TSharedPtr<TPromise<TValueOrError<FString, FString>>> Promise;
 		if (!ToolPromises.RemoveAndCopyValue(ToolName, Promise) || !Promise)
 		{

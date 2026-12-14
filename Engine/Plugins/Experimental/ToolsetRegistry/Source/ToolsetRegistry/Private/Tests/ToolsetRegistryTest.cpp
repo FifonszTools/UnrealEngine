@@ -434,6 +434,30 @@ namespace UE::ToolsetRegistry
 
 		Describe(TEXT("ExecuteTool"), [this]
 		{
+			It(TEXT("hands the toolset the registered spelling of a tool named in a different ")
+				TEXT("case"),
+				[this]
+			{
+				TSharedPtr<FToolsetRegistry> Registry =
+					FToolsetRegistryTestFactory::CreateForTesting();
+				TSharedPtr<FFakeToolset> Toolset = MakeShared<FFakeToolset>(TEXT("Fake"));
+				if (!TestTrue(TEXT("the fake toolset registered"),
+					Registry->RegisterToolset(Toolset)))
+				{
+					return;
+				}
+				// Held and completed below: TPromise asserts on destruction if never fulfilled.
+				TSharedPtr<TPromise<TValueOrError<FString, FString>>> ToolResult =
+					Toolset->AddFakeToolCall(TEXT("SomeTool"));
+
+				TFuture<TValueOrError<FString, FString>> ToolCall =
+					Registry->ExecuteTool(TEXT("Fake.sometool"), FString());
+				TestTrue(TEXT("the toolset received the registered spelling"),
+					Toolset->LastToolName.Equals(TEXT("SomeTool"), ESearchCase::CaseSensitive));
+				ToolResult->EmplaceValue(MakeValue(FString(TEXT("{}"))));
+				TestTrue(TEXT("dispatch reached the toolset"), ToolCall.Get().HasValue());
+			});
+
 			Describe(TEXT("Analytics"), [this]
 			{
 				using namespace UE::AsyncFunctionResult;

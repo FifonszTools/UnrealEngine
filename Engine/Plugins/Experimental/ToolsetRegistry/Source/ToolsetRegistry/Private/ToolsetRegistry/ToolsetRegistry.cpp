@@ -676,19 +676,20 @@ namespace UE::ToolsetRegistry
 
 		FString ToolsetName = (*FoundToolsetHandler)->GetToolsetName();
 		const bool bRecordAnalytics = Analytics::CanRecordToolCall(ToolsetName);
-		FString ToolName;
+		// Toolsets receive the registered spelling, matching the name FindToolAnnotations resolves,
+		// so one that forwards the name verbatim (an MCP server) gets one its catalog contains.
+		FString ToolName =
+			(*FoundToolsetHandler)->ResolveRegisteredToolName(ToolDescriptor.ToolName);
 		TOptional<FCallAttribution> Attribution;
 		double StartSeconds = 0.0;
 		if (bRecordAnalytics)
 		{
-			ToolName = (*FoundToolsetHandler)->ResolveRegisteredToolName(ToolDescriptor.ToolName);
 			Attribution = Context.Attribution;
 			StartSeconds = FPlatformTime::Seconds();
 		}
 
 		// Execute the tool.
-		return (*FoundToolsetHandler)->ExecuteTool(
-				ToolDescriptor.ToolName, JsonInput, MoveTemp(Context))
+		return (*FoundToolsetHandler)->ExecuteTool(ToolName, JsonInput, MoveTemp(Context))
 			.Then([EditorStateGuard, bRecordAnalytics, ToolsetName = MoveTemp(ToolsetName), ToolName = MoveTemp(ToolName), Attribution = MoveTemp(Attribution), StartSeconds](TFuture<TValueOrError<FString, FString>> Future) mutable
 			{
 				const double DurationSeconds = bRecordAnalytics ? FPlatformTime::Seconds() - StartSeconds : 0.0;

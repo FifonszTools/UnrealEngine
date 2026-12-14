@@ -48,6 +48,9 @@ public:
 	// dispatch passed down.
 	FToolCallContext LastToolCallContext;
 
+	// The tool name handed to the most recent ExecuteToolInternal call.
+	FString LastToolName;
+
 protected:
 	UE_API virtual TFuture<TValueOrError<FString, FString>> ExecuteToolInternal(
 		const FString& ToolName, const FString& JsonInput, FToolCallContext Context) override;
