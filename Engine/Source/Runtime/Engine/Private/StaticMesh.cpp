@@ -99,6 +99,7 @@
 #endif // #if WITH_EDITOR
 
 #include "MaterialCachedData.h"
+#include "StaticMeshNaniteBuildData.h"
 #include "StaticMeshNaniteData.h"
 #include "Engine/StaticMeshSocket.h"
 #include "MaterialDomain.h"
@@ -1476,7 +1477,20 @@ FStaticMeshRenderData::FStaticMeshRenderData()
 	}
 
 	NaniteData = MakeUnique<FStaticMeshNaniteData>();
+#if WITH_EDITORONLY_DATA
+	NaniteBuildData = MakeUnique<FStaticMeshNaniteBuildData>();
+#endif
 }
+
+#if WITH_EDITOR
+void FStaticMeshRenderData::ResetNaniteData()
+{
+	// The build data first: destroying it waits for a pending load of the streaming pages, which writes into the
+	// resources of the old NaniteData.
+	NaniteBuildData = MakeUnique<FStaticMeshNaniteBuildData>();
+	NaniteData = MakeUnique<FStaticMeshNaniteData>();
+}
+#endif
 
 Nanite::FResources* FStaticMeshRenderData::GetNaniteResources()
 {
@@ -1890,9 +1904,9 @@ void FStaticMeshRenderData::Serialize(FArchive& Ar, UStaticMesh* Owner, bool bCo
 	NaniteData->bHasNaniteFallbackMesh = (bRenderDataFlags & HasNaniteFallbackMeshFlag) != 0;
 
 #if WITH_EDITORONLY_DATA
-	// store a copy of NaniteSettings.GenerateFallback in the Nanite data
+	// store a copy of NaniteSettings.GenerateFallback in the Nanite build data
 	// to be used in HasNaniteFallbackMesh(...) since we don't have access to the owner's UStaticMesh at that point
-	NaniteData->bForceGenerateNaniteFallbackMesh = Owner->GetNaniteSettings().GenerateFallback == ENaniteGenerateFallback::Enabled;
+	NaniteBuildData->bForceGenerateNaniteFallbackMesh = Owner->GetNaniteSettings().GenerateFallback == ENaniteGenerateFallback::Enabled;
 #endif
 
 	if (Ar.IsLoading() && Ar.CustomVer(FRenderingObjectVersion::GUID) < FRenderingObjectVersion::TextureStreamingMeshUVChannelData)
@@ -2025,7 +2039,7 @@ void FStaticMeshRenderData::InitResources(ERHIFeatureLevel::Type InFeatureLevel,
 
 	check(NaniteData.IsValid());
 #if WITH_EDITOR
-	Nanite::InitResources(NaniteData->Resources, Owner, NaniteData->EditorData.DDCKey, NaniteData->EditorData.DDCRawHash);
+	Nanite::InitResources(NaniteData->Resources, Owner, NaniteBuildData->EditorData.DDCKey, NaniteBuildData->EditorData.DDCRawHash);
 #else
 	Nanite::InitResources(NaniteData->Resources, Owner);
 #endif
@@ -2183,7 +2197,20 @@ bool FStaticMeshRenderData::HasValidNaniteData() const
 
 bool FStaticMeshRenderData::HasNaniteFallbackMesh(EShaderPlatform ShaderPlatform) const
 {
-	return NaniteData->HasNaniteFallbackMesh(ShaderPlatform);
+#if WITH_EDITORONLY_DATA
+	checkf(NaniteData->HasValidNaniteData(), TEXT("Should only call HasNaniteFallbackMesh(...) if HasValidNaniteData() returns true."));
+
+	// fallback meshes are always available in editor
+	// so here we emulate the value for the requested platform
+	if (AreNaniteFallbackMeshesEnabledForPlatform(ShaderPlatform))
+	{
+		return true;
+	}
+
+	return NaniteBuildData->bForceGenerateNaniteFallbackMesh;
+#else
+	return NaniteData->HasNaniteFallbackMesh();
+#endif
 }
 
 #if WITH_EDITOR
@@ -4476,7 +4503,7 @@ void UStaticMesh::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
 	if (GetRenderData())
 	{
 		EstimatedCompressedSize = (int32)GetRenderData()->EstimatedCompressedSize;
-		EstimatedNaniteCompressedSize =  (int32)GetRenderData()->NaniteData->EstimatedNaniteTotalCompressedSize;
+		EstimatedNaniteCompressedSize =  (int32)GetRenderData()->NaniteBuildData->EstimatedNaniteTotalCompressedSize;
 	}
 #endif
 

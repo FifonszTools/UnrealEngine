@@ -33,6 +33,7 @@
 #include "Serialization/CompactBinaryWriter.h"
 #include "Serialization/LargeMemoryWriter.h"
 #include "Serialization/MemoryReader.h"
+#include "StaticMeshNaniteBuildData.h"
 #include "StaticMeshNaniteData.h"
 #include "StaticMeshNaniteDataCache.h"
 
@@ -758,6 +759,7 @@ static bool TryFetchNaniteMeshCacheRecord(
 	FStaticMeshLODResources& LOD0Resources,
 	FMeshDescription& LOD0MeshDescription,
 	FStaticMeshNaniteData& NaniteData,
+	FStaticMeshNaniteBuildData& NaniteBuildData,
 	FRayTracingFallbackBuildContext& RayTracingFallbackBuildContext)
 {
 	using namespace UE::DerivedData;
@@ -845,24 +847,12 @@ static bool TryFetchNaniteMeshCacheRecord(
 		}
 
 		NaniteData.Resources = MoveTemp(Resources);
-		NaniteData.EditorData.DDCKey = bStreamingDataInDDC ? FCacheKeyProxy(CacheKey) : FCacheKeyProxy();
-		NaniteData.EditorData.DDCRawHash = bStreamingDataInDDC ? StreamingRawHash : FIoHash();
+		NaniteBuildData.EditorData.DDCKey = bStreamingDataInDDC ? FCacheKeyProxy(CacheKey) : FCacheKeyProxy();
+		NaniteBuildData.EditorData.DDCRawHash = bStreamingDataInDDC ? StreamingRawHash : FIoHash();
 	}
 
 #if WITH_EDITORONLY_DATA
-	NaniteData.EstimatedNaniteTotalCompressedSize = BuildInfoObject["EstimatedTotalCompressedSize"].AsUInt64();
-	NaniteData.EstimatedNaniteStreamingCompressedSize = BuildInfoObject["EstimatedStreamingCompressedSize"].AsUInt64();
-
-	// Diagnostic byte breakdown POD blob; sizeof guard ignores pre-feature / layout-changed records.
-	const FMemoryView MeshDataStatsView = BuildInfoObject["MeshDataStats"].AsBinaryView();
-	if (MeshDataStatsView.GetSize() == sizeof(Nanite::FNaniteMeshDataStats))
-	{
-		FMemory::Memcpy(&NaniteData.NaniteMeshDataStats, MeshDataStatsView.GetData(), sizeof(Nanite::FNaniteMeshDataStats));
-	}
-	else
-	{
-		NaniteData.NaniteMeshDataStats = Nanite::FNaniteMeshDataStats();
-	}
+	NaniteBuildData.ReadBuildInfo(BuildInfoObject);
 #endif
 
 	// The bounds of the Nanite input mesh are computed during input preparation, which a record
@@ -900,6 +890,7 @@ static void PutNaniteMeshCacheRecord(
 	FStaticMeshNaniteBuildContext& Context,
 	const UE::DerivedData::FCacheKey& CacheKey,
 	FStaticMeshNaniteData& NaniteData,
+	FStaticMeshNaniteBuildData& NaniteBuildData,
 	bool bBuiltNaniteResources,
 	Nanite::IBuilderModule::FOutputMeshData* FallbackMeshData,
 	Nanite::IBuilderModule::FOutputMeshData* RayTracingFallbackMeshData,
@@ -945,8 +936,8 @@ static void PutNaniteMeshCacheRecord(
 			EstimatedStreamingCompressedSize = uint64(StreamingValue.GetData().GetCompressedSize() * DDCSizeToEstimateFactor);
 
 			NaniteResources.ResourceFlags |= NANITE_RESOURCE_FLAG_STREAMING_DATA_IN_DDC;
-			NaniteData.EditorData.DDCKey = FCacheKeyProxy(CacheKey);
-			NaniteData.EditorData.DDCRawHash = StreamingValue.GetRawHash();
+			NaniteBuildData.EditorData.DDCKey = FCacheKeyProxy(CacheKey);
+			NaniteBuildData.EditorData.DDCRawHash = StreamingValue.GetRawHash();
 		}
 
 		// NOTE: Serialized after the streaming flag and hashes are set, so a fetched record
@@ -959,8 +950,8 @@ static void PutNaniteMeshCacheRecord(
 	}
 
 #if WITH_EDITORONLY_DATA
-	NaniteData.EstimatedNaniteStreamingCompressedSize = EstimatedStreamingCompressedSize;
-	NaniteData.EstimatedNaniteTotalCompressedSize = EstimatedStreamingCompressedSize + EstimatedResourcesCompressedSize;
+	NaniteBuildData.EstimatedNaniteStreamingCompressedSize = EstimatedStreamingCompressedSize;
+	NaniteBuildData.EstimatedNaniteTotalCompressedSize = EstimatedStreamingCompressedSize + EstimatedResourcesCompressedSize;
 #endif
 
 	auto AddOutputMeshValue = [&RecordBuilder](const FValueId& ValueId, Nanite::IBuilderModule::FOutputMeshData& MeshData)
@@ -994,7 +985,7 @@ static void PutNaniteMeshCacheRecord(
 	BuildInfoWriter.AddInteger(ANSITEXTVIEW("EstimatedStreamingCompressedSize"), EstimatedStreamingCompressedSize);
 	// Diagnostic per-category byte breakdown as a raw POD blob; the read side uses a sizeof guard so
 	// pre-feature / layout-changed records report empty until rebuilt.
-	BuildInfoWriter.AddBinary(ANSITEXTVIEW("MeshDataStats"), FMemoryView(&NaniteData.NaniteMeshDataStats, sizeof(Nanite::FNaniteMeshDataStats)));
+	BuildInfoWriter.AddBinary(ANSITEXTVIEW("MeshDataStats"), FMemoryView(&NaniteBuildData.NaniteMeshDataStats, sizeof(Nanite::FNaniteMeshDataStats)));
 	BuildInfoWriter.EndObject();
 	RecordBuilder.AddValue(UE::StaticMesh::GetNaniteBuildInfoValueId(), FValue::Compress(BuildInfoWriter.Save().GetBuffer()));
 
@@ -1029,8 +1020,8 @@ static void PutNaniteMeshCacheRecord(
 	if (!bSavedToCache && (NaniteResources.ResourceFlags & NANITE_RESOURCE_FLAG_STREAMING_DATA_IN_DDC))
 	{
 		NaniteResources.ResourceFlags &= ~NANITE_RESOURCE_FLAG_STREAMING_DATA_IN_DDC;
-		NaniteData.EditorData.DDCKey = FCacheKeyProxy();
-		NaniteData.EditorData.DDCRawHash = FIoHash::Zero;
+		NaniteBuildData.EditorData.DDCKey = FCacheKeyProxy();
+		NaniteBuildData.EditorData.DDCRawHash = FIoHash::Zero;
 	}
 }
 
@@ -1039,6 +1030,7 @@ static bool BuildNanite(
 	FStaticMeshLODResources& LOD0Resources,
 	FMeshDescription& LOD0MeshDescription,
 	FStaticMeshNaniteData& NaniteData,
+	FStaticMeshNaniteBuildData& NaniteBuildData,
 	FRayTracingFallbackBuildContext& RayTracingFallbackBuildContext
 )
 {
@@ -1067,12 +1059,12 @@ static bool BuildNanite(
 	// (HasBuildFromDDCError) disables the probe so the rebuild genuinely re-puts fresh bytes.
 	UE::DerivedData::FCacheKey CacheKey;
 	const bool bUseCacheRecord = CVarNaniteMeshCacheRecord.GetValueOnAnyThread()
-		&& !NaniteData.EditorData.HasBuildFromDDCError()
+		&& !NaniteBuildData.EditorData.HasBuildFromDDCError()
 		&& UE::StaticMesh::TryMakeNaniteMeshCacheKey(Context.TargetPlatform, Context.StaticMesh, CacheKey);
 
 	if (bUseCacheRecord
 		&& TryFetchNaniteMeshCacheRecord(Context, CacheKey, bShouldBuildNaniteResources, bGenerateFallback, bGenerateRayTracingFallback,
-			LOD0Resources, LOD0MeshDescription, NaniteData, RayTracingFallbackBuildContext))
+			LOD0Resources, LOD0MeshDescription, NaniteData, NaniteBuildData, RayTracingFallbackBuildContext))
 	{
 		return true;
 	}
@@ -1116,7 +1108,7 @@ static bool BuildNanite(
 			Context.Settings,
 			&InputAssemblyData,
 			// Diagnostic byte breakdown, carried through the NaniteBuildInfo DDC value below.
-			&NaniteData.NaniteMeshDataStats);
+			&NaniteBuildData.NaniteMeshDataStats);
 	}
 	else
 	{
@@ -1180,7 +1172,7 @@ static bool BuildNanite(
 
 	if (bUseCacheRecord)
 	{
-		PutNaniteMeshCacheRecord(Context, CacheKey, NaniteData, bShouldBuildNaniteResources,
+		PutNaniteMeshCacheRecord(Context, CacheKey, NaniteData, NaniteBuildData, bShouldBuildNaniteResources,
 			bGenerateFallback ? &FallbackMeshData : nullptr,
 			bGenerateRayTracingFallback ? &RayTracingFallbackMeshData : nullptr,
 			LOD0Resources.SourceMeshBounds);
@@ -1338,6 +1330,7 @@ bool FStaticMeshBuilder::Build(FStaticMeshRenderData& StaticMeshRenderData, cons
 			StaticMeshRenderData.LODResources[0],
 			MeshDescriptions[0],
 			*StaticMeshRenderData.NaniteData,
+			*StaticMeshRenderData.NaniteBuildData,
 			RayTracingFallbackBuildContext);
 
 		if (bBuildSuccess)

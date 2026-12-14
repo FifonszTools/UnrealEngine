@@ -27,8 +27,10 @@
 #include "RenderUtils.h"
 #include "RHIShaderPlatform.h"
 #include "Serialization/ArchiveSavePackageDataBuffer.h"
+#include "Serialization/CompactBinaryWriter.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
+#include "StaticMeshNaniteBuildData.h"
 #include "StaticMeshNaniteData.h"
 #include "StaticMeshResources.h"
 #include "UObject/Package.h"
@@ -336,9 +338,10 @@ bool FNaniteResourcesStreamingManagerEditorInfoTest::RunTest(const FString& Para
 	{
 		FStaticMeshRenderData RenderData;
 		FStaticMeshNaniteData& NaniteData = *RenderData.NaniteData;
+		FStaticMeshNaniteEditorData& EditorData = RenderData.NaniteBuildData->EditorData;
 		FillTestResources(NaniteData.Resources);
-		NaniteData.EditorData.DDCKey = UE::DerivedData::FCacheKeyProxy(Key);
-		NaniteData.EditorData.DDCRawHash = RawHash;
+		EditorData.DDCKey = UE::DerivedData::FCacheKeyProxy(Key);
+		EditorData.DDCRawHash = RawHash;
 
 		RenderData.InitResources(GMaxRHIFeatureLevel, Owner);
 		FlushRenderingCommands();
@@ -364,8 +367,8 @@ bool FNaniteResourcesStreamingManagerEditorInfoTest::RunTest(const FString& Para
 
 		// The streaming manager keeps the cache state it got at InitResources, so a rebuild that changes it registers again.
 		const UE::DerivedData::FCacheKey RebuiltKey = MakeTestCacheKey();
-		NaniteData.EditorData.DDCKey = UE::DerivedData::FCacheKeyProxy(RebuiltKey);
-		NaniteData.EditorData.DDCRawHash = RebuiltKey.Hash;
+		EditorData.DDCKey = UE::DerivedData::FCacheKeyProxy(RebuiltKey);
+		EditorData.DDCRawHash = RebuiltKey.Hash;
 		RenderData.InitResources(GMaxRHIFeatureLevel, Owner);
 		FlushRenderingCommands();
 		const FEditorInfoSnapshot Reregistered = ReadEditorInfo(NaniteData.Resources.RuntimeResourceID);
@@ -493,6 +496,96 @@ bool FNaniteEditorDataRebuildFromCacheTest::RunTest(const FString& Parameters)
 		UTEST_FALSE(TEXT("The error can be cleared"), EditorData.HasBuildFromDDCError());
 		EditorData.SetHasBuildFromDDCError(true);
 		UTEST_TRUE(TEXT("The error can be set"), EditorData.HasBuildFromDDCError());
+	}
+
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStaticMeshNaniteBuildDataTest,
+	"System.Engine.Nanite.StaticMeshNaniteBuildData",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FStaticMeshNaniteBuildDataTest::RunTest(const FString& Parameters)
+{
+	using namespace UE::Private::NaniteResourcesTest;
+
+	Nanite::FNaniteMeshDataStats Stats;
+	Stats.Root.ClusterHeaders = 42;
+	Stats.Root.NumClusters = 5;
+	Stats.Streaming.NumPages = 3;
+	Stats.HierarchyBytes = 7;
+
+	// The build info of a Nanite cache record sets the estimates and the byte breakdown.
+	{
+		FCbWriter Writer;
+		Writer.BeginObject();
+		Writer.AddInteger(ANSITEXTVIEW("EstimatedTotalCompressedSize"), uint64(5000));
+		Writer.AddInteger(ANSITEXTVIEW("EstimatedStreamingCompressedSize"), uint64(3000));
+		Writer.AddBinary(ANSITEXTVIEW("MeshDataStats"), FMemoryView(&Stats, sizeof(Stats)));
+		Writer.EndObject();
+
+		FStaticMeshNaniteBuildData BuildData;
+		BuildData.ReadBuildInfo(Writer.Save().AsObject());
+		UTEST_EQUAL(TEXT("Total estimate"), BuildData.EstimatedNaniteTotalCompressedSize, uint64(5000));
+		UTEST_EQUAL(TEXT("Streaming estimate"), BuildData.EstimatedNaniteStreamingCompressedSize, uint64(3000));
+		UTEST_TRUE(TEXT("Byte breakdown"), FMemory::Memcmp(&BuildData.NaniteMeshDataStats, &Stats, sizeof(Stats)) == 0);
+	}
+
+	// A breakdown of another size (an older record or another layout) reads as empty, and missing fields read as 0.
+	{
+		FCbWriter Writer;
+		Writer.BeginObject();
+		Writer.AddBinary(ANSITEXTVIEW("MeshDataStats"), FMemoryView(&Stats, sizeof(Stats) - 1));
+		Writer.EndObject();
+
+		FStaticMeshNaniteBuildData BuildData;
+		BuildData.EstimatedNaniteTotalCompressedSize = 1;
+		BuildData.NaniteMeshDataStats = Stats;
+		BuildData.ReadBuildInfo(Writer.Save().AsObject());
+		UTEST_EQUAL(TEXT("A missing total estimate reads as 0"), BuildData.EstimatedNaniteTotalCompressedSize, uint64(0));
+		UTEST_TRUE(TEXT("A breakdown of another size reads as empty"), BuildData.NaniteMeshDataStats.IsEmpty());
+	}
+
+	// Resetting the Nanite data of the render data drops the build output with it, the cache error included.
+	{
+		FStaticMeshRenderData RenderData;
+		UTEST_TRUE(TEXT("The render data makes its Nanite build data"), RenderData.NaniteBuildData.IsValid());
+		FillTestResources(RenderData.NaniteData->Resources);
+		RenderData.NaniteData->bHasNaniteFallbackMesh = true;
+		RenderData.NaniteBuildData->EstimatedNaniteTotalCompressedSize = 5000;
+		RenderData.NaniteBuildData->EstimatedNaniteStreamingCompressedSize = 3000;
+		RenderData.NaniteBuildData->NaniteMeshDataStats = Stats;
+		RenderData.NaniteBuildData->bForceGenerateNaniteFallbackMesh = true;
+		RenderData.NaniteBuildData->EditorData.DDCRawHash = FIoHash::HashBuffer("Discarded", 9);
+		RenderData.NaniteBuildData->EditorData.SetHasBuildFromDDCError(true);
+
+		RenderData.ResetNaniteData();
+		UTEST_TRUE(TEXT("Nanite data after the reset"), RenderData.NaniteData.IsValid() && RenderData.NaniteBuildData.IsValid());
+		UTEST_FALSE(TEXT("The resources are empty"), RenderData.HasValidNaniteData());
+		UTEST_FALSE(TEXT("The fallback flag is reset"), RenderData.NaniteData->bHasNaniteFallbackMesh);
+		UTEST_EQUAL(TEXT("The total estimate is reset"), RenderData.NaniteBuildData->EstimatedNaniteTotalCompressedSize, uint64(0));
+		UTEST_EQUAL(TEXT("The streaming estimate is reset"), RenderData.NaniteBuildData->EstimatedNaniteStreamingCompressedSize, uint64(0));
+		UTEST_TRUE(TEXT("The byte breakdown is reset"), RenderData.NaniteBuildData->NaniteMeshDataStats.IsEmpty());
+		UTEST_FALSE(TEXT("The fallback setting is reset"), RenderData.NaniteBuildData->bForceGenerateNaniteFallbackMesh);
+		UTEST_TRUE(TEXT("The cache raw hash is reset"), RenderData.NaniteBuildData->EditorData.DDCRawHash.IsZero());
+		UTEST_FALSE(TEXT("The cache error is reset"), RenderData.NaniteBuildData->EditorData.HasBuildFromDDCError());
+	}
+
+	// The editor emulates the fallback mesh from the platform and the mesh's setting, not from the derived data's flag.
+	{
+		FStaticMeshRenderData RenderData;
+		FillTestResources(RenderData.NaniteData->Resources);
+		const EShaderPlatform Platform = GMaxRHIShaderPlatform;
+		const bool bPlatformHasFallbacks = AreNaniteFallbackMeshesEnabledForPlatform(Platform);
+
+		RenderData.NaniteData->bHasNaniteFallbackMesh = false;
+		RenderData.NaniteBuildData->bForceGenerateNaniteFallbackMesh = true;
+		UTEST_TRUE(TEXT("The fallback setting gives a fallback mesh"), RenderData.HasNaniteFallbackMesh(Platform));
+
+		RenderData.NaniteData->bHasNaniteFallbackMesh = true;
+		RenderData.NaniteBuildData->bForceGenerateNaniteFallbackMesh = false;
+		UTEST_EQUAL(TEXT("Without the setting, the platform decides"), RenderData.HasNaniteFallbackMesh(Platform), bPlatformHasFallbacks);
+		UTEST_TRUE(TEXT("The derived data keeps its own flag"), RenderData.NaniteData->HasNaniteFallbackMesh());
 	}
 
 	return true;

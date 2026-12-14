@@ -20,6 +20,7 @@
 #include "IStaticMeshEditor.h"
 #include "UnrealEngine.h"
 
+#include "StaticMeshNaniteBuildData.h"
 #include "StaticMeshNaniteData.h"
 #include "StaticMeshResources.h"
 #include "DistanceFieldVolumeData.h"
@@ -1027,7 +1028,7 @@ void FStaticMeshEditorViewportClient::DrawCanvas(FViewport& InViewport, FSceneVi
 		TextItems.Emplace(
 			FText::Format(NSLOCTEXT("UnrealEd", "EstimatedCompressedSize", "Estimated Compressed Disk Size: {0} MB ({1} MB Nanite)"),
 			FText::AsNumber(StaticMesh->GetRenderData()->EstimatedCompressedSize / 1048576.0f, &NumberOptions),
-			FText::AsNumber(StaticMesh->GetRenderData()->NaniteData->EstimatedNaniteTotalCompressedSize / 1048576.0f, &NumberOptions)));
+			FText::AsNumber(StaticMesh->GetRenderData()->NaniteBuildData->EstimatedNaniteTotalCompressedSize / 1048576.0f, &NumberOptions)));
 	}
 
 	if (StaticMeshComponent && StaticMeshComponent->SectionIndexPreview != INDEX_NONE)

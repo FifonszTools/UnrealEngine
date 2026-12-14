@@ -18,6 +18,7 @@
 #include "StaticMeshAttributes.h"
 #include "StaticMeshCompiler.h"
 #include "StaticMeshDescription.h"
+#include "StaticMeshNaniteBuildData.h"
 #include "StaticMeshNaniteData.h"
 #include "StaticMeshNaniteDataCache.h"
 #include "StaticMeshResources.h"
@@ -126,7 +127,7 @@ UStaticMesh* CreateTestGridStaticMesh(int32 NumQuadsPerSide)
  */
 FIoHash TestStreamingCacheIdentity(FAutomationTestBase& Test, const TCHAR* What, const FStaticMeshRenderData& RenderData, const UE::DerivedData::FCacheKey& NaniteMeshKey)
 {
-	const FStaticMeshNaniteEditorData& EditorData = RenderData.NaniteData->EditorData;
+	const FStaticMeshNaniteEditorData& EditorData = RenderData.NaniteBuildData->EditorData;
 	const UE::DerivedData::FCacheKey& Key = *EditorData.DDCKey.AsCacheKey();
 	if (RenderData.NaniteData->Resources.ResourceFlags & NANITE_RESOURCE_FLAG_STREAMING_DATA_IN_DDC)
 	{

@@ -254,6 +254,23 @@ public:
 	 */
 	TUniquePtr<class FStaticMeshNaniteData> NaniteData;
 
+#if WITH_EDITORONLY_DATA
+	/**
+	 * Editor-only build output of the Nanite data (cache state of the streaming pages, size estimates, byte
+	 * breakdown, fallback setting). Always allocated alongside NaniteData, and replaced with it when a cached
+	 * record is discarded. Include StaticMeshNaniteBuildData.h for the full type.
+	 */
+	TUniquePtr<class FStaticMeshNaniteBuildData> NaniteBuildData;
+#endif
+
+#if WITH_EDITOR
+	/**
+	 * Replaces NaniteData and NaniteBuildData with empty ones, the state a fresh build starts from, so nothing of a
+	 * discarded cache record survives. References into the old ones go stale.
+	 */
+	UE_API void ResetNaniteData();
+#endif
+
 	/** Convenience access to the Nanite resource data within NaniteData. */
 	UE_API Nanite::FResources* GetNaniteResources();
 	UE_API const Nanite::FResources* GetNaniteResources() const;

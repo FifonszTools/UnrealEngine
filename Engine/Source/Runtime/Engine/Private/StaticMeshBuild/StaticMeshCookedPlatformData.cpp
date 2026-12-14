@@ -18,6 +18,7 @@
 #include "Rendering/NaniteResources.h"
 #include "RenderingThread.h"
 #include "StaticMeshBuild/StaticMeshDerivedDataKey.h"
+#include "StaticMeshNaniteBuildData.h"
 #include "StaticMeshNaniteData.h"
 #include "StaticMeshResources.h"
 #include "UObject/Package.h"
@@ -125,8 +126,7 @@ bool FStaticMeshBuildEvents::IsCachedCookedPlatformDataLoaded(const ITargetPlatf
 	FStaticMeshRenderData& PlatformRenderData = GetPlatformStaticMeshRenderData(TargetPlatform);
 
 	bool bFailed = false;
-	FStaticMeshNaniteData& PlatformNaniteData = *PlatformRenderData.NaniteData;
-	if (!PlatformNaniteData.EditorData.RebuildBulkDataFromCacheAsync(PlatformNaniteData.Resources, &Mesh, bFailed))
+	if (!PlatformRenderData.NaniteBuildData->EditorData.RebuildBulkDataFromCacheAsync(PlatformRenderData.NaniteData->Resources, &Mesh, bFailed))
 	{
 		return false;
 	}
@@ -153,9 +153,9 @@ bool FStaticMeshBuildEvents::IsCachedCookedPlatformDataLoaded(const ITargetPlatf
 		new (&PlatformRenderData) FStaticMeshRenderData();
 
 		PlatformRenderData.CopyCacheRetryData(CopyData);
-		if (PlatformRenderData.NaniteData.IsValid())
+		if (PlatformRenderData.NaniteBuildData.IsValid())
 		{
-			PlatformRenderData.NaniteData->EditorData.SetHasBuildFromDDCError(true);
+			PlatformRenderData.NaniteBuildData->EditorData.SetHasBuildFromDDCError(true);
 		}
 		UE::StaticMesh::CacheRenderData(PlatformRenderData, TargetPlatform, &Mesh, TargetPlatform->GetStaticMeshLODSettings());
 		return false;

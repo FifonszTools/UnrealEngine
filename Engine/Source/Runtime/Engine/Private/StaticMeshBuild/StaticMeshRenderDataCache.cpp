@@ -16,6 +16,7 @@
 #include "Serialization/MemoryReader.h"
 #include "StaticMeshDescription.h"
 #include "StaticMeshLODGroup.h"
+#include "StaticMeshNaniteBuildData.h"
 #include "StaticMeshNaniteData.h"
 #include "StaticMeshResources.h"
 #include "Streaming/UVChannelDensity.h"
@@ -289,7 +290,7 @@ bool UE::StaticMesh::Private::CacheRenderDataBuild(FStaticMeshRenderData& Render
 		FSharedBuffer NaniteBuildInfoBuffer;
 		FIoHash NaniteStreamingDataHash;
 
-		bool bTryLoadingFromDDC = !RenderData.NaniteData->EditorData.HasBuildFromDDCError();
+		bool bTryLoadingFromDDC = !RenderData.NaniteBuildData->EditorData.HasBuildFromDDCError();
 		if (bTryLoadingFromDDC)
 		{
 			TRACE_CPUPROFILER_EVENT_SCOPE(GetDDC);
@@ -386,8 +387,9 @@ bool UE::StaticMesh::Private::CacheRenderDataBuild(FStaticMeshRenderData& Render
 				RenderData.RayTracingProxy = nullptr;
 			}
 			// Replaces the object the NaniteResources reference was bound to; the rebuild path
-			// below must use NaniteData->Resources rather than that now-stale reference.
-			RenderData.NaniteData = MakeUnique<FStaticMeshNaniteData>();
+			// below must use NaniteData->Resources rather than that now-stale reference. The build
+			// output goes with it, so the discarded record's estimates and cache state do not survive.
+			RenderData.ResetNaniteData();
 		};
 		bool bDiscardedEmptyLOD0 = false;
 		if (!MeshDataBuffer.IsNull() && bNaniteRecordComplete)
@@ -400,31 +402,18 @@ bool UE::StaticMesh::Private::CacheRenderDataBuild(FStaticMeshRenderData& Render
 				FMemoryReaderView ResourcesAr(NaniteResourcesBuffer.GetView(), /*bIsPersistent=*/ true);
 				Nanite::SerializeResources(ResourcesAr, NaniteResources, Owner, /*bCooked=*/ false);
 
-				const FCbObject NaniteBuildInfoObject(NaniteBuildInfoBuffer);
-				RenderData.NaniteData->EstimatedNaniteTotalCompressedSize = NaniteBuildInfoObject["EstimatedTotalCompressedSize"].AsUInt64();
-				RenderData.NaniteData->EstimatedNaniteStreamingCompressedSize = NaniteBuildInfoObject["EstimatedStreamingCompressedSize"].AsUInt64();
-
-				// Diagnostic byte breakdown POD blob; sizeof guard ignores pre-feature / layout-changed records.
-				const FMemoryView MeshDataStatsView = NaniteBuildInfoObject["MeshDataStats"].AsBinaryView();
-				if (MeshDataStatsView.GetSize() == sizeof(Nanite::FNaniteMeshDataStats))
-				{
-					FMemory::Memcpy(&RenderData.NaniteData->NaniteMeshDataStats, MeshDataStatsView.GetData(), sizeof(Nanite::FNaniteMeshDataStats));
-				}
-				else
-				{
-					RenderData.NaniteData->NaniteMeshDataStats = Nanite::FNaniteMeshDataStats();
-				}
+				RenderData.NaniteBuildData->ReadBuildInfo(FCbObject(NaniteBuildInfoBuffer));
 			}
 
 			// Reconstruct EstimatedCompressedSize
 			// It is not serialized as it is not known before the serialized data has been compressed and we don't want to compress twice.
-			RenderData.EstimatedCompressedSize = EstimatedMeshDataCompressedSize + RenderData.NaniteData->EstimatedNaniteStreamingCompressedSize;
+			RenderData.EstimatedCompressedSize = EstimatedMeshDataCompressedSize + RenderData.NaniteBuildData->EstimatedNaniteStreamingCompressedSize;
 
 			check(NaniteResources.StreamablePages.GetBulkDataSize() == 0);
 			if (NaniteResources.ResourceFlags & NANITE_RESOURCE_FLAG_STREAMING_DATA_IN_DDC)
 			{
-				RenderData.NaniteData->EditorData.DDCKey = FCacheKeyProxy(NaniteMeshKey);
-				RenderData.NaniteData->EditorData.DDCRawHash = NaniteStreamingDataHash;
+				RenderData.NaniteBuildData->EditorData.DDCKey = FCacheKeyProxy(NaniteMeshKey);
+				RenderData.NaniteBuildData->EditorData.DDCRawHash = NaniteStreamingDataHash;
 			}
 
 			// Load the non-inlined LODs' render buffers. In per-LOD framing each lives in its own
@@ -771,7 +760,7 @@ bool UE::StaticMesh::Private::CacheRenderDataBuild(FStaticMeshRenderData& Render
 
 				if (bSavedToDDC)
 				{
-					RenderData.NaniteData->EditorData.SetHasBuildFromDDCError(false);
+					RenderData.NaniteBuildData->EditorData.SetHasBuildFromDDCError(false);
 
 					// Streaming pages were committed to the NaniteMesh record by the builder;
 					// outside of cooks, drop them from memory now that they can be streamed.
@@ -802,7 +791,7 @@ bool UE::StaticMesh::Private::CacheRenderDataBuild(FStaticMeshRenderData& Render
 					}
 				}
 
-				RenderData.EstimatedCompressedSize = EstimatedMeshDataCompressedSize + RenderData.NaniteData->EstimatedNaniteStreamingCompressedSize;
+				RenderData.EstimatedCompressedSize = EstimatedMeshDataCompressedSize + RenderData.NaniteBuildData->EstimatedNaniteStreamingCompressedSize;
 			}
 
 			double T1 = FPlatformTime::Seconds();

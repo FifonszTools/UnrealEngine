@@ -34,6 +34,7 @@
 #include "Rendering/SkeletalMeshLODRenderData.h"
 #include "Rendering/SkeletalMeshRenderData.h"
 #include "SkinnedAssetCompiler.h"
+#include "StaticMeshNaniteBuildData.h"
 #include "StaticMeshNaniteData.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
@@ -1000,10 +1001,10 @@ namespace UE::NaniteDisplacedMesh::Private::DumpMeshStats
 			}
 
 #if WITH_EDITORONLY_DATA
-			if (RenderData->NaniteData.IsValid() && RenderData->HasValidNaniteData())
+			if (RenderData->NaniteBuildData.IsValid() && RenderData->HasValidNaniteData())
 			{
-				Out.ByteStats       = RenderData->NaniteData->NaniteMeshDataStats;
-				Out.bStatsPopulated = !RenderData->NaniteData->NaniteMeshDataStats.IsEmpty();
+				Out.ByteStats       = RenderData->NaniteBuildData->NaniteMeshDataStats;
+				Out.bStatsPopulated = !RenderData->NaniteBuildData->NaniteMeshDataStats.IsEmpty();
 			}
 #endif
 
