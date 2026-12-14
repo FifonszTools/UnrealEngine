@@ -436,6 +436,66 @@ namespace AssetCollectionTest
 				&& EmptyView->GetReferencersFor(PairedId).Num() == 0,
 			TEXT("the empty view answered something"));
 	}
+
+	static void RunChunkIdPackageIdTest(FTestResult& Result)
+	{
+		UE_LOGF(LogAssetCollectionTest, Display, "--- Test: package ids from chunk ids when no header is readable ---");
+
+		FAssetCollection Collection;
+		constexpr uint64 PackageIdValue = 0x0007410F'1567FADCULL;
+
+		TSharedPtr<FIoStoreAssetInfo> Package = MakeShared<FIoStoreAssetInfo>();
+		Package->ChunkId = MakeChunkId(PackageIdValue);
+		Package->ContainerName = TEXT("pakchunk100-WindowsClient.utoc");
+
+		TSharedPtr<FIoStoreAssetInfo> Other = MakeShared<FIoStoreAssetInfo>();
+		Other->ChunkId = CreateIoChunkId(PackageIdValue, 0, EIoChunkType::BulkData);
+		Other->ContainerName = Package->ContainerName;
+
+		TMap<FIoChunkId, TSharedPtr<FIoStoreAssetInfo>> ChunkMap;
+		ChunkMap.Add(Package->ChunkId, Package);
+		ChunkMap.Add(Other->ChunkId, Other);
+		TArray<TSharedPtr<FIoStoreAssetInfo>> Assets = { Package, Other };
+		Collection.RegisterContainerAssets(Package->ContainerName, MoveTemp(Assets), ChunkMap);
+
+		const int32 Assigned = Collection.AssignPackageIdsFromChunkIds(ChunkMap);
+		Collection.Canonicalize();
+
+		Result.Report(TEXT("Package-data chunk gets the package id from its chunk id"),
+			Assigned == 1 && Package->PackageId == MakePackageId(PackageIdValue),
+			FString::Printf(TEXT("assigned %d, package id %llu"), Assigned, Package->PackageId.Value()));
+		Result.Report(TEXT("Other chunk types are left without a package id"),
+			!Other->PackageId.IsValid(), TEXT("a non package-data chunk was given a package id"));
+		Result.Report(TEXT("The package id resolves to its asset"),
+			FindCanonicalAsset(Collection, PackageIdValue) == Package, TEXT("lookup by package id missed"));
+
+		// A header-backed twin in a later-sorting container must still win the canonical collapse.
+		TSharedPtr<FIoStoreAssetInfo> Backed = MakeAsset(PackageIdValue, TEXT("pakchunk100-WindowsClient.uondemandtoc"), 10, 10);
+		Backed->HardDependencies.Add(FAssetDependency(MakePackageId(1), false));
+		TSharedPtr<FIoStoreAssetInfo> Headerless = MakeShared<FIoStoreAssetInfo>();
+		Headerless->ChunkId = Backed->ChunkId;
+		Headerless->ContainerName = TEXT("pakchunk100-WindowsClient.utoc");
+		TSharedPtr<FIoStoreAssetInfo> Optional = MakeShared<FIoStoreAssetInfo>();
+		Optional->ChunkId = CreateIoChunkId(PackageIdValue, 1, EIoChunkType::ExportBundleData);
+		Optional->ContainerName = Headerless->ContainerName;
+
+		FAssetCollection TwinCollection;
+		RegisterContainer(TwinCollection, Backed->ContainerName, { Backed });
+		TMap<FIoChunkId, TSharedPtr<FIoStoreAssetInfo>> TwinMap;
+		TwinMap.Add(Headerless->ChunkId, Headerless);
+		TwinMap.Add(Optional->ChunkId, Optional);
+		TArray<TSharedPtr<FIoStoreAssetInfo>> TwinAssets = { Headerless, Optional };
+		TwinCollection.RegisterContainerAssets(Headerless->ContainerName, MoveTemp(TwinAssets), TwinMap);
+		TwinCollection.AssignPackageIdsFromChunkIds(TwinMap);
+		TwinCollection.Canonicalize();
+
+		Result.Report(TEXT("A header-backed twin wins over a chunk-id-derived entry"),
+			FindCanonicalAsset(TwinCollection, PackageIdValue) == Backed, TEXT("the headerless entry replaced the one with dependencies"));
+		Result.Report(TEXT("An optional segment is not given the package id"),
+			!Optional->PackageId.IsValid(), TEXT("an optional segment was treated as the package"));
+		Result.Report(TEXT("A derived package id also sets the package name"),
+			Package->PackageName == LexToString(MakePackageId(PackageIdValue)), TEXT("package name left empty"));
+	}
 } // namespace AssetCollectionTest
 
 bool RunTestAssetCollectionUnit()
@@ -452,6 +512,7 @@ bool RunTestAssetCollectionUnit()
 	AssetCollectionTest::RunVariantResolveTest(Result);
 	AssetCollectionTest::RunReferencerDedupeTest(Result);
 	AssetCollectionTest::RunLoadedViewTest(Result);
+	AssetCollectionTest::RunChunkIdPackageIdTest(Result);
 
 	UE_LOGF(LogAssetCollectionTest, Display, "========================================");
 	UE_LOGF(LogAssetCollectionTest, Display, "Summary: %d passed, %d failed", Result.NumPassed, Result.NumFailed);

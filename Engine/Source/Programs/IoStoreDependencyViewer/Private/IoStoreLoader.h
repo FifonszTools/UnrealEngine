@@ -30,6 +30,8 @@ struct FIoStoreAssetInfo
 {
 	FIoChunkId ChunkId;
 	FPackageId PackageId;
+	// PackageId was derived from the chunk id, not read from a container header; it carries no dependency data.
+	bool bPackageIdFromChunkId = false;
 	FString FileName;
 	FString PackageName;
 	FString ContainerName;

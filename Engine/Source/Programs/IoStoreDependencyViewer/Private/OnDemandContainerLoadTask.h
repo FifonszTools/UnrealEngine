@@ -207,6 +207,7 @@ bool FOnDemandContainerLoadTask::LoadFromView(
 	else
 	{
 		UE_LOGF(LogIoStoreDependencyViewer, Warning, "    %ls: No container header data available. Dependency data will be missing.", *ContainerName);
+		Assets.AssignPackageIdsFromChunkIds(LocalChunkMap);
 	}
 
 	// ResolveTagSets clears PendingTagSets, so anything left means it never ran -- covers

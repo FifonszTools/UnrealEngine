@@ -262,6 +262,37 @@ void FAssetCollection::ProcessContainerHeader(
 	}
 }
 
+int32 FAssetCollection::AssignPackageIdsFromChunkIds(const TMap<FIoChunkId, TSharedPtr<FIoStoreAssetInfo>>& LocalChunkMap, bool bRegisterLookup)
+{
+	FScopeLock Lock(&DataLock);
+	int32 NumAssigned = 0;
+	for (const TPair<FIoChunkId, TSharedPtr<FIoStoreAssetInfo>>& Pair : LocalChunkMap)
+	{
+		if (Pair.Key.GetChunkType() != EIoChunkType::ExportBundleData || !Pair.Value.IsValid() || Pair.Value->PackageId.IsValid())
+		{
+			continue;
+		}
+		uint64 PackageIdValue = 0;
+		FMemory::Memcpy(&PackageIdValue, Pair.Key.GetData(), sizeof(PackageIdValue));
+		const FPackageId PackageId = FPackageId::FromValue(PackageIdValue);
+		// Optional segments share the package id prefix but are not the package itself.
+		if (Pair.Key != CreatePackageDataChunkId(PackageId))
+		{
+			continue;
+		}
+		Pair.Value->PackageId = PackageId;
+		Pair.Value->bPackageIdFromChunkId = true;
+		const FString PackageIdString = LexToString(PackageId);
+		Pair.Value->PackageName = PackageIdString;
+		if (bRegisterLookup && !PackageIdToAsset.Contains(PackageId))
+		{
+			PackageIdToAsset.Add(PackageId, Pair.Value);
+		}
+		++NumAssigned;
+	}
+	return NumAssigned;
+}
+
 void FAssetCollection::Canonicalize()
 {
 	// Mutating methods take DataLock (class contract). This one rebuilds ChunkIdToAsset and
@@ -299,8 +330,9 @@ void FAssetCollection::Canonicalize()
 	{
 		if (!A.IsValid()) return false;
 		if (!B.IsValid()) return true;
-		const bool AHasPkg = A->PackageId.IsValid();
-		const bool BHasPkg = B->PackageId.IsValid();
+		// A chunk-id-derived id sorts with the invalid ones so a header-backed twin always wins the collapse.
+		const bool AHasPkg = A->PackageId.IsValid() && !A->bPackageIdFromChunkId;
+		const bool BHasPkg = B->PackageId.IsValid() && !B->bPackageIdFromChunkId;
 		if (AHasPkg != BHasPkg) return !AHasPkg;
 		if (A->ContainerName != B->ContainerName) return A->ContainerName < B->ContainerName;
 		return A->ChunkId < B->ChunkId;

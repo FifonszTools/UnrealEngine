@@ -49,6 +49,72 @@ namespace
 		TEXT("+CryptoJsonSearchPath=<path_template>\n")
 		TEXT("See README.md (Encrypted containers) for details.");
 
+	// Lists a keyless encrypted container's chunks from the TOC, whose chunk ids and sizes are not
+	// encrypted (names and the container header are). Package ids come from the chunk ids.
+	void RegisterKeylessContainer(FAssetCollection& Assets, const FString& ContainerPath, const FString& DisplayName)
+	{
+		FIoStoreTocResource Toc;
+		const FIoStatus Status = FIoStoreTocResource::Read(*(ContainerPath + TEXT(".utoc")), EIoStoreTocReadOptions::Default, Toc);
+		if (!Status.IsOk())
+		{
+			UE_LOGF(LogIoStoreDependencyViewer, Log, "%ls - cannot list chunks without the key: %ls", *DisplayName, *Status.ToString());
+			return;
+		}
+
+		if (Toc.ChunkIds.IsEmpty() && !Toc.EncryptedChunkIds.IsEmpty())
+		{
+			UE_LOGF(LogIoStoreDependencyViewer, Display, "%ls - chunk ids are encrypted in this TOC, nothing to list without the key", *DisplayName);
+			return;
+		}
+
+		const int32 NumChunks = FMath::Min(Toc.ChunkIds.Num(), Toc.ChunkOffsetLengths.Num());
+		const uint64 BlockSize = Toc.Header.CompressionBlockSize;
+		const uint64 PartitionSize = Toc.Header.PartitionSize;
+
+		TArray<TSharedPtr<FIoStoreAssetInfo>> LocalAssets;
+		TMap<FIoChunkId, TSharedPtr<FIoStoreAssetInfo>> LocalChunkMap;
+		LocalAssets.Reserve(NumChunks);
+		LocalChunkMap.Reserve(NumChunks);
+		for (int32 Index = 0; Index < NumChunks; ++Index)
+		{
+			TSharedPtr<FIoStoreAssetInfo> Asset = MakeShared<FIoStoreAssetInfo>();
+			Asset->ChunkId = Toc.ChunkIds[Index];
+			Asset->ContainerName = DisplayName;
+			const uint64 Offset = Toc.ChunkOffsetLengths[Index].GetOffset();
+			Asset->Size = Toc.ChunkOffsetLengths[Index].GetLength();
+			Asset->FileName = FString::Printf(TEXT("Chunk_%s"), *LexToString(Asset->ChunkId));
+
+			if (BlockSize > 0 && Asset->Size > 0)
+			{
+				const uint64 FirstBlock = Offset / BlockSize;
+				const uint64 LastBlock = (Offset + Asset->Size - 1) / BlockSize;
+				if (LastBlock < static_cast<uint64>(Toc.CompressionBlocks.Num()))
+				{
+					for (uint64 Block = FirstBlock; Block <= LastBlock; ++Block)
+					{
+						const FIoStoreTocCompressedBlockEntry& Entry = Toc.CompressionBlocks[static_cast<int32>(Block)];
+						Asset->CompressedSize += Entry.GetCompressedSize();
+						Asset->bIsCompressed |= Entry.GetCompressionMethodIndex() != 0;
+					}
+					if (PartitionSize > 0)
+					{
+						Asset->PartitionIndex = static_cast<int32>(Toc.CompressionBlocks[static_cast<int32>(FirstBlock)].GetOffset() / PartitionSize);
+					}
+				}
+			}
+
+			LocalAssets.Add(Asset);
+			LocalChunkMap.Add(Asset->ChunkId, Asset);
+		}
+
+		// Before publishing so concurrent readers never see PackageId change under them; Canonicalize fills the
+		// package id lookup once every container is registered.
+		const int32 NumPackages = Assets.AssignPackageIdsFromChunkIds(LocalChunkMap, /*bRegisterLookup=*/false);
+		Assets.RegisterContainerAssets(DisplayName, MoveTemp(LocalAssets), LocalChunkMap);
+		UE_LOGF(LogIoStoreDependencyViewer, Display, "%ls - listed %d chunks, %d package ids, names redacted without the key",
+			*DisplayName, LocalChunkMap.Num(), NumPackages);
+	}
+
 	// Reads only FIoStoreTocHeader off the front of a .utoc.
 	//
 	// FIoStoreTocResource::Read rejects an out-of-range version itself, as EIoErrorCode::CorruptToc
@@ -317,6 +383,8 @@ bool FContainerLoadTask::Run(
 			{
 				OutWarningMessage = DecryptionKeyWarning;
 				UE_LOGF(LogIoStoreDependencyViewer, Warning, "%ls - %ls", *ContainerName, *OutWarningMessage);
+				// Chunk ids and sizes are not encrypted; only names and the container header are.
+				RegisterKeylessContainer(Assets, ContainerPath, DisplayContainerName);
 			}
 			else
 			{

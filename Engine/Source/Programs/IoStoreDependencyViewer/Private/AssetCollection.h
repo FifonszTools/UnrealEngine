@@ -69,6 +69,13 @@ public:
 		const TSharedPtr<FIoContainerMetaReader>& MetaReader);
 
 	/**
+	 * For a container with no readable header: set PackageId on every package-data chunk from the
+	 * chunk id (its first 8 bytes are the FPackageId) and register it in PackageIdToAsset. Names
+	 * and dependencies stay unavailable. Returns the number of assets assigned.
+	 */
+	int32 AssignPackageIdsFromChunkIds(const TMap<FIoChunkId, TSharedPtr<FIoStoreAssetInfo>>& LocalChunkMap, bool bRegisterLookup = true);
+
+	/**
 	 * Rebuild PackageIdToAsset deterministically. Container load tasks complete
 	 * in non-deterministic order so the natural last-writer-wins .Add inside
 	 * ProcessContainerHeader yields a different winner across runs. Sort by
