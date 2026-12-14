@@ -69,6 +69,12 @@ static const FAutoConsoleVariableRef CVarDeferInputConfigCacheUntilCommit(
 	bDeferInputConfigCacheUntilCommit,
 	TEXT("If true (default), ActiveInputConfig is only assigned after ApplyUIInputConfig's PC/ViewportWidget/GameViewportClient null checks all pass, so a failed commit (e.g. during world travel teardown when the PC has already been destroyed) does not poison the cache and short-circuit the next genuine commit via the NewConfig == ActiveInputConfig early-out. Set to false to restore the legacy behavior of writing the cache before the null checks."));
 
+static bool bCenterCursorWithoutInteraction = true;
+static const FAutoConsoleVariableRef CVarCenterCursorWithoutInteraction(
+	TEXT("CommonUI.CenterCursorWithoutInteraction"),
+	bCenterCursorWithoutInteraction,
+	TEXT("Center the cursor via UCommonInputSubsystem::SetCursorPosition (non-recorded teleport) instead of SlateUser->SetCursorPosition."));
+
 //////////////////////////////////////////////////////////////////////////
 
 static bool bTraceInputConfig = false;
@@ -2406,7 +2412,15 @@ void UCommonUIActionRouterBase::ApplyUIInputConfig(const FUIInputConfig& NewConf
 							{
 								FGeometry PlayerViewGeometry = GameLayerManager->GetPlayerWidgetHostGeometry(&LocalPlayer);
 								const FVector2f AbsoluteViewCenter = PlayerViewGeometry.GetAbsolutePositionAtCoordinates(FVector2f(0.5f, 0.5f));
-								SlateUser->SetCursorPosition(AbsoluteViewCenter);
+								if (bCenterCursorWithoutInteraction)
+								{
+									// Route through CommonInputSubsystem to prevent the OS WM_MOUSEMOVE echo from registering as user input (UE-355615, FORT-1214881).
+									GetInputSubsystem().SetCursorPosition(AbsoluteViewCenter, /*bForce=*/false, /*bIsRecordedInteraction=*/false, /*bTeleported=*/true);
+								}
+								else
+								{
+									SlateUser->SetCursorPosition(AbsoluteViewCenter);
+								}
 
 								UE_LOGF(LogUIActionRouter, Verbose, "Moving the cursor to the viewport center.");
 							}
