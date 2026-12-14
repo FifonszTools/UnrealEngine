@@ -68,19 +68,21 @@ protected:
 
 	/**
 	 * Optional height modifier ratio applied to the target height, if available, to adjust the final location to look at.
+	 * Applies only when UMassLookAtTargetTrait::bShouldUseCapsuleComponentToSetTargetOffset is true and a capsule component is present.
 	 * Value of 0 represents the base location and a value of 1 the base location with the full target height offset.
 	 * TargetHeightRatio is applied before FixedOffsetFromTargetHeight
 	 * @see FixedOffsetFromTargetHeight
 	 */
-	UPROPERTY(EditAnywhere, config, Category = LookAt, meta = (EditCondition = bShouldUseCapsuleComponentToSetTargetOffset))
+	UPROPERTY(EditAnywhere, config, Category = LookAt)
 	double TargetHeightRatio = 1.0;
 
 	/**
 	 * Optional fixed offset (in cm) added to the target height, if available, to adjust the final location to look at.
+	 * Applies only when UMassLookAtTargetTrait::bShouldUseCapsuleComponentToSetTargetOffset is true and a capsule component is present.
 	 * Negative value should be used to lower the target.
 	 * TargetHeightRatio is applied before FixedOffsetFromTargetHeight
 	 * @see TargetHeightRatio
 	 */
-	UPROPERTY(EditAnywhere, config, Category = LookAt, meta = (EditCondition = bShouldUseCapsuleComponentToSetTargetOffset))
+	UPROPERTY(EditAnywhere, config, Category = LookAt)
 	double FixedOffsetFromTargetHeight = 0;
 };
