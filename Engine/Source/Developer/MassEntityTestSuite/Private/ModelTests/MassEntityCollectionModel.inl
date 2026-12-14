@@ -850,15 +850,18 @@ struct FEntityCollectionModel
 		for (int32 HandleIndex = 0; HandleIndex < Collection.Handles.Num(); ++HandleIndex)
 		{
 			const FMassEntityHandle Handle = Collection.Handles[HandleIndex];
-			if (const int32* ArchetypeIndex = LiveEntities.Find(Handle))
+			if (const int32* FoundArchetypeIndex = LiveEntities.Find(Handle))
 			{
+				const int32 ArchetypeIndex = *FoundArchetypeIndex;
+				checkf(ArchetypeIndex >= 0 && ArchetypeIndex < NumArchetypes, TEXT("Live entity maps to archetype index %d, outside [0, %d)")
+					, ArchetypeIndex, NumArchetypes);
 				Info.bOnlyLastHandleIsLive = Info.NumLiveHandles == 0 && HandleIndex > 0 && HandleIndex == Collection.Handles.Num() - 1;
 				++Info.NumLiveHandles;
-				Info.bReturnsToArchetype |= *ArchetypeIndex != PreviousArchetypeIndex && HandlesOfArchetypes[*ArchetypeIndex].Num() > 0;
-				Info.bStaysInArchetype |= *ArchetypeIndex == PreviousArchetypeIndex;
-				Info.bNamesEntityTwice |= HandlesOfArchetypes[*ArchetypeIndex].Contains(Handle);
-				HandlesOfArchetypes[*ArchetypeIndex].Add(Handle);
-				PreviousArchetypeIndex = *ArchetypeIndex;
+				Info.bReturnsToArchetype |= ArchetypeIndex != PreviousArchetypeIndex && HandlesOfArchetypes[ArchetypeIndex].Num() > 0;
+				Info.bStaysInArchetype |= ArchetypeIndex == PreviousArchetypeIndex;
+				Info.bNamesEntityTwice |= HandlesOfArchetypes[ArchetypeIndex].Contains(Handle);
+				HandlesOfArchetypes[ArchetypeIndex].Add(Handle);
+				PreviousArchetypeIndex = ArchetypeIndex;
 			}
 		}
 
