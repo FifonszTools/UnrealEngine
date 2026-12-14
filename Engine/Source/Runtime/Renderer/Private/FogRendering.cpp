@@ -115,7 +115,7 @@ static FTextureRHIRef IsSkyLightCaptureAffectsHeightFogTextureEnabled(const FVie
 		return nullptr;
 	}
 
-	const FExponentialHeightFogSceneInfo* HFog = Scene->GetExtension<FHeightFogSceneExtension>().GetPrimary();
+	const FHeightFogRenderData* HFog = Scene->GetExtension<FHeightFogSceneExtension>().GetPrimary();
 	const bool bSkyLightAffectsHeightFog = HFog
 		&& View.Family->EngineShowFlags.As<FLightingShowFlags>().SkyLighting
 		&& SupportsSkyLightCaptureAffectsHeightFogInScattering(View.GetShaderPlatform())
@@ -147,7 +147,7 @@ void SetupFogUniformParameters(FRDGBuilder& GraphBuilder, const FViewInfo& View,
 		FTextureRHIRef SkyLightTextureResource = IsSkyLightCaptureAffectsHeightFogTextureEnabled(View);
 		if (Scene && SkyLightTextureResource != nullptr)
 		{
-			const FExponentialHeightFogSceneInfo& HFog = *HeightFogExtension->GetPrimary();
+			const FHeightFogRenderData& HFog = *HeightFogExtension->GetPrimary();
 
 			OutParameters.SkyLightCaptureAffectsHeightFogStrength = HFog.SkyLightCaptureAffectsHeightFogStrength;
 			OutParameters.SkyLightCaptureAffectsHeightFogRoughness = HFog.SkyLightCaptureAffectsHeightFogRoughness;
@@ -224,7 +224,7 @@ void SetupFogUniformParameters(FRDGBuilder& GraphBuilder, const FViewInfo& View,
 	OutParameters.FSSSBlurControl						= 0.0f;
 	if(HeightFogExtension && HeightFogExtension->HasAny())
 	{
-		const FExponentialHeightFogSceneInfo& HFog = *HeightFogExtension->GetPrimary();
+		const FHeightFogRenderData& HFog = *HeightFogExtension->GetPrimary();
 		OutParameters.EnableFSSS							= !HFog.bEnableFSSS ? 0.0f : 1.0f;
 		OutParameters.FSSSSceneColorScatteringAmountScale	= !HFog.bEnableFSSS ? 0.0f : HFog.FSSSSceneColorScatteringAmountScale;
 		OutParameters.FSSSSceneColorScatteringAmountPower	= !HFog.bEnableFSSS ? 1.0f : HFog.FSSSSceneColorScatteringAmountPower;
@@ -387,7 +387,7 @@ using FHeightFogParameters = UE::StateStream::ExponentialHeightFog::FParametersC
 using FHeightFogTransform = UE::StateStream::ExponentialHeightFog::FTransformComponent;
 using FHeightFogCubemap = UE::StateStream::ExponentialHeightFog::FCubemapComponent;
 
-FExponentialHeightFogSceneInfo::FExponentialHeightFogSceneInfo(const FHeightFogParameters& Parameters, float Height, FRHITexture* InCubemap, int32 InCubemapNumMips) :
+FHeightFogRenderData::FHeightFogRenderData(const FHeightFogParameters& Parameters, float Height, FRHITexture* InCubemap, int32 InCubemapNumMips) :
 	FogMaxOpacity(Parameters.FogMaxOpacity),
 	StartDistance(Parameters.StartDistance),
 	EndDistance(Parameters.EndDistance),
@@ -549,9 +549,9 @@ void FHeightFogSceneExtension::UpdateSceneHeightFogs()
 	}
 }
 
-FExponentialHeightFogSceneInfo FHeightFogSceneExtension::MakeSceneInfo(const FRegisteredFog& Fog)
+FHeightFogRenderData FHeightFogSceneExtension::MakeRenderData(const FRegisteredFog& Fog)
 {
-	return FExponentialHeightFogSceneInfo(Fog.Parameters, float(Fog.Height), Fog.Cubemap.GetReference(), Fog.CubemapNumMips);
+	return FHeightFogRenderData(Fog.Parameters, float(Fog.Height), Fog.Cubemap.GetReference(), Fog.CubemapNumMips);
 }
 
 bool FHeightFogSceneExtension::UpdateRenderedFogs(const bool bRemovedRendered)
@@ -587,7 +587,7 @@ bool FHeightFogSceneExtension::UpdateRenderedFogs(const bool bRemovedRendered)
 	RenderedFogs.Reset(Rendered.Num());
 	for (FRegisteredFog* Fog : Rendered)
 	{
-		Fog->RenderedIndex = RenderedFogs.Add(MakeSceneInfo(*Fog));
+		Fog->RenderedIndex = RenderedFogs.Add(MakeRenderData(*Fog));
 	}
 	return bChanged;
 }
@@ -600,7 +600,7 @@ void FHeightFogSceneExtension::ApplyWorldOffset(const FVector& InOffset)
 		Fog.Height += InOffset.Z;
 		if (Fog.RenderedIndex != INDEX_NONE)
 		{
-			RenderedFogs[Fog.RenderedIndex] = MakeSceneInfo(Fog);
+			RenderedFogs[Fog.RenderedIndex] = MakeRenderData(Fog);
 		}
 	}
 }
@@ -639,8 +639,8 @@ void FHeightFogSceneRenderer::InitFogConstants()
 		{
 			if (HeightFogExtension.HasAny())
 			{
-				const FExponentialHeightFogSceneInfo& FogInfo = *HeightFogExtension.GetPrimary();
-				float CollapsedFogParameter[FExponentialHeightFogSceneInfo::NumFogs];
+				const FHeightFogRenderData& FogInfo = *HeightFogExtension.GetPrimary();
+				float CollapsedFogParameter[FHeightFogRenderData::NumFogs];
 				float MaxObserverHeightDifference = 65536.0f;
 				float MaxObserverHeight = FLT_MAX;
 				const bool bSimpleFog = PlatformUsesBasicFogFeatures(View.GetShaderPlatform());
@@ -652,7 +652,7 @@ void FHeightFogSceneRenderer::InitFogConstants()
 					MaxObserverHeightDifference = FMath::Max(View.ViewMatrices.GetViewOrigin().Z, View.ViewMatrices.GetCameraToViewTarget().Length() * FMath::Abs(ViewForward.Z));
 				}
 
-				for (int i = 0; i < FExponentialHeightFogSceneInfo::NumFogs; i++)
+				for (int i = 0; i < FHeightFogRenderData::NumFogs; i++)
 				{
 					// Only limit the observer height to fog if it has any density
 					if (FogInfo.FogData[i].Density > 0.0f)
@@ -664,7 +664,7 @@ void FHeightFogSceneRenderer::InitFogConstants()
 				// Clamping the observer height to avoid numerical precision issues in the height fog equation. The max observer height is relative to the fog height.
 				const float ObserverHeight = bUsingOrthoHeightAdjustment ? MaxObserverHeight : FMath::Min<float>(View.ViewMatrices.GetViewOrigin().Z, MaxObserverHeight);
 
-				for (int i = 0; i < FExponentialHeightFogSceneInfo::NumFogs; i++)
+				for (int i = 0; i < FHeightFogRenderData::NumFogs; i++)
 				{
 					const float CollapsedFogParameterPower = FMath::Clamp(
 						-FogInfo.FogData[i].HeightFalloff * (ObserverHeight - FogInfo.FogData[i].Height),
@@ -797,7 +797,7 @@ static bool ShouldRenderFogForView(
 {
 	const bool bViewIsReflectionCapture = View.bIsReflectionCapture;
 	bool bFogRendersInReflectionCapture = true;
-	if (const FExponentialHeightFogSceneInfo* PrimaryFog = HeightFogExtension.GetPrimary())
+	if (const FHeightFogRenderData* PrimaryFog = HeightFogExtension.GetPrimary())
 	{
 		bFogRendersInReflectionCapture = PrimaryFog->bVisibleInReflectionCaptures;
 	}
@@ -1158,7 +1158,7 @@ void FHeightFogSceneRenderer::RenderFogScreenSpaceScatteringMipChain( // FSSS
 			if (bSceneRequestsFSSS && FogSeparateCompositionViewResourcesIt.FogSeparateCompositionTexture0)
 			{
 				// Now generate the blur mip chain.
-				const FExponentialHeightFogSceneInfo& HFog = *HeightFogExtension.GetPrimary();
+				const FHeightFogRenderData& HFog = *HeightFogExtension.GetPrimary();
 				FFogSSSBlurMipChainParameters BlurMipChainParameters;
 				BlurMipChainParameters.TextureWithMipChain = FogSeparateCompositionViewResourcesIt.FogSeparateCompositionTexture0;
 				BlurMipChainParameters.UpsampleBlurFactor = HFog.FSSSBlurControl;

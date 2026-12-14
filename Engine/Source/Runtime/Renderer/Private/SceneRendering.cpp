@@ -1727,7 +1727,7 @@ void FViewInfo::SetupSharedUniformBufferParameters(
 
 		if (HeightFogExtension->HasAny())
 		{
-			const FExponentialHeightFogSceneInfo& Fog = *HeightFogExtension->GetPrimary();
+			const FHeightFogRenderData& Fog = *HeightFogExtension->GetPrimary();
 
 			Flags |= (Fog.bHoldout && Family->EngineShowFlags.As<FPrimitiveShowFlags>().AllowPrimitiveAlphaHoldout) ? ENVCOMP_FLAG_EXPONENTIALFOG_HOLDOUT : 0;
 			Flags |= Fog.bRenderInMainPass ? ENVCOMP_FLAG_EXPONENTIALFOG_RENDERINMAIN : 0;

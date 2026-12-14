@@ -983,7 +983,7 @@ void FReflectionEnvironmentSceneExtension::FRenderer::CaptureSkyEnvMap(
 
 						// Also render the height fog as part of the sky render pass when time slicing is enabled.
 						
-						const FExponentialHeightFogSceneInfo* PrimaryFog = HeightFogExtension.GetPrimary();
+						const FHeightFogRenderData* PrimaryFog = HeightFogExtension.GetPrimary();
 						if (PrimaryFog && PrimaryFog->bVisibleInRealTimeSkyCaptures)
 						{
 							FRenderRealTimeReflectionHeightFogVS::FPermutationDomain VsPermutationVector;

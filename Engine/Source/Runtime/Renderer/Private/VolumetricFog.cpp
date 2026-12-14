@@ -425,7 +425,7 @@ static bool SetupInjectShadowedLocalLightCommonParameters(
 	FRDGBuilder& GraphBuilder,
 	FViewInfo& View,
 	const FVolumetricFogIntegrationParameterData& IntegrationData,
-	const FExponentialHeightFogSceneInfo& FogInfo,
+	const FHeightFogRenderData& FogInfo,
 	const FLightSceneInfo* LightSceneInfo,
 	FInjectShadowedLocalLightCommonParameters& OutCommonParameters)
 {
@@ -813,12 +813,12 @@ FIntPoint CalculateVolumetricFogBoundsForLight(const FSphere& LightBounds, const
 	return VolumeZBounds;
 }
 
-static bool OverrideDirectionalLightInScatteringUsingHeightFog(const FViewInfo& View, const FExponentialHeightFogSceneInfo& FogInfo)
+static bool OverrideDirectionalLightInScatteringUsingHeightFog(const FViewInfo& View, const FHeightFogRenderData& FogInfo)
 {
 	return FogInfo.bOverrideLightColorsWithFogInscatteringColors && View.bUseDirectionalInscattering && !View.FogInscatteringColorCubemap;
 }
 
-static bool OverrideSkyLightInScatteringUsingHeightFog(const FViewInfo& View, const FExponentialHeightFogSceneInfo& FogInfo)
+static bool OverrideSkyLightInScatteringUsingHeightFog(const FViewInfo& View, const FHeightFogRenderData& FogInfo)
 {
 	return FogInfo.bOverrideLightColorsWithFogInscatteringColors;
 }
@@ -912,7 +912,7 @@ void FHeightFogSceneRenderer::RenderLocalLightsForVolumetricFog(
 	FViewInfo& View, int32 ViewIndex,
 	bool bUseTemporalReprojection,
 	const FVolumetricFogIntegrationParameterData& IntegrationData,
-	const FExponentialHeightFogSceneInfo& FogInfo,
+	const FHeightFogRenderData& FogInfo,
 	FIntVector VolumetricFogViewGridSize,
 	FVector GridZParams,
 	const FRDGTextureDesc& VolumeDesc,
@@ -1429,7 +1429,7 @@ FRDGTextureDesc GetVolumetricFogRDGTextureDesc(const FIntVector& VolumetricFogRe
 void SetupVolumetricFogGlobalData(const FViewInfo& View, FVolumetricFogGlobalData& Parameters)
 {
 	const FScene* Scene = (FScene*)View.Family->Scene;
-	const FExponentialHeightFogSceneInfo& FogInfo = *Scene->GetExtension<FHeightFogSceneExtension>().GetPrimary();
+	const FHeightFogRenderData& FogInfo = *Scene->GetExtension<FHeightFogSceneExtension>().GetPrimary();
 
 	int32 VolumetricFogGridPixelSize;
 	const FIntVector VolumetricFogViewGridSize = GetVolumetricFogViewGridSize(View, VolumetricFogGridPixelSize);
@@ -1464,7 +1464,7 @@ void FViewInfo::SetupVolumetricFogUniformBufferParameters(FViewUniformShaderPara
 
 	if (ShouldRenderVolumetricFog(Scene, *Family))
 	{
-		const FExponentialHeightFogSceneInfo& FogInfo = *Scene->GetExtension<FHeightFogSceneExtension>().GetPrimary();
+		const FHeightFogRenderData& FogInfo = *Scene->GetExtension<FHeightFogSceneExtension>().GetPrimary();
 
 		int32 VolumetricFogResourceGridPixelSize;
 		int32 VolumetricFogViewGridPixelSize;
@@ -1518,7 +1518,7 @@ void FHeightFogSceneRenderer::ComputeVolumetricFog(
 		return;
 	}
 	
-	const FExponentialHeightFogSceneInfo& FogInfo = *Scene.GetExtension<FHeightFogSceneExtension>().GetPrimary();
+	const FHeightFogRenderData& FogInfo = *Scene.GetExtension<FHeightFogSceneExtension>().GetPrimary();
 	const int32 HistoryMissSupersampleCount = GetVolumetricFogHistoryMissSupersampleCount();
 	const FDistanceFieldSceneExtension& DistanceFieldExtension = Scene.GetExtension<FDistanceFieldSceneExtension>();
 	const FDirectionalLightSceneExtension& DirectionalLightExtension = Scene.GetExtension<FDirectionalLightSceneExtension>();

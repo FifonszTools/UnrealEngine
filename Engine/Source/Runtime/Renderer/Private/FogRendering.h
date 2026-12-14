@@ -34,11 +34,11 @@ struct FVolumetricFogIntegrationParameterData;
 struct FSceneWithoutWaterTextures;
 
 /** The properties of a exponential height fog layer which are used for rendering. */
-class FExponentialHeightFogSceneInfo
+class FHeightFogRenderData
 {
 public:
 
-	struct FExponentialHeightFogSceneData
+	struct FFogData
 	{
 		float Height;
 		float Density;
@@ -48,7 +48,7 @@ public:
 	/** Number of supported individual fog settings on this ExponentialHeightFog */
 	static constexpr int NumFogs = 2;
 
-	FExponentialHeightFogSceneData FogData[NumFogs];
+	FFogData FogData[NumFogs];
 	float FogMaxOpacity;
 	float StartDistance;
 	float EndDistance;
@@ -91,7 +91,7 @@ public:
 	FLinearColor SkyAtmosphereAmbientContributionColorScale;
 
 	/** Derives the rendered values from the component's settings. */
-	FExponentialHeightFogSceneInfo(const UE::StateStream::ExponentialHeightFog::FParametersComponent& Parameters, float Height, FRHITexture* InCubemap, int32 InCubemapNumMips);
+	FHeightFogRenderData(const UE::StateStream::ExponentialHeightFog::FParametersComponent& Parameters, float Height, FRHITexture* InCubemap, int32 InCubemapNumMips);
 };
 
 /** Each entity binds its index in FHeightFogSceneExtension::RegisteredFogs. */
@@ -118,7 +118,7 @@ public:
 		return RenderedFogs.Num() > 0;
 	}
 
-	const TArray<FExponentialHeightFogSceneInfo>& GetRenderedFogs() const
+	const TArray<FHeightFogRenderData>& GetRenderedFogs() const
 	{
 		return RenderedFogs;
 	}
@@ -141,20 +141,20 @@ public:
 #endif
 
 	/** The fog used for rendering, nullptr when the scene has no fog. */
-	const FExponentialHeightFogSceneInfo* GetPrimary() const
+	const FHeightFogRenderData* GetPrimary() const
 	{
 		return RenderedFogs.Num() > 0 ? &RenderedFogs[0] : nullptr;
 	}
 
 	bool IsHiddenInRealTimeSkyCaptures() const
 	{
-		const FExponentialHeightFogSceneInfo* PrimaryFog = GetPrimary();
+		const FHeightFogRenderData* PrimaryFog = GetPrimary();
 		return PrimaryFog && !PrimaryFog->bVisibleInRealTimeSkyCaptures;
 	}
 
 	bool IsVolumetricEnabled() const
 	{
-		const FExponentialHeightFogSceneInfo* PrimaryFog = GetPrimary();
+		const FHeightFogRenderData* PrimaryFog = GetPrimary();
 		return PrimaryFog && PrimaryFog->bEnableVolumetricFog && PrimaryFog->VolumetricFogDistance > 0;
 	}
 
@@ -188,7 +188,7 @@ private:
 		bool bUpdated = false;
 	};
 
-	static FExponentialHeightFogSceneInfo MakeSceneInfo(const FRegisteredFog& Fog);
+	static FHeightFogRenderData MakeRenderData(const FRegisteredFog& Fog);
 	void SetCubemap(FRegisteredFog& Fog, const UE::StateStream::ExponentialHeightFog::FCubemapComponent& Cubemap);
 	/** Rebuilds RenderedFogs. True when a rendered fog was added, removed or changed. */
 	bool UpdateRenderedFogs(bool bRemovedRendered);
@@ -197,7 +197,7 @@ private:
 	TSparseArray<FRegisteredFog> RegisteredFogs;
 	uint64 NextRenderOrder = 0;
 	/** The fogs passing the density and opacity thresholds, by render order: the first is the primary. */
-	TArray<FExponentialHeightFogSceneInfo> RenderedFogs;
+	TArray<FHeightFogRenderData> RenderedFogs;
 };
 
 class FHeightFogSceneRenderer final : public ISceneExtensionRenderer
@@ -289,7 +289,7 @@ private:
 		FViewInfo& View, int32 ViewIndex,
 		bool bUseTemporalReprojection,
 		const struct FVolumetricFogIntegrationParameterData& IntegrationData,
-		const FExponentialHeightFogSceneInfo& FogInfo,
+		const FHeightFogRenderData& FogInfo,
 		FIntVector VolumetricFogGridSize,
 		FVector GridZParams,
 		const FRDGTextureDesc& VolumeDesc,

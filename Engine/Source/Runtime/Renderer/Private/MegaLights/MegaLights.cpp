@@ -1218,7 +1218,7 @@ void SetupMegaLightsVolumeData(const FViewInfo& View, bool bShouldRenderVolumetr
 	{
 		if (bShouldRenderVolumetricFog && HeightFogExtension.HasAny())
 		{
-			const FExponentialHeightFogSceneInfo& FogInfo = *HeightFogExtension.GetPrimary();
+			const FHeightFogRenderData& FogInfo = *HeightFogExtension.GetPrimary();
 
 			MaxDistance = FMath::Max(MaxDistance, FogInfo.VolumetricFogDistance);
 		}
@@ -1728,7 +1728,7 @@ void FMegaLightsViewContext::SetupStageOne(
 		MegaLightsVolumeParameters.VolumeSampleViewSize = VolumeSampleViewSize;
 		MegaLightsVolumeParameters.MegaLightsVolumeZParams = VolumeParameters.GridZParams;
 		MegaLightsVolumeParameters.MegaLightsVolumePixelSize = VolumeParameters.FogGridToPixelXY.X;
-		const FExponentialHeightFogSceneInfo* PrimaryFog = Scene->GetExtension<FHeightFogSceneExtension>().GetPrimary();
+		const FHeightFogRenderData* PrimaryFog = Scene->GetExtension<FHeightFogSceneExtension>().GetPrimary();
 		MegaLightsVolumeParameters.VolumePhaseG = PrimaryFog ? PrimaryFog->VolumetricFogScatteringDistribution : 0.0f;
 		MegaLightsVolumeParameters.VolumeInverseSquaredLightDistanceBiasScale = GInverseSquaredLightDistanceBiasScale;
 		MegaLightsVolumeParameters.VolumeFrameJitterOffset = VolumetricFogTemporalRandom(View.Family->FrameNumber);

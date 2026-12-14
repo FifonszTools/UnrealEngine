@@ -59,7 +59,7 @@ bool FHeightFogSceneExtension::ShouldRenderScreenSpaceScattering() const
 		return false;
 	}
 
-	const FExponentialHeightFogSceneInfo* PrimaryFog = GetPrimary();
+	const FHeightFogRenderData* PrimaryFog = GetPrimary();
 	if (PrimaryFog && CVarFogScreenSpaceScattering.GetValueOnAnyThread() > 0)
 	{
 		return PrimaryFog->bEnableFSSS;
@@ -480,7 +480,7 @@ void UpsampleFogSeparateCompositionTextureForView(
 	check(Scene);
 	const FHeightFogSceneExtension& HeightFogExtension = Scene->GetExtension<FHeightFogSceneExtension>();
 	check(HeightFogExtension.HasAny());
-	const FExponentialHeightFogSceneInfo& FogInfo = *HeightFogExtension.GetPrimary();
+	const FHeightFogRenderData& FogInfo = *HeightFogExtension.GetPrimary();
 
 	FIntRect HalfResViewRect = GetDownscaledRect(View.ViewRect, FIntPoint(ResolutionDivider, ResolutionDivider));
 	FScreenPassTextureViewport HalfResViewport = FScreenPassTextureViewport(SceneTextures.DitheredHalfResDepth, HalfResViewRect);

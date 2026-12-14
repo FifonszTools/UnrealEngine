@@ -79,15 +79,15 @@ int32 GetFogId(const UExponentialHeightFogComponent& Component)
 	return Component.GetStateStreamHandle().IsHandleValid() ? int32(Component.GetStateStreamHandle().GetEntityIndex()) : INDEX_NONE;
 }
 
-bool HasCubemap(const FExponentialHeightFogSceneInfo& Fog)
+bool HasCubemap(const FHeightFogRenderData& Fog)
 {
 	return Fog.InscatteringColorCubemap != nullptr;
 }
 
 /** The renderer's fogs and, at the same index in OutIds, the entity each was built from. */
-TArray<FExponentialHeightFogSceneInfo> ReadFogs(const FSceneSystemTestWorld& World, TArray<int32>* OutIds = nullptr)
+TArray<FHeightFogRenderData> ReadFogs(const FSceneSystemTestWorld& World, TArray<int32>* OutIds = nullptr)
 {
-	TArray<FExponentialHeightFogSceneInfo> Fogs;
+	TArray<FHeightFogRenderData> Fogs;
 	World.ReadRenderThread([&Fogs, OutIds](FScene& Scene)
 	{
 		const FHeightFogSceneExtension& Extension = Scene.GetExtension<FHeightFogSceneExtension>();
@@ -124,7 +124,7 @@ FString ReadFogOrder(const FSceneSystemTestWorld& World, const FFogNames& Names)
 	return FString::Join(Order, TEXT(" "));
 }
 
-const FExponentialHeightFogSceneInfo* FindFog(const TArray<FExponentialHeightFogSceneInfo>& Fogs, const TArray<int32>& Ids, const UExponentialHeightFogComponent& Component)
+const FHeightFogRenderData* FindFog(const TArray<FHeightFogRenderData>& Fogs, const TArray<int32>& Ids, const UExponentialHeightFogComponent& Component)
 {
 	const int32 Index = Ids.Find(GetFogId(Component));
 	return Fogs.IsValidIndex(Index) ? &Fogs[Index] : nullptr;
@@ -137,11 +137,11 @@ UExponentialHeightFogComponent* SpawnFog(const FSceneSystemTestWorld& World, con
 }
 
 /** Updates the scene and reads its single fog, which must be Component's. */
-bool ReadSingleFog(FAutomationTestBase& Test, const FSceneSystemTestWorld& World, const UExponentialHeightFogComponent& Component, TOptional<FExponentialHeightFogSceneInfo>& OutFog)
+bool ReadSingleFog(FAutomationTestBase& Test, const FSceneSystemTestWorld& World, const UExponentialHeightFogComponent& Component, TOptional<FHeightFogRenderData>& OutFog)
 {
 	World.UpdateScene();
 	TArray<int32> Ids;
-	const TArray<FExponentialHeightFogSceneInfo> Fogs = ReadFogs(World, &Ids);
+	const TArray<FHeightFogRenderData> Fogs = ReadFogs(World, &Ids);
 	if (Fogs.Num() != 1 || Ids[0] != GetFogId(Component))
 	{
 		Test.AddError(FString::Printf(TEXT("Expected the component's fog alone in the scene, found %d fogs"), Fogs.Num()));
@@ -333,7 +333,7 @@ bool FExponentialHeightFogAddRemoveTest::RunTest(const FString& Parameters)
 	UExponentialHeightFogComponent* Fog = SpawnFog(World, FVector(10.0, 20.0, 123.0));
 	UTEST_NOT_NULL(TEXT("The fog actor spawns"), Fog);
 
-	TOptional<FExponentialHeightFogSceneInfo> Info;
+	TOptional<FHeightFogRenderData> Info;
 	UTEST_TRUE(TEXT("Registering adds the fog"), ReadSingleFog(*this, World, *Fog, Info));
 	TestTrue(TEXT("The scene reports a fog"), World.GetScene().GetExtension<FHeightFogSceneExtension>().HasAny());
 	TestEqual(TEXT("The fog sits at the component height"), Info->FogData[0].Height, 123.0f);
@@ -373,7 +373,7 @@ bool FExponentialHeightFogAddConditionsTest::RunTest(const FString& Parameters)
 
 	UExponentialHeightFogComponent* Fog = SpawnFog(World);
 	UTEST_NOT_NULL(TEXT("The fog actor spawns"), Fog);
-	TOptional<FExponentialHeightFogSceneInfo> Info;
+	TOptional<FHeightFogRenderData> Info;
 	UTEST_TRUE(TEXT("The default fog is added"), ReadSingleFog(*this, World, *Fog, Info));
 
 	// A fog that cannot be seen is not in the renderer's list, and comes back when it can be seen again.
@@ -419,7 +419,7 @@ bool FExponentialHeightFogPropertyUpdateTest::RunTest(const FString& Parameters)
 
 	UExponentialHeightFogComponent* Fog = SpawnFog(World, FVector(0.0, 0.0, 100.0));
 	UTEST_NOT_NULL(TEXT("The fog actor spawns"), Fog);
-	TOptional<FExponentialHeightFogSceneInfo> Info;
+	TOptional<FHeightFogRenderData> Info;
 	UTEST_TRUE(TEXT("The fog is added"), ReadSingleFog(*this, World, *Fog, Info));
 
 	Fog->SetFogDensity(0.5f);
@@ -575,7 +575,7 @@ bool FExponentialHeightFogEntityKeptTest::RunTest(const FString& Parameters)
 	Fog->SetFogHeightFalloff(0.4f);
 	Fog->SetWorldLocation(FVector(0.0, 0.0, 250.0));
 	Fog->SetFogDensity(0.1f);
-	TOptional<FExponentialHeightFogSceneInfo> Info;
+	TOptional<FHeightFogRenderData> Info;
 	UTEST_TRUE(TEXT("A fog with density back is rendered"), ReadSingleFog(*this, World, *Fog, Info));
 	TestEqual(TEXT("It has the falloff sent while it was not rendered"), Info->FogData[0].HeightFalloff, 0.4f / 1000.0f, Exact);
 	TestEqual(TEXT("It has the height sent while it was not rendered"), Info->FogData[0].Height, 250.0f);
@@ -596,7 +596,7 @@ bool FExponentialHeightFogRecreateTest::RunTest(const FString& Parameters)
 
 	UExponentialHeightFogComponent* Fog = SpawnFog(World);
 	UTEST_NOT_NULL(TEXT("The fog actor spawns"), Fog);
-	TOptional<FExponentialHeightFogSceneInfo> Info;
+	TOptional<FHeightFogRenderData> Info;
 	UTEST_TRUE(TEXT("The fog is added"), ReadSingleFog(*this, World, *Fog, Info));
 
 	Fog->MarkRenderStateDirty();
@@ -642,7 +642,7 @@ bool FExponentialHeightFogVisibilityTest::RunTest(const FString& Parameters)
 
 	UExponentialHeightFogComponent* Fog = SpawnFog(World);
 	UTEST_NOT_NULL(TEXT("The fog actor spawns"), Fog);
-	TOptional<FExponentialHeightFogSceneInfo> Info;
+	TOptional<FHeightFogRenderData> Info;
 	UTEST_TRUE(TEXT("The fog is added"), ReadSingleFog(*this, World, *Fog, Info));
 
 	Fog->SetVisibility(false);
@@ -1044,7 +1044,7 @@ bool FExponentialHeightFogCreatedAndReleasedTest::RunTest(const FString& Paramet
 	CloseTick(World);
 	Kept->SetFogDensity(0.5f);
 	Kept->ReregisterComponent();
-	TOptional<FExponentialHeightFogSceneInfo> Info;
+	TOptional<FHeightFogRenderData> Info;
 	UTEST_TRUE(TEXT("Recreations the renderer consumes together leave a single fog"), ReadSingleFog(*this, World, *Kept, Info));
 	TestEqual(TEXT("The last recreation wins"), Info->FogData[0].Density, 0.5f / 1000.0f, Exact);
 	return true;
@@ -1088,7 +1088,7 @@ bool FExponentialHeightFogBeforeFirstSceneUpdateTest::RunTest(const FString& Par
 	TestFalse(TEXT("Nothing flushed the render commands while they were held back"), bTimedOut);
 	UTEST_NOT_NULL(TEXT("The fog actor spawns"), Fog);
 
-	TOptional<FExponentialHeightFogSceneInfo> Info;
+	TOptional<FHeightFogRenderData> Info;
 	UTEST_TRUE(TEXT("A fog created and updated before the scene's first update is added once"), ReadSingleFog(*this, World, *Fog, Info));
 	TestEqual(TEXT("It has the update of an earlier tick"), Info->FogData[0].Density, 0.35f / 1000.0f, Exact);
 	TestEqual(TEXT("It has the move of the last tick"), Info->FogData[0].Height, 175.0f);
@@ -1123,7 +1123,7 @@ bool FExponentialHeightFogSceneCaptureTest::RunTest(const FString& Parameters)
 	Fog->SetFogDensity(0.45f);
 	Fog->SetWorldLocation(FVector(0.0, 0.0, 250.0));
 	Capture->CaptureScene();
-	const TArray<FExponentialHeightFogSceneInfo> Fogs = ReadFogs(World);
+	const TArray<FHeightFogRenderData> Fogs = ReadFogs(World);
 	UTEST_EQUAL(TEXT("The capture renders one fog"), Fogs.Num(), 1);
 	TestEqual(TEXT("A capture in the frame of a fog update renders the update"), Fogs[0].FogData[0].Density, 0.45f / 1000.0f, Exact);
 	TestEqual(TEXT("A capture in the frame of a fog move renders the move"), Fogs[0].FogData[0].Height, 250.0f);
@@ -1206,9 +1206,9 @@ bool FExponentialHeightFogWorldOriginTest::RunTest(const FString& Parameters)
 	World.UpdateScene();
 	TestEqual(TEXT("The update pending across the shift keeps the order"), ReadFogOrder(World, Names), FString(TEXT("A B")));
 	TArray<int32> Ids;
-	TArray<FExponentialHeightFogSceneInfo> Fogs = ReadFogs(World, &Ids);
-	const FExponentialHeightFogSceneInfo* FogA = FindFog(Fogs, Ids, *A);
-	const FExponentialHeightFogSceneInfo* FogB = FindFog(Fogs, Ids, *B);
+	TArray<FHeightFogRenderData> Fogs = ReadFogs(World, &Ids);
+	const FHeightFogRenderData* FogA = FindFog(Fogs, Ids, *A);
+	const FHeightFogRenderData* FogB = FindFog(Fogs, Ids, *B);
 	UTEST_NOT_NULL(TEXT("Both fogs are in the scene: FogA"), FogA);
 	UTEST_NOT_NULL(TEXT("Both fogs are in the scene: FogB"), FogB);
 	TestEqual(TEXT("A fog updated after the shift has the shifted height"), FogA->FogData[0].Height, -900.0f);
@@ -1258,8 +1258,8 @@ bool FExponentialHeightFogWorldOriginPrecisionTest::RunTest(const FString& Param
 	UTEST_TRUE(TEXT("The world origin moves up"), World.GetWorld()->SetNewWorldOrigin(FIntVector(0, 0, 16777216)));
 	World.UpdateScene();
 	TArray<int32> Ids;
-	TArray<FExponentialHeightFogSceneInfo> Fogs = ReadFogs(World, &Ids);
-	const FExponentialHeightFogSceneInfo* FogA = FindFog(Fogs, Ids, *A);
+	TArray<FHeightFogRenderData> Fogs = ReadFogs(World, &Ids);
+	const FHeightFogRenderData* FogA = FindFog(Fogs, Ids, *A);
 	UTEST_NOT_NULL(TEXT("The far fog is in the scene"), FogA);
 	TestEqual(TEXT("The shifted height is exact"), FogA->FogData[0].Height, 1.0f, Exact);
 
@@ -1375,7 +1375,7 @@ bool FExponentialHeightFogCubemapPerFogTest::RunTest(const FString& Parameters)
 	World.UpdateScene();
 	FFogNames Names = { { A, TEXT("A") }, { B, TEXT("B") } };
 	UTEST_EQUAL(TEXT("The first fog added is in use"), ReadFogOrder(World, Names), FString(TEXT("A B")));
-	const TArray<FExponentialHeightFogSceneInfo> Fogs = ReadFogs(World);
+	const TArray<FHeightFogRenderData> Fogs = ReadFogs(World);
 	TestFalse(TEXT("The fog in use, which has no cubemap, binds none"), HasCubemap(Fogs[0]));
 	TestEqual(TEXT("The fog in use keeps its luminance color"), Fogs[0].FogColor, A->FogInscatteringLuminance);
 	TestTrue(TEXT("The other fog keeps its own cubemap"), HasCubemap(Fogs[1]));
@@ -1537,7 +1537,7 @@ bool FExponentialHeightFogCubemapRebuiltTest::RunTest(const FString& Parameters)
 	UExponentialHeightFogComponent* Fog = SpawnFog(World);
 	UTEST_NOT_NULL(TEXT("The fog actor spawns"), Fog);
 	Fog->SetInscatteringColorCubemap(Cubemap.Get());
-	TOptional<FExponentialHeightFogSceneInfo> Info;
+	TOptional<FHeightFogRenderData> Info;
 	UTEST_TRUE(TEXT("The fog is added"), ReadSingleFog(*this, World, *Fog, Info));
 	FCubemapBinding Binding = ReadCubemapBinding(World, *Cubemap);
 	TestTrue(TEXT("The fog binds the cubemap"), Binding.bBindsTextureResource);
@@ -1577,7 +1577,7 @@ bool FExponentialHeightFogCubemapRebuiltSynchronouslyTest::RunTest(const FString
 	UExponentialHeightFogComponent* Fog = SpawnFog(World);
 	UTEST_NOT_NULL(TEXT("The fog actor spawns"), Fog);
 	Fog->SetInscatteringColorCubemap(Cubemap.Get());
-	TOptional<FExponentialHeightFogSceneInfo> Info;
+	TOptional<FHeightFogRenderData> Info;
 	UTEST_TRUE(TEXT("The fog is added"), ReadSingleFog(*this, World, *Fog, Info));
 
 	// No post compile event fires: the edit's material notification resends the fog.
@@ -1612,7 +1612,7 @@ bool FExponentialHeightFogCubemapCompilingTest::RunTest(const FString& Parameter
 	UExponentialHeightFogComponent* Fog = SpawnFog(World);
 	UTEST_NOT_NULL(TEXT("The fog actor spawns"), Fog);
 	Fog->SetInscatteringColorCubemap(Cubemap.Get());
-	TOptional<FExponentialHeightFogSceneInfo> Info;
+	TOptional<FHeightFogRenderData> Info;
 	UTEST_TRUE(TEXT("The fog is added"), ReadSingleFog(*this, World, *Fog, Info));
 	UTEST_TRUE(TEXT("The fog was sent while the cubemap compiles"), Cubemap->IsCompiling());
 
@@ -1660,7 +1660,7 @@ bool FExponentialHeightFogCubemapCreatedTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("Nothing flushed the render commands while they were held back"), bTimedOut);
 	UTEST_NOT_NULL(TEXT("A copy of an engine cubemap"), Cubemap.Get());
 
-	TOptional<FExponentialHeightFogSceneInfo> Info;
+	TOptional<FHeightFogRenderData> Info;
 	UTEST_TRUE(TEXT("The fog is added"), ReadSingleFog(*this, World, *Fog, Info));
 	const FCubemapBinding Binding = ReadCubemapBinding(World, *Cubemap);
 	TestTrue(TEXT("The fog binds a cubemap created in the frame it was sent"), Binding.bBindsTextureResource);
@@ -1704,7 +1704,7 @@ bool FExponentialHeightFogCubemapCompileListenerTest::RunTest(const FString& Par
 	UExponentialHeightFogComponent* Fog = SpawnFog(World);
 	UTEST_NOT_NULL(TEXT("The fog actor spawns"), Fog);
 	TestTrue(TEXT("Texture compile delegate additions stay on the game thread"), static_cast<const UActorComponent*>(Fog)->RequiresGameThreadEndOfFrameUpdates());
-	TOptional<FExponentialHeightFogSceneInfo> Info;
+	TOptional<FHeightFogRenderData> Info;
 	UTEST_TRUE(TEXT("The fog is added"), ReadSingleFog(*this, World, *Fog, Info));
 	TestFalse(TEXT("A fog without a cubemap does not listen to texture compiles"), IsListening(*Fog));
 
@@ -1761,7 +1761,7 @@ bool FExponentialHeightFogSceneRecreatedTest::RunTest(const FString& Parameters)
 		World.GetWorld()->RecreateScene(false);
 	}
 
-	TArray<FExponentialHeightFogSceneInfo> Fogs;
+	TArray<FHeightFogRenderData> Fogs;
 	TArray<int32> Ids;
 	UpdateAndReadCurrentScene(*World.GetWorld(), [&Fogs, &Ids](FScene& Scene)
 	{
@@ -1769,8 +1769,8 @@ bool FExponentialHeightFogSceneRecreatedTest::RunTest(const FString& Parameters)
 		Ids = Scene.GetExtension<FHeightFogSceneExtension>().GetRenderedEntityIndices();
 	});
 	TestEqual(TEXT("The new scene has each fog once"), Fogs.Num(), 2);
-	const FExponentialHeightFogSceneInfo* FogA = FindFog(Fogs, Ids, *A);
-	const FExponentialHeightFogSceneInfo* FogB = FindFog(Fogs, Ids, *B);
+	const FHeightFogRenderData* FogA = FindFog(Fogs, Ids, *A);
+	const FHeightFogRenderData* FogB = FindFog(Fogs, Ids, *B);
 	UTEST_NOT_NULL(TEXT("Both fogs reach the new scene: FogA"), FogA);
 	UTEST_NOT_NULL(TEXT("Both fogs reach the new scene: FogB"), FogB);
 	TestEqual(TEXT("The update pending as the scene was replaced reaches the new scene"), FogA->FogData[0].Density, 0.3f / 1000.0f, Exact);
@@ -1821,8 +1821,8 @@ bool FExponentialHeightFogEditorPropertyChangeTest::RunTest(const FString& Param
 	World.UpdateScene();
 	TestEqual(TEXT("An edited fog is added back last"), ReadFogOrder(World, Names), FString(TEXT("B A")));
 	TArray<int32> Ids;
-	const TArray<FExponentialHeightFogSceneInfo> Fogs = ReadFogs(World, &Ids);
-	const FExponentialHeightFogSceneInfo* FogA = FindFog(Fogs, Ids, *A);
+	const TArray<FHeightFogRenderData> Fogs = ReadFogs(World, &Ids);
+	const FHeightFogRenderData* FogA = FindFog(Fogs, Ids, *A);
 	UTEST_NOT_NULL(TEXT("The edited fog is in the scene"), FogA);
 	TestEqual(TEXT("The edited fog has the clamped value"), FogA->FogData[0].Density, 10.0f / 1000.0f, Exact);
 	return true;
@@ -1858,7 +1858,7 @@ bool FExponentialHeightFogCubemapCollectedTest::RunTest(const FString& Parameter
 	CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
 	UTEST_FALSE(TEXT("The cubemap is collected"), WeakCubemap.IsValid());
 
-	TOptional<FExponentialHeightFogSceneInfo> Info;
+	TOptional<FHeightFogRenderData> Info;
 	UTEST_TRUE(TEXT("The fog stays in the scene"), ReadSingleFog(*this, World, *Fog, Info));
 	TestFalse(TEXT("The fog no longer has a cubemap"), HasCubemap(*Info));
 	TestEqual(TEXT("Without the cubemap the fog color is the inscattering luminance"), Info->FogColor, Fog->FogInscatteringLuminance);

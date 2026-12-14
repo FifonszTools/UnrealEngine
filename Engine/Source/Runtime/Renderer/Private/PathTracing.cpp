@@ -1122,7 +1122,7 @@ static void PreparePathTracingData(const FScene* Scene, const FViewInfo& View, F
 	const FVolumetricCloudRenderSceneInfo* CloudInfo = Scene->GetVolumetricCloudSceneInfo();
 	const bool bVolumeCloudsVisible = uint32(View.PathTracingVolumetricCloudCallableShaderIndex) < Scene->GetExtension<FRayTracingSceneExtension>().RayTracingSBT.NumCallableShaderSlots;
 
-	const FExponentialHeightFogSceneInfo* PrimaryFog = Scene->GetExtension<FHeightFogSceneExtension>().GetPrimary();
+	const FHeightFogRenderData* PrimaryFog = Scene->GetExtension<FHeightFogSceneExtension>().GetPrimary();
 
 	// Merge all volume flags into one uint
 	PathTracingData.VolumeFlags = 0;
@@ -1325,9 +1325,9 @@ BEGIN_SHADER_PARAMETER_STRUCT(FPathTracingFogParameters, )
 	SHADER_PARAMETER(float, FogFalloffClamp)
 END_SHADER_PARAMETER_STRUCT()
 
-static FPathTracingFogParameters PrepareFogParameters(const FViewInfo& View, const FExponentialHeightFogSceneInfo& FogInfo)
+static FPathTracingFogParameters PrepareFogParameters(const FViewInfo& View, const FHeightFogRenderData& FogInfo)
 {
-	static_assert(FExponentialHeightFogSceneInfo::NumFogs == 2, "Path tracing code assumes a fixed number of fogs");
+	static_assert(FHeightFogRenderData::NumFogs == 2, "Path tracing code assumes a fixed number of fogs");
 	FPathTracingFogParameters Parameters = {};
 
 	const FVector PreViewTranslation = View.ViewMatrices.GetPreViewTranslation();
@@ -1339,7 +1339,7 @@ static FPathTracingFogParameters PrepareFogParameters(const FViewInfo& View, con
 	Parameters.FogHeight.X = FogInfo.FogData[0].Height + PreViewTranslation.Z;
 	Parameters.FogHeight.Y = FogInfo.FogData[1].Height + PreViewTranslation.Z;
 	// Clamp to UI limit to avoid division by 0 in the transmittance calculations
-	// Note that we have to adjust by factor of 1000.0 that is applied in FExponentialHeightFogSceneInfo()
+	// Note that we have to adjust by factor of 1000.0 that is applied in FHeightFogRenderData()
 	Parameters.FogFalloff.X = FMath::Max(FogInfo.FogData[0].HeightFalloff, 0.001f / 1000.0f);
 	Parameters.FogFalloff.Y = FMath::Max(FogInfo.FogData[1].HeightFalloff, 0.001f / 1000.0f);
 	Parameters.FogAlbedo = FogInfo.VolumetricFogAlbedo;
@@ -2312,7 +2312,7 @@ static void PreparePathTracingCloudMaterial(FRDGBuilder& GraphBuilder, FScene* S
 
 		FPathTracingCloudParameterGlobals Params = {};
 		Params.CloudParameters = PrepareCloudParameters(Scene, View, CloudAccelMapResolution);
-		if (const FExponentialHeightFogSceneInfo* PrimaryFog = HeightFogExtension.GetPrimary())
+		if (const FHeightFogRenderData* PrimaryFog = HeightFogExtension.GetPrimary())
 		{
 			Params.FogParameters = PrepareFogParameters(View, *PrimaryFog);
 		}
