@@ -20,7 +20,6 @@ class IMaterial;
 struct FAdditionalStaticMeshIndexBuffers;
 struct FStaticMeshSection;
 struct FStaticMeshVertexFactories;
-using FStaticMeshVertexFactoriesArray = TArray<FStaticMeshVertexFactories>;
 struct FStaticMeshSceneProxyDesc;
 class FTextureResource;
 enum class EPSOPrecachePriority : uint8;
@@ -270,7 +269,7 @@ protected:
 		TUniformBufferRef<FLocalVertexFactoryUniformShaderParameters> OverrideColorVFUniformBuffer;
 
 		/** Initialization constructor. */
-		FLODInfo(const FStaticMeshSceneProxyDesc& InProxyDesc, const FStaticMeshVertexFactoriesArray& InLODVertexFactories, int32 InLODIndex, int32 InClampedMinLOD, bool bLODsShareStaticLighting);
+		FLODInfo(const FStaticMeshSceneProxyDesc& InProxyDesc, TConstArrayView<FStaticMeshVertexFactories> InLODVertexFactories, int32 InLODIndex, int32 InClampedMinLOD, bool bLODsShareStaticLighting);
 
 		bool UsesMeshModifyingMaterials() const { return bUsesMeshModifyingMaterials; }
 

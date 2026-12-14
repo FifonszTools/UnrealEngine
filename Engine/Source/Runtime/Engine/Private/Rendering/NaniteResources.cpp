@@ -921,7 +921,7 @@ FSceneProxy::FSceneProxy(const FMaterialAudit& MaterialAudit, const FStaticMeshS
 		{
 			const FStaticMeshRayTracingProxyLOD& RayTracingLOD = RenderData->RayTracingProxy->LODs[LODIndex];
 
-			new (RayTracingFallbackLODs) FFallbackLODInfo(ProxyDesc, *RayTracingLOD.VertexBuffers, *RayTracingLOD.Sections, (*RenderData->RayTracingProxy->LODVertexFactories)[LODIndex], LODIndex, RayTracingClampedMinLOD);
+			new (RayTracingFallbackLODs) FFallbackLODInfo(ProxyDesc, *RayTracingLOD.VertexBuffers, *RayTracingLOD.Sections, UE::StaticMesh::GetRayTracingLODVertexFactories(*RenderData)[LODIndex], LODIndex, RayTracingClampedMinLOD);
 		}
 	}
 #endif
@@ -935,7 +935,7 @@ FSceneProxy::FSceneProxy(const FMaterialAudit& MaterialAudit, const FStaticMeshS
 		{
 			const FStaticMeshLODResources& LOD = RenderData->LODResources[LODIndex];
 
-			new (FallbackLODs) FFallbackLODInfo(ProxyDesc, LOD.VertexBuffers, LOD.Sections, RenderData->LODVertexFactories[LODIndex], LODIndex, ClampedMinLOD);
+			new (FallbackLODs) FFallbackLODInfo(ProxyDesc, LOD.VertexBuffers, LOD.Sections, UE::StaticMesh::GetLODVertexFactories(*RenderData)[LODIndex], LODIndex, ClampedMinLOD);
 		}
 	}
 #endif
@@ -1507,7 +1507,7 @@ bool FSceneProxy::GetCollisionMeshElement(
 
 	UE::MeshComponentDebugRender::FCollisionMeshElementBuildContext Ctx;
 	Ctx.LOD                          = &RenderData->LODResources[LODIndex];
-	Ctx.VFs                          = &RenderData->LODVertexFactories[LODIndex];
+	Ctx.VFs                          = &UE::StaticMesh::GetLODVertexFactories(*RenderData)[LODIndex];
 	Ctx.OverrideColorVertexBuffer    = ProxyLODInfo.OverrideColorVertexBuffer;
 	Ctx.OverrideColorVFUniformBuffer = ProxyLODInfo.OverrideColorVFUniformBuffer.GetReference();
 	Ctx.LCI                          = &MeshInfo;
@@ -1707,7 +1707,7 @@ int32 FSceneProxy::GetFirstValidRaytracingGeometryLODIndex(ERayTracingMode RayTr
 void FSceneProxy::SetupFallbackRayTracingMaterials(int32 LODIndex, TArray<FMeshBatch>& OutMaterials) const
 {
 	const FStaticMeshRayTracingProxyLOD& LOD = RenderData->RayTracingProxy->LODs[LODIndex];
-	const FStaticMeshVertexFactories& VFs = (*RenderData->RayTracingProxy->LODVertexFactories)[LODIndex];
+	const FStaticMeshVertexFactories& VFs = UE::StaticMesh::GetRayTracingLODVertexFactories(*RenderData)[LODIndex];
 
 	const FFallbackLODInfo& FallbackLODInfo = RayTracingFallbackLODs[LODIndex];
 

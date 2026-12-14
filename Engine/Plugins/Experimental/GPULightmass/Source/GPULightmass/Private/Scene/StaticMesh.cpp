@@ -100,12 +100,12 @@ TArray<FMeshBatch> FStaticMeshInstanceRenderState::GetMeshBatchesForGBufferRende
 
 		FMeshBatch MeshBatch;
 
-		MeshBatch.VertexFactory = &RenderData->LODVertexFactories[LODIndex].VertexFactory;
+		MeshBatch.VertexFactory = &UE::StaticMesh::GetLODVertexFactories(*RenderData)[LODIndex].VertexFactory;
 
 		FMeshBatchElement& MeshBatchElement = MeshBatch.Elements[0];
 		if (LODOverrideColorVertexBuffers[LODIndex] != nullptr)
 		{
-			MeshBatch.VertexFactory = &RenderData->LODVertexFactories[LODIndex].VertexFactoryOverrideColorVertexBuffer;
+			MeshBatch.VertexFactory = &UE::StaticMesh::GetLODVertexFactories(*RenderData)[LODIndex].VertexFactoryOverrideColorVertexBuffer;
 
 			MeshBatchElement.VertexFactoryUserData = LODOverrideColorVFUniformBuffers[LODIndex].GetReference();
 			MeshBatchElement.UserData = LODOverrideColorVertexBuffers[LODIndex];
@@ -113,7 +113,7 @@ TArray<FMeshBatch> FStaticMeshInstanceRenderState::GetMeshBatchesForGBufferRende
 		}
 		else
 		{
-			MeshBatch.VertexFactory = &RenderData->LODVertexFactories[LODIndex].VertexFactory;
+			MeshBatch.VertexFactory = &UE::StaticMesh::GetLODVertexFactories(*RenderData)[LODIndex].VertexFactory;
 
 			MeshBatchElement.VertexFactoryUserData = ((FLocalVertexFactory*)MeshBatch.VertexFactory)->GetUniformBuffer();
 		}

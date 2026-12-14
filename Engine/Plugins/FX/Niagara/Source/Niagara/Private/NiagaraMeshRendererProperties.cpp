@@ -320,7 +320,8 @@ public:
 		OutLODModelData.NumIndices = LODResources.IndexBuffer.GetNumIndices();
 		OutLODModelData.Sections = MakeArrayView(LODResources.Sections);
 		OutLODModelData.IndexBuffer = &LODResources.IndexBuffer;
-		OutLODModelData.VertexFactoryUserData = RenderData->LODVertexFactories.IsValidIndex(OutLODModelData.LODIndex) ? RenderData->LODVertexFactories[OutLODModelData.LODIndex].VertexFactory.GetUniformBuffer() : nullptr;
+		const TArrayView<const FStaticMeshVertexFactories> LODVertexFactories = UE::StaticMesh::GetLODVertexFactories(*RenderData);
+		OutLODModelData.VertexFactoryUserData = LODVertexFactories.IsValidIndex(OutLODModelData.LODIndex) ? LODVertexFactories[OutLODModelData.LODIndex].VertexFactory.GetUniformBuffer() : nullptr;
 		OutLODModelData.RayTracingGeometry = nullptr;
 
 		if (LODResources.AdditionalIndexBuffers != nullptr && LODResources.AdditionalIndexBuffers->WireframeIndexBuffer.IsInitialized())
@@ -361,7 +362,8 @@ public:
 					OutLODModelData.NumIndices = RayTracingLOD.IndexBuffer->GetNumIndices();
 					OutLODModelData.Sections = *RayTracingLOD.Sections;
 					OutLODModelData.IndexBuffer = RayTracingLOD.IndexBuffer;
-					OutLODModelData.VertexFactoryUserData = RenderData->RayTracingProxy->LODVertexFactories->IsValidIndex(OutLODModelData.LODIndex) ? (*RenderData->RayTracingProxy->LODVertexFactories)[OutLODModelData.LODIndex].VertexFactory.GetUniformBuffer() : nullptr;
+					const TArrayView<const FStaticMeshVertexFactories> LODVertexFactories = UE::StaticMesh::GetRayTracingLODVertexFactories(*RenderData);
+					OutLODModelData.VertexFactoryUserData = LODVertexFactories.IsValidIndex(OutLODModelData.LODIndex) ? LODVertexFactories[OutLODModelData.LODIndex].VertexFactory.GetUniformBuffer() : nullptr;
 
 					return;
 				}

@@ -411,7 +411,7 @@ FStaticMeshSceneProxy::FStaticMeshSceneProxy(const FStaticMeshSceneProxyDesc& In
 
 	for (int32 LODIndex = 0; LODIndex < RenderData->LODResources.Num(); LODIndex++)
 	{
-		FLODInfo* NewLODInfo = new (LODs) FLODInfo(InProxyDesc, RenderData->LODVertexFactories, LODIndex, ClampedMinLOD, bLODsShareStaticLighting);
+		FLODInfo* NewLODInfo = new (LODs) FLODInfo(InProxyDesc, UE::StaticMesh::GetLODVertexFactories(*RenderData), LODIndex, ClampedMinLOD, bLODsShareStaticLighting);
 
 		// Under certain error conditions an LOD's material will be set to 
 		// DefaultMaterial. Ensure our material view relevance is set properly.
@@ -667,10 +667,10 @@ void FStaticMeshSceneProxy::AddSpeedTreeWind()
 {
 	if (StaticMesh && RenderData && StaticMesh->SpeedTreeWind.IsValid())
 	{
-		for (int32 LODIndex = 0; LODIndex < RenderData->LODVertexFactories.Num(); ++LODIndex)
+		for (FStaticMeshVertexFactories& VertexFactories : UE::StaticMesh::GetLODVertexFactories(*RenderData))
 		{
-			GetScene().AddSpeedTreeWind(&RenderData->LODVertexFactories[LODIndex].VertexFactory, StaticMesh);
-			GetScene().AddSpeedTreeWind(&RenderData->LODVertexFactories[LODIndex].VertexFactoryOverrideColorVertexBuffer, StaticMesh);
+			GetScene().AddSpeedTreeWind(&VertexFactories.VertexFactory, StaticMesh);
+			GetScene().AddSpeedTreeWind(&VertexFactories.VertexFactoryOverrideColorVertexBuffer, StaticMesh);
 		}
 	}
 }
@@ -679,10 +679,10 @@ void FStaticMeshSceneProxy::RemoveSpeedTreeWind()
 {
 	if (StaticMesh && RenderData && StaticMesh->SpeedTreeWind.IsValid())
 	{
-		for (int32 LODIndex = 0; LODIndex < RenderData->LODVertexFactories.Num(); ++LODIndex)
+		for (FStaticMeshVertexFactories& VertexFactories : UE::StaticMesh::GetLODVertexFactories(*RenderData))
 		{
-			GetScene().RemoveSpeedTreeWind_RenderThread(&RenderData->LODVertexFactories[LODIndex].VertexFactoryOverrideColorVertexBuffer, StaticMesh);
-			GetScene().RemoveSpeedTreeWind_RenderThread(&RenderData->LODVertexFactories[LODIndex].VertexFactory, StaticMesh);
+			GetScene().RemoveSpeedTreeWind_RenderThread(&VertexFactories.VertexFactoryOverrideColorVertexBuffer, StaticMesh);
+			GetScene().RemoveSpeedTreeWind_RenderThread(&VertexFactories.VertexFactory, StaticMesh);
 		}
 	}
 }
@@ -731,7 +731,7 @@ SIZE_T FStaticMeshSceneProxy::GetTypeHash() const
 bool FStaticMeshSceneProxy::GetShadowMeshElement(int32 LODIndex, int32 BatchIndex, uint8 InDepthPriorityGroup, FMeshBatch& OutMeshBatch, bool bDitheredLODTransition) const
 {
 	const FStaticMeshLODResources& LOD = RenderData->LODResources[LODIndex];
-	const FStaticMeshVertexFactories& VFs = RenderData->LODVertexFactories[LODIndex];
+	const FStaticMeshVertexFactories& VFs = UE::StaticMesh::GetLODVertexFactories(*RenderData)[LODIndex];
 	const FLODInfo& ProxyLODInfo = LODs[LODIndex];
 
 	const bool bUseReversedIndices = GUseReversedIndexBuffer &&
@@ -796,7 +796,7 @@ bool FStaticMeshSceneProxy::GetMeshElement(
 {
 	const ERHIFeatureLevel::Type FeatureLevel = GetScene().GetFeatureLevel();
 	const FStaticMeshLODResources& LOD = RenderData->LODResources[LODIndex];
-	const FStaticMeshVertexFactories& VFs = RenderData->LODVertexFactories[LODIndex];
+	const FStaticMeshVertexFactories& VFs = UE::StaticMesh::GetLODVertexFactories(*RenderData)[LODIndex];
 	const FStaticMeshSection& Section = LOD.Sections[SectionIndex];
 
 	if (Section.NumTriangles == 0)
@@ -902,7 +902,7 @@ bool FStaticMeshSceneProxy::GetRayTracingMeshElement(int32 LODIndex, int32 Batch
 {
 	const ERHIFeatureLevel::Type FeatureLevel = GetScene().GetFeatureLevel();
 	const FStaticMeshRayTracingProxyLOD& LOD = RenderData->RayTracingProxy->LODs[LODIndex];
-	const FStaticMeshVertexFactories& VFs = (*RenderData->RayTracingProxy->LODVertexFactories)[LODIndex];
+	const FStaticMeshVertexFactories& VFs = UE::StaticMesh::GetRayTracingLODVertexFactories(*RenderData)[LODIndex];
 	const FStaticMeshSection& Section = (*LOD.Sections)[SectionIndex];
 
 	if (Section.NumTriangles == 0)
@@ -1063,7 +1063,7 @@ void FStaticMeshSceneProxy::DestroyRenderThreadResources()
 bool FStaticMeshSceneProxy::GetWireframeMeshElement(int32 LODIndex, int32 BatchIndex, const FMaterialRenderProxy* WireframeRenderProxy, uint8 InDepthPriorityGroup, bool bAllowPreCulledIndices, FMeshBatch& OutMeshBatch) const
 {
 	const FStaticMeshLODResources& LODModel = RenderData->LODResources[LODIndex];
-	const FStaticMeshVertexFactories& VFs = RenderData->LODVertexFactories[LODIndex];
+	const FStaticMeshVertexFactories& VFs = UE::StaticMesh::GetLODVertexFactories(*RenderData)[LODIndex];
 	const FLODInfo& ProxyLODInfo = LODs[LODIndex];
 	const FVertexFactory* VertexFactory = nullptr;
 
@@ -1113,7 +1113,7 @@ bool FStaticMeshSceneProxy::GetCollisionMeshElement(
 
 	UE::MeshComponentDebugRender::FCollisionMeshElementBuildContext Ctx;
 	Ctx.LOD                          = &RenderData->LODResources[LODIndex];
-	Ctx.VFs                          = &RenderData->LODVertexFactories[LODIndex];
+	Ctx.VFs                          = &UE::StaticMesh::GetLODVertexFactories(*RenderData)[LODIndex];
 	Ctx.OverrideColorVertexBuffer    = ProxyLODInfo.OverrideColorVertexBuffer;
 	Ctx.OverrideColorVFUniformBuffer = ProxyLODInfo.OverrideColorVFUniformBuffer.GetReference();
 	Ctx.LCI                          = &ProxyLODInfo;
@@ -2325,10 +2325,11 @@ FRaytracingVFAttributeData FStaticMeshSceneProxy::GetRaytracingVFAttributeData(c
 		return Out;
 	}
 
-	if (!RenderData || !RenderData->RayTracingProxy || !RenderData->RayTracingProxy->LODVertexFactories)
+	if (!RenderData || !RenderData->RayTracingProxy)
 	{
 		return Out;
 	}
+	const TArrayView<const FStaticMeshVertexFactories> RayTracingVertexFactories = UE::StaticMesh::GetRayTracingLODVertexFactories(*RenderData);
 
 	int32 LODIndex = 0;
 	if (RenderData->RayTracingProxy->bUsingRenderingLODs)
@@ -2354,12 +2355,12 @@ FRaytracingVFAttributeData FStaticMeshSceneProxy::GetRaytracingVFAttributeData(c
 		}
 	}
 
-	if (!RenderData->RayTracingProxy->LODVertexFactories->IsValidIndex(LODIndex))
+	if (!RayTracingVertexFactories.IsValidIndex(LODIndex))
 	{
 		return Out;
 	}
 
-	const FStaticMeshVertexFactories& VertexFactories = (*RenderData->RayTracingProxy->LODVertexFactories)[LODIndex];
+	const FStaticMeshVertexFactories& VertexFactories = RayTracingVertexFactories[LODIndex];
 	FRaytracingVFSectionData& Section = Out.Sections.Emplace_GetRef();
 	Section.UV.BufferSRV = VertexFactories.VertexFactory.GetTextureCoordinatesSRV();
 	Section.UV.NumCoordinates = VertexFactories.VertexFactory.GetNumTexcoords();
@@ -2514,7 +2515,7 @@ void FStaticMeshSceneProxy::GetDynamicRayTracingInstances(FRayTracingInstanceCol
 			RayTracingInstance.MaterialsView = MakeArrayView(CachedRayTracingMaterials);
 		}
 
-		if (bEvaluateWPO && (*RenderData->RayTracingProxy->LODVertexFactories)[LODIndex].VertexFactory.GetType()->SupportsRayTracingDynamicGeometry())
+		if (bEvaluateWPO && UE::StaticMesh::GetRayTracingLODVertexFactories(*RenderData)[LODIndex].VertexFactory.GetType()->SupportsRayTracingDynamicGeometry())
 		{
 			const uint32 NumVertices = RayTracingLOD.VertexBuffers->PositionVertexBuffer.GetNumVertices();
 
@@ -2716,7 +2717,7 @@ bool FStaticMeshSceneProxy::HasDynamicIndirectShadowCasterRepresentation() const
 }
 
 /** Initialization constructor. */
-FStaticMeshSceneProxy::FLODInfo::FLODInfo(const FStaticMeshSceneProxyDesc& InProxyDesc, const FStaticMeshVertexFactoriesArray& InLODVertexFactories, int32 LODIndex, int32 InClampedMinLOD, bool bLODsShareStaticLighting)
+FStaticMeshSceneProxy::FLODInfo::FLODInfo(const FStaticMeshSceneProxyDesc& InProxyDesc, TConstArrayView<FStaticMeshVertexFactories> InLODVertexFactories, int32 LODIndex, int32 InClampedMinLOD, bool bLODsShareStaticLighting)
 	: FLightCacheInterface()
 	, OverrideColorVertexBuffer(nullptr)
 	, bUsesMeshModifyingMaterials(false)

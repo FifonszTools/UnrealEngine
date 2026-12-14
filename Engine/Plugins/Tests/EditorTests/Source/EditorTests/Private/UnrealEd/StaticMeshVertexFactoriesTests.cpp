@@ -99,7 +99,7 @@ bool FStaticMeshVertexFactoriesInitParamsTest::RunTest(const FString& Parameters
 		UStaticMesh* StaticMesh = BuildCubeMesh(NaniteOffReducedFallback);
 		const FStaticMeshRenderData* RenderData = StaticMesh->GetRenderData();
 		UTEST_NOT_NULL(TEXT("The mesh has render data"), RenderData);
-		UTEST_TRUE(TEXT("The render data has a LOD"), RenderData->LODResources.Num() > 0 && RenderData->LODVertexFactories.Num() > 0);
+		UTEST_TRUE(TEXT("The render data has a LOD"), RenderData->LODResources.Num() > 0 && UE::StaticMesh::GetLODVertexFactories(*RenderData).Num() > 0);
 
 		const int32 NumTexCoords = (int32)RenderData->LODResources[0].VertexBuffers.StaticMeshVertexBuffer.GetNumTexCoords();
 		// The build generates light map UVs in a second channel, so channel 0 is in range and is not what the clamp gives.
@@ -108,15 +108,15 @@ bool FStaticMeshVertexFactoriesInitParamsTest::RunTest(const FString& Parameters
 		const int32 InRangeIndex = 0;
 		StaticMesh->SetLightMapCoordinateIndex(InRangeIndex);
 		ReinitRenderResources(StaticMesh);
-		UTEST_EQUAL(TEXT("In range: the vertex factory reads the mesh's light map channel"), RenderData->LODVertexFactories[0].VertexFactory.GetLightMapCoordinateIndex(), InRangeIndex);
-		UTEST_EQUAL(TEXT("In range: the vertex color factory reads the mesh's light map channel"), RenderData->LODVertexFactories[0].VertexFactoryOverrideColorVertexBuffer.GetLightMapCoordinateIndex(), InRangeIndex);
+		UTEST_EQUAL(TEXT("In range: the vertex factory reads the mesh's light map channel"), UE::StaticMesh::GetLODVertexFactories(*RenderData)[0].VertexFactory.GetLightMapCoordinateIndex(), InRangeIndex);
+		UTEST_EQUAL(TEXT("In range: the vertex color factory reads the mesh's light map channel"), UE::StaticMesh::GetLODVertexFactories(*RenderData)[0].VertexFactoryOverrideColorVertexBuffer.GetLightMapCoordinateIndex(), InRangeIndex);
 
 		StaticMesh->SetLightMapCoordinateIndex(NumTexCoords + 4);
 		ReinitRenderResources(StaticMesh);
-		UTEST_EQUAL(TEXT("Past the last channel: the vertex factory clamps to the last channel"), RenderData->LODVertexFactories[0].VertexFactory.GetLightMapCoordinateIndex(), NumTexCoords - 1);
-		UTEST_EQUAL(TEXT("Past the last channel: the vertex color factory clamps to the last channel"), RenderData->LODVertexFactories[0].VertexFactoryOverrideColorVertexBuffer.GetLightMapCoordinateIndex(), NumTexCoords - 1);
+		UTEST_EQUAL(TEXT("Past the last channel: the vertex factory clamps to the last channel"), UE::StaticMesh::GetLODVertexFactories(*RenderData)[0].VertexFactory.GetLightMapCoordinateIndex(), NumTexCoords - 1);
+		UTEST_EQUAL(TEXT("Past the last channel: the vertex color factory clamps to the last channel"), UE::StaticMesh::GetLODVertexFactories(*RenderData)[0].VertexFactoryOverrideColorVertexBuffer.GetLightMapCoordinateIndex(), NumTexCoords - 1);
 
-		UTEST_FALSE(TEXT("Without Nanite a reduced fallback percentage does not make a coarse proxy"), RenderData->LODVertexFactories[0].VertexFactory.IsCoarseProxyMesh());
+		UTEST_FALSE(TEXT("Without Nanite a reduced fallback percentage does not make a coarse proxy"), UE::StaticMesh::GetLODVertexFactories(*RenderData)[0].VertexFactory.IsCoarseProxyMesh());
 	}
 
 	// The ray tracing proxy's own LODs get the same values from the mesh, when the build made them.
@@ -131,9 +131,9 @@ bool FStaticMeshVertexFactoriesInitParamsTest::RunTest(const FString& Parameters
 		UStaticMesh* StaticMesh = BuildCubeMesh(ReducedFallback, /*bRayTracingProxy*/ true);
 		const FStaticMeshRenderData* RenderData = StaticMesh->GetRenderData();
 		UTEST_NOT_NULL(TEXT("The Nanite mesh has render data"), RenderData);
-		UTEST_TRUE(TEXT("The Nanite mesh has a fallback LOD"), RenderData->LODVertexFactories.Num() > 0);
-		UTEST_TRUE(TEXT("Nanite with a reduced fallback: the vertex factory is a coarse proxy"), RenderData->LODVertexFactories[0].VertexFactory.IsCoarseProxyMesh());
-		UTEST_TRUE(TEXT("Nanite with a reduced fallback: the vertex color factory is a coarse proxy"), RenderData->LODVertexFactories[0].VertexFactoryOverrideColorVertexBuffer.IsCoarseProxyMesh());
+		UTEST_TRUE(TEXT("The Nanite mesh has a fallback LOD"), UE::StaticMesh::GetLODVertexFactories(*RenderData).Num() > 0);
+		UTEST_TRUE(TEXT("Nanite with a reduced fallback: the vertex factory is a coarse proxy"), UE::StaticMesh::GetLODVertexFactories(*RenderData)[0].VertexFactory.IsCoarseProxyMesh());
+		UTEST_TRUE(TEXT("Nanite with a reduced fallback: the vertex color factory is a coarse proxy"), UE::StaticMesh::GetLODVertexFactories(*RenderData)[0].VertexFactoryOverrideColorVertexBuffer.IsCoarseProxyMesh());
 
 		if (const FStaticMeshVertexFactories* RayTracingVertexFactories = GetRayTracingProxyOwnVertexFactories(RenderData))
 		{
@@ -155,8 +155,8 @@ bool FStaticMeshVertexFactoriesInitParamsTest::RunTest(const FString& Parameters
 		UStaticMesh* StaticMesh = BuildCubeMesh(FullFallback);
 		const FStaticMeshRenderData* RenderData = StaticMesh->GetRenderData();
 		UTEST_NOT_NULL(TEXT("The Nanite mesh has render data"), RenderData);
-		UTEST_TRUE(TEXT("The Nanite mesh has a fallback LOD"), RenderData->LODVertexFactories.Num() > 0);
-		UTEST_FALSE(TEXT("Nanite with the full fallback: the vertex factory is not a coarse proxy"), RenderData->LODVertexFactories[0].VertexFactory.IsCoarseProxyMesh());
+		UTEST_TRUE(TEXT("The Nanite mesh has a fallback LOD"), UE::StaticMesh::GetLODVertexFactories(*RenderData).Num() > 0);
+		UTEST_FALSE(TEXT("Nanite with the full fallback: the vertex factory is not a coarse proxy"), UE::StaticMesh::GetLODVertexFactories(*RenderData)[0].VertexFactory.IsCoarseProxyMesh());
 	}
 
 	if (!bCoveredRayTracingProxyOwnLODs)
@@ -184,13 +184,13 @@ bool FStaticMeshVertexFactoriesSplineSlotsTest::RunTest(const FString& Parameter
 	UStaticMesh* StaticMesh = BuildCubeMesh(FMeshNaniteSettings());
 	FStaticMeshRenderData* RenderData = StaticMesh->GetRenderData();
 	UTEST_NOT_NULL(TEXT("The mesh has render data"), RenderData);
-	UTEST_TRUE(TEXT("The render data has a LOD"), RenderData->LODVertexFactories.Num() > 0);
+	UTEST_TRUE(TEXT("The render data has a LOD"), UE::StaticMesh::GetLODVertexFactories(*RenderData).Num() > 0);
 
 	// Outered to the world and never registered: the spline mesh only needs the world for its feature level.
 	USplineMeshComponent* SplineMesh = NewObject<USplineMeshComponent>(World, NAME_None, RF_Transient);
 	SplineMesh->SetStaticMesh(StaticMesh);
 
-	FStaticMeshVertexFactories& VertexFactories = RenderData->LODVertexFactories[0];
+	FStaticMeshVertexFactories& VertexFactories = UE::StaticMesh::GetLODVertexFactories(*RenderData)[0];
 	UTEST_NULL(TEXT("Before first use the spline slot is empty"), VertexFactories.SplineVertexFactory);
 
 	SplineMesh->InitVertexFactory(0, nullptr);
@@ -209,7 +209,74 @@ bool FStaticMeshVertexFactoriesSplineSlotsTest::RunTest(const FString& Parameter
 	StaticMesh->InitResources();
 	SplineMesh->InitVertexFactory(0, nullptr);
 	FlushRenderingCommands();
-	UTEST_NOT_NULL(TEXT("After a re-init, first use creates the spline vertex factory again"), RenderData->LODVertexFactories[0].SplineVertexFactory);
+	UTEST_NOT_NULL(TEXT("After a re-init, first use creates the spline vertex factory again"), UE::StaticMesh::GetLODVertexFactories(*RenderData)[0].SplineVertexFactory);
+
+	StaticMesh->ReleaseResources();
+	FlushRenderingCommands();
+	return true;
+}
+
+/**
+ * The render data only points to its vertex factories. InitResources makes them, one per LOD, the first time; release keeps them, so
+ * render thread readers of a released render data never see them change, and a re-init reuses them; freeing the LOD resources (which
+ * destruction, loading and a rebuild do) frees them, and the next init makes them for the new LODs. Allocating LOD resources makes none.
+ * A ray tracing proxy that uses the rendering LODs has no vertex factories of its own and renders with the render data's.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStaticMeshVertexFactoriesLifetimeTest, "Editor.Meshes.StaticMesh.VertexFactories.Lifetime", EAutomationTestFlags::EditorContext | EAutomationTestFlags::NonNullRHI | EAutomationTestFlags::EngineFilter)
+
+bool FStaticMeshVertexFactoriesLifetimeTest::RunTest(const FString& Parameters)
+{
+	using namespace UE::Private::StaticMeshVertexFactoriesTest;
+
+	{
+		FStaticMeshRenderData NeverInitialized;
+		NeverInitialized.AllocateLODResources(2);
+		UTEST_NULL(TEXT("Allocating LOD resources makes no vertex factories"), NeverInitialized.LODVertexFactories);
+		UTEST_EQUAL(TEXT("A render data that was never initialized has no vertex factories to read"), UE::StaticMesh::GetLODVertexFactories(NeverInitialized).Num(), 0);
+		UTEST_EQUAL(TEXT("Nor ray tracing ones"), UE::StaticMesh::GetRayTracingLODVertexFactories(NeverInitialized).Num(), 0);
+	}
+
+	UStaticMesh* StaticMesh = BuildCubeMesh(FMeshNaniteSettings());
+	FStaticMeshRenderData* RenderData = StaticMesh->GetRenderData();
+	UTEST_NOT_NULL(TEXT("The mesh has render data"), RenderData);
+	UTEST_TRUE(TEXT("The built mesh is initialized"), RenderData->IsInitialized());
+	UTEST_NOT_NULL(TEXT("InitResources made the vertex factories"), RenderData->LODVertexFactories);
+	UTEST_TRUE(TEXT("The built mesh has LODs"), RenderData->LODResources.Num() > 0);
+	UTEST_EQUAL(TEXT("One vertex factory set per LOD"), UE::StaticMesh::GetLODVertexFactories(*RenderData).Num(), RenderData->LODResources.Num());
+	UTEST_TRUE(TEXT("The LOD's vertex factory is initialized"), UE::StaticMesh::GetLODVertexFactories(*RenderData)[0].VertexFactory.IsInitialized());
+
+	const TArray<FStaticMeshVertexFactories>* const InitialVertexFactories = RenderData->LODVertexFactories;
+	StaticMesh->ReleaseResources();
+	FlushRenderingCommands();
+	UTEST_EQUAL(TEXT("Release keeps the vertex factories"), (const void*)RenderData->LODVertexFactories, (const void*)InitialVertexFactories);
+	UTEST_FALSE(TEXT("Release releases the LOD's vertex factory"), UE::StaticMesh::GetLODVertexFactories(*RenderData)[0].VertexFactory.IsInitialized());
+
+	StaticMesh->InitResources();
+	FlushRenderingCommands();
+	UTEST_EQUAL(TEXT("A re-init reuses the vertex factories"), (const void*)RenderData->LODVertexFactories, (const void*)InitialVertexFactories);
+	UTEST_TRUE(TEXT("A re-init initializes the LOD's vertex factory again"), UE::StaticMesh::GetLODVertexFactories(*RenderData)[0].VertexFactory.IsInitialized());
+
+	if (const FStaticMeshRayTracingProxy* RayTracingProxy = RenderData->RayTracingProxy; RayTracingProxy && RayTracingProxy->bUsingRenderingLODs)
+	{
+		UTEST_NULL(TEXT("A ray tracing proxy on the rendering LODs has no vertex factories of its own"), RayTracingProxy->LODVertexFactories);
+		UTEST_EQUAL(TEXT("It renders with the render data's"), (const void*)UE::StaticMesh::GetRayTracingLODVertexFactories(*RenderData).GetData(), (const void*)UE::StaticMesh::GetLODVertexFactories(*RenderData).GetData());
+	}
+	else
+	{
+		UTEST_EQUAL(TEXT("The ray tracing vertex factories match the proxy's own LODs, or there are none without a proxy"), UE::StaticMesh::GetRayTracingLODVertexFactories(*RenderData).Num(), RayTracingProxy ? RayTracingProxy->LODs.Num() : 0);
+		AddInfo(TEXT("Skipped: a ray tracing proxy on the rendering LODs. The build makes one only when ray tracing is enabled."));
+	}
+
+	// After a rebuild the init makes one vertex factory set per new LOD (a same-count rebuild can't tell a freed set from a reused one)
+	TArray<FText> Errors;
+	StaticMesh->Build(/*bInSilent*/ true, &Errors);
+	FlushRenderingCommands();
+	RenderData = StaticMesh->GetRenderData();
+	UTEST_NOT_NULL(TEXT("The rebuilt mesh has render data"), RenderData);
+	UTEST_TRUE(TEXT("The rebuilt mesh is initialized"), RenderData->IsInitialized());
+	UTEST_TRUE(TEXT("The rebuilt mesh has LODs"), RenderData->LODResources.Num() > 0);
+	UTEST_EQUAL(TEXT("The rebuilt render data has one vertex factory set per LOD"), UE::StaticMesh::GetLODVertexFactories(*RenderData).Num(), RenderData->LODResources.Num());
+	UTEST_TRUE(TEXT("The rebuilt LOD's vertex factory is initialized"), UE::StaticMesh::GetLODVertexFactories(*RenderData)[0].VertexFactory.IsInitialized());
 
 	StaticMesh->ReleaseResources();
 	FlushRenderingCommands();

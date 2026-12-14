@@ -1250,16 +1250,37 @@ void FStaticMeshRayTracingProxyLOD::ReleaseBuffersForStreaming(FRHIResourceRepla
 	FStaticMeshRayTracingProxy
 ------------------------------------------------------------------------------*/
 
+namespace UE::StaticMesh::Private
+{
+	/**
+	 * The vertex factories of NumLODs LODs, made on first use: one per LOD, set up for the runtime feature level and not yet initialized.
+	 * Game thread, from InitResources, before any render command that reads them.
+	 */
+	static TArray<FStaticMeshVertexFactories>& FindOrAddVertexFactories(TArray<FStaticMeshVertexFactories>*& VertexFactories, int32 NumLODs)
+	{
+		if (!VertexFactories)
+		{
+			VertexFactories = new TArray<FStaticMeshVertexFactories>();
+			VertexFactories->Reserve(NumLODs);
+			for (int32 LODIndex = 0; LODIndex < NumLODs; ++LODIndex)
+			{
+				VertexFactories->Emplace(GetRuntimeSwitchedFeatureLevel());
+			}
+		}
+		checkf(VertexFactories->Num() == NumLODs, TEXT("The vertex factories were made for %d LODs, but there are %d: the LODs changed without FreeLODResources."), VertexFactories->Num(), NumLODs);
+		return *VertexFactories;
+	}
+}
+
 FStaticMeshRayTracingProxy::~FStaticMeshRayTracingProxy()
 {
-	if (!bUsingRenderingLODs)
-	{
-		delete LODVertexFactories;
-	}
+	delete LODVertexFactories;
 }
 
 void FStaticMeshRayTracingProxy::InitResources(UStaticMesh* Owner, FStaticMeshRenderData* RenderData)
 {
+	TArray<FStaticMeshVertexFactories>* OwnVertexFactories = bUsingRenderingLODs ? nullptr : &UE::StaticMesh::Private::FindOrAddVertexFactories(LODVertexFactories, LODs.Num());
+
 	for (int32 LODIndex = 0; LODIndex < LODs.Num(); ++LODIndex)
 	{
 		// Skip LODs that have their render data stripped
@@ -1267,9 +1288,9 @@ void FStaticMeshRayTracingProxy::InitResources(UStaticMesh* Owner, FStaticMeshRe
 		{
 			LODs[LODIndex].InitResources(Owner, LODIndex, RenderData);
 
-			if (!bUsingRenderingLODs)
+			if (OwnVertexFactories)
 			{
-				(*LODVertexFactories)[LODIndex].InitResources(*LODs[LODIndex].VertexBuffers, LODIndex, UStaticMesh::GetVertexFactoryInitParams(Owner));
+				(*OwnVertexFactories)[LODIndex].InitResources(*LODs[LODIndex].VertexBuffers, LODIndex, UStaticMesh::GetVertexFactoryInitParams(Owner));
 			}
 		}
 	}
@@ -1283,7 +1304,7 @@ void FStaticMeshRayTracingProxy::ReleaseResources()
 		{
 			LODs[LODIndex].ReleaseResources();
 
-			if (!bUsingRenderingLODs)
+			if (LODVertexFactories)
 			{
 				(*LODVertexFactories)[LODIndex].ReleaseResources();
 			}
@@ -1305,14 +1326,18 @@ void FStaticMeshRayTracingProxy::Serialize(FArchive& Ar, UObject* Owner, FStatic
 	const bool bAdoptFallbackMesh = false;
 #endif
 
-	const bool bUsingRenderingLODsBackup = bUsingRenderingLODs;
+	// Saved through a copy: a cook save of a live mesh must not flip the member, which render-thread readers of its vertex factories branch on
+	bool bTmpUsingRenderingLODs = bAdoptFallbackMesh ? false : bUsingRenderingLODs;
+	Ar << bTmpUsingRenderingLODs;
 
-	if (bAdoptFallbackMesh)
+	if (Ar.IsLoading())
 	{
-		bUsingRenderingLODs = false;
-	}
+		bUsingRenderingLODs = bTmpUsingRenderingLODs;
 
-	Ar << bUsingRenderingLODs;
+		// A proxy reused by a reload may hold vertex factories for its previous LODs: free them, so InitResources makes them for the loaded ones
+		delete LODVertexFactories;
+		LODVertexFactories = nullptr;
+	}
 
 	if (!StripFlags.IsAudioVisualDataStripped())
 	{
@@ -1340,28 +1365,10 @@ void FStaticMeshRayTracingProxy::Serialize(FArchive& Ar, UObject* Owner, FStatic
 						RayTracingLOD.RayTracingGeometry = LODResources[Index].RayTracingGeometry;
 					}
 				}
-
-				LODVertexFactories = &RenderData->LODVertexFactories;
 			}
-			else
-			{
-				LODVertexFactories = new FStaticMeshVertexFactoriesArray;
-				LODVertexFactories->Empty(LODs.Num());
-				for (int i = 0; i < LODs.Num(); i++)
-				{
-					new (*LODVertexFactories) FStaticMeshVertexFactories(GetRuntimeSwitchedFeatureLevel());
-				}
-			}
+			// The proxy's own vertex factories, when it has its own LODs, are made by InitResources
 		}
 	}
-
-#if WITH_EDITOR
-	if (bAdoptFallbackMesh)
-	{
-		// revert back to original state to prevent issues with ownership
-		bUsingRenderingLODs = bUsingRenderingLODsBackup;
-	}
-#endif
 }
 
 /*------------------------------------------------------------------------------
@@ -1414,8 +1421,17 @@ FStaticMeshRenderData::~FStaticMeshRenderData()
 	}
 }
 
+void FStaticMeshRenderData::FreeVertexFactories()
+{
+	delete LODVertexFactories;
+	LODVertexFactories = nullptr;
+}
+
 void FStaticMeshRenderData::FreeLODResources()
 {
+	// The vertex factories set up from the LODs' buffers go with them
+	FreeVertexFactories();
+
 	FStaticMeshLODResources** LODResourcesArray = LODResources.GetData();
 	for (int32 LODIndex = 0; LODIndex < LODResources.Num(); ++LODIndex)
 	{
@@ -1657,11 +1673,8 @@ void FStaticMeshRenderData::Serialize(FArchive& Ar, UStaticMesh* Owner, bool bCo
 
 	if (Ar.IsLoading())
 	{
-		LODVertexFactories.Empty(LODResources.Num());
-		for (int i = 0; i < LODResources.Num(); i++)
-		{
-			new (LODVertexFactories) FStaticMeshVertexFactories(GetRuntimeSwitchedFeatureLevel());
-		}
+		// Made for the loaded LODs by InitResources. FreeLODResources above only runs when there were LODs before.
+		FreeVertexFactories();
 	}
 
 	check(NaniteData.IsValid());
@@ -1912,6 +1925,8 @@ void FStaticMeshRenderData::InitResources(ERHIFeatureLevel::Type InFeatureLevel,
 	}
 #endif // RHI_RAYTRACING
 
+	TArray<FStaticMeshVertexFactories>& VertexFactories = UE::StaticMesh::Private::FindOrAddVertexFactories(LODVertexFactories, LODResources.Num());
+
 	for (int32 LODIndex = 0; LODIndex < LODResources.Num(); ++LODIndex)
 	{
 		// Skip LODs that have their render data stripped
@@ -1929,7 +1944,7 @@ void FStaticMeshRenderData::InitResources(ERHIFeatureLevel::Type InFeatureLevel,
 			LODParams.RayTracingGeometryGroupHandle = &RayTracingGeometryGroupHandle;
 #endif
 			LODResources[LODIndex].InitResources(LODParams);
-			LODVertexFactories[LODIndex].InitResources(LODResources[LODIndex].VertexBuffers, LODIndex, UStaticMesh::GetVertexFactoryInitParams(Owner));
+			VertexFactories[LODIndex].InitResources(LODResources[LODIndex].VertexBuffers, LODIndex, UStaticMesh::GetVertexFactoryInitParams(Owner));
 		}
 	}
 
@@ -1978,7 +1993,10 @@ void FStaticMeshRenderData::ReleaseResources()
 		if (LODResources[LODIndex].VertexBuffers.StaticMeshVertexBuffer.GetNumVertices() > 0)
 		{
 			LODResources[LODIndex].ReleaseResources();
-			LODVertexFactories[LODIndex].ReleaseResources();
+			if (LODVertexFactories)
+			{
+				(*LODVertexFactories)[LODIndex].ReleaseResources();
+			}
 		}
 	}
 
@@ -2004,8 +2022,9 @@ void FStaticMeshRenderData::ReleaseResources()
 void FStaticMeshRenderData::AllocateLODResources(int32 NumLODs)
 {
 	check(LODResources.Num() == 0);
+	// An init with no LODs leaves an empty set: free it so InitResources makes one per new LOD. No LOD exists for a reader to index.
+	FreeVertexFactories();
 	LODResources.Reserve(NumLODs);
-	LODVertexFactories.Reserve(NumLODs);
 #if WITH_EDITORONLY_DATA
 	check(LODEditorData.Num() == 0);
 	LODEditorData.Reserve(NumLODs);
@@ -2013,7 +2032,6 @@ void FStaticMeshRenderData::AllocateLODResources(int32 NumLODs)
 	while (LODResources.Num() < NumLODs)
 	{
 		LODResources.Add(new FStaticMeshLODResources);
-		new (LODVertexFactories) FStaticMeshVertexFactories(GetRuntimeSwitchedFeatureLevel());
 #if WITH_EDITORONLY_DATA
 		LODEditorData.Add(new FStaticMeshLODEditorData);
 #endif
@@ -2048,8 +2066,6 @@ void FStaticMeshRenderData::InitializeRayTracingRepresentationFromRenderingLODs(
 
 		RayTracingLODs.Add(RayTracingLOD);
 	}
-
-	RayTracingProxy->LODVertexFactories = &LODVertexFactories;
 }
 
 int32 FStaticMeshRenderData::GetFirstValidLODIdx(int32 MinIdx) const

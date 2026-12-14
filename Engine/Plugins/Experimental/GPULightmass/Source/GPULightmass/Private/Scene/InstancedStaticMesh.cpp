@@ -156,14 +156,14 @@ TArray<FMeshBatch> FInstanceGroupRenderState::GetMeshBatchesForGBufferRendering(
 			// Most persistent data, like per instance transforms and randoms, has been moved to GPUScene.
 			// This is also consistent with the behavior of FInstancedStaticMeshSceneProxy::GetDynamicRayTracingInstances() which
 			// uses the static mesh VF as well, so that GPULM can benefit from bug fixes there
-			MeshBatch.VertexFactory = &RenderData->LODVertexFactories[LODIndex].VertexFactory;
+			MeshBatch.VertexFactory = &UE::StaticMesh::GetLODVertexFactories(*RenderData)[LODIndex].VertexFactory;
 		}
 		else
 		{
 			MeshBatch.VertexFactory = &InstancedRenderData->VertexFactories[LODIndex];
 		}
 		
-		MeshBatchElement.VertexFactoryUserData = RenderData->LODVertexFactories[LODIndex].VertexFactory.GetUniformBuffer();
+		MeshBatchElement.VertexFactoryUserData = UE::StaticMesh::GetLODVertexFactories(*RenderData)[LODIndex].VertexFactory.GetUniformBuffer();
 		MeshBatchElement.IndexBuffer = &LODModel.IndexBuffer;
 		MeshBatchElement.FirstIndex = Section.FirstIndex;
 		MeshBatchElement.NumPrimitives = Section.NumTriangles;

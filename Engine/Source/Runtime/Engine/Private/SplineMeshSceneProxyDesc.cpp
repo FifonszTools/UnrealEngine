@@ -399,7 +399,7 @@ void FSplineMeshSceneProxyDesc::InitVertexFactory(UStaticMesh* Mesh, const ERHIF
 
 	FStaticMeshRenderData* RenderData = Mesh->GetRenderData();
 
-	InitSplineVertexFactory_Internal(RenderData->LODVertexFactories[InLODIndex], RenderData->LODResources[InLODIndex].VertexBuffers, Mesh->GetLightMapCoordinateIndex(), FeatureLevel, InOverrideColorVertexBuffer);
+	InitSplineVertexFactory_Internal(UE::StaticMesh::GetLODVertexFactories(*RenderData)[InLODIndex], RenderData->LODResources[InLODIndex].VertexBuffers, Mesh->GetLightMapCoordinateIndex(), FeatureLevel, InOverrideColorVertexBuffer);
 }
 
 void FSplineMeshSceneProxyDesc::InitRayTracingProxyVertexFactory(UStaticMesh* Mesh, const ERHIFeatureLevel::Type FeatureLevel, int32 InLODIndex, FColorVertexBuffer* InOverrideColorVertexBuffer)
@@ -411,7 +411,7 @@ void FSplineMeshSceneProxyDesc::InitRayTracingProxyVertexFactory(UStaticMesh* Me
 
 	FStaticMeshRenderData* RenderData = Mesh->GetRenderData();
 
-	InitSplineVertexFactory_Internal((*RenderData->RayTracingProxy->LODVertexFactories)[InLODIndex], *RenderData->RayTracingProxy->LODs[InLODIndex].VertexBuffers, Mesh->GetLightMapCoordinateIndex(), FeatureLevel, InOverrideColorVertexBuffer);
+	InitSplineVertexFactory_Internal(UE::StaticMesh::GetRayTracingLODVertexFactories(*RenderData)[InLODIndex], *RenderData->RayTracingProxy->LODs[InLODIndex].VertexBuffers, Mesh->GetLightMapCoordinateIndex(), FeatureLevel, InOverrideColorVertexBuffer);
 }
 
 static float ComputeRatioAlongSpline(const FBoxSphereBounds& SourceMeshBounds, ESplineMeshAxis::Type ForwardAxis, float SplineBoundaryMin, float SplineBoundaryMax, float DistanceAlong)

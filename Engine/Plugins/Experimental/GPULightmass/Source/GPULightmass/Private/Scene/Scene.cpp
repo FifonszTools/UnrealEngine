@@ -870,7 +870,7 @@ void FScene::AddGeometryInstanceFromComponent(UStaticMeshComponent* InComponent)
 		{
 			if (InstanceRenderStateRef->LODOverrideColorVertexBuffers[LODIndex] != nullptr)
 			{
-				const FLocalVertexFactory* LocalVF = &InstanceRenderStateRef->ComponentUObject->GetStaticMesh()->GetRenderData()->LODVertexFactories[LODIndex].VertexFactoryOverrideColorVertexBuffer;
+				const FLocalVertexFactory* LocalVF = &UE::StaticMesh::GetLODVertexFactories(*InstanceRenderStateRef->ComponentUObject->GetStaticMesh()->GetRenderData())[LODIndex].VertexFactoryOverrideColorVertexBuffer;
 				InstanceRenderStateRef->LODOverrideColorVFUniformBuffers[LODIndex] = CreateLocalVFUniformBuffer(LocalVF, LODIndex, InstanceRenderStateRef->LODOverrideColorVertexBuffers[LODIndex], 0, 0);
 			}
 		}

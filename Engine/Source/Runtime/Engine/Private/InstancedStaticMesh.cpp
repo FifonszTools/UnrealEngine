@@ -1278,7 +1278,7 @@ bool FInstancedStaticMeshSceneProxy::CanSetupRayTracingInstancedMeshBatch(int32 
 	}
 	else
 	{
-		return LODIndex < RenderData->RayTracingProxy->LODVertexFactories->Num();
+		return LODIndex < UE::StaticMesh::GetRayTracingLODVertexFactories(*RenderData).Num();
 	}
 }
 
@@ -1532,7 +1532,7 @@ int32 FInstancedStaticMeshSceneProxy::GetNumRenderDataVertexFactories() const
 	}
 	else
 	{
-		return RenderData->LODVertexFactories.Num();
+		return UE::StaticMesh::GetLODVertexFactories(*RenderData).Num();
 	}
 }
 
@@ -1663,12 +1663,12 @@ void FInstancedStaticMeshSceneProxy::GetDynamicRayTracingInstances(FRayTracingIn
 				{
 					if (RenderData->RayTracingProxy->bUsingRenderingLODs)
 					{
-						const FStaticMeshVertexFactories& VFs = RenderData->LODVertexFactories[LODIndex];
+						const FStaticMeshVertexFactories& VFs = UE::StaticMesh::GetLODVertexFactories(*RenderData)[LODIndex];
 						ensure(MeshBatch.VertexFactory == &VFs.VertexFactory || MeshBatch.VertexFactory == &VFs.VertexFactoryOverrideColorVertexBuffer);
 					}
 					else
 					{
-						ensure(MeshBatch.VertexFactory == &(*RenderData->RayTracingProxy->LODVertexFactories)[LODIndex].VertexFactory);
+						ensure(MeshBatch.VertexFactory == &UE::StaticMesh::GetRayTracingLODVertexFactories(*RenderData)[LODIndex].VertexFactory);
 					}
 				}
 
@@ -1867,7 +1867,7 @@ void FInstancedStaticMeshSceneProxy::GetDynamicRayTracingInstances(FRayTracingIn
 
 		const bool bSupportsRayTracingDynamicGeometry = InstancedRenderData 
 			? InstancedRenderData->RayTracingProxyVertexFactories[LODIndex].GetType()->SupportsRayTracingDynamicGeometry()
-			: (*RenderData->RayTracingProxy->LODVertexFactories)[LODIndex].VertexFactory.GetType()->SupportsRayTracingDynamicGeometry();
+			: UE::StaticMesh::GetRayTracingLODVertexFactories(*RenderData)[LODIndex].VertexFactory.GetType()->SupportsRayTracingDynamicGeometry();
 		if (bDynamicRayTracingGeometry && bSupportsRayTracingDynamicGeometry)
 		{
 			FRayTracingInstance* DynamicInstance = nullptr;

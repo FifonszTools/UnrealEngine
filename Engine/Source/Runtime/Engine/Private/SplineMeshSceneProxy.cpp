@@ -183,13 +183,13 @@ SIZE_T FSplineMeshSceneProxy::GetTypeHash() const
 
 void FSplineMeshSceneProxy::SetupMeshBatchForSpline(int32 InLODIndex, FMeshBatch& OutMeshBatch) const
 {
-	const FStaticMeshVertexFactories& VFs = RenderData->LODVertexFactories[InLODIndex];
+	const FStaticMeshVertexFactories& VFs = UE::StaticMesh::GetLODVertexFactories(*RenderData)[InLODIndex];
 	SetupMeshBatchForSplineWithFactories(VFs, OutMeshBatch);
 }
 
 void FSplineMeshSceneProxy::SetupRayTracingMeshBatchForSpline(int32 InLODIndex, FMeshBatch& OutMeshBatch) const
 {
-	const FStaticMeshVertexFactories& VFs = (*RenderData->RayTracingProxy->LODVertexFactories)[InLODIndex];
+	const FStaticMeshVertexFactories& VFs = UE::StaticMesh::GetRayTracingLODVertexFactories(*RenderData)[InLODIndex];
 	SetupMeshBatchForSplineWithFactories(VFs, OutMeshBatch);
 }
 
@@ -401,7 +401,7 @@ void FSplineMeshSceneProxy::GetDynamicRayTracingInstances(FRayTracingInstanceCol
 		VertexBuffer = nullptr;
 	}
 
-	if (bNeedsUpdate && (*RenderData->RayTracingProxy->LODVertexFactories)[LODIndex].SplineVertexFactory->GetType()->SupportsRayTracingDynamicGeometry())
+	if (bNeedsUpdate && UE::StaticMesh::GetRayTracingLODVertexFactories(*RenderData)[LODIndex].SplineVertexFactory->GetType()->SupportsRayTracingDynamicGeometry())
 	{
 		const uint32 NumVertices = RayTracingLOD.VertexBuffers->PositionVertexBuffer.GetNumVertices();
 
@@ -649,7 +649,7 @@ bool FNaniteSplineMeshSceneProxy::GetCollisionMeshElement(
 {
 	if (Nanite::FSceneProxy::GetCollisionMeshElement(LODIndex, BatchIndex, SectionIndex, InDepthPriorityGroup, RenderProxy, OutMeshBatch))
 	{
-		const FStaticMeshVertexFactories& VFs = RenderData->LODVertexFactories[LODIndex];
+		const FStaticMeshVertexFactories& VFs = UE::StaticMesh::GetLODVertexFactories(*RenderData)[LODIndex];
 		SetupMeshBatchForSplineWithFactories(VFs, OutMeshBatch);
 		return true;
 	}
@@ -688,7 +688,7 @@ void FNaniteSplineMeshSceneProxy::SetupFallbackRayTracingMaterials(int32 LODInde
 	Nanite::FSceneProxy::SetupFallbackRayTracingMaterials(LODIndex, OutMaterials);
 
 	// set up the vertex factories
-	const FStaticMeshVertexFactories& VFs = (*RenderData->RayTracingProxy->LODVertexFactories)[LODIndex];
+	const FStaticMeshVertexFactories& VFs = UE::StaticMesh::GetRayTracingLODVertexFactories(*RenderData)[LODIndex];
 	for (auto& MeshBatch : OutMaterials)
 	{
 		MeshBatch.VertexFactory = MeshBatch.Elements[0].bUserDataIsColorVertexBuffer ? VFs.SplineVertexFactoryOverrideColorVertexBuffer : VFs.SplineVertexFactory;

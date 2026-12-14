@@ -32,7 +32,6 @@ class UWorld;
 enum ECollisionTraceFlag : int;
 enum EMaterialDomain : int;
 struct FStaticMeshVertexFactories;
-using FStaticMeshVertexFactoriesArray = TArray<FStaticMeshVertexFactories>;
 struct FStaticMeshVertexBuffers;
 struct FStaticMeshSection;
 class FStaticMeshSectionArray;

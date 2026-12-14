@@ -57,6 +57,7 @@ class FDistanceFieldVolumeData;
 class FStaticMeshRenderData;
 class UBodySetup;
 class USimpleConstructionScript;
+struct FStaticMeshVertexFactories;
 
 /** The maximum number of static mesh LODs allowed. */
 
@@ -144,7 +145,13 @@ using FStaticMeshRayTracingProxyLODArray = TIndirectArray<FStaticMeshRayTracingP
 struct FStaticMeshRayTracingProxy
 {
 	FStaticMeshRayTracingProxyLODArray LODs;
-	FStaticMeshVertexFactoriesArray* LODVertexFactories = nullptr;
+
+	/**
+	 * The vertex factories of LODs, one per LOD, when the proxy has LODs of its own (!bUsingRenderingLODs). Null until InitResources
+	 * makes them, and always null when the proxy uses the rendering LODs, which render with the render data's vertex factories.
+	 * Freed with the proxy. Read them through UE::StaticMesh::GetRayTracingLODVertexFactories.
+	 */
+	TArray<FStaticMeshVertexFactories>* LODVertexFactories = nullptr;
 
 	bool bUsingRenderingLODs = false;
 
@@ -176,7 +183,14 @@ public:
 	 * The LODResource still has a ref count of at least 1, see FStaticMeshLODResources() constructor.
 	 */
 	FStaticMeshLODResourcesArray LODResources;
-	FStaticMeshVertexFactoriesArray LODVertexFactories;
+
+	/**
+	 * The vertex factories of each LOD, the same count as LODResources. Null until InitResources makes them on the game thread; freed with
+	 * the LOD resources (FreeLODResources, which destruction, loading and a rebuild call), not by ReleaseResources, so render thread readers
+	 * of a released render data never see it change. They are the renderer's types (RenderScene) and the render data only points to them.
+	 * Read them through UE::StaticMesh::GetLODVertexFactories.
+	 */
+	TArray<FStaticMeshVertexFactories>* LODVertexFactories = nullptr;
 
 #if WITH_EDITORONLY_DATA
 	/** Editor-only data per LOD, always the same size as LODResources. Indirect so each LOD's bulk data keeps its address. */
@@ -329,6 +343,7 @@ private:
 #endif
 
 	void FreeLODResources();
+	void FreeVertexFactories();
 
 #if WITH_EDITORONLY_DATA
 	/** Allow the editor to explicitly update section information. */
@@ -336,6 +351,42 @@ private:
 #endif // #if WITH_EDITORONLY_DATA
 	bool bIsInitialized = false;
 };
+
+namespace UE::StaticMesh
+{
+	/** The vertex factories of each LOD of the render data. Empty until the render data's InitResources makes them. */
+	inline TArrayView<FStaticMeshVertexFactories> GetLODVertexFactories(FStaticMeshRenderData& RenderData)
+	{
+		return RenderData.LODVertexFactories ? TArrayView<FStaticMeshVertexFactories>(*RenderData.LODVertexFactories) : TArrayView<FStaticMeshVertexFactories>();
+	}
+
+	inline TArrayView<const FStaticMeshVertexFactories> GetLODVertexFactories(const FStaticMeshRenderData& RenderData)
+	{
+		return RenderData.LODVertexFactories ? TArrayView<const FStaticMeshVertexFactories>(*RenderData.LODVertexFactories) : TArrayView<const FStaticMeshVertexFactories>();
+	}
+
+	/**
+	 * The vertex factories each LOD of the render data's ray tracing proxy renders with: the proxy's own when it has LODs of its own, the
+	 * render data's when it uses the rendering LODs. Empty without a ray tracing proxy or before InitResources.
+	 */
+	inline TArrayView<FStaticMeshVertexFactories> GetRayTracingLODVertexFactories(FStaticMeshRenderData& RenderData)
+	{
+		if (RenderData.RayTracingProxy && !RenderData.RayTracingProxy->bUsingRenderingLODs)
+		{
+			return RenderData.RayTracingProxy->LODVertexFactories ? TArrayView<FStaticMeshVertexFactories>(*RenderData.RayTracingProxy->LODVertexFactories) : TArrayView<FStaticMeshVertexFactories>();
+		}
+		return RenderData.RayTracingProxy ? GetLODVertexFactories(RenderData) : TArrayView<FStaticMeshVertexFactories>();
+	}
+
+	inline TArrayView<const FStaticMeshVertexFactories> GetRayTracingLODVertexFactories(const FStaticMeshRenderData& RenderData)
+	{
+		if (RenderData.RayTracingProxy && !RenderData.RayTracingProxy->bUsingRenderingLODs)
+		{
+			return RenderData.RayTracingProxy->LODVertexFactories ? TArrayView<const FStaticMeshVertexFactories>(*RenderData.RayTracingProxy->LODVertexFactories) : TArrayView<const FStaticMeshVertexFactories>();
+		}
+		return RenderData.RayTracingProxy ? GetLODVertexFactories(RenderData) : TArrayView<const FStaticMeshVertexFactories>();
+	}
+}
 
 /**
  * FStaticMeshComponentRecreateRenderStateContext - Destroys render state for all StaticMeshComponents using a given StaticMesh and 

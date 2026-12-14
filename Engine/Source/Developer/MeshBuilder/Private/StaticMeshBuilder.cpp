@@ -1686,10 +1686,6 @@ bool FStaticMeshBuilder::Build(FStaticMeshRenderData& StaticMeshRenderData, cons
 		FStaticMeshRayTracingProxyLODArray& RayTracingLODs = StaticMeshRenderData.RayTracingProxy->LODs;
 		RayTracingLODs.Reserve(NumRayTracingLODs);
 
-		StaticMeshRenderData.RayTracingProxy->LODVertexFactories = new FStaticMeshVertexFactoriesArray;
-		FStaticMeshVertexFactoriesArray& RayTracingLODVertexFactories = *StaticMeshRenderData.RayTracingProxy->LODVertexFactories;
-		RayTracingLODVertexFactories.Reserve(NumRayTracingLODs);
-
 		for (int32 LodIndex = 0; LodIndex < NumRayTracingLODs; ++LodIndex)
 		{
 			if (UE::Tasks::FCancellationTokenScope::IsCurrentWorkCanceled())
@@ -1810,8 +1806,6 @@ bool FStaticMeshBuilder::Build(FStaticMeshRenderData& StaticMeshRenderData, cons
 			// If there are valid sections then copy over data to the RayTracingProxy
 			if (bHasValidSections)
 			{
-				RayTracingLODVertexFactories.Emplace(GMaxRHIFeatureLevel);
-
 				FStaticMeshRayTracingProxyLOD* RayTracingLOD = new FStaticMeshRayTracingProxyLOD;
 				RayTracingLODs.Add(RayTracingLOD);
 				RayTracingLOD->Sections = new FStaticMeshSectionArray;

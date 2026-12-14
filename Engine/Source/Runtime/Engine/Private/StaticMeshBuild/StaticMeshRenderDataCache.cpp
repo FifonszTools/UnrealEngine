@@ -385,7 +385,6 @@ bool UE::StaticMesh::Private::CacheRenderDataBuild(FStaticMeshRenderData& Render
 		auto ResetRenderData = [&RenderData, &BuildData, bForceGenerateNaniteFallbackMesh]()
 		{
 			RenderData.FreeLODResources();
-			RenderData.LODVertexFactories.Empty();
 			if (RenderData.RayTracingProxy != nullptr)
 			{
 				delete RenderData.RayTracingProxy;
