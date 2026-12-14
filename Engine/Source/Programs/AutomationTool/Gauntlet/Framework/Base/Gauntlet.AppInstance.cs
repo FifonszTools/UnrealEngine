@@ -116,4 +116,21 @@ namespace Gauntlet
 		/// </summary>
 		bool IsConstrained();
 	}
+
+	/// <summary>
+	/// Interface used by IAppInstance if the platform keeps its own record of a crash that the process could not report itself
+	/// </summary>
+	public interface IWithPlatformCrashRecords
+	{
+		/// <summary>
+		/// If the process died in a way the platform recorded, log a summary of the record and save it with the role's artifacts; looked up once per instance, a later call logs where the records went
+		/// </summary>
+		/// <param name="ArtifactDirectory">Directory the role's artifacts are saved to</param>
+		void SaveCrashRecords(string ArtifactDirectory);
+
+		/// <summary>
+		/// Waits, within the platform's bound, for a collection SaveCrashRecords started and has not finished; called when the session shuts its instance down, the last point with the UAT log open
+		/// </summary>
+		void WaitForCrashRecords();
+	}
 }

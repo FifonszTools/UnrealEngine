@@ -1225,7 +1225,7 @@ namespace Gauntlet
 				}
 
 				ForgetStartupReports();
-				ShutdownSession(true);
+				ShutdownSession(true, bWaitForCrashRecords: disposing);
 				disposedValue = true;
 			}
 		}
@@ -2032,10 +2032,20 @@ namespace Gauntlet
 			{
 				// The relaunch cleans and rewrites the role's artifact paths, so the log and the dump move next to the Gauntlet log first
 				string Label = StartupSenderIds.TryGetValue(Role.Role, out string SenderId) ? SenderId : Role.Role.RoleType.ToString();
-				string LogPath = GenerateNotTakenFilePath(Path.Combine(Globals.LogDir, string.Format("StartupFailure_{0}.log", Label)));
-				string Stem = Path.ChangeExtension(LogPath, null);
+				// A stem whose log or folder exists is taken: a save that wrote records but no log must not have another role's evidence merged into it
+				string Stem = Path.Combine(Globals.LogDir, "StartupFailure_" + Label);
+				for (int Postfix = 1; File.Exists(Stem + ".log") || Directory.Exists(Stem); Postfix++)
+				{
+					Stem = Path.Combine(Globals.LogDir, string.Format("StartupFailure_{0}_{1}", Label, Postfix));
+				}
+				string LogPath = Stem + ".log";
 				try
 				{
+					// A role that crashed before the kill landed has Windows crash records too; they go under the same stem, started first so the lookups run while the log and the dump are copied, and ShutdownInstance below waits for the collection
+					if (Role.AppInstance is IWithPlatformCrashRecords CrashRecordSource)
+					{
+						CrashRecordSource.SaveCrashRecords(Stem);
+					}
 					bool bSaved = Role.AppInstance.WriteOutputToFile(LogPath);
 					// That dump lands under a desktop role's local artifact path; a device's artifact path is a pull the relaunch does not need
 					string ArtifactPath = Role.Role.Platform.HasValue && Role.Role.Platform.Value.IsInGroup(UnrealPlatformGroup.Desktop)
@@ -2043,7 +2053,8 @@ namespace Gauntlet
 					string CrashDir = string.IsNullOrEmpty(ArtifactPath) ? null : Path.Combine(ArtifactPath, "Crashes");
 					if (CrashDir != null && Directory.Exists(CrashDir))
 					{
-						bSaved &= CommandUtils.CopyDirectory_NoExceptions(CrashDir, Stem, true);
+						// Merged, not replaced: the crash records started above already live under the stem
+						bSaved &= CommandUtils.MergeDirectory_NoExceptions(CrashDir, Stem, true);
 					}
 					if (bSaved)
 					{
@@ -2086,10 +2097,18 @@ namespace Gauntlet
 		///<summary>
 		/// Shuts down any running apps
 		/// </summary>
-		public void ShutdownInstance()
+		public void ShutdownInstance(bool bWaitForCrashRecords = true)
 		{
 			if (SessionInstance != null)
 			{
+				if (bWaitForCrashRecords && SessionInstance.RunningRoles != null)
+				{
+					// A crashed role's platform records are collected apart from the executor lock by the artifact save, which StopTest runs before the test's cleanup shuts the instance down; UAT closes its log at exit, so this is the last point a collection still running can be waited for. The finalizer has no log to keep and passes false
+					foreach (IWithPlatformCrashRecords CrashRecordSource in SessionInstance.RunningRoles.Select(R => R.AppInstance).OfType<IWithPlatformCrashRecords>())
+					{
+						CrashRecordSource.WaitForCrashRecords();
+					}
+				}
 				SessionInstance.Dispose();
 				SessionInstance = null;
 			}
@@ -2099,9 +2118,9 @@ namespace Gauntlet
 		/// Shuts down the current session (if any)
 		/// </summary>
 		/// <returns></returns>
-		public void ShutdownSession(bool bReleaseDevices = false)
+		public void ShutdownSession(bool bReleaseDevices = false, bool bWaitForCrashRecords = true)
 		{
-			ShutdownInstance();
+			ShutdownInstance(bWaitForCrashRecords);
 
 			if (!ShouldRetainDevices || bReleaseDevices)
 			{
@@ -2182,12 +2201,53 @@ namespace Gauntlet
 		{
 			DirectoryInfo SourceDirectory = new DirectoryInfo(InRunningRole.AppInstance.ArtifactPath);
 			DirectoryInfo DestinationDirectory = new DirectoryInfo(DestinationArtifactPath);
-			DestinationDirectory.Create();
 
 			// Whether this is a Dummy, Client, Server, Editor, CookServer, etc
 			string RoleName = InRunningRole.Role.IsCookOnTheFlySupportRole
 				? "CookServer"
 				: (InRunningRole.Role.IsDummy() ? "Dummy" : "") + InRunningRole.Role.RoleType.ToString();
+
+			bool IsBuildMachine = CommandUtils.IsBuildMachine;
+
+			// Copy the process output to the role's artifact directory
+			string ArtifactLogFilePath = Path.GetFullPath(Path.Combine(DestinationDirectory.FullName, RoleName + "Output.log"));
+
+			// Remember where the log belongs in the artifact tree, so reports can compute artifact-relative names
+			// even when the file itself is written to the Horde log folder below.
+			string ArtifactTreeLogFilePath = ArtifactLogFilePath;
+
+			// On horde build machines, we'll instead just copy to the horde artifact folder to reduce log duplication
+			if (IsBuildMachine && Horde.IsHordeJob)
+			{
+				// Extract the log path portion that includes the Gauntlet test name. ie: UE.BootTest(Win64_Test_Client)\Client\ClientOutput.log
+				// That is to handle situation where multiple tests are run within the same Gauntlet Session and logs get overwritten.
+				string LogName = ArtifactLogFilePath.Replace(Path.GetFullPath(InContext.Options.LogDir), "").TrimStart(Path.DirectorySeparatorChar);
+				if (Path.IsPathFullyQualified(LogName))
+				{
+					// The path was expected to be relative to LogDir, however it appeared to be an absolute path.
+					// So we revert to default behavior and save the log directly in UAT log folder.
+					LogName = RoleName + "Output.log";
+				}
+				ArtifactLogFilePath = Path.GetFullPath(Path.Combine(CommandUtils.CmdEnv.LogFolder, LogName));
+			}
+
+			// The platform's crash records go beside the role log, whether or not the artifact copy or the log write below succeeds (on Horde that is the step's log folder, the one Horde publishes)
+			string CrashRecordDirectory = Path.GetDirectoryName(ArtifactLogFilePath);
+
+			// A process that dies through a fail-fast or similar writes no crash report or callstack, so save the platform's own record of the crash: started before any copy of the role's artifacts, so a copy that fails or hands its retry to the caller costs no record, and the lookups run while the copies do
+			if (InRunningRole.AppInstance is IWithPlatformCrashRecords CrashRecordSource)
+			{
+				try
+				{
+					CrashRecordSource.SaveCrashRecords(CrashRecordDirectory);
+				}
+				catch (Exception Ex)
+				{
+					Log.Warning("Encountered an {Exception} when saving the platform crash records for {Role}: {Message}", Ex.GetType().Name, RoleName, Ex.Message);
+				}
+			}
+
+			DestinationDirectory.Create();
 
 			// Move over any additional artifacts that a role requested (before they are removed potentially later)
 			foreach (EIntendedBaseCopyDirectory AdditionalDirectory in InRunningRole.Role.AdditionalArtifactDirectories)
@@ -2217,7 +2277,6 @@ namespace Gauntlet
 			// We only want to move any other artifacts for editor data if there was a crash on a buildmachine.
 			// Also, don't move artifacts in dev mode, because peoples saved data could be huuuuuuuge!
 			bool IsEditorBuild = InRunningRole.Role.RoleType.UsesEditor();
-			bool IsBuildMachine = CommandUtils.IsBuildMachine;
 			bool SkipArchivingAssets = (Globals.IsRunningDev && !InRunningRole.Role.ArchiveDevArtifacts) || (IsEditorBuild && (IsBuildMachine == false || InRunningRole.AppInstance.ExitCode == 0));
 			bool bRetainArtifacts = InContext.TestParams.ParseParam("RetainDeviceArtifacts");
 
@@ -2226,26 +2285,28 @@ namespace Gauntlet
 			{
 				if (SourceDirectory.Exists)
 				{
-					// If a PersistentDownloadDirectory exists in the saved folder, delete it.
-					foreach (DirectoryInfo SubDirectory in SourceDirectory.EnumerateDirectories("*", SearchOption.AllDirectories))
-					{
-						if (SubDirectory.Name.Equals(EIntendedBaseCopyDirectory.PersistentDownloadDir.ToString(), StringComparison.OrdinalIgnoreCase))
-						{
-							try
-							{
-								SubDirectory.Delete(true);
-							}
-							catch (Exception Exception)
-							{
-								Log.Info("Encountered a {Exception} when attempting to delete PersistentDownloadDirectory {Directory}. The PDD will be present in artifacts", Exception, SubDirectory);
-							}
-							break;
-						}
-					}
-
-					// Perform the copy
+					// Perform the copy; the PersistentDownloadDirectory check is part of it, so a folder that cannot be read is retained and warned about like a failed copy and the role log and crash records that follow are still saved
+					bool bCopying = false;
 					try
 					{
+						// If a PersistentDownloadDirectory exists in the saved folder, delete it.
+						foreach (DirectoryInfo SubDirectory in SourceDirectory.EnumerateDirectories("*", SearchOption.AllDirectories))
+						{
+							if (SubDirectory.Name.Equals(EIntendedBaseCopyDirectory.PersistentDownloadDir.ToString(), StringComparison.OrdinalIgnoreCase))
+							{
+								try
+								{
+									SubDirectory.Delete(true);
+								}
+								catch (Exception Exception)
+								{
+									Log.Info("Encountered a {Exception} when attempting to delete PersistentDownloadDirectory {Directory}. The PDD will be present in artifacts", Exception, SubDirectory);
+								}
+								break;
+							}
+						}
+
+						bCopying = true;
 						// Save screenshots and create an animated WebP when not running a server
 						if (!InRunningRole.Role.RoleType.IsServer())
 						{
@@ -2255,7 +2316,8 @@ namespace Gauntlet
 						// Copy remaining artifacts
 						SystemHelpers.CopyDirectory(SourceDirectory.FullName, DestinationDirectory.FullName, SystemHelpers.CopyOptions.Default, TruncateLongPathFilter);
 					}
-					catch (Exception Exception)
+					// The retry signal, a Windows IO error, goes on to the caller's reboot and retry as it did when the PersistentDownloadDirectory check stood outside this try; from the copy it is handled here, as before
+					catch (Exception Exception) when (bCopying || !Exception.Message.Contains("A retry should be performed"))
 					{
 						bRetainArtifacts = true;
 						Log.Warning("Encountered an {Exception} when copying saved artifacts from {SourceDirectory} to {DestinationDirectory}. " +
@@ -2277,28 +2339,6 @@ namespace Gauntlet
 				{
 					Log.Info("Skipping archival of assets for dev build");
 				}
-			}
-
-			// Copy the process output to the role's artifact directory
-			string ArtifactLogFilePath = Path.GetFullPath(Path.Combine(DestinationDirectory.FullName, RoleName + "Output.log"));
-
-			// Remember where the log belongs in the artifact tree, so reports can compute artifact-relative names
-			// even when the file itself is written to the Horde log folder below.
-			string ArtifactTreeLogFilePath = ArtifactLogFilePath;
-
-			// On horde build machines, we'll instead just copy to the horde artifact folder to reduce log duplication
-			if (IsBuildMachine && Horde.IsHordeJob)
-			{
-				// Extract the log path portion that includes the Gauntlet test name. ie: UE.BootTest(Win64_Test_Client)\Client\ClientOutput.log
-				// That is to handle situation where multiple tests are run within the same Gauntlet Session and logs get overwritten.
-				string LogName = ArtifactLogFilePath.Replace(Path.GetFullPath(InContext.Options.LogDir), "").TrimStart(Path.DirectorySeparatorChar);
-				if (Path.IsPathFullyQualified(LogName))
-				{
-					// The path was expected to be relative to LogDir, however it appeared to be an absolute path.
-					// So we revert to default behavior and save the log directly in UAT log folder.
-					LogName = RoleName + "Output.log";
-				}
-				ArtifactLogFilePath = Path.GetFullPath(Path.Combine(CommandUtils.CmdEnv.LogFolder, LogName));
 			}
 
 			// Now write the role's log file

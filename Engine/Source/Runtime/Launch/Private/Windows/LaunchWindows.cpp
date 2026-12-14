@@ -12,6 +12,7 @@
 #include "HAL/PlatformMallocCrash.h"
 #include "Windows/WindowsHWrapper.h"
 #include <shellapi.h>
+#include <werapi.h>
 
 #if UE_BUILD_DEBUG
 #include <crtdbg.h>
@@ -66,7 +67,7 @@ bool		GShouldPauseBeforeExit;
  *
  * @param Expression - the expression that failed crt validation
  * @param Function - function which failed crt validation
- * @param File - file where failure occured
+ * @param File - file where failure occurred
  * @param Line - line number of failure
  * @param Reserved - not used
  */
@@ -213,6 +214,13 @@ AUTORTFM_DISABLE LAUNCH_API int32 LaunchWindowsStartup( HINSTANCE hInInstance, H
 	if ( FParse::Param( CmdLine, TEXT("unattended") ) )
 	{
 		SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+	}
+
+	// Lets Windows Error Reporting record a crash the engine cannot report itself (a fail-fast), without UI and without a heap dump for a queued report;
+	// SEM_NOGPFAULTERRORBOX is inherited from UAT and is only cleared once WER has accepted the flags, so no dialog can appear
+	if ( FParse::Param( CmdLine, TEXT("AllowWindowsErrorReporting") ) && SUCCEEDED(WerSetFlags(WER_FAULT_REPORTING_NO_UI | WER_FAULT_REPORTING_FLAG_NO_HEAP_ON_QUEUE)) )
+	{
+		SetErrorMode(GetErrorMode() & ~SEM_NOGPFAULTERRORBOX);
 	}
 
 	if ( FParse::Param( CmdLine,TEXT("crashreports") ) )
