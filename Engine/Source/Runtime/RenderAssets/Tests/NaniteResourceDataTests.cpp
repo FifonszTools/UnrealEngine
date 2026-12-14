@@ -7,6 +7,7 @@
 #include "Rendering/NaniteResourceData.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
+#include "StaticMeshNaniteData.h"
 #include "TestHarness.h"
 
 namespace UE::RenderAssets::Tests
@@ -421,6 +422,39 @@ TEST_CASE("RenderAssets::Nanite::Page ranges, assembly parts and sizes", "[Rende
 		REQUIRE(Resources.IsValid());
 		CHECK(Resources->RootData.IsEmpty());
 		CHECK(GetNaniteResourcesSize(*Resources) == 0);
+	}
+}
+
+// A static mesh's Nanite render data is what a cooked game streams and draws, so these run without Engine.
+TEST_CASE("RenderAssets::Nanite::Static mesh Nanite data", "[RenderAssets][Nanite]")
+{
+	FStaticMeshNaniteData Data;
+
+	SECTION("Data is valid only once it has streaming pages")
+	{
+		// A mesh whose Nanite build produced nothing keeps an empty container; treating it as valid would draw it as Nanite
+		CHECK(!Data.HasValidNaniteData());
+		Data.Resources.PageStreamingStates.SetNumZeroed(1);
+		CHECK(Data.HasValidNaniteData());
+	}
+
+	SECTION("The fallback answer is the cooked flag")
+	{
+		// The cooked flag is the only source of the answer in a game; losing it would drop the fallback mesh
+		Data.Resources.PageStreamingStates.SetNumZeroed(1);
+		CHECK(!Data.HasNaniteFallbackMesh());
+		Data.bHasNaniteFallbackMesh = true;
+		CHECK(Data.HasNaniteFallbackMesh());
+	}
+
+	SECTION("The size counts the Nanite resources")
+	{
+		// Memory reports read the render data's size through this; it must count what the resources hold
+		Data.Resources.RootData.SetNumZeroed(64);
+		Data.Resources.PageStreamingStates.SetNumZeroed(2);
+		FResourceSizeEx Size(EResourceSizeMode::Exclusive);
+		Data.GetResourceSizeEx(Size);
+		CHECK(Size.GetDedicatedSystemMemoryBytes() >= sizeof(Data.Resources) + Data.Resources.RootData.GetAllocatedSize() + Data.Resources.PageStreamingStates.GetAllocatedSize());
 	}
 }
 

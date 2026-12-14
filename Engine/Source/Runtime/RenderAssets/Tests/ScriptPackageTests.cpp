@@ -3,6 +3,7 @@
 
 #if WITH_LOW_LEVEL_TESTS
 
+#include "Engine/StaticMaterial.h"
 #include "Engine/Texture.h"
 #include "ScriptPackageLowLevelTestTypes.h"
 #include "TestHarness.h"
@@ -29,6 +30,10 @@ TEST_CASE("RenderAssets::ScriptPackage::TypesKeepEnginePath", "[RenderAssets][Sc
 
 	// The module's own types stay in its own package
 	CHECK(UTexture::StaticClass()->GetOutermost()->GetFName() == FName(TEXT("/Script/RenderAssets")));
+
+	// Saved static meshes, Blueprints and pins name the material slot struct by its Engine path
+	CHECK(FStaticMaterial::StaticStruct()->GetPathName() == TEXT("/Script/Engine.StaticMaterial"));
+	CHECK(FindObject<UScriptStruct>(nullptr, TEXT("/Script/Engine.StaticMaterial")) == FStaticMaterial::StaticStruct());
 
 	CHECK(FindObject<UScriptStruct>(nullptr, TEXT("/Script/Engine.ScriptPackageLowLevelTestStruct")) == FScriptPackageLowLevelTestStruct::StaticStruct());
 	CHECK(FindObject<UEnum>(nullptr, TEXT("/Script/Engine.EScriptPackageLowLevelTestEnum")) == StaticEnum<EScriptPackageLowLevelTestEnum>());

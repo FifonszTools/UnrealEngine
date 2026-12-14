@@ -5,7 +5,7 @@
 
 #include "Rendering/NaniteResourceData.h"
 
-#define UE_API ENGINE_API
+#define UE_API RENDERASSETS_API
 
 /**
  * Nanite-specific portion of a static mesh's derived render data: the encoded Nanite resources

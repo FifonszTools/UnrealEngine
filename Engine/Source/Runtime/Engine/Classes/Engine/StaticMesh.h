@@ -19,6 +19,7 @@
 #include "Interfaces/Interface_CollisionDataProvider.h"
 #include "Interfaces/Interface_AsyncCompilation.h"
 #include "MeshUVChannelInfo.h"
+#include "Engine/StaticMaterial.h"
 #include "Engine/StreamableRenderAsset.h"
 #include "Engine/TextureStreamingTypes.h"
 #include "Tasks/Task.h"
@@ -506,47 +507,6 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FOnPreMeshBuild, class UStaticMesh*);
 /** delegate type for post mesh build events */
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnPostMeshBuild, class UStaticMesh*);
 #endif
-
-//~ Begin Material Interface for UStaticMesh - contains a material and other stuff
-USTRUCT(BlueprintType)
-struct FStaticMaterial
-{
-	GENERATED_USTRUCT_BODY()
-
-	UE_API FStaticMaterial();
-
-	UE_API FStaticMaterial(class UMaterialInterface* InMaterialInterface
-		, FName InMaterialSlotName = NAME_None
-#if WITH_EDITORONLY_DATA
-		, FName InImportedMaterialSlotName = NAME_None
-#endif
-		, class UMaterialInterface* InOverlayMaterialInterface = nullptr
-		);
-
-	friend FArchive& operator<<(FArchive& Ar, FStaticMaterial& Elem);
-
-	UE_API friend bool operator==(const FStaticMaterial& LHS, const FStaticMaterial& RHS);
-	UE_API friend bool operator==(const FStaticMaterial& LHS, const UMaterialInterface& RHS);
-	UE_API friend bool operator==(const UMaterialInterface& LHS, const FStaticMaterial& RHS);
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = StaticMesh)
-	TObjectPtr<class UMaterialInterface> MaterialInterface;
-
-	/*This name should be use by the gameplay to avoid error if the skeletal mesh Materials array topology change*/
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = StaticMesh)
-	FName MaterialSlotName;
-
-	/*This name should be use when we re-import a skeletal mesh so we can order the Materials array like it should be*/
-	UPROPERTY(VisibleAnywhere, Category = StaticMesh)
-	FName ImportedMaterialSlotName;
-
-	/** Data used for texture streaming relative to each UV channels. */
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = StaticMesh)
-	FMeshUVChannelInfo			UVChannelData;
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = StaticMesh)
-	TObjectPtr<class UMaterialInterface> OverlayMaterialInterface;
-};
 
 USTRUCT()
 struct FStaticMaterialMinimalInfo
