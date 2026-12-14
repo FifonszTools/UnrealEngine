@@ -1342,7 +1342,11 @@ void FUECompressedAnimData::SerializeCompressedData(FArchive& Ar)
 	SerializeView(Ar, CompressedScaleOffsets.OffsetData);
 	Ar << CompressedScaleOffsets.StripSize;
 
-	AnimationFormat_SetInterfaceLinks(*this);
+	// A save can run while other threads hold the shared lock on this data, so only a load sets the codec links
+	if (Ar.IsLoading())
+	{
+		AnimationFormat_SetInterfaceLinks(*this);
+	}
 }
 
 FString FUECompressedAnimData::GetDebugString() const
@@ -1388,11 +1392,26 @@ void FUECompressedAnimData::ByteSwapData(TArrayView<uint8> CompressedData, TArch
 
 	ByteSwapArray(MemoryStream, MovingCompressedDataPtr, CompressedTrackOffsets);
 	ByteSwapArray(MemoryStream, MovingCompressedDataPtr, CompressedScaleOffsets.OffsetData);
-	
-	AnimationFormat_SetInterfaceLinks(*this);
-	check(RotationCodec);
 
-	ByteSwapCodecData(*RotationCodec, MemoryStream, *this);
+	if constexpr (std::is_same_v<TArchive, FMemoryReader>)
+	{
+		// A load works on a newly allocated structure, so it can set the codec links in place
+		AnimationFormat_SetInterfaceLinks(*this);
+		check(RotationCodec);
+
+		ByteSwapCodecData(*RotationCodec, MemoryStream, *this);
+	}
+	else
+	{
+		// Several threads can save this data at the same time, and each one holds only the shared lock. For example, the DDC
+		// store task and a duplicate of the sequence. Setting the links clears them first, so a save that set the links in
+		// place could make another save read a null codec. Set the links on a copy, so that a save does not write to this data.
+		FUECompressedAnimData LinkedData(*this);
+		AnimationFormat_SetInterfaceLinks(LinkedData);
+		check(LinkedData.RotationCodec);
+
+		ByteSwapCodecData(*LinkedData.RotationCodec, MemoryStream, LinkedData);
+	}
 }
 
 template void FUECompressedAnimData::ByteSwapData(TArrayView<uint8> CompressedData, FMemoryReader& MemoryStream);
