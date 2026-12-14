@@ -59,12 +59,20 @@ static class UhtCodeGeneratorPartial
 				}
 				// The wrappers of the functions the owner forwards are templates, so that they only need the function and its parameter types when the
 				// generated code takes their address with the function pointer type of FPartialClass. Editor-only functions may only be declared in editor builds
-				foreach ((string name, bool _) in UhtPartial.ForwardedOwnerFunctions)
+				foreach ((string name, string? _, bool isStatic) in UhtPartial.ForwardedOwnerFunctions)
 				{
 					if (partial.TryGetDeclaration(name, out _))
 					{
-						builder.Append($"\ttemplate <typename UhtPartialType = {partial.SourceName}, typename... UhtArgTypes> static decltype(auto) {name}Partial(void* Memory, UhtArgTypes... Args)");
-						builder.Append($" {{ return static_cast<UhtPartialType*>(Memory)->{name}(Args...); }} \\\r\n");
+						if (isStatic)
+						{
+							builder.Append($"\ttemplate <typename UhtPartialType = {partial.SourceName}, typename... UhtArgTypes> static decltype(auto) {name}Partial(UhtArgTypes... Args)");
+							builder.Append($" {{ return UhtPartialType::{name}(Args...); }} \\\r\n");
+						}
+						else
+						{
+							builder.Append($"\ttemplate <typename UhtPartialType = {partial.SourceName}, typename... UhtArgTypes> static decltype(auto) {name}Partial(void* Memory, UhtArgTypes... Args)");
+							builder.Append($" {{ return static_cast<UhtPartialType*>(Memory)->{name}(Args...); }} \\\r\n");
+						}
 					}
 				}
 				builder.AppendPropertyAccessorDecls(1, partial.Properties);
@@ -343,16 +351,18 @@ static class UhtCodeGeneratorPartial
 			builder.Append($"\t.BeginDestroy = {(hasBeginDestroy ? $"&{partialFullName}::BeginDestroyPartial" : "nullptr")},\r\n");
 			builder.Append($"\t.Destructor = std::is_trivially_destructible_v<{partialFullName}> ? nullptr : &UHT_STATICS::DestructPartial,\r\n");
 			builder.Append($"\t.GetLifetimeReplicatedProps = {(hasGetLifetimeReplicatedProps ? $"&{partialFullName}::GetLifetimeReplicatedPropsPartial" : "nullptr")},\r\n");
-			foreach ((string name, bool isEditorOnly) in UhtPartial.ForwardedOwnerFunctions)
+			foreach ((string name, string? define, bool isStatic) in UhtPartial.ForwardedOwnerFunctions)
 			{
-				if (partial.HasDeclarationInHierarchy(name))
+				// A static function is called on each partial that declares it, not in place of the partial it overrides, so an overriding
+				// partial that inherits it leaves it to the partial it overrides
+				if (isStatic ? partial.TryGetDeclaration(name, out _) : partial.HasDeclarationInHierarchy(name))
 				{
-					if (isEditorOnly)
+					if (define != null)
 					{
-						builder.Append($"#if {UhtNames.WithEditor}\r\n");
+						builder.Append($"#if {define}\r\n");
 					}
 					builder.Append($"\t.{name} = &{partialFullName}::{name}Partial,\r\n");
-					if (isEditorOnly)
+					if (define != null)
 					{
 						builder.Append("#endif\r\n");
 					}

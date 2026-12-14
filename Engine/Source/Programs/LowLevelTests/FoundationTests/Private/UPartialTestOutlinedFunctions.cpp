@@ -2,6 +2,7 @@
 // Use of this file is governed by the Unreal Engine End User License Agreement in LICENSE.txt (https://www.unrealengine.com/eula), unless a custom license from Epic governs your use.
 
 #include "UPartialTestPartials.h"
+#include "UObject/AssetRegistryTagsContext.h"
 
 // Implementation of FTestOutlinedFunctionPartial functions
 // These are outlined (not inline) to test that UHT properly generates
@@ -90,6 +91,20 @@ void UForwardingPartialObject::PreSave(FObjectPreSaveContext SaveContext)
 	Super::PreSave(SaveContext);
 	GetPartialLifecycleEvents().Add(TEXT("Owner.PreSave"));
 	UE::CoreUObject::Partials::PreSave(*StaticClass(), *this, SaveContext);
+}
+
+void UForwardingPartialObject::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
+{
+	Super::GetAssetRegistryTags(Context);
+	GetPartialLifecycleEvents().Add(TEXT("Owner.GetAssetRegistryTags"));
+	UE::CoreUObject::Partials::GetAssetRegistryTags(*StaticClass(), *this, Context);
+}
+
+bool UForwardingPartialObject::IsReadyForFinishDestroy()
+{
+	GetPartialLifecycleEvents().Add(TEXT("Owner.IsReadyForFinishDestroy"));
+	const bool bPartialsReady = UE::CoreUObject::Partials::IsReadyForFinishDestroy(*StaticClass(), *this);
+	return Super::IsReadyForFinishDestroy() && bPartialsReady;
 }
 
 void UDerivedForwardingPartialObject::Serialize(FArchive& Ar)

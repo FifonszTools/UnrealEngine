@@ -470,8 +470,8 @@ class UDerivedInstancedPartialOwnerObject : public UInstancedPartialOwnerObject
 	GENERATED_BODY()
 };
 
-// Forwards Serialize and PreSave to its partials FForwardingPartialA and FForwardingPartialB through UE::CoreUObject::Partials,
-// with the partials' data between its own. Defined in UPartialTestOutlinedFunctions.cpp
+// Forwards Serialize, PreSave, GetAssetRegistryTags and IsReadyForFinishDestroy to its partials FForwardingPartialA and FForwardingPartialB
+// through UE::CoreUObject::Partials, with the partials' data between its own. Defined in UPartialTestOutlinedFunctions.cpp
 UCLASS(Partial)
 class UForwardingPartialObject : public UObject
 {
@@ -479,6 +479,8 @@ class UForwardingPartialObject : public UObject
 public:
 	virtual void Serialize(FArchive& Ar) override;
 	virtual void PreSave(FObjectPreSaveContext SaveContext) override;
+	virtual void GetAssetRegistryTags(FAssetRegistryTagsContext Context) const override;
+	virtual bool IsReadyForFinishDestroy() override;
 
 	int32 OwnerHead = 1;
 	int32 OwnerTail = 2;

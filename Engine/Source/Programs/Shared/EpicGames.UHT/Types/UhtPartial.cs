@@ -99,19 +99,26 @@ namespace EpicGames.UHT.Types
 		public bool HasPostLoadInHierarchy => HasPostLoad || (BasePartial != null && BasePartial.HasPostLoadInHierarchy);
 
 		/// <summary>
-		/// Functions of the owner that the owner forwards to its partials through UE::CoreUObject::Partials, with whether they only exist in editor builds.
+		/// Functions of the owner that the owner forwards to its partials through UE::CoreUObject::Partials, with the define they only exist under
+		/// (null when they exist in every build) and whether they are static, called without an object.
 		/// Same order as the FPartialClass members in UObjectPartials.h, keep both in sync.
 		/// </summary>
-		public static IReadOnlyList<(string Name, bool IsEditorOnly)> ForwardedOwnerFunctions { get; } =
+		public static IReadOnlyList<(string Name, string? Define, bool IsStatic)> ForwardedOwnerFunctions { get; } =
 		[
-			("Serialize", false),
-			("PreSave", false),
-			("BeginCacheForCookedPlatformData", true),
-			("IsCachedCookedPlatformDataLoaded", true),
-			("ClearCachedCookedPlatformData", true),
-			("ClearAllCachedCookedPlatformData", true),
-			("WillNeverCacheCookedPlatformDataAgain", true),
-			("OnCookEvent", true),
+			("Serialize", null, false),
+			("PreSave", null, false),
+			("GetAssetRegistryTags", null, false),
+			("IsReadyForFinishDestroy", null, false),
+			("BeginCacheForCookedPlatformData", UhtNames.WithEditor, false),
+			("IsCachedCookedPlatformDataLoaded", UhtNames.WithEditor, false),
+			("ClearCachedCookedPlatformData", UhtNames.WithEditor, false),
+			("ClearAllCachedCookedPlatformData", UhtNames.WithEditor, false),
+			("WillNeverCacheCookedPlatformDataAgain", UhtNames.WithEditor, false),
+			("OnCookEvent", UhtNames.WithEditor, false),
+			("PostEditChangeProperty", UhtNames.WithEditor, false),
+			("PreEditChange", UhtNames.WithEditor, false),
+			("PostEditUndo", UhtNames.WithEditor, false),
+			("AppendToClassSchema", UhtNames.WithEditorOnlyData, true),
 		];
 
 		/// <summary>
@@ -440,6 +447,7 @@ namespace EpicGames.UHT.Types
 		{
 			headers.PartialCount++;
 			headers.PartialPreSave |= HasDeclarationInHierarchy("PreSave");
+			headers.PartialGetAssetRegistryTags |= HasDeclarationInHierarchy("GetAssetRegistryTags");
 			base.CollectHeaders(headers, mode);
 		}
 		#endregion
@@ -513,6 +521,7 @@ namespace EpicGames.UHT.Types
 				ValidateProperties();
 				ValidateConstructors();
 				ValidateLifecycleFunctions();
+				ValidateForwardedOverloads();
 				ValidateOwnerVirtuals();
 				if (BasePartial != null)
 				{
@@ -524,13 +533,13 @@ namespace EpicGames.UHT.Types
 		}
 
 		/// <summary>
-		/// Native virtual functions of UObject, UObjectBaseUtility and UObjectBase, plus the static AddReferencedObjects that the class calls.
+		/// Native virtual functions of UObject, UObjectBaseUtility and UObjectBase, plus the static AddReferencedObjects and AppendToClassSchema that the class calls.
 		/// UObject's declarations aren't parsed, so they can't be found in the declarations of the owner hierarchy.
 		/// Keep in sync with Object.h, UObjectBaseUtility.h and UObjectBase.h, except the names in s_allowedOwnerVirtuals.
 		/// </summary>
 		private static readonly HashSet<string> s_objectVirtuals = new(StringComparer.Ordinal)
 		{
-			"AddReferencedObjects", "AreNativePropertiesIdenticalTo", "BeginCacheForCookedPlatformData", "BuildSubobjectMapping", "CallRemoteFunction", "CanBeClusterRoot",
+			"AddReferencedObjects", "AppendToClassSchema", "AreNativePropertiesIdenticalTo", "BeginCacheForCookedPlatformData", "BuildSubobjectMapping", "CallRemoteFunction", "CanBeClusterRoot",
 			"CanBeInCluster", "CanEditChange", "CheckDefaultSubobjectsInternal", "ClearAllCachedCookedPlatformData", "ClearCachedCookedPlatformData", "CollectSaveOverrides",
 			"ConformSparseClassDataStruct", "CookAdditionalFilesOverride", "CreateCluster", "DeferredRegister", "ExportCustomProperties", "FactoryTransactionAnnotation",
 			"FinishDestroy", "GetAdditionalAssetDataObjectsForCook", "GetAssetRegistryTagMetadata", "GetAssetRegistryTags", "GetConfigOverridePlatform", "GetDesc",
@@ -807,6 +816,73 @@ namespace EpicGames.UHT.Types
 			}
 		}
 
+		/// <summary>
+		/// Forwarded functions whose UObject virtual has overloads, with the type of the first parameter of the overload the owner forwards
+		/// (empty for the overload without parameters)
+		/// </summary>
+		private static readonly Dictionary<string, string> s_forwardedOverloads = new(StringComparer.Ordinal)
+		{
+			{ "GetAssetRegistryTags", "FAssetRegistryTagsContext" },
+			{ "PostEditUndo", "" },
+			{ "PreEditChange", "FProperty" },
+		};
+
+		/// <summary>
+		/// The forwarded functions are found by name, so a partial that only declares another overload of one would fail to compile in the
+		/// generated wrapper, and the owner's forwarding would never call it
+		/// </summary>
+		private void ValidateForwardedOverloads()
+		{
+			if (Declarations == null)
+			{
+				return;
+			}
+
+			foreach ((string name, string parameterType) in s_forwardedOverloads)
+			{
+				int otherOverloadLine = -1;
+				bool hasForwardedOverload = false;
+				foreach (UhtDeclaration declaration in Declarations)
+				{
+					if (declaration.ArgumentListStart > 0 && declaration.FunctionName.Equals(name, StringComparison.Ordinal))
+					{
+						if (GetFirstParameterType(declaration).Equals(parameterType, StringComparison.Ordinal))
+						{
+							hasForwardedOverload = true;
+						}
+						else if (otherOverloadLine < 0)
+						{
+							otherOverloadLine = declaration.Tokens[0].InputLine;
+						}
+					}
+				}
+				if (otherOverloadLine >= 0 && !hasForwardedOverload)
+				{
+					string forwarded = parameterType.Length == 0 ? "without parameters" : $"taking {parameterType}";
+					this.LogError(otherOverloadLine, $"Partial '{SourceName}' declares an overload of '{name}' that its owner can't forward through UE::CoreUObject::Partials, only the one {forwarded}");
+				}
+			}
+		}
+
+		/// <summary>
+		/// Type name of the first parameter of a function declaration, skipping class, struct and const
+		/// </summary>
+		/// <param name="declaration">The function declaration</param>
+		/// <returns>The type name, or an empty string when the function has no parameters</returns>
+		private static string GetFirstParameterType(UhtDeclaration declaration)
+		{
+			for (int index = declaration.ArgumentListStart + 1; index < declaration.Tokens.Length; ++index)
+			{
+				UhtToken token = declaration.Tokens[index];
+				if (token.IsIdentifier("class") || token.IsIdentifier("struct") || token.IsIdentifier("const"))
+				{
+					continue;
+				}
+				return token.IsIdentifier() && !token.IsIdentifier("void") ? token.Value.ToString() : "";
+			}
+			return "";
+		}
+
 		private static bool IsVirtualDeclaration(UhtDeclaration declaration)
 		{
 			return declaration.IsVirtual || declaration.Tokens.Any(x => x.IsIdentifier("override"));
@@ -832,9 +908,11 @@ namespace EpicGames.UHT.Types
 					continue;
 				}
 
-				// The owner, or the owner of an overridden partial, declaring the function too is taken as it forwarding to the partial
+				// The owner, or the owner of an overridden partial, declaring the function too is taken as it forwarding to the partial. A static
+				// function has no object to find the overriding partial through, so only the owner of the partial that declares it forwards to it
+				bool isStatic = ForwardedOwnerFunctions.Any(x => x.IsStatic && x.Name.Equals(name, StringComparison.Ordinal));
 				bool forwarded = false;
-				for (UhtPartial? partial = this; partial != null && !forwarded; partial = partial.BasePartial)
+				for (UhtPartial? partial = this; partial != null && !forwarded; partial = isStatic ? null : partial.BasePartial)
 				{
 					forwarded = partial.OwnerClass != null && partial.OwnerClass.TryGetDeclaration(name, out _);
 				}
@@ -852,7 +930,12 @@ namespace EpicGames.UHT.Types
 					}
 				}
 				// A property accessor is called by the generated wrapper of its property
-				if (virtualOwnerName != null && !Properties.Any(x => name.Equals(x.Getter, StringComparison.Ordinal) || name.Equals(x.Setter, StringComparison.Ordinal)))
+				if (isStatic)
+				{
+					this.LogError(declaration.Tokens[0].InputLine, $"Partial '{SourceName}' declares the static '{name}', which '{OwnerClassName}' doesn't declare. " +
+						$"Declare '{name}' in '{OwnerClassName}' and forward to its partials with UE::CoreUObject::Partials::{name}()");
+				}
+				else if (virtualOwnerName != null && !Properties.Any(x => name.Equals(x.Getter, StringComparison.Ordinal) || name.Equals(x.Setter, StringComparison.Ordinal)))
 				{
 					this.LogError(declaration.Tokens[0].InputLine, $"Partial '{SourceName}' declares '{name}', which doesn't override the virtual function of '{virtualOwnerName}' and is never called by it. " +
 						(ForwardedOwnerFunctions.Any(x => x.Name.Equals(name, StringComparison.Ordinal))

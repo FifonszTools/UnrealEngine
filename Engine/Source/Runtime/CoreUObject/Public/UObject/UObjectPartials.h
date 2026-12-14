@@ -8,10 +8,13 @@
 
 #define UE_API COREUOBJECT_API
 
+struct FAppendToClassSchemaContext;
 class FArchive;
+class FAssetRegistryTagsContext;
 class FLifetimeProperty;
 class FObjectPreSaveContext;
 class ITargetPlatform;
+struct FPropertyChangedEvent;
 namespace UE::Cook { enum class ECookEvent : uint32; class FCookEventContext; }
 
 namespace UE::CoreUObject::Private
@@ -30,11 +33,18 @@ using FPartialGetLifetimeReplicatedPropsFunc = void(void* PartialMemory, TArray<
 // Function pointer types for the hooks that the owner calls through UE::CoreUObject::Partials
 using FPartialSerializeFunc = void(void* PartialMemory, FArchive& Ar);
 using FPartialPreSaveFunc = void(void* PartialMemory, FObjectPreSaveContext SaveContext);
+using FPartialGetAssetRegistryTagsFunc = void(void* PartialMemory, FAssetRegistryTagsContext Context);
+using FPartialIsReadyFunc = bool(void* PartialMemory);
 #if WITH_EDITOR
 using FPartialTargetPlatformFunc = void(void* PartialMemory, const ITargetPlatform* TargetPlatform);
 using FPartialIsCachedCookedPlatformDataLoadedFunc = bool(void* PartialMemory, const ITargetPlatform* TargetPlatform);
 using FPartialNoArgumentsFunc = void(void* PartialMemory);
 using FPartialOnCookEventFunc = void(void* PartialMemory, UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext);
+using FPartialPostEditChangePropertyFunc = void(void* PartialMemory, FPropertyChangedEvent& PropertyChangedEvent);
+using FPartialPreEditChangeFunc = void(void* PartialMemory, FProperty* PropertyAboutToChange);
+#endif
+#if WITH_EDITORONLY_DATA
+using FPartialAppendToClassSchemaFunc = void(FAppendToClassSchemaContext& Context); // Static, called without an object
 #endif
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -90,6 +100,8 @@ struct FPartialClass
 	// Called only when the owner forwards its virtual to its partials, see UE::CoreUObject::Partials. Null for partials that don't declare the function
 	FPartialSerializeFunc* Serialize = nullptr;
 	FPartialPreSaveFunc* PreSave = nullptr;
+	FPartialGetAssetRegistryTagsFunc* GetAssetRegistryTags = nullptr;
+	FPartialIsReadyFunc* IsReadyForFinishDestroy = nullptr;
 #if WITH_EDITOR
 	FPartialTargetPlatformFunc* BeginCacheForCookedPlatformData = nullptr;
 	FPartialIsCachedCookedPlatformDataLoadedFunc* IsCachedCookedPlatformDataLoaded = nullptr;
@@ -97,6 +109,12 @@ struct FPartialClass
 	FPartialNoArgumentsFunc* ClearAllCachedCookedPlatformData = nullptr;
 	FPartialNoArgumentsFunc* WillNeverCacheCookedPlatformDataAgain = nullptr;
 	FPartialOnCookEventFunc* OnCookEvent = nullptr;
+	FPartialPostEditChangePropertyFunc* PostEditChangeProperty = nullptr;
+	FPartialPreEditChangeFunc* PreEditChange = nullptr; // The overload taking the changing property
+	FPartialNoArgumentsFunc* PostEditUndo = nullptr; // The overload without a transaction annotation
+#endif
+#if WITH_EDITORONLY_DATA
+	FPartialAppendToClassSchemaFunc* AppendToClassSchema = nullptr;
 #endif
 
 	// Runtime-assigned offset from start of partial region (in bytes)
@@ -143,7 +161,7 @@ void PostInitPropertiesPartials(const UClass& Class, UObject* Obj);
 void PostLoadPartials(const UClass& Class, UObject* Obj);
 // Calls BeginDestroy of the partials before the owner's BeginDestroy
 void BeginDestroyPartials(const UClass& Class, UObject* Obj);
-// UNIMPLEMENTED: IsReadyForFinishDestroy/FinishDestroy
+// UNIMPLEMENTED: FinishDestroy. The owner forwards IsReadyForFinishDestroy, see UE::CoreUObject::Partials
 void DestructPartials(const UClass& Class, UObject* Obj);
 void CallPartialsGetLifetimeReplicatedProps(const UClass& Class, UObject* Obj, TArray<FLifetimeProperty>& OutLifetimeProps);
 
@@ -155,7 +173,7 @@ void AddPartialInterfaces(UClass& Class);
 
 } // UE::CoreUObject::Private
 
-// The runtime doesn't call Serialize, PreSave or the cook functions of partials by itself, since only the owner knows where their part belongs,
+// The runtime doesn't call the functions below on partials by itself, since only the owner knows where their part belongs,
 // e.g. in the middle of its own serialized data. The owner overrides the virtual and calls the function of the same name here at that point,
 // passing its own class: Partials::Serialize(*StaticClass(), *this, Ar). That calls the function on each partial of that class that declares it,
 // without naming the partial types, so the owner can be in a module below its partials.
@@ -170,6 +188,9 @@ namespace UE::CoreUObject::Partials
 
 UE_API void Serialize(const UClass& Class, UObject& Object, FArchive& Ar);
 UE_API void PreSave(const UClass& Class, UObject& Object, FObjectPreSaveContext SaveContext);
+UE_API void GetAssetRegistryTags(const UClass& Class, const UObject& Object, FAssetRegistryTagsContext Context);
+// Calls every partial, and returns true when all of them returned true
+UE_API bool IsReadyForFinishDestroy(const UClass& Class, UObject& Object);
 
 #if WITH_EDITOR
 UE_API void BeginCacheForCookedPlatformData(const UClass& Class, UObject& Object, const ITargetPlatform* TargetPlatform);
@@ -179,6 +200,19 @@ UE_API void ClearCachedCookedPlatformData(const UClass& Class, UObject& Object, 
 UE_API void ClearAllCachedCookedPlatformData(const UClass& Class, UObject& Object);
 UE_API void WillNeverCacheCookedPlatformDataAgain(const UClass& Class, UObject& Object);
 UE_API void OnCookEvent(const UClass& Class, UObject& Object, UE::Cook::ECookEvent CookEvent, UE::Cook::FCookEventContext& CookContext);
+UE_API void PostEditChangeProperty(const UClass& Class, UObject& Object, FPropertyChangedEvent& PropertyChangedEvent);
+// The overload of PreEditChange taking the changing property, which UObject's overload taking the property chain calls
+UE_API void PreEditChange(const UClass& Class, UObject& Object, FProperty* PropertyAboutToChange);
+// The overload of PostEditUndo without a transaction annotation. UObject's overload taking one calls UObject::PostEditUndo() directly, not the
+// owner's override, so an owner that overrides the overload taking an annotation forwards from it too
+UE_API void PostEditUndo(const UClass& Class, UObject& Object);
+#endif
+
+#if WITH_EDITORONLY_DATA
+// The owner's static AppendToClassSchema forwards with its own class, there is no object. Calls the static AppendToClassSchema of the class's
+// partials, then of the partials it declares to override partials of its base classes, each only if the partial declares it itself.
+// The base classes' AppendToClassSchema, which the owner's calls through Super, calls the partials that are overridden
+UE_API void AppendToClassSchema(const UClass& Class, FAppendToClassSchemaContext& Context);
 #endif
 
 } // UE::CoreUObject::Partials

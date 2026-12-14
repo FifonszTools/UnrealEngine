@@ -38,6 +38,11 @@ namespace EpicGames.UHT.Utils
 		public bool PartialPreSave { get; set; } = false;
 
 		/// <summary>
+		/// A partial declares GetAssetRegistryTags, whose generated wrapper takes the tags context by value
+		/// </summary>
+		public bool PartialGetAssetRegistryTags { get; set; } = false;
+
+		/// <summary>
 		/// Number of exported script structs
 		/// </summary>
 		public int ScriptStructCount { get; set; } = 0;
@@ -287,6 +292,10 @@ namespace EpicGames.UHT.Utils
 			if (PartialPreSave)
 			{
 				includesToAdd.Add("UObject/ObjectSaveContext.h");
+			}
+			if (PartialGetAssetRegistryTags)
+			{
+				includesToAdd.Add("UObject/AssetRegistryTagsContext.h");
 			}
 			if (RigVM)
 			{

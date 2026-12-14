@@ -2920,7 +2920,7 @@ TEST_CASE("Partials Lifecycle Order", "[CoreUObject][Partials]")
 	Events.Empty();
 }
 
-// The owner forwards Serialize and PreSave to its partials through UE::CoreUObject::Partials, at the point it chooses and without naming them.
+// The owner forwards Serialize, PreSave, GetAssetRegistryTags and IsReadyForFinishDestroy to its partials through UE::CoreUObject::Partials, at the point it chooses and without naming them.
 // Only the partials of the class it passes are called, an overriding partial in place of the one it overrides, and partials without the function are skipped
 TEST_CASE("Partials Forwarded Serialize And PreSave", "[CoreUObject][Partials]")
 {
@@ -2990,6 +2990,45 @@ TEST_CASE("Partials Forwarded Serialize And PreSave", "[CoreUObject][Partials]")
 		CHECK(Events == TArray<FString>{ TEXT("Owner.PreSave"), TEXT("PartialA.PreSave") });
 	}
 
+	SECTION("GetAssetRegistryTags passes the tags context and skips the partial without GetAssetRegistryTags")
+	{
+		UForwardingPartialObject* Obj = NewObject<UForwardingPartialObject>();
+		Obj->GetPartial<FForwardingPartialA>().Value = 13;
+		FAssetRegistryTagsContextData TagsData(Obj);
+		Events.Reset();
+		Obj->GetAssetRegistryTags(FAssetRegistryTagsContext(TagsData));
+		CHECK(Events == TArray<FString>{ TEXT("Owner.GetAssetRegistryTags"), TEXT("PartialA.GetAssetRegistryTags") });
+		const UObject::FAssetRegistryTag* Tag = TagsData.Tags.Find(TEXT("PartialAValue"));
+		REQUIRE(Tag != nullptr);
+		CHECK(Tag->Value == TEXT("13"));
+	}
+
+	SECTION("IsReadyForFinishDestroy asks every partial and is true only when all of them are")
+	{
+		UForwardingPartialObject* Obj = NewObject<UForwardingPartialObject>();
+		FForwardingPartialA& PartialA = Obj->GetPartial<FForwardingPartialA>();
+		FForwardingPartialB& PartialB = Obj->GetPartial<FForwardingPartialB>();
+		const TArray<FString> ExpectedEvents{ TEXT("Owner.IsReadyForFinishDestroy"), TEXT("PartialA.IsReadyForFinishDestroy"), TEXT("PartialB.IsReadyForFinishDestroy") };
+
+		Events.Reset();
+		CHECK(Obj->IsReadyForFinishDestroy());
+		CHECK(Events == ExpectedEvents);
+
+		// B is asked although A already said no
+		PartialA.bReadyForFinishDestroy = false;
+		Events.Reset();
+		CHECK(!Obj->IsReadyForFinishDestroy());
+		CHECK(Events == ExpectedEvents);
+
+		PartialA.bReadyForFinishDestroy = true;
+		PartialB.bReadyForFinishDestroy = false;
+		CHECK(!Obj->IsReadyForFinishDestroy());
+
+		// Ready again, so the garbage collector can finish destroying it
+		PartialB.bReadyForFinishDestroy = true;
+		CHECK(Obj->IsReadyForFinishDestroy());
+	}
+
 	SECTION("A class without partials, or whose partials don't declare the function, does nothing")
 	{
 		UInstancedPartialSubobject* NoPartials = NewObject<UInstancedPartialSubobject>();
@@ -3005,7 +3044,13 @@ TEST_CASE("Partials Forwarded Serialize And PreSave", "[CoreUObject][Partials]")
 		UE::CoreUObject::Partials::PreSave(*UInstancedPartialSubobject::StaticClass(), *NoPartials, FObjectPreSaveContext(SaveContextData));
 		UE::CoreUObject::Partials::Serialize(*ULifecyclePartialObject::StaticClass(), *NoHooks, Writer);
 		UE::CoreUObject::Partials::PreSave(*ULifecyclePartialObject::StaticClass(), *NoHooks, FObjectPreSaveContext(SaveContextData));
+		FAssetRegistryTagsContextData TagsData(NoHooks);
+		UE::CoreUObject::Partials::GetAssetRegistryTags(*UInstancedPartialSubobject::StaticClass(), *NoPartials, FAssetRegistryTagsContext(TagsData));
+		UE::CoreUObject::Partials::GetAssetRegistryTags(*ULifecyclePartialObject::StaticClass(), *NoHooks, FAssetRegistryTagsContext(TagsData));
+		CHECK(UE::CoreUObject::Partials::IsReadyForFinishDestroy(*UInstancedPartialSubobject::StaticClass(), *NoPartials));
+		CHECK(UE::CoreUObject::Partials::IsReadyForFinishDestroy(*ULifecyclePartialObject::StaticClass(), *NoHooks));
 		CHECK(Bytes.IsEmpty());
+		CHECK(TagsData.Tags.IsEmpty());
 		CHECK(Events.IsEmpty());
 
 		// The base class's forwarding doesn't reach the partial of the subclass
@@ -3016,8 +3061,9 @@ TEST_CASE("Partials Forwarded Serialize And PreSave", "[CoreUObject][Partials]")
 		CHECK(Bytes.Num() == 2 * sizeof(int32));
 	}
 
-	Events.Empty();
+	// Collecting asks the forwarding objects IsReadyForFinishDestroy, which adds events
 	CollectGarbage(RF_NoFlags);
+	Events.Empty();
 }
 
 // Members of partials are registered on the owner class, so the rules UHT applies to the members of a const class apply to them too

@@ -5,6 +5,7 @@
 
 #include "UPartialTestClasses.h"
 #include "Net/Core/PushModel/PushModelPartials.h"
+#include "UObject/AssetRegistryTagsContext.h"
 #include "UObject/ObjectSaveContext.h"
 #include "UPartialTestPartials.generated.h"
 
@@ -1006,8 +1007,8 @@ struct FInstancedReferencePartial
 	TArray<TObjectPtr<UInstancedPartialSubobject>> Subobjects;
 };
 
-// Serialize and PreSave are called by the owner's overrides through UE::CoreUObject::Partials. The partials of a class are called in
-// order of their names, so A before B, although A's alignment lays it out after B
+// Serialize, PreSave, GetAssetRegistryTags and IsReadyForFinishDestroy are called by the owner's overrides through UE::CoreUObject::Partials.
+// The partials of a class are called in order of their names, so A before B, although A's alignment lays it out after B
 UPARTIAL(UForwardingPartialObject)
 struct FForwardingPartialA
 {
@@ -1025,11 +1026,24 @@ struct FForwardingPartialA
 		PreSaveFlags = SaveContext.GetSaveFlags();
 	}
 
+	void GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
+	{
+		GetPartialLifecycleEvents().Add(TEXT("PartialA.GetAssetRegistryTags"));
+		Context.AddTag(UObject::FAssetRegistryTag(TEXT("PartialAValue"), FString::FromInt(Value), UObject::FAssetRegistryTag::TT_Numerical));
+	}
+
+	bool IsReadyForFinishDestroy()
+	{
+		GetPartialLifecycleEvents().Add(TEXT("PartialA.IsReadyForFinishDestroy"));
+		return bReadyForFinishDestroy;
+	}
+
 	alignas(16) int32 Value = 10;
 	uint32 PreSaveFlags = 0;
+	bool bReadyForFinishDestroy = true;
 };
 
-// Has no PreSave, so the owner's PreSave skips it
+// Has no PreSave or GetAssetRegistryTags, so the owner's forwarding skips it for those
 UPARTIAL(UForwardingPartialObject)
 struct FForwardingPartialB
 {
@@ -1041,7 +1055,14 @@ struct FForwardingPartialB
 		Ar << Value;
 	}
 
+	bool IsReadyForFinishDestroy()
+	{
+		GetPartialLifecycleEvents().Add(TEXT("PartialB.IsReadyForFinishDestroy"));
+		return bReadyForFinishDestroy;
+	}
+
 	int32 Value = 20;
+	bool bReadyForFinishDestroy = true;
 };
 
 // Constructed in place of FForwardingPartialA in objects of the subclass, so the base class's forwarding calls its Serialize.

@@ -5,6 +5,7 @@
 #include "Algo/Sort.h"
 #include "AutoRTFM.h"
 #include "Modules/ModuleManager.h"
+#include "UObject/AssetRegistryTagsContext.h"
 #include "UObject/Class.h"
 #include "UObject/ObjectSaveContext.h"
 #include "UObject/UnrealType.h"
@@ -546,6 +547,32 @@ namespace UE::CoreUObject::Partials
 		});
 	}
 
+	void GetAssetRegistryTags(const UClass& Class, const UObject& Object, FAssetRegistryTagsContext Context)
+	{
+		// The partials' GetAssetRegistryTags is const, the wrapper only takes mutable memory
+		ForEachPartialOfClass(Class, const_cast<UObject&>(Object), [&Context](const FPartialClass& Partial, uint8* Memory)
+		{
+			if (Partial.GetAssetRegistryTags)
+			{
+				Partial.GetAssetRegistryTags(Memory, Context);
+			}
+		});
+	}
+
+	bool IsReadyForFinishDestroy(const UClass& Class, UObject& Object)
+	{
+		// Every partial is asked, since asking is what moves the cleanup of some of them forward
+		bool bAllReady = true;
+		ForEachPartialOfClass(Class, Object, [&bAllReady](const FPartialClass& Partial, uint8* Memory)
+		{
+			if (Partial.IsReadyForFinishDestroy)
+			{
+				bAllReady &= Partial.IsReadyForFinishDestroy(Memory);
+			}
+		});
+		return bAllReady;
+	}
+
 #if WITH_EDITOR
 	void BeginCacheForCookedPlatformData(const UClass& Class, UObject& Object, const ITargetPlatform* TargetPlatform)
 	{
@@ -615,7 +642,74 @@ namespace UE::CoreUObject::Partials
 			}
 		});
 	}
+
+	void PostEditChangeProperty(const UClass& Class, UObject& Object, FPropertyChangedEvent& PropertyChangedEvent)
+	{
+		ForEachPartialOfClass(Class, Object, [&PropertyChangedEvent](const FPartialClass& Partial, uint8* Memory)
+		{
+			if (Partial.PostEditChangeProperty)
+			{
+				Partial.PostEditChangeProperty(Memory, PropertyChangedEvent);
+			}
+		});
+	}
+
+	void PreEditChange(const UClass& Class, UObject& Object, FProperty* PropertyAboutToChange)
+	{
+		ForEachPartialOfClass(Class, Object, [PropertyAboutToChange](const FPartialClass& Partial, uint8* Memory)
+		{
+			if (Partial.PreEditChange)
+			{
+				Partial.PreEditChange(Memory, PropertyAboutToChange);
+			}
+		});
+	}
+
+	void PostEditUndo(const UClass& Class, UObject& Object)
+	{
+		ForEachPartialOfClass(Class, Object, [](const FPartialClass& Partial, uint8* Memory)
+		{
+			if (Partial.PostEditUndo)
+			{
+				Partial.PostEditUndo(Memory);
+			}
+		});
+	}
 #endif // WITH_EDITOR
+
+#if WITH_EDITORONLY_DATA
+	void AppendToClassSchema(const UClass& Class, FAppendToClassSchemaContext& Context)
+	{
+		// There is no object, so an overriding partial can't be called in place of the partial it overrides. The class's own partials are
+		// called, then the partials it declares to override those of its base classes, whose AppendToClassSchema the base classes call
+		if (!Class.Partials)
+		{
+			return;
+		}
+		for (const FPartialClass* It = Class.Partials->FirstPartialByName; It; It = It->NextPartialByName)
+		{
+			if (It->AppendToClassSchema)
+			{
+				It->AppendToClassSchema(Context);
+			}
+		}
+
+		// Only overriding partials that declare AppendToClassSchema themselves have the function, see UHT. In order of their names, like the others
+		TArray<const FPartialClass*, TInlineAllocator<4>> Overrides;
+		for (const FPartialClass* It = Class.Partials; It; It = It->NextPartial)
+		{
+			if (It->bOverridesBasePartial && It->AppendToClassSchema)
+			{
+				Overrides.Add(It);
+			}
+		}
+		Algo::Sort(Overrides, [](const FPartialClass* A, const FPartialClass* B) { return FCString::Strcmp(A->Name, B->Name) < 0; });
+		for (const FPartialClass* It : Overrides)
+		{
+			It->AppendToClassSchema(Context);
+		}
+	}
+#endif // WITH_EDITORONLY_DATA
 
 } // UE::CoreUObject::Partials
 

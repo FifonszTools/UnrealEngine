@@ -4,10 +4,14 @@
 #include "Tests/PartialForwardingTestTypes.h"
 
 #include "Cooker/CookEvents.h"
+#include "Hash/Blake3.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/ITransactionObjectAnnotation.h"
+#include "Templates/Function.h"
 #include "UObject/ObjectSaveContext.h"
 #include "UObject/UObjectGlobals.h"
 #include "UObject/UObjectPartials.h"
+#include "UObject/UnrealType.h"
 
 #if WITH_TESTS && WITH_EDITOR
 
@@ -49,7 +53,48 @@ void UPartialForwardingTestOwner::OnCookEvent(UE::Cook::ECookEvent CookEvent, UE
 	UE::CoreUObject::Partials::OnCookEvent(*StaticClass(), *this, CookEvent, CookContext);
 }
 
+void UPartialForwardingTestOwner::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
+{
+	Super::PostEditChangeProperty(PropertyChangedEvent);
+	UE::CoreUObject::Partials::PostEditChangeProperty(*StaticClass(), *this, PropertyChangedEvent);
+}
+
+void UPartialForwardingTestOwner::PreEditChange(FProperty* PropertyAboutToChange)
+{
+	Super::PreEditChange(PropertyAboutToChange);
+	UE::CoreUObject::Partials::PreEditChange(*StaticClass(), *this, PropertyAboutToChange);
+}
+
+void UPartialForwardingTestOwner::PostEditUndo()
+{
+	Super::PostEditUndo();
+	UE::CoreUObject::Partials::PostEditUndo(*StaticClass(), *this);
+}
+
+void UPartialForwardingTestOwner::PostEditUndo(TSharedPtr<ITransactionObjectAnnotation> TransactionAnnotation)
+{
+	// UObject's overload calls UObject::PostEditUndo(), not the override above, so this one forwards too
+	Super::PostEditUndo(TransactionAnnotation);
+	UE::CoreUObject::Partials::PostEditUndo(*StaticClass(), *this);
+}
+
 #endif // WITH_TESTS && WITH_EDITOR
+
+#if WITH_TESTS && WITH_EDITORONLY_DATA
+
+void UPartialForwardingTestOwner::AppendToClassSchema(FAppendToClassSchemaContext& Context)
+{
+	Super::AppendToClassSchema(Context);
+	UE::CoreUObject::Partials::AppendToClassSchema(*StaticClass(), Context);
+}
+
+void UPartialForwardingTestDerivedOwner::AppendToClassSchema(FAppendToClassSchemaContext& Context)
+{
+	Super::AppendToClassSchema(Context);
+	UE::CoreUObject::Partials::AppendToClassSchema(*StaticClass(), Context);
+}
+
+#endif // WITH_TESTS && WITH_EDITORONLY_DATA
 
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 
@@ -118,6 +163,95 @@ bool FPartialForwardingCookTest::RunTest(const FString& Parameters)
 	UE::CoreUObject::Partials::BeginCacheForCookedPlatformData(*UPartialForwardingTestNoPartials::StaticClass(), *NoPartials, TargetPlatform);
 	TestTrue(TEXT("Loaded without partials"), UE::CoreUObject::Partials::IsCachedCookedPlatformDataLoaded(*UPartialForwardingTestNoPartials::StaticClass(), *NoPartials, TargetPlatform));
 	UE::CoreUObject::Partials::OnCookEvent(*UPartialForwardingTestNoPartials::StaticClass(), *NoPartials, UE::Cook::ECookEvent::PlatformCookDependencies, CookContext);
+	return true;
+}
+
+/**
+ * The owner forwards PreEditChange, PostEditChangeProperty, PostEditUndo and its static AppendToClassSchema to its partials through
+ * UE::CoreUObject::Partials. Partials that don't declare a function are skipped, and a class without partials does nothing.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPartialForwardingEditTest, "System.Engine.UHT.PartialForwarding.Edit", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FPartialForwardingEditTest::RunTest(const FString& Parameters)
+{
+	UPartialForwardingTestOwner* Object = NewObject<UPartialForwardingTestOwner>();
+	FPartialForwardingTestCookData& CookData = Object->GetPartial<FPartialForwardingTestCookData>();
+	FPartialForwardingTestPollOnly& PollOnly = Object->GetPartial<FPartialForwardingTestPollOnly>();
+
+	FPropertyChangedEvent PropertyChangedEvent(nullptr);
+	Object->PostEditChangeProperty(PropertyChangedEvent);
+	TestTrue(TEXT("PostEditChangeProperty"), CookData.Events == TArray<FString>{ TEXT("CookData.PostEditChangeProperty") });
+	TestTrue(TEXT("PostEditChangeProperty gets the event"), CookData.LastPropertyChangedEvent == &PropertyChangedEvent);
+
+	// UObject's PostEditChangeChainProperty calls PostEditChangeProperty, so an edit through a property chain reaches the partials too
+	FEditPropertyChain PropertyChain;
+	FPropertyChangedChainEvent PropertyChangedChainEvent(PropertyChain, PropertyChangedEvent);
+	CookData.Events.Reset();
+	Object->PostEditChangeChainProperty(PropertyChangedChainEvent);
+	TestTrue(TEXT("PostEditChangeChainProperty"), CookData.Events == TArray<FString>{ TEXT("CookData.PostEditChangeProperty") });
+
+	// Any property: UObject's PreEditChange only reads its flags
+	FProperty* PropertyAboutToChange = TBaseStructure<FVector>::Get()->FindPropertyByName(TEXT("X"));
+	TestNotNull(TEXT("The property exists"), PropertyAboutToChange);
+	CookData.Events.Reset();
+	Object->PreEditChange(PropertyAboutToChange);
+	// UObject's PostEditUndo calls PostEditChangeProperty, which the owner forwards too, before the owner forwards PostEditUndo
+	Object->PostEditUndo();
+	TestTrue(TEXT("PreEditChange and PostEditUndo"), CookData.Events ==
+		TArray<FString>{ TEXT("CookData.PreEditChange"), TEXT("CookData.PostEditChangeProperty"), TEXT("CookData.PostEditUndo") });
+	TestTrue(TEXT("PreEditChange gets the property"), CookData.LastPropertyAboutToChange == PropertyAboutToChange);
+
+	// The overload taking a transaction annotation reaches the partials only because the owner forwards from it too
+	CookData.Events.Reset();
+	Object->PostEditUndo(TSharedPtr<ITransactionObjectAnnotation>());
+	TestTrue(TEXT("PostEditUndo with an annotation"), CookData.Events ==
+		TArray<FString>{ TEXT("CookData.PostEditChangeProperty"), TEXT("CookData.PostEditUndo") });
+
+	TestEqual(TEXT("Not reached the partial that doesn't declare them"), PollOnly.NumPolls, 0);
+
+	// The owner's schema is UObject's with the partial's data appended: the partial without AppendToClassSchema adds nothing
+	auto HashClassSchema = [](TFunctionRef<void(FAppendToClassSchemaContext&)> Append)
+	{
+		FBlake3 Hasher;
+		FAppendToClassSchemaContext Context(&Hasher);
+		Append(Context);
+		return Hasher.Finalize();
+	};
+	const FBlake3Hash OwnerHash = HashClassSchema([](FAppendToClassSchemaContext& Context) { UPartialForwardingTestOwner::StaticClass()->CallAppendToClassSchema(Context); });
+	const FBlake3Hash ExpectedHash = HashClassSchema([](FAppendToClassSchemaContext& Context)
+	{
+		UObject::AppendToClassSchema(Context);
+		Context.Update(FPartialForwardingTestCookData::SchemaData, sizeof(FPartialForwardingTestCookData::SchemaData));
+	});
+	const FBlake3Hash ObjectHash = HashClassSchema([](FAppendToClassSchemaContext& Context) { UObject::AppendToClassSchema(Context); });
+	TestTrue(TEXT("AppendToClassSchema appends the partial's data"), OwnerHash == ExpectedHash);
+	TestTrue(TEXT("The partial's data changes the schema"), OwnerHash != ObjectHash);
+
+	// The subclass's schema has the overridden partial's data, appended by the base class's forwarding, then the overriding partial's
+	const FBlake3Hash DerivedHash = HashClassSchema([](FAppendToClassSchemaContext& Context) { UPartialForwardingTestDerivedOwner::StaticClass()->CallAppendToClassSchema(Context); });
+	const FBlake3Hash ExpectedDerivedHash = HashClassSchema([](FAppendToClassSchemaContext& Context)
+	{
+		UObject::AppendToClassSchema(Context);
+		Context.Update(FPartialForwardingTestCookData::SchemaData, sizeof(FPartialForwardingTestCookData::SchemaData));
+		Context.Update(FPartialForwardingTestCookDataOverride::OverrideSchemaData, sizeof(FPartialForwardingTestCookDataOverride::OverrideSchemaData));
+	});
+	TestTrue(TEXT("AppendToClassSchema of the subclass appends the overriding partial's data after the overridden one's"), DerivedHash == ExpectedDerivedHash);
+
+	// The base class's forwarding doesn't reach the overriding partial
+	const FBlake3Hash BaseForwardingHash = HashClassSchema([](FAppendToClassSchemaContext& Context) { UE::CoreUObject::Partials::AppendToClassSchema(*UPartialForwardingTestOwner::StaticClass(), Context); });
+	const FBlake3Hash BasePartialOnlyHash = HashClassSchema([](FAppendToClassSchemaContext& Context)
+	{
+		Context.Update(FPartialForwardingTestCookData::SchemaData, sizeof(FPartialForwardingTestCookData::SchemaData));
+	});
+	TestTrue(TEXT("The base class's forwarding appends only its own partial's data"), BaseForwardingHash == BasePartialOnlyHash);
+
+	// A class without partials: nothing is called
+	UObject* NoPartials = NewObject<UPartialForwardingTestNoPartials>();
+	UE::CoreUObject::Partials::PostEditChangeProperty(*UPartialForwardingTestNoPartials::StaticClass(), *NoPartials, PropertyChangedEvent);
+	UE::CoreUObject::Partials::PreEditChange(*UPartialForwardingTestNoPartials::StaticClass(), *NoPartials, PropertyAboutToChange);
+	UE::CoreUObject::Partials::PostEditUndo(*UPartialForwardingTestNoPartials::StaticClass(), *NoPartials);
+	const FBlake3Hash NoPartialsHash = HashClassSchema([](FAppendToClassSchemaContext& Context) { UE::CoreUObject::Partials::AppendToClassSchema(*UPartialForwardingTestNoPartials::StaticClass(), Context); });
+	const FBlake3Hash EmptyHash = HashClassSchema([](FAppendToClassSchemaContext&) {});
+	TestTrue(TEXT("AppendToClassSchema without partials appends nothing"), NoPartialsHash == EmptyHash);
 	return true;
 }
 
