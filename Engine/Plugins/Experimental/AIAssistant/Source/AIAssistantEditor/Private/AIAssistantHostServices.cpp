@@ -120,9 +120,7 @@ namespace UE::AIAssistant
 			const FText Notice = GetMissingSubobjectNotice(ObjectPath);
 			if (!Notice.IsEmpty())
 			{
-				FNotificationInfo Notification(Notice);
-				Notification.ExpireDuration = 4.0f;
-				FSlateNotificationManager::Get().AddNotification(Notification);
+				ShowNotice(Notice);
 			}
 		}
 
@@ -163,6 +161,10 @@ namespace UE::AIAssistant
 			// Only the subobject is decoded, after the conversion, which rejects a path that contains a space.
 			const FSoftObjectPath DecodedPath(ObjectPath.GetAssetPath(), FPlatformHttp::UrlDecode(ObjectPath.GetSubPathString()));
 			if (!PropertyName.IsEmpty() && ShowBlueprintProperty(DecodedPath, PropertyName))
+			{
+				return;
+			}
+			if (ShowLinkedActor(DecodedPath))
 			{
 				return;
 			}
@@ -712,6 +714,13 @@ namespace UE::AIAssistant
 			return FString();
 		}
 		return Path;
+	}
+
+	void ShowNotice(const FText& Notice)
+	{
+		FNotificationInfo Notification(Notice);
+		Notification.ExpireDuration = 4.0f;
+		FSlateNotificationManager::Get().AddNotification(Notification);
 	}
 
 	FText GetMissingSubobjectNotice(const FSoftObjectPath& ObjectPath)

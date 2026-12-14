@@ -5,6 +5,7 @@
 
 #include "Containers/Array.h"
 #include "Containers/UnrealString.h"
+#include "Internationalization/Text.h"
 #include "Misc/Optional.h"
 
 #include "AIAssistantAssetTypes.h"
@@ -27,6 +28,16 @@ namespace UE::AIAssistant
 
 	// The type a chip shows for Actor, as the editor names its class, such as Static Mesh Actor.
 	FString GetActorTypeName(const AActor& Actor);
+
+	// The notice to show when ObjectPath names an actor in a level that FindLinkedActor doesn't find, so the user learns
+	// why nothing was selected. Empty when the path names no actor in a level.
+	FText GetActorLinkNotice(const FSoftObjectPath& ObjectPath);
+
+	// Select the actor ObjectPath names in the level viewport and the Outliner, as clicking it in the Outliner does,
+	// without moving the camera. During a play session, select its counterpart in the play world when it has one. Show a notice when the actor can't be selected, or the one GetActorLinkNotice gives when
+	// it isn't found. Return false when the caller should still show the path as an asset: when it names nothing inside a
+	// map, and, after the notice, when its level isn't open.
+	bool ShowLinkedActor(const FSoftObjectPath& ObjectPath);
 
 	// The actors in the editor's level that an Outliner drag carries, each with its label, object path and type. Unset
 	// when the drag carries none, such as one from a play session's Outliner.

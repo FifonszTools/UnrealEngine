@@ -8,9 +8,16 @@
 #include "DragAndDrop/ActorDragDropOp.h"
 #include "DragAndDrop/CompositeDragDropOp.h"
 #include "Editor.h"
+#include "Elements/Framework/EngineElementsLibrary.h"
+#include "Elements/Framework/TypedElementSelectionSet.h"
+#include "Engine/Level.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
+#include "ScopedTransaction.h"
+#include "Selection.h"
 #include "UObject/SoftObjectPath.h"
+
+#include "AIAssistantHostServices.h"
 
 namespace UE::AIAssistant
 {
@@ -24,6 +31,24 @@ namespace UE::AIAssistant
 		FSoftObjectPath Redirect(const FSoftObjectPath& ObjectPath)
 		{
 			return IAssetRegistry::GetChecked().GetRedirectedObjectPath(ObjectPath);
+		}
+
+		// Whether the editor's world has the map Path is in open, as its persistent level or a sublevel.
+		bool IsLevelOpen(const FSoftObjectPath& Path)
+		{
+			const UWorld* World = GetEditorWorld();
+			if (!World)
+			{
+				return false;
+			}
+			for (const ULevel* Level : World->GetLevels())
+			{
+				if (Level && Level->GetPackage()->GetFName() == Path.GetLongPackageFName())
+				{
+					return true;
+				}
+			}
+			return false;
 		}
 
 		// The names in a path's subobject, as in PersistentLevel and StaticMeshActor_3.
@@ -69,6 +94,68 @@ namespace UE::AIAssistant
 	FString GetActorTypeName(const AActor& Actor)
 	{
 		return Actor.GetClass()->GetDisplayNameText().ToString();
+	}
+
+	FText GetActorLinkNotice(const FSoftObjectPath& ObjectPath)
+	{
+		if (!NamesActorInLevel(ObjectPath))
+		{
+			return FText::GetEmpty();
+		}
+		// The link holds the actor's object name, which in a World Partition level is a generated one the user doesn't see,
+		// so the notice names only the level.
+		const FSoftObjectPath Path = Redirect(ObjectPath);
+		const FText LevelName = FText::FromString(Path.GetAssetName());
+		return IsLevelOpen(Path)
+			? FText::Format(
+				NSLOCTEXT("AIAssistantActorLink", "ActorNotFound", "Couldn't select this actor in {0}. It may have been deleted, or it may not be loaded."),
+				LevelName)
+			: FText::Format(NSLOCTEXT("AIAssistantActorLink", "LevelNotOpen", "Open {0} to select this actor."), LevelName);
+	}
+
+	bool ShowLinkedActor(const FSoftObjectPath& ObjectPath)
+	{
+		if (AActor* Actor = FindLinkedActor(ObjectPath))
+		{
+			// During a play session the Outliner lists the play world, so its counterpart is selected, as a click there does.
+			if (AActor* PlayActor = GEditor->PlayWorld ? EditorUtilities::GetSimWorldCounterpartActor(Actor) : nullptr)
+			{
+				Actor = PlayActor;
+			}
+			// Selects as a click in the Outliner does: one change, undoable outside a play world, which can select an actor
+			// inside a level instance.
+			UTypedElementSelectionSet* SelectionSet = GEditor->GetSelectedActors()->GetElementSelectionSet();
+			const FTypedElementHandle Handle = UEngineElementsLibrary::AcquireEditorActorElementHandle(Actor);
+			const FTypedElementSelectionOptions SelectionOptions = FTypedElementSelectionOptions()
+				.SetAllowHidden(true)
+				.SetWarnIfLocked(false)
+				.SetAllowLegacyNotifications(false)
+				.SetAllowSubRootSelection(true);
+			// Checked first, so an actor the editor doesn't let users select leaves the current selection alone.
+			if (SelectionSet && Handle && SelectionSet->CanSelectElement(Handle, SelectionOptions))
+			{
+				const FScopedTransaction Transaction(NSLOCTEXT("UnrealEd", "ClickingOnActors", "Clicking on Actors"), Actor->GetWorld() != GEditor->PlayWorld);
+				FTypedElementList::FScopedClearNewPendingChange ClearNewPendingChange = SelectionSet->GetScopedClearNewPendingChange();
+				SelectionSet->SetSelection(TArray<FTypedElementHandle>{ Handle }, SelectionOptions);
+				SelectionSet->NotifyPendingChanges();
+			}
+			else
+			{
+				ShowNotice(FText::Format(
+					NSLOCTEXT("AIAssistantActorLink", "ActorNotSelectable", "'{0}' can't be selected."),
+					FText::FromString(Actor->GetActorLabel())));
+			}
+			return true;
+		}
+		const FText Notice = GetActorLinkNotice(ObjectPath);
+		if (Notice.IsEmpty())
+		{
+			return false;
+		}
+		ShowNotice(Notice);
+		// The caller also shows a level that isn't open in the Content Browser, where the user can open it. That covers a
+		// link to the level's other contents too, which can't be told from an actor until the level loads.
+		return IsLevelOpen(Redirect(ObjectPath));
 	}
 
 	TOptional<TArray<FAssistantAssetRef>> GetDraggedActors(const FDragDropOperation& Operation)

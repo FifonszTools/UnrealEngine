@@ -69,6 +69,8 @@ public class AIAssistantEditor : ModuleRules
 				"ToolMenus",
 				"ToolsetRegistryEditor",
 				"ToolWidgets",
+				"TypedElementFramework",
+				"TypedElementRuntime",
 				"UMG",
 				"UMGEditor",
 				"UnrealEd",

@@ -28,6 +28,9 @@ namespace UE::AIAssistant
 		bool bVisible = false;
 	};
 
+	// Show Notice in the editor's notification area for four seconds, as the assistant's link notices are shown.
+	void ShowNotice(const FText& Notice);
+
 	// The notice to show when ObjectPath's asset is loaded but the graph or node the path names is not in it, which leaves
 	// the user on the asset's default graph. Empty when the path names no subobject, its asset is not loaded, or the
 	// subobject exists.

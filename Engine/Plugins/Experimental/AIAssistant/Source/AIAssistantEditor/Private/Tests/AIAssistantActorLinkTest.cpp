@@ -42,6 +42,7 @@ void FAIAssistantActorLinkTest::Define()
 	{
 		if (Actor)
 		{
+			GEditor->SelectNone(/*bNoteSelectionChange=*/false, /*bDeselectBSPSurfs=*/true);
 			Actor->GetWorld()->EditorDestroyActor(Actor, /*bShouldModifyLevel=*/false);
 			Actor = nullptr;
 		}
@@ -127,6 +128,153 @@ void FAIAssistantActorLinkTest::Define()
 		It(TEXT("is false for a path inside an asset other than a level"), [this]
 		{
 			TestFalse(TEXT("Actor"), NamesActorInLevel(FSoftObjectPath(TEXT("/Engine/EngineMaterials/WorldGridMaterial.WorldGridMaterial:Expression_0.Input"))));
+		});
+	});
+
+	Describe(TEXT("GetActorLinkNotice"), [this]
+	{
+		It(TEXT("asks to open the level an actor is in"), [this]
+		{
+			if (!TestTrue(TEXT("MapInRegistry"), IAssetRegistry::GetChecked().GetAssetByObjectPath(FSoftObjectPath(TEXT("/Engine/Maps/Entry.Entry"))).IsValid()))
+			{
+				return;
+			}
+			const FText Notice = GetActorLinkNotice(FSoftObjectPath(TEXT("/Engine/Maps/Entry.Entry:PersistentLevel.Torch_3")));
+			TestEqual(TEXT("Notice"), Notice.ToString(), TEXT("Open Entry to select this actor."));
+		});
+
+		It(TEXT("says an actor is missing from the open level"), [this]
+		{
+			if (!TestNotNull(TEXT("Actor"), Actor))
+			{
+				return;
+			}
+			const FSoftObjectPath ActorPath(Actor);
+			const FSoftObjectPath Path(ActorPath.GetAssetPath(), TEXT("PersistentLevel.NoSuchActor"));
+			const FText Notice = GetActorLinkNotice(Path);
+			TestTrue(TEXT("Notice"), Notice.ToString().StartsWith(TEXT("Couldn't select this actor in ")));
+		});
+
+		It(TEXT("is empty for a path inside an asset other than a level"), [this]
+		{
+			TestTrue(TEXT("Notice"), GetActorLinkNotice(FSoftObjectPath(TEXT("/Engine/EngineMaterials/WorldGridMaterial.WorldGridMaterial:Expression_0"))).IsEmpty());
+		});
+
+		It(TEXT("is empty for a level, which the caller shows as its map"), [this]
+		{
+			TestTrue(TEXT("Notice"), GetActorLinkNotice(FSoftObjectPath(TEXT("/Engine/Maps/Entry.Entry:PersistentLevel"))).IsEmpty());
+		});
+	});
+
+	Describe(TEXT("ShowLinkedActor"), [this]
+	{
+		It(TEXT("selects the actor a path names"), [this]
+		{
+			if (!TestNotNull(TEXT("Actor"), Actor))
+			{
+				return;
+			}
+			GEditor->SelectNone(/*bNoteSelectionChange=*/false, /*bDeselectBSPSurfs=*/true);
+			TestTrue(TEXT("Shown"), ShowLinkedActor(FSoftObjectPath(Actor)));
+			TestTrue(TEXT("Selected"), Actor->IsSelected());
+		});
+
+		It(TEXT("selects the play world's counterpart during a play session"), [this]
+		{
+			if (!TestNotNull(TEXT("Actor"), Actor))
+			{
+				return;
+			}
+			UWorld* PlayWorld = UWorld::CreateWorld(EWorldType::PIE, /*bInformEngineOfWorld=*/false);
+			if (!TestNotNull(TEXT("PlayWorld"), PlayWorld))
+			{
+				return;
+			}
+			PlayWorld->AddToRoot();
+			FActorSpawnParameters SpawnParameters;
+			SpawnParameters.Name = Actor->GetFName();
+			AStaticMeshActor* PlayActor = PlayWorld->SpawnActor<AStaticMeshActor>(SpawnParameters);
+			UWorld* const PreviousPlayWorld = GEditor->PlayWorld;
+			UWorld* const PreviousEditorWorld = GEditor->EditorWorld;
+			GEditor->PlayWorld = PlayWorld;
+			GEditor->EditorWorld = Actor->GetWorld();
+			GEditor->ObjectsThatExistInEditorWorld.Set(PlayActor);
+			ON_SCOPE_EXIT
+			{
+				GEditor->SelectNone(/*bNoteSelectionChange=*/false, /*bDeselectBSPSurfs=*/true);
+				GEditor->ObjectsThatExistInEditorWorld.Clear(PlayActor);
+				GEditor->PlayWorld = PreviousPlayWorld;
+				GEditor->EditorWorld = PreviousEditorWorld;
+				PlayWorld->DestroyWorld(/*bInformEngineOfWorld=*/false);
+				PlayWorld->RemoveFromRoot();
+			};
+			if (!TestEqual(TEXT("Counterpart"), EditorUtilities::GetSimWorldCounterpartActor(Actor), static_cast<AActor*>(PlayActor)))
+			{
+				return;
+			}
+			GEditor->SelectNone(/*bNoteSelectionChange=*/false, /*bDeselectBSPSurfs=*/true);
+			TestTrue(TEXT("Shown"), ShowLinkedActor(FSoftObjectPath(Actor)));
+			TestTrue(TEXT("PlayActorSelected"), PlayActor->IsSelected());
+			TestFalse(TEXT("EditorActorSelected"), Actor->IsSelected());
+		});
+
+		It(TEXT("leaves a level that isn't open to the caller, which shows its map"), [this]
+		{
+			if (!TestTrue(TEXT("MapInRegistry"), IAssetRegistry::GetChecked().GetAssetByObjectPath(FSoftObjectPath(TEXT("/Engine/Maps/Entry.Entry"))).IsValid()))
+			{
+				return;
+			}
+			TestFalse(TEXT("Shown"), ShowLinkedActor(FSoftObjectPath(TEXT("/Engine/Maps/Entry.Entry:PersistentLevel.Torch_3"))));
+		});
+
+		It(TEXT("leaves the selection alone for an actor missing from the open level"), [this]
+		{
+			if (!TestNotNull(TEXT("Actor"), Actor))
+			{
+				return;
+			}
+			GEditor->SelectNone(/*bNoteSelectionChange=*/false, /*bDeselectBSPSurfs=*/true);
+			GEditor->SelectActor(Actor, /*bInSelected=*/true, /*bNotify=*/false);
+			const FSoftObjectPath ActorPath(Actor);
+			TestTrue(TEXT("Shown"), ShowLinkedActor(FSoftObjectPath(ActorPath.GetAssetPath(), TEXT("PersistentLevel.NoSuchActor"))));
+			TestTrue(TEXT("StillSelected"), Actor->IsSelected());
+			TestEqual(TEXT("SelectedCount"), GEditor->GetSelectedActorCount(), 1);
+		});
+
+		It(TEXT("leaves the selection alone for an actor that can't be selected"), [this]
+		{
+			if (!TestNotNull(TEXT("Actor"), Actor))
+			{
+				return;
+			}
+			AStaticMeshActor* Locked = Actor->GetWorld()->SpawnActor<AStaticMeshActor>();
+			if (!TestNotNull(TEXT("Locked"), Locked))
+			{
+				return;
+			}
+			GEditor->SelectNone(/*bNoteSelectionChange=*/false, /*bDeselectBSPSurfs=*/true);
+			GEditor->SelectActor(Actor, /*bInSelected=*/true, /*bNotify=*/false);
+			ULevel* Level = Locked->GetLevel();
+			const bool bWasLocked = Level->bLocked;
+			Level->bLocked = true;
+			ON_SCOPE_EXIT
+			{
+				Level->bLocked = bWasLocked;
+				Locked->GetWorld()->EditorDestroyActor(Locked, /*bShouldModifyLevel=*/false);
+			};
+			if (!TestFalse(TEXT("Selectable"), GEditor->CanSelectActor(Locked, /*bInSelected=*/true, /*bSelectEvenIfHidden=*/true)))
+			{
+				return;
+			}
+			TestTrue(TEXT("Shown"), ShowLinkedActor(FSoftObjectPath(Locked)));
+			TestFalse(TEXT("LockedSelected"), Locked->IsSelected());
+			TestTrue(TEXT("StillSelected"), Actor->IsSelected());
+			TestEqual(TEXT("SelectedCount"), GEditor->GetSelectedActorCount(), 1);
+		});
+
+		It(TEXT("leaves an asset to the caller"), [this]
+		{
+			TestFalse(TEXT("Shown"), ShowLinkedActor(FSoftObjectPath(TEXT("/Engine/EngineMaterials/WorldGridMaterial.WorldGridMaterial"))));
 		});
 	});
 
@@ -245,6 +393,20 @@ void FAIAssistantActorLinkTest::Define()
 			TestEqual(TEXT("FullPath"), Info->FullPath, Link);
 			TestTrue(TEXT("AssetType"), Info->AssetType.IsEmpty());
 			TestTrue(TEXT("Thumbnail"), Info->Thumbnail.IsEmpty());
+		});
+	});
+
+	Describe(TEXT("RevealAsset"), [this]
+	{
+		It(TEXT("selects the actor a link names"), [this]
+		{
+			if (!TestNotNull(TEXT("Actor"), Actor))
+			{
+				return;
+			}
+			GEditor->SelectNone(/*bNoteSelectionChange=*/false, /*bDeselectBSPSurfs=*/true);
+			CreateEditorWebApplicationHostServices().RevealAsset(FSoftObjectPath(Actor).ToString());
+			TestTrue(TEXT("Selected"), Actor->IsSelected());
 		});
 	});
 }
