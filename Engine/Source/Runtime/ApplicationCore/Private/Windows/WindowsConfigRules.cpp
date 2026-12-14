@@ -144,6 +144,7 @@ namespace UE::WindowsConfigRules::Private
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
 #include "Misc/Crc.h"
+#include "Misc/ScopeExit.h"
 #include "Windows/WindowsD3D.h"
 
 #pragma comment(lib, "wininet.lib")
@@ -255,12 +256,7 @@ bool FConfigRuleFile::Decrypt(TArray<uint8>& DecryptedBytes) const
 
 	uint8 GeneratedKey[16] = {};
 
-	BCRYPT_ALG_HANDLE AlgoHandle = NULL;
-	BCRYPT_KEY_HANDLE KeyHandle = NULL;
-
-	NTSTATUS DeriveStatus = 0;
-	DeriveStatus |= ::BCryptOpenAlgorithmProvider(&AlgoHandle, BCRYPT_SHA1_ALGORITHM, NULL, BCRYPT_ALG_HANDLE_HMAC_FLAG);
-	DeriveStatus |= ::BCryptDeriveKeyPBKDF2(AlgoHandle,
+	const NTSTATUS DeriveStatus = ::BCryptDeriveKeyPBKDF2(BCRYPT_HMAC_SHA1_ALG_HANDLE,
 		(PUCHAR)Secret,
 		sizeof(Secret) - 1,
 		(PUCHAR)Salt,
@@ -270,18 +266,19 @@ bool FConfigRuleFile::Decrypt(TArray<uint8>& DecryptedBytes) const
 		sizeof(GeneratedKey),
 		0
 	);
-	::BCryptCloseAlgorithmProvider(AlgoHandle, 0);
 
 	if (BCRYPT_SUCCESS(DeriveStatus))
 	{
-		NTSTATUS KeyStatus = 0;
-		KeyStatus |= ::BCryptOpenAlgorithmProvider(&AlgoHandle, BCRYPT_AES_ALGORITHM, NULL, 0);
-		KeyStatus |= ::BCryptSetProperty(AlgoHandle, BCRYPT_CHAINING_MODE, (PUCHAR)BCRYPT_CHAIN_MODE_ECB, sizeof(BCRYPT_CHAIN_MODE_ECB), 0);
-		KeyStatus |= ::BCryptGenerateSymmetricKey(AlgoHandle, &KeyHandle, NULL, 0, GeneratedKey, sizeof(GeneratedKey), 0);
-		::BCryptCloseAlgorithmProvider(AlgoHandle, 0);
+		BCRYPT_KEY_HANDLE KeyHandle = NULL;
+		const NTSTATUS KeyStatus = ::BCryptGenerateSymmetricKey(BCRYPT_AES_ECB_ALG_HANDLE, &KeyHandle, NULL, 0, GeneratedKey, sizeof(GeneratedKey), 0);
 
 		if (BCRYPT_SUCCESS(KeyStatus))
 		{
+			ON_SCOPE_EXIT
+			{
+				::BCryptDestroyKey(KeyHandle);
+			};
+
 			ULONG DecryptedBytesNum = 0;
 			NTSTATUS DecryptStatus = ::BCryptDecrypt(
 				KeyHandle,
@@ -298,12 +295,10 @@ bool FConfigRuleFile::Decrypt(TArray<uint8>& DecryptedBytes) const
 			
 			if (BCRYPT_SUCCESS(DecryptStatus))
 			{
-				::BCryptDestroyKey(KeyHandle);
 				DecryptedBytes.SetNum(DecryptedBytesNum);
 				return true;
 			}
 		}
-		::BCryptDestroyKey(KeyHandle);
 	}
 
 	return false;
