@@ -34,11 +34,14 @@ namespace Jupiter.Tests.Functional
 		private const string Scheme = "TestOkta";
 		private const string Issuer = "https://test.okta.com/oauth2/default";
 		private const string Audience = "api://jupiter";
+		private const string ActorJson = "{\"sub\":\"exchange-client\",\"sub_profile\":\"service\",\"act\":{\"sub\":\"previous-client\"}}";
 
 		[TestMethod]
-		[DataRow(true, "subject")]
-		[DataRow(false, "display-name")]
-		public async Task PreservesClaimsAsync(bool remapNameClaim, string expectedName)
+		[DataRow(true, "subject", false)]
+		[DataRow(true, "subject", true)]
+		[DataRow(false, "display-name", false)]
+		[DataRow(false, "display-name", true)]
+		public async Task PreservesClaimsAsync(bool remapNameClaim, string expectedName, bool delegated)
 		{
 			using RSA rsa = RSA.Create(2048);
 			using DiscoveryHandler handler = new DiscoveryHandler(rsa);
@@ -49,11 +52,13 @@ namespace Jupiter.Tests.Functional
 			Assert.IsFalse(options.UseSecurityTokenValidators);
 			Assert.IsInstanceOfType(options.TokenHandlers.Single(), typeof(JsonWebTokenHandler));
 			Assert.AreEqual(TimeSpan.FromSeconds(10), backchannel.Timeout);
-			string token = CreateToken(rsa);
+			string token = CreateToken(rsa, delegated ? "delegated" : null);
 			AuthenticateResult result = await AuthenticateAsync(provider, token);
 			Assert.IsTrue(result.Succeeded, result.Failure?.ToString());
 			Assert.AreEqual(expectedName, result.Principal!.Identity!.Name);
 			Assert.AreEqual("subject", result.Principal.FindFirst(ClaimTypes.NameIdentifier)?.Value);
+			Assert.AreEqual(delegated ? "exchange-client" : "interactive-client", result.Principal.FindFirst("cid")?.Value);
+			Assert.AreEqual(delegated ? ActorJson : null, result.Principal.FindFirst("act")?.Value);
 			Assert.IsTrue(result.Principal.IsInRole("reader"));
 			Assert.IsTrue(result.Principal.HasClaim("http://schemas.microsoft.com/identity/claims/scope", "cache.read"));
 
@@ -174,10 +179,15 @@ namespace Jupiter.Tests.Functional
 			JwtSecurityToken token = new JwtSecurityToken(
 				issuer: tokenVariant == "issuer" ? "https://wrong.okta.com" : Issuer,
 				audience: tokenVariant == "audience" ? "wrong-audience" : Audience,
-				claims: new[] { new Claim("sub", "subject"), new Claim("unique_name", "display-name"), new Claim("role", "reader"), new Claim("scp", "cache.read") },
+				claims: new[] { new Claim("sub", "subject"), new Claim("unique_name", "display-name"), new Claim("role", "reader"), new Claim("scp", "cache.read"), new Claim("cid", "interactive-client") },
 				notBefore: now.AddHours(-1),
 				expires: tokenVariant == "expired" ? now.AddMinutes(-30) : now.AddMinutes(5),
 				signingCredentials: tokenVariant == "unsigned" ? null : new SigningCredentials(key, tokenVariant == "rs512" ? SecurityAlgorithms.RsaSha512 : SecurityAlgorithms.RsaSha256));
+			if (tokenVariant == "delegated")
+			{
+				token.Payload["cid"] = "exchange-client";
+				token.Payload["act"] = JsonSerializer.Deserialize<JsonElement>(ActorJson);
+			}
 			return new JwtSecurityTokenHandler().WriteToken(token);
 		}
 

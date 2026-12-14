@@ -9,6 +9,7 @@ New features:
 * Added `NameClaim` to `JWTBearer` and `Okta` auth schemes: the token claim that holds the user's name, which the audit log records. When a provider's tokens carry none of the name claims ASP.NET reads by default, audit entries show `Unknown-user`; set, for example, `NameClaim: preferred_username` on its scheme. On an `Okta` scheme it takes the place of `RemapNameClaim`.
 
 Minor improvements:
+* Build audit logs now include the client (`cid`) and actor (`act`) claims to identify delegated access.
 * Blob replication now cancels idle downloads and retries unfinished buckets without treating cache-only copies as fully replicated.
 * Stale blob index entries are now removed when a blob can not be found in the root blob store while the blob index still lists it for the region. Peer regions do the same when asked for the blob by on-demand replication. Exists checks that use the blob index then report the blob as missing so that the next upload restores it, instead of every upload skipping it. Removals are logged and counted with the `blob_index.stale_entry_removed` metric. Can be disabled with `UnrealCloudDDC.RemoveStaleBlobIndexEntriesOnMiss`.
 * Multipart uploads now add the blob to the blob index after it has been moved to its final name, so a failed completion no longer leaves an index entry for a blob that does not exist.

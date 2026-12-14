@@ -637,13 +637,15 @@ namespace Jupiter.Controllers
 
 				string? executingJob = Request.Headers[CommonHeaders.ExecutingJob].FirstOrDefault();
 				string jti = User.Claims.FirstOrDefault(claim => claim.Type == "jti")?.Value ?? "<unknown>";
+				string? cid = User.FindFirst("cid")?.Value;
+				string? act = User.FindFirst("act")?.Value;
 				string userAgentString = string.Join(' ', Request.Headers.UserAgent.ToArray());
 				string username = User.Identity?.Name ?? "Unknown-user";
 				string ip = Request.HttpContext.Connection.RemoteIpAddress?.ToString() ?? "Unknown";
 
 				await Parallel.ForEachAsync(bucketsToSearch, BoundedParallelism(cancellationTokenSource.Token), async (bucket, token) =>
 				{
-					LogAuditEntry(HttpMethod.Post, nameof(SearchBucketsAsync), sessionHeader, username, userAgentString, ip, jti, executingJob, ns, bucket, null, null);
+					LogAuditEntry(HttpMethod.Post, nameof(SearchBucketsAsync), sessionHeader, username, userAgentString, ip, jti, cid, act, executingJob, ns, bucket, null, null);
 				
 					await foreach (BuildMetadata build in _buildStore.ListBuildsAsync(ns, bucket, includeTTL).WithCancellation(token))
 					{
@@ -2675,41 +2677,43 @@ namespace Jupiter.Controllers
 
 			string? executingJob = Request.Headers[CommonHeaders.ExecutingJob].FirstOrDefault();
 			string jti = User.Claims.FirstOrDefault(claim => claim.Type == "jti")?.Value ?? "<unknown>";
+			string? cid = User.FindFirst("cid")?.Value;
+			string? act = User.FindFirst("act")?.Value;
 
 			string userAgentString = string.Join(' ', Request.Headers.UserAgent.ToArray());
 			string username = User.Identity?.Name ?? "Unknown-user";
 			string ip = Request.HttpContext.Connection.RemoteIpAddress?.ToString() ?? "Unknown";
 
-			LogAuditEntry(method, endpoint, sessionHeader, username, userAgentString, ip, jti, executingJob, ns, bucketId, buildId, partId);
+			LogAuditEntry(method, endpoint, sessionHeader, username, userAgentString, ip, jti, cid, act, executingJob, ns, bucketId, buildId, partId);
 		}
 
-		private void LogAuditEntry(HttpMethod method, string endpoint, string sessionHeader, string username, string userAgent, string ip, string jti, string? executingJob, NamespaceId? ns, BucketId? bucketId, CbObjectId? buildId, string? partId)
+		private void LogAuditEntry(HttpMethod method, string endpoint, string sessionHeader, string username, string userAgent, string ip, string jti, string? cid, string? act, string? executingJob, NamespaceId? ns, BucketId? bucketId, CbObjectId? buildId, string? partId)
 		{
 			if (ns == null)
 			{
-				_auditLogger?.Information("{HttpMethod} {Endpoint} IP:{IP} User:{Username} UserAgent:\"{Useragent}\" SessionId: {SessionId} Jti:{Jti} ExecutingJob:{ExecutingJob}", method, endpoint, ip, username, userAgent, sessionHeader, jti, executingJob);
+				_auditLogger?.Information("{HttpMethod} {Endpoint} IP:{IP} User:{Username} UserAgent:\"{Useragent}\" SessionId: {SessionId} Jti:{Jti} Cid:{Cid} Act:{Act} ExecutingJob:{ExecutingJob}", method, endpoint, ip, username, userAgent, sessionHeader, jti, cid, act, executingJob);
 				return;
 			}
 
 			if (bucketId == null)
 			{
-				_auditLogger?.Information("{HttpMethod} {Endpoint} '{Namespace}' IP:{IP} User:{Username} UserAgent:\"{Useragent}\" SessionId: {SessionId} Jti:{Jti} ExecutingJob:{ExecutingJob}", method, endpoint, ns, ip, username, userAgent, sessionHeader, jti, executingJob);
+				_auditLogger?.Information("{HttpMethod} {Endpoint} '{Namespace}' IP:{IP} User:{Username} UserAgent:\"{Useragent}\" SessionId: {SessionId} Jti:{Jti} Cid:{Cid} Act:{Act} ExecutingJob:{ExecutingJob}", method, endpoint, ns, ip, username, userAgent, sessionHeader, jti, cid, act, executingJob);
 				return;
 			}
 
 			if (buildId == null)
 			{
-				_auditLogger?.Information("{HttpMethod} {Endpoint} '{Namespace}/{BucketId}' IP:{IP} User:{Username} UserAgent:\"{Useragent}\" SessionId: {SessionId} Jti:{Jti} ExecutingJob:{ExecutingJob}", method, endpoint, ns, bucketId, ip, username, userAgent, sessionHeader, jti, executingJob);
+				_auditLogger?.Information("{HttpMethod} {Endpoint} '{Namespace}/{BucketId}' IP:{IP} User:{Username} UserAgent:\"{Useragent}\" SessionId: {SessionId} Jti:{Jti} Cid:{Cid} Act:{Act} ExecutingJob:{ExecutingJob}", method, endpoint, ns, bucketId, ip, username, userAgent, sessionHeader, jti, cid, act, executingJob);
 				return;
 			}
 			
 			if (partId == null)
 			{
-				_auditLogger?.Information("{HttpMethod} {Endpoint} '{Namespace}/{BucketId}:{BuildId}' IP:{IP} User:{Username} UserAgent:\"{Useragent}\" SessionId: {SessionId} Jti:{Jti} ExecutingJob:{ExecutingJob}", method, endpoint, ns, bucketId, buildId, ip, username, userAgent, sessionHeader, jti, executingJob);
+				_auditLogger?.Information("{HttpMethod} {Endpoint} '{Namespace}/{BucketId}:{BuildId}' IP:{IP} User:{Username} UserAgent:\"{Useragent}\" SessionId: {SessionId} Jti:{Jti} Cid:{Cid} Act:{Act} ExecutingJob:{ExecutingJob}", method, endpoint, ns, bucketId, buildId, ip, username, userAgent, sessionHeader, jti, cid, act, executingJob);
 				return;
 			}
 
-			_auditLogger?.Information("{HttpMethod} {Endpoint} '{Namespace}/{BucketId}:{BuildId}' Part:{PartId} IP:{IP} User:{Username} UserAgent:\"{Useragent}\" SessionId: {SessionId} Jti:{Jti} ExecutingJob:{ExecutingJob}", method, endpoint, ns, bucketId, buildId, partId, ip, username, userAgent, sessionHeader, jti, executingJob);
+			_auditLogger?.Information("{HttpMethod} {Endpoint} '{Namespace}/{BucketId}:{BuildId}' Part:{PartId} IP:{IP} User:{Username} UserAgent:\"{Useragent}\" SessionId: {SessionId} Jti:{Jti} Cid:{Cid} Act:{Act} ExecutingJob:{ExecutingJob}", method, endpoint, ns, bucketId, buildId, partId, ip, username, userAgent, sessionHeader, jti, cid, act, executingJob);
 		}
 	}
 
