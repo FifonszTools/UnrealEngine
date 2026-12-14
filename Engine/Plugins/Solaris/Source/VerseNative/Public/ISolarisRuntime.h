@@ -48,7 +48,9 @@ namespace UE::VersePackage
 
 namespace Verse
 {
+struct FAssetManifest;
 struct FDiagnostic;
+struct FImportAsDependencies;
 
 // Status of a Verse package in memory
 enum class EVersePackageCompiled : uint8
@@ -111,6 +113,10 @@ public:
 	 * @return Digest code for the provided package name
 	 */
 	virtual TOptional<FVersionedDigestCode> GetDigestCodeForPackage(FName VersePackageName) const = 0;
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+	virtual bool TryGetAssetManifestForPackage(FName VersePackageName, Verse::FAssetManifest& OutAssetManifest) const = 0;
+	virtual TOptional<Verse::FImportAsDependencies> GetImportAsDependenciesForPackage(FName VersePackageName) const = 0;
+#endif
 	virtual UObject* GetDebugDataForPackage(FName VersePackageName) const = 0;
 	AUTORTFM_OVERRIDE_MAY_DISABLE virtual void ResetDebugDatabase() = 0;
 	virtual bool HasDebugDatabase() const = 0;

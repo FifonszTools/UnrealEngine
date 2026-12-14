@@ -5,6 +5,7 @@
 
 #include "AssetRegistry/PackageReader.h"
 #include "AutoRTFM/Defines.h"
+#include "HAL/PlatformProperties.h"
 #include "Misc/Optional.h"
 #include "Misc/PackageName.h"
 #include "Misc/TVariant.h"
@@ -5329,7 +5330,9 @@ public:
 		{
 			// Allocate the placeholder that the interpreter will suspend on in the top level, and will be resolved by link.
 			ImportStruct.Get(Config.Context);
-			GlobalInitializers.FindOrAdd(Scope).ImportPath = FTopLevelAssetPath(ImportAs.ImportPath);
+			FGlobalInitializer& GlobalInitializer = GlobalInitializers.FindOrAdd(Scope);
+			GlobalInitializer.ImportPath = FTopLevelAssetPath(ImportAs.ImportPath);
+			GlobalInitializer.Package = &Package;
 		}
 		else if (bImported)
 		{
@@ -7108,6 +7111,13 @@ public:
 		TMap<const uLang::CScope*, FGlobalInitializer>& GlobalInitializers,
 		VMutableArray& AllProcedures)
 	{
+		// Orders global initializers, including class default objects (CDOs), so each runs after the definitions it depends on.
+		// This applies to plain Verse classes that construct instances of each other, as well as prefabs. Prefabs (Unreal
+		// Blueprint assets imported via `@import_as`) add dependencies in both directions: a prefab can contain instances of
+		// Verse classes, and a Verse class can reference a prefab. When compiling from source, prefab dependencies come from
+		// the package header import/export tables. Cooked builds (such as a dedicated server) cannot re-derive them, so these
+		// dependencies are serialized on each `VPackage` and read back here.
+
 		// Map asset paths back to their definitions- prefabs refer to Verse classes via asset path.
 		TMap<FTopLevelAssetPath, const uLang::CScope*> Exports;
 		TArray<FTopLevelAssetPath> Imports;
@@ -7139,70 +7149,109 @@ public:
 		for (const FTopLevelAssetPath& ImportPath : Imports)
 		{
 			const uLang::CScope* Scope = Exports[ImportPath];
+			VPackage* CompiledPackage = GlobalInitializers[Scope].Package;
+			V_DIE_UNLESS(CompiledPackage);
 
-			ImportPath.GetPackageName().ToString(PackageName);
-			if (!::FPackageName::TryConvertLongPackageNameToFilename(PackageName, PackageFilename, ::FPackageName::GetAssetPackageExtension()))
+			const FImportAsClassImports* ClassImports;
+			if (FPlatformProperties::RequiresCookedData())
 			{
-				V_DIE("Failed to convert @import_as package %ls to filename", *PackageName);
-			}
-
-			FPackageReader::EOpenPackageResult OpenPackageResult;
-			FPackageReader PackageReader;
-			if (!PackageReader.OpenPackageFile(PackageFilename, &OpenPackageResult))
-			{
-				V_DIE("Failed to open @import_as file %ls: %ls", *PackageFilename, LexToString(OpenPackageResult));
-			}
-			if (!PackageReader.GetExports(ExportMap))
-			{
-				V_DIE("Failed to read exports for @import_as package %ls", *PackageName);
-			}
-			if (!PackageReader.GetImports(ImportMap))
-			{
-				V_DIE("Failed to read imports for @import_as package %ls", *PackageName);
-			}
-
-			ExportClassIndices.Empty();
-			for (FObjectExport& Export : ExportMap)
-			{
-				if (Export.ClassIndex.IsImport())
+				const FImportAsDependencies* CachedDependencies = CompiledPackage->ImportAsDependencies.GetPtrOrNull();
+				ClassImports = CachedDependencies ? CachedDependencies->Prefabs.Find(ImportPath) : nullptr;
+				if (!ClassImports)
 				{
-					ExportClassIndices.Add(Export.ClassIndex.ToImport());
-				}
-				// TODO: This may become redundant when SOL-9782 is fixed.
-				if (Export.SuperIndex.IsImport())
-				{
-					ExportClassIndices.Add(Export.SuperIndex.ToImport());
+					V_DIE("No serialized @import_as dependencies for prefab %ls in package %ls", *ImportPath.ToString(), *CompiledPackage->GetName().AsString());
 				}
 			}
-
-			for (int32 ImportIndex = 0; ImportIndex < ImportMap.Num(); ++ImportIndex)
+			else
 			{
-				FObjectImport& ClassImport = ImportMap[ImportIndex];
-				if (!ClassImport.OuterIndex.IsImport())
+				ImportPath.GetPackageName().ToString(PackageName);
+				if (!::FPackageName::TryConvertLongPackageNameToFilename(PackageName, PackageFilename, ::FPackageName::GetAssetPackageExtension()))
 				{
-					continue;
-				}
-				FObjectImport& PackageImport = ImportMap[ClassImport.OuterIndex.ToImport()];
-				if (!PackageImport.OuterIndex.IsNull())
-				{
-					continue;
-				}
-				// Packages saved before an asset rename reference classes by their old names. Resolve through
-				// the same class redirects the linker applies on load (registered by VPackage::ApplyRedirects),
-				// or the dependency is missed.
-				const FCoreRedirectObjectName RedirectedClassName = FCoreRedirects::GetRedirectedName(
-					ECoreRedirectFlags::Type_Class,
-					FCoreRedirectObjectName(ClassImport.ObjectName, NAME_None, PackageImport.ObjectName));
-				const uLang::CScope* const* ImportScope = Exports.Find(FTopLevelAssetPath(RedirectedClassName.PackageName, RedirectedClassName.ObjectName));
-				if (!ImportScope)
-				{
-					continue;
+					V_DIE("Failed to convert @import_as package %ls to filename", *PackageName);
 				}
 
-				// Exporting an instance or subclass of an imported class creates a dependency on its CDO.
-				if (ExportClassIndices.Contains(ImportIndex))
+				FPackageReader::EOpenPackageResult OpenPackageResult;
+				FPackageReader PackageReader;
+				if (!PackageReader.OpenPackageFile(PackageFilename, &OpenPackageResult))
+				{
+					V_DIE("Failed to open @import_as file %ls: %ls", *PackageFilename, LexToString(OpenPackageResult));
+				}
+				if (!PackageReader.GetExports(ExportMap))
+				{
+					V_DIE("Failed to read exports for @import_as package %ls", *PackageName);
+				}
+				if (!PackageReader.GetImports(ImportMap))
+				{
+					V_DIE("Failed to read imports for @import_as package %ls", *PackageName);
+				}
+
+				ExportClassIndices.Empty();
+				for (FObjectExport& Export : ExportMap)
+				{
+					if (Export.ClassIndex.IsImport())
+					{
+						ExportClassIndices.Add(Export.ClassIndex.ToImport());
+					}
+					// TODO: This may become redundant when SOL-9782 is fixed.
+					if (Export.SuperIndex.IsImport())
+					{
+						ExportClassIndices.Add(Export.SuperIndex.ToImport());
+					}
+				}
+
+				// Preserve the prefab's complete class-import information. The cooked producer and a later VHR
+				// consumer can compile different package sets so filtering against the producer's Exports map
+				// would permanently discard dependencies that may participate in the later compilation.
+				FImportAsClassImports RecordedClassImports;
+				for (int32 ImportIndex = 0; ImportIndex < ImportMap.Num(); ++ImportIndex)
+				{
+					FObjectImport& ClassImport = ImportMap[ImportIndex];
+					if (!ClassImport.OuterIndex.IsImport())
+					{
+						continue;
+					}
+					FObjectImport& PackageImport = ImportMap[ClassImport.OuterIndex.ToImport()];
+					if (!PackageImport.OuterIndex.IsNull())
+					{
+						continue;
+					}
+					// Packages saved before an asset rename reference classes by their old names. Resolve through
+					// the same class redirects the linker applies on load (registered by VPackage::ApplyRedirects),
+					// or the dependency is missed.
+					const FCoreRedirectObjectName RedirectedClassName = FCoreRedirects::GetRedirectedName(
+						ECoreRedirectFlags::Type_Class,
+						FCoreRedirectObjectName(ClassImport.ObjectName, NAME_None, PackageImport.ObjectName));
+					const FTopLevelAssetPath ClassPath(RedirectedClassName.PackageName, RedirectedClassName.ObjectName);
+					if (ExportClassIndices.Contains(ImportIndex))
+					{
+						RecordedClassImports.InstancedClasses.Add(ClassPath);
+					}
+					else
+					{
+						RecordedClassImports.ReferencedClasses.Add(ClassPath);
+					}
+				}
+				if (!CompiledPackage->ImportAsDependencies.IsSet())
+				{
+					CompiledPackage->ImportAsDependencies.Emplace();
+				}
+				ClassImports = &CompiledPackage->ImportAsDependencies->Prefabs.Add(ImportPath, MoveTemp(RecordedClassImports));
+			}
+
+			// Exporting an instance or subclass of an imported class creates a dependency on its CDO.
+			for (const FTopLevelAssetPath& ClassPath : ClassImports->InstancedClasses)
+			{
+				if (const uLang::CScope* const* ImportScope = Exports.Find(ClassPath))
 				{
 					GlobalInitializers.FindOrAdd(Scope).Dependencies.Add(*ImportScope);
+				}
+			}
+
+			for (const FTopLevelAssetPath& ClassPath : ClassImports->ReferencedClasses)
+			{
+				const uLang::CScope* const* ImportScope = Exports.Find(ClassPath);
+				if (!ImportScope)
+				{
 					continue;
 				}
 

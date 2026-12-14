@@ -5,10 +5,15 @@
 
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 
+#include "Containers/Array.h"
+#include "Containers/Map.h"
 #include "CoreTypes.h"
+#include "Misc/Optional.h"
 #include "Misc/TVariant.h"
 #include "Serialization/StructuredArchiveSlots.h"
 #include "UObject/ObjectResource.h"
+#include "UObject/SoftObjectPath.h"
+#include "UObject/TopLevelAssetPath.h"
 #include "VerseVM/VVMContext.h"
 #include "VerseVM/VVMRestValue.h"
 #include "VerseVM/VVMWriteBarrier.h"
@@ -36,20 +41,23 @@ struct FStructuredArchiveVisitor
 
 	// Canonical visit methods.
 
-	void Visit(VCell*& Value, const TCHAR* ElementName);
-	void Visit(UObject*& Value, const TCHAR* ElementName);
+	COREUOBJECT_API void Visit(VCell*& Value, const TCHAR* ElementName);
+	COREUOBJECT_API void Visit(UObject*& Value, const TCHAR* ElementName);
 
-	void Visit(VValue& Value, const TCHAR* ElementName);
-	void Visit(VInt& Value, const TCHAR* ElementName);
+	COREUOBJECT_API void Visit(VValue& Value, const TCHAR* ElementName);
+	COREUOBJECT_API void Visit(VInt& Value, const TCHAR* ElementName);
 
-	void Visit(bool& Value, const TCHAR* ElementName);
-	void Visit(uint8& Value, const TCHAR* ElementName);
-	void Visit(uint16& Value, const TCHAR* ElementName);
-	void Visit(int32& Value, const TCHAR* ElementName);
-	void Visit(uint32& Value, const TCHAR* ElementName);
-	void Visit(double& Value, const TCHAR* ElementName);
-	void Visit(FUtf8String& Value, const TCHAR* ElementName);
-	void VisitBulkData(void* Data, uint64 DataSize, const TCHAR* ElementName);
+	COREUOBJECT_API void Visit(bool& Value, const TCHAR* ElementName);
+	COREUOBJECT_API void Visit(uint8& Value, const TCHAR* ElementName);
+	COREUOBJECT_API void Visit(uint16& Value, const TCHAR* ElementName);
+	COREUOBJECT_API void Visit(int32& Value, const TCHAR* ElementName);
+	COREUOBJECT_API void Visit(uint32& Value, const TCHAR* ElementName);
+	COREUOBJECT_API void Visit(double& Value, const TCHAR* ElementName);
+	COREUOBJECT_API void Visit(FUtf8String& Value, const TCHAR* ElementName);
+	COREUOBJECT_API void Visit(FName& Value, const TCHAR* ElementName);
+	COREUOBJECT_API void Visit(FTopLevelAssetPath& Value, const TCHAR* ElementName);
+	COREUOBJECT_API void Visit(FSoftObjectPath& Value, const TCHAR* ElementName);
+	COREUOBJECT_API void VisitBulkData(void* Data, uint64 DataSize, const TCHAR* ElementName);
 
 	// Convenience methods. These forward to the canonical methods above.
 
@@ -130,6 +138,11 @@ struct FStructuredArchiveVisitor
 		return Archive.GetArchiveName();
 	}
 
+	const ITargetPlatform* GetCookingTarget() const
+	{
+		return Archive.CookingTarget();
+	}
+
 	bool IsLoading()
 	{
 		return Archive.IsLoading();
@@ -141,7 +154,7 @@ struct FStructuredArchiveVisitor
 		return Archive.IsModifyingWeakAndStrongReferences();
 	}
 
-	FStructuredArchiveSlot Slot(const TCHAR* ElementName);
+	COREUOBJECT_API FStructuredArchiveSlot Slot(const TCHAR* ElementName);
 
 private:
 	enum class EEncodedType : uint8
@@ -183,6 +196,69 @@ private:
 	FArchive& Archive;
 	TVariant<FStructuredArchiveSlot, FStructuredArchiveRecord, FStructuredArchiveStream> CurrentSlot;
 };
+
+template <typename T>
+void Visit(FStructuredArchiveVisitor& Visitor, TOptional<T>& Value)
+{
+	bool bIsSet = Value.IsSet();
+	Visitor.Visit(bIsSet, TEXT("IsSet"));
+	if (!bIsSet)
+	{
+		if (Visitor.IsLoading())
+		{
+			Value.Reset();
+		}
+		return;
+	}
+
+	if (Visitor.IsLoading())
+	{
+		Value.Emplace();
+	}
+
+	Visitor.Visit(Value.GetValue(), TEXT("Value"));
+}
+
+template <typename T, typename AllocatorType>
+void Visit(FStructuredArchiveVisitor& Visitor, TArray<T, AllocatorType>& Values)
+{
+	int32 NumValues = Values.Num();
+	Visitor.Visit(NumValues, TEXT("Num"));
+	if (Visitor.IsLoading())
+	{
+		Values.SetNum(NumValues);
+	}
+	Visitor.Visit(Values.GetData(), Values.Num(), TEXT("Elements"));
+}
+
+template <typename KeyType, typename ValueType, typename SetAllocator, typename KeyFuncs>
+void Visit(FStructuredArchiveVisitor& Visitor, TMap<KeyType, ValueType, SetAllocator, KeyFuncs>& Values)
+{
+	int32 NumValues = Values.Num();
+	Visitor.Visit(NumValues, TEXT("Num"));
+	if (Visitor.IsLoading())
+	{
+		Values.Empty(NumValues);
+	}
+	Visitor.VisitArray(TEXT("Elements"), [&Visitor, &Values, NumValues] {
+		if (Visitor.IsLoading())
+		{
+			for (int32 Index = 0; Index < NumValues; ++Index)
+			{
+				TPair<KeyType, ValueType> Pair;
+				Visitor.Visit(Pair, TEXT(""));
+				Values.Add(MoveTemp(Pair.Key), MoveTemp(Pair.Value));
+			}
+		}
+		else
+		{
+			for (TPair<KeyType, ValueType>& Pair : Values)
+			{
+				Visitor.Visit(Pair, TEXT(""));
+			}
+		}
+	});
+}
 
 } // namespace Verse
 

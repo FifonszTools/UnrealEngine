@@ -3,10 +3,12 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "uLang/Common/Containers/Array.h"
 
 class FProperty;
 class FString;
 class UStruct;
+struct FTopLevelAssetPath;
 
 namespace uLang
 {
@@ -17,6 +19,7 @@ class CDiagnostics;
 class CHeapRawAllocator;
 class CScope;
 class CSemanticProgram;
+class CSourcePackage;
 class CTypeBase;
 template <class AllocatorType, class... AllocatorArgsType>
 class TUTF8String;
@@ -26,6 +29,13 @@ struct SBuildParams;
 
 namespace Verse
 {
+struct FImportAsDependencies;
+
+namespace Vst
+{
+struct Package;
+} // namespace Vst
+
 namespace uLangUtils
 {
 
@@ -102,6 +112,16 @@ VERSEVMCODEGEN_API bool DoesClassOverrideSceneEventOnReceive(const uLang::CClass
 
 /** Returns true if the effective Scene Graph OnReceive is native, Epic-scope, <predicts>, or the default no-op; false outside the component hierarchy. */
 VERSEVMCODEGEN_API bool IsSceneEventOnReceiveClientRunnable(const uLang::CClass& Class);
+
+#if WITH_VERSE_VM
+VERSEVMCODEGEN_API TArray<FTopLevelAssetPath> ConvertClassPathsFromULang(const uLang::TArray<uLang::CUTF8String>& ClassPaths);
+
+VERSEVMCODEGEN_API FImportAsDependencies ConvertImportAsDependenciesFromULang(const Vst::Package& VstPackage);
+
+VERSEVMCODEGEN_API uLang::TArray<uLang::CUTF8String> ConvertClassPathsToULang(const TArray<FTopLevelAssetPath>& ClassPaths);
+
+AUTORTFM_DISABLE VERSEVMCODEGEN_API void ConvertImportAsDependenciesToULang(const FImportAsDependencies& Dependencies, uLang::CSourcePackage& OutPackage);
+#endif // WITH_VERSE_VM
 } // namespace uLangUtils
 
 namespace Private

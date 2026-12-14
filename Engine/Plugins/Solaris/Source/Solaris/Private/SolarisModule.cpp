@@ -66,6 +66,7 @@
 #include "VerseVM/VVMCVars.h"
 #include "VerseVM/VVMVerseClass.h"
 #include "VerseVM/VVMVerseStruct.h"
+#include "VVMULangUtils.h"
 
 #if WITH_VERSE_COMPILER
 #include "SolarisIde.h"
@@ -761,10 +762,10 @@ TOptional<TSharedRef<ISolIdeSourceProject>> FSolarisModule::CreateProjectSource(
 	const TCHAR* ProjectName,
 	EBuildMode BuildMode,
 	const TSharedRef<ISolarisIdeDiagnostics>& IdeDiagnostics,
-	const FVerseProjectContainer* PackagesToOverwrite /*= nullptr*/) const
+	const FVerseProjectContainer* PackagesToOverwriteForHotReload /*= nullptr*/) const
 {
-	TSharedRef<FVersePackages> VersePackages = GetAllVersePackages(PackagesToOverwrite ? *PackagesToOverwrite : FVerseProjectContainer{});
-	return CreateProjectSource(ProjectName, VersePackages->Packages, BuildMode, IdeDiagnostics, PackagesToOverwrite);
+	TSharedRef<FVersePackages> VersePackages = GetAllVersePackages(PackagesToOverwriteForHotReload ? *PackagesToOverwriteForHotReload : FVerseProjectContainer{});
+	return CreateProjectSource(ProjectName, VersePackages->Packages, BuildMode, IdeDiagnostics, PackagesToOverwriteForHotReload);
 }
 #endif // WITH_VERSE_COMPILER
 
@@ -3104,25 +3105,25 @@ TOptional<TSharedRef<ISolIdeSourceProject>> FSolarisModule::CreateProjectSource(
 	const TArray<FVersePackageDesc>& InPackages,
 	EBuildMode BuildMode,
 	const TSharedRef<ISolarisIdeDiagnostics>& IdeDiagnostics,
-	const FVerseProjectContainer* PackagesToOverwrite /*= nullptr*/) const
+	const FVerseProjectContainer* PackagesToOverwriteForHotReload /*= nullptr*/) const
 {
 	using namespace ::Verse::Names;
 
 	VERSE_ITERATION_SCOPE(SolarisModule_CreateProjectSource);
 
-	TSet<FString> PackageNamesToOverwrite;
-	if (PackagesToOverwrite)
+	TSet<FString> PackageNamesToOverwriteForHotReload;
+	if (PackagesToOverwriteForHotReload)
 	{
-		PackageNamesToOverwrite.Reserve(PackagesToOverwrite->Packages.Num());
-		for (const FVersePackageContainer& PackageToOverwrite : PackagesToOverwrite->Packages)
+		PackageNamesToOverwriteForHotReload.Reserve(PackagesToOverwriteForHotReload->Packages.Num());
+		for (const FVersePackageContainer& PackageToOverwrite : PackagesToOverwriteForHotReload->Packages)
 		{
-			PackageNamesToOverwrite.Add(PackageToOverwrite.Name);
+			PackageNamesToOverwriteForHotReload.Add(PackageToOverwrite.Name);
 		}
 	}
-	const bool bHasPackagesToOverwrite = !PackageNamesToOverwrite.IsEmpty();
-	auto IsOverwritten = [&PackageNamesToOverwrite](const FVersePackageDesc& PackageDesc)
+	const bool bHasPackagesToOverwriteForHotReload = !PackageNamesToOverwriteForHotReload.IsEmpty();
+	auto IsOverwritten = [&PackageNamesToOverwriteForHotReload](const FVersePackageDesc& PackageDesc)
 	{
-		return PackageNamesToOverwrite.Contains(FULangConversionUtils::ULangStrToFString(PackageDesc._Name));
+		return PackageNamesToOverwriteForHotReload.Contains(FULangConversionUtils::ULangStrToFString(PackageDesc._Name));
 	};
 
 	IAssetRegistry& AssetRegistry = IAssetRegistry::GetChecked();
@@ -3152,7 +3153,7 @@ TOptional<TSharedRef<ISolIdeSourceProject>> FSolarisModule::CreateProjectSource(
 		TArray<FString> PathsToScan;
 		for (const FVersePackageDesc& PackageDesc : InPackages)
 		{
-			if (PackageDesc._PackageType == EVersePackageType::Content && !(bHasPackagesToOverwrite && IsOverwritten(PackageDesc)))
+			if (PackageDesc._PackageType == EVersePackageType::Content && !(bHasPackagesToOverwriteForHotReload && IsOverwritten(PackageDesc)))
 			{
 				PathsToScan.Add(FString::Format(TEXT("/{0}"), { *PackageDesc._Name }));
 			}
@@ -3168,7 +3169,7 @@ TOptional<TSharedRef<ISolIdeSourceProject>> FSolarisModule::CreateProjectSource(
 		// This is a _project-level_ determination that we're making.
 		bProjectRequiresInternalAPI |= Verse::FPackageName::PackageRequiresInternalAPI(PackageDesc._Name.AsCString(), static_cast<EVersePackageScope>(PackageDesc._Settings._VerseScope));
 
-		if (bHasPackagesToOverwrite && IsOverwritten(PackageDesc))
+		if (bHasPackagesToOverwriteForHotReload && IsOverwritten(PackageDesc))
 		{
 			continue;
 		}
@@ -3240,7 +3241,7 @@ TOptional<TSharedRef<ISolIdeSourceProject>> FSolarisModule::CreateProjectSource(
 		return TOptional<TSharedRef<ISolIdeSourceProject>>();
 	}
 
-	if (PackagesToOverwrite)
+	if (PackagesToOverwriteForHotReload)
 	{
 		auto ResolveModuleForRelativeVersePath = [](uLang::TSRef<uLang::CSourceModule> Module, const uLang::CUTF8String& RelativeVersePath, const uLang::TSRef<uLang::CDiagnostics>& Diagnostics)
 		{
@@ -3280,7 +3281,7 @@ TOptional<TSharedRef<ISolIdeSourceProject>> FSolarisModule::CreateProjectSource(
 		};
 
 		// Construct in-memory Verse packages from additional package descs.
-		for (const FVersePackageContainer& OverwritePackageDesc : PackagesToOverwrite->Packages)
+		for (const FVersePackageContainer& OverwritePackageDesc : PackagesToOverwriteForHotReload->Packages)
 		{
 			uLang::SPackageDesc ConvertedPackageDesc;
 			SetPackageDescFromSourcePackageDescForUpload(&ConvertedPackageDesc, &OverwritePackageDesc);
@@ -3336,7 +3337,7 @@ TOptional<TSharedRef<ISolIdeSourceProject>> FSolarisModule::CreateProjectSource(
 		}
 	}
 
-	auto ShouldRunAssetReflection = [&Packages, &PackagesToOverwrite](int32 DescIndex, bool& OutEnableAssetRedirectorReflection)
+	auto ShouldRunAssetReflection = [&Packages, &PackagesToOverwriteForHotReload](int32 DescIndex, bool& OutEnableAssetRedirectorReflection)
 	{
 		if (DescIndex < Packages.Num())
 		{
@@ -3348,8 +3349,8 @@ TOptional<TSharedRef<ISolIdeSourceProject>> FSolarisModule::CreateProjectSource(
 		else
 		{
 			// Package descs for additional packages
-			checkf(PackagesToOverwrite != nullptr, TEXT("Package index %d out of bounds of provided packages list and no Additionalpackages provided"), DescIndex);
-			const FVersePackageContainer& PackageDesc = PackagesToOverwrite->Packages[DescIndex - Packages.Num()];
+			checkf(PackagesToOverwriteForHotReload != nullptr, TEXT("Package index %d out of bounds of provided packages list and no Additionalpackages provided"), DescIndex);
+			const FVersePackageContainer& PackageDesc = PackagesToOverwriteForHotReload->Packages[DescIndex - Packages.Num()];
 			OutEnableAssetRedirectorReflection = PackageDesc.Settings.bEnableAssetRedirectorReflection;
 			return (PackageDesc.PackageType == EVersePackageType::Content
 				&& PackageDesc.bEnableVerseAssetReflection);
@@ -3360,9 +3361,9 @@ TOptional<TSharedRef<ISolIdeSourceProject>> FSolarisModule::CreateProjectSource(
 		TRACE_CPUPROFILER_EVENT_SCOPE(FSolarisModule::CollectDigestsAndAssetManifests);
 
 #if WITH_EDITOR || WITH_EDITORONLY_DATA
-		bool ShouldReuseAssetManifest = false;
+		const bool bShouldReuseAssetManifest = false;
 #else
-		bool ShouldReuseAssetManifest = GIsServer;
+		const bool bShouldReuseAssetManifest = GIsServer;
 #endif
 
 		// Local struct to manage the state around AssetManifest/AssetPackage creation
@@ -3373,6 +3374,9 @@ TOptional<TSharedRef<ISolIdeSourceProject>> FSolarisModule::CreateProjectSource(
 			TSet<FSoftObjectPath> ClassImports;
 			uLang::CUTF8String AssetDigestNotes;
 			TSet<uLang::CUTF8String> DependencyPackages;
+#if WITH_VERSE_VM
+			TOptional<Verse::FImportAsDependencies> ImportAsDependencies;
+#endif
 		};
 
 		TArray<uLang::CUTF8String> AssetPackages;
@@ -3424,19 +3428,24 @@ TOptional<TSharedRef<ISolIdeSourceProject>> FSolarisModule::CreateProjectSource(
 
 				if (bReuseAssetManifest)
 				{
-					// Yes, add an external package
+					if (!SolRuntime->TryGetManifest(AssetPackageFName, AssetManifestContext.AssetManifest, &AssetManifestContext.DependencyPackages, nullptr))
+					{
+						BuildDiagnostics->AppendGlitch({
+							uLang::EDiagnostic::ErrToolchain_Internal,
+							uLang::CUTF8String("Cannot reuse Verse asset package `%s`: its cached manifest is missing.", TCHAR_TO_UTF8(*AssetPackageName)) });
+						return {};
+					}
+
 					bAddAssetPackage = true;
 					AssetPackageRole = uLang::EPackageRole::External;
-					const uLang::CUTF8String* LoadedManifest = SolRuntime->GetManifest(AssetPackageFName, &AssetManifestContext.DependencyPackages, nullptr);
-					checkf(LoadedManifest, TEXT("Loaded asset package `%s` has no manifest!"), *AssetPackageFName.ToString()); // Loaded asset packages must have a manifest
-					AssetManifestContext.AssetManifest = *LoadedManifest;
 				}
 				else
 				{
 					// No, generate fresh one
 					TArray<FAssetData> BinaryAssets;
+					const FVersePackageContainer* PackageDesc = DescIndex < Packages.Num() ? nullptr : &PackagesToOverwriteForHotReload->Packages[DescIndex - Packages.Num()];
 
-					if (DescIndex < Packages.Num())
+					if (!PackageDesc)
 					{
 						FString MaybeAssetPath = FString::Format(TEXT("/{0}"), { *PackageName });
 						// In case we've not called ScanPathsSynchronous do it now
@@ -3481,65 +3490,78 @@ TOptional<TSharedRef<ISolIdeSourceProject>> FSolarisModule::CreateProjectSource(
 					else
 					{
 						// Get the assets list from the additional package because its plugin may currently be unloaded in which case scanning the AssetRegistry will not find any assets
-						const FVersePackageContainer& PackageDesc = PackagesToOverwrite->Packages[DescIndex - Packages.Num()];
-						BinaryAssets = PackageDesc.Assets;
+						BinaryAssets = PackageDesc->Assets;
+#if WITH_VERSE_VM
+						AssetManifestContext.ImportAsDependencies = PackageDesc->AssetImportAsDependencies;
+#endif
 					}
 
-					if (!BinaryAssets.IsEmpty())
+					if (bShouldReuseAssetManifest)
 					{
-						if (ShouldReuseAssetManifest)
+#if WITH_VERSE_VM
+						const Verse::FAssetManifest* PackageAssetManifest = PackageDesc ? PackageDesc->AssetManifest.GetPtrOrNull() : nullptr;
+						if (PackageAssetManifest && !PackageAssetManifest->Code.IsEmpty())
 						{
-							if (const uLang::CUTF8String* SavedManifest = SolRuntime->GetManifest(*AssetPackageName, &AssetManifestContext.DependencyPackages, &AssetManifestContext.ClassImports))
+							AssetManifestContext.AssetManifest = FULangConversionUtils::FUtf8StringToULangStr(PackageAssetManifest->Code);
+							AssetManifestContext.DependencyPackages.Reserve(PackageAssetManifest->DependencyPackages.Num());
+							for (const FUtf8String& DependencyPackage : PackageAssetManifest->DependencyPackages)
 							{
-								AssetManifestContext.AssetManifest = *SavedManifest;
+								AssetManifestContext.DependencyPackages.Add(FULangConversionUtils::FUtf8StringToULangStr(DependencyPackage));
 							}
+							AssetManifestContext.ClassImports = TSet<FSoftObjectPath>(PackageAssetManifest->ClassImports);
 						}
-
-						if (AssetManifestContext.AssetManifest.IsEmpty())
+						else
+#endif
+						if (!BinaryAssets.IsEmpty())
 						{
+							SolRuntime->TryGetManifest(AssetPackageFName, AssetManifestContext.AssetManifest, &AssetManifestContext.DependencyPackages, &AssetManifestContext.ClassImports);
+						}
+					}
+
+					if (!BinaryAssets.IsEmpty() && AssetManifestContext.AssetManifest.IsEmpty())
+					{
 #if WITH_EDITOR
-							FPersistedIntermediateFileData FileData;
-							if (IsRunningDedicatedServer() && FParse::Param(FCommandLine::Get(), TEXT("ValkyrieSource")))
+						FPersistedIntermediateFileData FileData;
+						if (IsRunningDedicatedServer() && FParse::Param(FCommandLine::Get(), TEXT("ValkyrieSource")))
+						{
+							FPersistedIntermediateFileData::Paths FilePaths;
+							if (FillFilePathsForIntermediateData(Package, FilePaths))
 							{
-								FPersistedIntermediateFileData::Paths FilePaths;
-								if (FillFilePathsForIntermediateData(Package, FilePaths))
+								if (TryLoadIntermediateFileData(FilePaths, FileData))
 								{
-									if (TryLoadIntermediateFileData(FilePaths, FileData))
-									{
-										AssetManifestContext.AssetManifest = MoveTemp(FileData.AssetManifest);
-										AssetManifestContext.DependencyPackages = MoveTemp(FileData.DependencyPackages);
-										AssetManifestContext.ClassImports = MoveTemp(FileData.ClassImports);
-									}
-									else
-									{
-										UE_LOGF(LogSolaris, Warning, "Failed to load intermediate data for %ls", *PackageName);
-									}
+									AssetManifestContext.AssetManifest = MoveTemp(FileData.AssetManifest);
+									AssetManifestContext.DependencyPackages = MoveTemp(FileData.DependencyPackages);
+									AssetManifestContext.ClassImports = MoveTemp(FileData.ClassImports);
 								}
 								else
 								{
-									UE_LOGF(LogSolaris, Warning, "Failed to locate intermediate data for %ls", *PackageName);
+									UE_LOGF(LogSolaris, Warning, "Failed to load intermediate data for %ls", *PackageName);
 								}
 							}
-#endif
-							if (AssetManifestContext.AssetManifest.IsEmpty())
+							else
 							{
-								const Verse::AssetReflection::FScopedReflectionPass ReflectionPass(BinaryAssets);
-								AssetManifestContext.AssetManifest = KnownAssetTypes->GenerateAssetManifest(BinaryAssets, Package.GetName(), Package.GetSettings(), bProjectRequiresInternalAPI, AssetManifestContext.DependencyPackages, AssetManifestContext.ClassImports, AssetManifestContext.AssetDigestNotes);
+								UE_LOGF(LogSolaris, Warning, "Failed to locate intermediate data for %ls", *PackageName);
 							}
-#if WITH_EDITOR
-							if (GIsEditor && FParse::Param(FCommandLine::Get(), TEXT("ValkyrieSource")))
-							{
-								FPersistedIntermediateFileData::Paths FilePaths;
-								if (FillFilePathsForIntermediateData(Package, FilePaths))
-								{
-									FileData.AssetManifest = AssetManifestContext.AssetManifest;
-									FileData.DependencyPackages = AssetManifestContext.DependencyPackages;
-									FileData.ClassImports = AssetManifestContext.ClassImports;
-									SaveIntermediateFileData(FilePaths, FileData);
-								}
-							}
-#endif
 						}
+#endif
+						if (AssetManifestContext.AssetManifest.IsEmpty())
+						{
+							const Verse::AssetReflection::FScopedReflectionPass ReflectionPass(BinaryAssets);
+							AssetManifestContext.AssetManifest = KnownAssetTypes->GenerateAssetManifest(BinaryAssets, Package.GetName(), Package.GetSettings(), bProjectRequiresInternalAPI, AssetManifestContext.DependencyPackages, AssetManifestContext.ClassImports, AssetManifestContext.AssetDigestNotes);
+						}
+#if WITH_EDITOR
+						if (GIsEditor && FParse::Param(FCommandLine::Get(), TEXT("ValkyrieSource")))
+						{
+							FPersistedIntermediateFileData::Paths FilePaths;
+							if (FillFilePathsForIntermediateData(Package, FilePaths))
+							{
+								FileData.AssetManifest = AssetManifestContext.AssetManifest;
+								FileData.DependencyPackages = AssetManifestContext.DependencyPackages;
+								FileData.ClassImports = AssetManifestContext.ClassImports;
+								SaveIntermediateFileData(FilePaths, FileData);
+							}
+						}
+#endif
 					}
 
 					if (AssetManifestContext.AssetManifest.IsFilled())
@@ -3549,8 +3571,11 @@ TOptional<TSharedRef<ISolIdeSourceProject>> FSolarisModule::CreateProjectSource(
 						if (!UseFingerprintsValue)
 						{
 							SolRuntime->ResetDigests(AssetPackageFName);
-							SolRuntime->AddDigestNotes(AssetPackageFName, MoveTemp(AssetManifestContext.AssetDigestNotes));
-							SolRuntime->AddManifest(AssetPackageFName, MoveTemp(AssetManifestContext.AssetManifest), MoveTemp(AssetManifestContext.DependencyPackages), MoveTemp(AssetManifestContext.ClassImports));
+							SolRuntime->AddDigestNotes(AssetPackageFName, AssetManifestContext.AssetDigestNotes);
+							// VerseVM carries the asset manifest on the new VPackage instead of the compiled package registry.
+#if WITH_VERSE_BPVM
+							SolRuntime->AddManifest(AssetPackageFName, AssetManifestContext.AssetManifest, AssetManifestContext.DependencyPackages, AssetManifestContext.ClassImports);
+#endif
 						}
 					}
 					else
@@ -3576,6 +3601,19 @@ TOptional<TSharedRef<ISolIdeSourceProject>> FSolarisModule::CreateProjectSource(
 					AssetPackage._Package = uLang::TSRef<uLang::CSourceDataPackage>::New(AssetPackageNameLang, AssetManifestDir, Package.GetSettings());
 					AssetPackage._Package->SetTreatDefinitionsAsImplicit(true); // So that submodule definitions' attributes can be specified by module macros in the main package
 					AssetPackage._Package->SetRole(AssetPackageRole);
+					// The parsed VST snippet does not retain the original manifest text.
+					AssetPackage._Package->_AssetManifest = AssetManifestContext.AssetManifest;
+					AssetPackage._Package->_AssetManifestClassImports.Reserve(AssetManifestContext.ClassImports.Num());
+					for (const FSoftObjectPath& ClassImport : AssetManifestContext.ClassImports)
+					{
+						AssetPackage._Package->_AssetManifestClassImports.Add(FULangConversionUtils::FStringToULangStr(ClassImport.ToString()));
+					}
+#if WITH_VERSE_VM
+					if (AssetManifestContext.ImportAsDependencies.IsSet())
+					{
+						Verse::uLangUtils::ConvertImportAsDependenciesToULang(*AssetManifestContext.ImportAsDependencies, *AssetPackage._Package);
+					}
+#endif
 					AssetPackage._Package->_RootModule->AddSnippet(
 						uLang::TSRef<uLang::CSourceDataSnippet>::New(FULangConversionUtils::FStringToULangStr(AssetManifestPath), uLang::CUTF8String(AssetManifestContext.AssetManifest)));
 
@@ -3661,13 +3699,13 @@ TOptional<TSharedRef<ISolIdeSourceProject>> FSolarisModule::CreateProjectSource(
 
 			// Calculate the fingerprints for all packages in the project
 			SourceProject->GeneratePackageFingerprints(Generator.AsRef());
-			
-			// Now that we have complete fingerprint information we can check if we need to reset the digest for the asset package
+
+			// Refresh the BPVM registry cache when the generated asset package changes.
 			for (TPair<uLang::CUTF8String, FAssetManifestContext>& Pair : PackagesWithAssets)
 			{
 				FAssetManifestContext& AssetManifestContext = Pair.Value;
 				uLang::CSourcePackage* AssetPackage = AssetManifestContext.AssetPackage;
-				FName AssetPackageFName(AssetPackage->GetName().AsCString()); 
+				const FName AssetPackageFName(AssetPackage->GetName().AsCString());
 
 				// If we loaded the package from disk, skip as we can't recompile it nor do we want to
 				// reset its digest since there might not be a build with the package fingerprint yet.
@@ -3683,7 +3721,9 @@ TOptional<TSharedRef<ISolIdeSourceProject>> FSolarisModule::CreateProjectSource(
 				{
 					SolRuntime->ResetDigests(AssetPackageFName);
 					SolRuntime->AddDigestNotes(AssetPackageFName, MoveTemp(AssetManifestContext.AssetDigestNotes));
+#if WITH_VERSE_BPVM
 					SolRuntime->AddManifest(AssetPackageFName, MoveTemp(AssetManifestContext.AssetManifest), MoveTemp(AssetManifestContext.DependencyPackages), MoveTemp(AssetManifestContext.ClassImports));
+#endif
 				}
 			}
 

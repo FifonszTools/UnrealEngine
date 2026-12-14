@@ -2767,6 +2767,9 @@ namespace Verse
             DestNode->_AdditionalScopedAccessPaths = _AdditionalScopedAccessPaths;
             DestNode->_bEnableVNI = _bEnableVNI;
             DestNode->_RootModuleScopes = _RootModuleScopes;
+            DestNode->_AssetManifest = _AssetManifest;
+            DestNode->_AssetManifestClassImports = _AssetManifestClassImports;
+            DestNode->_AssetImportAsDependencies = _AssetImportAsDependencies;
         }
 
         TNodeRef<Node> Project::CloneNode() const
@@ -3123,7 +3126,7 @@ namespace Verse
         static_assert(sizeof(CAtom) == 128);
         static_assert(sizeof(Snippet) == 144);
         static_assert(sizeof(Module) == 144);
-        static_assert(sizeof(Package) == 296);
+        static_assert(sizeof(Package) == 360);
         static_assert(sizeof(Project) == 144);
         static_assert(sizeof(Definition) == 112);
         static_assert(sizeof(Assignment) == 112);

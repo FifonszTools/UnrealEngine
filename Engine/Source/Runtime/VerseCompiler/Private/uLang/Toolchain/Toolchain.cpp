@@ -287,6 +287,20 @@ void CToolchain::FillInVst(Verse::Vst::Project* VstProject, SBuildResults& Build
         VstPackage->_AdditionalScopedAccessPaths = PackageSettings._AdditionalScopedAccessPaths;
         VstPackage->_bEnableVNI = PackageSettings._bEnableVNI;
         VstPackage->_RootModuleScopes = PackageSettings._RootModuleScopes;
+        VstPackage->_AssetManifest = Package._Package->_AssetManifest;
+        VstPackage->_AssetManifestClassImports = Package._Package->_AssetManifestClassImports;
+        if (Package._Package->_AssetImportAsDependencies.IsSet())
+        {
+            VstPackage->_AssetImportAsDependencies.Emplace();
+            VstPackage->_AssetImportAsDependencies->Reserve(Package._Package->_AssetImportAsDependencies->Num());
+            for (const CSourcePackage::SImportAsPrefabDependencies& Prefab : *Package._Package->_AssetImportAsDependencies)
+            {
+                Verse::Vst::Package::SImportAsPrefabDependencies& DestPrefab = VstPackage->_AssetImportAsDependencies->Add_GetRef({});
+                DestPrefab._PrefabPath = Prefab._PrefabPath;
+                DestPrefab._InstancedClasses = Prefab._InstancedClasses;
+                DestPrefab._ReferencedClasses = Prefab._ReferencedClasses;
+            }
+        }
         if (VstPackage->_FilePath.IsFilled())
         {
             VstPackage->SetWhence(Verse::SLocus(0, 0, 0, 0)); // Set locus to beginning of package file

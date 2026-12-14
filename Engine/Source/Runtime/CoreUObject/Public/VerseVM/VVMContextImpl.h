@@ -450,22 +450,16 @@ struct AUTORTFM_DISABLE FContextImpl
 
 	void PushImport(FTopLevelAssetPath Path)
 	{
-#if WITH_EDITOR
 		V_DIE_UNLESS(ImportQueue.IsNull() && !Path.IsNull());
 		ImportQueue = Path;
-#endif
 	}
 
 	FTopLevelAssetPath PopImport()
 	{
-#if WITH_EDITOR
 		V_DIE_UNLESS(ImportQueue.IsValid());
 		FTopLevelAssetPath Result = ImportQueue;
 		ImportQueue.Reset();
 		return Result;
-#else
-		VERSE_UNREACHABLE();
-#endif
 	}
 
 private:
@@ -695,10 +689,10 @@ private:
 
 #if WITH_EDITOR
 	VPackage* CurrentPackage = nullptr;
+#endif
 
 	// Single-element "queue" of @import_as paths requested by the compiler.
 	FTopLevelAssetPath ImportQueue;
-#endif
 };
 
 } // namespace Verse

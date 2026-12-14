@@ -118,6 +118,7 @@
 #include "VerseVM/VVMCppClassInfo.h"
 #include "VerseVM/VVMGlobalHeapCensusRoot.h"
 #include "VerseVM/VVMPackage.h"
+#include "VerseVM/VVMPlaceholder.h"
 #include "VerseVM/VVMStructuredArchiveVisitor.h"
 #endif
 
@@ -2700,6 +2701,16 @@ public:
 				Cell = PackageCellsRef.GetPublicCellExport(Key.GetExportHash());
 			}
 		);
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+		// Definitions registered before linking are stored as `VPlaceholder` cells. By the time a load requests one,
+		// linking must have resolved it.
+		if (Verse::VPlaceholder* Placeholder = Cell ? Cell->DynamicCast<Verse::VPlaceholder>() : nullptr)
+		{
+			const Verse::VValue Followed = Placeholder->Follow();
+			V_DIE_IF_MSG(Followed.IsPlaceholder(), "Unresolved Verse placeholder imported during load (package 0x%" PRIx64 ", export 0x%" PRIx64 ")", Key.GetPackageId().Value(), Key.GetExportHash());
+			Cell = Followed.ExtractCell();
+		}
+#endif
 		return Cell;
 	}
 
@@ -5371,6 +5382,7 @@ public:
 	virtual void NotifyScriptVersePackage(Verse::VPackage* Package) override;
 
 	void NotifyCompiledVersePackage(Verse::VPackage* VersePackage, UPackage* Package, TArrayView<UObject*> Exports);
+	void AddCompiledVerseExports(UPackage* Package, TArrayView<UObject*> Exports);
 
 	virtual void NotifyRegistrationComplete() override;
 
@@ -6282,6 +6294,7 @@ static Verse::TLazyInitialized<FAsyncLoadingVerseRoot> AsyncLoadingVerseRoot;
 #endif
 
 COREUOBJECT_API TDelegate<void(Verse::VPackage*, UPackage*, TArrayView<UObject*>)> NotifyCompiledVersePackageDelegate;
+COREUOBJECT_API TDelegate<void(UPackage*, TArrayView<UObject*>)> AddCompiledVerseExportsDelegate;
 
 /**
  * Updates FUObjectThreadContext with the current package when processing it.
@@ -11917,6 +11930,7 @@ FAsyncLoadingThread2::FAsyncLoadingThread2(FIoDispatcher& InIoDispatcher)
 #endif
 
 	NotifyCompiledVersePackageDelegate.BindRaw(this, &FAsyncLoadingThread2::NotifyCompiledVersePackage);
+	AddCompiledVerseExportsDelegate.BindRaw(this, &FAsyncLoadingThread2::AddCompiledVerseExports);
 
 	// if we are on an uncooked platform query the editor streaming settings
 	const TCHAR* SectionName = FPlatformProperties::RequiresCookedData() ? TEXT("/Script/Engine.StreamingSettings") : TEXT("/Script/Engine.EditorStreamingSettings");
@@ -11984,6 +11998,7 @@ FAsyncLoadingThread2::FAsyncLoadingThread2(FIoDispatcher& InIoDispatcher)
 FAsyncLoadingThread2::~FAsyncLoadingThread2()
 {
 	NotifyCompiledVersePackageDelegate.Unbind();
+	AddCompiledVerseExportsDelegate.Unbind();
 
 	if (StopPreForkThreadsHandle.IsValid())
 	{
@@ -12778,11 +12793,8 @@ void FAsyncLoadingThread2::NotifyScriptVersePackage(Verse::VPackage* Package)
 #endif
 }
 
-void FAsyncLoadingThread2::NotifyCompiledVersePackage(Verse::VPackage* VersePackage, UPackage* Package, TArrayView<UObject*> Exports)
+static TArray<FExportMapEntry> MakeCompiledVerseExportMap(TArrayView<UObject*> Exports)
 {
-	FName PackageName = Package->GetFName();
-	FPackageId PackageId = FPackageId::FromName(PackageName);
-
 	// Construct an export map to reserve space in the package, rather than inserting objects directly.
 	// StoreGlobalObject does not amortize export map reallocations, so this avoids a quadratic slowdown.
 	TArray<FExportMapEntry> ExportMap;
@@ -12795,6 +12807,15 @@ void FAsyncLoadingThread2::NotifyCompiledVersePackage(Verse::VPackage* VersePack
 
 		ExportMap.Add({ .PublicExportHash = GeneratePublicExportHash(Object) });
 	}
+	return ExportMap;
+}
+
+void FAsyncLoadingThread2::NotifyCompiledVersePackage(Verse::VPackage* VersePackage, UPackage* Package, TArrayView<UObject*> Exports)
+{
+	FName PackageName = Package->GetFName();
+	FPackageId PackageId = FPackageId::FromName(PackageName);
+
+	TArray<FExportMapEntry> ExportMap = MakeCompiledVerseExportMap(Exports);
 
 	{
 		FWriteLockedPackageRef PackageRef = GlobalImportStore.AddPackageRef(PackageId, PackageName, EPackageLoader::Unknown, EPackageExtension::Unspecified);
@@ -12814,9 +12835,13 @@ void FAsyncLoadingThread2::NotifyCompiledVersePackage(Verse::VPackage* VersePack
 		GlobalImportStore.StoreGlobalObject(PackageId, ExportMap[Index].PublicExportHash, Exports[Index]);
 	}
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
+	// Register every definition in the import store before linking runs so prefabs loaded during linking see the new
+	// definitions. Unresolved definitions are stored as their `VPlaceholder` cell until linking resolves them.
 	for (int32 Index = 0; Index < VersePackage->NumDefinitions(); Index++)
 	{
-		if (Verse::VCell* Cell = VersePackage->GetDefinition(Index).DynamicCast<Verse::VCell>())
+		Verse::VValue Definition = VersePackage->GetDefinition(Index);
+		Verse::VCell* Cell = Definition.IsPlaceholder() ? &Definition.AsPlaceholder() : Definition.DynamicCast<Verse::VCell>();
+		if (Cell)
 		{
 			FUtf8StringView VersePath = VersePackage->GetDefinitionName(Index).AsStringView();
 			uint64 ExportHash = CityHash64(reinterpret_cast<const char*>(VersePath.GetData()), VersePath.Len());
@@ -12824,6 +12849,27 @@ void FAsyncLoadingThread2::NotifyCompiledVersePackage(Verse::VPackage* VersePack
 		}
 	}
 #endif
+	GlobalImportStore.ReleasePackageRef(PackageId);
+}
+
+void FAsyncLoadingThread2::AddCompiledVerseExports(UPackage* Package, TArrayView<UObject*> Exports)
+{
+	FName PackageName = Package->GetFName();
+	FPackageId PackageId = FPackageId::FromName(PackageName);
+
+	// The package was claimed by NotifyCompiledVersePackage, so adding the first reference pins its stored exports with
+	// LoaderImport. Flag the new exports only after that, as the reference held until release pins them too.
+	TArray<FExportMapEntry> ExportMap;
+	{
+		FWriteLockedPackageRef PackageRef = GlobalImportStore.AddPackageRef(PackageId, PackageName, EPackageLoader::Unknown, EPackageExtension::Unspecified);
+		check(PackageRef->GetPackage() == Package);
+		ExportMap = MakeCompiledVerseExportMap(Exports);
+		PackageRef->PreInsertPublicExports({ ExportMap });
+	}
+	for (int32 Index = 0; Index < Exports.Num(); ++Index)
+	{
+		GlobalImportStore.StoreGlobalObject(PackageId, ExportMap[Index].PublicExportHash, Exports[Index]);
+	}
 	GlobalImportStore.ReleasePackageRef(PackageId);
 }
 

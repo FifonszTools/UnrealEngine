@@ -6,6 +6,7 @@
 #include "CoreMinimal.h"
 #include "AssetRegistry/AssetData.h"
 #include "ISolarisRuntime.h"
+#include "VerseVM/VVMPackage.h"
 #include "VerseVM/VVMPackageTypes.h"
 #include "VerseProjectTypes.generated.h"
 
@@ -159,13 +160,12 @@ struct FVersePackageContainer
 	UPROPERTY()
 	TArray<FVerseSourceFile> SourceFiles;
 
-	UPROPERTY()
-	TOptional<FVersionedDigestCode> AssetDigest;
-
-	UPROPERTY()
-	TArray<FString> AssetDependencies;
-
 	TArray<FAssetData> Assets;
+
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+	TOptional<Verse::FAssetManifest> AssetManifest;
+	TOptional<Verse::FImportAsDependencies> AssetImportAsDependencies;
+#endif
 };
 
 USTRUCT()

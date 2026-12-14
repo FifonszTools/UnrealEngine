@@ -177,7 +177,7 @@ private:
 		const TCHAR* ProjectName,
 		EBuildMode BuildMode,
 		const TSharedRef<ISolarisIdeDiagnostics>& IdeDiagnostics,
-		const FVerseProjectContainer* PackagesToOverwrite = nullptr) const override;
+		const FVerseProjectContainer* PackagesToOverwriteForHotReload = nullptr) const override;
 	AUTORTFM_DISABLE virtual TOptional<TSharedRef<ISolIdeSourceProject>> CreateVniProjectSource(
 		const TCHAR* ProjectName,
 		TArrayView<const FVniPackageDesc*> RootPackages,
@@ -272,7 +272,7 @@ private:
 		const TArray<FVersePackageDesc>& InPackages,
 		EBuildMode BuildMode,
 		const TSharedRef<ISolarisIdeDiagnostics>& IdeDiagnostics,
-		const FVerseProjectContainer* PackagesToOverwrite = nullptr) const;
+		const FVerseProjectContainer* PackagesToOverwriteForHotReload = nullptr) const;
 
 	/**
 	 * Determine if a package should be external

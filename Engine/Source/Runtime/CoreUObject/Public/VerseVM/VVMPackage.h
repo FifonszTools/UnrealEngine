@@ -6,8 +6,13 @@
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
 
 #include "Containers/Array.h"
+#include "Containers/Map.h"
 #include "Containers/Set.h"
+#include "Containers/Utf8String.h"
 #include "Misc/Optional.h"
+#include "UObject/SoftObjectPath.h"
+#include "UObject/TopLevelAssetPath.h"
+#include "VerseVM/Inline/VVMValueInline.h"
 #include "VerseVM/VVMCell.h"
 #include "VerseVM/VVMNameValueMap.h"
 
@@ -29,12 +34,32 @@ struct AUTORTFM_DISABLE FVersionedDigest
 	TArray<FName> DependencyPackageNames;
 };
 
+struct FAssetManifest
+{
+	FUtf8String Code;
+	TArray<FUtf8String> DependencyPackages;
+	TArray<FSoftObjectPath> ClassImports;
+};
+
+struct FImportAsClassImports
+{
+	TArray<FTopLevelAssetPath> InstancedClasses;
+	TArray<FTopLevelAssetPath> ReferencedClasses;
+};
+
+struct FImportAsDependencies
+{
+	TMap<FTopLevelAssetPath, FImportAsClassImports> Prefabs;
+};
+
 struct AUTORTFM_DISABLE VPackage : VCell
 {
 	DECLARE_DERIVED_VCPPCLASSINFO(COREUOBJECT_API, VCell);
 	COREUOBJECT_API static TGlobalTrivialEmergentTypePtr<&StaticCppClassInfo> GlobalTrivialEmergentType;
 
 	TOptional<FVersionedDigest> Digest;
+	TOptional<FAssetManifest> AssetManifest;
+	TOptional<FImportAsDependencies> ImportAsDependencies;
 
 	VUniqueString& GetName() const { return *Name; }
 	AUTORTFM_ENABLE VUniqueString& GetRootPath() const { return *RootPath; }

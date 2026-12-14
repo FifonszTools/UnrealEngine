@@ -1224,6 +1224,17 @@ namespace Vst
         // When non empty, specifies the VersePaths the root module is scoped to.
         LArray<CUTF8String> _RootModuleScopes;
 
+        // Optional asset-reflection manifest source text, class imports, and `@import_as` prefab dependencies when this package represents a generated `/Assets` manifest package.
+        uLang::TOptional<CUTF8String> _AssetManifest;
+        LArray<CUTF8String> _AssetManifestClassImports;
+        struct SImportAsPrefabDependencies
+        {
+            CUTF8String _PrefabPath;
+            LArray<CUTF8String> _InstancedClasses;
+            LArray<CUTF8String> _ReferencedClasses;
+        };
+        uLang::TOptional<LArray<SImportAsPrefabDependencies>> _AssetImportAsDependencies;
+
         VERSECOMPILER_API TNodeRef<Module> FindOrAddModule(const CUTF8StringView& ModuleName, const CUTF8StringView& ParentModuleName = CUTF8StringView());
         VERSECOMPILER_API static uLang::TOptional<TNodeRef<Module>> FindModule(const Node& ModuleContainer, const CUTF8StringView& ModuleName);
 

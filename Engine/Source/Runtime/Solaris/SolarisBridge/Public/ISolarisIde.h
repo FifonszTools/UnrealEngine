@@ -134,6 +134,9 @@ struct FSolIdeBuildSettings
     bool bQualifyIdentifiers : 1 = false;
     bool bPrintQualifiedCode : 1 = false;
     bool bVerbose : 1 = false;
+
+    // Names of the packages this build replaces, whose instances may already be loaded or cooked against the old types.
+    uLang::TArray<uLang::CUTF8String> PackagesToOverwriteForHotReload;
 };
 
 /** Interface for callbacks from the compiler to do logging and stats gathering */

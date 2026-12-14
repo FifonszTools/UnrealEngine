@@ -192,6 +192,9 @@ struct SBuildParams
 
     /// Get more information
     bool _bVerbose : 1 = false;
+
+    /// Names of the packages this build replaces, whose instances may already be loaded or cooked against the old types.
+    uLang::TArray<uLang::CUTF8String> _PackagesToOverwriteForHotReload;
 };
 
 /** Settings pertaining to individual runs through the toolchain (build flags, etc.) */

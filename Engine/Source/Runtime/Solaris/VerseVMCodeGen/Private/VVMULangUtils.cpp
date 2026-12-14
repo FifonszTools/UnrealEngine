@@ -15,6 +15,7 @@
 #include "VVMULangNames.h"
 #include "VerseVM/VVMCVars.h"
 #include "VerseVM/VVMNames.h"
+#include "VerseVM/VVMPackage.h"
 #include "VerseVM/VVMVerse.h"
 #include "VerseVM/VVMVerseClass.h"
 #include "VerseVM/VVMVerseEnum.h"
@@ -28,6 +29,8 @@
 #include "uLang/Semantics/SemanticClass.h"
 #include "uLang/Semantics/SemanticFunction.h"
 #include "uLang/Semantics/SemanticProgram.h"
+#include "uLang/SourceProject/SourceProject.h"
+#include "uLang/Syntax/VstNode.h"
 
 namespace Verse
 {
@@ -428,6 +431,60 @@ bool IsSceneEventOnReceiveClientRunnable(const uLang::CClass& Class)
 	});
 	return Function && (Function->IsNative() || Function->_EnclosingScope.CanAccessEpicInternal() || Function->CanBeCalledFromPredicts());
 }
+
+#if WITH_VERSE_VM
+TArray<FTopLevelAssetPath> ConvertClassPathsFromULang(const uLang::TArray<uLang::CUTF8String>& ClassPaths)
+{
+	TArray<FTopLevelAssetPath> Result;
+	Result.Reserve(ClassPaths.Num());
+	for (const uLang::CUTF8String& ClassPath : ClassPaths)
+	{
+		Result.Emplace(FULangConversionUtils::ULangStrToFString(ClassPath));
+	}
+	return Result;
+}
+
+FImportAsDependencies ConvertImportAsDependenciesFromULang(const Vst::Package& VstPackage)
+{
+	const uLang::TArray<Vst::Package::SImportAsPrefabDependencies>& Prefabs = *VstPackage._AssetImportAsDependencies;
+	FImportAsDependencies Dependencies;
+	Dependencies.Prefabs.Reserve(Prefabs.Num());
+	for (const Vst::Package::SImportAsPrefabDependencies& Prefab : Prefabs)
+	{
+		Dependencies.Prefabs.Add(FTopLevelAssetPath(FULangConversionUtils::ULangStrToFString(Prefab._PrefabPath)),
+			FImportAsClassImports{
+				.InstancedClasses = ConvertClassPathsFromULang(Prefab._InstancedClasses),
+				.ReferencedClasses = ConvertClassPathsFromULang(Prefab._ReferencedClasses),
+			});
+	}
+	return Dependencies;
+}
+
+uLang::TArray<uLang::CUTF8String> ConvertClassPathsToULang(const TArray<FTopLevelAssetPath>& ClassPaths)
+{
+	uLang::TArray<uLang::CUTF8String> Result;
+	Result.Reserve(ClassPaths.Num());
+	for (const FTopLevelAssetPath& ClassPath : ClassPaths)
+	{
+		Result.Add(FULangConversionUtils::FStringToULangStr(ClassPath.ToString()));
+	}
+	return Result;
+}
+
+void ConvertImportAsDependenciesToULang(const FImportAsDependencies& Dependencies, uLang::CSourcePackage& OutPackage)
+{
+	uLang::TArray<uLang::CSourcePackage::SImportAsPrefabDependencies> Result;
+	Result.Reserve(Dependencies.Prefabs.Num());
+	for (const TPair<FTopLevelAssetPath, FImportAsClassImports>& PrefabPair : Dependencies.Prefabs)
+	{
+		uLang::CSourcePackage::SImportAsPrefabDependencies& Prefab = Result.AddDefaulted_GetRef();
+		Prefab._PrefabPath = FULangConversionUtils::FStringToULangStr(PrefabPair.Key.ToString());
+		Prefab._InstancedClasses = ConvertClassPathsToULang(PrefabPair.Value.InstancedClasses);
+		Prefab._ReferencedClasses = ConvertClassPathsToULang(PrefabPair.Value.ReferencedClasses);
+	}
+	OutPackage._AssetImportAsDependencies = uLang::Move(Result);
+}
+#endif // WITH_VERSE_VM
 
 } // namespace uLangUtils
 

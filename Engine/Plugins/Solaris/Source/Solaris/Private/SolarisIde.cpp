@@ -750,7 +750,8 @@ bool FSolarisIde::BuildAll(const FSolIdeBuildSettings& Settings, const TSharedRe
 			._bGenerateDebugData = Settings.bGenerateDebugData,
 			._bQualifyIdentifiers = Settings.bQualifyIdentifiers || bQualifyIdentifiers,
 			._bPrintQualifiedCode = Settings.bPrintQualifiedCode || bPrintQualifiedCode,
-			._bVerbose = Settings.bVerbose
+			._bVerbose = Settings.bVerbose,
+			._PackagesToOverwriteForHotReload = Settings.PackagesToOverwriteForHotReload
 		};
 		
 		const uLang::SBuildResults BuildResults = BuildManager->Build(BuildParams, Diagnostics);

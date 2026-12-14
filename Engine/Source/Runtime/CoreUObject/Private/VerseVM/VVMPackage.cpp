@@ -17,6 +17,7 @@
 #include "VerseVM/VVMMutableArray.h"
 #include "VerseVM/VVMPackageName.h"
 #include "VerseVM/VVMProgram.h"
+#include "VerseVM/VVMStructuredArchiveVisitor.h"
 #include "VerseVM/VVMRef.h"
 #include "VerseVM/VVMSession.h"
 #include "VerseVM/VVMTupleType.h"
@@ -25,6 +26,10 @@
 #include "VerseVM/VVMVerseEnum.h"
 #include "VerseVM/VVMVerseStruct.h"
 #include "VerseVM/VVMWeakCellMap.h"
+
+#if WITH_EDITOR
+#include "Interfaces/ITargetPlatform.h"
+#endif
 
 namespace Verse
 {
@@ -84,6 +89,31 @@ void VPackage::SerializeLayout(FAllocationContext Context, VPackage*& This, FStr
 	{
 		This = new (Context.Allocate(FHeap::DestructorAndCensusSpace, sizeof(VPackage))) VPackage(Context, nullptr, nullptr, 0);
 	}
+}
+
+void Visit(FStructuredArchiveVisitor& Visitor, FVersionedDigest& Digest)
+{
+	Visitor.Visit(Digest.Code, TEXT("Code"));
+	Visitor.Visit(Digest.EffectiveVerseVersion, TEXT("EffectiveVerseVersion"));
+	Visitor.Visit(Digest.DependencyPackageNames, TEXT("DependencyPackageNames"));
+}
+
+void Visit(FStructuredArchiveVisitor& Visitor, FAssetManifest& AssetManifest)
+{
+	Visitor.Visit(AssetManifest.Code, TEXT("Code"));
+	Visitor.Visit(AssetManifest.DependencyPackages, TEXT("DependencyPackages"));
+	Visitor.Visit(AssetManifest.ClassImports, TEXT("ClassImports"));
+}
+
+void Visit(FStructuredArchiveVisitor& Visitor, FImportAsClassImports& ClassImports)
+{
+	Visitor.Visit(ClassImports.InstancedClasses, TEXT("InstancedClasses"));
+	Visitor.Visit(ClassImports.ReferencedClasses, TEXT("ReferencedClasses"));
+}
+
+void Visit(FStructuredArchiveVisitor& Visitor, FImportAsDependencies& ImportAsDependencies)
+{
+	Visitor.Visit(ImportAsDependencies.Prefabs, TEXT("Prefabs"));
 }
 
 void VPackage::SerializeImpl(FAllocationContext Context, FStructuredArchiveVisitor& Visitor)
@@ -161,6 +191,24 @@ void VPackage::SerializeImpl(FAllocationContext Context, FStructuredArchiveVisit
 			}
 		}
 	});
+
+#if WITH_EDITOR
+	if (const ITargetPlatform* CookTarget = Visitor.GetCookingTarget(); CookTarget && !CookTarget->IsServerOnly() && !Visitor.IsLoading())
+	{
+		TOptional<FVersionedDigest> EmptyDigest;
+		TOptional<FAssetManifest> EmptyManifest;
+		TOptional<FImportAsDependencies> EmptyImportAsDependencies;
+		Visitor.Visit(EmptyDigest, TEXT("Digest"));
+		Visitor.Visit(EmptyManifest, TEXT("AssetManifest"));
+		Visitor.Visit(EmptyImportAsDependencies, TEXT("ImportAsDependencies"));
+	}
+	else
+#endif
+	{
+		Visitor.Visit(Digest, TEXT("Digest"));
+		Visitor.Visit(AssetManifest, TEXT("AssetManifest"));
+		Visitor.Visit(ImportAsDependencies, TEXT("ImportAsDependencies"));
+	}
 
 	if (Visitor.IsLoading())
 	{

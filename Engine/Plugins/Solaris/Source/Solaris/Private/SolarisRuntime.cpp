@@ -23,6 +23,7 @@
 #include "Containers/VersePath.h"
 #include "Misc/App.h"
 #include "Misc/CoreDelegates.h"
+#include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "Serialization/PropertyLocalizationDataGathering.h"
 #include "ULangUEUtils.h"
@@ -395,12 +396,14 @@ void FSolarisRuntime::AddDigestNotes(FName VersePackageName, const uLang::CUTF8S
 	CompiledPackageRegistry->AddDigestNotes(VersePackageName, DigestNotes);
 }
 
+#if WITH_VERSE_BPVM
 void FSolarisRuntime::AddManifest(FName VersePackageName, const uLang::CUTF8String& Manifest, const TSet<uLang::CUTF8String>& InDependencies, const TSet<FSoftObjectPath>& InClassImports)
 {
 	AutoRTFM::UnreachableIfClosed();
 	EnsureCompiledPackageRegistryExists();
 	CompiledPackageRegistry->AddManifest(VersePackageName, Manifest, InDependencies, InClassImports);
 }
+#endif
 
 const uLang::CUTF8String* FSolarisRuntime::GetDigestNotes(FName VersePackageName) const
 {
@@ -658,10 +661,43 @@ bool FSolarisRuntime::SetPackagePersistentWeakMaps(const FName VersePackageName,
 	return CompiledPackageRegistry->SetPackagePersistentWeakMaps(VersePackageName, WeakMaps, ExternalWriteWeakMaps);
 }
 
-
-const uLang::CUTF8String* FSolarisRuntime::GetManifest(FName VersePackageName, TSet<uLang::CUTF8String>* Dependencies, TSet<FSoftObjectPath>* ClassImports)
+bool FSolarisRuntime::TryGetManifest(FName VersePackageName, uLang::CUTF8String& OutManifest, TSet<uLang::CUTF8String>* OutDependencyPackages, TSet<FSoftObjectPath>* OutClassImports)
 {
-	return CompiledPackageRegistry ? CompiledPackageRegistry->GetManifest(VersePackageName, Dependencies, ClassImports) : nullptr;
+#if WITH_VERSE_BPVM
+	const uLang::CUTF8String* Manifest = CompiledPackageRegistry ? CompiledPackageRegistry->GetManifest(VersePackageName, OutDependencyPackages, OutClassImports) : nullptr;
+	if (!Manifest)
+	{
+		return false;
+	}
+
+	OutManifest = *Manifest;
+	return true;
+#else
+	AutoRTFM::UnreachableIfClosed();
+	const Verse::VPackage* Package = Verse::GlobalProgram ? Verse::GlobalProgram->LookupPackageByFName(VersePackageName) : nullptr;
+	const Verse::FAssetManifest* AssetManifest = Package ? Package->AssetManifest.GetPtrOrNull() : nullptr;
+	if (!AssetManifest || AssetManifest->Code.IsEmpty())
+	{
+		return false;
+	}
+
+	if (OutDependencyPackages)
+	{
+		OutDependencyPackages->Empty(AssetManifest->DependencyPackages.Num());
+		for (const FUtf8String& DependencyPackage : AssetManifest->DependencyPackages)
+		{
+			OutDependencyPackages->Add(FULangConversionUtils::FUtf8StringToULangStr(DependencyPackage));
+		}
+	}
+
+	if (OutClassImports)
+	{
+		*OutClassImports = TSet<FSoftObjectPath>(AssetManifest->ClassImports);
+	}
+
+	OutManifest = FULangConversionUtils::FUtf8StringToULangStr(AssetManifest->Code);
+	return true;
+#endif
 }
 
 void FSolarisRuntime::ResetDigests(FName VersePackageName)
@@ -674,8 +710,18 @@ void FSolarisRuntime::ResetDigests(FName VersePackageName)
 void FSolarisRuntime::ResetManifest(FName VersePackageName)
 {
 	AutoRTFM::UnreachableIfClosed();
+#if WITH_VERSE_BPVM
 	EnsureCompiledPackageRegistryExists();
 	CompiledPackageRegistry->ResetManifest(VersePackageName);
+#else
+	if (Verse::GlobalProgram)
+	{
+		if (Verse::VPackage* Package = Verse::GlobalProgram->LookupPackageByFName(VersePackageName))
+		{
+			Package->AssetManifest.Reset();
+		}
+	}
+#endif
 }
 
 #if WITH_VERSE_COMPILER
@@ -720,7 +766,6 @@ TOptional<FVersionedDigestCode> FSolarisRuntime::GetDigestCodeForPackage(FName V
 
 void FSolarisRuntime::LoadCookedVersePackagesForHotReload()
 {
-#if WITH_VERSE_BPVM
 	TArray<int32> LoadRequestIds;
 	LoadRequestIds.Reserve(CookedVersePackagesForHotReload.Num());
 	for (const FName UPackageName : CookedVersePackagesForHotReload)
@@ -733,7 +778,11 @@ void FSolarisRuntime::LoadCookedVersePackagesForHotReload()
 			continue;
 		}
 
-		LoadRequestIds.Add(LoadPackageAsync(UPackageName.ToString(), FLoadPackageAsyncDelegate::CreateLambda(
+		FLoadPackageAsyncDelegate OnPackageLoaded;
+#if WITH_VERSE_BPVM
+		// BPVM registers each loaded package with the compiled package registry. VerseVM needs no callback as cooked
+		// VPackages register themselves with the global program while they load.
+		OnPackageLoaded = FLoadPackageAsyncDelegate::CreateLambda(
 			[WeakThis = AsWeak()] AUTORTFM_OPEN (const FName& LoadedPackageName, UPackage* LoadedPackage, EAsyncLoadingResult::Type Result)
 			{
 				if (Result != EAsyncLoadingResult::Succeeded)
@@ -750,7 +799,9 @@ void FSolarisRuntime::LoadCookedVersePackagesForHotReload()
 				SharedThis->EnsureCompiledPackageRegistryExists();
 				SharedThis->CompiledPackageRegistry->AddCompiledUPackage(LoadedPackage);
 			}
-		)));
+		);
+#endif
+		LoadRequestIds.Add(LoadPackageAsync(UPackageName.ToString(), MoveTemp(OnPackageLoaded)));
 	}
 
 	// An empty request list makes `FlushAsyncLoading` flush every in-flight load rather than nothing and every
@@ -759,12 +810,29 @@ void FSolarisRuntime::LoadCookedVersePackagesForHotReload()
 	{
 		FlushAsyncLoading(LoadRequestIds);
 	}
-#else
-	// VerseVM servers do not yet have matching cooked packages, but also do not let the GC collect framework packages.
-	// For now, just rely on the framework having been compiled on server startup and kept around.
-	check(Verse::CVarForceCompileFramework.GetValueOnAnyThread());
-#endif
 }
+
+#if WITH_VERSE_VM
+bool FSolarisRuntime::TryGetAssetManifestForPackage(FName VersePackageName, Verse::FAssetManifest& OutAssetManifest) const
+{
+	AutoRTFM::UnreachableIfClosed();
+	const Verse::VPackage* Package = Verse::GlobalProgram ? Verse::GlobalProgram->LookupPackageByFName(VersePackageName) : nullptr;
+	if (!Package || !Package->AssetManifest.IsSet())
+	{
+		return false;
+	}
+
+	OutAssetManifest = Package->AssetManifest.GetValue();
+	return true;
+}
+
+TOptional<Verse::FImportAsDependencies> FSolarisRuntime::GetImportAsDependenciesForPackage(FName VersePackageName) const
+{
+	AutoRTFM::UnreachableIfClosed();
+	const Verse::VPackage* Package = Verse::GlobalProgram ? Verse::GlobalProgram->LookupPackageByFName(VersePackageName) : nullptr;
+	return Package ? Package->ImportAsDependencies : TOptional<Verse::FImportAsDependencies>{};
+}
+#endif
 
 // TODO: Are there meaningful differences between WITH_EDITORONLY_DATA and WITH_EDITOR definitions here?
 #if WITH_EDITORONLY_DATA
@@ -959,13 +1027,46 @@ static const TSet<FName>& GetLoadableVniModuleNames()
 
 void FSolarisRuntime::GatherCookedVersePackagesForHotReload(TSet<FName>* InExcludeVersePackages /*= nullptr*/)
 {
+	// Reset the existing set to prevent accumulating packages each time this function is called
+	CookedVersePackagesForHotReload.Empty();
+
+#if WITH_VERSE_VM
+	// Cooked VerseVM digests and asset metadata are serialized in VPackages, not separate registry assets.
+
+	// Framework packages compiled from source at startup would be replaced by loading their cooked packages
+	// so only user packages are gathered if `bFrameworkCompiledFromSource` is true
+	const bool bFrameworkCompiledFromSource = Verse::CVarForceCompileFramework.GetValueOnAnyThread();
+	FVerseProjectContainer MountedVersePackages;
+	ISolarisModule::Get().GetVersePackages(MountedVersePackages, [bFrameworkCompiledFromSource](const FVersePackageContainer& Package)
+	{
+		const EVersePackageScope Scope = Package.Settings.VerseScope;
+		const bool bIsUserPackage = Scope == EVersePackageScope::PublicUser || Scope == EVersePackageScope::InternalUser;
+		return Package.PackageType == EVersePackageType::Content && (bIsUserPackage || !bFrameworkCompiledFromSource);
+	});
+
+	// A content package and its assets package are checked against the exclude set separately. Hot reload excludes
+	// a content package it recompiles but not its assets package as the recompile needs the asset manifest and
+	// `@import_as` dependencies serialized in that cooked package's VPackage
+	const auto AddCookedPackage = [this, InExcludeVersePackages](const FStringView VersePackageName, const FString& UPackagePath)
+	{
+		const bool bIsExcluded = InExcludeVersePackages && InExcludeVersePackages->Contains(FName(VersePackageName));
+		if (!bIsExcluded && FPackageName::DoesPackageExist(UPackagePath))
+		{
+			CookedVersePackagesForHotReload.Add(FName(*UPackagePath));
+		}
+	};
+
+	for (const FVersePackageContainer& Package : MountedVersePackages.Packages)
+	{
+		const FStringView MountPointName(Package.Name);
+		AddCookedPackage(MountPointName, FString(Verse::Names::GetUPackagePathForContent(MountPointName)));
+		AddCookedPackage(Verse::Names::GetVersePackageNameForAssets(MountPointName), FString(Verse::Names::GetUPackagePathForAssets(MountPointName)));
+	}
+#else
 	IAssetRegistry& AssetRegistry = IAssetRegistry::GetChecked();
 	ensureMsgf(
 		!AssetRegistry.IsGathering(), TEXT("Attempted to iterate over the cooked data while the asset registry was still in the middle of iterating over plugin manifests! This could result in inaccurate results and indicates a race condition."));
 	TArray<FAssetData> DigestAssets;
-
-	// Reset the existing set to prevent accumulating packages each time this function is called
-	CookedVersePackagesForHotReload.Empty();
 
 	const TSet<FName>& LoadableVniModuleNames = GetLoadableVniModuleNames();
 
@@ -1046,6 +1147,7 @@ void FSolarisRuntime::GatherCookedVersePackagesForHotReload(TSet<FName>* InExclu
 			CookedVersePackagesForHotReload.Add(ClassAssetData.PackageName);
 		}
 	}
+#endif // WITH_VERSE_VM
 }
 
 

@@ -1280,7 +1280,7 @@ int32 FSolarisLoadCompilerModule::BuildAllPackagesInternal(const TSharedRef<FSol
 		GetCurrentProjectName(),
 		Params.BuildMode,
 		IdeDiagnostics,
-		Params.PackagesToOverwrite);
+		Params.PackagesToOverwriteForHotReload);
 
 	if (!MaybeSourceProject)
 	{
@@ -1330,6 +1330,17 @@ int32 FSolarisLoadCompilerModule::BuildAllPackagesInternal(const TSharedRef<FSol
 			bAutoRTFMRuntimeEnabled ? "enabled" : "disabled");
 	}
 
+	// Each overwritten package replaces its assets package too
+	uLang::TArray<uLang::CUTF8String> PackageNamesToOverwriteForHotReload;
+	if (Params.PackagesToOverwriteForHotReload)
+	{
+		for (const FVersePackageContainer& Package : Params.PackagesToOverwriteForHotReload->Packages)
+		{
+			PackageNamesToOverwriteForHotReload.Add(FULangConversionUtils::FStringToULangStr(Package.Name));
+			PackageNamesToOverwriteForHotReload.Add(FULangConversionUtils::FStringToULangStr(FString(Verse::Names::GetVersePackageNameForAssets(FStringView(Package.Name)))));
+		}
+	}
+
 	// Mark existing packages as external so they will not be rebuilt
 	FSolIdeBuildSettings BuildSettings{
 		.MaxNumPersistentVars = Verse::CVarMaxNumPersistentVars.GetValueOnAnyThread(),
@@ -1341,7 +1352,8 @@ int32 FSolarisLoadCompilerModule::BuildAllPackagesInternal(const TSharedRef<FSol
 		// BPVerse packages get no AutoRTFM variant: their reflected native calls are not AutoRTFM-instrumented, and the
 		// editor never runs them under the AutoRTFM runtime. Standard packages in the same build keep theirs.
 		.bGenerateAutoRTFMBytecodeForBPVerse = false,
-		.bGenerateDebugData = !bSkipRuntimeArtifacts};
+		.bGenerateDebugData = !bSkipRuntimeArtifacts,
+		.PackagesToOverwriteForHotReload = MoveTemp(PackageNamesToOverwriteForHotReload)};
 	uLang::SBuildParams BuildParams{
 		._bGenerateDigests = BuildSettings.bGenerateDigests,
 		._bGenerateCode = BuildSettings.bGenerateCode,

@@ -365,9 +365,14 @@ struct AUTORTFM_DISABLE FVCellBatchArchive : public FArchiveProxy
 		}
 		return *this;
 	}
+
+	FArchive& operator<<(FSoftObjectPath& Value) override
+	{
+		return FArchiveUObject::SerializeSoftObjectPath(*this, Value);
+	}
 };
 
-struct AUTORTFM_DISABLE FVCellBatchHarvester : FArchive
+struct AUTORTFM_DISABLE FVCellBatchHarvester : FArchiveUObject
 {
 	struct FStackEntry
 	{
@@ -590,6 +595,68 @@ AUTORTFM_DISABLE void TestPackageUsedTupleTypes(FRunningContext Context)
 	GlobalProgram->RemovePackage(Context, PackageName.AsStringView());
 	check(GlobalProgram->LookupPackage(PackageName.AsStringView()) == nullptr);
 	check(!TupleType.HasUStruct(Context, UEPackage));
+}
+
+template <typename OutputFormatter, typename InputFormatter>
+AUTORTFM_DISABLE void TestPackageMetadataRoundTripWithFormatter(FRunningContext Context, const char* PackageNameChars)
+{
+	VUniqueString& PackageName = VUniqueString::New(Context, PackageNameChars);
+	check(GlobalProgram->LookupPackage(PackageName.AsStringView()) == nullptr);
+
+	VPackage& Package = VPackage::New(Context, PackageName, VUniqueString::New(Context, "/VerseRuntimeTests"), 0);
+	Package.GetOrCreateUPackage(Context);
+
+	FVersionedDigest& PublicDigest = Package.Digest.Emplace();
+	const FUtf8String PublicDigestCode("TestPublicDigest := module {}");
+	PublicDigest.Code.Set(Context, VArray::New(Context, PublicDigestCode));
+	PublicDigest.EffectiveVerseVersion = 1;
+	PublicDigest.DependencyPackageNames = {FName(TEXT("Verse/Verse"))};
+
+	FAssetManifest& Manifest = Package.AssetManifest.Emplace();
+	Manifest.Code = FUtf8String("TestAssetManifest := module {}");
+	Manifest.DependencyPackages = {FUtf8String("Verse/Verse"), FUtf8String("VerseEngine/VerseAssets")};
+	Manifest.ClassImports = {
+		FSoftObjectPath(TEXT("/Game/Test/BP_First.BP_First_C")),
+		FSoftObjectPath(TEXT("/Game/Test/BP_Second.BP_Second_C")),
+	};
+
+	FImportAsDependencies& Dependencies = Package.ImportAsDependencies.Emplace();
+	const FTopLevelAssetPath PrefabPath(TEXT("/Game/Test/PrefabA"), TEXT("PrefabA_C"));
+	FImportAsClassImports& PrefabImports = Dependencies.Prefabs.Add(PrefabPath);
+	PrefabImports.InstancedClasses = {FTopLevelAssetPath(TEXT("/Game/Test/_Verse"), TEXT("my_device"))};
+	PrefabImports.ReferencedClasses = {FTopLevelAssetPath(TEXT("/Game/Test/_Verse"), TEXT("my_tag"))};
+
+	const TArray<uint8> Buffer = TestSerializationOut<OutputFormatter>(Context, &Package);
+	VCell* const LoadedCell = TestSerializationIn<InputFormatter>(Context, Buffer);
+	VPackage& LoadedPackage = LoadedCell->StaticCast<VPackage>();
+	check(&LoadedPackage != &Package);
+
+	check(LoadedPackage.Digest.IsSet());
+	const FVersionedDigest& LoadedPublicDigest = LoadedPackage.Digest.GetValue();
+	check(LoadedPublicDigest.Code.Get() != nullptr);
+	check(LoadedPublicDigest.Code->AsStringView() == FUtf8StringView(PublicDigestCode));
+	check(LoadedPublicDigest.EffectiveVerseVersion == PublicDigest.EffectiveVerseVersion);
+	check(LoadedPublicDigest.DependencyPackageNames == PublicDigest.DependencyPackageNames);
+
+	check(LoadedPackage.AssetManifest.IsSet());
+	check(LoadedPackage.AssetManifest->Code == Manifest.Code);
+	check(LoadedPackage.AssetManifest->DependencyPackages == Manifest.DependencyPackages);
+	check(LoadedPackage.AssetManifest->ClassImports == Manifest.ClassImports);
+
+	check(LoadedPackage.ImportAsDependencies.IsSet());
+	check(LoadedPackage.ImportAsDependencies->Prefabs.Num() == 1);
+	const FImportAsClassImports* LoadedPrefab = LoadedPackage.ImportAsDependencies->Prefabs.Find(PrefabPath);
+	check(LoadedPrefab != nullptr);
+	check(LoadedPrefab->InstancedClasses == PrefabImports.InstancedClasses);
+	check(LoadedPrefab->ReferencedClasses == PrefabImports.ReferencedClasses);
+
+	GlobalProgram->RemovePackage(Context, PackageName.AsStringView());
+}
+
+AUTORTFM_DISABLE void TestPackageMetadataRoundTrip(FRunningContext Context)
+{
+	TestPackageMetadataRoundTripWithFormatter<FBinaryArchiveFormatter, FBinaryArchiveFormatter>(Context, "VerseRuntimeTests/SerializationMetadataBinary/Assets");
+	TestPackageMetadataRoundTripWithFormatter<FJsonArchiveOutputFormatter, FJsonArchiveInputFormatter>(Context, "VerseRuntimeTests/SerializationMetadataJson/Assets");
 }
 
 struct FContextDepthTestVistor : Verse::FAbstractVisitor
@@ -1385,6 +1452,12 @@ void FVerseVMSerializationTestFixture::Define()
 		It("keeps used tuple types across a round trip so unloading removes their UStructs", [this]() FORCENOINLINE {
 			WithRunningContextAndFrankenGC([this](FRunningContext Context) {
 				SerializerTest::TestPackageUsedTupleTypes(Context);
+			});
+		});
+
+		It("round-trips AssetManifest and ImportAsDependencies across binary and JSON formatters", [this]() FORCENOINLINE {
+			WithRunningContextAndFrankenGC([this](FRunningContext Context) {
+				SerializerTest::TestPackageMetadataRoundTrip(Context);
 			});
 		});
 	});

@@ -85,6 +85,21 @@ void FStructuredArchiveVisitor::Visit(FUtf8String& Value, const TCHAR* ElementNa
 	Slot(ElementName) << Value;
 }
 
+void FStructuredArchiveVisitor::Visit(FName& Value, const TCHAR* ElementName)
+{
+	Slot(ElementName) << Value;
+}
+
+void FStructuredArchiveVisitor::Visit(FTopLevelAssetPath& Value, const TCHAR* ElementName)
+{
+	Slot(ElementName) << Value;
+}
+
+void FStructuredArchiveVisitor::Visit(FSoftObjectPath& Value, const TCHAR* ElementName)
+{
+	Slot(ElementName) << Value;
+}
+
 void FStructuredArchiveVisitor::VisitBulkData(void* Data, uint64 DataSize, const TCHAR* ElementName)
 {
 	Slot(ElementName).Serialize(Data, DataSize);

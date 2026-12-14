@@ -228,6 +228,8 @@ struct AUTORTFM_DISABLE FGlobalInitializer
 	} State = Initial;
 
 	FTopLevelAssetPath ImportPath;
+	// Verse package declaring this class, stored with `ImportPath` to read its serialized prefab dependencies directly
+	VPackage* Package = nullptr;
 	// VClass for classes; VFunction for modules.
 	VValue Value;
 	TArray<const uLang::CScope*> Dependencies;

@@ -22,6 +22,10 @@
 #include "uLang/SourceProject/SourceDataProject.h"
 #endif
 
+#if WITH_VERSE_VM
+#include "VerseVM/VVMPackage.h"
+#endif
+
 class UPackage;
 class UVerseClass;
 class UVerseDebugData;
@@ -59,6 +63,10 @@ public:
 	virtual void DeleteAllLinkTasks() override;
 	virtual void GatherAllGeneratedTypesForPackage(FName VersePackageName, TArray<UObject*>& OutGeneratedTypes) const override;
 	virtual TOptional<FVersionedDigestCode> GetDigestCodeForPackage(FName VersePackageName) const override;
+#if WITH_VERSE_VM
+	virtual bool TryGetAssetManifestForPackage(FName VersePackageName, Verse::FAssetManifest& OutAssetManifest) const override;
+	virtual TOptional<Verse::FImportAsDependencies> GetImportAsDependenciesForPackage(FName VersePackageName) const override;
+#endif
 	virtual UObject* GetDebugDataForPackage(FName VersePackageName) const override;
 #if WITH_EDITORONLY_DATA
 	virtual void AddActiveDeadClass(UVerseClass* MissingClass) override;
@@ -128,10 +136,12 @@ public:
 	void AddEmptyPackage(FName VersePackageName);
 	void AddDigest(FName VersePackageName, const uLang::CUTF8String& DigestCode, const TCHAR* PackageProjectName, uint32 VerseVersion, const TArray<FName>& DigestDependencyPackageNames);
 	void AddDigestNotes(FName VersePackageName, const uLang::CUTF8String& DigestNotes);
+#if WITH_VERSE_BPVM
 	void AddManifest(FName VersePackageName, const uLang::CUTF8String& Manifest, const TSet<uLang::CUTF8String>& InDependencyPackages, const TSet<FSoftObjectPath>& InClassImports);
+#endif
 	void ResetDigests(FName VersePackageName);
 	void ResetManifest(FName VersePackageName);
-	const uLang::CUTF8String* GetManifest(FName VersePackageName, TSet<uLang::CUTF8String>* Dependencies, TSet<FSoftObjectPath>* ClassImports);
+	bool TryGetManifest(FName VersePackageName, uLang::CUTF8String& OutManifest, TSet<uLang::CUTF8String>* OutDependencyPackages, TSet<FSoftObjectPath>* OutClassImports);
 	virtual const uLang::FSolFingerprint& GetLastBuildFingerprint(FName VersePackageName, const uLang::SBuildParams& BuildParams) override;
 	void SetLastBuildFingerprint(FName VersePackageName, const uLang::FSolFingerprint& Fingerprint, const uLang::SBuildParams& BuildParams);
 	void SetLastBuildPackageFingerprint(FName VersePackageName, const uLang::FSolFingerprint& Fingerprint);
@@ -142,13 +152,14 @@ public:
 #if WITH_VERSE_COMPILER
 
 	/*
-	* Searches Asset Registry for Verse digests and generated types and adds their UPackages to CookedVersePackagesForHotReload
+	* Adds the cooked UPackages of mounted Verse packages to CookedVersePackagesForHotReload, skipping excluded packages.
+	* BPVM searches Asset Registry for Verse digests and generated types; VerseVM uses the mounted packages' content and assets UPackages
 	*/
 	virtual void GatherCookedVersePackagesForHotReload(TSet<FName>* InExcludeVersePackages = nullptr) override;
 
 	/*
-	* Loads the UPackages in CookedVersePackagesForHotReload and registers each one with the compiled package registry,
-	* skipping any whose Verse package is already compiled
+	* Loads the UPackages in CookedVersePackagesForHotReload, skipping any whose Verse package is already compiled.
+	* BPVM registers each one with the compiled package registry; a VerseVM package registers itself while it loads
 	*/
 	AUTORTFM_DISABLE virtual void LoadCookedVersePackagesForHotReload() override;
 #endif // WITH_VERSE_COMPILER
@@ -192,7 +203,7 @@ private:
 	// Wrapped in a TUniquePtr<> so that we defer FGCObject instantiation -- if 
 	// instantiated too early, before the UObject system is ready, it'll blow up
 	TUniquePtr<FCompiledPackageRegistry> CompiledPackageRegistry;
-	
+
 #if WITH_VERSE_COMPILER && WITH_VERSE_BPVM
 	mutable TSharedPtr<Verse::FUObjectGenerator> UObjectGenerator;
 	bool bIsLinking = false;

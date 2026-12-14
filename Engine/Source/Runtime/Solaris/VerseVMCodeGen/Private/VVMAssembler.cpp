@@ -3,9 +3,11 @@
 
 #include "VVMAssembler.h"
 
+#include "Algo/Find.h"
 #include "AutoRTFM/Defines.h"
 #include "CoreGlobals.h"
 #include "Delegates/Delegate.h"
+#include "HAL/PlatformProperties.h"
 #include "Logging/LogMacros.h"
 #include "Misc/StringBuilder.h"
 #include "ULangUEUtils.h"
@@ -48,7 +50,39 @@
 #include "Serialization/FindObjectReferencers.h"
 #endif
 
+extern COREUOBJECT_API TDelegate<void(Verse::VPackage*, UPackage*, TArrayView<UObject*>)> NotifyCompiledVersePackageDelegate;
+extern COREUOBJECT_API TDelegate<void(UPackage*, TArrayView<UObject*>)> AddCompiledVerseExportsDelegate;
+extern COREUOBJECT_API TMulticastDelegate<void(UPackage*)> OnVersePackageCompiledDelegate;
+
 #if WITH_VERSE_VM || defined(__INTELLISENSE__)
+
+namespace Verse::Private
+{
+struct PackageState;
+}
+
+namespace
+{
+struct FExportFinder;
+
+// State for publishing compiled exports to the loader while a hot reload links.
+struct AUTORTFM_DISABLE FHotReloadLinkState
+{
+	TSet<UPackage*> HotReloadedPackages;
+	// One finder per compiled package, resumed across prefab loads. Sized once when the packages are claimed, so pointers
+	// to its elements stay valid.
+	TArray<FExportFinder> LinkFinders;
+	TMap<FTopLevelAssetPath, const Verse::FImportAsClassImports*> PrefabImports;
+	// Classes walked before their CDO existed. Objects are visited at most once, so each CDO is marked once it exists.
+	TArray<UClass*> ClassesAwaitingDefaultObject;
+
+	~FHotReloadLinkState();
+};
+
+AUTORTFM_DISABLE void ClaimCompiledPackagesForHotReload(Verse::FAllocationContext Context, TArrayView<const Verse::Private::PackageState> CompiledPackages, const uLang::TArray<uLang::CUTF8String>& PackagesToOverwrite, FHotReloadLinkState& State);
+AUTORTFM_DISABLE void PublishPrefabImportsForHotReload(FHotReloadLinkState& State, const FTopLevelAssetPath& ImportPath);
+AUTORTFM_DISABLE void PublishCompiledPackagesForHotReload(const FHotReloadLinkState& State, TArrayView<const Verse::Private::PackageState> CompiledPackages);
+} // namespace
 
 DEFINE_LOG_CATEGORY_STATIC(LogSolarisAssembler, Log, All);
 
@@ -68,8 +102,51 @@ struct PackageState
 	VPackage* NewPackage;
 };
 
-AUTORTFM_DISABLE void BeginPackageCompile(TArray<PackageState>& CompiledPackages, VPackage* NewPackage, VPackage* OldPackage)
+AUTORTFM_DISABLE void InitializePackageMetadata(VPackage& NewPackage, const uLang::CAstPackage& AstPackage, const VPackage* ExistingPackage)
 {
+	const Vst::Node* VstNode = AstPackage.GetMappedVstNode();
+	const Vst::Package* VstPackage = VstNode ? VstNode->AsNullable<Vst::Package>() : nullptr;
+	if (VstPackage && VstPackage->_AssetManifest.IsSet())
+	{
+		FAssetManifest& AssetManifest = NewPackage.AssetManifest.Emplace();
+		AssetManifest.Code = FULangConversionUtils::ULangStrToFUtf8String(*VstPackage->_AssetManifest);
+		AssetManifest.DependencyPackages.Reserve(VstPackage->_DependencyPackages.Num());
+		for (const uLang::CUTF8String& DependencyPackage : VstPackage->_DependencyPackages)
+		{
+			AssetManifest.DependencyPackages.Add(FULangConversionUtils::ULangStrToFUtf8String(DependencyPackage));
+		}
+		AssetManifest.ClassImports.Reserve(VstPackage->_AssetManifestClassImports.Num());
+		for (const uLang::CUTF8String& ClassImport : VstPackage->_AssetManifestClassImports)
+		{
+			AssetManifest.ClassImports.Emplace(FULangConversionUtils::ULangStrToFString(ClassImport));
+		}
+	}
+	else if (ExistingPackage)
+	{
+		NewPackage.AssetManifest = ExistingPackage->AssetManifest;
+	}
+
+	// Uncooked codegen builds prefab dependencies from source asset headers.
+	if (!FPlatformProperties::RequiresCookedData())
+	{
+		return;
+	}
+
+	if (!VstPackage || !VstPackage->_AssetImportAsDependencies.IsSet())
+	{
+		if (ExistingPackage)
+		{
+			NewPackage.ImportAsDependencies = ExistingPackage->ImportAsDependencies;
+		}
+		return;
+	}
+
+	NewPackage.ImportAsDependencies = uLangUtils::ConvertImportAsDependenciesFromULang(*VstPackage);
+}
+
+AUTORTFM_DISABLE void BeginPackageCompile(TArray<PackageState>& CompiledPackages, VPackage* NewPackage, VPackage* OldPackage, const uLang::CAstPackage& AstPackage)
+{
+	InitializePackageMetadata(*NewPackage, AstPackage, OldPackage);
 	CompiledPackages.Add(Verse::Private::PackageState{OldPackage, NewPackage});
 }
 
@@ -200,7 +277,7 @@ void FVerseVmAssembler::TranslateExpressions(const uLang::TSRef<uLang::CSemantic
 				VPackage& NewPackage = VPackage::New(Context, VUniqueString::New(Context, VersePackageName), VUniqueString::New(Context, PackagePath), 32);
 				NewProgram.AddPackage(Context, NewPackage.GetName(), NewPackage);
 
-				Verse::Private::BeginPackageCompile(CompiledPackages, &NewPackage, ExistingPackage);
+				Verse::Private::BeginPackageCompile(CompiledPackages, &NewPackage, ExistingPackage, *AstPackage);
 
 				if (BuildContext._Params._bGenerateDigests)
 				{
@@ -391,6 +468,12 @@ void FVerseVmAssembler::TranslateExpressions(const uLang::TSRef<uLang::CSemantic
 		return;
 	}
 
+	// In hot reloads, the link loop loads @import_as prefabs before NotifyCompiledPackage registers the compiled
+	// packages. Without an entry in the loader's import store, a prefab's imports would load the stale cooked package
+	// and serialize over the newly compiled objects.
+	FHotReloadLinkState HotReloadLink;
+	ClaimCompiledPackagesForHotReload(Context, CompiledPackages, BuildContext._Params._PackagesToOverwriteForHotReload, HotReloadLink);
+
 	FOpResult LinkResult = FOpResult::Error;
 	VTask* LinkTask = nullptr;
 	{
@@ -409,11 +492,19 @@ void FVerseVmAssembler::TranslateExpressions(const uLang::TSRef<uLang::CSemantic
 	while (!LinkResult.IsError() && !LinkTask->Completed())
 	{
 		FTopLevelAssetPath ImportPath = RunningContext.PopImport();
-		UObject* ImportClass = StaticLoadAsset(nullptr, ImportPath);
+		PublishPrefabImportsForHotReload(HotReloadLink, ImportPath);
+		UStruct* ImportClass = Cast<UStruct>(StaticLoadAsset(nullptr, ImportPath));
+		if (ImportClass == nullptr)
+		{
+			BuildContext._Diagnostics->AppendGlitch(
+				{uLang::EDiagnostic::ErrAssembler_UnresolvedLinking,
+					FULangConversionUtils::FStringToULangStr(FString::Printf(TEXT("Failed to load `%s` -- is the object path correct?"), *ImportPath.ToString()))});
+			return;
+		}
 
 		const verse::FScopedAllowExecutionForBuild AllowExecutionForBuild;
 		RunningContext.EnterVM([&] {
-			LinkResult = LinkTask->Resume(RunningContext, CastChecked<UStruct>(ImportClass));
+			LinkResult = LinkTask->Resume(RunningContext, ImportClass);
 			if (LinkResult.IsError())
 			{
 				return;
@@ -442,6 +533,12 @@ void FVerseVmAssembler::TranslateExpressions(const uLang::TSRef<uLang::CSemantic
 				Slot.Set(Config.Context, Slot.Get().Follow());
 			}
 		}
+	}
+
+	if (!BuildContext._Params._PackagesToOverwriteForHotReload.IsEmpty())
+	{
+		PublishCompiledPackagesForHotReload(HotReloadLink, CompiledPackages);
+		return;
 	}
 
 	for (Verse::Private::PackageState& PackageState : CompiledPackages)
@@ -524,6 +621,18 @@ struct AUTORTFM_DISABLE FExportFinder : public FReferenceCollector
 		}
 #endif
 
+		Traverse();
+	}
+
+	// Starts an empty finder for incremental traversal. Add roots with MarkObject and walk them with Traverse to preserve
+	// the visited set across calls.
+	explicit FExportFinder(UPackage* InPackage)
+		: Package(InPackage)
+	{
+	}
+
+	void Traverse()
+	{
 		while (Stack.Num() + CellStack.Num() > 0)
 		{
 			while (!Stack.IsEmpty())
@@ -549,6 +658,24 @@ struct AUTORTFM_DISABLE FExportFinder : public FReferenceCollector
 		}
 	}
 
+	// Returns the public objects found since the previous call. Only reachable objects: compiling can leave unreachable
+	// garbage that is still RF_Public, and once GC frees it the loader would treat the package as incomplete and reload
+	// its cooked version from disk.
+	TArray<UObject*> TakeNewPublicExports()
+	{
+		TArray<UObject*> Exports;
+		Exports.Reserve(NewObjects.Num());
+		for (UObject* Object : NewObjects)
+		{
+			if (Object->HasAllFlags(RF_Public))
+			{
+				Exports.Add(Object);
+			}
+		}
+		NewObjects.Reset();
+		return Exports;
+	}
+
 	void MarkObject(UObject* Object)
 	{
 		if (Object != nullptr && Object->IsIn(Package))
@@ -558,6 +685,7 @@ struct AUTORTFM_DISABLE FExportFinder : public FReferenceCollector
 			if (!bIsAlreadyInSet)
 			{
 				Stack.Push(Object);
+				NewObjects.Push(Object);
 			}
 		}
 	}
@@ -612,6 +740,7 @@ struct AUTORTFM_DISABLE FExportFinder : public FReferenceCollector
 	UPackage* Package;
 	TArray<UObject*> Stack;
 	TSet<UObject*> Visited;
+	TArray<UObject*> NewObjects;
 	TArray<Verse::VCell*> CellStack;
 	TSet<Verse::VCell*> CellVisited;
 };
@@ -657,6 +786,158 @@ AUTORTFM_DISABLE void ExcludeUnreachableDefaultSubobjects(const FExportFinder& E
 		}
 	}
 }
+
+#if WITH_VERSE_VM || defined(__INTELLISENSE__)
+FHotReloadLinkState::~FHotReloadLinkState() = default;
+
+/**
+ * Claims each compiled package with the loader so @import_as prefabs loaded during linking resolve against it instead
+ * of the stale cooked package, and records the hot-reloaded packages and every prefab's recorded class imports.
+ */
+AUTORTFM_DISABLE void ClaimCompiledPackagesForHotReload(Verse::FAllocationContext Context, TArrayView<const Verse::Private::PackageState> CompiledPackages, const uLang::TArray<uLang::CUTF8String>& PackagesToOverwrite, FHotReloadLinkState& State)
+{
+	if (PackagesToOverwrite.IsEmpty())
+	{
+		return;
+	}
+
+	State.LinkFinders.Reserve(CompiledPackages.Num());
+	for (const Verse::Private::PackageState& PackageState : CompiledPackages)
+	{
+		Verse::VPackage* VersePackage = PackageState.NewPackage;
+		// A hot reload marks every already compiled package external, so it only compiles the packages it overwrites.
+		const uLang::CUTF8StringView VersePackageName = FULangConversionUtils::FUtf8StringViewToULangStringView(VersePackage->GetName().AsStringView());
+		V_DIE_UNLESS_MSG(PackagesToOverwrite.Contains(VersePackageName), "Hot reload compiled Verse package %ls, which it does not overwrite.", *VersePackage->GetName().AsString());
+
+		UPackage* Package = VersePackage->GetOrCreateUPackage(Context);
+		if (Package == nullptr)
+		{
+			continue;
+		}
+
+		State.HotReloadedPackages.Add(Package);
+		NotifyCompiledVersePackageDelegate.ExecuteIfBound(VersePackage, Package, {});
+		State.LinkFinders.Emplace(Package);
+		if (const Verse::FImportAsDependencies* Dependencies = VersePackage->ImportAsDependencies.GetPtrOrNull())
+		{
+			for (const TPair<FTopLevelAssetPath, Verse::FImportAsClassImports>& Prefab : Dependencies->Prefabs)
+			{
+				State.PrefabImports.Add(Prefab.Key, &Prefab.Value);
+			}
+		}
+	}
+}
+
+/**
+ * Publishes the compiled exports a prefab imports before it loads, and flags its hot-reloaded classes for subobject
+ * instancing.
+ */
+AUTORTFM_DISABLE void PublishPrefabImportsForHotReload(FHotReloadLinkState& State, const FTopLevelAssetPath& ImportPath)
+{
+	// Outside a hot reload no prefab imports were recorded, so nothing is found.
+	const Verse::FImportAsClassImports* const* ClassImports = State.PrefabImports.Find(ImportPath);
+	if (ClassImports == nullptr)
+	{
+		return;
+	}
+
+	// Seed the walk from the prefab's recorded import list rather than the initializer dependency graph. The graph only
+	// orders CDOs the prefab will dereference and omits referenced-only classes whose class objects already exist and
+	// whose CDOs could create false dependency cycles. The loader still needs every imported class to resolve against
+	// the compiled package though so root all recorded imports and let the walk expand to CDOs, subobjects, classes, and outers.
+	TArray<FExportFinder*, TInlineAllocator<4>> RootedFinders;
+	for (const TArray<FTopLevelAssetPath>* ObjectPaths : {&(*ClassImports)->InstancedClasses, &(*ClassImports)->ReferencedClasses})
+	{
+		for (const FTopLevelAssetPath& ObjectPath : *ObjectPaths)
+		{
+			FExportFinder* Finder = Algo::FindBy(State.LinkFinders, ObjectPath.GetPackageName(), [](const FExportFinder& LinkFinder) { return LinkFinder.Package->GetFName(); });
+			if (Finder == nullptr)
+			{
+				continue;
+			}
+
+			UObject* Object = StaticFindObjectFast(UObject::StaticClass(), Finder->Package, ObjectPath.GetAssetName());
+			// Class objects exist before linking, and any CDO the prefab dereferences is ordered ahead of it by the
+			// dependency graph. A missing object here indicates a missing ordering edge.
+			if (!ensureMsgf(Object, TEXT("Verse @import_as prefab %s imports %s, which does not exist in the compiled package when the prefab loads."), *ImportPath.ToString(), *ObjectPath.ToString()))
+			{
+				continue;
+			}
+
+			Finder->MarkObject(Object);
+			RootedFinders.AddUnique(Finder);
+
+			if (UVerseClass* Class = Cast<UVerseClass>(Object))
+			{
+				// Flag hot-reloaded classes before the prefab loads its instances. Any class the prefab instances already has
+				// its CDO constructed so CDO construction will not overwrite this flag before the load.
+				Class->SetNeedsSubobjectInstancingForLoadedInstances(true);
+			}
+		}
+	}
+
+	for (int32 Index = State.ClassesAwaitingDefaultObject.Num() - 1; Index >= 0; --Index)
+	{
+		UClass* Class = State.ClassesAwaitingDefaultObject[Index];
+		if (UObject* DefaultObject = Class->GetDefaultObject(false))
+		{
+			FExportFinder* Finder = Algo::FindBy(State.LinkFinders, Class->GetPackage(), [](const FExportFinder& LinkFinder) { return LinkFinder.Package; });
+			Finder->MarkObject(DefaultObject);
+			RootedFinders.AddUnique(Finder);
+			State.ClassesAwaitingDefaultObject.RemoveAtSwap(Index, EAllowShrinking::No);
+		}
+	}
+
+	for (FExportFinder* Finder : RootedFinders)
+	{
+		Finder->Traverse();
+
+		TArray<UObject*> Exports = Finder->TakeNewPublicExports();
+		for (UObject* Object : Exports)
+		{
+			if (UClass* Class = Cast<UClass>(Object); Class && Class->GetDefaultObject(false) == nullptr)
+			{
+				State.ClassesAwaitingDefaultObject.Add(Class);
+			}
+		}
+		AddCompiledVerseExportsDelegate.ExecuteIfBound(Finder->Package, Exports);
+	}
+}
+
+/**
+ * Flags every hot-reloaded class for subobject instancing, then publishes each compiled package's full export set once
+ * linking completes.
+ */
+AUTORTFM_DISABLE void PublishCompiledPackagesForHotReload(const FHotReloadLinkState& State, TArrayView<const Verse::Private::PackageState> CompiledPackages)
+{
+	// Loaded instances of hot-reloaded classes were saved against the old layout and may lack new instanced subobjects.
+	// Setting this flag after linking runs after CDO construction (which recomputes the flag) and covers instances loaded
+	// later such as levels and actors.
+	for (const UPackage* Package : State.HotReloadedPackages)
+	{
+		ForEachObjectWithPackage(Package, [](UObject* Object) {
+			if (UVerseClass* Class = Cast<UVerseClass>(Object))
+			{
+				Class->SetNeedsSubobjectInstancingForLoadedInstances(true);
+			}
+			return true;
+		}, EGetObjectsFlags::None);
+	}
+
+	for (const Verse::Private::PackageState& PackageState : CompiledPackages)
+	{
+		Verse::VPackage* VersePackage = PackageState.NewPackage;
+		if (UPackage* Package = VersePackage->GetUPackage())
+		{
+			// Run a fresh walk instead of reusing the persistent finder. Objects are visited only once so a CDO walked
+			// during linking may have held a placeholder that has since resolved to an object we still need to export.
+			FExportFinder Finder(VersePackage, Package, {});
+			AddCompiledVerseExportsDelegate.ExecuteIfBound(Package, Finder.TakeNewPublicExports());
+			OnVersePackageCompiledDelegate.Broadcast(Package);
+		}
+	}
+}
+#endif // WITH_VERSE_VM || defined(__INTELLISENSE__)
 } // namespace
 
 void Verse::RenameExcludedDefaultSubobject(UObject* Object)
@@ -666,9 +947,6 @@ void Verse::RenameExcludedDefaultSubobject(UObject* Object)
 	const FName TrashName = MakeUniqueObjectName(Object->GetOuter(), Object->GetClass(), *FString::Printf(TEXT("TRASH_%s"), *Object->GetName()));
 	Object->Rename(*TrashName.ToString(), nullptr, REN_DoNotDirty | REN_DontCreateRedirectors | REN_NonTransactional);
 }
-
-extern COREUOBJECT_API TDelegate<void(Verse::VPackage*, UPackage*, TArrayView<UObject*>)> NotifyCompiledVersePackageDelegate;
-extern COREUOBJECT_API TMulticastDelegate<void(UPackage*)> OnVersePackageCompiledDelegate;
 
 void Verse::NotifyCompiledPackage(Verse::VPackage* VersePackage, UPackage* Package, TArrayView<TObjectPtr<UObject>> Roots)
 {
@@ -681,19 +959,7 @@ void Verse::NotifyCompiledPackage(Verse::VPackage* VersePackage, UPackage* Packa
 
 		if (bForceCompileFramework)
 		{
-			// Collect reachable exports, excluding objects which are unreachable but still RF_Public.
-			// Verse programs can produce garbage when compiled, and if this garbage were added to the
-			// global import store, freeing it would mark the package as not fully loaded, which would
-			// cause future imports to incorrectly read its cooked version from disk.
-			TArray<UObject*> Exports;
-			Exports.Reserve(ExportFinder.Visited.Num());
-			for (UObject* Export : ExportFinder.Visited)
-			{
-				if (Export->HasAllFlags(RF_Public))
-				{
-					Exports.Add(Export);
-				}
-			}
+			TArray<UObject*> Exports = ExportFinder.TakeNewPublicExports();
 
 			// Let subsequent cooked loads use this package, rather than the corresponding cooked package.
 			NotifyCompiledVersePackageDelegate.ExecuteIfBound(VersePackage, Package, Exports);
