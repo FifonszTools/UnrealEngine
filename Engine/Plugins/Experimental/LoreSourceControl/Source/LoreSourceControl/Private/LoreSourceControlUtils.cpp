@@ -244,6 +244,16 @@ void UpdateSourceControlProjects(TArray<FSourceControlProjectInfo>&& InProjects)
 		{
 			Repositories.Add(RepositoryRoot);
 		}
+
+		// Without custom projects the locations are every mounted content root, which can live in another repository,
+		// e.g. the engine content when a source-built editor opens a project that has its own repository.
+		Locations.RemoveAll(
+			[&Repositories](const FString& Location)
+			{
+				const FString LocationRepositoryRoot = LoreSourceControlUtils::FindRepositoryRoot(Location);
+				return LocationRepositoryRoot.Len() > 0 && !Repositories.Contains(LocationRepositoryRoot);
+			}
+		);
 	}
 	else
 	{
