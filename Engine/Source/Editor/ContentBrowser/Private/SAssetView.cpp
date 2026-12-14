@@ -2315,10 +2315,8 @@ void SAssetView::Tick( const FGeometry& AllottedGeometry, const double InCurrent
 		AssetThumbnailPool->Tick(InDeltaTime);
 	}
 
-	const bool bNewShowRedirectors = bShowRedirectors.Get(false);
-	if (bNewShowRedirectors != bLastShowRedirectors)
+	if (bShowRedirectors.Get(false) != bLastShowRedirectors)
 	{
-		bLastShowRedirectors = bNewShowRedirectors;
 		OnFrontendFiltersChanged(); // refresh the same as if filters changed
 	}
 
@@ -4161,7 +4159,14 @@ void SAssetView::OnFrontendFiltersChanged()
 {
 	// We're refreshing so update the redirector visibility state in case it's not also bound to a frontend filter.
 	// This potentially avoids a double refresh on the next tick.
-	bLastShowRedirectors = bShowRedirectors.Get(false);
+	const bool bNewShowRedirectors = bShowRedirectors.Get(false);
+	if (bNewShowRedirectors != bLastShowRedirectors)
+	{
+		bLastShowRedirectors = bNewShowRedirectors;
+
+		// Redirector visibility is part of the backend query, so refiltering the items we already have is not enough.
+		RequestSlowFullListRefresh();
+	}
 
 	RequestQuickFrontendListRefresh();
 
