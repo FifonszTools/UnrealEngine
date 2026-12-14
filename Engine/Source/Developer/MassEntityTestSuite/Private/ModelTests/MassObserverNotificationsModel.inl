@@ -80,7 +80,9 @@ using FElementMask = uint8;
 using FObserverMask = uint8;
 /** One bit per EMassObservedOperation, the values of EMassObservedOperationFlags. */
 using FOperationMask = uint8;
-static_assert(NumObservers <= 8 && NumElements <= 8 && NumOperations <= 8);
+static_assert(NumElements <= sizeof(FElementMask) * 8, "Every EElement has a bit in FElementMask.");
+static_assert(NumObservers <= sizeof(FObserverMask) * 8, "Every observer has a bit in FObserverMask.");
+static_assert(NumOperations <= sizeof(FOperationMask) * 8, "Every EMassObservedOperation has a bit in FOperationMask.");
 
 constexpr FElementMask ToMask(const EElement Element)
 {
