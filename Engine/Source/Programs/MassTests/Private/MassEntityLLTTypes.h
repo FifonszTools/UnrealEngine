@@ -378,6 +378,24 @@ struct FTestFragment_SparseFloat : public FMassSparseFragment
 	float Value = 0.f;
 };
 
+/** Sparse fragment whose default constructed value is not what zeroed memory reads as. */
+USTRUCT()
+struct FTestFragment_SparseIntNonZeroDefault : public FMassSparseFragment
+{
+	GENERATED_BODY()
+
+	static constexpr int32 DefaultValue = -7;
+
+	FTestFragment_SparseIntNonZeroDefault() = default;
+
+	explicit FTestFragment_SparseIntNonZeroDefault(const int32 InValue)
+		: Value(InValue)
+	{
+	}
+
+	int32 Value = DefaultValue;
+};
+
 /**
  * Aligned to 32 bytes, past FMemory::Malloc's default 16, and sized to three times its own alignment,
  * so that a chunk of a power-of-two element count is not itself a power of two.
