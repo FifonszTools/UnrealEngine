@@ -5084,6 +5084,14 @@ static FAutoConsoleVariableRef CVarAdditionalFinishDestroyTimeGC(
 	ECVF_Default
 );
 
+static float GFinishDestroyTimeoutMaxTimeStep = 0.0f;
+static FAutoConsoleVariableRef CVarGCFinishDestroyTimeoutMaxTimeStep(
+	TEXT("gc.FinishDestroyTimeoutMaxTimeStep"),
+	GFinishDestroyTimeoutMaxTimeStep,
+	TEXT("If > 0, the FinishDestroy timeout (gc.MaxTimeForFinishDestroyGC) uses a clock that advances by at most this many seconds between two time checks, so time spent suspended mid-purge is not counted. If 0, it uses platform time."),
+	ECVF_Default
+);
+
 bool IncrementalDestroyGarbage(bool bUseTimeLimit, double TimeLimit)
 {
 	using namespace UE::GC::Private;
@@ -5095,7 +5103,17 @@ bool IncrementalDestroyGarbage(bool bUseTimeLimit, double TimeLimit)
 
 	// Keep track of time it took to destroy objects for stats
 	const double IncrementalDestroyGarbageStartTime = FPlatformTime::Seconds();
-	double LastTimeoutWarningTime = IncrementalDestroyGarbageStartTime;	
+	// Use a clamped clock to prevent taking into account time spent suspended.
+	TOptional<FThreadHeartBeatClock> FinishDestroyTimeoutClock;
+	if (GFinishDestroyTimeoutMaxTimeStep > 0.0f && !bUseTimeLimit)
+	{
+		FinishDestroyTimeoutClock.Emplace(GFinishDestroyTimeoutMaxTimeStep);
+	}
+	auto GetFinishDestroyTimeoutSeconds = [&FinishDestroyTimeoutClock]()
+	{
+		return FinishDestroyTimeoutClock ? FinishDestroyTimeoutClock->Seconds() : FPlatformTime::Seconds();
+	};
+	double LastTimeoutWarningTime = FinishDestroyTimeoutClock ? FinishDestroyTimeoutClock->Seconds() : IncrementalDestroyGarbageStartTime;
 
 	// Depending on platform FPlatformTime::Seconds might take a noticeable amount of time if called thousands of times so we avoid
 	// enforcing the time limit too often, especially as neither Destroy nor actual deletion should take significant
@@ -5166,6 +5184,10 @@ bool IncrementalDestroyGarbage(bool bUseTimeLimit, double TimeLimit)
 
 				// Only check time limit every so often to avoid calling FPlatformTime::Seconds too often.
 				const bool bPollTimeLimit = ((TimeLimitTimePollCounter++) % TimeLimitEnforcementGranularityForDestroy == 0);
+				if (bPollTimeLimit && FinishDestroyTimeoutClock)
+				{
+					FinishDestroyTimeoutClock->Tick();
+				}
 				if( bUseTimeLimit && bPollTimeLimit && ((FPlatformTime::Seconds() - GCStartTime) > TimeLimit) )
 				{
 					bTimeLimitReached = true;
@@ -5245,6 +5267,10 @@ bool IncrementalDestroyGarbage(bool bUseTimeLimit, double TimeLimit)
 
 					// Only check time limit every so often to avoid calling FPlatformTime::Seconds too often.
 					const bool bPollTimeLimit = ((TimeLimitTimePollCounter++) % TimeLimitEnforcementGranularityForDestroy == 0);
+					if (bPollTimeLimit && FinishDestroyTimeoutClock)
+					{
+						FinishDestroyTimeoutClock->Tick();
+					}
 					if( bUseTimeLimit && bPollTimeLimit && ((FPlatformTime::Seconds() - GCStartTime) > TimeLimit) )
 					{
 						bTimeLimitReached = true;
@@ -5278,9 +5304,9 @@ bool IncrementalDestroyGarbage(bool bUseTimeLimit, double TimeLimit)
 #endif
 						// Check if we spent too much time on waiting for FinishDestroy without making any progress
 						if (LastLoopObjectsPendingDestructionCount == GGCObjectsPendingDestructionCount && bPollTimeLimit &&
-							((FPlatformTime::Seconds() - LastTimeoutWarningTime) > MaxTimeForFinishDestroy))
+							((GetFinishDestroyTimeoutSeconds() - LastTimeoutWarningTime) > MaxTimeForFinishDestroy))
 						{
-							LastTimeoutWarningTime = FPlatformTime::Seconds();
+							LastTimeoutWarningTime = GetFinishDestroyTimeoutSeconds();
 							if (GEnableTimeoutOnPendingDestroyedObjectGC)
 							{
 								UE_LOGF(LogGarbage, Warning, "Spent more than %.2fs on routing FinishDestroy to objects (objects in queue: %d)", MaxTimeForFinishDestroy, GGCObjectsPendingDestructionCount);
