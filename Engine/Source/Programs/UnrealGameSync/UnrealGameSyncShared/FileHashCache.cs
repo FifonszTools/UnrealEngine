@@ -9,7 +9,9 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Win32.SafeHandles;
 using EpicGames.Core;
 
 namespace UnrealGameSync
@@ -115,12 +117,44 @@ namespace UnrealGameSync
 	/// machine reuse an already-downloaded, byte-identical revision instead of re-fetching it
 	/// from the Perforce server. A workspace only ever writes its own cache file; other
 	/// workspaces only read it, so there's no shared mutable state or cross-process locking.
+	///
+	/// The file (version 3) holds the paths, fixed-size records sorted by digest that refer to them, and an index of
+	/// the records by path, so that a sibling can be opened with <see cref="OpenForLookup"/> and searched in
+	/// place: a sync asks a few thousand "who has this digest?" questions of each sibling, and
+	/// loading every sibling's whole cache to answer them (8 million entries, 1.4 GB, for one
+	/// primed large workspace) cost far more than the answers. The workspace's own cache is
+	/// still loaded whole with <see cref="Load"/>, since a sync updates it. Version 1 and 2 files (every
+	/// entry in path order; version 2 adds each entry's depot path hash and type modifiers) are still
+	/// read, and are rewritten as version 3 the next time their owner saves.
 	/// </summary>
-	public class FileHashCache
+	public sealed class FileHashCache
 	{
-		// Version 2 adds the depot path hash and type modifiers to each entry
 		const int SignatureV1 = ((int)'U' << 24) | ((int)'F' << 16) | ((int)'H' << 8) | 1;
-		const int Signature = ((int)'U' << 24) | ((int)'F' << 16) | ((int)'H' << 8) | 2;
+		// Version 2 adds the depot path hash and type modifiers to each entry
+		const int SignatureV2 = ((int)'U' << 24) | ((int)'F' << 16) | ((int)'H' << 8) | 2;
+		const int SignatureV3 = ((int)'U' << 24) | ((int)'F' << 16) | ((int)'H' << 8) | 3;
+
+		// Version 3: a 16 byte header (signature, record count, size of the path block), then the path block, then the
+		// records sorted by digest, then the path index. Paths go first so that a file cut short (a process killed
+		// mid-write) still has a path for every whole record before the cut. A record is the digest (16 bytes), the
+		// file's length, the last write time ticks, the offset of its path in the path block (8 bytes each), the path's
+		// length in bytes and the revision (4 bytes each), the depot path hash (8 bytes), the type modifiers and 4 spare
+		// bytes. The path index has an entry per record, sorted by HashPath: the hash (8 bytes) and the record's index
+		// (4 bytes).
+		const int HeaderSize = 16;
+		const int RecordSize = 64;
+		const int PathIndexEntrySize = 12;
+
+		// Set for a cache opened with OpenForLookup: the open file, searched in place, and its path index. _isLookupOnly stays
+		// set after Close, so that a closed cache still can't be changed or saved over its owner's file.
+		bool _isLookupOnly;
+		SafeFileHandle? _lookupHandle;
+		int _lookupCount;
+		long _lookupPathsOffset;
+		long _lookupPathsLength;
+		long _lookupRecordsOffset;
+		ulong[] _lookupPathHashes = Array.Empty<ulong>();
+		int[] _lookupPathRecords = Array.Empty<int>();
 
 		// Ordinal (case-sensitive) on Linux, where two relative paths differing only by casing can
 		// legitimately be distinct files on a case-sensitive filesystem (ext4 etc.) -- treating them
@@ -169,6 +203,190 @@ namespace UnrealGameSync
 		}
 
 		/// <summary>
+		/// Opens another workspace's cache for <see cref="GetCandidatesForDigest"/> and <see cref="TryGetEntry"/> only, without
+		/// reading its records: a version 3 file is searched in place, and only its path index (12 bytes an entry) is read. The file stays open (with
+		/// FileShare.Delete, so its owner can still replace it; this one then goes on reading the version it opened) until
+		/// <see cref="Close"/>, or until the handle is finalized. A version 1 or 2, missing or unreadable file is loaded whole instead, as <see cref="Load"/>
+		/// would. A cache opened this way can't be updated or saved.
+		/// </summary>
+		public static FileHashCache OpenForLookup(DirectoryReference rootDir)
+		{
+			FileReference file = GetFileReference(rootDir);
+			SafeFileHandle? handle = null;
+			try
+			{
+				handle = System.IO.File.OpenHandle(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+				Span<byte> header = stackalloc byte[HeaderSize];
+				long fileLength = RandomAccess.GetLength(handle);
+				if (fileLength >= HeaderSize && TryReadExactly(handle, header, 0) && BinaryPrimitives.ReadInt32LittleEndian(header) == SignatureV3)
+				{
+					int count = BinaryPrimitives.ReadInt32LittleEndian(header.Slice(4));
+					long pathsLength = BinaryPrimitives.ReadInt64LittleEndian(header.Slice(8));
+					// Searched in place only when complete; anything shorter is loaded, which keeps what it can
+					if (count >= 0 && pathsLength >= 0 && HeaderSize + pathsLength + (long)count * (RecordSize + PathIndexEntrySize) == fileLength)
+					{
+						FileHashCache cache = new FileHashCache(rootDir, file);
+						cache._isLookupOnly = true;
+						cache._lookupHandle = handle;
+						cache._lookupCount = count;
+						cache._lookupPathsOffset = HeaderSize;
+						cache._lookupPathsLength = pathsLength;
+						cache._lookupRecordsOffset = HeaderSize + pathsLength;
+						cache.ReadPathIndex(HeaderSize + pathsLength + (long)count * RecordSize);
+						handle = null;
+						return cache;
+					}
+				}
+			}
+			catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+			{
+			}
+			finally
+			{
+				handle?.Dispose();
+			}
+			return Load(rootDir);
+		}
+
+		/// <summary>
+		/// Reads the path index of a cache opened for lookup into memory. An index that can't be read leaves the cache
+		/// finding nothing by path, which only costs the lookups a match would have saved.
+		/// </summary>
+		void ReadPathIndex(long offset)
+		{
+			byte[] index = new byte[(long)_lookupCount * PathIndexEntrySize];
+			if (_lookupHandle == null || !TryReadExactly(_lookupHandle, index, offset))
+			{
+				return;
+			}
+			ulong[] hashes = new ulong[_lookupCount];
+			int[] records = new int[_lookupCount];
+			for (int idx = 0; idx < _lookupCount; idx++)
+			{
+				hashes[idx] = BinaryPrimitives.ReadUInt64LittleEndian(index.AsSpan(idx * PathIndexEntrySize));
+				records[idx] = BinaryPrimitives.ReadInt32LittleEndian(index.AsSpan((idx * PathIndexEntrySize) + 8));
+			}
+			_lookupPathHashes = hashes;
+			_lookupPathRecords = records;
+		}
+
+		/// <summary>
+		/// Reads the whole of a buffer from a file at an offset, however many reads that takes
+		/// </summary>
+		/// <returns>False if the file ends first</returns>
+		static bool TryReadExactly(SafeFileHandle handle, Span<byte> buffer, long offset)
+		{
+			while (buffer.Length > 0)
+			{
+				int read = RandomAccess.Read(handle, buffer, offset);
+				if (read <= 0)
+				{
+					return false;
+				}
+				buffer = buffer.Slice(read);
+				offset += read;
+			}
+			return true;
+		}
+
+		/// <summary>
+		/// Hashes a workspace-relative path for the path index: FNV-1a over its characters, upper-cased where
+		/// <see cref="PathComparer"/> ignores case, so that paths it calls equal hash the same
+		/// </summary>
+		internal static ulong HashPath(string relativePath)
+		{
+			bool ignoreCase = !ReferenceEquals(PathComparer, StringComparer.Ordinal);
+			if (ignoreCase && !Ascii.IsValid(relativePath))
+			{
+				// Upper-cased as a whole, since ignoring case pairs up characters outside the BMP, which one char at a time doesn't
+				relativePath = relativePath.ToUpperInvariant();
+			}
+			ulong hash = 14695981039346656037UL;
+			foreach (char character in relativePath)
+			{
+				hash ^= ignoreCase ? Char.ToUpperInvariant(character) : character;
+				hash *= 1099511628211UL;
+			}
+			return hash;
+		}
+
+		/// <summary>
+		/// The entry for a path in a cache opened for lookup: a binary search of the path index, then a read of each
+		/// record with that hash and its path, to tell the path apart from another with the same hash
+		/// </summary>
+		FileHashCacheEntry? LookUpPath(string relativePath)
+		{
+			ulong hash = HashPath(relativePath);
+			int idx = Array.BinarySearch(_lookupPathHashes, hash);
+			if (idx < 0)
+			{
+				return null;
+			}
+			while (idx > 0 && _lookupPathHashes[idx - 1] == hash)
+			{
+				idx--;
+			}
+
+			// No lock: the handle is read once, and a read on it after Close throws ObjectDisposedException (caught below), so
+			// lookups from every batch worker run at once
+			SafeFileHandle? handle = Volatile.Read(ref _lookupHandle);
+			if (handle == null || handle.IsClosed)
+			{
+				return null;
+			}
+
+			byte[] record = new byte[RecordSize];
+			try
+			{
+				for (; idx < _lookupPathHashes.Length && _lookupPathHashes[idx] == hash; idx++)
+				{
+					int recordIdx = _lookupPathRecords[idx];
+					if (recordIdx < 0 || recordIdx >= _lookupCount || !TryReadExactly(handle, record, _lookupRecordsOffset + (long)recordIdx * RecordSize))
+					{
+						continue;
+					}
+					long pathOffset = BinaryPrimitives.ReadInt64LittleEndian(record.AsSpan(32));
+					int pathLength = BinaryPrimitives.ReadInt32LittleEndian(record.AsSpan(40));
+					// Within the path block, written so that it can't overflow
+					if (pathOffset < 0 || pathLength <= 0 || pathLength > _lookupPathsLength || pathOffset > _lookupPathsLength - pathLength)
+					{
+						continue;
+					}
+					byte[] path = new byte[pathLength];
+					if (!TryReadExactly(handle, path, _lookupPathsOffset + pathOffset))
+					{
+						continue;
+					}
+					FileHashCacheEntry? entry = MakeEntry(record, path);
+					if (entry != null && PathComparer.Equals(entry.RelativePath, relativePath))
+					{
+						return entry;
+					}
+				}
+			}
+			catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or ObjectDisposedException)
+			{
+			}
+			return null;
+		}
+
+		/// <summary>
+		/// Whether this cache was opened with <see cref="OpenForLookup"/> and is searched in place
+		/// </summary>
+		public bool IsLookupOnly => _isLookupOnly;
+
+		/// <summary>
+		/// Closes a cache opened for lookup, after which it finds nothing. Does nothing for a loaded cache, and is safe to
+		/// call more than once.
+		/// </summary>
+		public void Close()
+		{
+			// Lookups take the handle without a lock, and a read on a handle closed meanwhile throws ObjectDisposedException, which
+			// they treat as finding nothing
+			Interlocked.Exchange(ref _lookupHandle, null)?.Dispose();
+		}
+
+		/// <summary>
 		/// Loads the cache for a workspace. A missing or corrupt cache file is treated as empty;
 		/// it will be rebuilt as the workspace syncs.
 		/// </summary>
@@ -186,13 +404,17 @@ namespace UnrealGameSync
 					using FileStream stream = FileReference.Open(cache.File, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
 					using BinaryReader reader = new BinaryReader(stream, Encoding.UTF8, true);
 					int signature = reader.ReadInt32();
-					if (signature == Signature || signature == SignatureV1)
+					if (signature == SignatureV1 || signature == SignatureV2)
 					{
 						int count = reader.ReadInt32();
 						for (int idx = 0; idx < count; idx++)
 						{
-							cache.AddInternal(new FileHashCacheEntry(reader, signature == Signature));
+							cache.AddInternal(new FileHashCacheEntry(reader, signature == SignatureV2));
 						}
+					}
+					else if (signature == SignatureV3)
+					{
+						cache.LoadVersion3(stream);
 					}
 				}
 				catch (IOException)
@@ -231,6 +453,194 @@ namespace UnrealGameSync
 			AddToDigestIndex(entry);
 		}
 
+		/// <summary>
+		/// Reads a whole version 3 file (positioned just past its signature) into the in-memory indexes. Records read
+		/// before any damage are kept, as for version 1. The path index isn't needed for that.
+		/// </summary>
+		void LoadVersion3(FileStream stream)
+		{
+			Span<byte> header = stackalloc byte[HeaderSize - 4];
+			stream.ReadExactly(header);
+			int count = BinaryPrimitives.ReadInt32LittleEndian(header);
+			long pathsLength = BinaryPrimitives.ReadInt64LittleEndian(header.Slice(4));
+			if (count < 0 || pathsLength < 0 || pathsLength > stream.Length - HeaderSize)
+			{
+				return;
+			}
+
+			// Whole records only: a file cut short keeps every record before the cut
+			long recordsOffset = HeaderSize + pathsLength;
+			long available = Math.Min((long)count, (stream.Length - recordsOffset) / RecordSize);
+
+			// The records and the paths are both read a block at a time, so that a large cache (a gigabyte of paths and half
+			// that of records) isn't read into two arrays first, and a path block over 2 GB still loads. The paths are written in
+			// the records' order, so the path block is read through once. Both are read at their offsets, and the stream isn't
+			// read from again, since reads on its handle move the position it keeps.
+			SafeFileHandle handle = stream.SafeFileHandle;
+			PathBlockReader paths = new PathBlockReader(handle, HeaderSize, pathsLength);
+			byte[] records = new byte[(int)Math.Min(available, RecordsPerRead) * RecordSize];
+			for (long first = 0; first < available; first += RecordsPerRead)
+			{
+				int numRecords = (int)Math.Min(available - first, RecordsPerRead);
+				if (!TryReadExactly(handle, records.AsSpan(0, numRecords * RecordSize), recordsOffset + (first * RecordSize)))
+				{
+					return;
+				}
+				for (int idx = 0; idx < numRecords; idx++)
+				{
+					FileHashCacheEntry? entry = ReadRecord(records.AsSpan(idx * RecordSize, RecordSize), paths);
+					if (entry != null)
+					{
+						AddInternal(entry);
+					}
+				}
+			}
+		}
+
+		const int RecordsPerRead = 16384;
+
+		/// <summary>
+		/// Reads paths from a version 3 file's path block through a buffer that moves forward as they're asked for
+		/// </summary>
+		sealed class PathBlockReader
+		{
+			readonly SafeFileHandle _handle;
+			readonly long _blockOffset;
+			readonly long _blockLength;
+			byte[] _buffer = new byte[1024 * 1024];
+			long _bufferStart;
+			int _bufferLength;
+
+			public PathBlockReader(SafeFileHandle handle, long blockOffset, long blockLength)
+			{
+				_handle = handle;
+				_blockOffset = blockOffset;
+				_blockLength = blockLength;
+			}
+
+			public long BlockLength => _blockLength;
+
+			/// <summary>
+			/// The bytes of a path, by its offset in the block, which the caller has checked lies within it
+			/// </summary>
+			public ReadOnlySpan<byte> Get(long offset, int length)
+			{
+				if (offset < _bufferStart || offset - _bufferStart > _bufferLength - length)
+				{
+					if (length > _buffer.Length)
+					{
+						_buffer = new byte[length];
+					}
+					int fill = (int)Math.Min(_buffer.Length, _blockLength - offset);
+					if (!TryReadExactly(_handle, _buffer.AsSpan(0, fill), _blockOffset + offset))
+					{
+						throw new EndOfStreamException();
+					}
+					_bufferStart = offset;
+					_bufferLength = fill;
+				}
+				return _buffer.AsSpan((int)(offset - _bufferStart), length);
+			}
+		}
+
+		static FileHashCacheEntry? ReadRecord(ReadOnlySpan<byte> record, PathBlockReader paths)
+		{
+			long pathOffset = BinaryPrimitives.ReadInt64LittleEndian(record.Slice(32));
+			int pathLength = BinaryPrimitives.ReadInt32LittleEndian(record.Slice(40));
+			// Within the path block, written so that it can't overflow
+			if (pathOffset < 0 || pathLength <= 0 || pathLength > paths.BlockLength || pathOffset > paths.BlockLength - pathLength)
+			{
+				return null;
+			}
+			return MakeEntry(record, paths.Get(pathOffset, pathLength));
+		}
+
+		static FileHashCacheEntry? MakeEntry(ReadOnlySpan<byte> record, ReadOnlySpan<byte> pathBytes)
+		{
+			long ticks = BinaryPrimitives.ReadInt64LittleEndian(record.Slice(24));
+			if (ticks < DateTime.MinValue.Ticks || ticks > DateTime.MaxValue.Ticks)
+			{
+				return null;
+			}
+			Md5Hash digest = new Md5Hash(record.Slice(0, Md5Hash.NumBytes).ToArray());
+			long length = BinaryPrimitives.ReadInt64LittleEndian(record.Slice(16));
+			int revision = BinaryPrimitives.ReadInt32LittleEndian(record.Slice(44));
+			ulong depotFileHash = BinaryPrimitives.ReadUInt64LittleEndian(record.Slice(48));
+			int typeModifiers = BinaryPrimitives.ReadInt32LittleEndian(record.Slice(56));
+			return new FileHashCacheEntry(Encoding.UTF8.GetString(pathBytes), digest, revision, length, new DateTime(ticks, DateTimeKind.Utc), depotFileHash, typeModifiers);
+		}
+
+		/// <summary>
+		/// The entries with this digest in a cache opened for lookup: a binary search of the records, which are sorted by
+		/// digest, then a read of each match's path. A record that can't be read is skipped, like a corrupt entry anywhere
+		/// else in this cache.
+		/// </summary>
+		List<FileHashCacheEntry> LookUp(Md5Hash digest)
+		{
+			List<FileHashCacheEntry> matches = new List<FileHashCacheEntry>();
+			// No lock: the handle is read once, and a read on it after Close throws ObjectDisposedException (caught below), so
+			// lookups from every batch worker run at once
+			SafeFileHandle? handle = Volatile.Read(ref _lookupHandle);
+			if (handle == null || handle.IsClosed)
+			{
+				return matches;
+			}
+
+			ReadOnlySpan<byte> wanted = digest.Span;
+			byte[] record = new byte[RecordSize];
+			try
+			{
+				// Lower bound: the first record whose digest isn't less than the one wanted
+				int low = 0;
+				int high = _lookupCount;
+				while (low < high)
+				{
+					int mid = low + ((high - low) / 2);
+					if (!TryReadExactly(handle, record, _lookupRecordsOffset + (long)mid * RecordSize))
+					{
+						return matches;
+					}
+					if (record.AsSpan(0, Md5Hash.NumBytes).SequenceCompareTo(wanted) < 0)
+					{
+						low = mid + 1;
+					}
+					else
+					{
+						high = mid;
+					}
+				}
+
+				for (int idx = low; idx < _lookupCount; idx++)
+				{
+					if (!TryReadExactly(handle, record, _lookupRecordsOffset + (long)idx * RecordSize) || !record.AsSpan(0, Md5Hash.NumBytes).SequenceEqual(wanted))
+					{
+						break;
+					}
+					long pathOffset = BinaryPrimitives.ReadInt64LittleEndian(record.AsSpan(32));
+					int pathLength = BinaryPrimitives.ReadInt32LittleEndian(record.AsSpan(40));
+					// Within the path block, written so that it can't overflow
+					if (pathOffset < 0 || pathLength <= 0 || pathLength > _lookupPathsLength || pathOffset > _lookupPathsLength - pathLength)
+					{
+						continue;
+					}
+					byte[] path = new byte[pathLength];
+					if (!TryReadExactly(handle, path, _lookupPathsOffset + pathOffset))
+					{
+						continue;
+					}
+					FileHashCacheEntry? entry = MakeEntry(record, path);
+					if (entry != null)
+					{
+						matches.Add(entry);
+					}
+				}
+			}
+			catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or ObjectDisposedException)
+			{
+			}
+			return matches;
+		}
+
 		void AddToDigestIndex(FileHashCacheEntry entry)
 		{
 			if (!_entriesByDigest.TryGetValue(entry.Digest, out List<FileHashCacheEntry>? list))
@@ -262,6 +672,7 @@ namespace UnrealGameSync
 		/// </summary>
 		public void Update(string relativePath, Md5Hash digest, int revision, long length, DateTime lastWriteTimeUtc, ulong depotFileHash = 0, int typeModifiers = -1)
 		{
+			ThrowIfLookupOnly();
 			if (_entriesByPath.TryGetValue(relativePath, out FileHashCacheEntry? existing))
 			{
 				RemoveFromDigestIndex(existing);
@@ -280,6 +691,10 @@ namespace UnrealGameSync
 		/// <returns>The entry, or null if there is none</returns>
 		public FileHashCacheEntry? TryGetEntry(string relativePath)
 		{
+			if (_isLookupOnly)
+			{
+				return LookUpPath(relativePath);
+			}
 			_entriesByPath.TryGetValue(relativePath, out FileHashCacheEntry? entry);
 			return entry;
 		}
@@ -304,7 +719,16 @@ namespace UnrealGameSync
 		/// </summary>
 		public IEnumerable<(FileReference Path, long Length)> GetCandidatesForDigest(Md5Hash digest)
 		{
-			if (_entriesByDigest.TryGetValue(digest, out List<FileHashCacheEntry>? list))
+			List<FileHashCacheEntry>? list;
+			if (_isLookupOnly)
+			{
+				list = LookUp(digest);
+			}
+			else if (!_entriesByDigest.TryGetValue(digest, out list))
+			{
+				list = null;
+			}
+			if (list != null)
 			{
 				foreach (FileHashCacheEntry entry in list)
 				{
@@ -361,6 +785,7 @@ namespace UnrealGameSync
 		/// </summary>
 		public int PruneMissingOrChanged(int threads, Func<FileHashCacheEntry, bool>? mayBeLonger)
 		{
+			ThrowIfLookupOnly();
 			FileHashCacheEntry[] entries = _entriesByPath.Values.ToArray();
 			if (entries.Length == 0)
 			{
@@ -421,6 +846,7 @@ namespace UnrealGameSync
 		/// </summary>
 		public void Save()
 		{
+			ThrowIfLookupOnly();
 			if (!_dirty)
 			{
 				return;
@@ -437,15 +863,17 @@ namespace UnrealGameSync
 
 				using (FileStream stream = FileReference.Open(tempFile, FileMode.Create, FileAccess.Write))
 				{
-					using BinaryWriter writer = new BinaryWriter(stream, Encoding.UTF8, true);
-					writer.Write(Signature);
-					writer.Write(_entriesByPath.Count);
-					foreach (FileHashCacheEntry entry in _entriesByPath.Values)
-					{
-						entry.Write(writer);
-					}
+					WriteVersion3(stream);
 				}
-				FileReference.Move(tempFile, File, overwrite: true);
+
+				// Siblings keep this file open while they search it (see OpenForLookup), and a plain
+				// replace (MoveFileEx) fails on a file another process has open, even with delete
+				// sharing. A POSIX-semantics rename replaces it anyway: the name moves to the new file,
+				// and a sibling's open handle goes on reading the old one until it closes it.
+				if (NativeFileOps.TryReplaceIgnoringReadOnly(tempFile, File) != NativeFileOps.Result.Succeeded)
+				{
+					FileReference.Move(tempFile, File, overwrite: true);
+				}
 			}
 			catch (IOException)
 			{
@@ -461,6 +889,88 @@ namespace UnrealGameSync
 			}
 
 			_dirty = false;
+		}
+
+		void ThrowIfLookupOnly()
+		{
+			if (_isLookupOnly)
+			{
+				throw new InvalidOperationException("A cache opened for lookup can't be changed");
+			}
+		}
+
+		/// <summary>
+		/// Writes the version 3 file: the paths, the records sorted by digest (then path, so the output is stable), then the
+		/// path index
+		/// </summary>
+		void WriteVersion3(Stream stream)
+		{
+			List<FileHashCacheEntry> entries = _entriesByPath.Values.ToList();
+			entries.Sort((a, b) =>
+			{
+				int compare = a.Digest.Span.SequenceCompareTo(b.Digest.Span);
+				return (compare != 0) ? compare : String.CompareOrdinal(a.RelativePath, b.RelativePath);
+			});
+
+			// Two passes, so that only the sorted entries and the path index are held in memory: every record gives its path's offset,
+			// so the size of each path comes first, then everything is written straight to the stream. A large workspace's paths
+			// come to around a gigabyte, too much to build up in memory at the end of a sync.
+			int[] pathLengths = new int[entries.Count];
+			ulong[] pathHashes = new ulong[entries.Count];
+			int[] pathRecords = new int[entries.Count];
+			long pathsLength = 0;
+			int maxPathLength = 0;
+			for (int idx = 0; idx < entries.Count; idx++)
+			{
+				string relativePath = entries[idx].RelativePath;
+				pathLengths[idx] = Encoding.UTF8.GetByteCount(relativePath);
+				pathsLength += pathLengths[idx];
+				maxPathLength = Math.Max(maxPathLength, pathLengths[idx]);
+				pathHashes[idx] = HashPath(relativePath);
+				pathRecords[idx] = idx;
+			}
+			Array.Sort(pathHashes, pathRecords);
+
+			using BufferedStream output = new BufferedStream(stream, 1024 * 1024);
+
+			Span<byte> header = stackalloc byte[HeaderSize];
+			BinaryPrimitives.WriteInt32LittleEndian(header, SignatureV3);
+			BinaryPrimitives.WriteInt32LittleEndian(header.Slice(4), entries.Count);
+			BinaryPrimitives.WriteInt64LittleEndian(header.Slice(8), pathsLength);
+			output.Write(header);
+
+			byte[] pathBytes = new byte[Math.Max(maxPathLength, 1)];
+			foreach (FileHashCacheEntry entry in entries)
+			{
+				int length = Encoding.UTF8.GetBytes(entry.RelativePath, pathBytes);
+				output.Write(pathBytes, 0, length);
+			}
+
+			// Every field is written for each record, but the last 4 bytes are spare and stay zero
+			byte[] record = new byte[RecordSize];
+			long pathOffset = 0;
+			for (int idx = 0; idx < entries.Count; idx++)
+			{
+				FileHashCacheEntry entry = entries[idx];
+				entry.Digest.Span.CopyTo(record);
+				BinaryPrimitives.WriteInt64LittleEndian(record.AsSpan(16), entry.Length);
+				BinaryPrimitives.WriteInt64LittleEndian(record.AsSpan(24), entry.LastWriteTimeUtc.Ticks);
+				BinaryPrimitives.WriteInt64LittleEndian(record.AsSpan(32), pathOffset);
+				BinaryPrimitives.WriteInt32LittleEndian(record.AsSpan(40), pathLengths[idx]);
+				BinaryPrimitives.WriteInt32LittleEndian(record.AsSpan(44), entry.Revision);
+				BinaryPrimitives.WriteUInt64LittleEndian(record.AsSpan(48), entry.DepotFileHash);
+				BinaryPrimitives.WriteInt32LittleEndian(record.AsSpan(56), entry.TypeModifiers);
+				output.Write(record);
+				pathOffset += pathLengths[idx];
+			}
+
+			byte[] indexEntry = new byte[PathIndexEntrySize];
+			for (int idx = 0; idx < entries.Count; idx++)
+			{
+				BinaryPrimitives.WriteUInt64LittleEndian(indexEntry, pathHashes[idx]);
+				BinaryPrimitives.WriteInt32LittleEndian(indexEntry.AsSpan(8), pathRecords[idx]);
+				output.Write(indexEntry);
+			}
 		}
 	}
 }

@@ -1855,6 +1855,10 @@ namespace UnrealGameSync
 								using (TelemetryStopwatch filterStopwatch = new TelemetryStopwatch("Workspace_Sync_FilteringFiles", project.TelemetryProjectIdentifier))
 								using (PerfTraceScope traceEnumerate = PerfTrace.Phase("enumerate"))
 								{
+									// The sibling caches are only searched while the files to sync are worked out, so they are closed when this
+									// ends, however it ends: while this workspace has one open, the sibling may not be able to save its own (see
+									// FileHashCache.Save)
+									using IDisposable? closeSiblingCaches = crossBranchSession?.CloseWhenDone();
 									filterStopwatch.AddData(new { MachineName = System.Net.Dns.GetHostName(), DomainName = Environment.UserDomainName, ServerAndPort = perforce.Settings.ServerAndPort, ClientName = perforce.Settings.ClientName, UserName = perforce.Settings.UserName });
 
 									// Track the total new bytes that will be required on disk when syncing. Add an extra 100MB for padding.

@@ -141,15 +141,17 @@ namespace UnrealGameSync
 		}
 
 		/// <summary>
-		/// Loads the persisted FileHashCache for each candidate sibling root (read-only; a
-		/// sibling's cache is only ever written by its own workspace).
+		/// Opens the persisted FileHashCache of each candidate sibling root for lookup (read-only; a
+		/// sibling's cache is only ever written by its own workspace). A version 3 cache is searched
+		/// in place rather than loaded (see <see cref="FileHashCache.OpenForLookup"/>); the caller
+		/// closes them when it's done with them.
 		/// </summary>
 		public static List<FileHashCache> LoadSiblingCaches(IReadOnlyList<DirectoryReference> siblingRoots)
 		{
 			List<FileHashCache> caches = new List<FileHashCache>(siblingRoots.Count);
 			foreach (DirectoryReference root in siblingRoots)
 			{
-				caches.Add(FileHashCache.Load(root));
+				caches.Add(FileHashCache.OpenForLookup(root));
 			}
 			return caches;
 		}
@@ -2335,6 +2337,27 @@ namespace UnrealGameSync
 		/// sibling copy was found), so this workspace can serve as a source for its siblings later.
 		/// </summary>
 		public void SaveLocalCache() => _localCache.Save();
+
+		/// <summary>
+		/// Closes the sibling caches this session searched. Safe to call more than once.
+		/// </summary>
+		public void Close()
+		{
+			foreach (FileHashCache cache in _siblingCaches)
+			{
+				cache.Close();
+			}
+		}
+
+		/// <summary>
+		/// Returns an object that closes the sibling caches (see <see cref="Close"/>) when disposed
+		/// </summary>
+		public IDisposable CloseWhenDone() => new SiblingCloser(this);
+
+		sealed class SiblingCloser(CrossBranchSyncSession session) : IDisposable
+		{
+			public void Dispose() => session.Close();
+		}
 	}
 
 	/// <summary>
