@@ -40,7 +40,8 @@ public:
 	* @param ThreadFunction The function that will be executed by the newly created thread
 	* @param StackSize The size of the stack to create. 0 means use the current thread's stack size
 	* @param ThreadPriority Tells the thread whether it needs to adjust its priority or not. Defaults to normal priority
-	* @param ThreadAffinity Tells the thread whether it needs to adjust its affinity or not. Defaults to no affinity
+	* @param ThreadAffinity Tells the thread whether it needs to adjust its affinity or not. Defaults to no affinity,
+	*        which does not bind the thread to a processor group either. See FThreadAffinity.
 	* @param IsForkable Tells the thread whether it can be forked. Defaults to NonForkable
 	*/
 	CORE_API FThread(

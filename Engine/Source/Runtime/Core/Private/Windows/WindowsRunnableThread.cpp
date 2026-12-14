@@ -134,12 +134,41 @@ bool FRunnableThreadWin::SetThreadAffinity(const FThreadAffinity& Affinity)
 
 	const FProcessorGroupDesc& ProcessorGroups = FPlatformMisc::GetProcessorGroupDesc();
 	int32 CpuGroupCount = ProcessorGroups.NumProcessorGroups;
-	check(Affinity.ProcessorGroup < CpuGroupCount);
 
 	GROUP_AFFINITY GroupAffinity = {};
 	GROUP_AFFINITY PreviousGroupAffinity = {};
-	GroupAffinity.Mask = Affinity.ThreadAffinityMask & ProcessorGroups.ThreadAffinities[Affinity.ProcessorGroup];
-	GroupAffinity.Group = Affinity.ProcessorGroup;
+	GroupAffinity.Mask = Affinity.ThreadAffinityMask;
+	if (Affinity.ProcessorGroup == FThreadAffinity::AnyProcessorGroup)
+	{
+		// Any group affinity confines the thread to one group, even on a version of Windows that lets a thread
+		// run in every group by default. A thread with nothing to restrict must not be given one.
+		if (Affinity.ThreadAffinityMask == FPlatformAffinity::GetNoAffinityMask())
+		{
+			ThreadAffinityMask = Affinity.ThreadAffinityMask;
+			return false;
+		}
+
+		// A mask is relative to one group, and with none requested that is the group that the thread is in.
+		if (GetThreadGroupAffinity(Thread, &PreviousGroupAffinity) == 0)
+		{
+			DWORD LastError = GetLastError();
+			UE_LOGF(LogThreadingWindows, Warning, "Runnable thread %ls call to GetThreadGroupAffinity failed with: 0x%x", *ThreadName, LastError);
+			return false;
+		}
+		GroupAffinity.Group = PreviousGroupAffinity.Group;
+
+		// The thread can be in a group beyond the ones that FProcessorGroupDesc has room to describe.
+		if (GroupAffinity.Group < CpuGroupCount)
+		{
+			GroupAffinity.Mask &= ProcessorGroups.ThreadAffinities[GroupAffinity.Group];
+		}
+	}
+	else
+	{
+		check(Affinity.ProcessorGroup < CpuGroupCount);
+		GroupAffinity.Group = Affinity.ProcessorGroup;
+		GroupAffinity.Mask &= ProcessorGroups.ThreadAffinities[GroupAffinity.Group];
+	}
 	if (SetThreadGroupAffinity(Thread, &GroupAffinity, &PreviousGroupAffinity) == 0)
 	{
 		DWORD LastError = GetLastError();

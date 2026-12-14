@@ -4,6 +4,7 @@
 #pragma once
 
 #include "CoreTypes.h"
+#include "Math/NumericLimits.h"
 
 #include COMPILED_PLATFORM_HEADER(PlatformAffinity.h) // IWYU pragma: export
 
@@ -24,6 +25,24 @@ public:
 
 struct FThreadAffinity
 {
+	/** Value of ProcessorGroup for a thread that is not bound to a processor group. */
+	static constexpr uint16 AnyProcessorGroup = MAX_uint16;
+
+	/**
+	 * Logical processors that the thread can run on, as a mask relative to its processor group.
+	 * A mask therefore confines the thread to one group. Only the no-affinity mask leaves it unrestricted.
+	 */
 	uint64 ThreadAffinityMask = FPlatformAffinity::GetNoAffinityMask();
-	uint16 ProcessorGroup = 0;
+
+	/**
+	 * Index of the processor group to bind the thread to, which only means anything on a platform that has
+	 * processor groups, such as Windows on a machine with more than 64 logical processors.
+	 *
+	 * AnyProcessorGroup leaves the choice of group to the OS, and the mask applies to the group that the
+	 * thread is in. A thread that is in any group with no mask can run in every group if the OS allows
+	 * a thread to span groups, and stays within the group that the OS placed it in otherwise.
+	 *
+	 * An index binds the thread to that group even with no mask.
+	 */
+	uint16 ProcessorGroup = AnyProcessorGroup;
 };

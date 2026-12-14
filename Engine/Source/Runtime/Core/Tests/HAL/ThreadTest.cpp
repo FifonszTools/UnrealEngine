@@ -17,6 +17,16 @@
 #include "Containers/Queue.h"
 #include "Containers/StringConv.h"
 
+#if PLATFORM_WINDOWS
+#include "Containers/Array.h"
+#include "HAL/PlatformAffinity.h"
+#include "HAL/PlatformMisc.h"
+#include "HAL/PlatformTime.h"
+#include "Math/UnrealMathUtility.h"
+#include "Windows/WindowsHWrapper.h"
+#include <atomic>
+#endif
+
 namespace
 {
 	void TestIsJoinableAfterCreation()
@@ -270,5 +280,83 @@ TEST_CASE_NAMED(FThreadTest, "System::Core::HAL::Thread", "[ApplicationContextMa
 	TestTypicalUseCase();
 	TestThreadSingleton();
 }
+
+#if PLATFORM_WINDOWS
+
+TEST_CASE_NAMED(FThreadProcessorGroupTest, "System::Core::HAL::Thread::ProcessorGroup", "[ApplicationContextMask][EngineFilter]")
+{
+	// A thread can only run in more than one processor group from Windows 11 and Windows Server 2022.
+	const FProcessorGroupDesc& ProcessorGroups = FPlatformMisc::GetProcessorGroupDesc();
+	if (!FPlatformProcess::SupportsMultithreading() || FPlatformProcess::IsProcessAffinitySet() ||
+		ProcessorGroups.NumProcessorGroups < 2 || !FPlatformMisc::VerifyWindowsVersion(10, 0, 20348))
+	{
+		return;
+	}
+
+	struct FProcessorsSeen
+	{
+		std::atomic<uint32> Groups = 0;
+		std::atomic<uint64> Processors = 0;
+	};
+
+	// Keeps every thread busy for long enough that the OS spreads the threads over the processors that they can run on.
+	const auto RunThreads = [](int32 ThreadCount, FThreadAffinity Affinity, FProcessorsSeen& Seen)
+	{
+		// FThread applies the processor group from the creating thread, which can be after the new thread starts.
+		std::atomic<bool> bStart = false;
+		TArray<FThread> Threads;
+		Threads.Reserve(ThreadCount);
+		for (int32 ThreadIndex = 0; ThreadIndex < ThreadCount; ++ThreadIndex)
+		{
+			Threads.Emplace(TEXT("Test.Thread.ProcessorGroup"), [&Seen, &bStart]
+			{
+				while (!bStart.load(std::memory_order_relaxed))
+				{
+					FPlatformProcess::Yield();
+				}
+				const double EndTime = FPlatformTime::Seconds() + 0.25;
+				do
+				{
+					PROCESSOR_NUMBER Processor;
+					GetCurrentProcessorNumberEx(&Processor);
+					Seen.Groups.fetch_or(uint32(1) << Processor.Group, std::memory_order_relaxed);
+					Seen.Processors.fetch_or(uint64(1) << Processor.Number, std::memory_order_relaxed);
+				}
+				while (FPlatformTime::Seconds() < EndTime);
+			}, 0, TPri_Normal, Affinity);
+		}
+		bStart.store(true, std::memory_order_relaxed);
+		for (FThread& Thread : Threads)
+		{
+			Thread.Join();
+		}
+	};
+
+	SECTION("Default")
+	{
+		FProcessorsSeen Seen;
+		RunThreads(FPlatformMisc::NumberOfCoresIncludingHyperthreads(), FThreadAffinity(), Seen);
+		CHECK(FMath::CountBits(Seen.Groups.load()) > 1);
+	}
+
+	SECTION("Group")
+	{
+		const uint16 ProcessorGroup = ProcessorGroups.NumProcessorGroups - 1;
+		FProcessorsSeen Seen;
+		RunThreads(4, FThreadAffinity{FPlatformAffinity::GetNoAffinityMask(), ProcessorGroup}, Seen);
+		CHECK(Seen.Groups.load() == uint32(1) << ProcessorGroup);
+	}
+
+	SECTION("Mask")
+	{
+		const uint64 Mask = 0b10;
+		FProcessorsSeen Seen;
+		RunThreads(4, FThreadAffinity{Mask}, Seen);
+		CHECK(FMath::CountBits(Seen.Groups.load()) == 1);
+		CHECK(Seen.Processors.load() == Mask);
+	}
+}
+
+#endif // PLATFORM_WINDOWS
 
 #endif //WITH_TESTS

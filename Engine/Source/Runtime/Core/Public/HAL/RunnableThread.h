@@ -59,10 +59,11 @@ public:
 	virtual void SetThreadPriority( EThreadPriority NewPriority ) = 0;
 
 	/**
-	* Changes the thread affinity of the currently running thread
+	* Changes the affinity of this thread, on platforms that implement it.
 	*
-	* @param ThreadAffinityMask The thread affinity to change to (can be 0 to keep previously set affinity mask)
-	* @param ProcessorGroup The thread group to change to
+	* An affinity with no mask and no processor group changes nothing. It does not remove an affinity that was set earlier.
+	*
+	* @param Affinity The mask and processor group to change to. See FThreadAffinity.
 	* @return returns true if the affinity changed, false if affinity did not change
 	*/
 	virtual bool SetThreadAffinity( const FThreadAffinity& Affinity ) { return false; };
