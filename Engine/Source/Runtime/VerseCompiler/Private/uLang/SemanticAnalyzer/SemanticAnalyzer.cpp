@@ -10757,7 +10757,9 @@ private:
             operator const void*() const
             {
                 // this conversion exists to allow TMap to look up keys of this type
-                return reinterpret_cast<const void*>((uintptr_t(RequiredPos) + 1) * (bSetter + 1));
+                // Each (position, setter) pair needs a distinct, non-null value: `(Pos + 1) * (bSetter + 1)` mapped
+                // getter position 1 and setter position 0 both to 2.
+                return reinterpret_cast<const void*>(((uintptr_t(RequiredPos) << 1) | uintptr_t(bSetter)) + 1);
             }
         };
 
