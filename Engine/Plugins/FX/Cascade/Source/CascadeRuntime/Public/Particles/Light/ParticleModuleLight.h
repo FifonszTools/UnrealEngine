@@ -11,6 +11,7 @@
 #include "Particles/Light/ParticleModuleLightBase.h"
 #include "ParticleModuleLight.generated.h"
 
+class FSceneInterface;
 class UParticleEmitter;
 class UParticleModuleTypeDataBase;
 class UPointLightComponent;
