@@ -1306,7 +1306,7 @@ bool FStaticMeshBuilder::Build(FStaticMeshRenderData& StaticMeshRenderData, cons
 	const FMeshSectionInfoMap BeforeBuildOriginalSectionInfoMap = StaticMesh->GetOriginalSectionInfoMap();
 
 	// Section info entries produced for generated/reduced LODs accumulate in working copies and
-	// are returned through FStaticMeshRenderData::BuildOutputs rather than written to the asset
+	// are returned through FStaticMeshBuildParameters::BuildOutputs rather than written to the asset
 	// mid-build: the LOD0 section material indices are derived data key inputs, so mutating the
 	// live maps here would make the key indeterminate between cache attempts. Later LODs must
 	// observe entries produced for earlier LODs, hence working copies rather than the immutable
@@ -1325,12 +1325,14 @@ bool FStaticMeshBuilder::Build(FStaticMeshRenderData& StaticMeshRenderData, cons
 		SlowTask.EnterProgressFrame( 1 );
 
 		Nanite::FResources& NaniteResources = *StaticMeshRenderData.GetNaniteResources();
+		// A caller that doesn't take the Nanite build output still needs one for the build to write into.
+		FStaticMeshNaniteBuildData DiscardedNaniteBuildData;
 		bool bBuildSuccess = BuildNanite(
 			NaniteBuildContext,
 			StaticMeshRenderData.LODResources[0],
 			MeshDescriptions[0],
 			*StaticMeshRenderData.NaniteData,
-			*StaticMeshRenderData.NaniteBuildData,
+			BuildParameters.NaniteBuildData ? *BuildParameters.NaniteBuildData : DiscardedNaniteBuildData,
 			RayTracingFallbackBuildContext);
 
 		if (bBuildSuccess)
@@ -1866,7 +1868,10 @@ bool FStaticMeshBuilder::Build(FStaticMeshRenderData& StaticMeshRenderData, cons
 
 	// Hand the accumulated asset-facing outputs to the caller; UE::StaticMesh::CacheRenderData
 	// commits them via UStaticMesh::ApplyBuildOutputs before serializing to the derived data cache.
-	StaticMeshRenderData.BuildOutputs = MakeUnique<FStaticMeshBuildOutputs>(MoveTemp(BuildOutputs));
+	if (BuildParameters.BuildOutputs)
+	{
+		*BuildParameters.BuildOutputs = MoveTemp(BuildOutputs);
+	}
 
 	return true;
 }

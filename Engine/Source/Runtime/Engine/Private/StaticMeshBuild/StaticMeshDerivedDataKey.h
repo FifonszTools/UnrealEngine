@@ -97,13 +97,14 @@ FString BuildStaticMeshLODDerivedDataKey(const FString& KeySuffix, int32 LODIdx)
  * UE::StaticMesh::CacheRenderData, which calls this first.
  *
  * @param RenderData The render data to fill, expected to be empty.
+ * @param BuildData The build data of the render data: receives its key, attempt count and estimated size.
  * @param TargetPlatform The platform to build the render data for.
  * @param Owner The static mesh the render data belongs to.
  * @param LODSettings The LOD settings of the platform, used to resolve the owner's LOD group.
  * @return true when the render data was cached and the caller should go on with the work that needs it; false when the
  *         owner is cooked, the build failed or was cancelled, or the engine is exiting or the owner is a Nanite landscape.
  */
-bool CacheRenderDataBuild(FStaticMeshRenderData& RenderData, const ITargetPlatform* TargetPlatform, UStaticMesh* Owner, const FStaticMeshLODSettings& LODSettings);
+bool CacheRenderDataBuild(FStaticMeshRenderData& RenderData, FStaticMeshRenderDataBuildData& BuildData, const ITargetPlatform* TargetPlatform, UStaticMesh* Owner, const FStaticMeshLODSettings& LODSettings);
 
 /** Shows a slow task dialog with the message and logs it, for the duration of a static mesh build or save. */
 class FStaticMeshStatusMessageContext : public FScopedSlowTask

@@ -48,6 +48,7 @@ class UPackage;
 struct FMeshDescription;
 struct FStaticMeshLODResources;
 class IStaticMeshComponent;
+struct FStaticMeshRenderDataBuildData;
 struct FStaticMeshSection;
 
 /*-----------------------------------------------------------------------------
@@ -2598,6 +2599,14 @@ struct FStaticMeshBuildParameters
 	UStaticMesh* StaticMesh;
 	const ITargetPlatform* TargetPlatform;
 	const FStaticMeshLODGroup& LODGroup;
+
+#if WITH_EDITOR
+	/** Receives the outputs that the build hands back to the mesh (UStaticMesh::ApplyBuildOutputs); null when the caller doesn't take them. */
+	FStaticMeshBuildOutputs* BuildOutputs = nullptr;
+
+	/** Receives the build output of the Nanite data: its cache state, size estimates and byte breakdown; null when the caller doesn't take it. */
+	class FStaticMeshNaniteBuildData* NaniteBuildData = nullptr;
+#endif
 };
 
 namespace UE::Private::StaticMesh
@@ -2614,14 +2623,16 @@ namespace UE::StaticMesh
 	 * Caches the render data of a static mesh for the target platform through the derived data cache, building it
 	 * when the cache has no usable entry, then starts the owner's distance field and mesh card builds for it.
 	 * RenderData is filled in place and is expected to be empty. Nothing is started when the caching is cancelled
-	 * or fails, or when the owner is a Nanite landscape.
+	 * or fails, or when the owner is a Nanite landscape. To cache the owner's running render data and keep its build
+	 * data on the owner, use FStaticMeshBuildEvents::CacheRunningRenderData instead.
 	 *
 	 * @param RenderData The render data to fill; it is either the owner's own render data or the render data of a cook platform.
+	 * @param BuildData The build data of RenderData: receives the key it was cached under, the attempt count and the estimated size.
 	 * @param TargetPlatform The platform to build the render data for.
 	 * @param Owner The static mesh the render data belongs to.
 	 * @param LODSettings The LOD settings of the platform, used to resolve the owner's LOD group.
 	 */
-	UE_API void CacheRenderData(FStaticMeshRenderData& RenderData, const ITargetPlatform* TargetPlatform, UStaticMesh* Owner, const FStaticMeshLODSettings& LODSettings);
+	UE_API void CacheRenderData(FStaticMeshRenderData& RenderData, FStaticMeshRenderDataBuildData& BuildData, const ITargetPlatform* TargetPlatform, UStaticMesh* Owner, const FStaticMeshLODSettings& LODSettings);
 #endif
 }
 

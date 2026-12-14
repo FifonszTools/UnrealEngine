@@ -26,6 +26,7 @@
 #include "MeshMergeModule.h"
 #include "ObjectTools.h"
 #include "StaticMeshAttributes.h"
+#include "StaticMeshBuild/StaticMeshBuildEvents.h"
 #include "StaticMeshResources.h"
 #include "ScopedTransaction.h"
 
@@ -660,7 +661,7 @@ void UDataprepSpawnActorsAtLocation::OnExecution_Implementation(const FDataprepC
 				StaticMeshComponent->SetStaticMesh(StaticMesh);
 				if (StaticMesh->GetRenderData())
 				{
-					StaticMeshComponent->StaticMeshDerivedDataKey = StaticMesh->GetRenderData()->DerivedDataKey;
+					StaticMeshComponent->StaticMeshDerivedDataKey = StaticMesh->GetPartial<FStaticMeshBuildEvents>().GetRenderDataDerivedDataKey();
 				}
 
 				// Init Component

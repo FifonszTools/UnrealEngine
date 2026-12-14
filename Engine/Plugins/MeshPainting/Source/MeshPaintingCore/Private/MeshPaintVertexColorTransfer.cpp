@@ -11,6 +11,7 @@
 #include "MeshPaintMeshQueries.h"
 #include "MeshPaintVertexColors.h"
 #include "StaticMeshAttributes.h"
+#include "StaticMeshBuild/StaticMeshBuildEvents.h"
 #include "StaticMeshComponentLODInfo.h"
 #include "StaticMeshResources.h"
 #include "UObject/Package.h"
@@ -342,7 +343,7 @@ namespace UE::MeshPaintingCore
 
 			/** Update cached paint data on static mesh component and update DDC key */
 			Component->CachePaintedDataIfNecessary();
-			Component->StaticMeshDerivedDataKey = Mesh->GetRenderData()->DerivedDataKey;
+			Component->StaticMeshDerivedDataKey = Mesh->GetPartial<FStaticMeshBuildEvents>().GetRenderDataDerivedDataKey();
 		}
 	}
 

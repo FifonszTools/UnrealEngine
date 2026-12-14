@@ -115,6 +115,7 @@
 #include "ObjectCacheContext.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "PrimitiveSceneProxyDesc.h"
+#include "StaticMeshBuild/StaticMeshBuildEvents.h"
 #include "StaticMeshCompiler.h"
 #include "StaticMeshResources.h"
 #include "UObject/Package.h"
@@ -1085,7 +1086,7 @@ namespace FPackedMeshStalenessTests
 				UPackedMesh* PackedMesh = BuildPackedMeshFrom({ Mesh });
 				ENTITY_TEST_NOT_NULL(TEXT("Packed mesh built"), PackedMesh);
 				const FPackedMeshSourceDigest BakedDigest = PackedMesh->Batches[0].SourceDigest;
-				const FString BakedDerivedDataKey = Mesh->GetRenderData()->DerivedDataKey;
+				const FString BakedDerivedDataKey = Mesh->GetPartial<FStaticMeshBuildEvents>().GetRenderDataDerivedDataKey();
 
 				// Re-deriving the same mesh under automation testing salts its DerivedDataKey without touching any authored data.
 				Mesh->BuildCacheAutomationTestGuid = FGuid::NewGuid();
@@ -1093,7 +1094,7 @@ namespace FPackedMeshStalenessTests
 
 				FPackedMeshSourceDigest LiveDigest;
 				ENTITY_TEST_TRUE(TEXT("The live digest can be computed"), UPackedMesh::ComputeSourceDigest(*Mesh, LiveDigest));
-				ENTITY_TEST_TRUE(TEXT("The derived data key actually changed"), Mesh->GetRenderData()->DerivedDataKey != BakedDerivedDataKey);
+				ENTITY_TEST_TRUE(TEXT("The derived data key actually changed"), Mesh->GetPartial<FStaticMeshBuildEvents>().GetRenderDataDerivedDataKey() != BakedDerivedDataKey);
 				ENTITY_TEST_TRUE(TEXT("Slot names are unchanged"), LiveDigest.SlotNames == BakedDigest.SlotNames);
 				ENTITY_TEST_TRUE(TEXT("Default materials are unchanged"), LiveDigest.DefaultMaterials == BakedDigest.DefaultMaterials);
 				ENTITY_TEST_TRUE(TEXT("Bounds are unchanged"), LiveDigest.MeshBounds.Equals(BakedDigest.MeshBounds, KINDA_SMALL_NUMBER));

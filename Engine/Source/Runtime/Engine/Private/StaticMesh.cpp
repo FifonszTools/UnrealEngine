@@ -1380,17 +1380,14 @@ FStaticMeshRenderData::FStaticMeshRenderData()
 	}
 
 	NaniteData = MakeUnique<FStaticMeshNaniteData>();
-#if WITH_EDITORONLY_DATA
-	NaniteBuildData = MakeUnique<FStaticMeshNaniteBuildData>();
-#endif
 }
 
 #if WITH_EDITOR
-void FStaticMeshRenderData::ResetNaniteData()
+void FStaticMeshRenderData::ResetNaniteData(FStaticMeshRenderDataBuildData& BuildData)
 {
 	// The build data first: destroying it waits for a pending load of the streaming pages, which writes into the
 	// resources of the old NaniteData.
-	NaniteBuildData = MakeUnique<FStaticMeshNaniteBuildData>();
+	BuildData.NaniteBuildData = MakeUnique<FStaticMeshNaniteBuildData>();
 	NaniteData = MakeUnique<FStaticMeshNaniteData>();
 }
 #endif
@@ -1806,12 +1803,6 @@ void FStaticMeshRenderData::Serialize(FArchive& Ar, UStaticMesh* Owner, bool bCo
 	bLODsShareStaticLighting = (bRenderDataFlags & LODsShareStaticLightingFlag) != 0;
 	NaniteData->bHasNaniteFallbackMesh = (bRenderDataFlags & HasNaniteFallbackMeshFlag) != 0;
 
-#if WITH_EDITORONLY_DATA
-	// store a copy of NaniteSettings.GenerateFallback in the Nanite build data
-	// to be used in HasNaniteFallbackMesh(...) since we don't have access to the owner's UStaticMesh at that point
-	NaniteBuildData->bForceGenerateNaniteFallbackMesh = Owner->GetNaniteSettings().GenerateFallback == ENaniteGenerateFallback::Enabled;
-#endif
-
 	if (Ar.IsLoading() && Ar.CustomVer(FRenderingObjectVersion::GUID) < FRenderingObjectVersion::TextureStreamingMeshUVChannelData)
 	{
 		float DummyFactor;
@@ -1942,7 +1933,16 @@ void FStaticMeshRenderData::InitResources(ERHIFeatureLevel::Type InFeatureLevel,
 
 	check(NaniteData.IsValid());
 #if WITH_EDITOR
-	Nanite::InitResources(NaniteData->Resources, Owner, NaniteBuildData->EditorData.DDCKey, NaniteBuildData->EditorData.DDCRawHash);
+	// The streaming pages may be in the derived data cache, under the key the build data of this render data keeps.
+	const FStaticMeshRenderDataBuildData* BuildData = Owner ? Owner->GetPartial<FStaticMeshBuildEvents>().FindBuildData(*this) : nullptr;
+	if (BuildData)
+	{
+		BuildData->InitNaniteResources(NaniteData->Resources, Owner);
+	}
+	else
+	{
+		Nanite::InitResources(NaniteData->Resources, Owner);
+	}
 #else
 	Nanite::InitResources(NaniteData->Resources, Owner);
 #endif
@@ -2098,9 +2098,9 @@ bool FStaticMeshRenderData::HasValidNaniteData() const
 	return NaniteData->HasValidNaniteData();
 }
 
-bool FStaticMeshRenderData::HasNaniteFallbackMesh(EShaderPlatform ShaderPlatform) const
+#if WITH_EDITOR
+bool FStaticMeshRenderData::HasNaniteFallbackMesh(EShaderPlatform ShaderPlatform, const FStaticMeshRenderDataBuildData* BuildData) const
 {
-#if WITH_EDITORONLY_DATA
 	checkf(NaniteData->HasValidNaniteData(), TEXT("Should only call HasNaniteFallbackMesh(...) if HasValidNaniteData() returns true."));
 
 	// fallback meshes are always available in editor
@@ -2110,11 +2110,15 @@ bool FStaticMeshRenderData::HasNaniteFallbackMesh(EShaderPlatform ShaderPlatform
 		return true;
 	}
 
-	return NaniteBuildData->bForceGenerateNaniteFallbackMesh;
-#else
-	return NaniteData->HasNaniteFallbackMesh();
-#endif
+	// A render data that isn't the mesh's has no fallback setting to emulate from, so its own derived data decides.
+	return BuildData ? BuildData->EmulatesNaniteFallbackMesh(NaniteData->HasNaniteFallbackMesh()) : NaniteData->HasNaniteFallbackMesh();
 }
+#else
+bool FStaticMeshRenderData::HasNaniteFallbackMesh(EShaderPlatform ShaderPlatform) const
+{
+	return NaniteData->HasNaniteFallbackMesh();
+}
+#endif
 
 #if WITH_EDITOR
 /**
@@ -2670,7 +2674,8 @@ bool UStaticMesh::GetEnableLODStreaming(const ITargetPlatform* TargetPlatform) c
 bool UStaticMesh::ComputeDeterministicLightingGuid()
 {
 	FStaticMeshRenderData* LocalRenderData = GetRenderData();
-	if (!LocalRenderData || LocalRenderData->DerivedDataKey.IsEmpty())
+	const FString& RenderDataDerivedDataKey = GetPartial<FStaticMeshBuildEvents>().GetRenderDataDerivedDataKey();
+	if (!LocalRenderData || RenderDataDerivedDataKey.IsEmpty())
 	{
 		UE_LOGF(LogStaticMesh, Verbose, "ComputeDeterministicLightingGuid: render data unavailable for %ls; keeping existing LightingGuid %ls",
 			*GetPathName(), *GetLightingGuid().ToString());
@@ -2679,7 +2684,7 @@ bool UStaticMesh::ComputeDeterministicLightingGuid()
 
 	// Deterministic content hash of the inputs that should invalidate static lighting
 	FMemoryHasherBlake3 Hasher;
-	Hasher << LocalRenderData->DerivedDataKey;
+	Hasher << const_cast<FString&>(RenderDataDerivedDataKey);
 	int32 LocalLightMapCoordinate = GetLightMapCoordinateIndex();
 	int32 LocalLightMapResolution = GetLightMapResolution();
 	Hasher << LocalLightMapCoordinate;
@@ -2843,6 +2848,11 @@ void UStaticMesh::SetRenderData(TUniquePtr<class FStaticMeshRenderData>&& InRend
 {
 	WaitUntilAsyncPropertyReleased(EStaticMeshAsyncProperties::RenderData);
 
+#if WITH_EDITOR
+	// Before the old render data goes: its build data may be loading Nanite streaming pages into it.
+	GetPartial<FStaticMeshBuildEvents>().ResetRunningRenderDataBuildData();
+#endif
+
 	PRAGMA_DISABLE_DEPRECATION_WARNINGS
 	RenderData = MoveTemp(InRenderData);
 	PRAGMA_ENABLE_DEPRECATION_WARNINGS
@@ -2960,6 +2970,11 @@ void UStaticMesh::GetResourceSizeEx(FResourceSizeEx& CumulativeResourceSize)
 	{
 		GetRenderData()->GetResourceSizeEx(CumulativeResourceSize);
 	}
+
+#if WITH_EDITOR
+	// When render data for other platforms is loaded, count it too.
+	GetPartial<FStaticMeshBuildEvents>().GetCachedPlatformRenderDataResourceSizeEx(CumulativeResourceSize);
+#endif
 }
 
 void FStaticMeshRenderData::GetResourceSizeEx(FResourceSizeEx& CumulativeResourceSize) const
@@ -2986,14 +3001,6 @@ void FStaticMeshRenderData::GetResourceSizeEx(FResourceSizeEx& CumulativeResourc
 		}
 	}
 
-#if WITH_EDITORONLY_DATA
-	// If render data for multiple platforms is loaded, count it all.
-	if (NextCachedRenderData)
-	{
-		NextCachedRenderData->GetResourceSizeEx(CumulativeResourceSize);
-	}
-#endif // #if WITH_EDITORONLY_DATA
-
 	NaniteData->GetResourceSizeEx(CumulativeResourceSize);
 }
 
@@ -3006,9 +3013,6 @@ SIZE_T FStaticMeshRenderData::GetCPUAccessMemoryOverhead() const
 		Result += LODResources[LODIndex].GetCPUAccessMemoryOverhead();
 	}
 
-#if WITH_EDITORONLY_DATA
-	Result += NextCachedRenderData ? NextCachedRenderData->GetCPUAccessMemoryOverhead() : 0;
-#endif
 	return Result;
 }
 
@@ -3119,7 +3123,11 @@ bool UStaticMesh::HasNaniteFallbackMesh(EShaderPlatform ShaderPlatform) const
 {	
 	if (const FStaticMeshRenderData* SMRenderData = GetRenderData())
 	{
+#if WITH_EDITOR
+		return SMRenderData->HasNaniteFallbackMesh(ShaderPlatform, GetPartial<FStaticMeshBuildEvents>().FindBuildData(*SMRenderData));
+#else
 		return SMRenderData->HasNaniteFallbackMesh(ShaderPlatform);
+#endif
 	}
 
 	return false;
@@ -4173,6 +4181,10 @@ bool UStaticMesh::IsReadyForFinishDestroy()
 		return false;
 	}
 
+	// No async build writes the build data anymore. Drop it before the render data is freed with the mesh, since it may be
+	// loading Nanite streaming pages into it.
+	GetPartial<FStaticMeshBuildEvents>().ResetRunningRenderDataBuildData();
+
 	if (GetRenderData())
 	{
 		if (GDistanceFieldAsyncQueue)
@@ -4314,12 +4326,9 @@ void UStaticMesh::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
 
 	uint64 EstimatedCompressedSize = 0;
 	uint64 EstimatedNaniteCompressedSize = 0;
-#if WITH_EDITORONLY_DATA
-	if (GetRenderData())
-	{
-		EstimatedCompressedSize = (int32)GetRenderData()->EstimatedCompressedSize;
-		EstimatedNaniteCompressedSize =  (int32)GetRenderData()->NaniteBuildData->EstimatedNaniteTotalCompressedSize;
-	}
+#if WITH_EDITOR
+	EstimatedCompressedSize = (int32)GetPartial<FStaticMeshBuildEvents>().GetEstimatedCompressedSize();
+	EstimatedNaniteCompressedSize = (int32)GetPartial<FStaticMeshBuildEvents>().GetEstimatedNaniteCompressedSize();
 #endif
 
 	Context.AddTag(FAssetRegistryTag("NaniteTriangles", FString::FromInt(NumNaniteTriangles), FAssetRegistryTag::TT_Numerical));
@@ -4651,15 +4660,6 @@ bool UStaticMesh::IsCachedCookedPlatformDataLoaded(const ITargetPlatform* Target
 {
 	return GetPartial<FStaticMeshBuildEvents>().IsCachedCookedPlatformDataLoaded(TargetPlatform);
 }
-
-#if WITH_EDITORONLY_DATA
-void FStaticMeshRenderData::CopyCacheRetryData(FStaticMeshRenderData& Other)
-{
-	SupportedPlatforms = Other.SupportedPlatforms;
-	DerivedDataKey = Other.DerivedDataKey;
-	NumCacheAttempts = Other.NumCacheAttempts;
-}
-#endif
 
 #if WITH_EDITORONLY_DATA
 
@@ -7101,14 +7101,16 @@ void UStaticMesh::GetMeshId(FString& OutMeshId)
 {
 #if WITH_EDITORONLY_DATA
 	OutMeshId.Reset();
+#if WITH_EDITOR
 	if (ComplexCollisionMesh && ComplexCollisionMesh->GetRenderData())
 	{
-		OutMeshId = ComplexCollisionMesh->GetRenderData()->DerivedDataKey;
+		OutMeshId = ComplexCollisionMesh->GetPartial<FStaticMeshBuildEvents>().GetRenderDataDerivedDataKey();
 	}
 	if (GetRenderData())
 	{
-		OutMeshId.Append(GetRenderData()->DerivedDataKey);
+		OutMeshId.Append(GetPartial<FStaticMeshBuildEvents>().GetRenderDataDerivedDataKey());
 	}
+#endif
 #endif
 }
 
@@ -8285,13 +8287,15 @@ void UStaticMesh::OnNaniteAssemblyReferenceBuilt(UStaticMesh* Reference)
 		const ITargetPlatform* TargetPlatform = GetTargetPlatformManagerRef().GetRunningTargetPlatform();
 		const FStaticMeshLODGroup& PlatformLODGroup = TargetPlatform->GetStaticMeshLODSettings().GetLODGroup(GetLODGroup());
 		FString CurrentDDCKey = UE::Private::StaticMesh::BuildStaticMeshDerivedDataKey(TargetPlatform, this, PlatformLODGroup);
-		FStaticMeshRenderData* PlatformRenderData = GetRenderData();
-		while (PlatformRenderData && PlatformRenderData->DerivedDataKey != CurrentDDCKey)
+		FStaticMeshBuildEvents& BuildEvents = GetPartial<FStaticMeshBuildEvents>();
+		bool bHasRenderDataForKey = BuildEvents.GetRenderDataDerivedDataKey() == CurrentDDCKey;
+		BuildEvents.ForEachCachedPlatformRenderData([&BuildEvents, &CurrentDDCKey, &bHasRenderDataForKey](FStaticMeshRenderData& PlatformRenderData)
 		{
-			PlatformRenderData = PlatformRenderData->NextCachedRenderData.Get();
-		}
+			const FStaticMeshRenderDataBuildData* PlatformBuildData = BuildEvents.FindBuildData(PlatformRenderData);
+			bHasRenderDataForKey |= PlatformBuildData && PlatformBuildData->DerivedDataKey == CurrentDDCKey;
+		});
 
-		if (PlatformRenderData == nullptr)
+		if (!bHasRenderDataForKey)
 		{
 			Build();
 		}

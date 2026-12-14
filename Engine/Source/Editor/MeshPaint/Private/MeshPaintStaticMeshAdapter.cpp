@@ -4,6 +4,7 @@
 #include "MeshPaintStaticMeshAdapter.h"
 #include "StaticMeshComponentLODInfo.h"
 #include "StaticMeshResources.h"
+#include "StaticMeshBuild/StaticMeshBuildEvents.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "MeshPaintHelpers.h"
 #include "ComponentReregisterContext.h"
@@ -438,7 +439,7 @@ void FMeshPaintGeometryAdapterForStaticMeshes::PreEdit()
 		}
 		// See if the component has to cache its mesh vertex positions associated with override colors
 		StaticMeshComponent->CachePaintedDataIfNecessary();
-		StaticMeshComponent->StaticMeshDerivedDataKey = StaticMesh->GetRenderData()->DerivedDataKey;
+		StaticMeshComponent->StaticMeshDerivedDataKey = StaticMesh->GetPartial<FStaticMeshBuildEvents>().GetRenderDataDerivedDataKey();
 	}
 	else
 	{

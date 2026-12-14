@@ -11,15 +11,16 @@
 #include "Interfaces/ITargetPlatform.h"
 #include "Logging/StructuredLog.h"
 #include "MeshCardBuild.h"
+#include "StaticMeshBuild/StaticMeshBuildEvents.h"
 #include "StaticMeshBuild/StaticMeshDerivedDataKey.h"
 #include "StaticMeshResources.h"
 #include "UObject/SoftObjectPath.h"
 
-void UE::StaticMesh::CacheRenderData(FStaticMeshRenderData& RenderData, const ITargetPlatform* TargetPlatform, UStaticMesh* Owner, const FStaticMeshLODSettings& LODSettings)
+void UE::StaticMesh::CacheRenderData(FStaticMeshRenderData& RenderData, FStaticMeshRenderDataBuildData& BuildData, const ITargetPlatform* TargetPlatform, UStaticMesh* Owner, const FStaticMeshLODSettings& LODSettings)
 {
 	UE_LOG_CONTEXT("StaticMesh", FSoftObjectPath(Owner));
 
-	if (UE::StaticMesh::Private::CacheRenderDataBuild(RenderData, TargetPlatform, Owner, LODSettings))
+	if (UE::StaticMesh::Private::CacheRenderDataBuild(RenderData, BuildData, TargetPlatform, Owner, LODSettings))
 	{
 		static const auto CVar = IConsoleManager::Get().FindTConsoleVariableDataInt(TEXT("r.GenerateMeshDistanceFields"));
 
@@ -78,7 +79,7 @@ void UE::StaticMesh::CacheRenderData(FStaticMeshRenderData& RenderData, const IT
 		}
 		else
 		{
-			BeginCacheMeshCardRepresentation(Owner, RenderData, Owner->GetRenderData()->DerivedDataKey);
+			BeginCacheMeshCardRepresentation(Owner, RenderData, Owner->GetPartial<FStaticMeshBuildEvents>().GetRenderDataDerivedDataKey());
 		}
 	}
 }

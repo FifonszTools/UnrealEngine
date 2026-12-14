@@ -30,6 +30,7 @@
 #include "Serialization/CompactBinaryWriter.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
+#include "StaticMeshBuild/StaticMeshBuildEvents.h"
 #include "StaticMeshNaniteBuildData.h"
 #include "StaticMeshNaniteData.h"
 #include "StaticMeshResources.h"
@@ -334,11 +335,17 @@ bool FNaniteResourcesStreamingManagerEditorInfoTest::RunTest(const FString& Para
 	// The render commands below run back to back: no frame is rendered between adding and removing the
 	// resources, so the streaming manager never reads the test resources, which are not real Nanite data.
 
-	// The static mesh render data passes the cache state of its Nanite editor data to the streaming manager.
+	// The running render data of a mesh passes the cache state of the Nanite editor data in its build data to the streaming manager.
 	{
-		FStaticMeshRenderData RenderData;
+		Owner->SetRenderData(MakeUnique<FStaticMeshRenderData>());
+		FStaticMeshRenderData& RenderData = *Owner->GetRenderData();
 		FStaticMeshNaniteData& NaniteData = *RenderData.NaniteData;
-		FStaticMeshNaniteEditorData& EditorData = RenderData.NaniteBuildData->EditorData;
+		const FStaticMeshRenderDataBuildData* BuildData = Owner->GetPartial<FStaticMeshBuildEvents>().FindBuildData(RenderData);
+		UTEST_NOT_NULL(TEXT("The running render data has build data"), BuildData);
+		// Set what caching the render data through the derived data cache would write into its build data.
+		FStaticMeshRenderDataBuildData& WritableBuildData = *const_cast<FStaticMeshRenderDataBuildData*>(BuildData);
+		WritableBuildData.DerivedDataKey = TEXT("NaniteResourcesTest");
+		FStaticMeshNaniteEditorData& EditorData = WritableBuildData.NaniteBuildData->EditorData;
 		FillTestResources(NaniteData.Resources);
 		EditorData.DDCKey = UE::DerivedData::FCacheKeyProxy(Key);
 		EditorData.DDCRawHash = RawHash;
@@ -374,6 +381,26 @@ bool FNaniteResourcesStreamingManagerEditorInfoTest::RunTest(const FString& Para
 		const FEditorInfoSnapshot Reregistered = ReadEditorInfo(NaniteData.Resources.RuntimeResourceID);
 		UTEST_TRUE(TEXT("Registering again uses the current cache state"), Reregistered.bFound && Reregistered.Key == RebuiltKey && Reregistered.RawHash == RebuiltKey.Hash);
 	}
+
+	// A render data the mesh doesn't hold has no build data, so it registers without the cache state of the mesh's running render data.
+	{
+		FStaticMeshRenderData RenderData;
+		FStaticMeshNaniteData& NaniteData = *RenderData.NaniteData;
+		FillTestResources(NaniteData.Resources);
+
+		RenderData.InitResources(GMaxRHIFeatureLevel, Owner);
+		FlushRenderingCommands();
+		ON_SCOPE_EXIT { ReleaseIfRegistered(NaniteData.Resources); };
+		const FEditorInfoSnapshot Added = ReadEditorInfo(NaniteData.Resources.RuntimeResourceID);
+		UTEST_TRUE(TEXT("Editor info exists for an unowned render data"), Added.bFound);
+		UTEST_TRUE(TEXT("An unowned render data has an empty cache key"), Added.Key.Hash.IsZero());
+		UTEST_TRUE(TEXT("An unowned render data has an empty raw hash"), Added.RawHash.IsZero());
+
+		RenderData.ReleaseResources();
+		FlushRenderingCommands();
+	}
+	FlushRenderingCommands();
+	Owner->SetRenderData(nullptr);
 
 	// Resources added without cache state still get their name, with an empty key and hash.
 	{
@@ -546,46 +573,61 @@ bool FStaticMeshNaniteBuildDataTest::RunTest(const FString& Parameters)
 		UTEST_TRUE(TEXT("A breakdown of another size reads as empty"), BuildData.NaniteMeshDataStats.IsEmpty());
 	}
 
-	// Resetting the Nanite data of the render data drops the build output with it, the cache error included.
+	// Resetting the Nanite data of the render data drops the build output in its build data with it, the cache error included.
 	{
 		FStaticMeshRenderData RenderData;
-		UTEST_TRUE(TEXT("The render data makes its Nanite build data"), RenderData.NaniteBuildData.IsValid());
+		FStaticMeshRenderDataBuildData BuildData;
+		UTEST_TRUE(TEXT("The build data makes its Nanite build data"), BuildData.NaniteBuildData.IsValid());
 		FillTestResources(RenderData.NaniteData->Resources);
 		RenderData.NaniteData->bHasNaniteFallbackMesh = true;
-		RenderData.NaniteBuildData->EstimatedNaniteTotalCompressedSize = 5000;
-		RenderData.NaniteBuildData->EstimatedNaniteStreamingCompressedSize = 3000;
-		RenderData.NaniteBuildData->NaniteMeshDataStats = Stats;
-		RenderData.NaniteBuildData->bForceGenerateNaniteFallbackMesh = true;
-		RenderData.NaniteBuildData->EditorData.DDCRawHash = FIoHash::HashBuffer("Discarded", 9);
-		RenderData.NaniteBuildData->EditorData.SetHasBuildFromDDCError(true);
+		BuildData.NaniteBuildData->EstimatedNaniteTotalCompressedSize = 5000;
+		BuildData.NaniteBuildData->EstimatedNaniteStreamingCompressedSize = 3000;
+		BuildData.NaniteBuildData->NaniteMeshDataStats = Stats;
+		BuildData.NaniteBuildData->bForceGenerateNaniteFallbackMesh = true;
+		BuildData.NaniteBuildData->EditorData.DDCRawHash = FIoHash::HashBuffer("Discarded", 9);
+		BuildData.NaniteBuildData->EditorData.SetHasBuildFromDDCError(true);
+		BuildData.DerivedDataKey = TEXT("Kept");
 
-		RenderData.ResetNaniteData();
-		UTEST_TRUE(TEXT("Nanite data after the reset"), RenderData.NaniteData.IsValid() && RenderData.NaniteBuildData.IsValid());
+		RenderData.ResetNaniteData(BuildData);
+		UTEST_TRUE(TEXT("Nanite data after the reset"), RenderData.NaniteData.IsValid() && BuildData.NaniteBuildData.IsValid());
 		UTEST_FALSE(TEXT("The resources are empty"), RenderData.HasValidNaniteData());
 		UTEST_FALSE(TEXT("The fallback flag is reset"), RenderData.NaniteData->bHasNaniteFallbackMesh);
-		UTEST_EQUAL(TEXT("The total estimate is reset"), RenderData.NaniteBuildData->EstimatedNaniteTotalCompressedSize, uint64(0));
-		UTEST_EQUAL(TEXT("The streaming estimate is reset"), RenderData.NaniteBuildData->EstimatedNaniteStreamingCompressedSize, uint64(0));
-		UTEST_TRUE(TEXT("The byte breakdown is reset"), RenderData.NaniteBuildData->NaniteMeshDataStats.IsEmpty());
-		UTEST_FALSE(TEXT("The fallback setting is reset"), RenderData.NaniteBuildData->bForceGenerateNaniteFallbackMesh);
-		UTEST_TRUE(TEXT("The cache raw hash is reset"), RenderData.NaniteBuildData->EditorData.DDCRawHash.IsZero());
-		UTEST_FALSE(TEXT("The cache error is reset"), RenderData.NaniteBuildData->EditorData.HasBuildFromDDCError());
+		UTEST_EQUAL(TEXT("The total estimate is reset"), BuildData.NaniteBuildData->EstimatedNaniteTotalCompressedSize, uint64(0));
+		UTEST_EQUAL(TEXT("The streaming estimate is reset"), BuildData.NaniteBuildData->EstimatedNaniteStreamingCompressedSize, uint64(0));
+		UTEST_TRUE(TEXT("The byte breakdown is reset"), BuildData.NaniteBuildData->NaniteMeshDataStats.IsEmpty());
+		UTEST_FALSE(TEXT("The fallback setting is reset"), BuildData.NaniteBuildData->bForceGenerateNaniteFallbackMesh);
+		UTEST_TRUE(TEXT("The cache raw hash is reset"), BuildData.NaniteBuildData->EditorData.DDCRawHash.IsZero());
+		UTEST_FALSE(TEXT("The cache error is reset"), BuildData.NaniteBuildData->EditorData.HasBuildFromDDCError());
+		UTEST_EQUAL(TEXT("The rest of the build data stays"), BuildData.DerivedDataKey, FString(TEXT("Kept")));
 	}
 
-	// The editor emulates the fallback mesh from the platform and the mesh's setting, not from the derived data's flag.
+	// The editor emulates the fallback mesh from the platform and the setting in the build data of a cached render data, not
+	// from the derived data's flag. A render data that wasn't cached through the derived data cache uses its own flag.
 	{
 		FStaticMeshRenderData RenderData;
+		FStaticMeshRenderDataBuildData BuildData;
+		BuildData.DerivedDataKey = TEXT("Cached");
 		FillTestResources(RenderData.NaniteData->Resources);
 		const EShaderPlatform Platform = GMaxRHIShaderPlatform;
 		const bool bPlatformHasFallbacks = AreNaniteFallbackMeshesEnabledForPlatform(Platform);
 
 		RenderData.NaniteData->bHasNaniteFallbackMesh = false;
-		RenderData.NaniteBuildData->bForceGenerateNaniteFallbackMesh = true;
-		UTEST_TRUE(TEXT("The fallback setting gives a fallback mesh"), RenderData.HasNaniteFallbackMesh(Platform));
+		BuildData.NaniteBuildData->bForceGenerateNaniteFallbackMesh = true;
+		UTEST_TRUE(TEXT("The fallback setting gives a fallback mesh"), RenderData.HasNaniteFallbackMesh(Platform, &BuildData));
 
 		RenderData.NaniteData->bHasNaniteFallbackMesh = true;
-		RenderData.NaniteBuildData->bForceGenerateNaniteFallbackMesh = false;
-		UTEST_EQUAL(TEXT("Without the setting, the platform decides"), RenderData.HasNaniteFallbackMesh(Platform), bPlatformHasFallbacks);
+		BuildData.NaniteBuildData->bForceGenerateNaniteFallbackMesh = false;
+		UTEST_EQUAL(TEXT("Without the setting, the platform decides"), RenderData.HasNaniteFallbackMesh(Platform, &BuildData), bPlatformHasFallbacks);
 		UTEST_TRUE(TEXT("The derived data keeps its own flag"), RenderData.NaniteData->HasNaniteFallbackMesh());
+
+		// Not cached through the derived data cache (cooked for the editor): the setting in the build data is not used.
+		RenderData.NaniteData->bHasNaniteFallbackMesh = false;
+		BuildData.NaniteBuildData->bForceGenerateNaniteFallbackMesh = true;
+		UTEST_EQUAL(TEXT("Without build data, the derived data's flag decides"), RenderData.HasNaniteFallbackMesh(Platform, nullptr), bPlatformHasFallbacks);
+		BuildData.DerivedDataKey.Reset();
+		UTEST_EQUAL(TEXT("Without a derived data key, the derived data's flag decides"), RenderData.HasNaniteFallbackMesh(Platform, &BuildData), bPlatformHasFallbacks);
+		RenderData.NaniteData->bHasNaniteFallbackMesh = true;
+		UTEST_TRUE(TEXT("Without a derived data key, a cooked fallback mesh is reported"), RenderData.HasNaniteFallbackMesh(Platform, &BuildData));
 	}
 
 	return true;

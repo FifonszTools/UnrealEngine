@@ -9,6 +9,7 @@
 #include "Engine/Texture2D.h"
 #include "MeshPaintStrokeUtils.h"
 #include "Rendering/ColorVertexBuffer.h"
+#include "StaticMeshBuild/StaticMeshBuildEvents.h"
 #include "StaticMeshComponentLODInfo.h"
 #include "StaticMeshResources.h"
 
@@ -128,9 +129,9 @@ namespace UE::MeshPaintingCore
 			LODInfo.PaintedVertices.Empty();
 		}
 		InOutComponent.CachePaintedDataIfNecessary();
-#if WITH_EDITORONLY_DATA
+#if WITH_EDITOR
 		// A stale key makes PostLoad remap the colors by position, as in the other paint paths.
-		InOutComponent.StaticMeshDerivedDataKey = Mesh->GetRenderData()->DerivedDataKey;
+		InOutComponent.StaticMeshDerivedDataKey = Mesh->GetPartial<FStaticMeshBuildEvents>().GetRenderDataDerivedDataKey();
 #endif
 		return true;
 	}

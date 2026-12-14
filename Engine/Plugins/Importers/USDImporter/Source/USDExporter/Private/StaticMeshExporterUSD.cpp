@@ -26,6 +26,7 @@
 #include "Engine/StaticMesh.h"
 #include "EngineAnalytics.h"
 #include "Misc/EngineVersion.h"
+#include "StaticMeshBuild/StaticMeshBuildEvents.h"
 #include "StaticMeshResources.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(StaticMeshExporterUSD)
@@ -71,9 +72,9 @@ namespace UE::StaticMeshExporterUSD::Private
 
 	void HashStaticMesh(const UStaticMesh* StaticMesh, FSHA1& InOutHashToUpdate)
 	{
-		if (const FStaticMeshRenderData* RenderData = StaticMesh->GetRenderData())
+		if (StaticMesh->GetRenderData())
 		{
-			const FString& DDCKey = RenderData->DerivedDataKey;
+			const FString& DDCKey = StaticMesh->GetPartial<FStaticMeshBuildEvents>().GetRenderDataDerivedDataKey();
 			InOutHashToUpdate.UpdateWithString(*DDCKey, DDCKey.Len());
 		}
 

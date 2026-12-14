@@ -13,6 +13,7 @@
 #include "PCGPin.h"
 #include "Graph/IPCGGraphCache.h"
 #include "Engine/StaticMesh.h"
+#include "StaticMeshBuild/StaticMeshBuildEvents.h"
 #include "StaticMeshResources.h"
 
 #define LOCTEXT_NAMESPACE "PVMeshImportSettings"
@@ -36,10 +37,10 @@ namespace PVMeshImportSettings::Private
 		// Key on mesh CONTENT, not just asset identity. Unlike the node's own entry, this one survives SelectedLODs
 		// edits, so without a content key a reimport of the same asset followed by a LOD toggle would keep serving
 		// the stale skeleton.
-#if WITH_EDITORONLY_DATA
-		if (const FStaticMeshRenderData* RenderData = Params.StaticMeshAsset ? Params.StaticMeshAsset->GetRenderData() : nullptr)
+#if WITH_EDITOR
+		if (Params.StaticMeshAsset && Params.StaticMeshAsset->GetRenderData())
 		{
-			Crc.Combine(GetTypeHash(RenderData->DerivedDataKey));
+			Crc.Combine(GetTypeHash(Params.StaticMeshAsset->GetPartial<FStaticMeshBuildEvents>().GetRenderDataDerivedDataKey()));
 		}
 #endif
 

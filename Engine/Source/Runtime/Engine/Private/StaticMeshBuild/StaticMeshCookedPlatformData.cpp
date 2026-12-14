@@ -32,23 +32,21 @@ FStaticMeshRenderData& FStaticMeshBuildEvents::GetPlatformStaticMeshRenderData(c
 	const FStaticMeshLODSettings& PlatformLODSettings = Platform->GetStaticMeshLODSettings();
 	FString PlatformDerivedDataKey = UE::StaticMesh::Private::BuildStaticMeshDerivedDataKey(
 		UE::StaticMesh::Private::BuildStaticMeshDerivedDataKeySuffix(Platform, Mesh, PlatformLODSettings.GetLODGroup(Mesh->GetLODGroup())));
-	FStaticMeshRenderData* PlatformRenderData = Mesh->GetRenderData();
-
 	if (Mesh->GetOutermost()->bIsCookedForEditor)
 	{
-		check(PlatformRenderData);
-		return *PlatformRenderData;
+		return *Mesh->GetRenderData();
 	}
 
-	while (PlatformRenderData)
+	// The running render data comes first, then the render data cached for other platforms, the most recently cached first.
+	auto MatchesPlatform = [Mesh, Platform, &PlatformDerivedDataKey](FStaticMeshRenderDataBuildData& BuildData) -> bool
 	{
-		if (PlatformRenderData->DerivedDataKey == PlatformDerivedDataKey)
+		if (BuildData.DerivedDataKey == PlatformDerivedDataKey)
 		{
-			PlatformRenderData->SupportedPlatforms.Add(Platform);
-			break;
+			BuildData.SupportedPlatforms.Add(Platform);
+			return true;
 		}
 
-		if (PlatformRenderData->SupportedPlatforms.Contains(Platform) && IsRunningCookCommandlet())
+		if (BuildData.SupportedPlatforms.Contains(Platform) && IsRunningCookCommandlet())
 		{
 			UE_LOGF(LogStaticMesh, Error,
 				"Indeterminism in GetPlatformStaticMeshRenderData call to BuildStaticMeshDerivedDataKey. Using the previously computed RenderData even though the key is now different."
@@ -56,14 +54,30 @@ FStaticMeshRenderData& FStaticMeshBuildEvents::GetPlatformStaticMeshRenderData(c
 				"\n\tPreviousKey=%ls"
 				"\n\tCurrentKey =%ls",
 				*Mesh->GetPathName(), *Platform->PlatformName(),
-				*PlatformRenderData->DerivedDataKey, *PlatformDerivedDataKey);
-			break;
+				*BuildData.DerivedDataKey, *PlatformDerivedDataKey);
+			return true;
 		}
+		return false;
+	};
 
-		PlatformRenderData = PlatformRenderData->NextCachedRenderData.Get();
+	FStaticMeshRenderData* PlatformRenderData = nullptr;
+	if (MatchesPlatform(RunningBuildData))
+	{
+		PlatformRenderData = Mesh->GetRenderData();
+	}
+	else
+	{
+		for (FStaticMeshPlatformRenderData& Cached : CachedPlatformRenderData)
+		{
+			if (MatchesPlatform(Cached.BuildData))
+			{
+				PlatformRenderData = Cached.RenderData.Get();
+				break;
+			}
+		}
 	}
 
-	if (PlatformRenderData == NULL)
+	if (PlatformRenderData == nullptr)
 	{
 		const bool bIsInGameThread = IsInGameThread();
 
@@ -73,13 +87,14 @@ FStaticMeshRenderData& FStaticMeshBuildEvents::GetPlatformStaticMeshRenderData(c
 			Mesh->RecacheNaniteAssemblyReferences();
 		}
 
-		// Cache render data for this platform and insert it in to the linked list.
-		PlatformRenderData = new FStaticMeshRenderData();
-		UE::StaticMesh::CacheRenderData(*PlatformRenderData, Platform, Mesh, PlatformLODSettings);
-		check(PlatformRenderData->DerivedDataKey == PlatformDerivedDataKey);
-		PlatformRenderData->SupportedPlatforms.Add(Platform);
-		Swap(PlatformRenderData->NextCachedRenderData, Mesh->GetRenderData()->NextCachedRenderData);
-		Mesh->GetRenderData()->NextCachedRenderData = TUniquePtr<FStaticMeshRenderData>(PlatformRenderData);
+		// Cache render data for this platform and keep it as the most recently cached one.
+		FStaticMeshPlatformRenderData Cached;
+		Cached.RenderData = MakeUnique<FStaticMeshRenderData>();
+		UE::StaticMesh::CacheRenderData(*Cached.RenderData, Cached.BuildData, Platform, Mesh, PlatformLODSettings);
+		check(Cached.BuildData.DerivedDataKey == PlatformDerivedDataKey);
+		Cached.BuildData.SupportedPlatforms.Add(Platform);
+		PlatformRenderData = Cached.RenderData.Get();
+		CachedPlatformRenderData.Insert(MoveTemp(Cached), 0);
 	}
 	check(PlatformRenderData);
 	return *PlatformRenderData;
@@ -103,9 +118,9 @@ void FStaticMeshBuildEvents::ClearAllCachedCookedPlatformData()
 {
 	UStaticMesh& Mesh = GetOwner();
 
-	Mesh.GetRenderData()->NextCachedRenderData.Reset();
+	CachedPlatformRenderData.Empty();
 	Nanite::DropBulkData(*Mesh.GetRenderData()->GetNaniteResources());
-	Mesh.GetRenderData()->NumCacheAttempts = 0;
+	RunningBuildData.NumCacheAttempts = 0;
 }
 
 bool FStaticMeshBuildEvents::IsCachedCookedPlatformDataLoaded(const ITargetPlatform* TargetPlatform)
@@ -125,15 +140,19 @@ bool FStaticMeshBuildEvents::IsCachedCookedPlatformDataLoaded(const ITargetPlatf
 
 	FStaticMeshRenderData& PlatformRenderData = GetPlatformStaticMeshRenderData(TargetPlatform);
 
+	FStaticMeshRenderDataBuildData* PlatformBuildDataPtr = FindBuildDataForWrite(PlatformRenderData);
+	check(PlatformBuildDataPtr); // GetPlatformStaticMeshRenderData returns the running render data or a cached one, both of which have build data.
+	FStaticMeshRenderDataBuildData& PlatformBuildData = *PlatformBuildDataPtr;
+
 	bool bFailed = false;
-	if (!PlatformRenderData.NaniteBuildData->EditorData.RebuildBulkDataFromCacheAsync(PlatformRenderData.NaniteData->Resources, &Mesh, bFailed))
+	if (!PlatformBuildData.NaniteBuildData->EditorData.RebuildBulkDataFromCacheAsync(PlatformRenderData.NaniteData->Resources, &Mesh, bFailed))
 	{
 		return false;
 	}
 
 	if (bFailed)
 	{
-		if (PlatformRenderData.NumCacheAttempts >= 2)
+		if (PlatformBuildData.NumCacheAttempts >= 2)
 		{
 			UE_LOGF(LogStaticMesh, Error,
 				"Failed to recover Nanite streaming from DDC for '%ls', even after multiple attempts. "
@@ -142,22 +161,17 @@ bool FStaticMeshBuildEvents::IsCachedCookedPlatformDataLoaded(const ITargetPlatf
 		}
 		UE_LOGF(LogStaticMesh, Log, "Failed to recover Nanite streaming from DDC for '%ls'. Rebuilding and retrying.", *Mesh.GetPathName());
 
-		// This should be a very rare event
-		// For simplicity, just rebuild the entire RenderData, but preserve the CacheRetryData
-		// TODO: Verify that move construction works for FPlatformRenderData, and use the move constructor rather than
-		// calling CopyCacheRetryData twice..
-		FStaticMeshRenderData CopyData;
-		CopyData.CopyCacheRetryData(PlatformRenderData);
+		// This should be a very rare event. For simplicity, rebuild the entire render data, but keep the build data that
+		// the next attempt needs.
+		FStaticMeshRenderDataBuildData RetryBuildData;
+		RetryBuildData.CopyCacheRetryData(PlatformBuildData);
+		PlatformBuildData = MoveTemp(RetryBuildData);
 
 		PlatformRenderData.~FStaticMeshRenderData();
 		new (&PlatformRenderData) FStaticMeshRenderData();
 
-		PlatformRenderData.CopyCacheRetryData(CopyData);
-		if (PlatformRenderData.NaniteBuildData.IsValid())
-		{
-			PlatformRenderData.NaniteBuildData->EditorData.SetHasBuildFromDDCError(true);
-		}
-		UE::StaticMesh::CacheRenderData(PlatformRenderData, TargetPlatform, &Mesh, TargetPlatform->GetStaticMeshLODSettings());
+		PlatformBuildData.NaniteBuildData->EditorData.SetHasBuildFromDDCError(true);
+		UE::StaticMesh::CacheRenderData(PlatformRenderData, PlatformBuildData, TargetPlatform, &Mesh, TargetPlatform->GetStaticMeshLODSettings());
 		return false;
 	}
 
@@ -230,7 +244,7 @@ void FStaticMeshBuildEvents::CacheDerivedData()
 	}
 
 	Mesh.SetRenderData(MakeUnique<FStaticMeshRenderData>());
-	UE::StaticMesh::CacheRenderData(*Mesh.GetRenderData(), RunningPlatform, &Mesh, LODSettings);
+	CacheRunningRenderData(RunningPlatform, LODSettings);
 
 	// If the render data was initialized on the render thread, we need to clean it up
 	if (OldMeshRenderData)
@@ -280,6 +294,108 @@ void FStaticMeshBuildEvents::PrepareDerivedDataForActiveTargetPlatforms()
 	// Now that they are in local DDC cache, clear them to save memory
 	// next time they are read it will be fast anyway.
 	Mesh.ClearAllCachedCookedPlatformData();
+}
+
+void FStaticMeshBuildEvents::CacheRunningRenderData(const ITargetPlatform* TargetPlatform, const FStaticMeshLODSettings& LODSettings)
+{
+	UStaticMesh& Mesh = GetOwner();
+	check(Mesh.GetRenderData());
+
+	ResetRunningRenderDataBuildData();
+	UE::StaticMesh::CacheRenderData(*Mesh.GetRenderData(), RunningBuildData, TargetPlatform, &Mesh, LODSettings);
+}
+
+FStaticMeshRenderDataBuildData::FStaticMeshRenderDataBuildData()
+	: NaniteBuildData(MakeUnique<FStaticMeshNaniteBuildData>())
+{
+}
+
+FStaticMeshRenderDataBuildData::~FStaticMeshRenderDataBuildData() = default;
+FStaticMeshRenderDataBuildData::FStaticMeshRenderDataBuildData(FStaticMeshRenderDataBuildData&&) = default;
+FStaticMeshRenderDataBuildData& FStaticMeshRenderDataBuildData::operator=(FStaticMeshRenderDataBuildData&&) = default;
+
+void FStaticMeshRenderDataBuildData::InitNaniteResources(Nanite::FResources& Resources, const UObject* Owner) const
+{
+	Nanite::InitResources(Resources, Owner, NaniteBuildData->EditorData.DDCKey, NaniteBuildData->EditorData.DDCRawHash);
+}
+
+bool FStaticMeshRenderDataBuildData::EmulatesNaniteFallbackMesh(bool bDerivedDataHasFallbackMesh) const
+{
+	return DerivedDataKey.IsEmpty() ? bDerivedDataHasFallbackMesh : NaniteBuildData->bForceGenerateNaniteFallbackMesh;
+}
+
+void FStaticMeshRenderDataBuildData::CopyCacheRetryData(const FStaticMeshRenderDataBuildData& Other)
+{
+	DerivedDataKey = Other.DerivedDataKey;
+	SupportedPlatforms = Other.SupportedPlatforms;
+	NumCacheAttempts = Other.NumCacheAttempts;
+}
+
+void FStaticMeshBuildEvents::ResetRunningRenderDataBuildData()
+{
+	// Caching sets the key first, so build data without a key and without platform render data is still in its initial state;
+	// skipping it saves an allocation on every SetRenderData and on each IsReadyForFinishDestroy poll.
+	if (RunningBuildData.DerivedDataKey.IsEmpty() && CachedPlatformRenderData.IsEmpty())
+	{
+		return;
+	}
+	RunningBuildData = FStaticMeshRenderDataBuildData();
+	CachedPlatformRenderData.Empty();
+}
+
+const FStaticMeshRenderDataBuildData* FStaticMeshBuildEvents::FindBuildData(const FStaticMeshRenderData& RenderData) const
+{
+	if (&RenderData == GetOwner().GetRenderData())
+	{
+		return &RunningBuildData;
+	}
+	for (const FStaticMeshPlatformRenderData& Cached : CachedPlatformRenderData)
+	{
+		if (Cached.RenderData.Get() == &RenderData)
+		{
+			return &Cached.BuildData;
+		}
+	}
+	return nullptr;
+}
+
+FStaticMeshRenderDataBuildData* FStaticMeshBuildEvents::FindBuildDataForWrite(const FStaticMeshRenderData& RenderData)
+{
+	return const_cast<FStaticMeshRenderDataBuildData*>(FindBuildData(RenderData));
+}
+
+const FString& FStaticMeshBuildEvents::GetRenderDataDerivedDataKey() const
+{
+	// GetRenderData waits for an async build that may replace the running render data and reset its build data.
+	static const FString NoKey;
+	return GetOwner().GetRenderData() ? RunningBuildData.DerivedDataKey : NoKey;
+}
+
+uint64 FStaticMeshBuildEvents::GetEstimatedCompressedSize() const
+{
+	// GetRenderData waits for an async build that may replace the running render data and reset its build data.
+	return GetOwner().GetRenderData() ? RunningBuildData.EstimatedCompressedSize : 0;
+}
+
+uint64 FStaticMeshBuildEvents::GetEstimatedNaniteCompressedSize() const
+{
+	return GetOwner().GetRenderData() ? RunningBuildData.NaniteBuildData->EstimatedNaniteTotalCompressedSize : 0;
+}
+
+void FStaticMeshBuildEvents::ForEachCachedPlatformRenderData(TFunctionRef<void(FStaticMeshRenderData&)> Visitor)
+{
+	for (FStaticMeshPlatformRenderData& Cached : CachedPlatformRenderData)
+	{
+		Visitor(*Cached.RenderData);
+	}
+}
+
+void FStaticMeshBuildEvents::GetCachedPlatformRenderDataResourceSizeEx(FResourceSizeEx& CumulativeResourceSize) const
+{
+	for (const FStaticMeshPlatformRenderData& Cached : CachedPlatformRenderData)
+	{
+		Cached.RenderData->GetResourceSizeEx(CumulativeResourceSize);
+	}
 }
 
 #endif // WITH_EDITOR

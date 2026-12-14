@@ -17,6 +17,7 @@
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "StaticMeshAttributes.h"
+#include "StaticMeshBuild/StaticMeshBuildEvents.h"
 #include "StaticMeshCompiler.h"
 #include "StaticMeshResources.h"
 #include "UObject/ArchiveCookContext.h"
@@ -172,7 +173,7 @@ bool FStaticMeshLODResourcesTest::RunTest(const FString& Parameters)
 	UTEST_NOT_NULL(TEXT("The mesh has render data"), RenderData);
 	UTEST_EQUAL(TEXT("The mesh has one LOD"), RenderData->LODResources.Num(), 1);
 	const FString IndexBufferKeyPart = FString::Printf(TEXT("_IB%x"), (bDepthOnly ? 1 : 0) | (bReversed ? 2 : 0));
-	TestTrue(FString::Printf(TEXT("The derived data key carries the index buffer settings (%s)"), *IndexBufferKeyPart), RenderData->DerivedDataKey.Contains(IndexBufferKeyPart));
+	TestTrue(FString::Printf(TEXT("The derived data key carries the index buffer settings (%s)"), *IndexBufferKeyPart), StaticMesh->GetPartial<FStaticMeshBuildEvents>().GetRenderDataDerivedDataKey().Contains(IndexBufferKeyPart));
 	const FStaticMeshLODResources& BuiltLOD = RenderData->LODResources[0];
 	TestSamplers(*this, TEXT("Built"), BuiltLOD, Size);
 

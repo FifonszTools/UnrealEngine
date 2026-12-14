@@ -83,7 +83,8 @@ private:
 /**
  * Editor-only build output of a static mesh's Nanite data: the cache state of its streaming pages, the size estimates
  * and the byte breakdown that the editor shows, and the fallback setting the editor emulates. The runtime part,
- * FStaticMeshNaniteData, holds only what a cooked game renders. The render data holds one of each.
+ * FStaticMeshNaniteData, holds only what a cooked game renders. The render data holds the runtime part, and its build data
+ * (FStaticMeshRenderDataBuildData) holds this one.
  */
 class FStaticMeshNaniteBuildData
 {
@@ -99,7 +100,7 @@ public:
 	FStaticMeshNaniteEditorData EditorData;
 #endif
 
-	/** Mirror of NaniteSettings.GenerateFallback, used to emulate the fallback mesh when the owning UStaticMesh is not reachable. */
+	/** Mirror of NaniteSettings.GenerateFallback when the render data was cached, used to emulate the fallback mesh in the editor. */
 	bool bForceGenerateNaniteFallbackMesh = false;
 
 	/** Estimate of total compressed size of Nanite data, streaming and non-streaming included. */

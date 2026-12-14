@@ -21,6 +21,7 @@
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
 #include "Serialization/ObjectReader.h"
 #include "Serialization/ObjectWriter.h"
+#include "StaticMeshBuild/StaticMeshBuildEvents.h"
 #include "StaticMeshResources.h"
 #include "UObject/ObjectRedirector.h"
 #include "UObject/Package.h"
@@ -542,7 +543,7 @@ namespace UE::AssetCache::Private
 				ITargetPlatformManagerModule& TargetPlatformManager = GetTargetPlatformManagerRef();
 				ITargetPlatform* RunningPlatform = TargetPlatformManager.GetRunningTargetPlatform();
 				const FStaticMeshLODSettings& LODSettings = RunningPlatform->GetStaticMeshLODSettings();
-				UE::StaticMesh::CacheRenderData(*StaticMesh->GetRenderData(), RunningPlatform, StaticMesh, LODSettings);
+				StaticMesh->GetPartial<FStaticMeshBuildEvents>().CacheRunningRenderData(RunningPlatform, LODSettings);
 				StaticMesh->InitResources();
 			}
 		}

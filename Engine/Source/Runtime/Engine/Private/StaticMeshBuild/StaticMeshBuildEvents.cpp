@@ -429,7 +429,7 @@ bool FStaticMeshBuildEvents::ExecuteBuild(const UStaticMesh::FBuildParameters& B
 	StaticMeshBuildingSlowTask.EnterProgressFrame(1);
 
 	// Remember the derived data key of our current render data if any.
-	FString ExistingDerivedDataKey = Mesh.GetRenderData() ? Mesh.GetRenderData()->DerivedDataKey : TEXT("");
+	FString ExistingDerivedDataKey = GetRenderDataDerivedDataKey();
 
 	// Free existing render data and recache.
 	Mesh.CacheDerivedData();
@@ -481,7 +481,7 @@ bool FStaticMeshBuildEvents::ExecuteBuild(const UStaticMesh::FBuildParameters& B
 
 	// Compare the derived data keys to see if renderable mesh data has actually changed.
 	check(Mesh.GetRenderData());
-	bool bHasRenderDataChanged = Mesh.GetRenderData()->DerivedDataKey != ExistingDerivedDataKey;
+	bool bHasRenderDataChanged = GetRenderDataDerivedDataKey() != ExistingDerivedDataKey;
 
 	if (bHasRenderDataChanged)
 	{

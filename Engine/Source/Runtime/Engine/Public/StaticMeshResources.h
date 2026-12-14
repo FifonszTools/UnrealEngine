@@ -194,21 +194,13 @@ public:
 	 */
 	TUniquePtr<class FStaticMeshNaniteData> NaniteData;
 
-#if WITH_EDITORONLY_DATA
-	/**
-	 * Editor-only build output of the Nanite data (cache state of the streaming pages, size estimates, byte
-	 * breakdown, fallback setting). Always allocated alongside NaniteData, and replaced with it when a cached
-	 * record is discarded. Include StaticMeshNaniteBuildData.h for the full type.
-	 */
-	TUniquePtr<class FStaticMeshNaniteBuildData> NaniteBuildData;
-#endif
-
 #if WITH_EDITOR
 	/**
-	 * Replaces NaniteData and NaniteBuildData with empty ones, the state a fresh build starts from, so nothing of a
-	 * discarded cache record survives. References into the old ones go stale.
+	 * Replaces NaniteData and the Nanite build data in BuildData, the build data of this render data, with empty ones,
+	 * the state a fresh build starts from, so nothing of a discarded cache record survives. References into the old
+	 * ones go stale.
 	 */
-	UE_API void ResetNaniteData();
+	UE_API void ResetNaniteData(struct FStaticMeshRenderDataBuildData& BuildData);
 #endif
 
 	/** Convenience access to the Nanite resource data within NaniteData. */
@@ -232,7 +224,17 @@ public:
 
 	UE_API bool HasValidNaniteData() const;
 
+#if WITH_EDITOR
+	/**
+	 * Fallback meshes are always available in the editor, so this emulates the value for the platform: true when the
+	 * platform builds fallback meshes or the build data of this render data says the mesh forces one. For a render data
+	 * that wasn't cached through the derived data cache (null BuildData or no derived data key), the render data's own
+	 * flag decides instead.
+	 */
+	UE_API bool HasNaniteFallbackMesh(EShaderPlatform ShaderPlatform, const struct FStaticMeshRenderDataBuildData* BuildData) const;
+#else
 	UE_API bool HasNaniteFallbackMesh(EShaderPlatform ShaderPlatform) const;
+#endif
 
 	/** True if LODs share static lighting data. */
 	bool bLODsShareStaticLighting;
@@ -248,25 +250,11 @@ public:
 
 #if WITH_EDITORONLY_DATA
 
-	/** The derived data key associated with this render data. */
-	FString DerivedDataKey;
-
-	/**
-	 * The platform(s) that are using using this RenderData. There may be more than one if multiple
-	 * platforms share the same key.
-	 */
-	TSet<const ITargetPlatform*> SupportedPlatforms;
-	/** The number of times Cache has been called. Used to log errors when we are calling it repeatedly. */
-	int32 NumCacheAttempts = 0;
-
 	/** Map of material index -> original material index at import time. */
 	TArray<int32> MaterialIndexToImportIndex;
 
 	/** UV data used for streaming accuracy debug view modes. In sync for rendering thread */
 	TArray<FMeshUVChannelInfo> UVChannelDataPerMaterial;
-
-	/** The next cached derived data in the list. */
-	TUniquePtr<class FStaticMeshRenderData> NextCachedRenderData;
 
 	/**
 	 * Canned FTriMeshCollisionData for static meshes cooked for CookedCooker platform (see TCookedCookerTargetPlatform).
@@ -274,23 +262,7 @@ public:
 	 */
 	TUniquePtr<FTriMeshCollisionData> CollisionDataForCookedCooker;
 
-	/** Estimate of total compressed size of all rendering data, including Nanite data. */
-	uint64 EstimatedCompressedSize = 0;
-
-	/**
-	 * Outputs produced by the mesh builder that must be committed back to the owning UStaticMesh
-	 * (UStaticMesh::ApplyBuildOutputs) once the build completes. Only set after a build actually
-	 * ran; null when the render data was fetched from the derived data cache. Not serialized.
-	 */
-	TUniquePtr<struct FStaticMeshBuildOutputs> BuildOutputs;
-
 	void SyncUVChannelData(const TArray<FStaticMaterial>& ObjectData);
-
-	/**
-	 * Copies data from an earlier FStaticMeshRenderData for the same platform which should persist across
-	 * retries; the persistent data is used to track repeated failures and error exit.
-	 */
-	UE_API void CopyCacheRetryData(FStaticMeshRenderData& Other);
 #endif // #if WITH_EDITORONLY_DATA
 
 	/** Count the number of LODs that are inlined and not streamable. Starting from the last LOD and stopping at the first non inlined LOD. */
@@ -353,7 +325,7 @@ public:
 
 private:
 #if WITH_EDITOR
-	friend bool UE::StaticMesh::Private::CacheRenderDataBuild(FStaticMeshRenderData&, const ITargetPlatform*, UStaticMesh*, const FStaticMeshLODSettings&);
+	friend bool UE::StaticMesh::Private::CacheRenderDataBuild(FStaticMeshRenderData&, FStaticMeshRenderDataBuildData&, const ITargetPlatform*, UStaticMesh*, const FStaticMeshLODSettings&);
 #endif
 
 	void FreeLODResources();

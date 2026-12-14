@@ -52,6 +52,7 @@
 #include "ConvexDecompTool.h"
 #include "IMeshBuilderModule.h"
 #include "MeshBudgetProjectSettings.h"
+#include "StaticMeshBuild/StaticMeshBuildEvents.h"
 #endif	  // WITH_EDITOR
 
 #include "USDIncludesStart.h"
@@ -731,7 +732,7 @@ namespace UsdGeomMeshTranslatorImpl
 		check(RunningPlatform);
 
 		const FStaticMeshLODSettings& LODSettings = RunningPlatform->GetStaticMeshLODSettings();
-		UE::StaticMesh::CacheRenderData(*StaticMesh.GetRenderData(), RunningPlatform, &StaticMesh, LODSettings);
+		StaticMesh.GetPartial<FStaticMeshBuildEvents>().CacheRunningRenderData(RunningPlatform, LODSettings);
 #else
 		if (LODIndexToMeshDescription.Num() == 0)
 		{

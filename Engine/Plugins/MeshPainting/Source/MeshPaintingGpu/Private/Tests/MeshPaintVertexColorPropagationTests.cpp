@@ -12,6 +12,7 @@
 #include "Tests/ScopedTestTransactionBuffer.h"
 #include "Rendering/ColorVertexBuffer.h"
 #include "RenderingThread.h"
+#include "StaticMeshBuild/StaticMeshBuildEvents.h"
 #include "StaticMeshComponentLODInfo.h"
 #include "StaticMeshResources.h"
 #include "Tests/MeshPaintGpuTestUtils.h"
@@ -151,7 +152,7 @@ bool FMeshPaintVertexColorPropagationDerivedDataKeyTest::RunTest(const FString& 
 	// A stale key makes PostLoad remap the colors by position, which merges the colors of vertices on a UV seam.
 	Scene.Component->StaticMeshDerivedDataKey = TEXT("Stale");
 	TestTrue(TEXT("Propagation succeeds"), UE::MeshPaintingCore::PropagateMeshPaintTextureToVertexColors(*Scene.Component));
-	TestEqual(TEXT("The component's key matches the mesh after propagation"), Scene.Component->StaticMeshDerivedDataKey, Mesh->GetRenderData()->DerivedDataKey);
+	TestEqual(TEXT("The component's key matches the mesh after propagation"), Scene.Component->StaticMeshDerivedDataKey, Mesh->GetPartial<FStaticMeshBuildEvents>().GetRenderDataDerivedDataKey());
 	return true;
 }
 

@@ -4,6 +4,7 @@
 #include "Importers/ActorSpawner.h"
 
 #include "Materials/MaterialParameters.h"
+#include "StaticMeshBuild/StaticMeshBuildEvents.h"
 #include "StaticMeshResources.h"
 
 #include "Animation/AnimBlueprint.h"
@@ -62,7 +63,7 @@ void UFabStaticMeshPlaceholderSpawner::PostSpawnActor(UObject* Asset, AActor* Ne
 	StaticMeshComponent->UnregisterComponent();
 	StaticMeshComponent->SetStaticMesh(StaticMesh);
 	if (StaticMesh->GetRenderData())
-		StaticMeshComponent->StaticMeshDerivedDataKey = StaticMesh->GetRenderData()->DerivedDataKey;
+		StaticMeshComponent->StaticMeshDerivedDataKey = StaticMesh->GetPartial<FStaticMeshBuildEvents>().GetRenderDataDerivedDataKey();
 	StaticMeshComponent->RegisterComponent();
 	this->OnActorSpawn().ExecuteIfBound(NewActor);
 }

@@ -29,6 +29,7 @@
 
 #if WITH_EDITOR
 #include "MeshUtilities.h"
+#include "StaticMeshBuild/StaticMeshBuildEvents.h"
 #include "StaticMeshCompiler.h"
 #endif
 
@@ -235,7 +236,11 @@ void CacheDistanceFieldDerivedData(FDistanceFieldVolumeData& VolumeData, UStatic
 
 	BuildSignedDistanceFieldBuildSectionData(Mesh->GetSectionInfoMap(), LODIndex, Mesh->GetStaticMaterials(), {}, *Mesh->GetRenderData(), BuildSectionData);
 
-	FString DistanceFieldKey = BuildDistanceFieldDerivedDataKey(Mesh->GetRenderData()->DerivedDataKey);
+#if WITH_EDITOR
+	FString DistanceFieldKey = BuildDistanceFieldDerivedDataKey(Mesh->GetPartial<FStaticMeshBuildEvents>().GetRenderDataDerivedDataKey());
+#else
+	FString DistanceFieldKey = BuildDistanceFieldDerivedDataKey(FString());
+#endif
 
 	for (int32 SectionIndex = 0; SectionIndex < BuildSectionData.Num(); SectionIndex++)
 	{
@@ -465,17 +470,15 @@ void FDistanceFieldAsyncQueue::FinalizeAsyncTask(FAsyncDistanceFieldTask* InTask
 		}
 
 		// Need also to update platform render data if it's being cached
-		FStaticMeshRenderData* PlatformRenderData = RenderData->NextCachedRenderData.Get();
-		while (PlatformRenderData)
+		InTask->StaticMesh->GetPartial<FStaticMeshBuildEvents>().ForEachCachedPlatformRenderData([InTask](FStaticMeshRenderData& PlatformRenderData)
 		{
-			if (PlatformRenderData->LODResources[0].DistanceFieldData)
+			if (PlatformRenderData.LODResources[0].DistanceFieldData)
 			{
-				*PlatformRenderData->LODResources[0].DistanceFieldData = *InTask->GeneratedVolumeData;
+				*PlatformRenderData.LODResources[0].DistanceFieldData = *InTask->GeneratedVolumeData;
 				// The old bulk data assignment operator doesn't copy over flags
-				PlatformRenderData->LODResources[0].DistanceFieldData->StreamableMips.ResetBulkDataFlags(InTask->GeneratedVolumeData->StreamableMips.GetBulkDataFlags());
+				PlatformRenderData.LODResources[0].DistanceFieldData->StreamableMips.ResetBulkDataFlags(InTask->GeneratedVolumeData->StreamableMips.GetBulkDataFlags());
 			}
-			PlatformRenderData = PlatformRenderData->NextCachedRenderData.Get();
-		}
+		});
 
 		{
 			TArray<uint8> DerivedData;

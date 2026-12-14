@@ -12,7 +12,7 @@
  * and whether a fallback mesh exists. Owned by FStaticMeshRenderData and always allocated
  * alongside it; HasValidNaniteData distinguishes meshes that actually built Nanite data from
  * those carrying an empty container. It holds only what a cooked game renders; the editor's
- * build output is in FStaticMeshNaniteBuildData, which the render data holds beside it.
+ * build output is in FStaticMeshNaniteBuildData, which the build data of the render data holds.
  *
  * Splitting this out of FStaticMeshRenderData aligns the runtime representation with the derived
  * data cache decomposition: this type is the unit that the Nanite cache record stores and

@@ -11,6 +11,7 @@
 #include "RenderingThread.h"
 #include "Rendering/ColorVertexBuffer.h"
 #include "RHICommandList.h"
+#include "StaticMeshBuild/StaticMeshBuildEvents.h"
 #include "StaticMeshComponentLODInfo.h"
 #include "StaticMeshResources.h"
 
@@ -506,7 +507,7 @@ void FMeshPaintStaticMeshComponentAdapter::PreEdit()
 		// See if the component has to cache its mesh vertex positions associated with override colors
 #if WITH_EDITOR
 		StaticMeshComponent->CachePaintedDataIfNecessary();
-		StaticMeshComponent->StaticMeshDerivedDataKey = StaticMesh->GetRenderData()->DerivedDataKey;
+		StaticMeshComponent->StaticMeshDerivedDataKey = StaticMesh->GetPartial<FStaticMeshBuildEvents>().GetRenderDataDerivedDataKey();
 #endif
 	}
 	else

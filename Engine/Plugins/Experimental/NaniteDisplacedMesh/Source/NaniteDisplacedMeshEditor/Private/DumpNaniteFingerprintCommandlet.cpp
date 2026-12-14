@@ -33,6 +33,7 @@
 #include "Rendering/NaniteResources.h"
 #include "RenderUtils.h"
 #include "Serialization/MemoryWriter.h"
+#include "StaticMeshBuild/StaticMeshBuildEvents.h"
 #include "StaticMeshNaniteBuildData.h"
 #include "StaticMeshNaniteData.h"
 #include "StaticMeshResources.h"
@@ -1020,8 +1021,8 @@ namespace UE::NaniteDisplacedMesh::Private::DumpFingerprint
 			}
 			else
 			{
-				// Ensure the running-platform RenderData head exists (GetPlatformStaticMeshRenderData
-				// requires it to walk NextCachedRenderData). Then clear the non-running cache
+				// Ensure the running-platform RenderData exists (GetPlatformStaticMeshRenderData
+				// compares the target platform's key against it first). Then clear the non-running cache
 				// so this call actually triggers a rebuild for TargetPlatform instead of
 				// returning a previously-cached entry on subsequent iterations.
 				if (!StaticMesh->GetRenderData())
@@ -1040,10 +1041,13 @@ namespace UE::NaniteDisplacedMesh::Private::DumpFingerprint
 			}
 
 			OutInputs.Resources = RenderData->GetNaniteResources();
-			OutInputs.NaniteEditorData = &RenderData->NaniteBuildData->EditorData;
 			OutInputs.Sections = RenderData->LODResources[0].Sections;
 			OutInputs.AssetTypeName = TEXT("StaticMesh");
-			OutInputs.StaticMeshDerivedDataKey = RenderData->DerivedDataKey;
+			if (const FStaticMeshRenderDataBuildData* BuildData = StaticMesh->GetPartial<FStaticMeshBuildEvents>().FindBuildData(*RenderData))
+			{
+				OutInputs.NaniteEditorData = &BuildData->NaniteBuildData->EditorData;
+				OutInputs.StaticMeshDerivedDataKey = BuildData->DerivedDataKey;
+			}
 
 			// Ray tracing fallback / proxy: settings live on the asset, the built proxy on the
 			// RenderData (null when no proxy was generated for this platform/CVar combination).

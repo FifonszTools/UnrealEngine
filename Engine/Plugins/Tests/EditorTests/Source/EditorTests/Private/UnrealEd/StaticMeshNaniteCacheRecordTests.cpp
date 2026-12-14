@@ -16,6 +16,7 @@
 #include "Misc/ScopeExit.h"
 #include "Rendering/NaniteResources.h"
 #include "StaticMeshAttributes.h"
+#include "StaticMeshBuild/StaticMeshBuildEvents.h"
 #include "StaticMeshCompiler.h"
 #include "StaticMeshDescription.h"
 #include "StaticMeshNaniteBuildData.h"
@@ -123,11 +124,18 @@ UStaticMesh* CreateTestGridStaticMesh(int32 NumQuadsPerSide)
 
 /**
  * Checks the cache identity the streaming manager uses to fetch the streaming pages: the NaniteMesh record key and a raw hash
- * when the pages are kept in the cache, both empty otherwise. Returns the raw hash.
+ * when the pages are kept in the cache, both empty otherwise, as the build data of the mesh's running render data holds them.
+ * Returns the raw hash.
  */
-FIoHash TestStreamingCacheIdentity(FAutomationTestBase& Test, const TCHAR* What, const FStaticMeshRenderData& RenderData, const UE::DerivedData::FCacheKey& NaniteMeshKey)
+FIoHash TestStreamingCacheIdentity(FAutomationTestBase& Test, const TCHAR* What, UStaticMesh& StaticMesh, const UE::DerivedData::FCacheKey& NaniteMeshKey)
 {
-	const FStaticMeshNaniteEditorData& EditorData = RenderData.NaniteBuildData->EditorData;
+	const FStaticMeshRenderData& RenderData = *StaticMesh.GetRenderData();
+	const FStaticMeshRenderDataBuildData* BuildData = StaticMesh.GetPartial<FStaticMeshBuildEvents>().FindBuildData(RenderData);
+	if (!Test.TestNotNull(FString::Printf(TEXT("%s: the running render data has build data"), What), BuildData))
+	{
+		return FIoHash::Zero;
+	}
+	const FStaticMeshNaniteEditorData& EditorData = BuildData->NaniteBuildData->EditorData;
 	const UE::DerivedData::FCacheKey& Key = *EditorData.DDCKey.AsCacheKey();
 	if (RenderData.NaniteData->Resources.ResourceFlags & NANITE_RESOURCE_FLAG_STREAMING_DATA_IN_DDC)
 	{
@@ -174,6 +182,13 @@ bool FStaticMeshNaniteCacheRecordTest::RunTest(const FString& Parameters)
 
 	UStaticMesh* StaticMesh = CreateTestStaticMesh(/*bNaniteEnabled=*/ true);
 	StaticMesh->BuildCacheAutomationTestGuid = FGuid::NewGuid();
+	// The build data must take the mesh's fallback setting on both a miss and a record hit, for the editor's fallback emulation.
+	StaticMesh->GetNaniteSettings().GenerateFallback = ENaniteGenerateFallback::Enabled;
+	auto TestFallbackSetting = [this, StaticMesh](const TCHAR* What)
+	{
+		const FStaticMeshRenderDataBuildData* BuildData = StaticMesh->GetPartial<FStaticMeshBuildEvents>().FindBuildData(*StaticMesh->GetRenderData());
+		TestTrue(FString::Printf(TEXT("%s: the build data has the mesh's fallback setting"), What), BuildData && BuildData->NaniteBuildData->bForceGenerateNaniteFallbackMesh);
+	};
 
 	// First build: misses both records, runs the Nanite encode, and stores the NaniteMesh record.
 	BuildAndWait(StaticMesh);
@@ -188,8 +203,9 @@ bool FStaticMeshNaniteCacheRecordTest::RunTest(const FString& Parameters)
 	const int32 FirstNumPages = FirstResources->PageStreamingStates.Num();
 	const FBoxSphereBounds3f FirstMeshBounds = FirstResources->MeshBounds;
 	const int32 FirstLOD0Triangles = StaticMesh->GetRenderData()->LODResources[0].GetNumTriangles();
-	const FString FirstDerivedDataKey = StaticMesh->GetRenderData()->DerivedDataKey;
-	const FIoHash FirstStreamingRawHash = TestStreamingCacheIdentity(*this, TEXT("First build"), *StaticMesh->GetRenderData(), NaniteMeshKey);
+	const FString FirstDerivedDataKey = StaticMesh->GetPartial<FStaticMeshBuildEvents>().GetRenderDataDerivedDataKey();
+	const FIoHash FirstStreamingRawHash = TestStreamingCacheIdentity(*this, TEXT("First build"), *StaticMesh, NaniteMeshKey);
+	TestFallbackSetting(TEXT("First build"));
 
 	// The record must exist in the cache under the computed key.
 	{
@@ -216,7 +232,8 @@ bool FStaticMeshNaniteCacheRecordTest::RunTest(const FString& Parameters)
 		UTEST_EQUAL(TEXT("Page count is identical after a record hit"), SecondResources->PageStreamingStates.Num(), FirstNumPages);
 		UTEST_TRUE(TEXT("Mesh bounds are identical after a record hit"), SecondResources->MeshBounds.Origin.Equals(FirstMeshBounds.Origin) && SecondResources->MeshBounds.SphereRadius == FirstMeshBounds.SphereRadius);
 		UTEST_EQUAL(TEXT("LOD0 fallback triangle count is identical after a record hit"), StaticMesh->GetRenderData()->LODResources[0].GetNumTriangles(), FirstLOD0Triangles);
-		const FIoHash SecondStreamingRawHash = TestStreamingCacheIdentity(*this, TEXT("Record hit"), *StaticMesh->GetRenderData(), NaniteMeshKey);
+		const FIoHash SecondStreamingRawHash = TestStreamingCacheIdentity(*this, TEXT("Record hit"), *StaticMesh, NaniteMeshKey);
+		TestFallbackSetting(TEXT("Record hit"));
 		UTEST_EQUAL(TEXT("A record hit has the raw hash of the stored pages"), SecondStreamingRawHash, FirstStreamingRawHash);
 	}
 
@@ -231,7 +248,7 @@ bool FStaticMeshNaniteCacheRecordTest::RunTest(const FString& Parameters)
 		UTEST_TRUE(TEXT("NaniteMesh key is unchanged by LOD reduction settings"), KeyAfterLODChange == NaniteMeshKey);
 
 		BuildAndWait(StaticMesh);
-		UTEST_TRUE(TEXT("Monolithic derived data key changed with the added LOD"), StaticMesh->GetRenderData()->DerivedDataKey != FirstDerivedDataKey);
+		UTEST_TRUE(TEXT("Monolithic derived data key changed with the added LOD"), StaticMesh->GetPartial<FStaticMeshBuildEvents>().GetRenderDataDerivedDataKey() != FirstDerivedDataKey);
 
 		// The Nanite outputs were reused from the record across the monolithic key change.
 		const Nanite::FResources* ThirdResources = StaticMesh->GetRenderData()->GetNaniteResources();
@@ -259,10 +276,10 @@ bool FStaticMeshNaniteCacheRecordTest::RunTest(const FString& Parameters)
 
 		FCacheKey GridKey;
 		UTEST_TRUE(TEXT("Grid mesh has a NaniteMesh cache key"), UE::StaticMesh::TryMakeNaniteMeshCacheKey(RunningPlatform, GridMesh, GridKey));
-		const FIoHash BuiltRawHash = TestStreamingCacheIdentity(*this, TEXT("Grid build"), *GridMesh->GetRenderData(), GridKey);
+		const FIoHash BuiltRawHash = TestStreamingCacheIdentity(*this, TEXT("Grid build"), *GridMesh, GridKey);
 
 		BuildAndWait(GridMesh);
-		const FIoHash HitRawHash = TestStreamingCacheIdentity(*this, TEXT("Grid record hit"), *GridMesh->GetRenderData(), GridKey);
+		const FIoHash HitRawHash = TestStreamingCacheIdentity(*this, TEXT("Grid record hit"), *GridMesh, GridKey);
 		UTEST_EQUAL(TEXT("A grid record hit has the raw hash of the stored pages"), HitRawHash, BuiltRawHash);
 	}
 

@@ -26,6 +26,7 @@ class FStaticMeshLODSettings;
 class FStaticMeshRenderData;
 class ITargetPlatform;
 class UStaticMesh;
+struct FStaticMeshRenderDataBuildData;
 
 namespace UE::StaticMesh::Private
 {
@@ -33,7 +34,7 @@ namespace UE::StaticMesh::Private
 	 * Engine-private build of a static mesh's render data, declared here only so that FStaticMeshLODResources and
 	 * FStaticMeshRenderData can name it as a friend: it frees and serializes their private buffers.
 	 */
-	bool CacheRenderDataBuild(FStaticMeshRenderData& RenderData, const ITargetPlatform* TargetPlatform, UStaticMesh* Owner, const FStaticMeshLODSettings& LODSettings);
+	bool CacheRenderDataBuild(FStaticMeshRenderData& RenderData, FStaticMeshRenderDataBuildData& BuildData, const ITargetPlatform* TargetPlatform, UStaticMesh* Owner, const FStaticMeshLODSettings& LODSettings);
 }
 #endif
 
@@ -396,7 +397,7 @@ private:
 	friend class FStaticMeshStreamIn_IO;
 	friend class FStaticMeshStreamOut;
 #if WITH_EDITOR
-	friend bool UE::StaticMesh::Private::CacheRenderDataBuild(FStaticMeshRenderData&, const ITargetPlatform*, UStaticMesh*, const FStaticMeshLODSettings&);
+	friend bool UE::StaticMesh::Private::CacheRenderDataBuild(FStaticMeshRenderData&, FStaticMeshRenderDataBuildData&, const ITargetPlatform*, UStaticMesh*, const FStaticMeshLODSettings&);
 #endif
 };
 

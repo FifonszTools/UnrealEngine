@@ -40,6 +40,7 @@
 #include "IHierarchicalLODUtilities.h"
 #include "HierarchicalLODUtilitiesModule.h"
 #include "Rendering/StaticLightingSystemInterface.h"
+#include "StaticMeshBuild/StaticMeshBuildEvents.h"
 #include "StaticMeshCompiler.h"
 #include "ProfilingDebugging/CookStats.h"
 #include "ProfilingDebugging/ScopedTimers.h"
@@ -1543,7 +1544,11 @@ bool UStaticMeshComponent::RequiresOverrideVertexColorsFixup()
 		return false;
 	}
 
-	if (Mesh->GetRenderData()->DerivedDataKey == StaticMeshDerivedDataKey)
+#if WITH_EDITOR
+	if (Mesh->GetPartial<FStaticMeshBuildEvents>().GetRenderDataDerivedDataKey() == StaticMeshDerivedDataKey)
+#else
+	if (StaticMeshDerivedDataKey.IsEmpty())
+#endif
 	{
 		return false;
 	}
@@ -1608,8 +1613,10 @@ void UStaticMeshComponent::RemoveInstanceVertexColorsFromLOD( int32 LODToRemoveC
 		}
 		CurrentLODInfo.PaintedVertices.Empty();
 
-#if WITH_EDITORONLY_DATA
-		StaticMeshDerivedDataKey = GetStaticMesh()->GetRenderData()->DerivedDataKey;
+#if WITH_EDITOR
+		StaticMeshDerivedDataKey = GetStaticMesh()->GetPartial<FStaticMeshBuildEvents>().GetRenderDataDerivedDataKey();
+#elif WITH_EDITORONLY_DATA
+		StaticMeshDerivedDataKey.Reset();
 #endif
 	}
 }
@@ -1682,7 +1689,11 @@ void UStaticMeshComponent::CopyInstanceVertexColorsIfCompatible( const UStaticMe
 		}
 
 		CachePaintedDataIfNecessary();
-		StaticMeshDerivedDataKey = GetStaticMesh()->GetRenderData()->DerivedDataKey;
+#if WITH_EDITOR
+		StaticMeshDerivedDataKey = GetStaticMesh()->GetPartial<FStaticMeshBuildEvents>().GetRenderDataDerivedDataKey();
+#else
+		StaticMeshDerivedDataKey.Reset();
+#endif
 
 		MarkRenderStateDirty();
 	}
@@ -1896,7 +1907,7 @@ void UStaticMeshComponent::PrivateFixupOverrideColors()
 
 	if (UpdateStaticMeshDeriveDataKey)
 	{
-		StaticMeshDerivedDataKey = GetStaticMesh()->GetRenderData()->DerivedDataKey;
+		StaticMeshDerivedDataKey = GetStaticMesh()->GetPartial<FStaticMeshBuildEvents>().GetRenderDataDerivedDataKey();
 	}
 }
 #endif // WITH_EDITOR

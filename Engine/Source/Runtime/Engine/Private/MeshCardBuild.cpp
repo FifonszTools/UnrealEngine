@@ -24,6 +24,7 @@
 #include "StaticMeshCompiler.h"
 #include "MeshDescription.h"
 #include "MeshUtilities.h"
+#include "StaticMeshBuild/StaticMeshBuildEvents.h"
 #endif
 
 #define LOCTEXT_NAMESPACE "MeshCardRepresentation"
@@ -1093,15 +1094,13 @@ void FCardRepresentationAsyncQueue::FinalizeAndDeleteTask(FAsyncCardRepresentati
 		BeginCleanup(OldCardData);
 
 		// Need also to update platform render data if it's being cached
-		FStaticMeshRenderData* PlatformRenderData = RenderData->NextCachedRenderData.Get();
-		while (PlatformRenderData)
+		InTask->StaticMesh->GetPartial<FStaticMeshBuildEvents>().ForEachCachedPlatformRenderData([InTask](FStaticMeshRenderData& PlatformRenderData)
 		{
-			if (PlatformRenderData->LODResources[0].CardRepresentationData)
+			if (PlatformRenderData.LODResources[0].CardRepresentationData)
 			{
-				*PlatformRenderData->LODResources[0].CardRepresentationData = *InTask->GeneratedCardRepresentation;
+				*PlatformRenderData.LODResources[0].CardRepresentationData = *InTask->GeneratedCardRepresentation;
 			}
-			PlatformRenderData = PlatformRenderData->NextCachedRenderData.Get();
-		}
+		});
 
 		if (!MeshCardRepresentation::IsDebugMode())
 		{

@@ -19,6 +19,7 @@
 #include "Materials/MaterialInstanceConstantBuildData.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Serialization/ArchiveCrc32.h"
+#include "StaticMeshBuild/StaticMeshBuildEvents.h"
 #include "Editor/IEditorObjectToolsProvider.h"
 #include "Editor/IEditorConfigProvider.h"
 #endif
@@ -391,7 +392,7 @@ uint32 UHLODProxy::GetCRC(UStaticMesh* InStaticMesh, uint32 InCRC, bool bInConsi
 	FArchiveCrc32 Ar(InCRC);
 
 	// Default to just the path name if we don't have render data
-	FString DerivedDataKey = InStaticMesh->GetRenderData() ? InStaticMesh->GetRenderData()->DerivedDataKey : InStaticMesh->GetPathName();
+	FString DerivedDataKey = InStaticMesh->GetRenderData() ? InStaticMesh->GetPartial<FStaticMeshBuildEvents>().GetRenderDataDerivedDataKey() : InStaticMesh->GetPathName();
 	Ar << DerivedDataKey;
 
 	int32 LightMapCoordinateIndex = InStaticMesh->GetLightMapCoordinateIndex();

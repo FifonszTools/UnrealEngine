@@ -29,6 +29,7 @@
 #include "Editor/IEditorMeshBuilderProvider.h"
 #include "Interfaces/ITargetPlatform.h"
 #include "Serialization/CompactBinary.h"
+#include "StaticMeshBuild/StaticMeshBuildEvents.h"
 #include "StaticMeshDescriptionCache.h"
 #include "StaticMeshLODCache.h"
 #include "StaticMeshNaniteDataCache.h"
@@ -222,7 +223,7 @@ void UStaticMesh::ApplyBuildOutputs(const FStaticMeshBuildOutputs& BuildOutputs)
 	}
 }
 
-bool UE::StaticMesh::Private::CacheRenderDataBuild(FStaticMeshRenderData& RenderData, const ITargetPlatform* TargetPlatform, UStaticMesh* Owner, const FStaticMeshLODSettings& LODSettings)
+bool UE::StaticMesh::Private::CacheRenderDataBuild(FStaticMeshRenderData& RenderData, FStaticMeshRenderDataBuildData& BuildData, const ITargetPlatform* TargetPlatform, UStaticMesh* Owner, const FStaticMeshLODSettings& LODSettings)
 {
 	UE_LOG_CONTEXT("StaticMesh", FSoftObjectPath(Owner));
 	if (Owner->GetOutermost()->bIsCookedForEditor)
@@ -256,11 +257,11 @@ bool UE::StaticMesh::Private::CacheRenderDataBuild(FStaticMeshRenderData& Render
 #endif
 		UE_LOG_CONTEXT("StaticMeshKeySuffix", KeySuffix);
 		FString NewDerivedDataKey = UE::StaticMesh::Private::BuildStaticMeshDerivedDataKey(KeySuffix);
-		if (RenderData.NumCacheAttempts == 0 || !IsRunningCookCommandlet())
+		if (BuildData.NumCacheAttempts == 0 || !IsRunningCookCommandlet())
 		{
-			RenderData.DerivedDataKey = MoveTemp(NewDerivedDataKey);
+			BuildData.DerivedDataKey = MoveTemp(NewDerivedDataKey);
 		}
-		else if (RenderData.DerivedDataKey != NewDerivedDataKey)
+		else if (BuildData.DerivedDataKey != NewDerivedDataKey)
 		{
 			UE_LOGF(LogStaticMesh, Error,
 				"Indeterminism in UE::StaticMesh::CacheRenderData call to BuildStaticMeshDerivedDataKey. Using the previously computed RenderData even though the key is now different."
@@ -268,9 +269,13 @@ bool UE::StaticMesh::Private::CacheRenderDataBuild(FStaticMeshRenderData& Render
 				"\n\tPreviousKey=%ls"
 				"\n\tCurrentKey =%ls",
 				*Owner->GetPathName(), *TargetPlatform->PlatformName(),
-				*RenderData.DerivedDataKey, *NewDerivedDataKey);
+				*BuildData.DerivedDataKey, *NewDerivedDataKey);
 		}
-		++RenderData.NumCacheAttempts;
+		++BuildData.NumCacheAttempts;
+
+		// HasNaniteFallbackMesh emulates the fallback mesh in the editor from the mesh's setting at the time it was cached.
+		const bool bForceGenerateNaniteFallbackMesh = Owner->GetNaniteSettings().GenerateFallback == ENaniteGenerateFallback::Enabled;
+		BuildData.NaniteBuildData->bForceGenerateNaniteFallbackMesh = bForceGenerateNaniteFallbackMesh;
 
 		using namespace UE;
 		using namespace UE::DerivedData;
@@ -280,7 +285,7 @@ bool UE::StaticMesh::Private::CacheRenderDataBuild(FStaticMeshRenderData& Render
 
 		FCacheKey CacheKey;
 		CacheKey.Bucket = FCacheBucket(TEXT("StaticMesh"));
-		CacheKey.Hash = FIoHash::HashBuffer(MakeMemoryView(FTCHARToUTF8(RenderData.DerivedDataKey)));
+		CacheKey.Hash = FIoHash::HashBuffer(MakeMemoryView(FTCHARToUTF8(BuildData.DerivedDataKey)));
 
 		const bool bUsesNaniteBuild = !NaniteMeshKey.Hash.IsZero();
 
@@ -290,7 +295,7 @@ bool UE::StaticMesh::Private::CacheRenderDataBuild(FStaticMeshRenderData& Render
 		FSharedBuffer NaniteBuildInfoBuffer;
 		FIoHash NaniteStreamingDataHash;
 
-		bool bTryLoadingFromDDC = !RenderData.NaniteBuildData->EditorData.HasBuildFromDDCError();
+		bool bTryLoadingFromDDC = !BuildData.NaniteBuildData->EditorData.HasBuildFromDDCError();
 		if (bTryLoadingFromDDC)
 		{
 			TRACE_CPUPROFILER_EVENT_SCOPE(GetDDC);
@@ -377,7 +382,7 @@ bool UE::StaticMesh::Private::CacheRenderDataBuild(FStaticMeshRenderData& Render
 		};
 		// Returns to the empty state a fresh miss starts from, so neither a discarded cache record nor a
 		// partially built LOD set survives into the render data the asset ends up with.
-		auto ResetRenderData = [&RenderData]()
+		auto ResetRenderData = [&RenderData, &BuildData, bForceGenerateNaniteFallbackMesh]()
 		{
 			RenderData.FreeLODResources();
 			RenderData.LODVertexFactories.Empty();
@@ -389,7 +394,8 @@ bool UE::StaticMesh::Private::CacheRenderDataBuild(FStaticMeshRenderData& Render
 			// Replaces the object the NaniteResources reference was bound to; the rebuild path
 			// below must use NaniteData->Resources rather than that now-stale reference. The build
 			// output goes with it, so the discarded record's estimates and cache state do not survive.
-			RenderData.ResetNaniteData();
+			RenderData.ResetNaniteData(BuildData);
+			BuildData.NaniteBuildData->bForceGenerateNaniteFallbackMesh = bForceGenerateNaniteFallbackMesh;
 		};
 		bool bDiscardedEmptyLOD0 = false;
 		if (!MeshDataBuffer.IsNull() && bNaniteRecordComplete)
@@ -402,18 +408,18 @@ bool UE::StaticMesh::Private::CacheRenderDataBuild(FStaticMeshRenderData& Render
 				FMemoryReaderView ResourcesAr(NaniteResourcesBuffer.GetView(), /*bIsPersistent=*/ true);
 				Nanite::SerializeResources(ResourcesAr, NaniteResources, Owner, /*bCooked=*/ false);
 
-				RenderData.NaniteBuildData->ReadBuildInfo(FCbObject(NaniteBuildInfoBuffer));
+				BuildData.NaniteBuildData->ReadBuildInfo(FCbObject(NaniteBuildInfoBuffer));
 			}
 
 			// Reconstruct EstimatedCompressedSize
 			// It is not serialized as it is not known before the serialized data has been compressed and we don't want to compress twice.
-			RenderData.EstimatedCompressedSize = EstimatedMeshDataCompressedSize + RenderData.NaniteBuildData->EstimatedNaniteStreamingCompressedSize;
+			BuildData.EstimatedCompressedSize = EstimatedMeshDataCompressedSize + BuildData.NaniteBuildData->EstimatedNaniteStreamingCompressedSize;
 
 			check(NaniteResources.StreamablePages.GetBulkDataSize() == 0);
 			if (NaniteResources.ResourceFlags & NANITE_RESOURCE_FLAG_STREAMING_DATA_IN_DDC)
 			{
-				RenderData.NaniteBuildData->EditorData.DDCKey = FCacheKeyProxy(NaniteMeshKey);
-				RenderData.NaniteBuildData->EditorData.DDCRawHash = NaniteStreamingDataHash;
+				BuildData.NaniteBuildData->EditorData.DDCKey = FCacheKeyProxy(NaniteMeshKey);
+				BuildData.NaniteBuildData->EditorData.DDCRawHash = NaniteStreamingDataHash;
 			}
 
 			// Load the non-inlined LODs' render buffers. In per-LOD framing each lives in its own
@@ -580,7 +586,11 @@ bool UE::StaticMesh::Private::CacheRenderDataBuild(FStaticMeshRenderData& Render
 			}
 			else
 			{
-				if (!GetEditorMeshBuilderProvider()->BuildMesh(TargetPlatform, RenderData, FStaticMeshBuildParameters(Owner, TargetPlatform, LODGroup)))
+				FStaticMeshBuildOutputs BuildOutputs;
+				FStaticMeshBuildParameters BuildParameters(Owner, TargetPlatform, LODGroup);
+				BuildParameters.BuildOutputs = &BuildOutputs;
+				BuildParameters.NaniteBuildData = BuildData.NaniteBuildData.Get();
+				if (!GetEditorMeshBuilderProvider()->BuildMesh(TargetPlatform, RenderData, BuildParameters))
 				{
 					if (UE::Tasks::FCancellationTokenScope::IsCurrentWorkCanceled())
 					{
@@ -595,11 +605,7 @@ bool UE::StaticMesh::Private::CacheRenderDataBuild(FStaticMeshRenderData& Render
 				// Commit asset-facing build outputs before anything observes the asset again: the
 				// DDC put below serializes through ResolveSectionInfo(Owner), which reads the live
 				// section info map, and any subsequent key computation must see the same state.
-				if (RenderData.BuildOutputs.IsValid())
-				{
-					Owner->ApplyBuildOutputs(*RenderData.BuildOutputs);
-					RenderData.BuildOutputs.Reset();
-				}
+				Owner->ApplyBuildOutputs(BuildOutputs);
 
 				RenderData.ComputeUVDensities(Owner);
 
@@ -760,7 +766,7 @@ bool UE::StaticMesh::Private::CacheRenderDataBuild(FStaticMeshRenderData& Render
 
 				if (bSavedToDDC)
 				{
-					RenderData.NaniteBuildData->EditorData.SetHasBuildFromDDCError(false);
+					BuildData.NaniteBuildData->EditorData.SetHasBuildFromDDCError(false);
 
 					// Streaming pages were committed to the NaniteMesh record by the builder;
 					// outside of cooks, drop them from memory now that they can be streamed.
@@ -791,7 +797,7 @@ bool UE::StaticMesh::Private::CacheRenderDataBuild(FStaticMeshRenderData& Render
 					}
 				}
 
-				RenderData.EstimatedCompressedSize = EstimatedMeshDataCompressedSize + RenderData.NaniteBuildData->EstimatedNaniteStreamingCompressedSize;
+				BuildData.EstimatedCompressedSize = EstimatedMeshDataCompressedSize + BuildData.NaniteBuildData->EstimatedNaniteStreamingCompressedSize;
 			}
 
 			double T1 = FPlatformTime::Seconds();
