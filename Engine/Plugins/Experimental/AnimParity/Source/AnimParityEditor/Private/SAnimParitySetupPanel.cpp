@@ -556,10 +556,12 @@ bool SAnimParitySetupPanel::TickPendingAutoStart(float InDeltaTime)
 	PendingAutoStartHandle.Reset();
 	if (UWorld* const World = FindPlayWorld())
 	{
-		const APlayerController* const PlayerController = World->GetFirstPlayerController();
-		if (APawn* const Pawn = PlayerController ? PlayerController->GetPawn() : nullptr)
+		if (const APlayerController* const PlayerController = World->GetFirstPlayerController())
 		{
-			StartOn(*Pawn);
+			if (APawn* const Pawn = PlayerController->GetPawn())
+			{
+				StartOn(*Pawn);
+			}
 		}
 	}
 	return false;
