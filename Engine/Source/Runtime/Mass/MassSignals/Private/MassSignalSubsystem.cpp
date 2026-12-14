@@ -138,9 +138,17 @@ void UMassSignalSubsystem::SignalEntityDeferred(FMassExecutionContext& Context, 
 void UMassSignalSubsystem::SignalEntitiesDeferred(FMassExecutionContext& Context, FName SignalName, TConstArrayView<FMassEntityHandle> Entities)
 {
 	checkf(Entities.Num() > 0, TEXT("Expecting entities to signal"));
-	Context.Defer().PushCommand<FMassDeferredSetCommand>([SignalName, InEntities = TArray<FMassEntityHandle>(Entities)](const FMassEntityManager& InOutEntityManager)
+	// the command can run after this subsystem is destroyed, on an entity manager that is not in this subsystem's world
+	Context.Defer().PushCommand<FMassDeferredSetCommand>(
+		[WeakThis = TWeakObjectPtr<UMassSignalSubsystem>(this), SignalName, InEntities = TArray<FMassEntityHandle>(Entities)]
+		(const FMassEntityManager&)
 	{
-		UMassSignalSubsystem* SignalSubsystem = UWorld::GetSubsystem<UMassSignalSubsystem>(InOutEntityManager.GetWorld());
+		UMassSignalSubsystem* SignalSubsystem = WeakThis.Get();
+		if (SignalSubsystem == nullptr)
+		{
+			UE_LOGF(LogMassSignals, Log, "Deferred signal [%ls] dropped: its signal subsystem is destroyed", *SignalName.ToString());
+			return;
+		}
 		SignalSubsystem->SignalEntities(SignalName, InEntities);
 	});
 
@@ -157,9 +165,18 @@ void UMassSignalSubsystem::DelaySignalEntityDeferred(FMassExecutionContext& Cont
 void UMassSignalSubsystem::DelaySignalEntitiesDeferred(FMassExecutionContext& Context, FName SignalName, TConstArrayView<FMassEntityHandle> Entities, const float DelayInSeconds)
 {
 	checkf(Entities.Num() > 0, TEXT("Expecting entities to signal"));
-	Context.Defer().PushCommand<FMassDeferredSetCommand>([SignalName, InEntities = TArray<FMassEntityHandle>(Entities), DelayInSeconds](const FMassEntityManager& InOutEntityManager)
+	// the command can run after this subsystem is destroyed or deinitialized, on an entity manager that is not in this subsystem's world
+	Context.Defer().PushCommand<FMassDeferredSetCommand>(
+		[WeakThis = TWeakObjectPtr<UMassSignalSubsystem>(this), SignalName, InEntities = TArray<FMassEntityHandle>(Entities), DelayInSeconds]
+		(const FMassEntityManager&)
 	{
-		UMassSignalSubsystem* SignalSubsystem = UWorld::GetSubsystem<UMassSignalSubsystem>(InOutEntityManager.GetWorld());
+		UMassSignalSubsystem* SignalSubsystem = WeakThis.Get();
+		if (SignalSubsystem == nullptr || SignalSubsystem->CachedWorld == nullptr)
+		{
+			UE_LOGF(LogMassSignals, Log, "Deferred delayed signal [%ls] dropped: its signal subsystem is destroyed or not initialized"
+				, *SignalName.ToString());
+			return;
+		}
 		SignalSubsystem->DelaySignalEntities(SignalName, InEntities, DelayInSeconds);
 	});
 

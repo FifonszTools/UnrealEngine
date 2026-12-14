@@ -14,7 +14,7 @@ status: production
 
 ## Testing
 
-`System.Engine.Mass.MassSignals.NameLookup.Flags` covers the `FMassSignalNameLookup` flag accessors, up to a full lookup. The double-buffered receive path and the drain of a 64-name overflow across passes are exercised only end-to-end by downstream consumers (notably MassAI behavior/StateTree processors); validate changes against such a consumer.
+`System.Engine.Mass.MassSignals.NameLookup.Flags` covers the `FMassSignalNameLookup` flag accessors, up to a full lookup. `System.Engine.Mass.MassSignals.Deferred` covers a deferred signal raised through a subsystem outside the entity manager's world, and deferred signals dropped because their subsystem is destroyed or not initialized when the command is flushed, and a deferred delayed signal raised by a ticked subsystem of a game world. The double-buffered receive path and the drain of a 64-name overflow across passes are exercised only end-to-end by downstream consumers (notably MassAI behavior/StateTree processors); validate changes against such a consumer.
 
 ## Dependencies
 
