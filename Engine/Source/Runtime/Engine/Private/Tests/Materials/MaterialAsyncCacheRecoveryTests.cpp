@@ -544,7 +544,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialAsyncCacheNativePhysMaterialEditTest,
 bool FMaterialAsyncCacheNativePhysMaterialEditTest::RunTest(const FString& Parameters)
 {
 	using namespace MaterialAsyncCacheRecoveryTests;
-	// The tracked paths only run with the feature on, which is off by default.
+	// The tracked paths only run with the feature on: keep it on whatever the configured value.
 	const TGuardConsoleVariable<bool> AsyncTranslationOnLoad(TEXT("r.Material.AsyncTranslationOnLoad"), true);
 
 	TStrongObjectPtr<UMaterial> Material(CreateMirMaterial());
@@ -614,7 +614,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialAsyncCacheDirectRecompileAfterCancelTe
 bool FMaterialAsyncCacheDirectRecompileAfterCancelTest::RunTest(const FString& Parameters)
 {
 	using namespace MaterialAsyncCacheRecoveryTests;
-	// The tracked paths only run with the feature on, which is off by default.
+	// The tracked paths only run with the feature on: keep it on whatever the configured value.
 	const TGuardConsoleVariable<bool> AsyncTranslationOnLoad(TEXT("r.Material.AsyncTranslationOnLoad"), true);
 
 	FMaterialAsyncCacheTracker& Tracker = FMaterialAsyncCacheTracker::Get();
@@ -714,7 +714,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialAsyncCacheResourceCacheScopeTest,
 bool FMaterialAsyncCacheResourceCacheScopeTest::RunTest(const FString& Parameters)
 {
 	using namespace MaterialAsyncCacheRecoveryTests;
-	// The tracked paths only run with the feature on, which is off by default.
+	// The tracked paths only run with the feature on: keep it on whatever the configured value.
 	const TGuardConsoleVariable<bool> AsyncTranslationOnLoad(TEXT("r.Material.AsyncTranslationOnLoad"), true);
 
 	FMaterialAsyncCacheTracker& Tracker = FMaterialAsyncCacheTracker::Get();
@@ -838,7 +838,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialAsyncCacheUnfinishedStateTest,
 bool FMaterialAsyncCacheUnfinishedStateTest::RunTest(const FString& Parameters)
 {
 	using namespace MaterialAsyncCacheRecoveryTests;
-	// The tracked paths only run with the feature on, which is off by default.
+	// The tracked paths only run with the feature on: keep it on whatever the configured value.
 	const TGuardConsoleVariable<bool> AsyncTranslationOnLoad(TEXT("r.Material.AsyncTranslationOnLoad"), true);
 
 	FMaterialAsyncCacheTracker& Tracker = FMaterialAsyncCacheTracker::Get();
@@ -926,7 +926,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialAsyncCacheTranslationKeyReuseTest,
 bool FMaterialAsyncCacheTranslationKeyReuseTest::RunTest(const FString& Parameters)
 {
 	using namespace MaterialAsyncCacheRecoveryTests;
-	// The tracked paths only run with the feature on, which is off by default.
+	// The tracked paths only run with the feature on: keep it on whatever the configured value.
 	const TGuardConsoleVariable<bool> AsyncTranslationOnLoad(TEXT("r.Material.AsyncTranslationOnLoad"), true);
 
 	FMaterialAsyncCacheTracker& Tracker = FMaterialAsyncCacheTracker::Get();
@@ -1009,7 +1009,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialAsyncCacheFinishBudgetTest,
 bool FMaterialAsyncCacheFinishBudgetTest::RunTest(const FString& Parameters)
 {
 	using namespace MaterialAsyncCacheRecoveryTests;
-	// The tracked paths only run with the feature on, which is off by default.
+	// The tracked paths only run with the feature on: keep it on whatever the configured value.
 	const TGuardConsoleVariable<bool> AsyncTranslationOnLoad(TEXT("r.Material.AsyncTranslationOnLoad"), true);
 
 	FMaterialAsyncCacheTracker& Tracker = FMaterialAsyncCacheTracker::Get();
@@ -1076,7 +1076,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialAsyncCacheUnfinishedSaveFatalProbeTest
 bool FMaterialAsyncCacheUnfinishedSaveFatalProbeTest::RunTest(const FString& Parameters)
 {
 	using namespace MaterialAsyncCacheRecoveryTests;
-	// The tracked paths only run with the feature on, which is off by default.
+	// The tracked paths only run with the feature on: keep it on whatever the configured value.
 	const TGuardConsoleVariable<bool> AsyncTranslationOnLoad(TEXT("r.Material.AsyncTranslationOnLoad"), true);
 
 	if (!FParse::Param(FCommandLine::Get(), TEXT("MaterialAsyncUnfinishedSaveFatalProbe")))
@@ -1253,7 +1253,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialAsyncCacheGraphSwapContentTest,
 bool FMaterialAsyncCacheGraphSwapContentTest::RunTest(const FString& Parameters)
 {
 	using namespace MaterialAsyncCacheRecoveryTests;
-	// The tracked paths only run with the feature on, which is off by default.
+	// The tracked paths only run with the feature on: keep it on whatever the configured value.
 	const TGuardConsoleVariable<bool> AsyncTranslationOnLoad(TEXT("r.Material.AsyncTranslationOnLoad"), true);
 
 	// Only the hierarchy backend counts detached modern Put requests in WaitForIdle.
@@ -1443,7 +1443,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialAsyncCacheStaticPermutationLightmassGu
 bool FMaterialAsyncCacheStaticPermutationLightmassGuidsTest::RunTest(const FString& Parameters)
 {
 	using namespace MaterialAsyncCacheRecoveryTests;
-	// The tracked paths only run with the feature on, which is off by default.
+	// The tracked paths only run with the feature on: keep it on whatever the configured value.
 	const TGuardConsoleVariable<bool> AsyncTranslationOnLoad(TEXT("r.Material.AsyncTranslationOnLoad"), true);
 
 	UTexture2D* TextureTrue = nullptr;
@@ -1528,7 +1528,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialAsyncCacheReparentAfterCancelTest,
 bool FMaterialAsyncCacheReparentAfterCancelTest::RunTest(const FString& Parameters)
 {
 	using namespace MaterialAsyncCacheRecoveryTests;
-	// The tracked paths only run with the feature on, which is off by default.
+	// The tracked paths only run with the feature on: keep it on whatever the configured value.
 	const TGuardConsoleVariable<bool> AsyncTranslationOnLoad(TEXT("r.Material.AsyncTranslationOnLoad"), true);
 
 	UTexture2D* TextureTrue = nullptr;
@@ -1629,7 +1629,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialAsyncCacheCompletedInstanceRecompileTe
 bool FMaterialAsyncCacheCompletedInstanceRecompileTest::RunTest(const FString& Parameters)
 {
 	using namespace MaterialAsyncCacheRecoveryTests;
-	// The tracked paths only run with the feature on, which is off by default.
+	// The tracked paths only run with the feature on: keep it on whatever the configured value.
 	const TGuardConsoleVariable<bool> AsyncTranslationOnLoad(TEXT("r.Material.AsyncTranslationOnLoad"), true);
 
 	FGraphSwapFixture Base = CreateGraphSwapFixture();
@@ -1791,7 +1791,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialAsyncCacheInheritedStaticPermutationTe
 bool FMaterialAsyncCacheInheritedStaticPermutationTest::RunTest(const FString& Parameters)
 {
 	using namespace MaterialAsyncCacheRecoveryTests;
-	// The tracked paths only run with the feature on, which is off by default.
+	// The tracked paths only run with the feature on: keep it on whatever the configured value.
 	const TGuardConsoleVariable<bool> AsyncTranslationOnLoad(TEXT("r.Material.AsyncTranslationOnLoad"), true);
 
 	// Only the hierarchy backend counts detached modern Put requests in WaitForIdle.
@@ -2085,7 +2085,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialAsyncCacheDirectReparentTest,
 bool FMaterialAsyncCacheDirectReparentTest::RunTest(const FString& Parameters)
 {
 	using namespace MaterialAsyncCacheRecoveryTests;
-	// The tracked paths only run with the feature on, which is off by default.
+	// The tracked paths only run with the feature on: keep it on whatever the configured value.
 	const TGuardConsoleVariable<bool> AsyncTranslationOnLoad(TEXT("r.Material.AsyncTranslationOnLoad"), true);
 
 	// Only the hierarchy backend counts detached modern Put requests in WaitForIdle.
@@ -2636,7 +2636,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialCacheAttemptStaticParametersTest,
 bool FMaterialCacheAttemptStaticParametersTest::RunTest(const FString& Parameters)
 {
 	using namespace MaterialAsyncCacheRecoveryTests;
-	// The tracked paths only run with the feature on, which is off by default.
+	// The tracked paths only run with the feature on: keep it on whatever the configured value.
 	const TGuardConsoleVariable<bool> AsyncTranslationOnLoad(TEXT("r.Material.AsyncTranslationOnLoad"), true);
 
 	FMaterialAsyncCacheTracker& Tracker = FMaterialAsyncCacheTracker::Get();
@@ -2727,7 +2727,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialCacheAttemptReparentTest,
 bool FMaterialCacheAttemptReparentTest::RunTest(const FString& Parameters)
 {
 	using namespace MaterialAsyncCacheRecoveryTests;
-	// The tracked paths only run with the feature on, which is off by default.
+	// The tracked paths only run with the feature on: keep it on whatever the configured value.
 	const TGuardConsoleVariable<bool> AsyncTranslationOnLoad(TEXT("r.Material.AsyncTranslationOnLoad"), true);
 
 	FMaterialAsyncCacheTracker& Tracker = FMaterialAsyncCacheTracker::Get();
@@ -2873,7 +2873,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialCacheAttemptCollectionTest,
 bool FMaterialCacheAttemptCollectionTest::RunTest(const FString& Parameters)
 {
 	using namespace MaterialAsyncCacheRecoveryTests;
-	// The tracked paths only run with the feature on, which is off by default.
+	// The tracked paths only run with the feature on: keep it on whatever the configured value.
 	const TGuardConsoleVariable<bool> AsyncTranslationOnLoad(TEXT("r.Material.AsyncTranslationOnLoad"), true);
 	// Only recorded references name the changed collection in the rejection reason.
 	const TGuardConsoleVariable<bool> RecordReferences(TEXT("r.Material.AsyncCacheValidation.RecordReferences"), true);
@@ -3385,7 +3385,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialCacheAttemptRejectionRecoveryTest,
 bool FMaterialCacheAttemptRejectionRecoveryTest::RunTest(const FString& Parameters)
 {
 	using namespace MaterialAsyncCacheRecoveryTests;
-	// The tracked paths only run with the feature on, which is off by default.
+	// The tracked paths only run with the feature on: keep it on whatever the configured value.
 	const TGuardConsoleVariable<bool> AsyncTranslationOnLoad(TEXT("r.Material.AsyncTranslationOnLoad"), true);
 	// Only a validated attempt can be rejected.
 	const TGuardConsoleVariable<bool> AsyncCacheValidation(TEXT("r.Material.AsyncCacheValidation"), true);
@@ -3579,7 +3579,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialAsyncCacheUsageFlagTest,
 bool FMaterialAsyncCacheUsageFlagTest::RunTest(const FString& Parameters)
 {
 	using namespace MaterialAsyncCacheRecoveryTests;
-	// The tracked paths only run with the feature on, which is off by default.
+	// The tracked paths only run with the feature on: keep it on whatever the configured value.
 	const TGuardConsoleVariable<bool> AsyncTranslationOnLoad(TEXT("r.Material.AsyncTranslationOnLoad"), true);
 	// Only a validated attempt can be rejected.
 	const TGuardConsoleVariable<bool> AsyncCacheValidation(TEXT("r.Material.AsyncCacheValidation"), true);
@@ -3705,7 +3705,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMaterialAsyncCacheFunctionApplyTest,
 bool FMaterialAsyncCacheFunctionApplyTest::RunTest(const FString& Parameters)
 {
 	using namespace MaterialAsyncCacheRecoveryTests;
-	// The tracked paths only run with the feature on, which is off by default.
+	// The tracked paths only run with the feature on: keep it on whatever the configured value.
 	const TGuardConsoleVariable<bool> AsyncTranslationOnLoad(TEXT("r.Material.AsyncTranslationOnLoad"), true);
 	// Only a validated attempt can be rejected.
 	const TGuardConsoleVariable<bool> AsyncCacheValidation(TEXT("r.Material.AsyncCacheValidation"), true);

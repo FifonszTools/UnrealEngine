@@ -108,7 +108,7 @@ static FDelayedAutoRegisterHelper GBlockedMaterialDebugDelegateRegister(EDelayed
 
 static TAutoConsoleVariable<bool> CVarMaterialAsyncTranslationOnLoad(
 	TEXT("r.Material.AsyncTranslationOnLoad"),
-	false,
+	true,
 	TEXT("Editor only. When enabled, materials translated while loading look up their MIR translation in the DDC without waiting for it.\n")
 	TEXT("They finish caching their shaders once the lookup completed instead of during PostLoad."),
 	ECVF_Default);
