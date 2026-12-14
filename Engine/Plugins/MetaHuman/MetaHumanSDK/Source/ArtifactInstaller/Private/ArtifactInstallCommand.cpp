@@ -155,8 +155,7 @@ public:
 		if (bFinished) { return; }
 		const TSharedPtr<FArtifactInstallRequest> PinnedRequest = Request.Pin();
 		if (!PinnedRequest) { return; }
-		Finish(*PinnedRequest,
-			bAcquiringStarted ? EArtifactInstallCommandResult::InstallFailed : EArtifactInstallCommandResult::CheckFailed,
+		Finish(*PinnedRequest, EArtifactInstallCommandResult::Cancelled,
 			LOCTEXT("Canceled", "Artifact installation was canceled."), false);
 	}
 
@@ -359,6 +358,9 @@ void ReportArtifactInstallCommandOutcome(const FArtifactInstallCommandOutcome& I
 	case EArtifactInstallCommandResult::CheckFailed:
 	case EArtifactInstallCommandResult::InstallFailed:
 		ReportArtifactInstallCommandError(InOutcome.Message);
+		return;
+	case EArtifactInstallCommandResult::Cancelled:
+		UE_LOGF(LogArtifactInstaller, Display, "%ls", *InOutcome.Message.ToString());
 		return;
 	case EArtifactInstallCommandResult::InsufficientDiskSpace:
 		ReportArtifactInstallCommandError(InOutcome.Message);

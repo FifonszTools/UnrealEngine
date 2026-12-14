@@ -44,6 +44,7 @@ EArtifactInstallExitCode GetArtifactInstallExitCode(UE::ArtifactInstaller::Priva
 	case EArtifactInstallCommandResult::EulaAcceptanceRequired: return EArtifactInstallExitCode::EulaAcceptanceRequired;
 	case EArtifactInstallCommandResult::CheckFailed: return EArtifactInstallExitCode::CheckFailed;
 	case EArtifactInstallCommandResult::InstallFailed: return EArtifactInstallExitCode::InstallFailed;
+	case EArtifactInstallCommandResult::Cancelled: return EArtifactInstallExitCode::InstallFailed;
 	}
 	checkNoEntry();
 	return EArtifactInstallExitCode::CheckFailed;

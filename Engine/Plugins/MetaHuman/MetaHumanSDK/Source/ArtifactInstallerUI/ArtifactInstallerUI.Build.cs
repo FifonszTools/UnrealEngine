@@ -9,6 +9,19 @@ public class ArtifactInstallerUI : ModuleRules
 	{
 		PCHUsage = ModuleRules.PCHUsageMode.UseExplicitOrSharedPCHs;
 		PublicDependencyModuleNames.AddRange(new string[] { "Core" });
-		PrivateDependencyModuleNames.AddRange(new string[] { "ArtifactInstaller", "CoreUObject", "InputCore", "Slate", "SlateCore" });
+		PrivateDependencyModuleNames.AddRange(new string[]
+		{
+			"ArtifactInstaller",
+			"AssetRegistry",
+			"AsyncFunctionResult",
+			"CoreUObject",
+			"EditorSubsystem",
+			"Engine",
+			"InputCore",
+			"Slate",
+			"SlateCore",
+			"ToolsetCore",
+			"UnrealEd"
+		});
 	}
 }

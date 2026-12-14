@@ -15,7 +15,9 @@
 #include "CaptureAssetNamingUtils.h"
 #include "CaptureData.h"
 #include "Engine/SkeletalMesh.h"
+#include "Features/IModularFeatures.h"
 #include "FrameAnimationData.h"
+#include "MetaHumanBodyTrackerInterface.h"
 #include "MetaHumanPerformance.h"
 #include "MetaHumanPerformanceExportUtils.h"
 #include "Misc/PackageName.h"
@@ -37,6 +39,31 @@
 
 namespace UE::MetaHumanAnimatorScripting::Private
 {
+
+static void FailArtifactsNotReady(UMetaHumanPerformanceProcessingAsyncResult* InResult)
+{
+	FString ManifestPath;
+	IModularFeatures& ModularFeatures = IModularFeatures::Get();
+	if (ModularFeatures.IsModularFeatureAvailable(IMetaHumanBodyTrackerInterface::GetModularFeatureName()))
+	{
+		const IMetaHumanBodyTrackerInterface& BodyTracker =
+			ModularFeatures.GetModularFeature<IMetaHumanBodyTrackerInterface>(IMetaHumanBodyTrackerInterface::GetModularFeatureName());
+		ManifestPath = BodyTracker.GetArtifactManifestPath();
+	}
+
+	if (!ManifestPath.IsEmpty())
+	{
+		InResult->Fail(EMetaHumanPerformanceErrorCode::PipelineStartFailed,
+			FString::Printf(TEXT("Required artifacts are not ready for manifest '%s'."), *ManifestPath),
+			FString::Printf(TEXT("Inform the user that Unreal Editor will open a consent prompt to review and accept, then call ArtifactInstallerUI.ArtifactInstallerSubsystem.InstallArtifactsAsync('%s') (or unreal.get_editor_subsystem(unreal.ArtifactInstallerSubsystem).install_artifacts_async('%s') in Python) and retry once installation completes."), *ManifestPath, *ManifestPath));
+	}
+	else
+	{
+		InResult->Fail(EMetaHumanPerformanceErrorCode::PipelineStartFailed,
+			TEXT("Required artifacts are not ready."),
+			TEXT("See the Output Log for details."));
+	}
+}
 
 /**
  * The camera name that selects view InViewIndex of InFootage's image sequences, as the Performance resolves its Camera
@@ -767,9 +794,7 @@ UMetaHumanPerformanceProcessingAsyncResult* UMetaHumanAnimatorScriptingSubsystem
 
 		if (StartError == EStartPipelineErrorType::ArtifactsNotReady)
 		{
-			Result->Fail(EMetaHumanPerformanceErrorCode::PipelineStartFailed,
-				TEXT("Required artifacts are not ready."),
-				TEXT("See the Output Log for details."));
+			UE::MetaHumanAnimatorScripting::Private::FailArtifactsNotReady(Result);
 		}
 		else
 		{
@@ -1321,9 +1346,7 @@ UMetaHumanPerformanceProcessingAsyncResult* UMetaHumanAnimatorScriptingSubsystem
 
 		if (StartError == EStartPipelineErrorType::ArtifactsNotReady)
 		{
-			Result->Fail(EMetaHumanPerformanceErrorCode::PipelineStartFailed,
-				TEXT("Required artifacts are not ready."),
-				TEXT("See the Output Log for details."));
+			UE::MetaHumanAnimatorScripting::Private::FailArtifactsNotReady(Result);
 		}
 		else
 		{

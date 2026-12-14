@@ -34,7 +34,8 @@ enum class EArtifactInstallCommandResult : uint8
 	EulaAcceptanceRequired,
 	CheckFailed,
 	Installed,
-	InstallFailed
+	InstallFailed,
+	Cancelled
 };
 
 struct FArtifactInstallCommandOutcome

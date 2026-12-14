@@ -111,6 +111,12 @@ public:
 		return true;
 	}
 
+	/** Object path to the UArtifactManifest required by this body tracker, or empty when none is used. */
+	virtual FString GetArtifactManifestPath() const
+	{
+		return {};
+	}
+
 	/**
 	 * Begins preparing the required artifacts on the game thread without waiting for downloads.
 	 * Completion runs once on the game thread and may run before this call returns. If work is still pending,
