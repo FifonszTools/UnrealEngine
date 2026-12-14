@@ -127,6 +127,12 @@ protected:
 	/** Time beacon will wait for packets after establishing a connection before giving up */
 	UPROPERTY(Config)
 	float BeaconConnectionTimeout;
+	/** If greater than 0, overrides UNetDriver::KeepAliveTime (in seconds) for this beacon */
+	UPROPERTY(Config)
+	float BeaconKeepAliveTime;
+	/** Allows net.ImmediateAckForPacketsWithoutBunches=0 to skip immediate acks for packets without bunches on this beacon's net driver */
+	UPROPERTY(Config)
+	bool bAllowNoImmediateAckForPacketsWithoutBunches;
 
 	/** Net driver routing network traffic */
 	UPROPERTY()

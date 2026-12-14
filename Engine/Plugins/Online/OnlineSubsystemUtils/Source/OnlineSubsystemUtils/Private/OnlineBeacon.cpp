@@ -14,6 +14,8 @@ DEFINE_LOG_CATEGORY(LogBeacon);
 
 AOnlineBeacon::AOnlineBeacon(const FObjectInitializer& ObjectInitializer) :
 	Super(ObjectInitializer),
+	BeaconKeepAliveTime(0.0f),
+	bAllowNoImmediateAckForPacketsWithoutBunches(false),
 	NetDriver(nullptr),
 	BeaconState(EBeaconState::DenyRequests)
 {
@@ -29,6 +31,11 @@ bool AOnlineBeacon::InitBase()
 	{
 		HandleNetworkFailureDelegateHandle = GEngine->OnNetworkFailure().AddUObject(this, &AOnlineBeacon::HandleNetworkFailure);
 		SetNetDriverName(NetDriver->NetDriverName);
+		if (BeaconKeepAliveTime > 0.0f)
+		{
+			NetDriver->KeepAliveTime = BeaconKeepAliveTime;
+		}
+		NetDriver->SetAllowNoImmediateAckForPacketsWithoutBunches(bAllowNoImmediateAckForPacketsWithoutBunches);
 		return true;
 	}
 
