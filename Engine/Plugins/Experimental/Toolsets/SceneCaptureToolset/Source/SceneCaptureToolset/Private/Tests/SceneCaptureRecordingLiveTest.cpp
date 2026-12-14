@@ -498,10 +498,14 @@ BEGIN_DEFINE_SPEC(FSceneCaptureRecordingLiveSpec, "AIAssistant.Toolsets.SceneCap
 		}
 		TestFalse(TEXT("No .partial is left beside the file"), IFileManager::Get().FileExists(*(Value.FilesystemPath + TEXT(".partial"))));
 		TUniquePtr<UE::MediaToolsetVideo::IVideoFrameReader> Reader = UE::MediaToolsetVideo::IVideoFrameReader::Create();
-		FString Error;
-		if (!TestTrue(TEXT("A reader exists"), Reader.IsValid())
-			|| !TestTrue(FString::Printf(TEXT("The file opens (error: '%s')"), *Error), Reader->Open(Value.FilesystemPath, Error)))
+		if (!TestTrue(TEXT("A reader exists"), Reader.IsValid()))
 		{
+			return nullptr;
+		}
+		FString Error;
+		if (!Reader->Open(Value.FilesystemPath, Error))
+		{
+			AddError(FString::Printf(TEXT("Failed to open %s: %s"), *Value.FilesystemPath, *Error));
 			return nullptr;
 		}
 		TestEqual(TEXT("Decoded dimensions match the result"), Reader->GetInfo().Dimensions, FIntPoint(Value.Width, Value.Height));
@@ -622,7 +626,7 @@ BEGIN_DEFINE_SPEC(FSceneCaptureRecordingLiveSpec, "AIAssistant.Toolsets.SceneCap
 	 * Whether these tests can record here: a rendering editor with Slate, and a platform with a video writer. When
 	 * not, OutSkipReason says why. Skips are info, not warnings, since a warning counts against the test on Horde.
 	 */
-	static bool CanRecordLive(FString& OutSkipReason)
+	bool CanRecordLive(FString& OutSkipReason)
 	{
 		if (!FApp::CanEverRender() || !FSlateApplication::IsInitialized() || GEditor == nullptr)
 		{
@@ -634,9 +638,25 @@ BEGIN_DEFINE_SPEC(FSceneCaptureRecordingLiveSpec, "AIAssistant.Toolsets.SceneCap
 			OutSkipReason = TEXT("Skipped: the Realtime Recorder subsystem, which records viewports, is not running.");
 			return false;
 		}
-		if (!UE::MediaToolsetVideo::IVideoFrameReader::Create().IsValid())
+		// ResetForTesting discards every outstanding request, including recordings still finalizing.
+		if (Recorder().GetActiveStatus().IsSet())
 		{
-			OutSkipReason = TEXT("Skipped: no video frame reader is available on this platform to inspect recorded MP4s.");
+			OutSkipReason = TEXT("Skipped: an existing viewport recording is active or finalizing.");
+			return false;
+		}
+		return true;
+	}
+
+	bool CanVerifyRecording()
+	{
+		if (!bLive)
+		{
+			return false;
+		}
+		FString Reason;
+		if (!UE::MediaToolsetVideo::IVideoFrameReader::IsAvailable(Reason))
+		{
+			AddInfo(FString::Printf(TEXT("Skipped: %s"), *Reason));
 			return false;
 		}
 		return true;
@@ -784,7 +804,7 @@ void FSceneCaptureRecordingLiveSpec::Define()
 
 	LatentIt(TEXT("RecordsPIEViewport"), FTimespan::FromSeconds(300.0), [this](const FDoneDelegate& Done)
 	{
-		if (!bLive)
+		if (!CanVerifyRecording())
 		{
 			Done.Execute();
 			return;
@@ -794,7 +814,7 @@ void FSceneCaptureRecordingLiveSpec::Define()
 
 	LatentIt(TEXT("RecordsRenderedPIEViewportWithAudio"), FTimespan::FromSeconds(300.0), [this](const FDoneDelegate& Done)
 	{
-		if (!bLive)
+		if (!CanVerifyRecording())
 		{
 			Done.Execute();
 			return;
@@ -827,7 +847,7 @@ void FSceneCaptureRecordingLiveSpec::Define()
 
 	LatentIt(TEXT("PIEEndGivesViewportClosed"), FTimespan::FromSeconds(300.0), [this](const FDoneDelegate& Done)
 	{
-		if (!bLive)
+		if (!CanVerifyRecording())
 		{
 			Done.Execute();
 			return;
@@ -863,7 +883,7 @@ void FSceneCaptureRecordingLiveSpec::Define()
 
 	LatentIt(TEXT("RecordsEditorViewport"), FTimespan::FromSeconds(120.0), [this](const FDoneDelegate& Done)
 	{
-		if (!bLive)
+		if (!CanVerifyRecording())
 		{
 			Done.Execute();
 			return;
@@ -885,7 +905,7 @@ void FSceneCaptureRecordingLiveSpec::Define()
 
 	LatentIt(TEXT("IndicatorLifecycle"), FTimespan::FromSeconds(120.0), [this](const FDoneDelegate& Done)
 	{
-		if (!bLive)
+		if (!CanVerifyRecording())
 		{
 			Done.Execute();
 			return;
@@ -905,6 +925,10 @@ void FSceneCaptureRecordingLiveSpec::Define()
 			Done.Execute();
 			return;
 		}
+
+		FString SkipReason;
+		TestFalse(TEXT("Live test setup refuses to reset an active recording"), CanRecordLive(SkipReason));
+		TestTrue(TEXT("The recording remains active"), IsRecording());
 
 		const TArray<TSharedRef<SWindow>> Windows = FindRecordingWindows();
 		if (!TestEqual(TEXT("One recording window is open"), Windows.Num(), 1))
@@ -1009,7 +1033,7 @@ void FSceneCaptureRecordingLiveSpec::Define()
 
 	LatentIt(TEXT("RecordsAssetEditorViewportById"), FTimespan::FromSeconds(240.0), [this](const FDoneDelegate& Done)
 	{
-		if (!bLive)
+		if (!CanVerifyRecording())
 		{
 			Done.Execute();
 			return;
@@ -1063,7 +1087,7 @@ void FSceneCaptureRecordingLiveSpec::Define()
 
 	LatentIt(TEXT("AssetEditorCloseGivesViewportClosed"), FTimespan::FromSeconds(180.0), [this](const FDoneDelegate& Done)
 	{
-		if (!bLive)
+		if (!CanVerifyRecording())
 		{
 			Done.Execute();
 			return;
@@ -1104,7 +1128,7 @@ void FSceneCaptureRecordingLiveSpec::Define()
 	// the source did, never on a duration.
 	LatentIt(TEXT("RecordsAcrossWindowMove"), FTimespan::FromSeconds(180.0), [this](const FDoneDelegate& Done)
 	{
-		if (!bLive)
+		if (!CanVerifyRecording())
 		{
 			Done.Execute();
 			return;
@@ -1201,7 +1225,7 @@ void FSceneCaptureRecordingLiveSpec::Define()
 	// on with a gap. Taking the cube editor's tab content out of its tab stands in for that.
 	LatentIt(TEXT("KeepsRecordingWhileViewportHidden"), FTimespan::FromSeconds(180.0), [this](const FDoneDelegate& Done)
 	{
-		if (!bLive)
+		if (!CanVerifyRecording())
 		{
 			Done.Execute();
 			return;
@@ -1277,7 +1301,7 @@ void FSceneCaptureRecordingLiveSpec::Define()
 	// minimizing it leaves the main window alone.
 	LatentIt(TEXT("MinimizedWindowLeavesGapAndResumesFresh"), FTimespan::FromSeconds(240.0), [this](const FDoneDelegate& Done)
 	{
-		if (!bLive)
+		if (!CanVerifyRecording())
 		{
 			Done.Execute();
 			return;
@@ -1389,7 +1413,7 @@ void FSceneCaptureRecordingLiveSpec::Define()
 	});
 	LatentIt(TEXT("LastInteractedIsMarkedButNotRecordedByDefault"), FTimespan::FromSeconds(180.0), [this](const FDoneDelegate& Done)
 	{
-		if (!bLive)
+		if (!CanVerifyRecording())
 		{
 			Done.Execute();
 			return;
@@ -1435,7 +1459,7 @@ void FSceneCaptureRecordingLiveSpec::Define()
 
 	LatentIt(TEXT("HiddenLastInteractedFallsBackToLevelViewport"), FTimespan::FromSeconds(180.0), [this](const FDoneDelegate& Done)
 	{
-		if (!bLive)
+		if (!CanVerifyRecording())
 		{
 			Done.Execute();
 			return;

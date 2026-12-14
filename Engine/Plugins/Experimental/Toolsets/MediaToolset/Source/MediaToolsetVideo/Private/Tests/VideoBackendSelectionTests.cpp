@@ -118,6 +118,9 @@ void FVideoBackendSelectionSpec::Define()
 		SetBackendSelectionCVar(BackendSelectionCVarName, TEXT("ffmpeg"));
 		SetBackendSelectionCVar(BackendSelectionFfmpegPathCVarName, GetMissingFfmpegPath());
 		const TUniquePtr<IVideoFrameReader> Reader = IVideoFrameReader::Create();
+		FString Reason;
+		TestFalse(TEXT("The reader is unavailable before opening a file"), IVideoFrameReader::IsAvailable(Reason));
+		TestTrue(TEXT("The availability check names the missing executable"), Reason.Contains(TEXT("ffmpeg was not found")));
 		FString OpenError;
 		TestTrue(TEXT("Create makes a reader"), Reader.IsValid());
 		TestFalse(TEXT("Opening fails"), Reader && Reader->Open(FPaths::Combine(Directory, TEXT("missing.mp4")), OpenError));
@@ -138,6 +141,7 @@ void FVideoBackendSelectionSpec::Define()
 				AddInfo(FString::Printf(TEXT("Skipped: Media Foundation is not installed. %s"), *InstalledError));
 				return;
 			}
+			TestTrue(TEXT("The selected reader is available without ffmpeg"), IVideoFrameReader::IsAvailable(InstalledError));
 			const FString VideoPath = FPaths::Combine(Directory, FString::Printf(TEXT("%s.mp4"), Value));
 			if (!TestTrue(TEXT("Fixture written"), FFileHelper::SaveArrayToFile(UE::MediaToolset::Tests::GetFiveColorVideo(), *VideoPath)))
 			{
@@ -147,6 +151,8 @@ void FVideoBackendSelectionSpec::Define()
 			FString OpenError;
 			TestTrue(FString::Printf(TEXT("'%s': Create's reader opens it without ffmpeg (error: '%s')"), Value, *OpenError), Reader && Reader->Open(VideoPath, OpenError));
 #else
+			FString Reason;
+			TestFalse(TEXT("Neither Media Foundation nor ffmpeg is available"), IVideoFrameReader::IsAvailable(Reason));
 			if (FCString::Stricmp(Value, TEXT("auto")) == 0)
 			{
 				continue;

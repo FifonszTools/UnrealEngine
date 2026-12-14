@@ -58,6 +58,25 @@ bool GetSelectedVideoBackend(EVideoBackend& OutBackend, FString& OutError)
 	return false;
 }
 
+bool IVideoFrameReader::IsAvailable(FString& OutError)
+{
+	EVideoBackend Backend;
+	if (!GetSelectedVideoBackend(Backend, OutError))
+	{
+		return false;
+	}
+	if (Backend == EVideoBackend::Ffmpeg)
+	{
+		return IsFfmpegReaderAvailable(OutError);
+	}
+#if MEDIATOOLSET_WITH_MEDIA_FOUNDATION
+	return IsMediaFoundationInstalled(OutError);
+#else
+	OutError = TEXT("Media Foundation is unavailable on this platform.");
+	return false;
+#endif
+}
+
 TUniquePtr<IVideoFrameReader> IVideoFrameReader::Create()
 {
 	EVideoBackend Backend = EVideoBackend::MediaFoundation;
