@@ -218,28 +218,21 @@ static FHttpResponsePtr MakeEmbeddingProviderTestResponse(int32 ResponseCode, co
 }
 
 /**
- * Keeps the feature enabled for the scope, with startup auto-indexing off so enabling it cannot start indexing. The
- * feature is on by default, so this normally changes nothing. Restores both on destruction.
+ * Checks that provider requests can run, without changing the feature state: enabling the feature here would run the
+ * module's enable path, which loads the project's saved index.
  */
 class FEmbeddingProviderTestEnvironment : public FNoncopyable
 {
 public:
-	FEmbeddingProviderTestEnvironment()
-		: AutoIndexCached(GetMutableDefault<USemanticSearchSettings>()->bAutoIndexCachedOnStartup, false)
-		, AutoIndexUncached(GetMutableDefault<USemanticSearchSettings>()->bAutoIndexUncachedOnStartup, false)
-		, Enabled(TEXT("SemanticSearch.Enabled"), TEXT("1"))
-	{
-	}
-
 	/**
 	 * True when provider requests can run: the feature is enabled and no rate limit is recorded. A test that records a
 	 * rate limit lifts it at the end, so it must not start while an earlier limit is active.
 	 */
 	bool IsReady(FAutomationTestBase& Test) const
 	{
-		if (!Test.TestTrue(TEXT("The semantic search feature CVar is registered"), Enabled.IsValid())
-			|| !Test.TestTrue(TEXT("The semantic search feature is enabled for the test"), ISemanticSearchModule::IsEnabled()))
+		if (!ISemanticSearchModule::IsEnabled())
 		{
+			Test.AddInfo(TEXT("Skipped: semantic search is disabled, and providers send no request while it is."));
 			return false;
 		}
 		if (ISemanticSearchModule::GetRateLimitRemainingSeconds() > 0.0)
@@ -249,11 +242,6 @@ public:
 		}
 		return true;
 	}
-
-private:
-	TGuardValue<bool> AutoIndexCached;
-	TGuardValue<bool> AutoIndexUncached;
-	FScopedConsoleVariable Enabled;
 };
 
 /**
