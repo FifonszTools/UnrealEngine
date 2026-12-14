@@ -642,7 +642,7 @@ namespace NiagaraSystemPlaybackTypeResolverPrivate
 		const UEdGraphPin* Pin = &InputPin;
 		for (int32 LinkIndex = 0; LinkIndex < MaxLinks && Pin != nullptr && Pin->LinkedTo.Num() > 0; ++LinkIndex)
 		{
-			const UEdGraphPin* LinkedPin = Pin->LinkedTo[0];
+			const UEdGraphPin* LinkedPin = Pin->LinkedTo[0]; //-V767 The loop counts the links followed, and an input pin has one link at most.
 			const UEdGraphNode* Node = LinkedPin->GetOwningNode();
 			Pin = nullptr;
 			if (const UNiagaraNodeInput* InputNode = Cast<const UNiagaraNodeInput>(Node))
@@ -1689,7 +1689,7 @@ namespace NiagaraSystemPlaybackTypeResolverPrivate
 		const int32 MaxDepth = 64;
 		const UEdGraphPin* LinkedPin = InputPin.LinkedTo.Num() > 0 && Depth < MaxDepth ? InputPin.LinkedTo[0] : nullptr;
 		const UEdGraphNode* LinkedNode = LinkedPin ? LinkedPin->GetOwningNode() : nullptr;
-		if (Cast<const UNiagaraNodeParameterMapGet>(LinkedNode) && LinkedPin->PinName == ParameterName)
+		if (LinkedPin != nullptr && LinkedPin->PinName == ParameterName && Cast<const UNiagaraNodeParameterMapGet>(LinkedNode))
 		{
 			return;
 		}
